@@ -1,0 +1,313 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 차량 런타임의 설정·IPC 계약.
+[settings]
+max_writable_property_bytes = 31
+cleanup_alias = "persist.danpung.lane.log"
+# 기존 32바이트 이름은 파일 부재 확인·정리 전용이다.
+file_cleanup_only = ["persist.danpung.switch.autoenter"]
+
+[settings.public]
+ar_dist_m = "persist.danpung.ar.dist"
+ar_speed = "persist.danpung.ar.speed"
+ar_low_kmh = "persist.danpung.ar.low.kmh"
+ar_low_m = "persist.danpung.ar.low.m"
+ar_high_kmh = "persist.danpung.ar.high.kmh"
+ar_high_m = "persist.danpung.ar.high.m"
+dist_round = "persist.danpung.dist.round"
+log = "persist.danpung.log"
+aa_version = "persist.danpung.aa.version"
+switch_autoplay = "persist.danpung.switch.autoplay"
+aa_climate = "persist.danpung.aa.climate"
+aa_seat_c = "persist.danpung.aa.seat_c"
+aa_dpi = "persist.danpung.aa.dpi"
+aa_buffer = "persist.danpung.aa.buffer"
+cp_climate = "persist.danpung.cp.climate"
+cp_appearance = "persist.danpung.cp.appearance"
+cp_keepbt = "persist.danpung.cp.keepbt"
+media_auto_popup = "persist.danpung.media.autopopup"
+cp_theme = "persist.danpung.cp.theme"
+cp_scale = "persist.danpung.cp.scale"
+cp_dock = "persist.danpung.cp.dock"
+cp_fps = "persist.danpung.cp.fps"
+cp_nav_db = "persist.danpung.cp.nav.db"
+
+[settings.defaults]
+ar_dist_m = "350"
+ar_speed = "off"
+ar_low_kmh = "30"
+ar_low_m = "300"
+ar_high_kmh = "80"
+ar_high_m = "1000"
+dist_round = "off"
+log = "off"
+aa_version = "6.1"
+switch_autoplay = "on"
+aa_climate = "on"
+aa_seat_c = "18"
+aa_dpi = "216"
+aa_buffer = "normal"
+cp_climate = "off"
+cp_appearance = "auto"
+cp_keepbt = "off"
+media_auto_popup = "off"
+cp_theme = "off"
+cp_scale = "100"
+cp_dock = "auto"
+cp_fps = "60"
+cp_nav_db = "0"
+
+[settings.retired]
+detail_log = "persist.danpung.detail.log"
+lane_source = "persist.danpung.lane.src"
+lane_highlight = "persist.danpung.lane.hl"
+lane_mode = "persist.danpung.lane.mode"
+lane_distance = "persist.danpung.lane.dist"
+lane_gauge = "persist.danpung.lane.gauge"
+lane_dim = "persist.danpung.lane.dim"
+lane_gate_m = "persist.danpung.lane.gate"
+turn_split = "persist.danpung.turn.split"
+owner_r4bridge = "persist.danpung.owner.r4bridge"
+tbt_standard = "persist.danpung.tbt.standard"
+cp_rear_defrost = "persist.danpung.cp.reardefrost"
+cp_lanes = "persist.danpung.cp.lanes"
+delete_aa = "persist.danpung.delete.aa"
+bt_relisten = "persist.danpung.bt.relisten"
+switch_keep = "persist.danpung.switch.keep"
+switch_autoenter = "persist.danpung.switch.autoenter"
+cp_nav_audio = "persist.danpung.cp.navaudio"
+cp_vehicle = "persist.danpung.cp.vehicle"
+
+[settings_txn]
+encoding = "UTF-8"
+record_separator = "LF"
+field_separator = "="
+operations = ["set", "defaults"]
+required = ["op", "old_conf", "touch_aa", "touch_cp", "touch_cc", "old_aa", "old_cpc", "old_theme", "old_cc"]
+conditional_old_cpcc = "touch_cc=1"
+repeated_property = "prop=<property>:<had_file:0|1>:<value>"
+journal = "settings.txn"
+backup = "settings.txn.old"
+staged = "settings.txn.new"
+commit = "rename(settings.txn.new,settings.conf)"
+recover_if_staged = "rollback"
+recover_if_committed = "rollforward"
+
+[micro_abi]
+version = 2
+
+[micro_abi.DTrampolineFooter]
+magic = "DPTRMP02"
+size = 32
+align = 8
+fields = ["magic:u64", "abi_ver:u32", "target_id:u32", "build_hash:u64", "table_rel_off:i32", "anchor_rel_off:i32"]
+offsets = [0,8,12,16,24,28]
+
+[micro_abi.DAnchorV2]
+magic = "DPANCH02"
+size = 32
+align = 8
+fields = ["bound_magic:u64", "abi_ver:u32", "flags:u32", "ctx:ptr32", "bind_epoch:u32", "diag_drops:u32", "reserved:u32"]
+offsets = [0,8,12,16,20,24,28]
+
+# ARM32 AAPCS. footer.table_rel_off가 가리키는 원소는 표 시작 기준 signed i32이다.
+# carplay-core는 cpc.h의 T_ORIG_INFO..T_COMMAND_ON_QUEUE 순서(구 T_RW_LATCH 슬롯 미사용),
+# iap2-session은 theme.h의 T_PACKET_CREATE..T_LANE_GUIDANCE_ORIG 순서를 보존한다.
+[micro_abi.carplay_constants]
+D_TARGET_CARPLAY_CORE = 1
+D_TARGET_IAP2_SESSION = 2
+D_CP_REL_WORDS = 43
+D_IAP2_REL_WORDS = 10
+D_CP_DNAV_MAGIC = 0x444E4156
+D_CP_NAV_TAIL_BYTES = 72
+D_CP_NAV_MAGIC_OFFSET = 0
+D_CP_LATCH_MAGIC = 0x44504C34
+D_CP_SESSION_VERSION = 4
+D_CP_MODE_S0 = 0
+D_CP_MODE_S1 = 1
+D_CP_MODE_S2 = 2
+
+# 앵커의 ctx는 대상별 {ops, host}를 가리킨다. ops 함수의 첫 인수는 해당 ctx이다.
+# 나머지 인수는 호출 동안만 유효하다. nav_alloc은 바인딩에 관계없이 트램펄린이
+# OEM 풀 끝에 72 B를 더한다. nav_initialized가 꼬리 +0에 DNAV를 게시한다.
+[micro_abi.tables.DCarPlayOpsV2]
+info = "void(info:ro,session:ro)"
+setup = "void(request:ro,reply:rw,session:ro)"
+stream = "i32(session:rw,stream:ro,reply:rw,kind:i32)"
+appearance_changed = "void(session:ro,night:i32)"
+appearance_tick = "void(session:ro)"
+display_complete = "void(status:i32,response:ro,context:rw,http_status:u32)"
+nav_initialized = "void(stream:rw)"
+nav_begin = "void(queue:rw,bytes:u32)"
+nav_signal = "i32(cond:rw,queue:rw)"
+nav_wait = "i32(cond:rw,mutex:rw,queue:rw)"
+nav_copy = "rw(out:rw,source:ro,bytes:u32,queue:rw)"
+nav_short = "i32(queue:rw,missing:u32,first_missing:u32)"
+nav_reset = "void(queue:rw)"
+nav_free = "void(pool:rw,queue:rw)"
+# 진입 스텁이 SP 변경 전에 추출한 인수. hdr_buf는 body일 때 OEM 본문 버퍼이다.
+screen_header = "i32(screen:rw,connected:ro,sock_fd:iptr,hdr_buf:bytes)"
+screen_body = "i32(screen:rw,connected:ro,sock_fd:iptr,body_buf:bytes)"
+# 64 B 호출자 소유 이벤트. word 0은 아래 D_CP_LINK_* 식별자, 나머지는 해당
+# 지점의 OEM 인수를 호출 순서대로 넣고 남은 슬롯은 0으로 채운다.
+link_event = "void(event:link_event)"
+
+[micro_abi.link_events]
+offer = 1
+result = 2
+timer_end = 3
+begin = 4
+bind = 5
+final = 6
+ka_init = 7
+ka_active = 8
+ka_idle = 9
+lp = 10
+disconnect = 11
+died = 12
+teardown_in = 13
+teardown_out = 14
+rtsp = 15
+audio = 16
+frame = 17
+inactive = 18
+
+# relative_table은 cpc_table 자체를 가리킨다. dlsym 함수는 현재 프로세스에서
+# 해석하며, CFBoolean/콜백 데이터는 심볼/GOT 슬롯을 역참조한 값이다.
+[micro_abi.tables.DCarPlayHostV2]
+relative_table = "relative"
+cf_string_get_c_string = "u8(string:ro,buffer:bytes,capacity:i32,encoding:u32)"
+cf_string_create_with_bytes = "ro(allocator:ro,bytes:cbytes,length:i32,encoding:u32,external:u8)"
+cf_data_create = "ro(allocator:ro,bytes:cbytes,length:i32)"
+cf_data_get_byte_ptr = "cbytes(data:ro)"
+cf_data_get_length = "i32(data:ro)"
+cf_binary_plist_v0_create_with_data = "ro(bytes:cbytes,length:u32,status:iptr)"
+cf_boolean_true = "ro"
+cf_boolean_false = "ro"
+dictionary_key_callbacks = "ro"
+dictionary_value_callbacks = "ro"
+array_callbacks = "ro"
+
+# 별도 프로세스의 theme_table만 사용한다. lane_guidance는 트램펄린에서
+# 상·하위 TLV 검사를 통과한 호출만 받는다. ctx가 없을 때에도 같은 검사를 한다.
+[micro_abi.tables.DIap2OpsV2]
+features = "u32(id:u16,kind:u16,key:rw)"
+group = "ro(id:u16,kind:u16,count:uptr,key:rw,more:iptr)"
+value = "rw(id:u16,kind:u16,count:uptr,key:rw,more:iptr)"
+theme_notify = "u32(link:u32,session:u32,params:cbytes,length:u32)"
+lane_guidance = "u32(link:u32,session:u32,params:cbytes,length:i32)"
+
+[micro_abi.tables.DIap2HostV2]
+relative_table = "relative"
+original_features = "u32(id:u16,kind:u16,key:rw)"
+original_group = "ro(id:u16,kind:u16,count:uptr,key:rw,more:iptr)"
+original_value = "rw(id:u16,kind:u16,count:uptr,key:rw,more:iptr)"
+
+[carplay]
+wireless_climate_off = "S0"
+wireless_climate_on_theme_off = "S1"
+wireless_climate_on_theme_on = "S2"
+wired = "S0"
+
+[carplay.models]
+neev_kr = ["S0", "S1", "S2"]
+ax1_kr = ["S0", "S1", "S2"]
+nx4_kr = ["S0", "S1", "S2"]
+ceev_kr = ["S0", "S1", "S2"]
+
+# 캐스퍼 CarPlay 표시 계약: r2 목표 정책(사용자 지시) + 순정 바이너리 사실. 현행 W0 런타임 동작이 아니다.
+# W0에는 이 절의 런타임 소비자가 없으며, 소비자가 생길 때까지 src/kr-cpclimate/native/hooks.c의
+# 소형 화면(<1280) 공조·테마 보류 가드(is_compact_screen·compact_display)가 그대로 적용된다.
+# 수준 ①·②만 확인했으며 ③·④ 실차 시험 전이다. 키 집합과 참고 사실 값은 tools/d_native/contract.py가 고정 대조한다.
+[carplay.display.ax1_kr]
+# 순정 /info displays[0]의 widthPixels·heightPixels를 바꾸지 않는다(재선언·배율 없음).
+pixels = "stock_displays0"
+# 물리 치수는 순정 값 대신 dcp-geometry의 5 mm 격자 설정값에서 계산한 가상 값이다.
+physical = "virtual_mm_grid"
+physical_mm_step = 5
+physical_mm_setting_min = 100
+physical_mm_setting_max = 400
+physical_mm_reported_min = 1
+physical_mm_reported_max = 2000
+# 분할 화면의 물리 치수는 높이를 기준으로 한다(dcp_geometry::Basis::Height).
+split_screen_basis = "Height"
+# 순정 libCarPlayUtils.so 단일 터치 HID 기술자(수준 ② 바이트 대조): X·Y 논리 0..32767, 16비트.
+# 터치 역변환을 두지 않는 것은 사용자 지시다. 좌표를 어느 쪽이 어떤 치수로 환산하는지는 ③·④ 확인 전이다.
+touch_stock_file = "lib/libCarPlayUtils.so"
+touch_stock_sha256 = "8bbb98a853748654e802a473bce5e79fd9bd9d04f26270262c2c8edca6545787"
+touch_hid_descriptor_offset = 0x586ec
+touch_logical_min = 0
+touch_logical_max = 32767
+touch_report_bits = 16
+touch_inverse_transform = false
+# S0/S1/S2는 [carplay] 표의 cp_climate·cp_theme 설정 조합으로 고른다.
+mode_climate_setting = "cp_climate"
+mode_theme_setting = "cp_theme"
+# 참고 사실(AA 경로, DanpungAaSide): 패널 1280×720 @240dpi, GPM SurfaceView 1200×720.
+panel_pixels = [1280, 720]
+panel_dpi = 240
+gpm_surface_pixels = [1200, 720]
+
+[dcc4]
+magic = "DCC4"
+reply_words = 26
+
+[dcc4.ops]
+READ = 0
+TEMP_DOWN = 1
+TEMP_UP = 2
+FAN_DOWN = 3
+FAN_UP = 4
+DRIVER_HEAT_NEXT = 5
+PASSENGER_HEAT_NEXT = 6
+REAR_LEFT_HEAT_NEXT = 7
+REAR_RIGHT_HEAT_NEXT = 8
+PASS_TEMP_DOWN = 9
+PASS_TEMP_UP = 10
+AC_TOGGLE = 11
+AUTO_TOGGLE = 12
+FRONT_DEFROST_TOGGLE = 13
+RECIRCULATION_TOGGLE = 14
+VENT_NEXT = 15
+SYNC_TOGGLE = 16
+DRIVER_ONLY_TOGGLE = 17
+REAR_DEFROST_TOGGLE = 18
+POWER_TOGGLE = 19
+SET_DRIVER_TEMP = 20
+SET_PASS_TEMP = 21
+SET_FAN = 22
+SET_DRIVER_HEAT = 23
+SET_PASS_HEAT = 24
+SET_REAR_LEFT_HEAT = 25
+SET_REAR_RIGHT_HEAT = 26
+SET_VENT_MODE = 27
+SET_DRIVER_VENT = 28
+SET_PASS_VENT = 29
+SET_REAR_LEFT_VENT = 30
+SET_REAR_RIGHT_VENT = 31
+SET_STEER_HEAT = 32
+
+[climate_wire]
+version = 2
+byte_order = "little"
+header_bytes = 8
+max_payload_bytes = 2048
+
+[dcl1.ops]
+HELLO = 0x01
+HELLO_OK = 0x02
+REQ = 0x10
+REP = 0x11
+SUB = 0x20
+EVT = 0x21
+PING = 0x30
+PONG = 0x31
+BYE = 0x3f
+
+[dcb1.ops]
+HELLO = 0x01
+CALL = 0x40
+RET = 0x41
+LSN = 0x42
+
+[d_modules]
+toggleable = ["D", "DCore", "DCorectl", "DHealth", "DLogd", "DClimate", "DCarPlay", "DLanes", "DAA"]

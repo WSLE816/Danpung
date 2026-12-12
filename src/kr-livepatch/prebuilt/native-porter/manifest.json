@@ -1,0 +1,45 @@
+{
+  "elf": {
+    "bytes": 565236,
+    "slot_offset": 20208,
+    "slot_size": 4096
+  },
+  "kind": "danpung-native-fingerprint-porter",
+  "rust": {
+    "arm_target": "armv7-unknown-linux-musleabi",
+    "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+    "commit": "48a229ceaefd4985c50990b14116b6d856af0985",
+    "host_test_target": "i686-unknown-linux-musl",
+    "llvm_version": "22.1.8",
+    "panic": "abort",
+    "version": "1.98.1"
+  },
+  "schema": 1,
+  "source_sha256": {
+    "src/ev6aac/prebuilt/converter.bin": "25da6f86df00dd8ce392f8977dbaa8122cdf2cb8e7560af4a2f9d062513360b0",
+    "src/kr-livepatch/native-porter/Cargo.lock": "3dceaa063ca2977dc68f3321570fd11509da4b01576c45e48a7d4527e3ab47ae",
+    "src/kr-livepatch/native-porter/Cargo.toml": "315f017b84b49095815e3ffe702b0c42d3cb6c293c3fa695293b363eea72705c",
+    "src/kr-livepatch/native-porter/src/aa_fingerprints.rs": "7e1e716d16ed75bf80489ab25489ff3f521bb10690dfc2b37fa7ffe5c1b1f91e",
+    "src/kr-livepatch/native-porter/src/aa_receiver.rs": "03747cd1d9709ec28e5417dad9e936d865781c0df01e8d355b4e44fffed41f01",
+    "src/kr-livepatch/native-porter/src/cp_elf.rs": "78fae329d1f7319856a5ee34caf7f2eae133657ae248d9fcf2cd0e68cbbc0a01",
+    "src/kr-livepatch/native-porter/src/cp_fingerprints.rs": "09ba459fc58f6d31a09acf68518b195a2509a54227f16a17a6ad888ee35b7cbe",
+    "src/kr-livepatch/native-porter/src/cp_projection.rs": "41a4a97ff7383cdd1727485e137f5ac3505af338d0ef6e4612e4e11bbc16f896",
+    "src/kr-livepatch/native-porter/src/fragment_elf.rs": "a6925ee65a4fbe65c79d77139759593e330546e9c0084b5ad221bddf2a6cdd5f",
+    "src/kr-livepatch/native-porter/src/main.rs": "ba70ee892212ed1767d28e4e2fbd190116771cfe81eb8b891bc8a7ea3ce125ed",
+    "src/kr-livepatch/native/assembly_slots.rs": "224b3456756fac3cd25a4b9c785a30e4f0bed1cb5bf2a63e92690820c2e4c72e",
+    "src/kr-livepatch/native/audio_provider.rs": "578708cb4b17245971fd7be599d2a23331771f55eeb949206aff0e47388a1dbd",
+    "src/kr-livepatch/native/carplay_audio_formats.rs": "5734e3e3d5c0295195da6e95f89166de5a4b9d7e7f7841441550c8985e88783f",
+    "src/kr-livepatch/native/ev6_codec.rs": "34ca7d8b007575095d79e853b0769db1f3d795bd31b9a1c14e108d72af1ee4ff",
+    "src/kr-livepatch/native/lp_manifest.rs": "19f0f0cdbeac7226e9e157f5944be5c34dc0ea9588e592c7754bd782d291e13f",
+    "src/kr-livepatch/native/pcm_write.rs": "90e8234dfea5404a6f6d1a543d378fbffdfa6f76ccf899336f3c6bd8f63cf1a9",
+    "src/kr-livepatch/native/thumb_branch.rs": "0223e74ad870d3700a61b5215f426d8365811303cc4a8c9db8ec9571483f85dd",
+    "toolchain/native-recipes/aa-receiver/helper-abi.json": "0c8e31f2298fd3e854c76f4acdc224681c520359af858456d3014a3343dc53a3",
+    "tools/aa_pic.py": "99fe2b7f9f779554931ce97c6102aeb3d4bfb557113a857e8be52e73448ae8a1",
+    "tools/build-lp-danpung.py": "2d4cb3181441bb82a39edd64e2c86a6c9d4812fcc7be02060f35089a9e4fd785",
+    "tools/build-native-porter.py": "454bc1172fdd49f1f1dc60188a71ffb899a120c41c9114920f1dde55d36b2a4f",
+    "tools/build_aa_fingerprints.py": "e3756193d51f8baa1c35be66f62f72c79b241e1b8656e31b1c8359e77cd5077a",
+    "tools/build_cp_fingerprints.py": "42f5914355111caac301f53aacd1f933558481b7b55dba6d9da254b8a311a1d0",
+    "tools/native_asm.py": "a792f51c9aa5d9c53310f7e419f5f2700c3d2f59c58dd22e92a4250738dd93a4"
+  },
+  "template_sha256": "01765d93eec0710cf096b99e7ba1a654a2f858a66d46f54403874bda4c165057"
+}

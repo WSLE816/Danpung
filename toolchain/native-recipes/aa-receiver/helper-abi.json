@@ -1,0 +1,168 @@
+[
+  {
+    "name": "queue",
+    "bytes": 28,
+    "normalized_sha256": "e14fc308238a7bb03ffd394b08185438c5f729380091a42faf12cc1c7754e30a",
+    "edges": [
+      {
+        "at": 22,
+        "kind": "jump-symbol",
+        "target": "_ZN13MessageRouter24queueOutgoingUnencryptedEhPvj"
+      }
+    ]
+  },
+  {
+    "name": "assign-inline",
+    "bytes": 86,
+    "normalized_sha256": "637f5c08e87bc1620c5bbfee0fedc3a3c9af75b40d5f17cd30ba03c5206683de",
+    "edges": [
+      {
+        "at": 22,
+        "kind": "plt-call",
+        "target": "_Znwj"
+      },
+      {
+        "at": 30,
+        "kind": "plt-call",
+        "target": "_ZNSt12__node_alloc11_M_allocateERj"
+      },
+      {
+        "at": 54,
+        "kind": "plt-call",
+        "target": "memcpy"
+      },
+      {
+        "at": 72,
+        "kind": "plt-call",
+        "target": "_ZSt24__stl_throw_length_errorPKc"
+      }
+    ]
+  },
+  {
+    "name": "release-inline",
+    "bytes": 32,
+    "normalized_sha256": "60471a0620d970e9d96baf79827cce013927813ba81c9bcba8023ceadc262ae8",
+    "edges": [
+      {
+        "at": 12,
+        "kind": "plt-tail",
+        "target": "_ZdlPv"
+      },
+      {
+        "at": 16,
+        "kind": "plt-tail",
+        "target": "_ZNSt12__node_alloc13_M_deallocateEPvj"
+      }
+    ]
+  },
+  {
+    "name": "assign-split",
+    "bytes": 34,
+    "normalized_sha256": "a520929137b77ccacbf88598984d0ce64109903ebb4b70ad2cf430a31a0e35ff",
+    "edges": [
+      {
+        "at": 12,
+        "kind": "call-node",
+        "target": "allocate-block"
+      },
+      {
+        "at": 22,
+        "kind": "call-node",
+        "target": "copy-range"
+      }
+    ]
+  },
+  {
+    "name": "allocate-block",
+    "bytes": 46,
+    "normalized_sha256": "7a613fe44f0d9ac87d4d5a499d5c061c74b8ff3c4178b29a830746c5dbf7a646",
+    "edges": [
+      {
+        "at": 14,
+        "kind": "call-node",
+        "target": "allocate-by-length"
+      },
+      {
+        "at": 34,
+        "kind": "plt-call",
+        "target": "_ZSt24__stl_throw_length_errorPKc"
+      }
+    ],
+    "symbol": "_ZNSt4priv12_String_baseIcSaIcEE17_M_allocate_blockEj"
+  },
+  {
+    "name": "allocate-by-length",
+    "bytes": 16,
+    "normalized_sha256": "670059ab3f82fa552d436b57361216cdd9a586db41a8eeac41108a6b27c45cc7",
+    "edges": [
+      {
+        "at": 8,
+        "kind": "plt-tail",
+        "target": "_Znwj"
+      },
+      {
+        "at": 12,
+        "kind": "plt-tail",
+        "target": "_ZNSt12__node_alloc11_M_allocateERj"
+      }
+    ]
+  },
+  {
+    "name": "copy-range",
+    "bytes": 24,
+    "normalized_sha256": "aa894876f37f73b0c674d37de3e59556c32c07329f4712eb410ea82c819c23ce",
+    "edges": [
+      {
+        "at": 16,
+        "kind": "plt-call",
+        "target": "memcpy"
+      }
+    ]
+  },
+  {
+    "name": "release-split",
+    "bytes": 20,
+    "normalized_sha256": "b7bb0c98f8754f3a6f0a638a9650829ab72250810c328b132cb89bec7b1eaae8",
+    "edges": [
+      {
+        "at": 14,
+        "kind": "jump-node",
+        "target": "release-by-length"
+      }
+    ]
+  },
+  {
+    "name": "release-by-length",
+    "bytes": 12,
+    "normalized_sha256": "61640fa0f0d3879fca67027d7caddd2ec3f88c549e9e7ea9238d2bd25bd61187",
+    "edges": [
+      {
+        "at": 4,
+        "kind": "plt-tail",
+        "target": "_ZdlPv"
+      },
+      {
+        "at": 8,
+        "kind": "plt-tail",
+        "target": "_ZNSt12__node_alloc13_M_deallocateEPvj"
+      }
+    ]
+  },
+  {
+    "name": "release-by-length",
+    "bytes": 18,
+    "normalized_sha256": "80f8e0df5da9315b4158bad830f8206e8c0585ad1ebfdddb8deb9cb03133a73d",
+    "edges": [
+      {
+        "at": 6,
+        "kind": "plt-call",
+        "target": "_ZdlPv"
+      },
+      {
+        "at": 12,
+        "kind": "plt-call",
+        "target": "_ZNSt12__node_alloc13_M_deallocateEPvj"
+      }
+    ]
+  }
+]

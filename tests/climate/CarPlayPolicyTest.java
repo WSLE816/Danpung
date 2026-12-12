@@ -1,0 +1,569 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package kr.danpung.cpc;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/** S0/S1/S2 결정표, 4차종(캐스퍼 포함) 설정 조합, DCP2 바이트 배치, DiPlay 표시/음량/차량 속성 5종, 정책 중복 억제·이벤트, S1 가드. */
+public final class CarPlayPolicyTest {
+    /** Retired in 0.9.7-r4 (DCore clears it); kept only to prove stale values no longer gate telemetry. */
+    static final String RETIRED_VEHICLE = "persist.danpung.cp.vehicle";
+    private static int assertions;
+
+    private static void check(boolean ok, String label) {
+        if (!ok) throw new AssertionError(label);
+        assertions++;
+    }
+
+    private static void prop(String key, String value) {
+        android.os.SystemProperties.set(key, value);
+    }
+
+    static final class Capture implements CarPlayPolicy.Sink {
+        final List<byte[]> frames = new ArrayList<byte[]>();
+        public int sync(byte[] frame) {
+            frames.add(frame.clone());
+            return 0;
+        }
+        byte[] last() { return frames.get(frames.size() - 1); }
+    }
+
+    static int u16(byte[] b, int at) { return (b[at] & 255) | (b[at + 1] & 255) << 8; }
+    static int s32(byte[] b, int at) {
+        return (b[at] & 255) | (b[at + 1] & 255) << 8 | (b[at + 2] & 255) << 16 | b[at + 3] << 24;
+    }
+
+    static void modeTable() {
+        check(CarPlayPolicy.mode(false, true, true, false, false) == CarPlayPolicy.S0, "unbound (DCarPlay.off/fuse) is S0");
+        check(CarPlayPolicy.mode(true, false, true, false, false) == CarPlayPolicy.S0, "cp_climate=off is S0");
+        check(CarPlayPolicy.mode(true, false, false, false, false) == CarPlayPolicy.S0, "both off is S0");
+        check(CarPlayPolicy.mode(true, true, false, false, false) == CarPlayPolicy.S1, "climate only is S1");
+        check(CarPlayPolicy.mode(true, true, true, false, false) == CarPlayPolicy.S2, "climate and theme is S2");
+        check(CarPlayPolicy.mode(true, true, true, false, true) == CarPlayPolicy.S1, "S2 guard falls back to S1");
+        check(CarPlayPolicy.mode(true, true, true, true, false) == CarPlayPolicy.S0, "S1 guard falls back to S0");
+        check(CarPlayPolicy.mode(true, true, false, true, true) == CarPlayPolicy.S0, "both guards are S0");
+    }
+
+    static void encodeBytes() throws Exception {
+        String dir = "/data/data/com.daudio.app.dipo/files";
+        byte[] f = CarPlayPolicy.encode(2, 1, 1, 0x00ABCDEF, 1920, CarPlayPolicy.FLAG_CLIMATE | CarPlayPolicy.FLAG_THEME,
+                0, 0, 0, -1, dir);
+        byte[] head = {
+            0x32, 0x50, 0x43, 0x44, 2, 2, 1, 1,
+            (byte) 0xEF, (byte) 0xCD, (byte) 0xAB, 0x00, (byte) 0x80, 0x07, 0x06, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, (byte) 0xFF, 0x24, 0x00,
+        };
+        check(f != null && f.length == 24 + 36, "24 B header + 36 B filesDir");
+        check(Arrays.equals(Arrays.copyOf(f, 24), head), "DCP2 header bytes " + Arrays.toString(Arrays.copyOf(f, 24)));
+        check(new String(f, 24, 36, "UTF-8").equals(dir), "filesDir bytes");
+        check(s32(f, 0) == 0x44435032 && CarPlayPolicy.MAGIC == 0x44435032, "magic is the LE int 0x44435032");
+
+        byte[] g = CarPlayPolicy.encode(0, 0, -1, -1, 70000, 63, 155, 87, 2, 99, "");
+        check(g.length == 24 && g[7] == -1 && s32(g, 8) == -1 && u16(g, 12) == 65535 && u16(g, 14) == 63
+                && u16(g, 16) == 155 && u16(g, 18) == 87 && g[20] == 2 && g[21] == 99 && u16(g, 22) == 0,
+                "unknown night, climate not ready, clamped width, all flags, mm, event 2, pref 99, empty dir");
+        StringBuilder max = new StringBuilder();
+        while (max.length() < 480) max.append('a');
+        check(CarPlayPolicy.encode(1, 0, 0, 0, 0, 0, 0, 0, 0, -1, max.toString()).length == 504, "480 B filesDir fits 504 B");
+        check(CarPlayPolicy.encode(1, 0, 0, 0, 0, 0, 0, 0, 0, -1, max + "a") == null, "481 B filesDir refused");
+        check(CarPlayPolicy.encode(1, 0, 0, 0, 0, 0, 0, 0, 0, -1, "가").length == 27, "UTF-8 length counts bytes");
+
+        // Valid extended flags: scale 0..4 (bits 6..8), dock 0..2 (bits 9..10), fps 0..1 (bit 11),
+        // nav_db 0..4 (bits 12..14), FLAG_SYNC_MAIN_MAP (0x8000).
+        for (int scale = 0; scale <= 4; scale++) {
+            for (int dock = 0; dock <= 2; dock++) {
+                for (int fps = 0; fps <= 1; fps++) {
+                    for (int navDb = 0; navDb <= 4; navDb++) {
+                        int fl = CarPlayPolicy.FLAGS_ALL
+                                | (scale << CarPlayPolicy.SCALE_SHIFT)
+                                | (dock << CarPlayPolicy.DOCK_SHIFT)
+                                | (fps << CarPlayPolicy.FPS_SHIFT)
+                                | (navDb << CarPlayPolicy.NAV_DB_SHIFT)
+                                | CarPlayPolicy.FLAG_SYNC_MAIN_MAP;
+                        byte[] ok = CarPlayPolicy.encode(0, 0, 0, -1, 1920, fl, 0, 0, 0, -1, "");
+                        check(ok != null && u16(ok, 14) == fl, "valid flags accepted " + fl);
+                    }
+                }
+            }
+        }
+
+        int[][] bad = {
+            {3, 0, 0, 0, 0, 0, 0, 0, 0, -1}, {-1, 0, 0, 0, 0, 0, 0, 0, 0, -1}, {0, 3, 0, 0, 0, 0, 0, 0, 0, -1},
+            {0, 0, 2, 0, 0, 0, 0, 0, 0, -1}, {0, 0, -2, 0, 0, 0, 0, 0, 0, -1}, {0, 0, 0, -2, 0, 0, 0, 0, 0, -1},
+            {0, 0, 0, 0, 0, 5 << 6, 0, 0, 0, -1}, {0, 0, 0, 0, 0, 7 << 6, 0, 0, 0, -1},
+            {0, 0, 0, 0, 0, 3 << 9, 0, 0, 0, -1},
+            {0, 0, 0, 0, 0, 5 << 12, 0, 0, 0, -1}, {0, 0, 0, 0, 0, 7 << 12, 0, 0, 0, -1},
+            {0, 0, 0, 0, 0, 0x10000, 0, 0, 0, -1}, {0, 0, 0, 0, 0, -1, 0, 0, 0, -1},
+            {0, 0, 0, 0, 0, 0, 65536, 0, 0, -1}, {0, 0, 0, 0, 0, 0, 0, -1, 0, -1},
+            {0, 0, 0, 0, 0, 0, 0, 0, 3, -1}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 3}, {0, 0, 0, 0, 0, 0, 0, 0, 0, -2},
+        };
+        for (int[] v : bad)
+            check(CarPlayPolicy.encode(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], "") == null,
+                    "domain refused " + Arrays.toString(v));
+        for (int pref : new int[] {-1, 0, 1, 2, 9, 99})
+            check(CarPlayPolicy.encode(0, 0, 0, 0, 0, 0, 0, 0, 2, pref, "")[21] == (byte) pref, "pref " + pref);
+        // P0: DCP2 byte-6 bench wire override (bits 2..3: 0 none, 1..3 -> wire 0..2).
+        check(CpAppearance.benchOverrideCode(null) == 0 && CpAppearance.benchOverrideCode("") == 0
+                && CpAppearance.benchOverrideCode("3") == 0 && CpAppearance.benchOverrideCode(" 0") == 0
+                && CpAppearance.benchOverrideCode("0") == 1 && CpAppearance.benchOverrideCode("1") == 2
+                && CpAppearance.benchOverrideCode("2") == 3, "benchOverrideCode mapping");
+        for (int pol = 0; pol <= 2; pol++) {
+            for (int bc = 0; bc <= 3; bc++) {
+                byte[] b = CarPlayPolicy.encode(2, pol, bc, 0, -1, 1920, 0, 0, 0, 0, -1, "");
+                check(b != null && (b[6] & 0xff) == (pol | (bc << CarPlayPolicy.BENCH_WIRE_SHIFT)),
+                        "byte 6 policy+bench " + pol + "/" + bc);
+            }
+        }
+        check(CarPlayPolicy.encode(2, 0, -1, 0, -1, 1920, 0, 0, 0, 0, -1, "") == null
+                && CarPlayPolicy.encode(2, 0, 4, 0, -1, 1920, 0, 0, 0, 0, -1, "") == null,
+                "out-of-range benchOverrideCode refused");
+    }
+
+    static void models(File climate, File theme) {
+        DanpungClimate.activeClimateFlag = climate;
+        DanpungClimate.activeThemeFlag = theme;
+        check("ax1_kr".equals(DanpungClimate.onebinModel("/system/onebin/ax1_kr/")), "targetdir form");
+        check("nx4_kr".equals(DanpungClimate.onebinModel("nx4_kr")), "bare form");
+        check("".equals(DanpungClimate.onebinModel("")) && DanpungClimate.onebinModel("/vendor/x") == null
+                && DanpungClimate.onebinModel("car_region") == null && DanpungClimate.onebinModel("../x") == null,
+                "unset and malformed values");
+        for (String model : new String[] {"neev_kr", "ax1_kr", "nx4_kr", "ceev_kr"}) {
+            prop("ro.mobis.targetdir", "/system/onebin/" + model);
+            prop("ro.mobis.onebindir", "/system/onebin/" + model + "/");
+            check(DanpungClimate.activeModel().equals(model), model + " active model");
+            check(DanpungClimate.isAx1() == "ax1_kr".equals(model), model + " DCP2 is_ax1_kr");
+            for (int width : new int[] {800, 1280, 1920}) {
+                DanpungClimate.screenWidthPx = width;
+                prop(DanpungClimate.PROP_ON, "0");
+                prop(DanpungClimate.PROP_THEME, "1");
+                check(DanpungClimate.mode() == CarPlayPolicy.S0 && !DanpungClimate.controlsOn() && !DanpungClimate.themeOn(),
+                        model + "@" + width + " cp_climate=off: S0");
+                prop(DanpungClimate.PROP_ON, "1");
+                prop(DanpungClimate.PROP_THEME, "0");
+                check(DanpungClimate.mode() == CarPlayPolicy.S1 && DanpungClimate.controlsOn() && !DanpungClimate.themeOn(),
+                        model + "@" + width + " climate on, theme off: S1 (no compact block)");
+                prop(DanpungClimate.PROP_THEME, "1");
+                check(DanpungClimate.mode() == CarPlayPolicy.S2 && DanpungClimate.controlsOn() && DanpungClimate.themeOn()
+                        && DanpungClimate.pairRequested(climate, theme), model + "@" + width + " both on: S2");
+            }
+        }
+        prop("ro.mobis.targetdir", "/system/onebin/ax1_kr");
+        prop("ro.mobis.onebindir", "/system/onebin/nx4_kr");
+        check("".equals(DanpungClimate.activeModel()), "two different onebin answers are unknown");
+        prop("ro.mobis.onebindir", "");
+        check(DanpungClimate.isAx1(), "targetdir alone");
+        DanpungClimate.carplayOverride = 0;
+        check(DanpungClimate.mode() == CarPlayPolicy.S0 && !DanpungClimate.controlsOn() && !DanpungClimate.themeOn()
+                && !DanpungClimate.pairRequested(climate, theme), "unbound CarPlay rail: S0 for every switch");
+        DanpungClimate.carplayOverride = 1;
+        prop(DanpungClimate.PROP_THEME_GUARD, "1");
+        check(DanpungClimate.mode() == CarPlayPolicy.S1 && DanpungClimate.controlsOn() && !DanpungClimate.themeOn(),
+                "theme guard keeps CarPlay climate (S2 -> S1)");
+        prop(DanpungClimate.PROP_THEME_GUARD, "");
+    }
+
+    static void refreshAndEvents(File climate, File theme, File dir) {
+        Capture sink = new Capture();
+        final int[] night = {1};
+        final long[] clock = {100000L};
+        VehicleState.Clock savedClock = VehicleState.clock;
+        VehicleState.clock = new VehicleState.Clock() { public long nowMs() { return clock[0]; } };
+        try {
+            refreshAndEvents(climate, theme, dir, sink, night, clock);
+        } finally {
+            VehicleState.clock = savedClock;
+            prop(CpAppearance.PROP, "");
+            prop(CpAppearance.OVERRIDE_PROP, "");
+        }
+    }
+
+    static void refreshAndEvents(File climate, File theme, File dir, Capture sink, int[] night, long[] clock) {
+        CarPlayPolicy.resetForTest();
+        CarPlayPolicy.sink = sink;
+        CarPlayPolicy.night = new CarPlayPolicy.Night() { public int read() { return night[0]; } };
+        DanpungClimate.activeClimateFlag = climate;
+        DanpungClimate.activeThemeFlag = theme;
+        DanpungClimate.dir = dir;
+        DanpungClimate.screenWidthPx = 1280;
+        DanpungClimate.readyMarked = false;
+        DanpungClimate.capsPublished = -1;
+        prop("ro.mobis.targetdir", "/system/onebin/ax1_kr");
+        prop(DanpungClimate.PROP_ON, "1");
+        prop(DanpungClimate.PROP_THEME, "1");
+        prop(CpAppearance.PROP, "");
+
+        CarPlayPolicy.refresh();
+        check(sink.frames.size() == 1, "first policy frame");
+        byte[] f = sink.last();
+        check(f[5] == 2 && f[6] == 0 && f[7] == 1 && s32(f, 8) == -1 && u16(f, 12) == 1280
+                && u16(f, 14) == (7 | CarPlayPolicy.FLAG_SYNC_MAIN_MAP) && f[20] == 0 && f[21] == -1,
+                "S2, auto (follows the car: FLAG_SYNC_MAIN_MAP), night, climate not ready, 1280, ax1|climate|theme, event 0");
+        check(CpAppearance.settingForPolicy(CpAppearance.POLICY_AUTO, "") == CpAppearance.SETTING_USER,
+                "auto in a sent S2 session resolves SETTING_USER (1)");
+        check(new String(f, 24, u16(f, 22)).equals(dir.getPath()), "filesDir carried");
+        CarPlayPolicy.refresh();
+        check(sink.frames.size() == 1, "an unchanged policy is not sent again");
+
+        DanpungClimate.readyMarked = true;
+        DanpungClimate.capsPublished = (7 << 22) | CpClimateCatalog.ALL;
+        CarPlayPolicy.refresh();
+        check(sink.frames.size() == 2 && s32(sink.last(), 8) == ((7 << 22) | CpClimateCatalog.DEFAULT),
+                "ready equipment filtered by the manager default; step bits retained");
+        prop(CpAppearance.PROP, "dark");
+        CarPlayPolicy.refresh();
+        check(sink.frames.size() == 3 && sink.last()[6] == 2
+                && u16(sink.last(), 14) == (7 | CarPlayPolicy.FLAG_SYNC_MAIN_MAP),
+                "cp_appearance=dark sets FLAG_SYNC_MAIN_MAP (0x8000)");
+
+        // P0: toggling sys.danpung.cpappear.set emits distinct DCP2 byte 6 so native WireSource drops stale bench 0.
+        prop(CpAppearance.PROP, "auto");
+        prop(CpAppearance.OVERRIDE_PROP, "0");
+        CarPlayPolicy.refresh();
+        check(sink.last()[6] == (CpAppearance.POLICY_AUTO | (1 << CarPlayPolicy.BENCH_WIRE_SHIFT)),
+                "bench override 0 encoded in DCP2 byte 6");
+        prop(CpAppearance.OVERRIDE_PROP, "");
+        CarPlayPolicy.refresh();
+        check(sink.last()[6] == CpAppearance.POLICY_AUTO,
+                "clearing bench override emits DCP2 byte 6 with bench=0");
+        prop(CpAppearance.PROP, "dark");
+        CarPlayPolicy.refresh();
+        int afterDark = sink.frames.size();
+
+        CarPlayPolicy.lane3Opened();
+        check(sink.frames.size() == afterDark + 1 && sink.last()[20] == 1 && sink.last()[21] == -1, "lane 3 opened always sent");
+        CarPlayPolicy.phonePreference(1);
+        check(sink.frames.size() == afterDark + 2 && sink.last()[20] == 2 && sink.last()[21] == 1, "0x13 preference 1");
+        CarPlayPolicy.phonePreference(7);
+        check(sink.last()[21] == 99, "an out-of-domain preference is malformed (99)");
+        CarPlayPolicy.refresh();
+        check(sink.frames.size() == afterDark + 3, "events do not reset the policy dedup");
+
+        prop(DanpungClimate.PROP_THEME_GUARD, "1");
+        CarPlayPolicy.refresh();
+        check(sink.last()[5] == 1 && (u16(sink.last(), 14) & CarPlayPolicy.FLAG_CPTHEME_GUARDED) != 0, "S2 guard -> S1");
+        prop(DanpungClimate.PROP_THEME_GUARD, "");
+        prop(DanpungClimate.PROP_STD_GUARD, "1");
+        CarPlayPolicy.refresh();
+        check(sink.last()[5] == 0 && s32(sink.last(), 8) == -1
+                && (u16(sink.last(), 14) & CarPlayPolicy.FLAG_CPSTD_GUARDED) != 0, "S1 guard -> S0, no caps");
+        prop(DanpungClimate.PROP_STD_GUARD, "");
+
+        int before = sink.frames.size();
+        DanpungClimate.carplayOverride = 0;
+        CarPlayPolicy.refresh();
+        CarPlayPolicy.lane3Opened();
+        CarPlayPolicy.phonePreference(2);
+        check(sink.frames.size() == before && CarPlayPolicy.currentMode() == CarPlayPolicy.S0, "unbound: no JNI, S0");
+        DanpungClimate.carplayOverride = 1;
+        CarPlayPolicy.refresh();
+        check(sink.frames.size() == before + 1 && sink.last()[5] == 2, "rebinding re-sends the policy");
+
+        night[0] = 0;
+        clock[0] += 999L;
+        CarPlayPolicy.refresh();
+        check(sink.frames.size() == before + 1, "night is read at most once a second");
+        clock[0] += 1L;
+        CarPlayPolicy.refresh();
+        check(sink.frames.size() == before + 2 && sink.last()[7] == 0, "day after the next read");
+
+        CarPlayPolicy.sessionEnded();
+        int first = CpClimateCatalog.DEFAULT & (CpClimateCatalog.BASE | (1 << 4));
+        DanpungClimate.capsPublished = CpClimateCatalog.BASE | (1 << 4);
+        check(CarPlayPolicy.keyMask() == first, "the first lane pins the selected, available groups");
+        DanpungClimate.capsPublished = CpClimateCatalog.BASE | (1 << 6);
+        check(CarPlayPolicy.keyMask() == first, "the second lane of the session reuses it");
+        CarPlayPolicy.sessionEnded();
+        DanpungClimate.readyMarked = false;
+        check(CarPlayPolicy.keyMask() == (CpClimateCatalog.DEFAULT | (127 << 22)), "no ready caps: the r1 default");
+        CarPlayPolicy.sessionEnded();
+        CarPlayPolicy.resetForTest();
+    }
+
+    static void diplayProperties(File climate, File theme, File dir) {
+        Capture sink = new Capture();
+        try {
+            // 1. Scale codes: 85->1, 92->2, 100/unset/unknown->0, 108->3, 115->4
+            String[][] scales = {
+                {"", "0"}, {"100", "0"}, {"85", "1"}, {"92", "2"}, {"108", "3"}, {"115", "4"}, {" 92 ", "2"}, {"70", "0"}
+            };
+            for (String[] row : scales) {
+                check(CarPlayPolicy.scaleCode(row[0]) == Integer.parseInt(row[1]),
+                        "scaleCode(" + row[0] + ") == " + row[1]);
+            }
+
+            // 2. Dock codes: auto/unset/unknown->0, bottom->1, left->2
+            String[][] docks = {
+                {"", "0"}, {"auto", "0"}, {"bottom", "1"}, {"left", "2"}, {" left ", "2"}, {"right", "0"}
+            };
+            for (String[] row : docks) {
+                check(CarPlayPolicy.dockCode(row[0]) == Integer.parseInt(row[1]),
+                        "dockCode(" + row[0] + ") == " + row[1]);
+            }
+
+            // 3. FPS codes: 60/unset/unknown->0, 30->1
+            String[][] fpsCases = {
+                {"", "0"}, {"60", "0"}, {"30", "1"}, {" 30 ", "1"}, {"120", "0"}
+            };
+            for (String[] row : fpsCases) {
+                check(CarPlayPolicy.fpsCode(row[0]) == Integer.parseInt(row[1]),
+                        "fpsCode(" + row[0] + ") == " + row[1]);
+            }
+
+            // 4. Nav dB codes: 0/unset/unknown->0, 3->1, 6->2, 9->3, 12->4
+            String[][] navCases = {
+                {"", "0"}, {"0", "0"}, {"3", "1"}, {"6", "2"}, {"9", "3"}, {"12", "4"}, {" 6 ", "2"}, {"15", "0"}
+            };
+            for (String[] row : navCases) {
+                check(CarPlayPolicy.navDbCode(row[0]) == Integer.parseInt(row[1]),
+                        "navDbCode(" + row[0] + ") == " + row[1]);
+            }
+
+            // 5. 0.9.7-r4: cp_vehicle is retired. Telemetry follows the S1/S2 session for every stale property value.
+            for (String stale : new String[] { null, "", "1", "on", "0", " 0 ", "off", "OFF" }) {
+                prop(RETIRED_VEHICLE, stale);
+                check(CarPlayPolicy.vehicleTelemetryOn(), "retired cp.vehicle=" + stale + " keeps telemetry on");
+            }
+            prop(RETIRED_VEHICLE, "");
+
+            // 6. Wireless cp_climate=off (S0) policy frame emission when non-default scale/dock/fps/nav_db are set!
+            CarPlayPolicy.resetForTest();
+            CarPlayPolicy.sink = sink;
+            CarPlayPolicy.night = new CarPlayPolicy.Night() { public int read() { return 0; } };
+            DanpungClimate.activeClimateFlag = climate;
+            DanpungClimate.activeThemeFlag = theme;
+            DanpungClimate.dir = dir;
+            DanpungClimate.screenWidthPx = 1920;
+            DanpungClimate.carplayOverride = 1;
+            prop("ro.mobis.targetdir", "/system/onebin/neev_kr");
+            prop("ro.mobis.onebindir", "");
+            prop(DanpungClimate.PROP_ON, "0");
+            prop(DanpungClimate.PROP_THEME, "0");
+            prop(CpAppearance.PROP, "");
+            prop(CarPlayPolicy.PROP_SCALE, "100");
+            prop(CarPlayPolicy.PROP_DOCK, "auto");
+            prop(CarPlayPolicy.PROP_FPS, "60");
+            prop(CarPlayPolicy.PROP_NAV_DB, "0");
+
+            CarPlayPolicy.refresh();
+            check(sink.frames.size() == 1 && sink.last()[5] == CarPlayPolicy.S0
+                    && s32(sink.last(), 8) == -1 && u16(sink.last(), 14) == 0,
+                    "S0 default DiPlay flags frame");
+
+            int[][] scaleChecks = { {1, 85}, {2, 92}, {0, 100}, {3, 108}, {4, 115} };
+            for (int[] sc : scaleChecks) {
+                prop(CarPlayPolicy.PROP_SCALE, Integer.toString(sc[1]));
+                CarPlayPolicy.refresh();
+                check(sink.last()[5] == CarPlayPolicy.S0
+                        && ((u16(sink.last(), 14) >>> CarPlayPolicy.SCALE_SHIFT) & 7) == sc[0],
+                        "S0 cp.scale=" + sc[1] + " emits code " + sc[0]);
+            }
+
+            prop(CarPlayPolicy.PROP_DOCK, "bottom");
+            CarPlayPolicy.refresh();
+            check(sink.last()[5] == CarPlayPolicy.S0
+                    && ((u16(sink.last(), 14) >>> CarPlayPolicy.DOCK_SHIFT) & 3) == 1,
+                    "S0 cp.dock=bottom emits code 1");
+            prop(CarPlayPolicy.PROP_DOCK, "left");
+            CarPlayPolicy.refresh();
+            check(sink.last()[5] == CarPlayPolicy.S0
+                    && ((u16(sink.last(), 14) >>> CarPlayPolicy.DOCK_SHIFT) & 3) == 2,
+                    "S0 cp.dock=left emits code 2");
+
+            prop(CarPlayPolicy.PROP_FPS, "30");
+            CarPlayPolicy.refresh();
+            check(sink.last()[5] == CarPlayPolicy.S0
+                    && ((u16(sink.last(), 14) >>> CarPlayPolicy.FPS_SHIFT) & 1) == 1,
+                    "S0 cp.fps=30 emits code 1");
+
+            int[][] navDbChecks = { {1, 3}, {2, 6}, {3, 9}, {4, 12} };
+            for (int[] nd : navDbChecks) {
+                prop(CarPlayPolicy.PROP_NAV_DB, Integer.toString(nd[1]));
+                CarPlayPolicy.refresh();
+                check(sink.last()[5] == CarPlayPolicy.S0
+                        && ((u16(sink.last(), 14) >>> CarPlayPolicy.NAV_DB_SHIFT) & 7) == nd[0],
+                        "S0 cp.nav.db=" + nd[1] + " emits code " + nd[0]);
+            }
+
+            prop(CpAppearance.PROP, "light");
+            CarPlayPolicy.refresh();
+            int expectedCombined = (4 << CarPlayPolicy.SCALE_SHIFT)
+                    | (2 << CarPlayPolicy.DOCK_SHIFT)
+                    | (1 << CarPlayPolicy.FPS_SHIFT)
+                    | (4 << CarPlayPolicy.NAV_DB_SHIFT)
+                    | CarPlayPolicy.FLAG_SYNC_MAIN_MAP;
+            check(sink.last()[5] == CarPlayPolicy.S0 && sink.last()[6] == CpAppearance.POLICY_LIGHT
+                    && u16(sink.last(), 14) == expectedCombined,
+                    "S0 combined DiPlay flags + FLAG_SYNC_MAIN_MAP");
+        } finally {
+            prop(CarPlayPolicy.PROP_SCALE, "");
+            prop(CarPlayPolicy.PROP_DOCK, "");
+            prop(CarPlayPolicy.PROP_FPS, "");
+            prop(CarPlayPolicy.PROP_NAV_DB, "");
+            prop(RETIRED_VEHICLE, "");
+            prop(CpAppearance.PROP, "");
+            CarPlayPolicy.resetForTest();
+        }
+    }
+
+    static void layoutRows(File climate, File theme, File files) throws Exception {
+        File layout = new File(climate.getParentFile(), "cpcc.layout");
+        int stepBits = 37 << 22;
+        int available = CpClimateCatalog.ALL & ~(1 << 4);
+        int fallback = CpClimateCatalog.DEFAULT & available;
+        String[] rows = {"", "v1:0\n", "v1:4194303\n", "v1:4194304\n", "v1:00\n",
+                         "v1:8\r\n", "v1:8\nv1:9\n", "v1:18\n"};
+        int[] expected = {fallback, 0, available, fallback, fallback, fallback, fallback, 2};
+        Capture capture = new Capture();
+        DanpungClimate.activeClimateFlag = climate;
+        DanpungClimate.activeThemeFlag = theme;
+        DanpungClimate.dir = files;
+        DanpungClimate.readyMarked = true;
+        DanpungClimate.capsPublished = stepBits | available;
+        prop(DanpungClimate.PROP_ON, "1");
+        prop(DanpungClimate.PROP_THEME, "1");
+        try {
+            for (int i = 0; i < rows.length; i++) {
+                Files.write(layout.toPath(), rows[i].getBytes("US-ASCII"));
+                CarPlayPolicy.resetForTest();
+                CarPlayPolicy.sink = capture;
+                CarPlayPolicy.refresh();
+                int wanted = stepBits | expected[i];
+                check(s32(capture.last(), 8) == wanted, "DCP2 selection row " + i);
+                check(CarPlayPolicy.keyMask() == wanted, "VS selection row " + i);
+                check(CarPlayPolicy.selectedCaps(climate, -1) == -1, "unready selection row " + i);
+            }
+        } finally {
+            Files.deleteIfExists(layout.toPath());
+            CarPlayPolicy.resetForTest();
+        }
+    }
+
+    static void standardGuard(File climate, File theme, File files) {
+        DanpungClimate.dir = files;
+        DanpungClimate.activeClimateFlag = climate;
+        DanpungClimate.activeThemeFlag = theme;
+        prop(DanpungClimate.PROP_ON, "1");
+        prop(DanpungClimate.PROP_THEME, "0");
+        prop(DanpungClimate.PROP_STD_GUARD, "");
+        DanpungClimate.resetStdGuardForTest();
+        check(DanpungClimate.mode() == CarPlayPolicy.S1, "S1 for the guard test");
+
+        DanpungClimate.stdSessionStarted(0, 0L, "");
+        check(!DanpungClimate.stdSessionEnded(0, 2000L, ""), "wired sessions are not counted");
+        DanpungClimate.stdSessionStarted(1, 0L, "v1;1;5");
+        check(!DanpungClimate.stdSessionEnded(1, 2000L, "v1;2;9"), "a phone switch is not a failure");
+        DanpungClimate.stdSessionStarted(1, 0L, "");
+        check(!DanpungClimate.stdSessionEnded(1, 30000L, ""), "a 30 s session is neither failure nor healthy");
+        DanpungClimate.stdSessionStarted(1, 0L, "");
+        check(!DanpungClimate.stdSessionEnded(1, 3000L, ""), "first early end: one strike");
+        DanpungClimate.stdSessionStarted(1, 0L, "");
+        check(!DanpungClimate.stdSessionEnded(1, 61000L, ""), "a healthy session clears the strike");
+        DanpungClimate.stdSessionStarted(1, 0L, "");
+        check(!DanpungClimate.stdSessionEnded(1, 3000L, ""), "one strike again after the healthy session");
+        DanpungClimate.stdSessionStarted(1, 0L, "");
+        check(DanpungClimate.stdSessionEnded(1, 9000L, ""), "second early end in a row trips the S1 guard");
+        check(DanpungClimate.isStdGuarded() && "1".equals(android.os.SystemProperties.get(DanpungClimate.PROP_STD_GUARD)),
+                "sys.danpung.cpstd.guard=1");
+        check(DanpungClimate.mode() == CarPlayPolicy.S0 && !DanpungClimate.controlsOn(), "S1 guard: S0 for this boot");
+        DanpungClimate.stdSessionStarted(1, 0L, "");
+        check(!DanpungClimate.stdSessionEnded(1, 1000L, ""), "a tripped guard is not tripped again");
+
+        File marker = new File(files, DanpungClimate.STD_GUARD);
+        check(marker.isFile(), "DiPO files owns cpstd.guard");
+        prop(DanpungClimate.PROP_STD_GUARD, "");
+        check(DanpungClimate.isStdGuarded(), "guard survives an empty property");
+        check(marker.delete() && !DanpungClimate.isStdGuarded(), "settings cleanup releases the live process");
+        prop(DanpungClimate.PROP_THEME, "1");
+        check(DanpungClimate.mode() == CarPlayPolicy.S2, "S2 for the next check");
+        for (int i = 0; i < 3; i++) {
+            DanpungClimate.stdSessionStarted(1, 0L, "");
+            check(!DanpungClimate.stdSessionEnded(1, 1000L, ""), "S2 sessions are the theme guard's, not S1's");
+        }
+        check(!DanpungClimate.isStdGuarded(), "S1 guard untouched by S2 sessions");
+    }
+
+    static void propertyNames() {
+        String[] names = {
+            "sys.danpung.d.carplay", DanpungClimate.PROP_STD_GUARD, DanpungClimate.PROP_THEME_GUARD,
+            DanpungClimate.PROP_GUARD, DanpungClimate.PROP_PPSWITCH, CpAppearance.DIAG_PROP, "sys.danpung.d.climate",
+            CarPlayPolicy.PROP_SCALE, CarPlayPolicy.PROP_DOCK, CarPlayPolicy.PROP_FPS,
+            CarPlayPolicy.PROP_NAV_DB, RETIRED_VEHICLE,
+        };
+        for (String name : names) check(name.length() <= 31, name + " fits the 31-character property name limit");
+        check(DanpungClimate.PROP_STD_GUARD.equals("sys.danpung.cpstd.guard") && DanpungClimate.PROP_STD_GUARD.length() == 23,
+                "cpstd guard name");
+        check(DanpungClimate.PROP_THEME_GUARD.equals("sys.danpung.cptheme.guard")
+                && DanpungClimate.PROP_THEME_GUARD.length() == 25, "cptheme guard name");
+    }
+
+    /** 0.9.7-r6: all policies/modes default to SETTING_USER (1); S1/S2 auto still syncs main map with car night. */
+    static void autoFollowsCar() {
+        int auto = CpAppearance.POLICY_AUTO;
+        for (int mode = CarPlayPolicy.S0; mode <= CarPlayPolicy.S2; mode++) {
+            boolean managed = mode != CarPlayPolicy.S0;
+            check(CpAppearance.settingForPolicy(auto, "", mode) == CpAppearance.SETTING_USER
+                    && CpAppearance.settingForPolicy(auto, null, mode) == CpAppearance.SETTING_USER
+                    && CpAppearance.settingForPolicy(CpAppearance.POLICY_LIGHT, "", mode) == CpAppearance.SETTING_USER
+                    && CpAppearance.settingForPolicy(CpAppearance.POLICY_DARK, "", mode) == CpAppearance.SETTING_USER
+                    && CpAppearance.settingForPolicy(auto, "0", mode) == CpAppearance.SETTING_AUTO
+                    && CpAppearance.settingForPolicy(auto, "1", mode) == CpAppearance.SETTING_USER
+                    && CpAppearance.settingForPolicy(auto, "2", mode) == CpAppearance.SETTING_ALWAYS,
+                    "unified USER default + bench overrides in mode " + mode);
+            check(CarPlayPolicy.syncsMainMap(auto, mode) == managed
+                    && CarPlayPolicy.syncsMainMap(CpAppearance.POLICY_LIGHT, mode)
+                    && CarPlayPolicy.syncsMainMap(CpAppearance.POLICY_DARK, mode), "main map sync in mode " + mode);
+            // Day 0 -> light, night 1 -> dark; light/dark pins ignore the car.
+            check(CpAppearance.effectiveNight(0, auto) == 0 && CpAppearance.effectiveNight(1, auto) == 1
+                    && CpAppearance.effectiveNight(1, CpAppearance.POLICY_LIGHT) == 0
+                    && CpAppearance.effectiveNight(0, CpAppearance.POLICY_DARK) == 1, "car night mapping");
+        }
+        CpAppearance.sessionMode(CarPlayPolicy.S1);
+        check(CpAppearance.managesAuto() && CpAppearance.currentSessionMode() == CarPlayPolicy.S1, "S1 managesAuto");
+        int[] r = CpAppearance.resolve(0, "auto", "");
+        check(r[0] == auto && r[1] == 0 && r[2] == CpAppearance.SETTING_USER, "S1 auto day resolves light/USER");
+        r = CpAppearance.resolve(1, "", "");
+        check(r[1] == 1 && r[2] == CpAppearance.SETTING_USER, "S1 auto night resolves dark/USER");
+        CpAppearance.sessionMode(CarPlayPolicy.S0);
+        check(!CpAppearance.managesAuto(), "S0 does not manage auto");
+        r = CpAppearance.resolve(1, "auto", "");
+        check(r[1] == 1 && r[2] == CpAppearance.SETTING_USER, "S0 auto keeps the stock USER setting");
+        CpAppearance.sessionMode(7);
+        check(CpAppearance.settingForPolicy(auto, "") == CpAppearance.SETTING_USER, "unknown mode is S0");
+        CpAppearance.sessionMode(CarPlayPolicy.S0);
+    }
+
+    public static void main(String[] args) throws Exception {
+        File root = Files.createTempDirectory("cp-policy").toFile();
+        File climate = new File(root, "cpclimate.on"), theme = new File(root, "cptheme.on"), dir = new File(root, "files");
+        check(climate.createNewFile() && theme.createNewFile() && dir.mkdir(), "flags");
+        DanpungClimate.carplayOverride = 1;
+        try {
+            if (args.length == 1 && "--layout-only".equals(args[0])) {
+                layoutRows(climate, theme, dir);
+                System.out.println("DCP2/VS layout rows: " + assertions + " checks");
+                return;
+            }
+            modeTable();
+            encodeBytes();
+            check(CpAppearance.settingForPolicy(CpAppearance.POLICY_LIGHT, "") == CpAppearance.SETTING_USER
+                    && CpAppearance.settingForPolicy(CpAppearance.POLICY_DARK, "") == CpAppearance.SETTING_USER
+                    && CpAppearance.settingForPolicy(CpAppearance.POLICY_AUTO, "") == CpAppearance.SETTING_USER,
+                    "phone setting defaults unified to SETTING_USER (1)");
+            autoFollowsCar();
+            models(climate, theme);
+            refreshAndEvents(climate, theme, dir);
+            diplayProperties(climate, theme, dir);
+            layoutRows(climate, theme, dir);
+            standardGuard(climate, theme, dir);
+            propertyNames();
+        } finally {
+            DanpungClimate.carplayOverride = -1;
+            DanpungClimate.resetStdGuardForTest();
+        }
+        System.out.println("S0/S1/S2 for neev/ax1/nx4/ceev, DCP2 bytes, DiPlay properties, policy dedup and uiSync events, S1 guard: "
+                + assertions + " checks");
+    }
+}

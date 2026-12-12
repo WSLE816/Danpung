@@ -1,0 +1,19 @@
+{
+  "platform": "Ubuntu 24.04 aarch32 cross-build on x86_64",
+  "packages_sha256": {
+    "openjdk-17-jre-headless_17.0.20.1+1-1~24.04_amd64.deb": "3b84d1e08916b8dd3349c8f50c611df3cd70e5da09fe01d94491333076b68895",
+    "cpp-13-arm-linux-gnueabi_13.3.0-6ubuntu2~24.04cross1_amd64.deb": "6e81cc7bcbf70d88bbb517eabb677aeee6f67f5595e2461f896febf2a3251cae",
+    "binutils-arm-linux-gnueabi_2.42-4ubuntu2.10_amd64.deb": "72051caaa3821afcc72a57c17dbd993ac5158cd85b7aa37070a3dabd58b4685e",
+    "android-18_r03.zip": "166ae9cf299747a5faa8f04168f0ee47cd7466a975d8b44acaaa62a43e767568",
+    "zig-x86_64-linux-0.17.1.tar.xz": "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
+    "enjarify_1.0.3-5_all.deb": "bb3ab410602dfb75a8e06cde9a3cfac27867aa611d2e09f1e3a8e1d65adf4aa3"
+  },
+  "files_sha256": {
+    "cc1 (arm-linux-gnueabi GCC 13)": "5130e53fd9524bcf5f45efc61d1d2069aeda391610271b3b2b7ca03c877e0d22",
+    "arm-linux-gnueabi-as": "7e08929739ee05e5d95bbcfdd740e8674c244c3c762aaed12df05c47c022e2e8",
+    "arm-linux-gnueabi-ld.bfd": "433af8ba12d26bee6b9c8c638a570a1ba02c05c0eaace6cdadf1f665b25a99a0",
+    "smali-2.5.2.git2771eae.jar": "786c6dde8c1d0d20d25d3fefca564add4d9e88b5e5cfe73fad2ceeb53466dbe0",
+    "baksmali-2.5.2.git2771eae.jar": "44f430d8f3e05e6c9f044190c946e7873768f7d5981608c30d8e67564fbf4ff5",
+    "dexlib2-2.5.2.git2771eae.jar": "0c09465b2264180f2d52d21c0b5aab6c407a4d8fa8fd8dbade68cf50c39b4bd5"
+  }
+}

@@ -1,0 +1,768 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! DCore·DiPO·GPM 생산자가 기록하는 실차 진단의 고정 필드와 허용 범위.
+
+use std::collections::BTreeSet;
+
+type Fields<'a> = std::str::Split<'a, char>;
+
+fn field<'a>(words: &mut Fields<'a>, name: &str) -> Option<&'a str> {
+    let (key, value) = words.next()?.split_once('=')?;
+    (key == name).then_some(value)
+}
+
+fn number(raw: &str, min: i32, max: i32) -> bool {
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    !digits.is_empty()
+        && digits.bytes().all(|c| c.is_ascii_digit())
+        && (!digits.starts_with('0') || raw == "0")
+        && raw.parse::<i32>().is_ok_and(|n| (min..=max).contains(&n))
+}
+
+fn number64(raw: &str, min: i64, max: i64) -> bool {
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    !digits.is_empty()
+        && digits.len() <= 10
+        && digits.bytes().all(|c| c.is_ascii_digit())
+        && (!digits.starts_with('0') || raw == "0")
+        && raw.parse::<i64>().is_ok_and(|n| (min..=max).contains(&n))
+}
+
+fn pair(raw: &str, separator: char, min: i32, max: i32) -> bool {
+    raw.split_once(separator)
+        .is_some_and(|(a, b)| number(a, min, max) && number(b, min, max))
+}
+
+fn mask(raw: &str) -> bool {
+    raw.strip_prefix("0x").is_some_and(|hex| {
+        !hex.is_empty()
+            && hex.len() <= 16
+            && (hex == "0" || !hex.starts_with('0'))
+            && hex
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    })
+}
+
+fn hex_code(raw: &str, max_digits: usize) -> bool {
+    raw.strip_prefix("0x").is_some_and(|hex| {
+        !hex.is_empty()
+            && hex.len() <= max_digits
+            && hex
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    })
+}
+
+/// d_climate.probe에는 태그 접두어 없이 동일한 한 줄이 저장된다.
+pub(crate) fn climate_probe(raw: &str) -> bool {
+    let mut w = raw.split(' ');
+    if field(&mut w, "v") != Some("1")
+        || !field(&mut w, "abi").is_some_and(mask)
+        || !matches!(field(&mut w, "backend"), Some("usm" | "bcm_vr" | "none"))
+    {
+        return false;
+    }
+    for key in ["usm_opt", "usm_st", "bcm_opt", "bcm_st"] {
+        let Some(raw) = field(&mut w, key) else {
+            return false;
+        };
+        let mut values = raw.split(',');
+        if !(0..4).all(|_| values.next().is_some_and(|v| number(v, i32::MIN, i32::MAX)))
+            || values.next().is_some()
+        {
+            return false;
+        }
+    }
+    let Some(vr_raw) = field(&mut w, "vr_opt") else {
+        return false;
+    };
+    let vr_parts: Vec<_> = vr_raw.split(',').collect();
+    if !(1..=2).contains(&vr_parts.len())
+        || !vr_parts
+            .iter()
+            .all(|v| number(v, i32::MIN, i32::MAX))
+        || !field(&mut w, "caps").is_some_and(mask)
+    {
+        return false;
+    }
+    let Some(write) = field(&mut w, "last_wr") else {
+        return false;
+    };
+    let mut parts = write.split(',');
+    let mut next = || parts.next().unwrap_or("");
+    number(next(), -1, 3)
+        && number(next(), -1, 8)
+        && next().strip_prefix("0x").is_some_and(|hex| {
+            hex.len() == 4
+                && hex
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        })
+        && number(next(), i32::MIN, i32::MAX)
+        && number(next(), i32::MIN, i32::MAX)
+        && number(next(), 0, 99999)
+        && parts.next().is_none()
+        && matches!(field(&mut w, "fb"), Some("0" | "1"))
+        && w.next().is_none()
+}
+
+fn geometry(w: &mut Fields<'_>) -> bool {
+    field(w, "dm")
+        .and_then(|v| v.split_once('@'))
+        .is_some_and(|(size, dpi)| pair(size, 'x', 0, 9999) && number(dpi, 0, 999))
+        && field(w, "sv")
+            .and_then(|v| v.split_once('@'))
+            .is_some_and(|(size, offset)| {
+                pair(size, 'x', 0, 9999) && pair(offset, ',', -9999, 9999)
+            })
+        && field(w, "parent").is_some_and(|v| pair(v, 'x', 0, 9999))
+        && field(w, "lp").is_some_and(|v| pair(v, ',', -9999, 9999))
+        && matches!(field(w, "wide"), Some("0" | "1"))
+        && matches!(field(w, "fix"), Some("0" | "1" | "null"))
+}
+
+fn touch(w: &mut Fields<'_>, has_seq: bool) -> bool {
+    match field(w, "kind") {
+        Some("ev") if has_seq => {
+            matches!(field(w, "act"), Some("0" | "1"))
+                && field(w, "raw").is_some_and(|v| pair(v, ',', -9999, 9999))
+                && field(w, "out").is_some_and(|v| pair(v, ',', 0, 9999))
+                && field(w, "den").is_some_and(|v| pair(v, 'x', 0, 9999))
+                && field(w, "off").is_some_and(|v| pair(v, ',', -9999, 9999))
+        }
+        Some("sum") => match w.next() {
+            Some(first) if has_seq && first.starts_with("n=") => {
+                first
+                    .strip_prefix("n=")
+                    .is_some_and(|v| number(v, 0, 99999999))
+                    && ["raw_min", "raw_max"]
+                        .iter()
+                        .all(|k| field(w, k).is_some_and(|v| pair(v, ',', -9999, 9999)))
+                    && ["out_min", "out_max"]
+                        .iter()
+                        .all(|k| field(w, k).is_some_and(|v| pair(v, ',', 0, 9999)))
+                    && field(w, "den").is_some_and(|v| pair(v, 'x', 0, 9999))
+                    && field(w, "clamp").is_some_and(|v| number(v, 0, 99999999))
+            }
+            Some(first) if first.starts_with("count=") => {
+                first
+                    .strip_prefix("count=")
+                    .is_some_and(|v| number(v, 0, 99999999))
+                    && ["min_x", "max_x", "min_y", "max_y"]
+                        .iter()
+                        .all(|k| field(w, k).is_some_and(|v| number(v, -9999, 9999)))
+                    && field(w, "rail_hits").is_some_and(|v| number(v, 0, 99999999))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+const SAFE_COUNTER_KEYS: &[&str] = &["titles", "phone_titles", "title_cnt", "title_len"];
+
+fn forbidden_key(key: &str) -> bool {
+    if SAFE_COUNTER_KEYS.contains(&key) {
+        return false;
+    }
+    const EXACT: &[&str] = &[
+        "pi", "mac", "bssid", "ssid", "psk", "vin", "uuid", "phone", "tel", "dial", "name",
+        "title", "artist", "album", "song", "track", "road", "dest", "label", "serial", "imei",
+        "imsi", "iccid", "token", "secret", "passwd", "password", "addr", "address", "ip",
+    ];
+    EXACT.contains(&key)
+        || [
+            "ssid", "psk", "pass", "mac", "bssid", "vin", "uuid", "phone", "title", "artist",
+            "album", "song", "road", "dest", "pair", "serial", "token", "secret", "addr",
+        ]
+        .iter()
+        .any(|sub| key.contains(sub))
+}
+
+fn safe_enum_value(val: &str) -> bool {
+    matches!(
+        val,
+        "auto"
+            | "bottom"
+            | "left"
+            | "right"
+            | "top"
+            | "light"
+            | "dark"
+            | "on"
+            | "off"
+            | "true"
+            | "false"
+            | "null"
+            | "none"
+            | "cp"
+            | "aa"
+            | "other"
+            | "stock"
+            | "stocknavi"
+            | "rewind"
+            | "usm"
+            | "bcm_vr"
+            | "ev"
+            | "sum"
+            | "ok"
+            | "fail"
+            | "err"
+            | "wired"
+            | "wireless"
+            | "s0"
+            | "s1"
+            | "s2"
+            | "S0"
+            | "S1"
+            | "S2"
+            | "height"
+            | "width"
+            | "Height"
+            | "Width"
+            | "normal"
+            | "large"
+            | "compact"
+            | "stepper"
+            | "stock_displays0"
+            | "neev_kr"
+            | "ax1_kr"
+            | "nx4_kr"
+            | "ceev_kr"
+            | "dcore"
+            | "legacy"
+            | "ready"
+            | "waiting"
+            | "guarded"
+            | "unavailable"
+            | "unobserved"
+            | "active"
+            | "idle"
+            | "ended"
+            | "stopped"
+            | "timeout"
+            | "denied"
+            | "locked"
+    )
+}
+
+fn hex_allowed_key(key: &str) -> Option<usize> {
+    if matches!(
+        key,
+        "abi" | "caps" | "mask" | "flags" | "bits" | "feat" | "features"
+    ) {
+        Some(16)
+    } else if matches!(
+        key,
+        "m" | "method" | "op_mask" | "code" | "cmd" | "msg" | "ev" | "status" | "err" | "id_mask"
+    ) {
+        Some(8)
+    } else {
+        None
+    }
+}
+
+fn safe_typed_value(key: &str, val: &str) -> bool {
+    if val.is_empty() || val.len() > 64 {
+        return false;
+    }
+    if SAFE_COUNTER_KEYS.contains(&key) {
+        return number64(val, 0, 9_999_999);
+    }
+    if safe_enum_value(val) || number64(val, -2_147_483_648, 2_147_483_647) {
+        return true;
+    }
+    if let Some(max_hex) = hex_allowed_key(key) {
+        if hex_code(val, max_hex) {
+            return true;
+        }
+    }
+    // Bounded integer tuples/geometries such as 1920x720@160, 1200x720@80,0, 1800x1080, 2,1,0,0.
+    if val
+        .bytes()
+        .any(|b| matches!(b, b'x' | b',' | b'/' | b'@' | b';'))
+    {
+        let parts: Vec<_> = val.split(['x', ',', '/', '@', ';']).collect();
+        if (2..=8).contains(&parts.len())
+            && parts.iter().all(|p| number(p, -999_999, 9_999_999))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Zero-PII typed `v=<expected> <key>=<val>...` record validator.
+pub(crate) fn typed_versioned_fields(text: &str, expected_version: Option<&str>) -> bool {
+    if text.is_empty()
+        || text.len() > 480
+        || !super::shared::canon(text.as_bytes())
+        || super::shared::private_detail_identity(text.as_bytes())
+        || super::shared::private_network_text(&text.as_bytes().to_ascii_lowercase())
+    {
+        return false;
+    }
+    let mut words = text.split(' ');
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let Some(ver) = first.strip_prefix("v=") else {
+        return false;
+    };
+    if let Some(exp) = expected_version {
+        if ver != exp {
+            return false;
+        }
+    } else if !number(ver, 1, 9) {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    let mut count = 0usize;
+    for word in words {
+        let Some((key, val)) = word.split_once('=') else {
+            return false;
+        };
+        if key.is_empty()
+            || key.len() > 24
+            || !key.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.'))
+            || key == "v"
+            || forbidden_key(key)
+            || !seen.insert(key)
+            || !safe_typed_value(key, val)
+        {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 1
+}
+
+const MEDIA_V3_REQUIRED: &[&str] = &["src", "hook", "changed", "kind", "input"];
+
+fn media_v3_valid(fields: &str) -> bool {
+    typed_versioned_fields(fields, Some("3"))
+        && MEDIA_V3_REQUIRED.iter().all(|req| {
+            fields
+                .split(' ')
+                .any(|tok| tok.split_once('=').is_some_and(|(k, _)| k == *req))
+        })
+}
+
+fn media_v3_legacy_parity(fields: &[u8]) -> bool {
+    super::shared::fixed_fields(
+        b"v:3:3 src:1:2 raw_src:-1:2 changed:0:1 active:0:1 state:-1:4 has_pos:0:1 dur_ok:0:1 key_ms:-1:99999 kind:0:4 why:0:18 input:0:1 auto:0:1 keys:0:999999 titles:0:999999",
+        fields,
+    ) || super::shared::fixed_fields(
+        b"v:3:3 src:1:2 raw_src:-1:2 changed:0:1 active:0:1 state:-1:4 has_pos:0:1 dur_ok:0:1 key_ms:-1:99999 kind:0:4 why:0:18 input:0:1 auto:0:1 keys:0:999999 titles:0:999999 dir:0:2 phone_titles:0:999999",
+        fields,
+    )
+}
+
+pub(crate) fn media_v3_bytes(msg: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(msg) else {
+        return false;
+    };
+    text.strip_prefix("media ").is_some_and(|fields| {
+        media_v3_valid(fields) || media_v3_legacy_parity(fields.as_bytes())
+    })
+}
+
+/// Normalizes single-line or multi-line `key=val` post-mortem bridge snapshots for `sysinfo.txt`.
+pub(crate) fn typed_kv_record(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_matches(|c| c == '\n' || c == '\r');
+    if trimmed.is_empty() || trimmed.len() > 1024 || trimmed.contains('\r') {
+        return None;
+    }
+    let joined = if trimmed.contains('\n') {
+        let lines: Vec<_> = trimmed.split('\n').collect();
+        if lines.len() > 32 || lines.iter().any(|l| l.is_empty() || l.contains(' ')) {
+            return None;
+        }
+        lines.join(" ")
+    } else {
+        trimmed.to_owned()
+    };
+    let fields = joined
+        .split_once(' ')
+        .and_then(|(first, rest)| (!first.contains('=') && rest.starts_with("v=")).then_some(rest))
+        .unwrap_or(joined.as_str());
+    typed_versioned_fields(fields, None).then(|| fields.to_owned())
+}
+
+pub(crate) fn media_ring_row(raw: &str) -> Option<String> {
+    let row = raw.trim_end_matches('\n');
+    if row.contains('\r') || row.is_empty() || row.len() > 480 {
+        return None;
+    }
+    let fields = row.strip_prefix("media ").unwrap_or(row);
+    media_v3_valid(fields).then(|| fields.to_owned())
+}
+
+/// Validates structured `<name> v=<1..9> ...` (or `v=<1..9> ...`) records on `DanpungClimate`,
+/// `DanpungTheme`, and `DanpungExistingAp` while rejecting free-text log lines.
+pub(crate) fn structured_tag_line(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+    if !matches!(
+        tag,
+        b"DanpungClimate" | b"DanpungTheme" | b"DanpungExistingAp"
+    ) {
+        return None;
+    }
+    let text = std::str::from_utf8(body).ok()?.trim_start_matches(' ');
+    if text.is_empty() || text.len() > 480 || text.starts_with("cpuisync v=1 ") {
+        return None;
+    }
+    if text.starts_with("v=") {
+        return typed_versioned_fields(text, None).then(|| text.as_bytes().to_vec());
+    }
+    let (name, fields) = text.split_once(' ')?;
+    if let Some(version) = lossless_probe_version(name.as_bytes()) {
+        return lossless_fields(name.as_bytes(), version, fields).then(|| text.as_bytes().to_vec());
+    }
+    if name.is_empty()
+        || name.len() > 24
+        || !name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        || forbidden_key(name)
+    {
+        return None;
+    }
+    typed_versioned_fields(fields, None).then(|| text.as_bytes().to_vec())
+}
+
+// These infrequent appearance/bridge measurements must survive boot bursts. Their version
+// and typed values are checked before either stream grants the budget exemption.
+pub(super) const LOSSLESS_V1: &[&[u8]] = &[b"cpdim", b"cpnight_tx", b"cptheme_neg", b"climbridge"];
+pub(super) const LOSSLESS_V2: &[&[u8]] = &[b"cpinfo_appear", b"cpappear", b"cpuisync"];
+
+pub(crate) fn lossless_probe_version(name: &[u8]) -> Option<&'static str> {
+    if LOSSLESS_V1.contains(&name) {
+        Some("1")
+    } else if LOSSLESS_V2.contains(&name) {
+        Some("2")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn lossless_probe_candidate(tag: &[u8], body: &[u8]) -> bool {
+    strip_diagnostic_envelope(tag, body).is_some_and(|(name, fields)| {
+        lossless_probe_version(name).is_some()
+            && !(name == b"cpuisync" && fields.starts_with(b"v=1 "))
+    })
+}
+
+fn metric(w: &mut Fields<'_>, key: &str, min: i64, max: i64) -> bool {
+    field(w, key).is_some_and(|v| number64(v, min, max))
+}
+
+fn lossless_fields(name: &[u8], version: &str, text: &str) -> bool {
+    let Some((head, payload)) = text.split_once(' ') else { return false };
+    if head.strip_prefix("v=") != Some(version) {
+        return false;
+    }
+    let mut w = payload.split(' ');
+    let gen_max = i64::from(u32::MAX);
+    let status = (i64::from(i32::MIN), i64::from(i32::MAX));
+    let valid = match name {
+        b"cpappear" if payload.starts_with("gen=") => {
+            // Appearance::tick packs a local monotonically increasing request counter
+            // into the ticket. Only this exact record may export the word "serial".
+            metric(&mut w, "gen", 0, gen_max) && metric(&mut w, "why", 1, 4)
+                && metric(&mut w, "target", 0, 3) && metric(&mut w, "mode", 0, 1)
+                && metric(&mut w, "setting", 0, 2) && metric(&mut w, "serial", 1, i64::from(u32::MAX >> 6))
+                && metric(&mut w, "status", status.0, status.1)
+        }
+        b"cpnight_tx" if payload.starts_with("gen=") => {
+            metric(&mut w, "gen", 0, gen_max) && metric(&mut w, "sess", 0, 1)
+                && metric(&mut w, "arg", 0, 1) && metric(&mut w, "rc", status.0, status.1)
+                && metric(&mut w, "mode", 0, 2) && metric(&mut w, "pol", 0, 2)
+        }
+        b"cpinfo_appear" if payload.starts_with("gen=") => {
+            metric(&mut w, "gen", 0, gen_max) && metric(&mut w, "mode", 0, 2)
+                && metric(&mut w, "root_nm", -1, 1)
+                && ["c_ui", "c_map", "k_ui", "k_map"].iter().all(|k| {
+                    field(&mut w, k).and_then(|s| s.split_once('/'))
+                        .is_some_and(|(m, s)| number(m, -1, 1) && number(s, -1, 2))
+                })
+                && ["stock_nm", "stock_ad"].iter().all(|k| {
+                    field(&mut w, k).is_some_and(|s| matches!(s, "-10" | "-1" | "0" | "1" | "99") || number(s, 10, 89))
+                })
+                && metric(&mut w, "src", 0, 1)
+        }
+        b"climbridge" => match field(&mut w, "side") {
+            Some("binder") => {
+                matches!(field(&mut w, "stage"), Some("start" | "listeners" | "caps" | "hello" | "served" | "closed"))
+                    && metric(&mut w, "rc", -1, 0)
+                    && field(&mut w, "ms").is_some_and(|s| s == "0" || (!s.starts_with('0')
+                        && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<i64>().is_ok()))
+                    && metric(&mut w, "n", 0, i64::from(i32::MAX))
+            }
+            Some("dcore") if w.clone().next().is_some_and(|s| s.starts_with("stage=")) => {
+                matches!(field(&mut w, "stage"), Some("off" | "retry" | "hello" | "waiting" | "spawn"))
+                    && metric(&mut w, "rc", -1, 0) && metric(&mut w, "n", 0, gen_max)
+            }
+            Some("dcore") => {
+                let event = field(&mut w, "ev");
+                metric(&mut w, "role", 1, 2) && matches!((event, field(&mut w, "why")),
+                    (Some("hello_ok"), Some("0")) | (Some("reject"), Some("no_start" | "no_list" | "uid"
+                        | "dup_row" | "cmdline" | "ppid" | "not_zygote" | "start_changed")))
+            }
+            _ => false,
+        },
+        _ => return typed_versioned_fields(text, Some(version)),
+    };
+    valid && w.next().is_none()
+}
+
+pub(crate) fn strip_diagnostic_envelope<'a>(tag: &'a [u8], body: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+    let mut b = super::shared::trim_start(body);
+    b = b.strip_prefix(b"[AirPlay] ").unwrap_or(b);
+    b = b.strip_prefix(b"### ").unwrap_or(b);
+    // src=cp can also be a typed field in the record itself. Once the producer
+    // name is present, validate the entire body including any trailing text.
+    if b.starts_with(b"v=") && lossless_probe_version(tag).is_some() {
+        return Some((tag, b));
+    }
+    if let Some(sep) = b.iter().position(|&c| c == b' ') {
+        if lossless_probe_version(&b[..sep]).is_some() {
+            return Some((&b[..sep], &b[sep + 1..]));
+        }
+    }
+    let mut matched = false;
+    for lead in [b"src=aa ".as_slice(), b"src=cp ", b"src=stocknavi "] {
+        if let Some(rest) = b.strip_prefix(lead) {
+            b = rest;
+            matched = true;
+            break;
+        }
+    }
+    if !matched {
+        for prefix in [b" src=aa ".as_slice(), b" src=cp ", b" src=stocknavi ", b"[AirPlay] "] {
+            if let Some(pos) = b.windows(prefix.len()).position(|w| w == prefix) {
+                b = &b[pos + prefix.len()..];
+                break;
+            }
+        }
+    }
+    while b.first() == Some(&b' ') {
+        b = &b[1..];
+    }
+    b = b.strip_prefix(b"### ").unwrap_or(b);
+    if b.starts_with(b"v=") {
+        Some((tag, b))
+    } else {
+        let sep = b.iter().position(|&c| c == b' ')?;
+        Some((&b[..sep], &b[sep + 1..]))
+    }
+}
+
+fn media_v2_valid(fields: &[u8]) -> bool {
+    const MEDIA: &[u8] = b"v:2:2 src:1:2 raw_src:-1:2 changed:0:1 active:0:1 state:-1:4 has_pos:0:1 dur_ok:0:1 key_ms:-1:99999 kind:0:4 why:0:18 input:0:1 auto:0:1 keys:0:999999 titles:0:999999";
+    const MEDIA_DIR: &[u8] = b"v:2:2 src:1:2 raw_src:-1:2 changed:0:1 active:0:1 state:-1:4 has_pos:0:1 dur_ok:0:1 key_ms:-1:99999 kind:0:4 why:0:18 input:0:1 auto:0:1 keys:0:999999 titles:0:999999 dir:0:2 phone_titles:0:999999";
+    let spec = if super::shared::has(fields, b" dir=") { MEDIA_DIR } else { MEDIA };
+    super::shared::fixed_fields(spec, fields)
+}
+
+pub(crate) fn media_v2_bytes(body: &[u8]) -> bool {
+    body.strip_prefix(b"media ").is_some_and(media_v2_valid)
+}
+
+pub(crate) fn validated_diagnostic(tag: &[u8], body: &[u8]) -> bool {
+    if tag == b"DanpungMedia" && media_v3_bytes(body) {
+        return true;
+    }
+    if structured_tag_line(tag, body).is_some() {
+        return true;
+    }
+    let Some((name, fields)) = strip_diagnostic_envelope(tag, body) else {
+        return false;
+    };
+    if name == b"media" && fields.starts_with(b"v=2 ") {
+        return tag == b"DanpungMedia" && media_v2_bytes(body);
+    }
+    producer(name, fields) == Some(true)
+}
+
+/// Returns the canonical verified structured probe payload (even if the logcat tag/header is arbitrary),
+/// so `DetailFilter` and `export_line` can scrub any PII in the header while keeping the probe intact.
+pub(crate) fn verified_probe_body(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+    let trimmed = std::str::from_utf8(body).ok()?.trim_start_matches(' ');
+    if trimmed.starts_with("media v=2 ") {
+        return (tag == b"DanpungMedia" && media_v2_bytes(trimmed.as_bytes()))
+            .then(|| trimmed.as_bytes().to_vec());
+    }
+    if trimmed.starts_with("media v=3 ") && media_v3_bytes(trimmed.as_bytes()) {
+        return Some(trimmed.as_bytes().to_vec());
+    }
+    if let Some(row) = structured_tag_line(tag, body) {
+        return Some(row);
+    }
+    if let Some(row) = super::shared::numeric_diagnostic_any_tag(tag, body) {
+        return Some(row);
+    }
+    let (name, fields) = strip_diagnostic_envelope(tag, body)?;
+    if name == b"media" && fields.starts_with(b"v=2 ") {
+        return None;
+    }
+    (producer(name, fields) == Some(true)).then(|| super::shared::cat(&[name, b" ", fields]))
+}
+
+/// 현재 생산자 형식인 경우 모든 필드와 끝을 확인한다. 이전 형식은 기존 필터가 처리한다.
+pub(crate) fn producer(name: &[u8], fields: &[u8]) -> Option<bool> {
+    let text = std::str::from_utf8(fields).ok()?;
+    if let Some(version) = lossless_probe_version(name) {
+        return Some(lossless_fields(name, version, text));
+    }
+    if name == b"climprobe" && text.starts_with("v=1 abi=") {
+        return Some(climate_probe(text));
+    }
+    if name == b"danpung-cpc-admit" {
+        return Some(super::shared::fixed_fields(
+            b"v:1:1 ord:0:2 hook:1:3 ps:0:3 cs:0:2 wl:0:2 ad:0:2 la:0:2 of:0:16 ap:0:16 st:0:10",
+            fields,
+        ));
+    }
+    match name {
+        b"cpdisp" if text.starts_with("v=1 ") => {
+            return Some(typed_versioned_fields(text, Some("1")));
+        }
+        b"aavcfg" if text.starts_with("v=1 ") => {
+            return Some(typed_versioned_fields(text, Some("1")));
+        }
+        b"aadisp" if text.starts_with("v=2 ") => {
+            return Some(typed_versioned_fields(text, Some("2")));
+        }
+        b"aasnap" if text.starts_with("v=1 ") => {
+            return Some(typed_versioned_fields(text, Some("1")));
+        }
+        b"ccbind" if text.starts_with("v=1 ") => {
+            return Some(typed_versioned_fields(text, Some("1")));
+        }
+        b"stockrestore" if text.starts_with("v=1 ") => {
+            return Some(typed_versioned_fields(text, Some("1")));
+        }
+        b"media" if text.starts_with("v=2 ") => return Some(media_v2_valid(fields)),
+        b"media" if text.starts_with("v=3 ") => {
+            return Some(media_v3_valid(text));
+        }
+        b"aaside" => {
+            if !super::shared::canon(fields) {
+                return Some(false);
+            }
+            let mut words = text.split(' ');
+            let Some("1" | "2") = field(&mut words, "v") else {
+                return Some(false);
+            };
+            return Some(
+                field(&mut words, "seq").is_some_and(|v| number(v, 1, 99999999))
+                    && field(&mut words, "why").is_some_and(|v| number(v, 1, 4))
+                    && matches!(field(&mut words, "clim"), Some("0" | "1"))
+                    && field(&mut words, "dpi").is_some_and(|v| number(v, 0, 999))
+                    && words.next().is_none(),
+            );
+        }
+        b"aatouch" if text.starts_with("v=1 kind=") => {
+            if !super::shared::canon(fields) {
+                return Some(false);
+            }
+            let mut words = text.split(' ');
+            let _ = field(&mut words, "v");
+            return Some(touch(&mut words, false) && words.next().is_none());
+        }
+        _ => (),
+    }
+    // 이전 버전의 축약형 숫자 레코드는 기존 필터에서 판독한다.
+    if !super::shared::canon(fields) {
+        return Some(false);
+    }
+    let mut words = text.split(' ');
+    let version = field(&mut words, "v")?;
+    let seq = field(&mut words, "seq")?;
+    words.clone().next()?;
+    let valid = match (name, version) {
+        (b"aadisp", "1") => geometry(&mut words),
+        (b"aatouch", "1") => touch(&mut words, true),
+        (b"aacompact", "1") => {
+            ["vid", "reg", "surf"]
+                .iter()
+                .all(|k| field(&mut words, k).is_some_and(|v| pair(v, 'x', 0, 65535)))
+                && field(&mut words, "dpi").is_some_and(|v| number(v, 0, 65535))
+        }
+        (b"aacompact", "2") => {
+            ["vid", "margin", "reg", "surf", "den"]
+                .iter()
+                .all(|k| field(&mut words, k).is_some_and(|v| pair(v, 'x', 0, 9999)))
+                && ["dpi", "real"]
+                    .iter()
+                    .all(|k| field(&mut words, k).is_some_and(|v| number(v, 0, 999)))
+        }
+        _ => return None,
+    };
+    Some(valid && number(seq, 1, 99999999) && words.next().is_none())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_v3_requires_core_keys_and_aatouch_accepts_both_sum_schemas() {
+        let full_v3 = "v=3 src=2 hook=1 changed=1 active=1 state=1 kind=2 rule=6 why=0 input=1 auto=1 tlen=14 pos_ms=179000 dur_ms=180000 rem_ms=1000 rst_ms=-1 key_ms=-1 touch_ms=-1 keys=0 titles=2 dir=0";
+        assert_eq!(producer(b"media", full_v3.as_bytes()), Some(true));
+        assert_eq!(media_ring_row(&format!("media {full_v3}\n")).as_deref(), Some(full_v3));
+        // Missing mandatory `hook` must be rejected by producer/media_ring_row.
+        let missing_hook = "v=3 src=2 changed=1 active=1 state=1 kind=2 why=0 input=1 auto=1 keys=1 titles=3 dir=1";
+        assert_eq!(producer(b"media", missing_hook.as_bytes()), Some(false));
+        assert!(media_ring_row(missing_hook).is_none());
+
+        // Real DanpungAaSide idle/session-end touch summary (both without seq and with seq) AND periodic n= summary.
+        assert_eq!(
+            producer(b"aatouch", b"v=1 kind=sum count=37 min_x=150 max_x=1905 min_y=300 max_y=1050 rail_hits=1"),
+            Some(true)
+        );
+        assert_eq!(
+            producer(b"aatouch", b"v=1 seq=5 kind=sum count=37 min_x=150 max_x=1905 min_y=300 max_y=1050 rail_hits=1"),
+            Some(true)
+        );
+        assert_eq!(
+            producer(b"aatouch", b"v=1 seq=4 kind=sum n=30 raw_min=0,0 raw_max=1279,719 out_min=0,0 out_max=1919,1079 den=1280x720 clamp=2"),
+            Some(true)
+        );
+        assert_eq!(
+            producer(b"aaside", b"v=2 seq=1 why=4 clim=1 dpi=338"),
+            Some(true)
+        );
+        // DanpungStockCluster stockrestore v=1 (timestamped DanpungLane.note + direct src=stocknavi envelope).
+        assert_eq!(
+            producer(b"stockrestore", b"v=1 seq=1 why=1 tbt=2 type=8 head=90 n=4 age=12"),
+            Some(true)
+        );
+        assert_eq!(
+            producer(b"stockrestore", b"v=1 seq=2 why=2 tbt=3 type=-1 head=0 n=0 age=-1"),
+            Some(true)
+        );
+        assert_eq!(
+            producer(b"stockrestore", b"v=1 seq=3 why=1 road=CANARY"),
+            Some(false)
+        );
+        assert_eq!(
+            validated_diagnostic(
+                b"DanpungLane",
+                b"2026-12-10 09:00:00.100 t=1796860800100 up=12345 src=stocknavi stockrestore v=1 seq=1 why=1 tbt=2 type=8 head=90 n=4 age=12"
+            ),
+            true
+        );
+        assert_eq!(
+            validated_diagnostic(
+                b"DanpungLane",
+                b"src=stocknavi stockrestore v=1 seq=1 why=1 tbt=2 type=8 head=90 n=4 age=12"
+            ),
+            true
+        );
+    }
+}

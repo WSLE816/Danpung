@@ -1,0 +1,982 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![no_std]
+#![allow(non_snake_case)]
+
+#[cfg(not(target_os = "android"))]
+extern crate std;
+
+pub mod admit;
+pub mod appearance;
+#[cfg(test)]
+mod catalog;
+pub mod display;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod grace;
+#[cfg(all(feature = "host-ffi", target_os = "linux", target_pointer_width = "64"))]
+mod host;
+#[cfg(any(target_os = "android", all(target_os = "linux", any(feature = "host-ffi", test))))]
+mod iap2_gate;
+#[cfg(all(target_os = "linux", any(feature = "host-ffi", test)))]
+pub mod iap2_theme;
+pub mod link_v2;
+#[cfg(all(target_os = "linux", any(feature = "host-ffi", test)))]
+pub mod link_worker;
+#[cfg(target_os = "android")]
+mod arm;
+pub mod nav_audio;
+pub mod policy;
+pub mod policy_mailbox;
+pub mod stream_keys;
+
+use core::{
+    cell::UnsafeCell,
+    ffi::c_void,
+    hint,
+    mem::MaybeUninit,
+    ptr::write_volatile,
+    sync::atomic::{compiler_fence, AtomicU32, Ordering},
+};
+use d_climate_wire::{CallerRole, Dcb1, Dcl1, Protocol, HEADER_BYTES, MAX_PAYLOAD};
+use d_kitkat_rt::jni::{
+    find_class, get_env, register_natives, ByteArray, JavaVm, JniEnv, JniError, JniLocalFrameGuard,
+    NativeMethod, JNI_VERSION_1_6,
+};
+const ABI: u32 = d_kitkat_rt::abi_generated::D_MICRO_ABI_VERSION;
+const MAX_FRAME: usize = HEADER_BYTES + MAX_PAYLOAD;
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+mod socket;
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+mod socket {
+    use super::Protocol;
+    pub fn open(_: Protocol) -> i32 {
+        -1
+    }
+    pub fn send_frame(_: i32, _: &[u8], _: i32) -> i32 {
+        -1
+    }
+    pub fn recv_frame(_: Protocol, _: i32, _: &mut [u8], _: i32) -> i32 {
+        -1
+    }
+    pub fn close_fd(_: i32) {}
+}
+
+fn channel(id: i32) -> Option<Protocol> {
+    match id {
+        1 => Some(Protocol::Dcl1),
+        2 => Some(Protocol::Dcb1),
+        _ => None,
+    }
+}
+
+fn valid_frame(proto: Protocol, bytes: &[u8], outgoing: bool) -> bool {
+    match proto {
+        Protocol::Dcl1 => match Dcl1::decode(bytes) {
+            Ok(
+                Dcl1::Hello {
+                    role: CallerRole::Cp,
+                    abi_ver: ABI,
+                    ..
+                }
+                | Dcl1::Sub { .. },
+            ) => outgoing,
+            Ok(Dcl1::Req {
+                deadline_ms: 1..=600,
+                ..
+            }) => outgoing,
+            Ok(Dcl1::Rep { .. } | Dcl1::Evt { .. } | Dcl1::HelloOk { .. }) => !outgoing,
+            Ok(Dcl1::Ping { .. } | Dcl1::Pong { .. } | Dcl1::Bye) => true,
+            _ => false,
+        },
+        Protocol::Dcb1 => match Dcb1::decode(bytes) {
+            Ok(Dcb1::Call { .. }) => !outgoing,
+            Ok(Dcb1::Hello { .. } | Dcb1::Ret { .. } | Dcb1::Lsn { .. }) => outgoing,
+            Err(_) => false,
+        },
+    }
+}
+
+extern "system" fn native_abi_version(_: JniEnv, _: *mut c_void) -> i32 {
+    ABI as i32
+}
+extern "system" fn native_open(_: JniEnv, _: *mut c_void, id: i32) -> i32 {
+    channel(id).map_or(-1, socket::open)
+}
+extern "system" fn native_close(_: JniEnv, _: *mut c_void, fd: i32) {
+    socket::close_fd(fd);
+}
+
+unsafe extern "system" fn native_send(
+    env: JniEnv,
+    _: *mut c_void,
+    id: i32,
+    fd: i32,
+    bytes: *mut c_void,
+    timeout: i32,
+) -> i32 {
+    let Some(proto) = channel(id) else { return -1 };
+    let Ok(_frame) = JniLocalFrameGuard::push(env) else {
+        return -1;
+    };
+    let Ok(array) = ByteArray::open(env, bytes) else {
+        return -1;
+    };
+    let mut buf = [MaybeUninit::<u8>::uninit(); MAX_FRAME];
+    let Some(dst) = buf.get_mut(..array.length() as usize) else {
+        return -1;
+    };
+    let Ok(frame) = array.read(0, dst) else {
+        return -1;
+    };
+    if !valid_frame(proto, frame, true) {
+        return -1;
+    }
+    socket::send_frame(fd, frame, timeout)
+}
+
+unsafe extern "system" fn native_recv(
+    env: JniEnv,
+    _: *mut c_void,
+    id: i32,
+    fd: i32,
+    bytes: *mut c_void,
+    timeout: i32,
+) -> i32 {
+    let Some(proto) = channel(id) else { return -1 };
+    let Ok(_frame) = JniLocalFrameGuard::push(env) else {
+        return -1;
+    };
+    let Ok(array) = ByteArray::open(env, bytes) else {
+        return -1;
+    };
+    let mut buf = [0u8; MAX_FRAME];
+    let size = socket::recv_frame(proto, fd, &mut buf, timeout);
+    if size <= 0 {
+        return size;
+    }
+    let Some(frame) = buf.get(..size as usize) else {
+        return -1;
+    };
+    if valid_frame(proto, frame, false) && array.write(0, frame).is_ok() {
+        size
+    } else {
+        -1
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// 짧은 순수 메모리 임계 구역 전용 스핀 셀. 안에서 시스템 호출·CF 호출을 하지 않는다.
+pub struct Spin<T> {
+    lock: AtomicU32,
+    value: UnsafeCell<T>,
+}
+unsafe impl<T: Send> Sync for Spin<T> {}
+impl<T> Spin<T> {
+    pub const fn new(value: T) -> Self {
+        Self {
+            lock: AtomicU32::new(0),
+            value: UnsafeCell::new(value),
+        }
+    }
+    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        while self.lock.swap(1, Ordering::Acquire) != 0 {
+            hint::spin_loop();
+        }
+        let result = f(unsafe { &mut *self.value.get() });
+        self.lock.store(0, Ordering::Release);
+        result
+    }
+    pub fn try_with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        if self.lock.swap(1, Ordering::Acquire) != 0 {
+            return None;
+        }
+        let result = f(unsafe { &mut *self.value.get() });
+        self.lock.store(0, Ordering::Release);
+        Some(result)
+    }
+}
+
+/// 한 번 쓰고 Release 게시 뒤에는 읽기 전용인 정적 슬롯.
+struct Once<T> {
+    state: AtomicU32,
+    value: UnsafeCell<MaybeUninit<T>>,
+}
+unsafe impl<T: Sync> Sync for Once<T> {}
+impl<T> Once<T> {
+    const fn new() -> Self {
+        Self {
+            state: AtomicU32::new(0),
+            value: UnsafeCell::new(MaybeUninit::uninit()),
+        }
+    }
+    fn init(&self, make: impl FnOnce() -> T) {
+        if self
+            .state
+            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Acquire)
+            .is_ok()
+        {
+            unsafe { (*self.value.get()).write(make()) };
+            self.state.store(2, Ordering::Release);
+        }
+    }
+    fn get(&self) -> Option<&T> {
+        (self.state.load(Ordering::Acquire) == 2)
+            .then(|| unsafe { (*self.value.get()).assume_init_ref() })
+    }
+}
+
+/// `d_danpung_cp::StreamCipher` 수신기와 무패닉 단일 청크 송신 봉인기를 묶은 슬롯 상태.
+struct CipherSlot {
+    reader: d_danpung_cp::StreamCipher,
+    write_key: [u8; 32],
+    write_count: u64,
+}
+
+impl CipherSlot {
+    const fn new() -> Self {
+        Self {
+            reader: d_danpung_cp::StreamCipher::new(),
+            write_key: [0u8; 32],
+            write_count: 0,
+        }
+    }
+
+    fn init(&mut self, keys64: &[u8; 64]) {
+        self.clear();
+        self.reader.init(keys64);
+        if let Some((_, wk)) = keys64.split_first_chunk::<32>() {
+            if let Some(wk32) = wk.first_chunk::<32>() {
+                self.write_key = *wk32;
+            }
+        }
+        self.write_count = 0;
+    }
+
+    fn clear(&mut self) {
+        self.reader.clear();
+        volatile_zero_bytes(&mut self.write_key);
+        unsafe {
+            write_volatile(&mut self.write_count, 0);
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+
+    fn can_seal(&self, frames: usize) -> bool {
+        self.reader.is_active()
+            && u64::try_from(frames)
+                .ok()
+                .and_then(|n| self.write_count.checked_add(n))
+                .is_some()
+    }
+
+    fn seal_frame(&mut self, chunk: &[u8], out: &mut [u8; STREAM_MAX_FRAME]) -> Option<usize> {
+        if !self.reader.is_active() || chunk.len() > STREAM_MAX_PAYLOAD {
+            return None;
+        }
+        let n = chunk.len();
+        let n_u16 = u16::try_from(n).ok()?;
+        let next_count = self.write_count.checked_add(1)?;
+        let head = n_u16.to_le_bytes();
+        *out.first_chunk_mut::<2>()? = head;
+        let after_head = out.get_mut(d_danpung_cp::chacha_poly::HEADER_BYTES..)?;
+        let (body, tail) = after_head.split_at_mut_checked(n)?;
+        for (d, &s) in body.iter_mut().zip(chunk) {
+            *d = s;
+        }
+        let tag =
+            d_danpung_cp::chacha_poly::seal_in_place(&self.write_key, self.write_count, &head, body);
+        *tail.first_chunk_mut::<{ d_danpung_cp::chacha_poly::TAG_BYTES }>()? = tag;
+        self.write_count = next_count;
+        n.checked_add(STREAM_FRAME_OVERHEAD)
+    }
+
+    fn open_frame(&mut self, frame: &[u8], out: &mut [u8]) -> Option<usize> {
+        self.reader.open_frame(frame, out)
+    }
+}
+
+/// 각 스트림 레인(0, 1, 3)의 암호 상태기와 대용량 프레임·평문 스크래치를 `.bss`에 함께 묶는다.
+/// KitKat 128 KiB Dalvik 스레드 스택에 16 KiB 배열을 올리지 않는다.
+struct CipherSlotState {
+    cipher: CipherSlot,
+    frame_buf: [u8; STREAM_MAX_FRAME],
+    plain_buf: [u8; STREAM_MAX_PAYLOAD],
+}
+
+impl CipherSlotState {
+    const fn new() -> Self {
+        Self {
+            cipher: CipherSlot::new(),
+            frame_buf: [0u8; STREAM_MAX_FRAME],
+            plain_buf: [0u8; STREAM_MAX_PAYLOAD],
+        }
+    }
+
+    fn clear(&mut self) {
+        self.cipher.clear();
+        volatile_zero_bytes(&mut self.frame_buf);
+        volatile_zero_bytes(&mut self.plain_buf);
+    }
+}
+
+/// 포트 7135 `UiSyncState`와 입출력·OPACK 역참조 스크래치를 `.bss`에 함께 묶는다.
+struct UiSyncSlot {
+    state: d_danpung_cp::UiSyncState,
+    in_buf: [u8; STREAM_MAX_PAYLOAD],
+    out_buf: [u8; UI_SYNC_OUT_MAX],
+    opack_seen: [u32; d_danpung_cp::opack::MAX_REMEMBERED],
+}
+
+impl UiSyncSlot {
+    const fn new() -> Self {
+        Self {
+            state: d_danpung_cp::UiSyncState::new(),
+            in_buf: [0u8; STREAM_MAX_PAYLOAD],
+            out_buf: [0u8; UI_SYNC_OUT_MAX],
+            opack_seen: [0u32; d_danpung_cp::opack::MAX_REMEMBERED],
+        }
+    }
+
+    fn clear(&mut self) {
+        self.state.clear();
+        volatile_zero_bytes(&mut self.in_buf);
+        volatile_zero_bytes(&mut self.out_buf);
+        for slot in &mut self.opack_seen {
+            unsafe { write_volatile(slot, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
+static MAILBOX: Once<policy_mailbox::PolicyMailbox> = Once::new();
+/// 같은 프로세스 VsChannel에 넘기는 데이터 스트림 키(레인별 2-슬롯).
+pub static KEYS: stream_keys::KeyRing = stream_keys::KeyRing::new();
+static CIPHERS: [Spin<CipherSlotState>; 3] = [
+    Spin::new(CipherSlotState::new()),
+    Spin::new(CipherSlotState::new()),
+    Spin::new(CipherSlotState::new()),
+];
+static UI_SYNC: Spin<UiSyncSlot> = Spin::new(UiSyncSlot::new());
+
+fn cipher_slot(slot: i32) -> Option<&'static Spin<CipherSlotState>> {
+    let index = match slot {
+        0 => 0usize,
+        1 => 1usize,
+        3 => 2usize,
+        _ => return None,
+    };
+    CIPHERS.get(index)
+}
+
+#[inline]
+fn volatile_zero_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        unsafe { write_volatile(b, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+#[inline]
+fn volatile_zero_uninit(buf: &mut [MaybeUninit<u8>]) {
+    for b in buf.iter_mut() {
+        unsafe { write_volatile(b.as_mut_ptr(), 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+/// `ByteArray::read`는 JNI `GetByteArrayRegion`만 호출해 바이트를 복사하며 미초기화 값을 쓰거나 재진입하지 않는다.
+#[inline]
+fn read_bytes_into<'a>(
+    array: &ByteArray,
+    start: i32,
+    dst: &'a mut [u8],
+) -> Result<&'a mut [u8], JniError> {
+    let uninit = unsafe {
+        core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<MaybeUninit<u8>>(), dst.len())
+    };
+    array.read(start, uninit)
+}
+
+pub(crate) fn clear_streams_and_ui_sync() {
+    for slot in &CIPHERS {
+        slot.with(CipherSlotState::clear);
+    }
+    UI_SYNC.with(UiSyncSlot::clear);
+}
+
+/// DiPO Java가 게시한 최신 DCP2 정책 게시소(JNI_OnLoad 이후 존재).
+pub fn mailbox() -> Option<&'static policy_mailbox::PolicyMailbox> {
+    MAILBOX.get()
+}
+
+extern "system" fn native_bind_carplay_core(_: JniEnv, _: *mut c_void) -> i32 {
+    #[cfg(target_os = "android")]
+    {
+        arm::bind_carplay_core()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        1
+    }
+}
+extern "system" fn native_unbind_carplay_core(_: JniEnv, _: *mut c_void) {
+    clear_streams_and_ui_sync();
+    #[cfg(target_os = "android")]
+    arm::unbind_carplay_core();
+}
+
+const POLICY_MAX: usize = 24 + 480;
+
+/// 성공 0, 입력 오류 -1, 게시 경합 -2.
+unsafe extern "system" fn native_sync_carplay_policy(
+    env: JniEnv,
+    _: *mut c_void,
+    frame: *mut c_void,
+) -> i32 {
+    let Some(mailbox) = mailbox() else { return -1 };
+    let Ok(_guard) = JniLocalFrameGuard::push(env) else {
+        return -1;
+    };
+    let Ok(array) = ByteArray::open(env, frame) else {
+        return -1;
+    };
+    let mut buf = [MaybeUninit::<u8>::uninit(); POLICY_MAX];
+    let Some(dst) = usize::try_from(array.length())
+        .ok()
+        .and_then(|n| buf.get_mut(..n))
+    else {
+        return -1;
+    };
+    let Ok(bytes) = array.read(0, dst) else {
+        return -1;
+    };
+    match mailbox.publish(bytes) {
+        Ok(()) => 0,
+        Err(policy_mailbox::PublishError::Invalid(_)) => -1,
+        Err(policy_mailbox::PublishError::Busy) => -2,
+    }
+}
+
+/// 키가 있으면 64(읽기 32 B + 쓰기 32 B)를 복사하고 네이티브 슬롯을 지운다. 없으면 0, 인자 오류는 -1.
+unsafe extern "system" fn native_take_stream_key(
+    env: JniEnv,
+    _: *mut c_void,
+    lane: i32,
+    out: *mut c_void,
+) -> i32 {
+    let Ok(_guard) = JniLocalFrameGuard::push(env) else {
+        return -1;
+    };
+    let Ok(array) = ByteArray::open(env, out) else {
+        return -1;
+    };
+    if array.length() != stream_keys::KEY_BYTES as i32 {
+        return -1;
+    }
+    let mut key = [0u8; stream_keys::KEY_BYTES];
+    let result = match KEYS.take_result(lane, &mut key) {
+        Ok(0) => 0,
+        Ok(result) => {
+            if array.write(0, &key).is_ok() {
+                result
+            } else {
+                -1
+            }
+        }
+        Err(_) => -1,
+    };
+    for b in key.iter_mut() {
+        write_volatile(b, 0);
+    }
+    compiler_fence(Ordering::SeqCst);
+    result
+}
+
+const STREAM_MAX_PAYLOAD: usize = d_danpung_cp::chacha_poly::MAX_PAYLOAD;
+const STREAM_MAX_FRAME: usize = d_danpung_cp::chacha_poly::MAX_FRAME;
+const STREAM_FRAME_OVERHEAD: usize =
+    d_danpung_cp::chacha_poly::HEADER_BYTES + d_danpung_cp::chacha_poly::TAG_BYTES;
+const UI_SYNC_OUT_MAX: usize = 8192;
+
+unsafe extern "system" fn native_stream_cipher_init(
+    env: JniEnv,
+    _: *mut c_void,
+    slot: i32,
+    keys64: *mut c_void,
+) -> i32 {
+    let Some(cipher) = cipher_slot(slot) else {
+        return -1;
+    };
+    if keys64.is_null() {
+        cipher.with(CipherSlotState::clear);
+        return 0;
+    }
+    let Ok(_guard) = JniLocalFrameGuard::push(env) else {
+        return -1;
+    };
+    let Ok(array) = ByteArray::open(env, keys64) else {
+        return -1;
+    };
+    if array.length() != stream_keys::KEY_BYTES as i32 {
+        return -1;
+    }
+    let mut raw = [MaybeUninit::<u8>::uninit(); stream_keys::KEY_BYTES];
+    let rc = if let Ok(bytes) = array.read(0, &mut raw) {
+        if let Some(pair) = bytes.first_chunk::<{ stream_keys::KEY_BYTES }>() {
+            cipher.with(|s| {
+                s.clear();
+                s.cipher.init(pair);
+            });
+            0
+        } else {
+            -1
+        }
+    } else {
+        -1
+    };
+    volatile_zero_uninit(&mut raw);
+    rc
+}
+
+unsafe extern "system" fn native_stream_seal(
+    env: JniEnv,
+    _: *mut c_void,
+    slot: i32,
+    plain: *mut c_void,
+    plain_off: i32,
+    plain_len: i32,
+    out: *mut c_void,
+    out_off: i32,
+) -> i32 {
+    let Some(cipher) = cipher_slot(slot) else {
+        return -1;
+    };
+    if plain_off < 0 || plain_len < 0 || out_off < 0 {
+        return -1;
+    }
+    let Ok(plain_usize) = usize::try_from(plain_len) else {
+        return -1;
+    };
+    let Ok(_guard) = JniLocalFrameGuard::push(env) else {
+        return -1;
+    };
+    let Ok(plain_arr) = ByteArray::open(env, plain) else {
+        return -1;
+    };
+    let Ok(out_arr) = ByteArray::open(env, out) else {
+        return -1;
+    };
+    let Some(plain_end) = plain_off.checked_add(plain_len) else {
+        return -1;
+    };
+    if plain_end > plain_arr.length() {
+        return -1;
+    }
+    let chunks = if plain_usize == 0 {
+        1usize
+    } else {
+        plain_usize.div_ceil(STREAM_MAX_PAYLOAD)
+    };
+    let Some(total_out_usize) = chunks
+        .checked_mul(STREAM_FRAME_OVERHEAD)
+        .and_then(|ov| ov.checked_add(plain_usize))
+    else {
+        return -1;
+    };
+    let Ok(total_out_i32) = i32::try_from(total_out_usize) else {
+        return -1;
+    };
+    let Some(out_end) = out_off.checked_add(total_out_i32) else {
+        return -1;
+    };
+    if out_end > out_arr.length() {
+        return -1;
+    }
+
+    cipher.with(|s| {
+        if !s.cipher.can_seal(chunks) {
+            return -1;
+        }
+        if plain_usize == 0 {
+            let Some(written) = s.cipher.seal_frame(&[], &mut s.frame_buf) else {
+                return -1;
+            };
+            let Some(frame_slice) = s.frame_buf.get(..written) else {
+                return -1;
+            };
+            return if out_arr.write(out_off, frame_slice).is_ok() {
+                total_out_i32
+            } else {
+                -1
+            };
+        }
+
+        let mut rem = plain_usize;
+        let mut r_off = plain_off;
+        let mut w_off = out_off;
+        while rem > 0 {
+            let take = rem.min(STREAM_MAX_PAYLOAD);
+            let Ok(take_i32) = i32::try_from(take) else {
+                return -1;
+            };
+            let Some(plain_dst) = s.plain_buf.get_mut(..take) else {
+                return -1;
+            };
+            let Ok(plain_slice) = read_bytes_into(&plain_arr, r_off, plain_dst) else {
+                volatile_zero_bytes(plain_dst);
+                return -1;
+            };
+            let sealed_len = s.cipher.seal_frame(plain_slice, &mut s.frame_buf);
+            volatile_zero_bytes(plain_slice);
+            let Some(written) = sealed_len else {
+                return -1;
+            };
+            let (Ok(written_i32), Some(frame_slice)) =
+                (i32::try_from(written), s.frame_buf.get(..written))
+            else {
+                return -1;
+            };
+            if out_arr.write(w_off, frame_slice).is_err() {
+                return -1;
+            }
+            let (Some(next_r), Some(next_w), Some(next_rem)) = (
+                r_off.checked_add(take_i32),
+                w_off.checked_add(written_i32),
+                rem.checked_sub(take),
+            ) else {
+                return -1;
+            };
+            r_off = next_r;
+            w_off = next_w;
+            rem = next_rem;
+        }
+        total_out_i32
+    })
+}
+
+unsafe extern "system" fn native_stream_open(
+    env: JniEnv,
+    _: *mut c_void,
+    slot: i32,
+    sealed: *mut c_void,
+    sealed_off: i32,
+    sealed_len: i32,
+    out: *mut c_void,
+    out_off: i32,
+) -> i32 {
+    let Some(cipher) = cipher_slot(slot) else {
+        return -1;
+    };
+    if sealed_off < 0 || out_off < 0 {
+        return -1;
+    }
+    let Ok(sealed_usize) = usize::try_from(sealed_len) else {
+        return -1;
+    };
+    if !(STREAM_FRAME_OVERHEAD..=STREAM_MAX_FRAME).contains(&sealed_usize) {
+        return -1;
+    }
+    let Ok(_guard) = JniLocalFrameGuard::push(env) else {
+        return -1;
+    };
+    let Ok(sealed_arr) = ByteArray::open(env, sealed) else {
+        return -1;
+    };
+    let Ok(out_arr) = ByteArray::open(env, out) else {
+        return -1;
+    };
+    let Some(sealed_end) = sealed_off.checked_add(sealed_len) else {
+        return -1;
+    };
+    if sealed_end > sealed_arr.length() {
+        return -1;
+    }
+
+    cipher.with(|s| {
+        let Some(frame_dst) = s.frame_buf.get_mut(..sealed_usize) else {
+            return -1;
+        };
+        let Ok(frame_bytes) = read_bytes_into(&sealed_arr, sealed_off, frame_dst) else {
+            return -1;
+        };
+        let Some(head) = frame_bytes.first_chunk::<2>() else {
+            return -1;
+        };
+        let n = usize::from(u16::from_le_bytes(*head));
+        if n > STREAM_MAX_PAYLOAD || n.checked_add(STREAM_FRAME_OVERHEAD) != Some(sealed_usize) {
+            return -1;
+        }
+        let Ok(n_i32) = i32::try_from(n) else {
+            return -1;
+        };
+        let Some(out_end) = out_off.checked_add(n_i32) else {
+            return -1;
+        };
+        if out_end > out_arr.length() {
+            return -1;
+        }
+        let Some(plain_dst) = s.plain_buf.get_mut(..n) else {
+            return -1;
+        };
+        let opened = s.cipher.open_frame(frame_bytes, plain_dst);
+        match opened {
+            Some(written) => {
+                let rc = match (plain_dst.get(..written), i32::try_from(written)) {
+                    (Some(src), Ok(w_i32)) if out_arr.write(out_off, src).is_ok() => w_i32,
+                    _ => -1,
+                };
+                volatile_zero_bytes(plain_dst);
+                rc
+            }
+            None => {
+                let _ = out_arr.write(out_off, plain_dst);
+                volatile_zero_bytes(plain_dst);
+                -1
+            }
+        }
+    })
+}
+
+unsafe extern "system" fn native_ui_sync_step(
+    env: JniEnv,
+    _: *mut c_void,
+    op: i32,
+    input: *mut c_void,
+    in_off: i32,
+    in_len: i32,
+    out: *mut c_void,
+) -> i32 {
+    if op == 0 {
+        UI_SYNC.with(|u| u.state.reopen());
+        return 0;
+    }
+    if op != 1 || in_off < 0 || in_len < 0 {
+        return -1;
+    }
+    let Ok(in_usize) = usize::try_from(in_len) else {
+        return -1;
+    };
+    if in_usize > STREAM_MAX_PAYLOAD {
+        return -1;
+    }
+    let Ok(_guard) = JniLocalFrameGuard::push(env) else {
+        return -1;
+    };
+    let Ok(in_arr) = ByteArray::open(env, input) else {
+        return -1;
+    };
+    let Ok(out_arr) = ByteArray::open(env, out) else {
+        return -1;
+    };
+    let Some(in_end) = in_off.checked_add(in_len) else {
+        return -1;
+    };
+    if in_end > in_arr.length() {
+        return -1;
+    }
+    let Ok(out_len) = usize::try_from(out_arr.length()) else {
+        return -1;
+    };
+    if out_len < d_danpung_cp::ui_sync::STEP_HEADER_BYTES {
+        return -1;
+    }
+
+    UI_SYNC.with(|u| {
+        let Some(in_dst) = u.in_buf.get_mut(..in_usize) else {
+            return -1;
+        };
+        let Ok(in_bytes) = read_bytes_into(&in_arr, in_off, in_dst) else {
+            volatile_zero_bytes(in_dst);
+            return -1;
+        };
+        let cap = out_len.min(UI_SYNC_OUT_MAX);
+        let Some(out_slice) = u.out_buf.get_mut(..cap) else {
+            volatile_zero_bytes(in_bytes);
+            return -1;
+        };
+        let step_res = u
+            .state
+            .step_with_scratch(in_bytes, out_slice, &mut u.opack_seen);
+        volatile_zero_bytes(in_bytes);
+        let Ok(written) = step_res else {
+            volatile_zero_bytes(out_slice);
+            return -1;
+        };
+        let rc = match (out_slice.get(..written), i32::try_from(written)) {
+            (Some(reply_bytes), Ok(written_i32)) if out_arr.write(0, reply_bytes).is_ok() => {
+                written_i32
+            }
+            _ => -1,
+        };
+        volatile_zero_bytes(out_slice);
+        rc
+    })
+}
+
+extern "system" fn native_iap2_abi_version(_: JniEnv, _: *mut c_void) -> i32 {
+    ABI as i32
+}
+extern "system" fn native_bind_iap2_session(_: JniEnv, _: *mut c_void) -> i32 {
+    #[cfg(target_os = "android")]
+    {
+        arm::bind_iap2_session()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        1
+    }
+}
+extern "system" fn native_unbind_iap2_session(_: JniEnv, _: *mut c_void) {
+    #[cfg(target_os = "android")]
+    arm::unbind_iap2_session();
+}
+
+
+const CP: &[u8; b"Lkr/danpung/dnative/DCarPlayBridge;\0".len()] =
+    b"Lkr/danpung/dnative/DCarPlayBridge;\0";
+const IAP2: &[u8; b"Lkr/danpung/dnative/DIap2Bridge;\0".len()] =
+    b"Lkr/danpung/dnative/DIap2Bridge;\0";
+
+// 서명표에 직접 들어 있는 문자열을 RegisterNatives에도 넘긴다.
+// 포인터가 없는 행 사이에는 정렬 패딩이 없고 테이블 시작만 4바이트 정렬이다.
+#[repr(C)]
+struct Row<const CLASS: usize, const NAME: usize, const PROTO: usize> {
+    class: [u8; CLASS],
+    name: [u8; NAME],
+    proto: [u8; PROTO],
+}
+
+macro_rules! native_methods {
+    (
+        $cp_fn:ident: [$(($cp:ident, $cp_name:literal, $cp_proto:literal)),+ $(,)?],
+        $ip_fn:ident: [$(($ip:ident, $ip_name:literal, $ip_proto:literal)),+ $(,)?] $(,)?
+    ) => {
+        const CP_ROWS: usize = [$($cp_name.as_slice()),+].len();
+        const IAP2_ROWS: usize = [$($ip_name.as_slice()),+].len();
+        const COUNT: usize = CP_ROWS + IAP2_ROWS;
+        #[repr(C, align(4))]
+        struct Table {
+            magic: [u8; 8],
+            count: u32,
+            size: u32,
+            $($cp: Row<{ CP.len() }, { $cp_name.len() }, { $cp_proto.len() }>,)+
+            $($ip: Row<{ IAP2.len() }, { $ip_name.len() }, { $ip_proto.len() }>,)+
+        }
+        static TABLE: Table = Table {
+            magic: *b"DPJNI01\0",
+            count: COUNT as u32,
+            size: (0usize $(+ CP.len() + $cp_name.len() + $cp_proto.len())+
+                $(+ IAP2.len() + $ip_name.len() + $ip_proto.len())+) as u32,
+            $($cp: Row { class: *CP, name: *$cp_name, proto: *$cp_proto },)+
+            $($ip: Row { class: *IAP2, name: *$ip_name, proto: *$ip_proto },)+
+        };
+        fn $cp_fn() -> [NativeMethod; CP_ROWS] {
+            [$(NativeMethod {
+                name: TABLE.$cp.name.as_ptr().cast(),
+                signature: TABLE.$cp.proto.as_ptr().cast(),
+                function: $cp as *mut c_void,
+            }),+]
+        }
+        fn $ip_fn() -> [NativeMethod; IAP2_ROWS] {
+            [$(NativeMethod {
+                name: TABLE.$ip.name.as_ptr().cast(),
+                signature: TABLE.$ip.proto.as_ptr().cast(),
+                function: $ip as *mut c_void,
+            }),+]
+        }
+    };
+}
+
+// 16행 전체가 한 DPJNI01 표에 연속 수록된다(DCarPlayBridge 13행 + DIap2Bridge 3행).
+native_methods!(
+    carplay_methods: [
+        (native_abi_version, b"nativeAbiVersion\0", b"()I\0"),
+        (native_open, b"nativeOpen\0", b"(I)I\0"),
+        (native_send, b"nativeSend\0", b"(II[BI)I\0"),
+        (native_recv, b"nativeRecv\0", b"(II[BI)I\0"),
+        (native_close, b"nativeClose\0", b"(I)V\0"),
+        (native_bind_carplay_core, b"nativeBindCarPlayCore\0", b"()I\0"),
+        (native_unbind_carplay_core, b"nativeUnbindCarPlayCore\0", b"()V\0"),
+        (native_sync_carplay_policy, b"nativeSyncCarPlayPolicy\0", b"([B)I\0"),
+        (native_take_stream_key, b"nativeTakeStreamKey\0", b"(I[B)I\0"),
+        (native_stream_cipher_init, b"nativeStreamCipherInit\0", b"(I[B)I\0"),
+        (native_stream_seal, b"nativeStreamSeal\0", b"(I[BII[BI)I\0"),
+        (native_stream_open, b"nativeStreamOpen\0", b"(I[BII[BI)I\0"),
+        (native_ui_sync_step, b"nativeUiSyncStep\0", b"(I[BII[B)I\0"),
+    ],
+    iap2_methods: [
+        (native_iap2_abi_version, b"nativeAbiVersion\0", b"()I\0"),
+        (native_bind_iap2_session, b"nativeBindIap2Session\0", b"()I\0"),
+        (native_unbind_iap2_session, b"nativeUnbindIap2Session\0", b"()V\0"),
+    ],
+);
+const _: () = assert!(CP_ROWS == 13 && IAP2_ROWS == 3);
+
+/// 포터가 붙인 `$nms1..$nms8` 개명까지 순서대로 찾아 첫 성공 클래스에 등록한다.
+unsafe fn register(env: JniEnv, names: [&core::ffi::CStr; 9], rows: &[NativeMethod]) -> Result<bool, JniError> {
+    for name in names {
+        if let Some(class) = find_class(env, name)? {
+            if register_natives(env, class, rows).is_ok() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+unsafe fn bind(vm: JavaVm) -> Result<(), JniError> {
+    let env = get_env(vm)?;
+    let _frame = JniLocalFrameGuard::push(env)?;
+    let cp = carplay_methods();
+    let iap2 = iap2_methods();
+    // 두 브리지는 서로 다른 프로세스(HKMC_DiPO · Iap2ServerApp)에서만 존재한다.
+    let dipo = register(
+        env,
+        [
+            c"kr/danpung/dnative/DCarPlayBridge",
+            c"kr/danpung/dnative/DCarPlayBridge$nms1",
+            c"kr/danpung/dnative/DCarPlayBridge$nms2",
+            c"kr/danpung/dnative/DCarPlayBridge$nms3",
+            c"kr/danpung/dnative/DCarPlayBridge$nms4",
+            c"kr/danpung/dnative/DCarPlayBridge$nms5",
+            c"kr/danpung/dnative/DCarPlayBridge$nms6",
+            c"kr/danpung/dnative/DCarPlayBridge$nms7",
+            c"kr/danpung/dnative/DCarPlayBridge$nms8",
+        ],
+        &cp,
+    )?;
+    let iap = register(
+        env,
+        [
+            c"kr/danpung/dnative/DIap2Bridge",
+            c"kr/danpung/dnative/DIap2Bridge$nms1",
+            c"kr/danpung/dnative/DIap2Bridge$nms2",
+            c"kr/danpung/dnative/DIap2Bridge$nms3",
+            c"kr/danpung/dnative/DIap2Bridge$nms4",
+            c"kr/danpung/dnative/DIap2Bridge$nms5",
+            c"kr/danpung/dnative/DIap2Bridge$nms6",
+            c"kr/danpung/dnative/DIap2Bridge$nms7",
+            c"kr/danpung/dnative/DIap2Bridge$nms8",
+        ],
+        &iap2,
+    )?;
+    if dipo || iap {
+        Ok(())
+    } else {
+        Err(JniError)
+    }
+}
+
+/// # Safety
+/// Dalvik이 호출하며 vm은 이 스레드의 JavaVM이어야 한다.
+#[no_mangle]
+pub unsafe extern "system" fn JNI_OnLoad(vm: JavaVm, _: *mut c_void) -> i32 {
+    MAILBOX.init(policy_mailbox::PolicyMailbox::default);
+    if bind(vm).is_ok() {
+        JNI_VERSION_1_6
+    } else {
+        -1
+    }
+}

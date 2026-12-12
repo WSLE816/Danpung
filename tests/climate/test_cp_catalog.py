@@ -1,0 +1,156 @@
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tests.core.carplay_host_fixture import compile_host
+
+
+ROOT=Path(__file__).resolve().parents[2]
+JAVA="""package kr.danpung.cpc;
+import java.util.*;
+public class CatalogDump {
+ public static void main(String[] args){
+  byte[] data=CpClimateCatalog.filter(VsData.bytes(VsData.ACCESSORIES),Integer.parseInt(args[0]),Integer.parseInt(args[1]),
+    new HashSet<Long>(),new HashMap<Long,Object>(),new HashSet<Long>(),new HashSet<Long>(),new HashMap<Long,String>());
+  for(Object a:(List<?>)OpackCodec.decode(data)){
+   Map<?,?> ac=(Map<?,?>)a;
+   for(Object s:(List<?>)ac.get("services")){
+    Map<?,?> sv=(Map<?,?>)s;
+    for(Object c:(List<?>)sv.get("characteristics")){
+     Map<?,?> ch=(Map<?,?>)c;
+     Object max=ch.get("maximumValue");
+     System.out.println(ac.get("iid")+" "+sv.get("iid")+" "+ch.get("iid")+" "+
+       (max instanceof Number ? ((Number)max).longValue() : -1)+" "+ch.get("format"));
+    }
+   }
+  }
+ }
+}"""
+
+class CarPlayCatalogTest(unittest.TestCase):
+    def test_generated_catalog_is_current(self):
+        subprocess.run([sys.executable,"-B",str(ROOT/"toolchain/native-features/cp_catalog.py")],check=True)
+
+    def test_ultra_preserves_all_accessories_and_r1_theme_characteristics(self):
+        standard_path = ROOT / "src/kr-cpclimate/data/vspi.bplist"
+        ultra_path = ROOT / "src/kr-cptheme/data/vspi-theme.bplist"
+        r1_path = ROOT / "toolchain/native-recipes/carplay-core/r1/vspi-theme.bplist"
+        standard_data = standard_path.read_bytes()
+        ultra_data = ultra_path.read_bytes()
+        standard = plistlib.loads(standard_data)
+        ultra = plistlib.loads(ultra_data)
+        r1 = plistlib.loads(r1_path.read_bytes())
+
+        for doc in (standard, ultra):
+            self.assertEqual(doc["pluginMapping"], {"Danpung": 0})
+            self.assertEqual(doc["pluginConfigs"][0]["name"], "Danpung")
+
+        standard_items = standard["pluginConfigs"][0]["accessories"]
+        ultra_items = ultra["pluginConfigs"][0]["accessories"]
+        expected_ids = [256, 1280, 512, 1024, 768, 1536, 1792, 2048, 2304, 5888, 4352, 3584]
+        ids = [a["iid"] for a in standard_items]
+        self.assertEqual(ids, expected_ids)
+        self.assertEqual(len(set(ids)), 12)
+        self.assertEqual([a["iid"] for a in ultra_items], expected_ids)
+
+        by_iid = {a["iid"]: a for a in standard_items}
+
+        def char_initials(accessory):
+            return {c["iid"]: c["initialValue"] for s in accessory["services"]
+                    for c in s["characteristics"] if "initialValue" in c}
+
+        c1280 = char_initials(by_iid[1280])
+        self.assertEqual(c1280[1282], "DanpungVersion")
+        self.assertEqual(c1280[1284], "0.9.7-r4")
+        self.assertEqual(c1280[1290], "DanpungBuild")
+        self.assertEqual(c1280[1292], "0.9.7-r4 (Gen5W)")
+        self.assertEqual(c1280[1300], "단풍 (Danpung)")
+
+        c2304 = char_initials(by_iid[2304])
+        self.assertEqual(c2304[2308], "시스템")
+        self.assertEqual(c2304[2319], "미디어")
+
+        c4352 = char_initials(by_iid[4352])
+        self.assertEqual(c4352[4354], "")
+
+        c5888 = char_initials(by_iid[5888])
+        self.assertEqual(c5888, {5890: 151, 5891: 162, 5892: 671, 5893: 1082, 5895: "ko"})
+
+        self.assertEqual(by_iid[512]["version"], "1.00512")
+        self.assertEqual(by_iid[1024]["version"], "1.01024")
+        self.assertEqual(len(by_iid[512]["version"].encode("ascii")), 7)
+        self.assertEqual(len(by_iid[1024]["version"].encode("ascii")), 7)
+        for blob in (standard_data, ultra_data):
+            self.assertEqual(blob.count(b"\x571.00512"), 1)
+            self.assertEqual(blob.count(b"\x571.01024"), 1)
+
+        forbidden = ("LIVI", "LiviVersion", "0.1.0", "LiviVersionBuildDate", "Musik", "DAB", "DAB+")
+
+        def collect_strings(node):
+            if isinstance(node, str):
+                yield node
+            elif isinstance(node, list):
+                for item in node:
+                    yield from collect_strings(item)
+            elif isinstance(node, dict):
+                for k, v in node.items():
+                    yield from collect_strings(k)
+                    yield from collect_strings(v)
+
+        for label, doc in (("standard", standard), ("ultra", ultra)):
+            for text in collect_strings(doc):
+                for bad in forbidden:
+                    self.assertNotIn(bad, text, f"{label} catalog contains {bad!r} in {text!r}")
+                    self.assertNotIn(bad.lower(), text.lower(), f"{label} catalog contains {bad!r} in {text!r}")
+
+        index = ids.index(768)
+        style = ultra_items[index]
+        self.assertEqual(style["version"], "1.1")
+        original, = r1["pluginConfigs"][0]["accessories"]
+        self.assertEqual(style, dict(original, version="1.1"))
+
+        def values(accessory):
+            return [(c["iid"], c["initialValue"]) for s in accessory["services"]
+                    for c in s["characteristics"]]
+
+        self.assertEqual(values(standard_items[index]), [(770, "5Seater")])
+        self.assertEqual(values(style), [(771, "DBX"), (770, "DBX"), (772, "DBX")])
+        # Removing the S2 style override must restore the entire standard document.
+        ultra_items[index] = standard_items[index]
+        self.assertEqual(ultra, standard)
+
+    @unittest.skipUnless(sys.platform=="linux","native CFLite fixture uses the target's Linux file semantics")
+    def test_native_info_and_opack_config_share_each_control_and_range(self):
+        area=ROOT/"src/kr-cpclimate"
+        cc=shutil.which("cc")
+        zig=Path.home()/".cache/danpung/zig/zig-x86_64-linux-0.17.1/zig"
+        if not cc and not zig.is_file():
+            self.skipTest("C compiler for native catalog selector")
+        java=shutil.which("java")
+        if not java:
+            self.skipTest("JDK for OPACK catalog reader")
+        with tempfile.TemporaryDirectory(prefix="dp-caf-") as temp:
+            wd=Path(temp)
+            exe=wd/"native"
+            compile_host(ROOT / "tests/climate/cp_catalog_native.c", exe)
+            harness=wd/"CatalogDump.java";harness.write_text(JAVA,encoding="utf-8")
+            src=area/"java/kr/danpung/cpc"
+            subprocess.run([java,"com.sun.tools.javac.Main","--release","8","-Xlint:-options","-d",str(wd),
+                            *(str(src/(name+".java")) for name in ("VsData","ClimateMap","CpClimateCatalog","OpackCodec")),str(harness)],check=True)
+            full=(1<<22)-1
+            cases=[(0,0),(131071,127),(130975,0),(full,127),(full,0)]+[(1<<n,85) for n in range(22)]
+            for mask,steps in cases:
+                with self.subTest(mask=mask,steps=steps):
+                    args=[str(mask),str(steps)]
+                    selected=plistlib.loads(subprocess.check_output([str(exe),*args],cwd=wd))
+                    items=selected["pluginConfigs"][0]["accessories"]
+                    info="".join(f"{a['iid']} {s['iid']} {c['iid']} {int(c.get('maximumValue',-1))} {c['format']}\n"
+                                 for a in items for s in a["services"] for c in s["characteristics"]).encode()
+                    config=subprocess.check_output([java,"-cp",str(wd),"kr.danpung.cpc.CatalogDump",*args],cwd=wd)
+                    self.assertEqual(info,config)
+                    self.assertIn(b"768 769 770 ",info)

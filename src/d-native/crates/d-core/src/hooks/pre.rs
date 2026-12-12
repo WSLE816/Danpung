@@ -1,0 +1,579 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+
+fn version_ok(text: &str) -> bool {
+    let version = text.split(['-', '+', ' ']).next().unwrap_or("");
+    let mut nums = version.split('.');
+    let parse = |s: &str| {
+        (!s.is_empty() && s.len() <= 6 && s.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| s.parse::<u32>().ok())
+            .flatten()
+    };
+    let Some(major) = nums.next().and_then(parse) else {
+        return false;
+    };
+    let Some(minor) = nums.next().and_then(parse) else {
+        return false;
+    };
+    nums.next()
+        .map_or(Some(0), parse)
+        .is_some_and(|patch| (major, minor, patch) >= (1, 17, 2))
+}
+
+fn refuse(msg: &str) -> io::Error {
+    let _ = quiet(&path("/system/bin/am"))
+        .args([
+            "broadcast",
+            "-a",
+            "com.hkmc.intent.action.TOAST",
+            "-e",
+            "com.hkmc.intent.extra.TOAST_MESSAGE",
+            msg,
+            "--ez",
+            "com.hkmc.intent.extra.TOAST_POPUPSHOWING",
+            "true",
+        ])
+        .status();
+    io::Error::other(msg.to_owned())
+}
+
+fn glob(pattern: &str, text: &str) -> bool {
+    let (p, t) = (pattern.as_bytes(), text.as_bytes());
+    let (mut i, mut j, mut star, mut restart) = (0, 0, None, 0);
+    while j < t.len() {
+        match p.get(i) {
+            Some(b'*') => {
+                star = Some(i);
+                restart = j;
+                i += 1;
+            }
+            Some(c) if *c == b'?' || *c == t[j] => {
+                i += 1;
+                j += 1;
+            }
+            _ => {
+                if let Some(s) = star {
+                    restart += 1;
+                    j = restart;
+                    i = s + 1;
+                } else {
+                    return false;
+                }
+            }
+        }
+    }
+    p[i..].iter().all(|c| *c == b'*')
+}
+fn selectors(meta: &str) -> Option<(&str, &str)> {
+    let (mut in_section, mut found, mut os, mut models, mut id) = (false, false, None, None, None);
+    for raw in meta.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            in_section = line == "[nemesis]";
+            if in_section && found {
+                return None;
+            }
+            found |= in_section;
+        } else if in_section {
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let slot = match k.trim() {
+                "id" => &mut id,
+                "os" => &mut os,
+                "models" => &mut models,
+                _ => continue,
+            };
+            if slot.replace(v.trim()).is_some() {
+                return None;
+            }
+        }
+    }
+    if id != Some("danpung") {
+        return None;
+    }
+    Some((os?, models?))
+}
+fn valid_models(list: &str) -> bool {
+    !list.is_empty()
+        && list.len() <= 255
+        && list.split(',').all(|s| {
+            s == "*_kr"
+                || (s.len() > 3
+                    && s.len() <= 32
+                    && !s.starts_with('_')
+                    && s.ends_with("_kr")
+                    && s.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+        })
+}
+fn admits(
+    product: &str,
+    model: &str,
+    tier: &str,
+    os: &str,
+    models: &str,
+    restriction: Option<&str>,
+) -> bool {
+    if !matches!(tier, "verified" | "compat")
+        || !valid_models(models)
+        || restriction.is_some_and(|s| !valid_models(s))
+        || os.is_empty()
+        || os.len() > 2048
+        || !os.split(',').all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b"._*?".contains(&b))
+        })
+        || !os.split(',').any(|s| glob(s, product))
+    {
+        return false;
+    }
+    let head = product.split('.').next().unwrap_or("");
+    let direct = match head {
+        "NEEV" => "neev_kr",
+        "AX1" => "ax1_kr",
+        "NX4" => "nx4_kr",
+        "CEEV" => "ceev_kr",
+        _ => "",
+    };
+    if matches!(head, "ECOHMC" | "ECOHMCSE" | "HYUNDAI")
+        && !models.split(',').any(|allowed| allowed == model)
+    {
+        return false;
+    }
+    let active = match (head, model) {
+        ("ECOHMC", "neev_kr") | ("ECOHMCSE", "ceev_kr") | ("HYUNDAI", "ax1_kr" | "nx4_kr") => model,
+        ("ECOHMC" | "ECOHMCSE" | "HYUNDAI", _) => return false,
+        (_, "none")
+            if !direct.is_empty()
+                && models.contains(',')
+                && restriction.is_none_or(|r| r.contains(',')) =>
+        {
+            direct
+        }
+        (_, m) if !direct.is_empty() && m != direct => return false,
+        (_, "none" | "unreadable" | "ambiguous" | "") => return false,
+        (_, m) => m,
+    };
+    [Some(models), restriction]
+        .into_iter()
+        .flatten()
+        .all(|set| set.split(',').any(|s| glob(s, active)))
+}
+fn vehicle(pkg: &Path) -> bool {
+    let product = prop::get("ro.build.product").unwrap_or_default();
+    let (model, tier) = crate::ctl::install_vehicle();
+    let restriction = match std::env::var("DANPUNG_ALLOWED_MODELS") {
+        Ok(v) => Some(v),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => return false,
+    };
+    let descriptor = pkg.join("NEMESIS.data");
+    read_text(&descriptor, 65536).is_ok_and(|data| {
+        selectors(&data).is_some_and(|(os, models)| {
+            admits(&product, &model, tier, os, models, restriction.as_deref())
+        })
+    })
+}
+const SYMBOLS: &[&[u8]] = &[
+    b"updateTBTInfo",
+    b"updateTBTSubInfo",
+    b"updateTBTSubInfo2C",
+    b"updateTBTTrapInfo",
+    b"updateTPTurnList",
+    b"updateTPTurnListNew",
+    b"updateTPCrossroadName",
+    b"updateTPFlexibleDestinationName",
+    b"updateLaneInfo",
+    b"updateOperationStatus",
+    b"responseNaviAliveStatus",
+];
+fn cluster_ok() -> bool {
+    [
+        "/system/framework/automotive.odex",
+        "/system/framework/automotive.jar",
+    ]
+    .iter()
+    .any(|p| {
+        fs::read(path(p)).is_ok_and(|b| SYMBOLS.iter().all(|s| b.windows(s.len()).any(|w| w == *s)))
+    })
+}
+fn audit(exe: &Path, role: &str, file: &Path) -> i32 {
+    match quiet(exe)
+        .arg("audit-audio")
+        .arg(role)
+        .arg(file)
+        .status()
+        .ok()
+        .and_then(|s| s.code())
+    {
+        Some(n @ (0 | 20..=23)) => n,
+        _ => 25,
+    }
+}
+fn provider(exe: &Path, role: &str, name: &str) -> i32 {
+    for d in ["/vendor/lib", "/system/lib"] {
+        let file = path(d).join(name);
+        if exists(&file) {
+            return audit(exe, role, &file);
+        }
+    }
+    24
+}
+fn utils(exe: &Path, pkg: &Path) -> i32 {
+    let helper = pkg.join("files/native-porter/carplay-utils-converter/libev6aac.so");
+    let installed = exists(&path("/system/lib/libev6aac.so"));
+    if !exists(&helper) {
+        let rc = provider(exe, "utils", "libCarPlayUtils.so");
+        return if rc == 0 && installed { 23 } else { rc };
+    }
+    if !regular(&helper) {
+        return 23;
+    }
+    let rc = audit(exe, "ev6-helper", &helper);
+    if rc != 0 {
+        return rc;
+    }
+    if ["libCarPlayUtils.so", "libev6aac.so"]
+        .iter()
+        .any(|n| exists(&path("/vendor/lib").join(n)))
+    {
+        return 23;
+    }
+    if installed {
+        let managed = read_text(&path("/data/nemesis/livepatch/pkg/danpung/status"), 65536)
+            .is_ok_and(|s| {
+                s.lines().any(|line| {
+                    let mut f = line.split('\t');
+                    f.next() == Some("/system/lib/libev6aac.so") && f.next() == Some("ok")
+                })
+            });
+        if !managed || provider(exe, "ev6-helper", "libev6aac.so") != 0 {
+            return 23;
+        }
+    }
+    if provider(exe, "utils-ev6-stub", "libCarPlayUtils.so") != 0
+        && (!installed || provider(exe, "utils-ev6-forwarded", "libCarPlayUtils.so") != 0)
+    {
+        return 23;
+    }
+    if provider(exe, "fdk-soft", "libstagefright_soft_aacdec.so") == 0 {
+        0
+    } else {
+        provider(exe, "fdk-bt", "libbt-codec_aac_dec.so")
+    }
+}
+pub(super) fn run() -> io::Result<()> {
+    let version = quiet(&path(NEMESIS))
+        .arg("version")
+        .stdout(Stdio::piped())
+        .output();
+    if !version
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .next()
+                .is_some_and(version_ok)
+        })
+    {
+        return Err(refuse(
+            "단풍 LivePatch 설치에는 NEMESIS 1.17.2 이상과 업데이트 후 재부팅이 필요합니다.",
+        ));
+    }
+    let status = nemesis_status().unwrap_or_default();
+    let header = status.lines().next().unwrap_or("");
+    if !header.split_ascii_whitespace().any(|s| s == "wrapper=1") {
+        return Err(refuse(
+            "단풍 LivePatch 래퍼가 활성화되지 않았습니다. 헤드유닛을 재부팅해주세요.",
+        ));
+    }
+    if header.split_ascii_whitespace().any(|s| s == "safe=1") {
+        println!("단풍 설치 시점에 안전 모드가 켜져 있습니다.");
+    }
+    let pkg = std::env::current_dir()?;
+    if !vehicle(&pkg) {
+        return Err(refuse("펌웨어 버전을 확인해주세요"));
+    }
+    if !cluster_ok() {
+        return Err(refuse(
+            "단풍 계기판 연동 API 11개 심볼을 확인하지 못했습니다.",
+        ));
+    }
+    let tool = pkg.join("bin/lp-danpung");
+    let (utils, opus) = if Dir::open(&pkg.join("bin")).is_ok()
+        && regular(&tool)
+        && fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).is_ok()
+    {
+        (utils(&tool, &pkg), provider(&tool, "opus", "libopus.so"))
+    } else {
+        (25, 25)
+    };
+    Dir::ensure(&path(NATIVE), 0o700)?.atomic(
+        "install",
+        format!("v1 {utils} {opus}\n").as_bytes(),
+        0o600,
+    )?;
+    if (utils, opus) != (0, 0) {
+        return Err(refuse(&format!(
+            "단풍 CarPlay 오디오 공급자 검사 실패 (Utils={utils}, Opus={opus})"
+        )));
+    }
+    let backups = path("/data/nemesis/backup");
+    for name in [
+        "wireless.projection",
+        "projection.tbt",
+        "wireless.carplay.bt",
+        "carplay.wifi.audio",
+        "projection.menu",
+    ] {
+        if exists(&backups.join(name)) {
+            return Err(refuse(&format!(
+                "구형 패키지 {name}의 백업이 남아 있습니다. 순정 복구 후 설치해주세요."
+            )));
+        }
+    }
+    let product = prop::get("ro.build.product").unwrap_or_default();
+    let use_v040 = crate::ctl::tier() == "verified" && product.ends_with(".V040.001.261103");
+    super::porter::activate(&pkg, use_v040)?;
+    dalvik_clean(true, false, false);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn firmware_must_match_both_the_profile_and_active_model() {
+        let models = "neev_kr,ax1_kr,nx4_kr,ceev_kr,*_kr";
+        let os = "*.KOR.*.V039.*,*.KOR.*.V04?.*";
+        let shared = "HYUNDAI.KOR.S5W_M.V039.001.260902";
+        assert!(admits(
+            shared,
+            "ax1_kr",
+            "verified",
+            os,
+            "neev_kr,ax1_kr",
+            None
+        ));
+        assert!(!admits(
+            shared,
+            "nx4_kr",
+            "verified",
+            os,
+            "neev_kr,ax1_kr",
+            Some("nx4_kr")
+        ));
+        assert!(!admits(
+            shared,
+            "nx4_kr",
+            "verified",
+            os,
+            "neev_kr,ax1_kr,*_kr",
+            None
+        ));
+        assert!(admits(shared, "nx4_kr", "verified", os, models, None));
+        for (head, good, bad) in [
+            ("HYUNDAI", "ax1_kr", "ceev_kr"),
+            ("HYUNDAI", "nx4_kr", "neev_kr"),
+            ("ECOHMC", "neev_kr", "nx4_kr"),
+            ("ECOHMCSE", "ceev_kr", "ax1_kr"),
+        ] {
+            let p = format!("{head}.KOR.0000.V039.001.260902");
+            assert!(admits(&p, good, "verified", os, models, Some(good)));
+            for m in [bad, "unknown_kr", "ambiguous", "none"] {
+                assert!(!admits(&p, m, "compat", os, models, None));
+            }
+            assert!(!admits(&p, good, "verified", os, models, Some(bad)));
+            assert!(!admits(&p, good, "verified", "NEEV.KOR.*", models, None));
+        }
+        let p = "NEEV.KOR.0000.V039.001.260902";
+        assert!(admits(p, "none", "verified", os, models, None));
+        assert!(!admits(p, "none", "verified", os, "neev_kr", None));
+        assert!(!admits(p, "neev_kr", "unsupported", os, models, None));
+    }
+    #[test]
+    fn descriptor_and_version() {
+        let hdr = "[nemesis]\nid=danpung\nos=A,B\nmodels=x_kr\n[service.0]\nmodels=invalid";
+        assert_eq!(selectors(hdr), Some(("A,B", "x_kr")));
+        assert!(selectors(&format!("{hdr}\n[nemesis]")).is_none());
+        assert!(version_ok("1.17.2+release"));
+        assert!(!version_ok("1.17.1"));
+        assert!(!version_ok("1.17.invalid"));
+    }
+
+    #[test]
+    fn fixture_pre() {
+        if let Ok(expected) = std::env::var("DANPUNG_FIXTURE_PRE") {
+            assert_eq!(run().is_ok(), expected == "ok");
+        }
+    }
+    #[test]
+    fn fixture_tier() {
+        if let Ok(expected) = std::env::var("DANPUNG_FIXTURE_TIER") {
+            assert_eq!(crate::ctl::tier(), expected);
+        }
+    }
+    #[test]
+    fn official_v040_pairs_are_verified_and_model_strict() {
+        let root = std::env::temp_dir().join(format!("dp-tier-v040-{}", std::process::id()));
+        fs::create_dir_all(root.join("props")).unwrap();
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _temp = Temp(root.clone());
+        let v040 = |head: &str, var: &str| format!("{head}.KOR.{var}.V040.001.261103");
+        let mut cases = vec![];
+        for var in ["0000", "S5W_M"] {
+            for (head, good, bad) in [
+                ("NEEV", "neev_kr", "ax1_kr"),
+                ("ECOHMC", "neev_kr", "nx4_kr"),
+                ("AX1", "ax1_kr", "nx4_kr"),
+                ("NX4", "nx4_kr", "ax1_kr"),
+            ] {
+                cases.push((v040(head, var), good, "verified"));
+                cases.push((v040(head, var), bad, "unsupported"));
+                cases.push((v040(head, var), "", "unsupported"));
+            }
+            for model in ["ax1_kr", "nx4_kr"] {
+                cases.push((v040("HYUNDAI", var), model, "verified"));
+            }
+            for model in ["", "neev_kr", "ceev_kr"] {
+                cases.push((v040("HYUNDAI", var), model, "unsupported"));
+            }
+            // 목록 밖 국내 모델의 공용 머리, 그리고 V040 공식 범위 밖 CEEV는 기존 호환 규칙을 따른다.
+            cases.push((v040("HYUNDAI", var), "cn7_kr", "compat"));
+            cases.push((v040("CEEV", var), "ceev_kr", "compat"));
+        }
+        // 날짜·하위 번호가 다른 V040과 V039 기준은 바뀌지 않는다.
+        cases.push(("NX4.KOR.0000.V040.001.270101".into(), "nx4_kr", "compat"));
+        cases.push(("NEEV.KOR.S5W_M.V040.001.270101".into(), "nx4_kr", "unsupported"));
+        cases.push(("NX4.KOR.0000.V039.001.260902".into(), "", "verified"));
+        cases.push(("HYUNDAI.KOR.0000.V039.001.260902".into(), "", "unsupported"));
+        for (product, model, expected) in cases {
+            fs::write(root.join("props/ro.build.product"), &product).unwrap();
+            fs::write(root.join("props/ro.mobis.targetdir"), model).unwrap();
+            let ok = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "hooks::pre::tests::fixture_tier", "--nocapture"])
+                .env("DANPUNG_FIXTURE_TIER", expected)
+                .env("DANPUNG_ROOT", &root)
+                .env("DANPUNG_PROP_MOCK_DIR", root.join("props"))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "{product} model={model:?} -> {expected}");
+        }
+    }
+    #[test]
+    fn staged_descriptor_is_mandatory_and_audio_qualification_is_recorded() {
+        let root = std::env::temp_dir().join(format!("dp-hook-pre-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _temp = Temp(root.clone());
+        let ram = |s: &str| root.join(s.trim_start_matches('/'));
+        let pkg = ram("stage");
+        for p in [
+            "stage/bin",
+            "system/xbin",
+            "system/lib",
+            "system/framework",
+            "data/nemesis",
+            "props",
+        ] {
+            fs::create_dir_all(ram(p)).unwrap();
+        }
+        let exe = |file: PathBuf, source: &[u8]| {
+            fs::write(&file, source).unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        exe(ram("/system/xbin/nemesis"),b"#!/bin/sh\ncase \"$1\" in version) echo 1.17.2;; livepatch) echo 'wrapper=1 safe=0';; *) exit 1;; esac\n");
+        exe(
+            pkg.join("bin/lp-danpung"),
+            b"#!/bin/sh\n[ \"$1\" = audit-audio ] && [ -f \"$3\" ]\n",
+        );
+        fs::write(ram("system/framework/automotive.odex"), SYMBOLS.join(&0u8)).unwrap();
+        for name in ["libCarPlayUtils.so", "libopus.so"] {
+            fs::write(ram("/system/lib").join(name), []).unwrap();
+        }
+        let product = "HYUNDAI.KOR.S5W_M.V039.001.260902";
+        fs::write(ram("props/ro.build.product"), product).unwrap();
+        fs::write(ram("props/ro.mobis.targetdir"), "/system/onebin/nx4_kr").unwrap();
+        let run_pre = |expected: &str, allowed: &str| {
+            assert!(Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "hooks::pre::tests::fixture_pre", "--nocapture"])
+                .current_dir(&pkg)
+                .env("DANPUNG_FIXTURE_PRE", expected)
+                .env("DANPUNG_ROOT", &root)
+                .env("DANPUNG_PROP_MOCK_DIR", ram("/props"))
+                .env("DANPUNG_ALLOWED_MODELS", allowed)
+                .status()
+                .unwrap()
+                .success());
+        };
+        run_pre("bad", "nx4_kr");
+        let descriptor = pkg.join("NEMESIS.data");
+        let write_models = |models: &str| {
+            fs::write(
+                &descriptor,
+                format!("[nemesis]\nid=danpung\nos={product}\nmodels={models}\n"),
+            )
+            .unwrap()
+        };
+        write_models("neev_kr,ax1_kr");
+        run_pre("bad", "nx4_kr");
+        let receipt = ram("/data/nemesis/danpung-native/install");
+        assert!(!receipt.exists());
+        let os = [
+            "NEEV.KOR.0000.V039.001.260902",
+            "ECOHMC.KOR.S5W_M.V039.001.260902",
+            "NEEV.KOR.0000.V040.001.261103",
+            "AX1.KOR.S5W_M.V039.001.260902",
+            product,
+        ];
+        fs::write(
+            &descriptor,
+            format!(
+                "[nemesis]\nid=danpung\nos={}\nmodels=neev_kr,ax1_kr\n",
+                os.join(",")
+            ),
+        )
+        .unwrap();
+        for (firmware, model, expected) in [
+            (os[0], "neev_kr", "ok"),
+            (os[1], "neev_kr", "ok"),
+            (os[2], "neev_kr", "ok"),
+            (os[3], "ax1_kr", "ok"),
+            (os[4], "ax1_kr", "ok"),
+            (os[1], "ax1_kr", "bad"),
+            (os[3], "neev_kr", "bad"),
+            (os[4], "nx4_kr", "bad"),
+            (os[2], "", "bad"),
+            (os[4], "", "bad"),
+            ("NEEV.KOR.S5W_M.V040.001.261103", "neev_kr", "bad"),
+        ] {
+            fs::write(ram("props/ro.build.product"), firmware).unwrap();
+            fs::write(ram("props/ro.mobis.targetdir"), model).unwrap();
+            run_pre(expected, "neev_kr,ax1_kr");
+        }
+        fs::write(ram("props/ro.build.product"), product).unwrap();
+        fs::write(ram("props/ro.mobis.targetdir"), "nx4_kr").unwrap();
+        write_models("neev_kr,ax1_kr,nx4_kr,ceev_kr");
+        run_pre("ok", "nx4_kr");
+        assert_eq!(fs::read_to_string(&receipt).unwrap(), "v1 0 0\n");
+        fs::remove_file(ram("system/lib/libopus.so")).unwrap();
+        run_pre("bad", "nx4_kr");
+        assert_eq!(fs::read_to_string(&receipt).unwrap(), "v1 0 24\n");
+    }
+}

@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::{atomic, read, regular, remove_file, Runtime};
+use crate::ctl::up_raw;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+fn dirs(dir: &Path) -> Vec<PathBuf> {
+    if dir.is_symlink() {
+        return Vec::new();
+    }
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    entries
+}
+fn segments(rt: &Runtime) -> Vec<PathBuf> {
+    dirs(&rt.root.join("seg"))
+        .into_iter()
+        .filter(|dir| {
+            dir.file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix('s'))
+                .is_some_and(|s| s.len() == 6 && s.bytes().all(|c| c.is_ascii_digit()))
+        })
+        .collect()
+}
+fn kib(dir: &Path) -> io::Result<(u64, u64)> {
+    let (mut total, mut data) = (0, 0);
+    for entry in fs::read_dir(dir)? {
+        let e = entry?;
+        if !e.file_type()?.is_file() {
+            continue;
+        }
+        let n = e.metadata()?.len() / 1024 + 1;
+        total += n;
+        if ["events.txt", "navlog.txt", "detail.txt"]
+            .iter()
+            .any(|name| e.file_name().to_string_lossy().starts_with(name))
+        {
+            data += n;
+        }
+    }
+    Ok((total, data))
+}
+pub(super) fn close_size(dir: &Path) -> io::Result<()> {
+    let (n, data) = kib(dir)?;
+    atomic(&dir.join("seg.kib"), format!("{n} {data}\n").as_bytes())
+}
+fn has_data(dir: &Path, stem: &str) -> bool {
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        e.file_name().to_string_lossy().starts_with(stem)
+            && e.file_type().is_ok_and(|t| t.is_file())
+            && e.metadata().is_ok_and(|m| m.len() > 0)
+    })
+}
+fn empty(dir: &Path) -> bool {
+    !(dir.join("fault.context").exists()
+        || read(&dir.join("seg.meta"))
+            .lines()
+            .any(|s| s == "ring_gap=1")
+        || read(&dir.join("pcm.stats"))
+            .split_ascii_whitespace()
+            .any(|kv| {
+                kv.split_once('=').is_some_and(|(k, v)| {
+                    matches!(k, "active_samples" | "late_samples" | "run_delay_valid_us")
+                        && v.parse::<u64>().unwrap_or(0) > 0
+                })
+            })
+        || [
+            "sessions.txt",
+            "navlog.txt",
+            "events.txt",
+            "audio.txt",
+            "cluster.txt",
+            "detail.txt",
+        ]
+        .iter()
+        .any(|s| has_data(dir, s))
+        || crate::ctl::segment_has_raw(dir))
+}
+fn shadow_owned(pid: &str) -> bool {
+    let proc = Path::new("/proc").join(pid);
+    if !proc.is_dir() {
+        return false;
+    }
+    match fs::read_to_string(proc.join("comm")) {
+        Ok(s) if s.trim_end() != "DLogd" => return false,
+        Err(_) => return true,
+        _ => (),
+    }
+    let Ok(cmd) = fs::read(proc.join("cmdline")) else {
+        return true;
+    };
+    let args: Vec<_> = cmd.split(|&b| b == 0).filter(|s| !s.is_empty()).collect();
+    args.windows(2)
+        .any(|w| w == [b"tee".as_slice(), b"--shadow"])
+        && args.iter().take(3).any(|a| {
+            a.rsplit(|&b| b == b'/')
+                .next()
+                .is_some_and(|n| matches!(n, b"DLogd" | b"logd"))
+        })
+}
+fn prune_shadow(rt: &Runtime) -> io::Result<()> {
+    let base = rt.root.join("shadow");
+    let parents = dirs(&base);
+    for dir in std::iter::once(&base).chain(parents.iter()) {
+        for work in dirs(dir) {
+            let Some(pid) = work
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix("work-"))
+            else {
+                continue;
+            };
+            if !pid.is_empty()
+                && !pid.starts_with('0')
+                && pid.bytes().all(|b| b.is_ascii_digit())
+                && !shadow_owned(pid)
+            {
+                fs::remove_dir_all(work)?;
+            }
+        }
+    }
+    Ok(())
+}
+pub(super) fn prune(rt: &Runtime, active: &Path) -> io::Result<()> {
+    prune_shadow(rt)?;
+    let mut total = 1088;
+    for spool in dirs(&rt.root.join("spool")) {
+        if has_data(&spool, "fault-") {
+            total += 1088;
+        }
+    }
+    let mut rows = Vec::new();
+    for dir in segments(rt) {
+        if dir != active && empty(&dir) {
+            fs::remove_dir_all(dir)?;
+            continue;
+        }
+        let (size, data) = kib(&dir)?;
+        total += size;
+        if dir != active {
+            rows.push((dir, size, data));
+        }
+    }
+    let mut count = rows.len() + usize::from(!active.as_os_str().is_empty());
+    if total <= 65536 && count <= 200 {
+        return Ok(());
+    }
+    let mut lost = [0u64; 3];
+    for (slot, v) in lost
+        .iter_mut()
+        .zip(read(&rt.root.join("lost")).split_whitespace())
+    {
+        *slot = v.parse().unwrap_or(0);
+    }
+    for pass in ["sparse", "detail", "oldest"] {
+        for (dir, size, data) in &mut rows {
+            if total <= 65536 && count <= 200 {
+                break;
+            }
+            if *size == 0 {
+                continue;
+            }
+            if pass == "sparse"
+                && (*data > 8
+                    || dir.join("fault.context").exists()
+                    || has_data(dir, "sessions.txt"))
+            {
+                continue;
+            }
+            let before = *size;
+            if pass == "detail" {
+                if !has_data(dir, "detail.txt") {
+                    continue;
+                }
+                for i in 0..8 {
+                    remove_file(&dir.join(if i == 0 {
+                        "detail.txt".into()
+                    } else {
+                        format!("detail.txt.{i}")
+                    }))?;
+                }
+                close_size(dir)?;
+                *size = kib(dir)?.0;
+            } else {
+                fs::remove_dir_all(&*dir)?;
+                *size = 0;
+                count -= 1;
+                lost[0] += 1;
+                if pass == "sparse" {
+                    lost[2] += 1;
+                }
+            }
+            let freed = before.saturating_sub(*size);
+            lost[1] += freed;
+            total = total.saturating_sub(freed);
+            mark(
+                rt,
+                "evict",
+                &format!(
+                    "seg={} kib={freed} pass={pass}",
+                    dir.file_name().unwrap().to_string_lossy()
+                ),
+            )?;
+            atomic(
+                &rt.root.join("lost"),
+                format!("{} {} {}\n", lost[0], lost[1], lost[2]).as_bytes(),
+            )?;
+        }
+    }
+    Ok(())
+}
+pub(super) fn free_mib() -> i64 {
+    let Ok(out) = Command::new(crate::path("/system/bin/df"))
+        .arg("/data")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return -1;
+    };
+    for row in String::from_utf8_lossy(&out.stdout).lines() {
+        let fields: Vec<_> = row.split_whitespace().collect();
+        let word = match fields.first().copied() {
+            Some("/data") => fields.get(3),
+            Some("/data:") => fields
+                .iter()
+                .position(|s| s.starts_with("available"))
+                .and_then(|i| fields.get(i.checked_sub(1)?)),
+            _ => None,
+        };
+        if let Some(s) = word {
+            if !s.is_ascii() || s.len() < 2 {
+                continue;
+            }
+            let (n, u) = s.split_at(s.len() - 1);
+            if let Ok(n) = n.parse::<f64>() {
+                let m = match u {
+                    "K" | "k" => 1.0 / 1024.0,
+                    "M" | "m" => 1.0,
+                    "G" | "g" => 1024.0,
+                    "T" | "t" => 1048576.0,
+                    _ => continue,
+                };
+                if n.is_finite() && n >= 0.0 {
+                    return (n * m) as i64;
+                }
+            }
+        }
+    }
+    -1
+}
+pub(super) fn mark(rt: &Runtime, kind: &str, rest: &str) -> io::Result<()> {
+    let file = rt.root.join("marks.txt");
+    let input = read(&file);
+    let rows: Vec<_> = input.lines().collect();
+    let start = if rows.len() >= 256 {
+        rows.len() - 128
+    } else {
+        0
+    };
+    let mut out = String::new();
+    for row in &rows[start..] {
+        out.push_str(row);
+        out.push('\n');
+    }
+    out += &format!(
+        "kind={kind} up={} wall={} {rest}\n",
+        up_raw(),
+        rt.now().replace(' ', "_")
+    );
+    atomic(&file, out.as_bytes())
+}
+fn before(a: &str, b: &str) -> bool {
+    match (a.get(..5), b.get(..5)) {
+        (Some("12-30" | "12-31"), Some("01-01" | "01-02")) => true,
+        (Some("01-01" | "01-02"), Some("12-30" | "12-31")) => false,
+        _ => a < b,
+    }
+}
+fn valid_stamp(row: &str) -> bool {
+    crate::logd::valid_stamp(row.as_bytes())
+}
+pub(super) fn resume_latest(rt: &Runtime) -> io::Result<()> {
+    let Some(dir) = segments(rt).pop() else {
+        return Ok(());
+    };
+    record(rt, &dir)
+}
+pub(super) fn record(rt: &Runtime, dir: &Path) -> io::Result<()> {
+    if !read(&dir.join("seg.meta"))
+        .lines()
+        .any(|s| s.strip_prefix("boot_id=") == Some(&rt.boot))
+    {
+        return Ok(());
+    }
+    let mut latest = String::new();
+    let mut n = 0u32;
+    for row in read(&dir.join("filter.stats")).lines() {
+        if let Some(stamp) = row.strip_prefix("last_stamp=").filter(|s| valid_stamp(s)) {
+            latest = stamp.into();
+        }
+        if let Some(count) = row.strip_prefix("last_stamp_lines=") {
+            n = count.parse().unwrap_or(0);
+        }
+    }
+    let clean = read(&dir.join("filter.done")).trim() == "ok";
+    if !clean {
+        let (mut stamp, mut count) = (String::new(), 0u32);
+        let mut mirrored = [0u32; 2];
+        for (index, name) in ["events.txt", "navlog.txt"].iter().enumerate() {
+            for row in read(&dir.join(name)).lines() {
+                let Some(s) = row.get(..18).filter(|s| valid_stamp(s)) else {
+                    continue;
+                };
+                if before(&stamp, s) {
+                    stamp = s.into();
+                    count = 0;
+                    mirrored = [0; 2];
+                }
+                if s == stamp {
+                    if row
+                        .split_once(": ")
+                        .is_some_and(|(_, body)| crate::logd::mirrored_diagnostic(body.as_bytes()))
+                    {
+                        mirrored[index] += 1;
+                    } else {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        count += *mirrored.iter().max().unwrap_or(&0);
+        if before(&latest, &stamp) {
+            latest = stamp;
+            n = count;
+        } else if latest == stamp {
+            n = n.max(count);
+        }
+    }
+    if !latest.is_empty() {
+        atomic(
+            &rt.run.join("last.stamp"),
+            format!("{} {latest}|{n}\n", rt.boot).as_bytes(),
+        )?;
+    }
+    let active = read(&rt.run.join("detail.active"));
+    let prefix = format!(
+        "{} {} ",
+        rt.boot,
+        dir.file_name().unwrap().to_string_lossy()
+    );
+    if let Some(floor) = active.trim_end().strip_prefix(&prefix) {
+        let mut stamp = floor.to_owned();
+        for row in read(&dir.join("detail.stats")).lines() {
+            if let Some((k, v)) = row.split_once('=') {
+                if matches!(k, "last_stamp" | "processed_stamp")
+                    && valid_stamp(v)
+                    && before(stamp.trim_end_matches("|0"), v)
+                {
+                    stamp = v.into();
+                }
+            }
+        }
+        if !clean {
+            for row in read(&dir.join("detail.txt"))
+                .lines()
+                .filter_map(|r| r.get(..18))
+                .filter(|r| valid_stamp(r))
+            {
+                if before(stamp.trim_end_matches("|0"), row) {
+                    stamp = row.into();
+                }
+            }
+        }
+        if valid_stamp(stamp.trim_end_matches("|0")) {
+            atomic(
+                &rt.run.join("last.detail.stamp"),
+                format!("{} {stamp}\n", rt.boot).as_bytes(),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn ring_gap(rt: &Runtime) -> io::Result<bool> {
+    let file = rt.run.join("stop.wall");
+    if !regular(&file) {
+        return Ok(false);
+    }
+    let prev = read(&file);
+    remove_file(&file)?;
+    let Some((boot, wall)) = prev.trim_end().split_once(' ') else {
+        return Ok(false);
+    };
+    let old = format!("{wall}.999");
+    if boot != rt.boot || !valid_stamp(&old) || before(&rt.now(), &old[..14]) {
+        return Ok(false);
+    }
+    // A file/FIFO replay has exactly one reader. On the unit the kernel gives
+    // each opener an independent cursor.
+    if std::env::var_os("DANPUNG_DEV_LOG_DIR").is_some() {
+        return Ok(false);
+    }
+    for ring in ["main", "system"] {
+        let mut child = super::sample::query(
+            "/system/bin/logcat",
+            &["-d", "-v", "threadtime", "-b", ring],
+            &super::STOP,
+            8192,
+        );
+        if child
+            .lines()
+            .take(4)
+            .filter_map(|s| s.get(..18))
+            .filter(|s| valid_stamp(s))
+            .any(|s| before(&old, s))
+        {
+            return Ok(true);
+        }
+        child.clear();
+    }
+    Ok(false)
+}

@@ -1,0 +1,186 @@
+{
+  "schema": "danpung.chain-native-specs/1",
+  "profile_id": "hyundai/neev/kor/260902",
+  "libautoreceiver_infobank.so": {
+    "addresses": {
+      "OLD_ENTRY": "0x1c490c",
+      "STRING_INIT_ENTRY": "0x1c42e2",
+      "BL_OFFSET": "0x1c414c",
+      "APPEND_OFFSET": "0x1c5700",
+      "VERSION_OFFSET": "0xb1a2c",
+      "PRIORITY_OFFSET": "0xb1a56",
+      "SINK_DEFAULT_OFFSET": "0xb5340",
+      "SINK_CONTINUE": "0xb5344",
+      "ROUTE_BL_OFFSET": "0xe150e",
+      "ROUTE_ENTRY": "0xb56ce",
+      "PHONE_STATUS_ROUTE": "0xb6b10",
+      "NAV_STATUS_ROUTE": "0xb6730",
+      "QUEUE_OUTGOING_FULL": "0xe0ef4",
+      "TX_UNENC_BL": "0xe0f62",
+      "TX_ENC_BL": "0xe0f72",
+      "ROUTE_CHANNEL_CONTROL": "0xb5858",
+      "CTRL_BL": "0xe0fee",
+      "RW_VADDR": "0x1a7558",
+      "RW_MEMSZ_OLD": "0x1c39c",
+      "SESSION_HIGH": "0x1c38f4",
+      "UTF8_OFFSET": "0x1c429a",
+      "RX_LOAD_BASE": "0x1c4000"
+    },
+    "plt": {
+      "open": "0xa5acc",
+      "read": "0xa5aa8",
+      "close": "0xa5730",
+      "log": "0xa53b8"
+    },
+    "raw_plt": {
+      "write": "0xa5ab4",
+      "stat": "0xa5b68",
+      "fstat": "0xa5ad8",
+      "malloc": "0xa53f4",
+      "memcpy": "0xa5364",
+      "usleep": "0xa5490",
+      "clock_gettime": "0xa56dc",
+      "pthread_create": "0xa57fc",
+      "errno": "0xa5454"
+    },
+    "raw_state_bytes": 296,
+    "no_tap_sha256": "b02a6f368d9e671ced0cf161e2b7c17df6b6b1cd943eed21dee9f910e0291e59",
+    "version_tail_hex": "07460e462146062200bf00bf00bf00bf",
+    "asm_recipe": "aa-version-priority/recipe.json",
+    "utf8_bytes_hex": "602901d80846704702466020135cc0210b40802b01d10138f8d1704700bf00bf"
+  },
+  "libCarPlayCore.so": {
+    "addresses": {
+      "ret_info": "0x9c25",
+      "ret_setup": "0x124bf",
+      "ret_stream_stock": "0x117a5",
+      "ret_stream_done": "0x117ad",
+      "derive_stream_keys": "0xf095",
+      "add_stream_reply": "0xd61d"
+    },
+    "branch_sites": {
+      "info": {
+        "file_off": "0x9c20",
+        "stub": "cpc_stub_info"
+      },
+      "setup": {
+        "file_off": "0x124b8",
+        "stub": "cpc_stub_setup"
+      },
+      "stream": {
+        "file_off": "0x117a0",
+        "stub": "cpc_stub_stream"
+      }
+    },
+    "gate": "Shared vehicle-state protocol requires (cpclimate.on or cptheme.on) and files/danpung-cpc.ready matching DiPO pid. Identity capture additionally requires cptheme.on and danpung-theme.ready matching pid. Theme display mutation also requires the bounded 0x4301 reply."
+  },
+  "libiap2session.so": {
+    "asm_recipe": "iap2-lane-value/recipe.json",
+    "asm_site": "iap2.lane_getptr.0x23690",
+    "branch_sites": {
+      "value": {
+        "file_off": "0x11678",
+        "stub": "theme_value",
+        "site_id": "iap2.value.0x11678"
+      },
+      "group": {
+        "file_off": "0x11940",
+        "stub": "theme_group",
+        "site_id": "iap2.group.0x11940"
+      },
+      "features": {
+        "file_off": "0x1d9e0",
+        "stub": "theme_features",
+        "site_id": "iap2.features.0x1d9e0"
+      }
+    },
+    "handler_slots": {
+      "lane_guidance": {
+        "file_off": "0x30c8c",
+        "stub": "lane_guidance_notify",
+        "site_id": "iap2.dispatch_5204.0x30c80",
+        "stock_word": "0x00023639"
+      },
+      "theme_start": {
+        "file_off": "0x30d94",
+        "stub": "theme_notify",
+        "site_id": "iap2.dispatch_4300.0x30d88",
+        "stock_word": "0x00023e29"
+      }
+    },
+    "byte_patches": [
+      {
+        "site_id": "iap2.feat80_cnt.0x2f5a4",
+        "file_off": "0x2f5a4",
+        "before_hex": "03",
+        "after_hex": "02"
+      },
+      {
+        "site_id": "iap2.appdisc.0x2fe24",
+        "file_off": "0x2fe24",
+        "before_hex": "00ad",
+        "after_hex": "0143"
+      },
+      {
+        "site_id": "iap2.appdisc.0x2fe24",
+        "file_off": "0x2fe30",
+        "before_hex": "02ad",
+        "after_hex": "0043"
+      },
+      {
+        "site_id": "iap2.appdisc.0x2fe24",
+        "file_off": "0x2fe34",
+        "before_hex": "00",
+        "after_hex": "01"
+      },
+      {
+        "site_id": "iap2.dispatch_5204.0x30c80",
+        "file_off": "0x30c80",
+        "before_hex": "02",
+        "after_hex": "04"
+      },
+      {
+        "site_id": "iap2.dispatch_4300.0x30d88",
+        "file_off": "0x30d88",
+        "before_hex": "01ad",
+        "after_hex": "0043"
+      },
+      {
+        "site_id": "iap2.lane_params.0x33b7c",
+        "file_off": "0x33b7c",
+        "before_hex": "05",
+        "after_hex": "0b"
+      },
+      {
+        "site_id": "iap2.lane_params.0x33b7c",
+        "file_off": "0x33b94",
+        "before_hex": "05",
+        "after_hex": "0b"
+      },
+      {
+        "site_id": "iap2.lane_params.0x33b7c",
+        "file_off": "0x33bac",
+        "before_hex": "0d",
+        "after_hex": "0b"
+      },
+      {
+        "site_id": "iap2.lane_params.0x33b7c",
+        "file_off": "0x33bc4",
+        "before_hex": "0a",
+        "after_hex": "0b"
+      }
+    ],
+    "table_symbols": [
+      "sym:iAP2SessionPacketCreate",
+      "sym:iAP2SessionPacketDestroy",
+      "sym:iAP2SessionMalloc",
+      "sym:iAP2ControlSessionSendPacket",
+      "sym:iAP2ControlIden_GetGroupCbPointer+4",
+      "sym:iAP2ControlIden_WirelessGetPointer+4",
+      "sym:idInfoWirelessGroupList",
+      "sym:_Z31iAP2ControlInfo_FeaturesSetDonettPv+4",
+      "sym:_Z30iAP2ControlInfoSetFeaturesListPvii",
+      "sym:iAP2ControlLaneGuidanceInformation"
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "lp-danpung"
+version = "0.9.6-r3"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+libc = "=0.2.177"
+md5 = "=0.7.0"
+miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = "symbols"

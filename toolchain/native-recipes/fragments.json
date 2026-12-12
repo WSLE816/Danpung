@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "catalog_sha256": "ff626faa70996d281bfa2cb443ce18fc315501d581ea83498ef03d11cf819c36",
+  "fragments": {
+    "aa-version-priority": [
+      "0421"
+    ],
+    "iap2-lane-value": [
+      "0020"
+    ]
+  }
+}

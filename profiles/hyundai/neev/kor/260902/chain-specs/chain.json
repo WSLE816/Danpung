@@ -1,0 +1,87 @@
+{
+  "schema": "danpung.chain-spec/1",
+  "profile_id": "hyundai/neev/kor/260902",
+  "bootclasspath": [
+    "core",
+    "conscrypt",
+    "okhttp",
+    "core-junit",
+    "bouncycastle",
+    "ext",
+    "framework",
+    "framework2",
+    "telephony-common",
+    "voip-common",
+    "mms-common",
+    "android.policy",
+    "services",
+    "apache-xml",
+    "webviewchromium",
+    "automotive"
+  ],
+  "stubs": {
+    "stub_jar_sha256": "0e7245f22a0ae13f47afdb851a9389ec51e4857882d4aa6c76a08bb7dd35fe7b",
+    "com_broadcom_bt_jar_sha256": "989a1d37c63d848e1f6cc98614c6d08ae3a0df1dcd75d4250f524123b9ccd023",
+    "dipo_r2_dex_sha256": "dd3fddc1bc2fc1c7c684cb40a4e6f55f67c3c132da97ce4d707ec01411c10ba0",
+    "btsettings_menu_dex_sha256": "c0164495b09e7d3d7af0ec7963500dc14de7f4f4635977a2e2713a72144647ff"
+  },
+  "base_deltas": {
+    "HKMC_GPM": {
+      "stock_rel": "app/HKMC_GPM.odex",
+      "delta_rel": "base-deltas/HKMC_GPM.wired.lpd",
+      "delta_sha256": "3a7a394ad6f8c9f5511265e3be8e3b9089cbddfde4f39b774c290301146868fa",
+      "output_sha256": "f432bf66e9b479ab155b78af13a48fe52abb4a2e04782fb559018e4b300de465"
+    },
+    "HKMC_Navi_ExSL": {
+      "stock_rel": "app/HKMC_Navi_ExSL.odex",
+      "delta_rel": "base-deltas/HKMC_Navi_ExSL.wired.lpd",
+      "delta_sha256": "db81e804bd55513d28d6d9769d894743f7f89c9350ae14426911049f5be10685",
+      "output_sha256": "726ad79ce3efb55ba27314a353fcb525d15333e5230e10b019041e3fb870d936"
+    },
+    "Iap2ServerApp": {
+      "stock_rel": "app/Iap2ServerApp.odex",
+      "delta_rel": "base-deltas/Iap2ServerApp.combined.lpd",
+      "delta_sha256": "94fc64dba2cfebd89e1be6c45d2a34ca78524b5728cbb9628a436d6ae0330d08",
+      "output_sha256": "1ecb6dbc2d150ac18366b427e2b377019f49179a5929e47778b73e5ac70123c7"
+    },
+    "HKMC_DiPO": {
+      "stock_rel": "app/HKMC_DiPO.odex",
+      "delta_rel": "base-deltas/HKMC_DiPO.r2.lpd",
+      "delta_sha256": "955126e37f15353ef56bfb41e737f14a619e6bfe32f2dec95fd0af3e0ad9d76b",
+      "output_sha256": "dd3fddc1bc2fc1c7c684cb40a4e6f55f67c3c132da97ce4d707ec01411c10ba0"
+    },
+    "HKMC_BtSettings": {
+      "stock_rel": "app/HKMC_BtSettings.odex",
+      "delta_rel": "base-deltas/HKMC_BtSettings.menu.lpd",
+      "delta_sha256": "386f915e3470446c8ddf45c4be860c9b3d58ec5a99d9e2c9f4b27da53f136a6b",
+      "output_sha256": "c0164495b09e7d3d7af0ec7963500dc14de7f4f4635977a2e2713a72144647ff"
+    },
+    "libautoreceiver_infobank.so": {
+      "stock_rel": "lib/libautoreceiver_infobank.so",
+      "delta_rel": "base-deltas/libautoreceiver_infobank.wired.lpd",
+      "delta_sha256": "c709cd1c0a5f34de25c8ce6a82dd16e883bc858fd14daec9ae50205f7d910b31",
+      "output_sha256": "d02612a1bf221c8fd78f1d6417e1c9d637957752339eac9c216edf0d8ef968ee"
+    }
+  },
+  "owner": {
+    "base_dex_sha256": "dd3fddc1bc2fc1c7c684cb40a4e6f55f67c3c132da97ce4d707ec01411c10ba0",
+    "expected_dex_sha256": "f5d4cc690e352abc731077cb67220da15f4d1735932789d94a56a7832dcfe62e",
+    "expected_delta_sha256": "fae40451946c4074ac9d23b42f3e8a88f19fc91bd277aea4367933ccad1f2006"
+  },
+  "delete": {
+    "base_dex_sha256": "c0164495b09e7d3d7af0ec7963500dc14de7f4f4635977a2e2713a72144647ff",
+    "existing_class_count": 759,
+    "class_path": "com/android/settings2/bluetooth/aW.smali",
+    "method": "l(Ljava/lang/String;)Z",
+    "registers": 6
+  },
+  "final_dipo_classes": [
+    "Lcom/ev6/cpwl/DanpungProjectionOwner;",
+    "Lkr/danpung/DanpungLane;",
+    "Lkr/danpung/cpc/DanpungClimate;",
+    "Lkr/danpung/cpc/DanpungTheme;",
+    "Lkr/danpung/cpc/StartSession;",
+    "Lkr/danpung/cpc/ThemeChannels;",
+    "Lkr/danpung/DanpungCpLaneSet;"
+  ]
+}

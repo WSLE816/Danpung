@@ -1,0 +1,1027 @@
+#!/usr/bin/env python3
+"""toolchain/chain/dex_closure.py: DEX035 바이트코드 추이 폐포 부분집합 엔진 단위·음성 시험.
+
+합성 DEX035(test_dalvik_verify._build_synthetic_dex + 주석 덧붙이기)로 간선 종류마다 주입 클래스가 남는지,
+닿지 않는 주입 클래스만 가지치는지, 필수 근·감사된 리플렉션 예외·MemberClasses 정리·건전성 증명이
+실패를 숨기지 않는지 확인한다. 끝으로 kr-lanes/kr-usbwifi-existing의 정적 결합 해제와 Iap2ServerApp 진단 앵커
+개발 플래그(8 -> 5)를 소스·명세 수준에서 고정한다.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+ROOT = Path(__file__).resolve().parents[2]
+CHAIN_DIR = ROOT / "toolchain" / "chain"
+TESTS_DIR = Path(__file__).resolve().parent
+for _p in (CHAIN_DIR, ROOT / "tools", TESTS_DIR, ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import dalvik_verify as dv  # noqa: E402
+import dex_closure as dc  # noqa: E402
+from test_dalvik_verify import _build_synthetic_dex, _uleb128  # noqa: E402
+
+PUB = dv.ACC_PUBLIC
+STATIC = dv.ACC_PUBLIC | dv.ACC_STATIC
+RET = 0x000E  # return-void
+BASE = "Lstock/App;"
+NAMES = "Lfix/Names;"
+
+
+def _cls(desc, **kw):
+    return {"desc": desc, "flags": PUB, **kw}
+
+
+def _entry(*insns):
+    """BASE의 정적 메서드 run()V 하나에 명령을 넣는다."""
+    return _cls(BASE, direct_methods=[("run", "()V", STATIC, insns[0] if len(insns) == 1 else list(insns))])
+
+
+def _fix_header(buf: bytearray) -> bytes:
+    struct.pack_into("<I", buf, 32, len(buf))
+    data_off = struct.unpack_from("<I", buf, 108)[0]
+    struct.pack_into("<I", buf, 104, len(buf) - data_off)
+    buf[12:32] = hashlib.sha1(bytes(buf[32:])).digest()
+    struct.pack_into("<I", buf, 8, zlib.adler32(bytes(buf[12:])) & 0xFFFFFFFF)
+    return bytes(buf)
+
+
+def _ev_index(kind: int, idx: int) -> bytes:
+    """type(0x18)/string(0x17)/method(0x1a) encoded_value, 2바이트 인덱스."""
+    return bytes([(1 << 5) | kind]) + struct.pack("<H", idx)
+
+
+def _with_class_annotations(dex: bytes, annotations: dict) -> bytes:
+    """{class: [(annotation_type, [(name, value_fn(img)->bytes)])]}를 class_def annotations_off에 붙인다."""
+    img = dv.DexImage(dex)
+    buf = bytearray(dex)
+    class_cnt, class_off = struct.unpack_from("<II", dex, 96)
+    index = {img.types[struct.unpack_from("<I", dex, class_off + 32 * i)[0]]: i for i in range(class_cnt)}
+    for desc, items in annotations.items():
+        item_offs = []
+        for atype, elements in items:
+            item_offs.append(len(buf))
+            buf.append(0x02)  # VISIBILITY_SYSTEM
+            buf += _uleb128(img.types.index(atype)) + _uleb128(len(elements))
+            for name, value in elements:
+                buf += _uleb128(img.strings.index(name)) + value(img)
+        while len(buf) & 3:
+            buf.append(0)
+        set_off = len(buf)
+        buf += struct.pack("<I", len(item_offs)) + b"".join(struct.pack("<I", o) for o in item_offs)
+        dir_off = len(buf)
+        buf += struct.pack("<4I", set_off, 0, 0, 0)
+        struct.pack_into("<I", buf, class_off + 32 * index[desc] + 20, dir_off)
+    return _fix_header(buf)
+
+
+def _string_dex(classes_fn, strings, **kw) -> bytes:
+    """const-string 문자열 인덱스가 필요한 합성 DEX. 문자열은 필드 이름으로 문자열 표에만 넣는다."""
+    extra = [(NAMES, s, "I") for s in strings]
+    probe = dv.DexImage(_build_synthetic_dex(classes_fn({s: 0 for s in strings}), extra_fields=extra, **kw))
+    idx = {s: probe.strings.index(s) for s in strings}
+    return _build_synthetic_dex(classes_fn(idx), extra_fields=extra, **kw)
+
+
+def _resolve_android_jar() -> Path | None:
+    from common import ANDROID_API18_SHA256, ToolEnv, default_cache_dir, sha256_file
+
+    sdk = os.environ.get("DANPUNG_ANDROID_JAR")
+    jar = ToolEnv(default_cache_dir(), android_jar=Path(sdk) if sdk else None).android_jar
+    if jar is not None:
+        return jar
+    if os.name == "nt":
+        for prefix in (["wsl.exe", "--"], ["wsl.exe", "-d", "Ubuntu", "--"]):
+            try:
+                raw_bytes = subprocess.check_output(
+                    [*prefix, "sh", "-c", 'wslpath -w "$HOME/.cache/danpung/android/android.jar"'],
+                    stderr=subprocess.DEVNULL, timeout=10,
+                )
+                raw = raw_bytes.decode("utf-8", errors="ignore").replace("\x00", "").strip()
+                cand = Path(raw) if raw else None
+                if cand and cand.is_file() and sha256_file(cand) == ANDROID_API18_SHA256:
+                    return cand
+            except (OSError, subprocess.SubprocessError):
+                continue
+    return None
+
+
+def _android_classpath(work: Path, *, force_fallback: bool = False) -> Path:
+    from tools.build import compile_java
+
+    if not force_fallback:
+        jar = _resolve_android_jar()
+        if jar is not None:
+            return jar
+    fallback = work / "android-fallback"
+    src_dir = work / "android-fallback-src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    extra_stubs = {
+        "Context.java": (
+            "package android.content; import android.os.Handler; import java.io.File; "
+            "public abstract class Context { "
+            "public abstract Object getSystemService(String name); "
+            "public File getFilesDir() { return new File(\".\"); } "
+            "public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, String p, Handler s) { return null; } "
+            "public void sendBroadcast(Intent i) { } }"
+        ),
+        "Handler.java": (
+            "package android.os; public class Handler { "
+            "public Handler() { } public Handler(Looper l) { } "
+            "public boolean post(Runnable r) { return true; } "
+            "public boolean postDelayed(Runnable r, long d) { return true; } "
+            "public void removeCallbacks(Runnable r) { } }"
+        ),
+        "Credentials.java": (
+            "package android.net; public class Credentials { "
+            "public int getUid() { return 0; } }"
+        ),
+        "LocalSocketAddress.java": (
+            "package android.net; public class LocalSocketAddress { "
+            "public enum Namespace { ABSTRACT, RESERVED, FILESYSTEM } "
+            "public LocalSocketAddress(String name, Namespace ns) { } }"
+        ),
+        "LocalSocket.java": (
+            "package android.net; import java.io.*; public class LocalSocket implements Closeable { "
+            "public void connect(LocalSocketAddress a) throws IOException { throw new IOException(\"stub\"); } "
+            "public void setSoTimeout(int n) throws IOException { } "
+            "public Credentials getPeerCredentials() throws IOException { return new Credentials(); } "
+            "public InputStream getInputStream() throws IOException { return null; } "
+            "public OutputStream getOutputStream() throws IOException { return null; } "
+            "public FileDescriptor getFileDescriptor() { return null; } "
+            "public void close() throws IOException { } }"
+        ),
+        "IBinder.java": (
+            "package android.os; public interface IBinder { "
+            "boolean transact(int c, Parcel d, Parcel r, int f) throws RemoteException; }"
+        ),
+        "RemoteException.java": "package android.os; public class RemoteException extends Exception { }",
+        "ServiceManager.java": (
+            "package android.os; public final class ServiceManager { "
+            "public static IBinder checkService(String name) { return null; } "
+            "public static IBinder getService(String name) { return null; } }"
+        ),
+        "Parcel.java": (
+            "package android.os; public final class Parcel { "
+            "public static Parcel obtain() { return new Parcel(); } "
+            "public void recycle() { } "
+            "public void writeInterfaceToken(String s) { } "
+            "public void writeInt(int v) { } "
+            "public void writeString(String s) { } "
+            "public void readException() { } "
+            "public int readInt() { return 0; } "
+            "public String readString() { return null; } }"
+        ),
+        "BluetoothDevice.java": (
+            "package android.bluetooth; public final class BluetoothDevice { "
+            "public String getAddress() { return \"\"; } }"
+        ),
+        "WifiConfiguration.java": (
+            "package android.net.wifi; import java.util.BitSet; public class WifiConfiguration { "
+            "public static final class KeyMgmt { public static final int NONE = 0, WPA_PSK = 1, WPA2_PSK = 4; } "
+            "public String SSID, preSharedKey; public int apBand, apChannel; "
+            "public final BitSet allowedKeyManagement = new BitSet(); }"
+        ),
+    }
+    overridden = {"Context.java", "Handler.java"}
+    sources = [p for p in (ROOT / "tests/lanes/stubs/android").rglob("*.java") if p.name not in overridden]
+    sources.append(ROOT / "docs/technical/examples/connection/Message.java")
+    for fname, body in extra_stubs.items():
+        f = src_dir / fname
+        f.write_text(body, encoding="utf-8")
+        sources.append(f)
+    compile_java(sources, fallback)
+    return fallback
+
+
+def _plan(dex: bytes, baseline=(BASE,), **kw):
+    return dc.plan_closure(dv.DexImage(dex, source="synthetic.dex"), set(baseline), **kw)
+
+
+class EdgeKindTest(unittest.TestCase):
+    """간선 종류마다 주입 클래스가 남고, 아무 데서도 닿지 않는 주입 클래스만 가지친다."""
+
+    def assertKeeps(self, dex, kept, *, baseline=(BASE,), dead="Lkr/danpung/Dead;"):
+        plan = _plan(dex, baseline)
+        for desc in kept:
+            self.assertIn(desc, plan.retained, desc)
+        self.assertIn(dead, plan.pruned)
+        self.assertTrue(set(baseline) <= plan.defined - plan.pruned)
+        return plan
+
+    def test_hierarchy_field_and_prototype_types(self):
+        dex = _build_synthetic_dex([
+            _cls(BASE, super="Lkr/danpung/Sup;", ifaces=["Lkr/danpung/Iface;"],
+                 static_fields=[("f", "[[Lkr/danpung/FieldT;", STATIC)],
+                 direct_methods=[("n", "(Lkr/danpung/Param;)[Lkr/danpung/Ret;", STATIC | dv.ACC_NATIVE, None)],
+                 virtual_methods=[("a", "()Lkr/danpung/AbsRet;", PUB | dv.ACC_ABSTRACT, None)]),
+            _cls("Lkr/danpung/Sup;"), _cls("Lkr/danpung/Iface;", flags=PUB | dv.ACC_INTERFACE | dv.ACC_ABSTRACT),
+            _cls("Lkr/danpung/FieldT;"), _cls("Lkr/danpung/Param;"), _cls("Lkr/danpung/Ret;"),
+            _cls("Lkr/danpung/AbsRet;"), _cls("Lkr/danpung/Dead;"),
+        ])
+        self.assertKeeps(dex, ["Lkr/danpung/Sup;", "Lkr/danpung/Iface;", "Lkr/danpung/FieldT;",
+                               "Lkr/danpung/Param;", "Lkr/danpung/Ret;", "Lkr/danpung/AbsRet;"])
+
+    def test_field_and_invoke_ops_follow_owner_and_types(self):
+        def insns(ctx):
+            return [0x0060, ctx.field_idx("Lkr/danpung/Owner;", "x", "Lkr/danpung/FType;"),  # sget v0
+                    0x0071, ctx.method_idx("Lkr/danpung/MOwner;", "m", "(Lkr/danpung/MArg;)Lkr/danpung/MRet;"), 0,
+                    RET]
+        dex = _build_synthetic_dex([
+            _entry(insns),
+            _cls("Lkr/danpung/Owner;", static_fields=[("x", "Lkr/danpung/FType;", STATIC)]),
+            _cls("Lkr/danpung/FType;"), _cls("Lkr/danpung/MArg;"), _cls("Lkr/danpung/MRet;"),
+            _cls("Lkr/danpung/MOwner;"), _cls("Lkr/danpung/Dead;"),
+        ], extra_methods=[("Lkr/danpung/MOwner;", "m", "(Lkr/danpung/MArg;)Lkr/danpung/MRet;")])
+        self.assertKeeps(dex, ["Lkr/danpung/Owner;", "Lkr/danpung/FType;", "Lkr/danpung/MOwner;",
+                               "Lkr/danpung/MArg;", "Lkr/danpung/MRet;"])
+
+    def test_every_type_instruction(self):
+        for op, prefix in ((0x1C, ""), (0x1F, ""), (0x20, ""), (0x22, ""), (0x23, "[["), (0x24, "["), (0x25, "[")):
+            with self.subTest(op=hex(op)):
+                target = prefix + "Lkr/danpung/T;"
+                dex = _build_synthetic_dex(
+                    [_entry(lambda ctx, t=target, o=op: [o, ctx.type_idx(t), *([0] if o in (0x24, 0x25) else []), RET]),
+                     _cls("Lkr/danpung/T;"), _cls("Lkr/danpung/Dead;")],
+                    extra_types=(target,))
+                self.assertKeeps(dex, ["Lkr/danpung/T;"])
+
+    def test_typed_catch_handler(self):
+        def insns(ctx):
+            handlers = (_uleb128(1) + _uleb128(1) + _uleb128(ctx.type_idx("Lkr/danpung/Exc;")) + _uleb128(0))
+            return [RET], handlers
+        dex = _build_synthetic_dex([_entry(insns), _cls("Lkr/danpung/Exc;", super="Ljava/lang/Throwable;"),
+                                    _cls("Lkr/danpung/Dead;")])
+        self.assertKeeps(dex, ["Lkr/danpung/Exc;"])
+
+    def test_reflection_strings_dotted_slashed_and_descriptor(self):
+        for literal in ("kr.danpung.Refl", "kr/danpung/Refl", "[Lkr/danpung/Refl;"):
+            with self.subTest(literal=literal):
+                dex = _string_dex(lambda idx, s=literal: [
+                    _entry([0x001A, idx[s], RET]), _cls("Lkr/danpung/Refl;"), _cls("Lkr/danpung/Dead;")],
+                    [literal])
+                self.assertKeeps(dex, ["Lkr/danpung/Refl;"])
+        dex = _string_dex(lambda idx: [_entry([0x001A, idx["kr.danpung.socket.v1"], RET]),
+                                       _cls("Lkr/danpung/Dead;")], ["kr.danpung.socket.v1"])
+        self.assertKeeps(dex, [])
+
+    def test_jumbo_const_string(self):
+        dex = _string_dex(lambda idx: [_entry([0x001B, idx["kr.danpung.Big"], 0, RET]),
+                                       _cls("Lkr/danpung/Big;"), _cls("Lkr/danpung/Dead;")], ["kr.danpung.Big"])
+        self.assertKeeps(dex, ["Lkr/danpung/Big;"])
+
+    def test_transitive_chain_and_cycle(self):
+        def call(owner):
+            return lambda ctx: [0x0071, ctx.method_idx(owner, "go", "()V"), 0, RET]
+        dex = _build_synthetic_dex([
+            _entry(call("Lkr/danpung/A;")),
+            _cls("Lkr/danpung/A;", direct_methods=[("go", "()V", STATIC, call("Lkr/danpung/B;"))]),
+            _cls("Lkr/danpung/B;", direct_methods=[("go", "()V", STATIC, call("Lkr/danpung/A;"))]),
+            _cls("Lkr/danpung/Dead;", direct_methods=[("go", "()V", STATIC, call("Lkr/danpung/Dead2;"))]),
+            _cls("Lkr/danpung/Dead2;", direct_methods=[("go", "()V", STATIC, call("Lkr/danpung/Dead;"))]),
+        ])
+        plan = self.assertKeeps(dex, ["Lkr/danpung/A;", "Lkr/danpung/B;"])
+        self.assertEqual(plan.pruned, {"Lkr/danpung/Dead;", "Lkr/danpung/Dead2;"})
+        self.assertEqual(plan.witness["Lkr/danpung/B;"], "Lkr/danpung/A;")
+
+    def test_unreferenced_baseline_is_always_retained(self):
+        dex = _build_synthetic_dex([_cls(BASE), _cls("Lstock/Unused;"), _cls("Lkr/danpung/Dead;")])
+        plan = _plan(dex, (BASE, "Lstock/Unused;"))
+        self.assertEqual(plan.pruned, {"Lkr/danpung/Dead;"})
+        self.assertIn("Lstock/Unused;", plan.defined - plan.pruned)
+        with self.assertRaises(dc.ClosureError):
+            _plan(dex, (BASE, "Lstock/Missing;"))
+
+
+class AnnotationTest(unittest.TestCase):
+    INNER = "Lkr/danpung/Outer$Inner;"
+
+    def dex(self):
+        raw = _build_synthetic_dex(
+            [_entry(lambda ctx: [0x0022, ctx.type_idx("Lkr/danpung/Outer;"), RET]),
+             _cls("Lkr/danpung/Outer;"), _cls(self.INNER), _cls("Lkr/danpung/Sig;"), _cls("Lkr/danpung/Dead;")],
+            extra_types=(dc.MEMBER_CLASSES, "Ldalvik/annotation/Signature;"),
+            extra_fields=[(NAMES, "value", "I"), (NAMES, "Lkr/danpung/Sig;", "I")])
+        return _with_class_annotations(raw, {
+            "Lkr/danpung/Outer;": [
+                (dc.MEMBER_CLASSES, [("value", lambda img: bytes([0x1C]) + _uleb128(1)
+                                      + _ev_index(0x18, img.types.index(self.INNER)))]),
+                ("Ldalvik/annotation/Signature;", [("value", lambda img: bytes([0x1C]) + _uleb128(1)
+                                                    + _ev_index(0x17, img.strings.index("Lkr/danpung/Sig;")))]),
+            ],
+        })
+
+    def test_member_classes_is_not_an_edge_but_is_reported_stale(self):
+        plan = _plan(self.dex())
+        self.assertIn("Lkr/danpung/Sig;", plan.retained)
+        self.assertIn(self.INNER, plan.pruned)
+        self.assertEqual(plan.stale_members, {"Lkr/danpung/Outer;": (self.INNER,)})
+
+    def test_enclosing_annotation_follows_inner_to_outer(self):
+        raw = _build_synthetic_dex(
+            [_entry(lambda ctx: [0x0022, ctx.type_idx(self.INNER), RET]),
+             _cls("Lkr/danpung/Outer;", direct_methods=[("m", "()V", STATIC, [RET])]), _cls(self.INNER),
+             _cls("Lkr/danpung/Dead;")],
+            extra_types=("Ldalvik/annotation/EnclosingMethod;",), extra_fields=[(NAMES, "value", "I")])
+        dex = _with_class_annotations(raw, {self.INNER: [("Ldalvik/annotation/EnclosingMethod;", [(
+            "value", lambda img: _ev_index(0x1A, img.method_ids.index(("Lkr/danpung/Outer;", "m", "()V"))))])]})
+        self.assertIn("Lkr/danpung/Outer;", _plan(dex).retained)
+
+    def test_strip_member_classes_text(self):
+        text = (".class public Lkr/danpung/Outer;\n.super Ljava/lang/Object;\n\n# annotations\n"
+                ".annotation system Ldalvik/annotation/MemberClasses;\n    value = {\n"
+                "        Lkr/danpung/Outer$A;,\n        Lkr/danpung/Outer$B;,\n        Lkr/danpung/Outer$C;\n"
+                "    }\n.end annotation\n\n\n# direct methods\n")
+        kept = dc.strip_member_classes(text, {"Lkr/danpung/Outer$C;"})
+        self.assertIn("        Lkr/danpung/Outer$A;,\n        Lkr/danpung/Outer$B;\n    }", kept)
+        gone = dc.strip_member_classes(text, {"Lkr/danpung/Outer$A;", "Lkr/danpung/Outer$B;", "Lkr/danpung/Outer$C;"})
+        self.assertNotIn("MemberClasses", gone)
+        self.assertIn("# direct methods", gone)
+        with self.assertRaises(dc.ClosureError):
+            dc.strip_member_classes(".class Lx;\n", {"Lkr/danpung/Outer$A;"})
+
+
+class RootsAndPolicyTest(unittest.TestCase):
+    def test_jni_roots_match_dpjni_owner_apps_and_carplay_split(self):
+        self.assertEqual(set(dc.JNI_ROOTS), set(dv.JNI_DSOS_BY_APP))
+        for app, roots in dc.JNI_ROOTS.items():
+            self.assertIn("Lkr/danpung/dnative/DLanesBridge;", roots)
+            self.assertIn("Lkr/danpung/dnative/DLanesCodec;", roots)
+        self.assertIn("Lkr/danpung/dnative/DAaBridge;", dc.JNI_ROOTS["HKMC_GPM"])
+        self.assertIn("Lkr/danpung/dnative/DCarPlayBridge;", dc.JNI_ROOTS["HKMC_DiPO"])
+        self.assertIn("Lkr/danpung/dnative/DIap2Bridge;", dc.JNI_ROOTS["Iap2ServerApp"])
+        self.assertNotIn("Lkr/danpung/dnative/DIap2Bridge;", dc.JNI_ROOTS["HKMC_DiPO"])
+
+    def test_no_legacy_climate_roots_and_contract_roots_are_pinned(self):
+        # 0.9.7-r3: LEGACY_JAVA 공조 폴백 제거. 휴면 Java 공조 엔진을 강제 보존하는 근이 없어야 한다.
+        self.assertFalse(hasattr(dc, "LEGACY_CLIMATE_ROOTS"))
+        dipo = dc.app_roots("HKMC_DiPO")
+        gpm = dc.app_roots("HKMC_GPM")
+        self.assertNotIn("legacy-climate", set(dipo.values()) | set(gpm.values()))
+        for name in ("LocalClimate", "CarClimate", "ClimateMap", "AaClimateMap", "CpClimateCatalog", "VehicleState"):
+            self.assertNotIn(f"Lkr/danpung/cpc/{name};", dipo)
+        for name in ("DanpungAaClimateClient", "DanpungCarControl", "DanpungCcProto", "DanpungCcGuard"):
+            self.assertNotIn(f"Lkr/danpung/{name};", gpm)
+        # 트리 밖 V040 이식 감사(tools/port_neev040_apps.py)가 이름으로 요구하는 공조 브리지·소유자는 남는다.
+        for name in ("ClimateAuthority", "DipoBinderPort", "DCoreClimateClient"):
+            self.assertEqual(dipo[f"Lkr/danpung/cpc/{name};"], "contract")
+        for name in ("DanpungCpStandard", "DanpungCpStandard$GuardedManeuver", "DanpungCpTurn",
+                     "DanpungCpLaneSet", "DanpungJunction"):
+            desc = f"Lkr/danpung/{name};"
+            self.assertEqual(dipo[desc], "contract")
+            self.assertNotIn(desc, gpm)
+        # The V040 port pins these stems by name; keep the table in step with the tool.
+        port = (ROOT / "tools/port_neev040_apps.py").read_text(encoding="utf-8")
+        helpers = re.search(r"HELPERS = \{(.*?)\n\}", port, re.S)[1]
+        self.assertEqual({f"Lkr/danpung/{s};" for s in re.findall(r'"([^"]+)":', helpers)}, set(dc._V040_HELPERS))
+        self.assertFalse(dc.FROZEN_APPS)
+
+    def test_missing_mandatory_root_fails_closed(self):
+        dex = _build_synthetic_dex([_cls(BASE), _cls("Lkr/danpung/dnative/DLanesBridge;")])
+        with self.assertRaisesRegex(dc.ClosureError, "mandatory closure roots missing"):
+            _plan(dex, app="HKMC_Navi_ExSL")
+
+    def test_jni_root_without_bytecode_edge_survives(self):
+        classes = [_cls(BASE), _cls("Lkr/danpung/DanpungLane;"), _cls("Lkr/danpung/DanpungStandard;"),
+                   _cls("Lkr/danpung/dnative/DLanesBridge;"), _cls("Lkr/danpung/dnative/DLanesCodec;"),
+                   _cls("Lkr/danpung/Dead;")]
+        plan = _plan(_build_synthetic_dex(classes), app="HKMC_Navi_ExSL")
+        self.assertEqual(plan.pruned, {"Lkr/danpung/Dead;"})
+        self.assertEqual(plan.roots["Lkr/danpung/dnative/DLanesBridge;"], "jni")
+
+    def test_iap2_keeps_upstream_trigger_hook_and_jni_roots(self):
+        trigger = "Lcom/tcc/iap2server/Ev6BtTrigger;"
+        helper = "Lkr/danpung/FromHook;"
+        dead = "Lkr/danpung/Dead;"
+        jni = set(dc.JNI_ROOTS["Iap2ServerApp"])
+        classes = [_entry(lambda c: [0x0071, c.method_idx(helper, "receive", "()V"), 0, RET]),
+                   _cls(helper, direct_methods=[("receive", "()V", STATIC, [RET])]),
+                   _cls(trigger), _cls(dead)] + [_cls(d) for d in jni]
+        plan = _plan(_build_synthetic_dex(classes), baseline=(BASE, trigger), app="Iap2ServerApp")
+        self.assertEqual(plan.baseline, {BASE, trigger})
+        self.assertEqual(plan.retained, jni | {helper})
+        self.assertEqual(plan.pruned, {dead})
+
+    def test_soft_reflection_edge_dangles_only_where_audited(self):
+        src, dst = "Lkr/danpung/Link;", "Lkr/danpung/Parser;"
+        soft = {(src, dst): ("test", frozenset({"Navi"}))}
+        dex = _string_dex(lambda idx: [
+            _entry(lambda ctx: [0x0071, ctx.method_idx(src, "go", "()V"), 0, RET]),
+            _cls(src, direct_methods=[("go", "()V", STATIC, [0x001A, idx["kr.danpung.Parser"], RET])]),
+            _cls(dst)], ["kr.danpung.Parser"])
+        img = dv.DexImage(dex)
+        dangling = dc.plan_closure(img, {BASE}, app="Navi", soft_edges=soft)
+        self.assertEqual(dangling.pruned, {dst})
+        self.assertEqual(dangling.soft_dangling, ((src, dst),))
+        followed = dc.plan_closure(img, {BASE}, app="Gpm", soft_edges=soft)
+        self.assertIn(dst, followed.retained)
+        for (owner, target), (_why, apps) in dc.SOFT_REFLECTION_EDGES.items():
+            self.assertTrue(apps)
+            self.assertNotIn({"Lkr/danpung/DanpungNavBridge;": "HKMC_GPM",
+                              "Lkr/danpung/usbexisting/DanpungPendingSwitch;": "PhoneProjection"}[target], apps)
+
+
+class SoundnessTest(unittest.TestCase):
+    def build(self, *, keep_ref: bool):
+        def insns(ctx):
+            return [0x0022, ctx.type_idx("Lkr/danpung/Live;"), RET]
+        live = [_entry(insns), _cls("Lkr/danpung/Live;")]
+        full = _build_synthetic_dex(live + [_cls("Lkr/danpung/Dead;")])
+        if keep_ref:
+            pruned = _build_synthetic_dex([
+                _entry(lambda ctx: [0x0022, ctx.type_idx("Lkr/danpung/Live;"), 0x001F, ctx.type_idx("Lkr/danpung/Dead;"), RET]),
+                _cls("Lkr/danpung/Live;")], extra_types=("Lkr/danpung/Dead;",))
+        else:
+            pruned = _build_synthetic_dex(live)
+        return full, pruned
+
+    def test_pruned_dex_with_zero_references_passes(self):
+        full, pruned = self.build(keep_ref=False)
+        plan = _plan(full)
+        self.assertEqual(plan.pruned, {"Lkr/danpung/Dead;"})
+        proof = dc.verify_closure_soundness(pruned, full, plan)
+        self.assertEqual(proof["pruned_refs"], 0)
+
+    def test_dangling_reference_or_class_drift_is_rejected(self):
+        full, bad = self.build(keep_ref=True)
+        plan = _plan(full)
+        with self.assertRaisesRegex(dc.ClosureError, "type_ids still reference pruned"):
+            dc.verify_closure_soundness(bad, full, plan)
+        with self.assertRaisesRegex(dc.ClosureError, "final class set mismatch"):
+            dc.verify_closure_soundness(full, full, plan)
+        string_bad = _string_dex(lambda idx: [_entry([0x001A, idx["kr.danpung.Dead"], RET]),
+                                              _cls("Lkr/danpung/Live;")], ["kr.danpung.Dead"])
+        with self.assertRaisesRegex(dc.ClosureError, "references to pruned classes"):
+            dc.verify_closure_soundness(string_bad, full, plan)
+
+    def test_apply_plan_removes_files_and_stale_members(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outer = root / "kr/danpung/Outer.smali"
+            outer.parent.mkdir(parents=True)
+            outer.write_text(".class Lkr/danpung/Outer;\n.annotation system Ldalvik/annotation/MemberClasses;\n"
+                             "    value = {\n        Lkr/danpung/Outer$Gone;\n    }\n.end annotation\n\n",
+                             encoding="utf-8", newline="\n")
+            gone = root / "kr/danpung/Outer$Gone.smali"
+            gone.write_text(".class Lkr/danpung/Outer$Gone;\n", encoding="utf-8")
+            only = root / "kr/danpung/solo/Solo.smali"
+            only.parent.mkdir()
+            only.write_text(".class Lkr/danpung/solo/Solo;\n", encoding="utf-8")
+            plan = dc.ClosurePlan(app="t", defined=frozenset(), baseline=frozenset(), injected=frozenset(),
+                                  roots={}, retained=frozenset({"Lkr/danpung/Outer;"}),
+                                  pruned=frozenset({"Lkr/danpung/Outer$Gone;", "Lkr/danpung/solo/Solo;"}),
+                                  witness={}, soft_dangling=(),
+                                  stale_members={"Lkr/danpung/Outer;": ("Lkr/danpung/Outer$Gone;",)})
+            res = dc.apply_plan_to_smali(plan, root)
+            self.assertEqual(len(res["removed_smali"]), 2)
+            self.assertFalse(gone.exists() or only.parent.exists())
+            self.assertNotIn("MemberClasses", outer.read_text(encoding="utf-8"))
+            with self.assertRaises(dc.ClosureError):
+                dc.apply_plan_to_smali(plan, root)
+
+
+class DecouplingContractTest(unittest.TestCase):
+    """공유 클래스가 다른 출처 전용 클래스로 가는 정적 간선을 다시 만들지 않는다(폐포가 그 앱에서 떼어 냄)."""
+
+    SHARED_LANES = ("DanpungGuide", "DanpungLane", "DanpungResend", "DanpungTrapBar", "DanpungTurn",
+                    "DanpungStandard", "DanpungJunction", "DanpungMainOwner", "DanpungAaLink")
+    AA_PARSER = re.compile(r"Lkr/danpung/DanpungNav(?:Bridge)?[;$]")
+
+    @staticmethod
+    def code(path: Path) -> str:
+        """주석과 문자열 리터럴을 지운 Java 본문."""
+        text = path.read_text(encoding="utf-8")
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        text = re.sub(r"//[^\n]*", "", text)
+        return re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
+
+    def test_shared_lane_sources_reach_the_aa_parser_only_through_the_named_link(self):
+        for name in self.SHARED_LANES:
+            body = self.code(ROOT / "src/kr-lanes" / (name + ".java"))
+            for member, call in re.findall(r"\bDanpungNav(?:Bridge)?\s*\.\s*(\w+)(\s*\()?", body):
+                # 컴파일 시간 상수(ALL_CAPS, 호출 아님)는 javac가 인라인해 DEX 간선이 없다.
+                self.assertFalse(call, f"{name}: DanpungNav* call {member}")
+                self.assertRegex(member, r"^[A-Z][A-Z0-9_]*$", f"{name}: DanpungNav* member {member}")
+        link_text = (ROOT / "src/kr-lanes/DanpungAaLink.java").read_text(encoding="utf-8")
+        self.assertIn('BRIDGE = "kr.danpung.DanpungNavBridge"', link_text)
+        self.assertIn("catch (ClassNotFoundException absent)", link_text)
+        bridge = (ROOT / "src/kr-lanes/DanpungNavBridge.java").read_text(encoding="utf-8")
+        port = re.search(r"interface Port \{(.*?)\n    \}", link_text, re.S)[1]
+        for method in re.findall(r"\b(\w+)\(", port):
+            self.assertIn(f"DanpungNavBridge.{method}(", bridge, method)
+
+    def test_compiled_shared_lane_smali_has_no_aa_parser_edge(self):
+        try:
+            from tools.build import built_smali_dir
+            lanes = built_smali_dir("kr-lanes") / "kr/danpung"
+        except (ImportError, FileNotFoundError, ValueError, OSError) as exc:
+            self.skipTest(f"API 18 generated smali unavailable: {exc}")
+        for name in self.SHARED_LANES:
+            for path in sorted(lanes.glob(name + "*.smali")):
+                if path.name.startswith(name + ".") or path.name.startswith(name + "$"):
+                    text = path.read_text(encoding="utf-8")
+                    self.assertIsNone(self.AA_PARSER.search(text), path.name)
+
+    def test_existing_ap_names_the_pp_switch_only_by_string(self):
+        body = self.code(ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java")
+        self.assertIsNone(re.search(r"\b(?:DanpungPendingSwitch|SwitchCore|HolderTable|SppPreconditionModel)\s*[.(]",
+                                    body))
+        raw = (ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java").read_text(encoding="utf-8")
+        self.assertIn('PP_SWITCH="kr.danpung.usbexisting.DanpungPendingSwitch"', raw)
+        for name in ("attachDevices", "detachDevices"):
+            self.assertIn(f'ppDevices("{name}",owner)', raw)
+        hooks = json.loads((ROOT / "src/kr-usbwifi-existing/hooks.json").read_text(encoding="utf-8"))["hooks"]
+        self.assertEqual(len(hooks), 70)
+
+    def test_soft_edges_name_their_targets_by_literal(self):
+        sources = {"Lkr/danpung/DanpungAaLink;": ROOT / "src/kr-lanes/DanpungAaLink.java",
+                   "Lkr/danpung/usbexisting/DanpungExistingAp;":
+                       ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java"}
+        for owner, target in dc.SOFT_REFLECTION_EDGES:
+            dotted = target[1:-1].replace("/", ".")
+            self.assertIn('"' + dotted + '"', sources[owner].read_text(encoding="utf-8"))
+
+    def test_build_label(self):
+        self.assertIn('BUILD = "danpung-0.9.7-r4 lanes-v35"',
+                      (ROOT / "src/kr-lanes/DanpungLane.java").read_text(encoding="utf-8"))
+
+    def test_isolated_classloader_latches_absent_and_broken_bridges_once(self):
+        from tools.build import compile_java, jdk
+
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            android = _android_classpath(work)
+            base_classes = work / "base"
+            lanes = ROOT / "src/kr-lanes"
+            wifi = ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting"
+            stubs = ROOT / "tests/lanes/stubs/android"
+            omitted = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
+            inputs = [p for p in lanes.glob("*.java") if p.stem not in omitted]
+            inputs += [wifi / (name + ".java") for name in
+                       ("ApLease", "ExistingApClient", "DanpungExistingAp", "IapNativeHealth", "SwitchCore")]
+            inputs += [stubs / name for name in
+                       ("os/Process.java", "os/SystemClock.java", "os/SystemProperties.java", "util/Log.java")]
+            activity = work / "ActivityThread.java"
+            activity.write_text(
+                'package android.app; public class ActivityThread { public static String currentPackageName() '
+                '{ return "com.google.android.projection.sink"; } }', encoding="utf-8")
+            compile_java([*inputs, activity], base_classes, [android])
+            # Prove pure-JVM fallback stubs also compile all shared runtime inputs without android.jar/WSL.
+            fallback_cp = _android_classpath(work / "fb-check", force_fallback=True)
+            compile_java([*inputs, activity], work / "fb-base", [fallback_cp])
+
+            # Mode 1: clinit LinkageError stubs
+            clinit_broken = work / "clinit-broken"
+            b_nav1 = work / "b1_nav/DanpungNavBridge.java"
+            b_nav1.parent.mkdir()
+            b_nav1.write_text(
+                "package kr.danpung; final class DanpungNavBridge { "
+                "static { if (true) throw new LinkageError(\"corrupt nav bridge\"); } }", encoding="utf-8")
+            b_pp1 = work / "b1_pp/DanpungPendingSwitch.java"
+            b_pp1.parent.mkdir()
+            b_pp1.write_text(
+                "package kr.danpung.usbexisting; public final class DanpungPendingSwitch { "
+                "static { if (true) throw new LinkageError(\"corrupt pp switch\"); } }", encoding="utf-8")
+            compile_java([b_nav1, b_pp1], clinit_broken, [base_classes, android])
+
+            # Mode 2: missing-method stubs (NoSuchMethodException)
+            missing_method = work / "missing-method"
+            b_nav2 = work / "b2_nav/DanpungNavBridge.java"
+            b_nav2.parent.mkdir()
+            b_nav2.write_text("package kr.danpung; final class DanpungNavBridge { }", encoding="utf-8")
+            b_pp2 = work / "b2_pp/DanpungPendingSwitch.java"
+            b_pp2.parent.mkdir()
+            b_pp2.write_text("package kr.danpung.usbexisting; public final class DanpungPendingSwitch { }",
+                              encoding="utf-8")
+            compile_java([b_nav2, b_pp2], missing_method, [base_classes, android])
+
+            # Mode 3: lazy invocation failure (real DanpungNavBridge with DanpungNav masked -> NoClassDefFoundError;
+            # DanpungPendingSwitch touching masked downstream SwitchCore + counting calls)
+            lazy_broken = work / "lazy-broken"
+            b_pp3 = work / "b3_pp/DanpungPendingSwitch.java"
+            b_pp3.parent.mkdir()
+            b_pp3.write_text(
+                "package kr.danpung.usbexisting; public final class DanpungPendingSwitch { "
+                "public static int calls; "
+                "public static void attachDevices(Object o) { calls++; Object x = SwitchCore.class; throw new LinkageError(String.valueOf(x)); } "
+                "public static void detachDevices(Object o) { calls++; throw new LinkageError(\"lazy detach failure\"); } "
+                "public static String ppName(Object o, String d) { calls++; throw new LinkageError(\"lazy ppName failure\"); } }",
+                encoding="utf-8")
+            compile_java([b_pp3], lazy_broken, [base_classes, android])
+
+            runner = work / "IsolatedBridgeMaskingTest.java"
+            runner.write_text(self.ISOLATED_RUNNER, encoding="utf-8")
+            runner_classes = work / "runner"
+            compile_java([runner], runner_classes, [base_classes, android])
+
+            result = subprocess.run(
+                [jdk("java"), "-ea", "-cp", os.pathsep.join(map(str, [runner_classes, base_classes, android])),
+                 "IsolatedBridgeMaskingTest",
+                 str(base_classes), str(clinit_broken), str(missing_method), str(lazy_broken)],
+                cwd=work, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("isolated_bridge_masking_loader=ok", result.stdout)
+
+    ISOLATED_RUNNER = """
+import java.io.File;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+public final class IsolatedBridgeMaskingTest {
+    static final class IsolatedBridgeMaskingLoader extends ClassLoader {
+        private final Path[] roots;
+        private final Set<String> masked;
+        private final Map<String, Integer> loadCounts = new HashMap<String, Integer>();
+
+        IsolatedBridgeMaskingLoader(ClassLoader parent, Set<String> masked, Path... roots) {
+            super(parent);
+            this.masked = masked;
+            this.roots = roots;
+        }
+
+        int loadCount(String name) {
+            Integer v = loadCounts.get(name);
+            return v == null ? 0 : v.intValue();
+        }
+
+        @Override
+        protected synchronized Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (!name.startsWith("kr.danpung.")) {
+                return super.loadClass(name, resolve);
+            }
+            Class<?> already = findLoadedClass(name);
+            if (already != null) {
+                if (resolve) resolveClass(already);
+                return already;
+            }
+            loadCounts.put(name, Integer.valueOf(loadCount(name) + 1));
+            if (masked.contains(name)) {
+                throw new ClassNotFoundException("masked by IsolatedBridgeMaskingLoader: " + name);
+            }
+            String rel = name.replace('.', '/') + ".class";
+            for (int i = 0; i < roots.length; i++) {
+                Path p = roots[i].resolve(rel);
+                if (Files.isRegularFile(p)) {
+                    try {
+                        byte[] bytes = Files.readAllBytes(p);
+                        Class<?> c = defineClass(name, bytes, 0, bytes.length);
+                        if (resolve) resolveClass(c);
+                        return c;
+                    } catch (Exception io) {
+                        throw new ClassNotFoundException(name, io);
+                    }
+                }
+            }
+            throw new ClassNotFoundException(name);
+        }
+    }
+
+    private static void exerciseAll(ClassLoader cl) throws Exception {
+        Class<?> link = cl.loadClass("kr.danpung.DanpungAaLink");
+        Class<?> turn = cl.loadClass("kr.danpung.DanpungTurn");
+        Class<?> guide = cl.loadClass("kr.danpung.DanpungGuide");
+        Class<?> resend = cl.loadClass("kr.danpung.DanpungResend");
+        Class<?> existing = cl.loadClass("kr.danpung.usbexisting.DanpungExistingAp");
+        Object owner = new Object();
+
+        Method portM = link.getDeclaredMethod("port");
+        Method beatM = link.getDeclaredMethod("beat", Long.TYPE);
+        Method mainKeptM = link.getDeclaredMethod("mainKept");
+        Method dropMainM = link.getDeclaredMethod("dropMain");
+        Method liveMainM = link.getDeclaredMethod("liveMainCluster");
+        Method liveLaneM = link.getDeclaredMethod("liveLaneCluster");
+        Method endAllM = link.getDeclaredMethod("endAll");
+        Method turnPassedM = link.getDeclaredMethod("turnPassed", Object.class, Integer.TYPE, Integer.TYPE);
+        Method turnTypeM = link.getDeclaredMethod("turnType", Object.class, Integer.TYPE, Integer.TYPE);
+        Method curMainM = link.getDeclaredMethod("currentMain", Object.class, Integer.TYPE, Integer.TYPE);
+        Method curDistM = link.getDeclaredMethod("currentDistance", Object.class);
+        Method distPassedM = link.getDeclaredMethod("distancePassed", Object.class, Integer.TYPE);
+        for (Method m : new Method[]{portM, beatM, mainKeptM, dropMainM, liveMainM, liveLaneM,
+                endAllM, turnPassedM, turnTypeM, curMainM, curDistM, distPassedM}) {
+            m.setAccessible(true);
+        }
+
+        Field emittedMeters = turn.getDeclaredField("emittedMeters");
+        emittedMeters.setAccessible(true);
+        Field aaPub = guide.getDeclaredField("AA");
+        aaPub.setAccessible(true);
+        Method f2Aa = resend.getDeclaredMethod("f2Aa", byte[].class);
+        f2Aa.setAccessible(true);
+        Method recorded = resend.getDeclaredMethod("recordedForTest", Integer.TYPE, Integer.TYPE);
+        recorded.setAccessible(true);
+
+        Method ppDevices = existing.getDeclaredMethod("ppDevices", String.class, Object.class);
+        ppDevices.setAccessible(true);
+        Method ppResumeName = existing.getDeclaredMethod("ppResumeName", Object.class);
+        ppResumeName.setAccessible(true);
+        Field ppSwitchResolved = existing.getDeclaredField("ppSwitchResolved");
+        ppSwitchResolved.setAccessible(true);
+        Field ppSwitchClass = existing.getDeclaredField("ppSwitchClass");
+        ppSwitchClass.setAccessible(true);
+
+        // Repeat twice to prove permanent 1-shot latch (zero retries, zero propagated exceptions).
+        for (int pass = 0; pass < 2; pass++) {
+            f2Aa.invoke(null, (Object) new byte[]{(byte) 0xf2, 1, 2});
+            assert ((Integer) recorded.invoke(null, 0, 1)).intValue() == 3;
+
+            endAllM.invoke(null);
+            assert portM.invoke(null) == null : "port must be latched null";
+            assert ((Integer) recorded.invoke(null, 0, 1)).intValue() == 0 : "neutral endAll cleanup must run";
+            beatM.invoke(null, 100L);
+            assert !((Boolean) mainKeptM.invoke(null)).booleanValue();
+            dropMainM.invoke(null);
+            assert liveMainM.invoke(null) == null;
+            assert liveLaneM.invoke(null) == null;
+            turnPassedM.invoke(null, owner, 1, 3);
+            assert ((Integer) turnTypeM.invoke(null, owner, 3, 1)).intValue() == 0;
+            assert !((Boolean) curMainM.invoke(null, owner, 3, 1)).booleanValue();
+            assert !((Boolean) curDistM.invoke(null, owner)).booleanValue();
+            emittedMeters.setInt(null, 42);
+            distPassedM.invoke(null, owner, 512);
+            assert emittedMeters.getInt(null) == 512;
+
+            assert ppDevices.invoke(null, "attachDevices", owner) == null;
+            assert ppSwitchResolved.getBoolean(null) && ppSwitchClass.get(null) == null
+                    : "DanpungExistingAp must permanently latch ppSwitchClass=null after first failure";
+            assert ppDevices.invoke(null, "detachDevices", owner) == null;
+            assert "dg".equals(ppResumeName.invoke(null, owner));
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Path base = Paths.get(args[0]);
+        Path clinitBroken = Paths.get(args[1]);
+        Path missingMethod = Paths.get(args[2]);
+        Path lazyBroken = Paths.get(args[3]);
+        ClassLoader parent = IsolatedBridgeMaskingTest.class.getClassLoader();
+
+        // 1. Masked (absent) bridges: neutral values + loadCount == 1
+        IsolatedBridgeMaskingLoader absentLoader = new IsolatedBridgeMaskingLoader(
+                parent,
+                new HashSet<String>(Arrays.asList(
+                        "kr.danpung.DanpungNavBridge",
+                        "kr.danpung.usbexisting.DanpungPendingSwitch")),
+                base);
+        exerciseAll(absentLoader);
+        assert absentLoader.loadCount("kr.danpung.DanpungNavBridge") == 1
+                : "expected loadCount==1, got " + absentLoader.loadCount("kr.danpung.DanpungNavBridge");
+        assert absentLoader.loadCount("kr.danpung.usbexisting.DanpungPendingSwitch") == 1
+                : "expected loadCount==1, got " + absentLoader.loadCount("kr.danpung.usbexisting.DanpungPendingSwitch");
+
+        // 2a. Broken <clinit> LinkageError bridges: latched on first call, 0 retries, 0 exceptions
+        IsolatedBridgeMaskingLoader clinitLoader = new IsolatedBridgeMaskingLoader(
+                parent, new HashSet<String>(), clinitBroken, base);
+        exerciseAll(clinitLoader);
+        assert clinitLoader.loadCount("kr.danpung.DanpungNavBridge") == 1;
+        assert clinitLoader.loadCount("kr.danpung.usbexisting.DanpungPendingSwitch") == 1;
+
+        // 2b. Missing-method stub bridges (NoSuchMethodException): latched on first call, 0 exceptions
+        IsolatedBridgeMaskingLoader missingMethodLoader = new IsolatedBridgeMaskingLoader(
+                parent, new HashSet<String>(), missingMethod, base);
+        exerciseAll(missingMethodLoader);
+        assert missingMethodLoader.loadCount("kr.danpung.DanpungNavBridge") == 1;
+        assert missingMethodLoader.loadCount("kr.danpung.usbexisting.DanpungPendingSwitch") == 1;
+
+        // 2c. Lazy downstream LinkageError after real DanpungNavBridge.link() & DanpungPendingSwitch load succeeded
+        android.os.SystemProperties.set("persist.danpung.log", "1");
+        android.util.Log.LINES.clear();
+        IsolatedBridgeMaskingLoader lazyLoader = new IsolatedBridgeMaskingLoader(
+                parent,
+                new HashSet<String>(Arrays.asList(
+                        "kr.danpung.DanpungNav",
+                        "kr.danpung.usbexisting.SwitchCore")),
+                lazyBroken, base);
+        exerciseAll(lazyLoader);
+        assert lazyLoader.loadCount("kr.danpung.DanpungNavBridge") == 1;
+        assert lazyLoader.loadCount("kr.danpung.DanpungNav") == 1
+                : "DanpungNav must be attempted once then latched broken, got "
+                + lazyLoader.loadCount("kr.danpung.DanpungNav");
+        assert lazyLoader.loadCount("kr.danpung.usbexisting.DanpungPendingSwitch") == 1;
+        assert lazyLoader.loadCount("kr.danpung.usbexisting.SwitchCore") == 1
+                : "SwitchCore must be attempted once then latched broken, got "
+                + lazyLoader.loadCount("kr.danpung.usbexisting.SwitchCore");
+        int swCalls = lazyLoader.loadClass("kr.danpung.usbexisting.DanpungPendingSwitch")
+                .getField("calls").getInt(null);
+        assert swCalls == 1 : "DanpungPendingSwitch must execute once before latchPpSwitchBroken(), got " + swCalls;
+        int brokenNotes = 0;
+        for (String line : android.util.Log.LINES) {
+            if ("I/DanpungLane: aalink v=1 reason=broken".equals(line)) brokenNotes++;
+        }
+        assert brokenNotes == 1 : "expected exactly 1 lazy broken diagnostic, got " + brokenNotes;
+
+        System.out.println("isolated_bridge_masking_loader=ok");
+    }
+}
+"""
+
+
+class MissingClassRuntimeTest(unittest.TestCase):
+    """배포 소스의 공유 진입점을 가지친 JVM 클래스패스에서 실행한다."""
+
+    def test_missing_and_broken_bridges(self):
+        from tools.build import compile_java, jdk
+
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            android = _android_classpath(work)
+            classes = work / "classes"
+            probe = work / "ClosureProbe.java"
+            probe.write_text(self.PROBE, encoding="utf-8")
+            activity = work / "ActivityThread.java"
+            activity.write_text(
+                'package android.app; public class ActivityThread { public static String currentPackageName() '
+                '{ return System.getProperty("probe.package"); } }', encoding="utf-8")
+            lanes = ROOT / "src/kr-lanes"
+            wifi = ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting"
+            stubs = ROOT / "tests/lanes/stubs/android"
+            # 호스트에서 차량 전용 공조·자동 연결 구성 없이 실제 공유 런타임을 컴파일한다.
+            omitted = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
+            inputs = [p for p in lanes.glob("*.java") if p.stem not in omitted]
+            inputs += [wifi / (name + ".java") for name in
+                       ("ApLease", "ExistingApClient", "DanpungExistingAp", "IapNativeHealth")]
+            inputs += [stubs / name for name in
+                       ("os/Process.java", "os/SystemClock.java", "os/SystemProperties.java", "util/Log.java")]
+            compile_java([*inputs, activity, probe], classes, [android])
+            # DanpungGuide 등이 참조하는 컴파일 시간 상수는 인라인된다. 중첩 클래스까지 모두 제외한다.
+            for name in ("DanpungNav", "DanpungNavBridge"):
+                folder = classes / "kr/danpung"
+                (folder / (name + ".class")).unlink()
+                for nested in folder.glob(name + "$*.class"):
+                    nested.unlink()
+
+            faulty = work / "faulty"
+            bridge = work / "DanpungNavBridge.java"
+            bridge.write_text("""
+package kr.danpung;
+final class DanpungNavBridge {
+    static {
+        if ("init".equals(System.getProperty("probe.fault"))) throw new LinkageError();
+    }
+    static DanpungAaLink.Port link() {
+        if ("invoke".equals(System.getProperty("probe.fault"))) throw new IllegalStateException();
+        return null;
+    }
+}
+""", encoding="utf-8")
+            compile_java([bridge], faulty, [classes])
+            for fault, package, diagnostic in (
+                    ("absent", "com.mnsoft.navi", ""), ("absent", "com.daudio.app.dipo", ""),
+                    ("absent", "com.google.android.projection.sink", "absent"),
+                    ("init", "com.daudio.app.dipo", "broken"), ("invoke", "com.mnsoft.navi", "broken"),
+                    ("null", "com.google.android.projection.sink", "null")):
+                with self.subTest(fault=fault, package=package):
+                    paths = [classes, android] if fault == "absent" else [faulty, classes, android]
+                    result = subprocess.run(
+                        [jdk("java"), "-ea", "-Dprobe.fault=" + fault, "-Dprobe.package=" + package,
+                         "-cp", os.pathsep.join(map(str, paths)), "kr.danpung.ClosureProbe", diagnostic],
+                        cwd=work, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    PROBE = """
+package kr.danpung;
+import android.os.SystemProperties;
+import android.util.Log;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import kr.danpung.usbexisting.DanpungExistingAp;
+
+public class ClosureProbe {
+    private static void absent(String name) throws Exception {
+        try { Class.forName(name); } catch (ClassNotFoundException expected) { return; }
+        throw new AssertionError(name + " is present");
+    }
+
+    public static void main(String[] args) throws Exception {
+        absent("kr.danpung.DanpungNav");
+        absent("kr.danpung.usbexisting.DanpungPendingSwitch");
+        if ("absent".equals(System.getProperty("probe.fault"))) absent(DanpungAaLink.BRIDGE);
+        SystemProperties.set(DanpungLog.KEY, "1");
+        DanpungLane.root = "." + java.io.File.separator;
+        Object owner = new Object();
+        assert DanpungTurn.in(owner, "", 1, 3, 0, 0) : "OEM turn was dropped";
+        assert !DanpungTurn.broken : "bridge resolution disabled the OEM turn hook";
+        DanpungAaLink.beat(100);
+        Field resolved = DanpungAaLink.class.getDeclaredField("resolved");
+        resolved.setAccessible(true);
+        assert resolved.getBoolean(null) && DanpungAaLink.port() == null : "resolution did not latch";
+        assert !DanpungAaLink.mainKept();
+        DanpungAaLink.dropMain();
+        assert DanpungAaLink.liveMainCluster() == null;
+        assert DanpungAaLink.liveLaneCluster() == null;
+        assert DanpungAaLink.turnType(owner, 3, 1) == 0;
+        assert !DanpungAaLink.currentMain(owner, 3, 1);
+        assert !DanpungAaLink.currentDistance(owner);
+        DanpungTurn.emittedMeters = 71;
+        DanpungAaLink.turnPassed(owner, 1, 3);
+        assert DanpungTurn.emittedMeters == 71;
+        DanpungAaLink.distancePassed(owner, 314);
+        assert DanpungTurn.emittedMeters == 314;
+
+        byte[] f2 = {(byte)0xf2, 1, 2};
+        byte[] lane = {(byte)0xf1, 1};
+        DanpungResend.f2Aa(f2);
+        DanpungResend.f2Cp(f2);
+        DanpungResend.lane(DanpungGuide.AA, owner, lane);
+        DanpungResend.lane(DanpungGuide.CP, owner, lane);
+        assert DanpungResend.recordedForTest(DanpungResend.AA, DanpungResend.K_F2) == f2.length;
+        assert DanpungResend.recordedForTest(DanpungResend.AA, DanpungResend.K_LANE) == lane.length;
+        DanpungAaLink.endAll();
+        assert DanpungResend.recordedForTest(DanpungResend.AA, DanpungResend.K_F2) == 0;
+        assert DanpungResend.recordedForTest(DanpungResend.AA, DanpungResend.K_LANE) == 0;
+        assert DanpungResend.recordedForTest(DanpungResend.CP, DanpungResend.K_F2) == f2.length;
+        assert DanpungResend.recordedForTest(DanpungResend.CP, DanpungResend.K_LANE) == lane.length;
+
+        Method devices = DanpungExistingAp.class.getDeclaredMethod("ppDevices", String.class, Object.class);
+        devices.setAccessible(true);
+        assert devices.invoke(null, "attachDevices", owner) == null;
+        assert devices.invoke(null, "detachDevices", owner) == null;
+        Method resume = DanpungExistingAp.class.getDeclaredMethod("ppResumeName", Object.class);
+        resume.setAccessible(true);
+        assert "dg".equals(resume.invoke(null, owner));
+        int notes = 0;
+        for (String line : Log.LINES) {
+            if (line.contains("aalink v=1")) {
+                assert line.equals("I/DanpungLane: aalink v=1 reason=" + args[0]) : line;
+                notes++;
+            }
+        }
+        assert notes == (args[0].isEmpty() ? 0 : 1) : "expected reason=" + args[0] + ", notes=" + notes;
+    }
+}
+"""
+
+
+class Iap2DiagnosticFlagTest(unittest.TestCase):
+    def setUp(self):
+        import dex_stages
+        self.ds = dex_stages
+        self.mm = json.loads((ROOT / "profiles/hyundai/neev/kor/260902/managed-methods.json").read_text(encoding="utf-8"))
+        self.usb = [h for h in json.loads((ROOT / "src/kr-usbwifi-existing/hooks.json").read_text(encoding="utf-8"))["hooks"]
+                    if h["app"] == "Iap2ServerApp"]
+
+    def test_release_default_keeps_all_eight_iap2_hooks(self):
+        self.assertFalse(self.ds.omit_iap2_cpdiag_requested(None, {}))
+        kept = self.ds.select_managed_hooks("Iap2ServerApp", self.mm["Iap2ServerApp"])
+        self.assertEqual(len(kept) + len(self.usb), 8)
+        self.assertTrue(set(self.ds.IAP2_CPDIAG_HOOKS) <= {e["id"] for e in kept})
+        self.assertEqual(sum(len(v) for v in self.mm.values() if isinstance(v, list)), 112)
+
+    def test_dev_flag_omits_exactly_three_diagnostic_anchors(self):
+        self.assertTrue(self.ds.omit_iap2_cpdiag_requested(None, {self.ds.DEV_OMIT_IAP2_CPDIAG_ENV: "1"}))
+        kept = self.ds.select_managed_hooks("Iap2ServerApp", self.mm["Iap2ServerApp"], omit_iap2_cpdiag=True)
+        self.assertEqual(len(kept) + len(self.usb), 5)
+        self.assertEqual({e["id"] for e in self.mm["Iap2ServerApp"]} - {e["id"] for e in kept},
+                         set(self.ds.IAP2_CPDIAG_HOOKS))
+        for app in ("HKMC_GPM", "HKMC_DiPO", "HKMC_Navi_ExSL"):
+            self.assertEqual(self.ds.select_managed_hooks(app, self.mm[app], omit_iap2_cpdiag=True), self.mm[app])
+        with self.assertRaises(RuntimeError):
+            self.ds.omit_iap2_cpdiag_requested(None, {self.ds.DEV_OMIT_IAP2_CPDIAG_ENV: "yes"})
+
+
+@unittest.skipUnless(os.environ.get("DANPUNG_CHAIN_OUT"), "DANPUNG_CHAIN_OUT(rebuild --out) not set")
+class ChainOutputTest(unittest.TestCase):
+    """리빌드 산출물: 최종 DEX마다 영수증의 폐포 계획이 바이트 수준 건전성을 다시 만족한다."""
+
+    def test_final_dexes_reference_no_pruned_class(self):
+        out = Path(os.environ["DANPUNG_CHAIN_OUT"])
+        receipt = json.loads((out / "chain-receipt.json").read_text(encoding="utf-8"))["stages"]
+        finals = {"HKMC_Navi_ExSL": (receipt["lanes"]["apps"]["HKMC_Navi_ExSL"]["closure"], out / "lanes/ported"),
+                  "HKMC_BtSettings": (receipt["delete"]["closure"], out / "delete")}
+        for app in ("HKMC_GPM", "HKMC_DiPO", "Iap2ServerApp", "PhoneProjection"):
+            finals[app] = (receipt["usbwifi-existing"]["apps"][app]["closure"], out / "usbwifi-existing" / app)
+        for app, (closure, folder) in finals.items():
+            img = dv.DexImage((folder / f"{app}.dex").read_bytes())
+            pruned = set(closure["pruned_classes"])
+            self.assertFalse(pruned & set(img.classes), app)
+            self.assertFalse(pruned & {t.lstrip("[") for t in img.types}, app)
+            self.assertTrue(closure["soundness"]["pass"], app)
+            if app == "HKMC_GPM":
+                self.assertTrue(set(dc._V040_HELPERS) <= pruned)
+            if app == "HKMC_DiPO":
+                self.assertTrue(set(dc._V040_HELPERS) <= set(img.classes))
+            if app == "Iap2ServerApp":
+                self.assertIn("Lkr/danpung/usbexisting/DanpungPendingSwitch;", pruned)
+                self.assertIn("Lcom/tcc/iap2server/Ev6BtTrigger;", img.classes)
+                self.assertTrue(set(dc.JNI_ROOTS[app]) <= set(img.classes))
+
+
+if __name__ == "__main__":
+    unittest.main()

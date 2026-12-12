@@ -1,0 +1,797 @@
+{
+  "HKMC_GPM": [
+    {
+      "id": "gpm.physical-phone",
+      "class_path": "com/google/android/projection/service/GalReceiverService$6.smali",
+      "method": "onKeyForService(IIIIIIIZ)V",
+      "body_sha256": "ceca63c4e28bfa347dfdf2dedebac69e2fd464b3557c99a220e90c29d7c080ef",
+      "fragment": "gpm-physical-phone.smali.inc"
+    },
+    {
+      "id": "gpm.physical-phone-end",
+      "class_path": "com/google/android/projection/service/GalConnectionManager.smali",
+      "method": "disconnectSession(ZZ)V",
+      "body_sha256": "7b2d365b28495acb82093536f070f4386c4a6b2ce58fb902265d5a5c65287759",
+      "fragment": "gpm-physical-phone-end.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-clearHudExtras",
+      "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+      "method": "clearHudExtras()V",
+      "body_sha256": "6b23ce2cf987515d2dd51c54b7c746e0ee72c2c2069b3c5de5a38068eb0631f4",
+      "fragment": "gpm-clearHudExtras.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-canClear",
+      "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+      "method": "releaseGuidance()V",
+      "body_sha256": "2ea48d17f7875911ec774ab2335f33eda1e06d8b16564254818bfcdc043d5868",
+      "fragment": "gpm-canClear.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-canClear.2",
+      "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+      "method": "sendHudBlank()V",
+      "body_sha256": "a942620e1ba2dda7a2f6c776137f46756d68b97b9c573a87865581e763a25e77",
+      "fragment": "gpm-canClear.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-updateTBTInfo",
+      "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+      "method": "updateTBTInfo()V",
+      "body_sha256": "75bbd6b6172e4334d4ef68a3bd2216bb3dfc26a8255470f5b38689b463eab0d6",
+      "fragment": "gpm-updateTBTInfo.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-onNextTurn",
+      "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+      "method": "onNextTurn(Ljava/lang/String;IIII)V",
+      "body_sha256": "4a3e4dd88e1827c1d7e0c0e54e65225626a1b24811ac92c4ebe9e2f907fb6b1c",
+      "fragment": "gpm-onNextTurn.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-onNextTurnDistance",
+      "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+      "method": "onNextTurnDistance(III)V",
+      "body_sha256": "5206fcd1b170b4f09a3d2610d5e8b7bc8b043479950cd9ad05ed3bb91fbe405b",
+      "fragment": "gpm-onNextTurnDistance.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-main-valid",
+      "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+      "method": "updateTBTInfo()V",
+      "body_sha256": "75bbd6b6172e4334d4ef68a3bd2216bb3dfc26a8255470f5b38689b463eab0d6",
+      "fragment": "gpm-main-valid.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-main-sent",
+      "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+      "method": "updateTBTInfo()V",
+      "body_sha256": "75bbd6b6172e4334d4ef68a3bd2216bb3dfc26a8255470f5b38689b463eab0d6",
+      "fragment": "gpm-main-sent.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-stop",
+      "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+      "method": "stop()V",
+      "body_sha256": "0f3671e6c07798569be73b77126c7d3c7a51ff2d03f143c0d8a777be914c3b92",
+      "fragment": "gpm-stop.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-release-tbt",
+      "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+      "method": "releaseGuidance()V",
+      "body_sha256": "2ea48d17f7875911ec774ab2335f33eda1e06d8b16564254818bfcdc043d5868",
+      "fragment": "gpm-release-tbt.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-nav-version",
+      "class_path": "com/google/android/projection/protocol/GalReceiver.smali",
+      "method": "versionResponseCallback(II)V",
+      "body_sha256": "e13085237f990835e809b9c3dfcf7ba20948bff093fa8be2da46a32e20f3bc23",
+      "fragment": "gpm-nav-version.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-nav-start",
+      "class_path": "com/google/android/projection/protocol/GalReceiver.smali",
+      "method": "startNavigationStatus()V",
+      "body_sha256": "a6a8731e80013459e2293a6badac9085c249aaa7097f1fafd3875ac355dd71f0",
+      "fragment": "gpm-nav-start.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-nav-init",
+      "class_path": "com/google/android/projection/protocol/NavigationStatus.smali",
+      "method": "init(IJILcom/google/android/projection/proto/Protos$NavigationStatusService$InstrumentClusterType;III)Z",
+      "body_sha256": "7659de5b123aafa21aca4823686cf68be86c992122ab97139a8c775a8590ce41",
+      "fragment": "gpm-nav-init.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-nav-status",
+      "class_path": "com/google/android/projection/protocol/NavigationStatus.smali",
+      "method": "navigationStatusCallback(I)V",
+      "body_sha256": "887f2ae5f3519609e78fc040f03adbab404758624aac55a5f1367906f2b85473",
+      "fragment": "gpm-nav-status.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-hud-dist",
+      "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+      "method": "sendHudDist()V",
+      "body_sha256": "2dbf29692e8b6a273abc14b04a1f356676375e73eb14d6f076a464fffa1ec1e0",
+      "fragment": "gpm-hud-dist.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-hud-turn",
+      "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+      "method": "sendHudList()V",
+      "body_sha256": "0d54f818b4b8cddaa1f9bb6c65287fd7eaa4c0e253c97f3c293b9c48e75a0457",
+      "fragment": "gpm-hud-turn.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-cc-resume",
+      "class_path": "com/google/android/projection/sink/ui/MainActivity.smali",
+      "method": "onResume()V",
+      "body_sha256": "1c0414b69bdd4b205c497c125aa9b7f4c9070be4f2a6e7063ed4fedc8e50cd47",
+      "fragment": "gpm-cc-resume.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-cc-pause",
+      "class_path": "com/google/android/projection/sink/ui/MainActivity.smali",
+      "method": "onPause()V",
+      "body_sha256": "b04ea059076bb412499b01964399116c86d0e7f2120b81c60af70b0ee11eff36",
+      "fragment": "gpm-cc-pause.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-aa-side-begin",
+      "class_path": "com/google/android/projection/service/GalConnectionSession.smali",
+      "method": "initGalReceiver()V",
+      "body_sha256": "7b5496583f2d7201a3e45b33c4d1048ad13e3a6b603206c82b66c173da74dcc9",
+      "fragment": "gpm-aa-side-begin.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-aa-side-config",
+      "class_path": "com/google/android/projection/protocol/VideoSink.smali",
+      "method": "nearestVideoConfiguration(IIIIII)V",
+      "body_sha256": "28b868c2aed2df5ca5435c3616c2f67e67aea1cd90dca02bc3c4050dd12577bf",
+      "fragment": "gpm-aa-side-config.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-cc-start",
+      "class_path": "com/google/android/projection/protocol/GalReceiver.smali",
+      "method": "init(Lcom/google/android/projection/protocol/VideoSink$ProjectionListener;Lcom/google/android/projection/protocol/AudioSink$AudioListener;Lcom/google/android/projection/protocol/GalReceiver$AudioFocusListener;Lcom/google/android/projection/protocol/PhoneStatus$PhoneStatusListener;Lcom/google/android/projection/protocol/NavigationStatus$NavigationStatusListener;Landroid/content/Context;Lcom/google/android/projection/protocol/GalReceiver$ByeByeHandler;Lcom/google/android/projection/protocol/MediaPlaybackStatus$MediaPlaybackStatusListener;[ILcom/google/android/projection/protocol/GalReceiver$UserSwitchListener;Ljava/lang/String;ILcom/google/android/projection/protocol/GalReceiver$AppMessageListener;)V",
+      "body_sha256": "2aee140d2e3eaa445845a3d781163d52199d934b40ef18e20edb063b8e781164",
+      "fragment": "gpm-cc-start.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-cc-stop",
+      "class_path": "com/google/android/projection/protocol/GalReceiver.smali",
+      "method": "doStop(Z)V",
+      "body_sha256": "f3ff53186ccdf2ae425c7200a7d29993bc5cac0c8c703af3f4bc1060d4d6b37a",
+      "fragment": "gpm-cc-stop.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-cc-error",
+      "class_path": "com/google/android/projection/protocol/GalReceiver.smali",
+      "method": "unrecoverableErrorCallback(I)V",
+      "body_sha256": "99470ac0ec6559ac6382894eefd206411a04039cee353b6f41bf13d9d5150816",
+      "fragment": "gpm-cc-error.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-wireless-single-nego",
+      "class_path": "com/google/android/projection/protocol/WirelessExplorer.smali",
+      "method": "startRfcommNego(Landroid/bluetooth/BluetoothDevice;)V",
+      "body_sha256": "f48db57d0947bba733858635bfdd44827b1c3e8b52450eacc7b61774f7a278d1",
+      "fragment": "gpm-wireless-single-nego.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-wireless-single-ver",
+      "class_path": "com/google/android/projection/protocol/WirelessExplorer.smali",
+      "method": "handleVersionResponse(Landroid/bluetooth/BluetoothDevice;Ljava/nio/ByteBuffer;)V",
+      "body_sha256": "e57e5a5e57f0cbbe66b5028c35c1d772ade01a4985aad061a09395aa343b8b5d",
+      "fragment": "gpm-wireless-single-ver.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-wireless-single-ver-end",
+      "class_path": "com/google/android/projection/protocol/WirelessExplorer.smali",
+      "method": "handleVersionResponse(Landroid/bluetooth/BluetoothDevice;Ljava/nio/ByteBuffer;)V",
+      "body_sha256": "e57e5a5e57f0cbbe66b5028c35c1d772ade01a4985aad061a09395aa343b8b5d",
+      "fragment": "gpm-wireless-single-ver-end.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-usb-class-e0",
+      "class_path": "com/google/android/projection/service/StartReceiver.smali",
+      "method": "leafiaNotPhone(Landroid/content/Intent;)Z",
+      "body_sha256": "71b32adeab078d986af482034755163a3442f642c94a5e7a0ddbe783b2fe7abd",
+      "fragment": "gpm-usb-class-e0.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-auto-projection-status",
+      "class_path": "com/google/android/projection/service/GalConnectionSession.smali",
+      "method": "setGpmStatus(I)V",
+      "body_sha256": "19b1690dd421cd3d8fda8f28bfa4cc9aee5592fca3062e26c7d538bd48177cbc",
+      "fragment": "gpm-auto-projection-status.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-auto-projection-vfocus",
+      "class_path": "com/google/android/projection/service/GalConnectionSession.smali",
+      "method": "setCurrentVideoFocusMode(I)V",
+      "body_sha256": "ecbb89c201fd5d26110adbe0e24a668f383a755ccec81b7ce4e54950fd68e29b",
+      "fragment": "gpm-auto-projection-vfocus.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-auto-projection-destroy",
+      "class_path": "com/google/android/projection/service/GalReceiverService.smali",
+      "method": "cleanService()V",
+      "body_sha256": "be41566911c308acbcfaee39845e370135d2f69e1f66699cd3e0b58c223c088d",
+      "fragment": "gpm-auto-projection-destroy.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-wireless-version-req",
+      "class_path": "com/google/android/projection/protocol/WirelessExplorer.smali",
+      "method": "sendVersionRequestMessage(Ljava/lang/String;Z)V",
+      "body_sha256": "20b5c4d5dbb5b58995588792489a8beca9abe7551ab6410b3bf7f3ff29e05fed",
+      "fragment": "gpm-wireless-version-req.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-wireless-aac-alloc",
+      "class_path": "com/google/android/projection/protocol/GalReceiver.smali",
+      "method": "init(Lcom/google/android/projection/protocol/VideoSink$ProjectionListener;Lcom/google/android/projection/protocol/AudioSink$AudioListener;Lcom/google/android/projection/protocol/GalReceiver$AudioFocusListener;Lcom/google/android/projection/protocol/PhoneStatus$PhoneStatusListener;Lcom/google/android/projection/protocol/NavigationStatus$NavigationStatusListener;Landroid/content/Context;Lcom/google/android/projection/protocol/GalReceiver$ByeByeHandler;Lcom/google/android/projection/protocol/MediaPlaybackStatus$MediaPlaybackStatusListener;[ILcom/google/android/projection/protocol/GalReceiver$UserSwitchListener;Ljava/lang/String;ILcom/google/android/projection/protocol/GalReceiver$AppMessageListener;)V",
+      "body_sha256": "2aee140d2e3eaa445845a3d781163d52199d934b40ef18e20edb063b8e781164",
+      "fragment": "gpm-wireless-aac-alloc.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-wireless-aac-init",
+      "class_path": "com/google/android/projection/protocol/GalReceiver.smali",
+      "method": "init(Lcom/google/android/projection/protocol/VideoSink$ProjectionListener;Lcom/google/android/projection/protocol/AudioSink$AudioListener;Lcom/google/android/projection/protocol/GalReceiver$AudioFocusListener;Lcom/google/android/projection/protocol/PhoneStatus$PhoneStatusListener;Lcom/google/android/projection/protocol/NavigationStatus$NavigationStatusListener;Landroid/content/Context;Lcom/google/android/projection/protocol/GalReceiver$ByeByeHandler;Lcom/google/android/projection/protocol/MediaPlaybackStatus$MediaPlaybackStatusListener;[ILcom/google/android/projection/protocol/GalReceiver$UserSwitchListener;Ljava/lang/String;ILcom/google/android/projection/protocol/GalReceiver$AppMessageListener;)V",
+      "body_sha256": "2aee140d2e3eaa445845a3d781163d52199d934b40ef18e20edb063b8e781164",
+      "fragment": "gpm-wireless-aac-init.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-wireless-aac-reg",
+      "class_path": "com/google/android/projection/protocol/GalReceiver.smali",
+      "method": "start()V",
+      "body_sha256": "8424bd04f20cacf09365be6343021ba003574c3726f9f60393f89741c2869893",
+      "fragment": "gpm-wireless-aac-reg.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-wireless-aac-stop",
+      "class_path": "com/google/android/projection/protocol/GalReceiver.smali",
+      "method": "doStop(Z)V",
+      "body_sha256": "f3ff53186ccdf2ae425c7200a7d29993bc5cac0c8c703af3f4bc1060d4d6b37a",
+      "fragment": "gpm-wireless-aac-stop.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-wireless-aac-destroy",
+      "class_path": "com/google/android/projection/protocol/GalReceiver.smali",
+      "method": "destroy()V",
+      "body_sha256": "2544e210a4423acccfe623f3980f27542ad1110e0a75f840d31b4a0b8832ccf2",
+      "fragment": "gpm-wireless-aac-destroy.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-wireless-aac-cfg-media",
+      "class_path": "com/google/android/projection/service/GalConnectionSession.smali",
+      "method": "initGalReceiver()V",
+      "body_sha256": "7b5496583f2d7201a3e45b33c4d1048ad13e3a6b603206c82b66c173da74dcc9",
+      "fragment": "gpm-wireless-aac-cfg-media.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-wireless-aac-cfg-guid",
+      "class_path": "com/google/android/projection/service/GalConnectionSession.smali",
+      "method": "initGalReceiver()V",
+      "body_sha256": "7b5496583f2d7201a3e45b33c4d1048ad13e3a6b603206c82b66c173da74dcc9",
+      "fragment": "gpm-wireless-aac-cfg-guid.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-aa-audio-buffer",
+      "class_path": "com/google/android/projection/protocol/AudioSink.smali",
+      "method": "init(IJ)Z",
+      "body_sha256": "7add28bb4e7b9bd58d5cb5dbaed02330304d631d54aab3ef8328d534a8083eee",
+      "fragment": "gpm-aa-audio-buffer.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-aa-side-res1080",
+      "class_path": "com/google/android/projection/protocol/VideoSink.smali",
+      "method": "nearestVideoConfiguration(IIIIIILjava/lang/Integer;Ljava/lang/Float;)Lcom/google/android/projection/proto/Protos$VideoConfiguration;",
+      "body_sha256": "f029b4b32ae2b9a0bd0b0f88f1f88343cdd78c36960a0c41e00a45305c4540ce",
+      "fragment": "gpm-aa-side-res1080.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-aa-compact-surface",
+      "class_path": "com/google/android/projection/sink/ui/MainActivity.smali",
+      "method": "az()V",
+      "body_sha256": "f2458349e652dd7c3573debf542e86614e24ef8383133b0cc99590f81884d2fc",
+      "fragment": "gpm-aa-compact-surface.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-aa-compact-fallback",
+      "class_path": "com/google/android/projection/service/GalConnectionSession.smali",
+      "method": "initGalReceiver()V",
+      "body_sha256": "7b5496583f2d7201a3e45b33c4d1048ad13e3a6b603206c82b66c173da74dcc9",
+      "fragment": "gpm-aa-compact-fallback.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-aa-compact-touch-reg",
+      "class_path": "com/google/android/projection/service/GalConnectionSession.smali",
+      "method": "initGalReceiver()V",
+      "body_sha256": "7b5496583f2d7201a3e45b33c4d1048ad13e3a6b603206c82b66c173da74dcc9",
+      "fragment": "gpm-aa-compact-touch-reg.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-aa-compact-vcfg",
+      "class_path": "com/google/android/projection/service/GalConnectionSession$5.smali",
+      "method": "onSourceVideoConfigChanged(IILcom/google/android/projection/proto/Protos$VideoConfiguration;)V",
+      "body_sha256": "cd50c60516cf4a4112b1e52cc3e0d8f2289b622f98d6320115d4a3fd48e34868",
+      "fragment": "gpm-aa-compact-vcfg.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-aa-compact-touch-scale",
+      "class_path": "com/google/android/projection/service/GalReceiverService.smali",
+      "method": "transformMotion(Landroid/view/MotionEvent;)Landroid/view/MotionEvent;",
+      "body_sha256": "c779625706edfed3d064aeeb821f1a04ad6fa17af6a2d57396c3c8530077c16d",
+      "fragment": "gpm-aa-compact-touch-scale.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-aa-clinit-gal",
+      "class_path": "com/google/android/projection/protocol/GalReceiver.smali",
+      "method": "<clinit>()V",
+      "body_sha256": "5c981f06d413b3bf38ccebe49fab0f1c3db931cbe3de43e43a0ea420e890ccd3",
+      "fragment": "gpm-aa-clinit-gal.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-aa-clinit-usb",
+      "class_path": "com/google/android/projection/protocol/UsbTransport.smali",
+      "method": "<clinit>()V",
+      "body_sha256": "da2e7776efc82ad18b2d31bc6e3e1c28a567b11cbfbdc6edeae15094b116ccf2",
+      "fragment": "gpm-aa-clinit-usb.smali.inc"
+    },
+    {
+      "id": "lanes.gpm-aa-clinit-wifi",
+      "class_path": "com/google/android/projection/protocol/WifiTransport.smali",
+      "method": "<clinit>()V",
+      "body_sha256": "7e38cac817a826547147d2fbd4c7f4038567322e3bed9a6cfa73d748a5b2c095",
+      "fragment": "gpm-aa-clinit-wifi.smali.inc"
+    }
+  ],
+  "HKMC_DiPO": [
+    {
+      "id": "lanes.dipo-applyLanes",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "applyLanes(Ljava/lang/Object;)V",
+      "body_sha256": "8e0d1fc50755b1a94da49f8418068af715449294af50e7a4510e791064452fe7",
+      "fragment": "dipo-applyLanes.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-laneOne",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "laneOne(Lcom/tcc/iap2/Iap2NotiMsg$Iap2ObjGroup;)[I",
+      "body_sha256": "f2adda1ef18e252ad960e8209c1c9983d7c5b02909a69ad6e33c782e7571e21d",
+      "fragment": "dipo-laneOne.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-clearHudExtras",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "clearHudExtras()V",
+      "body_sha256": "97bf16c2203ed60736e37749499419706d449d3e5db6f6380328a90c410d1671",
+      "fragment": "dipo-clearHudExtras.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-canClear",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "sendHudBlank()V",
+      "body_sha256": "86c8d99f3a28f6b6e32dbd6e5f9c6d6028314039a38d48b50913c124ae230b72",
+      "fragment": "dipo-canClear.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-updateTBTInfo",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "a(Ljava/lang/Integer;Ljava/lang/Object;)V",
+      "body_sha256": "e49f408f27f2db9c0c0b59dd621edc2c91ffa1a0525a0097153279c31e198959",
+      "fragment": "dipo-updateTBTInfo.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-route-begin",
+      "class_path": "com/daudio/app/dipo/e/c.smali",
+      "method": "a(ILjava/lang/Object;)V",
+      "body_sha256": "38dc13c7f17365cac883b8958dcc25c62502165a2ee5c27eaa1fd68063eb439a",
+      "fragment": "dipo-cp-route-begin.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-route-distance",
+      "class_path": "com/daudio/app/dipo/e/c.smali",
+      "method": "a(ILjava/lang/Object;)V",
+      "body_sha256": "38dc13c7f17365cac883b8958dcc25c62502165a2ee5c27eaa1fd68063eb439a",
+      "fragment": "dipo-cp-route-distance.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-trip-meters",
+      "class_path": "com/daudio/app/dipo/e/c.smali",
+      "method": "a(ILjava/lang/Object;)V",
+      "body_sha256": "38dc13c7f17365cac883b8958dcc25c62502165a2ee5c27eaa1fd68063eb439a",
+      "fragment": "dipo-cp-trip-meters.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-route-reset",
+      "class_path": "com/daudio/app/dipo/e/c.smali",
+      "method": "ad()V",
+      "body_sha256": "59a4dc0028acafa5bc5eb6d39ffd4681ba55cf7efd7c494c4e2a8119364e9589",
+      "fragment": "dipo-cp-route-reset.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-angle-reset",
+      "class_path": "com/daudio/app/dipo/e/v.smali",
+      "method": "a(IILjava/lang/Object;)V",
+      "body_sha256": "d6403ac4be6da07811ca82981dfd1fed942589cba673a9db81a184afe8ff9e10",
+      "fragment": "dipo-cp-angle-reset.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-angle-value",
+      "class_path": "com/daudio/app/dipo/e/v.smali",
+      "method": "a(IILjava/lang/Object;)V",
+      "body_sha256": "d6403ac4be6da07811ca82981dfd1fed942589cba673a9db81a184afe8ff9e10",
+      "fragment": "dipo-cp-angle-value.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-leg-meters",
+      "class_path": "com/daudio/app/dipo/e/v.smali",
+      "method": "a(IILjava/lang/Object;)V",
+      "body_sha256": "d6403ac4be6da07811ca82981dfd1fed942589cba673a9db81a184afe8ff9e10",
+      "fragment": "dipo-cp-leg-meters.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-angle-reset.2",
+      "class_path": "com/daudio/app/dipo/e/v.smali",
+      "method": "ad()V",
+      "body_sha256": "48e726143b9d06e8d1e321620409542d2f48a7324fd14c1145406c4df9501b7a",
+      "fragment": "dipo-cp-angle-reset.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-standard-projection",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "a(Ljava/lang/Integer;Ljava/lang/Object;)V",
+      "body_sha256": "e49f408f27f2db9c0c0b59dd621edc2c91ffa1a0525a0097153279c31e198959",
+      "fragment": "dipo-standard-projection.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-standard-after",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "a(Ljava/lang/Integer;Ljava/lang/Object;)V",
+      "body_sha256": "e49f408f27f2db9c0c0b59dd621edc2c91ffa1a0525a0097153279c31e198959",
+      "fragment": "dipo-standard-after.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-entry",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "applyLanes(Ljava/lang/Object;)V",
+      "body_sha256": "8e0d1fc50755b1a94da49f8418068af715449294af50e7a4510e791064452fe7",
+      "fragment": "dipo-cpdiag-entry.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-group-presence",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "applyLanes(Ljava/lang/Object;)V",
+      "body_sha256": "8e0d1fc50755b1a94da49f8418068af715449294af50e7a4510e791064452fe7",
+      "fragment": "dipo-cpdiag-group-presence.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-group-begin",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "applyLanes(Ljava/lang/Object;)V",
+      "body_sha256": "8e0d1fc50755b1a94da49f8418068af715449294af50e7a4510e791064452fe7",
+      "fragment": "dipo-cpdiag-group-begin.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-group-match",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "applyLanes(Ljava/lang/Object;)V",
+      "body_sha256": "8e0d1fc50755b1a94da49f8418068af715449294af50e7a4510e791064452fe7",
+      "fragment": "dipo-cpdiag-group-match.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-group-end",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "applyLanes(Ljava/lang/Object;)V",
+      "body_sha256": "8e0d1fc50755b1a94da49f8418068af715449294af50e7a4510e791064452fe7",
+      "fragment": "dipo-cpdiag-group-end.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-lane-begin",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "applyLanes(Ljava/lang/Object;)V",
+      "body_sha256": "8e0d1fc50755b1a94da49f8418068af715449294af50e7a4510e791064452fe7",
+      "fragment": "dipo-cpdiag-lane-begin.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-lane-end",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "applyLanes(Ljava/lang/Object;)V",
+      "body_sha256": "8e0d1fc50755b1a94da49f8418068af715449294af50e7a4510e791064452fe7",
+      "fragment": "dipo-cpdiag-lane-end.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-cluster",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "applyLanes(Ljava/lang/Object;)V",
+      "body_sha256": "8e0d1fc50755b1a94da49f8418068af715449294af50e7a4510e791064452fe7",
+      "fragment": "dipo-cpdiag-cluster.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-handler-entry",
+      "class_path": "com/daudio/app/dipo/e/e.smali",
+      "method": "handleMessage(Landroid/os/Message;)V",
+      "body_sha256": "3b2bcd964659b64509cb6e1731de0b897bc91626b02b799726bce9c4f9cf246a",
+      "fragment": "dipo-cpdiag-handler-entry.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-handler-guard1",
+      "class_path": "com/daudio/app/dipo/e/e.smali",
+      "method": "handleMessage(Landroid/os/Message;)V",
+      "body_sha256": "3b2bcd964659b64509cb6e1731de0b897bc91626b02b799726bce9c4f9cf246a",
+      "fragment": "dipo-cpdiag-handler-guard1.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-handler-guard2",
+      "class_path": "com/daudio/app/dipo/e/e.smali",
+      "method": "handleMessage(Landroid/os/Message;)V",
+      "body_sha256": "3b2bcd964659b64509cb6e1731de0b897bc91626b02b799726bce9c4f9cf246a",
+      "fragment": "dipo-cpdiag-handler-guard2.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-handler-route",
+      "class_path": "com/daudio/app/dipo/e/e.smali",
+      "method": "handleMessage(Landroid/os/Message;)V",
+      "body_sha256": "3b2bcd964659b64509cb6e1731de0b897bc91626b02b799726bce9c4f9cf246a",
+      "fragment": "dipo-cpdiag-handler-route.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-route-update",
+      "class_path": "com/daudio/app/dipo/e/e.smali",
+      "method": "handleMessage(Landroid/os/Message;)V",
+      "body_sha256": "3b2bcd964659b64509cb6e1731de0b897bc91626b02b799726bce9c4f9cf246a",
+      "fragment": "dipo-cp-route-update.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-route-maneuver",
+      "class_path": "com/daudio/app/dipo/e/e.smali",
+      "method": "handleMessage(Landroid/os/Message;)V",
+      "body_sha256": "3b2bcd964659b64509cb6e1731de0b897bc91626b02b799726bce9c4f9cf246a",
+      "fragment": "dipo-cp-route-maneuver.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-maneuver-after",
+      "class_path": "com/daudio/app/dipo/e/e.smali",
+      "method": "handleMessage(Landroid/os/Message;)V",
+      "body_sha256": "3b2bcd964659b64509cb6e1731de0b897bc91626b02b799726bce9c4f9cf246a",
+      "fragment": "dipo-cp-maneuver-after.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cpdiag-handler-type",
+      "class_path": "com/daudio/app/dipo/e/e.smali",
+      "method": "handleMessage(Landroid/os/Message;)V",
+      "body_sha256": "3b2bcd964659b64509cb6e1731de0b897bc91626b02b799726bce9c4f9cf246a",
+      "fragment": "dipo-cpdiag-handler-type.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-lanes-collect",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "applyLanes(Ljava/lang/Object;)V",
+      "body_sha256": "8e0d1fc50755b1a94da49f8418068af715449294af50e7a4510e791064452fe7",
+      "fragment": "dipo-cp-lanes-collect.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-lanes-route",
+      "class_path": "com/daudio/app/dipo/e/e.smali",
+      "method": "handleMessage(Landroid/os/Message;)V",
+      "body_sha256": "3b2bcd964659b64509cb6e1731de0b897bc91626b02b799726bce9c4f9cf246a",
+      "fragment": "dipo-cp-lanes-route.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-lanes-session",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "disconnected()V",
+      "body_sha256": "fef8375fca116794e5737e7cb1c50eeed19fca852259d4971e589ca3ec4bbc2b",
+      "fragment": "dipo-cp-lanes-session.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-cp-lanes-session.2",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "leafiaSourceCheck(Ljava/lang/Object;)V",
+      "body_sha256": "76375e6258e0ed66af03e9d61302c23fd8abaa7d7c5203d6c494f64cd36f1c02",
+      "fragment": "dipo-cp-lanes-session.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-key-popup",
+      "class_path": "com/daudio/app/dipo/service/w.smali",
+      "method": "onReceive(Landroid/content/Context;Landroid/content/Intent;)V",
+      "body_sha256": "cbd6c95e77b110acb52d2154ae9abf5b0240821858f0b79d88741272372c27b1",
+      "fragment": "dipo-key-popup.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-hud-dist",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "sendHudDist(FI)V",
+      "body_sha256": "ca37895b59dcee1f5c8bccbc9b5f9174f455333d50d4f66cf9aa5cc01a8b236a",
+      "fragment": "dipo-hud-dist.smali.inc"
+    },
+    {
+      "id": "lanes.dipo-hud-turn",
+      "class_path": "com/daudio/app/dipo/e/u.smali",
+      "method": "sendHud(ILjava/lang/Integer;Lcom/daudio/app/dipo/e/c;)V",
+      "body_sha256": "fc28de9fc075337649ccbebd3e8862040f08a3fae7dcf7ae0352829b69538f90",
+      "fragment": "dipo-hud-turn.smali.inc"
+    }
+  ],
+  "HKMC_Navi_ExSL": [
+    {
+      "id": "lanes.navi-sendClusterData",
+      "class_path": "com/mnsoft/navi/e/a.smali",
+      "method": "sendClusterData(I[I[D[Ljava/lang/String;[B)V",
+      "body_sha256": "442d95e096a48d977d885098ebdf663bc3cbc058ddb89bf44239d942b601f84d",
+      "fragment": "navi-sendClusterData.smali.inc"
+    },
+    {
+      "id": "lanes.navi-sendClusterParser",
+      "class_path": "com/mnsoft/navi/NativeCall.smali",
+      "method": "sendClusterParser([BI)V",
+      "body_sha256": "f731c711186fed76f09fa51497d9f0cf9dbfa4ae66acf2e26d478ec58cc63276",
+      "fragment": "navi-sendClusterParser.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-turn-list",
+      "class_path": "com/mnsoft/navi/NativeCall.smali",
+      "method": "sendClusterParser([BI)V",
+      "body_sha256": "f731c711186fed76f09fa51497d9f0cf9dbfa4ae66acf2e26d478ec58cc63276",
+      "fragment": "navi-hud-turn-list.smali.inc"
+    },
+    {
+      "id": "lanes.navi-stock-tbt",
+      "class_path": "com/mnsoft/navi/e/a.smali",
+      "method": "c([I)V",
+      "body_sha256": "77eb17318fdd1e93470e5c43cdc73ffd805c1d3cc3a355f16c6c884ad713786b",
+      "fragment": "navi-stock-tbt.smali.inc"
+    },
+    {
+      "id": "lanes.navi-stock-tbt-message",
+      "class_path": "com/mnsoft/navi/message/a.smali",
+      "method": "e([B)V",
+      "body_sha256": "0c55a5932004c0307d2e63ffa444ee9c290fa36cf4d80ee85e97ce9710f7f6aa",
+      "fragment": "navi-stock-tbt-message.smali.inc"
+    },
+    {
+      "id": "lanes.navi-stock-tbt-reset",
+      "class_path": "com/mnsoft/navi/message/dynamic/NaviSpecialReceiver.smali",
+      "method": "onReceive(Landroid/content/Context;Landroid/content/Intent;)V",
+      "body_sha256": "7eb21e813b74cd7f2059874ad0f3e8839282d908cd0267fe90a143db81e6612a",
+      "fragment": "navi-stock-tbt-reset.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-trap-a",
+      "class_path": "com/mnsoft/navi/e/a.smali",
+      "method": "d([I)V",
+      "body_sha256": "e494add54d7e666bdae00f5bc5febd42418fe31f6280f2b1a292556f4659a931",
+      "fragment": "navi-hud-trap-a.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-trap-b",
+      "class_path": "com/mnsoft/navi/e/a.smali",
+      "method": "d([I)V",
+      "body_sha256": "e494add54d7e666bdae00f5bc5febd42418fe31f6280f2b1a292556f4659a931",
+      "fragment": "navi-hud-trap-b.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-trap-message",
+      "class_path": "com/mnsoft/navi/message/a.smali",
+      "method": "i([B)V",
+      "body_sha256": "a7b556d28fcf35944c500a004dbea16f269930f53664efa30c0755eb58288b4d",
+      "fragment": "navi-hud-trap-message.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-trap-message17",
+      "class_path": "com/mnsoft/navi/message/a.smali",
+      "method": "i([B)V",
+      "body_sha256": "a7b556d28fcf35944c500a004dbea16f269930f53664efa30c0755eb58288b4d",
+      "fragment": "navi-hud-trap-message17.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-trap-reset",
+      "class_path": "com/mnsoft/navi/message/dynamic/NaviSpecialReceiver.smali",
+      "method": "onReceive(Landroid/content/Context;Landroid/content/Intent;)V",
+      "body_sha256": "7eb21e813b74cd7f2059874ad0f3e8839282d908cd0267fe90a143db81e6612a",
+      "fragment": "navi-hud-trap-reset.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-turn",
+      "class_path": "com/mnsoft/navi/e/a.smali",
+      "method": "sendClusterData(I[I[D[Ljava/lang/String;[B)V",
+      "body_sha256": "442d95e096a48d977d885098ebdf663bc3cbc058ddb89bf44239d942b601f84d",
+      "fragment": "navi-hud-turn.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-pe03",
+      "class_path": "com/mnsoft/navi/e/a.smali",
+      "method": "sendClusterData(I[I[D[Ljava/lang/String;[B)V",
+      "body_sha256": "442d95e096a48d977d885098ebdf663bc3cbc058ddb89bf44239d942b601f84d",
+      "fragment": "navi-hud-pe03.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-pe12",
+      "class_path": "com/mnsoft/navi/e/a.smali",
+      "method": "sendClusterData(I[I[D[Ljava/lang/String;[B)V",
+      "body_sha256": "442d95e096a48d977d885098ebdf663bc3cbc058ddb89bf44239d942b601f84d",
+      "fragment": "navi-hud-pe12.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-parser-turn",
+      "class_path": "com/mnsoft/navi/NativeCall.smali",
+      "method": "sendClusterParser([BI)V",
+      "body_sha256": "f731c711186fed76f09fa51497d9f0cf9dbfa4ae66acf2e26d478ec58cc63276",
+      "fragment": "navi-hud-parser-turn.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-parser-pe03",
+      "class_path": "com/mnsoft/navi/NativeCall.smali",
+      "method": "sendClusterParser([BI)V",
+      "body_sha256": "f731c711186fed76f09fa51497d9f0cf9dbfa4ae66acf2e26d478ec58cc63276",
+      "fragment": "navi-hud-parser-pe03.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-parser-pe12",
+      "class_path": "com/mnsoft/navi/NativeCall.smali",
+      "method": "sendClusterParser([BI)V",
+      "body_sha256": "f731c711186fed76f09fa51497d9f0cf9dbfa4ae66acf2e26d478ec58cc63276",
+      "fragment": "navi-hud-parser-pe12.smali.inc"
+    },
+    {
+      "id": "lanes.navi-hud-msg",
+      "class_path": "com/mnsoft/navi/message/a.smali",
+      "method": "b(I[I[D[Ljava/lang/String;)V",
+      "body_sha256": "32cef2557cdddaac5f7a0ae445e3cfcce95f2ced6239d7cc444f11238c459ca6",
+      "fragment": "navi-hud-msg.smali.inc"
+    },
+    {
+      "id": "lanes.navi-trapbar-attach",
+      "class_path": "com/mnsoft/navi/NAVIGATION.smali",
+      "method": "onCreate()V",
+      "body_sha256": "613dffba26bd87937ad3dd4623f3977ff7b2ccafd66fc3298fc48130f56a557b",
+      "fragment": "navi-trapbar-attach.smali.inc"
+    }
+  ],
+  "Iap2ServerApp": [
+    {
+      "id": "theme.iap2-getSupportFeature",
+      "class_path": "com/tcc/iap2server/Iap2InitInformationMsg.smali",
+      "method": "getSupportFeature(Lcom/tcc/iap2/Iap2NotiMsg;)Lcom/tcc/iap2/Iap2NotiMsg$Iap2ObjGroup;",
+      "body_sha256": "eb7f08ee836bcabeaca54e90a68c60c90d3b7add84b819042ecfa27f11968a27",
+      "fragment": "iap2-theme-features.smali.inc"
+    },
+    {
+      "id": "lanes.iap2-getComponentInfo",
+      "class_path": "com/tcc/iap2server/Iap2InitInformationMsg$RouteGuidanceComponent$RouteGuidanceItem.smali",
+      "method": "getComponentInfo(Lcom/tcc/iap2/Iap2NotiMsg;)V",
+      "body_sha256": "fb78dcf1d1100cddbb63debf1785769fee119dec8d1f5f0db546aaa739c77b7b",
+      "fragment": "iap2-getComponentInfo.smali.inc"
+    },
+    {
+      "id": "lanes.iap2-cpdiag-receive",
+      "class_path": "com/tcc/iap2server/Iap2HandleNoti.smali",
+      "method": "checkListenerType(IIILjava/lang/Object;)I",
+      "body_sha256": "ad38a907ac04f96da6b870bdac717c21379a93499b2d391c5abcc29340c44d4d",
+      "fragment": "iap2-cpdiag-receive.smali.inc"
+    },
+    {
+      "id": "lanes.iap2-cpdiag-submit",
+      "class_path": "com/tcc/iap2server/Iap2DeviceManager.smali",
+      "method": "onStartMain(I)Z",
+      "body_sha256": "c8c5b006b25b1722ae19b57855e5731dc62fba8e5ec453eb74cc893a40f855c4",
+      "fragment": "iap2-cpdiag-submit.smali.inc"
+    },
+    {
+      "id": "lanes.iap2-cp-rejected",
+      "class_path": "com/tcc/iap2server/Iap2Service.smali",
+      "method": "updateRejectedParameter(Ljava/lang/Object;)V",
+      "body_sha256": "ab656933bc28448c3c8761acf7a1bbc9a29c560212528b8671107ea2842e2499",
+      "fragment": "iap2-cp-rejected.smali.inc"
+    }
+  ],
+  "HKMC_BtSettings": [],
+  "PhoneProjection": [],
+  "Bluetooth": []
+}

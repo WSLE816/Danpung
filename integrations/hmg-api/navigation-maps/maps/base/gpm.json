@@ -1,0 +1,13 @@
+{
+  "gpm.navigation_status": {
+    "class": "com.google.android.projection.protocol.NavigationStatus"
+  },
+  "gpm.navigation_status.status": {
+    "method": "navigationStatusCallback",
+    "params": [
+      "int"
+    ],
+    "ret": "void",
+    "static": false
+  }
+}

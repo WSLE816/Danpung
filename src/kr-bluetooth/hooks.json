@@ -1,0 +1,151 @@
+{
+  "schema": "danpung.bluetooth-hooks/1",
+  "app": "Bluetooth",
+  "note": "연결 기능의 삽입 지점과 대상 파일의 검증 조건.",
+  "classpath_extra_sha256": {
+    "framework/com.broadcom.bt.jar": "989a1d37c63d848e1f6cc98614c6d08ae3a0df1dcd75d4250f524123b9ccd023"
+  },
+  "input_dex_sha256": "e85c901428680eb25c749544528fe0eae1896ff34100fa554cdfb2f73bd3b875",
+  "hooks": [
+    {
+      "id": "bt.relisten-ended-listener",
+      "class_path": "com/broadcom/bt/service/btcmservice/J.smali",
+      "method": "eQ()V",
+      "body_sha256": "804f2a27502f8567515259407d7914cb99d7a0e81b24c65e38028b2056638388",
+      "fragment": "hooks/bt-relisten-ended-listener.smali.inc",
+      "fragment_sha256": "f094127b60218a9bc2d56e090505d0517065e33dfb939db3e4e77dd5128a8e11",
+      "anchor": "    :cond_22\n    iget-object v0, p0, Lcom/broadcom/bt/service/btcmservice/J;->lc:Lcom/broadcom/bt/service/btcmservice/u;\n",
+      "split": "    :cond_22\n",
+      "registers": [
+        3,
+        3
+      ]
+    },
+    {
+      "id": "bt.android-af-before",
+      "class_path": "com/broadcom/bt/service/btcmservice/HfDeviceBTCMService.smali",
+      "method": "btcmSppConnect(Ljava/lang/String;)Z",
+      "body_sha256": "517f33dab43ccd43c48d3a4919049c3660abff97e974a2901c121533226a68f5",
+      "fragment": "hooks/bt-android-af-before.smali.inc",
+      "fragment_sha256": "74e686f32220860d0f19111fd38c194140dbbb600ca1d25c13dbc99613c720b7",
+      "anchor": "    if-eqz v2, :cond_5\n\n    .line 6272\n    invoke-direct {p0, v2}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->af(Landroid/bluetooth/BluetoothDevice;)Z\n",
+      "split": "    if-eqz v2, :cond_5\n",
+      "registers": [
+        8,
+        8
+      ]
+    },
+    {
+      "id": "bt.android-spp-prepare",
+      "class_path": "com/broadcom/bt/service/btcmservice/HfDeviceBTCMService.smali",
+      "method": "btcmSppConnect(Ljava/lang/String;)Z",
+      "body_sha256": "517f33dab43ccd43c48d3a4919049c3660abff97e974a2901c121533226a68f5",
+      "fragment": "hooks/bt-android-spp-prepare.smali.inc",
+      "fragment_sha256": "eb8c79530bb3a8cdfcc183c6dfbd65b4cfb638694f8d62be07d3487fad72a686",
+      "anchor": "    invoke-virtual {v2}, Landroid/bluetooth/BluetoothDevice;->getVendor()I\n\n    move-result v3\n\n    const/16 v4, 0x4c\n\n    if-eq v3, v4, :cond_72\n",
+      "split": "    invoke-virtual {v2}, Landroid/bluetooth/BluetoothDevice;->getVendor()I\n\n    move-result v3\n\n    const/16 v4, 0x4c\n\n    if-eq v3, v4, :cond_72\n",
+      "registers": [
+        8,
+        8
+      ]
+    },
+    {
+      "id": "bt.cp-connect-guard",
+      "class_path": "com/broadcom/bt/service/btcmservice/t.smali",
+      "method": "handleMessage(Landroid/os/Message;)V",
+      "body_sha256": "d3c9dc03cbed755fc021bded2d3b86b18258b029ab7d07c92c1015a663099118",
+      "fragment": "hooks/bt-cp-connect-guard.smali.inc",
+      "fragment_sha256": "d50ac79794ab2cd8431530610968d764bb9fd725dbe6b028ef62f11d112120de",
+      "anchor": "    :sswitch_4d8\n    iget-object v1, p0, Lcom/broadcom/bt/service/btcmservice/t;->aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;\n\n    invoke-static {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->h(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Lcom/broadcom/bt/service/btcmservice/t;\n\n    move-result-object v1\n\n    const/16 v2, 0x834\n\n    invoke-virtual {v1, v2}, Lcom/broadcom/bt/service/btcmservice/t;->removeMessages(I)V\n",
+      "split": "    :sswitch_4d8\n    iget-object v1, p0, Lcom/broadcom/bt/service/btcmservice/t;->aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;\n\n    invoke-static {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->h(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Lcom/broadcom/bt/service/btcmservice/t;\n\n    move-result-object v1\n\n    const/16 v2, 0x834\n\n    invoke-virtual {v1, v2}, Lcom/broadcom/bt/service/btcmservice/t;->removeMessages(I)V\n",
+      "registers": [
+        10,
+        10
+      ]
+    },
+    {
+      "id": "bt.spp-open-retry",
+      "class_path": "com/broadcom/bt/service/btcmservice/t.smali",
+      "method": "handleMessage(Landroid/os/Message;)V",
+      "body_sha256": "d3c9dc03cbed755fc021bded2d3b86b18258b029ab7d07c92c1015a663099118",
+      "fragment": "hooks/bt-spp-open-retry.smali.inc",
+      "fragment_sha256": "0982a33897277203899a2557b27bc7e6920d66fed833ff21bb0b1f73d0942b46",
+      "anchor": "    .line 2132\n    :cond_1684\n    iget-object v1, p0, Lcom/broadcom/bt/service/btcmservice/t;->aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;\n\n    invoke-virtual {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmGetCurrentState()I\n\n    move-result v1\n\n    packed-switch v1, :pswitch_data_17e0\n",
+      "split": "    .line 2132\n    :cond_1684\n",
+      "registers": [
+        10,
+        10
+      ]
+    },
+    {
+      "id": "bt.aa-autoconn-possible",
+      "class_path": "com/broadcom/bt/service/btcmservice/d.smali",
+      "method": "an()I",
+      "body_sha256": "866e5c7113114fa2a6625f6492e71616e1b75a499da10dc72d8ed9f1f6785826",
+      "fragment": "hooks/bt-aa-autoconn-possible.smali.inc",
+      "fragment_sha256": "efc63f363abb02f4c9559895610d4ea38ca2b8153b0c232800146f916950e887",
+      "anchor": "    .line 10191\n    :cond_e5\n    iget-object v5, p0, Lcom/broadcom/bt/service/btcmservice/d;->aB:Ljava/lang/String;\n",
+      "split": "    .line 10191\n    :cond_e5\n",
+      "registers": [
+        10,
+        10
+      ]
+    },
+    {
+      "id": "bt.aa-autoconn-ef",
+      "class_path": "com/broadcom/bt/service/btcmservice/HfDeviceBTCMService.smali",
+      "method": "ef()Z",
+      "body_sha256": "0db7a81f08ce0729a68ec598088509ec083eca92238423807db2abdde3961d7c",
+      "fragment": "hooks/bt-aa-autoconn-ef.smali.inc",
+      "fragment_sha256": "27f7265769a4cd849c13997f7e80daaf19bf713fe42253f6549a25230366d6ca",
+      "anchor": "    .line 7585\n    :cond_f\n    invoke-virtual {p0}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmGetCountConnectedDevices()I\n",
+      "split": "    .line 7585\n    :cond_f\n",
+      "registers": [
+        5,
+        5
+      ]
+    },
+    {
+      "id": "bt.acl-spp-guard-1",
+      "class_path": "com/broadcom/bt/service/btcmservice/h.smali",
+      "method": "onReceive(Landroid/content/Context;Landroid/content/Intent;)V",
+      "body_sha256": "45349d348b0bc1aca261d837c8980fc1badff0d2071b488420d699b7c1f24e43",
+      "fragment": "hooks/bt-acl-spp-guard-1.smali.inc",
+      "fragment_sha256": "f7dc3bd2859987aa5bec4f3bb82b9a97b18f0156fc28c35a6cb17ceb40a9ad53",
+      "anchor": "    .line 2315\n    iget-object v1, p0, Lcom/broadcom/bt/service/btcmservice/h;->aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;\n\n    invoke-virtual {v0}, Landroid/bluetooth/BluetoothDevice;->getAddress()Ljava/lang/String;\n\n    move-result-object v2\n\n    invoke-virtual {v1, v2}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->au(Ljava/lang/String;)Z\n\n    .line 2320\n    :cond_287\n",
+      "split": "    .line 2315\n",
+      "registers": [
+        12,
+        12
+      ]
+    },
+    {
+      "id": "bt.acl-spp-guard-2",
+      "class_path": "com/broadcom/bt/service/btcmservice/h.smali",
+      "method": "onReceive(Landroid/content/Context;Landroid/content/Intent;)V",
+      "body_sha256": "45349d348b0bc1aca261d837c8980fc1badff0d2071b488420d699b7c1f24e43",
+      "fragment": "hooks/bt-acl-spp-guard-2.smali.inc",
+      "fragment_sha256": "fba7543a028fd2e2d0646cf9875242aac68abc04bed572734441a3745fbc02ee",
+      "anchor": "    .line 2466\n    :cond_489\n    iget-object v1, p0, Lcom/broadcom/bt/service/btcmservice/h;->aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;\n\n    invoke-virtual {v0}, Landroid/bluetooth/BluetoothDevice;->getAddress()Ljava/lang/String;\n\n    move-result-object v0\n\n    invoke-virtual {v1, v0}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->au(Ljava/lang/String;)Z\n\n    goto/16 :goto_b\n",
+      "split": "    .line 2466\n    :cond_489\n",
+      "registers": [
+        12,
+        12
+      ]
+    },
+    {
+      "id": "bt.spp-thread-before-status",
+      "class_path": "com/broadcom/bt/service/btcmservice/J.smali",
+      "method": "a(Landroid/bluetooth/BluetoothDevice;Landroid/bluetooth/BluetoothSocket;)Z",
+      "body_sha256": "bf7508d8433fc4943e13d104602b0a65d86ccca91ff35f0591c69f80cc974221",
+      "fragment": "hooks/bt-spp-thread-before-status.smali.inc",
+      "fragment_sha256": "2c154a3afc9288f6ff017beb3d93771d78675c14a35c9472f33590ed4005f823",
+      "anchor": "    .line 140\n    const/4 v0, 0x2\n\n    invoke-direct {p0, p1, v0}, Lcom/broadcom/bt/service/btcmservice/J;->p(Landroid/bluetooth/BluetoothDevice;I)V\n\n    .line 141\n    invoke-virtual {p0, p2}, Lcom/broadcom/bt/service/btcmservice/J;->b(Landroid/bluetooth/BluetoothSocket;)V\n",
+      "split": "    .line 140\n",
+      "registers": [
+        7,
+        7
+      ]
+    }
+  ]
+}

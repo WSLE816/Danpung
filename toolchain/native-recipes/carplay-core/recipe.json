@@ -1,0 +1,1150 @@
+{
+  "schema": "danpung.carplay.structural/1",
+  "feature": "carplay-core",
+  "soname": "libCarPlayCore.so",
+  "payload_sha256": "5029312d7ad6cae848af0be918790458121a9dc856e717ec8fc1402219f12c8b",
+  "table_in_payload": 0,
+  "table_bindings": [
+    "sym:AirPlayCopyServerInfo",
+    "@info+5",
+    "@setup+7",
+    "sym:gLogCategory_AirPlayReceiverCore",
+    "got:kCFLDictionaryKeyCallBacksCFLTypes",
+    "got:kCFLDictionaryValueCallBacksCFLTypes",
+    "got:kCFLArrayCallBacksCFLTypes",
+    "plt:CFDictionaryGetValue",
+    "plt:CFDictionarySetValue",
+    "plt:CFRelease",
+    "plt:CFBinaryPlistV0CreateWithData",
+    "plt:CFArrayGetCount",
+    "plt:CFArrayGetValueAtIndex",
+    "plt:CFEqual",
+    "plt:CFArrayCreateMutable",
+    "plt:CFArrayAppendValue",
+    "plt:CFDictionaryCreateMutable",
+    "plt:CFDictionarySetInt64",
+    "plt:CFStringGetCStringPtr",
+    "plt:CFStringCreateWithCString",
+    "plt:LogPrintF",
+    "plt:CFGetTypeID",
+    "plt:CFArrayGetTypeID",
+    "plt:CFStringGetTypeID",
+    "plt:CFDictionaryGetTypeID",
+    "plt:CFDictionaryApplyFunction",
+    "@stream+5",
+    "@stream+13",
+    "@derive_stream_keys+1",
+    "@add_stream_reply+1",
+    "plt:CFDictionaryGetInt64",
+    "unused",
+    "plt:calloc",
+    "plt:free",
+    "plt:memcpy",
+    "plt:pthread_cond_signal",
+    "plt:pthread_cond_wait",
+    "plt:UpTicks",
+    "plt:SocketSetKeepAlive",
+    "sym:AirPlayReceiverSessionSendCommand",
+    "plt:dispatch_async_f",
+    "plt:CFRetain",
+    "@command_worker+1"
+  ],
+  "anchors": [
+    {
+      "name": "link_disconnect",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "499397c00a4eb0c772faa02e7cc713f4a79d734a6262cefead17c61b09345209",
+      "required_matches": 1
+    },
+    {
+      "name": "link_ka_init",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "cf640c2a8d273e4a74b36a6ce7d5c67807c9ff3c0fa43a6d76845874efd6cd45",
+      "required_matches": 1
+    },
+    {
+      "name": "info",
+      "section": ".text",
+      "symbol": null,
+      "width": 34,
+      "site_in_window": 16,
+      "masked_bytes": [
+        16,
+        17,
+        18,
+        19
+      ],
+      "sha256": "0991e49301ebd06793ea6c58b149aaa76d67ed6a99c6b822915029dacd14d963",
+      "required_matches": 1
+    },
+    {
+      "name": "link_died",
+      "section": ".text",
+      "symbol": "AirPlayReceiverServerControl",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "cad456a0a8f584106993b897021aba120d9d4f1030a1849ec70418783221cdd1",
+      "required_matches": 1
+    },
+    {
+      "name": "link_rtsp",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "21681b3300d14ced9c6167e56fcf19538201804c96eab0279e9ba6fc4c0552b4",
+      "required_matches": 1
+    },
+    {
+      "name": "link_teardown_in",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17,
+        24,
+        25,
+        26,
+        27
+      ],
+      "sha256": "805d809f1d6a9e5476aa04d62310b547096b9a71ef83e64693264308e657eadb",
+      "required_matches": 1
+    },
+    {
+      "name": "link_teardown_out",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        4,
+        5,
+        6,
+        7,
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "b453ba321bf9b47a4485714b5f45fa1c2312fa26e27bb8496194460c355a4b96",
+      "required_matches": 1
+    },
+    {
+      "name": "link_bind",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "bbaed99a0ec48fad788086f17a060454b68c03f7da626b2ed0dcdc9057b8a802",
+      "required_matches": 1
+    },
+    {
+      "name": "link_result",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "1297b0e797cb740258d843e0bf31201b8a05812e48022077ca6e39348d4c05e2",
+      "required_matches": 1
+    },
+    {
+      "name": "appearance_tick",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "3b150039233274cd19bf424920cbb0001ae2c97abb2dbd6d409f6f377c8cfc73",
+      "required_matches": 1
+    },
+    {
+      "name": "link_ka_idle",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "6edb728961311411d67b55d92f0e02eef9ca6091d555300589a3a020266ce76a",
+      "required_matches": 1
+    },
+    {
+      "name": "link_ka_active",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "ab9f19b6a5cc1f64988501fb405ec64038847024536f41bba745f74be34e7805",
+      "required_matches": 1
+    },
+    {
+      "name": "link_audio",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "491733be4027353f2f2d7e3e2e64bbaa095ecdd3d64e22a1a23b15228a6e85c6",
+      "required_matches": 1
+    },
+    {
+      "name": "link_final",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "4a0c01100af50895c2c308b976fc2dd0e33e374aea2fa29324d8380f951998a1",
+      "required_matches": 1
+    },
+    {
+      "name": "link_offer",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionCreate",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "fec11350cecb18b724f3aebfca58120e54d481463f8df63eb2132a74d590b405",
+      "required_matches": 1
+    },
+    {
+      "name": "link_begin",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionCreate",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "48bca24c941713204f4d34c99db6154acfe6b70fa488329c3b9ef53d77668e40",
+      "required_matches": 1
+    },
+    {
+      "name": "link_timer_end",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionTearDown",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "bb63b5f214c1c47c0366a3dee8283c874ab0fd7f818678e731bbea8c4670399f",
+      "required_matches": 1
+    },
+    {
+      "name": "nav_initialized",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionSetup",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "e82e4c1b0365df8c5de6b2efc7633a649b48c9d00ee85c3516b81eb01b25b624",
+      "required_matches": 1
+    },
+    {
+      "name": "stream",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionSetup",
+      "width": 34,
+      "site_in_window": 16,
+      "masked_bytes": [
+        16,
+        17,
+        18,
+        19
+      ],
+      "sha256": "940cbd306fd532c66ba7a34ad4c8adbaba83d584feb51e06795d2d735313e3b1",
+      "required_matches": 1
+    },
+    {
+      "name": "link_lp",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionSetup",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "aa22e650b2e4819cca268355838e2ec4e13ad23aacf0ea4637a4d00ae1fbfc36",
+      "required_matches": 1
+    },
+    {
+      "name": "setup",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionSetup",
+      "width": 34,
+      "site_in_window": 16,
+      "masked_bytes": [
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ],
+      "sha256": "47c34172422e19de8cb1004234a3745139a4a015a58359dc6a3346fa5b2d0578",
+      "required_matches": 1,
+      "import_calls": [
+        {
+          "site_offset": -4,
+          "instruction": "BLX",
+          "import_name": "CFDictionarySetInt64"
+        }
+      ]
+    },
+    {
+      "name": "appearance",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionSetNightMode",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "a6e6f66ed42f5744429a2305699795aed59ed3d8187902c96a46815fab0e4bb0",
+      "required_matches": 1
+    },
+    {
+      "name": "link_inactive",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionScreen_ProcessFrames",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "b64cc248c3640ec0571223c0ab33449d3068a073c6d1f34c62c3c0378abf0893",
+      "required_matches": 1
+    },
+    {
+      "name": "screen_header",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionScreen_ProcessFrames",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "fe6ab478869f8cc7dafcfd908909adedeb231639af3000d59115c6f9dea7785f",
+      "required_matches": 1
+    },
+    {
+      "name": "screen_body",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionScreen_ProcessFrames",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "d99b87a080babd91f4b6cb9a1665339cf00a01661ca8b638c703dfd33c653499",
+      "required_matches": 1
+    },
+    {
+      "name": "link_frame",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionScreen_ProcessFrames",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "25c2a29e6d8fae60f4e65d6fc63f86c89c531262bad85d4982d191f273ea465d",
+      "required_matches": 1
+    },
+    {
+      "name": "nav_wait",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "ae7f343cbede0faeefec81ffe0bdf339969953b80e6015071cf4ee327b96a887",
+      "required_matches": 1
+    },
+    {
+      "name": "nav_free",
+      "section": ".text",
+      "symbol": "RTPJitterBufferFree",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "9eb86fca7bd4d254cc9e2f79cb13fc186461ccf1dd4b45815086ee4447e624eb",
+      "required_matches": 1
+    },
+    {
+      "name": "nav_alloc",
+      "section": ".text",
+      "symbol": "RTPJitterBufferInit",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "8cee8bc328aeb6e60b90837f02daf5c4197fc34957db92864a9ea22987bb1d18",
+      "required_matches": 1
+    },
+    {
+      "name": "nav_reset",
+      "section": ".text",
+      "symbol": "RTPJitterBufferReset",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "f2aa98b46af19b46d81c620a3d84d56ac6a8158682148628d5427f4b6ee757b6",
+      "required_matches": 1
+    },
+    {
+      "name": "nav_signal",
+      "section": ".text",
+      "symbol": "RTPJitterBufferPutBusyNode",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "a97cd680c393f4e73212e6d4cbed7ff697f4d64a1e78dd04b81ad2e7ca555571",
+      "required_matches": 1
+    },
+    {
+      "name": "nav_begin",
+      "section": ".text",
+      "symbol": "RTPJitterBufferRead",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "19f27c24176d6609d9d1174d5d3e8f14a7c7cb7c2b84030a0391cd2fc8377a20",
+      "required_matches": 1
+    },
+    {
+      "name": "nav_copy_full",
+      "section": ".text",
+      "symbol": "RTPJitterBufferRead",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "17ef0c56da38fe216841aeb048e5cc886c22698161707919c3c1ce70f31c93f2",
+      "required_matches": 1
+    },
+    {
+      "name": "nav_copy_partial",
+      "section": ".text",
+      "symbol": "RTPJitterBufferRead",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "1a87bb19727e4f4bea3d9840c7de410c0baed5131e6d2e84bfd3a9a98e5cc754",
+      "required_matches": 1
+    },
+    {
+      "name": "nav_short",
+      "section": ".text",
+      "symbol": "RTPJitterBufferRead",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "d646c312fe441ee68eea96249a247bf051e16870fd91461031cf7e8cce6b8563",
+      "required_matches": 1
+    },
+    {
+      "name": "derive_stream_keys",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 0,
+      "masked_bytes": [],
+      "sha256": "b1159a3b9123d7cf2f30f02c2acc11851db43f806e773a242c24dfdfa5544b3c",
+      "required_matches": 1
+    },
+    {
+      "name": "add_stream_reply",
+      "section": ".text",
+      "symbol": null,
+      "width": 36,
+      "site_in_window": 0,
+      "masked_bytes": [
+        8,
+        9,
+        10,
+        11,
+        26,
+        27,
+        28,
+        29
+      ],
+      "sha256": "75893e82be17131c3348ac1f3d1c9cb5fc9bed5c1222be097975f2ac19937192",
+      "required_matches": 1,
+      "import_calls": [
+        {
+          "site_offset": 8,
+          "instruction": "BLX",
+          "import_name": "CFArrayGetTypeID"
+        },
+        {
+          "site_offset": 26,
+          "instruction": "BLX",
+          "import_name": "CFDictionaryGetTypedValue"
+        }
+      ]
+    },
+    {
+      "name": "setup frame prologue",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionSetup",
+      "width": 32,
+      "site_in_window": 0,
+      "masked_bytes": [],
+      "sha256": "5f92f9066814147230a456a49010648208ee18a48670b0783354fdd2ea628cc4",
+      "required_matches": 1
+    },
+    {
+      "name": "nav layout RTPJitterBufferInit",
+      "section": ".text",
+      "symbol": "RTPJitterBufferInit",
+      "width": 644,
+      "site_in_window": 0,
+      "masked_bytes": [
+        118,
+        119,
+        120,
+        121
+      ],
+      "sha256": "c753943a09b9bd2cc860306a1d6ea2ab9915d2285f9abfa246e3fe37cbc4841d",
+      "required_matches": 1
+    },
+    {
+      "name": "nav layout RTPJitterBufferFree",
+      "section": ".text",
+      "symbol": "RTPJitterBufferFree",
+      "width": 380,
+      "site_in_window": 0,
+      "masked_bytes": [
+        290,
+        291,
+        292,
+        293
+      ],
+      "sha256": "2f0ebd3c79bb2d38a0faa7b041fd553896d541eb43978385878a395b08e17d79",
+      "required_matches": 1
+    },
+    {
+      "name": "nav layout RTPJitterBufferRead",
+      "section": ".text",
+      "symbol": "RTPJitterBufferRead",
+      "width": 984,
+      "site_in_window": 0,
+      "masked_bytes": [
+        28,
+        29,
+        30,
+        31,
+        284,
+        285,
+        286,
+        287,
+        404,
+        405,
+        406,
+        407,
+        744,
+        745,
+        746,
+        747
+      ],
+      "sha256": "3e347eb66cd1edd6f55f8dc88ec5b9bbe39f9bac07c6e41b28c55913757d19bb",
+      "required_matches": 1
+    },
+    {
+      "name": "nav layout RTPJitterBufferReset",
+      "section": ".text",
+      "symbol": "RTPJitterBufferReset",
+      "width": 58,
+      "site_in_window": 0,
+      "masked_bytes": [
+        34,
+        35,
+        36,
+        37
+      ],
+      "sha256": "562cadc28cec86cdac1238f7b1f29f0c372114067101ec9de647aca3095e6f9a",
+      "required_matches": 1
+    },
+    {
+      "name": "nav layout AirPlayReceiverSessionReadAudio",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionReadAudio",
+      "width": 2660,
+      "site_in_window": 0,
+      "masked_bytes": [],
+      "sha256": "dc0192d0b706852fe08fc1b6580be9f9351794e3bcbe88d251d34db9b254bed9",
+      "required_matches": 1
+    },
+    {
+      "name": "nav layout AirPlayReceiverSessionSetup",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionSetup",
+      "width": 7916,
+      "site_in_window": 0,
+      "masked_bytes": [
+        1836,
+        1837,
+        1838,
+        1839,
+        2120,
+        2121,
+        2122,
+        2123,
+        4870,
+        4871,
+        4872,
+        4873,
+        5472,
+        5473,
+        5474,
+        5475
+      ],
+      "sha256": "89b03e75fcfcb968d596ffcf88dcacbbd691b1f365157350c46b3c94805a6910",
+      "required_matches": 1
+    },
+    {
+      "name": "nav packet enqueue ABI",
+      "section": ".text",
+      "symbol": "RTPJitterBufferPutBusyNode",
+      "width": 312,
+      "site_in_window": 0,
+      "masked_bytes": [
+        134,
+        135,
+        136,
+        137
+      ],
+      "sha256": "dad2b85ca5b8c3a7ae7fd78900a6a5bd8bbdb7dba374d707a131f931e98313d1",
+      "required_matches": 1
+    },
+    {
+      "name": "nav decoder mutex ABI",
+      "section": ".text",
+      "symbol": null,
+      "width": 576,
+      "site_in_window": 64,
+      "masked_bytes": [
+        74,
+        75,
+        76,
+        77
+      ],
+      "sha256": "24b72b216efdf0a4272ee2c2a022e8818dc581a2fa77875283e9df6aabdb5095",
+      "required_matches": 1
+    },
+    {
+      "name": "screen frame stack and command scratch",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionScreen_ProcessFrames",
+      "width": 1736,
+      "site_in_window": 0,
+      "masked_bytes": [
+        382,
+        383,
+        384,
+        385,
+        438,
+        439,
+        440,
+        441,
+        512,
+        513,
+        514,
+        515,
+        726,
+        727,
+        728,
+        729,
+        1454,
+        1455,
+        1456,
+        1457
+      ],
+      "sha256": "cb0f85f6f9419ace8338cbb473ca304b0bdfa1553ff306549714033169e8836c",
+      "required_matches": 1
+    },
+    {
+      "name": "screen worker socket ownership",
+      "section": ".text",
+      "symbol": null,
+      "width": 412,
+      "site_in_window": 208,
+      "masked_bytes": [
+        136,
+        137,
+        138,
+        139,
+        212,
+        213,
+        214,
+        215
+      ],
+      "sha256": "de90f0abde09a1972304d1a3bf191bc03d825225a4c4d2384ade8ab8167687a5",
+      "required_matches": 1
+    },
+    {
+      "name": "appearance call ABI",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionSetNightMode",
+      "width": 204,
+      "site_in_window": 0,
+      "masked_bytes": [
+        128,
+        129,
+        130,
+        131
+      ],
+      "sha256": "5a38daa4a13f8e530b14adb0127a28c04b4c5bfcea7ce58a58d75c50279d3d15",
+      "required_matches": 1
+    },
+    {
+      "name": "appearance lifetime AirPlayReceiverSessionStart",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionStart",
+      "width": 1328,
+      "site_in_window": 0,
+      "masked_bytes": [],
+      "sha256": "5a8effd82802cdd53476f2f48074f2e20d411bc9dde94dbe5192acba5892935d",
+      "required_matches": 1
+    },
+    {
+      "name": "appearance lifetime AirPlayReceiverSessionCreate",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionCreate",
+      "width": 676,
+      "site_in_window": 0,
+      "masked_bytes": [
+        532,
+        533,
+        534,
+        535,
+        578,
+        579,
+        580,
+        581
+      ],
+      "sha256": "3636b7c0a403bd0c799543315a4b1d9bed61e6a4870beac6cc071f67208fc711",
+      "required_matches": 1
+    },
+    {
+      "name": "appearance lifetime AirPlayReceiverSessionSendCommand",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionSendCommand",
+      "width": 60,
+      "site_in_window": 0,
+      "masked_bytes": [],
+      "sha256": "b277cfb90a874f399438b2d2a85b31a2e399b2e6a2d273d3476c8320289452c1",
+      "required_matches": 1
+    },
+    {
+      "name": "appearance lifetime AirPlayReceiverSessionTearDown",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionTearDown",
+      "width": 648,
+      "site_in_window": 0,
+      "masked_bytes": [
+        324,
+        325,
+        326,
+        327
+      ],
+      "sha256": "d28bde97f7beba0c5b4f2339a0392d6bc765cc3dd026cc044c00dd9de38f9108",
+      "required_matches": 1
+    },
+    {
+      "name": "appearance event completion ABI",
+      "section": ".text",
+      "symbol": null,
+      "width": 600,
+      "site_in_window": 0,
+      "masked_bytes": [],
+      "sha256": "91821c9f490c62aa9a81c69f9da59ee6257f6aeb4bfebd905c1c0ebbd18608e1",
+      "required_matches": 1
+    },
+    {
+      "name": "link_inactive_log",
+      "section": ".text",
+      "symbol": "AirPlayReceiverSessionScreen_ProcessFrames",
+      "width": 36,
+      "site_in_window": 14,
+      "masked_bytes": [
+        14,
+        15,
+        16,
+        17
+      ],
+      "sha256": "2ae3ff4019cdbe9592c677ce3a81c51fd56fc761a4862cb2394b6ec5066d928e",
+      "required_matches": 1
+    }
+  ],
+  "sites": [
+    {
+      "anchor": 0,
+      "width": 4,
+      "before_sha256": "4a64ef8abc28b0df875e661dfe1e2d32a8ca475082913f6b50dd2efab45472c6",
+      "operation": "Write::Call(1682)"
+    },
+    {
+      "anchor": 1,
+      "width": 4,
+      "before_sha256": "2b4858ce5a792da6e60d890be2d4ca28e57f06265d866ad9e6a7c02e80e71ff7",
+      "operation": "Write::Call(1536)"
+    },
+    {
+      "anchor": 2,
+      "width": 4,
+      "before_sha256": "9d93da00095c1697c6a4a2e899b7f03b2c74ef25c5c1b32daae82f549da8b51d",
+      "operation": "Write::Branch(180)"
+    },
+    {
+      "anchor": 3,
+      "width": 4,
+      "before_sha256": "8bdfd517cf685a45325bc168199b345df5de61bafbfc4dd7fe06285d3b14605b",
+      "operation": "Write::Call(1728)"
+    },
+    {
+      "anchor": 4,
+      "width": 4,
+      "before_sha256": "9612b4f1367d0807d206e013ac047a825907ccfa0ee125a25f44eab8dd2e7891",
+      "operation": "Write::Call(1870)"
+    },
+    {
+      "anchor": 5,
+      "width": 4,
+      "before_sha256": "b1e05e5a2422117c439499844a7b6163e20a50f285b63a3f1380b711b117b901",
+      "operation": "Write::Call(1778)"
+    },
+    {
+      "anchor": 6,
+      "width": 4,
+      "before_sha256": "64455fa06849487011bde094374914fb46806f7eddffb7dbcd4679fe1cecf6fb",
+      "operation": "Write::Call(1824)"
+    },
+    {
+      "anchor": 7,
+      "width": 4,
+      "before_sha256": "fca8d7c286aaf95b694fea839d753f491c5b5a12f3abda26c0a3691686303381",
+      "operation": "Write::Call(1442)"
+    },
+    {
+      "anchor": 8,
+      "width": 4,
+      "before_sha256": "e9de8c40870ea514f7664b1fca3b83a08ce625c8b780142a8743f0475987ab29",
+      "operation": "Write::Call(1298)"
+    },
+    {
+      "anchor": 9,
+      "width": 4,
+      "before_sha256": "de7bb5d6dfefab898f851c24939f35e672256981cc2f3609577033ea1bcb9acd",
+      "operation": "Write::Call(436)"
+    },
+    {
+      "anchor": 10,
+      "width": 4,
+      "before_sha256": "a265ee64a784d61d6ce1e18b8daef2b355fd944c5758a8ebed1c3c28c67e4ccf",
+      "operation": "Write::Call(1600)"
+    },
+    {
+      "anchor": 11,
+      "width": 4,
+      "before_sha256": "a274c2c94cfdf193f9a94c03fad8ed9e36b49077894e0e127b0082b1eb475509",
+      "operation": "Write::Call(1568)"
+    },
+    {
+      "anchor": 12,
+      "width": 4,
+      "before_sha256": "352ee6ace1023eba05959989cd1eda6e17d918c9c869bd6ec2a64d06ffe8130a",
+      "operation": "Write::Call(1918)"
+    },
+    {
+      "anchor": 13,
+      "width": 4,
+      "before_sha256": "a0650478eab5ecc4a837c7e0aefd9b04af261c8299cbe427b61205470e060535",
+      "operation": "Write::Call(1490)"
+    },
+    {
+      "anchor": 14,
+      "width": 4,
+      "before_sha256": "797cdebfc613900ffc6cdc36209f33274ba1553615057cfc3d6f5933c048a1f0",
+      "operation": "Write::Call(1252)"
+    },
+    {
+      "anchor": 15,
+      "width": 4,
+      "before_sha256": "699ddbd9d04de2d13d74206dd72e3dc3dca5cc1bfd4ad1aafc5e7b95bdbf26dd",
+      "operation": "Write::Call(1396)"
+    },
+    {
+      "anchor": 16,
+      "width": 4,
+      "before_sha256": "80feff459becb7aa0d3cb26e1dddc0c87aaa04ec26687ca08c01f1a78356ef3c",
+      "operation": "Write::Call(1350)"
+    },
+    {
+      "anchor": 17,
+      "width": 4,
+      "before_sha256": "7b2ca3a0873518cf4a98edf3b2c0c85d3443da9e49b7cdde7a7832220995fbcc",
+      "operation": "Write::Call(592)"
+    },
+    {
+      "anchor": 18,
+      "width": 4,
+      "before_sha256": "07c43f1e22c6f019848f000165c92b787a5bc565e8fa8a0f8a1c8752309e925d",
+      "operation": "Write::Branch(304)"
+    },
+    {
+      "anchor": 19,
+      "width": 4,
+      "before_sha256": "5a96067b58839381822cdd5503e631f49fbcdcf62aaa937399f38a4a816efd16",
+      "operation": "Write::Call(1632)"
+    },
+    {
+      "anchor": 20,
+      "width": 4,
+      "before_sha256": "62638666684fded2f46232ef4ae45b55c9c5deccdbaf72844b00501c4eaf5ec5",
+      "operation": "Write::Branch(246)"
+    },
+    {
+      "anchor": 21,
+      "width": 4,
+      "before_sha256": "a42899a4bf50488c97646e318b71c6f56e51f3d7337f388799e5bbc973a1ebfd",
+      "operation": "Write::Call(382)"
+    },
+    {
+      "anchor": 22,
+      "width": 4,
+      "before_sha256": "7058b667e074ef500ff82d1cdf8e42d16f1a9169bbf4e1d293a0ec1c90ab5c28",
+      "operation": "Write::Call(2012)"
+    },
+    {
+      "anchor": 23,
+      "width": 4,
+      "before_sha256": "dd5237f75cab827d4002b5258fb18d26dd10f6b1e880b407382209adf5432bf5",
+      "operation": "Write::Call(1076)"
+    },
+    {
+      "anchor": 24,
+      "width": 4,
+      "before_sha256": "f14437989e050c1fbdca71e8359d9f26f0c6ffd9d8ea34ec0824f1ff18585c4a",
+      "operation": "Write::Call(1132)"
+    },
+    {
+      "anchor": 25,
+      "width": 4,
+      "before_sha256": "f7b4ae44aea602c26a01dc4f5731d6533861d5c73712ac12d3fdb7ecdcfc126e",
+      "operation": "Write::Call(1964)"
+    },
+    {
+      "anchor": 26,
+      "width": 4,
+      "before_sha256": "2594b4e45152268ee4991d7238c992f9b2097c92a675477aa1764c49856bff6f",
+      "operation": "Write::Call(778)"
+    },
+    {
+      "anchor": 27,
+      "width": 4,
+      "before_sha256": "1644717a52dbedab4763347396ad4d815271946218f1e320c882c2118c0a11e8",
+      "operation": "Write::Call(1032)"
+    },
+    {
+      "anchor": 28,
+      "width": 4,
+      "before_sha256": "b7342598d6316ebda45c363c559bca4f2176a182d98ae3cc8f1dd926605511b9",
+      "operation": "Write::Call(556)"
+    },
+    {
+      "anchor": 29,
+      "width": 4,
+      "before_sha256": "f0bc00a087bdab657e954c4cce89af90ae3e110c60b62273a17fa179016a87ae",
+      "operation": "Write::Call(964)"
+    },
+    {
+      "anchor": 30,
+      "width": 4,
+      "before_sha256": "0a88dffad72c961ccc63b7e8003d50bab684e6dc11b20cd20cdec49ca81db0ee",
+      "operation": "Write::Call(734)"
+    },
+    {
+      "anchor": 31,
+      "width": 4,
+      "before_sha256": "03f785f2db1dd5a3dd4602920be73b7277005c2fedd4576778c2f74d4cafafa0",
+      "operation": "Write::Call(664)"
+    },
+    {
+      "anchor": 32,
+      "width": 4,
+      "before_sha256": "17330d918ed5eec12cca694fab027f74c8185c500b39faf904014db981add5a5",
+      "operation": "Write::Call(826)"
+    },
+    {
+      "anchor": 33,
+      "width": 4,
+      "before_sha256": "fc797fcb08e10ad88285f1576732ba9c2a1c20ca593083d069af7e47bc1e2f97",
+      "operation": "Write::Call(826)"
+    },
+    {
+      "anchor": 34,
+      "width": 4,
+      "before_sha256": "cbcdffeb070d827fae95b045595740aaea1b0d0886a2cae38154db40b7cab604",
+      "operation": "Write::Call(878)"
+    },
+    {
+      "anchor": 54,
+      "width": 4,
+      "before_sha256": "618eaf3475da97189504439b9d696c2362bc8cef54a13dfb37100a4c50e735a3",
+      "operation": "Write::Call(2060)"
+    }
+  ]
+}

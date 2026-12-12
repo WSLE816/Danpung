@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "features": [
+    {
+      "id": "aa-version-priority",
+      "recipe": "aa-version-priority/recipe.json",
+      "recipe_sha256": "5ab16582a25361195c118979a040c19692e76c167c2553311359f784afd11822",
+      "sources": {
+        "priority.S": "58c056aea2b61d2fb371da7d529cab4725cecdb3eb634382dd4d8fdd8dbd7643"
+      },
+      "variants": [
+        {
+          "stock_sha256": "eff8c509b0534950b5e7eeac9e4505e3ab92eb5e4cace27371c254281baa2840",
+          "fragment_output_sha256": "b4073c125e402f79c07724b90eb80901ccbe529694b588e5aaf4169422e3f795",
+          "release_output_sha256": "381c1a0bab03df2c816d9ebe4ba931ccf6793656ecb06503c56bb731aaa7b51f",
+          "companion_delta": "profiles/hyundai/neev/kor/260902/patches/libautoreceiver_infobank.tbt.lpd",
+          "companion_delta_sha256": "4ca1c481dd6e2d54c818378fd6c100e2ae9d1ef14bfc8243ac746a55979dd9b4"
+        }
+      ]
+    },
+    {
+      "id": "iap2-lane-value",
+      "recipe": "iap2-lane-value/recipe.json",
+      "recipe_sha256": "e8fec85793ae4df057507440abe7516c0a0b74307d63df2a5e0d2c33a233009f",
+      "sources": {
+        "lane-value.S": "c815cbc1e6da17c9d47935157d9ee7805542d80bbd62a658ce45821f2a09917d"
+      },
+      "variants": [
+        {
+          "stock_sha256": "910d59d4c1e892f0955e6033bbb45f6caf1ea24aa404d2371ef4178d5c1617e2",
+          "fragment_output_sha256": "25a0e0ffd080a447b1d0dc6c1acdd27bb8212a710a3f2ba4ed8ae156e18631ee",
+          "release_output_sha256": "24a3bd1306adb9bc6313859b1e2694a58ddd6ede60da2de08a98db2c08bfbea2",
+          "companion_delta": "profiles/hyundai/neev/kor/260902/patches/libiap2session.tbt.lpd",
+          "companion_delta_sha256": "eb6b3ad46ff98858c090ad7f603bb23bf79fad131c1d726ca463748bd21d6c99"
+        }
+      ]
+    }
+  ]
+}

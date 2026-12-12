@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "soname": "libautoreceiver_infobank.so",
+  "slots": [
+    {
+      "section": ".text",
+      "anchor_sha256": "9111e671334be67dba8e6afbe22cafd82c6c91ada4cf0d05a54a71fa65975ecb",
+      "patched_anchor_sha256": "5b27627c69f5751f224d9f735b7b3fabe5cc99adde3cae6b05aa01750887762d",
+      "anchor_size": 34,
+      "offset": 16,
+      "size": 2,
+      "alignment": 2,
+      "asm": "priority.S",
+      "output_sha256": "45f8b567f2bbd39674df94d86903930133b15d5394ed64cfe921a38de7d5c513"
+    }
+  ]
+}

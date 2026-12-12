@@ -1,0 +1,4290 @@
+package kr.danpung.manager;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.Editable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.text.style.AbsoluteSizeSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Sections 기록, 공통 설정, CarPlay, Android Auto, 진단, 시나리오, 설정 관리, 정보 over DCore ctl. Every value it sends is one of the
+ *  fixed strings or strictly validated specs below. Danpung LivePatch: installation, update and removal happen in NEMESIS Manager;
+ *  the app adapts cleanly to both ultrawide (1920x720) and 8"/4:3/compact (800x480, 1024x768) head-unit screens. */
+public final class MainActivity extends Activity {
+    private static final long[] JOB_POLL_MS = {150L, 300L, 500L, 1000L};
+    private static final int COMPACT_BREAKPOINT_DP = 1120;
+    private static final int VERY_COMPACT_BREAKPOINT_DP = 640;
+    private static final String TAG_PRESET_GRID = "dp_preset_grid";
+    private static final String[] TABS = {"기록", "공통 설정", "CarPlay", "Android Auto", "진단", "시나리오", "설정 관리", "정보"};
+    private static final int RECORD_TAB = 0, COMMON_TAB = 1, CARPLAY_TAB = 2, AUTO_TAB = 3,
+            DIAG_TAB = 4, SCENARIO_TAB = 5, MANAGE_TAB = 6, ABOUT_TAB = 7;
+    /** Under each section name until DCore ctl answers; render() replaces the ones that show a state. */
+    private static final String[] TAB_NOTES = {"확인 중", "확인 중", "확인 중", "확인 중", "차선 · 연결 · 상태 · 무결성", "연결 전환 시험",
+        "확인 중", "라이선스와 크레디트"};
+    /** 순정 진입 거리와 기본 설정값은 350 m다. */
+    private static final int[] PRESETS = {100, 350, 500, 1000};
+    private static final String[][] AA_VERSIONS = {{"1.6", "6.1"}};
+    /** the densities the AA side layout accepts (DanpungAaSide), default 216. */
+    private static final String[] AA_DPI = {"240", "216", "200", "180", "160"};
+    private static final int[] PREVIEW_DPI_VALUES = {0, 240, 216, 200, 180, 160};
+    private static final String[] CP_SCALE_VALUES = {"85", "92", "100", "108", "115"};
+    private static final String[] CP_SCALE_LABELS = {"작게 85%", "약간 작게 92%", "표준 100%", "약간 크게 108%", "크게 115%"};
+    private static final String[] CP_DOCK_VALUES = {"auto", "bottom", "left"};
+    private static final String[] CP_DOCK_LABELS = {"자동", "하단 독", "좌측 독"};
+    private static final String[] CP_FPS_VALUES = {"60", "30"};
+    private static final String[] CP_FPS_LABELS = {"60 FPS", "30 FPS"};
+    private static final String[] CP_NAV_DB_VALUES = {"0", "3", "6", "9", "12"};
+    private static final String[] CP_NAV_DB_LABELS = {"0 dB", "-3 dB", "-6 dB", "-9 dB", "-12 dB"};
+    private static final String[] SYMPTOMS = {"연결 실패", "차선 없음", "게이지", "기타", "소리 문제"};
+    private static final int[] SYMPTOM_COLORS = {
+        DanpungColors.CRIMSON, DanpungColors.AMBER, DanpungColors.AMBER,
+        DanpungColors.TEXT_MUTED, DanpungColors.SKY
+    };
+    private static final String[] DIAG_LABELS = {"차선", "연결", "상태", "무결성", "LivePatch"};
+    private static final String[] DIAG_ACTIONS = {"diag lanes", "diag conn", "diag health", "diag integrity", "livepatch-status"};
+    private static final String[] D_MODULES = {
+        "D", "DCore", "DCorectl", "DHealth", "DLogd", "DClimate", "DCarPlay", "DLanes", "DAA"
+    };
+    private static final String[][] PATTERNS = {{"a", "막대"}, {"b", "거리"}, {"c", "함께"}, {"d", "남은 거리"},
+        {"e", "보조 화살표"}, {"f", "보조 거리"}, {"g", "옆길"}, {"h", "눈금"}, {"i", "차로 수"}, {"j", "빈 차로"}, {"k", "짝 화살표"}, {"l", "덫 막대"}, {"all", "전체"}};
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private final Bridge bridge = new Bridge();
+    /** DCore ctl takes no lock for mark, so a mark never waits for the call in flight. One that waits for a mark sends its age. */
+    private final Bridge markBridge = new Bridge();
+    /** Nor for pattern-stop: the way out of a test must not wait for job-status or a slow setting. */
+    private final Bridge stopBridge = new Bridge();
+    private final List<View> actions = new ArrayList<View>();
+    private final List<View> needStatus = new ArrayList<View>();
+    private final List<View> jobActions = new ArrayList<View>();
+    private boolean controlsLocked;
+    private Runnable batchAfterRead;
+    /** The switch rows: button, the setting it shows, its switch drawable. */
+    private final List<Button> toggleRows = new ArrayList<Button>();
+    private final List<String> toggleKeys = new ArrayList<String>();
+    private final List<SwitchDrawable> toggleLooks = new ArrayList<SwitchDrawable>();
+    private int viewportWidthDp;
+    private int viewportHeightDp;
+    private int rawPanelWidthPx;
+    private int rawPanelHeightPx;
+    private boolean compactLayout;
+    private boolean veryCompactLayout;
+    private boolean compactHeroDisplay;
+    private ClimateLayoutSpec.DisplayProfile displayProfile =
+            ClimateLayoutSpec.DisplayProfile.resolve(1920, 720, "");
+    private TextView aboutBuild;
+    /** Header: the build under the name, a recording pill and a mode pill. */
+    private TextView headerBuild;
+    private TextView recordPill;
+    private TextView modePill;
+    private final LinearLayout[] pages = new LinearLayout[TABS.length];
+    /** The section list on the left. The name is the first line of each, so a press finds it by name. */
+    private final Button[] tabs = new Button[TABS.length];
+    private final List<String> queue = new ArrayList<String>();
+    /** Waiting marks and their press times, one per kind of press, so a short list. */
+    private final Map<String, Long> marks = new LinkedHashMap<String, Long>();
+    private String markSending;
+    private StatusModel status = StatusModel.parse("");
+    private boolean statusValid;
+    private boolean statusFailureShown;
+    /** This instance read the finished job. Stops a loop when DCore ctl cannot keep its read marker. */
+    private boolean jobAnswered;
+    private TextView stateLine;
+    private TextView laneLine, unsavedLine, spaceLine;
+    private LinearLayout laneTile, unsavedTile, spaceTile;
+    private LinearLayout spaceBarTrack;
+    private View spaceBarFill, spaceBarRest;
+    private Button recordStart, recordSave;
+    private TextView speedState, fixedState;
+    private final String[] navNotes = TAB_NOTES.clone();
+    private ScrollView resultScroll;
+    private TextView resultOutput;
+    private final String[] tabResultText = {"", "", "", "", "", "", "", ""};
+    private final boolean[] tabResultComplete = new boolean[TABS.length];
+    private final boolean[] tabResultFault = new boolean[TABS.length];
+    private boolean watchingJob;
+    private boolean suppressUnreadJobBanner;
+    private TextView distanceLine;
+    private TextView arFixedValueLine;
+    private Button speedToggle;
+    private Button roundToggle;
+    private TextView roundExampleLine;
+    private TextView lowLine;
+    private TextView highLine;
+    private final Button[] arPresetButtons = new Button[PRESETS.length];
+    private MapleSliderView arDistSlider;
+    private ArSpeedCurveView arCurveView;
+    private TextView arLowKmhVal, arLowMVal, arHighKmhVal, arHighMVal;
+    private Button arFixedMinusBtn;
+    private Button arFixedPlusBtn;
+    private Button arLowKmhMinusBtn;
+    private Button arLowKmhPlusBtn;
+    private Button arLowMMinusBtn;
+    private Button arLowMPlusBtn;
+    private Button arHighKmhMinusBtn;
+    private Button arHighKmhPlusBtn;
+    private Button arHighMMinusBtn;
+    private Button arHighMPlusBtn;
+    private LinearLayout arDraftBar;
+    private TextView arDraftHintLine;
+    private Button arCancelButton;
+    private Button arApplyButton;
+    private int savedArDistM = 350, savedArLowKmh = 30, savedArLowM = 300, savedArHighKmh = 80, savedArHighM = 1000;
+    private int draftArDistM = 350, draftArLowKmh = 30, draftArLowM = 300, draftArHighKmh = 80, draftArHighM = 1000;
+    private boolean arDraftInit;
+    private boolean arDraftDirty;
+    private final Button[] diagTabButtons = new Button[DIAG_LABELS.length];
+    private String activeDiagAction = "";
+    private TextView diagOutput;
+    private String lastDiagText = "";
+    private TextView livepatchLine;
+    private TextView lpMountVal, lpFarmVal;
+    private LinearLayout lpMountTile, lpFarmTile;
+    private Button livepatchSafeButton;
+    private Button livepatchRepairButton;
+    private TextView optionLine;
+    private Button logToggle;
+    private Button autoPlayToggle;
+    private Button aaClimateToggle;
+    private TextView cpModeLine;
+    private Button cpCombinedToggle;
+    private final List<View> cpDeveloperViews = new ArrayList<View>();
+    private Button keepBtToggle;
+    private TextView cpBtStateTile;
+    private TextView aaVersionLine;
+    private TextView aaSeatTempLine;
+    private final Map<Button, String[]> choiceButtons = new LinkedHashMap<Button, String[]>();
+    private Button aaSeatDefaultBtn;
+    private Button aaSeatMinusBtn;
+    private Button aaSeatPlusBtn;
+    private MapleSliderView aaSeatSlider;
+    private Button aaSeatCancelBtn;
+    private Button aaSeatApplyBtn;
+    private int savedAaSeatC = 18;
+    private int draftAaSeatC = 18;
+    private boolean aaSeatDraftInit;
+    private boolean aaSeatDraftDirty;
+    private TextView aaDpiLine;
+    private TextView aaDpiReadoutLine;
+    private TextView aaBufferLine;
+    /** The parked cluster test. Every build ships it; DCore ctl offers it (pattern_tools) only in dev mode. */
+    private LinearLayout patternGroup;
+    private LinearLayout dModuleGroup, dModuleControls;
+    private TextView dModuleStatus;
+    /** Dev mode switch (USB DANPUNG-DEV.ini <-> release mode) and both unsaved log cleanup buttons (#35). */
+    private Button devEnable;
+    private Button releaseSwitch;
+    private Button recordErase;
+    private Button manageErase;
+    /** In-app AA Climate Layout Builder & Live Preview (available in both release and dev modes). */
+    private boolean ccEditorExpanded;
+    private Button ccEditorToggleBtn;
+    private LinearLayout ccEditorPanel;
+    private TextView ccStateDraftLine;
+    private TextView ccStateSavedLine;
+    private TextView ccStateLiveLine;
+    private TextView ccMeterLine;
+    private TextView ccLeftWarnLine;
+    private ClimatePreviewView ccPreview;
+    private final Button[] ccPresetButtons = new Button[ClimateLayoutSpec.UI_PRESETS.length];
+    private final Button[] ccPreviewDpiButtons = new Button[PREVIEW_DPI_VALUES.length];
+    private int ccPreviewDpiOverride;
+    private Button ccFanStepperBtn;
+    private Button ccFanCompactBtn;
+    private final Button[] ccArrangeButtons = new Button[3];
+    private TextView ccLeftHeader;
+    private TextView ccRightHeader;
+    private TextView ccPoolHeader;
+    private LinearLayout ccLeftList;
+    private LinearLayout ccRightList;
+    private LinearLayout ccPoolList;
+    private Button ccApplyButton;
+    private Button ccReloadButton;
+    private UserPresetSlots aaSlots;
+    private static final String[] AA_PRESET_NAMES = {"기본", "★ 실속형", "열선·풍량 집중"};
+    private static final String[] AA_PRESET_HINTS = {"15개 · 좌 온도 / 우 풍량", "13개 · 풍량+AUTO", "13개 · 온도 제외"};
+    private final List<Button> ccDynamicButtons = new ArrayList<Button>();
+    private final List<Boolean> ccDynamicBaseEnabled = new ArrayList<Boolean>();
+    private ClimateLayoutSpec draftLayout = ClimateLayoutSpec.preset(1);
+    private String lastAppliedCcLayout = "1";
+    private boolean draftDirty;
+    private CarPlayClimateEditor cpEditor;
+    private TextView cpClimateLine;
+    private Button cpThemeRetry;
+    private TextView cpThemeLine;
+    private TextView cpAppearanceLine;
+    private TextView cpScaleLine;
+    private TextView cpDockLine;
+    private TextView cpFpsLine;
+    private TextView cpNavDbLine;
+    private TextView aaClimateLine;
+    private int shownPage;
+    private TextView scenarioLine;
+    private TextView scenarioDetail;
+    private Button scenarioStartButton;
+    private final Button[] scenarioRows = new Button[Scenarios.count()];
+    /** Chosen in the list or by 다음, 0 until then. */
+    private int scenarioChosen;
+    /** A start that waits for the owner's answer and scenario-arm. */
+    private String scenarioPending;
+    private boolean visible;
+    private boolean polling;
+    private int jobPollStep;
+    private boolean retryPending;
+    private boolean destroyed;
+    /** Set by the back key or a new launch intent; the first fresh ui-state after resume opens 기록. */
+    private boolean relaunchResetTab;
+    private LinearLayout nav;
+    private ScrollView navScroll;
+    private Button acknowledgeJob;
+    private ScrollView pageScroll;
+
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            polling = false;
+            if (visible) call("job-status");
+        }
+    };
+
+    private final Runnable retryState = new Runnable() {
+        @Override public void run() {
+            retryPending = false;
+            if (visible && !statusValid && !bridge.busy() && queue.isEmpty()) call("ui-state");
+        }
+    };
+
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        measureViewport();
+        buildContent(RECORD_TAB);
+    }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        boolean prevCompact = compactLayout;
+        boolean prevVeryCompact = veryCompactLayout;
+        boolean prevCompactHero = compactHeroDisplay;
+        int prevProfileMode = displayProfile.mode;
+        int prevWidth = viewportWidthDp;
+        int prevHeight = viewportHeightDp;
+        measureViewport();
+        if (prevCompact != compactLayout || prevVeryCompact != veryCompactLayout
+                || prevCompactHero != compactHeroDisplay
+                || prevProfileMode != displayProfile.mode
+                || Math.abs(prevWidth - viewportWidthDp) >= 60
+                || Math.abs(prevHeight - viewportHeightDp) >= 40) {
+            buildContent(shownPage);
+            if (statusValid) {
+                render();
+            } else {
+                renderArDraft();
+                renderAaSeatDraft();
+                renderClimateLayoutEditor();
+            }
+            enable(!controlsLocked);
+            applyDisplayedResult(tabResultText[shownPage], tabResultFault[shownPage], tabResultComplete[shownPage]);
+            if (lastDiagText.length() > 0 && diagOutput != null) diagOutput.setText(lastDiagText);
+        }
+    }
+
+    private void measureViewport() {
+        DisplayMetrics winDm = getResources().getDisplayMetrics();
+        float density = winDm.density > 0f ? winDm.density : 1f;
+        viewportWidthDp = Math.round(winDm.widthPixels / density);
+        viewportHeightDp = Math.round(winDm.heightPixels / density);
+        compactLayout = isCompactViewport(winDm.widthPixels, winDm.heightPixels, density);
+        veryCompactLayout = viewportWidthDp < VERY_COMPACT_BREAKPOINT_DP;
+        int rawW = winDm.widthPixels, rawH = winDm.heightPixels;
+        try {
+            WindowManager wm = getWindowManager();
+            if (wm != null && wm.getDefaultDisplay() != null) {
+                DisplayMetrics realDm = new DisplayMetrics();
+                wm.getDefaultDisplay().getRealMetrics(realDm);
+                if (realDm.widthPixels > 0 && realDm.heightPixels > 0) {
+                    rawW = realDm.widthPixels;
+                    rawH = realDm.heightPixels;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fallback cleanly to window DisplayMetrics.
+        }
+        rawPanelWidthPx = rawW;
+        rawPanelHeightPx = rawH;
+        displayProfile = ClimateLayoutSpec.DisplayProfile.resolve(rawW, rawH, status.get("onebin_model", ""));
+        compactHeroDisplay = displayProfile.compactHero;
+    }
+
+    /** True for 4:3, 16:10, and compact screens (< 1120dp wide or aspect < 19:10), including 1024x768 @ 160dpi (4:3 mdpi);
+     *  false for ultrawide head units such as 1920x720 at both 240dpi (1280dp) and 160dpi (1920dp). */
+    static boolean isCompactViewport(int widthPx, int heightPx, float density) {
+        float d = density > 0f ? density : 1f;
+        int widthDp = Math.round(widthPx / d);
+        if (widthDp < COMPACT_BREAKPOINT_DP) return true;
+        return heightPx > 0 && (long) widthPx * 10L < (long) heightPx * 19L;
+    }
+
+    private void buildContent(int initialTab) {
+        actions.clear();
+        needStatus.clear();
+        jobActions.clear();
+        cpDeveloperViews.clear();
+        toggleRows.clear();
+        toggleKeys.clear();
+        toggleLooks.clear();
+        choiceButtons.clear();
+        ccDynamicButtons.clear();
+        ccDynamicBaseEnabled.clear();
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(DanpungColors.BG);
+        LinearLayout hdr = header();
+        root.addView(hdr, new LinearLayout.LayoutParams(-1, compactLayout ? -2 : dp(46)));
+        root.addView(rule(), new LinearLayout.LayoutParams(-1, dp(1)));
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.HORIZONTAL);
+        nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.VERTICAL);
+        nav.setPadding(dp(compactLayout ? 5 : 6), dp(compactLayout ? 3 : 4), dp(compactLayout ? 5 : 6), dp(compactLayout ? 3 : 4));
+        int tabHeightDp = compactLayout ? 37 : 40;
+        for (int i = 0; i < TABS.length; i++) {
+            final int index = i;
+            tabs[i] = plainButton(TABS[i], new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if (tabs[index].getVisibility() == View.VISIBLE) onTabClicked(index);
+                }
+            });
+            tabs[i].setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+            tabs[i].setTextSize(compactLayout ? 13 : 14);
+            tabs[i].setMaxLines(2);
+            tabs[i].setEllipsize(TextUtils.TruncateAt.END);
+            tabs[i].setMinWidth(0);
+            tabs[i].setMinimumWidth(0);
+            tabs[i].setMinHeight(dp(tabHeightDp));
+            tabs[i].setMinimumHeight(dp(tabHeightDp));
+            navText(i, navNotes[i]);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(tabHeightDp));
+            params.setMargins(0, 0, 0, dp(2));
+            nav.addView(tabs[i], params);
+        }
+        // Shown by render() once DCore ctl says dev_mode=1.
+        tabs[SCENARIO_TAB].setVisibility(View.GONE);
+        navScroll = new ScrollView(this);
+        navScroll.setBackgroundColor(DanpungColors.NAV);
+        navScroll.addView(nav);
+        int navWidthDp = compactLayout ? (veryCompactLayout ? 132 : 146) : 188;
+        body.addView(navScroll, new LinearLayout.LayoutParams(dp(navWidthDp), -1));
+        body.addView(rule(), new LinearLayout.LayoutParams(dp(1), -1));
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setBackgroundColor(DanpungColors.PANE);
+        int panePadX = compactLayout ? 8 : 12;
+        right.setPadding(dp(panePadX), dp(compactLayout ? 5 : 6), dp(panePadX), dp(4));
+        ScrollView scroll = new ScrollView(this);
+        pageScroll = scroll;
+        LinearLayout holder = new LinearLayout(this);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        holder.setPadding(0, 0, 0, dp(6));
+        for (int i = 0; i < pages.length; i++) {
+            pages[i] = new LinearLayout(this);
+            pages[i].setOrientation(LinearLayout.VERTICAL);
+            holder.addView(pages[i]);
+        }
+        scroll.addView(holder);
+        right.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        body.addView(right, new LinearLayout.LayoutParams(0, -1, 1));
+        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        recordPage(pages[RECORD_TAB]);
+        commonPage(pages[COMMON_TAB]);
+        carplayPage(pages[CARPLAY_TAB]);
+        autoPage(pages[AUTO_TAB]);
+        diagnosticsPage(pages[DIAG_TAB]);
+        scenarioPage(pages[SCENARIO_TAB]);
+        managePage(pages[MANAGE_TAB]);
+        aboutPage(pages[ABOUT_TAB]);
+        setContentView(root);
+        renderArDraft();
+        renderAaSeatDraft();
+        renderClimateLayoutEditor();
+        show(initialTab);
+    }
+
+    /** This firmware's Activity.finish requires GET_TASKS, which this app does not hold: the default back key crashes it. */
+    @Override public void onBackPressed() {
+        relaunchResetTab = true;
+        moveTaskToBack(true);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        relaunchResetTab = true;
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        visible = true;
+        statusValid = false;
+        enable(!controlsLocked);
+        jobAnswered = false;
+        suppressUnreadJobBanner = false;
+        MAIN.removeCallbacks(retryState);
+        retryPending = false;
+        acknowledgeJob.setVisibility(View.GONE);
+        call("ui-state");
+    }
+
+    @Override protected void onPause() {
+        visible = false;
+        resetJobPoll();
+        MAIN.removeCallbacks(retryState);
+        retryPending = false;
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        destroyed = true;
+        resetJobPoll();
+        MAIN.removeCallbacks(retryState);
+        retryPending = false;
+        super.onDestroy();
+    }
+
+    /** Responsive compact header:
+     *  - Wide: single 46dp row with Left | Center resultBox | Right.
+     *  - Compact (8" 800x425 / 4:3): 46dp Row 1 idle; Row 2 resultScroll (+34dp) appears only while a message is shown. */
+    private LinearLayout header() {
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.HORIZONTAL);
+        left.setGravity(Gravity.CENTER_VERTICAL);
+        View logo = new View(this);
+        logo.setBackground(getResources().getDrawable(getApplicationInfo().icon));
+        int logoDp = compactLayout ? 26 : 30;
+        left.addView(logo, new LinearLayout.LayoutParams(dp(logoDp), dp(logoDp)));
+        LinearLayout names = new LinearLayout(this);
+        names.setOrientation(LinearLayout.VERTICAL);
+        names.setPadding(dp(compactLayout ? 5 : 7), 0, dp(compactLayout ? 6 : 8), 0);
+        LinearLayout first = new LinearLayout(this);
+        first.setOrientation(LinearLayout.HORIZONTAL);
+        first.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text("단풍", compactLayout ? 15 : 16);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        first.addView(title);
+        modePill = text("", 10);
+        modePill.setTypeface(Typeface.DEFAULT_BOLD);
+        modePill.setGravity(Gravity.CENTER);
+        modePill.setSingleLine(true);
+        modePill.setPadding(dp(6), dp(2), dp(6), dp(2));
+        modePill.setVisibility(View.GONE);
+        first.addView(modePill, margins(new LinearLayout.LayoutParams(-2, -2), dp(5), 0, 0, 0));
+        names.addView(first);
+        headerBuild = text("빌드 확인 중", 10);
+        headerBuild.setTextSize(10.5f);
+        headerBuild.setTextColor(DanpungColors.TEXT_MUTED);
+        headerBuild.setSingleLine(true);
+        headerBuild.setEllipsize(TextUtils.TruncateAt.END);
+        names.addView(headerBuild);
+        left.addView(names);
+        int pillMaxDp = veryCompactLayout ? 92 : (compactLayout ? (viewportWidthDp >= 900 ? 250 : 184) : 216);
+        recordPill = pill(compactLayout ? 11 : 12, dp(pillMaxDp));
+        left.addView(recordPill, new LinearLayout.LayoutParams(-2, dp(compactLayout ? 24 : 26)));
+        pill(recordPill, "상태 확인 중", DanpungColors.TEXT_DIM, false, 10);
+
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.HORIZONTAL);
+        right.setGravity(Gravity.CENTER_VERTICAL);
+        if (!compactLayout) right.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        int btnHeightDp = compactLayout ? 34 : 36;
+        int actionPad = dp(veryCompactLayout ? 6 : compactLayout ? 8 : 11);
+        float actionTextSp = compactLayout ? 12f : 13f;
+
+        Button save = button("USB 저장", new View.OnClickListener() {
+            @Override public void onClick(View view) { call("collect"); }
+        });
+        jobActions.add(save);
+        stylePrimaryAction(save, true);
+        configureHeaderButton(save, actionTextSp, actionPad, btnHeightDp);
+        save.setCompoundDrawablesWithIntrinsicBounds(
+                DanpungIcons.icon(DanpungIcons.ICON_USB, dp(15), 0xffffffff), null, null, null);
+        save.setCompoundDrawablePadding(dp(5));
+        right.addView(save, new LinearLayout.LayoutParams(-2, dp(btnHeightDp)));
+
+        if (compactLayout) {
+            Button check = iconOnlyButton(DanpungIcons.ICON_REFRESH, 16, btnHeightDp,
+                    DanpungColors.TEXT_SOFT, "상태 확인", DanpungColors.HEADER, DanpungColors.RULE, 8f,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View view) { call("ui-state"); }
+                    });
+            actions.add(check);
+            right.addView(check, margins(new LinearLayout.LayoutParams(dp(btnHeightDp), dp(btnHeightDp)), dp(5), 0, 0, 0));
+        } else {
+            Button check = button("상태 확인", new View.OnClickListener() {
+                @Override public void onClick(View view) { call("ui-state"); }
+            });
+            check.setBackground(buttonBackground(
+                    DanpungIcons.cardSurface(density(), DanpungColors.HEADER, DanpungColors.RULE, 8f, true),
+                    shape(DanpungColors.CARD_PRESSED, dp(8))));
+            configureHeaderButton(check, actionTextSp, actionPad, btnHeightDp);
+            check.setCompoundDrawablesWithIntrinsicBounds(
+                    DanpungIcons.icon(DanpungIcons.ICON_REFRESH, dp(15), DanpungColors.TEXT_SOFT), null, null, null);
+            check.setCompoundDrawablePadding(dp(5));
+            right.addView(check, margins(new LinearLayout.LayoutParams(-2, dp(btnHeightDp)), dp(5), 0, 0, 0));
+        }
+
+        Button close = iconOnlyButton(DanpungIcons.ICON_CLOSE, compactLayout ? 16 : 18, btnHeightDp,
+                DanpungColors.TEXT_SOFT, "닫기", DanpungColors.HEADER, DanpungColors.RULE, 8f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) { onBackPressed(); }
+                });
+        right.addView(close, margins(new LinearLayout.LayoutParams(dp(btnHeightDp), dp(btnHeightDp)), dp(5), 0, 0, 0));
+
+        if (compactLayout) {
+            LinearLayout container = new LinearLayout(this);
+            container.setOrientation(LinearLayout.VERTICAL);
+            container.setBackgroundColor(DanpungColors.HEADER);
+            container.setPadding(dp(8), dp(4), dp(8), dp(4));
+            LinearLayout topRow = new LinearLayout(this);
+            topRow.setOrientation(LinearLayout.HORIZONTAL);
+            topRow.setGravity(Gravity.CENTER_VERTICAL);
+            topRow.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+            topRow.addView(right, margins(new LinearLayout.LayoutParams(-2, -2), dp(6), 0, 0, 0));
+            container.addView(topRow, new LinearLayout.LayoutParams(-1, dp(38)));
+            resultBox(container, -1, 34, true);
+            resultScroll.setVisibility(View.GONE);
+            return container;
+        }
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(DanpungColors.HEADER);
+        bar.setPadding(dp(12), dp(4), dp(10), dp(4));
+        bar.addView(left, new LinearLayout.LayoutParams(0, -1, 1));
+        int boxWidthDp = Math.min(420, Math.max(260, viewportWidthDp * 32 / 100));
+        resultBox(bar, dp(boxWidthDp), 36, false);
+        resultScroll.setVisibility(View.INVISIBLE);
+        bar.addView(right, new LinearLayout.LayoutParams(0, -1, 1));
+        return bar;
+    }
+
+    private void configureHeaderButton(Button button, float textSp, int padX, int heightDp) {
+        button.setSingleLine(true);
+        button.setTextSize(textSp);
+        button.setPadding(padX, 0, padX, 0);
+        button.setMinWidth(dp(44));
+        button.setMinimumWidth(dp(44));
+        button.setMinHeight(dp(heightDp));
+        button.setMinimumHeight(dp(heightDp));
+    }
+
+    /** Set confirmations, refusals and job results show only here. diag output stays in the 진단 page's own console. */
+    private void resultBox(LinearLayout parent, int widthPx, int heightDp, boolean topMargin) {
+        resultOutput = text("", compactLayout ? 11 : 12);
+        resultOutput.setTextColor(DanpungColors.TEXT_SOFT);
+        resultOutput.setGravity(Gravity.CENTER);
+        resultOutput.setPadding(dp(8), dp(2), dp(8), dp(2));
+        resultOutput.setMinHeight(dp(heightDp));
+        resultOutput.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View view, int left, int top, int right, int bottom,
+                    int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                resultScroll.scrollTo(0, bottom - top);
+            }
+        });
+        resultScroll = new ScrollView(this);
+        resultScroll.setBackground(console());
+        resultScroll.addView(resultOutput, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(widthPx, dp(heightDp));
+        if (topMargin) lp.setMargins(0, dp(4), 0, 0);
+        parent.addView(resultScroll, lp);
+    }
+
+    private void recordPage(LinearLayout page) {
+        pageTitle(page, TABS[RECORD_TAB], "주행·연결 기록 제어 및 증상 시각 표시");
+        LinearLayout record = createSectionCard("기록 상태");
+        stateLine = text("상태 확인 중", compactLayout ? 13 : 14);
+        stateLine.setTypeface(Typeface.DEFAULT_BOLD);
+        stateLine.setSingleLine(true);
+        stateLine.setEllipsize(TextUtils.TruncateAt.END);
+        stateLine.setGravity(Gravity.CENTER_VERTICAL);
+        stateLine.setCompoundDrawablesWithIntrinsicBounds(
+                DanpungIcons.dot(dp(10), DanpungColors.TEXT_DIM, false), null, null, null);
+        stateLine.setCompoundDrawablePadding(dp(7));
+
+        LinearLayout metrics = new LinearLayout(this);
+        metrics.setOrientation(LinearLayout.HORIZONTAL);
+        metrics.setBaselineAligned(false);
+        TextView[] outVal = new TextView[1];
+        laneTile = accentMetricTile(metrics, "AA 차선", DanpungColors.SKY, outVal);
+        laneLine = outVal[0];
+        unsavedTile = accentMetricTile(metrics, "미저장", DanpungColors.RULE, outVal);
+        unsavedLine = outVal[0];
+        spaceTile = accentMetricTile(metrics, "/data 여유", DanpungColors.EMERALD, outVal);
+        spaceLine = outVal[0];
+        if (compactLayout && !veryCompactLayout) {
+            stateLine.setPadding(dp(2), 0, dp(2), 0);
+            stateLine.setMaxWidth(dp(176));
+            LinearLayout statusMetricsRow = new LinearLayout(this);
+            statusMetricsRow.setOrientation(LinearLayout.HORIZONTAL);
+            statusMetricsRow.setGravity(Gravity.CENTER_VERTICAL);
+            statusMetricsRow.setBaselineAligned(false);
+            statusMetricsRow.addView(stateLine, margins(new LinearLayout.LayoutParams(-2, -2), 0, 0, dp(8), 0));
+            statusMetricsRow.addView(metrics, new LinearLayout.LayoutParams(0, -2, 1f));
+            record.addView(statusMetricsRow, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(2)));
+        } else {
+            stateLine.setPadding(dp(2), dp(1), dp(2), dp(4));
+            record.addView(stateLine, new LinearLayout.LayoutParams(-1, -2));
+            record.addView(metrics, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(3)));
+        }
+
+        spaceBarTrack = new LinearLayout(this);
+        spaceBarTrack.setOrientation(LinearLayout.HORIZONTAL);
+        spaceBarTrack.setBackground(DanpungIcons.wellSurface(density(), 2f));
+        spaceBarFill = new View(this);
+        spaceBarFill.setBackground(shape(DanpungColors.RULE, dp(2)));
+        spaceBarRest = new View(this);
+        spaceBarTrack.addView(spaceBarFill, new LinearLayout.LayoutParams(0, -1, 0.04f));
+        spaceBarTrack.addView(spaceBarRest, new LinearLayout.LayoutParams(0, -1, 0.96f));
+        record.addView(spaceBarTrack, margins(new LinearLayout.LayoutParams(-1, dp(4)), dp(2), 0, dp(2), dp(compactLayout ? 3 : 5)));
+
+        List<Button> controls = new ArrayList<Button>(4);
+        recordStart = commandButton("시작", "start");
+        recordSave = centeredIconButton("USB 저장", dp(4), dp(2), true, new View.OnClickListener() {
+            @Override public void onClick(View view) { call("collect"); }
+        });
+        recordSave.setCompoundDrawablesWithIntrinsicBounds(
+                DanpungIcons.icon(DanpungIcons.ICON_USB, dp(14), DanpungColors.TEXT_SOFT), null, null, null);
+        recordSave.setCompoundDrawablePadding(dp(4));
+        recordErase = fromStatus(button("미저장 삭제", confirm("저장하지 않은 기록을 지울까요? 되돌릴 수 없습니다.", "erase-unsaved")));
+        styleDangerAction(recordErase);
+        controls.add(recordStart);
+        controls.add(commandButton("종료", "stop"));
+        controls.add(recordSave);
+        controls.add(recordErase);
+        jobActions.addAll(controls);
+        for (int i = 0; i < controls.size(); i++) {
+            controls.get(i).setSingleLine(true);
+            controls.get(i).setTextSize(compactLayout ? 12f : 12.5f);
+        }
+        record.addView(adaptiveButtons(controls, veryCompactLayout ? 2 : 4, compactLayout ? 32 : 34));
+        acknowledgeJob = plainButton("기록 작업 결과 확인", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (visible && shownPage == RECORD_TAB && jobAnswered && !bridge.busy()
+                        && acknowledgeJob.getVisibility() == View.VISIBLE) call("job-read");
+            }
+        });
+        int ackH = compactLayout ? 32 : 34;
+        acknowledgeJob.setMinHeight(dp(ackH));
+        acknowledgeJob.setMinimumHeight(dp(ackH));
+        acknowledgeJob.setVisibility(View.GONE);
+        record.addView(acknowledgeJob, margins(new LinearLayout.LayoutParams(-1, -2), dp(2), dp(3), dp(2), dp(2)));
+        if (!compactLayout) {
+            record.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
+        }
+        note(record, "기록 중에는 연결·공조 진단도 함께 저장합니다. USB 로그에 경로·기기 정보가 포함될 수 있습니다.");
+
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout marks = createSectionCard("증상 표시");
+        List<Button> symptomBtns = new ArrayList<Button>(SYMPTOMS.length);
+        float d = density();
+        for (int i = 0; i < SYMPTOMS.length; i++) {
+            final String action = "mark " + (i + 1);
+            Button btn = centeredIconButton(SYMPTOMS[i], dp(4), dp(2), false, new View.OnClickListener() {
+                @Override public void onClick(View view) { mark(action); }
+            });
+            btn.setTextSize(compactLayout ? 11f : 12f);
+            btn.setBackground(pillChipBackground(d));
+            btn.setCompoundDrawablesWithIntrinsicBounds(
+                    DanpungIcons.dot(dp(8), SYMPTOM_COLORS[i], false), null, null, null);
+            btn.setCompoundDrawablePadding(dp(4));
+            symptomBtns.add(btn);
+        }
+        marks.addView(adaptiveButtons(symptomBtns, veryCompactLayout ? 3 : 5, compactLayout ? 30 : 32));
+        note(marks, "증상 발생 즉시 누르면 현재 시각이 기록에 남습니다.");
+        rightCol.addView(marks, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(compactLayout ? 2 : 5)));
+
+
+        twoColumnRow(page, record, 55, rightCol, 45);
+    }
+
+    private void commonPage(LinearLayout page) {
+        pageTitle(page, TABS[COMMON_TAB], "Android Auto · CarPlay 공통 미디어 및 계기판 길안내 설정");
+
+        LinearLayout media = sectionCard(page, "미디어 · 오디오");
+        LinearLayout mediaCol1 = subtleBox();
+        autoPlayToggle = fromStatus(toggle("연결 시 음악 자동 재생", "set switch_autoplay ", "switch_autoplay"));
+        mediaCol1.addView(autoPlayToggle, weighted(36, true));
+        note(mediaCol1, "기본 켜짐 · 연결·전환 후 재생 중이 아닐 때만 자동 시작 (즉시 적용)");
+
+        LinearLayout mediaCol2 = subtleBox();
+        Button popupToggle = fromStatus(toggle("자동 곡 전환 시 계기판/HUD 팝업",
+                "set media_auto_popup ", "media_auto_popup"));
+        mediaCol2.addView(popupToggle, weighted(36, true));
+        note(mediaCol2, "기본 꺼짐 · 곡 끝 자동 전환도 표시 (재생시간 미전송 앱은 항상 표시)");
+
+        LinearLayout mediaRow = new LinearLayout(this);
+        mediaRow.setBaselineAligned(false);
+        if (compactLayout) {
+            mediaRow.setOrientation(LinearLayout.VERTICAL);
+            mediaRow.addView(mediaCol1, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(3)));
+            mediaRow.addView(mediaCol2, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            mediaRow.setOrientation(LinearLayout.HORIZONTAL);
+            mediaRow.addView(mediaCol1, margins(new LinearLayout.LayoutParams(0, -1, 1), 0, 0, dp(4), 0));
+            mediaRow.addView(mediaCol2, margins(new LinearLayout.LayoutParams(0, -1, 1), dp(4), 0, 0, 0));
+        }
+        media.addView(mediaRow, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout near = sectionCard(page, "근접 안내 전환 거리");
+        distanceLine = text("근접 안내 전환 거리: 확인 중", compactLayout ? 13 : 14);
+        distanceLine.setTypeface(Typeface.DEFAULT_BOLD);
+        speedToggle = fromStatus(toggle("속도 연동", "set ar_speed ", "ar_speed"));
+        speedToggle.setMinHeight(dp(34));
+        speedToggle.setMinimumHeight(dp(34));
+        if (compactLayout) {
+            distanceLine.setPadding(dp(2), 0, dp(2), dp(2));
+            near.addView(distanceLine);
+            near.addView(speedToggle, weighted(34, true));
+        } else {
+            LinearLayout topBar = new LinearLayout(this);
+            topBar.setOrientation(LinearLayout.HORIZONTAL);
+            topBar.setGravity(Gravity.CENTER_VERTICAL);
+            topBar.setBaselineAligned(false);
+            topBar.addView(distanceLine, new LinearLayout.LayoutParams(0, -2, 1));
+            topBar.addView(speedToggle, margins(new LinearLayout.LayoutParams(dp(196), -2), dp(8), 0, 0, 0));
+            near.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
+        }
+        note(near, "다음 안내 진입 시 계기판 근접 화면 전환 거리입니다 (기본 고정 350 m · 2초 내 반영).");
+
+        LinearLayout fixedPane = subtleBox();
+        LinearLayout fixedHdr = new LinearLayout(this);
+        fixedHdr.setOrientation(LinearLayout.HORIZONTAL);
+        fixedHdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView fixedTitle = text("고정 거리", compactLayout ? 12 : 13);
+        fixedTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        fixedHdr.addView(fixedTitle);
+        arFixedValueLine = text("350 m", compactLayout ? 12 : 13);
+        arFixedValueLine.setTypeface(Typeface.DEFAULT_BOLD);
+        arFixedValueLine.setPadding(dp(6), 0, dp(6), 0);
+        fixedHdr.addView(arFixedValueLine, new LinearLayout.LayoutParams(0, -2, 1));
+        fixedState = pill(11, 0);
+        fixedHdr.addView(fixedState, new LinearLayout.LayoutParams(-2, dp(20)));
+        fixedPane.addView(fixedHdr, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(4)));
+
+        List<Button> presetBtns = new ArrayList<Button>(PRESETS.length);
+        for (int i = 0; i < PRESETS.length; i++) {
+            final int value = PRESETS[i];
+            Button btn = plainButton(value + " m", new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if (!statusValid || controlsLocked) return;
+                    draftArDistM = StatusModel.clampMeter(value);
+                    onArDraftEdited();
+                }
+            });
+            btn.setTextSize(compactLayout ? 11f : 12f);
+            arPresetButtons[i] = btn;
+            presetBtns.add(btn);
+        }
+        fixedPane.addView(segmentedTrack(presetBtns, 4), new LinearLayout.LayoutParams(-1, -2));
+
+        arFixedMinusBtn = iconOnlyButton(DanpungIcons.ICON_MINUS, 13, 28,
+                DanpungColors.TEXT, "고정 거리 10m 감소", DanpungColors.CARD, DanpungColors.RULE, 6f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        if (!statusValid || controlsLocked) return;
+                        draftArDistM = StatusModel.clampMeter(draftArDistM - 10);
+                        onArDraftEdited();
+                    }
+                });
+        arDistSlider = new MapleSliderView(this, MapleSliderView.STYLE_DISTANCE, 50, 1000, 10, 350);
+        arDistSlider.setTicks(PRESETS);
+        arDistSlider.setOnValueChangeListener(new MapleSliderView.OnValueChangeListener() {
+            @Override public void onValueChanged(int value, boolean fromUser) {
+                if (!fromUser || !statusValid || controlsLocked) return;
+                draftArDistM = StatusModel.clampMeter(value);
+                onArDraftEdited();
+            }
+        });
+        arFixedPlusBtn = iconOnlyButton(DanpungIcons.ICON_PLUS, 13, 28,
+                DanpungColors.TEXT, "고정 거리 10m 증가", DanpungColors.CARD, DanpungColors.RULE, 6f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        if (!statusValid || controlsLocked) return;
+                        draftArDistM = StatusModel.clampMeter(draftArDistM + 10);
+                        onArDraftEdited();
+                    }
+                });
+        LinearLayout fixedSliderRow = new LinearLayout(this);
+        fixedSliderRow.setOrientation(LinearLayout.HORIZONTAL);
+        fixedSliderRow.setGravity(Gravity.CENTER_VERTICAL);
+        fixedSliderRow.setBaselineAligned(false);
+        fixedSliderRow.addView(arFixedMinusBtn, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        fixedSliderRow.addView(arDistSlider, margins(new LinearLayout.LayoutParams(0, -2, 1f), dp(4), 0, dp(4), 0));
+        fixedSliderRow.addView(arFixedPlusBtn, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        fixedPane.addView(fixedSliderRow, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(4), 0, 0));
+
+        LinearLayout speedPane = subtleBox();
+        LinearLayout speedHdr = new LinearLayout(this);
+        speedHdr.setOrientation(LinearLayout.HORIZONTAL);
+        speedHdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView speedTitle = text("속도 연동 구간", compactLayout ? 12 : 13);
+        speedTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        speedHdr.addView(speedTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        speedState = pill(11, 0);
+        speedHdr.addView(speedState, new LinearLayout.LayoutParams(-2, dp(20)));
+        speedPane.addView(speedHdr, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(3)));
+
+        int capBoxDp = compactLayout ? 26 : 28;
+        arLowKmhVal = text("30 km/h", 12);
+        arLowMVal = text("300 m", 12);
+        arLowKmhMinusBtn = iconOnlyButton(DanpungIcons.ICON_MINUS, 13, capBoxDp,
+                DanpungColors.TEXT, "저속 속도 5km/h 감소", DanpungColors.CARD, DanpungColors.RULE, 6f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) { stepArLowKmh(-5); }
+                });
+        arLowKmhPlusBtn = iconOnlyButton(DanpungIcons.ICON_PLUS, 13, capBoxDp,
+                DanpungColors.TEXT, "저속 속도 5km/h 증가", DanpungColors.CARD, DanpungColors.RULE, 6f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) { stepArLowKmh(5); }
+                });
+        arLowMMinusBtn = iconOnlyButton(DanpungIcons.ICON_MINUS, 13, capBoxDp,
+                DanpungColors.TEXT, "저속 거리 10m 감소", DanpungColors.CARD, DanpungColors.RULE, 6f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        if (!statusValid || controlsLocked) return;
+                        draftArLowM = StatusModel.clampMeter(draftArLowM - 10);
+                        onArDraftEdited();
+                    }
+                });
+        arLowMPlusBtn = iconOnlyButton(DanpungIcons.ICON_PLUS, 13, capBoxDp,
+                DanpungColors.TEXT, "저속 거리 10m 증가", DanpungColors.CARD, DanpungColors.RULE, 6f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        if (!statusValid || controlsLocked) return;
+                        draftArLowM = StatusModel.clampMeter(draftArLowM + 10);
+                        onArDraftEdited();
+                    }
+                });
+        speedPane.addView(speedStepperRow("저속",
+                stepperCapsule(arLowKmhMinusBtn, arLowKmhVal, arLowKmhPlusBtn),
+                stepperCapsule(arLowMMinusBtn, arLowMVal, arLowMPlusBtn)),
+                margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(4)));
+
+        arHighKmhVal = text("80 km/h", 12);
+        arHighMVal = text("1000 m", 12);
+        arHighKmhMinusBtn = iconOnlyButton(DanpungIcons.ICON_MINUS, 13, capBoxDp,
+                DanpungColors.TEXT, "고속 속도 5km/h 감소", DanpungColors.CARD, DanpungColors.RULE, 6f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) { stepArHighKmh(-5); }
+                });
+        arHighKmhPlusBtn = iconOnlyButton(DanpungIcons.ICON_PLUS, 13, capBoxDp,
+                DanpungColors.TEXT, "고속 속도 5km/h 증가", DanpungColors.CARD, DanpungColors.RULE, 6f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) { stepArHighKmh(5); }
+                });
+        arHighMMinusBtn = iconOnlyButton(DanpungIcons.ICON_MINUS, 13, capBoxDp,
+                DanpungColors.TEXT, "고속 거리 10m 감소", DanpungColors.CARD, DanpungColors.RULE, 6f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        if (!statusValid || controlsLocked) return;
+                        draftArHighM = StatusModel.clampMeter(draftArHighM - 10);
+                        onArDraftEdited();
+                    }
+                });
+        arHighMPlusBtn = iconOnlyButton(DanpungIcons.ICON_PLUS, 13, capBoxDp,
+                DanpungColors.TEXT, "고속 거리 10m 증가", DanpungColors.CARD, DanpungColors.RULE, 6f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        if (!statusValid || controlsLocked) return;
+                        draftArHighM = StatusModel.clampMeter(draftArHighM + 10);
+                        onArDraftEdited();
+                    }
+                });
+        speedPane.addView(speedStepperRow("고속",
+                stepperCapsule(arHighKmhMinusBtn, arHighKmhVal, arHighKmhPlusBtn),
+                stepperCapsule(arHighMMinusBtn, arHighMVal, arHighMPlusBtn)),
+                margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(2)));
+
+        LinearLayout speedSummary = new LinearLayout(this);
+        speedSummary.setOrientation(LinearLayout.HORIZONTAL);
+        speedSummary.setBaselineAligned(false);
+        lowLine = text("저속: 확인 중", 10);
+        lowLine.setTextSize(10.5f);
+        lowLine.setSingleLine(true);
+        lowLine.setEllipsize(TextUtils.TruncateAt.END);
+        lowLine.setTextColor(DanpungColors.TEXT_MUTED);
+        highLine = text("고속: 확인 중", 10);
+        highLine.setTextSize(10.5f);
+        highLine.setSingleLine(true);
+        highLine.setEllipsize(TextUtils.TruncateAt.END);
+        highLine.setTextColor(DanpungColors.TEXT_MUTED);
+        highLine.setGravity(Gravity.RIGHT);
+        speedSummary.addView(lowLine, new LinearLayout.LayoutParams(0, -2, 1f));
+        speedSummary.addView(highLine, margins(new LinearLayout.LayoutParams(0, -2, 1f), dp(6), 0, 0, 0));
+        speedPane.addView(speedSummary, margins(new LinearLayout.LayoutParams(-1, -2), dp(2), dp(1), dp(2), 0));
+
+        arCurveView = new ArSpeedCurveView(this);
+
+        LinearLayout nearBody = new LinearLayout(this);
+        nearBody.setBaselineAligned(false);
+        if (compactLayout) {
+            nearBody.setOrientation(LinearLayout.VERTICAL);
+            nearBody.addView(fixedPane, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(2), 0, dp(4)));
+            nearBody.addView(speedPane, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(4)));
+            nearBody.addView(arCurveView, margins(new LinearLayout.LayoutParams(-1, dp(52)), 0, 0, 0, dp(2)));
+        } else {
+            nearBody.setOrientation(LinearLayout.HORIZONTAL);
+            nearBody.addView(fixedPane, margins(new LinearLayout.LayoutParams(0, -1, 37), 0, dp(2), dp(3), dp(2)));
+            nearBody.addView(speedPane, margins(new LinearLayout.LayoutParams(0, -1, 41), dp(3), dp(2), dp(3), dp(2)));
+            nearBody.addView(arCurveView, margins(new LinearLayout.LayoutParams(0, -1, 22), dp(3), dp(2), 0, dp(2)));
+        }
+        near.addView(nearBody, new LinearLayout.LayoutParams(-1, -2));
+
+        arDraftBar = new LinearLayout(this);
+        arDraftBar.setOrientation(LinearLayout.HORIZONTAL);
+        arDraftBar.setGravity(Gravity.CENTER_VERTICAL);
+        arDraftBar.setBaselineAligned(false);
+        arDraftBar.setPadding(dp(8), dp(2), dp(4), dp(2));
+        arDraftBar.setMinimumHeight(dp(compactLayout ? 32 : 34));
+        arDraftHintLine = text("슬라이더·스텝퍼로 값을 맞춘 뒤 [적용]을 누르세요", compactLayout ? 11 : 12);
+        arDraftHintLine.setTypeface(Typeface.DEFAULT_BOLD);
+        arDraftHintLine.setTextColor(DanpungColors.TEXT_MUTED);
+        arDraftHintLine.setGravity(Gravity.CENTER_VERTICAL);
+        arDraftHintLine.setCompoundDrawablePadding(dp(6));
+        arDraftBar.addView(arDraftHintLine, new LinearLayout.LayoutParams(0, -2, 1));
+        int barBtnH = compactLayout ? 28 : 30;
+        arCancelButton = plainButton("취소", new View.OnClickListener() {
+            @Override public void onClick(View view) { cancelArDraft(); }
+        });
+        arCancelButton.setSingleLine(true);
+        arCancelButton.setTextSize(compactLayout ? 11.5f : 12f);
+        arCancelButton.setPadding(dp(4), 0, dp(4), 0);
+        arCancelButton.setMinWidth(0);
+        arCancelButton.setMinimumWidth(0);
+        arCancelButton.setMinHeight(dp(barBtnH));
+        arCancelButton.setMinimumHeight(dp(barBtnH));
+        arDraftBar.addView(arCancelButton, margins(new LinearLayout.LayoutParams(dp(68), dp(barBtnH)), dp(6), 0, 0, 0));
+        arApplyButton = plainButton("적용", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyArDraft(); }
+        });
+        arApplyButton.setSingleLine(true);
+        arApplyButton.setTextSize(compactLayout ? 11.5f : 12f);
+        arApplyButton.setPadding(dp(4), 0, dp(4), 0);
+        arApplyButton.setMinWidth(0);
+        arApplyButton.setMinimumWidth(0);
+        arApplyButton.setMinHeight(dp(barBtnH));
+        arApplyButton.setMinimumHeight(dp(barBtnH));
+        arDraftBar.addView(arApplyButton, margins(new LinearLayout.LayoutParams(dp(76), dp(barBtnH)), dp(4), 0, 0, 0));
+        near.addView(arDraftBar, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(4), 0, 0));
+
+        LinearLayout distance = sectionCard(page, "거리 표시");
+        roundToggle = fromStatus(toggle("거리 표시 순정처럼", "set dist_round ", "dist_round"));
+        roundExampleLine = text("예: 1,240 m / 385 m 정밀 표시", compactLayout ? 11 : 12);
+        roundExampleLine.setTextSize(compactLayout ? 11f : 11.5f);
+        roundExampleLine.setTypeface(Typeface.DEFAULT_BOLD);
+        roundExampleLine.setTextColor(DanpungColors.TEXT_MUTED);
+        roundExampleLine.setSingleLine(true);
+        roundExampleLine.setEllipsize(TextUtils.TruncateAt.END);
+        roundExampleLine.setBackground(DanpungIcons.leftAccentSurface(density(),
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, DanpungColors.RULE, 7f));
+        roundExampleLine.setPadding(dp(9), dp(5), dp(8), dp(5));
+        String roundNote = "기본 꺼짐 · 켜면 순정 단위 반올림 (1km↑ 0.1km · 300m↑ 100m · 미만 10m)";
+        if (compactLayout) {
+            distance.addView(roundToggle, weighted(36, true));
+            distance.addView(roundExampleLine, margins(new LinearLayout.LayoutParams(-1, -2), dp(2), dp(2), dp(2), dp(2)));
+            note(distance, roundNote);
+        } else {
+            LinearLayout distRow = new LinearLayout(this);
+            distRow.setOrientation(LinearLayout.HORIZONTAL);
+            distRow.setGravity(Gravity.CENTER_VERTICAL);
+            distRow.setBaselineAligned(false);
+            distRow.addView(roundToggle, new LinearLayout.LayoutParams(dp(260), -2));
+            distRow.addView(roundExampleLine, margins(new LinearLayout.LayoutParams(-2, -2), dp(8), 0, 0, 0));
+            TextView roundNoteView = text(roundNote, 12);
+            roundNoteView.setTextSize(11.5f);
+            roundNoteView.setTextColor(DanpungColors.TEXT_MUTED);
+            roundNoteView.setPadding(dp(8), 0, dp(2), 0);
+            distRow.addView(roundNoteView, new LinearLayout.LayoutParams(0, -2, 1));
+            distance.addView(distRow, new LinearLayout.LayoutParams(-1, -2));
+        }
+    }
+
+    private LinearLayout speedStepperRow(String badgeLabel, LinearLayout kmhCap, LinearLayout mCap) {
+        TextView badge = text(badgeLabel, 11);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setTextColor(DanpungColors.TEXT_MUTED);
+        badge.setGravity(Gravity.CENTER);
+        badge.setMinWidth(dp(30));
+        badge.setSingleLine(true);
+
+        if (veryCompactLayout) {
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            badge.setGravity(Gravity.LEFT);
+            col.addView(badge, margins(new LinearLayout.LayoutParams(-2, -2), dp(2), 0, 0, dp(2)));
+            col.addView(kmhCap, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(2)));
+            col.addView(mCap, new LinearLayout.LayoutParams(-1, -2));
+            return col;
+        }
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBaselineAligned(false);
+        row.addView(badge, margins(new LinearLayout.LayoutParams(dp(30), -2), 0, 0, dp(4), 0));
+        row.addView(kmhCap, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView arrow = text("→", 11);
+        arrow.setTextColor(DanpungColors.TEXT_MUTED);
+        arrow.setGravity(Gravity.CENTER);
+        arrow.setPadding(dp(4), 0, dp(4), 0);
+        row.addView(arrow, new LinearLayout.LayoutParams(-2, -2));
+        row.addView(mCap, new LinearLayout.LayoutParams(0, -2, 1f));
+        return row;
+    }
+
+    private void stepArLowKmh(int delta) {
+        if (!statusValid || controlsLocked) return;
+        if (delta < 0) {
+            draftArLowKmh = StatusModel.clampKmh(draftArLowKmh + delta);
+        } else if (draftArLowKmh < draftArHighKmh) {
+            int maxLow = Math.min(195, draftArHighKmh - 5);
+            draftArLowKmh = Math.min(maxLow, StatusModel.clampKmh(draftArLowKmh + delta));
+        }
+        onArDraftEdited();
+    }
+
+    private void stepArHighKmh(int delta) {
+        if (!statusValid || controlsLocked) return;
+        if (delta > 0) {
+            draftArHighKmh = StatusModel.clampKmh(draftArHighKmh + delta);
+        } else if (draftArLowKmh < draftArHighKmh) {
+            int minHigh = Math.max(5, draftArLowKmh + 5);
+            draftArHighKmh = Math.max(minHigh, StatusModel.clampKmh(draftArHighKmh + delta));
+        }
+        onArDraftEdited();
+    }
+
+    private int arChangedCount() {
+        int changed = 0;
+        if (draftArDistM != savedArDistM) changed++;
+        if (draftArLowKmh != savedArLowKmh) changed++;
+        if (draftArLowM != savedArLowM) changed++;
+        if (draftArHighKmh != savedArHighKmh) changed++;
+        if (draftArHighM != savedArHighM) changed++;
+        return changed;
+    }
+
+    private boolean arDraftValid() {
+        return draftArLowKmh < draftArHighKmh
+                || (draftArLowKmh == savedArLowKmh && draftArHighKmh == savedArHighKmh);
+    }
+
+    private void onArDraftEdited() {
+        arDraftDirty = arChangedCount() > 0;
+        renderArDraft();
+        refreshCommonTabNote();
+    }
+
+    private void cancelArDraft() {
+        draftArDistM = savedArDistM;
+        draftArLowKmh = savedArLowKmh;
+        draftArLowM = savedArLowM;
+        draftArHighKmh = savedArHighKmh;
+        draftArHighM = savedArHighM;
+        arDraftDirty = false;
+        renderArDraft();
+        refreshCommonTabNote();
+    }
+
+    private void applyArDraft() {
+        if (!statusValid || controlsLocked || !arDraftDirty || !arDraftValid()) return;
+        List<String> cmds = new ArrayList<String>(5);
+        if (draftArDistM != savedArDistM) cmds.add("set ar_dist_m " + draftArDistM);
+        boolean lowKmhChanged = draftArLowKmh != savedArLowKmh;
+        boolean highKmhChanged = draftArHighKmh != savedArHighKmh;
+        if (lowKmhChanged && highKmhChanged) {
+            if (draftArHighKmh > savedArHighKmh) {
+                cmds.add("set ar_high_kmh " + draftArHighKmh);
+                cmds.add("set ar_low_kmh " + draftArLowKmh);
+            } else {
+                cmds.add("set ar_low_kmh " + draftArLowKmh);
+                cmds.add("set ar_high_kmh " + draftArHighKmh);
+            }
+        } else if (lowKmhChanged) {
+            cmds.add("set ar_low_kmh " + draftArLowKmh);
+        } else if (highKmhChanged) {
+            cmds.add("set ar_high_kmh " + draftArHighKmh);
+        }
+        if (draftArLowM != savedArLowM) cmds.add("set ar_low_m " + draftArLowM);
+        if (draftArHighM != savedArHighM) cmds.add("set ar_high_m " + draftArHighM);
+        if (cmds.isEmpty()) {
+            arDraftDirty = false;
+            renderArDraft();
+            refreshCommonTabNote();
+            return;
+        }
+        MAIN.removeCallbacks(retryState);
+        retryPending = false;
+        enable(false);
+        showResult("설정 적용 중... (" + cmds.size() + "건)");
+        submitBatch(cmds, new Bridge.BatchListener() {
+            @Override public void finished(int appliedCount, int totalCount, String failedAction, int exitCode, String output) {
+                suppressUnreadJobBanner = true;
+                if (exitCode == 0) {
+                    arDraftDirty = false;
+                    showResult("근접 안내 설정 " + totalCount + "건 적용 완료", false);
+                } else {
+                    String err = StatusModel.parse(output).outputText().trim();
+                    if (err.length() == 0) err = output == null ? "" : output.trim();
+                    showResult("적용 실패 (" + appliedCount + "/" + totalCount + "): " + err, true);
+                }
+                if (alive()) {
+                    call("ui-state");
+                } else {
+                    enable(true);
+                }
+            }
+        });
+    }
+
+    private void renderArDraft() {
+        if (distanceLine == null || arDraftBar == null) return;
+        if (statusValid) {
+            distanceLine.setText(status.arDraftLine(draftArDistM, draftArLowKmh, draftArLowM,
+                    draftArHighKmh, draftArHighM, arDraftDirty));
+            boolean speed = status.on("ar_speed");
+            pill(speedState, speed ? "적용 중" : "대기", speed ? DanpungColors.EMERALD : DanpungColors.TEXT_MUTED);
+            pill(fixedState, speed ? "대기" : "적용 중", speed ? DanpungColors.TEXT_MUTED : DanpungColors.EMERALD);
+        } else {
+            distanceLine.setText("근접 안내 전환 거리: 확인 중");
+            pill(speedState, "확인 중", DanpungColors.TEXT_DIM);
+            pill(fixedState, "확인 중", DanpungColors.TEXT_DIM);
+        }
+        boolean fixedDirty = arDraftInit && draftArDistM != savedArDistM;
+        arFixedValueLine.setText(draftArDistM + " m" + (fixedDirty ? " · 미적용" : ""));
+        arFixedValueLine.setTextColor(fixedDirty ? DanpungColors.AMBER : DanpungColors.TEXT);
+        for (int i = 0; i < arPresetButtons.length; i++) {
+            if (arPresetButtons[i] != null) {
+                styleSegmentButton(arPresetButtons[i], arDraftInit && draftArDistM == PRESETS[i]);
+            }
+        }
+        if (arDistSlider != null) arDistSlider.setValue(draftArDistM);
+
+        boolean valid = arDraftValid();
+        boolean lowKmhDirty = arDraftInit && draftArLowKmh != savedArLowKmh;
+        boolean lowMDirty = arDraftInit && draftArLowM != savedArLowM;
+        boolean highKmhDirty = arDraftInit && draftArHighKmh != savedArHighKmh;
+        boolean highMDirty = arDraftInit && draftArHighM != savedArHighM;
+        if (arLowKmhVal != null) {
+            arLowKmhVal.setText(draftArLowKmh + " km/h");
+            arLowKmhVal.setTextColor(!valid ? DanpungColors.CRIMSON : lowKmhDirty ? DanpungColors.AMBER : DanpungColors.TEXT);
+        }
+        if (arLowMVal != null) {
+            arLowMVal.setText(draftArLowM + " m");
+            arLowMVal.setTextColor(lowMDirty ? DanpungColors.AMBER : DanpungColors.TEXT);
+        }
+        if (arHighKmhVal != null) {
+            arHighKmhVal.setText(draftArHighKmh + " km/h");
+            arHighKmhVal.setTextColor(!valid ? DanpungColors.CRIMSON : highKmhDirty ? DanpungColors.AMBER : DanpungColors.TEXT);
+        }
+        if (arHighMVal != null) {
+            arHighMVal.setText(draftArHighM + " m");
+            arHighMVal.setTextColor(highMDirty ? DanpungColors.AMBER : DanpungColors.TEXT);
+        }
+        boolean lowDirty = lowKmhDirty || lowMDirty;
+        boolean highDirty = highKmhDirty || highMDirty;
+        lowLine.setText("저속 ≤" + draftArLowKmh + "km/h · " + draftArLowM + "m");
+        lowLine.setTextColor(!valid ? DanpungColors.CRIMSON : lowDirty ? DanpungColors.AMBER : DanpungColors.TEXT_MUTED);
+        highLine.setText("고속 ≥" + draftArHighKmh + "km/h · " + draftArHighM + "m");
+        highLine.setTextColor(!valid ? DanpungColors.CRIMSON : highDirty ? DanpungColors.AMBER : DanpungColors.TEXT_MUTED);
+
+        if (arCurveView != null) {
+            arCurveView.update(draftArDistM, draftArLowKmh, draftArLowM, draftArHighKmh, draftArHighM,
+                    statusValid && status.on("ar_speed"), status.number("ar_kmh", -1),
+                    status.number("ar_win", -1), valid);
+        }
+
+        int dotColor;
+        boolean dotGlow = false;
+        if (!valid) {
+            arDraftHintLine.setText("저속 속도는 고속 속도보다 작아야 합니다");
+            arDraftHintLine.setTextColor(DanpungColors.CRIMSON);
+            dotColor = DanpungColors.CRIMSON;
+        } else if (arDraftDirty) {
+            arDraftHintLine.setText("미적용 변경 " + arChangedCount() + "건");
+            arDraftHintLine.setTextColor(DanpungColors.AMBER);
+            dotColor = DanpungColors.AMBER;
+            dotGlow = true;
+        } else {
+            arDraftHintLine.setText("슬라이더·스텝퍼로 값을 맞춘 뒤 [적용]을 누르세요");
+            arDraftHintLine.setTextColor(DanpungColors.TEXT_MUTED);
+            dotColor = DanpungColors.TEXT_DIM;
+        }
+        arDraftHintLine.setCompoundDrawablesWithIntrinsicBounds(
+                DanpungIcons.dot(dp(8), dotColor, dotGlow), null, null, null);
+        GradientDrawable barBg = shape(arDraftDirty ? DanpungColors.DIRTY_BG : DanpungColors.CARD_SUBTLE, dp(8));
+        barBg.setStroke(dp(1), !valid ? DanpungColors.CRIMSON
+                : arDraftDirty ? DanpungColors.DIRTY_BORDER : DanpungColors.RULE);
+        arDraftBar.setBackground(barBg);
+        applyArDraftEnabled(!controlsLocked);
+    }
+
+    private void applyArDraftEnabled(boolean on) {
+        if (arApplyButton == null) return;
+        boolean arOk = on && statusValid;
+        for (int i = 0; i < arPresetButtons.length; i++) {
+            if (arPresetButtons[i] != null) arPresetButtons[i].setEnabled(arOk);
+        }
+        if (arDistSlider != null) arDistSlider.setEnabled(arOk);
+        if (arFixedMinusBtn != null) arFixedMinusBtn.setEnabled(arOk && draftArDistM > 50);
+        if (arFixedPlusBtn != null) arFixedPlusBtn.setEnabled(arOk && draftArDistM < 1000);
+        if (arLowKmhMinusBtn != null) arLowKmhMinusBtn.setEnabled(arOk && draftArLowKmh > 0);
+        if (arLowKmhPlusBtn != null) {
+            arLowKmhPlusBtn.setEnabled(arOk && draftArLowKmh < draftArHighKmh
+                    && draftArHighKmh - draftArLowKmh > 5 && draftArLowKmh < 195);
+        }
+        if (arLowMMinusBtn != null) arLowMMinusBtn.setEnabled(arOk && draftArLowM > 50);
+        if (arLowMPlusBtn != null) arLowMPlusBtn.setEnabled(arOk && draftArLowM < 1000);
+        if (arHighKmhMinusBtn != null) {
+            arHighKmhMinusBtn.setEnabled(arOk && draftArLowKmh < draftArHighKmh
+                    && draftArHighKmh - draftArLowKmh > 5 && draftArHighKmh > 5);
+        }
+        if (arHighKmhPlusBtn != null) arHighKmhPlusBtn.setEnabled(arOk && draftArHighKmh < 200);
+        if (arHighMMinusBtn != null) arHighMMinusBtn.setEnabled(arOk && draftArHighM > 50);
+        if (arHighMPlusBtn != null) arHighMPlusBtn.setEnabled(arOk && draftArHighM < 1000);
+        if (arCancelButton != null) arCancelButton.setEnabled(arOk && arDraftDirty);
+        boolean canApply = arOk && arDraftDirty && arDraftValid();
+        stylePrimaryAction(arApplyButton, canApply);
+        arApplyButton.setEnabled(canApply);
+    }
+
+    private void diagnosticsPage(LinearLayout page) {
+        pageTitle(page, TABS[DIAG_TAB], "차선·연결·무결성 상태 점검 및 LivePatch 안전 모드·복구");
+        LinearLayout checks = createSectionCard("진단 결과");
+        List<Button> diagBtns = new ArrayList<Button>(DIAG_LABELS.length);
+        for (int i = 0; i < DIAG_LABELS.length; i++) {
+            final String action = DIAG_ACTIONS[i];
+            Button btn = button(DIAG_LABELS[i], new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    activeDiagAction = action;
+                    renderDiagTabs();
+                    call(action);
+                }
+            });
+            btn.setTextSize(compactLayout ? 11f : 12f);
+            diagTabButtons[i] = btn;
+            diagBtns.add(btn);
+        }
+        checks.addView(segmentedTrack(diagBtns, veryCompactLayout ? 3 : 5),
+                margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(1), 0, dp(4)));
+        renderDiagTabs();
+
+        diagOutput = text("항목 선택 — 연결: CP 단절 요약 · 상태: 시트/안내음/설치 이력", 12);
+        diagOutput.setTypeface(Typeface.MONOSPACE);
+        diagOutput.setMinHeight(dp(compactLayout ? 64 : 88));
+        diagOutput.setTextIsSelectable(true);
+        diagOutput.setTextColor(DanpungColors.TEXT_SOFT);
+        diagOutput.setBackground(DanpungIcons.wellSurface(density(), 7f));
+        diagOutput.setPadding(dp(8), dp(6), dp(8), dp(6));
+        checks.addView(diagOutput, compactLayout
+                ? margins(new LinearLayout.LayoutParams(-1, -2), dp(1), 0, dp(1), 0)
+                : margins(new LinearLayout.LayoutParams(-1, 0, 1f), dp(1), 0, dp(1), 0));
+
+        LinearLayout patch = createSectionCard("LivePatch");
+        livepatchLine = text("LivePatch 상태: 확인 중", compactLayout ? 12 : 13);
+        livepatchLine.setTypeface(Typeface.DEFAULT_BOLD);
+        livepatchLine.setPadding(dp(2), dp(1), dp(2), dp(4));
+        patch.addView(livepatchLine);
+
+        LinearLayout lpMetrics = new LinearLayout(this);
+        lpMetrics.setOrientation(LinearLayout.HORIZONTAL);
+        lpMetrics.setBaselineAligned(false);
+        TextView[] outVal = new TextView[1];
+        lpMountTile = accentMetricTile(lpMetrics, "마운트", DanpungColors.EMERALD, outVal);
+        lpMountVal = outVal[0];
+        lpFarmTile = accentMetricTile(lpMetrics, "DEX 팜", DanpungColors.SKY, outVal);
+        lpFarmVal = outVal[0];
+        patch.addView(lpMetrics, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(5)));
+
+        livepatchSafeButton = fromStatus(button("안전 모드 전환 (순정 부팅)", new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                boolean safe = status.livepatchSafe();
+                String question = safe
+                        ? "안전 모드를 해제하고 헤드유닛을 재부팅할까요? 다음 부팅부터 단풍 패치가 다시 적용됩니다."
+                        : "안전 모드로 전환하고 헤드유닛을 재부팅할까요? 다음 부팅부터 단풍 패치 없이 순정 상태로 부팅됩니다.";
+                final String action = safe ? "livepatch-safe off" : "livepatch-safe on";
+                new AlertDialog.Builder(MainActivity.this).setMessage(question).setNegativeButton("취소", null)
+                    .setPositiveButton("실행", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface dialog, int which) { call(action); }
+                    }).show();
+            }
+        }));
+        livepatchSafeButton.setSingleLine(true);
+        livepatchSafeButton.setEllipsize(TextUtils.TruncateAt.END);
+        livepatchSafeButton.setTextSize(compactLayout ? 11.5f : 12f);
+        livepatchRepairButton = button("패치 다시 빌드 (복구)", confirm(
+                "단풍 LivePatch를 캐시 없이 다시 빌드할까요? 완료 즉시 내비·CarPlay·Android Auto 관련 앱이 재시작되며, "
+                + "권한 변경 반영을 위해 완료 후 재부팅을 권장합니다.", "livepatch-repair"));
+        livepatchRepairButton.setSingleLine(true);
+        livepatchRepairButton.setEllipsize(TextUtils.TruncateAt.END);
+        livepatchRepairButton.setTextSize(compactLayout ? 11.5f : 12f);
+        List<Button> lpBtns = Arrays.asList(livepatchSafeButton, livepatchRepairButton);
+        jobActions.addAll(lpBtns);
+        patch.addView(adaptiveButtons(lpBtns, veryCompactLayout ? 1 : 2, compactLayout ? 34 : 36));
+        if (!compactLayout) patch.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
+        note(patch, "설치·업데이트·제거는 NEMESIS Manager에서 진행 (화면 미출력 시 복구 불가)");
+
+        twoColumnRow(page, checks, 58, patch, 42);
+
+        dModuleGroup = sectionCard(page, "D 네이티브 모듈 상태");
+        dModuleGroup.setVisibility(View.GONE);
+        dModuleStatus = text("", compactLayout ? 12 : 13);
+        dModuleGroup.addView(dModuleStatus);
+        Button reset = fromStatus(button("전체 복구", confirm("모든 D 모듈의 차단 설정과 충돌 기록을 초기화할까요?", "d-reset")));
+        List<Button> moduleButtons = Arrays.asList(dModuleButton(true), dModuleButton(false), reset);
+        jobActions.addAll(moduleButtons);
+        dModuleControls = developerRow(adaptiveButtons(moduleButtons, veryCompactLayout ? 2 : 3, compactLayout ? 34 : 36));
+        dModuleGroup.addView(dModuleControls);
+
+        patternGroup = developerCard(page, "계기판 패턴 시험");
+        patternGroup.setVisibility(View.GONE);
+        note(patternGroup, "P단·폰 미연결 시 동작 · 계기판을 촬영하며 누르세요 (결과는 USB 저장에 포함).");
+        List<Button> testControls = new ArrayList<Button>(2);
+        testControls.add(commandButton("변속 값 읽기 (표시 없음)", "pattern check"));
+        testControls.add(plainButton("시험 중단", new View.OnClickListener() {
+            // A second press while the first is on its way asks nothing new.
+            @Override public void onClick(View view) { stopBridge.run("pattern-stop", stopped); }
+        }));
+        patternGroup.addView(adaptiveButtons(testControls, 2, compactLayout ? 32 : 34));
+        String[] patLabels = new String[PATTERNS.length];
+        String[] patCalls = new String[PATTERNS.length];
+        for (int i = 0; i < PATTERNS.length; i++) {
+            patLabels[i] = PATTERNS[i][1];
+            patCalls[i] = "pattern " + PATTERNS[i][0];
+        }
+        patternGroup.addView(adaptiveRow(patLabels, patCalls, compactLayout ? 4 : 5, compactLayout ? 32 : 34));
+    }
+
+    private Button dModuleButton(final boolean on) {
+        return fromStatus(button(on ? "모듈 켜기" : "모듈 끄기", new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                new AlertDialog.Builder(MainActivity.this).setTitle(on ? "켤 D 모듈 선택" : "끌 D 모듈 선택")
+                    .setItems(D_MODULES, new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface dialog, int index) {
+                            call("d-set " + D_MODULES[index] + (on ? " on" : " off"));
+                        }
+                    }).setNegativeButton("취소", null).show();
+            }
+        }));
+    }
+
+    private void renderDModules() {
+        String cleared = status.get("doff_cleared", status.get("sys.danpung.doff_cleared", ""));
+        if (cleared.length() == 0) {
+            // API 18 SDK에는 숨겨진 속성 읽기 API가 없다. 이전 펌웨어에서 접근할 수 없어도 진단은 계속한다.
+            try {
+                cleared = (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class)
+                        .invoke(null, "sys.danpung.doff_cleared");
+            } catch (Exception ignored) {
+            } catch (LinkageError ignored) {
+            }
+        }
+        String summary = status.dModuleSummary(cleared);
+        dModuleGroup.setVisibility(summary.length() > 0 ? View.VISIBLE : View.GONE);
+        dModuleStatus.setText(summary);
+        dModuleControls.setVisibility(status.on("dev_mode") && status.hasDModuleStatus() ? View.VISIBLE : View.GONE);
+    }
+
+    private void renderDiagTabs() {
+        for (int i = 0; i < diagTabButtons.length; i++) {
+            if (diagTabButtons[i] != null) {
+                styleSegmentButton(diagTabButtons[i], DIAG_ACTIONS[i].equals(activeDiagAction));
+            }
+        }
+    }
+
+    private void carplayPage(LinearLayout page) {
+        pageTitle(page, TABS[CARPLAY_TAB], "iPhone 공조·테마 및 무선 블루투스 설정 (다음 연결 적용)");
+        float d = density();
+        LinearLayout climate = createSectionCard("공조 및 테마");
+        cpCombinedToggle = fromStatus(toggle("CarPlay 공조 · 테마", "set cp_climate_theme ", "cp_climate_theme"));
+        climate.addView(cpCombinedToggle, weighted(36, true));
+        LinearLayout splitClimate = new LinearLayout(this);
+        splitClimate.setOrientation(LinearLayout.VERTICAL);
+        splitClimate.addView(developerRow(fromStatus(toggle("CarPlay 공조", "set cp_climate ", "cp_climate"))));
+        splitClimate.addView(developerRow(fromStatus(toggle("CarPlay 세로 테마", "set cp_theme ", "cp_theme"))));
+        climate.addView(splitClimate);
+        devCarPlay(splitClimate);
+        cpModeLine = text("CarPlay 모드 확인 중", compactLayout ? 12 : 13);
+        climate.addView(cpModeLine, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(4), 0, dp(2)));
+
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(veryCompactLayout ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        statusRow.setBaselineAligned(false);
+        cpClimateLine = text("CarPlay 공조 상태: 확인 중", compactLayout ? 11 : 12);
+        cpClimateLine.setTextSize(compactLayout ? 11.5f : 12f);
+        cpClimateLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, DanpungColors.RULE, 7f));
+        cpClimateLine.setPadding(dp(9), dp(5), dp(6), dp(5));
+        cpThemeLine = text("CarPlay 테마 상태: 확인 중", compactLayout ? 11 : 12);
+        cpThemeLine.setTextSize(compactLayout ? 11.5f : 12f);
+        cpThemeLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, DanpungColors.RULE, 7f));
+        cpThemeLine.setPadding(dp(9), dp(5), dp(6), dp(5));
+        if (veryCompactLayout) {
+            statusRow.addView(cpClimateLine, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(2), 0, dp(2)));
+            statusRow.addView(cpThemeLine, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(2)));
+        } else {
+            statusRow.addView(cpClimateLine, margins(new LinearLayout.LayoutParams(0, -1, 1), 0, dp(2), dp(3), dp(2)));
+            statusRow.addView(cpThemeLine, margins(new LinearLayout.LayoutParams(0, -1, 1), dp(3), dp(2), 0, dp(2)));
+        }
+        climate.addView(statusRow, new LinearLayout.LayoutParams(-1, -2));
+
+        cpThemeRetry = fromStatus(button("테마 보호 해제 · 다시 연결", confirm(
+                "CarPlay 연결을 종료한 뒤 눌러 주세요. 이번 시동의 테마 보호를 해제하고 다음 iPhone 연결에서 다시 시도합니다.", "cp-theme-retry")));
+        cpThemeRetry.setVisibility(View.GONE);
+        climate.addView(cpThemeRetry, weighted(34, true));
+        note(climate, "유선 연결은 S0 순정 모드입니다. 무선 공조·테마는 iOS 26 이상에서 다음 연결부터 적용됩니다.");
+        note(splitClimate, "S1은 공조만 켭니다. 가로 화면의 표준 좌측 독에는 온도가 표시되지 않습니다. iPhone에서 CarPlay Ultra를 선택한 뒤 홈 화면의 공조 앱을 확인하세요.");
+
+        LinearLayout bluetooth = createSectionCard("블루투스");
+        keepBtToggle = fromStatus(toggle("무선 CarPlay 중 블루투스 유지", "set cp_keepbt ", "cp_keepbt"));
+        bluetooth.addView(keepBtToggle, weighted(36, true));
+        cpBtStateTile = text("BT 정책: 확인 중", compactLayout ? 11 : 12);
+        cpBtStateTile.setTextSize(compactLayout ? 11.5f : 12f);
+        cpBtStateTile.setTextColor(DanpungColors.TEXT_SOFT);
+        cpBtStateTile.setBackground(DanpungIcons.leftAccentSurface(d,
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, DanpungColors.RULE, 7f));
+        cpBtStateTile.setPadding(dp(9), dp(5), dp(6), dp(5));
+        bluetooth.addView(cpBtStateTile, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(2), 0, dp(2)));
+        if (!compactLayout) bluetooth.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
+        note(bluetooth, "기본 꺼짐 · 순정 BT 정리로 통화·마이크 유지. 듀얼폰 전환 시에만 켜세요 (문제 시 끔).");
+
+        twoColumnRow(page, climate, 54, bluetooth, 46);
+
+        LinearLayout appearance = developerCard(page, "화면 테마");
+        devCarPlay(appearance);
+        LinearLayout appearanceRow = new LinearLayout(this);
+        appearanceRow.setOrientation(veryCompactLayout ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        appearanceRow.setGravity(Gravity.CENTER_VERTICAL);
+        appearanceRow.setBaselineAligned(false);
+        cpAppearanceLine = text("CarPlay 화면 테마: 확인 중", compactLayout ? 11 : 12);
+        cpAppearanceLine.setTextSize(compactLayout ? 11.5f : 12f);
+        cpAppearanceLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, DanpungColors.RULE, 7f));
+        cpAppearanceLine.setPadding(dp(9), dp(5), dp(6), dp(5));
+        LinearLayout appearanceChoice = choiceRow("cp_appearance",
+                new String[]{"자동(차량)", "라이트 고정", "다크 고정"}, new String[]{"auto", "light", "dark"}, 3);
+        if (veryCompactLayout) {
+            appearanceRow.addView(appearanceChoice, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(3)));
+            appearanceRow.addView(cpAppearanceLine, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            appearanceRow.addView(cpAppearanceLine, margins(new LinearLayout.LayoutParams(0, -2, 1), 0, 0, dp(6), 0));
+            appearanceRow.addView(appearanceChoice, new LinearLayout.LayoutParams(dp(compactLayout ? 276 : 300), -2));
+        }
+        appearance.addView(appearanceRow, new LinearLayout.LayoutParams(-1, -2));
+        note(appearance, "라이트/다크 고정은 S0·S1 화면과 S2 지도에 적용됩니다. 자동은 iPhone의 외관 선택과 차량 주야간 신호를 따릅니다. S2는 Apple 서명 테마 정책(darkModeOnly)에 따라 중앙 화면이 다크로 고정되고 외관 메뉴가 숨겨집니다.");
+
+        LinearLayout displayLayout = createSectionCard("화면 배율");
+        cpScaleLine = cpStatusTile("화면 UI 배율: 확인 중");
+        displayLayout.addView(cpScaleLine, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(1), 0, dp(3)));
+        displayLayout.addView(choiceRow("cp_scale", CP_SCALE_LABELS, CP_SCALE_VALUES, veryCompactLayout ? 3 : 5),
+                margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(2)));
+        note(displayLayout, "기본 표준 100% · 낮출수록 지도·정보 영역이 넓어지며 다음 무선 CarPlay 연결부터 반영");
+        LinearLayout audio = createSectionCard("내비 안내음");
+        cpNavDbLine = cpStatusTile("내비 안내음 볼륨 감쇄: 확인 중");
+        audio.addView(cpNavDbLine, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(1), 0, dp(3)));
+        audio.addView(choiceRow("cp_nav_db", CP_NAV_DB_LABELS, CP_NAV_DB_VALUES, veryCompactLayout ? 3 : 5),
+                margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(2)));
+        note(audio, "기본값은 0 dB입니다. 안내음을 줄이려면 -3 dB에서 -12 dB 사이의 값을 선택하세요.");
+        twoColumnRow(page, displayLayout, 56, audio, 44);
+
+        LinearLayout dock = createSectionCard("독 · 상태바 위치", true);
+        cpDockLine = cpStatusTile("독 · 상태바 위치: 확인 중");
+        dock.addView(cpDockLine);
+        dock.addView(choiceRow("cp_dock", CP_DOCK_LABELS, CP_DOCK_VALUES, 3));
+        note(dock, "자동은 차량과 iPhone의 기본 독 위치를 유지합니다. 아이오닉 5 와이드 화면은 자동 또는 좌측을 사용하세요.");
+        LinearLayout fps = createSectionCard("최대 프레임레이트", true);
+        cpFpsLine = cpStatusTile("최대 프레임레이트: 확인 중");
+        fps.addView(cpFpsLine);
+        fps.addView(choiceRow("cp_fps", CP_FPS_LABELS, CP_FPS_VALUES, 2));
+        note(fps, "기본값은 60 FPS입니다. 발열을 줄이려면 30 FPS를 선택하세요.");
+        devCarPlay(twoColumnRow(page, dock, 56, fps, 44));
+
+        int editorChildIndex = page.getChildCount();
+        CarPlayClimateEditor previousEditor = cpEditor;
+        cpEditor = new CarPlayClimateEditor(this, page, compactLayout);
+        cpEditor.restoreDraft(previousEditor);
+        styleCpEditorAccordion(page, editorChildIndex);
+    }
+
+    private void devCarPlay(View view) {
+        cpDeveloperViews.add(view);
+        view.setVisibility(View.GONE);
+    }
+
+    private TextView cpStatusTile(String initialText) {
+        TextView tile = text(initialText, compactLayout ? 11 : 12);
+        tile.setTextSize(compactLayout ? 11.5f : 12f);
+        tile.setTextColor(DanpungColors.TEXT_SOFT);
+        tile.setBackground(DanpungIcons.leftAccentSurface(density(),
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, DanpungColors.RULE, 7f));
+        tile.setPadding(dp(9), dp(5), dp(6), dp(5));
+        return tile;
+    }
+
+    private static String formatCpScaleLine(StatusModel s) {
+        String v = s.get("cp_scale", "");
+        if ("85".equals(v)) return "화면 UI 배율: 작게 85% · 다음 무선 CarPlay 연결부터 반영";
+        if ("92".equals(v)) return "화면 UI 배율: 약간 작게 92% · 다음 무선 CarPlay 연결부터 반영";
+        if ("100".equals(v)) return "화면 UI 배율: 표준 100% (기본)";
+        if ("108".equals(v)) return "화면 UI 배율: 약간 크게 108% · 다음 무선 CarPlay 연결부터 반영";
+        if ("115".equals(v)) return "화면 UI 배율: 크게 115% · 다음 무선 CarPlay 연결부터 반영";
+        return "화면 UI 배율: ?";
+    }
+
+    private static String formatCpDockLine(StatusModel s) {
+        String v = s.get("cp_dock", "");
+        if ("auto".equals(v)) return "독 · 상태바 위치: 자동 (기본)";
+        if ("bottom".equals(v)) return "독 · 상태바 위치: 하단 독 (공조 온도 표시)";
+        if ("left".equals(v)) return "독 · 상태바 위치: 좌측 독 (세로 지도 확장 · 하단 온도 바 미표시)";
+        return "독 · 상태바 위치: ?";
+    }
+
+    private static String formatCpFpsLine(StatusModel s) {
+        String v = s.get("cp_fps", "");
+        if ("60".equals(v)) return "최대 프레임레이트: 60 FPS 부드러움 (기본)";
+        if ("30".equals(v)) return "최대 프레임레이트: 30 FPS (발열 · 무선 안정성 우선)";
+        return "최대 프레임레이트: ?";
+    }
+
+    private static String formatCpNavDbLine(StatusModel s) {
+        String v = s.get("cp_nav_db", "");
+        if ("0".equals(v)) return "내비 안내음 볼륨 감쇄: 보정 없음 0 dB (기본)";
+        if ("3".equals(v) || "6".equals(v) || "9".equals(v) || "12".equals(v)) {
+            return "내비 안내음 볼륨 감쇄: -" + v + " dB 감쇄";
+        }
+        return "내비 안내음 볼륨 감쇄: ?";
+    }
+
+    private void renderCpExtraSettings(float d) {
+        if (cpScaleLine != null) {
+            String scaleVal = status.get("cp_scale", "");
+            int scaleAccent = scaleVal.length() == 0 ? DanpungColors.RULE
+                    : "100".equals(scaleVal) ? DanpungColors.EMERALD : DanpungColors.SKY;
+            cpScaleLine.setText(formatCpScaleLine(status));
+            cpScaleLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                    DanpungColors.CARD_SUBTLE, DanpungColors.RULE, scaleAccent, 7f));
+        }
+        if (cpDockLine != null) {
+            String dockVal = status.get("cp_dock", "");
+            int dockAccent = dockVal.length() == 0 ? DanpungColors.RULE
+                    : "auto".equals(dockVal) ? DanpungColors.EMERALD : DanpungColors.SKY;
+            cpDockLine.setText(formatCpDockLine(status));
+            cpDockLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                    DanpungColors.CARD_SUBTLE, DanpungColors.RULE, dockAccent, 7f));
+        }
+        if (cpFpsLine != null) {
+            String fpsVal = status.get("cp_fps", "");
+            int fpsAccent = fpsVal.length() == 0 ? DanpungColors.RULE
+                    : "60".equals(fpsVal) ? DanpungColors.EMERALD : DanpungColors.AMBER;
+            cpFpsLine.setText(formatCpFpsLine(status));
+            cpFpsLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                    DanpungColors.CARD_SUBTLE, DanpungColors.RULE, fpsAccent, 7f));
+        }
+        if (cpNavDbLine != null) {
+            String dbVal = status.get("cp_nav_db", "");
+            int dbAccent = dbVal.length() == 0 ? DanpungColors.RULE
+                    : "0".equals(dbVal) ? DanpungColors.EMERALD : DanpungColors.SKY;
+            cpNavDbLine.setText(formatCpNavDbLine(status));
+            cpNavDbLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                    DanpungColors.CARD_SUBTLE, DanpungColors.RULE, dbAccent, 7f));
+        }
+    }
+
+    private void styleCpEditorAccordion(LinearLayout page, int childIndex) {
+        if (childIndex < 0 || childIndex >= page.getChildCount()) return;
+        View child = page.getChildAt(childIndex);
+        if (!(child instanceof Button)) return;
+        final Button open = (Button) child;
+        int h = compactLayout ? 36 : 38;
+        open.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+        open.setSingleLine(true);
+        open.setEllipsize(TextUtils.TruncateAt.END);
+        open.setTextSize(compactLayout ? 12.5f : 13.5f);
+        open.setTypeface(Typeface.DEFAULT_BOLD);
+        open.setPadding(dp(12), dp(4), dp(12), dp(4));
+        open.setMinHeight(dp(h));
+        open.setMinimumHeight(dp(h));
+        open.setBackground(buttonBackground(
+                DanpungIcons.cardSurface(density(), DanpungColors.CARD, DanpungColors.RULE, 8f, true),
+                shape(DanpungColors.CARD_PRESSED, dp(8))));
+        open.setCompoundDrawablePadding(dp(8));
+        updateAccordionChevron(open);
+        open.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { updateAccordionChevron(open); }
+        });
+    }
+
+    private void updateAccordionChevron(Button btn) {
+        CharSequence txt = btn.getText();
+        boolean expanded = txt != null && txt.length() > 0 && txt.charAt(0) == '▾';
+        int iconId = expanded ? DanpungIcons.ICON_CHEVRON_DOWN : DanpungIcons.ICON_CHEVRON_RIGHT;
+        btn.setCompoundDrawablesWithIntrinsicBounds(null, null,
+                DanpungIcons.icon(iconId, dp(16), DanpungColors.TEXT_MUTED), null);
+    }
+
+    private void autoPage(LinearLayout page) {
+        pageTitle(page, TABS[AUTO_TAB], "Android 연결 버전·오디오·화면 밀도(DPI) 및 공조 레일 설정");
+        float d = density();
+
+        LinearLayout connAudio = createSectionCard("연결 · 오디오");
+        LinearLayout verRow = new LinearLayout(this);
+        verRow.setOrientation(LinearLayout.HORIZONTAL);
+        verRow.setGravity(Gravity.CENTER_VERTICAL);
+        verRow.setBaselineAligned(false);
+        aaVersionLine = text("Android Auto 버전 요청: 확인 중", compactLayout ? 12 : 13);
+        aaVersionLine.setTypeface(Typeface.DEFAULT_BOLD);
+        verRow.addView(aaVersionLine, new LinearLayout.LayoutParams(0, -2, 1));
+        verRow.addView(choiceRow("aa_version", AA_VERSIONS[0], AA_VERSIONS[0], 2),
+                margins(new LinearLayout.LayoutParams(dp(compactLayout ? 116 : 130), -2), dp(6), 0, 0, 0));
+        connAudio.addView(verRow, new LinearLayout.LayoutParams(-1, -2));
+        note(connAudio, "공조는 6.1(기본) 전용 · 연결 문제 시 1.6 선택 (다음 연결 적용)");
+        connAudio.addView(rule(), margins(new LinearLayout.LayoutParams(-1, dp(1)), 0, dp(3), 0, dp(3)));
+
+        LinearLayout bufRow = new LinearLayout(this);
+        bufRow.setOrientation(LinearLayout.HORIZONTAL);
+        bufRow.setGravity(Gravity.CENTER_VERTICAL);
+        bufRow.setBaselineAligned(false);
+        aaBufferLine = text("오디오 버퍼: 확인 중", compactLayout ? 12 : 13);
+        aaBufferLine.setTypeface(Typeface.DEFAULT_BOLD);
+        bufRow.addView(aaBufferLine, new LinearLayout.LayoutParams(0, -2, 1));
+        bufRow.addView(choiceRow("aa_buffer", new String[]{"기본", "크게"}, new String[]{"normal", "large"}, 2),
+                margins(new LinearLayout.LayoutParams(dp(compactLayout ? 116 : 130), -2), dp(6), 0, 0, 0));
+        connAudio.addView(bufRow, new LinearLayout.LayoutParams(-1, -2));
+        note(connAudio, "무선 음끊김 시 [크게] 선택 (곡 전환 반응 소폭 지연 · 다음 연결 적용)");
+
+        LinearLayout display = createSectionCard("화면 밀도");
+        aaDpiLine = text("Android Auto 화면 밀도(DPI): 확인 중", compactLayout ? 12 : 13);
+        aaDpiLine.setTypeface(Typeface.DEFAULT_BOLD);
+        aaDpiLine.setPadding(dp(2), dp(1), dp(2), dp(3));
+        display.addView(aaDpiLine);
+        display.addView(choiceRow("aa_dpi", AA_DPI, AA_DPI, veryCompactLayout ? 3 : 5),
+                margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(4)));
+        aaDpiReadoutLine = text("", compactLayout ? 11 : 12);
+        aaDpiReadoutLine.setTextSize(compactLayout ? 11f : 11.5f);
+        aaDpiReadoutLine.setTextColor(DanpungColors.TEXT_SOFT);
+        aaDpiReadoutLine.setLineSpacing(dp(2), 1.05f);
+        aaDpiReadoutLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, DanpungColors.SKY, 7f));
+        aaDpiReadoutLine.setPadding(dp(9), dp(5), dp(8), dp(5));
+        updateAaDpiReadout(216);
+        display.addView(aaDpiReadoutLine, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(3)));
+        if (!compactLayout) display.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
+        note(display, "공조 무관 상시 적용 · 낮을수록 표시 항목 증가 (기본 216 · 캐스퍼 160 권장)");
+
+        twoColumnRow(page, connAudio, 52, display, 48);
+
+        LinearLayout climate = sectionCard(page, "공조 · 스마트 시트");
+        LinearLayout climateLeft = new LinearLayout(this);
+        climateLeft.setOrientation(LinearLayout.VERTICAL);
+        aaClimateToggle = fromStatus(toggle("Android Auto 공조", "set aa_climate ", "aa_climate"));
+        climateLeft.addView(aaClimateToggle, weighted(36, true));
+        aaClimateLine = text("공조 채널 상태: 확인 중", compactLayout ? 11 : 12);
+        aaClimateLine.setTextSize(compactLayout ? 11.5f : 12f);
+        aaClimateLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, DanpungColors.RULE, 7f));
+        aaClimateLine.setPadding(dp(9), dp(5), dp(6), dp(5));
+        climateLeft.addView(aaClimateLine, margins(new LinearLayout.LayoutParams(-1, -2), dp(2), dp(2), dp(2), dp(2)));
+        if (!compactLayout) climateLeft.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
+        note(climateLeft, "6.1 전용 · 음성 공조는 핸들 음성 버튼 짧게 누르기");
+
+        LinearLayout seatRight = new LinearLayout(this);
+        seatRight.setOrientation(LinearLayout.VERTICAL);
+        aaSeatTempLine = text("스마트 시트 외기 기준: 확인 중", compactLayout ? 11 : 12);
+        aaSeatTempLine.setTextSize(compactLayout ? 11.5f : 12.5f);
+        aaSeatTempLine.setTypeface(Typeface.DEFAULT_BOLD);
+        aaSeatTempLine.setTextColor(DanpungColors.AMBER);
+        aaSeatTempLine.setSingleLine(true);
+        aaSeatTempLine.setEllipsize(TextUtils.TruncateAt.END);
+        aaSeatTempLine.setBackground(shape(DanpungColors.SELECTED, dp(6)));
+        aaSeatTempLine.setPadding(dp(8), dp(4), dp(8), dp(4));
+
+        int seatActionH = compactLayout ? 28 : 30;
+        aaSeatDefaultBtn = plainButton("18° 기본", new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (!climateLayoutInteractive(!controlsLocked)) return;
+                setAaSeatDraft(18);
+            }
+        });
+        aaSeatDefaultBtn.setSingleLine(true);
+        aaSeatDefaultBtn.setTextSize(11f);
+        aaSeatDefaultBtn.setPadding(dp(3), 0, dp(3), 0);
+        aaSeatDefaultBtn.setMinWidth(0);
+        aaSeatDefaultBtn.setMinimumWidth(0);
+        aaSeatDefaultBtn.setMinHeight(dp(seatActionH));
+        aaSeatDefaultBtn.setMinimumHeight(dp(seatActionH));
+
+        aaSeatCancelBtn = plainButton("취소", new View.OnClickListener() {
+            @Override public void onClick(View view) { cancelAaSeatDraft(); }
+        });
+        aaSeatCancelBtn.setSingleLine(true);
+        aaSeatCancelBtn.setTextSize(11.5f);
+        aaSeatCancelBtn.setPadding(dp(3), 0, dp(3), 0);
+        aaSeatCancelBtn.setMinWidth(0);
+        aaSeatCancelBtn.setMinimumWidth(0);
+        aaSeatCancelBtn.setMinHeight(dp(seatActionH));
+        aaSeatCancelBtn.setMinimumHeight(dp(seatActionH));
+
+        aaSeatApplyBtn = plainButton("적용", new View.OnClickListener() {
+            @Override public void onClick(View view) { applyAaSeatDraft(); }
+        });
+        aaSeatApplyBtn.setSingleLine(true);
+        aaSeatApplyBtn.setTextSize(11.5f);
+        aaSeatApplyBtn.setPadding(dp(3), 0, dp(3), 0);
+        aaSeatApplyBtn.setMinWidth(0);
+        aaSeatApplyBtn.setMinimumWidth(0);
+        aaSeatApplyBtn.setMinHeight(dp(seatActionH));
+        aaSeatApplyBtn.setMinimumHeight(dp(seatActionH));
+
+        if (veryCompactLayout) {
+            seatRight.addView(aaSeatTempLine, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(3)));
+            LinearLayout seatActRow = new LinearLayout(this);
+            seatActRow.setOrientation(LinearLayout.HORIZONTAL);
+            seatActRow.setBaselineAligned(false);
+            seatActRow.addView(aaSeatDefaultBtn, margins(new LinearLayout.LayoutParams(0, dp(seatActionH), 1f), 0, 0, dp(3), 0));
+            seatActRow.addView(aaSeatCancelBtn, margins(new LinearLayout.LayoutParams(0, dp(seatActionH), 1f), 0, 0, dp(3), 0));
+            seatActRow.addView(aaSeatApplyBtn, new LinearLayout.LayoutParams(0, dp(seatActionH), 1f));
+            seatRight.addView(seatActRow, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(3)));
+        } else {
+            LinearLayout seatHeader = new LinearLayout(this);
+            seatHeader.setOrientation(LinearLayout.HORIZONTAL);
+            seatHeader.setGravity(Gravity.CENTER_VERTICAL);
+            seatHeader.setBaselineAligned(false);
+            seatHeader.addView(aaSeatTempLine, new LinearLayout.LayoutParams(0, -2, 1));
+            seatHeader.addView(aaSeatDefaultBtn, margins(new LinearLayout.LayoutParams(dp(58), dp(seatActionH)), dp(4), 0, 0, 0));
+            seatHeader.addView(aaSeatCancelBtn, margins(new LinearLayout.LayoutParams(dp(56), dp(seatActionH)), dp(3), 0, 0, 0));
+            seatHeader.addView(aaSeatApplyBtn, margins(new LinearLayout.LayoutParams(dp(62), dp(seatActionH)), dp(3), 0, 0, 0));
+            seatRight.addView(seatHeader, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(4)));
+        }
+
+        aaSeatMinusBtn = iconOnlyButton(DanpungIcons.ICON_MINUS, 13, 28,
+                DanpungColors.TEXT, "스마트 시트 외기 기준 1도 감소", DanpungColors.CARD, DanpungColors.RULE, 6f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        if (!climateLayoutInteractive(!controlsLocked)) return;
+                        setAaSeatDraft(draftAaSeatC - 1);
+                    }
+                });
+        aaSeatSlider = new MapleSliderView(this, MapleSliderView.STYLE_THERMAL, 0, 35, 1, 18);
+        aaSeatSlider.setOnValueChangeListener(new MapleSliderView.OnValueChangeListener() {
+            @Override public void onValueChanged(int value, boolean fromUser) {
+                if (!fromUser || !climateLayoutInteractive(!controlsLocked)) return;
+                setAaSeatDraft(value);
+            }
+        });
+        aaSeatPlusBtn = iconOnlyButton(DanpungIcons.ICON_PLUS, 13, 28,
+                DanpungColors.TEXT, "스마트 시트 외기 기준 1도 증가", DanpungColors.CARD, DanpungColors.RULE, 6f,
+                new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        if (!climateLayoutInteractive(!controlsLocked)) return;
+                        setAaSeatDraft(draftAaSeatC + 1);
+                    }
+                });
+        LinearLayout thermalRow = new LinearLayout(this);
+        thermalRow.setOrientation(LinearLayout.HORIZONTAL);
+        thermalRow.setGravity(Gravity.CENTER_VERTICAL);
+        thermalRow.setBaselineAligned(false);
+        thermalRow.addView(aaSeatMinusBtn, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        thermalRow.addView(aaSeatSlider, margins(new LinearLayout.LayoutParams(0, -2, 1f), dp(4), 0, dp(4), 0));
+        thermalRow.addView(aaSeatPlusBtn, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        seatRight.addView(thermalRow, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(1), 0, dp(2)));
+        if (!compactLayout) seatRight.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
+        note(seatRight, "꺼진 좌석은 외기 ≥ 기준이면 통풍, 미만이면 열선 자동 선택 (다음 연결 적용)");
+
+        LinearLayout climateBody = new LinearLayout(this);
+        climateBody.setBaselineAligned(false);
+        if (compactLayout) {
+            climateBody.setOrientation(LinearLayout.VERTICAL);
+            climateBody.addView(climateLeft, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(4)));
+            climateBody.addView(seatRight, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            climateBody.setOrientation(LinearLayout.HORIZONTAL);
+            climateBody.addView(climateLeft, margins(new LinearLayout.LayoutParams(0, -1, 44), 0, 0, dp(4), 0));
+            climateBody.addView(seatRight, margins(new LinearLayout.LayoutParams(0, -1, 56), dp(4), 0, 0, 0));
+        }
+        climate.addView(climateBody, new LinearLayout.LayoutParams(-1, -2));
+
+        buildClimateLayoutSection(page);
+    }
+
+    private void updateAaDpiReadout(int dpi) {
+        if (aaDpiReadoutLine == null) return;
+        aaDpiReadoutLine.setText(displayProfile.resolutionBadge(dpi)
+                + " · 논리 " + displayProfile.screenWidthDp(dpi) + "×" + displayProfile.screenHeightDp(dpi) + "dp\n"
+                + "공조 레일 가용: 좌 " + displayProfile.usableLeftDp(dpi) + "dp · 우 "
+                + displayProfile.usableRightNoOverflowDp(dpi) + "dp");
+    }
+
+    private void setAaSeatDraft(int value) {
+        draftAaSeatC = StatusModel.clampSeatC(value);
+        aaSeatDraftDirty = (draftAaSeatC != savedAaSeatC);
+        renderAaSeatDraft();
+        if (ccPreview != null) {
+            int savedDpi = statusValid ? status.aaDpi() : 216;
+            int dpi = ccPreviewDpiOverride > 0 ? ccPreviewDpiOverride : savedDpi;
+            ccPreview.update(draftLayout, dpi, draftAaSeatC, displayProfile, compactLayout, viewportHeightDp);
+        }
+        refreshAutoTabNote();
+    }
+
+    private void cancelAaSeatDraft() {
+        draftAaSeatC = savedAaSeatC;
+        aaSeatDraftDirty = false;
+        renderAaSeatDraft();
+        renderClimateLayoutEditor();
+        refreshAutoTabNote();
+    }
+
+    private void applyAaSeatDraft() {
+        if (!climateLayoutInteractive(!controlsLocked) || !aaSeatDraftDirty) return;
+        final int target = draftAaSeatC;
+        List<String> cmds = new ArrayList<String>(1);
+        cmds.add("set aa_seat_c " + target);
+        MAIN.removeCallbacks(retryState);
+        retryPending = false;
+        enable(false);
+        showResult("설정 적용 중... (1건)");
+        submitBatch(cmds, new Bridge.BatchListener() {
+            @Override public void finished(int appliedCount, int totalCount, String failedAction, int exitCode, String output) {
+                suppressUnreadJobBanner = true;
+                if (exitCode == 0) {
+                    aaSeatDraftDirty = false;
+                    showResult("스마트 시트 외기 기준 " + target + " °C 적용 완료", false);
+                } else {
+                    String err = StatusModel.parse(output).outputText().trim();
+                    if (err.length() == 0) err = output == null ? "" : output.trim();
+                    showResult("적용 실패 (" + appliedCount + "/" + totalCount + "): " + err, true);
+                }
+                if (alive()) {
+                    call("ui-state");
+                } else {
+                    enable(true);
+                }
+            }
+        });
+    }
+
+    private void renderAaSeatDraft() {
+        if (aaSeatTempLine == null) return;
+        if (!statusValid && !aaSeatDraftInit) {
+            aaSeatTempLine.setText("스마트 시트 외기 기준: 확인 중");
+        } else {
+            aaSeatTempLine.setText("스마트 시트 외기 기준: " + draftAaSeatC + " °C"
+                    + (aaSeatDraftDirty ? " (미적용)" : ""));
+        }
+        GradientDrawable pillBg = shape(aaSeatDraftDirty ? DanpungColors.DIRTY_BG : DanpungColors.SELECTED, dp(6));
+        if (aaSeatDraftDirty) pillBg.setStroke(dp(1), DanpungColors.DIRTY_BORDER);
+        aaSeatTempLine.setBackground(pillBg);
+        aaSeatTempLine.setTextColor(DanpungColors.AMBER);
+        if (aaSeatSlider != null) aaSeatSlider.setValue(draftAaSeatC);
+        if (aaSeatDefaultBtn != null) styleChipButton(aaSeatDefaultBtn, aaSeatDraftInit && draftAaSeatC == 18);
+        applyAaSeatDraftEnabled(!controlsLocked);
+    }
+
+    private void applyAaSeatDraftEnabled(boolean on) {
+        boolean aa61 = "6.1".equals(status.get("aa_version", "6.1"));
+        boolean seatOk = on && statusValid && aa61 && status.on("aa_climate");
+        if (aaSeatMinusBtn != null) aaSeatMinusBtn.setEnabled(seatOk && draftAaSeatC > 0);
+        if (aaSeatPlusBtn != null) aaSeatPlusBtn.setEnabled(seatOk && draftAaSeatC < 35);
+        if (aaSeatDefaultBtn != null) aaSeatDefaultBtn.setEnabled(seatOk);
+        if (aaSeatSlider != null) aaSeatSlider.setEnabled(seatOk);
+        if (aaSeatCancelBtn != null) aaSeatCancelBtn.setEnabled(seatOk && aaSeatDraftDirty);
+        if (aaSeatApplyBtn != null) {
+            boolean canApply = seatOk && aaSeatDraftDirty;
+            stylePrimaryAction(aaSeatApplyBtn, canApply);
+            aaSeatApplyBtn.setEnabled(canApply);
+        }
+    }
+
+    /** Collapsible AA Climate Layout Builder & Vehicle-Aspect Live Preview inside autoPage. */
+    private void buildClimateLayoutSection(LinearLayout page) {
+        LinearLayout card = sectionCard(page, "공조 레일 · 상태 및 편집");
+        LinearLayout stateStrip = subtleBox();
+        ccStateDraftLine = text("", 12);
+        ccStateDraftLine.setTypeface(Typeface.DEFAULT_BOLD);
+        ccStateDraftLine.setTextColor(DanpungColors.AMBER);
+        ccStateDraftLine.setPadding(dp(2), dp(1), dp(2), dp(2));
+        ccStateDraftLine.setVisibility(View.GONE);
+        stateStrip.addView(ccStateDraftLine);
+        ccStateSavedLine = text("저장됨(다음 AA 재연결부터 적용): 확인 중", 12);
+        ccStateSavedLine.setTypeface(Typeface.DEFAULT_BOLD);
+        ccStateSavedLine.setTextColor(DanpungColors.TEXT);
+        ccStateSavedLine.setPadding(dp(2), dp(1), dp(2), dp(1));
+        stateStrip.addView(ccStateSavedLine);
+        ccStateLiveLine = text("현재 AA 연결 적용됨: 확인 중", 12);
+        ccStateLiveLine.setTypeface(Typeface.DEFAULT_BOLD);
+        ccStateLiveLine.setTextColor(DanpungColors.TEXT_MUTED);
+        ccStateLiveLine.setPadding(dp(2), dp(1), dp(2), dp(1));
+        stateStrip.addView(ccStateLiveLine);
+        card.addView(stateStrip, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(1), 0, dp(4)));
+
+        ccEditorToggleBtn = plainButton("", new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                ccEditorExpanded = !ccEditorExpanded;
+                ccEditorPanel.setVisibility(ccEditorExpanded ? View.VISIBLE : View.GONE);
+                updateCcToggleLabel();
+            }
+        });
+        ccEditorToggleBtn.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+        ccEditorToggleBtn.setSingleLine(true);
+        ccEditorToggleBtn.setEllipsize(TextUtils.TruncateAt.END);
+        ccEditorToggleBtn.setTextSize(compactLayout ? 12.5f : 13.5f);
+        ccEditorToggleBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        ccEditorToggleBtn.setPadding(dp(12), dp(4), dp(12), dp(4));
+        ccEditorToggleBtn.setCompoundDrawablePadding(dp(8));
+        int toggleH = compactLayout ? 36 : 38;
+        ccEditorToggleBtn.setMinHeight(dp(toggleH));
+        ccEditorToggleBtn.setMinimumHeight(dp(toggleH));
+        card.addView(ccEditorToggleBtn, weighted(toggleH, true));
+
+        ccEditorPanel = new LinearLayout(this);
+        ccEditorPanel.setOrientation(LinearLayout.VERTICAL);
+        ccEditorPanel.setVisibility(ccEditorExpanded ? View.VISIBLE : View.GONE);
+        card.addView(ccEditorPanel, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(4), 0, 0));
+
+        // Block 1: Recommended Presets + User Preset Slots (3-column grid)
+        subHeading(ccEditorPanel, "추천 프리셋");
+        List<Button> presetBtns = new ArrayList<Button>(ClimateLayoutSpec.UI_PRESETS.length);
+        for (int i = 0; i < ClimateLayoutSpec.UI_PRESETS.length; i++) {
+            final int presetId = ClimateLayoutSpec.UI_PRESETS[i].id;
+            Button btn = plainButton(ClimateLayoutSpec.UI_PRESETS[i].shortTitle, new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if (!climateLayoutInteractive(!controlsLocked)) return;
+                    draftLayout = ClimateLayoutSpec.preset(presetId);
+                    updateDraftDirty();
+                    renderClimateLayoutEditor();
+                }
+            });
+            btn.setTextSize(compactLayout ? 11.5f : 12.5f);
+            ccPresetButtons[i] = btn;
+            presetBtns.add(btn);
+        }
+        ccEditorPanel.addView(adaptiveButtons(presetBtns, veryCompactLayout ? 1 : 3, 48));
+        aaSlots = new UserPresetSlots(this, ccEditorPanel, false, new UserPresetSlots.Draft() {
+            public String value() { return draftLayout.toWireSpec(); }
+            public void load(String value) { useClimateDraft(ClimateLayoutSpec.parseStrict(value)); }
+            public String summary(String value) {
+                ClimateLayoutSpec p = ClimateLayoutSpec.parseStrict(value);
+                return p.railCounts() + (p.isCompactFan() ? " · 풍량+AUTO" : " · 풍량");
+            }
+        });
+
+        // Block 2: Vehicle-Aspect Live Preview (2-col on BOTH wide and 800x425 compact)
+        subHeading(ccEditorPanel, "실시간 미리보기");
+        LinearLayout previewSplit = new LinearLayout(this);
+        previewSplit.setOrientation(veryCompactLayout ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        previewSplit.setGravity(Gravity.CENTER_VERTICAL);
+        previewSplit.setBaselineAligned(false);
+
+        ccPreview = new ClimatePreviewView(this);
+        LinearLayout previewControls = new LinearLayout(this);
+        previewControls.setOrientation(LinearLayout.VERTICAL);
+
+        TextView fanCap = microCaption("풍량 표시");
+        previewControls.addView(fanCap);
+        List<Button> fanBtns = new ArrayList<Button>(2);
+        ccFanStepperBtn = plainButton("풍량 스텝퍼", new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (!climateLayoutInteractive(!controlsLocked)) return;
+                draftLayout.setCompactFan(false);
+                updateDraftDirty();
+                renderClimateLayoutEditor();
+            }
+        });
+        ccFanStepperBtn.setTextSize(compactLayout ? 11f : 12f);
+        ccFanCompactBtn = plainButton("풍량+AUTO 통합", new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (!climateLayoutInteractive(!controlsLocked)) return;
+                draftLayout.setCompactFan(true);
+                updateDraftDirty();
+                renderClimateLayoutEditor();
+            }
+        });
+        ccFanCompactBtn.setTextSize(compactLayout ? 11f : 12f);
+        fanBtns.add(ccFanStepperBtn);
+        fanBtns.add(ccFanCompactBtn);
+        previewControls.addView(segmentedTrack(fanBtns, 2),
+                margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(4)));
+
+        TextView dpiCap = microCaption("미리보기 DPI");
+        previewControls.addView(dpiCap);
+        List<Button> previewDpiBtns = new ArrayList<Button>(PREVIEW_DPI_VALUES.length);
+        for (int i = 0; i < PREVIEW_DPI_VALUES.length; i++) {
+            final int dpiVal = PREVIEW_DPI_VALUES[i];
+            String lbl = dpiVal == 0 ? "저장(216)" : Integer.toString(dpiVal);
+            Button btn = plainButton(lbl, new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    ccPreviewDpiOverride = dpiVal;
+                    renderClimateLayoutEditor();
+                }
+            });
+            btn.setTextSize(compactLayout ? 10.5f : 11.5f);
+            ccPreviewDpiButtons[i] = btn;
+            previewDpiBtns.add(btn);
+        }
+        previewControls.addView(segmentedTrack(previewDpiBtns, veryCompactLayout ? 3 : 6),
+                margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(4)));
+
+        int initLeft = displayProfile.usableLeftDp(216);
+        int initRight = displayProfile.usableRightNoOverflowDp(216);
+        ccMeterLine = text("좌 " + initLeft + "dp · 우 " + initRight + "dp", compactLayout ? 11 : 12);
+        ccMeterLine.setTypeface(Typeface.DEFAULT_BOLD);
+        ccMeterLine.setBackground(DanpungIcons.leftAccentSurface(density(),
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, DanpungColors.EMERALD, 7f));
+        ccMeterLine.setPadding(dp(9), dp(4), dp(6), dp(4));
+        previewControls.addView(ccMeterLine, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(2)));
+        ccLeftWarnLine = text("", 11);
+        ccLeftWarnLine.setTypeface(Typeface.DEFAULT_BOLD);
+        ccLeftWarnLine.setTextColor(DanpungColors.CRIMSON);
+        ccLeftWarnLine.setPadding(dp(3), 0, dp(3), dp(2));
+        ccLeftWarnLine.setVisibility(View.GONE);
+        previewControls.addView(ccLeftWarnLine);
+        note(previewControls, "전원: 휴대전화 AA가 독립 전원 아이콘을 그리지 않음 — 풍량 −로 0단(끄기), "
+                + "풍량 + 또는 AUTO(켜기), 차량 물리 버튼 사용 (레일 미표시 · 차량 상태 연동)");
+
+        if (veryCompactLayout) {
+            previewSplit.addView(ccPreview, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(2), 0, dp(4)));
+            previewSplit.addView(previewControls, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            previewSplit.addView(ccPreview, margins(new LinearLayout.LayoutParams(0, -2, 48), 0, dp(2), dp(6), dp(2)));
+            previewSplit.addView(previewControls, new LinearLayout.LayoutParams(0, -2, 52));
+        }
+        ccEditorPanel.addView(previewSplit, new LinearLayout.LayoutParams(-1, -2));
+
+        // Block 3: 3-Pane Rail Editor (Wide: 3-col Left|Right|Pool; 8" Compact: 2-col Left|Right above 2-col Pool)
+        subHeading(ccEditorPanel, "레일 항목 편집");
+        LinearLayout leftCard = editorCard();
+        ccLeftHeader = text("왼쪽 운전석 레일", 12);
+        ccLeftHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        ccLeftHeader.setTextColor(DanpungColors.AMBER);
+        leftCard.addView(ccLeftHeader);
+        leftCard.addView(rule(), margins(new LinearLayout.LayoutParams(-1, dp(1)), 0, dp(3), 0, dp(3)));
+        ccLeftList = new LinearLayout(this);
+        ccLeftList.setOrientation(LinearLayout.VERTICAL);
+        leftCard.addView(ccLeftList);
+
+        LinearLayout rightCard = editorCard();
+        ccRightHeader = text("오른쪽 조수석 레일", 12);
+        ccRightHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        ccRightHeader.setTextColor(DanpungColors.AMBER);
+        rightCard.addView(ccRightHeader);
+        rightCard.addView(rule(), margins(new LinearLayout.LayoutParams(-1, dp(1)), 0, dp(3), 0, dp(3)));
+        ccRightList = new LinearLayout(this);
+        ccRightList.setOrientation(LinearLayout.VERTICAL);
+        rightCard.addView(ccRightList);
+
+        LinearLayout poolCard = editorCard();
+        ccPoolHeader = text("미배치 위젯 보관함", 12);
+        ccPoolHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        ccPoolHeader.setTextColor(DanpungColors.AMBER);
+        poolCard.addView(ccPoolHeader);
+        poolCard.addView(rule(), margins(new LinearLayout.LayoutParams(-1, dp(1)), 0, dp(3), 0, dp(3)));
+        ccPoolList = new LinearLayout(this);
+        ccPoolList.setOrientation(LinearLayout.VERTICAL);
+        poolCard.addView(ccPoolList);
+
+        if (veryCompactLayout) {
+            ccEditorPanel.addView(leftCard, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(2), 0, dp(3)));
+            ccEditorPanel.addView(rightCard, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(2), 0, dp(3)));
+            ccEditorPanel.addView(poolCard, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(2), 0, dp(3)));
+        } else if (compactLayout) {
+            LinearLayout lrRow = new LinearLayout(this);
+            lrRow.setOrientation(LinearLayout.HORIZONTAL);
+            lrRow.setBaselineAligned(false);
+            lrRow.addView(leftCard, margins(new LinearLayout.LayoutParams(0, -1, 1), 0, dp(2), dp(3), dp(3)));
+            lrRow.addView(rightCard, margins(new LinearLayout.LayoutParams(0, -1, 1), dp(3), dp(2), 0, dp(3)));
+            ccEditorPanel.addView(lrRow, new LinearLayout.LayoutParams(-1, -2));
+            ccEditorPanel.addView(poolCard, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(2), 0, dp(3)));
+        } else {
+            LinearLayout editorRow = new LinearLayout(this);
+            editorRow.setOrientation(LinearLayout.HORIZONTAL);
+            editorRow.setBaselineAligned(false);
+            editorRow.addView(leftCard, margins(new LinearLayout.LayoutParams(0, -1, 1), 0, dp(2), dp(3), dp(2)));
+            editorRow.addView(rightCard, margins(new LinearLayout.LayoutParams(0, -1, 1), dp(3), dp(2), dp(3), dp(2)));
+            editorRow.addView(poolCard, margins(new LinearLayout.LayoutParams(0, -1, 1), dp(3), dp(2), 0, dp(2)));
+            ccEditorPanel.addView(editorRow, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        String[] arrangeLabels = {"자동 균형 배치", "공용 항목 좌우 교환", "전체 좌우 교환"};
+        for (int i = 0; i < arrangeLabels.length; i++) {
+            final int mode = i;
+            ccArrangeButtons[i] = plainButton(arrangeLabels[i], new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if (!climateLayoutInteractive(!controlsLocked)) return;
+                    if (mode == 0) offerClimateBalance(false);
+                    else useClimateDraft(draftLayout.swapRails(mode == 1));
+                }
+            });
+            ccArrangeButtons[i].setSingleLine(true);
+            ccArrangeButtons[i].setTextSize(compactLayout ? 11.5f : 12f);
+        }
+        ccEditorPanel.addView(adaptiveButtons(Arrays.asList(ccArrangeButtons), veryCompactLayout ? 1 : 3, compactLayout ? 32 : 34));
+
+        List<Button> actionBtns = new ArrayList<Button>(2);
+        ccApplyButton = fromStatus(button("배치 적용", new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (!climateLayoutInteractive(!controlsLocked)) return;
+                if (!draftLayout.isValid()) {
+                    showResult("최소 1개 이상의 유효한 공조 항목을 배치해야 합니다.", true);
+                    return;
+                }
+                applyClimateDraft();
+            }
+        }));
+        actionBtns.add(ccApplyButton);
+        ccReloadButton = plainButton("적용값 되돌리기", new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (!climateLayoutInteractive(!controlsLocked)) return;
+                draftLayout = ClimateLayoutSpec.parseOrDefault(lastAppliedCcLayout);
+                draftDirty = false;
+                renderClimateLayoutEditor();
+                refreshAutoTabNote();
+            }
+        });
+        actionBtns.add(ccReloadButton);
+        ccEditorPanel.addView(adaptiveButtons(actionBtns, veryCompactLayout ? 1 : 2, compactLayout ? 32 : 34));
+        note(ccEditorPanel, "스마트 시트는 같은 좌석 고정 열선·통풍과 동시 배치 불가 · 다음 연결부터 적용");
+    }
+
+    private TextView microCaption(String label) {
+        TextView view = text(label, 10);
+        view.setTextSize(10.5f);
+        view.setTypeface(Typeface.DEFAULT_BOLD);
+        view.setTextColor(DanpungColors.TEXT_MUTED);
+        view.setPadding(dp(2), dp(1), 0, dp(2));
+        return view;
+    }
+
+    private void updateCcToggleLabel() {
+        if (ccEditorToggleBtn == null) return;
+        String summary = draftLayout != null ? draftLayout.compactSummary() : "";
+        String prefix = ccEditorExpanded ? "▾ " : "▸ ";
+        ccEditorToggleBtn.setText(prefix + "공조 레일 배치 · 미리보기 편집 · " + summary
+                + (draftDirty ? " (미저장)" : ""));
+        styleChipButton(ccEditorToggleBtn, ccEditorExpanded || draftDirty);
+        updateAccordionChevron(ccEditorToggleBtn);
+    }
+
+    LinearLayout editorCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(DanpungIcons.cardSurface(density(), DanpungColors.NAV, DanpungColors.RULE, 8f, true));
+        card.setPadding(dp(8), dp(6), dp(8), dp(6));
+        return card;
+    }
+
+    private LinearLayout subtleBox() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(DanpungIcons.cardSurface(density(), DanpungColors.CARD_SUBTLE, DanpungColors.RULE, 8f, false));
+        box.setPadding(dp(7), dp(5), dp(7), dp(5));
+        return box;
+    }
+
+    private LinearLayout createSectionCard(String title) {
+        return createSectionCard(title, false);
+    }
+
+    private LinearLayout developerRow(View content) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(content, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView badge = text("개발용", 10);
+        badge.setSingleLine(true);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setTextColor(DanpungColors.AMBER);
+        badge.setPadding(dp(7), dp(1), dp(7), dp(1));
+        GradientDrawable bg = shape(DanpungColors.DIRTY_BG, dp(12));
+        bg.setStroke(dp(1), DanpungColors.AMBER);
+        badge.setBackground(bg);
+        row.addView(badge, margins(new LinearLayout.LayoutParams(-2, -2), dp(6), 0, 0, 0));
+        return row;
+    }
+
+    private LinearLayout createSectionCard(String title, boolean developer) {
+        LinearLayout card = editorCard();
+        TextView sectionTitle = text(title, compactLayout ? 13 : 14);
+        sectionTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        sectionTitle.setTextColor(DanpungColors.TEXT);
+        GradientDrawable accent = shape(DanpungColors.AMBER, dp(2));
+        accent.setSize(dp(3), dp(13));
+        sectionTitle.setCompoundDrawablesWithIntrinsicBounds(accent, null, null, null);
+        sectionTitle.setCompoundDrawablePadding(dp(6));
+        sectionTitle.setPadding(0, 0, 0, dp(3));
+        card.addView(developer ? developerRow(sectionTitle) : sectionTitle);
+        return card;
+    }
+
+    LinearLayout sectionCard(LinearLayout page, String title) {
+        return sectionCard(page, title, false);
+    }
+
+    private LinearLayout developerCard(LinearLayout page, String title) {
+        return sectionCard(page, title, true);
+    }
+
+    private LinearLayout sectionCard(LinearLayout page, String title, boolean developer) {
+        LinearLayout card = createSectionCard(title, developer);
+        page.addView(card, margins(new LinearLayout.LayoutParams(-1, -2), dp(2), dp(3), dp(2), dp(3)));
+        return card;
+    }
+
+    private LinearLayout twoColumnRow(LinearLayout parent, View left, int leftWeight, View right, int rightWeight) {
+        LinearLayout row = new LinearLayout(this);
+        row.setBaselineAligned(false);
+        if (compactLayout) {
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.addView(left, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(3)));
+            row.addView(right, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.addView(left, margins(new LinearLayout.LayoutParams(0, -1, leftWeight), 0, 0, dp(4), 0));
+            row.addView(right, margins(new LinearLayout.LayoutParams(0, -1, rightWeight), dp(4), 0, 0, 0));
+        }
+        parent.addView(row, margins(new LinearLayout.LayoutParams(-1, -2), dp(2), dp(2), dp(2), dp(2)));
+        return row;
+    }
+
+    void presetRow(LinearLayout card, Button load, Button save) {
+        load.setMinWidth(0);
+        load.setMinimumWidth(0);
+        save.setMinWidth(0);
+        save.setMinimumWidth(0);
+        save.setSingleLine(true);
+        save.setPadding(dp(4), dp(2), dp(4), dp(2));
+        save.setTextSize(compactLayout ? 11.5f : 12f);
+
+        if (veryCompactLayout) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setBaselineAligned(false);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            load.setMinHeight(dp(34));
+            load.setMinimumHeight(dp(34));
+            save.setMinHeight(dp(34));
+            save.setMinimumHeight(dp(34));
+            row.addView(load, margins(new LinearLayout.LayoutParams(0, -1, 1), dp(2), dp(2), dp(2), dp(2)));
+            row.addView(save, margins(new LinearLayout.LayoutParams(dp(64), -1), dp(2), dp(2), dp(2), dp(2)));
+            card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            return;
+        }
+
+        LinearLayout grid = null;
+        int childCount = card.getChildCount();
+        if (childCount > 0) {
+            View last = card.getChildAt(childCount - 1);
+            if (last instanceof LinearLayout && TAG_PRESET_GRID.equals(last.getTag())
+                    && ((LinearLayout) last).getChildCount() < 3) {
+                grid = (LinearLayout) last;
+            }
+        }
+        if (grid == null) {
+            grid = new LinearLayout(this);
+            grid.setTag(TAG_PRESET_GRID);
+            grid.setOrientation(LinearLayout.HORIZONTAL);
+            grid.setBaselineAligned(false);
+            card.addView(grid, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        LinearLayout cell = new LinearLayout(this);
+        cell.setBaselineAligned(false);
+        if (compactLayout) {
+            cell.setOrientation(LinearLayout.VERTICAL);
+            load.setMinHeight(dp(36));
+            load.setMinimumHeight(dp(36));
+            load.setPadding(dp(5), dp(2), dp(5), dp(2));
+            save.setMinHeight(dp(32));
+            save.setMinimumHeight(dp(32));
+            cell.addView(load, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(2)));
+            cell.addView(save, new LinearLayout.LayoutParams(-1, dp(32)));
+        } else {
+            cell.setOrientation(LinearLayout.HORIZONTAL);
+            cell.setGravity(Gravity.CENTER_VERTICAL);
+            load.setMinHeight(dp(36));
+            load.setMinimumHeight(dp(36));
+            load.setPadding(dp(6), dp(2), dp(6), dp(2));
+            save.setMinHeight(dp(36));
+            save.setMinimumHeight(dp(36));
+            cell.addView(load, margins(new LinearLayout.LayoutParams(0, -1, 1), 0, 0, dp(2), 0));
+            cell.addView(save, new LinearLayout.LayoutParams(dp(62), -1));
+        }
+        grid.addView(cell, margins(new LinearLayout.LayoutParams(0, -1, 1), dp(2), dp(2), dp(2), dp(2)));
+    }
+
+    void chipLabel(Button button, String title, String hint, boolean selected) {
+        styleChipButton(button, selected);
+        SpannableStringBuilder label = new SpannableStringBuilder((selected ? "✓ " : "") + title);
+        int end = label.length();
+        label.setSpan(new StyleSpan(Typeface.BOLD), 0, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.setSpan(new AbsoluteSizeSpan(compactLayout ? 12 : 13, true), 0, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.append("\n").append(hint);
+        label.setSpan(new AbsoluteSizeSpan(10, true), end + 1, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        int hintColor = ("탐지됨".equals(hint) || "기본".equals(hint)) ? DanpungColors.EMERALD
+                : "미탐지".equals(hint) ? DanpungColors.AMBER : DanpungColors.TEXT_MUTED;
+        label.setSpan(new ForegroundColorSpan(hintColor), end + 1, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        button.setText(label);
+    }
+
+    void stylePrimaryAction(Button btn, boolean active) {
+        if (!active) {
+            styleChipButton(btn, false);
+        } else {
+            btn.setTypeface(Typeface.DEFAULT_BOLD);
+            btn.setTextColor(buttonText(0xffffffff));
+            GradientDrawable gradient = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[] {DanpungColors.MAPLE_DEEP, DanpungColors.MAPLE});
+            gradient.setCornerRadius(dp(8));
+            btn.setBackground(buttonBackground(gradient, shape(DanpungColors.MAPLE_DEEP, dp(8))));
+        }
+        if (cpEditor != null && tabs[CARPLAY_TAB] != null && navNotes[CARPLAY_TAB] != null) {
+            navText(CARPLAY_TAB, navNotes[CARPLAY_TAB]);
+        }
+    }
+
+    private void styleDangerAction(Button button) {
+        Drawable border = DanpungIcons.cardSurface(density(), DanpungColors.CARD, DanpungColors.CRIMSON, 8f, true);
+        button.setBackground(buttonBackground(border, shape(DanpungColors.CARD_PRESSED, dp(8))));
+        button.setTextColor(buttonText(DanpungColors.CRIMSON));
+    }
+
+    private LinearLayout accentMetricTile(LinearLayout row, String label, int accentColor, TextView[] outValue) {
+        int cellH = compactLayout ? 34 : 42;
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER_VERTICAL);
+        cell.setBackground(DanpungIcons.leftAccentSurface(density(),
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, accentColor, 7f));
+        cell.setPadding(dp(9), dp(compactLayout ? 2 : 3), dp(6), dp(compactLayout ? 2 : 3));
+        cell.setMinimumHeight(dp(cellH));
+        TextView caption = text(label, 10);
+        caption.setTextSize(10f);
+        caption.setTextColor(DanpungColors.TEXT_MUTED);
+        caption.setSingleLine(true);
+        cell.addView(caption);
+        TextView value = text("확인 중", compactLayout ? 12 : 13);
+        value.setTypeface(Typeface.DEFAULT_BOLD);
+        value.setSingleLine(true);
+        value.setEllipsize(TextUtils.TruncateAt.END);
+        cell.addView(value);
+        row.addView(cell, margins(new LinearLayout.LayoutParams(0, -1, 1f), dp(2), dp(2), dp(2), dp(2)));
+        outValue[0] = value;
+        return cell;
+    }
+
+    void saveUserPreset(boolean carPlay, int slot, String value, boolean occupied) {
+        final String command = (carPlay ? "cpcc" : "cc") + "-preset-save " + slot + " " + value;
+        if (!occupied) { call(command); return; }
+        new AlertDialog.Builder(this).setMessage("내 프리셋 " + slot + "을 현재 편집값으로 덮어쓸까요?")
+                .setNegativeButton("취소", null).setPositiveButton("덮어쓰기", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) { call(command); }
+                }).show();
+    }
+
+    void editorPanel(LinearLayout parent, LinearLayout panel) {
+        parent.addView(panel, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(4), 0, 0));
+    }
+
+    void previewGrid(LinearLayout parent, LinearLayout[] cards, boolean compact) {
+        LinearLayout row = null;
+        for (int i = 0; i < cards.length; i++) {
+            if (veryCompactLayout) {
+                parent.addView(cards[i], margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(3), 0, dp(3)));
+                continue;
+            }
+            if (i % 2 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setBaselineAligned(false);
+                parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            }
+            row.addView(cards[i], margins(new LinearLayout.LayoutParams(0, -1, 1), dp(2), dp(2), dp(2), dp(2)));
+        }
+    }
+
+    int presetColumns() { return veryCompactLayout ? 1 : 3; }
+
+    void saveCarPlayLayout(int mask) {
+        call("cpcc-layout " + CpClimateLayout.wire(mask));
+    }
+
+    private void applyClimateDraft() {
+        if (!draftLayout.needsExpandPill(status.aaDpi(), displayProfile)) {
+            call("cc-layout " + draftLayout.toWireSpec());
+            return;
+        }
+        offerClimateBalance(true);
+    }
+
+    private void useClimateDraft(ClimateLayoutSpec next) {
+        draftLayout = next;
+        updateDraftDirty();
+        renderClimateLayoutEditor();
+    }
+
+    private String movedItems(List<String> from, List<String> to) {
+        List<String> labels = new ArrayList<String>();
+        for (String id : to) if (from.contains(id)) labels.add(ClimateLayoutSpec.info(id).shortLabel);
+        return labels.isEmpty() ? "없음" : TextUtils.join(", ", labels);
+    }
+
+    private void offerClimateBalance(final boolean save) {
+        final ClimateLayoutSpec original = draftLayout.copy();
+        final int dpi = !save && ccPreviewDpiOverride > 0 ? ccPreviewDpiOverride : status.aaDpi();
+        ClimateLayoutSpec current = original.balance(dpi, displayProfile, save);
+        final boolean over = current.needsExpandPill(dpi, displayProfile);
+        final int lower = over ? original.recommendedDpi(dpi, displayProfile) : 0;
+        final ClimateLayoutSpec proposal = lower > 0 ? original.balance(lower, displayProfile, true) : current;
+        String message = "운전석 항목은 왼쪽, 동승석 항목은 오른쪽에 둡니다.\n"
+                + "오른쪽 → 왼쪽   " + movedItems(original.right(), proposal.left()) + "\n"
+                + "왼쪽 → 오른쪽   " + movedItems(original.left(), proposal.right());
+        if (lower > 0) message += "\n현재 " + dpi + " DPI에서 공간이 부족합니다. 권장 " + lower
+                + " DPI에서는 모두 들어갑니다. 미리보기 후 AA 화면 설정에서 DPI를 따로 저장하세요.";
+        else if (over) message += "\n160 DPI까지 확인해도 전체 항목이 들어가지 않습니다. "
+                + "항목을 유지한 채 초과가 가장 적은 배치를 미리봅니다.";
+        else message += "\n" + dpi + " DPI에서 양쪽 공간에 들어갈 것으로 예상됩니다.";
+        boolean saveFit = save && !over;
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("공조 레일 배치")
+                .setMessage(message).setPositiveButton(saveFit ? "옮겨서 저장" : "편집기에 미리보기",
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface dialog, int which) {
+                                if (lower > 0) ccPreviewDpiOverride = lower;
+                                useClimateDraft(proposal);
+                                if (save && !over) call("cc-layout " + proposal.toWireSpec());
+                            }
+                        }).setNegativeButton("취소", null);
+        if (save) dialog.setNeutralButton("원래대로 저장", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface dialog, int which) {
+                call("cc-layout " + original.toWireSpec());
+            }
+        });
+        dialog.show();
+    }
+
+    private void updateDraftDirty() {
+        ClimateLayoutSpec applied = ClimateLayoutSpec.parseOrDefault(lastAppliedCcLayout);
+        draftDirty = !draftLayout.equals(applied);
+        refreshAutoTabNote();
+    }
+
+    private boolean climateLayoutInteractive(boolean bridgeIdle) {
+        boolean aa61 = "6.1".equals(status.get("aa_version", "6.1"));
+        return bridgeIdle && statusValid && aa61 && status.on("aa_climate");
+    }
+
+    private void applyClimateLayoutEnabled(boolean bridgeIdle) {
+        boolean ccOk = climateLayoutInteractive(bridgeIdle);
+        for (int i = 0; i < ccPresetButtons.length; i++) {
+            if (ccPresetButtons[i] != null) ccPresetButtons[i].setEnabled(ccOk);
+        }
+        if (ccFanStepperBtn != null) ccFanStepperBtn.setEnabled(ccOk);
+        if (ccFanCompactBtn != null) ccFanCompactBtn.setEnabled(ccOk);
+        for (Button button : ccArrangeButtons) if (button != null) button.setEnabled(ccOk && draftLayout.totalCount() > 0);
+        if (ccApplyButton != null) {
+            stylePrimaryAction(ccApplyButton, ccOk && draftDirty);
+            ccApplyButton.setEnabled(ccOk && draftDirty);
+        }
+        if (ccReloadButton != null) ccReloadButton.setEnabled(ccOk && draftDirty);
+        if (aaSlots != null) aaSlots.update(status, ccOk);
+        for (int i = 0; i < ccDynamicButtons.size(); i++) {
+            ccDynamicButtons.get(i).setEnabled(ccOk && ccDynamicBaseEnabled.get(i).booleanValue());
+        }
+    }
+
+    private void renderClimateLayoutEditor() {
+        if (ccPreview == null || ccLeftList == null || ccRightList == null || ccPoolList == null) return;
+        ccDynamicButtons.clear();
+        ccDynamicBaseEnabled.clear();
+        int savedDpi = statusValid ? status.aaDpi() : 216;
+        int dpi = ccPreviewDpiOverride > 0 ? ccPreviewDpiOverride : savedDpi;
+        int seatC = aaSeatDraftInit ? draftAaSeatC : (statusValid ? status.number("aa_seat_c", 18) : 18);
+        ClimateLayoutSpec.RailMetrics leftM = draftLayout.computeRail(true, dpi, displayProfile);
+        ClimateLayoutSpec.RailMetrics rightM = draftLayout.computeRail(false, dpi, displayProfile);
+
+        // 3-State layout status: Draft (unsaved) / Saved (next AA reconnect) / Live AA session
+        String draftText = status.ccLayoutDraftLine(draftLayout, draftDirty);
+        if (draftText.length() > 0) {
+            ccStateDraftLine.setText(draftText);
+            ccStateDraftLine.setVisibility(View.VISIBLE);
+        } else {
+            ccStateDraftLine.setVisibility(View.GONE);
+        }
+        ccStateSavedLine.setText(status.ccLayoutSavedLine(statusValid));
+        boolean liveSession = statusValid && status.hasLiveAaClimateSession();
+        boolean liveMatches = liveSession && status.liveAaClimateMatchesSaved();
+        ccStateSavedLine.setTextColor(!statusValid ? DanpungColors.TEXT_MUTED
+                : liveMatches ? DanpungColors.TEXT : DanpungColors.SKY);
+        ccStateLiveLine.setText(status.ccLayoutLiveLine(statusValid));
+        ccStateLiveLine.setTextColor(!statusValid ? DanpungColors.TEXT_MUTED
+                : liveMatches ? DanpungColors.EMERALD
+                : liveSession ? DanpungColors.AMBER : DanpungColors.TEXT_MUTED);
+        updateCcToggleLabel();
+
+        // Preset & fan style highlight
+        int matched = draftLayout.matchedPreset();
+        for (int i = 0; i < ccPresetButtons.length; i++) {
+            boolean active = ClimateLayoutSpec.UI_PRESETS[i].id == matched;
+            chipLabel(ccPresetButtons[i], AA_PRESET_NAMES[i], AA_PRESET_HINTS[i], active);
+        }
+        styleSegmentButton(ccFanStepperBtn, !draftLayout.isCompactFan());
+        styleSegmentButton(ccFanCompactBtn, draftLayout.isCompactFan());
+
+        // Preview DPI chips highlight
+        for (int i = 0; i < ccPreviewDpiButtons.length; i++) {
+            if (ccPreviewDpiButtons[i] == null) continue;
+            if (i == 0) ccPreviewDpiButtons[i].setText("저장(" + savedDpi + ")");
+            styleSegmentButton(ccPreviewDpiButtons[i], ccPreviewDpiOverride == PREVIEW_DPI_VALUES[i]);
+        }
+
+        // Meter, left-rail warning & Live Preview
+        boolean leftOverflow = leftM.overflowCount > 0;
+        boolean overflow = leftOverflow || rightM.overflowCount > 0;
+        StringBuilder meter = new StringBuilder();
+        meter.append(displayProfile.resolutionBadge(dpi));
+        if (ccPreviewDpiOverride > 0 && ccPreviewDpiOverride != savedDpi) {
+            meter.append(" [미리보기 · 저장 ").append(savedDpi).append("]");
+        }
+        meter.append("\n좌 ").append(leftM.visibleUsedDp).append("/").append(leftM.usableDp)
+                .append("dp (").append(leftM.visibleCount).append("/").append(leftM.drawnCount()).append(")")
+                .append(" · 우 ").append(rightM.visibleUsedDp).append("/").append(rightM.usableDp)
+                .append("dp (").append(rightM.visibleCount).append("/").append(rightM.drawnCount()).append(")")
+                .append(rightM.expandPill ? " · 더보기 예상" : " · 공간 충분");
+        int meterColor = leftOverflow ? DanpungColors.CRIMSON
+                : overflow ? DanpungColors.AMBER : DanpungColors.EMERALD;
+        ccMeterLine.setText(meter.toString());
+        ccMeterLine.setTextColor(meterColor);
+        ccMeterLine.setBackground(DanpungIcons.leftAccentSurface(density(),
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, meterColor, 7f));
+
+        if (overflow) {
+            ccLeftWarnLine.setText("공간 초과 시 일부 항목이 반대편·더보기로 이동합니다. 순서 조정 또는 낮은 DPI를 확인하세요.");
+            ccLeftWarnLine.setVisibility(View.VISIBLE);
+        } else {
+            ccLeftWarnLine.setVisibility(View.GONE);
+        }
+        ccPreview.update(draftLayout, dpi, seatC, displayProfile, compactLayout, viewportHeightDp);
+
+        // Rail Headers
+        ccLeftHeader.setText("왼쪽 운전석 · " + railSpace(leftM));
+        ccRightHeader.setText("오른쪽 조수석 · " + railSpace(rightM)
+                + (rightM.expandPill ? " · +더보기" : ""));
+        List<ClimateLayoutSpec.WidgetInfo> pool = draftLayout.pool();
+        ccPoolHeader.setText("미배치 위젯 보관함 (" + pool.size() + "개)");
+
+        boolean ccOk = climateLayoutInteractive(!controlsLocked);
+        populateRailList(ccLeftList, true, leftM, ccOk);
+        populateRailList(ccRightList, false, rightM, ccOk);
+        populatePoolList(ccPoolList, pool, ccOk);
+        applyClimateLayoutEnabled(!controlsLocked);
+    }
+
+    private static String railSpace(ClimateLayoutSpec.RailMetrics m) {
+        return m.totalDp + "/" + m.usableDp + "dp (여유 " + m.freeIconSlots() + "칸)";
+    }
+
+    void styleChipButton(Button btn, boolean active) {
+        if (btn == null) return;
+        float d = density();
+        if (active) {
+            btn.setBackground(buttonBackground(
+                    DanpungIcons.cardSurface(d, DanpungColors.SELECTED, DanpungColors.MAPLE, 8f, true),
+                    shape(DanpungColors.CARD_PRESSED, dp(8))));
+            btn.setTextColor(buttonText(DanpungColors.TEXT));
+            btn.setTypeface(Typeface.DEFAULT_BOLD);
+        } else {
+            btn.setBackground(buttonBackground(
+                    DanpungIcons.cardSurface(d, DanpungColors.CARD, DanpungColors.RULE, 8f, true),
+                    shape(DanpungColors.CARD_PRESSED, dp(8))));
+            btn.setTextColor(buttonText(DanpungColors.TEXT_SOFT));
+            btn.setTypeface(Typeface.DEFAULT);
+        }
+    }
+
+    private void populateRailList(LinearLayout container, final boolean driverLeft, ClimateLayoutSpec.RailMetrics metrics, boolean ccOk) {
+        container.removeAllViews();
+        if (metrics.items.isEmpty()) {
+            TextView empty = text("비어 있음 — 보관함에서 +좌/+우로 추가", 11);
+            empty.setTextColor(DanpungColors.TEXT_MUTED);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(4), dp(8), dp(4), dp(8));
+            container.addView(empty);
+            return;
+        }
+        int total = metrics.items.size();
+        for (int i = 0; i < total; i++) {
+            final int idx = i;
+            ClimateLayoutSpec.PlacedItem item = metrics.items.get(i);
+            ClimateLayoutSpec.WidgetInfo info = ClimateLayoutSpec.info(item.id);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            GradientDrawable rowBg = shape(DanpungColors.CARD, dp(6));
+            rowBg.setStroke(dp(1), item.fits ? DanpungColors.RULE : DanpungColors.CRIMSON);
+            row.setBackground(rowBg);
+            row.setPadding(dp(5), dp(3), dp(3), dp(3));
+
+            LinearLayout labels = new LinearLayout(this);
+            labels.setOrientation(LinearLayout.VERTICAL);
+            TextView main = text((i + 1) + ". " + (info != null ? info.shortLabel : item.id), 11);
+            main.setTextSize(compactLayout ? 11f : 11.5f);
+            main.setTypeface(Typeface.DEFAULT_BOLD);
+            main.setSingleLine(true);
+            main.setEllipsize(TextUtils.TruncateAt.END);
+            main.setTextColor(item.fits ? DanpungColors.TEXT : DanpungColors.TEXT_SOFT);
+            labels.addView(main);
+            String subText = item.dp == 0 ? "레일 미표시 · 상태 연동"
+                    : item.dp + "dp · 누적 " + item.cumulativeDp + "dp" + (item.fits ? "" : " (초과)");
+            TextView sub = text(subText, 10);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            sub.setTextColor(item.fits ? DanpungColors.TEXT_MUTED : (driverLeft ? DanpungColors.CRIMSON : DanpungColors.AMBER));
+            labels.addView(sub);
+            row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+
+            row.addView(miniIconAction(DanpungIcons.ICON_ARROW_UP, "위로 이동", i > 0, ccOk, false, new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if (!climateLayoutInteractive(!controlsLocked)) return;
+                    if (draftLayout.moveUp(driverLeft, idx)) {
+                        updateDraftDirty();
+                        renderClimateLayoutEditor();
+                    }
+                }
+            }));
+            row.addView(miniIconAction(DanpungIcons.ICON_ARROW_DOWN, "아래로 이동", i < total - 1, ccOk, false, new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if (!climateLayoutInteractive(!controlsLocked)) return;
+                    if (draftLayout.moveDown(driverLeft, idx)) {
+                        updateDraftDirty();
+                        renderClimateLayoutEditor();
+                    }
+                }
+            }));
+            row.addView(miniIconAction(DanpungIcons.ICON_SWAP_HORIZ, "반대편 레일로 이동", true, ccOk, false, new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if (!climateLayoutInteractive(!controlsLocked)) return;
+                    if (draftLayout.swapRail(driverLeft, idx)) {
+                        updateDraftDirty();
+                        renderClimateLayoutEditor();
+                    }
+                }
+            }));
+            row.addView(miniIconAction(DanpungIcons.ICON_CLOSE, "레일에서 제거", draftLayout.canRemove(driverLeft, idx), ccOk, true, new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if (!climateLayoutInteractive(!controlsLocked)) return;
+                    if (draftLayout.remove(driverLeft, idx)) {
+                        updateDraftDirty();
+                        renderClimateLayoutEditor();
+                    }
+                }
+            }));
+            container.addView(row, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(2), 0, dp(2)));
+        }
+    }
+
+    private void populatePoolList(LinearLayout container, List<ClimateLayoutSpec.WidgetInfo> pool, boolean ccOk) {
+        container.removeAllViews();
+        if (pool.isEmpty()) {
+            TextView empty = text("모든 위젯이 배치되었습니다.", 11);
+            empty.setTextColor(DanpungColors.TEXT_MUTED);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(4), dp(8), dp(4), dp(8));
+            container.addView(empty);
+            return;
+        }
+        boolean twoColPool = compactLayout && !veryCompactLayout;
+        LinearLayout pairRow = null;
+        for (int i = 0; i < pool.size(); i++) {
+            final ClimateLayoutSpec.WidgetInfo info = pool.get(i);
+            String conflict = draftLayout.conflictReason(info.id);
+            boolean canAdd = conflict == null;
+            int itemDp = ClimateLayoutSpec.itemDp(info.id, draftLayout.isCompactFan());
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackground(outline(DanpungColors.CARD));
+            row.setPadding(dp(5), dp(3), dp(3), dp(3));
+
+            LinearLayout labels = new LinearLayout(this);
+            labels.setOrientation(LinearLayout.VERTICAL);
+            TextView main = text(info.shortLabel + " (" + itemDp + "dp)", 11);
+            main.setTextSize(compactLayout ? 11f : 11.5f);
+            main.setTypeface(Typeface.DEFAULT_BOLD);
+            main.setSingleLine(true);
+            main.setEllipsize(TextUtils.TruncateAt.END);
+            main.setTextColor(canAdd ? DanpungColors.TEXT : DanpungColors.TEXT_DIM);
+            labels.addView(main);
+            TextView sub = text(canAdd ? (info.areaLabel + " · " + info.badge) : conflict, 10);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            sub.setTextColor(canAdd ? DanpungColors.TEXT_MUTED : DanpungColors.AMBER);
+            labels.addView(sub);
+            row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+
+            row.addView(miniAction("+좌", canAdd, ccOk, false, new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if (!climateLayoutInteractive(!controlsLocked)) return;
+                    if (draftLayout.addToRail(true, info.id)) {
+                        updateDraftDirty();
+                        renderClimateLayoutEditor();
+                    }
+                }
+            }));
+            row.addView(miniAction("+우", canAdd, ccOk, false, new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if (!climateLayoutInteractive(!controlsLocked)) return;
+                    if (draftLayout.addToRail(false, info.id)) {
+                        updateDraftDirty();
+                        renderClimateLayoutEditor();
+                    }
+                }
+            }));
+            if (twoColPool) {
+                if (i % 2 == 0) {
+                    pairRow = new LinearLayout(this);
+                    pairRow.setOrientation(LinearLayout.HORIZONTAL);
+                    pairRow.setBaselineAligned(false);
+                    container.addView(pairRow, new LinearLayout.LayoutParams(-1, -2));
+                }
+                pairRow.addView(row, margins(new LinearLayout.LayoutParams(0, -1, 1),
+                        i % 2 == 0 ? 0 : dp(2), dp(2), i % 2 == 0 ? dp(2) : 0, dp(2)));
+            } else {
+                container.addView(row, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(2), 0, dp(2)));
+            }
+        }
+        if (twoColPool && pairRow != null && pool.size() % 2 == 1) {
+            pairRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        }
+    }
+
+    private Button miniIconAction(int iconId, String contentDesc, boolean baseEnabled, boolean ccOk,
+            boolean danger, View.OnClickListener listener) {
+        int boxDp = compactLayout ? 28 : 30;
+        int iconColor = danger ? DanpungColors.CRIMSON : DanpungColors.TEXT_SOFT;
+        int borderColor = danger ? DanpungColors.CRIMSON : DanpungColors.RULE;
+        Button b = iconOnlyButton(iconId, 14, boxDp, iconColor, contentDesc, DanpungColors.PANE, borderColor, 6f, listener);
+        b.setEnabled(ccOk && baseEnabled);
+        ccDynamicButtons.add(b);
+        ccDynamicBaseEnabled.add(Boolean.valueOf(baseEnabled));
+        int boxPx = dp(boxDp);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(boxPx, boxPx);
+        lp.setMargins(dp(1), 0, dp(1), 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private Button miniAction(String label, boolean baseEnabled, boolean ccOk, boolean danger, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(11);
+        b.setGravity(Gravity.CENTER);
+        b.setSingleLine(true);
+        b.setTextColor(buttonText(danger ? DanpungColors.CRIMSON : DanpungColors.TEXT));
+        b.setBackground(buttonBackground(outline(DanpungColors.PANE), shape(DanpungColors.CARD_PRESSED, dp(6))));
+        b.setPadding(dp(4), 0, dp(4), 0);
+        int touchSize = dp(compactLayout ? 28 : 30);
+        b.setMinWidth(touchSize);
+        b.setMinimumWidth(touchSize);
+        b.setMinHeight(touchSize);
+        b.setMinimumHeight(touchSize);
+        b.setEnabled(ccOk && baseEnabled);
+        b.setOnClickListener(listener);
+        ccDynamicButtons.add(b);
+        ccDynamicBaseEnabled.add(Boolean.valueOf(baseEnabled));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, touchSize);
+        lp.setMargins(dp(1), 0, dp(1), 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void managePage(LinearLayout page) {
+        pageTitle(page, TABS[MANAGE_TAB], "상시 기록, 기본값 복원, 미저장 삭제 및 개발 모드 전환");
+        LinearLayout settings = createSectionCard("관리 상태");
+        optionLine = text("상태 확인 중", compactLayout ? 11 : 12);
+        optionLine.setTextSize(compactLayout ? 11.5f : 12.5f);
+        optionLine.setTextColor(DanpungColors.TEXT_SOFT);
+        optionLine.setBackground(DanpungIcons.leftAccentSurface(density(),
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, DanpungColors.SKY, 7f));
+        optionLine.setPadding(dp(9), dp(5), dp(8), dp(5));
+        settings.addView(optionLine, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(1), 0, dp(4)));
+        logToggle = fromStatus(toggle("상시 기록", "set log ", "log"));
+        settings.addView(logToggle, weighted(36, true));
+        if (!compactLayout) settings.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
+        note(settings, "상시 기록을 켜면 주행 중 차선·연결 이벤트를 자동 저장합니다.");
+
+        LinearLayout restore = createSectionCard("기록 삭제 및 설정 복원");
+        Button defaultsBtn = button("기본값 복원", confirm("AA와 CarPlay의 적용 배치를 기본값으로 되돌릴까요? 내 프리셋은 모두 보존됩니다.", "defaults"));
+        manageErase = fromStatus(button("미저장 기록 삭제", confirm("저장하지 않은 기록을 지울까요? 되돌릴 수 없습니다.", "erase-unsaved")));
+        styleDangerAction(manageErase);
+        jobActions.addAll(Arrays.asList(logToggle, defaultsBtn, manageErase));
+        int btnH = compactLayout ? 34 : 36;
+        restore.addView(adaptiveButtons(Arrays.asList(defaultsBtn, manageErase), 2, btnH));
+        note(restore, "기본값 복원 시 내 프리셋(1~3)은 유지됩니다.");
+        twoColumnRow(page, settings, 46, restore, 54);
+
+        LinearLayout developer = developerCard(page, "개발 모드");
+        devEnable = button("USB에서 개발 모드 켜기", confirm("USB 최상위의 DANPUNG-DEV.ini를 확인해 개발 모드를 켤까요? "
+                + "패턴 시험과 시나리오 탭이 열립니다.", "dev-from-usb"));
+        devEnable.setVisibility(View.GONE);
+        releaseSwitch = button("배포판으로 전환", confirm("배포판으로 전환할까요? 패턴 시험과 시나리오 탭을 더 쓰지 않습니다. "
+                + "다시 켜려면 DANPUNG-DEV.ini가 든 USB를 꽂고 [USB에서 개발 모드 켜기]를 누르세요.", "dev-off"));
+        releaseSwitch.setVisibility(View.GONE);
+        jobActions.addAll(Arrays.asList(devEnable, releaseSwitch));
+
+        developer.addView(devEnable, weighted(btnH, true));
+        developer.addView(releaseSwitch, weighted(btnH, true));
+    }
+
+    /** Live during any call, on the marks' bridge: a press keeps its time, and DCore ctl takes no lock for it. */
+    private void scenarioPage(LinearLayout page) {
+        pageTitle(page, TABS[SCENARIO_TAB], "개발판 전용 · 시험지 순서대로 AA·CarPlay 전환 기록");
+        LinearLayout scenario = developerCard(page, "시나리오 기록");
+        scenarioLine = text("시나리오 확인 중", compactLayout ? 14 : 15);
+        scenarioLine.setTypeface(Typeface.DEFAULT_BOLD);
+        scenarioLine.setPadding(0, dp(2), 0, dp(1));
+        scenario.addView(scenarioLine);
+        scenarioDetail = text("", compactLayout ? 12 : 13);
+        scenarioDetail.setTextColor(DanpungColors.TEXT_SOFT);
+        scenario.addView(scenarioDetail);
+        List<Button> controls = new ArrayList<Button>(4);
+        scenarioStartButton = plainButton("시작", new View.OnClickListener() {
+            @Override public void onClick(View view) { scenarioStart(); }
+        });
+        controls.add(scenarioStartButton);
+        controls.add(plainButton("성공", new View.OnClickListener() {
+            @Override public void onClick(View view) { scenarioEnd(1); }
+        }));
+        controls.add(plainButton("실패", new View.OnClickListener() {
+            @Override public void onClick(View view) { scenarioEnd(2); }
+        }));
+        controls.add(plainButton("다음", new View.OnClickListener() {
+            @Override public void onClick(View view) { scenarioNext(); }
+        }));
+        scenario.addView(adaptiveButtons(controls, veryCompactLayout ? 2 : 4, compactLayout ? 36 : 38));
+        note(scenario, "조작 전 [시작], 종료 후 [성공]/[실패]를 누르면 다음 번호로 넘어갑니다.");
+        LinearLayout pairRow = null;
+        for (int i = 0; i < scenarioRows.length; i++) {
+            final int number = i + 1;
+            scenarioRows[i] = plainButton(number + ". " + Scenarios.title(number), new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    scenarioChosen = number;
+                    renderScenario();
+                }
+            });
+            scenarioRows[i].setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+            scenarioRows[i].setTextSize(compactLayout ? 12.5f : 13f);
+            scenarioRows[i].setSingleLine(true);
+            scenarioRows[i].setEllipsize(TextUtils.TruncateAt.END);
+            scenarioRows[i].setMinHeight(dp(36));
+            scenarioRows[i].setMinimumHeight(dp(36));
+            if (compactLayout) {
+                scenario.addView(scenarioRows[i], weighted(36, true));
+            } else {
+                if (i % 2 == 0) {
+                    pairRow = new LinearLayout(this);
+                    pairRow.setOrientation(LinearLayout.HORIZONTAL);
+                    pairRow.setBaselineAligned(false);
+                    scenario.addView(pairRow, new LinearLayout.LayoutParams(-1, -2));
+                }
+                pairRow.addView(scenarioRows[i], weighted(36));
+            }
+        }
+        if (!compactLayout && pairRow != null && scenarioRows.length % 2 == 1) {
+            pairRow.addView(new View(this), weighted(36));
+        }
+    }
+
+    /** 정보: licence, fork notice and credits from About, plus the build DCore ctl reports. Sends nothing. */
+    private void aboutPage(LinearLayout page) {
+        pageTitle(page, About.TITLE, "빌드 정보, 이용허락(GPL-3.0) 및 오픈소스 크레디트");
+        LinearLayout buildCard = sectionCard(page, "빌드 및 복구 안내");
+        aboutBuild = text("빌드 확인 중", compactLayout ? 13 : 14);
+        aboutBuild.setTypeface(Typeface.DEFAULT_BOLD);
+        aboutBuild.setTextColor(DanpungColors.AMBER);
+        aboutBuild.setBackground(DanpungIcons.leftAccentSurface(density(),
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, DanpungColors.AMBER, 7f));
+        aboutBuild.setPadding(dp(9), dp(5), dp(8), dp(5));
+        buildCard.addView(aboutBuild, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(1), 0, dp(3)));
+        note(buildCard, "관리 앱 " + About.VERSION + " (v" + About.VERSION_CODE + ")");
+        TextView guide = text(About.INSTALL_GUIDE, 12);
+        guide.setTextSize(11.5f);
+        guide.setTextIsSelectable(true);
+        guide.setTextColor(DanpungColors.TEXT_SOFT);
+        guide.setPadding(0, dp(2), 0, 0);
+        buildCard.addView(guide);
+
+        LinearLayout legal = sectionCard(page, "라이선스 및 크레디트");
+        TextView licence = text(About.LICENCE, 12);
+        licence.setTextSize(11.5f);
+        licence.setTextIsSelectable(true);
+        licence.setTextColor(DanpungColors.TEXT_SOFT);
+        legal.addView(licence);
+        TextView fork = text(About.FORK, 12);
+        fork.setTextSize(11.5f);
+        fork.setTextIsSelectable(true);
+        fork.setTextColor(DanpungColors.TEXT_SOFT);
+        fork.setPadding(0, dp(4), 0, 0);
+        legal.addView(fork);
+
+        subHeading(legal, "크레디트");
+        LinearLayout creditRow = null;
+        for (int i = 0; i < About.CREDITS.length; i++) {
+            TextView item = text("· " + About.CREDITS[i], 11);
+            item.setTextIsSelectable(true);
+            item.setTextColor(DanpungColors.TEXT_SOFT);
+            item.setBackground(shape(DanpungColors.CARD_SUBTLE, dp(6)));
+            item.setPadding(dp(6), dp(4), dp(6), dp(4));
+            if (compactLayout) {
+                legal.addView(item, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(2), 0, dp(2)));
+            } else {
+                if (i % 2 == 0) {
+                    creditRow = new LinearLayout(this);
+                    creditRow.setOrientation(LinearLayout.HORIZONTAL);
+                    creditRow.setBaselineAligned(false);
+                    legal.addView(creditRow, new LinearLayout.LayoutParams(-1, -2));
+                }
+                creditRow.addView(item, margins(new LinearLayout.LayoutParams(0, -1, 1),
+                        i % 2 == 0 ? 0 : dp(3), dp(2), i % 2 == 0 ? dp(3) : 0, dp(2)));
+            }
+        }
+        if (!compactLayout && creditRow != null && About.CREDITS.length % 2 == 1) {
+            creditRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        }
+
+        TextView runtime = text(About.RUNTIME, 12);
+        runtime.setTextSize(11.5f);
+        runtime.setTextIsSelectable(true);
+        runtime.setTextColor(DanpungColors.TEXT_MUTED);
+        runtime.setPadding(0, dp(4), 0, 0);
+        legal.addView(runtime);
+        TextView unrelated = text(About.UNRELATED, 12);
+        unrelated.setTextSize(11.5f);
+        unrelated.setTextIsSelectable(true);
+        unrelated.setTextColor(DanpungColors.TEXT_MUTED);
+        unrelated.setPadding(0, dp(2), 0, 0);
+        legal.addView(unrelated);
+    }
+
+    /** Whether a run is going is DCore ctl's to say. Nothing is sent from a state it did not give. */
+    private boolean scenarioKnown() {
+        if (!statusValid) showResult("상태를 읽지 못했습니다. 기록 탭의 상태 확인을 누르세요.", true);
+        return statusValid;
+    }
+
+    private void scenarioStart() {
+        if (!scenarioKnown()) return;
+        if (status.scenarioActive()) {
+            showResult(status.scenario() + "번이 진행 중입니다. 성공이나 실패를 먼저 누르세요.");
+        } else {
+            final int shown = status.scenarioShown(scenarioChosen);
+            int save = status.saveDue(shown);
+            if (save == 0) {
+                mark("scenario " + shown + " 1 0");
+                return;
+            }
+            new AlertDialog.Builder(this).setMessage("시험지의 저장 " + save + " 차례입니다. " + shown + "번 전에 기록 탭에서 USB 저장을 합니다. "
+                    + "저장했으면 시작을 누르세요.")
+                .setNegativeButton("취소", null)
+                .setPositiveButton("시작", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) { mark("scenario " + shown + " 1 0"); }
+                }).show();
+        }
+    }
+
+    private void scenarioEnd(int result) {
+        if (!scenarioKnown()) return;
+        if (status.scenarioActive()) {
+            mark("scenario " + status.scenario() + " " + status.scenarioStep() + " " + result);
+        } else {
+            showResult("진행 중인 시나리오가 없습니다.");
+        }
+    }
+
+    private void scenarioNext() {
+        if (!scenarioKnown()) return;
+        if (status.scenarioActive()) {
+            String next = status.scenarioNext();
+            if (next != null) mark(next); else showResult("마지막 단계입니다. 성공이나 실패를 누르세요.");
+        } else {
+            scenarioChosen = Math.min(status.scenarioShown(scenarioChosen) + 1, Scenarios.count());
+            renderScenario();
+        }
+    }
+
+    /** DCore ctl requires a recording before accepting a scenario start. The press is lost to the answer, so age 0 is honest. */
+    private void scenarioConfirm(final String start) {
+        if (jobActive()) {
+            showResult("진행 중인 작업이 끝나면 시나리오 기록을 시작하세요.");
+            return;
+        }
+        new AlertDialog.Builder(this).setMessage("시나리오 기록을 시작합니다. 경로, 목적지, 기기 이름, 알림 내용, CP와 연결 로그가 저장될 수 있습니다. "
+                + "이 기록은 다른 사람과 공유하면 안 됩니다. 시험이 끝나면 기록 탭에서 종료하세요.")
+            .setNegativeButton("취소", null)
+            .setPositiveButton("실행", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface dialog, int which) {
+                    scenarioPending = start;
+                    call("scenario-arm");
+                }
+            }).show();
+    }
+
+    private View.OnClickListener confirm(final String question, final String action) {
+        return new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                new AlertDialog.Builder(MainActivity.this).setMessage(question).setNegativeButton("취소", null)
+                    .setPositiveButton("실행", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface dialog, int which) { call(action); }
+                    }).show();
+            }
+        };
+    }
+
+    /** Adaptive grid of action buttons: splits into rows of at most maxCols so narrow/4:3 displays never squish text. */
+    private Button settingChoice(String label, final String key, final String value) {
+        Button choice = fromStatus(button(label, new View.OnClickListener() {
+            @Override public void onClick(View view) { call("set " + key + " " + value); }
+        }));
+        choice.setSingleLine(true);
+        choice.setTextSize(compactLayout ? 12f : 12.5f);
+        choiceButtons.put(choice, new String[]{key, value});
+        return choice;
+    }
+
+    private LinearLayout choiceRow(String key, String[] labels, String[] values, int columns) {
+        List<Button> buttons = new ArrayList<Button>(values.length);
+        for (int i = 0; i < values.length; i++) buttons.add(settingChoice(labels[i], key, values[i]));
+        return segmentedTrack(buttons, columns);
+    }
+
+    private LinearLayout segmentedTrack(List<Button> buttons, int maxCols) {
+        int cols = Math.max(1, maxCols);
+        int innerH = dp(compactLayout ? 28 : 30);
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackground(DanpungIcons.wellSurface(density(), 8f));
+        outer.setPadding(dp(2), dp(2), dp(2), dp(2));
+        for (int start = 0; start < buttons.size(); start += cols) {
+            if (start > 0) {
+                View hDiv = new View(this);
+                hDiv.setBackgroundColor(DanpungColors.WELL_BORDER);
+                outer.addView(hDiv, margins(new LinearLayout.LayoutParams(-1, dp(1)), dp(2), dp(2), dp(2), dp(2)));
+            }
+            int end = Math.min(start + cols, buttons.size());
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBaselineAligned(false);
+            for (int i = start; i < end; i++) {
+                if (i > start) {
+                    View vDiv = new View(this);
+                    vDiv.setBackgroundColor(DanpungColors.WELL_BORDER);
+                    row.addView(vDiv, new LinearLayout.LayoutParams(dp(1), dp(compactLayout ? 16 : 18)));
+                }
+                Button btn = buttons.get(i);
+                btn.setSingleLine(true);
+                btn.setEllipsize(TextUtils.TruncateAt.END);
+                btn.setMinWidth(0);
+                btn.setMinimumWidth(0);
+                btn.setMinHeight(innerH);
+                btn.setMinimumHeight(innerH);
+                btn.setPadding(dp(3), 0, dp(3), 0);
+                styleSegmentButton(btn, false);
+                row.addView(btn, new LinearLayout.LayoutParams(0, innerH, 1f));
+            }
+            outer.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+        return outer;
+    }
+
+    private void styleSegmentButton(Button btn, boolean active) {
+        if (btn == null) return;
+        float d = density();
+        if (active) {
+            StateListDrawable states = new StateListDrawable();
+            states.addState(new int[] {-android.R.attr.state_enabled},
+                    DanpungIcons.cardSurface(d, DanpungColors.CARD_DISABLED, DanpungColors.RULE, 6.5f, false));
+            states.addState(new int[] {android.R.attr.state_pressed}, shape(DanpungColors.CARD_PRESSED, dp(6)));
+            states.addState(new int[0], DanpungIcons.activeSegmentSurface(d, 6.5f, DanpungColors.MAPLE));
+            btn.setBackground(states);
+            btn.setTextColor(buttonText(DanpungColors.TEXT));
+            btn.setTypeface(Typeface.DEFAULT_BOLD);
+        } else {
+            StateListDrawable states = new StateListDrawable();
+            states.addState(new int[] {-android.R.attr.state_enabled}, shape(DanpungColors.CLEAR, dp(6)));
+            states.addState(new int[] {android.R.attr.state_pressed}, shape(DanpungColors.CARD_PRESSED, dp(6)));
+            states.addState(new int[0], shape(DanpungColors.CLEAR, dp(6)));
+            btn.setBackground(states);
+            btn.setTextColor(buttonText(DanpungColors.TEXT_MUTED));
+            btn.setTypeface(Typeface.DEFAULT);
+        }
+    }
+
+    private LinearLayout stepperCapsule(Button minusBtn, TextView valueView, Button plusBtn) {
+        int boxDp = compactLayout ? 26 : 28;
+        int capsuleH = dp(compactLayout ? 30 : 32);
+        LinearLayout cap = new LinearLayout(this);
+        cap.setOrientation(LinearLayout.HORIZONTAL);
+        cap.setGravity(Gravity.CENTER_VERTICAL);
+        cap.setBaselineAligned(false);
+        cap.setBackground(DanpungIcons.wellSurface(density(), 7f));
+        cap.setPadding(dp(2), dp(2), dp(2), dp(2));
+        cap.setMinimumHeight(capsuleH);
+        cap.addView(minusBtn, new LinearLayout.LayoutParams(dp(boxDp), dp(boxDp)));
+        valueView.setTypeface(Typeface.DEFAULT_BOLD);
+        valueView.setTextSize(compactLayout ? 11.5f : 12.5f);
+        valueView.setGravity(Gravity.CENTER);
+        valueView.setSingleLine(true);
+        valueView.setMinWidth(dp(compactLayout ? 46 : 52));
+        valueView.setPadding(dp(3), 0, dp(3), 0);
+        cap.addView(valueView, new LinearLayout.LayoutParams(0, -2, 1f));
+        cap.addView(plusBtn, new LinearLayout.LayoutParams(dp(boxDp), dp(boxDp)));
+        return cap;
+    }
+
+    private Button iconOnlyButton(int iconId, int iconDp, int boxDp, int iconColor, String contentDesc,
+            int surfaceFill, int borderColor, float radiusDp, View.OnClickListener listener) {
+        int boxPx = dp(boxDp);
+        int iconPx = dp(iconDp);
+        float d = density();
+
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[] {-android.R.attr.state_enabled},
+                DanpungIcons.iconSurface(d, DanpungColors.CARD_DISABLED, DanpungColors.CLEAR,
+                        radiusDp, false, iconId, iconPx, DanpungColors.TEXT_DIM));
+        bg.addState(new int[] {android.R.attr.state_pressed},
+                DanpungIcons.iconSurface(d, DanpungColors.CARD_PRESSED, DanpungColors.CLEAR,
+                        radiusDp, false, iconId, iconPx, iconColor));
+        bg.addState(new int[0],
+                DanpungIcons.iconSurface(d, surfaceFill, borderColor,
+                        radiusDp, true, iconId, iconPx, iconColor));
+
+        Button btn = plainButton("", listener);
+        btn.setContentDescription(contentDesc);
+        btn.setPadding(0, 0, 0, 0);
+        btn.setMinWidth(boxPx);
+        btn.setMinimumWidth(boxPx);
+        btn.setMinHeight(boxPx);
+        btn.setMinimumHeight(boxPx);
+        btn.setBackground(bg);
+        return btn;
+    }
+
+    private StateListDrawable pillChipBackground(float d) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[] {-android.R.attr.state_enabled}, shape(DanpungColors.CARD_DISABLED, dp(15)));
+        states.addState(new int[] {android.R.attr.state_pressed}, shape(DanpungColors.CARD_PRESSED, dp(15)));
+        states.addState(new int[0], DanpungIcons.cardSurface(d, DanpungColors.CARD, DanpungColors.RULE, 15f, true));
+        return states;
+    }
+
+    /** Button whose [leading drawable + gap + single-line label] stays grouped and optically centered at any width. */
+    private static final class CenteredIconButton extends Button {
+        private final int minPadX;
+        private final int padY;
+        private boolean initialized;
+        private int opticalShiftX;
+
+        CenteredIconButton(Context context, int minPadX, int padY) {
+            super(context);
+            this.minPadX = minPadX;
+            this.padY = padY;
+            this.initialized = true;
+            setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+            setSingleLine(true);
+            setEllipsize(TextUtils.TruncateAt.END);
+            super.setPadding(minPadX, padY, minPadX, padY);
+        }
+
+        private void updateOpticalShift(int viewWidth) {
+            int nextShift = 0;
+            if (viewWidth > 0) {
+                Drawable[] cds = getCompoundDrawables();
+                Drawable left = cds != null && cds.length > 0 ? cds[0] : null;
+                int iconW = left != null ? Math.max(left.getIntrinsicWidth(), left.getBounds().width()) : 0;
+                int gap = iconW > 0 ? getCompoundDrawablePadding() : 0;
+                CharSequence cs = getText();
+                float textW = (cs != null && cs.length() > 0 && getPaint() != null)
+                        ? getPaint().measureText(cs, 0, cs.length()) : 0f;
+                int contentW = iconW + gap + (int) Math.ceil(textW);
+                int targetLeft = Math.max(minPadX, Math.round((viewWidth - contentW) * 0.5f));
+                nextShift = Math.max(0, targetLeft - getPaddingLeft());
+            }
+            if (nextShift != opticalShiftX) {
+                opticalShiftX = nextShift;
+                invalidate();
+            }
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (!initialized) return;
+            updateOpticalShift(w);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (opticalShiftX > 0) {
+                canvas.save();
+                canvas.translate(opticalShiftX, 0f);
+                super.onDraw(canvas);
+                canvas.restore();
+            } else {
+                super.onDraw(canvas);
+            }
+        }
+
+        @Override public void setText(CharSequence text, BufferType type) {
+            super.setText(text, type);
+            if (!initialized) return;
+            updateOpticalShift(getWidth());
+        }
+
+        @Override public void setTextSize(int unit, float size) {
+            super.setTextSize(unit, size);
+            if (!initialized) return;
+            updateOpticalShift(getWidth());
+        }
+
+        @Override public void setTypeface(Typeface tf) {
+            super.setTypeface(tf);
+            if (!initialized) return;
+            updateOpticalShift(getWidth());
+        }
+
+        @Override public void setTypeface(Typeface tf, int style) {
+            super.setTypeface(tf, style);
+            if (!initialized) return;
+            updateOpticalShift(getWidth());
+        }
+
+        @Override public void setCompoundDrawablesWithIntrinsicBounds(Drawable l, Drawable t, Drawable r, Drawable b) {
+            super.setCompoundDrawablesWithIntrinsicBounds(l, t, r, b);
+            if (!initialized) return;
+            updateOpticalShift(getWidth());
+        }
+
+        @Override public void setCompoundDrawablePadding(int pad) {
+            super.setCompoundDrawablePadding(pad);
+            if (!initialized) return;
+            updateOpticalShift(getWidth());
+        }
+
+        @Override public void setBackground(Drawable background) {
+            super.setBackground(background);
+            if (!initialized) return;
+            if (getPaddingLeft() != minPadX || getPaddingRight() != minPadX
+                    || getPaddingTop() != padY || getPaddingBottom() != padY) {
+                super.setPadding(minPadX, padY, minPadX, padY);
+            }
+            updateOpticalShift(getWidth());
+        }
+    }
+
+    private Button centeredIconButton(String label, int minPadX, int padY, boolean addToActions, View.OnClickListener listener) {
+        int h = compactLayout ? 32 : 34;
+        CenteredIconButton btn = new CenteredIconButton(this, minPadX, padY);
+        btn.setText(label);
+        btn.setTextSize(compactLayout ? 12f : 13f);
+        btn.setMinWidth(0);
+        btn.setMinimumWidth(0);
+        btn.setMinHeight(dp(h));
+        btn.setMinimumHeight(dp(h));
+        btn.setTextColor(buttonText(DanpungColors.TEXT));
+        btn.setBackground(buttonBackground(
+                DanpungIcons.cardSurface(density(), DanpungColors.CARD, DanpungColors.RULE, 8f, true),
+                shape(DanpungColors.CARD_PRESSED, dp(8))));
+        btn.setOnClickListener(listener);
+        if (addToActions) actions.add(btn);
+        return btn;
+    }
+
+    private Button commandButton(String label, final String action) {
+        Button control = button(label, new View.OnClickListener() {
+            @Override public void onClick(View view) { call(action); }
+        });
+        if (action.startsWith("pattern ")) jobActions.add(control);
+        return control;
+    }
+
+    private LinearLayout adaptiveRow(String[] labels, final String[] calls, int maxCols, int minHeightDp) {
+        List<Button> buttons = new ArrayList<Button>(labels.length);
+        for (int i = 0; i < labels.length; i++) {
+            Button btn = commandButton(labels[i], calls[i]);
+            btn.setSingleLine(true);
+            btn.setTextSize(compactLayout ? 11.5f : 12.5f);
+            btn.setPadding(dp(4), dp(2), dp(4), dp(2));
+            buttons.add(btn);
+        }
+        return adaptiveButtons(buttons, maxCols, minHeightDp);
+    }
+
+    LinearLayout adaptiveButtons(List<Button> buttons, int maxCols, int minHeightDp) {
+        int eff = minHeightDp >= 48 ? (compactLayout ? 36 : 38) : Math.max(28, minHeightDp);
+        int cols = Math.max(1, maxCols);
+        if (buttons.size() <= cols) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            line.setBaselineAligned(false);
+            for (int i = 0; i < buttons.size(); i++) {
+                Button btn = buttons.get(i);
+                btn.setMinWidth(0);
+                btn.setMinimumWidth(0);
+                btn.setMinHeight(dp(eff));
+                btn.setMinimumHeight(dp(eff));
+                line.addView(btn, weighted(eff, false));
+            }
+            return line;
+        }
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        for (int start = 0; start < buttons.size(); start += cols) {
+            int end = Math.min(start + cols, buttons.size());
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            line.setBaselineAligned(false);
+            for (int i = start; i < end; i++) {
+                Button btn = buttons.get(i);
+                btn.setMinWidth(0);
+                btn.setMinimumWidth(0);
+                btn.setMinHeight(dp(eff));
+                btn.setMinimumHeight(dp(eff));
+                line.addView(btn, weighted(eff, false));
+            }
+            grid.addView(line, new LinearLayout.LayoutParams(-1, -2));
+        }
+        return grid;
+    }
+
+    private Button button(String label, View.OnClickListener listener) {
+        Button button = plainButton(label, listener);
+        actions.add(button);
+        return button;
+    }
+
+    /** An on/off setting as a phone-style switch row: the label on the left, a SwitchDrawable (track and thumb) on the right. */
+    private Button toggle(final String label, final String prefix, final String key) {
+        Button row = button(label, new View.OnClickListener() {
+            @Override public void onClick(View view) { call(prefix + (toggleOn(key) ? "off" : "on")); }
+        });
+        int h = 36;
+        row.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+        row.setTextSize(compactLayout ? 13 : 13.5f);
+        row.setMinWidth(0);
+        row.setMinimumWidth(0);
+        row.setMinHeight(dp(h));
+        row.setMinimumHeight(dp(h));
+        row.setBackground(rowBackground());
+        row.setPadding(dp(10), dp(4), dp(8), dp(4));
+        SwitchDrawable look = new SwitchDrawable(dp(40), dp(22), dp(2));
+        row.setCompoundDrawablesWithIntrinsicBounds(null, null, look, null);
+        row.setCompoundDrawablePadding(dp(8));
+        row.setContentDescription(label + " 확인 중");
+        toggleRows.add(row);
+        toggleKeys.add(key);
+        toggleLooks.add(look);
+        return row;
+    }
+
+    private boolean toggleOn(String key) {
+        return "cp_climate_theme".equals(key) ? status.cpClimateThemeOn() : status.on(key);
+    }
+
+    private StateListDrawable rowBackground() {
+        return buttonBackground(
+                DanpungIcons.cardSurface(density(), DanpungColors.CARD, DanpungColors.RULE, 8f, true),
+                shape(DanpungColors.CARD_PRESSED, dp(8)));
+    }
+
+    private StateListDrawable buttonBackground(Drawable normal, Drawable pressed) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[] {-android.R.attr.state_enabled}, shape(DanpungColors.CARD_DISABLED, dp(8)));
+        states.addState(new int[] {android.R.attr.state_pressed}, pressed);
+        states.addState(new int[0], normal);
+        return states;
+    }
+
+    private ColorStateList buttonText(int color) {
+        return new ColorStateList(new int[][] {{-android.R.attr.state_enabled}, {}}, new int[] {DanpungColors.TEXT_DIM, color});
+    }
+
+    private GradientDrawable shape(int color, int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(radius);
+        return shape;
+    }
+
+    private GradientDrawable outline(int fill) {
+        GradientDrawable shape = shape(fill, dp(8));
+        shape.setStroke(dp(1), DanpungColors.RULE);
+        return shape;
+    }
+
+    private GradientDrawable console() {
+        GradientDrawable shape = shape(DanpungColors.CONSOLE, dp(7));
+        shape.setStroke(dp(1), DanpungColors.RULE);
+        return shape;
+    }
+
+    private View rule() {
+        View line = new View(this);
+        line.setBackgroundColor(DanpungColors.RULE);
+        return line;
+    }
+
+    void pageTitle(LinearLayout page, String title, String about) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(1), dp(2), dp(1));
+        TextView name = text(title, compactLayout ? 15 : 16);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setSingleLine(true);
+        row.addView(name);
+        if (about.length() > 0) {
+            TextView line = text(about, compactLayout ? 11 : 12);
+            line.setTextColor(DanpungColors.TEXT_MUTED);
+            line.setSingleLine(true);
+            line.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(line, margins(new LinearLayout.LayoutParams(0, -2, 1), dp(8), 0, 0, 0));
+        }
+        page.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(rule(), margins(new LinearLayout.LayoutParams(-1, dp(1)), 0, dp(3), 0, dp(3)));
+    }
+
+    void subHeading(LinearLayout page, String title) {
+        TextView view = text(title, compactLayout ? 12 : 13);
+        view.setTypeface(Typeface.DEFAULT_BOLD);
+        view.setTextColor(DanpungColors.AMBER);
+        view.setPadding(dp(2), dp(4), 0, dp(2));
+        page.addView(view);
+    }
+
+    void note(LinearLayout page, String value) {
+        TextView view = text(value, compactLayout ? 11 : 12);
+        if (!compactLayout) view.setTextSize(11.5f);
+        view.setTextColor(DanpungColors.TEXT_MUTED);
+        view.setLineSpacing(dp(1), 1.05f);
+        view.setPadding(dp(2), dp(1), dp(2), dp(2));
+        page.addView(view);
+    }
+
+    private TextView pill(int size, int maxWidth) {
+        boolean tag = size < 12;
+        TextView view = text("", size);
+        view.setGravity(Gravity.CENTER_VERTICAL);
+        view.setSingleLine(true);
+        view.setEllipsize(TextUtils.TruncateAt.END);
+        if (maxWidth > 0) view.setMaxWidth(maxWidth);
+        view.setCompoundDrawablePadding(dp(tag ? 4 : 5));
+        GradientDrawable shape = shape(DanpungColors.CLEAR, dp(tag ? 9 : 13));
+        shape.setStroke(dp(1), DanpungColors.RULE);
+        view.setBackground(shape);
+        view.setPadding(dp(tag ? 5 : 8), 0, dp(tag ? 7 : 10), 0);
+        return view;
+    }
+
+    private void pill(TextView view, String value, int color) {
+        pill(view, value, color, false, 8);
+    }
+
+    private void pill(TextView view, String value, int color, boolean glow, int dotDp) {
+        view.setCompoundDrawablesWithIntrinsicBounds(
+                DanpungIcons.dot(dp(dotDp), color, glow), null, null, null);
+        view.setText(value);
+        view.setTextColor(color == DanpungColors.TEXT_DIM ? DanpungColors.TEXT_SOFT : color);
+    }
+
+    private boolean isTabDirty(int index) {
+        if (index == COMMON_TAB) return arDraftDirty;
+        if (index == CARPLAY_TAB) return cpEditor != null && cpEditor.isDirty();
+        if (index == AUTO_TAB) return aaSeatDraftDirty || draftDirty;
+        return false;
+    }
+
+    private void refreshCommonTabNote() {
+        if (tabs[COMMON_TAB] == null) return;
+        if (statusValid) {
+            String base = status.on("ar_speed") ? "속도 연동" : "고정 " + savedArDistM + "m";
+            if (!arDraftDirty && !compactLayout) base = base + " · 팝업 " + onOff(status.on("media_auto_popup"));
+            navText(COMMON_TAB, base);
+        } else {
+            navText(COMMON_TAB, navNotes[COMMON_TAB]);
+        }
+    }
+
+    private void refreshAutoTabNote() {
+        if (tabs[AUTO_TAB] == null) return;
+        if (statusValid) {
+            boolean aa61 = "6.1".equals(status.get("aa_version", "6.1"));
+            navText(AUTO_TAB, status.get("aa_version", "?") + " · 공조 " + onOff(aa61 && status.on("aa_climate")));
+        } else {
+            navText(AUTO_TAB, navNotes[AUTO_TAB]);
+        }
+    }
+
+    private void navText(int index, String under) {
+        navNotes[index] = under;
+        boolean dirty = isTabDirty(index);
+        SpannableStringBuilder value = new SpannableStringBuilder(TABS[index]);
+        int titleEnd = value.length();
+        value.setSpan(new StyleSpan(Typeface.BOLD), 0, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (index == SCENARIO_TAB) {
+            value.append("  개발용");
+            value.setSpan(new RelativeSizeSpan(0.78f), titleEnd, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            value.setSpan(new ForegroundColorSpan(DanpungColors.AMBER), titleEnd, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        int subStart = value.length();
+        value.append("\n").append(under);
+        value.setSpan(new RelativeSizeSpan(0.78f), subStart, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        value.setSpan(new ForegroundColorSpan(index == shownPage ? DanpungColors.TEXT_SOFT : DanpungColors.TEXT_MUTED),
+                subStart, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (dirty) {
+            int badgeStart = value.length();
+            value.append(" · 미적용");
+            value.setSpan(new RelativeSizeSpan(0.78f), badgeStart, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            value.setSpan(new StyleSpan(Typeface.BOLD), badgeStart, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            value.setSpan(new ForegroundColorSpan(DanpungColors.AMBER), badgeStart, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        tabs[index].setText(value);
+    }
+
+    private static String onOff(boolean on) {
+        return on ? "켬" : "끔";
+    }
+
+    private void renderToggles() {
+        for (Map.Entry<Button, String[]> entry : choiceButtons.entrySet()) {
+            String[] option = entry.getValue();
+            boolean selected = statusValid && option[1].equals(status.get(option[0], ""));
+            entry.getKey().setSelected(selected);
+            styleSegmentButton(entry.getKey(), selected);
+        }
+        boolean aa61 = "6.1".equals(status.get("aa_version", "6.1"));
+        for (int i = 0; i < toggleRows.size(); i++) {
+            Button row = toggleRows.get(i);
+            String key = toggleKeys.get(i);
+            boolean on = toggleOn(key) && (!"aa_climate".equals(key) || aa61);
+            int state = statusValid ? (on ? SwitchDrawable.ON : SwitchDrawable.OFF) : SwitchDrawable.UNKNOWN;
+            toggleLooks.get(i).show(state, row.isEnabled());
+            row.setContentDescription(row.getText() + (state == SwitchDrawable.UNKNOWN ? " 확인 중" : on ? " 켜짐" : " 꺼짐"));
+        }
+    }
+
+    private Button fromStatus(Button button) {
+        needStatus.add(button);
+        button.setEnabled(false);
+        return button;
+    }
+
+    Button plainButton(String label, View.OnClickListener listener) {
+        int h = compactLayout ? 32 : 34;
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextSize(compactLayout ? 12f : 13f);
+        button.setSingleLine(false);
+        button.setGravity(Gravity.CENTER);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(dp(h));
+        button.setMinimumHeight(dp(h));
+        button.setTextColor(buttonText(DanpungColors.TEXT));
+        button.setBackground(buttonBackground(
+                DanpungIcons.cardSurface(density(), DanpungColors.CARD, DanpungColors.RULE, 8f, true),
+                shape(DanpungColors.CARD_PRESSED, dp(8))));
+        button.setPadding(dp(compactLayout ? 6 : 8), dp(2), dp(compactLayout ? 6 : 8), dp(2));
+        button.setOnClickListener(listener);
+        return button;
+    }
+
+    LinearLayout.LayoutParams weighted(int minHeightDp) {
+        return weighted(minHeightDp, false);
+    }
+
+    LinearLayout.LayoutParams weighted(int minHeightDp, boolean whole) {
+        LinearLayout.LayoutParams params = whole ? new LinearLayout.LayoutParams(-1, -2)
+                : new LinearLayout.LayoutParams(0, -2, 1);
+        return margins(params, dp(2), dp(2), dp(2), dp(2));
+    }
+
+    private LinearLayout.LayoutParams margins(LinearLayout.LayoutParams params, int left, int top, int right, int bottom) {
+        params.setMargins(left, top, right, bottom);
+        return params;
+    }
+
+    private float density() {
+        float d = getResources().getDisplayMetrics().density;
+        return d > 0f ? d : 1f;
+    }
+
+    private int dp(int value) {
+        return (int) (value * density() + 0.5f);
+    }
+
+    TextView text(String value, int size) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(DanpungColors.TEXT);
+        return view;
+    }
+
+    private void scrollNavToTab(final int index) {
+        if (navScroll == null) return;
+        navScroll.post(new Runnable() {
+            @Override public void run() {
+                if (navScroll == null || nav == null || shownPage != index) return;
+                if (index == RECORD_TAB) {
+                    navScroll.scrollTo(0, 0);
+                } else {
+                    View tab = tabs[index];
+                    if (tab.getVisibility() == View.VISIBLE) {
+                        navScroll.requestChildRectangleOnScreen(tab, new Rect(0, 0, tab.getWidth(), tab.getHeight()), true);
+                    }
+                }
+            }
+        });
+    }
+
+    private void onTabClicked(int index) {
+        boolean changed = shownPage != index;
+        show(index);
+        if (changed && statusValid && StatusModel.shouldFetchUnreadJob(index, status, jobAnswered, false)) {
+            suppressUnreadJobBanner = false;
+            if (!bridge.busy()) call("job-status");
+        }
+    }
+
+    private void show(int index) {
+        boolean changed = shownPage != index;
+        if (changed && pageScroll != null) pageScroll.scrollTo(0, 0);
+        shownPage = index;
+        if (index == DIAG_TAB && statusValid) renderDModules();
+        scrollNavToTab(index);
+        float d = density();
+        for (int i = 0; i < pages.length; i++) {
+            pages[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
+            boolean chosen = i == index;
+            tabs[i].setCompoundDrawablesWithIntrinsicBounds(
+                    DanpungIcons.navIcon(i, d, compactLayout, chosen), null,
+                    i == SCENARIO_TAB ? DanpungIcons.dot(dp(7), DanpungColors.AMBER, false) : null, null);
+            tabs[i].setCompoundDrawablePadding(dp(compactLayout ? 5 : 7));
+            Drawable normalBg = chosen
+                    ? DanpungIcons.cardSurface(d, DanpungColors.SELECTED, DanpungColors.RULE, 8f, true)
+                    : shape(DanpungColors.CLEAR, dp(8));
+            tabs[i].setBackground(buttonBackground(normalBg, shape(DanpungColors.CARD_PRESSED, dp(8))));
+            tabs[i].setTextColor(buttonText(chosen ? DanpungColors.TEXT : DanpungColors.TEXT_SOFT));
+            tabs[i].setPadding(dp(compactLayout ? 4 : 5), dp(2), dp(compactLayout ? 4 : 5), dp(2));
+            navText(i, navNotes[i]);
+        }
+        applyDisplayedResult(tabResultText[index], tabResultFault[index], tabResultComplete[index]);
+    }
+
+    private boolean alive() {
+        return !destroyed && !isFinishing();
+    }
+
+    private boolean jobActive() {
+        return watchingJob || (statusValid && status.jobRunning());
+    }
+
+    private static boolean conflictsWithJob(String action) {
+        return "start".equals(action) || "stop".equals(action) || "collect".equals(action) || "scenario-arm".equals(action)
+                || "erase-unsaved".equals(action) || action.startsWith("pattern ")
+                || action.startsWith("set log ") || "defaults".equals(action)
+                || "dev-from-usb".equals(action) || "dev-off".equals(action)
+                || action.startsWith("d-set ") || "d-reset".equals(action)
+                || action.startsWith("livepatch-safe ") || "livepatch-repair".equals(action);
+    }
+
+    private void submitBatch(final List<String> commands, final Bridge.BatchListener listener) {
+        // A read-only poll leaves draft controls usable. Preserve an Apply press until its reply.
+        if (bridge.busy()) {
+            batchAfterRead = new Runnable() {
+                @Override public void run() { submitBatch(commands, listener); }
+            };
+        } else if (!bridge.runBatch(commands, listener)) {
+            enable(true);
+            showResult("설정 명령을 적용할 수 없습니다.", true);
+        }
+    }
+
+    private void call(String action) {
+        if (jobActive() && conflictsWithJob(action)) return;
+        MAIN.removeCallbacks(retryState);
+        retryPending = false;
+        boolean read = "job-status".equals(action) || "job-read".equals(action) || "ui-state".equals(action);
+        if (!read) enable(false);
+        if (!bridge.run(action, finished)) {
+            if (!queue.contains(action)) queue.add(action);
+        }
+    }
+
+    private void mark(String action) {
+        if (action.equals(markSending) || marks.containsKey(action)) return;
+        sendMark(action, SystemClock.elapsedRealtime());
+    }
+
+    private void sendMark(String action, long pressed) {
+        if (markBridge.run(action + " " + StatusModel.markAge(SystemClock.elapsedRealtime() - pressed), marked)) {
+            markSending = action;
+            return;
+        }
+        marks.put(action, pressed);
+        showResult("표시 대기 " + marks.size() + "건");
+    }
+
+    private final Bridge.Listener marked = new Bridge.Listener() {
+        @Override public void finished(String action, int exitCode, String output) {
+            markSending = null;
+            StatusModel result = StatusModel.parse(output);
+            showResult(result.actionText(exitCode), exitCode != 0);
+            if (action.startsWith("scenario ")) {
+                if (exitCode == 0 && !result.on("scenario_need")) scenarioChosen = 0;
+                if (alive()) {
+                    if (result.on("scenario_need")) scenarioConfirm(action.substring(0, action.lastIndexOf(' ')));
+                    else call("ui-state");
+                }
+            }
+            if (marks.isEmpty()) return;
+            String oldest = marks.keySet().iterator().next();
+            sendMark(oldest, marks.remove(oldest));
+        }
+    };
+
+    private final Bridge.Listener stopped = new Bridge.Listener() {
+        @Override public void finished(String action, int exitCode, String output) {
+            showResult(StatusModel.parse(output).actionText(exitCode), exitCode != 0);
+            if (alive()) call("ui-state");
+        }
+    };
+
+    private final Bridge.Listener finished = new Bridge.Listener() {
+        @Override public void finished(String action, int exitCode, String output) {
+            StatusModel result = StatusModel.parse(output);
+            boolean willResetRecord = "ui-state".equals(action) && result.validState(exitCode)
+                    && relaunchResetTab && visible && !result.on("recording") && !result.jobRunning();
+            int effectiveTab = willResetRecord ? RECORD_TAB : shownPage;
+            boolean suppress = willResetRecord ? false : suppressUnreadJobBanner;
+            boolean allowUnread = "ui-state".equals(action)
+                    && StatusModel.shouldFetchUnreadJob(effectiveTab, result, jobAnswered, suppress);
+            String next = StatusModel.followUp(action, exitCode, result, jobAnswered, allowUnread);
+            String jobKind = "job-status".equals(action) ? resolveJobKind(result) : "";
+            if ("job-read".equals(next) && !"stop".equals(jobKind)) {
+                next = statusValid && status.jobRunning() ? "ui-state" : null;
+            }
+            handle(action, exitCode, result);
+            if (jobActive()) {
+                // A pending status read can discover a job after the user presses a button.
+                for (int i = queue.size() - 1; i >= 0; i--) {
+                    if (conflictsWithJob(queue.get(i))) queue.remove(i);
+                }
+            }
+            if (!alive()) next = null;
+            if (batchAfterRead != null) {
+                Runnable batch = batchAfterRead;
+                batchAfterRead = null;
+                if (alive() && statusValid) {
+                    if (next != null && !queue.contains(next)) queue.add(next);
+                    batch.run();
+                    return;
+                }
+            }
+            next = StatusModel.nextCall(queue, next);
+            if (next != null) {
+                call(next);
+            } else {
+                if (controlsLocked || !"job-status".equals(action) || !result.jobRunning() || !statusValid) enable(true);
+                schedule();
+            }
+        }
+    };
+
+    private void handle(String action, int exitCode, StatusModel result) {
+        if ("ui-state".equals(action)) {
+            statusValid = result.validState(exitCode);
+            if (statusValid) {
+                status = result;
+                if (!status.jobRunning()) resetJobPoll();
+                render();
+                updateJobActions(!controlsLocked);
+                if (relaunchResetTab && visible) {
+                    relaunchResetTab = false;
+                    if (!status.on("recording") && !status.jobRunning()) show(RECORD_TAB);
+                }
+                if (!status.on("job_unread") || status.jobRunning()) {
+                    jobAnswered = false;
+                    acknowledgeJob.setVisibility(View.GONE);
+                }
+                if (statusFailureShown) clearResult();
+            } else {
+                stateFailed(result);
+            }
+        } else if ("job-status".equals(action)) {
+            if (exitCode != 0) {
+                stateFailed(result);
+            } else {
+                if (!result.jobRunning()) {
+                    resetJobPoll();
+                    jobAnswered = true;
+                }
+                String jobKind = resolveJobKind(result);
+                int ownerTab = StatusModel.jobOwnerTab(jobKind);
+                if (ownerTab == RECORD_TAB) {
+                    boolean needsAck = result.jobEnded() && !"stop".equals(jobKind);
+                    acknowledgeJob.setVisibility(visible && needsAck ? View.VISIBLE : View.GONE);
+                }
+                boolean fault = "lost".equals(result.get("job", "")) || !"0".equals(result.get("rc", "0"));
+                String text = result.jobText();
+                if (watchingJob) {
+                    if (text.length() > 0) {
+                        showResultForTab(ownerTab, text, fault, !result.jobRunning());
+                        if (shownPage != ownerTab) showResultForTab(shownPage, text, fault, !result.jobRunning());
+                    } else if (!result.jobRunning() && "stop".equals(jobKind) && !fault) {
+                        String stopStart = StatusModel.startText("stop");
+                        if (stopStart.equals(tabResultText[ownerTab])) clearResultForTab(ownerTab);
+                        if (shownPage != ownerTab && stopStart.equals(tabResultText[shownPage])) {
+                            clearResultForTab(shownPage);
+                        }
+                    }
+                    if (!result.jobRunning()) watchingJob = false;
+                } else {
+                    // Never overwrite Settings/Climate tab banners with an unread RECORD_TAB completion notice.
+                    showResultForTab(ownerTab, text, fault, !result.jobRunning());
+                }
+            }
+        } else if ("scenario-arm".equals(action)) {
+            showResult(result.actionText(exitCode), exitCode != 0);
+            String start = scenarioPending;
+            scenarioPending = null;
+            if (exitCode == 0 && start != null) mark(start);
+        } else if ("job-read".equals(action)) {
+            if (exitCode == 0) acknowledgeJob.setVisibility(View.GONE);
+            return;
+        } else if (action.startsWith("diag ") || "livepatch-status".equals(action)) {
+            lastDiagText = result.text();
+            diagOutput.setText(lastDiagText);
+        } else if ("started".equals(result.get("job", ""))) {
+            resetJobPoll();
+            jobAnswered = false;
+            watchingJob = true;
+            enable(true);
+            suppressUnreadJobBanner = false;
+            acknowledgeJob.setVisibility(View.GONE);
+            String startedText = StatusModel.startText(action);
+            showResult(startedText);
+            int ownerTab = StatusModel.actionOwnerTab(action);
+            if (ownerTab != shownPage) showResultForTab(ownerTab, startedText, false, false);
+        } else {
+            suppressUnreadJobBanner = true;
+            if (exitCode == 0) {
+                if ("defaults".equals(action)) {
+                    cpEditor.defaultsApplied();
+                    draftDirty = false;
+                    ccPreviewDpiOverride = 0;
+                    arDraftDirty = false;
+                    aaSeatDraftDirty = false;
+                } else if (action.startsWith("cc-layout ")) {
+                    String sentSpec = action.substring("cc-layout ".length());
+                    if (sentSpec.equals(draftLayout.toWireSpec())) {
+                        draftDirty = false;
+                    }
+                } else if (action.startsWith("set aa_dpi ")) {
+                    ccPreviewDpiOverride = 0;
+                }
+            }
+            showResult(result.actionText(exitCode), exitCode != 0);
+        }
+    }
+
+    private String resolveJobKind(StatusModel result) {
+        String kind = result.get("kind", "");
+        if (kind.length() > 0 && !"-".equals(kind)) return kind;
+        kind = result.get("job_kind", "");
+        if (kind.length() > 0 && !"-".equals(kind)) return kind;
+        return status.get("job_kind", "");
+    }
+
+    private void stateFailed(StatusModel result) {
+        resetJobPoll();
+        statusValid = false;
+        cpModeLine.setText("CarPlay 모드 확인 중");
+        stateLine.setText("상태를 읽지 못했습니다");
+        dModuleGroup.setVisibility(View.GONE);
+        renderDeveloperMode(false);
+        stateLine.setTextColor(DanpungColors.CRIMSON);
+        stateLine.setCompoundDrawablesWithIntrinsicBounds(
+                DanpungIcons.dot(dp(10), DanpungColors.CRIMSON, false), null, null, null);
+        pill(recordPill, "상태를 읽지 못함", DanpungColors.CRIMSON, false, 10);
+        showResult(result.failureText(), true);
+        statusFailureShown = true;
+    }
+
+    private void showResult(String value) {
+        showResultForTab(shownPage, value, false, false);
+    }
+
+    private void showResult(String value, boolean fault) {
+        showResultForTab(shownPage, value, fault, !fault);
+    }
+
+    private void showResultForTab(int tab, String value, boolean fault, boolean complete) {
+        if (value == null || value.length() == 0) return;
+        int idx = tab >= 0 && tab < tabResultText.length ? tab : shownPage;
+        String shown = value.trim();
+        tabResultText[idx] = shown;
+        tabResultFault[idx] = fault;
+        tabResultComplete[idx] = complete;
+        if (idx == shownPage) {
+            statusFailureShown = false;
+            applyDisplayedResult(shown, fault, complete);
+        }
+    }
+
+    private void applyDisplayedResult(String shown, boolean fault, boolean complete) {
+        if (resultOutput == null) return;
+        String safe = shown == null ? "" : shown;
+        resultOutput.setText(safe);
+        boolean caution = safe.startsWith("주의") || safe.contains("\n주의");
+        GradientDrawable border = console();
+        int edge = fault ? DanpungColors.CRIMSON : caution ? DanpungColors.AMBER
+                : complete && !safe.isEmpty() ? DanpungColors.EMERALD : safe.isEmpty() ? DanpungColors.RULE : DanpungColors.MAPLE;
+        border.setStroke(dp(1), edge);
+        resultScroll.setBackground(border);
+        resultOutput.setTextColor(fault ? DanpungColors.CRIMSON
+                : caution ? DanpungColors.AMBER : DanpungColors.TEXT_SOFT);
+        if (compactLayout) {
+            resultScroll.setVisibility(safe.isEmpty() ? View.GONE : View.VISIBLE);
+        } else {
+            resultScroll.setVisibility(safe.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+        }
+    }
+
+    private void clearResult() {
+        clearResultForTab(shownPage);
+    }
+
+    private void clearResultForTab(int tab) {
+        int idx = tab >= 0 && tab < tabResultText.length ? tab : shownPage;
+        tabResultText[idx] = "";
+        tabResultFault[idx] = false;
+        tabResultComplete[idx] = false;
+        if (idx == shownPage) {
+            statusFailureShown = false;
+            applyDisplayedResult("", false, false);
+        }
+    }
+
+    private int recordingColor() {
+        String alert = status.get("alert", "");
+        if ("low_space".equals(alert) || "restart_limit".equals(alert)) return DanpungColors.CRIMSON;
+        if (status.jobRunning()) return DanpungColors.MAPLE;
+        if (status.on("recording")) return DanpungColors.EMERALD;
+        if (status.on("unsaved") || status.on("paused")) return DanpungColors.AMBER;
+        return DanpungColors.TEXT;
+    }
+
+    private int climateColor(String key) {
+        String state = status.get(key, "");
+        if ("active".equals(state) || "ready".equals(state)) return DanpungColors.EMERALD;
+        if ("guarded".equals(state) || "preparing".equals(state) || "no_offer".equals(state)) return DanpungColors.AMBER;
+        if ("idle".equals(state) || "waiting".equals(state) || "wait_first".equals(state)
+                || "declared".equals(state) || "setup_only".equals(state) || "not_ready".equals(state))
+            return DanpungColors.SKY;
+        return DanpungColors.TEXT_MUTED;
+    }
+
+    private int livepatchColor() {
+        StatusModel.PatchState state = status.patchState();
+        if (state == StatusModel.PatchState.FAULT) return DanpungColors.CRIMSON;
+        if (state == StatusModel.PatchState.COMPATIBLE || state == StatusModel.PatchState.SAFE) return DanpungColors.AMBER;
+        if (state == StatusModel.PatchState.HEALTHY) return DanpungColors.EMERALD;
+        return DanpungColors.TEXT_MUTED;
+    }
+
+    private void render() {
+        float d = density();
+        displayProfile = ClimateLayoutSpec.DisplayProfile.resolve(
+                rawPanelWidthPx, rawPanelHeightPx, status.get("onebin_model", ""));
+        compactHeroDisplay = displayProfile.compactHero;
+
+        int recColor = recordingColor();
+        boolean recGlow = status.on("recording") || status.jobRunning();
+        stateLine.setText(status.recordingLine());
+        stateLine.setTextColor(recColor);
+        stateLine.setCompoundDrawablesWithIntrinsicBounds(
+                DanpungIcons.dot(dp(10), recColor, recGlow), null, null, null);
+        laneLine.setText(status.laneMetric());
+        boolean hasUnsaved = status.on("unsaved");
+        unsavedLine.setText(hasUnsaved ? "있음" : "없음");
+        unsavedLine.setTextColor(hasUnsaved ? DanpungColors.AMBER : DanpungColors.TEXT_SOFT);
+        if (unsavedTile != null) {
+            unsavedTile.setBackground(DanpungIcons.leftAccentSurface(d,
+                    DanpungColors.CARD_SUBTLE, DanpungColors.RULE,
+                    hasUnsaved ? DanpungColors.AMBER : DanpungColors.RULE, 7f));
+        }
+        int free = status.number("free_mib", -1);
+        boolean lowSpace = free >= 0 && free < 64;
+        spaceLine.setText(free < 0 ? "확인 중" : free + " MiB");
+        spaceLine.setTextColor(lowSpace ? DanpungColors.CRIMSON : DanpungColors.TEXT_SOFT);
+        if (spaceTile != null) {
+            spaceTile.setBackground(DanpungIcons.leftAccentSurface(d,
+                    DanpungColors.CARD_SUBTLE, DanpungColors.RULE,
+                    lowSpace ? DanpungColors.CRIMSON : DanpungColors.EMERALD, 7f));
+        }
+        if (spaceBarFill != null && spaceBarRest != null && spaceBarTrack != null) {
+            float ratio = free < 0 ? 0.04f : Math.max(0.04f, Math.min(1f, free / 512f));
+            int barColor = free < 0 ? DanpungColors.RULE
+                    : lowSpace ? DanpungColors.CRIMSON
+                    : free < 128 ? DanpungColors.AMBER : DanpungColors.EMERALD;
+            spaceBarFill.setBackground(shape(barColor, dp(2)));
+            ((LinearLayout.LayoutParams) spaceBarFill.getLayoutParams()).weight = ratio;
+            ((LinearLayout.LayoutParams) spaceBarRest.getLayoutParams()).weight = Math.max(0f, 1f - ratio);
+            spaceBarTrack.requestLayout();
+        }
+        boolean collecting = hasUnsaved || status.on("recording");
+        boolean savePrimary = hasUnsaved && !status.on("recording");
+        stylePrimaryAction(recordStart, !collecting);
+        stylePrimaryAction(recordSave, savePrimary);
+        recordSave.setCompoundDrawablesWithIntrinsicBounds(
+                DanpungIcons.icon(DanpungIcons.ICON_USB, dp(14), savePrimary ? 0xffffffff : DanpungColors.TEXT_SOFT),
+                null, null, null);
+
+        savedArDistM = StatusModel.clampMeter(status.number("ar_dist_m", 350));
+        savedArLowKmh = StatusModel.clampKmh(status.number("ar_low_kmh", 30));
+        savedArLowM = StatusModel.clampMeter(status.number("ar_low_m", 300));
+        savedArHighKmh = StatusModel.clampKmh(status.number("ar_high_kmh", 80));
+        savedArHighM = StatusModel.clampMeter(status.number("ar_high_m", 1000));
+        if (!arDraftInit || !arDraftDirty) {
+            draftArDistM = savedArDistM;
+            draftArLowKmh = savedArLowKmh;
+            draftArLowM = savedArLowM;
+            draftArHighKmh = savedArHighKmh;
+            draftArHighM = savedArHighM;
+            arDraftInit = true;
+            arDraftDirty = false;
+        } else {
+            arDraftDirty = arChangedCount() > 0;
+        }
+        renderArDraft();
+
+        if (roundExampleLine != null) {
+            boolean rounded = status.on("dist_round");
+            roundExampleLine.setText(rounded ? "예: 1.2 km → 400 m → 90 m" : "예: 1,240 m / 385 m 정밀 표시");
+            roundExampleLine.setTextColor(rounded ? DanpungColors.TEXT : DanpungColors.TEXT_SOFT);
+            roundExampleLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                    DanpungColors.CARD_SUBTLE, DanpungColors.RULE,
+                    rounded ? DanpungColors.EMERALD : DanpungColors.SKY, 7f));
+        }
+
+        savedAaSeatC = StatusModel.clampSeatC(status.number("aa_seat_c", 18));
+        if (!aaSeatDraftInit || !aaSeatDraftDirty) {
+            draftAaSeatC = savedAaSeatC;
+            aaSeatDraftInit = true;
+            aaSeatDraftDirty = false;
+        } else {
+            aaSeatDraftDirty = (draftAaSeatC != savedAaSeatC);
+        }
+
+        boolean dev = status.on("dev_mode");
+        if (shownPage == DIAG_TAB) renderDModules();
+        headerBuild.setText(status.get("build", "?"));
+        pill(recordPill, status.recordingLine(), recColor, recGlow, 10);
+        modePill.setText(dev ? "개발 모드" : "배포판");
+        modePill.setTextColor(dev ? DanpungColors.AMBER : DanpungColors.TEXT_MUTED);
+        GradientDrawable modeBg = shape(dev ? DanpungColors.DIRTY_BG : DanpungColors.CARD_SUBTLE, dp(5));
+        modeBg.setStroke(dp(1), dev ? DanpungColors.DIRTY_BORDER : DanpungColors.RULE);
+        modePill.setBackground(modeBg);
+        modePill.setVisibility(View.VISIBLE);
+
+        boolean aa61 = "6.1".equals(status.get("aa_version", "6.1"));
+        int lpColor = livepatchColor();
+        livepatchLine.setText(status.livepatchSummary());
+        livepatchLine.setTextColor(lpColor);
+        if (lpMountVal != null) {
+            lpMountVal.setText(status.mountMetric());
+            lpMountVal.setTextColor(lpColor);
+        }
+        if (lpFarmVal != null) {
+            lpFarmVal.setText(status.farmMetric());
+            lpFarmVal.setTextColor(status.patchState() == StatusModel.PatchState.HEALTHY ? DanpungColors.SKY : lpColor);
+        }
+        if (lpMountTile != null) {
+            lpMountTile.setBackground(DanpungIcons.leftAccentSurface(d,
+                    DanpungColors.CARD_SUBTLE, DanpungColors.RULE, lpColor, 7f));
+        }
+        if (lpFarmTile != null) {
+            int farmAccent = status.patchState() == StatusModel.PatchState.HEALTHY ? DanpungColors.SKY : lpColor;
+            lpFarmTile.setBackground(DanpungIcons.leftAccentSurface(d,
+                    DanpungColors.CARD_SUBTLE, DanpungColors.RULE, farmAccent, 7f));
+        }
+        livepatchSafeButton.setText(status.livepatchSafe() ? "안전 모드 해제 (단풍 복귀)" : "안전 모드 전환 (순정 부팅)");
+        aboutBuild.setText("빌드 " + status.get("build", "?") + "  ·  " + (dev ? "개발 모드" : "배포판"));
+        optionLine.setText("빌드 " + status.get("build", "?") + "  ·  구간 " + status.number("segments", 0) + (dev ? "  ·  개발 모드" : ""));
+        renderDeveloperMode(dev);
+        if (!aa61) aaClimateToggle.setEnabled(false);
+        renderToggles();
+        cpEditor.update(status, statusValid, !controlsLocked);
+        int cpClimateClr = climateColor("cp_climate_state");
+        int cpThemeClr = climateColor("cp_theme_state");
+        cpModeLine.setText(status.cpModeLine(dev));
+        cpClimateLine.setText(status.cpClimateStateLine());
+        cpThemeLine.setText(status.cpThemeStateLine());
+        if (cpAppearanceLine != null) cpAppearanceLine.setText(status.cpAppearanceStateLine());
+        cpClimateLine.setTextColor(cpClimateClr);
+        cpThemeLine.setTextColor(cpThemeClr);
+        cpClimateLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, cpClimateClr, 7f));
+        cpThemeLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, cpThemeClr, 7f));
+        cpThemeRetry.setVisibility("guarded".equals(status.get("cp_theme_state", "")) ? View.VISIBLE : View.GONE);
+        if (cpBtStateTile != null) {
+            boolean keepBt = status.on("cp_keepbt");
+            int btAccent = keepBt ? DanpungColors.AMBER : DanpungColors.EMERALD;
+            cpBtStateTile.setText(keepBt
+                    ? "BT 정책: 무선 CP 중 BT 유지 · 듀얼폰 전환용"
+                    : "BT 정책: 순정 자동 정리 · 통화/마이크 보호");
+            cpBtStateTile.setTextColor(keepBt ? DanpungColors.AMBER : DanpungColors.TEXT_SOFT);
+            cpBtStateTile.setBackground(DanpungIcons.leftAccentSurface(d,
+                    DanpungColors.CARD_SUBTLE, DanpungColors.RULE, btAccent, 7f));
+        }
+        renderCpExtraSettings(d);
+        int aaClimateClr = aa61 ? climateColor("aa_climate_state") : DanpungColors.TEXT_MUTED;
+        aaClimateLine.setText(status.aaClimateStateLine());
+        aaClimateLine.setTextColor(aaClimateClr);
+        aaClimateLine.setBackground(DanpungIcons.leftAccentSurface(d,
+                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, aa61 ? aaClimateClr : DanpungColors.RULE, 7f));
+        aaVersionLine.setText("Android Auto 버전 요청: " + status.get("aa_version", "?"));
+        aaDpiLine.setText(status.aaDpiLine());
+        updateAaDpiReadout(status.aaDpi());
+        aaBufferLine.setText(status.aaBufferLine());
+        renderAaSeatDraft();
+        String appliedLayout = status.get("cc_layout", "1");
+        if (!ClimateLayoutSpec.isValidSpec(appliedLayout)) appliedLayout = "1";
+        boolean appliedChanged = !appliedLayout.equals(lastAppliedCcLayout);
+        lastAppliedCcLayout = appliedLayout;
+        if (!draftDirty) {
+            draftLayout = ClimateLayoutSpec.parseOrDefault(appliedLayout);
+        } else if (appliedChanged) {
+            updateDraftDirty();
+        }
+        renderClimateLayoutEditor();
+        navText(RECORD_TAB, status.recordingLine());
+        refreshCommonTabNote();
+        navText(CARPLAY_TAB, dev ? "공조 " + onOff(status.on("cp_climate"))
+                : "공조 · 테마 " + onOff(status.cpClimateThemeOn()));
+        refreshAutoTabNote();
+        navText(DIAG_TAB, status.livepatchNavNote());
+        navText(MANAGE_TAB, "상시 기록 " + onOff(status.on("log")));
+        navText(ABOUT_TAB, "빌드 " + status.get("build", "?"));
+        renderScenario();
+    }
+
+    private void renderDeveloperMode(boolean dev) {
+        cpCombinedToggle.setVisibility(dev ? View.GONE : View.VISIBLE);
+        for (View view : cpDeveloperViews) view.setVisibility(dev ? View.VISIBLE : View.GONE);
+        devEnable.setVisibility(statusValid && !dev ? View.VISIBLE : View.GONE);
+        releaseSwitch.setVisibility(dev ? View.VISIBLE : View.GONE);
+        tabs[SCENARIO_TAB].setVisibility(dev ? View.VISIBLE : View.GONE);
+        if (!dev && shownPage == SCENARIO_TAB) show(RECORD_TAB);
+        patternGroup.setVisibility(dev && status.on("pattern_tools") ? View.VISIBLE : View.GONE);
+    }
+
+    private void renderScenario() {
+        int shown = status.scenarioShown(scenarioChosen);
+        scenarioLine.setText(status.scenarioLine(shown));
+        scenarioDetail.setText(status.scenarioDetail(shown) + "\n기록 " + (status.on("recording") ? "켜짐" : "꺼짐")
+                + "  ·  가동 시간 " + status.number("uptime_s", 0) + "초"
+                + "  ·  AA 버전 " + status.get("aa_version", "?"));
+        for (int i = 0; i < scenarioRows.length; i++) scenarioRows[i].setEnabled(i + 1 != shown);
+    }
+
+    private void resetJobPoll() {
+        MAIN.removeCallbacks(poll);
+        polling = false;
+        jobPollStep = 0;
+    }
+
+    private void schedule() {
+        if (visible && !statusValid && !retryPending && !bridge.busy() && queue.isEmpty()) {
+            retryPending = true;
+            MAIN.postDelayed(retryState, 1000L);
+        }
+        if (visible && statusValid && jobActive() && !polling) {
+            polling = true;
+            MAIN.postDelayed(poll, JOB_POLL_MS[jobPollStep]);
+            if (jobPollStep < JOB_POLL_MS.length - 1) jobPollStep++;
+        }
+    }
+
+    private void enable(boolean on) {
+        controlsLocked = !on;
+        for (View view : actions) {
+            if (!jobActions.contains(view)) view.setEnabled(on && (statusValid || !needStatus.contains(view)));
+        }
+        updateJobActions(on);
+        boolean aa61 = "6.1".equals(status.get("aa_version", "6.1"));
+        aaClimateToggle.setEnabled(on && statusValid && aa61);
+        applyArDraftEnabled(on);
+        applyAaSeatDraftEnabled(on);
+        cpEditor.update(status, statusValid, on);
+        applyClimateLayoutEnabled(on);
+        renderToggles();
+    }
+
+    private void updateJobActions(boolean on) {
+        boolean job = jobActive();
+        // A scenario mark can use its own bridge during a job. Starting a new recorder cannot.
+        scenarioStartButton.setEnabled(!job || (statusValid && status.on("recording")));
+        boolean available = on && !job;
+        for (View view : jobActions) {
+            boolean enabled = available && (statusValid || !needStatus.contains(view));
+            if (view == recordErase || view == manageErase) enabled &= status.canEraseUnsaved();
+            view.setEnabled(enabled);
+        }
+    }
+}

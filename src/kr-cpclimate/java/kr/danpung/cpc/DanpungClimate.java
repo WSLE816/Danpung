@@ -1,0 +1,864 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// uiSync, iAP channel, cluster sink or experiment files). Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
+package kr.danpung.cpc;
+
+import android.content.Context;
+import android.content.res.Resources;
+import android.os.Process;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.view.Display;
+import android.view.WindowManager;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FileWriter;
+import kr.danpung.dnative.DCarPlayBridge;
+
+public final class DanpungClimate {
+    static final String TAG = "DanpungClimate";
+    static final String READY = "danpung-cpc.ready";
+    static final String SCREEN = "danpung-cpc.screen";
+    static final String GUARD = "danpung-cpc.guard";
+    static final String[] KEYS = { "cpc-vs-0.key", "cpc-vs-1.key" };
+    static final String FLAG = "/data/nemesis/danpung-control/cpclimate.on";
+    static final String THEME_FLAG = "/data/nemesis/danpung-control/cptheme.on";
+    static final String PROP_ON = "persist.danpung.cp.climate";
+    static final String PROP_GUARD = "sys.danpung.cpc.guard";
+    static final String PROP_THEME = "persist.danpung.cp.theme";
+    static final String PROP_THEME_GUARD = "sys.danpung.cptheme.guard";
+    /** S1(표준 외관·공조) 2회 연속 실패 가드: 23자, 시스템 속성 이름 한도(31자) 안. */
+    static final String PROP_STD_GUARD = "sys.danpung.cpstd.guard";
+    static final String STD_GUARD = "cpstd.guard";
+    static final String MODEL_AX1 = "ax1_kr";
+    /** S1 가드: 무선 S1 세션이 시작 후 이 시간 안에 끝나면 1회 실패, HEALTHY 이상 유지되면 실패 횟수를 지운다. */
+    static final long STD_STRIKE_MS = 10000L, STD_HEALTHY_MS = 60000L;
+    static volatile boolean themeGuarded;
+    static volatile boolean stdGuarded;
+    /** 호스트 시험 전용: -1이면 DCarPlayBridge 바인딩을 따르고 0/1이면 그 값으로 고정한다. */
+    static volatile int carplayOverride = -1;
+    /** 호스트 시험 전용: -1이면 DCarPlayBridge 공조 레일 결속을 따르고 0/1이면 그 값으로 고정한다. */
+    static volatile int climateOverride = -1;
+    /** danpung-cpc.ready를 이 프로세스가 게시한 동안의 상태와 마지막 caps 게시값(DCP2 caps_mask). */
+    static volatile boolean readyMarked;
+    static volatile int capsPublished = -1;
+    private static int stdStrikes;
+    private static long stdStartMs = -1L;
+    private static String stdStartSwitch;
+    static volatile int screenWidthPx;
+    static final long LISTEN_WAIT_MS = 3000;
+
+    static File dir;
+    static volatile File activeClimateFlag = new File(FLAG);
+    static volatile File activeThemeFlag = new File(THEME_FLAG);
+    static Context application;
+    static CrashGuard guard;
+    /** the lanes and the car reader of this process */
+    static VsChannel[] lanes;
+    static VehicleState[] state;
+    /** 프로세스의 공조 레일: null(미판정) → "dcore" 또는 "off". dcore → off 단방향만 허용한다. */
+    static volatile String rail;
+    static volatile File activeControl;
+    static volatile File activeBootId;
+    static DCoreClimateClient dcore;
+    static volatile boolean up;
+    static volatile boolean rearDefrost;
+    static volatile int healthyTicket;
+    static String lastOffWhy;
+    static int suppressedOffLogs;
+    static boolean lastOffWasCrashGuard;
+    static boolean lastOffWasFileError;
+
+    interface LogSink {
+        void log(String message);
+    }
+    static volatile LogSink testLog;
+
+    private DanpungClimate() {
+    }
+
+    static void log(String message) {
+        LogSink sink = testLog;
+        if (sink != null) {
+            sink.log(message);
+            return;
+        }
+        try {
+            Log.i(TAG, message);
+        } catch (Throwable t) {
+            // host test: no android.util.Log
+        }
+    }
+
+    static String prop(String key) {
+        try {
+            Object v = Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, key);
+            return v == null ? "" : (String) v;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    static void setProp(String key, String value) {
+        try {
+            Class.forName("android.os.SystemProperties").getMethod("set", String.class, String.class)
+                    .invoke(null, key, value == null ? "" : value);
+        } catch (Throwable t) {
+            // host test without set() or unavailable
+        }
+    }
+
+    /** the owner deletes the marker before anything else; this does it again for a direct caller */
+    public static void clearReady(File files) {
+        readyMarked = false;
+        capsPublished = -1;
+        try {
+            new File(files, READY).delete();
+            new File(files, READY + ".tmp").delete();
+            new File(files, CpClimateCatalog.CAPS).delete();
+            new File(files, CpClimateCatalog.CAPS+".tmp").delete();
+        } catch (Throwable t) {
+            // nothing to delete
+        }
+    }
+
+    /** DCore가 보고한 장비 마스크만 danpung-cpc.ready 전에 게시한다. 레일이 없으면 공조를 열지 않는다. */
+    static synchronized boolean publishInitialCaps(File files, int pid) {
+        if (files == null || !controlsOn() || "1".equals(prop(PROP_GUARD))) return false;
+        int mask = dcore == null ? -1 : dcore.capabilities();
+        return mask >= 0 && ((new File(files, CpClimateCatalog.CAPS).isFile() && capsPublished == mask)
+                || publishCaps(files, pid, mask));
+    }
+
+    /** CAPS 파일과 DCP2 caps_mask가 같은 값을 말하도록 게시 성공 시에만 메모리 값을 갱신한다. */
+    private static boolean publishCaps(File files, int pid, int mask) {
+        if (!CpClimateCatalog.publish(files, pid, mask)) return false;
+        capsPublished = mask;
+        return true;
+    }
+
+    /** DCP2 caps_mask: 준비 표식이 서 있을 때의 게시값, 아니면 -1(공조 미준비). */
+    static int readyCapsMask() {
+        int caps = capsPublished;
+        return readyMarked && caps >= 0 ? caps : -1;
+    }
+
+    static synchronized boolean publishCapabilities(VehicleState.Car source, int mask, int previous) {
+        if (source == null || source != dcore || dir == null || !controlsOn() || "1".equals(prop(PROP_GUARD)))
+            return false;
+        int pid = Process.myPid();
+        boolean published = (previous == mask && capsPublished == mask && new File(dir, CpClimateCatalog.CAPS).isFile())
+                || publishCaps(dir, pid, mask);
+        if (published && allListening(lanes) && !new File(dir, READY).isFile())
+            writeReady(dir, pid);
+        if (published) CarPlayPolicy.refresh();
+        return published;
+    }
+
+    static synchronized void capabilitiesLost(DCoreClimateClient source) {
+        if (source != null && source == dcore && dir != null) clearReady(dir);
+    }
+
+    private static boolean publishReady(File files, int pid) {
+        if (!publishInitialCaps(files, pid)) return false;
+        if (new File(files, READY).isFile()) {
+            readyMarked = true;
+            return true;
+        }
+        return writeReady(files, pid);
+    }
+
+    /** Read display widthPixels from WindowManager (real metrics preferred) or Resources; 0 if unavailable. */
+    public static int readScreenWidth(Context context) {
+        if (context == null) return 0;
+        try {
+            Object svc = context.getSystemService(Context.WINDOW_SERVICE);
+            if (svc instanceof WindowManager) {
+                Display display = ((WindowManager) svc).getDefaultDisplay();
+                if (display != null) {
+                    DisplayMetrics dm = new DisplayMetrics();
+                    try {
+                        display.getRealMetrics(dm);
+                    } catch (Throwable ignored) {
+                        display.getMetrics(dm);
+                    }
+                    if (dm.widthPixels > 0) return dm.widthPixels;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Resources res = context.getResources();
+            DisplayMetrics dm = res != null ? res.getDisplayMetrics() : null;
+            if (dm != null && dm.widthPixels > 0) return dm.widthPixels;
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    /** Atomically write "<widthPixels>\n" (0600) to files/danpung-cpc.screen for native hooks.c. */
+    public static boolean writeScreenWidth(File files, int widthPx) {
+        if (files == null || widthPx <= 0) return false;
+        File tmp = new File(files, SCREEN + ".tmp");
+        try {
+            if (!tmp.getCanonicalFile().equals(tmp.getAbsoluteFile())) return false;
+            FileOutputStream stream = new FileOutputStream(tmp);
+            try {
+                if (!tmp.setReadable(false, false) || !tmp.setWritable(false, false)
+                        || !tmp.setExecutable(false, false) || !tmp.setReadable(true, true)
+                        || !tmp.setWritable(true, true)) {
+                    return false;
+                }
+                stream.write((widthPx + "\n").getBytes("US-ASCII"));
+                stream.getFD().sync();
+            } finally {
+                stream.close();
+            }
+            if (tmp.renameTo(new File(files, SCREEN))) return true;
+        } catch (Throwable t) {
+            // below
+        }
+        tmp.delete();
+        return false;
+    }
+
+    /** Publish display width before danpung-cpc.ready / danpung-theme.ready so SETUP-first AX1 sees compact width. */
+    public static int publishScreenWidth(Context context) {
+        if (context == null) return 0;
+        int w = readScreenWidth(context);
+        if (w > 0) {
+            screenWidthPx = w;
+            try {
+                File files = context.getFilesDir();
+                if (files != null) writeScreenWidth(files, w);
+            } catch (Throwable ignored) {
+            }
+        }
+        return w;
+    }
+
+    /**
+     * The active onebin model as ll_onebin_model() reads it: ro.mobis.targetdir, else ro.mobis.onebindir, as
+     * /system/onebin/&lt;model&gt; or a bare name. Two different answers, or a malformed one, give "".
+     */
+    static String activeModel() {
+        String a = onebinModel(prop("ro.mobis.targetdir")), b = onebinModel(prop("ro.mobis.onebindir"));
+        if (a == null || b == null) return "";
+        if (a.length() == 0) return b;
+        if (b.length() == 0 || a.equals(b)) return a;
+        return "";
+    }
+
+    /** "" for an unset value, null for a malformed one. */
+    static String onebinModel(String raw) {
+        if (raw == null) return "";
+        String dir = raw.trim();
+        while (dir.endsWith("/")) dir = dir.substring(0, dir.length() - 1);
+        if (dir.length() == 0) return "";
+        if (dir.startsWith("/system/onebin/")) dir = dir.substring("/system/onebin/".length());
+        if (dir.length() == 0 || dir.length() > 32 || dir.indexOf('/') >= 0 || ".".equals(dir) || "..".equals(dir)
+                || "car_region".equals(dir)) return null;
+        for (int i = 0; i < dir.length(); i++) {
+            char c = dir.charAt(i);
+            if (!(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '.' && c != '_'
+                    && c != '-') return null;
+        }
+        return dir;
+    }
+
+    /** Casper(ax1_kr): the four models share S0/S1/S2; this only feeds the DCP2 is_ax1_kr flag. */
+    static boolean isAx1() {
+        return MODEL_AX1.equals(activeModel());
+    }
+
+    /** libDCarPlay.so의 CarPlay DCL1 클라이언트 결속(호스트 시험은 climateOverride로 고정). */
+    static boolean nativeClimate() {
+        int forced = climateOverride;
+        if (forced >= 0) return forced == 1;
+        try {
+            return DCarPlayBridge.climateAvailable();
+        } catch (Throwable unavailable) {
+            return false;
+        }
+    }
+
+    /** 첫 attach에서 한 번 판정한다. 킬스위치·충돌 퓨즈·레일 미결속이면 "off"이며 대체 경로는 없다. */
+    static synchronized String selectRail(File control, File bootId) {
+        if (rail != null) return rail;
+        boolean on;
+        try {
+            on = ClimateAuthority.enabled(control, bootId) && nativeClimate();
+        } catch (Throwable unavailable) {
+            on = false;
+        }
+        rail = on ? ClimateAuthority.DCORE : ClimateAuthority.OFF;
+        if (!on) log("climate rail off (fail-closed): stock CarPlay only");
+        return rail;
+    }
+
+    static boolean dcoreRail() {
+        return ClimateAuthority.DCORE.equals(rail);
+    }
+
+    static boolean railOff() {
+        return ClimateAuthority.OFF.equals(rail);
+    }
+
+    static boolean dcoreStillAuthorized() {
+        if (!dcoreRail()) return false;
+        File ctrl = activeControl;
+        File bootId = activeBootId;
+        if (ctrl == null || bootId == null) return false;
+        try {
+            return ClimateAuthority.enabled(ctrl, bootId) && nativeClimate();
+        } catch (Throwable unavailable) {
+            return false;
+        }
+    }
+
+    static void checkRail() {
+        if (dcoreRail() && !dcoreStillAuthorized()) revoke();
+    }
+
+    /** DiPO의 킬스위치·퓨즈가 서면 CP 준비 표식을 철회하고 CP의 DCL1 연결을 닫는다. */
+    static void revoke() {
+        DCoreClimateClient client;
+        synchronized (DanpungClimate.class) {
+            if (!dcoreRail()) return;
+            rail = ClimateAuthority.OFF;
+            client = dcore;
+            dcore = null;
+            if (dir != null) clearReady(dir);
+            if (VsChannel.car == client) VsChannel.car = null;
+            if (state != null) {
+                synchronized (state) {
+                    if (state[0] != null && state[0].car == client) state[0].car = null;
+                }
+            }
+        }
+        log("climate rail off (fail-closed): kill switch or crash fuse");
+        if (client != null) client.shutdown();
+        CarPlayPolicy.refresh();
+    }
+
+    static void awaitWorker(Thread worker) {
+        boolean interrupted = false;
+        while (worker.isAlive()) {
+            try { worker.join(); }
+            catch (InterruptedException wake) { interrupted = true; }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
+    /** CarPlayService.onCreate (also a new service instance in the same process). */
+    public static void attach(Context context) {
+        attach(context, ClimateAuthority.CONTROL, ClimateAuthority.BOOT_ID);
+    }
+
+    static void attach(Context context, File control, File bootId) {
+        try {
+            File files = context != null ? context.getFilesDir() : null;
+            if (files == null) return;
+            synchronized (DanpungClimate.class) {
+                if (activeControl == null && control != null) activeControl = control;
+                if (activeBootId == null && bootId != null) activeBootId = bootId;
+                selectRail(control, bootId);
+                application = context.getApplicationContext();
+                dir = files;
+                CarPlayPolicy.forget();
+                clearReady(files);
+                clearKeys(files);
+                publishScreenWidth(context);
+                if (guard == null) guard = new CrashGuard(new File(files, GUARD));
+                if (dcoreRail() && dcoreStillAuthorized()) startDcore();
+            }
+            checkRail();
+            evaluate("attach");
+        } catch (Throwable t) {
+            log("climate off: " + t.getClass().getName());
+        }
+    }
+
+    static void evaluate(String when) {
+        evaluate(when, new File(FLAG), new File(THEME_FLAG));
+    }
+
+    static boolean allListening(VsChannel[] ls) {
+        return ls != null && ls.length == 2 && ls[0] != null && ls[1] != null
+                && ls[0].server != null && ls[1].server != null;
+    }
+
+    static synchronized void onLaneListening(VsChannel ch) {
+        VsChannel[] cur = lanes;
+        if (cur == null || (cur[0] != ch && cur[1] != ch)) return;
+        if (!allListening(cur)) return;
+        boolean wasUp = up;
+        up = true;
+        File files = dir;
+        if (files == null) return;
+        if (controlsOn(activeClimateFlag) || themeOn(activeThemeFlag)) {
+            int pid = Process.myPid();
+            if (publishReady(files, pid) && !wasUp)
+                log("climate on (rear defroster " + (rearDefrost ? "on" : "off") + ")");
+        }
+    }
+
+    /** Evaluates the start gate and deduplicates repeated climate-off logs (1 on entry, 1 on reason change, 1 on exit). */
+    static synchronized String evaluateGate(String when, String sharedSetting, boolean sharedFlag, File files, long nowMs) {
+        String why = decide(sharedSetting, sharedFlag, guard, nowMs);
+        if (why != null) {
+            if (!why.startsWith("crash guard") && "1".equals(prop(PROP_GUARD)) && guard != null) {
+                int active = guard.count(nowMs);
+                if (active >= 0 && active < CrashGuard.STARTS) setProp(PROP_GUARD, "0");
+            }
+            if (files != null) clearReady(files);
+            boolean isCg = why.startsWith("crash guard");
+            boolean isFe = isCg && why.indexOf("file_error") >= 0;
+            if (lastOffWhy == null) {
+                lastOffWhy = why;
+                suppressedOffLogs = 0;
+                lastOffWasCrashGuard = isCg;
+                lastOffWasFileError = isFe;
+                log("climate off (" + when + "): " + why);
+            } else if (why.equals(lastOffWhy)) {
+                suppressedOffLogs++;
+            } else {
+                int sup = suppressedOffLogs;
+                lastOffWhy = why;
+                suppressedOffLogs = 0;
+                lastOffWasCrashGuard = isCg;
+                lastOffWasFileError = isFe;
+                log("climate off (" + when + "): " + why + " (suppressed=" + sup + ")");
+            }
+            return why;
+        }
+        if (lastOffWhy != null) {
+            int sup = suppressedOffLogs;
+            String reason = lastOffWasCrashGuard ? (lastOffWasFileError ? "file_error" : "expired") : "enabled";
+            lastOffWhy = null;
+            suppressedOffLogs = 0;
+            lastOffWasCrashGuard = false;
+            lastOffWasFileError = false;
+            log("climate block recovered (" + when + ", reason=" + reason + ", suppressed=" + sup + ")");
+        }
+        return null;
+    }
+
+    /** Settings and flag read again; the climate side starts once, the marker follows them. */
+    static void evaluate(String when, final File climateFlag, final File themeFlag) {
+        checkRail();
+        synchronized (DanpungClimate.class) {
+            evaluateLocked(when, climateFlag, themeFlag);
+        }
+        CarPlayPolicy.refresh();
+    }
+
+    private static void evaluateLocked(String when, final File climateFlag, final File themeFlag) {
+        File files = dir;
+        if (files == null) return;
+        activeClimateFlag = climateFlag;
+        activeThemeFlag = themeFlag;
+        boolean pair = controlsOn(climateFlag);
+        rearDefrost = pair;
+        if (!pair) {
+            clearReady(files);
+            clearKeys(files);
+            return;
+        }
+        if (lanes != null) {
+            if ("1".equals(prop(PROP_GUARD))) setProp(PROP_GUARD, "0");
+            if (!up && allListening(lanes)) up = true;
+            startCar();
+            if (up) {
+                int pid = Process.myPid();
+                publishReady(files, pid);
+            } else {
+                clearReady(files);
+            }
+            return;
+        }
+        if (evaluateGate(when, "1", true, files, System.currentTimeMillis()) != null) {
+            return;
+        }
+        VsChannel.Log out = new VsChannel.Log() {
+            @Override
+            public void log(String m) {
+                DanpungClimate.log(m);
+            }
+        };
+        if (state == null) state = new VehicleState[1];
+        final VsChannel[] made = new VsChannel[2];
+        for (int lane = 0; lane < 2; lane++) {
+            final int idx = lane;
+            made[lane] = new VsChannel(lane, files, out, state, made, new Runnable() {
+                @Override
+                public void run() {
+                    onLaneListening(made[idx]);
+                }
+            });
+        }
+        lanes = made;
+        for (VsChannel ch : made) ch.start();
+        if (controlsOn(climateFlag)) startCar();
+        Thread wait = new Thread("danpung-cpc-ready") {
+            @Override
+            public void run() {
+                try {
+                    long end = VehicleState.monoMs() + LISTEN_WAIT_MS;
+                    while (!allListening(made) && VehicleState.monoMs() < end) Thread.sleep(50);
+                    synchronized (DanpungClimate.class) {
+                        if (lanes != made) return;
+                        if (!allListening(made)) {
+                            log("climate off: the vehicle state lanes did not open");
+                            return;
+                        }
+                        boolean wasUp = up;
+                        up = true;
+                        File curDir = dir;
+                        if (curDir != null && (controlsOn(climateFlag) || themeOn(themeFlag))) {
+                            int pid = Process.myPid();
+                            if (publishReady(curDir, pid) && !wasUp)
+                                log("climate on (rear defroster " + (rearDefrost ? "on" : "off") + ")");
+                        }
+                    }
+                } catch (Throwable t) {
+                    log("climate off: " + t.getClass().getName());
+                }
+            }
+        };
+        wait.setDaemon(true);
+        wait.start();
+    }
+
+    /** Silent off-state reconciliation: removes readiness marker and retained keys when both switches are off. */
+    static synchronized void clearIfAllOff() {
+        clearIfAllOff(new File(FLAG), new File(THEME_FLAG));
+    }
+
+    /**
+     * The theme worker's tick while S2 is not requested. S1 (climate without theme) starts its lanes from here, so
+     * a runtime cp_climate change takes effect before the next session; the policy frame follows every tick.
+     */
+    static void clearIfAllOff(File climateFlag, File themeFlag) {
+        boolean start;
+        synchronized (DanpungClimate.class) {
+            File files = dir;
+            if (files == null) return;
+            rearDefrost = controlsOn(climateFlag);
+            if (!rearDefrost) {
+                clearReady(files);
+                clearKeys(files);
+            }
+            start = rearDefrost && lanes == null;
+        }
+        if (start) evaluate("climate setting", climateFlag, themeFlag);
+        else CarPlayPolicy.refresh();
+    }
+
+    static boolean isThemeGuarded() {
+        return themeGuarded || "1".equals(prop(PROP_THEME_GUARD));
+    }
+
+    static boolean isStdGuarded() {
+        File files = dir;
+        return stdGuarded || "1".equals(prop(PROP_STD_GUARD)) || (files != null && new File(files, STD_GUARD).isFile());
+    }
+
+    /** libDCarPlay.so의 libCarPlayCore 바인딩(sys.danpung.d.carplay=1과 같은 판정). 없으면 모든 차종이 S0이다. */
+    static boolean carplayRail() {
+        int forced = carplayOverride;
+        if (forced >= 0) return forced == 1;
+        try {
+            return DCarPlayBridge.carplayAvailable();
+        } catch (Throwable unavailable) {
+            return false;
+        }
+    }
+
+    static boolean climateRequested(File climateFlag) {
+        return climateFlag != null && "1".equals(prop(PROP_ON)) && climateFlag.isFile();
+    }
+
+    static boolean themeRequested(File themeFlag) {
+        return themeFlag != null && "1".equals(prop(PROP_THEME)) && themeFlag.isFile();
+    }
+
+    /**
+     * S2 requested: cp_climate=on and cp_theme=on, the CarPlay rail bound and S1 not guarded. The S2 (theme) guard is
+     * the theme worker's own check, so S2 falls back to S1 rather than S0.
+     */
+    static boolean pairRequested(File climateFlag, File themeFlag) {
+        return climateRequested(climateFlag) && themeRequested(themeFlag) && !isStdGuarded() && carplayRail();
+    }
+
+    /** S0, S1 or S2 for the active settings (wired sessions are S0 in the native layer regardless). */
+    static int mode() {
+        return CarPlayPolicy.mode(carplayRail(), climateRequested(activeClimateFlag), themeRequested(activeThemeFlag),
+                isStdGuarded(), isThemeGuarded());
+    }
+
+    static boolean themeOn() {
+        return themeOn(activeThemeFlag);
+    }
+
+    /** S2: the theme channels and the theme layout. */
+    static boolean themeOn(File themeFlag) {
+        return !isThemeGuarded() && pairRequested(activeClimateFlag, themeFlag);
+    }
+
+    static boolean controlsOn() {
+        return controlsOn(activeClimateFlag);
+    }
+
+    /**
+     * S1 or S2: CarPlay climate. Neither the theme setting nor the S2 guard turns it off. A climate rail that is off
+     * (kill switch, crash fuse or unbound DSO) leaves stock CarPlay: there is no other climate engine.
+     */
+    static boolean controlsOn(File climateFlag) {
+        return climateRequested(climateFlag) && !isStdGuarded() && carplayRail() && !railOff();
+    }
+
+    static boolean aaControlsOn() {
+        return "1".equals(prop("persist.danpung.aa.climate"));
+    }
+
+    private static synchronized void startCar() {
+        if (dcoreRail()) startDcore();
+    }
+
+    private static void startDcore() {
+        if (state == null) state = new VehicleState[1];
+        if (dcore == null) {
+            dcore = new DCoreClimateClient(state);
+            dcore.start();
+        }
+        dcore.lanes = lanes;
+        synchronized (state) {
+            VsChannel.car = dcore;
+            if (state[0] != null) state[0].car = dcore;
+        }
+    }
+
+    /** null when the climate side may start, else why not. The order is the gate's: setting, flag, guard. */
+    static String decide(String setting, boolean flag, CrashGuard g, long now) {
+        if (!"1".equals(setting)) return "cp_climate off";
+        if (!flag) return "gate flag absent";
+        if (g == null) {
+            setProp(PROP_GUARD, "1");
+            return "crash guard (file_error)";
+        }
+        if (!g.admit(now)) {
+            setProp(PROP_GUARD, "1");
+            int active = g.count(now);
+            if (active < CrashGuard.STARTS) {
+                return "crash guard (file_error)";
+            }
+            return "crash guard (" + CrashGuard.STARTS + " starts in " + CrashGuard.WINDOW_MS / 60000
+                    + " min, cleared after a " + CrashGuard.HEALTHY_MS / 1000 + " s CarPlay session)";
+        }
+        setProp(PROP_GUARD, "0");
+        return null;
+    }
+
+    /** once started, the marker stands only while setting and flag are on and both lanes listen; no guard is consulted */
+    static boolean keepReady(String setting, boolean flag, boolean listening) {
+        return "1".equals(setting) && flag && listening;
+    }
+
+    static boolean writeReady(File files, int pid) {
+        File tmp = new File(files, READY + ".tmp");
+        try {
+            FileWriter w = new FileWriter(tmp);
+            try {
+                w.write(pid + "\n");
+            } finally {
+                w.close();
+            }
+            if (tmp.renameTo(new File(files, READY))) {
+                readyMarked = true;
+                return true;
+            }
+        } catch (Throwable t) {
+            // below
+        }
+        tmp.delete();
+        return false;
+    }
+
+    static synchronized boolean completeHealthySession(int ticket, CrashGuard g) {
+        if (ticket != healthyTicket || g == null || !g.clear()) return false;
+        setProp(PROP_GUARD, "0");
+        if (lastOffWhy != null && lastOffWasCrashGuard) {
+            int sup = suppressedOffLogs;
+            lastOffWhy = null;
+            suppressedOffLogs = 0;
+            lastOffWasCrashGuard = false;
+            lastOffWasFileError = false;
+            log("climate block recovered (healthy_session, suppressed=" + sup
+                    + "): crash guard cleared after a healthy CarPlay session");
+        } else {
+            log("crash guard cleared after a healthy CarPlay session");
+        }
+        return true;
+    }
+
+    /** onSessionStarted: settings again; a wireless session that lasts HEALTHY_MS clears the crash guard, climate on or off. */
+    public static void started(int transport) {
+        try {
+            checkRail();
+            // The session fuse covers the CarPlay hooks as well as the climate rail: armed whenever the DSO is loaded.
+            DCarPlayBridge.sessionStart();
+            stdSessionStarted(transport, VehicleState.monoMs(), prop(PROP_PPSWITCH));
+            checkRail();
+            evaluate("session start");
+            if (transport != 1 || guard == null) return;
+            final int ticket = ++healthyTicket;
+            final CrashGuard g = guard;
+            Thread t = new Thread("danpung-cpc-healthy") {
+                @Override
+                public void run() {
+                    try {
+                        Thread.sleep(CrashGuard.HEALTHY_MS);
+                        completeHealthySession(ticket, g);
+                    } catch (Throwable e) {
+                        // stopped
+                    }
+                }
+            };
+            t.setDaemon(true);
+            t.start();
+        } catch (Throwable t) {
+            // never back into DiPO
+        }
+    }
+
+    static final String PROP_PPSWITCH = "sys.danpung.ppswitch";
+
+    /** A wireless session that starts in S1 is watched by the S1 guard; any other session is not. */
+    static synchronized void stdSessionStarted(int transport, long nowMs, String switchRaw) {
+        stdStartMs = transport == 1 && mode() == CarPlayPolicy.S1 ? Math.max(0L, nowMs) : -1L;
+        stdStartSwitch = switchRaw;
+    }
+
+    /**
+     * True when this end trips the S1 guard: two S1 sessions in a row ended within STD_STRIKE_MS of their start
+     * without a phone switch in between. A session of STD_HEALTHY_MS or more clears the count. S1 then becomes S0.
+     */
+    static synchronized boolean stdSessionEnded(int transport, long nowMs, String switchRaw) {
+        long start = stdStartMs;
+        String startSwitch = stdStartSwitch;
+        stdStartMs = -1L;
+        stdStartSwitch = null;
+        if (transport != 1 || start < 0L || isStdGuarded()) return false;
+        long dur = nowMs - start;
+        if (dur < 0L) return false;
+        if (dur >= STD_HEALTHY_MS) {
+            stdStrikes = 0;
+            return false;
+        }
+        if (dur > STD_STRIKE_MS) return false;
+        if (startSwitch == null ? switchRaw != null && switchRaw.length() > 0 : !startSwitch.equals(switchRaw)) return false;
+        // Two strikes at most; written without integer addition (API 18 porter opcode rule).
+        stdStrikes = stdStrikes < 1 ? 1 : 2;
+        if (stdStrikes < 2) return false;
+        setProp(PROP_STD_GUARD, "1");
+        File files = dir;
+        boolean marked = false;
+        if (files != null) {
+            File marker = new File(files, STD_GUARD);
+            try {
+                marked = marker.createNewFile() || marker.isFile();
+            } catch (Exception unavailable) {
+                log("S1 guard marker unavailable");
+            }
+        }
+        // 둘 다 실패할 때만 메모리로 보호한다. 정상 표식은 관리자 초기화 직후 해제된다.
+        stdGuarded = !marked && !"1".equals(prop(PROP_STD_GUARD));
+        stdStrikes = 0;
+        return true;
+    }
+
+    static synchronized void resetStdGuardForTest() {
+        stdGuarded = false;
+        stdStrikes = 0;
+        stdStartMs = -1L;
+        stdStartSwitch = null;
+    }
+
+    private static void clearKeys(File files) {
+        for (String name : KEYS) {
+            new File(files, name).delete();
+            new File(files, name + ".tmp").delete();
+        }
+    }
+
+    /** True when the shared climate startup crash guard is blocking lane startup (never touches the DCore rail). */
+    static synchronized boolean crashGuardTripped(File files) {
+        if (lanes != null || files == null) return false;
+        try {
+            CrashGuard g = guard != null && files.equals(dir) ? guard : new CrashGuard(new File(files, GUARD));
+            int n = g.count(System.currentTimeMillis());
+            return n < 0 || n >= CrashGuard.STARTS;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** onSessionFinalized: stream keys stay across session end (the next native stream SETUP overwrites them). */
+    public static void finalized(int transport) {
+        finalized(transport, new File(FLAG), new File(THEME_FLAG));
+    }
+
+    static void finalized(int transport, File climateFlag, File themeFlag) {
+        try {
+            DCarPlayBridge.sessionEnd();
+            if (stdSessionEnded(transport, VehicleState.monoMs(), prop(PROP_PPSWITCH)))
+                log("CarPlay standard layout ended early twice: S0 (stock CarPlay) for this boot");
+            healthyTicket++;
+            synchronized (DanpungClimate.class) {
+                VsChannel.endSession(state, lanes);
+            }
+            File files = dir;
+            if (files == null) return;
+            evaluate("session end", climateFlag, themeFlag);
+        } catch (Throwable t) {
+            // never back into DiPO
+        }
+    }
+
+    /** CarPlayService.onDestroy: stop listeners, car poller, and clear readiness/session state. */
+    public static synchronized void detach() {
+        try {
+            healthyTicket++;
+            up = false;
+            screenWidthPx = 0;
+            lastOffWhy = null;
+            suppressedOffLogs = 0;
+            lastOffWasCrashGuard = false;
+            lastOffWasFileError = false;
+            File files = dir;
+            if (files != null) {
+                clearReady(files);
+                clearKeys(files);
+            }
+            VsChannel[] cur = lanes;
+            lanes = null;
+            VsChannel.endSession(state, cur);
+            if (cur != null) {
+                for (VsChannel ch : cur) {
+                    if (ch != null) ch.stopListener();
+                }
+            }
+            VsChannel.car = null;
+            // 서비스가 재생성되면 기존 CP 클라이언트에 새 세션 채널을 연결한다.
+            dir = null;
+            if (dcore != null) dcore.lanes = null;
+            DCarPlayBridge.sessionEnd();
+            stdStartMs = -1L;
+            CarPlayPolicy.forget();
+        } catch (Throwable t) {
+            // never back into DiPO
+        }
+    }
+}

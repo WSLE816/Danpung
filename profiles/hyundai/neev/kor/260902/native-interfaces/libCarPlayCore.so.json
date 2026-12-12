@@ -1,0 +1,603 @@
+{
+  "file": "/system/lib/libCarPlayCore.so",
+  "stages": [
+    {
+      "id": "stock",
+      "size": 128952,
+      "md5": "ef49c09b7ab5eb72298f9973443b66b3",
+      "sha256": "3924bfb709e7c84a72b196a17b470edc3e5920de5e41cd699a8a289952af1585"
+    },
+    {
+      "id": "danpung.cp_climate",
+      "requires": "stock",
+      "size": 187716,
+      "md5": "cf947ecc361edc0ec143cf85404a4594",
+      "sha256": "24b19e7689d5becadaa3573f61155355d0dea1902f9af192b52390f4bcbe44dd"
+    },
+    {
+      "id": "danpung.cp_climate_theme",
+      "requires": "danpung.cp_climate",
+      "size": 194204,
+      "md5": "d381e6b44f74ce3522c4f35e8f0ce7aa",
+      "sha256": "7f1cfd8db0c485caf00e14fa5e4d83344a8890c364c0dc3c1c540b51054afe8a"
+    },
+    {
+      "id": "danpung.cp_climate_theme_diag",
+      "requires": "danpung.cp_climate_theme",
+      "size": 197824,
+      "md5": "16d79e14631b2712608b0e7d0e36b690",
+      "sha256": "221ba7c150b4dbeb74e83f023641e9fe01b35cfb994b77d2b77c42e20dde09eb"
+    },
+    {
+      "id": "danpung.cp_climate_theme_latch",
+      "requires": "danpung.cp_climate_theme_diag",
+      "size": 196632,
+      "md5": "21328c34d5767b44ebd09a3be54fd288",
+      "sha256": "4a0de060dfed3dcf3c45af755ded38b57f71b640a929e64fe32f68a6f8f04e6c"
+    },
+    {
+      "id": "danpung.cp_climate_theme_pair_r5",
+      "requires": "stock",
+      "size": 195584,
+      "md5": "ac34c524d26285f0a33cfcbc6c584181",
+      "sha256": "148385d908a44590b7f1310983ad4220567bc3f76d26378ffaa3a35671e12726"
+    },
+    {
+      "id": "danpung.cp_climate_layout_095r1",
+      "requires": "stock",
+      "size": 167696,
+      "md5": "252325e82db376d05658528098a1f1ab",
+      "sha256": "9214abfc289d73a3d023240fa4df6e95e53513df80427ee3a24a2c8c58fb4731"
+    },
+    {
+      "id": "danpung.cp_seat_fan_level_095r4",
+      "requires": "stock",
+      "size": 167612,
+      "md5": "22edb64197b831868d6ce35fd8787436",
+      "sha256": "4d7ed70faf923cc90c5f87a8962db54763891b762e69d1d9b6c9236164ca0d32"
+    },
+    {
+      "id": "danpung.cp_nav_audio_095r5",
+      "requires": "stock",
+      "size": 168972,
+      "md5": "9aaa772b456e1d0b3090be5e76683982",
+      "sha256": "d4498ee921faa26ff303635e4f0da29e4ba01b5e6ed70f7817d1099c67775fa8"
+    },
+    {
+      "id": "danpung.cp_nav_audio_auto_095r5",
+      "requires": "stock",
+      "size": 168664,
+      "md5": "8a173ab9b6e0a7f27f5c8ee4f2fa847b",
+      "sha256": "2b4c1a8dc80ffb011db9af6ca04c0435e41c6330b47c8c204de39f30221dfe6d"
+    },
+    {
+      "id": "danpung.cp_screen_link_095r5",
+      "requires": "stock",
+      "size": 176056,
+      "md5": "c5872401e96b6d14745e8d76776381a6",
+      "sha256": "01419341d9e0f8b932de7dc1f15bf484d04ea0c1ee3814545aa993c23c8e86be"
+    },
+    {
+      "id": "danpung.cp_appearance_096r0",
+      "requires": "stock",
+      "size": 177760,
+      "md5": "014b11246d2777dc971bedda68dd9b15",
+      "sha256": "1e4a90d78676e26cc146b272dcf09230aa5695d0387c2c63ecf5683086344b55"
+    },
+    {
+      "id": "danpung.cp_display_delivery",
+      "requires": "stock",
+      "size": 182248,
+      "md5": "1a61c511667c5b6be42bccb07d727074",
+      "sha256": "556c34adcb028e8ee1a127d58deec6001b301bdf1b5beeb95c98aa2670527132"
+    },
+    {
+      "id": "danpung.cp_carplay_micro_abi_v2",
+      "requires": "stock",
+      "size": 137312,
+      "md5": "f9b625795eda7b1ea7e646553e97a350",
+      "sha256": "b15aa280387f2a050fd7febf60ba17d575f3c05806d7182770bb9b9a5be1eece",
+      "windows_sha256": "5eb86071557518acac0580a5d676f0f8720858520e2a0b2ecc5cd29e1255bc8d"
+    }
+  ],
+  "sites": [
+    {
+      "id": "cpc.info.0x9c20",
+      "file_off": "0x9c20",
+      "len": 4,
+      "kind": "bl-retarget",
+      "role": "info hook: b.w in place of bl AirPlayCopyServerInfo",
+      "window": {
+        "off": "0x9c10",
+        "len": 34,
+        "md5_before": "f341ee63b7541b93477b3eb53ff8fcfe",
+        "md5_after": "a8969c52a2429577f1a51542a44c5c27",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.setup.0x124b8",
+      "file_off": "0x124b8",
+      "len": 4,
+      "kind": "insn-replace",
+      "role": "SETUP hook: b.w in place of ldr.w r0,[pc,#imm] after the eventPort reply",
+      "window": {
+        "off": "0x124a8",
+        "len": 34,
+        "md5_before": "345e3c65665894fee96eeaa870620198",
+        "md5_after": "e67fc9c8b1695cad429ea1c8daff058f",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.stream.0x117a0",
+      "file_off": "0x117a0",
+      "len": 4,
+      "kind": "insn-replace",
+      "role": "stream hook: b.w in place of ldr r0,[pc,#imm]+add r0,pc on the unsupported-stream path",
+      "window": {
+        "off": "0x11790",
+        "len": 34,
+        "md5_before": "d4b0857d84583dc6c08ef0b45ec7cde7",
+        "md5_after": "9cbb4aec77c93a67a5acbed733c2ce99",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.nav.alloc",
+      "file_off": "0x15fd2",
+      "len": 4,
+      "kind": "bl-retarget",
+      "role": "Wireless type 101 navigation audio alloc",
+      "window": {
+        "off": "0x15fc4",
+        "len": 36,
+        "md5_before": "5208522c27879fa66315fa61de05d15a",
+        "md5_after": "063d4b009732ab9d0da35bdf983c59ea",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.nav.initialized",
+      "file_off": "0x11684",
+      "len": 4,
+      "kind": "bl-retarget",
+      "role": "Wireless type 101 navigation audio initialized",
+      "window": {
+        "off": "0x11676",
+        "len": 36,
+        "md5_before": "166c3643056ad42809cd488e6833b72b",
+        "md5_after": "bc756a26e971be26c7a8b3381762e7d6",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.nav.begin",
+      "file_off": "0x163e8",
+      "len": 4,
+      "kind": "bl-retarget",
+      "role": "Wireless type 101 navigation audio begin",
+      "window": {
+        "off": "0x163da",
+        "len": 36,
+        "md5_before": "a0ec972b43ae419b9dffcd0428eca3e0",
+        "md5_after": "0470547a690e5b6bf94eb61295479bd5",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.nav.copy1",
+      "file_off": "0x164e8",
+      "len": 4,
+      "kind": "bl-retarget",
+      "role": "Wireless type 101 navigation audio copy1",
+      "window": {
+        "off": "0x164da",
+        "len": 36,
+        "md5_before": "89788b1425d0d11f0e853a3a8cc56757",
+        "md5_after": "3c24278707c3917e6e4d5098c864a1f8",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.nav.copy2",
+      "file_off": "0x16560",
+      "len": 4,
+      "kind": "bl-retarget",
+      "role": "Wireless type 101 navigation audio copy2",
+      "window": {
+        "off": "0x16552",
+        "len": 36,
+        "md5_before": "fd7a5e1d04a5a812ca9dab71f7763310",
+        "md5_after": "28279f73d1df2b751093ed6e20ac787f",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.nav.short",
+      "file_off": "0x166b4",
+      "len": 4,
+      "kind": "bl-retarget",
+      "role": "Wireless type 101 navigation audio short",
+      "window": {
+        "off": "0x166a6",
+        "len": 36,
+        "md5_before": "924036b1e5d5dfd7b3feef2f3df024bf",
+        "md5_after": "c8737f7d55efc1b923a64b5dfe754590",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.nav.reset",
+      "file_off": "0x16202",
+      "len": 4,
+      "kind": "bl-retarget",
+      "role": "Wireless type 101 navigation audio reset",
+      "window": {
+        "off": "0x161f4",
+        "len": 36,
+        "md5_before": "fc4fee5a810b2d8efef20d315b81604a",
+        "md5_after": "f9f47f8102647cd8978fc9a0f45bc3ca",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.nav.free",
+      "file_off": "0x15f02",
+      "len": 4,
+      "kind": "bl-retarget",
+      "role": "Wireless type 101 navigation audio free",
+      "window": {
+        "off": "0x15ef4",
+        "len": 36,
+        "md5_before": "02da0bd97e002a41dae025e1d0ad6277",
+        "md5_after": "c244b4f60a0ace15a12af15c1c85b9ff",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.nav.signal",
+      "file_off": "0x1631a",
+      "len": 4,
+      "kind": "bl-retarget",
+      "role": "보유한 순정 조건 mutex 안에서 패킷 도착을 기억하고 원래 신호를 보낸다.",
+      "window": {
+        "off": "0x1630c",
+        "len": 36,
+        "md5_before": "f1471a5f877935bd78033e24dbf0e29a",
+        "before_stage": "stock",
+        "md5_after": "f3e5131743746865e5147ef82966a46c",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.nav.wait",
+      "file_off": "0x150f6",
+      "len": 4,
+      "kind": "bl-retarget",
+      "role": "같은 mutex 안에서 남은 도착 신호를 소비하거나 원래 조건 변수로 대기한다.",
+      "window": {
+        "off": "0x150e8",
+        "len": 36,
+        "md5_before": "c2717dabfd13cbe32d1820d606cb6f79",
+        "before_stage": "stock",
+        "md5_after": "de21336037b0ed97d809c4acea608d2f",
+        "after_stage": "danpung.cp_nav_audio_auto_095r5"
+      }
+    },
+    {
+      "id": "cpc.screen.header",
+      "file_off": "0x14856",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "같은 프레임의 헤더 진행량과 추가 마감을 보관한다.",
+      "window": {
+        "off": "0x14848",
+        "len": 36,
+        "md5_before": "0d3ce96b25b135a1cdd347a49fbc1b54",
+        "md5_after": "8de3f4cf9f48478c1deafcb3ade2bd56",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.screen.body",
+      "file_off": "0x148a0",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "이미 받은 헤더와 본문 진행량을 합쳐 남은 본문을 읽는다.",
+      "window": {
+        "off": "0x14892",
+        "len": 36,
+        "md5_before": "c364a72eb29a79aca7589e49643f1e71",
+        "md5_after": "2f36c1cb4cec99874fcdcf7936254c80",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.begin",
+      "file_off": "0xf4c2",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "무선 세션에 새 세대를 부여하고 직전 파일을 회전한다.",
+      "window": {
+        "off": "0xf4b4",
+        "len": 36,
+        "md5_before": "20a46d972f35617379477f204fd7e88d",
+        "md5_after": "ed183a77781319061ffee5c8d4b16437",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.bind",
+      "file_off": "0xc1f4",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "화면 수신 객체와 세션을 연결한다.",
+      "window": {
+        "off": "0xc1e6",
+        "len": 36,
+        "md5_before": "10357dae52ebf2b0ccc871c9fb94f93d",
+        "md5_after": "3472ca5ecd9044dad79f05002b63a8d8",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.final",
+      "file_off": "0xf13e",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "종료한 세대의 요약을 저장한다.",
+      "window": {
+        "off": "0xf130",
+        "len": 36,
+        "md5_before": "57b1e8c1ade238962e03c49493057e79",
+        "md5_after": "6329dc3715a10a74561639109aaaed79",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.ka.init",
+      "file_off": "0x8728",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "초기 제어 TCP 설정의 순정 반환값을 읽는다.",
+      "window": {
+        "off": "0x871a",
+        "len": 36,
+        "md5_before": "a5bf6154d91f041e5f9de20b099ffed8",
+        "md5_after": "47bcd1c5862365d7c7080d0467588ae8",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.ka.active",
+      "file_off": "0xda58",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "활성 제어 TCP 프로필 적용 결과를 읽는다.",
+      "window": {
+        "off": "0xda4a",
+        "len": 36,
+        "md5_before": "35e3209ec3e2a314b91dd06f5cf7113d",
+        "md5_after": "dfd3af02fce29487080524086fe60041",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.ka.idle",
+      "file_off": "0xda14",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "저전력 대기 프로필 적용 결과를 읽는다.",
+      "window": {
+        "off": "0xda06",
+        "len": 36,
+        "md5_before": "864bbc7c8a438ea9f64c1cba87e753d7",
+        "md5_after": "ead3664283c2045669c47687590ad96f",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.lp",
+      "file_off": "0x1225e",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "저전력 유지 협상 결과를 기록한다.",
+      "window": {
+        "off": "0x12250",
+        "len": 36,
+        "md5_before": "b9215117a0408f26eea97caa477252cd",
+        "md5_after": "73f054a01e4d1e09a0ac11bb778a5710",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.disconnect",
+      "file_off": "0x81c8",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "제어 연결 종료 콜백의 진입 시점과 상태를 기록한다.",
+      "window": {
+        "off": "0x81ba",
+        "len": 36,
+        "md5_before": "7fe874f54d015a0046d123c76ac27f03",
+        "md5_after": "ee0b40f75e06a93d0afb2b857dde40ea",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.died",
+      "file_off": "0xa072",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "세션 종료 통지의 진입 시점을 기록한다.",
+      "window": {
+        "off": "0xa064",
+        "len": 36,
+        "md5_before": "88bc2ec15a5586fe3b16a4410311188b",
+        "md5_after": "091cf5ff197d9a2ca0a4cfef2e3096dd",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.teardown.in",
+      "file_off": "0xaaf8",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "RTSP 종료 요청에 진입할 때 활동 시각을 보존한다.",
+      "window": {
+        "off": "0xaaea",
+        "len": 36,
+        "md5_before": "0a62bf6166cbab2be322577f19520293",
+        "md5_after": "daf5cf4c8bb32333e54cb463ca789e47",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.teardown.out",
+      "file_off": "0xab02",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "순정 결과에서 전체 세션 종료와 일부 스트림 정리를 구분한다.",
+      "window": {
+        "off": "0xaaf4",
+        "len": 36,
+        "md5_before": "3508c543a5f3e2a36a4cd6816c31a49d",
+        "md5_after": "4c8ce5fcff5ba707a12bec1207245c80",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.rtsp",
+      "file_off": "0xa2c8",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "제어 활동의 마지막 관측 시각을 기록한다.",
+      "window": {
+        "off": "0xa2ba",
+        "len": 36,
+        "md5_before": "87a1585cc0286c2a4cc0979a0d6d4d4a",
+        "md5_after": "a914a44466c72867f627bfa83c986095",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.audio",
+      "file_off": "0xe6d4",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "102번 일반 오디오 활동의 마지막 관측 시각을 기록한다.",
+      "window": {
+        "off": "0xe6c6",
+        "len": 36,
+        "md5_before": "e083265be0c41dbb1e09656c2223ad20",
+        "md5_after": "47fbafb3bf3ac47cd5edab548bafe7fe",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.frame",
+      "file_off": "0x14976",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "완성된 화면 프레임의 마지막 관측 시각을 기록한다.",
+      "window": {
+        "off": "0x14968",
+        "len": 36,
+        "md5_before": "d785223da79139b15d44178294e3ddb5",
+        "md5_after": "ef47d6d91dd4132ffe629d27615db81e",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.link.inactive",
+      "file_off": "0x1481e",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "기존 송신자 무활동 종료 분기를 관측한다.",
+      "window": {
+        "off": "0x14810",
+        "len": 36,
+        "md5_before": "4857e93d6b43fd13d8692084d71877f1",
+        "md5_after": "ba59e07b7659d44f410700b94a28643e",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_screen_link_095r5"
+      }
+    },
+    {
+      "id": "cpc.appearance",
+      "file_off": "0x13d90",
+      "len": 4,
+      "kind": "thumb-bl",
+      "role": "차량 주야간 명령 전송 뒤 승인된 화면에 자동 모드의 동일 차량 상태를 전달한다.",
+      "window": {
+        "off": "0x13d82",
+        "len": 36,
+        "md5_before": "08b35bac612f9d60bd8e066799191c20",
+        "md5_after": "02896952ece8584a30f427ca32e6be96",
+        "before_stage": "stock",
+        "after_stage": "danpung.cp_appearance_096r0"
+      }
+    },
+    {
+      "id": "cpc.appearance.tick",
+      "file_off": "0xc360",
+      "len": 4,
+      "changed_bytes": 4,
+      "kind": "call",
+      "stage": "danpung.cp_display_delivery",
+      "role": "RECORD 이후 현재 세션의 표시 응답과 재전송 시한을 확인"
+    },
+    {
+      "id": "cpc.screen.offer",
+      "file_off": "0xf494",
+      "len": 4,
+      "kind": "call",
+      "stage": "danpung.cp_display_delivery",
+      "role": "순정 시작 통지에 앞서 현재 세션의 화면 증거 페이지 등록"
+    },
+    {
+      "id": "cpc.screen.result",
+      "file_off": "0xc240",
+      "len": 4,
+      "kind": "call",
+      "stage": "danpung.cp_display_delivery",
+      "role": "화면 작업자 반환 원인과 스트림 세대를 함께 기록"
+    },
+    {
+      "id": "cpc.timer.end",
+      "file_off": "0xf80c",
+      "len": 4,
+      "kind": "call",
+      "stage": "danpung.cp_display_delivery",
+      "role": "순정 RECORD 점검기 종료 전에 실행 대기 중인 참조를 회수"
+    }
+  ]
+}

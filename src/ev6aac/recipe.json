@@ -1,0 +1,24 @@
+{
+  "schema": 2,
+  "feature": "carplay-utils-converter",
+  "soname": "libCarPlayUtils.so",
+  "assembly": "converter.S",
+  "object_sha256": "25da6f86df00dd8ce392f8977dbaa8122cdf2cb8e7560af4a2f9d062513360b0",
+  "linker_script": "utils.ld",
+  "binding": {
+    "exports": [
+      "AudioConverterNew",
+      "AudioConverterDispose",
+      "AudioConverterReset",
+      "AudioConverterSetProperty",
+      "AudioConverterFillComplexBuffer"
+    ],
+    "validation": "thumb-body-and-named-imports-and-literal-targets-sha256",
+    "payload_calls": [
+      "dlopen",
+      "dlsym"
+    ],
+    "common_dispatch": "AudioConverterNew+4",
+    "branch_range_bytes": 16777216
+  }
+}

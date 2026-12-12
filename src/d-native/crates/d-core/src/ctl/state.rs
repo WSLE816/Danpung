@@ -1,0 +1,440 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use std::io::Write;
+
+pub(super) fn segments() -> Vec<PathBuf> {
+    entries(&path(LOG).join("seg"))
+        .into_iter()
+        .filter(|d| {
+            d.file_name()
+                .is_some_and(|n| n.as_encoded_bytes().starts_with(b"s"))
+                && fs::symlink_metadata(d).is_ok_and(|m| m.is_dir())
+        })
+        .collect()
+}
+fn nonempty(p: &Path) -> bool {
+    p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+pub(super) fn empty_segment(p: &Path) -> bool {
+    let pcm = first(&p.join("pcm.stats"));
+    if pcm.split_whitespace().any(|s| {
+        s.split_once('=').is_some_and(|(k, v)| {
+            matches!(k, "active_samples" | "late_samples" | "run_delay_valid_us")
+                && v.starts_with(|c| matches!(c, '1'..='9'))
+        })
+    }) || p.join("fault.context").is_file()
+        || contents(&p.join("seg.meta"))
+            .lines()
+            .any(|s| s == "ring_gap=1")
+    {
+        return false;
+    }
+    for (name, n) in [
+        ("sessions", 1),
+        ("navlog", 7),
+        ("events", 3),
+        ("audio", 1),
+        ("cluster", 1),
+        ("detail", 7),
+    ] {
+        if nonempty(&p.join(format!("{name}.txt"))) {
+            return false;
+        }
+        for i in 1..=n {
+            if nonempty(&p.join(format!("{name}.txt.{i}"))) {
+                return false;
+            }
+        }
+    }
+    true
+}
+fn raw_sources() -> impl Iterator<Item = (PathBuf, String)> {
+    let dir = path("/data/data/com.google.android.projection.sink/files");
+    (0..2).map(move |i| {
+        let name = format!("aa-raw.{i}.bin");
+        (dir.join(format!("danpung-{name}")), name)
+    })
+}
+
+// The caller holds the settings lock across the developer-mode check and cleanup.
+pub(super) fn raw_off_if_disabled() -> io::Result<()> {
+    if !dev_on() {
+        crate::supervisor::raw_off()?;
+        for (p, _) in raw_sources() {
+            if collect::clean(&p) && regular(&p) {
+                remove(&p)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn raw_capture(p: &Path) -> bool {
+    p.file_name().is_some_and(|name| {
+        let bytes = name.as_encoded_bytes();
+        bytes.starts_with(b"aa-raw") && bytes.ends_with(b".bin")
+    })
+}
+
+pub(crate) fn segment_has_raw(dir: &Path) -> bool {
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        raw_capture(&e.path()) && e.file_type().is_ok_and(|kind| kind.is_file())
+    })
+}
+
+pub(super) fn own_files() -> Vec<(PathBuf, String)> {
+    let mut files = Vec::new();
+    for (pkg, short) in [
+        ("com.google.android.projection.sink", "aa"),
+        ("com.daudio.app.dipo", "cp"),
+        ("com.mnsoft.navi", "navi"),
+    ] {
+        for suffix in [".1", ""] {
+            files.push((
+                path("/data/data")
+                    .join(pkg)
+                    .join(format!("files/danpung-lane.log{suffix}")),
+                format!("{short}{suffix}.log"),
+            ));
+        }
+    }
+    if dev_on() {
+        files.extend(raw_sources());
+    }
+    files.retain(|(p, _)| regular(p) && nonempty(p));
+    files
+}
+pub(super) fn move_own() -> io::Result<()> {
+    for (p, n) in own_files() {
+        fs::rename(p, path(LOG).join("before").join(n))?
+    }
+    Ok(())
+}
+fn ignored_raw(p: &Path, reclaim: bool) -> bool {
+    raw_capture(p) && collect::clean(p) && regular(p) && (!reclaim || remove(p).is_ok())
+}
+
+fn ignored_raw_spool(dir: &Path, reclaim: bool) -> bool {
+    let only_raw = |unlink| {
+        fs::read_dir(dir).is_ok_and(|mut items| {
+            items.all(|item| item.is_ok_and(|e| ignored_raw(&e.path(), unlink)))
+        })
+    };
+    dir.file_name()
+        .is_some_and(|n| n.as_encoded_bytes().starts_with(b"c"))
+        && collect::clean(dir)
+        && only_raw(false)
+        && (!reclaim || (only_raw(true) && fs::remove_dir(dir).is_ok()))
+}
+
+pub(super) fn unsaved(locked: bool) -> bool {
+    let dev = dev_on();
+    for d in segments() {
+        if !empty_segment(&d) || (dev && segment_has_raw(&d)) {
+            return true;
+        }
+        if locked && jobs::owned("logd").is_none() && !jobs::filter_live() {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+    let root = path(LOG);
+    for s in ["spool", "faults", "before"] {
+        for p in entries(&root.join(s)) {
+            if !p.exists() || p.file_name().unwrap().as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            if !dev
+                && ((s == "before" && ignored_raw(&p, locked))
+                    || (s == "spool" && ignored_raw_spool(&p, locked)))
+            {
+                continue;
+            }
+            return true;
+        }
+    }
+    !root.join("session").is_file() && !jobs::logger_running() && !own_files().is_empty()
+}
+pub(super) fn free_mib() -> i64 {
+    let Ok(out) = Command::new("df").arg("/data").output() else {
+        return -1;
+    };
+    for row in String::from_utf8_lossy(&out.stdout).lines() {
+        let f: Vec<_> = row.split_whitespace().collect();
+        let value = match f.first() {
+            Some(&"/data") => f.get(3),
+            Some(&"/data:") => f
+                .iter()
+                .position(|k| k.starts_with("available"))
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| f.get(i)),
+            _ => None,
+        };
+        let Some(v) = value else { continue };
+        let num = v.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        let (whole, frac) = num.split_once('.').unwrap_or((num, ""));
+        let Ok(whole) = whole.parse::<i64>() else {
+            return -1;
+        };
+        let tenth = frac
+            .chars()
+            .next()
+            .and_then(|c| c.to_digit(10))
+            .unwrap_or(0) as i64;
+        return match v.as_bytes().last().map(u8::to_ascii_lowercase) {
+            Some(b'k') => whole / 1024,
+            Some(b'm') => whole,
+            Some(b'g') => whole.saturating_mul(1024).saturating_add(tenth * 102),
+            Some(b't') => 1048576,
+            _ => -1,
+        };
+    }
+    -1
+}
+pub(super) fn ui() {
+    let root = path(LOG);
+    let segments = segments();
+    let recording = jobs::filter_live();
+    let session = root.join("session").is_file();
+    let auto = prop("persist.danpung.lane.log") == "1";
+    let alert = first(&runfile("state"));
+    let alert = if (auto || session) && matches!(alert.as_str(), "low_space" | "restart_limit") {
+        alert.as_str()
+    } else {
+        "none"
+    };
+    println!("recording={}\nsession={}\nmode={}\npaused={}\nunsaved={}\nsegments={}\nfree_mib={}\nalert={alert}",
+        recording as u8,session as u8,if auto{"on"}else{"off"},(auto && first(&runfile("paused"))==boot()) as u8,unsaved(false) as u8,segments.len(),free_mib());
+    livepatch::print_status("lp_");
+    let j = jobs::job();
+    println!(
+        "job={}\njob_kind={}\njob_rc={}\njob_unread={}",
+        j.state, j.kind, j.rc, j.unread as u8
+    );
+    settings::ui();
+    let dir = path(CONF);
+    println!(
+        "compat_tier={}\nonebin_model={}\nraw_log={}\ndetail_stream={}\nconf={}\nbuild={}",
+        tier(),
+        model(),
+        if regular(&dir.join("aaraw.on")) {
+            "on"
+        } else {
+            "off"
+        },
+        if jobs::detail_live() { "on" } else { "off" },
+        if regular(&dir.join("settings.conf")) {
+            "present"
+        } else {
+            "absent"
+        },
+        livepatch::build()
+    );
+    let s = first(&root.join("scenario.state"));
+    let fields: Vec<_> = s.split_whitespace().collect();
+    let scenario = if fields.len() >= 3
+        && number(fields[0], 1, 40)
+        && number(fields[1], 1, 12)
+        && number(fields[2], 0, 3)
+    {
+        &fields[..3]
+    } else {
+        &["0", "0", "0"]
+    };
+    let summary = segments
+        .last()
+        .and_then(|d| {
+            contents(&d.join("live.kv"))
+                .lines()
+                .find_map(|l| l.strip_prefix("lane.summary=").map(str::to_owned))
+        })
+        .unwrap_or_else(|| "none".into());
+    println!(
+        "scenario={}\nscenario_step={}\nscenario_result={}\nuptime_s={}\nlane_summary={summary}",
+        scenario[0],
+        scenario[1],
+        scenario[2],
+        uptime()
+    );
+}
+const FIELDS: [&str; 19] = [
+    "v",
+    "gen",
+    "ka_prof",
+    "ka_err",
+    "lp_neg",
+    "first_end",
+    "end_err",
+    "scr_phase",
+    "scr_exp",
+    "scr_got",
+    "scr_err",
+    "grace_try",
+    "grace_ok",
+    "grace_fail",
+    "grace_cancel",
+    "dt_scr_end_ms",
+    "dt_rtsp_ms",
+    "dt_aud_ms",
+    "dt_scr_ms",
+];
+const LINK_V2_EXTRA: [&str; 9] = [
+    "real_end",
+    "real_end_err",
+    "bg_td_cnt",
+    "last_scr_phase",
+    "last_scr_exp",
+    "last_scr_got",
+    "last_scr_err",
+    "dt_http_ms",
+    "dt_ka3_ms",
+];
+pub(super) fn link_ok(line: &str) -> bool {
+    let extra = if line.starts_with("v=1 ") && line.len() <= 512 {
+        &[][..]
+    } else if line.starts_with("v=2 ") && line.len() <= 768 {
+        &LINK_V2_EXTRA[..]
+    } else {
+        return false;
+    };
+    let mut words = line.split(' ');
+    for key in FIELDS.into_iter().chain(extra.iter().copied()) {
+        let Some((k, v)) = words.next().and_then(|s| s.split_once('=')) else {
+            return false;
+        };
+        if key != k {
+            return false;
+        }
+        let (lo, hi) = match key {
+            "v" => (1, 2),
+            "gen" => (1, i32::MAX as i64),
+            "ka_prof" | "real_end" => (0, 3),
+            "lp_neg" => (0, 1),
+            "first_end" => (0, 4),
+            "scr_phase" | "last_scr_phase" => (0, 5),
+            k if k.ends_with("_err") => (i32::MIN as i64, i32::MAX as i64),
+            k if k.starts_with("dt_") => (-1, i32::MAX as i64),
+            _ => (0, i32::MAX as i64),
+        };
+        if !number(v, lo, hi) {
+            return false;
+        }
+    }
+    words.next().is_none()
+}
+fn link_snapshot() {
+    let dir = path("/data/data/com.daudio.app.dipo/files");
+    for key in ["link", "link.prev"] {
+        if dir.ancestors().any(Path::is_symlink) {
+            return;
+        }
+        let p = dir.join(format!("danpung-cpc.{key}"));
+        let Some(data) = read_app_record(&p, 768) else {
+            continue;
+        };
+        if dir.ancestors().any(Path::is_symlink) {
+            continue;
+        }
+        let Some(payload) = data.strip_suffix('\n') else {
+            continue;
+        };
+        let lines: Vec<_> = payload.split('\n').collect();
+        if lines.iter().all(|l| l.len() <= 32) && link_ok(&lines.join(" ")) {
+            for line in lines {
+                println!("cp.{key}.{line}")
+            }
+        }
+    }
+}
+pub(super) fn diag(kind: &str) {
+    println!("recording={}", jobs::filter_live() as u8);
+    if kind == "conn" {
+        link_snapshot()
+    }
+    let Some(seg) = segments().pop() else { return };
+    let prefix = if kind == "conn" { "conn." } else { "lane." };
+    for line in contents(&seg.join("live.kv"))
+        .split_inclusive('\n')
+        .filter_map(|s| s.strip_suffix('\n'))
+    {
+        if line.starts_with(prefix)
+            || kind == "conn"
+                && line.starts_with("cplink.")
+                && line.strip_prefix("cplink.native=").is_none_or(link_ok)
+        {
+            println!("{line}")
+        }
+    }
+}
+pub(super) fn bookmark(kind: &str, info: &str) -> io::Result<()> {
+    let file = path(LOG).join("marks.txt");
+    let data = contents(&file);
+    let rows: Vec<_> = data
+        .split_inclusive('\n')
+        .filter(|s| s.ends_with('\n'))
+        .collect();
+    if rows.len() >= 256
+        && atomic(&file, rows[rows.len() - 128..].concat().as_bytes(), 0o600).is_err()
+    {
+        return Err(io::Error::other("bookmark rotation"));
+    }
+    let wall = Command::new("date")
+        .arg("+%Y-%m-%d_%H:%M:%S")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
+        .unwrap_or_default();
+    fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(NOFOLLOW)
+        .open(&file)
+        .and_then(|mut f| writeln!(f, "kind={kind} up={} wall={wall} {info}", up_raw()))
+}
+pub(super) fn mark(args: &[&str]) -> i32 {
+    let (kind, info) = if args[0] == "mark" {
+        (
+            "symptom",
+            format!("id={} age={}", args[1], args.get(2).unwrap_or(&"0")),
+        )
+    } else {
+        (
+            "patgate",
+            format!(
+                "check={} reason={} gear={} gpm={} dipo={} cps={}",
+                args[1], args[2], args[3], args[4], args[5], args[6]
+            ),
+        )
+    };
+    let write = bookmark(kind, &info);
+    if write.is_err() {
+        return if kind == "symptom" {
+            refuse("표시를 저장하지 못했습니다. /data 상태를 확인하세요.")
+        } else {
+            1
+        };
+    }
+    if kind == "symptom" {
+        let up = uptime();
+        let recording = jobs::filter_live();
+        if args[1] == "5" && recording {
+            if let Some(d) = segments().pop() {
+                let p = d.join("audiowant.mark");
+                if !p.is_symlink() {
+                    let _ = atomic(&p, format!("{up} 1\n").as_bytes(), 0o600);
+                }
+            }
+        }
+        let label = ["연결 실패", "차선 없음", "게이지", "기타", "소리 문제"]
+            [args[1].parse::<usize>().unwrap() - 1];
+        println!(
+            "표시를 남겼습니다: {label}, 가동 시간 {up} 초{}",
+            if recording {
+                ""
+            } else {
+                ". 지금은 기록 중이 아닙니다."
+            }
+        );
+    }
+    0
+}

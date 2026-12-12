@@ -1,0 +1,14 @@
+{
+  "outputs": {
+    "converter.bin": "25da6f86df00dd8ce392f8977dbaa8122cdf2cb8e7560af4a2f9d062513360b0",
+    "libev6aac.so": "751d0ae8c85d1479c76f0c0fef7216e11cef3bedf5bf39ac74b575f53b4e4236"
+  },
+  "sources": {
+    "src/ev6aac/converter.S": "0ccfe7fd1d6d4f4bcf01efae6e54ae051f68d296321d6ceab3d9779e5f546ab2",
+    "src/ev6aac/ev6aac.c": "21668008c5a0768e8c1d5c40d78c69ab52bbcbb7867898275e99f0499f045a70",
+    "src/ev6aac/recipe.json": "94fe9366aa4cbf78da1237d784726039155bb0bcef7667f33ed9ddb5b15bfb52",
+    "src/ev6aac/utils.ld": "e5e50b365f9fc73574c2feb2f43316c8e8fe1c4707bcc0f2bc906badde38e698",
+    "toolchain/native-features/build_ev6aac.py": "0309a83a870d123f6c6d789c6bcbb6c5a7abd5f2ad3f31058c689ee65eabeb9d"
+  },
+  "zig": "0.17.1"
+}

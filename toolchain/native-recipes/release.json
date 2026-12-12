@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "catalog_sha256": "ff626faa70996d281bfa2cb443ce18fc315501d581ea83498ef03d11cf819c36",
+  "recipes": [
+    {
+      "id": "aa-version-priority",
+      "soname": "libautoreceiver_infobank.so",
+      "stock_md5": "48ee793af8b86052503b8c952b034731",
+      "stock_sha256": "eff8c509b0534950b5e7eeac9e4505e3ab92eb5e4cace27371c254281baa2840",
+      "out_md5": "86b3c2e149d46b84e36393ce9792a7d4",
+      "release_output_sha256": "381c1a0bab03df2c816d9ebe4ba931ccf6793656ecb06503c56bb731aaa7b51f",
+      "base_md5": "df3242beb91df0114ccd4cff83a32c1a",
+      "base_delta": "aa-version-priority/base.lpd",
+      "base_delta_sha256": "bbe2b50f1b0402f97c11905a1acbd6ecae5d89b80b248a9c3e145f905644957d",
+      "slots": [
+        {
+          "window_size": 34,
+          "offset": 16,
+          "alignment": 2,
+          "file_offset": 727638,
+          "before_md5": "84295ac85b0ec137568aa7699fdb2f6c",
+          "after_md5": "6e54db46e95cb93c90891e4694e74ec1",
+          "blank_md5": "1ce7b6c4cb20b3f90d8f22e68d0b212f",
+          "blank_sha256": "ee2cbbc32602ba0482aa589a07f8f00331ddb6a868e619e5530b9f125541d814",
+          "after_sha256": "5b27627c69f5751f224d9f735b7b3fabe5cc99adde3cae6b05aa01750887762d",
+          "fragment_hex": "0421"
+        }
+      ]
+    },
+    {
+      "id": "iap2-lane-value",
+      "soname": "libiap2session.so",
+      "stock_md5": "fc7cb675b46a44bd893a1edc054c5e71",
+      "stock_sha256": "910d59d4c1e892f0955e6033bbb45f6caf1ea24aa404d2371ef4178d5c1617e2",
+      "out_md5": "61a1071f97671800a503d8962fa00a22",
+      "release_output_sha256": "24a3bd1306adb9bc6313859b1e2694a58ddd6ede60da2de08a98db2c08bfbea2",
+      "base_md5": "2a0c5e7e7722290a5a4a5563eba5da31",
+      "base_delta": "iap2-lane-value/base.lpd",
+      "base_delta_sha256": "a3e35654cf9e9d6b3b7263794a8dfc68f896336a933f6158dc8a7b6bb3bd4986",
+      "slots": [
+        {
+          "window_size": 24,
+          "offset": 8,
+          "alignment": 2,
+          "file_offset": 145040,
+          "before_md5": "99312eb618a0e2e10a3420f9a42454c2",
+          "after_md5": "cc8206147369a0d00b3d7c0d2ac83a8d",
+          "blank_md5": "14785dac7af72995e7d47587d480a598",
+          "blank_sha256": "fa66c5bc14cdd5f6c092d492d156938fd964891a9314aa92785b2ee76e1a4a41",
+          "after_sha256": "cd1198966b05ef3686568b5b0e0690ae30e623635bf36faae46b2a843eb03666",
+          "fragment_hex": "0020"
+        }
+      ]
+    }
+  ]
+}

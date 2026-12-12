@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "soname": "libiap2session.so",
+  "slots": [
+    {
+      "section": ".text",
+      "anchor_sha256": "d453f3d0d0af669363c002ca21467705783cde1d201b1a3861c3c9563fe35050",
+      "patched_anchor_sha256": "cd1198966b05ef3686568b5b0e0690ae30e623635bf36faae46b2a843eb03666",
+      "anchor_size": 24,
+      "offset": 8,
+      "size": 2,
+      "alignment": 2,
+      "asm": "lane-value.S",
+      "output_sha256": "474f2af47544e9c7ce4338cabd43c5ca1c26432b7300ce387406157ea433891f"
+    }
+  ]
+}

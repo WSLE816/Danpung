@@ -1,0 +1,137 @@
+{
+  "schema": 1,
+  "about": "단풍 네이티브 포터 5종 대응 소스(CarPlay 2종은 Micro-ABI v2 트램펄린, 런타임은 libDCarPlay.so)의 저장소 경로 대응표와 독립 빌드 명세. 외부 USB source/native-porter/BUILD.json으로 그대로 실리며, toolchain/chain/native_stages.py가 같은 플래그를 읽는다. 경로는 모두 기능 디렉터리(source/native-porter/<기능>/) 기준 상대 경로이다.",
+  "toolchain": {
+    "zig": "0.17.1",
+    "binutils": "arm-linux-gnueabi (GNU as · ld · objcopy)"
+  },
+  "features": {
+    "aa-receiver": {
+      "files": {
+        "transport.S": "src/kr-aanav/transport.S",
+        "utf8_prefix.S": "src/kr-wired/utf8_prefix.S"
+      },
+      "units": [
+        {
+          "source": "transport.S",
+          "output": "transport.bin",
+          "asflags": ["-mthumb", "-mcpu=cortex-a8"],
+          "defsym": ["DANPUNG_RAW_TAP=1"],
+          "ldflags": ["--build-id=none", "-Ttext", "0", "--emit-relocs", "--unresolved-symbols=ignore-all", "--entry", "danpung_nav_transport"],
+          "extract": [".text"]
+        },
+        {
+          "source": "transport.S",
+          "output": "transport-off.bin",
+          "asflags": ["-mthumb", "-mcpu=cortex-a8"],
+          "defsym": ["DANPUNG_RAW_TAP=0"],
+          "ldflags": ["--build-id=none", "-Ttext", "0", "--emit-relocs", "--unresolved-symbols=ignore-all", "--entry", "danpung_nav_transport"],
+          "extract": [".text"]
+        },
+        {
+          "source": "utf8_prefix.S",
+          "output": "utf8_prefix.bin",
+          "asflags": ["-EL", "-march=armv7-a", "--fatal-warnings"],
+          "extract": [".text"],
+          "size": 32
+        }
+      ]
+    },
+    "iap2-session": {
+      "files": {
+        "seg.S": "src/kr-cptheme/native/seg.S",
+        "theme.h": "src/kr-cptheme/native/theme.h",
+        "item_span.c": "src/kr-cptheme/native/item_span.c",
+        "item_span.h": "src/kr-cptheme/native/item_span.h",
+        "d_micro_abi_v2.h": "src/d-native/include/d_micro_abi_v2.h"
+      },
+      "zig_cc": {
+        "flags": ["-target", "thumb-freestanding-eabi", "-mcpu=cortex_a8", "-mthumb", "-Os", "-fPIC", "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fvisibility=hidden", "-fno-common", "-Wall", "-Wextra", "-Werror"],
+        "include": ["."],
+        "units": [
+          {"source": "seg.S"},
+          {"source": "item_span.c"}
+        ],
+        "link": {
+          "flags": ["-static", "--no-dynamic-linker"],
+          "script": "ENTRY(theme_original_group)\nSECTIONS {\n  . = @BASE@;\n  .seg : { *(.text.entry) *(.text .text.*) *(.rodata .rodata.*) KEEP(*(.dp.footer)) }\n  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.attributes) *(.comment) *(.note*) }\n}\n",
+          "section": ".seg",
+          "check_base": "0x10000"
+        }
+      }
+    },
+    "carplay-core": {
+      "files": {
+        "seg.S": "src/kr-cpclimate/native/seg.S",
+        "cpc.h": "src/kr-cpclimate/native/cpc.h",
+        "link_seg.inc": "src/kr-cpclimate/native/link_seg.inc",
+        "d_micro_abi_v2.h": "src/d-native/include/d_micro_abi_v2.h"
+      },
+      "zig_cc": {
+        "flags": ["-target", "thumb-freestanding-eabi", "-mcpu=cortex_a8", "-mthumb", "-Os", "-fPIC", "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fvisibility=hidden", "-fno-common", "-Wall", "-Wextra", "-Werror"],
+        "include": ["."],
+        "units": [
+          {"source": "seg.S"}
+        ],
+        "link": {
+          "flags": ["-static", "--no-dynamic-linker"],
+          "script": "ENTRY(cpc_stub_info)\nSECTIONS {\n  . = @BASE@;\n  .seg : { *(.text.entry) *(.text .text.*) *(.rodata .rodata.*) KEEP(*(.dp.footer)) }\n  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.attributes) *(.comment) *(.note*) }\n}\n",
+          "section": ".seg",
+          "check_base": "0x10000"
+        }
+      }
+    },
+    "carplay-audio-formats": {
+      "files": {
+        "formats.S": "src/kr-livepatch/audio-formats/formats.S",
+        "pcm_write.S": "src/kr-livepatch/audio-formats/pcm_write.S"
+      },
+      "units": [
+        {
+          "source": "formats.S",
+          "output": "formats.bin",
+          "asflags": ["-EL", "-march=armv7-a", "--fatal-warnings"],
+          "extract": [".text"]
+        },
+        {
+          "source": "pcm_write.S",
+          "output": "pcm_write.bin",
+          "asflags": ["-EL", "-march=armv7-a", "--fatal-warnings"],
+          "extract": [".text"]
+        }
+      ]
+    },
+    "carplay-utils-converter": {
+      "files": {
+        "converter.S": "src/ev6aac/converter.S",
+        "utils.ld": "src/ev6aac/utils.ld"
+      },
+      "adapter_files": {
+        "ev6aac.c": "src/ev6aac/ev6aac.c"
+      },
+      "adapter": {
+        "about": "선택형 EV6 코덱 어댑터(native_codec_adapter=ev6aac)를 싣는 변형에서만 ev6aac.c가 함께 실린다. 차량 Bionic 라이브러리 이름만 가진 링크용 빈 import 라이브러리를 만든 뒤 libev6aac.so를 링크한다.",
+        "source": "ev6aac.c",
+        "output": "libev6aac.so",
+        "cflags": ["-target", "arm-freestanding-eabi", "-mcpu=cortex_a8", "-mthumb", "-mfloat-abi=softfp", "-Os", "-fPIC", "-ffreestanding", "-fno-stack-protector", "-fno-exceptions", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-g0"],
+        "ldflags": ["-m", "armelf_linux_eabi", "-shared", "--hash-style=sysv", "--build-id=none"],
+        "link": ["-z", "now", "--no-rosegment", "--no-undefined"],
+        "imports": {
+          "libc": ["calloc", "free", "malloc", "memcpy", "memset", "pthread_mutex_lock", "pthread_mutex_unlock"],
+          "libdl": ["dlopen", "dlsym"],
+          "liblog": ["__android_log_print"]
+        }
+      },
+      "units": [
+        {
+          "source": "converter.S",
+          "output": "converter.bin",
+          "asflags": ["-EL", "-march=armv7-a", "--fatal-warnings"],
+          "ldflags": ["-T", "utils.ld", "--defsym=dlopen_plt=0x33f0", "--defsym=dlsym_plt=0x33fc"],
+          "extract": [".t_new", ".t_dispose", ".t_reset", ".t_setprop", ".t_fill"],
+          "framing": "u16le-length"
+        }
+      ]
+    }
+  }
+}

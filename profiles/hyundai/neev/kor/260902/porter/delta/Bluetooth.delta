@@ -1,0 +1,544 @@
+C Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+K ef()Z
+M 174240deb8a3f470 0 1
+H 13 13 11 15 faf0d1ae81e4b012 12
+:np_try_start_f
+invoke-virtual {p0}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->dM()Z
+move-result v2
+if-eqz v2, :np_cond_1c
+invoke-virtual {p0}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmGetCountConnectedDevices()I
+move-result v2
+if-lt v2, v1, :np_cond_1c
+goto 10
+:np_try_end_1c
+.catch Ljava/lang/Throwable; {:np_try_start_f .. :np_try_end_1c} :np_catch_1c
+:np_catch_1c
+:np_cond_1c
+K btcmSppConnect(Ljava/lang/String;)Z
+M 9dc984d65c4c83e8 0 6
+H 13 13 11 15 578afcefb985450f 10
+const/4 v5, 0x0
+:np_try_start_12
+iget-object v3, p0, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->iS:Ljava/util/Queue;
+if-eqz v3, :np_cond_1a
+invoke-interface {v3}, Ljava/util/Queue;->size()I
+move-result v5
+:np_try_end_1a
+.catch Ljava/lang/Throwable; {:np_try_start_12 .. :np_try_end_1a} :np_catch_1a
+:np_catch_1a
+:np_cond_1a
+H 44 44 42 46 18b4d5bab4ab1291 57
+move v4, v5
+const/16 v5, 0x1f4
+:np_try_start_5b
+sget-object v3, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->hX:Lcom/broadcom/bt/service/btcmservice/J;
+if-eqz v3, :np_cond_62
+invoke-virtual {v3}, Lcom/broadcom/bt/service/btcmservice/J;->eQ()V
+:np_cond_62
+if-nez v1, :np_cond_76
+iget-object v3, p0, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->iS:Ljava/util/Queue;
+if-eqz v3, :np_cond_76
+invoke-interface {v3}, Ljava/util/Queue;->size()I
+move-result v3
+if-le v3, v4, :np_cond_76
+const/4 v1, 0x1
+const-string v3, "DanpungBt"
+const-string v4, "spp connect armed 0xb8a for queued iS disconnect"
+invoke-static {v3, v4}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+:np_cond_76
+invoke-virtual {p0}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmGetHfpConnectedDevice()Landroid/bluetooth/BluetoothDevice;
+move-result-object v3
+if-eqz v3, :np_cond_b6
+invoke-virtual {v2, v3}, Landroid/bluetooth/BluetoothDevice;->equals(Ljava/lang/Object;)Z
+move-result v3
+if-eqz v3, :np_cond_b6
+invoke-virtual {p0}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->dQ()Z
+move-result v3
+if-nez v3, :np_cond_b6
+invoke-virtual {p0, p1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmIsSppConnectedDevice(Ljava/lang/String;)Z
+move-result v3
+if-nez v3, :np_cond_b6
+const/4 v4, 0x0
+iget-object v3, p0, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->iS:Ljava/util/Queue;
+if-eqz v3, :np_cond_97
+invoke-interface {v3}, Ljava/util/Queue;->size()I
+move-result v4
+:np_cond_97
+invoke-virtual {p0, p1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmOnlyHfpDisconnect(Ljava/lang/String;)Z
+move-result v3
+if-nez v3, :np_cond_a7
+iget-object v3, p0, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->iS:Ljava/util/Queue;
+if-eqz v3, :np_cond_b6
+invoke-interface {v3}, Ljava/util/Queue;->size()I
+move-result v3
+if-le v3, v4, :np_cond_b6
+:np_cond_a7
+const/16 v5, 0x1f4
+invoke-direct {p0, v2, v5}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->o(Landroid/bluetooth/BluetoothDevice;I)V
+const-string v3, "DanpungBt"
+const-string v4, "spp connect retriggered hfp for connected android"
+invoke-static {v3, v4}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+const/4 v0, 0x1
+goto/16 5
+:np_try_end_b6
+.catch Ljava/lang/Throwable; {:np_try_start_5b .. :np_try_end_b6} :np_catch_b6
+:np_catch_b6
+:np_cond_b6
+const/16 v5, 0x1f4
+H 54 55 52 57 d4f5e4f2e7af9dd8 1
+goto/16 5
+H 59 60 57 62 03c78487d4d9d059 1
+goto/16 5
+H 65 66 63 68 d2a9c3bc45ad3ea3 1
+goto/16 5
+H 69 70 67 71 3e34a230849acb1b 1
+goto/16 5
+E
+C Lcom/broadcom/bt/service/btcmservice/J;
+K a(Landroid/bluetooth/BluetoothDevice;Landroid/bluetooth/BluetoothSocket;)Z
+M bd74ea14f88445a9 0 1
+H 59 59 57 61 8b36c5d2b5afb0bc 5
+invoke-virtual {p0, p2}, Lcom/broadcom/bt/service/btcmservice/J;->b(Landroid/bluetooth/BluetoothSocket;)V
+const/4 v0, 0x2
+invoke-direct {p0, p1, v0}, Lcom/broadcom/bt/service/btcmservice/J;->p(Landroid/bluetooth/BluetoothDevice;I)V
+const/4 v0, 0x1
+return v0
+K eQ()V
+M 5e495b80d589d7e8 0 1
+H 23 23 21 25 98808a2603d6ba33 16
+:np_try_start_22
+iget-object v0, p0, Lcom/broadcom/bt/service/btcmservice/J;->lc:Lcom/broadcom/bt/service/btcmservice/u;
+if-eqz v0, :np_cond_38
+invoke-virtual {v0}, Ljava/lang/Thread;->getState()Ljava/lang/Thread$State;
+move-result-object v0
+sget-object v1, Ljava/lang/Thread$State;->TERMINATED:Ljava/lang/Thread$State;
+if-ne v0, v1, :np_cond_38
+const/4 v0, 0x0
+iput-object v0, p0, Lcom/broadcom/bt/service/btcmservice/J;->lc:Lcom/broadcom/bt/service/btcmservice/u;
+const-string v0, "DanpungBt"
+const-string v1, "relisten ended listener cleared"
+invoke-static {v0, v1}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+:np_try_end_38
+.catch Ljava/lang/Throwable; {:np_try_start_22 .. :np_try_end_38} :np_catch_38
+:np_catch_38
+:np_cond_38
+E
+C Lcom/broadcom/bt/service/btcmservice/d;
+K an()I
+M 20f82e7339b29243 0 1
+H 135 135 133 137 3131cd7123ae5ad0 15
+:np_try_start_e5
+iget-object v5, p0, Lcom/broadcom/bt/service/btcmservice/d;->an:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+if-eqz v5, :np_cond_f9
+invoke-virtual {v5}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->dM()Z
+move-result v5
+if-eqz v5, :np_cond_f9
+const-string v5, "DanpungBt"
+const-string v7, "skip 2nd bt auto-connect during aa"
+invoke-static {v5, v7}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+const/4 v0, -0x1
+goto/16 17
+:np_try_end_f9
+.catch Ljava/lang/Throwable; {:np_try_start_e5 .. :np_try_end_f9} :np_catch_f9
+:np_catch_f9
+:np_cond_f9
+E
+C Lcom/broadcom/bt/service/btcmservice/h;
+K onReceive(Landroid/content/Context;Landroid/content/Intent;)V
+M b5aefbbba19da09e 0 6
+H 307 308 305 310 59a06308886ed508 1
+if-eqz v1, :np_cond_299
+H 313 314 311 316 ea0636b876cd8b5e 15
+if-eqz v1, :np_cond_299
+:np_try_start_27e
+iget-object v1, p0, Lcom/broadcom/bt/service/btcmservice/h;->aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+if-eqz v1, :np_cond_290
+invoke-virtual {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->dM()Z
+move-result v1
+if-eqz v1, :np_cond_290
+const-string v1, "DanpungBt"
+const-string v2, "skip auto cp spp open during aa"
+invoke-static {v1, v2}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+goto 318
+:np_try_end_290
+.catch Ljava/lang/Throwable; {:np_try_start_27e .. :np_try_end_290} :np_catch_290
+:np_catch_290
+:np_cond_290
+H 318 318 316 320 1f7f0bb4914f3b18 1
+:np_cond_299
+H 558 559 556 561 416b41dc6a45ec6b 1
+if-eqz v0, :np_cond_49b
+H 573 573 571 575 a1cc4c2c63f514c0 14
+:np_cond_49b
+:np_try_start_49b
+iget-object v1, p0, Lcom/broadcom/bt/service/btcmservice/h;->aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+if-eqz v1, 573
+invoke-virtual {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->dM()Z
+move-result v1
+if-eqz v1, 573
+const-string v1, "DanpungBt"
+const-string v2, "skip bond cp spp open during aa"
+invoke-static {v1, v2}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+goto/16 9
+:np_try_end_4ae
+.catch Ljava/lang/Throwable; {:np_try_start_49b .. :np_try_end_4ae} :np_catch_4ae
+:np_catch_4ae
+H 2279 2280 2277 2282 df1138bcd5fdcc6f 0
+E
+C Lcom/broadcom/bt/service/btcmservice/t;
+K handleMessage(Landroid/os/Message;)V
+M 69746ca5b59c4180 0 3
+H 640 640 638 642 9d0e0d1cc198eee7 37
+:np_try_start_4e3
+iget-object v1, p0, Lcom/broadcom/bt/service/btcmservice/t;->aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+if-eqz v1, :np_cond_521
+invoke-virtual {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->dK()Z
+move-result v2
+if-nez v2, :np_cond_521
+invoke-virtual {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->dM()Z
+move-result v2
+if-nez v2, :np_cond_518
+invoke-virtual {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmGetWirelessPhoneProjectionInitiative()Z
+move-result v2
+if-nez v2, :np_cond_518
+const/16 v2, 0xb8a
+invoke-virtual {p0, v2}, Landroid/os/Handler;->hasMessages(I)Z
+move-result v2
+if-nez v2, :np_cond_518
+invoke-virtual {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmGetCurrentState()I
+move-result v2
+const/4 v1, 0x1
+if-ne v2, v1, :np_cond_521
+iget-object v1, p0, Lcom/broadcom/bt/service/btcmservice/t;->aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+invoke-virtual {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmGetConnectingDevice()Landroid/bluetooth/BluetoothDevice;
+move-result-object v1
+if-eqz v1, :np_cond_521
+invoke-virtual {v1}, Landroid/bluetooth/BluetoothDevice;->getVendor()I
+move-result v1
+const/16 v2, 0x4c
+if-eq v1, v2, :np_cond_521
+:np_cond_518
+const-string v1, "DanpungBt"
+const-string v2, "skip cp 0x834 during wpp/android connect"
+invoke-static {v1, v2}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+goto/16 8
+:np_try_end_521
+.catch Ljava/lang/Throwable; {:np_try_start_4e3 .. :np_try_end_521} :np_catch_521
+:np_catch_521
+:np_cond_521
+H 2917 2917 2915 2919 fa4de477c689c2a7 60
+:np_try_start_16c2
+iget v1, p1, Landroid/os/Message;->arg1:I
+const/16 v2, 0x8
+if-ge v1, v2, :np_cond_16f2
+iget-object v1, p0, Lcom/broadcom/bt/service/btcmservice/t;->aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+if-eqz v1, :np_cond_1725
+invoke-virtual {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmGetCurrentState()I
+move-result v2
+const/4 v1, 0x1
+if-eq v2, v1, :np_cond_1706
+const/4 v1, 0x3
+if-eq v2, v1, :np_cond_1706
+const/4 v1, 0x4
+if-eq v2, v1, :np_cond_1706
+iget-object v1, p0, Lcom/broadcom/bt/service/btcmservice/t;->aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+invoke-virtual {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmIsBusy()Z
+move-result v2
+if-nez v2, :np_cond_1706
+iget-object v2, v1, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->iS:Ljava/util/Queue;
+if-eqz v2, :np_cond_16eb
+invoke-interface {v2}, Ljava/util/Queue;->isEmpty()Z
+move-result v2
+if-eqz v2, :np_cond_1706
+:np_cond_16eb
+invoke-virtual {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmGetHfpConnectedDevice()Landroid/bluetooth/BluetoothDevice;
+move-result-object v2
+if-nez v2, :np_cond_1706
+goto :np_goto_1725
+:np_cond_16f2
+iget-object v1, p0, Lcom/broadcom/bt/service/btcmservice/t;->aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+if-eqz v1, :np_cond_1725
+invoke-virtual {v1}, Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;->btcmGetCurrentState()I
+move-result v2
+const/4 v1, 0x3
+if-ne v2, v1, :np_cond_1725
+const-string v1, "DanpungBt"
+const-string v2, "stop 0xb8a retry cap while btcm disconnecting"
+invoke-static {v1, v2}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+goto/16 8
+:np_cond_1706
+iget v1, p1, Landroid/os/Message;->arg1:I
+add-int/lit8 v1, v1, 0x1
+new-instance v2, Landroid/os/Message;
+invoke-direct {v2}, Landroid/os/Message;-><init>()V
+const/16 v3, 0xb8a
+iput v3, v2, Landroid/os/Message;->what:I
+iput v1, v2, Landroid/os/Message;->arg1:I
+iput-object v0, v2, Landroid/os/Message;->obj:Ljava/lang/Object;
+const-wide/16 v3, 0x1f4
+invoke-virtual {p0, v2, v3, v4}, Landroid/os/Handler;->sendMessageDelayed(Landroid/os/Message;J)Z
+const-string v1, "DanpungBt"
+const-string v2, "defer 0xb8a while btcm busy or hfp disconnecting"
+invoke-static {v1, v2}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+goto/16 8
+:np_try_end_1725
+.catch Ljava/lang/Throwable; {:np_try_start_16c2 .. :np_try_end_1725} :np_catch_1725
+:np_catch_1725
+:np_cond_1725
+:np_goto_1725
+const-wide/16 v3, 0x1f4
+H 2949 2949 2947 2951 7b51dab4e6803bf8 1
+nop
+E
+D Lcom/android/bluetooth/a;
+D Lcom/android/bluetooth/vcrm/a;
+D Lcom/broadcom/bt/service/btcmservice/E;
+D Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+D Lcom/broadcom/bt/service/btcmservice/J;
+D Lcom/broadcom/bt/service/btcmservice/d;
+D Lcom/broadcom/bt/service/btcmservice/h;
+D Lcom/broadcom/bt/service/btcmservice/t;
+D Lcom/broadcom/bt/service/btcmservice/u;
+R Landroid/bluetooth/BluetoothA2dp; getCurrentStreamingDevice()Landroid/bluetooth/BluetoothDevice;
+R Landroid/bluetooth/BluetoothAdapter; authorizeService(Landroid/bluetooth/BluetoothDevice;Landroid/os/ParcelUuid;ZZ)Z
+R Landroid/bluetooth/BluetoothAdapter; disable()Z
+R Landroid/bluetooth/BluetoothAdapter; enable()Z
+R Landroid/bluetooth/BluetoothAdapter; getRemoteDevice(Ljava/lang/String;)Landroid/bluetooth/BluetoothDevice;
+R Landroid/bluetooth/BluetoothAdapter; getScanMode()I
+R Landroid/bluetooth/BluetoothAdapter; getState()I
+R Landroid/bluetooth/BluetoothAdapter; getUserNumber()I
+R Landroid/bluetooth/BluetoothAdapter; setUserNumber(I)Z
+R Landroid/bluetooth/BluetoothDevice; equals(Ljava/lang/Object;)Z
+R Landroid/bluetooth/BluetoothDevice; getAddress()Ljava/lang/String;
+R Landroid/bluetooth/BluetoothDevice; getVendor()I
+R Landroid/bluetooth/BluetoothDevice; removeAcl()Z
+R Landroid/bluetooth/BluetoothDevice; toString()Ljava/lang/String;
+R Landroid/bluetooth/BluetoothSocket; close()V
+R Landroid/content/Context; sendBroadcast(Landroid/content/Intent;)V
+R Landroid/content/ContextWrapper; getApplicationContext()Landroid/content/Context;
+R Landroid/content/Intent; <init>(Ljava/lang/String;)V
+R Landroid/content/Intent; getAction()Ljava/lang/String;
+R Landroid/content/Intent; getIntExtra(Ljava/lang/String;I)I
+R Landroid/content/Intent; getParcelableExtra(Ljava/lang/String;)Landroid/os/Parcelable;
+R Landroid/content/Intent; getStringArrayListExtra(Ljava/lang/String;)Ljava/util/ArrayList;
+R Landroid/content/Intent; hasExtra(Ljava/lang/String;)Z
+R Landroid/content/Intent; putExtra(Ljava/lang/String;I)Landroid/content/Intent;
+R Landroid/content/Intent; putExtra(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;
+R Landroid/content/Intent; putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+R Landroid/content/Intent; putExtra(Ljava/lang/String;Z)Landroid/content/Intent;
+R Landroid/os/Bundle; <init>()V
+R Landroid/os/Bundle; putInt(Ljava/lang/String;I)V
+R Landroid/os/FileUtils; sync()V
+R Landroid/os/Handler; hasMessages(I)Z
+R Landroid/os/Handler; removeMessages(I)V
+R Landroid/os/Handler; sendEmptyMessageDelayed(IJ)Z
+R Landroid/os/Handler; sendMessage(Landroid/os/Message;)Z
+R Landroid/os/Handler; sendMessageDelayed(Landroid/os/Message;J)Z
+R Landroid/os/Message; <init>()V
+R Landroid/os/Message; arg1:I
+R Landroid/os/Message; arg2:I
+R Landroid/os/Message; obj:Ljava/lang/Object;
+R Landroid/os/Message; setData(Landroid/os/Bundle;)V
+R Landroid/os/Message; what:I
+R Landroid/os/SystemProperties; get(Ljava/lang/String;)Ljava/lang/String;
+R Landroid/phoneprojection/PPManager; getCPConnectedBTAddress()Ljava/lang/String;
+R Landroid/util/Log; d(Ljava/lang/String;Ljava/lang/String;)I
+R Landroid/util/Log; i(Ljava/lang/String;Ljava/lang/String;)I
+R Lcom/android/bluetooth/a; P()Z
+R Lcom/android/bluetooth/a; d(I)V
+R Lcom/android/bluetooth/a; i()Z
+R Lcom/android/bluetooth/a; i(Ljava/lang/String;)Ljava/lang/String;
+R Lcom/android/bluetooth/a; m(Ljava/lang/String;)V
+R Lcom/android/bluetooth/a; p()Z
+R Lcom/android/bluetooth/vcrm/a; getUTCTime()Ljava/lang/String;
+R Lcom/android/internal/util/StateMachine; sendMessage(ILjava/lang/Object;)V
+R Lcom/android/internal/util/StateMachine; sendMessage(Landroid/os/Message;)V
+R Lcom/broadcom/bt/hfdevice/BluetoothHfDevice; getMobisBTStatus(I)I
+R Lcom/broadcom/bt/service/btcmservice/E; dh()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; A(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; B(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; C(Landroid/bluetooth/BluetoothDevice;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; C(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; D(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; E(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; F(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; G(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; H(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)I
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; I(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)I
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; J(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; K(Landroid/bluetooth/BluetoothDevice;)I
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; L(Landroid/bluetooth/BluetoothDevice;)I
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; N(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; O(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; Q(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; R(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; S(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; T(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; T(Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; U(Z)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; V(Z)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; Z(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; a(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;I)I
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; a(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Landroid/bluetooth/BluetoothDevice;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; a(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Landroid/bluetooth/BluetoothDevice;I)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; a(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Ljava/lang/String;)Ljava/lang/String;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; a(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Ljava/util/List;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; a(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; a(Ljava/lang/String;Landroid/content/Context;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; ab(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; ac(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; af(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; aq(I)Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; ar(Ljava/lang/String;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; as(Ljava/lang/String;)Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; au(Ljava/lang/String;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; av(Ljava/lang/String;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; ay(Ljava/lang/String;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; az(Ljava/lang/String;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; b(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;I)I
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; b(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Landroid/bluetooth/BluetoothDevice;)Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; b(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Ljava/lang/String;)Ljava/lang/String;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; b(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmCancelConnection()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmCancelHfConnection()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmDisconnect(Ljava/lang/String;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmGetA2dpConnectedDevice1()Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmGetA2dpConnectedDevice2()Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmGetConnectedDevice1()Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmGetConnectedDevice2()Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmGetConnectingDevice()Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmGetConnectionCancelingDevice()Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmGetCountConnectedDevices()I
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmGetCurrentState()I
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmGetHfpConnectedDevice()Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmGetPairedDevicesCount()I
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmGetUserProfileDevice()Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmGetWirelessPhoneProjectionInitiative()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmIsAutoConnection()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmIsBusy()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmIsReady()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmIsSppConnectedDevice(Ljava/lang/String;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmOnlyA2dpDisconnect(Ljava/lang/String;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmOnlyHfpConnect(Ljava/lang/String;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmOnlyHfpDisconnect(Ljava/lang/String;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmRemoveDevice(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmSetConnectableMode()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmSetHiddenMode()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmSetSupportServices(Ljava/lang/String;ZZ)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; btcmSetUserProfileDevice(Ljava/lang/String;Ljava/lang/String;ZZ)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; c(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;I)I
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; c(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Landroid/bluetooth/BluetoothDevice;)Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; c(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Ljava/lang/String;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; c(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; d(Landroid/bluetooth/BluetoothDevice;II)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; d(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Landroid/bluetooth/BluetoothDevice;)Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; d(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; d(Ljava/lang/String;Landroid/bluetooth/BluetoothDevice;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; dF()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; dG()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; dJ()Ljava/lang/String;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; dK()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; dL()I
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; dM()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; dP()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; dQ()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; dR()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; dX()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; dz()Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; e(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; eb()Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; eq()Landroid/bluetooth/BluetoothAdapter;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; er()Landroid/phoneprojection/PPManager;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; es()Landroid/bluetooth/BluetoothA2dp;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; et()I
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; f(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; f(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; g(Landroid/bluetooth/BluetoothDevice;I)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; g(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; g(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; getApplicationContext()Landroid/content/Context;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; h(ILandroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; h(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Lcom/broadcom/bt/service/btcmservice/t;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; h(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; hX:Lcom/broadcom/bt/service/btcmservice/J;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; i(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; i(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; i(Ljava/lang/String;Landroid/content/Context;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; iS:Ljava/util/Queue;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; j(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Lcom/broadcom/bt/service/btcmservice/d;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; j(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; j(Ljava/lang/String;Landroid/content/Context;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; k(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Lcom/broadcom/bt/service/btcmservice/E;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; k(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; l(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; l(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; m(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; m(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; mAdapter:Landroid/bluetooth/BluetoothAdapter;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; n(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; n(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; o(Landroid/bluetooth/BluetoothDevice;I)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; o(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; o(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; p(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; p(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; q(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Ljava/lang/String;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; q(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; r(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Ljava/lang/String;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; r(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; s(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; s(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;Z)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; sendBroadcast(Landroid/content/Intent;Ljava/lang/String;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; sendStickyBroadcast(Landroid/content/Intent;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; t(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; u(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; v(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; w(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; x(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Lcom/broadcom/bt/hfdevice/BluetoothHfDevice;
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; y(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; y(Z)V
+R Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService; z(Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;)Z
+R Lcom/broadcom/bt/service/btcmservice/J; an:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+R Lcom/broadcom/bt/service/btcmservice/J; b(Landroid/bluetooth/BluetoothSocket;)V
+R Lcom/broadcom/bt/service/btcmservice/J; eQ()V
+R Lcom/broadcom/bt/service/btcmservice/J; lc:Lcom/broadcom/bt/service/btcmservice/u;
+R Lcom/broadcom/bt/service/btcmservice/J; lg:Ljava/util/LinkedHashMap;
+R Lcom/broadcom/bt/service/btcmservice/J; mAdapter:Landroid/bluetooth/BluetoothAdapter;
+R Lcom/broadcom/bt/service/btcmservice/J; p(Landroid/bluetooth/BluetoothDevice;I)V
+R Lcom/broadcom/bt/service/btcmservice/d; a(Ljava/lang/String;Landroid/content/Context;)V
+R Lcom/broadcom/bt/service/btcmservice/d; aB:Ljava/lang/String;
+R Lcom/broadcom/bt/service/btcmservice/d; an:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+R Lcom/broadcom/bt/service/btcmservice/d; au()Landroid/bluetooth/BluetoothDevice;
+R Lcom/broadcom/bt/service/btcmservice/d; aw()V
+R Lcom/broadcom/bt/service/btcmservice/d; d(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/d; e(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/d; f(Landroid/bluetooth/BluetoothDevice;)Z
+R Lcom/broadcom/bt/service/btcmservice/d; sendMessage(ILjava/lang/Object;)V
+R Lcom/broadcom/bt/service/btcmservice/h; aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+R Lcom/broadcom/bt/service/btcmservice/t; aM:Lcom/broadcom/bt/service/btcmservice/HfDeviceBTCMService;
+R Lcom/broadcom/bt/service/btcmservice/t; hasMessages(I)Z
+R Lcom/broadcom/bt/service/btcmservice/t; removeMessages(I)V
+R Lcom/broadcom/bt/service/btcmservice/t; sendEmptyMessageDelayed(IJ)Z
+R Lcom/broadcom/bt/service/btcmservice/t; sendMessageDelayed(Landroid/os/Message;J)Z
+R Lcom/broadcom/bt/service/btcmservice/u; <init>(Lcom/broadcom/bt/service/btcmservice/J;I)V
+R Lcom/hkmc/BuildInfo; BT_IQS_VER:I
+R Lcom/hkmc/BuildInfo; STEP_OF_SPEC:I
+R Lcom/hkmc/Feature; hasFeature(Ljava/lang/String;)Z
+R Lcom/hkmc/userprofile/UserProfileManager; <init>(Landroid/content/Context;)V
+R Lcom/hkmc/userprofile/UserProfileManager; getUserType()I
+R Lcom/mobis/config/MobisBuildFeature; USE_BLUETOOTH_COMMERCIAL:Z
+R Ljava/lang/String; equals(Ljava/lang/Object;)Z
+R Ljava/lang/StringBuilder; <init>()V
+R Ljava/lang/StringBuilder; append(I)Ljava/lang/StringBuilder;
+R Ljava/lang/StringBuilder; append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+R Ljava/lang/StringBuilder; append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+R Ljava/lang/StringBuilder; append(Z)Ljava/lang/StringBuilder;
+R Ljava/lang/StringBuilder; toString()Ljava/lang/String;
+R Ljava/lang/Thread$State; TERMINATED:Ljava/lang/Thread$State;
+R Ljava/lang/Thread; getState()Ljava/lang/Thread$State;
+R Ljava/lang/Thread; start()V
+R Ljava/util/HashMap; put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+R Ljava/util/HashMap; remove(Ljava/lang/Object;)Ljava/lang/Object;
+R Ljava/util/LinkedHashMap; get(Ljava/lang/Object;)Ljava/lang/Object;
+R Ljava/util/Queue; isEmpty()Z
+R Ljava/util/Queue; size()I

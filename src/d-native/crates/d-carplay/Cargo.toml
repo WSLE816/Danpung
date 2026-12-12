@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "d-carplay"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+name = "DCarPlay"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+host-ffi = []
+
+[dependencies]
+d-kitkat-rt = { path = "../d-kitkat-rt" }
+d-common = { path = "../d-common" }
+d-climate-wire = { path = "../d-climate-wire" }
+d-danpung-cp = { path = "../d-danpung-cp" }
+dcp-bplist = { path = "../../../../third_party/diplay-derived/crates/dcp-bplist" }
+dcp-info = { path = "../../../../third_party/diplay-derived/crates/dcp-info" }
+dcp-geometry = { path = "../../../../third_party/diplay-derived/crates/dcp-geometry" }
+dcp-diag = { path = "../../../../third_party/diplay-derived/crates/dcp-diag" }
+
+[lints]
+workspace = true

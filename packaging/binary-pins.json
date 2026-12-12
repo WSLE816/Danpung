@@ -1,0 +1,15 @@
+{
+  "d-native/bin/DCore": "4b30d0f47dbf040b36a997be0d8be76b7d2cd2efec28227f8331f621b6eedbbe",
+  "d-native/libDAA.so": "d2442bca3f66266bbb32766301e97e872d5fd9aacc60ba8f1be99f27e209ce55",
+  "d-native/libDCarPlay.so": "ca035081ba76c58b5542969bea1f12c28474c4e749750cce78786d2b901df07a",
+  "d-native/libDLanes.so": "c0205be5363cc82dba6872841d4be131371d03ed83bdfd048efea9da2ed3567c",
+  "d_native_source_sha256": "bdb4493a138223900af5fd99439b9c08e7dd021f7bc2e147d525386b043471a8",
+  "dp-manager/DClimateBinder.jar": "b1b3d6479c1d77a7ca40388555433675edab8977cf6253461797dd7ee4a9e70a",
+  "dp-manager/DanpungManager.apk": "12a26159528d8ea0dd3f34a52b47fe63735d1f2f943cb91750db210dcad8aba6",
+  "dp-manager/pattern.jar": "0fe98625d4431b4d4a39b955c06d141934d40e54bf03d3d75c832cf1ff67e7d7",
+  "dp-usbwifi/provider.jar": "2a8d1fa89e1706b0c3992140a9c13cd955a509c34e52276490633e15135a4b22",
+  "profiles/hyundai/neev/kor/260902/porter-pins.json": "a8f1c02635531b57eff9dfa42191b377a916d77bea8e916bc01302a6309f31a7",
+  "profiles/hyundai/neev/kor/261103/porter-pins.json": "b0c27640bcfaae74d64a483d65be4e4fd94fd8b9e11248703c32654d510c7524",
+  "src/kr-livepatch/prebuilt/lp-danpung.tpl": "8fa9abdc8e02604eeb020c68e768ced1c725cdb5948e19ba9a2b39aef9907fde",
+  "src/kr-livepatch/prebuilt/native-porter/lp-native-porter.tpl": "01765d93eec0710cf096b99e7ba1a654a2f858a66d46f54403874bda4c165057"
+}

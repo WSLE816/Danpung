@@ -1,0 +1,1001 @@
+"""WSL에서 ARM DCore를 실제 UDS 및 독립 자식/외부 주입 DCB1 픽스처에 연결한다."""
+import array
+import hashlib
+import json
+import re
+import os
+from pathlib import Path
+import select
+import shlex
+import signal
+import socket
+import stat
+import statistics
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import uuid
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CP, AA = "com.daudio.app.dipo", "com.google.android.projection.sink"
+BOOT = "cdcd0000-1234-5678-aaaa-0000ffff1234"
+DCB, DCL = b"DCB1", b"DCL1"
+HEADER = struct.Struct("<4sBBH")
+REQ, REP = struct.Struct("<IBiH"), struct.Struct("<Ii26i")
+CALL, RET = struct.Struct("<IBBHBB8i"), struct.Struct("<IiB8i")
+HELLO_OK = struct.Struct("<IQ26i")
+# HELLO 해시는 DCore 계약 버전(tools/d_native/contract.py BUILD_VERSION)을 따른다.
+_version = re.search(r'^BUILD_VERSION = "([^"]+)"$', (ROOT / "tools/d_native/contract.py").read_text(encoding="utf-8"),
+                     re.M).group(1)
+_schema = (ROOT / "src/d-native/schema/danpung_contract.toml").read_bytes()
+BUILD_HASH = int.from_bytes(hashlib.sha256(_version.encode("ascii") + _schema).digest()[:8], "big")
+
+
+def frame(magic, op, body=b""):
+    return HEADER.pack(magic, 2, op, len(body)) + body
+
+
+def receive(sock, count):
+    data = bytearray()
+    while len(data) < count:
+        part = sock.recv(count - len(data))
+        if not part:
+            raise EOFError("프레임 수신 중 소켓 종료")
+        data.extend(part)
+    return data
+
+
+def message(sock, magic):
+    got, ver, op, length = HEADER.unpack(receive(sock, HEADER.size))
+    if (got, ver) != (magic, 2) or length > 2048:
+        raise ValueError("와이어 헤더 불일치")
+    return op, receive(sock, length)
+
+
+def float_word(x):
+    return struct.unpack("<i", struct.pack("<f", x))[0]
+
+
+def address(magic, suffix, fallback=False):
+    base = b"\0kr.danpung.d.climate" + (b".bridge" if magic == DCB else b"") + b".v2"
+    return base + (b"." + BOOT.encode() if fallback else b"") + b"." + suffix.encode()
+
+
+def peer_entry(fd):
+    # connect()를 실행한 서로 다른 앱 PID를 끝까지 유지한다.
+    with socket.socket(fileno=fd) as control, socket.socket(socket.AF_UNIX) as peer:
+        peer.connect(control.recv(256))
+        socket.send_fds(control, [b"1"], [peer.fileno()])
+        control.recv(1)
+
+
+def identity(root, pid, package, parent, start=8001):
+    directory = root / str(pid)
+    directory.mkdir(exist_ok=True)
+    (directory / "cmdline").write_bytes(package.encode() + b"\0argument\0")
+    (directory / "status").write_text(f"Name:\tfixture\nPPid:\t{parent}\n")
+    # comm에 공백과 닫는 괄호가 있어도 필드 22를 찾아야 한다.
+    fields = ["S", str(parent)] + ["0"] * 17 + [str(start)] + ["0"] * 8
+    (directory / "stat").write_text(f"{pid} (peer ) app) " + " ".join(fields) + "\n")
+
+
+class Bridge:
+    def __init__(self, sock, *, methods=0xffffffffffffffff, services=0xff):
+        self.sock = sock
+        self.methods = methods
+        self.services = services
+        self.calls = []
+        self.seat_raw = 2
+        self.other_seats = (2, 2, 2)
+        self.usm_option = 6
+        self.bcan = {}
+        self.apply_vr = True
+        self.readings = {2: 22, 5: 4, 6: 1, 8: 0, 9: 1, 10: 0, 11: 1,
+                         12: 1, 22: 0, 29: 100000}
+        self.reply_status = 0
+        self.stall_writes = False
+        self.apply_writes = True
+        self.wrote = threading.Event()
+        self.reverse = 0
+        self.error = None
+        self.send_lock = threading.Lock()
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+
+    def send(self, op, payload):
+        with self.send_lock:
+            self.sock.sendall(frame(DCB, op, payload))
+
+    def start(self):
+        self.send(1, struct.pack("<QQ", self.methods, self.services))
+        self.sock.settimeout(None)
+        self.thread.start()
+        return self
+
+    def lsn(self, kind, *words):
+        payload = struct.pack("<BHB8i", kind >> 8, kind, len(words),
+                              *words, *([0] * (8 - len(words))))
+        self.send(0x42, payload)
+
+    def value(self, method, args):
+        if method == 0x103:
+            return float_word(self.readings.get(args[0], 100000))
+        if 0x301 <= method <= 0x304:
+            return (self.seat_raw, *self.other_seats)[method - 0x301]
+        if 0x305 <= method <= 0x308:
+            return self.usm_option
+        # USM 시트 차종의 B-CAN 시트 사양·상태와 VR 운전석·동승석 사양은 0이다(USM이 시트 백엔드를 유지).
+        if 0x202 <= method <= 0x209 or method == 0x805:
+            return self.bcan.get(method, 0)
+        if method == 0x806:
+            return self.bcan.get((0x806, args[0]), self.bcan.get(0x806, 0))
+        return {0x101: 1, 0x102: 0, 0x106: 0, 0x107: 1, 0x108: 1,
+                0x109: 1, 0x10a: 1, 0x10b: 0, 0x10c: 1,
+                0x201: 2, 0x401: 1, 0x402: 0, 0x501: 0,
+                0x601: self.reverse, 0x701: 0}[method]
+
+    def serve(self):
+        try:
+            while True:
+                op, body = message(self.sock, DCB)
+                if op != 0x40:
+                    raise ValueError(f"CALL 대신 op={op}")
+                call_id, role, service, method, write, argc, *words = CALL.unpack(body)
+                assert service == method >> 8
+                args = tuple(words[:argc])
+                self.calls.append((time.monotonic(), role, method, write, args))
+                result, count, value = 0, 0, 0
+                if write:
+                    self.wrote.set()
+                    if self.stall_writes:
+                        continue
+                    result = self.reply_status
+                    if self.apply_writes and result == 0 and method == 0x309:
+                        self.seat_raw = args[0]
+                    elif self.apply_writes and result == 0 and method in (0x803, 0x804) and self.apply_vr:
+                        self.bcan[0x206 + method - 0x803] = args[0]
+                    elif self.apply_writes and result == 0 and method == 0x20a:
+                        for seat, goal in enumerate(args):
+                            if goal != -1:
+                                self.bcan[0x206 + seat] = goal
+                    elif self.apply_writes and result == 0 and method == 0x20b:
+                        for seat, goal in enumerate(args[3:7]):
+                            if goal not in (-1, 15):
+                                self.bcan[0x206 + seat] = goal
+                    elif self.apply_writes and result == 0 and method == 0x104:
+                        self.readings[args[0]] = args[1]
+                else:
+                    count, value = 1, self.value(method, args)
+                self.send(0x41, RET.pack(call_id, result, count, value, *([0] * 7)))
+        except (EOFError, ConnectionError, OSError):
+            pass
+        except Exception as error:
+            self.error = error
+
+
+def binder_child(args):
+    """app_process 대역. DCore가 exec한 자식의 실제 FD 0/1로 DCB1을 주고받는다."""
+    directory = Path(args[0])
+    spec = ROOT / "profiles/hyundai/neev/kor/260902/chain-specs/chain.json"
+    stock = ":".join(f"/system/framework/{s}.jar" for s in json.loads(spec.read_bytes())["bootclasspath"])
+    if os.environ.get("BOOTCLASSPATH") != os.environ.get("EXPECTED_BINDER_BCP", stock):
+        raise RuntimeError("app_process 부트 클래스 경로 불일치")
+    if (args[1:] != ["--nice-name=DClimateBinder", "kr.danpung.dclimate.DClimateBinderMain"]
+            or Path(os.environ["CLASSPATH"]) != directory / "DClimateBinder.jar"
+            or not os.path.samestat(os.fstat(0), os.fstat(1)) or not stat.S_ISSOCK(os.fstat(0).st_mode)):
+        raise RuntimeError("app_process argv/FD 계약 불일치")
+    class Stdio:
+        def recv(self, n):
+            return os.read(0, n)
+
+        def sendall(self, data):
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+
+    root = Path(os.environ["DANPUNG_ROOT"])
+    with (root / "child-launches").open("a") as tracking:
+        tracking.write(f"{os.getpid()}\n")
+    if (root / "no-hello").exists():
+        (root / "withheld-hello").touch()
+        signal.pause()
+    bridge = Bridge(Stdio())
+    bridge.stall_writes = (root / "stall-writes").exists()
+    bridge.send(1, struct.pack("<QQ", bridge.methods, bridge.services))
+    bridge.serve()
+    if bridge.error:
+        raise bridge.error
+    (root / f"detached-{os.getpid()}").touch()
+
+
+class ClimateDaemonTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT))
+        from tests.core.test_dpctl_parity import binaries
+        cls.qemu, cls.binary = binaries()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="climate-wire-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.proc = self.root / "proc"
+        self.ctrl = self.root / "data/nemesis/danpung-control"
+        self.apps = self.root / "data/system/packages.list"
+        self.seed = self.root / f"data/data/{CP}/files/danpung-cpc.detected"
+        self.cache = self.ctrl / "d_climate.detected"
+        self.addrfile = self.ctrl / "d_climate.addr"
+        self.tasks = self.root / "dev/cpuctl/apps/tasks"
+        self.props = self.root / "props"
+        boot = self.proc / "sys/kernel/random/boot_id"
+        for directory in [boot.parent, self.ctrl, self.apps.parent, self.props,
+                          self.seed.parent, self.tasks.parent]:
+            directory.mkdir(parents=True)
+        boot.write_text(BOOT + "\n")
+        self.tasks.touch()
+        uid = os.getuid()
+        self.packages = f"{CP} {uid} 0 /data/data/{CP} platform\n{AA} {uid} 0 /data/data/{AA} platform\n"
+        self.apps.write_text(self.packages)
+        identity(self.proc, os.getpid(), "zygote", 1)
+        self.suffix = uuid.uuid4().hex[:12]
+        self.env = dict(os.environ, DANPUNG_ROOT=str(self.root), DANPUNG_PROC_ROOT=str(self.proc),
+                        DANPUNG_PACKAGES_LIST=str(self.apps), DANPUNG_PROP_MOCK_DIR=str(self.props),
+                        DANPUNG_CLIMATE_SOCKET_SUFFIX=self.suffix)
+        for key, value in {"ro.product.locale.region": "KR", "persist.danpung.aa.seat_c": "18",
+                           "ro.build.product": "TEST", "ro.mobis.targetdir": "neev_kr",
+                           "ro.build.version.incremental": "TEST"}.items():
+            (self.props / key).write_text(value)
+        self.fallback = False
+        self.counter = 0
+
+    def launch(self):
+        self.started = time.monotonic()
+        self.daemon = subprocess.Popen([self.qemu, self.binary, "climate"], env=self.env)
+        self.addCleanup(self.stop_daemon, self.daemon)
+        while True:
+            with socket.socket(socket.AF_UNIX) as sock:
+                if sock.connect_ex(address(DCL, self.suffix, self.fallback)) == 0 and (
+                        not self.fallback or self.addrfile.exists()):
+                    break
+            self.assertIsNone(self.daemon.poll(), "DClimate 기동 실패")
+            self.assertLess(time.monotonic() - self.started, 3)
+            time.sleep(.005)
+
+    def stop_daemon(self, daemon):
+        if daemon.poll() is None:
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.wait()
+                self.fail("SIGTERM 종료 시간 초과")
+        self.assertEqual(daemon.returncode, 0)
+
+    def peer(self, magic, package, ppid=None):
+        control, child = socket.socketpair()
+        self.addCleanup(control.close)
+        with child:
+            process = subprocess.Popen([sys.executable, "-I", "-B", __file__,
+                                        "--peer", str(child.fileno())], pass_fds=(child.fileno(),))
+        def stop():
+            control.close()
+            process.wait(timeout=2)
+        self.addCleanup(stop)
+        identity(self.proc, process.pid, package, os.getpid() if ppid is None else ppid)
+        control.settimeout(2)
+        control.sendall(address(magic, self.suffix, self.fallback))
+        data, fds, _, _ = socket.recv_fds(control, 1, 1)
+        self.assertEqual(data, b"1")
+        sock = socket.socket(fileno=fds[0])
+        self.addCleanup(sock.close)
+        sock.settimeout(2)
+        return sock, process.pid
+
+    def hello(self, sock, role):
+        sock.sendall(frame(DCL, 1, struct.pack("<BIQ", role, 2, BUILD_HASH)))
+        op, body = message(sock, DCL)
+        self.assertEqual(op, 2)
+        return HELLO_OK.unpack(body)
+
+    def client(self, role=1):
+        sock, _ = self.peer(DCL, AA if role == 1 else CP)
+        self.hello(sock, role)
+        return sock
+
+    def bridge(self, configure=None, **kwargs):
+        sock, pid = self.peer(DCB, CP)
+        bridge = Bridge(sock, **kwargs)
+        if configure:
+            configure(bridge)  # HELLO 직후 사양 조회보다 먼저 모의 차량 값을 정한다.
+        bridge.start()
+        def finish():
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            bridge.thread.join(1)
+            self.assertIsNone(bridge.error)
+        self.addCleanup(finish)
+        return bridge, pid
+
+    def req(self, sock, op=0, expected=0, deadline=600):
+        self.counter += 1
+        sock.sendall(frame(DCL, 0x10, REQ.pack(self.counter, op, expected, deadline)))
+        code, body = message(sock, DCL)
+        self.assertEqual(code, 0x11)
+        ident, why, *words = REP.unpack(body)
+        self.assertEqual(ident, self.counter)
+        return why, words
+
+    def state(self, sock, predicate):
+        end = time.monotonic() + 2
+        while True:
+            why, words = self.req(sock)
+            if why == 0 and predicate(words):
+                return words
+            self.assertLess(time.monotonic(), end, (why, words))
+            time.sleep(.01)
+
+    def denied(self, sock, payload):
+        try:
+            sock.sendall(payload)
+            self.assertEqual(sock.recv(1), b"", "신원 불일치에 응답 바이트가 전송됨")
+        except (ConnectionResetError, BrokenPipeError):
+            pass
+
+    def until(self, check, timeout=5):
+        end = time.monotonic() + timeout
+        while True:
+            value = check()
+            if value:
+                return value
+            self.assertLess(time.monotonic(), end, getattr(check, "__name__", "timeout"))
+            time.sleep(.015)
+
+    def private_runtime(self, status="wrapper=1 safe=0", manager=None, *, launch=True):
+        policy = self.root / "wrapper-status"
+        policy.write_text(status + "\n")
+        commands = {
+            "system/xbin/nemesis": manager or (
+                '#!/bin/sh\n[ "$*" = "livepatch status" ] || exit 1\ncat "$DANPUNG_ROOT/wrapper-status"\n'),
+            "system/bin/app_process": "#!/bin/sh\nexec " + shlex.join(
+                [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--binder-child"]) + ' "$@"\n',
+        }
+        for name, content in commands.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+            path.chmod(0o755)
+        jar = self.root / "data/nemesis/apps/danpung/dp-manager/DClimateBinder.jar"
+        jar.parent.mkdir(parents=True)
+        jar.parent.chmod(0o755)
+        jar.touch()
+        jar.chmod(0o644)
+        self.env["BOOTCLASSPATH"] = self.env.get("EXPECTED_BINDER_BCP", "")
+        if launch:
+            self.launch()
+        return policy
+
+    def test_private_child_serves_both_roles_and_recovers_without_dipo(self):
+        # DiPO 없이 AA가 먼저 붙고, 응답이 멈춘 자식이 교체되면 같은 AA 연결에서 쓰기를 완료한다.
+        stalled = self.root / "stall-writes"
+        stalled.touch()
+        self.env["EXPECTED_BINDER_BCP"] = "/fixture/inherited/boot.jar"
+        self.private_runtime()
+        aa = self.client(1)
+        self.state(aa, lambda w: w[23] & 0x100 and w[3] == 0)
+        launches = self.root / "child-launches"
+        first = int(launches.read_text())
+        status_file = self.ctrl / "d_climate.bridge"
+        self.until(lambda: "stage=hello" in status_file.read_text())
+        self.assertEqual(stat.S_IMODE(status_file.stat().st_mode), 0o600)
+        self.assertEqual((self.props / "sys.danpung.d.climate").read_text().strip(), "dcore")
+        with socket.socket(socket.AF_UNIX) as outsider:
+            self.assertNotEqual(outsider.connect_ex(address(DCB, self.suffix)), 0)
+        stalled.unlink()
+        self.assertIn(self.req(aa, 23, 1)[0], (5, 9))
+        self.until(lambda: len(launches.read_text().splitlines()) == 2)
+        self.assertFalse(Path(f"/proc/{first}").exists())
+        self.state(aa, lambda w: w[23] & 0x100 and w[3] == 0)
+        self.assertEqual(self.req(aa, 23, 1)[0], 0)
+        readback = time.monotonic() + .2
+        cp = self.client(2)
+        self.state(cp, lambda w: w[3] == 1 and time.monotonic() >= readback)
+        self.assertEqual(self.req(cp, 23, (1 << 8) | 2)[0], 0)
+        self.state(aa, lambda w: w[3] == 2)
+        self.assertEqual(len(launches.read_text().splitlines()), 2)
+        second = int(launches.read_text().splitlines()[1])
+        self.stop_daemon(self.daemon)
+        self.assertFalse(Path(f"/proc/{second}").exists())
+        self.assertTrue((self.root / f"detached-{second}").is_file())
+        self.assertEqual((self.props / "sys.danpung.d.climate").read_text().strip(), "off")
+
+    def test_private_child_obeys_live_safemode_and_killswitch(self):
+        policy = self.private_runtime("wrapper=1 safe=1")
+        aa = self.client()
+        launches = self.root / "child-launches"
+        prop = self.props / "sys.danpung.d.climate"
+        self.until(lambda: prop.is_file() and prop.read_text().strip() == "off")
+        self.assertFalse(launches.exists())
+        self.assertEqual(self.req(aa)[0], 9)
+        policy.write_text("wrapper=1 safe=0\n")
+        self.until(lambda: launches.is_file())
+        self.state(aa, lambda w: w[23] & 0x100)
+        first = int(launches.read_text())
+        policy.write_text("wrapper=1 safe=1\n")
+        self.until(lambda: prop.read_text().strip() == "off" and not Path(f"/proc/{first}").exists())
+        self.assertTrue((self.root / f"detached-{first}").is_file())
+        self.assertEqual(self.req(aa)[0], 9)
+        kill = self.ctrl / "DClimate.off"
+        kill.touch()
+        policy.write_text("wrapper=1 safe=0\n")
+        time.sleep(.6)
+        self.assertEqual(len(launches.read_text().splitlines()), 1)
+        kill.unlink()
+        self.until(lambda: len(launches.read_text().splitlines()) == 2)
+        self.state(aa, lambda w: w[23] & 0x100)
+        kill.touch()
+        self.until(lambda: prop.read_text().strip() == "off")
+        self.assertEqual(self.req(aa)[0], 9)
+
+    def test_private_child_missing_hello_is_reaped(self):
+        blocked = self.root / "no-hello"
+        blocked.touch()
+        self.private_runtime()
+        aa = self.client()
+        launches = self.root / "child-launches"
+        self.until(lambda: launches.is_file())
+        first = int(launches.read_text())
+        self.assertEqual(self.req(aa)[0], 9)
+        # 첫 자식이 HELLO 대기에 진입한 후 다음 자식만 정상 동작시킨다.
+        self.until(lambda: (self.root / "withheld-hello").is_file())
+        blocked.unlink()
+        self.until(lambda: len(launches.read_text().splitlines()) == 2, timeout=14)
+        self.assertFalse(Path(f"/proc/{first}").exists())
+        self.state(aa, lambda w: w[23] & 0x100)
+
+    def test_active_child_survives_status_timeout_until_explicit_safemode(self):
+        policy = self.private_runtime(manager="""#!/bin/sh
+[ "$*" = "livepatch status" ] || exit 1
+IFS= read -r status < "$DANPUNG_ROOT/wrapper-status" || exit 1
+case "$status" in
+    timeout) echo "$$" > "$DANPUNG_ROOT/slow-status-pid"; exec sleep 30 ;;
+    'wrapper=1 safe=1') touch "$DANPUNG_ROOT/safe-reported" ;;
+esac
+echo "$status"
+""")
+        aa = self.client()
+        self.state(aa, lambda w: w[23] & 0x100)
+        launches = self.root / "child-launches"
+        binder = Path("/proc") / str(int(launches.read_text()))
+        prop = self.props / "sys.danpung.d.climate"
+        policy.write_text("timeout\n")
+        marker = self.root / "slow-status-pid"
+        status_pid = self.until(lambda: marker.is_file() and marker.read_text().strip())
+        # 30초 sleep이 회수될 때까지 기다려 상태 조회 기한을 실제로 넘긴다.
+        self.until(lambda: not (Path("/proc") / status_pid).exists(), timeout=3)
+        self.assertTrue(binder.is_dir())
+        self.assertEqual(launches.read_text().splitlines(), [binder.name])
+        self.assertEqual(prop.read_text().strip(), "dcore")
+        why, words = self.req(aa)
+        self.assertEqual(why, 0)
+        self.assertTrue(words[23] & 0x100)
+
+        policy.write_text("wrapper=1 safe=1\n")
+        self.until((self.root / "safe-reported").is_file)
+        self.until(lambda: prop.read_text().strip() == "off" and not binder.exists(), timeout=1)
+        self.assertEqual(self.req(aa)[0], 9)
+        self.assertEqual(launches.read_text().splitlines(), [binder.name])
+
+    def test_private_child_rejects_untrusted_jar_and_parent(self):
+        self.private_runtime(launch=False)
+        jar = self.root / "data/nemesis/apps/danpung/dp-manager/DClimateBinder.jar"
+        launches = self.root / "child-launches"
+        status = self.ctrl / "d_climate.bridge"
+        cases = [(jar, 0o664, os.geteuid()), (jar.parent, 0o757, os.geteuid())]
+        if os.geteuid() == 0:
+            cases.extend([(jar, 0o644, 1), (jar.parent, 0o755, 1)])
+        for path, mode, uid in cases:
+            with self.subTest(path=path.name, mode=oct(mode), uid=uid):
+                trusted = path.stat()
+                if uid != trusted.st_uid:
+                    os.chown(path, uid, -1)
+                path.chmod(mode)
+                self.launch()
+                try:
+                    self.until(lambda: status.is_file() and "stage=retry" in status.read_text())
+                    self.assertFalse(launches.exists())
+                finally:
+                    self.stop_daemon(self.daemon)
+                    if uid != trusted.st_uid:
+                        os.chown(path, trusted.st_uid, -1)
+                    path.chmod(stat.S_IMODE(trusted.st_mode))
+        self.launch()
+        self.state(self.client(), lambda w: w[23] & 0x100)
+        self.assertEqual(len(launches.read_text().splitlines()), 1)
+
+    def test_unresponsive_wrapper_status_keeps_dcl1_responsive(self):
+        self.private_runtime(manager='#!/bin/sh\necho "$$" > "$DANPUNG_ROOT/status-pid"\nexec sleep 30\n')
+        marker = self.root / "status-pid"
+        self.until(lambda: marker.is_file() and marker.read_text().strip())
+        pid = int(marker.read_text())
+        aa = self.client()
+        self.assertEqual(self.req(aa)[0], 9)
+        self.assertFalse((self.root / "child-launches").exists())
+        prop = self.props / "sys.danpung.d.climate"
+        self.assertFalse(prop.exists(), "첫 상태 판정 대기 중 공조 속성이 게시됨")
+        self.until(lambda: not Path(f"/proc/{pid}").exists(), timeout=3)
+        self.assertFalse(prop.exists(), "첫 조회 시간 초과가 확정 상태로 게시됨")
+        self.stop_daemon(self.daemon)
+
+    def test_wrapperinit_lineage_and_orphan(self):
+        self.launch()
+        shell_pid = 20202020
+        identity(self.proc, shell_pid, "/system/bin/sh", os.getpid())
+        for role, package in ((1, AA), (2, CP)):
+            peer, _ = self.peer(DCL, package, shell_pid)
+            self.hello(peer, role)
+        orphan, pid = self.peer(DCL, CP, 1)
+        self.denied(orphan, frame(DCL, 1, struct.pack("<BIQ", 2, 2, BUILD_HASH)))
+        image = self.root / "system/bin/app_process"
+        image.parent.mkdir(parents=True)
+        image.touch()
+        (self.props / ("wrap." + CP)).write_text("/system/bin/sh")
+        real = image.with_name("app_process.real")
+        real.touch()
+        for binary in (image, real):
+            binary.chmod(0o755)
+            orphan, pid = self.peer(DCL, CP, 1)
+            (self.proc / str(pid) / "exe").symlink_to(binary)
+            self.hello(orphan, 2)
+        imposter = image.with_name("other")
+        imposter.touch()
+        orphan, pid = self.peer(DCL, CP, 1)
+        (self.proc / str(pid) / "exe").symlink_to(imposter)
+        self.denied(orphan, frame(DCL, 1, struct.pack("<BIQ", 2, 2, BUILD_HASH)))
+        real.chmod(0o777)
+        orphan, pid = self.peer(DCL, CP, 1)
+        (self.proc / str(pid) / "exe").symlink_to(real)
+        self.denied(orphan, frame(DCL, 1, struct.pack("<BIQ", 2, 2, BUILD_HASH)))
+
+    def test_listener_recovers_cold_seat_backend(self):
+        def cold(bridge):
+            bridge.usm_option = 0
+            bridge.seat_raw = 0
+            bridge.other_seats = (0, 0, 0)
+        self.launch()
+        bridge, _ = self.bridge(configure=cold)
+        probe = self.ctrl / "d_climate.probe"
+        self.until(lambda: probe.is_file() and "backend=none" in probe.read_text()
+                   and any(c[2] == 0x806 for c in bridge.calls))
+        bridge.bcan.update({0x202: 2, 0x206: 2})
+        bridge.lsn(0x204, 2)
+        self.until(lambda: "backend=bcm_vr" in probe.read_text(), timeout=4)
+        self.assertLess(time.monotonic() - self.started, 12)
+
+    def test_roles_and_starttime(self):
+        self.launch()
+        for package, role, parent, bad_uid in [
+                (AA, 1, os.getpid(), True), (AA + ".other", 1, os.getpid(), False),
+                (AA, 2, os.getpid(), False), (AA, 1, 77, False)]:
+            with self.subTest(package=package, role=role, parent=parent, bad_uid=bad_uid):
+                if bad_uid:
+                    self.apps.write_text(self.packages.replace(f"{AA} {os.getuid()} ", f"{AA} {os.getuid()+1} "))
+                sock, _ = self.peer(DCL, package, parent)
+                self.denied(sock, frame(DCL, 1, struct.pack("<BIQ", role, 2, BUILD_HASH)))
+                self.apps.write_text(self.packages)
+        for role, package in ((1, AA), (2, CP)):
+            stale, _ = self.peer(DCL, package)
+            self.denied(stale, frame(DCL, 1, struct.pack("<BIQ", role, 2, BUILD_HASH ^ 1)))
+        wrong, _ = self.peer(DCB, AA)
+        self.denied(wrong, frame(DCB, 1, struct.pack("<QQ", 0xffffffffffffffff, 0xff)))
+        sock, pid = self.peer(DCL, AA)
+        self.hello(sock, 1)
+        identity(self.proc, pid, AA, os.getpid(), start=8002)
+        self.denied(sock, frame(DCL, 0x10, REQ.pack(1, 0, 0, 600)))
+        # DCB1 HELLO 이후 시작 시각이 변한 RET·LSN도 거부한다.
+        for opcode in (0x41, 0x42):
+            bridge, pid = self.peer(DCB, CP)
+            bridge.sendall(frame(DCB, 1, struct.pack("<QQ", 0xffffffffffffffff, 0xff)))
+            _, payload = message(bridge, DCB)
+            call_id = CALL.unpack(payload)[0]
+            identity(self.proc, pid, CP, os.getpid(), start=8003)
+            packet = (RET.pack(call_id, 0, 1, *([0] * 8)) if opcode == 0x41
+                      else struct.pack("<BHB8i", 1, 0x103, 1, *([0] * 8)))
+            self.denied(bridge, frame(DCB, opcode, packet))
+        self.assertEqual(self.req(self.client(2))[0], 9)
+
+    def test_address_pair_and_stop(self):
+        for occupied in (DCB, DCL):
+            with self.subTest(occupied=occupied), socket.socket(socket.AF_UNIX) as owner:
+                owner.bind(address(occupied, self.suffix))
+                owner.listen()
+                self.fallback = True
+                self.launch()
+                self.assertEqual(self.addrfile.read_bytes(), f"v=1 boot={BOOT} mode=boot_id\n".encode())
+                self.assertEqual(stat.S_IMODE(self.addrfile.stat().st_mode), 0o644)
+                sock = self.client()
+                bridge, _ = self.bridge()
+                self.state(sock, lambda w: w[23] > 0)
+                self.daemon.send_signal(signal.SIGINT)
+                self.assertEqual(self.daemon.wait(timeout=1), 0)
+                self.assertEqual(sock.recv(1), b"")
+                self.assertFalse(self.addrfile.exists())
+        self.fallback = False
+        self.addrfile.write_text("stale\n")
+        self.launch()
+        # listen() 직후에도 connect가 성공한다. 실제 HELLO 응답까지 받은 뒤 기동 결과를 읽는다.
+        self.client()
+        self.assertFalse(self.addrfile.exists())
+        self.assertEqual(Path(f"/proc/{self.daemon.pid}/comm").read_text().strip(), "DClimate")
+        self.assertEqual(self.tasks.read_text().strip(), str(self.daemon.pid))
+        self.assertEqual(os.getpriority(os.PRIO_PROCESS, self.daemon.pid), 0)
+        # fdinfo의 실제 O_NONBLOCK/O_CLOEXEC를 검사한다.
+        sockets = []
+        descriptor_dir = Path(f"/proc/{self.daemon.pid}/fd")
+        for fd in descriptor_dir.iterdir():
+            try:
+                is_socket = os.readlink(fd).startswith("socket:")
+            except FileNotFoundError:
+                continue
+            if is_socket:
+                info = (descriptor_dir.parent / "fdinfo" / fd.name).read_text()
+                flags = int(next(l.split()[1] for l in info.splitlines() if l.startswith("flags:")), 8)
+                sockets.append(flags)
+        self.assertGreaterEqual(len(sockets), 3)
+        self.assertTrue(all(f & os.O_NONBLOCK and f & os.O_CLOEXEC for f in sockets))
+
+    def test_cold_probes_and_cache_ownership(self):
+        seed = (b"v=2\nscope=TEST|neev_kr|TEST\ndetected=32768\nsteps=1\nsteps_known=1\n"
+                b"seat_opts=2,-1,-1,-1\nsteer_opt=0\n")
+        self.seed.write_bytes(seed)
+        self.seed.chmod(0o400)
+        seed_stat = self.seed.stat()
+        self.launch()
+        # HELLO 이전에 루트 캐시가 생성되는 것을 확인하여 Java 시드 판독과
+        # 이후의 라이브 탐지 결과를 독립적으로 관찰한다.
+        end = time.monotonic() + 2
+        while not self.cache.is_file():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(.005)
+        self.assertEqual(self.cache.read_bytes(), seed)
+        bridge, _ = self.bridge()
+        end = time.monotonic() + 2
+        while not any(c[2] == 0x304 for c in bridge.calls):
+            self.assertLess(time.monotonic(), end)
+            time.sleep(.005)
+        def ticks():
+            fields = Path(f"/proc/{self.daemon.pid}/stat").read_text().rsplit(") ", 1)[1].split()
+            return sum(map(int, fields[11:13]))
+        time.sleep(.15)
+        calls, cpu = len(bridge.calls), ticks()
+        time.sleep(.5)
+        self.assertEqual(len(bridge.calls), calls)
+        self.assertLessEqual(ticks() - cpu, 1)
+        sock = self.client(2)
+        self.state(sock, lambda w: w[23] & 0x100)
+        # usm 초기 장착 옵션 판독의 첫째 메서드는 라운드당 한 번이다.
+        end = time.monotonic() + 28
+        while len([c for c in bridge.calls if c[2] == 0x305]) < 3:
+            self.assertLess(time.monotonic(), end)
+            time.sleep(.08)
+        times = [c[0] for c in bridge.calls if c[2] == 0x305]
+        self.assertEqual(len(times), 3)
+        for observed, planned in zip(times[1:], (12, 25)):
+            self.assertAlmostEqual(observed - times[0], planned, delta=1.2)
+        self.assertTrue(self.cache.is_file())
+        self.assertEqual(stat.S_IMODE(self.cache.stat().st_mode), 0o600)
+        self.assertEqual(self.seed.read_bytes(), seed)
+        for key in ("st_uid", "st_ino", "st_mode", "st_mtime_ns"):
+            self.assertEqual(getattr(seed_stat, key), getattr(self.seed.stat(), key))
+        print("장착 재탐색 간격(초)", [round(t-times[0], 3) for t in times], flush=True)
+
+    def test_single_zone_and_seat_policy(self):
+        (self.props / "persist.sys.climate.variant").write_text("0")
+        self.launch()
+        bridge, _ = self.bridge()
+        sock = self.client()
+        words = self.state(sock, lambda w: w[23] & 0x100 and w[3] == 0)
+        self.assertEqual(words[22], -9999)
+        self.assertFalse(words[17] & (1 << 16))
+        self.assertEqual(self.req(sock, 16, 0)[1][0], 2)
+        self.assertFalse(any(c[3] for c in bridge.calls))
+        # 동일 좌석의 스마트 순환을 냉간·온간에서 독립적으로 관찰한다.
+        for outside, raw in [(10, 6), (26, 3)]:
+            bridge.seat_raw = 2
+            bridge.lsn(0x204, 2)
+            bridge.lsn(0x102, float_word(outside), 0xffff, float_word(outside * 1.8 + 32), 0xffff)
+            self.state(sock, lambda w: w[22] == outside*2 and w[3] == 0 and w[18] == 0)
+            before = len(bridge.calls)
+            why, words = self.req(sock, 5, 0)
+            self.assertEqual(why, 0, words)
+            self.assertEqual([(c[2], c[4]) for c in bridge.calls[before:] if c[3]], [(0x309, (raw,))])
+            issued = next(c[0] for c in bridge.calls[before:] if c[3])
+            # 낙관적 표시가 끝난 뒤 USM에서 실제로 같은 단계가 되읽혔는지 검증한다.
+            self.state(sock, lambda w: w[18 if raw == 3 else 3] == 1
+                       and time.monotonic() >= issued + .1
+                       and any(c[0] > issued and c[2] == 0x301 for c in bridge.calls[before:]))
+
+    def test_confirm_once_lock_and_delayed_bridge(self):
+        self.launch()
+        bridge, _ = self.bridge()
+        aa, cp = self.client(), self.client(2)
+        self.state(aa, lambda w: w[23] & 0x100 and w[3] == 0)
+        bridge.reply_status = 1
+        why, words = self.req(aa, 23, 1)
+        self.assertEqual((why, words[7]), (7, 0))
+        # 브리지가 쓰기 응답을 지연하는 동안 다른 연결의 PING을 처리한다.
+        bridge.reply_status = 0
+        bridge.stall_writes = True
+        bridge.wrote.clear()
+        request_id = 0xbaa
+        start = time.monotonic()
+        aa.sendall(frame(DCL, 0x10, REQ.pack(request_id, 23, 1, 600)))
+        self.assertTrue(bridge.wrote.wait(.5))
+        ping_start = time.monotonic()
+        cp.sendall(frame(DCL, 0x30, struct.pack("<I", 0x9981)))
+        self.assertEqual(message(cp, DCL), (0x31, struct.pack("<I", 0x9981)))
+        latency = time.monotonic() - ping_start
+        self.assertLess(latency, .15)
+        op, body = message(aa, DCL)
+        elapsed = time.monotonic() - start
+        self.assertEqual(op, 0x11)
+        self.assertIn(REP.unpack(body)[:2], [(request_id, 5), (request_id, 9)])
+        self.assertLessEqual(elapsed, .6)
+        self.assertEqual(len([c for c in bridge.calls if c[3]]), 2)
+        print(f"브리지 응답 지연 {elapsed*1000:.2f} ms · 병행 PING {latency*1000:.2f} ms", flush=True)
+
+    def test_unsolicited_events_coalesce_for_both_roles(self):
+        self.launch()
+        bridge, _ = self.bridge()
+        monitor = self.client()
+        self.state(monitor, lambda w: w[7] == 1 and w[3] == 0)
+        clients = [self.client(role) for role in (1, 2)]
+        for sock in clients:
+            sock.sendall(frame(DCL, 0x20, struct.pack("<I", 0xffffffff)))
+            sock.sendall(frame(DCL, 0x30, struct.pack("<I", 123)))
+            self.assertEqual(message(sock, DCL), (0x31, struct.pack("<I", 123)))
+        # 20개 외기 변화가 100ms 이내에 들어와도 마지막 상태를 양쪽에 전달한다.
+        for celsius in range(20):
+            bridge.lsn(0x102, float_word(celsius), 0xffff, float_word(32 + celsius*1.8), 0xffff)
+        streams = []
+        for sock in clients:
+            events = []
+            while not events or events[-1][2 + 22] != 38:
+                op, body = message(sock, DCL)
+                self.assertEqual(op, 0x21)
+                events.append(HELLO_OK.unpack(body))
+                self.assertLessEqual(len(events), 2)
+            streams.append(events)
+        self.assertEqual([e[0] for e in streams[0]], [e[0] for e in streams[1]])
+        bridge.lsn(0x102, float_word(19), 0xffff, float_word(66.2), 0xffff)
+        self.assertEqual(select.select(clients, [], [], .13)[0], [])
+
+    def test_optimistic_hold_and_readback_without_second_write(self):
+        self.launch()
+        bridge, _ = self.bridge()
+        bridge.apply_writes = False
+        sock = self.client()
+        self.state(sock, lambda w: w[7] == 1 and w[3] == 0)
+        why, words = self.req(sock, 23, 1)
+        self.assertEqual((why, words[0], words[3]), (0, 1, 1))
+        issued = next(c[0] for c in bridge.calls if c[3])
+        self.assertEqual(self.req(sock)[1][3], 1)
+        self.state(sock, lambda w: w[3] == 0)
+        self.assertGreaterEqual(time.monotonic() - issued, .078)
+        due = issued + .8
+        while time.monotonic() < due:
+            time.sleep(.01)
+        times = [c[0] - issued for c in bridge.calls if c[0] > issued and c[2] == 0x301]
+        # USM 쓰기를 수락했지만 상태가 바뀌지 않았다. 다섯 번 되읽고도
+        # 바뀌지 않으면 확인 창 동안 상태가 실제 값으로 유지되어야 한다.
+        for expected in (.060, .120, .200, .320, .520):
+            self.assertTrue(any(abs(t - expected) < .04 for t in times), (expected, times))
+        self.assertEqual(self.req(sock)[1][3], 0)
+        self.assertEqual(len([c for c in bridge.calls if c[3]]), 1)
+
+    def test_casper_bcan_seats_vr_first_then_one_bcm_fallback_and_climprobe(self):
+        # 캐스퍼(B-CAN): USM 시트 사양·상태 0, BCM 운전석 3단, 동승석은 BCM 사양 0이지만 getVRStatus(0x52)=1(2단 열선).
+        def casper(bridge):
+            bridge.usm_option = 0
+            bridge.seat_raw = 0
+            bridge.bcan.update({0x202: 2, 0x203: 0, (0x806, 0x52): 1, 0x206: 2, 0x207: 2})
+            bridge.apply_vr = False  # VR 단수 명령이 반영되지 않는 차량
+        self.launch()
+        bridge, _ = self.bridge(configure=casper)
+        sock = self.client(2)
+        words = self.state(sock, lambda w: w[23] & 0x300 == 0x300 and w[3] == 0 and w[4] == 0)
+        self.assertEqual(words[23] & 0x1000, 0x1000)  # 운전석 열선 3단
+        self.assertEqual(words[5:7], [-1, -1])
+        probe = self.ctrl / "d_climate.probe"
+        txring = self.ctrl / "d_climate.txring"
+        end = time.monotonic() + 2
+        while not probe.is_file():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(.01)
+        self.assertEqual(stat.S_IMODE(probe.stat().st_mode), 0o600)
+        line = probe.read_text()
+        self.assertRegex(line, r"^v=1 abi=0xffffffffffffffff backend=bcm_vr usm_opt=0,0,0,0 usm_st=0,2,2,2 "
+                               r"bcm_opt=2,0,0,0 bcm_st=2,2,0,0 vr_opt=0,1 caps=0x[0-9a-f]+ "
+                               r"last_wr=-1,-1,0x0000,0,-1,0 fb=0\n$")
+        before = len(bridge.calls)
+        why, words = self.req(sock, 23, (0 << 8) | 2)
+        self.assertEqual((why, words[0]), (0, 1), words)
+        end = time.monotonic() + 3
+        while bridge.bcan.get(0x206) != 7 or "fb=1" not in probe.read_text():
+            self.assertLess(time.monotonic(), end, (bridge.calls[before:], probe.read_text()))
+            time.sleep(.02)
+        writes = [(c[2], c[4]) for c in bridge.calls[before:] if c[3]]
+        self.assertEqual(writes, [(0x803, (7,)), (0x20b, (3, 3, 3, 7, 15, 15, 15, 3))])
+        self.assertRegex(probe.read_text(), r" bcm_st=7,2,0,0 .* last_wr=0,7,0x020b,0,7,\d+ fb=1\n$")
+        self.assertTrue(txring.is_file())
+        self.assertEqual(stat.S_IMODE(txring.stat().st_mode), 0o600)
+        self.assertRegex(txring.read_text(), r"^v=1 seq=1 role=2 op=23 target=0 goal=7 m=0x020b rc=0 rb=7 ms=\d+ fb=1\n$")
+        self.state(sock, lambda w: w[3] == 2)
+        # 반영되는 VR 명령에는 대체 요청을 보내지 않는다.
+        bridge.apply_vr = True
+        before = len(bridge.calls)
+        why, words = self.req(sock, 24, (0 << 8) | 3)
+        self.assertEqual(why, 0, words)
+        self.state(sock, lambda w: w[4] == 3)
+        time.sleep(.8)
+        self.assertEqual([(c[2], c[4]) for c in bridge.calls[before:] if c[3]], [(0x804, (8,))])
+        self.assertRegex(probe.read_text(), r" last_wr=1,8,0x0804,0,8,\d+ fb=0\n$")
+        self.assertEqual(len(txring.read_text().splitlines()), 2)
+
+    def test_missing_abi_and_secondary_reverse_gate(self):
+        self.launch()
+        aa = self.client()
+        # DATC 서비스가 있다고 해도 GetVrClimateStatus 하나가 미검증이면 공조를 열지 않는다.
+        bridge, _ = self.bridge(methods=0xffffffffffffffff ^ (1 << 2))
+        other, _ = self.peer(DCL, CP)
+        _, caps, *words = self.hello(other, 2)
+        self.assertEqual((caps, words[0], words[1], words[7]), (0, 3, 9, 0))
+        self.assertEqual(self.req(aa)[0], 9)
+        self.assertEqual(self.req(aa, 23, 1)[0], 9)
+        self.assertFalse(any(call[3] for call in bridge.calls))
+        self.stop_daemon(self.daemon)
+        self.launch()
+        bridge, _ = self.bridge()
+        aa = self.client()
+        self.state(aa, lambda w: w[7] == 1 and w[3] == 0)
+        # UI가 정차 상태를 본 직후 후진으로 바뀐 경우 해당 쓰기를 보내기 전에 거부한다.
+        bridge.reverse = 1
+        why, words = self.req(aa, 23, 1)
+        self.assertEqual((why, words[0], words[7]), (7, 3, 0))
+        self.assertFalse(any(call[3] for call in bridge.calls))
+
+    def test_100000_rpc_fd_and_latency(self):
+        self.launch()
+        bridge, _ = self.bridge()
+        sock = self.client(2)
+        self.state(sock, lambda w: w[2] == 3 and w[23] > 0)
+        fds = Path(f"/proc/{self.daemon.pid}/fd")
+
+        def stable_fds():
+            # 사양 조회와 캐시 저장은 RPC와 비동기로 수행된다. 순간의 임시 파일이 아닌
+            # 유휴 시점의 FD 번호와 대상 전체를 양쪽에서 같은 조건으로 비교한다.
+            previous = None
+            deadline = time.monotonic() + 2
+            stable_since = time.monotonic()
+            while time.monotonic() < deadline:
+                try:
+                    current = {entry.name: os.readlink(entry) for entry in fds.iterdir()}
+                except FileNotFoundError:
+                    previous = None
+                    continue
+                if current != previous:
+                    previous, stable_since = current, time.monotonic()
+                elif time.monotonic() - stable_since >= .1:
+                    return current
+                time.sleep(.01)
+            self.fail("DCore FD 집합이 100 ms 동안 안정되지 않음")
+
+        before = stable_fds()
+        samples = array.array("d")
+        start = time.perf_counter()
+        for _ in range(100000):
+            mark = time.perf_counter_ns()
+            why, words = self.req(sock)
+            samples.append((time.perf_counter_ns() - mark) / 1000)
+            self.assertEqual((why, words[2]), (0, 3))
+        elapsed = time.perf_counter() - start
+        after = stable_fds()
+        p99 = sorted(samples)[98999]
+        print(f"ARM DCL1 REQ/REP 100000회 FD {len(before)}→{len(after)} · {elapsed:.3f} s · "
+              f"평균 {statistics.mean(samples):.1f} µs · p50 {statistics.median(samples):.1f} µs · "
+              f"p99 {p99:.1f} µs", flush=True)
+        self.assertEqual(after, before)
+
+    def test_hvac_bits_across_hello_evt_rep_and_cp_vent_during_auto_defrost(self):
+        hvac_known, hvac_on = 1 << 28, 1 << 29
+        hvac_mask = hvac_known | hvac_on
+        self.launch()
+        bridge, _ = self.bridge()
+        aa = self.client(1)
+        cp = self.client(2)
+        words = self.state(cp, lambda w: w[7] == 1 and (w[17] & hvac_mask) == hvac_mask)
+        self.assertEqual(words[17] & hvac_mask, hvac_mask)
+
+        # ON=1 상태에서 신규 클라이언트 HelloOk도 HVAC_KNOWN|HVAC_ON 비트를 포함한다.
+        fresh_on, _ = self.peer(DCL, CP)
+        _, _, *hello_on = self.hello(fresh_on, 2)
+        self.assertEqual(hello_on[17] & hvac_mask, hvac_mask)
+
+        # 구독 상태에서 ON=2(공조 OFF)로 전환 시 Evt·Rep·HelloOk 모두 HVAC_KNOWN=1, HVAC_ON=0을 운반한다.
+        cp.sendall(frame(DCL, 0x20, struct.pack("<I", 0xffffffff)))
+        cp.sendall(frame(DCL, 0x30, struct.pack("<I", 55)))
+        # SUB와 PING 사이에 구독 직후 Evt가 먼저 도착할 수 있다.
+        op, body = message(cp, DCL)
+        while op == 0x21:
+            self.assertEqual(len(body), HELLO_OK.size)
+            op, body = message(cp, DCL)
+        self.assertEqual((op, body), (0x31, struct.pack("<I", 55)))
+
+        bridge.readings[12] = 2
+        bridge.lsn(0x0105, 2, 0, 1, 1, 0, 0)
+        evt_words = None
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            op, body = message(cp, DCL)
+            self.assertEqual(op, 0x21)
+            _, _, *cand = HELLO_OK.unpack(body)
+            if (cand[17] & hvac_mask) == hvac_known:
+                evt_words = cand
+                break
+        self.assertIsNotNone(evt_words, "ON=2 Evt에 HVAC_KNOWN만 설정된 스냅샷이 도착해야 한다")
+
+        why, rep_off = self.req(aa)
+        self.assertEqual(why, 0)
+        self.assertEqual(rep_off[17] & hvac_mask, hvac_known)
+
+        fresh_off, _ = self.peer(DCL, AA)
+        _, _, *hello_off = self.hello(fresh_off, 1)
+        self.assertEqual(hello_off[17] & hvac_mask, hvac_known)
+
+        # AUTO=1 + 제상(VENT=4) 중: AA SET_VENT_MODE는 거부, CP SET_VENT_MODE(op 27)는 즉시 허용.
+        bridge.readings[12] = 1
+        bridge.readings[8] = 1
+        bridge.readings[6] = 4
+        bridge.lsn(0x0105, 1, 1, 1, 1, 0, 0)
+        bridge.lsn(0x0104, 4)
+        words = self.state(aa, lambda w: w[10] == 1 and w[13] == 4 and (w[17] & hvac_mask) == hvac_mask)
+        self.assertEqual(words[17] & (1 << 15), 0)
+
+        before = len(bridge.calls)
+        why_aa, rep_aa = self.req(aa, 27, (4 << 8) | 2)
+        self.assertEqual((why_aa, rep_aa[0]), (0, 2))
+        self.assertFalse(any(c[3] for c in bridge.calls[before:]))
+
+        # cp에 구독 중인 Evt를 비우기 위해 비구독 CP 세션을 사용한다.
+        cp_cmd = self.client(2)
+        why_cp, rep_cp = self.req(cp_cmd, 27, (4 << 8) | 2)
+        self.assertEqual((why_cp, rep_cp[0], rep_cp[13]), (0, 1, 2))
+        self.assertEqual([(c[2], c[4]) for c in bridge.calls[before:] if c[3]], [(0x0104, (6, 2, 0))])
+        issued = next(c[0] for c in bridge.calls[before:] if c[3])
+
+        # 확인 되읽기(60ms)가 끝나 confirm 슬롯이 비워진 뒤 AUTO=1 + 일반 송풍(VENT=2) 검증.
+        self.state(aa, lambda w: w[10] == 1 and w[13] == 2
+                   and time.monotonic() >= issued + .1
+                   and any(c[0] > issued and c[2] == 0x103 and c[4] == (6,) for c in bridge.calls[before:]))
+        before = len(bridge.calls)
+        why_aa2, rep_aa2 = self.req(aa, 27, (2 << 8) | 3)
+        self.assertEqual((why_aa2, rep_aa2[0]), (0, 2))
+        self.assertFalse(any(c[3] for c in bridge.calls[before:]))
+
+        why_cp2, rep_cp2 = self.req(cp_cmd, 27, (2 << 8) | 3)
+        self.assertEqual((why_cp2, rep_cp2[0], rep_cp2[13]), (0, 1, 3))
+        self.assertEqual([(c[2], c[4]) for c in bridge.calls[before:] if c[3]], [(0x0104, (6, 3, 0))])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--peer":
+        peer_entry(int(sys.argv[2]))
+    elif sys.argv[1:2] == ["--binder-child"]:
+        binder_child(sys.argv[2:])
+    else:
+        unittest.main()

@@ -1,0 +1,3949 @@
+C Lcom/android/settings2/bluetooth/BluetoothSettings;
+K ak(I)V
+M e3ae9167c5a0fff0 0 1
+H 169 169 167 171 66b202112611d7aa 2
+sget v0, Lcom/hkmc/BuildInfo;->REGION:I
+if-eqz v0, 182
+E
+N Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath; com/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath.smali 57
+.class final Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;
+.super Ljava/lang/Object;
+
+# interfaces
+.implements Landroid/os/IBinder$DeathRecipient;
+
+
+# annotations
+.annotation system Ldalvik/annotation/EnclosingClass;
+    value = Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x18
+    name = "BinderDeath"
+.end annotation
+
+
+# instance fields
+.field final binder:Landroid/os/IBinder;
+
+.field final gen:J
+
+.field final owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+
+# direct methods
+.method constructor <init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;Landroid/os/IBinder;J)V
+    .registers 5
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    iput-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;->owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    iput-object p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;->binder:Landroid/os/IBinder;
+
+    iput-wide p3, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;->gen:J
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public binderDied()V
+    .registers 5
+
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;->owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    iget-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;->binder:Landroid/os/IBinder;
+
+    iget-wide v2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;->gen:J
+
+    invoke-virtual {v0, v1, v2, v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->onBinderDied(Landroid/os/IBinder;J)V
+
+    return-void
+.end method
+
+N Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish; com/android/settings2/bluetooth/DanpungProjectionDelete$Finish.smali 51
+.class final Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish;
+.super Ljava/lang/Object;
+
+# interfaces
+.implements Ljava/lang/Runnable;
+
+
+# annotations
+.annotation system Ldalvik/annotation/EnclosingClass;
+    value = Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x18
+    name = "Finish"
+.end annotation
+
+
+# instance fields
+.field final owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+.field final pending:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+
+
+# direct methods
+.method constructor <init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+    .registers 3
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    iput-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish;->owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    iput-object p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish;->pending:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public run()V
+    .registers 3
+
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish;->owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    iget-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish;->pending:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+
+    invoke-virtual {v0, v1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->finish(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    return-void
+.end method
+
+N Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; com/android/settings2/bluetooth/DanpungProjectionDelete$Pending.smali 110
+.class final Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+.super Ljava/lang/Object;
+
+
+# annotations
+.annotation system Ldalvik/annotation/EnclosingClass;
+    value = Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x18
+    name = "Pending"
+.end annotation
+
+
+# instance fields
+.field final address:Ljava/lang/String;
+
+.field cancelled:Z
+
+.field disconnectInitiated:Z
+
+.field ended:Z
+
+.field final id:J
+
+.field final mac:Ljava/lang/String;
+
+.field queued:Z
+
+.field final serial:Ljava/lang/String;
+
+.field final type:I
+
+.field final user:I
+
+
+# direct methods
+.method constructor <init>(Landroid/phoneprojection/WLDeviceInfo;J)V
+    .registers 5
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDevBtAddr()Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->normal(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v0
+
+    iput-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->address:Ljava/lang/String;
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDevSerialNum()Ljava/lang/String;
+
+    move-result-object v0
+
+    iput-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->serial:Ljava/lang/String;
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDevMacAddr()Ljava/lang/String;
+
+    move-result-object v0
+
+    iput-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->mac:Ljava/lang/String;
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDevUserType()I
+
+    move-result v0
+
+    iput v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->user:I
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDType()I
+
+    move-result p1
+
+    iput p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->type:I
+
+    iput-wide p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->id:J
+
+    return-void
+.end method
+
+
+# virtual methods
+.method key()Ljava/lang/String;
+    .registers 3
+
+    new-instance v0, Ljava/lang/StringBuilder;
+
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+
+    iget v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->user:I
+
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    const-string v1, ":"
+
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    iget-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->address:Ljava/lang/String;
+
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+N Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover; com/android/settings2/bluetooth/DanpungProjectionDelete$Recover.smali 51
+.class final Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover;
+.super Ljava/lang/Object;
+
+# interfaces
+.implements Ljava/lang/Runnable;
+
+
+# annotations
+.annotation system Ldalvik/annotation/EnclosingClass;
+    value = Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x18
+    name = "Recover"
+.end annotation
+
+
+# instance fields
+.field final attempt:J
+
+.field final owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+
+# direct methods
+.method constructor <init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;J)V
+    .registers 4
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    iput-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover;->owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    iput-wide p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover;->attempt:J
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public run()V
+    .registers 4
+
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover;->owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    iget-wide v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover;->attempt:J
+
+    invoke-virtual {v0, v1, v2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->recover(J)V
+
+    return-void
+.end method
+
+N Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Timeout; com/android/settings2/bluetooth/DanpungProjectionDelete$Timeout.smali 51
+.class final Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Timeout;
+.super Ljava/lang/Object;
+
+# interfaces
+.implements Ljava/lang/Runnable;
+
+
+# annotations
+.annotation system Ldalvik/annotation/EnclosingClass;
+    value = Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+.end annotation
+
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x18
+    name = "Timeout"
+.end annotation
+
+
+# instance fields
+.field final owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+.field final pending:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+
+
+# direct methods
+.method constructor <init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+    .registers 3
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    iput-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Timeout;->owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    iput-object p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Timeout;->pending:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public run()V
+    .registers 3
+
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Timeout;->owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    iget-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Timeout;->pending:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+
+    invoke-virtual {v0, v1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->timeout(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    return-void
+.end method
+
+N Lcom/android/settings2/bluetooth/DanpungProjectionDelete; com/android/settings2/bluetooth/DanpungProjectionDelete.smali 3425
+.class public final Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+.super Landroid/phoneprojection/IWLDeviceListener$Stub;
+
+
+# annotations
+.annotation system Ldalvik/annotation/MemberClasses;
+    value = {
+        Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;,
+        Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Timeout;,
+        Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;,
+        Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover;,
+        Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish;
+    }
+.end annotation
+
+
+# static fields
+.field static final AA_END_TIMEOUT_MS:J = 0x2710L
+
+.field static final AA_GATE_KEY:Ljava/lang/String; = "persist.danpung.delete.aa"
+
+.field static final BIND_CONFIRMED:I = 0x2
+
+.field static final BIND_IN_FLIGHT:I = 0x1
+
+.field static final BIND_NONE:I = 0x0
+
+.field static final BIND_UNKNOWN:I = 0x3
+
+.field static final BIND_WAIT_MS:J = 0x7d0L
+
+.field static final CP_END_TIMEOUT_MS:J = 0x3a98L
+
+.field static final RECOVER_DELAY_MS:J = 0xfaL
+
+.field static final RECOVER_MAX_TRIES:J = 0x8L
+
+.field static final TAG:Ljava/lang/String; = "DanpungPPDelete"
+
+.field static volatile gateLogged:I = -0x1
+
+.field static initializing:Z
+
+.field static volatile instance:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+
+# instance fields
+.field attempted:Z
+
+.field bindGen:J
+
+.field bindState:I
+
+.field boundBinder:Landroid/os/IBinder;
+
+.field final context:Landroid/content/Context;
+
+.field deathRecipient:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;
+
+.field inFlightThread:Ljava/lang/Thread;
+
+.field volatile manager:Landroid/phoneprojection/IPPManager;
+
+.field final pending:Ljava/util/HashMap;
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "Ljava/util/HashMap<",
+            "Ljava/lang/String;",
+            "Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;",
+            ">;"
+        }
+    .end annotation
+.end field
+
+.field final profile:Lcom/hkmc/userprofile/UserProfileManager;
+
+.field registered:Z
+
+.field sequence:J
+
+.field final worker:Landroid/os/Handler;
+
+
+# direct methods
+.method static constructor <clinit>()V
+    .registers 0
+
+    return-void
+.end method
+
+.method constructor <init>(Landroid/content/Context;)V
+    .registers 3
+
+    invoke-direct {p0}, Landroid/phoneprojection/IWLDeviceListener$Stub;-><init>()V
+
+    new-instance v0, Ljava/util/HashMap;
+
+    invoke-direct {v0}, Ljava/util/HashMap;-><init>()V
+
+    iput-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {p1}, Landroid/content/Context;->getApplicationContext()Landroid/content/Context;
+
+    move-result-object v0
+
+    if-nez v0, :cond_11
+
+    goto :goto_12
+
+    :cond_11
+    move-object p1, v0
+
+    :goto_12
+    iput-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->context:Landroid/content/Context;
+
+    const-string v0, "com.hkmc.software.user.profile"
+
+    invoke-static {v0}, Lcom/hkmc/Feature;->hasFeature(Ljava/lang/String;)Z
+
+    move-result v0
+
+    if-eqz v0, :cond_22
+
+    new-instance v0, Lcom/hkmc/userprofile/UserProfileManager;
+
+    invoke-direct {v0, p1}, Lcom/hkmc/userprofile/UserProfileManager;-><init>(Landroid/content/Context;)V
+
+    goto :goto_23
+
+    :cond_22
+    const/4 v0, 0x0
+
+    :goto_23
+    iput-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->profile:Lcom/hkmc/userprofile/UserProfileManager;
+
+    new-instance p1, Landroid/os/HandlerThread;
+
+    const-string v0, "DanpungPPDelete"
+
+    invoke-direct {p1, v0}, Landroid/os/HandlerThread;-><init>(Ljava/lang/String;)V
+
+    invoke-virtual {p1}, Landroid/os/HandlerThread;->start()V
+
+    new-instance v0, Landroid/os/Handler;
+
+    invoke-virtual {p1}, Landroid/os/HandlerThread;->getLooper()Landroid/os/Looper;
+
+    move-result-object p1
+
+    invoke-direct {v0, p1}, Landroid/os/Handler;-><init>(Landroid/os/Looper;)V
+
+    iput-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->worker:Landroid/os/Handler;
+
+    return-void
+.end method
+
+.method static aaEnabled()Z
+    .registers 6
+
+    const/4 v0, 0x0
+
+    :try_start_1
+    const-string v1, "android.os.SystemProperties"
+
+    invoke-static {v1}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+
+    move-result-object v1
+
+    const-string v2, "get"
+
+    const/4 v3, 0x1
+
+    new-array v4, v3, [Ljava/lang/Class;
+
+    const-class v5, Ljava/lang/String;
+
+    aput-object v5, v4, v0
+
+    invoke-virtual {v1, v2, v4}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+
+    move-result-object v1
+
+    new-array v2, v3, [Ljava/lang/Object;
+
+    const-string v3, "persist.danpung.delete.aa"
+
+    aput-object v3, v2, v0
+
+    const/4 v3, 0x0
+
+    invoke-virtual {v1, v3, v2}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v1
+
+    const-string v2, "1"
+
+    invoke-virtual {v2, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v0
+    :try_end_25
+    .catchall {:try_start_1 .. :try_end_25} :catchall_26
+
+    goto :goto_27
+
+    :catchall_26
+    nop
+
+    :goto_27
+    sget v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->gateLogged:I
+
+    if-eq v1, v0, :cond_37
+
+    sput v0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->gateLogged:I
+
+    if-eqz v0, :cond_32
+
+    const-string v1, "AA deferred delete gate on"
+
+    goto :goto_34
+
+    :cond_32
+    const-string v1, "AA deferred delete gate off"
+
+    :goto_34
+    invoke-static {v1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+
+    :cond_37
+    return v0
+.end method
+
+.method static binderAlive(Landroid/os/IBinder;)Z
+    .registers 3
+
+    const/4 v0, 0x0
+
+    if-nez p0, :cond_4
+
+    return v0
+
+    :cond_4
+    const/4 v1, 0x1
+
+    :try_start_5
+    invoke-interface {p0}, Landroid/os/IBinder;->isBinderAlive()Z
+
+    move-result p0
+    :try_end_9
+    .catch Ljava/lang/NullPointerException; {:try_start_5 .. :try_end_9} :catch_d
+    .catchall {:try_start_5 .. :try_end_9} :catchall_c
+
+    if-eqz p0, :cond_c
+
+    return v1
+
+    :catchall_c
+    :cond_c
+    return v0
+
+    :catch_d
+    return v1
+.end method
+
+.method static clearStalePending(Ljava/lang/String;)V
+    .registers 4
+
+    sget-object v0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->instance:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    if-eqz v0, :cond_3f
+
+    invoke-static {p0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->present(Ljava/lang/String;)Z
+
+    move-result v1
+
+    if-nez v1, :cond_b
+
+    goto :goto_3f
+
+    :cond_b
+    :try_start_b
+    invoke-virtual {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->user()I
+
+    move-result v1
+
+    new-instance v2, Ljava/lang/StringBuilder;
+
+    invoke-direct {v2}, Ljava/lang/StringBuilder;-><init>()V
+
+    invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    const-string v1, ":"
+
+    invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-static {p0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->normal(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object p0
+
+    invoke-virtual {v2, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object p0
+
+    monitor-enter v0
+    :try_end_28
+    .catchall {:try_start_b .. :try_end_28} :catchall_3f
+
+    :try_start_28
+    iget-object v1, v0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {v1, p0}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v1
+
+    check-cast v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+
+    if-eqz v1, :cond_3a
+
+    const/4 v2, 0x1
+
+    iput-boolean v2, v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->cancelled:Z
+
+    iget-object v1, v0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {v1, p0}, Ljava/util/HashMap;->remove(Ljava/lang/Object;)Ljava/lang/Object;
+
+    :cond_3a
+    monitor-exit v0
+
+    goto :goto_3f
+
+    :catchall_3c
+    move-exception p0
+
+    monitor-exit v0
+    :try_end_3e
+    .catchall {:try_start_28 .. :try_end_3e} :catchall_3c
+
+    :try_start_3e
+    throw p0
+    :try_end_3f
+    .catchall {:try_start_3e .. :try_end_3f} :catchall_3f
+
+    :catchall_3f
+    :cond_3f
+    :goto_3f
+    return-void
+.end method
+
+.method static linkDeath(Landroid/os/IBinder;Landroid/os/IBinder$DeathRecipient;)Z
+    .registers 4
+
+    const/4 v0, 0x0
+
+    if-eqz p0, :cond_b
+
+    if-nez p1, :cond_6
+
+    goto :goto_b
+
+    :cond_6
+    const/4 v1, 0x1
+
+    :try_start_7
+    invoke-interface {p0, p1, v0}, Landroid/os/IBinder;->linkToDeath(Landroid/os/IBinder$DeathRecipient;I)V
+    :try_end_a
+    .catch Landroid/os/RemoteException; {:try_start_7 .. :try_end_a} :catch_b
+    .catchall {:try_start_7 .. :try_end_a} :catchall_a
+
+    :catchall_a
+    return v1
+
+    :catch_b
+    :cond_b
+    :goto_b
+    return v0
+.end method
+
+.method static log(Ljava/lang/String;)V
+    .registers 2
+
+    invoke-static {}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->logOn()Z
+
+    move-result v0
+
+    if-eqz v0, :cond_b
+
+    const-string v0, "DanpungPPDelete"
+
+    invoke-static {v0, p0}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+
+    :cond_b
+    return-void
+.end method
+
+.method static logOn()Z
+    .registers 6
+
+    const/4 v0, 0x0
+
+    :try_start_1
+    const-string v1, "android.os.SystemProperties"
+
+    invoke-static {v1}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+
+    move-result-object v1
+
+    const-string v2, "get"
+
+    const/4 v3, 0x1
+
+    new-array v4, v3, [Ljava/lang/Class;
+
+    const-class v5, Ljava/lang/String;
+
+    aput-object v5, v4, v0
+
+    invoke-virtual {v1, v2, v4}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+
+    move-result-object v1
+
+    new-array v2, v3, [Ljava/lang/Object;
+
+    const-string v4, "persist.danpung.log"
+
+    aput-object v4, v2, v0
+
+    const/4 v4, 0x0
+
+    invoke-virtual {v1, v4, v2}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v2
+
+    if-eqz v2, :cond_29
+
+    const-string v5, ""
+
+    invoke-virtual {v5, v2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v5
+
+    if-eqz v5, :cond_33
+
+    :cond_29
+    new-array v2, v3, [Ljava/lang/Object;
+
+    const-string v5, "persist.danpung.lane.log"
+
+    aput-object v5, v2, v0
+
+    invoke-virtual {v1, v4, v2}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v2
+
+    :cond_33
+    const-string v1, "1"
+
+    invoke-virtual {v1, v2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v1
+    :try_end_39
+    .catchall {:try_start_1 .. :try_end_39} :catchall_3c
+
+    if-eqz v1, :cond_3c
+
+    return v3
+
+    :catchall_3c
+    :cond_3c
+    return v0
+.end method
+
+.method public static maybeDelete(Landroid/content/Context;Lcom/android/settings2/bluetooth/aW;Ljava/lang/String;)Z
+    .registers 19
+
+    move-object/from16 v0, p0
+
+    move-object/from16 v1, p2
+
+    const/4 v2, 0x0
+
+    if-eqz v0, :cond_1b1
+
+    if-eqz p1, :cond_1b1
+
+    invoke-static/range {p2 .. p2}, Landroid/bluetooth/BluetoothAdapter;->checkBluetoothAddress(Ljava/lang/String;)Z
+
+    move-result v3
+
+    if-nez v3, :cond_11
+
+    goto/16 :goto_1b1
+
+    :cond_11
+    :try_start_11
+    const-string v3, "dipo"
+
+    invoke-virtual {v0, v3}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+
+    move-result-object v3
+
+    check-cast v3, Landroid/dipo/DiPOManager;
+
+    const/4 v4, 0x1
+
+    if-eqz v3, :cond_24
+
+    invoke-virtual {v3}, Landroid/dipo/DiPOManager;->isDiPOActivated()Z
+
+    move-result v3
+
+    if-eqz v3, :cond_24
+
+    const/4 v3, 0x1
+
+    goto :goto_25
+
+    :cond_24
+    const/4 v3, 0x0
+
+    :goto_25
+    if-nez v3, :cond_31
+
+    invoke-static {}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->aaEnabled()Z
+
+    move-result v5
+
+    if-nez v5, :cond_31
+
+    invoke-static/range {p2 .. p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->clearStalePending(Ljava/lang/String;)V
+
+    return v2
+
+    :cond_31
+    const-string v5, "phoneprojection"
+
+    invoke-static {v5}, Landroid/os/ServiceManager;->getService(Ljava/lang/String;)Landroid/os/IBinder;
+
+    move-result-object v5
+
+    invoke-static {v5}, Landroid/phoneprojection/IPPManager$Stub;->asInterface(Landroid/os/IBinder;)Landroid/phoneprojection/IPPManager;
+
+    move-result-object v6
+
+    if-nez v6, :cond_49
+
+    if-nez v3, :cond_43
+
+    invoke-static/range {p2 .. p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->clearStalePending(Ljava/lang/String;)V
+
+    return v2
+
+    :cond_43
+    const-string v0, "delete held: owner service unavailable"
+
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+
+    return v4
+
+    :cond_49
+    const/4 v7, 0x2
+
+    const/4 v8, 0x0
+
+    if-eqz v3, :cond_68
+
+    invoke-interface {v6}, Landroid/phoneprojection/IPPManager;->getCPConnectedBTAddress()Ljava/lang/String;
+
+    move-result-object v3
+
+    invoke-static {v1, v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->same(Ljava/lang/String;Ljava/lang/String;)Z
+
+    move-result v3
+
+    if-nez v3, :cond_5b
+
+    invoke-static/range {p2 .. p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->clearStalePending(Ljava/lang/String;)V
+
+    return v2
+
+    :cond_5b
+    invoke-interface {v6, v1, v8}, Landroid/phoneprojection/IPPManager;->getWLDeviceTransferType(Ljava/lang/String;Ljava/lang/String;)I
+
+    move-result v3
+
+    if-eq v3, v4, :cond_65
+
+    invoke-static/range {p2 .. p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->clearStalePending(Ljava/lang/String;)V
+
+    return v2
+
+    :cond_65
+    const/4 v3, 0x1
+
+    const/4 v9, 0x1
+
+    goto :goto_86
+
+    :cond_68
+    invoke-interface {v6, v1, v8}, Landroid/phoneprojection/IPPManager;->getWLDeviceTransferType(Ljava/lang/String;Ljava/lang/String;)I
+
+    move-result v3
+
+    if-eq v3, v4, :cond_72
+
+    invoke-static/range {p2 .. p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->clearStalePending(Ljava/lang/String;)V
+
+    return v2
+
+    :cond_72
+    invoke-interface {v6}, Landroid/phoneprojection/IPPManager;->getAAConnectedBTAddress()Ljava/lang/String;
+
+    move-result-object v3
+
+    invoke-static {v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->present(Ljava/lang/String;)Z
+
+    move-result v9
+
+    if-eqz v9, :cond_19d
+
+    invoke-static {v1, v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->same(Ljava/lang/String;Ljava/lang/String;)Z
+
+    move-result v3
+    :try_end_80
+    .catch Ljava/lang/Exception; {:try_start_11 .. :try_end_80} :catch_1a1
+
+    if-nez v3, :cond_84
+
+    goto/16 :goto_19d
+
+    :cond_84
+    const/4 v3, 0x0
+
+    const/4 v9, 0x2
+
+    :goto_86
+    :try_start_86
+    sget-object v10, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->instance:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    if-nez v10, :cond_ca
+
+    const-class v10, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    monitor-enter v10
+    :try_end_8d
+    .catch Ljava/lang/Exception; {:try_start_86 .. :try_end_8d} :catch_19a
+
+    :try_start_8d
+    sget-object v11, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->instance:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    if-nez v11, :cond_99
+
+    sget-boolean v12, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->initializing:Z
+
+    if-nez v12, :cond_99
+
+    sput-boolean v4, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->initializing:Z
+
+    const/4 v12, 0x1
+
+    goto :goto_9a
+
+    :cond_99
+    const/4 v12, 0x0
+
+    :goto_9a
+    monitor-exit v10
+    :try_end_9b
+    .catchall {:try_start_8d .. :try_end_9b} :catchall_c7
+
+    if-eqz v12, :cond_b9
+
+    :try_start_9d
+    new-instance v10, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    invoke-direct {v10, v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;-><init>(Landroid/content/Context;)V
+
+    sput-object v10, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->instance:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+    :try_end_a4
+    .catchall {:try_start_9d .. :try_end_a4} :catchall_ae
+
+    :try_start_a4
+    const-class v11, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    monitor-enter v11
+    :try_end_a7
+    .catch Ljava/lang/Exception; {:try_start_a4 .. :try_end_a7} :catch_19a
+
+    :try_start_a7
+    sput-boolean v2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->initializing:Z
+
+    monitor-exit v11
+
+    goto :goto_ba
+
+    :catchall_ab
+    move-exception v0
+
+    monitor-exit v11
+    :try_end_ad
+    .catchall {:try_start_a7 .. :try_end_ad} :catchall_ab
+
+    :try_start_ad
+    throw v0
+
+    :catchall_ae
+    move-exception v0
+
+    const-class v4, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+
+    monitor-enter v4
+    :try_end_b2
+    .catch Ljava/lang/Exception; {:try_start_ad .. :try_end_b2} :catch_19a
+
+    :try_start_b2
+    sput-boolean v2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->initializing:Z
+
+    monitor-exit v4
+    :try_end_b5
+    .catchall {:try_start_b2 .. :try_end_b5} :catchall_b6
+
+    :try_start_b5
+    throw v0
+    :try_end_b6
+    .catch Ljava/lang/Exception; {:try_start_b5 .. :try_end_b6} :catch_19a
+
+    :catchall_b6
+    move-exception v0
+
+    :try_start_b7
+    monitor-exit v4
+    :try_end_b8
+    .catchall {:try_start_b7 .. :try_end_b8} :catchall_b6
+
+    :try_start_b8
+    throw v0
+
+    :cond_b9
+    move-object v10, v11
+
+    :goto_ba
+    if-nez v10, :cond_ca
+
+    if-eqz v3, :cond_c1
+
+    const-string v0, "delete held: observer initialization pending"
+
+    goto :goto_c3
+
+    :cond_c1
+    const-string v0, "delete stock: observer initialization pending"
+
+    :goto_c3
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_c6
+    .catch Ljava/lang/Exception; {:try_start_b8 .. :try_end_c6} :catch_19a
+
+    return v3
+
+    :catchall_c7
+    move-exception v0
+
+    :try_start_c8
+    monitor-exit v10
+    :try_end_c9
+    .catchall {:try_start_c8 .. :try_end_c9} :catchall_c7
+
+    :try_start_c9
+    throw v0
+
+    :cond_ca
+    invoke-virtual {v10}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->user()I
+
+    move-result v0
+
+    invoke-interface {v6, v1, v8, v0}, Landroid/phoneprojection/IPPManager;->getWLDeviceInfo(Ljava/lang/String;Ljava/lang/String;I)Landroid/phoneprojection/WLDeviceInfo;
+
+    move-result-object v8
+
+    invoke-virtual {v10, v8, v1, v0, v9}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->match(Landroid/phoneprojection/WLDeviceInfo;Ljava/lang/String;II)Z
+
+    move-result v11
+
+    if-nez v11, :cond_e8
+
+    if-nez v3, :cond_dd
+
+    invoke-static/range {p2 .. p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->clearStalePending(Ljava/lang/String;)V
+
+    :cond_dd
+    if-eqz v3, :cond_e2
+
+    const-string v0, "delete held: current CP record unavailable"
+
+    goto :goto_e4
+
+    :cond_e2
+    const-string v0, "delete stock: current AA record unavailable"
+
+    :goto_e4
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+
+    return v3
+
+    :cond_e8
+    monitor-enter v10
+    :try_end_e9
+    .catch Ljava/lang/Exception; {:try_start_c9 .. :try_end_e9} :catch_19a
+
+    :try_start_e9
+    new-instance v11, Ljava/lang/StringBuilder;
+
+    invoke-direct {v11}, Ljava/lang/StringBuilder;-><init>()V
+
+    invoke-virtual {v11, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    const-string v0, ":"
+
+    invoke-virtual {v11, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-static/range {p2 .. p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->normal(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-virtual {v11, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v11}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v0
+
+    iget-object v11, v10, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {v11, v0}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v11
+
+    check-cast v11, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+
+    if-eqz v11, :cond_117
+
+    iget-boolean v12, v11, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->cancelled:Z
+
+    if-nez v12, :cond_117
+
+    iget-boolean v12, v11, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->ended:Z
+
+    if-nez v12, :cond_117
+
+    iget v12, v11, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->type:I
+
+    if-eq v12, v9, :cond_12d
+
+    :cond_117
+    if-eqz v11, :cond_11b
+
+    iput-boolean v4, v11, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->cancelled:Z
+
+    :cond_11b
+    new-instance v11, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+
+    iget-wide v12, v10, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->sequence:J
+
+    const-wide/16 v14, 0x1
+
+    add-long/2addr v12, v14
+
+    iput-wide v12, v10, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->sequence:J
+
+    invoke-direct {v11, v8, v12, v13}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;-><init>(Landroid/phoneprojection/WLDeviceInfo;J)V
+
+    iget-object v2, v10, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {v2, v0, v11}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+
+    const/4 v2, 0x1
+
+    :cond_12d
+    monitor-exit v10
+    :try_end_12e
+    .catchall {:try_start_e9 .. :try_end_12e} :catchall_197
+
+    :try_start_12e
+    invoke-virtual {v10, v5, v6}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->register(Landroid/os/IBinder;Landroid/phoneprojection/IPPManager;)Z
+
+    move-result v0
+
+    if-nez v0, :cond_142
+
+    invoke-virtual {v10, v11}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    if-eqz v3, :cond_13c
+
+    const-string v0, "delete held: listener unavailable"
+
+    goto :goto_13e
+
+    :cond_13c
+    const-string v0, "delete stock: listener unavailable"
+
+    :goto_13e
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_141
+    .catch Ljava/lang/Exception; {:try_start_12e .. :try_end_141} :catch_189
+
+    return v3
+
+    :cond_142
+    if-eqz v2, :cond_166
+
+    if-ne v9, v7, :cond_149
+
+    const-wide/16 v5, 0x2710
+
+    goto :goto_14b
+
+    :cond_149
+    const-wide/16 v5, 0x3a98
+
+    :goto_14b
+    :try_start_14b
+    iget-object v0, v10, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->worker:Landroid/os/Handler;
+
+    new-instance v2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Timeout;
+
+    invoke-direct {v2, v10, v11}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Timeout;-><init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    invoke-virtual {v0, v2, v5, v6}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z
+
+    move-result v0
+
+    if-nez v0, :cond_166
+
+    invoke-virtual {v10, v11}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    if-eqz v3, :cond_160
+
+    const-string v0, "delete held: CP timeout worker rejected"
+
+    goto :goto_162
+
+    :cond_160
+    const-string v0, "delete stock: AA timeout worker rejected"
+
+    :goto_162
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_165
+    .catch Ljava/lang/Exception; {:try_start_14b .. :try_end_165} :catch_19a
+
+    return v3
+
+    :cond_166
+    :try_start_166
+    invoke-virtual/range {p1 .. p1}, Lcom/android/settings2/bluetooth/aW;->ch()V
+    :try_end_169
+    .catch Ljava/lang/Exception; {:try_start_166 .. :try_end_169} :catch_17b
+
+    :try_start_169
+    monitor-enter v10
+    :try_end_16a
+    .catch Ljava/lang/Exception; {:try_start_169 .. :try_end_16a} :catch_19a
+
+    :try_start_16a
+    iput-boolean v4, v11, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->disconnectInitiated:Z
+
+    monitor-exit v10
+    :try_end_16d
+    .catchall {:try_start_16a .. :try_end_16d} :catchall_178
+
+    if-ne v9, v4, :cond_172
+
+    :try_start_16f
+    const-string v0, "active wireless CP deletion waits for matching end"
+
+    goto :goto_174
+
+    :cond_172
+    const-string v0, "active wireless AA deletion waits for matching end"
+
+    :goto_174
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_177
+    .catch Ljava/lang/Exception; {:try_start_16f .. :try_end_177} :catch_19a
+
+    return v4
+
+    :catchall_178
+    move-exception v0
+
+    :try_start_179
+    monitor-exit v10
+    :try_end_17a
+    .catchall {:try_start_179 .. :try_end_17a} :catchall_178
+
+    :try_start_17a
+    throw v0
+
+    :catch_17b
+    invoke-virtual {v10, v11}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    if-eqz v3, :cond_183
+
+    const-string v0, "delete held: disconnect request failed"
+
+    goto :goto_185
+
+    :cond_183
+    const-string v0, "delete stock: disconnect request failed"
+
+    :goto_185
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+
+    return v3
+
+    :catch_189
+    invoke-virtual {v10, v11}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    if-eqz v3, :cond_191
+
+    const-string v0, "delete held: listener registration failed"
+
+    goto :goto_193
+
+    :cond_191
+    const-string v0, "delete stock: listener registration failed"
+
+    :goto_193
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_196
+    .catch Ljava/lang/Exception; {:try_start_17a .. :try_end_196} :catch_19a
+
+    return v3
+
+    :catchall_197
+    move-exception v0
+
+    :try_start_198
+    monitor-exit v10
+    :try_end_199
+    .catchall {:try_start_198 .. :try_end_199} :catchall_197
+
+    :try_start_199
+    throw v0
+    :try_end_19a
+    .catch Ljava/lang/Exception; {:try_start_199 .. :try_end_19a} :catch_19a
+
+    :catch_19a
+    nop
+
+    move v2, v3
+
+    goto :goto_1a2
+
+    :cond_19d
+    :goto_19d
+    :try_start_19d
+    invoke-static/range {p2 .. p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->clearStalePending(Ljava/lang/String;)V
+    :try_end_1a0
+    .catch Ljava/lang/Exception; {:try_start_19d .. :try_end_1a0} :catch_1a1
+
+    return v2
+
+    :catch_1a1
+    nop
+
+    :goto_1a2
+    if-nez v2, :cond_1a7
+
+    invoke-static/range {p2 .. p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->clearStalePending(Ljava/lang/String;)V
+
+    :cond_1a7
+    if-eqz v2, :cond_1ac
+
+    const-string v0, "delete coordination unavailable; held"
+
+    goto :goto_1ae
+
+    :cond_1ac
+    const-string v0, "delete coordination unavailable; stock delete"
+
+    :goto_1ae
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+
+    :cond_1b1
+    :goto_1b1
+    return v2
+.end method
+
+.method static normal(Ljava/lang/String;)Ljava/lang/String;
+    .registers 2
+
+    if-nez p0, :cond_5
+
+    const-string p0, ""
+
+    goto :goto_b
+
+    :cond_5
+    sget-object v0, Ljava/util/Locale;->US:Ljava/util/Locale;
+
+    invoke-virtual {p0, v0}, Ljava/lang/String;->toUpperCase(Ljava/util/Locale;)Ljava/lang/String;
+
+    move-result-object p0
+
+    :goto_b
+    return-object p0
+.end method
+
+.method static present(Ljava/lang/String;)Z
+    .registers 1
+
+    if-eqz p0, :cond_a
+
+    invoke-virtual {p0}, Ljava/lang/String;->length()I
+
+    move-result p0
+
+    if-eqz p0, :cond_a
+
+    const/4 p0, 0x1
+
+    goto :goto_b
+
+    :cond_a
+    const/4 p0, 0x0
+
+    :goto_b
+    return p0
+.end method
+
+.method static resolveBinder(Landroid/phoneprojection/IPPManager;)Landroid/os/IBinder;
+    .registers 2
+
+    if-eqz p0, :cond_7
+
+    :try_start_2
+    invoke-interface {p0}, Landroid/phoneprojection/IPPManager;->asBinder()Landroid/os/IBinder;
+
+    move-result-object p0
+    :try_end_6
+    .catchall {:try_start_2 .. :try_end_6} :catchall_7
+
+    goto :goto_8
+
+    :catchall_7
+    :cond_7
+    const/4 p0, 0x0
+
+    :goto_8
+    if-nez p0, :cond_10
+
+    :try_start_a
+    const-string v0, "phoneprojection"
+
+    invoke-static {v0}, Landroid/os/ServiceManager;->getService(Ljava/lang/String;)Landroid/os/IBinder;
+
+    move-result-object p0
+    :try_end_10
+    .catchall {:try_start_a .. :try_end_10} :catchall_10
+
+    :catchall_10
+    :cond_10
+    return-object p0
+.end method
+
+.method static same(Ljava/lang/String;Ljava/lang/String;)Z
+    .registers 2
+
+    invoke-static {p0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->normal(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object p0
+
+    invoke-static {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->normal(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object p1
+
+    invoke-virtual {p0, p1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result p0
+
+    return p0
+.end method
+
+.method static unlinkDeath(Landroid/os/IBinder;Landroid/os/IBinder$DeathRecipient;)V
+    .registers 3
+
+    if-eqz p0, :cond_9
+
+    if-nez p1, :cond_5
+
+    goto :goto_9
+
+    :cond_5
+    const/4 v0, 0x0
+
+    :try_start_6
+    invoke-interface {p0, p1, v0}, Landroid/os/IBinder;->unlinkToDeath(Landroid/os/IBinder$DeathRecipient;I)Z
+    :try_end_9
+    .catchall {:try_start_6 .. :try_end_9} :catchall_9
+
+    :catchall_9
+    :cond_9
+    :goto_9
+    return-void
+.end method
+
+
+# virtual methods
+.method busy(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)I
+    .registers 6
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/Exception;
+        }
+    .end annotation
+
+    invoke-virtual {p0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->liveManager()Landroid/phoneprojection/IPPManager;
+
+    move-result-object v0
+
+    const/4 v1, -0x1
+
+    if-nez v0, :cond_8
+
+    return v1
+
+    :cond_8
+    iget v2, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->type:I
+
+    const/4 v3, 0x2
+
+    if-ne v2, v3, :cond_18
+
+    iget-object p1, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->address:Ljava/lang/String;
+
+    invoke-interface {v0}, Landroid/phoneprojection/IPPManager;->getAAConnectedBTAddress()Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-static {p1, v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->same(Ljava/lang/String;Ljava/lang/String;)Z
+
+    move-result p1
+
+    return p1
+
+    :cond_18
+    iget-object v2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->context:Landroid/content/Context;
+
+    const-string v3, "dipo"
+
+    invoke-virtual {v2, v3}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+
+    move-result-object v2
+
+    check-cast v2, Landroid/dipo/DiPOManager;
+
+    if-nez v2, :cond_25
+
+    return v1
+
+    :cond_25
+    invoke-virtual {v2}, Landroid/dipo/DiPOManager;->isDiPOActivated()Z
+
+    move-result v2
+
+    if-nez v2, :cond_2d
+
+    const/4 p1, 0x0
+
+    return p1
+
+    :cond_2d
+    invoke-interface {v0}, Landroid/phoneprojection/IPPManager;->getCPConnectedBTAddress()Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->present(Ljava/lang/String;)Z
+
+    move-result v2
+
+    if-nez v2, :cond_38
+
+    return v1
+
+    :cond_38
+    iget-object p1, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->address:Ljava/lang/String;
+
+    invoke-static {v0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->same(Ljava/lang/String;Ljava/lang/String;)Z
+
+    move-result p1
+
+    return p1
+.end method
+
+.method eventMatch(Landroid/phoneprojection/WLDeviceInfo;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)Z
+    .registers 6
+
+    iget-object v0, p2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->address:Ljava/lang/String;
+
+    iget v1, p2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->user:I
+
+    iget v2, p2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->type:I
+
+    invoke-virtual {p0, p1, v0, v1, v2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->match(Landroid/phoneprojection/WLDeviceInfo;Ljava/lang/String;II)Z
+
+    move-result v0
+
+    if-eqz v0, :cond_2c
+
+    iget-object v0, p2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->serial:Ljava/lang/String;
+
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->present(Ljava/lang/String;)Z
+
+    move-result v0
+
+    if-eqz v0, :cond_2a
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDevSerialNum()Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->present(Ljava/lang/String;)Z
+
+    move-result v0
+
+    if-eqz v0, :cond_2a
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDevSerialNum()Ljava/lang/String;
+
+    move-result-object p1
+
+    iget-object p2, p2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->serial:Ljava/lang/String;
+
+    invoke-static {p1, p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->same(Ljava/lang/String;Ljava/lang/String;)Z
+
+    move-result p1
+
+    if-eqz p1, :cond_2c
+
+    :cond_2a
+    const/4 p1, 0x1
+
+    goto :goto_2d
+
+    :cond_2c
+    const/4 p1, 0x0
+
+    :goto_2d
+    return p1
+.end method
+
+.method finish(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+    .registers 11
+
+    const-string v0, "deferred AA deletion unavailable; stock fallback pending"
+
+    const-string v1, "deferred deletion unavailable; no forced deletion"
+
+    iget v2, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->type:I
+
+    const/4 v3, 0x2
+
+    const/4 v4, 0x1
+
+    const/4 v5, 0x0
+
+    if-ne v2, v3, :cond_d
+
+    const/4 v2, 0x1
+
+    goto :goto_e
+
+    :cond_d
+    const/4 v2, 0x0
+
+    :goto_e
+    :try_start_e
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->valid(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)Z
+
+    move-result v3
+    :try_end_12
+    .catch Ljava/lang/Exception; {:try_start_e .. :try_end_12} :catch_f5
+    .catchall {:try_start_e .. :try_end_12} :catchall_f3
+
+    if-nez v3, :cond_18
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    return-void
+
+    :cond_18
+    :try_start_18
+    invoke-virtual {p0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->liveManager()Landroid/phoneprojection/IPPManager;
+
+    move-result-object v3
+    :try_end_1c
+    .catch Ljava/lang/Exception; {:try_start_18 .. :try_end_1c} :catch_f5
+    .catchall {:try_start_18 .. :try_end_1c} :catchall_f3
+
+    if-nez v3, :cond_2c
+
+    if-eqz v2, :cond_22
+
+    move-object v3, v0
+
+    goto :goto_23
+
+    :cond_22
+    move-object v3, v1
+
+    :goto_23
+    :try_start_23
+    invoke-static {v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_26
+    .catch Ljava/lang/Exception; {:try_start_23 .. :try_end_26} :catch_f5
+    .catchall {:try_start_23 .. :try_end_26} :catchall_103
+
+    if-nez v2, :cond_2b
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    :cond_2b
+    return-void
+
+    :cond_2c
+    :try_start_2c
+    const-string v6, ""
+
+    invoke-interface {v3, v6}, Landroid/phoneprojection/IPPManager;->isCPAutoConnectionAvailableDevice(Ljava/lang/String;)Z
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->valid(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)Z
+
+    move-result v6
+
+    if-nez v6, :cond_40
+
+    const-string v3, "deferred delete dropped: peer reconnected"
+
+    invoke-static {v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_3c
+    .catch Ljava/lang/Exception; {:try_start_2c .. :try_end_3c} :catch_f5
+    .catchall {:try_start_2c .. :try_end_3c} :catchall_f3
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    return-void
+
+    :cond_40
+    :try_start_40
+    invoke-virtual {p0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->user()I
+
+    move-result v6
+
+    iget v7, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->user:I
+    :try_end_46
+    .catch Ljava/lang/Exception; {:try_start_40 .. :try_end_46} :catch_f5
+    .catchall {:try_start_40 .. :try_end_46} :catchall_f3
+
+    if-eq v6, v7, :cond_58
+
+    if-eqz v2, :cond_4d
+
+    :try_start_4a
+    const-string v3, "deferred AA delete: profile changed; stock fallback pending"
+
+    goto :goto_4f
+
+    :cond_4d
+    const-string v3, "deferred CP delete dropped: profile changed"
+
+    :goto_4f
+    invoke-static {v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_52
+    .catch Ljava/lang/Exception; {:try_start_4a .. :try_end_52} :catch_f5
+    .catchall {:try_start_4a .. :try_end_52} :catchall_103
+
+    if-nez v2, :cond_57
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    :cond_57
+    return-void
+
+    :cond_58
+    :try_start_58
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->busy(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)I
+
+    move-result v6
+    :try_end_5c
+    .catch Ljava/lang/Exception; {:try_start_58 .. :try_end_5c} :catch_f5
+    .catchall {:try_start_58 .. :try_end_5c} :catchall_f3
+
+    if-lez v6, :cond_6e
+
+    if-eqz v2, :cond_63
+
+    :try_start_60
+    const-string v3, "deferred AA delete: peer still marked active; stock fallback pending"
+
+    goto :goto_65
+
+    :cond_63
+    const-string v3, "deferred CP delete dropped: same peer active again"
+
+    :goto_65
+    invoke-static {v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_68
+    .catch Ljava/lang/Exception; {:try_start_60 .. :try_end_68} :catch_f5
+    .catchall {:try_start_60 .. :try_end_68} :catchall_103
+
+    if-nez v2, :cond_6d
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    :cond_6d
+    return-void
+
+    :cond_6e
+    if-gez v6, :cond_79
+
+    :try_start_70
+    const-string v3, "deferred CP delete dropped: active CP peer unknown"
+
+    invoke-static {v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_75
+    .catch Ljava/lang/Exception; {:try_start_70 .. :try_end_75} :catch_f5
+    .catchall {:try_start_70 .. :try_end_75} :catchall_f3
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    return-void
+
+    :cond_79
+    :try_start_79
+    iget-object v6, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->address:Ljava/lang/String;
+
+    iget-object v7, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->serial:Ljava/lang/String;
+
+    iget v8, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->user:I
+
+    invoke-interface {v3, v6, v7, v8}, Landroid/phoneprojection/IPPManager;->getWLDeviceInfo(Ljava/lang/String;Ljava/lang/String;I)Landroid/phoneprojection/WLDeviceInfo;
+
+    move-result-object v6
+
+    if-nez v6, :cond_8e
+
+    const-string v3, "delete already completed"
+
+    invoke-static {v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_8a
+    .catch Ljava/lang/Exception; {:try_start_79 .. :try_end_8a} :catch_f5
+    .catchall {:try_start_79 .. :try_end_8a} :catchall_f3
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    return-void
+
+    :cond_8e
+    :try_start_8e
+    invoke-virtual {p0, v6, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->match(Landroid/phoneprojection/WLDeviceInfo;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)Z
+
+    move-result v6
+    :try_end_92
+    .catch Ljava/lang/Exception; {:try_start_8e .. :try_end_92} :catch_f5
+    .catchall {:try_start_8e .. :try_end_92} :catchall_f3
+
+    if-nez v6, :cond_a4
+
+    if-eqz v2, :cond_99
+
+    :try_start_96
+    const-string v3, "deferred AA delete: record changed; stock fallback pending"
+
+    goto :goto_9b
+
+    :cond_99
+    const-string v3, "deferred CP delete dropped: record changed"
+
+    :goto_9b
+    invoke-static {v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_9e
+    .catch Ljava/lang/Exception; {:try_start_96 .. :try_end_9e} :catch_f5
+    .catchall {:try_start_96 .. :try_end_9e} :catchall_103
+
+    if-nez v2, :cond_a3
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    :cond_a3
+    return-void
+
+    :cond_a4
+    :try_start_a4
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->valid(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)Z
+
+    move-result v6
+
+    if-nez v6, :cond_b3
+
+    const-string v3, "deferred delete dropped: peer reconnected before deletion"
+
+    invoke-static {v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_af
+    .catch Ljava/lang/Exception; {:try_start_a4 .. :try_end_af} :catch_f5
+    .catchall {:try_start_a4 .. :try_end_af} :catchall_f3
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    return-void
+
+    :cond_b3
+    :try_start_b3
+    invoke-virtual {p0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->user()I
+
+    move-result v6
+
+    iget v7, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->user:I
+
+    if-ne v6, v7, :cond_e3
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->busy(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)I
+
+    move-result v6
+
+    if-eqz v6, :cond_c2
+
+    goto :goto_e3
+
+    :cond_c2
+    iget-object v6, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->address:Ljava/lang/String;
+
+    iget-object v7, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->serial:Ljava/lang/String;
+
+    iget v8, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->user:I
+
+    invoke-interface {v3, v6, v7, v8}, Landroid/phoneprojection/IPPManager;->onWLDeviceDeleteDB(Ljava/lang/String;Ljava/lang/String;I)Z
+
+    move-result v3
+
+    iget v6, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->type:I
+
+    if-ne v6, v4, :cond_d8
+
+    if-eqz v3, :cond_d5
+
+    const-string v3, "deferred CP database deletion completed"
+
+    goto :goto_df
+
+    :cond_d5
+    const-string v3, "deferred CP deletion not confirmed"
+
+    goto :goto_df
+
+    :cond_d8
+    if-eqz v3, :cond_dd
+
+    const-string v3, "deferred AA database deletion completed"
+
+    goto :goto_df
+
+    :cond_dd
+    const-string v3, "deferred AA deletion not confirmed"
+
+    :goto_df
+    invoke-static {v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_e2
+    .catch Ljava/lang/Exception; {:try_start_b3 .. :try_end_e2} :catch_f5
+    .catchall {:try_start_b3 .. :try_end_e2} :catchall_f3
+
+    goto :goto_ff
+
+    :cond_e3
+    :goto_e3
+    if-eqz v2, :cond_e8
+
+    :try_start_e5
+    const-string v3, "deferred AA delete: state changed before deletion; stock fallback pending"
+
+    goto :goto_ea
+
+    :cond_e8
+    const-string v3, "deferred CP delete dropped: state changed before deletion"
+
+    :goto_ea
+    invoke-static {v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_ed
+    .catch Ljava/lang/Exception; {:try_start_e5 .. :try_end_ed} :catch_f5
+    .catchall {:try_start_e5 .. :try_end_ed} :catchall_103
+
+    if-nez v2, :cond_f2
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    :cond_f2
+    return-void
+
+    :catchall_f3
+    move-exception v0
+
+    goto :goto_105
+
+    :catch_f5
+    nop
+
+    if-eqz v2, :cond_f9
+
+    goto :goto_fa
+
+    :cond_f9
+    move-object v0, v1
+
+    :goto_fa
+    :try_start_fa
+    invoke-static {v0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_fd
+    .catchall {:try_start_fa .. :try_end_fd} :catchall_103
+
+    if-nez v2, :cond_102
+
+    :goto_ff
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    :cond_102
+    return-void
+
+    :catchall_103
+    move-exception v0
+
+    move v5, v2
+
+    :goto_105
+    if-nez v5, :cond_10a
+
+    invoke-virtual {p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    :cond_10a
+    throw v0
+.end method
+
+.method forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+    .registers 4
+
+    monitor-enter p0
+
+    const/4 v0, 0x1
+
+    :try_start_2
+    iput-boolean v0, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->cancelled:Z
+
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->key()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-virtual {v0, v1}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v0
+
+    if-ne v0, p1, :cond_19
+
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->key()Ljava/lang/String;
+
+    move-result-object p1
+
+    invoke-virtual {v0, p1}, Ljava/util/HashMap;->remove(Ljava/lang/Object;)Ljava/lang/Object;
+
+    :cond_19
+    monitor-exit p0
+
+    return-void
+
+    :catchall_1b
+    move-exception p1
+
+    monitor-exit p0
+    :try_end_1d
+    .catchall {:try_start_2 .. :try_end_1d} :catchall_1b
+
+    throw p1
+.end method
+
+.method public isCPAutoConnectionAvailableDevice(Ljava/lang/String;)Z
+    .registers 2
+
+    const/4 p1, 0x0
+
+    return p1
+.end method
+
+.method liveManager()Landroid/phoneprojection/IPPManager;
+    .registers 5
+
+    monitor-enter p0
+
+    :try_start_1
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->manager:Landroid/phoneprojection/IPPManager;
+
+    iget-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    monitor-exit p0
+    :try_end_6
+    .catchall {:try_start_1 .. :try_end_6} :catchall_2b
+
+    if-eqz v0, :cond_11
+
+    if-eqz v1, :cond_10
+
+    invoke-static {v1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->binderAlive(Landroid/os/IBinder;)Z
+
+    move-result v2
+
+    if-eqz v2, :cond_11
+
+    :cond_10
+    return-object v0
+
+    :cond_11
+    :try_start_11
+    const-string v2, "phoneprojection"
+
+    invoke-static {v2}, Landroid/os/ServiceManager;->getService(Ljava/lang/String;)Landroid/os/IBinder;
+
+    move-result-object v2
+
+    if-eqz v2, :cond_27
+
+    invoke-static {v2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->binderAlive(Landroid/os/IBinder;)Z
+
+    move-result v3
+
+    if-eqz v3, :cond_27
+
+    invoke-static {v2}, Landroid/phoneprojection/IPPManager$Stub;->asInterface(Landroid/os/IBinder;)Landroid/phoneprojection/IPPManager;
+
+    move-result-object v2
+    :try_end_23
+    .catchall {:try_start_11 .. :try_end_23} :catchall_26
+
+    if-eqz v2, :cond_27
+
+    return-object v2
+
+    :catchall_26
+    nop
+
+    :cond_27
+    if-eqz v1, :cond_2a
+
+    const/4 v0, 0x0
+
+    :cond_2a
+    return-object v0
+
+    :catchall_2b
+    move-exception v0
+
+    :try_start_2c
+    monitor-exit p0
+    :try_end_2d
+    .catchall {:try_start_2c .. :try_end_2d} :catchall_2b
+
+    throw v0
+.end method
+
+.method match(Landroid/phoneprojection/WLDeviceInfo;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)Z
+    .registers 6
+
+    iget-object v0, p2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->address:Ljava/lang/String;
+
+    iget v1, p2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->user:I
+
+    iget v2, p2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->type:I
+
+    invoke-virtual {p0, p1, v0, v1, v2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->match(Landroid/phoneprojection/WLDeviceInfo;Ljava/lang/String;II)Z
+
+    move-result v0
+
+    if-eqz v0, :cond_26
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDevSerialNum()Ljava/lang/String;
+
+    move-result-object v0
+
+    iget-object v1, p2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->serial:Ljava/lang/String;
+
+    invoke-static {v0, v1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->same(Ljava/lang/String;Ljava/lang/String;)Z
+
+    move-result v0
+
+    if-eqz v0, :cond_26
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDevMacAddr()Ljava/lang/String;
+
+    move-result-object p1
+
+    iget-object p2, p2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->mac:Ljava/lang/String;
+
+    invoke-static {p1, p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->same(Ljava/lang/String;Ljava/lang/String;)Z
+
+    move-result p1
+
+    if-eqz p1, :cond_26
+
+    const/4 p1, 0x1
+
+    goto :goto_27
+
+    :cond_26
+    const/4 p1, 0x0
+
+    :goto_27
+    return p1
+.end method
+
+.method match(Landroid/phoneprojection/WLDeviceInfo;Ljava/lang/String;II)Z
+    .registers 6
+
+    if-eqz p1, :cond_20
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDType()I
+
+    move-result v0
+
+    if-ne v0, p4, :cond_20
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLTransferType()I
+
+    move-result p4
+
+    const/4 v0, 0x1
+
+    if-ne p4, v0, :cond_20
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDevUserType()I
+
+    move-result p4
+
+    if-ne p4, p3, :cond_20
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDevBtAddr()Ljava/lang/String;
+
+    move-result-object p1
+
+    invoke-static {p1, p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->same(Ljava/lang/String;Ljava/lang/String;)Z
+
+    move-result p1
+
+    if-eqz p1, :cond_20
+
+    goto :goto_21
+
+    :cond_20
+    const/4 v0, 0x0
+
+    :goto_21
+    return v0
+.end method
+
+.method onBinderDied(Landroid/os/IBinder;J)V
+    .registers 6
+
+    monitor-enter p0
+
+    :try_start_1
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    if-ne v0, p1, :cond_35
+
+    iget-wide v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindGen:J
+
+    cmp-long p1, v0, p2
+
+    if-eqz p1, :cond_c
+
+    goto :goto_35
+
+    :cond_c
+    const/4 p1, 0x0
+
+    iput-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    iput-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->manager:Landroid/phoneprojection/IPPManager;
+
+    iput-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->deathRecipient:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;
+
+    const/4 p2, 0x0
+
+    iput p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    iput-boolean p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->attempted:Z
+
+    iput-boolean p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->registered:Z
+
+    iput-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->inFlightThread:Ljava/lang/Thread;
+
+    iget-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {p1}, Ljava/util/HashMap;->isEmpty()Z
+
+    move-result p1
+
+    invoke-virtual {p0}, Ljava/lang/Object;->notifyAll()V
+
+    monitor-exit p0
+    :try_end_26
+    .catchall {:try_start_1 .. :try_end_26} :catchall_37
+
+    if-nez p1, :cond_34
+
+    iget-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->worker:Landroid/os/Handler;
+
+    new-instance p2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover;
+
+    const-wide/16 v0, 0x1
+
+    invoke-direct {p2, p0, v0, v1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover;-><init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;J)V
+
+    invoke-virtual {p1, p2}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
+
+    :cond_34
+    return-void
+
+    :cond_35
+    :goto_35
+    :try_start_35
+    monitor-exit p0
+
+    return-void
+
+    :catchall_37
+    move-exception p1
+
+    monitor-exit p0
+    :try_end_39
+    .catchall {:try_start_35 .. :try_end_39} :catchall_37
+
+    throw p1
+.end method
+
+.method public onCarPlaySupportOOB(Z)V
+    .registers 2
+
+    return-void
+.end method
+
+.method recover(J)V
+    .registers 8
+
+    monitor-enter p0
+
+    :try_start_1
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {v0}, Ljava/util/HashMap;->isEmpty()Z
+
+    move-result v0
+
+    if-eqz v0, :cond_b
+
+    monitor-exit p0
+
+    return-void
+
+    :cond_b
+    new-instance v0, Ljava/util/ArrayList;
+
+    iget-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {v1}, Ljava/util/HashMap;->values()Ljava/util/Collection;
+
+    move-result-object v1
+
+    invoke-direct {v0, v1}, Ljava/util/ArrayList;-><init>(Ljava/util/Collection;)V
+
+    monitor-exit p0
+    :try_end_17
+    .catchall {:try_start_1 .. :try_end_17} :catchall_c4
+
+    const/4 v1, 0x0
+
+    :try_start_18
+    const-string v2, "phoneprojection"
+
+    invoke-static {v2}, Landroid/os/ServiceManager;->getService(Ljava/lang/String;)Landroid/os/IBinder;
+
+    move-result-object v2
+    :try_end_1e
+    .catchall {:try_start_18 .. :try_end_1e} :catchall_2d
+
+    if-eqz v2, :cond_2f
+
+    :try_start_20
+    invoke-static {v2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->binderAlive(Landroid/os/IBinder;)Z
+
+    move-result v3
+
+    if-eqz v3, :cond_2f
+
+    invoke-static {v2}, Landroid/phoneprojection/IPPManager$Stub;->asInterface(Landroid/os/IBinder;)Landroid/phoneprojection/IPPManager;
+
+    move-result-object v1
+    :try_end_2a
+    .catchall {:try_start_20 .. :try_end_2a} :catchall_2b
+
+    goto :goto_2f
+
+    :catchall_2b
+    nop
+
+    goto :goto_2f
+
+    :catchall_2d
+    nop
+
+    move-object v2, v1
+
+    :cond_2f
+    :goto_2f
+    if-eqz v2, :cond_ae
+
+    if-eqz v1, :cond_ae
+
+    :try_start_33
+    invoke-virtual {p0, v2, v1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->register(Landroid/os/IBinder;Landroid/phoneprojection/IPPManager;)Z
+
+    move-result v1
+    :try_end_37
+    .catch Ljava/lang/Exception; {:try_start_33 .. :try_end_37} :catch_ad
+
+    if-nez v1, :cond_3b
+
+    goto/16 :goto_ae
+
+    :cond_3b
+    const/4 p1, 0x0
+
+    const/4 p2, 0x0
+
+    :goto_3d
+    invoke-virtual {v0}, Ljava/util/ArrayList;->size()I
+
+    move-result v1
+
+    if-ge p2, v1, :cond_ac
+
+    invoke-virtual {v0, p2}, Ljava/util/ArrayList;->get(I)Ljava/lang/Object;
+
+    move-result-object v1
+
+    check-cast v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+
+    monitor-enter p0
+
+    :try_start_4a
+    iget-object v2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {v1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->key()Ljava/lang/String;
+
+    move-result-object v3
+
+    invoke-virtual {v2, v3}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v2
+
+    const/4 v3, 0x1
+
+    if-ne v2, v1, :cond_65
+
+    iget-boolean v2, v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->cancelled:Z
+
+    if-nez v2, :cond_65
+
+    iget-boolean v2, v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->queued:Z
+
+    if-nez v2, :cond_65
+
+    iget-boolean v2, v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->disconnectInitiated:Z
+
+    if-eqz v2, :cond_65
+
+    const/4 v2, 0x1
+
+    goto :goto_66
+
+    :cond_65
+    const/4 v2, 0x0
+
+    :goto_66
+    monitor-exit p0
+    :try_end_67
+    .catchall {:try_start_4a .. :try_end_67} :catchall_a9
+
+    if-nez v2, :cond_6a
+
+    goto :goto_a6
+
+    :cond_6a
+    :try_start_6a
+    invoke-virtual {p0, v1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->busy(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)I
+
+    move-result v2
+    :try_end_6e
+    .catch Ljava/lang/Exception; {:try_start_6a .. :try_end_6e} :catch_a6
+
+    if-nez v2, :cond_a6
+
+    monitor-enter p0
+
+    :try_start_71
+    iget-object v2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {v1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->key()Ljava/lang/String;
+
+    move-result-object v4
+
+    invoke-virtual {v2, v4}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v2
+
+    if-ne v2, v1, :cond_8e
+
+    iget-boolean v2, v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->cancelled:Z
+
+    if-nez v2, :cond_8e
+
+    iget-boolean v2, v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->queued:Z
+
+    if-nez v2, :cond_8e
+
+    iget-boolean v2, v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->disconnectInitiated:Z
+
+    if-eqz v2, :cond_8e
+
+    iput-boolean v3, v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->ended:Z
+
+    iput-boolean v3, v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->queued:Z
+
+    goto :goto_8f
+
+    :cond_8e
+    const/4 v3, 0x0
+
+    :goto_8f
+    monitor-exit p0
+    :try_end_90
+    .catchall {:try_start_71 .. :try_end_90} :catchall_a3
+
+    if-eqz v3, :cond_a6
+
+    iget-object v2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->worker:Landroid/os/Handler;
+
+    new-instance v3, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish;
+
+    invoke-direct {v3, p0, v1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish;-><init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    invoke-virtual {v2, v3}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
+
+    move-result v2
+
+    if-nez v2, :cond_a6
+
+    invoke-virtual {p0, v1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    goto :goto_a6
+
+    :catchall_a3
+    move-exception p1
+
+    :try_start_a4
+    monitor-exit p0
+    :try_end_a5
+    .catchall {:try_start_a4 .. :try_end_a5} :catchall_a3
+
+    throw p1
+
+    :catch_a6
+    :cond_a6
+    :goto_a6
+    add-int/lit8 p2, p2, 0x1
+
+    goto :goto_3d
+
+    :catchall_a9
+    move-exception p1
+
+    :try_start_aa
+    monitor-exit p0
+    :try_end_ab
+    .catchall {:try_start_aa .. :try_end_ab} :catchall_a9
+
+    throw p1
+
+    :cond_ac
+    return-void
+
+    :catch_ad
+    nop
+
+    :cond_ae
+    :goto_ae
+    const-wide/16 v0, 0x8
+
+    cmp-long v2, p1, v0
+
+    if-gez v2, :cond_c3
+
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->worker:Landroid/os/Handler;
+
+    new-instance v1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover;
+
+    const-wide/16 v2, 0x1
+
+    add-long/2addr p1, v2
+
+    invoke-direct {v1, p0, p1, p2}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover;-><init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;J)V
+
+    const-wide/16 p1, 0xfa
+
+    invoke-virtual {v0, v1, p1, p2}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z
+
+    :cond_c3
+    return-void
+
+    :catchall_c4
+    move-exception p1
+
+    :try_start_c5
+    monitor-exit p0
+    :try_end_c6
+    .catchall {:try_start_c5 .. :try_end_c6} :catchall_c4
+
+    goto :goto_c8
+
+    :goto_c7
+    throw p1
+
+    :goto_c8
+    goto :goto_c7
+.end method
+
+.method register(Landroid/os/IBinder;Landroid/phoneprojection/IPPManager;)Z
+    .registers 16
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/Exception;
+        }
+    .end annotation
+
+    const/4 v0, 0x0
+
+    if-nez p2, :cond_4
+
+    return v0
+
+    :cond_4
+    const/4 v1, 0x0
+
+    if-eqz p1, :cond_28
+
+    invoke-static {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->binderAlive(Landroid/os/IBinder;)Z
+
+    move-result v2
+
+    if-nez v2, :cond_28
+
+    monitor-enter p0
+
+    :try_start_e
+    iget-object p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    if-ne p2, p1, :cond_23
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->manager:Landroid/phoneprojection/IPPManager;
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->deathRecipient:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;
+
+    iput v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    iput-boolean v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->attempted:Z
+
+    iput-boolean v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->registered:Z
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->inFlightThread:Ljava/lang/Thread;
+
+    invoke-virtual {p0}, Ljava/lang/Object;->notifyAll()V
+
+    :cond_23
+    monitor-exit p0
+
+    return v0
+
+    :catchall_25
+    move-exception p1
+
+    monitor-exit p0
+    :try_end_27
+    .catchall {:try_start_e .. :try_end_27} :catchall_25
+
+    throw p1
+
+    :cond_28
+    monitor-enter p0
+
+    const-wide/16 v2, 0x0
+
+    :cond_2b
+    :goto_2b
+    :try_start_2b
+    iget-object v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->manager:Landroid/phoneprojection/IPPManager;
+
+    const-wide/16 v5, 0xa
+
+    const-wide/16 v7, 0x1
+
+    const/4 v9, 0x3
+
+    const/4 v10, 0x2
+
+    const/4 v11, 0x1
+
+    if-eqz v4, :cond_bf
+
+    iget-boolean v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->attempted:Z
+
+    if-nez v4, :cond_42
+
+    iget-boolean v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->registered:Z
+
+    if-nez v4, :cond_42
+
+    iget v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    if-ne v4, v11, :cond_bf
+
+    :cond_42
+    if-eqz p1, :cond_49
+
+    iget-object v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    if-ne v4, p1, :cond_bf
+
+    goto :goto_51
+
+    :cond_49
+    iget-object v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    if-nez v4, :cond_bf
+
+    iget-object v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->manager:Landroid/phoneprojection/IPPManager;
+
+    if-ne v4, p2, :cond_bf
+
+    :goto_51
+    iget v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    if-ne v4, v10, :cond_59
+
+    iput-object p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->manager:Landroid/phoneprojection/IPPManager;
+
+    monitor-exit p0
+
+    return v11
+
+    :cond_59
+    if-ne v4, v9, :cond_5d
+
+    monitor-exit p0
+
+    return v0
+
+    :cond_5d
+    if-ne v4, v11, :cond_bf
+
+    iget-object v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->inFlightThread:Ljava/lang/Thread;
+
+    invoke-static {}, Ljava/lang/Thread;->currentThread()Ljava/lang/Thread;
+
+    move-result-object v9
+
+    if-ne v4, v9, :cond_69
+
+    monitor-exit p0
+
+    return v0
+
+    :cond_69
+    cmp-long v4, v2, v5
+
+    if-ltz v4, :cond_6f
+
+    monitor-exit p0
+
+    return v0
+
+    :cond_6f
+    iget-wide v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindGen:J
+    :try_end_71
+    .catchall {:try_start_2b .. :try_end_71} :catchall_1c6
+
+    add-long/2addr v2, v7
+
+    const-wide/16 v6, 0xc8
+
+    :try_start_74
+    invoke-virtual {p0, v6, v7}, Ljava/lang/Object;->wait(J)V
+    :try_end_77
+    .catch Ljava/lang/InterruptedException; {:try_start_74 .. :try_end_77} :catch_b6
+    .catchall {:try_start_74 .. :try_end_77} :catchall_1c6
+
+    :try_start_77
+    iget-wide v6, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindGen:J
+
+    cmp-long v8, v6, v4
+
+    if-nez v8, :cond_8e
+
+    if-eqz p1, :cond_84
+
+    iget-object v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    if-eq v4, p1, :cond_84
+
+    goto :goto_8e
+
+    :cond_84
+    if-eqz p1, :cond_2b
+
+    invoke-static {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->binderAlive(Landroid/os/IBinder;)Z
+
+    move-result v4
+
+    if-nez v4, :cond_2b
+
+    monitor-exit p0
+    :try_end_8d
+    .catchall {:try_start_77 .. :try_end_8d} :catchall_1c6
+
+    return v0
+
+    :cond_8e
+    :goto_8e
+    :try_start_8e
+    const-string p1, "phoneprojection"
+
+    invoke-static {p1}, Landroid/os/ServiceManager;->getService(Ljava/lang/String;)Landroid/os/IBinder;
+
+    move-result-object p1
+    :try_end_94
+    .catchall {:try_start_8e .. :try_end_94} :catchall_95
+
+    goto :goto_97
+
+    :catchall_95
+    nop
+
+    move-object p1, v1
+
+    :goto_97
+    if-eqz p1, :cond_b4
+
+    :try_start_99
+    invoke-static {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->binderAlive(Landroid/os/IBinder;)Z
+
+    move-result p2
+
+    if-eqz p2, :cond_b4
+
+    iget-object p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    if-ne p2, p1, :cond_a9
+
+    iget p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    if-ne p2, v10, :cond_a9
+
+    monitor-exit p0
+    :try_end_a8
+    .catchall {:try_start_99 .. :try_end_a8} :catchall_1c6
+
+    return v11
+
+    :cond_a9
+    :try_start_a9
+    invoke-static {p1}, Landroid/phoneprojection/IPPManager$Stub;->asInterface(Landroid/os/IBinder;)Landroid/phoneprojection/IPPManager;
+
+    move-result-object p2
+    :try_end_ad
+    .catchall {:try_start_a9 .. :try_end_ad} :catchall_ae
+
+    goto :goto_b0
+
+    :catchall_ae
+    nop
+
+    move-object p2, v1
+
+    :goto_b0
+    if-eqz p2, :cond_b4
+
+    goto/16 :goto_2b
+
+    :cond_b4
+    :try_start_b4
+    monitor-exit p0
+
+    return v0
+
+    :catch_b6
+    invoke-static {}, Ljava/lang/Thread;->currentThread()Ljava/lang/Thread;
+
+    move-result-object p1
+
+    invoke-virtual {p1}, Ljava/lang/Thread;->interrupt()V
+
+    monitor-exit p0
+
+    return v0
+
+    :cond_bf
+    if-eqz p1, :cond_f7
+
+    iget-object v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    if-eqz v4, :cond_f7
+
+    if-eq v4, p1, :cond_f7
+
+    invoke-static {v4}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->binderAlive(Landroid/os/IBinder;)Z
+
+    move-result v4
+    :try_end_cb
+    .catchall {:try_start_b4 .. :try_end_cb} :catchall_1c6
+
+    if-eqz v4, :cond_f7
+
+    :try_start_cd
+    const-string v4, "phoneprojection"
+
+    invoke-static {v4}, Landroid/os/ServiceManager;->getService(Ljava/lang/String;)Landroid/os/IBinder;
+
+    move-result-object v4
+    :try_end_d3
+    .catchall {:try_start_cd .. :try_end_d3} :catchall_d4
+
+    goto :goto_d6
+
+    :catchall_d4
+    nop
+
+    move-object v4, v1
+
+    :goto_d6
+    if-eqz v4, :cond_f7
+
+    :try_start_d8
+    iget-object v12, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    if-ne v4, v12, :cond_f7
+
+    if-eq v4, p1, :cond_f7
+
+    iget p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    if-ne p1, v10, :cond_e4
+
+    monitor-exit p0
+    :try_end_e3
+    .catchall {:try_start_d8 .. :try_end_e3} :catchall_1c6
+
+    return v11
+
+    :cond_e4
+    :try_start_e4
+    invoke-static {v4}, Landroid/phoneprojection/IPPManager$Stub;->asInterface(Landroid/os/IBinder;)Landroid/phoneprojection/IPPManager;
+
+    move-result-object p1
+    :try_end_e8
+    .catchall {:try_start_e4 .. :try_end_e8} :catchall_ea
+
+    move-object p2, p1
+
+    goto :goto_ec
+
+    :catchall_ea
+    nop
+
+    move-object p2, v1
+
+    :goto_ec
+    if-eqz p2, :cond_f5
+
+    cmp-long p1, v2, v5
+
+    if-gez p1, :cond_f5
+
+    move-object p1, v4
+
+    goto/16 :goto_2b
+
+    :cond_f5
+    :try_start_f5
+    monitor-exit p0
+
+    return v0
+
+    :cond_f7
+    iget-object v2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    iget-object v3, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->deathRecipient:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;
+
+    iget-wide v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindGen:J
+
+    add-long/2addr v4, v7
+
+    iput-wide v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindGen:J
+
+    iput-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    iput-object p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->manager:Landroid/phoneprojection/IPPManager;
+
+    if-eqz p1, :cond_10c
+
+    new-instance v6, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;
+
+    invoke-direct {v6, p0, p1, v4, v5}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;-><init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;Landroid/os/IBinder;J)V
+
+    goto :goto_10d
+
+    :cond_10c
+    move-object v6, v1
+
+    :goto_10d
+    iput-object v6, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->deathRecipient:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;
+
+    iput v11, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    iput-boolean v11, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->attempted:Z
+
+    iput-boolean v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->registered:Z
+
+    invoke-static {}, Ljava/lang/Thread;->currentThread()Ljava/lang/Thread;
+
+    move-result-object v7
+
+    iput-object v7, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->inFlightThread:Ljava/lang/Thread;
+
+    monitor-exit p0
+    :try_end_11c
+    .catchall {:try_start_f5 .. :try_end_11c} :catchall_1c6
+
+    if-eqz v2, :cond_125
+
+    if-eq v2, p1, :cond_125
+
+    if-eqz v3, :cond_125
+
+    invoke-static {v2, v3}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->unlinkDeath(Landroid/os/IBinder;Landroid/os/IBinder$DeathRecipient;)V
+
+    :cond_125
+    if-eqz p1, :cond_152
+
+    invoke-static {p1, v6}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->linkDeath(Landroid/os/IBinder;Landroid/os/IBinder$DeathRecipient;)Z
+
+    move-result v2
+
+    if-nez v2, :cond_152
+
+    monitor-enter p0
+
+    :try_start_12e
+    iget-wide v2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindGen:J
+
+    cmp-long p2, v2, v4
+
+    if-nez p2, :cond_14d
+
+    iget-object p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    if-ne p2, p1, :cond_14d
+
+    iget p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    if-ne p1, v11, :cond_14d
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->manager:Landroid/phoneprojection/IPPManager;
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->deathRecipient:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;
+
+    iput v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    iput-boolean v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->attempted:Z
+
+    iput-boolean v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->registered:Z
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->inFlightThread:Ljava/lang/Thread;
+
+    invoke-virtual {p0}, Ljava/lang/Object;->notifyAll()V
+
+    :cond_14d
+    monitor-exit p0
+
+    return v0
+
+    :catchall_14f
+    move-exception p1
+
+    monitor-exit p0
+    :try_end_151
+    .catchall {:try_start_12e .. :try_end_151} :catchall_14f
+
+    throw p1
+
+    :cond_152
+    :try_start_152
+    invoke-interface {p2, p0}, Landroid/phoneprojection/IPPManager;->addWLDeviceInfoListener(Landroid/phoneprojection/IWLDeviceListener;)V
+    :try_end_155
+    .catch Ljava/lang/Exception; {:try_start_152 .. :try_end_155} :catch_188
+
+    monitor-enter p0
+
+    :try_start_156
+    iget-wide v2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindGen:J
+
+    cmp-long v6, v2, v4
+
+    if-nez v6, :cond_176
+
+    if-eqz p1, :cond_163
+
+    iget-object p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    if-ne p2, p1, :cond_176
+
+    goto :goto_167
+
+    :cond_163
+    iget-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->manager:Landroid/phoneprojection/IPPManager;
+
+    if-ne p1, p2, :cond_176
+
+    :goto_167
+    iget p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    if-ne p1, v11, :cond_176
+
+    iput v10, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    iput-boolean v11, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->registered:Z
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->inFlightThread:Ljava/lang/Thread;
+
+    invoke-virtual {p0}, Ljava/lang/Object;->notifyAll()V
+
+    monitor-exit p0
+
+    return v11
+
+    :cond_176
+    iget-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->inFlightThread:Ljava/lang/Thread;
+
+    invoke-static {}, Ljava/lang/Thread;->currentThread()Ljava/lang/Thread;
+
+    move-result-object p2
+
+    if-ne p1, p2, :cond_183
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->inFlightThread:Ljava/lang/Thread;
+
+    invoke-virtual {p0}, Ljava/lang/Object;->notifyAll()V
+
+    :cond_183
+    monitor-exit p0
+
+    return v0
+
+    :catchall_185
+    move-exception p1
+
+    monitor-exit p0
+    :try_end_187
+    .catchall {:try_start_156 .. :try_end_187} :catchall_185
+
+    throw p1
+
+    :catch_188
+    move-exception v2
+
+    if-eqz p1, :cond_193
+
+    invoke-static {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->binderAlive(Landroid/os/IBinder;)Z
+
+    move-result v3
+
+    if-nez v3, :cond_193
+
+    const/4 v3, 0x0
+
+    goto :goto_194
+
+    :cond_193
+    const/4 v3, 0x1
+
+    :goto_194
+    monitor-enter p0
+
+    :try_start_195
+    iget-wide v6, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindGen:J
+
+    cmp-long v8, v6, v4
+
+    if-nez v8, :cond_1c1
+
+    if-eqz p1, :cond_1a2
+
+    iget-object p2, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    if-ne p2, p1, :cond_1c1
+
+    goto :goto_1a6
+
+    :cond_1a2
+    iget-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->manager:Landroid/phoneprojection/IPPManager;
+
+    if-ne p1, p2, :cond_1c1
+
+    :goto_1a6
+    iget p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    if-ne p1, v11, :cond_1c1
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->inFlightThread:Ljava/lang/Thread;
+
+    if-eqz v3, :cond_1b3
+
+    iput v9, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    :goto_1b0
+    iput-boolean v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->registered:Z
+
+    goto :goto_1be
+
+    :cond_1b3
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->boundBinder:Landroid/os/IBinder;
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->manager:Landroid/phoneprojection/IPPManager;
+
+    iput-object v1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->deathRecipient:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;
+
+    iput v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->bindState:I
+
+    iput-boolean v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->attempted:Z
+
+    goto :goto_1b0
+
+    :goto_1be
+    invoke-virtual {p0}, Ljava/lang/Object;->notifyAll()V
+
+    :cond_1c1
+    monitor-exit p0
+    :try_end_1c2
+    .catchall {:try_start_195 .. :try_end_1c2} :catchall_1c3
+
+    throw v2
+
+    :catchall_1c3
+    move-exception p1
+
+    :try_start_1c4
+    monitor-exit p0
+    :try_end_1c5
+    .catchall {:try_start_1c4 .. :try_end_1c5} :catchall_1c3
+
+    throw p1
+
+    :catchall_1c6
+    move-exception p1
+
+    :try_start_1c7
+    monitor-exit p0
+    :try_end_1c8
+    .catchall {:try_start_1c7 .. :try_end_1c8} :catchall_1c6
+
+    goto :goto_1ca
+
+    :goto_1c9
+    throw p1
+
+    :goto_1ca
+    goto :goto_1c9
+.end method
+
+.method register(Landroid/phoneprojection/IPPManager;)Z
+    .registers 3
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/Exception;
+        }
+    .end annotation
+
+    invoke-static {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->resolveBinder(Landroid/phoneprojection/IPPManager;)Landroid/os/IBinder;
+
+    move-result-object v0
+
+    invoke-virtual {p0, v0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->register(Landroid/os/IBinder;Landroid/phoneprojection/IPPManager;)Z
+
+    move-result p1
+
+    return p1
+.end method
+
+.method public requestConnectSPP(Ljava/lang/String;)V
+    .registers 2
+
+    return-void
+.end method
+
+.method public requestDisconnectSPP(Ljava/lang/String;)V
+    .registers 2
+
+    return-void
+.end method
+
+.method public requestWLDeviceConnectStatusUpdate(Landroid/phoneprojection/WLDeviceInfo;I)V
+    .registers 9
+
+    if-eqz p1, :cond_90
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLTransferType()I
+
+    move-result v0
+
+    const/4 v1, 0x1
+
+    if-eq v0, v1, :cond_b
+
+    goto/16 :goto_90
+
+    :cond_b
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDType()I
+
+    move-result v0
+
+    const/4 v2, 0x2
+
+    if-eq v0, v1, :cond_15
+
+    if-eq v0, v2, :cond_15
+
+    return-void
+
+    :cond_15
+    monitor-enter p0
+
+    :try_start_16
+    new-instance v3, Ljava/lang/StringBuilder;
+
+    invoke-direct {v3}, Ljava/lang/StringBuilder;-><init>()V
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDevUserType()I
+
+    move-result v4
+
+    invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    const-string v4, ":"
+
+    invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {p1}, Landroid/phoneprojection/WLDeviceInfo;->getWLDevBtAddr()Ljava/lang/String;
+
+    move-result-object v4
+
+    invoke-static {v4}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->normal(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v4
+
+    invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v3
+
+    iget-object v4, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {v4, v3}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v4
+
+    check-cast v4, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+
+    if-eqz v4, :cond_8b
+
+    iget v5, v4, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->type:I
+
+    if-ne v5, v0, :cond_8b
+
+    invoke-virtual {p0, p1, v4}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->eventMatch(Landroid/phoneprojection/WLDeviceInfo;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)Z
+
+    move-result p1
+
+    if-eqz p1, :cond_8b
+
+    iget-boolean p1, v4, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->cancelled:Z
+
+    if-eqz p1, :cond_4f
+
+    goto :goto_8b
+
+    :cond_4f
+    if-eq p2, v2, :cond_7a
+
+    const/4 p1, 0x3
+
+    if-ne p2, p1, :cond_55
+
+    goto :goto_7a
+
+    :cond_55
+    const/4 p1, 0x4
+
+    if-ne p2, p1, :cond_78
+
+    iget-boolean p1, v4, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->queued:Z
+
+    if-eqz p1, :cond_5d
+
+    goto :goto_78
+
+    :cond_5d
+    iput-boolean v1, v4, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->ended:Z
+
+    iput-boolean v1, v4, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->queued:Z
+
+    monitor-exit p0
+    :try_end_62
+    .catchall {:try_start_16 .. :try_end_62} :catchall_8d
+
+    iget-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->worker:Landroid/os/Handler;
+
+    new-instance p2, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish;
+
+    invoke-direct {p2, p0, v4}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish;-><init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    invoke-virtual {p1, p2}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
+
+    move-result p1
+
+    if-nez p1, :cond_77
+
+    invoke-virtual {p0, v4}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+
+    const-string p1, "delete worker rejected operation"
+
+    invoke-static {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+
+    :cond_77
+    return-void
+
+    :cond_78
+    :goto_78
+    :try_start_78
+    monitor-exit p0
+
+    return-void
+
+    :cond_7a
+    :goto_7a
+    iget-boolean p1, v4, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->ended:Z
+
+    if-nez p1, :cond_82
+
+    iget-boolean p1, v4, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->disconnectInitiated:Z
+
+    if-eqz p1, :cond_89
+
+    :cond_82
+    iput-boolean v1, v4, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->cancelled:Z
+
+    iget-object p1, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {p1, v3}, Ljava/util/HashMap;->remove(Ljava/lang/Object;)Ljava/lang/Object;
+
+    :cond_89
+    monitor-exit p0
+
+    return-void
+
+    :cond_8b
+    :goto_8b
+    monitor-exit p0
+
+    return-void
+
+    :catchall_8d
+    move-exception p1
+
+    monitor-exit p0
+    :try_end_8f
+    .catchall {:try_start_78 .. :try_end_8f} :catchall_8d
+
+    throw p1
+
+    :cond_90
+    :goto_90
+    return-void
+.end method
+
+.method public requestWLDeviceDisconnectedByUser(Landroid/phoneprojection/WLDeviceInfo;)V
+    .registers 2
+
+    return-void
+.end method
+
+.method public requestWLDeviceInfoAdd(Landroid/phoneprojection/WLDeviceInfo;)V
+    .registers 2
+
+    return-void
+.end method
+
+.method public requestWLDeviceInfoUpdate(Landroid/phoneprojection/WLDeviceInfo;)V
+    .registers 2
+
+    return-void
+.end method
+
+.method public requestWLDeviceReadyStatusUpdate(Landroid/phoneprojection/WLDeviceInfo;I)V
+    .registers 3
+
+    return-void
+.end method
+
+.method timeout(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+    .registers 5
+
+    monitor-enter p0
+
+    :try_start_1
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->key()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-virtual {v0, v1}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v0
+
+    if-ne v0, p1, :cond_50
+
+    iget-boolean v0, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->cancelled:Z
+
+    if-eqz v0, :cond_12
+
+    goto :goto_50
+
+    :cond_12
+    const/4 v0, 0x1
+
+    iput-boolean v0, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->cancelled:Z
+
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->key()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-virtual {v0, v1}, Ljava/util/HashMap;->remove(Ljava/lang/Object;)Ljava/lang/Object;
+
+    monitor-exit p0
+    :try_end_1f
+    .catchall {:try_start_1 .. :try_end_1f} :catchall_52
+
+    iget v0, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->type:I
+
+    const/4 v1, 0x2
+
+    if-eq v0, v1, :cond_2a
+
+    const-string p1, "CP end not seen in time; pending deletion cleared without forced delete"
+
+    invoke-static {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+
+    return-void
+
+    :cond_2a
+    :try_start_2a
+    invoke-virtual {p0}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->liveManager()Landroid/phoneprojection/IPPManager;
+
+    move-result-object v0
+
+    if-nez v0, :cond_36
+
+    const-string p1, "AA end not seen in time; stock deletion unavailable"
+
+    invoke-static {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+
+    return-void
+
+    :cond_36
+    iget-object v1, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->address:Ljava/lang/String;
+
+    iget p1, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->user:I
+
+    const/4 v2, 0x0
+
+    invoke-interface {v0, v1, v2, p1}, Landroid/phoneprojection/IPPManager;->onWLDeviceDeleteDB(Ljava/lang/String;Ljava/lang/String;I)Z
+
+    move-result p1
+
+    if-eqz p1, :cond_44
+
+    const-string p1, "AA end not seen in time; stock deletion completed"
+
+    goto :goto_46
+
+    :cond_44
+    const-string p1, "AA end not seen in time; stock deletion not confirmed"
+
+    :goto_46
+    invoke-static {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+    :try_end_49
+    .catch Ljava/lang/Exception; {:try_start_2a .. :try_end_49} :catch_4a
+
+    goto :goto_4f
+
+    :catch_4a
+    const-string p1, "AA end not seen in time; stock deletion unavailable"
+
+    invoke-static {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->log(Ljava/lang/String;)V
+
+    :goto_4f
+    return-void
+
+    :cond_50
+    :goto_50
+    :try_start_50
+    monitor-exit p0
+
+    return-void
+
+    :catchall_52
+    move-exception p1
+
+    monitor-exit p0
+    :try_end_54
+    .catchall {:try_start_50 .. :try_end_54} :catchall_52
+
+    throw p1
+.end method
+
+.method user()I
+    .registers 2
+
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->profile:Lcom/hkmc/userprofile/UserProfileManager;
+
+    if-nez v0, :cond_6
+
+    const/4 v0, 0x0
+
+    goto :goto_a
+
+    :cond_6
+    invoke-virtual {v0}, Lcom/hkmc/userprofile/UserProfileManager;->getUserType()I
+
+    move-result v0
+
+    :goto_a
+    return v0
+.end method
+
+.method valid(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)Z
+    .registers 4
+
+    monitor-enter p0
+
+    :try_start_1
+    iget-object v0, p0, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->pending:Ljava/util/HashMap;
+
+    invoke-virtual {p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->key()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-virtual {v0, v1}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v0
+
+    if-ne v0, p1, :cond_17
+
+    iget-boolean v0, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->cancelled:Z
+
+    if-nez v0, :cond_17
+
+    iget-boolean p1, p1, Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;->ended:Z
+
+    if-eqz p1, :cond_17
+
+    const/4 p1, 0x1
+
+    goto :goto_18
+
+    :cond_17
+    const/4 p1, 0x0
+
+    :goto_18
+    monitor-exit p0
+
+    return p1
+
+    :catchall_1a
+    move-exception p1
+
+    monitor-exit p0
+    :try_end_1c
+    .catchall {:try_start_1 .. :try_end_1c} :catchall_1a
+
+    throw p1
+.end method
+
+C Lcom/android/settings2/bluetooth/aW;
+K l(Ljava/lang/String;)Z
+M 0a474b52d9c320b1 0 1
+H 1 1 0 3 f3758fd6c9b414da 7
+iget-object v0, p0, Lcom/android/settings2/bluetooth/aW;->mContext:Landroid/content/Context;
+invoke-static {v0, p0, p1}, Lcom/android/settings2/bluetooth/DanpungProjectionDelete;->maybeDelete(Landroid/content/Context;Lcom/android/settings2/bluetooth/aW;Ljava/lang/String;)Z
+move-result v0
+if-eqz v0, :np_cond_a
+const/4 v0, 0x0
+return v0
+:np_cond_a
+E
+D Lcom/android/settings2/bluetooth/BluetoothDevicesActivity;
+D Lcom/android/settings2/bluetooth/BluetoothPopups;
+D Lcom/android/settings2/bluetooth/BluetoothPrivacyMode;
+D Lcom/android/settings2/bluetooth/BluetoothSettings;
+D Lcom/android/settings2/bluetooth/BluetoothVoicePrompts;
+D Lcom/android/settings2/bluetooth/DeviceConnectionSettingActivity;
+D Lcom/android/settings2/bluetooth/MessageNotificationSettings;
+D Lcom/android/settings2/bluetooth/MessageSettings;
+D Lcom/android/settings2/bluetooth/PredefineMessageSettings;
+D Lcom/android/settings2/bluetooth/SwitchingBTAMode;
+D Lcom/android/settings2/bluetooth/SystemBluetoothInfo;
+D Lcom/android/settings2/bluetooth/aW;
+D Lcom/android/settings2/bluetooth/gG;
+D Lcom/android/settings2/bluetooth/iP;
+R Landroid/bluetooth/BluetoothAdapter; checkBluetoothAddress(Ljava/lang/String;)Z
+R Landroid/content/Context; getApplicationContext()Landroid/content/Context;
+R Landroid/content/Context; getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+R Landroid/content/Context; startActivity(Landroid/content/Intent;)V
+R Landroid/content/Intent; <init>()V
+R Landroid/content/Intent; putExtra(Ljava/lang/String;I)Landroid/content/Intent;
+R Landroid/content/Intent; putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+R Landroid/content/Intent; setAction(Ljava/lang/String;)Landroid/content/Intent;
+R Landroid/content/Intent; setClass(Landroid/content/Context;Ljava/lang/Class;)Landroid/content/Intent;
+R Landroid/content/Intent; setClassName(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+R Landroid/content/Intent; setFlags(I)Landroid/content/Intent;
+R Landroid/content/Intent; setPackage(Ljava/lang/String;)Landroid/content/Intent;
+R Landroid/dipo/DiPOManager; isDiPOActivated()Z
+R Landroid/os/Handler; <init>(Landroid/os/Looper;)V
+R Landroid/os/Handler; post(Ljava/lang/Runnable;)Z
+R Landroid/os/Handler; postDelayed(Ljava/lang/Runnable;J)Z
+R Landroid/os/HandlerThread; <init>(Ljava/lang/String;)V
+R Landroid/os/HandlerThread; getLooper()Landroid/os/Looper;
+R Landroid/os/HandlerThread; start()V
+R Landroid/os/IBinder; isBinderAlive()Z
+R Landroid/os/IBinder; linkToDeath(Landroid/os/IBinder$DeathRecipient;I)V
+R Landroid/os/IBinder; unlinkToDeath(Landroid/os/IBinder$DeathRecipient;I)Z
+R Landroid/os/ServiceManager; getService(Ljava/lang/String;)Landroid/os/IBinder;
+R Landroid/phoneprojection/IPPManager$Stub; asInterface(Landroid/os/IBinder;)Landroid/phoneprojection/IPPManager;
+R Landroid/phoneprojection/IPPManager; addWLDeviceInfoListener(Landroid/phoneprojection/IWLDeviceListener;)V
+R Landroid/phoneprojection/IPPManager; asBinder()Landroid/os/IBinder;
+R Landroid/phoneprojection/IPPManager; getAAConnectedBTAddress()Ljava/lang/String;
+R Landroid/phoneprojection/IPPManager; getCPConnectedBTAddress()Ljava/lang/String;
+R Landroid/phoneprojection/IPPManager; getWLDeviceInfo(Ljava/lang/String;Ljava/lang/String;I)Landroid/phoneprojection/WLDeviceInfo;
+R Landroid/phoneprojection/IPPManager; getWLDeviceTransferType(Ljava/lang/String;Ljava/lang/String;)I
+R Landroid/phoneprojection/IPPManager; isCPAutoConnectionAvailableDevice(Ljava/lang/String;)Z
+R Landroid/phoneprojection/IPPManager; onWLDeviceDeleteDB(Ljava/lang/String;Ljava/lang/String;I)Z
+R Landroid/phoneprojection/IWLDeviceListener$Stub; <init>()V
+R Landroid/phoneprojection/PPManager; onWLDeviceDeleteDB(Ljava/lang/String;Ljava/lang/String;I)Z
+R Landroid/phoneprojection/WLDeviceInfo; getWLDType()I
+R Landroid/phoneprojection/WLDeviceInfo; getWLDevBtAddr()Ljava/lang/String;
+R Landroid/phoneprojection/WLDeviceInfo; getWLDevMacAddr()Ljava/lang/String;
+R Landroid/phoneprojection/WLDeviceInfo; getWLDevSerialNum()Ljava/lang/String;
+R Landroid/phoneprojection/WLDeviceInfo; getWLDevUserType()I
+R Landroid/phoneprojection/WLDeviceInfo; getWLTransferType()I
+R Landroid/util/Log; i(Ljava/lang/String;Ljava/lang/String;)I
+R Lcom/android/settings2/bluetooth/BluetoothSettings; f:Lcom/android/settings2/bluetooth/aW;
+R Lcom/android/settings2/bluetooth/BluetoothSettings; getApplicationContext()Landroid/content/Context;
+R Lcom/android/settings2/bluetooth/BluetoothSettings; mContext:Landroid/content/Context;
+R Lcom/android/settings2/bluetooth/BluetoothSettings; startActivity(Landroid/content/Intent;)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath; <init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;Landroid/os/IBinder;J)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath; binder:Landroid/os/IBinder;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath; gen:J
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath; owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish; <init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish; owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Finish; pending:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; <init>(Landroid/phoneprojection/WLDeviceInfo;J)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; address:Ljava/lang/String;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; cancelled:Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; disconnectInitiated:Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; ended:Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; id:J
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; key()Ljava/lang/String;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; mac:Ljava/lang/String;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; queued:Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; serial:Ljava/lang/String;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; type:I
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending; user:I
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover; <init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;J)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover; attempt:J
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Recover; owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Timeout; <init>(Lcom/android/settings2/bluetooth/DanpungProjectionDelete;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Timeout; owner:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Timeout; pending:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; <init>(Landroid/content/Context;)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; aaEnabled()Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; attempted:Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; bindGen:J
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; bindState:I
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; binderAlive(Landroid/os/IBinder;)Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; boundBinder:Landroid/os/IBinder;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; busy(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)I
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; clearStalePending(Ljava/lang/String;)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; context:Landroid/content/Context;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; deathRecipient:Lcom/android/settings2/bluetooth/DanpungProjectionDelete$BinderDeath;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; eventMatch(Landroid/phoneprojection/WLDeviceInfo;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; finish(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; forget(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; gateLogged:I
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; inFlightThread:Ljava/lang/Thread;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; initializing:Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; instance:Lcom/android/settings2/bluetooth/DanpungProjectionDelete;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; linkDeath(Landroid/os/IBinder;Landroid/os/IBinder$DeathRecipient;)Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; liveManager()Landroid/phoneprojection/IPPManager;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; log(Ljava/lang/String;)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; logOn()Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; manager:Landroid/phoneprojection/IPPManager;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; match(Landroid/phoneprojection/WLDeviceInfo;Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; match(Landroid/phoneprojection/WLDeviceInfo;Ljava/lang/String;II)Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; maybeDelete(Landroid/content/Context;Lcom/android/settings2/bluetooth/aW;Ljava/lang/String;)Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; normal(Ljava/lang/String;)Ljava/lang/String;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; onBinderDied(Landroid/os/IBinder;J)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; pending:Ljava/util/HashMap;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; present(Ljava/lang/String;)Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; profile:Lcom/hkmc/userprofile/UserProfileManager;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; recover(J)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; register(Landroid/os/IBinder;Landroid/phoneprojection/IPPManager;)Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; registered:Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; resolveBinder(Landroid/phoneprojection/IPPManager;)Landroid/os/IBinder;
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; same(Ljava/lang/String;Ljava/lang/String;)Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; sequence:J
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; timeout(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; unlinkDeath(Landroid/os/IBinder;Landroid/os/IBinder$DeathRecipient;)V
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; user()I
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; valid(Lcom/android/settings2/bluetooth/DanpungProjectionDelete$Pending;)Z
+R Lcom/android/settings2/bluetooth/DanpungProjectionDelete; worker:Landroid/os/Handler;
+R Lcom/android/settings2/bluetooth/DeviceConnectionSettingActivity; finish()V
+R Lcom/android/settings2/bluetooth/aW; aO()Lcom/broadcom/bt/hfdevice/hfbtcm/HfDeviceBTCMManager;
+R Lcom/android/settings2/bluetooth/aW; ch()V
+R Lcom/android/settings2/bluetooth/aW; ck()Ljava/lang/String;
+R Lcom/android/settings2/bluetooth/aW; cu()Z
+R Lcom/android/settings2/bluetooth/aW; dH:Landroid/phoneprojection/PPManager;
+R Lcom/android/settings2/bluetooth/aW; getContext()Landroid/content/Context;
+R Lcom/android/settings2/bluetooth/aW; isCallingStatus()Z
+R Lcom/android/settings2/bluetooth/aW; j(Ljava/lang/String;)Z
+R Lcom/android/settings2/bluetooth/aW; mContext:Landroid/content/Context;
+R Lcom/android/settings2/bluetooth/gG; gi()Lcom/android/settings2/bluetooth/gG;
+R Lcom/android/settings2/bluetooth/gG; isEnabled()Z
+R Lcom/android/settings2/bluetooth/iP; U(Ljava/lang/String;)Ljava/lang/String;
+R Lcom/android/settings2/bluetooth/iP; a(Landroid/content/Context;I)V
+R Lcom/android/settings2/bluetooth/iP; aQ(Landroid/content/Context;)V
+R Lcom/android/settings2/bluetooth/iP; aj(Landroid/content/Context;)V
+R Lcom/android/settings2/bluetooth/iP; ay(Landroid/content/Context;)I
+R Lcom/android/settings2/bluetooth/iP; bp(Z)V
+R Lcom/android/settings2/bluetooth/iP; btLog(Ljava/lang/String;Ljava/lang/String;Landroid/content/Context;)V
+R Lcom/android/settings2/bluetooth/iP; ht()Landroid/content/Context;
+R Lcom/android/settings2/bluetooth/iP; ih()Z
+R Lcom/broadcom/bt/hfdevice/hfbtcm/HfDeviceBTCMManager; IbtcmIsReady()Z
+R Lcom/hkmc/BuildInfo; REGION:I
+R Lcom/hkmc/Feature; hasFeature(Ljava/lang/String;)Z
+R Lcom/hkmc/userprofile/UserProfileManager; <init>(Landroid/content/Context;)V
+R Lcom/hkmc/userprofile/UserProfileManager; getUserType()I
+R Ljava/lang/Class; forName(Ljava/lang/String;)Ljava/lang/Class;
+R Ljava/lang/Class; getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+R Ljava/lang/Exception; getMessage()Ljava/lang/String;
+R Ljava/lang/Object; <init>()V
+R Ljava/lang/Object; notifyAll()V
+R Ljava/lang/Object; wait(J)V
+R Ljava/lang/String; equals(Ljava/lang/Object;)Z
+R Ljava/lang/String; length()I
+R Ljava/lang/String; toUpperCase(Ljava/util/Locale;)Ljava/lang/String;
+R Ljava/lang/StringBuilder; <init>()V
+R Ljava/lang/StringBuilder; append(I)Ljava/lang/StringBuilder;
+R Ljava/lang/StringBuilder; append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+R Ljava/lang/StringBuilder; append(Z)Ljava/lang/StringBuilder;
+R Ljava/lang/StringBuilder; toString()Ljava/lang/String;
+R Ljava/lang/Thread; currentThread()Ljava/lang/Thread;
+R Ljava/lang/Thread; interrupt()V
+R Ljava/lang/reflect/Method; invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+R Ljava/util/ArrayList; <init>(Ljava/util/Collection;)V
+R Ljava/util/ArrayList; get(I)Ljava/lang/Object;
+R Ljava/util/ArrayList; size()I
+R Ljava/util/HashMap; <init>()V
+R Ljava/util/HashMap; get(Ljava/lang/Object;)Ljava/lang/Object;
+R Ljava/util/HashMap; isEmpty()Z
+R Ljava/util/HashMap; put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+R Ljava/util/HashMap; remove(Ljava/lang/Object;)Ljava/lang/Object;
+R Ljava/util/HashMap; values()Ljava/util/Collection;
+R Ljava/util/Locale; US:Ljava/util/Locale;

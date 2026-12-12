@@ -1,0 +1,10 @@
+vspi-theme.bplist is a Danpung derivative of the existing public LIVI vehicle-state
+protocol description in src/kr-cpclimate/data/vspi.bplist, supplied by CarPlay
+Ultra-Lite 1.0.0. The 2026-11-11 descriptor supplied the theme asset's three
+immutable style characteristics (770, 771, 772). As of 2026-12-08 the Ultra
+catalog includes all twelve standard accessories and uses those characteristics
+in version 1.1 of accessory 768.
+
+Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
+SPDX-License-Identifier: GPL-3.0-or-later
+The surrounding repository's NOTICE.md and src/kr-cpclimate/LICENSE apply.

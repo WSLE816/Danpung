@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+
+fn identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+fn build_id(line: &str) -> io::Result<String> {
+    let mut iter = line.split_ascii_whitespace();
+    let label = iter
+        .next()
+        .filter(|s| identifier(s))
+        .ok_or_else(|| io::Error::other("build"))?;
+    let mut waves = iter.filter_map(|s| s.strip_prefix("wave="));
+    match (waves.next(), waves.next()) {
+        (None, None) => Ok(label.to_string()),
+        (Some(wave), None) if identifier(wave) => Ok(format!("{label}+{wave}")),
+        _ => Err(io::Error::other("wave")),
+    }
+}
+fn fast_test_build(line: &str) -> bool {
+    let tokens = || line.split_ascii_whitespace().skip(1);
+    if tokens().any(|token| token == "tier=official-release") {
+        return false;
+    }
+    let mut variants = tokens().filter_map(|token| token.strip_prefix("variant="));
+    let variant = variants.next();
+    if variants.next().is_some() || variant == Some("universal") {
+        return false;
+    }
+    variant.is_some_and(|v| identifier(v) && v.ends_with("-fast"))
+        || tokens().any(|token| {
+            matches!(token, "tier=fast-test" | "build_tier=fast-test" | "test_build" | "test_build=true" | "test_build=1")
+        })
+}
+fn remove_legacy_keys() -> io::Result<()> {
+    let dir = match Dir::open(&path(DIPO)) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for id in [0, 1, 3] {
+        for suffix in [".key", ".key.tmp"] {
+            unlink(&dir.child(&format!("cpc-vs-{id}{suffix}")))?;
+        }
+    }
+    println!("d_legacy_keys_removed=1");
+    Ok(())
+}
+fn restore_build_flags(control: &Dir, id: &str) -> io::Result<()> {
+    let args = ["apply", "DLanes", "DCarPlay", "DAA"].map(str::to_owned);
+    if crate::ctl::app_guard_clean(&args) != 0 {
+        return Err(io::Error::other("d_flags"));
+    }
+    let mut cleared = false;
+    for entry in fs::read_dir(control.base())? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|s| s == "D.off" || s.starts_with("dcrash."))
+        {
+            unlink(&entry.path())?;
+            cleared = true;
+        }
+    }
+    if cleared {
+        prop::set("sys.danpung.doff_cleared", "1")?;
+    }
+    control.atomic("d.build", format!("{id}\n").as_bytes(), 0o644)
+}
+fn update_build(control: &Dir, line: &str) -> io::Result<()> {
+    let id = build_id(line)?;
+    let marker = control.child("d.build");
+    let current = || read_text(&marker, 4096).is_ok_and(|s| s.lines().next() == Some(id.as_str()));
+    if current() {
+        return Ok(());
+    }
+    crate::ctl::with_install_lock(|| {
+        if current() {
+            return Ok(());
+        }
+        if exists(&marker) && !regular(&marker) {
+            return Err(invalid());
+        }
+        restore_build_flags(control, &id)
+    })
+}
+fn recover_kept(control: &Dir, nem: &Dir) -> io::Result<()> {
+    let kept = nem.child("danpung-settings.conf");
+    if !regular(&kept) {
+        return Ok(());
+    }
+    crate::ctl::with_install_lock(|| {
+        if !exists(&control.child("settings.conf")) {
+            let data = read_file(&kept, 16384)?;
+            control.atomic("settings.conf", &data, 0o644)?;
+            if read_file(&control.child("settings.conf"), 16384)? != data {
+                return Err(invalid());
+            }
+        }
+        if regular(&control.child("settings.conf")) {
+            unlink(&kept)?;
+        }
+        Ok(())
+    })
+}
+fn adb_mitigate(control: &Dir) -> io::Result<()> {
+    let legacy = path(ADB_LEGACY);
+    let saved = control.child("adb.saved");
+    if !exists(&saved) && regular(&legacy) {
+        fs::rename(&legacy, &saved)?;
+    }
+    if prop::get(ADB_ENABLE)?.as_str() != "1" {
+        return Ok(());
+    }
+    let old = if exists(&saved) {
+        read_text(&saved, 128)?
+    } else {
+        String::new()
+    };
+    let empty = prop::get(ADB_PORT)?.is_empty();
+    let port_owned = empty || old.lines().any(|s| s == "port");
+    let record = if port_owned {
+        "port\nenable\n"
+    } else {
+        "enable\n"
+    };
+    control.atomic("adb.saved", record.as_bytes(), 0o600)?;
+    // 기존 OEM TCP 디버그가 이미 켜진 경우에만 포트 구성을 보전하고 충돌하는 eth0 트리거를 해제한다.
+    if empty {
+        prop::set(ADB_PORT, "5555")?;
+    }
+    prop::set(ADB_ENABLE, "0")
+}
+fn install_epoch() -> io::Result<()> {
+    let native = Dir::open(&path(NATIVE)).map_err(|_| io::Error::other("native_dir"))?;
+    let uuid = |p: &str, key: &str| -> io::Result<String> {
+        let bytes = fs::read_to_string(path(p)).map_err(|_| io::Error::other(key.to_string()))?;
+        let id = bytes.trim_end();
+        if id.len() != 36
+            || !id.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+                }
+            })
+        {
+            return Err(io::Error::other("epoch_format"));
+        }
+        Ok(id.to_owned())
+    };
+    let gen = uuid("/proc/sys/kernel/random/uuid", "epoch_read")?;
+    let boot = uuid("/proc/sys/kernel/random/boot_id", "boot_read")?;
+    for name in ["generation", "generation.new"] {
+        let p = native.child(name);
+        if exists(&p) && !regular(&p) {
+            return Err(io::Error::other("epoch_path"));
+        }
+    }
+    native
+        .atomic("generation", format!("v2 {gen} {boot}\n").as_bytes(), 0o600)
+        .map_err(|_| io::Error::other("epoch_write"))?;
+    prop::set("sys.danpung.native.gen", &gen).map_err(|_| io::Error::other("epoch_prop"))?;
+    let _ = quiet(&path("/system/bin/log"))
+        .args(["-p", "i", "-t", "DanpungNativeEpoch", &gen])
+        .status();
+    Ok(())
+}
+fn safe_state() -> Option<bool> {
+    let status = nemesis_status().ok()?;
+    let mut tokens = status
+        .lines()
+        .next()?
+        .split_ascii_whitespace()
+        .filter_map(|s| s.strip_prefix("safe="));
+    match (tokens.next(), tokens.next()) {
+        (Some("0"), None) => Some(false),
+        (Some("1"), None) => Some(true),
+        _ => None,
+    }
+}
+fn apply_settings(line: Option<&str>) -> io::Result<()> {
+    if let Some(line) = line.filter(|line| fast_test_build(line)) {
+        let label = line.split_ascii_whitespace().next().ok_or_else(invalid)?;
+        return crate::ctl::install_fast_test_settings(label).map_err(|_| io::Error::other("fast_settings"));
+    }
+    // 기존 출고 설치는 USB의 개발 모드 설정을 먼저 적용한다.
+    if crate::ctl::install_dev().is_err() {
+        eprintln!("단풍 설치 후 개발자 설정 적용이 보류되었습니다.");
+    }
+    if crate::ctl::install_settings().is_err() {
+        eprintln!("단풍 설치 후 사용자 설정 적용이 보류되었습니다.");
+    }
+    Ok(())
+}
+
+pub(super) fn run() -> io::Result<()> {
+    let nem = Dir::open(&path("/data/nemesis"))?;
+    let app = Dir::open(&path(APP))?;
+    let _bin = Dir::open(&path(APP).join("bin"))?;
+    let _manager = Dir::open(&path(APP).join("dp-manager"))?;
+    let control =
+        Dir::ensure(&path(CONTROL), 0o755).map_err(|_| io::Error::other("control_path"))?;
+    remove_legacy_keys().map_err(|_| io::Error::other("legacy_keys"))?;
+    let safe = control.child("D.off.safemode");
+    if exists(&safe) && safe_state() == Some(false) {
+        unlink(&safe)?;
+        prop::set("sys.danpung.doff_cleared", "1").map_err(|_| io::Error::other("safemode"))?;
+    }
+    let build = app.child("BUILD");
+    let build = if exists(&build) {
+        Some(read_text(&build, 4096)?)
+    } else {
+        None
+    };
+    let line = build.as_deref().and_then(|text| text.lines().next());
+    if let Some(line) = line {
+        update_build(&control, line)?;
+    } else if build.is_some() {
+        return Err(io::Error::other("build"));
+    }
+    recover_kept(&control, &nem)?;
+    apply_settings(line)?;
+    let layout = control.child("cc.layout");
+    if layout.is_symlink() {
+        unlink(&layout)?;
+    }
+    if adb_mitigate(&control).is_err() {
+        eprintln!("단풍 설치 후 기존 ADB 경로 설정을 보전하지 못했습니다.");
+    }
+    if let Ok(bin) = Dir::open(&path(APP).join("bin")) {
+        let dcore = bin.child("DCore");
+        if regular(&dcore) {
+            fs::set_permissions(dcore, fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    for name in [
+        "danpung-stock",
+        "danpung-lifecycle",
+        "danpung-stage",
+        "leafia-lifecycle",
+        "leafia-kr-lifecycle",
+        "leafia-control",
+    ] {
+        let old = nem.child(name);
+        if fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
+            let _ = fs::remove_dir_all(old);
+        }
+    }
+    dalvik_clean(false, true, false);
+    stale_pids();
+    install_epoch()?;
+    sync();
+    if ["D.off", "D.off.safemode", "DCore.off", "DClimate.off"]
+        .iter()
+        .all(|f| !exists(&control.child(f)))
+        && safe_state() == Some(false)
+    {
+        let _ = quiet(&path(NEMESIS))
+            .args(["service", "start", "danpung/dp-climate"])
+            .spawn();
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn build_and_wave_together_identify_reinstall() {
+        assert_eq!(
+            build_id("danpung-r4 wave=097r4 test=1").unwrap(),
+            "danpung-r4+097r4"
+        );
+        assert!(build_id("a wave=r3 wave=r4").is_err());
+        assert!(build_id("a wave=../x").is_err());
+    }
+
+    #[test]
+    fn fast_test_build_requires_an_install_metadata_token() {
+        for tokens in [
+            "variant=fast tier=fast-test", "variant=neev040-fast", "variant=neev-fast",
+            "variant=neev-ax1-fast", "variant=fast build_tier=fast-test", "variant=fast test_build",
+            "variant=fast test_build=true", "variant=fast test_build=1",
+        ] {
+            assert!(fast_test_build(&format!("danpung-0.9.7-r5 {tokens} wave=097r5")));
+        }
+        for tokens in [
+            "variant=fast", "variant=fast tier=official-release", "variant=universal",
+            "variant=neev-fast tier=official-release",
+            "variant=fast tier=official-release tier=fast-test",
+            "variant=fast test_build=true tier=official-release",
+            "variant=universal tier=fast-test", "variant=fast test_build=false",
+            "variant=fast target=neev-fast", "variant=fast tier=fast-test-other",
+            "variant=neev-fast variant=fast", "variant=../neev-fast",
+        ] {
+            assert!(!fast_test_build(&format!("danpung-0.9.7-r5 {tokens}")));
+        }
+    }
+
+    #[test]
+    fn fixture_fast_test_install_settings() {
+        let Ok(kind) = std::env::var("DANPUNG_FIXTURE_INSTALL_SETTINGS") else { return };
+        let build = path(APP).join("BUILD");
+        let control = path(CONTROL);
+        let settings = control.join("settings.conf");
+        let apply = |line: &str| {
+            fs::write(&build, format!("{line}\n")).unwrap();
+            apply_settings(Some(line)).unwrap();
+        };
+        let value = |key| {
+            let conf = fs::read_to_string(&settings).unwrap();
+            conf.lines()
+                .filter_map(|line| line.split_once('='))
+                .find_map(|(k, v)| (k == key).then(|| v.to_owned()))
+                .unwrap()
+        };
+        let check_fast = |aa, log| {
+            assert!(crate::ctl::dev_on());
+            for (key, expected) in [
+                ("cp_climate", "on"), ("cp_theme", "on"), ("cp_dock", "left"),
+                ("cp_appearance", "auto"), ("cp_fps", "60"), ("aa_climate", aa), ("log", log),
+            ] {
+                assert_eq!(value(key), expected, "{key}");
+            }
+            assert_eq!(prop::get("persist.danpung.cp.climate").unwrap(), "1");
+            assert_eq!(prop::get("persist.danpung.cp.theme").unwrap(), "1");
+            assert!(control.join("cpclimate.on").is_file());
+            assert!(control.join("cptheme.on").is_file());
+        };
+        if kind == "fast-test" {
+            let line = "danpung-0.9.7-r5 variant=fast tier=fast-test wave=097r5";
+            apply(line);
+            check_fast("on", "off");
+            fs::write(&settings, b"cp_climate=on\ncp_theme=off\ncp_dock=bottom\ncp_appearance=dark\ncp_fps=30\naa_climate=off\nlog=on\n").unwrap();
+            crate::ctl::install_settings().unwrap();
+            assert_eq!(value("cp_theme"), "off");
+            assert_eq!(value("cp_dock"), "bottom");
+            assert_eq!(value("cp_appearance"), "dark");
+            assert_eq!(value("cp_fps"), "30");
+            assert!(crate::ctl::dev_on());
+            apply(line);
+            check_fast("off", "on");
+        } else {
+            let line = format!("danpung-0.9.7-r5 variant={kind} tier=official-release wave=097r5");
+            apply(&line);
+            assert!(!crate::ctl::dev_on());
+            assert_eq!(value("cp_climate"), "off");
+            assert_eq!(value("cp_theme"), "off");
+            fs::write(&settings, b"cp_climate=on\ncp_theme=on\naa_climate=on\nlog=on\n").unwrap();
+            apply(&line);
+            assert!(!crate::ctl::dev_on());
+            for key in ["cp_climate", "cp_theme", "aa_climate", "log"] {
+                assert_eq!(value(key), "on");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_test_preset_is_reapplied_only_on_install() {
+        let root = std::env::temp_dir().join(format!("dp-install-settings-{}", std::process::id()));
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        fs::create_dir(&root).unwrap();
+        let _temp = Temp(root.clone());
+        for kind in ["fast-test", "fast", "universal"] {
+            let root = root.join(kind);
+            for dir in [APP, CONTROL, "/data/data/com.daudio.app.dipo/files",
+                "/data/data/com.google.android.projection.sink/files", "/data/property", "/props"] {
+                fs::create_dir_all(root.join(dir.trim_start_matches('/'))).unwrap();
+            }
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "hooks::install::tests::fixture_fast_test_install_settings", "--nocapture"])
+                .env("DANPUNG_FIXTURE_INSTALL_SETTINGS", kind)
+                .env("DANPUNG_ROOT", &root)
+                .env("DANPUNG_PROP_MOCK_DIR", root.join("props"))
+                .status().unwrap();
+            assert!(status.success(), "{kind}");
+        }
+    }
+}

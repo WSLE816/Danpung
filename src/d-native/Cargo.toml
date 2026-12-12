@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[workspace]
+resolver = "2"
+members = [
+    "crates/d-kitkat-rt", "crates/d-common", "crates/d-probe", "crates/d-core",
+    "crates/d-lanes", "crates/d-climate-wire", "crates/d-carplay", "crates/d-aa",
+    "crates/d-danpung-cp", "guest/rt-check",
+    "../../third_party/diplay-derived/crates/dcp-bplist",
+    "../../third_party/diplay-derived/crates/dcp-info",
+    "../../third_party/diplay-derived/crates/dcp-geometry",
+    "../../third_party/diplay-derived/crates/dcp-diag",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# d-danpung-cp의 슬라이스 복사 길이 증명을 인라인해 Tier A 무패닉 링크 관문(G-ELF1)을 만족한다.
+[profile.release.package.d-danpung-cp]
+opt-level = "s"
+
+# 위치·힌트를 포함한 345,600개 차선 입력을 기본 cargo test에서도 전수 검사한다.
+[profile.test.package.d-lanes]
+opt-level = 2

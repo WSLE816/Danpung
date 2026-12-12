@@ -1,0 +1,27 @@
+{
+  "make": "hyundai",
+  "model": "neev",
+  "name": "Ioniq 5",
+  "region": "kor",
+  "firmware": "260902",
+  "products": [
+    "NEEV.KOR."
+  ],
+  "status": "mapped",
+  "verified": null,
+  "files": {
+    "/system/app/HKMC_GPM.odex": "c38a7fd61f90973625401501215375db"
+  },
+  "apps": [
+    "gpm"
+  ],
+  "app_files": {
+    "gpm": {
+      "package": "com.google.android.projection.sink",
+      "files": [
+        "/system/app/HKMC_GPM.odex"
+      ]
+    }
+  },
+  "names": {}
+}

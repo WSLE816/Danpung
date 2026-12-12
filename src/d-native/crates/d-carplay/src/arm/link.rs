@@ -1,0 +1,721 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! 연결 진단(danpung-cpc.link v=2)과 화면 수명 공유 페이지(DPS1 danpung-screen.state).
+//!
+//! 트램펄린 지점은 숫자 사건만 넘긴다. 상태 전이는 짧은 스핀 임계 구역 안의 메모리 연산이고,
+//! 파일 교체는 별도 pthread 워커가 100 ms마다 한다. 단건 스트림 TEARDOWN은 세션 종료를
+//! 래치하지 않고(bg_td_cnt), 실제 종료 원인(real_end)은 덮어쓰이지 않는다(link_v2).
+use super::{session, sys, CoreCtx, Spin};
+use crate::link_v2::{EndCause, LinkDiagnostics, LinkInput, RequestFamily};
+use core::{
+    ffi::{c_char, c_int, c_long, c_void},
+    ptr,
+    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+};
+use d_kitkat_rt::abi_generated::*;
+
+const SCREEN_BOUND: u32 = 1;
+const SCREEN_FRAME: u32 = 2;
+const SCREEN_RETURN: u32 = 4;
+const SCREEN_TIMEOUT: u32 = 8;
+const SCREEN_RETIRED: u32 = 16;
+const SCREEN_CLOSED: u32 = 32;
+const DPS1: u32 = 0x4450_5331;
+const PAGE_BYTES: usize = 32;
+
+extern "C" {
+    fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: c_long) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    fn lstat(path: *const c_char, buf: *mut Stat) -> c_int;
+    fn fstat(fd: c_int, buf: *mut Stat) -> c_int;
+}
+
+// Android ARM EABI struct stat (KitKat bionic). st_ino는 끝의 64비트 필드다.
+#[repr(C)]
+#[derive(Default)]
+struct Stat {
+    dev: u64,
+    pad0: u32,
+    old_ino: u32,
+    mode: u32,
+    nlink: u32,
+    uid: u32,
+    gid: u32,
+    rdev: u64,
+    pad3: u32,
+    size: i64,
+    blksize: u32,
+    blocks: u64,
+    times: [u32; 6],
+    ino: u64,
+}
+impl Stat {
+    fn regular(&self) -> bool { self.mode & 0o170000 == 0o100000 }
+    fn page_id(&self) -> Option<(u64, u64)> {
+        (self.regular() && self.size == PAGE_BYTES as i64).then_some((self.dev, self.ino))
+    }
+}
+
+/// lstat 기준 일반 파일(비심볼릭 링크)이면 `Some(true)`, 부재(ENOENT)면 `None`, 그 외는 `Some(false)`.
+pub(super) fn regular_or_absent(path: &sys::Path) -> Option<bool> {
+    match regular_identity(path) {
+        Ok(None) => None,
+        Ok(Some(_)) => Some(true),
+        Err(()) => Some(false),
+    }
+}
+
+pub(super) fn regular_identity(path: &sys::Path) -> Result<Option<(u64, u64)>, ()> {
+    let mut stat = Stat::default();
+    if unsafe { lstat(path.as_ptr(), &mut stat) } == 0 {
+        stat.regular().then_some(Some((stat.dev, stat.ino))).ok_or(())
+    } else if sys::last_errno() == 2 {
+        Ok(None)
+    } else {
+        Err(())
+    }
+}
+
+struct SessionSlot {
+    serial: i32,
+    session: usize,
+    server: usize,
+    context: usize,
+    http: usize,
+    screen: usize,
+    closed: bool,
+    diag: Option<LinkDiagnostics>,
+    dirty: bool,
+    snapshotted: bool,
+    report: bool,
+}
+const EMPTY: SessionSlot = SessionSlot {
+    serial: 0,
+    session: 0,
+    server: 0,
+    context: 0,
+    http: 0,
+    screen: 0,
+    closed: false,
+    diag: None,
+    dirty: false,
+    snapshotted: false,
+    report: false,
+};
+
+struct State {
+    now: SessionSlot,
+    previous: SessionSlot,
+    retired: SessionSlot,
+    rotate: bool,
+    pending: [(usize, i32); 4],
+    pending_at: usize,
+    page: usize,
+    page_id: Option<(u64, u64)>,
+    offered: usize,
+    offer: u32,
+    stream: u32,
+    retiring: u32,
+    sequence: u32,
+    flags: u32,
+}
+
+static LINK: Spin<State> = Spin::new(State {
+    now: EMPTY,
+    previous: EMPTY,
+    retired: EMPTY,
+    rotate: false,
+    pending: [(0, 0); 4],
+    pending_at: 0,
+    page: 0,
+    page_id: None,
+    offered: 0,
+    offer: 0,
+    stream: 0,
+    retiring: 0,
+    sequence: 0,
+    flags: 0,
+});
+static WORKER: AtomicU32 = AtomicU32::new(0);
+// ARMv7 포인터와 세대를 한 원자 값으로 읽어 회전 중 서로 다른 세대가 섞이지 않는다.
+static SCREENS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+unsafe fn field(base: usize, offset: usize) -> usize {
+    ptr::read_unaligned(base.wrapping_add(offset) as *const usize)
+}
+unsafe fn word(base: usize, offset: usize) -> u32 {
+    ptr::read_unaligned(base.wrapping_add(offset) as *const u32)
+}
+
+impl SessionSlot {
+    fn current(&self, key: usize) -> bool {
+        key != 0
+            && !self.closed
+            && (key == self.session || key == self.server || key == self.context || key == self.http)
+    }
+    fn apply(&mut self, input: LinkInput, at: u32) {
+        if let Some(d) = self.diag.as_mut() {
+            let publish = input.apply(d, at);
+            self.dirty |= publish;
+            self.report |= publish;
+        }
+    }
+}
+
+impl State {
+    fn publish_screens(&self) {
+        for (cache, slot) in SCREENS.iter().zip([&self.now, &self.previous]) {
+            let entry = if slot.closed || slot.screen == 0 {
+                0
+            } else {
+                ((slot.screen as u64) << 32) | (slot.serial as u64)
+            };
+            cache.store(entry, Ordering::Release);
+        }
+    }
+    fn matching(&mut self, predicate: impl Fn(&SessionSlot) -> bool) -> Option<&mut SessionSlot> {
+        match (predicate(&self.now), predicate(&self.previous)) {
+            (true, false) => Some(&mut self.now),
+            (false, true) => Some(&mut self.previous),
+            _ => None,
+        }
+    }
+    fn owner(&mut self, key: usize) -> Option<&mut SessionSlot> {
+        self.matching(|s| s.current(key))
+    }
+    /// 호출자는 스핀 임계 구역 안에 있다. 짝수 시퀀스와 쿠키가 맞아야 독자가 수용한다.
+    fn publish(&mut self, flags: u32) {
+        self.flags = flags;
+        let page = self.page as *mut u32;
+        if page.is_null() {
+            return;
+        }
+        let next = self.sequence.wrapping_add(2);
+        unsafe {
+            let at = |i: usize| AtomicU32::from_ptr(page.wrapping_add(i));
+            at(3).store(next.wrapping_sub(1), Ordering::SeqCst);
+            at(7).store(next.wrapping_sub(1), Ordering::SeqCst);
+            at(4).store(self.offer, Ordering::Relaxed);
+            at(5).store(self.stream, Ordering::Relaxed);
+            at(6).store(flags, Ordering::Relaxed);
+            at(7).store(next, Ordering::Release);
+            at(3).store(next, Ordering::Release);
+        }
+        self.sequence = next;
+    }
+    fn finish(&mut self, session: usize) {
+        if session != 0 && self.offered == session {
+            self.publish(SCREEN_CLOSED);
+            self.offered = 0;
+            self.retiring = 0;
+        }
+    }
+}
+
+fn wireless(session: usize) -> bool {
+    matches!(unsafe { word(session, 128) }, 2 | 32 | 64)
+}
+
+/// 경로 검사 후 파일이 바뀔 수 있어 실제로 연 FD에서 식별자와 크기를 다시 읽는다.
+fn open_page(path: &sys::Path) -> Option<(usize, (u64, u64))> {
+    unsafe {
+        let fd = sys::open(path.as_ptr(), 2 | sys::O_NONBLOCK | sys::O_NOFOLLOW | sys::O_CLOEXEC);
+        if fd < 0 {
+            return None;
+        }
+        let mut stat = Stat::default();
+        let id = (fstat(fd, &mut stat) == 0).then(|| stat.page_id()).flatten();
+        let address = id.map_or(ptr::null_mut(), |_| mmap(ptr::null_mut(), PAGE_BYTES, 3, 1, fd, 0));
+        sys::close(fd);
+        if address.is_null() || address as usize >= usize::MAX - 4095 {
+            return None;
+        }
+        let page = address as *const u32;
+        if page.read() != DPS1 || (page.wrapping_add(1).read() | page.wrapping_add(2).read()) == 0 {
+            munmap(address, PAGE_BYTES);
+            return None;
+        }
+        id.map(|id| (address as usize, id))
+    }
+}
+
+impl State {
+    fn offered_session(&mut self, session: usize) {
+        // 겹친 생성 콜백은 OEM 식별 인자가 없다. 다른 폰과 섞지 않도록 증거를 보류한다.
+        let overlap = self.offered != 0 && self.offered != session;
+        self.offer = self.offer.wrapping_add(1);
+        self.stream = 0;
+        self.retiring = 0;
+        self.offered = if !overlap && wireless(session) { session } else { 0 };
+        self.publish(if self.offered != 0 { 0 } else { SCREEN_CLOSED });
+    }
+}
+
+fn offer(session: usize) {
+    if session == 0 {
+        return;
+    }
+    let mut dir = [0u8; 480];
+    let n = super::files_dir(&mut dir);
+    let path = dir.get(..n).and_then(|d| sys::Path::join(d, b"danpung-screen.state"));
+    let mut stat = Stat::default();
+    let id = path.as_ref()
+        .filter(|path| unsafe { lstat(path.as_ptr(), &mut stat) } == 0)
+        .and_then(|_| stat.page_id());
+    if id.is_some() && LINK.with(|t| {
+        if t.page_id != id { return false; }
+        t.offered_session(session);
+        true
+    }) { return; }
+    let mapped = id.and_then(|_| path.as_ref().and_then(open_page));
+    let old = LINK.with(|t| {
+        let old = t.page;
+        if old != 0 && id.is_some() {
+            t.publish(SCREEN_CLOSED);
+        }
+        t.page = mapped.map_or(0, |(address, _)| address);
+        t.page_id = mapped.map(|(_, id)| id);
+        t.offered_session(session);
+        old
+    });
+    if old != 0 {
+        unsafe { munmap(old as *mut c_void, PAGE_BYTES) };
+    }
+}
+
+fn begin(session: usize) {
+    if session == 0 || !wireless(session) {
+        return;
+    }
+    let at = sys::now_ms();
+    LINK.with(|t| {
+        if t.owner(session).is_some() {
+            return;
+        }
+        let (server, context) = unsafe { (field(session, 12), field(session, 16)) };
+        let http = if context != 0 { unsafe { field(context, 4) } } else { 0 };
+        let serial = if t.now.serial == i32::MAX { 1 } else { t.now.serial.saturating_add(1) };
+        let prev = core::mem::replace(&mut t.now, SessionSlot {
+            serial, session, server, context, http, diag: LinkDiagnostics::new(serial), ..EMPTY
+        });
+        let evicted = core::mem::replace(&mut t.previous, prev);
+        // 잠금 경합 중 여러 유휴 세션이 연달아 시작해도 마지막 유효 .prev를 잃지 않는다.
+        if t.previous.dirty || t.previous.snapshotted {
+            t.retired = EMPTY;
+        } else if evicted.dirty || evicted.snapshotted {
+            t.retired = evicted;
+        }
+        for p in t.pending.iter_mut() {
+            if http != 0 && p.0 == http {
+                if let Some(d) = t.now.diag.as_mut() {
+                    d.keepalive(1, p.1, at);
+                }
+                *p = (0, 0);
+            }
+        }
+        t.rotate = true;
+        t.publish_screens();
+    });
+}
+
+fn bind(session: usize, screen: usize) {
+    LINK.with(|t| {
+        if let Some(s) = t.owner(session) {
+            s.screen = screen;
+            if screen != 0 && session == t.offered {
+                t.stream = t.stream.wrapping_add(1);
+                t.retiring = 0;
+                t.publish(SCREEN_BOUND);
+            }
+            t.publish_screens();
+        }
+    });
+}
+
+/// 화면 스레드가 프레임마다 확인하는 현재 세대(무선 세션의 결속된 화면만, 아니면 0).
+pub fn screen_generation(screen: usize) -> u32 {
+    if screen == 0 {
+        return 0;
+    }
+    SCREENS.iter().map(|slot| slot.load(Ordering::Acquire))
+        .find(|entry| (entry >> 32) as usize == screen).map_or(0, |entry| entry as u32)
+}
+
+/// 화면 읽기 결과. grace는 1 시도, 2 성공, 3 실패, 4 취소.
+pub fn screen(screen: usize, generation: u32, phase: u32, expected: u32, got: u32, error: i32, grace: u32) {
+    if screen == 0 || generation == 0 {
+        return;
+    }
+    let at = sys::now_ms();
+    LINK.with(|t| {
+        let Some(t) = t.matching(|s| s.screen == screen && s.serial as u32 == generation && !s.closed) else { return };
+        if (1..=4).contains(&grace) {
+            t.apply(LinkInput::Grace(grace as u8), at);
+        }
+        if (1..=5).contains(&phase) {
+            t.apply(LinkInput::Screen {
+                phase: phase as u8,
+                expected,
+                received: got,
+                error,
+            }, at);
+        }
+    });
+}
+
+fn keepalive(key: usize, profile: u8, result: i32) {
+    let at = sys::now_ms();
+    LINK.with(|t| {
+        if profile == 1 {
+            let slot = t.pending.iter().position(|p| p.0 == key).unwrap_or(t.pending_at & 3);
+            if let Some(p) = t.pending.get_mut(slot) {
+                *p = (key, result);
+            }
+            t.pending_at = t.pending_at.wrapping_add(1);
+        } else if let Some(s) = t.owner(key) {
+            s.apply(LinkInput::Keepalive { profile, error: result }, at);
+        }
+    });
+}
+
+fn end(key: usize, cause: EndCause, error: i32) {
+    let at = sys::now_ms();
+    let ending = LINK.with(|t| {
+        let slot = if cause == EndCause::SessionDied {
+            t.matching(|s| key != 0 && key == s.server && s.session != 0 && !s.closed)
+        } else {
+            t.owner(key)
+        };
+        if let Some(s) = slot {
+            let session = s.session;
+            s.apply(LinkInput::End { cause, error }, at);
+            s.report = true;
+            t.finish(session);
+            session
+        } else {
+            if cause == EndCause::SessionDied && key != 0 && t.offered != 0 {
+                let offered = t.offered;
+                t.finish(offered);
+                return offered;
+            }
+            0
+        }
+    });
+    if ending != 0 {
+        session::appearance_end(ending);
+    }
+}
+
+fn teardown_entry(session: usize) {
+    let at = sys::now_ms();
+    LINK.with(|t| {
+        if let Some(s) = t.owner(session) {
+            if let Some(d) = s.diag.as_mut() { d.teardown_begin(at); }
+            if t.offered == session && t.stream != 0 && unsafe { *((session as *const u8).wrapping_add(5828)) } != 0 {
+                t.retiring = t.stream;
+            }
+        }
+    });
+}
+
+fn teardown_done(context: usize, whole: bool) {
+    let ending = LINK.with(|t| {
+        let Some(s) = t.matching(|s| context != 0 && context == s.context && !s.closed) else { return 0 };
+        let session = s.session;
+        if let Some(d) = s.diag.as_mut() {
+            let recorded = d.teardown_finished(whole);
+            s.dirty |= recorded;
+            s.report |= recorded;
+        }
+        let mut ending = 0;
+        if whole {
+            ending = session;
+            t.finish(session);
+        } else if t.offered == session && t.retiring != 0 {
+            let configured = unsafe { *((session as *const u8).wrapping_add(5828)) } != 0;
+            if t.retiring == t.stream && !configured {
+                let flags = t.flags | SCREEN_RETIRED;
+                t.publish(flags);
+            }
+            t.retiring = 0;
+        }
+        ending
+    });
+    if ending != 0 {
+        session::appearance_end(ending);
+    }
+}
+
+fn delivered(screen: usize, status: i32) {
+    // OEM 완료 지점은 설정 패킷·복호 오류도 처리한다. 수용된 영상 본문만 인정한다.
+    if status != 0 || screen == 0 || unsafe { *((screen as *const u8).wrapping_add(60)) } != 0 || unsafe { word(screen, 56) } == 0 {
+        return;
+    }
+    LINK.try_with(|t| {
+        if t.offered != 0 && t.now.session == t.offered && t.now.screen == screen && t.flags == SCREEN_BOUND {
+            t.publish(SCREEN_BOUND | SCREEN_FRAME);
+        }
+    });
+}
+
+fn result(session: usize, status: i32) {
+    LINK.with(|t| {
+        if t.offered != 0 && t.offered == session && t.stream != 0 && t.flags & (SCREEN_RETIRED | SCREEN_CLOSED) == 0 {
+            let flags = t.flags | SCREEN_RETURN | if status == -6722 { SCREEN_TIMEOUT } else { 0 };
+            t.publish(flags);
+        }
+    });
+}
+
+fn finalize(session: usize) {
+    session::appearance_end(session);
+    LINK.with(|t| {
+        t.finish(session);
+        if let Some(s) = t.owner(session) {
+            s.closed = true;
+            let observed = s.diag.as_ref().is_some_and(LinkDiagnostics::final_evidence);
+            s.dirty |= observed;
+            s.report |= observed;
+            t.publish_screens();
+        }
+    });
+}
+
+/// # Safety
+/// 트램펄린이 링크 지점에서 부르며 event는 호출 동안 유효하다.
+pub unsafe extern "C" fn event(ctx: *const DCarPlayCtxV2, e: *const DCarPlayLinkEventV2) {
+    if ctx.is_null() || e.is_null() {
+        return;
+    }
+    let e = &*e;
+    let [a0, a1, ..] = e.args;
+    let (a0, a1) = (a0 as usize, a1 as usize);
+    match e.kind {
+        D_CP_LINK_OFFER => offer(a0),
+        D_CP_LINK_RESULT => result(a0, a1 as i32),
+        D_CP_LINK_TIMER_END => session::appearance_end(a0),
+        D_CP_LINK_BEGIN => {
+            session::appearance_begin(a0);
+            begin(a0);
+        }
+        D_CP_LINK_BIND => bind(a0, a1),
+        D_CP_LINK_FINAL => finalize(a0),
+        D_CP_LINK_KA_INIT => keepalive(a0, 1, a1 as i32),
+        D_CP_LINK_KA_ACTIVE => keepalive(a0, 2, a1 as i32),
+        D_CP_LINK_KA_IDLE => keepalive(a0, 3, a1 as i32),
+        D_CP_LINK_LP => {
+            let at = sys::now_ms();
+            LINK.with(|t| {
+                if let Some(t) = t.owner(a0) {
+                    t.apply(LinkInput::LowPower(a1 != 0), at);
+                }
+            });
+        }
+        D_CP_LINK_DISCONNECT => end(a0, EndCause::Disconnect, a1 as i32),
+        D_CP_LINK_DIED => end(a0, EndCause::SessionDied, -1),
+        D_CP_LINK_TEARDOWN_IN => teardown_entry(a0),
+        D_CP_LINK_TEARDOWN_OUT => teardown_done(a0, a1 & 0xff != 0),
+        D_CP_LINK_RTSP => {
+            // 파서가 분리한 프로토콜 토큰만 읽는다. URL·본문은 보지 않는다.
+            if a0 != 0 && a1 != 0 {
+                let size = word(a1, 1140) as usize;
+                let text = field(a1, 1136) as *const u8;
+                if !text.is_null() && size == 8 {
+                    let token = core::slice::from_raw_parts(text, 8);
+                    if let Some(family) = RequestFamily::parse(token) {
+                        let at = sys::now_ms();
+                        LINK.with(|t| {
+                            if let Some(t) = t.owner(a0) {
+                                t.apply(LinkInput::Request(family), at);
+                            }
+                        });
+                    }
+                }
+            }
+        }
+        D_CP_LINK_AUDIO => {
+            if a0 != 0 && word(a0, 1004) == 102 {
+                let at = sys::now_ms();
+                LINK.try_with(|t| {
+                    if let Some(t) = t.owner(a0) {
+                        t.apply(LinkInput::MainAudio, at);
+                    }
+                });
+            }
+        }
+        D_CP_LINK_FRAME => {
+            let at = sys::now_ms();
+            LINK.try_with(|t| {
+                if let Some(t) = t.matching(|s| a0 != 0 && a0 == s.screen && !s.closed) {
+                    t.apply(LinkInput::Frame, at);
+                }
+            });
+            delivered(a0, a1 as i32);
+        }
+        D_CP_LINK_INACTIVE => {
+            let generation = screen_generation(a0);
+            screen(a0, generation, 3, 0, 0, -6722, 0);
+        }
+        _ => (),
+    }
+}
+
+// ---------------------------------------------------------------- 기록 워커
+const RECORD: &[u8] = b"danpung-cpc.link";
+const PREVIOUS: &[u8] = b"danpung-cpc.link.prev";
+
+enum Leaf { Absent, Symlink, Record, InvalidRegular, NonRegular, Other }
+
+fn leaf(path: &sys::Path) -> Leaf {
+    let fd = unsafe { sys::open(path.as_ptr(), sys::O_RDONLY | sys::O_NONBLOCK | sys::O_NOFOLLOW | sys::O_CLOEXEC) };
+    if fd < 0 {
+        return match sys::last_errno() { 2 => Leaf::Absent, 40 => Leaf::Symlink, _ => Leaf::Other };
+    }
+    let mut stat = Stat::default();
+    if unsafe { fstat(fd, &mut stat) } != 0 {
+        unsafe { sys::close(fd); }
+        return Leaf::Other;
+    }
+    if !stat.regular() {
+        unsafe { sys::close(fd); }
+        return Leaf::NonRegular;
+    }
+    let mut data = [0; 769];
+    let mut len=0usize;
+    while let Some(dst) = data.get_mut(len..).filter(|slice| !slice.is_empty()) {
+        let got = unsafe { sys::read(fd, dst.as_mut_ptr(), dst.len()) };
+        if got==0 { break; }
+        if got<0 {
+            if sys::last_errno()==4 { continue; }
+            unsafe { sys::close(fd); }
+            return Leaf::Other;
+        }
+        len = len.saturating_add(got as usize);
+    }
+    unsafe { sys::close(fd); }
+    if data.get(..len).is_some_and(crate::link_v2::valid_record) { Leaf::Record } else { Leaf::InvalidRegular }
+}
+
+struct DirectoryLock(c_int);
+impl Drop for DirectoryLock { fn drop(&mut self) { unsafe { sys::close(self.0); } } }
+
+fn disk(dir: &[u8]) -> Option<DirectoryLock> {
+    let path = sys::Path::join(dir, b".")?;
+    let fd = unsafe { sys::open(path.as_ptr(), sys::O_RDONLY | sys::O_NOFOLLOW | sys::O_CLOEXEC) };
+    if fd < 0 { return None; }
+    let guard=DirectoryLock(fd);
+    (unsafe { sys::flock(fd, 2 | 4) } == 0).then_some(guard)
+}
+
+static STALE: AtomicU32 = AtomicU32::new(0);
+
+fn rotate(dir: &[u8]) -> bool {
+    let (Some(from),Some(to))=(sys::Path::join(dir,RECORD),sys::Path::join(dir,PREVIOUS)) else { return false };
+    STALE.store(0,Ordering::Relaxed);
+    match leaf(&from) {
+        Leaf::Record => match leaf(&to) {
+            Leaf::Record | Leaf::Absent => unsafe { sys::rename(from.as_ptr(), to.as_ptr()) == 0 },
+            Leaf::InvalidRegular if unsafe { sys::unlink(to.as_ptr()) } == 0 =>
+                unsafe { sys::rename(from.as_ptr(), to.as_ptr()) == 0 },
+            // .prev 교체가 불가능해도 새 세대의 현재 기록은 계속 게시한다.
+            _ => true,
+        },
+        Leaf::Symlink => { STALE.store(1,Ordering::Relaxed); true }
+        Leaf::Absent => true,
+        Leaf::InvalidRegular | Leaf::NonRegular | Leaf::Other => false,
+    }
+}
+
+fn write_record(dir: &[u8], name: &[u8], temp: &[u8], bytes: &[u8]) -> bool {
+    let Some(path)=sys::Path::join(dir,name) else { return false };
+    let current=name==RECORD;
+    let allowed=match leaf(&path) {
+        Leaf::Record|Leaf::Absent => true,
+        // 교체하지 않는 .prev 디렉터리·링크 때문에 매 주기 불필요한 재시도를 하지 않는다.
+        Leaf::NonRegular | Leaf::Symlink if !current => return true,
+        Leaf::Symlink => current && STALE.load(Ordering::Relaxed)!=0,
+        Leaf::InvalidRegular => !current && unsafe { sys::unlink(path.as_ptr()) } == 0,
+        Leaf::NonRegular | Leaf::Other => false,
+    };
+    let wrote = allowed && sys::replace(dir,name,temp,bytes);
+    if current && wrote { STALE.store(0,Ordering::Relaxed); }
+    wrote
+}
+
+fn flush(context: &CoreCtx) {
+    if !LINK.with(|t| t.rotate || t.now.dirty || t.previous.dirty || t.retired.dirty) { return; }
+    let mut directory = [0u8; 480];
+    let len = super::files_dir(&mut directory);
+    let Some(dir) = directory.get(..len) else { return };
+    let Some(_lock) = disk(dir) else { return };
+    let mut rows = [[0u8; 768]; 2];
+    let at = sys::now_ms();
+    let (records, rotation) = LINK.with(|t| {
+        let rotation = core::mem::take(&mut t.rotate);
+        let mut records = [(0, 0usize, false); 2];
+        let previous = if t.previous.dirty || t.previous.snapshotted {
+            t.retired = EMPTY;
+            &mut t.previous
+        } else {
+            &mut t.retired
+        };
+        for ((s, row), record) in [previous, &mut t.now].into_iter().zip(rows.iter_mut()).zip(records.iter_mut()) {
+            if s.dirty {
+                if let Some(n) = s.diag.as_ref().and_then(|d| d.encode(at, row)) {
+                    *record = (s.serial, n, core::mem::take(&mut s.report));
+                    s.dirty = false;
+                    s.snapshotted = true;
+                }
+            }
+        }
+        (records, rotation)
+    });
+    let disk_ready = !rotation || rotate(dir);
+    if !disk_ready { LINK.with(|t| t.rotate=true); }
+    for (((generation, n, report), row), (name, temp)) in records.into_iter().zip(rows.iter_mut()).zip([
+        (PREVIOUS, b".danpung-cpc.link.prev.tmp".as_slice()), (RECORD, b".danpung-cpc.link.tmp".as_slice())
+    ]) {
+        if n==0 { continue; }
+        if !disk_ready || row.get(..n).is_none_or(|bytes| !write_record(dir,name,temp,bytes)) {
+            LINK.with(|t| {
+                for s in [&mut t.retired, &mut t.previous, &mut t.now] {
+                    if s.serial == generation { s.dirty = true; }
+                }
+            });
+        }
+        if report {
+            if let Some(bytes) = row.get_mut(..n) {
+                for b in bytes.iter_mut() { if *b == b'\n' { *b = b' '; } }
+                if let Some(last) = bytes.last_mut() { *last = 0; }
+                unsafe {
+                    let log: unsafe extern "C" fn(*const c_void, *const core::ffi::c_char, i32, *const core::ffi::c_char, ...) =
+                        core::mem::transmute(super::cf::target(context.table, super::cf::row::LOG_PRINT));
+                    log(super::cf::target(context.table, super::cf::row::LOG_CATEGORY) as *const c_void,
+                        c"danpung-climate".as_ptr(), 50, c"danpung-cp-link %s\n".as_ptr(), bytes.as_ptr());
+                }
+            }
+        }
+    }
+}
+
+extern "C" fn worker(context: *mut c_void) -> *mut c_void {
+    loop {
+        sys::sleep_ms(100);
+        session::refresh_appearance();
+        flush(unsafe { &*context.cast::<CoreCtx>() });
+    }
+}
+
+/// 첫 바인딩 성공 뒤 한 번만 비분리(detached) 워커를 띄운다.
+pub fn start_worker(context: *mut CoreCtx) {
+    if WORKER.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    let mut thread: c_long = 0;
+    unsafe {
+        if sys::pthread_create(&mut thread, ptr::null(), worker, context.cast()) == 0 {
+            sys::pthread_detach(thread);
+        } else {
+            WORKER.store(0, Ordering::Release);
+        }
+    }
+}

@@ -1,0 +1,465 @@
+{
+  "schema": "danpung.chain-lanes-anchors/1",
+  "profile_id": "hyundai/neev/kor/260902",
+  "anchors": {
+    "HKMC_GPM": {
+      "gpm.physical-phone": {
+        "anchor": "    :sswitch_a9\n    const-string v0, \"com.mobis.hardware.key.no_vrkey\"\n",
+        "at": "inside:    :sswitch_a9\n"
+      },
+      "gpm.physical-phone-end": {
+        "anchor": "    .registers 9\n",
+        "at": "inside:    .registers 9\n"
+      },
+      "lanes.gpm-clearHudExtras": {
+        "anchor": "    .registers 12\n\n    const-string v0, \"\"\n",
+        "at": "inside:    .registers 12\n\n"
+      },
+      "lanes.gpm-canClear": {
+        "anchor": "    .registers 12\n\n    iget-object v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mClusterService:Lcom/hkmc/cluster/NavigationCluster;\n",
+        "at": "inside:    .registers 12\n\n"
+      },
+      "lanes.gpm-canClear.2": {
+        "anchor": "    .registers 5\n\n    invoke-direct {p0}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->clearHudExtras()V\n",
+        "at": "inside:    .registers 5\n\n"
+      },
+      "lanes.gpm-updateTBTInfo": {
+        "anchor": "    move v6, v5\n\n    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n",
+        "at": "inside:    move v6, v5\n\n"
+      },
+      "lanes.gpm-onNextTurn": {
+        "anchor": "    .registers 12\n\n    const/16 v0, 0x21\n",
+        "at": "inside:    .registers 12\n\n"
+      },
+      "lanes.gpm-onNextTurnDistance": {
+        "anchor": "    .registers 6\n\n    invoke-direct {p0, p1, p2, p3}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->setDistanceValue(III)V\n",
+        "at": "inside:    .registers 6\n\n"
+      },
+      "lanes.gpm-main-valid": {
+        "anchor": "    .registers 11\n\n",
+        "at": "inside:    .registers 11\n\n"
+      },
+      "lanes.gpm-main-sent": {
+        "anchor": "    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n",
+        "at": "inside:    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n"
+      },
+      "lanes.gpm-stop": {
+        "anchor": "    .registers 2\n\n    const/4 v0, 0x0\n",
+        "at": "inside:    .registers 2\n\n"
+      },
+      "lanes.gpm-release-tbt": {
+        "anchor": "    const/4 v9, -0x1\n\n    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n",
+        "at": "inside:    const/4 v9, -0x1\n\n"
+      },
+      "lanes.gpm-nav-version": {
+        "anchor": "    .registers 5\n\n    iget-object v0, p0, Lcom/google/android/projection/protocol/GalReceiver;->mAppMessageListener:",
+        "at": "inside:    .registers 5\n\n"
+      },
+      "lanes.gpm-nav-start": {
+        "anchor": "    .registers 3\n\n    iget-object v0, p0, Lcom/google/android/projection/protocol/GalReceiver;->mNavigationStatus:",
+        "at": "inside:    .registers 3\n\n"
+      },
+      "lanes.gpm-nav-init": {
+        "anchor": "    .registers 18\n\n    invoke-virtual {p5}, Lcom/google/android/projection/proto/Protos$NavigationStatusService$InstrumentClusterType;->getNumber()I\n",
+        "at": "inside:    .registers 18\n\n"
+      },
+      "lanes.gpm-nav-status": {
+        "anchor": "    .registers 3\n\n    iget-object v0, p0, Lcom/google/android/projection/protocol/NavigationStatus;->mListener:",
+        "at": "inside:    .registers 3\n\n"
+      },
+      "lanes.gpm-hud-dist": {
+        "anchor": "    const/4 v9, 0x0\n\n    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTSubInfo2C(IIIIIIIII)V\n",
+        "at": "inside:    const/4 v9, 0x0\n\n"
+      },
+      "lanes.gpm-hud-turn": {
+        "anchor": "    :cond_a4\n    invoke-virtual {v0, v7}, Lcom/hkmc/cluster/NavigationCluster;->updateTPTurnListNew([B)V\n",
+        "at": "inside:    :cond_a4\n"
+      },
+      "lanes.gpm-cc-resume": {
+        "anchor": "    return-void\n",
+        "at": "inside:"
+      },
+      "lanes.gpm-cc-pause": {
+        "anchor": "    invoke-super {p0}, Landroid/app/Activity;->onPause()V\n",
+        "at": "inside:"
+      },
+      "lanes.gpm-aa-side-begin": {
+        "anchor": "    .registers 16\n\n    sget-object v0, Lcom/google/android/projection/service/GalConnectionSession;->TAG:Ljava/lang/String;\n",
+        "at": "inside:    .registers 16\n\n"
+      },
+      "lanes.gpm-aa-side-config": {
+        "anchor": "    .registers 16\n\n    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n",
+        "at": "inside:    .registers 16\n\n"
+      },
+      "lanes.gpm-cc-start": {
+        "anchor": "    :cond_1c7\n    iget v1, p0, Lcom/google/android/projection/protocol/GalReceiver;->mGpmStartMode:I\n",
+        "at": "inside:    :cond_1c7\n"
+      },
+      "lanes.gpm-cc-stop": {
+        "anchor": "    invoke-direct {p0}, Lcom/google/android/projection/protocol/GalReceiver;->nativePrepareShutdown()V\n\n    iget-object v1, p0, Lcom/google/android/projection/protocol/GalReceiver;->mInput:Lcom/google/android/projection/protocol/InputSource;\n",
+        "at": "inside:    invoke-direct {p0}, Lcom/google/android/projection/protocol/GalReceiver;->nativePrepareShutdown()V\n\n"
+      },
+      "lanes.gpm-cc-error": {
+        "anchor": "    .registers 4\n\n    sget-object v0, Lcom/google/android/projection/protocol/GalReceiver;->TAG:Ljava/lang/String;\n",
+        "at": "inside:    .registers 4\n\n"
+      },
+      "lanes.gpm-wireless-single-nego": {
+        "anchor": "    invoke-virtual {v0, v1}, Lcom/google/android/projection/service/GalReceiverService;->getGpmStatus(Z)I\n\n    move-result v0\n\n    if-le v0, v2, :cond_68\n",
+        "at": "inside:    invoke-virtual {v0, v1}, Lcom/google/android/projection/service/GalReceiverService;->getGpmStatus(Z)I\n\n    move-result v0\n\n"
+      },
+      "lanes.gpm-wireless-single-ver": {
+        "anchor": "    invoke-static {v1, v0}, Lcom/google/android/projection/sink/c/k;->i(Ljava/lang/String;Ljava/lang/String;)V\n\n    sget-object v0, Lcom/google/android/projection/protocol/WirelessExplorer;->mWirelessListener:Lcom/google/android/projection/protocol/WirelessExplorer$WirelessListener;\n\n    const/4 v1, 0x4\n\n    invoke-interface {v0, v3, v1}, Lcom/google/android/projection/protocol/WirelessExplorer$WirelessListener;->requestDeviceConnectStatusUpdate(Landroid/phoneprojection/WLDeviceInfo;I)V\n",
+        "at": "inside:    invoke-static {v1, v0}, Lcom/google/android/projection/sink/c/k;->i(Ljava/lang/String;Ljava/lang/String;)V\n\n"
+      },
+      "lanes.gpm-wireless-single-ver-end": {
+        "anchor": "    invoke-interface {v0, v3, v1}, Lcom/google/android/projection/protocol/WirelessExplorer$WirelessListener;->requestDeviceConnectStatusUpdate(Landroid/phoneprojection/WLDeviceInfo;I)V\n\n    sget-object v0, Lcom/google/android/projection/protocol/WirelessExplorer;->mWirelessListener:Lcom/google/android/projection/protocol/WirelessExplorer$WirelessListener;\n\n    const/4 v1, 0x1\n\n    invoke-interface {v0, v3, v1}, Lcom/google/android/projection/protocol/WirelessExplorer$WirelessListener;->requestDeviceReadyStatusUpdate(Landroid/phoneprojection/WLDeviceInfo;I)V\n",
+        "at": "inside:    invoke-interface {v0, v3, v1}, Lcom/google/android/projection/protocol/WirelessExplorer$WirelessListener;->requestDeviceConnectStatusUpdate(Landroid/phoneprojection/WLDeviceInfo;I)V\n\n"
+      },
+      "lanes.gpm-usb-class-e0": {
+        "anchor": "    const/16 v0, 0x8\n\n    if-eq v4, v0, :cond_25\n\n    const/16 v0, 0x9\n",
+        "at": "inside:    const/16 v0, 0x8\n\n    if-eq v4, v0, :cond_25\n\n"
+      },
+      "lanes.gpm-auto-projection-status": {
+        "anchor": "    invoke-virtual {v0, v1}, Lcom/google/android/projection/service/GalReceiverService;->notifyGpmStatus(I)V\n\n    :cond_72\n",
+        "at": "inside:    invoke-virtual {v0, v1}, Lcom/google/android/projection/service/GalReceiverService;->notifyGpmStatus(I)V\n\n"
+      },
+      "lanes.gpm-auto-projection-vfocus": {
+        "anchor": "    iput p1, p0, Lcom/google/android/projection/service/GalConnectionSession;->mCurVideoFocusMode:I\n\n    sget-object v0, Lcom/google/android/projection/service/GalConnectionSession;->TAG:Ljava/lang/String;\n",
+        "at": "inside:    iput p1, p0, Lcom/google/android/projection/service/GalConnectionSession;->mCurVideoFocusMode:I\n\n"
+      },
+      "lanes.gpm-auto-projection-destroy": {
+        "anchor": "    :try_start_1\n    invoke-direct {p0}, Lcom/google/android/projection/service/GalReceiverService;->unRegisterReceivers()V\n",
+        "at": "inside:    :try_start_1\n"
+      },
+      "lanes.gpm-wireless-version-req": {
+        "anchor": "    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v0\n\n    const/16 v1, 0xf\n\n    if-lt v0, v1, :cond_84\n",
+        "at": "inside:    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v0\n\n"
+      },
+      "lanes.gpm-wireless-aac-alloc": {
+        "anchor": "    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v1\n\n    const/16 v2, 0xf\n\n    if-lt v1, v2, :cond_92\n",
+        "at": "inside:    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v1\n\n"
+      },
+      "lanes.gpm-wireless-aac-init": {
+        "anchor": "    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v1\n\n    const/16 v2, 0xf\n\n    if-lt v1, v2, :cond_173\n",
+        "at": "inside:    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v1\n\n"
+      },
+      "lanes.gpm-wireless-aac-reg": {
+        "anchor": "    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v0\n\n    const/16 v2, 0xf\n\n    if-lt v0, v2, :cond_3d\n",
+        "at": "inside:    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v0\n\n"
+      },
+      "lanes.gpm-wireless-aac-stop": {
+        "anchor": "    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v1\n\n    if-lt v1, v3, :cond_6e\n",
+        "at": "inside:    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v1\n\n"
+      },
+      "lanes.gpm-wireless-aac-destroy": {
+        "anchor": "    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v0\n\n    const/16 v1, 0xf\n\n    if-lt v0, v1, :cond_29\n",
+        "at": "inside:    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v0\n\n"
+      },
+      "lanes.gpm-wireless-aac-cfg-media": {
+        "anchor": "    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v0\n\n    const/16 v1, 0xf\n\n    if-lt v0, v1, :cond_149\n",
+        "at": "inside:    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v0\n\n"
+      },
+      "lanes.gpm-wireless-aac-cfg-guid": {
+        "anchor": "    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v0\n\n    const/16 v1, 0xf\n\n    if-lt v0, v1, :cond_1a9\n",
+        "at": "inside:    invoke-static {}, Lcom/google/android/projection/sink/d/d;->bF()I\n\n    move-result v0\n\n"
+      },
+      "lanes.gpm-aa-audio-buffer": {
+        "anchor": "    sget v1, Lcom/google/android/projection/protocol/AudioSink;->MAX_UNACKED_FRAMES:I\n\n    invoke-virtual {p0, v1}, Lcom/google/android/projection/protocol/AudioSink;->nativeSetMaxUnackedFrames(I)V\n",
+        "at": "inside:    sget v1, Lcom/google/android/projection/protocol/AudioSink;->MAX_UNACKED_FRAMES:I\n\n"
+      },
+      "lanes.gpm-aa-clinit-gal": {
+        "anchor": "    const-string v0, \"autoreceiver_infobank\"\n\n    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V\n",
+        "at": "inside:    const-string v0, \"autoreceiver_infobank\"\n\n    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V\n"
+      },
+      "lanes.gpm-aa-clinit-usb": {
+        "anchor": "    const-string v0, \"autoreceiver_infobank\"\n\n    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V\n",
+        "at": "inside:    const-string v0, \"autoreceiver_infobank\"\n\n    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V\n"
+      },
+      "lanes.gpm-aa-clinit-wifi": {
+        "anchor": "    const-string v0, \"autoreceiver_infobank\"\n\n    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V\n",
+        "at": "inside:    const-string v0, \"autoreceiver_infobank\"\n\n    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V\n"
+      }
+    },
+    "HKMC_DiPO": {
+      "lanes.dipo-applyLanes": {
+        "anchor": "    :cond_a8\n    invoke-virtual {v0, v2}, Lcom/hkmc/cluster/NavigationCluster;->updateLaneInfo([B)V\n",
+        "at": "inside:    :cond_a8\n"
+      },
+      "lanes.dipo-laneOne": {
+        "anchor": "    :cond_74\n    return-object v0\n",
+        "at": "inside:    :cond_74\n"
+      },
+      "lanes.dipo-clearHudExtras": {
+        "anchor": "    .registers 12\n\n    iget-object v0, p0, Lcom/daudio/app/dipo/e/u;->Ak:Lcom/hkmc/cluster/NavigationCluster;\n",
+        "at": "inside:    .registers 12\n\n"
+      },
+      "lanes.dipo-canClear": {
+        "anchor": "    .registers 5\n\n    invoke-direct {p0}, Lcom/daudio/app/dipo/e/u;->clearHudExtras()V\n",
+        "at": "inside:    .registers 5\n\n"
+      },
+      "lanes.dipo-updateTBTInfo": {
+        "anchor": "    const/4 v9, 0x0\n\n    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n\n    invoke-direct {p0, v1, p1, p2}, Lcom/daudio/app/dipo/e/u;->sendHud(ILjava/lang/Integer;Lcom/daudio/app/dipo/e/c;)V\n",
+        "at": "inside:    const/4 v9, 0x0\n\n"
+      },
+      "lanes.dipo-cp-route-begin": {
+        "anchor": "    .registers 15\n\n    const/4 v4, 0x0\n",
+        "at": "inside:    .registers 15\n\n"
+      },
+      "lanes.dipo-cp-route-distance": {
+        "anchor": "    iput v0, p0, Lcom/daudio/app/dipo/e/c;->ba:I\n\n",
+        "at": "inside:    iput v0, p0, Lcom/daudio/app/dipo/e/c;->ba:I\n\n"
+      },
+      "lanes.dipo-cp-route-reset": {
+        "anchor": "    .registers 6\n\n    const-wide/16 v3, 0x0\n",
+        "at": "inside:    .registers 6\n\n"
+      },
+      "lanes.dipo-cp-angle-reset": {
+        "anchor": "    iput v1, p0, Lcom/daudio/app/dipo/e/v;->DU:I\n\n",
+        "at": "inside:    iput v1, p0, Lcom/daudio/app/dipo/e/v;->DU:I\n\n"
+      },
+      "lanes.dipo-cp-angle-value": {
+        "anchor": "    iput v2, p0, Lcom/daudio/app/dipo/e/v;->DU:I\n\n",
+        "at": "inside:    iput v2, p0, Lcom/daudio/app/dipo/e/v;->DU:I\n\n"
+      },
+      "lanes.dipo-cp-angle-reset.2": {
+        "anchor": "    .registers 4\n\n    const/4 v2, 0x0\n",
+        "at": "inside:    .registers 4\n\n"
+      },
+      "lanes.dipo-standard-projection": {
+        "anchor": "    :cond_72a\n    iget-object v0, p0, Lcom/daudio/app/dipo/e/u;->Ak:Lcom/hkmc/cluster/NavigationCluster;\n",
+        "at": "inside:    :cond_72a\n"
+      },
+      "lanes.dipo-standard-after": {
+        "anchor": "    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n\n    invoke-direct {p0, v1, p1, p2}, Lcom/daudio/app/dipo/e/u;->sendHud(ILjava/lang/Integer;Lcom/daudio/app/dipo/e/c;)V\n",
+        "at": "inside:    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n\n"
+      },
+      "lanes.dipo-cpdiag-entry": {
+        "anchor": "    sget-object v0, Lcom/daudio/app/dipo/e/u;->sNavi:Lcom/daudio/app/dipo/e/u;\n\n    if-nez v0, :cond_5\n",
+        "at": "inside:    sget-object v0, Lcom/daudio/app/dipo/e/u;->sNavi:Lcom/daudio/app/dipo/e/u;\n\n"
+      },
+      "lanes.dipo-cpdiag-group-presence": {
+        "anchor": "    move-result-object v1\n\n    if-nez v1, :cond_11\n",
+        "at": "inside:    move-result-object v1\n\n"
+      },
+      "lanes.dipo-cpdiag-group-begin": {
+        "anchor": "    move-result v2\n\n    const/4 v3, 0x0\n\n    :goto_23\n",
+        "at": "inside:    move-result v2\n\n"
+      },
+      "lanes.dipo-cpdiag-group-match": {
+        "anchor": "    move-result-object v6\n\n    :cond_3f\n",
+        "at": "inside:    move-result-object v6\n\n"
+      },
+      "lanes.dipo-cpdiag-group-end": {
+        "anchor": "    :cond_42\n    if-nez v6, :cond_46\n",
+        "at": "inside:    :cond_42\n"
+      },
+      "lanes.dipo-cpdiag-lane-begin": {
+        "anchor": "    invoke-static {v4}, Lcom/daudio/app/dipo/e/u;->laneOne(Lcom/tcc/iap2/Iap2NotiMsg$Iap2ObjGroup;)[I\n",
+        "at": "inside:"
+      },
+      "lanes.dipo-cpdiag-lane-end": {
+        "anchor": "    move-result-object v4\n\n    const/4 v5, 0x0\n\n    aget v7, v4, v5\n",
+        "at": "inside:    move-result-object v4\n\n"
+      },
+      "lanes.dipo-cpdiag-cluster": {
+        "anchor": "    iget-object v0, v0, Lcom/daudio/app/dipo/e/u;->Ak:Lcom/hkmc/cluster/NavigationCluster;\n\n    if-nez v0, :cond_a8\n",
+        "at": "inside:    iget-object v0, v0, Lcom/daudio/app/dipo/e/u;->Ak:Lcom/hkmc/cluster/NavigationCluster;\n\n"
+      },
+      "lanes.dipo-cpdiag-handler-entry": {
+        "anchor": "    .registers 6\n\n    const/4 v2, 0x1\n",
+        "at": "inside:    .registers 6\n\n"
+      },
+      "lanes.dipo-cpdiag-handler-guard1": {
+        "anchor": "    invoke-static {v0}, Lcom/daudio/app/dipo/e/b;->r(Lcom/daudio/app/dipo/e/b;)Lcom/daudio/app/dipo/i/e;\n\n    move-result-object v0\n\n    if-eqz v0, :cond_14\n\n    if-eqz p1, :cond_14\n",
+        "at": "inside:    invoke-static {v0}, Lcom/daudio/app/dipo/e/b;->r(Lcom/daudio/app/dipo/e/b;)Lcom/daudio/app/dipo/i/e;\n\n    move-result-object v0\n\n"
+      },
+      "lanes.dipo-cpdiag-handler-guard2": {
+        "anchor": "    invoke-static {v0}, Lcom/daudio/app/dipo/e/b;->l(Lcom/daudio/app/dipo/e/b;)Lcom/daudio/app/dipo/e/a/j;\n\n    move-result-object v0\n\n    if-nez v0, :cond_15\n",
+        "at": "inside:    invoke-static {v0}, Lcom/daudio/app/dipo/e/b;->l(Lcom/daudio/app/dipo/e/b;)Lcom/daudio/app/dipo/e/a/j;\n\n    move-result-object v0\n\n"
+      },
+      "lanes.dipo-cpdiag-handler-route": {
+        "anchor": "    const-string v1, \"LaneGuidanceInformation\"\n\n    invoke-static {v0, v1}, Lcom/daudio/app/dipo/a/a;->i(Ljava/lang/String;Ljava/lang/String;)V\n\n    iget-object v0, p0, Lcom/daudio/app/dipo/e/e;->Q:Lcom/daudio/app/dipo/e/b;\n\n    invoke-static {v0}, Lcom/daudio/app/dipo/e/b;->m(Lcom/daudio/app/dipo/e/b;)Lcom/daudio/app/dipo/e/u;\n\n    move-result-object v0\n\n    if-eqz v0, :cond_14\n",
+        "at": "inside:    const-string v1, \"LaneGuidanceInformation\"\n\n    invoke-static {v0, v1}, Lcom/daudio/app/dipo/a/a;->i(Ljava/lang/String;Ljava/lang/String;)V\n\n    iget-object v0, p0, Lcom/daudio/app/dipo/e/e;->Q:Lcom/daudio/app/dipo/e/b;\n\n    invoke-static {v0}, Lcom/daudio/app/dipo/e/b;->m(Lcom/daudio/app/dipo/e/b;)Lcom/daudio/app/dipo/e/u;\n\n    move-result-object v0\n\n"
+      },
+      "lanes.dipo-cp-route-update": {
+        "anchor": "    iget-object v1, p1, Landroid/os/Message;->obj:Ljava/lang/Object;\n\n    invoke-virtual {v0, v1}, Lcom/daudio/app/dipo/e/u;->c(Ljava/lang/Object;)V\n",
+        "at": "inside:    iget-object v1, p1, Landroid/os/Message;->obj:Ljava/lang/Object;\n\n"
+      },
+      "lanes.dipo-cp-route-maneuver": {
+        "anchor": "    iget-object v1, p1, Landroid/os/Message;->obj:Ljava/lang/Object;\n\n    invoke-virtual {v0, v1}, Lcom/daudio/app/dipo/e/u;->d(Ljava/lang/Object;)V\n",
+        "at": "inside:    iget-object v1, p1, Landroid/os/Message;->obj:Ljava/lang/Object;\n\n"
+      },
+      "lanes.dipo-cp-maneuver-after": {
+        "anchor": "    invoke-virtual {v0, v1}, Lcom/daudio/app/dipo/e/u;->d(Ljava/lang/Object;)V\n\n    goto/16 :goto_14\n",
+        "at": "inside:    invoke-virtual {v0, v1}, Lcom/daudio/app/dipo/e/u;->d(Ljava/lang/Object;)V\n\n"
+      },
+      "lanes.dipo-cpdiag-handler-type": {
+        "anchor": "    instance-of v0, v0, Lcom/tcc/iap2/Iap2NotiMsg;\n\n    if-eqz v0, :cond_14\n\n    iget-object v0, p1, Landroid/os/Message;->obj:Ljava/lang/Object;\n\n    invoke-static {v0}, Lcom/daudio/app/dipo/e/u;->e(Ljava/lang/Object;)V\n\n    invoke-static {v0}, Lcom/daudio/app/dipo/e/u;->applyLanes(Ljava/lang/Object;)V\n",
+        "at": "inside:    instance-of v0, v0, Lcom/tcc/iap2/Iap2NotiMsg;\n\n"
+      },
+      "lanes.dipo-cp-lanes-collect": {
+        "anchor": "    if-nez v6, :cond_46\n\n    const/4 v9, 0x0\n",
+        "at": "inside:    if-nez v6, :cond_46\n"
+      },
+      "lanes.dipo-cp-lanes-route": {
+        "anchor": "    invoke-virtual {v0, v1}, Lcom/daudio/app/dipo/e/u;->c(Ljava/lang/Object;)V\n\n    goto/16 :goto_14\n",
+        "at": "inside:    invoke-virtual {v0, v1}, Lcom/daudio/app/dipo/e/u;->c(Ljava/lang/Object;)V\n\n"
+      },
+      "lanes.dipo-cp-lanes-session": {
+        "anchor": "    .registers 1\n\n    invoke-direct {p0}, Lcom/daudio/app/dipo/e/u;->nT()V\n",
+        "at": "inside:    .registers 1\n\n"
+      },
+      "lanes.dipo-cp-lanes-session.2": {
+        "anchor": "    invoke-direct {p0}, Lcom/daudio/app/dipo/e/u;->nT()V\n\n    invoke-direct {p0}, Lcom/daudio/app/dipo/e/u;->sendHudBlank()V\n",
+        "at": "inside:"
+      },
+      "lanes.dipo-key-popup": {
+        "anchor": "    move-result-object v0\n\n    const-string v1, \"com.daudio.app.dipo.ui.DipoActivity\"\n",
+        "at": "inside:    move-result-object v0\n\n"
+      },
+      "lanes.dipo-hud-dist": {
+        "anchor": "    const/4 v9, 0x0\n\n    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTSubInfo2C(IIIIIIIII)V\n",
+        "at": "inside:    const/4 v9, 0x0\n\n"
+      },
+      "lanes.dipo-hud-turn": {
+        "anchor": "    :cond_d2\n    invoke-virtual {v4, v7}, Lcom/hkmc/cluster/NavigationCluster;->updateTPTurnListNew([B)V\n",
+        "at": "inside:    :cond_d2\n"
+      },
+      "lanes.dipo-cp-trip-meters": {
+        "anchor": "    iput v0, p0, Lcom/daudio/app/dipo/e/c;->aX:I\n\n",
+        "at": "inside:    iput v0, p0, Lcom/daudio/app/dipo/e/c;->aX:I\n\n"
+      },
+      "lanes.dipo-cp-leg-meters": {
+        "anchor": "    iput v2, p0, Lcom/daudio/app/dipo/e/v;->DO:I\n\n",
+        "at": "inside:    iput v2, p0, Lcom/daudio/app/dipo/e/v;->DO:I\n\n"
+      }
+    },
+    "HKMC_Navi_ExSL": {
+      "lanes.navi-sendClusterData": {
+        "anchor": "    move-object/from16 v0, p4\n\n    invoke-virtual {v1, v0}, Lcom/hkmc/cluster/NavigationCluster;->updateLaneInfo([B)V\n",
+        "at": "inside:    move-object/from16 v0, p4\n\n"
+      },
+      "lanes.navi-sendClusterParser": {
+        "anchor": "    :sswitch_9c\n    invoke-static {}, Lcom/mnsoft/navi/message/a;->al()Lcom/hkmc/cluster/NavigationCluster;\n\n    move-result-object v0\n\n    invoke-virtual {v0, p0}, Lcom/hkmc/cluster/NavigationCluster;->updateLaneInfo([B)V\n",
+        "at": "inside:    :sswitch_9c\n    invoke-static {}, Lcom/mnsoft/navi/message/a;->al()Lcom/hkmc/cluster/NavigationCluster;\n\n    move-result-object v0\n\n"
+      },
+      "lanes.navi-hud-turn-list": {
+        "anchor": "    :sswitch_57\n    :try_start_57\n    invoke-static {}, Lcom/mnsoft/navi/message/a;->al()Lcom/hkmc/cluster/NavigationCluster;\n",
+        "at": "inside:    :sswitch_57\n"
+      },
+      "lanes.navi-stock-tbt": {
+        "anchor": "    if-eqz v0, :cond_c2\n\n    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n",
+        "at": "inside:    if-eqz v0, :cond_c2\n\n"
+      },
+      "lanes.navi-stock-tbt-message": {
+        "anchor": "    :try_start_33f\n    sget-object v1, Lcom/mnsoft/navi/message/a;->bq:Lcom/hkmc/cluster/NavigationCluster;\n\n    invoke-virtual/range {v1 .. v10}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n",
+        "at": "inside:    :try_start_33f\n    sget-object v1, Lcom/mnsoft/navi/message/a;->bq:Lcom/hkmc/cluster/NavigationCluster;\n\n"
+      },
+      "lanes.navi-stock-tbt-reset": {
+        "anchor": "    const/4 v10, 0x0\n\n    invoke-virtual/range {v1 .. v10}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n",
+        "at": "inside:    const/4 v10, 0x0\n\n"
+      },
+      "lanes.navi-hud-trap-a": {
+        "anchor": "    if-eqz v2, :cond_ea\n\n    invoke-virtual {v2, v8}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTTrapInfoNew(Lcom/hkmc/cluster/NavigationCluster$NaviTbtTrapInfo;)V\n",
+        "at": "inside:    if-eqz v2, :cond_ea\n\n"
+      },
+      "lanes.navi-hud-trap-b": {
+        "anchor": "    if-eqz v7, :cond_ea\n\n    invoke-virtual {v7, v2}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTTrapInfoNew(Lcom/hkmc/cluster/NavigationCluster$NaviTbtTrapInfo;)V\n",
+        "at": "inside:    if-eqz v7, :cond_ea\n\n"
+      },
+      "lanes.navi-hud-trap-message": {
+        "anchor": "    move-object/from16 v0, v20\n\n    invoke-virtual {v2, v0}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTTrapInfoNew(Lcom/hkmc/cluster/NavigationCluster$NaviTbtTrapInfo;)V\n",
+        "at": "inside:    move-object/from16 v0, v20\n\n"
+      },
+      "lanes.navi-hud-trap-message17": {
+        "anchor": "    :cond_735\n    sget-object v2, Lcom/mnsoft/navi/message/a;->bq:Lcom/hkmc/cluster/NavigationCluster;\n\n    invoke-virtual/range {v2 .. v19}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTTrapInfo(IIIIIIIIIIIIIIIII)V\n",
+        "at": "inside:    :cond_735\n    sget-object v2, Lcom/mnsoft/navi/message/a;->bq:Lcom/hkmc/cluster/NavigationCluster;\n\n"
+      },
+      "lanes.navi-hud-trap-reset": {
+        "anchor": "    const/16 v18, 0x0\n\n    invoke-virtual/range {v1 .. v18}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTTrapInfo(IIIIIIIIIIIIIIIII)V\n",
+        "at": "inside:    const/16 v18, 0x0\n\n"
+      },
+      "lanes.navi-hud-turn": {
+        "anchor": "    move-object/from16 v0, p4\n\n    invoke-virtual {v1, v0}, Lcom/hkmc/cluster/NavigationCluster;->updateTPTurnListNew([B)V\n",
+        "at": "inside:    move-object/from16 v0, p4\n\n"
+      },
+      "lanes.navi-hud-pe03": {
+        "anchor": "    move-object/from16 v0, p4\n\n    invoke-virtual {v1, v0}, Lcom/hkmc/cluster/NavigationCluster;->updateHuCluPE03([B)V\n",
+        "at": "inside:    move-object/from16 v0, p4\n\n"
+      },
+      "lanes.navi-hud-pe12": {
+        "anchor": "    move-object/from16 v0, p4\n\n    invoke-virtual {v1, v0}, Lcom/hkmc/cluster/NavigationCluster;->updateHuCluPE12([B)V\n",
+        "at": "inside:    move-object/from16 v0, p4\n\n"
+      },
+      "lanes.navi-hud-parser-turn": {
+        "anchor": "    move-result-object v0\n\n    invoke-virtual {v0, p0}, Lcom/hkmc/cluster/NavigationCluster;->updateTPTurnListNew([B)V\n",
+        "at": "inside:    move-result-object v0\n\n"
+      },
+      "lanes.navi-hud-parser-pe03": {
+        "anchor": "    move-result-object v0\n\n    invoke-virtual {v0, p0}, Lcom/hkmc/cluster/NavigationCluster;->updateHuCluPE03([B)V\n",
+        "at": "inside:    move-result-object v0\n\n"
+      },
+      "lanes.navi-hud-parser-pe12": {
+        "anchor": "    move-result-object v0\n\n    invoke-virtual {v0, p0}, Lcom/hkmc/cluster/NavigationCluster;->updateHuCluPE12([B)V\n",
+        "at": "inside:    move-result-object v0\n\n"
+      },
+      "lanes.navi-hud-msg": {
+        "anchor": "    .registers 15\n\n    packed-switch p0, :pswitch_data_ea\n",
+        "at": "inside:    .registers 15\n\n"
+      },
+      "lanes.navi-trapbar-attach": {
+        "anchor": "    move-result-object v0\n\n    invoke-static {v0}, Lcom/mnsoft/navi/NAVIGATION;->b(Landroid/content/Context;)V\n",
+        "at": "inside:    move-result-object v0\n\n"
+      }
+    },
+    "Iap2ServerApp": {
+      "theme.iap2-getSupportFeature": {
+        "anchor": "    :cond_122\n    return-object v0\n",
+        "at": "inside:    :cond_122\n"
+      },
+      "lanes.iap2-getComponentInfo": {
+        "anchor": "    invoke-virtual {v0, v2, v7, v3}, Lcom/tcc/iap2/Iap2NotiMsg$Iap2ObjGroup;->addObject(II[I)V\n\n    .line 1454\n",
+        "at": "inside:    invoke-virtual {v0, v2, v7, v3}, Lcom/tcc/iap2/Iap2NotiMsg$Iap2ObjGroup;->addObject(II[I)V\n\n"
+      },
+      "lanes.iap2-cpdiag-receive": {
+        "anchor": "    .line 420\n    sget-boolean v3, Lcom/tcc/iap2server/Iap2HandleNoti;->debugData:Z\n",
+        "at": "inside:    .line 420\n"
+      },
+      "lanes.iap2-cpdiag-submit": {
+        "anchor": "    invoke-virtual {v9, v2, v6}, Lcom/tcc/iap2server/Iap2Service;->Iap2Main(Landroid/os/Parcel;I)J\n",
+        "at": "inside:"
+      },
+      "lanes.iap2-cp-rejected": {
+        "anchor": "    invoke-static {v0}, Lcom/tcc/iap2server/Iap2Service;->setRejectedParameterMsg(Lcom/tcc/iap2/Iap2NotiMsg;)V\n\n",
+        "at": "inside:    invoke-static {v0}, Lcom/tcc/iap2server/Iap2Service;->setRejectedParameterMsg(Lcom/tcc/iap2/Iap2NotiMsg;)V\n\n"
+      }
+    }
+  },
+  "main_guard": {
+    "class_path": "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali",
+    "method": "updateTBTInfo()V",
+    "owned_method": "danpungUpdateTBTInfoOwned()V",
+    "original_sha256": "75bbd6b6172e4334d4ef68a3bd2216bb3dfc26a8255470f5b38689b463eab0d6",
+    "expected_fragments": [
+      "src/kr-lanes/hooks/gpm-updateTBTInfo.smali.inc",
+      "src/kr-lanes/hooks/gpm-main-valid.smali.inc",
+      "src/kr-lanes/hooks/gpm-main-sent.smali.inc"
+    ]
+  },
+  "cp_r1_supplement": {
+    "class_path": "com/daudio/app/dipo/e/u.smali",
+    "method_pins": {
+      "a(Ljava/lang/Integer;Ljava/lang/Object;)V": "e49f408f27f2db9c0c0b59dd621edc2c91ffa1a0525a0097153279c31e198959",
+      "nT()V": "61d342df4f252a991998f5054b0a942e15896bf41028fb6c6de6250149b770cd",
+      "sendHudBlank()V": "86c8d99f3a28f6b6e32dbd6e5f9c6d6028314039a38d48b50913c124ae230b72",
+      "sendTrip(Lcom/daudio/app/dipo/e/c;)V": "4685701ae26e6aa022deb48bfebea66be6ce8e29037e856b02398c68636a4fa0",
+      "laneOne(Lcom/tcc/iap2/Iap2NotiMsg$Iap2ObjGroup;)[I": "f2adda1ef18e252ad960e8209c1c9983d7c5b02909a69ad6e33c782e7571e21d"
+    },
+    "delegates": {
+      "a(Ljava/lang/Integer;Ljava/lang/Object;)V": "danpungCpUpdateOwned(Ljava/lang/Integer;Ljava/lang/Object;)V",
+      "sendTrip(Lcom/daudio/app/dipo/e/c;)V": "danpungCpTripOwned(Lcom/daudio/app/dipo/e/c;)V",
+      "sendHudBlank()V": "danpungCpBlankOwned()V",
+      "nT()V": "danpungCpResetOwned()V"
+    }
+  }
+}

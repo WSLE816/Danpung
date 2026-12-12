@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! 공조 요청 번호는 계약 스키마, 응답 인덱스와 사유는 AaClimateMap·DanpungAaClimateClient 기준.
+pub use d_common::contract_generated::dcc4::{ops, MAGIC, OP_COUNT, REPLY_WORDS};
+pub const MOVING_OPS: u64 = 0x1_ffff_fffe_u64;
+pub const HVAC_KNOWN: i32 = 1 << 28;
+pub const HVAC_ON: i32 = 1 << 29;
+
+pub mod word {
+    pub const STATUS: usize = 0;
+    pub const TEMP_HALF_C: usize = 1;
+    /// STATUS가 3일 때 1번 워드는 실패 사유다.
+    pub const WHY: usize = TEMP_HALF_C;
+    pub const FAN: usize = 2;
+    pub const DRIVER_HEAT: usize = 3;
+    pub const PASSENGER_HEAT: usize = 4;
+    pub const REAR_LEFT_HEAT: usize = 5;
+    pub const REAR_RIGHT_HEAT: usize = 6;
+    pub const CAN_WRITE: usize = 7;
+    pub const PASSENGER_TEMP_HALF_C: usize = 8;
+    pub const AC: usize = 9;
+    pub const AUTO: usize = 10;
+    pub const FRONT_DEFROST: usize = 11;
+    pub const RECIRCULATION: usize = 12;
+    pub const VENT_MODE: usize = 13;
+    pub const SYNC: usize = 14;
+    pub const DRIVER_ONLY: usize = 15;
+    pub const REAR_DEFROST: usize = 16;
+    pub const OPERABLE: usize = 17;
+    pub const DRIVER_VENT: usize = 18;
+    pub const PASSENGER_VENT: usize = 19;
+    pub const REAR_LEFT_VENT: usize = 20;
+    pub const REAR_RIGHT_VENT: usize = 21;
+    pub const AMBIENT_HALF_C: usize = 22;
+    pub const SEAT_CAPS: usize = 23;
+    pub const STEER_HEAT: usize = 24;
+    pub const STEER_MAX: usize = 25;
+}
+
+pub const ANSWERED: i32 = 0;
+pub const WHY_SETTING: i32 = 1;
+pub const WHY_PEER: i32 = 2;
+pub const WHY_REQUEST: i32 = 3;
+pub const WHY_BUSY: i32 = 4;
+pub const WHY_TIMEOUT: i32 = 5;
+pub const WHY_SETTING_LATE: i32 = 6;
+pub const WHY_FOREGROUND: i32 = 7;
+pub const WHY_EXPIRED: i32 = 8;
+pub const WHY_CAR: i32 = 9;
+pub const WHY_CAR_THREW: i32 = 10;
+pub const WHY_OTHER: i32 = 11;

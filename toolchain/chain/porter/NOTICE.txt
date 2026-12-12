@@ -1,0 +1,14 @@
+NEMESIS 1.17.2 LivePatch DEX Porter (`porter`)
+==============================================
+
+- Upstream project: NEMESIS (`xwtk/hmg_nemesis`)
+- Upstream URL: https://github.com/xwtk/hmg_nemesis
+- Upstream tag / commit: v1.17.2 (96fb4fd)
+- Upstream path: `NEMESIS Source/porter/src/porter/*.java`, `NEMESIS Source/porter/porter.out`
+- License: GNU Affero General Public License v3.0 (AGPL-3.0)
+  Full license text: `LICENSES/AGPL-3.0.txt` in this repository root.
+
+Included verbatim (LF-normalized) so Danpung's clean-room toolchain can build and
+verify NEMESIS 1.17.2 (`version=1.3`) `engine=dex` fingerprint packs (`porter pack --fp`
+and `porter serve`) offline using the pinned JDK 17 and `smali`/`baksmali`/`dexlib2`
+2.5.2 libraries without requiring a separate NEMESIS source checkout.

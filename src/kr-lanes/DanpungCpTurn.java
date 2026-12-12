@@ -1,0 +1,1936 @@
+package kr.danpung;
+
+import android.os.SystemClock;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * CP main/trip validity, independent of phone lane ownership. Only successful
+ * original cluster calls establish ownership. Missing-angle reuse is restricted
+ * to the same observed maneuver, and never retains an old distance or gauge.
+ */
+public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
+    static final long PENDING_MAX_AGE_MS = 10000L;
+    /**
+     * Upper bound (3 min: a red light before the junction, where 30 s blanked a 54.6 s wait) of one main-turn hold
+     * after a 0x5201 trip jump that invalidated only the derived leg. Counted from the first hold; never extended.
+     */
+    static final long TURN_HOLD_MAX_MS = 180000L;
+    /** distanceKind(): keep the already displayed turn, but publish no distance, gauge or AR bar. */
+    static final int KIND_HOLD = -1;
+    private static final String LANE_ONLY_TOKEN = "danpung.lane_only";
+    private static final Object NO_OWNER_CLASS = new Object();
+    static volatile Long clockForTest;
+
+    private static WeakReference<Object> owner;
+    private static State current;
+    private static boolean guidanceDisabled;
+    private static volatile Object guidanceScope = new Object();
+
+    static Object currentGuidanceScope() {
+        return guidanceScope;
+    }
+
+    static Object standaloneToken() {
+        return NO_OWNER_CLASS;
+    }
+
+    static Object captureLiveSubscriptionStamp() {
+        try {
+            Class<?> c = Class.forName("com.ev6.cpwl.DanpungProjectionOwner");
+            try {
+                return c.getMethod("currentWirelessRouteStamp", Boolean.TYPE).invoke(null, Boolean.TRUE);
+            } catch (NoSuchMethodException legacy) {
+                return c.getMethod("currentWirelessRouteStamp").invoke(null);
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static Object captureManeuverDispatchStamp() {
+        try {
+            return Class.forName("com.ev6.cpwl.DanpungProjectionOwner").getMethod("currentManeuverStamp").invoke(null);
+        } catch (Exception unavailable) {
+            return null;
+        }
+    }
+
+    private static boolean isManeuverApprovedForToken(Object maneuver, Object token) {
+        if (maneuver == null) return false;
+        Object stamp = DanpungCpStandard.maneuverStamp(maneuver);
+        if (stamp == null) {
+            boolean wireless = token != null && token != NO_OWNER_CLASS && !(token instanceof Long);
+            return !(wireless && DanpungCpStandard.isManeuverStampOverflowed(guidanceScope));
+        }
+        if (isRejectedSubscriptionStamp(stamp) || !DanpungCpStandard.maneuverFieldsIntact(maneuver)) return false;
+        return token == null || token == NO_OWNER_CLASS || token instanceof Long || sameToken(stamp, token);
+    }
+
+    private static Object routeTable(Object u) throws Exception {
+        return field(u, "Al");
+    }
+
+    private static Object lookupManeuver(Object value, Object component, int index) {
+        try {
+            Object group = ((Map<?, ?>) field(value, "Am")).get(component);
+            return group instanceof Map ? ((Map<?, ?>) group).get(Integer.valueOf(index)) : null;
+        } catch (Exception unavailable) {
+            return null;
+        }
+    }
+
+    static boolean isRejectedSubscriptionStamp(Object stamp) {
+        if (stamp == null) return false;
+        try {
+            Class<?> c = Class.forName("com.ev6.cpwl.DanpungProjectionOwner");
+            return Boolean.TRUE.equals(c.getMethod("isRejectedRouteStamp", Object.class).invoke(null, stamp));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isManeuverApproved(Object u, Object msg) {
+        try {
+            Class<?> c = Class.forName("com.ev6.cpwl.DanpungProjectionOwner");
+            return Boolean.TRUE.equals(c.getMethod("maneuverApproved", Object.class, Object.class).invoke(null, u, msg));
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static void clearManeuverMessageToken(Object u, Object msg) {
+        try {
+            Class<?> c = Class.forName("com.ev6.cpwl.DanpungProjectionOwner");
+            c.getMethod("clearManeuverMessageToken", Object.class, Object.class).invoke(null, u, msg);
+        } catch (Throwable ignored) { }
+    }
+
+    private static final class PendingManeuver {
+        final WeakReference<Object> owner;
+        final Object scope;
+        final WeakReference<Object> route;
+        final Object routeToken;
+        final int index;
+        final int dist;
+        final long firstAtMs;
+        long latestAtMs;
+        boolean refreshSent;
+
+        PendingManeuver(Object owner, Object scope, Object route, Object routeToken, int index, int dist, long atMs) {
+            this.owner = new WeakReference<Object>(owner);
+            this.scope = scope;
+            this.route = new WeakReference<Object>(route);
+            this.routeToken = routeToken;
+            this.index = index;
+            this.dist = dist;
+            firstAtMs = atMs;
+            latestAtMs = atMs;
+        }
+    }
+
+    private static final class RouteDistanceStamp {
+        final WeakReference<Object> owner;
+        final Object scope;
+        final WeakReference<Object> route;
+        final Object token;
+        final int index;
+        final long atMs;
+        boolean refreshSent;
+        WeakReference<Object> projectedMessage;
+        int projectedKind;
+        boolean independentlyVerified;
+        final int verifiedMeters;
+        final int maxVerifiedMeters;
+        final boolean displayConsistent;
+        final String savedBb;
+        final int savedBc;
+        final String lastValidBb;
+        final int lastValidBc;
+        final double minDisplayMeters;
+        final double minPairMeters;
+        final boolean finePairSeen;
+        final WeakReference<Object> maneuverRef;
+        final int maneuverType;
+        final int maneuverMeters;
+        final long maneuverLegSeq;
+
+        RouteDistanceStamp(Object owner, Object scope, Object route, Object token,
+                           int index, long atMs, boolean refreshSent,
+                           int verifiedMeters, int maxVerifiedMeters, boolean displayConsistent, String savedBb, int savedBc,
+                           String lastValidBb, int lastValidBc, double minDisplayMeters,
+                           double minPairMeters, boolean finePairSeen, WeakReference<Object> maneuverRef,
+                           int maneuverType, int maneuverMeters, long maneuverLegSeq) {
+            this.owner = new WeakReference<Object>(owner);
+            this.scope = scope;
+            this.route = new WeakReference<Object>(route);
+            this.token = token;
+            this.index = index;
+            this.atMs = atMs;
+            this.refreshSent = refreshSent;
+            this.verifiedMeters = verifiedMeters;
+            this.maxVerifiedMeters = maxVerifiedMeters;
+            this.displayConsistent = displayConsistent;
+            this.savedBb = savedBb;
+            this.savedBc = savedBc;
+            this.lastValidBb = lastValidBb;
+            this.lastValidBc = lastValidBc;
+            this.minDisplayMeters = minDisplayMeters;
+            this.minPairMeters = minPairMeters;
+            this.finePairSeen = finePairSeen;
+            this.maneuverRef = maneuverRef;
+            this.maneuverType = maneuverType;
+            this.maneuverMeters = maneuverMeters;
+            this.maneuverLegSeq = maneuverLegSeq;
+        }
+    }
+
+    private static boolean sameString(String a, String b) {
+        return a == b || (a != null && a.equals(b));
+    }
+
+    private static long nowMs() {
+        Long test = clockForTest;
+        return test != null ? test.longValue() : SystemClock.elapsedRealtime();
+    }
+
+    private static boolean isPendingExpired(long now, long atMs) {
+        long age = now - atMs;
+        return age < 0L || age > PENDING_MAX_AGE_MS;
+    }
+
+    private static boolean sameToken(Object a, Object b) {
+        return a == b || (a != null && a.equals(b));
+    }
+
+    private static Object captureRouteToken(Object u, Object msg) {
+        try {
+            Class<?> c = Class.forName("com.ev6.cpwl.DanpungProjectionOwner");
+            return c.getMethod("routeMessageToken", Object.class, Object.class).invoke(null, u, msg);
+        } catch (ClassNotFoundException standalone) {
+            return NO_OWNER_CLASS;
+        } catch (NoSuchMethodException legacy) {
+            try {
+                Class<?> c = Class.forName("com.ev6.cpwl.DanpungProjectionOwner");
+                return c.getMethod("routeToken", Object.class).invoke(null, u);
+            } catch (ClassNotFoundException standalone) {
+                return NO_OWNER_CLASS;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static boolean isCurrentDispatchLaneOnly() {
+        try {
+            return Boolean.TRUE.equals(Class.forName("com.ev6.cpwl.DanpungProjectionOwner")
+                    .getMethod("isLaneOnlyDispatch").invoke(null));
+        } catch (Throwable unavailable) { return false; }
+    }
+
+    public static boolean isRejectedRouteDispatch(Object u, Object msg) {
+        try {
+            return Boolean.TRUE.equals(Class.forName("com.ev6.cpwl.DanpungProjectionOwner")
+                    .getMethod("isRejectedRouteDispatch", Object.class, Object.class).invoke(null, u, msg));
+        } catch (Throwable unavailable) { return false; }
+    }
+
+    private static Object currentDispatchMessage(Object u) {
+        try {
+            Class<?> c = Class.forName("com.ev6.cpwl.DanpungProjectionOwner");
+            return c.getMethod("routeDispatchMessage", Object.class).invoke(null, u);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean hasItem10(Object msg) {
+        return DanpungCpRoute.uniqueItemInt(msg, 10, 99999999) >= 0;
+    }
+
+    private static final java.util.WeakHashMap<Object, Integer> laneLinks = new java.util.WeakHashMap<Object, Integer>();
+    private static Object linksScope;
+
+    private static void noteLaneLink(Object maneuver, int link) {
+        if (maneuver == null) return;
+        if (linksScope != guidanceScope || laneLinks.size() >= 256) laneLinks.clear();
+        linksScope = guidanceScope;
+        if (link >= 0) laneLinks.put(maneuver, Integer.valueOf(link));
+        else laneLinks.remove(maneuver);
+    }
+
+    private static synchronized boolean verifiedLink(Object maneuver, int link) {
+        return linksScope == guidanceScope && Integer.valueOf(link).equals(laneLinks.get(maneuver));
+    }
+
+    /** 직접 거리와 승인된 회전이 함께 관측된 경로의 차선 바인딩. */
+    static final class LaneHint {
+        final WeakReference<Object> owner, route, maneuver;
+        final Object scope, token;
+        final Integer component;
+        final int step, linked, arrow;
+
+        LaneHint(Object u, Object r, Facts f, Object stamp, int laneIndex, int direction) {
+            owner = new WeakReference<Object>(u);
+            route = new WeakReference<Object>(r);
+            maneuver = new WeakReference<Object>(f.maneuver);
+            scope = guidanceScope;
+            token = stamp;
+            component = Integer.valueOf(f.component);
+            step = f.index;
+            linked = laneIndex;
+            arrow = direction;
+        }
+
+        boolean live(Object u) {
+            if (u == null || owner.get() != u || scope != guidanceScope || !isRouteTokenValid(u, token)) return false;
+            try {
+                Object r = route.get(), m = maneuver.get();
+                if (r == null || m == null || ((Map<?, ?>) routeTable(u)).get(component) != r) return false;
+                Facts f = facts(u, component, r);
+                return f != null && f.index == step && f.routeState == 1 && f.maneuver == m
+                        && DanpungJunction.laneGuidanceIndex(m) == linked && verifiedLink(m, linked)
+                        && isManeuverApprovedForToken(m, token);
+            } catch (Throwable ignored) { return false; }
+        }
+    }
+
+    static synchronized LaneHint laneHint(Object u, Object message) {
+        if (u == null || !hasItem10(message) || !guidanceAllowed()) return null;
+        Object token = captureRouteToken(u, message);
+        if (token == null || Boolean.FALSE.equals(token) || LANE_ONLY_TOKEN.equals(token)) return null;
+        try {
+            Map<?, ?> routes = (Map<?, ?>) routeTable(u);
+            int[] ids = DanpungCpRoute.itemInts(message, 0);
+            Integer component;
+            if (ids != null && ids.length == 1) component = Integer.valueOf(ids[0]);
+            else if (!DanpungCpRoute.hasItem(message, 0) && routes.size() == 1)
+                component = (Integer) routes.keySet().iterator().next();
+            else return null;
+            Object route = routes.get(component);
+            Facts f = facts(u, component, route);
+            if (f == null || f.routeState != 1 || !isManeuverApprovedForToken(f.maneuver, token)) return null;
+            ApprovedIndex approved = APPROVED_INDEX.get(component);
+            if (approved != null && approved.matches(u, route) && approved.unapprovedWrite) return null;
+            int linked = DanpungJunction.laneGuidanceIndex(f.maneuver); // 0x5202 item 12. Item 11 is the exit angle (DU).
+            int[] turn = DanpungCpStandard.nativeTurn(f.type, f.driving, f.junction, f.angle, f.presence == 1, f.routeState);
+            if (turn == null || !verifiedLink(f.maneuver, linked)) return null;
+            int shape = turn[0];
+            if (shape != 13 && shape != 17 && shape != 18 && shape != 25 && shape != 31
+                    && shape != 32 && shape != 33) return null;
+            int arrow = shape == 31 ? 5 : DanpungLane.icon(turn[1]);
+            return new LaneHint(u, route, f, token, linked, arrow);
+        } catch (Throwable ignored) { return null; }
+    }
+
+    private static void clearRouteMessageToken(Object u, Object msg) {
+        try {
+            Class<?> c = Class.forName("com.ev6.cpwl.DanpungProjectionOwner");
+            c.getMethod("clearRouteMessageToken", Object.class, Object.class).invoke(null, u, msg);
+        } catch (Throwable ignored) { }
+    }
+
+    private static boolean isRouteTokenValid(Object u, Object token) {
+        if (token == NO_OWNER_CLASS) return true;
+        if (token == null || Boolean.FALSE.equals(token)) return false;
+        try {
+            Class<?> c = Class.forName("com.ev6.cpwl.DanpungProjectionOwner");
+            return Boolean.TRUE.equals(
+                    c.getMethod("routeTokenValid", Object.class, Object.class).invoke(null, u, token));
+        } catch (ClassNotFoundException standalone) {
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void requestRouteRefresh(Object u) {
+        try {
+            Class<?> c = Class.forName("com.ev6.cpwl.DanpungProjectionOwner");
+            c.getMethod("routeRefresh", Object.class).invoke(null, u);
+        } catch (Throwable ignored) { }
+    }
+
+    private static final LinkedHashMap<Integer, PendingManeuver> WAITING =
+            new LinkedHashMap<Integer, PendingManeuver>();
+    private static final LinkedHashMap<Integer, RouteDistanceStamp> LAST_DIST =
+            new LinkedHashMap<Integer, RouteDistanceStamp>();
+
+    private static final class ApprovedIndex {
+        final WeakReference<Object> owner, route;
+        final Object scope = guidanceScope;
+        final int index;
+        final int[] list;
+        final boolean unapprovedWrite;
+        boolean refreshSent;
+
+        ApprovedIndex(Object u, Object r, int i, int[] bd, boolean unapproved) {
+            owner = new WeakReference<Object>(u);
+            route = new WeakReference<Object>(r);
+            index = i;
+            list = bd != null ? bd.clone() : new int[]{i};
+            unapprovedWrite = unapproved;
+        }
+
+        boolean matches(Object u, Object r) {
+            return owner.get() == u && scope == guidanceScope && route.get() == r;
+        }
+    }
+
+    private static final LinkedHashMap<Integer, ApprovedIndex> APPROVED_INDEX = new LinkedHashMap<Integer, ApprovedIndex>();
+
+    private static boolean approveIndex(Object u, Integer comp, Object route, int index, boolean explicitList) {
+        ApprovedIndex ai = APPROVED_INDEX.get(comp);
+        if (ai != null && ai.matches(u, route) && ai.unapprovedWrite && !explicitList) return false;
+        int[] bd = null;
+        try {
+            Object value = field(route, "bd");
+            if (value instanceof int[]) bd = (int[]) value;
+        } catch (Exception unavailable) { }
+        if (ai != null && ai.matches(u, route) && !ai.unapprovedWrite && ai.index == index
+                && java.util.Arrays.equals(ai.list, bd)) return true;
+        APPROVED_INDEX.put(comp, new ApprovedIndex(u, route, index, bd, false));
+        return true;
+    }
+
+    // Fallback for callers running the OEM parser directly, without the Handler fence.
+    private static void restoreOrMarkUnapprovedBd(Object u, Integer comp, Object route, Object msg) {
+        DanpungCpStandard.clearTurnHandoff(route);
+        DanpungCpStandard.clearExactDistance(route);
+        if (route == null || !DanpungCpRoute.hasItem(msg, 13)) return;
+        ApprovedIndex ai = APPROVED_INDEX.get(comp);
+        if (ai != null && ai.matches(u, route)) {
+            if (ai.unapprovedWrite) return;
+            try {
+                Field bd = route.getClass().getDeclaredField("bd");
+                bd.setAccessible(true);
+                bd.set(route, ai.list.clone());
+                return;
+            } catch (Exception unavailable) { }
+        }
+        APPROVED_INDEX.put(comp, new ApprovedIndex(u, route, -1, null, true));
+    }
+
+    private static void clearWaitingOwner(Object value) {
+        Iterator<ApprovedIndex> indices = APPROVED_INDEX.values().iterator();
+        while (indices.hasNext()) {
+            Object u = indices.next().owner.get();
+            if (value == null || u == null || u == value) indices.remove();
+        }
+        if (!WAITING.isEmpty()) {
+            if (value == null) {
+                WAITING.clear();
+            } else {
+                Iterator<Map.Entry<Integer, PendingManeuver>> it = WAITING.entrySet().iterator();
+                while (it.hasNext()) {
+                    PendingManeuver p = it.next().getValue();
+                    Object o = p == null ? null : p.owner.get();
+                    if (o == null || o == value) it.remove();
+                }
+            }
+        }
+        if (!LAST_DIST.isEmpty()) {
+            if (value == null) {
+                LAST_DIST.clear();
+            } else {
+                Iterator<Map.Entry<Integer, RouteDistanceStamp>> it = LAST_DIST.entrySet().iterator();
+                while (it.hasNext()) {
+                    RouteDistanceStamp s = it.next().getValue();
+                    Object o = s == null ? null : s.owner.get();
+                    if (o == null || o == value) it.remove();
+                }
+            }
+        }
+        stepLast = null;
+        decisionLast = null;
+        DanpungCpStandard.clearOwnerProgress(value);
+    }
+
+    // The output wrappers hold this same class monitor across the OEM cluster calls.
+    public static synchronized void guidanceMode(Enum<?> mode) {
+        clearRouteMessageToken(null, null);
+        if (mode == null) return;
+        if ("DISABLE".equals(mode.name())) {
+            if(!guidanceDisabled)guidanceScope=new Object();
+            guidanceDisabled = true;
+            WAITING.clear();
+            LAST_DIST.clear();
+            APPROVED_INDEX.clear();
+            decisionLast = null;
+            DanpungCpStandard.clearProgressAndLegs();
+        }
+        else if ("ENABLE".equals(mode.name())) guidanceDisabled = false;
+    }
+
+    public static synchronized void sessionCreated() {
+        clearRouteMessageToken(null, null);
+        guidanceScope = new Object();
+        guidanceDisabled = false;
+        WAITING.clear();
+        LAST_DIST.clear();
+        APPROVED_INDEX.clear();
+        decisionLast = null;
+        DanpungCpStandard.clearAllProgress();
+    }
+    public static synchronized boolean guidanceAllowed() {
+        return !guidanceDisabled && !isCurrentDispatchLaneOnly();
+    }
+
+
+    private static final class State {
+        static final long CLEAR_RETRY_MIN_MS = 250L;
+        final Object scope=guidanceScope;
+        boolean clearPending, mainGiveUp;
+        long lastMainFailMs = Long.MIN_VALUE, lastTripFailMs = Long.MIN_VALUE;
+        long lastHudFailMs = Long.MIN_VALUE, lastHudDistFailMs = Long.MIN_VALUE;
+        boolean main, trip, reusable, semantic, hud, lane, hudDistance, expired, resetSeen;
+        /** The displayed turn is held while its derived distance is invalid (no AR renewal). */
+        boolean distanceHeld;
+        long holdSinceMs;
+        int component, index, type, driving, junction, routeState, angle, presence;
+        int mainFailures, tripFailures, hudFailures, hudDistFailures;
+        int projection, shape, direction, side;
+        int[] reusedFormat;
+        WeakReference<Object> maneuver;
+        WeakReference<Object> cluster;
+        WeakReference<Object> lastClearMsg;
+    }
+
+    private static final class Facts {
+        Object maneuver;
+        int component, index, type, driving, junction, routeState, angle, presence;
+    }
+
+    private DanpungCpTurn() { }
+
+    // DiPO에서 주 안내 소유자가 생기기 전에 등록한다. 미등록 프로세스에는 갱신할 CP 안내가 없다.
+    static {
+        DanpungTrapBar.cpRenewal = new DanpungCpTurn();
+    }
+
+    @Override public boolean active(int[] key) {
+        return renewal(key);
+    }
+
+    private static boolean sameOwner(Object value) {
+        return value != null && owner != null && owner.get() == value;
+    }
+
+    private static boolean same(State state, Facts facts) {
+        return state != null && facts != null && state.reusable && state.maneuver != null
+                && state.maneuver.get() == facts.maneuver
+                && state.component == facts.component && state.index == facts.index
+                && state.type == facts.type && state.driving == facts.driving
+                && state.junction == facts.junction && state.routeState == facts.routeState;
+    }
+
+    private static boolean mayReuse(Object value, Facts facts) {
+        return sameOwner(value) && current != null && current.main && same(current, facts)
+                && facts.presence == 0 && facts.angle == 0
+                && DanpungMainOwner.canClear(DanpungMainOwner.CP);
+    }
+
+    private static int[] decisionLast;
+    private static int decisionGeneration;
+
+    private static void recordDecision(int comp, int index, int kind, int inIcon, int outIcon, int why) {
+        if (!DanpungLog.on()) return;
+        int c = DanpungStandard.clamp(comp, -1, 65535);
+        int idx = DanpungStandard.clamp(index, -1, 65535);
+        int k = DanpungStandard.clamp(kind, 0, 5);
+        int in = DanpungStandard.clamp(inIcon, -1, 65535);
+        int out = DanpungStandard.clamp(outIcon, 0, 65535);
+        int w = DanpungStandard.clamp(why, 0, 4);
+        int[] key = {c, idx, k, out, w};
+        int generation = DanpungLog.generation();
+        if (generation == decisionGeneration && decisionLast != null && java.util.Arrays.equals(key, decisionLast)) {
+            return;
+        }
+        decisionGeneration = generation;
+        decisionLast = key;
+        DanpungCpInput.turnDecision(c, idx, k, in, out, w);
+    }
+
+    // The OEM calls projection inside u.c, then routeUpdated after u.c. Consume the
+    // first decision once so the second hook cannot reinterpret an already corrected display.
+    private static int distanceKind(Object value, Integer component, Object route, Object token, int index,
+                                    Object message, boolean explicitList, boolean projected,
+                                    Object approvedManeuver, boolean hasManeuver) {
+        long now = nowMs();
+        RouteDistanceStamp prev = LAST_DIST.get(component);
+        boolean matches = prev != null && prev.owner.get() == value && prev.scope == guidanceScope
+                && prev.route.get() == route && sameToken(prev.token, token) && prev.index == index;
+        if (!projected && matches && prev.projectedMessage != null && prev.projectedMessage.get() == message) {
+            prev.projectedMessage = null;
+            return prev.projectedKind;
+        }
+        boolean fresh = matches && prev.atMs != Long.MIN_VALUE && !isPendingExpired(now, prev.atMs);
+        Object prevManeuver = prev != null && prev.maneuverRef != null ? prev.maneuverRef.get() : null;
+        int curManeuverType = approvedManeuver != null ? safeIntField(approvedManeuver, "DM", -1) : -1;
+        int curManeuverMeters = approvedManeuver != null ? safeIntField(approvedManeuver, "DO", -1) : -1;
+        long curManeuverLegSeq = DanpungCpStandard.legSeq(approvedManeuver);
+        boolean typeChanged = fresh && prev.maneuverType >= 0 && curManeuverType >= 0
+                && prev.maneuverType != curManeuverType;
+        boolean maneuverChanged = approvedManeuver != null && prev != null && prev.maneuverRef != null
+                && ((prevManeuver != approvedManeuver)
+                || (curManeuverLegSeq >= 0L && prev.maneuverLegSeq != curManeuverLegSeq)
+                || (prev.maneuverMeters >= 0 && curManeuverMeters != prev.maneuverMeters));
+        boolean legUpdated = fresh && maneuverChanged;
+        int prevMaxVerified = prev != null ? Math.max(prev.maxVerifiedMeters, prev.verifiedMeters) : -1;
+        int maneuverBound = prev != null ? Math.max(prevMaxVerified, prev.maneuverMeters) : -1;
+        boolean distinctReplacementManeuver = fresh && approvedManeuver != null
+                && (typeChanged || (legUpdated && maneuverBound >= 0
+                && curManeuverMeters > maneuverBound + 15));
+        if (distinctReplacementManeuver) {
+            fresh = false;
+        }
+        int u10 = DanpungCpRoute.uniqueItemInt(message, 10, 99999999);
+        int exact = DanpungCpStandard.exactMeters(route);
+        boolean exactStored = exact == u10 || (exact < 0 && !DanpungCpStandard.hasRouteBegin(route));
+        boolean arrived = safeIntField(route, "aR", -1) == 2 && DanpungCpRoute.hasExplicitArrivedState(message);
+        String display = safeStringField(route, "bb");
+        int unit = safeIntField(route, "bc", -1);
+        boolean has11 = DanpungCpRoute.hasItem(message, 11);
+        int msg12 = DanpungCpRoute.uniqueItemInt(message, 12, 4);
+        boolean pair = has11 && msg12 >= 0 && msg12 == unit && DanpungCpRoute.hasFreshDisplayPair(message, display, unit);
+        boolean partial = !pair && (has11 || msg12 != -1);
+        int kind = 0;
+        int meters = -1;
+        boolean consistent = false;
+        boolean retainBound = false;
+        double minDisplayMeters = -1.0;
+        if (arrived && u10 != -2) {
+            kind = 5;
+            meters = 0;
+            DanpungCpStandard.clearExactDistance(route);
+            consistent = pair && DanpungCpRoute.isConsistentValueAndUnit(0, display, unit);
+            if (consistent) DanpungCpStandard.noteCurrentDisplayValidity(route, true);
+            else DanpungCpStandard.noteStampDisplayOverride(route, 0);
+        } else if (u10 == -2 || (u10 >= 0 && !exactStored)) {
+            DanpungCpStandard.clearExactDistance(route);
+        } else if (u10 >= 0) {
+            kind = 1;
+            meters = u10;
+            consistent = pair && DanpungCpRoute.isConsistentValueAndUnit(u10, display, unit);
+            if (exact >= 0 || consistent) DanpungCpStandard.noteCurrentDisplayValidity(route, consistent);
+            else DanpungCpStandard.noteStampDisplayOverride(route, u10);
+        } else {
+            meters = hasManeuver ? DanpungCpStandard.resolveDistanceForTurn(
+                    value, component, route, guidanceScope, token, explicitList) : -1;
+            if (meters >= 0) {
+                kind = 3;
+                consistent = pair && DanpungCpRoute.isConsistentValueAndUnit(meters, display, unit);
+                if (consistent) DanpungCpStandard.preserveDisplayForHandoff(route);
+            } else if (pair) {
+                double curMeters = DanpungCpRoute.displayMeters(display, unit);
+                double val = DanpungCpRoute.parseNonNegativeDouble(display);
+                double prevVal = fresh && prev.lastValidBb != null && prev.lastValidBc == unit
+                        ? DanpungCpRoute.parseNonNegativeDouble(prev.lastValidBb) : -1.0;
+                boolean allowCoarseFirstPair = fresh && !prev.finePairSeen && prev.lastValidBb == null
+                        && prev.verifiedMeters > 0
+                        && DanpungCpRoute.isCoarseRoundedDisplay(prev.verifiedMeters, display, unit)
+                        && (prev.minPairMeters < 0.0 || curMeters <= prev.minPairMeters + 0.0001);
+                boolean rise = (prevVal >= 0.0 && val > prevVal + 0.0001)
+                        || (fresh && !allowCoarseFirstPair && prev.minDisplayMeters >= 0.0
+                        && curMeters > prev.minDisplayMeters + 0.0001);
+                boolean contradicted = fresh && (rise || (!prev.displayConsistent && sameString(prev.savedBb, display)
+                        && prev.savedBc == unit && (prev.verifiedMeters < 0
+                        || !DanpungCpRoute.isConsistentValueAndUnit(prev.verifiedMeters, display, unit)))
+                        || (prev.verifiedMeters >= 0
+                        && DanpungCpRoute.exceedsVerifiedUpperBound(prev.verifiedMeters, display, unit)));
+                retainBound = contradicted;
+                // After a derived-leg trip overrun the old verified distance is stale: only a fine
+                // (non-rounded) fresh pair within the trip bound may resume, and it is taken as sent.
+                boolean overrun = DanpungCpStandard.isDerivedTripOverrun(route, component.intValue(), index);
+                boolean pairBlocked = overrun
+                        ? DanpungCpRoute.isCoarseUnitFormat(display, unit)
+                                || DanpungCpStandard.exceedsTripBound(route, display, unit)
+                        : DanpungCpStandard.isStampIncompatibleWithProgress(route, -1, display, unit);
+                if (!contradicted && curMeters >= 0.0 && !pairBlocked) {
+                    kind = 4;
+                    consistent = true;
+                    minDisplayMeters = !allowCoarseFirstPair && fresh && prev.minDisplayMeters >= 0.0
+                            ? Math.min(prev.minDisplayMeters, curMeters) : curMeters;
+                    int rounded = (int) Math.round(curMeters);
+                    meters = !overrun && fresh && prev.verifiedMeters >= 0 ? Math.min(prev.verifiedMeters, rounded) : rounded;
+                    DanpungCpStandard.noteCurrentDisplayValidity(route, true);
+                }
+            } else if (fresh && prev.projectedKind == 0) {
+                retainBound = prev.verifiedMeters >= 0 || prev.minDisplayMeters >= 0.0 || prev.lastValidBb != null;
+            } else if (!partial && fresh && safeIntField(route, "aR", -1) == 1
+                    && (prev.independentlyVerified || !DanpungCpRoute.hasItem(message, 7))
+                    && !DanpungCpStandard.isStampIncompatibleWithProgress(
+                    route, prev.verifiedMeters, prev.savedBb, prev.savedBc)) {
+                if (prev.displayConsistent && sameString(prev.savedBb, display) && prev.savedBc == unit) {
+                    kind = 2;
+                    DanpungCpStandard.noteCurrentDisplayValidity(route, true);
+                } else if (prev.verifiedMeters >= 0) {
+                    kind = 2;
+                    DanpungCpStandard.noteStampDisplayOverride(route, prev.verifiedMeters);
+                }
+            }
+        }
+        if (kind == 0 && u10 == -1 && !arrived && !pair
+                && holdTurn(value, component, route, token, index, prev, matches, approvedManeuver, now)) {
+            // Keep the last verified stamp, time and refresh budget: a hold is not a new distance.
+            prev.projectedMessage = projected ? new WeakReference<Object>(message) : null;
+            prev.projectedKind = KIND_HOLD;
+            return KIND_HOLD;
+        }
+        if (index >= 0 && index <= 65535) {
+            // A contradicted bound can veto repeated upward jumps until the original deadline.
+            // It cannot authorize rendering or be extended by another bad pair.
+            if (kind == 0 && fresh && (prev.verifiedMeters >= 0 || prev.minDisplayMeters >= 0.0
+                    || prev.lastValidBb != null || prev.minPairMeters >= 0.0 || prev.finePairSeen)) {
+                retainBound = true;
+            }
+            long observed = kind == 2 ? prev.atMs : kind != 0 ? now : retainBound ? prev.atMs : Long.MIN_VALUE;
+            double currentPairMeters = consistent ? DanpungCpRoute.displayMeters(display, unit) : -1.0;
+            if (kind == 1 || kind == 3 || kind == 5) {
+                minDisplayMeters = Math.max((double) meters, currentPairMeters);
+            } else if (kind == 2 || (retainBound && fresh)) {
+                meters = prev.verifiedMeters;
+                minDisplayMeters = prev.minDisplayMeters;
+            }
+            boolean rerouteJump = fresh && (kind == 1 || kind == 3) && prev.verifiedMeters >= 0
+                    && (meters > prev.verifiedMeters + 15
+                    || ((!prev.finePairSeen || maneuverChanged) && meters > prev.verifiedMeters));
+            boolean carryTurnPairHistory = (kind != 0 ? fresh : (retainBound && fresh)) && !rerouteJump;
+            int nextMaxVerified = carryTurnPairHistory ? Math.max(prevMaxVerified, meters) : meters;
+            double prevMinPair = carryTurnPairHistory ? prev.minPairMeters : -1.0;
+            double nextMinPair = currentPairMeters >= 0.0
+                    ? (prevMinPair >= 0.0 ? Math.min(prevMinPair, currentPairMeters) : currentPairMeters)
+                    : prevMinPair;
+            boolean nextFineSeen = (carryTurnPairHistory && prev.finePairSeen)
+                    || (consistent && !DanpungCpRoute.isCoarseUnitFormat(display, unit));
+            boolean stalePreRerouteManeuver = rerouteJump && prev.maneuverRef != null && !maneuverChanged;
+            boolean pendingCompanionManeuver = carryTurnPairHistory && prev.maneuverRef != null
+                    && prev.maneuverType < 0 && prev.maneuverMeters < 0 && !maneuverChanged;
+            boolean bindCurrentManeuver = approvedManeuver != null && !stalePreRerouteManeuver && !pendingCompanionManeuver;
+            WeakReference<Object> nextManeuverRef = approvedManeuver != null
+                    ? new WeakReference<Object>(approvedManeuver)
+                    : (carryTurnPairHistory ? prev.maneuverRef : null);
+            int nextManeuverType = bindCurrentManeuver && curManeuverType >= 0
+                    ? curManeuverType
+                    : (carryTurnPairHistory ? prev.maneuverType : -1);
+            int nextManeuverMeters;
+            if (carryTurnPairHistory) {
+                if (prev.maneuverMeters > 0) {
+                    nextManeuverMeters = prev.maneuverMeters;
+                } else if (bindCurrentManeuver && (prev.maneuverRef == null || maneuverChanged)) {
+                    nextManeuverMeters = curManeuverMeters;
+                } else {
+                    nextManeuverMeters = prev.maneuverMeters;
+                }
+            } else {
+                nextManeuverMeters = bindCurrentManeuver ? curManeuverMeters : -1;
+            }
+            long nextManeuverLegSeq = curManeuverLegSeq >= 0L
+                    ? curManeuverLegSeq
+                    : (carryTurnPairHistory ? prev.maneuverLegSeq : -1L);
+            boolean keepSavedDisplay = kind == 2 || (kind == 0 && !pair && retainBound && fresh);
+            boolean stampConsistent = keepSavedDisplay ? prev.displayConsistent : consistent;
+            String stampBb = keepSavedDisplay ? prev.savedBb : display;
+            int stampBc = keepSavedDisplay ? prev.savedBc : unit;
+            String validBb = consistent ? display : (kind == 2 || (retainBound && fresh)) ? prev.lastValidBb : null;
+            int validBc = consistent ? unit : (kind == 2 || (retainBound && fresh)) ? prev.lastValidBc : -1;
+            boolean bindOnKind2 = kind == 2 && bindCurrentManeuver && (prev.maneuverRef == null || maneuverChanged);
+            // Binding a companion detail on a replay preserves the original time and refresh budget.
+            RouteDistanceStamp stamp = (kind == 2 && !bindOnKind2) ? prev : new RouteDistanceStamp(value, guidanceScope, route,
+                    token, index, observed, (kind == 2 || (kind == 0 && matches)) && prev.refreshSent,
+                    meters, nextMaxVerified, stampConsistent, stampBb, stampBc, validBb, validBc, minDisplayMeters,
+                    nextMinPair, nextFineSeen, nextManeuverRef, nextManeuverType, nextManeuverMeters, nextManeuverLegSeq);
+            stamp.projectedMessage = projected ? new WeakReference<Object>(message) : null;
+            stamp.independentlyVerified = kind == 1 || kind == 3 || kind == 5
+                    || ((kind == 2 || kind == 4 || retainBound) && fresh && prev.independentlyVerified);
+            stamp.projectedKind = kind;
+            LAST_DIST.put(component, stamp);
+        }
+        return kind;
+    }
+
+    /**
+     * True only when the main turn this owner already sent stays exactly the current approved maneuver
+     * (same scope, token, component, index, kind, side, junction, angle, active state) and the only
+     * failure is a 0x5201 trip discontinuity of its derived leg. Starts the bounded hold and drops the
+     * AR bar at once; every other kind-0 cause, an expired hold, or a changed turn still clears.
+     */
+    private static boolean holdTurn(Object value, Integer component, Object route, Object token, int index,
+                                    RouteDistanceStamp prev, boolean matches, Object approvedManeuver, long now) {
+        if (!matches || prev == null || approvedManeuver == null || component == null || index < 0) return false;
+        if (prev.verifiedMeters < 0 || !prev.independentlyVerified) return false;
+        State s = current;
+        if (!sameOwner(value) || s == null || !s.main || s.scope != guidanceScope || s.clearPending
+                || s.expired || s.maneuver == null) return false;
+        if (!DanpungCpStandard.isDerivedTripOverrun(route, component.intValue(), index)) return false;
+        Facts f;
+        try {
+            f = facts(value, component, route);
+        } catch (Throwable unreadable) {
+            return false;
+        }
+        if (f == null || f.routeState != 1 || f.index != index || f.maneuver != approvedManeuver
+                || s.maneuver.get() != f.maneuver || s.component != f.component || s.index != f.index
+                || s.type != f.type || s.driving != f.driving || s.junction != f.junction
+                || s.routeState != 1 || s.angle != f.angle || s.presence != f.presence) return false;
+        if (s.distanceHeld) return holdWithinLimit(s, now);
+        s.distanceHeld = true;
+        s.holdSinceMs = now;
+        DanpungTrapBar.ours(DanpungTrapBar.PATH_CP, 0, 0);
+        return true;
+    }
+
+    private static boolean holdWithinLimit(State s, long now) {
+        long age = now - s.holdSinceMs;
+        return age >= 0L && age <= TURN_HOLD_MAX_MS;
+    }
+
+    /** Before the existing zero-icon guard; a new unsupported turn clears only our slots. */
+    public static synchronized int projection(Object value, Object component, Object route, int original) {
+        int comp = component instanceof Integer ? ((Integer) component).intValue() : -1;
+        int targetIndex = -1;
+        if (route != null) {
+            try {
+                Object bdObj = field(route, "bd");
+                if (bdObj instanceof int[] && ((int[]) bdObj).length > 0) targetIndex = ((int[]) bdObj)[0];
+            } catch (Throwable ignored) { }
+        }
+        Object dispatchMsg = currentDispatchMessage(value);
+        Object tok = captureRouteToken(value, dispatchMsg);
+        if (LANE_ONLY_TOKEN.equals(tok) || isCurrentDispatchLaneOnly()) return 0;
+        if (Boolean.FALSE.equals(tok)) {
+            restoreOrMarkUnapprovedBd(value, Integer.valueOf(comp), route, dispatchMsg);
+            DanpungGuide.cpDistanceInvalidate(clusterOf(value));
+            recordDecision(comp, targetIndex, 0, original, 0, 1);
+            return 0;
+        }
+        int distKind = 0;
+        boolean routeDispatch = dispatchMsg != null && component instanceof Integer && route != null;
+        boolean explicitList = false;
+        if (routeDispatch) {
+            int[] msgList = DanpungCpRoute.itemInts(dispatchMsg, 13);
+            explicitList = targetIndex >= 0 && msgList != null && msgList.length > 0 && msgList[0] == targetIndex;
+            if (tok != null && targetIndex >= 0 && !approveIndex(value, (Integer) component, route, targetIndex, explicitList)) {
+                DanpungCpStandard.clearTurnHandoff(route);
+                DanpungCpStandard.clearExactDistance(route);
+                DanpungGuide.cpDistanceInvalidate(clusterOf(value));
+                recordDecision(comp, targetIndex, 0, original, 0, 1);
+                return 0;
+            }
+            DanpungCpStandard.bindRouteContext(value, route, guidanceScope, tok, explicitList, targetIndex);
+        }
+        Object target = lookupManeuver(value, component, targetIndex);
+        if (tok != null && target != null && !isManeuverApprovedForToken(target, tok)) {
+            DanpungCpStandard.clearTurnHandoff(route);
+            clearOwnedTurnOutputs(value, comp, dispatchMsg);
+            DanpungGuide.cpDistanceInvalidate(clusterOf(value));
+            recordDecision(comp, targetIndex, 0, original, 0, 1);
+            return 0;
+        }
+        if (routeDispatch) {
+            Integer compId = (Integer) component;
+            distKind = distanceKind(value, compId, route, tok, targetIndex, dispatchMsg, explicitList, true, target, target != null);
+            if (distKind == KIND_HOLD) {
+                // Zero skips the OEM main/HUD write: the displayed turn stays, without a stale distance.
+                DanpungCpStandard.clearTurnHandoff(route);
+                DanpungGuide.cpDistanceInvalidate(clusterOf(value));
+                recordDecision(comp, targetIndex, 0, original, 0, 4);
+                return 0;
+            }
+            if (distKind == 0) {
+                DanpungCpStandard.clearTurnHandoff(route);
+                if (tok != null) clearOwnedTurnOutputs(value, comp, dispatchMsg);
+                DanpungGuide.cpDistanceInvalidate(clusterOf(value));
+                recordDecision(comp, targetIndex, 0, original, 0, 2);
+                return 0;
+            }
+        } else if (dispatchMsg == null && route != null) {
+            int exact = DanpungCpStandard.exactMeters(route);
+            if (exact >= 0) {
+                String curBb = safeStringField(route, "bb");
+                if (curBb != null && curBb.length() > 0) {
+                    DanpungCpStandard.noteCurrentDisplayValidity(route,
+                            DanpungCpRoute.isConsistentValueAndUnit(exact, curBb, safeIntField(route, "bc", -1)));
+                }
+            }
+        }
+        int selected = DanpungCpStandard.projection(value, component, route, original);
+        int result = selected;
+        try {
+            if (current != null) current.reusedFormat = null;
+            Facts facts = facts(value, component, route);
+            if (original == 0 && mayReuse(value, facts) && laneClearAllowed(value)) {
+                result = current.projection;
+            } else if (selected == 0) {
+                if (sameOwner(value) && current != null) {
+                    current.reusable = false;
+                    clearOwnedTurnOutputs(value, comp, dispatchMsg);
+                }
+            }
+        } catch (Throwable ignored) { }
+        if (result == 0) {
+            if (route != null) DanpungCpStandard.clearTurnHandoff(route);
+            DanpungGuide.cpDistanceInvalidate(clusterOf(value));
+            recordDecision(comp, targetIndex, distKind, original, 0, 3);
+        } else {
+            recordDecision(comp, targetIndex, distKind, original, result, 0);
+        }
+        return result;
+    }
+
+    /** Recompute the current distance gauge from current exact meters, retaining only geometry. */
+    public static synchronized int[] format(Object value, Object component, Object route, int projection) {
+        try {
+            if (current != null) current.reusedFormat = null;
+            Facts facts = facts(value, component, route);
+            if (projection != 0 && mayReuse(value, facts) && (current.semantic || projection == current.projection)
+                    && laneClearAllowed(value)) {
+                int meters = DanpungCpStandard.guidanceMeters(route);
+                int step = DanpungStandard.cpStep(current.component, current.index);
+                int[] result;
+                if (current.semantic) {
+                    // A nonzero OEM fallback icon can differ when this update omits
+                    // its angle. Keep the proven main geometry, including its far
+                    // projection; the caller independently restores the current HUD icon.
+                    result = DanpungStandard.stockHeld(step, current.shape, current.direction, current.projection, 0, meters);
+                } else {
+                    // Unproven OEM geometry is reusable only for the same icon.
+                    result = DanpungStandard.gaugeHeld(step, current.shape, current.direction, current.projection,
+                            current.side, meters);
+                }
+                // sent receives this exact array only after the actual API succeeds.
+                // Identity alone must never claim that an earlier geometry was sent.
+                current.reusedFormat = result;
+                return result;
+            }
+        } catch (Throwable ignored) { }
+        return DanpungCpStandard.format(value, component, route, projection);
+    }
+
+    /** Immediately after the original updateTBTInfo returns, before any later HUD/trip work. */
+    public static synchronized void sent(Object value, Object component, Object route,
+                                          int projection, int[] formatted) {
+        if (component instanceof Integer) WAITING.remove((Integer) component);
+        boolean sameMain=DanpungMainOwner.ownsActive(DanpungMainOwner.CP);
+        DanpungMainOwner.sent(DanpungMainOwner.CP);
+        try {
+            if (value == null) return;
+            boolean sameOwner = sameOwner(value);
+            State previous = sameOwner ? current : null;
+            Object cluster = field(value, "Ak");
+            if (previous != null && (previous.scope!=guidanceScope ||
+                    previous.cluster != null && previous.cluster.get()!=cluster)) previous=null;
+            boolean reused = previous != null && formatted != null && previous.reusedFormat == formatted;
+            if (previous != null) previous.reusedFormat = null;
+            State next = new State();
+            next.main = true;
+            next.component=component instanceof Integer?((Integer)component).intValue():-1;
+            next.hud = sameMain && previous!=null && previous.hud;
+            next.lane = sameMain && previous!=null && previous.lane;
+            next.hudDistance = sameMain && previous!=null && previous.hudDistance;
+            next.trip = previous != null && previous.trip;
+            next.projection = reused ? previous.projection : projection;
+            next.shape = reused ? previous.shape : formatted != null && formatted.length >= 4 ? formatted[0] : projection;
+            next.direction = reused ? previous.direction : formatted != null && formatted.length >= 4 ? formatted[1] : 0;
+            next.side = reused ? previous.side : formatted != null && formatted.length >= 4 ? formatted[3] : 0;
+            next.semantic = reused && previous.semantic;
+            // Keep the successful output receipt even if optional fact reflection
+            // fails below. It must remain clearable, but never reusable.
+            current = next;
+            owner = new WeakReference<Object>(value);
+            next.cluster = new WeakReference<Object>(cluster);
+            Facts facts = facts(value, component, route);
+            if (facts != null) {
+                next.component = facts.component; next.index = facts.index; next.type = facts.type;
+                next.driving = facts.driving; next.junction = facts.junction; next.routeState = facts.routeState;
+                next.angle = facts.angle; next.presence = facts.presence;
+                next.maneuver = new WeakReference<Object>(facts.maneuver);
+                next.reusable = projection != 0 && facts.routeState != 0
+                        && (!reused || (same(previous, facts) && facts.presence == 0 && facts.angle == 0));
+                int[] nativeTurn = DanpungCpStandard.nativeTurn(facts.type, facts.driving, facts.junction,
+                        facts.angle, facts.presence == 1, facts.routeState);
+                if (!reused && nativeTurn != null) {
+                    next.semantic = true; next.shape = nativeTurn[0]; next.direction = nativeTurn[1];
+                }
+            }
+        } catch (Throwable ignored) { }
+        try { 
+            DanpungJunction.context(value, component, route);
+        } catch (Throwable ignored) { }
+        try { 
+            step(component, route);
+        } catch (Throwable ignored) { }
+    }
+
+    private static int[] stepLast;
+    private static int stepGeneration;
+
+    private static void step(Object component, Object route) {
+        if (route == null || !DanpungLog.on()) return;
+        int comp = component instanceof Integer ? DanpungStandard.clamp(((Integer) component).intValue(), -1, 65535) : -1;
+        int index = -1;
+        try {
+            Object list = field(route, "bd");
+            if (list instanceof int[] && ((int[]) list).length > 0) index = DanpungStandard.clamp(((int[]) list)[0], -1, 65535);
+        } catch (Throwable ignored) { }
+        int count = number(route, "be", 65535), state = number(route, "aR", 255), rem = number(route, "aX", 99999999);
+        int meters = DanpungStandard.clamp(DanpungCpStandard.guidanceMeters(route), -1, 99999999);
+        int[] key = {comp, index, count, state, rem < 0 ? -1 : rem / 100};
+        int generation = DanpungLog.generation();
+        if (generation == stepGeneration && stepLast != null && java.util.Arrays.equals(key, stepLast)) return;
+        stepGeneration = generation;
+        stepLast = key;
+        DanpungCpInput.emit(14, " comp=" + comp + " index=" + index + " count=" + count + " state=" + state
+                + " rem=" + rem + " m=" + meters + " derived=" + (meters >= 0 && DanpungCpStandard.exactMeters(route) < 0 ? 1 : 0));
+    }
+
+    /** An int field of a DiPO object for a log line: -1 when it is missing, no int or negative; capped at maximum. */
+    private static int number(Object object, String name, int maximum) {
+        try {
+            int value = integer(object, name);
+            return value < 0 ? -1 : value > maximum ? maximum : value;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /** Immediately after the original updateTBTSubInfo returns successfully. */
+    public static synchronized void tripSent(Object value) {
+        try {
+            if (value == null) return;
+            if (!sameOwner(value) || current == null) {
+                current = new State(); owner = new WeakReference<Object>(value);
+            }
+            if (current.cluster == null) {
+                Object cluster = field(value, "Ak");
+                if (cluster != null) current.cluster = new WeakReference<Object>(cluster);
+            }
+            current.trip = true;
+        } catch (Throwable ignored) { }
+    }
+
+    /** nT clears source/session data before its caller blanks output; retain output receipts until blank. */
+    public static synchronized void reset(Object value) {
+        clearWaitingOwner(value);
+        try { 
+            DanpungJunction.reset(value);
+        } catch (Throwable ignored) { }
+        stepLast = null; 
+        decisionLast = null;
+        try {
+            if (sameOwner(value)) DanpungStandard.releaseHold(); 
+            if (sameOwner(value) && current != null) {
+                current.lane=false;current.hud=false;current.hudDistance=false;
+                current.resetSeen = true;
+                current.reusable = false;
+                current.reusedFormat = null;
+            }
+        }
+        catch (Throwable ignored) { }
+    }
+
+    /** Opaque handle to the most recent successful OEM main write. */
+    public static synchronized Object routeReceipt(Object value) {
+        try {
+            return sameOwner(value) && current != null && !current.resetSeen
+                    && ((current.main && !current.mainGiveUp) || current.hud || current.hudDistance) && current.projection!=0 &&
+                    current.scope==guidanceScope && !guidanceDisabled &&
+                    current.cluster != null && current.cluster.get() != null &&
+                    current.cluster.get() == field(value, "Ak") && DanpungMainOwner.ownsActive(DanpungMainOwner.CP)
+                    ? current : null;
+        } catch (Throwable ignored) { return null; }
+    }
+
+    public static synchronized int routeSignal(Object value,Object message) {
+        int component=routeReceipt(value)==null?-1:current.component;
+        return DanpungCpRoute.routeSignal(message, component, hasActiveRoute(value, component));
+    }
+
+    public static synchronized boolean isLaneOnlyRouteSignal(Object value, Object message) {
+        if (value == null || message == null) return false;
+        int component = routeReceipt(value) == null ? -1 : current.component;
+        if (!DanpungCpRoute.isLaneOnlyUpdate(message, component, true)) return false;
+        try {
+            Object routes = field(value, "Al");
+            if (!(routes instanceof Map)) return false;
+            Map<?, ?> al = (Map<?, ?>) routes;
+            if (al.isEmpty()) return false;
+            int[] ids = DanpungCpRoute.itemInts(message, 0);
+            if (ids != null && ids.length > 0) {
+                for (int id : ids) {
+                    if ((component >= 0 && id != component) || !activeRoute(al.get(Integer.valueOf(id)))) return false;
+                }
+                return true;
+            }
+            for (Map.Entry<?, ?> entry : al.entrySet()) {
+                Object key = entry.getKey();
+                if (!(key instanceof Integer) || ((Integer) key).intValue() < 0 || !activeRoute(entry.getValue())) return false;
+            }
+            return component < 0 || al.containsKey(Integer.valueOf(component));
+        } catch (Exception unavailable) { return false; }
+    }
+
+    private static int storedRouteState(Object route) {
+        return safeIntField(route, "aR", 0);
+    }
+
+    private static boolean activeRoute(Object route) {
+        int state = storedRouteState(route);
+        return state >= 1 && state <= 3;
+    }
+
+    private static boolean hasActiveRoute(Object value, int component) {
+        try {
+            Object al = field(value, "Al");
+            if (al instanceof Map) {
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) al).entrySet()) {
+                    if (!(entry.getKey() instanceof Integer)) continue;
+                    int id = ((Integer) entry.getKey()).intValue();
+                    if (id < 0 || (component >= 0 && id != component)) continue;
+                    if (activeRoute(entry.getValue())) return true;
+                }
+            }
+        } catch (Exception unavailable) { }
+        return false;
+    }
+
+    /** A same-turn distance or an active reply during its bounded hold confirms the route watchdog. */
+    public static synchronized boolean routeKeepalive(Object value, Object message) {
+        if (message == null || routeReceipt(value) == null || current == null || !current.main
+                || current.clearPending || current.mainGiveUp) return false;
+        Integer compKey = Integer.valueOf(current.component);
+        if (WAITING.containsKey(compKey)) return false;
+        int u10 = DanpungCpRoute.uniqueItemInt(message, 10, 99999999);
+        boolean heldReply = u10 == -1;
+        if (u10 < -1 || (heldReply && (!current.distanceHeld || !holdWithinLimit(current, nowMs())))) {
+            return false;
+        }
+        int[] list = DanpungCpRoute.itemInts(message, 13);
+        if (list != null && list.length > 0) {
+            if (list[0] != current.index) return false;
+        } else {
+            RouteDistanceStamp stamp = LAST_DIST.get(compKey);
+            if (stamp != null && stamp.index != current.index) return false;
+            try {
+                Object alObj = field(value, "Al");
+                if (alObj instanceof Map) {
+                    Map<?, ?> al = (Map<?, ?>) alObj;
+                    if (!al.isEmpty()) {
+                        Object route = al.get(compKey);
+                        if (route == null) return false;
+                        Object bdObj = field(route, "bd");
+                        if (!(bdObj instanceof int[]) || ((int[]) bdObj).length == 0
+                                || ((int[]) bdObj)[0] != current.index) {
+                            return false;
+                        }
+                    } else if (heldReply) return false;
+                } else if (heldReply) return false;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        try {
+            if (heldReply) {
+                int state = DanpungCpRoute.uniqueItemInt(message, 1, 3);
+                if (state == -1) {
+                    Object route = ((Map<?, ?>) routeTable(value)).get(compKey);
+                    if (storedRouteState(route) != 1
+                            || DanpungCpRoute.uniqueItemInt(message, 7, 99999999) < 0) return false;
+                } else if (state != 1) return false;
+            }
+            Object amObj = field(value, "Am");
+            if (amObj instanceof Map) {
+                Object compAmObj = ((Map<?, ?>) amObj).get(compKey);
+                if (compAmObj instanceof Map) {
+                    Object liveManeuver = ((Map<?, ?>) compAmObj).get(Integer.valueOf(current.index));
+                    if (liveManeuver != null) {
+                        return current.maneuver != null && current.maneuver.get() == liveManeuver
+                                && safeIntField(liveManeuver, "DM", -1) == current.type;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
+        return !heldReply;
+    }
+
+    /** Post-call only. The resend cache is filled before the OEM Binder call
+     * and cannot authorize cleanup after an exception or cluster replacement. */
+    public static synchronized void extraSent(Object cluster,byte[] frame) {
+        State s=current;
+        if(s==null || s.resetSeen || !s.main || s.cluster==null || s.cluster.get()!=cluster ||
+                frame==null || frame.length==0)return;
+        int code=frame[0]&255;
+        if(code==0xf2)s.hud=frame.length>2;
+        if(code==0xf1)s.lane=DanpungLane.lanes(frame)>0;
+    }
+    public static synchronized void distanceSent(Object cluster) {
+        State s=current;
+        if(s!=null && !s.resetSeen && s.main && s.cluster!=null && s.cluster.get()==cluster)s.hudDistance=true;
+    }
+    private static boolean mayExpire(Object v,State s,java.util.concurrent.Callable<Boolean> guard)throws Exception {
+        return s==routeReceipt(v) && guard.call().booleanValue() && laneClearAllowed(v);
+    }
+    private static void resetHudCache(Object v) throws Exception {
+        Class<?> c=v.getClass();
+        Field type=c.getDeclaredField("mHudType"),next=c.getDeclaredField("mHudNext"),road=c.getDeclaredField("mHudRoad");
+        type.setAccessible(true);next.setAccessible(true);road.setAccessible(true);
+        type.setInt(v,-1);next.setInt(v,0);road.set(v,null);
+    }
+
+    /** Called on the OEM route handler. A failed Binder write retains its receipt. */
+    public static synchronized boolean expireRoute(Object value, Object receipt,
+                                                    java.util.concurrent.Callable<Boolean> guard) {
+        try {
+            if (receipt == null || guard == null || receipt != routeReceipt(value) ||
+                    !guard.call().booleanValue() || !laneClearAllowed(value)) return true;
+            WAITING.clear();
+            LAST_DIST.clear();
+            APPROVED_INDEX.clear();
+            decisionLast = null;
+            DanpungCpStandard.clearOwnerProgress(value);
+            State s = current;
+            Object cluster = s.cluster.get();
+            DanpungResend.session(DanpungGuide.CP);
+            if (s.hudDistance) {
+                if(!mayExpire(value,s,guard))return true;
+                cluster.getClass().getMethod("updateTBTSubInfo2C",Integer.TYPE,Integer.TYPE,Integer.TYPE,
+                        Integer.TYPE,Integer.TYPE,Integer.TYPE,Integer.TYPE,Integer.TYPE,Integer.TYPE)
+                        .invoke(cluster,0,0,0,0,0,0,0,0,0);
+                s.hudDistance=false;
+            }
+            if(s.lane) {
+                if(!mayExpire(value,s,guard))return true;
+                byte[] neutral=new byte[81];neutral[0]=(byte)241;
+                cluster.getClass().getMethod("updateLaneInfo",byte[].class).invoke(cluster,(Object)neutral);
+                s.lane=false;
+            }
+            if(s.hud) {
+                if(!mayExpire(value,s,guard))return true;
+                resetHudCache(value);
+                cluster.getClass().getMethod("updateTPTurnListNew",byte[].class)
+                        .invoke(cluster,(Object)new byte[]{(byte)242,0});
+                s.hud=false;
+            }
+            if(!mayExpire(value,s,guard))return true;
+            if (s.trip) {
+                cluster.getClass().getMethod("updateTBTSubInfo", Float.TYPE, Integer.TYPE, Integer.TYPE,
+                        Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Float.TYPE,
+                        Integer.TYPE, Integer.TYPE).invoke(cluster, 0f,-1,0,0,0,0,0,0f,-1,0);
+                s.trip = false;
+            }
+            if(!mayExpire(value,s,guard))return true;
+            if (s.main) {
+                cluster.getClass().getMethod("updateTBTInfo", Integer.TYPE, Integer.TYPE, Float.TYPE,
+                        Float.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE)
+                        .invoke(cluster, 0,0,0f,0f,-1,0,0,0,-1);
+                if(!mayExpire(value,s,guard))return true;
+                s.main = false;
+            }
+            s.reusable = false; s.expired=true;
+            if (!s.mainGiveUp) DanpungMainOwner.cleared(DanpungMainOwner.CP);
+            DanpungJunction.blank(value);
+            DanpungGuide.cpDistanceInvalidate(cluster);
+            DanpungLane.cpClear(cluster,null);
+            DanpungStandard.releaseHold();
+            DanpungStandard.tbtCp(0, 0, 0f, 0f, -1, 0, 0, 0, -1);
+            return true;
+        } catch (Throwable failed) { return false; }
+    }
+
+    /**
+     * Runs before the complete existing sendHudBlank body. False protects a newer
+     * main owner even when that owner has no phone lanes. Existing lane vetoes
+     * remain an additional check. A never-emitted main/trip is never cleared here.
+     */
+    public static synchronized boolean release(Object value) {
+        clearWaitingOwner(value);
+        if(sameOwner(value) && current!=null && current.expired && !current.main && !current.trip
+                && !current.hud && !current.hudDistance)return false;
+        try { 
+            DanpungJunction.blank(value);
+        } catch (Throwable ignored) { }
+        try { 
+            DanpungResend.blank(DanpungGuide.CP);
+        } catch (Throwable ignored) { }
+        try {
+            if (current != null && owner != null && owner.get() != null && !sameOwner(value)) return false;
+            boolean mainOk = DanpungMainOwner.canClear(DanpungMainOwner.CP);
+            boolean laneOk = laneClearAllowed(value);
+            if (!mainOk || !laneOk) {
+                retire(value);
+                return false;
+            }
+            if (sameOwner(value) && current != null) {
+                current.reusable = false;
+                clearSlots(value, nowMs());
+            }
+            DanpungStandard.releaseHold(); 
+            return true;
+        } catch (Throwable ignored) { return true; }
+    }
+
+    private static void retire(Object value) {
+        if (sameOwner(value) && current != null) {
+            current.reusable = false;
+            current.reusedFormat = null;
+            current.clearPending = false;
+            current.main = false;
+            current.trip = false;
+            current.hud = false;
+            current.hudDistance = false;
+            current.lane = false;
+        }
+    }
+
+    private static boolean laneClearAllowed(Object value) {
+        try { return DanpungLane.cpCanClear(field(value, "Ak")); }
+        catch (Throwable ignored) { return true; }
+    }
+
+    private static Object verifiedOwnedCluster(Object value) {
+        if (!sameOwner(value) || current == null || current.cluster == null) return null;
+        Object expected = current.cluster.get();
+        if (expected == null) {
+            retire(value);
+            return null;
+        }
+        Object actual;
+        try {
+            actual = field(value, "Ak");
+        } catch (Throwable ignored) {
+            retire(value);
+            return null;
+        }
+        if (actual != expected) {
+            retire(value);
+            return null;
+        }
+        boolean mainOk = DanpungMainOwner.canClear(DanpungMainOwner.CP);
+        boolean laneOk = laneClearAllowed(value);
+        if (!mainOk || !laneOk) {
+            retire(value);
+            return null;
+        }
+        if (!retryGuardAllows()) return null;
+        return expected;
+    }
+
+    private static boolean alreadyClearedForMsg(State s, Object activeMsg) {
+        if (s == null || activeMsg == null) return false;
+        if (s.lastClearMsg != null && s.lastClearMsg.get() == activeMsg) return true;
+        s.lastClearMsg = new WeakReference<Object>(activeMsg);
+        return false;
+    }
+
+    private static boolean retryDue(long now, long lastFailure) {
+        return lastFailure == Long.MIN_VALUE || now < lastFailure || now - lastFailure >= State.CLEAR_RETRY_MIN_MS;
+    }
+
+    private static void blankTurnCache() {
+        DanpungResend.blank(DanpungGuide.CP);
+        DanpungStandard.hudTurnCp(new byte[]{(byte) 242, 0});
+    }
+
+    private static java.util.concurrent.Callable<Boolean> activeRetryGuard;
+
+    private static boolean retryGuardAllows() {
+        if (activeRetryGuard == null) return true;
+        try {
+            return Boolean.TRUE.equals(activeRetryGuard.call());
+        } catch (Throwable unavailable) {
+            return false;
+        }
+    }
+
+    public static synchronized void retryPendingClear(Object value) {
+        retryPendingClear(value, null);
+    }
+
+    public static synchronized void retryPendingClear(Object value, java.util.concurrent.Callable<Boolean> liveGuard) {
+        if (!sameOwner(value) || current == null || current.scope != guidanceScope || !current.clearPending) return;
+        java.util.concurrent.Callable<Boolean> previous = activeRetryGuard;
+        activeRetryGuard = liveGuard;
+        try {
+            clearOwnedTurnOutputs(value, current.component, null);
+        } finally {
+            activeRetryGuard = previous;
+        }
+    }
+
+    private static Object clusterOf(Object value) {
+        try {
+            return value == null ? null : field(value, "Ak");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void clearOwnedTurnOutputs(Object value, int comp, Object activeMsg) {
+        if (!sameOwner(value) || current == null || current.scope != guidanceScope) return;
+        if (!current.main && !current.trip && !current.hud && !current.hudDistance) return;
+        if (comp >= 0 && current.component >= 0 && current.component != comp) return;
+        if (alreadyClearedForMsg(current, activeMsg)) return;
+        if (!retryGuardAllows()) return;
+        State clearing = current;
+        current.reusable = false;
+        current.reusedFormat = null;
+        Object ownedCluster = verifiedOwnedCluster(value);
+        if (ownedCluster == null) return;
+        current.clearPending = true;
+        long now = nowMs();
+        blankTurnCache();
+        DanpungGuide.cpDistanceInvalidate(ownedCluster);
+        try {
+            DanpungJunction.blank(value);
+        } catch (Throwable ignored) { }
+        if (current.hudDistance && retryDue(now, current.lastHudDistFailMs)) {
+            Object cluster = verifiedOwnedCluster(value);
+            if (cluster == null) return;
+            try {
+                Method call = cluster.getClass().getMethod("updateTBTSubInfo2C",
+                        Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
+                        Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE);
+                if (!DanpungMainOwner.canClear(DanpungMainOwner.CP) || !laneClearAllowed(value)) {
+                    retire(value);
+                    return;
+                }
+                if (!retryGuardAllows()) return;
+                call.invoke(cluster, Integer.valueOf(0), Integer.valueOf(0), Integer.valueOf(0),
+                                Integer.valueOf(0), Integer.valueOf(0), Integer.valueOf(0),
+                                Integer.valueOf(0), Integer.valueOf(0), Integer.valueOf(0));
+                if (current != clearing || !retryGuardAllows()) return;
+                current.hudDistance = false;
+                current.lastHudDistFailMs = Long.MIN_VALUE;
+            } catch (Throwable ignored) {
+                current.lastHudDistFailMs = now;
+                if (++current.hudDistFailures >= 8) current.hudDistance = false;
+            }
+        }
+        if (current.hud && retryDue(now, current.lastHudFailMs)) {
+            Object cluster = verifiedOwnedCluster(value);
+            if (cluster == null) return;
+            try {
+                resetHudCache(value);
+                Method call = cluster.getClass().getMethod("updateTPTurnListNew", byte[].class);
+                if (!DanpungMainOwner.canClear(DanpungMainOwner.CP) || !laneClearAllowed(value)) {
+                    retire(value);
+                    return;
+                }
+                if (!retryGuardAllows()) return;
+                call.invoke(cluster, (Object) new byte[]{(byte) 242, 0});
+                if (current != clearing || !retryGuardAllows()) return;
+                current.hud = false;
+                current.lastHudFailMs = Long.MIN_VALUE;
+                blankTurnCache();
+            } catch (Throwable ignored) {
+                current.lastHudFailMs = now;
+                if (++current.hudFailures >= 8) current.hud = false;
+            }
+        }
+        clearSlots(value, now);
+        if (current != clearing || !retryGuardAllows()) return;
+        if (current.clearPending && (current.main || current.trip || current.hud || current.hudDistance)) {
+            try {
+                Class.forName("com.ev6.cpwl.DanpungProjectionOwner").getMethod("scheduleClearRetry", Object.class, Long.TYPE)
+                        .invoke(null, value, Long.valueOf(State.CLEAR_RETRY_MIN_MS));
+            } catch (Exception unavailable) { }
+        } else {
+            current.clearPending = false;
+        }
+    }
+
+    private static void clearSlots(Object value, long now) {
+        if (!sameOwner(value) || current == null) return;
+        current.reusedFormat = null;
+        DanpungGuide.cpDistanceInvalidate(clusterOf(value));
+        State clearing = current;
+        if (current.main && retryDue(now, current.lastMainFailMs)) {
+            Object cluster = verifiedOwnedCluster(value);
+            if (cluster == null) return;
+            try {
+                Method call = cluster.getClass().getMethod("updateTBTInfo", Integer.TYPE, Integer.TYPE,
+                        Float.TYPE, Float.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE);
+                if (!DanpungMainOwner.canClear(DanpungMainOwner.CP) || !laneClearAllowed(value)) {
+                    retire(value);
+                    return;
+                }
+                if (!retryGuardAllows()) return;
+                call.invoke(cluster, Integer.valueOf(0), Integer.valueOf(0), Float.valueOf(0), Float.valueOf(0),
+                        Integer.valueOf(-1), Integer.valueOf(0), Integer.valueOf(0), Integer.valueOf(0), Integer.valueOf(-1));
+                if (current != clearing || !retryGuardAllows()) return;
+                if (!DanpungMainOwner.canClear(DanpungMainOwner.CP)) {
+                    retire(value);
+                    return;
+                }
+                DanpungStandard.tbtCp(0, 0, 0f, 0f, -1, 0, 0, 0, -1);
+                DanpungStandard.releaseHold();
+                current.main = false;
+                current.lastMainFailMs = Long.MIN_VALUE;
+            } catch (Throwable ignored) {
+                DanpungCpInput.stop(7, 2);
+                current.lastMainFailMs = now;
+                if (++current.mainFailures >= 8) {
+                    current.main = false;
+                    current.mainGiveUp = true;
+                }
+            }
+        }
+        if (current.trip && retryDue(now, current.lastTripFailMs)) {
+            Object cluster = verifiedOwnedCluster(value);
+            if (cluster == null) return;
+            try {
+                Method call = cluster.getClass().getMethod("updateTBTSubInfo", Float.TYPE, Integer.TYPE,
+                        Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
+                        Float.TYPE, Integer.TYPE, Integer.TYPE);
+                if (!DanpungMainOwner.canClear(DanpungMainOwner.CP) || !laneClearAllowed(value)) {
+                    retire(value);
+                    return;
+                }
+                if (!retryGuardAllows()) return;
+                call.invoke(cluster, Float.valueOf(0), Integer.valueOf(-1), Integer.valueOf(0), Integer.valueOf(0),
+                        Integer.valueOf(0), Integer.valueOf(0), Integer.valueOf(0), Float.valueOf(0),
+                        Integer.valueOf(-1), Integer.valueOf(0));
+                if (current != clearing || !retryGuardAllows()) return;
+                current.trip = false;
+                current.lastTripFailMs = Long.MIN_VALUE;
+            } catch (Throwable ignored) {
+                DanpungCpInput.stop(7, 2);
+                current.lastTripFailMs = now;
+                if (++current.tripFailures >= 8) current.trip = false;
+            }
+        }
+        if (!current.main && !current.mainGiveUp && !current.trip && !current.hud && !current.hudDistance
+                && retryGuardAllows() && DanpungMainOwner.canClear(DanpungMainOwner.CP)) {
+            DanpungMainOwner.cleared(DanpungMainOwner.CP);
+        }
+    }
+
+    private static Facts facts(Object value, Object component, Object route) throws Exception {
+        if (value == null || !(component instanceof Integer) || route == null) return null;
+        int componentId = ((Integer) component).intValue();
+        if (componentId < 0) return null;
+        Object all = field(value, "Am");
+        if (!(all instanceof Map)) return null;
+        Object maneuvers = ((Map<?, ?>) all).get(component);
+        if (!(maneuvers instanceof Map)) return null;
+        Object listObject = field(route, "bd");
+        if (!(listObject instanceof int[])) return null;
+        int[] list = (int[]) listObject;
+        if (list.length == 0 || list[0] < 0) return null;
+        Object maneuver = ((Map<?, ?>) maneuvers).get(Integer.valueOf(list[0]));
+        if (maneuver == null) return null;
+        Facts facts = new Facts();
+        facts.component = componentId; facts.index = list[0]; facts.maneuver = maneuver;
+        facts.type = integer(maneuver, "DM"); facts.driving = integer(maneuver, "DR");
+        facts.junction = integer(maneuver, "DS"); facts.angle = integer(maneuver, "DU");
+        facts.routeState = integer(route, "aR");
+        facts.presence = DanpungCpStandard.anglePresence(maneuver);
+        return facts.presence < 0 ? null : facts;
+    }
+
+    private static Object field(Object object, String name) throws Exception {
+        if (object == null) throw new IllegalArgumentException("missing object");
+        Field field = object.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(object);
+    }
+
+    private static int integer(Object object, String name) throws Exception {
+        Object value = field(object, name);
+        if (!(value instanceof Integer)) throw new IllegalArgumentException("unexpected field kind");
+        return ((Integer) value).intValue();
+    }
+
+    private static String safeStringField(Object object, String name) {
+        try {
+            Object value = field(object, name);
+            return value instanceof String ? (String) value : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int safeIntField(Object object, String name, int fallback) {
+        try {
+            return integer(object, name);
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    static synchronized boolean renewal(int[] key) {
+        State s = current;
+        if (s == null || !s.main || s.distanceHeld || owner == null || owner.get() == null) return false;
+        boolean known = s.maneuver != null;
+        if (known && s.routeState == 0) return false;
+        key[0] = known ? 1 : 0;
+        key[1] = known ? s.component : 0;
+        key[2] = known ? s.index : 0;
+        key[3] = known ? s.type : 0;
+        key[4] = 0;
+        return true;
+    }
+
+    /** After u.c(msg) on 0x5201: track active components waiting for their first 0x5202 maneuver detail. */
+    public static void routeUpdated(Object u, Object msg) {
+        boolean needRefresh = false;
+        try {
+            if (u == null) {
+                synchronized (DanpungCpTurn.class) {
+                    WAITING.clear();
+                    LAST_DIST.clear();
+                    APPROVED_INDEX.clear();
+                    DanpungCpStandard.clearAllProgress();
+                }
+                return;
+            }
+            Object token = captureRouteToken(u, msg);
+            if (isCurrentDispatchLaneOnly() || LANE_ONLY_TOKEN.equals(token)) return;
+            boolean rejected = Boolean.FALSE.equals(token);
+            if (token == null) {
+                synchronized (DanpungCpTurn.class) { clearWaitingOwner(u); }
+                return;
+            }
+            synchronized (DanpungCpTurn.class) {
+                if (!guidanceAllowed()) {
+                    WAITING.clear();
+                    LAST_DIST.clear();
+                    APPROVED_INDEX.clear();
+                    DanpungCpStandard.clearProgressAndLegs();
+                    return;
+                }
+                Object alObj = routeTable(u);
+                if (!(alObj instanceof Map)) return;
+                Map<?, ?> al = (Map<?, ?>) alObj;
+                Object amObj = null;
+                try { amObj = field(u, "Am"); } catch (Throwable ignored) { }
+                Map<?, ?> am = (amObj instanceof Map) ? (Map<?, ?>) amObj : null;
+
+                int[] ids = DanpungCpRoute.itemInts(msg, 0);
+                List<Integer> targets = new ArrayList<Integer>();
+                if (ids != null && ids.length > 0) {
+                    for (int i = 0; i < ids.length; i++) {
+                        int id = ids[i];
+                        if (id >= 0 && id <= 65535) targets.add(Integer.valueOf(id));
+                    }
+                } else {
+                    for (Object k : al.keySet()) {
+                        if (k instanceof Integer && ((Integer) k).intValue() >= 0) {
+                            targets.add((Integer) k);
+                        }
+                    }
+                }
+
+                int[] msgList = DanpungCpRoute.itemInts(msg, 13);
+                long now = nowMs();
+                for (int i = 0; i < targets.size(); i++) {
+                    Integer compId = targets.get(i);
+                    Object route = al.get(compId);
+                    if (route == null) {
+                        if (!rejected) {
+                            WAITING.remove(compId);
+                            LAST_DIST.remove(compId);
+                            APPROVED_INDEX.remove(compId);
+                        }
+                        continue;
+                    }
+                    if (rejected) {
+                        restoreOrMarkUnapprovedBd(u, compId, route, msg);
+                        continue;
+                    }
+                    DanpungCpStandard.clearTurnHandoff(route);
+                    int routeState;
+                    Object bdObj;
+                    try {
+                        routeState = integer(route, "aR");
+                        bdObj = field(route, "bd");
+                    } catch (Throwable ignored) {
+                        WAITING.remove(compId);
+                        LAST_DIST.remove(compId);
+                        continue;
+                    }
+                    if (routeState == 0 || !(bdObj instanceof int[])) {
+                        WAITING.remove(compId);
+                        LAST_DIST.remove(compId);
+                        if (routeState == 0) {
+                            APPROVED_INDEX.remove(compId);
+                            DanpungCpStandard.clearRouteProgress(route);
+                        }
+                        continue;
+                    }
+                    int[] bd = (int[]) bdObj;
+                    if (bd.length == 0 || bd[0] < 0 || bd[0] > 65535) {
+                        WAITING.remove(compId);
+                        LAST_DIST.remove(compId);
+                        continue;
+                    }
+                    int targetIndex = bd[0];
+                    boolean explicitList = msgList != null && msgList.length > 0 && msgList[0] == targetIndex;
+                    if (!approveIndex(u, compId, route, targetIndex, explicitList)) {
+                        WAITING.remove(compId);
+                        LAST_DIST.remove(compId);
+                        DanpungCpStandard.clearExactDistance(route);
+                        ApprovedIndex ai = APPROVED_INDEX.get(compId);
+                        if (!ai.refreshSent && token != NO_OWNER_CLASS) needRefresh = true;
+                        ai.refreshSent = true;
+                        continue;
+                    }
+                    DanpungCpStandard.bindRouteContext(u, route, guidanceScope, token, explicitList, targetIndex);
+                    if (sameOwner(u) && current != null && current.scope == guidanceScope
+                            && current.component == compId.intValue() && current.index != targetIndex) {
+                        clearOwnedTurnOutputs(u, compId.intValue(), msg);
+                    }
+                    Object group = am == null ? null : am.get(compId);
+                    Object maneuver = group instanceof Map ? ((Map<?, ?>) group).get(Integer.valueOf(targetIndex)) : null;
+                    boolean hasManeuver = isManeuverApprovedForToken(maneuver, token);
+                    int kind = distanceKind(u, compId, route, token, targetIndex, msg, explicitList, false,
+                            hasManeuver ? maneuver : null, hasManeuver);
+                    DanpungCpStandard.clearTurnHandoff(route);
+                    RouteDistanceStamp stamp = LAST_DIST.get(compId);
+                    if (kind == KIND_HOLD) {
+                        // Never blank a held turn here; at most ask the phone once for a fresh distance.
+                        WAITING.remove(compId);
+                        DanpungGuide.cpDistanceInvalidate(clusterOf(u));
+                        if (!stamp.refreshSent && token != NO_OWNER_CLASS) needRefresh = true;
+                        stamp.refreshSent = true;
+                    } else if (kind == 0) {
+                        WAITING.remove(compId);
+                        if (!stamp.refreshSent && token != NO_OWNER_CLASS) needRefresh = true;
+                        stamp.refreshSent = true;
+                        clearOwnedTurnOutputs(u, compId.intValue(), msg);
+                    } else if (hasManeuver) {
+                        WAITING.remove(compId);
+                    } else {
+                        PendingManeuver existing = WAITING.get(compId);
+                        boolean samePending = existing != null && existing.owner.get() == u
+                                && existing.scope == guidanceScope && existing.route.get() == route
+                                && sameToken(existing.routeToken, token) && existing.index == targetIndex
+                                && existing.dist == stamp.verifiedMeters;
+                        if (!samePending) {
+                            WAITING.put(compId, new PendingManeuver(u, guidanceScope, route, token,
+                                    targetIndex, stamp.verifiedMeters, stamp.atMs));
+                        } else {
+                            if (kind != 2) existing.latestAtMs = stamp.atMs;
+                            if (isPendingExpired(now, existing.firstAtMs) && !existing.refreshSent) {
+                                existing.refreshSent = true;
+                                if (token != NO_OWNER_CLASS) needRefresh = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if (needRefresh) requestRouteRefresh(u);
+        } catch (Throwable ignored) {
+        } finally {
+            clearRouteMessageToken(u, msg);
+        }
+    }
+
+    private static void guardRejectedDetail(Object group, int index) {
+        if (group instanceof Map) DanpungCpStandard.guardRejectedManeuver(((Map<?, ?>) group).get(Integer.valueOf(index)));
+    }
+
+    /** Before u.d(msg) on 0x5202: pre-seed Am[compId] when item 0 is omitted and a waiting route expects idx[0]. */
+    @SuppressWarnings("unchecked")
+    public static synchronized void beforeManeuver(Object u, Object msg) {
+        try {
+            if (u != null) clearRouteMessageToken(u, null);
+            if (u == null) return;
+            boolean approved = isManeuverApproved(u, msg);
+            if (approved && (!guidanceAllowed() || WAITING.isEmpty())) return;
+            int[] idx = DanpungCpRoute.itemInts(msg, 1);
+            if (idx == null || idx.length == 0 || idx[0] < 0 || idx[0] > 65535) return;
+            int msgIndex = idx[0];
+            int[] ids = DanpungCpRoute.itemInts(msg, 0);
+            if (!approved) {
+                Object all = field(u, "Am");
+                if (!(all instanceof Map)) return;
+                Map<?, ?> groups = (Map<?, ?>) all;
+                if (ids != null && ids.length > 0) {
+                    for (int id : ids) guardRejectedDetail(groups.get(Integer.valueOf(id)), msgIndex);
+                } else {
+                    for (Object group : groups.values()) guardRejectedDetail(group, msgIndex);
+                }
+                return;
+            }
+            if (ids != null && ids.length > 0) return;
+
+            Object amObj = field(u, "Am");
+            if (!(amObj instanceof Map)) return;
+            Map<Object, Object> am = (Map<Object, Object>) amObj;
+            long now = nowMs();
+            for (Map.Entry<Integer, PendingManeuver> entry : WAITING.entrySet()) {
+                Integer compId = entry.getKey();
+                PendingManeuver p = entry.getValue();
+                if (p != null && p.owner.get() == u && p.scope == guidanceScope
+                        && p.index == msgIndex && !isPendingExpired(now, p.latestAtMs)
+                        && am.get(compId) == null) {
+                    am.put(compId, new LinkedHashMap<Object, Object>());
+                }
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /** After u.d(msg) on 0x5202: release lock before invoking u.a(compId, route) for one-shot waiting matches. */
+    public static void afterManeuver(Object u, Object msg) {
+        List<Object[]> ready = null;
+        boolean needRefresh = false;
+        try {
+            if (u == null || !isManeuverApproved(u, msg)) return;
+            int[] idx = DanpungCpRoute.itemInts(msg, 1);
+            if (idx == null || idx.length == 0 || idx[0] < 0 || idx[0] > 65535) return;
+            int msgIndex = idx[0];
+            int[] ids = DanpungCpRoute.itemInts(msg, 0);
+
+            synchronized (DanpungCpTurn.class) {
+                if (!guidanceAllowed()) return;
+                Object alObj = field(u, "Al");
+                Object amObj = field(u, "Am");
+                if (!(alObj instanceof Map) || !(amObj instanceof Map)) return;
+                Map<?, ?> al = (Map<?, ?>) alObj;
+                Map<?, ?> am = (Map<?, ?>) amObj;
+
+                List<Integer> candidates = new ArrayList<Integer>();
+                if (ids != null && ids.length > 0) {
+                    for (int i = 0; i < ids.length; i++) {
+                        int id = ids[i];
+                        if (id >= 0 && id <= 65535) candidates.add(Integer.valueOf(id));
+                    }
+                } else {
+                    for (Object key : am.keySet()) {
+                        if (key instanceof Integer) candidates.add((Integer) key);
+                    }
+                }
+
+                int linked = DanpungCpLaneSet.maneuverLink(msg);
+                Object stamp = captureManeuverDispatchStamp();
+                long now = nowMs();
+                for (int i = 0; i < candidates.size(); i++) {
+                    Integer compId = candidates.get(i);
+                    Object group = am.get(compId);
+                    Object parsed = group instanceof Map ? ((Map<?, ?>) group).get(Integer.valueOf(msgIndex)) : null;
+                    noteLaneLink(parsed, linked);
+                    if (stamp != null) DanpungCpStandard.recordManeuverStamp(parsed, stamp);
+                    PendingManeuver p = WAITING.get(compId);
+                    if (p == null || p.owner.get() != u) continue;
+                    if (p.scope != guidanceScope || guidanceDisabled) {
+                        WAITING.remove(compId);
+                        continue;
+                    }
+                    // Non-matching maneuver index must never consume or delete the active waiting entry.
+                    if (p.index != msgIndex) continue;
+                    if (isPendingExpired(now, p.latestAtMs)) {
+                        WAITING.remove(compId);
+                        Object liveRoute = al.get(compId);
+                        if (liveRoute != null && liveRoute == p.route.get()) {
+                            try {
+                                if (integer(liveRoute, "aR") != 0) needRefresh = true;
+                            } catch (Throwable ignored) { }
+                        }
+                        continue;
+                    }
+                    Object liveRoute = al.get(compId);
+                    if (liveRoute == null || liveRoute != p.route.get()) continue;
+                    int routeState;
+                    Object bdObj;
+                    try {
+                        routeState = integer(liveRoute, "aR");
+                        bdObj = field(liveRoute, "bd");
+                    } catch (Throwable ignored) {
+                        continue;
+                    }
+                    if (routeState == 0 || !(bdObj instanceof int[])) continue;
+                    int[] bd = (int[]) bdObj;
+                    if (bd.length == 0 || bd[0] != msgIndex) continue;
+                    Object compAmObj = am.get(compId);
+                    if (!(compAmObj instanceof Map)) continue;
+                    if (((Map<?, ?>) compAmObj).get(Integer.valueOf(msgIndex)) == null) continue;
+
+                    WAITING.remove(compId);
+                    if (ready == null) ready = new ArrayList<Object[]>();
+                    ready.add(new Object[]{
+                            compId, liveRoute, p.scope, p.routeToken,
+                            Long.valueOf(p.latestAtMs), Integer.valueOf(msgIndex)
+                    });
+                }
+            }
+            if (needRefresh) requestRouteRefresh(u);
+            if (ready == null) return;
+            for (int i = 0; i < ready.size(); i++) {
+                Object[] item = ready.get(i);
+                Integer compId = (Integer) item[0];
+                Object liveRoute = item[1];
+                Object itemScope = item[2];
+                Object itemToken = item[3];
+                long itemAtMs = ((Long) item[4]).longValue();
+                int itemIndex = ((Integer) item[5]).intValue();
+                if (!isRouteTokenValid(u, itemToken)) continue;
+                boolean ok = false;
+                boolean lateExpired = false;
+                synchronized (DanpungCpTurn.class) {
+                    if (guidanceAllowed() && itemScope == guidanceScope
+                            && (current == null || current.scope != guidanceScope
+                                    || owner == null || owner.get() == null || owner.get() == u)) {
+                        if (isPendingExpired(nowMs(), itemAtMs)) {
+                            lateExpired = true;
+                        } else {
+                            try {
+                                Object alObj = field(u, "Al");
+                                if (alObj instanceof Map && ((Map<?, ?>) alObj).get(compId) == liveRoute
+                                        && integer(liveRoute, "aR") != 0) {
+                                    Object bdObj = field(liveRoute, "bd");
+                                    if (bdObj instanceof int[] && ((int[]) bdObj).length > 0
+                                            && ((int[]) bdObj)[0] == itemIndex) {
+                                        RouteDistanceStamp stamp = LAST_DIST.get(compId);
+                                        if (stamp != null && stamp.owner.get() == u && stamp.route.get() == liveRoute
+                                                && stamp.scope == itemScope && sameToken(stamp.token, itemToken)
+                                                && stamp.index == itemIndex && stamp.verifiedMeters >= 0
+                                                && (stamp.projectedKind == 5 || !stamp.displayConsistent)) {
+                                            DanpungCpStandard.noteStampDisplayOverride(liveRoute, stamp.verifiedMeters);
+                                        }
+                                        ok = true;
+                                    }
+                                }
+                            } catch (Throwable ignored) { }
+                        }
+                    }
+                }
+                if (lateExpired) {
+                    requestRouteRefresh(u);
+                    continue;
+                }
+                if (!ok) continue;
+                try {
+                    Method m = u.getClass().getDeclaredMethod("a", Integer.class, Object.class);
+                    m.setAccessible(true);
+                    m.invoke(u, compId, liveRoute);
+                } catch (Throwable ignored) { }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            clearManeuverMessageToken(u, msg);
+        }
+    }
+
+    static synchronized void resetForTest() {
+        clearRouteMessageToken(null, null);
+        owner = null; current = null; stepLast = null; decisionLast = null;
+        guidanceDisabled = false; guidanceScope = new Object();
+        clockForTest = null;
+        WAITING.clear();
+        LAST_DIST.clear();
+        APPROVED_INDEX.clear();
+        DanpungCpStandard.clearAllProgress();
+        DanpungStandard.resetHold();
+    }
+}

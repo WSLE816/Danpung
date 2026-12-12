@@ -1,0 +1,37 @@
+{
+  "sha256": "de9426fb56f2159f1ec38e92c87d33e6711ba993892593d58c207c3a0b12514a",
+  "no_tap_sha256": "443bd38568bc06ad173939526c1bd5b58f6373fbb758bc516f7902695cea127f",
+  "groups": [
+    {
+      "stock": "eff8c509b0534950b5e7eeac9e4505e3ab92eb5e4cace27371c254281baa2840",
+      "output": "de9426fb56f2159f1ec38e92c87d33e6711ba993892593d58c207c3a0b12514a",
+      "systems": [
+        "neev/kor/260902",
+        "ax1/kor/260902",
+        "nx4/kor/260902"
+      ]
+    },
+    {
+      "stock": "751e712935c01844ac34a89e2cdb615810b33b9e9a4e83d33396d31458bb5021",
+      "output": "39919fbf4efe68dad26e2641ad7393e2d4c50d3d553777f6dda7c0ea7d81a1ca",
+      "systems": [
+        "ceev/kor/260902"
+      ]
+    },
+    {
+      "stock": "471012b41c7eed0116e2dd881c99fd9cfbb63204bc13dcc6097d6cafdc1e546b",
+      "output": "b3ac8e9851db47c27b373b7f5c74c1356acd3f0157c1174019e212818fbf081d",
+      "systems": [
+        "neev/kor/261103"
+      ]
+    },
+    {
+      "stock": "c966fad8f6eda15dabf8a6544357f7381b3a0d80e190fc33f6de6c70774d0ea4",
+      "output": "694ea64b8cf9f52ffc95dec42da3e4562578408f98e15f5d491f71848fe689bb",
+      "systems": [
+        "ax1/kor/261103",
+        "nx4/kor/261103"
+      ]
+    }
+  ]
+}

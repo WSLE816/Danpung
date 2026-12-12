@@ -1,0 +1,170 @@
+{
+  "file": "/system/lib/libiap2session.so",
+  "stages": [
+    {
+      "id": "stock",
+      "size": 214252,
+      "md5": "fc7cb675b46a44bd893a1edc054c5e71",
+      "sha256": "910d59d4c1e892f0955e6033bbb45f6caf1ea24aa404d2371ef4178d5c1617e2"
+    },
+    {
+      "id": "danpung.iap2_theme_lane_span",
+      "requires": "stock",
+      "size": 223728,
+      "md5": "61a1071f97671800a503d8962fa00a22",
+      "sha256": "24a3bd1306adb9bc6313859b1e2694a58ddd6ede60da2de08a98db2c08bfbea2"
+    },
+    {
+      "id": "danpung.iap2_theme_climate_pair_r5",
+      "requires": "stock",
+      "size": 223792,
+      "md5": "a2a52f9d9a7cb5bc360e12564b8ccf3a",
+      "sha256": "a404ab6ef048d145c590afdfda01cfad363b42279257021f2576a12801802402"
+    },
+    {
+      "id": "danpung.iap2_micro_abi_v2",
+      "requires": "stock",
+      "size": 221864,
+      "md5": "277127eddab5ce763a9fabceb527edd3",
+      "sha256": "52a66cdb3416924264c359d564c8fa876324efff2efd9e2884972835e63399ef",
+      "windows_sha256": "7ba7eecf35b674203a8bddcbc93434b9bc8c8c1a3bd9d0fab00eac4588f96852"
+    }
+  ],
+  "sites": [
+    {
+      "id": "iap2.value.0x11678",
+      "file_off": "0x11678",
+      "len": 4,
+      "kind": "insn-replace",
+      "role": "theme wireless value hook: b.w theme_value at iAP2ControlIden_WirelessGetPointer",
+      "window": {
+        "off": "0x11670",
+        "len": 24,
+        "md5_before": "46a21ce84eb545521b1bae859409118d",
+        "md5_after": "c88e014e995d3a7c2340dae1c5250026",
+        "before_stage": "stock",
+        "after_stage": "danpung.iap2_theme_climate_pair_r5"
+      }
+    },
+    {
+      "id": "iap2.group.0x11940",
+      "file_off": "0x11940",
+      "len": 4,
+      "kind": "insn-replace",
+      "role": "theme wireless group hook: b.w theme_group at iAP2ControlIden_GetGroupCbPointer",
+      "window": {
+        "off": "0x11938",
+        "len": 24,
+        "md5_before": "85d972d7c0891e9a721bbf7053f3c5a3",
+        "md5_after": "9d3e463e058c8ed64cdf5a98808bb73f",
+        "before_stage": "stock",
+        "after_stage": "danpung.iap2_theme_climate_pair_r5"
+      }
+    },
+    {
+      "id": "iap2.features.0x1d9e0",
+      "file_off": "0x1d9e0",
+      "len": 4,
+      "kind": "insn-replace",
+      "role": "theme feature-80 recheck hook: b.w theme_features at _Z31iAP2ControlInfo_FeaturesSetDonettPv",
+      "window": {
+        "off": "0x1d9d8",
+        "len": 24,
+        "md5_before": "285f4f9439fa5013f5dac0f581b04abf",
+        "md5_after": "0dff2b28ed2cbfa3e3cce0b165a54c03",
+        "before_stage": "stock",
+        "after_stage": "danpung.iap2_theme_climate_pair_r5"
+      }
+    },
+    {
+      "id": "iap2.lane_getptr.0x23690",
+      "file_off": "0x23690",
+      "len": 2,
+      "kind": "insn-replace",
+      "role": "0x5204 lane guidance raw BLOB pass-through: replace GetPointer lookup with movs r0, #0",
+      "window": {
+        "off": "0x23688",
+        "len": 24,
+        "md5_before": "99312eb618a0e2e10a3420f9a42454c2",
+        "md5_after": "cc8206147369a0d00b3d7c0d2ac83a8d",
+        "before_stage": "stock",
+        "after_stage": "danpung.iap2_theme_climate_pair_r5"
+      }
+    },
+    {
+      "id": "iap2.feat80_cnt.0x2f5a4",
+      "file_off": "0x2f5a4",
+      "len": 1,
+      "kind": "data-patch",
+      "role": "iAP2CtlMsgList feature 80 message count (3 -> 2 for CarPlayStartSession 0x4300/0x4301)",
+      "window": {
+        "off": "0x2f59c",
+        "len": 16,
+        "md5_before": "1b1ea15d7dd2302e95afb4c9385ab242",
+        "md5_after": "18b5c221106c1988bce87aa1c36b7bde",
+        "before_stage": "stock",
+        "after_stage": "danpung.iap2_theme_climate_pair_r5"
+      }
+    },
+    {
+      "id": "iap2.appdisc.0x2fe24",
+      "file_off": "0x2fe24",
+      "len": 17,
+      "kind": "data-patch",
+      "role": "repurpose feature-80 AppDiscovery rows to CarPlayStartSession 0x4301 TX / 0x4300 RX",
+      "window": {
+        "off": "0x2fe20",
+        "len": 32,
+        "md5_before": "f037cf837a9e4981c023f2fe4f109331",
+        "md5_after": "bd43814302d9eb65bbd4e3b1778b3f4e",
+        "before_stage": "stock",
+        "after_stage": "danpung.iap2_theme_climate_pair_r5"
+      }
+    },
+    {
+      "id": "iap2.dispatch_5204.0x30c80",
+      "file_off": "0x30c80",
+      "len": 16,
+      "kind": "data-patch",
+      "role": "iAP2CtlHandleMsgFuncList 0x5204 message id and relocated producer span wrapper lane_guidance_notify",
+      "window": {
+        "off": "0x30c7c",
+        "len": 24,
+        "md5_before": "9eec6ea98e9a3aed6931d92ece9df1d7",
+        "md5_after": "b7cd80b4dced2a2cde94646089c664f3",
+        "before_stage": "stock",
+        "after_stage": "danpung.iap2_theme_climate_pair_r5"
+      }
+    },
+    {
+      "id": "iap2.dispatch_4300.0x30d88",
+      "file_off": "0x30d88",
+      "len": 16,
+      "kind": "data-patch",
+      "role": "iAP2CtlHandleMsgFuncList row 44 repurposed to 0x4300 and relocated theme_notify handler",
+      "window": {
+        "off": "0x30d84",
+        "len": 24,
+        "md5_before": "0526bada1319070009ac9640a58f0443",
+        "md5_after": "b6411f18e7908c73f88c40923f383d7a",
+        "before_stage": "stock",
+        "after_stage": "danpung.iap2_theme_climate_pair_r5"
+      }
+    },
+    {
+      "id": "iap2.lane_params.0x33b7c",
+      "file_off": "0x33b7c",
+      "len": 73,
+      "kind": "data-patch",
+      "role": "iAP2LaneGuidanceInformationList rows 0..3 changed to BLOB (0x0b) for lossless 0x5204 forwarding",
+      "window": {
+        "off": "0x33b78",
+        "len": 96,
+        "md5_before": "468f9966460ce944e2597bcdcad90213",
+        "md5_after": "e66cea0b70380cc24099ed655ed715a0",
+        "before_stage": "stock",
+        "after_stage": "danpung.iap2_theme_climate_pair_r5"
+      }
+    }
+  ]
+}

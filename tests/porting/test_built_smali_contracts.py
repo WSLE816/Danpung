@@ -1,0 +1,164 @@
+"""릴리스와 같은 Java → DEX035 → smali 빌드의 결정론·클래스·포터 계약을 검사한다."""
+import hashlib
+import json
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools.build import (SMALI_STAGES, built_smali_dir, compile_smali, publish_smali,
+                         published_smali_tree, smali_sources)
+
+
+def fields(path):
+    pattern = r"^\.field\b[^\n]*\b(\w+):[IJ]\s*=\s*(-?0x[0-9a-fA-F]+|-?\d+)L?\s*$"
+    return {name: int(value, 0) for name, value in re.findall(pattern, path.read_text(encoding="utf-8"), re.M)}
+
+
+class BuiltSmaliContractsTest(unittest.TestCase):
+    def test_dlanes_bridge_and_retired_hooks(self):
+        lanes = built_smali_dir("kr-lanes") / "kr/danpung"
+        bridge = (lanes / "dnative/DLanesBridge.smali").read_text(encoding="utf-8")
+        native = re.findall(r"^\.method private static native (\S+)$", bridge, re.M)
+        self.assertCountEqual(native, ["nativeAbiVersion()I", "nativeEncodeLane([BIIII)Z",
+                                       "nativeRecolourFrame([BIIZ[B)I", "nativeAaStepHint(III)I"])
+        self.assertTrue((lanes / "dnative/DLanesCodec.smali").is_file())
+        owner = built_smali_dir("kr-projection-owner") / "com/ev6/cpwl/DanpungProjectionOwner.smali"
+        self.assertNotIn("persist.danpung.cp.skip_usb_reset", owner.read_text(encoding="utf-8"))
+
+        profile = ROOT / "profiles/hyundai/neev/kor/260902"
+        methods = json.loads((profile / "managed-methods.json").read_bytes())["HKMC_GPM"]
+        anchors = json.loads((profile / "chain-specs/lanes-anchors.json").read_bytes())
+        self.assertNotIn("lanes.gpm-sendLanes", {m["id"] for m in methods})
+        self.assertNotIn("lanes.gpm-sendLanes", anchors["anchors"]["HKMC_GPM"])
+        bt = json.loads((ROOT / "src/kr-bluetooth/hooks.json").read_bytes())["hooks"]
+        self.assertFalse({"bt.relisten-spp-connect", "bt.relisten-spp-disconnect"} & {h["id"] for h in bt})
+        self.assertIn("bt.relisten-ended-listener", {h["id"] for h in bt})
+
+    def test_source_update_and_republish_after_corruption(self):
+        # 작은 합성 영수증으로 캐시/재시도 경로를 재현한다. 실제 DEX·smali 동치는 아래에서 검사한다.
+        def publish(repo, filename):
+            with tempfile.TemporaryDirectory(dir=repo / "build") as temp:
+                work = Path(temp)
+                (work / "stubs").mkdir()
+                for name in ("oem-signatures.jar", "oem-signatures-provenance.json"):
+                    (work / "stubs" / name).write_bytes(b"pinned input")
+                receipts = {}
+                for mod, stage in SMALI_STAGES.items():
+                    tree = work / stage
+                    (tree / "smali").mkdir(parents=True)
+                    (tree / "dex").mkdir()
+                    bytecode = (repo / "src" / mod / filename).read_bytes()
+                    fingerprint = hashlib.sha256(bytecode).hexdigest()
+                    (tree / "smali/Test.smali").write_bytes(bytecode)
+                    (tree / "dex/classes.dex").write_bytes(bytecode)
+                    receipt = {"pass": True, "program_classes": ["LTest;"], "dex_sha256": fingerprint,
+                               "source_sha256": {filename: fingerprint}, "smali_sha256": {"Test.smali": fingerprint}}
+                    (tree / "compile-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+                    receipts[mod] = receipt
+                return publish_smali(work, receipts, repo)
+
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as temp:
+            repo = Path(temp)
+            (repo / "build/generated-smali").mkdir(parents=True)
+            for module in SMALI_STAGES:
+                (repo / "src" / module).mkdir(parents=True)
+                (repo / "src" / module / "Test.java").write_bytes(b"first")
+            before = publish(repo, "Test.java")
+            mod = "kr-lanes"
+            stage = Path(SMALI_STAGES[mod])
+            (repo / "src" / mod / "Test.java").write_bytes(b"second")
+            with self.assertRaisesRegex(ValueError, "Java"):
+                built_smali_dir(mod, repo, chain_out=before)
+            self.assertTrue((published_smali_tree(repo, verify=False) / "stubs/oem-signatures.jar").is_file())
+            after = publish(repo, "Test.java")
+            self.assertNotEqual(before, after)
+            smali = after / stage / "smali/Test.smali"
+            smali.write_bytes(b"changed")
+            receipt = after / stage / "compile-receipt.json"
+            data = json.loads(receipt.read_bytes())
+            data["smali_sha256"]["Test.smali"] = hashlib.sha256(smali.read_bytes()).hexdigest()
+            receipt.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "CURRENT"):
+                published_smali_tree(repo)
+            fixed = publish(repo, "Test.java")
+            self.assertNotEqual(fixed, after)
+            (fixed / stage / "dex/classes.dex").unlink()
+            with self.assertRaises(FileNotFoundError):
+                built_smali_dir(mod, repo, chain_out=fixed)
+            restored = publish(repo, "Test.java")
+            self.assertEqual((restored / stage / "dex/classes.dex").read_bytes(), b"second")
+            self.assertEqual(publish(repo, "Test.java"), restored)
+
+    def test_fresh_compile_reproduces_every_class(self):
+        # 첫 번째는 실제 소비자가 읽는 산출물, 두 번째는 빈 디렉터리에서 독립 컴파일한다.
+        first = {mod: built_smali_dir(mod) for mod in SMALI_STAGES}
+        base = ROOT / "build"
+        base.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=base) as tmp:
+            second = Path(tmp)
+            compile_smali(second, None)
+            for mod, directory in first.items():
+                with self.subTest(module=mod):
+                    rebuilt = built_smali_dir(mod, chain_out=second)
+                    files = {p.relative_to(directory) for p in directory.rglob("*.smali")}
+                    self.assertEqual(files, {p.relative_to(rebuilt) for p in rebuilt.rglob("*.smali")})
+                    for rel in files:
+                        self.assertEqual((directory / rel).read_bytes(), (rebuilt / rel).read_bytes(), str(rel))
+                    self.assertEqual((directory.parent / "dex/classes.dex").read_bytes(),
+                                     (rebuilt.parent / "dex/classes.dex").read_bytes())
+
+    def test_class_inventory_and_porter_resource_range(self):
+        from toolchain.chain.common import dex_classes
+
+        forbidden = re.compile(r"(?im)^\s*(?:const(?:/\w+)?\s+\w+,\s*0x7f[0-9a-f]{6}|"
+                               r"const/high16\s+\w+,\s*0x7f[0-9a-f]{2,6})\b")
+        declaration = re.compile(r"^(?:(?:public|final|abstract)\s+)*(?:class|interface|enum)\s+(\w+)", re.M)
+        for mod in SMALI_STAGES:
+            with self.subTest(module=mod):
+                directory = built_smali_dir(mod)
+                classes = set()
+                for path in directory.rglob("*.smali"):
+                    raw = path.read_bytes()
+                    self.assertNotIn(b"\r", raw, str(path))
+                    self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), str(path))
+                    body = raw.decode("utf-8")
+                    name = path.relative_to(directory).with_suffix("").as_posix()
+                    self.assertRegex(body, rf"(?m)^\.class (?:[^ \n]+ )*L{re.escape(name)};$")
+                    self.assertNotRegex(body, forbidden, str(path))
+                    classes.add("L" + name + ";")
+                self.assertEqual(classes, dex_classes((directory.parent / "dex/classes.dex").read_bytes()))
+                expected = set()
+                for src in smali_sources(mod):
+                    java = src.read_text(encoding="utf-8")
+                    package = re.search(r"^package\s+([\w.]+);", java, re.M)[1].replace(".", "/")
+                    expected.update(f"L{package}/{name};" for name in declaration.findall(java))
+                self.assertEqual({cls for cls in classes if "$" not in cls}, expected)
+
+    def test_dcc4_and_layout_contracts(self):
+        lanes = built_smali_dir("kr-lanes") / "kr/danpung"
+        cpc = built_smali_dir("kr-projection-owner") / "kr/danpung/cpc"
+        contracts = ("REPLY_WORDS", "LAST_OP", "MOVING_OPS", "STEER_HEAT", "STEER_MAX", "SET_STEER_HEAT")
+        for compiled, src, names in (
+            (lanes, "src/kr-lanes/DanpungAaClimateClient.java", contracts),
+            (cpc, "src/kr-cpclimate/java/kr/danpung/cpc/AaClimateMap.java", contracts),
+            (lanes, "src/kr-lanes/DanpungCcProto.java",
+             ("PAIR_UNITS", "PAIR_IGNITION", "MAX_LAYOUT_CONTROLS", "MAX_SPEC_LENGTH", "FLAG_FAN_COMPACT")),
+        ):
+            source = ROOT / src
+            actual = fields(compiled / source.with_suffix(".smali").name)
+            java = source.read_text(encoding="utf-8")
+            for name in names:
+                with self.subTest(source=src, field=name):
+                    match = re.search(rf"\b{name}\s*=\s*(-?0x[0-9a-fA-F]+|-?\d+)L?\b", java)
+                    self.assertIsNotNone(match)
+                    self.assertEqual(actual[name], int(match[1], 0))
+        self.assertEqual(fields(lanes / "DanpungCcProto.smali")["ALL"], (1 << 18) - 1)
+        self.assertIn("evaluateHealthGuard", (cpc / "CpLayoutDiag.smali").read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

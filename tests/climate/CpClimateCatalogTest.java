@@ -1,0 +1,357 @@
+package kr.danpung.cpc;
+
+import java.util.*;
+
+/**
+ * Exercise the service, read, registration, update and write views of one negotiated layout. The car's values come
+ * from DCore (DCL1 words through DCoreCpMap.readings); the equipment mask and steps are DCore's caps_mask.
+ */
+final class CpClimateCatalogTest {
+    private static final VsChannel.Log QUIET=new VsChannel.Log() { public void log(String text) {} };
+    private static void check(boolean truth,String why) { if (!truth) throw new AssertionError(why); }
+    private static Map<?,?> request(VehicleState state,String command,Object values) {
+        byte[] wire=VehicleState.wrap(VehicleState.dict("command",command,"transactionID",1L,"values",values));
+        Map<?,?> outer=(Map<?,?>)OpackCodec.decode(state.handle(0,wire).get(0).message);
+        return (Map<?,?>)OpackCodec.decode((byte[])outer.get("pluginData"));
+    }
+    private static Set<Long> iids(VehicleState state) {
+        Map<?,?> reply=(Map<?,?>)request(state,"configRequest",Collections.emptyList()).get("values");
+        Set<Long> result=new HashSet<Long>();
+        for (Object a:(List<?>)reply.get("accessories")) {
+            for(Object s:(List<?>)((Map<?,?>)a).get("services")) {
+                result.add((Long)((Map<?,?>)s).get("iid"));
+                for(Object c:(List<?>)((Map<?,?>)s).get("characteristics"))
+                    result.add((Long)((Map<?,?>)c).get("iid"));
+            }
+        }
+        return result;
+    }
+    private static Map<Long,Object> map(Object... pairs) {
+        Map<Long,Object> m=new LinkedHashMap<Long,Object>();
+        for (int i=0;i<pairs.length;i+=2) m.put(((Number)pairs[i]).longValue(),pairs[i+1]);
+        return m;
+    }
+
+    /** DCC4 status 0 words with nothing read (DCore's reply before any DATC/BCM value). */
+    private static int[] words() {
+        int[] w=new int[AaClimateMap.REPLY_WORDS];
+        Arrays.fill(w,-1);
+        w[0]=0; w[7]=1; w[AaClimateMap.OPERABLE]=0; w[AaClimateMap.AMBIENT_HALF_C]=AaClimateMap.AMBIENT_UNKNOWN;
+        w[AaClimateMap.SEAT_CAPS]=0; w[AaClimateMap.STEER_MAX]=0;
+        return w;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<Long,Object> notification(List<VehicleState.Out> frames) {
+        check(frames.size()==1 && frames.get(0).lane==VehicleState.HIGH,"exactly one high-priority update");
+        Map<?,?> outer=(Map<?,?>)OpackCodec.decode(frames.get(0).message);
+        Map<?,?> body=(Map<?,?>)OpackCodec.decode((byte[])outer.get("pluginData"));
+        check("updateNotify".equals(body.get("command")),"update command");
+        return (Map<Long,Object>)body.get("values");
+    }
+
+    private static void seatReports() throws Exception {
+        java.io.File oldClimate=DanpungClimate.activeClimateFlag,oldTheme=DanpungClimate.activeThemeFlag;
+        java.io.File flag=java.io.File.createTempFile("climate",".flag");
+        String key="persist.danpung.cp.theme", climate=DanpungClimate.PROP_ON;
+        String oldOn=android.os.SystemProperties.get(climate), oldEnabled=android.os.SystemProperties.get(key);
+        try {
+            DanpungClimate.activeClimateFlag=DanpungClimate.activeThemeFlag=flag;
+            android.os.SystemProperties.set(climate,"1");
+            android.os.SystemProperties.set(key,"1");
+            final List<String> lines=new ArrayList<String>();
+            VsChannel.Log log=new VsChannel.Log(){public void log(String text){lines.add(text);}};
+            VehicleState state=new VehicleState(log,true,false,CpClimateCatalog.ALL);
+            final List<Long> commands=new ArrayList<Long>();
+            state.car=new VehicleState.Car(){
+                public void phoneWrote(VehicleState session,Map<Long,Object> written,Map<Long,Object> now){
+                    commands.addAll(written.keySet());
+                }
+            };
+            VsChannel[] lanes=new VsChannel[2];
+            lanes[0]=new VsChannel(0,flag,log,new VehicleState[]{state},lanes);
+            lanes[1]=new VsChannel(1,flag,log,lanes[0].state,lanes);
+            for(long[] pair : VehicleState.LEVELLED) {
+                if(pair[0]==VehicleState.FAN_LEVEL) continue;
+                long level=pair[0],on=pair[1];
+                request(state,"registerRequest",Arrays.asList(level,on));
+                for(long n : new long[]{3,2,1,0}) {
+                    byte[] write=VehicleState.wrap(VehicleState.dict("command","writeRequest","transactionID",1L,
+                            "values",VehicleState.dict(level,n)));
+                    check(state.handle(0,write).size()==1,"acknowledge only until the car reports");
+                    Map<Long,Object> measured=new LinkedHashMap<Long,Object>();
+                    measured.put(level,n);measured.put(on,n>0);
+                    Map<Long,Object> expected=level==1042L || level==1046L ? Collections.singletonMap(level,(Object)n) : measured;
+                    check(notification(state.fromCar(measured)).equals(expected),"confirmed advertised seat values "+level);
+                    check(state.fromCar(measured).isEmpty(),"stable report suppressed");
+                }
+            }
+            check(commands.size()==24,"six independent actuator pairs");
+            java.nio.file.Path directory=java.nio.file.Files.createTempDirectory("seat-snapshot");
+            try {
+                state.sessionGen=71;
+                state.seatSnapshot=SeatSnapshot.begin(directory.toFile(),state);
+                request(state,"registerRequest",Arrays.asList(1042L,1043L));
+                byte[] high=VehicleState.wrap(VehicleState.dict("command","registerRequest","transactionID",1L,
+                        "values",Arrays.asList(1042L,1046L,571L)));
+                state.handle(1,high);
+                // DCore가 보고한 앞좌석(열선 0, 통풍 0 → 3) 값. 레거시 원시값(raw)은 더 이상 없다.
+                Map<Long,Object> measured=map(1026L,0L,1027L,false,1042L,0L,1043L,false);
+                request(state,"writeRequest",VehicleState.dict(1042L,3L));
+                check(state.fromCar(measured).isEmpty(),"pre-actuation OFF must not consume pending fan report");
+                measured=map(1026L,0L,1027L,false,1042L,3L,1043L,true);
+                List<VehicleState.Out> update=state.fromCar(measured);
+                check(Long.valueOf(3).equals(notification(update).get(1042L)),"first confirmed high");
+                lanes[0].deliver(state,update);
+                checkSavedState(directory,state);
+            } finally {
+                for (java.io.File item: directory.toFile().listFiles()) java.nio.file.Files.delete(item.toPath());
+                java.nio.file.Files.delete(directory);
+            }
+            VehicleState one=new VehicleState(log,true,false,1<<20);
+            request(one,"registerRequest",Arrays.asList(1042L,1046L));
+            Map<Long,Object> sample=new LinkedHashMap<Long,Object>();sample.put(1042L,2L);sample.put(1043L,true);
+            List<VehicleState.Out> frames=one.fromCar(sample);
+            check(notification(frames).equals(Collections.singletonMap(1042L,2L)),"only subscribed fan level");
+            lanes[0].deliver(one,frames);
+            check(lines.contains("VS notify lane=-1 ok=0 1042=2"),"actual failed transmission");
+            check(notification(one.fromCar(sample)).size()==1,"resend current sensor reading on delivery failure");
+            java.lang.reflect.Field writer=VsChannel.class.getDeclaredField("writer");
+            writer.setAccessible(true);
+            java.io.ByteArrayOutputStream sink=new java.io.ByteArrayOutputStream();
+            java.net.Socket socket=new java.net.Socket();
+            lanes[0].current=socket;
+            writer.set(lanes[0],new VsChannel.Writer(socket,sink,new ChaChaPoly(new byte[32],new byte[32]),one));
+            lanes[0].deliver(one,frames);
+            check(lines.contains("VS notify lane=0 ok=1 1042=2") && sink.size()>0,"successful encrypted fallback");
+            int bytes=sink.size();
+            lanes[0].deliver(state,frames);
+            check(sink.size()==bytes,"no stale generation notification");
+            socket.close();
+        } finally {
+            DanpungClimate.activeClimateFlag=oldClimate;DanpungClimate.activeThemeFlag=oldTheme;
+            android.os.SystemProperties.set(climate,oldOn);android.os.SystemProperties.set(key,oldEnabled);
+            java.nio.file.Files.delete(flag.toPath());
+        }
+    }
+
+    private static void checkSavedState(java.nio.file.Path directory,VehicleState state) throws Exception {
+        java.nio.file.Path current=directory.resolve(SeatSnapshot.FILE);
+        if (!directory.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            check(!java.nio.file.Files.exists(current),"no publication when 0600 cannot be set");
+            return;
+        }
+        String data=new String(java.nio.file.Files.readAllBytes(current),"US-ASCII");
+        check(data.contains("gen=71\n") && data.contains("sub0=256\n") && data.contains("sub1=5376\n")
+                && data.contains("write=1042,3,1\n") && data.contains("tx=-1,0,1\n")
+                && data.contains("max=3,3,3,3,3,3,2\n") && data.contains("raw=-1,-1,-1,-1,-1\n")
+                && data.contains("level=-1,-1,-1,-1,-1,-1,-1\n"),"numeric seat snapshot (DCore owns raw readings) "+data);
+        for(String line:data.split("\n")) check(line.matches("[a-z0-9]+=[0-9,-]+"),"numeric allowlist");
+        check("rw-------".equals(java.nio.file.attribute.PosixFilePermissions.toString(
+                    java.nio.file.Files.getPosixFilePermissions(current))),"private seat mode");
+        state.sessionGen=72;
+        SeatSnapshot next=SeatSnapshot.begin(directory.toFile(),state);
+        state.seatSnapshot.delivery(0,SeatSnapshot.sentValues(Collections.<Object,Object>emptyMap()));
+        check(data.equals(new String(java.nio.file.Files.readAllBytes(directory.resolve(SeatSnapshot.FILE+".prev")),"US-ASCII"))
+                && new String(java.nio.file.Files.readAllBytes(current),"US-ASCII").contains("gen=72\n"),
+                "stale session cannot replace current or previous");
+        java.nio.file.Path temp=directory.resolve(SeatSnapshot.FILE+".tmp");
+        java.nio.file.Path target=directory.resolve("foreign");
+        java.nio.file.Files.write(target,new byte[]{7});
+        java.nio.file.Files.createSymbolicLink(temp,target);
+        next.write(1042L,2L);
+        check(Arrays.equals(new byte[]{7},java.nio.file.Files.readAllBytes(target))
+                && java.nio.file.Files.isSymbolicLink(temp),"temporary symlink refused");
+        java.nio.file.Files.delete(temp);
+        java.nio.file.Files.delete(target);
+        java.nio.file.Files.delete(current);
+        java.nio.file.Files.createSymbolicLink(current,target);
+        next.write(1042L,1L);
+        check(java.nio.file.Files.isSymbolicLink(current) && !java.nio.file.Files.exists(target),"dangling final symlink refused");
+        java.nio.file.Path foreign=java.nio.file.Files.createDirectory(directory.resolve("foreign-dir"));
+        java.nio.file.Path link=java.nio.file.Files.createSymbolicLink(directory.resolve("files"),foreign);
+        SeatSnapshot.begin(link.toFile(),state);
+        check(foreign.toFile().list().length==0,"never follow a linked app files directory");
+        java.nio.file.Files.delete(link);
+        java.nio.file.Files.delete(foreign);
+    }
+
+    private static void cabinOff() {
+        List<Long> power = Arrays.asList(519L, 564L, 533L, 567L);
+        List<Long> targets = Arrays.asList(520L, 534L);
+        // DCore: HVAC 상태 확인(OPERABLE bit 28) + OFF(bit 29 없음), Driver Only 0, 송풍 미판독.
+        int[] offWords = words();
+        offWords[AaClimateMap.DRIVER_ONLY] = 0;
+        offWords[AaClimateMap.OPERABLE] = DCoreCpMap.HVAC_KNOWN_BIT;
+        Map<Long,Object> sample = DCoreCpMap.readings(offWords, CpClimateCatalog.ALL);
+        check(sample.equals(map(514L,false,519L,false,564L,false,533L,false,567L,false)), "DCL1 OFF readings "+sample);
+        for (int[] syncCase : new int[][] {{0}, {-1}}) {
+            offWords[AaClimateMap.SYNC] = syncCase[0];
+            sample = DCoreCpMap.readings(offWords, CpClimateCatalog.ALL);
+            VehicleState state = new VehicleState(QUIET,true,false,CpClimateCatalog.ALL);
+            request(state,"registerRequest",power);
+            Map<?,?> before=(Map<?,?>)request(state,"readRequest",targets).get("values");
+            Map<Long,Object> notified=notification(state.fromCar(sample));
+            for (long iid : power) check(Boolean.FALSE.equals(notified.get(iid)), "first OFF notifies "+iid);
+            check(before.equals(request(state,"readRequest",targets).get("values")), "OFF retains both targets");
+            state = new VehicleState(QUIET,true,false,CpClimateCatalog.ALL);
+            state.fromCar(sample);
+            for (Object value : ((Map<?,?>)request(state,"registerRequest",power).get("values")).values())
+                check(Boolean.FALSE.equals(value), "late subscriber sees OFF");
+            int[] on = words();
+            on[1] = 46; on[8] = 42; on[AaClimateMap.SYNC] = 0; on[AaClimateMap.DRIVER_ONLY] = 0;
+            on[AaClimateMap.OPERABLE] = DCoreCpMap.HVAC_KNOWN_BIT | DCoreCpMap.HVAC_ON_BIT;
+            state.fromCar(DCoreCpMap.readings(on, CpClimateCatalog.ALL));
+            Map<?,?> now=(Map<?,?>)request(state,"readRequest",targets).get("values");
+            check(Double.valueOf(23).equals(now.get(520L)) && Double.valueOf(21).equals(now.get(534L)),
+                    "targets restored from vehicle");
+            on[AaClimateMap.DRIVER_ONLY] = 1;
+            check(Boolean.FALSE.equals(DCoreCpMap.readings(on, CpClimateCatalog.ALL).get(533L)), "driver only");
+        }
+        // 전원 미판독(OPERABLE 상위 비트 없음·송풍 미판독): 전원 특성을 추정하지 않는다.
+        int[] unknownPower = words();
+        unknownPower[AaClimateMap.SYNC] = 0; unknownPower[AaClimateMap.DRIVER_ONLY] = 0;
+        for (int operable : new int[] {0, -1, 1 << AaClimateMap.SYNC_TOGGLE}) {
+            unknownPower[AaClimateMap.OPERABLE] = operable;
+            Map<Long,Object> unknownSample=DCoreCpMap.readings(unknownPower, CpClimateCatalog.ALL);
+            for(long iid:power) check(!unknownSample.containsKey(iid),"unknown power "+iid);
+        }
+        // 싱글존(조수석 장비 없음): DCore caps_mask에서 비트 4·6이 빠지면 조수석 특성은 선언·구독·판독되지 않는다.
+        VehicleState single=new VehicleState(QUIET,true,false,CpClimateCatalog.ALL & ~(1<<4 | 1<<6));
+        single.fromCar(DCoreCpMap.readings(offWords, CpClimateCatalog.ALL & ~(1<<4 | 1<<6)));
+        for(String op:Arrays.asList("registerRequest","readRequest"))
+            check(((Map<?,?>)request(single,op,Arrays.asList(533L,534L,567L)).get("errors")).size()==3,
+                    "single zone "+op);
+    }
+
+    private static void staleOffAfterWrite() throws Exception {
+        java.io.File oldClimate=DanpungClimate.activeClimateFlag, oldTheme=DanpungClimate.activeThemeFlag;
+        java.io.File flag=java.io.File.createTempFile("cabin", ".flag");
+        String climate=DanpungClimate.PROP_ON, theme="persist.danpung.cp.theme";
+        String oldOn=android.os.SystemProperties.get(climate), oldThemeOn=android.os.SystemProperties.get(theme);
+        try {
+            DanpungClimate.activeClimateFlag=DanpungClimate.activeThemeFlag=flag;
+            android.os.SystemProperties.set(climate,"1");
+            android.os.SystemProperties.set(theme,"1");
+            VehicleState s=new VehicleState(QUIET,true,false,CpClimateCatalog.ALL);
+            final List<Long> writes=new ArrayList<Long>();
+            s.car=new VehicleState.Car() {
+                public void phoneWrote(VehicleState state,Map<Long,Object> requested,Map<Long,Object> values) {
+                    writes.addAll(requested.keySet());
+                }
+            };
+            Map<Long,Object> stale=map(514L,false,519L,false,564L,false,533L,false,567L,false);
+            s.fromCar(stale);
+            request(s,"writeRequest",VehicleState.dict(533L,true));
+            check(writes.equals(Arrays.asList(533L)), "only phone command goes to DATC");
+            s.fromCar(stale);
+            Map<?,?> read=(Map<?,?>)request(s,"readRequest",Arrays.asList(519L,533L)).get("values");
+            check(Boolean.TRUE.equals(read.get(533L)) && Boolean.FALSE.equals(read.get(519L)),
+                    "pending passenger ON survives an older OFF reading");
+            check(writes.size()==1,"poll never sends a power command");
+        } finally {
+            DanpungClimate.activeClimateFlag=oldClimate; DanpungClimate.activeThemeFlag=oldTheme;
+            android.os.SystemProperties.set(climate,oldOn); android.os.SystemProperties.set(theme,oldThemeOn);
+            java.nio.file.Files.deleteIfExists(flag.toPath());
+        }
+    }
+
+    /** ClimateMap.commands의 533/567 파생 송풍 가드(DCoreCpMap.goals가 그대로 쓴다). */
+    private static void derivedFanGuard() {
+        Map<Long, Object> writePassOn = Collections.<Long, Object>singletonMap(ClimateMap.PASSENGER_ON, Boolean.TRUE);
+        Map<Long, Object> nowOff = map(ClimateMap.HVAC_ON, false, ClimateMap.DRIVER_ZONE_ON, false, ClimateMap.FAN_LEVEL, 0L);
+        List<ClimateMap.Command> cNull = ClimateMap.commands(writePassOn, Collections.<Long, Object>emptyMap(), 1, false, 127, true);
+        check(cNull.size() == 1 && cNull.get(0).kind == ClimateMap.FRONT && cNull.get(0).a == ClimateMap.FRONT_DRIVER_ONLY,
+                "missing HVAC_ON never synthesizes companion fan()");
+        List<ClimateMap.Command> cUndet = ClimateMap.commands(writePassOn, nowOff, 1, false, 127, false);
+        check(cUndet.size() == 1 && cUndet.get(0).kind == ClimateMap.FRONT,
+                "undetected Driver Only never synthesizes companion fan()");
+        List<ClimateMap.Command> cDet = ClimateMap.commands(writePassOn, nowOff, 1, false, 127, true);
+        check(cDet.size() == 2 && cDet.get(0).kind == ClimateMap.VR && cDet.get(0).a == 5
+                && cDet.get(1).kind == ClimateMap.FRONT && cDet.get(1).a == ClimateMap.FRONT_DRIVER_ONLY && cDet.get(1).b == 0,
+                "detected Driver Only + confirmed HVAC_ON=false synthesizes [fan(1), front(24,0)]");
+    }
+
+    /** 단위 미상(-1): 온도 쓰기는 만들지 않고 온도 외 조작은 유지한다(DCore로 가는 목표도 같다). */
+    private static void unknownUnit() {
+        List<ClimateMap.Command> tempBlocked = ClimateMap.commands(
+                Collections.<Long,Object>singletonMap(ClimateMap.DRIVER_TARGET, 21.0), Collections.<Long,Object>emptyMap(),
+                -1, false, 127, true);
+        List<ClimateMap.Command> acAllowed = ClimateMap.commands(
+                Collections.<Long,Object>singletonMap(ClimateMap.COMPRESSOR, Boolean.TRUE), Collections.<Long,Object>emptyMap(),
+                -1, false, 127, true);
+        check(tempBlocked.isEmpty() && acAllowed.size() == 1, "unknown unit withholds temp writes, keeps A/C");
+    }
+
+    static void run() throws Exception {
+        cabinOff();
+        staleOffAfterWrite();
+        seatReports();
+        VehicleState all=new VehicleState(QUIET,true,false,CpClimateCatalog.ALL);
+        List<Long> withdrawn=Arrays.asList(1043L,1047L);
+        check(!iids(all).contains(1043L) && !iids(all).contains(1047L),"front fans use measured level only");
+        for(String command:Arrays.asList("readRequest","registerRequest"))
+            check(((Map<?,?>)request(all,command,withdrawn).get("errors")).size()==2,"no stale on "+command);
+        Map<?,?> rejected=(Map<?,?>)request(all,"writeRequest",VehicleState.dict(1043L,true,1047L,false)).get("errors");
+        check(Long.valueOf(VehicleState.NO_VALUE).equals(rejected.get(1043L)) &&
+                Long.valueOf(VehicleState.NO_VALUE).equals(rejected.get(1047L)),"stale on writes rejected");
+        long[] c={515,516,517,520,534,564,567,525,528,530,538,541,545,549,559,1026,1030,
+                571,1034,1038,1042,1046};
+        for(int bit=0;bit<c.length;bit++) {
+            VehicleState s=new VehicleState(QUIET,false,false,1<<bit);
+            Set<Long> declared=iids(s);
+            for(int i=0;i<c.length;i++) check(declared.contains(c[i])==(i==bit),"selection "+bit+"/"+i);
+            check(declared.contains(770L),"unrelated style");
+        }
+        VehicleState compact=new VehicleState(QUIET,false,false,CpClimateCatalog.ALL & ~96);
+        check(iids(compact).contains(520L) && !iids(compact).contains(564L),"zone power independent of target");
+        List<Long> keys=Arrays.asList(564L,567L);
+        check(((Map<?,?>)request(compact,"registerRequest",keys).get("errors")).size()==2,"hidden register");
+        check(!compact.followed.contains(564L),"hidden subscriptions");
+        check(compact.fromCar(Collections.singletonMap(564L,(Object)true)).isEmpty(),"hidden notification");
+        check(((Map<?,?>)request(compact,"readRequest",keys).get("errors")).size()==2,"hidden read");
+        check(VehicleState.NO_VALUE==((Long)((Map<?,?>)request(compact,"writeRequest",
+                VehicleState.dict(564L,true)).get("errors")).get(564L)).longValue(),"hidden write");
+        VehicleState theme=new VehicleState(QUIET,false,true,0);
+        check(iids(theme).contains(770L)&&!iids(theme).contains(515L),"theme isolation");
+        // 장비 마스크와 단계 수는 DCore(d_climate)가 판정한다. 여기서는 게시·필터·단계 상한·명령 변환만 본다.
+        check(CpClimateCatalog.EQUIPMENT == 4166736 && (CpClimateCatalog.EQUIPMENT | CpClimateCatalog.BASE) == CpClimateCatalog.ALL
+                && (CpClimateCatalog.EQUIPMENT & CpClimateCatalog.BASE) == 0, "EQUIPMENT + BASE partition ALL");
+        for(int max=1;max<=2;max++) {
+            int steps=max==2 ? 1<<2 : 0;
+            check(CpClimateCatalog.levelMaximum(steps,571)==max,"wheel range");
+            int[] w=words(); w[AaClimateMap.STEER_MAX]=max; w[AaClimateMap.STEER_HEAT]=max;
+            check(Long.valueOf(max).equals(DCoreCpMap.readings(w,steps<<22).get(571L)),"wheel read");
+            for(int n=0;n<=max;n++) {
+                List<ClimateMap.Command> cmd=ClimateMap.commands(Collections.singletonMap(571L,(Object)(long)n),
+                        Collections.<Long,Object>emptyMap(),1,false,steps,true);
+                check(cmd.size()==1 && cmd.get(0).kind==ClimateMap.STEER && cmd.get(0).a==n,"wheel write");
+            }
+            VehicleState one=new VehicleState(QUIET,false,false,1<<17,steps);
+            Object err=((Map<?,?>)request(one,"writeRequest",VehicleState.dict(571L,(long)max+1)).get("errors")).get(571L);
+            check(Long.valueOf(VehicleState.NO_VALUE).equals(err),"wheel upper bound");
+        }
+        int[] w=words(); w[AaClimateMap.STEER_MAX]=0; w[AaClimateMap.STEER_HEAT]=0;
+        check(!DCoreCpMap.readings(w,0).containsKey(571L),"no wheel without STEER_MAX");
+        // 단계: 운전석 통풍 2단(1042), 조수석 통풍 3단(1046), 뒷좌석 왼쪽 열선 3단(1034) = steps 72.
+        int steps=72;
+        check(CpClimateCatalog.levelMaximum(steps,1042)==2 && CpClimateCatalog.levelMaximum(steps,1046)==3
+                && CpClimateCatalog.levelMaximum(steps,1034)==3 && CpClimateCatalog.levelMaximum(steps,1038)==2
+                && CpClimateCatalog.levelMaximum(steps,1026)==2 && CpClimateCatalog.levelMaximum(steps,520)==-1,
+                "levelMaximum per actuator");
+        w=words();
+        w[3]=0; w[4]=0; w[5]=2; w[6]=-1; w[AaClimateMap.DRIVER_VENT]=2; w[AaClimateMap.PASSENGER_VENT]=3;
+        Map<Long,Object> values=DCoreCpMap.readings(w,steps<<22);
+        check(Long.valueOf(2).equals(values.get(1042L)) && Long.valueOf(3).equals(values.get(1046L))
+                && Long.valueOf(2).equals(values.get(1034L)) && !values.containsKey(1038L),"vent and rear read");
+        Map<Long,Object> write=new LinkedHashMap<Long,Object>();
+        write.put(1042L,2L);write.put(1043L,true);write.put(1027L,false);
+        List<ClimateMap.Command> cmds=ClimateMap.commands(write,values,1,false,steps,true);
+        check(cmds.size()==1 && cmds.get(0).b==5,"paired vent level/ON and simultaneous heat OFF");
+        write.clear();write.put(1034L,2L);
+        cmds=ClimateMap.commands(write,values,1,false,steps,true);
+        check(cmds.size()==1 && cmds.get(0).a==ClimateMap.SET_REAR_LEFT_SEAT && cmds.get(0).b==7,"rear command");
+        derivedFanGuard();
+        unknownUnit();
+    }
+}

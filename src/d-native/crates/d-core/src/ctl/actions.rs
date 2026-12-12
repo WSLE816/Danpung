@@ -1,0 +1,473 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use std::{
+    process::Stdio,
+    thread,
+    time::{Duration, Instant},
+};
+
+fn safe_file(p: &Path) -> bool {
+    !p.ancestors().any(Path::is_symlink)
+        && match fs::symlink_metadata(p) {
+            Ok(m) => m.is_file(),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        }
+}
+
+pub(super) fn reconcile() -> i32 {
+    if install_settings().is_err() {
+        return refuse("설정값을 다시 적용하지 못했습니다.");
+    }
+    if with_install_lock(state::raw_off_if_disabled).is_err() {
+        return refuse("이전 원본 캡처를 정리하지 못했습니다.");
+    }
+    let session = path(LOG).join("session");
+    let paused = runfile("paused");
+    let auto = prop("persist.danpung.lane.log") == "1";
+    if auto {
+        if remove(&session).is_err() {
+            return 1;
+        }
+        if first(&paused) == boot() {
+            println!("상시 기록을 다음 부팅까지 쉽니다.");
+            return 0;
+        }
+    } else if remove(&paused).is_err() {
+        return 1;
+    }
+    if auto || regular(&session) {
+        if !jobs::ensure_service() {
+            return refuse("기록 서비스 기동을 확인하지 못했습니다.");
+        }
+        println!("기록 중입니다.");
+    } else {
+        if jobs::stop_idle_logger().is_err() {
+            return 1;
+        }
+        println!("필요할 때만 기록으로 맞췄습니다.");
+    }
+    0
+}
+
+pub(super) fn status() -> i32 {
+    let auto = prop("persist.danpung.lane.log") == "1";
+    println!(
+        "모드: {}\n기록 구간: {}\n기록기: {}",
+        if auto {
+            "상시 기록"
+        } else {
+            "필요할 때만 기록"
+        },
+        if regular(&path(LOG).join("session")) {
+            "진행 중"
+        } else {
+            "없음"
+        },
+        if jobs::filter_live() {
+            "실행 중"
+        } else {
+            "멈춤"
+        }
+    );
+    if auto && first(&runfile("paused")) == boot() {
+        println!("상시 기록: 다음 부팅까지 쉬는 중");
+    }
+    match first(&runfile("state")).as_str() {
+        "low_space" => println!("주의: 기록 공간이 부족합니다."),
+        "restart_limit" => println!("주의: 기록기가 반복 종료되었습니다."),
+        _ => (),
+    }
+    println!(
+        "구간 수: {}\n미저장 기록: {}\n/data 여유: {}MiB",
+        state::segments().len(),
+        if unsaved() { "있음" } else { "없음" },
+        state::free_mib()
+    );
+    i32::from(state::bookmark("bookmark", if auto { "mode=on" } else { "mode=off" }).is_err())
+}
+
+pub(super) fn erase() -> i32 {
+    let root = path(LOG);
+    if regular(&root.join("session")) || jobs::logger_running() || owned("job").is_some() {
+        return refuse("실행 중인 기록 또는 작업을 먼저 종료하세요.");
+    }
+    let result = (|| -> io::Result<()> {
+        for key in ["seg", "spool", "before", "faults"] {
+            let p = root.join(key);
+            if p.ancestors().any(Path::is_symlink) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if p.is_dir() {
+                fs::remove_dir_all(p)?;
+            }
+        }
+        for name in ["marks.txt", "marks.save", "lost", "scenario.state"] {
+            remove(&root.join(name))?;
+        }
+        with_install_lock(state::raw_off_if_disabled)?;
+        for (p, _) in state::own_files() {
+            if !safe_file(&p) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            remove(&p)?;
+        }
+        dirs()
+    })();
+    if result.is_err() {
+        return refuse("미저장 기록 일부를 지우지 못했습니다.");
+    }
+    println!("저장하지 않은 기록을 지웠습니다.");
+    0
+}
+
+pub(super) fn uninstall() -> i32 {
+    if pattern::stop(true) != 0 {
+        return 1;
+    }
+    if jobs::ready_stop().is_err() || jobs::drain_writers() != 0 {
+        return refuse("기록기 종료를 확인하지 못했습니다.");
+    }
+    if remove(&runfile("paused"))
+        .and_then(|_| jobs::end_session())
+        .is_err()
+    {
+        return 1;
+    }
+    println!("기록기를 멈췄습니다.");
+    0
+}
+
+pub(super) fn scenario(args: &[&str]) -> i32 {
+    let path_state = path(LOG).join("scenario.state");
+    if args[0] == "scenario-arm" {
+        let rc = jobs::start();
+        if rc != 0 {
+            return rc;
+        }
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(8) {
+            if regular(&path(CONF).join("aaraw.on")) && jobs::detail_live() {
+                return 0;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        return refuse("기록기 준비를 확인하지 못했습니다.");
+    }
+    let previous = first(&path_state);
+    let saved: Vec<_> = previous.split_ascii_whitespace().collect();
+    let (n, step, result, age) = if args[0] == "scenario" {
+        (
+            args[1],
+            args[2],
+            args[3],
+            args.get(4).copied().unwrap_or("0"),
+        )
+    } else {
+        let [n, step, _] = saved.as_slice() else {
+            return refuse("진행 중인 시나리오가 없습니다.");
+        };
+        if !number(n, 1, 40) || !number(step, 1, 12) {
+            return 1;
+        }
+        (
+            *n,
+            *step,
+            if args[0] == "scenario-end" { "1" } else { "2" },
+            "0",
+        )
+    };
+    let recording = jobs::filter_live();
+    if result == "0" && !recording {
+        println!("scenario_need=1");
+        return 0;
+    }
+    let dir = state::segments().pop().filter(|_| recording);
+    let seg = dir
+        .as_ref()
+        .and_then(|p| {
+            p.file_name()?
+                .to_str()?
+                .strip_prefix('s')?
+                .parse::<u32>()
+                .ok()
+        })
+        .unwrap_or(0);
+    let snap = dir.is_some()
+        && result != "3"
+        && jobs::detail_live()
+        && regular(&path(CONF).join("aaraw.on"));
+    let info = format!(
+        "n={n} step={step} result={result} age={age} seg={seg} snap={}",
+        u8::from(snap)
+    );
+    if state::bookmark("scenario", &info).is_err() {
+        return 1;
+    }
+    let line = format!(
+        "scendiag v=1 n={n} step={step} result={result} age={age} up={} seg={seg} snap={}",
+        uptime(),
+        u8::from(snap)
+    );
+    let _ = Command::new(path("/system/bin/log"))
+        .args(["-p", "i", "-t", "DanpungPattern", &line])
+        .status();
+    if atomic(
+        &path_state,
+        format!("{n} {step} {result}\n").as_bytes(),
+        0o600,
+    )
+    .is_err()
+    {
+        return 1;
+    }
+    if let Some(dir) = dir.filter(|_| snap) {
+        if crate::supervisor::scenario_snap(&dir, n, step, result).is_err() {
+            return 1;
+        }
+    }
+    println!("시나리오 {n}, 단계 {step}, 가동 시간 {}초", uptime());
+    0
+}
+
+pub(super) fn repair() -> i32 {
+    let Some(exe) = livepatch::nemesis_exe() else {
+        return refuse("NEMESIS 실행 파일을 찾을 수 없습니다.");
+    };
+    let rc = Command::new(exe)
+        .args(["livepatch", "repair", "danpung"])
+        .stdin(Stdio::null())
+        .status()
+        .ok()
+        .and_then(|s| s.code())
+        .unwrap_or(1);
+    let _ = state::bookmark(
+        "livepatch_repair",
+        &format!("v=1 ok={} rc={rc}", u8::from(rc == 0)),
+    );
+    if rc != 0 {
+        return refuse("패치를 다시 빌드하지 못했습니다.");
+    }
+    println!("패치 다시 빌드를 마쳤습니다.");
+    0
+}
+
+pub(super) fn safe(value: &str) -> i32 {
+    let Some(exe) = livepatch::nemesis_exe() else {
+        return 1;
+    };
+    let reboot = path("/system/bin/reboot");
+    if owned("job").is_some()
+        || !reboot
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    {
+        return refuse("작업 상태 또는 재부팅 도구를 확인하세요.");
+    }
+    let dir = path(CONF);
+    let flag = dir.join("D.off.safemode");
+    if !safe_file(&flag) || private_dir(&dir, 0o755).is_err() {
+        return 1;
+    }
+    if !Command::new(exe)
+        .args(["livepatch", "safe", value])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return 1;
+    }
+    let marked = if value == "on" {
+        atomic(
+            &flag,
+            format!("v=1 boot={} reason=safemode\n", boot()).as_bytes(),
+            0o644,
+        )
+    } else {
+        remove(&flag)
+    };
+    if marked.is_err() {
+        return refuse("안전 모드 표식을 저장하지 못했습니다.");
+    }
+    let _ = state::bookmark(
+        "livepatch_safe",
+        &format!("v=1 on={}", u8::from(value == "on")),
+    );
+    unsafe extern "C" {
+        fn sync();
+    }
+    unsafe {
+        sync();
+    }
+    println!("안전 모드를 변경했습니다. 헤드유닛을 재부팅합니다.");
+    // 지연 재부팅 프로세스가 관리 앱의 출력 파이프를 물려받지 않게 한다.
+    unsafe extern "C" {
+        fn fork() -> i32;
+        fn setsid() -> i32;
+        fn _exit(rc: i32) -> !;
+    }
+    let pid = unsafe { fork() };
+    if pid == 0 {
+        unsafe {
+            setsid();
+        }
+        thread::sleep(Duration::from_secs(1));
+        use std::os::unix::process::CommandExt;
+        let _ = Command::new(reboot)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .exec();
+        unsafe { _exit(1) }
+    }
+    i32::from(pid < 0)
+}
+
+fn dev_options(text: &str, build: &str) -> Option<Vec<(String, String)>> {
+    let mut header = false;
+    let mut keys = Vec::new();
+    let (mut id, mut pkg, mut version) = (None, None, None);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.len() > 512 || text.lines().count() > 20 {
+        return None;
+    }
+    for row in text.lines() {
+        if !row.bytes().all(|c| (32..=126).contains(&c)) {
+            return None;
+        }
+        let row = row.trim();
+        if row.is_empty() || row.starts_with(['#', ';']) {
+            continue;
+        }
+        if row == "[danpung-dev]" && !header {
+            header = true;
+            continue;
+        }
+        if !header {
+            return None;
+        }
+        let (k, v) = row.split_once('=')?;
+        let (k, v) = (k.trim(), v.trim());
+        let duplicate = match k {
+            "danpung_dev" => id.replace(v).is_some(),
+            "package" => pkg.replace(v).is_some(),
+            "build" => version.replace(v).is_some(),
+            _ => {
+                if keys.iter().any(|&(name, _)| name == k) {
+                    return None;
+                }
+                keys.push((k, v));
+                false
+            }
+        };
+        if duplicate {
+            return None;
+        }
+    }
+    if pkg != Some("danpung") || version.is_some_and(|s| s != build) {
+        return None;
+    }
+    match id {
+        Some("danpung-dev-v1") if keys.is_empty() => (),
+        Some("danpung-dev-v2") => (),
+        _ => return None,
+    }
+    keys.into_iter()
+        .map(|(k, v)| {
+            let ok = match k {
+                "cg.nice" => number(v, 0, 19),
+                "cg.mode" => matches!(v, "on" | "off"),
+                _ => TOGGLEABLE.contains(&k) && matches!(v, "on" | "off"),
+            };
+            ok.then(|| (k.to_owned(), v.to_owned()))
+        })
+        .collect()
+}
+
+fn enable_dev(roots: &[PathBuf], install: bool) -> io::Result<()> {
+    let dir = path(CONF);
+    let marker = dir.join("dev.mode");
+    let build = livepatch::build();
+    if matches!(build.as_str(), "unknown" | "unreadable") {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let options = roots
+        .iter()
+        .filter(|root| !root.ancestors().any(Path::is_symlink))
+        .filter_map(|root| read_app_record(&root.join("DANPUNG-DEV.ini"), 512))
+        .find_map(|s| dev_options(&s, &build));
+    with_install_lock(|| {
+        if !safe_file(&marker) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if let Some(options) = options {
+            settings::dev_options(&options)?;
+            atomic(&marker, format!("v=1 build={build}\n").as_bytes(), 0o600)
+        } else if install {
+            remove(&marker)
+        } else {
+            Err(io::ErrorKind::InvalidData.into())
+        }
+    })
+}
+pub(crate) fn install_dev() -> io::Result<()> {
+    let roots = ["/storage", "/mnt/media_rw"]
+        .iter()
+        .flat_map(|p| (0..3).map(move |i| path(&format!("{p}/usb{i}"))))
+        .collect::<Vec<_>>();
+    enable_dev(&roots, true)
+}
+pub(super) fn dev(action: &str) -> i32 {
+    let on = action == "dev-from-usb";
+    let result = if on {
+        collect::usb_root().and_then(|p| enable_dev(&[p], false))
+    } else {
+        if pattern::stop(true) != 0 {
+            return refuse("패턴 시험을 종료하지 못했습니다.");
+        }
+        with_install_lock(|| {
+            remove(&path(CONF).join("dev.mode"))?;
+            state::raw_off_if_disabled()
+        })
+        // 비개발 정규화(S1 → S2, 실험 키 기본값)를 설정 파일·속성·관문에 즉시 반영한다.
+        .and_then(|_| install_settings())
+    };
+    if result.is_err() {
+        return refuse("USB와 개발 모드 설정 파일을 확인하세요.");
+    }
+    let _ = state::bookmark(
+        "devmode",
+        if on {
+            "v=1 on=1 why=1"
+        } else {
+            "v=1 on=0 why=9"
+        },
+    );
+    println!("개발 모드를 {}.", if on { "켰습니다" } else { "껐습니다" });
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keyed_dev_options_preserve_order_and_validate_the_entire_file_before_apply() {
+        let header =
+            "[danpung-dev]\npackage=danpung\ndanpung_dev=danpung-dev-v2\nbuild=danpung-test\n";
+        assert_eq!(
+            dev_options(&format!("{header}DLogd=off\nD=on\n"), "danpung-test").unwrap(),
+            [
+                ("DLogd".to_string(), "off".to_string()),
+                ("D".to_string(), "on".to_string())
+            ]
+        );
+        assert!(dev_options(header, "wrong-build").is_none());
+        for invalid in [
+            "DLogd=yes",
+            "DLogd=off\nDLogd=on",
+            "cg.nice=20",
+            "package=other",
+            "unknown=on",
+        ] {
+            assert!(dev_options(&format!("{header}{invalid}"), "danpung-test").is_none());
+        }
+    }
+}

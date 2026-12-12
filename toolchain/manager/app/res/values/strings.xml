@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">단풍</string>
+    <string name="version_name" translatable="false">0.9.7-r6</string>
+    <integer name="version_code">36</integer>
+</resources>

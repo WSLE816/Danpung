@@ -1,0 +1,17 @@
+[package]
+name = "lp-native-porter"
+version = "0.9.7-r3"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+md5 = "=0.7.0"
+libc = "=0.2.177"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = "symbols"

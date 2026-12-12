@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "rt-check"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+name = "DGuest"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+d-kitkat-rt = { path = "../../crates/d-kitkat-rt", features = ["guest-check"] }
+
+[lints]
+workspace = true

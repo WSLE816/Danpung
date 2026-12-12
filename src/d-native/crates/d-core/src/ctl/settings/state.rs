@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::super::{dev_on, uptime};
+use super::*;
+fn p(k: &str) -> String {
+    prop::get(k).unwrap_or_default()
+}
+fn on(v: bool) -> &'static str {
+    if v {
+        "on"
+    } else {
+        "off"
+    }
+}
+fn digits(s: &str, max: usize) -> bool {
+    !s.is_empty() && s.len() <= max && s.bytes().all(|c| c.is_ascii_digit())
+}
+fn single(p: &Path) -> Option<String> {
+    if !regular(p) {
+        return None;
+    }
+    fs::read_to_string(p)
+        .ok()?
+        .strip_suffix('\n')
+        .filter(|s| !s.contains('\n'))
+        .map(str::to_owned)
+}
+fn ar() {
+    let now = uptime();
+    let mut best = -1;
+    let mut out = ["-".to_string(), "-1".into(), "-1".into(), "-1".into()];
+    for src in ["aa", "cp"] {
+        let raw = p(&format!("sys.danpung.ar.{src}"));
+        let v: Vec<_> = raw.split(';').collect();
+        let ["v1", t, mode, speed, dist] = v.as_slice() else {
+            continue;
+        };
+        let Some(t) = number(t, 999999999).map(i64::from) else {
+            continue;
+        };
+        if !matches!(*mode, "1" | "2")
+            || (*speed != "-1" && number(speed, 510).is_none())
+            || !valid("ar_dist_m", dist)
+        {
+            continue;
+        }
+        if now >= 0 && t > best && t >= now - 6 && t <= now + 2 {
+            best = t;
+            out = [src.into(), (*mode).into(), (*speed).into(), (*dist).into()];
+        }
+    }
+    for (k, v) in ["ar_src", "ar_mode", "ar_kmh", "ar_win"].iter().zip(out) {
+        println!("{k}={v}");
+    }
+}
+fn aa_state(enabled: bool) -> String {
+    if !enabled {
+        return "off".into();
+    }
+    let guard = p("sys.danpung.cc.guard") == "1";
+    let raw = p("sys.danpung.aaclimate");
+    let layout;
+    let mut v: Vec<&str> = raw.split(';').collect();
+    if v.first() == Some(&"v2") && raw.len() <= 91 && matches!(v.len(), 9 | 10 | 14) {
+        layout = layout_read("cc.layout");
+        if v.len() == 9 {
+            v.push(if layout.len() == 1 { &layout } else { "0" });
+        }
+        let valid_base = v[1..10].iter().all(|s| digits(s, 7))
+            && number(v[1], 4).is_some()
+            && number(v[3], 3).is_some()
+            && number(v[9], 7).is_some();
+        let valid_ext = v.len() == 10
+            || (v[10..14].iter().all(|s| digits(s, 6))
+                && [v[10], v[11]]
+                    .iter()
+                    .all(|s| s.parse::<u32>().is_ok_and(|n| n <= 20))
+                && matches!(v[12], "0" | "1"));
+        if valid_base && valid_ext {
+            if guard {
+                v[1] = "4";
+            }
+            return v.join(";");
+        }
+    }
+    if guard {
+        return "guarded".into();
+    }
+    (match v.as_slice() {
+        ["v1", "3", _, _, ..] => "guarded",
+        ["v1", "2", _, _, ..] => "active",
+        ["v1", "1", _, _, ..] => "declared",
+        _ => "waiting",
+    })
+    .into()
+}
+pub(super) fn theme_state(enabled: bool) -> &'static str {
+    if !enabled || !regular(&control("cptheme.on")) {
+        return "off";
+    }
+    if p("sys.danpung.cptheme.guard") == "1" {
+        return "guarded";
+    }
+    let raw = p("sys.danpung.cptheme");
+    match raw.split(';').collect::<Vec<_>>().as_slice() {
+        ["v1", _, "5", _, _, ..] => return "guarded",
+        ["v1", _, "3" | "4", _, _, ..] => return "ready",
+        ["v1", _, "2", "21", _, ..] => return "wait_first",
+        ["v1", _, "1" | "2", _, _, ..] => return "preparing",
+        _ => (),
+    }
+    let dir = path(THEME);
+    if ["danpung-theme.ready", "danpung-theme.reply"]
+        .iter()
+        .all(|n| regular(&dir.join(n)))
+    {
+        "ready"
+    } else if regular(&dir.join("cpc-airplay")) {
+        "preparing"
+    } else {
+        "wait_first"
+    }
+}
+// CpLayoutDiag가 같은 세션에 기록한 시작/재확인 및 SETUP 승인 비트를 읽는다.
+fn mode_live() -> &'static str {
+    fn fields(raw: &str, count: usize) -> Option<Vec<&str>> {
+        let values: Vec<_> = raw.strip_prefix("v1;")?.split(';').collect();
+        (raw.len() <= 91
+            && values.len() == count
+            && values.iter().all(|s| *s == "-1" || digits(s, 8)))
+        .then_some(values)
+    }
+    let raw = p("sys.danpung.cpsess");
+    let Some(session) = fields(&raw, 19) else {
+        return "unknown";
+    };
+    if !matches!(session[1], "1" | "2") || !digits(session[0], 4) || session[0].starts_with('0') {
+        return "unknown";
+    }
+    match session[2] {
+        "0" => return "S0",
+        "1" => (),
+        _ => return "unknown",
+    }
+    if p("sys.danpung.d.carplay") == "0" || p("sys.danpung.cpstd.guard") == "1" {
+        return "S0";
+    }
+    let raw = p("sys.danpung.cplayout");
+    let Some(layout) = fields(&raw, 22) else {
+        return "unknown";
+    };
+    if layout[..2] != session[..2] || layout[16] != "1" {
+        return "unknown";
+    }
+    let (Some(offer), Some(enabled)) = (number(layout[17], 15), number(layout[18], 15)) else {
+        return "unknown";
+    };
+    if enabled & !offer != 0 {
+        return "unknown";
+    }
+    match (enabled, layout[20]) {
+        (0, "0") => "S0",
+        (1 | 5, "0") => "S1",
+        (3 | 7 | 11 | 15, "1") => "S2",
+        _ => "unknown",
+    }
+}
+fn dipo(pid: &str, limit: usize, subprocess: bool) -> bool {
+    if !digits(pid, limit) || pid.starts_with('0') {
+        return false;
+    }
+    let f = path(&format!("/proc/{pid}/cmdline"));
+    let Ok(data) = fs::read(f) else {
+        return false;
+    };
+    let name = data
+        .split(|c| *c == 0 || *c == b'\n')
+        .next()
+        .unwrap_or_default();
+    name == b"com.daudio.app.dipo" || (subprocess && name.starts_with(b"com.daudio.app.dipo:"))
+}
+fn climate_state(enabled: bool) -> &'static str {
+    if !enabled || !regular(&control("cpclimate.on")) {
+        return "off";
+    }
+    if p("sys.danpung.cpc.guard") == "1" || p("sys.danpung.cpstd.guard") == "1" {
+        return "guarded";
+    }
+    let dir = path(THEME);
+    if !dir.is_dir()
+        || dir.ancestors().any(Path::is_symlink)
+        || !dipo(&first(&dir.join("danpung-cpc.ready")), 7, true)
+    {
+        return "not_ready";
+    }
+    let setup = first(&dir.join("danpung-cpc.setup"));
+    let parts: Vec<_> = setup.split_ascii_whitespace().collect();
+    let ["2", off, en, ..] = parts.as_slice() else {
+        return "idle";
+    };
+    if !digits(off, 8) || !digits(en, 8) {
+        return "idle";
+    }
+    if parts.get(5) == Some(&"2") {
+        return "not_ready";
+    }
+    if off.parse::<u32>().unwrap_or(0) & 1 == 0 {
+        return "no_offer";
+    }
+    if en.parse::<u32>().unwrap_or(0) & 1 == 0 {
+        return "not_ready";
+    }
+    let streams = first(&dir.join("danpung-cpc.streams"));
+    let v: Vec<_> = streams.split_ascii_whitespace().collect();
+    let bits = match v.as_slice() {
+        ["2", bits, ..] | [bits] if digits(bits, 8) => bits.parse::<u32>().unwrap_or(0),
+        _ => 0,
+    };
+    if bits & 3 != 0 {
+        "active"
+    } else {
+        "setup_only"
+    }
+}
+fn caps() -> String {
+    if let Some(line) = single(&path(THEME).join("danpung-cpc.caps")) {
+        if let ["1", pid, mask, steps] =
+            line.split_ascii_whitespace().collect::<Vec<_>>().as_slice()
+        {
+            if number(mask, 4194303).is_some()
+                && number(steps, 127).is_some()
+                && dipo(pid, 8, false)
+            {
+                return (*mask).into();
+            }
+        }
+    }
+    "-1".into()
+}
+fn detected(climate_ready: bool) -> u32 {
+    let native = control("d_climate.detected");
+    let file = if climate_ready && regular(&native) {
+        native
+    } else {
+        path(THEME).join("danpung-cpc.detected")
+    };
+    if file.parent().is_none_or(Path::is_symlink) {
+        return 0;
+    }
+    let Some(data) = super::super::read_app_record(&file, 512) else {
+        return 0;
+    };
+    if data.len() + usize::from(!data.ends_with('\n')) > 512 || data.contains('\r') {
+        return 0;
+    }
+    let (mut version, mut scope, mut mask) = (None, None, None);
+    for (i, line) in data.split_terminator('\n').enumerate() {
+        if i >= 16 {
+            return 0;
+        }
+        match line.split_once('=') {
+            Some(("v", v @ ("1" | "2"))) if version.is_none() => version = Some(v),
+            Some(("scope", s)) if !s.is_empty() && scope.is_none() => scope = Some(s),
+            Some(("detected", s)) if !s.is_empty() && mask.is_none() => mask = Some(s),
+            Some(("steps" | "steps_known" | "seat_opts" | "steer_opt", s)) if !s.is_empty() => (),
+            _ => return 0,
+        }
+    }
+    let want = super::super::climate_scope();
+    if scope != Some(want.as_str()) {
+        return 0;
+    }
+    mask.and_then(|s| number(s, 4194303)).unwrap_or(0)
+        & match version {
+            Some("1") => 4165696,
+            Some("2") => 4166736,
+            _ => 0,
+        }
+}
+pub(in crate::ctl) fn ui() {
+    let field = |s: schema::Setting| {
+        let v = p(s.property);
+        println!(
+            "{}={}",
+            s.key,
+            if valid(s.key, &v) { &v } else { s.default }
+        );
+    };
+    let toggle = |s: schema::Setting| {
+        let enabled = p(s.property) == "1";
+        println!("{}={}", s.key, on(enabled));
+        enabled
+    };
+    field(schema::AR_DIST_M);
+    toggle(schema::AR_SPEED);
+    for s in [
+        schema::AR_LOW_KMH,
+        schema::AR_LOW_M,
+        schema::AR_HIGH_KMH,
+        schema::AR_HIGH_M,
+    ] {
+        field(s);
+    }
+    toggle(schema::DIST_ROUND);
+    ar();
+    println!("log={}", on(p(schema::CLEANUP_ALIAS) == "1"));
+    let aa = aa_version();
+    println!("aa_version={aa}");
+    println!(
+        "switch_autoplay={}",
+        on(p(schema::SWITCH_AUTOPLAY.property) != "0")
+    );
+    let aa_on = aa == "6.1" && p(schema::AA_CLIMATE.property) == "1";
+    println!(
+        "aa_climate={}\naa_climate_state={}",
+        on(aa_on),
+        aa_state(aa_on)
+    );
+    field(schema::AA_SEAT_C);
+    field(schema::AA_DPI);
+    println!(
+        "aa_buffer={}",
+        if p(schema::AA_BUFFER.property) == "1" {
+            "large"
+        } else {
+            "normal"
+        }
+    );
+    let cp = toggle(schema::CP_CLIMATE);
+    toggle(schema::MEDIA_AUTO_POPUP);
+    toggle(schema::CP_KEEPBT);
+    let theme = toggle(schema::CP_THEME);
+    println!("cp_mode_live={}", mode_live());
+    println!(
+        "cp_theme_gate={}\ncp_theme_state={}",
+        on(regular(&control("cptheme.on"))),
+        theme_state(theme)
+    );
+    println!(
+        "cp_climate_gate={}\ncp_climate_state={}",
+        on(regular(&control("cpclimate.on"))),
+        climate_state(cp)
+    );
+    field(schema::CP_APPEARANCE);
+    field(schema::CP_SCALE);
+    field(schema::CP_DOCK);
+    field(schema::CP_FPS);
+    field(schema::CP_NAV_DB);
+    let appearance = p("sys.danpung.cpappear");
+    println!(
+        "cp_appearance_live={}",
+        if appearance.is_empty() {
+            "unobserved"
+        } else if appearance.starts_with("v1;")
+            && appearance.len() <= 40
+            && appearance
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b"v;-".contains(&b))
+        {
+            &appearance
+        } else {
+            "unreadable"
+        }
+    );
+    let dev = dev_on();
+    println!(
+        "pattern_tools={}\ndev_mode={}",
+        on(dev && regular(&path("/data/nemesis/apps/danpung/dp-manager/pattern.jar"))),
+        dev as u8
+    );
+    let climate_ready = modules::print_status();
+    println!("cc_layout={}", layout_read("cc.layout"));
+    {
+        println!("cpcc_layout={}", layout_read("cpcc.layout"));
+        for k in ["cc", "cpcc"] {
+            for slot in 1..=3 {
+                println!(
+                    "{k}_preset_{slot}={}",
+                    layout_read(&format!("{k}.preset.{slot}"))
+                );
+            }
+        }
+    }
+    println!(
+        "cpcc_caps={}\ncpcc_detected={}",
+        caps(),
+        detected(climate_ready)
+    );
+}
+
+pub(in crate::ctl) fn climate_summary() -> (String, String) {
+    (
+        aa_state(aa_version() == "6.1" && p(schema::AA_CLIMATE.property) == "1").into(),
+        climate_state(p(schema::CP_CLIMATE.property) == "1").into(),
+    )
+}

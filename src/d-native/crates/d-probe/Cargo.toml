@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "d-probe"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+name = "DProbe"
+crate-type = ["cdylib"]
+
+[dependencies]
+d-kitkat-rt = { path = "../d-kitkat-rt" }
+
+[lints]
+workspace = true

@@ -1,0 +1,30 @@
+{
+  "make": "hyundai",
+  "model": "ceev",
+  "name": "Ioniq 6",
+  "region": "kor",
+  "firmware": "260902",
+  "products": [
+    "CEEV.KOR."
+  ],
+  "status": "probed",
+  "verified": null,
+  "files": {
+    "/system/app/HKMC_GPM.odex": "24889def8c0cd3a081140ca44b0eec73"
+  },
+  "apps": [
+    "gpm"
+  ],
+  "app_files": {
+    "gpm": {
+      "package": "com.google.android.projection.sink",
+      "files": [
+        "/system/app/HKMC_GPM.odex"
+      ]
+    }
+  },
+  "names": {},
+  "unconfirmed": [],
+  "by_reference": [],
+  "missing": {}
+}

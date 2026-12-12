@@ -1,0 +1,41 @@
+# 단풍에 기여하기
+
+[지원 차량](README.md#지원-차량) · [개발 환경](docs/BUILD_HOSTS_KO.md) · [기능별 코드 지도](docs/technical/PROJECT_GUIDE_KO.md) · [차종 포팅](docs/PORTING_KO.md)
+
+## 문제를 제보할 때
+
+차종·연식, 내비게이션 소프트웨어 버전, 단풍 버전과 설치 방식, 휴대전화 OS, 유선·무선 여부를 알려 주세요. 기대한 동작과 실제 동작을 구분하고 처음부터 다시 시도할 순서를 적어 주세요.
+
+공개 이슈에 차량·휴대전화 식별자, 계정, 위치, 연결 정보, 원본 로그 ZIP이나 순정 펌웨어를 첨부하지 마세요. 화면과 로그는 필요한 부분만 남기고 개인정보를 가려 주세요.
+
+## 공개 소스만으로 시작하기
+
+Git, Python 3.11 이상, JDK 17을 준비합니다. [호스트별 첫 실행](docs/BUILD_HOSTS_KO.md#2-공개-체크아웃-첫-실행)에서 핵심 JAR와 합성 예제를 실행할 수 있습니다. 변경 전후에 같은 입력을 사용하세요.
+
+Windows PowerShell
+
+```powershell
+python -B tools/build.py --jar-only
+python -B docs/technical/examples/run.py
+python -B -m unittest tests/porting/test_workflow_preflight.py tests/porting/test_modification_rationale_coverage.py
+```
+
+Linux · macOS 셸에서는 격리 모드에 맞춰 `-t .`으로 저장소 루트를 지정합니다.
+
+```sh
+export PYTHONDONTWRITEBYTECODE=1
+python3 -I -B tools/build.py --jar-only
+python3 -I -B docs/technical/examples/run.py
+python3 -I -B -m unittest discover -s tests/porting -t . -p test_workflow_preflight.py
+python3 -I -B -m unittest discover -s tests/porting -t . -p test_modification_rationale_coverage.py
+```
+
+Windows에서는 패스트 빌드까지 로컬에서 진행할 수 있습니다. ARM 실행과 정식 검증은 Linux x86-64 환경을 사용합니다. 차량 순정 입력이 필요한 단계는 [보관소 안내](docs/PRIVATE_VAULT_SETUP_KO.md)에서 확인하세요. 해당 입력이 없으면 실행 가능한 시험부터 진행하고 미실행 항목과 이유를 적습니다.
+
+## 변경을 제안할 때
+
+- 하나의 문제와 재현 절차를 중심으로 변경합니다. 순정·상류·단풍 중 무엇을 수정했는지 밝히고, 회귀를 확인하는 시험을 포함합니다.
+- 커밋에는 본인 이름 또는 활동명과 유효한 이메일을 사용합니다. GitHub 비공개 이메일 주소와 병합 커밋도 지원합니다. 다른 기여자나 봇의 정보를 복사할 필요가 없습니다.
+- [사전 점검](tools/workflow_preflight.py)은 작성자와 커미터를 각각 검사합니다. 형식 검사로 서명이나 소유권을 인증하지 않습니다. 작업 기준은 자신의 브랜치와 공통 조상이 있는 커밋을 선택하세요.
+- 문서는 한국어, UTF-8(BOM 없음), LF를 사용합니다. 기능을 바꾸면 관련 안내와 [변경 근거](docs/technical/modifications/README.md)를 갱신합니다. 원저작자와 [라이선스 고지](THIRD_PARTY.md)를 유지합니다.
+- PC 시험, 펌웨어 복원, 정차 시험, 주행 관찰은 각각 구분해 기록합니다. 호스트에서 성공한 결과를 실차 성공으로 표시하지 않습니다.

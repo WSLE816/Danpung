@@ -1,0 +1,29 @@
+{
+  "app": "gpm",
+  "package": "com.google.android.projection.sink",
+  "files": [
+    "/system/app/HKMC_GPM.odex"
+  ],
+  "points": [
+    {
+      "id": "gpm.navigation_status",
+      "kind": "class",
+      "find": {
+        "name": "com.google.android.projection.protocol.NavigationStatus"
+      }
+    },
+    {
+      "id": "gpm.navigation_status.status",
+      "kind": "method",
+      "of": "gpm.navigation_status",
+      "find": {
+        "name": "navigationStatusCallback",
+        "params": [
+          "int"
+        ],
+        "ret": "void"
+      },
+      "about": "the phone's guidance status (1 active, 2 inactive, 3 rerouting)"
+    }
+  ]
+}

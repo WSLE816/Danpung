@@ -1,0 +1,192 @@
+{
+  "file": "/system/lib/libCarPlayAudio.so",
+  "stages": [
+    {
+      "id": "stock",
+      "size": 38312,
+      "md5": "2b748bf85652b683abfbc4ce55db3efa",
+      "sha256": "46ccd778f5b1b5c71f1f17d84a0e09d63e85f6cd42dcfab38a3a560b535cedae"
+    },
+    {
+      "id": "upstream.carplay_audio_formats",
+      "requires": "stock",
+      "size": 38312,
+      "md5": "7e71ad01f27f081dca7e9fb588ad9875",
+      "sha256": "2c8ef415ea9329bdd8fe090ff23fd68f02ae7936cecb072eb34dd7e61b447abb"
+    },
+    {
+      "id": "danpung.cp_nav_audio_095r5",
+      "requires": "stock",
+      "size": 38312,
+      "md5": "04979b20d6d2b04028d6703ed428b087",
+      "sha256": "e10c3ed93814d9ffaa0648ddddfa90e0bd15e234e1cb8124d30444e58395006d"
+    },
+    {
+      "id": "danpung.cp_nav_audio_auto_095r5",
+      "requires": "stock",
+      "size": 38312,
+      "md5": "7e71ad01f27f081dca7e9fb588ad9875",
+      "sha256": "2c8ef415ea9329bdd8fe090ff23fd68f02ae7936cecb072eb34dd7e61b447abb"
+    },
+    {
+      "id": "danpung.cp_nav_pcm_096r0",
+      "requires": "danpung.cp_nav_audio_auto_095r5",
+      "size": 38312,
+      "md5": "0d312c8c371c04f5806f9954c35a0d7e",
+      "sha256": "b527b2e4c5cd90b30d0d47ec345b4295f8c86e878bc6fc599f7bcca7c46aad7e"
+    },
+    {
+      "id": "danpung.cp_nav_pcm_supply",
+      "requires": "stock",
+      "size": 42200,
+      "md5": "4ad0faabc3e7eb9fbdf9ac9e8b479cb4",
+      "sha256": "607bb5c47ad8984af2698da6e99db6cb874eba8f58688c1f59fd991c9cdba7c6"
+    }
+  ],
+  "sites": [
+    {
+      "id": "cpa.phdr.filesz",
+      "file_off": "0x0084",
+      "len": 2,
+      "changed_bytes": 2,
+      "kind": "elf-phdr",
+      "stage": "upstream.carplay_audio_formats",
+      "role": "Extend PT_LOAD RX segment p_filesz in place (+0xb0 / +176 B: 0x89e0 -> 0x8a90) to map the 0x89e0..0x8a8d code cave within existing file padding"
+    },
+    {
+      "id": "cpa.phdr.memsz",
+      "file_off": "0x0088",
+      "len": 2,
+      "changed_bytes": 2,
+      "kind": "elf-phdr",
+      "stage": "upstream.carplay_audio_formats",
+      "role": "Extend PT_LOAD RX segment p_memsz in place (+0xb0 / +176 B: 0x89e0 -> 0x8a90) matching p_filesz"
+    },
+    {
+      "id": "cpa.hook.0x3c32",
+      "file_off": "0x3c32",
+      "len": 4,
+      "changed_bytes": 4,
+      "kind": "insn-replace",
+      "stage": "upstream.carplay_audio_formats",
+      "role": "In-place Thumb-2 instruction replacement (movs r2, #0; movs r1, #0 -> b.w 0x89e0) in TccCarPlayAudioFeatures_GetSupportedOutputFormats redirecting to the wireless AAC-LC/Opus helper cave"
+    },
+    {
+      "id": "cpa.hook.0x3d00",
+      "file_off": "0x3d00",
+      "len": 4,
+      "changed_bytes": 3,
+      "kind": "bl-retarget",
+      "stage": "upstream.carplay_audio_formats",
+      "role": "Thumb-2 call-site hook retargeting TccCarPlayAudioFeatures_GetSupportedInputFormats (0x3aac -> 0x8a6a) to enable wireless CarPlay MainAudio (100) Opus (0x70000000) input format flags (3 of 4 bytes differ from stock)"
+    },
+    {
+      "id": "cpa.hook.0x3d0e",
+      "file_off": "0x3d0e",
+      "len": 4,
+      "changed_bytes": 4,
+      "kind": "bl-retarget",
+      "stage": "upstream.carplay_audio_formats",
+      "role": "Thumb-2 call-site hook retargeting TccCarPlayAudioFeatures_GetSupportedOutputFormats (0x3b74 -> 0x8a32) to enable wireless CarPlay MainAudio (100) AAC-LC/Opus and AltAudio (101) AAC-LC (0x40000000) output format flags"
+    },
+    {
+      "id": "cpa.hook.0x3f52",
+      "file_off": "0x3f52",
+      "len": 4,
+      "changed_bytes": 4,
+      "kind": "insn-replace",
+      "stage": "upstream.carplay_audio_formats",
+      "role": "In-place Thumb-2 instruction replacement (ldr r1, [pc, #160]; mov r2, r4 -> bl 0x89f4) in TccCarPlayAudioFeatures_GetFormats adding CreateAudioFormatDictionary(102 MainHigh) via the code cave helper"
+    },
+    {
+      "id": "cpa.cave.0x89e0",
+      "file_off": "0x89e0",
+      "len": 174,
+      "changed_bytes": 159,
+      "kind": "code-cave",
+      "stage": "upstream.carplay_audio_formats",
+      "role": "In-place Thumb-2 code cave (0x89e0..0x8a8d) adding wireless CarPlay AAC-LC (MainAudio/AltAudio) and Opus format bitmask acceptance while keeping ELF size at 38,312 B"
+    },
+    {
+      "id": "cpa.nav.compatibility",
+      "file_off": "0x89e0",
+      "len": 320,
+      "changed_bytes": 290,
+      "kind": "code-cave",
+      "stage": "danpung.cp_nav_audio_095r5",
+      "role": "무선 type 101 compatibility의 pcm 설정 시 순정 포맷 유지. 기존 수신·송신 분기는 별도 유지."
+    },
+    {
+      "id": "cpa.pcm.rx_file",
+      "file_off": "0x0084",
+      "len": 4,
+      "changed_bytes": 2,
+      "kind": "elf-phdr",
+      "stage": "danpung.cp_nav_pcm_096r0",
+      "role": "두 실행 조각의 파일 길이"
+    },
+    {
+      "id": "cpa.pcm.rx_mem",
+      "file_off": "0x0088",
+      "len": 4,
+      "changed_bytes": 2,
+      "kind": "elf-phdr",
+      "stage": "danpung.cp_nav_pcm_096r0",
+      "role": "두 실행 조각의 메모리 길이"
+    },
+    {
+      "id": "cpa.pcm.rw_mem",
+      "file_off": "0x00a8",
+      "len": 4,
+      "changed_bytes": 1,
+      "kind": "elf-phdr",
+      "stage": "danpung.cp_nav_pcm_096r0",
+      "role": "0으로 초기화되는 세대 번호·출력 잠금 12바이트"
+    },
+    {
+      "id": "cpa.pcm.worker",
+      "file_off": "0x5800",
+      "len": 4,
+      "changed_bytes": 4,
+      "kind": "branch",
+      "stage": "danpung.cp_nav_pcm_096r0",
+      "role": "기존 작업자의 인자·프레임·반환을 보존하는 세대별 호출"
+    },
+    {
+      "id": "cpa.pcm.write",
+      "file_off": "0x5a4a",
+      "len": 4,
+      "changed_bytes": 4,
+      "kind": "call",
+      "stage": "danpung.cp_nav_pcm_096r0",
+      "role": "같은 PCM 포인터·바이트 수로 호출하여 두 쓰기의 실제 반환값 관측"
+    },
+    {
+      "id": "cpa.pcm.observer",
+      "file_off": "0x8a90",
+      "len": 560,
+      "changed_bytes": 506,
+      "kind": "assembly",
+      "stage": "danpung.cp_nav_pcm_096r0",
+      "role": "101번 전용 숫자 요약의 첫 16건과 마지막 보류 결과"
+    },
+    {
+      "id": "cpa.nav.open",
+      "file_off": "0x5980",
+      "len": 4,
+      "changed_bytes": 4,
+      "kind": "call",
+      "stage": "danpung.cp_nav_pcm_supply",
+      "role": "101번 장치 열기와 순정 폴백"
+    },
+    {
+      "id": "cpa.nav.transfer",
+      "file_off": "0x59dc",
+      "len": 4,
+      "changed_bytes": 4,
+      "kind": "call",
+      "stage": "danpung.cp_nav_pcm_supply",
+      "role": "협상한 링과 별개로 원래 전송 블록 크기를 유지"
+    }
+  ]
+}

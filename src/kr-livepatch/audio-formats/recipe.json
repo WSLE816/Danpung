@@ -1,0 +1,53 @@
+{
+  "schema": 2,
+  "feature": "carplay-audio-formats",
+  "soname": "libCarPlayAudio.so",
+  "source": "formats.S",
+  "source_sha256": "e2b406b475b415956d2484f6b604b3b41f6abd230a92b294b0d2690c238499d5",
+  "object": "formats.bin",
+  "object_sha256": "e052b4a3001f34daf2de608eb1fc09f46513beb6024eea3ba9355f1a81a32dbf",
+  "size": 176,
+  "symbols": [
+    "TccCarPlayAudioFeatures_GetSupportedInputFormats",
+    "TccCarPlayAudioFeatures_GetSupportedOutputFormats",
+    "TccCarPlayAudioFeatures_CreateAudioFormatDictionary",
+    "TccCarPlayAudioFeatures_GetFormats"
+  ],
+  "upstream": "HMG Leafia Plus / recipes/carplay-audio-formats.recipe",
+  "pcm_observer": {
+    "owner": "TccCarPlayAudioTinyALSA_ThreadPlayback",
+    "stream_type": 101,
+    "source": "pcm_write.S",
+    "source_sha256": "75bbd1b63b58f0831bfbd6ed714fc697725581ff4ef3d7beaa2b67cc95f83c70",
+    "object": "pcm_write.bin",
+    "object_sha256": "c02764f710396cb62e283f7e4789b22dbf2d87eb45f7738af5970ad10b0fb1a8",
+    "size": 776,
+    "bss_bytes": 12,
+    "entry": 0,
+    "resume": 84,
+    "write": 88,
+    "pcm_calls": [
+      100,
+      114
+    ],
+    "tick_call": 126,
+    "shared_pc": 326,
+    "shared_delta": 332,
+    "publish_call": 488,
+    "imports": [
+      "pcm_write",
+      "UpTicks",
+      "property_set",
+      "pcm_open",
+      "pcm_is_ready",
+      "pcm_get_buffer_size",
+      "pcm_close"
+    ],
+    "deep_open_entry": 560,
+    "transfer_size_entry": 750,
+    "deep_periods": 4,
+    "deep_start_frames": 640,
+    "source_bytes": 256,
+    "device_bytes": 512
+  }
+}

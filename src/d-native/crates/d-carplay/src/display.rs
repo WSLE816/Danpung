@@ -1,0 +1,1085 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
+//! 순정 /info의 표시 사전에 병합할 bplist를 만든다.
+//! displays, displayPanels, hidDevices와 기존 initialVideoStreams는 원래 순서대로 각 사전을
+//! 병합한다. 빈 사전은 해당 항목 보존, 배열 끝에 더해진 사전은 새 항목이다.
+//! extendedFeatures는 기존 배열에 중복 없이 추가한다. 그 밖의 필드는 명시된 키만 설정한다.
+
+use crate::policy::{Dock, Mode, Policy, VIEW_AREAS};
+use d_kitkat_rt::FallibleVec;
+use dcp_bplist::{decode, encode, CodecErr, Decoded, Value};
+use dcp_geometry::{Millimeters, Pixels};
+
+const CENTER: &str = "Center_Display";
+const CLUSTER: &str = "Cluster_Display";
+type Fields<'a> = FallibleVec<(&'a str, Value<'a>)>;
+
+/// Returns the main display UUID last published to the phone in `/info`.
+/// Once an S2 `/info` publishes `"Center_Display"`, subsequent S2 -> S0 appearance release
+/// commands in that session must keep targeting `"Center_Display"` even when stock UUID differs.
+pub fn effective_main_uuid(published_mode: Mode, stock_uuid: &str) -> &str {
+    if published_mode == Mode::S2 {
+        CENTER
+    } else {
+        stock_uuid
+    }
+}
+
+fn array<'a, 'b>(v: Option<&'b Decoded<'a>>) -> Result<&'b [Decoded<'a>], CodecErr> {
+    match v {
+        Some(Decoded::Array(items)) => Ok(items),
+        None => Ok(&[]),
+        _ => Err(CodecErr::Unsupported),
+    }
+}
+
+fn integer(v: Option<&Decoded<'_>>) -> Result<u64, CodecErr> {
+    match v {
+        Some(Decoded::Unsigned(n)) => Ok(*n),
+        None => Ok(0),
+        _ => Err(CodecErr::Unsupported),
+    }
+}
+
+fn dimension(d: &Decoded<'_>, name: &str) -> Result<i32, CodecErr> {
+    i32::try_from(integer(d.get(name))?).map_err(|_| CodecErr::Range)
+}
+
+fn scalar_text_is(v: Option<&Decoded<'_>>, expected: &str) -> bool {
+    match v {
+        Some(Decoded::Ascii(s)) => *s == expected,
+        Some(Decoded::Utf16(bytes)) => {
+            expected.len().checked_mul(2) == Some(bytes.len())
+                && bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(expected.bytes())
+                    .all(|(pair, b)| *pair == [0, b])
+        }
+        _ => false,
+    }
+}
+
+fn uuid_bytes(v: Option<&Decoded<'_>>) -> Result<FallibleVec<u8>, CodecErr> {
+    let mut result = FallibleVec::try_new()?;
+    match v {
+        Some(Decoded::Ascii(s)) => result.try_extend_from_slice(s.as_bytes())?,
+        Some(Decoded::Utf16(bytes)) => {
+            for pair in bytes.as_chunks::<2>().0 {
+                match pair {
+                    [0, b] if b.is_ascii() => result.try_push(*b)?,
+                    _ => return Err(CodecErr::NonAscii),
+                }
+            }
+        }
+        _ => return Err(CodecErr::Unsupported),
+    }
+    if result.is_empty() || result.contains(&0) {
+        return Err(CodecErr::Encoding);
+    }
+    Ok(result)
+}
+
+fn as_str(bytes: &[u8]) -> Result<&str, CodecErr> {
+    core::str::from_utf8(bytes).map_err(|_| CodecErr::Encoding)
+}
+
+fn put_dimension(fields: &mut Fields<'_>, name: &'static str, n: i32) -> Result<(), CodecErr> {
+    if n > 0 {
+        fields.try_push((name, Value::Unsigned(n as u64)))?;
+    }
+    Ok(())
+}
+
+fn appearance(
+    fields: &mut Fields<'_>,
+    stock: Option<&Decoded<'_>>,
+    night: Option<u8>,
+    wire_setting: u8,
+) -> Result<(), CodecErr> {
+    // 사용자 정책과 독립인 최종 폰 설정(LIVI User 기본값)을 두 외관에 같이 적용한다.
+    for (name, setting) in [
+        ("uiAppearanceMode", "uiAppearanceSetting"),
+        ("mapAppearanceMode", "mapAppearanceSetting"),
+    ] {
+        if let Some(n) = night {
+            fields.try_push((name, Value::Unsigned(u64::from(n))))?;
+        } else if stock.and_then(|s| s.get(name)).is_none() {
+            fields.try_push((name, Value::Unsigned(1)))?;
+        }
+        fields.try_push((setting, Value::Unsigned(u64::from(wire_setting))))?;
+    }
+    Ok(())
+}
+
+/// S0이면 입력 판독 없이 None. VSPI는 별도 Catalog::write_filtered 결과를 사용한다.
+/// 순정 uuid가 비ASCII이거나 표시 사전 형식이 맞지 않으면 오류로 승인 보류한다.
+pub fn overlay(
+    mode: Mode,
+    policy: &Policy,
+    stock_info: &[u8],
+    maximum: Pixels,
+    approved: u8,
+) -> Result<Option<FallibleVec<u8>>, CodecErr> {
+    overlay_with_appearance(mode, policy, stock_info, maximum, approved, None)
+}
+
+pub fn overlay_with_appearance(
+    mode: Mode,
+    policy: &Policy,
+    stock_info: &[u8],
+    maximum: Pixels,
+    approved: u8,
+    published: Option<(i8, u8)>,
+) -> Result<Option<FallibleVec<u8>>, CodecErr> {
+    if mode == Mode::S0 {
+        return Ok(None);
+    }
+    let doc = decode(stock_info)?;
+    let displays = array(doc.get("displays"))?;
+    let main = displays.first().ok_or(CodecErr::Unsupported)?;
+    let old = uuid_bytes(main.get("uuid"))?;
+    let old_id = as_str(&old)?;
+    let themed = mode == Mode::S2;
+    let main_id = if themed { CENTER } else { old_id };
+    let pixels = Pixels {
+        width: dimension(main, "widthPixels")?,
+        height: dimension(main, "heightPixels")?,
+    };
+    if pixels.width <= 0 || pixels.height <= 0 {
+        return Err(CodecErr::Range);
+    }
+    let stock_mm = Millimeters {
+        width: dimension(main, "widthPhysical")?,
+        height: dimension(main, "heightPhysical")?,
+    };
+    let virtual_mm = policy
+        .display_physical(mode, false, pixels, maximum, stock_mm)
+        .map_err(|_| CodecErr::Range)?;
+    let mm = virtual_mm.unwrap_or(stock_mm);
+    let default_night = match (policy.appearance_policy(), policy.car_night) {
+        (1, _) | (0, 0) => Some(0),
+        (2, _) | (0, 1) => Some(1),
+        _ => None,
+    };
+    let default_wire_setting = policy.default_wire_setting();
+    let (night, wire_setting) = published.map_or(
+        (default_night, default_wire_setting),
+        |(night, setting)| (u8::try_from(night).ok().filter(|n| *n <= 1).or(default_night), setting),
+    );
+    let width = pixels.width as u64;
+    let height = pixels.height as u64;
+    // SETUP의 VIEW_AREAS 승인(래치 기능 비트)과 같은 판정만 viewAreas를 싣는다. 와이드 자동 독은 순정에
+    // 표시 영역이 없을 때만 하단(1)을 더하고(0.9.7-r1 실차 계약), 컴팩트 자동 독은 양쪽 모두 생략한다.
+    let inject_edge = policy
+        .themed_view_area_edge()
+        .filter(|_| approved & VIEW_AREAS != 0)
+        // 순정 단수 viewArea는 현재 영역이다. 다중 영역 협상에 필요한 viewAreas를 대체하지 않는다.
+        .filter(|_| policy.dock() != Dock::Auto || main.get("viewAreas").is_none());
+    let safe = [
+        ("widthPixels", Value::Unsigned(width)),
+        ("heightPixels", Value::Unsigned(height)),
+        ("originXPixels", Value::Unsigned(0)),
+        ("originYPixels", Value::Unsigned(0)),
+        ("drawUIOutsideSafeArea", Value::Bool(true)),
+    ];
+    let full = [
+        ("widthPixels", Value::Unsigned(width)),
+        ("heightPixels", Value::Unsigned(height)),
+        ("originXPixels", Value::Unsigned(0)),
+        ("originYPixels", Value::Unsigned(0)),
+        ("viewAreaStatusBarEdge", Value::Unsigned(inject_edge.unwrap_or(1))),
+        ("viewAreaTransitionControl", Value::Bool(false)),
+        ("viewAreaSupportsFocusTransfer", Value::Bool(false)),
+        ("safeArea", Value::Dict(&safe)),
+    ];
+    let areas = [Value::Dict(&full)];
+    let mut main_fields = Fields::try_new()?;
+    appearance(&mut main_fields, Some(main), night, wire_setting)?;
+    main_fields.try_push(("type", Value::Unsigned(110)))?;
+    if themed {
+        main_fields.try_push(("uuid", Value::Ascii(CENTER)))?;
+    }
+    if let Some(size) = virtual_mm {
+        put_dimension(&mut main_fields, "widthPhysical", size.width)?;
+        put_dimension(&mut main_fields, "heightPhysical", size.height)?;
+    }
+    if inject_edge.is_some() {
+        main_fields.try_push(("viewAreas", Value::Array(&areas)))?;
+        main_fields.try_push((
+            "features",
+            Value::Unsigned(integer(main.get("features"))? | 2),
+        ))?;
+        if main.get("initialViewArea").is_none() {
+            main_fields.try_push(("initialViewArea", Value::Unsigned(0)))?;
+        }
+        if main.get("adjacentViewAreas").is_none() {
+            main_fields.try_push(("adjacentViewAreas", Value::Array(&[])))?;
+        }
+    }
+    if inject_edge.is_some() || (virtual_mm.is_some() && main.get("cornerMasks").is_none()) {
+        main_fields.try_push(("cornerMasks", Value::Bool(false)))?;
+    }
+    if policy.max_fps() == 30 {
+        main_fields.try_push(("maxFPS", Value::Unsigned(30)))?;
+    }
+
+    let mut cluster_index = None;
+    if themed {
+        for (index, item) in displays.iter().enumerate().skip(1) {
+            if integer(item.get("type"))? == 111 {
+                if cluster_index.is_some()
+                    || !scalar_text_is(item.get("uuid"), CLUSTER)
+                    || old_id != CENTER
+                {
+                    return Err(CodecErr::Unsupported);
+                }
+                cluster_index = Some(index);
+            }
+        }
+    }
+    let mut cluster_fields = Fields::try_new()?;
+    if themed {
+        if cluster_index.is_none() {
+            for (key, value) in [
+                ("uuid", Value::Ascii(CLUSTER)),
+                ("type", Value::Unsigned(111)),
+                ("maxFPS", Value::Unsigned(30)),
+                ("widthPixels", Value::Unsigned(1920)),
+                ("heightPixels", Value::Unsigned(720)),
+                ("widthPhysical", Value::Unsigned(292)),
+                ("heightPhysical", Value::Unsigned(110)),
+                ("features", Value::Unsigned(10)),
+                ("primaryInputDevice", Value::Unsigned(3)),
+                ("cornerMasks", Value::Bool(false)),
+                ("adjacentViewAreas", Value::Array(&[])),
+            ] {
+                cluster_fields.try_push((key, value))?;
+            }
+        }
+        appearance(
+            &mut cluster_fields,
+            cluster_index.and_then(|i| displays.get(i)),
+            night,
+            wire_setting,
+        )?;
+    }
+    let mut display_patches = FallibleVec::try_new()?;
+    display_patches.try_push(Value::Dict(&main_fields))?;
+    for index in 1..displays.len() {
+        display_patches.try_push(Value::Dict(if Some(index) == cluster_index {
+            &cluster_fields
+        } else {
+            &[]
+        }))?;
+    }
+    if themed && cluster_index.is_none() {
+        display_patches.try_push(Value::Dict(&cluster_fields))?;
+    }
+
+    let existing_panels = array(doc.get("displayPanels"))?;
+    let main_panel = existing_panels.first();
+    let mut panel_uid = FallibleVec::try_new()?;
+    panel_uid.try_extend_from_slice(main_id.as_bytes())?;
+    if !themed {
+        panel_uid.try_extend_from_slice(b"-panel")?;
+    }
+    let streams = array(main_panel.and_then(|p| p.get("initialVideoStreams")))?;
+    let new_stream = [
+        ("uuid", Value::Ascii(main_id)),
+        ("originXPixels", Value::Unsigned(0)),
+        ("originYPixels", Value::Unsigned(0)),
+        ("zIndex", Value::Unsigned(0)),
+    ];
+    let rename_stream = [("uuid", Value::Ascii(main_id))];
+    let mut stream_patches = FallibleVec::try_new()?;
+    if streams.is_empty() {
+        stream_patches.try_push(Value::Dict(&new_stream))?;
+    } else if themed && old_id != main_id {
+        for stream in streams {
+            stream_patches.try_push(Value::Dict(
+                if scalar_text_is(stream.get("uuid"), old_id) {
+                    &rename_stream
+                } else {
+                    &[]
+                },
+            ))?;
+        }
+    }
+    let mut panel_fields = Fields::try_new()?;
+    if themed || main_panel.and_then(|p| p.get("uid")).is_none() {
+        panel_fields.try_push(("uid", Value::Ascii(as_str(&panel_uid)?)))?;
+    }
+    put_dimension(&mut panel_fields, "widthPixels", pixels.width)?;
+    put_dimension(&mut panel_fields, "heightPixels", pixels.height)?;
+    put_dimension(&mut panel_fields, "widthPhysical", mm.width)?;
+    put_dimension(&mut panel_fields, "heightPhysical", mm.height)?;
+    if main_panel.and_then(|p| p.get("properties")).is_none() {
+        panel_fields.try_push(("properties", Value::Array(&[])))?;
+    }
+    if !stream_patches.is_empty() {
+        panel_fields.try_push(("initialVideoStreams", Value::Array(&stream_patches)))?;
+    }
+    let cluster_stream = [
+        ("uuid", Value::Ascii(CLUSTER)),
+        ("originXPixels", Value::Unsigned(0)),
+        ("originYPixels", Value::Unsigned(0)),
+        ("zIndex", Value::Unsigned(0)),
+    ];
+    let cluster_streams = [Value::Dict(&cluster_stream)];
+    let instruments = [Value::Ascii("showsInstruments")];
+    let video = [Value::Ascii(CLUSTER)];
+    let plugin = [
+        ("uid", Value::Ascii(CLUSTER)),
+        ("videoStreams", Value::Array(&video)),
+    ];
+    let plugins = [Value::Dict(&plugin)];
+    let cluster_panel = [
+        ("uid", Value::Ascii(CLUSTER)),
+        ("widthPixels", Value::Unsigned(1920)),
+        ("heightPixels", Value::Unsigned(720)),
+        ("widthPhysical", Value::Unsigned(292)),
+        ("heightPhysical", Value::Unsigned(110)),
+        ("initialVideoStreams", Value::Array(&cluster_streams)),
+        ("properties", Value::Array(&instruments)),
+        ("displayPlugins", Value::Array(&plugins)),
+    ];
+    let mut panels = FallibleVec::try_new()?;
+    panels.try_push(Value::Dict(&panel_fields))?;
+    let mut cluster_panel_present = false;
+    for panel in existing_panels.iter().skip(1) {
+        cluster_panel_present |= scalar_text_is(panel.get("uid"), CLUSTER);
+        panels.try_push(Value::Dict(&[]))?;
+    }
+    // S1(무자산 VSP)은 순정 displayPanels만 둔다. 가상 클러스터 패널은 테마 애셋을 가진 S2 전용이다.
+    if themed && !cluster_panel_present {
+        panels.try_push(Value::Dict(&cluster_panel))?;
+    }
+
+    let hid_rename = [("displayUUID", Value::Ascii(CENTER))];
+    let mut hid = FallibleVec::try_new()?;
+    let mut hid_changed = false;
+    if themed && old_id != CENTER {
+        for device in array(doc.get("hidDevices"))? {
+            let change = scalar_text_is(device.get("displayUUID"), old_id);
+            hid_changed |= change;
+            hid.try_push(Value::Dict(if change { &hid_rename } else { &[] }))?;
+        }
+    }
+    let ext = [Value::Ascii("enhancedRequestCarUI")];
+    let mut root = Fields::try_new()?;
+    root.try_push(("displays", Value::Array(&display_patches)))?;
+    root.try_push(("displayPanels", Value::Array(&panels)))?;
+    if let Some(n) = night {
+        root.try_push(("nightMode", Value::Bool(n != 0)))?;
+    }
+    root.try_push(("sourceVersion", Value::Ascii("950.7.1")))?;
+    root.try_push((
+        "features",
+        Value::Unsigned(integer(doc.get("features"))? | (0x615653aee2 & !0x4104040280)),
+    ))?;
+    if !array(doc.get("extendedFeatures"))?
+        .iter()
+        .any(|v| scalar_text_is(Some(v), "enhancedRequestCarUI"))
+    {
+        root.try_push(("extendedFeatures", Value::Array(&ext)))?;
+    }
+    if themed {
+        if approved & 8 != 0 && doc.get("uiSyncInfo").is_none() {
+            root.try_push(("uiSyncInfo", Value::Dict(&[])))?;
+        }
+        if hid_changed {
+            root.try_push(("hidDevices", Value::Array(&hid)))?;
+        }
+    }
+    encode(&Value::Dict(&root)).map(Some)
+}
+
+/// 무선 S0(공조·테마 미승인) 세션에서 사용자 표시 설정(배율·독·30fps·주야간 외관)만 순정 `/info`에 경량 반영한다.
+/// VSPI, Center/Cluster 식별, sourceVersion, extendedFeatures, uiSyncInfo, hidDevices는 건드리지 않는다.
+pub fn overlay_lightweight_s0(
+    policy: &Policy,
+    stock_info: &[u8],
+    maximum: Pixels,
+    published_setting: Option<u8>,
+) -> Result<Option<FallibleVec<u8>>, CodecErr> {
+    overlay_lightweight_s0_with_appearance(
+        policy,
+        stock_info,
+        maximum,
+        published_setting.map(|setting| (-1, setting)),
+    )
+}
+
+pub fn overlay_lightweight_s0_with_appearance(
+    policy: &Policy,
+    stock_info: &[u8],
+    maximum: Pixels,
+    published: Option<(i8, u8)>,
+) -> Result<Option<FallibleVec<u8>>, CodecErr> {
+    if !policy.has_custom_display() {
+        return Ok(None);
+    }
+    let doc = decode(stock_info)?;
+    let displays = array(doc.get("displays"))?;
+    let main = displays.first().ok_or(CodecErr::Unsupported)?;
+    let pixels = Pixels {
+        width: dimension(main, "widthPixels")?,
+        height: dimension(main, "heightPixels")?,
+    };
+    if pixels.width <= 0 || pixels.height <= 0 {
+        return Err(CodecErr::Range);
+    }
+    let stock_mm = Millimeters {
+        width: dimension(main, "widthPhysical")?,
+        height: dimension(main, "heightPhysical")?,
+    };
+    let virtual_mm = if policy.scale_percent() != 100 {
+        policy
+            .display_physical(Mode::S0, true, pixels, maximum, stock_mm)
+            .map_err(|_| CodecErr::Range)?
+    } else {
+        None
+    };
+
+    let width = pixels.width as u64;
+    let height = pixels.height as u64;
+    let dock_edge = policy.dock().status_bar_edge();
+    let effective_night = match policy.appearance_policy() {
+        1 => Some(0u8),
+        2 => Some(1u8),
+        _ => published
+            .and_then(|(n, _)| u8::try_from(n).ok().filter(|v| *v <= 1))
+            .or_else(|| u8::try_from(policy.car_night).ok().filter(|v| *v <= 1)),
+    };
+    let wire_setting = published.map_or_else(|| policy.default_wire_setting(), |(_, s)| s);
+    let safe = [
+        ("widthPixels", Value::Unsigned(width)),
+        ("heightPixels", Value::Unsigned(height)),
+        ("originXPixels", Value::Unsigned(0)),
+        ("originYPixels", Value::Unsigned(0)),
+        ("drawUIOutsideSafeArea", Value::Bool(true)),
+    ];
+    let full = [
+        ("widthPixels", Value::Unsigned(width)),
+        ("heightPixels", Value::Unsigned(height)),
+        ("originXPixels", Value::Unsigned(0)),
+        ("originYPixels", Value::Unsigned(0)),
+        ("viewAreaStatusBarEdge", Value::Unsigned(dock_edge.unwrap_or(1))),
+        ("viewAreaTransitionControl", Value::Bool(false)),
+        ("viewAreaSupportsFocusTransfer", Value::Bool(false)),
+        ("safeArea", Value::Dict(&safe)),
+    ];
+    let areas = [Value::Dict(&full)];
+
+    let mut main_fields = Fields::try_new()?;
+    if let Some(night) = effective_night {
+        appearance(&mut main_fields, Some(main), Some(night), wire_setting)?;
+    }
+    if let Some(size) = virtual_mm {
+        put_dimension(&mut main_fields, "widthPhysical", size.width)?;
+        put_dimension(&mut main_fields, "heightPhysical", size.height)?;
+    }
+    if dock_edge.is_some() {
+        main_fields.try_push(("viewAreas", Value::Array(&areas)))?;
+        main_fields.try_push((
+            "features",
+            Value::Unsigned(integer(main.get("features"))? | 2),
+        ))?;
+        if main.get("initialViewArea").is_none() {
+            main_fields.try_push(("initialViewArea", Value::Unsigned(0)))?;
+        }
+        if main.get("adjacentViewAreas").is_none() {
+            main_fields.try_push(("adjacentViewAreas", Value::Array(&[])))?;
+        }
+    }
+    if virtual_mm.is_some() || dock_edge.is_some() {
+        main_fields.try_push(("cornerMasks", Value::Bool(false)))?;
+    }
+    if policy.max_fps() == 30 {
+        main_fields.try_push(("maxFPS", Value::Unsigned(30)))?;
+    }
+    if main_fields.is_empty() {
+        return Ok(None);
+    }
+
+    let mut extra_appear = Fields::try_new()?;
+    if let Some(night) = effective_night {
+        appearance(&mut extra_appear, None, Some(night), wire_setting)?;
+    }
+    let mut display_patches = FallibleVec::try_new()?;
+    display_patches.try_push(Value::Dict(&main_fields))?;
+    for item in displays.iter().skip(1) {
+        let is_cluster = scalar_text_is(item.get("uuid"), CLUSTER)
+            || integer(item.get("type")).ok() == Some(111);
+        display_patches.try_push(Value::Dict(if is_cluster && !extra_appear.is_empty() {
+            &extra_appear
+        } else {
+            &[]
+        }))?;
+    }
+
+    let existing_panels = array(doc.get("displayPanels"))?;
+    let mut panel_fields = Fields::try_new()?;
+    let mut panels = FallibleVec::try_new()?;
+    if let Some(size) = virtual_mm {
+        if !existing_panels.is_empty() {
+            put_dimension(&mut panel_fields, "widthPhysical", size.width)?;
+            put_dimension(&mut panel_fields, "heightPhysical", size.height)?;
+            panels.try_push(Value::Dict(&panel_fields))?;
+            for _ in existing_panels.iter().skip(1) {
+                panels.try_push(Value::Dict(&[]))?;
+            }
+        }
+    }
+
+    let mut root = Fields::try_new()?;
+    root.try_push(("displays", Value::Array(&display_patches)))?;
+    if !panels.is_empty() {
+        root.try_push(("displayPanels", Value::Array(&panels)))?;
+    }
+    if let Some(night) = effective_night {
+        root.try_push(("nightMode", Value::Bool(night != 0)))?;
+    }
+    encode(&Value::Dict(&root)).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> Policy {
+        Policy {
+            mode: Mode::S2,
+            appearance_setting: 1,
+            car_night: -1,
+            caps_mask: 0,
+            screen_width_px: 1280,
+            flags: 7,
+            ax1_physical_mm_w: 219,
+            ax1_physical_mm_h: 121,
+            ui_sync_event: 0,
+            phone_ui_pref: -1,
+        }
+    }
+
+    fn stock(existing_area: bool, width: u64) -> Result<FallibleVec<u8>, CodecErr> {
+        let area = [
+            ("widthPixels", Value::Unsigned(1200)),
+            ("originXPixels", Value::Unsigned(27)),
+        ];
+        let areas = [Value::Dict(&area)];
+        let main_fields = [
+            ("uuid", Value::Ascii("Stock-Main")),
+            ("widthPixels", Value::Unsigned(width)),
+            ("heightPixels", Value::Unsigned(720)),
+            ("widthPhysical", Value::Unsigned(213)),
+            ("heightPhysical", Value::Unsigned(119)),
+            ("features", Value::Unsigned(8)),
+            ("vendorMain", Value::Unsigned(999)),
+            ("uiAppearanceMode", Value::Unsigned(7)),
+            ("viewArea", Value::Dict(&area)),
+            ("viewAreas", Value::Array(&areas)),
+        ];
+        let main = if existing_area {
+            main_fields.as_slice()
+        } else {
+            main_fields.get(..9).ok_or(CodecErr::Size)?
+        };
+        let other = [
+            ("uuid", Value::Ascii("Stock-Other")),
+            ("vendorOther", Value::Unsigned(73)),
+        ];
+        let displays = [Value::Dict(main), Value::Dict(&other)];
+        let hid_main = [
+            ("displayUUID", Value::Ascii("Stock-Main")),
+            ("vendorHid", Value::Bool(true)),
+        ];
+        let hid_other = [("displayUUID", Value::Ascii("Other"))];
+        let hid = [Value::Dict(&hid_main), Value::Dict(&hid_other)];
+        let extras = [Value::Ascii("existingFeature")];
+        encode(&Value::Dict(&[
+            ("displays", Value::Array(&displays)),
+            ("hidDevices", Value::Array(&hid)),
+            ("features", Value::Unsigned(1)),
+            ("extendedFeatures", Value::Array(&extras)),
+            ("appearanceDefault", Value::Bool(false)),
+            ("vendorRoot", Value::Bool(true)),
+        ]))
+    }
+
+    #[test]
+    fn s1_preserves_stock_uuid_pixels_existing_view_areas_and_unrelated_fields(
+    ) -> Result<(), CodecErr> {
+        let p = config();
+        let px = Pixels {
+            width: 1280,
+            height: 720,
+        };
+        assert!(overlay(Mode::S0, &p, b"invalid", px, 0)?.is_none());
+        let source = stock(true, 1280)?;
+        let encoded = overlay(Mode::S1, &p, &source, px, 5)?.ok_or(CodecErr::Size)?;
+        let patch = decode(&encoded)?;
+        let displays = array(patch.get("displays"))?;
+        assert_eq!(displays.len(), 2);
+        let main = displays.first().ok_or(CodecErr::Size)?;
+        for k in [
+            "uuid",
+            "widthPixels",
+            "heightPixels",
+            "viewAreas",
+            "vendorMain",
+        ] {
+            assert!(main.get(k).is_none(), "{k}");
+        }
+        assert_eq!(integer(main.get("type"))?, 110);
+        // 0.9.7-r6: pinned light publishes mode=0 under unified SETTING_USER (1).
+        assert_eq!(integer(main.get("uiAppearanceMode"))?, 0);
+        assert!(matches!(main.get("uiAppearanceSetting"), Some(Decoded::Unsigned(1))));
+        assert_eq!(integer(main.get("mapAppearanceMode"))?, 0);
+        assert!(matches!(main.get("mapAppearanceSetting"), Some(Decoded::Unsigned(1))));
+        for k in [
+            "vendorRoot",
+            "appearanceDefault",
+            "hidDevices",
+            "uiSyncInfo",
+        ] {
+            assert!(patch.get(k).is_none(), "{k}");
+        }
+        assert!(scalar_text_is(patch.get("sourceVersion"), "950.7.1"));
+        assert_eq!(
+            integer(patch.get("features"))?,
+            1 | (0x615653aee2 & !0x4104040280)
+        );
+        let ext = array(patch.get("extendedFeatures"))?;
+        assert_eq!(ext.len(), 1);
+        assert!(scalar_text_is(ext.first(), "enhancedRequestCarUI"));
+        let panels = array(patch.get("displayPanels"))?;
+        // 0.9.7-r4: S1은 가상 클러스터 패널(Cluster_Display-panel)을 더하지 않는다.
+        assert_eq!(panels.len(), 1);
+        let panel = panels.first().ok_or(CodecErr::Size)?;
+        for (k, mm) in [("widthPhysical", 220), ("heightPhysical", 120)] {
+            assert_eq!(integer(main.get(k))?, mm);
+            assert_eq!(integer(panel.get(k))?, mm);
+        }
+        let stream = array(panel.get("initialVideoStreams"))?
+            .first()
+            .ok_or(CodecErr::Size)?;
+        assert!(scalar_text_is(stream.get("uuid"), "Stock-Main"));
+        assert!(matches!(patch.get("nightMode"), Some(Decoded::Bool(false))));
+
+        // Single-display wide 1920x720 stock in S1 keeps displays.len()==1 and only the stock panel.
+        let mut wide_p = config();
+        wide_p.mode = Mode::S1;
+        wide_p.screen_width_px = 1920;
+        wide_p.flags = 2; // CLIMATE only
+        wide_p.appearance_setting = 0; // auto -> default_wire_setting=1
+        let wide_stock = encode(&Value::Dict(&[
+            (
+                "displays",
+                Value::Array(&[Value::Dict(&[
+                    ("uuid", Value::Ascii("Wide-Stock-UUID")),
+                    ("widthPixels", Value::Unsigned(1920)),
+                    ("heightPixels", Value::Unsigned(720)),
+                    ("widthPhysical", Value::Unsigned(292)),
+                    ("heightPhysical", Value::Unsigned(110)),
+                    ("features", Value::Unsigned(8)),
+                ])]),
+            ),
+            (
+                "extendedFeatures",
+                Value::Array(&[Value::Ascii("enhancedRequestCarUI")]),
+            ),
+        ]))?;
+        let wide_enc =
+            overlay(Mode::S1, &wide_p, &wide_stock, Pixels { width: 1920, height: 720 }, 5)?
+                .ok_or(CodecErr::Size)?;
+        let wide_patch = decode(&wide_enc)?;
+        let wide_displays = array(wide_patch.get("displays"))?;
+        assert_eq!(wide_displays.len(), 1);
+        let wide_main = wide_displays.first().ok_or(CodecErr::Size)?;
+        assert!(wide_main.get("uuid").is_none());
+        assert_eq!(integer(wide_main.get("type"))?, 110);
+        assert_eq!(integer(wide_main.get("uiAppearanceSetting"))?, 1);
+        assert_eq!(integer(wide_main.get("mapAppearanceSetting"))?, 1);
+        // Duplicate enhancedRequestCarUI is not re-emitted when stock already includes it.
+        assert!(wide_patch.get("extendedFeatures").is_none());
+        assert!(scalar_text_is(wide_patch.get("sourceVersion"), "950.7.1"));
+        let wide_panels = array(wide_patch.get("displayPanels"))?;
+        assert_eq!(wide_panels.len(), 1);
+        assert!(!wide_panels
+            .iter()
+            .any(|p| scalar_text_is(p.get("uid"), "Cluster_Display-panel")));
+        // 와이드 자동 독 S1은 0.9.7-r1 계약대로 하단 상태바(edge=1) viewAreas를 싣는다.
+        let wide_area = array(wide_main.get("viewAreas"))?.first().ok_or(CodecErr::Size)?;
+        assert_eq!(integer(wide_area.get("viewAreaStatusBarEdge"))?, 1);
+        Ok(())
+    }
+
+    /// 실차 s000055 `-6753` 회귀: 모든 차종·모드·독·입구 순서에서 `/info`의 `viewAreas`와
+    /// 기능 SETUP 응답의 `VIEW_AREAS`(bit 2)가 함께 있거나 함께 없다.
+    #[test]
+    fn setup_view_areas_bit_matches_info_view_areas_everywhere() -> Result<(), CodecErr> {
+        use crate::policy::SessionLatch;
+        for width in [1280u16, 1920] {
+            let size = Pixels { width: i32::from(width), height: 720 };
+            let source = stock(false, u64::from(width))?;
+            for flags in [2u16, 6, 6 | 16] {
+                for dock in 0..=2u16 {
+                    for setup_first in [true, false] {
+                        for offer in [15u8, 11, 5, 4, 0] {
+                            let mut p = config();
+                            p.mode = Mode::S2;
+                            p.screen_width_px = width;
+                            p.flags = flags | u16::from(width == 1280) | (dock << 9);
+                            let mut latch = SessionLatch::new();
+                            let (mode, approved) = if setup_first {
+                                let approved = latch.on_setup(Some(&p), true, Some(offer));
+                                (latch.on_info(&p, true, true), approved)
+                            } else {
+                                let mode = latch.on_info(&p, true, true);
+                                (mode, latch.on_setup(Some(&p), true, Some(offer)))
+                            };
+                            let mode = latch.mode().min(mode);
+                            let setup_bit = approved.is_some_and(|a| a & VIEW_AREAS != 0);
+                            let info_areas = match mode {
+                                Mode::S0 => match overlay_lightweight_s0(&p, &source, size, None)? {
+                                    Some(bytes) => {
+                                        let patch = decode(&bytes)?;
+                                        let main = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+                                        main.get("viewAreas").is_some()
+                                    }
+                                    None => false,
+                                },
+                                _ => {
+                                    let bytes = overlay(mode, &p, &source, size, latch.features())?
+                                        .ok_or(CodecErr::Size)?;
+                                    let patch = decode(&bytes)?;
+                                    let main = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+                                    if let Some(area) = array(main.get("viewAreas")).ok().and_then(|a| a.first()) {
+                                        let edge = integer(area.get("viewAreaStatusBarEdge"))?;
+                                        assert_eq!(edge, if dock == 0 { 1 } else { u64::from(dock) });
+                                    }
+                                    main.get("viewAreas").is_some()
+                                }
+                            };
+                            // 치명 방향(SETUP에 VIEW_AREAS, /info에 viewAreas 없음 → -6753)은 어디서도 없다.
+                            assert!(
+                                !(setup_bit && !info_areas),
+                                "width={width} flags={flags} dock={dock} setup_first={setup_first} offer={offer} mode={mode:?}"
+                            );
+                            // 전화기가 VIEW_AREAS를 제시하면 두 쪽이 정확히 일치한다. 제시하지 않을 때만
+                            // /info 쪽에 남는 무해 방향이 허용된다(전화기가 기능을 켜지 않는다).
+                            if offer & VIEW_AREAS != 0 {
+                                assert_eq!(
+                                    info_areas, setup_bit,
+                                    "width={width} flags={flags} dock={dock} setup_first={setup_first} offer={offer} mode={mode:?}"
+                                );
+                            }
+                            // 컴팩트 자동 독은 어느 쪽에도 VIEW_AREAS를 싣지 않는다.
+                            if width == 1280 && dock == 0 {
+                                assert!(!info_areas && !setup_bit);
+                            }
+                            // 와이드 자동 독 S1/S2(전화기가 제시)는 둘 다 싣는다(0.9.7-r1 계약).
+                            if width == 1920 && dock == 0 && mode != Mode::S0 && offer & VIEW_AREAS != 0 {
+                                assert!(info_areas && setup_bit);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dock_selection_and_wide_auto_edge_in_all_modes() -> Result<(), CodecErr> {
+        for width in [1280u16, 1920] {
+            let size = Pixels { width: i32::from(width), height: 720 };
+            for existing in [true, false] {
+                let source = stock(existing, u64::from(width))?;
+                for mode in [Mode::S0, Mode::S1, Mode::S2] {
+                    for dock in 0..=2 {
+                        let mut p = config();
+                        p.mode = mode;
+                        p.screen_width_px = width;
+                        p.flags = 6 | u16::from(width == 1280) | (dock << 9);
+                        let bytes = match mode {
+                            Mode::S0 => overlay_lightweight_s0(&p, &source, size, None)?,
+                            Mode::S1 => overlay(mode, &p, &source, size, p.themed_feature_mask(mode))?,
+                            Mode::S2 => overlay(mode, &p, &source, size, p.themed_feature_mask(mode))?,
+                        }.ok_or(CodecErr::Size)?;
+                        let patch = decode(&bytes)?;
+                        let main = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+                        let wide_auto = dock == 0 && width == 1920 && mode != Mode::S0 && !existing;
+                        if dock == 0 && !wide_auto {
+                            assert!(main.get("viewAreas").is_none() && main.get("viewArea").is_none());
+                            assert!(main.get("features").is_none());
+                        } else {
+                            let area = array(main.get("viewAreas"))?.first().ok_or(CodecErr::Size)?;
+                            assert_eq!(integer(area.get("viewAreaStatusBarEdge"))?, u64::from(dock.max(1)));
+                            assert_eq!(integer(area.get("safeArea").and_then(|d| d.get("widthPixels")))?, u64::from(width));
+                            assert_eq!(integer(main.get("features"))?, 8 | 2);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ax1_full_and_split_keep_physical_dimensions_without_view_areas() -> Result<(), CodecErr> {
+        let p = config();
+        let maximum = Pixels { width: 1200, height: 720 };
+        for width in [1200, 800] {
+            let source = stock(false, width)?;
+            let encoded = overlay(Mode::S2, &p, &source, maximum, 15)?.ok_or(CodecErr::Size)?;
+            let patch = decode(&encoded)?;
+            let main = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+            let panel = array(patch.get("displayPanels"))?.first().ok_or(CodecErr::Size)?;
+            assert!(main.get("viewAreas").is_none() && main.get("features").is_none());
+            for key in ["widthPhysical", "heightPhysical"] {
+                let mm = integer(main.get(key))?;
+                assert!(mm > 0);
+                assert_eq!(integer(panel.get(key))?, mm);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn s2_adds_cluster_preserves_other_display_and_remaps_only_matching_hid() -> Result<(), CodecErr>
+    {
+        let mut p = config();
+        p.appearance_setting = 2;
+        let px = Pixels {
+            width: 1280,
+            height: 720,
+        };
+        let source = stock(false, 1280)?;
+        let encoded = overlay(Mode::S2, &p, &source, px, 15)?.ok_or(CodecErr::Size)?;
+        let patch = decode(&encoded)?;
+        let displays = array(patch.get("displays"))?;
+        let [main, other, cluster] = displays else {
+            return Err(CodecErr::Size);
+        };
+        assert!(matches!(other, Decoded::Dict(d) if d.is_empty()));
+        assert!(main.get("widthPixels").is_none() && main.get("heightPixels").is_none());
+        assert!(scalar_text_is(main.get("uuid"), CENTER));
+        assert!(scalar_text_is(cluster.get("uuid"), CLUSTER));
+        assert_eq!(integer(cluster.get("type"))?, 111);
+        assert!(main.get("viewAreas").is_none() && main.get("viewArea").is_none());
+        assert!(matches!(patch.get("nightMode"), Some(Decoded::Bool(true))));
+        assert!(scalar_text_is(patch.get("sourceVersion"), "950.7.1"));
+        assert!(patch.get("uiSyncInfo").is_some());
+        let [mapped, stale] = array(patch.get("hidDevices"))? else {
+            return Err(CodecErr::Size);
+        };
+        assert!(scalar_text_is(mapped.get("displayUUID"), CENTER));
+        assert!(matches!(stale, Decoded::Dict(d) if d.is_empty()));
+        assert_eq!(array(patch.get("displayPanels"))?.len(), 2);
+        p.appearance_setting = 0;
+        let encoded = overlay(Mode::S1, &p, &source, px, 5)?.ok_or(CodecErr::Size)?;
+        let patch = decode(&encoded)?;
+        assert!(patch.get("nightMode").is_none());
+        let main = array(patch.get("displays"))?
+            .first()
+            .ok_or(CodecErr::Size)?;
+        assert!(main.get("uiAppearanceMode").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn wide_scaling_preserves_view_areas_and_custom_dock_fps_apply() -> Result<(), CodecErr> {
+        let mut p = config();
+        // Wide 1920x720, CLIMATE | THEME | scale=108% (3 << 6) | fps=30 (1 << 11), Dock::Auto
+        p.screen_width_px = 1920;
+        p.flags = 6 | (3 << 6) | (1 << 11);
+        let max_wide = Pixels { width: 1920, height: 720 };
+        let wide_stock = encode(&Value::Dict(&[(
+            "displays",
+            Value::Array(&[Value::Dict(&[
+                ("uuid", Value::Ascii("Wide-Main")),
+                ("widthPixels", Value::Unsigned(1920)),
+                ("heightPixels", Value::Unsigned(720)),
+                ("widthPhysical", Value::Unsigned(292)),
+                ("heightPhysical", Value::Unsigned(110)),
+                ("features", Value::Unsigned(8)),
+            ])]),
+        )]))?;
+        let encoded = overlay(Mode::S2, &p, &wide_stock, max_wide, 15)?.ok_or(CodecErr::Size)?;
+        let patch = decode(&encoded)?;
+        let main = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+        let panel = array(patch.get("displayPanels"))?.first().ok_or(CodecErr::Size)?;
+        assert!(main.get("widthPixels").is_none() && main.get("heightPixels").is_none());
+        assert_eq!(integer(main.get("widthPhysical"))?, 272);
+        assert_eq!(integer(main.get("heightPhysical"))?, 102);
+        assert_eq!(integer(panel.get("widthPhysical"))?, 272);
+        assert_eq!(integer(panel.get("heightPhysical"))?, 102);
+        assert_eq!(integer(main.get("maxFPS"))?, 30);
+        assert!(matches!(main.get("cornerMasks"), Some(Decoded::Bool(false))));
+        // 와이드 자동 독 S2는 SETUP VIEW_AREAS 승인과 짝지어 하단 상태바(edge=1) viewAreas를 싣는다.
+        let wide_area = array(main.get("viewAreas"))?.first().ok_or(CodecErr::Size)?;
+        assert_eq!(integer(wide_area.get("viewAreaStatusBarEdge"))?, 1);
+        assert_eq!(integer(main.get("features"))?, 8 | 2);
+
+        // Explicit Dock::Left (2 << 9 -> edge 2) on AX1 with existing stock viewAreas overrides edge to 2.
+        let mut ax1_left = config();
+        ax1_left.screen_width_px = 1200;
+        ax1_left.flags = 7 | (2 << 9);
+        let max_ax1 = Pixels { width: 1200, height: 720 };
+        let ax1_src = stock(true, 1200)?;
+        let ax1_enc = overlay(Mode::S1, &ax1_left, &ax1_src, max_ax1, 5)?.ok_or(CodecErr::Size)?;
+        let ax1_patch = decode(&ax1_enc)?;
+        let ax1_main = array(ax1_patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+        let ax1_area = array(ax1_main.get("viewAreas"))?.first().ok_or(CodecErr::Size)?;
+        assert_eq!(integer(ax1_area.get("viewAreaStatusBarEdge"))?, 2);
+        assert!(matches!(ax1_main.get("cornerMasks"), Some(Decoded::Bool(false))));
+        Ok(())
+    }
+
+    #[test]
+    fn lightweight_s0_patches_only_geometry_dock_and_fps() -> Result<(), CodecErr> {
+        let mut p = config();
+        p.mode = Mode::S0;
+        p.appearance_setting = 0;
+        p.flags = 0;
+        let max_wide = Pixels { width: 1920, height: 720 };
+        let src = stock(false, 1920)?;
+        assert!(overlay_lightweight_s0(&p, &src, max_wide, None)?.is_none());
+        // Pure stock S0 (cp_scale=100, cp_dock=auto, cp_fps=60, cp_appearance=auto) returns Ok(None) without touching /info bytes.
+        assert!(overlay_lightweight_s0(&p, b"untouched-stock-info", max_wide, None)?.is_none());
+
+        // 0.9.7-r6: S0 pins the vehicle mode under unified SETTING_USER (1).
+        for (setting, expect_night) in [(1u8, false), (2u8, true)] {
+            p.appearance_setting = setting;
+            p.flags = 0;
+            let app_bytes = overlay_lightweight_s0(&p, &src, max_wide, None)?.ok_or(CodecErr::Size)?;
+            let app_only = decode(&app_bytes)?;
+            assert!(app_only.get("displayPanels").is_none());
+            assert!(matches!(app_only.get("nightMode"), Some(Decoded::Bool(b)) if *b == expect_night));
+            let app_main = array(app_only.get("displays"))?.first().ok_or(CodecErr::Size)?;
+            assert_eq!(integer(app_main.get("uiAppearanceMode"))?, u64::from(expect_night));
+            assert!(matches!(app_main.get("uiAppearanceSetting"), Some(Decoded::Unsigned(1))));
+            assert_eq!(integer(app_main.get("mapAppearanceMode"))?, u64::from(expect_night));
+            assert!(matches!(app_main.get("mapAppearanceSetting"), Some(Decoded::Unsigned(1))));
+            assert!(app_main.get("cornerMasks").is_none());
+            assert!(app_main.get("viewAreas").is_none() && app_main.get("maxFPS").is_none());
+        }
+        // Lightweight S0 with auto + custom FPS + confirmed effectiveNight syncs root nightMode & display appearance.
+        p.appearance_setting = 0;
+        p.flags = 1 << 11;
+        let auto_bytes =
+            overlay_lightweight_s0_with_appearance(&p, &src, max_wide, Some((1, 1)))?.ok_or(CodecErr::Size)?;
+        let auto_patch = decode(&auto_bytes)?;
+        assert!(matches!(auto_patch.get("nightMode"), Some(Decoded::Bool(true))));
+        let auto_main = array(auto_patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+        assert_eq!(integer(auto_main.get("uiAppearanceMode"))?, 1);
+        assert_eq!(integer(auto_main.get("uiAppearanceSetting"))?, 1);
+        assert_eq!(integer(auto_main.get("mapAppearanceMode"))?, 1);
+        assert_eq!(integer(auto_main.get("mapAppearanceSetting"))?, 1);
+        p.flags = 0;
+
+        // FPS-only customization in S0: applies maxFPS=30 without injecting cornerMasks=false, physical mm, viewAreas, or displayPanels.
+        p.flags = 1 << 11;
+        let fps_bytes = overlay_lightweight_s0(&p, &src, max_wide, None)?.ok_or(CodecErr::Size)?;
+        let fps_only = decode(&fps_bytes)?;
+        assert!(fps_only.get("displayPanels").is_none());
+        let fps_main = array(fps_only.get("displays"))?.first().ok_or(CodecErr::Size)?;
+        assert_eq!(integer(fps_main.get("maxFPS"))?, 30);
+        assert!(fps_main.get("cornerMasks").is_none());
+        assert!(fps_main.get("widthPhysical").is_none() && fps_main.get("viewAreas").is_none());
+
+        // Dock-only customization in S0 injects cornerMasks=false along with viewAreas.
+        p.flags = 1 << 9; // Dock::Bottom
+        let dock_bytes = overlay_lightweight_s0(&p, &src, max_wide, None)?.ok_or(CodecErr::Size)?;
+        let dock_only = decode(&dock_bytes)?;
+        let dock_main = array(dock_only.get("displays"))?.first().ok_or(CodecErr::Size)?;
+        assert!(matches!(dock_main.get("cornerMasks"), Some(Decoded::Bool(false))));
+        assert!(dock_main.get("maxFPS").is_none() && dock_main.get("widthPhysical").is_none());
+
+        // Scale=108% + Dock::Left + FPS=30 with existing displayPanels syncs panel physical mm only.
+        p.screen_width_px = 1920;
+        p.flags = (3 << 6) | (2 << 9) | (1 << 11);
+        let with_panels = encode(&Value::Dict(&[
+            (
+                "displays",
+                Value::Array(&[Value::Dict(&[
+                    ("uuid", Value::Ascii("Stock-S0")),
+                    ("widthPixels", Value::Unsigned(1920)),
+                    ("heightPixels", Value::Unsigned(720)),
+                    ("widthPhysical", Value::Unsigned(292)),
+                    ("heightPhysical", Value::Unsigned(110)),
+                    ("features", Value::Unsigned(4)),
+                ])]),
+            ),
+            (
+                "displayPanels",
+                Value::Array(&[Value::Dict(&[
+                    ("uid", Value::Ascii("Stock-Panel")),
+                    ("widthPixels", Value::Unsigned(1920)),
+                    ("heightPixels", Value::Unsigned(720)),
+                    ("widthPhysical", Value::Unsigned(292)),
+                    ("heightPhysical", Value::Unsigned(110)),
+                ])]),
+            ),
+        ]))?;
+        let s0_bytes = overlay_lightweight_s0(&p, &with_panels, max_wide, None)?.ok_or(CodecErr::Size)?;
+        let s0_patch = decode(&s0_bytes)?;
+        for forbidden in [
+            "vehicleStateProtocolInfo",
+            "nightMode",
+            "sourceVersion",
+            "features",
+            "extendedFeatures",
+            "uiSyncInfo",
+            "hidDevices",
+        ] {
+            assert!(s0_patch.get(forbidden).is_none(), "{forbidden}");
+        }
+        let s0_displays = array(s0_patch.get("displays"))?;
+        assert_eq!(s0_displays.len(), 1);
+        let s0_main = s0_displays.first().ok_or(CodecErr::Size)?;
+        for forbidden in [
+            "uuid",
+            "type",
+            "widthPixels",
+            "heightPixels",
+            "uiAppearanceMode",
+            "uiAppearanceSetting",
+            "mapAppearanceMode",
+            "mapAppearanceSetting",
+        ] {
+            assert!(s0_main.get(forbidden).is_none(), "{forbidden}");
+        }
+        assert_eq!(integer(s0_main.get("widthPhysical"))?, 272);
+        assert_eq!(integer(s0_main.get("heightPhysical"))?, 102);
+        assert_eq!(integer(s0_main.get("maxFPS"))?, 30);
+        assert!(matches!(s0_main.get("cornerMasks"), Some(Decoded::Bool(false))));
+        let s0_area = array(s0_main.get("viewAreas"))?.first().ok_or(CodecErr::Size)?;
+        assert_eq!(integer(s0_area.get("viewAreaStatusBarEdge"))?, 2);
+        let s0_panel = array(s0_patch.get("displayPanels"))?.first().ok_or(CodecErr::Size)?;
+        assert_eq!(integer(s0_panel.get("widthPhysical"))?, 272);
+        assert_eq!(integer(s0_panel.get("heightPhysical"))?, 102);
+        assert!(s0_panel.get("uid").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn s2_to_s0_release_keeps_last_published_center_display_uuid() -> Result<(), CodecErr> {
+        let p = config();
+        let px = Pixels { width: 1280, height: 720 };
+        let source = stock(false, 1280)?;
+        // Stock UUID ("Stock-Main") differs from "Center_Display"; S2 publishes "Center_Display".
+        let s2_bytes = overlay(Mode::S2, &p, &source, px, 15)?.ok_or(CodecErr::Size)?;
+        let s2_patch = decode(&s2_bytes)?;
+        let s2_main = array(s2_patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+        assert!(scalar_text_is(s2_main.get("uuid"), CENTER));
+        assert_eq!(effective_main_uuid(Mode::S2, "Stock-Main"), CENTER);
+        assert_eq!(effective_main_uuid(Mode::S1, "Stock-Main"), "Stock-Main");
+        assert_eq!(effective_main_uuid(Mode::S0, "Stock-Main"), "Stock-Main");
+        Ok(())
+    }
+}

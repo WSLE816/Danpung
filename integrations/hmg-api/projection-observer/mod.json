@@ -1,0 +1,23 @@
+{
+  "id": "danpung-projection-observer",
+  "name": "단풍 프로젝션 상태 예제",
+  "version": "1.0.0",
+  "hmgapi": ">=1.1.0-rc.10",
+  "license": "AGPL-3.0",
+  "description": "앱을 열어 둔 동안 Android Auto와 CarPlay의 연결 상태를 표시합니다.",
+  "apps": [
+    {
+      "apk": "app/ProjectionObserver.apk",
+      "package": "kr.danpung.example.projection"
+    }
+  ],
+  "provides": {
+    "launcher": [
+      {
+        "package": "kr.danpung.example.projection",
+        "class": ".ProjectionActivity"
+      }
+    ]
+  },
+  "projection": {"events": true}
+}

@@ -25,7 +25,7 @@ LANES_JNI = [(LANES_BRIDGE, method, proto) for method, proto in (
 )]
 JNI_ROWS = {
     "libDLanes.so": LANES_JNI,
-    # HKMC_DiPO(DCarPlayBridge 13행)와 Iap2ServerApp(DIap2Bridge 3행)이 한 표를 공유한다.
+    # HKMC_DiPO(DCarPlayBridge 14행)와 Iap2ServerApp(DIap2Bridge 3행)이 한 표를 공유한다.
     "libDCarPlay.so": [("Lkr/danpung/dnative/DCarPlayBridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeOpen", "(I)I"), ("nativeSend", "(II[BI)I"),
         ("nativeRecv", "(II[BI)I"), ("nativeClose", "(I)V"), ("nativeBindCarPlayCore", "()I"),
@@ -35,12 +35,15 @@ JNI_ROWS = {
         ("nativeStreamSeal", "(I[BII[BI)I"),
         ("nativeStreamOpen", "(I[BII[BI)I"),
         ("nativeUiSyncStep", "(I[BII[B)I"),
+        ("nativePrimaryTbt", "(IIIIIIIII)I"),
     )] + [("Lkr/danpung/dnative/DIap2Bridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeBindIap2Session", "()I"), ("nativeUnbindIap2Session", "()V"),
     )],
     "libDAA.so": [("Lkr/danpung/dnative/DAaBridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeBindAutoReceiver", "()I"),
         ("nativeClimateExchange", "(III[B)Z"),
+        ("nativePrimaryTbt", "(IIIIIIIII)I"),
+        ("nativeTurnCorrection", "(II)I"),
     )],
 }
 

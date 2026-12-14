@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod auxiliary;
+mod barrier;
 mod storage;
 pub(crate) use sample::scenario_snap;
+pub(crate) use storage::free_mib;
 mod conn;
 mod pcm;
 mod sample;
 mod stream;
+mod tbt;
 #[cfg(test)]
 mod tests;
 
@@ -147,6 +150,11 @@ impl Runtime {
         regular(&self.root.join("session"))
             || (property("persist.danpung.lane.log") == "1"
                 && read(&self.run.join("paused")).trim_end() != self.boot)
+    }
+    // Manual recordings include the bounded AA slots in both modes.
+    // Keep ordinary background logging and fault capture free of raw traffic.
+    fn raw_requested(&self) -> bool {
+        regular(&self.root.join("session")) || crate::ctl::dev_on()
     }
     fn requested_day(&self) -> Option<String> {
         ["reattach.request", "reattach.detail"]
@@ -348,6 +356,7 @@ struct Active<'a> {
     sampler: Option<sample::Worker>,
     pcm: Option<pcm::Sampler>,
     pump: Pump,
+    tbt: Option<tbt::Shadow>,
 }
 
 impl Active<'_> {
@@ -378,7 +387,7 @@ impl Active<'_> {
     fn detail_sync(&mut self) -> io::Result<()> {
         if self.detail.is_some() {
             let flag = self.rt.control.join("aaraw.on");
-            if !self.rt.stopping() && (crate::ctl::dev_on() != regular(&flag) || flag.is_symlink()) {
+            if !self.rt.stopping() && (self.rt.raw_requested() != regular(&flag) || flag.is_symlink()) {
                 detail_mode(self.rt, true)?;
             }
             return Ok(());
@@ -400,27 +409,37 @@ impl Active<'_> {
         self.conn.take();
         self.sampler.take();
         self.pcm.take();
+        self.tbt.take();
         let basic = finish(self.basic.take());
         let detail = self.finish_detail();
         let close = self.seg.close(self.rt);
-        basic.and(detail).and(close)
+        basic.and(detail).and(close)?;
+        crate::logd::cache_finished_detail(&self.seg.dir);
+        Ok(())
     }
     fn rotate(&mut self, day: &str) -> io::Result<()> {
+        self.rotate_at(format!("{day} 00:00:00.000|0"), false)
+    }
+    fn rotate_at(&mut self, floor: String, sealed: bool) -> io::Result<()> {
         let basic_seen = self.basic.as_ref().unwrap().admitted();
         let detail_seen = self.detail.as_ref().map(DetailFilter::admitted);
         self.finish_segment()?;
+        if sealed {
+            storage::seal_faults(self.rt, &self.seg.name)?;
+        }
         self.seg = auxiliary::Segment::create(self.rt)?;
-        let floor = format!("{day} 00:00:00.000|0");
         self.seg.floor = floor.clone();
         self.pcm = Some(pcm::start(&self.seg.dir)?);
         self.seg.metadata(self.rt, false)?;
-        let skip = if self.resume { floor.as_str() } else { "" };
+        let skip = if self.resume && !sealed { floor.as_str() } else { "" };
         self.start_basic(skip, basic_seen)?;
         if !self.rt.stopping() {
             self.sampler = Some(sample::start(&self.seg.dir, sample::Role::Audio)?);
         }
         if let Some(seen) = detail_seen {
-            if !self.detail_skip.is_empty() {
+            if sealed {
+                self.detail_skip.clear();
+            } else if !self.detail_skip.is_empty() {
                 self.detail_skip = floor.clone();
             }
             self.start_detail(&floor, seen)?;
@@ -451,6 +470,13 @@ impl Active<'_> {
                         .unwrap()
                         .feed_ring_line(system, line)
                         .map_err(filter_error)?;
+                }
+            }
+            if frame.basic {
+                if let (Some(worker), Some(line)) =
+                    (&mut self.tbt, self.basic.as_ref().and_then(BasicFilter::current_tbt))
+                {
+                    worker.offer(line);
                 }
             }
             if frame.detail {
@@ -484,7 +510,11 @@ impl Active<'_> {
                 return Ok(End::Stopped);
             }
             let now = Instant::now();
-            if now >= housekeeping || WAKE.swap(false, Ordering::Relaxed) {
+            let wake = WAKE.swap(false, Ordering::Relaxed);
+            if wake && self.collect_barrier()? {
+                return Ok(End::Stopped);
+            }
+            if now >= housekeeping || wake {
                 if self.rt.disabled() {
                     return Ok(End::Delegate);
                 }
@@ -499,6 +529,13 @@ impl Active<'_> {
                 }
                 self.basic.as_mut().unwrap().tick_periodic();
                 self.detail_sync()?;
+                if regular(&self.rt.root.join("session")) && crate::ctl::dev_on()
+                    && property("sys.danpung.accstop") != "1" && !self.rt.stopping()
+                {
+                    self.tbt.get_or_insert_with(|| tbt::Shadow::start(&self.seg.dir));
+                } else {
+                    self.tbt.take();
+                }
                 housekeeping = now + Duration::from_secs(1);
             }
             if now >= heartbeat {
@@ -569,6 +606,7 @@ fn segment(
         conn: None,
         sampler: None,
         pcm: Some(pcm),
+        tbt: None,
     };
     active.start_basic(skip, [false; 2])?;
     let result = active.collect();
@@ -577,13 +615,17 @@ fn segment(
     } else {
         Ok(())
     };
-    let closed = active.finish_segment();
+    let closed = if active.basic.is_some() { active.finish_segment() } else { Ok(()) };
     let unpublished = owner.unpublish("dfilter.pid");
     atomic(
         &rt.run.join("stop.wall"),
         format!("{} {}\n", rt.boot, &rt.now()[..14]).as_bytes(),
     )?;
     drained.and(closed).and(unpublished)?;
+    let request = read(&rt.run.join("stop.request"));
+    if matches!(&result, Ok(End::Stopped)) && !request.trim_end().is_empty() {
+        atomic(&rt.run.join("drain.ack"), format!("{} {}", request.trim_end(), owner.id).as_bytes())?;
+    }
     result
 }
 fn supervise(rt: &Runtime, owner: &Owner<'_>, pipe: bool) -> io::Result<End> {
@@ -750,7 +792,7 @@ fn detail_mode(rt: &Runtime, enable: bool) -> io::Result<()> {
     let marker = rt.run.join("iap2.touched");
     let flag = rt.control.join("aaraw.on");
     if enable && !rt.stopping() && rt.wanted() {
-        let raw = crate::ctl::dev_on();
+        let raw = rt.raw_requested();
         if !raw {
             remove_file(&flag)?;
         }

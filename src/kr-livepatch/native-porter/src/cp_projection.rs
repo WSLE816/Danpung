@@ -426,7 +426,7 @@ mod tests {
             (
                 "carplay-core",
                 &fingerprints::CORE,
-                "b15aa280387f2a050fd7febf60ba17d575f3c05806d7182770bb9b9a5be1eece",
+                "04e652dee7c2343e495fe7fccc3f59a1c57e715f544c6e93df997955ca2b6c6b",
             ),
             (
                 "iap2-session",

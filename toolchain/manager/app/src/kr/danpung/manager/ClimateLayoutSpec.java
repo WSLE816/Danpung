@@ -12,7 +12,7 @@ import java.util.Set;
 /**
  * Shared AA CarControl (Hero) layout specification, strict validator, presets 1..7, and calibrated asymmetric
  * rail geometry calculator. Pure Java (zero Android dependencies) so host tests and Bridge.allowedAction()
- * share one exact contract with control.sh (ll_cc_layout_valid) and DanpungCcProto.
+ * share the layout contract with DCore ctl and DanpungCcProto.
  */
 final class ClimateLayoutSpec {
     static final int MAX_SPEC_LEN = 200;
@@ -50,7 +50,7 @@ final class ClimateLayoutSpec {
 
     static final int KIND_TEMP = 1, KIND_FAN = 2, KIND_VENT_DIR = 3, KIND_BOOL = 4, KIND_RECIRC = 5,
             KIND_DEF_FRONT = 6, KIND_DEF_REAR = 7, KIND_SMART_SEAT = 8, KIND_HEAT = 9, KIND_VENT = 10,
-            KIND_STEER_HEAT = 11, KIND_POWER = 12;
+            KIND_STEER_HEAT = 11;
 
     static final class WidgetInfo {
         final String id;
@@ -58,17 +58,19 @@ final class ClimateLayoutSpec {
         final String shortLabel;
         final String areaLabel;
         final String badge;
+        final int tokenIndex;
         final int kind;
         final int baseDp;
         final int maxStep;
 
         WidgetInfo(String id, String title, String shortLabel, String areaLabel, String badge,
-                   int kind, int baseDp, int maxStep) {
+                   int tokenIndex, int kind, int baseDp, int maxStep) {
             this.id = id;
             this.title = title;
             this.shortLabel = shortLabel;
             this.areaLabel = areaLabel;
             this.badge = badge;
+            this.tokenIndex = tokenIndex;
             this.kind = kind;
             this.baseDp = baseDp;
             this.maxStep = maxStep;
@@ -277,70 +279,69 @@ final class ClimateLayoutSpec {
         }
     }
 
+    // These IDs are shared with the GPM and keep saved layout fingerprints stable. ID 5 stays reserved.
     static final WidgetInfo[] CATALOG = {
-            new WidgetInfo("TEMP_DRV", "운전석 온도 (+/-)", "온도(좌)", "운전석", "3칸 스텝퍼", KIND_TEMP, STEPPER_DP, 0),
-            new WidgetInfo("TEMP_PASS", "조수석 온도 (+/-)", "온도(우)", "조수석", "3칸 스텝퍼", KIND_TEMP, STEPPER_DP, 0),
-            new WidgetInfo("FAN_SPEED", "풍량 조절", "풍량", "1열", "3칸 스텝퍼(+AUTO)", KIND_FAN, STEPPER_DP, 0),
-            new WidgetInfo("FAN_DIR", "송풍 방향 (풍향)", "풍향", "1열", "1칸 순환", KIND_VENT_DIR, ICON_DP, 0),
-            new WidgetInfo("AC", "A/C (에어컨)", "A/C", "1열", "1칸 토글", KIND_BOOL, ICON_DP, 0),
-            new WidgetInfo("AUTO", "AUTO (자동 공조)", "AUTO", "1열", "1칸 토글", KIND_BOOL, ICON_DP, 0),
-            new WidgetInfo("RECIRC", "내/외기 순환", "내기", "1열", "1칸 토글", KIND_RECIRC, ICON_DP, 0),
-            new WidgetInfo("DUAL", "SYNC (좌우 동기화)", "SYNC", "1열", "1칸 토글", KIND_BOOL, ICON_DP, 0),
-            new WidgetInfo("FRONT_DEF", "전면 성에 제거", "FRONT", "전면 유리", "1칸 토글", KIND_DEF_FRONT, ICON_DP, 0),
-            new WidgetInfo("REAR_DEF", "뒷유리 열선", "REAR", "후면 유리", "1칸 토글", KIND_DEF_REAR, ICON_DP, 0),
-            new WidgetInfo("SMART_SEAT_DRV", "운전석 스마트 시트 (열선↔통풍)", "스마트(좌)", "운전석", "외기자동 1칸", KIND_SMART_SEAT, ICON_DP, 3),
-            new WidgetInfo("SMART_SEAT_PASS", "조수석 스마트 시트 (열선↔통풍)", "스마트(우)", "조수석", "외기자동 1칸", KIND_SMART_SEAT, ICON_DP, 3),
-            new WidgetInfo("HEAT_DRV", "운전석 열선 시트 (고정)", "열선(좌)", "운전석", "1칸 3단", KIND_HEAT, ICON_DP, 3),
-            new WidgetInfo("HEAT_PASS", "조수석 열선 시트 (고정)", "열선(우)", "조수석", "1칸 3단", KIND_HEAT, ICON_DP, 3),
-            new WidgetInfo("VENT_DRV", "운전석 통풍 시트 (고정)", "통풍(좌)", "운전석", "1칸 3단", KIND_VENT, ICON_DP, 3),
-            new WidgetInfo("VENT_PASS", "조수석 통풍 시트 (고정)", "통풍(우)", "조수석", "1칸 3단", KIND_VENT, ICON_DP, 3),
-            new WidgetInfo("HEAT_RL", "2열 좌측 열선 시트", "2열(좌)", "2열 좌", "1칸 2단", KIND_HEAT, ICON_DP, 2),
-            new WidgetInfo("HEAT_RR", "2열 우측 열선 시트", "2열(우)", "2열 우", "1칸 2단", KIND_HEAT, ICON_DP, 2),
-            new WidgetInfo("STEER_HEAT", "핸들 열선 (스티어링 휠)", "핸들열선", "운전석", "1칸 사양별", KIND_STEER_HEAT, ICON_DP, 2),
-            // 0 dp: the phone's AA Hero draws no power icon. The token stays for v2 spec order and the car's power state.
-            new WidgetInfo("POWER", "공조 전원 (상태 연동 · 레일 미표시)", "전원", "1열", "레일 미표시·상태연동", KIND_POWER, 0, 0)
+            new WidgetInfo("TEMP_DRV", "운전석 온도 (+/-)", "온도(좌)", "운전석", "3칸 스텝퍼", 0, KIND_TEMP, STEPPER_DP, 0),
+            new WidgetInfo("TEMP_PASS", "조수석 온도 (+/-)", "온도(우)", "조수석", "3칸 스텝퍼", 1, KIND_TEMP, STEPPER_DP, 0),
+            new WidgetInfo("FAN_SPEED", "풍량 조절", "풍량", "1열", "3칸 스텝퍼", 2, KIND_FAN, STEPPER_DP, 0),
+            new WidgetInfo("FAN_DIR", "송풍 방향 (풍향)", "풍향", "1열", "1칸 순환", 3, KIND_VENT_DIR, ICON_DP, 0),
+            new WidgetInfo("AC", "A/C (에어컨)", "A/C", "1열", "1칸 토글", 4, KIND_BOOL, ICON_DP, 0),
+            new WidgetInfo("RECIRC", "내/외기 순환", "내기", "1열", "1칸 토글", 6, KIND_RECIRC, ICON_DP, 0),
+            new WidgetInfo("DUAL", "SYNC (좌우 동기화)", "SYNC", "1열", "1칸 토글", 7, KIND_BOOL, ICON_DP, 0),
+            new WidgetInfo("FRONT_DEF", "전면 성에 제거", "FRONT", "전면 유리", "1칸 토글", 8, KIND_DEF_FRONT, ICON_DP, 0),
+            new WidgetInfo("REAR_DEF", "뒷유리 열선", "REAR", "후면 유리", "1칸 토글", 9, KIND_DEF_REAR, ICON_DP, 0),
+            new WidgetInfo("SMART_SEAT_DRV", "운전석 스마트 시트 (열선↔통풍)", "스마트(좌)", "운전석", "외기자동 1칸", 10, KIND_SMART_SEAT, ICON_DP, 3),
+            new WidgetInfo("SMART_SEAT_PASS", "조수석 스마트 시트 (열선↔통풍)", "스마트(우)", "조수석", "외기자동 1칸", 11, KIND_SMART_SEAT, ICON_DP, 3),
+            new WidgetInfo("HEAT_DRV", "운전석 열선 시트 (고정)", "열선(좌)", "운전석", "1칸 3단", 12, KIND_HEAT, ICON_DP, 3),
+            new WidgetInfo("HEAT_PASS", "조수석 열선 시트 (고정)", "열선(우)", "조수석", "1칸 3단", 13, KIND_HEAT, ICON_DP, 3),
+            new WidgetInfo("VENT_DRV", "운전석 통풍 시트 (고정)", "통풍(좌)", "운전석", "1칸 3단", 14, KIND_VENT, ICON_DP, 3),
+            new WidgetInfo("VENT_PASS", "조수석 통풍 시트 (고정)", "통풍(우)", "조수석", "1칸 3단", 15, KIND_VENT, ICON_DP, 3),
+            new WidgetInfo("HEAT_RL", "2열 좌측 열선 시트", "2열(좌)", "2열 좌", "1칸 2단", 16, KIND_HEAT, ICON_DP, 2),
+            new WidgetInfo("HEAT_RR", "2열 우측 열선 시트", "2열(우)", "2열 우", "1칸 2단", 17, KIND_HEAT, ICON_DP, 2),
+            new WidgetInfo("STEER_HEAT", "핸들 열선 (스티어링 휠)", "핸들열선", "운전석", "1칸 사양별", 18, KIND_STEER_HEAT, ICON_DP, 2)
     };
 
     private static final Map<String, WidgetInfo> CATALOG_MAP = new HashMap<String, WidgetInfo>();
-    private static final Map<String, Integer> CATALOG_INDEX = new HashMap<String, Integer>();
     static {
-        for (int i = 0; i < CATALOG.length; i++) {
-            CATALOG_MAP.put(CATALOG[i].id, CATALOG[i]);
-            CATALOG_INDEX.put(CATALOG[i].id, Integer.valueOf(i));
-        }
+        for (WidgetInfo widget : CATALOG) CATALOG_MAP.put(widget.id, widget);
     }
 
     static final PresetInfo[] PRESETS = {
             new PresetInfo(1, "1. 기본 (좌 온도/우 풍량)", "기본 · 좌 온도/우 풍량", false,
-                    new String[] {"TEMP_DRV", "SMART_SEAT_DRV", "DUAL", "FRONT_DEF", "REAR_DEF", "HEAT_RL", "POWER", "AUTO"},
+                    new String[] {"TEMP_DRV", "SMART_SEAT_DRV", "DUAL", "FRONT_DEF", "REAR_DEF", "HEAT_RL"},
                     new String[] {"TEMP_PASS", "SMART_SEAT_PASS", "FAN_SPEED", "AC", "FAN_DIR", "RECIRC", "HEAT_RR"}),
             new PresetInfo(2, "2. 운전석 공조집중", "운전석 공조집중", false,
-                    new String[] {"TEMP_DRV", "FAN_SPEED", "AC", "RECIRC", "AUTO", "POWER"},
+                    new String[] {"TEMP_DRV", "FAN_SPEED", "AC", "RECIRC"},
                     new String[] {"TEMP_PASS", "SMART_SEAT_DRV", "SMART_SEAT_PASS", "DUAL", "FRONT_DEF", "REAR_DEF", "FAN_DIR", "HEAT_RL", "HEAT_RR"}),
             new PresetInfo(3, "3. 열선·핸들열선·성에", "열선·핸들열선·성에 우선", false,
-                    new String[] {"TEMP_DRV", "SMART_SEAT_DRV", "STEER_HEAT", "FRONT_DEF", "REAR_DEF", "AUTO", "DUAL", "POWER"},
+                    new String[] {"TEMP_DRV", "SMART_SEAT_DRV", "STEER_HEAT", "FRONT_DEF", "REAR_DEF", "DUAL"},
                     new String[] {"TEMP_PASS", "SMART_SEAT_PASS", "HEAT_RL", "HEAT_RR", "AC", "FAN_SPEED", "FAN_DIR", "RECIRC"}),
             new PresetInfo(4, "4. 열선 제외 핵심", "열선 제외 핵심", false,
-                    new String[] {"TEMP_DRV", "DUAL", "FRONT_DEF", "REAR_DEF", "AUTO", "POWER"},
+                    new String[] {"TEMP_DRV", "DUAL", "FRONT_DEF", "REAR_DEF"},
                     new String[] {"TEMP_PASS", "FAN_SPEED", "AC", "FAN_DIR", "RECIRC"}),
             new PresetInfo(5, "5. 최소 3항목 진단", "최소 3항목 진단 (온도2·풍량)", false,
                     new String[] {"TEMP_DRV"},
                     new String[] {"TEMP_PASS", "FAN_SPEED"}),
-            new PresetInfo(6, "6. ★추천 실속형", "★추천 스마트시트·핸들열선·풍량+AUTO 통합 · 별도 AUTO 1칸 절약", true,
+            new PresetInfo(6, "6. ★추천 실속형", "★추천 스마트시트·핸들열선·풍량", true,
                     new String[] {"TEMP_DRV", "SMART_SEAT_DRV", "STEER_HEAT", "FAN_SPEED", "RECIRC", "FRONT_DEF", "REAR_DEF"},
-                    new String[] {"TEMP_PASS", "SMART_SEAT_PASS", "AC", "FAN_DIR", "DUAL", "POWER"}),
-            new PresetInfo(7, "7. 물리온도 제외 · 열선·풍량 집중", "물리온도 제외 · 열선·스마트시트·풍량+AUTO 집중", true,
+                    new String[] {"TEMP_PASS", "SMART_SEAT_PASS", "AC", "FAN_DIR", "DUAL"}),
+            new PresetInfo(7, "7. 물리온도 제외 · 열선·풍량 집중", "물리온도 제외 · 열선·스마트시트·풍량 집중", true,
                     new String[] {"SMART_SEAT_DRV", "STEER_HEAT", "FAN_SPEED", "RECIRC", "FRONT_DEF", "REAR_DEF"},
-                    new String[] {"SMART_SEAT_PASS", "FAN_DIR", "AC", "DUAL", "HEAT_RL", "HEAT_RR", "POWER"})
+                    new String[] {"SMART_SEAT_PASS", "FAN_DIR", "AC", "DUAL", "HEAT_RL", "HEAT_RR"})
     };
 
     static final PresetInfo[] UI_PRESETS = {PRESETS[0], PRESETS[5], PRESETS[6]};
 
+    private final int sourcePreset;
+    private final boolean migratedEmpty;
     private boolean compactFan;
     private final List<String> left = new ArrayList<String>();
     private final List<String> right = new ArrayList<String>();
 
-    private ClimateLayoutSpec(boolean compactFan, List<String> leftIds, List<String> rightIds) {
+    private ClimateLayoutSpec(int sourcePreset, boolean compactFan, boolean migratedEmpty,
+                              List<String> leftIds, List<String> rightIds) {
+        this.sourcePreset = sourcePreset;
+        this.migratedEmpty = migratedEmpty;
         this.compactFan = compactFan;
         this.left.addAll(leftIds);
         this.right.addAll(rightIds);
@@ -362,15 +363,20 @@ final class ClimateLayoutSpec {
         for (int i = 0; i < p.left.length; i++) l.add(p.left[i]);
         List<String> r = new ArrayList<String>(p.right.length);
         for (int i = 0; i < p.right.length; i++) r.add(p.right[i]);
-        return new ClimateLayoutSpec(p.compactFan, l, r);
+        return new ClimateLayoutSpec(p.id, p.compactFan, false, l, r);
     }
 
-    /** A manager layout must pass the wire grammar and contain a drawable widget. */
+    /** The Bridge accepts canonical writes, including a migration-created empty layout. */
     static boolean isValidSpec(String spec) {
-        return parseStrict(spec) != null;
+        return spec != null && spec.equals(normalizeStoredSpec(spec));
     }
 
-    /** Parses preset "1".."7" or "v2:<stepper|compact>:<leftCsv|->:<rightCsv|->", returning null on any violation. */
+    static String normalizeStoredSpec(String spec) {
+        ClimateLayoutSpec layout = parseStrict(spec);
+        return layout == null ? null : layout.toWireSpec();
+    }
+
+    /** Reads numbered presets, v2 custom layouts, and v3 empty custom layouts. */
     static ClimateLayoutSpec parseStrict(String spec) {
         if (spec == null || spec.length() == 0 || spec.length() > MAX_SPEC_LEN) return null;
         if (spec.length() == 1) {
@@ -385,32 +391,36 @@ final class ClimateLayoutSpec {
             if (!ok) return null;
         }
         String[] parts = spec.split(":", -1);
-        if (parts.length != 4 || !"v2".equals(parts[0])) return null;
+        if (parts.length != 4) return null;
+        boolean emptyVersion = "v3".equals(parts[0]);
+        if (!emptyVersion && !"v2".equals(parts[0])) return null;
         boolean compact;
         if ("stepper".equals(parts[1])) compact = false;
         else if ("compact".equals(parts[1])) compact = true;
         else return null;
-        if (parts[2].length() == 0 || parts[3].length() == 0) return null;
         Set<String> seen = new HashSet<String>();
-        List<String> l = parseRail(parts[2], seen);
+        List<String> l = parseRail(parts[2], seen, !emptyVersion);
         if (l == null) return null;
-        List<String> r = parseRail(parts[3], seen);
+        List<String> r = parseRail(parts[3], seen, !emptyVersion);
         if (r == null) return null;
-        int total = l.size() + r.size();
-        if (total < 1 || total > MAX_WIDGETS) return null;
+        if (seen.size() > MAX_WIDGETS) return null;
         if (seen.contains("SMART_SEAT_DRV") && (seen.contains("HEAT_DRV") || seen.contains("VENT_DRV"))) return null;
         if (seen.contains("SMART_SEAT_PASS") && (seen.contains("HEAT_PASS") || seen.contains("VENT_PASS"))) return null;
-        ClimateLayoutSpec layout = new ClimateLayoutSpec(compact, l, r);
-        return layout.drawnCount(true) + layout.drawnCount(false) > 0 ? layout : null;
+        boolean hasVisibleItems = !l.isEmpty() || !r.isEmpty();
+        if ((emptyVersion && hasVisibleItems) || (!emptyVersion && seen.isEmpty())) return null;
+        return new ClimateLayoutSpec(0, compact, !hasVisibleItems, l, r);
     }
 
-    private static List<String> parseRail(String csv, Set<String> seen) {
+    private static List<String> parseRail(String csv, Set<String> seen, boolean allowLegacyAuto) {
         List<String> out = new ArrayList<String>();
         if ("-".equals(csv)) return out;
         String[] tokens = csv.split(",", -1);
         for (int i = 0; i < tokens.length; i++) {
             String tok = tokens[i];
-            if (tok.length() == 0 || !CATALOG_MAP.containsKey(tok) || !seen.add(tok)) return null;
+            if (!seen.add(tok)) return null;
+            // Count duplicates before dropping the old state-only tokens. Only v2 allowed AUTO.
+            if ("POWER".equals(tok) || (allowLegacyAuto && "AUTO".equals(tok))) continue;
+            if (!CATALOG_MAP.containsKey(tok)) return null;
             out.add(tok);
         }
         return out;
@@ -422,7 +432,7 @@ final class ClimateLayoutSpec {
     }
 
     ClimateLayoutSpec copy() {
-        return new ClimateLayoutSpec(compactFan, left, right);
+        return new ClimateLayoutSpec(sourcePreset, compactFan, migratedEmpty, left, right);
     }
 
     boolean isCompactFan() {
@@ -461,12 +471,15 @@ final class ClimateLayoutSpec {
         return left.contains(id) || right.contains(id);
     }
 
-    /** Only the three current recommendations have a short wire form on new saves. */
+    boolean isEmpty() {
+        return migratedEmpty && drawnCount(true) + drawnCount(false) == 0;
+    }
+
+    /** Explicit custom layouts keep their identity even when they match a numbered preset. */
     int matchedPreset() {
-        for (PresetInfo p : UI_PRESETS) {
-            if (p.compactFan != compactFan) continue;
-            if (equalsArray(left, p.left) && equalsArray(right, p.right)) return p.id;
-        }
+        PresetInfo p = presetInfo(sourcePreset);
+        if (p != null && p.compactFan == compactFan
+                && equalsArray(left, p.left) && equalsArray(right, p.right)) return p.id;
         return 0;
     }
 
@@ -474,13 +487,11 @@ final class ClimateLayoutSpec {
     int specFingerprint() {
         int h = compactFan ? 17 : 13;
         for (int i = 0; i < left.size(); i++) {
-            Integer ti = CATALOG_INDEX.get(left.get(i));
-            if (ti != null) h = (h * 31 + ti.intValue() + 1) % 1000000;
+            h = (h * 31 + info(left.get(i)).tokenIndex + 1) % 1000000;
         }
         h = (h * 31 + 29) % 1000000;
         for (int i = 0; i < right.size(); i++) {
-            Integer ti = CATALOG_INDEX.get(right.get(i));
-            if (ti != null) h = (h * 31 + ti.intValue() + 1) % 1000000;
+            h = (h * 31 + info(right.get(i)).tokenIndex + 1) % 1000000;
         }
         return h;
     }
@@ -493,15 +504,20 @@ final class ClimateLayoutSpec {
         return true;
     }
 
-    /** Returns "1", "6" or "7" when matching a recommendation, otherwise "v2:<fanMode>:<leftCsv>:<rightCsv>". */
+    /** Returns the numbered preset or an explicit custom spec. */
     String toWireSpec() {
         int preset = matchedPreset();
         return preset != 0 ? Integer.toString(preset) : toCustomSpec();
     }
 
-    /** Always returns the explicit custom wire representation "v2:<fanMode>:<leftCsv>:<rightCsv>". */
+    /** Empty migrated layouts use v3 and return to v2 as soon as a drawable item is added. */
     String toCustomSpec() {
-        return "v2:" + (compactFan ? "compact" : "stepper") + ":" + joinRail(left) + ":" + joinRail(right);
+        return (isEmpty() ? "v3:" : "v2:") + (compactFan ? "compact" : "stepper") + ":"
+                + joinRail(left) + ":" + joinRail(right);
+    }
+
+    String fanModeLabel() {
+        return compactFan ? "풍량 컴팩트" : "풍량 스텝퍼";
     }
 
     private static String joinRail(List<String> ids) {
@@ -534,7 +550,7 @@ final class ClimateLayoutSpec {
         if (("HEAT_PASS".equals(id) || "VENT_PASS".equals(id)) && contains("SMART_SEAT_PASS")) {
             return "스마트 시트(우)와 중복";
         }
-        if (totalCount() >= MAX_WIDGETS) return "최대 개수 도달";
+        if (totalCount() >= CATALOG.length) return "최대 개수 도달";
         return null;
     }
 
@@ -579,8 +595,8 @@ final class ClimateLayoutSpec {
     boolean canRemove(boolean driverLeft, int index) {
         List<String> rail = driverLeft ? left : right;
         if (index < 0 || index >= rail.size()) return false;
-        int removed = itemDp(rail.get(index), compactFan) > 0 ? 1 : 0;
-        return drawnCount(true) + drawnCount(false) > removed;
+        int visible = drawnCount(true) + drawnCount(false);
+        return visible > 1;
     }
 
     boolean remove(boolean driverLeft, int index) {
@@ -681,14 +697,14 @@ final class ClimateLayoutSpec {
         return Math.round((heroHeightPx(compactHero) * 160f) / d);
     }
 
-    /** FAN_SPEED is always a 172dp vertical stepper in both stepper and compact (+AUTO badge) modes. */
+    /** FAN_SPEED is a 172dp vertical stepper in either fan mode. */
     static int itemDp(String id, boolean compactFan) {
         if ("FAN_SPEED".equals(id)) return STEPPER_DP;
         WidgetInfo w = info(id);
-        return w != null ? w.baseDp : ICON_DP;
+        return w != null ? w.baseDp : 0;
     }
 
-    /** A 0 dp item (POWER) is not drawn: it takes neither height nor a gap. */
+    /** Retired tokens take neither height nor a gap. */
     static int totalRailDp(List<String> ids, boolean compactFan) {
         if (ids == null || ids.isEmpty()) return 0;
         int sum = 0, drawn = 0;
@@ -719,8 +735,8 @@ final class ClimateLayoutSpec {
 
     private static boolean shared(String id) {
         return "FRONT_DEF".equals(id) || "REAR_DEF".equals(id) || "RECIRC".equals(id)
-                || "DUAL".equals(id) || "AC".equals(id) || "AUTO".equals(id)
-                || "FAN_DIR".equals(id) || "POWER".equals(id);
+                || "DUAL".equals(id) || "AC".equals(id)
+                || "FAN_DIR".equals(id);
     }
 
     private static boolean seatSide(String id, boolean wasLeft) {
@@ -730,7 +746,7 @@ final class ClimateLayoutSpec {
     }
 
     private ClimateLayoutSpec redistribute(Set<String> changeSides, boolean fixSeats) {
-        ClimateLayoutSpec result = new ClimateLayoutSpec(compactFan,
+        ClimateLayoutSpec result = new ClimateLayoutSpec(sourcePreset, compactFan, migratedEmpty,
                 Collections.<String>emptyList(), Collections.<String>emptyList());
         // Keep each side's original order. Append incoming controls after those that stay.
         for (int pass = 0; pass < 2; pass++) {
@@ -747,13 +763,13 @@ final class ClimateLayoutSpec {
     }
 
     ClimateLayoutSpec swapRails(boolean sharedOnly) {
-        if (!sharedOnly) return new ClimateLayoutSpec(compactFan, right, left);
+        if (!sharedOnly) return new ClimateLayoutSpec(sourcePreset, compactFan, migratedEmpty, right, left);
         Set<String> changes = new HashSet<String>();
         for (WidgetInfo info : CATALOG) if (shared(info.id)) changes.add(info.id);
         return redistribute(changes, false);
     }
 
-    /** Enumerate at most 2^8 assignments. Preserve rear-seat controls and the fan stepper's chosen rail. */
+    /** Enumerate at most 2^6 assignments. Preserve rear-seat controls and the fan stepper's chosen rail. */
     ClimateLayoutSpec balance(int dpi, boolean compactHero, boolean preferFewestMoves) {
         return balanceWithCaps(usableLeftDp(dpi, compactHero), usableRightNoOverflowDp(dpi, compactHero),
                 preferFewestMoves);
@@ -774,7 +790,6 @@ final class ClimateLayoutSpec {
             // A lower movement mask picks the tail first on an otherwise identical result.
             for (int i = rail.size() - 1; i >= 0; i--) {
                 String id = rail.get(i);
-                if (itemDp(id, compactFan) == 0) continue; // POWER: not drawn, stays on its rail
                 if (shared(id)) {
                     if (fromLeft) originalLeft |= 1 << movable.size();
                     movable.add(id);
@@ -785,7 +800,7 @@ final class ClimateLayoutSpec {
                 }
             }
         }
-        int best = 0, bestOver = Integer.MAX_VALUE, bestPrimary = Integer.MAX_VALUE, bestSecondary = Integer.MAX_VALUE;
+        int best = 0, bestOver = 0, bestPrimary = 0, bestSecondary = 0;
         for (int move = 0; move < (1 << movable.size()); move++) {
             int count = Integer.bitCount(originalLeft ^ move);
             int cell = ICON_DP + ITEM_GAP_DP;
@@ -796,7 +811,7 @@ final class ClimateLayoutSpec {
             int over = Math.max(0, -freeL) + Math.max(0, -freeR);
             int gap = Math.abs(freeL - freeR), moves = Integer.bitCount(move);
             int primary = preferFewestMoves ? moves : gap, secondary = preferFewestMoves ? gap : moves;
-            if (over < bestOver || (over == bestOver && (primary < bestPrimary
+            if (move == 0 || over < bestOver || (over == bestOver && (primary < bestPrimary
                     || (primary == bestPrimary && secondary < bestSecondary)))) {
                 best = move;
                 bestOver = over;
@@ -859,11 +874,6 @@ final class ClimateLayoutSpec {
         for (int i = 0; i < ids.size(); i++) {
             String id = ids.get(i);
             int dp = itemDp(id, compactFan);
-            if (dp == 0) {
-                // Not drawn (POWER): no gap, no slot, never an overflow.
-                placed.add(new PlacedItem(id, 0, cumulative, true));
-                continue;
-            }
             int gap = visibleCount + overflowCount > 0 ? ITEM_GAP_DP : 0;
             int next = cumulative + gap + dp;
             boolean fits = next <= cap;
@@ -880,20 +890,21 @@ final class ClimateLayoutSpec {
     }
 
     String summaryLabel() {
+        if (isEmpty()) return "사용자 배치 (공조 항목 없음)";
         int p = matchedPreset();
         if (p != 0) {
             PresetInfo info = presetInfo(p);
             return "배치 " + p + " (" + info.description + " · " + railCounts() + ")";
         }
-        return "사용자 배치 (" + (compactFan ? "풍량+AUTO 통합" : "풍량 기본 스텝퍼") + " · " + railCounts() + ")";
+        return "사용자 배치 (" + fanModeLabel() + " · " + railCounts() + ")";
     }
 
-    /** Short 1-line summary for collapsible AA rail toggle button:
-     *  e.g. "배치 6 (좌 7 / 우 5 · 풍량+AUTO)" or "사용자 배치 (좌 6 / 우 7)" */
+    /** Short one-line summary for the collapsible AA rail editor. */
     String compactSummary() {
+        if (isEmpty()) return summaryLabel();
         int p = matchedPreset();
         String head = p != 0 ? ("배치 " + p) : "사용자 배치";
-        return head + " (" + railCounts() + (compactFan ? " · 풍량+AUTO)" : ")");
+        return head + " (" + railCounts() + (compactFan ? " · " + fanModeLabel() : "") + ")";
     }
 
     static String describeApplied(String rawSpec) {
@@ -906,10 +917,11 @@ final class ClimateLayoutSpec {
         if (this == other) return true;
         if (!(other instanceof ClimateLayoutSpec)) return false;
         ClimateLayoutSpec that = (ClimateLayoutSpec) other;
-        return compactFan == that.compactFan && left.equals(that.left) && right.equals(that.right);
+        return compactFan == that.compactFan && left.equals(that.left) && right.equals(that.right)
+                && isEmpty() == that.isEmpty();
     }
 
     @Override public int hashCode() {
-        return (compactFan ? 31 : 17) * 31 + left.hashCode() * 17 + right.hashCode();
+        return (compactFan ? 31 : 17) * 31 + left.hashCode() * 17 + right.hashCode() + (isEmpty() ? 1 : 0);
     }
 }

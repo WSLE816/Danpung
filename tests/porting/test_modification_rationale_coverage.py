@@ -235,17 +235,20 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         pkg_files = _load_json(ROOT / "packaging" / "files.json")
         assert isinstance(pkg_files, dict)
         pkg_keys = list(pkg_files.keys())
-        self.assertEqual(len(pkg_keys), 22)
+        self.assertEqual(len(pkg_keys), 23)
         self.assertEqual(pkg_files["dp-manager/DClimateBinder.jar"],
                          "packaging/runtime/dp-manager/DClimateBinder.jar")
+        self.assertEqual(pkg_files["dp-manager/DTbtBinder.jar"],
+                         "packaging/runtime/dp-manager/DTbtBinder.jar")
         self.assertNotIn("dp-usbwifi/danpung-netlink-ap", pkg_keys)
         self.assertIn("dp-manager/native-health.sh", pkg_keys)
         self.assertIn("dp-manager/climate.sh", pkg_keys)
         self._assert_all_present(pkg_keys, "packaging/files.json key")
 
         src_dirs = sorted(p.name for p in (ROOT / "src").iterdir() if p.is_dir())
-        self.assertEqual(len(src_dirs), 18)
+        self.assertEqual(len(src_dirs), 19)
         self.assertIn("dp-climate-binder", src_dirs)
+        self.assertIn("dp-tbt-binder", src_dirs)
         self._assert_all_present(src_dirs, "src/* directory")
 
         self._assert_all_present(list(EXPECTED_FILE_SLOTS), "LivePatch [file.N] slot")
@@ -482,7 +485,7 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         self.assertEqual(fmt.MULTI_VEHICLE_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr")
         self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 24)
         self.assertEqual(fmt.UNIVERSAL_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,*_kr")
-        self.assertEqual(len(fmt.UNIVERSAL_SELECTORS), 30)
+        self.assertEqual(len(fmt.UNIVERSAL_SELECTORS), 16)
         self.assertTrue((ROOT / "toolchain" / "chain" / "dalvik_verify.py").is_file())
         porter_java = sorted((ROOT / "toolchain" / "chain" / "porter" / "src" / "porter").glob("*.java"))
         self.assertEqual(len(porter_java), 13)

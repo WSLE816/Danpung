@@ -97,9 +97,14 @@ final class CpEditorHostTest {
             CarPlayClimateEditor editor=new CarPlayClimateEditor(host,page,compact);
             button(page,"▸ CarPlay 공조 요소 편집 · 17개 선택").click();
             require(!button(page,"다음 연결에 적용").isEnabled(),"no writes before status");
-            StatusModel loaded=StatusModel.parse("cpcc_layout=v1:0\\ncpcc_detected=0\\ncpcc_caps=4194303");
+            StatusModel loaded=StatusModel.parse("cpcc_layout=v1:0\\ncpcc_detected=0\\ncpcc_caps=4194303\\ncc_layout=v3:stepper:-:-");
             editor.update(loaded,true,true);
             require(find(page,"표시할 공조 요소 없음")!=null,"empty preview");
+            button(page,"자동 공조 / 기본").click();
+            button(page,"다음 연결에 적용").click();
+            require(host.saved==512,"CarPlay AUTO retains its v1 bit with an empty Android Auto layout");
+            button(page,"내 프리셋 1에 저장").click();
+            require(host.slot==1 && "v1:512".equals(host.spec),"CarPlay AUTO survives in a saved slot");
             button(page,"★ 한국형 추천").click();
             editor.update(loaded,true,false);
             require(!button(page,"다음 연결에 적용").isEnabled(),"busy guard");
@@ -163,6 +168,11 @@ class CarPlayEditorTest(unittest.TestCase):
             self.assertNotIn(key, page("carplayPage"))
         for card in ("근접 안내 전환 거리", "거리 표시", "미디어 · 오디오"):
             self.assertIn('sectionCard(page, "' + card + '")', page("commonPage"))
+        common = page("commonPage")
+        self.assertLess(common.index('sectionCard(page, "미디어 · 오디오")'), common.index('sectionCard(page, "화면 테마")'))
+        self.assertLess(common.index('sectionCard(page, "화면 테마")'), common.index('sectionCard(page, "근접 안내 전환 거리")'))
+        self.assertEqual(common.count('choiceRow("cp_appearance"'), 1)
+        self.assertNotIn('choiceRow("cp_appearance"', page("carplayPage"))
         self.assertIn("COMMON_TAB = 1", body)
         self.assertIn("내 프리셋은 모두 보존됩니다.", body)
 

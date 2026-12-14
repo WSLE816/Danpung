@@ -380,6 +380,40 @@ class ClimateDaemonTest(unittest.TestCase):
             self.launch()
         return policy
 
+    def test_primary_guidance_is_independent_of_dev_and_stops_with_the_vehicle(self):
+        # Only exercise the listener. This process is not a projection owner.
+        target = b"\0danpung.tbt.primary.v1." + self.suffix.encode()
+
+        def listening():
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(1)
+                return sock.connect_ex(target) == 0
+
+        product = self.props / "ro.build.product"
+        product.write_text("NEEV.KOR.0000.V040.001.261103")
+        self.assertFalse((self.ctrl / "dev.mode").exists())
+        self.private_runtime()
+        self.until(listening)
+        (self.ctrl / "DTbt.off").touch()
+        self.until(lambda: not listening())
+        (self.ctrl / "DTbt.off").unlink()
+        self.until(listening)
+        (self.props / "sys.danpung.accstop").write_text("1")
+        self.until(lambda: not listening())
+        self.assertIsNone(self.daemon.poll())
+
+    def test_primary_guidance_requires_a_verified_model_even_in_dev(self):
+        (self.props / "ro.build.product").write_text("NEEV.KOR.0000.V040.001.261103")
+        (self.props / "ro.mobis.targetdir").write_text("ax1_kr")
+        (self.ctrl / "dev.mode").write_text("v=1 build=fixture\n")
+        self.private_runtime()
+        self.until(lambda: (self.root / "child-launches").exists())
+        for _ in range(8):
+            with socket.socket(socket.AF_UNIX) as sock:
+                self.assertNotEqual(sock.connect_ex(b"\0danpung.tbt.primary.v1." + self.suffix.encode()), 0)
+            time.sleep(.1)
+        self.assertIsNone(self.daemon.poll())
+
     def test_private_child_serves_both_roles_and_recovers_without_dipo(self):
         # DiPO 없이 AA가 먼저 붙고, 응답이 멈춘 자식이 교체되면 같은 AA 연결에서 쓰기를 완료한다.
         stalled = self.root / "stall-writes"
@@ -441,6 +475,30 @@ class ClimateDaemonTest(unittest.TestCase):
         kill.touch()
         self.until(lambda: prop.read_text().strip() == "off")
         self.assertEqual(self.req(aa)[0], 9)
+
+    def test_confirmed_power_off_parks_live_bridge_and_requires_fresh_hello(self):
+        self.private_runtime()
+        aa, cp = self.client(1), self.client(2)
+        self.state(aa, lambda w: w[23] & 0x100 and w[3] == 0)
+        launches = self.root / "child-launches"
+        old = int(launches.read_text())
+        stop = self.props / "sys.danpung.accstop"
+        active = self.props / "sys.danpung.d.climate"
+        stop.write_text("1")
+        self.until(lambda: active.read_text().strip() == "off"
+                   and not Path(f"/proc/{old}").exists())
+        self.assertTrue((self.root / f"detached-{old}").is_file())
+        for sock in (aa, cp):
+            self.assertEqual(self.req(sock)[0], 9)
+            self.assertEqual(self.req(sock, 23, 1)[0], 9)
+        time.sleep(.65)
+        self.assertEqual(len(launches.read_text().splitlines()), 1)
+        stop.write_text("0")
+        self.until(lambda: len(launches.read_text().splitlines()) == 2)
+        for sock in (aa, cp):
+            self.state(sock, lambda w: w[23] & 0x100 and w[3] == 0)
+        self.assertEqual(self.req(cp, 23, 1)[0], 0)
+        self.state(aa, lambda w: w[3] == 1)
 
     def test_private_child_missing_hello_is_reaped(self):
         blocked = self.root / "no-hello"
@@ -649,6 +707,29 @@ echo "$status"
         self.assertGreaterEqual(len(sockets), 3)
         self.assertTrue(all(f & os.O_NONBLOCK and f & os.O_CLOEXEC for f in sockets))
 
+    def test_idle_peer_uses_no_periodic_oem_reads_and_resumes_fresh(self):
+        self.launch()
+        bridge, _ = self.bridge()
+        self.until(lambda: any(c[2] == 0x304 for c in bridge.calls))
+        aa, cp = self.client(1), self.client(2)
+        cp.sendall(frame(DCL, 0x20, struct.pack("<I", 0xffffffff)))
+        time.sleep(.35)
+        before = len(bridge.calls)
+        time.sleep(2.6)
+        self.assertEqual(len(bridge.calls), before, "HELLO and SUB are not a projection")
+        bridge.readings[5] = 7
+        why, words = self.req(aa)
+        self.assertEqual((why, words[2]), (0, 6), "first READ after idle must refresh the fan")
+        self.assertFalse(any(c[3] for c in bridge.calls))
+        # Open peer sockets, including a subscriber, must become quiet after the last READ.
+        time.sleep(2.3)
+        before = len(bridge.calls)
+        time.sleep(1.4)
+        self.assertEqual(len(bridge.calls), before)
+        bridge.readings[5] = 3
+        self.assertEqual(self.req(aa)[1][2], 2)
+        self.assertFalse(any(c[3] for c in bridge.calls))
+
     def test_cold_probes_and_cache_ownership(self):
         seed = (b"v=2\nscope=TEST|neev_kr|TEST\ndetected=32768\nsteps=1\nsteps_known=1\n"
                 b"seat_opts=2,-1,-1,-1\nsteer_opt=0\n")
@@ -682,6 +763,8 @@ echo "$status"
         end = time.monotonic() + 28
         while len([c for c in bridge.calls if c[2] == 0x305]) < 3:
             self.assertLess(time.monotonic(), end)
+            # A live projection renews its read demand. A parked socket alone must not.
+            self.assertEqual(self.req(sock)[0], 0)
             time.sleep(.08)
         times = [c[0] for c in bridge.calls if c[2] == 0x305]
         self.assertEqual(len(times), 3)
@@ -910,6 +993,41 @@ echo "$status"
               f"평균 {statistics.mean(samples):.1f} µs · p50 {statistics.median(samples):.1f} µs · "
               f"p99 {p99:.1f} µs", flush=True)
         self.assertEqual(after, before)
+
+    def test_auto_toggle_for_aa_fan_and_cp_confirms_against_word_10(self):
+        self.launch()
+        bridge, _ = self.bridge()
+        aa, cp = self.client(1), self.client(2)
+        for role, sock in ((1, aa), (2, cp)):
+            bridge.reverse = 0
+            bridge.readings[8] = 0
+            self.state(sock, lambda words: words[10] == 0 and words[0] == 0)
+            for current in (0, 1):
+                before = len(bridge.calls)
+                why, words = self.req(sock, 12, current)
+                self.assertEqual((why, words[0]), (0, 1))
+                writes = [call for call in bridge.calls[before:] if call[3]]
+                self.assertEqual([call[1:] for call in writes], [(role, 0x104, 1, (8, 1 - current, 0))])
+                issued = writes[0][0]
+                self.state(sock, lambda w: w[10] == 1 - current and time.monotonic() >= issued + .1 and any(
+                    call[0] > issued and call[2:] == (0x103, 0, (8,)) for call in bridge.calls[before:]))
+                before = len(bridge.calls)
+                # A second toggle with the old observed value must not undo the first.
+                why, words = self.req(sock, 12, current)
+                self.assertEqual((why, words[0]), (0, 2))
+                self.assertFalse(any(call[3] for call in bridge.calls[before:]))
+
+            before = len(bridge.calls)
+            bridge.readings[8] = 2
+            why, words = self.req(sock, 12, 0)
+            self.assertEqual((why, words[0], words[10]), (0, 2, -1))
+            self.assertFalse(any(call[3] for call in bridge.calls[before:]))
+
+            bridge.readings[8] = 0
+            bridge.reverse = 1
+            why, words = self.req(sock, 12, 0)
+            self.assertEqual((why, words[0]), (7, 3))
+            self.assertFalse(any(call[3] for call in bridge.calls[before:]))
 
     def test_hvac_bits_across_hello_evt_rep_and_cp_vent_during_auto_defrost(self):
         hvac_known, hvac_on = 1 << 28, 1 << 29

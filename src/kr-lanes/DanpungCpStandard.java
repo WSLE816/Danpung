@@ -22,6 +22,9 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     private static long nextLegSeq = 1L;
 
     private static final class Leg {
+        // 타입은 private으로 유지하고 Java 7 대상 빌드의 생성자 접근용 합성 클래스를 피한다.
+        Leg() { }
+
         int meters;
         long at;
         long seq;
@@ -33,6 +36,8 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     }
 
     private static final class Progress {
+        Progress() { }
+
         int trip = -1, estimate = -1, component = -1, index = -1, type = -1, leg = -1;
         long legSeq = -1L;
         int initialTrip, initialMeters, lastTrip;

@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 
 #[test]
 fn settings_surface_is_writable_and_unique() {
-    // 0.9.7-r4: cp_vehicle 은퇴(공개 23, 은퇴 19, 정리 대상 43 유지).
-    assert_eq!(settings::PUBLIC.len(), 23);
+    // 0.9.8-r11: cp_stability를 일반 설정으로 추가.
+    assert_eq!(settings::PUBLIC.len(), 24);
     assert_eq!(settings::retired::ALL.len(), 19);
     assert!(settings::PUBLIC.iter().all(|s| s.key != "cp_vehicle"));
     assert_eq!(settings::retired::CP_VEHICLE, "persist.danpung.cp.vehicle");
@@ -26,7 +26,7 @@ fn settings_surface_is_writable_and_unique() {
         assert!(all.insert(property), "{property}");
     }
     assert!(all.insert(settings::CLEANUP_ALIAS));
-    assert_eq!(all.len(), 43);
+    assert_eq!(all.len(), 44);
     let oversized: Vec<_> = all
         .iter()
         .filter(|p| p.len() > settings::MAX_WRITABLE_PROPERTY_BYTES)

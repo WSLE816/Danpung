@@ -6,6 +6,8 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** S0/S1/S2 결정표, 4차종(캐스퍼 포함) 설정 조합, DCP2 바이트 배치, DiPlay 표시/음량/차량 속성 5종, 정책 중복 억제·이벤트, S1 가드. */
 public final class CarPlayPolicyTest {
@@ -122,6 +124,131 @@ public final class CarPlayPolicyTest {
                 "out-of-range benchOverrideCode refused");
     }
 
+    static void signalOnly(File climate, File theme, File dir) {
+        CarPlayPolicy.resetForTest();
+        Capture sink = new Capture();
+        CarPlayPolicy.sink = sink;
+        CarPlayPolicy.night = new CarPlayPolicy.Night() { public int read() { return 1; } };
+        DanpungClimate.activeClimateFlag = climate;
+        DanpungClimate.activeThemeFlag = theme;
+        DanpungClimate.dir = dir;
+        prop("ro.build.product", "NEEV.KOR.0000.V040.001.261103");
+        prop("ro.mobis.targetdir", "neev_kr");
+        try {
+            check(CpAppearance.mapDiagCode("") == 6 && CpAppearance.mapDiagCode("unknown") == 6,
+                    "NEEV V040 chooses the center profile by default");
+            check(CarPlayPolicy.encode(0, 0, 0, 7, -1, -1, 1920, 0, 0, 0, 0, -1, "") == null,
+                    "profile 7 is reserved");
+            long kicks = kr.danpung.dnative.DCarPlayBridge.uiSyncKickCount();
+            String[] options = {"auto", "light", "dark"};
+            for (int mode = 0; mode <= 2; mode++) {
+                prop(DanpungClimate.PROP_ON, mode == 0 ? "0" : "1");
+                prop(DanpungClimate.PROP_THEME, mode == 2 ? "1" : "0");
+                for (int policy : new int[]{0, 1, 2, 0}) {
+                    prop(CpAppearance.PROP, options[policy]);
+                    CarPlayPolicy.refresh();
+                    byte[] f = sink.last();
+                    check(f[5] == mode && f[6] == (0x60 | policy) && f[7] == 1
+                            && ((u16(f, 14) & CarPlayPolicy.FLAG_SYNC_MAIN_MAP) != 0) == (policy != 0),
+                            "center frame " + mode + "/" + policy);
+                    int[] owner = CpAppearance.resolve(1, options[policy], "");
+                    check(CpAppearance.managesAuto() && owner[0] == policy && owner[1] == (policy == 1 ? 0 : 1)
+                            && owner[2] == CpAppearance.SETTING_USER && owner[3] == -1, "center owner");
+                    for (int phase = 0; phase <= 1; phase++) {
+                        prop("sys.danpung.lighttest", Long.toString(android.os.SystemClock.elapsedRealtime()
+                                - 10000L * phase));
+                        CarPlayPolicy.refreshAppearance();
+                        byte[] timed = sink.last();
+                        check(timed[6] == (0x61 + phase) && timed[7] == phase
+                                && (u16(timed, 14) & CarPlayPolicy.FLAG_SYNC_MAIN_MAP) != 0, "timed policy");
+                        check(CpAppearance.recordPolicy(phase, 1, options[policy], "") == phase + 1
+                                && CpAppearance.recordPolicy(phase, 2, options[policy], "") == -1
+                                && CpAppearance.recordPolicy(phase, 0, options[policy], "") == -1
+                                && CpAppearance.recordPolicy(1 - phase, 1, options[policy], "") == -1,
+                                "writer rejects stale phase and setting");
+                        for (int raw = -1; raw <= 1; raw++) {
+                            int[] r = CpAppearance.resolve(raw, options[policy], "");
+                            check(r[0] == phase + 1 && r[1] == phase && r[2] == 1 && r[3] == phase,
+                                    "center phase overrides even forced day or night");
+                        }
+                    }
+                    prop("sys.danpung.lighttest", "");
+                    CarPlayPolicy.refresh();
+                    check(Arrays.equals(f, sink.last()), "restore complete pre-test frame");
+                }
+            }
+            check(kr.danpung.dnative.DCarPlayBridge.uiSyncKickCount() == kicks, "no center DDP");
+            prop(CpAppearance.MAP_DIAG_PROP, "signal");
+            for (int mode = 0; mode <= 2; mode++) {
+                prop(DanpungClimate.PROP_ON, mode == 0 ? "0" : "1");
+                prop(DanpungClimate.PROP_THEME, mode == 2 ? "1" : "0");
+                for (int policy = 0; policy <= 2; policy++) {
+                    prop(CpAppearance.PROP, options[policy]);
+                    CarPlayPolicy.refresh();
+                    byte[] f = sink.last();
+                    check(f[5] == mode && f[6] == (0x50 | policy) && f[7] == 1
+                            && (u16(f, 14) & CarPlayPolicy.FLAG_SYNC_MAIN_MAP) == 0,
+                            "day/night only frame " + mode + "/" + policy);
+                    check(CpAppearance.signalOnly() && CpAppearance.managesAuto()
+                            && CpAppearance.currentSessionMode() == mode
+                            && CpAppearance.resolve(1, options[policy], "")[1] == (policy == 1 ? 0 : 1),
+                            "owner retains the day/night source " + mode + "/" + policy);
+                    for (int phase = 0; phase <= 1; phase++) {
+                        prop("sys.danpung.lighttest", Long.toString(android.os.SystemClock.elapsedRealtime()
+                                - 10000L * phase));
+                        CarPlayPolicy.refresh();
+                        check(sink.last()[6] == 0x50 && sink.last()[7] == phase
+                                && (u16(sink.last(), 14) & CarPlayPolicy.FLAG_SYNC_MAIN_MAP) == 0,
+                                "test phase overrides even fixed day/night " + mode + "/" + policy + "/" + phase);
+                        for (int raw = -1; raw <= 1; raw++) {
+                            int[] r = CpAppearance.resolve(raw, options[policy], "");
+                            check(r[0] == 0 && r[1] == phase && r[3] == phase, "test overrides raw " + raw);
+                        }
+                    }
+                    prop("sys.danpung.lighttest", "");
+                    CarPlayPolicy.refresh();
+                    check(sink.last()[6] == (0x50 | policy) && sink.last()[7] == 1,
+                            "stopping the test restores the saved policy and genuine car source");
+                }
+            }
+            CarPlayPolicy.lane3Opened();
+            CarPlayPolicy.phonePreference(2);
+            check(sink.last()[6] == 0x52 && sink.last()[21] == 2
+                    && kr.danpung.dnative.DCarPlayBridge.uiSyncKickCount() == kicks,
+                    "cluster events do not kick an active sender in profile 5");
+            String[] profiles = {"d", "r", "m0", "m2", "da"};
+            for (int i = 0; i < profiles.length; i++) {
+                prop(CpAppearance.MAP_DIAG_PROP, profiles[i]);
+                CarPlayPolicy.refresh();
+                check(sink.last()[6] == ((i << 4) | 2) && !CpAppearance.signalOnly()
+                        && (u16(sink.last(), 14) & CarPlayPolicy.FLAG_SYNC_MAIN_MAP) != 0,
+                        "explicit comparison profile " + i);
+            }
+            prop(CpAppearance.MAP_DIAG_PROP, "");
+            prop(CpAppearance.OVERRIDE_PROP, "0");
+            CarPlayPolicy.refresh();
+            check(sink.last()[6] == 6 && !CpAppearance.signalOnly(), "explicit legacy bench wire override");
+            prop(CpAppearance.OVERRIDE_PROP, "");
+            prop("ro.mobis.targetdir", "ax1_kr");
+            CarPlayPolicy.refresh();
+            check(sink.last()[6] == 2 && !CpAppearance.signalOnly(), "conflicting vehicle retains old selector");
+            prop("ro.mobis.targetdir", "neev_kr");
+            CarPlayPolicy.refresh();
+            DanpungClimate.carplayOverride = 0;
+            CarPlayPolicy.refresh();
+            check(!CpAppearance.signalOnly() && !CpAppearance.managesAuto(), "unbound reset");
+        } finally {
+            DanpungClimate.carplayOverride = 1;
+            prop("ro.build.product", "");
+            prop("ro.mobis.targetdir", "");
+            prop("sys.danpung.lighttest", "");
+            prop(CpAppearance.MAP_DIAG_PROP, "");
+            prop(CpAppearance.OVERRIDE_PROP, "");
+            prop(CpAppearance.PROP, "");
+            CarPlayPolicy.resetForTest();
+        }
+    }
+
     static void models(File climate, File theme) {
         DanpungClimate.activeClimateFlag = climate;
         DanpungClimate.activeThemeFlag = theme;
@@ -165,7 +292,7 @@ public final class CarPlayPolicyTest {
         prop(DanpungClimate.PROP_THEME_GUARD, "");
     }
 
-    static void refreshAndEvents(File climate, File theme, File dir) {
+    static void refreshAndEvents(File climate, File theme, File dir) throws Exception {
         Capture sink = new Capture();
         final int[] night = {1};
         final long[] clock = {100000L};
@@ -180,7 +307,7 @@ public final class CarPlayPolicyTest {
         }
     }
 
-    static void refreshAndEvents(File climate, File theme, File dir, Capture sink, int[] night, long[] clock) {
+    static void refreshAndEvents(File climate, File theme, File dir, Capture sink, int[] night, long[] clock) throws Exception {
         CarPlayPolicy.resetForTest();
         CarPlayPolicy.sink = sink;
         CarPlayPolicy.night = new CarPlayPolicy.Night() { public int read() { return night[0]; } };
@@ -240,6 +367,9 @@ public final class CarPlayPolicyTest {
         check(sink.last()[21] == 99, "an out-of-domain preference is malformed (99)");
         CarPlayPolicy.refresh();
         check(sink.frames.size() == afterDark + 3, "events do not reset the policy dedup");
+        for (int event : new int[] {CarPlayPolicy.EVENT_LANE3_OPENED, CarPlayPolicy.EVENT_PHONE_PREF}) {
+            eventPolicyOrder(climate, sink, event);
+        }
 
         prop(DanpungClimate.PROP_THEME_GUARD, "1");
         CarPlayPolicy.refresh();
@@ -280,6 +410,60 @@ public final class CarPlayPolicyTest {
         check(CarPlayPolicy.keyMask() == (CpClimateCatalog.DEFAULT | (127 << 22)), "no ready caps: the r1 default");
         CarPlayPolicy.sessionEnded();
         CarPlayPolicy.resetForTest();
+    }
+
+    private static void sendEvent(int event) {
+        if (event == CarPlayPolicy.EVENT_LANE3_OPENED) CarPlayPolicy.lane3Opened();
+        else CarPlayPolicy.phonePreference(2);
+    }
+
+    /** A 7135 event carries the entire policy. Neither an A-B-A change nor a delayed read may restore stale B. */
+    private static void eventPolicyOrder(File climate, Capture sink, final int event) throws Exception {
+        prop(CpAppearance.PROP, "light");
+        CarPlayPolicy.refresh();
+        prop(CpAppearance.PROP, "dark");
+        sendEvent(event);
+        check(sink.last()[20] == event && sink.last()[6] == CpAppearance.POLICY_DARK, "event carries dark " + event);
+        int before = sink.frames.size();
+        prop(CpAppearance.PROP, "light");
+        CarPlayPolicy.refresh();
+        CarPlayPolicy.refresh();
+        check(sink.frames.size() == before + 1 && sink.last()[6] == CpAppearance.POLICY_LIGHT,
+                "light restored exactly once after dark event " + event);
+
+        // Pause only the event thread's layout lookup after it sampled light. The regular writer must stay free.
+        final CountDownLatch sampled = new CountDownLatch(1), resume = new CountDownLatch(1);
+        final Thread delayed = new Thread(new Runnable() {
+            public void run() { sendEvent(event); }
+        });
+        delayed.setDaemon(true);
+        DanpungClimate.activeClimateFlag = new File(climate.getPath()) {
+            @Override public File getParentFile() {
+                if (Thread.currentThread() == delayed && sampled.getCount() != 0) {
+                    sampled.countDown();
+                    try {
+                        if (!resume.await(5, TimeUnit.SECONDS)) throw new AssertionError("policy lock held over file I/O");
+                    } catch (InterruptedException e) { throw new AssertionError(e); }
+                }
+                return super.getParentFile();
+            }
+        };
+        try {
+            delayed.start();
+            check(sampled.await(5, TimeUnit.SECONDS), "event sampled light " + event);
+            prop(CpAppearance.PROP, "dark");
+            CarPlayPolicy.refresh();
+            check(sink.last()[6] == CpAppearance.POLICY_DARK && sink.last()[20] == 0, "newer dark policy " + event);
+        } finally {
+            resume.countDown();
+            delayed.join(5000);
+            DanpungClimate.activeClimateFlag = climate;
+        }
+        check(!delayed.isAlive() && sink.last()[20] == event && sink.last()[6] == CpAppearance.POLICY_DARK,
+                "late event retains current dark policy " + event);
+        before = sink.frames.size();
+        CarPlayPolicy.refresh();
+        check(sink.frames.size() == before, "unchanged policy after racing event " + event);
     }
 
     static void diplayProperties(File climate, File theme, File dir) {
@@ -553,6 +737,7 @@ public final class CarPlayPolicyTest {
                     && CpAppearance.settingForPolicy(CpAppearance.POLICY_AUTO, "") == CpAppearance.SETTING_USER,
                     "phone setting defaults unified to SETTING_USER (1)");
             autoFollowsCar();
+            signalOnly(climate, theme, dir);
             models(climate, theme);
             refreshAndEvents(climate, theme, dir);
             diplayProperties(climate, theme, dir);

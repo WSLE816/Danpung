@@ -406,6 +406,7 @@ const FLAGS: &[&str] = &[
     "cpstd.guard",
     "cptheme.guard",
     "dev.mode",
+    "dev.origin",
     "cg.mode",
     "cg.nice",
     "d.build",
@@ -416,6 +417,8 @@ const FLAGS: &[&str] = &[
     "d_climate.probe",
     "d_climate.probe.tmp",
     "d_climate.bridge",
+    "d_tbt.primary",
+    "d_tbt.primary.tmp",
     "d_climate.txring",
     "d_climate.txring.tmp",
     "hooks.last",
@@ -424,6 +427,8 @@ const FLAGS: &[&str] = &[
     "settings.txn",
     "settings.txn.old",
     "settings.txn.new",
+    "log-generation",
+    "log-fence",
 ];
 fn matches_flag_or_tmp(name: &str) -> bool {
     if FLAGS.contains(&name)
@@ -451,6 +456,8 @@ fn remove_runtime() -> io::Result<()> {
                 matches!(
                     s,
                     "danpung-cpc.link"
+                        | "danpung-cpc.link.history"
+                        | ".danpung-cpc.link.history.tmp"
                         | "danpung-cpc.link.prev"
                         | "danpung-cpc.link.tmp"
                         | "danpung-cpc.link.prev.tmp"
@@ -467,6 +474,7 @@ fn remove_runtime() -> io::Result<()> {
             |s| {
                 DIPO_DATA.contains(&s)
                     || s.starts_with("danpung-lane.log")
+                    || s.starts_with("danpung-log-ack.")
                     || (s.starts_with("screen-") && s.ends_with(".new"))
             },
             false,
@@ -495,7 +503,14 @@ fn remove_runtime() -> io::Result<()> {
                         | ".danpung-media.ring.prev.tmp"
                 ) || s.starts_with("danpung-aa-raw")
                     || s.starts_with("danpung-lane.log")
+                    || s.starts_with("danpung-log-ack.")
             },
+            false,
+        )?;
+    }
+    if let Ok(dir) = Dir::open(&path("/data/data/com.mnsoft.navi/files")) {
+        dir.remove_matching(
+            |s| s.starts_with("danpung-lane.log.g") || s.starts_with("danpung-log-ack."),
             false,
         )?;
     }
@@ -530,13 +545,18 @@ fn remove_tree(p: &Path) -> io::Result<()> {
 fn finalize() -> io::Result<()> {
     if let Ok(log) = Dir::open(&path("/data/nemesis/danpung-log")) {
         remove_tree(&log.child("shadow"))?;
+        remove_tree(&log.child(crate::logd::DETAIL_CACHE_DIR))?;
     }
     if let Ok(run) = Dir::open(&path("/data/nemesis/danpung-log/run")) {
         let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         run.remove_matching(
             |name| {
-                name == "last-collect-trace.txt"
+                matches!(name, "last-collect-trace.txt" | "last-collect-commit.txt" | "collect.pin"
+                    | "collect.request" | "collect.ack" | "drain.ack")
+                    || name.strip_prefix("last-collect-commit.txt.tmp.").is_some_and(digits)
                     || name.strip_prefix("last-collect-trace.txt.tmp.").is_some_and(digits)
+                    || ["collect.request.tmp.", "collect.ack.tmp.", "drain.ack.tmp."].into_iter()
+                        .any(|prefix| name.strip_prefix(prefix).is_some_and(digits))
                     || name.strip_prefix(".collect-")
                         .and_then(|s| s.split_once('-'))
                         .is_some_and(|(pid, seq)| digits(pid) && digits(seq))
@@ -657,7 +677,7 @@ mod tests {
             .chain(settings::retired::ALL)
             .chain([settings::CLEANUP_ALIAS])
             .collect();
-        assert_eq!(names.len(), 43);
+        assert_eq!(names.len(), 44);
         for &name in &names {
             fs::write(disk.join(name), "1").unwrap();
             if name.len() <= 31 {
@@ -687,6 +707,22 @@ mod tests {
         let trace_tmp = log_run.join("last-collect-trace.txt.tmp.99");
         fs::write(&trace, "trace").unwrap();
         symlink(&outside, &trace_tmp).unwrap();
+        let cache = file("/data/nemesis/danpung-log").join(crate::logd::DETAIL_CACHE_DIR);
+        let navi = file("/data/data/com.mnsoft.navi/files");
+        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(&navi).unwrap();
+        let collect_files = [
+            cache.join(".partial"),
+            navi.join("danpung-lane.log.g1"),
+            navi.join("danpung-log-ack.123.tmp"),
+            control.join("log-generation"),
+            log_run.join("collect.ack.tmp.42"),
+            log_run.join("drain.ack"),
+            log_run.join("last-collect-commit.txt"),
+        ];
+        for path in &collect_files {
+            fs::write(path, "fixture").unwrap();
+        }
         let bridge = control.join("d_climate.bridge");
         let bridge_tmp = control.join("d_climate.bridge.tmp");
         let spill = log_run.join(".collect-42-0");
@@ -694,7 +730,9 @@ mod tests {
         let dex_cache = file("/data/dalvik-cache");
         fs::create_dir_all(&dex_cache).unwrap();
         let dex = dex_cache.join("data@nemesis@apps@danpung@dp-manager@DClimateBinder.jar@classes.dex");
-        for path in [&bridge, &bridge_tmp, &spill, &other, &dex] {
+        let tbt = dex_cache.join("data@nemesis@apps@danpung@dp-manager@DTbtBinder.jar@classes.dex");
+        let unrelated = dex_cache.join("data@nemesis@apps@other@dp-manager@DTbtBinder.jar@classes.dex");
+        for path in [&bridge, &bridge_tmp, &spill, &other, &dex, &tbt, &unrelated] {
             fs::write(path, "fixture").unwrap();
         }
         let run = |cmd: &[u8]| {
@@ -718,12 +756,15 @@ mod tests {
         assert!(names.iter().all(|n| disk.join(n).exists()));
         assert!(record.exists() && scratch.exists() && control.join("DCore.off").exists());
         assert!(trace.is_file() && trace_tmp.is_symlink());
-        assert!([&bridge, &bridge_tmp, &spill, &dex].iter().all(|p| p.is_file()));
+        assert!(collect_files.iter().all(|path| path.is_file()));
+        assert!([&bridge, &bridge_tmp, &spill, &dex, &tbt].iter().all(|p| p.is_file()));
         run(b"nemesis\0uninstall\0danpung\0");
         assert!(names.iter().all(|n| !disk.join(n).exists()));
         assert!(!record.exists() && !scratch.exists() && !control.join("DCore.off").exists());
         assert!(!trace.exists() && !trace_tmp.is_symlink());
-        assert!([&bridge, &bridge_tmp, &spill, &dex].iter().all(|p| !p.exists()));
+        assert!(collect_files.iter().all(|path| !path.exists()));
+        assert!([&bridge, &bridge_tmp, &spill, &dex, &tbt].iter().all(|p| !p.exists()));
+        assert!(unrelated.is_file());
         assert!(other.is_file());
         assert_eq!(fs::read_to_string(&outside).unwrap(), "sentinel");
         for name in ["cc.layout", "keepbt0.migrated", "settings.conf"] {

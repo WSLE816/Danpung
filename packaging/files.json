@@ -4,6 +4,7 @@
   "UPSTREAM_NOTICE.md": "NOTICE.md",
   "assets/icon.png": "toolchain/manager/app/res/drawable-xxhdpi/ic_launcher.png",
   "dp-manager/DClimateBinder.jar": "packaging/runtime/dp-manager/DClimateBinder.jar",
+  "dp-manager/DTbtBinder.jar": "packaging/runtime/dp-manager/DTbtBinder.jar",
   "dp-manager/DanpungManager.apk": "artifacts/DanpungManager.apk",
   "dp-manager/climate.sh": "packaging/runtime/dp-manager/climate.sh",
   "dp-manager/control.sh": "packaging/runtime/dp-manager/control.sh",

@@ -375,9 +375,9 @@ public final class DanpungTheme {
         if (dir == null || (mode != 0 && mode != 1) || setting < CpAppearance.SETTING_AUTO
                 || setting > CpAppearance.SETTING_ALWAYS) return false;
         synchronized (APPEARANCE_LOCK) {
-            int policy = CpAppearance.policyOf(DanpungClimate.prop(CpAppearance.PROP));
-            if (CpAppearance.effectiveNight(mode, policy) != mode || setting != CpAppearance.settingForPolicy(
-                    policy, DanpungClimate.prop(CpAppearance.OVERRIDE_PROP))) return false;
+            int policy = CpAppearance.recordPolicy(mode, setting, DanpungClimate.prop(CpAppearance.PROP),
+                    DanpungClimate.prop(CpAppearance.OVERRIDE_PROP));
+            if (policy < 0) return false;
             if (dir.equals(appearanceDir) && mode == appearanceMode && setting == appearanceSetting
                     && policy == appearancePolicy) return true;
             if (!publish(dir, APPEARANCE, CpAppearance.policyRow(Process.myPid(), policy, mode, setting).getBytes(StartSession.UTF8))) {
@@ -475,9 +475,9 @@ public final class DanpungTheme {
         private void refreshAppearance(long now) {
             if (lastAppearanceRead >= 0 && now >= lastAppearanceRead && now-lastAppearanceRead < 1000L) return;
             lastAppearanceRead = now;
-            int policy = CpAppearance.policyOf(DanpungClimate.prop(CpAppearance.PROP));
-            int mode = CpAppearance.effectiveNight(vehicleAppearance(), policy);
-            int setting = CpAppearance.settingForPolicy(policy, DanpungClimate.prop(CpAppearance.OVERRIDE_PROP));
+            int[] current = CpAppearance.resolve(vehicleAppearance(), DanpungClimate.prop(CpAppearance.PROP),
+                    DanpungClimate.prop(CpAppearance.OVERRIDE_PROP));
+            int mode = current[1], setting = current[2];
             if (mode < 0) {
                 if (publishedAppearance < 0) return;
                 clearAppearance(dir);

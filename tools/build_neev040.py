@@ -55,8 +55,11 @@ def run_port(tools, stock039, stock040, chain, work, *, jni_elfs=None,
 
     def iap():
         assigned = specs["Iap2ServerApp"]
-        receipt = (["--lanes-receipt", chain / "java-lanes/compile/compile-receipt.json",
-                    "--lanes-elf", assigned["libDLanes.so"]] if "libDLanes.so" in assigned else [])
+        receipt = ["--lanes-receipt", chain / "java-lanes/compile/compile-receipt.json"] if assigned else []
+        if "libDLanes.so" in assigned:
+            receipt.extend(["--lanes-elf", assigned["libDLanes.so"]])
+        if stages["usbwifi-existing"]["apps"]["Iap2ServerApp"]["closure"].get("pruned_methods"):
+            receipt.extend(["--closure-receipt", chain / "chain-receipt.json"])
         if "libDCarPlay.so" in assigned:
             receipt.extend(["--carplay-elf", assigned["libDCarPlay.so"]])
         script("port_neev040_iap2.py", "--stock", stock040, "--profile-id", profile_id, "--java", tools.java,

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "d-projection-ipc"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+d-climate-wire = { path = "../d-climate-wire" }
+d-common = { path = "../d-common" }
+d-kitkat-rt = { path = "../d-kitkat-rt" }
+
+[lints]
+workspace = true

@@ -1314,8 +1314,9 @@ JNI_DSOS_BY_APP = {
     "HKMC_GPM": ("libDLanes.so", "libDAA.so"),
     "HKMC_DiPO": ("libDLanes.so", "libDCarPlay.so"),
     "HKMC_Navi_ExSL": ("libDLanes.so",),
-    "Iap2ServerApp": ("libDLanes.so", "libDCarPlay.so"),
+    "Iap2ServerApp": ("libDCarPlay.so",),
 }
+_PRIMARY_TBT_ROW = ("Lkr/danpung/dnative/DCarPlayBridge;", "nativePrimaryTbt", "(IIIIIIIII)I")
 _W3_CARPLAY_ROWS = {
     ("Lkr/danpung/dnative/DCarPlayBridge;", name, proto) for name, proto in (
         ("nativeAbiVersion", "()I"), ("nativeOpen", "(I)I"), ("nativeSend", "(II[BI)I"),
@@ -1328,11 +1329,13 @@ def jni_specs_by_app(elfs: dict) -> dict[str, dict]:
     """해당 빌드가 배포한 ELF만 각 소유 앱의 RegisterNatives 입력으로 사용한다."""
     specs = {app: {name: elfs[name] for name in names if name in elfs}
              for app, names in JNI_DSOS_BY_APP.items()}
-    if "libDCarPlay.so" in elfs:
-        # W3의 DiPO 전용 ELF도 재검증한다. 다중 소유자 표는 두 앱에 그대로 배정한다.
-        table = _jni_table("libDCarPlay.so", elfs["libDCarPlay.so"])
-        if set(table.rows) == _W3_CARPLAY_ROWS:
-            del specs["Iap2ServerApp"]["libDCarPlay.so"]
+    # 같은 제품 버전의 이전 시험본도 실제 JNI 표를 기준으로 재검증한다.
+    # W2는 DLanes만, W3는 DiPO 전용 CP 표, 이후 네이티브 TBT 전까지는 iAP2에도 DLanes가 있었다.
+    cp = _jni_table("libDCarPlay.so", elfs["libDCarPlay.so"]) if "libDCarPlay.so" in elfs else None
+    if cp and set(cp.rows) == _W3_CARPLAY_ROWS:
+        del specs["Iap2ServerApp"]["libDCarPlay.so"]
+    if "libDLanes.so" in elfs and (not cp or _PRIMARY_TBT_ROW not in cp.rows):
+        specs["Iap2ServerApp"]["libDLanes.so"] = elfs["libDLanes.so"]
     return specs
 
 # libD*.so `.rodata` 자동 서명 표(DPJNI01). 리틀엔디언이며 포인터가 없어 재배치가 필요 없다.

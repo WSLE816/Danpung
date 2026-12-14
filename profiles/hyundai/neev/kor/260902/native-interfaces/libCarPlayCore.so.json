@@ -94,9 +94,9 @@
     {
       "id": "danpung.cp_carplay_micro_abi_v2",
       "requires": "stock",
-      "size": 137312,
-      "md5": "f9b625795eda7b1ea7e646553e97a350",
-      "sha256": "b15aa280387f2a050fd7febf60ba17d575f3c05806d7182770bb9b9a5be1eece",
+      "size": 137336,
+      "md5": "a6da4c45aa6f581b06ab00c54b9ec611",
+      "sha256": "04e652dee7c2343e495fe7fccc3f59a1c57e715f544c6e93df997955ca2b6c6b",
       "windows_sha256": "5eb86071557518acac0580a5d676f0f8720858520e2a0b2ecc5cd29e1255bc8d"
     }
   ],

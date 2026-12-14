@@ -205,7 +205,9 @@ class CodecPackageTest(unittest.TestCase):
             self.skipTest("ARM QEMU 필요")
         import package_format as fmt
         from vehicle_port import REFERENCE
-        reference = json.loads(REFERENCE.read_bytes())
+        released = REFERENCE.read_bytes()
+        reference = json.loads(released)
+        current = fmt.verification_profile(json.loads(released), linux_verify=True, strict=False)
         cli = [sys.executable, "-I", "-B", str(ROOT / "tools/vehicle_port.py")]
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "profile"
@@ -215,14 +217,33 @@ class CodecPackageTest(unittest.TestCase):
                            capture_output=True, check=True, timeout=120)
             path = out / "profile.json"
             cmd = [*cli, "qualify-native", "--profile", path, "--stock", system]
+            draft = json.loads(path.read_bytes())
+            original = next(p for p in reference["patches"] if p["index"] == 3)
+            planned = next(p for p in current["patches"] if p["index"] == 3)
+            actual = next(p for p in draft["patches"] if p["index"] == 3)
+            self.assertEqual((actual["out_md5"], actual["output_sha256"]),
+                             (planned["out_md5"], planned["output_sha256"]))
+            if original["output_sha256"] != planned["output_sha256"]:
+                # Only new drafts use this build's expected outputs. An older one
+                # still requires explicit review instead of automatic rebinding.
+                actual.update(out_md5=original["out_md5"], output_sha256=original["output_sha256"])
+                stale = out / "stale.json"
+                stale.write_text(json.dumps(draft) + "\n", encoding="utf-8")
+                previous = stale.read_bytes()
+                rejected = subprocess.run([*cli, "qualify-native", "--profile", stale, "--stock", system],
+                                          capture_output=True, timeout=120)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn(b"libCarPlayCore.so", rejected.stderr)
+                self.assertEqual(stale.read_bytes(), previous)
             subprocess.run(cmd, capture_output=True, check=True, timeout=120)
+            self.assertEqual(REFERENCE.read_bytes(), released)
             profile = json.loads(path.read_bytes())
             self.assertFalse(ev6_codec.profile_uses_adapter(profile))
             for idx, (soname, feature) in fmt.NATIVE_TARGETS.items():
                 row = next(r for r in profile["patches"] if r["index"] == idx)
-                expected = next(r for r in reference["patches"] if r["index"] == idx)
-                self.assertEqual((row["key"], row["native_recipe"], row["output_sha256"], row["pkg_delta"]),
-                                 (soname, feature, expected["output_sha256"], None))
+                expected = next(r for r in current["patches"] if r["index"] == idx)
+                self.assertEqual((row["key"], row["native_recipe"], row["out_md5"], row["output_sha256"], row["pkg_delta"]),
+                                 (soname, feature, expected["out_md5"], expected["output_sha256"], None))
             # Last required target fails qualification after the preceding outputs were recomputed.
             next(r for r in profile["patches"] if r["key"] == ev6_codec.SONAME)["output_sha256"] = "0" * 64
             path.write_text(json.dumps(profile) + "\n")

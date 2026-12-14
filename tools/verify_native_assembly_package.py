@@ -132,7 +132,7 @@ def verify(usb_path, profile, stock, qemu):
                 s_md5 = hashlib.md5(stock_odex).hexdigest()
                 expect((row["key"], s_md5) in stamped, f"fast manifest missing {row['key']} ({s_md5})")
                 o_md5, p_rel = stamped[(row["key"], s_md5)]
-                restored = delta_result(stock_odex, members[p_rel])
+                restored = delta_result(stock_odex, fmt.read_fast_delta(members, p_rel))
                 expect(restored.startswith(b"dex\n035\x00") and hashlib.md5(restored).hexdigest() == o_md5,
                        f"fast LPD1 restore mismatch for {row['key']}")
         meta, _ = fmt.parse_ini_strict(members["NEMESIS.data"].decode("utf-8"))

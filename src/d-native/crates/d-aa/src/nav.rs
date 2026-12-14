@@ -134,6 +134,8 @@ pub unsafe extern "C" fn dispatch(
     } else {
         let body = slice::from_raw_parts(payload, length as usize);
         let sum = crc32(body);
+        // The independent input comparison never changes the Java transfer or OEM result.
+        crate::tbt_tap::publish(kind, body);
         if rx.send_body(body, length, sum) {
             crc = sum;
             0

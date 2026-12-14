@@ -1114,6 +1114,12 @@ public final class DeleteTestHelper {
 
 # The owner reaches the cp_appearance policy by name; the suite also compiles the real pure-Java class.
 STUBS["kr/danpung/cpc/CpAppearance.java"] = APPEARANCE_SRC.read_text(encoding="utf-8")
+STUBS["kr/danpung/cpc/CarPlayPolicy.java"] = """package kr.danpung.cpc;
+public final class CarPlayPolicy {
+    public static int edges;
+    public static void refreshAppearance() { edges++; }
+}
+"""
 
 TEST_MAIN_JAVA = """\
 package com.ev6.cpwl;
@@ -4340,12 +4346,91 @@ public final class OwnerRegressionSuite {
                 mode.invoke(null, Integer.valueOf(0));
                 DanpungProjectionOwner.cpAppearanceNight(svc, true);
                 check(!w.pushQueued, "S0 auto is untouched");
+                java.lang.reflect.Method signal = kr.danpung.cpc.CpAppearance.class.getDeclaredMethod(
+                        "sessionMode", Integer.TYPE, Integer.TYPE);
+                signal.setAccessible(true);
+                signal.invoke(null, 0, 5);
+                check(DanpungProjectionOwner.appearanceManagesAuto(), "signal-only S0 tracks automatic changes");
+                check(!DanpungProjectionOwner.cpAppearanceNight(svc, false) && w.pushQueued,
+                        "signal-only S0 receives the day edge");
+                Handler.lastAppearancePush.run();
+                check(!w.pushQueued && DanpungTheme.lastAppearanceMode == 0, "signal-only day push is non-recursive");
+                DanpungProjectionOwner.ThemeNegProf latch = new DanpungProjectionOwner.ThemeNegProf();
+                check(latch.start(71L, 5) == 5 && latch.of(71L, 1) == 5 && latch.of(72L, 1) == 1,
+                        "profile 5 survives a bench change until the session ends");
             }
         } finally {
             mode.invoke(null, Integer.valueOf(0));
             DanpungProjectionOwner.cpAutoFinalized(svc);
         }
         System.out.println("auto-appearance-follows-car=ok");
+    }
+
+    static void testTimedNightSignal() throws Exception {
+        reset(true);
+        java.lang.reflect.Method session = kr.danpung.cpc.CpAppearance.class.getDeclaredMethod(
+                "sessionMode", Integer.TYPE, Integer.TYPE);
+        session.setAccessible(true);
+        String key = "sys.danpung.lighttest";
+        SystemProperties.set("ro.build.product", "NEEV.KOR.0000.V040.001.261103");
+        check(DanpungProjectionOwner.mapDiagProfile() == 6, "owner selects center on NEEV V040");
+        SystemProperties.set(DanpungProjectionOwner.PROP_MAP_DIAG, "m2");
+        check(DanpungProjectionOwner.mapDiagProfile() == 3, "owner keeps explicit bench profile");
+        SystemProperties.set(DanpungProjectionOwner.PROP_MAP_DIAG, "");
+        for (int profile : new int[]{5, 6})
+        for (int mode = 0; mode <= 2; mode++) for (int raw = -1; raw <= 1; raw++) {
+            for (String choice : new String[]{"auto", "light", "dark"}) {
+                AppearanceService svc = new AppearanceService();
+                SystemProperties.set(DanpungProjectionOwner.PROP_APPEARANCE, choice);
+                session.invoke(null, mode, profile);
+                DanpungProjectionOwner.AppearanceWatch w = new DanpungProjectionOwner.AppearanceWatch(svc, choice, "");
+                synchronized (DanpungProjectionOwner.APPEARANCE_LOCK) {
+                    DanpungProjectionOwner.appearanceWatch = w;
+                    DanpungProjectionOwner.cpCarNightService = new java.lang.ref.WeakReference<Object>(svc);
+                    DanpungProjectionOwner.cpCarNight = raw;
+                }
+                int before = com.daudio.app.dipo.e.b.calls;
+                android.os.SystemClock.T = 90000L;
+                SystemProperties.set(key, "90000");
+                for (int i = 0; i < 3; i++) {
+                    android.os.SystemClock.T = 90000L + 10000L * i;
+                    int edges = kr.danpung.cpc.CarPlayPolicy.edges;
+                    check(w.poll() && w.pushQueued, "timer posts day/night edge " + mode + "/" + raw + "/" + choice);
+                    check(kr.danpung.cpc.CarPlayPolicy.edges == edges + 1,
+                            "refresh DCP2 before posting the stock night command");
+                    Handler.lastAppearancePush.run();
+                    boolean mapped = raw < 0 ? com.daudio.app.dipo.e.b.last : svc.lastMapped;
+                    check(mapped == (i == 1) && !w.pushQueued && DanpungProjectionOwner.cpCarNight == raw,
+                            "test signal leaves the last real sample untouched");
+                    int[] resolved = DanpungProjectionOwner.appearance(raw, choice, "");
+                    check(resolved[2] == 1 &&
+                            resolved[0] == (profile == 6 ? i % 2 + 1 : 0), "center policy and OEM echo aligned");
+                    check((raw < 0 ? com.daudio.app.dipo.e.b.calls - before : svc.calls) == i + 1,
+                            "one OEM send per phase");
+                    android.os.SystemClock.T += 9999L;
+                    check(!w.poll(), "no duplicate before phase boundary");
+                }
+                SystemProperties.set(key, "");
+                check(w.poll(), "leaving test returns to the saved choice");
+                Handler.lastAppearancePush.run();
+                if (raw >= 0 || !"auto".equals(choice)) {
+                    boolean restored = raw < 0 ? com.daudio.app.dipo.e.b.last : svc.lastMapped;
+                    check(restored == ("dark".equals(choice) || ("auto".equals(choice) && raw == 1)),
+                            "saved policy restored");
+                } else {
+                    check(com.daudio.app.dipo.e.b.calls - before == 3, "no invented night when raw is unknown");
+                }
+                SystemProperties.set(key, "119999");
+                check(w.poll(), "next test scheduled");
+                Runnable stale = Handler.lastAppearancePush;
+                DanpungProjectionOwner.stopAppearanceWatch(svc);
+                int pushes = DanpungProjectionOwner.appearancePushes;
+                stale.run();
+                check(!w.poll() && DanpungProjectionOwner.appearancePushes == pushes, "retired watcher cannot send");
+                SystemProperties.set(key, "");
+            }
+        }
+        System.out.println("timed-night-signal=ok");
     }
 
     static void testVehicleDimFallbackAndTelemetry() throws Exception {
@@ -4600,6 +4685,10 @@ public final class OwnerRegressionSuite {
             testPinnedAppearanceBeforeCarCallback();
             return;
         }
+        if (args.length == 1 && "timed-night".equals(args[0])) {
+            testTimedNightSignal();
+            return;
+        }
         test01_handoverGenerations();
         test02_binderBindingOwnerAndDelete();
         test05_attemptLifecycleAndEarlySpp();
@@ -4778,6 +4867,17 @@ public final class LaneDispatchTest {
 
 
 class DipoOwnerRegressionTest(unittest.TestCase):
+    def test_timed_day_night_uses_oem_sender_in_all_modes(self) -> None:
+        from tests.core.test_route_silence import compile_fixture
+        from tools.build import jdk
+
+        with tempfile.TemporaryDirectory() as tmp:
+            classes = compile_fixture(pathlib.Path(tmp))
+            run = subprocess.run([jdk("java"), "-cp", str(classes), "com.ev6.cpwl.OwnerRegressionSuite",
+                                  "timed-night"], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("timed-night-signal=ok", run.stdout)
+
     def test_f08_presaved_pinned_appearance_on_session_start(self) -> None:
         from tests.core.test_route_silence import compile_fixture
         from tools.build import jdk

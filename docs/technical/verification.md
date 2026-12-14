@@ -110,4 +110,4 @@ Windows에서는 [관리 앱·도우미](../../toolchain/README.md)와 [패스�
 
 1. **계기판/HUD 길안내 · 근접 AR · 미디어 팝업:** 주 회전 화살표·실제 거리·`거리 표시 순정처럼` 반올림 분리, `350 m` 고정 및 속도 연동 AR 진입 시점, 근접 안내 세로 막대(`100..0`) 감소, 순정 과속/단속 경고 시 순정 막대 우선, 경로 종료·CarPlay 회전 해제 후 늦은 경로 갱신 미출현 및 잔여 회전·차선 깨끗한 지움, `media_auto_popup`(물리 버튼·직접 전환·이전 곡 실제 되감기 1회 팝업 vs 자동 곡 전환) 확인.
 2. **무선 화면·오디오 및 장시간 안정성:** 같은 곡에서 AA 오디오 버퍼 `[기본]` vs `[크게]` 끊김·반응성 비교, 무선 CarPlay 화면 끊김 시 `cp.link.*` 유예(`grace_try`/`grace_ok`) 및 안내음(`navaudio`) 끊김·음량 노브 종류 확인, 30분 이상 연속 운행 후 공조 조회 응답과 기기 전환 생존 여부 확인.
-3. **증상 기록 및 USB 저장:** 이상 발생 즉시 `[기록] → 증상 표시` 버튼을 누르고 정차 후 `[USB 저장]`으로 `DANPUNG-LOG-N` 폴더의 `REPORT.txt` (`RESULT=OK`, `recording_result=OK`, `reverify=cold`, `storage_tree=disabled`)와 `sysinfo.txt`를 확보합니다.
+3. **증상 기록 및 USB 저장** — 정차 후 **기록 → USB 저장**을 실행해 `DANPUNG-LOG-<번호>.zip`의 `REPORT.txt`에서 `RESULT`와 `recording_result`를 확인합니다. `PARTIAL`이면 빠진 구간을 구분합니다. 저장 후 ZIP 전체의 확인 결과와 ZIP 안의 보고서를 구분하세요. [수집·확인 방법](manager-operations.md#34-usb-로그-zip-만들기와-검증) · [이슈 제보 방법](../ISSUE_REPORT_KO.md)

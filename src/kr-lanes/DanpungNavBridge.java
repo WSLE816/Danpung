@@ -1,5 +1,6 @@
 package kr.danpung;
 
+import kr.danpung.dnative.DAaBridge;
 import kr.danpung.dnative.DLanesBridge;
 
 import java.lang.ref.WeakReference;
@@ -33,6 +34,9 @@ public final class DanpungNavBridge {
     private static final int[] NATIVE_SIDE = {3,3,3,1,2,1,2,1,2,1,2,1,2,1,2,1,2,1,2,1,2,1,2,1,2,1,2,1,2,3,
             3,2,2,2,1,1,3,3,3,3,3,1,2,3,2,3,2,3,3,3,3};
     private static final class Output {
+        // 타입은 private으로 유지하고 Java 7 대상 빌드의 생성자 접근용 합성 클래스를 피한다.
+        Output() { }
+
         WeakReference<Object> cluster;
         byte[] sent;
         long at;
@@ -963,10 +967,18 @@ public final class DanpungNavBridge {
         try {
             Object cluster = cluster(receiver);
             if (cluster == null) return;
-            Method method = cluster.getClass().getMethod("updateTBTInfo", int.class, int.class,
-                    float.class, float.class, int.class, int.class, int.class, int.class, int.class);
-            method.invoke(cluster, Integer.valueOf(0), Integer.valueOf(0), Float.valueOf(0), Float.valueOf(0),
-                    Integer.valueOf(-1), Integer.valueOf(0), Integer.valueOf(0), Integer.valueOf(0), Integer.valueOf(-1));
+            int status = DAaBridge.clearTbt(cluster);
+            if (status < 0) {
+                // Retire this receipt without claiming success or submitting the same blank twice.
+                out.mainOwned = false;
+                return;
+            }
+            Method local = status > 0 ? DanpungStandard.localClearTarget(cluster) : null;
+            if (!DanpungMainOwner.canClear(1) || DanpungGuide.clearSuperseded(DanpungGuide.AA)) {
+                out.mainOwned = false;
+                return;
+            }
+            if (local != null) DanpungStandard.clearLocally(local, cluster);
             DanpungStandard.tbtAa(0, 0, 0f, 0f, -1, 0, 0, 0, -1);
             DanpungStandard.releaseHold(); 
             out.mainOwned = false;

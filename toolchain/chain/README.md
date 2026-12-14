@@ -1,101 +1,143 @@
-# 클린룸 종단 간 리빌드 파이프라인 (`toolchain/chain/`)
+# 클린룸 리빌드와 설치 ZIP 검증
 
-`0.9.7-r3`(`package-version=0.9.7.3`)의 공식 체인은 국내 V039 4차종의 7개 관리 DEX와 5개 네이티브 패치 대상을 재구성합니다. 실차 시험 체인은 아이오닉 5 전용 `--neev-fast-test`(V039·V040, 5선택자, 14델타)와 단일 USB로 아이오닉 5·캐스퍼를 함께 시험하는 `--neev-ax1-fast-test`(NEEV V039·V040 + AX1 V039, 9선택자, 21델타)를 지원합니다. 직전 기준은 `0.9.7-r2`(`0.9.7.2`, 관리 앱 v33), 실차 기록이 있는 마지막 공식 공개본은 `0.9.6-r4`입니다. 현행 출고 기준은 관리 앱 v34와 `DCore` 표지 `097r3`입니다. [변경 기록](../../docs/CHANGELOG_KO.md)
+소스 편집과 시험 패키지 조립은 Windows에서 먼저 수행할 수 있습니다. [운영체제별 작업 절차](../../docs/BUILD_HOSTS_KO.md)에서 도구와 비공개 입력을 확인한 다음, 아래 표로 빌드 범위를 결정합니다. Linux x86-64 호스트가 있으면 같은 소스에서 모든 단계를 직접 실행할 수 있습니다.
 
-- **패키지 구성과 출고 검증.** `wave=0.9.7-r3`의 공식 설치본은 Fast 20델타·Universal 포터 28파일이며, 실차 시험본은 NEEV Fast 14델타·NEEV+AX1 Fast 21델타입니다. 모든 설치 USB ZIP의 외부 아카이브는 `source/` 트리를 배제해 3개 멤버(`NEMESIS.data`, `packages/danpung.zip`, `BUILD_RECEIPT.json`, `outer_sources=0`)로 경량화하고 동일 버전·커밋의 공개 저장소에서 대응 소스를 제공합니다. 정식 출고 설치 ZIP은 필수 변형 142개를 모두 통과하고 누락·건너뜀·실패·결속 위반이 각각 0건이어야 하며, 내부 `BUILD`와 외부 `BUILD_RECEIPT.json`의 wave·릴리스·제품·시험 커밋을 함께 대조합니다.
-- **실차 시험 빌드 (`--neev-fast-test` · `--neev-ax1-fast-test`).** `--neev-fast-test`는 NEEV V039·V040을 복원해 14델타(`Danpung_0.9.7-r3_NEEV_Fast_Install.zip`)를 생성하고, `--neev-ax1-fast-test`는 여기에 캐스퍼 AX1 V039를 더해 `models=neev_kr,ax1_kr`, 9개 선택자(`281 B`), 21델타(`Danpung_0.9.7-r3_NEEV_AX1_Fast_Install.zip`)를 단일 USB로 조립합니다. NEEV Fast 출고 시에는 `--strict-neev-pins`를 함께 지정해 중간 핀을 적용하고 두 펌웨어의 DEX·LPD1과 V040 포터 지문을 커밋본에 대조합니다. 네 차종의 수준 ③ 정차, ④ 주행과 8시간 `tee --shadow` 시험은 대기 중입니다.
-- **WSL 단일 호스트 네이티브 빌드와 결속.** Tier A의 `libDLanes.so`·`libDCarPlay.so`([`d-danpung-cp`](../../src/d-native/crates/d-danpung-cp) + `third_party/diplay-derived`)·`libDAA.so`와 Tier B의 `bin/DCore`(`MAX_DCORE_BYTES` `1.5 MiB`, 런타임 `mksh` 이관 통합)를 WSL Linux 단일 호스트 `tools/build-d-native.py --verify`(반복 시험 시 `--fast`)로 검증합니다. `dalvik_verify.py`는 `DPJNI01`과 `RegisterNatives`를 1:1로 대조합니다. `DANPUNG_LP_MANIFEST_V2`는 `files/lp/manifest-dex.txt`와 `files/lp/manifest-native.txt`를 구분합니다. [산출물 결속 원장](../../tests/core/cp_history_binding.tsv)
-- **앱별 DEX 폐포와 `LEGACY_JAVA` 제거.** 관리 훅의 바이트코드 참조를 재귀적으로 추적해 JNI·리플렉션 계약에서 도달하는 클래스만 남기며, `0.9.7-r2`에서 한 릴리스 한시 유지했던 `LEGACY_JAVA`(`DCC4`) 공조 복귀 루트를 `0.9.7-r3`에서 완전 제거해 7개 `.delta`의 신규 클래스(`N` 행) 합계를 `466`개에서 추가 감축했습니다. [앱별 측정표](../../docs/CHANGELOG_KO.md#앱별-포터-신규-클래스-수)
+[정식 변경 기록](../../docs/CHANGELOG_KO.md)의 버전과 작업 중인 HEAD를 구분합니다. 현재 빌드의 버전·웨이브는 [패키지 정의](../../tools/package_format.py), 관리 앱 버전은 [release.json](../manager/release.json), 제품 커밋은 `git rev-parse HEAD`로 확인합니다. 정식 프로필과 핀이 아직 갱신되지 않은 시험용 HEAD에서 정식 체인이 성공한다고 가정하지 않습니다.
 
-- 공개 저장소에는 단풍 소스, NEMESIS 관리 DEX 포터, 기준 프로필과 지문을 둡니다. `0.9.7-r3` 체인은 관리 앱 5개의 베이스 델타와 최종 관리 DEX 7개의 호스트 검증 델타를 읽습니다. AA 네이티브 중간 베이스는 순정에서 소스로 구성합니다. [체인 명세](../../profiles/hyundai/neev/kor/260902/chain-specs) · [기준 프로필](../../profiles/hyundai/neev/kor/260902/profile.json)
-- 비공개 보관소에는 네 차종(`NEEV`·`AX1`·`NX4`·`CEEV`)의 순정 파일, 서명키 및 인증된 세 가지 프로젝션 소스 재빌드의 명세와 조립물을 보관합니다. [비공개 보관소 구성](../../docs/PRIVATE_VAULT_SETUP_KO.md)
-  1. `stock/hyundai/{neev,ax1,nx4,ceev}/kor/260902/system/` — 각 차종의 V039 순정 22개 기준 파일 + `framework/*.odex` 42종 + `framework/com.broadcom.bt.jar` + `build.prop` (`--ax1-stock-dir`·`--nx4-stock-dir`·`--ceev-stock-dir` 미지정 시 `<private-dir>/stock/hyundai/{ax1,nx4,ceev}/kor/260902/system` 자동 탐색, 필수 4차종 `porter serve` 7/7 + `dalvik-verify` 검증)
-  2. `--key-dir`는 관리 앱을 다시 서명할 때 쓸 키 디렉터리를 지정합니다. 기존 APK와 핀이 일치하면 서명 검증으로 진행합니다.
-  3. `DANPUNG_NATIVE_PLANS`로 승인된 기능별 `source_plan.json`·`feature.bin` 및 상류 TBT 입력을 찾습니다. AA 수신기·CarPlay Core·iAP2의 소스 명세와 조립물은 12~14단계에서 다시 생성합니다.
-- **빌드 도구:** Ubuntu 24.04(WSL2) 시스템 패키지와 표준 공개 캐시(`~/.cache/danpung`)만 사용합니다(`porter`는 `toolchain/chain/porter/` 소스에서 `libsmali-java`/`antlr3`/`stringtemplate`으로 자동 빌드).
+| 목적 | `rebuild.py` 옵션 | 설치 대상 | 설치 ZIP 구성 |
+|---|---|---|---|
+| `fast-test` | `--neev040-fast-test` | 아이오닉 5 V040 | 4선택자 · 7델타 |
+| `fast-test` | `--neev-fast-test` | 아이오닉 5 V039·V040 | 8선택자 · 14델타 |
+| `fast-test` | `--neev-ax1-fast-test` | 아이오닉 5·캐스퍼 V039·V040 | 16선택자 · 28델타 |
+| `official-release` | 시험 옵션 없이 전체 실행 | 국내형 V039·V040 (복원 기준 7개 프로필) | Fast 24선택자 · 34델타, Universal 16선택자 · 2세대 56파일 |
 
----
+시험 옵션은 서로 배타적입니다. 정식 Fast도 `official-release`입니다. `--official-fast-only`는 정식 Fast만 개별 검증합니다. 정식 두 ZIP 전체의 봉인에는 Universal까지 필요합니다. SafeMode ZIP은 정식 전체와 `--neev-fast-test`가 생성합니다.
 
-## 1. 공개 도구 준비 (`fetch-tools`)
+## 1. 입력과 도구 준비
 
-```sh
-# 1. Google Maven (R8 8.3.37, AAPT2 8.3.2) + 공식 Zig 0.17.1 다운로드 및 SHA-256 검증
+모든 명령은 공개 저장소 루트에서 실행합니다. [도구별 설치와 개별 빌드](../README.md) · [비공개 보관소 구성](../../docs/PRIVATE_VAULT_SETUP_KO.md) · [체인 명세](../../profiles/hyundai/neev/kor/260902/chain-specs)
+
+1. `--private-dir` 또는 `DANPUNG_PRIVATE`로 비공개 보관소를 지정합니다. 순정 입력의 기본 경로는 `stock/hyundai/<차종>/kor/<펌웨어 날짜>/system/`입니다. V039는 `260902`, V040은 `261103`입니다. 프로필의 22개 파일에 더해 프레임워크 ODEX와 `build.prop` 등 빌드 입력을 갖춥니다.
+2. **V040 단독 시험에도 NEEV V039 기준 순정이 필요합니다.** 모든 시험 모드는 NEEV 두 세대를 읽습니다. AX1 포함 시험은 캐스퍼 두 세대도 읽습니다. 정식 전체는 V039의 NEEV·AX1·NX4·CEEV와 V040의 NEEV·AX1·NX4를 사용합니다.
+3. `DANPUNG_NATIVE_PLANS`는 승인된 `source_plan.json`·`feature.bin` 및 상류 TBT 입력의 루트입니다. [승인 명세](../../tools/projection_source_plans.py)를 대조합니다. `--key-dir`는 관리 앱 재서명용 디렉터리입니다. 기존 서명 APK와 핀이 일치하면 `manager` 단계는 검증만 합니다.
+4. `--d-native-dir` 또는 `DANPUNG_D_NATIVE_DIR`로 동일 세대의 DSO 3개와 DCore를 재사용할 수 있습니다. [검증기](../../tools/build-d-native.py)가 현재 소스·웨이브와 배포 지문을 확인합니다. 새 D-native가 필요하면 Linux에서 재빌드합니다. 전체 검증용 KitKat 입력은 `runtime-fixtures/` 아래에 준비합니다.
+5. 아래 준비 명령은 도구가 없는 경우에만 실행합니다. `fetch-tools`는 R8과 호스트별 AAPT2 JAR의 SHA-256을 확인하고 Zig 0.17.1을 준비합니다. Zig를 새로 받을 때 Linux는 아카이브 SHA-256을 검사하고 Windows는 ZIP 내부 실행 파일 경로를 확인합니다. 기존 Zig가 있으면 그대로 사용하므로 버전과 출처도 확인합니다. SDK, JDK, smali, ARM binutils, Rust 및 QEMU는 별도로 준비합니다.
+
+**Windows PowerShell** · Python 3.11 이상과 JDK 17을 준비합니다. `--cache` 기본값은 `DANPUNG_CACHE`, `XDG_CACHE_HOME/danpung`, `~/.cache/danpung` 순서입니다. [도구 탐색기](common.py)는 Windows에서 `jdk-17/*/bin/java.exe`, `java-jars/`의 smali·baksmali와 의존 JAR, `arm-binutils-win/bin/`의 `arm-none-eabi-` 또는 `arm-linux-gnueabi-` 도구를 탐색합니다. `--java`·`--smali-cp`·`--arm-prefix`로 지정할 수도 있습니다.
+
+```powershell
 python -B toolchain/chain/rebuild.py fetch-tools
-
-# 2. WSL Ubuntu 24.04 시스템 도구 및 Python bsdiff4 1.3.1 설치
-sudo apt install openjdk-17-jdk-headless libsmali-java gcc-13-arm-linux-gnueabi binutils-arm-linux-gnueabi mksh
-sdkmanager "platforms;android-18"
-python3 -B -m pip install --require-hashes -r tools/requirements.txt
+python -B toolchain/chain/rebuild.py --help
 ```
 
-Windows에서 `python -B toolchain/chain/rebuild.py ...`를 실행하면 경로를 `/mnt/...`로 자동 변환해 `wsl.exe -d Ubuntu -- env PYTHONDONTWRITEBYTECODE=1 python3 -B ...`로 재실행합니다.
-반복 빌드·감사를 빠르게 수행하려면 느린 `/mnt/c` 9P 대신 두 저장소를 WSL2 네이티브 `ext4`(`~/.cache/danpung/wsl-workspace/`, 볼트 권한 `0700`)에 스테이징하고 `--out /tmp/...`로 실행하는 고속 절차를 권장합니다([비공개 보관소 안내서 §4.3](../../docs/PRIVATE_VAULT_SETUP_KO.md#43-wsl2-네이티브-ext4-고속-스테이징-반복-빌드감사-가속)).
+**Linux x86-64 · WSL2 Ubuntu 24.04** · 아래는 최초 준비 예입니다. 기존 가상환경을 사용할 때는 `venv` 생성 명령을 생략하고 해당 환경을 활성화합니다. 승인된 캐시가 있으면 중복 설치하지 않습니다. `pip` 명령은 격리된 빌드용 가상환경에서 실행합니다. [requirements.txt](../../tools/requirements.txt)는 bsdiff4용입니다. 엄격한 CP 시험에는 [별도 시험 입력](../../docs/CONNECTION_CHECK_KO.md)도 필요합니다.
 
----
+```bash
+export PYTHONDONTWRITEBYTECODE=1
+sudo apt install git python3-venv build-essential openjdk-17-jdk-headless libsmali-java \
+  gcc-13-arm-linux-gnueabi binutils-arm-linux-gnueabi mksh qemu-user-static iproute2 util-linux
+python3 -I -B -m venv "$HOME/.cache/danpung/venv"
+source "$HOME/.cache/danpung/venv/bin/activate"
+python3 -I -B -m pip install --require-hashes -r tools/requirements.txt
+python3 -I -B toolchain/chain/rebuild.py fetch-tools
+```
 
-## 2. 전체 17단계 실행 흐름
+**macOS** · 체인의 `fetch-tools`는 Windows 이외에서 Linux x86-64 아카이브를 선택합니다. macOS에서는 [개별 도구](../README.md)의 지원 범위를 먼저 확인하고, 전체 체인을 Linux x86-64에서 실행합니다. Apple Silicon에서도 Linux 게스트의 `uname -m`을 확인합니다.
+
+## 2. 정식 17단계 실행 흐름
+
+표의 산출물 경로는 `--out`에 지정한 디렉터리를 기준으로 합니다. 표는 의존성을 읽기 위한 순서입니다. 독립 단계는 병렬로 실행됩니다. 시험 체인은 11단계 `porter-fp`를 `neev040-port`로 대체합니다. AX1 포함 시 `ax1-port`와 `ax1040-port`가 추가됩니다. 단계 수 대신 `chain-receipt.json`의 대상과 각 단계 결과를 확인합니다.
 
 | # | 스테이지 | 입력 | 산출물 |
 |---:|---|---|---|
-| 1 | `stubs` | `stock/framework/*.odex` + `com.broadcom.bt.jar` + 복원된 `HKMC_DiPO.r2.dex`/`HKMC_BtSettings.menu.dex` | `--out/stubs/oem-signatures.jar` (컴파일 전용, 최종 DEX 미포함) |
-| 2 | `java-owner` | `src/kr-projection-owner` + `src/kr-cpclimate/java` + `src/kr-cptheme/java` | `--out/java-owner/smali` |
-| 3 | `owner` | `HKMC_DiPO.r2.dex` + `java-owner` | `--out/owner/HKMC_DiPO.dex` + 중간 `.lpd` |
-| 4 | `java-delete` | `src/kr-projection-delete/DanpungProjectionDelete.java` | `--out/java-delete/smali` |
+| 1 | `stubs` | `system/framework/*.odex` + `com.broadcom.bt.jar` + 복원된 `HKMC_DiPO.r2.dex`/`HKMC_BtSettings.menu.dex` | `stubs/oem-signatures.jar` (컴파일 전용, 최종 DEX 미포함) |
+| 2 | `java-owner` | `src/kr-projection-owner` + `src/kr-cpclimate/java` + `src/kr-cptheme/java` | `java-owner/smali` |
+| 3 | `owner` | `HKMC_DiPO.r2.dex` + `java-owner` | `owner/HKMC_DiPO.dex` + 중간 `.lpd` |
+| 4 | `java-delete` | `src/kr-projection-delete/DanpungProjectionDelete.java` | `java-delete/smali` |
 | 5 | `delete` | `HKMC_BtSettings.menu.dex` + `java-delete` | `HKMC_BtSettings.menu.dc56bcfe.lpd` |
-| 6 | `java-lanes` | `src/kr-lanes/stubs` + `src/kr-lanes/*.java` (JNI 브리지·미디어 팝업 포함) | `--out/java-lanes/compile/smali` |
+| 6 | `java-lanes` | `src/kr-lanes/stubs` + `src/kr-lanes/*.java` (JNI 브리지·미디어 팝업 포함) | `java-lanes/compile/smali` |
 | 7 | `lanes` | `HKMC_GPM.wired.dex`, `HKMC_Navi_ExSL.wired.dex`, `Iap2ServerApp.combined.dex`, `owner/HKMC_DiPO.dex` + `hooks/*.smali.inc` + `media_stages.py` (`apply_media()`) | `HKMC_Navi_ExSL.tbt.lpd` + 후속 3앱 DEX (`HKMC_GPM`·`HKMC_DiPO` 미디어 팝업 훅 결합 포함) |
 | 8 | `usbwifi-existing` | `src/kr-usbwifi-existing` + `lanes` 3앱 DEX + 순정 `PhoneProjection.odex` | `HKMC_GPM.tbt.lpd`, `HKMC_DiPO.bridge.lpd`, `Iap2ServerApp.bridge.lpd`, `PhoneProjection.bridge.lpd` |
 | 9 | `bluetooth` | 순정 `Bluetooth.odex` + `src/kr-bluetooth`의 훅 | `Bluetooth.bridge.lpd` |
-| 10 | `dalvik-verify` | `stock/framework/*.odex` + `com.broadcom.bt.jar` + 최종 7개 DEX | `--out/dalvik-verify/dalvik-verify-receipt.json` (접근 제어·호출 종류·미해결 참조 0건 강제, DEX와 `DPJNI01`의 JNI 대응 검사) |
-| 11 | `porter-fp` | 최종 7개 DEX + 기준 순정 `NEEV` `.odex`/`.apk` (+ 필수 `AX1`·`NX4`·`CEEV` 순정: 기본 `<private-dir>/stock/hyundai/{ax1,nx4,ceev}/kor/260902/system` 또는 `--{ax1,nx4,ceev}-stock-dir`) | `--out/porter-fp/pack/` (`files/porter/{fp,delta,ref}/*` 28파일, OEM 오피코드 유출 0건 감사 + `NEEV`/`AX1`/`NX4`/`CEEV` 4차종 `porter serve` 7/7 + `dalvik-verify` 검증) |
+| 10 | `dalvik-verify` | `system/framework/*.odex` + `com.broadcom.bt.jar` + 최종 7개 DEX | `dalvik-verify-receipt.json` (접근 제어·호출 종류·미해결 참조 검사, 위반 0건 및 `DPJNI01` JNI 대조) |
+| 11 | `porter-fp` | 최종 7개 DEX와 7프로필 순정 `.odex`·`.apk`·프레임워크 | `files/porter/{fp,delta,ref}`의 세대별 지문 팩 28파일씩, OEM 옵코드 유출 검사, 프로필별 `porter serve` 및 Dalvik 검증 결과 |
 | 12 | `aanav-native` | 순정에서 구성한 무선 베이스, `transport.S`, `utf8_prefix.S` | `libautoreceiver_infobank.so`, `plan/source_plan.json`, `plan/feature.bin` |
 | 13 | `cpcore-native` | 순정 CarPlay Core, `seg.S`·`link_seg.inc`의 Micro-ABI v2 트램펄린 | `libCarPlayCore.so`와 동일 구성의 소스 명세·조립물 |
 | 14 | `iap2-native` | 순정 iAP2, `seg.S`, `item_span.{c,h}` | `libiap2session.so`와 동일 구성의 소스 명세·조립물 |
-| 15 | `components` | [`toolchain/components/build.py`](../components/build.py) | `provider.jar`, `pattern.jar` (`netlink-ap`는 `bin/DCore`로 통합) |
+| 15 | `components` | [`toolchain/components/build.py`](../components/build.py) | `DClimateBinder.jar`, `provider.jar`, `pattern.jar` (`netlink-ap`는 `bin/DCore`로 통합) |
 | 16 | `manager` | [`toolchain/manager/build.py`](../manager/build.py) (`verify` + `packaging/binary-pins.json` 대조, 수정 시 `--propagate`로 `sign`) | `DanpungManager.apk` 검증 또는 재서명 |
-| 17 | `package` | 관리 DEX 7개, 배포 지문 팩, 네이티브 패치 5개, DSO 3개와 DCore(`097r3`), v34 APK | 외부 `source/` 미동봉(`outer_sources=0`, 3멤버) 설치 ZIP·안전 모드 ZIP, 네 V039 순정(`NEEV`·`AX1`·`NX4`·`CEEV`)에서 실행한 네이티브 20개 결과(`4차종 × 5종`)의 SHA-256·MD5 및 `NX4`·`CEEV` `featurexml.cfg` 변환·재적용(`rc=10`) 검증 |
+| 17 | `package` | 관리 DEX·지문 팩·네이티브 5종·DSO 3개·DCore·도우미·관리 APK | `package/usb/`에 설치 ZIP과 보조 ZIP. 정식 전체는 두 변형의 네이티브 복원·재적용, Universal 설치 전 검사, 설치 ZIP별 엄격 CP 회귀 결과를 확인 |
 
----
+`DCore` 실행 파일 크기 상한은 1.5 MiB입니다. `DANPUNG_LP_MANIFEST_V2`는 `files/lp/manifest-dex.txt`와 `files/lp/manifest-native.txt`를 구분합니다. 관리 훅은 JNI·리플렉션을 포함해 앱별로 필요한 클래스만 남깁니다. `LEGACY_JAVA` 공조 경로는 제거됐습니다. [앱별 측정표](../../docs/CHANGELOG_KO.md#앱별-포터-신규-클래스-수)
 
-## 3. 실행 예시
+## 3. 실행과 판정
 
-### 3.1 기준 지문 재현 (기본 엄격 모드)
+`--out`은 두 저장소와 입력·사전 빌드 경로 밖의 비어 있는 새 디렉터리로 지정합니다. 각 실행에는 새 경로를 사용합니다. `--stages`는 선행 의존성을 자동으로 포함합니다. 일부 단계만 성공했을 때는 해당 단계만 기록합니다.
 
-아래 명령의 `VAULT`에는 로컬 비공개 보관소 경로를 지정합니다.
+### 3.1 Windows에서 시험 후보 조립
 
-```sh
-python -B toolchain/chain/rebuild.py \
-  --private-dir "$VAULT" \
-  --out /tmp/danpung-verify
+다음 예는 `DANPUNG_PRIVATE`와 `DANPUNG_D_NATIVE_DIR`가 준비된 PowerShell 세션용입니다. 체인은 새 NTFS 출력 디렉터리에서 `fsutil file setCaseSensitiveInfo`로 대소문자 구분을 켭니다. 활성화할 수 없으면 지원되는 출력 위치를 쓰거나 Linux 작업 사본에서 실행합니다.
+
+```powershell
+if (!$env:DANPUNG_PRIVATE -or !$env:DANPUNG_D_NATIVE_DIR) { throw '보관소와 D-native 경로를 먼저 지정하세요.' }
+$out = Join-Path ([IO.Path]::GetTempPath()) ("danpung-" + [guid]::NewGuid())
+python -B toolchain/chain/rebuild.py --neev040-fast-test `
+    --private-dir $env:DANPUNG_PRIVATE --d-native-dir $env:DANPUNG_D_NATIVE_DIR --out $out
+if ($LASTEXITCODE -ne 0) { throw '시험 후보 조립 실패' }
+Get-Content "$out/chain-receipt.json" -Raw | ConvertFrom-Json |
+    Select-Object commit, host_os, qemu_arm_verified
 ```
 
-- `--private-dir`만 지정하면 `<private-dir>/stock/hyundai/{neev,ax1,nx4,ceev}/kor/260902/system` 4차종 순정 트리를 자동 탐색하며, 필요 시 `--ax1-stock-dir`, `--nx4-stock-dir`, `--ceev-stock-dir`로 개별 경로를 재정의할 수 있습니다.
-- 관리 DEX 델타 7개의 SHA-256과 기준 지문을 비교합니다. 네이티브 5개는 4차종(`NEEV`·`AX1`·`NX4`·`CEEV`) 프로필의 전체 출력 SHA-256·MD5(총 20건)를 검증합니다. 세 프로젝션 라이브러리는 체인 12~14단계에서 만든 라이브러리, 소스 명세 및 조립 자료까지 설치 ZIP의 산출물과 바이트 단위로 대조합니다(수준 ② 펌웨어 복원).
+- [체인](rebuild.py)의 기본 Windows 경로는 네이티브 실행입니다. `DANPUNG_NO_WSL=1`은 D-native 사전 빌드 재사용에 실패했을 때 WSL 폴백을 차단합니다. ARM 크로스 컴파일 환경을 설치하는 설정은 아닙니다.
+- Windows에서 `host_os=windows-native`와 `qemu_arm_verified=false`를 확인합니다. 정적 ELF·레시피·핀·델타 검사 범위만 기록합니다. `--linux-verify`는 Windows 프로세스에서 거부됩니다.
+- `--wsl`을 명시하면 Windows 진입점이 지정한 배포판(`--wsl-distro`, 기본 `Ubuntu`)의 `python3`로 체인을 다시 실행합니다. [경로 변환기](common.py)는 별도 Linux 가상환경을 활성화하지 않습니다. 회귀 환경이 필요하면 WSL 셸에서 직접 실행합니다.
 
-### 3.2 코드 수정 후 전파 빌드 (`--propagate`)
+### 3.2 Linux에서 QEMU 실행과 시험 ZIP 회귀
 
-Java(`src/kr-lanes`, `src/kr-projection-owner`, `src/kr-cpclimate`, `src/kr-usbwifi-existing`), Smali(`.smali.inc`), C/ASM(`src/kr-aanav/transport.S`, `src/kr-cpclimate/native/seg.S`, `src/kr-cptheme/native/`), 또는 `toolchain/manager/app`을 수정한 뒤에는 `--propagate`로 중간 입력 DEX 핀 충돌 없이 최종 USB ZIP까지 한 번에 빌드합니다.
+지원 범위에 맞춰 아래 두 경로를 구분합니다.
 
-```sh
-python -B toolchain/chain/rebuild.py \
-  --private-dir "$VAULT" \
-  --out /tmp/danpung-dev-build \
-  --propagate \
-  --export-profile /tmp/danpung-exported-profile
+1. **동일 ZIP의 네이티브 재생**에 사용하는 [독립 검사기](../../tools/verify_native_assembly_package.py)는 `--package`·`--profile`·`--stock`·`--receipt`로 해당 프로필의 네이티브 5종을 QEMU에서 검사합니다. 현재 Fast 시험 ZIP은 14·28델타만 인식합니다. 7델타 NEEV V040 단독은 지원하지 않습니다. 임시 복원 파일이 폐기되므로 이 검사로는 전체 체인 복원물이나 CP 회귀 영수증을 만들 수 없습니다.
+2. **전체 검증 후보**가 필요하면 `--linux-verify`를 지정합니다. 체인은 현재 소스와 입력에서 새 ZIP을 조립합니다. 기존 Windows ZIP을 입력받아 검증하는 옵션이 아닙니다. 같은 제품 커밋과 승인 지문을 사용하고, 이후 검사는 실제 Linux 산출 ZIP에 결속합니다. 다른 ZIP에서 얻은 결과로 Windows 영수증을 덮어쓰지 않습니다.
+
+[호스트별 실행 명령 5절](../../docs/BUILD_HOSTS_KO.md)에서 같은 ZIP의 네이티브 재생은 B, 새 후보 생성은 C를 따릅니다. `DANPUNG_CP_HISTORY_LEDGER`에는 비공개 사건 원장을 지정합니다. `DANPUNG_D_NATIVE_DIR`를 설정했으면 해당 산출물을 검증해 재사용하고, 비어 있으면 D-native 빌드 단계를 호출합니다.
+
+[시험 패키저](../../tools/package_usb.py)는 엄격 회귀를 자동 실행하지 않습니다. [6절 회귀 명령](../../docs/BUILD_HOSTS_KO.md)을 같은 출력 디렉터리에서 실행합니다. `DANPUNG_HISTORY_CHAIN_OUT`은 `--out`에 넘긴 디렉터리이고 `DANPUNG_CP_CHAIN_RECEIPT`는 그 안의 `chain-receipt.json`입니다. 관리 앱 변경이나 같은 버전 재빌드도 새 후보마다 검사합니다. `qemu_arm_verified=true`와 대상별 복원 결과, [필수 시험](../../tests/core/cp_history_required.txt)의 전수 포함, 실패·누락·건너뜀·[결속](../../tests/core/cp_history_binding.tsv) 위반·추적 오류 0건을 확인합니다. 호스트·복원 검증과 정차·주행 결과는 별도로 기록합니다.
+
+### 3.3 Linux에서 정식 체인 실행
+
+`DANPUNG_CP_HISTORY_LEDGER`를 하위 프로세스에 내보냅니다. `DANPUNG_PRIVATE` 등 다른 시험 환경변수도 같은 Linux 셸에서 준비합니다.
+
+```bash
+(
+set -eu
+export PYTHONDONTWRITEBYTECODE=1
+test -d "$DANPUNG_PRIVATE"
+test -f "$DANPUNG_CP_HISTORY_LEDGER"
+export DANPUNG_PRIVATE DANPUNG_CP_HISTORY_LEDGER
+export DANPUNG_VEHICLE_JOBS=auto DANPUNG_CP_JOBS=auto
+out="$(mktemp -d /tmp/danpung-release.XXXXXXXX)"
+python3 -I -B toolchain/chain/rebuild.py --private-dir "$DANPUNG_PRIVATE" --out "$out"
+printf '%s\n' "$out"
+)
 ```
 
-- `--propagate`에서도 순정 `profile.json` 22개 파일 지문, 메서드 원본 `body_sha256`, 고유 훅 앵커, 가역 삽입 감사, `DEX035`/스텁 비유입, 네이티브 재배치 비겹침, `package_format.py` `mksh -n` 검증은 그대로 강제됩니다.
-- `--export-profile`은 호스트 검증용 관리 DEX 델타 7개, 지문 팩, 프로필과 참조 지문을 새 디렉터리에 저장합니다. 네이티브 출력의 전체 지문은 프로필 및 체인 영수증에 저장합니다.
+- [패키저](../../tools/package_usb.py)는 정식 후보의 ZIP별 엄격 회귀를 실행합니다. `chain-receipt.json`의 `stages.package.cp_history`가 `passed`인지, `package/usb/`의 `cp-history-receipt-fast.json`과 `cp-history-receipt-universal.json`이 각 설치 ZIP에 대응하는지 확인합니다. `pending`이나 단일 기본 영수증으로 두 ZIP을 승인하지 않습니다.
+- 설치 ZIP의 외부 멤버는 `NEMESIS.data`, `packages/danpung.zip`, `BUILD_RECEIPT.json`입니다. `outer_sources=0`이며 동일 버전과 커밋의 공개 저장소에서 대응 소스를 제공합니다. `--verification-only`의 `_Verification.zip`은 중간 검증용입니다.
+- [회귀 도구](../../tools/cp_history_check.py)의 `--verify-receipt`는 기존 결과의 재검증입니다. 엄격 모드에는 `--archive`·`--ledger`·`--strict-all-engines`가 필요합니다. 해당 ZIP의 제품 커밋에서 실행하고, 재검증과 전체 시험 실행을 구분합니다. [지문 대상](../../tools/cp_history_check.py)에는 `toolchain/chain/`과 `toolchain/native-features/`의 문서도 포함됩니다. 문서만 바꿔도 기존 영수증과 소스 지문이 달라질 수 있습니다.
 
----
+### 3.4 코드 변경과 핀 전파
+
+- 시험 모드는 기본적으로 변경을 전파합니다. `--strict-neev-pins`는 해당 전파를 끄고 커밋된 핀을 대조합니다. 시험 모드와 `--export-profile`은 함께 사용할 수 없습니다.
+- 정식 핀을 새로 산출할 때는 별도 Linux 작업 사본에서 `--propagate --verification-only`와 필요시 `--export-profile`을 사용합니다. 도우미와 관리 앱도 함께 대조합니다. 관리 앱 검증에 실패하면 전파 모드가 재서명을 시도하므로 먼저 `manager/verify.log`로 원인을 확인합니다.
+- 승인할 프로필·델타·포터 팩·참조 지문을 검토합니다. 정식 봉인 전에는 갱신된 소스와 핀으로 전파 옵션을 뺀 3.3절 전체 절차를 다시 실행합니다.
 
 ## 4. 모듈 구성
 
 - [`rebuild.py`](rebuild.py) — 진입점 CLI(`fetch-tools` + 17단계 실행, `chain-receipt.json` 기록)
-- [`common.py`](common.py) — WSL 자동 재실행, 시스템/캐시 도구 탐색(`ToolEnv`), `LPD1` 생성·복원, `DEX035`/Java 7/D8/`baksmali`/`smali` 래퍼
+- [`common.py`](common.py) — 명시적 `--wsl` 재실행, 시스템/캐시 도구 탐색(`ToolEnv`), `LPD1` 생성·복원, `DEX035`/Java 7/D8/`baksmali`/`smali` 래퍼
 - [`stubs.py`](stubs.py) · [`JavaSignatureInventory.java`](JavaSignatureInventory.java) — `dexlib2` 시그니처 추출 및 컴파일 전용 `oem-signatures.jar` 동적 생성
 - [`dex_stages.py`](dex_stages.py) — `java-owner`..`bluetooth` 8단계 DEX035 변환 및 무수정 클래스/메서드 전수 감사
 - [`media_stages.py`](media_stages.py) — `HKMC_GPM`(`MediaPlaybackInfo`·`InputSource`) 및 `HKMC_DiPO`(`DipoService`·`CarPlayService`·`service/v`)의 `DanpungMediaPopup` 미디어 계기판 팝업 훅 결합
 - [`dalvik_verify.py`](dalvik_verify.py) — 7개 최종 DEX의 AOSP `AccessCheck.cpp` 기반 접근 제어·호출 종류·미해결 참조 정적 검증기
-- [`porter_stage.py`](porter_stage.py) · `porter/` — `NEMESIS 1.17.2` `porter` (`version=1.3` `engine=dex`, AGPL-3.0) 기반 `files/porter/` 지문 팩 생성·무오피코드 감사·`NEEV`/`AX1`/`NX4`/`CEEV` 4차종 `porter serve` 검증
+- [`porter_stage.py`](porter_stage.py) · `porter/` — `NEMESIS 1.17.2` `porter` (`version=1.3` `engine=dex`, AGPL-3.0) 기반 `files/porter/` 지문 팩 생성·순정 옵코드 유출 검사·V039 4개·V040 3개 프로필 `porter serve` 검증
 - [`native_stages.py`](native_stages.py) — AA·CarPlay Core·iAP2의 ELF32 결과, 기능별 소스 명세, 링크 결과를 생성합니다.

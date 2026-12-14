@@ -13,6 +13,7 @@ import tempfile
 import unittest
 
 from tests.core.candidate_artifacts import restore_delta, verified_image
+from tools.package_format import read_fast_delta
 from tests.core.carplay_host_fixture import compile_host
 from tools.private_vault import find_private_vault
 
@@ -535,7 +536,7 @@ class CpLifecycleHistory(unittest.TestCase):
                     self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                         if stock_odex is not None:
                             dex_bytes = restore_delta(stock_odex, lpd_bytes)
@@ -609,7 +610,7 @@ class CpLifecycleHistory(unittest.TestCase):
                     self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                         if stock_odex is not None:
                             dex_bytes = restore_delta(stock_odex, lpd_bytes)
@@ -676,7 +677,7 @@ class CpLifecycleHistory(unittest.TestCase):
                     self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                         if stock_odex is not None:
                             verify_dex(restore_delta(stock_odex, lpd_bytes))
@@ -805,7 +806,7 @@ class CpLifecycleHistory(unittest.TestCase):
                         )
                         self.assertTrue(lpd_names, f"Candidate archive lacks {app_name} LPD")
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex(app_name, lpd_bytes[8:24])
                             if stock_odex is not None:
                                 dex_bytes = restore_delta(stock_odex, lpd_bytes)
@@ -931,7 +932,7 @@ class CpLifecycleHistory(unittest.TestCase):
                             n for n in names if n.startswith(f"patches/{app_name}.") and n.endswith(".lpd")
                         )
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex(app_name, lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_swap_dex(restore_delta(stock_odex, lpd_bytes), app_name)
@@ -1120,7 +1121,7 @@ public final class U1CallStateTest {
                     self.assertTrue(lpd_names)
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                         if stock_odex is not None:
                             verify_u1_dex(restore_delta(stock_odex, lpd_bytes))
@@ -1281,7 +1282,7 @@ public final class U2MediaSkipTest {
                     self.assertTrue(lpd_names)
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                         if stock_odex is not None:
                             verify_u2_dex(restore_delta(stock_odex, lpd_bytes))
@@ -1461,7 +1462,7 @@ public final class CallCrossIsolationTest {
                     self.assertTrue(lpd_names)
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                         if stock_odex is not None:
                             verify_dex(restore_delta(stock_odex, lpd_bytes))
@@ -1600,7 +1601,7 @@ public final class P21MediaPopupGuardTest {
                     self.assertTrue(lpd_names)
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                         if stock_odex is not None:
                             verify_dex(restore_delta(stock_odex, lpd_bytes))
@@ -1669,7 +1670,7 @@ public final class P21MediaPopupGuardTest {
                     self.assertTrue(lpd_names)
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                         if stock_odex is not None:
                             verify_dex(restore_delta(stock_odex, lpd_bytes))
@@ -1784,7 +1785,7 @@ public final class P21MediaPopupGuardTest {
                     self.assertTrue(lpd_names)
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("Iap2ServerApp", lpd_bytes[8:24])
                         if stock_odex is not None:
                             verify_dex(restore_delta(stock_odex, lpd_bytes))
@@ -2152,7 +2153,7 @@ public final class LiveAaEmptySlotCpSwitchTest {
                     else:
                         reconstructed = 0
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex("PhoneProjection", lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_pp_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
@@ -2547,7 +2548,7 @@ public final class AaVersionSppWriteRetryTest {
                     else:
                         reconstructed = 0
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex("HKMC_GPM", lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_gpm_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
@@ -2876,7 +2877,7 @@ public final class AaVersionStaleSelectedPeerTest {
                     else:
                         reconstructed = 0
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex("HKMC_GPM", lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_gpm_r4_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
@@ -3304,7 +3305,7 @@ public final class AaVersionReselectionAndDelayedCleanupTest {
                     else:
                         reconstructed = 0
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex("HKMC_GPM", lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_gpm_r2_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
@@ -3615,7 +3616,7 @@ public final class DipoNegativeAndNullManagerFailClosedTest {
                     else:
                         reconstructed = 0
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex("HKMC_GPM", lpd_bytes[8:24])
                             if stock_odex is not None:
                                 _verify_gpm_stale_bypass_in_dex(restore_delta(stock_odex, lpd_bytes), lpd_name, failures)

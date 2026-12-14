@@ -104,7 +104,10 @@ public final class ManagerBridgeTest {
                 check(Bridge.allowedAction("d-set " + module + " " + state), module + " " + state);
             }
         }
-        for (String action : Arrays.asList("d-reset", "set cp_theme on", "set cp_theme off",
+        check(!Bridge.allowedAction("light-test on 10") && !Bridge.allowedAction("light-test auto"),
+                "deny unknown light-test commands");
+        for (String action : Arrays.asList("d-reset", "set cp_theme on", "set cp_theme off", "light-test on", "light-test off",
+                "cp-stability on", "cp-stability off",
                 "ui-state", "job-status", "set cp_appearance dark", "set log on", "stop",
                 "set cp_climate on", "set cp_climate off", "set cp_climate_theme on", "set cp_climate_theme off",
                 "set cp_scale 85", "set cp_scale 92", "set cp_scale 100", "set cp_scale 108", "set cp_scale 115",
@@ -114,6 +117,7 @@ public final class ManagerBridgeTest {
             check(Bridge.allowedAction(action), action);
         }
         for (String action : Arrays.asList(null, "", "D-reset", "d-reset on", "set detail_log on", "set detail_log off",
+                "cp-stability auto", "cp-stability off extra", "set cp_stability off",
                 "d-set DCorectl On", "d-set d on", "d-set DCoreCtl off", "d-set DProbe on",
                 "d-set dhealth on", "d-set DHealth On", "d-set DHealth\ton", "d-set DHealth off extra",
                 "d-set  D on", "d-set DClimate\ton", "d-set D on\n", "d-set D on;d-reset",

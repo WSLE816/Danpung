@@ -383,7 +383,8 @@ final class ClimatePreviewView extends View {
             canvas.drawText(drawSafe(appLbl, mW - dp(10)), mL + dp(5), cardTop + dp(7) + appSz * 0.7f, text);
 
             text.setColor(0xffffffff);
-            String titleLbl = tightMedia ? (spec.isCompactFan() ? "풍량+AUTO" : "풍량 스텝퍼") : "Danpung CarControl";
+            String modeLabel = spec.isEmpty() ? "공조 항목 없음" : spec.fanModeLabel();
+            String titleLbl = tightMedia ? modeLabel : "Danpung CarControl";
             float titleSz = fitTextSize(titleLbl, mW - dp(10), dp(tightMedia ? 7.8f : 9.4f), dp(6.2f));
             canvas.drawText(drawSafe(titleLbl, mW - dp(10)), mL + dp(5),
                     cardTop + mH * 0.48f, text);
@@ -392,7 +393,7 @@ final class ClimatePreviewView extends View {
             text.setColor(0xffd6d3d1);
             String modeNote = tightMedia
                     ? ("외기 " + seatThresholdC + "°C")
-                    : ((spec.isCompactFan() ? "풍량+AUTO" : "풍량 스텝퍼") + " · 외기 " + seatThresholdC + "°C");
+                    : (modeLabel + " · 외기 " + seatThresholdC + "°C");
             float noteSz = fitTextSize(modeNote, mW - dp(10), dp(tightMedia ? 7.2f : 8.2f), dp(6f));
             canvas.drawText(drawSafe(modeNote, mW - dp(10)), mL + dp(5),
                     cardTop + mH * 0.48f + noteSz + dp(3), text);
@@ -425,7 +426,7 @@ final class ClimatePreviewView extends View {
 
         for (int i = 0; i < items.size(); i++) {
             ClimateLayoutSpec.PlacedItem item = items.get(i);
-            if (!item.fits || item.dp == 0) continue; // 0 dp (POWER): the phone draws no tile
+            if (!item.fits) continue;
             if (drawn > 0) y += gapPx;
             float itemH = item.dp * scale;
             drawWidgetCell(canvas, l + dp(2), y, r - dp(2), y + itemH, cx, cellW, item.id);
@@ -541,15 +542,14 @@ final class ClimatePreviewView extends View {
                 text.setTextSize(sz);
                 text.setColor(0xffd1d5db);
                 canvas.drawText("+", cx, t + h * 0.22f + sz * 0.25f, text);
+                text.setColor(0xffffffff);
                 if (spec.isCompactFan()) {
-                    text.setColor(0xffffffff);
                     canvas.drawText("풍 4", cx, midY - sz * 0.02f, text);
-                    text.setTextSize(Math.max(dp(5.5f), sz * 0.70f));
+                    text.setTextSize(fitTextSize("AUTO", w - dp(2), sz * 0.70f, dp(5f)));
                     text.setColor(SKY);
                     canvas.drawText("AUTO", cx, midY + sz * 0.80f, text);
                     text.setTextSize(sz);
                 } else {
-                    text.setColor(0xffffffff);
                     canvas.drawText("풍 4", cx, midY + sz * 0.35f, text);
                 }
                 text.setColor(0xffd1d5db);
@@ -600,13 +600,6 @@ final class ClimatePreviewView extends View {
                 text.setColor(SKY);
                 float sz = fitTextSize("내기", w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
                 canvas.drawText("내기", cx, midY + sz * 0.35f, text);
-                break;
-            }
-            case ClimateLayoutSpec.KIND_POWER: {
-                text.setTypeface(Typeface.DEFAULT_BOLD);
-                text.setColor(EMERALD);
-                float sz = fitTextSize("전원", w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
-                canvas.drawText("전원", cx, midY + sz * 0.35f, text);
                 break;
             }
             case ClimateLayoutSpec.KIND_VENT_DIR: {

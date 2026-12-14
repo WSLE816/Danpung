@@ -13,10 +13,16 @@ use d_kitkat_rt::jni::{
     find_class, get_env, register_natives, ByteArray, JavaVm, JniEnv, JniError, JniLocalFrameGuard,
     NativeMethod, JNI_VERSION_1_6,
 };
+use d_projection_ipc::tbt::aa as native_primary_tbt;
 
 mod climate;
+mod turn;
 #[cfg(any(target_os = "android", test))]
 mod nav;
+#[cfg(any(target_os = "android", test))]
+mod nav_shadow;
+#[cfg(any(target_os = "android", test))]
+mod tbt_tap;
 #[cfg(target_os = "android")]
 mod receiver;
 
@@ -26,6 +32,15 @@ static VM: AtomicUsize = AtomicUsize::new(0);
 
 extern "system" fn native_abi_version(_: JniEnv, _: *mut c_void) -> i32 {
     d_kitkat_rt::abi_generated::D_MICRO_ABI_VERSION as i32
+}
+
+extern "system" fn native_turn_correction(
+    _: JniEnv,
+    _: *mut c_void,
+    icon: i32,
+    direction: i32,
+) -> i32 {
+    turn::correction(icon, direction)
 }
 
 extern "system" fn native_bind_auto_receiver(_: JniEnv, _: *mut c_void) -> i32 {
@@ -114,6 +129,8 @@ native_methods!(
         b"nativeClimateExchange\0",
         b"(III[B)Z\0"
     ),
+    (native_primary_tbt, b"nativePrimaryTbt\0", b"(IIIIIIIII)I\0"),
+    (native_turn_correction, b"nativeTurnCorrection\0", b"(II)I\0"),
 );
 
 unsafe fn bind(vm: JavaVm) -> Result<(), JniError> {

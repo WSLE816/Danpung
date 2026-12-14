@@ -66,6 +66,47 @@ pub unsafe fn find_class(env: JniEnv, name: &CStr) -> Result<Option<*mut c_void>
     Ok(Some(class))
 }
 
+/// Call a no-argument static Java predicate on the current bridge. No class,
+/// method ID or reference crosses a call or a class loader boundary.
+///
+/// # Safety
+/// The current thread must own env and a valid local or global class reference.
+/// The method must be a static ()Z on that class.
+pub unsafe fn static_boolean(
+    env: JniEnv,
+    class: *mut c_void,
+    name: &CStr,
+) -> Result<bool, JniError> {
+    type Lookup =
+        unsafe extern "system" fn(JniEnv, *mut c_void, *const c_char, *const c_char) -> *mut c_void;
+    type Invoke = unsafe extern "system" fn(JniEnv, *mut c_void, *mut c_void, *const c_void) -> u8;
+    if class.is_null() {
+        return Err(JniError);
+    }
+    // JNI function table: GetStaticMethodID 113, CallStaticBooleanMethodA 119.
+    let check: ExceptionCheck = core::mem::transmute(slot(env, 228)?);
+    if check(env) != 0 {
+        return Err(JniError); // never clear an exception owned by the caller
+    }
+    let clear: Clear = core::mem::transmute(slot(env, 17)?);
+    let lookup: Lookup = core::mem::transmute(slot(env, 113)?);
+    let invoke: Invoke = core::mem::transmute(slot(env, 119)?);
+    let method = lookup(env, class, name.as_ptr(), c"()Z".as_ptr());
+    if check(env) != 0 {
+        clear(env);
+        return Err(JniError);
+    }
+    if method.is_null() {
+        return Err(JniError);
+    }
+    let answer = invoke(env, class, method, core::ptr::null());
+    if check(env) != 0 {
+        clear(env);
+        return Err(JniError);
+    }
+    Ok(answer == 1)
+}
+
 /// 길이가 고정된 Java byte[]의 범위 복사. VM의 배열 주소를 보관하지 않는다.
 pub struct ByteArray {
     env: JniEnv,

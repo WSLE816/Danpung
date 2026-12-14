@@ -204,7 +204,7 @@ out=$(mktemp -d /tmp/danpung-release.XXXXXXXX)
 python3 -I -B toolchain/chain/rebuild.py --private-dir "$DANPUNG_PRIVATE" --out "$out"
 ```
 
-정식판은 7프로필의 핀과 버전을 먼저 동기화하고 전파 옵션 없이 실행합니다. [패키저](../tools/package_usb.py)는 정식 설치 후보에 엄격 회귀를 실행합니다. 두 설치 ZIP의 개별 영수증, SafeMode, 체크섬을 확인합니다. `--verification-only` 중간 산출물은 출고본으로 사용할 수 없습니다.
+정식판은 V039 4개·V040 3개 기준 프로필의 핀과 버전을 먼저 동기화하고 전파 옵션 없이 실행합니다. 7개 프로필은 두 설치 방식의 복원 결과를 비교하는 기준입니다. [Universal의 호환성 검사](../README.md#지원-차량)는 등록되지 않은 국내형 Gen5W V039·V040 조합도 대상으로 합니다. [패키저](../tools/package_usb.py)는 정식 설치 후보별로 엄격 회귀를 실행합니다. 두 설치 ZIP의 개별 영수증, 안전 모드 USB와 체크섬을 확인합니다. `--verification-only` 중간 산출물은 출고본으로 사용할 수 없습니다.
 
 ## 6. 실제 후보와 결과를 연결하기
 

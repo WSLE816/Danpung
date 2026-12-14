@@ -133,6 +133,14 @@ def validate_id(model, product):
 
 def create(args):
     base = read_json(REFERENCE)
+    # DEX/config-only profiles can be drafted with this standalone script.
+    # Native drafts also require the recipe. Changed inputs lose inherited outputs below.
+    if any(row['kind'] == 'so' for row in base['patches']):
+        if __package__:
+            from .package_format import native_output_reference
+        else:
+            from package_format import native_output_reference
+        base = native_output_reference(base)
     validate_id(args.model, args.product)
     validate_id(args.model, args.target)
     if args.output.exists():

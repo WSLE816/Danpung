@@ -4,13 +4,13 @@
   "모듈": {
     "climate": {
       "파일": "climate.elf",
-      "코드_바이트": 2144,
-      "코드_SHA256": "15f9c2b059479942607152824ef7eeae4eff64b0d9eaf8e51f41155a6b98186d"
+      "코드_바이트": 2168,
+      "코드_SHA256": "98cb3b21ef1bcfa3b561bd0a15a8997080a927ded9be2becdbbb0d54f91713f1"
     },
     "theme": {
       "파일": "theme.elf",
       "코드_바이트": 680,
-      "코드_SHA256": "81ffd3ea33f8bcc6ef4b85bcc30f404698720cc2df67b62b8d6048ce0fc5e873"
+      "코드_SHA256": "b182a2bdf2fa329e435a2f33fea9ccf7a5d7eb57c9d0c1ca8e02d28ce1c63bf4"
     }
   }
 }

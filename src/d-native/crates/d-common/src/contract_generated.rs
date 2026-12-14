@@ -114,6 +114,12 @@ pub mod settings {
         default: "off",
     };
     const _: () = assert!(CP_KEEPBT.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const CP_STABILITY: Setting = Setting {
+        key: "cp_stability",
+        property: "persist.danpung.cp.stab",
+        default: "on",
+    };
+    const _: () = assert!(CP_STABILITY.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
     pub const MEDIA_AUTO_POPUP: Setting = Setting {
         key: "media_auto_popup",
         property: "persist.danpung.media.autopopup",
@@ -150,7 +156,7 @@ pub mod settings {
         default: "0",
     };
     const _: () = assert!(CP_NAV_DB.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
-    pub const PUBLIC: [Setting; 23] = [
+    pub const PUBLIC: [Setting; 24] = [
         AR_DIST_M,
         AR_SPEED,
         AR_LOW_KMH,
@@ -168,6 +174,7 @@ pub mod settings {
         CP_CLIMATE,
         CP_APPEARANCE,
         CP_KEEPBT,
+        CP_STABILITY,
         MEDIA_AUTO_POPUP,
         CP_THEME,
         CP_SCALE,
@@ -279,7 +286,7 @@ pub mod dcc4 {
 }
 
 pub mod climate_wire {
-    pub const BUILD_HASH: u64 = 0x5dbbbe674cc624c2;
+    pub const BUILD_HASH: u64 = 0x7db73a9cade5c97e;
     pub const VERSION: u32 = 2;
     pub const BYTE_ORDER: &str = "little";
     pub const HEADER_BYTES: usize = 8;

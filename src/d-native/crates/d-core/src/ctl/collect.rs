@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! USB 복사가 끝날 때까지 닫힌 원본 파일과 USB 디렉터리의 신원을 유지한다.
 mod info;
+mod timing;
+mod zip;
+use zip::Usb;
 use super::*;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    collections::BTreeMap,
     fs::File,
     io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     os::unix::{fs::MetadataExt, io::AsRawFd},
-    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -186,158 +187,6 @@ pub(super) fn usb_root() -> io::Result<PathBuf> {
     pick_usb(None).map(|name| path(&name))
 }
 
-// USB가 분리되어도 이미 연 디렉터리 기반으로만 쓴다. /proc/self/fd는 자체 보유 FD이다.
-struct Usb {
-    name: String,
-    dir: String,
-    handle: Rc<File>,
-    directories: RefCell<BTreeMap<PathBuf, Rc<File>>>,
-    advise_time: Cell<Duration>,
-    mkdir_time: Cell<Duration>,
-    // 블록 장치를 직접 띄운 마운트인지. FUSE(/storage/usbN 대체 경로)에서는 파일 단위 캐시 해제가
-    // 아래 vfat의 페이지 캐시까지 닿지 않으므로 재검증을 cold로 보고하지 않는다.
-    block: bool,
-    warm: std::cell::Cell<u32>,
-    #[cfg(test)]
-    verify_opens: std::cell::Cell<usize>,
-}
-impl Usb {
-    fn new(name: String) -> io::Result<Self> {
-        let raw = path(&name);
-        let parent = File::open(&raw)?;
-        let fdpath = PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd()));
-        for i in 1..=999999 {
-            let dir = format!("DANPUNG-LOG-{i}");
-            let target = fdpath.join(&dir);
-            match fs::create_dir(&target) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                r => r?,
-            }
-            let handle = fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(NOFOLLOW)
-                .open(&target)?;
-            let block = block_view(&name);
-            let usb = Self {
-                name,
-                dir,
-                handle: Rc::new(handle),
-                directories: RefCell::default(),
-                advise_time: Cell::default(),
-                mkdir_time: Cell::default(),
-                block,
-                warm: std::cell::Cell::new(0),
-                #[cfg(test)]
-                verify_opens: std::cell::Cell::new(0),
-            };
-            usb.check()?;
-            return Ok(usb);
-        }
-        Err(bad())
-    }
-    fn root(&self) -> PathBuf {
-        format!("/proc/self/fd/{}", self.handle.as_raw_fd()).into()
-    }
-    fn check(&self) -> io::Result<()> {
-        interrupted()?;
-        let name = path(&self.name).join(&self.dir);
-        let actual = fs::symlink_metadata(&name)?;
-        let fd = self.handle.metadata()?;
-        if !mounted(&self.name)
-            || !safe_dir(&name)
-            || (actual.dev(), actual.ino()) != (fd.dev(), fd.ino())
-        {
-            return Err(bad());
-        }
-        // Cached handles must still be reachable under the published USB directory.
-        for (rel, handle) in self.directories.borrow().iter() {
-            let named = fs::symlink_metadata(self.root().join(rel))?;
-            let opened = handle.metadata()?;
-            if !named.is_dir() || (named.dev(), named.ino()) != (opened.dev(), opened.ino()) {
-                return Err(bad());
-            }
-        }
-        Ok(())
-    }
-    fn target(&self, relative: &Path) -> io::Result<UsbTarget> {
-        interrupted()?;
-        let mut parent = Rc::clone(&self.handle);
-        let mut prefix = PathBuf::new();
-        let mut parts = relative.components().peekable();
-        while let Some(item) = parts.next() {
-            let std::path::Component::Normal(part) = item else {
-                return Err(bad());
-            };
-            let dst = PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd())).join(part);
-            if parts.peek().is_none() {
-                return Ok(UsbTarget {
-                    _parent: parent,
-                    path: dst,
-                });
-            }
-            prefix.push(part);
-            if let Some(opened) = self.directories.borrow().get(&prefix) {
-                parent = Rc::clone(opened);
-                continue;
-            }
-            let opened = fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(NOFOLLOW | 0x800)
-                .open(dst)?;
-            if !opened.metadata()?.is_dir() {
-                return Err(bad());
-            }
-            parent = Rc::new(opened);
-            // Bound descriptors even when collecting a malformed or very old spool.
-            if self.directories.borrow().len() >= 64 {
-                self.check()?;
-                self.directories.borrow_mut().clear();
-            }
-            self.directories.borrow_mut().insert(prefix.clone(), Rc::clone(&parent));
-        }
-        Err(bad())
-    }
-    fn mkdir(&self, relative: &Path) -> io::Result<()> {
-        let start = Instant::now();
-        self.check()?;
-        fs::create_dir(self.target(relative)?)?;
-        self.mkdir_time.set(self.mkdir_time.get() + start.elapsed());
-        Ok(())
-    }
-    fn sync_entries(&self) -> io::Result<()> {
-        sync_fs(&self.handle)
-    }
-    // The batch syncfs precedes read-back. On old kernels also ask each inode for
-    // writeback errors before evicting clean pages on this fresh read descriptor.
-    fn cold_open(&self, relative: &Path) -> io::Result<File> {
-        #[cfg(test)]
-        self.verify_opens.set(self.verify_opens.get() + 1);
-        let f = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(NOFOLLOW | 0x800)
-            .open(self.target(relative)?)?;
-        if !f.metadata()?.is_file() {
-            return Err(bad());
-        }
-        let start = Instant::now();
-        f.sync_all()?;
-        if !drop_cache(&f) || !self.block {
-            self.warm.set(self.warm.get().saturating_add(1));
-        }
-        self.advise_time.set(self.advise_time.get() + start.elapsed());
-        Ok(f)
-    }
-}
-struct UsbTarget {
-    _parent: Rc<File>,
-    path: PathBuf,
-}
-impl AsRef<Path> for UsbTarget {
-    fn as_ref(&self) -> &Path {
-        &self.path
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Format {
     Bytes,
@@ -347,6 +196,19 @@ enum Format {
     OwnGz,
 }
 
+const MAX_RAW_SLOT: u64 = 8 * 1024 * 1024; // kr-aanav/transport.S RAW_FILE_CAP
+fn raw_destination(relative: &Path) -> bool {
+    let digits = |n: &str| n.len() == 6 && n.bytes().all(|b| b.is_ascii_digit());
+    match relative.parent().and_then(Path::to_str) {
+        Some("spool/before" | "spool/pending") => true,
+        Some(dir) => dir.strip_prefix("seg/s").is_some_and(digits)
+            || dir.strip_prefix("spool/c").is_some_and(|n| {
+                let Some((seq, suffix)) = n.split_once('-') else { return digits(n); };
+                digits(seq) && (1..=4).contains(&suffix.len()) && suffix.bytes().all(|b| b.is_ascii_digit())
+            }),
+        None => false,
+    }
+}
 const MAX_GZIP_SRC_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_GUNZIP_BYTES: usize = 32 * 1024 * 1024;
 
@@ -439,7 +301,7 @@ const CRC_TABLE: [u32; 256] = {
     table
 };
 
-fn update_crc(mut crc: u32, bytes: &[u8]) -> u32 {
+pub(crate) fn update_crc(mut crc: u32, bytes: &[u8]) -> u32 {
     for &b in bytes {
         let slot = CRC_TABLE.get(usize::from(crc as u8 ^ b)).copied().unwrap_or(0);
         crc = slot ^ (crc >> 8);
@@ -1064,7 +926,7 @@ fn hash3(s: [u8; 3]) -> usize {
         & 4095
 }
 
-fn gzip_encode_to(mut input: impl Read, out: &mut impl Write) -> io::Result<()> {
+fn gzip_encode_to(mut input: impl Read, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
     let mut bw = BitWriter::with_header(COPY_BLOCK + 16);
     bw.write_lsb(1, 1); // BFINAL = 1
     bw.write_lsb(1, 2); // BTYPE = 01 (Fixed Huffman)
@@ -1162,74 +1024,117 @@ fn is_scrubbed_log_name(name: &str) -> bool {
         .any(|p| stem.starts_with(p))
 }
 
-fn mask_roads(row: &mut Vec<u8>) {
-    let mut i = 0usize;
-    while let Some(rest) = row.get(i..).filter(|r| !r.is_empty()) {
-        if let Some(value) = rest.strip_prefix(b"road=") {
-            let n = value.iter().take_while(|v| v.is_ascii_digit()).count();
-            if n > 0 && value.get(n) == Some(&b':') {
-                let start = i.wrapping_add(5);
-                let end = value
-                    .iter()
-                    .position(|b| b.is_ascii_whitespace())
-                    .map_or(row.len(), |o| o.wrapping_add(start));
-                row.splice(start..end, b"<masked>".iter().copied());
-                i = start.wrapping_add(8);
-                continue;
-            }
+fn mask_roads_into(row: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    let mut tail = row;
+    while let Some(at) = tail.windows(5).position(|w| w == b"road=") {
+        let value = &tail[at + 5..];
+        let digits = value.iter().take_while(|v| v.is_ascii_digit()).count();
+        if digits > 0 && value.get(digits) == Some(&b':') {
+            out.extend_from_slice(&tail[..at + 5]);
+            out.extend_from_slice(b"<masked>");
+            let end = value.iter().position(|b| b.is_ascii_whitespace()).unwrap_or(value.len());
+            tail = &value[end..];
+        } else {
+            // A failed candidate can contain a later candidate after its '='.
+            out.extend_from_slice(&tail[..at + 5]);
+            tail = value;
         }
-        i = i.wrapping_add(1);
     }
+    out.extend_from_slice(tail);
+}
+
+#[cfg(test)]
+fn mask_roads(row: &mut Vec<u8>) {
+    let mut masked = Vec::new();
+    mask_roads_into(row, &mut masked);
+    *row = masked;
 }
 
 // logical은 .gz를 뗀 논리 이름이다. road= 마스킹은 해당 토큰이 있는 줄만 재사용 버퍼에서 수행한다.
+#[cfg(test)]
 fn normalized<'a>(logical: &str, line: &'a [u8], own: bool, scratch: &'a mut Vec<u8>) -> Cow<'a, [u8]> {
     if own && line.windows(5).any(|w| w == b"road=") {
-        scratch.clear();
-        scratch.extend_from_slice(line);
-        mask_roads(scratch);
+        mask_roads_into(line, scratch);
         return crate::logd::export_line(logical, scratch);
     }
     crate::logd::export_line(logical, line)
 }
 
+#[derive(Default)]
+struct RenderStats {
+    privacy: crate::logd::DetailExport,
+    gzip_decode: Duration,
+    gzip_encode: Duration,
+    gzip_invalid: u64,
+    cache_hit: u64,
+    cache_miss: u64,
+    cache_input: u64,
+    cache_output: u64,
+    cache_sha: Duration,
+    member_sha: Duration,
+    member_crc: Duration,
+}
+thread_local! {
+    static RENDER_STATS: RefCell<RenderStats> = RefCell::new(RenderStats::default());
+}
+impl RenderStats {
+    fn report(&self) -> String {
+        format!("{}\nPREPARE_CRYPTO member_sha_us={} member_crc_us={} cache_sha_us={} gzip_decode_us={} gzip_encode_us={} gzip_invalid={} cache_hit={} cache_miss={} cache_input_b={} cache_output_b={}\n",
+            self.privacy.report(), self.member_sha.as_micros(), self.member_crc.as_micros(), self.cache_sha.as_micros(),
+            self.gzip_decode.as_micros(), self.gzip_encode.as_micros(), self.gzip_invalid,
+            self.cache_hit, self.cache_miss, self.cache_input, self.cache_output)
+    }
+}
 fn scrub_reader_lines(
     mut reader: impl BufRead,
     name: &str,
     format: Format,
-    out: &mut impl Write,
+    out: &mut (impl Write + ?Sized),
 ) -> io::Result<()> {
     let logical = name.strip_suffix(".gz").unwrap_or(name);
     let own = matches!(format, Format::Own | Format::OwnGz);
     let mut row = Vec::new();
-    let mut scratch = Vec::new();
-    loop {
-        interrupted()?;
-        row.clear();
-        if (&mut reader).take(16385).read_until(b'\n', &mut row)? == 0 {
-            break;
+    let mut roads = Vec::new();
+    RENDER_STATS.with_borrow_mut(|stats| {
+        loop {
+            interrupted()?;
+            row.clear();
+            if (&mut reader).take(16385).read_until(b'\n', &mut row)? == 0 { break; }
+            if row.last() == Some(&b'\n') { row.pop(); }
+            if row.len() > 16384 {
+                let tail = reader.skip_until(b'\n')?;
+                stats.privacy.long_line(row.len() + tail);
+                out.write_all(b"<WITHHELD>")?;
+            } else {
+                let line = if own && row.windows(5).any(|w| w == b"road=") {
+                    mask_roads_into(&row, &mut roads);
+                    roads.as_slice()
+                } else {
+                    row.as_slice()
+                };
+                out.write_all(&stats.privacy.line(logical, line))?;
+            }
+            out.write_all(b"\n")?;
         }
-        if row.last() == Some(&b'\n') {
-            row.pop();
-        }
-        if row.len() > 16384 {
-            reader.skip_until(b'\n')?;
-            out.write_all(b"<WITHHELD>")?;
-        } else {
-            out.write_all(&normalized(logical, &row, own, &mut scratch))?;
-        }
-        out.write_all(b"\n")?;
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
-fn render_reader(mut f: impl Read, name: &str, format: Format, out: &mut impl Write) -> io::Result<()> {
+fn measured_gzip_encode(input: impl Read, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+    let start = Instant::now();
+    let result = gzip_encode_to(input, out);
+    RENDER_STATS.with_borrow_mut(|s| s.gzip_encode += start.elapsed());
+    result
+}
+
+fn render_reader(mut f: impl Read, name: &str, format: Format, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
     interrupted()?;
     if format == Format::Bytes {
         let mut block = vec![0u8; COPY_BLOCK];
         loop {
             interrupted()?;
-            let n = f.read(&mut block)?;
+            let n = read_retry(&mut f, &mut block)?;
             if n == 0 {
                 return Ok(());
             }
@@ -1241,7 +1146,10 @@ fn render_reader(mut f: impl Read, name: &str, format: Format, out: &mut impl Wr
         {
             let mut plain = Prepared::default();
             let mut input = BufReader::with_capacity(COPY_BLOCK, f.take(MAX_GZIP_SRC_BYTES + 1));
-            match gzip_decode_to(&mut input, MAX_GUNZIP_BYTES, &mut plain) {
+            let decode = Instant::now();
+            let decoded = gzip_decode_to(&mut input, MAX_GUNZIP_BYTES, &mut plain);
+            RENDER_STATS.with_borrow_mut(|s| s.gzip_decode += decode.elapsed());
+            match decoded {
                 Ok(()) => {
                     let mut writer = BufWriter::with_capacity(COPY_BLOCK, &mut scrubbed);
                     scrub_reader_lines(
@@ -1261,23 +1169,29 @@ fn render_reader(mut f: impl Read, name: &str, format: Format, out: &mut impl Wr
                         if len == 0 { break; }
                         input.consume(len);
                     }
-                    return gzip_encode_to(b"<WITHHELD>\n".as_slice(), out);
+                    RENDER_STATS.with_borrow_mut(|s| s.gzip_invalid += 1);
+                    return measured_gzip_encode(b"<WITHHELD>\n".as_slice(), out);
                 }
                 Err(e) => return Err(e),
             }
         }
-        return gzip_encode_to(scrubbed.reader()?, out);
+        return measured_gzip_encode(scrubbed.reader()?, out);
     }
     scrub_reader_lines(BufReader::with_capacity(COPY_BLOCK, f), name, format, out)
 }
 
+pub(crate) fn render_closed_detail(input: impl Read, name: &str, out: &mut impl Write) -> io::Result<()> {
+    render_reader(input, name, Format::Detail, out)
+}
+
 #[cfg(test)]
-fn render(src: &Path, format: Format, out: &mut impl Write) -> io::Result<()> {
+fn render(src: &Path, format: Format, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
     let name = src.file_name().and_then(|s| s.to_str()).ok_or_else(bad)?;
     render_reader(open_file(src)?, name, format, out)
 }
 
 const COPY_BLOCK: usize = 64 * 1024;
+#[cfg(test)]
 const WRITE_BLOCK: usize = 256 * 1024;
 const POSIX_FADV_DONTNEED: i32 = 4;
 
@@ -1308,7 +1222,7 @@ const SHA_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-struct Sha256 {
+pub(crate) struct Sha256 {
     state: [u32; 8],
     block: [u8; 64],
     fill: usize,
@@ -1316,7 +1230,7 @@ struct Sha256 {
 }
 
 impl Sha256 {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             state: [
                 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
@@ -1357,7 +1271,7 @@ impl Sha256 {
             *dst = dst.wrapping_add(v);
         }
     }
-    fn update(&mut self, mut data: &[u8]) {
+    pub(crate) fn update(&mut self, mut data: &[u8]) {
         self.total = self.total.wrapping_add(data.len() as u64);
         if self.fill > 0 {
             let take = 64usize.saturating_sub(self.fill).min(data.len());
@@ -1383,7 +1297,7 @@ impl Sha256 {
         }
         self.fill = rest.len();
     }
-    fn finish(mut self) -> [u8; 32] {
+    pub(crate) fn finish(mut self) -> [u8; 32] {
         let bits = self.total.wrapping_mul(8);
         let mut pad = [0u8; 64];
         pad[0] = 0x80;
@@ -1403,6 +1317,7 @@ struct Digest<W> {
     inner: W,
     len: u64,
     sha: Sha256,
+    sha_time: Duration,
 }
 impl<W: Write> Digest<W> {
     fn new(inner: W) -> Self {
@@ -1410,6 +1325,7 @@ impl<W: Write> Digest<W> {
             inner,
             len: 0,
             sha: Sha256::new(),
+            sha_time: Duration::ZERO,
         }
     }
     fn finish(self) -> (W, u64, [u8; 32]) {
@@ -1419,7 +1335,9 @@ impl<W: Write> Digest<W> {
 impl<W: Write> Write for Digest<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let n = self.inner.write(bytes)?;
+        let start = Instant::now();
         self.sha.update(bytes.get(..n).ok_or_else(bad)?);
+        self.sha_time += start.elapsed();
         self.len = self.len.saturating_add(n as u64);
         Ok(n)
     }
@@ -1427,12 +1345,16 @@ impl<W: Write> Write for Digest<W> {
         self.inner.flush()
     }
 }
-fn digest_file(mut f: File) -> io::Result<(u64, [u8; 32])> {
+#[cfg(test)]
+fn digest_file(f: File) -> io::Result<(u64, [u8; 32])> {
+    digest_read(f, COPY_BLOCK)
+}
+fn digest_read(mut f: impl Read, block_size: usize) -> io::Result<(u64, [u8; 32])> {
     let mut sink = Digest::new(io::sink());
-    let mut block = vec![0u8; COPY_BLOCK];
+    let mut block = vec![0u8; block_size];
     loop {
         interrupted()?;
-        let n = f.read(&mut block)?;
+        let n = read_retry(&mut f, &mut block)?;
         if n == 0 {
             let (_, len, sha) = sink.finish();
             return Ok((len, sha));
@@ -1462,13 +1384,25 @@ impl Write for Compare {
     }
 }
 #[derive(Clone, PartialEq)]
-struct Stamp(u64, u64, u64, i64, i64);
+struct Stamp(u64, u64, u64, i64, i64, i64, i64);
 fn stamp(p: &Path) -> io::Result<Stamp> {
     let m = fs::symlink_metadata(p)?;
     if !m.is_file() {
         return Err(bad());
     }
-    Ok(Stamp(m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+    Ok(stamp_for(&m))
+}
+fn stamp_for(m: &fs::Metadata) -> Stamp {
+    Stamp(m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
+}
+fn read_retry(source: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    loop {
+        interrupted()?;
+        match source.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
 }
 // Keep typical members in memory. Larger members spill only to an unlinked,
 // private internal inode; no raw or partially rendered staging file survives exit.
@@ -1568,25 +1502,6 @@ struct FileTime {
     flush: Duration,
     total: Duration,
 }
-impl FileTime {
-    fn write_block(&mut self, out: &mut impl Write, mut bytes: &[u8]) -> io::Result<()> {
-        let start = Instant::now();
-        let result = loop {
-            if bytes.is_empty() { break Ok(()); }
-            match out.write(bytes) {
-                Ok(0) => break Err(io::ErrorKind::WriteZero.into()),
-                Ok(n) => {
-                    self.out_written += n as u64;
-                    bytes = &bytes[n..];
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => break Err(e),
-            }
-        };
-        self.write += start.elapsed();
-        result
-    }
-}
 struct TimedReader<'a>(&'a mut FileTime, File);
 impl Read for TimedReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -1599,118 +1514,112 @@ impl Read for TimedReader<'_> {
     }
 }
 
+struct Crc<W> {
+    inner: W,
+    crc: u32,
+    crc_time: Duration,
+}
+impl<W: Write> Write for Crc<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(bytes)?;
+        let start = Instant::now();
+        self.crc = update_crc(self.crc, bytes.get(..n).ok_or_else(bad)?);
+        self.crc_time += start.elapsed();
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
+}
+
 struct Member {
     source: Option<(PathBuf, Stamp)>,
     relative: PathBuf,
-    // 한 번의 render로 USB에 쓴 최종 바이트의 길이와 SHA-256.
     len: u64,
     sha: [u8; 32],
+    crc: u32,
     time: FileTime,
 }
 impl Member {
-    fn write(
-        usb: &Usb,
+    fn prepare(
+        stage: &mut File,
         relative: PathBuf,
         source: Option<(PathBuf, Stamp)>,
         time: &mut FileTime,
-        render: impl FnOnce(&mut BufWriter<Digest<Prepared>>, &mut FileTime) -> io::Result<()>,
+        render: impl FnOnce(&mut dyn Write, &mut FileTime) -> io::Result<()>,
     ) -> io::Result<Self> {
         let start = Instant::now();
         let stage_start = STAGE_IO.get();
-        let read_before = time.read;
-        let result = (|| {
-            let mut staging = BufWriter::with_capacity(COPY_BLOCK, Digest::new(Prepared::default()));
-            let result = render(&mut staging, time).and_then(|_| {
-                staging.into_inner().map_err(io::IntoInnerError::into_error).map(Digest::finish)
-            });
-            let read = time.read - read_before;
-            time.sanitize += start.elapsed().saturating_sub(read + (STAGE_IO.get() - stage_start));
-            let (mut prepared, len, sha) = result?;
-            let create = Instant::now();
-            let file = usb.target(&relative).and_then(|target| fs::OpenOptions::new()
-                .write(true).create_new(true).custom_flags(NOFOLLOW).open(target));
-            time.create += create.elapsed();
-            let mut out = BufWriter::with_capacity(WRITE_BLOCK, file?);
-            let copied = (|| {
-                if prepared.spill.is_some() {
-                    let mut block = vec![0; WRITE_BLOCK];
-                    let mut input = prepared.reader()?;
-                    loop {
-                        interrupted()?;
-                        let n = input.read(&mut block)?;
-                        if n == 0 { break; }
-                        time.write_block(&mut out, &block[..n])?;
-                    }
-                } else {
-                    for block in prepared.bytes.chunks(WRITE_BLOCK) {
-                        interrupted()?;
-                        time.write_block(&mut out, block)?;
-                    }
-                }
-                Ok(())
-            })();
-            let flush = Instant::now();
-            let flushed = copied.and_then(|_| out.flush());
-            // Surface an explicit flush error and discard pending bytes on failure;
-            // BufWriter::drop would otherwise issue an unmeasured second write.
-            drop(out.into_parts());
-            time.flush += flush.elapsed();
-            flushed?;
-            let member = Self { source, relative, len, sha, time: *time };
-            member.check_source()?;
-            Ok(member)
-        })();
+        let read = time.read;
+        let digest = Digest::new(StageWriter(stage));
+        let mut out = BufWriter::with_capacity(COPY_BLOCK, Crc { inner: digest, crc: u32::MAX, crc_time: Duration::ZERO });
+        let result = render(&mut out, time).and_then(|_| out.flush());
+        let (out, _) = out.into_parts();
+        result?;
+        let crc = !out.crc;
+        let hash_update = out.inner.sha_time;
+        let start_hash = Instant::now();
+        let (_, len, sha) = out.inner.finish();
+        RENDER_STATS.with_borrow_mut(|s| {
+            s.member_sha += hash_update + start_hash.elapsed();
+            s.member_crc += out.crc_time;
+        });
         time.stage_io += STAGE_IO.get() - stage_start;
+        time.sanitize += start.elapsed().saturating_sub((time.read - read) + (STAGE_IO.get() - stage_start));
+        time.out_written = len;
         time.total += start.elapsed();
-        result.map(|mut member: Self| {
-            member.time = *time;
-            member
-        })
+        let member = Self { source, relative, len, sha, crc, time: *time };
+        member.check_source()?;
+        Ok(member)
     }
     fn check_source(&self) -> io::Result<()> {
         if let Some((src, identity)) = &self.source {
-            if !clean(src) || stamp(src)? != *identity {
-                return Err(bad());
-            }
+            if !clean(src) || stamp(src)? != *identity { return Err(bad()); }
         }
         Ok(())
     }
-    // 원본은 다시 풀거나 정제하지 않는다. 원본 신원이 그대로이고, 매체에서 다시 읽은 USB 파일이
-    // 복사 때 기록한 (길이, SHA-256)과 같아야 한다.
-    fn verify(&self, usb: &Usb) -> io::Result<()> {
-        let (len, sha) = digest_file(usb.cold_open(&self.relative)?)?;
-        if len != self.len || sha != self.sha {
-            return Err(bad());
-        }
-        self.check_source()
-    }
 }
-#[derive(Default)]
+
+struct StageWriter<'a>(&'a mut File);
+impl Write for StageWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        stage_io(|| self.0.write(bytes))
+    }
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
 struct Export {
+    stage: File,
     files: Vec<Member>,
     failed_times: Vec<(PathBuf, FileTime)>,
-    reclaim_files: Vec<(PathBuf, Stamp)>,
-    keep_raw: bool,
     unsafe_files: u32,
     failed: bool,
     source_dirs: Vec<PathBuf>,
 }
 impl Export {
-    fn trace_files(&self, trace: &mut String, mkdir: Duration) -> (Duration, Duration, Duration, Duration) {
-        let mut read = Duration::ZERO;
-        let mut stage = Duration::ZERO;
-        let mut create = mkdir;
-        let mut write = Duration::ZERO;
-        let mut slow = Vec::new();
+    fn new() -> io::Result<Self> {
+        Ok(Self {
+            stage: Prepared::spill_file()?,
+            files: Vec::new(),
+            failed_times: Vec::new(),
+            unsafe_files: 0,
+            failed: false,
+            source_dirs: Vec::new(),
+        })
+    }
+    fn check_sources(&self) -> io::Result<()> {
+        if self.failed { return Err(bad()); }
+        for member in &self.files {
+            interrupted()?;
+            member.check_source()?;
+        }
+        Ok(())
+    }
+    fn trace_files(&self, trace: &mut String) {
         let files = self.files.iter().map(|m| (&m.relative, &m.time, true));
         let failed = self.failed_times.iter().map(|(path, time)| (path, time, false));
+        let mut slow = Vec::new();
         for (i, (rel, time, ok)) in files.chain(failed).enumerate() {
             trace.push_str(if ok { "FILE " } else { "FILE_FAILED " });
             trace.push_str(&timed_row(rel, time, i));
-            read += time.read + time.sanitize;
-            stage += time.stage_io;
-            create += time.create;
-            write += time.write + time.flush;
             slow.push((i, rel, time));
         }
         slow.sort_by_key(|(_, _, t)| std::cmp::Reverse(t.total));
@@ -1719,11 +1628,10 @@ impl Export {
             trace.push_str("SLOW ");
             trace.push_str(&timed_row(rel, time, i));
         }
-        (read, stage, create, write)
     }
-    fn copy(&mut self, usb: &Usb, src: PathBuf, relative: PathBuf, fmt: Format) {
+    fn copy(&mut self, src: PathBuf, relative: PathBuf, fmt: Format) {
         let start = Instant::now();
-        if !clean(&src) || !regular(&src) {
+        if !clean(&src) || fs::symlink_metadata(&src).is_ok_and(|m| !m.is_file()) {
             self.unsafe_files += 1;
             return;
         }
@@ -1731,13 +1639,47 @@ impl Export {
         let identity = stamp(&src);
         let lookup = start.elapsed();
         let result = identity.and_then(|identity| {
-            Member::write(usb, relative.clone(), Some((src.clone(), identity)), &mut time, |out, time| {
-                let start = Instant::now();
-                let file = open_file(&src);
-                time.read += start.elapsed();
-                let name = src.file_name().and_then(|n| n.to_str()).ok_or_else(bad)?;
-                render_reader(TimedReader(time, file?), name, fmt, out)
-            })
+            let start = Instant::now();
+            let mut file = open_file(&src)?;
+            let meta = file.metadata()?;
+            if stamp_for(&meta) != identity { return Err(bad()); }
+            let raw_len = state::raw_capture(&relative).then_some(identity.2);
+            if raw_len.is_some_and(|len| len > MAX_RAW_SLOT || fmt != Format::Bytes
+                || !raw_destination(&relative) || meta.nlink() != 1) {
+                return Err(bad());
+            }
+            time.read += start.elapsed();
+            let name = src.file_name().and_then(|n| n.to_str()).ok_or_else(bad)?;
+            let mut cache = None;
+            if fmt == Format::Detail && (name == "detail.txt" || name.starts_with("detail.txt.")) {
+                cache = crate::logd::closed_detail_cache(&src, &mut file);
+                if cache.is_none() { file.rewind()?; }
+                RENDER_STATS.with_borrow_mut(|s| {
+                    if let Some(c) = &cache {
+                        s.cache_hit += 1;
+                        s.cache_input += c.input_len;
+                        s.cache_output += c.output_len;
+                        s.cache_sha += c.digest_time;
+                    } else { s.cache_miss += 1; }
+                });
+            }
+            let start_cache = cache.as_ref().map(|c| (c.output_len, c.output_sha, c.output_crc));
+            let member = Member::prepare(&mut self.stage, relative.clone(), Some((src.clone(), identity)), &mut time, |out, time| {
+                if let Some(c) = cache {
+                    time.input = c.input_len;
+                    io::copy(&mut c.file.take(c.output_len), out)?;
+                    Ok(())
+                } else if let Some(len) = raw_len {
+                    // Exact binary bytes, bounded even if the slot is extended.
+                    // A changed identity fails the whole snapshot in check_source.
+                    render_reader(TimedReader(time, file).take(len), name, fmt, out)
+                } else {
+                    render_reader(TimedReader(time, file), name, fmt, out)
+                }
+            })?;
+            if raw_len.is_some_and(|len| member.len != len) { return Err(bad()); }
+            if start_cache.is_some_and(|c| c != (member.len, member.sha, member.crc)) { return Err(bad()); }
+            Ok(member)
         });
         match result {
             Ok(mut member) => {
@@ -1753,75 +1695,46 @@ impl Export {
             }
         }
     }
-    fn generated(&mut self, usb: &Usb, name: &str, data: &[u8]) -> io::Result<()> {
+    fn generated(&mut self, name: &str, data: &[u8]) -> io::Result<()> {
         let mut time = FileTime::default();
-        let member = Member::write(usb, name.into(), None, &mut time, |out, time| {
+        let member = Member::prepare(&mut self.stage, name.into(), None, &mut time, |out, time| {
             time.input = data.len() as u64;
             out.write_all(data)
-        }).inspect_err(|_| self.failed_times.push((name.into(), time)))?;
+        })?;
         self.files.push(member);
         Ok(())
     }
-    fn sync(&mut self, usb: &Usb) -> io::Result<()> {
-        usb.check()?;
-        // Write back the whole USB filesystem together, including directory entries.
-        // File fsync still surfaces writeback errors on kernels with early syncfs semantics.
-        usb.sync_entries()
-    }
-    fn verify(&mut self, usb: &Usb) -> io::Result<()> {
-        for member in &self.files {
-            interrupted()?;
-            self.failed |= member.verify(usb).is_err();
-        }
-        usb.check()
-    }
-    fn dir(&mut self, usb: &Usb, src: &Path, relative: &Path, own: bool) -> io::Result<()> {
+    fn dir(&mut self, src: &Path, relative: &Path, own: bool) -> io::Result<()> {
         if !safe_dir(src) {
             self.unsafe_files += 1;
             return Ok(());
         }
-        usb.mkdir(relative)?;
-        for item in fs::read_dir(src)? {
-            let item = item?;
-            let basename = item.file_name();
-            let name = basename.to_str().unwrap_or("");
-            if name.starts_with('.') {
-                continue;
-            }
-            // Older captures may still be present in spool, before or a segment.
-            let path = item.path();
-            if state::raw_capture(&path) {
-                if clean(&path) && regular(&path) {
-                    if !self.keep_raw {
-                        let identity = stamp(&path)?;
-                        self.reclaim_files.push((path, identity));
-                    }
-                } else {
-                    self.unsafe_files += 1;
-                }
-                continue;
-            }
-            if let Some(stem) = name.strip_suffix(".tmp") {
-                if is_scrubbed_log_name(stem) {
-                    continue;
-                }
-            }
-            let fmt = if own && !name.ends_with(".bin") {
-                if name.ends_with(".gz") {
-                    Format::OwnGz
-                } else {
-                    Format::Own
-                }
-            } else if name.ends_with(".gz") || is_scrubbed_log_name(name) {
-                if name.ends_with(".gz") {
-                    Format::DetailGz
-                } else {
-                    Format::Detail
-                }
-            } else {
+        for path in listed(src)? {
+            let Some(basename) = path.file_name() else { return Err(bad()); };
+            let name = basename.to_str().ok_or_else(bad)?;
+            if name.starts_with('.') { continue; }
+            if name.strip_suffix(".tmp").is_some_and(is_scrubbed_log_name) { continue; }
+            let target = relative.join(basename);
+            // Unknown text remains subject to the conservative export policy.
+            // Other old file types remain internal.
+            let fmt = if state::raw_capture(&path) {
                 Format::Bytes
+            } else if path.extension().is_some_and(|ext| ext.as_encoded_bytes().eq_ignore_ascii_case(b"bin")) {
+                self.unsafe_files += 1;
+                continue;
+            } else if name.ends_with(".gz") {
+                if own { Format::OwnGz } else { Format::DetailGz }
+            } else if own {
+                Format::Own
+            } else if is_scrubbed_log_name(name) {
+                Format::Detail
+            } else if trace_name(&target, 0) != "member-0" {
+                Format::Bytes
+            } else {
+                self.unsafe_files += 1;
+                continue;
             };
-            self.copy(usb, path, relative.join(&basename), fmt);
+            self.copy(path.clone(), target, fmt);
         }
         self.source_dirs.push(src.to_owned());
         Ok(())
@@ -1899,9 +1812,17 @@ impl Stats {
 }
 const SPOOL_DIR_LIMIT: usize = 8;
 
-fn stage_own(base: &Path, mut inputs: Vec<(PathBuf, String)>) -> io::Result<()> {
-    inputs.retain(|(_, name)| !state::raw_capture(Path::new(name)));
-    for p in entries(&base.join("faults")) {
+fn listed(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    if !safe_dir(dir) { return Err(bad()); }
+    let mut paths = fs::read_dir(dir)?.map(|e| e.map(|e| e.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    paths.sort_unstable();
+    Ok(paths)
+}
+
+fn stage_own(base: &Path, mut inputs: Vec<(PathBuf, String)>, closed_faults: bool) -> io::Result<()> {
+    let faults = if closed_faults { listed(&base.join("faults"))? } else { Vec::new() };
+    for p in faults {
         let n = p
             .file_name()
             .unwrap_or_default()
@@ -1912,43 +1833,11 @@ fn stage_own(base: &Path, mut inputs: Vec<(PathBuf, String)>) -> io::Result<()> 
         }
     }
     let spool = base.join("spool");
-    // Reserve a slot for new files while keeping failed exports within the spool budget.
-    let older: Vec<_> = entries(&spool).into_iter().filter(|p| safe_dir(p)).collect();
-    let keep = SPOOL_DIR_LIMIT - usize::from(!inputs.is_empty());
-    let evict = older.len().saturating_sub(keep);
-    if evict > 0 {
-        let lost = base.join("lost");
-        let saved = first(&lost);
-        let mut counters = saved.split_whitespace().map(|v| v.parse::<u64>().unwrap_or(0));
-        let mut total = counters.next().unwrap_or(0);
-        let mut kib = counters.next().unwrap_or(0);
-        let sparse = counters.next().unwrap_or(0);
-        for d in older.into_iter().take(evict) {
-            let mut size = 0u64;
-            for item in fs::read_dir(&d)? {
-                let p = item?.path();
-                let m = fs::symlink_metadata(&p)?;
-                if !m.is_file() {
-                    return Err(bad());
-                }
-                size = size.saturating_add(m.len() / 1024 + 1);
-            }
-            fs::remove_dir_all(&d)?;
-            total = total.saturating_add(1);
-            kib = kib.saturating_add(size);
-            atomic(&lost, format!("{total} {kib} {sparse}\n").as_bytes(), 0o600)?;
-            let marks = base.join("marks.txt");
-            let mut lines = contents(&marks)
-                .lines()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            if lines.len() >= 256 {
-                lines.drain(..lines.len() - 128);
-            }
-            let name = d.file_name().and_then(|n| n.to_str()).unwrap_or("-");
-            lines.push(format!("kind=evict up={} spool={name} kib={size}", up_raw()));
-            atomic(&marks, (lines.join("\n") + "\n").as_bytes(), 0o600)?;
-        }
+    // Every pending spool is part of this snapshot. Capacity pressure must
+    // stop a move, never evict a pending export.
+    if !inputs.is_empty() && listed(&spool)?.len() >= SPOOL_DIR_LIMIT {
+        // The caller can export these inputs in place while their writers are closed.
+        return Err(io::Error::new(io::ErrorKind::StorageFull, "pending log spool is full"));
     }
     if inputs.is_empty() {
         return Ok(());
@@ -2048,7 +1937,7 @@ fn usb_log(src: &Path, name: &str) -> io::Result<(Vec<u8>, FileTime)> {
 fn trace_name(relative: &Path, index: usize) -> String {
     let digits = |v: &str, min, max| (min..=max).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit());
     let known_dir = |dir: &str| {
-        if matches!(dir, "seg" | "spool" | "before" | "nemesis") { return true; }
+        if matches!(dir, "seg" | "spool" | "before" | "nemesis" | "pending") { return true; }
         if let Some(n) = dir.strip_prefix('s') { return digits(n, 6, 6); }
         dir.strip_prefix('c').is_some_and(|v| {
             let (n, suffix) = v.split_once('-').map_or((v, None), |(n,s)| (n,Some(s)));
@@ -2063,10 +1952,14 @@ fn trace_name(relative: &Path, index: usize) -> String {
         } else {
             let stem = s.strip_suffix(".gz").unwrap_or(s);
             let stem = stem.rsplit_once('.').filter(|(_, n)| digits(n, 1, 1)).map_or(stem, |(v,_)| v);
-            matches!(stem, "detail.txt" | "events.txt" | "events-first.txt" | "conn.txt" | "audio.txt"
+            let generated = stem.strip_suffix(".log").and_then(|s| s.split_once(".g"))
+                .is_some_and(|(app, gen)| matches!(app, "aa" | "cp" | "navi")
+                    && digits(gen.strip_suffix(".1").unwrap_or(gen), 1, 20));
+            state::raw_capture(Path::new(s)) || generated || matches!(stem, "detail.txt" | "events.txt" | "events-first.txt" | "conn.txt" | "audio.txt"
                 | "cluster.txt" | "nav.txt" | "navlog.txt" | "sessions.txt" | "procs.txt" | "services.txt"
-                | "filter.stats" | "detail.stats" | "filter.done" | "detail.done" | "pcm.stats"
+                | "filter.stats" | "detail.stats" | "filter.done" | "detail.done" | "pcm.stats" | "tbt-shadow.stats"
                 | "seg.meta" | "seg.kib" | "fault.context" | "fault-context.txt" | "hb" | "marks.txt"
+                | "live.kv" | "near" | "audiowant" | "fault.mark"
                 | "aa.log" | "aa.1.log" | "cp.log" | "cp.1.log" | "navi.log" | "navi.1.log"
                 | "usb-handler.log" | "usb-session.log" | "sysinfo.txt" | "collect-trace.txt" | "REPORT.txt"
                 | "fault-aa-end.txt" | "fault-cp-end.txt" | "fault-audio.txt" | "fault-transport.txt"
@@ -2075,9 +1968,6 @@ fn trace_name(relative: &Path, index: usize) -> String {
         if !allowed { return format!("member-{index}"); }
     }
     relative.to_string_lossy().into_owned()
-}
-fn file_row(m: &Member, index: usize) -> String {
-    timed_row(&m.relative, &m.time, index)
 }
 fn timed_row(relative: &Path, t: &FileTime, index: usize) -> String {
     format!("rel={} in_b={} out_b={} read_ms={} sanitize_ms={} stage_io_ms={} create_ms={} write_ms={} flush_ms={} total_ms={}\n",
@@ -2095,60 +1985,43 @@ struct Payload {
     queue: String,
     sysinfo_time: Duration,
 }
-fn write_payload(usb: &Usb, exp: &mut Export, base: &Path, always: bool, trace: &mut String) -> io::Result<Payload> {
+fn write_payload(exp: &mut Export, base: &Path, upper: Option<u64>, trace: &mut String) -> io::Result<Payload> {
     let prepare = Instant::now();
-    let segments = entries(&base.join("seg"))
-        .into_iter()
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.as_encoded_bytes().starts_with(b"s"))
-        })
-        .collect::<Vec<_>>();
+    let segments = listed(&base.join("seg"))?.into_iter().filter(|p| {
+        p.file_name().and_then(|v| v.to_str()).and_then(|v| v.strip_prefix('s'))
+            .filter(|v| v.len() == 6 && v.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|v| v.parse::<u64>().ok())
+            .is_some_and(|n| upper.is_none_or(|max| n <= max))
+    }).collect::<Vec<_>>();
     restore_marks(base)?;
     let saved = base.join("marks.save");
     if regular(&base.join("marks.txt")) {
         fs::rename(base.join("marks.txt"), &saved)?;
     }
-    if always && !exp.failed && first(&runfile("paused")) != boot() {
-        atomic(&runfile("lock/resume"), b"", 0o600)?;
-        let _ = jobs::ensure_service();
-    }
     let mut stats = Stats::default();
     trace_step(trace, "prepare_spool", prepare);
-    usb.mkdir(Path::new("seg"))?;
     for d in segments {
         if !safe_dir(&d) {
             exp.unsafe_files += 1;
             continue;
         }
-        if state::empty_segment(&d) && entries(&d).is_empty() {
+        if state::empty_segment(&d) && listed(&d)?.is_empty() {
             exp.source_dirs.push(d);
             continue;
         }
         stats.segment(&d);
         exp.dir(
-            usb,
             &d,
             &Path::new("seg").join(d.file_name().unwrap()),
             false,
         )?;
     }
-    if !entries(&base.join("spool")).is_empty() {
-        usb.mkdir(Path::new("spool"))?;
-        for d in entries(&base.join("spool")) {
-            exp.dir(
-                usb,
-                &d,
-                &Path::new("spool").join(d.file_name().unwrap()),
-                true,
-            )?;
-        }
+    for d in listed(&base.join("spool"))? {
+        exp.dir(&d, &Path::new("spool").join(d.file_name().unwrap()), true)?;
     }
-    if !entries(&base.join("before")).is_empty() {
-        exp.dir(usb, &base.join("before"), Path::new("before"), true)?;
-    }
+    exp.dir(&base.join("before"), Path::new("spool/before"), true)?;
     if regular(&saved) {
-        exp.copy(usb, saved, PathBuf::from("marks.txt"), Format::Bytes);
+        exp.copy(saved, PathBuf::from("spool/marks.txt"), Format::Bytes);
     }
     let log_files = exp.files.len();
     let mut usb_logs = 0;
@@ -2165,11 +2038,8 @@ fn write_payload(usb: &Usb, exp: &mut Export, base: &Path, always: bool, trace: 
         if data.is_empty() {
             continue;
         }
-        if usb_logs == 0 {
-            usb.mkdir(Path::new("nemesis"))?;
-        }
         let dst = format!("nemesis/{name}");
-        exp.generated(usb, &dst, &data)?;
+        exp.generated(&dst, &data)?;
         let time = &mut exp.files.last_mut().ok_or_else(bad)?.time;
         time.input = t.input;
         time.read += t.read;
@@ -2185,166 +2055,188 @@ fn write_payload(usb: &Usb, exp: &mut Export, base: &Path, always: bool, trace: 
         .find_map(|r| r.strip_prefix("nemesis_queue_rows="))
         .unwrap_or("0")
         .to_owned();
-    exp.generated(usb, "sysinfo.txt", info.as_bytes())?;
+    exp.generated("sysinfo.txt", info.as_bytes())?;
     Ok(Payload { stats, log_files, usb_logs, queue, sysinfo_time })
 }
-fn archive(usb: &Usb, block_io: Option<&BlockIo>, always: bool, session: bool, started: Instant, trace: &mut String) -> io::Result<bool> {
+fn legacy_seal(always: bool, session: bool, trace: &mut String) -> io::Result<()> {
     let gate_start = Instant::now();
-    let base = path(LOG);
-    atomic(&runfile("lock/collecting"), b"", 0o600)?;
-    let flushed = session && !always;
-    if flushed {
-        crate::prop::set("persist.danpung.log", "0")?;
-    }
-    // 앱의 DanpungLog는 속성을 2초 캐시한다. 닫힌 게이트를 볼 때까지 쓴 줄이 필터에 닿도록
-    // 정지 요청 전에 게이트부터 2초를 그대로 기다린다(외부 프로세스라 관측으로 단축하지 않는다).
+    // The fast path may already have cleared the property before timing out.
+    // A legacy writer still needs a full cache lifetime from this fallback.
+    let flushed = session || (always && first(&runfile("paused")) != boot());
+    if flushed { crate::prop::set("persist.danpung.log", "0")?; }
     let gate = Instant::now();
-    if flushed {
-        wait_until(after(gate, 2))?;
-    }
+    if flushed { wait_until(after(gate, 2))?; }
     trace_step(trace, "gate", gate_start);
     let stop = Instant::now();
-    jobs::ready_stop()?;
+    let proof = jobs::collect_stop()?;
     trace_step(trace, "ready_stop", stop);
     let drain = Instant::now();
     if jobs::drain_writers() != 0 || jobs::logger_running() || jobs::detail_live() {
         return Err(io::Error::other("기록 프로세스가 멈추지 않았습니다."));
     }
     trace_step(trace, "drain_writers", drain);
-    let settle = Instant::now();
-    // 세션 저장은 게이트에서 앱 파일 이동까지 최소 3초를 보장한다.
-    // 원시 캡처는 내보내거나 이동하지 않으므로 별도 쓰기 주기를 기다리지 않는다.
-    if flushed {
-        wait_until(after(gate, 3))?;
+    if flushed { wait_until(after(gate, 3))?; }
+    jobs::check_collect_drain(proof.as_deref())
+}
+
+fn phase(trace: &mut String, step: &str, tap: Instant, start: Instant) {
+    trace.push_str(&format!("STEP name={step} wall_ms={} since_tap_ms={}\n",
+        start.elapsed().as_millis(), tap.elapsed().as_millis()));
+}
+
+fn snapshot_pin() -> io::Result<File> {
+    let file = fs::OpenOptions::new().write(true).create(true).truncate(false)
+        .mode(0o600).custom_flags(NOFOLLOW | 0x800).open(runfile("collect.pin"))?;
+    if !file.metadata()?.is_file() { return Err(bad()); }
+    unsafe extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
+    if unsafe { flock(file.as_raw_fd(), 2 | 4) } == 0 {
+        Ok(file)
+    } else {
+        Err(io::Error::last_os_error())
     }
-    trace_step(trace, "settle", settle);
-    let write_start = Instant::now();
-    let mut exp = Export {
-        failed: stage_own(&base, state::own_files()).is_err(),
-        keep_raw: dev_on(),
-        ..Export::default()
-    };
-    let stage_time = write_start.elapsed();
-    trace_step(trace, "stage_own", write_start);
-    let payload = write_payload(usb, &mut exp, &base, always, trace);
-    let (cpu_read, stage_io_time, create, write) = exp.trace_files(trace, usb.mkdir_time.get());
-    let Payload { stats, log_files, usb_logs, queue, sysinfo_time } = payload?;
-    let sync_start = Instant::now();
-    exp.sync(usb)?;
-    let verify_start = Instant::now();
-    exp.verify(usb)?;
-    let verified = Instant::now();
-    let advice = usb.advise_time.get();
-    let verify_time = verified.duration_since(verify_start).saturating_sub(advice);
-    let phase = |report_tail: Duration| {
-        let gate = write_start.duration_since(gate_start);
-        let sync = verify_start.duration_since(sync_start);
-        let measured = gate + stage_time + cpu_read + stage_io_time + create + write + sysinfo_time + sync + advice + verify_time + report_tail;
-        let other = verified.duration_since(started) + report_tail;
-        format!("COLLECT_PHASE_MS gate_drain={} stage_own={} read_sanitize={} stage_io={} usb_open_create={} usb_write_flush={} sysinfo={} syncfs={} fsync_fadvise={} cold_verify={} report_tail={} other={}\n",
-            gate.as_millis(), stage_time.as_millis(), cpu_read.as_millis(), stage_io_time.as_millis(), create.as_millis(), write.as_millis(),
-            sysinfo_time.as_millis(), sync.as_millis(), advice.as_millis(), verify_time.as_millis(), report_tail.as_millis(),
-            other.saturating_sub(measured).as_millis())
-    };
-    let io_row = BlockIo::report(block_io);
-    trace.push_str(&phase(verified.elapsed()));
-    trace.push_str(&io_row);
-    // The trace itself has a digest and a separate sync/read-back before REPORT can claim success.
-    exp.generated(usb, "collect-trace.txt", trace.as_bytes())?;
-    exp.sync(usb)?;
-    let trace_member = exp.files.last().ok_or_else(bad)?;
-    trace_member.verify(usb)?;
-    trace.push_str("FILE ");
-    trace.push_str(&file_row(trace_member, exp.files.len() - 1));
-    let verify = if usb.warm.get() == 0 {
-        "cold"
-    } else {
-        "cached"
-    };
-    usb.check()?;
-    let lost_path = base.join("lost");
-    let lost_before = first(&lost_path);
-    let lost = lost_before
-        .split_whitespace()
-        .map(|v| v.parse::<u64>().unwrap_or(0))
-        .collect::<Vec<_>>();
-    let partial = stats.unclean > 0 || stats.gaps > 0 || exp.unsafe_files > 0;
-    let result = if exp.failed {
-        "FAILED"
-    } else if partial {
-        "PARTIAL"
-    } else {
-        "OK"
-    };
-    let label = |s: &str| {
-        if s.is_empty() { "none".to_owned() }
-        else if s.strip_prefix('s').is_some_and(|n| n.len() == 6 && n.bytes().all(|b| b.is_ascii_digit())) {
-            s.to_owned()
-        } else { "unknown".to_owned() }
-    };
-    let table = fs::read_to_string(path("/proc/self/mountinfo")).unwrap_or_default();
-    let (fstype, opts) = mount_summary(&table, &usb.name);
-    let report=format!("RESULT={result}\nstorage_tree=disabled\nrecording_result={result}\nnemesis_queue_rows={queue}\nsegments={} first={} last={} boots={} recorded_seconds={} files={log_files} accepted={} unclean={} ring_gaps={} ring_lost_lines={} evicted_segments={} evicted_sparse={} evicted_kib={} unsafe={} reverify={verify} usb_logs={usb_logs} detail_lines={} detail_lost={} detail_lag_s={} uptime={}\nUSB_MOUNT fstype={fstype} mount_opts={opts}\nCOLLECT_MS sanitize_write={} sync={} verify={} total={}\n",
-        stats.count,label(&stats.first),label(&stats.last),stats.boots,stats.seconds,stats.accepted,stats.unclean,stats.gaps,stats.lost,lost.first().unwrap_or(&0),lost.get(2).unwrap_or(&0),lost.get(1).unwrap_or(&0),exp.unsafe_files,stats.detail,stats.dropped,stats.lag,up_raw(),
-        sync_start.duration_since(write_start).as_millis(), verify_start.duration_since(sync_start).as_millis(), verified.duration_since(verify_start).as_millis(), verified.duration_since(started).as_millis());
-    let report = report + &phase(verified.elapsed()) + &io_row;
-    let final_report = (|| -> io::Result<()> {
-        let member = Member::write(usb, "REPORT.txt".into(), None, &mut FileTime::default(), |out, t| {
-            t.input = report.len() as u64;
-            out.write_all(report.as_bytes())
-        })?;
-        usb.sync_entries()?;
-        member.verify(usb)?;
-        if verify == "cold" && usb.warm.get() != 0 {
-            return Err(bad());
+}
+
+fn hex_sha(sha: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(64);
+    for b in sha { let _ = write!(out, "{b:02x}"); }
+    out
+}
+
+fn commit_archive(receipt: &str) -> io::Result<()> {
+    let p = runfile("last-collect-commit.txt");
+    if p.is_symlink() { return Err(bad()); }
+    atomic(&p, receipt.as_bytes(), 0o600)?;
+    open_file(&p)?.sync_all()?;
+    File::open(runfile(""))?.sync_all()
+}
+
+fn reclaim(exp: Export, lost: &Path, lost_stamp: Option<Stamp>, collect: Instant, trace: &mut String) -> bool {
+    let start = Instant::now();
+    let mut deleted = 0;
+    let mut pending = 0;
+    for (src, identity) in exp.files.into_iter().filter_map(|m| m.source)
+        .chain(lost_stamp.map(|s| (lost.to_owned(), s)))
+    {
+        if interrupted().is_ok() && clean(&src) && stamp(&src).is_ok_and(|s| s == identity)
+            && fs::remove_file(&src).is_ok()
+        {
+            deleted += 1;
+        } else {
+            pending += 1;
         }
-        trace.push_str("FILE ");
-        trace.push_str(&file_row(&member, exp.files.len()));
-        if !exp.failed {
-            for member in &exp.files {
-                member.check_source()?;
+    }
+    // Directories can still contain newer or unsupported entries.
+    if interrupted().is_ok() {
+        let base = path(LOG);
+        for d in exp.source_dirs {
+            if d != base.join("before") && d != base.join("faults") && safe_dir(&d) {
+                let _ = fs::remove_dir(d);
             }
         }
-        usb.check()
-    })();
-    if let Err(e) = final_report {
-        let _ = remove(&usb.root().join("REPORT.txt"));
-        return Err(e);
     }
-    let report_tail = verified.elapsed();
-    if exp.failed {
-        trace.push_str(&format!("TAIL report_tail_ms={} reclaim_unlink_ms=0 internal_sync_ms=0\n", report_tail.as_millis()));
-        return Err(bad());
-    }
-    let reclaim = Instant::now();
-    for (src, identity) in exp
-        .files
-        .into_iter()
-        .filter_map(|m| m.source)
-        .chain(exp.reclaim_files)
-    {
-        if clean(&src) && stamp(&src).is_ok_and(|s| s == identity) {
-            remove(&src)?;
-        }
-    }
-    for d in exp.source_dirs {
-        if d != base.join("before") && safe_dir(&d) {
-            let _ = fs::remove_dir(d);
-        }
-    }
-    if first(&lost_path) == lost_before {
-        remove(&lost_path)?;
-    }
-    let reclaim_time = reclaim.elapsed();
-    let internal = Instant::now();
-    let sync = File::open(&base).and_then(|f| sync_fs(&f));
-    let internal_time = internal.elapsed();
-    let sync_rc = sync.map_or_else(|e| e.raw_os_error().unwrap_or(-1), |_| 0);
-    trace.push_str(&format!("INTERNAL sync_rc={sync_rc}\n"));
-    trace.push_str(&format!("TAIL report_tail_ms={} reclaim_unlink_ms={} internal_sync_ms={}\n",
-        report_tail.as_millis(), reclaim_time.as_millis(), internal_time.as_millis()));
-    Ok(partial)
+    trace.push_str(&format!("RECLAIM deleted={deleted} pending={pending}\n"));
+    phase(trace, "reclaim", collect, start);
+    pending != 0
 }
+
+struct Saved {
+    archive_name: String,
+    partial: bool,
+    cleanup_pending: bool,
+}
+
+fn archive(usb: &Usb, block_io: Option<&BlockIo>, always: bool, session: bool, started: Instant, trace: &mut String) -> io::Result<Saved> {
+    let _pin = snapshot_pin()?;
+    let base = path(LOG);
+    atomic(&runfile("lock/collecting"), b"", 0o600)?;
+    let barrier = Instant::now();
+    let seal = jobs::seal_collect(always, session, started, trace)?;
+    if seal.is_none() { legacy_seal(always, session, trace)?; }
+    phase(trace, "barrier", started, barrier);
+    let stage = Instant::now();
+    let mut exp = Export::new()?;
+    let (upper, apps) = match seal {
+        Some(seal) => (Some(seal.last_segment.unwrap_or(0)), seal.app_files),
+        None => (None, state::own_files()),
+    };
+    let closed_faults = !always || upper.is_none();
+    let staged = stage_own(&base, apps.clone(), closed_faults);
+    let moved = staged.is_ok();
+    if let Err(e) = staged {
+        if e.kind() != io::ErrorKind::StorageFull { return Err(e); }
+        for (src, name) in apps {
+            let fmt = if state::raw_capture(Path::new(&name)) { Format::Bytes } else { Format::Own };
+            exp.copy(src, Path::new("spool/pending").join(name), fmt);
+        }
+        if closed_faults {
+            exp.dir(&base.join("faults"), Path::new("spool/pending"), true)?;
+        }
+    }
+    phase(trace, "seal", started, stage);
+    let prepare = Instant::now();
+    let payload = write_payload(&mut exp, &base, upper, trace);
+    exp.trace_files(trace);
+    let render_stats = RENDER_STATS.with_borrow(RenderStats::report);
+    trace.push_str(&render_stats);
+    let Payload { stats, log_files, usb_logs, queue, sysinfo_time } = payload?;
+    exp.check_sources()?;
+    if always && moved && upper.is_none() && first(&runfile("paused")) != boot() {
+        crate::prop::set("persist.danpung.log", "1")?;
+        atomic(&runfile("lock/resume"), b"", 0o600)?;
+        let _ = jobs::ensure_service();
+    }
+    phase(trace, "prepare", started, prepare);
+    let lost_path = base.join("lost");
+    let lost_stamp = stamp(&lost_path).ok();
+    let lost = first(&lost_path).split_whitespace()
+        .map(|v| v.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let partial = stats.unclean > 0 || stats.gaps > 0 || exp.unsafe_files > 0;
+    let result = if partial { "PARTIAL" } else { "OK" };
+    let label = |v: &str| if v.is_empty() { "none".to_owned() } else { v.to_owned() };
+    let table = fs::read_to_string(path("/proc/self/mountinfo")).unwrap_or_default();
+    let (fstype, opts) = mount_summary(&table, &usb.name);
+    let mut report = format!(
+        "RESULT={result}\nreport_version=2\narchive_format=ZIP_STORED\nverification_scope=prepared_members\nstorage_tree=disabled\nrecording_result={result}\nnemesis_queue_rows={queue}\nsegments={} first={} last={} boots={} recorded_seconds={} files={log_files} accepted={} unclean={} ring_gaps={} ring_lost_lines={} evicted_segments={} evicted_sparse={} evicted_kib={} unsafe={} usb_logs={usb_logs} detail_lines={} detail_lost={} detail_lag_s={} uptime={}\nUSB_MOUNT fstype={fstype} mount_opts={opts}\nCOLLECT_MS prepare={} sysinfo={} total={}\n",
+        stats.count, label(&stats.first), label(&stats.last), stats.boots, stats.seconds,
+        stats.accepted, stats.unclean, stats.gaps, stats.lost, lost.first().unwrap_or(&0),
+        lost.get(2).unwrap_or(&0), lost.get(1).unwrap_or(&0), exp.unsafe_files, stats.detail,
+        stats.dropped, stats.lag, up_raw(), prepare.elapsed().as_millis(),
+        sysinfo_time.as_millis(), started.elapsed().as_millis(),
+    );
+    report.push_str(&render_stats);
+    use std::fmt::Write as _;
+    for (i, m) in exp.files.iter().enumerate() {
+        let _ = writeln!(report, "MEMBER rel={} bytes={} crc32={:08x} sha256={}",
+            trace_name(&m.relative, i), m.len, m.crc, hex_sha(&m.sha));
+    }
+    exp.generated("collect-trace.txt", trace.as_bytes())?;
+    exp.generated("REPORT.txt", report.as_bytes())?;
+    let published = usb.publish(&mut exp, started, trace)?;
+    let hash = hex_sha(&published.sha);
+    let reverify = if published.cold { "cold" } else { "cached" };
+    let receipt = format!("ARCHIVE bytes={} sha256={hash} reverify={reverify} name={}\n",
+        published.bytes, published.name);
+    trace.push_str(&receipt);
+    let receipt = receipt + &format!("SNAPSHOT first={} last={} segments={} members={} log_files={log_files}\n",
+        label(&stats.first), label(&stats.last), stats.count, exp.files.len());
+    trace.push_str(&BlockIo::report(block_io));
+    let start = Instant::now();
+    let committed = interrupted().and_then(|_| commit_archive(&receipt)).is_ok();
+    phase(trace, "receipt", started, start);
+    let originals = exp.files.iter().filter(|m| m.source.is_some()).count() + usize::from(lost_stamp.is_some());
+    let archive_name = published.name.clone();
+    let confirmed = committed && published.cold && usb.confirmed(&published).is_ok();
+    drop(published);
+    let cleanup_pending = if confirmed && exp.check_sources().is_ok() {
+        reclaim(exp, &lost_path, lost_stamp, started, trace)
+    } else {
+        trace.push_str(&format!("RECLAIM deleted=0 pending={originals}\n"));
+        !committed || originals != 0
+    };
+    Ok(Saved { archive_name, partial, cleanup_pending })
+}
+
 pub(super) fn sysinfo() -> i32 {
     print!("{}", info::summary(0, &mut String::new()));
     0
@@ -2361,6 +2253,7 @@ pub(super) fn run(explicit: Option<&str>, started: Instant, trace: &mut String) 
             signal(sig, cancel);
         }
     }
+    trace.push_str("STEP name=tap wall_ms=0 since_tap_ms=0\n");
     let pick = Instant::now();
     let name = match pick_usb(explicit) {
         Ok(name) => name,
@@ -2368,12 +2261,12 @@ pub(super) fn run(explicit: Option<&str>, started: Instant, trace: &mut String) 
     };
     let block_io = BlockIo::sample(&name);
     trace_step(trace, "pick_usb", pick);
-    let new_dir = Instant::now();
+    let open_root = Instant::now();
     let usb = match Usb::new(name) {
         Ok(u) => u,
         Err(e) => return refuse(&e.to_string()),
     };
-    trace_step(trace, "create_root", new_dir);
+    phase(trace, "usb-root", started, open_root);
     let always = prop("persist.danpung.lane.log") == "1";
     let session = regular(&path(LOG).join("session"));
     let info_only = !always && !session && !unsaved();
@@ -2383,19 +2276,23 @@ pub(super) fn run(explicit: Option<&str>, started: Instant, trace: &mut String) 
     if result.is_err() {
         let _ = restore_marks(&path(LOG));
     }
-    if always {
+    let recording = if always {
         let _ = remove(&path(LOG).join("session"));
-        if first(&runfile("paused")) != boot() && !jobs::ensure_service() {
-            return refuse("상시 기록을 다시 시작하지 못했습니다. 진단 탭의 상태를 확인하세요.");
-        }
+        first(&runfile("paused")) == boot()
+            || ((prop("persist.danpung.log") == "1" || crate::prop::set("persist.danpung.log", "1").is_ok())
+                && jobs::ensure_service())
     } else if session {
         if result.is_ok() {
-            if jobs::end_session().is_err() {
-                return refuse("저장 후 기록을 종료하지 못했습니다.");
-            }
-        } else if crate::prop::set("persist.danpung.log", "1").is_err() || !jobs::ensure_service() {
-            return refuse("USB 저장과 기록 재개에 실패했습니다. 진단 탭의 상태를 확인하세요.");
+            jobs::end_session().is_ok()
+        } else {
+            crate::prop::set("persist.danpung.log", "1").is_ok() && jobs::ensure_service()
         }
+    } else {
+        true
+    };
+    if !recording {
+        trace.push_str("RECORDING recovery=failed\n");
+        if result.is_err() { return refuse("USB 저장과 기록 재개에 실패했습니다."); }
     }
     if result.is_err() {
         if let sig @ 1..=31 = CANCELLED.load(Ordering::Relaxed) {
@@ -2403,15 +2300,22 @@ pub(super) fn run(explicit: Option<&str>, started: Instant, trace: &mut String) 
         }
     }
     match result {
-        Ok(partial) => {
-            let message = if partial {
+        Ok(saved) => {
+            if !always {
+                state::trace_remaining(trace);
+            }
+            let message = if saved.cleanup_pending {
+                "저장 성공·내부 정리 보류."
+            } else if saved.partial {
                 "일부 구간에 빠진 부분이 있을 수 있지만 저장을 마쳤습니다."
             } else if info_only {
                 "일반 기록 없이 기기 정보를 저장했습니다."
             } else {
                 "저장 완료."
             };
-            println!("{message} {}. 이제 USB를 빼도 됩니다.", usb.dir);
+            phase(trace, "ui-ready", started, Instant::now());
+            println!("{message} {}. 이제 USB를 빼도 됩니다.", saved.archive_name);
+            if !recording { println!("기록 상태는 진단 탭에서 확인하세요."); }
             0
         }
         Err(e) => refuse(&format!("USB 저장 실패. 기록은 기기에 남아 있습니다. {e}")),
@@ -3344,9 +3248,10 @@ mod tests {
             }
             fn flush(&mut self) -> io::Result<()> { Ok(()) }
         }
-        let mut t = FileTime::default();
-        assert!(t.write_block(&mut TwoBytes(false), b"12345").is_err());
-        assert_eq!(t.out_written, 2);
+        let mut out = Digest::new(TwoBytes(false));
+        assert!(out.write_all(b"12345").is_err());
+        let (_, n, sha) = out.finish();
+        assert_eq!((n, sha), (2, d_common::sha256(b"12")));
     }
 
     #[test]
@@ -3595,58 +3500,8 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    fn shm_usb(tag: &str, block: bool) -> Option<(Usb, ShmDir)> {
-        if std::env::var_os("DANPUNG_ROOT").is_some() || !mounted("/dev/shm") {
-            return None;
-        }
-        let dir = format!("DANPUNG-LOG-test-{}-{tag}", std::process::id());
-        let full = Path::new("/dev/shm").join(&dir);
-        let _ = fs::remove_dir_all(&full);
-        fs::create_dir(&full).ok()?;
-        let guard = ShmDir(full.clone());
-        let handle = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(NOFOLLOW)
-            .open(&full)
-            .ok()?;
-        let usb = Usb {
-            name: "/dev/shm".into(),
-            dir,
-            handle: Rc::new(handle),
-            directories: RefCell::default(),
-            advise_time: Cell::default(),
-            mkdir_time: Cell::default(),
-            block,
-            warm: std::cell::Cell::new(0),
-            verify_opens: std::cell::Cell::new(0),
-        };
-        usb.check().ok()?;
-        Some((usb, guard))
-    }
-
     #[test]
-    fn export_flushes_write_batches_before_the_single_read_back_pass() {
-        let (usb, guard) = shm_usb("write-limit", false).expect("WSL /dev/shm must be mounted");
-        let mut exp = Export::default();
-        let count = 257;
-        for i in 1..=count {
-            exp.generated(&usb, &format!("member-{i}"), b"export bytes").unwrap();
-            assert!(!fs::read_dir("/proc/self/fd").unwrap().flatten()
-                .filter_map(|fd| fs::read_link(fd.path()).ok())
-                .any(|p| p.parent() == Some(guard.0.as_path())), "USB write FD retained");
-        }
-        assert_eq!(usb.warm.get(), 0);
-        assert_eq!(usb.verify_opens.get(), 0);
-        exp.sync(&usb).unwrap();
-        assert_eq!(usb.verify_opens.get(), 0);
-        exp.verify(&usb).unwrap();
-        assert_eq!(usb.verify_opens.get(), count);
-        assert_eq!(usb.warm.get() as usize, count);
-        assert!(!exp.failed);
-    }
-
-    #[test]
-    fn repeated_staging_bounds_spool_and_accounts_for_evictions() {
+    fn staging_limit_preserves_all_pending_spools() {
         let base = std::env::temp_dir().join(format!("dcore-spool-limit-{}", std::process::id()));
         fs::create_dir(&base).unwrap();
         let _guard = ShmDir(base.clone());
@@ -3654,43 +3509,25 @@ mod tests {
         let faults = base.join("faults");
         fs::create_dir(&spool).unwrap();
         fs::create_dir(&faults).unwrap();
-        fs::write(base.join("lost"), b"2 10 3\n").unwrap();
-        let old_marks: String = (0..256).map(|i| format!("old={i}\n")).collect();
-        fs::write(base.join("marks.txt"), old_marks).unwrap();
-
-        for seq in 1..=11 {
+        for seq in 1..=8 {
             fs::write(base.join("seq"), format!("{seq}\n")).unwrap();
             fs::write(faults.join("fault-test.txt"), [seq as u8; 1024]).unwrap();
-            stage_own(&base, Vec::new()).unwrap();
-            assert_eq!(entries(&spool).len(), seq.min(8));
+            stage_own(&base, Vec::new(), true).unwrap();
         }
-        stage_own(&base, Vec::new()).unwrap();
+        fs::write(faults.join("fault-test.txt"), b"pending").unwrap();
+        assert_eq!(stage_own(&base, Vec::new(), true).unwrap_err().kind(), io::ErrorKind::StorageFull);
         assert_eq!(entries(&spool).len(), 8);
-        for seq in 4..=11 {
-            let dir = spool.join(format!("c{seq:06}"));
-            assert_eq!(fs::read(dir.join("fault-test.txt")).unwrap(), [seq as u8; 1024]);
-        }
-        assert_eq!(first(&base.join("lost")), "5 16 3");
-        let marks = contents(&base.join("marks.txt"));
-        assert_eq!(marks.lines().count(), 131);
-        assert_eq!(marks.lines().next(), Some("old=128"));
-        for (seq, mark) in (1..=3).zip(marks.lines().skip(128)) {
-            assert!(mark.starts_with("kind=evict up="));
-            assert!(mark.ends_with(&format!(" spool=c{seq:06} kib=2")));
-        }
+        assert_eq!(fs::read(faults.join("fault-test.txt")).unwrap(), b"pending");
+        assert!(base.join("spool/c000001/fault-test.txt").exists());
     }
 
     #[test]
-    fn export_copy_records_digest_and_verify_detects_usb_and_source_changes() {
-        let Some((usb, _guard)) = shm_usb("copy", true) else {
-            eprintln!("skip: /dev/shm 마운트가 없거나 DANPUNG_ROOT가 설정됨");
-            return;
-        };
+    fn export_prepares_legacy_member_bytes_and_detects_source_mutation() {
         let dir = std::env::temp_dir().join(format!("dcore-collect-export-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+        let _guard = ShmDir(dir.clone());
         let mut pii = b"12-10 09:00:00.100 100 101 I Foo: dial 010-9988-7766\n".to_vec();
-        pii.extend_from_slice(b"12-10 09:00:00.200 100 101 I DanpungNav: road=123:Teheran-ro 45\n");
+        pii.extend_from_slice(b"12-10 09:00:00.200 100 101 I DanpungNav: road=123:Sample 45\n");
         pii.extend_from_slice(&log_fixture(300));
         let sources = [
             ("events.txt", pii.clone(), Format::Detail),
@@ -3699,125 +3536,51 @@ mod tests {
             ("aa.log.gz", gzip_encode(&pii), Format::OwnGz),
             ("blob.bin", Rng(0x5EED_0000_0000_0007).bytes(3 * COPY_BLOCK + 9, 0), Format::Bytes),
         ];
-        fs::create_dir(usb.target(Path::new("seg")).unwrap()).unwrap();
-        let mut exp = Export::default();
+        let mut exp = Export::new().unwrap();
         for (name, body, fmt) in &sources {
             let src = dir.join(name);
             fs::write(&src, body).unwrap();
-            exp.copy(&usb, src, Path::new("seg").join(name), *fmt);
+            exp.copy(src, Path::new("seg").join(name), *fmt);
         }
-        assert!(!exp.failed);
+        exp.check_sources().unwrap();
+        exp.stage.rewind().unwrap();
         assert_eq!(exp.files.len(), sources.len());
-        assert_eq!(usb.warm.get(), 0, "copy must defer cache eviction and re-open");
-        assert_eq!(usb.verify_opens.get(), 0);
-        exp.sync(&usb).unwrap();
-        assert_eq!(usb.verify_opens.get(), 0);
-        exp.verify(&usb).unwrap();
-        assert_eq!(usb.verify_opens.get(), sources.len());
-        assert!(!exp.failed);
-        let probe = File::open(usb.root().join("seg/blob.bin")).unwrap();
-        assert_eq!(usb.warm.get() == 0, drop_cache(&probe), "블록 직결이면 fadvise 결과만 반영");
         for (m, (name, _, fmt)) in exp.files.iter().zip(&sources) {
             let mut expected = Vec::new();
             oracle::render(&m.source.as_ref().unwrap().0, *fmt, &mut expected).unwrap();
-            let written = fs::read(usb.root().join(&m.relative)).unwrap();
-            assert!(written == expected, "{name}: USB 파일이 단일 render 결과와 다름");
-            assert_eq!((m.len, m.sha), (expected.len() as u64, d_common::sha256(&expected)));
-            m.verify(&usb).unwrap();
+            let mut staged = vec![0; expected.len()];
+            exp.stage.read_exact(&mut staged).unwrap();
+            assert_eq!(staged, expected, "{name}");
+            assert_eq!((m.len, m.sha, m.crc), (expected.len() as u64, d_common::sha256(&expected), crc32_ieee(&expected)));
         }
-        let usb_file = |m: &Member| usb.root().join(&m.relative);
-        // USB 파일의 한 바이트 변조와 잘림은 원본을 다시 정제하지 않고도 검출된다.
-        let first = exp.files.first().unwrap();
-        let good = fs::read(usb_file(first)).unwrap();
-        let mut bad_bytes = good.clone();
-        bad_bytes[good.len() / 2] ^= 0x20;
-        fs::write(usb_file(first), &bad_bytes).unwrap();
-        assert!(first.verify(&usb).is_err());
-        fs::write(usb_file(first), &good[..good.len() - 1]).unwrap();
-        assert!(first.verify(&usb).is_err());
-        fs::write(usb_file(first), &good).unwrap();
-        first.verify(&usb).unwrap();
-        // 원본 신원(stamp)이 바뀌면 USB 내용이 같아도 실패한다.
-        let last = exp.files.last().unwrap();
-        let mut f = fs::OpenOptions::new().append(true).open(&last.source.as_ref().unwrap().0).unwrap();
-        f.write_all(b"x").unwrap();
-        drop(f);
-        assert!(last.verify(&usb).is_err());
-        // 같은 대상에 다시 쓰지 않는다(create_new). 심볼릭 원본은 unsafe로 센다.
-        let before = exp.files.len();
-        exp.copy(&usb, dir.join("events.txt"), PathBuf::from("seg/events.txt"), Format::Detail);
-        assert!(exp.failed);
-        assert_eq!(exp.files.len(), before);
-        std::os::unix::fs::symlink(dir.join("events.txt"), dir.join("link.txt")).unwrap();
-        exp.copy(&usb, dir.join("link.txt"), PathBuf::from("seg/link.txt"), Format::Detail);
-        assert_eq!(exp.unsafe_files, 1);
-        fs::remove_dir_all(dir).unwrap();
+        fs::write(dir.join("events.txt"), b"new source").unwrap();
+        assert!(exp.check_sources().is_err());
     }
 
     #[test]
-    fn non_block_usb_view_reports_cached_reverification() {
-        let Some((usb, _guard)) = shm_usb("fuse", false) else {
-            eprintln!("skip: /dev/shm 마운트가 없거나 DANPUNG_ROOT가 설정됨");
-            return;
-        };
-        let dir = std::env::temp_dir().join(format!("dcore-collect-fuse-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("events.txt"), log_fixture(20)).unwrap();
-        let mut exp = Export::default();
-        exp.copy(&usb, dir.join("events.txt"), PathBuf::from("events.txt"), Format::Detail);
-        assert!(!exp.failed);
-        exp.sync(&usb).unwrap();
-        // FUSE 대체 경로에서는 파일 단위 fadvise가 아래 매체 캐시까지 닿지 않으므로 cold로 세지 않는다.
-        assert_eq!(usb.warm.get(), 0, "fadvise occurs after syncfs on the fresh read FD");
-        exp.verify(&usb).unwrap();
-        assert!(!exp.failed);
-        assert_eq!(usb.warm.get(), 1);
-        assert_eq!(usb.verify_opens.get(), 1);
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn raw_capture_stays_off_usb_and_batch_rejects_corruption() {
-        let (usb, _guard) = shm_usb("raw", false).expect("WSL /dev/shm must be mounted");
+    fn only_fixed_aa_slots_are_eligible_for_binary_export() {
         let dir = std::env::temp_dir().join(format!("dcore-collect-raw-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
-        let _source = ShmDir(dir.clone());
-        let raw = dir.join("aa-raw.0.bin");
-        let detail = dir.join("detail.txt");
-        fs::write(&raw, b"TEST_RAW_CAPTURE").unwrap();
-        fs::write(&detail, b"ordinary ready\n").unwrap();
-        for keep_raw in [true, false] {
-            let path = if keep_raw { Path::new("dev") } else { Path::new("release") };
-            let mut exp = Export { keep_raw, ..Export::default() };
-            exp.dir(&usb, &dir, path, false).unwrap();
-            assert!(!usb.root().join(path).join("aa-raw.0.bin").exists());
-            assert_eq!(exp.reclaim_files.len(), usize::from(!keep_raw));
-            exp.generated(&usb, &format!("{}/sysinfo.txt", path.display()), b"storage_tree=disabled\n").unwrap();
-            exp.sync(&usb).unwrap();
-            fs::write(usb.root().join(path).join("detail.txt"), b"ordinary error\n").unwrap();
-            let opens = usb.verify_opens.get();
-            exp.verify(&usb).unwrap();
-            assert!(exp.failed);
-            assert_eq!(usb.verify_opens.get() - opens, 2);
-            assert_eq!(fs::read(&detail).unwrap(), b"ordinary ready\n");
-            assert_eq!(fs::read(&raw).unwrap(), b"TEST_RAW_CAPTURE");
-        }
-    }
-
-    #[test]
-    fn cached_parent_must_still_be_published_at_verification() {
-        let (usb, guard) = shm_usb("swapped-dir", true).expect("WSL /dev/shm must be mounted");
-        usb.mkdir(Path::new("seg")).unwrap();
-        usb.mkdir(Path::new("seg/s000004")).unwrap();
-        let mut exp = Export::default();
-        exp.generated(&usb, "seg/s000004/events.txt", b"first").unwrap();
-        exp.generated(&usb, "seg/s000004/conn.txt", b"second").unwrap();
-        assert_eq!(usb.directories.borrow().len(), 2);
-        exp.sync(&usb).unwrap();
-        fs::rename(guard.0.join("seg/s000004"), guard.0.join("moved")).unwrap();
-        fs::create_dir(guard.0.join("seg/s000004")).unwrap();
-        assert!(exp.verify(&usb).is_err());
+        let _guard = ShmDir(dir.clone());
+        fs::write(dir.join("aa-raw.0.bin"), b"TEST_RAW_CAPTURE").unwrap();
+        fs::write(dir.join("aa-raw.2.bin"), b"UNKNOWN_SLOT").unwrap();
+        fs::write(dir.join("aa-raw.other.bin"), b"UNKNOWN_MEMBER").unwrap();
+        fs::write(dir.join("AA-RAW.0.BIN"), b"UNKNOWN_ALIAS").unwrap();
+        fs::write(dir.join("detail.txt"), b"ordinary ready\n").unwrap();
+        let mut exp = Export::new().unwrap();
+        exp.dir(&dir, Path::new("seg/s000001"), false).unwrap();
+        assert_eq!(exp.files.len(), 2);
+        assert!(exp.files[0].relative.ends_with("aa-raw.0.bin"));
+        assert!(exp.files[1].relative.ends_with("detail.txt"));
+        assert_eq!(fs::read(dir.join("aa-raw.0.bin")).unwrap(), b"TEST_RAW_CAPTURE");
+        assert!(raw_destination(Path::new("spool/c000013-4/aa-raw.1.bin")));
+        assert!(!raw_destination(Path::new("spool/unrelated/aa-raw.0.bin")));
+        assert!(!raw_destination(Path::new("seg/s000001/other/aa-raw.0.bin")));
+        let too_big = dir.join("aa-raw.1.bin");
+        File::create(&too_big).unwrap().set_len(MAX_RAW_SLOT + 1).unwrap();
+        exp.copy(too_big.clone(), "spool/pending/aa-raw.1.bin".into(), Format::Bytes);
+        assert!(exp.check_sources().is_err());
+        assert_eq!(too_big.metadata().unwrap().len(), MAX_RAW_SLOT + 1);
     }
 
     #[test]

@@ -9,6 +9,7 @@ public final class DanpungCpRoute {
     private static final int MAX_COUNT = 99999999, MAX_ITEMS = 256, MAX_REJECTED = 16;
     private static final int FAILED = Integer.MIN_VALUE;
     private static int routeMessages, state = -1, visible = -1, index = -1, total = -1, shown = -1, lastFailed;
+    private static boolean maneuverFieldSeen;
     private static long routeAt;
     private static int maneuverMessages, lastItem1 = -2, lastLinked = -1, lastFirst = -2;
     private static long maneuverAt;
@@ -30,6 +31,7 @@ public final class DanpungCpRoute {
     public static synchronized void reset() {
         try {
             routeMessages = 0; maneuverMessages = 0;
+            maneuverFieldSeen = false;
             state = -1; visible = -1; index = -1; total = -1; shown = -1; lastFailed = 0;
             routeAt = 0L; maneuverAt = 0L;
             lastItem1 = -2; lastLinked = -1; lastFirst = -2;
@@ -486,6 +488,7 @@ public final class DanpungCpRoute {
 
     private static void routeRecord(Object message) {
         int fresh = 0, failed = 0, items = 0;
+        boolean maneuverField = false;
         int newState = state, newVisible = visible, newIndex = index, newTotal = total, newShown = shown;
         routeMessages = routeMessages >= MAX_COUNT ? MAX_COUNT : routeMessages + 1;
         try {
@@ -502,6 +505,10 @@ public final class DanpungCpRoute {
                     int bit, maximum;
                     switch (id) {
                         case 1: bit = STATE; maximum = 255; break;
+                        case 2:
+                            // Observe presence only, never the receiver's cached/default value.
+                            maneuverField = true;
+                            continue;
                         case 15: bit = VISIBLE; maximum = 1; break;
                         case 16: bit = INDEX; maximum = 65535; break;
                         case 17: bit = TOTAL; maximum = 65535; break;
@@ -527,6 +534,15 @@ public final class DanpungCpRoute {
         boolean first = routeMessages == 1;
         boolean changed = newState != state || newVisible != visible || newIndex != index || newTotal != total || newShown != shown;
         state = newState; visible = newVisible; index = newIndex; total = newTotal; shown = newShown;
+        // Stage 12 is sampled. Record the first active update containing item 2
+        // without waiting for its 30-second interval or changing the request.
+        if ((fresh & STATE) != 0 && failed == 0) {
+            if (state == 0) maneuverFieldSeen = false;
+            if (state == 1 && maneuverField && !maneuverFieldSeen) {
+                maneuverFieldSeen = true;
+                DanpungCpInput.emit(18, " active=1 item2=1");
+            }
+        }
         if (!first && !changed && failed == lastFailed && now - routeAt < IDLE_MS) return;
         lastFailed = failed;
         routeAt = now;

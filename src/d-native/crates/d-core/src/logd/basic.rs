@@ -485,6 +485,12 @@ fn cpd(stage: &[u8], k: &[u8], v: &[u8]) -> bool {
         (15, b"out") => d(0, 65535),
         (15, b"kind") => d(0, 5),
         (15, b"why") => d(0, 4),
+        (16, b"recv") => d(-1, 65535),
+        (16, b"ok") => d(0, 1),
+        (17, b"shape") => d(0, 4),
+        (18, _) => v == b"1",
+        (16 | 17, b"lanes") => d(0, 8),
+        (16 | 17, _) => d(0, 255),
         _ => true,
     }
 }
@@ -512,6 +518,9 @@ fn cp_diag_ok(body: &[u8]) -> bool {
         b"13" => b"msg id type cnt len v0 vok",
         b"14" => b"comp index count state rem m derived",
         b"15" => b"comp index kind in out why",
+        b"16" => b"recv lanes off good pref marked overlap ok",
+        b"17" => b"shape lanes off good pref",
+        b"18" => b"active item2",
         _ => return false,
     };
     let keys = words(keys);
@@ -746,12 +755,14 @@ pub struct BasicFilter {
     live_navdiag: B,
     live_main: B,
     live_tbt: B,
+    fresh_tbt: bool,
     live_session: B,
     live_proto: B,
     live_init: B,
     live_n: B,
     live_m: B,
     live_cp: [B; 7],
+    cp_probe: super::cp_probe::Probe,
     live_conn: [B; 16],
     live_gpm: B,
     live_gpmmode: B,
@@ -941,12 +952,14 @@ impl BasicFilter {
             live_navdiag: dash(),
             live_main: dash(),
             live_tbt: dash(),
+            fresh_tbt: false,
             live_session: dash(),
             live_proto: dash(),
             live_init: dash(),
             live_n: b"0".to_vec(),
             live_m: b"0".to_vec(),
             live_cp: std::array::from_fn(|_| dash()),
+            cp_probe: super::cp_probe::Probe::default(),
             live_conn: std::array::from_fn(|_| dash()),
             live_gpm: dash(),
             live_gpmmode: dash(),
@@ -4025,6 +4038,9 @@ impl BasicFilter {
     }
 
     fn live_note(&mut self, l: &Ln) {
+        if self.cp_probe.observe(&self.out) {
+            self.live_dirty = true;
+        }
         let out = self.out.clone();
         let o = out.as_slice();
         let field = |w: &[&[u8]], k: &[u8]| -> Option<B> {
@@ -4076,6 +4092,7 @@ impl BasicFilter {
             }
         } else if sw(o, b"src=") && pm(o, b"src=", b" tbtout ") {
             self.live_tbt = chop(o, b"src=").to_vec();
+            self.fresh_tbt = true;
             self.live_dirty = true;
             let w = words(after(o, b" tbtout "));
             let d10 = field(&w, b"d10").unwrap_or_default();
@@ -4162,6 +4179,9 @@ impl BasicFilter {
         kv(b"input", &nb(self.input));
         kv(b"accepted", &nb(self.accepted));
         kv(b"lane.summary", &cat(&[&self.live_n, b"/", &self.live_m]));
+        if let Some(row) = self.cp_probe.snapshot() {
+            kv(b"lane.cp_probe", row.as_bytes());
+        }
         kv(b"lane.navdiag_lines", &nb(self.live_nav));
         kv(b"lane.navdiag_nonzero", &nb(self.live_nonzero));
         kv(b"lane.last_nonzero", &self.live_last_nonzero);
@@ -4736,7 +4756,14 @@ impl BasicFilter {
     /// 링을 아는 공급자(M8)의 한 줄. 각 링은 자기 마커 뒤부터 통과한다.
     #[allow(dead_code)]
     pub fn feed_ring_line(&mut self, ring_is_system: bool, line: &[u8]) -> Result<FeedStatus, i32> {
+        self.fresh_tbt = false;
         self.feed(line, Some(usize::from(ring_is_system)))
+    }
+
+    /// Only the current, admitted, range-checked TBTOUT record. Never replay live.kv.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn current_tbt(&self) -> Option<&[u8]> {
+        self.fresh_tbt.then_some(&self.live_tbt)
     }
 
     /// 주기 작업(셸에는 없다. 입력이 없을 때 `live.kv`를 최신으로 둔다).

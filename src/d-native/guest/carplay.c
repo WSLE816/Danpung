@@ -20,6 +20,7 @@ extern unsigned getuid(void);
 extern int setuid(unsigned);
 extern int setgid(unsigned);
 
+#include "tbt.h"
 #define BRIDGE "kr/danpung/dnative/DCarPlayBridge"
 #define JNI_VERSION 0x10006
 struct method { const char *name, *proto; void *fn; };
@@ -31,6 +32,7 @@ static int fail_get, fail_set, clears, get_count, set_count;
 static struct bytes in, out;
 static int (*abi)(void *, void *);
 static int (*dial)(void *, void *, int);
+static send_tbt primary;
 static int (*send_frame)(void *, void *, int, int, struct bytes *, int);
 static int (*recv_frame)(void *, void *, int, int, struct bytes *, int);
 static void (*release)(void *, void *, int);
@@ -85,10 +87,10 @@ static int register_methods(void *e, void *cls, const struct method *m, int n) {
     const char *names[] = {"nativeAbiVersion", "nativeOpen", "nativeSend", "nativeRecv", "nativeClose",
                            "nativeBindCarPlayCore", "nativeUnbindCarPlayCore", "nativeSyncCarPlayPolicy",
                            "nativeTakeStreamKey", "nativeStreamCipherInit", "nativeStreamSeal",
-                           "nativeStreamOpen", "nativeUiSyncStep"};
+                           "nativeStreamOpen", "nativeUiSyncStep", "nativePrimaryTbt"};
     const char *types[] = {"()I", "(I)I", "(II[BI)I", "(II[BI)I", "(I)V", "()I", "()V", "([B)I", "(I[B)I",
-                           "(I[B)I", "(I[BII[BI)I", "(I[BII[BI)I", "(I[BII[B)I"};
-    if (e != &env || cls != &available || !frames || exception || n != 13 || !m) return -1;
+                           "(I[B)I", "(I[BII[BI)I", "(I[BII[BI)I", "(I[BII[B)I", "(IIIIIIIII)I"};
+    if (e != &env || cls != &available || !frames || exception || n != 14 || !m) return -1;
     if (reject_first && lookup == 1) { exception = 1; return -1; }
     for (int i = 0; i < n; ++i)
         if (strcmp(m[i].name, names[i]) || strcmp(m[i].proto, types[i]) || !m[i].fn) return -1;
@@ -97,6 +99,7 @@ static int register_methods(void *e, void *cls, const struct method *m, int n) {
     send_frame = m[2].fn;
     recv_frame = m[3].fn;
     release = m[4].fn;
+    primary = m[13].fn;
     return 0;
 }
 static int length(void *e, struct bytes *a) {
@@ -211,6 +214,10 @@ int run_carplay(const char *mode) {
     if (available < 0) return result == -1 && lookup == 9 && clears == 18 ? 0 : 5;
     if (result != JNI_VERSION || abi(&env, &available) != 2 || lookup != available + 1 ||
         clears != available + 9 || dial(&env, &available, 3) != -1) return 6;
+    if (!strcmp(mode, "tbt") || !strcmp(mode, "tbt-off")) {
+        int rc = run_tbt(slots, &env, &available, primary, &exception, !strcmp(mode, "tbt-off"));
+        return rc ? rc : failed || frames || exception || pushes != pops;
+    }
     in.length = 8;
     fail_get = 1;
     for (int i = 0; i < 10000; ++i)

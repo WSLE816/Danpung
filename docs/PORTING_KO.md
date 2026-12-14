@@ -1,8 +1,10 @@
 # 다른 한국형(`*.KOR.*`) Gen5W 차량으로 단풍 포팅하기
 
-이 문서는 한국형 Gen5W(Android 4.4.2 KitKat · Telechips TCC803x · pure-odexed Dalvik) 차종과 신규 펌웨어에 단풍을 이식하는 개발자 체크리스트입니다. 공식 지원 이외의 차종은 조사 대상입니다.
+이 문서는 국내형 Gen5W(Android 4.4.2 KitKat · Telechips TCC803x · pure-odexed Dalvik)의 다른 차종과 펌웨어에 단풍을 이식하는 개발자 체크리스트입니다. [0.9.8-r11 설치 대상](../README.md#지원-차량)은 국내형 V039·V040으로 한정합니다. V041 이상은 별도의 포팅과 검증이 필요합니다.
 
-| 펌웨어 | 공식 프로필 |
+**Fast**는 아래 등록 프로필과 펌웨어가 일치할 때 사용합니다. **Universal**은 미등록 조합도 검사해 해당 세대의 지문 팩을 선택합니다. V040 호환 후보에는 V040 팩을 사용합니다. `compat` 판정 후에도 네이티브·DEX 패치 조건이 맞지 않으면 설치가 중단됩니다. [설치 전 판정](../src/d-native/crates/d-core/src/hooks/pre.rs) · [지문 팩 선택](../src/d-native/crates/d-core/src/hooks/porter.rs)
+
+| 펌웨어 | Fast 등록 및 양쪽 설치 ZIP 복원 기준 |
 |---|---|
 | V039 `260902` | [아이오닉 5](../profiles/hyundai/neev/kor/260902/profile.json) · [캐스퍼](../profiles/hyundai/ax1/kor/260902/profile.json) · [투싼 하이브리드](../profiles/hyundai/nx4/kor/260902/profile.json) · [아이오닉 6](../profiles/hyundai/ceev/kor/260902/profile.json) |
 | V040 `261103` | [아이오닉 5](../profiles/hyundai/neev/kor/261103/profile.json) · [캐스퍼](../profiles/hyundai/ax1/kor/261103/profile.json) · [투싼 하이브리드](../profiles/hyundai/nx4/kor/261103/profile.json) |
@@ -70,8 +72,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -B toolchain/managed/example.py \
 
 ### 2.1 공용 이미지 활성 모델 판별 규칙 (`HYUNDAI.KOR.*` · `ECOHMCSE.KOR.*`)
 
-- **공용 `HYUNDAI.KOR.*` 이미지 (`ax1_kr` · `nx4_kr`):** `pre.sh`가 위임하는 `DCore`는 `ro.mobis.targetdir`를 먼저 읽고, 비어 있으면 `ro.mobis.onebindir`를 확인합니다. 활성 모델이 `ax1_kr` 또는 `nx4_kr`이면 `verified`로 판정합니다. 양쪽 속성이 모두 비어 있고 `/system/onebin/` 아래 차종 디렉터리가 여럿이면 등급은 `compat`로 떨어지며 단일 차종 전용 패키지는 설치를 거부합니다. 투싼 하이브리드([`NX4 V039 프로필`](../profiles/hyundai/nx4/kor/260902/profile.json))는 공식 업데이트 순정 22개(`--nx4-stock-dir` 입력)를 기준으로 하며, `nx4hev_kr`는 설정 패치 비교 대상으로 보관하고 V036은 관리 앱 지문과 BCM 인터페이스 차이로 설치 지원 대상에서 제외합니다.
-- **공용 `ECOHMCSE.KOR.*` 이미지 (`ceev_kr`):** 2023 국내형 아이오닉 6([`CEEV V039 프로필`](../profiles/hyundai/ceev/kor/260902/profile.json))는 차량 추출본과 독립 체크섬 대조를 기준으로 합니다. 전용 `CEEV.KOR.*` 제품명은 활성 모델이 비어 있거나 `ceev_kr`인 경우, 공용 `ECOHMCSE.KOR.*` 제품명은 활성 모델이 `ceev_kr`인 경우에만 검증 차종(`verified`)으로 판정합니다(`ECOHMC.KOR.*`가 아님에 주의하세요). 공식 암호화 매체의 평문 대조와 `0.9.7-r6` 정차·주행 실차 시험이 대기 중입니다.
+- **공용 `HYUNDAI.KOR.*` 이미지**에서 `DCore`는 `ro.mobis.targetdir`를 먼저 읽고 비어 있으면 `ro.mobis.onebindir`를 확인합니다. [등록된 세부 버전](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)에서 활성 모델이 `ax1_kr` 또는 `nx4_kr`이면 `verified`로 판정합니다. 그 밖의 국내형 모델은 `compat` 후보가 될 수 있지만, 공용 이미지에서 활성 모델을 특정할 수 없으면 설치를 거부합니다. 투싼 하이브리드([NX4 V039 프로필](../profiles/hyundai/nx4/kor/260902/profile.json))는 공식 업데이트 순정 22개(`--nx4-stock-dir` 입력)를 기준으로 하며 `nx4hev_kr`는 설정 패치 비교 대상으로 보관합니다. V036은 설치 대상에서 제외합니다.
+- **공용 `ECOHMCSE.KOR.*` 이미지**를 쓰는 2023 국내형 아이오닉 6([CEEV V039 프로필](../profiles/hyundai/ceev/kor/260902/profile.json))는 차량 추출본과 독립 체크섬 대조를 기준으로 합니다. 등록된 V039에서 전용 `CEEV.KOR.*`는 활성 모델이 비어 있거나 `ceev_kr`이면, 공용 `ECOHMCSE.KOR.*`는 활성 모델이 `ceev_kr`이면 `verified`입니다. V040의 `CEEV`는 Universal의 호환성 검사 대상입니다. [판정 코드](../src/d-native/crates/d-core/src/ctl/platform.rs) · [실차 검증 범위](VERIFICATION_KO.md)
 
 ---
 
@@ -149,7 +151,7 @@ Universal의 설치 전 훅은 두 지문 팩(각 28파일)을 확인하고 해�
 | **`libCarPlayAudio.so`** | 새 순정 파일에서 `qualify-native`로 네 함수의 구현·호출·재배치 및 CarPlay 안내음 자동 보정·`101`번 PCM 계측/공급 여유(`out_md5=4ad0faab`)를 확인한 뒤 출력 지문을 고정합니다. 설치 시 Utils의 변환기·AAC 및 별도 Opus 공급 파일도 함께 확인합니다. [오디오 레시피와 설치 코드표](technical/native-audio-porter.md) |
 | **`libiap2session.so`** | `[patch.2]` 포터 조각과 `libDCarPlay.so` iAP2 바인딩을 해당 순정 ELF에 재적용합니다. 잘린 상위·하위 TLV, 이웃 항목 경계, 바인딩 보류·재시도를 확인합니다. [네이티브 변경 근거](technical/modifications/native-config-and-runtime.md) |
 
-> **네이티브 포터 입력 상한 및 출력 재검증:** `0.9.7-r6` 설치 패키지는 네이티브 `.lpd` 없이 네이티브 5종을 모두 `bin/lp-native-porter`가 처리하며, 입력 파일 상한은 `8 MiB`(`MAX_FILE`)이고 출력 파일을 교체하기 전에 임시 파일을 다시 읽어 생성한 바이트와 대조합니다([조립 포터](../src/kr-livepatch/native-porter/src/main.rs)). `bin/lp-danpung`의 LPD1 크기 상한(입력 `8 MiB`, LPD `6 MiB`, 복원 결과 `12 MiB`)은 `Fast` 패키지의 `.odex` 델타 복원 및 구버전 호환 경로에 사용됩니다([델타 복원](../src/kr-livepatch/rust/src/delta.rs) · [파일 읽기 및 출력 검증](../src/kr-livepatch/rust/src/main.rs)).
+> **네이티브 포터 입력 상한 및 출력 재검증:** `0.9.8-r11` 설치 패키지는 네이티브 `.lpd` 없이 네이티브 5종을 모두 `bin/lp-native-porter`가 처리하며, 입력 파일 상한은 `8 MiB`(`MAX_FILE`)이고 출력 파일을 교체하기 전에 임시 파일을 다시 읽어 생성한 바이트와 대조합니다([조립 포터](../src/kr-livepatch/native-porter/src/main.rs)). `bin/lp-danpung`의 LPD1 크기 상한(입력 `8 MiB`, LPD `6 MiB`, 복원 결과 `12 MiB`)은 `Fast` 패키지의 `.odex` 델타 복원 및 구버전 호환 경로에 사용됩니다([델타 복원](../src/kr-livepatch/rust/src/delta.rs) · [파일 읽기 및 출력 검증](../src/kr-livepatch/rust/src/main.rs)).
 
 ### 축 3. OEM Binder · 공조 · 좌석 · 계기판 능력 검증 (부트루프 방지 핵심!)
 
@@ -170,15 +172,15 @@ Universal의 설치 전 훅은 두 지문 팩(각 28파일)을 확인하고 해�
 
 ### 4.1 한국형 Gen5W 차종군별 우선 점검 차이표 (포팅 조사 가이드)
 
-아래 표는 공식 프로필 7종(V039 4종 `hyundai/{neev,ax1,nx4,ceev}/kor/260902` + V040 `261103` 3종 `hyundai/{neev,ax1,nx4}/kor/261103`; Fast `24`개 `os` 선택자 `751 B`, `models=neev_kr,ax1_kr,nx4_kr,ceev_kr`)과 그 외 다른 한국형 Gen5W 차종을 조사할 때 **가장 먼저 달라질 가능성이 높은 점검 축**을 정리한 가이드입니다(공식 프로필 외 항목은 지원 확정이 아니라 대상 차량 순정 덤프에서 확인해야 할 조사 항목입니다).
+아래 표는 V039 4개·V040 3개 등록 프로필과 그 밖의 국내형 Gen5W를 비교할 때 먼저 확인할 항목입니다. Fast의 펌웨어 선택자는 24개(`751 B`)이며, 설치 대상은 [세부 버전과 활성 모델](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)까지 대조합니다. 표의 이전 복원 결과는 해당 순정 입력에 한정됩니다. `0.9.8-r11`의 설치 ZIP별 판정은 [검증 기준](VERIFICATION_KO.md)을 따릅니다.
 
 | 차종군 예시 (`onebin/<model>`) | 순정 바이너리 · 공유 이미지 점검 | `libCarPlayUtils.so` 코덱 점검 | 공조 · 좌석 · 디스플레이 · Wi-Fi 중점 점검 |
 |---|---|---|---|
-| **아이오닉 5 (`neev_kr`, 공식 기준)** | `NEEV.KOR.*` / `ECOHMC.KOR.*` V039·V040(`261103`) 기준 22파일 고정 (`0.9.7-r6` 수준 ①·② 검증, ③ 정차·④ 주행 대기) | FDK AAC · Opus 내장 (`e85385d7`, `ev6aac` 불필요) | 12.3" `1920×720`, 신형 `16.5..27.5 °C`, 전·후석 열선/통풍(`USM` 백엔드), 내장 Wi-Fi 없음(USB Wi-Fi) |
+| **아이오닉 5 (`neev_kr`, 공식 기준)** | `NEEV.KOR.*` / `ECOHMC.KOR.*` V039(`260902`)·V040(`261103`) 기준 각 22파일 고정 | FDK AAC · Opus 내장 (`e85385d7`, `ev6aac` 불필요) | 12.3" `1920×720`, 신형 `16.5..27.5 °C`, 전·후석 열선/통풍(`USM` 백엔드), 내장 Wi-Fi 없음(USB Wi-Fi) |
 | **현대 캐스퍼 (`ax1_kr`, 공식 프로필)** | `AX1.KOR.*` / `HYUNDAI.KOR.*`(`ax1_kr` 활성 모델 확인) V039·V040 각 22파일 등록(V039 기준 `.so` 5종 등 9파일은 NEEV와 동일, 7개 앱 `.odex` 전부와 `.apk` 5종·`featurexml.cfg` 상이; 동일 지문 팩으로 `porter` 7/7 통과; 수준 ①·② 완료, 실차 테스트 필요) | FDK AAC · Opus 내장 (`e85385d7`, `ev6aac` 불필요) | **8인치 `1280×720` 패널**(확장된 `1280×720` `SurfaceView`에 `1920×1080` `16:9` `1.5×` 풀스크린 AA Hero + 비-USM `BCM+VR` 시트 백엔드 + 무선 CarPlay S0 순정·S1/S2 물리 치수 보정(5 mm 단위, 순정 픽셀과 `viewArea` 보존)), 싱글존 `SYNC` 가드, 내장 Wi-Fi 없음(USB Wi-Fi) |
 | **현대 투싼 하이브리드 (`nx4_kr`, 공식 프로필)** | `NX4.KOR.*` / `HYUNDAI.KOR.*`(`nx4_kr` 활성 모델 필수, `nx4hev_kr` 설정 비교 보관, V036 미지원) V039·V040 각 22파일 등록, 동일 지문 팩으로 `porter` 7/7 통과 및 네이티브 5종 ARM 출력 일치(수준 ①·② 완료, 실차 테스트 필요) | FDK AAC · Opus 내장 (`e85385d7`, `ev6aac` 불필요) | 하이브리드 공조·좌석 옵션, 디스플레이 해상도, 내장 Wi-Fi 탑재 트림 여부 실차 확인 필요 |
 | **아이오닉 6 2023 (`ceev_kr`, 공식 프로필)** | 전용 `CEEV.KOR.*`(활성 모델 비어 있거나 `ceev_kr`) / 공용 **`ECOHMCSE.KOR.*`**(`ceev_kr` 활성 모델 필수 — `ECOHMC.KOR.*` 아님). 차량 추출본 22파일·독립 체크섬 대조 및 `porter` 7/7 통과(`HKMC_GPM.odex` `24889def…`, `libautoreceiver_infobank.so` 재링크 순정 `dbfe7bd2…` → 구조 포터 출력 지문 [`profile.json`](../profiles/hyundai/ceev/kor/260902/profile.json) 고정, `onebin/ceev_kr/featurexml.cfg` `6c739ea4…`; 공식 암호화 매체 평문 대조 및 수준 ③·④ 실차 시험 대기) | FDK AAC · Opus 내장 확인 (`e85385d7`, `ev6aac` 불필요) | 12.3" 와이드 화면, 전·후석 공조·시트 사양 및 USB Wi-Fi 실차 확인 필요 |
-| **기아 EV6 (`cv_kr`)** | 기아 브랜드 테마·리소스 및 22파일 개별 지문 대조 | **핵심 점검:** 구형 계열에서 `AudioConverterNew` `-6735` 스텁 사례 존재 → `qualify-native`로 스텁 판별 시 `native_codec_adapter="ev6aac"` 및 `[patch.13]` `libCarPlayUtils.so` + 선택형 마지막 슬롯의 `libev6aac.so` 자동 구성(수준 ①·② 완료, 실차 테스트 필요) | 기아 공조 UI·전환형 조작계와 `DATCService` 내기/외기 코드, 좌석 단수(`1/2/5/6`) 확인 |
+| **기아 EV6 (`cv_kr`)** | 기아 브랜드 테마·리소스 및 22파일 개별 지문 대조 | **핵심 점검:** 구형 계열에서 `AudioConverterNew` `-6735` 스텁 사례 존재 → `qualify-native`로 스텁 판별 시 `native_codec_adapter="ev6aac"` 및 `[patch.13]` `libCarPlayUtils.so` + 선택형 마지막 슬롯의 `libev6aac.so` 구성 여부를 별도 검증 | 기아 공조 UI·전환형 조작계와 `DATCService` 내기/외기 코드, 좌석 단수(`1/2/5/6`) 확인 |
 | **내연기관 · HEV (그랜저 `gn7_kr` · 쏘렌토 `mq4_kr` · K8 `gl3_kr` 등)** | ccNC가 아닌 **Gen5W KitKat(SDK 19)** 연식인지 먼저 확인 (ccNC는 포팅 불가) | 순정 코덱 내장 여부 확인 필요 | 10.25"(`1920×720`, `realDensity=200`) / 8" 화면 확인, 구형 `17..27 °C` vs 신형 `16.5..27.5 °C`, 후석 공조 존, 2단 vs 3단 통풍/열선, 내장 Wi-Fi 탑재 트림 여부 |
 
 ### 축 5. 네이티브 5종 승인과 USB 패키지 조립
@@ -212,7 +214,7 @@ python3 -I -B tools/package_usb.py --verification-only \
 
 | 검증 단계 | 합격 기준 | 참조 문서 |
 |---|---|---|
-| **1. PC 구조 · `dalvik-verify` · `porter-fp` · 호스트 시험** | 22개 순정 지문 일치, `.so` 5종의 실제 ARM 설치 결과 일치, 7-DEX `dalvik-verify` (`violations=0`), `porter serve` 7/7 통과 + 순정 옵코드 0바이트 감사, `package_format` C-구조체·설정(`23/19/43` 공개/은퇴/영구 초기화, 별칭 `lane_log`, 속성명 31자 이내)/9개 트램펄린 `mksh -n`/금지명령 감사 통과, `tools/check.py` 100% 통과 | [build-toolchain.md](technical/build-toolchain.md) · [verification.md](technical/verification.md) |
+| **1. PC 구조 · `dalvik-verify` · `porter-fp` · 호스트 시험** | 22개 순정 지문 일치, `.so` 5종의 실제 ARM 설치 결과 일치, 7-DEX `dalvik-verify` (`violations=0`), `porter serve` 7/7 통과 + 순정 옵코드 0바이트 감사, `package_format` C-구조체·설정(`24/19/44` 공개/은퇴/정리 대상, 별칭 `lane_log`, 속성명 31자 이내)/9개 트램펄린 `mksh -n`/금지명령 감사 통과, `tools/check.py` 100% 통과 | [build-toolchain.md](technical/build-toolchain.md) · [verification.md](technical/verification.md) |
 | **2. 설치 · 무결성 · 안전 모드 왕복** | `engine=dex` 포팅·최적화 완료 및 단일 재부팅, 재부팅 후 `[진단]`에서 `LivePatch 상태: 정상 (마운트 13/13 · 팜 7/7)`(선택형 어댑터 포함 시 `팜 8/8`, 탐색 요약 `정상 (20/20)` 또는 `정상 (21/21)`) 확인, 안전 모드 전환 → 순정 부팅 → 복귀 및 `Uninstall` 100% 순정 복귀 확인 | [INSTALL_AND_SAFEMODE_KO.md](INSTALL_AND_SAFEMODE_KO.md) · [profiles-package.md](technical/profiles-package.md) |
 | **3. 무선 연결 · 전환 · 오디오 · 장기 주행** | 최초 BT 페어링(30초 타임아웃 없음), 무선 AA(5 GHz·`AAC-LC`) & 무선 CP(`resetUSB` 미차단), 양방향 `AA ↔ CP` 단일 패스 전환, 자동 화면 진입 & `MainAudio` 비토글 자동 재생, 15분 이상 연속 유지 시 `EMFILE`/`FATAL` 0건 | [CONNECTION_CHECK_KO.md](CONNECTION_CHECK_KO.md) · [connection-fixes.md](technical/connection-fixes.md) |
 | **4. 계기판 · HUD · 공조 · 테마** | 주차 패턴 시험(`pattern.jar`) 합격, AA/CP 주 회전·차선 띠·근접 AR 옆 막대(단속 경고 양보 포함)·HUD 거리 일치, AA Hero 공조(캐스퍼는 `1920×1080` 풀스크린 영상·실측 `SurfaceView` 터치 좌표·`BCM+VR` 시트 백엔드·싱글존 `SYNC` 가드 포함) & 외기 시트 자동 선택 & 핸들 열선 & 물리 버튼 동시 조작 정합, 후방카메라/통화 중 쓰기 잠금, 무선 CarPlay S0/S1/S2 재연결·공조·표시·오디오 설정(`cp_scale`·`cp_dock`·`cp_fps`·`cp_nav_db`) 응답, AX1 S1/S2 물리 치수 보정 및 순정 픽셀·분할 표시 영역 보존 | [climate-theme.md](technical/climate-theme.md) · [system-lifecycle.md](technical/system-lifecycle.md) |

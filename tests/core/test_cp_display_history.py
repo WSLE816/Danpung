@@ -13,6 +13,7 @@ import tempfile
 import unittest
 
 from tests.core.candidate_artifacts import verified_image
+from tools.package_format import read_fast_delta
 from tests.core.carplay_host_fixture import compile_host
 from tests.core.logd_archive_fixture import logd_members, qemu_arm
 
@@ -396,7 +397,7 @@ public final class InitialNightModeTest {
             count = 0
             for label, data in archive_dex(archive, members, "HKMC_DiPO"):
                 if label in members:
-                    v040 = members[label][8:24].hex() in v040_inputs
+                    v040 = read_fast_delta(members, label)[8:24].hex() in v040_inputs
                 else:
                     v040 = label in {"neev040", "ax1040", "nx4040"}
                 verify_dipo_dex(data, label, v040=v040)

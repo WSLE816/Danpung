@@ -23,7 +23,7 @@ adb shell "am broadcast -a com.google.android.gms.phenotype.FLAG_OVERRIDE --es p
 adb shell am force-stop com.google.android.projection.gearhead
 ```
 
-단풍 관리 앱 **Android Auto → Android Auto 공조**를 켜고 다시 연결합니다. 화면 좌우의 공조 레일이 표시되는지 확인합니다. 방송 명령의 종료 메시지만으로 적용 여부를 판정하지 않습니다.
+단풍 앱 **Android Auto → Android Auto 버전 요청**에서 **6.1**을 고르고 **Android Auto 공조**를 켠 뒤 다시 연결합니다. `1.6`을 선택하면 공조가 꺼지고 스위치가 비활성화됩니다. 적용 여부는 화면 양쪽에 공조 레일이 보이는지 확인해 판단하세요.
 
 ## 끄기와 복구
 
@@ -38,3 +38,7 @@ adb shell am force-stop com.google.android.projection.gearhead
 ```
 
 다시 연결해 상태를 확인합니다. 디버깅이 더 필요하지 않으면 스마트폰의 USB 디버깅을 끕니다. 따옴표 관련 원리는 [기술 설명](technical/climate-theme.md)에서 확인할 수 있습니다.
+
+## 공조 레일이 보이지 않을 때
+
+[설치 조건](../README.md#지원-차량)과 [앱의 Android Auto 설정](USER_GUIDE_KO.md#android-auto)을 다시 확인하세요. 연결 자체가 안 되는 경우와 연결 후 공조 레일만 보이지 않는 경우를 구분해 [문제 제보 안내](ISSUE_REPORT_KO.md)를 따라 주세요. 휴대전화 기종, Android·Android Auto 버전, 차량의 펌웨어와 설정을 적으면 도움이 됩니다. `adb devices`에 나온 기기 식별자와 원본 로그는 보내지 마세요.

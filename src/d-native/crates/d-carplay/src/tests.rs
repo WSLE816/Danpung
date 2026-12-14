@@ -127,6 +127,7 @@ mod jni_streams {
         table: [*const c_void; 229],
         exception: bool,
         frames: i32,
+        before_write: Option<fn() -> bool>,
     }
 
     unsafe extern "system" fn mock_clear(env: JniEnv) {
@@ -184,7 +185,7 @@ mod jni_streams {
         let a = &mut *(arr as *mut MockArray);
         let s = usize::try_from(start).unwrap();
         let n = usize::try_from(len).unwrap();
-        if s + n > a.data.len() {
+        if s + n > a.data.len() || st.before_write.take().is_some_and(|hook| !hook()) {
             st.exception = true;
             return;
         }
@@ -203,6 +204,7 @@ mod jni_streams {
                 table_ptr: core::ptr::null(),
                 exception: false,
                 frames: 0,
+                before_write: None,
             });
             st.table[17] = mock_clear as *const c_void;
             st.table[19] = mock_push as *const c_void;
@@ -221,13 +223,13 @@ mod jni_streams {
     }
 
     #[test]
-    fn dpjni01_table_has_sixteen_rows_matching_contract() {
+    fn dpjni01_table_has_seventeen_rows_matching_contract() {
         assert_eq!(&TABLE.magic, b"DPJNI01\0");
-        assert_eq!(TABLE.count, 16);
-        assert_eq!(CP_ROWS, 13);
+        assert_eq!(TABLE.count, 17);
+        assert_eq!(CP_ROWS, 14);
         assert_eq!(IAP2_ROWS, 3);
         let cp = carplay_methods();
-        let expected_cp: [(&[u8], &[u8]); 13] = [
+        let expected_cp: [(&[u8], &[u8]); 14] = [
             (b"nativeAbiVersion\0", b"()I\0"),
             (b"nativeOpen\0", b"(I)I\0"),
             (b"nativeSend\0", b"(II[BI)I\0"),
@@ -241,6 +243,7 @@ mod jni_streams {
             (b"nativeStreamSeal\0", b"(I[BII[BI)I\0"),
             (b"nativeStreamOpen\0", b"(I[BII[BI)I\0"),
             (b"nativeUiSyncStep\0", b"(I[BII[B)I\0"),
+            (b"nativePrimaryTbt\0", b"(IIIIIIIII)I\0"),
         ];
         for (row, (name, sig)) in cp.iter().zip(expected_cp) {
             let got_name =
@@ -531,6 +534,178 @@ mod jni_streams {
             },
             -1
         );
+
+        // 0.9.8 center DDP: op 0 latches the profile, op 1 answers Center_Display on its own session and appends the
+        // first RequestLayout once a verified layout and a session target exist, op 3 sends later light/dark changes
+        // without waiting for the phone. op 2 stays reserved.
+        fn envelope(uuid: &str, kind: i64, ssn: i64, psn: i64, cmd: Option<&[u8]>) -> Vec<u8> {
+            let mut fields = std::vec![
+                ("type", BplistEncode::Int(kind)),
+                ("ssn", BplistEncode::Int(ssn)),
+                ("psn", BplistEncode::Int(psn)),
+                ("version", BplistEncode::Int(2)),
+            ];
+            if let Some(c) = cmd {
+                fields.push(("data", BplistEncode::Data(c)));
+            }
+            let mut hdr = [0u8; 2048];
+            let hn = bplist::encode(&BplistEncode::Dict(&fields), &mut hdr).unwrap();
+            let mut out = [0u8; 4096];
+            let mut w = OpackWriter::new(&mut out);
+            let tok = w.begin_container(0xe0, 2).unwrap();
+            w.write_str("displayUUID").unwrap();
+            w.write_str(uuid).unwrap();
+            w.write_str("data").unwrap();
+            w.write_data(&hdr[..hn]).unwrap();
+            w.end_container(tok).unwrap();
+            let n = w.position();
+            out[..n].to_vec()
+        }
+        fn frames(out: &[u8], n: i32) -> Vec<Vec<u8>> {
+            let n = n as usize;
+            let count = usize::from(out[6]);
+            let mut at = 8;
+            let mut v = Vec::new();
+            for _ in 0..count {
+                let len = u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as usize;
+                v.push(out[at + 4..at + 4 + len].to_vec());
+                at += 4 + len;
+            }
+            assert_eq!(at, n);
+            v
+        }
+        fn command_of(frame: &[u8]) -> (std::string::String, Vec<u8>) {
+            let doc = d_danpung_cp::opack::validate(frame).unwrap();
+            let uuid = doc.root_dict_get_str("displayUUID").unwrap().into();
+            let hdr = bplist::decode_validate(doc.root_dict_get_data("data").unwrap(), 1 << 16).unwrap();
+            (uuid, hdr.dict_get_data(hdr.root(), "data").map(<[u8]>::to_vec).unwrap_or_default())
+        }
+        let step = |pkt: &[u8], out: &mut MockArray| -> i32 {
+            let mut input = MockArray { data: pkt.to_vec() };
+            unsafe {
+                native_ui_sync_step(
+                    env,
+                    cls,
+                    1,
+                    (&mut input as *mut MockArray).cast(),
+                    0,
+                    pkt.len() as i32,
+                    (out as *mut MockArray).cast(),
+                )
+            }
+        };
+        let poll = |out: &mut MockArray| -> i32 {
+            unsafe { native_ui_sync_step(env, cls, 3, core::ptr::null_mut(), 0, 0, (out as *mut MockArray).cast()) }
+        };
+        let mut big = MockArray { data: std::vec![0u8; 8192] };
+        let mut tiny = MockArray { data: std::vec![0u8; 7] };
+        assert_eq!(poll(&mut tiny), -1);
+        assert_eq!(
+            unsafe { native_ui_sync_step(env, cls, 3, core::ptr::null_mut(), 0, 0, core::ptr::null_mut()) },
+            -1
+        );
+        const PREVIOUS: u32 = 0x003f_ffff;
+        const CURRENT: u32 = 0x0040_0000;
+        const NEXT: u32 = 0x0040_0001;
+        let mut key = MockArray { data: std::vec![0u8; stream_keys::KEY_BYTES] };
+        let take_key = |key: &mut MockArray| unsafe {
+            native_take_stream_key(env, cls, 3, (key as *mut MockArray).cast())
+        };
+        ddp::BOARD.publish(PREVIOUS, Some(0), Some(1));
+        KEYS.publish_session(PREVIOUS, 3, &[5; 32], &[6; 32], 0).unwrap();
+        mock.before_write = Some(|| {
+            // A has consumed its key but has not returned its tag. B publishes across the old 22-bit limit.
+            // While A is paused, B must be excluded from both the lane-3 take and REOPEN critical section.
+            ddp::BOARD.publish(CURRENT, Some(0), Some(0));
+            KEYS.publish_session(CURRENT, 3, &[7; 32], &[8; 32], 0).is_some()
+                && UI_SYNC.try_with(|_| ()).is_none()
+        });
+        assert_eq!(take_key(&mut key), 64);
+        assert_eq!(key.data[0], 5);
+        assert_eq!(take_key(&mut key), 64);
+        assert_eq!(key.data[0], 7);
+        assert_eq!(
+            unsafe { native_stream_cipher_init(env, cls, 3, (&mut key as *mut MockArray).cast()) },
+            0
+        );
+        assert_eq!(
+            unsafe { native_ui_sync_step(env, cls, 0, core::ptr::null_mut(), 0, 0, core::ptr::null_mut()) },
+            0
+        );
+        UI_SYNC.with(|u| assert_eq!(u.state.bound_generation(), CURRENT));
+        ddp::BOARD.publish(PREVIOUS, Some(0), Some(1));
+        let n = step(&envelope("Center_Display", 0, 0, 1, None), &mut big);
+        assert_eq!(frames(&big.data, n).len(), 1);
+        let n = step(&envelope("Center_Display", 1, 1, 2, None), &mut big);
+        assert_eq!(frames(&big.data, n).len(), 1);
+        let mut layout_cmd = [0u8; 1024];
+        let active = [("zoneA", BplistEncode::Str("maps"))];
+        let data = [
+            ("layoutID", BplistEncode::Str("C1")),
+            ("paletteID", BplistEncode::Str("P1")),
+            ("activeComponents", BplistEncode::Dict(&active)),
+        ];
+        let ln = bplist::encode(
+            &BplistEncode::Dict(&[("type", BplistEncode::Int(3)), ("data", BplistEncode::Dict(&data))]),
+            &mut layout_cmd,
+        )
+        .unwrap();
+        let n = step(&envelope("Center_Display", 2, 1, 3, Some(&layout_cmd[..ln])), &mut big);
+        let got = frames(&big.data, n);
+        assert_eq!(got.len(), 2, "ACK + first RequestLayout");
+        let (uuid, cmd) = command_of(&got[1]);
+        assert_eq!(uuid, "Center_Display");
+        assert_eq!(d_danpung_cp::ui_sync::request_layout_appearance(&cmd), Some((0, 0)));
+        // Night: the session resolver publishes dark; the next poll sends (1,1) on the center envelope.
+        ddp::BOARD.publish(CURRENT, Some(0), Some(1));
+        let n = poll(&mut big);
+        let got = frames(&big.data, n);
+        assert_eq!(got.len(), 1);
+        assert_eq!(d_danpung_cp::ui_sync::request_layout_appearance(&command_of(&got[0]).1), Some((1, 1)));
+        assert_eq!(poll(&mut big), 8, "pending; the retry timer has not expired");
+        // S2 -> S0 cancels; returning to S2 sends again.
+        ddp::BOARD.publish(CURRENT, Some(0), None);
+        assert_eq!(poll(&mut big), 8);
+        ddp::BOARD.publish(CURRENT, Some(0), Some(1));
+        let n = poll(&mut big);
+        assert_eq!(frames(&big.data, n).len(), 1);
+        // The output scratch is wiped before the lock is released.
+        UI_SYNC.with(|u| assert!(u.out_buf.iter().all(|&b| b == 0)));
+
+        // A newer CarPlay session publishes while this connection is still bound to CURRENT. Its target cannot
+        // use the old center SSN, layout or envelope, and CURRENT cannot republish over it.
+        ddp::BOARD.publish(NEXT, Some(0), Some(0));
+        for _ in 0..40 {
+            assert_eq!(poll(&mut big), 8);
+        }
+        ddp::BOARD.publish(CURRENT, Some(0), Some(1));
+        assert_eq!(ddp::BOARD.snapshot().generation, NEXT);
+        assert_eq!(poll(&mut big), 8);
+        UI_SYNC.with(|u| assert!(!u.state.center_pending()));
+        // NEXT leaves S2 (generation kept), then its 7135 connection takes its key.
+        ddp::BOARD.publish(NEXT, None, None);
+        KEYS.publish_session(NEXT, 3, &[7; 32], &[8; 32], 0).unwrap();
+        assert_eq!(take_key(&mut key), 64);
+
+        // Reference and signal-only profiles both keep 7135 for the cluster alone.
+        MAILBOX.init(policy_mailbox::PolicyMailbox::default);
+        let mut dcp2 = [
+            0x32, 0x50, 0x43, 0x44, 2, 2, 0x10, 1, 0, 0, 0, 0, 0x80, 0x07, 0x06, 0x80, 0, 0, 0, 0, 0, 255, 0, 0,
+        ];
+        for tag in [0x10, 0x50] {
+            dcp2[6] = tag;
+            assert!(mailbox().unwrap().publish(&dcp2).is_ok());
+            assert_eq!(
+                unsafe { native_ui_sync_step(env, cls, 0, core::ptr::null_mut(), 0, 0, core::ptr::null_mut()) },
+                0
+            );
+            assert_eq!(step(&envelope("Center_Display", 0, 0, 1, None), &mut big), 8);
+            assert_eq!(poll(&mut big), 8);
+            let n = step(&envelope("Cluster_Display", 0, 0, 1, None), &mut big);
+            assert_eq!(frames(&big.data, n).len(), 1, "the cluster still negotiates");
+        }
+        dcp2[6] = 0;
+        assert!(mailbox().unwrap().publish(&dcp2).is_ok());
 
         // Unbind clears all cipher slots and resets UI_SYNC.
         native_unbind_carplay_core(env, cls);

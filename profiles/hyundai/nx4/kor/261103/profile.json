@@ -163,11 +163,11 @@
       "target": "/system/lib/libCarPlayCore.so",
       "stop": "com.daudio.app.dipo",
       "stock_md5": "ef49c09b7ab5eb72298f9973443b66b3",
-      "out_md5": "f9b625795eda7b1ea7e646553e97a350",
+      "out_md5": "a6da4c45aa6f581b06ab00c54b9ec611",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "b15aa280387f2a050fd7febf60ba17d575f3c05806d7182770bb9b9a5be1eece",
+      "output_sha256": "04e652dee7c2343e495fe7fccc3f59a1c57e715f544c6e93df997955ca2b6c6b",
       "native_recipe": "carplay-core"
     },
     {
@@ -193,11 +193,11 @@
       "target": "/system/app/HKMC_GPM.odex",
       "stop": "com.google.android.projection.sink",
       "stock_md5": "8a7c2ec8ad85d761ed199dc3500d5239",
-      "out_md5": "ee4f1c000f7b1d42430673993bc3be7b",
+      "out_md5": "c9948df83285942cd37e6ca721e26add",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "a0df91ce49b59da9bcd4ba10d7e6e1e5f7fce2bfa32f3cf1209771cbb6a83108"
+      "output_sha256": "d889c179093ca8ae4e86205d5842dd163d48118d704eaf65ec960a3a691f4152"
     },
     {
       "index": 6,
@@ -207,11 +207,11 @@
       "target": "/system/app/HKMC_DiPO.odex",
       "stop": "com.daudio.app.dipo",
       "stock_md5": "f8265ab09aa075bd5c998d76f65104cf",
-      "out_md5": "3b963802c7ece7acd615703186965f5f",
+      "out_md5": "da9a56b3faa17be4a16d7badff2abd72",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "3a22a33be35632b25ff76df1f813ddb2632ad81d51c112f41631c1d86db7c29b"
+      "output_sha256": "73ad77488231a6f4980f91beab27ea15cefffb26761e3beeb3e6e1ccb621bedb"
     },
     {
       "index": 7,
@@ -221,11 +221,11 @@
       "target": "/system/app/HKMC_Navi_ExSL.odex",
       "stop": "com.mnsoft.navi",
       "stock_md5": "39d7a50631a5e5e6596c8fb7f1958ec4",
-      "out_md5": "5d3a44ee7705590624e9a6001ea0c06d",
+      "out_md5": "363ad41ef7f811a32dc577ec7d361c2c",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "121bdb8573c2cec1048dfb47e3486f2c8c395dfac7ea49f6a586f747de465de0"
+      "output_sha256": "034aa0e1e0433e42a8a5a27edae232c34e2159f7bfac466580ec997005af534d"
     },
     {
       "index": 8,
@@ -235,11 +235,11 @@
       "target": "/system/app/Iap2ServerApp.odex",
       "stop": "com.tcc.iap2server",
       "stock_md5": "2682d8cc9b34e6f1370325ed6a0cc1c3",
-      "out_md5": "fa970429db09db0904dbe4cfcd447c1e",
+      "out_md5": "73dcb310528034afe608cc94d3cbe212",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "ae26e983885b5ceb93c4e8e4bd31bc579a03c84876cb0fc346acf2465c199793"
+      "output_sha256": "d97bbb5b16cd0fe77ef9d87bf52b91042f5cff0ab6801e18b45ca8445a93f129"
     },
     {
       "index": 9,
@@ -249,11 +249,11 @@
       "target": "/system/app/PhoneProjection.odex",
       "stop": "com.daudio.app.phoneprojection",
       "stock_md5": "540308804e2103c2a5d930e20f387310",
-      "out_md5": "b4a2faa8578d0a6a71e1243dea632886",
+      "out_md5": "254bb61ee5fc78f9b647e117e90957cf",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "adedae94232c7cdcef93507fb537f9a4ecede4cfe43fad62fc38ae37063d7d97"
+      "output_sha256": "02b1a1554ef0b4f0e47fa75a364c41b35c3749dc8a2643412a995d0557e9b72e"
     },
     {
       "index": 10,
@@ -313,5 +313,5 @@
     }
   ],
   "reference": false,
-  "package_version": "0.9.7.6"
+  "package_version": "0.9.8.11"
 }

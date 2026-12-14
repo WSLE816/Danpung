@@ -193,7 +193,9 @@ def _android_classpath(work: Path, *, force_fallback: bool = False) -> Path:
             "public final BitSet allowedKeyManagement = new BitSet(); }"
         ),
     }
-    overridden = {"Context.java", "Handler.java"}
+    # Keep the isolated fallback stubs authoritative even when a host transport test
+    # supplies its own android.net implementations.
+    overridden = set(extra_stubs)
     sources = [p for p in (ROOT / "tests/lanes/stubs/android").rglob("*.java") if p.name not in overridden]
     sources.append(ROOT / "docs/technical/examples/connection/Message.java")
     for fname, body in extra_stubs.items():
@@ -355,8 +357,11 @@ class RootsAndPolicyTest(unittest.TestCase):
     def test_jni_roots_match_dpjni_owner_apps_and_carplay_split(self):
         self.assertEqual(set(dc.JNI_ROOTS), set(dv.JNI_DSOS_BY_APP))
         for app, roots in dc.JNI_ROOTS.items():
-            self.assertIn("Lkr/danpung/dnative/DLanesBridge;", roots)
-            self.assertIn("Lkr/danpung/dnative/DLanesCodec;", roots)
+            lanes = app in {"HKMC_GPM", "HKMC_DiPO", "HKMC_Navi_ExSL"}
+            self.assertEqual("libDLanes.so" in dv.JNI_DSOS_BY_APP[app], lanes)
+            self.assertEqual("Lkr/danpung/dnative/DLanesBridge;" in roots, lanes)
+            self.assertEqual("Lkr/danpung/dnative/DLanesCodec;" in roots, lanes)
+        self.assertEqual(dc.JNI_ROOTS["Iap2ServerApp"], ("Lkr/danpung/dnative/DIap2Bridge;",))
         self.assertIn("Lkr/danpung/dnative/DAaBridge;", dc.JNI_ROOTS["HKMC_GPM"])
         self.assertIn("Lkr/danpung/dnative/DCarPlayBridge;", dc.JNI_ROOTS["HKMC_DiPO"])
         self.assertIn("Lkr/danpung/dnative/DIap2Bridge;", dc.JNI_ROOTS["Iap2ServerApp"])
@@ -373,7 +378,8 @@ class RootsAndPolicyTest(unittest.TestCase):
         for name in ("DanpungAaClimateClient", "DanpungCarControl", "DanpungCcProto", "DanpungCcGuard"):
             self.assertNotIn(f"Lkr/danpung/{name};", gpm)
         # 트리 밖 V040 이식 감사(tools/port_neev040_apps.py)가 이름으로 요구하는 공조 브리지·소유자는 남는다.
-        for name in ("ClimateAuthority", "DipoBinderPort", "DCoreClimateClient"):
+        self.assertNotIn("Lkr/danpung/cpc/DipoBinderPort;", dipo)
+        for name in ("ClimateAuthority", "DCoreClimateClient"):
             self.assertEqual(dipo[f"Lkr/danpung/cpc/{name};"], "contract")
         for name in ("DanpungCpStandard", "DanpungCpStandard$GuardedManeuver", "DanpungCpTurn",
                      "DanpungCpLaneSet", "DanpungJunction"):
@@ -412,6 +418,23 @@ class RootsAndPolicyTest(unittest.TestCase):
         self.assertEqual(plan.retained, jni | {helper})
         self.assertEqual(plan.pruned, {dead})
 
+    def test_iap2_prunes_unused_lane_codec_but_fails_on_any_new_dependency(self):
+        codec = "Lkr/danpung/dnative/DLanesCodec;"
+        jni = _cls("Lkr/danpung/dnative/DIap2Bridge;")
+        dex = _build_synthetic_dex([_cls(BASE), jni, _cls(codec)])
+        plan = _plan(dex, app="Iap2ServerApp")
+        self.assertEqual(plan.pruned, {codec})
+        dc.verify_closure_soundness(_build_synthetic_dex([_cls(BASE), jni]), dex, plan)
+        for referenced in (
+            _build_synthetic_dex([_entry(lambda c: [0x001C, c.type_idx(codec), RET]), jni, _cls(codec)]),
+            _string_dex(lambda idx: [_entry([0x001A, idx["kr.danpung.dnative.DLanesCodec"], RET]), jni,
+                                      _cls(codec)], ["kr.danpung.dnative.DLanesCodec"]),
+        ):
+            plan = _plan(referenced, app="Iap2ServerApp")
+            self.assertIn(codec, plan.retained)
+            with self.assertRaisesRegex(dc.ClosureError, "foreign projection helper"):
+                dc.verify_closure_soundness(referenced, referenced, plan)
+
     def test_soft_reflection_edge_dangles_only_where_audited(self):
         src, dst = "Lkr/danpung/Link;", "Lkr/danpung/Parser;"
         soft = {(src, dst): ("test", frozenset({"Navi"}))}
@@ -430,6 +453,143 @@ class RootsAndPolicyTest(unittest.TestCase):
             self.assertNotIn({"Lkr/danpung/DanpungNavBridge;": "HKMC_GPM",
                               "Lkr/danpung/usbexisting/DanpungPendingSwitch;": "PhoneProjection"}[target], apps)
 
+
+class StaticHelperTest(unittest.TestCase):
+    """The only selectable unit is a direct static in an audited injected final helper."""
+
+    C = "Lkr/danpung/DanpungLane;"
+    A = "Lkr/danpung/usbexisting/DanpungExistingAp;"
+    T = "Lkr/danpung/OwnerOnly;"
+    X = "Lkr/danpung/Excluded;"
+    APP = "test-only"
+
+    def setUp(self):
+        from unittest.mock import patch
+        eligible = patch.dict(dc.STATIC_HELPERS, {self.APP: frozenset((self.C, self.A))})
+        eligible.start()
+        self.addCleanup(eligible.stop)
+
+    def helper(self, *methods, cls=None, **kw):
+        return _cls(cls or self.C, flags=PUB | dv.ACC_FINAL, direct_methods=list(methods), **kw)
+
+    def plan(self, dex, **kw):
+        return _plan(dex, app=self.APP, **kw)
+
+    def test_overloads_and_transitive_static_calls(self):
+        def call(cls, name, opcode=0x71):
+            return lambda ctx: [opcode, ctx.method_idx(cls, name, "()V"), 0, RET]
+
+        dex = _build_synthetic_dex([
+            _entry(call(self.C, "root")),
+            self.helper(("root", "()V", STATIC, call(self.A, "next", 0x77)),
+                        ("root", "(I)V", STATIC, [RET]),
+                        ("cycleA", "()V", STATIC, call(self.A, "cycleB")),
+                        ("usesType", "(" + self.T + ")V", STATIC, [RET])),
+            self.helper(("next", "()V", STATIC, call(self.C, "root")),
+                        ("cycleB", "()V", STATIC, call(self.C, "cycleA")), cls=self.A),
+            _cls(self.T),
+        ])
+        plan = self.plan(dex)
+        self.assertEqual(plan.retained, {self.A, self.C})
+        self.assertEqual(plan.pruned, {self.T})
+        self.assertEqual(set(plan.pruned_methods), {
+            (self.A, "cycleB", "()V"), (self.C, "cycleA", "()V"),
+            (self.C, "usesType", "(" + self.T + ")V"), (self.C, "root", "(I)V")})
+        self.assertEqual(len(plan.summary()["pruned_methods"]), 4)
+        self.assertFalse(_plan(dex).pruned_methods, "unknown applications must keep the class-only policy")
+
+    def test_baseline_instance_initializer_native_and_unlisted_are_opaque(self):
+        m = ("cold", "()V", STATIC, [RET])
+        v = ("onEvent", "()V", PUB, [RET])
+        dex = _build_synthetic_dex([
+            _cls(BASE, static_fields=[("c", self.C, STATIC), ("a", self.A, STATIC), ("x", self.X, STATIC)]),
+            self.helper(m, ("<clinit>", "()V", STATIC | dv.ACC_CONSTRUCTOR, [RET]),
+                        ("resetForTest", "()V", STATIC, [RET]), virtual_methods=[v]),
+            self.helper(m, ("nativeCall", "()V", STATIC | dv.ACC_NATIVE, None), cls=self.A),
+            self.helper(m, cls=self.X),
+        ])
+        self.assertEqual(self.plan(dex).pruned_methods, ((self.C, "cold", "()V"),))
+        self.assertFalse(self.plan(dex, baseline=(BASE, self.C)).pruned_methods)
+        poly = _build_synthetic_dex([_cls(BASE, super=self.C), _cls(self.C, direct_methods=[m])])
+        self.assertFalse(self.plan(poly).pruned_methods)
+
+    def test_runtime_lookup_name_and_enclosing_method(self):
+        name = "callback"
+        ann = "Ldalvik/annotation/EnclosingMethod;"
+        def build(ids):
+            return [
+                _entry(0x1b, ids[name], 0, RET),
+                self.helper((name, "()V", STATIC, [RET]), (name, "(I)V", STATIC, [RET]),
+                            ("outer", "()V", STATIC, [RET]), ("unused", "()V", STATIC, [RET])),
+            ]
+        dex = _string_dex(build, [name, "value"], extra_types=(ann,))
+        dex = _with_class_annotations(dex, {
+            BASE: [(ann, [("value", lambda img: _ev_index(
+                0x1a, img.method_ids.index((self.C, "outer", "()V"))))])]})
+        self.assertEqual(self.plan(dex).pruned_methods, ((self.C, "unused", "()V"),))
+
+    def test_final_ids_definitions_and_application(self):
+        def build(*methods, extra=()):
+            return _build_synthetic_dex([
+                _cls(BASE, static_fields=[("c", self.C, STATIC)]), self.helper(*methods)], extra_methods=extra)
+        drop = ("drop", "()V", STATIC, [RET])
+        keep = ("drop", "(I)V", STATIC, [RET])
+        # A live initializer can call one overload while another is safely removed.
+        init = ("<clinit>", "()V", STATIC | dv.ACC_CONSTRUCTOR,
+                lambda ctx: [0x1071, ctx.method_idx(self.C, "drop", "(I)V"), 0, RET])
+        full = build(drop, keep, init)
+        plan = self.plan(full)
+        self.assertEqual(plan.pruned_methods, ((self.C, "drop", "()V"),))
+        final = build(keep, init)
+        self.assertEqual(dc.verify_closure_soundness(final, full, plan)["pruned_method_refs"], 0)
+        for invalid in (full, build(keep), build(keep, init, extra=plan.pruned_methods)):
+            with self.assertRaises(dc.ClosureError):
+                dc.verify_closure_soundness(invalid, full, plan)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / dc.smali_rel(self.C)
+            path.parent.mkdir(parents=True)
+            body = (".class final " + self.C + "\n.super Ljava/lang/Object;\n"
+                    ".method public static drop(I)V\n    return-void\n.end method\n")
+            remove = ".method private static drop()V\n    return-void\n.end method"
+            path.write_bytes((body + remove + "\n").encode())
+            applied = dc.apply_plan_to_smali(plan, root)
+            self.assertEqual(applied["removed_methods"], 1)
+            self.assertEqual(path.read_bytes().strip(), body.encode().strip())
+            for wrong in ("", remove.replace(" static", ""), (remove + "\n") * 2,
+                          remove.replace(".end method", ""), remove.replace("static", "static native")):
+                path.write_bytes((body + wrong).encode())
+                with self.assertRaises(dc.ClosureError):
+                    dc.apply_plan_to_smali(plan, root)
+
+
+    def test_projection_helper_families_are_closed_before_assembly(self):
+        for app, names in {
+            "HKMC_GPM": ("DanpungNavBridge", "dnative/DAaBridge"),
+            "HKMC_DiPO": ("DanpungCpTurn", "DanpungCpStandard", "DanpungCpLaneSet", "DanpungJunction",
+                          "dnative/DCarPlayBridge"),
+            "Iap2ServerApp": ("dnative/DIap2Bridge",),
+        }.items():
+            for parent in names:
+                for suffix in ("", "$1", "$2$3"):
+                    self.assertEqual(dc.helper_process("Lkr/danpung/" + parent + suffix + ";"), app)
+        for shared in ("DanpungAaLink", "DanpungJunctionLog", "DanpungCpRoute", "DanpungGuide"):
+            self.assertIsNone(dc.helper_process("Lkr/danpung/" + shared + ";"))
+
+    def test_foreign_projection_reference_needs_audited_soft_edge(self):
+        foreign = "Lkr/danpung/DanpungNavBridge;"
+        def build(ids):
+            return [_entry(0x1a, ids["kr.danpung.DanpungNavBridge"], RET)]
+        dex = _string_dex(build, ["kr.danpung.DanpungNavBridge"])
+        from unittest.mock import patch
+        with patch.dict(dc.JNI_ROOTS, {"HKMC_Navi_ExSL": ()}), patch.dict(
+                dc.CONTRACT_ROOTS, {"HKMC_Navi_ExSL": ()}):
+            plan = _plan(dex, app="HKMC_Navi_ExSL")
+            with self.assertRaisesRegex(dc.ClosureError, "string"):
+                dc.verify_closure_soundness(dex, dex, plan)
+            typed = _build_synthetic_dex([_cls(BASE, static_fields=[("aa", foreign, STATIC)])])
+            with self.assertRaisesRegex(dc.ClosureError, "foreign"):
+                dc.verify_closure_soundness(typed, typed, _plan(typed, app="HKMC_Navi_ExSL"))
 
 class SoundnessTest(unittest.TestCase):
     def build(self, *, keep_ref: bool):
@@ -494,7 +654,25 @@ class DecouplingContractTest(unittest.TestCase):
     """공유 클래스가 다른 출처 전용 클래스로 가는 정적 간선을 다시 만들지 않는다(폐포가 그 앱에서 떼어 냄)."""
 
     SHARED_LANES = ("DanpungGuide", "DanpungLane", "DanpungResend", "DanpungTrapBar", "DanpungTurn",
-                    "DanpungStandard", "DanpungJunction", "DanpungMainOwner", "DanpungAaLink")
+                    "DanpungStandard", "DanpungStockJunction", "DanpungJunctionLog", "DanpungJunction",
+                    "DanpungMainOwner", "DanpungAaLink")
+
+    def test_one_stock_message_hook_without_carplay(self):
+        # A separate cache fragment used to run immediately before the HUD gate.
+        from toolchain.chain import dex_stages
+        self.assertNotIn("navi-stock-cache-msg", dex_stages.STOCK_RESTORE_FRAGMENTS)
+        hooks = dex_stages.STOCK_RESTORE_HOOKS["HKMC_Navi_ExSL"]
+        self.assertFalse(any(h["id"] == "lanes.navi-stock-cache-msg" for h in hooks))
+        lanes = ROOT / "src/kr-lanes"
+        hook = (lanes / "hooks/navi-hud-msg.smali.inc").read_text(encoding="utf-8")
+        self.assertEqual(hook.count("invoke-static"), 1)
+        self.assertIn("->bq:Lcom/hkmc/cluster/NavigationCluster;", hook)
+        self.assertIn("DanpungStockJunction;->keep(Ljava/lang/Object;I[I)Z", hook)
+        body = self.code(lanes / "DanpungStockJunction.java")
+        self.assertLess(body.index("DanpungStockCluster.msg("), body.index("DanpungStandard.hudMsgStock("))
+        self.assertLess(body.index("DanpungStandard.hudMsgStock("), body.index("type != MSG_CLU14"))
+        for path in ("DanpungStockJunction.java", "DanpungJunctionLog.java"):
+            self.assertNotRegex(self.code(lanes / path), r"\bDanpung(?:Cp\w+|Junction)\b")
     AA_PARSER = re.compile(r"Lkr/danpung/DanpungNav(?:Bridge)?[;$]")
 
     @staticmethod
@@ -552,7 +730,8 @@ class DecouplingContractTest(unittest.TestCase):
             self.assertIn('"' + dotted + '"', sources[owner].read_text(encoding="utf-8"))
 
     def test_build_label(self):
-        self.assertIn('BUILD = "danpung-0.9.7-r4 lanes-v35"',
+        from tools.package_format import LABEL
+        self.assertIn(f'BUILD = "{LABEL} lanes-v35"',
                       (ROOT / "src/kr-lanes/DanpungLane.java").read_text(encoding="utf-8"))
 
     def test_isolated_classloader_latches_absent_and_broken_bridges_once(self):
@@ -567,6 +746,7 @@ class DecouplingContractTest(unittest.TestCase):
             stubs = ROOT / "tests/lanes/stubs/android"
             omitted = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
             inputs = [p for p in lanes.glob("*.java") if p.stem not in omitted]
+            inputs.append(ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java")
             inputs += [wifi / (name + ".java") for name in
                        ("ApLease", "ExistingApClient", "DanpungExistingAp", "IapNativeHealth", "SwitchCore")]
             inputs += [stubs / name for name in
@@ -855,6 +1035,7 @@ class MissingClassRuntimeTest(unittest.TestCase):
             # 호스트에서 차량 전용 공조·자동 연결 구성 없이 실제 공유 런타임을 컴파일한다.
             omitted = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
             inputs = [p for p in lanes.glob("*.java") if p.stem not in omitted]
+            inputs.append(ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java")
             inputs += [wifi / (name + ".java") for name in
                        ("ApLease", "ExistingApClient", "DanpungExistingAp", "IapNativeHealth")]
             inputs += [stubs / name for name in
@@ -1000,6 +1181,27 @@ class Iap2DiagnosticFlagTest(unittest.TestCase):
 class ChainOutputTest(unittest.TestCase):
     """리빌드 산출물: 최종 DEX마다 영수증의 폐포 계획이 바이트 수준 건전성을 다시 만족한다."""
 
+    def test_no_parallel_aa_turn_writer(self):
+        import dex_stages as ds
+        out = Path(os.environ["DANPUNG_CHAIN_OUT"])
+        raw = (out / "usbwifi-existing/HKMC_GPM/HKMC_GPM.dex").read_bytes()
+        img = dv.DexImage(raw, verify_header=True)
+        ds.check_gpm_turn_dispatch(img)
+        bridge = img.classes["Lkr/danpung/dnative/DAaBridge;"]
+        self.assertIn(("nativeTurnCorrection", "(II)I"), bridge.methods)
+        delegate = img.classes[ds._GPM_TBT].methods["danpungUpdateTBTInfoOwned", "()V"]
+        calls = dv._iter_method_ops(img, delegate.code_off)[1]
+        (pc, kind, target), = [item for item in calls if item[2][1] == "turnCorrection"]
+        self.assertEqual((pc, kind, target[2]), (4, "static", "(II)I"))
+        # DEX 35c method index at the second code unit. Redirecting this
+        # single call to the private native function must fail the route audit.
+        bad = bytearray(raw)
+        index = img.method_ids.index((target[0], "nativeTurnCorrection", "(II)I"))
+        start = delegate.code_off + 16 + (pc + 1) * 2
+        bad[start:start+2] = index.to_bytes(2, "little")
+        with self.assertRaisesRegex(RuntimeError, "GPM turn correction"):
+            ds.check_gpm_turn_dispatch(dv.DexImage(bytes(bad), verify_header=False))
+
     def test_final_dexes_reference_no_pruned_class(self):
         out = Path(os.environ["DANPUNG_CHAIN_OUT"])
         receipt = json.loads((out / "chain-receipt.json").read_text(encoding="utf-8"))["stages"]
@@ -1013,14 +1215,97 @@ class ChainOutputTest(unittest.TestCase):
             self.assertFalse(pruned & set(img.classes), app)
             self.assertFalse(pruned & {t.lstrip("[") for t in img.types}, app)
             self.assertTrue(closure["soundness"]["pass"], app)
+            dropped_methods = set(closure["pruned_methods"])
+            self.assertEqual(closure["soundness"]["pruned_method_refs"], 0, app)
+            self.assertFalse(dropped_methods & {f"{d}->{n}{p}" for d, n, p in img.method_ids}, app)
+            if app in dc.STATIC_HELPERS:
+                self.assertTrue(dropped_methods, app)
+            if app in ("HKMC_GPM", "HKMC_DiPO", "PhoneProjection", "Iap2ServerApp"):
+                prefix = "Lkr/danpung/usbexisting/DanpungExistingAp"
+                ap = img.classes[prefix + ";"]
+                names = {name for name, _ in ap.methods}
+                local = {"HKMC_GPM": "Gpm", "PhoneProjection": "Pp",
+                         "HKMC_DiPO": "Dipo", "Iap2ServerApp": "Iap"}[app]
+                wakes = {t for t in img.types if t.startswith(prefix + "$") and t.endswith("Wake;")}
+                self.assertEqual(wakes, {prefix + "$PendingWake;", prefix + "$" + local + "Wake;"})
+                self.assertNotIn(("attach", "(Ljava/lang/Object;I)V"), ap.methods)
+                self.assertIn(("dispatch", "(Ljava/lang/Object;JJ)V"),
+                              img.classes[prefix + "$" + local + "Wake;"].methods)
+                for suffix in ("AaWork", "PendingAa", "SendFrame"):
+                    self.assertEqual(prefix + "$" + suffix + ";" in img.types, app == "HKMC_GPM")
+                memory = {"AA_PENDING", "REPLAY_DEADLINE", "SEND_STACK", "EXPLORERS"}
+                found = {(owner, field) for owner, cls in img.classes.items() if owner.startswith(prefix)
+                         for field, _ in cls.fields if field in memory}
+                expected = {(prefix + "$GpmWake;", field) for field in memory} if app == "HKMC_GPM" else set()
+                self.assertEqual(found, expected)
+                for role, method in (("HKMC_GPM", "aaSendSuccess"), ("HKMC_DiPO", "attachDipo"),
+                                     ("PhoneProjection", "attachPp"), ("Iap2ServerApp", "attachIap2")):
+                    self.assertEqual(method in names, app == role, (app, method))
+                if app != "HKMC_GPM":
+                    self.assertTrue({"ppTurnOn", "iap2Send", "dipoOwn", "snapshotBinding"} <= names)
+                for method in ("sendIapSettings", "builtInIap2", "builtInCredentials", "builtInChannel"):
+                    self.assertEqual(method in names, app == "Iap2ServerApp", (app, method))
+                for method in ("builtInConnectivity", "dipoWifiIdle"):
+                    self.assertEqual(method in names, app == "HKMC_DiPO", (app, method))
+                self.assertEqual("Lkr/danpung/usbexisting/IapNativeHealth;" in img.types,
+                                 app == "Iap2ServerApp", app)
+                if app == "Iap2ServerApp":
+                    from port_neev040_reflection import _strings
+                    hook = ap.methods["iap2Send", "(Ljava/lang/Object;)Z"]
+                    self.assertEqual([s for s, _, _ in _strings(img, hook)], ["getmLock", "getmHandleIap2"])
+                    wake = img.classes[prefix + "$IapWake;"]
+                    send, = [m for (n, _), m in wake.methods.items() if n == "send"]
+                    dispatch = prefix + "$PendingWake;"
+                    calls = dv._iter_method_ops(img, hook.code_off)[1]
+                    self.assertIn((dispatch, "send", send.proto_desc), [target for _, _, target in calls])
+                    # javac 7 wraps calls from a nested class to a private static helper.
+                    methods = dv._iter_method_ops(img, send.code_off)[1]
+                    target, = [op for _, _, op in methods if op[0] == prefix + ";"]
+                    if target[1].startswith("access$"):
+                        accessor = ap.methods[target[1:]]
+                        target, = [op for _, _, op in dv._iter_method_ops(img, accessor.code_off)[1]]
+                    self.assertEqual(target, (prefix + ";", "sendIapSettings", send.proto_desc))
+                    native = ap.methods[target[1:]]
+                    output = [op for _, _, op in dv._iter_method_ops(img, native.code_off)[1]]
+                    self.assertTrue(any(t[:2] == ("Lkr/danpung/usbexisting/IapNativeHealth;", "begin") for t in output))
+                    self.assertFalse(any(t[0] == "Lkr/danpung/usbexisting/IapNativeHealth;" for _, _, t in calls))
+            if app in ("HKMC_DiPO", "Iap2ServerApp"):
+                route = img.classes["Lkr/danpung/DanpungCpRoute;"]
+                self.assertTrue({"hasConsistentDisplay", "hasFreshDisplayDistance"}
+                                <= {name for name, _ in route.methods})
+            self.assertNotIn("Lkr/danpung/DanpungTbtClient;", img.types)
+            carriers = {c for c, cls in img.classes.items() if ("nativePrimaryTbt", "(IIIIIIIII)I") in cls.methods}
+            bridge = {"HKMC_GPM": "DAaBridge", "HKMC_DiPO": "DCarPlayBridge"}.get(app)
+            self.assertEqual(carriers, {f"Lkr/danpung/dnative/{bridge};"} if bridge else set())
+            for c in carriers:
+                self.assertIn(("canSubmitPrimaryTbt", "()Z"), img.classes[c].methods)
+                self.assertIn(("clearTbt", "(Ljava/lang/Object;)I"), img.classes[c].methods)
+                self.assertIn(("submitTbt", "(Ljava/lang/Object;IIFFIIIII)I"), img.classes[c].methods)
+            if app in ("HKMC_GPM", "HKMC_Navi_ExSL"):
+                self.assertNotIn("Lkr/danpung/DanpungCpInput;", img.types)
             if app == "HKMC_GPM":
-                self.assertTrue(set(dc._V040_HELPERS) <= pruned)
+                self.assertFalse(set(dc._V040_HELPERS) & set(img.types))
+                lane_inputs = set(receipt["lanes"]["apps"][app]["injected_classes"])
+                self.assertFalse(set(dc._V040_HELPERS) & lane_inputs)
             if app == "HKMC_DiPO":
                 self.assertTrue(set(dc._V040_HELPERS) <= set(img.classes))
+                self.assertNotIn("Lkr/danpung/cpc/DipoBinderPort;", img.classes)
+                self.assertNotIn("Lkr/danpung/DanpungStockJunction;", img.classes)
+                self.assertIn("Lkr/danpung/DanpungCpInput;", img.classes)
+                self.assertIn("Lkr/danpung/cpc/DCoreClimateClient;", img.classes)
+                self.assertIn("Lkr/danpung/cpc/ClimateAuthority;", img.classes)
+            if app == "HKMC_Navi_ExSL":
+                self.assertFalse(set(dc._V040_HELPERS) & set(img.classes))
+                self.assertIn("Lkr/danpung/DanpungStockJunction;", img.classes)
+                self.assertIn("Lkr/danpung/DanpungStockCluster;", img.classes)
             if app == "Iap2ServerApp":
                 self.assertIn("Lkr/danpung/usbexisting/DanpungPendingSwitch;", pruned)
                 self.assertIn("Lcom/tcc/iap2server/Ev6BtTrigger;", img.classes)
                 self.assertTrue(set(dc.JNI_ROOTS[app]) <= set(img.classes))
+                self.assertFalse(any("dnative/DLanes" in t for t in img.types))
+                self.assertEqual({t for t in pruned if "dnative/DLanes" in t},
+                                 {f"Lkr/danpung/dnative/DLanes{n};" for n in
+                                  ("Bridge", "Bridge$Platform", "Bridge$1", "Codec")})
 
 
 if __name__ == "__main__":

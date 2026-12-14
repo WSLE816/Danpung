@@ -23,7 +23,7 @@ const NATIVE: &str = "/data/nemesis/danpung-native";
 const NEMESIS: &str = "/system/xbin/nemesis";
 const DIPO: &str = "/data/data/com.daudio.app.dipo/files";
 const GPM: &str = "/data/data/com.google.android.projection.sink/files";
-const APPS: &[&str] = &[
+pub(crate) const APPS: &[&str] = &[
     "HKMC_GPM",
     "HKMC_DiPO",
     "HKMC_Navi_ExSL",
@@ -201,6 +201,7 @@ fn dalvik_clean(apps: bool, legacy_jar: bool, current_jar: bool) {
                             entry,
                             "data@nemesis@apps@danpung@dp-usbwifi@provider.jar@classes.dex"
                                 | "data@nemesis@apps@danpung@dp-manager@DClimateBinder.jar@classes.dex"
+                                | "data@nemesis@apps@danpung@dp-manager@DTbtBinder.jar@classes.dex"
                         ))
             },
             false,

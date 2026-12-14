@@ -150,6 +150,69 @@ fn now() -> Duration {
 }
 
 #[test]
+fn collect_fence_rotates_both_rings_without_restarting_the_reader() {
+    let fixture = Fixture::new("collect-fence");
+    let root = &fixture.0;
+    let mut writers = pipes(&root.join("dev/log"));
+    fs::write(root.join("props/persist.danpung.lane.log"), "1").unwrap();
+    let logs = root.join("data/nemesis/danpung-log");
+    let run = logs.join("run");
+    let old = logs.join("seg/s000001");
+    let new = logs.join("seg/s000002");
+    let mut supervisor = fixture.launch();
+    await_condition(|| run.join("ddetailf.pid").is_file(), &mut supervisor);
+    for (ring, pipe) in writers.iter_mut().enumerate() {
+        pipe.write_all(&record(21 + ring as u32, now())).unwrap();
+    }
+    let includes = |dir: &Path, first| {
+        ["events.txt", "detail.txt"].into_iter().all(|name| {
+            let rows = read(&dir.join(name));
+            [first, first + 1].into_iter().all(|seq| rows.matches(&format!("seq={seq} ")).count() == 1)
+        })
+    };
+    await_condition(|| includes(&old, 21), &mut supervisor);
+    let fault = logs.join("faults/fault-context.txt");
+    fs::write(&fault, b"previous generation\n").unwrap();
+
+    let lock = run.join("lock");
+    fs::create_dir(&lock).unwrap();
+    fs::write(lock.join("collecting"), b"").unwrap();
+    let owner = crate::ctl::identity(std::process::id()).unwrap();
+    let (pid_start, _) = owner.rsplit_once(' ').unwrap();
+    let boot = "00000000-0000-0000-0000-000000000001";
+    fs::write(lock.join("owner"), format!("{pid_start} {boot}\n")).unwrap();
+    let request = "always:1-2-3";
+    fs::write(run.join("collect.request"), format!("{request} {pid_start} {boot}\n")).unwrap();
+    let owner = read(&run.join("logd.pid"));
+    assert!(Command::new("kill").arg("-USR1").arg(supervisor.id().to_string()).status().unwrap().success());
+    await_condition(|| run.join("collect.ack").is_file(), &mut supervisor);
+    let ack = read(&run.join("collect.ack"));
+    let prefix = format!("{request} {} s000001 ", owner.trim());
+    let sequences: Vec<_> = ack.strip_prefix(&prefix).unwrap().split_ascii_whitespace().collect();
+    assert_eq!(sequences.len(), 2);
+    assert!(sequences.into_iter().all(|sequence| sequence.parse::<u64>().unwrap() >= 3));
+    assert_eq!(read(&run.join("logd.pid")), owner);
+    assert!(old.join("filter.done").is_file() && old.join("detail.done").is_file());
+    assert_eq!(read(&logs.join("spool/c000001-9999/fault-context.txt")), "previous generation\n");
+    assert!(!fault.exists());
+
+    for (ring, pipe) in writers.iter_mut().enumerate() {
+        pipe.write_all(&record(31 + ring as u32, now())).unwrap();
+    }
+    await_condition(|| includes(&new, 31), &mut supervisor);
+    for name in ["events.txt", "detail.txt"] {
+        let previous = read(&old.join(name));
+        let next = read(&new.join(name));
+        assert!(!previous.contains("seq=31 ") && !previous.contains("seq=32 "));
+        assert!(!next.contains("seq=21 ") && !next.contains("seq=22 "));
+    }
+    fs::remove_file(run.join("collect.request")).unwrap();
+    fs::write(run.join("stop.request"), b"").unwrap();
+    await_condition(|| !run.join("logd.pid").exists(), &mut supervisor);
+    assert!(supervisor.wait().unwrap().success());
+}
+
+#[test]
 fn service_registers_admits_each_ring_and_drains() {
     if std::env::var_os(CHILD).is_some() {
         assert!(install_signals());
@@ -159,7 +222,7 @@ fn service_registers_admits_each_ring_and_drains() {
         }
         std::process::exit(run(&args));
     }
-    for (index, signal) in [None, Some("-TERM"), Some("-INT")].into_iter().enumerate() {
+    for (index, signal) in [None, Some("-TERM"), Some("-INT"), None].into_iter().enumerate() {
         let fixture = Fixture::new(&format!("service{index}"));
         let root = &fixture.0;
         let logs = root.join("data/nemesis/danpung-log");
@@ -177,7 +240,7 @@ fn service_registers_admits_each_ring_and_drains() {
             )
             .unwrap();
         }
-        if index == 1 {
+        if index == 1 || index == 3 {
             fs::create_dir_all(&logs).unwrap();
             fs::write(logs.join("session"), "1").unwrap();
         } else {
@@ -205,10 +268,11 @@ fn service_registers_admits_each_ring_and_drains() {
             &mut child,
         );
         assert!(read(&logs.join("run/logd.pid")).starts_with(&format!("{} ", child.id())));
-        assert_eq!(regular(&control.join("aaraw.on")), index == 1);
+        // 0/2 are ordinary background recordings; 1/3 are manual, dev/release.
+        assert_eq!(regular(&control.join("aaraw.on")), index == 1 || index == 3);
         if index == 1 {
             fs::remove_file(control.join("dev.mode")).unwrap();
-            await_condition(|| !control.join("aaraw.on").exists(), &mut child);
+            assert!(regular(&control.join("aaraw.on")));
         }
         assert!(regular(&logs.join("run/ddetailf.pid")));
         for key in IAP2 {

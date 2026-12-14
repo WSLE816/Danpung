@@ -66,27 +66,29 @@ class NativeContract(unittest.TestCase):
     def test_settings_surface_supports_r4_23_19_and_rejects_drift(self):
         doc_r3 = copy.deepcopy(schema())
         contract.validate_settings(doc_r3["settings"])
-        # 0.9.7-r4: cp_vehicle은 은퇴 표로 옮겨 공개 23·은퇴 19·정리 대상 43을 유지한다.
+        # cp_vehicle은 은퇴 상태를 유지하고 무선 안정화는 일반 설정으로 저장한다.
         settings = doc_r3["settings"]
+        self.assertEqual(settings["public"]["cp_stability"], "persist.danpung.cp.stab")
+        self.assertEqual(settings["defaults"]["cp_stability"], "on")
         self.assertNotIn("cp_vehicle", settings["public"])
         self.assertNotIn("cp_vehicle", settings["defaults"])
         self.assertEqual(settings["retired"]["cp_vehicle"], "persist.danpung.cp.vehicle")
         self.assertEqual((settings["defaults"]["cp_climate"], settings["defaults"]["cp_theme"]), ("off", "off"))
         bad_missing = copy.deepcopy(doc_r3)
         bad_missing["settings"]["retired"].pop("detail_log")
-        with self.assertRaisesRegex(ValueError, "23/19/43"):
+        with self.assertRaisesRegex(ValueError, "24/19/44"):
             contract.validate_settings(bad_missing["settings"])
         bad_unretired = copy.deepcopy(doc_r3)
         bad_unretired["settings"]["public"]["cp_vehicle"] = bad_unretired["settings"]["retired"].pop("cp_vehicle")
         bad_unretired["settings"]["defaults"]["cp_vehicle"] = "on"
-        with self.assertRaisesRegex(ValueError, "23/19/43"):
+        with self.assertRaisesRegex(ValueError, "24/19/44"):
             contract.validate_settings(bad_unretired["settings"])
         bad_wrong_key = copy.deepcopy(doc_r3)
         bad_wrong_key["settings"]["public"]["detail_log"] = bad_wrong_key["settings"]["retired"].pop("detail_log")
         bad_wrong_key["settings"]["defaults"]["detail_log"] = "off"
         bad_wrong_key["settings"]["retired"]["log"] = bad_wrong_key["settings"]["public"].pop("log")
         bad_wrong_key["settings"]["defaults"].pop("log")
-        with self.assertRaisesRegex(ValueError, "23/19/43"):
+        with self.assertRaisesRegex(ValueError, "24/19/44"):
             contract.validate_settings(bad_wrong_key["settings"])
 
     def test_contract_rejects_existing_client_op_drift(self):
@@ -571,13 +573,13 @@ class DCoreBuildLabel(unittest.TestCase):
         finally:
             sys.path.remove(str(ROOT / "toolchain/chain"))
         self.assertEqual(d_build.PRODUCT_NAMES, ("libDLanes.so", "libDCarPlay.so", "libDAA.so", "bin/DCore"))
-        self.assertEqual(d_build.DEFAULT_WAVE, "097r6")
-        self.assertEqual(d_build.BUILD_VERSION, "0.9.7-r6")
-        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_097r6")
-        # 정식 검증 명령의 릴리스 식별자(--wave danpung-0.9.7-r6)는 같은 DCore 배지로 접힌다.
-        self.assertEqual(d_build.wave_label("danpung-0.9.7-r6"), "097r6")
-        self.assertEqual(d_build.dcore_metadata("danpung-0.9.7-r6"), d_build.dcore_metadata())
-        self.assertEqual(d_build.wave_label("097r6"), "097r6")
+        self.assertEqual(d_build.DEFAULT_WAVE, "098r11")
+        self.assertEqual(d_build.BUILD_VERSION, "0.9.8-r11")
+        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_098r11")
+        # 정식 검증 명령의 릴리스 식별자(--wave danpung-0.9.8-r11)는 같은 DCore 배지로 접힌다.
+        self.assertEqual(d_build.wave_label("danpung-0.9.8-r11"), "098r11")
+        self.assertEqual(d_build.dcore_metadata("danpung-0.9.8-r11"), d_build.dcore_metadata())
+        self.assertEqual(d_build.wave_label("098r11"), "098r11")
         with self.assertRaises(ValueError):
             d_build.dcore_metadata("danpung-0.9.7")
         self.assertEqual(d_build.dcore_metadata("w1a"), "-Cmetadata=danpung_dcore_w1a")

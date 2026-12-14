@@ -113,7 +113,7 @@ def prepare_guest(scratch, fixture, imports, assembler, lld):
             "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
             "-fno-sanitize=all", "-fPIC", "-nostdinc", "-c", SOURCE / (name + ".c"),
             "-o", work / obj)
-    objects = [work / (name + ".o") for name in ("host", "lanes", "carplay", "aa", "cpcore")]
+    objects = [work / (name + ".o") for name in ("host", "lanes", "carplay", "aa", "cpcore", "tbt")]
     for obj in objects:
         compile_c(obj.stem, obj.name)
     ld = [lld, *(["-flavor", "gnu"] if lld.stem == "rust-lld" else []),
@@ -189,6 +189,18 @@ def verify(scratch, fixture, products, imports, assembler, lld, qemu):
     marker.touch()
     guest("DCarPlayBridge-marker", 0)
     marker.unlink()
+    # The marker, fuses and UDS live only in this disposable guest and its network namespace.
+    dev = marker.with_name("dev.mode")
+    for bridge, fuse in (("DAaBridge", "DAA.off"), ("DCarPlayBridge", "DCarPlay.off")):
+        guest(bridge + "-tbt", 0)
+        for name in ("D.off", "D.off.safemode", "DCore.off", "DClimate.off", "DTbt.off", fuse):
+            stop = marker.with_name(name)
+            stop.touch()
+            guest(bridge + "-tbt-off", 0)
+            stop.unlink()
+        dev.touch()
+        guest(bridge + "-tbt", 0)
+        dev.unlink()
     for mode in ("nms1", "nms8", "absent", "register-error", "deferred"):
         guest("DAaBridge-" + mode, 0)
     compile_c("aa", "aa-fixture.o", "-DDAA_FIXTURE", "-mthumb")

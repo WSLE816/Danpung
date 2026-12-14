@@ -22,8 +22,8 @@
     "src/kr-livepatch/native-porter/src/aa_fingerprints.rs": "7e1e716d16ed75bf80489ab25489ff3f521bb10690dfc2b37fa7ffe5c1b1f91e",
     "src/kr-livepatch/native-porter/src/aa_receiver.rs": "03747cd1d9709ec28e5417dad9e936d865781c0df01e8d355b4e44fffed41f01",
     "src/kr-livepatch/native-porter/src/cp_elf.rs": "78fae329d1f7319856a5ee34caf7f2eae133657ae248d9fcf2cd0e68cbbc0a01",
-    "src/kr-livepatch/native-porter/src/cp_fingerprints.rs": "09ba459fc58f6d31a09acf68518b195a2509a54227f16a17a6ad888ee35b7cbe",
-    "src/kr-livepatch/native-porter/src/cp_projection.rs": "41a4a97ff7383cdd1727485e137f5ac3505af338d0ef6e4612e4e11bbc16f896",
+    "src/kr-livepatch/native-porter/src/cp_fingerprints.rs": "a136ae37f25901f11825429dd9e0acbf2e1fc107fac4b68e313568dab3c53832",
+    "src/kr-livepatch/native-porter/src/cp_projection.rs": "6c73655e7da620c67c9bd0381ae9b68d3597c93158241df561026a428373d31b",
     "src/kr-livepatch/native-porter/src/fragment_elf.rs": "a6925ee65a4fbe65c79d77139759593e330546e9c0084b5ad221bddf2a6cdd5f",
     "src/kr-livepatch/native-porter/src/main.rs": "ba70ee892212ed1767d28e4e2fbd190116771cfe81eb8b891bc8a7ea3ce125ed",
     "src/kr-livepatch/native/assembly_slots.rs": "224b3456756fac3cd25a4b9c785a30e4f0bed1cb5bf2a63e92690820c2e4c72e",
@@ -41,5 +41,5 @@
     "tools/build_cp_fingerprints.py": "42f5914355111caac301f53aacd1f933558481b7b55dba6d9da254b8a311a1d0",
     "tools/native_asm.py": "a792f51c9aa5d9c53310f7e419f5f2700c3d2f59c58dd22e92a4250738dd93a4"
   },
-  "template_sha256": "01765d93eec0710cf096b99e7ba1a654a2f858a66d46f54403874bda4c165057"
+  "template_sha256": "cc27b6c338d39e98bbe627b851d4fa5cd681bd4871093a9e766842d70aca2a1d"
 }

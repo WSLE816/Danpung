@@ -57,7 +57,6 @@ fn all_dcc4_writes_match_oem_arguments_and_reject_stale_requests() {
         (9, 44, Call::new(M::SetFrontClimateControl, &[29, 15])),
         (10, 44, Call::new(M::SetFrontClimateControl, &[29, 17])),
         (11, 1, Call::new(M::SetVrClimateStatus, &[9, 0, 0])),
-        (12, 0, Call::new(M::SetVrClimateStatus, &[8, 1, 0])),
         (13, 0, Call::new(M::SetVrClimateStatus, &[10, 1, 0])),
         (14, 0, Call::new(M::SetVrClimateStatus, &[11, 1, 0])),
         (15, 1, Call::new(M::SetVrClimateStatus, &[6, 2, 0])),
@@ -118,6 +117,33 @@ fn all_dcc4_writes_match_oem_arguments_and_reject_stale_requests() {
         .probes()
         .iter()
         .all(|c| !c.method.is_write() && core.supports(c.method)));
+}
+
+#[test]
+fn aa_and_cp_auto_uses_known_matching_state_and_reads_back() {
+    let mut core = ready();
+    let op = ops::AUTO_TOGGLE;
+    for role in [Aa, Cp] {
+        for current in [0, 1] {
+            status(&mut core, AUTO, current as f32);
+            assert_eq!(core.words(1)[w::AUTO], current);
+            let cmd = core.plan(role, op, current, 1).unwrap();
+            assert_eq!(
+                cmd.call,
+                Call::new(M::SetVrClimateStatus, &[AUTO, 1 - current, 0])
+            );
+            assert_eq!(cmd.field, w::AUTO);
+            assert_eq!(cmd.goal, 1 - current);
+            assert_eq!(cmd.readback, vec![Call::status(AUTO)]);
+            assert!(core.plan(role, op, 1 - current, 1).is_err());
+            assert!(core.plan(role, op, current, 0).is_err());
+            assert!(core.plan(role, op, -1, 1).is_err());
+        }
+        status(&mut core, AUTO, 2.0);
+        assert_eq!(core.words(1)[w::AUTO], -1);
+        assert!(core.plan(role, op, 0, 1).is_err());
+        assert!(core.plan(role, op, 1, 1).is_err());
+    }
 }
 
 #[test]

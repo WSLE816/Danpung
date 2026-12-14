@@ -2,6 +2,7 @@
 //! 차량 로그의 숫자 진단·개인정보 마스킹·세그먼트 회전 및 구독 태그 명세.
 
 mod basic;
+mod cp_probe;
 mod detail;
 mod glob;
 mod records;
@@ -14,6 +15,9 @@ pub(crate) use records::{climate_probe, media_ring_row, producer as record_produ
 pub(crate) use shared::{stamp_shape as valid_stamp, mirrored_diagnostic, numeric_diagnostic};
 pub use detail::DetailFilter;
 pub(crate) use detail::{export_line, high_signal};
+pub(crate) use detail::{
+    cache_finished_detail, closed_detail_cache, revoke_detail_cache, DetailExport, DETAIL_CACHE_DIR,
+};
 #[cfg(test)]
 pub(crate) use detail::export_line_oracle;
 

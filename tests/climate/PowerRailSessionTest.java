@@ -17,6 +17,7 @@ import static kr.danpung.SmartSeatSessionTest.hex;
 /** 실제 서비스 선언·그룹·구독·SET 및 DAaBridge(DCL1) 경유 DCC4 왕복 검사. */
 public final class PowerRailSessionTest {
     static final String PROP = "08908a80a901120412020104";
+    static final String AUTO = "088a8a80a901120412020104";
     static void need(boolean v, String why) { if (!v) throw new AssertionError(why); }
     static int number(byte[] b, int[] pos) {
         int v=0;
@@ -41,38 +42,39 @@ public final class PowerRailSessionTest {
         return ret;
     }
     static Object one(byte[] b,int tag) { List<Object> v=fields(b,tag); need(v.size()==1,"field "+tag);return v.get(0); }
-    static int power(byte[] group,int side,int ordinal) {
+    static void checkHidden(byte[] group) {
         need((Integer)one(group,1)==1,"PRIMARY");
-        int found=0,flag=-1;int[] count=new int[3];
         for (Object x:fields(group,2)) {
-            byte[] ctl=(byte[])x;
-            int rail=(Integer)one(ctl,6); ++count[rail];
-            byte[] prop=(byte[])one((byte[])one(ctl,1),1);
-            if ((Integer)one(prop,1)!=354419984) continue;
-            need(Arrays.equals(prop,hex(PROP)) && rail==side && count[rail]==ordinal,"power property/seat/rail/order");
-            flag=(Integer)one(ctl,4);found++;
+            byte[] prop=(byte[])one((byte[])one((byte[])x,1),1);
+            int id=(Integer)one(prop,1);
+            need(id!=354419984 && id!=354419978,"POWER and AUTO have no standalone widget");
         }
-        need(found==(ordinal==0?0:1),"power count");
-        return flag;
     }
-    static void group(DanpungCarControl s,int flag) throws Exception {
-        long deadline=System.nanoTime()+4000000000L;
-        do {
-            synchronized(s.sent) {
-                for (byte[] p:s.sent) if(p.length>=2 && p[0]==(byte)128 && p[1]==7 &&
-                        power((byte[])one(Arrays.copyOfRange(p,2,p.length),1),2,1)==flag) return;
-            }
-            Thread.sleep(10);
-        } while(System.nanoTime()<deadline);
-        throw new AssertionError("missing 0x8007 power="+flag);
+    static void checkService(DanpungCarControl svc,boolean hasFan) {
+        byte[] entry=(byte[])one(hex(svc.getServiceName().substring(6)),1);
+        need((Integer)one(entry,1)==13,"channel 13");
+        byte[] desc=(byte[])one(entry,15);
+        checkHidden((byte[])one((byte[])one(desc,2),3));
+        int power=0;
+        for (Object x:fields(desc,1)) {
+            byte[] cfg=(byte[])x;
+            if ((Integer)one(cfg,1)!=354419984) continue;
+            need((Integer)one(cfg,3)==(hasFan?3:1),"POWER write access requires FAN_SPEED");
+            power++;
+        }
+        need(power==1,"one POWER property per nonempty layout");
     }
-    static String event(int level) {return "80050a0c"+PROP+(level<0?"1802":"1202180"+level+"1801");}
-    static void set(DanpungCarControl s,int value) {
-        s.onMessage(hex("80010a0c"+PROP+"1202180"+value));
+    static String event(String prop,int level) {return "80050a0c"+prop+(level<0?"1802":"1202180"+level+"1801");}
+    static void set(DanpungCarControl s,String prop,int value,boolean success) throws Exception {
+        s.sent.clear();
+        s.onMessage(hex("80010a0c"+prop+"1202180"+value));
+        await(s,"80020a0c"+prop+(success?"1000":"10e6ffffffffffffffff01"));
     }
     public static void run(final int[] initial) throws Exception {
+        SmartSeatSessionTest.installWindowsRename();
         final int fan=DanpungAaClimateClient.FAN, ops=DanpungAaClimateClient.OPERABLE, bit=1<<19;
-        final int[] state=initial.clone(), writes={0}; final boolean[] live={false};
+        final int auto=DanpungAaClimateClient.AUTO, policy=DanpungAaClimateClient.CAN_WRITE;
+        final int[] state=initial.clone(), writes={0}, autoWrites={0}; final boolean[] live={false};
         File old=DanpungCarControl.layoutFile, layout=File.createTempFile("aa-power",".txt");
         Activity act=new Activity(); String active=SystemProperties.get(DanpungCarControl.KEY);
         Constructor<GalReceiver> ctor=GalReceiver.class.getDeclaredConstructor();ctor.setAccessible(true);
@@ -86,7 +88,10 @@ public final class PowerRailSessionTest {
                 public int[] reply(int op,int expected) {
                     synchronized(state) {
                         if (!live[0]) return null; // 데몬 무응답: status 3(WHY 12), 쓰기 재전송 없음
-                        if(op!=0) {
+                        if(op==12) {
+                            need(expected==state[auto] && (expected==0 || expected==1),"op12 comparison");
+                            state[auto]=1-expected; autoWrites[0]++;
+                        } else if(op!=0) {
                             need(op==19 && expected==state[fan] && (state[ops]&bit)!=0,"op19 comparison");
                             state[fan]=expected==0?8:0; writes[0]++;
                         }
@@ -97,40 +102,67 @@ public final class PowerRailSessionTest {
             });
             String[] layouts={"1","2","3","4","5","6","7","v2:compact:-:POWER","v2:stepper:AC,POWER,FAN_DIR:-",
                 "v2:stepper:-:POWER,AC","v2:compact:-:FAN_SPEED,POWER,AC","v2:stepper:-:AC,POWER",
-                "v2:compact:POWER,SMART_SEAT_DRV:FAN_SPEED","v2:stepper:AC,POWER:-","v2:stepper:AC:-","v2:stepper:POWER:-"};
-            int[] sides={2,2,2,2,0,1,1,1,2,1,1,1,2,2,0,2}, places={7,6,8,6,0,6,7,1,2,1,2,2,1,2,0,1};
+                "v2:compact:POWER,SMART_SEAT_DRV:FAN_SPEED","v2:stepper:AC,POWER:-","v2:stepper:AC:-","v2:stepper:POWER:-",
+                "v2:compact:AC:POWER","v2:compact:FAN_SPEED:-"};
             for(int i=0;i<layouts.length;i++) {
                 Files.write(layout.toPath(),layouts[i].getBytes(StandardCharsets.US_ASCII));
+                VendorExtensionBase.registered=null;
                 DanpungCarControl.start(receiver,i+1,act);
                 DanpungCarControl svc=(DanpungCarControl)VendorExtensionBase.registered;
-                need(svc!=null,"endpoint registered");
-                byte[] entry=(byte[])one(hex(svc.getServiceName().substring(6)),1);
-                need((Integer)one(entry,1)==13,"channel 13");
-                byte[] top=(byte[])one((byte[])one(entry,15),2);
-                int flag=power((byte[])one(top,3),sides[i],places[i]);
-                if(i==layouts.length-1) {
-                    need(flag==0,"no seed must not promise a writable power control");
+                int[] spec=DanpungCcProto.parseLayout(layouts[i]);
+                if(DanpungCcProto.isEmptyLayout(spec)) {
+                    need(svc==null,"POWER-only layout has no endpoint");
+                    continue;
+                }
+                need(svc!=null,"endpoint registered " + layouts[i]);
+                checkService(svc,DanpungCcProto.hasPair(spec,2));
+                if(i==layouts.length-2) {
+                    synchronized(state){state[fan]=1;state[ops]|=bit;live[0]=true;}
                     svc.onChannelOpened();
-                    synchronized(state){state[fan]=0;state[ops]|=bit;live[0]=true;}
-                    group(svc,1);
+                    svc.onMessage(hex("80030a0c"+PROP));await(svc,event(PROP,1));
+                    set(svc,PROP,0,false);
+                    need(writes[0]==0,"POWER stays read-only without a fan");
                     synchronized(state){live[0]=false;}
-                    svc.onMessage(hex("80030a0c"+PROP));await(svc,event(-1));group(svc,0);
-                    svc.sent.clear();synchronized(state){live[0]=true;}
-                    await(svc,event(0));group(svc,1);
-                    for(int goal:new int[]{1,1,0,0}) {
-                        svc.sent.clear();set(svc,goal);await(svc,"80020a0c"+PROP+"1000");
-                    }
+                }
+                if(i==layouts.length-1) {
+                    svc.onChannelOpened();
+                    svc.onMessage(hex("80030a0c"+PROP));await(svc,event(PROP,-1));
+                    svc.sent.clear();
+                    synchronized(state){state[fan]=0;state[ops]|=bit;live[0]=true;}
+                    await(svc,event(PROP,0));
+                    set(svc,PROP,2,false);
+                    for(int goal:new int[]{1,1,0,0}) set(svc,PROP,goal,true);
                     need(writes[0]==2 && state[fan]==0,"idempotent OFF→ON→OFF→OFF never re-wakes fan");
                     svc.sent.clear();
                     synchronized(state){state[fan]=1;state[ops]&=~bit;}
-                    await(svc,event(1));group(svc,0);
-                    set(svc,0);await(svc,"80020a0c"+PROP+"10e6ffffffffffffffff01");
+                    await(svc,event(PROP,1));
+                    set(svc,PROP,0,false);
                     need(writes[0]==2,"read-only actuator untouched");
                     svc.sent.clear();
                     synchronized(state){state[fan]=-1;}
-                    await(svc,event(-1));
-                    synchronized(state){state[fan]=8;state[ops]|=bit;}
-                    await(svc,event(1));group(svc,1);
+                    await(svc,event(PROP,-1));
+                    set(svc,PROP,1,false);
+                    synchronized(state){state[fan]=8;state[ops]|=bit;state[auto]=-1;}
+                    await(svc,event(PROP,1));
+                    svc.onMessage(hex("80030a0c"+AUTO));await(svc,event(AUTO,-1));
+                    set(svc,AUTO,1,false);
+                    need(writes[0]==2 && autoWrites[0]==0,"unknown POWER and AUTO never toggle");
+                    synchronized(state){state[auto]=0;}
+                    await(svc,event(AUTO,0));
+                    set(svc,AUTO,2,false);
+                    for(int goal:new int[]{1,1,0,0}) set(svc,AUTO,goal,true);
+                    need(autoWrites[0]==2 && state[auto]==0,"idempotent AUTO via compact fan");
+                    svc.sent.clear();
+                    synchronized(state){state[auto]=1;state[policy]=0;}
+                    await(svc,event(AUTO,1));
+                    // A live policy change must disable the fan without introducing hidden controls in 0x8007.
+                    StringBuilder disabled=new StringBuilder();
+                    for(byte b:DanpungCcProto.groupUpdate(spec,0,0)) disabled.append(String.format("%02x",b&255));
+                    await(svc,disabled.toString());
+                    set(svc,AUTO,0,false);
+                    set(svc,PROP,0,false);
+                    need(writes[0]==2 && autoWrites[0]==2,"read-only policy prevents both writes");
+                    synchronized(state){state[policy]=initial[policy];}
                 }
                 DanpungCarControl.stop(receiver);
             }
@@ -138,12 +170,10 @@ public final class PowerRailSessionTest {
             synchronized(state){state[fan]=0;}
             DanpungCarControl.start(receiver,layouts.length+1,act);
             DanpungCarControl next=(DanpungCarControl)VendorExtensionBase.registered;
-            byte[] service=(byte[])one(hex(next.getServiceName().substring(6)),1);
-            byte[] top=(byte[])one((byte[])one(service,15),2);
-            need(power((byte[])one(top,3),2,1)==1,"confirmed OFF enables power in the initial declaration");
-            next.onChannelOpened();next.onMessage(hex("80030a0c"+PROP));await(next,event(0));
-            need(writes[0]==2,"a fresh AA session must not replay the former SET");
-            System.out.println("ok   AA POWER: 7 presets, both rail orders, DCL1 op19, read-only, unknown, OFF and fresh session");
+            checkService(next,true);
+            next.onChannelOpened();next.onMessage(hex("80030a0c"+PROP));await(next,event(PROP,0));
+            need(writes[0]==2 && autoWrites[0]==2,"a fresh AA session must not replay the former SET");
+            System.out.println("ok   AA fan companions: 7 presets, no PRIMARY widgets, DCL1 op12/19, read-only, unknown, OFF and fresh session");
         } finally {
             DanpungCarControl.stop(receiver);DanpungCarControl.paused(act);SystemProperties.set(DanpungCarControl.KEY,active);
             DanpungCarControl.layoutFile=old;Files.deleteIfExists(layout.toPath());

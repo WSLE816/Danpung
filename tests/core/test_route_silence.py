@@ -14,6 +14,7 @@ import unittest
 import zipfile
 
 from tests.core.candidate_artifacts import restore_delta, verified_image
+from tools.package_format import read_fast_delta
 from tests.core.test_dipo_owner import STUBS, TEST_MAIN_JAVA, OWNER_SRC, DELETE_SRC, ROOT
 from tests.core.test_cp_lifecycle_history import (
     _chain_matches_archive,
@@ -346,7 +347,8 @@ def compile_fixture(tmp, extra=(), screen_adapter=None):
     fixtures = ROOT / "tests/lanes/stubs"
     src.extend(p for p in fixtures.rglob("*.java") if p.relative_to(fixtures).as_posix() not in stubs)
     src.extend(p for p in (ROOT / "src/kr-lanes").glob("*.java") if p.stem not in excluded)
-    src += [OWNER_SRC, DELETE_SRC, Path(__file__).with_name("RouteSilence.java")]
+    src += [OWNER_SRC, DELETE_SRC, Path(__file__).with_name("RouteSilence.java"),
+            ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java"]
     src.extend(extra)
     out = tmp / "classes"
     compile_java(src, out)
@@ -422,7 +424,7 @@ class RouteSilenceTest(unittest.TestCase):
                     self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                         if stock_odex is not None:
                             dex_bytes = restore_delta(stock_odex, lpd_bytes)
@@ -489,7 +491,7 @@ class RouteSilenceTest(unittest.TestCase):
                     self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                         if stock_odex is not None:
                             dex_bytes = restore_delta(stock_odex, lpd_bytes)
@@ -560,7 +562,7 @@ class RouteSilenceTest(unittest.TestCase):
                     self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                         if stock_odex is not None:
                             verify_dex(restore_delta(stock_odex, lpd_bytes))
@@ -626,7 +628,7 @@ class RouteSilenceTest(unittest.TestCase):
                     self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
                     reconstructed = 0
                     for lpd_name in lpd_names:
-                        lpd_bytes = inner.read(lpd_name)
+                        lpd_bytes = read_fast_delta(inner, lpd_name)
                         stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                         if stock_odex is not None:
                             verify_dex(restore_delta(stock_odex, lpd_bytes))
@@ -727,7 +729,7 @@ class RouteSilenceTest(unittest.TestCase):
                     else:
                         reconstructed = 0
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
@@ -923,7 +925,7 @@ class RouteSilenceTest(unittest.TestCase):
                     else:
                         reconstructed = 0
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
@@ -1022,7 +1024,7 @@ class RouteSilenceTest(unittest.TestCase):
                     else:
                         reconstructed = 0
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
@@ -1133,7 +1135,7 @@ class RouteSilenceTest(unittest.TestCase):
                             failures.append("Candidate archive lacks HKMC_DiPO delta or LPD")
                             continue
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex(app, lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_route_dex(restore_delta(stock_odex, lpd_bytes), lpd_name, required=(app == "HKMC_DiPO"))
@@ -1236,7 +1238,7 @@ class RouteSilenceTest(unittest.TestCase):
                     else:
                         reconstructed = 0
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
@@ -1360,7 +1362,7 @@ class RouteSilenceTest(unittest.TestCase):
                     else:
                         reconstructed = 0
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
@@ -1463,7 +1465,7 @@ class RouteSilenceTest(unittest.TestCase):
                     else:
                         reconstructed = 0
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
@@ -1595,7 +1597,7 @@ class RouteSilenceTest(unittest.TestCase):
                     else:
                         reconstructed = 0
                         for lpd_name in lpd_names:
-                            lpd_bytes = inner.read(lpd_name)
+                            lpd_bytes = read_fast_delta(inner, lpd_name)
                             stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
                             if stock_odex is not None:
                                 verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
@@ -1760,8 +1762,13 @@ class RouteSilenceTest(unittest.TestCase):
                 self.assertEqual(report["matched_registrations"][name], local)
                 self.assertCountEqual(report["unmatched_absent_owners"][name], set(rows) - set(local))
 
+        native_tbt = dv._PRIMARY_TBT_ROW in libraries.get("libDCarPlay.so", ())
         for app, specs in dv.jni_specs_by_app(elfs).items():
             with self.subTest(app=app):
+                has_lanes = app != "Iap2ServerApp" or not native_tbt
+                self.assertEqual("libDLanes.so" in specs, has_lanes)
+                if not has_lanes:
+                    self.assertEqual(set(specs), {"libDCarPlay.so"})
                 expected = sum(len(libraries[name]) for name in specs)
                 local_cp = {"HKMC_DiPO": "Lkr/danpung/dnative/DCarPlayBridge;",
                             "Iap2ServerApp": "Lkr/danpung/dnative/DIap2Bridge;"}.get(app)
@@ -1773,7 +1780,11 @@ class RouteSilenceTest(unittest.TestCase):
                 for delta_name in deltas:
                     self.assertIn(delta_name, members)
                     delta = members[delta_name].decode("utf-8")
-                    self.assertIsNotNone(_delta_new_class_block(delta, codec))
+                    if has_lanes:
+                        self.assertIsNotNone(_delta_new_class_block(delta, codec))
+                    else:
+                        self.assertNotIn("dnative/DLanes", delta)
+                        self.assertNotIn("libDLanes.so", delta)
                     for soname, elf in specs.items():
                         for owner, name, proto in dv.read_dpjni_table(elf, soname):
                             if soname == "libDCarPlay.so" and owner != local_cp:
@@ -1785,6 +1796,8 @@ class RouteSilenceTest(unittest.TestCase):
                 if deltas:
                     from .test_cp33_dclimate_rail import archive_dex
                     for model, data in archive_dex(archive, members, app):
+                        if not has_lanes:
+                            self.assertNotIn(b"DLanes", data, f"{model}/{app}")
                         report = dv.verify_jni_bindings(data, specs)
                         self.assertEqual(report["registrations"], expected, f"{model}/{app}")
                         check_report(report, specs, local_cp)
@@ -1792,12 +1805,15 @@ class RouteSilenceTest(unittest.TestCase):
                 patches = [n for n in members if n.startswith(f"patches/{app}.") and n.endswith(".lpd")]
                 self.assertTrue(patches, f"{app}: 차선 DEX 델타 누락")
                 for patch in patches:
-                    data = members[patch]
+                    data = read_fast_delta(members, patch)
                     stock = _find_matching_stock_odex(app, data[8:24])
                     self.assertIsNotNone(stock, f"{patch}: 대응 순정 ODEX 필요")
                     dex = restore_delta(stock, data)
                     classes = verified_image(dex).classes
-                    self.assertIn(codec, {re.sub(r"\$nms[1-8];$", ";", cls) for cls in classes})
+                    if has_lanes:
+                        self.assertIn(codec, {re.sub(r"\$nms[1-8];$", ";", cls) for cls in classes})
+                    else:
+                        self.assertNotIn(b"DLanes", dex, patch)
                     self.assertEqual(stock[:4], b"dey\n", patch)
                     dex_offset, dex_length = struct.unpack_from("<II", stock, 8)
                     stock_dex = stock[dex_offset:dex_offset + dex_length]

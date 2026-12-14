@@ -63,7 +63,7 @@ impl Drop for Scratch {
     }
 }
 
-pub fn install(dex: &[u8], output: &Path) -> Result<(), String> {
+pub fn install(dex: &[u8], output: &Path) -> Result<u128, String> {
     let path = Path::new("/data/local/tmp").join(format!("lp-danpung.{}", std::process::id()));
     fs::DirBuilder::new()
         .mode(0o700)
@@ -93,7 +93,8 @@ pub fn install(dex: &[u8], output: &Path) -> Result<(), String> {
     ]
     .map(|s| format!("/system/framework/{s}.jar"))
     .join(":");
-    let status = Command::new("/system/bin/dexopt")
+    let mut command = Command::new("/system/bin/dexopt");
+    command
         .arg("--preopt")
         .arg(&zip)
         .arg(&optimized)
@@ -104,9 +105,10 @@ pub fn install(dex: &[u8], output: &Path) -> Result<(), String> {
         )
         .env("ANDROID_ROOT", "/system")
         .env("ANDROID_DATA", "/data")
-        .env("BOOTCLASSPATH", boot)
-        .status()
-        .map_err(|e| e.to_string())?;
+        .env("BOOTCLASSPATH", boot);
+    let started = std::time::Instant::now();
+    let status = command.status().map_err(|e| e.to_string())?;
+    let dexopt_ms = started.elapsed().as_millis();
     if !status.success() {
         return Err("dexopt --preopt failed".into());
     }
@@ -115,5 +117,6 @@ pub fn install(dex: &[u8], output: &Path) -> Result<(), String> {
     if !data.starts_with(b"dey\n") {
         return Err("dexopt produced invalid output".into());
     }
-    super::publish(output, &data)
+    super::publish(output, &data)?;
+    Ok(dexopt_ms)
 }

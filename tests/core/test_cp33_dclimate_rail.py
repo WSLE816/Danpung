@@ -1,10 +1,12 @@
 """CP33. 후보의 ARM 데몬 및 복원 DEX로 공조 권한·단절·세션 수명을 재생한다."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import shlex
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -26,7 +28,7 @@ def archive_dex(archive, members, app):
     lpds = sorted(n for n in members if n.startswith(f"patches/{app}.") and n.endswith(".lpd"))
     if lpds:
         for name in lpds:
-            data = members[name]
+            data = fmt.read_fast_delta(members, name)
             stock = _find_matching_stock_odex(app, data[8:24])
             if stock is None:
                 raise AssertionError(f"{name}: 순정 MD5에 일치하는 입력이 필요함")
@@ -127,6 +129,50 @@ def compile_harness(work, sdk):
     return harness, stubs
 
 
+def binder_fixtures(work, sdk, members, stubs):
+    """Test the actual standalone bridge. Only the retired in-app mock uses a host supplement."""
+    from tools.check import run_test
+    binder = ROOT / "src/dp-climate-binder"
+    with zipfile.ZipFile(io.BytesIO(members["dp-manager/DClimateBinder.jar"])) as jar:
+        if jar.namelist() != ["classes.dex"]:
+            raise AssertionError("unexpected standalone climate binder members")
+        dex = jar.read("classes.dex")
+    image = dv.DexImage(dex, verify_header=True)
+    if "Lkr/danpung/dclimate/DClimateBinderMain;" not in image.classes:
+        raise AssertionError("missing standalone DClimateBinderMain")
+    shipped = work / "binder.jar"
+    translate_rail(dex, "DClimateBinder", shipped, roots=("kr/danpung/dclimate/",))
+    fixture = work / "binder-fixture"
+    # Enjarify omits InnerClasses attributes. Use Java declarations only for
+    # javac and keep that output off the runtime classpath.
+    declarations = work / "binder-compile-api"
+    build.compile_java((binder / "kr").rglob("*.java"), declarations, [stubs, sdk])
+    build.compile_java([ROOT / "tests/core/dclimate/DClimateBinderFixture.java"], fixture, [declarations, stubs, sdk])
+    run_test([fixture, stubs, shipped, sdk], "kr.danpung.dclimate.DClimateBinderFixture", directory=work)
+    # The old mock implements DCB1. Never let it supply the actual owner/client/bridge.
+    hosts = {"DipoBinderPort", "DipoListeners", "DipoOem", "DcbProtocol", "CarApi"}
+    api = work / "compile-api"
+    legacy = work / "binder-mock.jar"
+    with zipfile.ZipFile(legacy, "w") as out:
+        for path in sorted((api / "kr/danpung/cpc").glob("*.class")):
+            if path.stem.split("$")[0] in hosts:
+                out.write(path, path.relative_to(api).as_posix())
+    return legacy
+
+
+def check_climate_hello(data):
+    from tools.d_native import contract
+    image = dv.DexImage(data, verify_header=True)
+    client = image.classes["Lkr/danpung/cpc/DCoreClimateClient;"]
+    method = client.methods["serve", "(IJ)V"]
+    pos = method.code_off
+    end = pos + 16 + 2 * struct.unpack_from("<I", data, pos + 12)[0]
+    version = contract.BUILD_VERSION.encode("ascii")
+    expected = hashlib.sha256(version + contract.SCHEMA.read_bytes()).digest()[:8][::-1]
+    if not pos or expected not in data[pos + 16:end]:
+        raise AssertionError("restored DiPO HELLO does not match the DCore build")
+
+
 class ClimateRailHistory(unittest.TestCase):
     def test_cp33_dclimate_rail_integrity(self):
         archive = os.getenv("DANPUNG_CP_TEST_ARCHIVE")
@@ -139,7 +185,7 @@ class ClimateRailHistory(unittest.TestCase):
                      for name, part in sections.items()
                      if name.startswith("file.") and part.get("target", "").startswith("/system/lib/libD")}
         missing = sorted(({*LIBS.values(), "libDLanes.so"} - libraries.keys())
-                         | ({"bin/DCore", "dp-manager/climate.sh",
+                         | ({"bin/DCore", "dp-manager/climate.sh", "dp-manager/DClimateBinder.jar",
                              "dp-manager/control.sh",
                              "scripts/preun.sh"} - members.keys()))
         self.assertFalse(missing, f"CP33 출고 멤버 누락 {missing}")
@@ -188,11 +234,14 @@ class ClimateRailHistory(unittest.TestCase):
 
             from tools.check import run_test
             harness, stubs = compile_harness(work, sdk)
+            legacy = binder_fixtures(work, sdk, members, stubs)
             jars = {app: {} for app in LIBS}
             for app, lib in LIBS.items():
                 specs = {name: libraries[name] for name in ("libDLanes.so", lib)}
                 for i, (label, data) in enumerate(archive_dex(archive, members, app)):
                     with self.subTest(app=app, restored=label):
+                        if app == "HKMC_DiPO":
+                            check_climate_hello(data)
                         registration = dv.verify_jni_bindings(data, specs)
                         owner = ("Lkr/danpung/dnative/DCarPlayBridge;" if app == "HKMC_DiPO"
                                  else "Lkr/danpung/dnative/DAaBridge;")
@@ -217,6 +266,6 @@ class ClimateRailHistory(unittest.TestCase):
                     paths = [harness, stubs, dipo[a], gpm[b], Path(sdk).resolve()]
                     if theme_setting:
                         run_test(paths, "kr.danpung.cpc.CarPlayPolicyTest", ["--layout-only"], work)
-                    run_test(paths, "kr.danpung.cpc.DipoBinderPortTest", directory=work)
+                    run_test([*paths, legacy], "kr.danpung.cpc.DipoBinderPortTest", directory=work)
                     run_test([harness, stubs, gpm[b], dipo[a], Path(sdk).resolve()],
                              "kr.danpung.dnative.HostDAaTest", ["--climate-only"], work)

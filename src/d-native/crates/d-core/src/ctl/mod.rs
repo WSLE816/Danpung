@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod actions;
-mod collect;
+pub(crate) use actions::clear_light_test;
+pub(crate) mod collect;
 mod jobs;
 mod livepatch;
 mod pattern;
@@ -16,8 +17,10 @@ pub(crate) use platform::{boot, dev_on, tier, up_raw};
 use platform::{model, number, uptime};
 pub(crate) use settings::{aa_version, install_fast_test_settings, install_settings, with_install_lock};
 pub(crate) use state::segment_has_raw;
-pub(crate) fn install_vehicle() -> (String, &'static str) {
-    (model(), tier())
+pub(crate) fn install_vehicle(product: &str) -> (String, &'static str) {
+    let model = model();
+    let tier = platform::tier_for(product, &model);
+    (model, tier)
 }
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::{
@@ -185,7 +188,7 @@ pub fn run(args: &[String]) -> i32 {
         | "scenario-cancel" | "livepatch-repair" | "dev-from-usb" | "dev-off" | "erase-unsaved"
         | "status" | "stop-for-uninstall" | "cp-theme-retry" | "reconcile"] => (),
         ["pattern", case] if pattern::valid(case) => (),
-        ["livepatch-safe", "on" | "off"] | ["diag", "health" | "integrity"] => (),
+        ["livepatch-safe" | "light-test" | "cp-stability", "on" | "off"] | ["diag", "health" | "integrity"] => (),
         ["scenario", n, step, result, age @ ..]
             if number(n, 1, 40)
                 && number(step, 1, 12)
@@ -267,11 +270,13 @@ pub fn run(args: &[String]) -> i32 {
                 | "erase-unsaved"
                 | "dev-from-usb"
                 | "dev-off"
+                | "light-test"
+                | "cp-stability"
                 | "scenario-arm"
                 | "stop-for-uninstall"
                 | "status"
         )
-        || matches!(words, ["set", "log", _]);
+        || matches!(words, ["set", "log" | "cp_stability", _]);
     let mut lock = if needs_lock {
         match jobs::Lock::take() {
             Ok(l) => Some(l),
@@ -292,7 +297,13 @@ pub fn run(args: &[String]) -> i32 {
     if explicit_job || matches!(action, "collect" | "pattern" | "livepatch-repair" | "stop") {
         return jobs::launch(lock.take().unwrap(), words);
     }
+    if matches!(action, "dev-off" | "defaults" | "stop-for-uninstall")
+        && actions::clear_light_test().is_err()
+    {
+        return refuse("주야간 신호 시험을 종료하지 못했습니다.");
+    }
     match action {
+        "light-test" => actions::light_test(words[1] == "on"),
         "sysinfo" => collect::sysinfo(),
         "scenario" | "scenario-arm" | "scenario-end" | "scenario-cancel" => {
             actions::scenario(words)

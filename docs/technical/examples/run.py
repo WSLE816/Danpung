@@ -10,17 +10,14 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from build import SRC, compile_java, domain_sources, jdk
+from build import compile_java, jdk, lane_host_sources
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--public-samples", type=Path, help="open-android-auto 공개 표본의 captures 폴더")
     args = cli.parse_args()
-    android_only = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
-    files = list(domain_sources())
-    files.extend(p for p in (SRC / "kr-lanes").glob("*.java") if p.stem not in android_only)
-    files.extend((ROOT / "tests/lanes").rglob("*.java"))
+    files = lane_host_sources()
     files.append(HERE / "PacketWalkthrough.java")
     with tempfile.TemporaryDirectory() as temporary:
         out = Path(temporary) / "classes"

@@ -23,6 +23,9 @@ type Snapshot = (u64, Words);
 const CALL_TIME: Duration = Duration::from_millis(500);
 const HOLD: Duration = Duration::from_millis(80);
 const EVT_RATE: Duration = Duration::from_millis(100);
+// AA reads every 1 s, CP every 400 ms. Neither an open UDS nor SUB is a keep-awake request.
+const DEMAND_TTL: Duration = Duration::from_millis(1500);
+const RESUME_LIMIT: Duration = Duration::from_millis(200);
 const CONFIRM_GAPS: [u64; 5] = [60, 60, 80, 120, 200];
 const WHY_LOCKED: i32 = dcc4::WHY_FOREGROUND;
 const WHY_UNAVAILABLE: i32 = dcc4::WHY_CAR;
@@ -38,6 +41,8 @@ struct Peer {
     output: Vec<u8>,
     failed: bool,
     subscribed: bool,
+    demand_until: Option<Instant>,
+    resume_read: Option<(u32, Instant)>,
     last: Option<Snapshot>,
 }
 impl Peer {
@@ -52,6 +57,8 @@ impl Peer {
             output: Vec::new(),
             failed: false,
             subscribed: false,
+            demand_until: None,
+            resume_read: None,
             last: None,
         }
     }
@@ -241,6 +248,7 @@ struct Server {
     gate: DrivingSafetyGate,
     queue: WriteConfirmQueue,
     probes: VecDeque<Call>,
+    refreshing_after_idle: bool,
     gate_due: Option<Instant>,
     state_due: Option<Instant>,
     // (마감, DATC 옵션 판독이 미완료일 때만 실행)
@@ -278,6 +286,7 @@ impl Server {
             gate: DrivingSafetyGate::new(),
             queue: WriteConfirmQueue::default(),
             probes: VecDeque::new(),
+            refreshing_after_idle: false,
             gate_due: None,
             state_due: None,
             probe_times: VecDeque::new(),
@@ -400,6 +409,26 @@ impl Server {
         }
         (self.core.caps(), words)
     }
+    fn has_demand(&self, now: Instant) -> bool {
+        self.peers.values().any(|p| {
+            p.proto == Protocol::Dcl1 && p.auth.is_some()
+                && p.demand_until.is_some_and(|until| now < until)
+        })
+    }
+
+    // Coalesce all missed option reads. A long-idle client must not relaunch one
+    // probe round per elapsed deadline or receive the old dynamic state as fresh.
+    fn renew_demand(&mut self, fd: RawFd, now: Instant) -> bool {
+        let resume = !self.has_demand(now) && self.state_due.is_some_and(|t| t <= now);
+        self.peers.get_mut(&fd).unwrap().demand_until = Some(now + DEMAND_TTL);
+        if resume {
+            self.refreshing_after_idle = true;
+            self.gate.clear();
+            self.gate_due = Some(now);
+            self.state_due = Some(now);
+        }
+        self.refreshing_after_idle
+    }
     fn reply(&mut self, fd: RawFd, id: u32, why: i32, status_word: i32, now: Instant) {
         let Some((role, _)) = self.peers.get(&fd).and_then(|p| p.auth) else {
             return;
@@ -440,6 +469,7 @@ impl Server {
             self.finish(WHY_UNAVAILABLE, 3, now);
             self.queue = WriteConfirmQueue::default();
             self.probes.clear();
+            self.refreshing_after_idle = false;
             self.probe_times.clear();
             self.listener_probe_due = None;
             self.listener_probe_after = None;
@@ -552,7 +582,16 @@ impl Server {
                         } else if deadline_ms == 0 {
                             self.reply(fd, req_id, dcc4::WHY_EXPIRED, 3, now);
                         } else if dcc4_op == 0 {
-                            self.reply(fd, req_id, dcc4::ANSWERED, 0, now);
+                            if self.peers[&fd].resume_read.is_some() {
+                                // Only one outstanding read is supported while resuming.
+                                self.reply(fd, req_id, dcc4::WHY_BUSY, 3, now);
+                            } else if self.renew_demand(fd, now) {
+                                let budget = Duration::from_millis(u64::from(deadline_ms) / 2);
+                                self.peers.get_mut(&fd).unwrap().resume_read =
+                                    Some((req_id, now + RESUME_LIMIT.min(budget)));
+                            } else {
+                                self.reply(fd, req_id, dcc4::ANSWERED, 0, now);
+                            }
                         } else if self.queue.request.is_some()
                             || self.queue.confirm.is_some()
                             || self.queue.flight.as_ref().is_some_and(|f| {
@@ -564,6 +603,7 @@ impl Server {
                         {
                             self.reply(fd, req_id, dcc4::WHY_BUSY, 3, now);
                         } else {
+                            self.renew_demand(fd, now);
                             storage::properties(&mut self.core);
                             let checks = DrivingSafetyGate::reads(role)
                                 .chain(self.core.preflight(dcc4_op))
@@ -877,14 +917,20 @@ impl Server {
         {
             self.finish(dcc4::WHY_TIMEOUT, 3, now);
         }
-        if let Some(&(due, conditional)) = self.probe_times.front() {
-            if now >= due {
+        let active = self.has_demand(now);
+        if active {
+            let mut due = false;
+            while let Some(&(at, conditional)) = self.probe_times.front() {
+                if now < at { break; }
                 self.probe_times.pop_front();
-                if !conditional || self.probe_pending() {
-                    self.schedule_probe();
-                } else {
+                if conditional && !self.probe_pending() {
                     self.probe_times.clear();
+                    break;
                 }
+                due = true;
+            }
+            if due {
+                self.schedule_probe();
             }
         }
         if self.listener_probe_due.is_some_and(|due| now >= due) {
@@ -1007,10 +1053,6 @@ impl Server {
                 }
             }
         }
-        let active = self
-            .peers
-            .values()
-            .any(|p| p.proto == Protocol::Dcl1 && p.auth.is_some());
         if active && self.gate_due.is_none_or(|t| now >= t) {
             self.enqueue_reads(DrivingSafetyGate::reads(CallerRole::Aa));
             self.gate_due = Some(now + Duration::from_millis(900));
@@ -1044,6 +1086,31 @@ impl Server {
             self.remove(fd, now);
         }
         self.dispatch(now);
+        // The normal write/confirmation path retains priority. Replies are
+        // bound to the Peer itself; a reused fd cannot inherit a request.
+        let refreshed = self.probes.is_empty() && self.queue.flight.is_none()
+            && self.state_due.is_some_and(|t| t > now);
+        if refreshed || !self.has_demand(now) {
+            self.refreshing_after_idle = false;
+        }
+        let mut resumed = Vec::new();
+        for (&fd, p) in &mut self.peers {
+            if let Some((id, due)) = p.resume_read {
+                if refreshed || now >= due || self.bridge.is_none() {
+                    p.resume_read = None;
+                    resumed.push((fd, id));
+                }
+            }
+        }
+        for (fd, id) in resumed {
+            if self.bridge.is_none() {
+                self.reply(fd, id, WHY_UNAVAILABLE, 3, now);
+            } else if refreshed {
+                self.reply(fd, id, dcc4::ANSWERED, 0, now);
+            } else {
+                self.reply(fd, id, dcc4::WHY_TIMEOUT, 3, now);
+            }
+        }
         if self.probe_due
             && self.bridge.is_some()
             && self.probes.is_empty()
@@ -1062,7 +1129,7 @@ impl Server {
         let cp = self.snapshot(CallerRole::Cp, now);
         let mut pending = false;
         let mut sent = false;
-        for p in self.peers.values_mut().filter(|p| p.subscribed) {
+        for p in self.peers.values_mut().filter(|p| p.subscribed && !self.refreshing_after_idle) {
             let snap = if matches!(p.auth, Some((CallerRole::Aa, _))) {
                 aa
             } else {
@@ -1100,8 +1167,14 @@ impl Server {
         if let Some(r) = &self.queue.request {
             wake(r.deadline);
         }
-        if let Some((t, _)) = self.probe_times.front() {
-            wake(*t);
+        for (_, t) in self.peers.values().filter_map(|p| p.resume_read) {
+            wake(t);
+        }
+        let active = self.has_demand(now);
+        if active {
+            if let Some((t, _)) = self.probe_times.front() {
+                wake(*t);
+            }
         }
         if let Some(t) = self.listener_probe_due {
             wake(t);
@@ -1118,12 +1191,7 @@ impl Server {
             if let Some(c) = &self.queue.confirm {
                 wake(c.next);
             }
-            if !reserved
-                && self
-                    .peers
-                    .values()
-                    .any(|p| p.proto == Protocol::Dcl1 && p.auth.is_some())
-            {
+            if !reserved && active {
                 if let Some(t) = self.gate_due {
                     wake(t);
                 }
@@ -1244,6 +1312,7 @@ struct BinderRuntime {
     wrapper: platform::WrapperMonitor,
     check_at: Instant,
     switches_on: bool,
+    primary: super::primary::Supervisor,
     published: Option<bool>,
     status: Probe,
     status_retry: Option<Instant>,
@@ -1261,6 +1330,7 @@ impl BinderRuntime {
             wrapper: platform::WrapperMonitor::new(now),
             check_at: now,
             switches_on: false,
+            primary: super::primary::Supervisor::default(),
             published: None,
             status: Probe::bridge(),
             status_retry: None,
@@ -1352,6 +1422,9 @@ impl BinderRuntime {
         } else {
             self.wrapper.enabled
         };
+        if check || wrapper != Some(true) {
+            self.primary.update(!self.fixture && wrapper == Some(true) && self.switches_on, now);
+        }
         if self.switches_on && wrapper.is_none() {
             self.transition("waiting", 0);
             return next_gate;
@@ -1587,6 +1660,8 @@ mod seat_tests {
                 output: Vec::new(),
                 failed: false,
                 subscribed: false,
+                demand_until: None,
+                resume_read: None,
                 last: None,
             },
         );
@@ -1738,6 +1813,37 @@ mod seat_tests {
         );
         assert!(s.queue.write_at.is_none());
         assert!(!dir.join("d_climate.txring").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn idle_connections_defer_probe_times_and_share_a_refresh_on_resume() {
+        let dir = scratch("idle-demand");
+        let mut s = server(&dir);
+        let (bridge, _bridge) = peer(&mut s, Protocol::Dcb1);
+        let (a, _a) = peer(&mut s, Protocol::Dcl1);
+        let (b, _b) = peer(&mut s, Protocol::Dcl1);
+        s.bridge = Some(bridge);
+        s.core.bridge(u64::MAX, 255);
+        s.peers.get_mut(&b).unwrap().subscribed = true;
+        let t = Instant::now();
+        s.state_due = Some(t + FRESH);
+        s.gate_due = Some(t);
+        s.probe_times.extend(
+            [12, 25].map(|sec| (t + Duration::from_secs(sec), false)),
+        );
+        let resume = t + Duration::from_secs(26);
+        let next = s.tick(resume);
+        assert!(next.is_none_or(|due| due > resume));
+        assert!(s.queue.flight.is_none() && s.probes.is_empty());
+        assert_eq!(s.probe_times.len(), 2);
+        assert!(s.renew_demand(a, resume));
+        s.dispatch(resume);
+        assert!(s.probe_times.is_empty());
+        assert!(s.queue.flight.is_some());
+        assert!(s.renew_demand(b, resume), "second reader waits for the same refresh");
+        assert!(s.has_demand(resume));
+        assert!(!s.has_demand(resume + DEMAND_TTL));
         let _ = std::fs::remove_dir_all(dir);
     }
 

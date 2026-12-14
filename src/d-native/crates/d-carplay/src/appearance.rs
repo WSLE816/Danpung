@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! 세션 하나의 외관 명령 확인·재시도. 호출자가 단일 소비자에서 진행한다.
 
-use crate::policy::{Mode, Policy};
+use crate::policy::{DiagProfile, Mode, Policy, BENCH_WIRE_SHIFT};
 
 pub const WHY_POLICY: u8 = 1;
 pub const WHY_NIGHT: u8 = 2;
@@ -119,6 +119,33 @@ pub struct WireSource {
     bench_override: Option<u8>,
     /// Stale file row invalidated when DCP2 cleared a previously active bench override.
     cleared_bench_row: Option<Published>,
+    /// DCP2 cleared an active bench override and no USER/legacy row has been read since: the first policy-tagged
+    /// non-USER row read now is the released override's leftover, even when no row was cached while it was active.
+    bench_released: bool,
+}
+
+/// The ARM session table observes one DCP2 mailbox, regardless of which slot is in use.
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy)]
+pub(crate) enum BenchState {
+    Unseen,
+    Active,
+    Released,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl BenchState {
+    pub(crate) fn observe(&mut self, policy: &Policy) {
+        if policy.bench_wire_override().is_some() {
+            *self = Self::Active;
+        } else if matches!(self, Self::Active) {
+            *self = Self::Released;
+        }
+    }
+
+    pub(crate) const fn released(self) -> bool {
+        matches!(self, Self::Released)
+    }
 }
 
 impl WireSource {
@@ -129,26 +156,78 @@ impl WireSource {
             followed: false,
             bench_override: None,
             cleared_bench_row: None,
+            bench_released: false,
+        }
+    }
+
+    /// 새 CarPlay 세션의 해석기: 캐시한 행은 버리되 DCP2 벤치 오버라이드 상태와 해제 직후의 격리는 넘긴다.
+    pub const fn next_session(&self) -> Self {
+        Self {
+            bench_override: self.bench_override,
+            cleared_bench_row: self.cleared_bench_row,
+            bench_released: self.bench_released,
+            ..Self::new()
         }
     }
 
     pub fn resolve(&mut self, policy: &Policy, car_night: i8, row: Option<Published>) -> (i8, u8) {
+        self.resolve_with_bench_release(policy, car_night, row, false)
+    }
+
+    pub(crate) fn resolve_with_bench_release(
+        &mut self,
+        policy: &Policy,
+        car_night: i8,
+        row: Option<Published>,
+        shared_release: bool,
+    ) -> (i8, u8) {
+        let mut policy = *policy;
+        if shared_release {
+            // A busy mailbox read can preserve a slot's older policy, including its retired override.
+            policy.appearance_setting &= !(3 << BENCH_WIRE_SHIFT);
+        }
         let pol = policy.appearance_policy();
         let bench = policy.bench_wire_override();
         let default_setting = policy.default_wire_setting();
-        if self.bench_override.is_some()
-            && bench.is_none()
-            && self.last.is_some_and(|r| r.setting != default_setting)
-        {
+        // A tagged row has no write generation. Even reading USER in one slot cannot prove that a delayed
+        // v3 row held by another slot is current. The next explicit DCP2 override ends the shared quarantine.
+        let stale_tagged = |r: Published| shared_release && r.policy.is_some() && r.setting != default_setting;
+        let released = self.bench_override.is_some() && bench.is_none();
+        if released && self.last.is_some_and(|r| r.setting != default_setting) {
             self.cleared_bench_row = self.last;
             self.last = None;
+        } else if self.last.is_some_and(stale_tagged) {
+            self.last = None;
+        }
+        if released {
+            self.bench_released = true;
+        } else if bench.is_some() {
+            self.bench_released = false;
         }
         self.bench_override = bench;
+        // Whether or not a row was cached while the override was active, the first policy-tagged non-USER row read
+        // after the release is that override's leftover: quarantine it. A USER or legacy (v1/v2) row ends the window.
+        if self.bench_released {
+            if let Some(r) = row {
+                if r.policy.is_some() && r.setting != default_setting {
+                    self.cleared_bench_row = Some(r);
+                } else {
+                    self.bench_released = false;
+                }
+            }
+        }
 
         if self.cleared_bench_row.is_some() && row != self.cleared_bench_row {
             self.cleared_bench_row = None;
         }
-        let effective_row = row.filter(|r| Some(*r) != self.cleared_bench_row);
+        // A quarantined row keeps its effective day/night but its setting reverts to USER (the default).
+        let effective_row = row.map(|r| {
+            if Some(r) == self.cleared_bench_row || stale_tagged(r) {
+                Published { setting: default_setting, ..r }
+            } else {
+                r
+            }
+        });
 
         if let Some(r) = effective_row {
             // Once a policy-tagged writer has published, a delayed legacy record cannot displace it.
@@ -204,14 +283,25 @@ struct Target {
     attempts: u8,
     why: u8,
     confirmed: bool,
+    /// The phone refused the command itself: a USER(1) ticket was permanently rejected. Survives value changes but
+    /// never blocks a fresh USER(1) return or an S0 release.
     unsupported: bool,
+    /// The phone refused this non-USER value (e.g. M2 `setting=2` -> HTTP 400). Only this expectation stops
+    /// retrying; any new expectation starts with a fresh budget.
+    rejected: bool,
 }
 
-/// 한 세션에서 발급한 티켓은 해당 세션의 응답에만 사용한다.
+/// 네 외관 대상(0 센터 UI, 1 센터 지도, 2 클러스터 UI, 3 클러스터 지도).
+pub const TARGET_CENTER_UI: usize = 0;
+pub const TARGET_CENTER_MAP: usize = 1;
+pub const TARGET_CLUSTER_UI: usize = 2;
+pub const TARGET_CLUSTER_MAP: usize = 3;
+
+/// 한 세션에서 발급한 티켓은 해당 세션의 응답에만 사용한다. 기대치(주야간·설정)는 대상별로 따로 둔다.
 #[derive(Default)]
 pub struct Appearance {
     targets: [Target; 4],
-    desired: Option<(u8, u8)>,
+    desired: [Option<(u8, u8)>; 4],
     active: u8,
     forced: bool,
     release_targets: u8,
@@ -230,6 +320,7 @@ impl Target {
         why: 0,
         confirmed: false,
         unsupported: false,
+        rejected: false,
     };
 }
 
@@ -238,7 +329,7 @@ impl Appearance {
     pub const fn new() -> Self {
         Self {
             targets: [Target::NEW; 4],
-            desired: None,
+            desired: [None; 4],
             active: 0,
             forced: false,
             release_targets: 0,
@@ -254,8 +345,38 @@ impl Appearance {
         Self { first_serial: self.serial, serial: self.serial, ..Self::new() }
     }
 
+    /// 대상 `index`의 현재 기대치(주야간 0·1, wire setting 0..2).
+    pub fn desired(&self, index: usize) -> Option<(u8, u8)> {
+        self.desired.get(index).copied().flatten()
+    }
+
     /// 강제를 푼 주 화면은 USER 설정의 응답을 받은 뒤 순정 제어로 돌려준다.
     pub fn configure_policy(&mut self, policy: Option<&Policy>, mode: Mode, wireless: bool, night: i8, setting: u8) {
+        self.configure_policy_targets(policy, mode, wireless, night, setting, None);
+    }
+
+    /// `center_map`은 S2 진단 프로필(M0/M2)이 센터 지도(target 1)에만 쓰는 wire setting이다. 나머지 세 대상과
+    /// 해제(USER 1) 경로는 항상 `setting`/1을 쓴다. `/info`의 `c_map`과 target 1 티켓이 같은 값을 쓰도록
+    /// 호출자는 /info 게시에도 같은 `center_map`을 넘긴다.
+    pub fn configure_policy_targets(
+        &mut self,
+        policy: Option<&Policy>,
+        mode: Mode,
+        wireless: bool,
+        night: i8,
+        setting: u8,
+        center_map: Option<u8>,
+    ) {
+        // 신호 전용은 이전에 남은 USER 해제·재시도까지 모두 취소한다.
+        let policy = policy.filter(|p| match p.diag_profile() {
+            DiagProfile::SignalOnly => false,
+            DiagProfile::CenterAppearance => mode != Mode::S2 && wireless && !p.standard_guarded(),
+            _ => true,
+        });
+        // Use the exact same pinned DCP2 polarity and setting as /info even
+        // if the owner has not yet replaced an earlier session's record.
+        let (night, setting) = policy.and_then(Policy::center_request)
+            .map_or((night, setting), |(n, s)| (n as i8, s));
         let allowed = policy.filter(|p| mode != Mode::S0 || p.allows_s0_appearance(wireless));
         let active = allowed.map_or(0, |p| p.appearance_active_mask(mode));
         let prev_release = self.release_targets;
@@ -275,15 +396,19 @@ impl Appearance {
         } else if self.forced {
             // USER can be restored before the first car sensor event. Keep the current display
             // mode on that command; a later vehicle reading supplies its own mode.
-            self.release_night = self.desired.map(|(n, _)| n);
+            self.release_night = self.desired.iter().flatten().next().map(|(n, _)| *n);
         }
         self.forced = forced;
         let resolved_mode = self.release_night.map_or(night, |n| n as i8);
         // A release completes only on a USER(1) answer: never send it with a stale Automatic(0) or Always(2).
         let resolved_setting = if self.release_targets != 0 { 1 } else { setting };
+        let map_setting = match center_map {
+            Some(v @ 0..=2) if self.release_targets == 0 => v,
+            _ => resolved_setting,
+        };
         let why = if self.release_targets != 0 {
             WHY_RELEASE_OR_RETRY
-        } else if let Some((prev_night, prev_setting)) = self.desired {
+        } else if let Some((prev_night, prev_setting)) = self.desired(TARGET_CENTER_UI) {
             if resolved_mode >= 0 && resolved_mode as u8 != prev_night && resolved_setting == prev_setting {
                 WHY_NIGHT
             } else {
@@ -293,46 +418,59 @@ impl Appearance {
             WHY_POLICY
         };
         self.pending_why = why;
-        self.configure_inner(active | self.release_targets, resolved_mode, resolved_setting, newly_released);
+        let settings = [resolved_setting, map_setting, resolved_setting, resolved_setting];
+        self.configure_inner(active | self.release_targets, resolved_mode, settings, newly_released);
     }
 
-    /// night는 0·1, setting은 폰에 전송할 appearanceSetting 0..2이다.
+    /// night는 0·1, setting은 폰에 전송할 appearanceSetting 0..2이다(네 대상 공통).
     pub fn configure(&mut self, active_mask: u8, night: i8, setting: u8) {
-        self.configure_inner(active_mask, night, setting, 0);
+        self.configure_inner(active_mask, night, [setting; 4], 0);
     }
 
-    fn configure_inner(&mut self, active_mask: u8, night: i8, setting: u8, force_reset_mask: u8) {
+    fn configure_inner(&mut self, active_mask: u8, night: i8, settings: [u8; 4], force_reset_mask: u8) {
         let active = active_mask & 0x0f;
-        let desired = match (night, setting) {
-            (0..=1, 0..=2) => Some((night as u8, setting)),
-            _ => None,
-        };
-        let why = if self.pending_why != 0 {
+        let pending = if self.pending_why != 0 {
             let w = self.pending_why;
             self.pending_why = 0;
-            w
-        } else if let (Some((pn, ps)), Some((nn, ns))) = (self.desired, desired) {
-            if pn != nn && ps == ns { WHY_NIGHT } else { WHY_POLICY }
+            Some(w)
         } else {
-            WHY_POLICY
+            None
         };
-        for (i, target) in self.targets.iter_mut().enumerate() {
+        for (i, ((target, slot), setting)) in self
+            .targets
+            .iter_mut()
+            .zip(self.desired.iter_mut())
+            .zip(settings)
+            .enumerate()
+        {
+            let desired = match (night, setting) {
+                (0..=1, 0..=2) => Some((night as u8, setting)),
+                _ => None,
+            };
+            let why = pending.unwrap_or(match (*slot, desired) {
+                (Some((pn, ps)), Some((nn, ns))) if pn != nn && ps == ns => WHY_NIGHT,
+                _ => WHY_POLICY,
+            });
             // Every target newly entering S0 release gets a fresh ticket and retry budget (attempts=0)
             // even if S1/S2 previously exhausted 3 retries, isolating delayed pre-release replies.
             let forced_reset = force_reset_mask & (1 << i) != 0;
-            if desired != self.desired
+            // A return to USER(1) from another value (or an S0 release) always gets a fresh budget, even after a
+            // rejection. A night-unknown blip (None -> USER) is not a return and keeps an unsupported command quiet.
+            let user_entry = matches!(desired, Some((_, 1)))
+                && (forced_reset || matches!(*slot, Some((_, previous)) if previous != 1));
+            if desired != *slot
                 || (active ^ self.active) & (1 << i) != 0
                 || forced_reset
             {
                 *target = Target {
-                    unsupported: target.unsupported,
+                    unsupported: target.unsupported && !user_entry,
                     why,
                     ..Target::default()
                 };
             }
+            *slot = desired;
         }
         self.active = active;
-        self.desired = desired;
     }
 
     /// 협상된 uiSync가 없으면 일반 데이터 스트림의 첫 개통을 사용한다.
@@ -342,7 +480,7 @@ impl Appearance {
         }
         self.resynced = true;
         for (i, target) in self.targets.iter_mut().enumerate() {
-            if self.active & (1 << i) != 0 && !target.unsupported {
+            if self.active & (1 << i) != 0 && !target.unsupported && !target.rejected {
                 *target = Target {
                     wait: target.wait.max(2),
                     why: WHY_RESYNC,
@@ -372,16 +510,19 @@ impl Appearance {
     /// 0인 항목은 송신할 명령이 없다. 비활성 화면에서는 재시도 예산도 소모하지 않는다.
     pub fn tick(&mut self, main_screen_active: bool) -> [u32; 4] {
         let mut tickets = [0; 4];
-        let Some((night, setting)) = self.desired else {
-            return tickets;
-        };
         if !main_screen_active {
             return tickets;
         }
-        for (i, (ticket, target)) in tickets.iter_mut().zip(&mut self.targets).enumerate() {
+        for (i, ((ticket, target), desired)) in
+            tickets.iter_mut().zip(&mut self.targets).zip(self.desired).enumerate()
+        {
+            let Some((night, setting)) = desired else {
+                continue;
+            };
             if self.active & (1 << i) == 0
                 || target.confirmed
                 || target.unsupported
+                || target.rejected
                 || target.attempts >= 3
             {
                 continue;
@@ -397,7 +538,7 @@ impl Appearance {
 
     /// 큐에 들어간 뒤 바뀐 설정·타깃·수명을 실제 실행 직전에 다시 확인한다.
     pub fn dispatch(&mut self, queued: [u32; 4], foreground: bool) -> [u32; 4] {
-        if !foreground || self.desired.is_none() {
+        if !foreground || self.desired.iter().all(Option::is_none) {
             for (target, ticket) in self.targets.iter_mut().zip(queued) {
                 if ticket != 0 && ticket == target.ticket {
                     target.attempts = target.attempts.saturating_sub(1);
@@ -407,18 +548,30 @@ impl Appearance {
             }
             return [0; 4];
         }
-        let Some((night, setting)) = self.desired else {
-            return [0; 4];
-        };
+        let desired = self.desired;
+        // A queued ticket whose (night, setting) no longer matches its own target's expectation is stale.
         if queued.iter().any(|&ticket| ticket != 0 &&
-            self.desired != Some((((ticket >> 2) & 1) as u8, ((ticket >> 3) & 3) as u8))) {
+            desired.get((ticket & 3) as usize).copied().flatten()
+                != Some((((ticket >> 2) & 1) as u8, ((ticket >> 3) & 3) as u8))) {
+            // Still-current tickets of unchanged targets were never sent: refund their attempt so this tick
+            // re-issues them at once (with a shared expectation every target was already reset, as in r6).
+            for (target, ticket) in self.targets.iter_mut().zip(queued) {
+                if ticket != 0 && ticket == target.ticket {
+                    target.attempts = target.attempts.saturating_sub(1);
+                    target.ticket = 0;
+                    target.wait = 0;
+                }
+            }
             return self.tick(true);
         }
         let mut out = queued;
-        for (i, (ticket, target)) in out.iter_mut().zip(&mut self.targets).enumerate() {
-            if self.active & (1 << i) == 0 || target.confirmed || target.unsupported {
+        for (i, ((ticket, target), want)) in out.iter_mut().zip(&mut self.targets).zip(desired).enumerate() {
+            if self.active & (1 << i) == 0 || target.confirmed || target.unsupported || target.rejected {
                 *ticket = 0;
-            } else if *ticket != 0 && target.ticket == 0 && self.release_targets & (1 << i) != 0 && target.wait == 0 {
+            } else if let (true, Some((night, setting))) = (
+                *ticket != 0 && target.ticket == 0 && self.release_targets & (1 << i) != 0 && target.wait == 0,
+                want,
+            ) {
                 // Target newly entered S0 release with the same (night, setting) while queued: issue a fresh
                 // release ticket immediately so pre-release replies cannot satisfy the release.
                 *ticket = Self::issue_target(&mut self.serial, i, target, night, setting);
@@ -447,7 +600,17 @@ impl Appearance {
         let current = target.ticket == ticket;
         let why = target.why.clamp(WHY_POLICY, WHY_RELEASE_OR_RETRY);
         if permanent {
-            target.unsupported = true;
+            // Only the current ticket (same session serial range, target and expectation) can latch a rejection; a
+            // late refusal of an older ticket says nothing about the value now expected. A refused USER(1) means the
+            // command is unsupported; a refused non-USER value (M2 setting=2, ...) only retires that value.
+            if current {
+                if (ticket >> 3) & 3 == 1 {
+                    target.unsupported = true;
+                } else {
+                    target.rejected = true;
+                }
+                target.wait = 0;
+            }
         } else if target.ticket == ticket {
             target.confirmed = success;
             target.wait = 0;
@@ -457,7 +620,7 @@ impl Appearance {
             }
         } else if success {
             let applied = (((ticket >> 2) & 1) as u8, ((ticket >> 3) & 3) as u8);
-            if self.desired != Some(applied) {
+            if self.desired.get(index).copied().flatten() != Some(applied) {
                 target.confirmed = false;
             }
         }
@@ -561,7 +724,12 @@ mod tests {
             let [old, ..] = engine.tick(true);
             engine.stream_opened(0, false);
             engine.configure(1, 1, 1);
-            engine.complete(old, status, http);
+            // [P1-6] A late refusal of a retired ticket latches nothing: the current expectation is still sent.
+            assert_eq!(engine.complete(old, status, http), None);
+            let [current, ..] = engine.tick(true);
+            assert!(current != 0 && current != old);
+            // The current ticket's own permanent refusal quarantines the target.
+            assert_eq!(engine.complete(current, status, http), Some(-6735));
             assert_eq!(engine.tick(true), [0; 4]);
         }
     }
@@ -596,6 +764,103 @@ mod tests {
         let [r0, r1, r2, r3] = s2.tick(true);
         assert!(r0 != 0 && r2 != 0 && r3 != 0);
         assert_eq!(r1, 0);
+    }
+
+    #[test]
+    fn center_map_target_carries_its_own_setting_and_release_restores_user() {
+        use crate::policy::FLAG_SYNC_MAIN_MAP;
+        let policy = Policy {
+            mode: Mode::S2,
+            appearance_setting: 0,
+            car_night: 1,
+            caps_mask: 0,
+            screen_width_px: 1920,
+            flags: (1 << 1) | (1 << 2) | FLAG_SYNC_MAIN_MAP,
+            ax1_physical_mm_w: 0,
+            ax1_physical_mm_h: 0,
+            ui_sync_event: 0,
+            phone_ui_pref: -1,
+        };
+        // M2: only the center map (target 1) carries setting 2; the other three keep USER (1), same night.
+        let mut a = Appearance::new();
+        a.configure_policy_targets(Some(&policy), Mode::S2, true, 1, 1, Some(2));
+        assert_eq!(a.desired(TARGET_CENTER_MAP), Some((1, 2)));
+        for t in [TARGET_CENTER_UI, TARGET_CLUSTER_UI, TARGET_CLUSTER_MAP] {
+            assert_eq!(a.desired(t), Some((1, 1)));
+        }
+        let tickets = a.tick(true);
+        for (i, t) in tickets.iter().enumerate() {
+            assert_ne!(*t, 0, "target {i}");
+            assert_eq!(((*t >> 2) & 1, (*t >> 3) & 3), (1, if i == TARGET_CENTER_MAP { 2 } else { 1 }));
+        }
+        for i in [0usize, 2, 3] {
+            assert_eq!(a.complete(tickets[i], 0, 200), Some(0));
+        }
+        // Clearing the profile changes only target 1: its queued M2 ticket is stale and a USER ticket replaces it.
+        a.configure_policy_targets(Some(&policy), Mode::S2, true, 1, 1, None);
+        let out = a.dispatch([0, tickets[1], 0, 0], true);
+        assert_eq!((out[0], out[2], out[3]), (0, 0, 0));
+        assert_ne!(out[1], 0);
+        assert_eq!(((out[1] >> 2) & 1, (out[1] >> 3) & 3), (1, 1));
+        // A late success of the M2 ticket cannot confirm the USER expectation.
+        assert_eq!(a.complete(tickets[1], 0, 200), None);
+        assert_eq!(a.complete(out[1], 0, 200), Some(0));
+        assert_eq!(a.tick(true), [0; 4]);
+        // Same session, M0 again then a night change: every target follows the night, target 1 keeps 0.
+        a.configure_policy_targets(Some(&policy), Mode::S2, true, 1, 1, Some(0));
+        let m0 = a.tick(true);
+        assert_eq!((m0[0], m0[2], m0[3]), (0, 0, 0));
+        assert_eq!((m0[1] >> 3) & 3, 0);
+        a.complete(m0[1], 0, 200);
+        a.configure_policy_targets(Some(&policy), Mode::S2, true, 0, 1, Some(0));
+        for (i, t) in a.tick(true).iter().enumerate() {
+            assert_eq!(((*t >> 2) & 1, (*t >> 3) & 3), (0, if i == TARGET_CENTER_MAP { 0 } else { 1 }));
+            assert_eq!(a.complete_with_why(*t, 0, 200), Some((0, WHY_NIGHT)));
+        }
+        // S2 -> S0 release: both main targets go back to USER (1) even with a stale M0/M2 value passed in.
+        let mut stock = policy;
+        stock.mode = Mode::S0;
+        stock.flags = 0;
+        a.configure_policy_targets(Some(&stock), Mode::S0, true, 0, 1, Some(2));
+        let release = a.tick(true);
+        assert_eq!((release[2], release[3]), (0, 0));
+        for t in [release[0], release[1]] {
+            assert_ne!(t, 0);
+            assert_eq!((t >> 3) & 3, 1);
+            assert_eq!(a.complete_with_why(t, 0, 200), Some((0, WHY_RELEASE_OR_RETRY)));
+        }
+        assert_eq!(a.tick(true), [0; 4]);
+    }
+
+    #[test]
+    fn a_stale_center_map_ticket_does_not_drop_the_other_queued_targets() {
+        use crate::policy::FLAG_SYNC_MAIN_MAP;
+        let policy = Policy {
+            mode: Mode::S2,
+            appearance_setting: 0,
+            car_night: 1,
+            caps_mask: 0,
+            screen_width_px: 1920,
+            flags: (1 << 1) | (1 << 2) | FLAG_SYNC_MAIN_MAP,
+            ax1_physical_mm_w: 0,
+            ax1_physical_mm_h: 0,
+            ui_sync_event: 0,
+            phone_ui_pref: -1,
+        };
+        let mut a = Appearance::new();
+        a.configure_policy_targets(Some(&policy), Mode::S2, true, 1, 1, Some(2));
+        let queued = a.tick(true);
+        assert!(queued.iter().all(|t| *t != 0));
+        // Only target 1's expectation changes while the four tickets wait in the OEM queue.
+        a.configure_policy_targets(Some(&policy), Mode::S2, true, 1, 1, None);
+        let out = a.dispatch(queued, true);
+        for (i, t) in out.iter().enumerate() {
+            assert_ne!(*t, 0, "target {i} is sent now, not after the retry wait");
+            assert_ne!(*t, queued[i]);
+            assert_eq!(((*t >> 2) & 1, (*t >> 3) & 3), (1, 1));
+            assert_eq!(a.complete_with_why(*t, 0, 200).map(|(s, _)| s), Some(0));
+        }
+        assert_eq!(a.tick(true), [0; 4]);
     }
 
     #[test]
@@ -674,6 +939,99 @@ mod tests {
         assert_eq!(a.complete_with_why(t1, 0, 500), Some((-6709, WHY_POLICY)));
         let [t2, ..] = a.tick(true);
         assert_eq!(a.complete_with_why(t2, 0, 200), Some((0, WHY_RELEASE_OR_RETRY)));
+    }
+
+    #[test]
+    fn center_explicit_keeps_s0_s1_ui_updates_and_release() {
+        fn ui_ticket([ui, map, c, k]: [u32; 4]) -> u32 {
+            assert_eq!((map, c, k), (0, 0, 0));
+            ui
+        }
+        for mode in [Mode::S0, Mode::S1] {
+            let mut p = auto_s2_policy();
+            p.mode = mode;
+            p.phone_ui_pref = 2;
+            p.appearance_setting = 0x60;
+            assert_eq!(p.default_wire_setting(), 1);
+            let mut a = Appearance::new();
+            a.configure_policy(Some(&p), mode, true, 1, 1);
+            assert_eq!(a.tick(true), [0; 4]);
+            for (pol, night) in [(0x61, 0), (0x62, 1), (0x61, 0)] {
+                p.appearance_setting = pol;
+                assert_eq!(p.default_wire_setting(), 1);
+                for stale in [0, 2] {
+                    assert_eq!(p.wire_appearance(1 - night, Some((1 - night, stale)), Some(stale)), (night, 1));
+                }
+                a.configure_policy(Some(&p), mode, true, 1 - night, 2);
+                let ticket = ui_ticket(a.tick(true));
+                assert_eq!(ticket & 31, 8 | ((night as u32) << 2));
+                assert_eq!(a.complete(ticket, 0, 200), Some(0));
+            }
+            p.appearance_setting = 0x60;
+            p.flags &= !crate::policy::FLAG_SYNC_MAIN_MAP;
+            a.configure_policy(Some(&p), mode, true, 1, 0);
+            let release = ui_ticket(a.tick(true));
+            assert_eq!(release & 31, 12);
+            assert_eq!(a.complete_with_why(release, 0, 200), Some((0, WHY_RELEASE_OR_RETRY)));
+            a.configure_policy(Some(&p), mode, true, 0, 1);
+            assert_eq!(a.tick(true), [0; 4]);
+        }
+    }
+
+    #[test]
+    fn s2_automatic_declaration_blocks_updates_resync_and_release_even_after_downgrade() {
+        let mut p = auto_s2_policy();
+        p.appearance_setting = 0x61;
+        let mut latch = crate::policy::SessionLatch::new();
+        assert_eq!(latch.on_setup(Some(&p), true, Some(15)), Some(15));
+        let mut a = Appearance::new();
+        a.configure_policy(Some(&p), Mode::S1, true, 0, 1);
+        let queued = a.tick(true);
+        assert_ne!(queued[TARGET_CENTER_UI], 0);
+        for pol in [0x61, 0x62, 0x60, 0x61] {
+            p.appearance_setting = pol;
+            assert_eq!(p.appearance_active_mask(latch.mode()), 0);
+            assert!(!p.manages_appearance(latch.mode()));
+            a.configure_policy(Some(&latch.display_policy(p)), latch.mode(), true, 0, 1);
+            assert_eq!(a.dispatch(queued, true), [0; 4]);
+            assert_eq!(a.complete(queued[TARGET_CENTER_UI], 0, 200), None);
+            a.stream_opened(3, true);
+            for _ in 0..8 {
+                assert_eq!(a.tick(true), [0; 4]);
+            }
+        }
+        latch.revoke();
+        a.configure_policy(Some(&latch.display_policy(p)), latch.mode(), true, 0, 1);
+        assert_eq!(a.dispatch(queued, true), [0; 4]);
+        assert_eq!(a.tick(true), [0; 4]);
+        let mut next = a.next_session();
+        p.mode = Mode::S0;
+        next.configure_policy(Some(&p), Mode::S0, true, 0, 1);
+        assert_eq!(next.complete(queued[TARGET_CENTER_UI], 0, 200), None);
+        assert_eq!(next.dispatch(queued, true), [0; 4]);
+        let [ui, map, c, k] = next.tick(true);
+        assert_eq!((ui & 31, map, c, k), (8, 0, 0, 0));
+    }
+
+    #[test]
+    fn signal_only_stops_all_targets_including_queued_and_release_commands() {
+        for mode in [Mode::S0, Mode::S1, Mode::S2] {
+            let mut p = auto_s2_policy();
+            let mut a = Appearance::new();
+            a.configure_policy(Some(&p), Mode::S2, true, 1, 1);
+            let stale = a.tick(true);
+            assert_ne!(stale, [0; 4]);
+            p.mode = mode;
+            for value in [0x50, 0x51, 0x52, 0x50] {
+                p.appearance_setting = value;
+                p.phone_ui_pref = 2;
+                assert_eq!(p.appearance_active_mask(mode), 0);
+                a.configure_policy(Some(&p), mode, true, 0, 1);
+                a.stream_opened(3, true);
+                assert_eq!(a.dispatch(stale, true), [0; 4]);
+                assert_eq!(a.tick(true), [0; 4]);
+            }
+        }
     }
 
     fn auto_s2_policy() -> Policy {
@@ -981,5 +1339,142 @@ mod tests {
         for _ in 0..12 {
             assert_eq!(engine.tick(true), [0; 4]);
         }
+    }
+
+    #[test]
+    fn p1_6_m2_value_refusal_never_blocks_the_user_return_and_late_refusals_latch_nothing() {
+        let policy = auto_s2_policy();
+        let mut stock = policy;
+        stock.mode = Mode::S0;
+        stock.flags = 0;
+        // S2 M2: the center map (target 1) carries setting 2, the other targets USER(1).
+        let mut a = Appearance::new();
+        a.configure_policy_targets(Some(&policy), Mode::S2, true, 1, 1, Some(2));
+        let tickets = a.tick(true);
+        assert_eq!((tickets[TARGET_CENTER_MAP] >> 3) & 3, 2);
+        for (i, t) in tickets.into_iter().enumerate() {
+            let http = if i == TARGET_CENTER_MAP { 400 } else { 200 };
+            assert!(a.complete(t, 0, http).is_some());
+        }
+        // The refused value is not retried (no retry storm) ...
+        for _ in 0..12 {
+            assert_eq!(a.tick(true), [0; 4]);
+        }
+        // ... but S2 -> S0 still hands the center map back with USER(1).
+        a.configure_policy(Some(&stock), Mode::S0, true, 1, 1);
+        let [main_ui, main_map, ..] = a.tick(true);
+        assert!(main_ui != 0 && main_map != 0, "USER(1) return must be issued after an M2 refusal");
+        assert_eq!(((main_map >> 3) & 3, main_map & 3), (1, TARGET_CENTER_MAP as u32));
+        assert_eq!(a.complete_with_why(main_map, 0, 200), Some((0, WHY_RELEASE_OR_RETRY)));
+
+        // A policy change back to USER(1) within the session also gets a fresh budget.
+        let mut b = Appearance::new();
+        b.configure(1 << TARGET_CENTER_MAP, 1, 2);
+        let [_, m2, ..] = b.tick(true);
+        b.complete(m2, 0, 400);
+        assert_eq!(b.tick(true), [0; 4]);
+        b.configure(1 << TARGET_CENTER_MAP, 1, 1);
+        let [_, user, ..] = b.tick(true);
+        assert!(user != 0 && (user >> 3) & 3 == 1);
+        // Even a refused USER(1) (command unsupported) is retried once the target returns to USER from another value.
+        b.complete(user, 0, 400);
+        assert_eq!(b.tick(true), [0; 4]);
+        b.configure(1 << TARGET_CENTER_MAP, 1, 2);
+        assert_eq!(b.tick(true), [0; 4], "unsupported command: non-USER values are not sent");
+        b.configure(1 << TARGET_CENTER_MAP, 1, 1);
+        let [_, again, ..] = b.tick(true);
+        assert_ne!(again, 0);
+        // ... but a night-unknown blip (None -> USER) does not re-arm an unsupported command.
+        b.complete(again, 0, 400);
+        b.configure(1 << TARGET_CENTER_MAP, -1, 1);
+        b.configure(1 << TARGET_CENTER_MAP, 1, 1);
+        assert_eq!(b.tick(true), [0; 4]);
+
+        // A stale ticket's late 400 (target, serial or expectation no longer current) never latches the target.
+        let mut c = Appearance::new();
+        c.configure(1 << TARGET_CENTER_MAP, 1, 2);
+        let [_, old, ..] = c.tick(true);
+        c.configure(1 << TARGET_CENTER_MAP, 0, 2);
+        assert_eq!(c.complete(old, 0, 400), None);
+        let [_, fresh, ..] = c.tick(true);
+        assert!(fresh != 0 && fresh != old);
+        // ... nor one from a previous session (generation).
+        let mut next = c.next_session();
+        next.configure(1 << TARGET_CENTER_MAP, 0, 2);
+        let [_, n1, ..] = next.tick(true);
+        assert_eq!(next.complete(fresh, 0, 400), None);
+        assert!(!next.targets[TARGET_CENTER_MAP].rejected && !next.targets[TARGET_CENTER_MAP].unsupported);
+        assert_eq!(next.complete(n1, 0, 200), Some(0));
+    }
+
+    #[test]
+    fn p1_7_tagged_bench_row_first_read_at_release_reverts_to_user() {
+        use crate::policy::BENCH_WIRE_SHIFT;
+        let mut bench_policy = auto_s2_policy();
+        bench_policy.appearance_setting = 1 << BENCH_WIRE_SHIFT; // auto + DCP2 bench=0
+        let cleared_policy = auto_s2_policy(); // auto, no bench override, car night unknown
+        let stale_row = published(b"3 77 1 0 0\n", 77);
+
+        // Bench active but the WireSource never cached a row; the release and the first read of the stale tagged
+        // row happen together. The night stays, the setting reverts to USER(1).
+        let mut source = WireSource::new();
+        assert_eq!(source.resolve(&bench_policy, -1, None), (-1, 0));
+        assert_eq!(source.resolve(&cleared_policy, -1, stale_row), (1, 1));
+        assert_eq!(source.resolve(&cleared_policy, -1, stale_row), (1, 1), "the quarantine holds on re-reads");
+        // DiPO republishes USER: the window closes and the new row is used as is.
+        assert_eq!(source.resolve(&cleared_policy, -1, published(b"3 77 0 1 0\n", 77)), (0, 1));
+
+        // The same holds when the session changed between the release and the first read.
+        let mut old = WireSource::new();
+        old.resolve(&bench_policy, -1, None);
+        let mut fresh = old.next_session();
+        assert_eq!(fresh.resolve(&cleared_policy, -1, stale_row), (1, 1));
+
+        // Legacy v1/v2 rows keep their meaning after a release (the window only quarantines tagged rows).
+        let legacy = published(b"2 77 1 0\n", 77);
+        let mut released = WireSource::new();
+        released.resolve(&bench_policy, -1, None);
+        let mut plain = WireSource::new();
+        assert_eq!(
+            released.resolve(&cleared_policy, -1, legacy),
+            plain.resolve(&cleared_policy, -1, legacy)
+        );
+
+        // Without a DCP2 release the row-published bench is still honoured (r6 contract).
+        let mut never = WireSource::new();
+        assert_eq!(never.resolve(&cleared_policy, -1, stale_row), (1, 0));
+    }
+
+    #[test]
+    fn p1_7_bench_release_in_one_arm_slot_quarantines_another_slots_first_tagged_row() {
+        let cleared = auto_s2_policy();
+        let mut bench = cleared;
+        bench.appearance_setting = 1 << BENCH_WIRE_SHIFT; // DCP2 bench=0
+        let stale = published(b"3 77 1 0 0\n", 77);
+        let user = published(b"3 77 0 1 0\n", 77);
+        let mut shared = BenchState::Unseen;
+        let mut slot_a = WireSource::new();
+        let mut slot_b = WireSource::new();
+
+        shared.observe(&bench);
+        assert_eq!(slot_a.resolve_with_bench_release(&bench, -1, None, shared.released()), (-1, 0));
+        shared.observe(&cleared);
+        assert_eq!(slot_a.resolve_with_bench_release(&cleared, -1, None, shared.released()), (-1, 1));
+        assert_eq!(slot_b.resolve_with_bench_release(&cleared, -1, stale, shared.released()), (1, 1));
+        // A busy mailbox can leave an existing slot with a pre-release policy copy.
+        assert_eq!(slot_b.resolve_with_bench_release(&bench, -1, stale, shared.released()), (1, 1));
+
+        // A has since read USER, but B's next session can still enter with the earlier cached row.
+        assert_eq!(slot_a.resolve_with_bench_release(&cleared, -1, user, shared.released()), (0, 1));
+        slot_b = slot_b.next_session();
+        assert_eq!(slot_b.resolve_with_bench_release(&cleared, -1, stale, shared.released()), (1, 1));
+
+        bench.appearance_setting = 3 << BENCH_WIRE_SHIFT; // A new explicit DCP2 bench=2
+        shared.observe(&bench);
+        assert_eq!(slot_b.resolve_with_bench_release(&bench, -1, stale, shared.released()), (1, 2));
+        shared.observe(&cleared);
+        assert_eq!(slot_b.resolve_with_bench_release(&cleared, -1, stale, shared.released()), (1, 1));
+        // A host using only the appearance file has no shared ARM release history.
+        assert_eq!(WireSource::new().resolve(&cleared, -1, stale), (1, 0));
     }
 }

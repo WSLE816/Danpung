@@ -54,7 +54,7 @@ public final class DanpungLane {
     static final int FAM_L = 3;
     static final int FAM_U = 4;
     /** Session header label; keep in step with the release label. */
-    static final String BUILD = "danpung-0.9.7-r6 lanes-v35";
+    static final String BUILD = "danpung-0.9.8-r11 lanes-v35";
     static final int MAX_LANES = 8;
     static final int ARROW_HIGHLIGHT = 0x100;
      
@@ -67,6 +67,7 @@ public final class DanpungLane {
     static final int SIDE_LEFT = 1;
     static final int SIDE_RIGHT = 2;
     static final long GENERATION_BYTES = 512L * 1024L;
+    private static final long ROTATION_FALLBACK_BYTES = 2 * GENERATION_BYTES;
     static final int REPEAT_FLUSH = 200;
     /** Package data root; only the host file test changes it. */
     static String root = "/data/data/";
@@ -1212,7 +1213,9 @@ public final class DanpungLane {
             if (status != null && k < status.length
                     && (status[k] & (CP_INFO | CP_INVALID)) == (CP_INFO | CP_INVALID)) {
                 int reason = (status[k] >>> CP_REASON_SHIFT) & 7;
-                DanpungCpInput.stop(8, reason >= 1 && reason <= 4 ? reason : 8);
+                try {
+                    DanpungLog.cpStop(8, reason >= 1 && reason <= 4 ? reason : 8);
+                } catch (Throwable ignored) { } // A diagnostic failure must not prevent clearing.
                 return clearFrame(frame);
             }
         }
@@ -1678,7 +1681,7 @@ public final class DanpungLane {
     }
 
     private static File logFile(String source) {
-        return new File(root + packageFor(source) + "/files/danpung-lane.log");
+        return new File(root + packageFor(source) + "/files/" + DanpungLog.fileName());
     }
 
     /**
@@ -1724,56 +1727,57 @@ public final class DanpungLane {
                 + " src=" + source + " build=" + BUILD + bootField() + "\n").getBytes("UTF-8");
     }
 
-    private static void write(String source, String line) {
-        FileOutputStream out = null;
+    private static synchronized void write(String source, String line) {
+        if (!DanpungLog.on()) return;
+        synchronized (DanpungLog.WRITER) {
+            append(source, line);
+        }
+    }
+
+    /** All handles in this method are closed before the generation watcher can ACK. */
+    private static void append(String source, String line) {
         try {
+            DanpungLog.prepareFile();
             if (!DanpungLog.on()) {
                 return;
             }
             File dir = new File(root + packageFor(source) + "/files");
-            if (!dir.isDirectory() && !dir.mkdirs()) {
+            if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+                DanpungLog.fileClosed(false);
                 warn("cannot create " + dir);
                 return;
             }
-            File file = new File(dir, "danpung-lane.log");
-            boolean known;
-            synchronized (DanpungLane.class) {
-                known = HEADER_WRITTEN.contains(source);
-            }
+            File file = logFile(source);
+            boolean known = HEADER_WRITTEN.contains(source);
             // Every new file starts with a header: first write of a process or generation, rotation, collect.
             byte[] head = !known || !file.exists() ? sessionHeader(source) : new byte[0];
             byte[] body = (line + "\n").getBytes("UTF-8");
-            if (file.length() + head.length + body.length > GENERATION_BYTES) {
-                File old = new File(dir, "danpung-lane.log.1");
-                if (old.exists() && !old.delete()) {
-                    warn("cannot delete " + old);
-                }
-                if (!file.renameTo(old)) {
+            long required = file.length() + head.length + body.length;
+            if (required > GENERATION_BYTES && file.exists()) {
+                File old = new File(dir, file.getName() + ".1");
+                if ((!old.exists() || old.isFile()) && file.renameTo(old)) {
+                    if (head.length == 0) head = sessionHeader(source);
+                } else {
                     warn("cannot rotate " + file);
-                    file.delete();
-                }
-                if (head.length == 0 && !file.exists()) {
-                    head = sessionHeader(source);
+                    // Keep appending within a fixed budget and retry rotation on
+                    // the next write. Detailed logcat continues even at this cap.
+                    if (required > ROTATION_FALLBACK_BYTES) return;
                 }
             }
             byte[] text = new byte[head.length + body.length];
             System.arraycopy(head, 0, text, 0, head.length);
             System.arraycopy(body, 0, text, head.length, body.length);
-            out = new FileOutputStream(file, true);
-            out.write(text);
-            synchronized (DanpungLane.class) {
-                HEADER_WRITTEN.add(source);
+            FileOutputStream out = new FileOutputStream(file, true);
+            try {
+                out.write(text);
+            } finally {
+                out.close();
             }
+            DanpungLog.fileClosed(true);
+            HEADER_WRITTEN.add(source);
         } catch (Throwable t) {
+            DanpungLog.fileClosed(false);
             warn(String.valueOf(t));
-        } finally {
-            if (out != null) {
-                try {
-                    out.close();
-                } catch (Throwable ignored) {
-                    // nothing else to do
-                }
-            }
         }
     }
 
@@ -1781,7 +1785,7 @@ public final class DanpungLane {
         if (!fileWarned) {
             fileWarned = true;
             try {
-                Log.w(TAG, "lane file log disabled for this process: " + message);
+                Log.w(TAG, "lane file log: " + message);
             } catch (Throwable ignored) {
                 // nothing else to do
             }

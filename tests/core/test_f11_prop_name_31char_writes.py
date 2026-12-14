@@ -22,12 +22,13 @@ from tests.core.r2_oracle import read_script
 RUNTIME = Path("packaging/runtime")
 AUTOENTER = "persist.danpung.switch.autoenter"
 SKIP_USB = "persist.danpung.cp.skip_usb_reset"
-R3_CARPLAY_PROPS = (
+POST_R2_CARPLAY_PROPS = (
     "persist.danpung.cp.scale",
     "persist.danpung.cp.dock",
     "persist.danpung.cp.fps",
     "persist.danpung.cp.vehicle",
     "persist.danpung.cp.nav.db",
+    "persist.danpung.cp.stab",
 )
 MEMBERS = ("dp-manager/settings.sh", "dp-manager/control.sh", "dp-manager/common.sh", "scripts/preun.sh")
 
@@ -75,7 +76,7 @@ class PropNameWritesTest(unittest.TestCase):
         if cls.legacy_archive:
             cls.expected["persist.danpung.detail.log"] = "0"
             for key, prop in settings["public"].items():
-                if prop in R3_CARPLAY_PROPS and not re.search(rf"(?m)^{re.escape(key)}=".encode(), defaults):
+                if prop in POST_R2_CARPLAY_PROPS and not re.search(rf"(?m)^{re.escape(key)}=".encode(), defaults):
                     cls.expected.pop(prop, None)
         theme_prop = settings["public"]["cp_theme"]
         cls.expected[theme_prop] = ("0" if re.search(rb"(?m)^cp_theme=", defaults)
@@ -99,7 +100,7 @@ class PropNameWritesTest(unittest.TestCase):
                 type(self).oracle_scripts = {Path(m).name: read_script(m) for m in MEMBERS}
             self.scripts = self.oracle_scripts
             self.expected = {
-                k: v for k, v in self.expected.items() if k not in R3_CARPLAY_PROPS
+                k: v for k, v in self.expected.items() if k not in POST_R2_CARPLAY_PROPS
             } | {"persist.danpung.detail.log":"0"}
             for script in ("settings.sh", "control.sh", "common.sh"):
                 self.install(script, self.scripts[script])
@@ -131,7 +132,7 @@ fi
 printf 'write %s %s\n' "$1" "$2" >> "$F11_TRACE"
 printf '%s' "$2" > "$F11_LIVE/$1" || exit 1
 case "$1" in persist.*) printf '%s' "$2" > "$F11_DISK/$1" ;; esac""")
-        expected_count = 38 if (not self.native and self._testMethodName != "test_f11_r1_apply_oracle") else 43
+        expected_count = 38 if (not self.native and self._testMethodName != "test_f11_r1_apply_oracle") else 44
         self.assertEqual(len(self.expected), expected_count)
         self.seed_residues()
         if self.native:

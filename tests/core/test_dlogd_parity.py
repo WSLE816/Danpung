@@ -57,6 +57,7 @@ Rust 엔진이 아직 없거나 `logd`를 모르면 Rust 비교 시험은 건너
 """
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
+import gzip
 import hashlib
 import json
 import os
@@ -680,7 +681,7 @@ def normalize(name, data):
 
 
 def snapshot(world, *, canary_hits=None):
-    """원본 파일 바이트에서 카나리를 먼저 검사한 뒤 동등성 비교용 시계 필드를 정규화한다."""
+    """캐시까지 카나리를 검사한 뒤 기존 필터 산출물의 시계 필드를 정규화한다."""
     out = {}
     base = world.log
     for path in sorted(base.rglob("*")):
@@ -691,7 +692,9 @@ def snapshot(world, *, canary_hits=None):
             out[rel] = path.read_bytes()
     if canary_hits is not None:
         canary_hits.extend(leak_scan(out))
-    return {rel: normalize(rel.rsplit("/", 1)[-1], data) for rel, data in out.items()}
+    # The private cache is specific to DCore. Its inode-bound identity is checked in the Rust cache tests.
+    return {rel: normalize(rel.rsplit("/", 1)[-1], data) for rel, data in out.items()
+            if not rel.startswith("detail-export-v1/")}
 
 
 def stats_of(data):
@@ -2895,6 +2898,74 @@ class RustParityTest(Harness):
     def setUp(self):
         self.engine = self.rust()
 
+    def test_cp_parked_probe_uses_received_sets_only(self):
+        start = ("cpsess v=2 seq=22 ev=1 n=2 tr=1 up=182100 st=3 why=0 id=1 cr=1 trd=1 rp=1 "
+                 "dur=-1 c32=0 c35=0 k32=0 k35=0 sk=-1 sr=0 sy=0 sm=0 kr=0 ka=0 gd=0 ge=-1 ow=-1 sw=-1 hd=1 gn=1")
+        layout = ("cplayout v=2 seq=23 ev=1 n=2 info=1 vspi=14467 panels=2 area=1 edge=2 w=1920 h=720 "
+                  "wmm=320 hmm=120 disp=2 tgate=1 treply=1 theme=1 only=0 il=2 iv=1 ia=0 ifst=0 setup=1 "
+                  "offer=15 en=15 sg=1 sp=1 sb=3 lt=1 ls=1 lg=1 lw=1 lo=15 tx=-1 streams=8 s0=0 s1=0 s2=11 s3=0")
+        active = "cpdiag v=1 seq=1 stage=18 active=1 item2=1"
+        raw = "cpdiag v=1 seq=2 stage=16 recv=1 lanes=2 off=0 good=0 pref=3 marked=3 overlap=0 ok=1"
+        rows = [tt("DanpungPPOwner", msg) for msg in (start, layout)]
+        for extra, suffix in [
+            ([active + " name=invalid", active.replace("item2=1", "item2=2")], "0;0;0;0;0;-"),
+            ([active], "1;1;0;0;0;-"),
+            ([active, raw], "1;1;1;0;2;22"),
+            ([active, raw.replace("good=0 pref=3", "good=1 pref=2")], "1;1;1;1;1;12"),
+        ]:
+            with self.subTest(expected=suffix):
+                world = self.world()
+                seg = world.seg()
+                data = encode(rows + [tt("DanpungCpLanes", msg) for msg in extra])
+                res = self.engine.run(world, "basic", seg, (), data)
+                self.assertEqual((res.rc, res.err), (0, b""))
+                self.assertIn("lane.cp_probe=v1;2;1;2;15;15;320;120;2;0;" + suffix,
+                              (seg / "live.kv").read_text().splitlines())
+
+    def test_lane_origin_masks_only(self):
+        wire = "cpdiag v=1 seq=1 stage=16 recv=1 lanes=2 off=0 good=1 pref=2 marked=3 overlap=3 ok=1"
+        vs = "cpdiag v=1 seq=2 stage=17 shape=4 lanes=2 off=0 good=1 pref=2"
+        invalid = [wire.replace("good=1", "good=256"), wire.replace("lanes=2", "lanes=9"),
+                   vs + " text=extra", vs.replace("shape=4", "shape=5")]
+        data = encode([tt("DanpungCpLanes", msg) for msg in [wire, vs, *invalid]])
+        for mode, file in [("basic", "navlog.txt"), ("detail", "detail.txt")]:
+            world = self.world()
+            segment = world.seg()
+            result = self.engine.run(world, mode, segment, (), data)
+            self.assertEqual((result.rc, result.err), (0, b""))
+            output = (segment / file).read_bytes()
+            for msg in (wire, vs):
+                self.assertIn(msg.encode(), output)
+            for msg in invalid:
+                self.assertNotIn(msg.encode(), output)
+
+    def test_collect_retains_closed_detail_bytes_and_gzip_policy(self):
+        from tests.core.test_storage_export import StorageExportTest
+
+        world = self.world()
+        seg = world.seg()
+        row = "cpuisync v=1 seq=4 cmd=19 ui=99 map=-1"
+        result = self.engine.run(world, "detail", seg, data=encode([tt("DanpungTheme", row)]))
+        self.assertEqual((result.rc, result.err), (0, b""))
+        expected = (seg / "detail.txt").read_bytes()
+        self.assertIn(row.encode(), expected)
+
+        fixture = StorageExportTest()
+        fixture.binary = self.engine.exe
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        target = fixture.nemesis / "danpung-log/seg/s000001"
+        target.mkdir(parents=True)
+        (target / "detail.txt").write_bytes(expected)
+        compressed = gzip.compress(expected, mtime=0)
+        (target / "detail.txt.1.gz").write_bytes(compressed)
+        (target / "detail.txt.2.gz").write_bytes(compressed[:-5])
+        member = fixture.collect(1) / "seg/s000001"
+        self.assertEqual((member / "detail.txt").read_bytes(), expected)
+        self.assertEqual(gzip.decompress((member / "detail.txt.1.gz").read_bytes()), expected)
+        self.assertEqual(gzip.decompress((member / "detail.txt.2.gz").read_bytes()), b"<WITHHELD>\n")
+
     def test_r6_wireless_flood_and_lossless_probes(self):
         world = self.world()
         seg = world.seg()
@@ -2969,6 +3040,17 @@ class RustParityTest(Harness):
             ("DanpungPPOwner", "cptheme_neg v=1 seq=999999 sess=99999999 gate=1 rx4300=999999 req_tags=2047 tx4301=999999 asset=1 setup_of=15 setup_en=15"),
             ("TccCarPlay", "cpinfo_appear v=2 gen=0 mode=0 root_nm=-1 c_ui=-1/-1 c_map=-1/-1 k_ui=-1/-1 k_map=-1/-1 stock_nm=-10 stock_ad=-1 src=0"),
             ("TccCarPlay", "cpinfo_appear v=2 gen=4294967295 mode=2 root_nm=1 c_ui=1/2 c_map=0/1 k_ui=-1/0 k_map=0/-1 stock_nm=89 stock_ad=99 src=1"),
+            ("TccCarPlay", "cpinfo_appear v=2 gen=12 mode=2 root_nm=0 c_ui=0/1 c_map=0/2 k_ui=0/1 k_map=0/1 stock_nm=1 stock_ad=-1 src=1 prof=3"),
+            ("TccCarPlay", "cpinfo_appear v=2 gen=13 mode=2 root_nm=0 c_ui=0/1 c_map=0/1 k_ui=0/1 k_map=0/1 stock_nm=1 stock_ad=-1 src=1 prof=0 cplug=1"),
+            ("TccCarPlay", "cpinfo_appear v=2 gen=14 mode=2 root_nm=0 c_ui=-1/-1 c_map=-1/-1 k_ui=-1/-1 k_map=-1/-1 stock_nm=1 stock_ad=-1 src=1 prof=5 cplug=0"),
+            ("TccCarPlay", "cpinfo_appear v=2 gen=15 mode=0 root_nm=0 c_ui=0/2 c_map=0/2 k_ui=-1/-1 k_map=-1/-1 stock_nm=1 stock_ad=-1 src=1 prof=6"),
+            ("TccCarPlay", "cpinfo_appear v=2 gen=16 mode=2 root_nm=1 c_ui=1/2 c_map=1/2 k_ui=-1/-1 k_map=-1/-1 stock_nm=0 stock_ad=-1 src=1 prof=6 cplug=0"),
+            ("TccCarPlay", "cpappear v=2 gen=15 why=1 target=1 mode=0 setting=2 serial=3 status=0 http=200"),
+            ("TccCarPlay", "cpappear v=2 gen=16 why=1 target=0 mode=1 setting=2 serial=4 status=-6735 http=501"),
+            ("DanpungTheme", "projlight v=1 side=1 dim=0 illum=0 ui=16 theme=3 clock=1 new=1 sensor=-1 raw=1 out=1 why=3"),
+            ("DanpungTheme", "projlight v=1 side=1 dim=0 illum=0 ui=16 theme=3 clock=1 new=1 sensor=-1 raw=-1 out=1 why=4"),
+            ("DanpungTheme", "projlight v=1 side=1 dim=0 illum=0 ui=16 theme=3 clock=1 new=1 sensor=321 raw=1 out=0 why=1"),
+            ("DanpungTheme", "projlight v=1 side=2 dim=-1 illum=-1 ui=0 theme=-1 clock=-1 new=-1 sensor=-1 raw=0 out=0 why=0"),
             ("TccCarPlay", "cpnight_tx v=1 gen=4294967295 sess=1 arg=0 rc=-2147483648 mode=2 pol=2"),
             ("TccCarPlay", "cpappear v=2 gen=1 why=1 target=0 mode=0 setting=0 serial=1 status=-6735"),
             ("TccCarPlay", "cpappear v=2 gen=4294967295 why=4 target=3 mode=1 setting=2 serial=67108863 status=2147483647"),
@@ -2990,6 +3072,10 @@ class RustParityTest(Harness):
             ("TccCarPlay", "cpappear v=2 serial=1234"),
             ("TccCarPlay", "cpnight_tx v=1 gen=4294967296 sess=1 arg=0 rc=0 mode=1 pol=1"),
             ("TccCarPlay", "cpinfo_appear v=2 gen=7 mode=0 root_nm=1 c_ui=0/3 c_map=0/2 k_ui=1/1 k_map=1/2 stock_nm=0 stock_ad=-1 src=0"),
+            ("TccCarPlay", "cpinfo_appear v=2 gen=12 mode=2 root_nm=0 c_ui=0/1 c_map=0/2 k_ui=0/1 k_map=0/1 stock_nm=1 stock_ad=-1 src=1 prof=7"),
+            ("TccCarPlay", "cpappear v=2 gen=15 why=1 target=1 mode=0 setting=2 serial=3 status=0 http=600"),
+            ("TccCarPlay", "cpinfo_appear v=2 gen=13 mode=2 root_nm=0 c_ui=0/1 c_map=0/1 k_ui=0/1 k_map=0/1 stock_nm=1 stock_ad=-1 src=1 prof=0 cplug=3"),
+            ("DanpungTheme", "projlight v=1 side=1 dim=0 illum=0 ui=16 theme=3 clock=1 new=1 sensor=321 raw=1 out=0 why=1 private=1"),
             ("DanpungTheme", "cpuisync v=2 seq=1 serial=1234"),
             ("DanpungClimate", "climbridge v=1 side=binder stage=privatecanary rc=0 ms=123 n=1"),
             ("DanpungClimate", "climbridge v=1 side=dcore ev=reject role=1 why=privatecanary"),

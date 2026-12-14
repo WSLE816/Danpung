@@ -2,7 +2,7 @@
 //! CpLayoutDiag에서 읽는 숫자 기록과 DiPO 전용 부트스트랩 표식.
 use super::{cf::Cf, sys, CoreCtx, Spin};
 use crate::admit::{Admit, AdmitLog};
-use crate::policy::{Mode, Policy};
+use crate::policy::{DiagProfile, Mode, Policy};
 use core::ptr;
 use d_danpung_cp::Catalog;
 
@@ -417,11 +417,88 @@ impl<const N: usize> LogLine<N> {
     }
 
     unsafe fn emit_tcc_info(&mut self) {
+        self.emit_info(c"TccCarPlay");
+    }
+
+    unsafe fn emit_info(&mut self, tag: &core::ffi::CStr) {
         if let Some(nul) = self.buf.get_mut(self.len.min(N.saturating_sub(1))) {
             *nul = 0;
         }
-        let _ = __android_log_write(4, c"TccCarPlay".as_ptr(), self.buf.as_ptr().cast());
+        let _ = __android_log_write(4, tag.as_ptr(), self.buf.as_ptr().cast());
     }
+}
+
+/// One bounded row per 0x5204. No addresses, route text, positions or packet bytes.
+pub(super) unsafe fn lane_input(params: *const u8, length: i32) {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static SERIAL: AtomicU32 = AtomicU32::new(0);
+    if params.is_null() || !(1..=65535).contains(&length) {
+        return;
+    }
+    let mut flag = [0u8; 92];
+    if super::link::__system_property_get(c"persist.danpung.log".as_ptr(), flag.as_mut_ptr().cast()) != 1
+        || flag.first() != Some(&b'1')
+    {
+        return;
+    }
+    // The caller is inside the validated callback. Do not retain the OEM pointer.
+    let bytes = core::slice::from_raw_parts(params, length as usize);
+    let parsed = crate::lane_input::LaneInput::parse(bytes);
+    let ok = parsed.is_some();
+    let group = parsed.unwrap_or_default();
+    let mut line = LogLine::<192>::new();
+    line.push(b"cpdiag v=1 seq=");
+    line.push_u32((SERIAL.fetch_add(1, Ordering::Relaxed) & 65535).wrapping_add(1));
+    line.push(b" stage=16 recv=");
+    line.push_i32(group.index.map(i32::from).unwrap_or(-1));
+    for (key, value) in [
+        (b" lanes=".as_slice(), group.count),
+        (b" off=", group.off),
+        (b" good=", group.good),
+        (b" pref=", group.preferred),
+        (b" marked=", group.marked),
+        (b" overlap=", group.overlap),
+        (b" ok=", u8::from(ok)),
+    ] {
+        line.push(key);
+        line.push_u32(u32::from(value));
+    }
+    line.emit_info(c"DanpungCpLanes");
+}
+
+/// 병합 후 실제 센터 패널 선언을 판독한다. 0 없음, 1 단일 센터 플러그인과 스트림 확인, 2 기타·판독 불가.
+/// 이 값만으로 폰의 센터 7135 협상까지 확인할 수는 없다.
+unsafe fn center_plugin(c: &CoreCtx, info: Cf) -> u32 {
+    let (api, k) = (&c.api, &c.keys);
+    let panel = first(c, (api.get)(info, k.display_panels));
+    if !api.is_dict(panel) {
+        return 2;
+    }
+    let is_center = |id: Cf| !id.is_null() && (api.equal)(id, k.center) != 0;
+    if !is_center((api.get)(panel, k.uid)) {
+        return 2;
+    }
+    let plugins = (api.get)(panel, k.display_plugins);
+    if plugins.is_null() || (api.is_array(plugins) && (api.array_count)(plugins) == 0) {
+        return 0;
+    }
+    let plugin = first(c, plugins);
+    if !api.is_dict(plugin) || (api.array_count)(plugins) != 1 || !is_center((api.get)(plugin, k.uid)) {
+        return 2;
+    }
+    let video = (api.get)(plugin, k.video_streams);
+    if !api.is_array(video) || (api.array_count)(video) != 1 || !is_center(first(c, video)) {
+        return 2;
+    }
+    let initial = (api.get)(panel, k.initial_video_streams);
+    if !api.is_array(initial) {
+        return 2;
+    }
+    let matching = (0..(api.array_count)(initial)).filter(|&i| {
+        let entry = (api.array_at)(initial, i);
+        api.is_dict(entry) && is_center((api.get)(entry, k.uuid))
+    }).count();
+    if matching == 1 { 1 } else { 2 }
 }
 
 /// merge 직후 실제 `CFDictionary`를 재독해해 root `nightMode` 및 Center/Cluster 디스플레이 외관 필드를 검증·기록한다.
@@ -432,6 +509,7 @@ pub unsafe fn log_info_appear_v2(
     mode: Mode,
     [stock_night, stock_default]: [i32; 2],
     src: u32,
+    profile: DiagProfile,
 ) {
     let (api, k) = (&c.api, &c.keys);
     let root_nm = read_root_night(c, info);
@@ -472,6 +550,15 @@ pub unsafe fn log_info_appear_v2(
     line.push_i32(stock_default);
     line.push(b" src=");
     line.push_u32(src.min(1));
+    if mode == Mode::S2 || profile == DiagProfile::CenterAppearance {
+        // 실제 /info를 만든 세션의 값이다. Java 시작 통지 때 읽은 설정은 달라질 수 있다.
+        line.push(b" prof=");
+        line.push_u32(u32::from(profile.code()));
+    }
+    if mode == Mode::S2 {
+        line.push(b" cplug=");
+        line.push_u32(center_plugin(c, info));
+    }
     line.emit_tcc_info();
 }
 
@@ -502,13 +589,13 @@ pub unsafe fn log_night_tx(
     line.emit_tcc_info();
 }
 
-pub unsafe fn log_appear_v2(c: &CoreCtx, generation: u32, why: u8, ticket: u32, status: i32) {
+pub unsafe fn log_appear_v2(c: &CoreCtx, generation: u32, why: u8, ticket: u32, status: i32, http: u32) {
     let (log, category) = logger(c);
     log(
         category,
         c"danpung-climate".as_ptr(),
         50,
-        c"### cpappear v=2 gen=%u why=%u target=%u mode=%u setting=%u serial=%u status=%d\n".as_ptr(),
+        c"### cpappear v=2 gen=%u why=%u target=%u mode=%u setting=%u serial=%u status=%d http=%u\n".as_ptr(),
         generation,
         u32::from(why.clamp(1, 4)),
         ticket & 3,
@@ -516,5 +603,7 @@ pub unsafe fn log_appear_v2(c: &CoreCtx, generation: u32, why: u8, ticket: u32, 
         (ticket >> 3) & 3,
         ticket >> 5,
         status,
+        // Missing HTTPMessage or local submit error. Never export raw response data.
+        if (100..=599).contains(&http) { http } else { 0 },
     );
 }

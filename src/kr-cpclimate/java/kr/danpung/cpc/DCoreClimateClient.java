@@ -22,7 +22,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
     private static final long TELEMETRY_REFRESH_MS = 2000L;
     private static final int WORD_BYTES = 4 * AaClimateMap.REPLY_WORDS;
     // SHA-256(ASCII 버전 || danpung_contract.toml 원문)의 상위 64비트를 HELLO에 LE로 전송한다.
-    private static final long BUILD_HASH = 0x5dbbbe674cc624c2L;
+    private static final long BUILD_HASH = 0x7db73a9cade5c97eL;
     static class Wire {
         int open() { return DCarPlayBridge.open(CHANNEL); }
         int send(int fd, byte[] frame, int timeoutMs) { return DCarPlayBridge.send(CHANNEL, fd, frame, timeoutMs); }
@@ -67,6 +67,11 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
     private final byte[] incoming = new byte[8 + 2048];
     private volatile Snapshot latest;
     private volatile boolean stopped;
+    // The DiPO service can be destroyed and created again in the same process.
+    // Keep one worker, but never keep the previous service's UDS or pending writes.
+    private final Object lifecycle = new Object();
+    private volatile Object attached = new Object();
+    private volatile Object serving = attached;
     volatile VsChannel[] lanes;
     private int nextId;
     private int previousCaps = -1;
@@ -87,7 +92,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
 
     private Snapshot fresh() {
         Snapshot s = latest;
-        if (s == null || s.caps < 0) return null;
+        if (s == null || s.caps < 0 || !current() || parked()) return null;
         long age = mono() - s.received;
         return age >= 0 && age <= SNAPSHOT_TTL_MS ? s : null;
     }
@@ -98,6 +103,47 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
     int capabilities() {
         Snapshot s = fresh();
         return s != null && AaClimateMap.step(s.words) == AaClimateMap.ANSWERED ? s.caps : -1;
+    }
+    // A live subscription tracks hardware capability independently of the 1 s state TTL.
+    // This mask is for session admission only. Never infer write permission from it.
+    int connectedCaps() {
+        Snapshot s = latest;
+        return s != null && current() && !parked() ? s.caps : -1;
+    }
+    private boolean current() {
+        Object owner = attached;
+        return owner != null && serving == owner;
+    }
+    private static boolean parked() {
+        return "1".equals(DanpungClimate.prop("sys.danpung.accstop"));
+    }
+    void attachService() {
+        synchronized (lifecycle) {
+            if (attached == null) attached = new Object();
+            lifecycle.notifyAll();
+        }
+    }
+    void detachService() {
+        synchronized (lifecycle) {
+            attached = null;
+            lanes = null;
+            latest = null;
+            writes.clear();
+        }
+    }
+    private boolean awaitService() {
+        synchronized (lifecycle) {
+            while (!stopped && attached == null) {
+                try { lifecycle.wait(); } catch (InterruptedException wake) { }
+            }
+            serving = attached;
+            return !stopped;
+        }
+    }
+    private boolean needsState() {
+        synchronized (state) {
+            return state[0] != null && state[0].car == this && !state[0].themeOnly;
+        }
     }
     boolean driverOnlyDetected() {
         Snapshot s = fresh();
@@ -149,7 +195,8 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
         return f;
     }
     private void send(int fd, byte[] f, long deadline) throws IOException {
-        if (stopped || wire.send(fd, f, remaining(deadline)) != f.length) throw new IOException("DCL1 send");
+        if (stopped || !current() || wire.send(fd, f, remaining(deadline)) != f.length)
+            throw new IOException("DCL1 send");
     }
     private int receive(int fd, int timeout) throws IOException {
         int n = wire.recv(fd, incoming, timeout);
@@ -170,6 +217,14 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
     }
 
     private void announce(Snapshot s) {
+        if (!current()) return;
+        if (parked()) {
+            latest = null;
+            previousCaps = -1;
+            writes.clear();
+            DanpungClimate.capabilitiesLost(this);
+            return;
+        }
         latest = s;
         if (s.caps >= 0) {
             previousCaps = DanpungClimate.publishCapabilities(this, s.caps, previousCaps) ? s.caps : -1;
@@ -307,7 +362,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
     private void execute(int fd, Object connection, Batch batch) throws IOException {
         int index = 0;
         while (index < batch.goals.size()) {
-            if (stopped || batch.connection != connection || mono() >= batch.deadline
+            if (stopped || !current() || parked() || batch.connection != connection || mono() >= batch.deadline
                     || batch.ticket != DanpungClimate.healthyTicket || !DanpungClimate.controlsOn()) return;
             synchronized (state) { if (state[0] != batch.session) return; }
             DCoreCpMap.Goal g = batch.goals.get(index);
@@ -354,21 +409,46 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
         receivedEvent = false;
         send(fd, wordFrame(SUB, -1), startupDeadline);
         withCapabilities(connection);
+        // A single bootstrap READ can recover an unready Hello. Subsequent hardware
+        // changes arrive via SUB. Periodic READ is reserved for a live VS session.
+        Snapshot first = latest;
+        boolean bootstrap = first == null || first.caps < 0;
         long pollAt = mono() + SNAPSHOT_TTL_MS - REQUEST_MS;
         long authCheckAt = mono() + 1000L;
-        while (!stopped) {
+        boolean sleeping = false, active = false;
+        while (!stopped && current()) {
+            long now = mono();
+            if (now >= authCheckAt) {
+                if (closed()) return;
+                authCheckAt = now + 1000L;
+            }
+            if (parked()) {
+                if (!sleeping) {
+                    sleeping = true;
+                    latest = null;
+                    previousCaps = -1;
+                    writes.clear();
+                    DanpungClimate.capabilitiesLost(this);
+                }
+                // The broker also withdraws its Binder. Keep draining immutable
+                // capability notifications; a new handshake is forced on wake.
+                n = receive(fd, 500);
+                if (n > 0 && !unsolicited(fd, connection, n, mono() + REQUEST_MS))
+                    throw new IOException("DCL1 parked event");
+                continue;
+            }
+            if (sleeping) return;
             Batch batch = writes.poll();
             if (batch != null) {
                 if (closed()) return;
                 execute(fd, connection, batch);
                 continue;
             }
-            long now = mono();
-            if (now >= authCheckAt) {
-                if (closed()) return;
-                authCheckAt = now + 1000L;
-            }
-            if (now >= pollAt) {
+            boolean live = needsState();
+            if (live && !active) pollAt = now;
+            active = live;
+            if (now >= pollAt && (live || bootstrap) && DanpungClimate.controlsOn()) {
+                bootstrap = false;
                 request(fd, connection, 0, -1, now + REQUEST_MS);
                 pollAt = mono() + SNAPSHOT_TTL_MS - REQUEST_MS;
                 continue;
@@ -381,7 +461,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
 
     @Override public void run() {
         int retry = 100;
-        while (!stopped) {
+        while (awaitService()) {
             if (closed()) return;
             long deadline = mono() + INITIAL_MS;
             int fd = -1;
@@ -404,6 +484,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
                 resetTelemetryState();
             }
             if (stopped || closed()) return;
+            if (!current()) continue;
             // 데몬 재기동·라이브 업데이트 중에는 준비 표식 없이 기다린다. 강등할 다른 경로는 없다.
             try { Thread.sleep(retry); } catch (InterruptedException wake) { if (stopped) return; }
             retry = Math.min(2000, retry * 2);

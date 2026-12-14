@@ -18,6 +18,7 @@ ANDROID_PINS = json.loads((ROOT / "toolchain/manager/release.json").read_text(en
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "danpung" / "android"
 MEMBERS = {
     "climate-binder": "dp-manager/DClimateBinder.jar",
+    "tbt-binder": "dp-manager/DTbtBinder.jar",
     "provider": "dp-usbwifi/provider.jar",
     "pattern": "dp-manager/pattern.jar",
 }
@@ -70,6 +71,10 @@ def dex_component(name, args, work, target):
         src = SRC / "dp-climate-binder/kr"
         prefix = "kr/danpung/dclimate/"
         stamp = (2026, 12, 11)
+    elif name == "tbt-binder":
+        src = SRC / "dp-tbt-binder/kr"
+        prefix = "kr/danpung/dtbt/"
+        stamp = (2026, 12, 12)
     else:
         src = SRC / "dp-usbwifi/kr"
         prefix = "kr/danpung/grt/"

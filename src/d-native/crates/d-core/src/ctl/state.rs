@@ -56,24 +56,17 @@ fn raw_sources() -> impl Iterator<Item = (PathBuf, String)> {
     })
 }
 
-// The caller holds the settings lock across the developer-mode check and cleanup.
+// Only stop the writer here. Captures survive mode changes until verified USB
+// export or an explicit erase; manual recording does not depend on dev mode.
 pub(super) fn raw_off_if_disabled() -> io::Result<()> {
-    if !dev_on() {
+    if !dev_on() && !regular(&path(LOG).join("session")) {
         crate::supervisor::raw_off()?;
-        for (p, _) in raw_sources() {
-            if collect::clean(&p) && regular(&p) {
-                remove(&p)?;
-            }
-        }
     }
     Ok(())
 }
 
 pub(super) fn raw_capture(p: &Path) -> bool {
-    p.file_name().is_some_and(|name| {
-        let bytes = name.as_encoded_bytes();
-        bytes.starts_with(b"aa-raw") && bytes.ends_with(b".bin")
-    })
+    matches!(p.file_name().and_then(|v| v.to_str()), Some("aa-raw.0.bin" | "aa-raw.1.bin"))
 }
 
 pub(crate) fn segment_has_raw(dir: &Path) -> bool {
@@ -82,7 +75,7 @@ pub(crate) fn segment_has_raw(dir: &Path) -> bool {
     })
 }
 
-pub(super) fn own_files() -> Vec<(PathBuf, String)> {
+fn legacy_own_files() -> Vec<(PathBuf, String)> {
     let mut files = Vec::new();
     for (pkg, short) in [
         ("com.google.android.projection.sink", "aa"),
@@ -98,39 +91,38 @@ pub(super) fn own_files() -> Vec<(PathBuf, String)> {
             ));
         }
     }
-    if dev_on() {
-        files.extend(raw_sources());
-    }
     files.retain(|(p, _)| regular(p) && nonempty(p));
     files
 }
+fn text_files() -> Vec<(PathBuf, String)> {
+    let mut files = legacy_own_files();
+    files.extend(jobs::app_generation_files(None));
+    files
+}
+pub(super) fn own_files() -> Vec<(PathBuf, String)> {
+    let mut files = text_files();
+    // Export every pending capture even after a mode change. Only the native
+    // writer's two fixed paths may supply unsanitized binary data.
+    files.extend(raw_sources().filter(|(p, _)| regular(p) && nonempty(p)));
+    files
+}
 pub(super) fn move_own() -> io::Result<()> {
-    for (p, n) in own_files() {
+    for (p, n) in legacy_own_files() {
         fs::rename(p, path(LOG).join("before").join(n))?
     }
     Ok(())
 }
-fn ignored_raw(p: &Path, reclaim: bool) -> bool {
-    raw_capture(p) && collect::clean(p) && regular(p) && (!reclaim || remove(p).is_ok())
-}
-
-fn ignored_raw_spool(dir: &Path, reclaim: bool) -> bool {
-    let only_raw = |unlink| {
-        fs::read_dir(dir).is_ok_and(|mut items| {
-            items.all(|item| item.is_ok_and(|e| ignored_raw(&e.path(), unlink)))
-        })
-    };
+fn empty_spool(dir: &Path, reclaim: bool) -> bool {
     dir.file_name()
         .is_some_and(|n| n.as_encoded_bytes().starts_with(b"c"))
         && collect::clean(dir)
-        && only_raw(false)
-        && (!reclaim || (only_raw(true) && fs::remove_dir(dir).is_ok()))
+        && fs::read_dir(dir).is_ok_and(|mut items| items.next().is_none())
+        && (!reclaim || fs::remove_dir(dir).is_ok())
 }
 
 pub(super) fn unsaved(locked: bool) -> bool {
-    let dev = dev_on();
     for d in segments() {
-        if !empty_segment(&d) || (dev && segment_has_raw(&d)) {
+        if !empty_segment(&d) || segment_has_raw(&d) {
             return true;
         }
         if locked && jobs::owned("logd").is_none() && !jobs::filter_live() {
@@ -143,17 +135,30 @@ pub(super) fn unsaved(locked: bool) -> bool {
             if !p.exists() || p.file_name().unwrap().as_encoded_bytes().starts_with(b".") {
                 continue;
             }
-            if !dev
-                && ((s == "before" && ignored_raw(&p, locked))
-                    || (s == "spool" && ignored_raw_spool(&p, locked)))
-            {
+            if s == "spool" && empty_spool(&p, locked) {
                 continue;
             }
             return true;
         }
     }
-    !root.join("session").is_file() && !jobs::logger_running() && !own_files().is_empty()
+    // A retiring supervisor can still own its PID immediately after a manual
+    // collect. Under the start lock a new generation must not get past the guard.
+    !root.join("session").is_file() && (locked || !jobs::logger_running()) && !own_files().is_empty()
 }
+
+// Record only counters after a manual save. The USB archive was already
+// published by then, so the next export carries these numbers in sysinfo.
+pub(super) fn trace_remaining(trace: &mut String) {
+    let root = path(LOG);
+    let count = |dir: &str| entries(&root.join(dir)).len();
+    let raw = raw_sources().filter(|(p, _)| regular(p) && nonempty(p)).count();
+    trace.push_str(&format!(
+        "REMAIN unsaved={} app_text={} aa_raw={} seg={} spool={} before={} faults={}\n",
+        unsaved(false) as u8, text_files().len(), raw, segments().len(),
+        count("spool"), count("before"), count("faults")
+    ));
+}
+
 pub(super) fn free_mib() -> i64 {
     let Ok(out) = Command::new("df").arg("/data").output() else {
         return -1;
@@ -190,6 +195,22 @@ pub(super) fn free_mib() -> i64 {
     }
     -1
 }
+// Only report observations from the active recording on this boot.
+fn cp_probe<'a>(segment: &Path, live: &'a str) -> Option<&'a str> {
+    let meta = read_app_record(&segment.join("seg.meta"), 4096)?;
+    let id = boot();
+    if id.is_empty() || !meta.lines().any(|l| l.strip_prefix("boot_id=") == Some(id.as_str()))
+        || !live.lines().any(|l| l == "live=1")
+    {
+        return None;
+    }
+    let row = live.lines().find_map(|l| l.strip_prefix("lane.cp_probe="))?;
+    let body = row.strip_prefix("v1;")?;
+    (row.len() <= 96 && body.split(';').count() == 15
+        && body.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b';')))
+        .then_some(row)
+}
+
 pub(super) fn ui() {
     let root = path(LOG);
     let segments = segments();
@@ -240,14 +261,14 @@ pub(super) fn ui() {
     } else {
         &["0", "0", "0"]
     };
-    let summary = segments
-        .last()
-        .and_then(|d| {
-            contents(&d.join("live.kv"))
-                .lines()
-                .find_map(|l| l.strip_prefix("lane.summary=").map(str::to_owned))
-        })
-        .unwrap_or_else(|| "none".into());
+    let live = segments.last().and_then(|d| read_app_record(&d.join("live.kv"), 65536)).unwrap_or_default();
+    let summary = live.lines().find_map(|l| l.strip_prefix("lane.summary=")).unwrap_or("none");
+    if dev_on() {
+        let probe = if recording {
+            segments.last().and_then(|d| cp_probe(d, &live)).unwrap_or("waiting")
+        } else { "off" };
+        println!("cp_probe={probe}");
+    }
     println!(
         "scenario={}\nscenario_step={}\nscenario_result={}\nuptime_s={}\nlane_summary={summary}",
         scenario[0],
@@ -321,8 +342,49 @@ pub(super) fn link_ok(line: &str) -> bool {
     }
     words.next().is_none()
 }
+// DiPO's bounded event history, in chronological order. Only integer columns survive.
+// An invalid record rejects the whole snapshot so a partial write cannot look authoritative.
+pub(super) fn link_history(dir: &Path) -> Option<String> {
+    if dir.ancestors().any(Path::is_symlink) {
+        return None;
+    }
+    let data = read_app_record(&dir.join("danpung-cpc.link.history"), 4096)?;
+    if dir.ancestors().any(Path::is_symlink) {
+        return None;
+    }
+    let mut output = String::new();
+    let mut previous = None;
+    for (i, line) in data.strip_suffix('\n')?.split('\n').enumerate() {
+        if i >= 8 || line.len() > 467 {
+            return None;
+        }
+        let cols: [&str; 39] = line.split(' ').collect::<Vec<_>>().try_into().ok()?;
+        let max = i64::from(i32::MAX);
+        if cols[0] != "1" || !number(cols[1], 1, max) || !number(cols[2], 0, max)
+            || !number(cols[3], -1, max) || !number(cols[4], 0, 1)
+            || !number(cols[5], 0, max) || !number(cols[6], 0, max)
+            || !number(cols[7], 0, 15) || cols[8] != "2"
+            || (cols[36..] != ["0", "0", "0"] && !(number(cols[36], 1, 99999999)
+                && number(cols[37], 0, max) && number(cols[38], 1, 2)))
+        {
+            return None;
+        }
+        let body = FIELDS.into_iter().chain(LINK_V2_EXTRA)
+            .zip(&cols[8..36]).map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
+        let pair = (cols[1], cols[9]);
+        if !link_ok(&body) || previous == Some(pair) {
+            return None;
+        }
+        previous = Some(pair);
+        output.push_str(&format!("cp.link.history.{}={line}\n", i + 1));
+    }
+    Some(output)
+}
 fn link_snapshot() {
     let dir = path("/data/data/com.daudio.app.dipo/files");
+    if let Some(history) = link_history(&dir) {
+        print!("{history}");
+    }
     for key in ["link", "link.prev"] {
         if dir.ancestors().any(Path::is_symlink) {
             return;

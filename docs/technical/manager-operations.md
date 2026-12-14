@@ -1,10 +1,12 @@
 # 관리 앱 아키텍처, 9개 트램펄린 + `DCore` 단일 런타임 및 `dp-logd` 진단 수집 운영
 
-`0.9.7-r6` 관리 앱의 `versionCode`는 **36**(`versionName=0.9.7-r6`)입니다. 런타임 `mksh` 스크립트 본문(`common.sh`, `settings.sh`, `logfilter.sh`, `detailfilter.sh`, `pattern.sh` 5종)을 전면 제거하고, 남은 **9개 3줄 트램펄린**(`dp-manager/{control,logd,climate,native-health}.sh`, `dp-usbwifi/service.sh`, `scripts/{pre,post,preun,postun}.sh`)과 관리 앱 `Bridge.java`가 모든 제어·수명주기·기록·감시·공조 작업을 정적 ARMv7 musl 멀티콜 실행기 **`bin/DCore`**(`097r6`)로 직접 위임합니다. 또한 `detail_log` 설정을 은퇴(공개 **23키** · 은퇴 **19키** · 정리 **43개**)시켜 기록 실행 중에는 마스킹된 상세 진단(`DetailFilter`)을 항상 함께 수집합니다. [런타임 트램펄린](../../packaging/runtime/dp-manager/control.sh) · [네이티브 명령 처리](../../src/d-native/crates/d-core/src/ctl/mod.rs)
+단풍 `0.9.8-r11` 관리 앱의 `versionCode`는 **48**입니다. 관리 앱 `Bridge.java`와 런타임 [셸 스크립트 9개](../../packaging/runtime/dp-manager/control.sh)는 제어·수명주기·기록·감시·공조 작업을 [`bin/DCore`](../../src/d-native/crates/d-core/src/ctl/mod.rs)(`098r11`)에 위임합니다. 설정 계약은 공개 24개, 은퇴 19개, 별칭 포함 정리 44개입니다.
 
 단풍 관리 앱(`DanpungManager.apk`, 패키지명 `kr.danpung.manager`)은 국내형 V039·V040 Gen5W 헤드유닛에 설치된 단풍 LivePatch 런타임의 현재 상태를 조회하고, 사용자가 선택한 설정·진단·안전 모드·복구 작업을 NEMESIS 루트 브리지를 통해 `bin/DCore ctl`(및 호환 트램펄린 `dp-manager/control.sh`)에 위임합니다. 차량의 순정 설정 앱은 단풍의 근접 안내 거리, 스마트폰 공조 선언, CarPlay 표시·오디오 설정 네 가지, 무선 오디오 버퍼, 진단 링 버퍼 수집 및 USB 저장 상태를 알지 못하므로, 관리 앱이 이를 단일 인터페이스로 통합하고 **설정 파일에 영구 저장된 값**과 **현재 차량 런타임이 실제로 읽고 있는 값**을 명확히 구분해 표시합니다.
 
-관련 문서: [사용자 안내](../USER_GUIDE_KO.md) · [설치 및 안전 모드 안내](../INSTALL_AND_SAFEMODE_KO.md) · [23개 설정값 사전](settings-reference.md) · [공개본 검증 범위](../VERIFICATION_KO.md)
+**CarPlay → 무선 연결 안정화**(`cp_stability`)는 확인된 7개 펌웨어·활성 모델 조합에서 일반 모드와 개발 모드 모두에 표시합니다. 기본값은 켜짐이며 공조·테마와 무관하게 다음 무선 CarPlay 연결부터 적용합니다. 끄면 `settings.conf`에 선택을 저장하고 `persist.danpung.cp.stab`에 반영합니다. 재부팅·개발 모드 종료·업데이트 후에도 이 선택을 유지합니다. 기본값을 복원하면 다시 켜집니다. [일반 제거](../../src/d-native/crates/d-core/src/hooks/uninstall.rs) 시 Android 속성을 정리하고 `settings.conf`와 정상 프리셋을 보존합니다. 재설치하면 보존된 설정을 다시 적용합니다. 주야간 교대 시험 등 나머지 개발용 설정은 일반 모드에서 숨깁니다.
+
+[사용자 안내](../USER_GUIDE_KO.md) · [설치 및 안전 모드 안내](../INSTALL_AND_SAFEMODE_KO.md) · [24개 설정값 사전](settings-reference.md) · [공개본 검증 범위](../VERIFICATION_KO.md)
 
 CarPlay 테마 보호 상태에서 **재시도**를 누르면 DCore가 이전 응답을 지웠는지 확인하고 `sys.danpung.cpretry`에 요청을 기록합니다. DiPO 워커는 요청을 받으면 `busy`를 기록하고 유휴 상태에서 보호를 해제한 뒤 `done`을 기록합니다. 관리 앱은 보호 속성 `0`과 완료 응답을 함께 확인해야 성공을 표시합니다. [제어 명령](../../src/d-native/crates/d-core/src/ctl/settings.rs) · [DiPO 워커](../../src/kr-cptheme/java/kr/danpung/cpc/DanpungTheme.java)
 
@@ -16,13 +18,13 @@ CarPlay 테마 보호 상태에서 **재시도**를 누르면 DCore가 이전 �
 
 ```mermaid
 flowchart LR
-    UI["MainActivity (API 18 UI Thread · v36)"]
+    UI["MainActivity (API 18 UI Thread · v48)"]
     B1["Primary Bridge (queue + 120s timeout)"]
     B2["markBridge (instant mark / scenario)"]
     B3["stopBridge (instant pattern-stop)"]
     NR["/system/xbin/nemesis root -c"]
     CTL["bin/DCore ctl (control.sh 3줄 트램펄린)"]
-    TXN["ctl/settings + transaction.rs (23 공개 / 19 은퇴 / 43 정리)"]
+    TXN["ctl/settings + transaction.rs (24 공개 / 19 은퇴 / 44 정리)"]
     HOOKS["DCore hook pre/post/preun/postun (scripts/*.sh 트램펄린)"]
     CONF["/data/nemesis/danpung-control/settings.conf + flag files"]
     PROP["Android persist.danpung.* / sys.danpung.* (DCore prop)"]
@@ -125,7 +127,7 @@ can't create temporary file /tmp/shXXXXXX.tmp: Read-only file system
 
 - **PID 재사용 방지 소유권 토큰 (`ll_pid_token` · `ll_write_self`):** Android/Linux에서 PID만 저장하면 재부팅이나 PID 래핑 후 무관한 시스템 프로세스에 시그널을 보낼 위험이 있습니다. `common.sh`는 모든 PID 파일에 **`<pid> <starttime_ticks> <kernel_boot_id>`** 3튜플(`/proc/<pid>/stat`의 22번째 필드인 부팅 이후 시작 틱 + `/proc/sys/kernel/random/boot_id` 36자 UUID)을 기록하고, 시그널 송신 전 현재 `/proc` 값과 3요소가 모두 일치할 때만 소유 프로세스로 인정합니다.
 - **원자적 디렉터리 잠금 (`take_lock` · `EVICT` · `LL_SETTINGS_LOCK`):** `control.sh`는 파일 생성이 아닌 **임시 디렉터리(`lock.$$.new`)에 `owner`를 먼저 쓴 뒤 `mv`로 `lock`에 게시하고 자신의 `owner` 레코드를 다시 읽어 확인하는** 원자적 잠금을 사용합니다. 소유자가 죽은 채 남겨진 잠금은 별도 단기 잠금(`lock.evict`)을 획득한 단일 호출자만 죽은 소유자 레코드를 재확인한 뒤 안전하게 회수(`lock_clear_dead`)합니다. 또한 `settings.sh`/`logd.sh` 부팅 복구와 `control.sh` 설정 트랜잭션 사이의 동시 경합을 차단하기 위해 전용 `LL_SETTINGS_LOCK` 직렬화 계층을 사용하며, `do_ui_state()` 역시 `take_lock`을 비차단으로 시도해 미완료 트랜잭션을 경합 없이 정리합니다.
-- **같은 디렉터리 원자적 설정 교체 (`conf_write`):** `settings.conf` 갱신 시 `/data/nemesis/danpung-control/settings.conf.tmp.$$`에 23개 공개 키 전체를 기록한 뒤 `chmod 644` → `sync` → `mv` → `sync` 순서로 같은 파일시스템·같은 디렉터리 안에서 원자적 교체합니다. 전원 차단 시에도 반쪽짜리 설정 파일이 남지 않습니다.
+- **같은 디렉터리 원자적 설정 교체 (`conf_write`):** `settings.conf` 갱신 시 `/data/nemesis/danpung-control/settings.conf.tmp.$$`에 24개 공개 키 전체를 기록한 뒤 `chmod 644` → `sync` → `mv` → `sync` 순서로 같은 파일시스템·같은 디렉터리 안에서 원자적 교체합니다. 전원 차단 시에도 반쪽짜리 설정 파일이 남지 않습니다.
 - **2단계 영구 트랜잭션 저널 및 중단 복구 (`do_set` · `do_defaults` · `do_cc_layout` · `do_cpcc_layout` · `do_preset` · `logd.sh`):**
   - `do_set()`, `do_defaults()`, `do_cc_layout()`은 속성을 단 하나라도 변경하기 전에 기존 `settings.conf` 존재 시 열기·파싱 성공을 먼저 확인하고(`#26`), 이전 설정·속성·플래그(`aa_version`, `cpclimate.on`, `cptheme.on`, `cc.layout`) 스냅숏을 `settings.txn` + `settings.txn.old`에, 목표 설정을 `settings.txn.new`에 원자적으로 기록합니다(`txn_begin`). `do_cpcc_layout()`(`cpcc.layout`, `ls_cpcc_write`)과 `do_preset()`(`{cc,cpcc}.preset.[1-3]`, `ls_preset_write`) 역시 `LL_SETTINGS_LOCK` 안에서 `txn_recover` 후 원자적으로 저장하며, `do_defaults()`는 활성 배치 `cc.layout`(1번)과 `cpcc.layout`(기본값)을 모두 초기화하되 사용자 프리셋 `{cc,cpcc}.preset.[1-3]`은 보존합니다.
   - 이어서 모든 속성(`prop_set` / `prop_clear_if_set`)과 보조 플래그를 반영한 뒤 최종 커밋 지점(`txn_commit_conf`: `mv settings.txn.new settings.conf` → `txn_close`)을 수행합니다. 중간에 실패하거나 프로세스가 `SIGKILL`로 중단되면 다음 `do_set`/`do_defaults`/`do_cc_layout`/`do_cpcc_layout`/`do_preset`/`do_reconcile`/`do_ui_state`(비차단)는 물론, **부팅 직후 `logd.sh`가 `log=off`일 때도 최우선으로 `txn_recover`를 실행**하여 커밋 이전 중단은 **전부 이전값으로 롤백**, 커밋 이후 중단은 **전부 새값으로 롤포워드**합니다(`#27`, `#32`).
@@ -179,38 +181,29 @@ can't create temporary file /tmp/shXXXXXX.tmp: Read-only file system
   - 기기명(`mask_names`, `star_name` — `BTCMService` 경유 페어링 기기명 패턴 포함), MAC(`:`·`-`·`_` 구분 포함) 및 부분 MAC(`AB:C***`), 16자 이상 16진 키(`<HEX>`), 48비트 AirPlay ID(`0x<ID>`), IPv6 링크-로컬(`fe80:...` → `<IPV6LL>`), 9자리 이상 연속 숫자(`<NUM>`), `serial` 값을 마스킹하며, 마스킹 후에도 금지 패턴이 잔존하면 Fail-Closed로 `<WITHHELD mask failed>` 처리합니다.
 - **공개 공유 금지 원칙:** 위 마스킹에도 불구하고 상세 로그(`detail.txt`)에는 알려진 패턴 밖의 차량·AP 이름이나 경로·목적지·기기 맥락 문자열이 평문으로 남을 수 있으므로, 마스킹 보강 여부와 무관하게 공개 이슈나 커뮤니티에 첨부·공유하지 않고 사용자가 로컬에서만 보관·분석합니다.
 
-### 3.4 단일 패스 `collect_flow()` USB 저장 및 Cold Read-Back 검증
+### 3.4 USB 로그 ZIP 만들기와 검증
 
-관리 앱의 `[USB 저장]`은 `control.sh`의 분리 작업 `collect_flow()`를 실행해 다음 순서로 무결성을 보장합니다. 일반 기록이 꺼져 있어도 USB 저장은 기기 정보와 가능한 NEMESIS USB 로그, 최종 보고서를 복사·검증하고 `REPORT.txt`에 `recording_result`와 `storage_tree=disabled`를 따로 기록합니다. 내부 파티션 전체 파일 트리는 자동 조사하지 않으며, 공간 확인은 `/data` 여유값을 사용하고 이전 버전에서 수집한 자료는 PC에서 비교할 수 있습니다. [control.sh](../../packaging/runtime/dp-manager/control.sh) · [이전 조사 자료 형식](storage-inventory.md)
+관리 앱에서 **기록 → USB 저장**을 실행하면 [수집기](../../src/d-native/crates/d-core/src/ctl/collect.rs)가 진단 자료를 묶고 [ZIP 저장기](../../src/d-native/crates/d-core/src/ctl/collect/zip.rs)가 USB에 `DANPUNG-LOG-<번호>.zip`을 기록합니다. 기록이 꺼져 있어도 기기 정보와 수집 가능한 USB 로그를 저장합니다. 내부 파티션의 전체 파일 트리 자동 조사는 꺼져 있습니다. [이전 조사 자료 형식](storage-inventory.md)
 
-1. **단일 USB 슬롯 검증 (`find_usb`):** `/proc/mounts`에서 `/storage/usb[012]` 및 `/mnt/media_rw/usb[012]` 별칭을 하나의 슬롯으로 통합해, 정확히 **1개**의 USB만 마운트된 경우에만 진행합니다(0개 또는 2개 이상이면 거부). 새 폴더 `DANPUNG-LOG-N` 생성 직후에도 `stick_present()`로 마운트 테이블을 재확인해, USB가 뽑힌 빈 마운트 디렉터리(rootfs)에 파일이 써지는 함정을 차단합니다.
-2. **수동 모드 자동 플러시 & 상시 모드 조기 재개:**
-   - 수동 기록 중이면 `persist.danpung.log=0`을 내려 앱 캐시가 로그 게이트를 닫도록 2초 대기한 뒤 `stop_logger`로 생산자→필터 순으로 완전 드레인하고, 앱 자체 로그(`aa`/`cp`/`navi`의 `danpung-lane.log*`, `aa-raw.*.bin`)를 스풀로 원자적 이동(`move_own`)하며 텍스트 자체 로그의 `road=` 필드를 마스킹(`mask_own`)합니다.
-   - 상시 기록(`mode=on`)에서는 긴 USB 복사 도중 커널 `logcat` 버퍼가 넘치지 않도록 복사 대상 상한(`COPY_LAST`)을 고정한 뒤 `$LOCK/resume`을 세워 새 세그먼트로 즉시 로거를 재개합니다.
-3. **분리 스트리밍 복사, `collect-trace.txt` 계측 및 냉간 재검증**
-   - `DCore ctl collect`는 CPU 마스킹·SHA-256 해시 계산과 USB 파일 쓰기를 분리해 파일별 `flush()` 직후 쓰기 FD를 닫고, 개발 모드에서도 AA 원시 `.bin`(`aa-raw.*.bin`)은 USB 내보내기에서 제외합니다.
-   - 파일시스템 동기화(`syncfs`) 후 목적지 파일을 새 읽기 FD로 다시 열어 파일별 `POSIX_FADV_DONTNEED` 캐시 해제와 길이·SHA-256 대조를 수행합니다(시스템 전역 `drop_caches` 쓰기 없음). `REPORT.txt`에는 `reverify=cold`(블록 장치 직접 마운트에서 캐시 해제 성공, FUSE 등은 `cached`), `COLLECT_PHASE_MS`, `USB_BLOCK_IO`를 기록하며, 단계별·파일별 수집 계측은 허용 라벨만 사용하는 `collect-trace.txt`에 남깁니다.
-   - 재검증과 보고서 저장에 성공하면 복사 시점과 동일한 원본만 지웁니다. 실패한 저장의 원본은 기기에 보존합니다. [구현](../../src/d-native/crates/d-core/src/ctl/collect.rs)
+1. USB 슬롯이 하나인지 확인합니다. 같은 번호의 폴더·ZIP 또는 미완료 파일이 있으면 다음 번호를 선택합니다.
+2. 수동 기록은 마무리하고, 상시 기록은 저장할 구간을 확정한 뒤 이어 갑니다. 수동 기록이나 개발 모드에서는 Android Auto 원본 데이터도 수집할 수 있습니다.
+3. 로그와 진단 파일을 준비하고 `REPORT.txt`를 만듭니다. 무압축 ZIP(`ZIP_STORED`)의 각 파일에 CRC를 기록합니다.
+4. 임시 ZIP을 다시 열어 전체 파일 길이와 SHA-256을 확인한 뒤 기존 파일을 덮어쓰지 않는 방식으로 최종 이름을 지정합니다. 최종 저장을 확인하고 수집 시점과 동일한 기기 원본만 정리합니다.
+5. 앱에서 완료 안내가 표시될 때까지 기다립니다. 진행 중에는 저장·삭제처럼 충돌할 수 있는 버튼을 잠급니다. [관리 앱 시험](../../tests/core/ManagerUiContractTest.java)
 
-기록 작업이 진행 중이면 저장·삭제처럼 충돌하는 버튼은 다음 상태 응답까지 비활성으로 유지합니다. 1 Hz 상태 조회가 시작될 때마다 버튼을 잠깐 활성화하는 현상을 제거했습니다. [두 화면 크기에서의 활성 작업 시험](../../tests/core/ManagerUiContractTest.java)
+#### ZIP 내부와 결과 확인
 
-#### 저장된 `DANPUNG-LOG-N/` 폴더 구조와 `REPORT.txt` 판정
+| ZIP 내부 경로 | 확인할 내용 |
+|---|---|
+| `REPORT.txt` | `report_version=2`, `RESULT`, `recording_result`, `storage_tree=disabled`, 수집한 파일과 누락 항목 수 |
+| `sysinfo.txt` | 버전, 설치 등급, 기기와 연결 상태, 공조·프로젝션 진단, 저장공간 |
+| `collect-trace.txt` | 수집 단계별·파일별 소요 시간 |
+| `seg/`, `spool/`, `marks.txt` | 기록 구간, 앱 로그, 이전 기록과 증상 표시. 수집 상태에 따라 일부 파일이 없을 수 있습니다. |
+| `nemesis/` | 수집 가능한 NEMESIS USB 로그 |
 
-```text
-DANPUNG-LOG-N/
-├─ seg/s000001/         # 세그먼트별 navlog.txt*, events.txt*, events-first.txt, filter.stats, filter.done, seg.meta, hb, procs.txt, cluster.txt*, audio.txt*, (선택) detail.txt*, sessions.txt*, conn.txt*
-├─ spool/c000001/       # 앱 자체 로그(aa/cp/navi.log, road= 마스킹 완료; aa-raw.*.bin은 개발 모드 포함 USB 내보내기 제외)
-├─ before/              # 수동 세션 시작 전 남아 있던 이전 자체 로그(존재 시)
-├─ marks.txt            # 사용자가 누른 증상 표시(1..5)·북마크·축출/링갭 이벤트
-├─ nemesis/             # 승인된 2개 NEMESIS USB 로그(usb-handler.log, usb-session.log) 마스킹 꼬리 512줄
-├─ sysinfo.txt          # 빌드·호환등급·기록·공조·최근 2세션 CarPlay 좌석 통지·media_auto_popup·프로젝션·cp.link.*/cp.link.prev.*·navaudio·nemesis.history·마스킹된 USB 로그 개수·native.install 및 native_health_lines·.so/.odex/.apk 동거 패키지 감지·파일 존재 플래그·네트워크 충돌·무결성·/data 여유·프로세스 스냅숏
-├─ collect-trace.txt    # USB 수집 단계별·파일별 소요 시간 및 안전 라벨 계측
-└─ REPORT.txt           # 마지막에 기록·검증되는 최종 요약 (RESULT=OK | PARTIAL | FAILED, recording_result=..., COLLECT_PHASE_MS, USB_BLOCK_IO, storage_tree=disabled)
-```
+`RESULT=OK`는 준비된 파일에 미완료 구간, 로그 공백, 제외된 위험 항목이 없다는 뜻입니다. `RESULT=PARTIAL`이면 `unclean`, `ring_gaps`, `unsafe`를 확인합니다. `REPORT.txt`는 ZIP을 쓰기 전에 만드는 자료입니다(`verification_scope=prepared_members`). 전체 ZIP의 길이·SHA-256과 `reverify=cold` 또는 `cached`는 저장 후 `ARCHIVE` 기록에서 확인합니다.
 
-- `OK`: 기록 복사와 재검증에 성공했고, 미완료 세그먼트·드레인 초과·링 공백·복사 불가 항목이 없는 상태입니다.
-- `PARTIAL`: 파일 복사와 재검증은 완료되었으나 전원 차단으로 `filter.done=ok`가 없는 세그먼트(`unclean > 0`), 드레인 15초 초과(`LL_DRAIN_TIMEOUT`), 커널 `logcat` 버퍼 래핑(`ring_gaps > 0`), 또는 심볼릭 링크 등 복사 불가 항목(`unsafe > 0`)이 존재합니다.
-- `FAILED`: USB 분리, 복사 실패, 재검증 불일치, 또는 `REPORT.txt` 검증 실패. 이 경우 기기 원본은 한 파일도 삭제되지 않습니다.
+USB 저장에 실패하면 앱의 오류 문구를 기록해 주세요. 로그에는 이동 경로와 기기 정보가 포함될 수 있습니다. 원본 ZIP은 GitHub나 이메일로 보내지 마세요. [문제 제보 시 공유할 자료](../ISSUE_REPORT_KO.md)
 
 ---
 
@@ -260,8 +253,8 @@ Broadcom AP가 단말 해제 사유를 출력하면 **17은 무선 ACK 연속 �
 
 1. **Java ↔ `DCore` 허용 계약 동기화:** `set aa_buffer large` 허용과 `set aa_buffer 36` 거부, 새 키 추가 시 `Bridge.java`의 `CONTROL_ACTION`과 `DCore` [`settings.rs`](../../src/d-native/crates/d-core/src/ctl/settings.rs)의 `valid()`/`precheck()` 및 [`danpung_contract.toml`](../../src/d-native/schema/danpung_contract.toml)이 모두 일치하는지 대조합니다.
 2. **`ui-state` 및 작업 경계 확인:** `job` 또는 `build` 키가 빠진 응답에서 스위치가 잠기는지, 알 수 없는 부가 키가 섞인 정상 응답을 안전하게 무시하는지, `job=running` 직후 소유 프로세스가 정상 종료(`done`)할 때와 비정상 소멸(`lost`)할 때를 구분하는지 확인합니다.
-3. **트램펄린·비상 셸 및 설정 계약 검사:** `tools/package_format.py`의 `check_livepatch_scripts()`(9개 3줄 트램펄린 및 안전 모드/추출 스크립트 LF-only, BOM 없음, 금지 명령 19종 0건, heredoc/here-string 0건, `/system` 쓰기 0건, `mksh -n` 통과)와 설정 계약(**23 공개 / 19 은퇴 / 43 정리**)을 통과해야 합니다.
-4. **관리 앱 확인.** `python -B toolchain/manager/build.py verify`로 패키지 `kr.danpung.manager`, `versionName=0.9.7-r6`, `versionCode=36`, v1 서명과 재빌드한 앱의 내용을 확인합니다. [관리 앱 빌더](../../toolchain/manager/build.py) · [배포 파일 지문](../../packaging/binary-pins.json)
+3. **트램펄린·비상 셸 및 설정 계약 검사:** `tools/package_format.py`의 `check_livepatch_scripts()`(9개 3줄 트램펄린 및 안전 모드/추출 스크립트 LF-only, BOM 없음, 금지 명령 19종 0건, heredoc/here-string 0건, `/system` 쓰기 0건, `mksh -n` 통과)와 설정 계약(**24 공개 / 19 은퇴 / 44 정리**)을 통과해야 합니다.
+4. **관리 앱 확인.** `python -B toolchain/manager/build.py verify`로 패키지 `kr.danpung.manager`, `versionName=0.9.8-r11`, `versionCode=48`, v1 서명과 재빌드한 앱의 내용을 확인합니다. [관리 앱 빌더](../../toolchain/manager/build.py) · [배포 파일 지문](../../packaging/binary-pins.json)
 
 ## 0.9.6-r0 ~ 0.9.6-r4 진단 필터 및 안내음 출력 진단 (`navpcm` · `tp_*` · `routesub` · `AAVER`)
 

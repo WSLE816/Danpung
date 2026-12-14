@@ -35,6 +35,32 @@ public final class DCarPlayBridge {
     private static native int nativeStreamSeal(int slot, byte[] plain, int plainOff, int plainLen, byte[] out, int outOff);
     private static native int nativeStreamOpen(int slot, byte[] sealed, int sealedOff, int sealedLen, byte[] out, int outOff);
     private static native int nativeUiSyncStep(int op, byte[] in, int inOff, int inLen, byte[] out);
+    private static native int nativePrimaryTbt(int type, int side, int directionBits, int distanceBits,
+                                               int a5, int a6, int unit, int bar, int error);
+
+    // Called from JNI after DTR1, before the first request byte. Never bind, wait
+    // for a session monitor or change a climate switch on the projection owner path.
+    private static boolean canSubmitPrimaryTbt() {
+        return loaded && bound && !broken && "on".equals(state) && !Thread.currentThread().isInterrupted();
+    }
+
+    /** Positive selects the existing local sender, zero confirms delivery, negative forbids replay. */
+    public static int submitTbt(Object cluster, int type, int side, float direction, float distance,
+                                int a5, int a6, int unit, int bar, int error) {
+        if (cluster == null || !(loaded && bound && !broken && "on".equals(state)) || Thread.currentThread().isInterrupted()) return 1;
+        try {
+            return nativePrimaryTbt(type, side, Float.floatToRawIntBits(direction),
+                    Float.floatToRawIntBits(distance), a5, a6, unit, bar, error);
+        } catch (UnsatisfiedLinkError unavailable) {
+            return 1;
+        } catch (Throwable uncertain) {
+            return -1;
+        }
+    }
+
+    public static int clearTbt(Object cluster) {
+        return submitTbt(cluster, 0, 0, 0f, 0f, -1, 0, 0, 0, -1);
+    }
 
     public interface StreamEngine {
         int cipherInit(int slot, byte[] keys64);
@@ -71,9 +97,9 @@ public final class DCarPlayBridge {
     private static Platform platform = new Platform();
     private static File files;
     private static String boot;
-    private static String state = "new";
-    private static boolean loaded;
-    private static boolean broken;
+    private static volatile String state = "new";
+    private static volatile boolean loaded;
+    private static volatile boolean broken;
     private static boolean checked;
     private static boolean climateOn;
     private static long lastCheckMs;
@@ -83,7 +109,7 @@ public final class DCarPlayBridge {
     private static Thread healthWorker;
     // CarPlay 레일
     private static boolean coreLoaded;
-    private static boolean bound;
+    private static volatile boolean bound;
     private static boolean deferred;
     private static boolean bindFailed;
     private static boolean carplayChecked;
@@ -705,6 +731,67 @@ public final class DCarPlayBridge {
         } catch (LinkageError unavailable) {
             markBroken();
             return -1;
+        }
+    }
+
+    /** nativeUiSyncStep op 3: the 7135 active-send poll (no input). uiSyncStep keeps rejecting every op but 0 and 1. */
+    static final int UI_SYNC_POLL = 3;
+    private static final Object UI_SYNC_KICK = new Object();
+    private static long uiSyncKicks;
+
+    /**
+     * 7135 active-send queue: libDCarPlay.so turns the center DDP target that the session appearance resolver
+     * published (the same effective light/dark as /info and the center map ticket) into a center RequestLayout,
+     * without waiting for the phone's next packet. Output matches uiSyncStep: an 8-byte header and
+     * {@code [u32 LE len][frame]} replies; 8 means nothing to send. -1 means unsupported here (host engines, unbound
+     * rail or a bad buffer); the caller then stops polling for that connection.
+     */
+    public static int uiSyncPoll(byte[] out) {
+        return uiSyncPoll(out, false);
+    }
+
+    /**
+     * {@code kicked}: this poll was woken by a policy/day-night kick, not by the retry clock. It may send a new value
+     * at once but does not advance the native RequestLayout retry wait.
+     */
+    public static int uiSyncPoll(byte[] out, boolean kicked) {
+        if (out == null || out.length < 8) return -1;
+        int flag = kicked ? 1 : 0;
+        StreamEngine engine = hostStreamEngine;
+        if (engine != null) return engine.uiSyncStep(UI_SYNC_POLL, null, flag, 0, out);
+        Platform p;
+        synchronized (DCarPlayBridge.class) {
+            if (!carplayEnabled(true)) return -1;
+            p = platform;
+        }
+        try {
+            return p.uiSync(UI_SYNC_POLL, null, flag, 0, out);
+        } catch (LinkageError unavailable) {
+            markBroken();
+            return -1;
+        }
+    }
+
+    /** Wakes the 7135 sender after a policy or day/night change. Never blocks on the sender. */
+    public static void uiSyncKick() {
+        synchronized (UI_SYNC_KICK) {
+            uiSyncKicks++;
+            UI_SYNC_KICK.notifyAll();
+        }
+    }
+
+    /** Current kick counter (to pass to awaitUiSyncKick). */
+    public static long uiSyncKickCount() {
+        synchronized (UI_SYNC_KICK) {
+            return uiSyncKicks;
+        }
+    }
+
+    /** Waits at most timeoutMs for a kick newer than {@code seen}; returns the counter it observed. */
+    public static long awaitUiSyncKick(long seen, long timeoutMs) throws InterruptedException {
+        synchronized (UI_SYNC_KICK) {
+            if (uiSyncKicks == seen && timeoutMs > 0L) UI_SYNC_KICK.wait(timeoutMs);
+            return uiSyncKicks;
         }
     }
 

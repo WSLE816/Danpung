@@ -2,10 +2,10 @@
 //! 연결 진단(danpung-cpc.link v=2)과 화면 수명 공유 페이지(DPS1 danpung-screen.state).
 //!
 //! 트램펄린 지점은 숫자 사건만 넘긴다. 상태 전이는 짧은 스핀 임계 구역 안의 메모리 연산이고,
-//! 파일 교체는 별도 pthread 워커가 100 ms마다 한다. 단건 스트림 TEARDOWN은 세션 종료를
+//! 파일 교체는 별도 pthread 워커가 변경분을 모아 처리한다. 단건 스트림 TEARDOWN은 세션 종료를
 //! 래치하지 않고(bg_td_cnt), 실제 종료 원인(real_end)은 덮어쓰이지 않는다(link_v2).
 use super::{session, sys, CoreCtx, Spin};
-use crate::link_v2::{EndCause, LinkDiagnostics, LinkInput, RequestFamily};
+use crate::link_v2::{history::{self, Recent}, EndCause, LinkDiagnostics, LinkInput, RequestFamily};
 use core::{
     ffi::{c_char, c_int, c_long, c_void},
     ptr,
@@ -27,6 +27,26 @@ extern "C" {
     fn munmap(addr: *mut c_void, len: usize) -> c_int;
     fn lstat(path: *const c_char, buf: *mut Stat) -> c_int;
     fn fstat(fd: c_int, buf: *mut Stat) -> c_int;
+    pub(super) fn __system_property_get(name: *const c_char, out: *mut c_char) -> c_int;
+    // Bionic KitKat ARM sem_t is a 32-bit count. Its lifetime is the receiver process.
+    fn sem_init(sem: *mut u32, shared: c_int, count: u32) -> c_int;
+    fn sem_wait(sem: *mut u32) -> c_int;
+    fn sem_post(sem: *mut u32) -> c_int;
+}
+
+fn boot_ms() -> u64 {
+    let mut t = sys::Timespec { sec: 0, nsec: 0 };
+    if unsafe { sys::clock_gettime(7, &mut t) } != 0 {
+        // Keep the monotonic value but exclude cross-clock selection matching.
+        return (1u64 << 63) | u64::from(sys::now_ms());
+    }
+    u64::from(t.sec as u32).saturating_mul(1000).saturating_add(u64::from(t.nsec as u32) / 1_000_000)
+}
+
+fn selection() -> Option<(i32, u64, i32)> {
+    let mut buf = [0u8; 96]; // PROP_VALUE_MAX=92
+    let n = unsafe { __system_property_get(c"sys.danpung.ppswitch".as_ptr(), buf.as_mut_ptr().cast()) };
+    history::selection(buf.get(..usize::try_from(n).ok()?)?)
 }
 
 // Android ARM EABI struct stat (KitKat bionic). st_ino는 끝의 64비트 필드다.
@@ -107,6 +127,8 @@ struct State {
     previous: SessionSlot,
     retired: SessionSlot,
     rotate: bool,
+    archived: Recent,
+    history_dirty: bool,
     pending: [(usize, i32); 4],
     pending_at: usize,
     page: usize,
@@ -124,6 +146,8 @@ static LINK: Spin<State> = Spin::new(State {
     previous: EMPTY,
     retired: EMPTY,
     rotate: false,
+    archived: Recent::empty(),
+    history_dirty: false,
     pending: [(0, 0); 4],
     pending_at: 0,
     page: 0,
@@ -136,6 +160,19 @@ static LINK: Spin<State> = Spin::new(State {
     flags: 0,
 });
 static WORKER: AtomicU32 = AtomicU32::new(0);
+static PERMIT: AtomicU32 = AtomicU32::new(0);
+const RUNNING: u32 = 0;
+const PARKED: u32 = 1;
+const CHANGED: u32 = 2;
+static WAKE: AtomicU32 = AtomicU32::new(RUNNING);
+
+// PARKED is set under LINK only after rechecking both session and output state.
+// Producers post outside LINK. The permit survives a race with sem_wait entry.
+fn wake_worker() {
+    if WAKE.swap(CHANGED, Ordering::AcqRel) == PARKED {
+        unsafe { sem_post(PERMIT.as_ptr()); }
+    }
+}
 // ARMv7 포인터와 세대를 한 원자 값으로 읽어 회전 중 서로 다른 세대가 섞이지 않는다.
 static SCREENS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
@@ -162,6 +199,12 @@ impl SessionSlot {
 }
 
 impl State {
+    fn active(&self) -> bool {
+        [&self.now, &self.previous].iter().any(|s| !s.closed && s.diag.as_ref().is_some_and(LinkDiagnostics::ongoing))
+    }
+    fn pending_write(&self) -> bool {
+        self.history_dirty || self.rotate || self.now.dirty || self.previous.dirty || self.retired.dirty
+    }
     fn publish_screens(&self) {
         for (cache, slot) in SCREENS.iter().zip([&self.now, &self.previous]) {
             let entry = if slot.closed || slot.screen == 0 {
@@ -287,6 +330,7 @@ fn begin(session: usize) {
         return;
     }
     let at = sys::now_ms();
+    let start = boot_ms();
     LINK.with(|t| {
         if t.owner(session).is_some() {
             return;
@@ -298,6 +342,14 @@ fn begin(session: usize) {
             serial, session, server, context, http, diag: LinkDiagnostics::new(serial), ..EMPTY
         });
         let evicted = core::mem::replace(&mut t.previous, prev);
+        // Save evicted generations in memory even if the output lock has not yet been available.
+        if let Some(d) = evicted.diag.as_ref() {
+            t.archived.push(d, evicted.closed, at);
+        }
+        if let Some(d) = t.now.diag.as_mut() {
+            d.begin_history(start);
+        }
+        t.history_dirty = true;
         // 잠금 경합 중 여러 유휴 세션이 연달아 시작해도 마지막 유효 .prev를 잃지 않는다.
         if t.previous.dirty || t.previous.snapshotted {
             t.retired = EMPTY;
@@ -315,6 +367,7 @@ fn begin(session: usize) {
         t.rotate = true;
         t.publish_screens();
     });
+    wake_worker();
 }
 
 fn bind(session: usize, screen: usize) {
@@ -360,6 +413,7 @@ pub fn screen(screen: usize, generation: u32, phase: u32, expected: u32, got: u3
             }, at);
         }
     });
+    wake_worker();
 }
 
 fn keepalive(key: usize, profile: u8, result: i32) {
@@ -373,12 +427,45 @@ fn keepalive(key: usize, profile: u8, result: i32) {
             t.pending_at = t.pending_at.wrapping_add(1);
         } else if let Some(s) = t.owner(key) {
             s.apply(LinkInput::Keepalive { profile, error: result }, at);
+            t.history_dirty = true;
+        }
+    });
+    wake_worker();
+}
+
+// The optional LP proposal precedes the SETUP reply. Close its one-shot window
+// even if that proposal was absent and the phone advertised no extra features.
+pub(super) fn setup_reply(key: usize) {
+    LINK.with(|t| {
+        if t.now.session == key && !t.now.closed {
+            if let Some(d) = t.now.diag.as_mut() { d.setup_replied(); }
         }
     });
 }
 
+unsafe fn prefer_initial_tcp(c: &CoreCtx, key: usize) -> bool {
+    if !c.initial_tcp_vehicle || key == 0 { return false; }
+    let mut buf = [0u8; 92]; // KitKat PROP_VALUE_MAX
+    let n = __system_property_get(c"persist.danpung.cp.stab".as_ptr(), buf.as_mut_ptr().cast());
+    let stability = buf.get(..n as usize).unwrap_or_default();
+    crate::policy::initial_tcp(c.initial_tcp_vehicle, wireless(key) && session::session_wireless(key), stability)
+}
+
+fn low_power_selected(key: usize, offered: bool, prefer_tcp: bool) -> bool {
+    let selected = LINK.with(|t| {
+        if key == 0 || key != t.now.session || t.now.closed || t.previous.current(key) { return false; }
+        let Some(d) = t.now.diag.as_mut() else { return false };
+        if d.lp_observed() || !d.ongoing() { return false; }
+        t.history_dirty = true;
+        d.low_power_selected(offered, prefer_tcp)
+    });
+    wake_worker();
+    selected
+}
+
 fn end(key: usize, cause: EndCause, error: i32) {
     let at = sys::now_ms();
+    let end_time = boot_ms();
     let ending = LINK.with(|t| {
         let slot = if cause == EndCause::SessionDied {
             t.matching(|s| key != 0 && key == s.server && s.session != 0 && !s.closed)
@@ -388,6 +475,7 @@ fn end(key: usize, cause: EndCause, error: i32) {
         if let Some(s) = slot {
             let session = s.session;
             s.apply(LinkInput::End { cause, error }, at);
+            if let Some(d) = s.diag.as_mut() { d.finish_history(end_time); }
             s.report = true;
             t.finish(session);
             session
@@ -400,6 +488,7 @@ fn end(key: usize, cause: EndCause, error: i32) {
             0
         }
     });
+    wake_worker();
     if ending != 0 {
         session::appearance_end(ending);
     }
@@ -418,11 +507,13 @@ fn teardown_entry(session: usize) {
 }
 
 fn teardown_done(context: usize, whole: bool) {
+    let end_time = boot_ms();
     let ending = LINK.with(|t| {
         let Some(s) = t.matching(|s| context != 0 && context == s.context && !s.closed) else { return 0 };
         let session = s.session;
         if let Some(d) = s.diag.as_mut() {
             let recorded = d.teardown_finished(whole);
+            if whole && recorded { d.finish_history(end_time); }
             s.dirty |= recorded;
             s.report |= recorded;
         }
@@ -440,6 +531,7 @@ fn teardown_done(context: usize, whole: bool) {
         }
         ending
     });
+    wake_worker();
     if ending != 0 {
         session::appearance_end(ending);
     }
@@ -468,20 +560,29 @@ fn result(session: usize, status: i32) {
 
 fn finalize(session: usize) {
     session::appearance_end(session);
+    let end_time = boot_ms();
     LINK.with(|t| {
         t.finish(session);
         if let Some(s) = t.owner(session) {
             s.closed = true;
+            if let Some(d) = s.diag.as_mut() { d.finish_history(end_time); }
             let observed = s.diag.as_ref().is_some_and(LinkDiagnostics::final_evidence);
             s.dirty |= observed;
             s.report |= observed;
+            t.history_dirty = true;
             t.publish_screens();
         }
     });
+    wake_worker();
 }
+
+// The LP stub sets bit 7 when it supplies a synchronous two-word decision slot.
+// Older stubs only report LP. Older DSOs ignore the extended event and preserve OEM behavior.
+const D_CP_LINK_LP_SELECT: u32 = D_CP_LINK_LP | 0x80;
 
 /// # Safety
 /// 트램펄린이 링크 지점에서 부르며 event는 호출 동안 유효하다.
+/// LP_SELECT의 args[2]는 호출자가 소유한 {SETUP 요청 포인터, 거절 여부} 두 워드이며 저장하지 않는다.
 pub unsafe extern "C" fn event(ctx: *const DCarPlayCtxV2, e: *const DCarPlayLinkEventV2) {
     if ctx.is_null() || e.is_null() {
         return;
@@ -503,12 +604,25 @@ pub unsafe extern "C" fn event(ctx: *const DCarPlayCtxV2, e: *const DCarPlayLink
         D_CP_LINK_KA_ACTIVE => keepalive(a0, 2, a1 as i32),
         D_CP_LINK_KA_IDLE => keepalive(a0, 3, a1 as i32),
         D_CP_LINK_LP => {
-            let at = sys::now_ms();
             LINK.with(|t| {
-                if let Some(t) = t.owner(a0) {
-                    t.apply(LinkInput::LowPower(a1 != 0), at);
+                if let Some(d) = t.owner(a0).and_then(|s| s.diag.as_mut()) {
+                    d.low_power_selected(a1 != 0, false);
+                    t.history_dirty = true;
                 }
             });
+            wake_worker();
+        }
+        D_CP_LINK_LP_SELECT => {
+            let [_, _, out, ..] = e.args;
+            let words = out as *mut u32;
+            if !words.is_null() && words.is_aligned() && words.add(1).read() == 0 {
+                let offered = a1 != 0;
+                // Don't inspect the SETUP dictionary or depend on climate or appearance admission.
+                let prefer = offered && words.read() != 0 && prefer_initial_tcp(super::core(ctx), a0);
+                if low_power_selected(a0, offered, prefer) {
+                    words.add(1).write(1);
+                }
+            }
         }
         D_CP_LINK_DISCONNECT => end(a0, EndCause::Disconnect, a1 as i32),
         D_CP_LINK_DIED => end(a0, EndCause::SessionDied, -1),
@@ -562,6 +676,7 @@ pub unsafe extern "C" fn event(ctx: *const DCarPlayCtxV2, e: *const DCarPlayLink
 // ---------------------------------------------------------------- 기록 워커
 const RECORD: &[u8] = b"danpung-cpc.link";
 const PREVIOUS: &[u8] = b"danpung-cpc.link.prev";
+const HISTORY: &[u8] = b"danpung-cpc.link.history";
 
 enum Leaf { Absent, Symlink, Record, InvalidRegular, NonRegular, Other }
 
@@ -641,15 +756,46 @@ fn write_record(dir: &[u8], name: &[u8], temp: &[u8], bytes: &[u8]) -> bool {
     wrote
 }
 
-fn flush(context: &CoreCtx) {
-    if !LINK.with(|t| t.rotate || t.now.dirty || t.previous.dirty || t.retired.dirty) { return; }
+/// This writer shares the existing non-blocking directory lock, but never rotates
+/// the v2 files. A failed write leaves the previous complete history available.
+fn write_history(dir: &[u8], run: &mut i32, recent: &Recent) -> bool {
+    let Some(path) = sys::Path::join(dir, HISTORY) else { return false };
+    let mut data = [0; history::MAX_BYTES];
+    let prior: &[u8] = match regular_or_absent(&path) {
+        None => b"",
+        Some(false) => return false,
+        Some(true) => {
+            let Some(bytes) = sys::read_small(path.as_ptr(), &mut data).and_then(|n| data.get(..n)) else { return false };
+            bytes
+        }
+    };
+    if *run == 0 {
+        let Some(next) = Recent::next_run(prior) else { return false };
+        *run = next;
+    }
+    let mut out = [0; history::MAX_BYTES];
+    let Some(bytes) = recent.encode(*run, prior, &mut out).and_then(|n| out.get(..n)) else { return false };
+    bytes == prior || sys::replace(dir, HISTORY, b".danpung-cpc.link.history.tmp", bytes)
+}
+
+fn flush(context: &CoreCtx, run: &mut i32) {
+    if !LINK.with(|t| t.pending_write()) { return; }
     let mut directory = [0u8; 480];
     let len = super::files_dir(&mut directory);
     let Some(dir) = directory.get(..len) else { return };
     let Some(_lock) = disk(dir) else { return };
     let mut rows = [[0u8; 768]; 2];
     let at = sys::now_ms();
-    let (records, rotation) = LINK.with(|t| {
+    let pick = selection();
+    let (records, rotation, recent) = LINK.with(|t| {
+        let mut recent = t.archived;
+        for s in [&mut t.previous, &mut t.now] {
+            if let Some(d) = s.diag.as_mut() {
+                if let Some(value) = pick { d.selection_at_start(value); }
+                recent.push(d, s.closed, at);
+            }
+        }
+        t.history_dirty = false;
         let rotation = core::mem::take(&mut t.rotate);
         let mut records = [(0, 0usize, false); 2];
         let previous = if t.previous.dirty || t.previous.snapshotted {
@@ -667,8 +813,11 @@ fn flush(context: &CoreCtx) {
                 }
             }
         }
-        (records, rotation)
+        (records, rotation, recent)
     });
+    if !write_history(dir, run, &recent) {
+        LINK.with(|t| t.history_dirty = true);
+    }
     let disk_ready = !rotation || rotate(dir);
     if !disk_ready { LINK.with(|t| t.rotate=true); }
     for (((generation, n, report), row), (name, temp)) in records.into_iter().zip(rows.iter_mut()).zip([
@@ -698,10 +847,40 @@ fn flush(context: &CoreCtx) {
 }
 
 extern "C" fn worker(context: *mut c_void) -> *mut c_void {
+    let mut run = 0;
+    let mut can_park = unsafe { sem_init(PERMIT.as_ptr(), 0, 0) } == 0;
+    let mut idle_retries = 0u32;
     loop {
-        sys::sleep_ms(100);
-        session::refresh_appearance();
-        flush(unsafe { &*context.cast::<CoreCtx>() });
+        let (active, park) = LINK.with(|t| {
+            let active = t.active();
+            if WAKE.swap(RUNNING, Ordering::AcqRel) == CHANGED { idle_retries = 0; }
+            // A broken disk must not keep an idle receiver polling. Pending data stays in
+            // memory. Any later link event starts a fresh retry budget, even during a flush.
+            let park = can_park && !active && (!t.pending_write() || idle_retries >= 5)
+                && WAKE.compare_exchange(RUNNING, PARKED, Ordering::AcqRel, Ordering::Acquire).is_ok();
+            if !active { session::cool_appearance(); }
+            (active, park)
+        });
+        if park {
+            idle_retries = 0;
+            while unsafe { sem_wait(PERMIT.as_ptr()) } != 0 {
+                if sys::last_errno() != 4 {
+                    WAKE.store(RUNNING, Ordering::Release);
+                    can_park = false;
+                    break;
+                }
+            }
+            continue;
+        }
+        if active {
+            idle_retries = 0;
+            session::refresh_appearance();
+        } else {
+            idle_retries = idle_retries.saturating_add(1);
+        }
+        flush(unsafe { &*context.cast::<CoreCtx>() }, &mut run);
+        // Retry a failed final publication without repeatedly reading the appearance file.
+        sys::sleep_ms(if idle_retries > 5 { 1_000 } else { 100 });
     }
 }
 

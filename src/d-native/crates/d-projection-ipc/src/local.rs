@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Linux / API 19 abstract sockets. Absolute monotonic deadlines cover the entire
+//! exchange. A socket must authenticate its peer before any application write.
+use core::{
+    ffi::{c_char, c_int, c_long, c_void, CStr},
+    mem::{offset_of, size_of_val},
+};
+use d_climate_wire::Protocol;
+
+const AF_UNIX: c_int = 1;
+const SOCK_STREAM: c_int = 1;
+const SOCK_NONBLOCK: c_int = 0o4000;
+const SOCK_CLOEXEC: c_int = 0o2000000;
+const POLLIN: i16 = 1;
+const POLLOUT: i16 = 4;
+const EINTR: i32 = 4;
+const EAGAIN: i32 = 11;
+const ECONNREFUSED: i32 = 111;
+const EALREADY: i32 = 114;
+const EISCONN: i32 = 106;
+const MSG_NOSIGNAL: c_int = 0x4000;
+const MSG_DONTWAIT: c_int = 0x40;
+const EINPROGRESS: i32 = 115;
+const IO_ERROR: i32 = -1;
+
+#[repr(C)]
+struct UnixAddr {
+    family: u16,
+    path: [u8; 108],
+}
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
+#[repr(C)]
+struct Timespec {
+    sec: c_long,
+    nsec: c_long,
+}
+#[repr(C)]
+#[derive(Default)]
+struct Peer {
+    pid: i32,
+    uid: u32,
+    gid: u32,
+}
+
+extern "C" {
+    fn socket(family: c_int, typ: c_int, proto: c_int) -> c_int;
+    fn connect(fd: c_int, addr: *const UnixAddr, len: u32) -> c_int;
+    fn getsockopt(fd: c_int, level: c_int, opt: c_int, out: *mut c_void, len: *mut u32) -> c_int;
+    fn poll(fds: *mut PollFd, count: usize, timeout_ms: c_int) -> c_int;
+    fn clock_gettime(clock: c_int, time: *mut Timespec) -> c_int;
+    fn send(fd: c_int, data: *const u8, len: usize, flags: c_int) -> isize;
+    fn recv(fd: c_int, data: *mut u8, len: usize, flags: c_int) -> isize;
+    fn close(fd: c_int) -> c_int;
+    fn access(path: *const c_char, mode: c_int) -> c_int;
+    #[link_name = "open"]
+    fn file_open(path: *const c_char, flags: c_int, ...) -> c_int;
+    fn read(fd: c_int, out: *mut u8, len: usize) -> isize;
+    #[cfg_attr(target_os = "android", link_name = "__errno")]
+    #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
+    fn errno_address() -> *mut c_int;
+}
+
+fn errno() -> i32 {
+    unsafe { *errno_address() }
+}
+
+/// These flags are owned by DCore. A positive marker can be private (0600).
+/// The receiver only tests its presence. DCore validates the build token and ACC.
+pub fn present(path: &CStr) -> bool {
+    unsafe { access(path.as_ptr(), 0) == 0 }
+}
+
+const ENOENT: i32 = 2;
+pub(crate) fn absent(path: &CStr) -> bool {
+    // A permission or IO error must never clear an off switch.
+    unsafe { access(path.as_ptr(), 0) != 0 && errno() == ENOENT }
+}
+
+pub fn close_fd(fd: i32) {
+    if fd >= 0 {
+        unsafe {
+            close(fd);
+        }
+    }
+}
+
+pub struct Fd(i32);
+impl Drop for Fd {
+    fn drop(&mut self) {
+        close_fd(self.0);
+    }
+}
+
+impl Fd {
+    /// # Safety
+    /// The caller transfers sole ownership of a live descriptor.
+    pub unsafe fn from_raw(raw: i32) -> Self {
+        Self(raw)
+    }
+    pub fn raw(&self) -> i32 {
+        self.0
+    }
+    pub fn into_raw(self) -> i32 {
+        core::mem::ManuallyDrop::new(self).0
+    }
+}
+
+pub fn now_ms() -> Option<i64> {
+    let mut t = Timespec { sec: 0, nsec: 0 };
+    if unsafe { clock_gettime(1, &mut t) } != 0
+        || t.sec < 0
+        || !(0..1_000_000_000).contains(&t.nsec)
+    {
+        return None;
+    }
+    Some(
+        (t.sec as i64)
+            .saturating_mul(1000)
+            .saturating_add((t.nsec / 1_000_000) as i64),
+    )
+}
+#[derive(Clone, Copy)]
+pub struct Deadline(pub i64);
+impl Deadline {
+    pub fn after(ms: i32) -> Option<Self> {
+        if !(1..=600).contains(&ms) {
+            return None;
+        }
+        Some(Self(now_ms()?.saturating_add(i64::from(ms))))
+    }
+    pub fn remaining(self) -> Option<i32> {
+        self.left().ok().filter(|&left| left > 0)
+    }
+    fn left(self) -> Result<i32, i32> {
+        Ok(self
+            .0
+            .saturating_sub(now_ms().ok_or(IO_ERROR)?)
+            .clamp(0, i64::from(i32::MAX)) as i32)
+    }
+    fn ready(self, fd: i32, events: i16) -> Result<bool, i32> {
+        let mut p = PollFd {
+            fd,
+            events,
+            revents: 0,
+        };
+        loop {
+            let left = self.left()?;
+            if left == 0 {
+                return Ok(false);
+            }
+            let n = unsafe { poll(&mut p, 1, left) };
+            if n < 0 && errno() == EINTR {
+                continue;
+            }
+            if n == 0 || self.left()? == 0 {
+                return Ok(false);
+            }
+            if n != 1 || p.revents & events == 0 {
+                return Err(IO_ERROR);
+            }
+            return Ok(true);
+        }
+    }
+}
+
+fn option<T: Default>(fd: i32, name: i32) -> Result<T, i32> {
+    let mut result = T::default();
+    let mut len = size_of_val(&result) as u32;
+    if unsafe { getsockopt(fd, 1, name, (&raw mut result).cast(), &mut len) } != 0
+        || len as usize != size_of_val(&result)
+    {
+        return Err(IO_ERROR);
+    }
+    Ok(result)
+}
+fn trusted(c: Peer) -> bool {
+    c.pid > 0 && c.uid == 0 && c.gid == 0
+}
+
+impl UnixAddr {
+    fn blank() -> Self {
+        Self {
+            family: AF_UNIX as u16,
+            path: [0; 108],
+        }
+    }
+    fn abstract_name(name: &[u8]) -> Option<(Self, usize)> {
+        if name.is_empty() || name.contains(&0) {
+            return None;
+        }
+        let mut addr = Self::blank();
+        let used = name.len().checked_add(1)?;
+        for (slot, byte) in addr.path.get_mut(1..used)?.iter_mut().zip(name) {
+            *slot = *byte;
+        }
+        Some((addr, used))
+    }
+
+    // No deadline means one non-blocking attempt (passive observation only).
+    fn dial(&self, used: usize, until: Option<Deadline>) -> Result<Fd, i32> {
+        let len = offset_of!(UnixAddr, path).saturating_add(used) as u32;
+        let raw = unsafe { socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
+        if raw < 0 {
+            return Err(errno());
+        }
+        let fd = Fd(raw);
+        loop {
+            if let Some(deadline) = until {
+                deadline.remaining().ok_or(IO_ERROR)?;
+            }
+            if unsafe { connect(raw, self, len) } == 0 {
+                break;
+            }
+            let error = errno();
+            let Some(deadline) = until else {
+                return Err(error);
+            };
+            match error {
+                EISCONN => break,
+                EINTR => continue,
+                // A full AF_UNIX backlog is not an asynchronous connection.
+                // POLLOUT alone could claim success or spin on a disconnected fd.
+                EAGAIN => {
+                    let delay = deadline.remaining().ok_or(IO_ERROR)?.min(5);
+                    if unsafe { poll(core::ptr::null_mut(), 0, delay) } < 0 && errno() != EINTR {
+                        return Err(IO_ERROR);
+                    }
+                }
+                EINPROGRESS | EALREADY => {
+                    if !deadline.ready(raw, POLLOUT)? {
+                        return Err(IO_ERROR);
+                    }
+                    match option::<i32>(raw, 4)? {
+                        0 => break,
+                        code => return Err(code),
+                    }
+                }
+                code => return Err(code),
+            }
+        }
+        if !trusted(option::<Peer>(raw, 17)?) {
+            return Err(IO_ERROR);
+        }
+        if let Some(deadline) = until {
+            deadline.remaining().ok_or(IO_ERROR)?;
+        }
+        Ok(fd)
+    }
+}
+
+fn boot_id(out: &mut [u8; 64]) -> Option<&str> {
+    let raw = unsafe {
+        file_open(
+            c"/proc/sys/kernel/random/boot_id".as_ptr(),
+            SOCK_CLOEXEC | SOCK_NONBLOCK,
+        )
+    };
+    if raw < 0 {
+        return None;
+    }
+    let fd = Fd(raw);
+    let n = unsafe { read(fd.0, out.as_mut_ptr(), out.len()) };
+    let bytes = out.get(..usize::try_from(n).ok()?)?;
+    let text = core::str::from_utf8(bytes.strip_suffix(b"\n").unwrap_or(bytes)).ok()?;
+    (text.len() == 36).then_some(text)
+}
+
+fn dial_climate(proto: Protocol, id: Option<&str>, until: Deadline) -> Result<Fd, i32> {
+    let mut addr = UnixAddr::blank();
+    let len = proto.address(id, &mut addr.path).map_err(|_| IO_ERROR)?;
+    addr.dial(len, Some(until))
+}
+
+fn connect_server_with<F>(marker_exists: bool, until: Deadline, mut dial: F) -> Option<Fd>
+where
+    F: FnMut(Option<&str>, Deadline) -> Result<Fd, i32>,
+{
+    let mut boot = [0; 64];
+    if marker_exists {
+        if let Some(id) = boot_id(&mut boot) {
+            if let Ok(fd) = dial(Some(id), until) {
+                return Some(fd);
+            }
+        }
+        return dial(None, until).ok();
+    }
+    match dial(None, until) {
+        Err(ECONNREFUSED) => dial(Some(boot_id(&mut boot)?), until).ok(),
+        result => result.ok(),
+    }
+}
+
+pub fn connect_climate(proto: Protocol, until: Deadline) -> Option<Fd> {
+    connect_server_with(
+        present(c"/data/nemesis/danpung-control/d_climate.addr"),
+        until,
+        |id, deadline| dial_climate(proto, id, deadline),
+    )
+}
+
+impl Fd {
+    pub fn connect(name: &[u8], until: Deadline) -> Option<Self> {
+        let (addr, used) = UnixAddr::abstract_name(name)?;
+        addr.dial(used, Some(until)).ok()
+    }
+
+    /// Best effort telemetry on a dedicated connection. No retry or waiting on a
+    /// receiver callback. A short packet is discarded by the listener.
+    pub fn observe<const N: usize>(name: &[u8], encode: impl FnOnce() -> [u8; N]) {
+        let Some((addr, used)) = UnixAddr::abstract_name(name) else {
+            return;
+        };
+        let Ok(fd) = addr.dial(used, None) else {
+            return;
+        };
+        let packet = encode();
+        unsafe {
+            send(
+                fd.0,
+                packet.as_ptr(),
+                packet.len(),
+                MSG_NOSIGNAL | MSG_DONTWAIT,
+            )
+        };
+    }
+
+    pub fn read_exact(&self, dst: &mut [u8], until: Deadline) -> Option<()> {
+        (fill(self.0, dst, until) == Ok(true)).then_some(())
+    }
+    pub fn write_all(&self, src: &[u8], until: Deadline) -> Option<()> {
+        write_all(self.0, src, until)
+    }
+}
+
+/// A partial frame can never be resumed after a timeout. Ok(false) means
+/// that the operation expired before the first byte. EOF is always an error.
+pub fn fill(fd: i32, mut rest: &mut [u8], limit: Deadline) -> Result<bool, i32> {
+    let mut idle = true;
+    while !rest.is_empty() {
+        if fd < 0 {
+            return Err(IO_ERROR);
+        }
+        if limit.left()? == 0 {
+            return if idle { Ok(false) } else { Err(IO_ERROR) };
+        }
+        let n = unsafe { recv(fd, rest.as_mut_ptr(), rest.len(), MSG_DONTWAIT) };
+        if n > 0 {
+            rest = rest.get_mut(n as usize..).ok_or(IO_ERROR)?;
+            idle = false;
+        } else if n == 0 {
+            return Err(IO_ERROR);
+        } else {
+            match errno() {
+                EINTR => continue,
+                EAGAIN => {
+                    if !limit.ready(fd, POLLIN)? {
+                        return if idle { Ok(false) } else { Err(IO_ERROR) };
+                    }
+                }
+                _ => return Err(IO_ERROR),
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub fn write_all(fd: i32, mut rest: &[u8], limit: Deadline) -> Option<()> {
+    while !rest.is_empty() {
+        if fd < 0 {
+            return None;
+        }
+        limit.remaining()?;
+        let n = unsafe { send(fd, rest.as_ptr(), rest.len(), MSG_NOSIGNAL | MSG_DONTWAIT) };
+        if n > 0 {
+            rest = rest.get(n as usize..)?;
+        } else if n == 0 {
+            return None;
+        } else {
+            match errno() {
+                EINTR => continue,
+                EAGAIN => {
+                    if limit.ready(fd, POLLOUT) != Ok(true) {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::{
+        os::fd::{AsRawFd, IntoRawFd},
+        os::linux::net::SocketAddrExt,
+        os::unix::net::{SocketAddr, UnixListener, UnixStream},
+    };
+
+    fn deadline(ms: i64) -> Deadline {
+        Deadline(now_ms().unwrap().saturating_add(ms))
+    }
+
+    #[test]
+    fn timeouts_and_abstract_namespace_bounds() {
+        for ms in [-1, 0, 601] {
+            assert!(Deadline::after(ms).is_none());
+        }
+        for ms in [1, 600] {
+            assert!(Deadline::after(ms).is_some());
+        }
+        for name in [b"".as_slice(), b"one\0two", &[1; 108]] {
+            assert!(UnixAddr::abstract_name(name).is_none());
+        }
+        let (addr, used) = UnixAddr::abstract_name(&[1; 107]).unwrap();
+        assert_eq!(addr.path[0], 0);
+        assert_eq!(used, 108);
+        assert!(!trusted(Peer {
+            pid: 0,
+            uid: 0,
+            gid: 0
+        }));
+    }
+
+    #[test]
+    fn no_bytes_sent_after_deadline_even_on_writable_fd() {
+        use std::io::{ErrorKind, Read};
+        let (client, mut server) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        assert_eq!(write_all(client.as_raw_fd(), b"x", deadline(-1)), None);
+        assert_eq!(
+            server.read(&mut [0; 1]).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn abstract_socket_uses_kernel_credentials_and_creation_flags() {
+        let suffix = std::format!("test-{}", std::process::id());
+        let mut path = [0; 108];
+        let n = Protocol::Dcl1.address(Some(&suffix), &mut path).unwrap();
+        let addr = SocketAddr::from_abstract_name(&path[1..n]).unwrap();
+        let _listener = UnixListener::bind_addr(&addr).unwrap();
+        extern "C" {
+            fn geteuid() -> u32;
+            fn getegid() -> u32;
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+        let result = dial_climate(Protocol::Dcl1, Some(&suffix), deadline(350));
+        if unsafe { geteuid() == 0 && getegid() == 0 } {
+            let fd = result.unwrap();
+            assert_ne!(unsafe { fcntl(fd.0, 3) } & SOCK_NONBLOCK, 0);
+            assert_ne!(unsafe { fcntl(fd.0, 1) } & 1, 0);
+        } else {
+            assert!(result.is_err());
+        }
+        for (uid, gid, allowed) in [(0, 0, true), (1000, 0, false), (0, 1000, false)] {
+            assert_eq!(trusted(Peer { pid: 1, uid, gid }), allowed);
+        }
+    }
+
+    #[test]
+    fn full_listen_queue_retries_only_until_connect_deadline() {
+        extern "C" {
+            fn listen(fd: i32, backlog: i32) -> i32;
+        }
+        let suffix = std::format!("congested-{}", std::process::id());
+        let mut path = [0; 108];
+        let n = Protocol::Dcl1.address(Some(&suffix), &mut path).unwrap();
+        let addr = SocketAddr::from_abstract_name(&path[1..n]).unwrap();
+        let listener = UnixListener::bind_addr(&addr).unwrap();
+        assert_eq!(unsafe { listen(listener.as_raw_fd(), 0) }, 0);
+        let _queued = UnixStream::connect_addr(&addr).unwrap();
+        let until = deadline(35);
+        assert!(dial_climate(Protocol::Dcl1, Some(&suffix), until).is_err());
+        assert!(now_ms().unwrap() >= until.0);
+    }
+
+    #[test]
+    fn marker_falls_back_to_primary_address_when_boot_id_dial_fails() {
+        let mut attempts = std::vec::Vec::new();
+        let (client, _daemon) = UnixStream::pair().unwrap();
+        let raw = client.into_raw_fd();
+        let mut primary_fd = Some(Fd(raw));
+
+        let connected = connect_server_with(true, deadline(350), |id, _| {
+            attempts.push(id.is_some());
+            if id.is_some() {
+                Err(ECONNREFUSED)
+            } else {
+                primary_fd.take().ok_or(ECONNREFUSED)
+            }
+        });
+        let fd = connected.unwrap();
+        assert_eq!(fd.0, raw);
+        assert_eq!(attempts, std::vec![true, false]);
+    }
+}

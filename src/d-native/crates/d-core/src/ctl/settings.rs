@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{path, prop};
 use d_common::contract_generated::{settings as schema, settings_txn as journal};
+use std::borrow::Cow;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::{
@@ -8,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod layout;
 mod lock;
 mod modules;
 mod state;
@@ -25,17 +27,14 @@ const DEV_ONLY_REFUSED: &str = "개발 모드에서만 쓸 수 있습니다.";
 /// `cp_climate`·`cp_theme`를 한 저널 트랜잭션으로 맞추는 가상 키(S0/S2).
 const CP_PAIR: &str = "cp_climate_theme";
 /// 개발 모드 밖에서는 직접 쓸 수 없고 load()가 기본값으로 접는 CarPlay 실험 키.
-const DEV_ONLY: [&str; 4] = ["cp_theme", "cp_appearance", "cp_dock", "cp_fps"];
+// cp_appearance는 기존 설정 키를 유지한 AA·CP 공통 주야간 신호다.
+const DEV_ONLY: [&str; 3] = ["cp_theme", "cp_dock", "cp_fps"];
 /// 개발 모드 밖에서 load()가 기본값으로 정규화하는 키(`cp_theme`은 `cp_climate`와 짝지음).
-const DEV_DEFAULTED: [&str; 3] = ["cp_appearance", "cp_dock", "cp_fps"];
+const DEV_DEFAULTED: [&str; 2] = ["cp_dock", "cp_fps"];
 
 fn control(name: &str) -> PathBuf {
     let dir = path(super::CONF);
-    if name.is_empty() {
-        dir
-    } else {
-        dir.join(name)
-    }
+    if name.is_empty() { dir } else { dir.join(name) }
 }
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
@@ -125,7 +124,7 @@ fn valid(k: &str, v: &str) -> bool {
         "cp_fps" => matches!(v, "60" | "30"),
         "cp_nav_db" => matches!(v, "0" | "3" | "6" | "9" | "12"),
         "ar_speed" | "dist_round" | "log" | "switch_autoplay" | "aa_climate" | "cp_climate"
-        | "cp_theme" | "cp_keepbt" | "media_auto_popup" | CP_PAIR => matches!(v, "on" | "off"),
+        | "cp_theme" | "cp_keepbt" | "cp_stability" | "media_auto_popup" | CP_PAIR => matches!(v, "on" | "off"),
         _ => false,
     }
 }
@@ -272,21 +271,34 @@ fn layout_valid(name: &str, value: &str) -> bool {
             .and_then(|s| number(s, 4194303))
             .is_some();
     }
+    normalize_aa_layout(value).is_some_and(|v| v == value)
+}
+
+const MAX_AA_LAYOUT: usize = 200;
+
+pub(super) fn normalize_aa_layout(value: &str) -> Option<Cow<'_, str>> {
     if matches!(value, "1" | "2" | "3" | "4" | "5" | "6" | "7") {
-        return true;
+        return Some(Cow::Borrowed(value));
     }
-    if value.len() > 200 {
-        return false;
+    if value.len() > MAX_AA_LAYOUT {
+        return None;
     }
     let mut fields = value.split(':');
-    let (Some("v2"), Some("stepper" | "compact"), Some(left), Some(right), None) = (
+    let (
+        Some(version @ ("v2" | "v3")),
+        Some(mode @ ("stepper" | "compact")),
+        Some(left),
+        Some(right),
+        None,
+    ) = (
         fields.next(),
         fields.next(),
         fields.next(),
         fields.next(),
         fields.next(),
-    ) else {
-        return false;
+    )
+    else {
+        return None;
     };
     const TOKENS: &[&str] = &[
         "TEMP_DRV",
@@ -294,7 +306,7 @@ fn layout_valid(name: &str, value: &str) -> bool {
         "FAN_SPEED",
         "FAN_DIR",
         "AC",
-        "AUTO",
+        "", // Stable token ID 5 is reserved for reading old AUTO layouts.
         "RECIRC",
         "DUAL",
         "FRONT_DEF",
@@ -308,37 +320,75 @@ fn layout_valid(name: &str, value: &str) -> bool {
         "HEAT_RL",
         "HEAT_RR",
         "STEER_HEAT",
-        "POWER",
+        "POWER", // Legacy ID 19. Like AUTO this is now a property, not a rail item.
     ];
+    const LEGACY_AUTO_ID: usize = 5;
+    const LEGACY_AUTO: u32 = 1 << LEGACY_AUTO_ID;
+    const POWER: u32 = 1 << 19;
     let mut seen = 0u32;
     for side in [left, right].into_iter().filter(|s| *s != "-") {
         for key in side.split(',') {
-            let Some(i) = TOKENS.iter().position(|k| *k == key) else {
-                return false;
+            let i = if key == "AUTO" && version == "v2" {
+                LEGACY_AUTO_ID
+            } else {
+                TOKENS.iter().position(|k| !k.is_empty() && *k == key)?
             };
             let bit = 1 << i;
             if seen & bit != 0 {
-                return false;
+                return None;
             }
             seen |= bit;
         }
     }
-    seen != 0
-        && [(10, 12, 14), (11, 13, 15)]
+    if (version == "v3" && seen & !POWER != 0)
+        || (version == "v2" && seen == 0)
+        || [(10, 12, 14), (11, 13, 15)]
             .into_iter()
-            .all(|(smart, heat, vent)| {
-                seen & (1 << smart) == 0 || seen & ((1 << heat) | (1 << vent)) == 0
+            .any(|(smart, heat, vent)| {
+                seen & (1 << smart) != 0 && seen & ((1 << heat) | (1 << vent)) != 0
             })
+    {
+        return None;
+    }
+    if seen & (LEGACY_AUTO | POWER) == 0 {
+        return Some(Cow::Borrowed(value));
+    }
+    let visible = |side: &str| {
+        let rail = side
+            .split(',')
+            .filter(|token| !matches!(*token, "AUTO" | "POWER"))
+            .collect::<Vec<_>>();
+        if rail.is_empty() {
+            "-".into()
+        } else {
+            rail.join(",")
+        }
+    };
+    let version = if seen & !(LEGACY_AUTO | POWER) == 0 {
+        "v3"
+    } else {
+        "v2"
+    };
+    Some(Cow::Owned(format!(
+        "{version}:{mode}:{}:{}",
+        visible(left),
+        visible(right)
+    )))
 }
 fn layout_read(name: &str) -> String {
-    let p = control(name);
-    if name == "cc.layout" {
-        let value = first(&p);
-        if layout_valid(name, value.trim_end_matches('\r')) {
-            return value.trim_end_matches('\r').into();
-        }
-        return "1".into();
+    if name.starts_with("cc.") {
+        return layout::read_aa(name, false)
+            .ok()
+            .and_then(|raw| normalize_aa_layout(layout::aa_value(name, &raw)?).map(Cow::into_owned))
+            .unwrap_or_else(|| {
+                if name == "cc.layout" {
+                    "1".into()
+                } else {
+                    String::new()
+                }
+            });
     }
+    let p = control(name);
     if regular(&p) && !control("").is_symlink() {
         if let Ok(data) = fs::read_to_string(&p) {
             if let Some(v) = data.strip_suffix('\n').filter(|v| layout_valid(name, v)) {
@@ -354,7 +404,11 @@ fn layout_read(name: &str) -> String {
 }
 fn layout_write(name: &str, v: &str) -> io::Result<()> {
     let p = control(name);
-    safe_target(&p)?;
+    if name.starts_with("cc.") {
+        layout::safe_aa_target(name)?;
+    } else {
+        safe_target(&p)?;
+    }
     if v == "absent" || (name == "cc.layout" && v == "1") {
         return unlink(&p);
     }
@@ -401,7 +455,9 @@ pub(super) fn precheck(a: &[&str]) -> Option<i32> {
             let prefix_ok = if *cmd == "cpcc-preset-save" {
                 v.starts_with("v1:")
             } else {
-                v.starts_with("v2:") || matches!(*v, "1" | "2" | "3" | "4" | "5" | "6" | "7")
+                v.starts_with("v2:")
+                    || v.starts_with("v3:")
+                    || matches!(*v, "1" | "2" | "3" | "4" | "5" | "6" | "7")
             };
             (!prefix_ok
                 || v.len() > 200
@@ -417,7 +473,7 @@ pub(super) fn run(args: &[String]) -> i32 {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
         ["cpcc-layout", v] if !layout_valid("cpcc.layout", v) => {
-            return refuse("잘못된 CarPlay 공조 구성입니다.")
+            return refuse("잘못된 CarPlay 공조 구성입니다.");
         }
         [cmd, _, v] if cmd.ends_with("-preset-save") => {
             let layout = if cmd.starts_with("cpcc") {
@@ -463,6 +519,7 @@ pub(super) fn run(args: &[String]) -> i32 {
             }
             Err(_) => refuse(WRITE),
         },
+        ["cp-stability", val] => transaction::set(schema::CP_STABILITY.key, val).unwrap_or_else(refuse),
         ["set", key, val] => transaction::set(key, val).unwrap_or_else(refuse),
         ["defaults"] => match transaction::reset() {
             Ok(log_changed) => {
@@ -523,7 +580,12 @@ pub(crate) fn install_settings() -> io::Result<()> {
 pub(crate) fn install_fast_test_settings(build: &str) -> io::Result<()> {
     with_install_lock(|| {
         transaction::recover()?;
-        atomic(&control("dev.mode"), format!("v=1 build={build}\n").as_bytes(), 0o600)?;
+        atomic(
+            &control("dev.mode"),
+            format!("v=1 build={build}\n").as_bytes(),
+            0o600,
+        )?;
+        super::actions::dev_origin(build, "fast-test");
         transaction::install(true)
     })
 }
@@ -605,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn active_retired_and_alias_cover_43_distinct_properties() {
+    fn active_retired_and_alias_cover_44_distinct_properties() {
         let active: Vec<_> = public().collect();
         let retired_section = include_str!("../../../../schema/danpung_contract.toml")
             .split_once("[settings.retired]")
@@ -616,7 +678,7 @@ mod tests {
             .take_while(|l| !l.starts_with('['))
             .filter_map(|l| l.split_once(" = ").map(|p| p.0))
             .collect::<Vec<_>>();
-        assert_eq!(active.len(), 23);
+        assert_eq!(active.len(), 24);
         assert_eq!(retired.len(), 19);
         assert!(configured("detail_log").is_none());
         assert!(configured("cp_vehicle").is_none());
@@ -634,7 +696,7 @@ mod tests {
             .chain(retired.into_iter().map(|s| retired_property(s).unwrap()))
             .chain([schema::CLEANUP_ALIAS])
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(all.len(), 43);
+        assert_eq!(all.len(), 44);
     }
 
     #[test]
@@ -642,11 +704,14 @@ mod tests {
         let d = defaults();
         assert_eq!(d["cp_climate"], "off");
         assert_eq!(d["cp_theme"], "off");
+        assert_eq!(d["cp_stability"], "on");
         assert!(!d.contains_key("cp_vehicle"));
         for v in ["on", "off"] {
             assert!(valid(CP_PAIR, v));
+            assert!(valid("cp_stability", v));
         }
         assert!(!valid(CP_PAIR, "1"));
+        assert!(!valid("cp_stability", "1"));
         assert!(!valid("cp_vehicle", "on"));
         assert!(configured(CP_PAIR).is_none());
         for key in DEV_ONLY.into_iter().chain(DEV_DEFAULTED) {
@@ -661,22 +726,28 @@ mod tests {
             c.insert("cp_appearance", "dark".into());
             c.insert("cp_dock", "left".into());
             c.insert("cp_fps", "30".into());
+            c.insert("cp_stability", "off".into());
             c
         };
         // 개발 모드에서는 아무것도 바꾸지 않는다.
         let mut dev = base();
         dev.insert("cp_climate", "on".into());
         assert!(!nondev(&mut dev, true));
-        assert_eq!((dev["cp_climate"].as_str(), dev["cp_theme"].as_str()), ("on", "off"));
+        assert_eq!(
+            (dev["cp_climate"].as_str(), dev["cp_theme"].as_str()),
+            ("on", "off")
+        );
         assert_eq!(dev["cp_dock"], "left");
+        assert_eq!(dev["cp_stability"], "off");
         // r3 이하 비개발 S1(on/off)은 통합 S2로 승격한다.
         let mut upgrade = base();
         upgrade.insert("cp_climate", "on".into());
         assert!(nondev(&mut upgrade, false));
         assert_eq!(upgrade["cp_theme"], "on");
-        assert_eq!(upgrade["cp_appearance"], "auto");
+        assert_eq!(upgrade["cp_appearance"], "dark");
         assert_eq!(upgrade["cp_dock"], "auto");
         assert_eq!(upgrade["cp_fps"], "60");
+        assert_eq!(upgrade["cp_stability"], "off");
         // off/on은 S0으로 접는다.
         let mut stray = defaults();
         stray.insert("cp_theme", "on".into());

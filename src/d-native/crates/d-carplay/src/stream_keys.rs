@@ -171,6 +171,12 @@ impl KeyRing {
 
     /// 0/1/3은 종전 64 B 계약, 4/5는 동일한 0/1 슬롯을 소비하며 세션 레이아웃+1을 돌려준다.
     pub fn take_result(&self, selector: i32, out: &mut [u8; KEY_BYTES]) -> Result<i32, TakeError> {
+        self.take_result_tagged(selector, out).map(|(result, _)| result)
+    }
+
+    /// [`Self::take_result`]와 같고, 가져간 키를 게시한 세션 일련번호(`publish_session`의 `session`, 키가 없거나
+    /// 세션 없이 게시된 키는 0)를 함께 돌려준다. 7135 연결은 이 값으로 자기 CarPlay 세션 세대에 결속한다.
+    pub fn take_result_tagged(&self, selector: i32, out: &mut [u8; KEY_BYTES]) -> Result<(i32, u32), TakeError> {
         let (lane, metadata) = match selector { 4 => (0,true), 5 => (1,true), lane => (lane,false) };
         let slots = self
             .lanes
@@ -185,8 +191,9 @@ impl KeyRing {
                 })
                 .max_by_key(|(s, _)| s.epoch.load(Ordering::Relaxed));
             let Some((slot, ready)) = newest else {
-                return Ok(0);
+                return Ok((0, 0));
             };
+            let tag = u32::try_from(ready >> 3).unwrap_or(0);
             let taking = (ready & !PHASE) | TAKING;
             if slot
                 .state
@@ -202,11 +209,11 @@ impl KeyRing {
             if slot.state.compare_exchange(taking, EMPTY, Ordering::AcqRel, Ordering::Relaxed).is_err() {
                 slot.state.store(EMPTY, Ordering::Release);
                 wipe(out);
-                return Ok(0);
+                return Ok((0, 0));
             }
             if epoch <= self.revoked_below.load(Ordering::SeqCst) {
                 wipe(out);
-                return Ok(0);
+                return Ok((0, 0));
             }
             // 같은 레인의 더 오래된 미수령 키는 다음 세션에 쓰이지 않도록 함께 지운다.
             for other in slots {
@@ -226,7 +233,7 @@ impl KeyRing {
                     other.state.store(EMPTY, Ordering::Release);
                 }
             }
-            return Ok(if metadata { layout.saturating_add(1) } else { KEY_BYTES as i32 });
+            return Ok((if metadata { layout.saturating_add(1) } else { KEY_BYTES as i32 }, tag));
         }
     }
 
@@ -274,6 +281,21 @@ mod tests {
         for slot in ring.lanes[0].iter() {
             assert_eq!(unsafe { *slot.key.get() }, [0; KEY_BYTES]);
         }
+    }
+
+    #[test]
+    fn p1_1_taken_key_reports_the_session_that_published_it() {
+        let ring = KeyRing::new();
+        let mut out = [0; KEY_BYTES];
+        assert_eq!(ring.take_result_tagged(3, &mut out), Ok((0, 0)));
+        ring.publish_session(41, 3, &[1; 32], &[2; 32], 0).unwrap();
+        ring.publish_session(42, 3, &[3; 32], &[4; 32], 0).unwrap();
+        // The newest key wins and carries its own session; the older one is wiped with it.
+        assert_eq!(ring.take_result_tagged(3, &mut out), Ok((64, 42)));
+        assert_eq!(out[0], 3);
+        assert_eq!(ring.take_result_tagged(3, &mut out), Ok((0, 0)));
+        ring.publish(3, &[5; 32], &[6; 32]).unwrap();
+        assert_eq!(ring.take_result_tagged(3, &mut out), Ok((64, 0)), "sessionless keys are untagged");
     }
 
     #[test]

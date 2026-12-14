@@ -173,6 +173,13 @@ static int overlap(void *core,const struct DCarPlayCtxV2 *ctx,int stale) {
     locked=open(".",0);
     if(locked<0||flock(locked,2)||rmdir("danpung-cpc.link.prev"))return 119;
     event(ctx,D_CP_LINK_BEGIN,idle,0);
+    // 실제 파일 잠금을 유지하며 급속 재연결 전에 유휴 진입과 제어 요청을 같은 세대에 남긴다.
+    // ARM 파서의 네트워크 요청 객체에서 읽는 두 필드만 넣고 URL·본문은 만들지 않는다.
+    unsigned request[286]={0};
+    request[284]=(unsigned)"RTSP/1.0";
+    request[285]=8;
+    event(ctx,D_CP_LINK_KA_IDLE,idle,0);
+    event(ctx,D_CP_LINK_RTSP,idle,(int)request);
     event(ctx,D_CP_LINK_DISCONNECT,idle,-78);
     event(ctx,D_CP_LINK_FINAL,idle,0);
     event(ctx,D_CP_LINK_BEGIN,idle,0);event(ctx,D_CP_LINK_FINAL,idle,0);

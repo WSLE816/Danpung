@@ -56,7 +56,7 @@ public final class ManagerR2Test {
                 && ClimateLayoutSpec.itemDp("FAN_SPEED", true) == 172
                 && ClimateLayoutSpec.itemDp("TEMP_DRV", false) == 172
                 && ClimateLayoutSpec.itemDp("AC", false) == 64
-                && "3칸 스텝퍼(+AUTO)".equals(ClimateLayoutSpec.info("FAN_SPEED").badge));
+                && "3칸 스텝퍼".equals(ClimateLayoutSpec.info("FAN_SPEED").badge));
 
         // 2. Presets 1..7 inventory + exact 1:1 parity with DanpungCcProto (controls, rails, compact, fingerprint)
         check("7 presets defined and parseStrict accepts 1..7, rejects 0 and 8",
@@ -72,9 +72,8 @@ public final class ManagerR2Test {
                 && ClimateLayoutSpec.UI_PRESETS[2].id == 7);
         for (int id = 2; id <= 5; id++) {
             ClimateLayoutSpec old = ClimateLayoutSpec.parseStrict(Integer.toString(id));
-            check("legacy layouts reopen and save their original ordering losslessly",
-                    old.matchedPreset() == 0 && old.toWireSpec().startsWith("v2:")
-                    && old.equals(ClimateLayoutSpec.parseStrict(old.toWireSpec())));
+            check("legacy numbered presets retain their wire identity when reopened",
+                    old.matchedPreset() == id && old.toWireSpec().equals(Integer.toString(id)));
         }
         for (int slot = 1; slot <= 3; slot++) {
             check("bidirectional slot grammar and validated state",
@@ -98,34 +97,34 @@ public final class ManagerR2Test {
                 && Bridge.allowedAction("set cp_appearance dark")
                 && !Bridge.allowedAction("set cp_appearance on") && !Bridge.allowedAction("set cp_appearance Dark")
                 && !Bridge.allowedAction("set cp_appearance dark extra") && !Bridge.allowedAction("set cp_appearance "));
-        check("cp_appearance status line reads the setting and DiPO's v1 record",
-                "화면 테마: 다크 고정 · 현재 다크 (차량 주간) · 반영 3회".equals(
+        check("CarPlay status line identifies the last DiPO signal only",
+                "CarPlay 최근 신호 야간 · 차량 입력 주간".equals(
                         StatusModel.parse("cp_appearance=dark\ncp_appearance_live=v1;2;0;1;2;3\n").cpAppearanceStateLine())
-                && "화면 테마: 자동(차량) · 연결 대기 (연결 시 반영)".equals(
+                && "CarPlay 주야간 신호 대기 중".equals(
                         StatusModel.parse("cp_appearance=auto\ncp_appearance_live=unobserved\n").cpAppearanceStateLine())
-                && "화면 테마: 라이트 고정 · 현재 ?".equals(
+                && "CarPlay 주야간 신호 미확인".equals(
                         StatusModel.parse("cp_appearance=light\ncp_appearance_live=unreadable\n").cpAppearanceStateLine())
-                && "화면 테마: 자동(차량) · 현재 ? (차량 ?) · 반영 0회".equals(
+                && "CarPlay 최근 신호 미확인 · 차량 입력 미확인".equals(
                         StatusModel.parse("cp_appearance=auto\ncp_appearance_live=v1;0;-1;-1;1;0\n").cpAppearanceStateLine()));
         check("reject invalid slots and malformed values", !Bridge.allowedAction("cc-preset-save 4 1")
                 && !Bridge.allowedAction("cpcc-preset-save 1 v1:1;id")
                 && StatusModel.parse("cpcc_preset_1=bad").userPreset(true, 1).isEmpty());
-        // Presets 1..6 preserved intact
+        // Presets 6 and 7 retain their layouts.
         ClimateLayoutSpec p6 = ClimateLayoutSpec.preset(6);
         check("Preset 6 preserved intact with compactFan=true and honest wording",
                 p6.isCompactFan()
                 && p6.left().equals(Arrays.asList("TEMP_DRV", "SMART_SEAT_DRV", "STEER_HEAT", "FAN_SPEED", "RECIRC", "FRONT_DEF", "REAR_DEF"))
-                && p6.right().equals(Arrays.asList("TEMP_PASS", "SMART_SEAT_PASS", "AC", "FAN_DIR", "DUAL", "POWER"))
+                && p6.right().equals(Arrays.asList("TEMP_PASS", "SMART_SEAT_PASS", "AC", "FAN_DIR", "DUAL"))
                 && !ClimateLayoutSpec.presetInfo(6).description.contains("64"));
 
         // Preset 7 exact spec
         ClimateLayoutSpec p7 = ClimateLayoutSpec.preset(7);
-        check("Preset 7 omits TEMP_DRV/TEMP_PASS, compactFan=true, exact 6 left / 7 right",
+        check("Preset 7 omits TEMP_DRV/TEMP_PASS, compactFan=true, exact 6 left / 6 right",
                 p7.isCompactFan()
                 && "7. 물리온도 제외 · 열선·풍량 집중".equals(ClimateLayoutSpec.presetInfo(7).shortTitle)
                 && !p7.contains("TEMP_DRV") && !p7.contains("TEMP_PASS")
                 && p7.left().equals(Arrays.asList("SMART_SEAT_DRV", "STEER_HEAT", "FAN_SPEED", "RECIRC", "FRONT_DEF", "REAR_DEF"))
-                && p7.right().equals(Arrays.asList("SMART_SEAT_PASS", "FAN_DIR", "AC", "DUAL", "HEAT_RL", "HEAT_RR", "POWER"))
+                && p7.right().equals(Arrays.asList("SMART_SEAT_PASS", "FAN_DIR", "AC", "DUAL", "HEAT_RL", "HEAT_RR"))
                 && "7".equals(p7.toWireSpec())
                 && p7.matchedPreset() == 7);
 
@@ -158,6 +157,8 @@ public final class ManagerR2Test {
                 && CpClimateLayout.group(17) == 1 && CpClimateLayout.group(18) == 3
                 && CpClimateLayout.group(20) == 1 && CpClimateLayout.group(21) == 2);
 
+        int[][] expectedRails = {{6, 7}, {4, 9}, {6, 8}, {4, 5}, {1, 2}, {7, 5}, {6, 6}};
+        int[] leftHeights = {552, 508, 552, 400};
         for (int id = 1; id <= 7; id++) {
             ClimateLayoutSpec ui = ClimateLayoutSpec.preset(id);
             int[] proto = DanpungCcProto.presetSpec(id);
@@ -167,11 +168,87 @@ public final class ManagerR2Test {
                     parsed != null && fromV2 != null
                     && DanpungCcProto.layoutId(proto) == id
                     && DanpungCcProto.isCompactFan(proto) == ui.isCompactFan()
+                    && ui.left().size() == expectedRails[id - 1][0]
+                    && ui.right().size() == expectedRails[id - 1][1]
                     && DanpungCcProto.leftCount(proto) == ui.left().size()
                     && DanpungCcProto.rightCount(proto) == ui.right().size()
                     && DanpungCcProto.specFingerprint(proto) == ui.specFingerprint()
                     && DanpungCcProto.specFingerprint(fromV2) == ui.specFingerprint());
+            if (id <= leftHeights.length) {
+                check("Preset " + id + " uses one fewer icon and gap on the left",
+                        ui.computeRail(true, 216).totalDp == leftHeights[id - 1]);
+            }
         }
+
+        check("AA catalog has 18 widgets; legacy IDs 5 and 19 remain reserved",
+                ClimateLayoutSpec.CATALOG.length == 18 && ClimateLayoutSpec.info("AUTO") == null
+                && ClimateLayoutSpec.info("POWER") == null);
+        for (int i = 0; i < ClimateLayoutSpec.CATALOG.length; i++) {
+            ClimateLayoutSpec.WidgetInfo widget = ClimateLayoutSpec.CATALOG[i];
+            String wire = "v2:stepper:" + widget.id + ":-";
+            check("stable token ID matches runtime for " + widget.id,
+                    widget.tokenIndex == (i < 5 ? i : i + 1)
+                    && ClimateLayoutSpec.parseStrict(wire).specFingerprint()
+                        == DanpungCcProto.specFingerprint(DanpungCcProto.parseLayout(wire)));
+        }
+        String liveCustom = "v2:compact:SMART_SEAT_DRV,STEER_HEAT,FAN_SPEED,RECIRC,FRONT_DEF:"
+                + "SMART_SEAT_PASS,FAN_DIR,HEAT_RL,HEAT_RR,REAR_DEF";
+        check("captured 5+5 compact layout retains fingerprint 131616",
+                ClimateLayoutSpec.parseStrict(liveCustom).specFingerprint() == 131616
+                && DanpungCcProto.specFingerprint(DanpungCcProto.parseLayout(liveCustom)) == 131616);
+
+        String[][] migrationCases = {
+                {"v2:stepper:AUTO:-", "v3:stepper:-:-"},
+                {"v2:compact:AUTO:POWER", "v3:compact:-:-"},
+                {"v2:compact:-:POWER", "v3:compact:-:-"},
+                {"v2:stepper:POWER:-", "v3:stepper:-:-"},
+                {"v3:compact:-:POWER", "v3:compact:-:-"},
+                {"v3:stepper:POWER:-", "v3:stepper:-:-"},
+                {"v2:compact:POWER,FAN_SPEED:AUTO,AC", "v2:compact:FAN_SPEED:AC"},
+                {"v2:stepper:POWER:AUTO", "v3:stepper:-:-"},
+                {"v2:compact:AUTO:AC", "v2:compact:-:AC"},
+                {"v2:stepper:AC:AUTO", "v2:stepper:AC:-"},
+                {"v2:compact:STEER_HEAT,AUTO,FAN_SPEED:REAR_DEF", "v2:compact:STEER_HEAT,FAN_SPEED:REAR_DEF"},
+                {"v2:stepper:TEMP_DRV,SMART_SEAT_DRV,DUAL,FRONT_DEF,REAR_DEF,HEAT_RL,POWER,AUTO:"
+                    + "TEMP_PASS,SMART_SEAT_PASS,FAN_SPEED,AC,FAN_DIR,RECIRC,HEAT_RR",
+                    ClimateLayoutSpec.preset(1).toCustomSpec()}
+        };
+        for (String[] migration : migrationCases) {
+            String before = migration[0];
+            String after = migration[1];
+            ClimateLayoutSpec normalized = ClimateLayoutSpec.parseStrict(before);
+            int[] runtime = DanpungCcProto.parseLayout(before);
+            check("replay migrates exact AUTO and POWER tokens and preserves custom identity " + before,
+                    normalized != null && after.equals(normalized.toWireSpec()) && normalized.matchedPreset() == 0
+                    && after.equals(ClimateLayoutSpec.normalizeStoredSpec(after))
+                    && runtime != null && DanpungCcProto.layoutId(runtime) == 0
+                    && normalized.specFingerprint() == DanpungCcProto.specFingerprint(runtime)
+                    && DanpungCcProto.leftCount(runtime) == normalized.left().size()
+                    && DanpungCcProto.rightCount(runtime) == normalized.right().size()
+                    && Bridge.allowedAction("cc-layout " + after)
+                    && Bridge.allowedAction("cc-preset-save 1 " + after)
+                    && !Bridge.allowedAction("cc-layout " + before)
+                    && !Bridge.allowedAction("cc-preset-save 1 " + before)
+                    && after.equals(StatusModel.parse("cc_layout=" + before).savedCcLayoutSpec())
+                    && after.equals(StatusModel.parse("cc_preset_1=" + before).userPreset(false, 1)));
+        }
+        for (String invalid : new String[] {"v2:stepper:-:-",
+                "v2:compact:AUTOMATIC:AC", "v2:stepper:AUTO:AUTO", "v2:stepper:AUTO,SMART_SEAT_DRV:HEAT_DRV",
+                "v2:stepper:AUTO:", "v2:stepper:AUTO,POWER", "v2:stepper:AUTO,:AC",
+                "v2:compact:POWER:POWER", "v2:compact:POWERFUL:AC",
+                "v3:compact:POWER:POWER", "v3:compact:POWER:AC", "v3:stepper:AUTO:POWER", "v3:stepper:AC:-", "v3:stepper:AUTO:-"}) {
+            check("invalid layout still rejected " + invalid,
+                    ClimateLayoutSpec.parseStrict(invalid) == null
+                    && DanpungCcProto.parseLayout(invalid) == null
+                    && !Bridge.allowedAction("cc-layout " + invalid));
+        }
+        ClimateLayoutSpec emptyDraft = ClimateLayoutSpec.parseStrict("v2:compact:AUTO:POWER");
+        check("legacy status-only layouts have zero items and edit into canonical v2",
+                emptyDraft.isEmpty() && emptyDraft.totalCount() == 0 && emptyDraft.right().isEmpty()
+                && emptyDraft.summaryLabel().contains("공조 항목 없음")
+                && !emptyDraft.addToRail(true, "AUTO") && !emptyDraft.addToRail(false, "POWER")
+                && emptyDraft.addToRail(true, "AC") && !emptyDraft.isEmpty()
+                && "v2:compact:AC:-".equals(emptyDraft.toWireSpec()));
 
         // Custom v2 fingerprint parity & distinctness
         String customA = "v2:compact:SMART_SEAT_DRV,FAN_SPEED,AC:SMART_SEAT_PASS,POWER";
@@ -296,45 +373,31 @@ public final class ManagerR2Test {
                 && ClimateLayoutSpec.screenWidthDp(160, true) == 1365
                 && ClimateLayoutSpec.screenHeightDp(160, true) == 768);
 
-        // 4. POWER is a 0 dp state-linked token: the phone's AA Hero draws no power icon, so it takes no slot,
-        //    no gap and never overflows, balance() never moves it, and v2 wire order is preserved byte for byte.
-        check("AA-PWR: POWER is 0 dp in both fan modes with an honest badge",
-                ClimateLayoutSpec.itemDp("POWER", false) == 0 && ClimateLayoutSpec.itemDp("POWER", true) == 0
-                && "레일 미표시·상태연동".equals(ClimateLayoutSpec.info("POWER").badge));
-        check("AA-PWR: totalRailDp adds neither height nor gap for POWER",
+        // 4. Legacy status markers are consumed before geometry or layout editing.
+        check("AA-PWR: no height or gap for retired status markers",
                 ClimateLayoutSpec.totalRailDp(Arrays.asList("POWER"), false) == 0
                 && ClimateLayoutSpec.totalRailDp(Arrays.asList("AC", "POWER"), false) == 64
                 && ClimateLayoutSpec.totalRailDp(Arrays.asList("POWER", "AC"), false) == 64
                 && ClimateLayoutSpec.totalRailDp(Arrays.asList("AC", "POWER", "DUAL"), false) == 140);
-        boolean noPowerHelpers = true;
-        for (java.lang.reflect.Method m : ClimateLayoutSpec.class.getDeclaredMethods())
-            if (m.getName().startsWith("power")) noPowerHelpers = false;
-        check("AA-PWR: powerFirst/powerNotFirst/powerOverflows are gone", noPowerHelpers);
         ClimateLayoutSpec.RailMetrics p6L180 = p6.computeRail(true, 180, false);
         ClimateLayoutSpec.RailMetrics p6R180 = p6.computeRail(false, 180, false);
-        ClimateLayoutSpec.PlacedItem p6Power = p6R180.items.get(5);
-        check("AA-PWR: Preset 6 right rail keeps POWER as an undrawn, never-overflowing 6th token",
-                p6R180.items.size() == 6 && p6R180.drawnCount() == 5
-                && "POWER".equals(p6Power.id) && p6Power.dp == 0 && p6Power.fits && p6Power.cumulativeDp == 476);
-        for (String bad : Arrays.asList("v2:compact:POWER:-", "v2:stepper:-:POWER", "v2:compact:-:-")) {
-            check("AA-PWR: reject layout without visible controls", ClimateLayoutSpec.parseStrict(bad) == null
-                    && !Bridge.allowedAction("cc-layout " + bad) && !Bridge.allowedAction("cc-preset-save 1 " + bad)
-                    && StatusModel.parse("cc_preset_1=" + bad + "\n").userPreset(false, 1).isEmpty());
-        }
+        check("AA-PWR: Preset 6 right rail contains only drawn items",
+                p6R180.items.size() == 5 && p6R180.drawnCount() == 5
+                && p6R180.items.get(4).cumulativeDp == 476);
+        String emptyV2 = "v2:compact:-:-";
+        check("AA-PWR: reject regular v2 with no controls", ClimateLayoutSpec.parseStrict(emptyV2) == null
+                && !Bridge.allowedAction("cc-layout " + emptyV2) && !Bridge.allowedAction("cc-preset-save 1 " + emptyV2)
+                && StatusModel.parse("cc_preset_1=" + emptyV2 + "\n").userPreset(false, 1).isEmpty());
         ClimateLayoutSpec pwrOnlyLeft = ClimateLayoutSpec.parseStrict("v2:stepper:POWER:AC");
         check("AA-PWR: last visible widget survives removal attempts across rails",
                 !pwrOnlyLeft.canRemove(false, 0) && !pwrOnlyLeft.remove(false, 0)
-                && pwrOnlyLeft.canRemove(true, 0) && "v2:stepper:POWER:AC".equals(pwrOnlyLeft.toWireSpec())
+                && !pwrOnlyLeft.canRemove(true, 0) && "v2:stepper:-:AC".equals(pwrOnlyLeft.toWireSpec())
                 && pwrOnlyLeft.summaryLabel().contains("좌 0 / 우 1"));
-        ClimateLayoutSpec removable = pwrOnlyLeft.copy();
-        check("AA-PWR: POWER can be removed while the last icon remains",
-                removable.remove(true, 0) && "v2:stepper:-:AC".equals(removable.toWireSpec())
-                && !removable.canRemove(false, 0));
         ClimateLayoutSpec sameRail = ClimateLayoutSpec.parseStrict("v2:compact:AC,POWER:-");
         check("AA-PWR: same rail obeys last drawn guard and permits removal with two visible icons",
-                !sameRail.canRemove(true, 0) && sameRail.canRemove(true, 1)
+                !sameRail.canRemove(true, 0) && !sameRail.canRemove(true, 1)
                 && sameRail.addToRail(false, "DUAL") && sameRail.remove(true, 0)
-                && "v2:compact:POWER:DUAL".equals(sameRail.toWireSpec()));
+                && "v2:compact:-:DUAL".equals(sameRail.toWireSpec()));
         ClimateLayoutSpec.RailMetrics pwrOnly216 = pwrOnlyLeft.computeRail(true, 216, false);
         check("AA-PWR: a POWER-only rail is empty for geometry",
                 pwrOnly216.drawnCount() == 0 && pwrOnly216.totalDp == 0 && pwrOnly216.visibleCount == 0
@@ -343,9 +406,9 @@ public final class ManagerR2Test {
         ClimateLayoutSpec s000039 = ClimateLayoutSpec.parseStrict(s39Wire);
         String headWire = "v2:compact:POWER,SMART_SEAT_DRV,FAN_SPEED:SMART_SEAT_PASS,AC";
         ClimateLayoutSpec powerHead = ClimateLayoutSpec.parseStrict(headWire);
-        check("AA-PWR: stored v2 POWER tokens parse and serialize in their original order",
-                s000039 != null && s39Wire.equals(s000039.toWireSpec()) && s000039.right().indexOf("POWER") == 4
-                && powerHead != null && headWire.equals(powerHead.toWireSpec()) && powerHead.left().indexOf("POWER") == 0
+        check("AA-PWR: legacy POWER at either end preserves remaining widget order",
+                s000039 != null && s39Wire.replace(",POWER", "").equals(s000039.toWireSpec())
+                && powerHead != null && headWire.replace("POWER,", "").equals(powerHead.toWireSpec())
                 && s000039.specFingerprint() == DanpungCcProto.specFingerprint(DanpungCcProto.parseLayout(s39Wire)));
         for (boolean compact : new boolean[] {false, true}) {
             for (int dpi : new int[] {160, 180, 200, 216, 240}) {
@@ -353,19 +416,15 @@ public final class ManagerR2Test {
                     ClimateLayoutSpec src = ClimateLayoutSpec.preset(preset);
                     ClimateLayoutSpec out = src.balance(dpi, compact, false);
                     ClimateLayoutSpec few = src.balance(dpi, compact, true);
-                    check("AA-PWR: balance never moves POWER " + dpi + "/" + preset + "/" + compact,
-                            out.left().contains("POWER") == src.left().contains("POWER")
-                            && out.right().contains("POWER") == src.right().contains("POWER")
-                            && few.left().contains("POWER") == src.left().contains("POWER")
-                            && few.right().contains("POWER") == src.right().contains("POWER"));
-                    for (boolean left : new boolean[] {true, false}) {
-                        ClimateLayoutSpec.RailMetrics m = out.computeRail(left, dpi, compact);
-                        for (ClimateLayoutSpec.PlacedItem item : m.items)
-                            if ("POWER".equals(item.id))
-                                check("AA-PWR: POWER never counted as visible or overflow", item.fits && item.dp == 0);
-                        check("AA-PWR: drawn count excludes POWER",
-                                m.drawnCount() == (left ? out.left() : out.right()).size()
-                                        - ((left ? out.left() : out.right()).contains("POWER") ? 1 : 0));
+                    for (ClimateLayoutSpec layout : new ClimateLayoutSpec[]{src, out, few}) {
+                        check("AA-PWR: status-only tokens are absent from balanced presets " + dpi + "/" + preset,
+                                !layout.contains("POWER") && !layout.contains("AUTO"));
+                        for (boolean left : new boolean[] {true, false}) {
+                            ClimateLayoutSpec.RailMetrics m = layout.computeRail(left, dpi, compact);
+                            check("AA-PWR: each layout item has a visible slot or overflow",
+                                    m.drawnCount() == (left ? layout.left() : layout.right()).size()
+                                    && m.visibleCount + m.overflowCount == m.drawnCount());
+                        }
                     }
                 }
             }
@@ -456,7 +515,7 @@ public final class ManagerR2Test {
         int p7Fp = p7.specFingerprint();
         StatusModel liveP7 = StatusModel.parse(
                 "job=none\nbuild=danpung-0.9.4-r2\naa_version=6.1\naa_climate=on\ncc_layout=7\n"
-                + "aa_climate_state=v2;3;0;3;16;0;42;3;1;7;6;7;1;" + p7Fp + "\n");
+                + "aa_climate_state=v2;3;0;3;16;0;42;3;1;7;6;6;1;" + p7Fp + "\n");
         check("StatusModel state==3 shows 배치 7 and 3-state reports matched live session",
                 liveP7.aaClimateStateLine().contains("활성(배치 7")
                 && liveP7.hasLiveAaClimateSession()
@@ -471,7 +530,7 @@ public final class ManagerR2Test {
         int p1Fp = ClimateLayoutSpec.preset(1).specFingerprint();
         StatusModel mismatchPreset = StatusModel.parse(
                 "job=none\nbuild=danpung-0.9.4-r2\naa_version=6.1\naa_climate=on\ncc_layout=7\n"
-                + "aa_climate_state=v2;3;0;3;17;0;80;2;1;1;8;7;0;" + p1Fp + "\n");
+                + "aa_climate_state=v2;3;0;3;17;0;80;2;1;1;6;7;0;" + p1Fp + "\n");
         check("3-state distinguishes saved Preset 7 vs live Preset 1 requiring AA reconnect",
                 mismatchPreset.hasLiveAaClimateSession()
                 && !mismatchPreset.liveAaClimateMatchesSaved()
@@ -482,14 +541,14 @@ public final class ManagerR2Test {
         // 3-state layout status: Custom v2 A live vs Custom v2 B saved (same lc/rc/compact, different fingerprint!)
         StatusModel mismatchCustom = StatusModel.parse(
                 "job=none\nbuild=danpung-0.9.4-r2\naa_version=6.1\naa_climate=on\ncc_layout=" + customB + "\n"
-                + "aa_climate_state=v2;3;0;3;7;0;12;1;1;0;3;2;1;" + uiA.specFingerprint() + "\n");
+                + "aa_climate_state=v2;3;0;3;7;0;12;1;1;0;3;1;1;" + uiA.specFingerprint() + "\n");
         StatusModel matchedCustom = StatusModel.parse(
                 "job=none\nbuild=danpung-0.9.4-r2\naa_version=6.1\naa_climate=on\ncc_layout=" + customA + "\n"
-                + "aa_climate_state=v2;3;0;3;7;0;12;1;1;0;3;2;1;" + uiA.specFingerprint() + "\n");
+                + "aa_climate_state=v2;3;0;3;7;0;12;1;1;0;3;1;1;" + uiA.specFingerprint() + "\n");
         check("3-state fingerprint distinguishes different same-size custom v2 layouts and confirms matching custom v2",
                 !mismatchCustom.liveAaClimateMatchesSaved()
                 && mismatchCustom.ccLayoutLiveLine(true).contains("AA 재연결 필요")
-                && mismatchCustom.aaClimateStateLine().contains("사용자 배치(좌 3/우 2 · 풍량+AUTO)")
+                && mismatchCustom.aaClimateStateLine().contains("사용자 배치(좌 3/우 1 · 풍량 컴팩트)")
                 && matchedCustom.liveAaClimateMatchesSaved()
                 && matchedCustom.ccLayoutSavedLine(true).startsWith("저장됨: 사용자 배치")
                 && matchedCustom.ccLayoutLiveLine(true).contains("(활성)")
@@ -506,14 +565,14 @@ public final class ManagerR2Test {
                 + ";" + DanpungCcProto.specFingerprint(protoP7V2) + "\n");
         StatusModel saved7VsLiveV2 = StatusModel.parse(
                 "job=none\nbuild=danpung-0.9.4-r2\naa_version=6.1\naa_climate=on\ncc_layout=7\n"
-                + "aa_climate_state=v2;3;0;3;14;0;22;1;1;0;6;7;1;" + p7Fp + "\n");
+                + "aa_climate_state=v2;3;0;3;14;0;22;1;1;0;6;6;1;" + p7Fp + "\n");
         String p1AsV2 = ClimateLayoutSpec.preset(1).toCustomSpec();
         StatusModel v2MatchesP1 = StatusModel.parse(
                 "job=none\nbuild=danpung-0.9.4-r2\naa_version=6.1\naa_climate=on\ncc_layout=" + p1AsV2 + "\n"
-                + "aa_climate_state=v2;3;0;3;17;0;80;2;1;0;8;7;0;" + p1Fp + "\n");
+                + "aa_climate_state=v2;3;0;3;17;0;80;2;1;0;6;7;0;" + p1Fp + "\n");
         StatusModel saved1VsLiveV2P1 = StatusModel.parse(
                 "job=none\nbuild=danpung-0.9.4-r2\naa_version=6.1\naa_climate=on\ncc_layout=1\n"
-                + "aa_climate_state=v2;3;0;3;17;0;80;2;1;0;8;7;0;" + p1Fp + "\n");
+                + "aa_climate_state=v2;3;0;3;17;0;80;2;1;0;6;7;0;" + p1Fp + "\n");
         check("Explicit v2:... on disk matching Preset 7 or Preset 1 matches live layout=0 session (zero false reconnect warning), while preset id vs v2 differs",
                 DanpungCcProto.layoutId(protoP7V2) == 0
                 && v2MatchesP7.liveAaClimateMatchesSaved()
@@ -525,10 +584,34 @@ public final class ManagerR2Test {
                 && !v2MatchesP1.ccLayoutLiveLine(true).contains("재연결 필요")
                 && !saved1VsLiveV2P1.liveAaClimateMatchesSaved());
 
+        StatusModel liveLegacyP1 = StatusModel.parse(
+                "aa_version=6.1\naa_climate=on\ncc_layout=1\n"
+                + "aa_climate_state=v2;3;0;3;17;0;80;2;1;1;8;7;0;962295\n");
+        check("diagnostic still reads older preset-1 rail counts and reports pending reconnect",
+                liveLegacyP1.parseAaClimateDiag().leftCount == 8
+                && !liveLegacyP1.liveAaClimateMatchesSaved()
+                && liveLegacyP1.ccLayoutLiveLine(true).contains("AA 재연결 필요"));
+        StatusModel blankSaved = StatusModel.parse(
+                "aa_version=6.1\naa_climate=on\ncc_layout=v2:compact:AUTO:POWER\n"
+                + "aa_climate_state=waiting\n");
+        check("migrated blank is described as zero climate elements rather than waiting to declare preset 1",
+                "v3:compact:-:-".equals(blankSaved.savedCcLayoutSpec())
+                && blankSaved.ccLayoutSavedLine(true).contains("공조 항목 없음")
+                && blankSaved.ccLayoutLiveLine(true).contains("공조 항목 없음")
+                && blankSaved.aaClimateStateLine().contains("공조 항목 없음")
+                && !blankSaved.hasLiveAaClimateSession());
+        StatusModel blankApplied = StatusModel.parse(
+                "aa_version=6.1\naa_climate=on\ncc_layout=v3:compact:-:POWER\n"
+                + "aa_climate_state=v2;0;0;3;0;0;0;0;0;0;0;0;1;556\n");
+        check("matching blank runtime fingerprint marks it applied without opening the service",
+                blankApplied.ccLayoutSavedLine(true).startsWith("저장됨:")
+                && blankApplied.ccLayoutLiveLine(true).contains("공조 항목 없음")
+                && !blankApplied.hasLiveAaClimateSession());
+
         // 3-state layout status: Disconnected (state=0, last=3)
         StatusModel waitingAfterP7 = StatusModel.parse(
                 "job=none\nbuild=danpung-0.9.4-r2\naa_version=6.1\naa_climate=on\ncc_layout=7\n"
-                + "aa_climate_state=v2;0;0;3;16;0;42;3;1;7;6;7;1;" + p7Fp + "\n");
+                + "aa_climate_state=v2;0;0;3;16;0;42;3;1;7;6;6;1;" + p7Fp + "\n");
         check("Disconnected state=0 reports saved-for-next-reconnect + live waiting + last-session Preset 7",
                 !waitingAfterP7.hasLiveAaClimateSession()
                 && waitingAfterP7.aaClimateStateLine().contains("직전 연결: 활성 · 배치 7")
@@ -547,7 +630,8 @@ public final class ManagerR2Test {
                 && Bridge.allowedAction("set aa_dpi 180")
                 && !Bridge.allowedAction("set aa_dpi 150")
                 && Bridge.allowedAction("cc-layout 7")
-                && Bridge.allowedAction("cc-layout " + customA)
+                && !Bridge.allowedAction("cc-layout " + customA)
+                && Bridge.allowedAction("cc-layout " + uiA.toWireSpec())
                 && !Bridge.allowedAction("cc-layout 8"));
 
         // 6. DisplayProfile resolution, badges, dp geometry, overloads, and compactSummary()
@@ -664,11 +748,11 @@ public final class ManagerR2Test {
 
         ClimateLayoutSpec customStepper = ClimateLayoutSpec.parseStrict("v2:stepper:TEMP_DRV,AC:TEMP_PASS");
         check("compactSummary produces concise 1-line preset and custom labels",
-                "배치 1 (좌 7 / 우 7)".equals(ClimateLayoutSpec.preset(1).compactSummary())
-                && "배치 6 (좌 7 / 우 5 · 풍량+AUTO)".equals(p6.compactSummary())
-                && "배치 7 (좌 6 / 우 6 · 풍량+AUTO)".equals(p7.compactSummary())
+                "배치 1 (좌 6 / 우 7)".equals(ClimateLayoutSpec.preset(1).compactSummary())
+                && "배치 6 (좌 7 / 우 5 · 풍량 컴팩트)".equals(p6.compactSummary())
+                && "배치 7 (좌 6 / 우 6 · 풍량 컴팩트)".equals(p7.compactSummary())
                 && "사용자 배치 (좌 2 / 우 1)".equals(customStepper.compactSummary())
-                && "사용자 배치 (좌 3 / 우 1 · 풍량+AUTO)".equals(uiA.compactSummary()));
+                && "사용자 배치 (좌 3 / 우 1 · 풍량 컴팩트)".equals(uiA.compactSummary()));
 
         System.out.println("ManagerR2Test passed=" + passed);
     }
@@ -828,6 +912,10 @@ class AaClimateManagerR2Test(unittest.TestCase):
 
         # Verify MainActivity.onResume resets suppressUnreadJobBanner across pause/resume
         main_txt = (MANAGER_SRC / "MainActivity.java").read_text(encoding="utf-8")
+        for name in ("MainActivity.java", "ClimateLayoutSpec.java", "ClimatePreviewView.java", "StatusModel.java"):
+            text = (MANAGER_SRC / name).read_text(encoding="utf-8")
+            self.assertNotIn("Integer.MAX_VALUE", text, name)
+            self.assertNotIn("+AUTO", text, name)
         m_resume = re.search(r"protected void onResume\(\)\s*\{([^}]*)\}", main_txt)
         self.assertIsNotNone(m_resume)
         self.assertIn("suppressUnreadJobBanner = false;", m_resume.group(1))

@@ -15,7 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** DCarPlayBridge: 13개 JNI 선언, CarPlay/공조 레일 분리, <clinit> 바인딩 퓨즈, sys.danpung.d.carplay 게시, 키·정책·스트림·uiSync 경계. */
+/** DCarPlayBridge: 14개 JNI 선언, CarPlay/공조 레일 분리, <clinit> 바인딩 퓨즈, sys.danpung.d.carplay 게시, 키·정책·스트림·uiSync 경계. */
 public final class HostDCarPlayBridgeTest {
     private static int assertions;
 
@@ -219,13 +219,14 @@ public final class HostDCarPlayBridgeTest {
         want.put("nativeStreamSeal", "(I[BII[BI)I");
         want.put("nativeStreamOpen", "(I[BII[BI)I");
         want.put("nativeUiSyncStep", "(I[BII[B)I");
+        want.put("nativePrimaryTbt", "(IIIIIIIII)I");
         Map<String, String> got = new LinkedHashMap<String, String>();
         for (Method m : DCarPlayBridge.class.getDeclaredMethods()) {
             if (!Modifier.isNative(m.getModifiers())) continue;
             check(Modifier.isPrivate(m.getModifiers()) && Modifier.isStatic(m.getModifiers()), "private static " + m.getName());
             got.put(m.getName(), descriptor(m));
         }
-        check(got.size() == 13 && got.equals(want), "exactly the 13 DCarPlayBridge ACC_NATIVE rows: " + got);
+        check(got.size() == 14 && got.equals(want), "exactly the 14 DCarPlayBridge ACC_NATIVE rows: " + got);
         check(DCarPlayBridge.PROP_CARPLAY.length() == 21 && DCarPlayBridge.PROP_CARPLAY.length() <= 31,
                 "sys.danpung.d.carplay is 21 characters");
     }
@@ -703,7 +704,7 @@ public final class HostDCarPlayBridgeTest {
             killSwitchesAndFuses();
             climateDisabledContract();
             cp36FilesDir();
-            System.out.println("DCarPlayBridge 13 JNI rows, rail split, <clinit> fuse, d.carplay publish, keys, stream AEAD, uiSync and frames: "
+            System.out.println("DCarPlayBridge 14 JNI rows, rail split, <clinit> fuse, d.carplay publish, keys, stream AEAD, uiSync and frames: "
                     + assertions + " checks");
         } finally {
             DCarPlayBridge.setHostStreamEngine(null);

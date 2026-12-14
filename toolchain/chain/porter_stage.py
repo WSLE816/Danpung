@@ -57,6 +57,70 @@ PORTER_SRC_DIR = PORTER_ROOT / "src" / "porter"
 PORTER_APPS = fmt.PORTER_APPS
 _DESC_RE = re.compile(r"L[A-Za-z0-9_/$\-]+;")
 
+
+def compact_injected_smali(delta: bytes) -> bytes:
+    """Reduce the text parsed on the unit, without changing the stock edit language.
+
+    Fp.read consumes an N header followed by exactly n LF-delimited lines. Smali.Cls
+    uses indentation to recognize a field's annotation. Preserve all directives,
+    annotations and literal contents. Only drop empty rows in a new class and strip
+    the four initial spaces from method instructions and labels.
+    """
+    if not delta.endswith(b"\n") or b"\r" in delta:
+        raise ValueError("porter delta must be LF terminated")
+    rows = delta[:-1].split(b"\n")
+    out = []
+    pos = 0
+    in_edit = False
+    while pos < len(rows):
+        line = rows[pos]
+        pos += 1
+        if in_edit or line.startswith(b"C "):
+            in_edit = line != b"E"
+            out.append(line)
+            continue
+        if not line.startswith(b"N "):
+            out.append(line)
+            continue
+        fields = line.split(b" ")
+        if len(fields) != 4 or not fields[3].isdigit():
+            raise ValueError("malformed N record")
+        _, desc, path, size = fields
+        end = pos + int(size)
+        if (end <= pos or end > len(rows) or not desc.startswith(b"L") or not desc.endswith(b";")
+                or path != desc[1:-1] + b".smali" or not rows[pos].startswith(b".class ")
+                or rows[pos].rsplit(b" ", 1)[-1] != desc
+                or (end < len(rows) and rows[end] and not rows[end].startswith((b"C ", b"N ", b"D ", b"R ")))):
+            raise ValueError(f"inconsistent N record {line!r}")
+        body = []
+        method = False
+        for index in range(pos, end):
+            text = rows[index]
+            if not text.strip(b" \t"):
+                continue
+            if text.startswith(b".method "):
+                if method:
+                    raise ValueError(f"nested method in {desc!r}")
+                method = True
+            elif text == b".end method":
+                if not method:
+                    raise ValueError(f"unexpected method end in {desc!r}")
+                method = False
+            elif method and text.startswith(b"    ") and (text[4:5] == b":" or text[4:5].islower()):
+                text = text[4:]
+            elif index != pos and (text.startswith(b".class ") or re.match(rb"[A-Z](?: |$)", text)):
+                raise ValueError(f"class record crosses boundary {desc!r}")
+            body.append(text)
+        if method:
+            raise ValueError(f"truncated method in {desc!r}")
+        out.append(b"N %s %s %d" % (desc, path, len(body)))
+        out.extend(body)
+        pos = end
+    if in_edit:
+        raise ValueError("unterminated stock edit")
+    return b"\n".join(out) + b"\n"
+
+
 # Stock classes changed exclusively by the five pinned upstream DEX bases
 # in chain-specs/chain.json (wired, combined, r2 and menu deltas).
 _BASE_ONLY_CLASSES = {
@@ -798,6 +862,8 @@ def build_reference_pack(
                 tools.java, *java_base_opts(), "-Xmx2048m", "-cp", cp, "porter.Main", "pack", "--fp",
                 u_dir, pack_dir, app_dir, app,
             ], log_path=norm_work / "pack-fp.log")
+            delta = pack_dir / "delta" / f"{app}.delta"
+            delta.write_bytes(compact_injected_smali(delta.read_bytes()))
 
         with ThreadPoolExecutor(max_workers=min(len(apps_to_build), os.cpu_count() or 1)) as pool:
             list(pool.map(_build_one_app, apps_to_build))

@@ -15,6 +15,7 @@ import java.util.Map;
 final class ClimateMap {
     static final long HVAC_ON = 514, COMPRESSOR = 515, MAX_DEFROST = 517, FAN_ON = 524, FAN_LEVEL = 525;
     static final long FAN_AUTO = 526, RECIRCULATION = 528, AUTO_CLIMATE = 530, ZONES_SYNCED = 538;
+    static final int VR_AUTO = 8;
     static final long DRIVER_ON = 519, DRIVER_TARGET = 520, PASSENGER_ON = 533, PASSENGER_TARGET = 534;
     /** Apple's per-seat power (CAFZoneOn, added in data/vsdump-src climate.rs): the Climate app's seat power buttons */
     static final long DRIVER_ZONE_ON = 564, PASSENGER_ZONE_ON = 567;
@@ -160,7 +161,7 @@ final class ClimateMap {
                 }
                 out.add(fan((Long) v));
             } else if ((iid == AUTO_CLIMATE || iid == FAN_AUTO) && v instanceof Boolean) {
-                out.add(new Command(VR, 8, (Boolean) v ? 1 : 0, 0));
+                out.add(new Command(VR, VR_AUTO, (Boolean) v ? 1 : 0, 0));
             } else if (iid == COMPRESSOR && v instanceof Boolean) {
                 out.add(new Command(VR, 9, (Boolean) v ? 1 : 0, 0));
             } else if (iid == MAX_DEFROST && v instanceof Boolean) {

@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -18,6 +19,26 @@ from tests.core import test_cp_connection_history as history
 
 
 class HistoryWorkersTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux CP worker namespaces")
+    def test_worker_procfs_cannot_see_another_workers_app_fixture(self):
+        # A shared /proc lets the F04 DiPO fixture look like a live writer to CP36/F10.
+        # Check the PID namespace and the procfs mount independently.
+        script = (
+            "import os; print(os.readlink('/proc/self/ns/pid'),"
+            "os.readlink('/proc/self'), os.getpid())"
+        )
+        parent = os.readlink("/proc/self/ns/pid")
+        seen = set()
+        for _ in range(2):
+            out = subprocess.check_output(
+                [*workers.LOOPBACK_PREFIX, sys.executable, "-I", "-B", "-c", script],
+                text=True, timeout=15)
+            namespace, proc_pid, pid = out.split()
+            self.assertNotEqual(namespace, parent)
+            self.assertEqual(proc_pid, pid)
+            seen.add(namespace)
+        self.assertEqual(len(seen), 2)
+
     def test_class_fixture_subtests_and_nonpassing_outcomes_survive_worker(self):
         class Mixed(unittest.TestCase):
             @classmethod

@@ -14,9 +14,86 @@ const SPLIT: u16 = 1 << 5;
 pub const FLAG_SYNC_MAIN_MAP: u16 = 0x8000;
 pub const APPEARANCE_POLICY_MASK: u8 = 0x03;
 pub const BENCH_WIRE_SHIFT: u8 = 2;
+/// DCP2 byte 6 bits 4..6: 세션별 외관 연동 방식.
+pub const DIAG_PROFILE_SHIFT: u8 = 4;
+pub const DIAG_PROFILE_MASK: u8 = 0x70;
+
+/// 세션 입구에서 한 번 고정한다. 0~4는 S2 전용 지도 대조군, 5·6은 모든 모드에 적용된다.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiagProfile {
+    /// 기본 후보 D: 센터 7135 독립 협상 + DDP `RequestLayout` `(0,0)`/`(1,1)`, `/info`·티켓은 USER(1).
+    Ddp = 0,
+    /// 기준 R: r6와 같은 송신(센터 7135 무응답·무송신).
+    Reference = 1,
+    /// 대조 M0: R + S2 센터 지도 wire setting 0(AUTOMATIC).
+    MapAutomatic = 2,
+    /// 대조 M2: R + S2 센터 지도 wire setting 2(ALWAYS).
+    MapAlways = 3,
+    /// D 변형 DA: 폰이 activeComponents를 알리지 않으면 그 키만 생략하고 보낸다.
+    DdpLoose = 4,
+    /// 전체 모드: 순정 setNightMode와 /info 루트 nightMode만 사용한다.
+    SignalOnly = 5,
+    /// S0/S1 수동 선택은 센터 UI도 갱신한다. S2는 최초 자동 선언 후 순정 주야간 신호만 사용한다.
+    CenterAppearance = 6,
+}
+
+impl DiagProfile {
+    #[must_use]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Ddp),
+            1 => Some(Self::Reference),
+            2 => Some(Self::MapAutomatic),
+            3 => Some(Self::MapAlways),
+            4 => Some(Self::DdpLoose),
+            5 => Some(Self::SignalOnly),
+            6 => Some(Self::CenterAppearance),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    /// 센터 7135 협상과 DDP `RequestLayout` 송신에 참여하는가.
+    #[must_use]
+    pub const fn joins_center(self) -> bool {
+        matches!(self, Self::Ddp | Self::DdpLoose)
+    }
+
+    /// activeComponents 없이도 보낼 수 있는가(DA 전용).
+    #[must_use]
+    pub const fn active_optional(self) -> bool {
+        matches!(self, Self::DdpLoose)
+    }
+
+    /// S2 센터 지도(target 1)의 wire setting 대조값. 그 밖의 대상은 항상 기준 설정을 쓴다.
+    #[must_use]
+    pub const fn center_map_setting(self) -> Option<u8> {
+        match self {
+            Self::MapAutomatic => Some(0),
+            Self::MapAlways => Some(2),
+            _ => None,
+        }
+    }
+}
 const CASPER_MAX_WIDTH_MM: i32 = 245;
 const MIN_HEIGHT_PHYSICAL_MM: i32 = 45;
 const MAX_HEIGHT_PHYSICAL_MM: i32 = 400;
+
+/// Bind the transport decision to the same vehicle check as DCore.
+#[cfg(any(test, target_os = "android"))]
+pub(crate) use d_common::projection_vehicle as initial_tcp_vehicle;
+
+/// The initial transport decision must also work before DCP2 publication.
+/// Only an explicit opt-out restores the OEM beacon selection.
+#[cfg(any(test, target_os = "android"))]
+pub(crate) fn initial_tcp(vehicle: bool, wireless: bool, stability: &[u8]) -> bool {
+    vehicle && wireless && stability != b"0"
+}
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,7 +139,7 @@ fn mul_div_round(a: i32, b: i32, d: i32) -> Result<i32, GeometryError> {
 const VSP: u8 = 1;
 const ALT_SCREEN: u8 = 1 << 1;
 pub(crate) const VIEW_AREAS: u8 = 1 << 2;
-const UI_SYNC: u8 = 1 << 3;
+pub(crate) const UI_SYNC: u8 = 1 << 3;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -140,7 +217,9 @@ impl Policy {
             phone_ui_pref: h[21] as i8,
         };
         if (policy.appearance_setting & APPEARANCE_POLICY_MASK) > 2
-            || (policy.appearance_setting & !0x0f) != 0
+            || (policy.appearance_setting & !(0x0f | DIAG_PROFILE_MASK)) != 0
+            || DiagProfile::from_code((policy.appearance_setting & DIAG_PROFILE_MASK) >> DIAG_PROFILE_SHIFT)
+                .is_none()
             || !matches!(policy.car_night, -1..=1)
             || !(-1..=0x1fff_ffff).contains(&policy.caps_mask)
             || !valid_flags(policy.flags)
@@ -177,8 +256,31 @@ impl Policy {
         }
     }
 
+    /// DCP2 byte 6 bits 4..6의 비공개 진단 프로필. 범위 밖 값은 `parse`가 거부하므로 여기서는 기본으로 접는다.
+    pub const fn diag_profile(&self) -> DiagProfile {
+        match DiagProfile::from_code((self.appearance_setting & DIAG_PROFILE_MASK) >> DIAG_PROFILE_SHIFT) {
+            Some(p) => p,
+            None => DiagProfile::Ddp,
+        }
+    }
+
     pub const fn has_forced_appearance(&self) -> bool {
         matches!(self.appearance_policy(), 1 | 2)
+    }
+
+    /// Profile 6 uses the explicit polarity for root nightMode in all modes.
+    /// Only S0/S1 use the accompanying USER setting for display updates.
+    pub(crate) const fn center_request(&self) -> Option<(u8, u8)> {
+        if !matches!(self.diag_profile(), DiagProfile::CenterAppearance)
+            || self.flags & (STANDARD_GUARD | FLAG_SYNC_MAIN_MAP) != FLAG_SYNC_MAIN_MAP
+        {
+            return None;
+        }
+        match self.appearance_policy() {
+            1 => Some((0, 1)),
+            2 => Some((1, 1)),
+            _ => None,
+        }
     }
 
     /// `cp_appearance=auto` in a climate session (S1/S2): DiPO tracks the car's own day/night with
@@ -191,13 +293,22 @@ impl Policy {
 
     /// Pinned light/dark in any mode, or auto that follows the car in the admitted S1/S2 `mode`.
     pub fn manages_appearance(&self, mode: Mode) -> bool {
-        self.has_forced_appearance() || (mode != Mode::S0 && self.follows_car_appearance())
+        if self.diag_profile() == DiagProfile::CenterAppearance {
+            return mode != Mode::S2 && (mode != Mode::S0 || self.mode == Mode::S0)
+                && self.center_request().is_some();
+        }
+        self.diag_profile() != DiagProfile::SignalOnly
+            && (self.has_forced_appearance() || (mode != Mode::S0 && self.follows_car_appearance()))
     }
 
-    /// 0.9.7-r6: all policies (auto/light/dark) and modes (S0/S1/S2) default to SETTING_USER (1) unless a bench
-    /// override is carried in DCP2 or published in `danpung-theme.appearance`, keeping iOS's Appearance menu and
-    /// preventing S2 dark-lock.
+    /// Profiles 0..5 keep the USER(1) default and any explicit bench override.
     pub const fn default_wire_setting(&self) -> u8 {
+        if matches!(self.diag_profile(), DiagProfile::CenterAppearance) {
+            return match self.center_request() {
+                Some((_, setting)) => setting,
+                None => 1,
+            };
+        }
         match self.bench_wire_override() {
             Some(s) => s,
             None => 1,
@@ -210,6 +321,13 @@ impl Policy {
         row: Option<(i8, u8)>,
         previous_setting: Option<u8>,
     ) -> (i8, u8) {
+        if self.diag_profile() == DiagProfile::CenterAppearance {
+            if let Some((n, setting)) = self.center_request() {
+                return (n as i8, setting);
+            }
+            let car = if car_night >= 0 { car_night } else { self.car_night };
+            return (car, 1);
+        }
         let night = match self.appearance_policy() {
             1 => 0,
             2 => 1,
@@ -290,11 +408,15 @@ impl Policy {
         }
     }
 
+    pub(crate) fn has_custom_geometry(&self) -> bool {
+        self.scale_percent() != 100 || self.dock() != Dock::Auto || self.max_fps() != 60
+    }
+
     pub fn has_custom_display(&self) -> bool {
-        self.scale_percent() != 100
-            || self.dock() != Dock::Auto
-            || self.max_fps() != 60
+        self.has_custom_geometry()
             || self.has_forced_appearance()
+            || (matches!(self.diag_profile(), DiagProfile::SignalOnly | DiagProfile::CenterAppearance)
+                && matches!(self.car_night, 0 | 1))
     }
 
     pub fn lightweight_s0_active(&self, wireless: bool) -> bool {
@@ -332,6 +454,12 @@ impl Policy {
     }
 
     pub fn appearance_active_mask(&self, mode: Mode) -> u8 {
+        if self.diag_profile() == DiagProfile::CenterAppearance {
+            return u8::from(self.manages_appearance(mode)); // S0/S1 center UI only
+        }
+        if self.diag_profile() == DiagProfile::SignalOnly {
+            return 0;
+        }
         let base = mode.active_mask();
         if mode == Mode::S0 && self.has_forced_appearance() {
             0x03
@@ -562,6 +690,8 @@ pub struct SessionLatch {
     caps_mask: i32,
     order: u8,
     offer: Option<u8>,
+    /// 세션 입구에서 한 번 고정한 진단 프로필 코드(`DiagProfile`). 이후 정책 변경은 다음 세션부터 적용된다.
+    profile: u8,
 }
 
 impl SessionLatch {
@@ -577,7 +707,37 @@ impl SessionLatch {
             caps_mask: -1,
             order: ORDER_NONE,
             offer: None,
+            profile: 0,
         }
+    }
+
+    /// 지도 대조군은 S2에서만 유효하다. 신호 전용은 S0/S1 및 강등 시에도 유지한다.
+    pub fn diag_profile(&self) -> DiagProfile {
+        if self.mode == Mode::S2 || self.profile == DiagProfile::SignalOnly.code()
+            || self.profile == DiagProfile::CenterAppearance.code() {
+            DiagProfile::from_code(self.profile).unwrap_or(DiagProfile::Ddp)
+        } else {
+            DiagProfile::Ddp
+        }
+    }
+
+    /// 세션 도중 DCP2가 교체되어도 프로필은 입구와 일치시킨다. 주야간 값과 수동 선택은 계속 갱신한다.
+    pub(crate) fn display_policy(&self, mut policy: Policy) -> Policy {
+        if self.entered {
+            policy.appearance_setting = (policy.appearance_setting & !DIAG_PROFILE_MASK)
+                | (self.diag_profile().code() << DIAG_PROFILE_SHIFT);
+            if self.diag_profile() == DiagProfile::CenterAppearance
+                && (self.revoked || (self.mode == Mode::S0 && policy.mode != Mode::S0))
+            {
+                policy.flags &= !FLAG_SYNC_MAIN_MAP;
+            }
+        }
+        policy
+    }
+
+    /// S2 센터 지도(target 1)에 쓸 wire setting 대조값(M0/M2). 그 밖의 경우 `None`.
+    pub fn center_map_setting(&self) -> Option<u8> {
+        self.diag_profile().center_map_setting()
     }
 
     pub fn mode(&self) -> Mode {
@@ -649,6 +809,7 @@ impl SessionLatch {
             self.mode = mode;
             self.caps_mask = policy.caps_mask;
             self.features = policy.themed_feature_mask(mode);
+            self.profile = policy.diag_profile().code();
         }
         self.mode
     }
@@ -685,6 +846,7 @@ impl SessionLatch {
             self.mode = admitted;
             self.caps_mask = policy.map_or(-1, |p| p.caps_mask);
             self.features = policy.map_or(0, |p| p.themed_feature_mask(admitted));
+            self.profile = policy.map_or(0, |p| p.diag_profile().code());
         }
         let s0_view_areas = !self.revoked
             && policy.is_some_and(|p| p.lightweight_s0_view_areas(wireless))
@@ -747,6 +909,62 @@ mod tests {
             ax1_physical_mm_h: 0,
             ui_sync_event: 0,
             phone_ui_pref: -1,
+        }
+    }
+
+    #[test]
+    fn initial_tcp_requires_exact_registered_product_and_active_model() {
+        for (direct, shared, active) in [
+            ("NEEV", "ECOHMC", "neev_kr"),
+            ("AX1", "HYUNDAI", "ax1_kr"),
+            ("NX4", "HYUNDAI", "nx4_kr"),
+            ("CEEV", "ECOHMCSE", "ceev_kr"),
+        ] {
+            for build in ["V039.001.260902", "V040.001.261103"] {
+                let supported = direct != "CEEV" || !build.starts_with("V040");
+                for family in [direct, shared] {
+                    for variant in ["0000", "S5W_M"] {
+                        let name = std::format!("{family}.KOR.{variant}.{build}");
+                        let fw = name.as_bytes();
+                        let dir = std::format!("/system/onebin/{active}");
+                        let slash = std::format!("{dir}/");
+                        for model in [active.as_bytes(), dir.as_bytes(), slash.as_bytes()] {
+                            assert_eq!(initial_tcp_vehicle(fw, model, b""), supported);
+                            assert_eq!(initial_tcp_vehicle(fw, b"", model), supported);
+                            assert_eq!(initial_tcp_vehicle(fw, model, active.as_bytes()), supported);
+                            for bad in ["neev_kr", "ax1_kr", "ceev_kr", "nx4_kr", "/system/onebin/", "other_kr"] {
+                                if active != bad {
+                                    assert!(!initial_tcp_vehicle(fw, model, bad.as_bytes()));
+                                    assert!(!initial_tcp_vehicle(fw, bad.as_bytes(), model));
+                                }
+                            }
+                        }
+                        assert!(!initial_tcp_vehicle(fw, b"", b""));
+                    }
+                }
+            }
+        }
+        for name in ["", "NEEV.KOR.0000.V039.001.261103", "NEEV.KOR.0000.V040.001.261104",
+                     "AX1.KOR.0000.V040.001.261103", "NEEV.KOR.0000.V040.001.261103x",
+                     "NEEV.KOR.0000.V041.001.261103", "NEEV.KOR.ABCD.V040.001.261103",
+                     "NEEV.USA.0000.V040.001.261103", "OTHER.KOR.0000.V039.001.260902"] {
+            assert!(!initial_tcp_vehicle(name.as_bytes(), b"neev_kr", b""));
+        }
+    }
+
+    #[test]
+    fn active_tcp_must_work_without_climate_features() {
+        // No session latch, policy, capability list or feature offer is required.
+        assert!(initial_tcp(true, true, b""));
+        assert!(!initial_tcp(false, true, b""));
+        assert!(!initial_tcp(true, false, b""));
+    }
+
+    #[test]
+    fn initial_tcp_requires_an_exact_saved_opt_out() {
+        assert!(!initial_tcp(true, true, b"0"));
+        for raw in [b"1".as_slice(), b"01", b"10", b"0 ", b"true", b"on"] {
+            assert!(initial_tcp(true, true, raw));
         }
     }
 
@@ -1145,10 +1363,92 @@ mod tests {
                 assert_eq!(bp.wire_appearance(1, None, None).1, expected);
             }
         }
-        for bad in [3u8, 3 | (1 << BENCH_WIRE_SHIFT), 0x10, 0x20, 0x80] {
+        // Bits 4..6 carry the private profile 0..6; code 7 and bit 7 stay reserved.
+        for bad in [3u8, 3 | (1 << BENCH_WIRE_SHIFT), 0x53, 0x63, 0x70, 0x80, 0x90] {
             frame[6] = bad;
             assert_eq!(Policy::parse(&frame), Err(PolicyError::Field), "bad byte 6: {bad:#x}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn signal_only_latches_across_live_policy_updates_and_downgrades() {
+        for mode in [Mode::S0, Mode::S1, Mode::S2] {
+            let mut p = policy();
+            p.mode = mode;
+            p.appearance_setting = 0x50;
+            for setup_first in [true, false] {
+                let mut latch = SessionLatch::new();
+                if setup_first {
+                    latch.on_setup(Some(&p), true, Some(15));
+                } else {
+                    latch.on_info(&p, true, true);
+                }
+                let mut latest = p;
+                latest.appearance_setting = 0x02;
+                latest.car_night = 1;
+                assert_eq!(latch.on_info(&latest, true, true), mode);
+                assert_eq!(latch.diag_profile(), DiagProfile::SignalOnly);
+                let effective = latch.display_policy(latest);
+                assert_eq!((effective.appearance_setting, effective.car_night), (0x52, 1));
+                latch.revoke();
+                assert_eq!(latch.display_policy(latest).appearance_active_mask(Mode::S0), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn dcp2_diag_profile_decodes_and_latches_once_at_session_entry() -> Result<(), PolicyError> {
+        let mut frame = [
+            0x32, 0x50, 0x43, 0x44, 2, 2, 0, 1, 0, 0, 0, 0, 0x80, 0x07, 0x06, 0x80, 0, 0, 0, 0, 0,
+            255, 0, 0,
+        ];
+        let expected = [
+            (0u8, DiagProfile::Ddp, true, false, None),
+            (1, DiagProfile::Reference, false, false, None),
+            (2, DiagProfile::MapAutomatic, false, false, Some(0u8)),
+            (3, DiagProfile::MapAlways, false, false, Some(2)),
+            (4, DiagProfile::DdpLoose, true, true, None),
+            (5, DiagProfile::SignalOnly, false, false, None),
+            (6, DiagProfile::CenterAppearance, false, false, None),
+        ];
+        for (code, profile, joins, loose, map) in expected {
+            // The profile never disturbs the policy tag or the bench override bits.
+            frame[6] = 2 | (3 << BENCH_WIRE_SHIFT) | (code << DIAG_PROFILE_SHIFT);
+            let (p, _) = Policy::parse(&frame)?;
+            assert_eq!(p.diag_profile(), profile);
+            assert_eq!(p.appearance_policy(), 2);
+            assert_eq!(p.bench_wire_override(), Some(2));
+            assert_eq!((profile.joins_center(), profile.active_optional()), (joins, loose));
+            assert_eq!(profile.center_map_setting(), map);
+            assert_eq!(DiagProfile::from_code(profile.code()), Some(profile));
+        }
+        assert_eq!(DiagProfile::from_code(7), None);
+
+        // S2 entry latches M2; a later DCP2 without the profile does not change this session.
+        frame[6] = 3 << DIAG_PROFILE_SHIFT;
+        let (m2, _) = Policy::parse(&frame)?;
+        let mut latch = SessionLatch::new();
+        assert_eq!(latch.on_setup(Some(&m2), true, Some(15)), Some(15));
+        assert_eq!(latch.diag_profile(), DiagProfile::MapAlways);
+        assert_eq!(latch.center_map_setting(), Some(2));
+        frame[6] = 0;
+        let (plain, _) = Policy::parse(&frame)?;
+        latch.on_info(&plain, true, true);
+        assert_eq!(latch.center_map_setting(), Some(2));
+        // ... and a downgrade below S2 hands every target back to the default.
+        latch.revoke();
+        assert_eq!(latch.diag_profile(), DiagProfile::Ddp);
+        assert_eq!(latch.center_map_setting(), None);
+
+        // S1 ignores the S2 map comparison profiles.
+        frame[6] = 2 << DIAG_PROFILE_SHIFT;
+        frame[15] = 0x80;
+        frame[14] = 0x02;
+        let (s1, _) = Policy::parse(&frame)?;
+        let mut latch = SessionLatch::new();
+        assert_eq!(latch.on_info(&s1, true, true), Mode::S1);
+        assert_eq!(latch.center_map_setting(), None);
         Ok(())
     }
 

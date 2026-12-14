@@ -18,7 +18,7 @@ import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-/** Exercises the production reader, writer and safety decisions against host Binder stand-ins. */
+/** Host fixture only. CP33 loads the bridge itself from the installation ZIP. */
 public final class DClimateBinderFixture {
     static void require(boolean value, String why) {
         if (!value) throw new AssertionError(why);

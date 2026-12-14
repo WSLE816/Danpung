@@ -9,6 +9,7 @@ pub mod admit;
 pub mod appearance;
 #[cfg(test)]
 mod catalog;
+pub mod ddp;
 pub mod display;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod grace;
@@ -16,6 +17,8 @@ pub mod grace;
 mod host;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(feature = "host-ffi", test))))]
 mod iap2_gate;
+#[cfg(any(target_os = "android", test))]
+mod lane_input;
 #[cfg(all(target_os = "linux", any(feature = "host-ffi", test)))]
 pub mod iap2_theme;
 pub mod link_v2;
@@ -41,6 +44,7 @@ use d_kitkat_rt::jni::{
     find_class, get_env, register_natives, ByteArray, JavaVm, JniEnv, JniError, JniLocalFrameGuard,
     NativeMethod, JNI_VERSION_1_6,
 };
+use d_projection_ipc::tbt::carplay as native_primary_tbt;
 const ABI: u32 = d_kitkat_rt::abi_generated::D_MICRO_ABI_VERSION;
 const MAX_FRAME: usize = HEADER_BYTES + MAX_PAYLOAD;
 
@@ -324,6 +328,8 @@ impl CipherSlotState {
 /// 포트 7135 `UiSyncState`와 입출력·OPACK 역참조 스크래치를 `.bss`에 함께 묶는다.
 struct UiSyncSlot {
     state: d_danpung_cp::UiSyncState,
+    // REOPEN이 아직 소비하지 않은 lane 3 키의 CarPlay 세션 세대(0 = 미결속).
+    pending_key_generation: u32,
     in_buf: [u8; STREAM_MAX_PAYLOAD],
     out_buf: [u8; UI_SYNC_OUT_MAX],
     opack_seen: [u32; d_danpung_cp::opack::MAX_REMEMBERED],
@@ -333,6 +339,7 @@ impl UiSyncSlot {
     const fn new() -> Self {
         Self {
             state: d_danpung_cp::UiSyncState::new(),
+            pending_key_generation: 0,
             in_buf: [0u8; STREAM_MAX_PAYLOAD],
             out_buf: [0u8; UI_SYNC_OUT_MAX],
             opack_seen: [0u32; d_danpung_cp::opack::MAX_REMEMBERED],
@@ -341,6 +348,7 @@ impl UiSyncSlot {
 
     fn clear(&mut self) {
         self.state.clear();
+        self.pending_key_generation = 0;
         volatile_zero_bytes(&mut self.in_buf);
         volatile_zero_bytes(&mut self.out_buf);
         for slot in &mut self.opack_seen {
@@ -404,6 +412,7 @@ pub(crate) fn clear_streams_and_ui_sync() {
         slot.with(CipherSlotState::clear);
     }
     UI_SYNC.with(UiSyncSlot::clear);
+    ddp::BOARD.clear();
 }
 
 /// DiPO Java가 게시한 최신 DCP2 정책 게시소(JNI_OnLoad 이후 존재).
@@ -453,7 +462,12 @@ unsafe extern "system" fn native_sync_carplay_policy(
         return -1;
     };
     match mailbox.publish(bytes) {
-        Ok(()) => 0,
+        Ok(()) => {
+            // Java가 7135 송신기를 깨우기 전에 S2 세션의 센터 DDP 목표를 새 정책으로 다시 해석한다.
+            #[cfg(target_os = "android")]
+            arm::policy_published();
+            0
+        }
         Err(policy_mailbox::PublishError::Invalid(_)) => -1,
         Err(policy_mailbox::PublishError::Busy) => -2,
     }
@@ -476,21 +490,23 @@ unsafe extern "system" fn native_take_stream_key(
         return -1;
     }
     let mut key = [0u8; stream_keys::KEY_BYTES];
-    let result = match KEYS.take_result(lane, &mut key) {
-        Ok(0) => 0,
-        Ok(result) => {
-            if array.write(0, &key).is_ok() {
-                result
-            } else {
-                -1
-            }
-        }
-        Err(_) => -1,
+    let mut take = || match KEYS.take_result_tagged(lane, &mut key) {
+        Ok((0, _)) => (0, 0),
+        Ok((result, generation)) if array.write(0, &key).is_ok() => (result, generation),
+        _ => (-1, 0),
     };
-    for b in key.iter_mut() {
-        write_volatile(b, 0);
-    }
-    compiler_fence(Ordering::SeqCst);
+    let result = if lane == 3 {
+        // ThemeChannels serializes key take, cipher installation and REOPEN for one socket.
+        // The same native lock covers taking a lane 3 key and handing its tag to REOPEN.
+        UI_SYNC.with(|u| {
+            let (result, generation) = take();
+            u.pending_key_generation = generation;
+            result
+        })
+    } else {
+        take().0
+    };
+    volatile_zero_bytes(&mut key);
     result
 }
 
@@ -739,6 +755,85 @@ unsafe extern "system" fn native_stream_open(
     })
 }
 
+/// `nativeUiSyncStep` op 코드. 0 연결 재개, 1 수신 패킷 처리, 3 센터 능동 송신 폴링(입력 없음).
+/// op 2는 예약(항상 -1)이다.
+pub(crate) const UI_SYNC_OP_REOPEN: i32 = 0;
+pub(crate) const UI_SYNC_OP_STEP: i32 = 1;
+pub(crate) const UI_SYNC_OP_POLL: i32 = 3;
+
+fn mailbox_profile() -> policy::DiagProfile {
+    mailbox()
+        .and_then(|m| m.policy().ok())
+        .map_or(policy::DiagProfile::Ddp, |p| p.diag_profile())
+}
+
+/// 7135 연결이 따를 진단 프로필: 이 연결이 결속한 세션 세대가 입구에서 고정해 게시한 값. 그 세션이 아직 게시하지
+/// 않았거나(게시소가 더 오래된 세대) 프로필이 없으면 최신 DCP2(`fallback`)를 쓴다. 게시소가 이미 더 새로운 세션의
+/// 것이면 이 연결은 이전 세션의 것이므로 새 세션의 프로필을 적용하지 않는다(`None`: 현재 설정 유지).
+fn ui_sync_profile(
+    snap: ddp::Snapshot,
+    bound: u32,
+    fallback: policy::DiagProfile,
+) -> Option<policy::DiagProfile> {
+    if bound != 0 && snap.generation > bound {
+        return None;
+    }
+    if bound != 0 && snap.generation == bound {
+        if let Some(code) = snap.profile {
+            return Some(policy::DiagProfile::from_code(code).unwrap_or(policy::DiagProfile::Ddp));
+        }
+    }
+    Some(fallback)
+}
+
+fn configure_ui_sync(state: &mut d_danpung_cp::UiSyncState, profile: Option<policy::DiagProfile>) {
+    if let Some(profile) = profile {
+        state.configure_center(profile.code(), profile.joins_center(), profile.active_optional());
+    }
+}
+
+/// 게시소 한 번 읽기로 프로필과 센터 목표를 같은 세대에서 함께 적용한다.
+fn apply_ui_sync_board(state: &mut d_danpung_cp::UiSyncState, snap: ddp::Snapshot, fallback: policy::DiagProfile) {
+    configure_ui_sync(state, ui_sync_profile(snap, state.bound_generation(), fallback));
+    state.set_center_target(snap.target, snap.generation);
+}
+
+/// op 3: 세션 해석기가 게시한 센터 DDP 목표로 `poll_center`를 실행한다. 출력 형식은 op 1과 같다.
+/// `in_off` 1은 킥(정책·주야간 변화)으로 깨어난 폴링이며 재시도 시계를 소모하지 않는다. 0은 주기 폴링이다.
+unsafe fn ui_sync_poll(env: JniEnv, out: *mut c_void, kicked: bool) -> i32 {
+    let Ok(_guard) = JniLocalFrameGuard::push(env) else {
+        return -1;
+    };
+    let Ok(out_arr) = ByteArray::open(env, out) else {
+        return -1;
+    };
+    let Ok(out_len) = usize::try_from(out_arr.length()) else {
+        return -1;
+    };
+    if out_len < d_danpung_cp::ui_sync::STEP_HEADER_BYTES {
+        return -1;
+    }
+    let snap = ddp::BOARD.snapshot();
+    let fallback = mailbox_profile();
+    UI_SYNC.with(|u| {
+        apply_ui_sync_board(&mut u.state, snap, fallback);
+        let cap = out_len.min(UI_SYNC_OUT_MAX);
+        let Some(out_slice) = u.out_buf.get_mut(..cap) else {
+            return -1;
+        };
+        let Ok(written) = u.state.poll_center_with(out_slice, !kicked) else {
+            volatile_zero_bytes(out_slice);
+            return -1;
+        };
+        let rc = match (out_slice.get(..written), i32::try_from(written)) {
+            (Some(bytes), Ok(written_i32)) if out_arr.write(0, bytes).is_ok() => written_i32,
+            _ => -1,
+        };
+        volatile_zero_bytes(out_slice);
+        rc
+    })
+}
+
 unsafe extern "system" fn native_ui_sync_step(
     env: JniEnv,
     _: *mut c_void,
@@ -748,11 +843,24 @@ unsafe extern "system" fn native_ui_sync_step(
     in_len: i32,
     out: *mut c_void,
 ) -> i32 {
-    if op == 0 {
-        UI_SYNC.with(|u| u.state.reopen());
+    if op == UI_SYNC_OP_REOPEN {
+        let fallback = mailbox_profile();
+        UI_SYNC.with(|u| {
+            let bound = core::mem::take(&mut u.pending_key_generation);
+            u.state.reopen();
+            u.state.bind_generation(bound);
+            let snap = ddp::BOARD.snapshot();
+            configure_ui_sync(&mut u.state, ui_sync_profile(snap, bound, fallback));
+        });
         return 0;
     }
-    if op != 1 || in_off < 0 || in_len < 0 {
+    if op == UI_SYNC_OP_POLL {
+        if !matches!(in_off, 0 | 1) {
+            return -1;
+        }
+        return ui_sync_poll(env, out, in_off == 1);
+    }
+    if op != UI_SYNC_OP_STEP || in_off < 0 || in_len < 0 {
         return -1;
     }
     let Ok(in_usize) = usize::try_from(in_len) else {
@@ -783,7 +891,10 @@ unsafe extern "system" fn native_ui_sync_step(
         return -1;
     }
 
+    let snap = ddp::BOARD.snapshot();
+    let fallback = mailbox_profile();
     UI_SYNC.with(|u| {
+        apply_ui_sync_board(&mut u.state, snap, fallback);
         let Some(in_dst) = u.in_buf.get_mut(..in_usize) else {
             return -1;
         };
@@ -889,7 +1000,7 @@ macro_rules! native_methods {
     };
 }
 
-// 16행 전체가 한 DPJNI01 표에 연속 수록된다(DCarPlayBridge 13행 + DIap2Bridge 3행).
+// DCarPlayBridge 14행과 DIap2Bridge 3행을 한 DPJNI01 표에 연속 수록한다.
 native_methods!(
     carplay_methods: [
         (native_abi_version, b"nativeAbiVersion\0", b"()I\0"),
@@ -905,6 +1016,7 @@ native_methods!(
         (native_stream_seal, b"nativeStreamSeal\0", b"(I[BII[BI)I\0"),
         (native_stream_open, b"nativeStreamOpen\0", b"(I[BII[BI)I\0"),
         (native_ui_sync_step, b"nativeUiSyncStep\0", b"(I[BII[B)I\0"),
+        (native_primary_tbt, b"nativePrimaryTbt\0", b"(IIIIIIIII)I\0"),
     ],
     iap2_methods: [
         (native_iap2_abi_version, b"nativeAbiVersion\0", b"()I\0"),
@@ -912,7 +1024,7 @@ native_methods!(
         (native_unbind_iap2_session, b"nativeUnbindIap2Session\0", b"()V\0"),
     ],
 );
-const _: () = assert!(CP_ROWS == 13 && IAP2_ROWS == 3);
+const _: () = assert!(CP_ROWS == 14 && IAP2_ROWS == 3);
 
 /// 포터가 붙인 `$nms1..$nms8` 개명까지 순서대로 찾아 첫 성공 클래스에 등록한다.
 unsafe fn register(env: JniEnv, names: [&core::ffi::CStr; 9], rows: &[NativeMethod]) -> Result<bool, JniError> {

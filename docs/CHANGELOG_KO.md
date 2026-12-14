@@ -1,36 +1,43 @@
-# 단풍 0.9.7-r6 변경 기록
+# 단풍 0.9.8-r11 변경 기록
 
-[설치·업데이트](INSTALL_AND_SAFEMODE_KO.md) · [공조 ADB 명령](ADB_KO.md) · [기술 변경 내역](changelogs/0.9.7-r6_DETAILS_KO.md) · [공개 전 개발 기록](changelogs/README.md)
+[최초 공개판 0.9.7-r6](changelogs/0.9.7-r4_to_0.9.7-r6_KO.md) 이후 달라진 점입니다. NEMESIS에는 `0.9.8.11`로 표시되며 단풍 관리 앱은 v48입니다.
 
-**`0.9.7-r6`는 GitHub 최초 공개판입니다.** 아래 변경점은 공개 전 기준판 `0.9.7-r4`와 비교했습니다. 중간 버전 `0.9.7-r5`는 아이오닉 5 V040 시험용입니다. 이번 정식판은 NEMESIS에 `0.9.7.6`으로 표시되며 관리 앱은 v36입니다.
+## 설치 파일 선택
+
+국내형 Gen5W **V039·V040**에서 펌웨어와 활성 모델을 기준으로 선택하세요. [지원 차량 표](../README.md#지원-차량)에 없는 차종도 Universal의 호환성 검사 대상이 될 수 있습니다.
+
+- **Fast**는 등록된 펌웨어와 모델 조합에 맞춰 준비한 설치 파일입니다.
+- **Universal**은 등록되지 않은 국내형 조합도 검사합니다. 이번 버전부터 V040 호환 후보에는 V040 전용 파일을 적용합니다. 순정 파일이나 패치 조건이 맞지 않으면 설치를 중단합니다. V041 이상은 설치할 수 없습니다.
+
+[설치 파일 선택 방법](../README.md#설치-파일-선택) · [설치와 업데이트](INSTALL_AND_SAFEMODE_KO.md) · [검증 범위](VERIFICATION_KO.md)
 
 ## 달라진 점
 
-- **휴대전화 전환** — Android Auto를 쓰다가 iPhone을 새로 페어링하면, 페어링 직후 90초 안에 한 번 CarPlay로 자동 전환을 시도합니다.
-- **계기판과 HUD** — CarPlay가 반올림한 거리 뒤에 더 정확한 거리를 보내면, 이미 지나친 회전 안내를 지우도록 개선했습니다.
-- **공조** — 공조 연결을 별도 서비스로 분리했습니다. CarPlay 모듈이 꺼져 있어도 Android Auto가 차량 공조와 통신할 수 있습니다.
-- **CarPlay 주야간 표시** — 차량의 주야간 상태를 화면과 지도에 전달하는 시점과 초기값을 조정했습니다.
-- **USB 진단 기록** — 저장 단계별 소요 시간을 기록하고 개인정보 가림 처리를 보완했습니다. Android Auto 원시 파일은 내보내지 않습니다.
+- **화면 테마** — 관리 앱의 **공통 설정 → 화면 테마**에서 Android Auto와 CarPlay의 주야간 표시를 함께 설정합니다. Android Auto는 화면에 다시 들어가거나 재연결할 때 반영합니다. CarPlay는 **CarPlay 공조 · 테마**를 켜고, 지도가 계속 어두우면 iPhone의 지도 다크 모드 설정도 확인하세요.
+- **무선 CarPlay** — 등록된 7개 프로필에서 **CarPlay → 무선 연결 안정화**를 일반 모드와 개발 모드 모두에서 조절할 수 있습니다. 기본값은 **켜짐**이며 공조·테마와 독립적으로 동작합니다. 변경은 다음 무선 CarPlay 연결부터 적용되며, 꺼 두면 재부팅이나 업데이트 후에도 유지됩니다.
+- **계기판과 HUD** — CarPlay가 여러 차로를 추천하면 각 차로의 추천 방향을 모두 강조합니다. 캐스퍼의 Android Auto 회전 목록에서는 진입·진출과 갈림길 기호를 구분합니다.
+- **Android Auto 공조** — 전원과 자동 풍량 상태를 구분해 표시하도록 공조 위젯을 조정했습니다.
+- **USB 진단 기록** — 로그를 ZIP 하나로 저장합니다. 직접 기록한 자료에는 Android Auto 원본과 경로·기기 정보가 들어갈 수 있습니다. GitHub나 이메일로 원본 ZIP을 보내지 마세요.
 
-## 설치 전에 확인하세요
+## 다른 차종의 호환성 제보와 개발
 
-새로 설치하면 CarPlay 공조·테마, 개발 모드, 로그 기록이 꺼져 있습니다. 공조와 테마는 [관리 앱](USER_GUIDE_KO.md)의 **CarPlay 공조 · 테마**에서 켤 수 있습니다.
+[GitHub 이슈나 이메일](ISSUE_REPORT_KO.md)로 차종과 내비게이션 소프트웨어 버전, 설치 결과를 알려 주세요. 새 차종을 직접 포팅하는 개발자는 [순정 파일 전용 USB 도구](PRIVATE_VAULT_SETUP_KO.md)를 이용할 수 있습니다. 일반 설치나 오류 제보에는 추출 파일이 필요하지 않습니다.
 
-[공식 7개 프로필](../README.md#지원-차량)의 순정 파일 복원과 PC·QEMU 검증을 진행했습니다. **0.9.7-r6의 정차·주행 시험은 전 차종에서 대기 중입니다.** [검증 범위](VERIFICATION_KO.md)를 확인하세요.
+## 확인 중인 문제
 
-[설치 ZIP 체크섬](https://github.com/WSLE816/Danpung/releases/download/v0.9.7-r6/SHA256SUMS) · [배포 파일 확인 방법](PUBLIC_RELEASE_KO.md) · [공개 전 기준판 변경 기록](changelogs/0.9.7-r3_to_0.9.7-r4_KO.md)
+아이오닉 5 V040 시험 차량에서 CarPlay로 네이버 지도를 사용할 때 휴대전화와 계기판·HUD의 추천 차로 표시가 다른 경우가 있었습니다. 같은 현상을 겪으셨다면 [이슈·메일 제보 방법](ISSUE_REPORT_KO.md)을 참고해 주세요.
+
+[관리 앱 사용법](USER_GUIDE_KO.md) · [ADB 명령](ADB_KO.md) · [기술 변경 내역](changelogs/0.9.8-r11_DETAILS_KO.md) · [이전 버전](changelogs/README.md)
 
 <details>
 <summary>개발자용 검증 자료와 파일 지문</summary>
 
 ### 앱별 포터 신규 클래스 수
 
-[앱별 수치와 시험 기준](changelogs/0.9.7-r6_DETAILS_KO.md#앱별-포터-신규-클래스-수)
+두 세대 모두 439개에서 369개로 줄었습니다. [집계 기준과 확인 방법](changelogs/0.9.8-r11_DETAILS_KO.md#앱별-포터-신규-클래스-수)
 
 ### 정식 출고 ZIP
 
-`v0.9.7-r6` 태그가 가리키는 커밋으로 Fast와 Universal을 조립했습니다. [릴리스에 첨부된 SHA256SUMS](https://github.com/WSLE816/Danpung/releases/download/v0.9.7-r6/SHA256SUMS)의 두 지문은 주석 태그에서도 확인할 수 있습니다.
-
-설치본별로 7개 프로필에서 네이티브 5종씩 QEMU로 대조하고, 필수 148건을 포함한 CarPlay 회귀 시험 261건을 통과했습니다. [공용 안전 모드 USB](../README.md#공용-안전-모드-usb)는 README에서 별도로 받을 수 있습니다.
+Fast와 Universal의 SHA-256은 주석 태그 `v0.9.8-r11`과 [같은 버전 릴리스](https://github.com/WSLE816/Danpung/releases/tag/v0.9.8-r11)의 `SHA256SUMS`에서 대조합니다. [배포 파일 확인 방법](PUBLIC_RELEASE_KO.md)과 [공용 안전 모드 USB](../README.md#공용-안전-모드-usb)도 참고하세요.
 
 </details>

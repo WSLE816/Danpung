@@ -16,12 +16,12 @@ LIBRARIES = (("d-lanes", "libDLanes.so"), ("d-carplay", "libDCarPlay.so"), ("d-a
 PRODUCT_NAMES = tuple(name for _, name in LIBRARIES) + ("bin/DCore",)
 LINTS = ("unwrap_used", "expect_used", "indexing_slicing", "arithmetic_side_effects", "panic", "todo", "unimplemented")
 # DCore 심볼 해시의 서브웨이브 입력.
-DEFAULT_WAVE = "097r6"
-BUILD_VERSION = "0.9.7-r6"
+DEFAULT_WAVE = "098r11"
+BUILD_VERSION = "0.9.8-r11"
 
 
 def wave_label(wave):
-    """릴리스 식별자 `danpung-0.9.7-r6`를 DCore 배지 `097r6`로 접는다. 그 밖의 라벨은 그대로 둔다."""
+    """릴리스 식별자 `danpung-0.9.8-r11`를 DCore 배지 `098r11`로 접는다. 그 밖의 라벨은 그대로 둔다."""
     if isinstance(wave, str) and (m := re.fullmatch(r"danpung-(\d)\.(\d)\.(\d)-r(\d{1,2})", wave)):
         return "".join(m.groups()[:3]) + "r" + m.group(4)
     return wave

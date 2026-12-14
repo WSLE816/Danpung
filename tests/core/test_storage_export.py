@@ -5,12 +5,61 @@ from pathlib import Path
 import signal
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+class StorageSnapshotInputTest(unittest.TestCase):
+    def test_compare_reads_legacy_directory_and_zip_without_extracting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = root / "DANPUNG-LOG-1"
+            old.mkdir()
+            snapshot = old / "storage-tree.tsv"
+            snapshot.write_bytes(b"H\t1\t" + b"1" * 32 + b"\nV\t1:2\t/data\t1000\t0\t1000\nZ\tcomplete\t1\t0\t0\n")
+            archive = root / "DANPUNG-LOG-2.zip"
+            command = [sys.executable, "-I", "-B", "-X", "utf8", str(ROOT / "tools/compare_storage.py")]
+
+            def run(*paths):
+                return subprocess.run([*command, *paths], capture_output=True, check=False)
+
+            expected = run(old, old)
+            self.assertEqual(expected.returncode, 0, expected.stderr)
+            with zipfile.ZipFile(archive, "w") as out:
+                out.write(snapshot, "storage-tree.tsv")
+            for pair in ((old, archive), (archive, old), (archive, archive)):
+                actual = run(*pair)
+                self.assertEqual((actual.returncode, actual.stdout), (0, expected.stdout), actual.stderr)
+
+            with zipfile.ZipFile(archive, "w") as out:
+                out.writestr("REPORT.txt", "storage_tree=disabled\n")
+                out.write(snapshot, "storage-tree.tsv.partial")
+                out.write(snapshot, "seg/storage-tree.tsv")
+            missing = run(old, archive)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("스냅숏이 없습니다".encode(), missing.stderr)
+
+            with zipfile.ZipFile(archive, "w") as out:
+                out.write(snapshot, "storage-tree.tsv")
+                out.write(snapshot, "STORAGE-TREE.TSV")
+            ambiguous = run(old, archive)
+            self.assertNotEqual(ambiguous.returncode, 0)
+            self.assertIn("스냅숏이 중복됩니다".encode(), ambiguous.stderr)
+
+            with zipfile.ZipFile(archive, "w") as out:
+                out.write(snapshot, "storage-tree.tsv")
+            damaged = archive.read_bytes().replace(b"1000\t0\t1000", b"1000\t1\t1000", 1)
+            archive.write_bytes(damaged)
+            invalid = run(old, archive)
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertIn(b"Bad CRC-32", invalid.stderr)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), [old.name, archive.name])
 
 
 class StorageExportTest(unittest.TestCase):
@@ -146,6 +195,79 @@ class StorageExportTest(unittest.TestCase):
         current.symlink_to(previous)
         self.assertNotIn("cp.link.v=",self.action("diag","health").stdout)
 
+    def test_link_history_survives_reconnection_when_recording_off(self):
+        files = self.root/"data/data/com.daudio.app.dipo/files"
+        files.mkdir(parents=True, exist_ok=True)
+        history = files/"danpung-cpc.link.history"
+        # r2 field pattern. The terminal session disappears from current/previous after two starts.
+        def row(g):
+            data = [1, 1, 32000*g, 32000*g+31000, 1, 2, 1, 0, 2, g, 3, 0, 1, 2, -1,
+                    0, 0, 0, 0, 0, 0, 0, 0, -1, 782, -1, -1, 2, -1, 0, 0, 0, 0, 0, 782, 30144,
+                    3, 32000*g-500, 1]
+            return " ".join(map(str, data))+"\n"
+        records = "".join(row(g) for g in range(1, 9))
+        history.write_text(records)
+        for out in (self.action("diag", "conn").stdout, (self.collect(1)/"sysinfo.txt").read_text()):
+            self.assertIn("cp.link.history.1="+row(1), out)
+            self.assertIn("cp.link.history.8="+row(8), out)
+            self.assertEqual(out.count("cp.link.history."), 8)
+        for bad in (records.rstrip(), records+row(9), records+"private\n", row(1).replace("30144","-2"),
+                    row(1).replace(" 31500 1\n"," 31500 3\n"), row(1).replace(" 31500 1\n"," 31500 0\n"),
+                    row(1).replace("30144","030144"), "9"*5000+"\n"):
+            history.write_text(bad)
+            self.assertNotIn("cp.link.history.",self.action("diag", "conn").stdout)
+        history.unlink()
+        other = files/"other"
+        other.write_text(records)
+        history.symlink_to(other)
+        self.assertNotIn("cp.link.history.",self.action("diag", "conn").stdout)
+
+    def test_install_timing_exports_only_last_valid_numeric_fields(self):
+        base = self.nemesis / "logs"
+        base.mkdir(parents=True, exist_ok=True)
+        (base / "livepatch-danpung.log").write_bytes(
+            b"ignored \xff\n"
+            b"dplptime v=1 app=HKMC_GPM restore_ms=3 dexopt_ms=4 total_ms=10\n"
+            b"dplptime v=1 app=HKMC_GPM restore_ms=8 dexopt_ms=10 total_ms=22\n"
+            b"dplptime v=1 app=HKMC_GPM restore_ms=8 dexopt_ms=10 total_ms=PRIVATE\n"
+            b"dplptime v=1 app=PRIVATE restore_ms=3 dexopt_ms=4 total_ms=10\n")
+        (base / "porter-danpung-HKMC_DiPO.json").write_text(
+            '{"ms": [\n "deodex+text 12", "names 0",\n "port 34", "check+build 56"\n], "note":"PRIVATE"}')
+        out = (self.collect(1) / "sysinfo.txt").read_text()
+        self.assertEqual([l for l in out.splitlines() if l.startswith(("last_fast_ms.", "last_porter_ms."))],
+                         ["last_fast_ms.HKMC_GPM=8 10 22", "last_porter_ms.HKMC_DiPO=12 0 34 56"])
+        self.assertNotIn("PRIVATE", out)
+
+    def test_install_origin_and_confirmed_power_are_numeric_or_closed(self):
+        control = self.nemesis / "danpung-control"
+        control.mkdir(exist_ok=True)
+        (self.app/"BUILD").write_text("danpung-r3 variant=fast tier=fast-test wave=r3\n")
+        (control/"dev.mode").write_text("v=1 build=danpung-r3\n")
+        (control/"dev.origin").write_text("v1 danpung-r3 fast-test\n")
+        (self.props/"sys.danpung.accstop").write_text("1")
+        (self.props/"sys.danpung.accobs").write_text("1;255;55821")
+        (self.props/"sys.danpung.lighttest").write_text("55800")
+        (self.props/"ro.build.product").write_text("NEEV.KOR.0000.V040.001.261103")
+        (self.props/"ro.mobis.targetdir").write_text("neev_kr")
+        (self.props/"persist.danpung.cp.stab").write_text("0")
+        out = (self.collect(1)/"sysinfo.txt").read_text().splitlines()
+        for row in ("dev_mode=1", "dev_source=fast-test", "build_tier=fast-test",
+                    "acc_stop=1", "acc_observation=1;255;55821", "light_test=0", "cp_stability_next=0"):
+            self.assertIn(row, out)
+        (self.props/"sys.danpung.accobs").write_text("1;255;00010\nprivate")
+        (self.props/"persist.danpung.cp.stab").write_text("0\nprivate")
+        (control/"dev.origin").write_text("v1 danpung-other usb-manual\n")
+        out = (self.collect(2)/"sysinfo.txt").read_text()
+        self.assertIn("cp_stability_next=1\n", out)
+        self.assertIn("dev_source=unknown\n", out)
+        self.assertIn("acc_observation=unknown\n", out)
+        self.assertNotIn("private",out)
+        (control/"dev.mode").unlink()
+        (self.props/"persist.danpung.cp.stab").write_text("0")
+        self.assertIn("cp_stability_next=0", self.action("sysinfo").stdout.splitlines())
+        (self.props/"ro.mobis.targetdir").write_text("unknown_kr")
+        self.assertNotIn("cp_stability_next=", self.action("sysinfo").stdout)
+
     def test_numeric_climate_probe_and_admission_export(self):
         control = self.nemesis / "danpung-control"
         dipo = self.root / "data/data/com.daudio.app.dipo/files"
@@ -182,16 +304,42 @@ class StorageExportTest(unittest.TestCase):
         for field in ("fixture-private", "climprobe=", "cpadmit="):
             self.assertNotIn(field, output)
 
-    def collect(self, number, destination=None):
+    def archive_path(self, number, destination=None):
+        return (destination or self.usb) / f"DANPUNG-LOG-{number}.zip"
+
+    def open_archive(self, path):
+        archive = self.enterContext(zipfile.ZipFile(path))
+        members = archive.infolist()
+        self.assertTrue(all(not member.is_dir() and member.compress_type == zipfile.ZIP_STORED
+                            and member.file_size == member.compress_size for member in members))
+        names = archive.namelist()
+        self.assertEqual(len(set(name.casefold() for name in names)), len(names))
+        for name in names:
+            self.assertNotIn("\\", name)
+            self.assertFalse(any(part in ("", ".", "..") for part in name.split("/")), name)
+            if name.casefold().endswith(".bin"):
+                self.assertRegex(name, r"\A(?:seg/s[0-9]{6}|spool/(?:before|pending|c[0-9]{6}(?:-[0-9]{1,4})?))/aa-raw\.[01]\.bin\Z")
+                self.assertLessEqual(archive.getinfo(name).file_size, 8 * 1024 * 1024)
+        self.assertIsNone(archive.testzip())
+        self.assertTrue({"sysinfo.txt", "REPORT.txt", "collect-trace.txt"}.issubset(names))
+        # Consumers can use the same relative member paths as in an extracted legacy folder.
+        return zipfile.Path(archive)
+
+    def collect_job(self):
         result = self.action("collect")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         state = self.run / "job.state"
         self.wait_for(lambda: state.exists() and " done " in state.read_text())
-        return (destination or self.usb) / f"DANPUNG-LOG-{number}"
+        return state.read_text()
+
+    def collect(self, number, destination=None):
+        state = self.collect_job()
+        self.assertIn("collect done 0 ", state, (self.run / "job.out").read_text())
+        return self.open_archive(self.archive_path(number, destination))
 
     def hold_sysinfo(self):
         started, release = self.root / "copy-started", self.root / "copy-release"
-        # 세그먼트 복사 직후 sysinfo를 작성하는 실제 명령에서 작업을 정지한다.
+        # ZIP 게시 전 sysinfo를 작성하는 실제 명령에 작업을 정지시킨다.
         self.executable(self.commands / "df", f'touch "{started}"\n'
                         f'i=0; while [ ! -f "{release}" ]; do i=$((i+1)); [ "$i" -lt 500 ] || exit 1; sleep .04; done\n'
                         'echo "/data 512M 320M 192M 4096"')
@@ -211,7 +359,9 @@ class StorageExportTest(unittest.TestCase):
         for key in ("sys.danpung.cpstd.guard", "sys.danpung.d.carplay", "sys.danpung.d.climate"):
             self.assertEqual(sum(line.startswith(key + "=") for line in info), 1)
         report = (first / "REPORT.txt").read_text()
-        self.assertIn("RESULT=OK\nstorage_tree=disabled\nrecording_result=OK", report)
+        for field in ("RESULT=OK", "storage_tree=disabled", "recording_result=OK",
+                      "report_version=2", "archive_format=ZIP_STORED", "verification_scope=prepared_members"):
+            self.assertIn(field, report.splitlines())
         self.assertIn("segments=0 ", report)
         self.assertIn("nemesis_queue_rows=0", report)
         self.assertTrue((first / "nemesis/usb-handler.log").is_file())
@@ -228,8 +378,8 @@ class StorageExportTest(unittest.TestCase):
         seg.mkdir(parents=True)
         (seg / "events.txt").write_text("event\n")
         partial = self.collect(3)
-        self.assertIn("RESULT=PARTIAL\nstorage_tree=disabled\nrecording_result=PARTIAL",
-                      (partial / "REPORT.txt").read_text())
+        for field in ("RESULT=PARTIAL", "storage_tree=disabled", "recording_result=PARTIAL"):
+            self.assertIn(field, (partial / "REPORT.txt").read_text().splitlines())
         self.assertFalse(self.key.exists())
 
     def test_nav_audio_summary_from_closed_segment(self):
@@ -366,7 +516,48 @@ class StorageExportTest(unittest.TestCase):
         self.assertEqual((replacement / "REPORT.txt").read_text(), "other USB")
         self.assertEqual(list(replacement.iterdir()), [replacement / "REPORT.txt"])
         self.assertTrue((spool / "aa.log").exists())
-        self.assertTrue((detached / "DANPUNG-LOG-1").is_dir())
+        self.assertFalse(self.archive_path(1, detached).exists())
+        self.assertFalse(any(p.is_dir() for p in detached.iterdir()))
+
+    def test_number_skips_legacy_folder_published_zip_and_leftover_partial(self):
+        legacy = self.usb / "DANPUNG-LOG-1"
+        legacy.mkdir()
+        (legacy / "REPORT.txt").write_bytes(b"legacy receipt\n")
+        published = self.archive_path(2)
+        with zipfile.ZipFile(published, "w") as old:
+            old.writestr("REPORT.txt", b"previous receipt\n")
+        before = published.read_bytes()
+        partial = self.usb / ".DANPUNG-LOG-3.partial"
+        partial.write_bytes(b"stale partial\n")
+
+        self.collect(4)
+        self.assertEqual(sorted(p.name for p in self.usb.iterdir()),
+                         [partial.name, legacy.name, published.name, self.archive_path(4).name])
+        self.assertEqual((legacy / "REPORT.txt").read_bytes(), b"legacy receipt\n")
+        self.assertEqual(published.read_bytes(), before)
+        self.assertEqual(partial.read_bytes(), b"stale partial\n")
+        trace = (self.run / "last-collect-trace.txt").read_text()
+        self.assertIn("USB_CREATE success=1 create_collisions=0 reserved=3", trace.splitlines())
+        self.assertRegex(
+            trace, r"(?m)^USB_PUBLISH mode=(?:noreplace|link|checked_rename) "
+            r"errno=\d+(?: rename_noreplace_errno=\d+)?$",
+        )
+
+    def test_mount_id_change_preserves_snapshot_even_at_same_path_and_inode(self):
+        spool = self.nemesis / "danpung-log/spool/c000001"
+        spool.mkdir(parents=True)
+        source = spool / "aa.log"
+        source.write_bytes(b"saved fixture\n")
+        started, release = self.hold_sysinfo()
+        self.assertEqual(self.action("collect").returncode, 0)
+        self.wait_for(started.exists)
+        self.mountinfo.write_text("13 1 8:9 / /storage/usb0 rw - vfat /dev/block/fixture rw\n")
+        release.touch()
+        state = self.run / "job.state"
+        self.wait_for(lambda: " done " in state.read_text())
+        self.assertIn("collect done 1 ", state.read_text())
+        self.assertEqual(list(self.usb.iterdir()), [])
+        self.assertEqual(source.read_bytes(), b"saved fixture\n")
 
     def test_fault_journal_is_exported_without_its_original_segment(self):
         journal = self.nemesis / "danpung-log/faults"
@@ -374,7 +565,8 @@ class StorageExportTest(unittest.TestCase):
         record = "12-01 09:10:00.000 seg=s000041 proto=cp ev=audio why=pcm_write a=0 b=0 c=0\n"
         (journal / "fault-audio.txt").write_text(record)
         out = self.collect(1)
-        copies = list((out / "spool").glob("c*/fault-audio.txt"))
+        copies = [out / entry.filename for entry in out.root.infolist()
+                  if Path(entry.filename).match("spool/c*/fault-audio.txt")]
         self.assertEqual([p.read_text() for p in copies], [record])
         self.assertFalse((journal / "fault-audio.txt").exists())
         self.assertFalse(list((self.nemesis / "danpung-log/spool").glob("c*/fault-audio.txt")))
@@ -402,14 +594,14 @@ class StorageExportTest(unittest.TestCase):
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         writer = self.run/"ddetailf.pid"
         writer.write_text(f"{sleeper.pid} {stat[19]} {boot}\n")
-        out = self.collect(1)
-        self.assertEqual(list(out.iterdir()), [])
+        self.assertIn("collect done 1 ", self.collect_job())
+        self.assertEqual(list(self.usb.iterdir()), [])
         self.assertEqual(ring.read_text(), line)
         self.assertFalse((self.run/"lock/collecting").exists())
         sleeper.terminate()
         sleeper.wait(timeout=2)
         writer.unlink(missing_ok=True)
-        out = self.collect(2)
+        out = self.collect(1)
         self.assertEqual((out/"seg/s000001/detail.txt.1").read_text(),
                          "12-01 09:00:00.000 <WITHHELD>\n")
         self.assertFalse(ring.exists())
@@ -425,17 +617,19 @@ class StorageExportTest(unittest.TestCase):
         cp = self.root/"data/data/com.daudio.app.dipo/files"
         cp.parent.mkdir()
         cp.symlink_to(second, target_is_directory=True)
-        out = self.collect(1)
-        self.assertIn("RESULT=FAILED", (out/"REPORT.txt").read_text())
+        self.assertIn("collect done 1 ", self.collect_job())
+        self.assertFalse(self.archive_path(1).exists())
         self.assertEqual(current.read_text(), "second\n")
         spool = self.nemesis/"danpung-log/spool"
         self.assertEqual([p.read_text() for p in spool.glob("c*/aa.1.log")], ["first\n"])
         cp.unlink()
         second.rename(cp)
-        retry = self.collect(2)
+        retry = self.collect(1)
         self.assertIn("RESULT=OK", (retry/"REPORT.txt").read_text())
-        self.assertEqual([p.read_text() for p in (retry/"spool").glob("c*/aa.1.log")], ["first\n"])
-        self.assertEqual([p.read_text() for p in (retry/"spool").glob("c*/cp.log")], ["second\n"])
+        for member, content in (("aa.1.log", "first\n"), ("cp.log", "second\n")):
+            matches = [entry.filename for entry in retry.root.infolist()
+                       if Path(entry.filename).match(f"spool/c*/{member}")]
+            self.assertEqual([(retry / name).read_text() for name in matches], [content])
 
     def test_usb_wrapper_only_preserves_logs_and_skips_scanner(self):
         wrapper = "11 1 0:82 / /storage/usb0 rw - fuse /dev/fuse rw\n"
@@ -448,9 +642,12 @@ class StorageExportTest(unittest.TestCase):
         self.assertEqual((out / "spool/c000001/aa.log").read_text(), "fixture\n")
         self.assertFalse(self.key.exists())
         self.assertFalse((out / "storage-tree.tsv.partial").exists())
-        self.mountinfo.write_text(wrapper + "12 1 8:9 / /storage/usb0 rw - vfat /dev/block/fixture rw\n")
+        self.assertIn("reverify=cached", (self.run / "last-collect-trace.txt").read_text())
+        self.assertEqual((spool / "aa.log").read_text(), "fixture\n")
+        self.mountinfo.write_text("12 1 8:9 / /storage/usb0 rw - vfat /dev/block/fixture rw\n")
         self.assertIn("storage_tree=disabled", (self.collect(2) / "REPORT.txt").read_text())
         self.assertFalse(self.key.exists())
+        self.assertFalse((spool / "aa.log").exists())
 
     def test_raw_usb_is_preferred_over_fuse_alias(self):
         raw = self.root / "mnt/media_rw/usb0"
@@ -468,7 +665,6 @@ class StorageExportTest(unittest.TestCase):
         source.write_text("saved fixture\n")
         started, release = self.hold_sysinfo()
         self.assertEqual(self.action("collect").returncode, 0)
-        out = self.usb / "DANPUNG-LOG-1"
         self.wait_for(started.exists)
         pid = int((self.run / "job.pid").read_text().split()[0])
         os.kill(pid, signal.SIGTERM)
@@ -476,9 +672,8 @@ class StorageExportTest(unittest.TestCase):
         self.wait_for(lambda: " done " in (self.run / "job.state").read_text())
         self.assertIn(" done 143 ", (self.run / "job.state").read_text())
         self.assertTrue(source.is_file())
-        self.assertFalse((out / "storage-tree.tsv").exists())
-        self.assertFalse((out / "REPORT.txt").exists())
-        self.assertIn("storage_tree=disabled", (self.collect(2) / "REPORT.txt").read_text())
+        self.assertFalse(self.archive_path(1).exists())
+        self.assertIn("storage_tree=disabled", (self.collect(1) / "REPORT.txt").read_text())
 
     def test_toolbox_listing_and_update_remove_key(self):
         out = self.collect(1)

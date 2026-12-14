@@ -5,7 +5,7 @@
 //! 병합한다. 빈 사전은 해당 항목 보존, 배열 끝에 더해진 사전은 새 항목이다.
 //! extendedFeatures는 기존 배열에 중복 없이 추가한다. 그 밖의 필드는 명시된 키만 설정한다.
 
-use crate::policy::{Dock, Mode, Policy, VIEW_AREAS};
+use crate::policy::{DiagProfile, Dock, Mode, Policy, UI_SYNC, VIEW_AREAS};
 use d_kitkat_rt::FallibleVec;
 use dcp_bplist::{decode, encode, CodecErr, Decoded, Value};
 use dcp_geometry::{Millimeters, Pixels};
@@ -96,19 +96,20 @@ fn appearance(
     fields: &mut Fields<'_>,
     stock: Option<&Decoded<'_>>,
     night: Option<u8>,
-    wire_setting: u8,
+    ui_setting: u8,
+    map_setting: u8,
 ) -> Result<(), CodecErr> {
-    // 사용자 정책과 독립인 최종 폰 설정(LIVI User 기본값)을 두 외관에 같이 적용한다.
-    for (name, setting) in [
-        ("uiAppearanceMode", "uiAppearanceSetting"),
-        ("mapAppearanceMode", "mapAppearanceSetting"),
+    // 사용자 정책과 독립인 최종 폰 설정(LIVI User 기본값)을 UI·지도에 각각 적용한다. 같은 유효 밝기를 쓴다.
+    for (name, setting, wire) in [
+        ("uiAppearanceMode", "uiAppearanceSetting", ui_setting),
+        ("mapAppearanceMode", "mapAppearanceSetting", map_setting),
     ] {
         if let Some(n) = night {
             fields.try_push((name, Value::Unsigned(u64::from(n))))?;
         } else if stock.and_then(|s| s.get(name)).is_none() {
             fields.try_push((name, Value::Unsigned(1)))?;
         }
-        fields.try_push((setting, Value::Unsigned(u64::from(wire_setting))))?;
+        fields.try_push((setting, Value::Unsigned(u64::from(wire))))?;
     }
     Ok(())
 }
@@ -132,6 +133,20 @@ pub fn overlay_with_appearance(
     maximum: Pixels,
     approved: u8,
     published: Option<(i8, u8)>,
+) -> Result<Option<FallibleVec<u8>>, CodecErr> {
+    overlay_with_profile(mode, policy, stock_info, maximum, approved, published, policy.diag_profile())
+}
+
+/// 세션 입구에서 고정한 프로필로 센터 플러그인(D·DA)과 지도 설정(M0·M2)을 함께 정한다.
+/// 센터 지도 티켓(target 1)에도 같은 프로필을 사용한다. 최신 정책은 밝기만 갱신할 수 있다.
+pub fn overlay_with_profile(
+    mode: Mode,
+    policy: &Policy,
+    stock_info: &[u8],
+    maximum: Pixels,
+    approved: u8,
+    published: Option<(i8, u8)>,
+    profile: DiagProfile,
 ) -> Result<Option<FallibleVec<u8>>, CodecErr> {
     if mode == Mode::S0 {
         return Ok(None);
@@ -168,6 +183,10 @@ pub fn overlay_with_appearance(
         (default_night, default_wire_setting),
         |(night, setting)| (u8::try_from(night).ok().filter(|n| *n <= 1).or(default_night), setting),
     );
+    let center = profile == DiagProfile::CenterAppearance;
+    let request = if center { policy.center_request() } else { None };
+    let (night, wire_setting) = request.map_or((night, wire_setting), |(n, s)| (Some(n), s));
+    let center_map = if themed { profile.center_map_setting().unwrap_or(wire_setting) } else { wire_setting };
     let width = pixels.width as u64;
     let height = pixels.height as u64;
     // SETUP의 VIEW_AREAS 승인(래치 기능 비트)과 같은 판정만 viewAreas를 싣는다. 와이드 자동 독은 순정에
@@ -196,7 +215,19 @@ pub fn overlay_with_appearance(
     ];
     let areas = [Value::Dict(&full)];
     let mut main_fields = Fields::try_new()?;
-    appearance(&mut main_fields, Some(main), night, wire_setting)?;
+    let standard_appearance = !matches!(profile, DiagProfile::SignalOnly | DiagProfile::CenterAppearance);
+    if themed && center {
+        // Declare automatic appearance once in /info. Keep an existing OEM UI
+        // pair intact. The requested polarity travels in root nightMode only.
+        if main.get("uiAppearanceMode").is_none() && main.get("uiAppearanceSetting").is_none() {
+            main_fields.try_push(("uiAppearanceMode", Value::Unsigned(0)))?;
+            main_fields.try_push(("uiAppearanceSetting", Value::Unsigned(0)))?;
+        }
+        main_fields.try_push(("mapAppearanceMode", Value::Unsigned(0)))?;
+        main_fields.try_push(("mapAppearanceSetting", Value::Unsigned(0)))?;
+    } else if standard_appearance || request.is_some() {
+        appearance(&mut main_fields, Some(main), night, wire_setting, center_map)?;
+    }
     main_fields.try_push(("type", Value::Unsigned(110)))?;
     if themed {
         main_fields.try_push(("uuid", Value::Ascii(CENTER)))?;
@@ -258,12 +289,20 @@ pub fn overlay_with_appearance(
                 cluster_fields.try_push((key, value))?;
             }
         }
-        appearance(
-            &mut cluster_fields,
-            cluster_index.and_then(|i| displays.get(i)),
-            night,
-            wire_setting,
-        )?;
+        if center && cluster_index.is_none() {
+            // Match the original S2 cluster declaration. This is an initial
+            // display capability, independent of center appearance commands.
+            // Never replace fields on a cluster supplied by the receiver.
+            appearance(&mut cluster_fields, None, night, 0, 0)?;
+        } else if standard_appearance {
+            appearance(
+                &mut cluster_fields,
+                cluster_index.and_then(|i| displays.get(i)),
+                night,
+                wire_setting,
+                wire_setting,
+            )?;
+        }
     }
     let mut display_patches = FallibleVec::try_new()?;
     display_patches.try_push(Value::Dict(&main_fields))?;
@@ -307,6 +346,7 @@ pub fn overlay_with_appearance(
             ))?;
         }
     }
+    // 센터는 순정 displayPlugins를 그대로 둔다. 테마용 플러그인은 클러스터에만 선언한다.
     let mut panel_fields = Fields::try_new()?;
     if themed || main_panel.and_then(|p| p.get("uid")).is_none() {
         panel_fields.try_push(("uid", Value::Ascii(as_str(&panel_uid)?)))?;
@@ -386,7 +426,7 @@ pub fn overlay_with_appearance(
         root.try_push(("extendedFeatures", Value::Array(&ext)))?;
     }
     if themed {
-        if approved & 8 != 0 && doc.get("uiSyncInfo").is_none() {
+        if approved & UI_SYNC != 0 && doc.get("uiSyncInfo").is_none() {
             root.try_push(("uiSyncInfo", Value::Dict(&[])))?;
         }
         if hid_changed {
@@ -418,6 +458,22 @@ pub fn overlay_lightweight_s0_with_appearance(
     maximum: Pixels,
     published: Option<(i8, u8)>,
 ) -> Result<Option<FallibleVec<u8>>, CodecErr> {
+    let effective_night = match policy.appearance_policy() {
+        1 => Some(0u8),
+        2 => Some(1u8),
+        _ => published
+            .and_then(|(n, _)| u8::try_from(n).ok().filter(|v| *v <= 1))
+            .or_else(|| u8::try_from(policy.car_night).ok().filter(|v| *v <= 1)),
+    };
+    let request = (policy.mode == Mode::S0).then(|| policy.center_request()).flatten();
+    let preserve_cluster = matches!(policy.diag_profile(), DiagProfile::SignalOnly | DiagProfile::CenterAppearance);
+    let signal_only = preserve_cluster && request.is_none();
+    if signal_only && !policy.has_custom_geometry() {
+        // 화면 설정이 기본값이면 displays 배열에 손대지 않는다. 미확인 신호는 순정 값을 보존한다.
+        return effective_night
+            .map(|n| encode(&Value::Dict(&[("nightMode", Value::Bool(n != 0))])))
+            .transpose();
+    }
     if !policy.has_custom_display() {
         return Ok(None);
     }
@@ -446,14 +502,9 @@ pub fn overlay_lightweight_s0_with_appearance(
     let width = pixels.width as u64;
     let height = pixels.height as u64;
     let dock_edge = policy.dock().status_bar_edge();
-    let effective_night = match policy.appearance_policy() {
-        1 => Some(0u8),
-        2 => Some(1u8),
-        _ => published
-            .and_then(|(n, _)| u8::try_from(n).ok().filter(|v| *v <= 1))
-            .or_else(|| u8::try_from(policy.car_night).ok().filter(|v| *v <= 1)),
+    let wire_setting = if let Some((_, setting)) = request { setting } else {
+        published.map_or_else(|| policy.default_wire_setting(), |(_, s)| s)
     };
-    let wire_setting = published.map_or_else(|| policy.default_wire_setting(), |(_, s)| s);
     let safe = [
         ("widthPixels", Value::Unsigned(width)),
         ("heightPixels", Value::Unsigned(height)),
@@ -474,8 +525,8 @@ pub fn overlay_lightweight_s0_with_appearance(
     let areas = [Value::Dict(&full)];
 
     let mut main_fields = Fields::try_new()?;
-    if let Some(night) = effective_night {
-        appearance(&mut main_fields, Some(main), Some(night), wire_setting)?;
+    if let Some(night) = effective_night.filter(|_| !signal_only) {
+        appearance(&mut main_fields, Some(main), Some(night), wire_setting, wire_setting)?;
     }
     if let Some(size) = virtual_mm {
         put_dimension(&mut main_fields, "widthPhysical", size.width)?;
@@ -505,8 +556,8 @@ pub fn overlay_lightweight_s0_with_appearance(
     }
 
     let mut extra_appear = Fields::try_new()?;
-    if let Some(night) = effective_night {
-        appearance(&mut extra_appear, None, Some(night), wire_setting)?;
+    if let Some(night) = effective_night.filter(|_| !preserve_cluster) {
+        appearance(&mut extra_appear, None, Some(night), wire_setting, wire_setting)?;
     }
     let mut display_patches = FallibleVec::try_new()?;
     display_patches.try_push(Value::Dict(&main_fields))?;
@@ -607,6 +658,262 @@ mod tests {
             ("appearanceDefault", Value::Bool(false)),
             ("vendorRoot", Value::Bool(true)),
         ]))
+    }
+
+    #[test]
+    fn center_plugin_is_never_injected_and_s2_keeps_its_cluster() -> Result<(), CodecErr> {
+        let source = stock(false, 1920)?;
+        let px = Pixels { width: 1920, height: 720 };
+        for code in 0..=6 {
+            let mut p = config();
+            p.appearance_setting = 1 | (code << crate::policy::DIAG_PROFILE_SHIFT);
+            for (mode, mask) in [(Mode::S1, 5), (Mode::S2, 7), (Mode::S2, 15)] {
+                let encoded = overlay(mode, &p, &source, px, mask)?.ok_or(CodecErr::Size)?;
+                let patch = decode(&encoded)?;
+                let panels = array(patch.get("displayPanels"))?;
+                let main = panels.first().ok_or(CodecErr::Size)?;
+                assert!(main.get("displayPlugins").is_none(), "profile={code} mask={mask}");
+                if mode == Mode::S2 {
+                    assert!(scalar_text_is(main.get("uid"), CENTER));
+                    let stream = array(main.get("initialVideoStreams"))?.first().ok_or(CodecErr::Size)?;
+                    let hid = array(patch.get("hidDevices"))?.first().ok_or(CodecErr::Size)?;
+                    assert!(scalar_text_is(stream.get("uuid"), CENTER));
+                    assert!(scalar_text_is(hid.get("displayUUID"), CENTER));
+                    let panel = panels.get(1).ok_or(CodecErr::Size)?;
+                    assert!(scalar_text_is(panel.get("uid"), CLUSTER));
+                    let [plugin] = array(panel.get("displayPlugins"))? else { return Err(CodecErr::Size) };
+                    let [stream] = array(plugin.get("videoStreams"))? else { return Err(CodecErr::Size) };
+                    assert!(scalar_text_is(plugin.get("uid"), CLUSTER));
+                    assert!(scalar_text_is(Some(stream), CLUSTER));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn center_plugin_never_modifies_stock_declarations() -> Result<(), CodecErr> {
+        let px = Pixels { width: 1920, height: 720 };
+        let main = [
+            ("uuid", Value::Ascii("OEM")),
+            ("widthPixels", Value::Unsigned(1920)),
+            ("heightPixels", Value::Unsigned(720)),
+        ];
+        let present = [Value::Dict(&[("uid", Value::Ascii(CENTER))])];
+        let foreign = [Value::Dict(&[("uid", Value::Ascii("OEM-plugin"))])];
+        for (plugins, stream_id) in [
+            (Value::Array(&[]), "OEM"),
+            (Value::Array(&present), "OEM"),
+            (Value::Array(&foreign), "OEM"),
+            (Value::Bool(false), "OEM"),
+            (Value::Array(&[]), "unrelated"),
+        ] {
+            let stream = [("uuid", Value::Ascii(stream_id))];
+            let streams = [Value::Dict(&stream)];
+            let panel = [("displayPlugins", plugins), ("initialVideoStreams", Value::Array(&streams))];
+            let source = encode(&Value::Dict(&[
+                ("displays", Value::Array(&[Value::Dict(&main)])),
+                ("displayPanels", Value::Array(&[Value::Dict(&panel)])),
+            ]))?;
+            let encoded = overlay(Mode::S2, &config(), &source, px, 15)?.ok_or(CodecErr::Size)?;
+            let patch = decode(&encoded)?;
+            let panel = array(patch.get("displayPanels"))?.first().ok_or(CodecErr::Size)?;
+            assert!(panel.get("displayPlugins").is_none());
+            if stream_id == "OEM" {
+                let renamed = array(panel.get("initialVideoStreams"))?.first().ok_or(CodecErr::Size)?;
+                assert!(scalar_text_is(renamed.get("uuid"), CENTER));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_s2_distinguishes_center_defaults_and_cluster_polarity() -> Result<(), CodecErr> {
+        let px = Pixels { width: 1920, height: 720 };
+        let stock_main = [
+            ("uuid", Value::Ascii("Stock-Main")),
+            ("widthPixels", Value::Unsigned(1920)),
+            ("heightPixels", Value::Unsigned(720)),
+        ];
+        let displays = [Value::Dict(&stock_main)];
+        let source = encode(&Value::Dict(&[("displays", Value::Array(&displays))]))?;
+        for mode in [Mode::S0, Mode::S1, Mode::S2] {
+            for (setting, car, expected) in [(0x50, 0, false), (0x50, 1, true), (0x51, 1, false), (0x52, 0, true),
+                                            (0x60, 0, false), (0x60, 1, true)] {
+                let mut p = config();
+                p.mode = mode;
+                p.flags = 0;
+                p.appearance_setting = setting;
+                p.car_night = car;
+                let encoded = if mode == Mode::S0 {
+                    assert!(p.lightweight_s0_active(true));
+                    assert!(!p.lightweight_s0_active(false));
+                    overlay_lightweight_s0(&p, &source, px, None)?
+                } else {
+                    overlay(mode, &p, &source, px, 15)?
+                }.ok_or(CodecErr::Size)?;
+                let patch = decode(&encoded)?;
+                assert!(matches!(patch.get("nightMode"), Some(Decoded::Bool(b)) if *b == expected));
+                if mode == Mode::S0 {
+                    assert!(patch.get("displays").is_none());
+                }
+                if mode == Mode::S2 {
+                    assert_eq!(array(patch.get("displays"))?.len(), 2);
+                }
+                for (i, display) in array(patch.get("displays"))?.iter().enumerate() {
+                    for key in ["uiAppearanceMode", "uiAppearanceSetting", "mapAppearanceMode", "mapAppearanceSetting"] {
+                        if mode == Mode::S2 && setting == 0x60 && i == 0 {
+                            assert!(matches!(display.get(key), Some(Decoded::Unsigned(0))), "{key}");
+                        } else if mode == Mode::S2 && setting == 0x60 && i == 1 {
+                            assert!(scalar_text_is(display.get("uuid"), CLUSTER));
+                            let wire = u64::from(key.ends_with("Mode") && expected);
+                            assert!(matches!(display.get(key), Some(Decoded::Unsigned(n)) if *n == wire), "{key}");
+                        } else {
+                            assert!(display.get(key).is_none(), "mode={mode:?} key={key}");
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn center_request_uses_root_night_with_s2_defaults_and_keeps_s0_s1_initial_fields() -> Result<(), CodecErr> {
+        let px = Pixels { width: 1920, height: 720 };
+        let source = stock(true, 1920)?;
+        for mode in [Mode::S0, Mode::S1, Mode::S2] {
+            for (setting, expected) in [(0x61, 0u64), (0x62, 1u64)] {
+                let mut p = config();
+                p.mode = mode;
+                p.flags = crate::policy::FLAG_SYNC_MAIN_MAP;
+                p.appearance_setting = setting;
+                p.car_night = 1 - expected as i8;
+                let stale = Some((p.car_night, 2)); // old r4 center request
+                let encoded = if mode == Mode::S0 {
+                    overlay_lightweight_s0_with_appearance(&p, &source, px, stale)?
+                } else {
+                    overlay_with_appearance(mode, &p, &source, px, 15, stale)?
+                }.ok_or(CodecErr::Size)?;
+                let patch = decode(&encoded)?;
+                assert!(matches!(patch.get("nightMode"), Some(Decoded::Bool(b)) if *b == (expected == 1)));
+                let displays = array(patch.get("displays"))?;
+                let main = displays.first().ok_or(CodecErr::Size)?;
+                if mode == Mode::S2 {
+                    assert!(scalar_text_is(main.get("uuid"), CENTER));
+                } else {
+                    assert!(main.get("uuid").is_none());
+                }
+                assert!(main.get("displayPlugins").is_none());
+                for key in ["uiAppearanceMode", "mapAppearanceMode", "uiAppearanceSetting", "mapAppearanceSetting"] {
+                    if mode == Mode::S2 && key.starts_with("ui") {
+                        // stock() carries uiAppearanceMode alone. Preserve the OEM pair as supplied.
+                        assert!(main.get(key).is_none(), "{key}");
+                    } else {
+                        let value = if mode == Mode::S2 { 0 } else if key.ends_with("Mode") { expected } else { 1 };
+                        assert!(matches!(main.get(key), Some(Decoded::Unsigned(n)) if *n == value), "{key}");
+                    }
+                    if mode == Mode::S2 {
+                        // stock() includes a second OEM display. Only the new
+                        // cluster appended after that display gets defaults.
+                        assert_eq!(displays.len(), 3);
+                        assert!(displays.get(1).ok_or(CodecErr::Size)?.get(key).is_none());
+                        let cluster = displays.last().ok_or(CodecErr::Size)?;
+                        assert!(scalar_text_is(cluster.get("uuid"), CLUSTER));
+                        let wire = if key.ends_with("Mode") { expected } else { 0 };
+                        assert!(matches!(cluster.get(key), Some(Decoded::Unsigned(n)) if *n == wire), "{key}");
+                    } else {
+                        assert!(displays.iter().skip(1).all(|d| d.get(key).is_none()));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_cluster_defaults_only_on_new_displays() -> Result<(), CodecErr> {
+        let px = Pixels { width: 1920, height: 720 };
+        let main = [
+            ("uuid", Value::Ascii(CENTER)),
+            ("widthPixels", Value::Unsigned(1920)),
+            ("heightPixels", Value::Unsigned(720)),
+        ];
+        let existing = [
+            ("uuid", Value::Ascii(CLUSTER)),
+            ("type", Value::Unsigned(111)),
+            ("uiAppearanceMode", Value::Unsigned(0)),
+            ("uiAppearanceSetting", Value::Unsigned(2)),
+        ];
+        let mut p = config();
+        p.appearance_setting = 0x60;
+        p.car_night = -1;
+        let displays = [Value::Dict(&main), Value::Dict(&existing)];
+        for count in [1, 2] {
+            let source = encode(&Value::Dict(&[("displays", Value::Array(&displays[..count]))]))?;
+            let bytes = overlay(Mode::S2, &p, &source, px, 15)?.ok_or(CodecErr::Size)?;
+            let patch = decode(&bytes)?;
+            let screens = array(patch.get("displays"))?;
+            assert_eq!(screens.len(), 2);
+            let cluster = screens.get(1).ok_or(CodecErr::Size)?;
+            for key in ["uiAppearanceMode", "uiAppearanceSetting", "mapAppearanceMode", "mapAppearanceSetting"] {
+                if count == 1 {
+                    let value = u64::from(key.ends_with("Mode"));
+                    assert!(matches!(cluster.get(key), Some(Decoded::Unsigned(n)) if *n == value), "{key}");
+                } else {
+                    assert!(cluster.get(key).is_none(), "leave the existing cluster untouched: {key}");
+                }
+            }
+            assert_eq!(p.appearance_active_mask(Mode::S2), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn s2_center_map_setting_is_independent_and_cluster_keeps_the_baseline() -> Result<(), CodecErr> {
+        let p = config();
+        let px = Pixels {
+            width: 1280,
+            height: 720,
+        };
+        let source = stock(false, 1280)?;
+        for (profile, expected) in [
+            (DiagProfile::Ddp, 1), (DiagProfile::Reference, 1), (DiagProfile::MapAutomatic, 0),
+            (DiagProfile::MapAlways, 2), (DiagProfile::DdpLoose, 1),
+        ] {
+            let encoded = overlay_with_profile(Mode::S2, &p, &source, px, 15, Some((0, 1)), profile)?
+                .ok_or(CodecErr::Size)?;
+            let patch = decode(&encoded)?;
+            let displays = array(patch.get("displays"))?;
+            let main = displays.first().ok_or(CodecErr::Size)?;
+            assert!(scalar_text_is(main.get("uuid"), CENTER));
+            assert_eq!(integer(main.get("uiAppearanceSetting"))?, 1);
+            assert_eq!(integer(main.get("mapAppearanceSetting"))?, expected);
+            // The light/dark value itself is the same effective brightness on every key and the root.
+            assert_eq!(integer(main.get("uiAppearanceMode"))?, 0);
+            assert_eq!(integer(main.get("mapAppearanceMode"))?, 0);
+            assert!(matches!(patch.get("nightMode"), Some(Decoded::Bool(false))));
+            let cluster = displays
+                .iter()
+                .find(|d| scalar_text_is(d.get("uuid"), CLUSTER))
+                .ok_or(CodecErr::Size)?;
+            assert_eq!(integer(cluster.get("uiAppearanceSetting"))?, 1);
+            assert_eq!(integer(cluster.get("mapAppearanceSetting"))?, 1);
+            assert_eq!(integer(cluster.get("mapAppearanceMode"))?, 0);
+        }
+        // overlay_with_appearance stays the no-override form.
+        let same = overlay_with_appearance(Mode::S2, &p, &source, px, 15, Some((0, 1)))?;
+        let base = overlay_with_profile(Mode::S2, &p, &source, px, 15, Some((0, 1)), DiagProfile::Ddp)?;
+        assert_eq!(same.as_deref(), base.as_deref());
+        // S1 never applies the center-map comparison value.
+        let mut s1 = p;
+        s1.mode = Mode::S1;
+        let encoded = overlay_with_profile(Mode::S1, &s1, &source, px, 5, Some((0, 1)), DiagProfile::MapAlways)?
+            .ok_or(CodecErr::Size)?;
+        let patch = decode(&encoded)?;
+        let main = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+        assert_eq!(integer(main.get("mapAppearanceSetting"))?, 1);
+        Ok(())
     }
 
     #[test]
@@ -937,6 +1244,29 @@ mod tests {
         let ax1_area = array(ax1_main.get("viewAreas"))?.first().ok_or(CodecErr::Size)?;
         assert_eq!(integer(ax1_area.get("viewAreaStatusBarEdge"))?, 2);
         assert!(matches!(ax1_main.get("cornerMasks"), Some(Decoded::Bool(false))));
+        Ok(())
+    }
+
+    #[test]
+    fn signal_only_s0_preserves_unknown_night_and_keeps_display_settings() -> Result<(), CodecErr> {
+        let mut p = config();
+        p.mode = Mode::S0;
+        p.flags = 0;
+        p.appearance_setting = 0x50;
+        let px = Pixels { width: 1920, height: 720 };
+        let src = stock(false, 1920)?;
+        assert!(overlay_lightweight_s0(&p, &src, px, None)?.is_none());
+        p.flags = 1 << 11;
+        let bytes = overlay_lightweight_s0_with_appearance(&p, &src, px, Some((1, 1)))?.ok_or(CodecErr::Size)?;
+        let patch = decode(&bytes)?;
+        assert!(matches!(patch.get("nightMode"), Some(Decoded::Bool(true))));
+        let displays = array(patch.get("displays"))?;
+        assert_eq!(integer(displays.first().and_then(|d| d.get("maxFPS")))?, 30);
+        for display in displays {
+            for key in ["uiAppearanceMode", "uiAppearanceSetting", "mapAppearanceMode", "mapAppearanceSetting"] {
+                assert!(display.get(key).is_none());
+            }
+        }
         Ok(())
     }
 

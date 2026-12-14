@@ -436,7 +436,7 @@ pub(crate) fn structured_tag_line(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
 
 // These infrequent appearance/bridge measurements must survive boot bursts. Their version
 // and typed values are checked before either stream grants the budget exemption.
-pub(super) const LOSSLESS_V1: &[&[u8]] = &[b"cpdim", b"cpnight_tx", b"cptheme_neg", b"climbridge"];
+pub(super) const LOSSLESS_V1: &[&[u8]] = &[b"cpdim", b"cpnight_tx", b"cptheme_neg", b"climbridge", b"projlight"];
 pub(super) const LOSSLESS_V2: &[&[u8]] = &[b"cpinfo_appear", b"cpappear", b"cpuisync"];
 
 pub(crate) fn lossless_probe_version(name: &[u8]) -> Option<&'static str> {
@@ -476,6 +476,8 @@ fn lossless_fields(name: &[u8], version: &str, text: &str) -> bool {
                 && metric(&mut w, "target", 0, 3) && metric(&mut w, "mode", 0, 1)
                 && metric(&mut w, "setting", 0, 2) && metric(&mut w, "serial", 1, i64::from(u32::MAX >> 6))
                 && metric(&mut w, "status", status.0, status.1)
+                && (w.clone().next().is_none()
+                    || field(&mut w, "http").is_some_and(|s| s == "0" || number(s, 100, 599)))
         }
         b"cpnight_tx" if payload.starts_with("gen=") => {
             metric(&mut w, "gen", 0, gen_max) && metric(&mut w, "sess", 0, 1)
@@ -483,7 +485,11 @@ fn lossless_fields(name: &[u8], version: &str, text: &str) -> bool {
                 && metric(&mut w, "mode", 0, 2) && metric(&mut w, "pol", 0, 2)
         }
         b"cpinfo_appear" if payload.starts_with("gen=") => {
-            metric(&mut w, "gen", 0, gen_max) && metric(&mut w, "mode", 0, 2)
+            if !metric(&mut w, "gen", 0, gen_max) {
+                return false;
+            }
+            let mode = field(&mut w, "mode");
+            matches!(mode, Some("0" | "1" | "2"))
                 && metric(&mut w, "root_nm", -1, 1)
                 && ["c_ui", "c_map", "k_ui", "k_map"].iter().all(|k| {
                     field(&mut w, k).and_then(|s| s.split_once('/'))
@@ -493,6 +499,23 @@ fn lossless_fields(name: &[u8], version: &str, text: &str) -> bool {
                     field(&mut w, k).is_some_and(|s| matches!(s, "-10" | "-1" | "0" | "1" | "99") || number(s, 10, 89))
                 })
                 && metric(&mut w, "src", 0, 1)
+                && (w.clone().next().is_none() || if mode == Some("2") {
+                    metric(&mut w, "prof", 0, 6)
+                        && (w.clone().next().is_none() || metric(&mut w, "cplug", 0, 2))
+                } else {
+                    field(&mut w, "prof") == Some("6")
+                })
+        }
+        b"projlight" => {
+            metric(&mut w, "side", 1, 2) && metric(&mut w, "dim", -1, 3)
+                && metric(&mut w, "illum", -1, 1)
+                && matches!(field(&mut w, "ui"), Some("0" | "16" | "32"))
+                && metric(&mut w, "theme", -1, 3) && metric(&mut w, "clock", -1, 1)
+                && metric(&mut w, "new", -1, 1) && metric(&mut w, "sensor", -1, 65535)
+                && field(&mut w, "raw").is_some_and(|raw| {
+                    number(raw, -1, 1) && metric(&mut w, "out", 0, 1)
+                        && metric(&mut w, "why", if raw == "-1" { 3 } else { 0 }, 4)
+                })
         }
         b"climbridge" => match field(&mut w, "side") {
             Some("binder") => {
@@ -709,6 +732,58 @@ pub(crate) fn producer(name: &[u8], fields: &[u8]) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpinfo_preserves_the_s2_latched_profile_and_legacy_rows() {
+        let row = "v=2 gen=31 mode=2 root_nm=0 c_ui=0/1 c_map=0/2 k_ui=0/1 k_map=0/1 stock_nm=1 stock_ad=-1 src=1";
+        let valid = |s: &str| lossless_fields(b"cpinfo_appear", "2", s);
+        assert!(valid(row));
+        for profile in 0..=6 {
+            assert!(valid(&format!("{row} prof={profile}")));
+            for plugin in 0..=2 {
+                assert!(valid(&format!("{row} prof={profile} cplug={plugin}")));
+            }
+        }
+        for bad in ["-1", "7", "x", "0 prof=1", "2 extra=0", "0 cplug=3", "0 cplug=-1", "1 cplug=0 bad=1"] {
+            assert!(!valid(&format!("{row} prof={bad}")));
+        }
+        assert!(!valid(&format!("{} prof=0", row.replace("mode=2", "mode=1"))));
+        for mode in ["0", "1"] {
+            let base = row.replace("mode=2", &format!("mode={mode}"));
+            assert!(valid(&format!("{base} prof=6")));
+            assert!(!valid(&format!("{base} prof=6 cplug=0")));
+            assert!(!valid(&format!("{base} prof=7")));
+        }
+    }
+
+    #[test]
+    fn appearance_completion_accepts_only_a_bounded_optional_http_status() {
+        let valid = |s: &str| lossless_fields(b"cpappear", "2", s);
+        let row = "v=2 gen=3 why=1 target=1 mode=0 setting=2 serial=2 status=0";
+        assert!(valid(row));
+        for n in [0, 100, 200, 204, 405, 501, 599] {
+            assert!(valid(&format!("{row} http={n}")));
+        }
+        for bad in ["-1", "1", "0200", "600", "200 http=200", "200 x=0", "bad"] {
+            assert!(!valid(&format!("{row} http={bad}")));
+        }
+    }
+
+    #[test]
+    fn projection_light_probes_only_accept_the_numeric_schema() {
+        let row = "v=1 side=1 dim=0 illum=0 ui=16 theme=3 clock=1 new=1 sensor=321 raw=1 out=0 why=1";
+        let valid = |s: &str| producer(b"projlight", s.as_bytes()) == Some(true);
+        assert!(valid(row));
+        assert!(valid(&row.replace("raw=1 out=0 why=1", "raw=-1 out=1 why=4")));
+        assert!(!valid(&row.replace("raw=1", "raw=-1")));
+        assert!(valid("v=1 side=2 dim=-1 illum=-1 ui=0 theme=-1 clock=-1 new=-1 sensor=-1 raw=0 out=0 why=0"));
+        for bad in ["side=0", "sensor=65536", "theme=4", "ui=21", "why=9"] {
+            let key = bad.split_once('=').unwrap().0;
+            let original = row.split(' ').find(|p| p.split_once('=').unwrap().0 == key).unwrap();
+            assert!(!valid(&row.replace(original, bad)));
+        }
+        assert!(!valid(&format!("{row} other=1")));
+    }
 
     #[test]
     fn media_v3_requires_core_keys_and_aatouch_accepts_both_sum_schemas() {

@@ -16,6 +16,7 @@ host-ffi = []
 d-kitkat-rt = { path = "../d-kitkat-rt" }
 d-common = { path = "../d-common" }
 d-climate-wire = { path = "../d-climate-wire" }
+d-projection-ipc = { path = "../d-projection-ipc" }
 d-danpung-cp = { path = "../d-danpung-cp" }
 dcp-bplist = { path = "../../../../third_party/diplay-derived/crates/dcp-bplist" }
 dcp-info = { path = "../../../../third_party/diplay-derived/crates/dcp-info" }

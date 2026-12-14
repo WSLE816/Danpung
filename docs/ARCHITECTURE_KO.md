@@ -1,16 +1,22 @@
-# 단풍 시스템 아키텍처 (`0.9.7-r6`)
+# 단풍 시스템 아키텍처 (`0.9.8-r11`)
 
-단풍 `0.9.7-r6` 정식 릴리스는 국내형 현대·기아 Gen5W 헤드유닛(Android 4.4.2 KitKat API 19, Dalvik, ARMv7)의 순정 파일 위에 읽기 전용 오버레이를 마운트합니다. 무선 프로젝션, 계기판·HUD 길안내, 공조와 진단 로그는 아래의 시스템 앱·네이티브 라이브러리·IPC 경로를 사용합니다. [기준 펌웨어 13개 패치 대상](technical/stock-changes-evidence.md) · [변경 기록 (0.9.7-r6)](CHANGELOG_KO.md) · [0.9.4-r5 포터 전환 기록](changelogs/0.9.4-r4_to_0.9.4-r5_KO.md) · [연구 방법론](RESEARCH_KO.md) · [설계 이력](research/EVOLUTION_AND_INSIGHTS_KO.md)
+단풍 `0.9.8-r11` 정식 릴리스는 국내형 Gen5W V039·V040 헤드유닛(Android 4.4.2 KitKat API 19, Dalvik, ARMv7)의 순정 파일 위에 읽기 전용 오버레이를 마운트합니다. 무선 프로젝션, 계기판·HUD 길안내, 공조와 진단 로그는 아래의 시스템 앱·네이티브 라이브러리·IPC 경로를 사용합니다. [기준 펌웨어 13개 패치 대상](technical/stock-changes-evidence.md) · [변경 기록 (0.9.8-r11)](CHANGELOG_KO.md) · [0.9.4-r5 포터 전환 기록](changelogs/0.9.4-r4_to_0.9.4-r5_KO.md) · [연구 방법론](RESEARCH_KO.md) · [설계 이력](research/EVOLUTION_AND_INSIGHTS_KO.md)
 
-앱별 바이트코드 폐포를 사용하고, r3에서 제거한 `LEGACY_JAVA` 공조 폴백을 유지하지 않습니다. 이번 릴리스의 런타임 표기는 `danpung-0.9.7-r6 lanes-v35`입니다(`lanes-v35` 유지). [변경 기록](CHANGELOG_KO.md)
+앱별 바이트코드 폐포를 사용하고, `0.9.7-r3`에서 제거한 `LEGACY_JAVA` 공조 폴백을 유지하지 않습니다. 이번 릴리스의 런타임 표기는 `danpung-0.9.8-r11 lanes-v35`입니다(`lanes-v35` 유지). [패키지 구성](changelogs/0.9.8-r11_DETAILS_KO.md)
 
 ---
 
 ## 1. 플랫폼 기반과 `NEMESIS 1.17.2+` 무수정 하이브리드 LivePatch 실행 계층
 
-공식 국내형 프로필 7종 — V039 4차종(현대 아이오닉 5 `neev_kr`, 캐스퍼 `ax1_kr`, 투싼 하이브리드 `nx4_kr`, 아이오닉 6 2023 `ceev_kr`)과 V040 `261103` 3차종(아이오닉 5·캐스퍼·투싼 하이브리드; Fast `24`개 `os` 선택자 `751 B`, `models=neev_kr,ax1_kr,nx4_kr,ceev_kr`) — 의 시스템 앱은 `.apk` 안에 `classes.dex`가 없고 분리된 순정 `.odex`만 존재하는 **pure-odexed Dalvik** 구조입니다. `0.9.5-r5`까지의 실차 테스트(수준 ③·④)는 국내형 아이오닉 5(`NEEV`, `0.9.5-r5` 정차 설치·무결성·진단 확인 완료 및 주행 시험 대기)에서만 수행했으며, 현대 캐스퍼(`AX1`)·투싼 하이브리드(`NX4`)·아이오닉 6(`CEEV`)를 비롯한 그 외 모든 차종은 설치 지원(호스트·순정 복원 검증, 수준 ①·②) 단계이며 실차 테스트가 필요합니다. 또한 `NEMESIS 1.17.2+`의 LivePatch는 파일 삭제(whiteout)를 지원하지 않으며 기존 `/system` 파일에 대한 읽기 전용 바인드 마운트(`MS_BIND | MS_REMOUNT | MS_RDONLY`)와 신규 디렉터리 엔트리용 읽기 전용 `tmpfs` 심볼릭 링크 팜(symlink farm)으로 동작합니다.
+[Fast 등록 프로필](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)은 V039 `001.260902` 4개(아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6)와 V040 `001.261103` 3개(아이오닉 5·캐스퍼·투싼 하이브리드)입니다. Fast·Universal의 복원 결과를 대조하는 이들 프로필의 시스템 앱은 `.apk` 안에 `classes.dex`가 없고 순정 `.odex`를 따로 쓰는 **pure-odexed Dalvik** 구조입니다. [실차 확인 범위](VERIFICATION_KO.md)
 
-정식 릴리스는 `id=danpung`, `package-version=0.9.7.6`, LivePatch 1.3을 사용합니다. V039 4종·V040 3종 Fast는 34개 고유 델타를 사용합니다. Universal에는 V039·V040 지문 팩이 각각 28파일씩(총 56파일) 들어갑니다. 실차 시험용(`tier=fast-test`) NEEV V040 Fast는 7델타, NEEV Fast는 14델타, NEEV+AX1 Fast는 28델타입니다. [패키지 계약](technical/profiles-package.md)
+`NEMESIS 1.17.2+`의 LivePatch는 파일 삭제(whiteout)를 지원하지 않으며 기존 `/system` 파일에 대한 읽기 전용 바인드 마운트(`MS_BIND | MS_REMOUNT | MS_RDONLY`)와 신규 디렉터리 엔트리용 읽기 전용 `tmpfs` 심볼릭 링크 팜(symlink farm)으로 동작합니다.
+
+정식 릴리스는 `id=danpung`, `package-version=0.9.8.11`, LivePatch 1.3을 사용합니다.
+
+- **Fast**는 24개 펌웨어 선택자와 모델 조건으로 등록 조합을 판별하고 관리 델타 34개를 구분합니다. 본문이 같은 델타는 `LPA1` 참조를 통해 `LPD1`을 공유합니다.
+- **Universal**은 V039 명시값 14개와 국내형 V039·V040 패턴 2개를 사용합니다. 미등록 조합은 기기에서 호환성을 검사합니다. 두 세대 지문 팩(총 56파일) 중 V039는 V039 팩, V040은 미등록 호환 후보도 V040 팩을 선택합니다. 각 팩은 7개 앱에 쓰는 28파일로 구성됩니다. V041 이상은 설치 대상에서 제외합니다.
+- **실차 시험용**(`tier=fast-test`) NEEV V040 Fast는 7델타, NEEV Fast는 14델타, NEEV+AX1 Fast는 28델타입니다. [패키지 계약](technical/profiles-package.md) · [선택자와 설치 형식](../tools/package_format.py)
 
 1. **부팅 시 0-쓰기 활성화:** `NEMESIS 1.17.2+` 업데이트 후 1회 재부팅으로 설치된 `/system/bin/app_process` 래퍼(`wrapper=1`, `app_process.real` 선기록 보호 포함)가 Zygote 기동 직전에 `/data/nemesis/livepatch/`의 빌드 산출물을 마운트합니다. 부팅 실패 2회 연속(또는 시스템 재시작 3회 연속) 시 자동 안전 모드(`safe=1`)로 전환되어 순정 상태로 복귀합니다.
 2. **두 ARMv7 Rust 실행기와 시스템 앱 DEX 포터**
@@ -28,8 +34,8 @@
    - `pre.sh`·`post.sh`·`preun.sh`·`postun.sh`는 모두 3줄 `exec ./bin/DCore hook <단계> "$@"` 위임 트램펄린이며 실제 검증·정리 로직은 정적 musl `bin/DCore`가 수행합니다(순수 `mksh` 본체는 비상 안전모드 USB [`packaging/safemode/NEMESIS.sh`](../packaging/safemode/NEMESIS.sh)와 순정 추출 USB에만 남습니다).
    - `DCore hook pre`는 펌웨어·활성 모델 쌍을 검사합니다. Universal에는 `files/porter-v039`, `files/porter-v040`, 56개 SHA-256 목록이 있습니다. 훅은 두 트리의 지문을 확인한 뒤 선택한 디렉터리를 `files/porter`로 이름을 바꿉니다. NEMESIS가 이어서 이 경로에서 관리 앱 7개의 DEX를 준비합니다. [펌웨어별 포터 선택](technical/neev-v040.md)
    - NEMESIS는 `post.sh` 실행 전에 `register_services()`로 `[service.0]`부터 `[service.3]`까지 차례로 `dp-usbwifi-provider`, `dp-logd`, `dp-native-health`, `dp-climate`를 등록합니다.
-   - `post.sh`(`DCore hook post`): `settings.conf` 적용(정식 `tier=official-release` 새 설치 기본값 `dev=off`·`cp_climate=off`·`cp_theme=off`·`log=off`, 시험 `tier=fast-test` 설치 시 개발 시험 기본값 6종 적용), 1회 `dpi216.migrated`·`keepbt0.migrated`·`cptheme1.migrated` 변환, `danpung-native/generation` 갱신, `eth0` 서브넷 충돌 조건부 조정, 구형 서비스 PID/캐시 정리 및 `dp-climate` 기동 요청.
-   - `preun.sh`(`DCore hook preun`): `/proc/$PPID/cmdline`의 NUL-안전 인자 판독으로 `--update`와 실제 제거(`uninstall`/`wipe`)를 엄격히 분리합니다. `--update`에서는 설정·로그·가드·`danpung-cpc.link{,.prev}`를 보존하고, 실제 제거에서는 `dp-usbwifi-provider`·`dp-logd`·`dp-native-health`·`dp-climate` 4개 서비스를 모두 정지한 뒤 **43개 `persist.danpung.*` 정리 대상**(공개 23 + 은퇴 19 + 별칭 `lane_log`; 유효 이름은 빈 값 설정 뒤 저장 파일 제거, 31자 초과 옛 이름은 파일만 제거)과 **28개 `LP_SYS_PROPS`** (`sys.danpung.cpretry` 포함), `DiPO` 디렉터리의 `danpung-cpc.link{,.prev}` 및 iAP2 디버그 속성 4개를 전량 정리합니다(단, 재설치 편의를 위해 사용자 설정 `settings.conf`·마이그레이션 표식·`cc.layout`·`cpcc.layout`·사용자 프리셋 `cc.preset.1..3`·`cpcc.preset.1..3`·미저장 진단 기록 `danpung-log/`·`adb.saved`는 실제 제거 시에도 보존하며 런타임 플래그·가드·속성만 전량 정리).
+   - `post.sh`(`DCore hook post`): `settings.conf` 적용(정식 `tier=official-release` 새 설치 기본값 `dev=off`·`cp_climate=off`·`cp_theme=off`·`cp_stability=on`·`log=off`, 시험 `tier=fast-test` 설치 시 개발 시험 기본값 6종 적용), 1회 `dpi216.migrated`·`keepbt0.migrated`·`cptheme1.migrated` 변환, `danpung-native/generation` 갱신, `eth0` 서브넷 충돌 조건부 조정, 구형 서비스 PID/캐시 정리 및 `dp-climate` 기동 요청.
+   - `preun.sh`(`DCore hook preun`)는 업데이트와 단독 제거를 구분합니다. 업데이트 중에는 설정·로그·가드·`danpung-cpc.link{,.prev}`를 보존합니다. 단독 제거 시에는 영속 속성의 정리 목록 **44개**(공개 24개 + 은퇴 19개 + 별칭 `lane_log`), 이전 버전의 별도 정리 항목 및 시스템 속성을 처리합니다. `settings.conf`, 마이그레이션 표식과 사용자 배치·프리셋은 보존하므로 다시 설치하면 저장한 설정을 읽습니다. [제거 처리](../src/d-native/crates/d-core/src/hooks/uninstall.rs)
    - `postun.sh`(`DCore hook postun`): 실제 제거 시 `sys.danpung.native.gen`과 `/data/nemesis/danpung-native/`, `danpung-storage.key`, `danpung-iap-native.*` 잔여 네이티브 상태·저장소 조사 키를 정리합니다.
 
 ---
@@ -46,13 +52,13 @@ Tier A는 ARMv7 앱 프로세스 안에서 실행하는 `#![no_std]` 공유 라�
 | `libDCarPlay.so` | 단풍 CarPlay 내부 라이브러리([`src/d-native/crates/d-danpung-cp`](../src/d-native/crates/d-danpung-cp))와 `third_party/diplay-derived` GPL-3.0-only 표시·배경화면 번역을 결합합니다. Micro-ABI v2의 32 B `DAnchorV2`와 코드 끝 32 B 앞에 있는 `DTrampolineFooter`가 `dmb ish`로 게시 순서를 보장하며, S0/S1/S2 표시·공조·차량 상태·오디오·화면 설정(`cp_scale`·`cp_dock`·`cp_fps`·`cp_nav_db`)과 외관 설정(`setting=1`) 일관화·3채널 주/야간 동기화(`/info`, `TccCarPlay_SetNightMode`, `UpdateUIAppearance(target=0..3)`)·무손실(`tier0`) 계측(`cpdim`·`cpinfo_appear`·`cpnight_tx`·`cpappear`·`cpuisync`/`cptheme_neg`)을 수행합니다. CFLite는 `dlsym`으로 찾고 실시간 콜백은 `SeqLock` 캐시를 비차단 방식으로 읽습니다. 세션 키는 레인별 2슬롯(`KeyRing`)에 세대와 함께 보관하고 인수·세션 정리 시 0으로 덮습니다. 무선 화면 이어읽기 유예 상한은 기본 1,500 ms이며, `cp.link v2`는 28필드입니다. [ARM 진단](../src/d-native/crates/d-carplay/src/arm/link.rs) · [호스트 워커](../src/d-native/crates/d-carplay/src/link_worker.rs) |
 | `libDAA.so` | `JniLocalFrameGuard`로 JNI 로컬 참조를 회수하며 `0x70..0x74` 전송과 `0x8008`·`0x8014`·`0x8015` 메시지를 처리합니다. 공조 클라이언트는 CarPlay 퓨즈(`DCarPlay.off`)와 독립적으로 `SOCK_NONBLOCK` `DCL1`에 연결합니다. |
 
-Tier B `bin/DCore`는 WSL Linux 단일 호스트(`tools/build-d-native.py`, `MAX_DCORE_BYTES` `1.5 MiB`; 패스트 시험 시 순수 Windows 네이티브 `DANPUNG_NO_WSL=1` 지원)에서 빌드하는 정적 musl 멀티콜 실행 파일(`0755`)입니다. ARMv7 Thumb-2, `--gc-sections`, `--icf=safe`로 링크하며, `0.9.7-r3`에서 구형 런타임 `mksh` 본체 5종을 완전히 제거하고 9개 3~4줄 트램펄린(`control.sh`·`climate.sh`·`logd.sh`·`native-health.sh`·`service.sh`·`pre/post/preun/postun.sh`)을 통해 `ctl`·`climate`·`logd`·`health`·`usbwifi`·`hook` 전 경로를 담당합니다. `0.9.7-r6`에서는 `DCore climate`가 비공개 `socketpair`(`DCB1`)로 독립 `DClimateBinder`(`dp-manager/DClimateBinder.jar`)를 직접 기동·감독합니다. `prop`·`ctl`은 KitKat Bionic의 속성 트리를 읽고 길이 31자 이하인 속성명을 사용하며, 영속 속성은 값과 저장 파일을 함께 정리합니다. [DCore](../src/d-native/crates/d-core/src/main.rs)
+Tier B `bin/DCore`는 Linux x86-64 또는 WSL2에서 빌드하는 정적 musl 멀티콜 실행 파일(`0755`, `MAX_DCORE_BYTES` `1.5 MiB`)입니다. Windows 패스트 조립에서는 검증된 기존 산출물을 재사용합니다. ARMv7 Thumb-2, `--gc-sections`, `--icf=safe`로 링크하며, `0.9.7-r3`에서 구형 런타임 `mksh` 본체 5종을 완전히 제거하고 9개 3~4줄 트램펄린(`control.sh`·`climate.sh`·`logd.sh`·`native-health.sh`·`service.sh`·`pre/post/preun/postun.sh`)을 통해 `ctl`·`climate`·`logd`·`health`·`usbwifi`·`hook` 전 경로를 담당합니다. `0.9.7-r6`부터 `DCore climate`가 비공개 `socketpair`(`DCB1`)로 독립 `DClimateBinder`(`dp-manager/DClimateBinder.jar`)를 직접 기동·감독합니다. `prop`·`ctl`은 KitKat Bionic의 속성 트리를 읽고 길이 31자 이하인 속성명을 사용하며, 영속 속성은 값과 저장 파일을 함께 정리합니다. [DCore](../src/d-native/crates/d-core/src/main.rs)
 
 로드 중 중단은 `loading`, 초기화 뒤 반복 종료는 `starts`·`sess_guard`로 구분합니다. 운영자는 `d-set`으로 모듈 사용 여부를 바꾸고 `d-reset`으로 퓨즈를 초기화합니다. 안전 모드 표식은 `D.off.safemode`입니다. [관리 앱과 복구](technical/manager-operations.md)
 
-7앱 DEX에는 각 앱의 진입점에서 전이적으로 참조하는 관리 코드만 포함합니다. `dalvik_verify.py`는 DEX 네이티브 선언과 ELF의 `DPJNI01` 등록표(`RegisterNatives`)를 1:1로 대조합니다. `C-25` 회귀는 `cp_history_binding.tsv`에 지정된 ZIP 멤버나 복원 결과를 검사기에 공급합니다. 필수 148개 변형(전체 261개)은 `cp01..cp39`·`f01..f12`에 걸쳐 있습니다. [검증기](../toolchain/chain/dalvik_verify.py) · [결속 원장](../tests/core/cp_history_binding.tsv)
+7앱 DEX에는 각 앱의 진입점에서 전이적으로 참조하는 관리 코드만 포함합니다. `dalvik_verify.py`는 DEX 네이티브 선언과 ELF의 `DPJNI01` 등록표(`RegisterNatives`)를 1:1로 대조합니다. `C-25` 회귀는 `cp_history_binding.tsv`에 지정된 ZIP 멤버나 복원 결과를 검사기에 공급합니다. [필수 변형](../tests/core/cp_history_required.txt)과 전체 실행 수는 해당 설치 ZIP의 회귀 영수증에서 확인합니다. [검증기](../toolchain/chain/dalvik_verify.py) · [결속 원장](../tests/core/cp_history_binding.tsv)
 
-`wave=0.9.7-r6` 정식 릴리스는 관리 앱 `v36`과 `DCore` 표지 `097r6`을 사용합니다. 출고 판정은 설치 ZIP별 누적 회귀(필수 148/148, 전체 261/261)와 7프로필 순정 복원을 요구합니다. 정식 `0.9.7-r6`의 전 차종 정차와 주행·8시간 `tee --shadow` 검증은 대기 중입니다. [릴리스 변경 기록 및 검증 범위](CHANGELOG_KO.md)
+`wave=0.9.8-r11`의 관리 앱은 `versionCode=48`, DCore 빌드 표지는 `098r11`입니다. 정식 Fast·Universal 각각 7개 프로필의 순정 파일 복원과 누적 CarPlay 회귀를 검증합니다. 실차 시험본의 정차·주행 관찰은 정식 설치 ZIP의 검증 결과와 구분합니다. [변경 기록](CHANGELOG_KO.md) · [검증 범위](VERIFICATION_KO.md)
 
 ```mermaid
 flowchart TD
@@ -190,10 +196,10 @@ flowchart TD
 | 채널 | 소유자 / 소비자 | 역할 및 설계 규칙 |
 |---|---|---|
 | **`sys.danpung.main`** | `GPM`, `DiPO` ([`DanpungMainOwner.java`](../src/kr-lanes/DanpungMainOwner.java)) | 주 TBT 실제 쓰기 영수증 `1;<role>;<pid>;<serial>;<now>;<active>` (`<= 90 B`). `updateTBTInfo()` 성공 직후에만 기록하며, 타 프로세스의 유효 영수증을 확인한 이전 소유자는 로컬 `RETIRED[role]=true`로 영구 은퇴해 뒤늦은 종료가 새 세션을 지우지 못하게 함 |
-| **`kr.danpung.action.TRAPBAR`** | `GPM`/`DiPO` → `HKMC_Navi_ExSL` ([`DanpungTrapBar.java`](../src/kr-lanes/DanpungTrapBar.java)) | `android.permission.WRITE_SECURE_SETTINGS` + `FLAG_RECEIVER_REGISTERED_ONLY` 명시적 패키지 브로드캐스트(`v=1`, `path=1|2`, `bar=0..100`). `1,000 ms` 갱신 · `3,500 ms` 임대 만료 · `600,000 ms` 상한 |
+| **`kr.danpung.action.TRAPBAR`** | `GPM`/`DiPO` → `HKMC_Navi_ExSL` ([`DanpungTrapBar.java`](../src/kr-lanes/DanpungTrapBar.java)) | `android.permission.WRITE_SECURE_SETTINGS` + `FLAG_RECEIVER_REGISTERED_ONLY` 명시적 패키지 브로드캐스트(`v=1`, `path=1` 또는 `path=2`, `bar=0..100`). `1,000 ms` 갱신 · `3,500 ms` 임대 만료 · `600,000 ms` 상한 |
 | **`sys.danpung.cp.stopping`** | `DiPO` → `PhoneProjection` | `DipoService.bQ()`(`TccCarPlay_Stop()`) 실행 구간 `"1"` 게시 → `DanpungPendingSwitch`가 무선 AA `what=0`을 `250 ms × 최대 3회(750 ms)` 유예 |
-| **`LP_SYS_PROPS`** | 런타임 앱·서비스 → 관리 앱 | 실제 제거 시 `preun.sh`가 `sys.danpung.main`·`sys.danpung.cp.stopping`을 포함한 28개를 정리합니다. `postun.sh`는 `sys.danpung.native.gen`도 정리합니다. `cp.link.*`·`cp.link.prev.*` 단절 요약은 DiPO 파일에 보존합니다. |
-| **`settings.conf` 및 영속 속성** | `DCore ctl` ↔ 시스템 앱 | 공개 설정 23개(`cp_scale`·`cp_dock`·`cp_fps`·`cp_nav_db` 포함), 은퇴 19개(`cp_vehicle`, `detail_log` 은퇴), 호환 별칭 `lane_log` 포함 정리 대상 43개입니다. `log=off`·`cp_climate=off`·`cp_theme=off`가 기본값입니다. Bionic 속성명은 31자 이하만 허용하며 길이를 초과하는 옛 이름은 저장 파일만 정리합니다. [설정 사전](technical/settings-reference.md) |
+| **시스템 속성** | 런타임 앱·서비스 → 관리 앱 | `sys.danpung.main`·`sys.danpung.cp.stopping` 등을 [제거 처리 목록](../src/d-native/crates/d-core/src/hooks/uninstall.rs)에 따라 정리합니다. `cp.link.*`·`cp.link.prev.*` 단절 요약은 DiPO 파일에 저장하며 단풍을 제거할 때 삭제합니다. |
+| **`settings.conf` 및 영속 속성** | `DCore ctl` ↔ 시스템 앱 | 공개 설정 24개(`cp_stability`·`cp_scale`·`cp_dock`·`cp_fps`·`cp_nav_db` 포함), 은퇴 19개(`cp_vehicle`, `detail_log` 은퇴), 호환 별칭 `lane_log` 포함 정리 대상 44개입니다. `log=off`·`cp_climate=off`·`cp_theme=off`·`cp_stability=on`이 기본값입니다. Bionic 속성명은 31자 이하만 허용하며 길이를 초과하는 옛 이름은 저장 파일만 정리합니다. [설정 사전](technical/settings-reference.md) |
 
 ---
 
@@ -292,12 +298,13 @@ sequenceDiagram
 ## 5. `DanpungManager` · `dp-logd` 운영 및 진단 서브시스템
 
 - **공조 배치와 화면 소유권.** AA의 실제 위젯 위치는 휴대전화가 결정하며, 캐스퍼(`ax1_kr`)는 `MainActivity.az()V` 훅(`fixCompactSurfaceLayout`)으로 `SurfaceView`를 `1280×720`(`MATCH_PARENT`)으로 확장한 뒤 `aa_climate=on`에서 `1920×1080`(`16:9`, `1.5×`, `realDensity=276`) 풀스크린으로 협상합니다. 일반 모드에서는 단일 `CarPlay 공조 · 테마` 스위치가 S0(꺼짐)과 S2(켜짐)를 함께 전환하며, 개발 모드에서만 `cp_theme=off`와 `cp_climate=on`을 분리해 준비된 무선 세션의 S1 표준 외관·배경화면을 선택할 수 있습니다. 유선 연결·공조 끔·보호 조건에서는 S0(순정)으로 동작합니다. 또한 [`d-danpung-cp`](../src/d-native/crates/d-danpung-cp)와 `third_party/diplay-derived`를 통해 UI 배율(`cp_scale`), 독·상태바 위치(`cp_dock`), 최대 프레임레이트(`cp_fps`), 내비 안내음 dB 감쇄(`cp_nav_db`)와 외관 설정(`setting=1`) 일관화·차량 주/야간 3채널 동기화(`/info`, `TccCarPlay_SetNightMode`, `UpdateUIAppearance(target=0..3)`) 및 조도 초기 폴백(`IVideoSetupService`)·무손실(`tier0`) 계측(`cpdim`·`cpinfo_appear`·`cpnight_tx`·`cpappear`·`cpuisync`/`cptheme_neg`)을 지원하며, 기존 `cp_vehicle` 설정은 `0.9.7-r4`에서 은퇴해 S1/S2 활성 시 실시간 차량 상태가 자동으로 연동됩니다. AX1에서 S1/S2는 100..400 mm 범위의 물리 치수를 5 mm 단위로 조정하며 픽셀 크기와 `viewArea`는 보존합니다. 분할 화면은 `Basis::Height`를 사용하고, 전체 1920×720 패널이 1280×720으로 분할되어도 AX1로 분류하지 않습니다. [공조·테마](technical/climate-theme.md)
+- **무선 연결 안정화**(`cp_stability`, `persist.danpung.cp.stab`)는 [펌웨어·활성 모델](../src/d-native/crates/d-common/src/lib.rs)이 등록된 7개 조합으로 인식될 때 일반 모드와 개발 모드에 모두 표시됩니다. 기본은 켜짐이며 공조·테마와 독립적으로 다음 무선 CarPlay 연결부터 적용합니다. 꺼짐을 선택하면 재부팅·개발 모드 해제·업데이트 후에도 유지됩니다. 기본값 복원이나 저장한 설정 삭제 시 초기화합니다. [관리 앱 설정](USER_GUIDE_KO.md#carplay) · [설정 처리](../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)
 - **무권한 앱 + 검증된 루트 브리지:** [`DanpungManager.apk`](../artifacts/DanpungManager.apk)는 Android 위험 권한을 일절 선언하지 않으며, 허용된 명령 집합만 NEMESIS 루트 브리지와 3줄 트램펄린 [`dp-manager/control.sh`](../packaging/runtime/dp-manager/control.sh)를 통해 `bin/DCore ctl`로 전달합니다.
 - **M8 진단 로그.** `DCore logd`의 커널 리더가 `main`·`system` 두 링의 선두 레코드 중 `(sec, nsec)`가 가장 작은 것을 꺼내 시간순으로 병합합니다. 두 링의 `DanpungLogEpoch`를 따로 추적하고 Android `tzdata`로 현지 시각을 계산합니다. `detail_log` 설정은 `0.9.7-r3`에서 은퇴하여, 기록(`log=on` 또는 수동 기록) 중에는 `DCore logd supervise`가 기본·상세 이중 필터(`DLogBasic` + `DLogDetail`, `hostapd`/`wpa_supplicant` 속도 제한 버킷 분리 및 `_` 구분 MAC 마스킹 포함)와 `climprobe v=1`·`climbridge v=1` 등 숫자 진단을 프로세스 내에서 상시 함께 수집합니다. PCM XRUN 표본은 `/apps`, `nice 0`에서 별도로 수집합니다. [수집기](../src/d-native/crates/d-core/src/supervisor) · [필터](../src/d-native/crates/d-core/src/logd)
   - **내비게이션 링 (`navlog.txt` .. `.7`):** 세그먼트당 `16,384`행 / `2 MiB` × 8 = 최대 `16 MiB`. TBT·차선·AR·HUD 숫자 진단 줄 전용.
   - **이벤트 링 (`events.txt` .. `.3`):** 세그먼트당 `2,048`행 / `1 MiB` × 4 = 최대 `4 MiB`. 연결·전환·공조(`climprobe v=1`·`climbridge v=1` 포함)·오디오(`aaaudio`)·LivePatch 이벤트 전용.
   - **초기 이벤트 보존 (`events-first.txt`):** 부팅·세션 초반 핵심 이벤트를 최대 `256줄 · 512 KiB`까지 별도 보존해 1~2시간 연속 주행 뒤에도 초기 핸드셰이크와 전환 실패 기록이 밀려나지 않게 합니다.
-  - **USB 분리 수집 및 계측:** 기록을 끈 상태에서 USB 저장을 누르더라도 `DANPUNG-LOG-N/`에 `REPORT.txt`(`COLLECT_PHASE_MS`, `USB_BLOCK_IO`, `storage_tree=disabled`), `collect-trace.txt`(단계별·파일별 수집 계측), 기기 무결성(`.odex`/`.apk` LivePatch 동거 패키지 감지 포함)과 `/data` 여유 공간을 담은 `sysinfo.txt`, 수집 가능한 NEMESIS USB 로그가 저장됩니다. CPU 마스킹·해시 계산과 USB 파일 쓰기를 분리해 파일별 `flush()` 직후 쓰기 FD를 닫고 블록 마운트에서 냉간 SHA-256 재검증(`reverify=cold`)을 수행하며, 개발 모드에서도 AA 원시 `.bin`은 USB 내보내기에서 제외합니다. [기존 파일 트리 보관본 비교](technical/storage-inventory.md)
+  - **USB 진단 저장**은 `DANPUNG-LOG-<번호>.zip`에 `REPORT.txt`, `sysinfo.txt`와 수집 가능한 로그를 기록하고 저장 결과를 검증합니다. 수동 기록 시 Android Auto 원본과 이동 경로·기기 정보가 포함될 수 있습니다. 원본은 외부에 공유하지 말고 [제보 방법](ISSUE_REPORT_KO.md)을 확인하세요. [USB 수집기](../src/d-native/crates/d-core/src/ctl/collect.rs) · [ZIP 작성과 검증](../src/d-native/crates/d-core/src/ctl/collect/zip.rs) · [기존 파일 트리 보관본 비교](technical/storage-inventory.md)
   - **프라이버시 & 저장 안전:** 기본 숫자 진단 로그(`DLogBasic`)는 숫자 코드·카운터 위주로 기록하며, 기록 중 상시 함께 수집되는 상세 로그(`DLogDetail`, `detail.txt`)는 알려진 MAC 주소(`:`·`-`·`_` 구분 포함)·전화번호·VIN·기기명·비밀값 패턴을 마스킹합니다. 다만 상세 로그(`detail.txt`)에는 패턴 밖의 비정형 기기명이나 AP 이름 등이 일부 평문으로 남을 수 있으므로 외부 공유 전 반드시 확인하거나 공개 공유하지 않아야 합니다. `/data` 여유 공간 `64 MiB` 미만에서는 추가 기록을 중단하고, `[USB 저장]` 시 바이트 단위 읽기 대조 검증을 통과해야만 기록을 완료 처리합니다.
 - **비상 안전 모드 ([공용 안전 모드 ON](../README.md#공용-안전-모드-usb)):** 앱을 열기 어려울 때 FAT32 USB 최상위에 압축을 풀어 삽입하면 `NEMESIS.emergency`가 안전 모드를 활성화하고 재부팅합니다(이미 `safe=1`이면 무한 재부팅 방지를 위해 즉시 종료). *복구 한계:* 화면이 뜨지 않는 차는 단풍으로 되돌릴 수 없습니다.
 
@@ -305,6 +312,6 @@ sequenceDiagram
 
 ## 6. 새 차종 이식 시 우선 점검 경계
 
-1. **펌웨어·바이너리 계층:** 공식 4개 V039 프로필([`neev`](../profiles/hyundai/neev/kor/260902/profile.json) · [`ax1`](../profiles/hyundai/ax1/kor/260902/profile.json) · [`nx4`](../profiles/hyundai/nx4/kor/260902/profile.json) · [`ceev`](../profiles/hyundai/ceev/kor/260902/profile.json))을 기준으로 대상 차종의 22개 순정 파일 지문, `onebin/*/featurexml.cfg` 경로 및 제외 행 일치 여부를 확인합니다.
+1. **펌웨어·바이너리 계층**에서 [등록된 V039·V040 프로필](PORTING_KO.md)의 해당 세대 순정 파일 22개와 지문, `onebin/*/featurexml.cfg` 경로 및 제외 행을 대조합니다. 미등록 후보의 경우 [설치 전 검사](../src/d-native/crates/d-core/src/hooks/pre.rs)와 [펌웨어별 지문 팩 선택](../src/d-native/crates/d-core/src/hooks/porter.rs)을 각각 확인합니다.
 2. **OEM Binder ABI 계층:** `IDATCListener` / `IBCMListener` 지문(`CarApi.fingerprint()`), `isNewTempRange()` 유무, 좌석별 `get*SeatHeat_*Option()` 반환값(`1/2/5/6`), 우핸들(RHD) 시 `SIDE_DRIVER`/`SIDE_PASSENGER` 배치를 대조합니다.
 3. **계기판·HUD 출력 계층:** [`src/kr-cluster-pattern-r2`](../src/kr-cluster-pattern-r2/kr/danpung/clupat2/Cases.java)로 대상 계기판의 화살표·추천색·`barGraphLevel` 렌더링 능력을 먼저 확인한 뒤, [연구 방법론 및 정량 실험](RESEARCH_KO.md)의 합성 입력으로 변환 결과를 비교합니다.

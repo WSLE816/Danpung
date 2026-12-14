@@ -56,6 +56,8 @@ pub struct CoreCtx {
     pub api: cf::Api,
     pub keys: cf::Keys,
     pub display_complete: usize,
+    /// Immutable platform properties at bind time. Failure leaves OEM LP negotiation untouched.
+    pub initial_tcp_vehicle: bool,
 }
 unsafe impl Sync for CoreCtx {}
 
@@ -126,6 +128,22 @@ fn symbol<T>(module: &d_kitkat_rt::binding::BoundModule<'_>, name: &CStr) -> Opt
     (!p.is_null()).then(|| unsafe { core::mem::transmute_copy::<*const c_void, T>(&p) })
 }
 
+fn initial_tcp_vehicle() -> bool {
+    // KitKat PROP_VALUE_MAX includes the terminator. Only read immutable ro.* properties.
+    fn value<'a>(name: &CStr, buf: &'a mut [u8; 92]) -> Option<&'a [u8]> {
+        let n = unsafe { link::__system_property_get(name.as_ptr(), buf.as_mut_ptr().cast()) };
+        let n = usize::try_from(n).ok()?;
+        if buf.get(n) != Some(&0) { return None; }
+        buf.get(..n)
+    }
+    let (mut p, mut a, mut b) = ([0; 92], [0; 92], [0; 92]);
+    match (value(c"ro.build.product", &mut p), value(c"ro.mobis.targetdir", &mut a),
+           value(c"ro.mobis.onebindir", &mut b)) {
+        (Some(fw), Some(target), Some(onebin)) => crate::policy::initial_tcp_vehicle(fw, target, onebin),
+        _ => false,
+    }
+}
+
 /// libCarPlayCore.so가 이미 매핑돼 있을 때만 바인딩한다. 0 바인딩, 1 보류, 음수 거부.
 pub fn bind_carplay_core() -> i32 {
     if let Err(code) = claim(&CORE_STATE) {
@@ -176,6 +194,7 @@ pub fn bind_carplay_core() -> i32 {
                     api,
                     keys,
                     display_complete: complete,
+                    initial_tcp_vehicle: initial_tcp_vehicle(),
                 });
                 CORE_ANCHOR.store(module.anchor() as usize, Ordering::Relaxed);
                 Some(ctx as *const CoreCtx as u32)
@@ -215,6 +234,11 @@ fn fuse(anchor: &AtomicUsize, state: &AtomicU32) {
     if state.swap(3, Ordering::AcqRel) == 2 && ptr::eq(state, &CORE_STATE) {
         session::unbind_keys();
     }
+}
+
+/// DCP2 게시 직후: S2 세션의 센터 DDP 목표를 다시 해석한다(7135 킥이 새 값을 보게 한다).
+pub fn policy_published() {
+    session::policy_published();
 }
 
 pub fn unbind_carplay_core() {

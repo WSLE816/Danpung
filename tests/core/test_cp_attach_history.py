@@ -112,13 +112,7 @@ class TripFloorHistory(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         out = Path(tmp.name) / "classes"
-        repo = build.ROOT
-        android_only = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
-        inputs = list(build.domain_sources())
-        inputs.extend(p for p in (build.SRC / "kr-lanes").glob("*.java") if p.stem not in android_only)
-        inputs.extend((repo / "tests/lanes").rglob("*.java"))
-        inputs.append(build.SRC / "kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java")
-        build.compile_java(inputs, out)
+        build.compile_java(build.lane_host_sources(), out)
         result = subprocess.run([build.jdk("java"), "-cp", str(out), "kr.danpung.HostCpStandardTest", "--cp39"],
                                 cwd=tmp.name, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 timeout=120)

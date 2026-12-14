@@ -56,13 +56,93 @@ def compiled_lanes_helpers(receipt):
             (n.endswith(".smali") and n.startswith(tuple(base + "$" for base in bases)))}
 
 
-def check_helpers(additions, lanes_helpers):
+def iap2_helpers(compilation, closure_receipt, donor_sha256, lanes_elf, carplay_elf):
+    """차선 JNI가 없는 경우에도 전체 컴파일 목록과 기검증한 V039 입력에 제외 사유를 결속한다."""
+    if not compilation or lanes_elf:
+        check(bool(compilation) == bool(lanes_elf) and (not carplay_elf or compilation),
+              "DLanes 도우미 영수증 및 JNI ELF 쌍")
+        return compiled_lanes_helpers(compilation) if compilation else frozenset()
+    check(carplay_elf and proven_omissions(closure_receipt, donor_sha256), "iAP2 단독 JNI 증명")
+    stages = json.loads(read(closure_receipt))["stages"]
+    files = json.loads(read(compilation))["smali_sha256"]
+    check(stages["java-lanes"]["pass"] is True and files == stages["java-lanes"]["smali_sha256"],
+          "V039 컴파일 영수증 불일치")
+    app = "Iap2ServerApp"
+    jni = stages["dalvik-verify"]["apps"][app]["jni_bindings"]
+    check(jni["pass"] is True and jni["elf_tables"] == ["libDCarPlay.so"]
+          and jni["elf_sha256"] == {"libDCarPlay.so": sha(carplay_elf)}
+          and jni["matched_owners"] == {"libDCarPlay.so": ["Lkr/danpung/dnative/DIap2Bridge;"]},
+          "V039 iAP2 단독 JNI 검증")
+    helpers = compiled_lanes_helpers(compilation)
+    excluded = {p for p in helpers if p.name.startswith("DLanes")}
+    expected = {"DLanesBridge", "DLanesBridge$1", "DLanesBridge$Platform", "DLanesCodec"}
+    pruned = stages["usbwifi-existing"]["apps"][app]["closure"]["pruned_classes"]
+    check({p.stem for p in excluded} == expected
+          and {p.stem for p in helpers - excluded} == {"DIap2Bridge", "DIap2Bridge$1", "DIap2Bridge$Platform"}
+          and {"L" + p.with_suffix("").as_posix() + ";" for p in excluded} <= set(pruned),
+          "V039 차선 JNI 제외 목록")
+    return helpers - excluded
+
+
+# V039의 정적 메서드 폐포로 제거된 경로만 원래 34개 목록에 역산한다.
+# 임의의 부분집합을 받지 않으며, 증명이 없는 단독 이식은 원래 목록을 그대로 요구한다.
+OMITTED_HELPERS = frozenset(Path("kr/danpung/" + suffix + ".smali") for suffix in (
+    "DanpungPhoneFrame", "usbexisting/DanpungExistingAp$3", "usbexisting/DanpungExistingAp$3$1",
+    "usbexisting/DanpungExistingAp$4",
+))
+
+
+# 앱별 대기 콜백으로 분리한 빌드는 익명 클래스의 번호도 달라진다. 기존 34개에
+# 역산하지 않고 실제 24개 경로와 다른 세 프로세스의 제외 증명을 모두 검사한다.
+WAKE_HELPERS_COUNT = 24
+WAKE_HELPERS_SHA256 = "6182b39615e1f86b4d8504e1bfcd4ecfe424d0850899a34376872ba9d6176131"
+_AP_PREFIX = "kr/danpung/usbexisting/DanpungExistingAp"
+WAKE_OMITTED = frozenset(Path(_AP_PREFIX + "$" + suffix + ".smali") for suffix in (
+    "1", "1$1", "2", "AaWork", "DipoWake", "DipoWake$1", "GpmWake", "GpmWake$1", "PendingAa",
+    "PpWake", "PpWake$1", "SendFrame",
+)) | {Path("kr/danpung/DanpungPhoneFrame.smali")}
+
+
+def proven_omissions(receipt, donor_sha256):
+    if not receipt:
+        return frozenset()
+    stages = json.loads(read(receipt))["stages"]
+    app = "Iap2ServerApp"
+    entry = stages["usbwifi-existing"]["apps"][app]
+    dalvik = stages["dalvik-verify"]
+    check(dalvik["pass"] is True and entry["dex_sha256"] == donor_sha256 == dalvik["apps"][app]["dex_sha256"],
+          "V039 메서드 폐포 DEX 지문")
+    closure = entry["closure"]
+    proof = closure["soundness"]
+    check(proof["pass"] is True and proof["pruned_refs"] == proof["pruned_method_refs"] == 0
+          and closure["pruned_methods"], "V039 메서드 폐포 검증")
+    removed = set(closure["pruned_classes"])
+    if any(t.startswith("L" + _AP_PREFIX + "$") and "Wake" in t for t in removed):
+        expected = {"L" + p.with_suffix("").as_posix() + ";" for p in WAKE_OMITTED}
+        actual = {t for t in removed if t.startswith("L" + _AP_PREFIX + "$") or t == "Lkr/danpung/DanpungPhoneFrame;"}
+        check(actual == expected, "V039 iAP2 대기 콜백 제외 목록")
+        pruned_attach = {m for m in closure["pruned_methods"] if m.startswith("L" + _AP_PREFIX + ";->attach")}
+        check(pruned_attach == {"L" + _AP_PREFIX + ";->attach" + role + "(Ljava/lang/Object;)V"
+                                for role in ("Gpm", "Pp", "Dipo")}, "V039 iAP2 서비스 역할")
+        return WAKE_OMITTED
+    check({"L" + p.with_suffix("").as_posix() + ";" for p in OMITTED_HELPERS} <= removed,
+          "V039 제외 도우미 경로")
+    return OMITTED_HELPERS
+
+
+def check_helpers(additions, lanes_helpers, omitted=frozenset()):
     paths = set(additions)
     check(len(paths) == len(additions) and lanes_helpers <= paths, "V039 DLanes 도우미 목록")
-    original = sorted(p.as_posix() for p in paths - lanes_helpers)
-    inventory = ("\n".join(original) + "\n").encode("utf-8")
-    check(len(original) == LEGACY_HELPERS_COUNT and hashlib.sha256(inventory).hexdigest() == LEGACY_HELPERS_SHA256,
-          f"V039 기존 도우미 {LEGACY_HELPERS_COUNT}개 경로")
+    check(omitted in (frozenset(), OMITTED_HELPERS, WAKE_OMITTED) and not paths & omitted, "V039 도우미 제외 집합")
+    expected = paths - lanes_helpers
+    if omitted == WAKE_OMITTED:
+        count, digest = WAKE_HELPERS_COUNT, WAKE_HELPERS_SHA256
+    else:
+        count, digest = LEGACY_HELPERS_COUNT, LEGACY_HELPERS_SHA256
+        expected.update(omitted)
+    inventory = ("\n".join(sorted(p.as_posix() for p in expected)) + "\n").encode("utf-8")
+    check(len(expected) == count and hashlib.sha256(inventory).hexdigest() == digest,
+          f"V039 도우미 {count}개 경로")
 
 
 def tree_digest(directory):
@@ -78,7 +158,7 @@ def tree_digest(directory):
     return h.hexdigest()
 
 
-def prepare(repo, donor, stock, output, lanes_helpers=frozenset()):
+def prepare(repo, donor, stock, output, lanes_helpers=frozenset(), omitted=frozenset()):
     """donor는 패치한 V039, stock은 V040 순정. 둘 다 API 17 baksmali 출력이다."""
     check(tree_digest(stock) == "780219c5b61127ac81f3e9d928467a7e9dcb9acaa347f5661446cfa5f7b5facb",
           "V040 deodex 결과")
@@ -133,7 +213,7 @@ def prepare(repo, donor, stock, output, lanes_helpers=frozenset()):
     # 외부 AP는 리플렉션으로 OEM 필드/메서드를 찾는다. 이 APK의 사본만 변경한다.
     additions = [p.relative_to(donor) for p in (donor / "kr/danpung").rglob("*.smali")]
     additions += [PKG / "Ev6BtTrigger.smali"]
-    check_helpers(additions, lanes_helpers)
+    check_helpers(additions, lanes_helpers, omitted)
     for rel in additions:
         f = output / rel
         check(not f.exists(), rel)
@@ -201,11 +281,11 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def audit(stock, patched, edits, additions, lanes_helpers=frozenset()):
+def audit(stock, patched, edits, additions, lanes_helpers=frozenset(), omitted=frozenset()):
     """재조립한 전체 클래스 집합과 순정 헤더·필드·메서드 변경 범위를 검사한다."""
     stock_classes = {f.relative_to(stock) for f in stock.rglob("*.smali")}
     allowed = set(additions)
-    check_helpers(additions, lanes_helpers)
+    check_helpers(additions, lanes_helpers, omitted)
     check(not stock_classes.intersection(allowed), "V040 순정 클래스와 V039 도우미 충돌")
     expected = stock_classes | allowed
     found = {f.relative_to(patched) for f in patched.rglob("*.smali")}
@@ -241,6 +321,7 @@ def main():
     parser.add_argument("--profile-id", default="hyundai/neev/kor/261103")
     parser.add_argument("--donor", type=Path, required=True, help="검증한 V039 Iap2ServerApp DEX")
     parser.add_argument("--donor-sha256", required=True, help="V039 검증 영수증의 DEX SHA-256")
+    parser.add_argument("--closure-receipt", type=Path, help="정적 메서드 제외 시 V039 DEX 검증 영수증")
     parser.add_argument("--lanes-receipt", type=Path, help="V039 java-lanes의 compile-receipt.json")
     parser.add_argument("--lanes-elf", type=Path, help="같은 V039 체인에서 검증한 libDLanes.so")
     parser.add_argument("--carplay-elf", type=Path, help="iAP2 브리지가 배정된 V039 libDCarPlay.so")
@@ -248,7 +329,6 @@ def main():
     parser.add_argument("--java", default="java")
     parser.add_argument("--cp", required=True, help="smali 및 baksmali 2.5.2 클래스 경로")
     args = parser.parse_args()
-    check(bool(args.lanes_receipt) == bool(args.lanes_elf), "DLanes 도우미 영수증 및 JNI ELF 쌍")
     out = args.out.resolve()
     for deny in (ROOT, args.repo.resolve(), args.stock.resolve()):
         check(out != deny and deny not in out.parents, "비공개 출력 경로 필요")
@@ -261,6 +341,9 @@ def main():
 
     check_v040_inputs(args.stock, args.profile_id)
     check(sha(args.donor) == args.donor_sha256, "V039 donor")
+    omitted = proven_omissions(args.closure_receipt, args.donor_sha256)
+    lanes_helpers = iap2_helpers(args.lanes_receipt, args.closure_receipt, args.donor_sha256,
+                                 args.lanes_elf, args.carplay_elf)
     odex = args.stock / "app/Iap2ServerApp.odex"
     fw = args.stock / "framework"
     ipc = hashlib.sha256(extract_dex_bytes(fw / "com.tcc.iap2.odex")).hexdigest()
@@ -336,14 +419,13 @@ def main():
             f_donor = pool.submit(tool, "d", "-o", out / "donor", args.donor)
             f_stock.result()
             f_donor.result()
-        lanes_helpers = compiled_lanes_helpers(args.lanes_receipt) if args.lanes_receipt else frozenset()
-        edits, additions = prepare(args.repo, out / "donor", out / "stock", out / "patched", lanes_helpers)
+        edits, additions = prepare(args.repo, out / "donor", out / "stock", out / "patched", lanes_helpers, omitted)
         candidate = out / "unverified.dex"
         tool("a", "-o", candidate, out / "patched")
         tool("d", "-o", out / "rebuilt", candidate)
     finally:
         tools.close()
-    edited = audit(out / "stock", out / "rebuilt", edits, additions, lanes_helpers)
+    edited = audit(out / "stock", out / "rebuilt", edits, additions, lanes_helpers, omitted)
     elfs = {}
     if args.lanes_elf:
         elfs["libDLanes.so"] = args.lanes_elf
@@ -356,7 +438,7 @@ def main():
     report.update(odex_sha256=sha(odex), donor_sha256=sha(args.donor),
                   ipc_dex_sha256=ipc, dex_sha256=sha(candidate),
                   patched_smali_sha256=tree_digest(out / "rebuilt"), edits=sorted(edits),
-                  added_class_count=len(additions))
+                  added_class_count=len(additions), excluded_helpers=sorted(p.as_posix() for p in omitted))
     (out / "audit.json").write_bytes((json.dumps(report, indent=2) + "\n").encode("utf-8"))
     candidate.rename(out / "Iap2ServerApp.dex")
     print(report["dex_sha256"], len(edits), len(additions))

@@ -15,6 +15,15 @@ import java.util.concurrent.TimeUnit;
  * across roles 2 (PhoneProjection), 3 (Iap2ServerApp), and 4 (HKMC_DiPO).
  */
 public final class ExistingApReadyRaceTest {
+    private static void attach(Object owner, int role) {
+        switch (role) {
+            case 2: DanpungExistingAp.attachPp(owner); break;
+            case 3: DanpungExistingAp.attachIap2(owner); break;
+            case 4: DanpungExistingAp.attachDipo(owner); break;
+            default: throw new AssertionError("unexpected role " + role);
+        }
+    }
+
     private static void check(String name, boolean ok) {
         if (!ok) throw new AssertionError(name);
     }
@@ -74,6 +83,11 @@ public final class ExistingApReadyRaceTest {
 
     public static final class FakeService {
         int starts;
+        int wifiReads;
+        public Object getSystemService(String name) {
+            if ("wifi".equals(name)) wifiReads++;
+            return null;
+        }
         public static final BlockingQueue<Object> mMsgQueue = new LinkedBlockingQueue<Object>();
         public void dg() { starts++; }
     }
@@ -94,6 +108,49 @@ public final class ExistingApReadyRaceTest {
         static void ensureHotspot(Object ctx) { stockHotspotCalls++; }
     }
 
+    public static final class Explorer {
+        boolean mEnabledWireless = true;
+        boolean mDoCancelProcess;
+        final java.util.Map<String,Object> mALConnectedThread = new java.util.HashMap<String,Object>();
+        int starts;
+        public String getStartRequestDevice() { return "peer"; }
+        public void sendStartRequestMessage(String id) {
+            check("gpm-peer", "peer".equals(id));
+            starts++;
+        }
+    }
+
+    private static void runGpmPending() throws Exception {
+        final RaceRuntime rt = new RaceRuntime();
+        final FakeService owner = new FakeService();
+        final Explorer explorer = new Explorer();
+        explorer.mALConnectedThread.put("peer", new Object());
+        rt.discovery = "1;6;1;1;0";
+        DanpungExistingAp.resetForTest();
+        ExistingApClient.installForTest(rt, 1, null);
+        DanpungExistingAp.attachGpm(owner);
+        ExistingApClient.pollOnce();
+        check("gpm-defer", DanpungExistingAp.aaDeferStart(explorer, "peer"));
+        check("gpm-dedup", DanpungExistingAp.aaDeferStart(explorer, "peer"));
+        rt.setReady(1, 2, rt.now, rt.now + 3000);
+        rt.discovery = "1;6;1;3;0";
+        ExistingApClient.pollOnce();
+        rt.drain();
+        check("gpm-flap", explorer.starts == 0);
+        rt.setReady(1, 4, rt.now, rt.now + 3000);
+        rt.drain();
+        check("gpm-once", explorer.starts == 1);
+        rt.discovery = "1;6;1;5;0";
+        ExistingApClient.pollOnce();
+        check("gpm-requeue", DanpungExistingAp.aaDeferStart(explorer, "peer"));
+        rt.setReady(1, 6, rt.now, rt.now + 3000);
+        final FakeService replacement = new FakeService();
+        DanpungExistingAp.attachGpm(replacement);
+        rt.drain();
+        check("gpm-stale", explorer.starts == 1);
+        DanpungExistingAp.detach(replacement);
+    }
+
     private static int runReadyRace(final int role, boolean race) throws Exception {
         final RaceRuntime rt = new RaceRuntime();
         final FakeService owner = new FakeService();
@@ -106,7 +163,7 @@ public final class ExistingApReadyRaceTest {
         DanpungExistingAp.useStockHooksForTest(
                 FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         ExistingApClient.installForTest(rt, role, null);
-        DanpungExistingAp.attach(owner, role);
+        attach(owner, role);
         ExistingApClient.pollOnce();
 
         FutureTask<Boolean> request = new FutureTask<Boolean>(new Callable<Boolean>() {
@@ -163,7 +220,7 @@ public final class ExistingApReadyRaceTest {
         DanpungExistingAp.useStockHooksForTest(
                 FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         ExistingApClient.installForTest(rt, role, null);
-        DanpungExistingAp.attach(owner, role);
+        attach(owner, role);
         ExistingApClient.pollOnce();
 
         FutureTask<Boolean> request = new FutureTask<Boolean>(new Callable<Boolean>() {
@@ -200,7 +257,7 @@ public final class ExistingApReadyRaceTest {
         DanpungExistingAp.useStockHooksForTest(
                 FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         ExistingApClient.installForTest(rt4, 4, null);
-        DanpungExistingAp.attach(svc4, 4);
+        attach(svc4, 4);
         ExistingApClient.pollOnce();
         // Publish READY right before dipoOwn's state() check sees it, while simulating state()==READY path.
         rt4.setReady(1, 2, 10000L, 13000L);
@@ -217,7 +274,7 @@ public final class ExistingApReadyRaceTest {
         rt3.now = 10000L;
         DanpungExistingAp.resetForTest();
         ExistingApClient.installForTest(rt3, 3, null);
-        DanpungExistingAp.attach(svc3, 3);
+        attach(svc3, 3);
         ExistingApClient.pollOnce();
         FutureTask<Boolean> req3 = new FutureTask<Boolean>(new Callable<Boolean>() {
             public Boolean call() { return Boolean.valueOf(DanpungExistingAp.iap2Send(svc3)); }
@@ -246,7 +303,7 @@ public final class ExistingApReadyRaceTest {
         DanpungExistingAp.useStockHooksForTest(
                 FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         ExistingApClient.installForTest(rt, role, null);
-        DanpungExistingAp.attach(ownerA, role);
+        attach(ownerA, role);
         ExistingApClient.pollOnce();
 
         FutureTask<Boolean> reqA = new FutureTask<Boolean>(new Callable<Boolean>() {
@@ -261,7 +318,7 @@ public final class ExistingApReadyRaceTest {
         t.start();
         check("swap-sampled-" + role, rt.sampled.await(4, TimeUnit.SECONDS));
         if (detachBeforeAttach) DanpungExistingAp.detach(ownerA);
-        DanpungExistingAp.attach(ownerB, role);
+        attach(ownerB, role);
         rt.setReady(1, 2, 10000L, 13000L);
         rt.published.countDown();
         check("swap-reqA-done-" + role, Boolean.TRUE.equals(reqA.get(4, TimeUnit.SECONDS)) && !rt.timedOut);
@@ -299,7 +356,7 @@ public final class ExistingApReadyRaceTest {
         DanpungExistingAp.useStockHooksForTest(
                 FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         ExistingApClient.installForTest(rt, role, null);
-        DanpungExistingAp.attach(ownerA, role);
+        attach(ownerA, role);
         ExistingApClient.pollOnce();
 
         boolean armed = role == 2 ? DanpungExistingAp.ppTurnOn() : DanpungExistingAp.dipoOwn();
@@ -308,7 +365,7 @@ public final class ExistingApReadyRaceTest {
         else rt.setReady(1, 2, 10000L, 13000L);
         // Swap ownerA -> ownerB AFTER signalPending() posted the runnable, BEFORE handler drain() runs!
         DanpungExistingAp.detach(ownerA);
-        DanpungExistingAp.attach(ownerB, role);
+        attach(ownerB, role);
         rt.drain();
         check("post-swap-dropped-role-" + role,
                 ownerA.starts == 0 && ownerB.starts == 0
@@ -316,8 +373,79 @@ public final class ExistingApReadyRaceTest {
         DanpungExistingAp.detach(ownerB);
     }
 
+    // Reproduce a captured state change arriving after the same process has bound a new service.
+    private static void runStaleListener(final int role) throws Exception {
+        RaceRuntime rt = new RaceRuntime();
+        FakeService first = new FakeService();
+        FakeService second = new FakeService();
+        FakeService.mMsgQueue.clear();
+        FakePpHelper.stockOnCalls = 0;
+        FakeDipoBridge.stockHotspotCalls = 0;
+        rt.discovery = "1;6;1;1;0";
+        DanpungExistingAp.resetForTest();
+        DanpungExistingAp.useStockHooksForTest(
+                FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        ExistingApClient.installForTest(rt, role, null);
+        java.lang.reflect.Field listener = ExistingApClient.class.getDeclaredField("stateListener");
+        listener.setAccessible(true);
+        attach(first, role);
+        ExistingApClient.StateListener old = (ExistingApClient.StateListener) listener.get(null);
+        attach(second, role);
+        ExistingApClient.StateListener live = (ExistingApClient.StateListener) listener.get(null);
+        check("listener-replaced-" + role, old != null && live != null && live != old);
+        ExistingApClient.pollOnce();
+        boolean armed = role == 2 ? DanpungExistingAp.ppTurnOn()
+                : role == 3 ? DanpungExistingAp.iap2Send(second)
+                : DanpungExistingAp.dipoOwn();
+        check("listener-armed-" + role, armed);
+        // Hold back the live notification so an old callback cannot masquerade as the current one.
+        ExistingApClient.listenState(null);
+        rt.setStock(1, 2);
+        ExistingApClient.listenState(live);
+        int pending = ExistingApClient.STATE_EXTERNAL_PENDING;
+        int stock = ExistingApClient.STATE_STOCK;
+        old.stateChanged(pending, stock, null, null);
+        rt.drain();
+        check("listener-old-silent-" + role, FakePpHelper.stockOnCalls == 0
+                && FakeDipoBridge.stockHotspotCalls == 0 && FakeService.mMsgQueue.isEmpty());
+        live.stateChanged(pending, stock, null, null);
+        live.stateChanged(pending, stock, null, null);
+        rt.drain();
+        check("listener-live-once-" + role, FakePpHelper.stockOnCalls == (role == 2 ? 1 : 0)
+                && FakeDipoBridge.stockHotspotCalls == (role == 4 ? 1 : 0)
+                && FakeService.mMsgQueue.size() == (role == 3 ? 1 : 0));
+        DanpungExistingAp.detach(second);
+    }
+
+    private static void runStaleStockRead() throws Exception {
+        final RaceRuntime rt = new RaceRuntime();
+        final FakeService first = new FakeService();
+        final FakeService second = new FakeService();
+        DanpungExistingAp.resetForTest();
+        DanpungExistingAp.useStockHooksForTest(
+                FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        ExistingApClient.installForTest(rt, 4, null);
+        attach(first, 4);
+        rt.setStock(1, 2);
+        FutureTask<Boolean> request = new FutureTask<Boolean>(new Callable<Boolean>() {
+            public Boolean call() { return Boolean.valueOf(DanpungExistingAp.dipoOwn()); }
+        });
+        Thread t = new Thread(request);
+        rt.reader = t;
+        t.start();
+        check("stock-replace-sampled", rt.sampled.await(4, TimeUnit.SECONDS));
+        attach(second, 4);
+        rt.published.countDown();
+        check("stock-replace-return", Boolean.FALSE.equals(request.get(4, TimeUnit.SECONDS)) && !rt.timedOut);
+        check("stock-replace-old-silent", first.wifiReads == 0 && second.wifiReads == 0);
+        check("stock-replace-new-live", !DanpungExistingAp.dipoOwn() && second.wifiReads == 1);
+        DanpungExistingAp.detach(second);
+    }
+
     public static void runServiceSwapIsolation() throws Exception {
+        runStaleStockRead();
         for (int role = 2; role <= 4; role++) {
+            runStaleListener(role);
             runServiceSwapCase(role, false, false);
             runServiceSwapCase(role, true, false);
             runServiceSwapCase(role, true, true);
@@ -339,7 +467,7 @@ public final class ExistingApReadyRaceTest {
             rt.now = 10000L;
             DanpungExistingAp.resetForTest();
             ExistingApClient.installForTest(rt, 3, null);
-            DanpungExistingAp.attach(owner, 3);
+            attach(owner, 3);
             ExistingApClient.pollOnce();
             check("iap2-full-armed", DanpungExistingAp.iap2Send(owner));
             rt.setReady(1, 2, 10000L, 13000L);
@@ -367,7 +495,7 @@ public final class ExistingApReadyRaceTest {
             rt.now = 20000L;
             DanpungExistingAp.resetForTest();
             ExistingApClient.installForTest(rt, 3, null);
-            DanpungExistingAp.attach(owner, 3);
+            attach(owner, 3);
             ExistingApClient.pollOnce();
             check("iap2-delayed-armed", DanpungExistingAp.iap2Send(owner));
             rt.setReady(1, 2, 20000L, 23000L);
@@ -399,12 +527,12 @@ public final class ExistingApReadyRaceTest {
             rt.now = 30000L;
             DanpungExistingAp.resetForTest();
             ExistingApClient.installForTest(rt, 3, null);
-            DanpungExistingAp.attach(ownerA, 3);
+            attach(ownerA, 3);
             ExistingApClient.pollOnce();
             check("iap2-swap-armed", DanpungExistingAp.iap2Send(ownerA));
             rt.setReady(1, 2, 30000L, 33000L);
             DanpungExistingAp.detach(ownerA);
-            DanpungExistingAp.attach(ownerB, 3);
+            attach(ownerB, 3);
             BoundedQueueService.mMsgQueue.clear();
             rt.drain();
             Thread.sleep(150L);
@@ -423,7 +551,7 @@ public final class ExistingApReadyRaceTest {
             rt.now = 40000L;
             DanpungExistingAp.resetForTest();
             ExistingApClient.installForTest(rt, 3, null);
-            DanpungExistingAp.attach(owner, 3);
+            attach(owner, 3);
             ExistingApClient.pollOnce();
             check("iap2-expired-armed", DanpungExistingAp.iap2Send(owner));
             rt.setReady(1, 2, 40000L, 43000L);
@@ -439,6 +567,7 @@ public final class ExistingApReadyRaceTest {
     }
 
     public static void runAll() throws Exception {
+        runGpmPending();
         for (int role = 2; role <= 4; role++) {
             int control = runReadyRace(role, false);
             int race = runReadyRace(role, true);
@@ -454,6 +583,26 @@ public final class ExistingApReadyRaceTest {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 2 && "role".equals(args[0])) {
+            int role = Integer.parseInt(args[1]);
+            if (role == 1) {
+                runGpmPending();
+                System.out.println("existing_ap_restored_role=ok role=1");
+                return;
+            }
+            check("role-control", runReadyRace(role, false) == 1);
+            check("role-race", runReadyRace(role, true) == 1);
+            check("role-stock", runStockFallbackRace(role) == 1);
+            runStaleListener(role);
+            runServiceSwapCase(role, false, false);
+            runServiceSwapCase(role, true, false);
+            runServiceSwapCase(role, true, true);
+            if (role == 3) runIap2FullQueueBoundedRetry();
+            else runSignalToHandlerSwap(role, true);
+            if (role == 4) runStaleStockRead();
+            System.out.println("existing_ap_restored_role=ok role=" + role);
+            return;
+        }
         if (args.length > 0 && "service-swap".equals(args[0])) {
             runServiceSwapIsolation();
             System.out.println("existing_ap_service_swap=ok roles=2,3,4");

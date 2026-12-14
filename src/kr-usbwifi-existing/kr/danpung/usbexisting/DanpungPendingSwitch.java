@@ -2015,9 +2015,12 @@ public final class DanpungPendingSwitch {
             filter.addAction(ACTION_HFP_STATE);
             filter.addAction(ACTION_BTCM_STATE);
             filter.addAction(ACTION_BOND_STATE);
+            filter.addAction(ACTION_ACC);
+            filter.addAction("android.intent.action.SCREEN_ON");
             BtSteps receiver=new BtSteps();
             ((Context)owner).registerReceiver(receiver,filter,null,handler);
             synchronized (DEVICE_LOCK) { btReceiver=receiver; }
+            handler.post(receiver);
         } catch(Throwable ignored) { }
     }
     private static void detachBtSteps(Object owner) {
@@ -2054,12 +2057,83 @@ public final class DanpungPendingSwitch {
             synchronized (DanpungPendingSwitch.class) { if(watch!=null&&watch.target.identity(target,""))watch.bt(AttachWatch.BT_RF,now); }
         } catch(Throwable ignored) { }
     }
-    private static final class BtSteps extends android.content.BroadcastReceiver {
+    // Sample the OEM cache on a power event. Neither the intent extras nor the display state
+    // are proof of vehicle power. Do not register a shutdown responder or schedule alarms.
+    static final String ACTION_ACC="com.hkmc.intent.action.ACTION_ACC_STATUS_CHANGED";
+    static int accStop(int state) {
+        if(state==255||state==7)return 1; // OFF, PRESYSTEMOFF
+        if(state==0)return 0;             // ACCON
+        return -1;                       // leave an existing decision alone in transitional states
+    }
+    // PhoneProjection is built independently of the AA/CP helpers. Only sample
+    // registered builds with the same MicomPowerService state table. A shared
+    // image must identify its active model, and both properties must agree.
+    private static boolean verifiedPowerSource(Method get) throws Exception {
+        String product=(String)get.invoke(null,"ro.build.product","");
+        int dot=product.indexOf('.');
+        if(dot<=0)return false;
+        String build=product.substring(dot);
+        boolean v039=".KOR.0000.V039.001.260902".equals(build)||".KOR.S5W_M.V039.001.260902".equals(build);
+        if(!v039&&!".KOR.0000.V040.001.261103".equals(build)&&!".KOR.S5W_M.V040.001.261103".equals(build))
+            return false;
+        String active="";
+        for(String key:new String[]{"ro.mobis.targetdir","ro.mobis.onebindir"}) {
+            String dir=(String)get.invoke(null,key,"");
+            if(dir.isEmpty())continue;
+            if(dir.startsWith("/system/onebin/")) {
+                int end=dir.length()-(dir.endsWith("/")?1:0);
+                if(end<="/system/onebin/".length())return false;
+                dir=dir.substring("/system/onebin/".length(),end);
+            }
+            if(!active.isEmpty()&&!active.equals(dir))return false;
+            active=dir;
+        }
+        String family=product.substring(0,dot);
+        if("NEEV".equals(family))return active.isEmpty()||"neev_kr".equals(active);
+        if("AX1".equals(family))return active.isEmpty()||"ax1_kr".equals(active);
+        if("NX4".equals(family))return active.isEmpty()||"nx4_kr".equals(active);
+        if("CEEV".equals(family))return v039&&(active.isEmpty()||"ceev_kr".equals(active));
+        if("ECOHMC".equals(family))return "neev_kr".equals(active);
+        if("HYUNDAI".equals(family))return "ax1_kr".equals(active)||"nx4_kr".equals(active);
+        return v039&&"ECOHMCSE".equals(family)&&"ceev_kr".equals(active);
+    }
+    private static final class BtSteps extends android.content.BroadcastReceiver implements Runnable {
         BtSteps() { }
+        @Override public void run() {
+            try {
+                synchronized(DEVICE_LOCK) { if(btReceiver!=this)return; }
+                Class<?> props=Class.forName("android.os.SystemProperties");
+                Method get=props.getMethod("get",String.class,String.class);
+                if(!verifiedPowerSource(get))return;
+                Object binder=Class.forName("android.os.ServiceManager").getMethod("getService",String.class)
+                        .invoke(null,"com.hkmc.micom.power");
+                if(binder==null)return;
+                String api="com.hkmc.power.IMicomPowerService";
+                Object service=Class.forName(api+"$Stub").getMethod("asInterface",Class.forName("android.os.IBinder"))
+                        .invoke(null,binder);
+                Object status=Class.forName(api).getMethod("getPowerStatus").invoke(service);
+                if(!(status instanceof Integer))return;
+                int state=((Integer)status).intValue(),stop=accStop(state);
+                synchronized(DEVICE_LOCK) { if(btReceiver!=this)return; }
+                Method set=props.getMethod("set",String.class,String.class);
+                if(stop>=0) {
+                    String key="sys.danpung.accstop",value=Integer.toString(stop);
+                    if(!value.equals(get.invoke(null,key,"")))set.invoke(null,key,value);
+                    if(stop==1&&!"".equals(get.invoke(null,"sys.danpung.lighttest","")))
+                        set.invoke(null,"sys.danpung.lighttest","");
+                }
+                if(state>=0&&state<=255)
+                    set.invoke(null,"sys.danpung.accobs","1;"+state+";"+android.os.SystemClock.elapsedRealtime());
+            } catch(Throwable unavailable) { /* retain the last confirmed state */ }
+        }
         @Override public void onReceive(Context context,Intent intent) {
             try {
                 if(intent==null)return;
                 String action=intent.getAction();
+                if(ACTION_ACC.equals(action)||"android.intent.action.SCREEN_ON".equals(action)) {
+                    run();
+                    return;
+                }
                 if(ACTION_BOND_STATE.equals(action)) {
                     Object bonded=intent.getParcelableExtra(EXTRA_DEVICE);
                     if(bonded instanceof BluetoothDevice)bondChanged(((BluetoothDevice)bonded).getAddress(),
@@ -2307,6 +2381,9 @@ public final class DanpungPendingSwitch {
     }
 
     private static final class ReflectProbe implements Probe {
+        // 타입은 private으로 유지하고 Java 7 대상 빌드의 생성자 접근용 합성 클래스를 피한다.
+        ReflectProbe() { }
+
         private static final String SHARED = "com.daudio.app.phoneprojection.d";
         private boolean held(Object service,String name) throws Exception {
             Method method=Class.forName(SHARED,false,service.getClass().getClassLoader()).getMethod(name);
@@ -2463,6 +2540,8 @@ public final class DanpungPendingSwitch {
     }
 
     private static final class ReflectBtcm implements Btcm {
+        ReflectBtcm() { }
+
         private static Object get(Object manager,String name) throws Exception { return manager.getClass().getMethod(name).invoke(manager); }
         private static String address(Object device) { return device instanceof BluetoothDevice?((BluetoothDevice)device).getAddress():null; }
         private static int who(Object device,String target) {
@@ -2507,6 +2586,8 @@ public final class DanpungPendingSwitch {
     }
 
     private static final class ReflectRuntime implements Runtime {
+        ReflectRuntime() { }
+
         private static final String SERVICE = "com.daudio.app.phoneprojection.wireless.service.WirelessPhoneProjectionService";
         private static final String STATUS = "com.daudio.app.phoneprojection.wireless.info.WPPDeviceStatusInfo";
         private static final String DEVICE = "android.phoneprojection.WLDeviceInfo";

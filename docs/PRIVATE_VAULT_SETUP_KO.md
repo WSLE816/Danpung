@@ -106,7 +106,11 @@ $DANPUNG_PRIVATE/                                # 공개 저장소(Danpung) 바
 
 공개 저장소에는 순정 `/system`만 읽기 전용으로 복사하는 **`packaging/stock-extract/`** 툴킷이 포함되어 있습니다([`NEMESIS.sh`](../packaging/stock-extract/NEMESIS.sh) · [`README_KO.txt`](../packaging/stock-extract/README_KO.txt)).
 
-이 절차는 개발자가 `packaging/stock-extract/`에서 직접 조립하는 `Danpung_StockExtract_USB.zip`에만 적용됩니다. 일반 설치와 안전 모드 전환에는 [공용 안전 모드 USB](../README.md#공용-안전-모드-usb)를 참고하세요.
+아래에서 `Danpung_StockExtract_USB.zip`을 내려받거나 `packaging/stock-extract/`에서 같은 파일을 직접 조립할 수 있습니다. 일반 설치와 안전 모드 전환에는 [공용 안전 모드 USB](../README.md#공용-안전-모드-usb)를 참고하세요.
+
+**[순정 파일 전용 USB 다운로드](../artifacts/usb/Danpung_StockExtract_USB.zip)** · [공용 USB 체크섬](../artifacts/usb/SHA256SUMS) · [차종 호환성 제보](ISSUE_REPORT_KO.md)
+
+다운로드한 ZIP을 사용하면 PC 빌드는 생략할 수 있습니다. 본인 차량이거나 조사 권한을 받은 경우에만 사용하세요. 일반 문제를 제보할 때는 추출 도구가 필요 없습니다. 결과 폴더와 순정 바이너리는 이슈·메일로 보내지 마세요.
 
 ### 2.1 PC에서 순정 추출 USB 빌드 및 준비
 
@@ -150,7 +154,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -B tools/package_usb.py --stock-extract-onl
 
 ### 2.4 PC로 복사 및 지문 검증 (`vehicle_port.py check --stock`)
 
-1. USB를 PC에 연결해 `DANPUNG-STOCK/RESULT_KO.txt`와 `DANPUNG-STOCK/collected.txt`에서 실패(`FAIL`)가 `0`건인지 확인합니다.
+1. USB를 PC에 연결해 `DANPUNG-STOCK/RESULT_KO.txt`와 `DANPUNG-STOCK/collected.txt`에서 실패(`FAIL`)와 누락(`absent`) 항목을 확인합니다. **완료(일부 없음)**으로 표시되면 필수 파일의 누락 여부를 먼저 대조하세요. 완료 알림만으로 순정 파일의 일치가 확인되지는 않습니다.
    - `DANPUNG-STOCK/FIRMWARE_INFO.txt`에는 `ro.build.display.id`, `ro.build.product`, `ro.product.model`, `ro.mobis.targetdir` 등 펌웨어 식별값만 기록됩니다(VIN·MAC·시리얼 없음).
 2. `DANPUNG-STOCK/system/`을 보관소 아래 해당 모델·펌웨어의 `stock/<profile_id>/system/`에 복사합니다. 기존 기준 입력을 덮어쓰거나 서로 다른 펌웨어의 파일을 합치지 않습니다.
 3. 저장소 루트에서 실제 차종·펌웨어의 `profile.json`과 대조합니다. 아래는 아이오닉 5 V040 예시입니다. `--profile` 생략 시 아이오닉 5 V039가 기본값입니다.

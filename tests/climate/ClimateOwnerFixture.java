@@ -250,6 +250,7 @@ public final class ClimateOwnerFixture {
         volatile boolean allow;
         volatile boolean unreadyHello;
         volatile boolean hello, subscribed, requested, earlyRead, pong;
+        final java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
         final java.util.concurrent.atomic.AtomicInteger tries = new java.util.concurrent.atomic.AtomicInteger();
         int open() {
             tries.incrementAndGet();
@@ -265,6 +266,7 @@ public final class ClimateOwnerFixture {
             if (f[5] == 0x20) subscribed = true;
             if (f[5] == 0x10) {
                 requested = true;
+                if (f[12] == 0) reads.incrementAndGet();
                 if (earlyRead) {
                     earlyRead = false;
                     byte[] template = snapshot(2, 0, 0);
@@ -707,22 +709,38 @@ public final class ClimateOwnerFixture {
             // 정상 Evt 재수신 시 재게시
             wire.frames.add(Wire.snapshot(0x21, 3, 678 | (3 << 22)));
             await(() -> content(ready, pid+"\n") && content(caps, "1 "+pid+" 678 3\n"), "event caps after recovery");
+            int idleReads = wire.reads.get();
+            Thread.sleep(1150);
+            require(wire.reads.get() == idleReads && !peer.stateFresh() && ready.exists()
+                    && peer.connectedCaps() == (678 | (3 << 22)),
+                    "idle subscription retains capability without refreshing expired state");
+            wire.unreadyHello = false;
+            android.os.SystemProperties.VALUES.put("sys.danpung.accstop","1");
+            await(() -> !ready.exists() && peer.connectedCaps() < 0, "power off clears readiness");
+            require(wire.reads.get() == idleReads && !peer.stateFresh(), "parked worker requested a snapshot");
+            android.os.SystemProperties.VALUES.remove("sys.danpung.accstop");
+            await(() -> ready.exists() && content(caps, "1 "+pid+" 321 5\n"), "wake revalidates capability");
+            int beforeSession = wire.opens.get();
             VehicleState session = DanpungClimate.lanes[0].openSession();
             int generation = VsChannel.sessionGen;
             wire.allow = false;
-            wire.unreadyHello = false;
             // 연결을 끊는 프레임도 보내지 않는다. 미응답 REQ가 자체 마감으로 종료되어야 한다.
             await(() -> wire.requested && !caps.exists() && !ready.exists(), "silent daemon request timeout");
             require(DanpungClimate.state[0] == session && VsChannel.sessionGen == generation
                     && DanpungClimate.allListening(DanpungClimate.lanes), "CP session lost on DCore disconnect");
             wire.allow = true;
-            await(() -> wire.opens.get() >= 2 && content(caps, "1 "+pid+" 321 5\n"), "reconnect replay");
+            await(() -> wire.opens.get() > beforeSession && content(caps, "1 "+pid+" 321 5\n"), "reconnect replay");
             require(wire.hello && wire.subscribed && DanpungClimate.dcoreRail() && noLegacy(),
                     "legacy resource allocated in native mode");
             DanpungClimate.detach();
+            final int parkedTries = wire.tries.get();
+            Thread.sleep(800);
+            require(wire.tries.get() == parkedTries && peer.isAlive() && peer.connectedCaps() == -1,
+                    "detached worker should park and stop reconnecting");
             DanpungClimate.attach(context, dir, boot);
             require(peer == DanpungClimate.dcore,
                     "service recreation changed process owner");
+            await(() -> wire.tries.get() > parkedTries, "same owner reopens the socket on attach");
         } finally {
             peer.shutdown();
             peer.join(2000);

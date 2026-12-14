@@ -5,6 +5,52 @@ pub mod contract_generated;
 mod hash;
 pub use hash::{crc32, sha256};
 
+/// Developer recording only. One numeric AA observation per short-lived local connection.
+pub const TBT_OBSERVER: &[u8] = b"danpung.tbt.shadow.v1";
+pub const TBT_SAMPLE_BYTES: usize = 104;
+
+/// Single-shot primary turn transfer. A request is never sent until READY.
+pub const TBT_PRIMARY: &str = "danpung.tbt.primary.v1";
+pub const TBT_READY: [u8; 4] = *b"DTR1";
+pub const TBT_REQUEST: [u8; 4] = *b"DTP1";
+pub const TBT_FRAME_BYTES: usize = 40;
+
+/// Immutable, explicitly confirmed model/firmware pairs. Used by the wireless
+/// CarPlay transport and developer controls. A generic install match is not
+/// evidence that a particular vehicle is the current projection owner.
+pub fn projection_vehicle(product: &[u8], target: &[u8], onebin: &[u8]) -> bool {
+    let (prefix, v040) = if let Some(s) = product.strip_suffix(b".V039.001.260902") {
+        (s, false)
+    } else if let Some(s) = product.strip_suffix(b".V040.001.261103") {
+        (s, true)
+    } else {
+        return false;
+    };
+    let Some(head) = prefix.strip_suffix(b".KOR.0000").or_else(|| prefix.strip_suffix(b".KOR.S5W_M"))
+    else {
+        return false;
+    };
+    fn model(value: &[u8]) -> &[u8] {
+        if let Some(path) = value.strip_prefix(b"/system/onebin/") {
+            path.strip_suffix(b"/").unwrap_or(path)
+        } else {
+            value
+        }
+    }
+    let active = model(if target.is_empty() { onebin } else { target });
+    if !onebin.is_empty() && model(onebin) != active {
+        return false;
+    }
+    match head {
+        b"NEEV" | b"ECOHMC" => active == b"neev_kr",
+        b"CEEV" | b"ECOHMCSE" => !v040 && active == b"ceev_kr",
+        b"AX1" => active == b"ax1_kr",
+        b"NX4" => active == b"nx4_kr",
+        b"HYUNDAI" => matches!(active, b"ax1_kr" | b"nx4_kr"),
+        _ => false,
+    }
+}
+
 use core::{
     ptr,
     sync::atomic::{compiler_fence, Ordering},

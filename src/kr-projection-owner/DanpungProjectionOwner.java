@@ -593,6 +593,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         boolean finalizeNow=false,stopped=false,detach=false;
         int ownerDisconnect=0;
         Peer promoted=null;
+        ThemeNegEnd themeEnd=null;
         if(value!=null) {
             synchronized(value) {
                 if(value.pendingAttempt!=null&&same(addr,value.pendingAttempt.peer.address))value.pendingAttempt.earlySppSeen=false;
@@ -611,6 +612,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                             if(value.stopPeer!=null)stopped=true;
                             promoted=value.finishActiveWirelessLocked(true);
                             value.failedFinalizeOwed=false;
+                            themeEnd=value.snapshotThemeNegEndLocked();
                             finalizeNow=true;
                         }
                     }
@@ -618,8 +620,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             }
         }
         if(finalizeNow) {
-            notifyThemeClimateAllEnded(1,ownerDisconnect);
-            wirelessEndNs=ownerDisconnect==1?-1L:System.nanoTime();
+            notifyThemeClimateAllEnded(1,ownerDisconnect,value.service,themeEnd,false);
             if(stopped) {
                 value.stopLine(5,-1);
                 synchronized(value) { value.stopClearLocked(); }
@@ -801,64 +802,75 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     }
     public static void created(CarPlayService cp) {
         clearBtAttachPending();
-        try { kr.danpung.cpc.DanpungTheme.created(); } catch(Throwable error) { log("theme unavailable"); }
-        DanpungProjectionOwner value=owner(cp);if(value==null)return;
+        DanpungProjectionOwner value=owner(cp);
+        if(value==null) {
+            synchronized(THEME_LIFECYCLE) {
+                if(current!=null)return;
+                ownerlessThemeEpoch=new Object();
+                try { kr.danpung.cpc.DanpungTheme.created(); } catch(Throwable error) { log("theme unavailable"); }
+            }
+            return;
+        }
         Peer cancelled=null;boolean carried=false,rescued=false;
         ScreenSample offered=value.screenChannel==null?null:value.screenChannel.read();
         value.stopDropped();
         int createdUser=-1;
         try { createdUser=value.user(); } catch(Exception ignored) { }
         long nowNs=monoNs();
-        synchronized(value) {
-            if(value.closing)return;
-            if(value.fallback!=null) { value.fallback=null;rescued=true; }
-            if(value.carryEndLocked())carried=true;
-            else if(value.shouldRetirePreviousLocked(nowNs)) {
-                value.retirePreviousLocked(nowNs);
-            }
-            value.markOwedEndsSupersededLocked();
-            value.hudNext=null;
-            resetCallStateCache();
-            value.cancelRouteLocked();
-            value.generation++;value.createdAtNs=nowNs;value.createdSeen=true;
-            value.bindScreenLocked(offered);
-            value.nativeStarted=false;value.nativeFinalized=false;value.nativeWired=Bridge.sUsb;
-            value.connectedPosted=false;value.endPosted=false;value.failedFinalizeOwed=false;
-            value.readyPosted=false;value.status3Attempted=false;value.status3Confirmed=false;value.confirmedBindGen=-1L;
-            value.currentEndTries=0L;value.currentEndRetryArmed=false;
-            value.disconnectRequested=false;
-            value.retiredDuringGen=-1L;value.retiredDuringAtNs=0L;
-            value.ambiguousFinalizeGen=-1L;value.ambiguousRecheckTries=0L;value.ambiguousRecheckArmed=false;
-            value.pendingAmbiguousFinalizeGen=-1L;value.unattributedStatusEndGen=-1L;value.activeEndAttributed=false;
-            int pendOrigin=value.pendingOriginUser;value.pendingOriginUser=-1;
-            value.active=null;value.handshake=null;value.sessionOriginUser=-1;
-            if(value.nativeWired) {
-                value.wiredGen=value.generation;
-                value.clearWirelessReservationsLocked();
-                wirelessEndNs=-1L;
-            } else {
-                value.wiredGen=-1L;
-                value.attachCreated=true;value.attachEnded=false;value.detachSent=false;
-                if(value.pendingAttempt!=null)value.pendingAttempt.state=ATTEMPT_REVOKED;
-                value.pendingAttempt=null;value.connectRequest=null;
-                value.handshake=value.pendingHandshake;
-                if(value.handshake==null&&value.explicitConnect!=null&&value.explicitConnect.learned)
-                    value.handshake=value.explicitConnect.address;
-                if(value.explicitConnect!=null) {
-                    Peer peer=value.explicitConnect;
-                    Peer rebound=new Peer(peer.address,peer.deviceId,peer.mac,peer.name,peer.user,value.generation,peer.learned);
-                    value.explicitConnect=rebound;
-                    if(value.activeAttempt!=null)value.activeAttempt=new Attempt(value.activeAttempt.id,rebound,value.activeAttempt.createdNs,ATTEMPT_APPROVED);
-                    if(value.activeAttempt!=null)value.selectedAutoGeneration=value.generation;
-                    value.sessionOriginUser=rebound.user;
-                    if(value.blocked.containsKey(peer.key())||value.deleted.containsKey(peer.address))cancelled=rebound;
-                } else if(pendOrigin>=0) {
-                    value.sessionOriginUser=pendOrigin;
-                } else if(createdUser>=0) {
-                    value.sessionOriginUser=createdUser;
+        synchronized(THEME_LIFECYCLE) {
+            synchronized(value) {
+                if(value.closing||current!=value)return;
+                value.themeEpoch=new Object();
+                if(value.fallback!=null) { value.fallback=null;rescued=true; }
+                if(value.carryEndLocked())carried=true;
+                else if(value.shouldRetirePreviousLocked(nowNs)) {
+                    value.retirePreviousLocked(nowNs);
                 }
-                value.pendingHandshake=null;
+                value.markOwedEndsSupersededLocked();
+                value.hudNext=null;
+                resetCallStateCache();
+                value.cancelRouteLocked();
+                value.generation++;value.createdAtNs=nowNs;value.createdSeen=true;
+                value.bindScreenLocked(offered);
+                value.nativeStarted=false;value.nativeFinalized=false;value.nativeWired=Bridge.sUsb;
+                value.connectedPosted=false;value.endPosted=false;value.failedFinalizeOwed=false;
+                value.readyPosted=false;value.status3Attempted=false;value.status3Confirmed=false;value.confirmedBindGen=-1L;
+                value.currentEndTries=0L;value.currentEndRetryArmed=false;
+                value.disconnectRequested=false;
+                value.retiredDuringGen=-1L;value.retiredDuringAtNs=0L;
+                value.ambiguousFinalizeGen=-1L;value.ambiguousRecheckTries=0L;value.ambiguousRecheckArmed=false;
+                value.pendingAmbiguousFinalizeGen=-1L;value.unattributedStatusEndGen=-1L;value.activeEndAttributed=false;
+                int pendOrigin=value.pendingOriginUser;value.pendingOriginUser=-1;
+                value.active=null;value.handshake=null;value.sessionOriginUser=-1;
+                if(value.nativeWired) {
+                    value.wiredGen=value.generation;
+                    value.clearWirelessReservationsLocked();
+                    wirelessEndNs=-1L;
+                } else {
+                    value.wiredGen=-1L;
+                    value.attachCreated=true;value.attachEnded=false;value.detachSent=false;
+                    if(value.pendingAttempt!=null)value.pendingAttempt.state=ATTEMPT_REVOKED;
+                    value.pendingAttempt=null;value.connectRequest=null;
+                    value.handshake=value.pendingHandshake;
+                    if(value.handshake==null&&value.explicitConnect!=null&&value.explicitConnect.learned)
+                        value.handshake=value.explicitConnect.address;
+                    if(value.explicitConnect!=null) {
+                        Peer peer=value.explicitConnect;
+                        Peer rebound=new Peer(peer.address,peer.deviceId,peer.mac,peer.name,peer.user,value.generation,peer.learned);
+                        value.explicitConnect=rebound;
+                        if(value.activeAttempt!=null)value.activeAttempt=new Attempt(value.activeAttempt.id,rebound,value.activeAttempt.createdNs,ATTEMPT_APPROVED);
+                        if(value.activeAttempt!=null)value.selectedAutoGeneration=value.generation;
+                        value.sessionOriginUser=rebound.user;
+                        if(value.blocked.containsKey(peer.key())||value.deleted.containsKey(peer.address))cancelled=rebound;
+                    } else if(pendOrigin>=0) {
+                        value.sessionOriginUser=pendOrigin;
+                    } else if(createdUser>=0) {
+                        value.sessionOriginUser=createdUser;
+                    }
+                    value.pendingHandshake=null;
+                }
             }
+            try { kr.danpung.cpc.DanpungTheme.created(); } catch(Throwable error) { log("theme unavailable"); }
         }
         if(carried)log("r4 previous session end carried into new native epoch");
         if(rescued)log("cp fallback session created");
@@ -1111,31 +1123,43 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         } catch(Exception error) { hold(input,"details unavailable"); }
     }
     public static void started(CarPlayService cp,int transport) {
-        try { kr.danpung.cpc.DanpungTheme.started(transport); } catch(Throwable error) { log("theme unavailable"); }
-
-        if(transport!=1)wirelessEndNs=-1L;
-        DanpungProjectionOwner value=owner(cp);if(value==null)return;
-        boolean checkUnsolicited=false,dropStop=false;long token=0L;long startedGen=0L;
-        synchronized(value) {
-            if(value.closing)return;
-            startedGen=value.generation;
-            if(transport==1) {
-                value.cancelWiredClearRetryLocked();
-                value.nativeWired=false;value.wiredGen=-1L;value.nativeStarted=true;value.nativeFinalized=false;
-                value.ambiguousFinalizeGen=-1L;value.ambiguousRecheckTries=0L;value.ambiguousRecheckArmed=false;
-                value.pendingAmbiguousFinalizeGen=-1L;value.unattributedStatusEndGen=-1L;value.activeEndAttributed=false;
-                value.startedAt=System.nanoTime();
-                if(value.explicitConnect==null&&!value.connectedPosted&&!value.disconnectRequested) {
-                    checkUnsolicited=true;token=value.generation;
-                }
-            } else {
-                if (value.subscription != null || value.requestedSubscription != null) value.cancelRouteLocked();
-                value.nativeWired=true;value.wiredGen=value.generation;value.nativeStarted=false;value.active=null;
-                value.clearWirelessReservationsLocked();
-                dropStop=value.stopPeer!=null;
+        DanpungProjectionOwner value=owner(cp);
+        if(value==null) {
+            synchronized(THEME_LIFECYCLE) {
+                if(current!=null)return;
+                ownerlessThemeEpoch=new Object();
+                if(transport!=1)wirelessEndNs=-1L;
+                try { kr.danpung.cpc.DanpungTheme.started(transport); } catch(Throwable error) { log("theme unavailable"); }
             }
+            return;
         }
-        if(transport==1)emitThemeNeg(cp,startedGen);
+        boolean checkUnsolicited=false,dropStop=false;long token=0L;long startedGen=0L;int startedProfile=0;
+        synchronized(THEME_LIFECYCLE) {
+            synchronized(value) {
+                if(value.closing||current!=value)return;
+                value.themeEpoch=new Object();
+                startedGen=value.generation;
+                if(transport==1) {
+                    startedProfile=THEME_NEG_PROF.start(startedGen,mapDiagProfile());
+                    value.cancelWiredClearRetryLocked();
+                    value.nativeWired=false;value.wiredGen=-1L;value.nativeStarted=true;value.nativeFinalized=false;
+                    value.ambiguousFinalizeGen=-1L;value.ambiguousRecheckTries=0L;value.ambiguousRecheckArmed=false;
+                    value.pendingAmbiguousFinalizeGen=-1L;value.unattributedStatusEndGen=-1L;value.activeEndAttributed=false;
+                    value.startedAt=System.nanoTime();
+                    if(value.explicitConnect==null&&!value.connectedPosted&&!value.disconnectRequested) {
+                        checkUnsolicited=true;token=value.generation;
+                    }
+                } else {
+                    wirelessEndNs=-1L;
+                    if (value.subscription != null || value.requestedSubscription != null) value.cancelRouteLocked();
+                    value.nativeWired=true;value.wiredGen=value.generation;value.nativeStarted=false;value.active=null;
+                    value.clearWirelessReservationsLocked();
+                    dropStop=value.stopPeer!=null;
+                }
+            }
+            try { kr.danpung.cpc.DanpungTheme.started(transport); } catch(Throwable error) { log("theme unavailable"); }
+        }
+        if(transport==1)emitThemeNeg(cp,startedGen,startedProfile);
         if(dropStop)value.stopDropped();
         if(checkUnsolicited&&isAaProjectionActive()) {
             boolean abort=false,fresh=false;
@@ -1171,26 +1195,49 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         try { Class.forName("kr.danpung.cpc.DanpungTheme").getMethod("noteSessionFailed").invoke(null); }
         catch(Throwable unavailable) { }
     }
-    static void notifyThemeClimateAllEnded(int transport,int ownerDisconnect) {
-        if(transport==1) {
-            DanpungProjectionOwner cur=current;
-            long gen=0L;
-            if(cur!=null)synchronized(cur) { gen=cur.generation; }
-            emitThemeNeg(cur!=null?cur.service:null,gen);
-        }
-        clearInitialNightMode();
-        resetCallStateCache();
-        AutoCarPlay.nativeEnded(transport,ownerDisconnect);
-        try {
-            // DanpungTheme caps openSessions at 2. Drain any overlap hold cleanly
-            // once Owner confirms no live CarPlay session remains.
-            boolean finished=kr.danpung.cpc.DanpungTheme.finishCurrent(transport,ownerDisconnect);
-            if(!finished) {
-                kr.danpung.cpc.DanpungTheme.finishCurrent(transport,ownerDisconnect);
+    // Serialize theme creation/start with the final drain, including the second overlap
+    // decrement and the climate close. Take this lock before the owner monitor, never in
+    // the reverse order. No owner monitor is held across theme or climate callbacks.
+    static final Object THEME_LIFECYCLE=new Object();
+    volatile Object themeEpoch=new Object();
+    static volatile Object ownerlessThemeEpoch=new Object();
+
+    static boolean themeEndCurrent(ThemeNegEnd end) {
+        DanpungProjectionOwner value=current;
+        return value==end.owner&&(value==null?ownerlessThemeEpoch:value.themeEpoch)==end.epoch;
+    }
+    static void notifyThemeClimateAllEnded(int transport,int ownerDisconnect,Object service,ThemeNegEnd themeEnd,boolean failed) {
+        // Even without an attached owner the theme worker can receive a new create/start
+        // while the previous end is waiting for diagnostics or the appearance lock.
+        if(themeEnd==null) {
+            synchronized(THEME_LIFECYCLE) {
+                if(current!=null)return;
+                themeEnd=new ThemeNegEnd(null,0L,mapDiagProfile());
+                if(failed)noteThemeSessionFailed();
             }
-        } catch(Throwable error) { log("theme unavailable"); }
-        try { kr.danpung.cpc.DanpungClimate.finalized(transport); }
-        catch(Throwable error) { log("climate unavailable"); }
+        }
+        // Both diagnostics and the appearance lock can stall. Retain the retiring
+        // generation's log even if a newer session starts before we reach the drain.
+        clearInitialNightModeForEnd(themeEnd);
+        if(transport==1)emitThemeNeg(service,themeEnd.generation,themeEnd.profile);
+        if(!themeEndCurrent(themeEnd))return;
+        // Query the foreground and audio services without holding the lifecycle lock.
+        ResumeIntent ended=transport==1||transport==2 ? AutoCarPlay.captureEnding(themeEnd) : null;
+        synchronized(THEME_LIFECYCLE) {
+            if(!themeEndCurrent(themeEnd))return;
+            resetCallStateCache();
+            AutoCarPlay.commitNativeEnd(ownerDisconnect,ended);
+            try {
+                // Once the last generation is confirmed, drain both possible overlap holds.
+                if(!kr.danpung.cpc.DanpungTheme.finishCurrent(transport,ownerDisconnect)) {
+                    kr.danpung.cpc.DanpungTheme.finishCurrent(transport,ownerDisconnect);
+                }
+            } catch(Throwable error) { log("theme unavailable"); }
+            try { kr.danpung.cpc.DanpungClimate.finalized(transport); }
+            catch(Throwable error) { log("climate unavailable"); }
+            if(transport==1)wirelessEndNs=ownerDisconnect==1?-1L:System.nanoTime();
+            if(failed)clearBridgeOnSessionFailed();
+        }
     }
     int dipoConnectStatusSafe() {
         try {
@@ -1271,11 +1318,9 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         return promoted;
     }
     public static void sessionFailed(CarPlayService cp) {
-        noteThemeSessionFailed();
         DanpungProjectionOwner value=owner(cp);
         if(value==null) {
-            notifyThemeClimateAllEnded(2,-1);
-            clearBridgeOnSessionFailed();
+            notifyThemeClimateAllEnded(2,-1,cp,null,true);
             return;
         }
         long nowNs=monoNs();
@@ -1283,7 +1328,10 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         int ownerDisconnect=0;
         boolean activeWired=false,stopped=false,detach=false;
         Peer promoted=null;
+        ThemeNegEnd themeEnd=null;
+        Object failedEpoch=value.themeEpoch;
         synchronized(value) {
+            if(current!=value||value.themeEpoch!=failedEpoch)return;
             if(value.closing) {
                 value.finals+=1L;value.held=null;
                 action=0;
@@ -1341,10 +1389,16 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     }
                 }
             }
+            if(action==3||activeWired)themeEnd=value.snapshotThemeNegEndLocked();
+        }
+        // The diagnostic callback may wait for CpLayoutDiag. It must not delay
+        // attribution of the failure until a later session owns the service.
+        synchronized(THEME_LIFECYCLE) {
+            if(current==value&&value.themeEpoch==failedEpoch)noteThemeSessionFailed();
         }
         if(action==0)return;
         if(action==1) {
-            if(activeWired)notifyThemeClimateAllEnded(0,-1);
+            if(activeWired)notifyThemeClimateAllEnded(0,-1,cp,themeEnd,false);
             return;
         }
         if(action==4) {
@@ -1360,9 +1414,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             value.post(0,null);
             return;
         }
-        notifyThemeClimateAllEnded(1,ownerDisconnect);
-        wirelessEndNs=ownerDisconnect==1?-1L:System.nanoTime();
-        clearBridgeOnSessionFailed();
+        notifyThemeClimateAllEnded(1,ownerDisconnect,value.service,themeEnd,true);
         if(stopped) {
             value.stopLine(5,-1);
             synchronized(value) { value.stopClearLocked(); }
@@ -1372,14 +1424,17 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         if(promoted!=null&&!value.postFor(promoted.generation,1,promoted))value.revokePendingByPeer(promoted);
     }
     void recheckAmbiguousFinalize(long token,boolean fromTimer) {
+        Object checkedEpoch;
         synchronized(this) {
             if(!validLocked(token)||ambiguousFinalizeGen!=generation||nativeFinalized||nativeWired)return;
+            checkedEpoch=themeEpoch;
         }
         int connStatus=dipoConnectStatusSafe();
         Peer promoted=null;boolean finalizedNow=false,scheduleNext=false,stopped=false,detach=false;
         int ownerDisconnect=0;
+        ThemeNegEnd themeEnd=null;
         synchronized(this) {
-            if(!validLocked(token)||ambiguousFinalizeGen!=generation||nativeFinalized||nativeWired)return;
+            if(themeEpoch!=checkedEpoch||!validLocked(token)||ambiguousFinalizeGen!=generation||nativeFinalized||nativeWired)return;
             if(fromTimer)ambiguousRecheckArmed=false;
             boolean bAttributed=isActiveEndAttributedLocked();
             if(connStatus==DIPO_CONN_ACTIVATED&&!bAttributed) {
@@ -1397,6 +1452,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 if(stopPeer!=null)stopped=true;
                 promoted=finishActiveWirelessLocked(true);
                 failedFinalizeOwed=false;
+                themeEnd=snapshotThemeNegEndLocked();
                 finalizedNow=true;
             } else {
                 // Unknown (<0/null/exception), intermediate (1,2,3), or unattributed +0x30 write: preserve B.
@@ -1423,8 +1479,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             }
         }
         if(!finalizedNow)return;
-        notifyThemeClimateAllEnded(1,ownerDisconnect);
-        wirelessEndNs=ownerDisconnect==1?-1L:System.nanoTime();
+        notifyThemeClimateAllEnded(1,ownerDisconnect,service,themeEnd,false);
         if(stopped) {
             stopLine(5,-1);
             synchronized(this) { stopClearLocked(); }
@@ -1436,18 +1491,27 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     public static void finalized(CarPlayService cp,int transport) {
         DanpungProjectionOwner value=owner(cp);
         if(value==null) {
-            notifyThemeClimateAllEnded(transport,-1);
-            if(transport==1)wirelessEndNs=System.nanoTime();
+            notifyThemeClimateAllEnded(transport,-1,cp,null,false);
             return;
         }
         if(transport!=1) {
-            boolean activeWired;
+            ThemeNegEnd wiredEnd;
             synchronized(value) {
-                activeWired=value.finalizeWiredLocked();
-                if (activeWired) value.cancelWiredClearRetryLocked();
+                if(!value.finalizeWiredLocked())return;
+                value.cancelWiredClearRetryLocked();
+                wiredEnd=value.snapshotThemeNegEndLocked();
             }
-            if(activeWired)notifyThemeClimateAllEnded(transport,-1);
+            notifyThemeClimateAllEnded(transport,-1,cp,wiredEnd,false);
             return;
+        }
+        // A status IPC can finish after the next created/started. At that point
+        // the callback may only retire a slot that already existed at entry.
+        long queriedGen;
+        Object queriedEpoch;
+        synchronized(value) {
+            if(current!=value)return;
+            queriedGen=value.generation;
+            queriedEpoch=value.themeEpoch;
         }
         int connStatus=value.dipoConnectStatusSafe();
         boolean confirmedEnded=isDipoEnded(connStatus);
@@ -1457,12 +1521,16 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         int ownerDisconnect=-1;
         boolean unlocked=false,stopped=false,detach=false,alreadyFinal=false,drainFailedCleanup=false,owedCleanup=false;
         Peer promoted=null;
+        ThemeNegEnd themeEnd=null;
         synchronized(value) {
             if(value.closing) {
                 value.finals+=1L;value.held=null;
                 action=0;
             } else {
+                if(current!=value)return;
+                boolean superseded=queriedGen!=value.generation||queriedEpoch!=value.themeEpoch;
                 SessionSlot retired=value.pickRetiringLocked(1);
+                if(superseded&&(retired==null||retired.generation>queriedGen))return;
                 boolean activeExplicitStop=!value.nativeFinalized&&(value.disconnectRequested||value.stopPeer!=null||value.cancelTarget!=null);
                 boolean recentRetired=false;
                 if(value.retiredDuringGen==value.generation) {
@@ -1476,7 +1544,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                         safeConfirmedEnded=false;
                     }
                 }
-                if(retired!=null&&(!activeExplicitStop||retired.disconnectRequested)) {
+                if(retired!=null&&(superseded||!activeExplicitStop||retired.disconnectRequested)) {
                     ownerDisconnect=retired.disconnectRequested?1:0;
                     value.retireSlotLocked(retired);
                     value.retiredDuringGen=value.generation;
@@ -1484,6 +1552,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     if(value.failedFinalizeOwed&&value.nativeFinalized&&!value.hasRetiringWirelessLocked()) {
                         value.failedFinalizeOwed=false;
                         drainFailedCleanup=true;
+                        themeEnd=value.snapshotThemeNegEndLocked();
                         if(value.deferredAttempt!=null&&value.promoteDeferredLocked())promoted=value.connectRequest;
                     }
                     action=1;
@@ -1527,6 +1596,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     value.sessionOriginUser=-1;value.pendingOriginUser=-1;
                     value.handshake=null;value.pendingHandshake=null;value.cancelTarget=null;
                     value.queueToken=new Object();
+                    themeEnd=value.snapshotThemeNegEndLocked();
                     action=3;
                 }
             }
@@ -1534,9 +1604,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         if(action==0)return;
         if(action==1) {
             if(drainFailedCleanup) {
-                notifyThemeClimateAllEnded(1,ownerDisconnect);
-                wirelessEndNs=ownerDisconnect==1?-1L:System.nanoTime();
-                clearBridgeOnSessionFailed();
+                notifyThemeClimateAllEnded(1,ownerDisconnect,value.service,themeEnd,true);
                 value.post(0,null);
                 if(promoted!=null&&!value.postFor(promoted.generation,1,promoted))value.revokePendingByPeer(promoted);
                 return;
@@ -1556,12 +1624,10 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             }
             return;
         }
-        clearInitialNightMode();
         if(!alreadyFinal||owedCleanup) {
-            notifyThemeClimateAllEnded(1,ownerDisconnect);
-            // after it or never (a session that never started may still reach stock's g(true)).
-            wirelessEndNs=ownerDisconnect==1?-1L:System.nanoTime();
-            if(owedCleanup)clearBridgeOnSessionFailed();
+            notifyThemeClimateAllEnded(1,ownerDisconnect,value.service,themeEnd,owedCleanup);
+        } else {
+            clearInitialNightModeForEnd(themeEnd);
         }
         if(unlocked)log("cp explicit session ended unpublished; explicit lock released");
         if(stopped) {
@@ -1606,6 +1672,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             boolean finalizeNow=false,stopped=false,detach=false;
             int ownerDisconnect=0;
             Peer promoted=null;
+            ThemeNegEnd themeEnd=null;
             synchronized(value) {
                 if(value.closing)return;
                 if(event==1L)value.controllers.put(key,Boolean.TRUE);
@@ -1625,6 +1692,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                             if(value.stopPeer!=null)stopped=true;
                             promoted=value.finishActiveWirelessLocked(true);
                             value.failedFinalizeOwed=false;
+                            themeEnd=value.snapshotThemeNegEndLocked();
                             finalizeNow=true;
                         }
                     }
@@ -1634,8 +1702,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 }
             }
             if(finalizeNow) {
-                notifyThemeClimateAllEnded(1,ownerDisconnect);
-                wirelessEndNs=ownerDisconnect==1?-1L:System.nanoTime();
+                notifyThemeClimateAllEnded(1,ownerDisconnect,value.service,themeEnd,false);
                 if(stopped) {
                     value.stopLine(5,-1);
                     synchronized(value) { value.stopClearLocked(); }
@@ -1766,6 +1833,9 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     }
 
     private static final class CallEntry {
+        // 타입은 private으로 유지하고 Java 7 대상 빌드의 생성자 접근용 합성 클래스를 피한다.
+        CallEntry() { }
+
         String remoteId = "";
         String callerName = "";
         int status = -1;
@@ -4520,6 +4590,11 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             initialNightModePreArmed=null;
         }
     }
+    static void clearInitialNightModeForEnd(ThemeNegEnd end) {
+        synchronized(APPEARANCE_LOCK) {
+            if(themeEndCurrent(end))clearInitialNightMode();
+        }
+    }
     static void clearInitialNightModePreArmed(Object dipoService) {
         if(dipoService==null)return;
         synchronized(APPEARANCE_LOCK) {
@@ -4596,6 +4671,80 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     static final String PROP_APPEARANCE="persist.danpung.cp.appearance";
     static final String PROP_APPEARANCE_SET="sys.danpung.cpappear.set";
     static final String PROP_APPEARANCE_DIAG="sys.danpung.cpappear";
+    /** Private comparison profile (kr.danpung.cpc.CpAppearance.MAP_DIAG_PROP). */
+    static final String PROP_MAP_DIAG="sys.danpung.cpmap.diag";
+    static java.lang.reflect.Method uiSyncKickMethod,nightSignalMethod,mapDiagMethod;
+    /** After a day/night push the native session resolver holds the new value: wake the 7135 center DDP sender now
+     * instead of waiting for its poll or the phone's next packet. Missing bridge classes are a no-op. */
+    static void kickUiSync() {
+        try {
+            java.lang.reflect.Method signal=nightSignalMethod;
+            if(signal==null) {
+                signal=Class.forName("kr.danpung.cpc.CpAppearance").getMethod("usesNightSignal");
+                nightSignalMethod=signal;
+            }
+            if(Boolean.TRUE.equals(signal.invoke(null)))return;
+            java.lang.reflect.Method m=uiSyncKickMethod;
+            if(m==null) {
+                m=Class.forName("kr.danpung.dnative.DCarPlayBridge").getMethod("uiSyncKick");
+                uiSyncKickMethod=m;
+            }
+            m.invoke(null);
+        } catch(Throwable unavailable) { }
+    }
+    /** cptheme_neg prof= uses the DCP2 selector. Profiles 5 and 6 span all three modes. */
+    static int mapDiagProfile() {
+        String v=sysProp(PROP_MAP_DIAG).trim();
+        try {
+            java.lang.reflect.Method m=mapDiagMethod;
+            if(m==null) {
+                m=Class.forName("kr.danpung.cpc.CpAppearance").getMethod("mapDiagProfile",String.class,String.class);
+                mapDiagMethod=m;
+            }
+            Object profile=m.invoke(null,v,sysProp(PROP_APPEARANCE_SET));
+            if(profile instanceof Integer)return ((Integer)profile).intValue();
+        } catch(Throwable unavailable) { }
+        // Legacy installations and stand-alone owners have no climate policy helper.
+        if("r".equals(v))return 1;
+        if("m0".equals(v))return 2;
+        if("m2".equals(v))return 3;
+        if("da".equals(v))return 4;
+        return 0;
+    }
+    /** cptheme_neg prof= records the Java setting at onSessionStarted. The applied S2 profile is
+     * cpinfo_appear prof=, latched separately by libDCarPlay.so. The end record reports the same
+     * Java value for its own generation even if sys.danpung.cpmap.diag changed in the meantime. */
+    static final class ThemeNegProf {
+        private long gen=-1L;
+        private int prof;
+        synchronized int start(long sessGen,int current) {
+            if(sessGen==0L)return current;
+            gen=sessGen;
+            prof=current;
+            return current;
+        }
+        synchronized int of(long sessGen,int current) {
+            if(sessGen!=0L&&sessGen==gen)return prof;
+            return current;
+        }
+    }
+    static final ThemeNegProf THEME_NEG_PROF=new ThemeNegProf();
+    static final class ThemeNegEnd {
+        final long generation;
+        final int profile;
+        final DanpungProjectionOwner owner;
+        final Object epoch;
+        ThemeNegEnd(DanpungProjectionOwner owner,long generation,int profile) {
+            this.owner=owner;
+            this.epoch=owner==null?ownerlessThemeEpoch:owner.themeEpoch;
+            this.generation=generation;
+            this.profile=profile;
+        }
+    }
+    /** Capture under the owner monitor, before a new session can replace the profile latch. */
+    ThemeNegEnd snapshotThemeNegEndLocked() {
+        return new ThemeNegEnd(this,generation,THEME_NEG_PROF.of(generation,mapDiagProfile()));
+    }
     static final long APPEARANCE_POLL_MS=1000L;
     /** The declared type of DipoService's night-mode sender (fH on V039, fI on V040). */
     static final String NIGHT_SENDER="com.daudio.app.dipo.e.b";
@@ -4772,6 +4921,9 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         }
     }
     static void emitThemeNeg(Object svcObj,long sessGen) {
+        emitThemeNeg(svcObj,sessGen,THEME_NEG_PROF.of(sessGen,mapDiagProfile()));
+    }
+    static void emitThemeNeg(Object svcObj,long sessGen,int profile) {
         try {
             java.io.File dir=testThemeFilesDir;
             if(dir==null&&svcObj instanceof Context) {
@@ -4814,12 +4966,13 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 if(new java.io.File(dir,"danpung-theme.latch").isFile())reqTags|=128;
             }
             Log.i(TAG,"cptheme_neg v=1 seq="+nextCpThemeNegSeq()
+                    +" prof="+profile
                     +" sess="+clamp(sessGen,0L,99999999L)
                     +" gate="+gate+" rx4300="+rx4300+" req_tags="+reqTags
                     +" tx4301="+tx4301+" asset="+asset+" setup_of="+setupOf+" setup_en="+setupEn);
         } catch(Throwable ignored) { }
     }
-    /** True when kr.danpung.cpc.CpAppearance reports an active S1/S2 session where auto follows the car. */
+    /** Automatic day/night in S1/S2 or in a bound signal-only S0 session. */
     static boolean appearanceManagesAuto() {
         try {
             java.lang.reflect.Method m=appearanceManagesAutoMethod;
@@ -4833,7 +4986,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         return false;
     }
 
-    /** {policy, effective night, setting} from kr.danpung.cpc.CpAppearance.resolve by name; null when unavailable. */
+    /** {policy, effective night, setting, test phase} from CpAppearance, with the older three fields accepted. */
     static int[] appearance(int carNight,String policyRaw,String overrideRaw) {
         try {
             java.lang.reflect.Method m=appearanceResolve;
@@ -4842,9 +4995,12 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 appearanceResolve=m;
             }
             Object r=m.invoke(null,Integer.valueOf(carNight),policyRaw,overrideRaw);
-            if(r instanceof int[]&&((int[])r).length==3)return (int[])r;
+            if(r instanceof int[]&&(((int[])r).length==3||((int[])r).length==4))return (int[])r;
         } catch(Throwable unavailable) { }
         return null;
+    }
+    static int testPhase(int[] resolved) {
+        return resolved!=null&&resolved.length==4?resolved[3]:-1;
     }
     /** Runs in DipoService.setNightMode(Z) and its static twin before stock's duplicate check: the car's value becomes
      * the cp_appearance one (light day, dark night, auto the car's). Any failure keeps the car's value, wired included. */
@@ -4875,10 +5031,9 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 }
             }
             int[] r=appearance(car,sysProp(PROP_APPEARANCE),sysProp(PROP_APPEARANCE_SET));
-            // Auto in a climate session (S1/S2) tracks the car's day/night under SETTING_USER (1): a real day/night
-            // change (onDimChanged) republishes the record for all targets. Only a change queues, so re-entry never loops.
+            // An actual day/night edge republishes the source bit. Only a change queues, so re-entry never loops.
             boolean queued=false;
-            if(changed&&r!=null&&r[0]==0&&appearanceManagesAuto()) {
+            if(changed&&r!=null&&r[0]==0&&testPhase(r)<0&&appearanceManagesAuto()) {
                 queueAutoAppearancePush(dipoService);
                 queued=true;
             }
@@ -4946,6 +5101,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     static final class AppearanceWatch extends Thread {
         final java.lang.ref.WeakReference<Object> service;
         String policyRaw,overrideRaw;
+        int lastResolved=-1,lastTest=-1;
         boolean pushQueued,initialPushNeeded;
         AppearanceWatch(Object svc,String policyRaw,String overrideRaw) {
             super("danpung-cpappear");
@@ -4989,8 +5145,10 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 }
                 int[] r=appearance(car,policy,override);
                 if(r!=null) {
+                    lastResolved=r[1];
+                    lastTest=testPhase(r);
                     boolean queued=false;
-                    // Pinned light/dark, a bench override, or auto managed in S1/S2 (with SETTING_USER=1).
+                    // Explicit day/night, a bench override, or managed auto (including signal-only S0).
                     if(r[1]>=0&&(r[0]!=0||appearanceManagesAuto()||(override!=null&&!override.isEmpty()))) {
                         synchronized(APPEARANCE_LOCK) {
                             if(!appearanceLive(this))return;
@@ -5014,11 +5172,42 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             } finally { appearanceWatchExited(this); }
         }
         boolean poll() {
+            if("1".equals(sysProp("sys.danpung.accstop")))return false;
             String p=sysProp(PROP_APPEARANCE),o=sysProp(PROP_APPEARANCE_SET);
+            int raw,previousPhase;
+            long seq;
+            boolean selectionChanged;
+            synchronized(APPEARANCE_LOCK) {
+                Object svc=service.get();
+                if(!appearanceLive(this)||svc==null)return false;
+                raw=cpCarNightService!=null&&cpCarNightService.get()==svc?cpCarNight:-1;
+                seq=cpCarNightSeq;
+                previousPhase=lastTest;
+                selectionChanged=!p.equals(policyRaw)||!o.equals(overrideRaw);
+            }
+            // A scheduled correction or the shared ten-second phase can change without a dim callback.
+            // Test phase is resolved even when the car is in day mode, missing, or the saved choice is fixed.
+            int[] resolved=appearanceManagesAuto()||previousPhase>=0?appearance(raw,p,o):null;
+            int phase=testPhase(resolved);
+            // Keep the OEM night callback from racing the theme worker's next refresh.
+            // No extra polling and no binder/file work on the main thread or under the lock.
+            if(phase!=previousPhase||(phase<0&&selectionChanged)) {
+                try {
+                    Class.forName("kr.danpung.cpc.CarPlayPolicy").getMethod("refreshAppearance").invoke(null);
+                } catch(Throwable unavailable) { /* continue with the OEM sender */ }
+            }
             synchronized(APPEARANCE_LOCK) {
                 if(!appearanceLive(this)||service.get()==null)return false;
-                if(!initialPushNeeded&&p.equals(policyRaw)&&o.equals(overrideRaw))return false;
+                boolean changed=phase!=lastTest||(phase<0&&raw==1&&seq==cpCarNightSeq
+                        &&resolved!=null&&resolved[0]==0&&lastResolved>=0&&lastResolved!=resolved[1]);
+                if(!initialPushNeeded&&!changed&&(phase>=0||(p.equals(policyRaw)&&o.equals(overrideRaw)))) {
+                    if(resolved!=null&&seq==cpCarNightSeq)lastResolved=resolved[1];
+                    policyRaw=p;overrideRaw=o;
+                    return false;
+                }
                 if(!queuePushLocked())return false;
+                lastTest=phase;
+                if(resolved!=null&&seq==cpCarNightSeq)lastResolved=resolved[1];
                 policyRaw=p;overrideRaw=o;
                 return true;
             }
@@ -5121,6 +5310,15 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                             if(raced)continue;
                         } else if(pushSenderNightMode(svc,r[1]==1)) { countAppearancePush(); sent=true; }
                     }
+                    synchronized(APPEARANCE_LOCK) {
+                        if(!appearanceLive(watch))return;
+                        // Delivery resolves again after the main-thread queue. Keep a failed test send pending
+                        // for the next poll without replacing a genuine car sample with a generated phase.
+                        if(!watch.pushQueued) {
+                            watch.lastTest=testPhase(r);
+                            if(watch.lastTest>=0&&!sent)watch.initialPushNeeded=true;
+                        }
+                    }
                     if(sent)emitCpDim(3,dim,illum,car,r[0],r[2],r[1],0);
                     else emitCpDim(3,dim,illum,car,r[0],r[2],r[1],1);
                     appearanceDiag(r[0],car,r[1],r[2]);
@@ -5158,6 +5356,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         if(expectedSeq!=Long.MIN_VALUE)pushExpectedCarNightSeq.set(Long.valueOf(expectedSeq));
         try {
             set.invoke(svc,Boolean.valueOf(car));
+            kickUiSync();
             return 1;
         } catch(Throwable failed) {
             consumeInitialNightMode(svc);
@@ -5182,6 +5381,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             }
             if(sender==null)return false;
             sender.getClass().getMethod("setNightMode",Boolean.TYPE).invoke(sender,Boolean.valueOf(night));
+            kickUiSync();
             return true;
         } catch(Throwable unavailable) { return false; }
     }
@@ -5808,8 +6008,12 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         // DiPO may clear its screen/music state before Owner confirms that the last wireless
         // session ended. Save at the earlier callback, but only arm recovery on an attributed end.
         static ResumeIntent captureEnding() {
+            return captureEnding(null);
+        }
+        static ResumeIntent captureEnding(ThemeNegEnd expected) {
             Object svc; String peer; long generation;
             synchronized(AutoCarPlay.class) {
+                if(expected!=null&&!themeEndCurrent(expected))return null;
                 if(liveService==null||liveTransport!=1)return null;
                 if(snapshot!=null)return snapshot;
                 svc=liveService;peer=livePeer;generation=cpSessionGen;
@@ -5818,6 +6022,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             ResumeIntent observed=new ResumeIntent(peer,DIPO_ACTIVITY.equals(o.foregroundActivity(svc)),
                     o.isMusicPlaying(svc)&&o.getMainAudio(svc)==1&&o.vehicleAudioMode(svc)==115);
             synchronized(AutoCarPlay.class) {
+                if(expected!=null&&!themeEndCurrent(expected))return null;
                 if(svc!=liveService||generation!=cpSessionGen)return null;
                 if(snapshot==null)snapshot=observed;
                 return snapshot;
@@ -5842,7 +6047,9 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         }
         static void nativeEnded(int transport,int requested) {
             if(transport!=1&&transport!=2)return;
-            ResumeIntent ended=captureEnding();
+            commitNativeEnd(requested,captureEnding());
+        }
+        static void commitNativeEnd(int requested,ResumeIntent ended) {
             synchronized(AutoCarPlay.class) {
                 if(ended==null||snapshot!=ended)return;
                 pendingResume=requested==1?null:ended;

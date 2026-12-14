@@ -17,7 +17,7 @@ public final class DanpungCcProto {
             TEMPERATURE_DISPLAY_UNITS = 289408270, IGNITION_STATE = 289408009;
     public static final int UNIT_CELSIUS = 48, UNIT_FAHRENHEIT = 49;
     public static final int IGNITION_UNDEFINED = 0, IGNITION_ON = 4, IGNITION_START = 5;
-    public static final int PAIR_POWER = 14, PAIR_UNITS = 18, PAIR_IGNITION = 19;
+    public static final int PAIR_FAN = 2, PAIR_AUTO = 5, PAIR_POWER = 14, PAIR_UNITS = 18, PAIR_IGNITION = 19;
     // Work queue levels are nonnegative; 4..6 represent cooling 1..3. At the wire boundary those are -1..-3.
     private static final int MAX_SEAT_LEVEL = 3;
     public static final int AREA_GLOBAL = 0, AREA_WINDOW = 2, AREA_SEAT = 3;
@@ -54,40 +54,42 @@ public final class DanpungCcProto {
             {12, SEAT_HEAT, AREA_SEAT, 4, TYPE_INT, 1, 0, 3, SIDE_PASSENGER},
             {13, STEERING_WHEEL_HEAT, AREA_GLOBAL, 0, TYPE_INT, 1, 0, 1, SIDE_DRIVER}};
     /** every pair enabled */
-    public static final int ALL = (1 << 18) - 1;
+    public static final int ALL = 0x3ffff;
     /** NEEV.KOR LO 16.5 .. HI 27.5 C in 0.5 C steps and 61 .. 83 F in 1 F steps: 22 steps each */
     private static final int[] TEMPERATURE_CONFIG = {165, 275, 5, 610, 830, 10};
     /** Flat compiled layout spec header slots (no inner class to preserve GPM-only DEX symbol inventory). */
     public static final int SPEC_ID = 0, SPEC_DRIVER_MASK = 1, SPEC_SMART_SEAT_MASK = 2, SPEC_FLAGS = 3, SPEC_HEAD = 4;
     public static final int FLAG_FAN_COMPACT = 1;
+    // Old AUTO/POWER-only layouts stay empty even after both hidden properties are restored.
+    private static final int FLAG_MIGRATED_EMPTY = 2;
     public static final int MAX_SPEC_LENGTH = 200, MAX_LAYOUT_CONTROLS = 20;
     private static final int[][] LAYOUT = {null,
-            {0, 10, 7, 8, 9, 12, 14, 5, 1, 11, 2, 4, 3, 6, 13},
-            {0, 2, 4, 6, 5, 14, 1, 10, 11, 7, 8, 9, 3, 12, 13},
-            {0, 10, 17, 8, 9, 5, 7, 14, 1, 11, 12, 13, 4, 2, 3, 6},
-            {0, 7, 8, 9, 5, 14, 1, 2, 4, 3, 6},
+            {0, 10, 7, 8, 9, 12, 1, 11, 2, 4, 3, 6, 13},
+            {0, 2, 4, 6, 1, 10, 11, 7, 8, 9, 3, 12, 13},
+            {0, 10, 17, 8, 9, 7, 1, 11, 12, 13, 4, 2, 3, 6},
+            {0, 7, 8, 9, 1, 2, 4, 3, 6},
             {0, 1, 2},
-            {0, 10, 17, 2, 6, 8, 9, 1, 11, 4, 3, 7, 14},
-            {10, 17, 2, 6, 8, 9, 11, 3, 4, 7, 12, 13, 14}};
+            {0, 10, 17, 2, 6, 8, 9, 1, 11, 4, 3, 7},
+            {10, 17, 2, 6, 8, 9, 11, 3, 4, 7, 12, 13}};
     /** Per-preset bitmask of pairs placed on the driver (left in LHD, SIDE_DRIVER=2) rail. */
     private static final int[] DRIVER_MASK = {0,
-            (1 << 0) | (1 << 10) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 12) | (1 << 14) | (1 << 5),
-            (1 << 0) | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 5) | (1 << 14),
-            (1 << 0) | (1 << 10) | (1 << 17) | (1 << 8) | (1 << 9) | (1 << 5) | (1 << 7) | (1 << 14),
-            (1 << 0) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 5) | (1 << 14),
+            (1 << 0) | (1 << 10) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 12),
+            (1 << 0) | (1 << 2) | (1 << 4) | (1 << 6),
+            (1 << 0) | (1 << 10) | (1 << 17) | (1 << 8) | (1 << 9) | (1 << 7),
+            (1 << 0) | (1 << 7) | (1 << 8) | (1 << 9),
             (1 << 0),
             (1 << 0) | (1 << 10) | (1 << 17) | (1 << 2) | (1 << 6) | (1 << 8) | (1 << 9),
             (1 << 10) | (1 << 17) | (1 << 2) | (1 << 6) | (1 << 8) | (1 << 9)};
     private static final int[] PRESET_SMART_SEAT = {0, 0xf, 0xf, 0xf, 0, 0, 0x3, 0x3};
     private static final int[] PRESET_FLAGS = {0, 0, 0, 0, 0, 0, FLAG_FAN_COMPACT, FLAG_FAN_COMPACT};
     private static final String[] TOKENS = {
-            "TEMP_DRV", "TEMP_PASS", "FAN_SPEED", "FAN_DIR", "AC", "AUTO", "RECIRC", "DUAL",
+            "TEMP_DRV", "TEMP_PASS", "FAN_SPEED", "FAN_DIR", "AC", null, "RECIRC", "DUAL",
             "FRONT_DEF", "REAR_DEF", "SMART_SEAT_DRV", "SMART_SEAT_PASS", "HEAT_DRV", "HEAT_PASS",
-            "VENT_DRV", "VENT_PASS", "HEAT_RL", "HEAT_RR", "STEER_HEAT", "POWER"};
+            "VENT_DRV", "VENT_PASS", "HEAT_RL", "HEAT_RR", "STEER_HEAT"};
     private static final int[] TOKEN_PAIR = {
-            0, 1, 2, 3, 4, 5, 6, 7,
+            0, 1, 2, 3, 4, -1, 6, 7,
             8, 9, 10, 11, 10, 11,
-            15, 16, 12, 13, 17, 14};
+            15, 16, 12, 13, 17};
     private static final char[] HEX = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
 
     private DanpungCcProto() {
@@ -130,13 +132,13 @@ public final class DanpungCcProto {
         if (len <= 0) return -1;
         for (int i = 0; i < TOKENS.length; i++) {
             String tok = TOKENS[i];
-            if (tok.length() == len && raw.regionMatches(from, tok, 0, len)) return i;
+            if (tok != null && tok.length() == len && raw.regionMatches(from, tok, 0, len)) return i;
         }
         return -1;
     }
 
     /**
-     * Parses a preset ("1".."7") or custom spec ("v2:<stepper|compact>:<leftCsv|->:<rightCsv|->").
+     * Parses presets, custom v2 rails and the migrated v3 empty layout. Drop legacy AUTO and POWER slots, retaining only visible controls.
      * Returns null on any syntax, token, duplicate, or SMART_SEAT vs HEAT/VENT conflict error.
      */
     public static int[] parseLayout(String raw) {
@@ -153,7 +155,8 @@ public final class DanpungCcProto {
                     || c == '_' || c == ',' || c == '-' || c == ':';
             if (!ok) return null;
         }
-        if (!raw.startsWith("v2:")) return null;
+        boolean emptyForm = raw.startsWith("v3:");
+        if (!emptyForm && !raw.startsWith("v2:")) return null;
         int c1 = raw.indexOf(':', 3);
         if (c1 < 0) return null;
         int c2 = raw.indexOf(':', c1 + 1);
@@ -164,6 +167,7 @@ public final class DanpungCcProto {
         else return null;
         int[] pairs = new int[MAX_LAYOUT_CONTROLS];
         int count = 0, seenMask = 0, driverMask = 0, smartMask = 0, fixedVentMask = 0;
+        boolean legacyAuto = false, legacyPower = false;
         int[] segStart = {c1 + 1, c2 + 1};
         int[] segEnd = {c2, len};
         for (int sideIdx = 0; sideIdx < 2; sideIdx++) {
@@ -174,24 +178,33 @@ public final class DanpungCcProto {
             while (at <= e) {
                 int comma = raw.indexOf(',', at);
                 int end = comma < 0 || comma > e ? e : comma;
-                int ti = tokenIndex(raw, at, end);
-                if (ti < 0 || count >= MAX_LAYOUT_CONTROLS) return null;
-                int pair = TOKEN_PAIR[ti];
-                if ((seenMask & (1 << pair)) != 0) return null;
-                if (ti == 10) smartMask |= 1 << 0;
-                else if (ti == 11) smartMask |= 1 << 1;
-                else if (ti == 14) fixedVentMask |= 1 << 0;
-                else if (ti == 15) fixedVentMask |= 1 << 1;
-                if ((smartMask & fixedVentMask) != 0) return null;
-                seenMask |= 1 << pair;
-                if (sideIdx == 0) driverMask |= 1 << pair;
-                pairs[count++] = pair;
+                if (end - at == 4 && raw.regionMatches(at, "AUTO", 0, 4)) {
+                    if (emptyForm || legacyAuto) return null;
+                    legacyAuto = true;
+                } else if (end - at == 5 && raw.regionMatches(at, "POWER", 0, 5)) {
+                    if (legacyPower) return null;
+                    legacyPower = true;
+                } else {
+                    int ti = tokenIndex(raw, at, end);
+                    if (ti < 0 || count >= MAX_LAYOUT_CONTROLS) return null;
+                    int pair = TOKEN_PAIR[ti];
+                    if ((seenMask & (1 << pair)) != 0) return null;
+                    if (ti == 10) smartMask |= 1 << 0;
+                    else if (ti == 11) smartMask |= 1 << 1;
+                    else if (ti == 14) fixedVentMask |= 1 << 0;
+                    else if (ti == 15) fixedVentMask |= 1 << 1;
+                    if ((smartMask & fixedVentMask) != 0) return null;
+                    seenMask |= 1 << pair;
+                    if (sideIdx == 0) driverMask |= 1 << pair;
+                    pairs[count++] = pair;
+                }
                 if (end == e) break;
                 at = end + 1;
                 if (at >= e) return null;
             }
         }
-        if (count < 1) return null;
+        if (emptyForm ? count != 0 : count == 0 && !legacyAuto && !legacyPower) return null;
+        if (count == 0) flags |= FLAG_MIGRATED_EMPTY;
         int[] spec = new int[SPEC_HEAD + count];
         spec[SPEC_ID] = 0;
         spec[SPEC_DRIVER_MASK] = driverMask;
@@ -211,15 +224,15 @@ public final class DanpungCcProto {
     }
 
     public static int layoutId(int[] spec) {
-        return spec != null && spec.length > SPEC_HEAD ? spec[SPEC_ID] : 1;
+        return spec != null && spec.length >= SPEC_HEAD ? spec[SPEC_ID] : 1;
     }
 
     public static int smartSeatMask(int[] spec) {
-        return spec != null && spec.length > SPEC_HEAD ? spec[SPEC_SMART_SEAT_MASK] : 0xf;
+        return spec != null && spec.length >= SPEC_HEAD ? spec[SPEC_SMART_SEAT_MASK] : 0xf;
     }
 
     public static boolean isCompactFan(int[] spec) {
-        return spec != null && spec.length > SPEC_HEAD && (spec[SPEC_FLAGS] & FLAG_FAN_COMPACT) != 0;
+        return spec != null && spec.length >= SPEC_HEAD && (spec[SPEC_FLAGS] & FLAG_FAN_COMPACT) != 0;
     }
 
     /** Low bits allow cooling; high bits restrict a smart widget to cooling for this session. */
@@ -246,6 +259,10 @@ public final class DanpungCcProto {
         return hasPair(spec, 0) || hasPair(spec, 1);
     }
 
+    public static boolean isEmptyLayout(int[] spec) {
+        return spec != null && spec.length >= SPEC_HEAD && (spec[SPEC_FLAGS] & FLAG_MIGRATED_EMPTY) != 0;
+    }
+
     public static int leftCount(int[] spec) {
         if (spec == null || spec.length <= SPEC_HEAD) return 0;
         int mask = spec[SPEC_DRIVER_MASK], n = 0;
@@ -259,12 +276,11 @@ public final class DanpungCcProto {
     }
 
     private static int pairTokenIndex(int pair, int smartMask) {
-        if (pair >= 0 && pair <= 9) return pair;
+        if (pair >= 0 && pair <= 9 && pair != 5) return pair;
         if (pair == 10) return (smartMask & 1) != 0 ? 10 : 12;
         if (pair == 11) return (smartMask & 2) != 0 ? 11 : 13;
         if (pair == 12) return 16;
         if (pair == 13) return 17;
-        if (pair == 14) return 19;
         if (pair == 15) return 14;
         if (pair == 16) return 15;
         if (pair == 17) return 18;
@@ -273,7 +289,7 @@ public final class DanpungCcProto {
 
     /** Deterministic 6-digit (0..999999) layout fingerprint matching ClimateLayoutSpec.specFingerprint(). */
     public static int specFingerprint(int[] spec) {
-        if (spec == null || spec.length <= SPEC_HEAD) return 0;
+        if (spec == null || spec.length < SPEC_HEAD) return 0;
         int mask = spec[SPEC_DRIVER_MASK];
         int smart = spec[SPEC_SMART_SEAT_MASK];
         int h = isCompactFan(spec) ? 17 : 13;
@@ -305,10 +321,6 @@ public final class DanpungCcProto {
         return false;
     }
 
-    private static boolean hasImplicitAuto(int[] spec) {
-        return isCompactFan(spec) && hasPair(spec, 2) && !hasPair(spec, 5);
-    }
-
     static int side(int layout, int pair) {
         return side(presetSpec(layout), pair);
     }
@@ -331,7 +343,8 @@ public final class DanpungCcProto {
     }
 
     public static int[] controls(int[] spec) {
-        if (spec == null || spec.length <= SPEC_HEAD) return LAYOUT[1].clone();
+        if (spec == null || spec.length < SPEC_HEAD) return LAYOUT[1].clone();
+        if (isEmptyLayout(spec)) return new int[0];
         // A saved fixed HEAT+VENT combination has one property/area identity. Keep its first
         // position and use the phone's expanded two-button presentation for that combined entry.
         boolean driverBoth = fixedPair(spec, 0), passBoth = fixedPair(spec, 1);
@@ -365,10 +378,14 @@ public final class DanpungCcProto {
         return fixedCooling(pair) || (pair >= 10 && pair <= 13 && (ventMask & (1 << (pair - 10))) != 0);
     }
 
+    private static boolean actuator(int pair) {
+        return pair >= 0 && pair < PAIRS.length && PAIRS[pair] != null;
+    }
+
     public static int propertyId(int pair, int ventMask) {
         if (pair == PAIR_UNITS) return TEMPERATURE_DISPLAY_UNITS;
         if (pair == PAIR_IGNITION) return IGNITION_STATE;
-        return PAIRS[pair][P_ID];
+        return actuator(pair) ? PAIRS[pair][P_ID] : 0;
     }
 
     private static int maxCooling(int pair, int steps) {
@@ -376,6 +393,7 @@ public final class DanpungCcProto {
     }
 
     static int maxValue(int pair, int ventMask, int steps) {
+        if (!actuator(pair)) return -1;
         if (pair == 17) return (steps & (1 << STEP_STEER2_SHIFT)) != 0 ? 2 : 1;
         if (coolingOnly(pair, ventMask)) return 0;
         if (pair >= 10 && pair <= 13 && (steps & (1 << (STEP_HEAT_KNOWN_SHIFT + seat(pair)))) != 0)
@@ -434,6 +452,7 @@ public final class DanpungCcProto {
     public static byte[] property(int pair, int ventMask) {
         if (pair == PAIR_UNITS) return unitsProperty();
         if (pair == PAIR_IGNITION) return ignitionProperty();
+        if (!actuator(pair)) return null;
         int[] p = PAIRS[pair];
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         number(out, 1, propertyId(pair, ventMask));
@@ -476,7 +495,7 @@ public final class DanpungCcProto {
         return type == TYPE_FLOAT ? value(VALUE_FLOAT, Float.floatToIntBits(value / 10f)) : value(VALUE_INT, value);
     }
 
-    private static byte[] config(int layout, int property, int[] shown, int ventMask, int vent2StepMask) {
+    private static byte[] config(int[] spec, int property, int[] shown, int ventMask, int vent2StepMask) {
         ByteArrayOutputStream out = new ByteArrayOutputStream(), areas = new ByteArrayOutputStream(), ranges = new ByteArrayOutputStream();
         int type = 0, areaType = AREA_GLOBAL;
         for (int i = 0; i < shown.length; i++) {
@@ -496,8 +515,9 @@ public final class DanpungCcProto {
             bytes(ranges, 7, range.toByteArray());
         }
         number(out, 1, property);
-        number(out, 2, wireValueType(layout, type));
-        number(out, 3, ACCESS_READ_WRITE);
+        number(out, 2, wireValueType(layoutId(spec), type));
+        // A non-fan layout can listen to HVAC power but must not gain a new way to toggle it.
+        number(out, 3, property == POWER && !hasPair(spec, PAIR_FAN) ? ACCESS_READ : ACCESS_READ_WRITE);
         byte[] areaBytes = areas.toByteArray();
         out.write(areaBytes, 0, areaBytes.length);
         number(out, 5, areaType);
@@ -543,14 +563,16 @@ public final class DanpungCcProto {
         return out.toByteArray();
     }
 
-    /** The pairs of a layout in table order (the order of PAIRS), including implicit AUTO in compact fan mode. */
+    /** Discovery and LISTEN include companion properties that have no standalone PRIMARY control. */
     private static int[] declared(int layout) {
         return declared(presetSpec(layout));
     }
 
     public static int[] declared(int[] spec) {
         int[] shown = controls(spec);
-        int mask = hasImplicitAuto(spec) ? 1 << 5 : 0;
+        if (shown.length == 0) return new int[0];
+        int mask = 1 << PAIR_POWER;
+        if (isCompactFan(spec) && hasPair(spec, PAIR_FAN)) mask |= 1 << PAIR_AUTO;
         for (int i = 0; i < shown.length; i++) mask |= 1 << shown[i];
         int[] out = new int[Integer.bitCount(mask)];
         int n = 0;
@@ -570,6 +592,7 @@ public final class DanpungCcProto {
     }
 
     public static int configs(int[] spec, int ventMask) {
+        if (isEmptyLayout(spec)) return 0;
         int[] table = declared(spec);
         int n = 0;
         for (int i = 0; i < table.length; i++) {
@@ -581,12 +604,12 @@ public final class DanpungCcProto {
         return n + 1 + (hasIgnition(layoutId(spec)) ? 1 : 0);
     }
 
-    /** CarControl of one pair: {1: {1: property, [3: units or compact AUTO]}, 4: enabled, 6: side}. */
+    /** CarControl of one pair: {1: {1: property, [3: temperature units or compact fan AUTO]}, 4: enabled, 6: side}. */
     private static byte[] control(int[] spec, int pair, boolean enabled, int ventMask) {
         ByteArrayOutputStream inner = new ByteArrayOutputStream(), out = new ByteArrayOutputStream();
         bytes(inner, 1, property(pair, ventMask));
         if (PAIRS[pair][P_ID] == TEMPERATURE) bytes(inner, 3, unitsProperty());
-        else if (pair == 2 && isCompactFan(spec)) bytes(inner, 3, property(5, 0));
+        else if (pair == PAIR_FAN && isCompactFan(spec)) bytes(inner, 3, property(PAIR_AUTO, 0));
         bytes(out, 1, inner.toByteArray());
         number(out, 4, enabled ? 1 : 0);
         if (pair >= 10 && pair <= 13 && (smartSeatMask(spec) & (1 << (pair - 10))) != 0)
@@ -609,7 +632,7 @@ public final class DanpungCcProto {
     }
 
     public static byte[] group(int[] spec, int enabled, int ventMask) {
-        if (spec == null || spec.length <= SPEC_HEAD) return null;
+        if (spec == null || spec.length < SPEC_HEAD || isEmptyLayout(spec)) return null;
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         number(out, 1, 1);
         int[] shown = controls(spec);
@@ -628,7 +651,8 @@ public final class DanpungCcProto {
     }
 
     public static byte[] descriptor(int[] spec, int enabled, int ventMask, int vent2StepMask) {
-        if (spec == null || spec.length <= SPEC_HEAD) spec = presetSpec(1);
+        if (isEmptyLayout(spec)) return null;
+        if (spec == null || spec.length < SPEC_HEAD) spec = presetSpec(1);
         int id = layoutId(spec);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int[] table = declared(spec);
@@ -636,7 +660,7 @@ public final class DanpungCcProto {
             int property = propertyId(table[i], ventMask);
             boolean first = true;
             for (int j = 0; j < i; j++) if (propertyId(table[j], ventMask) == property) first = false;
-            if (first) bytes(out, 1, config(id, property, table, ventMask, vent2StepMask));
+            if (first) bytes(out, 1, config(spec, property, table, ventMask, vent2StepMask));
         }
         bytes(out, 1, unitsConfig());
         if (hasIgnition(id)) bytes(out, 1, ignitionConfig());
@@ -661,9 +685,11 @@ public final class DanpungCcProto {
     }
 
     public static byte[] entry(int[] spec, int ventMask, int vent2StepMask, int initialEnabled) {
+        byte[] descriptor = descriptor(spec, initialEnabled, ventMask, vent2StepMask);
+        if (descriptor == null) return null;
         ByteArrayOutputStream inner = new ByteArrayOutputStream(), out = new ByteArrayOutputStream();
         number(inner, 1, SERVICE);
-        bytes(inner, 15, descriptor(spec, initialEnabled, ventMask, vent2StepMask));
+        bytes(inner, 15, descriptor);
         bytes(out, 1, inner.toByteArray());
         return out.toByteArray();
     }
@@ -683,6 +709,7 @@ public final class DanpungCcProto {
 
     public static String name(int[] spec, int ventMask, int vent2StepMask, int initialEnabled) {
         byte[] entry = entry(spec, ventMask, vent2StepMask, initialEnabled);
+        if (entry == null) return null;
         StringBuilder out = new StringBuilder(MARK.length() + 2 * entry.length);
         out.append(MARK);
         for (int i = 0; i < entry.length; i++) out.append(HEX[entry[i] >> 4 & 15]).append(HEX[entry[i] & 15]);
@@ -953,6 +980,11 @@ public final class DanpungCcProto {
     }
 
     public static int pair(int[] spec, int[] decoded, int ventMask) {
+        int found = declaredPair(spec, decoded, ventMask);
+        return found == PAIR_POWER && !hasPair(spec, PAIR_FAN) ? -1 : found;
+    }
+
+    private static int declaredPair(int[] spec, int[] decoded, int ventMask) {
         if (decoded[3] != 0 || decoded[0] == 0) return -1;
         int[] shown = declared(spec);
         for (int i = 0; i < shown.length; i++) {
@@ -989,11 +1021,12 @@ public final class DanpungCcProto {
     }
 
     public static int pairsMask(int[] spec, int[] decoded, int ventMask) {
+        if (isEmptyLayout(spec)) return 0;
         if (decoded[3] == 0 && decoded[0] == TEMPERATURE_DISPLAY_UNITS
                 && decoded[1] == AREA_GLOBAL && decoded[2] == 0) return 1 << PAIR_UNITS;
         if (hasIgnition(layoutId(spec)) && decoded[3] == 0 && decoded[0] == IGNITION_STATE
                 && decoded[1] == AREA_GLOBAL && decoded[2] == 0) return 1 << PAIR_IGNITION;
-        int single = pair(spec, decoded, ventMask);
+        int single = declaredPair(spec, decoded, ventMask);
         if (single >= 0) return 1 << single;
         if (decoded[3] != 0 || decoded[0] == 0 || decoded[2] != 0) return 0;
         int[] shown = declared(spec);
@@ -1034,7 +1067,7 @@ public final class DanpungCcProto {
     /**
      * 0x8001, the whole message: out[S_PROPERTY..] the span of the property, out[S_KIND] which member of the value is
      * set (the field number 1..8, 0 none), out[S_VALUE] its number for an int (1), the IEEE bits for a float (2), 0 or 1
-     * for a bool (3) and 0 for every other kind, out[S_ID..] the span of the request id or -1. The id is never read.
+     * for a bool (3, -1 if noncanonical) and 0 for every other kind, out[S_ID..] the span of the request id or -1. The id is never read.
      * False when not decodable or when there is no property.
      */
     public static boolean setRequest(byte[] message, int[] out) {
@@ -1060,7 +1093,7 @@ public final class DanpungCcProto {
                         out[S_KIND] = (int) g[0];
                         out[S_VALUE] = 0;
                         if (g[0] == 1 && g[1] == 0) out[S_VALUE] = (int) g[2];
-                        else if (g[0] == 3 && g[1] == 0) out[S_VALUE] = g[2] != 0 ? 1 : 0;
+                        else if (g[0] == 3 && g[1] == 0) out[S_VALUE] = g[2] == 0 ? 0 : g[2] == 1 ? 1 : -1;
                         else if (g[0] == 2 && g[1] == 5) {
                             int p = (int) g[2];
                             out[S_VALUE] = message[p] & 255 | (message[p + 1] & 255) << 8 | (message[p + 2] & 255) << 16 | message[p + 3] << 24;
@@ -1152,6 +1185,7 @@ public final class DanpungCcProto {
     public static int level(int pair, int[] s, int ventMask, int vent2StepMask) {
         if (pair == PAIR_UNITS) return UNIT_CELSIUS;
         if (pair == PAIR_IGNITION) return IGNITION_ON;
+        if (!actuator(pair)) return -1;
         switch (PAIRS[pair][P_ROW]) {
             case 0: return halfDegrees(s[DanpungAaClimateClient.TEMP_HALF_C], s);
             case 1:
@@ -1206,6 +1240,7 @@ public final class DanpungCcProto {
     public static int displayLevel(int pair, int[] s, int previous, int ventMask, int vent2StepMask) {
         if (pair == PAIR_UNITS) return UNIT_CELSIUS;
         if (pair == PAIR_IGNITION) return IGNITION_ON;
+        if (!actuator(pair)) return -1;
         int lv = level(pair, s, ventMask, vent2StepMask);
         if (lv >= 0) return lv;
         switch (PAIRS[pair][P_ROW]) {
@@ -1226,6 +1261,7 @@ public final class DanpungCcProto {
     /** Which member of CarPropertyValue a pair's value is. */
     public static int kind(int pair) {
         if (pair == PAIR_UNITS || pair == PAIR_IGNITION) return VALUE_INT;
+        if (!actuator(pair)) return VALUE_NONE;
         int type = PAIRS[pair][P_TYPE];
         return type == TYPE_FLOAT ? VALUE_FLOAT : type == TYPE_BOOL ? VALUE_BOOL : VALUE_INT;
     }
@@ -1238,6 +1274,7 @@ public final class DanpungCcProto {
     public static int raw(int pair, int level) {
         if (seatPair(pair) && level > MAX_SEAT_LEVEL) return MAX_SEAT_LEVEL - level;
         if (pair == PAIR_UNITS || pair == PAIR_IGNITION) return level;
+        if (!actuator(pair)) return 0;
         return PAIRS[pair][P_TYPE] == TYPE_FLOAT ? Float.floatToIntBits(level / 2f) : level;
     }
 
@@ -1251,8 +1288,10 @@ public final class DanpungCcProto {
     }
 
     public static int target(int pair, int kind, int raw, int ventMask, int vent2StepMask) {
+        if (!actuator(pair)) return T_OUT_OF_RANGE;
         int[] p = PAIRS[pair];
         if (kind != kind(pair)) return T_WRONG_KIND;
+        if ((pair == PAIR_AUTO || pair == PAIR_POWER) && raw != 0 && raw != 1) return T_OUT_OF_RANGE;
         if (p[P_TYPE] == TYPE_BOOL) return raw != 0 ? 1 : 0;
         if (p[P_TYPE] == TYPE_FLOAT) {
             float deg = Float.intBitsToFloat(raw);
@@ -1317,13 +1356,16 @@ public final class DanpungCcProto {
 
     public static int allowed(int mode, int ventMask) {
         int mask = 0;
-        for (int pair = 0; pair < PAIRS.length; pair++) if (policy(operation(pair, ventMask), mode)) mask |= 1 << pair;
+        for (int pair = 0; pair < PAIRS.length; pair++)
+            if (actuator(pair) && policy(operation(pair, ventMask), mode)) mask |= 1 << pair;
         return mask;
     }
 
     /** Drive policy plus live hardware capability gating (unequipped steer, single-zone pass/SYNC, rear seats). */
     public static int allowed(int mode, int ventMask, int[] s) {
         int mask = allowed(mode, ventMask);
+        if (s == null || s.length != DanpungAaClimateClient.REPLY_WORDS
+                || level(PAIR_AUTO, s) < 0) mask &= ~(1 << PAIR_AUTO);
         if (s == null || s.length != DanpungAaClimateClient.REPLY_WORDS
                 || level(PAIR_POWER, s) < 0 || s[DanpungAaClimateClient.OPERABLE] < 0
                 || !permitted(DanpungAaClimateClient.POWER_TOGGLE, s)) mask &= ~(1 << PAIR_POWER);
@@ -1365,9 +1407,10 @@ public final class DanpungCcProto {
     }
 
     public static int step(int pair, int target, int[] s, int[] out, int ventMask, int vent2StepMask) {
+        if (!actuator(pair)) return NO_POLICY;
         int level = level(pair, s, ventMask, vent2StepMask);
         if (level < 0) return NO_VALUE;
-        if (target < 0) return NO_POLICY;
+        if (target < 0 || ((pair == PAIR_AUTO || pair == PAIR_POWER) && target > 1)) return NO_POLICY;
         int op, word, next, carGoal = target;
         switch (PAIRS[pair][P_ROW]) {
             case 0:
@@ -1450,6 +1493,7 @@ public final class DanpungCcProto {
     }
 
     public static int limit(int pair, int ventMask, int vent2StepMask) {
+        if (!actuator(pair)) return 0;
         int row = PAIRS[pair][P_ROW];
         if (row == 13) return 2;
         return (row == 10 || row == 12) && maxValue(pair, ventMask, vent2StepMask) == 2 ? 2 : MAX_OPERATIONS;

@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package kr.danpung;
+
+import android.os.Handler;
+import android.os.Looper;
+import java.lang.ref.WeakReference;
+
+/** Live AA refresh on UI changes, return from Settings, and developer test boundaries. */
+public final class DanpungAaNight implements Runnable {
+    private static final Object LOCK = new Object();
+    private static DanpungAaNight active;
+    private final WeakReference<Object> receiver;
+    private final WeakReference<Object> source;
+    private int mode;
+    private int selection;
+    private int lastRaw;
+    private boolean automatic, replaying;
+    private long revision;
+    private Handler handler;
+
+    private DanpungAaNight(Object owner, Object sensor, int ui) {
+        receiver = new WeakReference<Object>(owner);
+        source = new WeakReference<Object>(sensor);
+        mode = ui;
+    }
+
+    /** Called at video preparation, before the stock initial night sample is queued. */
+    public static void start(Object owner, Object sensor) {
+        synchronized (LOCK) {
+            if (active != null) active.cancel();
+            active = null;
+            try {
+                if (owner != null && sensor != null && DanpungProjectionNight.enabled())
+                    active = new DanpungAaNight(owner, sensor, DanpungProjectionNight.uiMode());
+            } catch (Throwable unavailable) { /* keep the stock sensor path */ }
+        }
+    }
+
+    /** Only the one synchronous, already resolved replay may skip the policy callback. */
+    public static boolean sample(Object sensor, boolean raw) {
+        synchronized (LOCK) {
+            if (active == null || active.source.get() != sensor) return false;
+            if (active.replaying) {
+                active.replaying = false;
+                return true;
+            }
+            active.automatic = true;
+            active.lastRaw = raw ? 1 : 0;
+            active.selection = DanpungProjectionNight.aaSelection();
+            active.arm(active.selection);
+            active.revision++;
+            return false;
+        }
+    }
+
+    /** Any override transaction suspends refresh until another automatic report. */
+    public static void suspend(Object sensor) {
+        synchronized (LOCK) {
+            if (active == null || active.source.get() != sensor) return;
+            active.automatic = false;
+            active.revision++;
+            active.cancel();
+        }
+    }
+
+    public static void stop(Object sensor) {
+        synchronized (LOCK) {
+            if (active != null && active.source.get() == sensor) {
+                active.cancel();
+                active = null;
+            }
+        }
+    }
+
+    // LOCK is held for every change to the single pending main-loop callback.
+    private void cancel() {
+        if (handler != null) {
+            try { handler.removeCallbacks(this); } catch (Throwable unavailable) { }
+            handler = null;
+        }
+    }
+
+    private void arm(int choice) {
+        if (choice < 2) { cancel(); return; }
+        try {
+            long age = DanpungProjectionNight.testAge();
+            long period = DanpungProjectionNight.TEST_INTERVAL_MS;
+            // If the phase changed while we were sampling, resolve the new phase promptly.
+            long delay = age < 0 || ((age / period) & 1) != (choice & 1) ? 1 : period - age % period;
+            if (handler == null) handler = new Handler(Looper.getMainLooper());
+            else handler.removeCallbacks(this);
+            if (!handler.postDelayed(this, delay)) cancel();
+        } catch (Throwable unavailable) { cancel(); }
+    }
+
+    @Override public void run() {
+        refresh(0, true, this);
+    }
+
+    public static void changed(int uiMode) {
+        int mode = uiMode & 0x30;
+        if (mode != 0x10 && mode != 0x20) return;
+        refresh(mode, false, null);
+    }
+
+    /** The user may return to AA after changing the shared setting without any UI mode event. */
+    public static void resumed() {
+        refresh(0, true, null);
+    }
+
+    private static void refresh(int mode, boolean resume, DanpungAaNight timer) {
+        try {
+            DanpungAaNight session;
+            Object owner, sensor;
+            long revision;
+            int selection, restoreRaw;
+            synchronized (LOCK) {
+                session = active;
+                if (session == null || (timer != null && (timer != session || timer.handler == null))) return;
+                int prior = session.mode;
+                if (!resume) {
+                    if (prior == mode) return;
+                    session.mode = mode;
+                }
+                if (!session.automatic || (!resume && prior == 0)) return;
+                owner = session.receiver.get();
+                sensor = session.source.get();
+                if (owner == null || sensor == null || !DanpungProjectionNight.enabled()) {
+                    session.cancel();
+                    active = null;
+                    return;
+                }
+                selection = DanpungProjectionNight.aaSelection();
+                session.arm(selection);
+                if (session.selection == selection && (resume || selection >= 0)) return;
+                // Never leave a synthetic test phase latched after the test is disabled.
+                restoreRaw = session.selection >= 2 ? session.lastRaw : -1;
+                revision = ++session.revision;
+            }
+            // Read current OEM state without holding either the receiver or the session lock.
+            int raw = DanpungProjectionNight.vehicleNight();
+            if (raw < 0 && selection < 0) raw = restoreRaw;
+            int out = DanpungProjectionNight.replayAa(raw, selection);
+            if (out != 0 && out != 1) return;
+            if (!resume && selection < 0 && DanpungProjectionNight.uiMode() != mode) return;
+            java.lang.reflect.Method report = sensor.getClass().getMethod("reportNightModeData", Boolean.TYPE);
+            // doStop holds this same receiver monitor before nativePrepareShutdown.
+            // Only the original public reporting method applies overrides and calls JNI.
+            synchronized (owner) {
+                synchronized (LOCK) {
+                    if (active != session || session.revision != revision || !session.automatic) return;
+                    if (DanpungProjectionNight.aaSelection() != selection) {
+                        if (selection >= 2) session.arm(selection);
+                        return;
+                    }
+                    // LOCK is reentrant and remains held until the call returns. A concurrent
+                    // stock sample cannot consume the exemption or take a second binder read here.
+                    session.replaying = true;
+                    try {
+                        report.invoke(sensor, Boolean.valueOf(out == 1));
+                        session.selection = selection;
+                        if (raw >= 0) session.lastRaw = raw;
+                    }
+                    finally { session.replaying = false; }
+                }
+            }
+        } catch (Throwable unavailable) { /* a failed refresh cannot block normal configuration handling */ }
+    }
+}

@@ -11,6 +11,8 @@ import java.util.Map;
 final class DCoreCpMap {
     private DCoreCpMap() {}
     static final int HVAC_KNOWN_BIT = 1 << 28, HVAC_ON_BIT = 1 << 29;
+    static final int AUTO_OP = 12;
+    private static final int AUTO_WORD = AaClimateMap.FIELD[AUTO_OP];
     private static final long[] HEAT = { ClimateMap.DRIVER_SEAT_LEVEL, ClimateMap.PASSENGER_SEAT_LEVEL,
             ClimateMap.REAR_LEFT_LEVEL, ClimateMap.REAR_RIGHT_LEVEL };
     private static final long[] VENT = { ClimateMap.DRIVER_VENT_LEVEL, ClimateMap.PASSENGER_VENT_LEVEL };
@@ -67,9 +69,9 @@ final class DCoreCpMap {
         if (w[1] >= 32 && w[1] <= 65) values.put(ClimateMap.DRIVER_TARGET, w[1] / 2.0);
         if (w[8] >= 32 && w[8] <= 65) values.put(ClimateMap.PASSENGER_TARGET, w[8] / 2.0);
         if (valid(w[9], 1)) values.put(ClimateMap.COMPRESSOR, w[9] == 1);
-        if (valid(w[10], 1)) {
-            values.put(ClimateMap.AUTO_CLIMATE, w[10] == 1);
-            values.put(ClimateMap.FAN_AUTO, w[10] == 1);
+        if (valid(w[AUTO_WORD], 1)) {
+            values.put(ClimateMap.AUTO_CLIMATE, w[AUTO_WORD] == 1);
+            values.put(ClimateMap.FAN_AUTO, w[AUTO_WORD] == 1);
         }
         if (valid(w[AaClimateMap.FRONT_DEFROST], 1)) {
             values.put(ClimateMap.MAX_DEFROST, w[AaClimateMap.FRONT_DEFROST] == 1);
@@ -101,7 +103,8 @@ final class DCoreCpMap {
         Goal(int op, int value) { this.op = op; this.value = value; }
         // 불리언 토글도 전송 시점의 관측값과 목표가 같으면 생략한다.
         int expected(int current) {
-            if (!valid(current, 255) || !valid(value, 255) || current == value) return -1;
+            int max = op == AUTO_OP ? 1 : 255;
+            if (!valid(current, max) || !valid(value, max) || current == value) return -1;
             return op < AaClimateMap.SET_DRIVER_TEMP ? current : (current << 8) | value;
         }
     }
@@ -112,7 +115,7 @@ final class DCoreCpMap {
                 switch (c.a) {
                     case 5: return new Goal(AaClimateMap.SET_FAN, c.b == 0 ? 0 : c.b - 1);
                     case 6: return new Goal(AaClimateMap.SET_VENT_MODE, c.b);
-                    case 8: return new Goal(12, c.b);
+                    case ClimateMap.VR_AUTO: return new Goal(AUTO_OP, c.b);
                     case 9: return new Goal(11, c.b);
                     case 10: return new Goal(AaClimateMap.FRONT_DEFROST_TOGGLE, c.b);
                     case 11: return new Goal(AaClimateMap.RECIRCULATION_TOGGLE, c.b);

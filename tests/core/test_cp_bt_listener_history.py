@@ -10,6 +10,7 @@ import unittest
 import zipfile
 
 from tests.core.candidate_artifacts import restore_delta, verified_image
+from tools.package_format import read_fast_delta
 from tests.core.test_cp_lifecycle_history import v039_delta
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -383,7 +384,7 @@ class BtListenerHistory(unittest.TestCase):
                     from .cp_packaged_history import fmt, profile_labels
                     restored_inputs = []
                     for lpd_name in lpd_names:
-                        delta = inner.read(lpd_name)
+                        delta = read_fast_delta(inner, lpd_name)
                         stock = _find_matching_stock_odex("Bluetooth", delta[8:24])
                         if stock is None:
                             continue

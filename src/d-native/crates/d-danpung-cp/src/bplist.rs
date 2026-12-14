@@ -539,6 +539,29 @@ impl<'a> BplistDoc<'a> {
         None
     }
 
+    /// 사전 `dict`의 원소 수. 사전이 아니면 `None`.
+    #[must_use]
+    pub fn dict_len(&self, dict: ObjRef) -> Option<usize> {
+        match self.value(dict)? {
+            BplistValue::Dict { len, .. } => Some(len),
+            _ => None,
+        }
+    }
+
+    /// 사전 `dict`의 `index`번째 (키, 값) 참조 쌍(기록 순서). 범위 밖·사전 아님은 `None`.
+    #[must_use]
+    pub fn dict_entry(&self, dict: ObjRef, index: usize) -> Option<(ObjRef, ObjRef)> {
+        let BplistValue::Dict { len, start } = self.value(dict)? else {
+            return None;
+        };
+        if index >= len {
+            return None;
+        }
+        let key = self.read_ref_at(start, index).ok()?;
+        let value = self.read_ref_at(start, len.checked_add(index)?).ok()?;
+        Some((key, value))
+    }
+
     #[must_use]
     pub fn dict_contains_key(&self, dict: ObjRef, key: &str) -> bool {
         self.dict_get(dict, key).is_some()
@@ -830,6 +853,119 @@ impl<'a> BplistWriter<'a> {
     }
 }
 
+fn header_len(count: usize) -> usize {
+    if count < 15 {
+        1
+    } else if count < 256 {
+        3
+    } else if count < 65_536 {
+        4
+    } else {
+        6
+    }
+}
+
+fn str_object_len(s: &str) -> Result<usize, BplistError> {
+    if s.is_ascii() {
+        header_len(s.len())
+            .checked_add(s.len())
+            .ok_or(BplistError::Capacity)
+    } else {
+        let units = s.encode_utf16().count();
+        units
+            .checked_mul(2)
+            .and_then(|b| b.checked_add(header_len(units)))
+            .ok_or(BplistError::Capacity)
+    }
+}
+
+fn node_len(node: &BplistEncode<'_>, ref_size: usize) -> Result<usize, BplistError> {
+    let own = match *node {
+        BplistEncode::Null | BplistEncode::Bool(_) => 1usize,
+        BplistEncode::Int(x) => {
+            if x < 0 {
+                9
+            } else if x < 256 {
+                2
+            } else if x < 65_536 {
+                3
+            } else if x < (1_i64 << 32) {
+                5
+            } else {
+                9
+            }
+        }
+        BplistEncode::Real(_) => 9,
+        BplistEncode::Data(d) => header_len(d.len())
+            .checked_add(d.len())
+            .ok_or(BplistError::Capacity)?,
+        BplistEncode::Str(s) => str_object_len(s)?,
+        BplistEncode::Utf16Be(raw) => {
+            if raw.len() & 1 != 0 {
+                return Err(BplistError::Malformed);
+            }
+            header_len(raw.len() >> 1)
+                .checked_add(raw.len())
+                .ok_or(BplistError::Capacity)?
+        }
+        BplistEncode::Array(items) => {
+            let mut total = items
+                .len()
+                .checked_mul(ref_size)
+                .and_then(|r| r.checked_add(header_len(items.len())))
+                .ok_or(BplistError::Capacity)?;
+            for item in items {
+                total = total
+                    .checked_add(node_len(item, ref_size)?)
+                    .ok_or(BplistError::Capacity)?;
+            }
+            total
+        }
+        BplistEncode::Dict(entries) => {
+            let mut total = entries
+                .len()
+                .checked_mul(2)
+                .and_then(|n| n.checked_mul(ref_size))
+                .and_then(|r| r.checked_add(header_len(entries.len())))
+                .ok_or(BplistError::Capacity)?;
+            for (key, val) in entries {
+                total = total
+                    .checked_add(str_object_len(key)?)
+                    .and_then(|t| node_len(val, ref_size).ok().and_then(|v| t.checked_add(v)))
+                    .ok_or(BplistError::Capacity)?;
+            }
+            total
+        }
+    };
+    Ok(own)
+}
+
+/// [`encode`]가 기록할 정확한 바이트 수를 출력 버퍼 없이 사전 계산한다(용량 초과 송신 전 fail-closed 판정용).
+pub fn encoded_len(root: &BplistEncode<'_>) -> Result<usize, BplistError> {
+    let total = root.subtree_count()?;
+    if total == 0 || total > MAX_WRITE_OBJECTS {
+        return Err(BplistError::Capacity);
+    }
+    let ref_size = if total < 256 { 1 } else { 2 };
+    let table = node_len(root, ref_size)?
+        .checked_add(8)
+        .ok_or(BplistError::Capacity)?;
+    let off_size = if table < 256 {
+        1usize
+    } else if table < 65_536 {
+        2
+    } else if (table as u64) < (1_u64 << 32) {
+        4
+    } else {
+        8
+    };
+    total
+        .checked_mul(off_size)
+        .and_then(|t| t.checked_add(table))
+        .and_then(|t| t.checked_add(32))
+        .ok_or(BplistError::Capacity)
+}
+
 /// `BplistEncode` 루트 객체를 `bplist00` 형식으로 `out`에 직렬화하고 기록된 바이트 길이를 반환한다.
 pub fn encode(root: &BplistEncode<'_>, out: &mut [u8]) -> Result<usize, BplistError> {
     let total = root.subtree_count()?;
@@ -1029,6 +1165,60 @@ mod tests {
             decode_validate(&twice, 384).unwrap_err(),
             BplistError::Budget
         );
+    }
+
+    #[test]
+    fn encoded_len_matches_encode_exactly_and_dict_entries_enumerate_in_order() {
+        let zones: Vec<std::string::String> = (0..20).map(|i| std::format!("zone-{i}")).collect();
+        let active: Vec<(&str, BplistEncode<'_>)> =
+            zones.iter().map(|z| (z.as_str(), BplistEncode::Str("component"))).collect();
+        let long = "x".repeat(300);
+        let blob = [7u8; 70_000];
+        let inner = [
+            ("layoutID", BplistEncode::Str("L")),
+            ("rawAppearanceMode", BplistEncode::Int(1)),
+            ("appearanceMode", BplistEncode::Int(1)),
+            ("big", BplistEncode::Int(70_000)),
+            ("huge", BplistEncode::Int(1 << 40)),
+            ("neg", BplistEncode::Int(-3)),
+            ("real", BplistEncode::Real(0.5)),
+            ("flag", BplistEncode::Bool(false)),
+            ("null", BplistEncode::Null),
+            ("ko", BplistEncode::Str("단풍")),
+            ("u16", BplistEncode::Utf16Be(&[0, 0x41, 0, 0x42])),
+            ("long", BplistEncode::Str(&long)),
+            ("activeComponents", BplistEncode::Dict(&active)),
+            ("list", BplistEncode::Array(&[BplistEncode::Int(1), BplistEncode::Str("a")])),
+        ];
+        let blob_root = [("blob", BplistEncode::Data(&blob))];
+        let mut buf = std::vec![0u8; 80_000];
+        for root in [
+            BplistEncode::Dict(&[("type", BplistEncode::Int(5)), ("data", BplistEncode::Dict(&inner))]),
+            BplistEncode::Dict(&blob_root),
+            BplistEncode::Int(0),
+            BplistEncode::Array(&[]),
+        ] {
+            let n = encode(&root, &mut buf).unwrap();
+            assert_eq!(encoded_len(&root).unwrap(), n);
+            let need = encoded_len(&root).unwrap();
+            assert_eq!(encode(&root, &mut buf[..need - 1]).unwrap_err(), BplistError::Capacity);
+        }
+        let n = encode(&BplistEncode::Dict(&active), &mut buf).unwrap();
+        let doc = decode_validate(&buf[..n], DEFAULT_BUDGET_BYTES).unwrap();
+        assert_eq!(doc.dict_len(doc.root()), Some(20));
+        for (i, z) in zones.iter().enumerate() {
+            let (k, v) = doc.dict_entry(doc.root(), i).unwrap();
+            assert!(matches!(doc.value(k), Some(BplistValue::Str(s)) if s.eq_str(z)));
+            assert!(matches!(doc.value(v), Some(BplistValue::Str(s)) if s.eq_str("component")));
+        }
+        assert!(doc.dict_entry(doc.root(), 20).is_none());
+        assert!(doc.dict_len(ObjRef(1)).is_none());
+        // Exactly 256 objects switch to 2-byte references; the size model follows. 257 are refused by both.
+        let many: Vec<BplistEncode<'_>> = (0..255).map(BplistEncode::Int).collect();
+        let root = BplistEncode::Array(&many);
+        assert_eq!(encoded_len(&root).unwrap(), encode(&root, &mut buf).unwrap());
+        let over: Vec<BplistEncode<'_>> = (0..256).map(BplistEncode::Int).collect();
+        assert_eq!(encoded_len(&BplistEncode::Array(&over)), Err(BplistError::Capacity));
     }
 
     #[test]

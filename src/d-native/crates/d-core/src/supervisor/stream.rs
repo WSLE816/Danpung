@@ -22,6 +22,8 @@ pub(super) struct Frame {
     pub basic: bool,
     pub detail: bool,
     pub line: Vec<u8>,
+    pub epoch: Option<(i32, Vec<u8>)>,
+    pub sequence: u64,
 }
 
 pub(super) struct Source {
@@ -69,7 +71,10 @@ impl Source {
             .name("DLogdReader".into())
             .spawn(move || {
                 let _registration = ReaderTid::register(worker_id, &flag);
+                let mut sequence = [0u64; 2];
                 let consume = |e: crate::sys::logger::Entry<'_>| {
+                    let cursor = &mut sequence[usize::from(e.ring == RingId::System)];
+                    *cursor = cursor.saturating_add(1);
                     // 부분 메시지를 독립 마커로 받아들이지 않는다.
                     if e.tag == b"DanpungLogEpoch" && e.message.contains(&b'\n') {
                         return;
@@ -83,7 +88,11 @@ impl Source {
                         let detail = detail_tag || signal;
                         if basic || detail {
                             let entry = crate::sys::logger::Entry { message, ..e };
-                            let _ = tx.send(Ok(Frame { ring: e.ring, basic, detail, line: entry.threadtime(&zone) }));
+                            let epoch = (entry.tag == b"DanpungLogEpoch").then(|| (entry.pid, msg.to_vec()));
+                            let _ = tx.send(Ok(Frame {
+                                ring: e.ring, basic, detail, line: entry.threadtime(&zone),
+                                epoch, sequence: *cursor,
+                            }));
                         }
                     }
                 };

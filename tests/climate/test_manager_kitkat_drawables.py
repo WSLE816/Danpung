@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -231,6 +232,7 @@ public class Canvas {
     public int drawOps;
     public int saveCount;
     public float lastTranslateX;
+    public final java.util.List<String> labels = new java.util.ArrayList<String>();
     public int save() { return ++saveCount; }
     public void translate(float dx, float dy) { lastTranslateX = dx; }
     public void restore() { if (saveCount > 0) saveCount--; }
@@ -240,7 +242,7 @@ public class Canvas {
     public void drawRoundRect(RectF rect, float rx, float ry, Paint p) { drawOps++; }
     public void drawArc(RectF oval, float start, float sweep, boolean useCenter, Paint p) { drawOps++; }
     public void drawPath(Path path, Paint p) { drawOps++; }
-    public void drawText(String text, float x, float y, Paint p) { drawOps++; }
+    public void drawText(String text, float x, float y, Paint p) { drawOps++; labels.add(text); }
 }
 """,
     "android/graphics/drawable/Drawable.java": """package android.graphics.drawable;
@@ -775,9 +777,13 @@ public class TextView extends View {
     public void setTypeface(Typeface tf) {}
     public void setTypeface(Typeface tf, int style) {}
     public void setGravity(int gravity) {}
-    public void setSingleLine(boolean singleLine) {}
-    public void setMaxLines(int maxLines) {}
-    public void setEllipsize(TextUtils.TruncateAt where) {}
+    private int maxLines = Integer.MAX_VALUE;
+    private TextUtils.TruncateAt ellipsize;
+    public void setSingleLine(boolean singleLine) { maxLines = singleLine ? 1 : Integer.MAX_VALUE; }
+    public void setMaxLines(int maxLines) { this.maxLines = maxLines; }
+    public int getMaxLines() { return maxLines; }
+    public void setEllipsize(TextUtils.TruncateAt where) { ellipsize = where; }
+    public TextUtils.TruncateAt getEllipsize() { return ellipsize; }
     public void setMinWidth(int min) {}
     public void setMinHeight(int min) {}
     public void setMaxWidth(int max) {}
@@ -1276,7 +1282,7 @@ public final class KitKatDrawableHarnessTest {
             check("CarPlay editor renders '미탐지' (" + w + "x" + h + ")",
                     findButtonContaining(act.rootView, "미탐지") != null);
 
-            // AA POWER is a 0 dp state-linked token: no "power first" button, a fixed guidance note, and a
+            // AA POWER is state only. Keep a fixed guidance note. A legacy
             // POWER token never produces the overflow warning by itself.
             Method useDraftMethod = MainActivity.class.getDeclaredMethod("useClimateDraft", ClimateLayoutSpec.class);
             useDraftMethod.setAccessible(true);
@@ -1285,7 +1291,8 @@ public final class KitKatDrawableHarnessTest {
             check("ccPowerFirst is gone (" + w + "x" + h + ")",
                     noPowerField && findButtonContaining(act.rootView, "전원을 첫 칸") == null);
             check("POWER guidance note is shown (" + w + "x" + h + ")",
-                    findTextContaining(act.rootView, "풍량 −로 0단(끄기), 풍량 + 또는 AUTO(켜기), 차량 물리 버튼 사용") != null);
+                    findTextContaining(act.rootView, "풍량을 0단으로 내리면 공조가 꺼집니다") != null
+                    && findTextContaining(act.rootView, "풍량+AUTO") == null);
             Field ccLeftWarnF = MainActivity.class.getDeclaredField("ccLeftWarnLine");
             ccLeftWarnF.setAccessible(true);
             Field previewDpiF = MainActivity.class.getDeclaredField("ccPreviewDpiOverride");
@@ -1305,14 +1312,73 @@ public final class KitKatDrawableHarnessTest {
                     leftWarnView.getVisibility() == View.VISIBLE
                     && !leftWarnView.getText().toString().contains("전원"));
 
-            // CarPlay 화면 테마 card: three choices and the live state line.
-            check("화면 테마 choices exist (" + w + "x" + h + ")",
-                    findButtonContaining(act.rootView, "자동(차량)") != null
-                    && findButtonContaining(act.rootView, "라이트 고정") != null
-                    && findButtonContaining(act.rootView, "다크 고정") != null);
-            check("화면 테마 state line renders the live record (" + w + "x" + h + ")",
-                    findTextContaining(act.rootView, "화면 테마: 다크 고정 · 현재 다크 (차량 주간) · 반영 3회") != null
-                    && findTextContaining(act.rootView, "S2 지도에 적용됩니다") != null);
+            Field previewF = MainActivity.class.getDeclaredField("ccPreview");
+            previewF.setAccessible(true);
+            ClimatePreviewView preview = (ClimatePreviewView) previewF.get(act);
+            preview.layoutSize(760, 340);
+            Canvas compactCanvas = new Canvas();
+            preview.renderTo(compactCanvas);
+            check("compact fan preview includes AUTO without a separate widget (" + w + "x" + h + ")",
+                    compactCanvas.labels.containsAll(Arrays.asList("+", "−", "풍 4", "스마트"))
+                    && compactCanvas.labels.contains("AUTO") && !compactCanvas.labels.contains("전원"));
+            ClimateLayoutSpec stepper = ClimateLayoutSpec.preset(6);
+            stepper.setCompactFan(false);
+            useDraftMethod.invoke(act, stepper);
+            Canvas stepperCanvas = new Canvas();
+            preview.renderTo(stepperCanvas);
+            check("stepper fan has no AUTO label",
+                    stepperCanvas.labels.contains("풍 4") && !stepperCanvas.labels.contains("AUTO"));
+            useDraftMethod.invoke(act, ClimateLayoutSpec.preset(6));
+
+            Field draftF = MainActivity.class.getDeclaredField("draftLayout");
+            draftF.setAccessible(true);
+            Field editorPanelF = MainActivity.class.getDeclaredField("ccEditorPanel");
+            editorPanelF.setAccessible(true);
+            View editorPanel = (View) editorPanelF.get(act);
+            String emptyState = uiStatePayload.replace("cc_layout=6", "cc_layout=v2:stepper:AUTO:-")
+                    + "cc_preset_1=v2:compact:AUTO:POWER\n";
+            handleMethod.invoke(act, "ui-state", 0, StatusModel.parse(emptyState));
+            check("active migrated empty layout is not replaced by preset 1 (" + w + "x" + h + ")",
+                    "v3:stepper:-:-".equals(((ClimateLayoutSpec) draftF.get(act)).toWireSpec())
+                    && findTextContaining(editorPanel, "공조 항목 없음 · 보관함에서 항목을 추가하세요") != null);
+            Button emptySlot = findButtonContaining(editorPanel, "내 프리셋 1");
+            check("empty saved slot remains selectable (" + w + "x" + h + ")",
+                    emptySlot != null && emptySlot.isEnabled()
+                    && emptySlot.getText().toString().contains("공조 항목 없음"));
+            emptySlot.performClick();
+            check("loading the slot removes both legacy status tokens (" + w + "x" + h + ")",
+                    "v3:compact:-:-".equals(((ClimateLayoutSpec) draftF.get(act)).toWireSpec()));
+            Field stepperFanF = MainActivity.class.getDeclaredField("ccFanStepperBtn");
+            Field compactFanF = MainActivity.class.getDeclaredField("ccFanCompactBtn");
+            stepperFanF.setAccessible(true);
+            compactFanF.setAccessible(true);
+            Button stepperFan = (Button) stepperFanF.get(act);
+            Button compactFan = (Button) compactFanF.get(act);
+            check("both fan mode buttons remain available (" + w + "x" + h + ")",
+                    "풍량 스텝퍼".contentEquals(stepperFan.getText()) && stepperFan.isEnabled()
+                    && "풍량 컴팩트".contentEquals(compactFan.getText()) && compactFan.isEnabled());
+            stepperFan.performClick();
+            check("stepper choice preserves the explicit empty layout",
+                    "v3:stepper:-:-".equals(((ClimateLayoutSpec) draftF.get(act)).toWireSpec()));
+            compactFan.performClick();
+            check("compact choice preserves the explicit empty layout",
+                    "v3:compact:-:-".equals(((ClimateLayoutSpec) draftF.get(act)).toWireSpec()));
+            Field poolF = MainActivity.class.getDeclaredField("ccPoolList");
+            poolF.setAccessible(true);
+            ViewGroup pool = (ViewGroup) poolF.get(act);
+            check("pool excludes separate AUTO and POWER widgets",
+                    findTextContaining(pool, "공조 전원") == null && findTextContaining(pool, "자동 공조") == null);
+            Button addLeft = findButtonContaining(pool, "+좌");
+            check("migrated empty layout has an enabled add control (" + w + "x" + h + ")",
+                    addLeft != null && addLeft.isEnabled());
+            addLeft.performClick();
+            check("adding one visible item returns to a savable v2 layout",
+                    "v2:compact:TEMP_DRV:-".equals(((ClimateLayoutSpec) draftF.get(act)).toWireSpec()));
+
+            check("CarPlay status is a signal, not an assertion about phone colours (" + w + "x" + h + ")",
+                    findTextContaining(act.rootView, "CarPlay 최근 신호 야간 · 차량 입력 주간") != null
+                    && findButtonContaining(act.rootView, "다크 고정") == null
+                    && findTextContaining(act.rootView, "S2 지도에 적용됩니다") == null);
 
             // CarPlay settings (cp_scale, cp_dock, cp_fps, cp_nav_db): UI buttons, status lines, reflection.
             check("CarPlay setting buttons exist (" + w + "x" + h + ")",
@@ -1392,6 +1458,30 @@ public final class KitKatDrawableHarnessTest {
 
 
 class ManagerKitKatDrawablesTest(unittest.TestCase):
+    def test_build_rejects_stale_version_before_signing(self) -> None:
+        build = runpy.run_path(str(MANAGER_APP.parent / "build.py"))
+        check = build["check_version"]
+        release = build["RELEASE"]
+        check(MANAGER_APP, release)
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            (app / "res/values").mkdir(parents=True)
+            for name in ("AndroidManifest.xml", "res/values/strings.xml"):
+                (app / name).write_bytes((MANAGER_APP / name).read_bytes())
+            for name in ("AndroidManifest.xml", "res/values/strings.xml"):
+                for key in ("versionCode", "versionName"):
+                    with self.subTest(name=name, key=key):
+                        current = str(release[key])
+                        old = "0" if key == "versionCode" else "old"
+                        delimiter = '"' if name == "AndroidManifest.xml" else ">"
+                        original = (MANAGER_APP / name).read_bytes()
+                        target = (delimiter + current).encode("utf-8")
+                        self.assertEqual(original.count(target), 1)
+                        (app / name).write_bytes(original.replace(target, (delimiter + old).encode("utf-8")))
+                        with self.assertRaisesRegex(ValueError, key):
+                            check(app, release)
+                        (app / name).write_bytes(original)
+
     def test_mode_switches_and_active_job_controls(self) -> None:
         subprocess.run([sys.executable, "-B", str(MANAGER_APP.parent / "test_ui.py")], check=True)
 
@@ -1420,8 +1510,11 @@ class ManagerKitKatDrawablesTest(unittest.TestCase):
         self.assertNotIn("onMeasure(", centered_block)
 
         manifest = (MANAGER_APP / "AndroidManifest.xml").read_text(encoding="utf-8")
-        self.assertIn('android:versionCode="36"', manifest)
-        self.assertIn('android:versionName="0.9.7-r6"', manifest)
+        self.assertIn('android:versionCode="48"', manifest)
+        about = (MANAGER_SRC / "About.java").read_text(encoding="utf-8")
+        self.assertIn("VERSION_CODE = 48;", about)
+        self.assertIn('VERSION = "0.9.8-r11";', about)
+        self.assertIn('android:versionName="0.9.8-r11"', manifest)
 
     def test_kitkat_drawable_contract_and_main_activity_walk(self) -> None:
         with tempfile.TemporaryDirectory(prefix="danpung-kitkat-drawables-") as td:

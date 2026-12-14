@@ -48,7 +48,13 @@ fn check_pack(root: &Path, prefix: &str, sums: &mut BTreeMap<&str, &str>) -> io:
     Ok(())
 }
 
-pub(super) fn activate(pkg: &Path, use_v040: bool) -> io::Result<()> {
+pub(super) fn activate(pkg: &Path, product: &str) -> io::Result<()> {
+    // Never fall back to another generation, even with an older, broader descriptor.
+    let selected = match product.split('.').nth(3) {
+        Some("V039") => PACKS[0],
+        Some("V040") => PACKS[1],
+        _ => return Err(invalid()),
+    };
     let files = pkg.join("files");
     let list = files.join("porter-packs.sha256");
     if !exists(&list) && !PACKS.iter().any(|p| exists(&files.join(p))) {
@@ -74,7 +80,6 @@ pub(super) fn activate(pkg: &Path, use_v040: bool) -> io::Result<()> {
             return Err(invalid());
         }
     }
-    let selected = PACKS[usize::from(use_v040)];
     let active = files.join("porter");
     let published = exists(&active);
     for pack in PACKS {
@@ -112,8 +117,14 @@ mod tests {
 
     #[test]
     fn preinstall_selects_and_rechecks_the_exact_pack() {
-        for v040 in [false, true] {
-            let pkg = std::env::temp_dir().join(format!("dp-porter-{}-{v040}", std::process::id()));
+        for (product, expected, other) in [
+            ("CVEV.KOR.0000.V039.001.260902", "porter-v039", "CVEV.KOR.0000.V040.001.261103"),
+            ("CVEV.KOR.0000.V040.001.261103", "porter-v040", "CVEV.KOR.0000.V039.001.260902"),
+            ("CEEV.KOR.S5W_M.V040.002.270101", "porter-v040", "NEEV.KOR.0000.V039.001.260902"),
+            ("NEEV.KOR.0000.V040.001.261103", "porter-v040", "NEEV.KOR.0000.V039.001.260902"),
+            ("CVEV.KOR.V040.V039.002.270101", "porter-v039", "CVEV.KOR.0000.V040.001.261103"),
+        ] {
+            let pkg = std::env::temp_dir().join(format!("dp-porter-{}-{product}", std::process::id()));
             fs::create_dir(&pkg).unwrap();
             struct Cleanup(std::path::PathBuf);
             impl Drop for Cleanup {
@@ -143,18 +154,20 @@ mod tests {
             )
             .unwrap();
             let rel = "fp/HKMC_DiPO.ids";
-            let name = format!("{}/{rel}", PACKS[usize::from(v040)]);
+            let name = format!("{expected}/{rel}");
             fs::write(files.join(&name), b"wrong").unwrap();
-            assert!(activate(&pkg, v040).is_err());
+            assert!(activate(&pkg, product).is_err());
             assert!(!files.join("porter").exists());
             fs::write(files.join(&name), &name).unwrap();
-            activate(&pkg, v040).unwrap();
+            assert!(activate(&pkg, "CVEV.KOR.0000.V041.001.270101").is_err());
+            assert!(!files.join("porter").exists());
+            activate(&pkg, product).unwrap();
             assert_eq!(
                 fs::read_to_string(files.join("porter").join(rel)).unwrap(),
                 name
             );
-            activate(&pkg, v040).unwrap();
-            assert!(activate(&pkg, !v040).is_err());
+            activate(&pkg, product).unwrap();
+            assert!(activate(&pkg, other).is_err());
         }
     }
 }

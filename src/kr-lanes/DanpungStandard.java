@@ -621,6 +621,17 @@ public final class DanpungStandard implements Runnable {
     // Only the km switch and its tenth are shared by the main TBT and the HUD; dist_round never rounds the HUD.
     // Imperial and unknown units, zero, negative, NaN and infinity keep the phone's value everywhere.
 
+    // Resolve a local fallback only after an explicit refusal. Callers recheck
+    // their own lease after reflection, immediately before the synchronous write.
+    static Method localClearTarget(Object cluster) throws NoSuchMethodException {
+        return cluster.getClass().getMethod("updateTBTInfo", Integer.TYPE, Integer.TYPE, Float.TYPE,
+                Float.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE);
+    }
+
+    static void clearLocally(Method target, Object cluster) throws Exception {
+        target.invoke(cluster, 0, 0, 0f, 0f, -1, 0, 0, 0, -1);
+    }
+
     public static void tbtAa(int type, int side, float direction, float distance, int a5, int a6,
                              int unit, int bar, int error) {
         DanpungTrapBar.ours(DanpungTrapBar.PATH_AA, type, trapFor(type, bar));

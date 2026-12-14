@@ -42,10 +42,13 @@ public final class ProviderMain {
         poller = new Thread(new Runnable() {
             public void run() {
                 int lastStatus = -1;
+                boolean parked = false;
                 while (running) {
-                    ProviderCore.Snapshot snapshot = core.refresh();
+                    boolean off = powerStopped();
+                    ProviderCore.Snapshot snapshot = off ? (parked ? core.snapshot() : core.park()) : core.refresh();
                     if (!running) break;
-                    SystemProbe.publish(snapshot.discovery());
+                    if (!off || !parked) SystemProbe.publish(snapshot.discovery());
+                    parked = off;
                     if (snapshot.status != lastStatus) {
                         // Enumerated status only: never a path, config, address, SSID, PSK or exception message.
                         System.out.println("Danpung GRT provider: " + ProviderCore.statusName(snapshot.status));
@@ -66,6 +69,10 @@ public final class ProviderMain {
         } finally { stop(); }
     }
 
+    private static boolean powerStopped() {
+        return "1".equals(SystemProbe.property("sys.danpung.accstop"));
+    }
+
     private void serve(LocalSocket socket) {
         boolean requestedStop = false;
         try {
@@ -76,7 +83,7 @@ public final class ProviderMain {
             String process = role == 0 ? "" : SystemProbe.processName(peer.getPid());
             if (!ProviderCore.authorized(peer.getUid(), peer.getPid(), process, role)) return;
             requestedStop = role == 0;
-            ProviderCore.Snapshot snapshot = role == 0 ? core.stop() : core.snapshot();
+            ProviderCore.Snapshot snapshot = role == 0 ? core.stop() : powerStopped() ? core.park() : core.snapshot();
             ProviderCore.write(snapshot, new DataOutputStream(socket.getOutputStream()));
         } catch (Throwable ignored) {
             // A refused/failed client cannot cause a credential or caller-detail log.

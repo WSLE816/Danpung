@@ -2436,66 +2436,104 @@ class RawCaptureLifecycleTest(unittest.TestCase):
         state = self.service.run / "job.state"
         self.service.wait(lambda: " done " in contents(state), "USB 수집 작업 종료", 35)
         self.assertIn("collect done 0 ", contents(state), contents(self.service.run / "job.out"))
-        out = self.f.usb / "DANPUNG-LOG-1"
-        self.assertTrue((out / "REPORT.txt").is_file())
+        return self.f.open_archive(self.f.archive_path(1))
+
+    def assert_raw_collected(self, sources):
+        expected = sorted(sources.values())
+        out = self.collect()
+        files = list(out.rglob("*.bin"))
+        self.assertEqual(sorted(p.read_bytes() for p in files), expected)
+        self.assertTrue(all(p.name in ("aa-raw.0.bin", "aa-raw.1.bin") for p in files))
+        for path in sources:
+            self.assertFalse(path.exists(), path)
+        self.assertFalse(list(self.log.rglob("aa-raw.*.bin")))
+        self.assertIn("unsaved=0", self.service.command("native", "ui-state").stdout.splitlines())
+        self.service.start("native")
         return out
 
-    def test_dev_off_collect_reclaims_raw_and_allows_manual_restart(self):
+    def test_dev_off_collect_exports_old_raw_and_allows_manual_restart(self):
         sources = self.start_developer_capture()
         spool = self.log / "spool/c000010"
         (spool / "aa.log").write_text("fixture\n")
         self.service.command("native", "dev-off")
-        self.assertFalse((self.f.conf / "aaraw.on").exists())
-        out = self.collect()
-        self.assertEqual(list(out.rglob("aa-raw*.bin")), [])
+        for path, payload in sources.items():
+            self.assertEqual(path.read_bytes(), payload)
+        out = self.assert_raw_collected(sources)
         self.assertEqual((out / "spool/c000010/aa.log").read_text(), "fixture\n")
-        for path in sources:
-            self.assertFalse(path.exists(), path)
-        self.assertFalse(spool.exists())
-        self.assertIn("미저장 기록: 없음", self.service.command("native", "status").stdout.splitlines())
-        self.service.start("native")
 
-    def test_upgrade_source_raw_allows_manual_start_without_usb(self):
-        raw = self.sink / "danpung-aa-raw.0.bin"
-        raw.write_bytes(b"previous build capture")
+    def test_release_raw_needs_verified_export_and_ignores_links(self):
+        source = self.sink / "danpung-aa-raw.0.bin"
+        source.write_bytes(b"original capture")
         target = self.f.root / "unrelated"
         target.write_bytes(b"preserve")
         link = self.sink / "danpung-aa-raw.1.bin"
         link.symlink_to(target)
-        self.assertIn("unsaved=0", self.service.command("native", "ui-state").stdout.splitlines())
-        self.service.start("native")
-        self.assertFalse(raw.exists())
+        self.assertIn("unsaved=1", self.service.command("native", "ui-state").stdout.splitlines())
+        denied = self.service.command("native", "start", check=False)
+        self.assertIn("저장하지 않은 기록", denied.stdout)
+        self.assertEqual(source.read_bytes(), b"original capture")
+        self.assert_raw_collected({source: b"original capture"})
         self.assertTrue(link.is_symlink())
         self.assertEqual(target.read_bytes(), b"preserve")
-        self.assertFalse(any(self.f.usb.iterdir()))
 
-    def test_upgrade_raw_only_spool_and_before_allow_manual_start_without_usb(self):
+    def test_release_spool_and_before_require_export_before_restart(self):
         spool = self.log / "spool/c000010"
         before = self.log / "before"
+        sources = {}
         for parent in (spool, before):
             parent.mkdir(parents=True)
-            (parent / "aa-raw.1.bin").write_bytes(b"previous build capture")
-        text = spool / "aa.log"
-        text.write_text("fixture\n")
+            p = parent / "aa-raw.1.bin"
+            sources[p] = parent.name.encode()
+            p.write_bytes(sources[p])
         denied = self.service.command("native", "start", check=False)
         self.assertNotEqual(denied.returncode, 0)
         self.assertIn("저장하지 않은 기록", denied.stdout)
-        self.assertEqual(text.read_text(), "fixture\n")
-        text.unlink()
-        self.service.start("native")
-        self.assertFalse(spool.exists())
-        self.assertFalse((before / "aa-raw.1.bin").exists())
-        self.assertFalse(any(self.f.usb.iterdir()))
+        self.assert_raw_collected(sources)
 
-    def test_dev_on_collect_keeps_raw_internal(self):
+    def test_dev_on_collect_exports_both_slots_and_legacy_captures(self):
         sources = self.start_developer_capture()
-        out = self.collect()
-        self.assertEqual(list(out.rglob("*aa-raw*.bin")), [])
-        for path, payload in sources.items():
-            self.assertEqual(path.read_bytes(), payload, path)
-        self.assertIn("unsaved=1", self.service.command("native", "ui-state").stdout.splitlines())
+        second = self.sink / "danpung-aa-raw.1.bin"
+        sources[second] = bytes(range(256)) * 4097
+        second.write_bytes(sources[second])
+        self.assert_raw_collected(sources)
 
-    def test_failed_usb_verification_retains_raw_and_text(self):
+    def test_manual_usb_restart_does_not_discard_later_cp_logs(self):
+        self.start_developer_capture()
+        self.collect()
+        cp = self.f.root / "data/data/com.daudio.app.dipo/files"
+        cp.mkdir(parents=True, exist_ok=True)
+        newer = cp / "danpung-lane.log.g6"
+        newer.write_bytes(b"new generation after snapshot\n")
+        denied = self.service.command("native", "start", check=False)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("저장하지 않은 기록", denied.stdout)
+        self.assertEqual(newer.read_bytes(), b"new generation after snapshot\n")
+
+    def test_r5_dev_on_aa_raw_alone_never_needs_erase_before_restart(self):
+        sources = self.start_developer_capture()
+        for path in sources:
+            if path.parent != self.sink:
+                path.unlink()
+        out = self.collect()
+        self.assertEqual([p.read_bytes() for p in out.rglob("*.bin")], [b"\x00source\xff"])
+        self.assertIn("last_collect_remain=unsaved=0 app_text=0 aa_raw=0 ",
+                      self.service.command("native", "sysinfo").stdout)
+        self.service.start("native")
+        self.assertFalse((self.sink / "danpung-aa-raw.0.bin").exists())
+
+    def test_cp_only_generation_can_restart_after_collect(self):
+        self.service.start("native")
+        cp = self.f.root / "data/data/com.daudio.app.dipo/files"
+        cp.mkdir(parents=True, exist_ok=True)
+        captured = cp / "danpung-lane.log.g5"
+        captured.write_text("fixture\n")
+        out = self.collect()
+        self.assertTrue(list(out.rglob("cp.g5.log")))
+        self.assertFalse(captured.exists())
+        self.assertIn("unsaved=0", self.service.command("native", "ui-state").stdout.splitlines())
+        self.service.start("native")
+
+    def test_usb_detach_before_publish_retains_raw_and_text(self):
         spool = self.log / "spool/c000010"
         spool.mkdir(parents=True)
         text = spool / "aa.log"
@@ -2509,20 +2547,21 @@ class RawCaptureLifecycleTest(unittest.TestCase):
         started, release = self.f.hold_sysinfo()
         self.service.command("native", "collect")
         self.f.wait_for(started.exists)
-        out = self.f.usb / "DANPUNG-LOG-1"
-        (out / "spool/c000010/aa.log").write_text("damaged\n")
+        detached = self.f.usb.with_name("detached")
+        self.f.usb.rename(detached)
+        self.f.usb.mkdir()
         release.touch()
         state = self.service.run / "job.state"
         self.f.wait_for(lambda: " done " in contents(state))
         self.assertIn("collect done 1 ", contents(state))
-        self.assertIn("RESULT=FAILED", (out / "REPORT.txt").read_text().splitlines())
-        self.assertEqual(list(out.rglob("aa-raw*.bin")), [])
+        self.assertFalse(self.f.archive_path(1).exists())
+        self.assertFalse(self.f.archive_path(1, detached).exists())
         self.assertEqual(text.read_text(), "fixture\n")
         self.assertEqual(raw.read_bytes(), b"captured before dev-off")
         self.assertIn("recording=1", self.service.command("native", "ui-state").stdout.splitlines())
         self.assertEqual(segment_raw.read_bytes(), b"raw-only segment")
 
-    def test_verified_collect_preserves_replaced_raw_file(self):
+    def test_collect_rejects_raw_changed_during_prepare(self):
         before = self.log / "before"
         before.mkdir(parents=True)
         raw = before / "aa-raw.0.bin"
@@ -2538,10 +2577,27 @@ class RawCaptureLifecycleTest(unittest.TestCase):
         release.touch()
         state = self.service.run / "job.state"
         self.f.wait_for(lambda: " done " in contents(state))
-        self.assertIn("collect done 0 ", contents(state))
-        self.assertFalse(stable.exists())
+        self.assertIn("collect done 1 ", contents(state))
+        self.assertEqual(stable.read_bytes(), b"stable")
         self.assertEqual(raw.read_bytes(), b"later")
-        self.assertEqual(list(self.f.usb.rglob("aa-raw*.bin")), [])
+        self.assertFalse(self.f.archive_path(1).exists())
+
+    def test_release_collect_leaves_reopened_raw_slot_for_next_save(self):
+        raw = self.sink / "danpung-aa-raw.0.bin"
+        raw.write_bytes(b"old slot")
+        started, release = self.f.hold_sysinfo()
+        self.service.command("native", "collect")
+        self.f.wait_for(started.exists)
+        self.assertFalse(raw.exists())
+        raw.write_bytes(b"new slot")
+        release.touch()
+        state = self.service.run / "job.state"
+        self.f.wait_for(lambda: " done " in contents(state))
+        self.assertIn("collect done 0 ", contents(state))
+        self.assertEqual(raw.read_bytes(), b"new slot")
+        out = self.f.open_archive(self.f.archive_path(1))
+        self.assertEqual([p.read_bytes() for p in out.rglob("*.bin")], [b"old slot"])
+        self.assertIn("unsaved=1", self.service.command("native", "ui-state").stdout.splitlines())
 
 
 if __name__ == "__main__":

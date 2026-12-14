@@ -244,6 +244,18 @@ def frame_pages(work, qemu, delay=0, shared=False, fail=False):
 
 
 
+def link_history(directory):
+    history = directory / "danpung-cpc.link.history"
+    kind = history.lstat().st_mode
+    data = history.read_bytes()
+    if not stat.S_ISREG(kind) or stat.S_IMODE(kind) != 0o600 or len(data) > 4096 or not data.endswith(b"\n"):
+        raise ValueError("CP 종료 이력 파일의 종류·권한·길이 확인 실패")
+    rows = [[int(n) for n in line.split(b" ")] for line in data.splitlines()]
+    if len(rows) > 8 or any(len(row) != 39 or row[0] != 1 or row[8] != 2 for row in rows):
+        raise ValueError("CP 종료 이력 행 형식 또는 8개 세대 상한 위반")
+    return rows
+
+
 def execute(work, qemu, mode):
     side = mode in ("cp37-view-areas", "arm-layout-latch", "arm-stale-leaf", "arm-overlap", "arm-caps-revoked", "arm-ax1-geometry", "arm-queue-stale", "arm-queue-expiry", "arm-f08-numeric")
     with tempfile.TemporaryDirectory(prefix="session-", dir=work) as session:
@@ -261,6 +273,11 @@ def execute(work, qemu, mode):
             canary.write_bytes(b"keep")
             record = directory / "danpung-cpc.link"
             record.symlink_to(canary.name)
+            # 이전 프로세스의 gen=1. 재시작 후 같은 번호의 새 세대와 섞이지 않아야 한다.
+            prior = [1, 41, 200, 30230, 1, 7, 1, 12,
+                     2, 1, 3, 0, 1, 2, -1, 0, 0, 0, 0, 0, 0, 0, 0, -1, 782, -1, -1,
+                     2, -1, 0, 0, 0, 0, 0, 782, 30030, 1, 80, 1]
+            (directory / "danpung-cpc.link.history").write_bytes((" ".join(map(str, prior)) + "\n").encode())
         rc = guest.run_mode(directory, qemu, mode if side else "CarPlayCore-" + mode, loopback=True)
         if mode == "arm-stale-leaf":
             kind = record.lstat().st_mode
@@ -268,6 +285,19 @@ def execute(work, qemu, mode):
                 raise ValueError("ARM 세션의 기존 링크 안전 복구 실패")
             if any(directory.glob("*.tmp")) or (directory / "danpung-cpc.link.prev").exists():
                 raise ValueError("이전 진단 외 파일이 회전되었거나 임시 파일이 남음")
+            rows = link_history(directory)
+            if len(rows) != 2 or rows[0] != prior or rows[1][1] != 42 or rows[1][9] != 1 or rows[1][27:29] != [1, -3]:
+                raise ValueError("기존 연결 세대와 프로세스 재시작 후의 첫 세대 보존 실패")
+        if mode == "arm-overlap":
+            rows = link_history(directory / "storage-check")
+            if [r[9] for r in rows] != list(range(2, 10)) or len({r[1] for r in rows}) != 1:
+                raise ValueError("고속 재연결 중 최근 8세대의 정렬·회전 실패")
+            if [r[28] for r in rows if r[27]] != [-71, -76, -77, -78]:
+                raise ValueError("세대별 실제 종료 사건 유실")
+            before_reconnect = rows[5]  # 7세대가 종료되고 디스크 잠금 동안 8·9세대가 연달아 시작됨.
+            if (before_reconnect[3] < 0 or before_reconnect[4:7] != [1, 1, 1]
+                    or before_reconnect[10] != 3 or min(before_reconnect[34:36]) < 0):
+                raise ValueError("재접속 직전 유휴 진입·제어 요청 기록 유실")
         return rc
 
 

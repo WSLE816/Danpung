@@ -55,7 +55,7 @@ class BinderJvmTest(unittest.TestCase):
         cls.classes = Path(tmp.name)
         sources = sorted((MODULE / "kr").rglob("*.java"))
         opts = ["javac", "-encoding", "UTF-8", "-d", str(cls.classes)]
-        subprocess.run([*opts, "-classpath", cls.android, *sources, MODULE / "tests/DClimateBinderFixture.java"],
+        subprocess.run([*opts, "-classpath", cls.android, *sources, ROOT / "tests/core/dclimate/DClimateBinderFixture.java"],
                        check=True)
         # app_process 시작 중 라이브러리가 System.out을 사용하더라도 DCB1에는 들어갈 수 없다.
         logger = cls.classes / "Log.java"

@@ -7,19 +7,11 @@ package kr.danpung;
  * All observations are optional and failures stay inside this class.
  */
 public final class DanpungCpInput {
-    private static final String TAG = "DanpungCpLanes";
-    private static final int MAX_SEQUENCE = 99999999;
-    private static int sequence;
     // Per synchronous laneOne call only: normalized status, lengths, valid marker.
     // No OEM object or input array is retained, and consumption removes the value.
     private static ThreadLocal<int[]> laneScratch;
 
     private DanpungCpInput() { }
-
-    private static synchronized int nextSequence() {
-        sequence = sequence < 1 || sequence >= MAX_SEQUENCE ? 1 : sequence + 1;
-        return sequence;
-    }
 
     /** Allocate only inside laneBegin's catch boundary, never during class initialization. */
     private static synchronized ThreadLocal<int[]> scratch(boolean create) {
@@ -44,8 +36,7 @@ public final class DanpungCpInput {
     }
 
     static void emit(int stage, String fields) {
-        if (!DanpungLog.on()) return;
-        DanpungLog.i(TAG, "cpdiag v=1 seq=" + nextSequence() + " stage=" + stage + fields);
+        DanpungLog.cpDiagnostic(stage, fields);
     }
 
     /** Stage 1/event 1: local capability construction, never phone acceptance. */
@@ -93,14 +84,7 @@ public final class DanpungCpInput {
     /** Stage 3: fixed caller-defined location/reason enums only. */
     public static void stop(int at, int reason) {
         try {
-            stopRecord(at, reason);
-        } catch (Throwable ignored) { }
-    }
-
-    private static void stopRecord(int at, int reason) {
-        try {
-            if (at < 1 || at > 8 || reason < 1 || reason > 8) return;
-            emit(3, " at=" + at + " reason=" + reason);
+            DanpungLog.cpStop(at, reason);
         } catch (Throwable ignored) { }
     }
 

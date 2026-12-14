@@ -4,33 +4,38 @@
 
 ## 어떤 커밋을 확인하나요?
 
-공개판 `0.9.7-r6`은 **부모가 없는 단일 커밋**입니다. `release`와 주석 태그 `v0.9.7-r6`는 같은 제품 커밋을 가리킵니다. 설치 ZIP의 `BUILD_RECEIPT.json`과 내부 `BUILD`에 들어 있는 `commit`, `product_commit`, `test_commit`은 이 커밋 ID와 모두 일치해야 합니다.
+`release`에는 **정식 릴리스마다 커밋 하나씩** 남깁니다. 최초 공개판 `0.9.7-r6`이 루트이고, `0.9.8-r11`은 그 커밋의 직계 자식입니다. 이후 버전도 직전 공개판에 이어서 추가합니다. 개발 중간 이력은 `main`에서 관리합니다.
 
-## 0.9.7-r6 확인 방법
+[0.9.7-r6 소스](https://github.com/WSLE816/Danpung/tree/v0.9.7-r6) · [0.9.8-r11 소스](https://github.com/WSLE816/Danpung/tree/v0.9.8-r11) · [두 릴리스 사이의 변경 내용](https://github.com/WSLE816/Danpung/compare/v0.9.7-r6...v0.9.8-r11)
 
-태그가 포함된 Git 체크아웃에서 실행하세요. GitHub의 소스 압축 파일에는 Git 이력이 없습니다.
+설치 ZIP의 `BUILD_RECEIPT.json`과 내부 `BUILD`에 기록된 `commit`, `product_commit`, `test_commit`은 해당 버전의 주석 태그가 가리키는 제품 커밋과 일치해야 합니다. 최신 브랜치가 바뀌어도 이전 버전은 해당 태그로 확인할 수 있습니다.
+
+## 0.9.8-r11 확인 방법
+
+태그와 전체 릴리스 이력이 있는 Git 체크아웃에서 실행하세요. GitHub의 소스 압축 파일에는 Git 이력이 없습니다.
 
 ```sh
-git rev-list --count release
+git log --oneline --first-parent release
+git rev-list --parents -n 1 v0.9.8-r11
 git rev-parse "v0.9.7-r6^{commit}"
-git for-each-ref --format="%(contents)" refs/tags/v0.9.7-r6
+git for-each-ref --format="%(contents)" refs/tags/v0.9.8-r11
 ```
 
-첫 줄의 결과는 `1`입니다. 두 번째 명령은 제품 커밋 ID, 세 번째 명령은 태그 설명과 설치 ZIP 두 개의 SHA-256을 출력합니다. ZIP 안에 제품 커밋 ID가 들어가므로 ZIP을 만든 뒤 그 지문을 주석 태그와 릴리스에 기록합니다.
+두 번째 명령의 결과에는 r11 커밋 ID와 부모 커밋 ID가 차례로 나옵니다. 부모는 세 번째 명령이 출력하는 r6 커밋과 같아야 합니다. 마지막 명령으로 태그 설명과 두 설치 ZIP의 SHA-256을 확인합니다.
 
 ### 설치 파일 확인
 
-첫 GitHub 공개판 **0.9.7-r6**의 릴리스에 직접 첨부하는 파일은 세 개입니다.
+**0.9.8-r11**의 릴리스에 직접 첨부하는 파일은 세 개입니다.
 
 | 파일 | 용도 |
 |---|---|
-| `Danpung_0.9.7-r6_Fast_Install.zip` | 공식 7개 조합 |
-| `Danpung_0.9.7-r6_Universal_Install.zip` | 그 밖의 국내형 Gen5W V039 이상 호환 후보 |
+| `Danpung_0.9.8-r11_Fast_Install.zip` | 등록된 차종·펌웨어 7개 조합의 빠른 설치 |
+| `Danpung_0.9.8-r11_Universal_Install.zip` | 국내형 Gen5W V039·V040 호환성 검사 및 설치 (미등록 조합 포함) |
 | `SHA256SUMS` | 위 두 ZIP의 SHA-256과 파일명, 한 줄씩 총 두 줄 |
 
 설치할 때는 [차량에 맞는 ZIP](../README.md#설치-파일-선택) 하나와 `SHA256SUMS`만 받으면 됩니다. 릴리스에서 받은 `SHA256SUMS`의 두 줄이 위 명령으로 확인한 주석 태그의 두 체크섬과 일치해야 합니다.
 
-[공용 안전 모드 USB](../README.md#공용-안전-모드-usb)는 저장소에서 제공하며 [별도 체크섬](../artifacts/usb/SHA256SUMS)을 사용합니다. 설치 ZIP과 같은 폴더에 두면 이름이 같은 `SHA256SUMS`를 덮어쓸 수 있습니다.
+[공용 안전 모드 USB](../README.md#공용-안전-모드-usb)와 [순정 파일 추출 USB](../README.md#stock-extractor)는 저장소에서 제공하며 [별도 체크섬](../artifacts/usb/SHA256SUMS)을 사용합니다. 설치 ZIP과 같은 폴더에 두면 이름이 같은 `SHA256SUMS`를 덮어쓸 수 있습니다.
 
 #### 설치 ZIP 하나만 받은 경우
 
@@ -38,9 +43,9 @@ git for-each-ref --format="%(contents)" refs/tags/v0.9.7-r6
 
 | 호스트 | 명령 |
 |---|---|
-| Windows PowerShell | `Get-FileHash -LiteralPath .\Danpung_0.9.7-r6_Fast_Install.zip -Algorithm SHA256` |
-| Linux | `sha256sum Danpung_0.9.7-r6_Fast_Install.zip` |
-| macOS | `shasum -a 256 Danpung_0.9.7-r6_Fast_Install.zip` |
+| Windows PowerShell | `Get-FileHash -LiteralPath .\Danpung_0.9.8-r11_Fast_Install.zip -Algorithm SHA256` |
+| Linux | `sha256sum Danpung_0.9.8-r11_Fast_Install.zip` |
+| macOS | `shasum -a 256 Danpung_0.9.8-r11_Fast_Install.zip` |
 
 #### 두 설치 ZIP을 모두 검사하는 경우
 
@@ -49,7 +54,7 @@ ZIP 두 개와 릴리스의 `SHA256SUMS`를 한 폴더에 모은 뒤 그곳에�
 **Windows PowerShell**
 
 ```powershell
-$names = @('Danpung_0.9.7-r6_Fast_Install.zip', 'Danpung_0.9.7-r6_Universal_Install.zip')
+$names = @('Danpung_0.9.8-r11_Fast_Install.zip', 'Danpung_0.9.8-r11_Universal_Install.zip')
 $lines = @(Get-Content -LiteralPath .\SHA256SUMS -ErrorAction Stop)
 if ($lines.Count -ne $names.Count) { throw '설치 ZIP 두 개의 체크섬이 필요합니다.' }
 $seen = @{}
@@ -72,8 +77,8 @@ LC_ALL=C awk '
   length($1) != 64 || $1 !~ /^[a-f0-9]+$/ || $0 != $1 "  " $2 { bad = 1 }
   { seen[$2]++ }
   END {
-    exit (bad || NR != 2 || seen["Danpung_0.9.7-r6_Fast_Install.zip"] != 1 ||
-          seen["Danpung_0.9.7-r6_Universal_Install.zip"] != 1)
+    exit (bad || NR != 2 || seen["Danpung_0.9.8-r11_Fast_Install.zip"] != 1 ||
+          seen["Danpung_0.9.8-r11_Universal_Install.zip"] != 1)
   }' SHA256SUMS && {
     case "$(uname -s)" in
         Darwin) shasum -a 256 -c SHA256SUMS ;;

@@ -527,6 +527,9 @@ fn diagnostic_files(out: &mut String) {
             }
         }
     }
+    if let Some(history) = state::link_history(&dip) {
+        out.push_str(&history);
+    }
     for name in ["link", "link.prev"] {
         let data = record(&dip.join(format!("danpung-cpc.{name}")), 768);
         let Some(payload) = data.strip_suffix('\n') else {
@@ -714,64 +717,10 @@ fn semi_tuple(raw: &str, versions: &[&str], min_fields: usize, max_fields: usize
     }
     (min_fields..=max_fields).contains(&count)
 }
-fn cc_layout_valid(value: &str) -> bool {
-    if matches!(value, "1" | "2" | "3" | "4" | "5" | "6" | "7") {
-        return true;
-    }
-    if value.len() > 200 {
-        return false;
-    }
-    let mut fields = value.split(':');
-    let (Some("v2"), Some("stepper" | "compact"), Some(left), Some(right), None) = (
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-    ) else {
-        return false;
-    };
-    const TOKENS: &[&str] = &[
-        "TEMP_DRV",
-        "TEMP_PASS",
-        "FAN_SPEED",
-        "FAN_DIR",
-        "AC",
-        "AUTO",
-        "RECIRC",
-        "DUAL",
-        "FRONT_DEF",
-        "REAR_DEF",
-        "SMART_SEAT_DRV",
-        "SMART_SEAT_PASS",
-        "HEAT_DRV",
-        "HEAT_PASS",
-        "VENT_DRV",
-        "VENT_PASS",
-        "HEAT_RL",
-        "HEAT_RR",
-        "STEER_HEAT",
-        "POWER",
-    ];
-    let mut seen = 0u32;
-    for side in [left, right].into_iter().filter(|s| *s != "-") {
-        for key in side.split(',') {
-            let Some(i) = TOKENS.iter().position(|k| *k == key) else {
-                return false;
-            };
-            let bit = 1 << i;
-            if seen & bit != 0 {
-                return false;
-            }
-            seen |= bit;
-        }
-    }
-    seen != 0
-        && [(10, 12, 14), (11, 13, 15)]
-            .into_iter()
-            .all(|(smart, heat, vent)| {
-                seen & (1 << smart) == 0 || seen & ((1 << heat) | (1 << vent)) == 0
-            })
+// Collection may read a slot before install migration. Keep the same vocabulary
+// and conflict checks as the live layout without modifying the file.
+fn cc_layout_for_report(value: &str) -> Option<Cow<'_, str>> {
+    super::super::settings::normalize_aa_layout(value)
 }
 fn prop_valid(id: &str, val: &str) -> bool {
     if val.is_empty() {
@@ -1144,7 +1093,7 @@ fn timed_command(
 
 fn previous_collect_tail(out: &mut String) {
     // The trace can contain hundreds of member rows. Only fixed numeric fields in
-    // the final two records can be included in the next export.
+    // the final records can be included in the next export.
     let Ok(mut file) = open_file(&runfile("last-collect-trace.txt")) else {
         return;
     };
@@ -1177,6 +1126,8 @@ fn append_collect_tail(out: &mut String, bytes: &[u8], clipped: bool) {
                 &["report_tail_ms", "reclaim_unlink_ms", "internal_sync_ms"],
             ),
             Some("WORKER") => ("worker", &["worker_done", "elapsed_ms", "rc"]),
+            Some("RECLAIM") => ("reclaim", &["deleted", "pending"]),
+            Some("REMAIN") => ("remain", &["unsaved", "app_text", "aa_raw", "seg", "spool", "before", "faults"]),
             _ => continue,
         };
         let mut values = Vec::new();
@@ -1381,11 +1332,39 @@ fn cc_files() -> String {
         }
         _ => ("-", "-"),
     };
-    let v = record(&path(CONF).join("cc.layout"), 256);
-    let v = v.trim_end();
-    let layout = if cc_layout_valid(v) { v } else { "1" };
+    let raw = record(&path(CONF).join("cc.layout"), 202);
+    let value = raw.strip_suffix('\n').map_or(raw.as_str(), |line| line.strip_suffix('\r').unwrap_or(line));
+    let layout = cc_layout_for_report(value).unwrap_or(Cow::Borrowed("1"));
     format!("layout={layout} guard={} n={n} b={b}", bit(&guard))
 }
+fn installation_and_power(out: &mut String) {
+    let build = livepatch::build();
+    let metadata = safe_text(&path(APP).join("BUILD"), 4096).unwrap_or_default();
+    let tier = metadata.lines().next().and_then(|l| l.split_ascii_whitespace()
+        .find_map(|s| s.strip_prefix("tier=")))
+        .filter(|s| matches!(*s, "official-release" | "fast-test")).unwrap_or("unknown");
+    let dev = super::super::dev_on();
+    let origin = safe_text(&path(CONF).join("dev.origin"), 128).unwrap_or_default();
+    let source = match origin.strip_suffix('\n').and_then(|s| s.strip_prefix(&format!("v1 {build} "))) {
+        Some(s @ ("fast-test" | "usb-install" | "usb-manual")) if dev => s,
+        Some(s @ ("manual-off" | "default")) if !dev => s,
+        _ => "unknown",
+    };
+    let stop = match prop("sys.danpung.accstop").as_str() {
+        "1" => 1, "0" => 0, _ => -1,
+    };
+    let obs = prop("sys.danpung.accobs");
+    let acc = match obs.split(';').collect::<Vec<_>>().as_slice() {
+        ["1", code, time] if number(code, 0, 255) && number(time, 0, i64::MAX) => obs.as_str(),
+        _ => "unknown",
+    };
+    let test = dev && stop != 1 && number(&prop("sys.danpung.lighttest"), 1, i64::MAX);
+    if let Some(enabled) = super::super::actions::cp_stability_state() {
+        let _ = writeln!(out, "cp_stability_next={}", enabled as u8);
+    }
+    let _ = writeln!(out, "build_tier={tier}\ndev_mode={}\ndev_source={source}\nacc_stop={stop}\nacc_observation={acc}\nlight_test={}", dev as u8, test as u8);
+}
+
 pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -1396,6 +1375,8 @@ pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
         tier(),
         model()
     );
+    installation_and_power(&mut out);
+    crate::climate::primary::summary(&mut out);
     for &id in PROPS {
         let val = prop(id);
         let shown = if prop_valid(id, &val) {
@@ -1483,6 +1464,7 @@ pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
     out.push_str(&livepatch::history_summary());
     let _ = writeln!(out, "usb_logs={usb_logs}");
     previous_collect_tail(&mut out);
+    timing::append(&mut out);
     native_health(&mut out);
     let (aa, cp) = settings::climate_summary();
     let version = aa_version();
@@ -1585,6 +1567,36 @@ mod tests {
             "v=1\n;cmd",
         ] {
             assert!(climate_probe(raw, "current").is_none());
+        }
+    }
+    #[test]
+    fn reports_aa_layout_in_the_settings_canonical_form() {
+        for (raw, canonical) in [
+            ("7", "7"),
+            ("v3:stepper:-:-", "v3:stepper:-:-"),
+            ("v3:compact:POWER:-", "v3:compact:-:-"),
+            ("v3:stepper:-:POWER", "v3:stepper:-:-"),
+            ("v2:stepper:AUTO:-", "v3:stepper:-:-"),
+            ("v2:compact:AUTO,POWER:-", "v3:compact:-:-"),
+            ("v2:compact:AUTO:POWER", "v3:compact:-:-"),
+            ("v2:stepper:POWER:-", "v3:stepper:-:-"),
+            ("v2:stepper:TEMP_DRV,AUTO:POWER", "v2:stepper:TEMP_DRV:-"),
+            ("v2:compact:AUTO:AC,POWER", "v2:compact:-:AC"),
+        ] {
+            assert_eq!(cc_layout_for_report(raw).as_deref(), Some(canonical), "{raw}");
+        }
+        for raw in [
+            "v2:compact:-:-",
+            "v2:compact:AUTO:AUTO",
+            "v2:stepper:SMART_SEAT_DRV,AUTO:HEAT_DRV",
+            "v2:stepper:AUTO,:-",
+            "v2:compact:AUTO:POWER ",
+            "v3:stepper:AUTO:-",
+            "v3:compact:TEMP_DRV:-",
+            "v3:compact:POWER:POWER",
+            "v3:compact::-",
+        ] {
+            assert!(cc_layout_for_report(raw).is_none(), "{raw}");
         }
     }
     #[test]

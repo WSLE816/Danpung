@@ -9,10 +9,11 @@ import tempfile
 if __name__ == "__main__" and sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# CP10·CP11·F07은 이 모듈의 domain_sources로 ProviderCore만 독립 검증한다.
 if __package__:
-    from .build import ROOT, SRC, compile_java, domain_sources, jdk
+    from .build import ROOT, SRC, compile_java, domain_sources as domain_sources, jdk, lane_host_sources
 else:
-    from build import ROOT, SRC, compile_java, domain_sources, jdk
+    from build import ROOT, SRC, compile_java, domain_sources as domain_sources, jdk, lane_host_sources
 
 
 def run_test(class_path, name, args=(), directory=None):
@@ -29,22 +30,17 @@ def run_test(class_path, name, args=(), directory=None):
 def host_tests(temp):
     classes = temp / "classes"
     tests = ROOT / "tests"
-    inputs = list(domain_sources())
-    # Android 프로세스나 차량 장치 없이 실행할 수 있는 화면·차선 경로를 컴파일한다.
-    android_only = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
-    inputs.extend(p for p in (SRC / "kr-lanes").glob("*.java") if p.stem not in android_only)
-    inputs.extend((tests / "lanes").rglob("*.java"))
+    inputs = lane_host_sources()
     inputs.extend((tests / "wifi").glob("*.java"))
-    # CP 사건별 JVM 소스는 각자 전용 OEM 대역과 함께 컴파일한다.
-    inputs.append(SRC / "kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java")
     stream_fixture = tests / "climate/CpStreamBridgeFixture.java"
     if stream_fixture.is_file():
         inputs.append(stream_fixture)
     inputs.append(tests / "core/CoreFormatsTest.java")
     compile_java(inputs, classes)
     for name in ("NavigationMessageTest", "HostPhoneKeyTest", "HostLegacyLanesTest", "HostCpStandardTest",
-                 "MediaPopupTest", "HostDLanesInvariantTest", "dnative.HostDLanesFuseTest"):
+                 "MediaPopupTest", "HostProjectionNightTest", "HostDLanesInvariantTest", "dnative.HostDLanesFuseTest"):
         run_test([classes], "kr.danpung." + name, directory=temp)
+    run_test([classes], "kr.danpung.dnative.HostPrimaryBridgeTest", [temp], directory=temp)
     run_test([classes], "kr.danpung.grt.ProviderCoreTest", directory=temp)
     run_test([classes], "kr.danpung.cpc.CoreFormatsTest", directory=temp)
 

@@ -9,6 +9,7 @@ dependencies = [
  "d-climate-wire",
  "d-common",
  "d-kitkat-rt",
+ "d-projection-ipc",
 ]
 
 [[package]]
@@ -19,6 +20,7 @@ dependencies = [
  "d-common",
  "d-danpung-cp",
  "d-kitkat-rt",
+ "d-projection-ipc",
  "dcp-bplist",
  "dcp-diag",
  "dcp-geometry",
@@ -63,6 +65,15 @@ dependencies = [
 name = "d-probe"
 version = "0.1.0"
 dependencies = [
+ "d-kitkat-rt",
+]
+
+[[package]]
+name = "d-projection-ipc"
+version = "0.1.0"
+dependencies = [
+ "d-climate-wire",
+ "d-common",
  "d-kitkat-rt",
 ]
 

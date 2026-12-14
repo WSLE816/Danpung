@@ -172,6 +172,40 @@ fn select<'a>(manifest: &'a str, kind: &str, key: &str, actual: &str) -> Result<
         .ok_or_else(|| "unknown target or incompatible stock fingerprint".into())
 }
 
+// LPA1 only identifies an earlier input of the same ODEX app. Resolve one
+// stamped row, never a filename from the alias. Both complete LPD1s are pinned.
+fn load_patch(
+    manifest: &str,
+    mode: &str,
+    key: &str,
+    row: &Row<'_>,
+    input: &[u8; 16],
+    read: impl Fn(&Path) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    let mut patch = read(row.path)?;
+    if patch.starts_with(b"LPA1") {
+        if mode != "odex" || patch.len() != 20 || &patch[4..] >= input.as_slice() {
+            return Err("invalid LPD1 alias".into());
+        }
+        let owner = select(manifest, mode, key, &hex(&patch[4..]))?;
+        let mut full = read(owner.path)?;
+        if owner.output != row.output
+            || full.len() < 52
+            || !full.starts_with(b"LPD1")
+            || full[8..24] != patch[4..]
+            || hex(&assembly_slots::sha256(&full)) != owner.sha
+        {
+            return Err("invalid shared LPD1 body".into());
+        }
+        full[8..24].copy_from_slice(input);
+        patch = full;
+    }
+    if hex(&assembly_slots::sha256(&patch)) != row.sha {
+        return Err("package delta digest mismatch".into());
+    }
+    Ok(patch)
+}
+
 fn tmp_output(path: &Path) -> Result<(PathBuf, File), String> {
     let parent = path.parent().ok_or("missing output parent")?;
     for sequence in 0..16 {
@@ -274,21 +308,22 @@ fn run() -> Result<i32, String> {
         }
     };
     let key = args[2].to_str().ok_or("invalid target name")?;
+    let started = std::time::Instant::now();
     let source = read_regular(Path::new(&args[3]), MAX_FILE, false).map_err(|e| e.to_string())?;
     let out = Path::new(&args[4]);
     if mode == "cfg" {
         return cfg(key, &source, out);
     }
-    let input_hash = md5(&source);
+    let input = ::md5::compute(&source).0;
+    let input_hash = hex(&input);
     let row = select(&manifest, mode, key, &input_hash)?;
     if row.slots.is_some() && input_hash == row.output {
         publish(out, &source)?;
         return Ok(0);
     }
-    let patch = read_regular(row.path, MAX_DELTA, false).map_err(|e| e.to_string())?;
-    if hex(&assembly_slots::sha256(&patch)) != row.sha {
-        return Err("package delta digest mismatch".into());
-    }
+    let patch = load_patch(&manifest, mode, key, &row, &input, |path| {
+        read_regular(path, MAX_DELTA, false).map_err(|e| e.to_string())
+    })?;
     let result = if input_hash != row.input {
         if mode != "so" || key != "libCarPlayAudio.so" {
             return Err("unexpected input".into());
@@ -305,7 +340,17 @@ fn run() -> Result<i32, String> {
         bytes
     };
     if mode == "odex" {
-        odex::install(&result, out)?;
+        let restore_ms = started.elapsed().as_millis();
+        let dexopt_ms = odex::install(&result, out)?;
+        let total_ms = started.elapsed().as_millis();
+        // select() matched this app against the stamped row. Keep diagnostics
+        // independent of installation success and never include input paths.
+        if (1..=48).contains(&key.len())
+            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            let _ = writeln!(io::stderr().lock(),
+                "dplptime v=1 app={key} restore_ms={restore_ms} dexopt_ms={dexopt_ms} total_ms={total_ms}");
+        }
     } else {
         publish(out, &result)?;
     }

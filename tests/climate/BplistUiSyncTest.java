@@ -414,7 +414,128 @@ public final class BplistUiSyncTest {
         }
     }
 
-    public static void main(String[] args) {
+    /** [P1-5] endSession() racing a new 7135 connection never wipes the newer connection's lane-3 cipher. */
+    static void themeEndSessionRace() throws Exception {
+        CpStreamBridgeFixture.install();
+        java.net.Socket oldSock = new java.net.Socket();
+        java.net.Socket newSock = new java.net.Socket();
+        try {
+            byte[] keys = new byte[64];
+            for (int i = 0; i < 64; i++) keys[i] = (byte) (i + 1);
+            byte[] sealed = new byte[64];
+            ThemeChannels.Listener sync = new ThemeChannels.Listener(null, 7135, true);
+            // Connection A is current and owns lane 3.
+            sync.current = oldSock;
+            int[] rc = new int[1];
+            long genA = ThemeChannels.installSyncCipher(sync, oldSock, keys.clone(), rc);
+            check(genA != 0L && rc[0] == 0, "connection A installs lane 3");
+            // endSession() detaches A and captures A's generation ...
+            long[] endGen = new long[1];
+            check(sync.detachSession(endGen) == oldSock && endGen[0] == genA, "detach captures A and its generation");
+            // ... then connection B is accepted and installs its own cipher before the old end resumes.
+            sync.current = newSock;
+            long genB = ThemeChannels.installSyncCipher(sync, newSock, keys.clone(), rc);
+            check(genB > genA && rc[0] == 0, "connection B installs a newer generation");
+            check(!ThemeChannels.retireSyncCipher(endGen[0]), "the resumed old end does not retire B");
+            check(ThemeChannels.syncCipherGeneration() == genB, "lane generation stays B's (B's pump keeps running)");
+            check(DCarPlayBridge.streamSeal(ThemeChannels.SYNC_LANE, new byte[0], 0, 0, sealed, 0) == 18,
+                    "B's cipher is still installed");
+            // A socket that is no longer current never installs (superseded accept).
+            check(ThemeChannels.installSyncCipher(sync, oldSock, keys.clone(), rc) == 0L, "superseded socket");
+            // B's own end retires exactly B.
+            check(ThemeChannels.retireSyncCipher(genB), "B's end retires lane 3");
+            check(ThemeChannels.syncCipherGeneration() == genB + 1L, "generation advanced once");
+            check(DCarPlayBridge.streamSeal(ThemeChannels.SYNC_LANE, new byte[0], 0, 0, sealed, 0) < 0,
+                    "lane 3 cipher wiped");
+            // A full endSession() with no live connection is harmless and does not stall later installs.
+            sync.current = null;
+            sync.endSession();
+            check(sync.current == null, "endSession leaves no socket");
+        } finally {
+            oldSock.close();
+            newSock.close();
+            CpStreamBridgeFixture.uninstall();
+        }
+    }
+
+    /** [P1-5] Listener A's delayed run() finally cannot retire listener B's installed cipher. */
+    static void themeListenerShutdownRace() throws Exception {
+        CpStreamBridgeFixture.install();
+        ThemeChannels.Listener oldListener = new ThemeChannels.Listener(null, 7135, true);
+        ThemeChannels.Listener newListener = new ThemeChannels.Listener(null, 7135, true);
+        java.net.Socket oldSock = new java.net.Socket();
+        java.net.Socket newSock = new java.net.Socket();
+        try {
+            byte[] keys = new byte[64];
+            Arrays.fill(keys, (byte) 7);
+            int[] rc = new int[1];
+            oldListener.current = oldSock;
+            long genA = ThemeChannels.installSyncCipher(oldListener, oldSock, keys, rc);
+            check(genA != 0L && rc[0] == 0, "listener A installs its cipher");
+            oldListener.running = false;
+            check(ThemeChannels.installSyncCipher(oldListener, oldSock, keys, rc) == 0L
+                    && ThemeChannels.syncCipherGeneration() == genA,
+                    "listener A cannot install after shutdown marks it stopped and before detach");
+            oldListener.shutdown();
+            check(oldSock.isClosed(), "listener A shutdown closes its socket");
+
+            newListener.current = newSock;
+            check(ThemeChannels.installSyncCipher(newListener, newSock, new byte[1], rc) == 0L && rc[0] < 0,
+                    "failed cipher installation does not give the listener a generation");
+            long genB = ThemeChannels.installSyncCipher(newListener, newSock, keys, rc);
+            check(genB > genA && rc[0] == 0, "listener B installs after A's shutdown");
+            // This is the cleanup call made by A's run() finally after its server wakes from close().
+            oldListener.endSession();
+            byte[] sealed = new byte[18];
+            int sealedBytes = DCarPlayBridge.streamSeal(ThemeChannels.SYNC_LANE, new byte[0], 0, 0, sealed, 0);
+            check(sealedBytes == 18, "listener B still seals a frame after A's finally, got " + sealedBytes);
+            check(!newSock.isClosed() && ThemeChannels.syncCipherGeneration() == genB,
+                    "listener A's finally leaves B's live socket and generation");
+
+            newListener.endSession();
+            check(newSock.isClosed() && DCarPlayBridge.streamSeal(
+                    ThemeChannels.SYNC_LANE, new byte[0], 0, 0, sealed, 0) < 0,
+                    "B's own end closes its socket and wipes its cipher");
+        } finally {
+            oldListener.shutdown();
+            newListener.shutdown();
+            oldSock.close();
+            newSock.close();
+            CpStreamBridgeFixture.uninstall();
+        }
+    }
+
+    /** [P2-1] 45 ms kicks are answered at once while the 250 ms retry clock keeps ticking on the monotonic clock. */
+    static void uiSyncPollClockKickStorm() {
+        long now = 10_000L;
+        ThemeChannels.PollClock clock = new ThemeChannels.PollClock(now);
+        int timer = 0;
+        int kicked = 0;
+        long end = now + 2_000L;
+        long nextKick = now + 45L;
+        while (now < end) {
+            long wait = clock.waitMs(now);
+            long kickIn = nextKick - now;
+            boolean kick = kickIn <= wait || wait == 0L && kickIn == 0L;
+            now = now + (kick ? kickIn : wait);
+            if (kick) nextKick = nextKick + 45L;
+            int action = clock.onWake(now, kick);
+            if (action == ThemeChannels.PollClock.TIMER) timer++;
+            if (action == ThemeChannels.PollClock.KICKED) kicked++;
+            check(action != ThemeChannels.PollClock.IDLE || !kick, "a kick is never dropped");
+        }
+        check(timer == 8, "2 s of 45 ms kicks still yields 8 timer polls (was " + timer + ")");
+        check(kicked >= 30, "kicks are answered immediately (" + kicked + ")");
+        // A spurious wake-up before the deadline polls nothing; a stall does not cause a catch-up burst.
+        ThemeChannels.PollClock idle = new ThemeChannels.PollClock(0L);
+        check(idle.onWake(100L, false) == ThemeChannels.PollClock.IDLE, "spurious wake-up is idle");
+        check(idle.waitMs(100L) == 150L, "deadline kept on the monotonic clock");
+        check(idle.onWake(5_000L, false) == ThemeChannels.PollClock.TIMER, "stalled deadline fires once");
+        check(idle.onWake(5_001L, false) == ThemeChannels.PollClock.IDLE, "no catch-up burst after a stall");
+        check(idle.waitMs(5_001L) == 249L, "next deadline one period after the stall");
+    }
+
+    public static void main(String[] args) throws Exception {
         wideIntegers();
         depthBounds();
         sharedDataBudget();
@@ -422,6 +543,9 @@ public final class BplistUiSyncTest {
         followSummary();
         rfc8439Vectors();
         bridgeStreamAndUiSyncStep();
+        themeEndSessionRace();
+        themeListenerShutdownRace();
+        uiSyncPollClockKickStorm();
         System.out.println("Bplist 0x14 and depth 64, UiSync 0x13 preference, vsfollow v=1, DCarPlayBridge stream AEAD & uiSyncStep: "
                 + assertions + " checks");
     }

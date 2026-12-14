@@ -16,7 +16,7 @@
   },
   "schema": 1,
   "sentinel": "DANPUNG_LP_MANIFEST_V2",
-  "slot_offset": 24512,
+  "slot_offset": 25024,
   "slot_size": 4096,
   "source_sha256": {
     "src/ev6aac/prebuilt/converter.bin": "25da6f86df00dd8ce392f8977dbaa8122cdf2cb8e7560af4a2f9d062513360b0",
@@ -33,12 +33,12 @@
     "src/kr-livepatch/rust/src/carplay_audio.rs": "5de33faee78efcef4a39571b6f49f62768a8e13fa94a5f9758c28e2b956c268e",
     "src/kr-livepatch/rust/src/delta.rs": "d17cf34cd0f942dc7bb9b432c9b5e5c95e7d5187a154d83e42b1736d8acb8284",
     "src/kr-livepatch/rust/src/deps.rs": "557c1277d09d06c54e1eac5fd5f521b1def0a94b789ed415a93d722934ef5498",
-    "src/kr-livepatch/rust/src/main.rs": "b857670b1614ab865bbf15b7939fcd10063c2815e16280471abd00e0ec669c0c",
-    "src/kr-livepatch/rust/src/odex.rs": "51d1264b1a3ccb8dbbd7a547a1553030254cbb5e7392d7632edc3d60bdac3198",
+    "src/kr-livepatch/rust/src/main.rs": "9b8a9c13337338299a268f6f6ec231cbc9eec24c1df2f5e5a48ea9aae24cbc86",
+    "src/kr-livepatch/rust/src/odex.rs": "1ea51d428985550df66b413464abcc697215870a567a4453551a1deacecf5b56",
     "src/kr-livepatch/rust/src/storage.rs": "07efc624050adb39feb50ded55d35d1fcb8443ee64aa7a6777b85d857ed3accf"
   },
   "static_musl": true,
-  "template_bytes": 530864,
+  "template_bytes": 602704,
   "template_member": "bin/lp-danpung",
-  "template_sha256": "8fa9abdc8e02604eeb020c68e768ced1c725cdb5948e19ba9a2b39aef9907fde"
+  "template_sha256": "89a0a90339a06e6603e7f599c45a2c8adbc2a9a411b984b6ad8958da2b7e4068"
 }

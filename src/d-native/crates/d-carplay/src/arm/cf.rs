@@ -182,6 +182,9 @@ keys! {
     ui_sync = c"uiSync";
     displays = c"displays";
     display_panels = c"displayPanels";
+    display_plugins = c"displayPlugins";
+    video_streams = c"videoStreams";
+    uid = c"uid";
     hid_devices = c"hidDevices";
     initial_video_streams = c"initialVideoStreams";
     extended_features = c"extendedFeatures";

@@ -52,8 +52,10 @@ public final class DanpungAaClimateClient {
     /** Bounded-timeout variant of exchange() (used by DanpungCarControl.start() with 350 ms). */
     public static int[] exchange(Context context, int op, int expected, int[] why, int timeoutMs) {
         if (why!=null) { why[0]=FAIL_IO; why[1]=-1; }
-        if (op<READ || op>LAST_OP || (op==READ && expected!=-1)) return null;
-        if (android.os.SystemProperties.getInt("persist.danpung.aa.climate",0)!=1) {
+        if (op<READ || op>LAST_OP || (op==AUTO_TOGGLE && expected!=0 && expected!=1) || (op==READ && expected!=-1)) return null;
+        // A confirmed MICOM power-off parks the bridge. Do not even open the AA socket or queue a write.
+        if (android.os.SystemProperties.getInt("persist.danpung.aa.climate",0)!=1
+                || android.os.SystemProperties.getInt("sys.danpung.accstop",0)==1) {
             if (why!=null) why[0]=FAIL_SETTING;
             return null;
         }

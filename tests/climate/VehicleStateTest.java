@@ -1237,7 +1237,65 @@ public final class VehicleStateTest {
         public final int frequency = 5180;
     }
 
+    private static void testLegsDiagnostics() {
+        final List<String> rows = new ArrayList<String>();
+        final String key = "persist.danpung.log";
+        String previous = android.os.SystemProperties.get(key);
+        try {
+            VehicleState vs = new VehicleState(new VsChannel.Log() {
+                public void log(String s) {
+                    if (s.startsWith("cpdiag ")) rows.add(s);
+                }
+            }, false, false, CpClimateCatalog.ALL, 127);
+            Object off = VehicleState.dict("status", 0L);
+            Object good = VehicleState.dict("status", 1L);
+            Object pref = VehicleState.dict("status", 2L);
+            Object valid = VehicleState.dict("lanes", Arrays.asList(good, pref, off));
+            Object leg = VehicleState.dict("currentLaneGuidance", valid, "origin", "PRIVATE",
+                    "coordinates", Arrays.asList(123L, 456L));
+            Object write = VehicleState.dict(260L, Collections.singletonList(leg));
+            android.os.SystemProperties.set(key, "0");
+            Map<Object, Object> baseline = sendOp(vs, "writeRequest", write);
+            check(rows.isEmpty(), "no VS probe outside manual logging");
+            android.os.SystemProperties.set(key, "1");
+            check(baseline.equals(sendOp(vs, "writeRequest", write)), "VS ack unchanged");
+            sendOp(vs, "writeRequest", VehicleState.dict(259L, 0L));
+            check(rows.equals(Collections.singletonList(
+                    "cpdiag v=1 seq=1 stage=17 shape=4 lanes=3 off=4 good=1 pref=2")),
+                    "only bounded numeric masks for IID 260");
+            Object[] samples = {
+                "PRIVATE", Arrays.asList(leg, leg),
+                Collections.singletonList(VehicleState.dict("laneGuidances", Collections.singletonList(valid))),
+                Collections.singletonList(VehicleState.dict("currentLaneGuidance",
+                        VehicleState.dict("lanes", Collections.nCopies(9, pref)))),
+                Collections.singletonList(VehicleState.dict("currentLaneGuidance",
+                        VehicleState.dict("lanes", Collections.nCopies(8, pref))))
+            };
+            String[] expected = {
+                "0 lanes=0 off=0 good=0 pref=0", "1 lanes=0 off=0 good=0 pref=0",
+                "2 lanes=0 off=0 good=0 pref=0", "3 lanes=0 off=0 good=0 pref=0",
+                "4 lanes=8 off=0 good=0 pref=255"
+            };
+            for (int i = 0; i < samples.length; i++) {
+                sendOp(vs, "writeRequest", VehicleState.dict(260L, samples[i]));
+                check(rows.size() == i + 2 && rows.get(i + 1).equals(
+                        "cpdiag v=1 seq=" + (i + 2) + " stage=17 shape=" + expected[i]), "VS shape " + i);
+            }
+            for (Object bad : new Object[] { -1L, 3L, 4294967297L, "1", Boolean.TRUE, 1.0, null }) {
+                Object current = VehicleState.dict("lanes", Arrays.asList(pref, VehicleState.dict("status", bad)));
+                Object legs = Collections.singletonList(VehicleState.dict("currentLaneGuidance", current));
+                int count = rows.size();
+                sendOp(vs, "writeRequest", VehicleState.dict(260L, legs));
+                check(rows.size() == count + 1 && rows.get(count).endsWith(
+                        " stage=17 shape=3 lanes=2 off=0 good=0 pref=0"), "invalid status clears all masks");
+            }
+        } finally {
+            android.os.SystemProperties.set(key, previous);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        testLegsDiagnostics();
         testBrandingAndSchema();
         testDynamicFnv1aVersions();
         testHonestNoValueForUnmeasuredSensors();

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! 한 세션의 워커가 소유하는 비식별 연결 기록. 시간은 사건 발생 때의 단조 시계(ms)를 쓴다.
 
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod history;
+
 pub const FIELD_COUNT: usize = 28;
 pub const FIELD_NAMES: [&str; FIELD_COUNT] = [
     "v",
@@ -92,6 +95,8 @@ impl LinkInput {
         let publish = matches!(self, LinkInput::Screen { phase: 1..=5, .. } | LinkInput::Grace(3 | 4) | LinkInput::End { .. });
         match self {
             Self::Request(family) => {
+                #[cfg(any(target_os = "android", test))]
+                if state.ongoing() { state.history.request(); }
                 if family == RequestFamily::Rtsp {
                     state.rtsp_ms = Some(at);
                 }
@@ -164,6 +169,8 @@ pub fn valid_record(bytes: &[u8]) -> bool {
 }
 
 pub struct LinkDiagnostics {
+    #[cfg(any(target_os = "android", test))]
+    history: history::Metadata,
     generation: i32,
     profile: u8,
     keepalive_error: i32,
@@ -193,6 +200,8 @@ impl LinkDiagnostics {
             return None;
         }
         Some(Self {
+            #[cfg(any(target_os = "android", test))]
+            history: history::Metadata::EMPTY,
             generation,
             profile: 0,
             keepalive_error: -1,
@@ -238,6 +247,8 @@ impl LinkDiagnostics {
         }
         self.keepalive_error = error;
         if error == 0 && profile != self.profile {
+            #[cfg(any(target_os = "android", test))]
+            if profile == 3 { self.history.entered_idle(); }
             self.profile = profile;
             self.profile3_ms = (profile == 3).then_some(at);
         }

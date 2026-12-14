@@ -288,18 +288,76 @@ class ProcessLifecycle(unittest.TestCase):
         self.assertEqual(read(self.f.root / f"exit.{pid}"), "0")
 
     def test_f12_collect_resumes_always_on(self):
-        # 호출 전부터 상시 모드인 상태에서 저장 후 재개를 독립 검증한다.
+        # 상시 기록 프로세스를 유지하면서 두 링 모두 이전/다음 세대에 한 번씩 기록한다.
         (self.f.live / "persist.danpung.lane.log").write_text("1")
         self.live_without_ctl()
         first = read(self.run / "logd.pid")
-        self.command("shell", "job", "collect")
-        self.wait(lambda:"collect done 0 " in read(self.run/"job.state"),"USB 저장 및 상시 재개",20)
-        self.assertTrue(list(self.usb.rglob("REPORT.txt")))
-        token = read(self.run / "dfilter.pid")
-        self.assertTrue(token)
-        self.assertNotEqual(token, first)
-        self.assertEqual(token, read(self.run / "logd.pid"))
+
+        def emit(first_seq):
+            for idx, fd in enumerate(self.rings):
+                sec, ns = divmod(time.time_ns(), 1_000_000_000)
+                row = f"\x04DanpungTheme\0cpuisync v=1 seq={first_seq + idx} cmd=19 ui=99 map=-1\0".encode()
+                os.write(fd, struct.pack("<HHiiii", len(row), 0, 55, 77, sec, ns) + row)
+
+        emit(810)
+        self.wait(lambda: all(f"seq={seq} " in read(self.seg / "events.txt") for seq in (810, 811)),
+                  "두 링의 이전 세대 입력")
+        package = "com.mnsoft.navi"
+        files = self.f.root / "data/data" / package / "files"
+        files.mkdir(parents=True)
+        with subprocess.Popen([package, "30"], executable="/bin/sleep") as writer:
+            try:
+                proc = Path(f"/proc/{writer.pid}")
+                self.wait(lambda: (proc / "cmdline").read_bytes().startswith(package.encode() + b"\0"),
+                          "앱 작성자 시작")
+                start = (proc / "stat").read_text().rsplit(") ", 1)[1].split()[19]
+                self.command("shell", "job", "collect")
+                fence = self.f.conf / "log-fence"
+                self.wait(lambda: fence.is_file(), "앱 작성자 장벽 요청")
+                request = read(fence)
+                time.sleep(0.105)
+                temporary = files / f"danpung-log-ack.{writer.pid}.tmp"
+                temporary.write_text(f"{request} {start} 3 5\n")
+                temporary.replace(files / f"danpung-log-ack.{writer.pid}")
+                self.wait(lambda:"collect done 0 " in read(self.run/"job.state"),
+                          "USB 저장 및 상시 재개",20)
+            finally:
+                writer.terminate()
+        archive = self.f.open_archive(self.f.archive_path(1))
+        saved = (archive / "seg/s000001/events.txt").read_text()
+        trace = read(self.run / "last-collect-trace.txt")
+        self.assertRegex(trace, r"(?m)^BARRIER mode=ack generation=[1-9]\d* writers=[1-9]\d* "
+                                r"main_seq=[1-9]\d* system_seq=[1-9]\d* file_seq_sum=3 log_seq_sum=5 ")
+        self.assertEqual(read(self.run / "dfilter.pid"), first)
+        self.assertEqual(read(self.run / "logd.pid"), first)
+        emit(820)
+        live = self.seg.with_name("s000002") / "events.txt"
+        self.wait(lambda: all(f"seq={seq} " in read(live) for seq in (820, 821)), "두 링의 다음 세대 입력")
+        for seq in (810, 811):
+            self.assertEqual(saved.count(f"seq={seq} "), 1)
+            self.assertNotIn(f"seq={seq} ", read(live))
+        for seq in (820, 821):
+            self.assertEqual(read(live).count(f"seq={seq} "), 1)
+            self.assertNotIn(f"seq={seq} ", saved)
         self.assertIn("recording=1", self.command("native", "ui-state").stdout.splitlines())
+
+    def test_f12_collect_falls_back_when_barrier_owner_stalls(self):
+        (self.f.live / "persist.danpung.lane.log").write_text("1")
+        pid = self.live_without_ctl()
+        token = read(self.run / "logd.pid")
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            self.command("native", "collect")
+            self.wait(lambda: (self.run / "stop.request").exists(), "장벽 시간 초과 후 drain 요청")
+            self.assertFalse(self.f.archive_path(1).exists())
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        self.wait(lambda: "collect done 0 " in read(self.run / "job.state"), "종료 후 저장 및 상시 재개", 20)
+        self.f.open_archive(self.f.archive_path(1))
+        self.assertIn("BARRIER mode=legacy", read(self.run / "last-collect-trace.txt").splitlines())
+        resumed = read(self.run / "dfilter.pid")
+        self.assertTrue(resumed)
+        self.assertNotEqual(resumed, token)
 
     def test_f12_reconcile_and_set_log_on(self):
         self.live_without_ctl()

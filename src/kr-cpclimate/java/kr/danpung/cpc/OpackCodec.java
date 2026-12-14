@@ -260,6 +260,9 @@ final class OpackCodec {
     // ---- encode ----
 
     private static final class BoundedOut extends ByteArrayOutputStream {
+        // 타입은 private으로 유지하고 Java 7 대상 빌드의 생성자 접근용 합성 클래스를 피한다.
+        BoundedOut() { }
+
         private void ensureBudget(int add) {
             if (add < 0 || count > MAX_OUTPUT_BYTES - add) {
                 throw new IllegalArgumentException("opack output budget exceeded");

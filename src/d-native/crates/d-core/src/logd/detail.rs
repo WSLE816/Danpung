@@ -19,6 +19,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "export_cache.rs"]
+mod export_cache;
+pub(crate) use export_cache::{closed_detail_cache, revoke_detail_cache};
+pub(crate) use export_cache::DIR as DETAIL_CACHE_DIR;
+
+pub(crate) fn cache_finished_detail(segment: &Path) {
+    export_cache::enqueue(&segment.join("detail.txt"));
+}
+
 type S = &'static [u8];
 
 const FILE_CAP: i32 = 2_097_152;
@@ -1396,7 +1405,10 @@ impl DetailFilter {
         for i in (1..FILE_COUNT).rev() {
             let src = pj(&self.dir, RING_NAMES[i - 1]);
             if sh::exists(&src) {
-                mv(&src, &pj(&self.dir, RING_NAMES[i]));
+                let dst = pj(&self.dir, RING_NAMES[i]);
+                if mv(&src, &dst) && i == 1 {
+                    export_cache::enqueue(&dst);
+                }
             }
             for a in [&mut self.fl, &mut self.fb] {
                 let v = a.get(i - 1).cloned().flatten().unwrap_or(Ctr { v: 0, raw: Some(B::new()) });
@@ -2270,41 +2282,57 @@ impl Masker {
         true
     }
 
-    /// `mask_line`: 남은 식별자가 있으면 false.
+    /// All masks use the legacy priority and longest-match functions.
     fn mask_line(&mut self, line: &mut B) -> bool {
-        let mut out = B::with_capacity(line.len() + 16);
+        self.mask_line_impl(line, false)
+    }
+
+    fn mask_line_impl(&mut self, line: &mut B, fast: bool) -> bool {
+        let mut out = B::new();
         let mut next = false;
+        let mut offset = 0;
         self.hits = 0;
-        for w0 in line.split(ifs).filter(|w| !w.is_empty()) {
-            let mut w = w0.to_vec();
+        for w0 in line.split(ifs) {
+            let start = offset;
+            offset += w0.len() + 1;
+            if w0.is_empty() {
+                continue;
+            }
+            let previous_hits = self.hits;
+            let mut w = Cow::Borrowed(w0);
+            let mut candidates = mask_candidates(w0, fast);
             if w0.len() > 64 {
-                if any_id(w0, &IDS[..8]) || any_at(w0, serial_sep_at) || next {
-                    w = b"<MASKED>".to_vec();
+                if next || candidates & ALL_MASK_PATTERNS != 0
+                    && (any_id(w0, &IDS[..8]) || any_at(w0, serial_sep_at))
+                {
+                    w = Cow::Borrowed(b"<MASKED>");
                     self.hits += 1;
                 }
                 next = false;
             } else {
                 for (k, &(det, m, r)) in REPL.iter().enumerate() {
-                    if k == 3 && any_at(&w, star3_at) {
+                    if k == 3 && candidates & MASK_NAME != 0 && any_at(&w, star3_at) {
                         if let Some(v) = star_name(&w) {
-                            w = v;
+                            w = Cow::Owned(v);
                             self.hits += 1;
+                            candidates = mask_candidates(&w, fast);
                         }
                     }
-                    if any_at(&w, det) {
-                        w = rep(&w, r, m);
+                    if candidates & (1 << k) != 0 && any_at(&w, det) {
+                        w = Cow::Owned(rep(&w, r, m));
                         self.hits += 1;
+                        candidates = mask_candidates(&w, fast);
                     }
                 }
                 if next {
-                    if w != b"=" && w != b":" {
+                    if w.as_ref() != b"=" && w.as_ref() != b":" {
                         next = false;
                         if let Some(v) = mask_value(&w) {
-                            w = v;
+                            w = Cow::Owned(v);
                             self.hits += 1;
                         }
                     }
-                } else if any_at(&w, serial_at) {
+                } else if candidates & MASK_SERIAL != 0 && any_at(&w, serial_at) {
                     let l = lower(&w);
                     let mut k: &[u8] = &l;
                     if matches!(k.last(), Some(b':' | b'=')) {
@@ -2319,25 +2347,36 @@ impl Masker {
                     } else if serial_key(k, false).is_some() {
                         if let Some(p) = serial_key(&l, true) {
                             if let Some(v) = mask_value(sub(&w, p + 1, usize::MAX)) {
-                                w.truncate(p + 1);
-                                w.extend_from_slice(&v);
+                                let row = w.to_mut();
+                                row.truncate(p + 1);
+                                row.extend_from_slice(&v);
                                 self.hits += 1;
                             }
                         }
                     }
                 }
             }
-            if !out.is_empty() {
-                out.push(b' ');
+            if self.hits != 0 {
+                if previous_hits == 0 {
+                    // Preserve original spacing unless a replacement requires
+                    // the legacy join. Only then copy the untouched prefix.
+                    out.reserve(line.len() + 16);
+                    for prefix in line[..start].split(ifs).filter(|w| !w.is_empty()) {
+                        append_mask_word(&mut out, prefix);
+                    }
+                }
+                append_mask_word(&mut out, &w);
             }
-            out.extend_from_slice(&w);
         }
         if self.hits != 0 {
             *line = out;
         }
-        !any_id(line, &RESID)
+        if fast {
+            !line.split(ifs).any(|w| mask_candidates(w, true) & 0x7f != 0 && any_id(w, &RESID))
+        } else {
+            !any_id(line, &RESID)
+        }
     }
-
 }
 impl DetailFilter {
     fn withhold(&mut self, line: &mut B, suffix: &[u8]) {
@@ -2770,7 +2809,9 @@ impl Filter for DetailFilter {
         if let Some(s) = signal {
             return 128 + s;
         }
-        write_atomic(&pj(&self.dir, b"detail.done.tmp"), &pj(&self.dir, b"detail.done"), b"ok");
+        if !write_atomic(&pj(&self.dir, b"detail.done.tmp"), &pj(&self.dir, b"detail.done"), b"ok") {
+            return 74;
+        }
         if let Some(day) = self.reattach.take() {
             sh::request_reattach("reattach.detail", &day);
             return 76;
@@ -3050,93 +3091,315 @@ fn export_private_at(line: &[u8]) -> bool {
         })
 }
 
-fn unchanged_export(raw: &[u8], stamp: bool, separator: Option<usize>) -> bool {
-    let (mut hex, mut digits, mut word, mut word_digits, mut base64) = (0u8, 0u8, 0u8, false, 0u8);
-    let mut possible_name = false;
+const ASCII_DIGIT: u8 = 1;
+const ASCII_HEX: u8 = 2;
+const ASCII_WORD: u8 = 4;
+const ASCII_B64: u8 = 8;
+const ASCII_SPACE: u8 = 16;
+const ASCII_CONTROL: u8 = 32;
+
+const EXPORT_ASCII: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < table.len() {
+        let c = i as u8;
+        table[i] = (if c.is_ascii_digit() { ASCII_DIGIT } else { 0 })
+            | (if c.is_ascii_hexdigit() { ASCII_HEX } else { 0 })
+            | (if c.is_ascii_alphanumeric() || c == b'_' { ASCII_WORD } else { 0 })
+            | (if c.is_ascii_alphanumeric() || c == b'+' || c == b'/' { ASCII_B64 } else { 0 })
+            | (if matches!(c, b' ' | b'\t' | b'\n') { ASCII_SPACE } else { 0 })
+            | (if c.is_ascii_control() && c != b'\t' { ASCII_CONTROL } else { 0 });
+        i += 1;
+    }
+    table
+};
+
+const MASK_NAME: u16 = 1 << 7;
+const MASK_SERIAL: u16 = 1 << 8;
+const ALL_MASK_PATTERNS: u16 = (MASK_SERIAL << 1) - 1;
+
+fn mask_candidates(word: &[u8], fast: bool) -> u16 {
+    if !fast {
+        return ALL_MASK_PATTERNS;
+    }
+    let mut candidates = 0;
+    let (mut hex, mut digits) = (0usize, 0usize);
+    for (i, &c) in word.iter().enumerate() {
+        let flags = EXPORT_ASCII[usize::from(c)];
+        if sepc(c) && hex >= 2 {
+            candidates |= 1;
+        }
+        if c == b'*' {
+            candidates |= (1 << 1) | (1 << 2) | MASK_NAME;
+        }
+        if matches!(c, b'x' | b'X') && i != 0 && word[i - 1] == b'0' {
+            candidates |= 1 << 4;
+        }
+        if c == b':' && word.get(i.wrapping_sub(4)..i).is_some_and(|p| p.eq_ignore_ascii_case(b"fe80")) {
+            candidates |= 1 << 5;
+        }
+        if c.eq_ignore_ascii_case(&b's') && serial_at(word, i) {
+            candidates |= MASK_SERIAL;
+        }
+        hex = if flags & ASCII_HEX != 0 { hex + 1 } else { 0 };
+        digits = if flags & ASCII_DIGIT != 0 { digits + 1 } else { 0 };
+        if hex >= 16 {
+            candidates |= 1 << 3;
+        }
+        if digits >= 9 {
+            candidates |= 1 << 6;
+        }
+    }
+    candidates
+}
+
+fn append_mask_word(out: &mut B, word: &[u8]) {
+    if !out.is_empty() {
+        out.push(b' ');
+    }
+    out.extend_from_slice(word);
+}
+#[derive(Default)]
+struct ExportScan {
+    separator: Option<usize>,
+    schema: bool,
+    legacy: bool,
+}
+
+/// Small bounded lookahead at a digit-run boundary. The old phone/privacy
+/// checks may recognize the tail of a dotted word, including a timestamp.
+fn grouped_phone(raw: &[u8], i: usize, sep: u8) -> bool {
+    let rest = raw.get(i + 1..).unwrap_or_default();
+    let n = rest.iter().take(5).take_while(|c| c.is_ascii_digit()).count();
+    (3..=4).contains(&n) && rest.get(n) == Some(&sep)
+        && rest.get(n + 1..n + 5).is_some_and(|group| group.iter().all(u8::is_ascii_digit))
+}
+
+fn scan_export(raw: &[u8], edits: &mut Vec<(usize, usize)>) -> ExportScan {
+    let mut scan = ExportScan::default();
+    let (mut hex, mut digits, mut word, mut base64) = (0usize, 0usize, 0usize, 0usize);
+    let (mut dots, mut digit_dashes, mut colons) = (0usize, 0usize, 0usize);
+    let (mut token_start, mut token_edit) = (0, false);
+    let (mut word_digits, mut possible_name) = (false, false);
+    edits.clear();
     for (i, &c) in raw.iter().enumerate() {
-        let timestamp = stamp && i < 18;
-        match c {
-            b':' if timestamp || (separator == Some(i)
-                && !sub(raw, 0, i).get(i.wrapping_sub(4)..).is_some_and(|end| end.eq_ignore_ascii_case(b"fe80"))) => (),
-            b'.' | b'-' if timestamp => (),
-            b' '..=b'~' if !b":.-@<*+".contains(&c) => (),
-            b'\t' => (),
-            _ => return false,
-        }
-        let rest = raw.get(i.wrapping_add(1)..).unwrap_or_default();
-        possible_name |= c == b' ' && rest.first() == Some(&b'(');
-        if let Some([a, b]) = rest.first_chunk::<2>() {
-            let flags = export_prefix_flags(export_prefix([c, *a, *b]));
-            if (flags & EXPORT_PRIVATE != 0 && export_private_at(raw.get(i..).unwrap_or_default()))
-                || (c.eq_ignore_ascii_case(&b'p') && a.eq_ignore_ascii_case(&b'i') && b" =:".contains(b))
-            {
-                return false;
+        let flags = EXPORT_ASCII[usize::from(c)];
+        let next = at(raw, i + 1);
+        scan.schema |= c == b'v' && next == b'=';
+        if c == b':' {
+            if next == b' ' && scan.separator.is_none() {
+                scan.separator = Some(i);
             }
-            possible_name |= flags & EXPORT_NAME != 0;
+            colons += 1;
+            scan.legacy |= next == b':' || colons >= 7
+                || raw.get(i.wrapping_sub(4)..i).is_some_and(|p| p.eq_ignore_ascii_case(b"fe80"));
         }
-        if c == b'(' && rest.first().is_some_and(u8::is_ascii_digit) {
-            return false;
+        if c == b'.' {
+            dots += 1;
+            scan.legacy |= dots >= 3;
         }
-        if c == b'0' {
-            // The legacy identity check also recognizes space-separated phones
-            // whose first group is the tail of a dotted word (including a timestamp).
-            let start = i.wrapping_add(run(raw, i, digc));
-            if matches!(start.wrapping_sub(i), 2 | 3) && raw.get(start) == Some(&b' ') {
-                let mid = start.wrapping_add(1);
-                let len = run(raw, mid, digc);
-                let end = mid.wrapping_add(len);
-                if matches!(len, 3 | 4) && raw.get(end) == Some(&b' ') && run(raw, end.wrapping_add(1), digc) >= 4 {
-                    return false;
-                }
+        if c == b'-' && digits != 0 && next.is_ascii_digit() {
+            digit_dashes += 1;
+            scan.legacy |= digit_dashes >= 2;
+        }
+        scan.legacy |= flags & ASCII_CONTROL != 0 || matches!(c, b'*' | b'+')
+            || (c == b'(' && next.is_ascii_digit());
+        if flags & ASCII_DIGIT == 0 {
+            if (9..=11).contains(&digits) {
+                edits.push((i - digits, i));
+                token_edit = true;
             }
+            if matches!(digits, 2 | 3) && matches!(c, b'.' | b' ') && grouped_phone(raw, i, c) {
+                scan.legacy = true;
+            }
+            digits = 0;
+        } else {
+            digits += 1;
         }
-        if c == b' ' && hex >= 2 && d6_at(raw, i.wrapping_sub(2)) {
-            return false;
+        if flags & ASCII_SPACE != 0 {
+            scan.legacy |= token_edit && i - token_start > 64;
+            token_start = i + 1;
+            token_edit = false;
         }
-        if c == b'_' && hex >= 2 && mac_at(raw, i.wrapping_sub(2)) {
-            return false;
+        if hex >= 2 && ((c == b' ' && d6_at(raw, i - 2)) || (sepc(c) && mac_at(raw, i - 2))) {
+            scan.legacy = true;
         }
-        let digit = c.is_ascii_digit();
-        hex = if c.is_ascii_hexdigit() { hex.wrapping_add(1) } else { 0 };
-        digits = if digit { digits.wrapping_add(1) } else { 0 };
-        base64 = if b64c(c) { base64.wrapping_add(1) } else { 0 };
-        if c.is_ascii_alphanumeric() || c == b'_' {
-            word = word.wrapping_add(1);
-            word_digits |= digit;
+        if let Some([second, third]) = raw.get(i + 1..).and_then(|rest| rest.first_chunk::<2>()) {
+            let prefix = export_prefix_flags(export_prefix([c, *second, *third]));
+            if prefix & EXPORT_PRIVATE != 0 && export_private_at(&raw[i..]) {
+                scan.legacy = true;
+                scan.schema |= super::records::LOSSLESS_V1.iter().chain(super::records::LOSSLESS_V2)
+                    .any(|key| raw[i..].starts_with(key));
+            }
+            scan.legacy |= c.eq_ignore_ascii_case(&b'p') && second.eq_ignore_ascii_case(&b'i')
+                && b" =:".contains(third);
+            possible_name |= prefix & EXPORT_NAME != 0;
+        }
+        possible_name |= c == b' ' && next == b'(';
+        hex = if flags & ASCII_HEX != 0 { hex + 1 } else { 0 };
+        base64 = if flags & ASCII_B64 != 0 { base64 + 1 } else { 0 };
+        if flags & ASCII_WORD != 0 {
+            word += 1;
+            word_digits |= flags & ASCII_DIGIT != 0;
         } else {
             word = 0;
             word_digits = false;
         }
-        if hex >= 12 || digits >= 9 || base64 >= 40 || (word >= 17 && word_digits) {
-            return false;
+        scan.legacy |= hex >= 12 || base64 >= 40 || (word >= 17 && word_digits);
+    }
+    if (9..=11).contains(&digits) {
+        edits.push((raw.len() - digits, raw.len()));
+        token_edit = true;
+    }
+    scan.legacy |= token_edit && raw.len() - token_start > 64;
+    // All name cuts are conditional on a known tag and a matching lead.
+    scan.legacy |= possible_name && any_has(raw, &NAMEK) && NAME_TAGS.iter().any(|(pattern, group)| {
+        let tag = sub(pattern, 1, pattern.len().saturating_sub(2));
+        has(raw, tag) && (*group == 2 || NAME_T.iter().any(|(g, _, _, lead, _)| g == group && has(raw, lead)))
+    });
+    scan
+}
+
+#[derive(Clone, Copy)]
+enum ExportClass { Borrowed, Typed, General, Withheld }
+
+#[derive(Clone, Copy)]
+enum ExportReason { Unchanged, Schema, Number, Mask, Private, Secret, Identity, Long }
+
+enum ExportValue {
+    Raw,
+    Scratch,
+    Owned(B),
+    Rejected,
+}
+
+#[derive(Default)]
+pub(crate) struct DetailExport {
+    edits: Vec<(usize, usize)>,
+    row: B,
+    classes: [u64; 4],
+    reasons: [u64; 8],
+    input_bytes: u64,
+    output_bytes: u64,
+    scratch_growths: u64,
+    owned_rows: u64,
+}
+
+impl DetailExport {
+    fn prepare(&mut self, logical: &str, raw: &[u8]) -> ExportValue {
+        let caps = (self.edits.capacity(), self.row.capacity());
+        let (value, class, reason) = self.classify(logical, raw);
+        self.scratch_growths += u64::from(caps.0 != self.edits.capacity())
+            + u64::from(caps.1 != self.row.capacity());
+        self.classes[class as usize] += 1;
+        self.reasons[reason as usize] += 1;
+        self.input_bytes += raw.len() as u64;
+        self.output_bytes += match &value {
+            ExportValue::Raw => raw.len() as u64,
+            ExportValue::Scratch => self.row.len() as u64,
+            ExportValue::Owned(row) => { self.owned_rows += 1; row.len() as u64 }
+            ExportValue::Rejected => 10,
+        };
+        value
+    }
+
+    fn classify(&mut self, logical: &str, raw: &[u8]) -> (ExportValue, ExportClass, ExportReason) {
+        let scan = scan_export(raw, &mut self.edits);
+        let stamped = sh::stamp_shape(sub(raw, 0, 18));
+        if scan.schema {
+            if let Some(value) = typed_export(raw, scan.separator, stamped) {
+                return match value {
+                    Cow::Borrowed(b"<WITHHELD>") => (ExportValue::Rejected, ExportClass::Withheld, ExportReason::Schema),
+                    Cow::Borrowed(_) => (ExportValue::Raw, ExportClass::Typed, ExportReason::Schema),
+                    Cow::Owned(bytes) => (ExportValue::Owned(bytes), ExportClass::Typed, ExportReason::Schema),
+                };
+            }
+        }
+        if scan.legacy {
+            let (row, reason) = export_line_sanitized(logical, raw, stamped, true);
+            let class = match reason {
+                ExportReason::Private | ExportReason::Secret | ExportReason::Identity => ExportClass::Withheld,
+                _ => ExportClass::General,
+            };
+            return (ExportValue::Owned(row), class, reason);
+        }
+        if self.edits.is_empty() {
+            return (ExportValue::Raw, ExportClass::Borrowed, ExportReason::Unchanged);
+        }
+        // The oracle rejoins IFS words with single spaces only if a substitution
+        // took place. Accumulate each unchanged span before copying it once.
+        self.row.clear();
+        let mut pos = 0;
+        let mut edit = self.edits.iter().peekable();
+        for token in raw.split(ifs) {
+            if !token.is_empty() {
+                if !self.row.is_empty() {
+                    self.row.push(b' ');
+                }
+                let end = pos + token.len();
+                let mut start = pos;
+                while let Some(&&(a, b)) = edit.peek() {
+                    if a >= end {
+                        break;
+                    }
+                    self.row.extend_from_slice(&raw[start..a]);
+                    self.row.extend_from_slice(b"<NUM>");
+                    start = b;
+                    edit.next();
+                }
+                self.row.extend_from_slice(&raw[start..end]);
+            }
+            pos += token.len() + 1;
+        }
+        (ExportValue::Scratch, ExportClass::General, ExportReason::Number)
+    }
+
+    pub(crate) fn line<'a>(&'a mut self, logical: &str, raw: &'a [u8]) -> Cow<'a, [u8]> {
+        match self.prepare(logical, raw) {
+            ExportValue::Raw => Cow::Borrowed(raw),
+            ExportValue::Scratch => Cow::Borrowed(&self.row),
+            ExportValue::Owned(row) => Cow::Owned(row),
+            ExportValue::Rejected => Cow::Borrowed(b"<WITHHELD>"),
         }
     }
-    // NAME_T conditions can only change bytes when their cut lead is present.
-    // BTCMService also has fail-closed rules outside that table.
-    !possible_name || !any_has(raw, &NAMEK) || NAME_TAGS.iter().all(|(pattern, group)| {
-        let tag = sub(pattern, 1, pattern.len().saturating_sub(2));
-        !has(raw, tag)
-            || (*group != 2 && !NAME_T.iter().any(|(g, _, _, lead, _)| g == group && has(raw, lead)))
-    })
+
+    pub(crate) fn long_line(&mut self, consumed_bytes: usize) {
+        self.classes[ExportClass::Withheld as usize] += 1;
+        self.reasons[ExportReason::Long as usize] += 1;
+        self.input_bytes += consumed_bytes as u64;
+        self.output_bytes += 10;
+    }
+
+    pub(crate) fn report(&self) -> String {
+        let [borrowed, typed, general, withheld] = self.classes;
+        let [unchanged, schema, number, mask, private, secret, identity, long] = self.reasons;
+        format!(
+            "SANITIZE borrowed={borrowed} typed={typed} general={general} withheld={withheld} input_line_bytes={} output_line_bytes={} scratch_growths={} owned_rows={} unchanged={unchanged} schema={schema} number={number} mask={mask} private={private} secret={secret} identity={identity} long={long}",
+            self.input_bytes, self.output_bytes, self.scratch_growths, self.owned_rows,
+        )
+    }
 }
 
 /// Reapply privacy rules to older archives before copying text to USB.
 pub(crate) fn export_line<'a>(name: &str, raw: &'a [u8]) -> Cow<'a, [u8]> {
-    export_line_impl(name, raw, true)
+    let mut scratch = DetailExport::default();
+    match scratch.prepare(name, raw) {
+        ExportValue::Raw => Cow::Borrowed(raw),
+        ExportValue::Scratch => Cow::Owned(scratch.row),
+        ExportValue::Owned(row) => Cow::Owned(row),
+        ExportValue::Rejected => Cow::Borrowed(b"<WITHHELD>"),
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn export_line_oracle<'a>(name: &str, raw: &'a [u8]) -> Cow<'a, [u8]> {
-    export_line_impl(name, raw, false)
-}
-
-fn export_line_impl<'a>(name: &str, raw: &'a [u8], fast: bool) -> Cow<'a, [u8]> {
     let separator = raw.windows(2).position(|pair| pair == b": ");
     let stamped = sh::stamp_shape(sub(raw, 0, 18));
-    // Every verified or typed diagnostic schema has a version field.
-    if fast && !raw.windows(2).any(|pair| pair == b"v=") && unchanged_export(raw, stamped, separator) {
-        return Cow::Borrowed(raw);
-    }
+    typed_export(raw, separator, stamped)
+        .unwrap_or_else(|| Cow::Owned(export_line_sanitized(name, raw, stamped, false).0))
+}
+
+fn typed_export(raw: &[u8], separator: Option<usize>, stamped: bool) -> Option<Cow<'_, [u8]>> {
     if let Some(i) = separator {
         let header = sub(raw, 0, i);
         let body = sub(raw, i.wrapping_add(2), raw.len());
@@ -3146,25 +3409,23 @@ fn export_line_impl<'a>(name: &str, raw: &'a [u8], fast: bool) -> Cow<'a, [u8]> 
             sh::trim_start(header)
         };
         if typed_probe_header_clean(header) && super::records::validated_diagnostic(wn(header, 5), body) {
-            return Cow::Borrowed(raw);
+            return Some(Cow::Borrowed(raw));
         }
         if let Some(verified_body) = super::records::verified_probe_body(tag, body)
             .filter(|_| !raw.iter().any(|c| c.is_ascii_control() && *c != b'\t'))
         {
             let (clean_header, _) = scrub_probe_prefix(header);
-            return Cow::Owned(cat(&[&clean_header, b": ", &verified_body]));
+            return Some(Cow::Owned(cat(&[&clean_header, b": ", &verified_body])));
         }
         if super::records::lossless_probe_candidate(tag, body) {
-            return Cow::Borrowed(b"<WITHHELD>");
+            return Some(Cow::Borrowed(b"<WITHHELD>"));
         }
     } else if typed_probe_line(raw) {
-        return Cow::Borrowed(raw);
+        return Some(Cow::Borrowed(raw));
     }
-    Cow::Owned(export_line_sanitized(name, raw, stamped))
+    None
 }
-
-fn export_line_sanitized(name: &str, raw: &[u8], stamped: bool) -> B {
-    let mut line = raw.to_vec();
+fn export_line_sanitized(name: &str, raw: &[u8], stamped: bool, fast: bool) -> (B, ExportReason) {
     let lc = lower(raw);
     let stamp = if stamped {
         sub(raw, 0, 18)
@@ -3179,10 +3440,10 @@ fn export_line_sanitized(name: &str, raw: &[u8], stamped: bool) -> B {
         }
     };
     if has(raw, b"media v=2 ") {
-        return withheld();
+        return (withheld(), ExportReason::Secret);
     }
     if private_label(&lc) || sh::private_detail_field(&lc) {
-        return cat(&[&withheld(), &sh::private_detail_numbers(&lc)]);
+        return (cat(&[&withheld(), &sh::private_detail_numbers(&lc)]), ExportReason::Private);
     }
     if (name.starts_with("conn.txt") && has(&lc, b"btdump v=1"))
         || any_has(&lc, &PRIV)
@@ -3197,18 +3458,18 @@ fn export_line_sanitized(name: &str, raw: &[u8], stamped: bool) -> B {
         || any_at(&lc, b64_at)
         || raw.iter().any(|c| c.is_ascii_control() && *c != b'\t')
     {
-        return withheld();
+        return (withheld(), ExportReason::Secret);
     }
-    let (phone_masked, _) = sh::mask_phones(&line);
-    line = phone_masked;
+    let (mut line, phone_changed) = sh::mask_phones(raw);
     if sh::private_detail_identity(&line) {
-        return withheld();
+        return (withheld(), ExportReason::Identity);
     }
     let mut masker = Masker::default();
-    if any_has(&line, &NAMEK) && !masker.mask_names(&mut line) || !masker.mask_line(&mut line) {
-        return withheld();
+    if any_has(&line, &NAMEK) && !masker.mask_names(&mut line) || !masker.mask_line_impl(&mut line, fast) {
+        return (withheld(), ExportReason::Secret);
     }
-    line
+    let changed = phone_changed || masker.hits != 0 || masker.nhits != 0;
+    (line, if changed { ExportReason::Mask } else { ExportReason::Unchanged })
 }
 
 #[cfg(test)]
@@ -3277,35 +3538,118 @@ mod tests {
     }
 
     #[test]
+    fn export_workspace_matches_oracle_across_overlapping_patterns() {
+        let mut scratch = DetailExport::default();
+        let mut random = 0x9be2a020u32;
+        let tokens: &[&[u8]] = &[
+            b" {x:y}", b"/a/b/c", b"1.2.3.4", b"10e-2", b"200 234 6789",
+            b"010 4444 8888", b"1-212-555-0123", b"(+82) 10 5555 0100",
+            b"ab:c0:dE:01:23:45", b"a1-b2-c3-d4-e5-f6", b"a0_**_**",
+            b"ab-ad:7a*4", b"123456789", b"foo=333333333", b"1234567890123456",
+            b"c123456789abc", b"a***b****", b"0x123456abcdef;9", b"fe80::cd20:324e",
+            b"xx00112233aa", b"serial = TEST_CANARY", b"phone=TEST_CANARY", b"secret=TEST_CANARY",
+            b"WiFiMACAddress <TEST_CANARY>", b"road=99:TEST_CANARY turn=3",
+            b"payload abcdefghijklmnopqrstuvwxyz1234567890abcd", b"device name is TEST_CANARY",
+            b"firmware.ok", b"\xe1\x80\x80 tainted \0", b"\xf0\x9f\x8e\xb5", b"word",
+            b"cpdim v=no", b"  cpuisync v=0", b"plain", b": ", b"cpdim",
+        ];
+        for i in 0..6000 {
+            let mut row = if i % 2 == 0 {
+                b"12-01 13:15:18.147   123 456 I BTCMService: ".to_vec()
+            } else {
+                B::new()
+            };
+            for _ in 0..(i % 7 + 1) {
+                random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+                row.extend_from_slice(tokens[(random >> 12) as usize % tokens.len()]);
+                row.extend_from_slice(if random & 1 == 0 { b"\t  " } else { b" " });
+            }
+            let expected = export_line_oracle("detail.txt", &row);
+            assert_eq!(scratch.line("detail.txt", &row), expected, "case={i}, row={row:?}");
+        }
+        for raw in [
+            b"     ordinary\t foo=333333333  more  ".as_slice(),
+            b"     ordinary\t foo=333333333  more  secret=CANARY",
+            b"abc:def 011 5555 0100 <WITHHELD>",
+        ] {
+            assert_eq!(scratch.line("detail.txt", raw), export_line_oracle("detail.txt", raw));
+        }
+        assert!(scratch.report().contains("scratch_growths="));
+    }
+    #[test]
     #[ignore = "run explicitly in release mode to measure the sanitizer"]
     fn bench_export_line_against_legacy_oracle() {
         use std::{hint::black_box, time::Instant};
-        let bodies = [
-            "ordinary state ready", "status=2 action=render done count=8",
-            "frame queued to surface", "buffer state ready input level=7",
-            "cp fresh bond attach allowed during aa", "projection state resumed",
-        ];
-        let rows: Vec<_> = (0..120_000).map(|i| format!(
-            "02-03 12:34:56.{:03} 111 222 I TccCarPlay: {}", i % 1000, bodies[i % bodies.len()]
-        )).collect();
-        let benchmark = |fast| {
+        let data = if let Some(dir) = std::env::var_os("DP_DETAIL_BENCH_DIR") {
+            ["detail.txt", "detail.txt.1", "detail.txt.2"].map(|name| {
+                fs::read(PathBuf::from(&dir).join(name)).expect("read benchmark detail stream")
+            }).concat()
+        } else {
+            let bodies = [
+                "ordinary state ready", "status=2 action=render done count=8",
+                "frame queued to surface", "buffer state ready input level=7",
+                "cp fresh bond attach allowed during aa", "projection state resumed",
+            ];
+            let mut data = B::new();
+            for i in 0..120_000 {
+                writeln!(&mut data,
+                    "02-03 12:34:56.{:03} 111 222 I TccCarPlay: {}",
+                    i % 1000, bodies[i % bodies.len()],
+                ).unwrap();
+            }
+            data
+        };
+        let rows: Vec<_> = data.strip_suffix(b"\n").unwrap_or(&data).split(|&b| b == b'\n').collect();
+        let mut stats = DetailExport::default();
+        let mut modified = 0usize;
+        for (i, row) in rows.iter().enumerate() {
+            let fast = stats.line("detail.txt", row);
+            let oracle = export_line_oracle("detail.txt", row);
+            assert!(fast == oracle, "sanitizer mismatch at benchmark row {i}");
+            modified += usize::from(fast.as_ref() != *row);
+        }
+        let benchmark = |fast: bool| {
+            let mut scratch = DetailExport::default();
             let start = Instant::now();
             for row in &rows {
-                black_box(export_line_impl("detail.txt", black_box(row.as_bytes()), fast));
+                if fast {
+                    black_box(scratch.line("detail.txt", black_box(row)));
+                } else {
+                    black_box(export_line_oracle("detail.txt", black_box(row)));
+                }
             }
             start.elapsed()
         };
-        let fast = benchmark(true);
-        let oracle = benchmark(false);
-        let borrowed = rows.iter().filter(|row| {
-            let out = export_line("detail.txt", row.as_bytes());
-            assert_eq!(out, export_line_oracle("detail.txt", row.as_bytes()));
-            matches!(out, Cow::Borrowed(_))
-        }).count();
-        println!("rows={} bytes={} borrowed={borrowed} fast={fast:?} oracle={oracle:?} speedup={:.2}x",
-            rows.len(), rows.iter().map(String::len).sum::<usize>(), oracle.as_secs_f64() / fast.as_secs_f64());
+        let mut fast = Vec::new();
+        let mut oracle = Vec::new();
+        let mut sha_only = Vec::new();
+        for i in 0..5 {
+            if i % 2 == 0 {
+                fast.push(benchmark(true));
+                oracle.push(benchmark(false));
+            } else {
+                oracle.push(benchmark(false));
+                fast.push(benchmark(true));
+            }
+            let start = Instant::now();
+            let mut sha = crate::ctl::collect::Sha256::new();
+            for block in data.chunks(64 * 1024) {
+                sha.update(black_box(block));
+            }
+            black_box(sha.finish());
+            sha_only.push(start.elapsed());
+        }
+        fast.sort_unstable();
+        oracle.sort_unstable();
+        sha_only.sort_unstable();
+        println!("rows={} bytes={} parity=ok changed_rows={modified} fast_ms={:.3} fast_min_ms={:.3} fast_max_ms={:.3} oracle_ms={:.3} oracle_min_ms={:.3} oracle_max_ms={:.3} sha_ms={:.3} speedup={:.2}x\n{}",
+            rows.len(), data.len(),
+            fast[2].as_secs_f64() * 1000.0, fast[0].as_secs_f64() * 1000.0, fast[4].as_secs_f64() * 1000.0,
+            oracle[2].as_secs_f64() * 1000.0, oracle[0].as_secs_f64() * 1000.0, oracle[4].as_secs_f64() * 1000.0,
+            sha_only[2].as_secs_f64() * 1000.0, oracle[2].as_secs_f64() / fast[2].as_secs_f64(),
+            stats.report(),
+        );
     }
-
     #[test]
     fn redacts_identity_that_straddles_the_detail_output_limit() {
         let dir = std::env::temp_dir().join(format!("dcore-detail-boundary-{}", std::process::id()));

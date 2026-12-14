@@ -126,7 +126,7 @@ public final class DanpungClimate {
     /** DCore가 보고한 장비 마스크만 danpung-cpc.ready 전에 게시한다. 레일이 없으면 공조를 열지 않는다. */
     static synchronized boolean publishInitialCaps(File files, int pid) {
         if (files == null || !controlsOn() || "1".equals(prop(PROP_GUARD))) return false;
-        int mask = dcore == null ? -1 : dcore.capabilities();
+        int mask = dcore == null ? -1 : dcore.connectedCaps();
         return mask >= 0 && ((new File(files, CpClimateCatalog.CAPS).isFile() && capsPublished == mask)
                 || publishCaps(files, pid, mask));
     }
@@ -145,7 +145,8 @@ public final class DanpungClimate {
     }
 
     static synchronized boolean publishCapabilities(VehicleState.Car source, int mask, int previous) {
-        if (source == null || source != dcore || dir == null || !controlsOn() || "1".equals(prop(PROP_GUARD)))
+        if (source == null || source != dcore || dir == null || dcore.connectedCaps() != mask
+                || !controlsOn() || "1".equals(prop(PROP_GUARD)))
             return false;
         int pid = Process.myPid();
         boolean published = (previous == mask && capsPublished == mask && new File(dir, CpClimateCatalog.CAPS).isFile())
@@ -633,6 +634,7 @@ public final class DanpungClimate {
             dcore = new DCoreClimateClient(state);
             dcore.start();
         }
+        dcore.attachService();
         dcore.lanes = lanes;
         synchronized (state) {
             VsChannel.car = dcore;
@@ -853,7 +855,7 @@ public final class DanpungClimate {
             VsChannel.car = null;
             // 서비스가 재생성되면 기존 CP 클라이언트에 새 세션 채널을 연결한다.
             dir = null;
-            if (dcore != null) dcore.lanes = null;
+            if (dcore != null) dcore.detachService();
             DCarPlayBridge.sessionEnd();
             stdStartMs = -1L;
             CarPlayPolicy.forget();

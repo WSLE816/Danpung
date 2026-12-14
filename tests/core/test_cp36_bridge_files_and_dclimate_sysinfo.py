@@ -30,7 +30,6 @@ from tests.core import test_storage_export as storage  # noqa: E402
 
 SRC = ROOT / "src"
 TESTS = ROOT / "tests"
-ANDROID_ONLY = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
 LANES_APPS = ("HKMC_Navi_ExSL", "Iap2ServerApp", "HKMC_DiPO", "HKMC_GPM")
 candidate = None
 
@@ -47,7 +46,7 @@ class Candidate:
     def restored(self, app):
         if app not in self.jars:
             prefix = "kr/danpung/"
-            roots = ["dnative/DLanesBridge"]
+            roots = ["dnative/DLanes"]
             if app == "HKMC_DiPO":
                 roots += ["cpc/", "dnative/DCarPlayBridge", "DanpungAaClimateClient"]
             elif app == "HKMC_GPM":
@@ -103,12 +102,9 @@ def run_java(classpath, name, *args, cwd):
 
 def host_sources():
     # tools/check.py host_tests()와 같은 입력: Android 장치 없이 실행하는 kr-lanes와 그 호스트 시험.
-    inputs = list(build.domain_sources())
-    inputs.extend(p for p in (SRC / "kr-lanes").glob("*.java") if p.stem not in ANDROID_ONLY)
-    inputs.extend((TESTS / "lanes").rglob("*.java"))
+    inputs = build.lane_host_sources()
     inputs.extend((TESTS / "wifi").glob("*.java"))
-    inputs.extend([SRC / "kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java",
-                   TESTS / "climate/CpStreamBridgeFixture.java", TESTS / "core/CoreFormatsTest.java"])
+    inputs.extend([TESTS / "climate/CpStreamBridgeFixture.java", TESTS / "core/CoreFormatsTest.java"])
     return inputs
 
 
@@ -150,7 +146,31 @@ class Cp36BridgeFiles(unittest.TestCase):
         self.replay(self.iap2, "HostDIap2BridgeTest", "cp36 DIap2Bridge files/", ["Iap2ServerApp"])
 
     def test_cp36_dlanes_bridge_creates_files_dir_for_four_apps(self):
-        self.replay(self.lanes, "HostDLanesFuseTest", "cp36 DLanesBridge files/", LANES_APPS)
+        # Keep the historical four-app case. Select the contract from the shipped
+        # native ABI, never from whether the expected class happened to load.
+        apps = LANES_APPS
+        if candidate:
+            from toolchain.chain import dalvik_verify as dv
+
+            libraries = {name: candidate.members[member]
+                         for name in ("libDCarPlay.so", "libDLanes.so")
+                         for member in candidate.members
+                         if member.startswith("files/lib/") and member.endswith("/" + name)}
+            self.assertIn("libDLanes.so", libraries)
+            cp = "libDCarPlay.so"
+            if cp in libraries and dv._PRIMARY_TBT_ROW in dv.read_dpjni_table(libraries[cp], cp):
+                specs = dv.jni_specs_by_app(libraries)
+                apps = tuple(app for app in LANES_APPS if "libDLanes.so" in specs[app])
+                self.assertEqual(set(apps), {"HKMC_GPM", "HKMC_DiPO", "HKMC_Navi_ExSL"})
+                self.assertEqual(set(specs["Iap2ServerApp"]), {cp})
+                # The receiver still has to create a private files directory and
+                # reject symlinks, regular files and a missing parent on every model.
+                for label, jar in candidate.restored("Iap2ServerApp").items():
+                    with self.subTest(restored=label), zipfile.ZipFile(jar) as frame:
+                        self.assertIn("kr/danpung/dnative/DIap2Bridge$Platform.class", frame.namelist())
+                        self.assertFalse(any("dnative/DLanes" in path for path in frame.namelist()))
+                self.replay(self.iap2, "HostDIap2BridgeTest", "cp36 DIap2Bridge files/", ["Iap2ServerApp"])
+        self.replay(self.lanes, "HostDLanesFuseTest", "cp36 DLanesBridge files/", apps)
 
     def test_cp36_daa_bridge_creates_files_dir(self):
         self.replay(self.lanes, "HostDAaTest", "HostDAaTest cp36 files/", ["HKMC_GPM"])

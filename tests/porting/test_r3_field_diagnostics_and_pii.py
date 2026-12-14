@@ -15,7 +15,7 @@ from tests.core import test_r3_field_diagnostics_and_pii as field  # noqa: E402
 
 
 class R3FieldDiagnosticsAndPiiTest(field.R3FieldDiagnosticsAndPiiTest):
-    def test_raw_aa_export_requires_current_developer_mode(self):
+    def test_raw_aa_export_in_release_and_developer_mode(self):
         from tests.core.test_f10_logd_start_dropout_cgroup import raw_capture_lifecycle
 
         service = raw_capture_lifecycle(self, self.dcore, self.qemu)
@@ -41,7 +41,8 @@ class R3FieldDiagnosticsAndPiiTest(field.R3FieldDiagnosticsAndPiiTest):
         (seg / "detail.txt").write_text(header + media + "\n" + header + media.replace("titles=12", "titles=CANARY") + "\n")
 
         exported = fixture.collect(1)
-        self.assertEqual(list(exported.rglob("aa-raw*.bin")), [])
+        self.assertEqual(sorted((p.name, p.read_bytes()) for p in exported.rglob("aa-raw*.bin")),
+                         [("aa-raw.0.bin", b"synthetic raw capture"), ("aa-raw.1.bin", b"synthetic raw capture")])
         for name in ("navlog.txt", "events.txt"):
             self.assertEqual((exported / "seg/s000001" / name).read_text(), "fixture line\n")
         lines = (exported / "seg/s000001/detail.txt").read_text().splitlines()

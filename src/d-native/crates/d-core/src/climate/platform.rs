@@ -177,6 +177,11 @@ pub fn external_bridge_fixture() -> bool {
 }
 
 pub fn climate_switches_on() -> bool {
+    // PhoneProjection publishes 1 only after a confirmed OEM shutdown state.
+    // A missing observation must never be interpreted as a power transition.
+    if crate::prop::get("sys.danpung.accstop").is_ok_and(|s| s == "1") {
+        return false;
+    }
     let control = crate::path("/data/nemesis/danpung-control");
     ["D.off", "D.off.safemode", "DCore.off", "DClimate.off"]
         .iter()
@@ -346,8 +351,20 @@ impl WrapperMonitor {
 pub struct BinderChild(Child);
 impl BinderChild {
     pub fn spawn() -> io::Result<(Self, UnixStream)> {
+        Self::spawn_component("DClimateBinder.jar", "--nice-name=DClimateBinder",
+            "kr.danpung.dclimate.DClimateBinderMain", &[])
+    }
+    pub(crate) fn spawn_tbt() -> io::Result<(Self, UnixStream)> {
+        Self::spawn_component("DTbtBinder.jar", "--nice-name=DTbtBinder",
+            "kr.danpung.dtbt.DTbtBinderMain", &[])
+    }
+    pub(super) fn spawn_primary() -> io::Result<(Self, UnixStream)> {
+        Self::spawn_component("DTbtBinder.jar", "--nice-name=DTbtPrimary",
+            "kr.danpung.dtbt.DTbtBinderMain", &["primary"])
+    }
+    fn spawn_component(jar_name: &str, nice: &str, class: &str, args: &[&str]) -> io::Result<(Self, UnixStream)> {
         let dir = crate::path(MANAGER);
-        let jar = dir.join("DClimateBinder.jar");
+        let jar = dir.join(jar_name);
         let owner = if host_fixture() {
             unsafe { geteuid() }
         } else {
@@ -374,10 +391,8 @@ impl BinderChild {
         }
         cmd.env("CLASSPATH", jar)
             .arg(dir)
-            .args([
-                "--nice-name=DClimateBinder",
-                "kr.danpung.dclimate.DClimateBinderMain",
-            ])
+            .args([nice, class])
+            .args(args)
             .stdin(OwnedFd::from(child.try_clone()?))
             .stdout(OwnedFd::from(child));
         Ok((owned_child(&mut cmd)?, parent))

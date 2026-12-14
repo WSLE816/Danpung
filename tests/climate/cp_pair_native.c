@@ -52,5 +52,23 @@ int main(void) {
     int next_n=dcp_host_catalog(d,next,(size_t)n);assert(dcp_host_session_caps(d)==0 && next_n>0);
     assert(first_n!=next_n || memcmp(first,next,(size_t)first_n));
     free(first);free(again);free(next);dcp_host_free(c);dcp_host_free(d);
+
+    /* DCP2 byte 6 bits 4..6: profiles 0..6 preserve admission, SETUP and ports.
+     * Reject 7 and the high bit before touching any session state. */
+    for (int code=0;code<=8;++code) for (int mode=0;mode<=2;++mode) {
+        test_frame(frame,mode,0,1920,mode?(mode==2?6:2):0);
+        frame[6]=(uint8_t)(code<<4);
+        DcpHostSession *e=dcp_host_new(); assert(e);
+        if (code>=7) {
+            assert(dcp_host_info(e,frame,sizeof frame,1,1)==-1);
+            assert(dcp_host_accepts_port(e,7135)==0);
+        } else {
+            assert(dcp_host_info(e,frame,sizeof frame,1,1)==mode);
+            assert(dcp_host_setup(e,15)==(mode==2?15:mode==1?5:-1));
+            assert(dcp_host_accepts_port(e,7135)==(mode==2));
+            assert(dcp_host_accepts_port(e,7132)==(mode==2));
+        }
+        dcp_host_free(e);
+    }
     return 0;
 }

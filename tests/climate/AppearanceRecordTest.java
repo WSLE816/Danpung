@@ -42,6 +42,22 @@ public final class AppearanceRecordTest {
                 check(!DanpungTheme.publishAppearance(files, 1, CpAppearance.SETTING_AUTO),
                         "stale Automatic setting dropped in mode " + mode);
             }
+            for (int mode = 0; mode <= 2; mode++) {
+                CpAppearance.sessionMode(mode, CpAppearance.MAP_DIAG_CENTER);
+                for (String choice : new String[]{"light", "dark", "auto"}) {
+                    android.os.SystemProperties.set(CpAppearance.PROP, choice);
+                    int[] resolved = CpAppearance.resolve(1, choice, "");
+                    int night = "light".equals(choice) ? 0 : 1;
+                    int setting = CpAppearance.SETTING_USER;
+                    check(resolved[1] == night && resolved[2] == setting, "selected center state");
+                    check(DanpungTheme.publishAppearance(files, night, setting), "center publish");
+                    check(!DanpungTheme.publishAppearance(files, night, 0), "stale r5 center setting");
+                    check(!DanpungTheme.publishAppearance(files, night, 2), "stale r4 center setting");
+                    String row = new String(Files.readAllBytes(record.toPath()), "US-ASCII");
+                    check(row.equals(CpAppearance.policyRow(android.os.Process.myPid(), CpAppearance.policyOf(choice),
+                            night, setting)), "center row follows explicit policy and releases on auto");
+                }
+            }
             CpAppearance.sessionMode(0);
             android.os.SystemProperties.set(CpAppearance.PROP, "dark");
             android.os.SystemProperties.set(CpAppearance.OVERRIDE_PROP, "");
@@ -50,6 +66,6 @@ public final class AppearanceRecordTest {
         } finally {
             DanpungTheme.clearAppearance(files);
         }
-        System.out.println("Appearance publisher: 12 tagged records, 6 auto session records and 5 stale calls checked");
+        System.out.println("Appearance publisher: legacy, automatic, center and stale calls checked");
     }
 }

@@ -65,8 +65,8 @@ final class StatusModel {
         if (slot < 1 || slot > 3) return "";
         String raw = get((carPlay ? "cpcc_preset_" : "cc_preset_") + slot, "");
         if (carPlay) return CpClimateLayout.parse(raw) >= 0 ? raw : "";
-        ClimateLayoutSpec layout = ClimateLayoutSpec.parseStrict(raw);
-        return layout == null ? "" : layout.toWireSpec();
+        String normalized = ClimateLayoutSpec.normalizeStoredSpec(raw);
+        return normalized == null ? "" : normalized;
     }
 
     int cpClimateCaps() {
@@ -204,14 +204,18 @@ final class StatusModel {
         return cpModeLine(true);
     }
 
-    String cpModeLine(boolean devMode) {
+    private String cpSelectedMode(boolean devMode) {
         String selected = cpClimateThemeOn() ? "S2" : "S0";
         if (devMode && !"S2".equals(selected)) {
             String climate = get("cp_climate", "");
             if ("on".equals(climate) && "off".equals(get("cp_theme", ""))) selected = "S1";
             else if (!"off".equals(climate)) selected = "";
         }
-        return "무선 설정 모드  " + cpModeName(selected)
+        return selected;
+    }
+
+    String cpModeLine(boolean devMode) {
+        return "무선 설정 모드  " + cpModeName(cpSelectedMode(devMode))
                 + "\n현재 CarPlay 모드  " + cpModeName(get("cp_mode_live", ""));
     }
 
@@ -220,6 +224,74 @@ final class StatusModel {
         if ("S1".equals(mode)) return "S1 표준 외관·월페이퍼 + 공조";
         if ("S2".equals(mode)) return "S2 Ultra 테마 + 공조";
         return "확인 대기";
+    }
+
+    // cp_probe v1. Keep wire indexes so a malformed field cannot shift the lane counters.
+    private static final int[] PROBE_MAX = {
+        0, 9999, 1, 2, 15, 15, 9999, 9999, 2, 1, 2, 1, 9999, 79992, 79992
+    };
+
+    private static String probeMask(int value) {
+        return value < 0 ? "미확인" : Integer.toString(value);
+    }
+
+    /** The UI snapshot records observations on the head unit only. Empty means absent or invalid. */
+    String cpProbeSummary() {
+        if (!on("dev_mode")) return "";
+        String raw = get("cp_probe", "");
+        if ("off".equals(raw)) return "수동 기록이 꺼져 있습니다.";
+        if ("waiting".equals(raw)) return "기록 중 · CarPlay 연결 대기";
+        if (raw.length() > 96) return "";
+        String[] fields = raw.split(";", -1);
+        if (fields.length != 16 || !"v1".equals(fields[0])) return "";
+        int[] v = new int[PROBE_MAX.length];
+        for (int i = 1; i < v.length; i++) {
+            if (i >= 3 && i <= 5 && "-1".equals(fields[i])) {
+                v[i] = -1;
+            } else {
+                int value = CpClimateLayout.decimal(fields[i]);
+                if (value < 0 || value > PROBE_MAX[i]) return "";
+                v[i] = value;
+            }
+        }
+        int sets = v[12], good = v[13], preferred = v[14];
+        if (v[1] == 0 || good + preferred > 8 * sets) return "";
+        if (v[4] >= 0 && v[5] >= 0 && (v[5] & ~v[4]) != 0) return "";
+        String last = fields[15];
+        String lanes;
+        if (sets == 0) {
+            if (!"-".equals(last)) return "";
+            lanes = "차로 미수신 · 판정 보류";
+        } else {
+            if (last.length() < 1 || last.length() > 8) return "";
+            int recentGood = 0, recentPreferred = 0;
+            StringBuilder order = new StringBuilder();
+            for (int i = 0; i < last.length(); i++) {
+                char lane = last.charAt(i);
+                if (lane == '1') recentGood++;
+                else if (lane == '2') recentPreferred++;
+                else if (lane != '0') return "";
+                if (i != 0) order.append('·');
+                order.append(lane);
+            }
+            if (recentGood > good || recentPreferred > preferred
+                    || good + preferred - recentGood - recentPreferred > 8 * (sets - 1)) return "";
+            lanes = "원본 st=1 " + (good == 0 ? "미관측" : "수신 " + good + "개")
+                    + " · st=2 누적 " + preferred + "개"
+                    + "\n차로 " + sets + "묶음 · 최근 " + order
+                    + (recentPreferred > 1 ? " (추천 " + recentPreferred + "개)" : "");
+        }
+        String selected = cpSelectedMode(true);
+        String mode = v[3] < 0 ? "미확인" : "S" + v[3];
+        String size = v[6] == 0 || v[7] == 0 ? "크기 미확인" : v[6] + "×" + v[7] + " mm";
+        String edge = v[8] == 1 ? "하단" : v[8] == 2 ? "왼쪽" : "미확인";
+        String route = v[10] == 0 ? "경로 대기" : v[10] == 1 ? "경로 응답" : "경로 종료";
+        return "설정 " + (selected.isEmpty() ? "미확인" : selected) + " · 연결 " + v[1]
+                + (v[2] == 0 ? " 종료" : "") + " · 관측 " + mode
+                + (v[9] == 1 ? " · 첫 협상 공조 보호" : "")
+                + "\n제안 " + probeMask(v[4]) + " / 활성 " + probeMask(v[5]) + " · " + size + " · 독 " + edge
+                + " · " + route + " · 회전 상태 " + (v[11] == 1 ? "관측" : "미관측")
+                + "\n" + lanes;
     }
 
     /** the five CarPlay theme readiness states derived by control.sh from sys.danpung.cptheme. */
@@ -233,18 +305,15 @@ final class StatusModel {
         return "CarPlay 테마 상태: ?";
     }
 
-    /** cp_appearance (auto|light|dark) and DiPO's sys.danpung.cpappear "v1;policy;carNight;eff;setting;pushes". */
+    /** The DiPO diagnostic is the last CarPlay signal, not the phone's rendered theme or AA state. */
     String cpAppearanceStateLine() {
-        String setting = get("cp_appearance", "");
-        String chosen = "light".equals(setting) ? "라이트 고정" : "dark".equals(setting) ? "다크 고정"
-                : "auto".equals(setting) ? "자동(차량)" : "?";
         String live = get("cp_appearance_live", "");
-        if ("unobserved".equals(live)) return "화면 테마: " + chosen + " · 연결 대기 (연결 시 반영)";
+        if ("unobserved".equals(live)) return "CarPlay 주야간 신호 대기 중";
         String[] f = live.split(";", -1);
-        if (f.length != 6 || !"v1".equals(f[0])) return "화면 테마: " + chosen + " · 현재 ?";
-        String car = "0".equals(f[2]) ? "주간" : "1".equals(f[2]) ? "야간" : "?";
-        String eff = "0".equals(f[3]) ? "라이트" : "1".equals(f[3]) ? "다크" : "?";
-        return "화면 테마: " + chosen + " · 현재 " + eff + " (차량 " + car + ") · 반영 " + f[5] + "회";
+        if (f.length != 6 || !"v1".equals(f[0])) return "CarPlay 주야간 신호 미확인";
+        String car = "0".equals(f[2]) ? "주간" : "1".equals(f[2]) ? "야간" : "미확인";
+        String eff = "0".equals(f[3]) ? "주간" : "1".equals(f[3]) ? "야간" : "미확인";
+        return "CarPlay 최근 신호 " + eff + " · 차량 입력 " + car;
     }
 
     static boolean isAllowedAaDpi(int value) {
@@ -300,7 +369,7 @@ final class StatusModel {
         String layoutLabel() {
             if (layout >= 1 && layout <= ClimateLayoutSpec.PRESETS.length) return "배치 " + layout;
             if (hasExt) {
-                return "사용자 배치(좌 " + leftCount + "/우 " + rightCount + (compactFan ? " · 풍량+AUTO" : "") + ")";
+                return "사용자 배치(좌 " + leftCount + "/우 " + rightCount + (compactFan ? " · 풍량 컴팩트" : "") + ")";
             }
             return "사용자 배치";
         }
@@ -310,7 +379,7 @@ final class StatusModel {
         }
 
         boolean matchesSpec(ClimateLayoutSpec spec, int expectedLayout) {
-            if (spec == null) return false;
+            if (spec == null || (spec.isEmpty() && (state != 0 || !hasExt))) return false;
             if (hasExt) {
                 return layout == expectedLayout
                         && leftCount == spec.left().size()
@@ -344,8 +413,8 @@ final class StatusModel {
             if (p.length >= 10) {
                 layout = Integer.parseInt(p[9]);
             } else {
-                String rawLayout = get("cc_layout", "1");
-                layout = rawLayout.startsWith("v2:") ? 0 : number("cc_layout", 1);
+                String saved = savedCcLayoutSpec();
+                layout = expectedLayoutId(saved, ClimateLayoutSpec.parseOrDefault(saved));
             }
             if (state < 0 || state > 4 || fails < 0 || last < 0 || last > 3
                     || layout < 0 || layout > ClimateLayoutSpec.PRESETS.length
@@ -370,8 +439,8 @@ final class StatusModel {
     }
 
     String savedCcLayoutSpec() {
-        String raw = get("cc_layout", "1");
-        return ClimateLayoutSpec.isValidSpec(raw) ? raw : "1";
+        String normalized = ClimateLayoutSpec.normalizeStoredSpec(get("cc_layout", "1"));
+        return normalized == null ? "1" : normalized;
     }
 
     boolean hasLiveAaClimateSession() {
@@ -383,7 +452,7 @@ final class StatusModel {
     }
 
     static int expectedLayoutId(String rawSpec, ClimateLayoutSpec spec) {
-        if (rawSpec != null && rawSpec.startsWith("v2:")) return 0;
+        if (rawSpec != null && (rawSpec.startsWith("v2:") || rawSpec.startsWith("v3:"))) return 0;
         return spec != null ? spec.matchedPreset() : 1;
     }
 
@@ -406,7 +475,8 @@ final class StatusModel {
     String ccLayoutSavedLine(boolean statusValid) {
         if (!statusValid) return "저장됨(다음 AA 재연결부터 적용): 확인 중";
         ClimateLayoutSpec saved = ClimateLayoutSpec.parseOrDefault(savedCcLayoutSpec());
-        if (hasLiveAaClimateSession() && liveAaClimateMatchesSaved()) {
+        AaClimateDiag diag = saved.isEmpty() ? parseAaClimateDiag() : null;
+        if (liveAaClimateMatchesSaved() || (diag != null && diag.matchesSpec(saved, 0))) {
             return "저장됨: " + saved.summaryLabel();
         }
         return "저장됨(다음 AA 재연결부터 적용): " + saved.summaryLabel();
@@ -431,6 +501,7 @@ final class StatusModel {
             String liveLabel = d != null ? d.layoutLabel() : "연결 중";
             return "현재 AA 연결 적용됨: " + liveLabel + " (" + stateTag + " · 저장 배치 반영은 AA 재연결 필요)";
         }
+        if (savedCcLayoutSpec().startsWith("v3:")) return "현재 AA 연결 적용됨: 공조 항목 없음";
         return "현재 AA 연결 적용됨: 연결 대기 (AA 연결 시 저장 배치가 적용됩니다)";
     }
 
@@ -441,7 +512,8 @@ final class StatusModel {
         }
         String s = get("aa_climate_state", "");
         if ("off".equals(s)) return "공조 채널 상태: 꺼짐";
-        if ("waiting".equals(s)) return "공조 채널 상태: 연결 대기";
+        boolean savedEmpty = savedCcLayoutSpec().startsWith("v3:");
+        if ("waiting".equals(s)) return savedEmpty ? "공조 채널 상태: 공조 항목 없음" : "공조 채널 상태: 연결 대기";
         if ("declared".equals(s)) return "공조 채널 상태: 선언 완료 · 스마트폰 공조 UI 미요청";
         if ("active".equals(s)) return "공조 채널 상태: 연결됨 (채널 13 활성)";
         if ("guarded".equals(s)) return "공조 채널 상태: 이번 시동 보호 중지";
@@ -460,6 +532,7 @@ final class StatusModel {
                 String car = d.dipo == 1 ? "차량연동 정상" : d.dipo == 0 ? "차량연동 대기" : "차량연동 실패 코드 " + d.dipo;
                 return "공조 채널 상태: 활성(" + layoutLabel + " · 구독 " + d.lOk + "수락/" + d.lRef + "거절 · 송신 " + d.tx5 + " · 조작수신 " + d.rx1 + " · " + car + ")";
             }
+            if (savedEmpty) return "공조 채널 상태: 공조 항목 없음";
             if (d.last == 1) return "공조 채널 상태: 연결 대기 (직전 연결: 선언 완료 · " + layoutLabel + " · 폰 채널 13 미개방)";
             if (d.last == 2) {
                 String sub = (d.lOk == 0 && d.lRef == 0) ? "구독 미요청" : "구독 " + d.lOk + "수락/" + d.lRef + "거절";
@@ -470,7 +543,7 @@ final class StatusModel {
             }
             return "공조 채널 상태: 연결 대기";
         }
-        return "공조 채널 상태: ?";
+        return savedEmpty && on("aa_climate") ? "공조 채널 상태: 공조 항목 없음" : "공조 채널 상태: ?";
     }
 
     /** wireless Android Auto audio buffer setting label (numeric frame counts stay hidden). */

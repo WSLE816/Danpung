@@ -17,7 +17,10 @@ fn failure(why: i32) -> Words {
 
 fn request_op(op: i32, expected: i32) -> Option<u8> {
     let op = u8::try_from(op).ok()?;
-    (op <= dcc4::ops::SET_STEER_HEAT && (op != dcc4::ops::READ || expected == -1)).then_some(op)
+    (op <= dcc4::ops::SET_STEER_HEAT
+        && (op != dcc4::ops::AUTO_TOGGLE || matches!(expected, 0 | 1))
+        && (op != dcc4::ops::READ || expected == -1))
+        .then_some(op)
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", test))]
@@ -52,29 +55,13 @@ pub(crate) fn exchange(op: i32, expected: i32, timeout_ms: i32, build_hash: u64)
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-mod unix {
+pub(crate) mod unix {
     use super::{reply, Words};
-    use core::{
-        ffi::{c_int, c_long, c_void},
-        mem::{size_of, ManuallyDrop},
-        sync::atomic::{AtomicI32, AtomicU32, Ordering},
-    };
+    use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
     use d_climate_wire::{CallerRole, Dcl1, Protocol, HEADER_BYTES};
     use d_kitkat_rt::abi_generated::D_MICRO_ABI_VERSION;
+    use d_projection_ipc::local::{connect_climate, now_ms, Deadline, Fd};
 
-    const AF_UNIX: i32 = 1;
-    const SOCK_STREAM: i32 = 1;
-    const NONBLOCK: i32 = 0o4000;
-    const CLOEXEC: i32 = 0o2000000;
-    const POLLIN: i16 = 1;
-    const POLLOUT: i16 = 4;
-    const EINTR: i32 = 4;
-    const EAGAIN: i32 = 11;
-    const EISCONN: i32 = 106;
-    const ECONNREFUSED: i32 = 111;
-    const EALREADY: i32 = 114;
-    const EINPROGRESS: i32 = 115;
-    const MSG_NOSIGNAL: i32 = 0x4000;
     const MAX_INITIAL_MS: i32 = 350;
     const MAX_REQUEST_MS: i32 = 600;
     const CLOSED: i32 = -1;
@@ -82,231 +69,28 @@ mod unix {
     static SOCKET: AtomicI32 = AtomicI32::new(CLOSED);
     static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
-    #[repr(C)]
-    struct Address {
-        family: u16,
-        path: [u8; 108],
-    }
-    #[repr(C)]
-    struct PollFd {
-        fd: i32,
-        events: i16,
-        revents: i16,
-    }
-    #[repr(C)]
-    struct Timespec {
-        sec: c_long,
-        nsec: c_long,
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    struct Credentials {
-        pid: i32,
-        uid: u32,
-        gid: u32,
-    }
-
-    extern "C" {
-        fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
-        fn connect(fd: i32, address: *const Address, len: u32) -> i32;
-        fn getsockopt(fd: i32, level: i32, option: i32, val: *mut c_void, len: *mut u32) -> i32;
-        fn send(fd: i32, buf: *const u8, len: usize, flags: i32) -> isize;
-        fn recv(fd: i32, buf: *mut u8, len: usize, flags: i32) -> isize;
-        fn poll(fds: *mut PollFd, count: usize, timeout: i32) -> i32;
-        fn clock_gettime(id: i32, dest: *mut Timespec) -> i32;
-        fn close(fd: i32) -> i32;
-        fn access(path: *const u8, mode: i32) -> i32;
-        fn open(path: *const u8, flags: i32, ...) -> i32;
-        fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
-        #[cfg_attr(target_os = "android", link_name = "__errno")]
-        #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
-        fn errno_ptr() -> *const c_int;
-    }
-    fn errno() -> i32 {
-        unsafe { errno_ptr().read() }
-    }
-
-    struct Fd(i32);
-    impl Drop for Fd {
-        fn drop(&mut self) {
-            unsafe { close(self.0) };
+    // The observer owns no persistent descriptor and never queues a retry.
+    #[cfg(target_os = "android")]
+    pub(crate) fn observe_tbt(encode: impl FnOnce() -> [u8; d_common::TBT_SAMPLE_BYTES]) {
+        use d_projection_ipc::local::present;
+        if present(c"/data/nemesis/danpung-control/aaraw.on")
+            && present(c"/data/nemesis/danpung-control/dev.mode")
+        {
+            Fd::observe(d_common::TBT_OBSERVER, encode);
         }
     }
 
-    // poll에 넘기는 모든 잔여시간은 같은 호출의 절대 CLOCK_MONOTONIC 마감에서 계산한다.
-    fn now_ms() -> Option<i64> {
-        let mut ts = Timespec { sec: 0, nsec: 0 };
-        if unsafe { clock_gettime(1, &mut ts) } != 0 {
-            return None;
-        }
-        Some(
-            (ts.sec as i64)
-                .saturating_mul(1000)
-                .saturating_add((ts.nsec / 1_000_000) as i64),
-        )
-    }
-    #[derive(Clone, Copy)]
-    struct Deadline(i64);
-    impl Deadline {
-        fn remaining(self) -> Option<i32> {
-            let left = self.0.saturating_sub(now_ms()?);
-            i32::try_from(left).ok().filter(|n| *n > 0)
-        }
-        fn wait(self, fd: i32, events: i16) -> Option<()> {
-            let mut p = PollFd {
-                fd,
-                events,
-                revents: 0,
-            };
-            loop {
-                let rc = unsafe { poll(&mut p, 1, self.remaining()?) };
-                if rc > 0 {
-                    return Some(());
-                } // EOF/HUP/ERR는 이어지는 소켓 연산에서 확인한다.
-                if rc == 0 || errno() != EINTR {
-                    return None;
-                }
-            }
-        }
-    }
-
-    fn sockopt<T: Default>(fd: i32, opt: i32) -> Option<T> {
-        let mut out = T::default();
-        let size = size_of::<T>() as u32;
-        let mut len = size;
-        let rc = unsafe { getsockopt(fd, 1, opt, (&mut out as *mut T).cast(), &mut len) };
-        (rc == 0 && len == size).then_some(out)
-    }
-    fn trusted(c: &Credentials) -> bool {
-        c.pid > 0 && c.uid == 0 && c.gid == 0
-    }
-
-    fn boot_id(out: &mut [u8; 64]) -> Option<&str> {
-        let fd = unsafe {
-            open(
-                c"/proc/sys/kernel/random/boot_id".as_ptr().cast(),
-                CLOEXEC | NONBLOCK,
-            )
-        };
-        if fd < 0 {
-            return None;
-        }
-        let fd = Fd(fd);
-        let n = unsafe { read(fd.0, out.as_mut_ptr(), out.len()) };
-        let bytes = out.get(..usize::try_from(n).ok()?)?;
-        let text = core::str::from_utf8(bytes.strip_suffix(b"\n").unwrap_or(bytes)).ok()?;
-        (text.len() == 36).then_some(text)
-    }
-    fn dial(id: Option<&str>, until: Deadline) -> Result<Fd, i32> {
-        let mut addr = Address {
-            family: AF_UNIX as u16,
-            path: [0; 108],
-        };
-        let len = Protocol::Dcl1.address(id, &mut addr.path).map_err(|_| -1)?;
-        let len = u32::try_from(core::mem::offset_of!(Address, path).saturating_add(len))
-            .map_err(|_| -1)?;
-        until.remaining().ok_or(-1)?;
-        let raw = unsafe { socket(AF_UNIX, SOCK_STREAM | NONBLOCK | CLOEXEC, 0) };
-        if raw < 0 {
-            return Err(errno());
-        }
-        let fd = Fd(raw);
-        loop {
-            until.remaining().ok_or(-1)?;
-            if unsafe { connect(raw, &addr, len) } == 0 {
-                break;
-            }
-            match errno() {
-                EISCONN => break,
-                // 중단되거나 listen 큐가 찬 AF_UNIX 연결은 같은 마감 안에서 재시도한다.
-                EINTR | EAGAIN => {
-                    let wake = Deadline(until.0.min(now_ms().ok_or(-1)?.saturating_add(5)));
-                    while let Some(delay) = wake.remaining() {
-                        if unsafe { poll(core::ptr::null_mut(), 0, delay) } >= 0 {
-                            break;
-                        }
-                        if errno() != EINTR {
-                            return Err(-1);
-                        }
-                    }
-                }
-                EINPROGRESS | EALREADY => {
-                    until.wait(raw, POLLOUT).ok_or(-1)?;
-                    let error = sockopt::<i32>(raw, 4).ok_or(-1)?; // SO_ERROR
-                    if error == 0 {
-                        break;
-                    }
-                    return Err(error);
-                }
-                err => return Err(err),
-            }
-        }
-        if !trusted(&sockopt::<Credentials>(raw, 17).ok_or(-1)?) {
-            return Err(-1);
-        } // SO_PEERCRED
-        until.remaining().ok_or(-1)?;
-        Ok(fd)
-    }
-    fn connect_server_with<F>(marker_exists: bool, until: Deadline, mut dial_fn: F) -> Option<Fd>
-    where
-        F: FnMut(Option<&str>, Deadline) -> Result<Fd, i32>,
-    {
-        let mut boot = [0; 64];
-        if marker_exists {
-            if let Some(id) = boot_id(&mut boot) {
-                if let Ok(fd) = dial_fn(Some(id), until) {
-                    return Some(fd);
-                }
-            }
-            return dial_fn(None, until).ok();
-        }
-        match dial_fn(None, until) {
-            Err(ECONNREFUSED) => dial_fn(Some(boot_id(&mut boot)?), until).ok(),
-            result => result.ok(),
-        }
-    }
     fn connect_server(until: Deadline) -> Option<Fd> {
-        let marker = b"/data/nemesis/danpung-control/d_climate.addr\0";
-        connect_server_with(unsafe { access(marker.as_ptr(), 0) } == 0, until, dial)
+        connect_climate(Protocol::Dcl1, until)
     }
 
-    impl Fd {
-        fn read_exact(&self, mut dst: &mut [u8], until: Deadline) -> Option<()> {
-            while !dst.is_empty() {
-                until.remaining()?;
-                let n = unsafe { recv(self.0, dst.as_mut_ptr(), dst.len(), 0) };
-                if n > 0 {
-                    dst = dst.get_mut(n as usize..)?;
-                } else if n == 0 {
-                    return None;
-                } else {
-                    match errno() {
-                        EINTR => continue,
-                        EAGAIN => until.wait(self.0, POLLIN)?,
-                        _ => return None,
-                    }
-                }
-            }
-            Some(())
-        }
-        fn write_all(&self, mut src: &[u8], until: Deadline) -> Option<()> {
-            while !src.is_empty() {
-                until.remaining()?;
-                let n = unsafe { send(self.0, src.as_ptr(), src.len(), MSG_NOSIGNAL) };
-                if n > 0 {
-                    src = src.get(n as usize..)?;
-                } else if n == 0 {
-                    return None;
-                } else {
-                    match errno() {
-                        EINTR => continue,
-                        EAGAIN => until.wait(self.0, POLLOUT)?,
-                        _ => return None,
-                    }
-                }
-            }
-            Some(())
-        }
+    trait Climate {
+        fn round_trip(&self, message: Dcl1, until: Deadline) -> Option<Dcl1>;
+        fn hello(&self, hash: u64, until: Deadline) -> Option<()>;
+        fn request(&self, op: u8, expected: i32, until: Deadline) -> Option<Words>;
+    }
+
+    impl Climate for Fd {
         fn round_trip(&self, message: Dcl1, until: Deadline) -> Option<Dcl1> {
             // HELLO_OK는 DCL1 고정 응답 중 가장 크다 (epoch + caps_mask + 26 words).
             let mut frame = [0; HEADER_BYTES + 12 + 4 * d_climate_wire::dcc4::REPLY_WORDS];
@@ -376,7 +160,8 @@ mod unix {
             let words = fd.request(op, expected, until)?;
             (fd, words)
         } else {
-            let cached_fd = Fd(cached);
+            // The swap above transferred the sole cached descriptor to this lease.
+            let cached_fd = unsafe { Fd::from_raw(cached) };
             if let Some(words) = cached_fd.request(op, expected, until) {
                 (cached_fd, words)
             } else {
@@ -395,7 +180,7 @@ mod unix {
                 (fd, words)
             }
         };
-        let raw = ManuallyDrop::new(fd).0;
+        let raw = fd.into_raw();
         core::mem::forget(lease);
         SOCKET.store(raw, Ordering::Release);
         Some(words)
@@ -409,9 +194,8 @@ mod unix {
         use super::*;
         use std::{
             io::{self, Read, Write},
-            os::fd::{AsRawFd, IntoRawFd},
-            os::linux::net::SocketAddrExt,
-            os::unix::net::{SocketAddr, UnixListener, UnixStream},
+            os::fd::IntoRawFd,
+            os::unix::net::UnixStream,
             thread,
         };
 
@@ -440,7 +224,7 @@ mod unix {
         fn actual_nonblocking_stream_hello_requests_and_eof() {
             let (client, mut daemon) = UnixStream::pair().unwrap();
             client.set_nonblocking(true).unwrap();
-            let fd = Fd(client.into_raw_fd());
+            let fd = unsafe { Fd::from_raw(client.into_raw_fd()) };
             let peer = thread::spawn(move || {
                 assert_eq!(
                     next_frame(&mut daemon).unwrap(),
@@ -499,7 +283,7 @@ mod unix {
         fn deadline_expires_on_partial_reply_without_resending() {
             let (client, mut daemon) = UnixStream::pair().unwrap();
             client.set_nonblocking(true).unwrap();
-            let fd = Fd(client.into_raw_fd());
+            let fd = unsafe { Fd::from_raw(client.into_raw_fd()) };
             let peer = thread::spawn(move || {
                 assert!(matches!(
                     next_frame(&mut daemon).unwrap(),
@@ -516,54 +300,12 @@ mod unix {
             peer.join().unwrap();
         }
 
-        #[test]
-        fn abstract_socket_uses_kernel_credentials_and_creation_flags() {
-            let suffix = std::format!("test-{}", std::process::id());
-            let mut path = [0; 108];
-            let n = Protocol::Dcl1.address(Some(&suffix), &mut path).unwrap();
-            let addr = SocketAddr::from_abstract_name(&path[1..n]).unwrap();
-            let _listener = UnixListener::bind_addr(&addr).unwrap();
-            extern "C" {
-                fn geteuid() -> u32;
-                fn getegid() -> u32;
-                fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-            }
-            let result = dial(Some(&suffix), deadline(350));
-            if unsafe { geteuid() == 0 && getegid() == 0 } {
-                let fd = result.unwrap();
-                assert_ne!(unsafe { fcntl(fd.0, 3) } & NONBLOCK, 0);
-                assert_ne!(unsafe { fcntl(fd.0, 1) } & 1, 0);
-            } else {
-                assert!(result.is_err());
-            }
-            for (uid, gid, allowed) in [(0, 0, true), (1000, 0, false), (0, 1000, false)] {
-                assert_eq!(trusted(&Credentials { pid: 1, uid, gid }), allowed);
-            }
-        }
-
-        #[test]
-        fn full_listen_queue_retries_only_until_connect_deadline() {
-            extern "C" {
-                fn listen(fd: i32, backlog: i32) -> i32;
-            }
-            let suffix = std::format!("congested-{}", std::process::id());
-            let mut path = [0; 108];
-            let n = Protocol::Dcl1.address(Some(&suffix), &mut path).unwrap();
-            let addr = SocketAddr::from_abstract_name(&path[1..n]).unwrap();
-            let listener = UnixListener::bind_addr(&addr).unwrap();
-            assert_eq!(unsafe { listen(listener.as_raw_fd(), 0) }, 0);
-            let _queued = UnixStream::connect_addr(&addr).unwrap();
-            let until = deadline(35);
-            assert!(dial(Some(&suffix), until).is_err());
-            assert!(now_ms().unwrap() >= until.0);
-        }
-
         static SOCKET_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
         fn clear_cached_socket() {
             let prev = SOCKET.swap(CLOSED, Ordering::AcqRel);
             if prev >= 0 {
-                drop(Fd(prev));
+                drop(unsafe { Fd::from_raw(prev) });
             }
         }
 
@@ -581,7 +323,7 @@ mod unix {
             let (new_client, mut new_daemon) = UnixStream::pair().unwrap();
             new_client.set_nonblocking(true).unwrap();
             let new_raw = new_client.into_raw_fd();
-            let mut pending_fd = Some(Fd(new_raw));
+            let mut pending_fd = Some(unsafe { Fd::from_raw(new_raw) });
             let mut connects = 0usize;
 
             let expected_words = core::array::from_fn(|i| 100 + i as i32);
@@ -663,7 +405,7 @@ mod unix {
 
             let result = exchange_with(22, 1, 600, 99, |_| {
                 connects += 1;
-                Some(Fd(unused_client.try_clone().unwrap().into_raw_fd()))
+                Some(unsafe { Fd::from_raw(unused_client.try_clone().unwrap().into_raw_fd()) })
             });
             assert_eq!(result, None);
             assert_eq!(
@@ -679,26 +421,6 @@ mod unix {
             assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
             clear_cached_socket();
         }
-
-        #[test]
-        fn marker_falls_back_to_primary_address_when_boot_id_dial_fails() {
-            let mut attempts = std::vec::Vec::new();
-            let (client, _daemon) = UnixStream::pair().unwrap();
-            let raw = client.into_raw_fd();
-            let mut primary_fd = Some(Fd(raw));
-
-            let connected = connect_server_with(true, deadline(350), |id, _| {
-                attempts.push(id.is_some());
-                if id.is_some() {
-                    Err(ECONNREFUSED)
-                } else {
-                    primary_fd.take().ok_or(ECONNREFUSED)
-                }
-            });
-            let fd = connected.unwrap();
-            assert_eq!(fd.0, raw);
-            assert_eq!(attempts, std::vec![true, false]);
-        }
     }
 }
 
@@ -711,6 +433,13 @@ mod tests {
         assert_eq!(request_op(0, -1), Some(0));
         assert!(request_op(0, 0).is_none());
         assert_eq!(request_op(32, i32::MAX), Some(32));
+        let auto = dcc4::ops::AUTO_TOGGLE;
+        for state in [0, 1] {
+            assert_eq!(request_op(i32::from(auto), state), Some(auto));
+        }
+        for state in [-1, 2, 256] {
+            assert!(request_op(i32::from(auto), state).is_none());
+        }
         for op in [-1, 33, 256] {
             assert_eq!(exchange(op, 0, 350, 1), failure(dcc4::WHY_REQUEST));
         }

@@ -21,10 +21,12 @@ from common import (
     create_lpd,
     dex_classes,
     ensure_case_sensitive_dir,
+    java_base_opts,
     md5_file,
     parse_methods,
     read_json,
     require,
+    run_cmd,
     sha256_bytes,
     sha256_file,
     smali_a,
@@ -59,7 +61,7 @@ def _close_final_dex(tools: ToolEnv, app: str, new_dir: Path, dex_path: Path, wo
     require(not edited & plan.pruned, f"closure: {app} edited class would be pruned: {sorted(edited & plan.pruned)}")
     require({_desc(p) for p in added} <= plan.injected, f"closure: {app} stage helpers counted as baseline")
     applied = dex_closure.apply_plan_to_smali(plan, new_dir)
-    if plan.pruned or plan.stale_members:
+    if plan.pruned or plan.stale_members or plan.pruned_methods:
         smali_a(tools, new_dir, dex_path, work / "assemble.log")
         if not skip_repeat_check:
             repeat = work / f"{app}.closure-repeat.dex"
@@ -99,13 +101,29 @@ def select_managed_hooks(app: str, entries: list[dict], *, omit_iap2_cpdiag: boo
 
 
 # --------------------------------------------------------------------------- Stage 2: java-owner
+def _check_climate_hello(java_source: str, rust_source: str, version: str, schema: bytes) -> None:
+    # A successful Java build alone cannot guarantee a matching DCL hello.
+    digest = hashlib.sha256(version.encode("ascii") + schema).hexdigest()[:16]
+    client = re.findall(r"(?m)^\s*private static final long BUILD_HASH = 0x([0-9a-f]{16})L;$", java_source)
+    server = re.findall(r"(?m)^\s*pub const BUILD_HASH: u64 = 0x([0-9a-f]{16});$", rust_source)
+    require(client == server == [digest], f"climate HELLO: mismatched Java/Rust build for {version}")
+
+
 def run_java_owner(tools: ToolEnv, stubs_dir: Path, out_dir: Path) -> dict:
     """DanpungProjectionOwner + kr-cpclimate + kr-cptheme Java -> smali."""
+    from package_format import VERSION
     prov = read_json(stubs_dir / "oem-signatures-provenance.json")
     sources = [ROOT / "src/kr-projection-owner/DanpungProjectionOwner.java"]
     sources.extend(sorted((ROOT / "src/kr-cpclimate/java/kr/danpung/cpc").glob("*.java")))
     sources.extend(sorted((ROOT / "src/kr-cpclimate/java/kr/danpung/dnative").glob("*.java")))
     sources.extend(sorted((ROOT / "src/kr-cptheme/java/kr/danpung/cpc").glob("*.java")))
+    # Bind the exact compilation input. A second source selector could
+    # accidentally validate a file which isn't part of the shipped class set.
+    client, = (path for path in sources if path.name == "DCoreClimateClient.java")
+    _check_climate_hello(
+        client.read_text(encoding="utf-8"),
+        (ROOT / "src/d-native/crates/d-common/src/contract_generated.rs").read_text(encoding="utf-8"),
+        VERSION, (ROOT / "src/d-native/schema/danpung_contract.toml").read_bytes())
     return compile_java_to_smali(
         tools,
         sources,
@@ -847,6 +865,7 @@ def run_java_lanes(tools: ToolEnv, out_dir: Path) -> dict:
 
     stub_names = [
         "android/os/SystemProperties",
+        "kr/danpung/dnative/DCarPlayBridge",
         "com/google/android/projection/protocol/GalReceiver",
         "com/google/android/projection/protocol/VendorExtensionBase",
     ]
@@ -883,6 +902,7 @@ def run_java_lanes(tools: ToolEnv, out_dir: Path) -> dict:
         forbidden_stubs={"L" + n + ";" for n in stub_names},
         required_prefix="Lkr/danpung/",
         expand_add_in=("kr/danpung/DanpungAaSide", "kr/danpung/DanpungLane", "kr/danpung/DanpungNavBridge",
+                       "kr/danpung/DanpungProjectionNight",
                        "kr/danpung/dnative/DIap2Bridge"),
         min_api=18,
     )
@@ -964,8 +984,6 @@ _NAVI_DATA = ("com/mnsoft/navi/e/a.smali", "sendClusterData(I[I[D[Ljava/lang/Str
               "442d95e096a48d977d885098ebdf663bc3cbc058ddb89bf44239d942b601f84d")
 _NAVI_PARSER = ("com/mnsoft/navi/NativeCall.smali", "sendClusterParser([BI)V",
                 "f731c711186fed76f09fa51497d9f0cf9dbfa4ae66acf2e26d478ec58cc63276")
-_NAVI_MSG = ("com/mnsoft/navi/message/a.smali", "b(I[I[D[Ljava/lang/String;)V",
-             "32cef2557cdddaac5f7a0ae445e3cfcce95f2ced6239d7cc444f11238c459ca6")
 _GPM_ROUTE = ("com/google/android/projection/service/GalReceiverService$8.smali",
               "onReceive(Landroid/content/Context;Landroid/content/Intent;)V",
               "e08ec4e5895a2d2efc3eb0c7985c0882ade696de0f4bd84df0e44481ff9af651")
@@ -973,11 +991,39 @@ _GPM_CONN = ("com/google/android/projection/service/GalReceiverService$Connectio
              "handleMessage(Landroid/os/Message;)V",
              "eba1cdcba8e08a783f097ec0c2bb351c63a53b36fed1d4a43bec1364c24c1d38")
 _GRS = "Lcom/google/android/projection/service/GalReceiverService"
+_GPM_SENSOR = "com/google/android/projection/protocol/SensorSource"
+_GPM_NIGHT = (_GPM_SENSOR + ".smali", "reportNightModeData(Z)V",
+              "f81ad38b8525dc0a5d36b4da0ededeaa88cd63df9d0b426209430c9b08ea655f")
+_GPM_RECEIVER = "com/google/android/projection/protocol/GalReceiver"
+_GPM_TBT = "Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;"
+_GPM_HUD_LIST = (_GPM_TBT[1:-1] + ".smali", "sendHudList()V",
+                 "0d54f818b4b8cddaa1f9bb6c65287fd7eaa4c0e253c97f3c293b9c48e75a0457")
+_GPM_HUD_LOAD = f"    iget v1, p0, {_GPM_TBT}->mDisplayType:I\n"
+_GPM_NIGHT_START = (_GPM_RECEIVER + ".smali", "initDrivingDataSensors()V",
+                    "fb2c890c280bcf3629a593aa09d358b2bcaff639538239dfa0e96b4cc1fa6afd")
+# The sole sensor shutdown call is in the existing synchronized AA stop hook.
+# Pin both sides, including the sensor body we now leave untouched.
+_GPM_SENSOR_SHUTDOWN = "aed6611414e1b1b6287826502cd3926f7d7758f433d817845574096d5e58cd67"
+_GPM_NIGHT_STOP = (_GPM_RECEIVER + ".smali", "doStop(Z)V",
+                   "f3ff53186ccdf2ae425c7200a7d29993bc5cac0c8c703af3f4bc1060d4d6b37a")
+_GPM_NIGHT_OVERRIDE = (_GPM_SENSOR + ".smali", "overrideNightModeData(Ljava/lang/Boolean;)V",
+                       "fd0a94589cd6243de72668743f059cd0fba3ce677a4b14207824811528810006")
+_GPM_NIGHT_UI = (_GRS[1:] + ".smali", "onConfigurationChanged(Landroid/content/res/Configuration;)V",
+                 "3d5e531a7ab6f8da54d69db173c53ba735b5e8766276ccebc3164385f0b0f681")
 
 
 # Inline fragments of the Track 2 hooks. The src/**/*.smali.inc inventory is a pinned contract, so these
 # insert-only snippets live here and are applied by name exactly like a hooks/ file.
 STOCK_RESTORE_FRAGMENTS: dict[str, str] = {
+    # v2..v4 are dead before the list's initial type check. Only v1 feeds
+    # both the current-icon byte and mHudType. Never write back mDisplayType.
+    "gpm-hud-icon": (
+        f"    iget v2, p0, {_GPM_TBT}->mEvent:I\n"
+        f"    iget v3, p0, {_GPM_TBT}->mTurnSide:I\n"
+        f"    iget v4, p0, {_GPM_TBT}->mDirection:I\n"
+        "    invoke-static {v1, v2, v3, v4}, Lkr/danpung/DanpungTurn;->hudIcon(IIII)I\n"
+        "    move-result v1\n"
+    ),
     "navi-stock-cache": (
         "    move v12, v0\n"
         "\n"
@@ -992,12 +1038,6 @@ STOCK_RESTORE_FRAGMENTS: dict[str, str] = {
         "    invoke-static {v0, p0}, Lkr/danpung/DanpungStockCluster;->parser(Ljava/lang/Class;[B)V\n"
         "\n"
     ),
-    "navi-stock-cache-msg": (
-        "    sget-object v0, Lcom/mnsoft/navi/message/a;->bq:Lcom/hkmc/cluster/NavigationCluster;\n"
-        "\n"
-        "    invoke-static {v0, p0, p1}, Lkr/danpung/DanpungStockCluster;->msg(Ljava/lang/Object;I[I)V\n"
-        "\n"
-    ),
     "gpm-oem-sound-route": (
         "    invoke-static {v0, v9}, Lkr/danpung/DanpungNavBridge;->oemSoundOn(Ljava/lang/Object;Z)V\n"
         "\n"
@@ -1006,7 +1046,53 @@ STOCK_RESTORE_FRAGMENTS: dict[str, str] = {
         "    invoke-static {v3, v1}, Lkr/danpung/DanpungNavBridge;->oemSoundOn(Ljava/lang/Object;Z)V\n"
         "\n"
     ),
+    # V039/V040 share this merge point. v0 is the boxed receiver override
+    # (null in automatic mode). The stock log and JNI both consume p1.
+    "gpm-night": (
+        "    if-nez v0, :danpung_aa_night_ready\n\n"
+        "    invoke-static {p0, p1}, Lkr/danpung/DanpungAaNight;->sample(Ljava/lang/Object;Z)Z\n\n"
+        "    move-result v2\n\n"
+        "    if-nez v2, :danpung_aa_night_ready\n\n"
+        "    invoke-static {p1}, Lkr/danpung/DanpungProjectionNight;->forAa(Z)Z\n\n"
+        "    move-result p1\n\n"
+        "    :danpung_aa_night_ready\n"
+    ),
+    "gpm-night-start": (
+        f"    iget-object v0, p0, L{_GPM_RECEIVER};->mSensors:L{_GPM_SENSOR};\n\n"
+        "    invoke-static {p0, v0}, Lkr/danpung/DanpungAaNight;->start(Ljava/lang/Object;Ljava/lang/Object;)V\n\n"
+    ),
+    "gpm-night-stop": "    invoke-static {v1}, Lkr/danpung/DanpungAaNight;->stop(Ljava/lang/Object;)V\n\n",
+    "gpm-night-override": "    invoke-static {p0}, Lkr/danpung/DanpungAaNight;->suspend(Ljava/lang/Object;)V\n\n",
+    "gpm-night-ui": (
+        "    iget v1, v0, Landroid/content/res/Configuration;->uiMode:I\n\n"
+        "    invoke-static {v1}, Lkr/danpung/DanpungAaNight;->changed(I)V\n\n"
+    ),
 }
+
+
+def check_gpm_sensor_stop(image: dv.DexImage) -> None:
+    """An additional caller would leave a live timer if we only guarded GalReceiver.doStop."""
+    receiver, sensor = "L" + _GPM_RECEIVER + ";", "L" + _GPM_SENSOR + ";"
+    shutdown = (sensor, "shutdown", "()V")
+    cancel = ("Lkr/danpung/DanpungAaNight;", "stop", "(Ljava/lang/Object;)V")
+    calls = []
+    for owner, cls in image.classes.items():
+        for (name, proto), m in cls.methods.items():
+            if not m.code_off:
+                continue
+            for pc, op, target in dv._iter_method_ops(image, m.code_off)[1]:
+                if target in (cancel, shutdown):
+                    calls.append((owner, name, proto, pc, op, target))
+    require(len(calls) == 2 and calls[0][:3] == calls[1][:3] == (receiver, "doStop", "(Z)V"),
+            f"lanes: unexpected AA sensor shutdown paths: {calls[:4]}")
+    first, last = calls
+    require(first[4:] == ("static", cancel) and last[4:] == ("virtual", shutdown)
+            and last[3] == first[3] + 3, "lanes: AA cancellation must immediately precede sensor shutdown")
+    at = image.classes[receiver].methods["doStop", "(Z)V"].code_off + 16 + first[3] * 2
+    # Both instructions are DEX 35c with exactly v1 as the argument.
+    require(image.data[at:at+2] == b"\x71\x10" and image.data[at+6:at+8] == b"\x6e\x10"
+            and image.data[at+4:at+6] == image.data[at+10:at+12] == b"\x01\x00",
+            "lanes: AA sensor register changed at shutdown")
 
 
 def _stock_hook(hook_id: str, target: tuple[str, str, str], fragment: str, anchor: str, at: str) -> dict:
@@ -1024,10 +1110,29 @@ STOCK_RESTORE_HOOKS: dict[str, tuple[dict, ...]] = {
                     "    :sswitch_57\n    :try_start_57\n"
                     "    invoke-static {}, Lcom/mnsoft/navi/message/a;->al()Lcom/hkmc/cluster/NavigationCluster;\n",
                     "    :sswitch_57\n"),
-        _stock_hook("lanes.navi-stock-cache-msg", _NAVI_MSG, "navi-stock-cache-msg",
-                    "    .registers 15\n\n    packed-switch p0, :pswitch_data_ea\n", "    .registers 15\n\n"),
+        # The pinned lanes.navi-hud-msg hook also caches the frame at this same entry point.
     ),
     "HKMC_GPM": (
+        _stock_hook("lanes.gpm-hud-icon", _GPM_HUD_LIST, "gpm-hud-icon",
+                    _GPM_HUD_LOAD + "\n    const/16 v0, 0x40\n", _GPM_HUD_LOAD),
+        _stock_hook("lanes.gpm-night-start", _GPM_NIGHT_START, "gpm-night-start",
+                    "    if-eqz v0, :cond_9\n\n"
+                    f"    iget-object v0, p0, L{_GPM_RECEIVER};->mDrivingDataSensors:Lcom/google/android/projection/sink/b/l;\n",
+                    "    if-eqz v0, :cond_9\n\n"),
+        _stock_hook("lanes.gpm-night-stop", _GPM_NIGHT_STOP, "gpm-night-stop",
+                    f"    iget-object v1, p0, L{_GPM_RECEIVER};->mSensors:L{_GPM_SENSOR};\n\n"
+                    f"    invoke-virtual {{v1}}, L{_GPM_SENSOR};->shutdown()V\n",
+                    f"    iget-object v1, p0, L{_GPM_RECEIVER};->mSensors:L{_GPM_SENSOR};\n\n"),
+        _stock_hook("lanes.gpm-night-override", _GPM_NIGHT_OVERRIDE, "gpm-night-override",
+                    f"    iput-object p1, p0, L{_GPM_SENSOR};->mOverrideNightMode:Ljava/lang/Boolean;\n", ""),
+        _stock_hook("lanes.gpm-night-ui", _GPM_NIGHT_UI, "gpm-night-ui",
+                    "    invoke-super {p0, v0}, Landroid/app/Service;->onConfigurationChanged(Landroid/content/res/Configuration;)V\n\n"
+                    f"    sget-object v1, {_GRS};->TAG:Ljava/lang/String;\n",
+                    "    invoke-super {p0, v0}, Landroid/app/Service;->onConfigurationChanged(Landroid/content/res/Configuration;)V\n\n"),
+        _stock_hook("lanes.gpm-night", _GPM_NIGHT, "gpm-night",
+                    "    move-result p1\n\n    :cond_a\n"
+                    f"    sget-object v0, L{_GPM_SENSOR};->TAG:Ljava/lang/String;\n",
+                    "    move-result p1\n\n    :cond_a\n"),
         _stock_hook("lanes.gpm-oem-sound-route", _GPM_ROUTE, "gpm-oem-sound-route",
                     f"    iget-object v0, p0, {_GRS}$8;->this$0:{_GRS};\n\n"
                     f"    invoke-virtual {{v0, v9}}, {_GRS};->setOemNaviSound(Z)V\n",
@@ -1066,6 +1171,7 @@ def _apply_iap2_clinit(old_dir: Path, new_dir: Path, edits: dict) -> None:
 
 
 GPM_ONLY_HELPER_FILES = (
+    "kr/danpung/DanpungAaNight.smali",
     "kr/danpung/DanpungAaClimateClient.smali",
     "kr/danpung/DanpungCarControl.smali",
     "kr/danpung/DanpungCcGuard.smali",
@@ -1131,6 +1237,40 @@ def _cp_r1_wrapper(signature: str, delegate: str) -> str:
     )
 
 
+def _route_primary_tbt(body: str, role: str) -> str:
+    """Branch at the existing final nine-argument OEM call. Keep the HUD tail on all outcomes."""
+    call = "    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n"
+    bridge = "DCarPlayBridge" if role == "cp" else "DAaBridge"
+    submit = (f"    invoke-static/range {{v0 .. v9}}, Lkr/danpung/dnative/{bridge};"
+              "->submitTbt(Ljava/lang/Object;IIFFIIIII)I\n")
+    receipt = {
+        "aa": "    invoke-static {p0}, Lkr/danpung/DanpungNavBridge;->mainSent(Ljava/lang/Object;)V\n",
+        "cp": "    invoke-static {p0}, Lcom/ev6/cpwl/DanpungProjectionOwner;->routeWritten(Ljava/lang/Object;)V\n",
+        "aa-clear": "",
+    }[role]
+    trace = "->tbtCp(IIFFIIIII)V" if role == "cp" else "->tbtAa(IIFFIIIII)V"
+    require(body.count(call) == 1 and ":danpung_tbt_" not in body, f"{role}: primary TBT anchor changed")
+    head, tail = body.split(call)
+    # v5 contains the fifth argument. The two main formatters force it to 0 and release uses -1.
+    value = "-0x1" if role == "aa-clear" else "0x0"
+    require(head.rstrip().endswith(trace) and f"    const/4 v5, {value}\n" in head,
+            f"{role}: primary TBT argument layout changed")
+    restore = f"    const/4 v5, {value}\n\n"
+    branch = submit + "\n    move-result v5\n\n"
+    if receipt:
+        require(tail.count(receipt) == 1, f"{role}: missing primary success hook")
+        if role == "cp":
+            require(0 <= tail.find("DanpungCpTurn;->sent(") < tail.index(receipt)
+                    < tail.find("DanpungStandard;->rawDistance()F"), "cp: primary receipt/HUD order changed")
+        # 0 = confirmed. A negative result may already have changed the display. It is
+        # neither a local retry permit nor a receipt for the new main owner.
+        branch += "    if-ltz v5, :danpung_tbt_done\n\n    if-eqz v5, :danpung_tbt_sent\n\n"
+        body = head + branch + restore + call + "\n    :danpung_tbt_sent\n" + tail
+        return body.replace(receipt, receipt + "\n    :danpung_tbt_done\n" + restore, 1)
+    return (head + branch + "    if-lez v5, :danpung_tbt_done\n\n" + restore + call +
+            "\n    :danpung_tbt_done\n" + restore + tail)
+
+
 def _apply_cp_r1_supplement(old_dir: Path, new_dir: Path, edits: dict, spec: dict) -> None:
     path_rel = spec["class_path"]
     original = parse_methods((old_dir / path_rel).read_text(encoding="utf-8"))
@@ -1162,6 +1302,7 @@ def _apply_cp_r1_supplement(old_dir: Path, new_dir: Path, edits: dict, spec: dic
                 replace("Lkr/danpung/DanpungCpStandard;->" + nm + sfx, "Lkr/danpung/DanpungCpTurn;->" + nm + sfx, nm)
             call = "    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n\n"
             replace(call, call + read_frag("dipo-r1-main-sent.smali.inc"), "main-sent")
+            body = _route_primary_tbt(body, "cp")
         elif sig.startswith("laneOne("):
             old_b = (
                 "    const/4 v5, 0x5\n\n    if-eq v4, v5, :cond_28\n\n"
@@ -1269,6 +1410,121 @@ def _apply_gpm_nav_tick_preswitch(old_dir: Path, new_dir: Path, edits: dict) -> 
     })
 
 
+# The fixed wired base inherits four edits from the upstream AA turn table.
+# Keep the shipped upstream delta intact. Only the OEM methods (second digest)
+# from this build's stock input can replace the upstream methods (first digest).
+_GPM_SELECTORS = {
+    "setDestinationDisplayType()V": (
+        "4ba3bed2cefa4ff0a82388723887efa9e40f6da1b588f6680ec32450dd7b2575",
+        "2353ffc02e049adcb890da47da9ddc6723a81d99f4a0c27abe72954bca46ac11",
+    ),
+    "setRampDisplayType(II)V": (
+        "f99c6e510ea039ae05ab89ecbfd7940cf247470fc9aa176504cb069131a95bdd",
+        "f951d38ae8c78a5a897f966c7c056a88bd63e882fddcae851ee82f95a6ceba90",
+    ),
+    "setRoundAboutDisplayType(III)V": (
+        "8bd6a8e90e8c62297fc6704af44a680457602edb119e29adb8833f6551f415a8",
+        "9b27ebbcd4cd755ba100c5876704c617cb39a25464db3f6f0898a8eb7ee0a94e",
+    ),
+    "setTurnDisplayType(II)V": (
+        "b6c7b51d28118aed549440253221e7eb06537659ceefbd4f272a3a09c36d2235",
+        "5f301250b1fb0dee94ca17fb26d789f21b44e5e058d9825905d2bc1843dbc4a4",
+    ),
+}
+
+
+def check_gpm_turn_dispatch(image: dv.DexImage) -> None:
+    """Restoring the four setters is safe only with the original consumer order."""
+    handler = _GPM_TBT.rsplit("/", 1)[0] + "/a;"
+    arguments = {
+        "access$800": ("II", "setTurnDisplayType"),
+        "access$900": ("II", "setRampDisplayType"),
+        "access$1100": ("III", "setRoundAboutDisplayType"),
+    }
+    expected = {
+        (_GPM_TBT, method, f"({args})V"): (_GPM_TBT, accessor, f"({_GPM_TBT}{args})V")
+        for accessor, (args, method) in arguments.items()
+    }
+    following = (_GPM_TBT, "access$500", f"({_GPM_TBT})V")
+    dispatchers = {caller: 2 if caller[1] == "access$800" else 1 for caller in expected.values()}
+    # access$1200 inlines the destination and never enters the private setter.
+    dispatchers[(_GPM_TBT, "access$1200", f"({_GPM_TBT})V")] = 1
+    correction = ("Lkr/danpung/dnative/DAaBridge;", "turnCorrection", "(II)I")
+    owners = []
+    seen = set()
+    for cls, info in image.classes.items():
+        for (method, proto), member in info.methods.items():
+            if not member.code_off:
+                continue
+            caller = cls, method, proto
+            calls = dv._iter_method_ops(image, member.code_off)[1]
+            for i, (pc, kind, target) in enumerate(calls):
+                if target == correction:
+                    owners.append((caller, kind, pc))
+                elif target in expected:
+                    require(expected[target] == caller and kind == "direct" and target not in seen,
+                            f"GPM selector caller changed: {caller}")
+                    seen.add(target)
+                elif target == (_GPM_TBT, "setDestinationDisplayType", "()V"):
+                    raise RuntimeError("GPM: destination setter became reachable")
+                elif target in dispatchers:
+                    require(caller == (handler, "handleMessage", "(Landroid/os/Message;)V")
+                            and kind == "static" and i + 1 < len(calls)
+                            and calls[i + 1] == (pc + 5, "static", following),
+                            f"GPM: selector no longer followed by main update at {caller} {pc}")
+                    dispatchers[target] -= 1
+    require(seen == expected.keys() and not any(dispatchers.values()), "GPM selector dispatch count changed")
+    require(owners == [((_GPM_TBT, "danpungUpdateTBTInfoOwned", "()V"), "static", 4)],
+            f"GPM turn correction must run once at the owned entry: {owners}")
+
+
+def _restore_gpm_selectors(tools, stock_dir, work, new_dir, edits, bcp):
+    # Extract only the defining class. No OEM code is stored in the source tree.
+    out = work / "stock-turn"
+    result = run_cmd([
+        tools.java, *java_base_opts(), "-Xmx1024m", "-cp", tools.smali_cp,
+        "org.jf.baksmali.Main", "x", "-a", "18", "-j", "1", "-d", stock_dir / "framework",
+        "-b", ":".join(n + ".odex" for n in bcp), "--classes", _GPM_TBT,
+        "-o", out, stock_dir / "app/HKMC_GPM.odex",
+    ], log_path=work / "stock-turn.log")
+    require(not (result.stdout + result.stderr).strip(), "GPM: stock selector extraction failed")
+    path = _GPM_TBT[1:-1] + ".smali"
+    original = parse_methods((out / path).read_text(encoding="utf-8"))
+    target = new_dir / path
+    text = target.read_text(encoding="utf-8")
+    table = parse_methods(text)
+    rows = edits[path]
+    for method, (base, stock) in _GPM_SELECTORS.items():
+        require(sha256_bytes(table[method].encode()) == base and sha256_bytes(original[method].encode()) == stock,
+                f"GPM: unexpected selector pair {method}")
+        text = text.replace(table[method], original[method], 1)
+        rows.append({"method": method, "before_sha256": base, "after_sha256": stock})
+    target.write_text(text, encoding="utf-8", newline="\n")
+
+
+# access$800/900/1100 dispatch immediately to the same owned main update.
+# The destination accessor writes OEM 3 directly, with no call to the unused
+# setDestinationDisplayType. Do not turn that dormant code into a new event.
+# A zero result preserves BOTH fields, and zero in the upper half preserves
+# direction for roundabouts. Work registers are dead at entry to the delegate.
+_GPM_TURN_FIX = f"""
+    iget v0, p0, {_GPM_TBT}->mDisplayType:I
+    iget v1, p0, {_GPM_TBT}->mDirection:I
+    invoke-static {{v0, v1}}, Lkr/danpung/dnative/DAaBridge;->turnCorrection(II)I
+
+    move-result v0
+    if-eqz v0, :danpung_turn_ready
+    int-to-char v1, v0
+    iput v1, p0, {_GPM_TBT}->mDisplayType:I
+    ushr-int/lit8 v0, v0, 0x10
+    if-eqz v0, :danpung_turn_ready
+    add-int/lit8 v0, v0, -0x1
+    iput v0, p0, {_GPM_TBT}->mDirection:I
+
+    :danpung_turn_ready
+"""
+
+
 def _apply_gpm_main_guard(old_dir: Path, new_dir: Path, edits: dict, spec: dict) -> None:
     path_rel = spec["class_path"]
     method_name = spec["method"]
@@ -1284,11 +1540,18 @@ def _apply_gpm_main_guard(old_dir: Path, new_dir: Path, edits: dict, spec: dict)
     body = table[method_name]
     require(body.startswith(f".method private {method_name}\n") and body.count("    .registers 11\n") == 1,
             "main_guard: GPM prototype/registers changed")
-    owned = body.replace(".method private " + method_name, ".method private " + owned_name, 1)
+    owned = _route_primary_tbt(body, "aa").replace(".method private " + method_name,
+                                                    ".method private " + owned_name, 1)
+    owned = _replace_once(owned, "    .registers 11\n", "    .registers 11\n" + _GPM_TURN_FIX)
     after = before.replace(body, GPM_MAIN_WRAPPER + "\n\n" + owned, 1)
+    release = table["releaseGuidance()V"]
+    clear = _route_primary_tbt(release, "aa-clear")
+    after = after.replace(release, clear, 1)
     target.write_text(after, encoding="utf-8", newline="\n")
 
     rows = edits[path_rel]
+    release_row = next(r for r in rows if r["method"] == "releaseGuidance()V")
+    release_row["after_sha256"] = hashlib.sha256(clear.encode()).hexdigest()
     row = next(r for r in rows if r["method"] == method_name)
     row["after_sha256"] = hashlib.sha256(GPM_MAIN_WRAPPER.encode()).hexdigest()
     rows.append({"method": owned_name, "added": True, "after_sha256": hashlib.sha256(owned.encode()).hexdigest()})
@@ -1341,6 +1604,7 @@ def run_lanes(
         return [
             n for n in all_helper_files
             if n != "kr/danpung/DanpungThemeGate.smali" and not DIAP2_HELPER.fullmatch(n)
+            and dex_closure.helper_process(_desc(n)) in (None, app)
             and (app == "HKMC_GPM" or n not in gpm_only_set)
             and (app in ("HKMC_GPM", "HKMC_DiPO") or n != "kr/danpung/DanpungMediaPopup.smali")
         ]
@@ -1443,7 +1707,11 @@ def run_lanes(
         if app == "Iap2ServerApp":
             _apply_iap2_clinit(old_dir, new_dir, edits)
         if app == "HKMC_GPM":
+            sensor = parse_methods((new_dir / (_GPM_SENSOR + ".smali")).read_text(encoding="utf-8"))
+            require(sha256_bytes(sensor["shutdown()V"].encode("utf-8")) == _GPM_SENSOR_SHUTDOWN,
+                    "lanes: GPM SensorSource.shutdown must remain stock")
             _apply_gpm_main_guard(old_dir, new_dir, edits, anchors_doc["main_guard"])
+            _restore_gpm_selectors(tools, stock_dir, work, new_dir, edits, chain_spec["bootclasspath"])
             _apply_gpm_nav_tick_preswitch(old_dir, new_dir, edits)
         if app in ("HKMC_GPM", "HKMC_DiPO"):
             from media_stages import apply_media
@@ -1510,7 +1778,14 @@ def run_lanes(
                 require(dex_path.read_bytes() == repeat_dex.read_bytes(), f"lanes: non-deterministic smali assembly for {app}")
                 repeat_dex.unlink()
 
+        if app == "HKMC_GPM":
+            image = dv.DexImage(dex_path.read_bytes(), verify_header=True)
+            check_gpm_sensor_stop(image)
+            check_gpm_turn_dispatch(image)
         defined = dex_classes(dex_path.read_bytes())
+        require("Lkr/danpung/DanpungTbtClient;" not in defined, f"lanes: old TBT transport in {app}")
+        require(("Lkr/danpung/dnative/DAaBridge;" in defined) == (app == "HKMC_GPM"),
+                f"lanes: unexpected AA JNI bridge placement in {app}")
         bridges = {c for c in defined if c.startswith(("Lkr/danpung/dnative/DCarPlayBridge", "Lkr/danpung/dnative/DIap2Bridge"))}
         own = {"HKMC_DiPO": "Lkr/danpung/dnative/DCarPlayBridge", "Iap2ServerApp": "Lkr/danpung/dnative/DIap2Bridge"}.get(app)
         require(all(own is not None and (c == own + ";" or c.startswith(own + "$")) for c in bridges),

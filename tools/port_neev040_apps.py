@@ -314,9 +314,10 @@ def audit(work, pack, stock, jni_specs, *, skip_dalvik_subset: bool = False):
                 check(method.count(call) == 1 and load + "\n" + call in method,
                       "V040 GPM 순정 수신기 적재 후 JNI 등록 " + name)
         if "libDCarPlay.so" in jni_specs.get(app, {}):
-            check({"Lkr/danpung/cpc/ClimateAuthority;", "Lkr/danpung/cpc/DipoBinderPort;",
+            check({"Lkr/danpung/cpc/ClimateAuthority;",
                    "Lkr/danpung/cpc/DCoreClimateClient;", "Lkr/danpung/dnative/DCarPlayBridge;"} <= added,
                   "V040 DiPO 공조 브리지·소유자 이식")
+            check("Lkr/danpung/cpc/DipoBinderPort;" not in added, "V040 DiPO 호스트 시험용 DCB1 제외")
             owner = "Lcom/daudio/app/dipo/telechips/CarPlayService;"
             method = clinits[owner]
             pattern = (r'^const-string (v\d+), "CarPlayAndroid"\n'

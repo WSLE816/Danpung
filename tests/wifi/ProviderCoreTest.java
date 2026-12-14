@@ -54,9 +54,25 @@ public final class ProviderCoreTest {
         }
     }
     public static void main(String[] args) throws Exception {
-        builtin(); leases(); transitions(); lateArrival(); authorization(); formats(); wire();
+        builtin(); leases(); transitions(); lateArrival(); authorization(); formats(); wire(); powerPause();
         externalHoldAndEscapingAndBoundaries();
         System.out.println("ProviderCoreTest " + checks + "/" + checks);
+    }
+    static void powerPause() {
+        Probe p = new Probe(); Clock c = new Clock();
+        ProviderCore core = start(p,c);
+        long gen = core.snapshot().generation;
+        int reads = p.reads;
+        ProviderCore.Snapshot parked = core.park();
+        check("power-revokes-old-lease", parked.status != ProviderCore.READY && parked.candidate == null
+                && parked.generation > gen && parked.expires == 0);
+        c.time += 30000;
+        check("power-no-reads-while-parked", core.park().generation == parked.generation && reads == p.reads);
+        check("power-revalidate-after-wake", core.refresh().status != ProviderCore.READY);
+        for (int i=0;i<6;i++) { c.time+=1000; core.refresh(); }
+        check("power-new-lease", core.snapshot().generation > parked.generation && core.snapshot().status == ProviderCore.READY);
+        core.stop();
+        check("power-cannot-resume-stopped", core.park().status == ProviderCore.STOPPING);
     }
     static void builtin() {
         Probe p = new Probe(); Clock c = new Clock(); p.builtin = ProviderCore.BUILTIN_YES;

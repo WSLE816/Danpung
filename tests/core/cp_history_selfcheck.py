@@ -421,6 +421,7 @@ class HistoryChecker(unittest.TestCase):
         derived = chk.shipped_java_inputs()
         self.assertEqual(sorted(derived), [
             ("src/dp-climate-binder/kr", "rglob", "*.java"),
+            ("src/dp-tbt-binder/kr", "rglob", "*.java"),
             ("src/dp-usbwifi/kr", "rglob", "*.java"),
             ("src/kr-cluster-pattern-r2/kr", "rglob", "*.java"),
             ("src/kr-cpclimate/java/kr/danpung/cpc", "glob", "*.java"),
@@ -434,6 +435,8 @@ class HistoryChecker(unittest.TestCase):
         root = Path(chk.ROOT)
         self.assertTrue(chk.is_shipped_java("src/dp-climate-binder/kr/danpung/dclimate/DClimateBinderMain.java"))
         self.assertFalse(chk.is_shipped_java("src/dp-climate-binder/tests/DClimateBinderFixture.java"))
+        self.assertTrue(chk.is_shipped_java("src/dp-tbt-binder/kr/danpung/dtbt/DTbtBinderMain.java"))
+        self.assertFalse(chk.is_shipped_java("tests/core/dtbt/DTbtFixture.java"))
         self.assertTrue(chk.is_shipped_java("src/kr-lanes/DanpungNav.java"))
         self.assertFalse(chk.is_shipped_java("src/kr-lanes/stubs/android/os/SystemProperties.java"))
         self.assertFalse(chk.is_shipped_java("src/kr-cluster-pattern-r2/stubs/com/hkmc/cluster/NavigationCluster.java"))

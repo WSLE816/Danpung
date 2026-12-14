@@ -97,9 +97,10 @@ pub(super) fn model() -> String {
         .clone()
 }
 pub(crate) fn tier() -> &'static str {
-    let product = prop("ro.build.product");
-    let model = model();
-    let m = model.as_str();
+    tier_for(&prop("ro.build.product"), &model())
+}
+
+pub(super) fn tier_for(product: &str, m: &str) -> &'static str {
     let parts: Vec<_> = product.split('.').collect();
     let [head, "KOR", var, version, sub, date] = parts.as_slice() else {
         return "unsupported";
@@ -110,11 +111,9 @@ pub(crate) fn tier() -> &'static str {
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
     };
     let digits = |s: &str, len| s.len() == len && s.bytes().all(|b| b.is_ascii_digit());
-    let v = version.strip_prefix('V').unwrap_or("");
     if !alpha(head)
         || !alpha(var)
-        || !digits(v, 3)
-        || v < "039"
+        || !matches!(*version, "V039" | "V040")
         || !digits(sub, 3)
         || !digits(date, 6)
     {
@@ -149,7 +148,7 @@ pub(crate) fn tier() -> &'static str {
     }
     // 공식 V040(261103) 허용 쌍. 활성 모델이 명시적으로 일치해야 하며(미지정·ambiguous 거부),
     // 전용 머리의 불일치는 거부하고 공용 머리의 목록 밖 모델은 아래 일반 규칙(compat/거부)을 따른다.
-    if v == "040" && *sub == "001" && *date == "261103" && matches!(*var, "0000" | "S5W_M") {
+    if *version == "V040" && *sub == "001" && *date == "261103" && matches!(*var, "0000" | "S5W_M") {
         let pair = match *head {
             "NEEV" | "ECOHMC" => Some(m == "neev_kr"),
             "AX1" => Some(m == "ax1_kr"),
@@ -164,8 +163,8 @@ pub(crate) fn tier() -> &'static str {
         }
     }
     let verified =
-        v == "039" && *sub == "001" && *date == "260902" && matches!(*var, "0000" | "S5W_M");
-    if !verified && !(v > "039" || *date > "260902" || (*date == "260902" && *sub > "001")) {
+        *version == "V039" && *sub == "001" && *date == "260902" && matches!(*var, "0000" | "S5W_M");
+    if !verified && !(*version == "V040" || *date > "260902" || (*date == "260902" && *sub > "001")) {
         return "unsupported";
     }
     if !native.is_empty() && (m == "none" || m == native) || pool.is_some_and(|p| p.contains(&m)) {

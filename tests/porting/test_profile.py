@@ -214,20 +214,20 @@ class PortedPackageBuildTest(unittest.TestCase):
         import package_format as fmt
 
         receipt = json.loads(outer["BUILD_RECEIPT.json"])
-        self.assertEqual(receipt["wave"], "0.9.7-r6")
+        self.assertEqual(receipt["wave"], "0.9.8-r11")
         self.assertEqual(receipt["label"], fmt.LABEL)
         from cp_history_check import checkout_commit
         self.assertEqual(receipt["commit"], checkout_commit())
         if pins is None:
             pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
         manager = json.loads((ROOT / "toolchain/manager/release.json").read_bytes())
-        self.assertEqual((manager["versionCode"], manager["versionName"]), (36, "0.9.7-r6"))
+        self.assertEqual((manager["versionCode"], manager["versionName"]), (48, "0.9.8-r11"))
         with zipfile.ZipFile(io.BytesIO(outer["packages/danpung.zip"])) as inner:
             self.assertEqual(fmt.sha256(inner.read("dp-manager/DanpungManager.apk")), manager["apk_sha256"])
             build = inner.read("BUILD").decode("ascii")
             # post.sh는 첫 줄 첫 단어를 읽어 개발자 설정의 build=와 대조한다.
             self.assertEqual(build.splitlines()[0].split()[0], fmt.LABEL)
-            self.assertIn("wave=0.9.7-r6", build.split())
+            self.assertIn("wave=0.9.8-r11", build.split())
             if receipt["commit"]:
                 for key in ("commit", "product_commit", "test_commit"):
                     self.assertEqual(build.split().count(f"{key}={receipt[key]}"), 1)
@@ -320,8 +320,10 @@ class PortedPackageBuildTest(unittest.TestCase):
         defaults = (runtime / "files/settings-default.conf").read_bytes()
         contract = fmt.settings_contract(None, preun, defaults)
         self.assertEqual((len(contract["public_defaults"]), len(contract["retired_properties"]),
-                          len(contract["cleanup_properties"])), (23, 19, 43))
+                          len(contract["cleanup_properties"])), (24, 19, 44))
         self.assertIsNone(contract["parser_sha256"])
+        self.assertEqual(contract["public_properties"]["cp_stability"], "persist.danpung.cp.stab")
+        self.assertEqual(contract["public_defaults"]["cp_stability"], "on")
         self.assertEqual(contract["public_properties"]["cp_theme"], "persist.danpung.cp.theme")
         self.assertEqual(contract["public_defaults"]["cp_climate"], "off")
         self.assertEqual(contract["public_defaults"]["cp_theme"], "off")
@@ -344,7 +346,10 @@ class PortedPackageBuildTest(unittest.TestCase):
         import vehicle_port
         from tests.porting.test_neev_fast_test import _stage_d_native_if_missing
 
-        base = json.loads(vehicle_port.REFERENCE.read_bytes())
+        # This test assembles the current recipe against verified stock in a temporary port.
+        # Keep release files unchanged and carry the reviewed development pin into the fixture.
+        base = fmt.verification_profile(json.loads(vehicle_port.REFERENCE.read_bytes()),
+                                        linux_verify=True, strict=False)
         model = base["model"]
         selectors = [base["stock_product"], base["target_product"]]
         with tempfile.TemporaryDirectory() as td:
@@ -393,7 +398,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                 inner["scripts/preun.sh"],
                 inner["files/settings-default.conf"],
             )
-            self.assertEqual(contract["cleanup_property_count"], 43)
+            self.assertEqual(contract["cleanup_property_count"], 44)
 
     def test_check_livepatch_scripts_hardened_patterns(self):
         import package_format as fmt
@@ -458,7 +463,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                 outer = fmt.read_zip(built[f"Danpung_{fmt.VERSION}_Universal_Install.zip"])
                 self.assert_base_patch_contract(fmt.read_zip(outer["packages/danpung.zip"]))
 
-    def test_external_reference_requires_real_stock_and_preserves_bundled_selectors(self):
+    def test_external_reference_requires_real_stock_and_qualifies_all_five_outputs(self):
         import package_format as fmt
         import package_usb
         import vehicle_port
@@ -470,7 +475,8 @@ class PortedPackageBuildTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "--stock"):
                 package_usb.build(profile_path, None)
             stock = self.genuine_stock()
-            baseline = json.loads(profile_path.read_bytes())
+            baseline = fmt.verification_profile(json.loads(profile_path.read_bytes()),
+                                                linux_verify=True, strict=False)
             pending = json.loads(profile_path.read_bytes())
             pending["reference"] = False
             for row in pending["patches"]:
@@ -499,6 +505,33 @@ class PortedPackageBuildTest(unittest.TestCase):
                         self.assertEqual(after[field], before[field])
                     self.assertIsNone(after["pkg_delta"])
                     self.assertIsNone(after["delta_sha256"])
+            # 같은 OEM 상품명을 서술해도 합성 ELF나 앞서 승인된 파일의 지문에 의존할 수 없다.
+            forged = json.loads(profile_path.read_bytes())
+            forged_stock = work / "forged"
+            for rel in forged["stock"]:
+                data = (stock / rel).read_bytes()
+                if rel == "lib/libiap2session.so":
+                    data = synthetic_lib(b"not a qualified V039 image")
+                    forged["stock"][rel] = identity(data)
+                    for row in forged["patches"]:
+                        if row["stock_rel"] == rel:
+                            row["stock_md5"] = forged["stock"][rel]["md5"]
+                put(forged_stock / rel, data)
+            profile_path.write_bytes(vehicle_port.dump(forged))
+            with self.assertRaises(ValueError):
+                package_usb.build(profile_path, forged_stock)
+
+    def test_external_reference_preserves_bundled_selectors(self):
+        import package_format as fmt
+        import package_usb
+        import vehicle_port
+
+        stock = self.genuine_stock()
+        with tempfile.TemporaryDirectory() as td:
+            profile_path = Path(td) / "profile.json"
+            profile = fmt.verification_profile(json.loads(vehicle_port.REFERENCE.read_bytes()),
+                                               linux_verify=True, strict=False)
+            profile_path.write_bytes(vehicle_port.dump(dict(profile, reference=False)))
             pins_doc = json.loads((vehicle_port.REFERENCE.parent / "porter-pins.json").read_bytes())
             if pins_doc.get("package_version") != fmt.PACKAGE_VERSION:
                 self.skipTest(f"porter-pins.json({pins_doc.get('package_version')})이 {fmt.PACKAGE_VERSION} 통합 리빌드 이후 갱신됩니다")
@@ -519,22 +552,6 @@ class PortedPackageBuildTest(unittest.TestCase):
                 aa = next(row for row in known["patches"] if row["native_recipe"] == "aa-receiver")
                 self.assertIn(aa["stock_md5"] + ":" + aa["out_md5"], pairs)
             self.assert_base_patch_contract(members)
-
-            # 같은 OEM 상품명을 서술해도 합성 ELF나 앞서 승인된 파일의 지문에 의존할 수 없다.
-            forged = json.loads(profile_path.read_bytes())
-            forged_stock = work / "forged"
-            for rel in forged["stock"]:
-                data = (stock / rel).read_bytes()
-                if rel == "lib/libiap2session.so":
-                    data = synthetic_lib(b"not a qualified V039 image")
-                    forged["stock"][rel] = identity(data)
-                    for row in forged["patches"]:
-                        if row["stock_rel"] == rel:
-                            row["stock_md5"] = forged["stock"][rel]["md5"]
-                put(forged_stock / rel, data)
-            profile_path.write_bytes(vehicle_port.dump(forged))
-            with self.assertRaises(ValueError):
-                package_usb.build(profile_path, forged_stock)
 
     def test_porter_fp_zip_rejects_oem_opcodes_and_binaries(self):
         import package_format as fmt
@@ -802,25 +819,25 @@ class PortedPackageBuildTest(unittest.TestCase):
             package_usb.build(vehicle_port.REFERENCE, None, porter_pins_path=ROOT / "profiles/hyundai/neev/kor/260902/porter-pins.json")
 
         base = json.loads((ROOT / "profiles/hyundai/neev/kor/260902/profile.json").read_text(encoding="utf-8"))
-        # Verify committed porter-pins.json & binary-pins.json consistency
+        # The bundled pack retains its official package version during fast tests.
         committed_pins_path = ROOT / "profiles/hyundai/neev/kor/260902/porter-pins.json"
-        if committed_pins_path.is_file():
-            bpins = json.loads((ROOT / "packaging/binary-pins.json").read_text(encoding="utf-8"))
-            self.assertEqual(
-                bpins.get("profiles/hyundai/neev/kor/260902/porter-pins.json"),
-                fmt.sha256(committed_pins_path.read_bytes()),
-            )
-            cpins = json.loads(committed_pins_path.read_text(encoding="utf-8"))
-            pin_ver = cpins["package_version"]
-            self.assertEqual(pin_ver, fmt.PACKAGE_VERSION)
-            self.assertEqual(len(cpins["files"]), 28)
-            self.assertEqual(cpins["pack_sha256"], fmt.compute_porter_pack_sha256(cpins["files"]))
-            self.assertEqual(cpins["locked_package_versions"].get(pin_ver), cpins["pack_sha256"])
+        bpins = json.loads((ROOT / "packaging/binary-pins.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            bpins.get("profiles/hyundai/neev/kor/260902/porter-pins.json"),
+            fmt.sha256(committed_pins_path.read_bytes()),
+        )
+        cpins = json.loads(committed_pins_path.read_text(encoding="utf-8"))
+        pin_ver = cpins["package_version"]
+        self.assertEqual(len(cpins["files"]), 28)
+        self.assertEqual(cpins["pack_sha256"], fmt.compute_porter_pack_sha256(cpins["files"]))
+        self.assertEqual(cpins["locked_package_versions"].get(pin_ver), cpins["pack_sha256"])
 
-        # 실제 r5 지문 팩을 기준으로 오래된 ids, 바이트 변조 및 동일 릴리스 재잠금을 각각 검증한다.
         members = {"files/porter/" + rel: (committed_pins_path.parent / "porter" / rel).read_bytes()
                    for rel in cpins["files"]}
         self.assertEqual(fmt.validate_porter_pins(members, cpins, base, pin_ver), cpins["pack_sha256"])
+        prefix, _, revision = pin_ver.rpartition(".")
+        with self.assertRaisesRegex(ValueError, "package_version 불일치"):
+            fmt.validate_porter_pins(members, cpins, base, f"{prefix}.{int(revision) + 1}")
         stale = dict(members)
         stale["files/porter/fp/HKMC_GPM.ids"] = b"com/example/OldStale.smali fedcba9876543210\n"
         with self.assertRaisesRegex(ValueError, "porter|PACKAGE_VERSION"):
@@ -1043,19 +1060,19 @@ class PortedPackageBuildTest(unittest.TestCase):
         import package_format as fmt
         import package_usb
 
-        self.assertEqual(fmt.VERSION, "0.9.7-r6")
-        self.assertEqual(fmt.PACKAGE_VERSION, "0.9.7.6")
-        self.assertEqual(fmt.LABEL, "danpung-0.9.7-r6")
+        self.assertEqual(fmt.VERSION, "0.9.8-r11")
+        self.assertEqual(fmt.PACKAGE_VERSION, "0.9.8.11")
+        self.assertEqual(fmt.LABEL, "danpung-0.9.8-r11")
         self.assertEqual(len(fmt.NEEV_AX1_SELECTORS), 16)
         self.assertEqual(fmt.NEEV_AX1_MODELS, "neev_kr,ax1_kr")
         self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 24)
         self.assertEqual(len(",".join(fmt.MULTI_VEHICLE_SELECTORS).encode("utf-8")), 751)
-        self.assertEqual(len(fmt.UNIVERSAL_SELECTORS), 30)
+        self.assertEqual(len(fmt.UNIVERSAL_SELECTORS), 16)
         self.assertEqual(fmt.UNIVERSAL_SELECTORS[:14], fmt.V039_SELECTORS)
         self.assertEqual(fmt.UNIVERSAL_SELECTORS[14], "*.KOR.*.V039.*")
-        self.assertEqual(fmt.UNIVERSAL_SELECTORS[-1], "*.KOR.*.V9??.*")
+        self.assertEqual(fmt.UNIVERSAL_SELECTORS[-1], "*.KOR.*.V040.*")
         os_field = ",".join(fmt.UNIVERSAL_SELECTORS)
-        self.assertEqual(len(os_field.encode("utf-8")), 680)
+        self.assertEqual(len(os_field.encode("utf-8")), 470)
         self.assertLessEqual(len(os_field.encode("utf-8")), fmt.META_OS_MAX)
         self.assertNotIn("[", os_field)
         self.assertNotIn("]", os_field)
@@ -1072,12 +1089,11 @@ class PortedPackageBuildTest(unittest.TestCase):
 
         for version in range(1000):
             product = f"CV.KOR.S5W_M.V{version:03d}.001.270101"
-            self.assertEqual(os_matches(product), version >= 39, product)
+            self.assertEqual(os_matches(product), version in (39, 40), product)
         self.assertFalse(os_matches("CV.KOR.S5W_M.V0390.001.270101"))
         self.assertFalse(os_matches("CV.EUR.S5W_M.V040.001.270101"))
         self.assertTrue(os_matches("cv.kor.s5w_m.v040.001.270101"))
-        # '?' also matches letters in the descriptor. ll_product_tier rejects them in pre.sh.
-        self.assertTrue(os_matches("CV.KOR.S5W_M.V04X.001.270101"))
+        self.assertFalse(os_matches("CV.KOR.S5W_M.V04X.001.270101"))
         self.assertEqual(fmt.MULTI_VEHICLE_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr")
         self.assertEqual(fmt.UNIVERSAL_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,*_kr")
         self.assertEqual(len(fmt.UNIVERSAL_MODELS.encode("utf-8")), 34)
@@ -1397,7 +1413,7 @@ class PortedPackageBuildTest(unittest.TestCase):
             fmt.check_livepatch_scripts(inner, meta["hooks"])
 
     def test_product_tier_matrix_and_pre_sh_fast_vs_universal_acceptance(self):
-        """DCore pre-hook trampoline and packaging/files.json 22-member runtime contract."""
+        """DCore pre-hook trampoline and packaging/files.json 23-member runtime contract."""
         import package_format as fmt
 
         pre_raw = (ROOT / "packaging/runtime/scripts/pre.sh").read_bytes()
@@ -1408,8 +1424,9 @@ class PortedPackageBuildTest(unittest.TestCase):
         self.assertFalse((ROOT / "packaging/runtime/dp-manager/common.sh").exists())
         self.assertEqual(fmt.check_livepatch_scripts({"scripts/pre.sh": pre_raw}, ["scripts/pre.sh"]), ["scripts/pre.sh"])
         pkg_files = json.loads((ROOT / "packaging/files.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(pkg_files), 22)
+        self.assertEqual(len(pkg_files), 23)
         self.assertEqual(pkg_files["dp-manager/DClimateBinder.jar"], "packaging/runtime/dp-manager/DClimateBinder.jar")
+        self.assertEqual(pkg_files["dp-manager/DTbtBinder.jar"], "packaging/runtime/dp-manager/DTbtBinder.jar")
         self.assertNotIn("dp-usbwifi/danpung-netlink-ap", pkg_files)
         for retired in ("common", "settings", "logfilter", "detailfilter", "pattern"):
             self.assertNotIn(f"dp-manager/{retired}.sh", pkg_files)

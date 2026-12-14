@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 d-kitkat-rt = { path = "../d-kitkat-rt" }
 d-common = { path = "../d-common" }
 d-climate-wire = { path = "../d-climate-wire" }
+d-projection-ipc = { path = "../d-projection-ipc" }
 
 [lints]
 workspace = true

@@ -14,7 +14,44 @@ public final class DAaBridge {
 
     private static native int nativeAbiVersion();
     private static native int nativeBindAutoReceiver();
+    private static native int nativeTurnCorrection(int icon, int direction);
+
+    /** Zero keeps the unmodified OEM turn and direction, including when DAA is disabled. */
+    public static int turnCorrection(int icon, int direction) {
+        if (!loaded || !bound || !active || broken) return 0;
+        try {
+            return nativeTurnCorrection(icon, direction);
+        } catch (LinkageError unavailable) {
+            return 0;
+        }
+    }
     private static native boolean nativeClimateExchange(int op, int expected, int timeoutMs, byte[] reply);
+    private static native int nativePrimaryTbt(int type, int side, int directionBits, int distanceBits,
+                                               int a5, int a6, int unit, int bar, int error);
+
+    // Called from JNI after DTR1, before the first request byte. Never bind, wait
+    // for a session monitor or change a climate switch on the projection owner path.
+    private static boolean canSubmitPrimaryTbt() {
+        return loaded && bound && active && !broken && !Thread.currentThread().isInterrupted();
+    }
+
+    /** Positive selects the existing local sender, zero confirms delivery, negative forbids replay. */
+    public static int submitTbt(Object cluster, int type, int side, float direction, float distance,
+                                int a5, int a6, int unit, int bar, int error) {
+        if (cluster == null || !(loaded && bound && active && !broken) || Thread.currentThread().isInterrupted()) return 1;
+        try {
+            return nativePrimaryTbt(type, side, Float.floatToRawIntBits(direction),
+                    Float.floatToRawIntBits(distance), a5, a6, unit, bar, error);
+        } catch (UnsatisfiedLinkError unavailable) {
+            return 1;
+        } catch (Throwable uncertain) {
+            return -1;
+        }
+    }
+
+    public static int clearTbt(Object cluster) {
+        return submitTbt(cluster, 0, 0, 0f, 0f, -1, 0, 0, 0, -1);
+    }
 
     static final int WHY_UNAVAILABLE = 12;
     private static final int WORDS = 26;
@@ -22,7 +59,8 @@ public final class DAaBridge {
     private static final String PKG = "com.google.android.projection.sink";
     private static Platform platform = new Platform();
     private static String boot;
-    private static boolean receiverLoaded, loaded, bound, broken, checked, active, climateOff;
+    private static boolean receiverLoaded, checked, climateOff;
+    private static volatile boolean loaded, bound, broken, active;
     private static long lastCheck, sessionStartMs;
     private static Object session;
     private static String ownGuard;

@@ -1,5 +1,6 @@
 @ SPDX-License-Identifier: GPL-3.0-or-later
-@ Non-destructive observers of original Core instructions (Micro-ABI v2). The non-call
+@ Observers of original Core instructions (Micro-ABI v2). Only the optional SETUP
+@ low-power offer below can select an alternative stock branch. The non-call
 @ sites retain the OEM integer flags, volatile GP/VFP registers and stack alignment; the
 @ anchor is loaded only inside link_save/link_restore (cp_link_emit). Each site emits one
 @ DCarPlayLinkEventV2 {kind, args[0..2]} to DCarPlayOpsV2.link_event.
@@ -88,14 +89,30 @@
     link_keep ka_active, sl, D_CP_LINK_KA_ACTIVE
     link_keep ka_idle, sl, D_CP_LINK_KA_IDLE
 
+@ LP_SELECT extends the LP event at the initial SETUP only. args[2] points to
+@ two caller-owned words {request, decline}, valid for the synchronous call.
+@ No binding or an older DSO leaves decline zero. Keep the OEM 64-bit value
+@ intact in r0/r1. Only the ORRS result selecting the optional beacon changes.
+    .equ D_CP_LINK_LP_SELECT, (D_CP_LINK_LP | 0x80)
     entry cpc_stub_link_lp
     link_save
+    sub     sp, #8
+    ldr     r3, [sp, #(96 + 8 + 0x70)]
+    str     r3, [sp]
+    movs    r3, #0
+    str     r3, [sp, #4]
+    mov     r3, sp
     orr     r2, r0, r1
-    movs    r0, #D_CP_LINK_LP
+    movs    r0, #D_CP_LINK_LP_SELECT
     mov     r1, fp
     bl      cp_link_emit
+    ldr     r7, [sp, #4]
+    add     sp, #8
     link_restore
+    cbnz    r7, 1f
     orrs.w  r7, r0, r1
+    bx      lr
+1:  movs    r7, #0
     bx      lr
 
     entry cpc_stub_link_disconnect

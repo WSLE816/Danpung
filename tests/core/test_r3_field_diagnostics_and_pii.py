@@ -331,19 +331,9 @@ def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
         )
         (stub_pkg / "RealProducerSeed.java").write_text(REAL_PRODUCER_SEED_JAVA, encoding="utf-8")
 
-        from tools.build import domain_sources
-        android_only = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
-        lane_sources = [p for p in sorted((ROOT / "src/kr-lanes").glob("*.java")) if p.stem not in android_only]
+        from tools.build import lane_host_sources
         sources = [
-            *sorted((ROOT / "tests/lanes/stubs").rglob("*.java")),
-            *domain_sources(),
-            *lane_sources,
-            ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java",
-            ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/Opack.java",
-            ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/OpackCodec.java",
-            ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/VsData.java",
-            ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/ClimateMap.java",
-            ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/CpClimateCatalog.java",
+            *lane_host_sources(stubs_only=True),
             ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/SeatSnapshot.java",
             ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/VehicleState.java",
             ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/VsChannel.java",

@@ -328,6 +328,9 @@ pub(in crate::ctl) fn ui() {
     let cp = toggle(schema::CP_CLIMATE);
     toggle(schema::MEDIA_AUTO_POPUP);
     toggle(schema::CP_KEEPBT);
+    if let Some(enabled) = super::super::actions::cp_stability_state() {
+        println!("cp_stability={}", on(enabled));
+    }
     let theme = toggle(schema::CP_THEME);
     println!("cp_mode_live={}", mode_live());
     println!(
@@ -362,6 +365,9 @@ pub(in crate::ctl) fn ui() {
         }
     );
     let dev = dev_on();
+    if dev && p(super::super::actions::LIGHT_TEST).parse::<i64>().is_ok_and(|t| t > 0) {
+        println!("light_test=on");
+    }
     println!(
         "pattern_tools={}\ndev_mode={}",
         on(dev && regular(&path("/data/nemesis/apps/danpung/dp-manager/pattern.jar"))),

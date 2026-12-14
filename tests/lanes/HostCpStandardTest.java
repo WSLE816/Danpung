@@ -1,7 +1,12 @@
 package kr.danpung;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.stream.Stream;
 
 /** Raw CP semantics/presence and shared main formatting; no OEM/vehicle execution. */
 public final class HostCpStandardTest {
@@ -1104,7 +1109,7 @@ public final class HostCpStandardTest {
 
     static void aaSideCasperAndWideTests() {
         try {
-            check("build-label-097r6-v35", "danpung-0.9.7-r6 lanes-v35".equals(DanpungLane.BUILD));
+            check("build-label-098r11-v35", "danpung-0.9.8-r11 lanes-v35".equals(DanpungLane.BUILD));
 
             // 12.3" (real=167) & 10.25" (real=200) widescreen 1920x720 with aa_climate=on across 240/216/200/180/160 DPI
             for (int real : new int[]{167, 200}) {
@@ -1893,7 +1898,61 @@ public final class HostCpStandardTest {
                 && out[21] == third && out[22] == 1 && out[23] == 0 && out[24] == 0);
     }
 
+    // Keep ordinary and highlighted directions separate up to the real 0x5204 parser.
+    private static FakeItem markedLane(int position, int status, int highlight, int... ordinary) {
+        byte[] blob = new byte[10 + 6 * (ordinary.length + 1)];
+        blob[1] = 5;
+        blob[4] = (byte) position;
+        blob[6] = 5;
+        blob[8] = 1;
+        blob[9] = (byte) status;
+        for (int i = 0; i < ordinary.length; i++)
+            System.arraycopy(tlv(2, ordinary[i]), 0, blob, 10 + 6 * i, 6);
+        System.arraycopy(tlv(3, highlight), 0, blob, 10 + 6 * ordinary.length, 6);
+        return new FakeItem(2, blob);
+    }
+
+    private static void laneStrip(String name, int[] colors, int[] glyphs, FakeItem... lanes) {
+        int n = lanes.length;
+        int[] rows = new int[4 * n], status = new int[n], a = new int[n], b = new int[n], c = new int[n];
+        check(name + " parse", DanpungCpLaneSet.parse(new FakeGroup(lanes), rows, new int[8]) == 0);
+        for (int i = 0; i < n; i++) {
+            status[i] = rows[4 * i];
+            a[i] = rows[4 * i + 1];
+            b[i] = rows[4 * i + 2];
+            c[i] = rows[4 * i + 3];
+        }
+        byte[] input = DanpungCpLaneSet.frame(n, status, a, b, c);
+        byte[] out = DanpungLane.encodeCp(input, status, a, b, c);
+        if (out == null) out = input;
+        for (int i = 0; i < n; i++) {
+            int first = glyphs[i], second = first == 9 ? 12 : first == 16 ? 18 : 0;
+            check(name + " lane " + i + " got " + (out[3 + i] & 255), out[3 + i] == colors[i]
+                    && out[19 + 3 * i] == first && out[20 + 3 * i] == second && out[21 + 3 * i] == 0);
+        }
+    }
+
     private static void usableLaneColors() {
+        FakeItem shared = markedLane(0, 2, 0, -90), through = markedLane(1, 2, 0);
+        FakeItem off = new FakeItem(2, laneBlob(0, 90, Integer.MIN_VALUE));
+        laneStrip("four explicit recommendations", new int[]{2, 2, 2, 2}, new int[]{1, 1, 1, 1},
+                markedLane(0, 2, 0), through, markedLane(2, 2, 0), markedLane(3, 2, 0));
+        laneStrip("separate angles, both recommended", new int[]{0x0e, 2}, new int[]{9, 1}, shared, through);
+        laneStrip("same geometry, ranked", new int[]{0x0d, 2}, new int[]{9, 1},
+                markedLane(0, 1, 0, 0, -90), markedLane(1, 2, 0, 0));
+        laneStrip("mirrored", new int[]{2, 0x0e}, new int[]{1, 16},
+                markedLane(0, 2, 0), markedLane(1, 2, 0, 90));
+        laneStrip("two left turns ranked", new int[]{1, 2}, new int[]{7, 7},
+                markedLane(0, 1, -90), markedLane(1, 2, -90));
+        laneStrip("two left turns recommended", new int[]{2, 2}, new int[]{7, 7},
+                markedLane(0, 2, -90), markedLane(1, 2, -90));
+        laneStrip("off route and three recommended", new int[]{3, 2, 2, 2, 3}, new int[]{3, 1, 1, 1, 3},
+                off, through, markedLane(2, 2, 0), markedLane(3, 2, 0), off);
+        laneStrip("single marked lane", new int[]{0x0e, 3}, new int[]{9, 3}, shared, off);
+        laneStrip("multiple ranked", new int[]{0x0e, 2, 1}, new int[]{9, 1, 1},
+                shared, through, markedLane(2, 1, 0));
+        laneStrip("explicit overlap", new int[]{0x0e, 2}, new int[]{9, 1},
+                markedLane(0, 2, 0, 0, -90), markedLane(1, 2, 0, 0));
         int[] leftFork = {0, -90}, straight = {0}, left = {-90};
         cpFork("usable straight from left fork", 1, leftFork, straight, 0x0d, 9, 12, 0);
         cpFork("reversed input order", 1, new int[]{-90, 0}, straight, 0x0d, 9, 12, 0);
@@ -2619,8 +2678,98 @@ public final class HostCpStandardTest {
         cpTripJumpTurnHoldTests();
         cp39TripFloorQuantizationTests();
         stockClusterRestoreTests();
+        laneLogRecovery();
         System.out.println("HostCpStandardTest passed="+passed+" failed="+failed);
         if(failed!=0)throw new AssertionError("CP standard failures="+failed);
+    }
+
+    private static void laneLogRecovery() {
+        String savedRoot = DanpungLane.root;
+        Integer savedLog = android.os.SystemProperties.P.get(DanpungLog.KEY);
+        try {
+            Path root = Files.createTempDirectory("danpung-lane-log-test");
+            try {
+                for (int enabled : new int[] {0, 1}) {
+                    android.os.SystemProperties.P.put(DanpungLog.KEY, enabled);
+                    DanpungLog.reset();
+                    String message = "logger-writer-lock-test-" + enabled;
+                    Thread logcat = new Thread(() -> DanpungLog.i("DanpungTest", message));
+                    synchronized (DanpungLog.WRITER) {
+                        logcat.start();
+                        logcat.join(2000);
+                        check("logcat-does-not-need-file-lock-" + enabled, !logcat.isAlive());
+                    }
+                    logcat.join();
+                    check("logcat-respects-log-switch-" + enabled,
+                            android.util.Log.LINES.contains("I/DanpungTest: " + message) == (enabled == 1));
+                }
+
+                Path files = Files.createDirectories(root.resolve(DanpungLane.packageFor("aa") + "/files"));
+                Path proc = Files.createDirectory(root.resolve("proc"));
+                Files.createDirectory(proc.resolve("23"));
+                String[] ackNames = {"21", "21.tmp", "22", "23", "bad"};
+                for (String ackName : ackNames) {
+                    Path ack = Files.createFile(files.resolve("danpung-log-ack." + ackName));
+                    Files.setLastModifiedTime(ack, FileTime.fromMillis(System.currentTimeMillis() - 120_000));
+                }
+                Path fresh = Files.createFile(files.resolve("danpung-log-ack.24"));
+                DanpungLog.pruneAcks(files.toFile(), proc.toFile(), "22");
+                for (String ackName : ackNames) {
+                    check("prune-only-dead-stale-ack-" + ackName,
+                            Files.exists(files.resolve("danpung-log-ack." + ackName)) == !ackName.startsWith("21"));
+                }
+                check("keep-recent-ack", Files.exists(fresh));
+
+                DanpungLane.root = root.toString() + java.io.File.separator;
+                java.lang.reflect.Field writeFault = DanpungLog.class.getDeclaredField("writeFault");
+                writeFault.setAccessible(true);
+                Path active = Files.createDirectory(files.resolve(DanpungLog.fileName()));
+                DanpungLane.capture("aa", "write-fault", 0, null);
+                check("lane-append-failure-sets-write-fault", writeFault.getBoolean(null));
+                Files.delete(active);
+                DanpungLane.capture("aa", "write-recovered", 0, null);
+                check("lane-append-recovery-clears-write-fault", Files.isRegularFile(active)
+                        && !writeFault.getBoolean(null));
+
+                Path rotated = Files.createDirectory(active.resolveSibling(active.getFileName() + ".1"));
+                Path obstacle = Files.createFile(rotated.resolve("obstacle"));
+                byte[] retained = new byte[(int) DanpungLane.GENERATION_BYTES];
+                Arrays.fill(retained, (byte) 'x');
+                Files.write(active, retained);
+                DanpungLane.capture("aa", "rotation-blocked", 0, null);
+                byte[] fallback = Files.readAllBytes(active);
+                check("lane-rotation-fallback-keeps-and-appends-records",
+                        fallback.length > retained.length
+                        && Arrays.equals(retained, Arrays.copyOf(fallback, retained.length))
+                        && new String(fallback, "UTF-8").contains("caller=rotation-blocked")
+                        && Files.isRegularFile(obstacle));
+                Files.write(active, Arrays.copyOf(fallback, 2 * retained.length));
+                DanpungLane.capture("aa", "rotation-budget", 0, null);
+                check("lane-rotation-fallback-stays-bounded-with-logcat", Files.size(active) == 2 * retained.length
+                        && android.util.Log.LINES.stream().anyMatch(line -> line.contains("caller=rotation-budget")));
+                byte[] bounded = Files.readAllBytes(active);
+                Files.delete(obstacle);
+                Files.delete(rotated);
+                DanpungLane.capture("aa", "rotation-recovered", 0, null);
+                String current = new String(Files.readAllBytes(active), "UTF-8");
+                check("lane-rotation-retries-and-recovers", current.contains(" session pid=")
+                        && current.contains("caller=rotation-recovered")
+                        && Arrays.equals(bounded, Files.readAllBytes(rotated)));
+            } finally {
+                try (Stream<Path> entries = Files.walk(root)) {
+                    for (Path entry : (Iterable<Path>) entries.sorted(Comparator.reverseOrder())::iterator) {
+                        Files.delete(entry);
+                    }
+                }
+            }
+        } catch (Exception failure) {
+            throw new AssertionError("lane log recovery fixture", failure);
+        } finally {
+            DanpungLane.root = savedRoot;
+            if (savedLog == null) android.os.SystemProperties.P.remove(DanpungLog.KEY);
+            else android.os.SystemProperties.P.put(DanpungLog.KEY, savedLog);
+            DanpungLog.reset();
+        }
     }
 
     static void cpDerivedTurnAndStage15Tests() {
@@ -2848,6 +2997,23 @@ public final class HostCpStandardTest {
             DanpungCpStandard.resetForTest();
             android.util.Log.LINES.clear();
             android.os.SystemProperties.P.put("persist.danpung.log", 1);
+            DanpungLog.reset();
+            DanpungCpRoute.reset();
+            LateMsg activeWithState = new LateMsg(new LateItem(1, 8, 1), new LateItem(2, 8, 3));
+            DanpungCpRoute.route(new LateMsg(new LateItem(1, 8, 3), new LateItem(2, 8, 3)));
+            DanpungCpRoute.route(new LateMsg(new LateItem(1, 8, 1)));
+            check("parked-no-item2-for-inactive-or-default",
+                    !android.util.Log.LINES.toString().contains(" stage=18 "));
+            DanpungCpRoute.route(activeWithState);
+            DanpungCpRoute.route(activeWithState);
+            DanpungCpRoute.route(new LateMsg(new LateItem(1, 8, 0)));
+            DanpungCpRoute.route(activeWithState);
+            int observedActive = 0;
+            for (String row : android.util.Log.LINES)
+                if (row.endsWith(" stage=18 active=1 item2=1")) observedActive++;
+            check("parked-first-item2-once-per-active-route", observedActive == 2);
+            android.util.Log.LINES.clear();
+            DanpungCpRoute.reset();
             DanpungLog.reset();
             DanpungCpInput.turnDecision(5, 0, 3, 67, 67, 0);
             DanpungCpInput.turnDecision(-99, 70000, 9, -5, -1, 9);
@@ -3503,15 +3669,24 @@ public final class HostCpStandardTest {
 
             // Stock idle frame (heading 135 deg = 18 * 7.5) and names arrive, then a phone route mutes them.
             DanpungLane.projForTest = Boolean.FALSE;
+            int[] picture = {10193, 10194, 65535};
+            check("r6-stock-junction-without-projection", DanpungStockJunction.keep(null, 0x17e4, picture));
             DanpungStockCluster.data(StockOwner.class, false, 0, tbtFrame(8, 18), null, null, null);
             DanpungLane.projForTest = Boolean.TRUE;
+            check("r6-stock-junction-block-only-projected-picture", !DanpungStockJunction.keep(null, 0x17e4, picture)
+                    && DanpungStockJunction.keep(null, 0x17e4, null)
+                    && DanpungStockJunction.keep(null, 0x17e4, new int[]{1, 2})
+                    && DanpungStockJunction.keep(null, 0x17e4, new int[]{65535, 1, 2})
+                    && DanpungStockJunction.keep(null, 0x17e4, new int[]{0, 65535, 0})
+                    && DanpungStockJunction.keep(null, 0x17e5, picture));
             // SOUND_OFF arrives through the receiver registered next to the trapbar receiver.
             DanpungStockCluster.receiverForTest().onReceive(null,
                     new android.content.Intent("com.mnsoft.navi.action.SOUND_OFF"));
             DanpungStockCluster.data(StockOwner.class, true, 0, tbtFrame(8, 24), null, null, null);
             DanpungStockCluster.data(StockOwner.class, true, 0x64, null, null, new String[]{"road"}, null);
             DanpungStockCluster.data(StockOwner.class, true, 2, new int[]{1, 2, 3}, null, null, null);
-            DanpungStockCluster.msg(new Object(), 0x17e6, new int[]{5, 0, 0, 0});
+            check("r6-stock-junction-pass-and-cache-remain",
+                    DanpungStockJunction.keep(new Object(), 0x17e6, new int[]{5, 0, 0, 0}));
             check("r3-stock-watch-armed-by-projection", DanpungStockCluster.watchingForTest());
 
             // SOUND_ON while the route flag is still set: no replay yet, the edge watch takes over.

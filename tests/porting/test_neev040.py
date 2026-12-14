@@ -92,7 +92,11 @@ class Neev040(unittest.TestCase):
                     self.assertIsNone(row["pkg_delta"])
                     self.assertEqual(row["stock_md5"], profile["stock"][row["stock_rel"]]["md5"])
                     self.assertRegex(row["output_sha256"], r"^[0-9a-f]{64}$")
-                self.assertIn(profile["package_version"], ("0.9.7.4", usb.fmt.PACKAGE_VERSION))
+                # A trial can advance independently of the last published seven-profile pack.
+                self.assertEqual(profile["package_version"], self.profile["package_version"])
+        v039 = json.loads((ROOT / "profiles/hyundai/neev/kor/260902/porter-pins.json").read_bytes())
+        self.assertEqual(self.profile["package_version"], v039["package_version"])
+        self.assertIn(v039["package_version"], ("0.9.7.6", usb.fmt.PACKAGE_VERSION))
         ax1 = usb.v040_profile(usb.fmt.OFFICIAL_PROFILES["ax1040"])
         nx4 = usb.v040_profile(usb.fmt.OFFICIAL_PROFILES["nx4040"])
         shared = {r["stock_rel"] for r in ax1["patches"] if r["kind"] in ("odex", "so")}
@@ -166,8 +170,9 @@ class Neev040(unittest.TestCase):
                 stock_bytes = source.read_bytes()
                 self.assertEqual(usb.fmt.sha256(stock_bytes), profile["stock"][app]["sha256"])
                 row, = [r for r in rows if r[2] == usb.fmt.md5(stock_bytes)]
-                self.assertEqual(usb.fmt.sha256(members[row[4]]), row[5])
-                restored = usb.delta_result(stock_bytes, members[row[4]])
+                logical = usb.fmt.read_fast_delta(members, row[4])
+                self.assertEqual(usb.fmt.sha256(logical), row[5])
+                restored = usb.delta_result(stock_bytes, logical)
                 self.assertEqual(usb.fmt.md5(restored), row[3])
                 if official:
                     stage_digest = stages["porter-fp"]["verify_" + key]["apps"]["PhoneProjection"]["rebuilt_dex_sha256"]

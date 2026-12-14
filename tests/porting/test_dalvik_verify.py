@@ -1393,7 +1393,8 @@ class JniBindingTest(unittest.TestCase):
         iap2 = "Lkr/danpung/dnative/DIap2Bridge;"
         from d_native.elf import JNI_ROWS
         rows = list(JNI_ROWS[dso])
-        split_at = 13
+        split_at = 14
+        self.assertEqual(rows[split_at - 1], (carplay, "nativePrimaryTbt", "(IIIIIIIII)I"))
         self.assertEqual([row[0] for row in rows], [carplay] * split_at + [iap2] * 3)
         typo = ("Lkr/danpung/dnative/DIap2Brigde;", "nativeStop", "()V")
         flags = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_NATIVE
@@ -1536,13 +1537,40 @@ class JniBindingTest(unittest.TestCase):
         ])
         self.assertTrue(dv.verify_jni_bindings(nested_ok, self.spec([(self.bridge, "frame", "(I)V")]))["pass"])
 
+    def test_iap2_jni_ownership_follows_native_abi_even_for_same_version(self):
+        from tools.d_native.elf import JNI_ROWS
+        cp, lanes = "libDCarPlay.so", "libDLanes.so"
+        current = {lib: {"RegisterNatives": rows} for lib, rows in JNI_ROWS.items()}
+        previous = {**current, cp: {"RegisterNatives": [r for r in JNI_ROWS[cp] if r != dv._PRIMARY_TBT_ROW]}}
+        self.assertEqual(set(dv.jni_specs_by_app({lanes: current[lanes]})["Iap2ServerApp"]), {lanes})
+        self.assertEqual(set(dv.jni_specs_by_app(previous)["Iap2ServerApp"]), {lanes, cp})
+        self.assertEqual(set(dv.jni_specs_by_app(current)["Iap2ServerApp"]), {cp})
+        for app in ("HKMC_GPM", "HKMC_DiPO", "HKMC_Navi_ExSL"):
+            self.assertIn(lanes, dv.jni_specs_by_app(previous)[app])
+            self.assertIn(lanes, dv.jni_specs_by_app(current)[app])
+
+    @staticmethod
+    def _legacy_iap2_helpers():
+        # 구형 34개 도우미 회귀는 현행 포터 델타의 클래스 정리와 독립적으로 검사한다.
+        path = ROOT / "tests/fixtures/iap2_v039_legacy_helpers.txt"
+        return {Path(name) for name in path.read_text(encoding="utf-8").splitlines()}
+
+    def test_iap2_shipped_inventory_matches_wake_helpers(self):
+        import port_neev040_iap2 as port
+
+        for generation in ("260902", "261103"):
+            with self.subTest(generation=generation):
+                delta = ROOT / "profiles/hyundai/neev/kor" / generation / "porter/delta/Iap2ServerApp.delta"
+                added = [Path(line.split()[2]) for line in delta.read_text(encoding="utf-8").splitlines()
+                         if line.startswith("N ")]
+                bridges = {p for p in added if p.as_posix().startswith("kr/danpung/dnative/")}
+                port.check_helpers(added, bridges, port.WAKE_OMITTED)
+
     def test_iap2_v040_helper_inventory_preserves_exact_legacy_and_w2_classes(self):
         import json
         import port_neev040_iap2 as port
 
-        delta = ROOT / "profiles/hyundai/neev/kor/260902/porter/delta/Iap2ServerApp.delta"
-        legacy = {Path(line.split()[2]) for line in delta.read_text(encoding="utf-8").splitlines()
-                  if line.startswith("N ") and not line.split()[2].startswith("kr/danpung/dnative/")}
+        legacy = self._legacy_iap2_helpers()
         names = ["kr/danpung/dnative/" + n + ".smali" for n in
                  ("DLanesBridge", "DLanesCodec", "DLanesBridge$Fuse", "DIap2Bridge", "DIap2Bridge$Fuse")]
         with tempfile.TemporaryDirectory() as tmp:
@@ -1555,6 +1583,163 @@ class JniBindingTest(unittest.TestCase):
         for missing in (*required, Path("kr/danpung/DanpungPhoneFrame.smali")):
             with self.subTest(missing=missing), self.assertRaises(ValueError):
                 port.check_helpers((helpers - {missing}) | {Path("kr/danpung/Forged.smali")}, required)
+
+    def test_iap2_trim_requires_exact_proven_paths_and_matching_donor(self):
+        import json
+        import port_neev040_iap2 as port
+        from copy import deepcopy
+
+        legacy = self._legacy_iap2_helpers()
+        removed = {Path("kr/danpung/DanpungPhoneFrame.smali")} | {
+            Path(f"kr/danpung/usbexisting/DanpungExistingAp${n}.smali") for n in ("3", "3$1", "4")}
+        present = legacy - removed
+        sha = "9" * 64
+        app = "Iap2ServerApp"
+        proof = {"pass": True, "pruned_refs": 0, "pruned_method_refs": 0}
+        entry = {"dex_sha256": sha, "closure": {
+            "pruned_classes": ["L" + p.as_posix()[:-6] + ";" for p in sorted(removed)],
+            "pruned_methods": ["Lkr/danpung/DanpungCpInput;->lane(IIII)V"],
+            "soundness": proof}}
+        receipt = {"stages": {"dalvik-verify": {"pass": True, "apps": {app: {"dex_sha256": sha}}},
+                              "usbwifi-existing": {"apps": {app: entry}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "receipt.json"
+            def checked(obj, digest=sha):
+                path.write_text(json.dumps(obj), encoding="utf-8")
+                return port.proven_omissions(path, digest)
+            missing = checked(receipt)
+            self.assertEqual(missing, removed)
+            port.check_helpers(present, set(), missing)
+            with self.assertRaises(ValueError):
+                port.check_helpers(present, set())
+            with self.assertRaises(ValueError):
+                port.check_helpers(legacy, set(), missing)
+            with self.assertRaises(ValueError):
+                port.check_helpers((present - {next(iter(present))}) | {Path("Fake.smali")}, set(), missing)
+            with self.assertRaises(ValueError):
+                checked(receipt, "a" * 64)
+            for key, value in (("pass", False), ("pruned_refs", 1), ("pruned_method_refs", 1)):
+                bad = deepcopy(receipt)
+                bad["stages"]["usbwifi-existing"]["apps"][app]["closure"]["soundness"][key] = value
+                with self.assertRaises(ValueError):
+                    checked(bad)
+            bad = deepcopy(receipt)
+            bad["stages"]["usbwifi-existing"]["apps"][app]["closure"]["pruned_classes"].pop()
+            with self.assertRaises(ValueError):
+                checked(bad)
+            bad = deepcopy(receipt)
+            bad["stages"]["dalvik-verify"]["apps"][app]["dex_sha256"] = "b" * 64
+            with self.assertRaises(ValueError):
+                checked(bad)
+
+    def test_iap2_dedicated_wake_preserves_exact_service_roles_and_rejects_mixed_layouts(self):
+        import json
+        import port_neev040_iap2 as port
+
+        app = "Iap2ServerApp"
+        root = "kr/danpung/usbexisting/DanpungExistingAp"
+        # Separate, independently declared symbols for the new V039 donor.
+        nested = ("3", "4", "IapWake", "PendingWake", "ServiceBinding")
+        names = {"com/tcc/iap2server/Ev6BtTrigger", root}
+        names.update("kr/danpung/Danpung" + n for n in ("CpInput", "CpRoute", "Log", "ThemeGate"))
+        names.update(root + "$" + n for n in nested)
+        names.update("kr/danpung/usbexisting/" + n for n in ("ApLease", "IapNativeHealth", "ExistingApClient"))
+        names.update("kr/danpung/usbexisting/ExistingApClient$" + n for n in (
+            "1", "2", "3", "AndroidRuntime", "AndroidRuntime$1", "CloseableSocket", "FdCloser", "Listener",
+            "Runtime", "StateListener"))
+        paths = {Path(n + ".smali") for n in names}
+        dropped = ["L" + p.with_suffix("").as_posix() + ";" for p in sorted(port.WAKE_OMITTED)]
+        hooks = ["L" + root + ";->attach" + r + "(Ljava/lang/Object;)V" for r in ("Pp", "Dipo", "Gpm")]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "receipt.json"
+
+            def proof(classes, methods):
+                closure = {"pruned_classes": classes, "pruned_methods": methods,
+                           "soundness": {"pass": True, "pruned_refs": 0, "pruned_method_refs": 0}}
+                dex = {"dex_sha256": "a" * 64}
+                path.write_bytes(json.dumps({"stages": {
+                    "dalvik-verify": {"pass": True, "apps": {app: dex}},
+                    "usbwifi-existing": {"apps": {app: {**dex, "closure": closure}}}}}).encode())
+                return port.proven_omissions(path, dex["dex_sha256"])
+
+            missing = proof(dropped, hooks)
+            port.check_helpers(paths, set(), missing)
+            for role in ("PendingWake", "IapWake", "ServiceBinding"):
+                forged = (paths - {Path(root + "$" + role + ".smali")}) | {Path(root + "$Other.smali")}
+                with self.assertRaises(ValueError):
+                    port.check_helpers(forged, set(), missing)
+            for denied in (frozenset(), port.OMITTED_HELPERS):
+                with self.assertRaises(ValueError):
+                    port.check_helpers(paths, set(), denied)
+            for idx in range(len(dropped)):
+                with self.assertRaises(ValueError):
+                    proof(dropped[:idx] + dropped[idx+1:], hooks)
+            for idx in range(len(hooks)):
+                with self.assertRaises(ValueError):
+                    proof(dropped, hooks[:idx] + hooks[idx+1:])
+            with self.assertRaises(ValueError):
+                proof(dropped + ["L" + root + "$IapWake;"], hooks)
+            with self.assertRaises(ValueError):
+                proof(dropped, hooks + ["L" + root + ";->attachIap2(Ljava/lang/Object;)V"])
+
+    def test_iap2_v040_dedicated_bridge_needs_complete_compile_closure_and_elf_proof(self):
+        import json
+        import port_neev040_iap2 as port
+        from copy import deepcopy
+
+        app = "Iap2ServerApp"
+        so = "libDCarPlay.so"
+        sha = "a" * 64
+        lanes = {"DLanesBridge", "DLanesBridge$1", "DLanesBridge$Platform", "DLanesCodec"}
+        kept = {"DIap2Bridge", "DIap2Bridge$1", "DIap2Bridge$Platform"}
+        files = {"kr/danpung/dnative/" + name + ".smali": "3" * 64 for name in lanes | kept}
+        removed = ["L" + p.as_posix()[:-6] + ";" for p in port.OMITTED_HELPERS]
+        removed.extend("Lkr/danpung/dnative/" + name + ";" for name in sorted(lanes))
+        closure = {"pruned_classes": removed, "pruned_methods": ["Lkr/danpung/A;->unused()V"],
+                   "soundness": {"pass": True, "pruned_refs": 0, "pruned_method_refs": 0}}
+        with tempfile.TemporaryDirectory() as tmp:
+            cp = Path(tmp) / so
+            cp.write_bytes(b"fixture")
+            comp = Path(tmp) / "compile.json"
+            comp.write_bytes(json.dumps({"smali_sha256": files}).encode())
+            receipt = Path(tmp) / "chain.json"
+            jni = {"pass": True, "elf_tables": [so], "elf_sha256": {so: port.sha(cp)},
+                   "matched_owners": {so: ["Lkr/danpung/dnative/DIap2Bridge;"]}}
+            stages = {"java-lanes": {"pass": True, "smali_sha256": files},
+                      "usbwifi-existing": {"apps": {app: {"dex_sha256": sha, "closure": closure}}},
+                      "dalvik-verify": {"pass": True, "apps": {app: {"dex_sha256": sha, "jni_bindings": jni}}}}
+
+            def checked(st, compilation=comp, digest=sha, elf=cp):
+                receipt.write_bytes(json.dumps({"stages": st}).encode())
+                return port.iap2_helpers(compilation, receipt, digest, None, elf)
+
+            self.assertEqual({p.stem for p in checked(stages)}, kept)
+            for kwargs in (dict(compilation=None), dict(digest="b" * 64), dict(elf=None)):
+                with self.subTest(**kwargs), self.assertRaises(ValueError):
+                    checked(stages, **kwargs)
+            for key, value in (("pass", False), ("elf_tables", [so, "libDLanes.so"]),
+                               ("elf_sha256", {so: "2" * 64}),
+                               ("matched_owners", {so: ["Lkr/danpung/dnative/DCarPlayBridge;"]})):
+                bad = deepcopy(stages)
+                bad["dalvik-verify"]["apps"][app]["jni_bindings"][key] = value
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    checked(bad)
+            for offset in range(1, len(lanes) + 1):
+                bad = deepcopy(stages)
+                bad["usbwifi-existing"]["apps"][app]["closure"]["pruned_classes"].pop(-offset)
+                with self.assertRaises(ValueError):
+                    checked(bad)
+            bad = deepcopy(stages)
+            bad["java-lanes"]["smali_sha256"].popitem()
+            with self.assertRaises(ValueError):
+                checked(bad)
+            for missing in sorted(kept | lanes):
+                bad = deepcopy(stages)
+                subset = bad["java-lanes"]["smali_sha256"]
+                del subset["kr/danpung/dnative/" + missing + ".smali"]
+                comp.write_bytes(json.dumps({"smali_sha256": subset}).encode())
+                with self.subTest(missing=missing), self.assertRaises(ValueError):
+                    checked(bad)
 
     def test_duplicate_extra_and_wrong_signature_registrations_fail(self):
         key = (self.bridge, "frame", "(I)V")

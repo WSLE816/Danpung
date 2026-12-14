@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
 
@@ -75,7 +76,21 @@ def run(argv, env=None, capture=False):
     return ""
 
 
+def check_version(app, release):
+    """Check the resource table inputs as well as the installer's manifest."""
+    manifest = ET.parse(app / "AndroidManifest.xml").getroot()
+    values = ET.parse(app / "res/values/strings.xml").getroot()
+    for key, resource in (("versionName", "string[@name='version_name']"),
+                          ("versionCode", "integer[@name='version_code']")):
+        expected = str(release[key])
+        attribute = manifest.get("{http://schemas.android.com/apk/res/android}" + key)
+        entries = [item.text for item in values.findall(resource)]
+        if attribute != expected or entries != [expected]:
+            raise ValueError(f"관리 앱 {key} 불일치 (release={expected}, manifest={attribute}, resources={entries})")
+
+
 def build(args, work):
+    check_version(APP, RELEASE)
     if sys.platform not in ("linux", "win32"):
         raise ValueError("Linux x86-64, WSL2 Linux 또는 Windows x64에서 실행하세요.")
     r8 = args.r8 or (args.cache / "r8.jar")

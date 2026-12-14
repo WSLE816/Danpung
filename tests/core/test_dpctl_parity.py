@@ -92,15 +92,16 @@ def fixture():
         f.doCleanups()
 
 
-R3_CARPLAY_PREFIXES = tuple(f"{k}=".encode() for k in ("cp_scale", "cp_dock", "cp_fps", "cp_vehicle", "cp_nav_db"))
-R3_CARPLAY_TXN_PREFIXES = tuple(f"prop={p}:".encode() for p in f11.R3_CARPLAY_PROPS)
+POST_R2_CARPLAY_PREFIXES = tuple(f"{k}=".encode() for k in (
+    "cp_scale", "cp_dock", "cp_fps", "cp_vehicle", "cp_nav_db", "cp_stability"))
+POST_R2_CARPLAY_TXN_PREFIXES = tuple(f"prop={p}:".encode() for p in f11.POST_R2_CARPLAY_PROPS)
 
 
 def comparable_rows(data):
     return b"".join(
         row for row in data.splitlines(keepends=True)
         if row not in (b"detail_log=on\n", b"detail_log=off\n")
-        and not row.startswith(R3_CARPLAY_PREFIXES)
+        and not row.startswith(POST_R2_CARPLAY_PREFIXES)
     )
 
 
@@ -114,12 +115,12 @@ def files(directory, r2_defaults=False):
     if "settings.txn" in result:
         rows = [
             row for row in result["settings.txn"].splitlines(keepends=True)
-            if not row.startswith(R3_CARPLAY_TXN_PREFIXES)
+            if not row.startswith(POST_R2_CARPLAY_TXN_PREFIXES)
         ]
         result["settings.txn"] = b"".join(sorted(rows, key=lambda row: row.startswith(b"prop=persist.danpung.detail.log:")))
-    # r2 -> r3 변경 속성은 전용 회귀 시험에서 전수 검증한다.
+    # r2 이후 추가된 속성은 전용 회귀 시험에서 전수 검증한다.
     result.pop("persist.danpung.detail.log",None)
-    for prop in f11.R3_CARPLAY_PROPS:
+    for prop in f11.POST_R2_CARPLAY_PROPS:
         result.pop(prop, None)
     if result.get("cpclimtheme1.migrated") == b"v=1\n":
         del result["cpclimtheme1.migrated"]
@@ -202,7 +203,7 @@ class DCoreParity(unittest.TestCase):
 
     def cp_settings(self, f, climate, theme):
         conf = dict(row.split("=", 1) for row in (f.conf / "settings.conf").read_text().splitlines())
-        self.assertEqual(len(conf), 23 if getattr(f,"checked_native",False) else 20)
+        self.assertEqual(len(conf), 24 if getattr(f,"checked_native",False) else 20)
         self.assertEqual((conf["cp_climate"], conf["cp_theme"]), (climate, theme))
         self.assertEqual((f.conf / "cptheme1.migrated").read_bytes(), b"v=1\n")
         for key, flag, desired in (("climate", "cpclimate.on", climate), ("theme", "cptheme.on", theme)):
@@ -248,16 +249,16 @@ class DCoreParity(unittest.TestCase):
         schema = ROOT / "src/d-native/schema/danpung_contract.toml"
         with schema.open("rb") as stream:
             settings = tomllib.load(stream)["settings"]
-        self.assertEqual((len(settings["public"]), len(settings["retired"])), (23, 19))
+        self.assertEqual((len(settings["public"]), len(settings["retired"])), (24, 19))
         cleanup = set(settings["public"].values()) | set(settings["retired"].values()) | {settings["cleanup_alias"]}
-        self.assertEqual(len(cleanup), 43)
+        self.assertEqual(len(cleanup), 44)
         self.assertEqual(settings["retired"]["cp_vehicle"], "persist.danpung.cp.vehicle")
         for route in ("install", "shell", "native"):
             with self.subTest(route=route), fixture() as f:
-                # 보관된 r1/F11 판정은 유지하고 네이티브는 43개, r2 셸 오라클은 38개 값을 스키마에서 읽는다.
+                # 보관된 r1/F11 판정은 유지하고 네이티브는 44개, r2 셸 오라클은 38개 값을 스키마에서 읽는다.
                 f.expected = dict(f.expected)
                 for key, prop in settings["public"].items():
-                    if route != "native" and prop in f11.R3_CARPLAY_PROPS:
+                    if route != "native" and prop in f11.POST_R2_CARPLAY_PROPS:
                         continue
                     value = settings["defaults"][key]
                     f.expected[prop] = {"on": "1", "off": "0", "normal": "0"}.get(value, value)
@@ -351,7 +352,11 @@ class DCoreParity(unittest.TestCase):
                                (["set", "cp_climate", "on"], ("on", "on"))):
                 self.assertEqual(self.invoke(f, args, True).returncode, 0)
                 self.cp_settings(f, *pair)
-            for key, value in (("cp_theme", "off"), ("cp_appearance", "dark"), ("cp_dock", "left"), ("cp_fps", "30")):
+            for value in ("light", "dark", "auto"):
+                self.assertEqual(self.invoke(f, ["set", "cp_appearance", value], True).returncode, 0)
+                self.assertEqual((f.live / "persist.danpung.cp.appearance").read_text(), value)
+                self.cp_settings(f, "on", "on")
+            for key, value in (("cp_theme", "off"), ("cp_dock", "left"), ("cp_fps", "30")):
                 self.assertNotEqual(self.invoke(f, ["set", key, value], True).returncode, 0)
                 self.cp_settings(f, "on", "on")
             self.developer(f)
@@ -361,8 +366,152 @@ class DCoreParity(unittest.TestCase):
             (f.conf / "dev.mode").unlink()
             self.assertEqual(self.invoke(f, ["set", "ar_dist_m", "450"], True).returncode, 0)
             self.cp_settings(f, "on", "on")
-            self.assertEqual((f.live / "persist.danpung.cp.appearance").read_text(), "auto")
+            self.assertEqual((f.live / "persist.danpung.cp.appearance").read_text(), "dark")
             self.assertEqual((f.conf / "cpclimtheme1.migrated").read_bytes(), b"v=1\n")
+
+    def test_cp_stability_persists_in_normal_and_developer_modes(self):
+        with fixture() as f:
+            def ctl(*args):
+                return self.invoke(f, list(args), True)
+            key = "persist.danpung.cp.stab"
+            conf = f.conf / "settings.conf"
+            def check(value):
+                expected = "1" if value == "on" else "0"
+                for directory in (f.live, f.disk):
+                    self.assertEqual((directory / key).read_text(), expected)
+                row = f"cp_stability={value}"
+                self.assertIn(row, conf.read_text().splitlines())
+                self.assertIn(row.encode(), ctl("ui-state").stdout.splitlines())
+            product = f.live / "ro.build.product"
+            product.write_text("NEEV.KOR.0000.V040.001.261103")
+            (f.live / "ro.mobis.targetdir").write_text("/system/onebin/neev_kr")
+            self.assertIn(b"cp_stability=on", ctl("ui-state").stdout.splitlines())
+            self.assertEqual(ctl("defaults").returncode, 0)
+            self.assertNotIn(b"cp_probe=", ctl("ui-state").stdout)
+            check("on")
+            self.assertNotEqual(ctl("cp-stability", "1").returncode, 0)
+            self.assertNotEqual(ctl("set", "cp_stability", "0").returncode, 0)
+            reply = ctl("cp-stability", "off")
+            self.assertEqual(reply.returncode, 0)
+            self.assertIn("다음 무선 CarPlay 연결".encode(), reply.stdout)
+            check("off")
+            for value in ("on", "off"):
+                self.assertEqual(ctl("set", "cp_climate_theme", value).returncode, 0)
+                self.cp_settings(f, value, value)
+                check("off")
+            self.developer(f)
+            self.assertIn(b"cp_probe=off", ctl("ui-state").stdout.splitlines())
+            check("off")
+            self.assertEqual(ctl("set", "cp_stability", "on").returncode, 0)
+            check("on")
+            for c, t in (("off", "off"), ("on", "off"), ("on", "on")):
+                self.assertEqual(ctl("set", "cp_climate", c).returncode, 0)
+                self.assertEqual(ctl("set", "cp_theme", t).returncode, 0)
+                self.cp_settings(f, c, t)
+                saved = conf.read_bytes()
+                self.assertEqual(ctl("cp-stability", "off").returncode, 0)
+                check("off")
+                self.assertEqual(conf.read_bytes(), saved.replace(b"cp_stability=on", b"cp_stability=off"))
+                self.assertEqual(ctl("cp-stability", "on").returncode, 0)
+                check("on")
+                self.assertEqual(conf.read_bytes(), saved)
+            self.assertEqual(ctl("cp-stability", "off").returncode, 0)
+            self.assertEqual(ctl("dev-off").returncode, 0)
+            check("off")
+            (f.live / key).unlink()
+            self.assertEqual(ctl("reconcile").returncode, 0)
+            check("off")
+            product.write_text("NEEV.KOR.0000.V041.001.261103")
+            saved = conf.read_bytes()
+            self.assertNotIn(b"cp_stability=", ctl("ui-state").stdout)
+            self.assertNotEqual(ctl("cp-stability", "on").returncode, 0)
+            self.assertNotEqual(ctl("set", "cp_stability", "on").returncode, 0)
+            self.assertEqual(conf.read_bytes(), saved)
+            product.write_text("ECOHMC.KOR.S5W_M.V040.001.261103")
+            check("off")
+            self.assertEqual(ctl("defaults").returncode, 0)
+            check("on")
+
+    def test_registered_projection_switches_agree_with_seven_firmware_profiles(self):
+        import json
+        from tools import package_format as fmt
+
+        with fixture() as f:
+            self.developer(f)
+            def ctl(*args):
+                return self.invoke(f, list(args), True)
+            product = f.live / "ro.build.product"
+            primary = f.live / "ro.mobis.targetdir"
+            secondary = f.live / "ro.mobis.onebindir"
+            (f.live / "sys.danpung.accstop").write_text("0")
+            (f.root / "proc/uptime").write_text("123.45 100.00")
+            seen = set()
+            for key, pid in fmt.OFFICIAL_PROFILES.items():
+                profile = json.loads((ROOT / "profiles" / pid / "profile.json").read_bytes())
+                model = profile["model"]
+                primary.write_text("/system/onebin/" + model + "/")
+                secondary.write_text(model)
+                for name in profile["selectors"]:
+                    seen.add((key, name))
+                    product.write_text(name)
+                    with self.subTest(profile=key, product=name):
+                        self.assertEqual(ctl("light-test", "on").returncode, 0)
+                        self.assertEqual((f.live / "sys.danpung.lighttest").read_text(), "123450")
+                        self.assertEqual(ctl("light-test", "off").returncode, 0)
+                        self.assertEqual(ctl("cp-stability", "off").returncode, 0)
+                        self.assertEqual((f.live / "persist.danpung.cp.stab").read_text(), "0")
+                        self.assertEqual(ctl("cp-stability", "on").returncode, 0)
+                for bad in ("unknown_kr", "ax1_kr" if model != "ax1_kr" else "nx4_kr"):
+                    secondary.write_text(bad)
+                    self.assertNotEqual(ctl("light-test", "on").returncode, 0)
+                    self.assertNotEqual(ctl("cp-stability", "off").returncode, 0)
+            self.assertEqual(len(seen), 28)
+            self.assertEqual({name for _, name in seen}, set(fmt.MULTI_VEHICLE_SELECTORS))
+            primary.write_text("")
+            secondary.write_text("")
+            product.write_text("HYUNDAI.KOR.S5W_M.V040.001.261103")
+            self.assertNotEqual(ctl("light-test", "on").returncode, 0)
+            self.assertNotEqual(ctl("cp-stability", "off").returncode, 0)
+            primary.write_text("ceev_kr")
+            product.write_text("CEEV.KOR.0000.V040.001.261103")
+            self.assertNotEqual(ctl("light-test", "on").returncode, 0)
+            self.assertNotEqual(ctl("cp-stability", "off").returncode, 0)
+            self.assertEqual((f.live / "sys.danpung.lighttest").read_text(), "")
+            self.assertEqual((f.live / "persist.danpung.cp.stab").read_text(), "1")
+
+    def test_light_test_uses_volatile_boot_epoch_and_leaves_preference_intact(self):
+        with fixture() as f:
+            key = "sys.danpung.lighttest"
+            def ctl(*args):
+                return self.invoke(f, list(args), True)
+            (f.live / "ro.build.product").write_text("NEEV.KOR.0000.V040.001.261103")
+            (f.live / "ro.mobis.targetdir").write_text("/system/onebin/neev_kr")
+            self.assertEqual(ctl("defaults").returncode, 0)
+            self.assertNotEqual(ctl("light-test", "on").returncode, 0)
+            self.developer(f)
+            self.assertEqual(ctl("set", "cp_appearance", "dark").returncode, 0)
+            saved = (f.conf / "settings.conf").read_bytes()
+            self.assertNotEqual(ctl("light-test", "10").returncode, 0)
+            (f.live / "sys.danpung.accstop").write_text("1")
+            self.assertNotEqual(ctl("light-test", "on").returncode, 0)
+            (f.live / "sys.danpung.accstop").write_text("0")
+            self.assertEqual(ctl("light-test", "on").returncode, 0)
+            self.assertEqual((f.live / key).read_text(), "123450")
+            self.assertFalse((f.disk / key).exists())
+            self.assertIn(b"light_test=on", ctl("ui-state").stdout.splitlines())
+            (f.root / "proc/uptime").write_text("134.00 200.00")
+            self.assertEqual(ctl("light-test", "on").returncode, 0)
+            self.assertEqual((f.live / key).read_text(), "123450")
+            self.assertEqual(ctl("light-test", "off").returncode, 0)
+            self.assertEqual((f.live / key).read_text(), "")
+            self.assertNotIn(b"light_test=on", ctl("ui-state").stdout.splitlines())
+            self.assertEqual((f.conf / "settings.conf").read_bytes(), saved)
+            for stop in ("defaults", "dev-off"):
+                self.assertEqual(ctl("light-test", "on").returncode, 0)
+                self.assertEqual((f.live / key).read_text(), "134000")
+                self.assertEqual(ctl(stop).returncode, 0)
+                self.assertEqual((f.live / key).read_text(), "")
+            self.assertNotEqual(ctl("light-test", "on").returncode, 0)
 
     def test_theme_precommit_restores_independent_flags(self):
         for native in (False, True):
@@ -1575,7 +1724,7 @@ class DCoreParity(unittest.TestCase):
             self.assertTrue(list(run.glob("*.done")))
             self.assertIn(b"stop done 0 ", (run / "job.state").read_bytes())
 
-    def test_collect_trace_repeated_worker_and_corrupted_usb(self):
+    def test_collect_trace_repeated_worker_and_commit_receipt_failure(self):
         h = storage.StorageExportTest("test_recording_off_export_repeat_and_partial_segment")
         h.binary = self.arm[1]
         self.addCleanup(h.doCleanups)
@@ -1624,19 +1773,14 @@ class DCoreParity(unittest.TestCase):
         report = (first / "REPORT.txt").read_text()
         trace = (first / "collect-trace.txt").read_text()
         self.assertIn("RESULT=OK\n", report)
-        self.assertIn("reverify=cold", report)
+        self.assertIn("verification_scope=prepared_members\n", report)
+        self.assertNotIn("reverify=", report)
         self.assertIn("USB_MOUNT fstype=texfat mount_opts=rw\n", report)
-        self.assertIn("USB_BLOCK_IO ios_r=2 ios_w=5 sectors_w=8 io_ticks_ms=7 wait_ms=19 speed_mbps=480", report)
-        phases = next(line.split()[1:] for line in report.splitlines() if line.startswith("COLLECT_PHASE_MS "))
-        measured = {key: int(ms) for key, ms in (field.split("=") for field in phases)}
-        self.assertTrue({"gate_drain", "stage_own", "read_sanitize", "usb_open_create", "usb_write_flush",
-                         "sysinfo", "syncfs", "fsync_fadvise", "cold_verify", "report_tail"} <= measured.keys())
-        self.assertTrue(all(ms >= 0 for ms in measured.values()))
-        member = next(line for line in trace.splitlines() if "rel=spool/c000001/aa.log " in line)
+        member = next(line for line in trace.splitlines() if "rel=spool/c000001/aa.log " in (line + " "))
         fields = dict(field.split("=", 1) for field in member.split() if "=" in field)
         self.assertEqual(int(fields["in_b"]), len(b"saved fixture\n"))
-        self.assertEqual(int(fields["out_b"]), (first / "spool/c000001/aa.log").stat().st_size)
-        for key in ("read_ms", "sanitize_ms", "create_ms", "write_ms", "flush_ms", "total_ms"):
+        self.assertEqual(int(fields["out_b"]), len((first / "spool/c000001/aa.log").read_bytes()))
+        for key in ("read_ms", "sanitize_ms", "total_ms"):
             self.assertGreaterEqual(int(fields[key]), 0)
         for label, rc in (("netcfg", 23), ("date", 0), ("lp_status", 0),
                           ("integrity_md5", 0), ("df_data", 0), ("nemesis_ver", 0)):
@@ -1647,34 +1791,53 @@ class DCoreParity(unittest.TestCase):
         saved = h.run / "last-collect-trace.txt"
         internal = saved.read_text()
         self.assertTrue(internal.startswith(trace))
+        self.assertIn("USB_BLOCK_IO ios_r=2 ios_w=5 sectors_w=8 io_ticks_ms=7 wait_ms=19 speed_mbps=480",
+                      internal + report)
         self.assertEqual(stat.S_IMODE(saved.stat().st_mode), 0o600)
+        archive = h.archive_path(1).read_bytes()
+        byte_count = len(archive)
+        digest = hashlib.sha256(archive).hexdigest()
+        archive_row = f"ARCHIVE bytes={byte_count} sha256={digest} reverify=cold name=DANPUNG-LOG-1.zip"
+        self.assertIn(archive_row, internal.splitlines())
+        state = (h.run / "job.state").read_text().splitlines()
+        self.assertIn(archive_row, state)
+        ui_ready = next(line for line in internal.splitlines() if line.startswith("STEP name=ui-ready "))
+        self.assertIn(ui_ready, state)
+        for step in ("tap", "barrier", "seal", "prepare", "first-create", "write", "fsync", "readback",
+                     "rename", "parent-barrier", "ui-ready"):
+            self.assertRegex(internal, rf"(?m)^STEP name={step} wall_ms=[0-9]+ since_tap_ms=[0-9]+$")
+        for step in ("first-create", "write", "fsync", "readback", "rename", "parent-barrier", "ui-ready"):
+            self.assertNotIn(f"STEP name={step} ", trace)
+        self.assertNotIn(digest, trace + report)
+        self.assertTrue((h.run / "last-collect-commit.txt").is_file())
         self.assertFalse(source.exists())
         second = h.collect(2)
         sysinfo = (second / "sysinfo.txt").read_text().splitlines()
-        for prefix, label in (("TAIL ", "tail"), ("WORKER ", "worker")):
-            row = next(r for r in internal.splitlines() if r.startswith(prefix))
-            self.assertIn(f"last_collect_{label}=" + row[len(prefix):], sysinfo)
+        worker = next(r.removeprefix("WORKER ") for r in internal.splitlines() if r.startswith("WORKER "))
+        self.assertIn(f"last_collect_worker={worker}", sysinfo)
         self.assertRegex(internal, r"(?m)^WORKER worker_done=1 elapsed_ms=[0-9]+ rc=0$")
         self.assertFalse(list(h.run.glob("last-collect-trace.txt.tmp.*")))
 
-        # Pause in sysinfo after USB close and before read-back, then flip a byte.
+        # The USB name is published, but a blocked durable internal receipt prevents all reclaim.
         spool.mkdir(parents=True, exist_ok=True)
         source.write_bytes(b"saved fixture\n")
-        started, release = h.hold_sysinfo()
-        self.assertEqual(h.action("collect").returncode, 0)
-        h.wait_for(started.exists)
-        third = h.usb / "DANPUNG-LOG-3"
-        copied = third / "spool/c000001/aa.log"
-        data = copied.read_bytes()
-        copied.write_bytes(bytes([data[0] ^ 1]) + data[1:])
-        release.touch()
-        h.wait_for(lambda: " done " in (h.run / "job.state").read_text())
-        self.assertIn(" done 1 ", (h.run / "job.state").read_text())
-        self.assertIn("RESULT=FAILED\n", (third / "REPORT.txt").read_text())
+        receipt = h.run / "last-collect-commit.txt"
+        receipt.unlink()
+        receipt.mkdir()
+        third = h.collect(3)
+        self.assertEqual((third / "spool/c000001/aa.log").read_bytes(), b"saved fixture\n")
+        third_report = (third / "REPORT.txt").read_text().splitlines()
+        for field in ("RESULT=OK", "report_version=2", "verification_scope=prepared_members"):
+            self.assertIn(field, third_report)
+        member_report = next(row for row in report.splitlines() if row.startswith("MEMBER rel=spool/c000001/aa.log "))
+        self.assertIn(member_report, third_report)
+        self.assertFalse(any(row.startswith(("ARCHIVE ", "RECLAIM ")) for row in third_report))
+        self.assertTrue(receipt.is_dir())
         self.assertEqual(source.read_bytes(), b"saved fixture\n")
-        self.assertRegex(saved.read_text(), r"(?m)^WORKER worker_done=1 elapsed_ms=[0-9]+ rc=1$")
+        self.assertIn("RECLAIM deleted=0 pending=1", saved.read_text())
+        receipt.rmdir()
 
-        # A directory at the internal trace path prevents atomic replacement.
+        # The diagnostic trace and the durable commit receipt have independent roles.
         saved.unlink()
         saved.mkdir()
         fourth = h.collect(4)

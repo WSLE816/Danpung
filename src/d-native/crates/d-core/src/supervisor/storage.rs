@@ -3,9 +3,36 @@ use super::{atomic, read, regular, remove_file, Runtime};
 use crate::ctl::up_raw;
 use std::{
     fs, io,
+    os::unix::fs::DirBuilderExt,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+pub(super) fn seal_faults(rt: &Runtime, segment: &str) -> io::Result<()> {
+    let source = rt.root.join("faults");
+    match fs::symlink_metadata(&source) {
+        Ok(m) if m.is_dir() => (),
+        Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    if fs::read_dir(&source)?.next().transpose()?.is_none() {
+        return Ok(());
+    }
+    let number = segment.strip_prefix('s').ok_or(io::ErrorKind::InvalidData)?;
+    let spool = rt.root.join("spool");
+    if !fs::symlink_metadata(&spool)?.is_dir() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let closed = spool.join(format!("c{number}-9999"));
+    // The collect job holds the lifecycle lock and its spool pin.
+    if !matches!(fs::symlink_metadata(&closed), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(&source, closed)?;
+    fs::DirBuilder::new().mode(0o700).create(source)
+}
 
 fn dirs(dir: &Path) -> Vec<PathBuf> {
     if dir.is_symlink() {
@@ -132,6 +159,24 @@ fn prune_shadow(rt: &Runtime) -> io::Result<()> {
     Ok(())
 }
 pub(super) fn prune(rt: &Runtime, active: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let pin = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(crate::ctl::NOFOLLOW | 0x800)
+        .open(rt.run.join("collect.pin"))?;
+    if !pin.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if unsafe { super::flock(pin.as_raw_fd(), 2 | 4) } < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::WouldBlock { Ok(()) } else { Err(error) };
+    }
+    if rt.collecting() {
+        return Ok(());
+    }
     prune_shadow(rt)?;
     let mut total = 1088;
     for spool in dirs(&rt.root.join("spool")) {
@@ -219,7 +264,7 @@ pub(super) fn prune(rt: &Runtime, active: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-pub(super) fn free_mib() -> i64 {
+pub(crate) fn free_mib() -> i64 {
     let Ok(out) = Command::new(crate::path("/system/bin/df"))
         .arg("/data")
         .stdin(Stdio::null())

@@ -8,13 +8,17 @@ use std::{
 };
 
 pub(super) fn space(rt: &Runtime, active: &Path) -> io::Result<bool> {
-    if !rt.collecting() {
-        storage::prune(rt, active)?;
+    let mut free = storage::free_mib();
+    if (0..64).contains(&free) {
+        crate::logd::revoke_detail_cache(&rt.root);
+        free = storage::free_mib();
     }
-    let free = storage::free_mib();
     if (0..64).contains(&free) {
         storage::mark(rt, "low_space", &format!("free_mib={free}"))?;
         return Ok(false);
+    }
+    if !rt.collecting() {
+        storage::prune(rt, active)?;
     }
     Ok(true)
 }

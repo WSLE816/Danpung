@@ -6,9 +6,9 @@
 use super::{cf::Cf, core, sys, CoreCtx, Spin, KEYS};
 use crate::{
     admit::{presession_identity, Admit, Hook, Stage},
-    appearance::{Appearance, CarNightTracker, Published, WireSource},
+    appearance::{Appearance, BenchState, CarNightTracker, Published, WireSource},
     display,
-    policy::{Mode, Policy, SessionLatch, ORDER_SETUP_FIRST},
+    policy::{DiagProfile, Mode, Policy, SessionLatch, ORDER_SETUP_FIRST},
     policy_mailbox::{session_policy, ReadError},
 };
 use core::{
@@ -76,17 +76,28 @@ const JOB_DROPS: u8 = 3;
 
 struct Table {
     slots: [Session; SLOTS],
+    bench: BenchState,
     next: usize,
     serial: u32,
 }
 static SESSIONS: Spin<Table> = Spin::new(Table {
     slots: [EMPTY, EMPTY],
+    bench: BenchState::Unseen,
     next: 0,
     serial: 0,
 });
 static GENERATION: AtomicU32 = AtomicU32::new(0);
 
 impl Table {
+    fn policy_snapshot(&mut self) -> Result<Policy, ReadError> {
+        // Read inside SESSIONS so a delayed callback cannot re-observe a pre-release snapshot.
+        let latest = snapshot();
+        if let Ok(policy) = latest {
+            self.bench.observe(&policy);
+        }
+        latest
+    }
+
     fn find(&mut self, key: usize) -> Option<&mut Session> {
         self.slots.iter_mut().find(|s| key != 0 && s.key == key)
     }
@@ -114,11 +125,19 @@ impl Table {
 
 impl Session {
     fn reset(&mut self, key: usize) -> [usize; 2] {
-        if self.generation != 0 { KEYS.clear_session(self.generation); }
+        if self.generation != 0 {
+            KEYS.clear_session(self.generation);
+            // 끝난 세션의 센터 DDP 목표·프로필과 7135 재시도를 즉시 취소한다. 세대 번호는 게시소에 남아 이 세션의
+            // 늦은 게시를 막고, 새 세대만 다시 게시한다.
+            crate::ddp::BOARD.publish(self.generation, None, None);
+        }
         let refs = [self.held, self.main_uuid];
         let appearance = self.appearance.next_session();
+        // DCP2 벤치 오버라이드가 켜져 있던 사실은 다음 세션에도 넘겨, 해제 직후 처음 읽는 벤치 행을 격리한다.
+        let wire_source = self.wire_source.next_session();
         *self = EMPTY;
         self.appearance = appearance;
+        self.wire_source = wire_source;
         self.key = key;
         if key != 0 {
             self.generation = GENERATION.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -139,17 +158,50 @@ unsafe fn release_refs(refs: [usize; 2]) {
     for r in refs { release_held(r); }
 }
 
-fn update_appearance(s: &mut Session) -> (i8, u8) {
-    s.car_night.on_policy(s.policy);
-    let (night, setting) = s.policy.map_or((-1, 1), |p| {
-        s.wire_source.resolve(&p, s.car_night.current(), s.published)
+/// 한 해석기가 `/info`(root nightMode·displays), 네 대상 티켓, 센터 DDP 목표를 함께 정한다.
+fn update_appearance(s: &mut Session, bench_released: bool) -> (i8, u8) {
+    let display = s.policy.map(|p| s.latch.display_policy(p));
+    s.car_night.on_policy(display);
+    let (night, setting) = display.map_or((-1, 1), |p| {
+        s.wire_source.resolve_with_bench_release(&p, s.car_night.current(), s.published, bench_released)
     });
-    s.appearance.configure_policy(s.policy.as_ref(), s.latch.mode(), s.wireless, night, setting);
+    let mode = s.latch.mode();
+    s.appearance.configure_policy_targets(
+        display.as_ref(),
+        mode,
+        s.wireless,
+        night,
+        setting,
+        s.latch.center_map_setting(),
+    );
+    // 7135 연결은 DCP2 최신값이 아니라 이 세션이 입구에서 고정한 프로필을 따른다. 프로필과 센터 목표는 같은
+    // 세대로 한 번에 게시한다.
+    crate::ddp::BOARD.publish(
+        s.generation,
+        (mode == Mode::S2 && s.wireless).then(|| s.latch.diag_profile().code()),
+        crate::ddp::decide(mode, s.latch.accepts_port(7135), s.wireless, night, s.latch.diag_profile()),
+    );
     (night, setting)
 }
 
+/// DiPO가 새 DCP2를 게시했다(강제 라이트·다크 등): S2 세션의 외관을 즉시 다시 해석해 센터 DDP 목표를 갱신한다.
+/// 메모리 상태만 바꾸며(CF·시스템 호출 없음) 티켓 송신 예약은 RECORD 타이머가 그대로 맡는다.
+pub(super) fn policy_published() {
+    let published = cached_appearance(false);
+    SESSIONS.with(|t| {
+        let latest = t.policy_snapshot();
+        let bench_released = t.bench.released();
+        for s in t.slots.iter_mut().filter(|s| s.key != 0 && s.latch.mode() == Mode::S2) {
+            s.policy = session_policy(latest, s.policy);
+            s.latch.restrict(s.policy.as_ref());
+            s.published = published;
+            update_appearance(s, bench_released);
+        }
+    });
+}
+
 #[allow(clippy::let_and_return)]
-unsafe fn session_wireless(key: usize) -> bool {
+pub(super) unsafe fn session_wireless(key: usize) -> bool {
     let wireless = ptr::read_unaligned(key.wrapping_add(0x3e4) as *const usize) != 0;
     wireless
 }
@@ -164,6 +216,12 @@ fn read_appearance(dir: &[u8]) -> Option<Published> {
 // 0은 아직 읽기 전, 1은 유효한 행이 없음, 2 이상은 (주야간, 설정) 한 쌍이다.
 static APPEARANCE: AtomicU32 = AtomicU32::new(0);
 static READING: AtomicBool = AtomicBool::new(false);
+
+/// A stopped link worker no longer polls the published row. A later /info must
+/// warm it again so changes between two connections are observed at startup.
+pub(super) fn cool_appearance() {
+    APPEARANCE.store(0, Ordering::Release);
+}
 
 pub(super) fn refresh_appearance() {
     if READING.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() { return; }
@@ -276,7 +334,15 @@ unsafe fn merge(c: &CoreCtx, dst: Cf, patch: Cf) -> bool {
 }
 
 /// 실패하면 그 단계(`danpung-cpc.admit` publish_stage)를 돌려준다.
-unsafe fn publish_info(c: &CoreCtx, info: Cf, mode: Mode, policy: &Policy, features: u8, published: Option<(i8, u8)>) -> Result<(), Stage> {
+unsafe fn publish_info(
+    c: &CoreCtx,
+    info: Cf,
+    mode: Mode,
+    policy: &Policy,
+    features: u8,
+    published: Option<(i8, u8)>,
+    profile: DiagProfile,
+) -> Result<(), Stage> {
     let api = &c.api;
     let Some((w, h)) = pixels(c, info) else { return Err(Stage::Pixels) };
     let catalog = if mode == Mode::S2 { Catalog::Ultra } else { Catalog::Standard };
@@ -304,13 +370,14 @@ unsafe fn publish_info(c: &CoreCtx, info: Cf, mode: Mode, policy: &Policy, featu
         width: w.max(i32::from(policy.screen_width_px)),
         height: h,
     };
-    let overlay = display::overlay_with_appearance(
+    let overlay = display::overlay_with_profile(
         mode,
         policy,
         core::slice::from_raw_parts(stock, len as usize),
         maximum,
         features,
         published,
+        profile,
     );
     sys::free(stock.cast());
     let Ok(Some(bytes)) = overlay else {
@@ -399,11 +466,12 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
     }
     let key = session as usize;
     let wireless = session_wireless(key);
-    let latest = snapshot();
     DISPATCH_CTX.with(|v| *v = c as *const CoreCtx as usize);
     let uuid = super::diag::main_uuid(c, info);
     let published = cached_appearance(true);
-    let (generation, policy, mode, features, caps, evicted, replaced, appearance, row) = SESSIONS.with(|t| {
+    let (generation, policy, mode, features, caps, evicted, replaced, appearance, row, profile) = SESSIONS.with(|t| {
+        let latest = t.policy_snapshot();
+        let bench_released = t.bench.released();
         let (s, evicted) = t.enter(key);
         let generation = s.generation;
         s.wireless = wireless;
@@ -419,12 +487,13 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
             None if latest != Err(ReadError::Busy) => s.latch.revoke_at_info(),
             None => {}
         }
-        let appearance = update_appearance(s);
+        let appearance = update_appearance(s, bench_released);
         s.uuid_loan = 0;
         let replaced = core::mem::replace(&mut s.main_uuid, uuid as usize);
         let row = Admit::new(Hook::Info, Some(&s.latch), &latest, policy.as_ref(), Some(wireless));
+        let policy = policy.map(|p| s.latch.display_policy(p));
         (generation, policy, s.latch.mode(), s.latch.features(), s.latch.caps(), evicted, replaced, appearance,
-         (row, u32::from(s.latch.order() != ORDER_SETUP_FIRST)))
+         (row, u32::from(s.latch.order() != ORDER_SETUP_FIRST)), s.latch.diag_profile())
     });
     let (row, info_first) = row;
     release_refs(evicted);
@@ -444,28 +513,31 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
                 s.published_center = false;
             }
         });
+        if matches!(profile, DiagProfile::SignalOnly | DiagProfile::CenterAppearance) {
+            p.car_night = appearance.0;
+        }
         if p.lightweight_s0_active(wireless) {
             match publish_lightweight_s0(c, info, &p, appearance) {
                 Ok(()) => {
                     super::diag::diplay(c, info, Mode::S0, &p);
-                    super::diag::log_info_appear_v2(c, info, generation, Mode::S0, stock, 1);
+                    super::diag::log_info_appear_v2(c, info, generation, Mode::S0, stock, 1, profile);
                     super::diag::admit(c, generation, &row.with_stage(Stage::Published));
                 }
                 Err(stage) => {
                     super::diag::diplay(c, info, Mode::S0, &p);
-                    super::diag::log_info_appear_v2(c, info, generation, Mode::S0, stock, 0);
+                    super::diag::log_info_appear_v2(c, info, generation, Mode::S0, stock, 0, profile);
                     super::diag::admit(c, generation, &row.with_stage(stage));
                 }
             }
         } else {
             super::diag::diplay(c, info, Mode::S0, &p);
-            super::diag::log_info_appear_v2(c, info, generation, Mode::S0, stock, 0);
+            super::diag::log_info_appear_v2(c, info, generation, Mode::S0, stock, 0, profile);
             super::diag::admit(c, generation, &row);
         }
         return;
     };
     p.caps_mask = caps;
-    match publish_info(c, info, mode, &p, features, Some(appearance)) {
+    match publish_info(c, info, mode, &p, features, Some(appearance), profile) {
         Ok(()) => {
             SESSIONS.with(|t| {
                 if let Some(s) = t.find(key) {
@@ -475,16 +547,17 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
             super::diag::info(c, info, mode, &p, info_first);
             super::diag::diplay(c, info, mode, &p);
             super::diag::log_info(c, appearance, stock);
-            super::diag::log_info_appear_v2(c, info, generation, mode, stock, 1);
+            super::diag::log_info_appear_v2(c, info, generation, mode, stock, 1, profile);
             super::diag::admit(c, generation, &row.with_stage(Stage::Published));
         }
         Err(stage) => {
             // 표시 병합을 할 수 없으면 이 세션은 순정(S0)으로 남는다.
             SESSIONS.with(|t| {
+                let bench_released = t.bench.released();
                 if let Some(s) = t.find(key) {
                     s.published_center = false;
                     s.latch.revoke();
-                    update_appearance(s);
+                    update_appearance(s, bench_released);
                 }
             });
             super::diag::diplay(c, info, Mode::S0, &p);
@@ -494,6 +567,21 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
 }
 
 // ------------------------------------------------------------------ SETUP
+unsafe fn feature_offer(c: &CoreCtx, request: *const c_void) -> Option<u8> {
+    let (api, k) = (&c.api, &c.keys);
+    let offered = (api.get)(request, k.features);
+    if api.is_array(offered) {
+        let mut bits = 0u8;
+        for i in 0..(api.array_count)(offered) {
+            let f = (api.array_at)(offered, i);
+            for (bit, name) in [(VSP, k.vsp), (ALT_SCREEN, k.alt_screen), (VIEW_AREAS, k.view_areas), (UI_SYNC, k.ui_sync)] {
+                if (api.equal)(f, name) != 0 { bits |= bit; }
+            }
+        }
+        Some(bits)
+    } else { None }
+}
+
 pub unsafe extern "C" fn setup(
     ctx: *const DCarPlayCtxV2,
     request: *const c_void,
@@ -503,25 +591,17 @@ pub unsafe extern "C" fn setup(
     if request.is_null() || reply.is_null() || session.is_null() {
         return;
     }
+    super::link::setup_reply(session as usize);
     let c = core(ctx);
     let (api, k) = (&c.api, &c.keys);
-    let offered = (api.get)(request, k.features);
-    let offer = if api.is_array(offered) {
-        let mut bits = 0u8;
-        for i in 0..(api.array_count)(offered) {
-            let f = (api.array_at)(offered, i);
-            for (bit, name) in [(VSP, k.vsp), (ALT_SCREEN, k.alt_screen), (VIEW_AREAS, k.view_areas), (UI_SYNC, k.ui_sync)] {
-                if (api.equal)(f, name) != 0 { bits |= bit; }
-            }
-        }
-        Some(bits)
-    } else { None };
+    let offer = feature_offer(c, request);
     let key = session as usize;
     let wireless = session_wireless(key);
-    let latest = snapshot();
     DISPATCH_CTX.with(|v| *v = c as *const CoreCtx as usize);
     let published = cached_appearance(true);
     let (generation, approved, mode, prev_mode, prior_approved, evicted, row) = SESSIONS.with(|t| {
+        let latest = t.policy_snapshot();
+        let bench_released = t.bench.released();
         let (s, evicted) = t.enter(key);
         let generation = s.generation;
         let prev_mode = s.latch.mode();
@@ -531,7 +611,7 @@ pub unsafe extern "C" fn setup(
         s.policy = session_policy(latest, s.policy);
         // 최신 정책을 래치 안에서 반영한다. /info보다 먼저 온 기능 SETUP은 여기서 입구 승인한다.
         let approved = s.latch.on_setup(s.policy.as_ref(), wireless, offer);
-        update_appearance(s);
+        update_appearance(s, bench_released);
         let row = Admit::new(Hook::Setup, Some(&s.latch), &latest, s.policy.as_ref(), Some(wireless));
         (generation, approved, s.latch.mode(), prev_mode, prior_approved, evicted, row)
     });
@@ -553,7 +633,8 @@ pub unsafe extern "C" fn setup(
     let features = api.new_array();
     if features.is_null() {
         SESSIONS.with(|t| {
-            if let Some(s) = t.find(key) { s.latch.revoke(); update_appearance(s); }
+            let bench_released = t.bench.released();
+            if let Some(s) = t.find(key) { s.latch.revoke(); update_appearance(s, bench_released); }
         });
         super::diag::setup(offer, None, Mode::S0);
         super::diag::admit(c, generation, &row.with_stage(Stage::ReplyAlloc));
@@ -707,15 +788,16 @@ pub unsafe extern "C" fn appearance_changed(ctx: *const DCarPlayCtxV2, session: 
     if !(night == 0 || night == 1) {
         return;
     }
-    let latest = snapshot();
     let (generation, sess, rc, mode, pol) = if session.is_null() {
         (0u32, 0u32, -6709i32, Mode::S0, 0u8)
     } else {
         SESSIONS.with(|t| {
+            let latest = t.policy_snapshot();
+            let bench_released = t.bench.released();
             if let Some(s) = t.find(session as usize) {
                 s.policy = session_policy(latest, s.policy);
                 s.car_night.on_night_callback(s.policy, night as i8);
-                update_appearance(s);
+                update_appearance(s, bench_released);
                 (
                     s.generation,
                     1u32,
@@ -788,9 +870,10 @@ unsafe extern "C" fn dispatch(context: *mut c_void) {
     }
     let c = &*(c_addr as *const CoreCtx);
     let id = context as u32;
-    let latest = snapshot();
     let published = cached_appearance(true);
     let found = SESSIONS.with(|t| {
+        let latest = t.policy_snapshot();
+        let bench_released = t.bench.released();
         let (slot, s) = t.slots.iter_mut().enumerate().find(|(_, s)| id != 0 && s.job == id && s.held != 0)?;
         s.job = 0;
         s.age = 0;
@@ -801,7 +884,7 @@ unsafe extern "C" fn dispatch(context: *mut c_void) {
             s.latch.restrict(s.policy.as_ref());
         }
         s.published = published;
-        update_appearance(s);
+        update_appearance(s, bench_released);
         let foreground = main_active(held);
         let tickets = s.appearance.dispatch(core::mem::take(&mut s.queued), foreground);
         let uses_center = s.published_center || s.latch.mode() == Mode::S2;
@@ -847,8 +930,9 @@ pub unsafe extern "C" fn appearance_tick(ctx: *const DCarPlayCtxV2, session: *co
     let key = session as usize;
     DISPATCH_CTX.with(|v| *v = c as *const CoreCtx as usize);
     let active = main_active(key);
-    let latest = snapshot();
     let (id, expired) = SESSIONS.with(|t| {
+        let latest = t.policy_snapshot();
+        let bench_released = t.bench.released();
         t.serial = t.serial.wrapping_add(1).max(1);
         let serial = t.serial;
         let Some(s) = t.find(key) else { return (None, 0) };
@@ -876,7 +960,7 @@ pub unsafe extern "C" fn appearance_tick(ctx: *const DCarPlayCtxV2, session: *co
             return (None, 0);
         }
         s.published = cached_appearance(false);
-        update_appearance(s);
+        update_appearance(s, bench_released);
         let tickets = s.appearance.tick(active);
         if tickets.iter().all(|t| *t == 0) {
             return (None, 0);
@@ -936,7 +1020,7 @@ fn complete_token(c: &CoreCtx, token: u32, status: i32, http: u32) {
     });
     if let Some((generation, why, status)) = logged {
         unsafe {
-            super::diag::log_appear_v2(c, generation, why, ticket, status);
+            super::diag::log_appear_v2(c, generation, why, ticket, status, http);
         }
     }
 }

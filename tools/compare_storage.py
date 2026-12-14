@@ -1,5 +1,6 @@
 """두 USB 저장본에서 내부 파티션과 파일의 실제 할당량 변화를 비교한다."""
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import heapq
 from pathlib import Path
@@ -7,6 +8,7 @@ import re
 import sqlite3
 import sys
 import tempfile
+import zipfile
 
 
 @dataclass
@@ -34,13 +36,30 @@ def safe_path(value):
     return value
 
 
+@contextmanager
 def source_path(path):
     if path.is_dir():
         for name in ("storage-tree.tsv", "storage-tree.tsv.partial"):
             if (path / name).is_file():
-                return path / name
+                with (path / name).open("rb") as stream:
+                    yield stream, name.endswith(".partial")
+                return
         raise ValueError(f"{path.name}에 저장공간 스냅숏이 없습니다.")
-    return path
+    if path.suffix.casefold() == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            members = [info for info in archive.infolist()
+                       if info.filename.casefold() == "storage-tree.tsv"]
+            if not members or (len(members) == 1 and members[0].filename != "storage-tree.tsv"):
+                raise ValueError(f"{path.name}에 저장공간 스냅숏이 없습니다.")
+            if len(members) != 1:
+                raise ValueError(f"{path.name}에 저장공간 스냅숏이 중복됩니다.")
+            if members[0].flag_bits & 1:
+                raise ValueError(f"{path.name}의 저장공간 스냅숏이 암호화되어 있습니다.")
+            with archive.open(members[0]) as stream:
+                yield stream, False
+        return
+    with path.open("rb") as stream:
+        yield stream, path.name.endswith(".partial")
 
 
 def view_root(snapshot, vol, path):
@@ -58,8 +77,7 @@ def load_snapshot(db, side, source):
     snapshot = Snapshot()
     finished = False
     mounts = set()
-    file = source_path(source)
-    with file.open("rb") as stream:
+    with source_path(source) as (stream, partial):
         for lineno, raw in enumerate(stream, start=1):
             if not raw.endswith(b"\n") and not finished:
                 break  # USB가 분리되는 시점의 마지막 행은 일부만 기록됐을 수 있다.
@@ -114,7 +132,7 @@ def load_snapshot(db, side, source):
                 raise ValueError(f"{source.name} {lineno}행 — {exc}") from exc
     if not snapshot.key_id:
         raise ValueError(f"{source.name}에서 스냅숏 헤더를 읽지 못했습니다.")
-    if file.name.endswith(".partial"):
+    if partial:
         snapshot.state = "interrupted"
     return snapshot
 
@@ -295,8 +313,8 @@ def compare(db, before, after, limit, emit=print):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("before", type=Path, help="설치 전 DANPUNG-LOG 폴더 또는 storage-tree.tsv")
-    cli.add_argument("after", type=Path, nargs="?", help="설치 후 폴더 또는 TSV. 생략하면 이전 저장본의 전체 트리를 출력")
+    cli.add_argument("before", type=Path, help="설치 전 DANPUNG-LOG 폴더, ZIP 또는 storage-tree.tsv")
+    cli.add_argument("after", type=Path, nargs="?", help="설치 후 폴더, ZIP 또는 TSV. 생략하면 이전 저장본의 전체 트리를 출력")
     cli.add_argument("--top", type=int, default=12, help="파티션별 표시할 폴더와 파일 수 (기본 12)")
     args = cli.parse_args()
     if args.top < 1:
@@ -321,5 +339,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, sqlite3.Error) as exc:
+    except (OSError, ValueError, sqlite3.Error, zipfile.BadZipFile, NotImplementedError) as exc:
         sys.exit(f"저장공간 비교 중단 — {exc}")

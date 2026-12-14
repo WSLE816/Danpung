@@ -515,6 +515,7 @@ def build(
     expected_patch_tools=None,
     d_native_dir: Path | None = None,
     linux_verify: bool = False,
+    verification_only: bool = False,
 ):
     if mode not in ('universal', 'fast', 'both'):
         raise ValueError(f'지원하지 않는 패키징 모드: {mode!r}')
@@ -585,7 +586,6 @@ def build(
             approved, = (r for r in profile040['patches'] if r['index'] == 3)
             if core['stock_md5'] != approved['stock_md5']:
                 raise ValueError("NEEV V039/V040 Core 순정 지문 불일치")
-            core.update({key: approved[key] for key in ('out_md5', 'output_sha256')})
     else:
         is_reference = resolved_profile == REFERENCE and fmt.sha256(profile_path.read_bytes()) == (
             ROOT / 'packaging/reference.sha256').read_text().strip()
@@ -753,6 +753,12 @@ def build(
             profile if pid == profile['id'] else read_json(ROOT / 'profiles' / pid / 'profile.json')
             for pid in sorted(fmt.MULTI_VEHICLE_PROFILE_IDS)
         ]
+    if unified and linux_verify and (is_fast_test or verification_only):
+        # checked_rows verified the primary input and ARM output. Only select the same
+        # reviewed pair for the other registered profiles, without replacing caller data.
+        if stock_root is None or fmt.verification_profile(profile, linux_verify=True, strict=False) != profile:
+            raise ValueError("시험용 CarPlay Core는 순정 입력과 검증된 프로필이 필요합니다.")
+        profiles = [fmt.verification_profile(p, linux_verify=True, strict=False) for p in profiles]
     if unified:
         for index, (name, feature) in fmt.NATIVE_TARGETS.items():
             by_stock = {}
@@ -779,7 +785,8 @@ def build(
                 stock040=stock040 if is_fast_test else None,
                 ax1_stock=stock_ax1, ax1040_stock=stock_ax1040,
             )
-            for k, v in fast_lpd_members.items():
+            # The logical digest in each stamped row remains the original LPD1 digest.
+            for k, v in fmt.share_fast_deltas(fast_lpd_members).items():
                 if k in members:
                     raise ValueError(f'중복 Fast 델타 파일 {k}')
                 members[k] = v
@@ -836,7 +843,7 @@ def build(
             else:
                 os_ids = list(fmt.UNIVERSAL_SELECTORS)
                 models_str = fmt.UNIVERSAL_MODELS
-                desc = '현대 아이오닉 5·아이오닉 6·캐스퍼·투싼 하이브리드 및 국내형 Gen5W V039 이상용 무선 Android Auto·CarPlay, 계기판 길안내와 공조 연동(Universal). NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
+                desc = '현대 아이오닉 5·아이오닉 6·캐스퍼·투싼 하이브리드 및 국내형 Gen5W V039·V040용 무선 Android Auto·CarPlay, 계기판 길안내와 공조 연동(Universal). NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
         else:
             os_ids = list(profile['selectors'])
             models_str = profile['model']
@@ -1070,6 +1077,7 @@ def main():
             expected_patch_tools=args.expect_same_patch_tools,
             d_native_dir=args.d_native_dir,
             linux_verify=args.linux_verify,
+            verification_only=args.verification_only,
         )
     if args.output.exists():
         raise ValueError('새 결과 디렉터리를 지정하세요.')

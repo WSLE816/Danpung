@@ -224,7 +224,7 @@ class NeevFastTest(unittest.TestCase):
     def test_release_requires_ledger_and_test_cli_names(self):
         name = f"Danpung_{fmt.VERSION}_NEEV_Fast_Install.zip"
         with patch.dict(os.environ, {"DANPUNG_CP_HISTORY_LEDGER": ""}), \
-             patch.object(package_usb, "build", side_effect=lambda *a, **kw: {name: b"fixture"}):
+             patch.object(package_usb, "build", return_value={name: b"fixture"}) as assemble:
             output = self.work / "usb"
             argv = ["package_usb.py", "--output", str(output)]
             with patch.object(sys, "argv", argv), self.assertRaisesRegex(ValueError, "--cp-history-ledger"):
@@ -236,6 +236,7 @@ class NeevFastTest(unittest.TestCase):
                         "--output", str(output)]
                 with patch.object(sys, "argv", argv + (["--verification-only"] if verification else [])):
                     package_usb.main()
+                self.assertIs(assemble.call_args.kwargs["verification_only"], verification)
                 expected = name.replace("_Install", "_Verification") if verification else name
                 self.assertEqual({p.name for p in output.iterdir()}, {expected, "SHA256SUMS"})
 
@@ -316,7 +317,7 @@ class NeevAx1FastTest(unittest.TestCase):
                 )
 
         name = f"Danpung_{fmt.VERSION}_NEEV_AX1_Fast_Install.zip"
-        self.assertEqual(name, "Danpung_0.9.7-r6_NEEV_AX1_Fast_Install.zip")
+        self.assertEqual(name, "Danpung_0.9.8-r11_NEEV_AX1_Fast_Install.zip")
         self.assertEqual(set(files), {name})
         outer = fmt.read_zip(files[name])
         self.assertEqual(set(outer), fmt.OUTER_INSTALL_MEMBERS)
@@ -324,8 +325,8 @@ class NeevAx1FastTest(unittest.TestCase):
         receipt = json.loads(outer["BUILD_RECEIPT.json"])
         self.assertIs(receipt["test_build"], True)
         self.assertEqual(receipt["build_tier"], "fast-test")
-        self.assertEqual(receipt["version"], "0.9.7-r6")
-        self.assertEqual(receipt["wave"], "0.9.7-r6")
+        self.assertEqual(receipt["version"], "0.9.8-r11")
+        self.assertEqual(receipt["wave"], "0.9.8-r11")
         self.assertEqual(receipt["vehicles"], ["neev", "ax1"])
         self.assertEqual(receipt["fast_delta_count"], 28)
         self.assertEqual(receipt["outer_sources"], 0)
@@ -479,6 +480,72 @@ class NeevAx1FastTest(unittest.TestCase):
 
 
 class Neev040FastTest(unittest.TestCase):
+    def test_new_port_discards_outputs_for_different_stock(self):
+        from types import SimpleNamespace
+        from vehicle_port import create
+
+        reference = REFERENCE.read_bytes()
+        stock = self.work / "other-stock"
+        for name in json.loads(reference)["stock"]:
+            path = stock / name.replace("onebin/neev_kr/", "onebin/other_kr/")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"distinct synthetic input")
+        new = SimpleNamespace(stock=stock, output=self.work / "draft", id="other/model/kor/fixture",
+                              model="other_kr", name="Draft", product="OTHER.KOR.0000.V040.001.261103",
+                              target="OTHER.KOR.S5W_M.V040.001.261103")
+        create(new)
+        profile = json.loads((new.output / "profile.json").read_bytes())
+        self.assertFalse(profile["reference"])
+        self.assertEqual(profile["selectors"], [new.product, new.target])
+        native = [row for row in profile["patches"] if row["kind"] == "so"]
+        self.assertEqual(len(native), 5)
+        for row in native:
+            self.assertIsNone(row["out_md5"])
+            self.assertNotIn("output_sha256", row)
+        self.assertEqual(REFERENCE.read_bytes(), reference)
+
+    def test_core_pin_requires_approved_trial_inputs_and_runtime_verification(self):
+        from copy import deepcopy
+
+        trial = ("a6da4c45aa6f581b06ab00c54b9ec611",
+                 "04e652dee7c2343e495fe7fccc3f59a1c57e715f544c6e93df997955ca2b6c6b")
+        options = dict(linux_verify=True, strict=False)
+        for profile_id in fmt.OFFICIAL_PROFILES.values():
+            raw = (ROOT / "profiles" / profile_id / "profile.json").read_bytes()
+            profile = json.loads(raw)
+            with self.subTest(profile=profile_id):
+                original = deepcopy(profile)
+                expected = deepcopy(profile)
+                row, = (r for r in expected["patches"] if r["index"] == 3)
+                self.assertIn((row["out_md5"], row["output_sha256"]), (trial, (
+                    "f9b625795eda7b1ea7e646553e97a350",
+                    "b15aa280387f2a050fd7febf60ba17d575f3c05806d7182770bb9b9a5be1eece")))
+                row["out_md5"], row["output_sha256"] = trial
+                self.assertEqual(fmt.native_output_reference(profile), expected)
+                current = fmt.verification_profile(profile, **options)
+                self.assertEqual(current, expected)
+                self.assertEqual(fmt.verification_profile(current, **options), expected)
+                self.assertEqual(profile, original)
+                self.assertEqual(json.loads(raw), original)
+                for flag, value in options.items():
+                    self.assertEqual(fmt.verification_profile(profile, **{**options, flag: not value}), original)
+                for attr in ("VERSION", "PACKAGE_VERSION"):
+                    with patch.object(fmt, attr, "other"):
+                        self.assertEqual(fmt.verification_profile(profile, **options), original)
+                foreign = dict(profile, id="other")
+                self.assertEqual(fmt.verification_profile(foreign, **options), foreign)
+                self.assertEqual(fmt.native_output_reference(foreign), foreign)
+                for table, key in (("stock", "sha256"), ("stock", "md5"), ("stock", "size"),
+                                   ("row", "stock_md5"), ("row", "out_md5"), ("row", "output_sha256"),
+                                   ("row", "native_recipe"), ("row", "target"), ("row", "stock_rel"),
+                                   ("profile", "model")):
+                    changed = deepcopy(profile)
+                    core, = (r for r in changed["patches"] if r["index"] == 3)
+                    obj = {"profile": changed, "row": core, "stock": changed["stock"][row["stock_rel"]]}[table]
+                    obj[key] = "altered"
+                    with self.subTest(table=table, key=key), self.assertRaises(ValueError):
+                        fmt.verification_profile(changed, **options)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -519,7 +586,7 @@ class Neev040FastTest(unittest.TestCase):
             )
 
         name = f"Danpung_{fmt.VERSION}_NEEV_V040_Fast_Install.zip"
-        self.assertEqual(name, "Danpung_0.9.7-r6_NEEV_V040_Fast_Install.zip")
+        self.assertEqual(name, "Danpung_0.9.8-r11_NEEV_V040_Fast_Install.zip")
         self.assertEqual(set(files), {name})
         self.assertNotIn(fmt.SAFEMODE_NAME, files)
         outer = fmt.read_zip(files[name])

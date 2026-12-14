@@ -1,6 +1,7 @@
 package kr.danpung;
 
 import android.os.SystemClock;
+import kr.danpung.dnative.DCarPlayBridge;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -486,6 +487,9 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
 
 
     private static final class State {
+        // 타입은 private으로 유지하고 Java 7 대상 빌드의 생성자 접근용 합성 클래스를 피한다.
+        State() { }
+
         static final long CLEAR_RETRY_MIN_MS = 250L;
         final Object scope=guidanceScope;
         boolean clearPending, mainGiveUp;
@@ -505,6 +509,8 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
     }
 
     private static final class Facts {
+        Facts() { }
+
         Object maneuver;
         int component, index, type, driving, junction, routeState, angle, presence;
     }
@@ -1230,9 +1236,18 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
             }
             if(!mayExpire(value,s,guard))return true;
             if (s.main) {
-                cluster.getClass().getMethod("updateTBTInfo", Integer.TYPE, Integer.TYPE, Float.TYPE,
-                        Float.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE)
-                        .invoke(cluster, 0,0,0f,0f,-1,0,0,0,-1);
+                int status = DCarPlayBridge.clearTbt(cluster);
+                if (status < 0) {
+                    s.main = false;
+                    s.mainGiveUp = true;
+                    s.reusable = false;
+                    return true;
+                }
+                if (status > 0) {
+                    Method call = DanpungStandard.localClearTarget(cluster);
+                    if (!mayExpire(value, s, guard)) return true;
+                    DanpungStandard.clearLocally(call, cluster);
+                }
                 if(!mayExpire(value,s,guard))return true;
                 s.main = false;
             }
@@ -1458,24 +1473,37 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
             Object cluster = verifiedOwnedCluster(value);
             if (cluster == null) return;
             try {
-                Method call = cluster.getClass().getMethod("updateTBTInfo", Integer.TYPE, Integer.TYPE,
-                        Float.TYPE, Float.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE);
                 if (!DanpungMainOwner.canClear(DanpungMainOwner.CP) || !laneClearAllowed(value)) {
                     retire(value);
                     return;
                 }
                 if (!retryGuardAllows()) return;
-                call.invoke(cluster, Integer.valueOf(0), Integer.valueOf(0), Float.valueOf(0), Float.valueOf(0),
-                        Integer.valueOf(-1), Integer.valueOf(0), Integer.valueOf(0), Integer.valueOf(0), Integer.valueOf(-1));
+                int status = DCarPlayBridge.clearTbt(cluster);
+                if (status > 0) {
+                    Method call = DanpungStandard.localClearTarget(cluster);
+                    if (current != clearing || !retryGuardAllows()) return;
+                    if (!DanpungMainOwner.canClear(DanpungMainOwner.CP) || !laneClearAllowed(value)) {
+                        retire(value);
+                        return;
+                    }
+                    DanpungStandard.clearLocally(call, cluster);
+                }
+                if (status < 0) {
+                    // A timed-out clear may already have run. Do not put it on the local retry path.
+                    clearing.main = false;
+                    clearing.mainGiveUp = true;
+                }
                 if (current != clearing || !retryGuardAllows()) return;
                 if (!DanpungMainOwner.canClear(DanpungMainOwner.CP)) {
                     retire(value);
                     return;
                 }
-                DanpungStandard.tbtCp(0, 0, 0f, 0f, -1, 0, 0, 0, -1);
-                DanpungStandard.releaseHold();
-                current.main = false;
-                current.lastMainFailMs = Long.MIN_VALUE;
+                if (status >= 0) {
+                    DanpungStandard.tbtCp(0, 0, 0f, 0f, -1, 0, 0, 0, -1);
+                    DanpungStandard.releaseHold();
+                    current.main = false;
+                    current.lastMainFailMs = Long.MIN_VALUE;
+                }
             } catch (Throwable ignored) {
                 DanpungCpInput.stop(7, 2);
                 current.lastMainFailMs = now;

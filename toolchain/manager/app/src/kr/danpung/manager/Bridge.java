@@ -69,6 +69,7 @@ final class Bridge {
             "ui-state|start|stop|collect|defaults|job-status|job-read|erase-unsaved|pattern-stop|scenario-arm|dev-from-usb|dev-off"
             + "|(?:cc|cpcc)-preset-clear [1-3]"
             + "|livepatch-status|livepatch-safe (?:on|off)|livepatch-repair|cp-theme-retry"
+            + "|(?:light-test|cp-stability) (?:on|off)"
             + "|d-set (?:D|DCore|DCorectl|DHealth|DLogd|DClimate|DCarPlay|DLanes|DAA) (?:on|off)|d-reset"
             + "|diag (?:lanes|conn|health|integrity)|pattern (?:[a-l]|all|check)"
             + "|mark [1-5]" + AGE + "|scenario (?:[1-9]|[1-3][0-9]|40) (?:[1-9]|1[0-2]) [0-3]" + AGE

@@ -161,9 +161,8 @@ fn admits(
         .flatten()
         .all(|set| set.split(',').any(|s| glob(s, active)))
 }
-fn vehicle(pkg: &Path) -> bool {
-    let product = prop::get("ro.build.product").unwrap_or_default();
-    let (model, tier) = crate::ctl::install_vehicle();
+fn vehicle(pkg: &Path, product: &str) -> bool {
+    let (model, tier) = crate::ctl::install_vehicle(product);
     let restriction = match std::env::var("DANPUNG_ALLOWED_MODELS") {
         Ok(v) => Some(v),
         Err(std::env::VarError::NotPresent) => None,
@@ -172,7 +171,7 @@ fn vehicle(pkg: &Path) -> bool {
     let descriptor = pkg.join("NEMESIS.data");
     read_text(&descriptor, 65536).is_ok_and(|data| {
         selectors(&data).is_some_and(|(os, models)| {
-            admits(&product, &model, tier, os, models, restriction.as_deref())
+            admits(product, &model, tier, os, models, restriction.as_deref())
         })
     })
 }
@@ -294,7 +293,9 @@ pub(super) fn run() -> io::Result<()> {
         println!("단풍 설치 시점에 안전 모드가 켜져 있습니다.");
     }
     let pkg = std::env::current_dir()?;
-    if !vehicle(&pkg) {
+    // Use the same firmware value for admission and selection, even across the audio audit.
+    let product = prop::get("ro.build.product").unwrap_or_default();
+    if !vehicle(&pkg, &product) {
         return Err(refuse("펌웨어 버전을 확인해주세요"));
     }
     if !cluster_ok() {
@@ -335,9 +336,7 @@ pub(super) fn run() -> io::Result<()> {
             )));
         }
     }
-    let product = prop::get("ro.build.product").unwrap_or_default();
-    let use_v040 = crate::ctl::tier() == "verified" && product.ends_with(".V040.001.261103");
-    super::porter::activate(&pkg, use_v040)?;
+    super::porter::activate(&pkg, &product)?;
     dalvik_clean(true, false, false);
     Ok(())
 }
@@ -348,7 +347,7 @@ mod tests {
     #[test]
     fn firmware_must_match_both_the_profile_and_active_model() {
         let models = "neev_kr,ax1_kr,nx4_kr,ceev_kr,*_kr";
-        let os = "*.KOR.*.V039.*,*.KOR.*.V04?.*";
+        let os = "*.KOR.*.V039.*,*.KOR.*.V040.*";
         let shared = "HYUNDAI.KOR.S5W_M.V039.001.260902";
         assert!(admits(
             shared,

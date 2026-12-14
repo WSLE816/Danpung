@@ -22,21 +22,9 @@ import java.util.concurrent.BlockingQueue;
  */
 public final class DanpungExistingAp {
     private static final String GPM="com.google.android.projection.";
-    private static final WeakHashMap<Object,Boolean> EXPLORERS=new WeakHashMap<Object,Boolean>();
-    private static final WeakHashMap<Object,Boolean> CREDS=new WeakHashMap<Object,Boolean>();
-    private static final WeakHashMap<Object,ApLease> EXT_DATA_INSTANCES=new WeakHashMap<Object,ApLease>();
-    private static final WeakHashMap<Object,ApLease> EXT_CRED_INSTANCES=new WeakHashMap<Object,ApLease>();
-    private static final WeakHashMap<Object,Long> EXPLORER_CANCEL_SEQ=new WeakHashMap<Object,Long>();
-    private static final WeakHashMap<Object,Boolean> ANSWERED_CONNECTIONS=new WeakHashMap<Object,Boolean>();
-    private static final WeakHashMap<Object,Boolean> SENT_VERSION_CONNECTIONS=new WeakHashMap<Object,Boolean>();
-    private static final WeakHashMap<Object,Boolean> RETRIED_CONNECTIONS=new WeakHashMap<Object,Boolean>();
-    private static final WeakHashMap<Object,Boolean> FINAL_FAILED_CONNECTIONS=new WeakHashMap<Object,Boolean>();
-    private static final ThreadLocal<ApLease> MESSAGE_LEASE=new ThreadLocal<ApLease>();
-    private static final ThreadLocal<Boolean> CREDENTIAL_FREE_SEND=new ThreadLocal<Boolean>();
-    private static final ThreadLocal<Long> REPLAY_DEADLINE=new ThreadLocal<Long>();
-    private static final ThreadLocal<SendFrame> SEND_STACK=new ThreadLocal<SendFrame>();
     private static WeakReference<Object> service=new WeakReference<Object>(null);
     private static int role;
+    private static PendingWake pendingWake;
     private static long attached;
     private static boolean pendingPp,pendingIap,pendingDipo,ppDispatching,iapDispatching,dipoDispatching;
     private static WeakReference<Object> pendingPpOwner,pendingIapOwner,pendingDipoOwner;
@@ -52,7 +40,6 @@ public final class DanpungExistingAp {
     private static volatile String ppHelperClass="com.daudio.app.phoneprojection.wireless.a.f";
     private static volatile String dipoBridgeClass="com.ev6.cpwl.Bridge";
     private static volatile Class<?> contextParamType=Context.class;
-    private static final ArrayList<PendingAa> AA_PENDING=new ArrayList<PendingAa>();
     private static final long RETRY_MS=10000L;
     static volatile List<String> testLogSink;
     private static final String AAVER_TAG="DanpungPPSwitch";
@@ -62,11 +49,11 @@ public final class DanpungExistingAp {
     private static volatile Method logInfo;
 
     private static final class ServiceBinding {
-        final int role;
+        final PendingWake wake;
         final Object owner;
         final long token;
-        ServiceBinding(int role, Object owner, long token) {
-            this.role = role;
+        ServiceBinding(PendingWake wake, Object owner, long token) {
+            this.wake = wake;
             this.owner = owner;
             this.token = token;
         }
@@ -125,53 +112,47 @@ public final class DanpungExistingAp {
     }
 
     private static synchronized ServiceBinding snapshotBinding(int expectedRole, Object explicitOwner){
-        if(role!=expectedRole)return null;
+        if(role!=expectedRole||pendingWake==null||pendingWake.targetRole!=expectedRole)return null;
         Object cur=service.get();
         if(cur==null||(explicitOwner!=null&&cur!=explicitOwner))return null;
         ExistingApClient.start(expectedRole);
-        return new ServiceBinding(expectedRole,cur,attached);
+        return new ServiceBinding(pendingWake,cur,attached);
     }
 
     private static boolean bindingCurrentLocked(ServiceBinding b){
-        return b!=null&&role==b.role&&service.get()==b.owner&&attached==b.token;
+        return b!=null&&pendingWake==b.wake&&service.get()==b.owner&&attached==b.token;
     }
 
-    public static synchronized void attach(Object owner,int which){
-        if(owner==null||which<1||which>4)return;
+    private static synchronized void attach(Object owner,PendingWake wake){
+        if(owner==null)return;
+        int which=wake.targetRole;
         boolean replaced=service.get()!=owner||role!=which;
         service=new WeakReference<Object>(owner);role=which;attached++;
         if(replaced){
             clearPendingSlotsLocked();
             ppRequestSeq++;iapRequestSeq++;dipoRequestSeq++;gpmRequestSeq++;
-            clearObjects();AA_PENDING.clear();
-            ANSWERED_CONNECTIONS.clear();SENT_VERSION_CONNECTIONS.clear();RETRIED_CONNECTIONS.clear();FINAL_FAILED_CONNECTIONS.clear();
-            MESSAGE_LEASE.remove();CREDENTIAL_FREE_SEND.remove();
+            if(pendingWake!=null&&pendingWake.targetRole!=which)pendingWake.detached();
+            wake.replaced();
         }
-        ExistingApClient.listen(new ExistingApClient.Listener(){
-            public void changed(ApLease before,ApLease after){ }
-        });
-        ExistingApClient.listenState(new ExistingApClient.StateListener(){
-            public void stateChanged(int beforeState,int afterState,ApLease before,ApLease after){
-                changedState(beforeState,afterState,before,after);
-            }
-        });
+        pendingWake=wake;
+        ExistingApClient.listen(null);
+        ExistingApClient.listenState(wake);
         ExistingApClient.start(which);
         signalReady();
     }
-    public static void attachGpm(Object owner){attach(owner,1);}
+    public static void attachGpm(Object owner){attach(owner,new GpmWake());}
 
     // diagnostic is independent of the AP lease and of this class's state.
-    public static void attachPp(Object owner){attach(owner,2);ppDevices("attachDevices",owner);}
-    public static void attachIap2(Object owner){attach(owner,3);}
-    public static void attachDipo(Object owner){attach(owner,4);}
+    public static void attachPp(Object owner){attach(owner,new PpWake());ppDevices("attachDevices",owner);}
+    public static void attachIap2(Object owner){attach(owner,new IapWake());}
+    public static void attachDipo(Object owner){attach(owner,new DipoWake());}
     public static synchronized void detach(Object owner){
         if(role==2)ppDevices("detachDevices",owner);
         if(service.get()!=owner)return;
         service.clear();attached++;clearPendingSlotsLocked();
         ppRequestSeq++;iapRequestSeq++;dipoRequestSeq++;gpmRequestSeq++;
-        ExistingApClient.stop();clearObjects();AA_PENDING.clear();
-        ANSWERED_CONNECTIONS.clear();SENT_VERSION_CONNECTIONS.clear();RETRIED_CONNECTIONS.clear();FINAL_FAILED_CONNECTIONS.clear();
-        MESSAGE_LEASE.remove();CREDENTIAL_FREE_SEND.remove();SEND_STACK.remove();REPLAY_DEADLINE.remove();
+        ExistingApClient.stop();
+        if(pendingWake!=null)pendingWake.detached();
     }
 
     private static synchronized boolean ensure(int which){
@@ -225,13 +206,12 @@ public final class DanpungExistingAp {
             return true;
         }
         synchronized(DanpungExistingAp.class){
-            if(bindingCurrentLocked(b)){
-                pendingDipo=false;pendingDipoOwner=null;pendingDipoTok=0L;dipoDispatching=false;dipoRequestSeq++;
-            }
+            if(!bindingCurrentLocked(b))return false;
+            pendingDipo=false;pendingDipoOwner=null;pendingDipoTok=0L;dipoDispatching=false;dipoRequestSeq++;
         }
         // 외부 AP가 없는 내장 경로(Bridge.ensureHotspot, resumeDipoStock 재진입 포함): 순정 판정은 그대로 두고
         // 저장된 SoftAP 설정을 실제 Connectivity AP 설정으로 맞춘다.
-        if(st==ExistingApClient.STATE_STOCK)builtInConnectivity(b.owner);
+        if(st==ExistingApClient.STATE_STOCK)b.wake.onStock(b);
         return false;
     }
 
@@ -276,7 +256,8 @@ public final class DanpungExistingAp {
         }catch(Throwable unknown){return false;}
     }
 
-    private static void builtInConnectivity(Object owner){
+    private static void builtInConnectivity(ServiceBinding binding){
+        Object owner=binding.owner;
         Class<?> ctxType=contextParamType;
         if(owner==null||ctxType==null||!ctxType.isInstance(owner))return;
         Object wifi,config;
@@ -299,6 +280,7 @@ public final class DanpungExistingAp {
         boolean restart=on&&live==2;
         if(restart&&!dipoWifiIdle(owner))return;
         synchronized(DanpungExistingAp.class){
+            if(!bindingCurrentLocked(binding))return;
             long now=ExistingApClient.now();
             if(builtInFixes>=BUILTIN_FIX_MAX
                     ||builtInFixes>0&&now>=builtInFixAt&&now-builtInFixAt<BUILTIN_FIX_COOLDOWN_MS){
@@ -334,6 +316,9 @@ public final class DanpungExistingAp {
             if(restart){
                 Method connectivity=apMethod(wifi,"setWifiApEnabledForConnectivity",saved,true);
                 if(!dipoWifiIdle(owner))return;
+                synchronized(DanpungExistingAp.class){
+                    if(!bindingCurrentLocked(binding))return;
+                }
                 connectivity.invoke(wifi,null,Boolean.FALSE);
                 step=4;
                 connectivity.invoke(wifi,saved,Boolean.TRUE);
@@ -512,17 +497,17 @@ public final class DanpungExistingAp {
     public static synchronized void aaCancel(Object explorer, boolean cancelling){
         if(explorer==null||!cancelling)return;
         long next=cancelSeqLocked(explorer)+1L;
-        EXPLORER_CANCEL_SEQ.put(explorer,Long.valueOf(next));
-        for(int i=AA_PENDING.size()-1;i>=0;i--){
-            PendingAa p=AA_PENDING.get(i);
+        GpmWake.EXPLORER_CANCEL_SEQ.put(explorer,Long.valueOf(next));
+        for(int i=GpmWake.AA_PENDING.size()-1;i>=0;i--){
+            PendingAa p=GpmWake.AA_PENDING.get(i);
             Object o=p.owner.get();
-            if(o==null||o==explorer)AA_PENDING.remove(i);
+            if(o==null||o==explorer)GpmWake.AA_PENDING.remove(i);
         }
     }
 
     private static long cancelSeqLocked(Object explorer){
         if(explorer==null)return 0L;
-        Long v=EXPLORER_CANCEL_SEQ.get(explorer);
+        Long v=GpmWake.EXPLORER_CANCEL_SEQ.get(explorer);
         return v==null?0L:v.longValue();
     }
 
@@ -634,15 +619,15 @@ public final class DanpungExistingAp {
             if(connection==null)return true;
             long now=ExistingApClient.now();
             long cseq=cancelSeqLocked(explorer);
-            Long inherited=REPLAY_DEADLINE.get();
+            Long inherited=GpmWake.REPLAY_DEADLINE.get();
             long targetDeadline=inherited!=null?Math.min(now+RETRY_MS,inherited.longValue()):now+RETRY_MS;
             if(targetDeadline<now)return true;
             PendingAa existing=null;
-            for(int i=AA_PENDING.size()-1;i>=0;i--){
-                PendingAa p=AA_PENDING.get(i);
+            for(int i=GpmWake.AA_PENDING.size()-1;i>=0;i--){
+                PendingAa p=GpmWake.AA_PENDING.get(i);
                 Object o=p.owner.get();
                 if(o==null||p.token!=attached||p.deadline<now||p.cancelSeq!=cancelSeqLocked(o)){
-                    AA_PENDING.remove(i);
+                    GpmWake.AA_PENDING.remove(i);
                     continue;
                 }
                 if(p.sameKey(explorer,peer,kind,extra,connection,attached,cseq)){
@@ -654,8 +639,8 @@ public final class DanpungExistingAp {
                 existing.dispatching=false;
                 existing.dispatchSeq=++gpmRequestSeq;
                 if(kind==4)deferLogWhy=2;
-            }else if(AA_PENDING.size()<8){
-                AA_PENDING.add(new PendingAa(explorer,peer,kind,extra,connection,initialSelected,attached,cseq,targetDeadline));
+            }else if(GpmWake.AA_PENDING.size()<8){
+                GpmWake.AA_PENDING.add(new PendingAa(explorer,peer,kind,extra,connection,initialSelected,attached,cseq,targetDeadline));
                 if(kind==4)deferLogWhy=1;
             }else if(kind==4){
                 deferLogWhy=4;
@@ -779,16 +764,16 @@ public final class DanpungExistingAp {
             if(!ExistingApClient.current(s))return null;
             set(explorer,"mWifiDataValue",data);
             synchronized(DanpungExistingAp.class){
-                EXPLORERS.put(explorer,Boolean.TRUE);
-                EXT_DATA_INSTANCES.put(data,s);
+                GpmWake.EXPLORERS.put(explorer,Boolean.TRUE);
+                GpmWake.EXT_DATA_INSTANCES.put(data,s);
             }
-            CREDENTIAL_FREE_SEND.remove();
-            MESSAGE_LEASE.set(s);
+            GpmWake.CREDENTIAL_FREE_SEND.remove();
+            GpmWake.MESSAGE_LEASE.set(s);
             return data;
         }catch(Throwable ignored){return null;}
     }
     public static boolean aaFill(Object explorer){
-        CREDENTIAL_FREE_SEND.remove();
+        GpmWake.CREDENTIAL_FREE_SEND.remove();
         if(!aaOverride())return false;
         Object data=aaWifiData(explorer);
         if(data==null)clearExplorerDataIfExternal(explorer);
@@ -797,11 +782,11 @@ public final class DanpungExistingAp {
     /** Used by sendStartResponse: busy rejection bypasses credentials without disturbing active session's WifiData. */
     public static boolean aaFillResponse(Object explorer, String peer, Object status){
         if(isBusyStatus(status)){
-            MESSAGE_LEASE.remove();
+            GpmWake.MESSAGE_LEASE.remove();
             if(isLiveSppPeer(explorer,peer)){
-                CREDENTIAL_FREE_SEND.set(Boolean.TRUE);
+                GpmWake.CREDENTIAL_FREE_SEND.set(Boolean.TRUE);
             }else{
-                CREDENTIAL_FREE_SEND.remove();
+                GpmWake.CREDENTIAL_FREE_SEND.remove();
             }
             return true;
         }
@@ -823,8 +808,8 @@ public final class DanpungExistingAp {
             if(!ExistingApClient.current(s))return null;
             set(stub,"mWifiCreds",result);
             synchronized(DanpungExistingAp.class){
-                CREDS.put(stub,Boolean.TRUE);
-                EXT_CRED_INSTANCES.put(result,s);
+                GpmWake.CREDS.put(stub,Boolean.TRUE);
+                GpmWake.EXT_CRED_INSTANCES.put(result,s);
             }
             return result;
         }catch(Throwable ignored){return null;}
@@ -834,13 +819,13 @@ public final class DanpungExistingAp {
         Object creds=null,info=null;
         try{creds=field(stub.getClass(),"mWifiCreds").get(stub);}catch(Throwable ignored){ }
         try{info=field(stub.getClass(),"mWifiInfoValue").get(stub);}catch(Throwable ignored){ }
-        ApLease credLease=creds==null?null:EXT_CRED_INSTANCES.get(creds);
-        ApLease infoLease=info==null?null:EXT_DATA_INSTANCES.get(info);
+        ApLease credLease=creds==null?null:GpmWake.EXT_CRED_INSTANCES.get(creds);
+        ApLease infoLease=info==null?null:GpmWake.EXT_DATA_INSTANCES.get(info);
         if(credLease==null&&infoLease==null){
             // Neither field holds a Danpung-generated external credential object: leave stock objects untouched.
             return;
         }
-        CREDS.put(stub,Boolean.TRUE);
+        GpmWake.CREDS.put(stub,Boolean.TRUE);
         if(credLease!=null&&!ExistingApClient.current(credLease)){
             try{set(stub,"mWifiCreds",null);}catch(Throwable ignored){ }
         }
@@ -858,15 +843,15 @@ public final class DanpungExistingAp {
             call(builder,"setSupportedWifiChannelType",new Class<?>[]{channel},kind);
             call(builder,"clearSupportedWifiChannels",new Class<?>[0]);
             call(builder,"addSupportedWifiChannels",new Class<?>[]{Integer.TYPE},Integer.valueOf(s.frequency));
-            CREDENTIAL_FREE_SEND.remove();
-            MESSAGE_LEASE.set(s);
-        }catch(Throwable ignored){MESSAGE_LEASE.remove();}
+            GpmWake.CREDENTIAL_FREE_SEND.remove();
+            GpmWake.MESSAGE_LEASE.set(s);
+        }catch(Throwable ignored){GpmWake.MESSAGE_LEASE.remove();}
     }
 
     /** Final guard before AA's Bluetooth write; rejects a packet prepared under a retired lease. */
     public static boolean aaMessageAllowed(){
-        ApLease used=MESSAGE_LEASE.get();MESSAGE_LEASE.remove();
-        Boolean free=CREDENTIAL_FREE_SEND.get();CREDENTIAL_FREE_SEND.remove();
+        ApLease used=GpmWake.MESSAGE_LEASE.get();GpmWake.MESSAGE_LEASE.remove();
+        Boolean free=GpmWake.CREDENTIAL_FREE_SEND.get();GpmWake.CREDENTIAL_FREE_SEND.remove();
         if(!ensure(1))return used==null;
         if(used!=null)return ExistingApClient.current(used);
         if(Boolean.TRUE.equals(free))return true;
@@ -875,9 +860,9 @@ public final class DanpungExistingAp {
 
     /** Per-call send tracking without altering OEM sendMessage signature (reentrancy & exception safe). */
     public static void aaSendBegin(Object explorer, String peer, int tag){
-        SendFrame cur=SEND_STACK.get();
+        SendFrame cur=GpmWake.SEND_STACK.get();
         SendFrame parent=(tag==3&&cur!=null&&cur.tag==4&&cur.explorer==explorer&&samePeer(cur.peer,peer))?cur:null;
-        SEND_STACK.set(new SendFrame(explorer,peer,tag,false,null,null,null,0L,0L,Long.MAX_VALUE,parent));
+        GpmWake.SEND_STACK.set(new SendFrame(explorer,peer,tag,false,null,null,null,0L,0L,Long.MAX_VALUE,parent));
     }
     public static void aaVersionBegin(Object explorer, String peer, boolean compat){
         ServiceBinding b=snapshotBinding(1,null);
@@ -893,10 +878,10 @@ public final class DanpungExistingAp {
         }
         long startNow=ExistingApClient.now();
         long deadline=startNow>=0L?startNow+AA_VERSION_RETRY_DEADLINE_MS:Long.MAX_VALUE;
-        SEND_STACK.set(new SendFrame(explorer,peer,1,compat,b,conn,initialSelected,cseq,startNow,deadline,null));
+        GpmWake.SEND_STACK.set(new SendFrame(explorer,peer,1,compat,b,conn,initialSelected,cseq,startNow,deadline,null));
     }
     public static void aaSppWriteAttempt(String peer){
-        SendFrame f=SEND_STACK.get();
+        SendFrame f=GpmWake.SEND_STACK.get();
         if(f!=null&&samePeer(f.peer,peer)){
             f.sppAttempted=true;
             f.sppReported=false;
@@ -904,7 +889,7 @@ public final class DanpungExistingAp {
         }
     }
     public static void aaSppWriteResult(String peer, boolean ok){
-        SendFrame f=SEND_STACK.get();
+        SendFrame f=GpmWake.SEND_STACK.get();
         if(f!=null&&samePeer(f.peer,peer)&&f.sppAttempted){
             f.sppReported=true;
             f.sppOk=ok;
@@ -921,16 +906,16 @@ public final class DanpungExistingAp {
         }catch(Throwable ignored){ }
         if(conn==null)return;
         synchronized(DanpungExistingAp.class){
-            ANSWERED_CONNECTIONS.put(conn,Boolean.TRUE);
+            GpmWake.ANSWERED_CONNECTIONS.put(conn,Boolean.TRUE);
         }
     }
     public static void aaSendWritten(Object explorer, String peer){
-        SendFrame f=SEND_STACK.get();
+        SendFrame f=GpmWake.SEND_STACK.get();
         if(f!=null&&f.explorer==explorer&&samePeer(f.peer,peer))f.written=!f.sppAttempted||f.sppOk;
     }
     private static SendFrame popSendFrame(Object explorer, String peer, int tag){
-        MESSAGE_LEASE.remove();CREDENTIAL_FREE_SEND.remove();
-        SendFrame top=SEND_STACK.get();
+        GpmWake.MESSAGE_LEASE.remove();GpmWake.CREDENTIAL_FREE_SEND.remove();
+        SendFrame top=GpmWake.SEND_STACK.get();
         SendFrame matched=null;
         SendFrame cur=top;
         while(cur!=null){
@@ -938,11 +923,11 @@ public final class DanpungExistingAp {
             cur=cur.parent;
         }
         if(matched==null){
-            if(tag!=3)SEND_STACK.remove();
+            if(tag!=3)GpmWake.SEND_STACK.remove();
             return null;
         }
         SendFrame next=matched.parent;
-        if(next==null||matched.tag!=3)SEND_STACK.remove();else SEND_STACK.set(next);
+        if(next==null||matched.tag!=3)GpmWake.SEND_STACK.remove();else GpmWake.SEND_STACK.set(next);
         return matched;
     }
     public static boolean aaSendSuccess(Object explorer, String peer, int tag){
@@ -959,7 +944,7 @@ public final class DanpungExistingAp {
                 }
                 if(sentConn!=null){
                     synchronized(DanpungExistingAp.class){
-                        SENT_VERSION_CONNECTIONS.put(sentConn,Boolean.TRUE);
+                        GpmWake.SENT_VERSION_CONNECTIONS.put(sentConn,Boolean.TRUE);
                     }
                 }
             }else if(matched.sppAttempted&&!matched.sppOk){
@@ -995,7 +980,7 @@ public final class DanpungExistingAp {
             ServiceBinding b, Object explorer, Object conn, long cseq, long startNow, long now){
         if(!bindingCurrentLocked(b)||cancelSeqLocked(explorer)!=cseq)return false;
         if(now<startNow)return false;
-        return !ANSWERED_CONNECTIONS.containsKey(conn)&&!SENT_VERSION_CONNECTIONS.containsKey(conn);
+        return !GpmWake.ANSWERED_CONNECTIONS.containsKey(conn)&&!GpmWake.SENT_VERSION_CONNECTIONS.containsKey(conn);
     }
     private static boolean canCleanupFailedVersionLocked(
             ServiceBinding b, Object explorer, Object conn, long cseq, long startNow){
@@ -1005,7 +990,7 @@ public final class DanpungExistingAp {
             ServiceBinding b, Object explorer, Object conn, long cseq, long startNow, long deadline){
         long now=ExistingApClient.now();
         return canCleanupFailedVersionAtLocked(b,explorer,conn,cseq,startNow,now)
-                &&!FINAL_FAILED_CONNECTIONS.containsKey(conn)&&now<=deadline;
+                &&!GpmWake.FINAL_FAILED_CONNECTIONS.containsKey(conn)&&now<=deadline;
     }
     private static void maybeScheduleAaVersionRetry(SendFrame matched){
         final Object explorer=matched.explorer;
@@ -1028,9 +1013,9 @@ public final class DanpungExistingAp {
         synchronized(DanpungExistingAp.class){
             long now=ExistingApClient.now();
             if(!canCleanupFailedVersionAtLocked(b,explorer,conn,cseq,startNow,now))return;
-            if(!RETRIED_CONNECTIONS.containsKey(conn)){
+            if(!GpmWake.RETRIED_CONNECTIONS.containsKey(conn)){
                 if(now<=deadline){
-                    RETRIED_CONNECTIONS.put(conn,Boolean.TRUE);
+                    GpmWake.RETRIED_CONNECTIONS.put(conn,Boolean.TRUE);
                     if(aaVersionRetryTimer==null)aaVersionRetryTimer=new Timer("Danpung-AP-aa-ver-retry",true);
                     try{
                         aaVersionRetryTimer.schedule(new TimerTask(){public void run(){
@@ -1056,8 +1041,8 @@ public final class DanpungExistingAp {
                                             if(canSendVersionRetryLocked(b,curEx,curConn,cseq,startNow,deadline)){
                                                 action=1;
                                             }else if(canCleanupFailedVersionLocked(b,curEx,curConn,cseq,startNow)
-                                                    &&!FINAL_FAILED_CONNECTIONS.containsKey(curConn)){
-                                                FINAL_FAILED_CONNECTIONS.put(curConn,Boolean.TRUE);
+                                                    &&!GpmWake.FINAL_FAILED_CONNECTIONS.containsKey(curConn)){
+                                                GpmWake.FINAL_FAILED_CONNECTIONS.put(curConn,Boolean.TRUE);
                                                 action=2;
                                             }
                                         }
@@ -1080,13 +1065,13 @@ public final class DanpungExistingAp {
                         scheduledRetry=true;
                     }catch(Throwable ignored){ }
                 }else{
-                    RETRIED_CONNECTIONS.put(conn,Boolean.TRUE);
-                    if(!FINAL_FAILED_CONNECTIONS.containsKey(conn)){
+                    GpmWake.RETRIED_CONNECTIONS.put(conn,Boolean.TRUE);
+                    if(!GpmWake.FINAL_FAILED_CONNECTIONS.containsKey(conn)){
                         scheduleFinalCleanup=true;
                         finalCleanupWhy=1;
                     }
                 }
-            }else if(!FINAL_FAILED_CONNECTIONS.containsKey(conn)){
+            }else if(!GpmWake.FINAL_FAILED_CONNECTIONS.containsKey(conn)){
                 scheduleFinalCleanup=true;
                 finalCleanupWhy=0;
             }
@@ -1104,14 +1089,14 @@ public final class DanpungExistingAp {
                     synchronized(curEx){
                         synchronized(DanpungExistingAp.class){
                             if(!canCleanupFailedVersionLocked(b,curEx,curConn,cseq,startNow)
-                                    ||FINAL_FAILED_CONNECTIONS.containsKey(curConn))return;
+                                    ||GpmWake.FINAL_FAILED_CONNECTIONS.containsKey(curConn))return;
                         }
                         if(isAaAlreadyConnected(curEx))return;
                         if(connectionForVersion(curEx,peer,initialSelected,true)!=curConn)return;
                         synchronized(DanpungExistingAp.class){
                             if(!canCleanupFailedVersionLocked(b,curEx,curConn,cseq,startNow)
-                                    ||FINAL_FAILED_CONNECTIONS.containsKey(curConn))return;
-                            FINAL_FAILED_CONNECTIONS.put(curConn,Boolean.TRUE);
+                                    ||GpmWake.FINAL_FAILED_CONNECTIONS.containsKey(curConn))return;
+                            GpmWake.FINAL_FAILED_CONNECTIONS.put(curConn,Boolean.TRUE);
                         }
                         Method d=curEx.getClass().getDeclaredMethod("rfcommDisconnect",String.class);
                         d.setAccessible(true);
@@ -1191,8 +1176,6 @@ public final class DanpungExistingAp {
         ServiceBinding b=snapshotBinding(3,owner);
         if(b==null)return false;
         ApLease s=ExistingApClient.current();
-        String ssid=null,psk=null;
-        int channel=0;
         if(s==null){
             int st=ExistingApClient.state();
             if(st==ExistingApClient.STATE_EXTERNAL_READY){
@@ -1219,17 +1202,29 @@ public final class DanpungExistingAp {
                     return true;
                 }
                 if(st!=ExistingApClient.STATE_STOCK)return false;
-                String[] built=new String[2];
-                channel=builtInIap2(owner,built);
-                if(channel<0)return false;
-                ssid=built[0];psk=built[1];
-                if(aaverLogEnabled()||testApLogSink!=null)apLog("iap2-builtin v=1 channel="+channel);
             }
+        }
+        // Only IapWake owns the OEM transaction. These two method names are
+        // translated independently for V040 by the verified porting chain.
+        return b.wake.send(b,owner,s,"getmLock","getmHandleIap2");
+    }
+
+    private static boolean sendIapSettings(ServiceBinding b,Object owner,ApLease s,
+                                           String lockMethod,String handleMethod){
+        String ssid,psk;
+        int channel;
+        if(s==null){
+            String[] built=new String[2];
+            channel=builtInIap2(owner,built);
+            if(channel<0)return false;
+            ssid=built[0];psk=built[1];
+            if(aaverLogEnabled()||testApLogSink!=null)apLog("iap2-builtin v=1 channel="+channel);
+        }else{
+            ssid=s.ssid;psk=s.psk;channel=s.channel;
         }
         // 내장 AP는 네이티브 송신 직전까지의 모든 실패(바인딩 교체, 잠금·핸들 없음, 개명된 V040 멤버 등 반사 실패)에서
         // false로 순정 OnSendWifiInformation 본문에 맡긴다(건강 기록 없음). 외부 AP 경로는 이전과 같이 true를 돌려준다.
         final boolean builtIn=s==null;
-        if(s!=null){ssid=s.ssid;psk=s.psk;channel=s.channel;}
         synchronized(DanpungExistingAp.class){
             if(!bindingCurrentLocked(b))return !builtIn;
             pendingIap=false;pendingIapOwner=null;pendingIapTok=0L;iapDispatching=false;iapRequestSeq++;
@@ -1240,7 +1235,7 @@ public final class DanpungExistingAp {
         boolean started=false, aborted=false, invoked=false;
         int reason=0;
         try{
-            Object lock=call(owner,"getmLock",new Class<?>[0]);
+            Object lock=call(owner,lockMethod,new Class<?>[0]);
             if(lock==null)return !builtIn;
                 ClassLoader loader=owner.getClass().getClassLoader();
                 Object message=type(loader,"com.tcc.iap2.Iap2NotiMsg").newInstance();
@@ -1258,7 +1253,7 @@ public final class DanpungExistingAp {
                 IapNativeHealth.begin(health,healthGeneration);
                 started=true;
                 synchronized(lock){
-                    long handle=((Long)call(owner,"getmHandleIap2",new Class<?>[0])).longValue();
+                    long handle=((Long)call(owner,handleMethod,new Class<?>[0])).longValue();
                     if(handle==0)return !builtIn;
                     if(s!=null&&!ExistingApClient.current(s))return true;
                     invoked=true;
@@ -1280,9 +1275,10 @@ public final class DanpungExistingAp {
         return !builtIn||invoked;
     }
 
-    private static synchronized void changedState(int beforeState,int afterState,ApLease before,ApLease after){
+    private static synchronized void changedState(PendingWake wake,int afterState,ApLease before,ApLease after){
+        if(wake!=pendingWake||service.get()==null)return;
         if(before!=null&&(after==null||!before.sameTransport(after))){
-            clearObjects();
+            wake.lostTransport();
         }
         if(afterState==ExistingApClient.STATE_EXTERNAL_READY
                 ||afterState==ExistingApClient.STATE_STOCK){
@@ -1293,22 +1289,22 @@ public final class DanpungExistingAp {
         if(explorer==null)return;
         try{
             Object cur=field(explorer.getClass(),"mWifiDataValue").get(explorer);
-            if(cur!=null&&EXT_DATA_INSTANCES.containsKey(cur))set(explorer,"mWifiDataValue",null);
+            if(cur!=null&&GpmWake.EXT_DATA_INSTANCES.containsKey(cur))set(explorer,"mWifiDataValue",null);
         }catch(Throwable ignored){ }
     }
     private static synchronized void clearObjects(){
-        for(Object o:new ArrayList<Object>(EXPLORERS.keySet()))clearExplorerDataIfExternal(o);
-        for(Object o:new ArrayList<Object>(CREDS.keySet())){
+        for(Object o:new ArrayList<Object>(GpmWake.EXPLORERS.keySet()))clearExplorerDataIfExternal(o);
+        for(Object o:new ArrayList<Object>(GpmWake.CREDS.keySet())){
             try{
                 Object cur=field(o.getClass(),"mWifiCreds").get(o);
-                if(cur!=null&&EXT_CRED_INSTANCES.containsKey(cur))set(o,"mWifiCreds",null);
+                if(cur!=null&&GpmWake.EXT_CRED_INSTANCES.containsKey(cur))set(o,"mWifiCreds",null);
             }catch(Throwable ignored){ }
             try{
                 Object cur=field(o.getClass(),"mWifiInfoValue").get(o);
-                if(cur!=null&&EXT_DATA_INSTANCES.containsKey(cur))set(o,"mWifiInfoValue",null);
+                if(cur!=null&&GpmWake.EXT_DATA_INSTANCES.containsKey(cur))set(o,"mWifiInfoValue",null);
             }catch(Throwable ignored){ }
         }
-        EXPLORERS.clear();CREDS.clear();
+        GpmWake.EXPLORERS.clear();GpmWake.CREDS.clear();
     }
 
     private static synchronized void signalReady(){
@@ -1316,14 +1312,71 @@ public final class DanpungExistingAp {
         if(st==ExistingApClient.STATE_EXTERNAL_READY||st==ExistingApClient.STATE_STOCK)signalPending();
     }
 
-    @SuppressWarnings("unchecked")
+    // One role per process. No service instance is retained by the callback.
+    // The caller holds DanpungExistingAp.class for the entire dispatch.
+    private static abstract class PendingWake implements ExistingApClient.StateListener {
+        final int targetRole;
+        PendingWake(int which){targetRole=which;}
+
+        public final void stateChanged(int beforeState,int afterState,ApLease before,ApLease after){
+            changedState(this,afterState,before,after);
+        }
+        void onStock(ServiceBinding binding){ }
+        boolean send(ServiceBinding binding,Object owner,ApLease lease,String lockMethod,String handleMethod){
+            return false;
+        }
+        void lostTransport(){ }
+        void replaced(){ }
+        void detached(){ }
+        void reset(){ }
+        abstract void dispatch(Object owner,long token,long now);
+    }
+
     private static synchronized void signalPending(){
         ApLease live=ExistingApClient.current();
         if(live==null&&ExistingApClient.state()!=ExistingApClient.STATE_STOCK)return;
-        final Object owner=service.get();final long token=attached;final int who=role;
-        if(owner==null)return;
-        long now=ExistingApClient.now();
-        if(who==1&&!AA_PENDING.isEmpty()){
+        Object owner=service.get();
+        PendingWake wake=pendingWake;
+        if(owner==null||wake==null||wake.targetRole!=role)return;
+        wake.dispatch(owner,attached,ExistingApClient.now());
+    }
+
+    private static final class GpmWake extends PendingWake {
+        // Only GPM creates the per-peer caches, pending queue and per-send state.
+        static final WeakHashMap<Object,Boolean> EXPLORERS=new WeakHashMap<Object,Boolean>();
+        static final WeakHashMap<Object,Boolean> CREDS=new WeakHashMap<Object,Boolean>();
+        static final WeakHashMap<Object,ApLease> EXT_DATA_INSTANCES=new WeakHashMap<Object,ApLease>();
+        static final WeakHashMap<Object,ApLease> EXT_CRED_INSTANCES=new WeakHashMap<Object,ApLease>();
+        static final WeakHashMap<Object,Long> EXPLORER_CANCEL_SEQ=new WeakHashMap<Object,Long>();
+        static final WeakHashMap<Object,Boolean> ANSWERED_CONNECTIONS=new WeakHashMap<Object,Boolean>();
+        static final WeakHashMap<Object,Boolean> SENT_VERSION_CONNECTIONS=new WeakHashMap<Object,Boolean>();
+        static final WeakHashMap<Object,Boolean> RETRIED_CONNECTIONS=new WeakHashMap<Object,Boolean>();
+        static final WeakHashMap<Object,Boolean> FINAL_FAILED_CONNECTIONS=new WeakHashMap<Object,Boolean>();
+        static final ThreadLocal<ApLease> MESSAGE_LEASE=new ThreadLocal<ApLease>();
+        static final ThreadLocal<Boolean> CREDENTIAL_FREE_SEND=new ThreadLocal<Boolean>();
+        static final ThreadLocal<Long> REPLAY_DEADLINE=new ThreadLocal<Long>();
+        static final ThreadLocal<SendFrame> SEND_STACK=new ThreadLocal<SendFrame>();
+        static final ArrayList<PendingAa> AA_PENDING=new ArrayList<PendingAa>();
+
+        GpmWake(){super(1);}
+        @Override void lostTransport(){clearObjects();}
+        @Override void replaced(){
+            clearObjects();
+            AA_PENDING.clear();
+            ANSWERED_CONNECTIONS.clear();SENT_VERSION_CONNECTIONS.clear();
+            RETRIED_CONNECTIONS.clear();FINAL_FAILED_CONNECTIONS.clear();
+            MESSAGE_LEASE.remove();CREDENTIAL_FREE_SEND.remove();
+        }
+        @Override void detached(){
+            replaced();
+            SEND_STACK.remove();REPLAY_DEADLINE.remove();
+        }
+        @Override void reset(){
+            detached();
+            EXT_DATA_INSTANCES.clear();EXT_CRED_INSTANCES.clear();EXPLORER_CANCEL_SEQ.clear();
+        }
+        @Override void dispatch(final Object owner,final long token,long now){
+            if(AA_PENDING.isEmpty())return;
             final ArrayList<AaWork> waiting=new ArrayList<AaWork>();
             for(int i=AA_PENDING.size()-1;i>=0;i--){
                 PendingAa p=AA_PENDING.get(i);
@@ -1398,7 +1451,13 @@ public final class DanpungExistingAp {
                     }
                 }catch(Throwable ignored){ }
             }});
-        }else if(who==2&&pendingPp&&!ppDispatching){
+        }
+    }
+
+    private static final class PpWake extends PendingWake {
+        PpWake(){super(2);}
+        @Override void dispatch(final Object owner,final long token,long now){
+            if(!pendingPp||ppDispatching)return;
             if(now>ppDeadline||pendingPpOwner==null||pendingPpOwner.get()!=owner||pendingPpTok!=token){
                 pendingPp=false;pendingPpOwner=null;pendingPpTok=0L;return;
             }
@@ -1434,7 +1493,14 @@ public final class DanpungExistingAp {
                     else call(owner,ppResumeName(owner),new Class<?>[0]);
                 }catch(Throwable ignored){ }
             }});
-        }else if(who==4&&pendingDipo&&!dipoDispatching){
+        }
+    }
+
+    private static final class DipoWake extends PendingWake {
+        DipoWake(){super(4);}
+        @Override void onStock(ServiceBinding binding){builtInConnectivity(binding);}
+        @Override void dispatch(final Object owner,final long token,long now){
+            if(!pendingDipo||dipoDispatching)return;
             if(now>dipoDeadline||pendingDipoOwner==null||pendingDipoOwner.get()!=owner||pendingDipoTok!=token){
                 pendingDipo=false;pendingDipoOwner=null;pendingDipoTok=0L;return;
             }
@@ -1471,7 +1537,16 @@ public final class DanpungExistingAp {
                 }
                 try{resumeDipoStock(owner);}catch(Throwable ignored){ }
             }});
-        }else if(who==3&&pendingIap&&!iapDispatching){
+        }
+    }
+
+    private static final class IapWake extends PendingWake {
+        IapWake(){super(3);}
+        @Override boolean send(ServiceBinding binding,Object owner,ApLease lease,String lockMethod,String handleMethod){
+            return sendIapSettings(binding,owner,lease,lockMethod,handleMethod);
+        }
+        @Override void dispatch(final Object owner,final long token,long now){
+            if(!pendingIap||iapDispatching)return;
             if(now>iapDeadline||pendingIapOwner==null||pendingIapOwner.get()!=owner||pendingIapTok!=token){
                 pendingIap=false;pendingIapOwner=null;pendingIapTok=0L;return;
             }
@@ -1689,14 +1764,13 @@ public final class DanpungExistingAp {
     }
     static synchronized void resetForTest(){
         service.clear();attached++;role=0;clearPendingSlotsLocked();
+        if(pendingWake!=null)pendingWake.reset();
+        pendingWake=null;
         ppRequestSeq++;dipoRequestSeq++;gpmRequestSeq++;
         ppHelperClass="com.daudio.app.phoneprojection.wireless.a.f";
         dipoBridgeClass="com.ev6.cpwl.Bridge";
         contextParamType=Context.class;
         ppSwitchResolved=false;ppSwitchClass=null;ppAttachDevices=null;ppDetachDevices=null;ppNameMethod=null;
-        clearObjects();EXT_DATA_INSTANCES.clear();EXT_CRED_INSTANCES.clear();EXPLORER_CANCEL_SEQ.clear();
-        ANSWERED_CONNECTIONS.clear();SENT_VERSION_CONNECTIONS.clear();RETRIED_CONNECTIONS.clear();FINAL_FAILED_CONNECTIONS.clear();
-        AA_PENDING.clear();MESSAGE_LEASE.remove();CREDENTIAL_FREE_SEND.remove();SEND_STACK.remove();REPLAY_DEADLINE.remove();
         testLogSink=null;testApLogSink=null;builtInFixes=0;builtInFixAt=0L;builtInSkipLoggedAt=-1L;
         synchronized(AAVER_LOCK){aaverSeq=0;}
     }

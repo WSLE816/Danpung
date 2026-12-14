@@ -125,6 +125,7 @@ fn apply(c: &Config, op: &str) -> io::Result<()> {
         schema::DIST_ROUND,
         schema::MEDIA_AUTO_POPUP,
         schema::CP_KEEPBT,
+        schema::CP_STABILITY,
         schema::AA_VERSION,
         schema::SWITCH_AUTOPLAY,
         schema::AA_CLIMATE,
@@ -161,7 +162,15 @@ fn apply(c: &Config, op: &str) -> io::Result<()> {
     }
     prop::set(schema::CLEANUP_ALIAS, stored(&c["log"]))
 }
-fn begin(c: &Config, op: &str, aa: bool, cp: bool, cc: bool, props: &[&str]) -> io::Result<()> {
+fn begin(
+    c: &Config,
+    op: &str,
+    aa: bool,
+    cp: bool,
+    cc: bool,
+    props: &[&str],
+    aa_layouts: &[layout::Migration],
+) -> io::Result<()> {
     let conf = control(CONF);
     safe_target(&conf)?;
     let backup = control(journal::BACKUP);
@@ -182,11 +191,7 @@ fn begin(c: &Config, op: &str, aa: bool, cp: bool, cc: bool, props: &[&str]) -> 
         } else {
             "absent"
         };
-        let old_cc = if regular(&control("cc.layout")) {
-            layout_read("cc.layout")
-        } else {
-            "absent".into()
-        };
+        let old_cc = layout::previous_current();
         let old_cpc = regular(&control("cpclimate.on")) as u8;
         let old_theme = regular(&control("cptheme.on")) as u8;
         let mut log = format!(
@@ -203,6 +208,7 @@ fn begin(c: &Config, op: &str, aa: bool, cp: bool, cc: bool, props: &[&str]) -> 
                 }
             ));
         }
+        layout::encode(&mut log, aa_layouts);
         for p in props {
             let val = prop::get(p)?;
             if val.contains('\n') {
@@ -343,15 +349,9 @@ fn rollback(log: &str) -> io::Result<()> {
         if !field("old_cpcc").is_empty() {
             ok &= layout_write("cpcc.layout", field("old_cpcc")).is_ok();
         }
-        ok &= layout_write(
-            "cc.layout",
-            match field("old_cc") {
-                "absent" | "" => "1",
-                v => v,
-            },
-        )
-        .is_ok();
+        ok &= layout::restore_current(field("old_cc")).is_ok();
     }
+    ok &= layout::rollback(log).is_ok();
     match field("old_conf") {
         "present" => {
             let backup = control(journal::BACKUP);
@@ -389,6 +389,15 @@ pub(super) fn recover() -> io::Result<()> {
     }
     safe_target(&staged)?;
     let log = fs::read_to_string(&ledger)?;
+    if log.starts_with(layout::ROLLBACK_HEADER) {
+        if exists(&staged) || exists(&control(journal::BACKUP)) {
+            return Err(invalid());
+        }
+        layout::replay_receipt(&ledger)?;
+        unlink(&ledger)?;
+        sync_system();
+        return Ok(());
+    }
     let mut op = None;
     let mut usb = false;
     for l in log.lines() {
@@ -430,6 +439,9 @@ fn keepbt_mark() {
     }
 }
 pub(super) fn set(requested: &str, v: &str) -> Result<i32, &'static str> {
+    if requested == schema::CP_STABILITY.key && super::super::actions::cp_stability_state().is_none() {
+        return Err("무선 CarPlay 연결 안정화를 지원하는 차량인지 확인할 수 없습니다.");
+    }
     let dev = super::super::dev_on();
     if !dev && DEV_ONLY.contains(&requested) {
         return Err(DEV_ONLY_REFUSED);
@@ -494,7 +506,7 @@ pub(super) fn set(requested: &str, v: &str) -> Result<i32, &'static str> {
             .collect()
     };
     props.extend(folded.iter().map(|f| f.property));
-    begin(&c, "set", aa, cp, false, &props).map_err(|_| WRITE)?;
+    begin(&c, "set", aa, cp, false, &props, &[]).map_err(|_| WRITE)?;
     let apply_result = (|| {
         prop::clear_persist(retired::SWITCH_AUTOENTER)
             .and_then(|_| prop::set(property, stored(v)))
@@ -540,6 +552,8 @@ pub(super) fn set(requested: &str, v: &str) -> Result<i32, &'static str> {
             "설정했습니다: cp_climate={v}, cp_theme={v} (CarPlay {})",
             if v == "on" { "S2" } else { "S0" }
         );
+    } else if k == schema::CP_STABILITY.key {
+        println!("다음 무선 CarPlay 연결부터 적용됩니다.");
     } else {
         println!("설정했습니다: {k}={v}");
     }
@@ -548,7 +562,7 @@ pub(super) fn set(requested: &str, v: &str) -> Result<i32, &'static str> {
 pub(super) fn reset() -> Result<bool, &'static str> {
     let c = defaults();
     let old = prop::get(schema::CLEANUP_ALIAS).unwrap_or_default();
-    begin(&c, "defaults", true, true, true, &writable()).map_err(|_| WRITE)?;
+    begin(&c, "defaults", true, true, true, &writable(), &[]).map_err(|_| WRITE)?;
     if apply(&c, "defaults")
         .and_then(|_| layout_write("cc.layout", "1"))
         .and_then(|_| layout_write("cpcc.layout", "absent"))
@@ -619,11 +633,17 @@ pub(super) fn install(fast_test: bool) -> io::Result<()> {
     ]
     .into_iter()
     .any(|(s, name)| regular(&control(name)) != (c[s.key] == "on"));
-    begin(&c, "set", true, touch_cp, false, &writable())?;
+    let aa_layouts = layout::pending_migrations();
+    begin(&c, "set", true, touch_cp, false, &writable(), &aa_layouts)?;
     let active = c["log"] == "on" || regular(&path(SESSION));
     if let Err(e) = apply(&c, "install")
         .and_then(|_| prop::set(schema::LOG.property, if active { "1" } else { "0" }))
-        .and_then(|_| commit())
+        .and_then(|_| {
+            // Do not replace stored layouts unless their rollback record was secured first.
+            // Readers already normalize safe legacy values if a file cannot be migrated on disk.
+            let _ = layout::migrate(&aa_layouts);
+            commit()
+        })
     {
         if exists(&control(journal::STAGED)) {
             abort()?;

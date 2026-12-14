@@ -291,13 +291,15 @@ class WorkflowPreflightTest(unittest.TestCase):
             encoding="utf-8", newline="\n",
         )
         self.assertEqual(wp.check_pins_consistency(fake, tier="fast-test")["status"], "PASS")
-        binder = fake / "packaging/runtime/dp-manager/DClimateBinder.jar"
-        valid_binder = binder.read_bytes()
-        binder.unlink()
-        missing = wp.check_pins_consistency(fake, tier="fast-test")
-        self.assertEqual(missing["status"], "FAIL")
-        self.assertTrue(any("DClimateBinder.jar" in error for error in missing["errors"]))
-        binder.write_bytes(valid_binder)
+        for jar in ("DClimateBinder.jar", "DTbtBinder.jar"):
+            with self.subTest(jar=jar):
+                binder = fake / "packaging/runtime/dp-manager" / jar
+                valid_binder = binder.read_bytes()
+                binder.unlink()
+                missing = wp.check_pins_consistency(fake, tier="fast-test")
+                self.assertEqual(missing["status"], "FAIL")
+                self.assertTrue(any(jar in error for error in missing["errors"]))
+                binder.write_bytes(valid_binder)
         manager_release = fake / "toolchain/manager/release.json"
         valid_release = manager_release.read_bytes()
         for tier in ("fast-test", "official-release"):

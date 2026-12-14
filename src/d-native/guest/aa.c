@@ -200,6 +200,7 @@ extern int dladdr(const void *, struct dl_info *);
 extern int strcmp(const char *, const char *);
 
 #define OEM "libautoreceiver_infobank.so"
+#include "tbt.h"
 #define BRIDGE "kr/danpung/dnative/DAaBridge"
 #define JNI_1_6 0x10006
 static struct {
@@ -207,7 +208,8 @@ static struct {
     void *fn;
 } methods[] = {
     {"nativeAbiVersion", "()I", 0}, {"nativeBindAutoReceiver", "()I", 0},
-    {"nativeClimateExchange", "(III[B)Z", 0}
+    {"nativeClimateExchange", "(III[B)Z", 0}, {"nativePrimaryTbt", "(IIIIIIIII)I", 0},
+    {"nativeTurnCorrection", "(II)I", 0}
 };
 struct native_method { const char *name, *signature; void *fn; };
 static int token, variant, attempts, failures, frames, pushes, pops, total_refs, peak_refs;
@@ -267,7 +269,7 @@ static void *find_class(void *e, const char *name) {
 static unsigned char check(void *e) { if (e != &env) error = 1; return pending != 0; }
 static void clear(void *e) { if (e != &env || !pending) error = 1; pending = 0; }
 static int reg(void *e, void *c, const struct native_method *list, int n) {
-    if (e != &env || c != &token || n != 3 || pending || frames != 1) return -1;
+    if (e != &env || c != &token || n != (int)(sizeof(methods)/sizeof(methods[0])) || pending || frames != 1) return -1;
     if (rejects) { pending = 1; return -1; }
     for (int i = 0; i < n; ++i) {
         int j = 0;
@@ -492,7 +494,8 @@ int run_aa(const char *mode) {
     else if (!strcmp(mode, "nms8")) variant = 8;
     else if (!strcmp(mode, "absent")) variant = -1;
     else if (!strcmp(mode, "register-error")) rejects = 1;
-    else if (strcmp(mode, "bound") && strcmp(mode, "fixture") && strcmp(mode, "deferred")) return 3;
+    else if (strcmp(mode, "bound") && strcmp(mode, "fixture") && strcmp(mode, "deferred")
+             && strcmp(mode, "tbt") && strcmp(mode, "tbt-off")) return 3;
     vm_slots[4] = attach;
     vm_slots[5] = detach;
     vm_slots[6] = get_env;
@@ -513,7 +516,19 @@ int run_aa(const char *mode) {
     if (result != JNI_1_6 || attempts != 1 + variant || failures != variant) return 14;
     int (*abi)(void *, void *) = methods[0].fn;
     int (*bind)(void *, void *) = methods[1].fn;
-    if (!abi || !bind || !methods[2].fn || abi(&env, &token) != 2) return 15;
+    if (!abi || !bind || !methods[2].fn || !methods[3].fn || abi(&env, &token) != 2) return 15;
+    int (*turn)(void *, void *, int, int) = methods[4].fn;
+    if (!turn || turn(&env, &token, 0xa1, 0) != ((31 << 16) | 0xad)
+        || turn(&env, &token, 0xa5, 32) != ((331 << 16) | 0x52)
+        || turn(&env, &token, 0x42, 45) != ((31 << 16) | 0x42)
+        || turn(&env, &token, 0x47, 315) != ((331 << 16) | 0x47)
+        || turn(&env, &token, 0xca, 315) != 0x6a
+        || turn(&env, &token, 0x6a, 315) != 0
+        || turn(&env, &token, 0xad, 0) != 0) return 58;
+    if (!strcmp(mode, "tbt") || !strcmp(mode, "tbt-off")) {
+        int rc = run_tbt(slots, &env, &token, methods[3].fn, &pending, !strcmp(mode, "tbt-off"));
+        return rc ? rc : pending || frames || total_refs || error || pushes != pops;
+    }
     /* 파일이 검색 경로에 있어도 maps에 없으면 dlopen하지 않아야 한다. */
     if (bind(&env, &token) != 0 || bind(&env, &token) != 0) return 16;
     if (strcmp(mode, "bound") && strcmp(mode, "fixture")) return 0;

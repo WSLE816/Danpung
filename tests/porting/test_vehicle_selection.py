@@ -72,9 +72,14 @@ def _build_selection_matrix() -> tuple[list[dict], int, dict]:
         ("NEEV.KOR.S5W_M.V040.001.270101", "neev_kr", "", "neev_kr", "compat", False),
         ("NEEV.KOR.S5W_M.V040.001.270101", "nx4_kr", "", "nx4_kr", "unsupported", False),
         ("NX4.KOR.0000.V040.001.270101", tdir, "", "nx4_kr", "compat", False),
-        ("HYUNDAI.KOR.S5W_M.V041.001.270601", "ax1_kr", "", "ax1_kr", "compat", False),
-        ("HYUNDAI.KOR.S5W_M.V041.001.270601", "nx4_kr", "", "nx4_kr", "compat", False),
-        ("HYUNDAI.KOR.S5W_M.V041.001.270601", "cn7_kr", "", "cn7_kr", "compat", False),
+        ("CVEV.KOR.0000.V040.001.261103", "cvev_kr", "", "cvev_kr", "compat", False),
+        ("CVEV.KOR.S5W_M.V040.002.270101", "", "/system/onebin/cvev_kr", "cvev_kr", "compat", False),
+        ("CVEV.KOR.0000.V039.001.260902", "cvev_kr", "", "cvev_kr", "compat", False),
+        ("CVEV.KOR.0000.V040.001.261103", "", "", "none", "unsupported", False),
+        ("CVEV.KOR.0000.V040.001.261103", "cvev_kr", "nx4_kr", "ambiguous", "unsupported", False),
+        ("HYUNDAI.KOR.S5W_M.V041.001.270601", "ax1_kr", "", "ax1_kr", "unsupported", False),
+        ("HYUNDAI.KOR.S5W_M.V041.001.270601", "nx4_kr", "", "nx4_kr", "unsupported", False),
+        ("HYUNDAI.KOR.S5W_M.V041.001.270601", "cn7_kr", "", "cn7_kr", "unsupported", False),
         ("HYUNDAI.KOR.S5W_M.V041.001.270601", "", "", "none", "unsupported", False),
         ("HYUNDAI.KOR.S5W_M.V041.001.270601", "neev_kr", "", "neev_kr", "unsupported", False),
         (prod, "", "nx4_kr", "nx4_kr", "verified", True),
@@ -128,11 +133,16 @@ def _build_selection_matrix() -> tuple[list[dict], int, dict]:
         ("CV.KOR.S5W_M.V039.001.260902", "cv_kr"),
         ("GN7.KOR.0000.V039.001.260902", "gn7_kr"),
         ("CV.KOR.S5W_M.V040.001.270101", "cv_kr"),
-        ("GN7.KOR.0000.V100.001.290101", "gn7_kr"),
+        ("GN7.KOR.0000.V040.001.290101", "gn7_kr"),
     ):
         raw_cases.append((product, "", "", "none", "unsupported", False))
         raw_cases.append((product, "", unlisted_model, unlisted_model, "compat", False))
         raw_cases.append((product, "", "_kr", "_kr", "unsupported", False))
+
+    for generation in ("041", "049", "050", "100", "999"):
+        for head, active in (("CVEV", "cvev_kr"), ("GN7", "gn7_kr"), ("NEEV", "neev_kr")):
+            future = f"{head}.KOR.0000.V{generation}.001.290101"
+            raw_cases.append((future, active, "", active, "unsupported", False))
 
     invalid = [
         "",

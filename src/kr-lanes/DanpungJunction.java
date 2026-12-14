@@ -1,7 +1,5 @@
 package kr.danpung;
 
-import android.os.SystemClock;
-import android.util.Log;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -9,16 +7,10 @@ import java.util.Map;
 
 public final class DanpungJunction {
     static final int NONE = 65535;
-    /** 계기판 PE14 메시지 형식 식별자. */
-    static final int MSG_CLU14 = 0x17e4;
     /** Danpung's own guard (C): no new picture below this distance, where the phone may link the next lanes already. */
     static final int MIN_START_M = 30;
-    /** At most this many src=stocknavi hudjv lines per STOCK_WINDOW_MS (the line budget of the navigation side). */
-    static final int STOCK_LINES_PER_MIN = 6;
-    static final long STOCK_WINDOW_MS = 60000L;
-    /** hudjv ev: DiPO 1..6 (src=cp), navigation 7..8 (src=stocknavi). */
-    static final int EV_SEND = 1, EV_CLEAR = 2, EV_SESSION = 3, EV_KEEP = 4, EV_FAIL = 5, EV_NONE = 6,
-            EV_STOCK_BLOCK = 7, EV_STOCK_CLEAR = 8;
+    /** hudjv ev: DiPO 1..6 (src=cp). */
+    static final int EV_SEND = 1, EV_CLEAR = 2, EV_SESSION = 3, EV_KEEP = 4, EV_FAIL = 5, EV_NONE = 6;
     /** hudjv why for a clear (ev 2): */
     static final int W_MOVED = 1, W_STATE = 2, W_BLANK = 3, W_RESET = 4, W_SESSION = 5, W_CHANGED = 6, W_NOMANEUVER = 7;
     /** hudjv why for no picture (ev 6, also the why of select()): */
@@ -58,14 +50,7 @@ public final class DanpungJunction {
     private static WeakReference<Object> shownCluster;
     /** Bumped by every clear outside decide() (blank, reset, sessionEnd), with its why: a send racing it is undone. */
     private static int clearEpoch, clearEpochWhy;
-    // ---- hudjv line state, leaf lock LINE
-    private static final Object LINE = new Object();
-    private static int lineSequence, lineGeneration;
-    private static String lastLine;
-    /** Navigation side, under LINE: a blocked stock picture since the last logged stock clear; the line budget. */
-    private static boolean stockBlocked;
-    private static long stockWindowStart = Long.MIN_VALUE;
-    private static int stockWindowCount;
+    private static final Object CLUSTER_METHOD = new Object();
     private static Class<?> clusterClass;
     private static Method clusterCall;
 
@@ -467,7 +452,7 @@ public final class DanpungJunction {
             if (cluster == null) return false;
             if (failForTest) throw new IllegalStateException("test fault");
             Method m;
-            synchronized (LINE) {
+            synchronized (CLUSTER_METHOD) {
                 if (clusterClass != cluster.getClass()) {
                     clusterCall = cluster.getClass().getMethod("updateCluDataNew_14", int.class, int.class, int.class,
                             int.class, int.class);
@@ -483,110 +468,11 @@ public final class DanpungJunction {
         }
     }
 
-    // ================================================================ navigation side
-
-    /**
-     * Stock message/a.b(I[I[D[String) entry, right after DanpungStandard.hudMsgStock: false = do not send this stock PE14
-     * picture (the hook returns). Only type 0x17e4 with a picture while stock's projection gate is on; everything else,
-     * and any doubt, is stock (true).
-     */
-    public static boolean stockKeep(int type, int[] values) {
-        try {
-            if (type != MSG_CLU14 || values == null || values.length < 3) return true;
-            int a = values[0], b = values[1];
-            if (a == NONE || (a == 0 && b == NONE)) {
-                stockClearNote(a, b);
-                return true;
-            }
-            boolean projecting;
-            try {
-                projecting = DanpungStandard.projection();
-            } catch (Throwable t) {
-                return true;
-            }
-            if (!projecting) return true;
-            stockNote(EV_STOCK_BLOCK, a, b);
-            return false;
-        } catch (Throwable t) {
-            return true;
-        }
-    }
-
-    /** ev 8 only for the first stock clear after a blocked picture, and only while the gate is on. */
-    private static void stockClearNote(int a, int b) {
-        try {
-            if (!DanpungLog.on()) return;
-            synchronized (LINE) {
-                if (!stockBlocked) return;
-            }
-            if (!DanpungStandard.projection()) return;
-            synchronized (LINE) {
-                stockBlocked = false;
-            }
-            stockNote(EV_STOCK_CLEAR, a, b);
-        } catch (Throwable ignored) {
-            // diagnostics only
-        }
-    }
-
-    private static void stockNote(int ev, int a, int b) {
-        try {
-            if (!DanpungLog.on()) return;
-            long now = SystemClock.elapsedRealtime();
-            synchronized (LINE) {
-                if (ev == EV_STOCK_BLOCK) stockBlocked = true;
-                if (stockWindowStart == Long.MIN_VALUE || now - stockWindowStart >= STOCK_WINDOW_MS || now < stockWindowStart) {
-                    stockWindowStart = now;
-                    stockWindowCount = 0;
-                }
-                if (stockWindowCount >= STOCK_LINES_PER_MIN) return;
-            }
-            if (line("stocknavi", ev, a, b, -1, 0, 0, SIDE_NONE, MODE_NONE, -1, -1, -1, 0)) {
-                synchronized (LINE) {
-                    stockWindowCount++;
-                }
-            }
-        } catch (Throwable ignored) {
-            // diagnostics only
-        }
-    }
-
     // ================================================================ hudjv line
 
     private static void note(int ev, int a, int b, int type, int lanes, int exit, int side, int mode, int meters,
                              int link, int setIndex, int why) {
-        line("cp", ev, a, b, type, lanes, exit, side, mode, meters, link, setIndex, why);
-    }
-
-    /** One numeric hudjv line, on change only (seq aside), while the log switch is on; true when it was written. */
-    static boolean line(String source, int ev, int a, int b, int type, int lanes, int exit, int side, int mode, int meters,
-                     int link, int setIndex, int why) {
-        try {
-            if (!DanpungLog.on()) return false;
-            String body = "ev=" + ev + " a=" + DanpungStandard.clamp(a, -1, 65535) + " b=" + DanpungStandard.clamp(b, -1, 65535)
-                    + " type=" + DanpungStandard.clamp(type, -1, 255) + " lanes=" + DanpungStandard.clamp(lanes, 0, 8)
-                    + " exit=" + DanpungStandard.clamp(exit, 0, 2) + " side=" + side + " mode=" + mode
-                    + " m=" + DanpungStandard.clamp(meters, -1, 99999999) + " li=" + DanpungStandard.clamp(link, -1, 65535)
-                    + " si=" + DanpungStandard.clamp(setIndex, -1, 65535) + " why=" + why;
-            int sequence;
-            synchronized (LINE) {
-                int generation = DanpungLog.generation();
-                if (generation != lineGeneration) {
-                    lineGeneration = generation;
-                    lastLine = null;
-                }
-                if (body.equals(lastLine)) return false;
-                lastLine = body;
-                lineSequence = lineSequence >= 99999999 ? 1 : lineSequence + 1;
-                sequence = lineSequence;
-            }
-            String text = "hudjv v=1 seq=" + sequence + " " + body;
-            if ("cp".equals(source)) DanpungLane.note(source, text);
-            else Log.i(DanpungLane.TAG, DanpungLane.stamp() + " src=" + source + " " + text);
-            return true;
-        } catch (Throwable ignored) {
-            return false; // diagnostics only
-        }
+        DanpungJunctionLog.line("cp", ev, a, b, type, lanes, exit, side, mode, meters, link, setIndex, why);
     }
 
     // ================================================================ reflection
@@ -621,10 +507,11 @@ public final class DanpungJunction {
             shownSetSnap = null;
             shownCluster = null; clearEpoch = 0; clearEpochWhy = 0;
         }
-        synchronized (LINE) {
-            lineSequence = 0; lineGeneration = 0; lastLine = null; clusterClass = null; clusterCall = null;
-            stockBlocked = false; stockWindowStart = Long.MIN_VALUE; stockWindowCount = 0;
+        synchronized (CLUSTER_METHOD) {
+            clusterClass = null;
+            clusterCall = null;
         }
+        DanpungJunctionLog.resetForTest();
         failForTest = false; setForTest = null; useSetForTest = false;
     }
 }

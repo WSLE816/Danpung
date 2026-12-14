@@ -1,8 +1,12 @@
-단풍 순정 /system 추출 USB (읽기 전용)
+단풍 순정 파일 추출 USB · Danpung_StockExtract_USB.zip
+
+차종 포팅과 순정 지문 대조를 위한 개발자용 도구입니다. 일반 오류 제보에는 필요 없습니다.
+본인이 소유하거나 조사 권한이 있는 차량의 자료만 다루세요. 빈 USB를 사용하고 이전 추출 결과와 섞지 마세요.
 
 이 도구는 개발자 PC의 비공개 보관소를 구성하거나
 다른 한국형(*.KOR.*) Gen5W 차종을 포팅하기 위해 헤드유닛의 /system에서
-단풍 빌드에 필요한 순정 파일만 읽기 전용으로 복사합니다.
+선택한 앱·라이브러리, 프레임워크 ODEX와 설정 파일을 읽어 USB로 복사합니다.
+펌웨어 식별 정보도 기록합니다. 전체 시스템이나 펌웨어 비밀키, 사용자 로그는 수집하지 않습니다.
 
 [안전 및 개인정보 보호 원칙]
 - /system 파티션은 절대 수정하지 않습니다(읽기 전용).
@@ -16,7 +20,7 @@
   추출을 즉시 거부합니다.
 
 [사용 순서]
-1. 단풍 등 LivePatch 패키지가 설치된 차량이라면, 먼저 Danpung_SafeMode_USB.zip을
+1. 단풍 등 LivePatch 패키지가 설치된 차량이라면, 먼저 Danpung_SafeMode_On_USB.zip을
    별도 USB로 적용해 안전 모드(순정 상태)로 부팅하세요.
    (구형 /system 직접 수정 패키지가 있다면 먼저 Uninstall로 순정 복원해야 합니다.)
 2. 빈 FAT32 USB 최상위에 이 ZIP의 내용물 4개(NEMESIS.data, DANPUNG-STOCK-EXTRACT,
@@ -26,8 +30,14 @@
    NEMESIS 실행 팝업을 승인합니다.
 4. "단풍 순정 추출 완료 ... 이제 USB를 빼도 됩니다." 토스트가 뜰 때까지
    USB를 분리하지 마세요(수십 초 소요).
-5. PC에서 USB의 DANPUNG-STOCK/RESULT_KO.txt, FIRMWARE_INFO.txt, collected.txt를
-   확인한 뒤 DANPUNG-STOCK/system/ 폴더를 공개 저장소 바깥에 둔 비공개 보관소의
-   stock/<profile_id>/system/ 위치로 복사합니다.
-6. 추출한 OEM 순정 파일은 절대 공개 Git 저장소나 외부에 업로드하지 마세요.
-   자세한 설정 방법은 공개 저장소의 docs/PRIVATE_VAULT_SETUP_KO.md를 참고하세요.
+5. PC에서 DANPUNG-STOCK/RESULT_KO.txt와 collected.txt를 확인하세요.
+   '완료(일부 없음)'도 완료 알림이 표시됩니다. 필수 파일이 빠졌거나 FAIL 항목이 있으면
+   빌드에 쓰지 말고 차종과 펌웨어 버전, 누락 파일명을 확인하세요.
+6. 결과는 저장소 밖의 비공개 위치에 보관하세요. 순정 여부는 PC에서 해당 프로필의
+   지문과 대조해 확인합니다. 강제로 수정한 시스템은 복사만으로 순정이 되지 않습니다.
+   자세한 절차는 docs/PRIVATE_VAULT_SETUP_KO.md를 참고하세요.
+
+[제보]
+GitHub 이슈 또는 interseb@naver.com으로 차종, 연식, 소프트웨어 버전 전체,
+오류 문구와 재현 순서만 먼저 알려 주세요. USB 결과 폴더, 원본 파일과 로그를 보내지 마세요.
+제보 양식과 개인정보 가림 기준은 docs/ISSUE_REPORT_KO.md에 있습니다.

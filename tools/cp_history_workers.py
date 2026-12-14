@@ -1,4 +1,4 @@
-"""Execute complete unittest modules in isolated Linux loopback namespaces."""
+"""Execute complete unittest modules with independent Linux loopback and process tables."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -10,10 +10,14 @@ import tempfile
 import unittest
 
 
-# Kept as an exact argv prefix so the audit can recover the actual compiler or JVM.
+# Keep the exact argv prefix visible to the compiler/JVM audit. DCore enumerates
+# /proc even in a fixture: F04's mock DiPO must not become a CP36/F10 writer.
+# bwrap provides a reaper for orphaned test services and a matching procfs.
 LOOPBACK_PREFIX = ("unshare", "--keep-caps", "--user", "--map-current-user", "--net",
                    "sh", "-ec", 'ip link set lo up && exec setpriv --bounding-set=-all '
-                   '--inh-caps=-all --ambient-caps=-all "$@"', "cp-history-worker")
+                   '--inh-caps=-all --ambient-caps=-all "$@"', "cp-history-worker",
+                   "bwrap", "--unshare-user", "--unshare-pid", "--die-with-parent",
+                   "--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc", "--")
 
 
 def summarize(result):

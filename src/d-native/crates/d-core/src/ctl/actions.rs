@@ -92,7 +92,7 @@ pub(super) fn erase() -> i32 {
         return refuse("실행 중인 기록 또는 작업을 먼저 종료하세요.");
     }
     let result = (|| -> io::Result<()> {
-        for key in ["seg", "spool", "before", "faults"] {
+        for key in ["seg", "spool", "before", "faults", crate::logd::DETAIL_CACHE_DIR] {
             let p = root.join(key);
             if p.ancestors().any(Path::is_symlink) {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -382,6 +382,12 @@ fn dev_options(text: &str, build: &str) -> Option<Vec<(String, String)>> {
         .collect()
 }
 
+// Diagnostic only. This file must never confer developer permissions.
+pub(super) fn dev_origin(build: &str, source: &str) {
+    let file = path(CONF).join("dev.origin");
+    let _ = atomic(&file, format!("v1 {build} {source}\n").as_bytes(), 0o600);
+}
+
 fn enable_dev(roots: &[PathBuf], install: bool) -> io::Result<()> {
     let dir = path(CONF);
     let marker = dir.join("dev.mode");
@@ -400,9 +406,13 @@ fn enable_dev(roots: &[PathBuf], install: bool) -> io::Result<()> {
         }
         if let Some(options) = options {
             settings::dev_options(&options)?;
-            atomic(&marker, format!("v=1 build={build}\n").as_bytes(), 0o600)
+            atomic(&marker, format!("v=1 build={build}\n").as_bytes(), 0o600)?;
+            dev_origin(&build, if install { "usb-install" } else { "usb-manual" });
+            Ok(())
         } else if install {
-            remove(&marker)
+            remove(&marker)?;
+            dev_origin(&build, "default");
+            Ok(())
         } else {
             Err(io::ErrorKind::InvalidData.into())
         }
@@ -415,6 +425,75 @@ pub(crate) fn install_dev() -> io::Result<()> {
         .collect::<Vec<_>>();
     enable_dev(&roots, true)
 }
+// Both projection processes compare this boot-relative timestamp with elapsedRealtime().
+// A volatile property leaves the user's auto/light/dark setting intact across a test.
+pub(super) const LIGHT_TEST: &str = "sys.danpung.lighttest";
+
+fn confirmed_projection() -> bool {
+    let read = crate::prop::get;
+    match (read("ro.build.product"), read("ro.mobis.targetdir"), read("ro.mobis.onebindir")) {
+        (Ok(product), Ok(target), Ok(onebin)) =>
+            d_common::projection_vehicle(product.as_bytes(), target.as_bytes(), onebin.as_bytes()),
+        _ => false,
+    }
+}
+
+pub(super) fn cp_stability_state() -> Option<bool> {
+    use d_common::contract_generated::settings::CP_STABILITY;
+    if !confirmed_projection() {
+        return None;
+    }
+    // Match d-carplay::policy::initial_tcp when upgrading from a build without this key.
+    Some(crate::prop::get(CP_STABILITY.property).ok()? != "0")
+}
+
+pub(crate) fn clear_light_test() -> io::Result<()> {
+    if !prop(LIGHT_TEST).is_empty() {
+        crate::prop::set(LIGHT_TEST, "")?;
+    }
+    Ok(())
+}
+
+fn light_epoch_ms(raw: &str) -> Option<u64> {
+    // /proc/uptime includes suspend and exposes hundredths of a second.
+    let (sec, cs) = raw.split_once('.')?;
+    if cs.len() != 2 || !cs.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let ms = sec.parse::<u64>().ok()?.checked_mul(1000)?
+        .checked_add(cs.parse::<u64>().ok()? * 10)?;
+    (ms > 0 && ms <= i64::MAX as u64).then_some(ms)
+}
+
+pub(super) fn light_test(on: bool) -> i32 {
+    if !on {
+        if clear_light_test().is_err() {
+            return refuse("주야간 신호 시험을 종료하지 못했습니다.");
+        }
+        println!("주야간 신호 시험을 끄고 기존 설정으로 돌아갑니다.");
+        return 0;
+    }
+    if !dev_on() {
+        return refuse("개발 모드에서만 쓸 수 있습니다.");
+    }
+    if prop("sys.danpung.accstop") == "1" {
+        return refuse("차량 전원 종료 중에는 주야간 시험을 시작할 수 없습니다.");
+    }
+    if tier() != "verified" || !confirmed_projection() {
+        return refuse("주야간 시험을 지원하는 차량과 펌웨어인지 확인할 수 없습니다.");
+    }
+    let Some(now) = light_epoch_ms(&up_raw()) else {
+        return refuse("차량 기동 시간을 확인하지 못했습니다.");
+    };
+    if !prop(LIGHT_TEST).parse::<u64>().is_ok_and(|t| t > 0 && t <= now)
+        && crate::prop::set(LIGHT_TEST, &now.to_string()).is_err()
+    {
+        return refuse("주야간 신호 시험을 시작하지 못했습니다.");
+    }
+    println!("주간부터 10초마다 주야간 신호를 바꿉니다.");
+    0
+}
+
 pub(super) fn dev(action: &str) -> i32 {
     let on = action == "dev-from-usb";
     let result = if on {
@@ -425,6 +504,7 @@ pub(super) fn dev(action: &str) -> i32 {
         }
         with_install_lock(|| {
             remove(&path(CONF).join("dev.mode"))?;
+            dev_origin(&livepatch::build(), "manual-off");
             state::raw_off_if_disabled()
         })
         // 비개발 정규화(S1 → S2, 실험 키 기본값)를 설정 파일·속성·관문에 즉시 반영한다.
@@ -448,6 +528,14 @@ pub(super) fn dev(action: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn projection_test_epoch_uses_boot_time() {
+        assert_eq!(light_epoch_ms("123.45"), Some(123450));
+        assert_eq!(light_epoch_ms("0.01"), Some(10));
+        for value in ["", "0", "0.00", "1.1", ".12", "1.2x", "18446744073709552.00"] {
+            assert_eq!(light_epoch_ms(value), None);
+        }
+    }
     #[test]
     fn keyed_dev_options_preserve_order_and_validate_the_entire_file_before_apply() {
         let header =

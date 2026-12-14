@@ -38,6 +38,8 @@ class CarPlayModes(unittest.TestCase):
     def test_cp35_dcarplay_trampoline_fallback(self):
         rows = read_dpjni_table(self.elf, "libDCarPlay.so")
         self.assertEqual(Counter(desc.rsplit("/", 1)[-1] for desc, _, _ in rows),
-                         {"DCarPlayBridge;": 13, "DIap2Bridge;": 3}, "후보 JNI 2프로세스 등록표")
+                         {"DCarPlayBridge;": 14, "DIap2Bridge;": 3}, "후보 JNI 2프로세스 등록표")
+        self.assertEqual([(c, sig) for c, name, sig in rows if name == "nativePrimaryTbt"],
+                         [("Lkr/danpung/dnative/DCarPlayBridge;", "(IIIIIIIII)I")])
         from tests.core.carplay_mode_replay import replay_fallback
         replay_fallback(self.archive)

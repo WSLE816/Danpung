@@ -1,6 +1,8 @@
 # 순정 Gen5W에서 단풍으로 — 기술 문서 가이드
 
-국내형 아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6의 V039와 앞 세 차종의 [V040](neev-v040.md)이 공식 7개 프로필입니다. 순정 프레임워크는 회전·거리 콜백, 계기판·HUD 출력과 공조 서비스를 제공합니다. 단풍은 NEMESIS와 상위 프로젝트의 프로젝션 기반 위에서 한국형 계기판 안내·공조·연결을 구현합니다. [변경 근거 원장](modifications/README.md)에서 세 계층의 출처를 확인합니다.
+단풍은 국내형 Gen5W V039·V040을 대상으로 합니다. Fast와 Universal의 복원 결과를 대조하는 등록 프로필은 V039 네 차종(아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6)과 [V040 세 차종](neev-v040.md)(아이오닉 5·캐스퍼·투싼 하이브리드)입니다. Universal은 미등록 차량도 [펌웨어·활성 모델과 순정 파일](profiles-package.md)에 따라 호환 후보로 검사합니다.
+
+순정 프레임워크는 회전·거리 콜백, 계기판·HUD 출력과 공조 서비스를 제공합니다. 단풍은 NEMESIS와 상위 프로젝트의 프로젝션 기반 위에서 한국형 계기판 안내·공조·연결을 구현합니다. [변경 근거 원장](modifications/README.md)에서 세 계층의 출처를 확인합니다.
 
 개발을 시작할 때는 [OS별 빌드 가이드](../BUILD_HOSTS_KO.md)를 먼저 읽습니다. Windows에서 편집·호스트 빌드·패스트 조립을 진행하고 ARM QEMU와 엄격 회귀, 정식 출고 체인은 Linux x86-64 또는 WSL2에서 확인합니다. Linux에서는 같은 환경에서 이어서 진행할 수 있습니다. macOS의 로컬 검사 범위와 Linux 인계 조건도 가이드에 정리했습니다.
 
@@ -65,7 +67,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Install["USB / Manager 설치 (packages/danpung.zip, version=1.3)"] --> Pre["scripts/pre.sh: wrapper=1 · KOR V039 이상 · 프로필 판정 · automotive 11심볼 · 구형 잔여물 차단"]
+    Install["USB / Manager 설치 (packages/danpung.zip, version=1.3)"] --> Pre["scripts/pre.sh: wrapper=1 · KOR V039·V040 · 프로필 판정 · automotive 11심볼 · 구형 잔여물 차단"]
     Pre --> Prepare["lp_prepare(): [patch.1..4, 13] .so bin/lp-native-porter (.lpd 0개) -> [patch.5..11] .odex engine=dex (porter -> dexopt --preopt) -> [patch.12] featurexml.cfg (bin/lp-danpung)"]
     Prepare --> Commit["lp_commit(): /data/nemesis/livepatch/{out,table} 커밋 + scripts/post.sh (settings · ADB 보정 · 구형 정리)"]
 

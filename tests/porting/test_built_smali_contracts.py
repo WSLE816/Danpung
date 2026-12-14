@@ -156,7 +156,12 @@ class BuiltSmaliContractsTest(unittest.TestCase):
                     match = re.search(rf"\b{name}\s*=\s*(-?0x[0-9a-fA-F]+|-?\d+)L?\b", java)
                     self.assertIsNotNone(match)
                     self.assertEqual(actual[name], int(match[1], 0))
-        self.assertEqual(fields(lanes / "DanpungCcProto.smali")["ALL"], (1 << 18) - 1)
+        proto = lanes / "DanpungCcProto.smali"
+        self.assertEqual(fields(proto)["ALL"], 0x3ffff)
+        self.assertEqual(fields(proto)["AUTO"], 0x1520050a)
+        self.assertEqual(fields(proto)["POWER"], 0x15200510)
+        self.assertEqual(fields(proto)["PAIR_AUTO"], 5)
+        self.assertEqual(fields(proto)["PAIR_POWER"], 14)
         self.assertIn("evaluateHealthGuard", (cpc / "CpLayoutDiag.smali").read_text(encoding="utf-8"))
 
 

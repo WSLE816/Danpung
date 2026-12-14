@@ -183,6 +183,7 @@ fn safe_state() -> Option<bool> {
     }
 }
 fn apply_settings(line: Option<&str>) -> io::Result<()> {
+    crate::ctl::clear_light_test()?;
     if let Some(line) = line.filter(|line| fast_test_build(line)) {
         let label = line.split_ascii_whitespace().next().ok_or_else(invalid)?;
         return crate::ctl::install_fast_test_settings(label).map_err(|_| io::Error::other("fast_settings"));
@@ -334,12 +335,15 @@ mod tests {
             let line = "danpung-0.9.7-r5 variant=fast tier=fast-test wave=097r5";
             apply(line);
             check_fast("on", "off");
-            fs::write(&settings, b"cp_climate=on\ncp_theme=off\ncp_dock=bottom\ncp_appearance=dark\ncp_fps=30\naa_climate=off\nlog=on\n").unwrap();
+            assert_eq!(value("cp_stability"), "on");
+            assert_eq!(prop::get("persist.danpung.cp.stab").unwrap(), "1");
+            fs::write(&settings, b"cp_climate=on\ncp_theme=off\ncp_dock=bottom\ncp_appearance=dark\ncp_fps=30\naa_climate=off\nlog=on\ncp_stability=off\n").unwrap();
             crate::ctl::install_settings().unwrap();
             assert_eq!(value("cp_theme"), "off");
             assert_eq!(value("cp_dock"), "bottom");
             assert_eq!(value("cp_appearance"), "dark");
             assert_eq!(value("cp_fps"), "30");
+            assert_eq!(value("cp_stability"), "off");
             assert!(crate::ctl::dev_on());
             apply(line);
             check_fast("off", "on");
@@ -349,13 +353,17 @@ mod tests {
             assert!(!crate::ctl::dev_on());
             assert_eq!(value("cp_climate"), "off");
             assert_eq!(value("cp_theme"), "off");
-            fs::write(&settings, b"cp_climate=on\ncp_theme=on\naa_climate=on\nlog=on\n").unwrap();
+            assert_eq!(value("cp_stability"), "on");
+            assert_eq!(prop::get("persist.danpung.cp.stab").unwrap(), "1");
+            fs::write(&settings, b"cp_climate=on\ncp_theme=on\naa_climate=on\nlog=on\ncp_stability=off\n").unwrap();
             apply(&line);
             assert!(!crate::ctl::dev_on());
             for key in ["cp_climate", "cp_theme", "aa_climate", "log"] {
                 assert_eq!(value(key), "on");
             }
         }
+        assert_eq!(value("cp_stability"), "off");
+        assert_eq!(prop::get("persist.danpung.cp.stab").unwrap(), "0");
     }
 
     #[test]

@@ -90,6 +90,7 @@ ALLOWED_VAULT_ROOT_FILES = frozenset({".gitignore", "MANIFEST.json", "README_KO.
 
 REPO_PIN_TARGETS = {
     "dp-manager/DClimateBinder.jar": "packaging/runtime/dp-manager/DClimateBinder.jar",
+    "dp-manager/DTbtBinder.jar": "packaging/runtime/dp-manager/DTbtBinder.jar",
     "dp-manager/DanpungManager.apk": "artifacts/DanpungManager.apk",
     "dp-manager/pattern.jar": "packaging/runtime/dp-manager/pattern.jar",
     "dp-usbwifi/provider.jar": "packaging/runtime/dp-usbwifi/provider.jar",

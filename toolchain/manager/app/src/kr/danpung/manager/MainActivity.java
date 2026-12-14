@@ -234,7 +234,7 @@ public final class MainActivity extends Activity {
     private Button ccReloadButton;
     private UserPresetSlots aaSlots;
     private static final String[] AA_PRESET_NAMES = {"기본", "★ 실속형", "열선·풍량 집중"};
-    private static final String[] AA_PRESET_HINTS = {"15개 · 좌 온도 / 우 풍량", "13개 · 풍량+AUTO", "13개 · 온도 제외"};
+    private static final String[] AA_PRESET_HINTS = {"13개 · 좌 온도 / 우 풍량", "12개 · 풍량 컴팩트", "12개 · 온도 제외"};
     private final List<Button> ccDynamicButtons = new ArrayList<Button>();
     private final List<Boolean> ccDynamicBaseEnabled = new ArrayList<Boolean>();
     private ClimateLayoutSpec draftLayout = ClimateLayoutSpec.preset(1);
@@ -245,6 +245,10 @@ public final class MainActivity extends Activity {
     private Button cpThemeRetry;
     private TextView cpThemeLine;
     private TextView cpAppearanceLine;
+    private LinearLayout lightTestControls;
+    private LinearLayout cpStabilityControls;
+    private LinearLayout cpProbeCard;
+    private TextView cpProbeLine;
     private TextView cpScaleLine;
     private TextView cpDockLine;
     private TextView cpFpsLine;
@@ -712,7 +716,7 @@ public final class MainActivity extends Activity {
         if (!compactLayout) {
             record.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
         }
-        note(record, "기록 중에는 연결·공조 진단도 함께 저장합니다. USB 로그에 경로·기기 정보가 포함될 수 있습니다.");
+        note(record, "직접 기록하면 AA 원본과 연결·공조 진단도 저장합니다. USB 로그에는 경로·기기 정보가 포함될 수 있습니다.");
 
         LinearLayout rightCol = new LinearLayout(this);
         rightCol.setOrientation(LinearLayout.VERTICAL);
@@ -741,7 +745,7 @@ public final class MainActivity extends Activity {
     }
 
     private void commonPage(LinearLayout page) {
-        pageTitle(page, TABS[COMMON_TAB], "Android Auto · CarPlay 공통 미디어 및 계기판 길안내 설정");
+        pageTitle(page, TABS[COMMON_TAB], "Android Auto · CarPlay 공통 미디어, 화면 테마 및 계기판 길안내 설정");
 
         LinearLayout media = sectionCard(page, "미디어 · 오디오");
         LinearLayout mediaCol1 = subtleBox();
@@ -767,6 +771,20 @@ public final class MainActivity extends Activity {
             mediaRow.addView(mediaCol2, margins(new LinearLayout.LayoutParams(0, -1, 1), dp(4), 0, 0, 0));
         }
         media.addView(mediaRow, new LinearLayout.LayoutParams(-1, -2));
+
+        // Keep the persisted key for existing installs. Both projections read this day/night preference.
+        LinearLayout lighting = sectionCard(page, "화면 테마");
+        lighting.addView(choiceRow("cp_appearance", new String[]{"자동", "라이트", "다크"},
+                new String[]{"auto", "light", "dark"}, 3), new LinearLayout.LayoutParams(-1, -2));
+        note(lighting, "자동은 차량 상태를 따릅니다. CarPlay 공조·테마를 켜면 연결할 때 자동 외관을 요청하고 차량 주야간 신호를 전달합니다. CarPlay 설정에서 지도를 항상 다크 모드로 보는 옵션을 꺼 주세요.");
+        note(lighting, "휴대폰과 지도 앱 설정에 따라 표시가 달라질 수 있습니다. Android Auto는 화면 복귀 또는 재연결 시 반영됩니다.");
+        lightTestControls = new LinearLayout(this);
+        lightTestControls.setOrientation(LinearLayout.VERTICAL);
+        lightTestControls.setVisibility(View.GONE);
+        lightTestControls.addView(developerRow(fromStatus(toggle(
+                "10초마다 주간·야간 전환", "light-test ", "light_test"))));
+        note(lightTestControls, "정차 시험용입니다. 주간부터 시작하며 화면을 나가도 계속됩니다. 끄거나 재부팅하면 위 설정으로 돌아갑니다.");
+        lighting.addView(lightTestControls, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(4), 0, 0));
 
         LinearLayout near = sectionCard(page, "근접 안내 전환 거리");
         distanceLine = text("근접 안내 전환 거리: 확인 중", compactLayout ? 13 : 14);
@@ -1472,6 +1490,9 @@ public final class MainActivity extends Activity {
             statusRow.addView(cpThemeLine, margins(new LinearLayout.LayoutParams(0, -1, 1), dp(3), dp(2), 0, dp(2)));
         }
         climate.addView(statusRow, new LinearLayout.LayoutParams(-1, -2));
+        cpAppearanceLine = text("CarPlay 주야간 신호 확인 중", compactLayout ? 11 : 12);
+        cpAppearanceLine.setPadding(dp(6), dp(3), dp(6), dp(3));
+        climate.addView(cpAppearanceLine, new LinearLayout.LayoutParams(-1, -2));
 
         cpThemeRetry = fromStatus(button("테마 보호 해제 · 다시 연결", confirm(
                 "CarPlay 연결을 종료한 뒤 눌러 주세요. 이번 시동의 테마 보호를 해제하고 다음 iPhone 연결에서 다시 시도합니다.", "cp-theme-retry")));
@@ -1495,28 +1516,31 @@ public final class MainActivity extends Activity {
 
         twoColumnRow(page, climate, 54, bluetooth, 46);
 
-        LinearLayout appearance = developerCard(page, "화면 테마");
-        devCarPlay(appearance);
-        LinearLayout appearanceRow = new LinearLayout(this);
-        appearanceRow.setOrientation(veryCompactLayout ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        appearanceRow.setGravity(Gravity.CENTER_VERTICAL);
-        appearanceRow.setBaselineAligned(false);
-        cpAppearanceLine = text("CarPlay 화면 테마: 확인 중", compactLayout ? 11 : 12);
-        cpAppearanceLine.setTextSize(compactLayout ? 11.5f : 12f);
-        cpAppearanceLine.setBackground(DanpungIcons.leftAccentSurface(d,
-                DanpungColors.CARD_SUBTLE, DanpungColors.RULE, DanpungColors.RULE, 7f));
-        cpAppearanceLine.setPadding(dp(9), dp(5), dp(6), dp(5));
-        LinearLayout appearanceChoice = choiceRow("cp_appearance",
-                new String[]{"자동(차량)", "라이트 고정", "다크 고정"}, new String[]{"auto", "light", "dark"}, 3);
-        if (veryCompactLayout) {
-            appearanceRow.addView(appearanceChoice, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(3)));
-            appearanceRow.addView(cpAppearanceLine, new LinearLayout.LayoutParams(-1, -2));
-        } else {
-            appearanceRow.addView(cpAppearanceLine, margins(new LinearLayout.LayoutParams(0, -2, 1), 0, 0, dp(6), 0));
-            appearanceRow.addView(appearanceChoice, new LinearLayout.LayoutParams(dp(compactLayout ? 276 : 300), -2));
-        }
-        appearance.addView(appearanceRow, new LinearLayout.LayoutParams(-1, -2));
-        note(appearance, "라이트/다크 고정은 S0·S1 화면과 S2 지도에 적용됩니다. 자동은 iPhone의 외관 선택과 차량 주야간 신호를 따릅니다. S2는 Apple 서명 테마 정책(darkModeOnly)에 따라 중앙 화면이 다크로 고정되고 외관 메뉴가 숨겨집니다.");
+        cpStabilityControls = editorCard();
+        cpStabilityControls.setVisibility(View.GONE);
+        cpStabilityControls.addView(fromStatus(toggle(
+                "무선 연결 안정화", "cp-stability ", "cp_stability")), weighted(36, true));
+        note(cpStabilityControls, "기본 켜짐 · 공조·테마 설정과 관계없이 다음 무선 CarPlay 연결부터 적용됩니다.");
+        page.addView(cpStabilityControls, margins(new LinearLayout.LayoutParams(-1, -2), dp(2), dp(3), dp(2), dp(3)));
+
+        cpProbeCard = developerCard(page, "CarPlay 협상 확인");
+        cpProbeCard.setVisibility(View.GONE);
+        cpProbeLine = cpStatusTile("");
+        cpProbeCard.addView(cpProbeLine, new LinearLayout.LayoutParams(-1, -2));
+        note(cpProbeCard, "st는 원본 차로 등급입니다. 0 제외 · 1 가능 · 2 추천. 이번 경로에서 받은 차로 수를 누적합니다. 최근 차로는 수신 순서로 표시합니다.");
+        LinearLayout helpRow = new LinearLayout(this);
+        helpRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView help = text("정차 중 CarPlay 연결 전에 ‘기록’에서 수동 기록을 시작하세요. "
+                + "옵션을 바꾸면 다시 연결하고 지도 앱에서 길안내를 시작하세요.", compactLayout ? 11 : 12);
+        help.setTextColor(DanpungColors.TEXT_MUTED);
+        helpRow.addView(help, new LinearLayout.LayoutParams(0, -2, 1));
+        Button refresh = fromStatus(button("협상 정보 새로고침", new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (statusValid && status.on("dev_mode")) call("ui-state");
+            }
+        }));
+        helpRow.addView(refresh, margins(new LinearLayout.LayoutParams(-2, -2), dp(6), 0, 0, 0));
+        cpProbeCard.addView(helpRow);
 
         LinearLayout displayLayout = createSectionCard("화면 배율");
         cpScaleLine = cpStatusTile("화면 UI 배율: 확인 중");
@@ -2011,7 +2035,7 @@ public final class MainActivity extends Activity {
             public void load(String value) { useClimateDraft(ClimateLayoutSpec.parseStrict(value)); }
             public String summary(String value) {
                 ClimateLayoutSpec p = ClimateLayoutSpec.parseStrict(value);
-                return p.railCounts() + (p.isCompactFan() ? " · 풍량+AUTO" : " · 풍량");
+                return p.isEmpty() ? "공조 항목 없음" : p.railCounts() + " · " + p.fanModeLabel();
             }
         });
 
@@ -2038,7 +2062,7 @@ public final class MainActivity extends Activity {
             }
         });
         ccFanStepperBtn.setTextSize(compactLayout ? 11f : 12f);
-        ccFanCompactBtn = plainButton("풍량+AUTO 통합", new View.OnClickListener() {
+        ccFanCompactBtn = plainButton("풍량 컴팩트", new View.OnClickListener() {
             @Override public void onClick(View view) {
                 if (!climateLayoutInteractive(!controlsLocked)) return;
                 draftLayout.setCompactFan(true);
@@ -2085,8 +2109,8 @@ public final class MainActivity extends Activity {
         ccLeftWarnLine.setPadding(dp(3), 0, dp(3), dp(2));
         ccLeftWarnLine.setVisibility(View.GONE);
         previewControls.addView(ccLeftWarnLine);
-        note(previewControls, "전원: 휴대전화 AA가 독립 전원 아이콘을 그리지 않음 — 풍량 −로 0단(끄기), "
-                + "풍량 + 또는 AUTO(켜기), 차량 물리 버튼 사용 (레일 미표시 · 차량 상태 연동)");
+        note(previewControls, "컴팩트 풍량에는 자동 공조가 작동할 때 AUTO가 표시됩니다. "
+                + "풍량을 0단으로 내리면 공조가 꺼집니다. 풍량을 올리면 다시 켜집니다.");
 
         if (veryCompactLayout) {
             previewSplit.addView(ccPreview, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(2), 0, dp(4)));
@@ -2507,8 +2531,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateDraftDirty() {
-        ClimateLayoutSpec applied = ClimateLayoutSpec.parseOrDefault(lastAppliedCcLayout);
-        draftDirty = !draftLayout.equals(applied);
+        draftDirty = !draftLayout.toWireSpec().equals(lastAppliedCcLayout);
         refreshAutoTabNote();
     }
 
@@ -2589,11 +2612,15 @@ public final class MainActivity extends Activity {
         if (ccPreviewDpiOverride > 0 && ccPreviewDpiOverride != savedDpi) {
             meter.append(" [미리보기 · 저장 ").append(savedDpi).append("]");
         }
-        meter.append("\n좌 ").append(leftM.visibleUsedDp).append("/").append(leftM.usableDp)
-                .append("dp (").append(leftM.visibleCount).append("/").append(leftM.drawnCount()).append(")")
-                .append(" · 우 ").append(rightM.visibleUsedDp).append("/").append(rightM.usableDp)
-                .append("dp (").append(rightM.visibleCount).append("/").append(rightM.drawnCount()).append(")")
-                .append(rightM.expandPill ? " · 더보기 예상" : " · 공간 충분");
+        if (draftLayout.isEmpty()) {
+            meter.append("\n공조 항목 없음 · 보관함에서 항목을 추가하세요");
+        } else {
+            meter.append("\n좌 ").append(leftM.visibleUsedDp).append("/").append(leftM.usableDp)
+                    .append("dp (").append(leftM.visibleCount).append("/").append(leftM.drawnCount()).append(")")
+                    .append(" · 우 ").append(rightM.visibleUsedDp).append("/").append(rightM.usableDp)
+                    .append("dp (").append(rightM.visibleCount).append("/").append(rightM.drawnCount()).append(")")
+                    .append(rightM.expandPill ? " · 더보기 예상" : " · 공간 충분");
+        }
         int meterColor = leftOverflow ? DanpungColors.CRIMSON
                 : overflow ? DanpungColors.AMBER : DanpungColors.EMERALD;
         ccMeterLine.setText(meter.toString());
@@ -4203,8 +4230,7 @@ public final class MainActivity extends Activity {
         updateAaDpiReadout(status.aaDpi());
         aaBufferLine.setText(status.aaBufferLine());
         renderAaSeatDraft();
-        String appliedLayout = status.get("cc_layout", "1");
-        if (!ClimateLayoutSpec.isValidSpec(appliedLayout)) appliedLayout = "1";
+        String appliedLayout = status.savedCcLayoutSpec();
         boolean appliedChanged = !appliedLayout.equals(lastAppliedCcLayout);
         lastAppliedCcLayout = appliedLayout;
         if (!draftDirty) {
@@ -4227,6 +4253,13 @@ public final class MainActivity extends Activity {
     private void renderDeveloperMode(boolean dev) {
         cpCombinedToggle.setVisibility(dev ? View.GONE : View.VISIBLE);
         for (View view : cpDeveloperViews) view.setVisibility(dev ? View.VISIBLE : View.GONE);
+        String probe = dev ? status.cpProbeSummary() : "";
+        cpProbeLine.setText(probe);
+        cpProbeCard.setVisibility(probe.isEmpty() ? View.GONE : View.VISIBLE);
+        String stability = status.get("cp_stability", "");
+        boolean stabilitySupported = statusValid && ("on".equals(stability) || "off".equals(stability));
+        cpStabilityControls.setVisibility(stabilitySupported ? View.VISIBLE : View.GONE);
+        if (lightTestControls != null) lightTestControls.setVisibility(dev ? View.VISIBLE : View.GONE);
         devEnable.setVisibility(statusValid && !dev ? View.VISIBLE : View.GONE);
         releaseSwitch.setVisibility(dev ? View.VISIBLE : View.GONE);
         tabs[SCENARIO_TAB].setVisibility(dev ? View.VISIBLE : View.GONE);

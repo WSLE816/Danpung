@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""단풍 클린룸 종단 간 리빌드 파이프라인 (stock + public base-deltas + src/* -> .lpd + porter -> 단일 USB ZIP).
+"""단풍 클린룸 리빌드 체인 (순정 입력과 공개 소스에서 시험 또는 정식 USB 패키지 조립).
 
-공개 저장소(Danpung)와 최소 비공개 동반 저장소(NEEV/AX1/NX4/CEEV 순정 /system, 서명키)
-만으로 전체 17단계를 재현하거나(`--propagate`로 수정 사항을 자동 전파), 공개 도구 캐시를 준비한다.
-Windows에서 실행하면 자동으로 WSL Ubuntu(`python3 -B`)로 재실행한다.
+공개 도구 캐시 준비, 대상별 시험 빌드 또는 정식 17단계 재현을 지원한다.
+순정·승인 명세·회귀 입력은 docs/BUILD_HOSTS_KO.md를 참조한다.
+Windows 기본값은 네이티브 실행이다. --wsl로 WSL에 명시적으로 위임한다.
+Windows 패스트 빌드의 ARM 검증은 정적 검사로 제한된다. QEMU 검증과 정식 출고는 Linux에서 실행한다.
 """
 from __future__ import annotations
 
@@ -232,7 +233,8 @@ def _run_components(tools: ToolEnv, out_dir: Path, propagate: bool) -> dict:
     pins = read_json(ROOT / "packaging/binary-pins.json")
     built = {}
     changed = {}
-    for rel in ("dp-manager/DClimateBinder.jar", "dp-usbwifi/provider.jar", "dp-manager/pattern.jar"):
+    for rel in ("dp-manager/DClimateBinder.jar", "dp-manager/DTbtBinder.jar",
+                "dp-usbwifi/provider.jar", "dp-manager/pattern.jar"):
         p = out_dir / rel
         h = sha256_file(p)
         built[rel] = h
@@ -672,6 +674,49 @@ def _verify_native_target_static(
     return row["out_md5"], row["output_sha256"]
 
 
+def _verify_fast_damage(qemu, cfg_exe, work, rows, inputs):
+    """Exercise the stamped full LPD1 body and each LPA1 reference separately."""
+    require(set(rows) == set(inputs), "Fast ARM test inputs do not match the stamped rows")
+    sandbox = work / "tamper-test"
+    (sandbox / "patches").mkdir(parents=True)
+    shutil.copytree(work / "files/lp", sandbox / "files/lp")
+    aliases = []
+    direct = []
+    for pair, (_, rel, _) in sorted(rows.items()):
+        data = (work / rel).read_bytes()
+        if data.startswith(b"LPA1"):
+            require(len(data) == 20, f"bad Fast alias: {rel}")
+            aliases.append((pair, rel, data))
+        else:
+            require(data.startswith(b"LPD1") and len(data) >= 52, f"bad Fast delta: {rel}")
+            direct.append(pair)
+            (sandbox / rel).write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    require(direct, "Fast ARM test requires a complete LPD1 body")
+
+    def reject(pair, expected):
+        app, _ = pair
+        dest = sandbox / "tampered.out"
+        result = subprocess.run([qemu, cfg_exe, "odex", app, inputs[pair], dest],
+                                cwd=sandbox, capture_output=True, text=True, timeout=60)
+        require(result.returncode == 1 and expected in result.stderr and not dest.exists(),
+                f"fast ARM {app} expected {expected!r}: rc={result.returncode} stderr={result.stderr!r}")
+
+    for pair in direct:
+        reject(pair, "package delta digest mismatch")
+    for pair, rel, data in aliases:
+        app, md5 = pair
+        require((app, data[4:].hex()) in direct, f"missing Fast alias owner: {rel}")
+        # A self-reference must fail before opening any body. With the real reference
+        # restored, the damaged owner's SHA-256 must then fail independently.
+        (sandbox / rel).write_bytes(b"LPA1" + bytes.fromhex(md5))
+        reject(pair, "invalid LPD1 alias")
+        (sandbox / rel).write_bytes(data)
+        reject(pair, "invalid shared LPD1 body")
+    write_json(work / "fast-damage.json", {"rejected_damaged_lpd": len(direct),
+                                          "rejected_self_alias": len(aliases),
+                                          "rejected_damaged_owner": len(aliases)})
+
+
 def _verify_installed_native(
     tools,
     install_zip,
@@ -792,20 +837,23 @@ def _verify_installed_native(
             stamped_rows[(app_key, s_md5)] = (o_md5, p_rel, d_sha)
         lpd_check_jobs = [(model, stock, app) for model, stock, _profile in stock_profiles for app in fmt.PORTER_APPS]
 
-        def _check_one_lpd(item: tuple[str, Path, str]) -> None:
+        def _check_one_lpd(item: tuple[str, Path, str]) -> tuple[tuple[str, str], Path]:
             model, stock, app = item
             stock_bytes = (stock / "app" / f"{app}.odex").read_bytes()
             s_md5 = md5_bytes(stock_bytes)
             require((app, s_md5) in stamped_rows, f"fast manifest missing {model}/{app} ({s_md5})")
             o_md5, p_rel, d_sha = stamped_rows[(app, s_md5)]
-            delta_bytes = (work / p_rel).read_bytes()
+            require((work / p_rel).read_bytes() == all_member_bytes[p_rel],
+                    f"fast member extraction mismatch: {p_rel}")
+            delta_bytes = fmt.read_fast_delta(all_member_bytes, p_rel)
             require(sha256_bytes(delta_bytes) == d_sha, f"fast delta sha256 mismatch: {p_rel}")
             restored = apply_lpd(stock_bytes, delta_bytes)
             require(restored.startswith(b"dex\n035\x00") and md5_bytes(restored) == o_md5,
                     f"fast LPD1 apply mismatch for {model}/{app}")
+            return (app, s_md5), stock / "app" / f"{app}.odex"
 
         with ThreadPoolExecutor(max_workers=min(len(lpd_check_jobs), 8, os.cpu_count() or 1)) as lpd_pool:
-            list(lpd_pool.map(_check_one_lpd, lpd_check_jobs))
+            inputs = dict(lpd_pool.map(_check_one_lpd, lpd_check_jobs))
         if not allow_static_native:
             # Negative stock rejection via real ARM bin/lp-danpung under qemu-arm-static
             neev_gpm_src = (probe_stock / "app/HKMC_GPM.odex").read_bytes()
@@ -817,20 +865,7 @@ def _verify_installed_native(
             require(neg.returncode == 1 and "unknown target or incompatible stock fingerprint" in neg.stderr
                     and not bad_out.exists(),
                     f"fast ARM lp-danpung did not reject mismatched stock: rc={neg.returncode} stderr={neg.stderr!r}")
-            # Tampered LPD digest rejection via real ARM bin/lp-danpung under qemu-arm-static
-            gpm_md5 = md5_bytes(neev_gpm_src)
-            _, gpm_rel, _ = stamped_rows[("HKMC_GPM", gpm_md5)]
-            tamper_dir = work / "tamper-test"
-            (tamper_dir / "patches").mkdir(parents=True)
-            shutil.copytree(work / "files/lp", tamper_dir / "files/lp")
-            orig_lpd = (work / gpm_rel).read_bytes()
-            (tamper_dir / gpm_rel).write_bytes(orig_lpd[:-1] + bytes([orig_lpd[-1] ^ 1]))
-            tamper_out = tamper_dir / "tampered.out"
-            tamper_res = subprocess.run([qemu, cfg_exe, "odex", "HKMC_GPM", probe_stock / "app/HKMC_GPM.odex", tamper_out],
-                                        cwd=tamper_dir, capture_output=True, text=True, timeout=60)
-            require(tamper_res.returncode == 1 and "package delta digest mismatch" in tamper_res.stderr
-                    and not tamper_out.exists(),
-                    f"fast ARM lp-danpung did not reject tampered LPD: rc={tamper_res.returncode} stderr={tamper_res.stderr!r}")
+            _verify_fast_damage(qemu, cfg_exe, work, stamped_rows, inputs)
 
     readelf_bin = tools.arm_tool("readelf") if tools.arm_bin_dir is not None else None
     comparisons = {}
@@ -924,7 +959,7 @@ def _run_package_neev040_fast_test(
 ):
     stages_dir = out_dir.parent
     allow_static_native = (sys.platform == "win32") and not linux_verify
-    profile040 = package_usb.v040_profile()
+    profile040 = fmt.verification_profile(package_usb.v040_profile(), linux_verify=linux_verify, strict=strict_pins)
     profile040["reference"] = False
     fast_dir = stages_dir / "fast-deltas"
     fast_deltas = _build_neev040_fast_deltas(tools, stock040, stages_dir, fast_dir)
@@ -962,6 +997,9 @@ def _run_package_neev040_fast_test(
                         row["native_recipe"], (stock040 / row["stock_rel"]).read_bytes(),
                     )
                     out_md5, out_sha = md5_bytes(output), sha256_bytes(output)
+                    if row["index"] == 3:
+                        require((out_md5, out_sha) == (row["out_md5"], row["output_sha256"]),
+                                "NEEV V040 CarPlay Core 포터 재현 지문 불일치")
                     if strict_pins:
                         require(row["out_md5"] == out_md5 and row["output_sha256"] == out_sha,
                                 f"strict mode: V040 {name} output mismatch")
@@ -1022,7 +1060,9 @@ def _run_package_neev_fast_test(tools, stock_dir, stock040, out_dir, binary_over
                                  d_native_dir, expect_same_patch_tools=(), *, strict_pins=False, linux_verify=False):
     stages_dir = out_dir.parent
     allow_static_native = (sys.platform == "win32") and not linux_verify
-    profile = read_json(PROFILE_DIR / "profile.json")
+    profile = fmt.verification_profile(read_json(PROFILE_DIR / "profile.json"),
+                                       linux_verify=linux_verify, strict=strict_pins)
+    profile040 = fmt.verification_profile(package_usb.v040_profile(), linux_verify=linux_verify, strict=strict_pins)
     profile["reference"] = False
     fast_dir = stages_dir / "fast-deltas"
     fast_deltas = _build_neev_fast_deltas(tools, stock_dir, stock040, stages_dir, fast_dir)
@@ -1031,7 +1071,7 @@ def _run_package_neev_fast_test(tools, stock_dir, stock040, out_dir, binary_over
         v040_pins = ROOT / "profiles" / package_usb.V040_ID / "porter-pins.json"
         require((stages_dir / "neev040-port/porter-pins.json").read_bytes() == v040_pins.read_bytes(),
                 "strict mode: rebuilt V040 porter fingerprints differ from committed pins")
-        for firmware in (profile, package_usb.v040_profile()):
+        for firmware in (profile, profile040):
             for row in firmware["patches"]:
                 if row["kind"] == "odex":
                     fresh = dex_rows[row["key"], row["stock_md5"]]
@@ -1081,7 +1121,7 @@ def _run_package_neev_fast_test(tools, stock_dir, stock040, out_dir, binary_over
     fast_zip = usb_dir / f"Danpung_{fmt.VERSION}_NEEV_Fast_{suffix}.zip"
     safe_zip = usb_dir / fmt.SAFEMODE_NAME
     native_results = _verify_installed_native(tools, fast_zip, [("neev", stock_dir, profile),
-                                              ("neev040", stock040, package_usb.v040_profile())],
+                                              ("neev040", stock040, profile040)],
                                               stages_dir, out_dir / "installed-native-neev-fast",
                                               allow_static_native=allow_static_native)
     return {
@@ -1100,10 +1140,14 @@ def _run_package_neev_ax1_fast_test(
 ):
     stages_dir = out_dir.parent
     allow_static_native = (sys.platform == "win32") and not linux_verify
-    profile = read_json(PROFILE_DIR / "profile.json")
+    def trial(raw):
+        return fmt.verification_profile(raw, linux_verify=linux_verify, strict=strict_pins)
+
+    profile = trial(read_json(PROFILE_DIR / "profile.json"))
     profile["reference"] = False
-    ax1_prof = package_usb.ax1_profile()
-    ax1040_prof = package_usb.v040_profile(fmt.OFFICIAL_PROFILES["ax1040"])
+    profile040 = trial(package_usb.v040_profile())
+    ax1_prof = trial(package_usb.ax1_profile())
+    ax1040_prof = trial(package_usb.v040_profile(fmt.OFFICIAL_PROFILES["ax1040"]))
     fast_dir = stages_dir / "fast-deltas"
     fast_deltas = _build_neev_ax1_fast_deltas(tools, stock_dir, stock040, ax1_stock_dir, ax1040_stock_dir, stages_dir, fast_dir)
     dex_rows = {(r["key"], r["stock_md5"]): r for r in read_json(fast_dir / "fast-deltas-manifest.json")["rows"]}
@@ -1111,7 +1155,7 @@ def _run_package_neev_ax1_fast_test(
         v040_pins = ROOT / "profiles" / package_usb.V040_ID / "porter-pins.json"
         require((stages_dir / "neev040-port/porter-pins.json").read_bytes() == v040_pins.read_bytes(),
                 "strict mode: rebuilt V040 porter fingerprints differ from committed pins")
-        for firmware in (profile, package_usb.v040_profile(), ax1_prof, ax1040_prof):
+        for firmware in (profile, profile040, ax1_prof, ax1040_prof):
             for row in firmware["patches"]:
                 if row["kind"] == "odex":
                     fresh = dex_rows[row["key"], row["stock_md5"]]
@@ -1179,7 +1223,7 @@ def _run_package_neev_ax1_fast_test(
     native_results = _verify_installed_native(
         tools, fast_zip,
         [("neev", stock_dir, profile),
-         ("neev040", stock040, package_usb.v040_profile()),
+         ("neev040", stock040, profile040),
          ("ax1", ax1_stock_dir, ax1_prof),
          ("ax1040", ax1040_stock_dir, ax1040_prof)],
         stages_dir, out_dir / "installed-native-neev-ax1-fast",
@@ -1191,6 +1235,44 @@ def _run_package_neev_ax1_fast_test(
         "qemu_arm_verified": not allow_static_native,
         "fast_deltas": fast_deltas, "native_results": native_results,
         "install_zip": str(fast_zip), "install_zip_sha256": sha256_file(fast_zip),
+    }
+
+
+def verify_candidate_archives(tools, candidate_dir, native_inputs, out_dir, porter_pack_dir, v040_dir,
+                              *, official_fast_only=False):
+    """Restore existing ZIPs without rebuilding them. Only success qualifies the package stage."""
+    require(official_fast_only or v040_dir is not None, "Universal requires both firmware packs")
+    variants = ("fast",) if official_fast_only else ("fast", "universal")
+    safe_zip = candidate_dir / fmt.SAFEMODE_NAME
+    require(safe_zip.is_file(), "package_usb did not emit SafeMode")
+    install_zips = {}
+    native_results = {}
+    for variant in variants:
+        archive = candidate_dir / f"Danpung_{fmt.VERSION}_{variant.capitalize()}_Verification.zip"
+        require(archive.is_file(), f"package_usb did not emit {variant} candidate")
+        native_results[variant] = _verify_installed_native(
+            tools, archive, native_inputs, out_dir.parent, out_dir / ("installed-native-" + variant),
+        )
+        install_zips[variant] = {"path": str(archive), "sha256": sha256_file(archive)}
+    if not official_fast_only:
+        from verify_universal_pre import verify_selection
+        selection = verify_selection(
+            Path(install_zips["universal"]["path"]), native_inputs, porter_pack_dir, v040_dir,
+            out_dir / "universal-preinstall",
+        )
+    primary = variants[-1]
+    return {
+        "pass": True,
+        "mode": "official-fast-install-zip" if official_fast_only else "dual-fast-universal-install-zips",
+        "porter_pack_dir": str(porter_pack_dir),
+        "native_results": native_results[primary],
+        "native_results_by_variant": native_results,
+        **({} if official_fast_only else {"universal_preinstall": selection}),
+        "install_zips": install_zips,
+        "install_zip": install_zips[primary]["path"],
+        "install_zip_sha256": install_zips[primary]["sha256"],
+        "safemode_zip": str(safe_zip),
+        "safemode_zip_sha256": sha256_file(safe_zip),
     }
 
 
@@ -1209,10 +1291,15 @@ def _run_package(
     export_profile_dir: Path | None,
     verification_only: bool = False,
     official_fast_only: bool = False,
+    linux_verify: bool = False,
     expect_same_patch_tools=(),
 ) -> dict:
     """관리 DEX 검증 델타 7종과 소스 조립 네이티브 5종을 각각 검증한다."""
-    ref_profile = read_json(PROFILE_DIR / "profile.json")
+    # Use the alternate pin only for a local QEMU verification set. The strict and
+    # release paths require their original committed fingerprints.
+    trial = propagate and verification_only and linux_verify
+    ref_profile = fmt.verification_profile(read_json(PROFILE_DIR / "profile.json"),
+                                          linux_verify=trial, strict=not propagate)
     public_patches = PROFILE_DIR / "patches"
     require(porter_pack_dir.is_dir(), f"package: missing porter-fp pack directory: {porter_pack_dir}")
     for model in fmt.OFFICIAL_PROFILES:
@@ -1320,7 +1407,7 @@ def _run_package(
 
     if not official_fast_only:
         from build_neev040 import fast_reference_rows
-        v040_reference = package_usb.v040_profile()
+        v040_reference = fmt.verification_profile(package_usb.v040_profile(), linux_verify=trial, strict=not propagate)
         reference_rows_path = v040_pins_file.parent / "fast-reference-rows.json"
         if reference_rows_path.is_file():
             reference_rows = read_json(reference_rows_path)
@@ -1381,7 +1468,7 @@ def _run_package(
     require(propagate or same_dex_pins, "strict mode: DEX result differs from reference profile")
     # Identical inputs must give the USB the same profile identity in either build mode.
     # A changed DEX, fingerprint pack or signed component keeps its own rebuilt identity.
-    use_committed_profile = not diffs and same_dex_pins and same_porter and not binary_overrides
+    use_committed_profile = not trial and not diffs and same_dex_pins and same_porter and not binary_overrides
     pkg_cmd = [
         sys.executable, "-B", ROOT / "tools/package_usb.py",
         "--profile", (PROFILE_DIR / "profile.json") if use_committed_profile else assembled_profile_path,
@@ -1391,6 +1478,8 @@ def _run_package(
         "--d-native-dir", d_native_dir,
         "--fast-deltas-dir", fast_deltas_dir,
     ]
+    if trial:
+        pkg_cmd.append("--linux-verify")
     if not official_fast_only:
         pkg_cmd += ["--v040-porter-dir", v040_dir]
         if propagate and not use_committed_profile:
@@ -1403,47 +1492,22 @@ def _run_package(
     run_cmd([*pkg_cmd, "--verification-only", "--output", candidate_dir],
             log_path=out_dir / "assemble-candidate.log", env=env)
 
-    variants = ("fast",) if official_fast_only else ("fast", "universal")
-    safe_zip = candidate_dir / fmt.SAFEMODE_NAME
-    require(safe_zip.is_file(), "package_usb did not emit SafeMode")
     native_inputs = [("neev", stock_dir, profile)]
     for model, system in additional_stock_dirs.items():
         target_profile = read_json(ROOT / "profiles" / fmt.OFFICIAL_PROFILES[model] / "profile.json")
-        native_inputs.append((model, system, target_profile))
-    install_zips = {}
-    native_results = {}
-    for variant in variants:
-        archive = candidate_dir / f"Danpung_{fmt.VERSION}_{variant.capitalize()}_Verification.zip"
-        require(archive.is_file(), f"package_usb did not emit {variant} candidate")
-        native_results[variant] = _verify_installed_native(
-            tools, archive, native_inputs, out_dir.parent, out_dir / ("installed-native-" + variant),
-        )
-        install_zips[variant] = {"path": str(archive), "sha256": sha256_file(archive)}
-    if not official_fast_only:
-        from verify_universal_pre import verify_selection
-        selection = verify_selection(
-            Path(install_zips["universal"]["path"]), native_inputs, porter_pack_dir, v040_dir,
-            out_dir / "universal-preinstall",
-        )
-    primary = variants[-1]
-    result = {
-        "pass": True,
-        "mode": "official-fast-install-zip" if official_fast_only else "dual-fast-universal-install-zips",
+        native_inputs.append((model, system, fmt.verification_profile(
+            target_profile, linux_verify=trial, strict=not propagate)))
+    result = verify_candidate_archives(
+        tools, candidate_dir, native_inputs, out_dir, porter_pack_dir,
+        None if official_fast_only else v040_dir, official_fast_only=official_fast_only,
+    )
+    result.update({
         "comparisons": comparisons,
         "diffs": diffs,
-        "porter_pack_dir": str(porter_pack_dir),
         "fast_deltas": fast_deltas_info,
-        "native_results": native_results[primary],
-        "native_results_by_variant": native_results,
-        **({} if official_fast_only else {"universal_preinstall": selection}),
         "profile_source": "reference" if use_committed_profile else "rebuilt",
         "binary_overrides": binary_overrides,
-        "install_zips": install_zips,
-        "install_zip": install_zips[primary]["path"],
-        "install_zip_sha256": install_zips[primary]["sha256"],
-        "safemode_zip": str(safe_zip),
-        "safemode_zip_sha256": sha256_file(safe_zip),
-    }
+    })
     if verification_only:
         return result
 
@@ -1464,6 +1528,8 @@ def _run_package(
         install = usb_dir / f"Danpung_{fmt.VERSION}_{variant.capitalize()}_Install.zip"
         require(sha256_file(install) == row["sha256"], f"{variant}: validated ZIP bytes changed")
         row["path"] = str(install)
+    primary = "fast" if official_fast_only else "universal"
+    safe_zip = Path(result["safemode_zip"])
     result["install_zip"] = result["install_zips"][primary]["path"]
     result["safemode_zip"] = str(usb_dir / safe_zip.name)
     require(sha256_file(usb_dir / safe_zip.name) == result["safemode_zip_sha256"], "SafeMode ZIP bytes changed")
@@ -1539,7 +1605,7 @@ def main() -> None:
     test_mode.add_argument("--official-fast-only", action="store_true",
                            help="공식 Fast 7프로필을 독립 빌드·검증 (V040 전용 이식, 설치 ZIP은 누적 회귀 필수)")
     test_mode.add_argument("--neev040-fast-test", action="store_true",
-                           help="실차 시험용 NEEV V040 단일 4-선택자·7-델타 Fast 설치 패키지만 최단 빌드 (AX1·NX4·CEEV·V039 패키징/QEMU·ref040 생략, V040 7/7 Dalvik·V040 네이티브 5종 QEMU 유지)")
+                           help="NEEV V040 단일 4선택자·7델타 Fast 패키지 (V039 기준 입력 필요, V040 7/7 Dalvik, 네이티브 5종은 Windows 정적 검사 또는 Linux QEMU)")
     test_mode.add_argument("--neev-fast-test", action="store_true",
                            help="실차 시험용 NEEV V039/V040 14-델타 Fast 설치 패키지만 고속 빌드 (porter-fp·타 차종·커밋 핀 생략, Dalvik·네이티브 검증 유지)")
     test_mode.add_argument("--neev-ax1-fast-test", action="store_true",
@@ -1806,10 +1872,12 @@ def main() -> None:
             res = run_aanav_native(tools, stock_dir, bases["libautoreceiver_infobank.so"], out / "aanav-native", None, propagate=effective_propagate)
         elif stage == "cpcore-native":
             res = run_cpcore_native(tools, stock_dir, out / "cpcore-native", None, propagate=effective_propagate)
-            if is_fast_test:
-                expected = next(r for r in package_usb.v040_profile()["patches"] if r["index"] == 3)
-                require(res["output_md5"] == expected["out_md5"] and res["output_sha256"] == expected["output_sha256"],
-                        "NEEV CarPlay Core 출력 지문 불일치")
+            if is_fast_test or (a.propagate and a.verification_only and a.linux_verify):
+                profile = fmt.verification_profile(read_json(PROFILE_DIR / "profile.json"),
+                                                   linux_verify=a.linux_verify, strict=not effective_propagate)
+                core, = (row for row in profile["patches"] if row["index"] == 3)
+                require((res["output_md5"], res["output_sha256"]) == (core["out_md5"], core["output_sha256"]),
+                        "CarPlay Core 출력 지문 불일치")
         elif stage == "iap2-native":
             res = run_iap2_native(tools, stock_dir, out / "iap2-native", None, propagate=effective_propagate)
         elif stage == "components":
@@ -1842,7 +1910,7 @@ def main() -> None:
                 d_native_dir=d_native_dir,
                 binary_overrides=overrides_snapshot,
                 export_profile_dir=a.export_profile,
-                verification_only=a.verification_only, official_fast_only=a.official_fast_only,
+                verification_only=a.verification_only, official_fast_only=a.official_fast_only, linux_verify=a.linux_verify,
                 expect_same_patch_tools=[p.resolve() for p in a.expect_same_patch_tools],
             )
         else:

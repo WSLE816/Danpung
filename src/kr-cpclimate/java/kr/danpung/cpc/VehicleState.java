@@ -108,6 +108,7 @@ final class VehicleState {
     int boundLanes;
     /** diagnostic message counters for danpung-cpc.vs (session-scoped) */
     int rxMsgs, txMsgs, regCount, readCount, writeCount, ctrlCount;
+    private int vsLaneSequence;
     /** when the session that made this state started (monotonic ms) */
     volatile long startedAt;
     private final Map<Long, Long> heldSince = new HashMap<Long, Long>();
@@ -538,6 +539,50 @@ final class VehicleState {
         return c instanceof DCoreClimateClient && ((DCoreClimateClient)c).driverOnlyDetected();
     }
 
+    // IID 260 is already decoded. Only inspect the named CPRouteSegment fields.
+    // Public CarPlay names are a probe, not a guarantee about the VS wire schema.
+    private void observeLegs(Object value) {
+        try {
+            if (!"1".equals(Class.forName("android.os.SystemProperties")
+                    .getMethod("get", String.class, String.class)
+                    .invoke(null, "persist.danpung.log", ""))) return;
+            int shape = 0, lanes = 0, off = 0, good = 0, pref = 0;
+            if (value instanceof List) {
+                List<?> legs = (List<?>) value;
+                shape = 1;
+                // Multiple legs have no unambiguous current binding in this write.
+                if (legs.size() == 1) {
+                    Object leg = legs.get(0);
+                    if (get(leg, "laneGuidances") instanceof List) shape = 2;
+                    Object current = get(get(leg, "currentLaneGuidance"), "lanes");
+                    if (current instanceof List) {
+                        shape = 3;
+                        List<?> rows = (List<?>) current;
+                        if (rows.size() >= 1 && rows.size() <= 8) {
+                            lanes = rows.size();
+                            for (int i = 0; i < lanes; i++) {
+                                Object s = get(rows.get(i), "status");
+                                if (!(s instanceof Long) || (Long) s < 0 || (Long) s > 2) {
+                                    off = good = pref = 0;
+                                    break;
+                                }
+                                if ((Long) s == 0) off |= 1 << i;
+                                else if ((Long) s == 1) good |= 1 << i;
+                                else pref |= 1 << i;
+                            }
+                            if ((off | good | pref) == (1 << lanes) - 1) shape = 4;
+                        }
+                    }
+                }
+            }
+            vsLaneSequence = vsLaneSequence >= 99999999 ? 1 : vsLaneSequence + 1;
+            String row = "cpdiag v=1 seq=" + vsLaneSequence + " stage=17 shape=" + shape
+                    + " lanes=" + lanes + " off=" + off + " good=" + good + " pref=" + pref;
+            if (live) android.util.Log.i("DanpungCpLanes", row);
+            else out.log(row);
+        } catch (Throwable ignored) { } // Diagnostics must not change VS acknowledgments.
+    }
+
     private List<Out> write(int lane, Map<Object, Object> written, Object transaction, int[] stats) {
         Map<Object, Object> results = new LinkedHashMap<Object, Object>();
         Map<Object, Object> changed = new LinkedHashMap<Object, Object>();
@@ -562,6 +607,7 @@ final class VehicleState {
             else out.log("VS phone wrote " + names.get(iid));
             results.put(iid, WRITTEN);
             permitted.put(iid,v);
+            if (iid.longValue() == 260L) observeLegs(v);
             // The phone has requested a physical seat level. Its next complete OEM reading
             // supplies both characteristics, including when the actuator declines the request.
             int seat = seatPair(iid);

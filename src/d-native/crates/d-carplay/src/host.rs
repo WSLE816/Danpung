@@ -104,12 +104,19 @@ impl Session {
     }
 
     fn update_appearance(&mut self) {
-        self.car_night.on_policy(self.policy);
+        let display = self.policy.map(|p| self.latch.display_policy(p));
+        self.car_night.on_policy(display);
         let published = self.published();
-        let (night, setting) = self
-            .policy
+        let (night, setting) = display
             .map_or((-1, 1), |p| self.wire_source.resolve(&p, self.car_night.current(), published));
-        self.appearance.configure_policy(self.policy.as_ref(), self.latch.mode(), self.wireless, night, setting);
+        self.appearance.configure_policy_targets(
+            display.as_ref(),
+            self.latch.mode(),
+            self.wireless,
+            night,
+            setting,
+            self.latch.center_map_setting(),
+        );
     }
 
     #[cfg(test)]
@@ -274,11 +281,19 @@ pub unsafe extern "C" fn dcp_host_display_overlay(
         height: maximum.height,
     };
     let mut source = s.wire_source;
+    let p = s.latch.display_policy(p);
     let mut tracker = s.car_night;
     tracker.on_policy(Some(p));
     let appearance = source.resolve(&p, tracker.current(), s.published());
-    let Ok(Some(overlay)) = display::overlay_with_appearance(s.latch.mode(), &p, bytes, max, s.latch.features(), Some(appearance))
-    else {
+    let Ok(Some(overlay)) = display::overlay_with_profile(
+        s.latch.mode(),
+        &p,
+        bytes,
+        max,
+        s.latch.features(),
+        Some(appearance),
+        s.latch.diag_profile(),
+    ) else {
         return -1;
     };
     let Ok(length) = i32::try_from(overlay.len()) else {

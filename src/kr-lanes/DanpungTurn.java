@@ -441,6 +441,21 @@ public final class DanpungTurn {
         return false;
     }
 
+    /**
+     * AX1 AA turn list only. Undo the main display's ramp remap before the
+     * list cache compares its key. A real fork also uses AD/AE, with angle 0.
+     * Require agreement with the manager's event, side and corrected angle.
+     */
+    public static int hudIcon(int icon, int event, int side, int angle) {
+        int original;
+        if (event == 7 && side == 2 && icon == 0xad && angle == 30) original = 0xa1;
+        else if (event == 7 && side == 1 && icon == 0xae && angle == 330) original = 0xa2;
+        else if (event == 8 && side == 2 && icon == 0x51 && angle == 30) original = 0xa4;
+        else if (event == 8 && side == 1 && icon == 0x52 && angle == 330) original = 0xa5;
+        else return icon;
+        return DanpungProjectionNight.registeredAx1() ? original : icon;
+    }
+
     /** Integrated PR #75 main TBT format; unknown semantics keep the OEM arguments. */
     public static int[] standard(int icon, float direction, float distance, int unit) {
         try {

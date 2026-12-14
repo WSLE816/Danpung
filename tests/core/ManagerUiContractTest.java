@@ -69,6 +69,8 @@ public final class ManagerUiContractTest {
         final MainActivity activity = new MainActivity();
         final List<String> requests = new ArrayList<>();
         String climate = "off", theme = "off", job = "none", kind = "collect";
+        String stability = "on";
+        String cpProbe;
         int seatC = 18;
         boolean dev, guarded;
 
@@ -80,16 +82,28 @@ public final class ManagerUiContractTest {
             metrics.heightPixels = width == 800 ? 480 : 720;
             metrics.density = width == 800 ? 1f : 1.5f;
             activity.onCreate(null);
+            final boolean[] lightTest = {false};
             Bridge bridge = new Bridge(action -> {
                 requests.add(action);
                 if ("ui-state".equals(action)) return response("build=0.9.7-r4\njob=" + job
                         + "\njob_kind=" + kind + "\nunsaved=1\npattern_tools=1\nd_off=none\nd_fused=none"
-                        + "\naa_climate=on\naa_seat_c=" + seatC
+                        + "\naa_climate=on\naa_seat_c=" + seatC + (lightTest[0] ? "\nlight_test=on" : "")
                         + "\ndev_mode=" + (dev ? "1" : "0") + "\ncp_climate=" + climate + "\ncp_theme=" + theme
+                        + (stability == null ? "" : "\ncp_stability=" + stability)
+                        + (cpProbe == null ? "" : "\ncp_probe=" + cpProbe)
                         + "\ncp_theme_state=" + (guarded ? "guarded" : "ready")
                         + "\ncp_climate_state=" + (guarded ? "guarded" : "idle"));
                 if (action.startsWith("set aa_seat_c ")) seatC = Integer.parseInt(action.substring("set aa_seat_c ".length()));
                 if (action.startsWith("set ")) return response("");
+                if (action.startsWith("cp-stability ")) {
+                    check("on".equals(stability) || "off".equals(stability), "unsupported stability command");
+                    stability = action.substring("cp-stability ".length());
+                    return response("");
+                }
+                if (action.startsWith("light-test ")) {
+                    lightTest[0] = "light-test on".equals(action);
+                    return response("");
+                }
                 if ("collect".equals(action) || "stop".equals(action)) {
                     job = "running";
                     kind = action;
@@ -153,15 +167,46 @@ public final class ManagerUiContractTest {
         }
     }
 
+    private static void stabilityControls(Fixture f) throws Exception {
+        final String stability = "무선 연결 안정화";
+        View card = (View) one(f.root(), stability).getParent();
+        check(matching(card, "개발용").isEmpty(), "public stability control marked as developer only");
+        for (String unsupported : Arrays.asList(null, "", "unknown", "1")) {
+            f.stability = unsupported;
+            f.refresh();
+            check(card.getVisibility() == View.GONE && matching(f.root(), stability).isEmpty(),
+                    "unsupported stability card retained space");
+        }
+        f.stability = "on";
+        for (String mode : Arrays.asList("S0", "S1", "S2")) {
+            f.climate = "S0".equals(mode) ? "off" : "on";
+            f.theme = "S2".equals(mode) ? "on" : "off";
+            f.refresh();
+            one(f.root(), stability + " 켜짐");
+            f.expectCommand(stability, "cp-stability off");
+            one(f.root(), stability + " 꺼짐");
+            f.expectCommand(stability, "cp-stability on");
+            one(f.root(), stability + " 켜짐");
+        }
+    }
+
     private static void modeControls(int width) throws Exception {
         final String combined = "CarPlay 공조 · 테마";
-        String[] devOnly = {"CarPlay 공조", "CarPlay 세로 테마", "화면 테마", "독 · 상태바 위치", "최대 프레임레이트"};
+        String[] devOnly = {"CarPlay 공조", "CarPlay 세로 테마", "독 · 상태바 위치", "최대 프레임레이트"};
         try (Fixture f = new Fixture(width, false, "none")) {
+            f.tab("공통 설정");
+            one(f.root(), "화면 테마");
+            check(matching(f.root(), "10초마다 주간·야간 전환").isEmpty(), "light test visible outside development mode");
+            f.expectCommand("라이트", "set cp_appearance light");
+            f.expectCommand("다크", "set cp_appearance dark");
+            f.expectCommand("자동", "set cp_appearance auto");
             f.tab("CarPlay");
+            check(matching(f.root(), "화면 테마").isEmpty(), "duplicate release selector");
             check(f.nav("시나리오") == null, "release scenario tab");
             for (String label : devOnly) check(matching(f.root(), label).isEmpty(), "release exposed " + label);
             for (String label : Arrays.asList("무선 CarPlay 중 블루투스 유지", "표준 100%", "0 dB")) one(f.root(), label);
             check(matching(f.root(), "개발용").isEmpty(), "release CarPlay developer badge");
+            stabilityControls(f);
             for (TextView label : visibleLabels(f.root()))
                 check(!label.getText().toString().contains("실시간 차량 상태"), "retired vehicle switch");
             TextView editor = one(f.root(), "CarPlay 공조 요소 편집 펼치기, " + Integer.bitCount(CpClimateLayout.DEFAULT) + "개 선택");
@@ -202,10 +247,19 @@ public final class ManagerUiContractTest {
             one(f.root(), "모듈 켜기");
             one(f.root(), "막대");
             check(matching(f.root(), "개발용").size() >= 2, "missing diagnostic badges");
+            f.tab("공통 설정");
+            one(f.root(), "화면 테마");
+            f.expectCommand("10초마다 주간·야간 전환", "light-test on");
             f.tab("CarPlay");
+            f.tab("공통 설정");
+            f.expectCommand("10초마다 주간·야간 전환", "light-test off");
+            f.expectCommand("다크", "set cp_appearance dark");
+            f.tab("CarPlay");
+            check(matching(f.root(), "화면 테마").isEmpty(), "duplicate developer selector");
             check(matching(f.root(), combined).isEmpty(), "combined switch in developer mode");
             for (String label : devOnly) hasBadge((View) one(f.root(), label).getParent());
-            for (String label : Arrays.asList("다크 고정", "좌측 독", "30 FPS")) one(f.root(), label);
+            for (String label : Arrays.asList("좌측 독", "30 FPS")) one(f.root(), label);
+            stabilityControls(f);
             f.climate = "on";
             f.theme = "off";
             f.refresh();
@@ -216,9 +270,11 @@ public final class ManagerUiContractTest {
             f.refresh();
             f.expectCommand("CarPlay 공조", "set cp_climate on");
             f.expectCommand("CarPlay 세로 테마", "set cp_theme off");
+            f.expectCommand("무선 연결 안정화", "cp-stability off");
             f.dev = false;
             f.refresh();
             one(f.root(), combined);
+            one(f.root(), "무선 연결 안정화 꺼짐");
             for (String label : devOnly) check(matching(f.root(), label).isEmpty(), "developer view after release switch");
         }
     }
@@ -316,6 +372,94 @@ public final class ManagerUiContractTest {
         }
     }
 
+    private static void probeCard(int width) throws Exception {
+        String title = "CarPlay 협상 확인", refresh = "협상 정보 새로고침";
+        String mixed = "v1;7;1;2;15;15;292;110;2;0;1;1;1;1;1;12";
+        String tied = "v1;8;0;0;1;0;0;0;1;1;2;0;1;0;2;22";
+        try (Fixture f = new Fixture(width, false, "none")) {
+            f.tab("CarPlay");
+            f.cpProbe = mixed;
+            f.climate = f.theme = "on";
+            f.refresh();
+            check(matching(f.root(), title).isEmpty(), "release must not display probe data");
+            f.dev = true;
+            f.cpProbe = "off";
+            f.refresh();
+            hasBadge((View) one(f.root(), title).getParent());
+            one(f.root(), "수동 기록이 꺼져 있습니다.");
+            f.cpProbe = "waiting";
+            f.refresh();
+            one(f.root(), "기록 중 · CarPlay 연결 대기");
+            int before = f.requests.size();
+            f.cpProbe = mixed;
+            one(f.root(), refresh).performClick();
+            Handler.deliverReply();
+            check(f.requests.subList(before, f.requests.size()).equals(Arrays.asList("ui-state")),
+                    "probe only requests one ui-state");
+            check(Handler.delayed.isEmpty(), "probe must not poll");
+            String text = "설정 S2 · 연결 7 · 관측 S2\n제안 15 / 활성 15 · 292×110 mm · 독 왼쪽 · 경로 응답 · 회전 상태 관측"
+                    + "\n원본 st=1 수신 1개 · st=2 누적 1개\n차로 1묶음 · 최근 1·2";
+            TextView probe = one(f.root(), text);
+            one(f.root(), "st는 원본 차로 등급입니다. 0 제외 · 1 가능 · 2 추천. 이번 경로에서 받은 차로 수를 누적합니다. 최근 차로는 수신 순서로 표시합니다.");
+            check(probe.getLayoutParams().width == ViewGroup.LayoutParams.MATCH_PARENT
+                    && probe.getLayoutParams().height == ViewGroup.LayoutParams.WRAP_CONTENT
+                    && probe.getMaxLines() == Integer.MAX_VALUE && probe.getEllipsize() == null,
+                    "probe must wrap at width " + width + " without truncating lane status");
+            f.cpProbe = tied;
+            f.refresh();
+            one(f.root(), "설정 S2 · 연결 8 종료 · 관측 S0 · 첫 협상 공조 보호"
+                    + "\n제안 1 / 활성 0 · 크기 미확인 · 독 하단 · 경로 종료 · 회전 상태 미관측"
+                    + "\n원본 st=1 미관측 · st=2 누적 2개\n차로 1묶음 · 최근 2·2 (추천 2개)");
+            f.cpProbe = "v1;9;1;-1;-1;-1;0;0;0;0;0;0;0;0;0;-";
+            f.refresh();
+            one(f.root(), "설정 S2 · 연결 9 · 관측 미확인\n제안 미확인 / 활성 미확인 · 크기 미확인 · 독 미확인"
+                    + " · 경로 대기 · 회전 상태 미관측\n차로 미수신 · 판정 보류");
+            // DCore snapshot vectors. Guard, incoming item 2 and lane rank are independent.
+            String dev = "dev_mode=1\ncp_climate=on\ncp_theme=on\ncp_probe=";
+            String first = StatusModel.parse(dev + "v1;1;1;0;7;4;0;0;0;1;0;0;0;0;0;-").cpProbeSummary();
+            check(first.contains("관측 S0 · 첫 협상 공조 보호") && first.contains("제안 7 / 활성 4")
+                    && first.contains("차로 미수신") && !first.contains("st=1"), "no lane sample means no verdict");
+            String noRanks = StatusModel.parse(dev + "v1;2;1;2;15;15;292;110;1;0;1;1;1;0;2;22").cpProbeSummary();
+            check(noRanks.contains("회전 상태 관측") && noRanks.contains("원본 st=1 미관측")
+                    && noRanks.contains("2·2 (추천 2개)"), "maneuver observation is not a rank verdict");
+            String ranked = StatusModel.parse(dev + "v1;2;0;2;15;15;292;110;1;0;1;0;1;1;1;12").cpProbeSummary();
+            check(ranked.contains("연결 2 종료") && ranked.contains("회전 상태 미관측")
+                    && ranked.contains("원본 st=1 수신 1개 · st=2 누적 1개\n차로 1묶음 · 최근 1·2"), "ended session retains ranks");
+            String full = StatusModel.parse(dev + "v1;9999;1;1;5;5;9999;9999;2;0;1;0;9999;79992;0;11111111").cpProbeSummary();
+            check(full.contains("관측 S1") && full.contains("원본 st=1 수신 79992개 · st=2 누적 0개")
+                    && full.endsWith("최근 1·1·1·1·1·1·1·1"), "maximum counters");
+            String previous = StatusModel.parse(dev + "v1;2;1;2;15;15;292;110;1;0;1;0;2;1;3;022").cpProbeSummary();
+            check(previous.contains("원본 st=1 수신 1개 · st=2 누적 3개") && previous.contains("0·2·2 (추천 2개)"),
+                    "preserve previous good rank and a leading excluded lane");
+            String excluded = StatusModel.parse(dev + "v1;2;1;2;15;15;292;110;1;0;1;1;1;0;0;00").cpProbeSummary();
+            check(excluded.endsWith("원본 st=1 미관측 · st=2 누적 0개\n차로 1묶음 · 최근 0·0"),
+                    "an excluded-only set was received");
+            for (String bad : Arrays.asList(null, "", "unsupported", "v1;7;1", mixed + ";",
+                    "v1;1;1;2;1;15;0;0;0;0;0;0;0;0;0;-",
+                    "v1;1;1;2;15;15;0;0;0;0;0;0;9999;79993;0;11111111",
+                    "v1;1;1;2;15;15;0;0;0;0;0;0;1;1;1;00",
+                    mixed.replace("v1;", "v2;"), mixed.replace(";7;", ";0;"), mixed.replace(";7;", ";+7;"),
+                    mixed.replace(";15;", ";16;"), mixed.replace(";292;", ";10000;"),
+                    mixed.replace(";110;", ";-1;"), mixed.replace(";12", ";13"),
+                    mixed.replace(";12", ";000000012"), mixed.replace(";12", ";22"),
+                    mixed.replace(";12", ";-"), mixed.replace(";12", ";11"), tied.replace(";22", ";12"),
+                    "v1;1;1;0;0;0;0;0;0;0;0;0;0;0;0;0",
+                    "v1;1;1;0;0;0;0;0;0;0;0;0;0;1;0;-")) {
+                f.cpProbe = bad;
+                f.refresh();
+                check(matching(f.root(), title).isEmpty() && matching(f.root(), refresh).isEmpty(),
+                        "malformed or absent observation must clear the card");
+            }
+            f.cpProbe = mixed;
+            f.refresh();
+            one(f.root(), text);
+            f.dev = false;
+            f.refresh();
+            check(matching(f.root(), title).isEmpty() && matching(f.root(), text).isEmpty(),
+                    "stale developer observations after release switch");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         check(args.length == 0 || (args.length == 1 && Arrays.asList("polling", "modes").contains(args[0])),
                 "expected polling or modes");
@@ -328,6 +472,7 @@ public final class ManagerUiContractTest {
             }
             if (args.length == 0 || "modes".equals(args[0])) {
                 modeControls(width);
+                probeCard(width);
                 System.out.println("CarPlay and developer controls passed width=" + width);
             }
         }

@@ -203,6 +203,19 @@ def domain_sources():
     return [SRC / folder / (name + ".java") for folder, names in components.items() for name in names]
 
 
+def lane_host_sources(*, stubs_only=False):
+    """Sources shared by the packet example and the off-device AA/CP tests."""
+    android_only = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
+    fixtures = ROOT / "tests/lanes"
+    if stubs_only:
+        fixtures = fixtures / "stubs"
+    inputs = domain_sources()
+    inputs.extend(p for p in (SRC / "kr-lanes").glob("*.java") if p.stem not in android_only)
+    inputs.append(SRC / "kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java")
+    inputs.extend(fixtures.rglob("*.java"))
+    return sorted(set(inputs))
+
+
 def compile_java(files, output, classpath=None):
     output.mkdir(parents=True, exist_ok=True)
     command = [jdk("javac"), "--release", "8", "-Xlint:-options", "-encoding", "UTF-8", "-g:none", "-d", str(output)]

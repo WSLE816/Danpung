@@ -153,6 +153,13 @@ public final class ProviderCore {
         pending = null;
         return replaceKeepingPending(status, now);
     }
+    /** Release discovery information on a confirmed vehicle shutdown. Do not touch the AP itself. */
+    public synchronized Snapshot park() {
+        if (stopped) return current;
+        long now = clock.now();
+        builtin.accept(BUILTIN_UNCERTAIN, now);
+        return replace(BUILTIN_UNKNOWN, null, now);
+    }
     public synchronized Snapshot stop() { stopped = true; return replace(STOPPING, null, clock.now()); }
     public Snapshot snapshot() {
         Snapshot s = current;

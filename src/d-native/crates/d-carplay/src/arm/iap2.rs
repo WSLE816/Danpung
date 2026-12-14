@@ -346,5 +346,6 @@ pub unsafe extern "C" fn lane_guidance(
     let c = host(ctx);
     let original: unsafe extern "C" fn(u32, u32, *const u8, i32) -> u32 =
         core::mem::transmute::<usize, _>(cf::target(c.host.relative_table, T_LANE_GUIDANCE_ORIG));
+    super::diag::lane_input(params, length);
     original(link, session, params, length)
 }

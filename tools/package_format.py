@@ -12,9 +12,9 @@ import tempfile
 import tomllib
 import zipfile
 
-VERSION = "0.9.7-r6"
+VERSION = "0.9.8-r11"
 
-PACKAGE_VERSION = "0.9.7.6"
+PACKAGE_VERSION = "0.9.8.11"
 
 LABEL = "danpung-" + VERSION
 WAVE = VERSION
@@ -85,26 +85,11 @@ OUTER_INSTALL_MEMBERS = frozenset({
     "BUILD_RECEIPT.json",
 })
 
-# NEMESIS glob_match supports only '*' and '?'. pre.sh checks the digit fields.
-UNIVERSAL_V039_PLUS_GLOBS = (
+# Only advertise generations that have a dedicated, validated Universal pack.
+UNIVERSAL_SELECTORS = V039_SELECTORS + (
     "*.KOR.*.V039.*",
-    "*.KOR.*.V04?.*",
-    "*.KOR.*.V05?.*",
-    "*.KOR.*.V06?.*",
-    "*.KOR.*.V07?.*",
-    "*.KOR.*.V08?.*",
-    "*.KOR.*.V09?.*",
-    "*.KOR.*.V1??.*",
-    "*.KOR.*.V2??.*",
-    "*.KOR.*.V3??.*",
-    "*.KOR.*.V4??.*",
-    "*.KOR.*.V5??.*",
-    "*.KOR.*.V6??.*",
-    "*.KOR.*.V7??.*",
-    "*.KOR.*.V8??.*",
-    "*.KOR.*.V9??.*",
+    "*.KOR.*.V040.*",
 )
-UNIVERSAL_SELECTORS = V039_SELECTORS + UNIVERSAL_V039_PLUS_GLOBS
 
 UNIVERSAL_MODELS = MULTI_VEHICLE_MODELS + ",*_kr"
 
@@ -155,6 +140,46 @@ OFFICIAL_PROFILES = {
     "nx4040": "hyundai/nx4/kor/261103",
 }
 MULTI_VEHICLE_PROFILE_IDS = frozenset(OFFICIAL_PROFILES.values())
+
+
+def verification_profile(profile, *, linux_verify, strict):
+    """Only a Linux-verified trial build may substitute a bundled profile."""
+    if not linux_verify or strict:
+        return profile
+    return native_output_reference(profile)
+
+
+def native_output_reference(profile):
+    """Expected outputs for this recipe, before checking a port's own stock.
+
+    A draft can inherit a digest only for byte-identical input. It is not a
+    qualification. The packager still verifies the ARM output for external ports.
+    """
+    if (VERSION != "0.9.8-r11" or PACKAGE_VERSION != "0.9.8.11"
+            or profile.get("id") not in MULTI_VEHICLE_PROFILE_IDS):
+        return profile
+    expected_model = profile["id"].split("/")[1] + "_kr"
+    core, = (r for r in profile["patches"] if r["index"] == 3)
+    stock = profile["stock"]["lib/libCarPlayCore.so"]
+    if (profile.get("model") != expected_model or core["kind"] != "so"
+            or (core["key"], core["native_recipe"]) != NATIVE_TARGETS[3]
+            or core["stock_rel"] != "lib/libCarPlayCore.so" or core["target"] != "/system/lib/libCarPlayCore.so"
+            or stock["size"] != 128952 or core["stock_md5"] != stock["md5"]
+            or stock["md5"] != "ef49c09b7ab5eb72298f9973443b66b3"
+            or stock["sha256"] != "3924bfb709e7c84a72b196a17b470edc3e5920de5e41cd699a8a289952af1585"):
+        raise ValueError("CarPlay Core 시험 프로필의 차종 또는 순정 입력 지문 불일치")
+    released = ("f9b625795eda7b1ea7e646553e97a350",
+                "b15aa280387f2a050fd7febf60ba17d575f3c05806d7182770bb9b9a5be1eece")
+    trial = ("a6da4c45aa6f581b06ab00c54b9ec611",
+             "04e652dee7c2343e495fe7fccc3f59a1c57e715f544c6e93df997955ca2b6c6b")
+    if (core["out_md5"], core["output_sha256"]) not in (released, trial):
+        raise ValueError("CarPlay Core 미승인 출력 지문")
+    # Callers also replace DEX rows, so never share mutable patch rows with the input.
+    return dict(profile, patches=[
+        dict(row, out_md5=trial[0], output_sha256=trial[1]) if row is core else dict(row)
+        for row in profile["patches"]
+    ])
+
 
 PORTER_APPS = (
     "HKMC_GPM",
@@ -559,6 +584,67 @@ def lp_table(members: dict[str, bytes], role: str) -> dict:
 
 def lp_table_rows(members: dict[str, bytes], role: str = "danpung") -> list[str]:
     return lp_table(members, role)["rows"]
+
+
+def share_fast_deltas(deltas: dict[str, bytes]) -> dict[str, bytes]:
+    """Share exact LPD1 bytes except stock MD5 within an app. Keep all stamped rows intact."""
+    result = {}
+    owners = {}
+    for path, data in sorted(deltas.items()):
+        match = re.fullmatch(r"patches/([A-Za-z0-9_]+)\.([0-9a-f]{8})\.lpd", path)
+        if (not match or match[1] not in PORTER_APPS or not data.startswith(b"LPD1")
+                or len(data) < 52 or data[8:12].hex() != match[2]):
+            fail(f"Invalid Fast LPD1 input: {path}")
+        # Filenames have a unique eight-hex MD5 prefix per app, checked at assembly.
+        # Equality includes source length, output identity, encoding and every payload byte.
+        owner = owners.setdefault((match[1], data[:8], data[24:]), data[8:24])
+        result[path] = data if owner == data[8:24] else b"LPA1" + owner
+    return result
+
+
+def read_fast_delta(members: dict[str, bytes] | zipfile.ZipFile, path: str) -> bytes:
+    """Resolve exactly one Fast member using the same one-hop rule as lp-danpung.
+
+    The ZIP and BUILD_RECEIPT bind physical bytes. The stamped table binds the
+    full reconstructed LPD1 SHA-256 for every input, including each alias.
+    """
+    def read(name: str) -> bytes:
+        try:
+            return members[name] if isinstance(members, dict) else members.read(name)
+        except KeyError:
+            fail(f"Missing Fast member: {name}")
+
+    data = read(path)
+    if not data.startswith(b"LPA1"):
+        return data
+    if len(data) != 20:
+        fail(f"Invalid LPA1 length: {path}")
+    table = {name: read(name) for name in LP_ROLES["danpung"]}
+    index = {}
+    for line in lp_table_rows(table):
+        fields = line.split("|")
+        if len(fields) != 6 or fields[0] != "odex" or fields[1] not in PORTER_APPS:
+            fail("Invalid Fast alias table")
+        _, app, stock, out, name, digest = fields
+        if (not re.fullmatch(r"[0-9a-f]{32}", stock) or name in index
+                or name != f"patches/{app}.{stock[:8]}.lpd"):
+            fail(f"Invalid Fast alias row: {name}")
+        index[name] = (app, stock, out, digest)
+    if path not in index:
+        fail(f"Unstamped Fast alias: {path}")
+    app, stock, out, digest = index[path]
+    owner = data[4:].hex()
+    target = f"patches/{app}.{owner[:8]}.lpd"
+    if owner >= stock or target not in index or index[target][:3] != (app, owner, out):
+        fail(f"Invalid Fast alias target: {path}")
+    full = read(target)
+    if (not full.startswith(b"LPD1") or not 52 <= len(full) <= (6 << 20)
+            or full[8:24] != data[4:] or full[28:44].hex() != out or sha256(full) != index[target][3]):
+        fail(f"Invalid shared LPD1 body: {target}")
+    logical = full[:8] + bytes.fromhex(stock) + full[24:]
+    if sha256(logical) != digest:
+        fail(f"Reconstructed Fast delta SHA-256 mismatch: {path}")
+    return logical
 
 
 def porter_app_digest(members: dict[str, bytes], app: str) -> str:
@@ -1079,7 +1165,7 @@ def validate_nemesis_meta(meta_bytes: bytes, members: dict[str, bytes]) -> dict:
                 fail(f"files/lp/manifest-dex.txt delta path {pkg_delta!r} != {expected_delta!r}")
             if pkg_delta not in members:
                 fail(f"files/lp/manifest-dex.txt missing delta member: {pkg_delta}")
-            raw_delta = members[pkg_delta]
+            raw_delta = read_fast_delta(members, pkg_delta)
             if sha256(raw_delta) != delta_sha:
                 fail(f"files/lp/manifest-dex.txt delta SHA-256 mismatch: {pkg_delta}")
             hdr = parse_lpd_header(raw_delta, pkg_delta)
@@ -1348,9 +1434,9 @@ def check_livepatch_scripts(
             checked.append(name)
     return checked
 
-PUBLIC_SETTING_COUNT = 23
+PUBLIC_SETTING_COUNT = 24
 RETIRED_SETTING_COUNT = 19
-CLEANUP_PROPERTY_COUNT = 43
+CLEANUP_PROPERTY_COUNT = 44
 
 
 def settings_contract(

@@ -205,15 +205,108 @@ static void status_codes(void) {
         dcp_host_free(s);
     }
 }
+/* 0.9.8 S2 center-map comparison profiles (DCP2 byte 6 bits 4..6, latched at session entry): only the center
+ * map ticket (target 1) moves to M0=0/M2=2; the other three targets, S1 and the S0 release stay USER (1). */
+static void map_profiles(void) {
+    static const int map_setting[]={1,1,0,2,1};
+    for(int code=0;code<5;++code) for(int mode=1;mode<=2;++mode) {
+        uint8_t frame[24];test_frame(frame,mode,0,1920,mode==2?6:2);
+        frame[6]=(uint8_t)(1|(code<<4));frame[15]=0x80; /* pinned light + FLAG_SYNC_MAIN_MAP */
+        DcpHostSession *s=dcp_host_new();assert(s);
+        assert(dcp_host_info(s,frame,sizeof frame,1,1)==mode);
+        assert(dcp_host_setup(s,15)==(mode==2?15:5));
+        unsigned mask=mode==2?15:3;
+        uint32_t t[4];
+        assert(dcp_host_appearance_tick(s,1,t)==__builtin_popcount(mask));
+        for(int k=0;k<4;++k) if(t[k]) {
+            int want=(k==1 && mode==2)?map_setting[code]:1;
+            assert(((t[k]>>2)&1)==0 && (int)((t[k]>>3)&3)==want);
+            dcp_host_appearance_complete(s,t[k],0,200);
+        }
+        /* A later DCP2 without the profile does not change this session's latch: nothing to resend. */
+        frame[6]=1;assert(dcp_host_info(s,frame,sizeof frame,1,1)==mode);
+        for(int j=0;j<6;++j) assert(dcp_host_appearance_tick(s,1,t)==0);
+        /* The S0 release hands both main targets back to USER (1), whatever the profile was. */
+        uint8_t stock[24];test_frame(stock,0,0,1920,0);stock[6]=0;
+        assert(dcp_host_info(s,stock,sizeof stock,1,1)==0);
+        assert(dcp_host_appearance_tick(s,1,t)==2 && !t[2] && !t[3]);
+        for(int k=0;k<2;++k) {
+            assert(t[k] && (t[k]&3)==(unsigned)k && ((t[k]>>3)&3)==1);
+            dcp_host_appearance_complete(s,t[k],0,200);
+        }
+        assert(dcp_host_appearance_tick(s,1,t)==0);
+        dcp_host_free(s);
+    }
+    /* Profile 5 only carries nightMode. Neither the previous sync flag nor a phone preference,
+     * stream open, a later policy update or an S0 handoff can start any appearance target. */
+    for(int mode=0;mode<=2;++mode) for(int tag=0;tag<=2;++tag) for(int sync=0;sync<=1;++sync) {
+        uint8_t frame[24];
+        test_frame(frame,mode,0,1920,mode==2?6:mode==1?2:0);
+        frame[6]=(uint8_t)(0x50|tag);frame[15]=(uint8_t)(sync<<7);
+        DcpHostSession *s=dcp_host_new();assert(s);
+        assert(dcp_host_info(s,frame,sizeof frame,1,1)==mode);
+        assert(dcp_host_setup(s,15)==(mode==2?15:mode==1?5:-1));
+        assert(dcp_host_stream_opened(s,7130)==(mode!=0));
+        assert(dcp_host_stream_opened(s,7135)==(mode==2));
+        uint32_t t[4];
+        tickets(s,0,0,1,t);
+        for(int j=0;j<6;++j) {
+            frame[6]=(uint8_t)(j<3?0x50|j:j-3);
+            frame[7]=(uint8_t)(j&1);frame[20]=1;frame[21]=2;
+            assert(dcp_host_info(s,frame,sizeof frame,1,1)==mode);
+            for(int k=0;k<6;++k) tickets(s,0,0,1,t);
+        }
+        test_frame(frame,0,0,1920,0);
+        assert(dcp_host_info(s,frame,sizeof frame,1,1)==0);
+        tickets(s,0,0,1,t);
+        dcp_host_free(s);
+    }
+    /* Profile 6 S2 leaves runtime changes to OEM night mode, including return to auto.
+     * S0/S1 keep one UI update per selection and one on release. */
+    for(int mode=0;mode<=2;++mode) {
+        uint8_t frame[24];uint32_t t[4];
+        test_frame(frame,mode,0,1920,mode==2?6:mode==1?2:0);
+        frame[6]=0x60;frame[7]=1;
+        DcpHostSession *s=dcp_host_new();assert(s);
+        assert(dcp_host_info(s,frame,sizeof frame,1,1)==mode);
+        assert(dcp_host_setup(s,15)==(mode==2?15:mode==1?5:-1));
+        tickets(s,0,1,1,t);
+        for(int phase=0;phase<3;++phase) {
+            frame[6]=(uint8_t)(phase==2?0x60:0x61+phase);
+            frame[15]=phase==2?0:0x80;
+            assert(dcp_host_info(s,frame,sizeof frame,1,1)==mode);
+            tickets(s,mode==2?0:1,phase!=0,1,t);
+            if(mode!=2) dcp_host_appearance_complete(s,t[0],0,200);
+            tickets(s,0,1,1,t);
+        }
+        dcp_host_free(s);
+    }
+    /* Profile 7, invalid policy 3 and bit 7 remain reserved. */
+    const uint8_t invalid[]={0x63,0x70,0x80,0xe1};
+    for(unsigned i=0;i<sizeof invalid;++i) {
+        uint8_t frame[24];test_frame(frame,2,0,1920,6);frame[6]=invalid[i];
+        DcpHostSession *s=dcp_host_new();assert(s && dcp_host_info(s,frame,sizeof frame,1,1)==-1);
+        dcp_host_free(s);
+    }
+}
 int main(int argc,char **argv) {
+    if(argc>1 && !strcmp(argv[1],"map-profile")) { map_profiles(); return 0; }
     if(argc>1 && !strcmp(argv[1],"overlay")) {
-        assert(argc==4 || argc==5);
-        int mode=argc==5 ? atoi(argv[4]) : 2;
+        assert(argc>=4 && argc<=6);
+        int mode=argc>=5 ? atoi(argv[4]) : 2;
         assert(mode==1 || mode==2);
         uint8_t f[24],in[8192],out[16384];
         test_frame(f,mode,0,1920,mode==2?6:2);f[6]=(uint8_t)atoi(argv[2]);f[7]=(uint8_t)atoi(argv[3]);
+        if (f[6]==0x61 || f[6]==0x62) f[15]=0x80; /* profile 6 explicit selection */
         DcpHostSession *s=dcp_host_new();assert(s && dcp_host_info(s,f,sizeof f,1,1)==mode);
         assert(dcp_host_setup(s,15)==(mode==2?15:5));
+        if(argc==6) {
+            /* Change the live policy after admission. The session must keep its original appearance profile. */
+            f[6]=(uint8_t)atoi(argv[5]);
+            if (f[6]==0x61 || f[6]==0x62) f[15]=0x80;
+            else f[15]=0;
+            assert(dcp_host_info(s,f,sizeof f,1,1)==mode);
+        }
         size_t n=fread(in,1,sizeof in,stdin);assert(n && feof(stdin));
         int count=dcp_host_display_overlay(s,in,n,(DcpDimensions){1920,720},out,sizeof out);
         assert(count>0 && fwrite(out,1,(size_t)count,stdout)==(size_t)count);dcp_host_free(s);
@@ -238,5 +331,6 @@ int main(int argc,char **argv) {
     for(int mode=1;mode<=2;++mode) for(int setting=0;setting<3;++setting)
         for(int night=0;night<2;++night) for(int no_sync=0;no_sync<2;++no_sync)
             run(mode,setting,night,no_sync);
+    map_profiles();
     return 0;
 }

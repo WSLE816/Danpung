@@ -229,6 +229,7 @@ fn safe_enum_value(val: &str) -> bool {
             | "ax1_kr"
             | "nx4_kr"
             | "ceev_kr"
+            | "cvev_kr"
             | "dcore"
             | "legacy"
             | "ready"

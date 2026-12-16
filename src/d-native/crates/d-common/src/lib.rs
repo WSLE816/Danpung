@@ -2,8 +2,9 @@
 #![no_std]
 /// danpung_contract.toml에서 생성한 설정·공조 통신·CarPlay 계약 상수.
 pub mod contract_generated;
+pub mod hub;
 mod hash;
-pub use hash::{crc32, sha256};
+pub use hash::{crc32, sha256, Sha256Blocks};
 
 /// Developer recording only. One numeric AA observation per short-lived local connection.
 pub const TBT_OBSERVER: &[u8] = b"danpung.tbt.shadow.v1";
@@ -14,6 +15,9 @@ pub const TBT_PRIMARY: &str = "danpung.tbt.primary.v1";
 pub const TBT_READY: [u8; 4] = *b"DTR1";
 pub const TBT_REQUEST: [u8; 4] = *b"DTP1";
 pub const TBT_FRAME_BYTES: usize = 40;
+/// DCore discarded the entire stale frame before touching the OEM bridge.
+/// No local replay, success receipt, or post-submission cooldown is warranted.
+pub const TBT_SUPERSEDED: u8 = 4;
 
 /// Immutable, explicitly confirmed model/firmware pairs. Used by the wireless
 /// CarPlay transport and developer controls. A generic install match is not
@@ -44,6 +48,7 @@ pub fn projection_vehicle(product: &[u8], target: &[u8], onebin: &[u8]) -> bool 
     match head {
         b"NEEV" | b"ECOHMC" => active == b"neev_kr",
         b"CEEV" | b"ECOHMCSE" => !v040 && active == b"ceev_kr",
+        b"CVEV" | b"ECOKMC" => v040 && active == b"cvev_kr",
         b"AX1" => active == b"ax1_kr",
         b"NX4" => active == b"nx4_kr",
         b"HYUNDAI" => matches!(active, b"ax1_kr" | b"nx4_kr"),

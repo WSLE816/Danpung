@@ -193,11 +193,11 @@
       "target": "/system/app/HKMC_GPM.odex",
       "stop": "com.google.android.projection.sink",
       "stock_md5": "857a0bc2100c89ae81db9f09b4ddad67",
-      "out_md5": "f3287050fb7bc4c030b1e5ca803dcfc4",
+      "out_md5": "4782cdd29ef3979212192a2e2ab57921",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "b1c7ac88e4a798d7ba0e0d43b47a3de1e47602cecfd1332020260d4870c5f2b9"
+      "output_sha256": "4818cb7107535ea5f3dd999f728746b7c002f371ff58a4a354a091129d318051"
     },
     {
       "index": 6,
@@ -207,11 +207,11 @@
       "target": "/system/app/HKMC_DiPO.odex",
       "stop": "com.daudio.app.dipo",
       "stock_md5": "70ac09efa2ee0db4c31df79b23460463",
-      "out_md5": "732dbdd4bd77f1e74185c440aae6434f",
+      "out_md5": "23c640834dcc74393780e9b8a1676d02",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "beafc1c5b55ca92a3dc7de1170c6eb7fae28c3e0b688667eeea6bc57502608b8"
+      "output_sha256": "53af0b4265145a9e46ce841e2e4c1c894fec43e558ecd6f81c9245c60ed2e01a"
     },
     {
       "index": 7,
@@ -221,11 +221,11 @@
       "target": "/system/app/HKMC_Navi_ExSL.odex",
       "stop": "com.mnsoft.navi",
       "stock_md5": "d744dd0c57446003179b43890b15cc0e",
-      "out_md5": "26102c8a1420bfd20215687f6b4acb36",
+      "out_md5": "cf06f0c2edefcf086f99ce122713da82",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "5512697f00c9da68b6ce4375c97887d378a99608be1c25e9cb2f3cf39dbd7ba1"
+      "output_sha256": "f2e90fb13c542bebbe6f4c9e85b8572baaf18b4f88236cd32f0f08fb376994d2"
     },
     {
       "index": 8,
@@ -235,11 +235,11 @@
       "target": "/system/app/Iap2ServerApp.odex",
       "stop": "com.tcc.iap2server",
       "stock_md5": "ca4df8f1034fa3991b4ea7c38d3e10c7",
-      "out_md5": "85039503b730c1f6d54984e149de3ad7",
+      "out_md5": "e9d2c1cc2cdd9fae7d2d5ef184959701",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "199e9651da990686ca9d5d619309c395b22594c2459ab10c8f885eb47d13f8a4"
+      "output_sha256": "f3b163ca0eee7c1b2d739b3ab3942fb4648673d0c118421f037413aab8c795ac"
     },
     {
       "index": 9,
@@ -249,11 +249,11 @@
       "target": "/system/app/PhoneProjection.odex",
       "stop": "com.daudio.app.phoneprojection",
       "stock_md5": "256b1e9ca1361e006d28bd829239e741",
-      "out_md5": "3e4669dfca72e5055cd88d3766b66a08",
+      "out_md5": "8d5f69b50f99acfdd48a4919536c6b77",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "2a22475b0accd69e525a8e2a61b443e33ea1d325533fec72fc67304eff916801"
+      "output_sha256": "a4f30e5ad794963be4feb55870deab8730e18d6e4761b947b573ce1aff640524"
     },
     {
       "index": 10,

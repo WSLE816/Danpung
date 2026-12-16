@@ -1,4 +1,4 @@
-"""검증 ZIP(Fast exec / Universal dex)의 실제 파일을 순정 재적용 영수증·설정 보존 결과와 연결한다."""
+"""Fast·Universal·Native ZIP의 실제 파일을 순정 재적용 영수증·설정 보존 결과와 연결한다."""
 import hashlib
 import io
 import json
@@ -14,10 +14,10 @@ from tests.core.candidate_artifacts import verified_image
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
-from cp_history_check import backend_digest, verify_backend_source  # noqa: E402
+from cp_history_check import backend_digest, native_chain_tier, universal_test_receipt, verify_backend_source  # noqa: E402
 import package_format as fmt  # noqa: E402
 
-# 정식 체인은 porter-fp, 차량 시험 체인은 각 추가 프로필의 port 단계를 실행한다.
+# 전체 체인은 porter-fp, 차종 한정 Fast 시험 체인은 각 추가 프로필의 port 단계를 실행한다.
 COMMON_STAGE_NAMES = frozenset({
     "stubs", "java-owner", "owner", "java-delete", "delete", "java-lanes", "lanes", "usbwifi-existing",
     "bluetooth", "dalvik-verify", "aanav-native", "cpcore-native", "iap2-native", "components", "manager",
@@ -26,9 +26,14 @@ COMMON_STAGE_NAMES = frozenset({
 STAGE_NAMES = COMMON_STAGE_NAMES | {"porter-fp"}
 
 
+def scoped_fast_test(receipt):
+    return (not fmt.native_receipt(receipt) and not universal_test_receipt(receipt) and not fmt.all_fast_test_receipt(receipt)
+            and receipt.get("test_build") is True)
+
+
 def profile_labels(receipt):
-    if not receipt.get("test_build"):
-        return ("neev", "ax1", "nx4", "ceev", "neev040", "ax1040", "nx4040")
+    if not scoped_fast_test(receipt):
+        return tuple(fmt.OFFICIAL_PROFILES)
     vehicles = tuple(receipt["vehicles"])
     if vehicles == ("neev040",):
         return ("neev040",)
@@ -38,11 +43,16 @@ def profile_labels(receipt):
 
 
 def expected_delta_count(receipt):
-    return {1: 7, 2: 14, 4: 28, 7: 34}[len(profile_labels(receipt))]
+    return {1: 7, 2: 14, 4: 28, 8: 41}[len(profile_labels(receipt))]
 
 
 def profile_dex(chain, stages, receipt, model, app):
-    if receipt.get("test_build"):
+    if fmt.native_receipt(receipt):
+        path = chain / "package/dex-compare" / ("restored-" + model) / (app + ".dex")
+        expected = stages["package"]["dex_comparison"]["profiles"][model][app]["dex_sha256"]
+        if stages["porter-fp"]["verify_" + model]["apps"][app]["rebuilt_dex_sha256"] != expected:
+            raise AssertionError(f"{model}/{app}: Native와 Java 복원 DEX 불일치")
+    elif scoped_fast_test(receipt):
         if model == "neev":
             import rebuild
             path = rebuild._final_dex_map(chain)[app]
@@ -76,7 +86,7 @@ class PackagedHistory(TestCase):
             members = fmt.read_zip(outer.read("packages/danpung.zip"))
         stage = stages["package"]
         variant = build["package_variant"]
-        expected = (stage["install_zip_sha256"] if build.get("test_build") else
+        expected = (stage["install_zip_sha256"] if scoped_fast_test(build) else
                     stage["install_zips"][variant]["sha256"])
         self.assertEqual(hashlib.sha256(Path(archive).read_bytes()).hexdigest(), expected)
         for model in profile_labels(build):
@@ -120,7 +130,7 @@ class PackagedHistory(TestCase):
                 method = dex.classes[cls].methods[name, sig]
                 _, calls = _iter_method_ops(dex, method.code_off)
                 self.assertIn(target, [ref for _, _, ref in calls])
-            layout = {"ceev": 139, "neev040": 40, "ax1040": 140, "nx4040": 140}.get(model, 39)
+            layout = {"ceev": 139, "neev040": 40, "ax1040": 140, "nx4040": 140, "cvev040": 240}.get(model, 39)
             self.assertEqual(verify_phone(rebuilt("PhoneProjection"), layout=layout), 11)
             if v040:
                 self.assertEqual(verify_navi(rebuilt("HKMC_Navi_ExSL")), 2)
@@ -133,13 +143,22 @@ class PackagedHistory(TestCase):
         raw=Path(archive).read_bytes()
         sha=lambda b: hashlib.sha256(b).hexdigest()
         raw_sha=sha(raw)
-        stages=json.loads(Path(chain).read_bytes())["stages"]
+        chain_receipt=json.loads(Path(chain).read_bytes())
+        stages=chain_receipt["stages"]
         with zipfile.ZipFile(io.BytesIO(raw)) as outer:
             inner=outer.read("packages/danpung.zip")
             receipt=json.loads(outer.read("BUILD_RECEIPT.json"))
             outer_members={n:outer.read(n) for n in outer.namelist()}
         required_stages = STAGE_NAMES
-        if receipt.get("test_build"):
+        neev_test = scoped_fast_test(receipt)
+        universal_test = universal_test_receipt(receipt)
+        native = fmt.native_receipt(receipt)
+        self.assertEqual(native_chain_tier(chain_receipt), receipt["build_tier"] if native else None)
+        full_fast = fmt.all_fast_test_receipt(receipt)
+        paired = chain_receipt.get("with_fast_test") is True
+        self.assertEqual(chain_receipt.get("universal_test") is True, universal_test or full_fast)
+        self.assertEqual(full_fast, paired and receipt.get("package_variant") == "fast")
+        if neev_test:
             required_stages = COMMON_STAGE_NAMES | {label + "-port" for label in profile_labels(receipt) if label != "neev"}
         self.assertLessEqual(required_stages,set(stages))
         self.assertTrue(all(x["pass"] for x in stages.values()))
@@ -156,7 +175,6 @@ class PackagedHistory(TestCase):
         else:
             self.assertEqual(pkg_stage["install_zip_sha256"],raw_sha)
 
-        neev_test = receipt.get("test_build", False)
         if neev_test:
             for model in profile_labels(receipt):
                 result = (stages["dalvik-verify"]["apps"] if model == "neev" else
@@ -168,11 +186,64 @@ class PackagedHistory(TestCase):
             fp=stages["porter-fp"]
             self.assertEqual(fp["file_count"],28)
             native_by_var=pkg_stage.get("native_results_by_variant")
+            if native:
+                labels = profile_labels(receipt)
+                self.assertEqual(set(install_zips), {"native"})
+                self.assertEqual(set(native_by_var), {"native"})
+                self.assertEqual(set(native_by_var["native"]), set(labels))
+                self.assertNotIn("fast_deltas", pkg_stage)
+                self.assertEqual(pkg_stage["install_zip_sha256"], raw_sha)
+                pre = pkg_stage["native_preinstall"]
+                self.assertEqual(pre["dcore_sha256"], receipt["members"]["bin/DCore"])
+                self.assertEqual(set(pre["profiles"]), set(labels))
+                comparison = pkg_stage["dex_comparison"]
+                self.assertEqual(comparison["java_matches"], 56)
+                self.assertEqual(comparison["arm_sha256"], receipt["members"][fmt.DEX_NATIVE_TOOL])
+                self.assertEqual(comparison["index_sha256"], receipt["members"][fmt.DEX_NATIVE_INDEX])
+                self.assertEqual(set(comparison["profiles"]), set(labels))
+                for model in labels:
+                    selected = pre["profiles"][model]
+                    self.assertEqual(selected["selected"], "v040" if model.endswith("040") else "v039")
+                    self.assertEqual(selected["native_rules"], 14)
+                    self.assertTrue(selected["damaged_rule_rejected"])
+                    self.assertEqual(selected["preinstall_runs"], 4)
+                    self.assertEqual(len(set(selected["products"])), 4)
+                    self.assertEqual(set(comparison["profiles"][model]), set(fmt.PORTER_APPS))
+            if variant == "universal" or (install_zips and "universal" in install_zips):
+                labels = profile_labels(receipt)
+                pre = pkg_stage["universal_preinstall"]
+                self.assertEqual(pre["dcore_sha256"], receipt["members"]["bin/DCore"])
+                self.assertEqual(set(pre["profiles"]), set(labels))
+                self.assertEqual(set(native_by_var["universal"]), set(labels))
+                if universal_test and not paired:
+                    self.assertEqual(set(install_zips), {"universal"})
+                    self.assertEqual(pkg_stage["install_zip_sha256"], raw_sha)
+                    self.assertEqual(set(native_by_var), {"universal"})
+                    self.assertNotIn("fast_preinstall", pkg_stage)
+                    self.assertNotIn("fast_matches_universal", pkg_stage)
+                else:
+                    if paired:
+                        self.assertEqual(set(install_zips), {"universal", "fast"})
+                        self.assertEqual(set(native_by_var), set(install_zips))
+                        self.assertEqual(pkg_stage["install_zip_sha256"], install_zips["universal"]["sha256"])
+                    self.assertEqual(set(pkg_stage["fast_matches_universal"]), set(labels))
+                    self.assertEqual(native_by_var["universal"], native_by_var["fast"])
+                for model in labels:
+                    served = pre["profiles"][model]
+                    self.assertEqual(served["selected"], "v040" if model.endswith("040") else "v039")
+                    self.assertEqual(served["files_equal_to_porter_serve"], 28)
+                    self.assertEqual(served["preinstall_runs"], 4)
+                    self.assertEqual(len(set(served["products"])), 4)
+                    if not universal_test or paired:
+                        self.assertEqual(pkg_stage["fast_matches_universal"][model], list(fmt.PORTER_APPS))
+                        fast = pkg_stage["fast_preinstall"]["profiles"][model]
+                        self.assertEqual(fast["selected"], "exec")
+                        self.assertEqual(fast["products"], served["products"])
             native_map=native_by_var[variant] if isinstance(native_by_var,dict) and variant in native_by_var else pkg_stage["native_results"]
             for model in profile_labels(receipt):
                 self.assertEqual(len(native_map[model]),5)
                 dv=fp["verify_"+model]["dalvik_verify"]
-                self.assertEqual(len(dv),7)
+                self.assertEqual(set(dv), set(fmt.PORTER_APPS))
                 self.assertTrue(all(x["pass"] and x["violations"]==0 for x in dv.values()))
 
         with zipfile.ZipFile(io.BytesIO(inner)) as pkg, tempfile.TemporaryDirectory() as tmp:
@@ -191,7 +262,21 @@ class PackagedHistory(TestCase):
             self.assertEqual(meta["dex_engine"],dex_engine)
             nemesis_data=members["NEMESIS.data"]
             sections,_=fmt.parse_ini_strict(nemesis_data.decode("utf-8"))
-            if dex_engine=="exec":
+            if native:
+                from .candidate_artifacts import native_outputs
+                self.assertEqual(dex_engine, "exec")
+                self.assertEqual(receipt["build_tier"], meta["build_tier"])
+                self.assertEqual(meta["fast_delta_count"], 0)
+                self.assertEqual(dex_rows, [])
+                self.assertEqual(fmt.native_dex_index(members), members[fmt.DEX_NATIVE_INDEX])
+                self.assertEqual(receipt["payload_sha256"], fmt.payload_sha256(members))
+                self.assertEqual(sections["nemesis"]["models"], fmt.UNIVERSAL_MODELS)
+                self.assertEqual(sections["nemesis"]["os"], ",".join(fmt.UNIVERSAL_SELECTORS))
+                self.assertFalse(any(n.endswith(".lpd") or n.startswith("files/porter") for n in names))
+                for app in fmt.PORTER_APPS:
+                    outputs = native_outputs(archive, members, app)
+                    self.assertEqual(tuple(m for m, _ in outputs), profile_labels(receipt))
+            elif dex_engine=="exec":
                 count = expected_delta_count(receipt)
                 self.assertEqual(variant,"fast")
                 self.assertEqual(receipt.get("fast_delta_count"),count)
@@ -220,7 +305,7 @@ class PackagedHistory(TestCase):
                 self.assertIn(b"hook pre", members["scripts/pre.sh"])
                 self.assertIn(b"variant=fast",members["BUILD"])
                 if "build_tier" in receipt:
-                    self.assertEqual(receipt["build_tier"], "fast-test" if neev_test else "official-release")
+                    self.assertEqual(receipt["build_tier"], "fast-test" if neev_test or full_fast else "official-release")
                     self.assertIn(f"tier={receipt['build_tier']}".encode("ascii"), members["BUILD"])
                 if "payload_sha256" in receipt:
                     self.assertEqual(receipt["payload_sha256"], fmt.payload_sha256(members))
@@ -237,8 +322,11 @@ class PackagedHistory(TestCase):
                     self.assertEqual(sections["nemesis"]["models"],fmt.UNIVERSAL_MODELS)
                     self.assertEqual(sections["nemesis"]["os"],",".join(fmt.UNIVERSAL_SELECTORS))
                     self.assertIn(b"variant=universal",members["BUILD"])
+                    self.assertEqual(receipt["build_tier"], "fast-test" if universal_test else "official-release")
+                    self.assertEqual(receipt["build_tier"], meta["build_tier"])
+                    self.assertEqual(receipt["payload_sha256"], fmt.payload_sha256(members))
                 else:
-                    self.assertIn(b"models=neev_kr,ax1_kr,nx4_kr,ceev_kr",nemesis_data)
+                    self.assertIn(b"models=neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr",nemesis_data)
             from .test_cpcc_layout_storage import CarPlayLayoutStorageTest
             for test in ("test_canonical_file_replacement_and_fallback", "test_defaults_update_and_removal_preserve_regular_slots"):
                 with self.subTest(storage=test):

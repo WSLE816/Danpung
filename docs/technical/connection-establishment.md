@@ -92,7 +92,24 @@ sequenceDiagram
 
 ### 1.6 외부 AP 준비 중 AA 협상 보류 대기열 (`AA_PENDING`)과 재계산 계약
 
-독립 외부 USB AP(Class 3)가 1초 안정화(`TRANSITION`) 중일 때 휴대전화의 무선 AA RFCOMM 요청이 먼저 도착하면, `DanpungExistingAp.deferAa()`는 **최대 8건 · `RETRY_MS = 10,000 ms` 기한**으로 요청을 보류한다. AP가 `READY`로 전이되면 `signalReady()`가 다음 조건을 모두 재검증한 뒤에만 원래 요청 메서드를 다시 호출해 응답을 새로 계산한다(미준비 시점에 계산한 실패 상태를 재생하지 않음). [AA 지연·재검사 구현](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java#L207-L259)
+독립 외부 USB AP가 안정화 중일 때 먼저 도착한 무선 AA 요청은 `DanpungExistingAp.deferAa()`가 최대 8건, 10초까지 보류한다. 준비 상태가 바뀌면 `GpmWake`가 같은 서비스에 대기 중인 요청을 골라낸다. 실행 직전에도 선택 대상과 연결 객체를 다시 확인한다. [AA 지연·재검사 구현](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java)
+
+### 1.7 개발판의 AP 구독과 재개
+
+`0.9.9-r0`에서 [SystemProbe](../../src/dp-usbwifi/kr/danpung/grt/SystemProbe.java)와 [ProviderCore](../../src/dp-usbwifi/kr/danpung/grt/ProviderCore.java)가 AP 경로를 확인한다. 내장 Wi-Fi와 순정 스택이 관리하는 USB `wlan0`는 순정에 맡긴다. 외부 서비스가 관리하는 GRT와 기타 호환 USB SoftAP는 유효한 임대를 받은 뒤 사용한다. 패키지 설치 여부만으로 AP 준비를 판정하지 않는다.
+
+[ExistingApClient](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/ExistingApClient.java)는 공지와 임대를 읽고 [Rust의 AP 정책](../../src/d-native/crates/d-wireless/src/wireless_ap.rs)은 재사용 여부와 대기 작업의 재개 조건을 판정한다. 공급자·세대·만료 시각이 모두 같고 기존 임대도 유효한 동안은 같은 공지를 다시 읽어도 추가 IPC를 생략한다. 만료 시각이 바뀌면 공급자에게 다시 확인한다. 만료 시각과 현재 시각이 같으면 임대를 사용할 수 없다. 뒤늦게 돌아온 이전 조회는 새 표본을 덮어쓸 수 없다.
+
+각 앱은 서비스 인스턴스별로 자신의 재개 작업을 관리한다. 같은 서비스가 재등록해도 예약은 유지한다. 서비스 교체나 해제 뒤의 콜백은 새 요청을 실행할 수 없다.
+
+| 역할 | AP가 준비되거나 순정으로 복귀할 때 확인하는 대상 |
+|---|---|
+| GPM | 선택한 폰과 RFCOMM 연결 객체, 요청 종류, 취소 여부와 원래 기한 |
+| PhoneProjection | 요청한 서비스와 선택 세대, 현재 사용자, 대기 중인 기기 |
+| iAP2 | 현재 소유 서비스와 송신 요청, 메시지 12의 대기열 여유 |
+| DiPO | 외부 AP가 유효하면 순정 핫스팟 기동을 생략하고, 순정으로 돌아오면 남아 있는 요청만 재검사 |
+
+[AP 경합 시험](../../tests/wifi/android/ExistingApReadyRaceTest.java)은 중복 등록, 서비스 교체, 조회 응답의 순서 역전, 임대 갱신·만료를 합성한다. AP 준비와 휴대전화 세션 성립, 첫 화면과 오디오 출력은 각각 따로 확인한다.
 
 | 보류 진입점 | `kind` | AP 준비 후 재호출되는 `WirelessExplorer` 메서드 | 실행 직전 재검증 조건 |
 |---|---:|---|---|
@@ -138,7 +155,7 @@ USB 포트에 무선 Wi-Fi/블루투스 복합 동글을 꽂았을 때 `HKMC_GPM
 | `2` | **연결 진행 중 (`CONNECTING`)** | 선행 중복 `initSession(2)` **생략** (`0.9.3-r1` 수정: 이미 연결 중인 세션을 덮어쓰지 않음) | 기존 종료 요청 후 준비 통지 순서 **유지** (유효 세션 복구 경계 보존) |
 | `3` / `6` | 협상 후반 / 프로젝션 활성 | `> 2` 조건에 따라 기존 세션 정리·초기화 경로 실행 | 기존 종료 요청 후 준비 통지 순서 **유지** |
 
-### 3.2 `Bluetooth.apk` HFP 정리 대기, `0xb8a` 재시도 (`500 ms × 8`) 및 `SppPreconditionModel`
+### 3.2 `Bluetooth.apk` HFP 정리 대기와 PhoneProjection의 SPP 재시도
 
 안드로이드 전화가 이미 일반 통화 프로필(HFP)로 헤드유닛에 연결되어 있거나, 직전 iPhone의 HFP 정리가 큐(`HfDeviceBTCMService.iS`)에 걸려 있는 동안에는 순정 `btcmSppConnect`가 Android RFCOMM SPP 링크를 즉시 열지 못하고 조용히 실패할 수 있다. [Android SPP 준비 훅](../../src/kr-bluetooth/hooks/bt-android-spp-prepare.smali.inc) · [HFP 큐 크기 측정](../../src/kr-bluetooth/hooks/bt-android-af-before.smali.inc) · [0xb8a 재예약 훅](../../src/kr-bluetooth/hooks/bt-spp-open-retry.smali.inc)
 
@@ -148,21 +165,15 @@ USB 포트에 무선 Wi-Fi/블루투스 복합 동글을 꽂았을 때 `HKMC_GPM
    - 대상 Android 전화 자체가 이미 HFP에 연결되어 있고 통화 중이 아니며(`!dQ()`), SPP가 아직 열리지 않았다면(`!btcmIsSppConnectedDevice(addr)`), `btcmOnlyHfpDisconnect(addr)`로 HFP를 한 차례 순환시키고 `500 ms (0x1f4)` 뒤 재개 메시지(`o(device, 500)`)를 예약한다.
 2. **유한 HFP 드레인 재시도 (`bt-spp-open-retry`, 메시지 `0xb8a`)**:
    - `0xb8a` 핸들러 실행 시 `arg1 < 8`인 동안 ① `btcmGetCurrentState() ∈ {1(연결 중), 3(HFP/연결 해제 중, DISCONNECTING), 4(해제 중)}`, ② `btcmIsBusy() == true`, ③ `!iS.isEmpty()`, ④ `btcmGetHfpConnectedDevice() != null` 중 하나라도 참이면 **`500 ms` 뒤로 `arg1 + 1` 재예약(최대 8회 = 4초)**한다. 재시도 상한(`arg1 >= 8`)에 도달했을 때 여전히 `state == 3 (DISCONNECTING)`이면 순정 `arg1=0` 재시도 루프로 흘리지 않고 `"stop 0xb8a retry cap while btcm disconnecting"`을 남긴 뒤 `:goto_9`로 종료하며, 그 외 상태(`state != 3`)에서만 순정 경로로 진행한다.
-3. **순정 BTCM 전제 예측 모델 (`SppPreconditionModel`)**: 호스트 회귀 시험은 2대 등록(`count == 2`)·목록 등재(`slot > 0`)·HFP 점유(`hfp`)·유지 플래그(`hfpk`)·벤더(`apple`)·바쁨(`busy`)의 7경로 × 5분기 조합을 정밀 대조한다. [BTCM 전제 모델](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/SppPreconditionModel.java)
+3. **PhoneProjection의 SPP 요청**은 [단풍의 요청 훅](../../src/kr-usbwifi-existing/hooks/pp-spp-request.smali.inc)에서 받는다. 무선 AA의 재시도 간격은 3.5초이고 12초 이내 최대 두 번이다. 사용자가 기기를 바꾸거나 대상이 연결되면 해당 재시도를 정리한다. [전환 정책](../../src/d-native/crates/d-wireless/src/switch.rs)이 판정하는 이 예산과 위 BTCM의 `0xb8a` 재예약 예산은 별개다.
 
-| BTCM 경로 (`path`) | 등록 수(`count`) · 목록(`slot`) · HFP 상태 | `pre` (선행 HFP 해제 여부) | `branch` 분기 (`apple`, `hfp`, `pre`) |
-|---:|---|---|---|
-| `1` | `count == 2`, 타 기기 HFP 연결, 대상 목록 있음, `hfpk == 0` | `busy == 1 ? 0 : 1` | `apple == 1` → `1` (직접 RFCOMM) / `hfp == 1` → `2` (대상 본인이 HFP 점유, 부작용 없음) |
-| `2` | `count == 2`, HFP 연결, 대상 목록 있음, `hfpk != 0` | `0` (해제 안 함) | `pre == 1` → `3` (선행 해제 수락 → `0xb8a` 대기) |
-| `3` | `count == 2`, HFP 연결, 대상 목록 없음 | `-1` (`btcmDisconnect(hfp)`, 미모델링) | `hfp == 0 && pre == 0` → `4` (`btcmOnlyHfpConnect`, `hfpk == 0` 필요) |
-| `4` / `5` | `count == 2`, HFP 없음 (`slot > 0` → `4`, `slot == 0` → `5`) | `4`는 `0`, `5`는 `-1` | `hfp > 0 && pre == 0` → `5` (해제 보류) |
-| `6` / `7` | `count != 2` (`hfpk == 0 && hfp > 0` → `6`, 그 외 → `7`) | `6`은 `busy == 1 ? 0 : 1`, `7`은 `0` | 입력 미상(`apple < 0` 또는 `pre == -1`) → `0` (판정 보류) |
+개발판은 `IbtcmSppConnect` 호출 전후의 관측 전용 훅 두 개와 `SppPreconditionModel` 예측기를 제거했다. 이전 로그의 `sppin`, `sppstate`, `sppcheck`가 새 로그에 없어도 SPP 호출 실패로 해석하지 않는다. [전환 상태](connection-handover.md)의 `ppstate` 이벤트 7은 SPP 요청 지점을 나타낸다. 실제 연결은 대상 기기의 상태 통지와 대조한다.
 
-### 3.3 `bt_relisten` 훅의 실제 계약 (기본 꺼짐 · 은퇴 속성 · `IllegalAccessError` 수정)
+### 3.3 Bluetooth 리스너 정리와 은퇴한 관측 훅
 
-`Bluetooth.apk`의 `bt.relisten-*` 계열 **3개 훅**(전체 `Bluetooth` 인라인 훅 **11개**)은 역할이 두 갈래로 명확히 나뉜다. `btcmSppConnect`(`bt-relisten-spp-connect`)와 `btcmSppDisconnect`(`bt-relisten-spp-disconnect`) 2개 훅만 과거 실험 옵션이던 `persist.danpung.bt.relisten`(`getBoolean(..., false)`)에 게이트되어 있으며, **현행 `0.9.5-r5` 공개 설정 적용기(`settings.sh` `ls_apply`)는 은퇴 키 `bt_relisten`의 속성값을 빈 값(`""`)으로 지운다**. 반면 리스너 위생 훅(`J.eQ()`에서 `Thread.State.TERMINATED` 상태인 죽은 `J.lc` 참조를 비우는 `bt-relisten-ended-listener`)은 속성 여부와 무관하게 **상시 실행**되어, `bt-android-spp-prepare`의 `hX.eQ()` 직접 호출과 함께 AA RFCOMM 리스너 생존을 보장한다.
+현재 `Bluetooth.apk` 인라인 훅 10개 중 `bt-relisten-ended-listener`는 `J.eQ()`에서 종료된 `J.lc` 참조를 비운다. `bt-android-spp-prepare`에서 리스너를 준비할 때 이전 스레드를 재사용하지 않도록 한다. `bt_relisten`은 은퇴 설정이며 리스너 정리는 이 속성에 의존하지 않는다.
 
-과거 포함되었던 `bt-relisten-publish-guard` 및 `bt-relisten-run-cleanup` 2개 훅은 `u` 내부 클래스가 타 클래스의 `private` 필드 `J.lc`에 직접 접근해 KitKat Dalvik 런타임에서 `0xed` `IllegalAccessError`로 크래시하는 치명적 결함이 확인되어 `0.9.4-r1`에서 완전히 제거되었다(구 `bt-relisten-spp-connect`/`bt-relisten-spp-disconnect` 2개도 `0.9.7-r2`에서 은퇴해 현행 `Bluetooth` 인라인 훅은 10개다). 이후 17단계 체인의 Stage 10 `dalvik-verify`가 7개 패치 DEX 전체의 가시성 위반 `0`건을 상시 보증한다. [리스너 정리 훅](../../src/kr-bluetooth/hooks/bt-relisten-ended-listener.smali.inc) · [설정 스키마 계약](../../src/d-native/schema/danpung_contract.toml) · [DCore 설정 적용기](../../src/d-native/crates/d-core/src/ctl/settings.rs)
+`0.9.4-r1`에서는 `u`가 다른 클래스의 비공개 필드에 접근하던 `bt-relisten-publish-guard`와 `bt-relisten-run-cleanup`을 제거했다. `0.9.7-r2`에서는 `bt-relisten-spp-connect`와 `bt-relisten-spp-disconnect`도 은퇴했다. 개발판에서 제거한 SPP 관측 두 건은 PhoneProjection 소속이다. [리스너 정리 훅](../../src/kr-bluetooth/hooks/bt-relisten-ended-listener.smali.inc) · [현재 훅 명세](../../src/kr-bluetooth/hooks.json) · [정적 Dalvik 검사](../../toolchain/chain/dalvik_verify.py)
 
 ---
 
@@ -208,7 +219,7 @@ AA 세션 중 헤드유닛 핸들의 물리 `CALL` 키는 누름(`action=0`)과 
 |---|---|---|
 | **네이티브 ABI / DEX 대조** | V039 `libautoreceiver_infobank.so` (`jni/1.4.1`)에서 `AudioPlayer::onSetup` `AAC-LC` 지원(`0xb0364`)과 `BluetoothEndpoint` `onAuthenticationResult` 부재(`0xb1524`/`0x1b0a58`)를 바이너리 대조 완료. `HKMC_GPM` 7개 AAC 훅 + 1개 버전 훅 + 3개 외부 AP 훅 핀 일치. | 신규 Android 전화 최초 페어링 완료율, `AAC-LC`(ch 20/21) 실제 협상 및 음질·안정성 |
 | **USB 클래스 `0xE0` 분기** | 최종 GPM DEX의 실제 명령어에서 합성 인터페이스 목록 **10개** 전수 일치 확인. | 특정 USB Wi-Fi 동글의 실제 USB 디스크립터 구성 및 유선 스마트폰 연결 완료 |
-| **RFCOMM·BTCM·키 정책** | `ProviderCoreTest` `202/202`, `WirelessSwitchRegressionTest` `471/471`, `HostPhoneKeyTest` `14/14`, `startRfcommNego`/`handleVersionResponse` 상태별 분기 대조, `Bluetooth` 11-훅 + Stage 10 `dalvik-verify` 7-DEX 가시성 검증 통과. (`python -B tools/check.py`로 재실행 가능) | 실제 차량에서 페어링 → AP 결합 → RFCOMM 협상 → 세션 성립 → 화면 → 미디어까지의 단계별 소요 시간 및 반복 성공률 (공식 V039 프로필 4종 `NEEV`·`AX1`·`NX4`·`CEEV` 중 실차 테스트 수준 ③·④는 국내형 아이오닉 5 `NEEV`[`0.9.5-r5` 정차 설치·무결성·진단 확인 완료, 주행 시험 대기]에서만 수행했으며, `AX1`·`NX4`·`CEEV` 및 그 외 모든 차종은 수준 ①·② 설치 지원 단계) |
+| **RFCOMM·BTCM·키 정책** | `python -B tools/check.py --android-jar <android.jar>`로 공급자·전환·핸들 키 시험을 실행한다. Bluetooth 인라인 훅 10건은 [훅 명세](../../src/kr-bluetooth/hooks.json)와 대조한다. 설치본은 7개 DEX와 JNI 결속을 별도 검증한다. | 페어링, AP 준비, RFCOMM 협상, 세션 성립, 화면과 미디어의 단계별 소요 시간 및 반복 성공률 |
 
 ### 5.2 핵심 `HKMC_GPM` 무선 연결 훅 대조표 (`managed-methods.json`)
 

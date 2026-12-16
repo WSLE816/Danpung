@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 /** Root NEMESIS service. It only observes the external GRT package and serves authorized callers. */
 public final class ProviderMain {
     private final ProviderCore core;
+    private final Power power = new Power();
     private final LocalServerSocket server;
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(1, 2, 10L, TimeUnit.SECONDS,
             new ArrayBlockingQueue<Runnable>(8));
@@ -42,19 +43,23 @@ public final class ProviderMain {
         poller = new Thread(new Runnable() {
             public void run() {
                 int lastStatus = -1;
-                boolean parked = false;
+                ProviderCore.Snapshot last = null;
                 while (running) {
-                    boolean off = powerStopped();
-                    ProviderCore.Snapshot snapshot = off ? (parked ? core.snapshot() : core.park()) : core.refresh();
+                    ProviderCore.Snapshot snapshot = power.poll(core);
+                    if (snapshot == last) { power.awaitPoll(); continue; }
                     if (!running) break;
-                    if (!off || !parked) SystemProbe.publish(snapshot.discovery());
-                    parked = off;
+                    if (!publish(snapshot)) {
+                        // A persistent property service failure must not spin a busy poller.
+                        if (running) power.awaitPoll();
+                        continue;
+                    }
+                    last = snapshot;
                     if (snapshot.status != lastStatus) {
                         // Enumerated status only: never a path, config, address, SSID, PSK or exception message.
                         System.out.println("Danpung GRT provider: " + ProviderCore.statusName(snapshot.status));
                         lastStatus = snapshot.status;
                     }
-                    try { Thread.sleep(ProviderCore.POLL_MS); } catch (InterruptedException ignored) { }
+                    power.awaitPoll();
                 }
             }
         }, "danpung-grt-poll");
@@ -69,8 +74,106 @@ public final class ProviderMain {
         } finally { stop(); }
     }
 
-    private static boolean powerStopped() {
-        return "1".equals(SystemProbe.property("sys.danpung.accstop"));
+    private synchronized boolean publish(ProviderCore.Snapshot snapshot) {
+        if (!running || !power.canPublish(snapshot)) return false;
+        return SystemProbe.publish(snapshot.discovery());
+    }
+
+    // Keep the existing resume deadline. A repeated OFF poll performs one
+    // property read and does not sample the clock, the AP or the built-in radio.
+    static final class Power {
+        private static final String KEY = "sys.danpung.accstop";
+        private int cycle;
+        private boolean stopped, needsPark, wake;
+        private ProviderCore.Snapshot held;
+
+        // A client may observe the power transition first. Latch that edge
+        // across the wait boundary without creating a second poller.
+        synchronized void awaitPoll() {
+            if (!wake) {
+                try { wait(ProviderCore.POLL_MS); } catch (InterruptedException ignored) { }
+            }
+            wake = false;
+        }
+
+        synchronized boolean canPublish(ProviderCore.Snapshot s) {
+            if (held != null) return s == held;
+            // A rapid stop and resume can finish between a successful probe and publication.
+            if (s.candidate != null) stopped(true);
+            return !stopped && !needsPark;
+        }
+
+        private boolean changedCycle() {
+            String value = SystemProbe.property("sys.danpung.accgen");
+            if (value == null || value.length() == 0 || value.length() > 8) return false;
+            int current = 0;
+            for (int i = 0; i < value.length(); i++) {
+                int digit = value.charAt(i) - '0';
+                if (digit < 0 || digit > 9) return false;
+                current = current * 10 + digit;
+            }
+            if (current == cycle) return false;
+            cycle = current;
+            return true;
+        }
+
+        private boolean stopped(boolean client) {
+            boolean before = stopped;
+            String value = SystemProbe.property(KEY);
+            if ("0".equals(value)) stopped = false;
+            if ("1".equals(value)) stopped = true;
+            // No additional property reads on repeated OFF. A missing reading
+            // cannot resume a parked provider or revoke the last known cycle.
+            boolean crossed = !stopped && changedCycle();
+            if (before != stopped || crossed) {
+                if (stopped || crossed) needsPark = true;
+                if (client) {
+                    wake = true;
+                    notifyAll();
+                }
+            }
+            return stopped;
+        }
+
+        ProviderCore.Snapshot poll(ProviderCore core) {
+            synchronized (core) {
+                synchronized (this) {
+                    wake = false;
+                    if (stopped(false)) return park(core);
+                    if (needsPark) park(core);
+                    held = null;
+                }
+                ProviderCore.Snapshot result = core.refresh();
+                synchronized (this) {
+                    // A slow source or kernel probe can span OFF, even OFF→ON.
+                    if (stopped(false)) return park(core);
+                    if (needsPark) {
+                        wake = true;
+                        return park(core);
+                    }
+                    return result;
+                }
+            }
+        }
+
+        private ProviderCore.Snapshot park(ProviderCore core) {
+            if (held == null) held = core.park();
+            needsPark = false;
+            return held;
+        }
+
+        ProviderCore.Snapshot client(ProviderCore core) {
+            // Healthy requests remain lock-free with respect to a slow AP probe.
+            synchronized (this) {
+                if (!stopped(true) && !needsPark) return core.snapshot();
+                if (held != null) return held;
+            }
+            synchronized (core) {
+                synchronized (this) {
+                    return stopped || needsPark ? park(core) : core.snapshot();
+                }
+            }
+        }
     }
 
     private void serve(LocalSocket socket) {
@@ -83,7 +186,7 @@ public final class ProviderMain {
             String process = role == 0 ? "" : SystemProbe.processName(peer.getPid());
             if (!ProviderCore.authorized(peer.getUid(), peer.getPid(), process, role)) return;
             requestedStop = role == 0;
-            ProviderCore.Snapshot snapshot = role == 0 ? core.stop() : powerStopped() ? core.park() : core.snapshot();
+            ProviderCore.Snapshot snapshot = role == 0 ? core.stop() : power.client(core);
             ProviderCore.write(snapshot, new DataOutputStream(socket.getOutputStream()));
         } catch (Throwable ignored) {
             // A refused/failed client cannot cause a credential or caller-detail log.

@@ -153,7 +153,7 @@ class Cp36BridgeFiles(unittest.TestCase):
             from toolchain.chain import dalvik_verify as dv
 
             libraries = {name: candidate.members[member]
-                         for name in ("libDCarPlay.so", "libDLanes.so")
+                         for name in ("libDCarPlay.so", "libDLanes.so", "libDWireless.so")
                          for member in candidate.members
                          if member.startswith("files/lib/") and member.endswith("/" + name)}
             self.assertIn("libDLanes.so", libraries)
@@ -162,7 +162,8 @@ class Cp36BridgeFiles(unittest.TestCase):
                 specs = dv.jni_specs_by_app(libraries)
                 apps = tuple(app for app in LANES_APPS if "libDLanes.so" in specs[app])
                 self.assertEqual(set(apps), {"HKMC_GPM", "HKMC_DiPO", "HKMC_Navi_ExSL"})
-                self.assertEqual(set(specs["Iap2ServerApp"]), {cp})
+                self.assertEqual(set(specs["Iap2ServerApp"]), {cp, "libDWireless.so"})
+                self.assertEqual(set(specs["PhoneProjection"]), {"libDWireless.so"})
                 # The receiver still has to create a private files directory and
                 # reject symlinks, regular files and a missing parent on every model.
                 for label, jar in candidate.restored("Iap2ServerApp").items():

@@ -16,6 +16,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.TimeZone;
 
 public final class DanpungLane {
     static final String TAG = "DanpungLane";
@@ -54,7 +55,7 @@ public final class DanpungLane {
     static final int FAM_L = 3;
     static final int FAM_U = 4;
     /** Session header label; keep in step with the release label. */
-    static final String BUILD = "danpung-0.9.8-r11 lanes-v35";
+    static final String BUILD = "danpung-0.9.9-r5 lanes-v35";
     static final int MAX_LANES = 8;
     static final int ARROW_HIGHLIGHT = 0x100;
      
@@ -71,8 +72,6 @@ public final class DanpungLane {
     static final int REPEAT_FLUSH = 200;
     /** Package data root; only the host file test changes it. */
     static String root = "/data/data/";
-    /** Host/DEX test only: throw after the encoding is complete, before it is applied. */
-    static boolean testFault;
 
     private static final int PREFERRED = 2;
     private static final int USABLE = 1;
@@ -258,8 +257,6 @@ public final class DanpungLane {
     }
 
     private static final HashMap<String, String> GATE_LAST = new HashMap<String, String>();
-     
-    static volatile boolean gateFailForTest;
 
     public static byte[] aaGate(Object cluster, byte[] frame) {
         return phoneGate(DanpungGuide.AA, cluster, frame);
@@ -303,7 +300,6 @@ public final class DanpungLane {
                 try { DanpungResend.lane(p, cluster, out); } 
                 catch (Throwable ignored) { }
             }
-            if (gateFailForTest) throw new IllegalStateException("synthetic gate failure");
         } catch (Throwable t) {
             out = frame;
             act = "error";
@@ -424,9 +420,6 @@ public final class DanpungLane {
         if (matched <= 0) {
             o.why = "nomatch";
             return o;
-        }
-        if (testFault) {
-            throw new IllegalStateException("test fault");
         }
         int changed = 0;
         for (int k = 0; k < n && k < 16; k++) {
@@ -1245,7 +1238,6 @@ public final class DanpungLane {
             }
             if (!DanpungPhoneFrame.lane(out, k, n, arrows, colors, size, hint, false)) return clearFrame(frame);
         }
-        if (testFault) throw new IllegalStateException("test fault");
         return same(frame, out) ? null : out;
     }
 
@@ -1364,9 +1356,6 @@ public final class DanpungLane {
                 }
                 w[19 + 3 * k + j] = (byte) code;
             }
-        }
-        if (testFault) {
-            throw new IllegalStateException("test fault");
         }
         return same(f, w) ? null : w;
     }
@@ -1590,9 +1579,20 @@ public final class DanpungLane {
         }
     }
 
+    // SimpleDateFormat is mutable. Each logging thread owns its instance and
+    // still observes changes to the vehicle's time zone on the very next line.
+    private static final ThreadLocal<SimpleDateFormat> WALL_CLOCK = new ThreadLocal<SimpleDateFormat>();
+
     static String stamp() {
         long now = System.currentTimeMillis();
-        String wall = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(new Date(now));
+        SimpleDateFormat format = WALL_CLOCK.get();
+        if (format == null) {
+            format = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
+            WALL_CLOCK.set(format);
+        } else {
+            format.setTimeZone(TimeZone.getDefault());
+        }
+        String wall = format.format(new Date(now));
         return wall + " t=" + now + " up=" + SystemClock.elapsedRealtime();
     }
 

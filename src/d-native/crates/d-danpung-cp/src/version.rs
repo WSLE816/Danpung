@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
-//! 액세서리별 활성 서비스·특성·단수 마스크에 결속된 결정적 CAF `"version"`(`"1.<1..65535>"`) 계산.
+//! 액세서리별 위치 스키마와 활성 서비스·특성·단수 마스크에 결속된 CAF `"version"` 계산.
 //!
 //! iOS `carkitd`는 액세서리 `(iid, version)` 쌍으로 CAF 스키마를 캐시하므로, 공조(`512`) 또는
 //! 시트(`1024`)의 노출 항목이나 단수(`maximumValue`)가 달라질 때마다 버전 문자열이 함께 바뀌어야 한다.
@@ -20,7 +20,8 @@
 //! 3. 16비트 접기(`1..=65535`):
 //!    - `folded = ((h >> 16) ^ (h & 0xffff)) as u16`
 //!    - `code = if folded == 0 { 1 } else { folded }`
-//! 4. ASCII 형식화: `"1.<code>"` (`3..=7` 바이트).
+//! 4. 앞좌석 공용 AUTO·상체·하체 송풍 중 하나라도 포함한 HVAC는 `"2.<code>"`,
+//!    그 외에는 `"1.<code>"`를 사용한다. 두 형식 모두 3~7바이트다.
 
 /// HVAC 액세서리 IID.
 pub const HVAC_IID: u16 = 512;
@@ -68,10 +69,15 @@ pub const fn accessory_version_code(iid: u16, caps_mask: u32) -> u16 {
     }
 }
 
-/// `"1.<1..65535>"` ASCII 바이트열을 `out` 앞쪽에 기록하고 길이(`3..=7`)를 반환한다.
+/// 차량 위치 키가 바뀐 HVAC 항목만 기존 운전석 전용 스키마와 구분한다.
 pub fn format_accessory_version(iid: u16, caps_mask: u32, out: &mut [u8; 7]) -> usize {
+    const SHARED_FRONT: u32 = (1 << 9) | (1 << 13) | (1 << 14);
     let code = accessory_version_code(iid, caps_mask);
-    format_code_into(code, out)
+    let len = format_code_into(code, out);
+    if iid == HVAC_IID && caps_mask & SHARED_FRONT != 0 {
+        out[0] = b'2';
+    }
+    len
 }
 
 fn format_code_into(code: u16, out: &mut [u8; 7]) -> usize {
@@ -165,9 +171,16 @@ mod tests {
 
         let mut buf = [0u8; 7];
         let n512 = format_accessory_version(512, ALL_CAPS_MASK, &mut buf);
-        assert_eq!(&buf[..n512], b"1.63250");
+        assert_eq!(&buf[..n512], b"2.63250");
         let n1024 = format_accessory_version(1024, ALL_CAPS_MASK, &mut buf);
         assert_eq!(&buf[..n1024], b"1.21592");
+
+        // Invalidate cached driver-only placement only for a changed shared control.
+        for bit in 0..29 {
+            let n = format_accessory_version(HVAC_IID, 1 << bit, &mut buf);
+            assert_eq!(buf[0], if matches!(bit, 9 | 13 | 14) { b'2' } else { b'1' });
+            assert!((3..=7).contains(&n));
+        }
 
         // Zero folds to 1.
         assert_eq!(format_code_into(0, &mut buf), 3);

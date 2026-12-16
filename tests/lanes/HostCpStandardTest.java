@@ -1109,7 +1109,7 @@ public final class HostCpStandardTest {
 
     static void aaSideCasperAndWideTests() {
         try {
-            check("build-label-098r11-v35", "danpung-0.9.8-r11 lanes-v35".equals(DanpungLane.BUILD));
+            check("build-label-099r5-v35", "danpung-0.9.9-r5 lanes-v35".equals(DanpungLane.BUILD));
 
             // 12.3" (real=167) & 10.25" (real=200) widescreen 1920x720 with aa_climate=on across 240/216/200/180/160 DPI
             for (int real : new int[]{167, 200}) {
@@ -2627,6 +2627,35 @@ public final class HostCpStandardTest {
                 && DanpungCpStandard.maneuverStamp(retained[4096]) == null);
     }
 
+    // Simulate the cached D.off state changing while an existing turn is live.
+    static void disableNativeDuringTurn() {
+        HoldRig h = new HoldRig();
+        h.detail(0, 2, 350);
+        h.route(0, 1990, 350, 1);
+        h.show();
+        check("native-reuse-baseline", DanpungCpTurn.format(h.owner, 1, h.route, 70) != null);
+        try {
+            Class<?> policy = kr.danpung.usbexisting.WirelessPolicy.class;
+            java.lang.reflect.Field ready = policy.getDeclaredField("ready");
+            java.lang.reflect.Field checked = policy.getDeclaredField("checkedAt");
+            ready.setAccessible(true);
+            checked.setAccessible(true);
+            try {
+                checked.setLong(null, System.nanoTime());
+                ready.setBoolean(null, false);
+                check("native-off-keeps-oem", DanpungCpTurn.projection(h.owner, 1, h.route, 70) == 70);
+                check("native-off-no-geometry", DanpungCpTurn.format(h.owner, 1, h.route, 70) == null);
+            } finally {
+                checked.setLong(null, 0L);
+            }
+            check("native-back-needs-new-geometry", DanpungCpTurn.projection(h.owner, 1, h.route, 0) == 67);
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+        } finally {
+            DanpungCpTurn.resetForTest();
+        }
+    }
+
     public static void main(String[] args) {
         if (args.length == 1 && "--cp39".equals(args[0])) {
             cp39TripFloorQuantizationTests();
@@ -2634,6 +2663,7 @@ public final class HostCpStandardTest {
             if (failed != 0) throw new AssertionError("cp39 failures=" + failed);
             return;
         }
+        disableNativeDuringTurn();
         maneuverStampCapacity();
         maneuverStampAndProgress();
         coarseDisplayHistory();
@@ -2676,6 +2706,7 @@ public final class HostCpStandardTest {
         lateManeuverDetailTests();
         cpDerivedTurnAndStage15Tests();
         cpTripJumpTurnHoldTests();
+        cpDistanceTransitions();
         cp39TripFloorQuantizationTests();
         stockClusterRestoreTests();
         laneLogRecovery();
@@ -3771,6 +3802,109 @@ public final class HostCpStandardTest {
             DanpungStockCluster.noScheduleForTest = false;
             DanpungStockCluster.clockForTest = null;
             DanpungStockCluster.resetForTest();
+        }
+    }
+
+    /** The new list may briefly carry the last exact meters of the previous turn. */
+    static void cpDistanceTransitions() {
+        long saved=android.os.SystemClock.T;
+        Integer log=android.os.SystemProperties.P.get("persist.danpung.log");
+        try {
+            HoldRig r = new HoldRig();
+            r.detail(3, 2, 47);
+            r.route(3, 2800, 29, 1);
+            r.show();
+            Maneuver longer = r.detail(6, 1, 1500);
+            longer.DP="1.5"; longer.DQ=0;
+            r.advance(20);
+            int mark=r.cluster.tbt.size();
+            r.route(6, 2800, 29, 1);
+            check("cp-distance-old-29-does-not-follow-new-index",
+                    DanpungCpStandard.guidanceMeters(r.route)<0 && r.blankedSince(mark));
+            r.advance(25);
+            r.route(6, 2800, 29, 1);
+            check("cp-distance-duplicate-burst-does-not-confirm", DanpungCpStandard.guidanceMeters(r.route)<0);
+            r.advance(870);
+            r.route(6, 2800, 1500, 1);
+            check("cp-distance-new-1500-resumes", DanpungCpStandard.guidanceMeters(r.route)==1500);
+            r = new HoldRig();
+            r.detail(0, 1, 7);
+            r.detail(6, 2, 391);
+            r.route(6, 2800, 46, 1);
+            r.show();
+            mark=r.cluster.tbt.size();
+            r.advance(25);
+            r.route(0, 2800, 46, 1);
+            check("cp-distance-retired-index-cannot-flash",
+                    !r.blankedSince(mark) && DanpungCpStandard.guidanceMeters(r.route)<0);
+            r.advance(30);
+            r.route(6, 2800, 46, 1);
+            check("cp-distance-return-to-current-without-blank",
+                    !r.blankedSince(mark) && DanpungCpStandard.guidanceMeters(r.route)==46);
+            r.advance(15);
+            r.route(0, 2800, 46, 1);
+            r.advance(30);
+            r.route(0, 2800, 45, 1);
+            check("cp-distance-new-value-confirms-reroute", DanpungCpStandard.guidanceMeters(r.route)==45);
+            r = new HoldRig();
+            r.detail(0, 1, 30);
+            r.detail(6, 2, 391);
+            r.route(6, 2800, 29, 1);
+            r.advance(10);
+            r.route(0, 2800, 29, 1);
+            r.advance(1000);
+            r.route(0, 2800, 29, 1);
+            check("cp-distance-stable-lower-index-can-resume", DanpungCpStandard.guidanceMeters(r.route)==29);
+            r.detail(1, 2, 35);
+            r.route(1, 2800, 29, 1);
+            check("cp-distance-similar-leg-accepted", DanpungCpStandard.guidanceMeters(r.route)==29);
+            r = new Cp39Rig(3241,7).r;
+            mark=r.cluster.tbt.size();
+            r.advance(20);
+            r.route(3,3200,-1,1);
+            for(int i=0;i<66;i++) { r.advance(1000);r.route(3,3200,-1,1); }
+            check("cp-distance-rounded-7m-keeps-turn-only", !r.blankedSince(mark)
+                    && DanpungCpStandard.guidanceMeters(r.route)<0 && !r.arRenewal());
+            r.detail(6,1,391);
+            r.route(6,3200,-1,1);
+            check("cp-distance-rounded-7m-releases-on-new-index",
+                    r.blankedSince(mark) && DanpungCpStandard.guidanceMeters(r.route)==391);
+            r.advance(4900);
+            r.route(6,3200,369,1);
+            check("cp-distance-next-exact-is-live", DanpungCpStandard.guidanceMeters(r.route)==369);
+
+            // The same route index produces one summary per distance source, not per 100 m.
+            android.os.SystemProperties.P.put("persist.danpung.log", 1);
+            DanpungLog.reset();
+            android.util.Log.LINES.clear();
+            r = new HoldRig();
+            r.detail(0, 1, 300);
+            r.route(0, 3200, -1, 1);
+            r.show();
+            r.route(0, 3200, 290, 1);
+            r.show();
+            r.route(0, 3100, 190, 1);
+            r.show();
+            r.route(0, 3000, 90, 1);
+            r.show();
+            DanpungCpStandard.routeBegin(r.route);
+            DanpungCpTurn.sent(r.owner,Integer.valueOf(1),r.route,70,null);
+            int rows=0;
+            for (String row : android.util.Log.LINES) if (row.contains(" stage=14 ")) {
+                rows++;
+                check("cp-step-source-" + rows, row.endsWith(rows==1 ? " m=300 derived=1"
+                        : rows==2 ? " m=290 derived=0" : " m=-1 derived=0"));
+            }
+            check("cp-step-three-sources", rows==3);
+        } finally {
+            if (log==null) android.os.SystemProperties.P.remove("persist.danpung.log");
+            else android.os.SystemProperties.P.put("persist.danpung.log", log);
+            DanpungLog.reset();
+            android.util.Log.LINES.clear();
+            android.os.SystemClock.T=saved;
+            DanpungCpTurn.clockForTest=null;
+            DanpungCpTurn.resetForTest();
+            DanpungCpStandard.resetForTest();
         }
     }
 }

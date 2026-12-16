@@ -41,4 +41,4 @@ adb shell am force-stop com.google.android.projection.gearhead
 
 ## 공조 레일이 보이지 않을 때
 
-[설치 조건](../README.md#지원-차량)과 [앱의 Android Auto 설정](USER_GUIDE_KO.md#android-auto)을 다시 확인하세요. 연결 자체가 안 되는 경우와 연결 후 공조 레일만 보이지 않는 경우를 구분해 [문제 제보 안내](ISSUE_REPORT_KO.md)를 따라 주세요. 휴대전화 기종, Android·Android Auto 버전, 차량의 펌웨어와 설정을 적으면 도움이 됩니다. `adb devices`에 나온 기기 식별자와 원본 로그는 보내지 마세요.
+[설치 조건](../README.md#지원-차량)과 [앱의 Android Auto 설정](USER_GUIDE_KO.md#android-auto)을 다시 확인하세요. 연결 자체가 안 되는 경우와 연결 후 공조 레일만 보이지 않는 경우를 구분해 [문제 제보 안내](ISSUE_REPORT_KO.md)를 따라 주세요. 휴대전화 기종, Android·Android Auto 버전, 차량의 펌웨어, 단풍 버전과 설치 파일명(예시 `Danpung_0.9.9-r5_Native_Install.zip`), Android Auto 공조 설정을 적으면 도움이 됩니다. `adb devices`에 나온 기기 식별자와 원본 로그는 보내지 마세요.

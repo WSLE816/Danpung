@@ -1,7 +1,8 @@
 """기본·상세 로그 필터(mksh 원본)와 Rust `DCore logd`의 바이트 단위 동등성 시험.
 
 원본(oracle)은 `tests/fixtures/097r2/dp-manager/{logfilter.sh,detailfilter.sh,common.sh}`이며 수정하지 않는다.
-시험은 세 스크립트를 임시 디렉터리로 복사한 뒤 다음 경로 문자열만 임시 ROOT 아래로 바꾼다.
+원본 검사는 세 스크립트를 임시 디렉터리로 복사한 뒤 다음 경로 문자열만 임시 ROOT 아래로 바꾼다.
+후속 버전 대조는 별도의 시험용 사본에 R3Oracle과 CP 세션 요약 규칙을 적용한다.
 
 - `/proc/uptime`, `/proc/net/tcp`, `/proc/net/tcp6`, `/proc/sys/kernel/random/boot_id`
 - `LL_ROOT=/data/nemesis/danpung-log`
@@ -249,8 +250,97 @@ class OracleEngine:
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=_default_signals)
 
 
+def enable_cp_probe_reference(world):
+    """고정 셸이 승인한 실시간 행만 사용해 r10 이후의 live.kv를 독립 계산한다.
+
+    r2 분류기는 cpdiag 1..15만 승인한다. 실제 차로 집합(16)과 item 2(18)는
+    별도의 test_cp_parked_probe_uses_received_sets_only에서 직접 검사한다.
+    """
+    path = world.program() / "logfilter.sh"
+    basic = path.read_text(encoding="latin-1")
+    note = "live_note() {\n"
+    summary = "lane.summary=$LIVE_N/$LIVE_M\n"
+    if basic.count(note) != 1 or basic.count(summary) != 1:
+        raise AssertionError("CP 요약 대조용 기본 필터 지점 누락")
+    probe = r'''
+PROBE_ROW= PROBE_N=0 PROBE_LIVE=0
+probe_note() {
+    local _n _ev _w _h _edge _offer _en _mode _sg _sp _fresh _failed
+    set -- $OUT
+    case "$1" in
+        cpsess)
+            field_of n "$@"; _n=$FIELD
+            field_of ev "$@"; _ev=$FIELD
+            if [ "$_ev" = 1 ]; then
+                # A wired start also clears the previous wireless snapshot.
+                PROBE_ROW= PROBE_N=0 PROBE_LIVE=0 LIVE_DIRTY=1
+                field_of tr "$@"; [ "$FIELD" = 1 ] || return 0
+                PROBE_N=$_n PROBE_LIVE=1 PROBE_PHASE=0 PROBE_GUARD=0
+                PROBE_SCREEN='0;0;0' PROBE_SETUP='-1;-1;-1'
+                field_of why "$@"; [ "$FIELD" = 16 ] && PROBE_GUARD=1
+            elif [ "$_ev" = 3 ] && [ "$_n" = "$PROBE_N" ]; then
+                PROBE_LIVE=0
+            else
+                return 0
+            fi ;;
+        cplayout)
+            [ "$PROBE_LIVE" = 1 ] || return 0
+            field_of n "$@"; [ "$FIELD" = "$PROBE_N" ] || return 0
+            field_of ev "$@"; [ "$FIELD" = 3 ] && return 0
+            field_of info "$@"
+            if [ "$FIELD" = 1 ]; then
+                field_of wmm "$@"; _w=$FIELD
+                field_of hmm "$@"; _h=$FIELD
+                field_of edge "$@"; _edge=$FIELD
+                [ "$_w" -ge 0 ] || _w=0
+                [ "$_h" -ge 0 ] || _h=0
+                case "$_edge" in 1|2) ;; *) _edge=0 ;; esac
+                PROBE_SCREEN="$_w;$_h;$_edge"
+            fi
+            field_of setup "$@"
+            if [ "$FIELD" = 1 ]; then
+                field_of offer "$@"; _offer=$FIELD
+                field_of en "$@"; _en=$FIELD
+                field_of sg "$@"; _sg=$FIELD
+                field_of sp "$@"; _sp=$FIELD
+                if (( _offer >= 0 && _en >= 0 && (_offer & _en) == _en )); then
+                    # Bit 2 is optional for each mode.
+                    case "$((_en & 11))/$_sg/$_sp" in
+                        0/0/0) _mode=0 ;;
+                        1/1/0) _mode=1 ;;
+                        3/1/1|11/1/1) _mode=2 ;;
+                        *) _mode=-1 ;;
+                    esac
+                    PROBE_SETUP="$_mode;$_offer;$_en"
+                fi
+            fi ;;
+        cpdiag)
+            [ "$PROBE_LIVE" = 1 ] || return 0
+            field_of fresh "$@"; _fresh=$FIELD
+            field_of failed "$@"; _failed=$FIELD
+            (( (_fresh & 1) && !(_failed & 1) )) || return 0
+            field_of state "$@"
+            case "$FIELD/$PROBE_PHASE" in
+                1/0|1/2) PROBE_PHASE=1 ;;
+                0/1) PROBE_PHASE=2 ;;
+                *) return 0 ;;
+            esac ;;
+    esac
+    LIVE_DIRTY=1
+    PROBE_ROW="
+lane.cp_probe=v1;$PROBE_N;$PROBE_LIVE;$PROBE_SETUP;$PROBE_SCREEN;$PROBE_GUARD;$PROBE_PHASE;0;0;0;0;-"
+}
+live_note() {
+    case "$OUT" in
+        'cpsess v=2 '*|'cplayout v=2 '*|'cpdiag v=1 '*' stage=7 '*) probe_note ;;
+    esac
+'''
+    basic = basic.replace(note, probe).replace(summary, summary.rstrip() + "$PROBE_ROW\n")
+    path.write_text(basic, encoding="latin-1")
+
+
 class R3Oracle(OracleEngine):
-    """r2 원본은 보존하고 r3에서 바뀐 구독·예산·표시만 시험 디렉터리에 적용한다.
+    """r2 원본을 보존하고 r3 이후 구독, 기록 예산, 표시와 익명화 규칙을 시험 사본에 적용한다.
 
     Rust 코드를 참조하지 않는다. 원본 기본 분류기로 소유자와 차선의 공개 표현을
     한 번 예측하고, 원본 상세 필터가 사건·마스킹·회전·통계를 독립적으로 계산한다.
@@ -391,6 +481,19 @@ r3_media_ok() {
     done
     [ "$#" -eq 0 ]
 }
+# Keep validated media bodies. Suppress session inference from a
+# control-tainted header. Tabs can separate threadtime fields.
+R_CTRL=$'\001-\010\013-\037\177'
+R_HEX4='[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]'
+R_HEX12="$R_HEX4$R_HEX4$R_HEX4"
+r3_compact_source() {
+    [ "$#" -ge 6 ] && display_uint "$3" 9999999 && display_uint "$4" 9999999 || return 1
+    case "$5" in [VDIWEF]) ;; *) return 1 ;; esac
+    shift 5
+    case "$*" in ''|*[!a-zA-Z_' '-]*) return 1 ;; esac
+    typeset _label="$*"
+    [ "${#_label}" -le 64 ]
+}
 r3_tier0_take() {
     typeset _tag="$1" _lead="$2" _slot=15 _cur
     case "$_tag/$_lead" in
@@ -453,6 +556,12 @@ exec 8< "${0%/*}/rows"
             _media_v3=1; HIGH=1 ;;
         esac
     fi
+    if [ "$_media_v2" -eq 1 ]; then
+        case "${LINE%%: *}" in *[$R_CTRL]*)
+            LINE="$STAMP 0 0 I <MASKED>: $BODY"
+            MASKED=$((MASKED + 1)) ;;
+        esac
+    fi
     case "$SOURCE/$BODY" in HfDeviceBTCMSppApi*/*connectedAddress*|HfDeviceBTCMSppApi*/'Valid byte:'*|*/*iAP2LinkActionHandleData*) DUMPS=$((DUMPS+1)); continue ;; esac''')
             replace('            sess_put cp link summary 0 0 0 \'\' \'\' "$LL_CP_LINK_MESSAGE"\n        fi\n        continue ;;',
                     '            sess_put cp link summary 0 0 0 \'\' \'\' "$LL_CP_LINK_MESSAGE"\n            TRANSPORT="danpung-cp-link $LL_CP_LINK_MESSAGE"\n        else continue; fi ;;')
@@ -475,6 +584,13 @@ exec 8< "${0%/*}/rows"
     elif [ "$SENSITIVE" = 1 ] || ll_private_detail_field "$LCASE"; then''')
             replace('ll_private_detail_identity "${LINE:19}" && _private_id=1',r'''r3_extra_id() {
     typeset _rest="$1" _w
+    # A standalone compact MAC must be withheld even in a damaged line.
+    # The separate number masker handles twelve decimal digits.
+    case "$_rest" in *$R_HEX12*)
+        for _w in ${_rest//[!A-Za-z0-9_]/ }; do
+            case "$_w" in $R_HEX12) case "$_w" in *[a-fA-F]*) return 0 ;; esac ;; esac
+        done ;;
+    esac
     case "$_rest" in
         *[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]*)
             return 0 ;;
@@ -545,6 +661,21 @@ exec 8< "${0%/*}/rows"
             z=body.index('    LCASE=$LINE',a)
             dumps=body[a:z];body=body[:a]+body[z:]
             replace('    _display_diag=0\n',dumps+'    _display_diag=0\n')
+            # 고정된 형상 검사기로 일반 앱 태그의 7개 항목까지 검증한다.
+            # 기존 DanpungLane의 전용 시각 및 필드 정규화는 그대로 유지한다.
+            replace(r'''        if [ "$#" -ne 6 ] || ! display_uint "$3" 9999999 || ! display_uint "$4" 9999999 ||
+                ! display_diag "$6" "$5" "${LINE#*: }"; then
+            SHAPE=$((SHAPE + 1)); continue
+        fi
+        LINE="$STAMP $3 $4 $5 $6: $DISPLAY_DIAG"; _display_diag=1 ;;''',r'''        if [ "$6" != DanpungLane ] && r3_compact_source "$@" && display_diag DanpungLane I "$BODY"; then
+            LINE="${LINE%%: *}: $DISPLAY_DIAG"
+        elif [ "$#" -ne 6 ] || ! display_uint "$3" 9999999 || ! display_uint "$4" 9999999 ||
+                ! display_diag "$6" "$5" "${LINE#*: }"; then
+            SHAPE=$((SHAPE + 1)); continue
+        else
+            LINE="$STAMP $3 $4 $5 $6: $DISPLAY_DIAG"
+        fi
+        _display_diag=1 ;;''')
             replace('then LINE=${LINE:0:512}; _cut=1;', 'then _cut=1;')
             replace('    SIZE=$((','    LINE=${LINE:0:512}\n'+tier_budget+'    SIZE=$((')
             script.write_text(body,encoding="latin-1")
@@ -2597,11 +2728,11 @@ def r3_targeted_snapshot(kind, name, lines, metas, files):
             })
             if base + "live.kv" in files:
                 kv = stats_of(files[base + "live.kv"])
-                if "accepted" in kv and "rejected" in kv:
-                    update_stats("live.kv", {
-                        "accepted": int(kv["accepted"]) + added_n,
-                        "rejected": int(kv["rejected"]) - added_n,
-                    })
+                # live.kv에는 accepted만 있다. CP 요약으로 새로 생긴 파일에도 같은 r3 증분을 적용한다.
+                changes = {"accepted": int(kv["accepted"]) + added_n}
+                if "rejected" in kv:
+                    changes["rejected"] = int(kv["rejected"]) - added_n
+                update_stats("live.kv", changes)
         return
     owners={
         "cp auto arm gen=5":(0,1), "cp auto arm gen=9":(0,1),
@@ -2699,6 +2830,8 @@ class Harness(unittest.TestCase):
         results = []
         for eng in ((self.oracle if expected else R3Oracle(self.oracle.mksh)), engine):
             w = self.world(**(world_kw or {}))
+            if kind == "basic" and isinstance(eng, OracleEngine):
+                enable_cp_probe_reference(w)
             seg = w.seg(seg_name)
             if setup:
                 setup(w, seg)
@@ -2898,6 +3031,37 @@ class RustParityTest(Harness):
     def setUp(self):
         self.engine = self.rust()
 
+    def test_cp_probe_session_reference_parity(self):
+        def owner(table, **fields):
+            key = "cpsess" if table == "CPSESS2" else "cplayout"
+            return tt("DanpungPPOwner", key + " " + table_body(TABLES[table], table_values()["lo"], fields))
+
+        start = owner("CPSESS2", n=4, tr=1, ev=1, why=16)
+        stop = owner("CPSESS2", n=4, tr=1, ev=3)
+        wired = owner("CPSESS2", n=5, tr=0, ev=1)
+        layout = owner("CPLAYOUT2", ev=2, n=4, info=1, edge=2, wmm=320, hmm=120,
+                       setup=1, offer=15, en=15, sg=1, sp=1)
+        active = tt("DanpungCpLanes", "cpdiag v=1 seq=1 stage=7 " + CPDIAG_STAGES[7].replace("state=-1", "state=1"))
+        for events, expected in (
+            ([layout, stop], None),
+            ([wired], ""),
+            ([start, layout, wired], ""),
+            ([start, layout.replace(" n=4 ", " n=5 ")], "4;1;-1;-1;-1;0;0;0;1;0"),
+            ([start, layout.replace("offer=15", "offer=1")], "4;1;-1;-1;-1;320;120;2;1;0"),
+            ([start, layout, active, stop], "4;0;2;15;15;320;120;2;1;1"),
+            ([start, layout, stop, active], "4;0;2;15;15;320;120;2;1;0"),
+            ([start, layout, active, active.replace("state=1", "state=0")], "4;1;2;15;15;320;120;2;1;2"),
+        ):
+            with self.subTest(expected=expected, rows=len(events)):
+                reference, _ = self.pair("basic", encode(events), label="cp-probe")
+                live = reference[1].get("seg/s000001/live.kv")
+                if expected is None:
+                    self.assertIsNone(live)
+                else:
+                    self.assertIsNotNone(live)
+                    row = "v1;" + expected + ";0;0;0;0;-" if expected else None
+                    self.assertEqual(stats_of(live).get("lane.cp_probe"), row)
+
     def test_cp_parked_probe_uses_received_sets_only(self):
         start = ("cpsess v=2 seq=22 ev=1 n=2 tr=1 up=182100 st=3 why=0 id=1 cr=1 trd=1 rp=1 "
                  "dur=-1 c32=0 c35=0 k32=0 k35=0 sk=-1 sr=0 sy=0 sm=0 kr=0 ka=0 gd=0 ge=-1 ow=-1 sw=-1 hd=1 gn=1")
@@ -2965,6 +3129,42 @@ class RustParityTest(Harness):
         self.assertEqual((member / "detail.txt").read_bytes(), expected)
         self.assertEqual(gzip.decompress((member / "detail.txt.1.gz").read_bytes()), expected)
         self.assertEqual(gzip.decompress((member / "detail.txt.2.gz").read_bytes()), b"<WITHHELD>\n")
+
+    def test_typed_header_and_identifier_boundaries(self):
+        """구조화한 값과 손상된 헤더를 분리하고 식별자 경계를 보존한다."""
+        fields = table_body(TABLES["MEDIA"], table_values()["lo"], {"v": 2, "src": 1, "key_ms": 42})
+        media = "media " + fields
+        controls = [1, 3, 8, 11, 12, 14, 18, 27, 31, 127]
+        lines = [tt("DanpungMedia", media, pid="2" + chr(c) + "1", tid=4) for c in controls]
+        lines.extend([tt("DanpungMedia", media),
+                      tt("Foo", "uuid=ab\fcd0012-3456-7812-ff00-abc123de123f"),
+                      tt("Foo", "aabbCCddeE09"), tt("Foo", "1aabbCCddeE09"),
+                      tt("Foo", "0_0aabbCCddeE09"), tt("Foo", "123456789012")])
+        body = "aacompact v=1 seq=6 vid=800x465 reg=800x465 surf=800x465 dpi=160"
+        prefixed = "2026-12-01 09:00:00.000 t=1700000000000 up=123 src=aa " + body
+        for tag in ("DanpungLane", "ExtraTag", "Extra  Tag"):
+            lines.extend([tt(tag, prefixed), tt(tag, prefixed + " name=private"),
+                          tt(tag, prefixed.replace("dpi=160", "dpi=65536"))])
+        # 수치와 익명화 결과는 각 엔진에서 따로 확인한다. 양쪽이 같은 행을
+        # 누락하거나 함께 원문을 노출해도 바이트 비교만으로 통과하지 못한다.
+        for result, files in self.pair("detail", encode(lines), label="typed privacy"):
+            self.assertEqual(result.rc, 0)
+            base = "seg/s000001/"
+            stored = files[base + "detail.txt"]
+            self.assertEqual(stored.count(("0 0 I <MASKED>: " + media + "\n").encode("ascii")), len(controls))
+            self.assertEqual(files[base + "sessions.txt"].count(b" ev=media_input "), 1)
+            self.assertEqual(stored.count(b" <WITHHELD>\n"), 2)
+            self.assertNotIn(b"abc123de123f", stored)
+            self.assertNotIn(b": aabbCCddeE09", stored)
+            self.assertIn(b": 1aabbCCddeE09\n", stored)
+            self.assertIn(b": 0_0aabbCCddeE09\n", stored)
+            self.assertIn(b"Foo : <NUM>\n", stored)
+            self.assertEqual(stored.count((": " + body + "\n").encode("ascii")), 3)
+            self.assertNotIn(b"private", stored)
+            self.assertNotIn(b"65536", stored)
+            stats = stats_of(files[base + "detail.stats"])
+            self.assertEqual(stats["shape_rejected"], "6")
+            self.assertEqual(stats["stored_lines"], str(len(controls) + 9))
 
     def test_r6_wireless_flood_and_lossless_probes(self):
         world = self.world()
@@ -3433,6 +3633,8 @@ def compare_fuzz_chunk(job):
         for engine in (R3Oracle(mksh), RustEngine(exe, qemu)):
             with tempfile.TemporaryDirectory(prefix="dlogd-fuzz-") as temp:
                 world = World(temp)
+                if kind == "basic" and isinstance(engine, OracleEngine):
+                    enable_cp_probe_reference(world)
                 result = engine.run(world, kind, world.seg(), (), data, timeout=1800)
                 hits = []
                 outputs.append((result, snapshot(world, canary_hits=hits), hits))

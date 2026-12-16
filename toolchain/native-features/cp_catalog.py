@@ -394,10 +394,17 @@ def accessory_tree(doc):
             acc["services"] = svcs
         elif aid == 512:
             acc["version"] = "1.00512"
+            # AUTO and both air directions act on the whole front row. Keep the
+            # driver's fan stepper, zone controls and seat services in their own cards.
+            front_layout = {529: 569, 548: 552, 558: 562}
             for svc in acc["services"]:
                 for ch in svc["characteristics"]:
                     if ch["iid"] in (521, 535):
                         ch.pop("initialValue", None)
+                    if ch["iid"] == front_layout.get(svc["iid"]):
+                        if ch["type"] != 0x36000065 or ch["writable"]:
+                            raise ValueError(f"expected fixed vehicleLayoutKey for service {svc['iid']}")
+                        ch["initialValue"] = "seat_front"
         elif aid == 1024:
             acc["version"] = "1.01024"
         elif aid == 1536:

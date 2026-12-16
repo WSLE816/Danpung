@@ -8,7 +8,6 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Log;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 public final class DanpungTrapBar extends BroadcastReceiver implements Runnable {
@@ -84,17 +83,6 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
     /** The key of the last ev 19 line written: zone run, path, our bar; and the log generation it belongs to. */
     private static int zoneRun, zonePath, zoneBar, zoneGeneration;
 
-    /** Test hooks: a clock, no thread, recorded broadcasts and own trap sends instead of the real calls. */
-    static volatile Long clockForTest;
-    static volatile boolean noThreadForTest;
-    static volatile java.util.List<int[]> broadcastsForTest;
-    static volatile java.util.List<int[]> sentForTest;
-    static volatile Object clusterForTest;
-    /** Test hook: runs once inside the next own send, before it goes out (a stock record arriving meanwhile). */
-    static volatile Runnable beforeSendForTest;
-    /** Test hook: {why, key[KEY]} instead of the real state reads of {@link #renewal}; null reads the real state. */
-    static volatile int[] renewalForTest;
-
     private final boolean navigation;
 
     public DanpungTrapBar() {
@@ -106,8 +94,7 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
     }
 
     static long now() {
-        Long test = clockForTest;
-        return test != null ? test.longValue() : SystemClock.elapsedRealtime();
+        return SystemClock.elapsedRealtime();
     }
 
     static boolean arType(int type) {
@@ -137,7 +124,7 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
                 if (!changed && !start) return;
                 SEND.notifyAll();
             }
-            if (start && !noThreadForTest) {
+            if (start) {
                 try {
                     // No Application (a host JVM, a process without one): no thread; the next AR output tries again.
                     if (application() == null) throw new IllegalStateException("no application");
@@ -153,17 +140,6 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
         } catch (Throwable ignored) {
             // the overlay is optional; the TBT output never depends on it
         }
-    }
-
-    /** One sender step with the state read now (host tests; the thread reads it the same way, see sender()). */
-    static int[] senderStep(long now) {
-        int path;
-        synchronized (SEND) {
-            path = sendPath;
-        }
-        int[] key = new int[KEY];
-        int why = renewal(path, key);
-        return senderStep(now, why, key);
     }
 
     /**
@@ -218,6 +194,8 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
     }
 
     private void sender() {
+        // Successful AA and CP reads fill all five slots. senderStep keeps a clone.
+        int[] key = new int[KEY];
         while (true) {
             int path, seen;
             synchronized (SEND) {
@@ -237,7 +215,6 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
             }
             // Lock order: ours() runs under the DanpungLane monitor (GPM) or the DanpungCpTurn lock (DiPO clearSlots) and
             // then takes SEND, so the state is read with SEND released.
-            int[] key = new int[KEY];
             int why = renewal(path, key);
             int[] step;
             synchronized (SEND) {
@@ -250,11 +227,6 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
 
     static int renewal(int path, int[] key) {
         try {
-            int[] test = renewalForTest;
-            if (test != null) {
-                System.arraycopy(test, 1, key, 0, KEY);
-                return test[0];
-            }
             DanpungGuide.Pub p = path == PATH_AA ? DanpungGuide.AA : path == PATH_CP ? DanpungGuide.CP : null;
             if (p == null) return EV_SEND_GUIDE;
             synchronized (DanpungLane.class) {
@@ -280,20 +252,15 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
     static void broadcast(int path, int bar, int ev) {
         String source = path == PATH_AA ? "aa" : "cp";
         try {
-            java.util.List<int[]> test = broadcastsForTest;
-            if (test != null) {
-                test.add(new int[] {path, bar});
-            } else {
-                Context context = application();
-                if (context == null) throw new IllegalStateException("no application");
-                Intent intent = new Intent(ACTION);
-                intent.setPackage(NAVI);
-                intent.addFlags(FLAG_RECEIVER_REGISTERED_ONLY);
-                intent.putExtra("v", 1);
-                intent.putExtra("path", path);
-                intent.putExtra("bar", bar);
-                context.sendBroadcast(intent);
-            }
+            Context context = application();
+            if (context == null) throw new IllegalStateException("no application");
+            Intent intent = new Intent(ACTION);
+            intent.setPackage(NAVI);
+            intent.addFlags(FLAG_RECEIVER_REGISTERED_ONLY);
+            intent.putExtra("v", 1);
+            intent.putExtra("path", path);
+            intent.putExtra("bar", bar);
+            context.sendBroadcast(intent);
             if (ev != 0) line(source, ev, path, bar, -1, -1);
         } catch (Throwable t) {
             line(source, EV_SEND_FAIL, path, bar, -1, -1);
@@ -561,10 +528,10 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
     }
 
     /** DanpungStandard.hudTrapStock/hudTrapMessage: the stock record object, changed in place during a lease. */
-    static void stockRecord(Object record) {
+    static void stockRecord(Object record, int[] values) {
         try {
-            int bar = stock(DanpungStandard.trapValues(record), false, now());
-            if (bar >= 0) record.getClass().getField("barGraphLevel").setInt(record, bar);
+            int bar = stock(values, false, now());
+            if (bar >= 0) DanpungStandard.setTrapBar(record, bar);
         } catch (Throwable ignored) {
             // the stock record goes out as stock built it
         }
@@ -702,25 +669,12 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
     /** updateTBTTrapInfoNew on stock's own NavigationCluster with a new NaviTbtTrapInfo; false on any failure. */
     static boolean send(int[] record) {
         try {
-            Runnable hook = beforeSendForTest;
-            if (hook != null) {
-                beforeSendForTest = null;
-                hook.run();
+            Method getter = clusterGetter;
+            if (getter == null) {
+                getter = Class.forName("com.mnsoft.navi.message.a").getMethod("al");
+                clusterGetter = getter;
             }
-            java.util.List<int[]> test = sentForTest;
-            if (test != null) {
-                test.add(record.clone());
-                return true;
-            }
-            Object cluster = clusterForTest;
-            if (cluster == null) {
-                Method getter = clusterGetter;
-                if (getter == null) {
-                    getter = Class.forName("com.mnsoft.navi.message.a").getMethod("al");
-                    clusterGetter = getter;
-                }
-                cluster = getter.invoke(null);
-            }
+            Object cluster = getter.invoke(null);
             if (cluster == null) return false;
             Class<?> type = Class.forName("com.hkmc.cluster.NavigationCluster$NaviTbtTrapInfo");
             return deliver(cluster, build(type, record));
@@ -732,10 +686,7 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
     /** A new record object of type with the 22 fields by name (DanpungStandard.TRAP_FIELDS). */
     static Object build(Class<?> type, int[] values) throws Exception {
         Object record = type.newInstance();
-        for (int i = 0; i < FIELDS; i++) {
-            Field field = type.getField(DanpungStandard.TRAP_FIELDS[i]);
-            field.setInt(record, values[i]);
-        }
+        DanpungStandard.fillTrap(record, values);
         return record;
     }
 
@@ -833,36 +784,6 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
             Log.i(DanpungLane.TAG, DanpungLane.stamp() + " src=stocknavi trapbar v=1 seq=" + sequence + " " + text);
         } catch (Throwable ignored) {
             // diagnostics only
-        }
-    }
-
-    /** Host tests: forget every state. */
-    static void resetForTest() {
-        synchronized (SEND) {
-            sendPath = wantBar = sentBar = outputs = 0;
-            sentAt = lastOutputAt = outputAt = 0L;
-            senderStarted = false;
-            runKey = null;
-        }
-        synchronized (LOCK) {
-            latest = null;
-            leaseUntil = 0L;
-            leasePath = leaseBar = appliedBar = 0;
-            applied = yielded = false;
-            stockCount = decidedCount = 0;
-            receiver = null;
-            handler = null;
-            yields = 0;
-            heldPending = null;
-            zoneOn = false;
-            zoneRuns = zoneCalls = 0;
-            zonePending = null;
-        }
-        synchronized (LINE) {
-            lineSequence = 0;
-            lastLine = null;
-            heldYield = heldPath = heldBar = 0;
-            zoneRun = zonePath = zoneBar = 0;
         }
     }
 }

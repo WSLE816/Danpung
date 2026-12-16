@@ -2,34 +2,21 @@ package kr.danpung;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.SystemProperties;
-import android.util.Log;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import kr.danpung.usbexisting.WirelessPolicy;
 
 public final class DanpungAutoProjection {
-    private static final String TAG = "DanpungAutoAA";
     public static final String PROP_AUTOENTER = "persist.danpung.switch.autoenter";
     public static final String PROP_AUTOPLAY = "persist.danpung.switch.autoplay";
     public static final String PROP_AA_BUFFER = "persist.danpung.aa.buffer";
-    static final String PROP_LOG = "persist.danpung.log";
 
-    public static final int AUDIO_CH_PCM_MEDIA = 4;
     public static final int AUDIO_CH_AAC_MEDIA = 20;
     public static final int AUDIO_CH_AAC_GUIDANCE = 21;
-    public static final int AUDIO_MODE_WIRED = 1;
-    public static final int AUDIO_MODE_WIRELESS = 2;
-    public static final int AUDIO_FRAMES_NORMAL = 24;
-    public static final int AUDIO_FRAMES_LARGE = 36;
-
-    public static final int STATUS_DISCONNECTED = 1;
-    public static final int STATUS_CONNECTED = 6;
-    public static final int AUDIOFOCUS_REQUEST_GRANTED = 1;
-
-    public static final long ENTER_DELAY_MS = 350L;
-    public static final long PLAY_DELAY_CONNECT_MS = 1600L;
-    public static final long PLAY_DELAY_VFOCUS_MS = 800L;
-    public static final long PLAY_RETRY_DELAY_MS = 1500L;
 
     static final int STAGE_ENTER = 1;
     static final int STAGE_PLAY = 2;
@@ -51,7 +38,7 @@ public final class DanpungAutoProjection {
         boolean isGpmForeground(Object service);
         boolean isSoundSettingsFocused(Object service);
         boolean isMediaPlaying(Object service);
-        void startMainActivity(Object service);
+        boolean startMainActivity(Object service);
         void cancelTryGetAudioFocus(Object service);
         int requestAudioFocus(Object service);
         boolean hasAudioFocus(Object service);
@@ -60,7 +47,6 @@ public final class DanpungAutoProjection {
         int audioStartMode(Object audioSink);
         boolean laneLogOn();
         void noteAudio(String line);
-        void log(String msg);
     }
 
     static final class ReflectRuntime implements Runtime {
@@ -223,11 +209,13 @@ public final class DanpungAutoProjection {
             }
         }
 
-        public void startMainActivity(Object service) {
-            if (service == null) return;
+        public boolean startMainActivity(Object service) {
+            if (service == null) return false;
             try {
                 service.getClass().getMethod("startMainActivity").invoke(service);
+                return true;
             } catch (Throwable ignored) {
+                return false;
             }
         }
 
@@ -302,354 +290,397 @@ public final class DanpungAutoProjection {
             } catch (Throwable ignored) {
             }
         }
-
-        public void log(String msg) {
-            try {
-                Log.i(TAG, msg);
-            } catch (Throwable ignored) {
-            }
-        }
     }
 
     static final class Task implements Runnable {
         final int stage;
         final Object service;
         final long gen;
+        final int delay;
+        final long due;
+        Task wakeup;
 
-        Task(int stage, Object service, long gen) {
+        Task(int stage, Object service, long gen, int delay) {
             this.stage = stage;
             this.service = service;
             this.gen = gen;
+            this.delay = delay;
+            due = SystemClock.uptimeMillis() + delay;
         }
 
         public void run() {
-            if (stage == STAGE_ENTER) {
-                runEnter(service, gen);
-            } else if (stage == STAGE_PLAY) {
-                runPlay(service, gen, false);
-            } else if (stage == STAGE_PLAY_RETRY) {
-                runPlay(service, gen, true);
-            }
+            try {
+                if (stage == STAGE_ENTER && delay == 0) {
+                    runProjectedEntry(this);
+                    return;
+                }
+                Runtime rt;
+                Task other = null;
+                synchronized (DanpungAutoProjection.class) {
+                    if (!pending(this)) return;
+                    rt = runtime;
+                    if (this == enterTask) {
+                        other = wakeup;
+                        enterTask = null;
+                    } else {
+                        other = this == playTask ? earlierTask : playTask;
+                        playTask = earlierTask = null;
+                    }
+                }
+                if (other != null) rt.removeCallbacks(other);
+                execute(rt, this);
+            } catch (Throwable ignored) { }
         }
     }
 
     private static final Runtime DEFAULT_RUNTIME = new ReflectRuntime();
     private static volatile Runtime runtime = DEFAULT_RUNTIME;
     private static long aaSessionGen;
+    private static long observedGeneration;
     private static int audioSeq;
-    private static int lastStatus = -1;
-    private static boolean playDone;
-    private static boolean playAttempted;
-    private static Runnable enterTask;
-    private static Runnable playTask;
-    private static Runnable vfocusPlayTask;
-    private static Runnable retryTask;
+    private static int sessionFacts;
+    private static int sessionPower;
+    private static final int ACTIVE = 1, VIDEO = 2, FOCUS = 4, PLAYING = 8, WIRELESS = 16, WIRED = 32, REQUESTED = 64;
+    private static WeakReference<Object> active, disconnected;
+    private static final ArrayList<WeakReference<Object>> retired = new ArrayList<WeakReference<Object>>();
+    private static Task enterTask, playTask, earlierTask;
 
-    private DanpungAutoProjection() {
-    }
+    private DanpungAutoProjection() { }
 
     static void useRuntime(Runtime custom) {
-        Runnable oldEnter;
-        Runnable oldPlay;
-        Runnable oldVfocus;
-        Runnable oldRetry;
-        Runtime prev = runtime;
+        Runtime prev;
+        Task a, b, c;
         synchronized (DanpungAutoProjection.class) {
-            aaSessionGen++;
-            lastStatus = -1;
-            playDone = false;
-            playAttempted = false;
-            oldEnter = enterTask;
-            oldPlay = playTask;
-            oldVfocus = vfocusPlayTask;
-            oldRetry = retryTask;
-            enterTask = null;
-            playTask = null;
-            vfocusPlayTask = null;
-            retryTask = null;
+            prev = runtime;
             runtime = custom == null ? DEFAULT_RUNTIME : custom;
+            aaSessionGen++;
+            active = disconnected = null;
+            sessionFacts = 0;
+            retired.clear();
+            a = enterTask; b = playTask; c = earlierTask;
+            enterTask = playTask = earlierTask = null;
         }
-        cancelAll(prev, oldEnter, oldPlay, oldVfocus, oldRetry);
+        cancelAll(prev, a, b, c);
     }
 
-    static long currentGen() {
-        synchronized (DanpungAutoProjection.class) {
-            return aaSessionGen;
+    static synchronized long currentGen() { return aaSessionGen; }
+
+    private static int enabled(Runtime rt, String key) {
+        return "0".equals(rt.prop(key)) ? 0 : 1;
+    }
+
+    private static void cancelAll(Runtime rt, Task a, Task b, Task c) {
+        if (a != null) {
+            rt.removeCallbacks(a);
+            if (a.wakeup != null) rt.removeCallbacks(a.wakeup);
         }
-    }
-
-    private static boolean propEnabled(Runtime rt, String key) {
-        return !"0".equals(rt.prop(key));
-    }
-
-    private static void note(Runtime rt, String msg) {
-        if (propEnabled(rt, PROP_LOG)) {
-            rt.log(msg);
-        }
-    }
-
-    private static void cancelAll(Runtime rt, Runnable a, Runnable b, Runnable c, Runnable d) {
-        if (rt == null) return;
-        if (a != null) rt.removeCallbacks(a);
         if (b != null) rt.removeCallbacks(b);
         if (c != null) rt.removeCallbacks(c);
-        if (d != null) rt.removeCallbacks(d);
+    }
+
+    private static synchronized boolean live(Object service, long gen) {
+        return aaSessionGen == gen && active != null && active.get() == service;
+    }
+
+    // GalReceiverService.getGpmStartMode() exists on both generations. Never infer it from Wi-Fi.
+    private static int transport(Object service) {
+        try {
+            Object mode = service.getClass().getMethod("getGpmStartMode").invoke(service);
+            return Integer.valueOf(2).equals(mode) ? WIRELESS : Integer.valueOf(1).equals(mode) ? WIRED : 0;
+        } catch (Throwable unknown) { return 0; }
+    }
+
+    private static void publishLocked(int facts) {
+        boolean changed = observedGeneration != aaSessionGen || sessionFacts != facts;
+        observedGeneration = aaSessionGen;
+        sessionFacts = facts;
+        try {
+            if (changed || WirelessPolicy.needsResync(2)) WirelessPolicy.publish(2, aaSessionGen, facts);
+        } catch (Throwable ignored) { }
+    }
+
+    private static synchronized void observe(Object service, long gen, int mask, int facts) {
+        if (live(service, gen) && (sessionFacts & ACTIVE) != 0)
+            publishLocked((sessionFacts - (sessionFacts & mask)) | facts);
+    }
+
+    private static synchronized boolean autoAllowed(Object service, long gen) {
+        if (!live(service, gen)) return false;
+        return (sessionFacts & WIRELESS) == 0 || WirelessPolicy.permitsAuto(2, sessionPower);
+    }
+
+    // Locked. A Handler may still dispatch a removed message it already dequeued.
+    private static boolean pending(Task task) {
+        return task == enterTask || task == playTask || task == earlierTask
+                || (enterTask != null && task == enterTask.wakeup);
+    }
+
+    // Locked. Before and after the OEM calls, require the same pending wireless entry.
+    private static boolean projectedEntry(Task task) {
+        return task != null && WirelessPolicy.decide(17, sessionFacts, 0, 0, 0,
+                SystemClock.uptimeMillis(), task.due) == 1;
+    }
+
+    private static void runProjectedEntry(Task wakeup) {
+        Runtime rt;
+        Task original;
+        synchronized (DanpungAutoProjection.class) {
+            original = enterTask;
+            if (original == null || original.wakeup != wakeup || !projectedEntry(original)
+                    || !autoAllowed(original.service, original.gen)) return;
+            rt = runtime;
+        }
+        // The ordinary deadline remains armed if the hint was premature, lost or rejected.
+        if (readiness(rt, original) != 1) return;
+        synchronized (DanpungAutoProjection.class) {
+            if (enterTask != original || !projectedEntry(original) || !autoAllowed(original.service, original.gen)) return;
+            enterTask = null;
+        }
+        if (!rt.startMainActivity(original.service)) {
+            synchronized (DanpungAutoProjection.class) {
+                if (live(original.service, original.gen) && enterTask == null) {
+                    enterTask = original;
+                    return;
+                }
+            }
+        }
+        rt.removeCallbacks(original);
+    }
+
+    // Keep the original deadline until the Handler accepts an earlier one. Never post under the lock.
+    private static void post(Runtime rt, Task task) {
+        if (task == null) return;
+        synchronized (DanpungAutoProjection.class) {
+            if (!pending(task)) return;
+        }
+        boolean sent = false;
+        try { sent = rt.postDelayed(task, task.delay); } catch (Throwable ignored) { }
+        Task remove = null;
+        synchronized (DanpungAutoProjection.class) {
+            if (!pending(task)) {
+                if (sent) remove = task;
+            } else if (!sent) {
+                if (task == enterTask) enterTask = null;
+                if (task == earlierTask) earlierTask = null;
+                if (task == playTask) playTask = null;
+            } else if (task == earlierTask) {
+                remove = playTask;
+                playTask = task;
+                earlierTask = null;
+            }
+        }
+        if (remove != null) rt.removeCallbacks(remove);
+    }
+
+    // Identity is local to GalReceiverService. Do not pass Android objects or device keys to Rust.
+    private static int owner(Object service) {
+        if (active != null && active.get() == service) return 1;
+        for (int i = retired.size() - 1; i >= 0; i--) {
+            Object old = retired.get(i).get();
+            if (old == null) retired.remove(i);
+            else if (old == service) return 3;
+        }
+        return active == null || active.get() == null ? 0 : 2;
     }
 
     public static void onGpmStatus(Object service, int status) {
         try {
-            Runtime rt = runtime;
-            if (status <= STATUS_DISCONNECTED) {
-                Runnable oldEnter;
-                Runnable oldPlay;
-                Runnable oldVfocus;
-                Runnable oldRetry;
-                long gen;
-                synchronized (DanpungAutoProjection.class) {
-                    gen = ++aaSessionGen;
-                    lastStatus = status;
-                    playDone = true;
-                    playAttempted = true;
-                    oldEnter = enterTask;
-                    oldPlay = playTask;
-                    oldVfocus = vfocusPlayTask;
-                    oldRetry = retryTask;
-                    enterTask = null;
-                    playTask = null;
-                    vfocusPlayTask = null;
-                    retryTask = null;
-                }
-                cancelAll(rt, oldEnter, oldPlay, oldVfocus, oldRetry);
-                note(rt, "aa auto cancel status=" + status + " gen=" + gen);
-                return;
-            }
-            if (status != STATUS_CONNECTED) {
-                synchronized (DanpungAutoProjection.class) {
-                    lastStatus = status;
-                }
-                return;
-            }
             if (service == null) return;
-            boolean wantEnter = propEnabled(rt, PROP_AUTOENTER);
-            boolean wantPlay = propEnabled(rt, PROP_AUTOPLAY);
-            Runnable oldEnter;
-            Runnable oldPlay;
-            Runnable oldVfocus;
-            Runnable oldRetry;
-            Runnable newEnter = null;
-            Runnable newPlay = null;
+            boolean available = WirelessPolicy.available();
+            Runtime rt;
             long gen;
+            Task a, b, c;
+            int action;
             synchronized (DanpungAutoProjection.class) {
-                if (lastStatus == STATUS_CONNECTED) return;
+                int relation = owner(service);
+                action = available ? WirelessPolicy.decide(10, status, relation, 0, 0, 0L, 0L) : -1;
+                if (action == 0) {
+                    if (relation == 1 && sessionFacts != 0) publishLocked(sessionFacts);
+                    return;
+                }
+                // The same service may reconnect after an END. A different service retires its callbacks.
+                if (action == 2) {
+                    if (relation == 2) retired.add(active);
+                    if (disconnected != null && disconnected.get() != service) retired.add(disconnected);
+                    disconnected = null;
+                } else if (active != null) {
+                    disconnected = active;
+                }
+                rt = runtime;
                 gen = ++aaSessionGen;
-                lastStatus = STATUS_CONNECTED;
-                playDone = !wantPlay;
-                playAttempted = false;
-                oldEnter = enterTask;
-                oldPlay = playTask;
-                oldVfocus = vfocusPlayTask;
-                oldRetry = retryTask;
-                enterTask = wantEnter ? new Task(STAGE_ENTER, service, gen) : null;
-                playTask = wantPlay ? new Task(STAGE_PLAY, service, gen) : null;
-                vfocusPlayTask = null;
-                retryTask = null;
-                newEnter = enterTask;
-                newPlay = playTask;
+                active = action == 2 ? new WeakReference<Object>(service) : null;
+                if (active == null) publishLocked(0);
+                else {
+                    sessionPower = WirelessPolicy.powerCycle();
+                    sessionFacts = ACTIVE;
+                }
+                a = enterTask; b = playTask; c = earlierTask;
+                enterTask = playTask = earlierTask = null;
             }
-            cancelAll(rt, oldEnter, oldPlay, oldVfocus, oldRetry);
-            if (newEnter != null) rt.postDelayed(newEnter, ENTER_DELAY_MS);
-            if (newPlay != null) rt.postDelayed(newPlay, PLAY_DELAY_CONNECT_MS);
-            note(rt, "aa auto arm gen=" + gen + " enter=" + (newEnter != null ? 1 : 0) + " play=" + (newPlay != null ? 1 : 0));
-        } catch (Throwable ignored) {
-        }
+            cancelAll(rt, a, b, c);
+            if (action != 2) return;
+            // OEM calls may re-enter with a video or terminal event before the mode is known.
+            int mode = transport(service);
+            synchronized (DanpungAutoProjection.class) {
+                if (!live(service, gen)) return;
+                publishLocked(sessionFacts | mode);
+            }
+            int enter = WirelessPolicy.decide(13, STAGE_ENTER, enabled(rt, PROP_AUTOENTER), 0, 0, 0L, 0L);
+            int play = WirelessPolicy.decide(13, STAGE_PLAY, enabled(rt, PROP_AUTOPLAY), 0, 0, 0L, 0L);
+            synchronized (DanpungAutoProjection.class) {
+                if (!live(service, gen)) return;
+                a = enterTask = enter > 0 ? new Task(STAGE_ENTER, service, gen, enter) : null;
+                b = playTask = play > 0 ? new Task(STAGE_PLAY, service, gen, play) : null;
+            }
+            post(rt, a);
+            post(rt, b);
+            // A focus callback can arrive inside the mode or settings reads above.
+            accelerateProjection(rt, service, gen);
+        } catch (Throwable ignored) { }
     }
 
     public static void onVideoFocusMode(Object service, int mode) {
         try {
-            if (service == null) return;
-            Runtime rt = runtime;
-            if (mode != rt.videoFocusProjected()) return;
-            if (!propEnabled(rt, PROP_AUTOPLAY)) return;
-            Runnable newPlay;
-            long gen;
+            Runtime rt;
+            long generation;
             synchronized (DanpungAutoProjection.class) {
-                // Keep the earliest scheduled play due time: do not cancel the connect-armed playTask,
-                // and do not overwrite an already-armed vfocusPlayTask with a later video focus notification.
-                if (lastStatus != STATUS_CONNECTED || playDone || playAttempted || vfocusPlayTask != null) return;
-                gen = aaSessionGen;
-                newPlay = new Task(STAGE_PLAY, service, gen);
-                vfocusPlayTask = newPlay;
+                generation = aaSessionGen;
+                if (service == null || !live(service, generation)) return;
+                rt = runtime;
             }
-            rt.postDelayed(newPlay, PLAY_DELAY_VFOCUS_MS);
-            note(rt, "aa auto vfocus gen=" + gen);
-        } catch (Throwable ignored) {
+            int projected = rt.videoFocusProjected();
+            observe(service, generation, VIDEO, mode == projected ? VIDEO : 0);
+            if (mode == projected) accelerateProjection(rt, service, generation);
+        } catch (Throwable ignored) { }
+    }
+
+    private static void accelerateProjection(Runtime rt, Object service, long generation) {
+        Task wake = null, original;
+        int video;
+        synchronized (DanpungAutoProjection.class) {
+            video = sessionFacts & VIDEO;
+            if (!live(service, generation) || video == 0) return;
+            if (enterTask != null && enterTask.wakeup == null && projectedEntry(enterTask))
+                wake = enterTask.wakeup = new Task(STAGE_ENTER, service, generation, 0);
+            original = playTask;
         }
+        post(rt, wake);
+        if (original == null || original.stage != STAGE_PLAY || original.service != service) return;
+        int delay = WirelessPolicy.decide(11, video, VIDEO, enabled(rt, PROP_AUTOPLAY),
+                0, SystemClock.uptimeMillis(), original.due);
+        if (delay <= 0) return;
+        Task earlier;
+        synchronized (DanpungAutoProjection.class) {
+            if (playTask != original || earlierTask != null || (sessionFacts & VIDEO) == 0) return;
+            earlier = earlierTask = new Task(STAGE_PLAY, service, original.gen, delay);
+        }
+        post(rt, earlier);
     }
 
     public static void onServiceDestroy(Object service) {
         try {
-            Runtime rt = runtime;
-            Runnable oldEnter;
-            Runnable oldPlay;
-            Runnable oldVfocus;
-            Runnable oldRetry;
+            Runtime rt;
+            Task a, b, c;
             synchronized (DanpungAutoProjection.class) {
+                int relation = owner(service);
+                if (disconnected != null && disconnected.get() == service) disconnected = null;
+                if (service != null && relation != 3) retired.add(new WeakReference<Object>(service));
+                if (service != null && relation != 1) return;
+                rt = runtime;
                 aaSessionGen++;
-                lastStatus = -1;
-                playDone = true;
-                playAttempted = true;
-                oldEnter = enterTask;
-                oldPlay = playTask;
-                oldVfocus = vfocusPlayTask;
-                oldRetry = retryTask;
-                enterTask = null;
-                playTask = null;
-                vfocusPlayTask = null;
-                retryTask = null;
+                active = null;
+                publishLocked(0);
+                a = enterTask; b = playTask; c = earlierTask;
+                enterTask = playTask = earlierTask = null;
             }
-            cancelAll(rt, oldEnter, oldPlay, oldVfocus, oldRetry);
-        } catch (Throwable ignored) {
-        }
+            cancelAll(rt, a, b, c);
+        } catch (Throwable ignored) { }
+    }
+
+    private static int commonFacts(Runtime rt, Object service) {
+        return (rt.isGpmActivated(service) ? 1 : 0) | (rt.isPowerOff(service) ? 2 : 0)
+                | (rt.isModemCalling(service) ? 16 : 0);
     }
 
     public static boolean mediaPopupActive(Object service) {
         try {
+            if (service == null) return false;
+            long gen = currentGen();
             Runtime rt = runtime;
-            if (service == null || !rt.isGpmActivated(service) || rt.isPowerOff(service)
-                    || rt.isModemCalling(service) || !rt.hasAudioFocus(service)) return false;
+            int facts = commonFacts(rt, service);
             Object mode = ReflectRuntime.field(service, "mModeManager");
-            return Integer.valueOf(116).equals(mode.getClass().getMethod("getCurrentMode").invoke(mode));
-        } catch (Exception unavailable) {
+            int current = ((Integer) mode.getClass().getMethod("getCurrentMode").invoke(mode)).intValue();
+            boolean focused = rt.hasAudioFocus(service);
+            observe(service, gen, FOCUS, focused ? FOCUS : 0);
+            return WirelessPolicy.decide(16, facts, current, focused ? 1 : 0, 0, 0L, 0L) == 1;
+        } catch (Throwable unavailable) {
             return false;
         }
     }
 
-    private static boolean allSafe(Runtime rt, Object service, boolean checkSoundSettings) {
-        if (service == null) return false;
-        if (!rt.isGpmActivated(service)) return false;
-        if (rt.isPowerOff(service)) return false;
-        if (rt.isDisplayOff(service)) return false;
-        if (rt.isRearViewOn(service)) return false;
-        if (rt.isModemCalling(service)) return false;
-        if (rt.isSosActive(service)) return false;
-        if (!rt.isConfirmDismissed(service)) return false;
-        if (checkSoundSettings && rt.isSoundSettingsFocused(service)) return false;
-        return true;
+    private static int readiness(Runtime rt, Task task) {
+        Object s = task.service;
+        boolean screen = task.stage == STAGE_ENTER;
+        int facts = commonFacts(rt, s) | (rt.isDisplayOff(s) ? 4 : 0) | (rt.isRearViewOn(s) ? 8 : 0)
+                | (rt.isSosActive(s) ? 32 : 0) | (rt.isConfirmDismissed(s) ? 64 : 0)
+                | (!screen && rt.isSoundSettingsFocused(s) ? 128 : 0);
+        boolean activeNow = screen ? rt.isGpmForeground(s) : rt.isMediaPlaying(s);
+        if (!screen) observe(s, task.gen, PLAYING, activeNow ? PLAYING : 0);
+        return WirelessPolicy.decide(12, task.stage, facts, activeNow ? 1 : 0,
+                enabled(rt, screen ? PROP_AUTOENTER : PROP_AUTOPLAY), 0L, 0L);
     }
 
-    static void runEnter(Object service, long gen) {
-        try {
-            Runtime rt = runtime;
-            synchronized (DanpungAutoProjection.class) {
-                if (gen != aaSessionGen || lastStatus != STATUS_CONNECTED) return;
-                enterTask = null;
-            }
-            if (!propEnabled(rt, PROP_AUTOENTER)) return;
-            if (!allSafe(rt, service, false)) {
-                note(rt, "aa auto enter blocked gen=" + gen);
-                return;
-            }
-            if (rt.isGpmForeground(service)) {
-                note(rt, "aa auto enter already_fg gen=" + gen);
-                return;
-            }
+    // A guard query can itself dispatch a session change. Recheck both sides
+    // of the call without holding the service monitor across an OEM request.
+    private static boolean playAllowed(Runtime rt, Task task) {
+        return autoAllowed(task.service, task.gen) && readiness(rt, task) == 1
+                && autoAllowed(task.service, task.gen);
+    }
+
+    private static void execute(Runtime rt, Task task) {
+        Object service = task.service;
+        long gen = task.gen;
+        if (!autoAllowed(service, gen)) return;
+        int action = readiness(rt, task);
+        if (!autoAllowed(service, gen)) return;
+        if (action == 1 && task.stage == STAGE_ENTER) {
             rt.startMainActivity(service);
-            note(rt, "aa auto enter started gen=" + gen);
-        } catch (Throwable ignored) {
+            return;
         }
-    }
-
-    private static void scheduleRetryOrFinish(Runtime rt, Object service, long gen, boolean isRetry) {
-        if (!isRetry) {
-            Runnable nextRetry = null;
-            synchronized (DanpungAutoProjection.class) {
-                if (gen == aaSessionGen && lastStatus == STATUS_CONNECTED && !playDone) {
-                    nextRetry = new Task(STAGE_PLAY_RETRY, service, gen);
-                    retryTask = nextRetry;
-                }
-            }
-            if (nextRetry != null) rt.postDelayed(nextRetry, PLAY_RETRY_DELAY_MS);
-        } else {
-            synchronized (DanpungAutoProjection.class) {
-                if (gen == aaSessionGen) playDone = true;
-            }
-        }
-    }
-
-    static void runPlay(Object service, long gen, boolean isRetry) {
-        try {
-            Runtime rt = runtime;
-            Runnable cancelPlay = null;
-            Runnable cancelVfocus = null;
-            synchronized (DanpungAutoProjection.class) {
-                if (gen != aaSessionGen || lastStatus != STATUS_CONNECTED || playDone) return;
-                if (!isRetry) {
-                    if (playAttempted) return;
-                    playAttempted = true;
-                    cancelPlay = playTask;
-                    cancelVfocus = vfocusPlayTask;
-                    playTask = null;
-                    vfocusPlayTask = null;
-                } else {
-                    retryTask = null;
-                }
-            }
-            cancelAll(rt, cancelPlay, cancelVfocus, null, null);
-            if (!propEnabled(rt, PROP_AUTOPLAY)) {
-                synchronized (DanpungAutoProjection.class) {
-                    if (gen == aaSessionGen) playDone = true;
-                }
-                return;
-            }
-            if (!allSafe(rt, service, true)) {
-                note(rt, "aa auto play blocked gen=" + gen + " retry=" + (isRetry ? 1 : 0));
-                scheduleRetryOrFinish(rt, service, gen, isRetry);
-                return;
-            }
-            // Already playing -> strict NO-OP (never pause or interrupt active playback).
-            if (rt.isMediaPlaying(service)) {
-                Runnable pendingRetry;
-                synchronized (DanpungAutoProjection.class) {
-                    if (gen == aaSessionGen) playDone = true;
-                    pendingRetry = retryTask;
-                    retryTask = null;
-                }
-                if (pendingRetry != null) rt.removeCallbacks(pendingRetry);
-                note(rt, "aa auto play noop_playing gen=" + gen + " retry=" + (isRetry ? 1 : 0));
-                return;
-            }
+        if (action == 1) {
             rt.cancelTryGetAudioFocus(service);
+            if (!playAllowed(rt, task)) return;
             int focus = rt.requestAudioFocus(service);
-            if (focus == AUDIOFOCUS_REQUEST_GRANTED || rt.hasAudioFocus(service)) {
-                // Re-check session generation after requesting audio focus so a replaced/disconnected
-                // session never receives a stale PLAY handoff, and finish the session on handoff so a
-                // user pause is never overridden by a delayed retry.
-                Runnable pendingRetry;
-                synchronized (DanpungAutoProjection.class) {
-                    if (gen != aaSessionGen || lastStatus != STATUS_CONNECTED || playDone) return;
-                    playDone = true;
-                    pendingRetry = retryTask;
-                    retryTask = null;
+            if (!live(service, gen)) return;
+            boolean held = rt.hasAudioFocus(service), playing = rt.isMediaPlaying(service);
+            observe(service, gen, FOCUS | PLAYING, (held || focus == 1 ? FOCUS : 0) | (playing ? PLAYING : 0));
+            action = WirelessPolicy.decide(14, task.stage, focus, held ? 1 : 0, playing ? 1 : 0, 0L, 0L);
+            if (action == 1) {
+                int gain = rt.audioFocusStateGain();
+                if (!playAllowed(rt, task)) return;
+                rt.setPhoneFocusState(service, gain, true);
+                if (playAllowed(rt, task)) {
+                    rt.onStartMusicPlay(service);
+                    observe(service, gen, REQUESTED, REQUESTED);
                 }
-                if (pendingRetry != null) rt.removeCallbacks(pendingRetry);
-                rt.setPhoneFocusState(service, rt.audioFocusStateGain(), true);
-                rt.onStartMusicPlay(service);
-                note(rt, "aa auto play sent gen=" + gen + " focus=" + focus + " retry=" + (isRetry ? 1 : 0));
                 return;
             }
-            note(rt, "aa auto play focus_denied=" + focus + " gen=" + gen + " retry=" + (isRetry ? 1 : 0));
-            scheduleRetryOrFinish(rt, service, gen, isRetry);
-        } catch (Throwable ignored) {
+        }
+        if (action > 1) {
+            Task retry;
+            synchronized (DanpungAutoProjection.class) {
+                if (!live(service, gen)) return;
+                retry = playTask = new Task(STAGE_PLAY_RETRY, service, gen, action);
+            }
+            post(rt, retry);
         }
     }
 
     /** Pure frame-budget selector for AudioSink.init(IJ)Z: wireless AA Media (ch=4 PCM, ch=20 AAC-LC) gets 36 frames when buffer=large. */
     static int selectAudioFrames(int startMode, int serviceId, int stockFrames, String bufProp) {
         boolean large = "1".equals(bufProp) || "large".equals(bufProp);
-        boolean wirelessMedia = startMode == AUDIO_MODE_WIRELESS
-                && (serviceId == AUDIO_CH_PCM_MEDIA || serviceId == AUDIO_CH_AAC_MEDIA)
-                && stockFrames >= AUDIO_FRAMES_NORMAL;
-        return wirelessMedia && large ? AUDIO_FRAMES_LARGE : stockFrames;
+        int frames = WirelessPolicy.decide(15, startMode, serviceId, stockFrames, large ? 1 : 0, 0L, 0L);
+        return frames < 0 ? stockFrames : frames;
     }
 
     public static int aaAudioFrames(Object audioSink, int serviceId, int stockFrames) {

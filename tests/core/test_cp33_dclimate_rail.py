@@ -14,7 +14,7 @@ from unittest.mock import patch
 import zipfile
 
 from tests.climate import test_dcore_climate as daemon
-from tests.core.candidate_artifacts import profile_jobs, restore_delta, translate_rail
+from tests.core.candidate_artifacts import native_outputs, profile_jobs, restore_delta, translate_rail
 from tests.core import test_nemesis_svc_fuse as supervisor
 from tests.core.test_cp_lifecycle_history import _chain_matches_archive, _find_matching_stock_odex
 from tools import build, package_format as fmt
@@ -25,6 +25,9 @@ LIBS = {"HKMC_DiPO": "libDCarPlay.so", "HKMC_GPM": "libDAA.so"}
 
 
 def archive_dex(archive, members, app):
+    if fmt.DEX_NATIVE_TOOL in members:
+        yield from native_outputs(archive, members, app)
+        return
     lpds = sorted(n for n in members if n.startswith(f"patches/{app}.") and n.endswith(".lpd"))
     if lpds:
         for name in lpds:
@@ -48,7 +51,7 @@ def archive_dex(archive, members, app):
         for rel, pin in stages[key].items():
             if hashlib.sha256(members[f"files/{directory}/{rel}"]).hexdigest() != pin["sha256"]:
                 raise AssertionError(f"{directory} {rel}: 복원 체인과 ZIP의 지문 팩 불일치")
-    models = ("neev", "ax1", "nx4", "ceev") + (("neev040", "ax1040", "nx4040") if dual else ())
+    models = ("neev", "ax1", "nx4", "ceev") + (("neev040", "ax1040", "nx4040", "cvev040") if dual else ())
     for model in models:
         directory = receipt.parent / "porter-fp" / f"verify-{model}"
         data = (directory / f"{app}.rebuilt.dex").read_bytes()
@@ -62,7 +65,8 @@ def matching_pairs(dipo, gpm):
     """같은 펌웨어에 설치되는 두 앱의 복원 결과를 짝짓고 후보에서 빠진 조합을 거부한다."""
     if any(label.startswith("patches/") for label in dipo):
         pairs = set()
-        for profile in (ROOT / "profiles/hyundai").glob("*/kor/*/profile.json"):
+        for profile_id in fmt.OFFICIAL_PROFILES.values():
+            profile = ROOT / "profiles" / profile_id / "profile.json"
             stock = json.loads(profile.read_bytes())["stock"]
             labels = tuple(f"patches/{app}.{stock[f'app/{app}.odex']['md5'][:8]}.lpd"
                            for app in ("HKMC_DiPO", "HKMC_GPM"))
@@ -119,7 +123,7 @@ def compile_harness(work, sdk):
     stubs, api, harness = (work / name for name in ("android", "compile-api", "fixtures"))
     build.compile_java(android, stubs, [sdk])
     signature_sources = list((ROOT / "src/kr-cpclimate/java").rglob("*.java"))
-    signature_sources.extend(p for p in build.domain_sources() if p.parent == lanes)
+    signature_sources.extend(p for p in build.domain_sources() if p.parent == lanes or p.name == "WirelessPolicy.java")
     signature_sources.extend(lanes / f"{name}.java"
                              for name in ("DAaBridge", "DIap2Bridge", "DanpungAaClimateClient"))
     build.compile_java(signature_sources, api, [stubs, sdk])
@@ -184,7 +188,8 @@ class ClimateRailHistory(unittest.TestCase):
         libraries = {part["target"].rsplit("/", 1)[1]: members[part["source"]]
                      for name, part in sections.items()
                      if name.startswith("file.") and part.get("target", "").startswith("/system/lib/libD")}
-        missing = sorted(({*LIBS.values(), "libDLanes.so"} - libraries.keys())
+        wireless = "libDWireless.so"
+        missing = sorted(({*LIBS.values(), "libDLanes.so", wireless} - libraries.keys())
                          | ({"bin/DCore", "dp-manager/climate.sh", "dp-manager/DClimateBinder.jar",
                              "dp-manager/control.sh",
                              "scripts/preun.sh"} - members.keys()))
@@ -237,12 +242,14 @@ class ClimateRailHistory(unittest.TestCase):
             legacy = binder_fixtures(work, sdk, members, stubs)
             jars = {app: {} for app in LIBS}
             for app, lib in LIBS.items():
-                specs = {name: libraries[name] for name in ("libDLanes.so", lib)}
+                specs = {name: libraries[name] for name in ("libDLanes.so", lib, wireless)}
                 for i, (label, data) in enumerate(archive_dex(archive, members, app)):
                     with self.subTest(app=app, restored=label):
                         if app == "HKMC_DiPO":
                             check_climate_hello(data)
                         registration = dv.verify_jni_bindings(data, specs)
+                        self.assertEqual(registration["matched_registrations"][wireless], [
+                            ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I")])
                         owner = ("Lkr/danpung/dnative/DCarPlayBridge;" if app == "HKMC_DiPO"
                                  else "Lkr/danpung/dnative/DAaBridge;")
                         self.assertEqual(registration["matched_owners"][lib], [owner])

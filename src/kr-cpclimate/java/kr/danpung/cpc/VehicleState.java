@@ -265,7 +265,10 @@ final class VehicleState {
     }
 
     static String accessoryVersion(int iid, int packedMaskAndSteps) {
-        return "1." + accessoryVersionCode(iid, packedMaskAndSteps);
+        // Match the native /info revision for shared AUTO and upper/lower vents.
+        int sharedFront = (1 << 9) | (1 << 13) | (1 << 14);
+        String revision = iid == 512 && (packedMaskAndSteps & sharedFront) != 0 ? "2." : "1.";
+        return revision + accessoryVersionCode(iid, packedMaskAndSteps);
     }
 
     @SuppressWarnings("unchecked")

@@ -43,9 +43,14 @@ public class ServiceManager implements IBinder {
         }
         for api, service, body in (
             ("setup.IVideoSetupService", "com.hkmc.micom.videosetup", """
-    public static int dim;
+    public static int dim, illuminations;
+    public static boolean light, unavailable;
     public int getDim() { return dim; }
-    public boolean getIlluminateStatus() { return false; }
+    public boolean getIlluminateStatus() {
+        illuminations++;
+        if (unavailable) throw new IllegalStateException("disconnected");
+        return light;
+    }
     public boolean isNewLightSensorOn() { return true; }"""),
             ("time.ITimePolicyService", "com.hkmc.micom.time", "public boolean isRealTimeSet() { return true; }"),
             ("theme.IThemeScheduleService", "com.hkmc.theme", "public int getMode() { return 3; }"),
@@ -65,6 +70,7 @@ public class ServiceManager implements IBinder {
         sources["kr.danpung.cpc.NightProbe"] = """
 import android.os.ServiceManager;
 import android.content.res.Configuration;
+import com.hkmc.setup.IVideoSetupService;
 import kr.danpung.DanpungProjectionNight;
 public class NightProbe {
     static void check(boolean value) { if (!value) throw new AssertionError(android.util.Log.LINES); }
@@ -72,6 +78,17 @@ public class NightProbe {
     static void row(String suffix) {
         java.util.List<String> lines = android.util.Log.LINES;
         check(lines.get(lines.size()-1).endsWith(suffix));
+    }
+    static void video(int dim, boolean light, int expected) {
+        IVideoSetupService.dim = dim;
+        IVideoSetupService.light = light;
+        int opposite = 1 - expected;
+        int before = IVideoSetupService.illuminations;
+        check(CpAppearance.resolve(opposite, "auto", "")[1] == expected);
+        check(CpAppearance.resolve(-1, "auto", "")[1] == expected);
+        check(DanpungProjectionNight.forAa(opposite == 1) == (expected == 1));
+        check(DanpungProjectionNight.vehicleNight() == expected);
+        if (dim == 1 || dim == 2) check(before == IVideoSetupService.illuminations);
     }
     public static void main(String[] args) {
         android.os.SystemProperties.set("ro.build.product","NEEV.KOR.0000.V040.001.261103");
@@ -82,7 +99,8 @@ public class NightProbe {
         check(!DanpungProjectionNight.forAa(true));
         row("side=1 dim=0 illum=0 ui=16 theme=3 clock=1 new=1 sensor=400 raw=1 out=0 why=1");
         int calls = ServiceManager.reads;
-        check(cp("auto")==0 && calls==ServiceManager.reads);
+        // AA and CP live in different processes. Only the CP callers share a cache.
+        check(cp("auto")==0 && calls < ServiceManager.reads);
         row("side=2 dim=0 illum=0 ui=16 theme=3 clock=1 new=1 sensor=400 raw=1 out=0 why=1");
         Configuration.current = 0x23;
         check(cp("auto")==1 && DanpungProjectionNight.forAa(true));
@@ -140,6 +158,49 @@ public class NightProbe {
         android.os.SystemProperties.set(test, "");
         check(DanpungProjectionNight.testNight()==-1 && DanpungProjectionNight.forAa(false));
         row("raw=0 out=1 why=3");
+        ServiceManager.online = true;
+        android.os.SystemProperties.set(key, "auto");
+        CpAppearance.sessionMode(2,6);
+        // The phone and UI may keep an older bit through both tunnel edges.
+        // No elapsed time, map app, position, or UI mode change is required.
+        Configuration.current = 0x13;
+        video(0,true,0);
+        video(0,false,1);
+        video(0,true,0);
+        video(2,true,1);
+        video(1,false,0);
+        video(3,false,1);
+        video(3,true,0);
+        video(0,false,1);
+        check(cp("light")==0);
+        video(0,true,0);
+        check(cp("dark")==1);
+        IVideoSetupService.unavailable=true;
+        check(DanpungProjectionNight.vehicleNight()==-1);
+        check(CpAppearance.resolve(-1,"auto","")[1]==-1);
+        check(CpAppearance.resolve(0,"auto","")[1]==0 && cp("auto")==1);
+        check(DanpungProjectionNight.forAa(true) && !DanpungProjectionNight.forAa(false));
+        IVideoSetupService.unavailable=false;
+        IVideoSetupService.dim=9;
+        check(DanpungProjectionNight.vehicleNight()==-1);
+        check(CpAppearance.resolve(-1,"auto","")[1]==-1);
+        IVideoSetupService.dim=0;
+        IVideoSetupService.light=false;
+        android.os.SystemProperties.set("sys.micom_ready","false");
+        check(CpAppearance.resolve(0,"auto","")[1]==0);
+        check(DanpungProjectionNight.vehicleNight()==-1);
+        android.os.SystemProperties.set("sys.micom_ready","true");
+        android.os.SystemProperties.set("sys.danpung.accgen","5");
+        check(cp("auto")==0);  // retain startup protection until a genuine day sample
+        video(0,true,0);
+        video(0,false,1);
+        android.os.SystemProperties.set("sys.danpung.accstop","1");
+        check(CpAppearance.resolve(0,"auto","")[1]==0);
+        check(!DanpungProjectionNight.forAa(false));
+        android.os.SystemProperties.set("sys.danpung.accstop","0");
+        android.os.SystemProperties.set("ro.build.product","UNKNOWN");
+        check(CpAppearance.resolve(0,"auto","")[1]==0);
+        check(!DanpungProjectionNight.forAa(false));
     }
 }"""
         with tempfile.TemporaryDirectory() as temp:

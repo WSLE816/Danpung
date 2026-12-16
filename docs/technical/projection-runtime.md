@@ -148,7 +148,7 @@ sequenceDiagram
 | **`cp_keepbt`** | `on` \| **`off`** | `persist.danpung.cp.keepbt` (`1` \| `0`) + `/data/nemesis/danpung-control/keepbt0.migrated` | `DanpungProjectionOwner.keepBtOn()`은 **명시적 `"1"`일 때만 `true`**(미설정·`"0"`·오류 시 `false`로 순정 `f/c.g(true)` 블루투스 정리 실행). iPhone 통화 음성·마이크 보호를 위해 기본 `off`이며 업그레이드 시 `keepbt0.migrated` 표식이 없으면 1회 `off`로 강제 전환. |
 | **`cp_appearance`** | `auto`(기본) · `light` · `dark` | `persist.danpung.cp.appearance` | 자동은 차량 입력을 따르고 고정 정책은 세션 시작 때부터 적용합니다. |
 
-*(전체 24개 공개 설정과 18개 은퇴 설정 목록은 [설정 계약 문서](settings-reference.md)를 참조한다.)*
+다음 3.3절은 `0.9.7-r3` 당시의 설정 목록이다. `0.9.9-r5`는 [현행 설정 사전](settings-reference.md)의 공개 24개와 은퇴 19개, 별칭 1개를 관리한다. Native 정식판 새 설치는 S2를 요청하며 기본값 복원은 S0을 적용한다.
 
 ### 3.3 `DCore` 설정 트랜잭션 `43`개 영구 속성 원자 정합 총람
 

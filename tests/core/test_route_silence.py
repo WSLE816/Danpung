@@ -15,16 +15,17 @@ import zipfile
 
 from tests.core.candidate_artifacts import restore_delta, verified_image
 from tools.package_format import read_fast_delta
-from tests.core.test_dipo_owner import STUBS, TEST_MAIN_JAVA, OWNER_SRC, DELETE_SRC, ROOT
+from tests.core.test_dipo_owner import STUBS, TEST_MAIN_JAVA, OWNER_SRC, DELETE_SRC, WIRELESS_SRC, ROOT
 from tests.core.test_cp_lifecycle_history import (
     _chain_matches_archive,
     _delta_method_block,
     _delta_new_class_block,
     _find_matching_stock_odex,
     _smali_method_block,
+    exec_outputs,
     v039_delta,
 )
-from tools.build import built_smali_dir, compile_java, jdk
+from tools.build import built_smali_dir, compile_java, ensure_wireless_host, jdk
 
 
 _SMALI_RES_CONST_RE = re.compile(
@@ -318,6 +319,7 @@ def _check_dex_fence(data, *, route=False):
 
 
 def compile_fixture(tmp, extra=(), screen_adapter=None):
+    ensure_wireless_host()
     tmp = Path(tmp)
     excluded = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
     stubs = dict(STUBS)
@@ -347,7 +349,7 @@ def compile_fixture(tmp, extra=(), screen_adapter=None):
     fixtures = ROOT / "tests/lanes/stubs"
     src.extend(p for p in fixtures.rglob("*.java") if p.relative_to(fixtures).as_posix() not in stubs)
     src.extend(p for p in (ROOT / "src/kr-lanes").glob("*.java") if p.stem not in excluded)
-    src += [OWNER_SRC, DELETE_SRC, Path(__file__).with_name("RouteSilence.java"),
+    src += [OWNER_SRC, DELETE_SRC, WIRELESS_SRC, Path(__file__).with_name("RouteSilence.java"),
             ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java"]
     src.extend(extra)
     out = tmp / "classes"
@@ -420,18 +422,8 @@ class RouteSilenceTest(unittest.TestCase):
                     self.assertNotIn("Lcom/daudio/app/dipo/e/u;->a(Ljava/lang/Integer;Ljava/lang/Object;)V", block)
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            dex_bytes = restore_delta(stock_odex, lpd_bytes)
-                            _verify_late_maneuver_hooks_in_dex(self, dex_bytes)
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        _verify_late_maneuver_hooks_in_dex(self, dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -487,18 +479,8 @@ class RouteSilenceTest(unittest.TestCase):
                     )
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            dex_bytes = restore_delta(stock_odex, lpd_bytes)
-                            _verify_late_maneuver_ttl_in_dex(self, dex_bytes)
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        _verify_late_maneuver_ttl_in_dex(self, dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -558,17 +540,8 @@ class RouteSilenceTest(unittest.TestCase):
                     )
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            verify_dex(restore_delta(stock_odex, lpd_bytes))
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_dex(dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -624,17 +597,8 @@ class RouteSilenceTest(unittest.TestCase):
                     self.assertIsNotNone(_smali_method_block(turn_cls, "hasItem10(Ljava/lang/Object;)Z"))
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            verify_dex(restore_delta(stock_odex, lpd_bytes))
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_dex(dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -723,20 +687,9 @@ class RouteSilenceTest(unittest.TestCase):
                                 failures.append(f"HKMC_DiPO.delta: DanpungCpRoute missing {req}")
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    if not lpd_names:
-                        failures.append("Candidate archive lacks HKMC_DiPO delta or LPD")
-                    else:
-                        reconstructed = 0
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
-                                reconstructed += 1
-                        if reconstructed == 0:
-                            self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
-                        verified_candidate = True
+                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_dex(dex_bytes, label)
+                    verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -919,20 +872,9 @@ class RouteSilenceTest(unittest.TestCase):
                         failures.append("HKMC_DiPO.delta: DanpungCpStandard missing clearExactDistance")
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    if not lpd_names:
-                        failures.append("Candidate archive lacks HKMC_DiPO delta or LPD")
-                    else:
-                        reconstructed = 0
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
-                                reconstructed += 1
-                        if reconstructed == 0:
-                            self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
-                        verified_candidate = True
+                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_dex(dex_bytes, label)
+                    verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1018,20 +960,9 @@ class RouteSilenceTest(unittest.TestCase):
                                 failures.append(f"HKMC_DiPO.delta: DanpungCpRoute missing {req}")
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    if not lpd_names:
-                        failures.append("Candidate archive lacks HKMC_DiPO delta or LPD")
-                    else:
-                        reconstructed = 0
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
-                                reconstructed += 1
-                        if reconstructed == 0:
-                            self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
-                        verified_candidate = True
+                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_dex(dex_bytes, label)
+                    verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1127,22 +1058,10 @@ class RouteSilenceTest(unittest.TestCase):
                     for dn in delta_names:
                         verify_route_delta(inner.read(dn).decode("utf-8"), dn, required=dn.endswith("/HKMC_DiPO.delta"))
                 else:
-                    lpd_apps = ("HKMC_DiPO", "HKMC_GPM", "HKMC_Navi_ExSL", "Iap2ServerApp")
-                    dipo_reconstructed = 0
-                    for app in lpd_apps:
-                        lpd_names = sorted(n for n in names if n.startswith(f"patches/{app}.") and n.endswith(".lpd"))
-                        if app == "HKMC_DiPO" and not lpd_names:
-                            failures.append("Candidate archive lacks HKMC_DiPO delta or LPD")
-                            continue
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex(app, lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_route_dex(restore_delta(stock_odex, lpd_bytes), lpd_name, required=(app == "HKMC_DiPO"))
-                                if app == "HKMC_DiPO":
-                                    dipo_reconstructed += 1
-                    if dipo_reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    apps = ("HKMC_DiPO", "HKMC_GPM", "HKMC_Navi_ExSL", "Iap2ServerApp")
+                    for app in apps:
+                        for label, dex_bytes in exec_outputs(archive, inner, app):
+                            verify_route_dex(dex_bytes, label, required=(app == "HKMC_DiPO"))
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1232,20 +1151,9 @@ class RouteSilenceTest(unittest.TestCase):
                         failures.append("HKMC_DiPO.delta: DanpungProjectionOwner missing routeInput")
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    if not lpd_names:
-                        failures.append("Candidate archive lacks HKMC_DiPO delta or LPD")
-                    else:
-                        reconstructed = 0
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
-                                reconstructed += 1
-                        if reconstructed == 0:
-                            self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
-                        verified_candidate = True
+                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_dex(dex_bytes, label)
+                    verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1356,20 +1264,9 @@ class RouteSilenceTest(unittest.TestCase):
                     verify_delta(inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8"), "HKMC_DiPO.delta")
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    if not lpd_names:
-                        failures.append("Candidate archive lacks HKMC_DiPO delta or LPD")
-                    else:
-                        reconstructed = 0
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
-                                reconstructed += 1
-                        if reconstructed == 0:
-                            self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
-                        verified_candidate = True
+                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_dex(dex_bytes, label)
+                    verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1459,20 +1356,9 @@ class RouteSilenceTest(unittest.TestCase):
                     verify_delta(inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8"), "HKMC_DiPO.delta")
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    if not lpd_names:
-                        failures.append("Candidate archive lacks HKMC_DiPO delta or LPD")
-                    else:
-                        reconstructed = 0
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
-                                reconstructed += 1
-                        if reconstructed == 0:
-                            self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
-                        verified_candidate = True
+                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_dex(dex_bytes, label)
+                    verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1591,24 +1477,9 @@ class RouteSilenceTest(unittest.TestCase):
                     verify_delta(inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8"), "HKMC_DiPO.delta")
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    if not lpd_names:
-                        failures.append("Candidate archive lacks HKMC_DiPO delta or LPD")
-                    else:
-                        reconstructed = 0
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
-                                reconstructed += 1
-                        if reconstructed == 0:
-                            message = "INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요"
-                            if require_supplied:
-                                failures.append(message)
-                            else:
-                                self.skipTest(message)
-                        verified_candidate = True
+                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO", require_supplied=require_supplied):
+                        verify_dex(dex_bytes, label)
+                    verified_candidate = True
 
         checked_chain = False
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -1742,10 +1613,14 @@ class RouteSilenceTest(unittest.TestCase):
             members = fmt.read_zip(outer.read("packages/danpung.zip"))
         sections, _ = fmt.parse_ini_strict(members["NEMESIS.data"].decode("utf-8"))
         libraries = {"libDLanes.so": JNI_ROWS["libDLanes.so"]}
+        wireless = "libDWireless.so"
+        wireless_apps = {"PhoneProjection", "HKMC_DiPO", "HKMC_GPM", "Iap2ServerApp"}
         if b"wave=r2-w2" not in members["BUILD"].split():
             libraries.update({name: JNI_ROWS[name] for name in ("libDCarPlay.so", "libDAA.so")})
             if not re.search(rb"(?m)^cp_theme=", members["files/settings-default.conf"]):
                 libraries["libDCarPlay.so"] = sorted(dv._W3_CARPLAY_ROWS)
+            else:
+                libraries[wireless] = JNI_ROWS[wireless]
         elfs = {}
         for name, contract in libraries.items():
             source, = [sec["source"] for key, sec in sections.items()
@@ -1763,12 +1638,19 @@ class RouteSilenceTest(unittest.TestCase):
                 self.assertCountEqual(report["unmatched_absent_owners"][name], set(rows) - set(local))
 
         native_tbt = dv._PRIMARY_TBT_ROW in libraries.get("libDCarPlay.so", ())
-        for app, specs in dv.jni_specs_by_app(elfs).items():
+        by_app = dv.jni_specs_by_app(elfs)
+        if wireless in libraries:
+            self.assertEqual({app for app, specs in by_app.items() if wireless in specs}, wireless_apps)
+            self.assertEqual(set(by_app["PhoneProjection"]), {wireless})
+        for app, specs in by_app.items():
+            if app == "PhoneProjection" and wireless not in libraries:
+                continue
             with self.subTest(app=app):
-                has_lanes = app != "Iap2ServerApp" or not native_tbt
+                has_lanes = app != "PhoneProjection" and (app != "Iap2ServerApp" or not native_tbt)
                 self.assertEqual("libDLanes.so" in specs, has_lanes)
-                if not has_lanes:
-                    self.assertEqual(set(specs), {"libDCarPlay.so"})
+                if app == "Iap2ServerApp" and not has_lanes:
+                    self.assertEqual(set(specs), {"libDCarPlay.so", wireless} if wireless in libraries
+                                     else {"libDCarPlay.so"})
                 expected = sum(len(libraries[name]) for name in specs)
                 local_cp = {"HKMC_DiPO": "Lkr/danpung/dnative/DCarPlayBridge;",
                             "Iap2ServerApp": "Lkr/danpung/dnative/DIap2Bridge;"}.get(app)
@@ -1793,7 +1675,7 @@ class RouteSilenceTest(unittest.TestCase):
                             methods = _delta_new_class_block(delta, owner)
                             self.assertIsNotNone(methods)
                             self.assertRegex(methods, r"(?m)^\.method\b[^\n]*\bnative\s+" + re.escape(name + proto) + r"$")
-                if deltas:
+                if deltas or "bin/lp-dex-porter" in members:
                     from .test_cp33_dclimate_rail import archive_dex
                     for model, data in archive_dex(archive, members, app):
                         if not has_lanes:

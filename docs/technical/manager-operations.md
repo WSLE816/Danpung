@@ -1,10 +1,20 @@
 # 관리 앱 아키텍처, 9개 트램펄린 + `DCore` 단일 런타임 및 `dp-logd` 진단 수집 운영
 
-단풍 `0.9.8-r11` 관리 앱의 `versionCode`는 **48**입니다. 관리 앱 `Bridge.java`와 런타임 [셸 스크립트 9개](../../packaging/runtime/dp-manager/control.sh)는 제어·수명주기·기록·감시·공조 작업을 [`bin/DCore`](../../src/d-native/crates/d-core/src/ctl/mod.rs)(`098r11`)에 위임합니다. 설정 계약은 공개 24개, 은퇴 19개, 별칭 포함 정리 44개입니다.
+## 0.9.9-r5 Native 설치와 수집 기록 해석
+
+정식판은 [관리 앱 54](../../toolchain/manager/release.json)와 DCore `099r5`를 사용합니다. [`--native-release`](native-dex-porter.md)로 조립한 ZIP의 `package_variant=native`와 `build_tier=official-release`를 확인하세요. 새 설치 시 정식판과 같은 버전의 `--native-test` 모두 CarPlay 공조·테마가 켜집니다(S2). 정식판은 개발 모드와 로그가 꺼져 있고 시험본은 개발 모드가 켜집니다. 정식판 업데이트에서는 저장된 공조·테마 선택을 유지합니다. 앱에서 **기본값 복원**을 선택하면 두 설정이 꺼집니다(S0).
+
+- **설치 결과**는 해당 작업의 큐 등록, 작업 종료, `hooks.last`, `integrity`를 함께 확인합니다. `live`와 `out`은 대상 파일 수입니다. 패치 대상 13개와 추가 파일 8개의 적용 결과를 따로 대조합니다. 런타임 빌드 이름만으로 같은 버전의 ZIP을 구별할 수 없으므로 설치 ZIP의 지문과 `BUILD_RECEIPT.json`의 `package_variant`, `build_tier`도 보관합니다.
+- **설치 시간**은 같은 작업의 큐 등록부터 성공 종료까지 비교합니다. [앱별 시간 수집기](../../src/d-native/crates/d-core/src/ctl/collect/timing.rs)는 Fast와 Java 포터의 마지막 기록을 읽습니다. 다른 설치 방식으로 바꾸거나 캐시를 재사용하면 예전 값이 남습니다. `last_fast_ms`와 `last_porter_ms`를 [Native 설치본](native-dex-porter.md)의 시간으로 합산하지 마세요. Java의 단계 합계에는 VM 시작과 순정 최적화가 빠집니다.
+- **USB 저장**을 요청할 때 정리 작업이 `collect.pin`을 사용 중이면 [수집기](../../src/d-native/crates/d-core/src/ctl/collect.rs)가 최대 1초 동안 잠금을 재시도합니다. [기록기](../../src/d-native/crates/d-core/src/supervisor/mod.rs)는 저장 공간 검사와 정리를 끝낸 뒤 주기별 준비 신호를 보냅니다. USB의 `REPORT.txt`에서 기본 기록 손실과 상세 기록 생략을 구분합니다.
+
+## 관리 앱과 DCore
+
+관리 앱의 `versionCode`는 `0.9.8-r11`에서 48, `0.9.9-r5`에서 54입니다. 관리 앱 `Bridge.java`와 런타임 [셸 스크립트 9개](../../packaging/runtime/dp-manager/control.sh)는 제어·수명주기·기록·감시·공조 작업을 [`bin/DCore`](../../src/d-native/crates/d-core/src/ctl/mod.rs)(`099r5`)에 위임합니다. 설정 계약은 공개 24개, 은퇴 19개, 별칭 포함 정리 44개입니다.
 
 단풍 관리 앱(`DanpungManager.apk`, 패키지명 `kr.danpung.manager`)은 국내형 V039·V040 Gen5W 헤드유닛에 설치된 단풍 LivePatch 런타임의 현재 상태를 조회하고, 사용자가 선택한 설정·진단·안전 모드·복구 작업을 NEMESIS 루트 브리지를 통해 `bin/DCore ctl`(및 호환 트램펄린 `dp-manager/control.sh`)에 위임합니다. 차량의 순정 설정 앱은 단풍의 근접 안내 거리, 스마트폰 공조 선언, CarPlay 표시·오디오 설정 네 가지, 무선 오디오 버퍼, 진단 링 버퍼 수집 및 USB 저장 상태를 알지 못하므로, 관리 앱이 이를 단일 인터페이스로 통합하고 **설정 파일에 영구 저장된 값**과 **현재 차량 런타임이 실제로 읽고 있는 값**을 명확히 구분해 표시합니다.
 
-**CarPlay → 무선 연결 안정화**(`cp_stability`)는 확인된 7개 펌웨어·활성 모델 조합에서 일반 모드와 개발 모드 모두에 표시합니다. 기본값은 켜짐이며 공조·테마와 무관하게 다음 무선 CarPlay 연결부터 적용합니다. 끄면 `settings.conf`에 선택을 저장하고 `persist.danpung.cp.stab`에 반영합니다. 재부팅·개발 모드 종료·업데이트 후에도 이 선택을 유지합니다. 기본값을 복원하면 다시 켜집니다. [일반 제거](../../src/d-native/crates/d-core/src/hooks/uninstall.rs) 시 Android 속성을 정리하고 `settings.conf`와 정상 프리셋을 보존합니다. 재설치하면 보존된 설정을 다시 적용합니다. 주야간 교대 시험 등 나머지 개발용 설정은 일반 모드에서 숨깁니다.
+**CarPlay → 무선 연결 안정화**(`cp_stability`)는 [확인된 8개 펌웨어·활성 모델 조합](../../src/d-native/crates/d-common/src/lib.rs)에서 일반 모드와 개발 모드 모두에 표시합니다. 기본값은 켜짐이며 공조·테마와 무관하게 다음 무선 CarPlay 연결부터 적용합니다. 끄면 `settings.conf`에 선택을 저장하고 `persist.danpung.cp.stab`에 반영합니다. 재부팅·개발 모드 종료·업데이트 후에도 이 선택을 유지합니다. 기본값을 복원하면 다시 켜집니다. [일반 제거](../../src/d-native/crates/d-core/src/hooks/uninstall.rs) 시 Android 속성을 정리하고 `settings.conf`와 정상 프리셋을 보존합니다. 재설치하면 보존된 설정을 다시 적용합니다. 주야간 교대 시험 등 나머지 개발용 설정은 일반 모드에서 숨깁니다.
 
 [사용자 안내](../USER_GUIDE_KO.md) · [설치 및 안전 모드 안내](../INSTALL_AND_SAFEMODE_KO.md) · [24개 설정값 사전](settings-reference.md) · [공개본 검증 범위](../VERIFICATION_KO.md)
 
@@ -18,12 +28,12 @@ CarPlay 테마 보호 상태에서 **재시도**를 누르면 DCore가 이전 �
 
 ```mermaid
 flowchart LR
-    UI["MainActivity (API 18 UI Thread · v48)"]
+    UI["MainActivity (API 18 UI Thread · v54)"]
     B1["Primary Bridge (queue + 120s timeout)"]
     B2["markBridge (instant mark / scenario)"]
     B3["stopBridge (instant pattern-stop)"]
     NR["/system/xbin/nemesis root -c"]
-    CTL["bin/DCore ctl (control.sh 3줄 트램펄린)"]
+    CTL["bin/DCore ctl (control.sh와 같은 실행 경로)"]
     TXN["ctl/settings + transaction.rs (24 공개 / 19 은퇴 / 44 정리)"]
     HOOKS["DCore hook pre/post/preun/postun (scripts/*.sh 트램펄린)"]
     CONF["/data/nemesis/danpung-control/settings.conf + flag files"]
@@ -66,7 +76,7 @@ flowchart LR
 
 ### 1.2 `Bridge.allowedAction()` 화이트리스트와 실행 격리
 
-`Bridge.java`는 UI에서 조립한 고정 액션 문자열만 `/system/xbin/nemesis root -c "exec /data/nemesis/apps/danpung/bin/DCore ctl <action>"`으로 넘깁니다(`dp-manager/control.sh` 역시 동일한 `exec /data/nemesis/apps/danpung/bin/DCore ctl "$@"` 3줄 트램펄린입니다). 사용자 자유 입력 문자열은 앱 어디에서도 받지 않으며, 실행 직전 `Bridge.allowedAction()`이 일반 명령(`cp-theme-retry`, `(?:cc|cpcc)-preset-clear [1-3]`, CarPlay 표시·오디오 설정과 통합 공조 스위치 포함)은 **80자 이하 + `CONTROL_ACTION` 정규식 전체 일치(`matches()`)**로, `cc-layout <spec>` 및 `cc-preset-save <1-3> <spec>`은 **`ClimateLayoutSpec.isValidSpec()`**(최대 200자, 순수 ASCII `[A-Za-z0-9_,:-]`, 프리셋 `1..7` 또는 `v2:<stepper|compact>:<leftCsv|->:<rightCsv|->`, 20개 허용 토큰·중복·스마트시트 충돌 검증)으로, `cpcc-layout <v1:...>` 및 `cpcc-preset-save <1-3> <v1:...>`은 **`CpClimateLayout.parse()`**(`>= 0`, 22비트 CarPlay 공조 마스크)로 강제합니다. [Bridge.java](../../toolchain/manager/app/src/kr/danpung/manager/Bridge.java) · [ClimateLayoutSpec.java](../../toolchain/manager/app/src/kr/danpung/manager/ClimateLayoutSpec.java) · [CpClimateLayout.java](../../toolchain/manager/app/src/kr/danpung/manager/CpClimateLayout.java)
+`Bridge.java`는 UI에서 조립한 고정 액션 문자열만 `/system/xbin/nemesis root -c "exec /data/nemesis/apps/danpung/bin/DCore ctl <action>"`으로 넘깁니다(`dp-manager/control.sh` 역시 동일한 `exec /data/nemesis/apps/danpung/bin/DCore ctl "$@"` 트램펄린입니다). 사용자 자유 입력 문자열은 앱 어디에서도 받지 않으며, 실행 직전 `Bridge.allowedAction()`이 일반 명령(`cp-theme-retry`, `(?:cc|cpcc)-preset-clear [1-3]`, CarPlay 표시·오디오 설정과 통합 공조 스위치 포함)은 **80자 이하 + `CONTROL_ACTION` 정규식 전체 일치(`matches()`)**로, `cc-layout <spec>` 및 `cc-preset-save <1-3> <spec>`은 **`ClimateLayoutSpec.isValidSpec()`**(최대 200자, 순수 ASCII `[A-Za-z0-9_,:-]`, 프리셋 `1..7` 또는 `v2:<stepper|compact>:<leftCsv|->:<rightCsv|->`, 20개 허용 토큰·중복·스마트시트 충돌 검증)으로, `cpcc-layout <v1:...>` 및 `cpcc-preset-save <1-3> <v1:...>`은 **`CpClimateLayout.parse()`**(`>= 0`, 22비트 CarPlay 공조 마스크)로 강제합니다. [Bridge.java](../../toolchain/manager/app/src/kr/danpung/manager/Bridge.java) · [ClimateLayoutSpec.java](../../toolchain/manager/app/src/kr/danpung/manager/ClimateLayoutSpec.java) · [CpClimateLayout.java](../../toolchain/manager/app/src/kr/danpung/manager/CpClimateLayout.java)
 
 - **의미적 값 강제(Defense-in-Depth):** 예를 들어 무선 Android Auto 오디오 버퍼 변경 시 UI는 `set aa_buffer large` 또는 `set aa_buffer normal`만 허용하고, 내부 프레임 수에 해당하는 `set aa_buffer 36`이나 `set aa_buffer 24`는 Java 정규식 단계(`set aa_buffer (?:normal|large)`)와 셸 `control.sh` 1차 `case` 검증 양쪽에서 모두 거부합니다. 이렇게 UI 계약을 의미적 라벨로 고정함으로써 향후 펌웨어별 내부 크레딧 윈도우 값이 바뀌더라도 앱과 제어 스크립트의 인터페이스가 깨지지 않습니다.
 - **내부 진입점 차단:** 패키지 수명 주기 전용 명령(`reconcile`, `stop-for-uninstall`), 수동 북마크 명령(`status`), 내부 자식 호출(`pattern-note`, `job <...>`)은 `Bridge.allowedAction()` 목록에 의도적으로 제외되어 있어 UI 앱에서 호출할 수 없습니다.
@@ -150,6 +160,14 @@ can't create temporary file /tmp/shXXXXXX.tmp: Read-only file system
 #### 기록 시작과 종료에 사용하는 PID
 
 `DCore logd supervise`는 기본 필터가 준비되면 `run/dfilter.pid`에 감독자의 PID·시작 틱·부팅 ID(`PidToken`)를 기록하고, 함께 가동되는 인프로세스 상세 필터의 표식으로 `run/ddetailf.pid`에도 같은 토큰을 기록합니다(기록 종료 시 정리). 자정에 세그먼트가 바뀌어도 감독자의 소유권 표식은 이어집니다. [감독자와 필터 수명](../../src/d-native/crates/d-core/src/supervisor/mod.rs) · [상태 및 PID 검증](../../src/d-native/crates/d-core/src/ctl/state.rs)
+
+[기록 감독자](../../src/d-native/crates/d-core/src/supervisor/mod.rs)는 정지 신호를 프레임마다 확인합니다. 파일로 남긴 정지 요청은 기존 50ms 주기와 깨우기 신호에 맞춰 확인합니다. 로그가 몰려도 프레임마다 같은 파일을 조회하지 않습니다.
+
+전원 정지를 확인하면 수집기를 세우고 기존 구간의 기본·상세 원본을 마감합니다. 이때 [USB 내보내기용 캐시](../../src/d-native/crates/d-core/src/logd/export_cache.rs)를 새로 만들지 않고 진행 중인 임시 작업도 취소합니다. 임시 파일 정리에는 최대 200ms를 기다립니다. 기존에 완료한 캐시는 유지합니다. USB 저장은 캐시가 없거나 원본과 다르면 원본을 읽어 같은 필터를 적용합니다. 전원 복귀 후 새 구간에서 캐시 생성을 다시 허용합니다.
+
+AA·CarPlay·순정 내비게이션의 [로그 작성자](../../src/kr-lanes/DanpungLog.java)는 `FileObserver`로 USB 저장 요청 파일의 게시를 감지합니다. Android 콜백은 기존 작업자만 깨웁니다. 이전 파일 쓰기가 끝나고 기록 세대가 바뀐 뒤에 작업자가 응답합니다. 같은 요청이 두 번 도착해도 한 번만 처리합니다.
+
+알림을 놓치면 평상시 80ms 간격으로 다시 확인합니다. 감시 등록에서 예외가 발생하면 기존 25·50ms 확인 방식을 씁니다. 전원 정지와 기록 종료가 함께 확인되면 12회 중 한 번만 파일을 확인하고 복귀 속성과 새 알림은 계속 확인합니다. 앱 응답 대기 180ms와 기록 감독자 응답 대기 200ms는 서로 다른 기한입니다. [기록 세대와 저장 응답 시험](../../tests/lanes/HostLogFenceTest.java)
 
 관리 앱의 **기록 시작**, 기록 상태·마크, 상시 기록 재개, PCM·연결 샘플러는 현재 모드의 유효한 표식을 확인합니다. 기동 확인 8초가 지나도 감독자가 준비 중이면 세션을 보존해 다음 요청에서 이어받습니다. 종료 시에는 감독자를 `cpuctl/apps`로 승격해 마지막 기록을 처리하도록 합니다. 네이티브 제어기는 감독자의 15초 드레인을 기다리며, 최종 정리까지 포함한 종료 대기의 상한은 20초입니다. [네이티브 제어기](../../src/d-native/crates/d-core/src/ctl/jobs.rs) · [F12 시작·종료 회귀](../../tests/core/test_f12_dlogd_ctl_lifecycle.py)
 
@@ -239,7 +257,7 @@ Broadcom AP가 단말 해제 사유를 출력하면 **17은 무선 ACK 연속 �
 |---|---|---|
 | `diag lanes` / `diag conn` | 없음 | 최신 세그먼트에서 차선(`lane.*`) 또는 연결(`conn.*`, `cplink.*`)을 표시합니다. `cplink.last_fault`는 마지막 오류의 세대·종류·값·세션 시작 후 경과 초·누적 횟수입니다. |
 | `diag health` | 없음 | 호환 등급(`compat_tier`, `onebin_model`), 핵심 프로세스 8종(`sink`/`pp`/`dipo`/`iap2`/`navi`/`bt`/`btsettings`/`manager`) PID:시작틱(`ll_procs`), `dp-logd`·`dp-usbwifi-provider`·**`service.native` (`dp-native-health`)** 서비스 상태, **`native_health_lines`**(`native.install`, `native.observed`, `native.last.<comp>.<reason>`, `native.iap2.{pending,interrupted,fault}`), `cp.link.*`/`cp.link.prev.*`, 최근 2세션 CarPlay 좌석 통지(`cp.seats.*`), `navaudio` 협상·버퍼 요약, LivePatch 요약, **범용 USB Wi-Fi 백엔드(`wifi.backend`: `builtin`/`usb-wlan0`/`grt`/`external-usb`/`none`, 드라이버명만 출력·MAC 미수집)**, `eth0` 대역 충돌(`wifi.eth_clash`), `/data` 여유 MiB |
-| `diag integrity` | 없음 | `livepatch-targets.txt`에서 공식 구성 20행(패치 13개, 권한 XML 4개, D 라이브러리 3개)을 NEMESIS 상태 및 출력과 대조하고 `.so`·`.odex`·`.apk` LivePatch 동거 패키지를 함께 감지합니다(`integrity.rs`). 선택형 코덱 어댑터가 있으면 대상이 하나 늘어납니다. |
+| `diag integrity` | 없음 | `livepatch-targets.txt`에서 Native 정식 구성 21행(패치 13개, 권한 XML 4개, D 라이브러리 4개)을 NEMESIS 상태 및 출력과 대조하고 `.so`·`.odex`·`.apk` LivePatch 동거 패키지를 함께 감지합니다(`integrity.rs`). 선택형 코덱 어댑터가 있으면 대상이 하나 늘어납니다. |
 | `livepatch-status` | 없음 | `wrapper`, `safe`, `mounted_ok/total`, `farmed_ok/total`, `unmounted`, `build` 출력 |
 | `livepatch-safe on\|off` | 획득 | 패턴 시험 및 실행 중 분리 작업(`job.pid`) 없음을 확인한 뒤 `nemesis livepatch safe <on\|off>` → `sync` → 마크 기록 → 1초 후 `/system/bin/reboot` |
 | `livepatch-repair` | 분리 후 해제 | `do_detach`로 분리 실행. `NEMESIS 1.17.2+`의 7개 앱 `porter` 지문 패치 + 캐시 없는 `dexopt --preopt`와 `stop=` 재기동이 수 분~최대 15분 소요될 수 있으므로 `do_livepatch_repair()` 진입 직후 전역 `$LOCK`을 해제해 `ui-state`/`job-status`/`mark` 응답성을 유지(동시성 보호는 `job.pid` 담당) |
@@ -253,8 +271,8 @@ Broadcom AP가 단말 해제 사유를 출력하면 **17은 무선 ACK 연속 �
 
 1. **Java ↔ `DCore` 허용 계약 동기화:** `set aa_buffer large` 허용과 `set aa_buffer 36` 거부, 새 키 추가 시 `Bridge.java`의 `CONTROL_ACTION`과 `DCore` [`settings.rs`](../../src/d-native/crates/d-core/src/ctl/settings.rs)의 `valid()`/`precheck()` 및 [`danpung_contract.toml`](../../src/d-native/schema/danpung_contract.toml)이 모두 일치하는지 대조합니다.
 2. **`ui-state` 및 작업 경계 확인:** `job` 또는 `build` 키가 빠진 응답에서 스위치가 잠기는지, 알 수 없는 부가 키가 섞인 정상 응답을 안전하게 무시하는지, `job=running` 직후 소유 프로세스가 정상 종료(`done`)할 때와 비정상 소멸(`lost`)할 때를 구분하는지 확인합니다.
-3. **트램펄린·비상 셸 및 설정 계약 검사:** `tools/package_format.py`의 `check_livepatch_scripts()`(9개 3줄 트램펄린 및 안전 모드/추출 스크립트 LF-only, BOM 없음, 금지 명령 19종 0건, heredoc/here-string 0건, `/system` 쓰기 0건, `mksh -n` 통과)와 설정 계약(**24 공개 / 19 은퇴 / 44 정리**)을 통과해야 합니다.
-4. **관리 앱 확인.** `python -B toolchain/manager/build.py verify`로 패키지 `kr.danpung.manager`, `versionName=0.9.8-r11`, `versionCode=48`, v1 서명과 재빌드한 앱의 내용을 확인합니다. [관리 앱 빌더](../../toolchain/manager/build.py) · [배포 파일 지문](../../packaging/binary-pins.json)
+3. **트램펄린·비상 셸 및 설정 계약 검사:** `tools/package_format.py`의 `check_livepatch_scripts()`(9개 트램펄린 및 안전 모드/추출 스크립트 LF-only, BOM 없음, 금지 명령 19종 0건, heredoc/here-string 0건, `/system` 쓰기 0건, `mksh -n` 통과)와 설정 계약(**24 공개 / 19 은퇴 / 44 정리**)을 통과해야 합니다.
+4. **관리 앱 확인.** `python -B toolchain/manager/build.py verify`로 패키지 `kr.danpung.manager`, `versionName=0.9.9-r5`, `versionCode=54`, v1 서명과 재빌드한 앱의 내용을 확인합니다. [관리 앱 빌더](../../toolchain/manager/build.py) · [배포 파일 지문](../../packaging/binary-pins.json)
 
 ## 0.9.6-r0 ~ 0.9.6-r4 진단 필터 및 안내음 출력 진단 (`navpcm` · `tp_*` · `routesub` · `AAVER`)
 

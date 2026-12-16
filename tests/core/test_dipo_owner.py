@@ -15,6 +15,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OWNER_SRC = ROOT / "src" / "kr-projection-owner" / "DanpungProjectionOwner.java"
+WIRELESS_SRC = ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java"
 DELETE_SRC = ROOT / "src" / "kr-projection-delete" / "DanpungProjectionDelete.java"
 APPEARANCE_SRC = ROOT / "src" / "kr-cpclimate" / "java" / "kr" / "danpung" / "cpc" / "CpAppearance.java"
 
@@ -1692,7 +1693,8 @@ public final class OwnerRegressionSuite {
         ops.clock.advance(10000);
         check(ops.playCalls == 0, "#6d 0 surprise playback when screen enabled 20 min later");
 
-        // 6e. New session opens fresh initial window
+        // 6e. An actual session boundary opens a fresh initial window.
+        DanpungProjectionOwner.cpAutoFinalized(svc);
         DanpungProjectionOwner.cpAutoActivated(svc, 1);
         ops.clock.advance(1500);
         check(ops.playCalls == 1, "#6e new session gets fresh initial window");
@@ -1788,8 +1790,161 @@ public final class OwnerRegressionSuite {
             ops.clock.advance(1600);
             check(ops.enterCalls==0 && ops.playCalls==0,"keep foreground, unknown, wired, user change, guards or stale task: "+scenario);
         }
+        testWirelessAutoOwnership();
+        testAutoPlayInterruption();
+        testWirelessPolicyLoss();
         DanpungProjectionOwner.AutoCarPlay.useOps(null);
         System.out.println("PASS test06_carplayInitialAutoplayWindow");
+    }
+
+    static void testAutoPlayInterruption() {
+        for (final String point : new String[]{"focus-call", "main-rear", "focus-playing", "pause", "focus-retry"}) {
+            reset(false);
+            FakeAutoOps ops = new FakeAutoOps() {
+                public boolean acquireAudioFocusAndMicom(Object svc) {
+                    if ("focus-call".equals(point)) phoneCall = 1;
+                    if ("focus-playing".equals(point)) musicPlaying = true;
+                    return super.acquireAudioFocusAndMicom(svc);
+                }
+                public void requestMainAudio(Object svc) {
+                    if ("main-rear".equals(point)) rearView = true;
+                    super.requestMainAudio(svc);
+                }
+            };
+            Object svc = new Object();
+            DanpungProjectionOwner.AutoCarPlay.useOps(ops);
+            boolean retry = "focus-retry".equals(point);
+            boolean sent = "pause".equals(point);
+            ops.focusGranted = !retry;
+            DanpungProjectionOwner.cpAutoActivated(svc, 1);
+            DanpungProjectionOwner.cpAutoScreenEnabled(svc);
+            ops.clock.advance(600);
+            check(ops.playCalls == (sent ? 1 : 0), "initial play " + point);
+            if ("focus-call".equals(point)) check(ops.mainAudioCalls == 0, "call acquired MainAudio");
+            // A pause or the end of a call must not trigger another Play.
+            ops.phoneCall = 0;
+            ops.rearView = false;
+            ops.musicPlaying = false;
+            ops.focusGranted = true;
+            ops.clock.advance(5000);
+            check(ops.focusCalls == (retry ? 2 : 1) && ops.playCalls == (sent || retry ? 1 : 0),
+                    "unexpected focus or play on retry " + point);
+            if (sent) check((cpFacts() & 72) == 64, "paused is not confirmed playback");
+            DanpungProjectionOwner.cpAutoFinalized(svc);
+        }
+    }
+
+    static void testWirelessPolicyLoss() {
+        // Simulate a cached D.off result in the test VM. Never touch the device control directory.
+        try {
+            Class<?> policy = Class.forName("kr.danpung.usbexisting.WirelessPolicy");
+            java.lang.reflect.Field ready = policy.getDeclaredField("ready");
+            java.lang.reflect.Field checked = policy.getDeclaredField("checkedAt");
+            ready.setAccessible(true);
+            checked.setAccessible(true);
+            for (int scenario=0; scenario<3; scenario++) {
+                reset(false);
+                publishSession(A, IDA);
+                FakeAutoOps ops = new FakeAutoOps();
+                DanpungProjectionOwner.AutoCarPlay.useOps(ops);
+                Object svc = new Object();
+                DanpungProjectionOwner.cpAutoActivated(svc, 1);
+                Runnable delayed = ops.clock.queue.get(0).task;
+                if (scenario != 0) {
+                    publishSession(B, IDB);
+                    if (scenario == 2) svc = new Object();
+                    DanpungProjectionOwner.cpAutoActivated(svc, 1);
+                }
+                synchronized (policy) {
+                    checked.setLong(null, System.nanoTime());
+                    ready.setBoolean(null, false);
+                    try {
+                        if (scenario == 0) ops.clock.advance(1500);
+                        else delayed.run();
+                    } finally {
+                        checked.setLong(null, 0L);
+                    }
+                }
+                if (scenario == 0) ops.clock.advance(1200000);
+                DanpungProjectionOwner.cpAutoScreenEnabled(svc);
+                ops.clock.advance(600);
+                int expected = scenario == 0 ? 0 : 1;
+                check(ops.focusCalls == expected && ops.playCalls == expected,
+                      "policy loss must retire only the matching window, scenario " + scenario);
+            }
+        } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+    }
+
+    static int cpFacts() {
+        try {
+            java.lang.reflect.Field f = DanpungProjectionOwner.AutoCarPlay.class.getDeclaredField("sessionFacts");
+            f.setAccessible(true);
+            return f.getInt(null);
+        } catch (Exception error) { throw new AssertionError(error); }
+    }
+    static void testWirelessAutoOwnership() {
+        reset(false);
+        publishSession(A, IDA);
+        final Object old = new Object(), svc = new Object();
+        FakeAutoOps ops = new FakeAutoOps();
+        DanpungProjectionOwner.AutoCarPlay.useOps(ops);
+        DanpungProjectionOwner.cpAutoActivated(old, 1);
+        DanpungProjectionOwner.cpAutoActivated(svc, 1);
+        int pending = ops.clock.queue.size();
+        DanpungProjectionOwner.cpAutoScreenEnabled(old);
+        int staleJobs = ops.clock.queue.size() - pending;
+        check(cpFacts() == 17, "old CP screen not attributed to new service");
+        DanpungProjectionOwner.cpAutoScreenEnabled(svc);
+        check(cpFacts() == 19, "CP screen callback");
+        ops.clock.advance(600);
+        int staleScreen = ops.playCalls;
+        check(cpFacts() == 87, "CP request is not playback");
+        ops.clock.advance(3000);
+        check(cpFacts() == 95, "CP playing observed on retry");
+        ops.musicPlaying = false; // paused after initial playback
+        int posts = ops.clock.queue.size();
+        DanpungProjectionOwner.cpAutoActivated(svc, 1);
+        int duplicateJobs = ops.clock.queue.size() - posts;
+        ops.clock.advance(4000);
+        int duplicatePlay = ops.playCalls;
+
+        // A new native offer can precede the next DipoService activation, even for the same phone.
+        int staleFocus = 0, stalePlay = 0;
+        for (int scenario = 0; scenario < 5; scenario++) {
+            reset(false);
+            publishSession(A, IDA);
+            ops = new FakeAutoOps();
+            DanpungProjectionOwner.AutoCarPlay.useOps(ops);
+            DanpungProjectionOwner.cpAutoActivated(svc, 1);
+            if (scenario != 0) DanpungProjectionOwner.cpAutoScreenEnabled(svc);
+            if (scenario == 2) {
+                ops.focusGranted = false;
+                ops.clock.advance(600);
+                check(ops.focusCalls == 1, "initial focus denied before the retry");
+                ops.focusGranted = true;
+            }
+            if (scenario == 3) {
+                // A replacement service can reuse the same numeric generation.
+                long generation = owner().generation;
+                cp = new CarPlayService();
+                cp.dipoService = dipo;
+                DanpungProjectionOwner.attach(cp);
+                drain();
+                publishSession(B, IDB);
+                check(owner().generation == generation, "owner counter reused");
+            } else {
+                publishSession(B, IDB);
+                if (scenario == 4) publishSession(A, IDA);
+            }
+            int before = ops.focusCalls;
+            ops.clock.advance(4000);
+            staleFocus += ops.focusCalls - before;
+            stalePlay += ops.playCalls;
+        }
+        check(staleJobs == 0 && staleScreen == 1 && duplicateJobs == 0 && duplicatePlay == 1
+              && staleFocus == 0 && stalePlay == 0, "wireless stale screen queue=" + staleJobs
+              + " plays=" + staleScreen + " duplicate jobs=" + duplicateJobs + " plays=" + duplicatePlay
+              + " stale focus=" + staleFocus + " plays=" + stalePlay);
     }
 
     // ==================== #39: stopRetry 15 -> 17 fallback ====================
@@ -4366,6 +4521,90 @@ public final class OwnerRegressionSuite {
         System.out.println("auto-appearance-follows-car=ok");
     }
 
+    // Drive the existing reflection boundary without adding a second OEM reader to the owner.
+    static int videoResult;
+    static AppearanceService duringResolve;
+    public static int[] resolveVideoSample(int raw, String policy, String override) {
+        int[] value = kr.danpung.cpc.CpAppearance.resolve(raw, policy, override);
+        if (value[0] == 0 && value[3] < 0) value[1] = videoResult;
+        if (duringResolve != null) {
+            AppearanceService active = duringResolve;
+            duringResolve = null;
+            DanpungProjectionOwner.cpAppearanceNight(active, false);
+        }
+        return value;
+    }
+
+    static void testVideoSetupWatch() throws Exception {
+        reset(true);
+        java.lang.reflect.Method session = kr.danpung.cpc.CpAppearance.class.getDeclaredMethod(
+                "sessionMode", Integer.TYPE, Integer.TYPE);
+        session.setAccessible(true);
+        java.lang.reflect.Method previous = DanpungProjectionOwner.appearanceResolve;
+        try {
+            DanpungProjectionOwner.appearanceResolve = OwnerRegressionSuite.class.getMethod(
+                    "resolveVideoSample", Integer.TYPE, String.class, String.class);
+            SystemProperties.set("persist.danpung.log", "0");
+            SystemProperties.set(DanpungProjectionOwner.PROP_APPEARANCE, "auto");
+            SystemProperties.set(DanpungProjectionOwner.PROP_APPEARANCE_SET, "");
+            for (int mode = 0; mode <= 2; mode++) for (int raw = 0; raw >= -1; raw--) {
+                session.invoke(null, mode, 6);
+                AppearanceService svc = new AppearanceService();
+                DanpungProjectionOwner.AppearanceWatch w = new DanpungProjectionOwner.AppearanceWatch(svc, "auto", "");
+                synchronized (DanpungProjectionOwner.APPEARANCE_LOCK) {
+                    DanpungProjectionOwner.appearanceWatch = w;
+                    DanpungProjectionOwner.cpCarNightService = new java.lang.ref.WeakReference<Object>(svc);
+                    DanpungProjectionOwner.cpCarNight = raw;
+                    DanpungProjectionOwner.cpCarNightSeq++;
+                    w.lastResolved = raw;
+                }
+                videoResult = raw;
+                check(!w.poll(), "unchanged or missing VideoSetup reading stays quiet");
+                int start = DanpungProjectionOwner.appearancePushes;
+                int[] sequence = raw == 0 ? new int[]{1, 0} : new int[]{0, 1, 0};
+                for (int expected : sequence) {
+                    videoResult = expected;
+                    check(w.poll() && w.pushQueued, "VideoSetup edge queues with raw=" + raw + " mode=" + mode);
+                    Handler.lastAppearancePush.run();
+                    boolean sent = raw < 0 ? com.daudio.app.dipo.e.b.last : svc.lastMapped;
+                    check(sent == (expected == 1) && DanpungTheme.lastAppearanceMode == expected
+                            && DanpungProjectionOwner.cpCarNight == raw, "effective mode delivered, genuine input retained");
+                    check(!w.poll() && !w.pushQueued, "no duplicate for the same VideoSetup reading");
+                }
+                check(DanpungProjectionOwner.appearancePushes == start + sequence.length, "one send per edge");
+                videoResult = 1;
+                if (raw == 0) {
+                    duringResolve = svc;
+                    check(!w.poll() && !w.pushQueued, "a concurrent callback supersedes the poll snapshot");
+                }
+                SystemProperties.set("sys.danpung.accstop", "1");
+                check(!w.poll(), "no automatic push after ACC stops");
+                SystemProperties.set("sys.danpung.accstop", "");
+                Handler.rejectAppearancePost = true;
+                check(!w.poll() && !w.pushQueued, "rejected post does not consume the edge");
+                Handler.rejectAppearancePost = false;
+                check(w.poll(), "retry the same edge");
+                videoResult = 0;
+                Handler.lastAppearancePush.run();
+                check(DanpungTheme.lastAppearanceMode == 0 && !w.poll(), "delivery observes current value only once");
+                videoResult = 1;
+                check(w.poll(), "queue last edge");
+                Runnable stale = Handler.lastAppearancePush;
+                DanpungProjectionOwner.stopAppearanceWatch(svc);
+                int pushes = DanpungProjectionOwner.appearancePushes;
+                stale.run();
+                check(!w.poll() && DanpungProjectionOwner.appearancePushes == pushes, "retired watch cannot publish");
+            }
+        } finally {
+            DanpungProjectionOwner.stopAppearanceWatch(null);
+            DanpungProjectionOwner.appearanceResolve = previous;
+            duringResolve = null;
+            Handler.rejectAppearancePost = false;
+            session.invoke(null, 0, 0);
+        }
+        System.out.println("video-setup-watch=ok");
+    }
+
     static void testTimedNightSignal() throws Exception {
         reset(true);
         java.lang.reflect.Method session = kr.danpung.cpc.CpAppearance.class.getDeclaredMethod(
@@ -4686,6 +4925,7 @@ public final class OwnerRegressionSuite {
             return;
         }
         if (args.length == 1 && "timed-night".equals(args[0])) {
+            testVideoSetupWatch();
             testTimedNightSignal();
             return;
         }
@@ -4866,7 +5106,201 @@ public final class LaneDispatchTest {
 """
 
 
+UNCLASSIFIED_TURN_TEST = """package com.ev6.cpwl;
+import kr.danpung.DanpungCpRoute;
+import kr.danpung.DanpungCpStandard;
+import kr.danpung.DanpungCpTurn;
+import static com.ev6.cpwl.RouteSilence.*;
+
+public final class UnclassifiedTurnTest {
+    static final Integer COMP = 5;
+
+    // 0x5202 is approved before the OEM parser stores the leg and item 11.
+    static void detail(int index, int leg) { detail(index, leg, -120); }
+    static void detail(int index, int leg, int degrees) { detail(index, leg, degrees, 0); }
+    static ManeuverState detail(int index, int leg, int degrees, int type) {
+        Message m = new Message(new Item(0, 5, COMP.intValue()), new Item(1, 5, index),
+                new Item(3, 8, type), new Item(5, 6, leg), new Item(6, 10, String.valueOf(leg)),
+                new Item(7, 8, 2), new Item(8, 8, 0), new Item(9, 8, 0), new Item(11, 1, degrees));
+        DanpungCpRoute.maneuver(m);
+        DanpungProjectionOwner.maneuverInput(q, s.ah, m, envelope());
+        Object stamp = DanpungProjectionOwner.currentManeuverStamp();
+        check(DanpungProjectionOwner.maneuverApproved(s.ah, m)
+                && DanpungProjectionOwner.routeTokenValid(s.ah, stamp), "unapproved detail");
+        DanpungCpTurn.beforeManeuver(s.ah, m);
+        ManeuverState turn = addLeg(s.ah, COMP, index, type, leg);
+        DanpungCpStandard.angleReset(turn);
+        turn.DU = degrees;
+        DanpungCpStandard.rawAngle(turn, turn.DU);
+        DanpungCpTurn.afterManeuver(s.ah, m);
+        check(DanpungProjectionOwner.currentManeuverStamp() == null, "detail dispatch retained");
+        return turn;
+    }
+
+    static Message snapshot(int index, int meters) {
+        return new Message(new Item(0, 5, COMP.intValue()), new Item(1, 8, 1),
+                new Item(10, 6, meters), new Item(13, 5, index));
+    }
+
+    static void render(RouteState r, int index, int meters, boolean freshDetail) {
+        advance(1000);
+        renderNow(r, index, meters, freshDetail);
+    }
+
+    static void renderNow(RouteState r, int index, int meters, boolean freshDetail) {
+        renderNow(r, index, meters, freshDetail ? 70 : 0, 225);
+    }
+
+    static void renderNow(RouteState r, int index, int meters, int expectedIcon, int heading) {
+        Message m = snapshot(index, meters);
+        input(m);
+        Object token = DanpungProjectionOwner.routeMessageToken(s.ah, m);
+        check(DanpungProjectionOwner.routeDispatchMessage(s.ah) == m
+                && DanpungProjectionOwner.routeApproved(s.ah, m)
+                && DanpungProjectionOwner.routeTokenValid(s.ah, token), "unapproved snapshot");
+        DanpungCpStandard.routeBegin(r);
+        r.bd = new int[]{index};
+        r.ba = meters;
+        DanpungCpStandard.rawDistance(r, meters);
+        int icon = DanpungCpTurn.projection(s.ah, COMP, r, 0);
+        if (expectedIcon != 0) {
+            check(icon == expectedIcon, "projection at " + meters + "m, got " + icon);
+            int distance = DanpungCpStandard.prepareDistance(s.ah, COMP, r);
+            int[] f = DanpungCpTurn.format(s.ah, COMP, r, icon);
+            check(distance == meters && f != null, "distance or format at " + meters);
+            if (meters > 350) check(f[0] == expectedIcon && f[1] == 0 && f[2] == 0 && f[3] == 65535,
+                    "far projection");
+            else check(f[0] == 13 && f[1] == heading && f[2] > 0 && f[3] == 0, "near angle at " + meters);
+            if (meters == 48) check(f[2] == 10, "48m bar");
+            c.updateTBTInfo(f[0], f[3], f[1], distance, 0, 0, 0, f[2], 0);
+            DanpungCpTurn.sent(s.ah, COMP, r, icon, f);
+            DanpungProjectionOwner.routeWritten(s.ah);
+        } else {
+            check(icon == 0, "unapproved detail supplied an icon");
+        }
+        DanpungCpTurn.routeUpdated(s.ah, m);
+        check(DanpungProjectionOwner.routeDispatchMessage(s.ah) == null, "snapshot retained");
+        check(DanpungCpTurn.format(s.ah, COMP, r, expectedIcon == 0 ? 70 : expectedIcon) == null,
+                "angle reused outside dispatch");
+    }
+
+    // A brief list reversal can carry exactly the last direct distance.
+    // Index zero is valid. The previous list alone cannot clear or replace
+    // the approved current turn, even when it has a real OEM fallback icon.
+    static void transientList(RouteState r, int elapsed, int first, int second) {
+        int before = c.mains, clears = c.clears;
+        advance(elapsed);
+        Message m = snapshot(0, 46);
+        input(m);
+        check(DanpungProjectionOwner.routeApproved(s.ah, m), "old list envelope");
+        DanpungCpStandard.routeBegin(r);
+        r.bd = new int[]{0};
+        r.ba = 46;
+        DanpungCpStandard.rawDistance(r, 46);
+        check(DanpungCpTurn.projection(s.ah, COMP, r, 70) == 0, "old list must wait");
+        DanpungCpTurn.routeUpdated(s.ah, m);
+        check(c.mains == before && c.clears == clears, "old list flashed an icon or clear");
+        for (int delay : new int[]{first, second}) {
+            advance(delay);
+            renderNow(r, 6, 46, true);
+            check(c.clears == clears && c.lastIcon == 13, "same approved turn lost after list reversal");
+        }
+        check(c.mains == before + 2, "both current frames must be eligible");
+    }
+
+    public static void main(String[] args) {
+        RouteState r = initBoundaryRoute(391);
+        detail(0, 46, 0, 1);
+        detail(6, 391);
+        for (int meters : new int[]{369, 339, 155, 46}) render(r, 6, meters, true);
+        transientList(r, 950, 30, 30);
+        android.os.Message queued = envelope();
+        Object previous = DanpungProjectionOwner.routeToken(s.ah);
+        advance(50);
+        Object renewed = DanpungProjectionOwner.routeRequest(s, s.ac, components(), true, false);
+        check(renewed != null && !DanpungProjectionOwner.routeReply(renewed, true, false)
+                && !DanpungProjectionOwner.routeTokenValid(s.ah, previous), "renewal");
+        advance(50);
+        Message old = snapshot(6, 46);
+        DanpungProjectionOwner.routeInput(q, s.ah, old, queued);
+        check(Boolean.FALSE.equals(DanpungProjectionOwner.routeMessageToken(s.ah, old))
+                && !DanpungProjectionOwner.routeApproved(s.ah, old)
+                && DanpungCpTurn.projection(s.ah, COMP, r, 0) == 0, "queued snapshot");
+        DanpungProjectionOwner.clearRouteMessageToken(s.ah, old);
+        render(r, 6, 46, false);
+        r = initBoundaryRoute(47);
+        detail(3, 47);
+        render(r, 3, 35, true);
+        render(r, 3, 29, true);
+
+        // An uncertain direction may use the HUD distance column only after
+        // our previous main clears, without claiming a new main receipt.
+        detail(6, 440, 45);
+        byte[] f1 = new byte[81];
+        f1[0] = (byte)241;
+        f1[1] = 1;
+        c.updateLaneInfo(f1);
+        DanpungCpTurn.extraSent(c, f1);
+        int mains = c.mains, cleared = c.clears, lanesCleared = c.laneClears;
+        render(r, 6, 405, false);
+        check(c.mains == mains + 1 && c.clears == cleared + 1 && s.ah.hudMeters == 405,
+                "clear once then distance only");
+        int hudClears = c.distanceClears;
+        render(r, 6, 360, false);
+        check(c.mains == mains + 1 && c.distanceClears == hudClears && s.ah.hudMeters == 360,
+                "same distance slot, no false arrow");
+        Object receipt = DanpungCpTurn.routeReceipt(s.ah);
+        check(receipt != null && DanpungCpTurn.expireRoute(s.ah, receipt, () -> Boolean.TRUE)
+                && c.distanceClears == hudClears + 1 && c.mains == mains + 1, "expire HUD only");
+        check(c.laneClears == lanesCleared + 1, "expire only previously acknowledged lanes");
+
+        r = initBoundaryRoute(47);
+        detail(3, 47);
+        render(r, 3, 35, true);
+        detail(6, 440, 45);
+        s.ah.rejectDistance = true;
+        render(r, 6, 405, false);
+        check(DanpungCpTurn.routeReceipt(s.ah) == null, "failed distance has no receipt");
+
+        // The same numeric fields without a stamped 0x5202 cannot authorize a turn.
+        r = initBoundaryRoute(47);
+        ManeuverState unframed = addLeg(s.ah, COMP, 3, 0, 47);
+        unframed.DU = -120;
+        DanpungCpStandard.rawAngle(unframed, unframed.DU);
+        render(r, 3, 35, false);
+
+        // Cross the AR window with one stamped detail. Only the near heading
+        // changes, preserving the original exit angle and the projection icon.
+        for (int[] test : new int[][]{{-120, 70, 225}, {-112, 70, 270}, {112, 67, 90}, {120, 67, 135}}) {
+            r = initBoundaryRoute(391);
+            ManeuverState turn = detail(6, 391, test[0], 0);
+            for (int meters : new int[]{369, 339, 48, 48, 42}) {
+                advance(1000);
+                renderNow(r, 6, meters, test[1], test[2]);
+                check(turn.DU == test[0], "original exit angle changed");
+            }
+        }
+        System.out.println("unclassified-turn-dispatch=ok");
+    }
+}
+"""
+
+
 class DipoOwnerRegressionTest(unittest.TestCase):
+    def test_unclassified_turn_owner_dispatch(self) -> None:
+        from tests.core.test_route_silence import compile_fixture
+        from tools.build import jdk
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = pathlib.Path(tmp)
+            driver = work / "UnclassifiedTurnTest.java"
+            driver.write_text(UNCLASSIFIED_TURN_TEST, encoding="utf-8", newline="\n")
+            classes = compile_fixture(work, extra=[driver])
+            run = subprocess.run([jdk("java"), "-Xverify:all", "-cp", str(classes),
+                                  "com.ev6.cpwl.UnclassifiedTurnTest"], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("unclassified-turn-dispatch=ok", run.stdout)
+
     def test_timed_day_night_uses_oem_sender_in_all_modes(self) -> None:
         from tests.core.test_route_silence import compile_fixture
         from tools.build import jdk
@@ -4877,6 +5311,7 @@ class DipoOwnerRegressionTest(unittest.TestCase):
                                   "timed-night"], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("timed-night-signal=ok", run.stdout)
+            self.assertIn("video-setup-watch=ok", run.stdout)
 
     def test_f08_presaved_pinned_appearance_on_session_start(self) -> None:
         from tests.core.test_route_silence import compile_fixture
@@ -4946,6 +5381,9 @@ class DipoOwnerRegressionTest(unittest.TestCase):
         self.assertEqual(violations, [], "Forbidden Dalvik API 19 opcodes found:\n" + "\n".join(violations))
 
     def test_all_owner_and_delete_regressions(self) -> None:
+        from tools.build import ensure_wireless_host
+
+        ensure_wireless_host()
         javac = shutil.which("javac")
         java = shutil.which("java")
         if not javac or not java:
@@ -4988,6 +5426,7 @@ public final class DanpungCpTurn {
             main_dest.write_text(TEST_MAIN_JAVA, encoding="utf-8", newline="\n")
             java_files.append(str(main_dest))
             java_files.append(str(OWNER_SRC))
+            java_files.append(str(WIRELESS_SRC))
             java_files.append(str(DELETE_SRC))
 
             comp = subprocess.run(

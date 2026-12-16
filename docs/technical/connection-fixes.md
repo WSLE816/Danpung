@@ -212,6 +212,12 @@ python -B docs/technical/examples/connection_replay.py --android-jar "/path/to/a
 python -B docs/technical/examples/connection_stop_check.py
 ```
 
+### 5.4 개발판의 시계 보정과 무선 기한
+
+`0.9.9-r1`에서는 [AA 버전 요청 재시도와 iAP2 큐 재시도](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java)를 각각 100ms와 75ms 뒤로 예약한다. [AP 공급자 소켓](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/ExistingApClient.java)의 접속·읽기 작업은 별도 작업자가 750ms 뒤에 중단한다. 세 예약 모두 시스템의 현재 날짜와 시각을 보정해도 기한이 바뀌지 않도록 `ScheduledThreadPoolExecutor`의 경과 시간을 쓴다. 이 시간은 예약 기준이며 실행 시각을 보장하지 않는다.
+
+서비스가 바뀌면 실행을 기다리는 재시도를 취소한다. 이미 시작한 동작은 기존 서비스·기기·소켓·전원 세대와 만료 조건을 다시 확인한다. 재시도 콜백이 막혀도 소켓 종료를 요청할 수 있다. 작업이 없는 실행 스레드는 2초 뒤에 종료할 수 있고 새 작업이 들어오면 다시 시작한다. [동시 실행·예약 취소·유휴 종료 시험](../../tests/wifi/android/ApDeadlineTest.java)에서 이 경계를 확인한다.
+
 ---
 
 ## 6. 실차 분리 확인 원칙

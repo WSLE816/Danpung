@@ -2,6 +2,7 @@ package kr.danpung;
 
 import android.os.SystemClock;
 import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 public final class DanpungCpRoute {
     static final long IDLE_MS = 60000L;
@@ -68,16 +69,30 @@ public final class DanpungCpRoute {
         } catch (Throwable ignored) { }
     }
 
+    // The packet API has a fixed signature for each name. One getter has
+    // an int index. Always invoke the getter on this event's OEM object.
+    private static final AtomicReferenceArray<Method> GETTERS = new AtomicReferenceArray<Method>(32);
+    private static final Object[] NO_ARGS = new Object[0];
+
+    private static Method getter(Object target, String name) throws Exception {
+        Class<?> type = target.getClass();
+        int hash = name.hashCode();
+        int slot = (hash ^ (hash >>> 3)) & (GETTERS.length() - 1);
+        Method method = GETTERS.get(slot);
+        if (method == null || method.getDeclaringClass() != type || !name.equals(method.getName())) {
+            method = "getObjItem".equals(name) ? type.getMethod(name, Integer.TYPE) : type.getMethod(name);
+            method.setAccessible(true);
+            GETTERS.set(slot, method);
+        }
+        return method;
+    }
+
     private static Object call(Object target, String name) throws Exception {
-        Method method = target.getClass().getMethod(name);
-        method.setAccessible(true);
-        return method.invoke(target);
+        return getter(target, name).invoke(target, NO_ARGS);
     }
 
     private static Object item(Object group, int position) throws Exception {
-        Method method = group.getClass().getMethod("getObjItem", int.class);
-        method.setAccessible(true);
-        return method.invoke(group, Integer.valueOf(position));
+        return getter(group, "getObjItem").invoke(group, Integer.valueOf(position));
     }
 
     private static int number(Object target, String name) throws Exception {

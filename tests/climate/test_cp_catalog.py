@@ -15,6 +15,7 @@ JAVA="""package kr.danpung.cpc;
 import java.util.*;
 public class CatalogDump {
  public static void main(String[] args){
+  Map<?,?> initial=(Map<?,?>)OpackCodec.decode(VsData.bytes(VsData.VALUES));
   byte[] data=CpClimateCatalog.filter(VsData.bytes(VsData.ACCESSORIES),Integer.parseInt(args[0]),Integer.parseInt(args[1]),
     new HashSet<Long>(),new HashMap<Long,Object>(),new HashSet<Long>(),new HashSet<Long>(),new HashMap<Long,String>());
   for(Object a:(List<?>)OpackCodec.decode(data)){
@@ -24,8 +25,11 @@ public class CatalogDump {
     for(Object c:(List<?>)sv.get("characteristics")){
      Map<?,?> ch=(Map<?,?>)c;
      Object max=ch.get("maximumValue");
+     String key=((Number)ch.get("type")).intValue()==0x36000065 ? (String)ch.get("initialValue") : "-";
+     if(((Number)ac.get("iid")).intValue()==512 && !"-".equals(key) && !key.equals(initial.get(ch.get("iid"))))
+       throw new AssertionError("OPACK initial vehicleLayoutKey mismatch at "+ch.get("iid"));
      System.out.println(ac.get("iid")+" "+sv.get("iid")+" "+ch.get("iid")+" "+
-       (max instanceof Number ? ((Number)max).longValue() : -1)+" "+ch.get("format"));
+       (max instanceof Number ? ((Number)max).longValue() : -1)+" "+ch.get("format")+" "+key);
     }
    }
   }
@@ -35,6 +39,25 @@ public class CatalogDump {
 class CarPlayCatalogTest(unittest.TestCase):
     def test_generated_catalog_is_current(self):
         subprocess.run([sys.executable,"-B",str(ROOT/"toolchain/native-features/cp_catalog.py")],check=True)
+
+    def test_shared_front_auto_and_air_direction_keep_all_climate_controls(self):
+        for path in ("src/kr-cpclimate/data/vspi.bplist", "src/kr-cptheme/data/vspi-theme.bplist"):
+            with self.subTest(path=path):
+                items = plistlib.loads((ROOT / path).read_bytes())["pluginConfigs"][0]["accessories"]
+                services = [s for a in items if a["iid"] in (512, 1024) for s in a["services"]]
+                positions = {s["iid"]: (c["iid"], c["initialValue"]) for s in services
+                             for c in s["characteristics"] if c["type"] == 0x36000065}
+                self.assertEqual({k: positions[k] for k in (529, 548, 558)}, {
+                    529: (569, "seat_front"), 548: (552, "seat_front"), 558: (562, "seat_front")})
+                for side, sids in (("left", (518, 523, 537, 563, 1025, 1041)), ("right", (532, 566, 1029, 1045))):
+                    for sid in sids:
+                        self.assertEqual(positions[sid][1], "seat_front_" + side)
+                self.assertNotIn(570, positions)
+                self.assertEqual(positions[544], (547, "windshield_rear"))
+                writable = sorted(c["iid"] for s in services for c in s["characteristics"] if c["writable"])
+                self.assertEqual(writable, [
+                    515, 516, 517, 519, 520, 524, 525, 526, 528, 530, 533, 534, 538, 541, 545,
+                    549, 550, 559, 560, 564, 567, 571, 1026, 1027, 1030, 1031, 1034, 1035, 1038, 1039, 1042, 1046])
 
     def test_ultra_preserves_all_accessories_and_r1_theme_characteristics(self):
         standard_path = ROOT / "src/kr-cpclimate/data/vspi.bplist"
@@ -143,13 +166,14 @@ class CarPlayCatalogTest(unittest.TestCase):
             subprocess.run([java,"com.sun.tools.javac.Main","--release","8","-Xlint:-options","-d",str(wd),
                             *(str(src/(name+".java")) for name in ("VsData","ClimateMap","CpClimateCatalog","OpackCodec")),str(harness)],check=True)
             full=(1<<22)-1
-            cases=[(0,0),(131071,127),(130975,0),(full,127),(full,0)]+[(1<<n,85) for n in range(22)]
+            cases=[(0,0),(131071,127),(130975,0),(4194207,127),(full,127),(full,0)]+[(1<<n,85) for n in range(22)]
             for mask,steps in cases:
                 with self.subTest(mask=mask,steps=steps):
                     args=[str(mask),str(steps)]
                     selected=plistlib.loads(subprocess.check_output([str(exe),*args],cwd=wd))
                     items=selected["pluginConfigs"][0]["accessories"]
-                    info="".join(f"{a['iid']} {s['iid']} {c['iid']} {int(c.get('maximumValue',-1))} {c['format']}\n"
+                    info="".join(f"{a['iid']} {s['iid']} {c['iid']} {int(c.get('maximumValue',-1))} {c['format']} "
+                                 f"{c['initialValue'] if c['type']==0x36000065 else '-'}\n"
                                  for a in items for s in a["services"] for c in s["characteristics"]).encode()
                     config=subprocess.check_output([java,"-cp",str(wd),"kr.danpung.cpc.CatalogDump",*args],cwd=wd)
                     self.assertEqual(info,config)

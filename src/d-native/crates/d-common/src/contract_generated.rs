@@ -286,7 +286,7 @@ pub mod dcc4 {
 }
 
 pub mod climate_wire {
-    pub const BUILD_HASH: u64 = 0x7db73a9cade5c97e;
+    pub const BUILD_HASH: u64 = 0x2c568d002038f8f9;
     pub const VERSION: u32 = 2;
     pub const BYTE_ORDER: &str = "little";
     pub const HEADER_BYTES: usize = 8;
@@ -342,6 +342,7 @@ pub mod carplay {
         pub const AX1_KR: [Mode; 3] = [Mode::S0, Mode::S1, Mode::S2];
         pub const NX4_KR: [Mode; 3] = [Mode::S0, Mode::S1, Mode::S2];
         pub const CEEV_KR: [Mode; 3] = [Mode::S0, Mode::S1, Mode::S2];
+        pub const CVEV_KR: [Mode; 3] = [Mode::S0, Mode::S1, Mode::S2];
     }
 
     pub mod display {

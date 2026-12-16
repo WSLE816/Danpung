@@ -231,6 +231,7 @@ const SYSTEM_PROPS: &[&str] = &[
     "main",
     "navpcm",
     "ppswitch",
+    "hub",
     "themegate",
 ];
 fn clear_props() -> io::Result<()> {
@@ -294,6 +295,7 @@ const DIPO_DATA: &[&str] = &[
     "danpung-cpc.caps.tmp",
     ".danpung-cpc.caps.tmp",
     "danpung-cpc.guard",
+    "danpung-cpc.guard.lock",
     "danpung-cpc.screen",
     "danpung-cpc.screen.tmp",
     ".danpung-cpc.screen.tmp",

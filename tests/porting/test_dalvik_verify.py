@@ -1539,12 +1539,16 @@ class JniBindingTest(unittest.TestCase):
 
     def test_iap2_jni_ownership_follows_native_abi_even_for_same_version(self):
         from tools.d_native.elf import JNI_ROWS
-        cp, lanes = "libDCarPlay.so", "libDLanes.so"
+        cp, lanes, wireless = "libDCarPlay.so", "libDLanes.so", "libDWireless.so"
         current = {lib: {"RegisterNatives": rows} for lib, rows in JNI_ROWS.items()}
-        previous = {**current, cp: {"RegisterNatives": [r for r in JNI_ROWS[cp] if r != dv._PRIMARY_TBT_ROW]}}
+        before_wireless = {lib: table for lib, table in current.items() if lib != wireless}
+        previous = {**before_wireless, cp: {"RegisterNatives": [r for r in JNI_ROWS[cp] if r != dv._PRIMARY_TBT_ROW]}}
         self.assertEqual(set(dv.jni_specs_by_app({lanes: current[lanes]})["Iap2ServerApp"]), {lanes})
         self.assertEqual(set(dv.jni_specs_by_app(previous)["Iap2ServerApp"]), {lanes, cp})
-        self.assertEqual(set(dv.jni_specs_by_app(current)["Iap2ServerApp"]), {cp})
+        self.assertEqual(set(dv.jni_specs_by_app(before_wireless)["Iap2ServerApp"]), {cp})
+        self.assertEqual(set(dv.jni_specs_by_app(current)["Iap2ServerApp"]), {cp, wireless})
+        self.assertEqual({app for app, dsos in dv.jni_specs_by_app(current).items() if wireless in dsos},
+                         {"Iap2ServerApp", "PhoneProjection", "HKMC_GPM", "HKMC_DiPO"})
         for app in ("HKMC_GPM", "HKMC_DiPO", "HKMC_Navi_ExSL"):
             self.assertIn(lanes, dv.jni_specs_by_app(previous)[app])
             self.assertIn(lanes, dv.jni_specs_by_app(current)[app])
@@ -1563,8 +1567,12 @@ class JniBindingTest(unittest.TestCase):
                 delta = ROOT / "profiles/hyundai/neev/kor" / generation / "porter/delta/Iap2ServerApp.delta"
                 added = [Path(line.split()[2]) for line in delta.read_text(encoding="utf-8").splitlines()
                          if line.startswith("N ")]
-                bridges = {p for p in added if p.as_posix().startswith("kr/danpung/dnative/")}
-                port.check_helpers(added, bridges, port.WAKE_OMITTED)
+                bridges = {Path("kr/danpung/dnative/DIap2Bridge" + suffix + ".smali")
+                           for suffix in ("", "$1", "$Platform")}
+                bridges.update({Path("kr/danpung/usbexisting/WirelessPolicy.smali"),
+                                Path("kr/danpung/DanpungLog$FenceWatch.smali")})
+                self.assertEqual(len(added), 28)
+                port.check_helpers(added, bridges, port.WAKE_OMITTED, 28)
 
     def test_iap2_v040_helper_inventory_preserves_exact_legacy_and_w2_classes(self):
         import json
@@ -1709,11 +1717,99 @@ class JniBindingTest(unittest.TestCase):
                       "usbwifi-existing": {"apps": {app: {"dex_sha256": sha, "closure": closure}}},
                       "dalvik-verify": {"pass": True, "apps": {app: {"dex_sha256": sha, "jni_bindings": jni}}}}
 
-            def checked(st, compilation=comp, digest=sha, elf=cp):
+            def checked(st, compilation=comp, digest=sha, elf=cp, wireless=None):
                 receipt.write_bytes(json.dumps({"stages": st}).encode())
-                return port.iap2_helpers(compilation, receipt, digest, None, elf)
+                return port.iap2_helpers(compilation, receipt, digest, None, elf, wireless)
 
             self.assertEqual({p.stem for p in checked(stages)}, kept)
+            # 현재 iAP2는 전용 브리지와 무선 정책을 모두 결속한 경우에만 추가 클래스를 받는다.
+            wifi = Path(tmp) / "libDWireless.so"
+            row = ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I")
+            wifi.write_bytes(_libd_elf(dv.build_dpjni_table([row])))
+            current = deepcopy(stages)
+            proof = current["usbwifi-existing"]["apps"][app]["closure"]
+            proof["pruned_classes"] = ["L" + p.as_posix()[:-6] + ";" for p in port.WAKE_OMITTED] + [
+                "Lkr/danpung/dnative/" + name + ";" for name in lanes]
+            proof["pruned_methods"] = ["Lkr/danpung/usbexisting/DanpungExistingAp;->attach" + r
+                                       + "(Ljava/lang/Object;)V" for r in ("Gpm", "Pp", "Dipo")]
+            bindings = current["dalvik-verify"]["apps"][app]["jni_bindings"]
+            bindings["elf_tables"].append(wifi.name)
+            bindings["elf_sha256"][wifi.name] = port.sha(wifi)
+            bindings["matched_owners"][wifi.name] = [row[0]]
+            bindings["matched_registrations"] = {wifi.name: [row]}
+            required = checked(current, wireless=wifi)
+            self.assertEqual({p.stem for p in required}, kept | {"WirelessPolicy"})
+            # The observer is required only when the matching compilation and
+            # closure prove its presence. The old 24 paths remain unchanged.
+            nested = Path("kr/danpung/DanpungLog$FenceWatch.smali")
+            observed = deepcopy(current)
+            emitted = observed["java-lanes"]["smali_sha256"]
+            emitted.update({"kr/danpung/DanpungLog.smali": "4" * 64, nested.as_posix(): "5" * 64})
+            full = Path(tmp) / "full.json"
+            full.write_bytes(json.dumps({"smali_sha256": emitted}).encode())
+            bound = checked(observed, compilation=full, wireless=wifi)
+            self.assertEqual(bound, required | {nested})
+            for st, compile_file in ((observed, comp), (current, full)):
+                with self.assertRaises(ValueError):
+                    checked(st, compilation=compile_file, wireless=wifi)
+            broken = Path(tmp) / "broken.json"
+            for key, value in (("kr/danpung/DanpungLog.smali", None), (nested.as_posix(), "bad")):
+                invalid = deepcopy(observed)
+                records = invalid["java-lanes"]["smali_sha256"]
+                records[key] = value
+                broken.write_bytes(json.dumps({"smali_sha256": records}).encode())
+                with self.assertRaises(ValueError):
+                    checked(invalid, compilation=broken, wireless=wifi)
+            removed_observer = deepcopy(observed)
+            removed_observer["usbwifi-existing"]["apps"][app]["closure"]["pruned_classes"].append(
+                "Lkr/danpung/DanpungLog$FenceWatch;")
+            with self.assertRaises(ValueError):
+                checked(removed_observer, compilation=full, wireless=wifi)
+            for generation in ("260902", "261103"):
+                delta = ROOT / "profiles/hyundai/neev/kor" / generation / "porter/delta/Iap2ServerApp.delta"
+                current_paths = {Path(line.split()[2]) for line in delta.read_text(encoding="utf-8").splitlines()
+                                 if line.startswith("N ")}
+                # Reconstruct the previous 24-path fixture independently of the
+                # two newer JNI/log helpers in the current 23-path inventory.
+                client = Path("kr/danpung/usbexisting/ExistingApClient$Listener.smali")
+                self.assertNotIn(client, current_paths)
+                self.assertTrue(bound <= current_paths)
+                old = (current_paths - bound) | {client}
+                port.check_helpers(old | required, required, port.WAKE_OMITTED)
+                port.check_helpers(old | bound, bound, port.WAKE_OMITTED)
+                # 제거한 콜백만 빠져야 한다. 이전 영수증이나 다른 1개 누락과 섞지 않는다.
+                slim = (old - {client}) | bound
+                self.assertEqual(slim, current_paths)
+                port.check_helpers(slim, bound, port.WAKE_OMITTED, len(slim))
+                for cls in old - {client}:
+                    with self.assertRaises(ValueError):
+                        port.check_helpers((old - {cls}) | bound, bound, port.WAKE_OMITTED, len(slim))
+                for actual, submitted, count in (
+                        (slim, bound, None), (slim, bound, len(slim) + 1),
+                        (old | bound, bound, len(slim)),
+                        (slim - {nested}, required, len(slim) - 1)):
+                    with self.assertRaises(ValueError):
+                        port.check_helpers(actual, submitted, port.WAKE_OMITTED, count)
+                with self.assertRaises(ValueError):
+                    port.check_helpers(old | required, bound, port.WAKE_OMITTED)
+                with self.assertRaises(ValueError):
+                    port.check_helpers(old | required | {nested.with_name("DanpungLog$Other.smali")},
+                                       bound, port.WAKE_OMITTED)
+                with self.assertRaises(ValueError):
+                    port.check_helpers(old | bound, required, port.WAKE_OMITTED)
+                with self.assertRaises(ValueError):
+                    port.check_helpers(old, required, port.WAKE_OMITTED)
+            with self.assertRaises(ValueError):
+                checked(current)
+            for key in ("elf_sha256", "matched_owners", "matched_registrations"):
+                bad = deepcopy(current)
+                del bad["dalvik-verify"]["apps"][app]["jni_bindings"][key][wifi.name]
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    checked(bad, wireless=wifi)
+            wifi.write_bytes(_libd_elf(dv.build_dpjni_table([(*row[:2], "(II)I")])))
+            bindings["elf_sha256"][wifi.name] = port.sha(wifi)
+            with self.assertRaises(ValueError):
+                checked(current, wireless=wifi)
             for kwargs in (dict(compilation=None), dict(digest="b" * 64), dict(elf=None)):
                 with self.subTest(**kwargs), self.assertRaises(ValueError):
                     checked(stages, **kwargs)

@@ -92,7 +92,7 @@ fn disk_file(name: &str) -> io::Result<PathBuf> {
         Err(invalid())
     }
 }
-fn write(name: &str, value: &str) -> io::Result<()> {
+pub(crate) fn write(name: &str, value: &str) -> io::Result<()> {
     check(name)?;
     if value.len() >= 128 || value.contains('\0') {
         return Err(invalid());
@@ -111,6 +111,11 @@ fn write(name: &str, value: &str) -> io::Result<()> {
         regular_or_absent(&live)?;
         if let Some(file) = persistent {
             fs::write(file, value)?;
+        }
+        // Android readers see a complete serial-checked grant. The file-backed
+        // test area must not transiently turn that grant into an empty string.
+        if name == d_common::hub::KEY {
+            return crate::sys::atomic(&live, value.as_bytes());
         }
         return fs::write(live, value);
     }

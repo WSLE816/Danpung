@@ -14,6 +14,7 @@ UTF-8 (no BOM) hygiene, valid relative links, valid #heading anchors, and zero
 
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 import re
@@ -58,7 +59,7 @@ RATIONALE_LEDGER_FILES = (
 )
 EXPECTED_LEDGER_FILES = ("README.md",) + RATIONALE_LEDGER_FILES
 
-EXPECTED_FILE_SLOTS = tuple(f"[file.{i}]" for i in range(1, 9))
+EXPECTED_FILE_SLOTS = tuple(f"[file.{i}]" for i in range(1, 10))
 AA_CLINIT_HOOKS = {f"lanes.gpm-aa-clinit-{kind}": f"gpm-aa-clinit-{kind}.smali.inc"
                    for kind in ("gal", "usb", "wifi")}
 EXPECTED_PROPS = (
@@ -74,6 +75,7 @@ EXPECTED_GENERATED_MEMBERS = (
     "files/lib/<build8>/libDLanes.so",
     "files/lib/<build8>/libDCarPlay.so",
     "files/lib/<build8>/libDAA.so",
+    "files/lib/<build8>/libDWireless.so",
     "dp-manager/livepatch-targets.txt",
     "files/lp/manifest-dex.txt",
     "files/lp/manifest-native.txt",
@@ -356,13 +358,17 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         data = _load_json(ROOT / "src" / "kr-usbwifi-existing" / "hooks.json")
         assert isinstance(data, dict)
         hooks = data["hooks"]
-        self.assertEqual(len(hooks), 70)
+        self.assertEqual(Counter(h["app"] for h in hooks),
+                         {"HKMC_GPM": 32, "PhoneProjection": 30, "HKMC_DiPO": 3, "Iap2ServerApp": 3})
 
         for idx, hook in enumerate(hooks):
             self.assertIn("fragment", hook, f"Missing fragment in hooks[{idx}]")
             self.assertTrue(hook["fragment"], f"Empty fragment in hooks[{idx}]")
 
         fragments = [Path(h["fragment"]).name for h in hooks]
+        self.assertEqual(len(set(fragments)), 67)
+        self.assertFalse({"pp-spp-before.smali.inc", "pp-spp-result.smali.inc"} & set(fragments))
+        self.assertIn("pp-spp-request.smali.inc", fragments)
         self._assert_all_present(fragments, "kr-usbwifi-existing hooks.json fragment basename")
 
         ids = [h["id"] for h in hooks if "id" in h]
@@ -390,6 +396,8 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         basenames = [p.name for p in smali_incs]
         retired = {"src/kr-bluetooth/hooks/bt-relisten-spp-connect.smali.inc",
                    "src/kr-bluetooth/hooks/bt-relisten-spp-disconnect.smali.inc",
+                   "src/kr-usbwifi-existing/hooks/pp-spp-before.smali.inc",
+                   "src/kr-usbwifi-existing/hooks/pp-spp-result.smali.inc",
                    "src/kr-lanes/hooks/gpm-sendLanes.smali.inc"}
         active = {p.relative_to(ROOT).as_posix() for p in smali_incs}
         self.assertFalse(active & retired)
@@ -462,12 +470,41 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         # Fast-test may advance the manager before the official V039/V040 packs.
         release = _load_json(ROOT / "toolchain" / "manager" / "release.json")
         self.assertEqual(fmt.VERSION, release["versionName"])
-        self.assertEqual(fmt.PACKAGE_VERSION, fmt.VERSION.replace("-r", "."))
+        # The climate revision keeps the r3 display name and installs new DEX
+        # packs. Never reuse the original r3 cache key for either generation.
+        original = fmt.VERSION.replace("-r", ".")
+        self.assertEqual(fmt.PACKAGE_VERSION, original + ".1" if fmt.VERSION in ("0.9.9-r3","0.9.9-r4") else original)
         approved = _load_json(ROOT / "packaging" / "binary-pins.json")
+        r3_packs = {
+            "260902": "65a14ef63124a9f6a119a9a1843ea871bca5292e05cd8e8382d0aac29519554b",
+            "261103": "140b94652c515cda6545aad320f9f503db1961228b3e2d7e2113329c63eac006",
+        }
+        r3_climate_packs = {
+            "260902": "f1cb06f0723e67f874594d07d5c6dda8fa16ea38455c11599217b0e4505ba387",
+            "261103": "1d8b5e8f3ae8b4780162f7fa8019d1780a4027ca65bb2c40946880ad6adf341d",
+        }
+        r4_packs = {
+            "260902": "137213fe6fab0fcaca271b02a0034c74dd5ce78d1ca3095bbdad93374cf5efdf",
+            "261103": "7d4d4226a9b78a7a72e60873167478f962c257b7d5a949083b6c99fc71cc461c",
+        }
+        video_packs = {
+            "260902": "cb9b3e1c6d1a9e51b08164dd681c926fc190d43ff4ba6a5877d2d008759fd90e",
+            "261103": "c3a58ca097d12ab2e6c88e2524f33c1ce3ec528404fd44fc150a175dc31e5fb4",
+        }
         for folder in (PROFILE_DIR, PROFILE_DIR.parent / "261103"):
             path = folder / "porter-pins.json"
             self.assertEqual(approved[path.relative_to(ROOT).as_posix()],
                              hashlib.sha256(path.read_bytes()).hexdigest())
+            pack = _load_json(path)
+            locks = pack["locked_package_versions"]
+            self.assertEqual(locks["0.9.9.3"], r3_packs[folder.name])
+            self.assertEqual(locks["0.9.9.3.1"], r3_climate_packs[folder.name])
+            self.assertEqual(pack["package_version"], fmt.PACKAGE_VERSION)
+            self.assertEqual(locks[fmt.PACKAGE_VERSION], pack["pack_sha256"])
+            self.assertEqual(locks["0.9.9.4"], r4_packs[folder.name])
+            self.assertEqual(locks["0.9.9.4.1"], video_packs[folder.name])
+            self.assertNotIn(locks["0.9.9.5"], (locks["0.9.9.3"], locks["0.9.9.3.1"],
+                                             locks["0.9.9.4"], locks["0.9.9.4.1"]))
         pins = _load_json(PROFILE_DIR / "porter-pins.json")
         self.assertEqual(pins["locked_package_versions"]["0.9.7.2"], "98955799dc8128902c71923beb987a23f75c7b83e4967dc13f793d1e09ee9496")
         self.assertEqual(pins["locked_package_versions"]["0.9.6.4"],
@@ -482,9 +519,9 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
                          "79400ca0f8ffb5e5deaa9c695c2281b031a691264dfc9d994c68ef91c3b0f608")
         self.assertEqual(pins["locked_package_versions"]["0.9.6.1"],
                          "17f5cd8b82ea8c6fb7f6d37bdd79462598e3fb6e14e6a06dd617339a15dd6b9b")
-        self.assertEqual(fmt.MULTI_VEHICLE_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr")
-        self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 24)
-        self.assertEqual(fmt.UNIVERSAL_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,*_kr")
+        self.assertEqual(fmt.MULTI_VEHICLE_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr")
+        self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 28)
+        self.assertEqual(fmt.UNIVERSAL_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr,*_kr")
         self.assertEqual(len(fmt.UNIVERSAL_SELECTORS), 16)
         self.assertTrue((ROOT / "toolchain" / "chain" / "dalvik_verify.py").is_file())
         porter_java = sorted((ROOT / "toolchain" / "chain" / "porter" / "src" / "porter").glob("*.java"))

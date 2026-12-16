@@ -432,7 +432,7 @@ class DCoreParity(unittest.TestCase):
             self.assertEqual(ctl("defaults").returncode, 0)
             check("on")
 
-    def test_registered_projection_switches_agree_with_seven_firmware_profiles(self):
+    def test_registered_projection_switches_agree_with_eight_firmware_profiles(self):
         import json
         from tools import package_format as fmt
 
@@ -465,10 +465,19 @@ class DCoreParity(unittest.TestCase):
                     secondary.write_text(bad)
                     self.assertNotEqual(ctl("light-test", "on").returncode, 0)
                     self.assertNotEqual(ctl("cp-stability", "off").returncode, 0)
-            self.assertEqual(len(seen), 28)
+            self.assertEqual(len(seen), 32)
             self.assertEqual({name for _, name in seen}, set(fmt.MULTI_VEHICLE_SELECTORS))
             primary.write_text("")
             secondary.write_text("")
+            for family in ("CVEV", "ECOKMC"):
+                product.write_text(f"{family}.KOR.0000.V040.001.261103")
+                self.assertNotEqual(ctl("light-test", "on").returncode, 0)
+                self.assertNotEqual(ctl("cp-stability", "off").returncode, 0)
+                primary.write_text("cvev_kr")
+                product.write_text(f"{family}.KOR.0000.V039.001.260902")
+                self.assertNotEqual(ctl("light-test", "on").returncode, 0)
+                self.assertNotEqual(ctl("cp-stability", "off").returncode, 0)
+                primary.write_text("")
             product.write_text("HYUNDAI.KOR.S5W_M.V040.001.261103")
             self.assertNotEqual(ctl("light-test", "on").returncode, 0)
             self.assertNotEqual(ctl("cp-stability", "off").returncode, 0)

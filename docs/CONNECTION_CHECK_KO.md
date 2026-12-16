@@ -1,10 +1,10 @@
 # 무선 연결 · 기기 전환 · 오디오 · 공조 차량 확인표
 
-[단풍 0.9.8-r11](CHANGELOG_KO.md)의 실제 설치 ZIP을 기준으로 시험합니다. 국내형 Gen5W V039·V040 중 [Fast 등록표](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)에 없는 차량은 Universal 호환 적용 여부도 기록하세요. `BUILD_RECEIPT.json`의 버전·티어·대상 프로필을 확인하고 정식 Fast, 정식 Universal, 실차 시험본의 결과를 서로 구분합니다.
+[단풍 0.9.9-r5](CHANGELOG_KO.md)의 **Native 설치 ZIP**에서 `BUILD_RECEIPT.json`을 열어 `package_variant=native`, `build_tier=official-release`, 제품 커밋과 `payload_sha256`을 확인합니다. 같은 버전의 실차 시험본(`fast-test`)과 결과를 구분하세요. 국내형 Gen5W V039·V040 중 [복원 검증표](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)에 없는 조합은 진단 화면의 `호환 적용` 여부도 기록하세요.
 
 > 일반 사용자는 이 시험표를 모두 수행할 필요가 없습니다. [제보 양식과 연락처](ISSUE_REPORT_KO.md)를 참고하세요. 운전 중에는 화면 조작과 촬영을 하지 마세요. 정차 후에 확인할 수 없는 항목은 미확인으로 남깁니다.
 
-[OS별 빌드 가이드](BUILD_HOSTS_KO.md)에서 Windows 패스트 조립, Linux x86-64·WSL2의 QEMU와 엄격 회귀, macOS에서 인계할 범위를 확인합니다. `--neev040-fast-test`는 아이오닉 5 V040, `--neev-fast-test`는 아이오닉 5 V039·V040, `--neev-ax1-fast-test`는 아이오닉 5와 캐스퍼 V039·V040을 대상으로 합니다.
+[OS별 빌드 가이드](BUILD_HOSTS_KO.md)에서 Windows 호스트 검사와 Linux x86-64·WSL2에서 수행할 QEMU 실행, 엄격 회귀, macOS에서 인계할 범위를 확인합니다. [Native 조립](technical/native-dex-porter.md#재현과-검증)은 정식판에 `--native-release`, 실차 시험본에 `--native-test`를 사용합니다. 새 설치 시 두 구성 모두 CarPlay 공조·테마가 켜지므로(S2) 개발 모드의 초기 상태와 ZIP의 `build_tier`도 확인합니다.
 
 [증상과 코드 대응표](technical/connection-fixes.md) · [연결 시작 조건](technical/connection-establishment.md) · [전환 상태와 종료 코드](technical/connection-handover.md) · [연결 후 오디오](technical/connection-audio-recovery.md) · [상세 검증 가이드](technical/verification.md)
 
@@ -37,8 +37,8 @@
 ### 설치 ZIP과 회귀 영수증 확인
 
 1. 비공개 사건 원장(Markdown)에 `<!-- required-variants: required.txt -->`처럼 인수 목록의 상대 경로 한 개를 적는다. 목록에는 변형 이름을 한 줄에 하나씩 적고 `# index=사건원장.md`로 원장을 가리킨다. 원장 각 `### CP01`·`### F01` 형식 제목 아래 `- test=변형이름`을 둔다. [원장 검사기](../tools/cp_history_check.py)는 양방향 대응과 중복을 확인한다. `--ledger`에는 원장이나 목록 중 하나를 일관되게 사용한다. 영수증은 지정한 파일 자체의 지문을 저장한다.
-2. 정식 조립에서는 `DANPUNG_CP_HISTORY_LEDGER` 또는 `package_usb.py --cp-history-ledger`로 원장을 전달한다. 조립기가 Fast·Universal 각각에 엄격 회귀를 실행한다. `--verification-only`로 만든 `_Verification.zip`은 중간 대조용이다.
-3. 패스트 시험 조립에서는 엄격 회귀를 자동 실행하지 않는다. [실행 환경과 명령](BUILD_HOSTS_KO.md)에 따라 실제 `_Install.zip`에 `--strict-all-engines --jobs auto --archive … --ledger … --receipt …`를 별도로 실행한다. ZIP과 시험 소스의 커밋이 일치해야 한다.
+2. 정식 조립에서는 `DANPUNG_CP_HISTORY_LEDGER` 또는 `package_usb.py --cp-history-ledger`로 원장을 전달한다. 조립기가 Native 설치 ZIP에 엄격 회귀를 실행한다. `--verification-only`로 만든 `_Verification.zip`은 중간 대조용이다.
+3. `--neev040-fast-test` 등 패스트 시험 조립에서는 엄격 회귀를 자동 실행하지 않는다. [실행 환경과 명령](BUILD_HOSTS_KO.md)에 따라 실제 `_Install.zip`에 `--strict-all-engines --jobs auto --archive … --ledger … --receipt …`를 별도로 실행한다. ZIP과 시험 소스의 커밋이 일치해야 한다.
 4. 각 영수증의 `status=PASS`, ZIP 지문, 필수 변형과 전체 결과를 확인한다. 실패·누락·건너뜀·결속 위반·트레이스 오류는 모두 0건이어야 한다. 이전 영수증의 `--verify-receipt` 재검증은 새 시험과 구분한다. 정차·주행 결과는 아래 확인표에 따로 기록한다.
 
 펌웨어 결합 시험에서는 `DANPUNG_HISTORY_CHAIN_OUT`과 `DANPUNG_CP_CHAIN_RECEIPT`를 같은 후보의 체인 출력 및 `chain-receipt.json`에 맞춘다. `DANPUNG_F08_BASELINE_AUDIO`는 [F08 고정 지문](../tests/core/cp_audio_transition_arm.py)에 맞는 기준 Audio ELF다. [후보 오디오 시험](../tests/core/test_cp_display_history.py)은 현재 체인과 ZIP에서 복원한 파일을 사용하며, `DANPUNG_F08_CANDIDATE_AUDIO`를 별도로 지정하면 그 파일의 지문도 확인한다. `python3 -I -B`에서 Unicorn과 Enjarify를 불러올 수 있는지 확인한다. `-I`는 `PYTHONPATH`를 무시하므로 필요하면 모듈을 포함한 가상환경을 사용한다.
@@ -52,7 +52,7 @@
 | NEMESIS 버전 · 단풍 빌드 · 패키지 종류 | 실제 NEMESIS 버전, 단풍 버전과 커밋, 관리 앱 `versionCode`, `build_tier`, `package_variant`, 대상 펌웨어, 설치 ZIP SHA-256 |
 | 무선 백엔드 (`[진단] → [상태]`) | `wifi.backend` (`builtin` / `usb-wlan0` / `grt` / `external-usb`), 동글 칩셋/패키지, `wifi.eth_clash` (`0` 확인; `1`=대역 충돌 경고, `-1`=네트워크 행 조회 불가·판정 보류로 합격 제외) |
 | 스마트폰 A (AA) · 스마트폰 B (CP) | 기종, OS 버전, AA/내비 앱 버전, 기존 페어링 유무(신규 vs 재등록) |
-| 시험 설정 스냅숏 | `aa_version` (`6.1`/`1.6`), `aa_dpi` (`240`/`216`/`200`/`180`/`160`), `aa_buffer` (`기본`/`크게`), `aa_climate`, `aa_seat_c`, `cc_layout` (`1..7` 또는 `v2:...`), `cp_climate`·`cp_theme`(정식 새 설치 `off`, 패스트 시험 `on`, 일반 모드 S0/S2 연동), `cp_appearance`(`auto`/`light`/`dark`, 공통 설정), 무선 연결 안정화(표시 여부·켜짐·꺼짐), `cp_scale`(`85`/`92`/`100`/`108`/`115`), `cp_dock`(`auto`/`bottom`/`left`, 개발용), `cp_fps`(`60`/`30`, 개발용), `cp_nav_db`(`0`/`3`/`6`/`9`/`12`), `cpcc.layout` (`v1:...`), `cp_keepbt` (`off`/`on`), `switch_autoplay`, `media_auto_popup` (`off`/`on`) |
+| 시험 설정 스냅숏 | `aa_version` (`6.1`/`1.6`), `aa_dpi` (`240`/`216`/`200`/`180`/`160`), `aa_buffer` (`기본`/`크게`), `aa_climate`, `aa_seat_c`, `cc_layout` (`1..7` 또는 `v2:...`), `cp_climate`·`cp_theme`(정식 새 설치 `on`, 업데이트 시 저장값 유지, 일반 모드 S0/S2 연동), `cp_appearance`(`auto`/`light`/`dark`, 공통 설정), 무선 연결 안정화(표시 여부·켜짐·꺼짐), `cp_scale`(`85`/`92`/`100`/`108`/`115`), `cp_dock`(`auto`/`bottom`/`left`, 개발용), `cp_fps`(`60`/`30`, 개발용), `cp_nav_db`(`0`/`3`/`6`/`9`/`12`), `cpcc.layout` (`v1:...`), `cp_keepbt` (`off`/`on`), `switch_autoplay`, `media_auto_popup` (`off`/`on`) |
 
 ---
 
@@ -96,7 +96,7 @@
 |---|---|---|---|
 | **C1** | Android Auto 공조 및 DPI | 같은 스마트폰에서 ① `6.1` 공조 켜짐/꺼짐, ② 공조 꺼짐 상태에서 `216` vs `240` DPI, ③ `1.6` 전환 시 공조 자동 꺼짐을 재연결하며 비교합니다(캐스퍼 `1280×720` 패널에서는 `SurfaceView` `1280×720` 풀스크린 확장과 `1920×1080` `16:9` 영상의 터치 좌표 정확성, `BCM+VR` 시트 백엔드/`climprobe v=1`, 싱글존 `SYNC` 숨김을 함께 확인). | `Hero` 미활성 일반 폰에서도 무선 AA·`216` DPI·길안내 정상; `Hero` 활성 폰에서는 좌·우 세로 레일, 한국형 온도(`16.5~27.5 °C`), `SYNC` 해제 개별 조작(듀얼존), 핸들 열선(`289408269`), 내기순환 해제(외기 유입) 반영 |
 | **C2** | 외기 온도 기반 시트 및 물리 버튼 동기화 | `aa_seat_c=18` 기준에서 ① 꺼진 앞좌석(외기 `< 18 °C` 열선 / `≥ 18 °C` 통풍), ② 이미 켜진 좌석(온도 무관 켜진 기능 우선), ③ 열선 전용 좌석, ④ 프로젝션 조작 직후 차량 물리 버튼 조작을 시험합니다. | 장비 단수(2단/3단) 초과 표시 없음, `USM` 또는 `BCM+VR` 백엔드에서 물리 버튼 조작 결과가 화면에 반영되고 이전 요청이 새 상태를 덮지 않음 |
-| **C3** | 무선 CarPlay 공조·테마·화면·오디오 및 AX1 표시 | 일반 모드 통합 스위치의 S0(꺼짐)·S2(켜짐)와 개발 모드 분리 스위치의 S1(`cp_climate=on`, `cp_theme=off`), 화면·오디오 설정(공통 설정의 `cp_appearance`, `cp_scale`·`cp_nav_db`, 개발 모드 전용 `cp_dock`·`cp_fps`)을 각각 새 세션에서 확인합니다(`cp_vehicle`은 은퇴해 S1/S2 활성 시 실시간 차량 상태 자동 연동). AX1은 전체 화면과 분할 화면을 모두 기록합니다. | S0 순정 복귀, S1 표준 외관·배경화면, S2 VSPI 테마와 공조 편집·주야간 전환·배율/독/프레임/안내음 감쇄 및 자동 차량 상태 반영을 확인합니다. AX1 S1/S2에서 5 mm 단위 물리 치수와 분할 화면 높이 기준, 순정 픽셀·`viewArea` 보존을 대조합니다. |
+| **C3** | 무선 CarPlay 공조·테마·화면·오디오 및 AX1 표시 | 새로 설치한 정식판은 S2(켜짐)로 시작하는지, 공조·테마를 끈 뒤 업데이트하면 S0(꺼짐)를 유지하는지 확인합니다. 일반 모드 통합 스위치와 개발 모드 분리 스위치의 S1(`cp_climate=on`, `cp_theme=off`), 화면·오디오 설정(공통 설정의 `cp_appearance`, `cp_scale`·`cp_nav_db`, 개발 모드 전용 `cp_dock`·`cp_fps`)을 각각 새 세션에서 확인합니다(`cp_vehicle`은 은퇴해 S1/S2 활성 시 실시간 차량 상태 자동 연동). AX1은 전체 화면과 분할 화면을 모두 기록합니다. | S0 순정 복귀, S1 표준 외관·배경화면, S2 VSPI 테마와 공조 편집·주야간 전환·배율/독/프레임/안내음 감쇄 및 자동 차량 상태 반영을 확인합니다. AX1 S1/S2에서 5 mm 단위 물리 치수와 분할 화면 높이 기준, 순정 픽셀·`viewArea` 보존을 대조합니다. |
 | **N1** | 주행 길안내 · AR 막대 · 종료 정리 · 미디어 팝업 | 안전한 주행 구간에서 네이버지도/티맵/카카오내비 경로 시작·회전·회전교차로·경로 종료와 미디어 곡 전환(자동 곡 전환 vs 물리 버튼·폰 직접 전환·이전 곡 키로 현재 곡 되감기)을 확인합니다. | 큰 회전 화살표·거리 정확성, CarPlay `item 10` 생략 구간 첫 회전·근접 파생 TBT 및 `0x5201`/`0x5202` 봉투 시각 게이트 정상 동작, `350 m` 고정(또는 속도 연동) AR 진입 및 세로 막대(`100..0`) 감소, 순정 단속 경고 우선 표시, 회전 해제·경로/세션 종료 시 잔여 회전·차선·2초 HUD 재전송 깨끗한 소거(`clearOwnedTurnOutputs`), `media_auto_popup` 설정에 따른 자동 곡 전환 억제 및 물리 전환·빈 제목·실제 되감기 팝업 확인 |
 | **N2** | CarPlay 추천 차로 | 개발 모드에서 **CarPlay 협상 확인**이 표시되면 정차 중 수동 기록을 시작하고 무선 CarPlay를 연결합니다. 길안내를 시작한 뒤 **협상 정보 새로고침**을 누릅니다. | 차로 등급(`st=0` 제외, `1` 가능, `2` 추천)의 경로 누적 수와 최근 수신 순서를 적습니다. 지도와 수신 정보, 계기판과 HUD가 각각 어떻게 달랐는지 구분합니다. |
 | **N3** | Android Auto 차로 정보 | 지도 앱과 Android Auto 버전을 적고 정차 후 **기록** 탭의 AA 폰 차선 데이터 요약을 확인합니다. | 휴대전화에서 받은 정보와 중앙 화면, 계기판, HUD에 표시된 결과를 따로 기록합니다. 차선 정보 미수신과 수신 후 표시 실패를 구분할 수 없으면 미확인으로 남깁니다. |

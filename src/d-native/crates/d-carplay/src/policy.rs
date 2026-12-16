@@ -919,9 +919,14 @@ mod tests {
             ("AX1", "HYUNDAI", "ax1_kr"),
             ("NX4", "HYUNDAI", "nx4_kr"),
             ("CEEV", "ECOHMCSE", "ceev_kr"),
+            ("CVEV", "ECOKMC", "cvev_kr"),
         ] {
             for build in ["V039.001.260902", "V040.001.261103"] {
-                let supported = direct != "CEEV" || !build.starts_with("V040");
+                let supported = match direct {
+                    "CEEV" => build.starts_with("V039"),
+                    "CVEV" => build.starts_with("V040"),
+                    _ => true,
+                };
                 for family in [direct, shared] {
                     for variant in ["0000", "S5W_M"] {
                         let name = std::format!("{family}.KOR.{variant}.{build}");
@@ -932,7 +937,7 @@ mod tests {
                             assert_eq!(initial_tcp_vehicle(fw, model, b""), supported);
                             assert_eq!(initial_tcp_vehicle(fw, b"", model), supported);
                             assert_eq!(initial_tcp_vehicle(fw, model, active.as_bytes()), supported);
-                            for bad in ["neev_kr", "ax1_kr", "ceev_kr", "nx4_kr", "/system/onebin/", "other_kr"] {
+                            for bad in ["neev_kr", "ax1_kr", "ceev_kr", "nx4_kr", "cvev_kr", "/system/onebin/", "other_kr"] {
                                 if active != bad {
                                     assert!(!initial_tcp_vehicle(fw, model, bad.as_bytes()));
                                     assert!(!initial_tcp_vehicle(fw, bad.as_bytes(), model));

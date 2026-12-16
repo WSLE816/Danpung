@@ -1,0 +1,864 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Event-driven projection coordination in the existing native supervisor.
+//! No connection request, vehicle command or credential travels through this endpoint.
+use crate::climate::{
+    identity::Identities,
+    platform::{self, Cred, PollFd, IN},
+};
+use crate::{path, prop};
+use d_climate_wire::CallerRole;
+use d_common::hub::{Event, Grant, AGE_MS, INTENT_MS, KEY, NAME, SIZE};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    os::{
+        fd::AsRawFd,
+        linux::net::SocketAddrExt,
+        unix::net::{SocketAddr, UnixListener, UnixStream},
+    },
+    sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, Instant},
+};
+
+const PP: &str = "com.daudio.app.phoneprojection";
+const AA: &str = "com.google.android.projection.sink";
+const CP: &str = "com.daudio.app.dipo";
+const IAP: &str = "com.tcc.iap2server";
+const QUERY: &[u8; 4] = b"DHR1";
+
+#[derive(Default, Clone, Copy, Debug)]
+struct Slot {
+    start: u64,
+    pid: i32,
+    generation: u64,
+    seq: u32,
+    flags: u32,
+    since: u32,
+    seen: u32,
+}
+#[derive(Default)]
+struct Coordinator {
+    grant: Grant,
+    roles: [Slot; 10],
+    off: bool,
+    observed_cycle: Option<i32>,
+    accepted: u64,
+    rejected: u64,
+    gaps: u64,
+    duplicates: u64,
+}
+fn newer(seq: u32, old: u32) -> bool {
+    (seq.wrapping_sub(old) as i32) > 0
+}
+fn advance(id: &mut u32) {
+    *id = id.wrapping_add(1).max(1);
+}
+fn sessions(flags: u32) -> u32 {
+    flags & (1 | 16 | 32)
+}
+impl Coordinator {
+    fn new(epoch: u32, off: bool) -> Self {
+        Self {
+            grant: Grant {
+                epoch: epoch.max(1),
+                ..Grant::default()
+            },
+            off,
+            ..Self::default()
+        }
+    }
+    fn power(&mut self, off: bool) {
+        self.observe_power(off, None);
+    }
+
+    // The coordinator may see only the final ON. Never retain a previous
+    // selection or make an old client snapshot current across that gap.
+    fn observe_power(&mut self, off: bool, cycle: Option<i32>) {
+        let crossed = cycle.is_some() && self.observed_cycle != cycle;
+        self.observed_cycle = cycle.or(self.observed_cycle);
+        if self.off == off && (off || !crossed) {
+            return;
+        }
+        self.off = off;
+        self.roles = Default::default();
+        advance(&mut self.grant.epoch);
+        self.grant = Grant {
+            epoch: self.grant.epoch,
+            ..Grant::default()
+        };
+    }
+
+    // A source publishes the whole current snapshot. A gap never replays missing effects.
+    fn apply(&mut self, e: Event, pid: i32, start: u64, now: u32) -> bool {
+        if !e.valid()
+            || e.epoch != self.grant.epoch
+            || start == 0
+            || pid <= 0
+            || !(-20..=AGE_MS as i32).contains(&(now.wrapping_sub(e.ms) as i32))
+        {
+            return false;
+        }
+        if e.source == 8 {
+            self.power(e.flags == 1);
+            return true;
+        }
+        if self.off {
+            return false;
+        }
+        // A timestamp inside the admitted skew window can be just ahead
+        // of a coarse fallback clock. Never publish a future start, nor
+        // renew an older selection by granting it another full timeout.
+        let observed = if (now.wrapping_sub(e.ms) as i32) < 0 {
+            now
+        } else {
+            e.ms
+        };
+        let Some(slot) = self.roles.get_mut(e.source as usize) else {
+            return false;
+        };
+        let replaced = slot.pid != pid || slot.start != start;
+        if replaced {
+            if start <= slot.start {
+                return false;
+            }
+        } else {
+            if !newer(e.seq, slot.seq) {
+                return false;
+            }
+            let diff = e.seq.wrapping_sub(slot.seq);
+            self.gaps = self.gaps.saturating_add(u64::from(diff.saturating_sub(1)));
+            if e.generation == slot.generation && e.flags == slot.flags {
+                slot.seq = e.seq;
+                slot.seen = observed;
+                self.duplicates = self.duplicates.saturating_add(1);
+                return true;
+            }
+        }
+        let changed = replaced || e.generation != slot.generation;
+        let since = if changed { observed } else { slot.since };
+        let boundary = changed || sessions(slot.flags) != sessions(e.flags);
+        *slot = Slot {
+            pid,
+            start,
+            generation: e.generation,
+            seq: e.seq,
+            flags: e.flags,
+            since,
+            seen: observed,
+        };
+        match e.source {
+            1 => {
+                if changed {
+                    advance(&mut self.grant.selection);
+                }
+                let target = if e.flags & 16 != 0 { e.flags & 3 } else { 0 };
+                self.grant.target = target;
+                self.grant.until = if target == 0 {
+                    0
+                } else {
+                    since.wrapping_add(INTENT_MS)
+                };
+            }
+            2 if boundary => advance(&mut self.grant.aa),
+            3 if boundary => advance(&mut self.grant.cp),
+            _ => {}
+        }
+        true
+    }
+    fn report(&self, now: u32) -> String {
+        let mut s=format!("hub v=1 epoch={} off={} selection={} target={} aa={} cp={} accepted={} rejected={} gaps={} duplicates={}",
+            self.grant.epoch,u8::from(self.off),self.grant.selection,
+            if self.grant.permits(1,now)&&self.grant.permits(2,now){0}else{self.grant.target},
+            self.grant.aa,self.grant.cp,self.accepted,self.rejected,self.gaps,self.duplicates);
+        for (id, slot) in self.roles.iter().enumerate().skip(1) {
+            if slot.pid > 0 {
+                use std::fmt::Write;
+                let _ = write!(
+                    s,
+                    " s{id}={},{},{},{}",
+                    slot.generation,
+                    slot.seq,
+                    slot.flags,
+                    (now.wrapping_sub(slot.seen) as i32).max(0)
+                );
+            }
+        }
+        s
+    }
+}
+
+fn encode(g: Grant) -> String {
+    format!(
+        "1;{};{};{};{};{};{}",
+        g.epoch, g.selection, g.aa, g.cp, g.target, g.until
+    )
+}
+
+fn clock_ms() -> Option<u32> {
+    if let Some(ms) = d_common::hub::boot_ms() {
+        return Some(ms);
+    }
+    // Older kernels without CLOCK_BOOTTIME can still report uptime in 10 ms units.
+    let raw = fs::read_to_string("/proc/uptime").ok()?;
+    let (sec, cs) = raw.split_ascii_whitespace().next()?.split_once('.')?;
+    let frac = cs.get(..2)?.parse::<u32>().ok()?;
+    Some(
+        (sec.parse::<u64>().ok()? as u32)
+            .wrapping_mul(1000)
+            .wrapping_add(frac.saturating_mul(10)),
+    )
+}
+
+fn address() -> io::Result<SocketAddr> {
+    SocketAddr::from_abstract_name(NAME)
+}
+fn grant() -> Option<Grant> {
+    Grant::parse(prop::get(KEY).ok()?.as_bytes())
+}
+pub(crate) fn power_cycle() -> Option<i32> {
+    d_common::hub::cycle_value(prop::get("sys.danpung.accgen").ok()?.as_bytes())
+}
+
+pub(crate) fn power_state() -> Option<bool> {
+    match prop::get("sys.danpung.accstop").ok()?.as_str() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn authenticate(ids: &Identities, cred: Cred, source: u32) -> Option<u64> {
+    let package = match source {
+        1 | 5 | 8 => PP,
+        2 | 4 => AA,
+        3 | 7 => CP,
+        6 => IAP,
+        9 => {
+            let exe = fs::read_link(format!("/proc/{}/exe", cred.pid)).ok()?;
+            if cred.uid != 0 || exe != std::env::current_exe().ok()? {
+                return None;
+            }
+            return ids.start(cred.pid);
+        }
+        _ => return None,
+    };
+    ids.verify_app(cred, package).ok()
+}
+
+// An incomplete client holds only its own bounded slot. No private socket
+// wait may consume the deadlines of an unrelated publisher or status query.
+const IN_FLIGHT: usize = 16;
+const FRAME_WAIT: Duration = Duration::from_millis(15);
+
+struct Pending {
+    stream: UnixStream,
+    cred: Cred,
+    frame: [u8; SIZE],
+    filled: usize,
+    due: Instant,
+}
+
+impl Pending {
+    fn new(stream: UnixStream, cred: Cred) -> Self {
+        Self {
+            stream,
+            cred,
+            frame: [0; SIZE],
+            filled: 0,
+            due: Instant::now() + FRAME_WAIT,
+        }
+    }
+
+    // None means that only this descriptor needs a later poll.
+    fn receive(&mut self, ids: &Identities, hub: &mut Coordinator) -> io::Result<Option<bool>> {
+        loop {
+            if Instant::now() >= self.due {
+                return Ok(Some(false));
+            }
+            let Some(rest) = self.frame.get_mut(self.filled..) else {
+                return Ok(Some(false));
+            };
+            match self.stream.read(rest) {
+                Ok(0) => return Ok(Some(false)),
+                Ok(n) => self.filled += n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(e) => return Err(e),
+            }
+            if self.filled >= QUERY.len() && self.frame.starts_with(QUERY) {
+                if self.cred.uid != 0 && path("/") == std::path::Path::new("/") {
+                    return Ok(Some(false));
+                }
+                if let Some(stopped) = power_state() {
+                    hub.observe_power(stopped, power_cycle());
+                }
+                self.stream
+                    .write_all(hub.report(clock_ms().unwrap_or(0)).as_bytes())?;
+                return Ok(Some(true));
+            }
+            if self.filled == SIZE {
+                return Ok(Some(apply_snapshot(&self.frame, self.cred, ids, hub)));
+            }
+        }
+    }
+    fn waiting(&mut self, ids: &Identities, hub: &mut Coordinator) -> bool {
+        match self.receive(ids, hub) {
+            Ok(None) => return true,
+            Ok(Some(true)) => (),
+            _ => hub.rejected = hub.rejected.saturating_add(1),
+        }
+        false
+    }
+}
+
+fn apply_snapshot(frame: &[u8; SIZE], cred: Cred, ids: &Identities, hub: &mut Coordinator) -> bool {
+    let Some(e) = Event::read(frame) else {
+        return false;
+    };
+    let Some(start) = authenticate(ids, cred, e.source) else {
+        return false;
+    };
+    let Some(ms) = clock_ms() else {
+        return false;
+    };
+    if e.epoch != hub.grant.epoch {
+        return false;
+    }
+    // The validated OEM power property is authoritative even if a previous event was lost.
+    let stopped = power_state().unwrap_or(hub.off);
+    hub.observe_power(stopped, power_cycle());
+    if e.source == 8 && (e.flags == 1) != stopped {
+        return false;
+    }
+    if e.epoch != hub.grant.epoch {
+        return e.source == 8;
+    }
+    if hub.apply(e, cred.pid, start, ms) {
+        hub.accepted = hub.accepted.saturating_add(1);
+        true
+    } else {
+        false
+    }
+}
+fn disabled() -> bool {
+    let dir = path("/data/nemesis/danpung-control");
+    ["D.off", "D.off.safemode", "DCore.off", "DHealth.off"]
+        .iter()
+        .any(|s| dir.join(s).exists())
+}
+
+// Android's property service can close its socket even when a value did
+// not become visible. Keep only the newest full grant. A short outage
+// costs at most two timed retries, then only normal activity can retry.
+struct Publisher {
+    latest: Grant,
+    failures: u8,
+    due: Option<Instant>,
+}
+impl Publisher {
+    fn published(latest: Grant) -> Self {
+        Self {
+            latest,
+            failures: 0,
+            due: None,
+        }
+    }
+
+    fn flush(&mut self, latest: Grant, now: Instant, write: impl FnOnce(Grant) -> bool) {
+        if self.latest != latest {
+            *self = Self::published(latest);
+        } else if self.failures == 0 || self.due.is_some_and(|due| now < due) {
+            return;
+        }
+        if write(latest) {
+            self.failures = 0;
+            self.due = None;
+        } else {
+            self.failures = self.failures.saturating_add(1);
+            self.due = match self.failures {
+                1 => Some(now + Duration::from_millis(50)),
+                2 => Some(now + Duration::from_millis(200)),
+                _ => None,
+            };
+        }
+    }
+}
+
+fn serve() -> io::Result<()> {
+    let listener = UnixListener::bind_addr(&address()?)?;
+    listener.set_nonblocking(true)?;
+    let ids = Identities::new();
+    let mut epoch = grant()
+        .map(|g| g.epoch)
+        .unwrap_or_else(|| clock_ms().unwrap_or(0) ^ std::process::id());
+    advance(&mut epoch);
+    let mut hub = Coordinator::new(epoch, power_state().unwrap_or(false));
+    hub.observed_cycle = power_cycle();
+    prop::set(KEY, &encode(hub.grant))?;
+    let mut publisher = Publisher::published(hub.grant);
+    let mut pending = Vec::<Pending>::with_capacity(IN_FLIGHT);
+    let mut polls = Vec::with_capacity(IN_FLIGHT + 1);
+    loop {
+        polls.clear();
+        polls.push(PollFd::new(listener.as_raw_fd(), IN));
+        let mut timeout = if hub.grant.target == 0 {
+            -1
+        } else {
+            let left = hub
+                .grant
+                .until
+                .wrapping_sub(clock_ms().unwrap_or(hub.grant.until));
+            if left <= INTENT_MS + 20 {
+                left as i32
+            } else {
+                0
+            }
+        };
+        if let Some(at) = publisher.due {
+            let ms = at
+                .saturating_duration_since(Instant::now())
+                .as_nanos()
+                .div_ceil(1_000_000) as i32;
+            timeout = if timeout < 0 { ms } else { timeout.min(ms) };
+        }
+        for client in &pending {
+            polls.push(PollFd::new(client.stream.as_raw_fd(), IN));
+            let left = client.due.saturating_duration_since(Instant::now());
+            let ms = left.as_nanos().div_ceil(1_000_000) as i32;
+            timeout = if timeout < 0 { ms } else { timeout.min(ms) };
+        }
+        match platform::wait(&mut polls, timeout) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            other => other?,
+        }
+        let mut it = polls.iter();
+        let incoming = it.next().is_some_and(|fd| fd.revents != 0);
+        if disabled() {
+            hub.power(true);
+            pending.clear();
+            if incoming {
+                let _ = platform::accept(&listener);
+            }
+        } else {
+            // A fragment timeout is independent of the PP selection timer.
+            if hub.grant.target != 0 {
+                let left = hub
+                    .grant
+                    .until
+                    .wrapping_sub(clock_ms().unwrap_or(hub.grant.until));
+                if left == 0 || left > INTENT_MS + 20 {
+                    hub.grant.target = 0;
+                    hub.grant.until = 0;
+                }
+            }
+            pending.retain_mut(|client| {
+                let ready = it.next().is_some_and(|p| p.revents != 0);
+                (!ready && Instant::now() < client.due) || client.waiting(&ids, &mut hub)
+            });
+            if incoming {
+                match platform::accept(&listener) {
+                    Ok((stream, cred)) => {
+                        let mut client = Pending::new(stream, cred);
+                        if client.waiting(&ids, &mut hub) {
+                            if pending.len() < IN_FLIGHT {
+                                pending.push(client);
+                            } else {
+                                hub.rejected = hub.rejected.saturating_add(1);
+                            }
+                        }
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock
+                                | io::ErrorKind::Interrupted
+                                | io::ErrorKind::ConnectionAborted
+                                | io::ErrorKind::PermissionDenied
+                        ) =>
+                    {
+                        ()
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        publisher.flush(hub.grant, Instant::now(), |g| {
+            prop::write(KEY, &encode(g)).is_ok() && grant() == Some(g)
+        });
+    }
+}
+
+pub(crate) fn start() {
+    // No timer in the idle path. The process supervisor owns this thread's lifetime.
+    let _ = std::thread::Builder::new()
+        .name("DHub".into())
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            if let Err(e) = serve() {
+                eprintln!("DHub unavailable: {}", e.kind());
+            }
+        });
+}
+
+// A coordinator that was already absent cannot issue a veto at admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Owner(u32, u32, u32);
+impl Owner {
+    fn new(g: Grant, role: CallerRole) -> Self {
+        Self(
+            g.epoch,
+            g.selection,
+            if role == CallerRole::Aa { g.aa } else { g.cp },
+        )
+    }
+}
+
+/// Capture the power cycle independently of the optional hub. Check the
+/// original owner again only before a write whose first byte has not left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Fence {
+    owner: Option<Owner>,
+    cycle: Option<i32>,
+}
+impl Fence {
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self {
+            owner: Some(Owner(0, 0, 0)),
+            cycle: None,
+        }
+    }
+
+    pub(crate) fn capture(role: CallerRole) -> Self {
+        Self {
+            cycle: power_cycle(),
+            owner: grant().map(|g| Owner::new(g, role)),
+        }
+    }
+
+    pub(crate) fn current(self, role: CallerRole) -> bool {
+        self.cycle == power_cycle()
+            && self
+                .owner
+                .is_none_or(|owner| grant().map(|g| Owner::new(g, role)) == Some(owner))
+    }
+}
+
+pub(crate) fn epoch() -> u32 {
+    grant().map_or(0, |g| g.epoch)
+}
+pub(crate) fn climate(flags: u32, gen: u32) -> u32 {
+    static SEQUENCE: AtomicU32 = AtomicU32::new(0);
+    let Some(g) = grant() else { return 0 };
+    let Some(ms) = clock_ms() else { return 0 };
+    let e = Event {
+        epoch: g.epoch,
+        source: 9,
+        seq: SEQUENCE.fetch_add(1, Ordering::Relaxed).wrapping_add(1),
+        flags,
+        ms,
+        generation: u64::from(gen),
+    };
+    if d_common::hub::send_snapshot(&e.words()) {
+        g.epoch
+    } else {
+        0
+    }
+}
+
+fn query() -> io::Result<String> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    // A full backlog must not hold up an on-demand USB export.
+    extern "C" {
+        fn socket(af: i32, kind: i32, protocol: i32) -> i32;
+        fn connect(fd: i32, addr: *const u8, len: u32) -> i32;
+    }
+    let fd = unsafe { socket(1, 1 | 0o4000 | 0o2000000, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut stream = UnixStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    let mut addr = vec![1, 0, 0];
+    addr.extend_from_slice(NAME);
+    if unsafe { connect(fd, addr.as_ptr(), addr.len() as u32) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    stream.write_all(QUERY)?;
+    platform::wait(&mut [PollFd::new(fd, IN)], 70)?;
+    let mut buf = [0; 768];
+    let n = stream.read(&mut buf)?;
+    let text = std::str::from_utf8(&buf[..n]).map_err(|_| io::ErrorKind::InvalidData)?;
+    if !text.starts_with("hub v=1 ")
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b" =,".contains(&b))
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(text.into())
+}
+
+/// Keep theme and HUD receipts independent. The TBT source enum is reversed from PP.
+fn observed() -> String {
+    let mut s = String::new();
+    for (name, tag, first, count) in [
+        ("sys.danpung.main", "main", "1", 5),
+        ("sys.danpung.cptheme", "theme", "v1", 6),
+    ] {
+        let Ok(raw) = prop::get(name) else { continue };
+        let mut fields = raw.split(';');
+        if fields.next() != Some(first) {
+            continue;
+        }
+        let Some(vals) = fields
+            .map(|v| v.parse::<i64>().ok())
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        if vals.len() != count {
+            continue;
+        }
+        use std::fmt::Write;
+        match vals.as_slice() {
+            [role, _, _, ms, active]
+                if tag == "main"
+                    && matches!(role, 1 | 2)
+                    && matches!(active, 0 | 1)
+                    && *ms >= 0 =>
+            {
+                let _ = write!(s, " tbt={role},{active},{ms}");
+            }
+            [_, state, why, at, _, _]
+                if tag == "theme" && (0..=5).contains(state) && (0..=99).contains(why) =>
+            {
+                let _ = write!(s, " theme={state},{why},{at}");
+            }
+            _ => {}
+        }
+    }
+    s
+}
+pub(crate) fn summary(out: &mut String) {
+    if grant().is_none() {
+        return;
+    }
+    if let Ok(report) = query() {
+        out.push_str(&report);
+        out.push_str(&observed());
+        out.push('\n');
+    }
+}
+pub(crate) fn run(args: &[String]) -> i32 {
+    if args == ["status"] {
+        if let Ok(report) = query() {
+            println!("{report}{}", observed());
+            return 0;
+        }
+        return 1;
+    }
+    if args == ["serve"] && !disabled() {
+        return if serve().is_ok() { 0 } else { 1 };
+    }
+    64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn event(source: u32, seq: u32, generation: u64, flags: u32) -> Event {
+        Event {
+            epoch: 91,
+            source,
+            seq,
+            flags,
+            ms: 100,
+            generation,
+        }
+    }
+    #[test]
+    fn selection_is_visible_immediately_even_on_a_coarser_receiver_clock() {
+        for received in [0u32, 5_432, u32::MAX - 5] {
+            for ahead in [0, 1, 9, 10, 19, 20, 21] {
+                let mut h = Coordinator::new(91, false);
+                let mut e = event(1, 1, 23, 17);
+                e.ms = received.wrapping_add(ahead);
+                assert_eq!(h.apply(e, 40, 200, received), ahead <= 20);
+                if ahead > 20 {
+                    assert_eq!(h.grant.target, 0);
+                    continue;
+                }
+                assert!(
+                    h.report(received).contains("target=1 "),
+                    "{received} + {ahead}"
+                );
+                assert!(!h.grant.permits(2, received));
+                assert!(h.grant.permits(1, received));
+                e.seq += 1;
+                e.ms = received.wrapping_add(500);
+                assert!(h.apply(e, 40, 200, e.ms));
+                assert!(!h.grant.permits(2, received.wrapping_add(INTENT_MS - 1)));
+                assert!(h.grant.permits(2, received.wrapping_add(INTENT_MS)));
+            }
+            // A genuinely delayed publication never acquires a fresh ten seconds.
+            let mut h = Coordinator::new(91, false);
+            let mut e = event(1, 1, 24, 18);
+            e.ms = received.wrapping_sub(AGE_MS);
+            assert!(h.apply(e, 41, 201, received));
+            assert_eq!(h.grant.until, e.ms.wrapping_add(INTENT_MS));
+        }
+    }
+
+    #[test]
+    fn overlap_cancels_only_prior_writes() {
+        let mut h = Coordinator::new(91, false);
+        let put = |h: &mut Coordinator, e| assert!(h.apply(e, 20, 300, 100));
+        put(&mut h, event(1, 1, 1, 1 | 16));
+        put(&mut h, event(2, 1, 7, 1 | 16));
+        put(&mut h, event(3, 1, 4, 1 | 16));
+        let aa = Owner::new(h.grant, CallerRole::Aa);
+        let cp = Owner::new(h.grant, CallerRole::Cp);
+        assert!(h.grant.permits(1, 100));
+        assert!(!h.grant.permits(2, 100));
+        for role in 4..=7 {
+            put(&mut h, event(role, 1, 7, 3));
+            put(&mut h, event(role, 2, 8, 2));
+        }
+        put(&mut h, event(3, 2, 4, 1 | 2 | 4 | 16));
+        put(&mut h, event(9, 1, 1, 1 | 2 | 4 | 16));
+        assert_eq!(aa, Owner::new(h.grant, CallerRole::Aa));
+        assert_eq!(cp, Owner::new(h.grant, CallerRole::Cp));
+        put(&mut h, event(3, 3, 5, 1 | 16));
+        assert_ne!(cp, Owner::new(h.grant, CallerRole::Cp));
+        assert_eq!(aa, Owner::new(h.grant, CallerRole::Aa));
+        put(&mut h, event(1, 2, 2, 2 | 16));
+        assert_ne!(aa, Owner::new(h.grant, CallerRole::Aa));
+        assert!(h.grant.permits(2, 100));
+        assert!(!h.grant.permits(1, 100));
+        assert!(h.grant.permits(1, 10_100));
+        put(&mut h, event(1, 3, 2, 0));
+        assert!(h.grant.permits(1, 101));
+    }
+    #[test]
+    fn replacement_power_and_missed_revisions() {
+        let mut h = Coordinator::new(91, false);
+        let a = event(1, 1, 1, 17);
+        assert!(h.apply(a, 1, 3, 100));
+        assert!(!h.apply(a, 1, 3, 100));
+        assert!(h.apply(event(1, 4, 2, 18), 1, 3, 100));
+        assert_eq!(h.gaps, 2);
+        assert_eq!(h.grant.target, 2);
+        assert!(!h.apply(event(1, 3, 1, 17), 1, 3, 100));
+        assert!(h.apply(a, 2, 4, 100));
+        assert!(!h.apply(event(1, 7, 3, 18), 1, 3, 100));
+        assert!(!h.apply(event(1, 5, 3, 18), 2, 4, 2101));
+        let before = h.grant;
+        h.power(true);
+        assert_ne!(h.grant.epoch, before.epoch);
+        assert_eq!(h.grant.target, 0);
+        assert!(!h.apply(a, 2, 4, 100));
+        assert!(!h.apply(
+            Event {
+                epoch: h.grant.epoch,
+                ..a
+            },
+            2,
+            4,
+            100
+        ));
+        h.power(false);
+        assert!(h.apply(
+            Event {
+                epoch: h.grant.epoch,
+                ..a
+            },
+            2,
+            4,
+            100
+        ));
+        assert_eq!(h.grant.target, 1);
+    }
+    #[test]
+    fn grant_retry_stops_waking_and_can_recover_on_activity() {
+        let now = Instant::now();
+        let initial = Grant {
+            epoch: 33,
+            ..Grant::default()
+        };
+        let first = Grant {
+            target: 1,
+            ..initial
+        };
+        let mut p = Publisher::published(initial);
+        p.flush(initial, now, |_| panic!("already current"));
+        p.flush(first, now, |_| false);
+        let retry = p.due.unwrap();
+        assert_eq!(retry - now, Duration::from_millis(50));
+        p.flush(first, now, |_| panic!("not due"));
+        p.flush(first, retry, |_| false);
+        let last = p.due.unwrap();
+        assert_eq!(last - retry, Duration::from_millis(200));
+        p.flush(first, last, |_| false);
+        assert_eq!(p.due, None);
+        p.flush(first, last + Duration::from_secs(1), |value| value == first);
+        assert_eq!(p.failures, 0);
+        p.flush(first, last + Duration::from_secs(2), |_| {
+            panic!("already repaired")
+        });
+    }
+
+    #[test]
+    fn newer_grant_always_supersedes_a_delayed_publication() {
+        let now = Instant::now();
+        let initial = Grant {
+            epoch: 7,
+            ..Grant::default()
+        };
+        let first = Grant {
+            target: 2,
+            ..initial
+        };
+        let mut p = Publisher::published(initial);
+        p.flush(first, now, |_| false);
+        let retry = p.due.unwrap();
+        // A lost response could mean the first write did land. Publish even
+        // if the latest desired grant is identical to the last confirmed one.
+        p.flush(initial, now, |value| value == initial);
+        assert_eq!(p.failures, 0);
+        assert_eq!(p.due, None);
+        p.flush(initial, retry, |_| panic!("must not restore stale grant"));
+    }
+
+    #[test]
+    fn power_cycle_without_stop_snapshot() {
+        let mut hub = Coordinator::new(91, false);
+        assert!(hub.apply(event(1, 1, 1, 17), 1, 3, 100));
+        hub.observe_power(false, Some(1));
+        assert_eq!(hub.grant.target, 0);
+        assert_eq!(hub.grant.epoch, 92);
+        hub.observe_power(false, None);
+        hub.observe_power(false, Some(1));
+        assert_eq!(hub.grant.epoch, 92);
+        hub.observe_power(true, Some(1));
+        hub.observe_power(true, Some(2));
+        assert_eq!(hub.grant.epoch, 93);
+        hub.observe_power(false, Some(2));
+        assert_eq!(hub.grant.epoch, 94);
+    }
+    #[test]
+    fn malformed_and_wrap() {
+        let mut h = Coordinator::new(91, false);
+        for e in [
+            event(0, 1, 1, 0),
+            event(1, 1, 1, 3),
+            event(3, 1, 1, 48),
+            event(4, 1, 1, 5),
+            event(99, 1, 1, 1),
+        ] {
+            assert!(!h.apply(e, 7, 1, 100));
+        }
+        assert!(h.apply(event(2, u32::MAX, 1, 0), 7, 1, 100));
+        assert!(h.apply(event(2, 0, 2, 1), 7, 1, 100));
+        assert!(!h.apply(event(2, u32::MAX, 1, 0), 7, 1, 100));
+        assert_eq!(Grant::parse(encode(h.grant).as_bytes()), Some(h.grant));
+    }
+}

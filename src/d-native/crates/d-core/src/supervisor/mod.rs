@@ -15,18 +15,18 @@ mod tests;
 use crate::logd::{BasicFilter, DetailFilter, FeedStatus, Filter, Start};
 use crate::{
     path, prop,
-    sys::{logger, tz::Zone},
+    sys::{atomic, logger, tz::Zone},
 };
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io,
     os::{
         fd::AsRawFd,
         unix::fs::{OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc::RecvTimeoutError,
     },
     thread,
@@ -66,32 +66,21 @@ fn read(file: &Path) -> String {
 fn regular(file: &Path) -> bool {
     fs::symlink_metadata(file).is_ok_and(|m| m.is_file())
 }
-fn atomic(file: &Path, data: &[u8]) -> io::Result<()> {
-    static SERIAL: AtomicU32 = AtomicU32::new(0);
-    let (tmp, mut out) = loop {
-        let mut name = file.as_os_str().to_owned();
-        let seq = SERIAL.fetch_add(1, Ordering::Relaxed);
-        name.push(format!(".tmp.{}.{seq}", std::process::id()));
-        let tmp = PathBuf::from(name);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-        {
-            Ok(out) => break (tmp, out),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    };
-    let result = out.write_all(data).and_then(|()| fs::rename(&tmp, file));
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
-}
 fn property(key: &str) -> String {
     prop::get(key).unwrap_or_default().trim_end().into()
+}
+
+// Only the OEM cache publishes 1 (ACC 255/7) or 0 (ACC 0). A failed read
+// cannot release a known stop, including after a USB-triggered service restart.
+pub(crate) fn power_stopped() -> bool {
+    match property("sys.danpung.accstop").as_str() {
+        "1" => true,
+        "0" => false,
+        _ => {
+            let boot = read(&path("/data/nemesis/danpung-log/run/power.paused"));
+            !boot.is_empty() && boot == crate::ctl::boot()
+        }
+    }
 }
 
 struct Runtime {
@@ -250,6 +239,7 @@ impl Drop for Owner<'_> {
 #[derive(Debug, Eq, PartialEq)]
 enum End {
     Stopped,
+    Parked,
     Idle,
     LowSpace,
     Delegate,
@@ -260,6 +250,7 @@ impl End {
     fn state(&self) -> &'static str {
         match self {
             Self::Idle => "idle",
+            Self::Parked => "parked",
             Self::LowSpace => "low_space",
             Self::Unsupported => "unsupported",
             _ => "stopped",
@@ -302,6 +293,12 @@ fn until_ready(rt: &Runtime, owner: &Owner<'_>) -> io::Result<Option<End>> {
             prop::set("persist.danpung.log", "0")?;
         }
         return Ok(Some(End::Idle));
+    }
+    if rt.disabled() {
+        return Ok(Some(End::Delegate));
+    }
+    if power_stopped() {
+        return Ok(Some(End::Parked));
     }
     storage::resume_latest(rt)?;
     Ok(None)
@@ -405,11 +402,14 @@ impl Active<'_> {
         self.conn = Some(sample::start(&self.seg.dir, sample::Role::Connection)?);
         Ok(())
     }
-    fn finish_segment(&mut self) -> io::Result<()> {
+    fn stop_workers(&mut self) {
         self.conn.take();
         self.sampler.take();
         self.pcm.take();
         self.tbt.take();
+    }
+    fn finish_segment(&mut self) -> io::Result<()> {
+        self.stop_workers();
         let basic = finish(self.basic.take());
         let detail = self.finish_detail();
         let close = self.seg.close(self.rt);
@@ -505,18 +505,33 @@ impl Active<'_> {
         self.sampler = Some(sample::start(&self.seg.dir, sample::Role::Audio)?);
         let mut housekeeping = Instant::now();
         let mut heartbeat = housekeeping;
+        let mut stop_check = housekeeping;
         loop {
-            if self.rt.stopping() {
+            // Signals are checked for every frame. Check the on-disk fallback
+            // on wake and at the existing idle tick, independent of traffic.
+            if STOP.load(Ordering::Relaxed) {
                 return Ok(End::Stopped);
             }
             let now = Instant::now();
             let wake = WAKE.swap(false, Ordering::Relaxed);
-            if wake && self.collect_barrier()? {
-                return Ok(End::Stopped);
+            if wake || now >= stop_check {
+                if self.rt.stopping() {
+                    return Ok(End::Stopped);
+                }
+                stop_check = now + TICK;
             }
             if now >= housekeeping || wake {
                 if self.rt.disabled() {
                     return Ok(End::Delegate);
+                }
+                if power_stopped() {
+                    return Ok(End::Parked);
+                }
+                if wake && self.collect_barrier()? {
+                    return Ok(End::Stopped);
+                }
+                if !self.rt.wanted() {
+                    return Ok(End::Idle);
                 }
                 if let Some(day) = self.rt.requested_day() {
                     self.rotate(&day)?;
@@ -524,13 +539,10 @@ impl Active<'_> {
                         let _ = fs::remove_file(self.rt.run.join(name));
                     }
                 }
-                if !self.rt.wanted() {
-                    return Ok(End::Idle);
-                }
                 self.basic.as_mut().unwrap().tick_periodic();
                 self.detail_sync()?;
                 if regular(&self.rt.root.join("session")) && crate::ctl::dev_on()
-                    && property("sys.danpung.accstop") != "1" && !self.rt.stopping()
+                    && !self.rt.stopping()
                 {
                     self.tbt.get_or_insert_with(|| tbt::Shadow::start(&self.seg.dir));
                 } else {
@@ -539,13 +551,16 @@ impl Active<'_> {
                 housekeeping = now + Duration::from_secs(1);
             }
             if now >= heartbeat {
-                self.seg.beat(self.rt)?;
+                // 준비 알림을 본 직후 수집을 요청할 수 있다. 이번 주기의
+                // 로그 정리 잠금이 풀린 뒤에만 새 심박을 게시한다.
                 if !auxiliary::space(self.rt, &self.seg.dir)? {
                     return Ok(End::LowSpace);
                 }
+                self.seg.beat(self.rt)?;
                 heartbeat = now + Duration::from_secs(60);
             }
-            match self.pump.rx.recv_timeout(TICK) {
+            let wait = stop_check.saturating_duration_since(Instant::now());
+            match self.pump.rx.recv_timeout(wait) {
                 Ok(frame) => self.forward(&frame?)?,
                 Err(RecvTimeoutError::Timeout) => (),
                 Err(RecvTimeoutError::Disconnected) => return Err(io::Error::other("logger EOF")),
@@ -610,6 +625,11 @@ fn segment(
     };
     active.start_basic(skip, [false; 2])?;
     let result = active.collect();
+    if matches!(result, Ok(End::Parked)) {
+        crate::logd::set_detail_cache_parked(true);
+        active.pump.stop();
+        active.stop_workers();
+    }
     let drained = if active.basic.is_some() {
         active.drain()
     } else {
@@ -623,7 +643,7 @@ fn segment(
     )?;
     drained.and(closed).and(unpublished)?;
     let request = read(&rt.run.join("stop.request"));
-    if matches!(&result, Ok(End::Stopped)) && !request.trim_end().is_empty() {
+    if result.is_ok() && rt.stopping() && !request.trim_end().is_empty() {
         atomic(&rt.run.join("drain.ack"), format!("{} {}", request.trim_end(), owner.id).as_bytes())?;
     }
     result
@@ -636,15 +656,16 @@ fn supervise(rt: &Runtime, owner: &Owner<'_>, pipe: bool) -> io::Result<End> {
     for f in ["reattach.request", "reattach.detail"] {
         let _ = fs::remove_file(rt.run.join(f));
     }
-    rt.state("running")?;
     if rt.stopping() {
         return Ok(End::Stopped);
     }
     if rt.disabled() {
         return Ok(End::Delegate);
     }
-    let continuation = read(&rt.run.join("stop.wall")).starts_with(&format!("{} ", rt.boot))
-        || rt.run.join("lock/resume").is_file();
+    let paused = rt.run.join("power.paused");
+    let fresh = read(&paused) == rt.boot;
+    let continuation = !fresh && (read(&rt.run.join("stop.wall")).starts_with(&format!("{} ", rt.boot))
+        || rt.run.join("lock/resume").is_file());
     let saved = |name| -> String {
         let record = read(&rt.run.join(name));
         let Some((boot, stamp)) = record.trim_end().split_once(' ') else {
@@ -661,6 +682,22 @@ fn supervise(rt: &Runtime, owner: &Owner<'_>, pipe: bool) -> io::Result<End> {
     if !auxiliary::space(rt, Path::new(""))? {
         return Ok(End::LowSpace);
     }
+    if rt.stopping() || rt.disabled() {
+        return Ok(End::Stopped);
+    }
+    if !rt.wanted() {
+        return Ok(End::Idle);
+    }
+    if power_stopped() {
+        return Ok(End::Parked);
+    }
+    if fresh {
+        // An intentional ACC gap is not a logcat drop. No pre-epoch replay.
+        remove_file(&rt.run.join("stop.wall"))?;
+        remove_file(&paused)?;
+    }
+    crate::logd::set_detail_cache_parked(false);
+    rt.state("running")?;
     if property("persist.danpung.log") != "1" && !rt.collecting() {
         prop::set("persist.danpung.log", "1")?;
     }
@@ -699,6 +736,13 @@ fn run_owned(owner: &Owner<'_>, pipe: bool) -> io::Result<End> {
             return Err(e);
         }
     };
+    if end == End::Parked {
+        crate::logd::settle_detail_cache();
+        atomic(&rt.run.join("power.paused"), rt.boot.as_bytes())?;
+        if property("persist.danpung.log") != "0" {
+            prop::set("persist.danpung.log", "0")?;
+        }
+    }
     if end == End::Idle
         && property("persist.danpung.lane.log") != "1"
         && property("persist.danpung.log") != "0"
@@ -719,7 +763,32 @@ fn service(pipe: bool) -> io::Result<i32> {
         return Ok(0);
     };
     loop {
-        let end = run_owned(&owner, pipe)?;
+        let mut end = run_owned(&owner, pipe)?;
+        // Retain the flock and logd identity without readers, samplers or
+        // periodic writes. A parked owner cannot take the idle restart path.
+        if end == End::Parked {
+            loop {
+                if read(&rt.run.join("logd.pid")) != owner.id {
+                    return Ok(0);
+                }
+                if rt.stopping() || rt.disabled() {
+                    end = End::Stopped;
+                    break;
+                }
+                if !rt.wanted() {
+                    end = End::Idle;
+                    break;
+                }
+                if property("sys.danpung.accstop") == "0" {
+                    break;
+                }
+                thread::sleep(Duration::from_secs(1));
+            }
+            if end == End::Parked {
+                continue;
+            }
+            rt.state(end.state())?;
+        }
         // idle 게시까지 들어온 start를 인수한다. 그 뒤의 start는 ctl이 소유권 해제를 기다린다.
         if end == End::Idle && !rt.stopping() && rt.wanted() {
             rt.state("starting")?;

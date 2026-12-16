@@ -3,6 +3,8 @@
 // uiSync, iAP channel, cluster sink or experiment files). Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
 package kr.danpung.cpc;
 
+import kr.danpung.usbexisting.WirelessPolicy;
+
 import android.content.Context;
 import android.content.res.Resources;
 import android.os.Process;
@@ -14,6 +16,7 @@ import android.view.WindowManager;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileWriter;
+import java.lang.ref.WeakReference;
 import kr.danpung.dnative.DCarPlayBridge;
 
 public final class DanpungClimate {
@@ -46,6 +49,7 @@ public final class DanpungClimate {
     private static int stdStrikes;
     private static long stdStartMs = -1L;
     private static String stdStartSwitch;
+    private static int stdPower = -1;
     static volatile int screenWidthPx;
     static final long LISTEN_WAIT_MS = 3000;
 
@@ -54,6 +58,9 @@ public final class DanpungClimate {
     static volatile File activeThemeFlag = new File(THEME_FLAG);
     static Context application;
     static CrashGuard guard;
+    private static WeakReference<Context> service;
+    private static long serviceGeneration;
+    private static boolean sessionActive, startedReady, endedReady;
     /** the lanes and the car reader of this process */
     static VsChannel[] lanes;
     static VehicleState[] state;
@@ -362,6 +369,13 @@ public final class DanpungClimate {
             File files = context != null ? context.getFilesDir() : null;
             if (files == null) return;
             synchronized (DanpungClimate.class) {
+                if (service == null || service.get() != context || !files.equals(dir)) {
+                    service = new WeakReference<Context>(context);
+                    serviceGeneration++;
+                    healthyTicket++;
+                    guard = new CrashGuard(new File(files, GUARD));
+                    sessionActive = startedReady = endedReady = false;
+                }
                 if (activeControl == null && control != null) activeControl = control;
                 if (activeBootId == null && bootId != null) activeBootId = bootId;
                 selectRail(control, bootId);
@@ -371,7 +385,6 @@ public final class DanpungClimate {
                 clearReady(files);
                 clearKeys(files);
                 publishScreenWidth(context);
-                if (guard == null) guard = new CrashGuard(new File(files, GUARD));
                 if (dcoreRail() && dcoreStillAuthorized()) startDcore();
             }
             checkRail();
@@ -443,6 +456,7 @@ public final class DanpungClimate {
             lastOffWasFileError = false;
             log("climate block recovered (" + when + ", reason=" + reason + ", suppressed=" + sup + ")");
         }
+        if (files != null) log("cpcguard v=1 gen=" + serviceGeneration + " ev=1");
         return null;
     }
 
@@ -689,7 +703,7 @@ public final class DanpungClimate {
     }
 
     static synchronized boolean completeHealthySession(int ticket, CrashGuard g) {
-        if (ticket != healthyTicket || g == null || !g.clear()) return false;
+        if (ticket != healthyTicket || g == null || g != guard || !g.clear()) return false;
         setProp(PROP_GUARD, "0");
         if (lastOffWhy != null && lastOffWasCrashGuard) {
             int sup = suppressedOffLogs;
@@ -708,15 +722,25 @@ public final class DanpungClimate {
     /** onSessionStarted: settings again; a wireless session that lasts HEALTHY_MS clears the crash guard, climate on or off. */
     public static void started(int transport) {
         try {
+            final int ticket;
+            final CrashGuard g;
+            synchronized (DanpungClimate.class) {
+                ticket = ++healthyTicket;
+                g = guard;
+                startedReady = !sessionActive && transport == 1 && up && readyMarked && allListening(lanes);
+                sessionActive = true;
+                endedReady = false;
+            }
             checkRail();
             // The session fuse covers the CarPlay hooks as well as the climate rail: armed whenever the DSO is loaded.
             DCarPlayBridge.sessionStart();
             stdSessionStarted(transport, VehicleState.monoMs(), prop(PROP_PPSWITCH));
             checkRail();
             evaluate("session start");
-            if (transport != 1 || guard == null) return;
-            final int ticket = ++healthyTicket;
-            final CrashGuard g = guard;
+            if (transport != 1 || g == null) return;
+            synchronized (DanpungClimate.class) {
+                if (ticket != healthyTicket || g != guard || !g.watch()) return;
+            }
             Thread t = new Thread("danpung-cpc-healthy") {
                 @Override
                 public void run() {
@@ -741,6 +765,7 @@ public final class DanpungClimate {
     static synchronized void stdSessionStarted(int transport, long nowMs, String switchRaw) {
         stdStartMs = transport == 1 && mode() == CarPlayPolicy.S1 ? Math.max(0L, nowMs) : -1L;
         stdStartSwitch = switchRaw;
+        stdPower = stdStartMs >= 0L ? WirelessPolicy.powerCycle() : -1;
     }
 
     /**
@@ -752,7 +777,8 @@ public final class DanpungClimate {
         String startSwitch = stdStartSwitch;
         stdStartMs = -1L;
         stdStartSwitch = null;
-        if (transport != 1 || start < 0L || isStdGuarded()) return false;
+        if (transport != 1 || start < 0L || isStdGuarded() || WirelessPolicy.powerInterrupted(stdPower))
+            return false;
         long dur = nowMs - start;
         if (dur < 0L) return false;
         if (dur >= STD_HEALTHY_MS) {
@@ -817,9 +843,12 @@ public final class DanpungClimate {
             DCarPlayBridge.sessionEnd();
             if (stdSessionEnded(transport, VehicleState.monoMs(), prop(PROP_PPSWITCH)))
                 log("CarPlay standard layout ended early twice: S0 (stock CarPlay) for this boot");
-            healthyTicket++;
             synchronized (DanpungClimate.class) {
+                healthyTicket++;
+                endedReady = false;
                 VsChannel.endSession(state, lanes);
+                endedReady = sessionActive && startedReady && transport == 1;
+                sessionActive = startedReady = false;
             }
             File files = dir;
             if (files == null) return;
@@ -831,8 +860,17 @@ public final class DanpungClimate {
 
     /** CarPlayService.onDestroy: stop listeners, car poller, and clear readiness/session state. */
     public static synchronized void detach() {
+        detach(null, false);
+    }
+
+    static synchronized void detach(Context context, boolean completed) {
         try {
+            if (context != null && (service == null || service.get() != context)) return;
+            boolean clean = completed && context != null && endedReady && !sessionActive
+                    && up && readyMarked && allListening(lanes) && guard != null;
             healthyTicket++;
+            service = null;
+            sessionActive = startedReady = endedReady = false;
             up = false;
             screenWidthPx = 0;
             lastOffWhy = null;
@@ -859,6 +897,9 @@ public final class DanpungClimate {
             DCarPlayBridge.sessionEnd();
             stdStartMs = -1L;
             CarPlayPolicy.forget();
+            boolean retired = clean && guard.release(System.currentTimeMillis());
+            log("cpcguard v=1 gen=" + serviceGeneration + " ev=2 clean=" + (clean ? 1 : 0)
+                    + " retired=" + (retired ? 1 : 0));
         } catch (Throwable t) {
             // never back into DiPO
         }

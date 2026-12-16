@@ -32,6 +32,7 @@ final class DClimateListeners {
     static final String[] STATUS_FIELDS = {"mOpStatus", "mAuto", "mAcOnOff", "mIntake", "mSyncDisp", "mDriverOnly"};
 
     static class Slot {
+        private static final int[] HEATING_REPLAY_MS = {2000, 5000, 12000, 25000, 60000, 120000};
         final int service;
         final AtomicReference<IBinder> owner = new AtomicReference<IBinder>();
         private final byte[][] latest;
@@ -44,6 +45,9 @@ final class DClimateListeners {
         private final IdentityHashMap<IBinder, Registration> registered = new IdentityHashMap<IBinder, Registration>();
         static final class Registration { IBinder callback, token; boolean confirmed; }
         private boolean live;
+        private int[] heating;
+        private int heatingAttempt;
+        private Slot pendingDetach;
 
         Slot(int service) {
             this.service = service;
@@ -71,8 +75,66 @@ final class DClimateListeners {
             }
         }
 
+        // Use the same verified ABI, with a separate callback Binder, token and death recipient.
+        private Slot(Slot primary) {
+            service = primary.service;
+            latest = new byte[primary.latest.length][];
+            registerCode = primary.registerCode;
+            unregisterCode = primary.unregisterCode;
+            events = primary.events;
+        }
+
+        Slot heatingProbe() { return new Slot(this); }
+
         synchronized void event(IBinder source, int kind, int[] values) {
-            if (live && owner.get() == source) latest[(kind & 255) - 1] = DClimateProtocol.event(kind, values);
+            if (!live || owner.get() != source) return;
+            latest[(kind & 255) - 1] = DClimateProtocol.event(kind, values);
+            if (kind == 0x0201) {
+                heating = values;
+                if (wheelKnown(values[0]) && rearKnown(values[1])) heatingAttempt = HEATING_REPLAY_MS.length;
+            }
+        }
+
+        private static boolean wheelKnown(int v) { return v >= 0 && v <= 2; }
+        private static boolean rearKnown(int v) { return v == 0 || v == 1; }
+
+        // A bulk BCM boot response fills the cache without publishing the two heating values.
+        // A fresh listener gets a synchronous snapshot. Re-registering the primary is a no-op.
+        void refreshHeating(long elapsed) {
+            final IBinder source;
+            final IBinder.DeathRecipient generation;
+            final int[] before;
+            synchronized (this) {
+                if (service != 2 || pendingDetach != null || !listening()
+                        || heatingAttempt == HEATING_REPLAY_MS.length
+                        || elapsed < HEATING_REPLAY_MS[heatingAttempt]) return;
+                do { heatingAttempt++; } while (heatingAttempt < HEATING_REPLAY_MS.length
+                        && elapsed >= HEATING_REPLAY_MS[heatingAttempt]);
+                source = owner.get();
+                generation = death;
+                before = heating;
+            }
+            Slot probe = heatingProbe();
+            int[] pair;
+            try {
+                probe.attach(source);
+                synchronized (probe) {
+                    pair = probe.listening() ? probe.heating : null;
+                }
+            } finally {
+                // An ambiguous register can have succeeded. Keep its identity for shutdown cleanup.
+                if (!probe.detachAll()) pendingDetach = probe;
+            }
+            if (pair == null || pendingDetach != null || !source.isBinderAlive()) return;
+            synchronized (this) {
+                if (!live || owner.get() != source || death != generation || heating != before) return;
+                int wheel = before == null ? -1 : before[0];
+                int rear = before == null ? -1 : before[1];
+                boolean fillWheel = !wheelKnown(wheel) && wheelKnown(pair[0]);
+                boolean fillRear = !rearKnown(rear) && rearKnown(pair[1]);
+                if (fillWheel || fillRear) event(source, 0x0201,
+                        new int[] {fillWheel ? pair[0] : wheel, fillRear ? pair[1] : rear});
+            }
         }
 
         synchronized byte[][] snapshot() { return latest.clone(); }
@@ -85,6 +147,7 @@ final class DClimateListeners {
         synchronized void died(IBinder source, IBinder.DeathRecipient recipient) {
             if (owner.get() == source && death == recipient) {
                 live = false;
+                heating = null;
                 Arrays.fill(latest, null);
             }
         }
@@ -105,6 +168,8 @@ final class DClimateListeners {
                 death = null;
                 owner.set(next);
                 live = next != null;
+                heating = null;
+                heatingAttempt = 0;
                 Arrays.fill(latest, null);
             }
             if (old != null && oldDeath != null) {
@@ -139,6 +204,7 @@ final class DClimateListeners {
             synchronized (this) {
                 old = owner.getAndSet(null);
                 live = false;
+                heating = null;
                 Arrays.fill(latest, null);
                 oldDeath = death;
                 death = null;
@@ -156,7 +222,8 @@ final class DClimateListeners {
                     // Keep this entry so shutdown can retry the same callback and token.
                 }
             }
-            return registered.isEmpty();
+            if (pendingDetach != null && pendingDetach.detachAll()) pendingDetach = null;
+            return registered.isEmpty() && pendingDetach == null;
         }
 
         void register(IBinder next, Registration registration) throws Exception {

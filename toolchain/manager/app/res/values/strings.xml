@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">단풍</string>
-    <string name="version_name" translatable="false">0.9.8-r11</string>
-    <integer name="version_code">48</integer>
+    <string name="version_name" translatable="false">0.9.9-r5</string>
+    <integer name="version_code">54</integer>
 </resources>

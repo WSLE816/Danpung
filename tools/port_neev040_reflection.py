@@ -1,4 +1,4 @@
-"""아이오닉 5 V040 PhoneProjection·Navi의 단풍 리플렉션 대상 선언과 런타임 이름 선택기를 검사한다."""
+"""PhoneProjection·Navi의 단풍 리플렉션 대상 선언과 런타임 이름 선택기를 검사한다."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -12,6 +12,10 @@ PP = "Lcom/daudio/app/phoneprojection/"
 SERVICE = PP + "wireless/service/WirelessPhoneProjectionService;"
 STATUS = PP + "wireless/info/WPPDeviceStatusInfo;"
 HANDLER = PP + "wireless/service/l;"
+CVEV_V040 = 240
+V040_LAYOUTS = (40, 140, CVEV_V040)
+# EV6 mixes V039 and V040 declarations. Unknown models need an explicit audit.
+V040_PHONE_LAYOUT = {"neev040": 40, "ax1040": 140, "nx4040": 140, "cvev040": CVEV_V040}
 # V039 이름 → V040 이름·선언 클래스·타입. 이름이 겹치므로 순차 치환하지 않는다.
 MEMBERS = {
     "dg": ("dd", SERVICE, "()V"),
@@ -63,6 +67,9 @@ def phone_member_names(layout):
     names = {old: row[0] for old, row in MEMBERS.items()}
     if layout == 140:
         names["xy"] = "xx"
+    elif layout == CVEV_V040:
+        # CVEV는 서비스가 V039 계열이고 BTCM, 핸들러 소유자와 상태 조회가 NEEV V040 계열이다.
+        names.update({old: old for old, (_, owner, _) in MEMBERS.items() if owner == SERVICE})
     elif layout == 139:
         names.update(xy="xw", Gv="Gv", iU="iU", jN="jN", jO="jO", jP="jP")
     elif layout != 40:
@@ -86,9 +93,9 @@ def verify_phone(data: bytes, layout=40) -> int:
         if member.access_flags & 8 or (typ.startswith("(") and not member.access_flags & 1):
             raise ValueError(f"접근할 수 없는 V040 대상 {owner} {name}")
     service_methods = image.classes[SERVICE].methods
-    if layout == 39:
+    if names["dg"] == "dg":
         if service_methods["dg", "()V"].access_flags & 9 != 1:
-            raise ValueError("V039 public 인스턴스 dg()V 선언 불일치")
+            raise ValueError("PhoneProjection public 인스턴스 dg()V 선언 불일치")
     elif ("dg", "()V") in service_methods or service_methods["dg", "()Z"].access_flags & 15 != 2:
         raise ValueError("V040의 private 인스턴스 dg()Z 선언 불일치")
     signature = ("Lkr/danpung/usbexisting/DanpungPendingSwitch;", "ppName",
@@ -98,20 +105,34 @@ def verify_phone(data: bytes, layout=40) -> int:
     # _strings counts bytes from the start of the DEX to the string operand;
     # Dalvik instruction PCs count 16-bit words from the first instruction.
     dg_pc = (dg_pc - classifier.code_off - 18) // 2
-    calls_after_dg = {ref for pc, _, ref in _iter_method_ops(image, classifier.code_off)[1] if pc > dg_pc}
+    calls_after_dg = [ref for pc, _, ref in _iter_method_ops(image, classifier.code_off)[1] if pc > dg_pc]
     if not {
         ("Ljava/lang/reflect/Method;", "getReturnType", "()Ljava/lang/Class;"),
         ("Ljava/lang/reflect/Method;", "getModifiers", "()I"),
         ("Ljava/lang/reflect/Modifier;", "isPublic", "(I)Z"),
         ("Ljava/lang/reflect/Modifier;", "isStatic", "(I)Z"),
-    } <= calls_after_dg:
-        raise ValueError("V039 public 인스턴스 dg()V와 V040 private dg()Z의 선택 분기 누락")
-    for suffix, expected in (("ReflectProbe", 8), ("ReflectRuntime", 10)):
+    } <= set(calls_after_dg):
+        raise ValueError("public 인스턴스 dg()V와 private dg()Z의 선택 분기 누락")
+    if calls_after_dg.count((signature[0], "ppMatches", "(Ljava/lang/ClassLoader;I)Z")) != 5:
+        raise ValueError("PhoneProjection 다섯 가지 선언 조합의 선택 분기 누락")
+    getter = (signature[0], "ppInt", "(Ljava/lang/Object;Ljava/lang/String;)I")
+    code = helper.methods[getter[1:]].code_off
+    calls = [ref[:2] for _, _, ref in _iter_method_ops(image, code)[1]]
+    invoke = ("Ljava/lang/reflect/Method;", "invoke")
+    if calls.count(invoke) != 1 or not {
+        ("Ljava/lang/Class;", "getDeclaredMethod"),
+        ("Ljava/lang/reflect/Method;", "getReturnType"),
+        ("Ljava/lang/reflect/Method;", "getModifiers"),
+        ("Ljava/lang/reflect/Modifier;", "isPublic"),
+        ("Ljava/lang/reflect/Modifier;", "isStatic"),
+    } <= set(calls[:calls.index(invoke)]):
+        raise ValueError("PhoneProjection 정수 조회의 호출 전 선언 검사 누락")
+    for suffix, expected, reads in (("ReflectProbe", 6, 3), ("ReflectRuntime", 10, 8)):
         cls = image.classes[signature[0][:-1] + "$" + suffix + ";"]
-        count = sum(ref == signature for method in cls.methods.values() if method.code_off
-                    for _, _, ref in _iter_method_ops(image, method.code_off)[1])
-        if count != expected:
-            raise ValueError(f"PhoneProjection 선택기 사용 위치 불일치 {suffix}: {count}")
+        refs = [ref for method in cls.methods.values() if method.code_off
+                for _, _, ref in _iter_method_ops(image, method.code_off)[1]]
+        if refs.count(signature) != expected or refs.count(getter) != reads:
+            raise ValueError(f"PhoneProjection 선택기 또는 정수 조회 사용 위치 불일치 {suffix}")
     resolver = image.classes["Lkr/danpung/usbexisting/DanpungExistingAp;"].methods[
         "ppResumeName", "(Ljava/lang/Object;)Ljava/lang/String;"]
     if not {"dg", "ppName"} <= {s for s, _, _ in _strings(image, resolver)}:

@@ -916,6 +916,8 @@ IAP2_HELPER_FILES = (
     "kr/danpung/DanpungCpInput.smali",
     "kr/danpung/DanpungCpRoute.smali",
     "kr/danpung/DanpungLog.smali",
+    # Required by the shared writer class. openWatcher still excludes iAP2.
+    "kr/danpung/DanpungLog$FenceWatch.smali",
     "kr/danpung/DanpungPhoneFrame.smali",
     "kr/danpung/DanpungThemeGate.smali",
 )
@@ -1741,6 +1743,11 @@ def run_lanes(
             for p in edits.keys() | added.keys()
             for nm in re.findall(r"L(kr/danpung/[A-Za-z0-9_$/]+);", (new_dir / p).read_text(encoding="utf-8"))
             if nm + ".smali" not in modified
+            # The next stage supplies this JNI owner. Closure and DPJNI01 recheck it on the final DEX.
+            and not (nm == "kr/danpung/usbexisting/WirelessPolicy" and (app, p) in {
+                ("HKMC_GPM", "kr/danpung/DanpungAutoProjection.smali"),
+                ("HKMC_DiPO", "kr/danpung/DanpungCpStandard.smali"),
+            })
         })
         require(not absent, "lanes: edited/added class references missing helper: " + "; ".join(absent))
         require({n for n in baseline if baseline[n] != modified[n]} == set(edits), f"lanes: unlisted class edit in {app}")

@@ -17,7 +17,7 @@ THUMB2_DMB_ISH_BYTES = struct.pack("<HH", *THUMB2_DMB_ISH)
 ARM_DMB_ISH_BYTES = struct.pack("<I", ARM_DMB_ISH)
 # build-d-native.py --verify 대상 중 d-kitkat-rt SMP 배리어를 실제 인스턴스화하는 .so
 DEFAULT_DMB_TARGETS = {"libDGuest.so": ("dp_check_bind",)}
-JNI_SIZE_LIMITS = {"libDLanes.so": 65_536, "libDCarPlay.so": 163_840, "libDAA.so": 97_280}
+JNI_SIZE_LIMITS = {"libDLanes.so": 65_536, "libDCarPlay.so": 163_840, "libDAA.so": 97_280, "libDWireless.so": 32_768}
 LANES_BRIDGE = "Lkr/danpung/dnative/DLanesBridge;"
 LANES_JNI = [(LANES_BRIDGE, method, proto) for method, proto in (
     ("nativeAbiVersion", "()I"), ("nativeEncodeLane", "([BIIII)Z"),
@@ -25,6 +25,7 @@ LANES_JNI = [(LANES_BRIDGE, method, proto) for method, proto in (
 )]
 JNI_ROWS = {
     "libDLanes.so": LANES_JNI,
+    "libDWireless.so": [("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I")],
     # HKMC_DiPO(DCarPlayBridge 14행)와 Iap2ServerApp(DIap2Bridge 3행)이 한 표를 공유한다.
     "libDCarPlay.so": [("Lkr/danpung/dnative/DCarPlayBridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeOpen", "(I)I"), ("nativeSend", "(II[BI)I"),
@@ -280,6 +281,9 @@ class ArmElf:
 
     def verify_lanes(self, undefined, needed):
         require(not undefined and not needed, "G-ELF6 named UND/NEEDED")
+        self.verify_no_svc()
+
+    def verify_no_svc(self):
         executable = self.executable_sections()
         for sec in executable:
             code = self.content(sec[4], sec[5])
@@ -324,7 +328,11 @@ class ArmElf:
             require(expected and any(p in providers and providers[p]["symbols"].get(name) == expected
                                      for p in needed),
                     f"순정 공급자/심볼 타입 누락 {name}, type={kind}")
-        if lanes or self.path.name == "libDLanes.so":
+        if self.path.name == "libDWireless.so":
+            imports = {"socket", "connect", "send", "close", "clock_gettime", "__system_property_get"}
+            require(needed == ["libc.so"] and set(undefined) == imports, "G-ELF6 wireless IPC imports")
+            self.verify_no_svc()
+        elif lanes or self.path.name == "libDLanes.so":
             self.verify_lanes(undefined, needed)
         if self.path.name in JNI_SIZE_LIMITS:
             self.verify_jni_bridge()

@@ -1,5 +1,6 @@
 """호스트 JAR과 API 18 릴리스 체인의 Java 생성 smali를 빌드한다."""
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -20,6 +21,20 @@ SMALI_STAGES = {
     "kr-projection-owner": "java-owner",
     "kr-projection-delete": "java-delete",
 }
+
+
+@functools.lru_cache(maxsize=1)
+def ensure_wireless_host():
+    """Build the same JNI policy for host JVMs. Never put the ARM install directory on this path."""
+    target = ROOT / "build" / "wireless-host"
+    subprocess.run(["cargo", "build", "--locked", "--offline", "--manifest-path",
+                    SRC / "d-native/Cargo.toml", "-p", "d-wireless", "--target-dir", target],
+                   cwd=ROOT, check=True)
+    key = {"win32": "PATH", "darwin": "DYLD_LIBRARY_PATH"}.get(sys.platform, "LD_LIBRARY_PATH")
+    directory = str(target / "debug")
+    prior = os.environ.get(key, "")
+    if directory not in prior.split(os.pathsep):
+        os.environ[key] = directory + (os.pathsep + prior if prior else "")
 
 
 def smali_sources(module, repo=ROOT):
@@ -197,7 +212,7 @@ def domain_sources():
         "kr-cpclimate/java/kr/danpung/cpc": (
             "ClimateMap", "CpClimateCatalog", "AaClimateMap", "Opack", "OpackCodec", "VsData",
         ),
-        "kr-usbwifi-existing/kr/danpung/usbexisting": ("SwitchCore", "HolderTable", "SppPreconditionModel", "ApLease"),
+        "kr-usbwifi-existing/kr/danpung/usbexisting": ("WirelessPolicy", "SwitchCore", "HolderTable", "ApLease"),
         "dp-usbwifi/kr/danpung/grt": ("ProviderCore", "KernelApProbe"),
     }
     return [SRC / folder / (name + ".java") for folder, names in components.items() for name in names]
@@ -205,6 +220,7 @@ def domain_sources():
 
 def lane_host_sources(*, stubs_only=False):
     """Sources shared by the packet example and the off-device AA/CP tests."""
+    ensure_wireless_host()
     android_only = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
     fixtures = ROOT / "tests/lanes"
     if stubs_only:

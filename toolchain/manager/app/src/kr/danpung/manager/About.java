@@ -8,8 +8,8 @@ final class About {
 
     static final String TITLE = "단풍 (Danpung)";
 
-    static final String VERSION = "0.9.8-r11";
-    static final int VERSION_CODE = 48;
+    static final String VERSION = "0.9.9-r5";
+    static final int VERSION_CODE = 54;
     static final String LICENCE = "단풍 " + VERSION + "는 자유 소프트웨어입니다. GNU 일반 공중 사용 허가서(GNU General Public License) 3판에 따라 "
         + "다시 배포하거나 고칠 수 있습니다. src/d-native/의 단풍 고유 소스 파일에는 GPL-3.0-or-later가 적용됩니다. "
         + "third_party/diplay-derived/의 번역 코드를 정적 링크한 libDCarPlay.so와 이를 포함하는 단풍 설치 USB ZIP 전체의 실효 배포 조건은 GPL-3.0-only입니다. "

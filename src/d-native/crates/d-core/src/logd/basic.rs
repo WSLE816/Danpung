@@ -24,6 +24,7 @@ const CONNSTATUS: &[u8] = b"v:1:1 seq:1:99999999 status:-1:15 type:-1:255 transf
 const CONNSELECT: &[u8] = b"v:1:1 seq:1:99999999 sw:0:99999999 reason:0:24 ttype:-1:255 ttransfer:-1:255 ptype:-1:255 ptransfer:-1:255 status:-1:15";
 const CONNCANCEL: &[u8] = b"v:1:1 seq:1:99999999 sw:0:99999999 cause:1:4 value:-1:255";
 const CONNBT: &[u8] = b"v:1:1 seq:1:99999999 gen:0:99999999 acl:-1:9999999 uuid:-1:9999999 hfp1:-1:9999999 hfp2:-1:9999999 rf:-1:9999999";
+const PPSTATE: &[u8] = b"v:1:1 src:1:99999999 seq:1:2147483647 lost:0:2147483647 sec:0:2147483647 ms:0:999 ev:0:14 sel:0:99999999 gen:0:99999999 target:0:2 phase:0:6 confirmed:0:1 queued:0:1 other:0:99999999 spp:0:1 cp:-1:99999999 cps:-1:3 aa:-1:99999999 aas:-1:3 same:-1:1";
 const CONNTABLE: &[u8] = b"v:1:1 seq:1:99999999 op:1:5 type:-1:2 status:-1:15 live:-1:1 mask:-1:15 oem:-1:15 gpm:-1:255 why:0:16 match:-1:1";
 const SWITCHOTHER: &[u8] = b"v:1:1 seq:1:99999999 sw:0:99999999 op:1:5 type:-1:2 mask:-1:15 why:0:15";
 const CPSTOP: &[u8] = b"v:1:1 seq:1:99999999 op:1:8 gen:0:99999999 sgen:0:99999999 try:0:3 ret:-1:20 ctl:-1:15 cev:0:3 cage:-1:999999 comp:0:9 live:0:1 age:-1:99999999 stop:-1:999999";
@@ -622,7 +623,7 @@ fn remain_value(v: &[u8]) -> bool {
 const SRC_VALUES: &[u8] = b"aa cp stocknavi phone stock both auto none unknown AA CP N L P S T V R U pass drop skip skip-superseded hold clear reclaim block allow on off ok denied cont pair pair-new noproj enter-window reanchor new keep settle short-reuse deferred send lane hl error nomatch match far empty gated recent early epoch gate-off noclass nohint old pending-direction first jump class noflip starve nofresh end resend restore reattach-same reattach-epoch 0 1 2 3 4 5 6 7 8 9 -";
 const OWN_WORDS: &[u8] = b"session turn dist replay flip tick turnstat anchor arm disarm epoch resend same-frame rich snapshot short-reuse guide lost:";
 const INT_KEYS: &[u8] = b"pid uid m mode len n n_L n_N side ang num seq arm armed_s ad ah d dfar dnear k unit ls lc ld flips drops replays attr_cont attr_none attr_pair repeat ev lanes step primary generation epoch age";
-const OWN_REJECT: &[u8] = b"navdiag navlane navlegacy navmain navhold cpdiag switchdiag ppowner systemevent";
+const OWN_REJECT: &[u8] = b"navdiag navlane navlegacy navmain navhold cpdiag switchdiag ppstate ppowner systemevent";
 const OWN_REJECT2: &[u8] = b"tbtout arwin cplabel hudtrap trapbar hudturn hudpe hudsub2c hudremain hudint hudjv btdev navproto aaversion aaraw aakind aasdp navinit navstart navsession connmask connstatus connselect conncancel conntable switchother cpstop callsub callkey callstock nowsub sppin sppstate sppcheck ppdev connfront connhold connend connattach aaver aarail aaclim cptheme cpsess cplayout cpreq themegate aaside aactl aaaudio stockrestore";
 
 fn in_list(list: &[u8], w: &[u8]) -> bool {
@@ -1540,7 +1541,8 @@ impl BasicFilter {
             self.out = cat(&[b"switchdiag ", b]);
             return true;
         }
-        const T: [(&[u8], &[u8]); 16] = [
+        const T: [(&[u8], &[u8]); 17] = [
+            (b"ppstate", PPSTATE),
             (b"connmask", CONNMASK),
             (b"connstatus", CONNSTATUS),
             (b"connselect", CONNSELECT),
@@ -4806,6 +4808,17 @@ impl Filter for BasicFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pp_state_requires_the_complete_numeric_snapshot() {
+        let row = "v=1 src=1 seq=2 lost=0 sec=38 ms=201 ev=2 sel=1 gen=1 target=1 phase=1 confirmed=0 queued=0 other=0 spp=0 cp=1 cps=3 aa=0 aas=0 same=0";
+        assert!(fixed_fields(PPSTATE, row.as_bytes()));
+        for bad in [row.replace("src=1", "src=0"), row.replace("ms=201", "ms=1000"),
+                    row.replace("cp=1", "cp=phone"), row.replace("ev=2", "ev=15"),
+                    row.replace(" same=0", ""), format!("{row} extra=1")] {
+            assert!(!fixed_fields(PPSTATE, bad.as_bytes()));
+        }
+    }
 
     #[test]
     fn grammars() {

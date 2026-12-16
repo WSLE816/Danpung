@@ -113,7 +113,7 @@ def prepare_guest(scratch, fixture, imports, assembler, lld):
             "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
             "-fno-sanitize=all", "-fPIC", "-nostdinc", "-c", SOURCE / (name + ".c"),
             "-o", work / obj)
-    objects = [work / (name + ".o") for name in ("host", "lanes", "carplay", "aa", "cpcore", "tbt")]
+    objects = [work / (name + ".o") for name in ("host", "lanes", "wireless", "carplay", "aa", "cpcore", "tbt")]
     for obj in objects:
         compile_c(obj.stem, obj.name)
     ld = [lld, *(["-flavor", "gnu"] if lld.stem == "rust-lld" else []),
@@ -161,13 +161,15 @@ def verify(scratch, fixture, products, imports, assembler, lld, qemu):
     work, system_lib, ld, run, compile_c, env = prepare_guest(scratch, fixture, imports, assembler, lld)
     root = work / "root"
     climate_libs = ("libDCarPlay.so", "libDAA.so")
-    for name in ("libDGuest.so", "libDLanes.so", *climate_libs):
+    for name in ("libDGuest.so", "libDLanes.so", "libDWireless.so", *climate_libs):
         shutil.copyfile(products / name, system_lib / name)
 
     def guest(mode, expected, diagnostic=None):
         return run_mode(work, qemu, mode, expected, diagnostic, loopback=mode.startswith("CarPlayCore-"))
 
     guest("minimal", 0)
+    for suffix in ("", "$nms1", "$nms8", "-absent", "-register-error", "-nonnative-then-nms1"):
+        guest("WirelessPolicy" + suffix, 0)
     for mode in ("DLanesBridge", "DLanesBridge$nms1", "DLanesBridge$nms8",
                  "DLanesBridge-absent", "DLanesBridge-register-error",
                  "DLanesBridge-nonnative-then-nms1"):

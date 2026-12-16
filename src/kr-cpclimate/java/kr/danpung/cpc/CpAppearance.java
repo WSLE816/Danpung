@@ -194,7 +194,7 @@ public final class CpAppearance {
     }
 
     static int autoNight(int raw, int policy, int mode, boolean signal) {
-        if (policy != POLICY_AUTO || (!signal && !managesAuto(mode)) || (raw != 0 && raw != 1)) return raw;
+        if (policy != POLICY_AUTO || (!signal && !managesAuto(mode)) || raw < -1 || raw > 1) return raw;
         try {
             java.lang.reflect.Method m = projectionNight;
             if (m == null) {
@@ -203,6 +203,7 @@ public final class CpAppearance {
             }
             Object result = m.invoke(null, Integer.valueOf(raw));
             if (Integer.valueOf(0).equals(result)) return 0;
+            if (Integer.valueOf(1).equals(result)) return 1;
         } catch (Throwable unavailable) { }
         return raw;
     }

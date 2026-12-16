@@ -24,7 +24,7 @@ static void modes_and_appearance(void) {
     dcp_policy_free(mailbox);
     /* 0.9.7-r4: compact (Casper) Dock::Auto omits /info viewAreas, so SETUP drops VIEW_AREAS (bit 2). */
     assert(dcp_host_setup(s, 15) == 11);
-    uint8_t vspi[14467];
+    uint8_t vspi[14480];
     assert(dcp_host_catalog(s, NULL, 0) == (int)sizeof vspi);
     assert(dcp_host_catalog(s, vspi, sizeof vspi - 1) < 0);
     assert(dcp_host_catalog(s, vspi, sizeof vspi) == (int)sizeof vspi);

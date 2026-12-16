@@ -3,6 +3,8 @@
 // LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
 package kr.danpung.cpc;
 
+import kr.danpung.usbexisting.WirelessPolicy;
+
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -260,8 +262,15 @@ public final class DanpungTheme {
         try {
             if (context == null) return;
             if (worker != null && worker.context == context) {
-                worker.close();
+                boolean completed;
+                synchronized (worker) {
+                    completed = worker.running && worker.createdCount == 1L && worker.finalizedCount == 1L
+                            && !worker.sessionLive && worker.earlyStartedAtMs < 0L && !worker.bootstrapActive
+                            && CpLayoutDiag.cleanSetupEnded();
+                    worker.close();
+                }
                 worker = null;
+                DanpungClimate.detach(context, completed);
             }
         } catch (Throwable t) { log("theme unavailable"); }
     }
@@ -444,6 +453,7 @@ public final class DanpungTheme {
         private int bootstrapOwnerDisc;
         private long bootstrapStartMs = -1L, bootstrapFailAtMs = -1L, bootstrapSettleAtMs = -1L, supersededStartMs = -1L;
         private String bootstrapStartSwitchRaw;
+        private int bootstrapPower = -1, supersededPower = -1;
         private BroadcastReceiver wakeReceiver;
         private boolean receiverRegistered;
         /** uptime in ms when the worker started or was last woken: the start of its fast window */
@@ -562,6 +572,7 @@ public final class DanpungTheme {
             bootstrapSettleAtMs = -1L;
             supersededStartMs = -1L;
             bootstrapStartSwitchRaw = null;
+            bootstrapPower = supersededPower = -1;
             if (wasActive && !sessionLive && earlyStartedAtMs < 0L && openSessions() == 0L) {
                 CpLayoutDiag.forget();
             }
@@ -585,7 +596,15 @@ public final class DanpungTheme {
             clearBootstrapFieldsLocked();
         }
 
-        private void openBootstrapLocked(int tx, long now) {
+        private void supersedeLocked(int tx, long now) {
+            if (supersededTx == 0) {
+                supersededStartMs = now;
+                supersededPower = WirelessPolicy.powerCycle();
+            }
+            supersededTx = tx;
+        }
+
+        private void openBootstrapLocked(int tx, long now, int power) {
             if (!sessionLive && openSessions() == 0L) {
                 CpLayoutDiag.prepareNextSession();
             }
@@ -599,6 +618,7 @@ public final class DanpungTheme {
             bootstrapFailAtMs = -1L;
             bootstrapSettleAtMs = -1L;
             supersededStartMs = -1L;
+            bootstrapPower = power;
             bootstrapStartSwitchRaw = readSwitchProp();
         }
 
@@ -628,23 +648,26 @@ public final class DanpungTheme {
             if (maxObservedTx <= ackedTx) return;
             if (!increased && last != 1) return;
 
+            // A fresh request after an ACC transition gets its own timeout,
+            // even if the previous attempt is still settling or could coalesce.
+            if (bootstrapActive && increased
+                    && WirelessPolicy.powerInterrupted(supersededTx == 0 ? bootstrapPower : supersededPower)) {
+                if (supersededTx > ackedTx) ackedTx = supersededTx;
+                clearBootstrapEpisodeLocked(false);
+            }
             if (!bootstrapActive) {
-                openBootstrapLocked(maxObservedTx, now);
+                openBootstrapLocked(maxObservedTx, now, WirelessPolicy.powerCycle());
                 return;
             }
             if (maxObservedTx <= bootstrapCoalescedTx) return;
 
             if (bootstrapSettleAtMs >= 0L) {
-                if (maxObservedTx > supersededTx) {
-                    if (supersededTx == 0) supersededStartMs = now;
-                    supersededTx = maxObservedTx;
-                }
+                if (maxObservedTx > supersededTx) supersedeLocked(maxObservedTx, now);
                 return;
             }
             if (openSessions() == 0L && bootstrapStartMs >= 0L
                     && (now < bootstrapStartMs || now - bootstrapStartMs >= PRE_SESSION_SUPERSEDE_MS)) {
-                if (supersededTx == 0) supersededStartMs = now;
-                supersededTx = maxObservedTx;
+                supersedeLocked(maxObservedTx, now);
                 armBootstrapSettleLocked(now, 0);
                 return;
             }
@@ -657,6 +680,7 @@ public final class DanpungTheme {
             int coalescedTx = bootstrapCoalescedTx;
             int nextTx = supersededTx;
             long nextStartMs = supersededStartMs;
+            int nextPower = supersededPower;
             long startMs = bootstrapStartMs;
             long failMs = bootstrapFailAtMs >= 0L ? bootstrapFailAtMs : now;
             boolean cancelled = bootstrapCancelled || bootstrapOwnerDisc == 1;
@@ -677,7 +701,8 @@ public final class DanpungTheme {
                     : CpLayoutDiag.hasMatchingSetup(startTx);
 
             String endSw = readSwitchProp();
-            boolean exempt = cancelled || setupMatched || preSessionSwitchExempt(startSw, endSw, startMs, now);
+            boolean exempt = cancelled || setupMatched || WirelessPolicy.powerInterrupted(bootstrapPower)
+                    || preSessionSwitchExempt(startSw, endSw, startMs, now);
 
             boolean trippedNow = false;
             boolean recordedFailure = false;
@@ -702,7 +727,7 @@ public final class DanpungTheme {
                 notifyOwnerBootstrapFailed(false);
             }
             if (nextTx > ackedTx && !healthGuarded()) {
-                openBootstrapLocked(nextTx, nextStartMs >= 0L ? nextStartMs : now);
+                openBootstrapLocked(nextTx, nextStartMs >= 0L ? nextStartMs : now, nextPower);
             }
             return false;
         }

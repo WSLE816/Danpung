@@ -37,10 +37,6 @@ public final class DanpungStandard implements Runnable {
     /** Sampler thread only: the cached binder proxy and its getter. */
     private static Object speedService;
     private static Method speedMethod;
-    /** Test hooks: a speed instead of the binder, no real thread, a process role instead of the class probe. */
-    static volatile Integer speedForTest;
-    static volatile boolean noThreadForTest;
-    static volatile String sourceForTest;
     static final int PATH_AA = 1, PATH_CP = 2, PATH_STOCK_CLUSTER = 3, PATH_STOCK_MESSAGE = 4, PATH_STOCK_RESET = 5;
     private static final int MAX_SEQUENCE = 99999999;
     private static int z0;
@@ -58,7 +54,6 @@ public final class DanpungStandard implements Runnable {
     private static synchronized void startSampler() {
         if (samplerRunning) return;
         samplerRunning = true;
-        if (noThreadForTest) return;
         try {
             Thread thread = new Thread(new DanpungStandard(), "danpung-arspeed");
             thread.setDaemon(true);
@@ -130,8 +125,6 @@ public final class DanpungStandard implements Runnable {
 
     /** ISystemService.getVehicleSpeed(): the speed automotive-service received from MICOM. -1 when unreadable. */
     static int readSpeed() {
-        Integer test = speedForTest;
-        if (test != null) return test.intValue();
         try {
             Object service = speedService;
             Method method = speedMethod;
@@ -156,8 +149,6 @@ public final class DanpungStandard implements Runnable {
 
     /** aa in GPM, cp in DiPO, null elsewhere (no line, no publication). The probe never initializes a class. */
     static String processSource() {
-        String test = sourceForTest;
-        if (test != null) return test;
         if (hasClass("com.google.android.projection.sink.navigation.GpmNaviTBTManager")) return "aa";
         if (hasClass("com.daudio.app.dipo.e.u")) return "cp";
         return null;
@@ -771,66 +762,66 @@ public final class DanpungStandard implements Runnable {
     private static int hudSequence, hudGeneration;
     private static Class<?> trapClass;
     private static Field[] trapFields;
-    /** Test hook: a clock. */
-    static volatile Long hudClockForTest;
 
     public static void hudTrapStock(Object record) {
-        trapRecord("stocknavi", TRAP_STOCK, record);
-        DanpungTrapBar.stockRecord(record);
+        stockTrap(TRAP_STOCK, record);
     }
 
     /** Stock message/a.i([B)V, updateTBTTrapInfoNew; as hudTrapStock. */
     public static void hudTrapMessage(Object record) {
-        trapRecord("stocknavi", TRAP_MESSAGE, record);
-        DanpungTrapBar.stockRecord(record);
+        stockTrap(TRAP_MESSAGE, record);
     }
 
     public static int hudTrapMessage17(int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int a9,
                                        int a10, int a11, int a12, int a13, int a14, int a15, int a16) {
-        trap17("stocknavi", TRAP_MESSAGE17, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16);
-        return DanpungTrapBar.stock17(new int[] {a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16});
+        int[] values = {a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16};
+        hudTrap("stocknavi", TRAP_MESSAGE17, values);
+        return DanpungTrapBar.stock17(values);
     }
 
     /** Stock NaviSpecialReceiver.onReceive, updateTBTTrapInfo(17 ints) on media unmount; remembered, never changed. */
     public static void hudTrapReset17(int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int a9,
                                       int a10, int a11, int a12, int a13, int a14, int a15, int a16) {
-        trap17("stocknavi", TRAP_RESET17, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16);
-        DanpungTrapBar.stockReset(new int[] {a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16});
+        int[] values = {a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16};
+        hudTrap("stocknavi", TRAP_RESET17, values);
+        DanpungTrapBar.stockReset(values);
     }
 
-    private static void trap17(String source, int path, int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7,
-                               int a8, int a9, int a10, int a11, int a12, int a13, int a14, int a15, int a16) {
-        try {
-            if (!DanpungLog.on()) return;
-            hudTrap(source, path, new int[] {a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16});
-        } catch (Throwable ignored) {
-            // diagnostics only
+    private static void stockTrap(int path, Object record) {
+        int[] values = trapValues(record);
+        // Record the unchanged stock values before applying any leased bar.
+        hudTrap("stocknavi", path, values);
+        DanpungTrapBar.stockRecord(record, values);
+    }
+
+    /** Publish a layout only after all field lookups for this OEM class succeed. */
+    private static Field[] trapLayout(Class<?> type) throws NoSuchFieldException {
+        synchronized (TRAP_FIELDS) {
+            if (trapClass != type) {
+                Field[] found = new Field[TRAP_FIELDS.length];
+                for (int i = 0; i < found.length; i++) found[i] = type.getField(TRAP_FIELDS[i]);
+                trapFields = found;
+                trapClass = type;
+            }
+            return trapFields;
         }
     }
 
-    private static void trapRecord(String source, int path, Object record) {
-        try {
-            if (!DanpungLog.on()) return;
-            hudTrap(source, path, trapValues(record));
-        } catch (Throwable ignored) {
-            // diagnostics only
-        }
+    // Keep the reflecting caller the same for reads and writes on a cached Field.
+    static void fillTrap(Object record, int[] values) throws Exception {
+        Field[] fields = trapLayout(record.getClass());
+        for (int i = 0; i < fields.length; i++) fields[i].setInt(record, values[i]);
+    }
+
+    static void setTrapBar(Object record, int bar) throws Exception {
+        trapLayout(record.getClass())[DanpungTrapBar.BAR_INDEX].setInt(record, bar);
     }
 
     /** The 22 int fields of a trap record by name, or null when any of them cannot be read. */
     static int[] trapValues(Object record) {
         try {
             if (record == null) return null;
-            Field[] fields;
-            synchronized (TRAP_FIELDS) {
-                if (trapClass != record.getClass()) {
-                    Field[] found = new Field[TRAP_FIELDS.length];
-                    for (int i = 0; i < found.length; i++) found[i] = record.getClass().getField(TRAP_FIELDS[i]);
-                    trapFields = found;
-                    trapClass = record.getClass();
-                }
-                fields = trapFields;
-            }
+            Field[] fields = trapLayout(record.getClass());
             int[] out = new int[fields.length];
             for (int i = 0; i < out.length; i++) out[i] = fields[i].getInt(record);
             return out;
@@ -845,13 +836,12 @@ public final class DanpungStandard implements Runnable {
      */
     static void hudTrap(String source, int path, int[] values) {
         try {
+            if (!DanpungLog.on()) return;
             int n = values == null ? 0 : Math.min(values.length, TRAP_FIELDS.length);
-            int[] line = new int[TRAP_FIELDS.length + 1];
+            int[] line = new int[TRAP_FIELDS.length + 2];
             line[0] = n;
             for (int i = 0; i < TRAP_FIELDS.length; i++) line[i + 1] = i < n ? clamp(values[i], -99999999, 99999999) : -1;
-            StringBuilder body = new StringBuilder("n=").append(n);
-            for (int i = 0; i < TRAP_FIELDS.length; i++) body.append(" f").append(i).append('=').append(line[i + 1]);
-            hud(source, K_TRAP + path, "hudtrap", path, line, body.toString());
+            hud(source, K_TRAP + path, "hudtrap", path, line);
         } catch (Throwable ignored) {
             // diagnostics only
         }
@@ -880,11 +870,10 @@ public final class DanpungStandard implements Runnable {
     private static void turn(String source, int path, byte[] frame) {
         try {
             if (!DanpungLog.on()) return;
-            int[] line = new int[6];
+            int[] line = new int[7];
             line[0] = frame == null ? 0 : Math.min(frame.length, 255);
             for (int i = 0; i < 5; i++) line[i + 1] = frame != null && i < frame.length ? frame[i] & 255 : -1;
-            hud(source, K_TURN + path, "hudturn", path, line, "len=" + line[0] + " b0=" + line[1] + " b1=" + line[2]
-                    + " b2=" + line[3] + " b3=" + line[4] + " b4=" + line[5]);
+            hud(source, K_TURN + path, "hudturn", path, line);
         } catch (Throwable ignored) {
             // diagnostics only
         }
@@ -915,13 +904,11 @@ public final class DanpungStandard implements Runnable {
         try {
             if (!DanpungLog.on()) return;
             boolean bytes = detail();
-            int[] line = new int[10];
+            int[] line = new int[11];
             line[0] = id;
             line[1] = data == null ? 0 : Math.min(data.length, 8);
             for (int i = 0; i < 8; i++) line[i + 2] = bytes && data != null && i < line[1] ? data[i] & 255 : -1;
-            StringBuilder body = new StringBuilder("id=").append(id).append(" len=").append(line[1]);
-            for (int i = 0; i < 8; i++) body.append(" b").append(i).append('=').append(line[i + 2]);
-            hud("stocknavi", K_PE + (path == HUD_SEND ? 0 : 2) + (id == 3 ? 0 : 1), "hudpe", path, line, body.toString());
+            hud("stocknavi", K_PE + (path == HUD_SEND ? 0 : 2) + (id == 3 ? 0 : 1), "hudpe", path, line);
         } catch (Throwable ignored) {
             // diagnostics only
         }
@@ -940,7 +927,7 @@ public final class DanpungStandard implements Runnable {
     private static void sub2c(String source, int path, int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8) {
         try {
             if (!DanpungLog.on()) return;
-            ints(source, K_SUB2C + path, "hudsub2c", path, new int[] {a0, a1, a2, a3, a4, a5, a6, a7, a8}, 9, false, 0);
+            ints(source, K_SUB2C + path, "hudsub2c", path, new int[] {a0, a1, a2, a3, a4, a5, a6, a7, a8}, 9, 0);
         } catch (Throwable ignored) {
             // diagnostics only
         }
@@ -955,15 +942,14 @@ public final class DanpungStandard implements Runnable {
         try {
             if (!DanpungLog.on()) return;
             if (type == MSG_REMAIN) {
-                int[] line = new int[4];
+                int[] line = new int[5];
                 for (int i = 0; i < 4; i++) line[i] = values != null && i < values.length ? clamp(values[i], -99999999, 99999999) : -1;
-                hud("stocknavi", K_REMAIN, "hudremain", HUD_MESSAGE, line, "dist=" + line[0] + " unit=" + line[1]
-                        + " dec=" + line[2] + " tg=" + line[3]);
+                hud("stocknavi", K_REMAIN, "hudremain", HUD_MESSAGE, line);
             } else if (type == MSG_SUB2C) {
-                ints("stocknavi", K_SUB2C + HUD_MESSAGE, "hudsub2c", HUD_MESSAGE, values, 9, false, 0);
+                ints("stocknavi", K_SUB2C + HUD_MESSAGE, "hudsub2c", HUD_MESSAGE, values, 9, 0);
             } else {
                 for (int k = 0; k < MSG_INT.length; k++)
-                    if (MSG_INT[k] == type) ints("stocknavi", K_INT + k, "hudint", HUD_MESSAGE, values, 10, true, type);
+                    if (MSG_INT[k] == type) ints("stocknavi", K_INT + k, "hudint", HUD_MESSAGE, values, 10, type);
             }
         } catch (Throwable ignored) {
             // diagnostics only
@@ -971,18 +957,13 @@ public final class DanpungStandard implements Runnable {
     }
 
     /** a0.. from values, -1 past its end; hudint also carries the message type and the real length n. */
-    private static void ints(String source, int key, String marker, int path, int[] values, int width, boolean counted, int type) {
-        int[] line = new int[width + 2];
+    private static void ints(String source, int key, String marker, int path, int[] values, int width, int type) {
+        int[] line = new int[width + 3];
         line[0] = clamp(type, 0, 65535);
         line[1] = values == null ? 0 : Math.min(values.length, 16);
-        StringBuilder body = new StringBuilder();
-        if (counted) body.append("type=").append(line[0]).append(" n=").append(line[1]);
-        for (int i = 0; i < width; i++) {
+        for (int i = 0; i < width; i++)
             line[i + 2] = values != null && i < values.length ? clamp(values[i], -99999999, 99999999) : -1;
-            if (body.length() > 0) body.append(' ');
-            body.append('a').append(i).append('=').append(line[i + 2]);
-        }
-        hud(source, key, marker, path, line, body.toString());
+        hud(source, key, marker, path, line);
     }
 
     /** Always on whenever DanpungLog.on() (persist.danpung.log == 1). */
@@ -1000,12 +981,13 @@ public final class DanpungStandard implements Runnable {
         }
     }
 
-    private static void hud(String source, int key, String marker, int path, int[] line, String body) {
+    // Each caller owns a fresh numeric snapshot. The final slot holds the projection
+    // state for deduplication. Never retain the OEM array or format a rejected row.
+    private static void hud(String source, int key, String marker, int path, int[] line) {
         try {
             if (!DanpungLog.on()) return;
             int proj = hudProjection(source);
-            int[] compared = Arrays.copyOf(line, line.length + 1);
-            compared[line.length] = proj;
+            line[line.length - 1] = proj;
             int sequence, skipped;
             synchronized (LAST_HUD) { // leaf lock: the note below runs outside it
                 int generation = DanpungLog.generation();
@@ -1014,37 +996,50 @@ public final class DanpungStandard implements Runnable {
                     Arrays.fill(LAST_HUD, null);
                     Arrays.fill(HUD_SKIP, 0);
                 }
-                if (Arrays.equals(compared, LAST_HUD[key])) return;
-                long now = hudClockForTest != null ? hudClockForTest.longValue() : SystemClock.elapsedRealtime();
+                if (Arrays.equals(line, LAST_HUD[key])) return;
+                long now = SystemClock.elapsedRealtime();
                 if (LAST_HUD[key] != null && now >= HUD_AT[key] && now - HUD_AT[key] < HUD_MIN_MS) {
                     if (HUD_SKIP[key] < 9999) HUD_SKIP[key]++;
                     return;
                 }
-                LAST_HUD[key] = compared;
+                LAST_HUD[key] = line;
                 HUD_AT[key] = now;
                 skipped = HUD_SKIP[key];
                 HUD_SKIP[key] = 0;
                 hudSequence = hudSequence >= MAX_SEQUENCE ? 1 : hudSequence + 1;
                 sequence = hudSequence;
             }
-            if (DanpungLog.on()) Log.i(DanpungLane.TAG, DanpungLane.stamp() + " src=" + source + " " + marker + " v=1 seq=" + sequence
-                    + " path=" + path + " " + body + " proj=" + proj + " skip=" + skipped);
+            if (!DanpungLog.on()) return;
+            StringBuilder text = new StringBuilder(224);
+            text.append(DanpungLane.stamp()).append(" src=").append(source).append(' ').append(marker)
+                    .append(" v=1 seq=").append(sequence).append(" path=").append(path);
+            if (key == K_REMAIN) {
+                text.append(" dist=").append(line[0]).append(" unit=").append(line[1])
+                        .append(" dec=").append(line[2]).append(" tg=").append(line[3]);
+            } else {
+                char prefix = 'a';
+                int first = 2;
+                if (key < K_TURN) {
+                    text.append(" n=").append(line[0]);
+                    prefix = 'f';
+                    first = 1;
+                } else if (key < K_PE) {
+                    text.append(" len=").append(line[0]);
+                    prefix = 'b';
+                    first = 1;
+                } else if (key < K_SUB2C) {
+                    text.append(" id=").append(line[0]).append(" len=").append(line[1]);
+                    prefix = 'b';
+                } else if (key >= K_INT) {
+                    text.append(" type=").append(line[0]).append(" n=").append(line[1]);
+                }
+                for (int i = first; i < line.length - 1; i++)
+                    text.append(' ').append(prefix).append(i - first).append('=').append(line[i]);
+            }
+            text.append(" proj=").append(proj).append(" skip=").append(skipped);
+            Log.i(DanpungLane.TAG, text.toString());
         } catch (Throwable ignored) {
             // diagnostics only
-        }
-    }
-
-    /** Host tests: forget the HUD line state. */
-    static void hudResetForTest() {
-        synchronized (LAST_HUD) {
-            Arrays.fill(LAST_HUD, null);
-            Arrays.fill(HUD_AT, 0L);
-            Arrays.fill(HUD_SKIP, 0);
-            hudSequence = 0;
-        }
-        synchronized (TRAP_FIELDS) {
-            trapClass = null;
-            trapFields = null;
         }
     }
 

@@ -2088,11 +2088,26 @@ fn snapshot_pin() -> io::Result<File> {
     let file = fs::OpenOptions::new().write(true).create(true).truncate(false)
         .mode(0o600).custom_flags(NOFOLLOW | 0x800).open(runfile("collect.pin"))?;
     if !file.metadata()?.is_file() { return Err(bad()); }
+    // 감독자가 이전 로그를 정리하기 시작한 직후의 수집 요청도 같은 잠금을
+    // 획득해야 한다. 대기 중에는 원본을 옮기거나 수집 상태를 바꾸지 않는다.
+    lock_snapshot(&file, Duration::from_secs(1))?;
+    Ok(file)
+}
+
+fn lock_snapshot(file: &File, budget: Duration) -> io::Result<()> {
     unsafe extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
-    if unsafe { flock(file.as_raw_fd(), 2 | 4) } == 0 {
-        Ok(file)
-    } else {
-        Err(io::Error::last_os_error())
+    let start = Instant::now();
+    loop {
+        interrupted()?;
+        if unsafe { flock(file.as_raw_fd(), 2 | 4) } == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        let left = budget.saturating_sub(start.elapsed());
+        if left.is_zero() || !matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) {
+            return Err(err);
+        }
+        std::thread::sleep(left.min(Duration::from_millis(20)));
     }
 }
 
@@ -2182,7 +2197,7 @@ fn archive(usb: &Usb, block_io: Option<&BlockIo>, always: bool, session: bool, s
     let Payload { stats, log_files, usb_logs, queue, sysinfo_time } = payload?;
     exp.check_sources()?;
     if always && moved && upper.is_none() && first(&runfile("paused")) != boot() {
-        crate::prop::set("persist.danpung.log", "1")?;
+        jobs::capture_requested(true)?;
         atomic(&runfile("lock/resume"), b"", 0o600)?;
         let _ = jobs::ensure_service();
     }
@@ -2279,13 +2294,12 @@ pub(super) fn run(explicit: Option<&str>, started: Instant, trace: &mut String) 
     let recording = if always {
         let _ = remove(&path(LOG).join("session"));
         first(&runfile("paused")) == boot()
-            || ((prop("persist.danpung.log") == "1" || crate::prop::set("persist.danpung.log", "1").is_ok())
-                && jobs::ensure_service())
+            || (jobs::capture_requested(true).is_ok() && jobs::ensure_service())
     } else if session {
         if result.is_ok() {
             jobs::end_session().is_ok()
         } else {
-            crate::prop::set("persist.danpung.log", "1").is_ok() && jobs::ensure_service()
+            jobs::capture_requested(true).is_ok() && jobs::ensure_service()
         }
     } else {
         true
@@ -2325,6 +2339,29 @@ pub(super) fn run(explicit: Option<&str>, started: Instant, trace: &mut String) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_pin_waits_for_a_short_prune_and_never_steals_the_lock() {
+        let path = std::env::temp_dir().join(format!("dp-collect-pin-{}", std::process::id()));
+        let pruning = File::create_new(&path).unwrap();
+        let collecting = File::open(&path).unwrap();
+        let observer = File::open(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        lock_snapshot(&pruning, Duration::ZERO).unwrap();
+        let start = Instant::now();
+        let limit = Duration::from_millis(30);
+        assert_eq!(lock_snapshot(&collecting, limit).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(start.elapsed() >= limit);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(pruning);
+        });
+        lock_snapshot(&collecting, Duration::from_secs(1)).unwrap();
+        release.join().unwrap();
+        assert_eq!(lock_snapshot(&observer, Duration::ZERO).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(collecting);
+        lock_snapshot(&observer, Duration::ZERO).unwrap();
+    }
 
     // 0.9.7-r3 이전 구현(비트 반복 CRC·비트 단위 허프만·줄 복사 정제)을 그대로 보존한 차분 기준.
     mod oracle {

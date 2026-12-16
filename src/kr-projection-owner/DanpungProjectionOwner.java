@@ -19,6 +19,7 @@ import com.daudio.app.dipo.telechips.CarPlayService;
 import com.hkmc.Feature;
 import com.hkmc.userprofile.UserProfileManager;
 import java.util.HashMap;
+import kr.danpung.usbexisting.WirelessPolicy;
 
 public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     static final String TAG="DanpungPPOwner";
@@ -100,7 +101,10 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     volatile IPPManager manager;
     volatile long managerBindGen=-1L;
     boolean receiverRegistered;
-    long generation;
+    // Written under the owner monitor. Delayed UI/audio work must be able to check
+    // the generation without taking that monitor while holding AutoCarPlay.class.
+    volatile long generation;
+    final Object autoOwnerId=new Object();
     long selectedAutoGeneration=-1L;
     long createdAtNs;
     boolean createdSeen, nativeStarted, nativeFinalized, nativeWired, connectedPosted, endPosted;
@@ -5185,7 +5189,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 previousPhase=lastTest;
                 selectionChanged=!p.equals(policyRaw)||!o.equals(overrideRaw);
             }
-            // A scheduled correction or the shared ten-second phase can change without a dim callback.
+            // VideoSetup or the shared ten-second phase can change without a dim callback.
             // Test phase is resolved even when the car is in day mode, missing, or the saved choice is fixed.
             int[] resolved=appearanceManagesAuto()||previousPhase>=0?appearance(raw,p,o):null;
             int phase=testPhase(resolved);
@@ -5198,8 +5202,9 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             }
             synchronized(APPEARANCE_LOCK) {
                 if(!appearanceLive(this)||service.get()==null)return false;
-                boolean changed=phase!=lastTest||(phase<0&&raw==1&&seq==cpCarNightSeq
-                        &&resolved!=null&&resolved[0]==0&&lastResolved>=0&&lastResolved!=resolved[1]);
+                // A stale day bit or a missing first callback must not hide an effective auto edge.
+                boolean changed=phase!=lastTest||(phase<0&&seq==cpCarNightSeq&&resolved!=null
+                        &&resolved[0]==0&&(resolved[1]==0||resolved[1]==1)&&lastResolved!=resolved[1]);
                 if(!initialPushNeeded&&!changed&&(phase>=0||(p.equals(policyRaw)&&o.equals(overrideRaw)))) {
                     if(resolved!=null&&seq==cpCarNightSeq)lastResolved=resolved[1];
                     policyRaw=p;overrideRaw=o;
@@ -5316,6 +5321,8 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                         // for the next poll without replacing a genuine car sample with a generated phase.
                         if(!watch.pushQueued) {
                             watch.lastTest=testPhase(r);
+                            // The effective sample can change while the push waits on the main thread.
+                            if(cpCarNightSeq==seq)watch.lastResolved=r[1];
                             if(watch.lastTest>=0&&!sent)watch.initialPushNeeded=true;
                         }
                     }
@@ -5930,6 +5937,18 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         final int stage;final Object service;final long gen;
         AutoCarPlayTask(int stage,Object service,long gen) { this.stage=stage;this.service=service;this.gen=gen; }
         public void run() {
+            if(!WirelessPolicy.available()) {
+                // A disabled timer must not leave a play window open until a later screen callback.
+                // No JNI decision is possible here. Only retire this task's own registration.
+                synchronized(AutoCarPlay.class) {
+                    DanpungProjectionOwner owner=current;
+                    if(service==AutoCarPlay.liveService&&gen==AutoCarPlay.cpSessionGen
+                            &&owner!=null&&owner.autoOwnerId==AutoCarPlay.liveOwnerId
+                            &&owner.generation==AutoCarPlay.liveOwnerGeneration)
+                        AutoCarPlay.cancelTasksLocked();
+                }
+                return;
+            }
             if(stage==AutoCarPlay.STAGE_ENTER)AutoCarPlay.runEnter(service,gen);
             else if(stage==AutoCarPlay.STAGE_FIRST_FRAME_RETRY)AutoCarPlay.runFirstFrameRetry(service,gen);
             else if(stage==AutoCarPlay.STAGE_PLAY||stage==AutoCarPlay.STAGE_PLAY_SCREEN||stage==AutoCarPlay.STAGE_PLAY_RETRY)
@@ -5959,12 +5978,38 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         static final int STAGE_PLAY_RETRY=3;
         static final int STAGE_PLAY_SCREEN=4;
         static final int STAGE_FIRST_FRAME_RETRY=5;
+        // Scalar commands shared with d-wireless/wireless_cp.rs.
+        static final int ACTIVATION=20, LIVE=21, PLAY_WINDOW=22, MAIN_AUDIO=23, FIRST_FRAME=24;
+        static final int REPEATED_WIRELESS=2, REPEATED_WIRED=3, RESUME=4;
+        static final int ALLOW=1, CLOSE=2, DEFER=3, OBSERVE=4;
+        static final int FOCUS=1, REQUEST_MAIN=2, PLAY=3, ALREADY_PLAYING=4;
+        static final int FRAME_WAIT=1, FRAME_READY=2;
         static final AutoCarPlayOps DEFAULT_OPS=new AutoCarPlayReflect();
         static volatile AutoCarPlayOps ops=DEFAULT_OPS;
         static long cpSessionGen;
+        static final int ACTIVE=1, SCREEN=2, AUDIO_FOCUS=4, PLAYING=8, WIRELESS=16, WIRED=32, REQUESTED=64;
+        private static int sessionFacts;
+        private static int sessionPower;
+
+        private static void publishLocked(int facts) {
+            boolean changed=sessionFacts!=facts;
+            sessionFacts=facts;
+            try {
+                if(changed||WirelessPolicy.needsResync(3))WirelessPolicy.publish(3,cpSessionGen,facts);
+            } catch(Throwable ignored) { }
+        }
+        static synchronized void observe(Object svc,long gen,int mask,int facts) {
+            if((sessionFacts&ACTIVE)!=0&&currentSessionLocked(svc,gen))
+                // Preserve API 19 porter compatibility without a dynamic bitwise complement.
+                publishLocked((sessionFacts-(sessionFacts&mask))|facts);
+        }
+        static synchronized boolean autoAllowed(Object svc,long gen) {
+            return currentSessionLocked(svc,gen)&&(liveTransport!=1||WirelessPolicy.permitsAuto(1,sessionPower));
+        }
         static boolean playDone, playAttempted, initialWindowClosed, screenPlayArmed, mainRequested;
         static Object liveService;
         static int liveTransport=-1;
+        static Object liveOwnerId;
         static long liveOwnerGeneration=-1L;
         static String livePeer;
         static String foregroundAtActivation;
@@ -5996,8 +6041,29 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         }
         static long ownerGeneration() {
             DanpungProjectionOwner o=current;
-            if(o==null)return -1L;
-            synchronized(o) { return o.generation; }
+            return o==null?-1L:o.generation;
+        }
+        // The native owner can advance before DipoService.W() activates the next phone.
+        // A replacement owner may start at the same counter. Do not retain its Context.
+        static boolean currentSessionLocked(Object svc,long gen) {
+            DanpungProjectionOwner owner=current;
+            return WirelessPolicy.decide(LIVE,liveTransport,svc==liveService?1:0,
+                    owner!=null&&owner.autoOwnerId==liveOwnerId?1:0,gen==cpSessionGen?1:0,
+                    owner==null?-1L:owner.generation,liveOwnerGeneration)==1;
+        }
+        static int playWindowLocked(int stage,boolean blocked) {
+            int flags=(playDone?1:0)|(playAttempted?2:0)|(initialWindowClosed?4:0)|(screenPlayArmed?8:0);
+            return WirelessPolicy.decide(PLAY_WINDOW,stage,flags,blocked?1:0,sessionFacts,0L,0L);
+        }
+        static int firstFrame(ScreenSample sample) {
+            return WirelessPolicy.decide(FIRST_FRAME,sample==null?-1:sample.flags,
+                    sample==null?0:sample.stream,0,0,0L,0L);
+        }
+        static int mainAction(boolean focused,int main,boolean playing,boolean requested) {
+            return WirelessPolicy.decide(MAIN_AUDIO,focused?1:0,main,playing?1:0,requested?1:0,0L,0L);
+        }
+        static synchronized boolean playLive(Object svc,long gen) {
+            return !playDone&&currentSessionLocked(svc,gen);
         }
         static int modeCode(int mode) {
             switch(mode) {
@@ -6075,6 +6141,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         }
         static void cancelTasksLocked() {
             cpSessionGen++;playDone=true;playAttempted=true;initialWindowClosed=true;screenPlayArmed=false;
+            publishLocked(0);
             foregroundAtActivation=null;
             screenRecoverySent=false;
             firstFrameCancelled=false;
@@ -6082,6 +6149,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         }
         static void onScreenInterrupted() {
             synchronized(AutoCarPlay.class) {
+                publishLocked(sessionFacts&~SCREEN);
                 firstFrameCancelled=true;
                 firstFrameChecks=0;
             }
@@ -6091,6 +6159,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             stopAppearanceWatch(null);
             synchronized(AutoCarPlay.class) {
                 cpSessionGen++;
+                sessionFacts=0;
                 playDone=false;
                 playAttempted=false;
                 initialWindowClosed=false;
@@ -6141,9 +6210,13 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         }
         static void onActivated(Object svc,int transport) {
             if(svc==null)return;
+            DanpungProjectionOwner owner=current;
+            long ownerGen=owner==null?-1L:owner.generation;
+            Object ownerId=owner==null?null:owner.autoOwnerId;
             java.lang.ref.WeakReference<Object> ticket=new java.lang.ref.WeakReference<Object>(svc);
             synchronized(APPEARANCE_LOCK) { pendingAppearanceActivation=ticket; }
             try {
+                int cycle=transport==1?WirelessPolicy.powerCycle():0;
                 AutoCarPlayOps o=ops;
                 if(o.isTearingDown()) {
                     synchronized(APPEARANCE_LOCK) {
@@ -6153,22 +6226,32 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     o.log("cp auto arm skipped teardown");
                     return;
                 }
-                boolean wantEnter=propOn(o,PROP_AUTOENTER);
-                boolean wantPlay=propOn(o,PROP_AUTOPLAY);
+                boolean ready=WirelessPolicy.available();
+                boolean wantEnter=ready&&propOn(o,PROP_AUTOENTER);
+                boolean wantPlay=ready&&propOn(o,PROP_AUTOPLAY);
                 String peer=currentPeer();
                 String foreground=wantEnter?o.foregroundActivity(svc):null;
                 boolean explicit=userSelected();
-                long ownerGen=ownerGeneration();
                 long gen=0L;
                 boolean sameSession;
-                boolean skipResume=false;
+                boolean repeatedWireless;
                 String policy=sysProp(PROP_APPEARANCE),override=sysProp(PROP_APPEARANCE_SET);
                 synchronized(APPEARANCE_LOCK) {
                     if(pendingAppearanceActivation!=ticket)return;
                     synchronized(AutoCarPlay.class) {
-                        sameSession=liveService==svc&&liveTransport==transport&&ownerGen>=0L&&liveOwnerGeneration==ownerGen;
-                        if(sameSession&&activeResume!=null) {
-                            skipResume=true;
+                        if(owner!=current||ownerGen!=ownerGeneration())return;
+                        int flags=(liveService==svc?1:0)|(liveOwnerId==ownerId?2:0)|(explicit?4:0)
+                                |(pendingResume!=null&&pendingResume.matches(peer)?8:0);
+                        int activation=WirelessPolicy.decide(ACTIVATION,transport,liveTransport,flags,0,
+                                ownerGen,liveOwnerGeneration);
+                        sameSession=activation==REPEATED_WIRELESS||activation==REPEATED_WIRED;
+                        repeatedWireless=activation==REPEATED_WIRELESS;
+                        if(activation<0) { wantEnter=false;wantPlay=false; }
+                        if(repeatedWireless) {
+                            // W() also reports "already started". A second notification must
+                            // not reopen a closed play window or postpone the original entry.
+                            if(livePeer==null)livePeer=peer;
+                            if(sessionFacts!=0)publishLocked(sessionFacts);
                         } else {
                             if(!sameSession) {
                                 screenRecoverySent=false;
@@ -6176,9 +6259,13 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                                 firstFrameChecks=FIRST_FRAME_MAX_CHECKS;
                                 foregroundAtActivation=foreground;
                             }
-                            activeResume=transport==1&&!explicit&&pendingResume!=null&&pendingResume.matches(peer)?pendingResume:null;
-                            pendingResume=null;snapshot=null;liveService=svc;liveTransport=transport;livePeer=peer;liveOwnerGeneration=ownerGen;
+                            activeResume=activation==RESUME?pendingResume:null;
+                            pendingResume=null;snapshot=null;liveService=svc;liveTransport=transport;livePeer=peer;
+                            liveOwnerId=ownerId;liveOwnerGeneration=ownerGen;
                             gen=++cpSessionGen;
+                            sessionPower=cycle;
+                            sessionFacts=0;
+                            publishLocked(ACTIVE|(transport==1?WIRELESS:transport==0?WIRED:0));
                             mainRequested=false;
                             if(wantPlay) { playDone=false;initialWindowClosed=false; }
                             else { playDone=true;initialWindowClosed=true; }
@@ -6191,7 +6278,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     startAppearanceWatchLocked(svc,policy,override);
                     pendingAppearanceActivation=null;
                 }
-                if(skipResume)return;
+                if(repeatedWireless)return;
                 if(wantEnter)o.postDelayed(new AutoCarPlayTask(STAGE_ENTER,svc,gen),ENTER_FALLBACK_MS);
                 if(wantPlay)o.postDelayed(new AutoCarPlayTask(STAGE_PLAY,svc,gen),PLAY_DELAY_ACTIVATED_MS);
                 o.log("cp auto arm gen="+gen+" tr="+transport+" enter="+(wantEnter?1:0)+" play="+(wantPlay?1:0));
@@ -6204,15 +6291,20 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         }
         static void onScreenEnabled(Object svc) {
             try {
-                if(svc==null)return;
+                if(svc==null||!WirelessPolicy.available())return;
+                long gen;
+                synchronized(AutoCarPlay.class) {
+                    gen=cpSessionGen;
+                    if(!currentSessionLocked(svc,gen))return;
+                    if((sessionFacts&ACTIVE)!=0)publishLocked(sessionFacts|SCREEN);
+                    if(playWindowLocked(0,false)!=ALLOW)return;
+                }
                 AutoCarPlayOps o=ops;
                 if(o.isTearingDown())return;
                 if(!propOn(o,PROP_AUTOPLAY))return;
-                long gen;
                 synchronized(AutoCarPlay.class) {
-                    if(cpSessionGen<=0L||playDone||playAttempted||initialWindowClosed||screenPlayArmed)return;
+                    if(!currentSessionLocked(svc,gen)||playWindowLocked(0,false)!=ALLOW)return;
                     screenPlayArmed=true;
-                    gen=cpSessionGen;
                 }
                 o.postDelayed(new AutoCarPlayTask(STAGE_PLAY_SCREEN,svc,gen),PLAY_DELAY_SCREEN_MS);
                 o.log("cp auto screen_en gen="+gen);
@@ -6226,7 +6318,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 boolean wireless;
                 long ownerGen;
                 synchronized(AutoCarPlay.class) {
-                    if(gen!=cpSessionGen||liveService!=svc||firstFrameCancelled)return;
+                    if(!currentSessionLocked(svc,gen)||firstFrameCancelled)return;
                     intent=activeResume;
                     initialTop=foregroundAtActivation;
                     wireless=liveTransport==1;
@@ -6279,9 +6371,10 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     // completed. This is only the background-Activity recovery path.
                     // Stock initial activation and explicit selection do not wait for frames.
                     ScreenSample s=o instanceof ScreenOps?((ScreenOps)o).video(ownerGen):null;
-                    if(s==null || s.flags!=ScreenSample.READY || s.stream<=0) {
+                    int frame=firstFrame(s);
+                    if(frame!=FRAME_READY) {
                         boolean again=false;
-                        boolean retryable=(o instanceof ScreenOps) && (s==null || s.flags==0 || s.flags==1);
+                        boolean retryable=(o instanceof ScreenOps) && frame==FRAME_WAIT;
                         synchronized(AutoCarPlay.class) {
                             if(gen==cpSessionGen && liveService==svc && !firstFrameCancelled
                                     && firstFrameChecks>0 && !screenRecoverySent && retryable) {
@@ -6304,17 +6397,18 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                         if(again)o.postDelayed(new AutoCarPlayTask(STAGE_FIRST_FRAME_RETRY,svc,gen),FIRST_FRAME_RETRY_MS);
                         return;
                     }
-                    if(last.offer!=s.offer || last.stream!=s.stream || last.flags!=ScreenSample.READY)
+                    if(last.offer!=s.offer || last.stream!=s.stream || firstFrame(last)!=FRAME_READY)
                         return;
                 }
                 synchronized(AutoCarPlay.class) {
-                    if(gen!=cpSessionGen||liveService!=svc||firstFrameCancelled)return;
+                    if(!currentSessionLocked(svc,gen)||firstFrameCancelled)return;
                     if(wireless&&(ownerGen<0||ownerGeneration()!=ownerGen))return;
                     if(ownsScreen) {
                         if(screenRecoverySent)return;
                         screenRecoverySent=true;
                     }
                 }
+                if(!autoAllowed(svc,gen))return;
                 o.startDipoActivity(svc,0);
                 o.log("cp auto enter fallback Z(0) gen="+gen);
             } catch(Throwable error) { }
@@ -6328,7 +6422,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 boolean wireless;
                 long ownerGen;
                 synchronized(AutoCarPlay.class) {
-                    if(gen!=cpSessionGen||liveService!=svc||liveTransport!=1
+                    if(!currentSessionLocked(svc,gen)||liveTransport!=1
                             ||firstFrameCancelled||screenRecoverySent) {
                         if(gen==cpSessionGen)firstFrameChecks=0;
                         return;
@@ -6365,8 +6459,9 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     return;
                 }
                 ScreenSample s=((ScreenOps)o).video(ownerGen);
-                if(s==null || s.flags!=ScreenSample.READY || s.stream<=0) {
-                    boolean retryable=s==null || s.flags==0 || s.flags==1;
+                int frame=firstFrame(s);
+                if(frame!=FRAME_READY) {
+                    boolean retryable=frame==FRAME_WAIT;
                     boolean again=false;
                     synchronized(AutoCarPlay.class) {
                         if(gen==cpSessionGen&&liveService==svc&&!firstFrameCancelled&&!screenRecoverySent) {
@@ -6401,31 +6496,48 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     if(again)o.postDelayed(new AutoCarPlayTask(STAGE_FIRST_FRAME_RETRY,svc,gen),FIRST_FRAME_RETRY_MS);
                     return;
                 }
-                if(last.offer!=s.offer || last.stream!=s.stream || last.flags!=ScreenSample.READY) {
+                if(last.offer!=s.offer || last.stream!=s.stream || firstFrame(last)!=FRAME_READY) {
                     synchronized(AutoCarPlay.class) {
                         if(gen==cpSessionGen) { firstFrameCancelled=true;firstFrameChecks=0; }
                     }
                     return;
                 }
                 synchronized(AutoCarPlay.class) {
-                    if(gen!=cpSessionGen||liveService!=svc||firstFrameCancelled||screenRecoverySent)return;
+                    if(!currentSessionLocked(svc,gen)||firstFrameCancelled||screenRecoverySent)return;
                     screenRecoverySent=true;
                     firstFrameChecks=0;
                 }
+                if(!autoAllowed(svc,gen))return;
                 o.startDipoActivity(svc,0);
                 o.log("cp auto enter fallback Z(0) gen="+gen);
             } catch(Throwable error) { }
         }
+        // Focus and MainAudio can return after a call, camera or source switch.
+        // Once an attempt has started, do not reopen its window after a veto.
+        static boolean continuePlay(AutoCarPlayOps o,Object svc,long gen,ResumeIntent intent) {
+            if(playLive(svc,gen)&&o.isActivated(svc)&&safeGuards(o,svc,true)
+                    &&propOn(o,PROP_AUTOPLAY)&&!hold(intent,svc,false)&&autoAllowed(svc,gen))return true;
+            synchronized(AutoCarPlay.class) { if(gen==cpSessionGen)playDone=true; }
+            return false;
+        }
         static void runPlay(Object svc,long gen,int stage) {
             boolean isRetry=stage==STAGE_PLAY_RETRY;
-            boolean isScreen=stage==STAGE_PLAY_SCREEN;
             try {
                 AutoCarPlayOps o=ops;
                 ResumeIntent intent;
+                boolean observeOnly;
                 synchronized(AutoCarPlay.class) {
-                    if(gen!=cpSessionGen||playDone)return;
-                    if(!isRetry&&playAttempted)return;
+                    if(!currentSessionLocked(svc,gen))return;
+                    int window=playWindowLocked(stage,false);
+                    observeOnly=window==OBSERVE;
+                    if(observeOnly)playDone=true;
+                    else if(window!=ALLOW)return;
                     intent=activeResume;
+                }
+                if(observeOnly) {
+                    if(!o.isTearingDown()&&o.isActivated(svc))
+                        observe(svc,gen,PLAYING,o.isMusicPlaying(svc)?PLAYING:0);
+                    return;
                 }
                 if(!propOn(o,PROP_AUTOPLAY)) {
                     synchronized(AutoCarPlay.class) { if(gen==cpSessionGen) { playDone=true;initialWindowClosed=true; } }
@@ -6437,14 +6549,19 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     return;
                 }
                 if(!o.isActivated(svc)||!safeGuards(o,svc,true)) {
-                    if(isScreen) {
+                    int action;
+                    synchronized(AutoCarPlay.class) {
+                        if(!currentSessionLocked(svc,gen))return;
+                        action=playWindowLocked(stage,true);
+                        if(action==CLOSE) { initialWindowClosed=true;playDone=true; }
+                    }
+                    if(action==DEFER) {
                         // Yield to the +1500ms initial activated window without consuming the play right.
                         o.log("cp auto play deferred_screen gen="+gen);
                         return;
                     }
                     // End of initial window (+1500ms) or retry blocked -> close initial window cleanly.
-                    synchronized(AutoCarPlay.class) { if(gen==cpSessionGen) { initialWindowClosed=true;playDone=true; } }
-                    o.log("cp auto play blocked gen="+gen+" retry="+(isRetry?1:0));
+                    if(action==CLOSE)o.log("cp auto play blocked gen="+gen+" retry="+(isRetry?1:0));
                     return;
                 }
                 if(hold(intent,svc,false)) {
@@ -6454,38 +6571,48 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 }
                 if(!isRetry) {
                     synchronized(AutoCarPlay.class) {
-                        if(gen!=cpSessionGen||playDone||playAttempted)return;
+                        if(!currentSessionLocked(svc,gen)||playWindowLocked(stage,false)!=ALLOW)return;
                         playAttempted=true;
                         initialWindowClosed=true;
                     }
                 }
                 // Already playing with main audio -> strict NO-OP (never pause or interrupt).
-                if(o.isMusicPlaying(svc)&&o.getMainAudio(svc)==1) {
+                boolean playing=o.isMusicPlaying(svc);
+                observe(svc,gen,PLAYING,playing?PLAYING:0);
+                int action=mainAction(false,playing?o.getMainAudio(svc):-1,playing,false);
+                if(action==ALREADY_PLAYING) {
                     synchronized(AutoCarPlay.class) { if(gen==cpSessionGen)playDone=true; }
                     o.log("cp auto play noop_playing gen="+gen+" retry="+(isRetry?1:0));
                     return;
                 }
-                if(o.acquireAudioFocusAndMicom(svc)) {
-                    boolean stillLive;
-                    synchronized(AutoCarPlay.class) { stillLive=gen==cpSessionGen&&!playDone; }
-                    if(!stillLive||o.isTearingDown()||hold(intent,svc,false)) {
-                        synchronized(AutoCarPlay.class) { if(gen==cpSessionGen)playDone=true; }
-                        return;
-                    }
+                if(action!=FOCUS||!playLive(svc,gen)||!autoAllowed(svc,gen))return;
+                boolean focused=o.acquireAudioFocusAndMicom(svc);
+                observe(svc,gen,AUDIO_FOCUS,focused?AUDIO_FOCUS:0);
+                if(!continuePlay(o,svc,gen,intent))return;
+                if(focused) {
                     boolean tookMain=false;
                     int main=o.getMainAudio(svc);
                     synchronized(AutoCarPlay.class) {
-                        if(gen!=cpSessionGen||playDone)return;
-                        if(main==2&&!mainRequested) { mainRequested=true;tookMain=true; }
+                        if(!currentSessionLocked(svc,gen)||playDone)return;
+                        action=mainAction(true,main,false,mainRequested);
+                        if(action==REQUEST_MAIN) { mainRequested=true;tookMain=true; }
                     }
                     if(tookMain) {
+                        if(!autoAllowed(svc,gen))return;
                         o.requestMainAudio(svc);
+                        if(!continuePlay(o,svc,gen,intent))return;
                         main=o.getMainAudio(svc);
+                        action=mainAction(true,main,false,true);
                     }
-                    synchronized(AutoCarPlay.class) { if(gen!=cpSessionGen||playDone)return; }
-                    if(main==1&&!o.isTearingDown()&&!hold(intent,svc,false)&&!o.isMusicPlaying(svc)) {
-                        o.playExplicit(svc);
-                        o.log("cp auto play sent gen="+gen+" retry="+(isRetry?1:0)+" main="+(tookMain?1:0));
+                    if(!playLive(svc,gen))return;
+                    if(action==PLAY&&!o.isTearingDown()&&!hold(intent,svc,false)) {
+                        boolean nowPlaying=o.isMusicPlaying(svc);
+                        observe(svc,gen,PLAYING,nowPlaying?PLAYING:0);
+                        if(!nowPlaying&&playLive(svc,gen)&&autoAllowed(svc,gen)) {
+                            o.playExplicit(svc);
+                            observe(svc,gen,REQUESTED,REQUESTED);
+                            o.log("cp auto play sent gen="+gen+" retry="+(isRetry?1:0)+" main="+(tookMain?1:0));
+                        }
                     }
                 } else {
                     o.log("cp auto play focus_denied gen="+gen+" retry="+(isRetry?1:0));
@@ -6495,9 +6622,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                         synchronized(AutoCarPlay.class) { if(gen==cpSessionGen)playDone=true; }
                         return;
                     }
-                    boolean armRetry=false;
-                    synchronized(AutoCarPlay.class) { if(gen==cpSessionGen&&!playDone)armRetry=true; }
-                    if(armRetry)o.postDelayed(new AutoCarPlayTask(STAGE_PLAY_RETRY,svc,gen),PLAY_RETRY_DELAY_MS);
+                    if(playLive(svc,gen))o.postDelayed(new AutoCarPlayTask(STAGE_PLAY_RETRY,svc,gen),PLAY_RETRY_DELAY_MS);
                 } else {
                     synchronized(AutoCarPlay.class) { if(gen==cpSessionGen)playDone=true; }
                 }

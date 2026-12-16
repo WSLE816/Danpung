@@ -5,12 +5,12 @@ use super::{
     identity::Identities,
     platform::{self, BinderChild, PollFd, IN},
     storage,
-    tbt_wire::{header, receive},
+    tbt_wire::{header, receive, receive_counted},
 };
 use d_climate_wire::CallerRole;
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     os::{
         fd::AsRawFd,
         linux::net::SocketAddrExt,
@@ -132,13 +132,18 @@ const KEYS: [&str; 10] = [
     "link_error",
     "closed",
 ];
-// Last post-submit ambiguity only. No turn, route, location or process ID.
-const LAST_KEYS: [&str; 5] = [
+// Last post-submit ambiguity only. The sequence is scoped to one child.
+// ack_bytes counts bytes seen, not a validated receipt. client_write means
+// the status byte was written to the socket, not that the client consumed it.
+const LAST_KEYS: [&str; 8] = [
     "unknown_src",
     "unknown_clear",
     "unknown_stage",
     "unknown_up_cs",
     "unknown_elapsed_ms",
+    "unknown_seq",
+    "unknown_ack_bytes",
+    "unknown_client_write",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,9 +173,12 @@ fn uptime_cs(s: &str) -> u64 {
 #[derive(Default)]
 struct Counts {
     session: Option<String>,
-    values: [u64; 10],
-    last: Option<[u64; 5]>,
+    values: [u64; KEYS.len()],
+    // Prior releases stored only the first five fields. Keep the original
+    // length until another uncertain request supplies a complete receipt.
+    last: Vec<u64>,
     saved: Option<Instant>,
+    dirty: bool,
 }
 fn session_key() -> Option<String> {
     let path = crate::path("/data/nemesis/danpung-log/session");
@@ -186,26 +194,46 @@ fn session_key() -> Option<String> {
     Some(format!("{boot}-{key:08x}"))
 }
 
+fn previous() -> Option<String> {
+    crate::ctl::read_app_record(&crate::path(CONTROL).join("d_tbt.primary"), 384)
+}
+
 impl Counts {
     fn record(&mut self, session: String, index: usize) {
         if self.session.as_ref() != Some(&session) {
-            self.values.fill(0);
-            self.last = None;
+            // ACC can retire this worker without ending the manual recording.
+            // Restore only validated numbers, never a child, turn or retry.
+            *self = previous()
+                .and_then(|text| Self::parse(&text, &session))
+                .unwrap_or_default();
             self.session = Some(session);
-            self.saved = None;
         }
         self.values[index] = self.values[index].saturating_add(1);
+        self.dirty = true;
     }
-    fn uncertain(&mut self, source: usize, clear: bool, why: Failure, elapsed: Duration) {
+    fn numbers(&self) -> impl Iterator<Item = u64> + '_ {
+        self.values.into_iter().chain(self.last.iter().copied())
+    }
+    fn uncertain(
+        &mut self,
+        source: usize,
+        clear: bool,
+        why: Failure,
+        elapsed: Duration,
+        (seq, ack, delivered): (u32, usize, bool),
+    ) {
         let Some(key) = session_key() else { return };
         self.record(key, 7);
-        self.last = Some([
+        self.last = vec![
             if source == 3 { 1 } else { 2 },
             u64::from(clear),
             why as u64,
             uptime_cs(&crate::ctl::up_raw()),
             elapsed.as_millis().min(u64::MAX as u128) as u64,
-        ]);
+            u64::from(seq),
+            ack as u64,
+            u64::from(delivered),
+        ];
         self.flush();
     }
     fn bump(&mut self, index: usize) {
@@ -223,6 +251,9 @@ impl Counts {
         }
     }
     fn flush(&mut self) {
+        if !self.dirty {
+            return;
+        }
         self.saved = Some(Instant::now());
         let Some(mut text) = session_key() else {
             return;
@@ -230,74 +261,68 @@ impl Counts {
         if self.session.as_ref() != Some(&text) {
             return;
         }
-        for v in self
-            .values
-            .into_iter()
-            .chain(self.last.into_iter().flatten())
-        {
+        for v in self.numbers() {
             text.push_str(&format!(" {v}"));
         }
-        let _ = storage::atomic(
+        self.dirty = storage::atomic(
             &crate::path(CONTROL).join("d_tbt.primary"),
             text.as_bytes(),
             0o600,
-        );
+        )
+        .is_err();
     }
-}
-pub(crate) fn summary(out: &mut String) {
-    let file = crate::path(CONTROL).join("d_tbt.primary");
-    if !file
-        .symlink_metadata()
-        .is_ok_and(|m| m.is_file() && m.len() <= 384)
-    {
-        return;
-    }
-    if let (Some(key), Ok(text)) = (session_key(), fs::read_to_string(file)) {
-        snapshot(&text, &key, out);
-    }
-}
-fn snapshot(text: &str, boot: &str, out: &mut String) {
-    let mut fields = text.split_ascii_whitespace();
-    if boot.is_empty() || fields.next() != Some(boot) {
-        return;
-    }
-    // Accept a previously recorded v1 row without attributing a new failure to it.
-    let has_last = match fields.clone().count() {
-        n if n == KEYS.len() => false,
-        n if n == KEYS.len() + LAST_KEYS.len() => true,
-        _ => return,
-    };
-    let mut row = String::from("tbt_primary.v=1\n");
-    let mut unknown = 0;
-    for key in KEYS {
-        let Some(value) = fields.next().and_then(|s| s.parse::<u64>().ok()) else {
-            return;
-        };
-        if key == "unknown" {
-            unknown = value;
+
+    fn parse(text: &str, session: &str) -> Option<Self> {
+        let mut fields = text.split_ascii_whitespace();
+        if session.is_empty() || fields.next()? != session {
+            return None;
         }
-        row.push_str(&format!("tbt_primary.{key}={value}\n"));
-    }
-    if has_last {
-        if unknown == 0 {
-            return;
+        let mut counts = Self::default();
+        for v in &mut counts.values {
+            *v = fields.next()?.parse().ok()?;
         }
-        for (key, bounds) in
-            LAST_KEYS
-                .into_iter()
-                .zip([1..=2, 0..=1, 1..=7, 0..=u64::MAX, 0..=u64::MAX])
-        {
-            let Some(value) = fields.next().and_then(|s| s.parse::<u64>().ok()) else {
-                return;
-            };
-            if !bounds.contains(&value) {
-                return;
+        let detail = fields.clone().count();
+        if detail == 0 {
+            return Some(counts);
+        }
+        if counts.values[7] == 0 || (detail != 5 && detail != LAST_KEYS.len()) {
+            return None;
+        }
+        let bounds = [
+            1..=2,
+            0..=1,
+            1..=7,
+            0..=u64::MAX,
+            0..=u64::MAX,
+            1..=u64::from(u32::MAX),
+            0..=20,
+            0..=1,
+        ];
+        for (field, range) in fields.zip(bounds) {
+            let v = field.parse().ok()?;
+            if !range.contains(&v) {
+                return None;
             }
-            row.push_str(&format!("tbt_primary.{key}={value}\n"));
+            counts.last.push(v);
+        }
+        Some(counts)
+    }
+}
+
+pub(crate) fn summary(out: &mut String) {
+    if let Some(key) = session_key() {
+        if let Some(text) = previous() {
+            snapshot(&text, &key, out);
         }
     }
-    if fields.next().is_none() {
-        out.push_str(&row);
+}
+fn snapshot(text: &str, session: &str, out: &mut String) {
+    let Some(counts) = Counts::parse(text, session) else {
+        return;
+    };
+    out.push_str("tbt_primary.v=1\n");
+    for (key, value) in KEYS.into_iter().chain(LAST_KEYS).zip(counts.numbers()) {
+        out.push_str(&format!("tbt_primary.{key}={value}\n"));
     }
 }
 
@@ -306,30 +331,67 @@ struct Writer {
     _child: BinderChild,
     seq: u32,
     expires: Instant,
+    hello: [u8; 16],
+    received: usize,
 }
+
 impl Writer {
-    fn start(stop: &AtomicBool) -> io::Result<Self> {
+    fn start() -> io::Result<Self> {
         let (child, fd) = BinderChild::spawn_primary()?;
-        let mut hello = [0; 16];
-        receive(&fd, &mut hello, 5000, stop)?;
-        // A shadow child (caps=63) can never acknowledge real delivery.
-        if hello != header(0, 0, 0, 0, CAPS) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
         Ok(Self {
             fd,
             _child: child,
             seq: 0,
-            expires: Instant::now() + IDLE,
+            expires: Instant::now() + Duration::from_secs(5),
+            hello: [0; 16],
+            received: 0,
         })
     }
-    fn issue(&mut self, body: &[u8; 36], stop: &AtomicBool) -> Result<u8, Failure> {
+    fn ready(&self) -> bool {
+        self.received == self.hello.len()
+    }
+    // The same worker polls both the listener and the child. Never queue a
+    // projection call behind VM startup, including a partial HELLO.
+    fn read_hello(&mut self) -> io::Result<()> {
+        match self.fd.read(&mut self.hello[self.received..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => self.received += n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                return Ok(())
+            }
+            Err(e) => return Err(e),
+        }
+        if self.ready() {
+            if Instant::now() >= self.expires || self.hello != header(0, 0, 0, 0, CAPS) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            self.expires = Instant::now() + IDLE;
+        }
+        Ok(())
+    }
+    fn issue(
+        &mut self,
+        body: &[u8; 36],
+        stop: &AtomicBool,
+        ack: &mut usize,
+    ) -> Result<u8, Failure> {
         self.seq = self.seq.wrapping_add(1).max(1);
         self.expires = Instant::now() + IDLE;
-        issue(&self.fd, self.seq, body, stop)
+        issue(&self.fd, self.seq, body, stop, ack)
     }
 }
-fn issue(mut fd: &UnixStream, seq: u32, body: &[u8; 36], stop: &AtomicBool) -> Result<u8, Failure> {
+fn issue(
+    mut fd: &UnixStream,
+    seq: u32,
+    body: &[u8; 36],
+    stop: &AtomicBool,
+    ack: &mut usize,
+) -> Result<u8, Failure> {
     let mut req = [0; 52];
     req[..16].copy_from_slice(&header(1, 0, 36, seq, 0));
     req[16..].copy_from_slice(body);
@@ -337,7 +399,7 @@ fn issue(mut fd: &UnixStream, seq: u32, body: &[u8; 36], stop: &AtomicBool) -> R
     // Never replay it on the OEM path.
     fd.write_all(&req).map_err(|_| Failure::Write)?;
     let mut resp = [0; 20];
-    receive(fd, &mut resp, 35, stop).map_err(|e| match e.kind() {
+    receive_counted(fd, &mut resp, 35, stop, ack).map_err(|e| match e.kind() {
         io::ErrorKind::TimedOut => Failure::Timeout,
         io::ErrorKind::Interrupted => Failure::Cancelled,
         _ => Failure::Read,
@@ -352,6 +414,12 @@ fn issue(mut fd: &UnixStream, seq: u32, body: &[u8; 36], stop: &AtomicBool) -> R
     Ok(status)
 }
 
+// PP advances a positive, boot-local generation only for a confirmed stop.
+// A missing or invalid later observation is not evidence of a power change.
+fn crossed_power(before: Option<i32>, after: Option<i32>) -> bool {
+    after.is_some_and(|n| n > 0 && before != Some(n))
+}
+
 fn serve(listener: UnixListener, wake: UnixStream, stop: &AtomicBool) -> io::Result<()> {
     let ids = Identities::new();
     let mut writer: Option<Writer> = None;
@@ -363,7 +431,8 @@ fn serve(listener: UnixListener, wake: UnixStream, stop: &AtomicBool) -> io::Res
                 w.fd.as_raw_fd(),
                 w.expires
                     .saturating_duration_since(Instant::now())
-                    .as_millis() as i32,
+                    .as_nanos()
+                    .div_ceil(1_000_000) as i32,
             ),
             None => (-1, -1),
         };
@@ -381,11 +450,20 @@ fn serve(listener: UnixListener, wake: UnixStream, stop: &AtomicBool) -> io::Res
         if fds[0].revents != 0 || stop.load(Ordering::Acquire) {
             break;
         }
-        if fds[2].revents != 0 || writer.as_ref().is_some_and(|w| Instant::now() >= w.expires) {
-            writer.take();
-            counters.bump(9);
-            if fds[2].revents != 0 {
-                retry = Instant::now() + RETRY;
+        if let Some(active) = writer.as_mut() {
+            let signaled = fds[2].revents != 0;
+            let expired = Instant::now() >= active.expires;
+            let pending = !active.ready();
+            if fds[2].revents == IN && pending && !expired && active.read_hello().is_ok() {
+                if active.ready() {
+                    counters.bump(0);
+                }
+            } else if signaled || expired {
+                writer.take();
+                counters.bump(if pending { 8 } else { 9 });
+                if pending || signaled {
+                    retry = Instant::now() + RETRY;
+                }
             }
         }
         if fds[1].revents & IN == 0 {
@@ -415,15 +493,14 @@ fn serve(listener: UnixListener, wake: UnixStream, stop: &AtomicBool) -> io::Res
         if !enabled() || stop.load(Ordering::Acquire) {
             break;
         }
-        let Some(active) = writer.as_mut() else {
-            // Release the first event immediately to the OEM sender. Only a later
-            // request can see DTR1 once the dedicated service is actually ready.
+        let start = writer.is_none() && Instant::now() >= retry;
+        let Some(active) = writer.as_mut().filter(|w| w.ready()) else {
+            // No DTR1 or request bytes until the child has proved its role.
+            // Cold events stay local and never become queued writes.
             drop(client);
-            if Instant::now() >= retry {
-                writer = Writer::start(stop).ok();
-                if writer.is_some() {
-                    counters.bump(0);
-                } else {
+            if start {
+                writer = Writer::start().ok();
+                if writer.is_none() {
                     retry = Instant::now() + RETRY;
                     counters.bump(8);
                 }
@@ -431,6 +508,7 @@ fn serve(listener: UnixListener, wake: UnixStream, stop: &AtomicBool) -> io::Res
             counters.bump(1);
             continue;
         };
+        let cycle = crate::hub::power_cycle();
         if client.write_all(&d_common::TBT_READY).is_err() {
             continue;
         }
@@ -443,14 +521,30 @@ fn serve(listener: UnixListener, wake: UnixStream, stop: &AtomicBool) -> io::Res
             counters.bump(5);
             continue;
         }
-        if !enabled() || stop.load(Ordering::Acquire) {
+        // A full OFF and ON can fit inside the 20ms frame read and escape
+        // the slower supervisor. Refuse both turns and clears from that cycle.
+        // Never re-evaluate after issue(): a Binder call may already exist.
+        let allowed = enabled() && !stop.load(Ordering::Acquire);
+        let stale = crossed_power(cycle, crate::hub::power_cycle())
+            || (!allowed && crate::hub::power_state() == Some(true));
+        if stale {
+            let _ = client.write_all(&[d_common::TBT_SUPERSEDED]);
+            counters.bump(2);
+            if allowed {
+                continue;
+            }
+            break;
+        }
+        if !allowed {
             let _ = client.write_all(&[2]);
             break;
         }
         let mut body = [0; 36];
         body.copy_from_slice(&frame[4..]);
         let submitted = Instant::now();
-        let reply = active.issue(&body, stop);
+        let mut ack = 0;
+        let reply = active.issue(&body, stop, &mut ack);
+        let seq = active.seq;
         let elapsed = submitted.elapsed();
         let result = reply.unwrap_or(UNKNOWN);
         let delivered = client.write_all(&[result]).is_ok();
@@ -468,6 +562,7 @@ fn serve(listener: UnixListener, wake: UnixStream, stop: &AtomicBool) -> io::Res
                 body == CLEAR,
                 reply.err().unwrap_or(Failure::Binder),
                 elapsed,
+                (seq, ack, delivered),
             ),
         }
         if !delivered {
@@ -482,19 +577,35 @@ fn serve(listener: UnixListener, wake: UnixStream, stop: &AtomicBool) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    #[test]
+    fn only_an_observed_positive_generation_can_supersede_a_turn() {
+        assert!(crossed_power(None, Some(1)));
+        assert!(crossed_power(Some(77), Some(78)));
+        assert!(crossed_power(Some(99_999_999), Some(1)));
+        for before in [None, Some(0), Some(7)] {
+            assert!(!crossed_power(before, None));
+            assert!(!crossed_power(before, Some(0)));
+            assert!(!crossed_power(before, before));
+        }
+    }
+
     #[test]
     fn last_unknown_has_no_payload_and_never_leaks_across_recordings() {
         let mut c = Counts::default();
         c.record("last".into(), 7);
-        c.last = Some([2, 1, 2, 12345, 35]);
+        c.last = vec![2, 1, 2, 12345, 35, 41, 0, 1];
         c.record("new".into(), 3);
-        assert!(c.last.is_none());
+        assert!(c.last.is_empty());
         assert_eq!(uptime_cs("123.45"), 12345);
         assert_eq!(uptime_cs("1.2"), 0);
         assert_eq!(uptime_cs("bad"), 0);
         for (n, tail, valid) in [
             (1, "2 1 2 12345 35", true),
+            (1, "2 1 2 12345 35 41 10 1", true),
+            (1, "2 1 2 12345 35 0 10 1", false),
+            (1, "2 1 2 12345 35 1 21 1", false),
+            (1, "2 1 2 12345 35 1 20 2", false),
+            (1, "2 1 2 12345 35 1 10", false),
             (0, "2 1 2 12345 35", false),
             (2, "3 1 2 12345 35", false),
             (2, "2 2 2 12345 35", false),
@@ -538,7 +649,7 @@ mod tests {
                 .unwrap();
             b.write_all(&(d_common::crc32(&body) ^ corrupt).to_le_bytes())
                 .unwrap();
-            let reply = issue(&a, 1, &body, &cancel);
+            let reply = issue(&a, 1, &body, &cancel, &mut 0);
             assert_eq!(reply.ok(), ok.then_some(status));
             if !ok {
                 assert_eq!(
@@ -561,7 +672,7 @@ mod tests {
         let (a, mut b) = UnixStream::pair().unwrap();
         a.set_nonblocking(true).unwrap();
         assert_eq!(
-            issue(&a, 1, &CLEAR, &AtomicBool::new(false)),
+            issue(&a, 1, &CLEAR, &AtomicBool::new(false), &mut 0),
             Err(Failure::Timeout)
         );
         drop(a);
@@ -575,13 +686,49 @@ mod tests {
         let (a, b) = UnixStream::pair().unwrap();
         a.set_nonblocking(true).unwrap();
         let stop = AtomicBool::new(true);
-        assert_eq!(issue(&a, 1, &CLEAR, &stop), Err(Failure::Cancelled));
+        assert_eq!(issue(&a, 1, &CLEAR, &stop, &mut 0), Err(Failure::Cancelled));
         stop.store(false, Ordering::Release);
         b.shutdown(std::net::Shutdown::Write).unwrap();
-        assert_eq!(issue(&a, 2, &CLEAR, &stop), Err(Failure::Read));
+        assert_eq!(issue(&a, 2, &CLEAR, &stop, &mut 0), Err(Failure::Read));
         drop(b);
-        assert_eq!(issue(&a, 3, &CLEAR, &stop), Err(Failure::Write));
+        assert_eq!(issue(&a, 3, &CLEAR, &stop, &mut 0), Err(Failure::Write));
     }
+    #[test]
+    fn a_partial_ack_never_authorizes_a_second_send() {
+        for count in [1, 10, 16, 19] {
+            let (socket, mut peer) = UnixStream::pair().unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let mut reply = header(129, 0, 4, 1, CAPS).to_vec();
+            reply.extend_from_slice(&d_common::crc32(&CLEAR).to_le_bytes());
+            peer.write_all(&reply[..count]).unwrap();
+            peer.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut ack = 0;
+            assert_eq!(
+                issue(&socket, 1, &CLEAR, &AtomicBool::new(false), &mut ack),
+                Err(Failure::Read)
+            );
+            assert_eq!(ack, count);
+            drop(socket);
+            let mut bytes = Vec::new();
+            peer.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes.len(), 52);
+            assert_eq!(&bytes[16..], &CLEAR);
+        }
+    }
+
+    #[test]
+    fn resumed_receipt_preserves_legacy_width_and_rejects_unrelated_sessions() {
+        for detail in ["", " 2 0 2 217 35", " 2 0 2 217 35 7 10 1"] {
+            let text = format!("start 1 0 0 2 3 0 0 1 0 0{detail}");
+            let counts = Counts::parse(&text, "start").unwrap();
+            assert!(!counts.dirty);
+            let fields: Vec<_> = counts.numbers().map(|v| v.to_string()).collect();
+            assert_eq!(format!("start {}", fields.join(" ")), text);
+            assert!(Counts::parse(&text, "other").is_none());
+            assert!(Counts::parse(&(text + " extra"), "start").is_none());
+        }
+    }
+
     #[test]
     fn reports_only_current_manual_session() {
         let mut c = Counts::default();

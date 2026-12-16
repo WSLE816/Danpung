@@ -30,7 +30,7 @@ public final class BarrierReplay implements InvocationHandler {
 
     private void run() {
         Class<?> runtimeType = DanpungPendingSwitch.Runtime.class;
-        DanpungPendingSwitch.useRuntime((DanpungPendingSwitch.Runtime)
+        SwitchFixture.useRuntime((DanpungPendingSwitch.Runtime)
                 Proxy.newProxyInstance(runtimeType.getClassLoader(), new Class<?>[]{runtimeType}, this));
 
         Object handler = new Object();

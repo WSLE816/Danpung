@@ -88,7 +88,7 @@ class ConditionalPackageTest(unittest.TestCase):
                 members = {k: zipfile.read(k) for k in zipfile.namelist()}
             descriptor = members["NEMESIS.data"]
             meta = fmt.validate_nemesis_meta(descriptor, members)
-            self.assertEqual((meta["patch_count"], meta["file_count"]), (13, 8))
+            self.assertEqual((meta["patch_count"], meta["file_count"]), (13, 9))
             sections, _ = fmt.parse_ini_strict(descriptor.decode())
             self.assertEqual(sections["nemesis"]["os"], selector)
             self.assertEqual(sections["nemesis"]["models"], profile["model"])
@@ -99,11 +99,12 @@ class ConditionalPackageTest(unittest.TestCase):
             self.assertEqual(sections["file.5"]["target"], "/system/lib/libDLanes.so")
             self.assertEqual(sections["file.6"]["target"], "/system/lib/libDCarPlay.so")
             self.assertEqual(sections["file.7"]["target"], "/system/lib/libDAA.so")
-            self.assertEqual(sections["file.8"], {"source": ev6_codec.HELPER, "target": target})
+            self.assertEqual(sections["file.8"]["target"], "/system/lib/libDWireless.so")
+            self.assertEqual(sections["file.9"], {"source": ev6_codec.HELPER, "target": target})
             helper = members[ev6_codec.HELPER]
             self.assertEqual(receipt["members"][ev6_codec.HELPER], sha256(helper).hexdigest())
             target_rows = members["dp-manager/livepatch-targets.txt"].decode().splitlines()
-            self.assertEqual(len(target_rows), 21)
+            self.assertEqual(len(target_rows), 22)
             self.assertEqual(target_rows.count("farmed /system/lib/libDLanes.so " + md5(members[lanes]).hexdigest()), 1)
             helper_row = "farmed " + target + " " + md5(helper).hexdigest()
             self.assertEqual(target_rows.count(helper_row), 1)
@@ -113,7 +114,7 @@ class ConditionalPackageTest(unittest.TestCase):
                                   members["dp-manager/livepatch-targets.txt"].replace(helper_row.encode(), b"")})):
                 with self.assertRaises(SystemExit):
                     fmt.validate_nemesis_meta(descriptor, tampered)
-            for section in (b"[file.5]", b"[file.6]", b"[file.7]", b"[file.8]"):
+            for section in (b"[file.5]", b"[file.6]", b"[file.7]", b"[file.8]", b"[file.9]"):
                 with self.subTest(section=section), self.assertRaises(SystemExit):
                     fmt.validate_nemesis_meta(descriptor.replace(section, section + b"\noptional=1"), members)
             self.check_hooks_and_helper(root, members, meta, selector, helper_row, mksh, qemu)

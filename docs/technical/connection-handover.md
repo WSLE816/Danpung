@@ -6,6 +6,70 @@ CarPlay(CP)를 사용하다가 Android Auto(AA) 휴대전화를 선택하거나 
 
 ---
 
+## 개발판의 무선 전환 정책
+
+`0.9.9-r1` 개발판의 네 앱은 같은 [Rust 라이브러리](../../src/d-native/crates/d-wireless/src/lib.rs) `libDWireless.so`를 사용한다. 각 프로세스의 [WirelessPolicy](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java)는 기기 동일성, 상태와 경과 시간 등 숫자만 JNI에 넘긴다. Android의 서비스 객체·메시지·연결 예약과 실행 권한은 각 앱에 남는다. 앱 사이에 같은 번호의 세대가 관측돼도 동일한 세션으로 간주하지 않는다.
+
+| 처리 주체 | Rust가 판정하는 조건 | 앱이 실행하는 동작 |
+|---|---|---|
+| [PhoneProjection](../../src/d-native/crates/d-wireless/src/switch.rs) | 이전 기기와 새 선택의 관계, 보유자 변경, 명시 전환·신규 페어링, 재시도 기한 | 서비스·사용자·예약 객체를 확인하고 해당 기기의 종료와 다음 연결을 위임한다. |
+| [GPM](../../src/d-native/crates/d-wireless/src/wireless_aa.rs) | AA 활성 세대와 영상·음원 준비, 자동 진입·재생 가능 여부 | 기존 핸들러에서 활성 세션의 작업을 예약하고 서비스가 바뀌면 이전 작업을 정리한다. |
+| [DiPO](../../src/d-native/crates/d-wireless/src/wireless_cp.rs) | CarPlay 중복 활성화와 복귀, 첫 화면과 음원 소유 상태 | 현재 연결의 화면을 열고 필요한 경우에만 음원 포커스와 재생을 요청한다. |
+| [네 앱의 AP 소비자](../../src/d-native/crates/d-wireless/src/wireless_ap.rs) | 순정·외부 대기·준비·사용 불가 상태, 임대 재사용과 재개 조건 | 각자 등록한 요청만 재개한다. iAP2는 송신 직전 임대와 서비스 상태를 다시 확인한다. |
+
+`WirelessPolicy`는 라이브러리 적재 실패나 비활성화 상태에서 `-1`을 반환한다. 이때 외부 AP 사용이나 추가 연결을 승인하지 않는다. [순정 Wi-Fi 위임과 임대 갱신](connection-establishment.md)은 AP 처리 단계에서 확인한다. 연결 요청이 실제로 위임됐는지, 첫 화면과 음원이 준비됐는지는 서로 다른 사건이다.
+
+DiPO는 같은 JNI 진입점에서 [CarPlay 주 안내의 회전과 거리](packet-analysis.md#개발판의-carplay-주-안내-판정)도 판정한다. 이 계산은 DiPO 프로세스에서 끝난다. 아래 조정기의 `tbt`는 주 안내 송신 결과를 조회한 값이며 개별 회전을 승인하는 데 쓰지 않는다.
+
+### 상주 Rust 조정기와 실행 권한
+
+`dp-native-health`의 [기존 감독 프로세스](../../src/d-native/crates/d-core/src/service.rs)가 [DHub](../../src/d-native/crates/d-core/src/hub.rs) 스레드를 한 개 실행한다. 감독 대상인 상태 감시 작업이 재시작돼도 같은 프로세스의 조정기는 유지된다. 별도의 NEMESIS 서비스 등록이나 관리 앱의 상시 실행은 필요 없다. 로그, 공조와 USB Wi-Fi는 기존 작업자와 장애 격리를 유지한다.
+
+1. 각 앱은 바뀐 상태를 [32바이트 숫자 스냅샷](../../src/d-native/crates/d-common/src/hub.rs)으로 보낸다. [송신부](../../src/d-native/crates/d-wireless/src/hub.rs)는 비차단 로컬 소켓에서 한 번만 전송하고 닫는다. 발행자는 응답을 기다리지 않는다. 전화 주소, 일련번호, AP 인증 정보와 공조 제어값은 싣지 않는다.
+2. 조정기는 송신 프로세스와 역할을 대조한다. 같은 발행자의 역순·중복 순번, 교체된 프로세스와 2초를 넘긴 표본을 거절한다. 순번이 빠지면 누락 수를 더하고 그 출처의 최신 전체 상태를 사용한다. 허브 재기동과 전원 전환 때 세대를 바꾼다. 각 앱은 다음 유효한 사건에서 다시 발행한다. 구독이 끊긴 사이의 명령을 재생하지 않는다.
+3. PP가 전환을 확정해 대기하는 동안 다른 프로토콜의 무선 자동 진입·재생은 선택 세대 기준 최대 10초간 보류할 수 있다. 시간 만료와 대상 해제 후 기존 판정으로 돌아간다. 같은 프로토콜 내 기기 교체는 PP가 현행 사용자·슬롯·활성 증거와 실행 객체를 대조한다. 원래 토큰이 없는 통지를 주소만으로 특정 과거 시도에 매칭하지 않는다.
+4. [공조 서버](../../src/d-native/crates/d-core/src/climate/server.rs)는 명령 접수 때 전원 세대를 저장한다. 조정기가 있으면 허브·기기 선택·호출 프로토콜의 세대도 저장한다. 최초 쓰기, 후속·대체 쓰기, 소켓 전송 대기 해제 때 다시 대조한다. 세대가 달라지면 아직 발송하지 않은 쓰기를 만료 처리한다. 일부라도 전송한 호출은 중간에 자르거나 다시 보내지 않는다. AP 교체와 화면·음원 상태 변화만으로 공조 세대를 바꾸지 않는다. 기존 주행 조건·지원 사양과 호출자 검증은 계속 적용한다.
+5. 조정기가 없으면 기존 소유자 판정이 유지된다. 이미 발행한 자동 동작 제한은 자체 기한까지만 유효하다. 조정기는 연결·종료·공조 명령을 새로 만들지 않는다. 전원 정지 때 관리 상태를 비우고, [로그 감독자](../../src/d-native/crates/d-core/src/supervisor/mod.rs)는 요청을 보존하며 필터와 수집을 정지한다. 전원 복귀, 수동 종료, 안전 모드, USB 저장 결과를 대조해 재개한다. 대기전류는 별도의 차량 측정이 필요하다.
+
+### 지연된 발행자와 전원 전환
+
+PhoneProjection은 게시 순서를 확정한 뒤 같은 잠금 안에서 현재 선택과 Android 경과 시각을 함께 읽는다. 잠금을 기다리기 전에 읽은 시각을 새 선택에 적용하면 경과 시간이 음수가 되어 유효한 선택을 지울 수 있다. 만료된 요청을 이전 시각으로 다시 활성화할 수도 있다. [경합 재생](../../tests/porting/PendingObservation.java)은 CP 선택·만료, AA 선택·만료, CP 재선택을 늦은 콜백과 교차한다. [호스트 및 설치본 검사](../../tests/porting/test_acc_power.py)는 발행 순번과 대상을 확인한다. 소켓으로 보내는 동안에는 선택 상태 잠금을 놓는다.
+
+발행 앱과 조정기는 절전 시간을 포함하는 같은 밀리초 시계(`CLOCK_BOOTTIME`)를 사용한다. 조정기가 이 시계를 읽지 못하면 기존 `/proc/uptime`을 읽는다. 두 시계의 정밀도 차이로 수신 시각보다 최대 20ms 앞서 보이는 상태는 수신 시각부터 적용한다. 그보다 앞서면 거절한다. 늦게 도착한 상태와 반복 통지는 선택 기한을 연장하지 않는다.
+
+조정기는 덜 도착한 메시지를 최대 16개까지 같은 스레드에서 기다린다. 각 연결의 기한은 수락 후 15ms이며, 특정 발행자의 나머지 바이트를 기다리는 동안에도 다른 앱의 완성된 상태와 관리 조회를 처리한다. 한도에 이르면 새 미완성 메시지만 버린다. 접속을 읽을 때마다 기한을 갱신하지 않는다. 기한이 끝나면 해당 연결만 닫고 PP의 전환 기한은 그대로 유지한다. [분할 수신과 프로세스 교체 시험](../../tests/core/test_wireless_hub.py)
+
+[USB Wi-Fi 공급자](../../src/dp-usbwifi/kr/danpung/grt/ProviderMain.java)는 외부 AP를 조사한 뒤 전원을 다시 확인한다. 조사 도중 정지가 확인되거나 조사와 게시 사이에 전원 세대가 바뀌면 기존 임대와 준비 중인 후보를 폐기한다. 인증된 조회가 전원 복귀를 먼저 감지하면 기존 대기 스레드를 깨운다. 복귀 후에는 내장 Wi-Fi 부재와 외부 AP의 안정을 다시 확인하며, 호출이 없을 때도 복귀를 놓치지 않도록 기존 1초 전원 확인을 유지한다. 공개 상태 속성은 실제 값이 같으면 다시 쓰지 않는다. 만료 시각이 바뀐 임대는 갱신하며, 쓰기 뒤 값이 일치하지 않으면 다음 조사에서 다시 확인한다. [정지 및 복귀 시험](../../tests/porting/test_acc_power.py)
+
+### 정지 직후 재승차
+
+PhoneProjection은 같은 프로세스에서 서비스가 교체돼도 수신기를 새 서비스의 Context에 등록한다. 이전 서비스의 등록이 늦게 끝나면 그 등록만 해제한다. 기기 조회와 Bluetooth·전원 수신기 중 하나만 등록된 경우 다음 부착에서 빠진 수신기만 등록한다. 두 수신기는 기존 처리 스레드를 공유한다.
+
+전원 상태는 기존 OEM 서비스의 현재값으로 확인한다. 7과 255에서 정지하고 0에서 복귀한다. 과도기 상태와 조회 실패 시에는 직전 판정을 유지한다. EV6는 국내형 V040 `001.261103`의 `CVEV` 또는 `ECOKMC` 제품명에 `0000`과 활성 모델 `cvev_kr`가 모두 확인될 때만 이 전원 표를 사용한다.
+
+정지에 들어갈 때 PhoneProjection은 휘발성 속성 `sys.danpung.accstop`에 1을 쓰고 `sys.danpung.accgen`을 한 번 증가시킨다. 후자는 두 콜백 사이에 정지와 복귀가 모두 끝난 상황을 구별한다. 이 값에는 휴대전화 정보가 없다. 정지 중에는 단풍이 보류한 연결과 SPP 재시도만 취소하며, 순정의 활성 연결을 끊지 않는다.
+
+조정기가 정지 알림을 받지 못하고 다음 전원 세대에서 켜진 상태만 관찰해도 이전 기기 선택과 세션을 비운다. 기기 선택 변경이 속성에 반영되지 않으면 50ms 뒤에 확인하고 다시 실패하면 200ms 뒤에 한 번 더 시도한다. 새 선택은 대기 중인 값을 즉시 대체한다. 이후에는 다음 이벤트까지 별도 타이머를 예약하지 않는다. [조정기 시험](../../tests/core/test_wireless_hub.py) · [공조 발송 전 만료 시험](../../tests/climate/test_dcore_climate.py)
+
+네 앱은 기존 AP 요청을 재개하기 전에 서비스와 전원 세대를 확인한다. 정지 중에는 기존 AP 스레드가 복귀 여부만 확인한다. 복귀 후 이전 임대는 재사용하지 않는다. 무선 AA와 CP는 같은 서비스가 살아 있어도 이전 전원 세대의 화면과 재생 예약을 실행하지 않는다. 새 자동 동작은 원래의 세션 활성 조건을 충족해야 한다. [AP 전환 시험](../../tests/wifi/android/PowerCycleTest.java) · [자동 화면·음원 시험](../../tests/core/test_session_power.py)
+
+기기 선택 속성 `sys.danpung.ppswitch`의 기록이 지연될 때는 발송 중인 한 건과 대기 중인 최신 상태만 유지한다. 재시도·종료가 이어져도 마지막 명시 선택의 순번과 방향을 보존한다. 기록 실패 시 새 선택을 우선하며 추가 시도는 최대 두 번이다. 정지가 확인되면 이전 방향을 지우고 대기 중인 기록이 끝나는 대로 작업 스레드를 종료한다. [지연·누락·정지 회귀](../../tests/porting/SwitchPublication.java)
+
+### 상태 판독과 시험
+
+`DCore hub status`와 USB 저장의 시스템 정보에서 `hub v=1`을 확인한다. `epoch`는 허브 세대, `selection`은 PP의 선택 교체, `target`은 확정된 전환 목표(1 CP, 2 AA), `aa`와 `cp`는 독립된 세션 변경 횟수다. `s번호`에는 해당 발행자 내부의 세대, 순번, 상태 비트, 마지막 관측 이후 경과 시간(ms)을 담는다. 누락된 항목은 미확인이다. 오래된 표본만으로 현재 성공을 선언하지 않는다.
+
+| 항목 | 의미 |
+|---|---|
+| `s1` | PP 목표 하위 2비트, CP 보유 4, AA 보유 8, 확정 16, SPP 대기 32, 대상 SPP 확인 64 |
+| `s2`, `s3` | GPM과 DiPO 각각 활성 1, 화면 2, 음원 포커스 4, 재생 확인 8, 무선 16, 유선 32, 재생 요청 64 |
+| `s4`~`s7` | GPM·PP·iAP2·DiPO 각각 AP 상태. 0 미확인, 1 순정, 2 대기, 3 준비, 4 사용 불가 |
+| `off` | PP 전원 사건과 현재 전원 속성으로 판단한 정지 상태. 명시적 복귀 후 새 표본을 기다린다. |
+| `s9` | 공조 클라이언트 접속 AA 1, CP 2, 바인더 연결 4, 구독 AA 8, CP 16 |
+| `tbt`, `theme` | 조회 시점에 읽은 주 안내 송신 영수증(1 AA, 2 CP)과 테마 상태·사유·시각. 세션에 대한 실행 권한으로 사용하지 않는다. |
+
+[Linux 통합 시험](../../tests/core/test_wireless_hub.py)은 `DANPUNG_DCORE_BIN`에 Linux 또는 ARM DCore를 지정하고 `PYTHONDONTWRITEBYTECODE=1 python3 -I -B tests/core/test_wireless_hub.py -v`로 실행한다. ARM 실행에는 QEMU가 필요하다. 독립된 JVM과 모의 패키지·프로세스 자료로 역할, 순번, 기기 교체, 전원 전환과 재기동을 검증한다. 같은 로컬 소켓을 쓰는 시험은 동시에 실행하지 않는다.
+
 ## 1. 세 계층의 상태 모델과 전환 진화사 (`0.8.1-r5` → `0.9.3-r1`)
 
 ### 1.1 단풍이 대조하는 세 가지 독립 상태
@@ -29,12 +93,12 @@ stateDiagram-v2
     Confirmed --> Queued: phase 3 (busy() -> markQueued 500ms, max 20)
     Confirmed --> OtherEnding: phase 4 (dual: endOther() -> endProtocol 요청)
     Queued --> OtherEnding: phase 4 (busy() 중 상대 보유자 종료 요청)
-    OtherEnding --> ConnectingAfterEnd: phase 5 (otherEnd(): 상대 0/1/4 수신 -> +1000ms/+500ms 재예약)
-    ConnectingAfterEnd --> SppWait: phase 6 (sppRequest(): AA SPP 성립 관찰, 130초 상한)
+    OtherEnding --> ConnectingAfterEnd: phase 5 (otherEnd(): 상대 0/1/4 수신 -> AA 1초 또는 CP 20ms, 일반 재시도 500ms 재예약)
+    ConnectingAfterEnd --> SppWait: phase 6 (sppRequest(): SPP 요청 관찰, 130초 상한)
     Queued --> SppWait: phase 6 (sppRequest())
     Selected --> Idle: cancel() / selectionStart() / 10초 만료
     Confirmed --> Idle: idleDispatch() 완료(12) / targetRemoved(7) / 재선택(4)
-    Queued --> Idle: takeQueued() 통과 또는 만료(6)
+    Queued --> Confirmed: takeQueued()로 현재 재예약 한 번 소비
     OtherEnding --> Idle: 8초(OTHER_END_MS) 초과(13) 또는 재선택
     ConnectingAfterEnd --> Idle: idleDispatch() 완료(12) 또는 대상 연결(8)
     SppWait --> Idle: 대상 status=2/3 또는 130초 만료
@@ -111,6 +175,28 @@ sequenceDiagram
 > **두 타이머의 독립성 및 `0.9.5-r5` 무선 CarPlay 화면 유예 우선순위**: `PhoneProjection`의 `beforeMessage()` 유예(`CP_STOPPING_DEFER_MS = 250 ms × CP_STOPPING_MAX_DEFERS = 3회 = 최대 750 ms`)는 `sys.danpung.cp.stopping == "1"` 동안 일반·표시된 `what=0` AA 연결 메시지가 `TccCarPlay_Stop()`과 정면 충돌하지 않게 지연시키는 **fail-open 장벽**이며, DiPO의 `STOP_DEADLINE_MS = 3,000 ms` 종료 시한과는 완전히 독립적이다. 또한 `0.9.5-r5`에서 추가된 무선 CarPlay 화면 이어읽기 유예(`danpung.cp_screen_link_095r5`, 프레임 헤더·본문 합산 최대 `0.6초` 1회 유예) 도중에도 **사용자의 종료·전환 요청이 항상 우선**하여 순정 정리 경로로 즉시 반환하며, 화면 오류와 세션 종료 구분은 일반 로그 OFF 상태에서도 `cp.link.*` / `cp.link.prev.*`(`danpung-cpc.link{,.prev}`) 요약으로 남긴다([연결 장애 색인](connection-fixes.md)).
 
 ---
+
+### 2.3 전환 상태와 실제 보유 기기 판독
+
+단풍의 [PhoneProjection 관측기](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungPendingSwitch.java)는 서비스 등록과 전환 처리 뒤에 현재 상태를 복사합니다. 연결을 요청하거나 타이머를 바꾸지 않습니다. 기존 백그라운드 핸들러가 기록 설정을 확인한 뒤 `ppstate v=1`을 출력합니다. 발행 시점의 전체 상태를 한 행에 담고, 기기 주소·일련번호·사용자 번호·AP 접속 정보는 담지 않습니다. [DCore 기본 필터](../../src/d-native/crates/d-core/src/logd/basic.rs)는 정해진 순서와 숫자 범위를 확인합니다.
+
+| 항목 | 해석 |
+|---|---|
+| `src`, `seq`, `lost` | 프로세스 내 구독 세대, 세대별 판본, 직전 출력 뒤 전달하지 못한 판본 수입니다. 최초 상태 뒤에는 대기 중인 최신 상태 하나만 유지합니다. 병합·기록 중지·전달 실패가 포함될 수 있어 연결 명령 수로 환산할 수 없습니다. |
+| `sec`, `ms` | 상태 복사 시점의 단조 시각을 초와 밀리초로 나눕니다. 같은 발행자의 간격을 구할 때 씁니다. 로그 출력 시각이나 AP 표본의 시계와 따로 봅니다. |
+| `ev` | 관측 위치입니다. 0은 최초·복귀, 1~5는 선택 시작·선택 처리·종료 예약·상태 통지·사용 중 처리, 6은 메시지 예약·처리, 7은 SPP 요청입니다. 8·9는 CP·AA 무선 연결 위임 지점, 10~14는 초기화·삭제·시간 초과·연결 해제·유휴 분기입니다. 호출 위치만으로 성공을 판정할 수 없습니다. |
+| `sel`, `gen`, `target`, `phase`, `confirmed`, `queued`, `other`, `spp` | 관측 시점의 선택 세대, 작업 세대, 대상(0 없음, 1 CP, 2 AA), 단계, 종료 확인·예약 여부, 상대 보유 세대, SPP 대기 여부입니다. 이전 콜백의 발신 세대를 추정하는 데 쓰지 않습니다. |
+| `cp`, `cps`, `aa`, `aas`, `same` | CP와 AA 각각의 보유 세대와 상태입니다. −1은 보유표 미확인, 0은 해당 칸이 비어 있음을 뜻합니다. `same`은 선택 대상과 같은 프로토콜의 보유 기기를 비교한 값입니다. 1이면 동일, 0이면 다름, −1이면 비교할 수 없습니다. |
+
+예를 들어 CP에서 다른 iPhone을 선택하면 `target=1 same=0`인 채 이전 CP 보유 세대가 남을 수 있습니다. 새 iPhone의 상태 2·3이 오면 보유 세대가 바뀝니다. 작업이 끝나 `phase=0`이 돼도 CP 세션은 유지될 수 있습니다. AP 세대 변경과 첫 화면·오디오 준비도 별도로 확인합니다.
+
+개발판은 선택·사용 중·상태 통지 때 별도 조회하던 `connmask`, `connfront`, `connhold`와 SPP 전제 예측 로그를 제거했다. 기기별로 확인한 전환 상태는 `ppstate`에서, 이전 기기의 종료와 연결 위임 이후 경과는 `connend`와 `connattach`에서 대조한다. 관측을 꺼도 같은 대상과 순서로 명령이 실행돼야 한다.
+
+**같은 전화의 재선택**에서는 첫 A의 대기 작업과 B를 거쳐 다시 선택한 A의 작업을 분리한다. 단풍의 재예약은 기기 주소가 같아도 세대와 메시지 객체가 맞아야 실행된다. AP 준비 대기는 소유 서비스·선택 세대·사용자가 일치할 때 한 번만 소비한다. 선행 사용자 조회가 늦게 돌아와도 새 요청을 교체할 수 없다.
+
+순정의 65초 연결 만료 메시지 `what=4`와 실제 종료 상태 `status=4`는 별개다. 같은 핸들러의 새 예약은 같은 번호의 대기 메시지를 제거한다. 이미 큐에서 꺼낸 이벤트나 시도 번호가 없는 동일 기기의 상태 통지에는 현재 선택 세대를 임의로 부여하지 않는다.
+
+PC에서 `python -B tools/wireless_replay.py <로그.zip>`을 실행하면 [판독기](../../tools/wireless_replay.py)가 구간별 관측과 AP 변화를 JSON으로 보여 줍니다. `gap`은 수집본의 순번 공백, `stale`은 같은 발행자의 중복·역순입니다. 이전 버전의 로그에 없는 열은 보완하지 않습니다. [합성 전환 시험](../../tests/wifi/android/WirelessSwitchRegressionTest.java)과 [구독 대조 시험](../../tests/wifi/android/SwitchStateTest.java)은 네 Wi-Fi 조건에서 같은 폰 재선택과 동종·교차 전환을 다룹니다. 동글 인식과 실제 폰의 연결 성공은 별도 차량 시험 대상입니다.
 
 ## 3. 대칭 간섭 차단 (`Bluetooth.apk` · `DanpungProjectionOwner`)과 전환 분기표
 
@@ -223,6 +309,8 @@ stateDiagram-v2
 ---
 
 ## 5. 검증 범위와 실행 가능한 호스트 대조
+
+[호스트 빌드 도구](../../tools/build.py)는 `connection_replay.py`와 `tools/check.py`에서 Cargo로 이 호스트용 `d-wireless`를 빌드한다. Java·Rust 대조는 Android 서비스와 무선 통지를 모의한다. 네 Wi-Fi 경로와 CP 두 대·AA 두 대의 출발·선택 조합 64건에는 동일 기기 재선택 16건, 같은 플랫폼에서 기기 교체 16건, 플랫폼 간 전환 32건이 포함된다. 같은 기기의 빠른 재선택과 AP 교체는 별도 경합 시험으로 판정한다.
 
 | 검증 묶음 | 결과 | 확인 범위 및 한계 |
 |---|---|---|

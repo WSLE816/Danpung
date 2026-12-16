@@ -180,7 +180,7 @@ class NeevFastTest(unittest.TestCase):
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
             files = package_usb.build(profile_path, self.stock, mode="fast", fast_deltas_dir=deltas,
                                       neev_fast_test=True, d_native_dir=d_native_dir)
-            with self.assertRaisesRegex(ValueError, "got 14, want 34"):
+            with self.assertRaisesRegex(ValueError, "got 14, want 41"):
                 package_usb.build(REFERENCE, None, mode="fast", fast_deltas_dir=deltas,
                                   neev_fast_test=False, d_native_dir=d_native_dir)
         name = f"Danpung_{fmt.VERSION}_NEEV_Fast_Install.zip"
@@ -223,7 +223,9 @@ class NeevFastTest(unittest.TestCase):
 
     def test_release_requires_ledger_and_test_cli_names(self):
         name = f"Danpung_{fmt.VERSION}_NEEV_Fast_Install.zip"
-        with patch.dict(os.environ, {"DANPUNG_CP_HISTORY_LEDGER": ""}), \
+        # Restore the mapping itself. Clearing and repopulating the process
+        # environment loses empty Git config values on Windows.
+        with patch.object(os, "environ", dict(os.environ, DANPUNG_CP_HISTORY_LEDGER="")), \
              patch.object(package_usb, "build", return_value={name: b"fixture"}) as assemble:
             output = self.work / "usb"
             argv = ["package_usb.py", "--output", str(output)]
@@ -317,7 +319,7 @@ class NeevAx1FastTest(unittest.TestCase):
                 )
 
         name = f"Danpung_{fmt.VERSION}_NEEV_AX1_Fast_Install.zip"
-        self.assertEqual(name, "Danpung_0.9.8-r11_NEEV_AX1_Fast_Install.zip")
+        self.assertEqual(name, "Danpung_0.9.9-r5_NEEV_AX1_Fast_Install.zip")
         self.assertEqual(set(files), {name})
         outer = fmt.read_zip(files[name])
         self.assertEqual(set(outer), fmt.OUTER_INSTALL_MEMBERS)
@@ -325,8 +327,8 @@ class NeevAx1FastTest(unittest.TestCase):
         receipt = json.loads(outer["BUILD_RECEIPT.json"])
         self.assertIs(receipt["test_build"], True)
         self.assertEqual(receipt["build_tier"], "fast-test")
-        self.assertEqual(receipt["version"], "0.9.8-r11")
-        self.assertEqual(receipt["wave"], "0.9.8-r11")
+        self.assertEqual(receipt["version"], "0.9.9-r5")
+        self.assertEqual(receipt["wave"], "0.9.9-r5")
         self.assertEqual(receipt["vehicles"], ["neev", "ax1"])
         self.assertEqual(receipt["fast_delta_count"], 28)
         self.assertEqual(receipt["outer_sources"], 0)
@@ -448,7 +450,7 @@ class NeevAx1FastTest(unittest.TestCase):
         name = f"Danpung_{fmt.VERSION}_NEEV_AX1_Fast_Install.zip"
         receipt_bytes = json.dumps({"package_variant": "fast"}).encode("utf-8")
         archive = fmt.make_zip({"BUILD_RECEIPT.json": receipt_bytes})
-        with patch.dict(os.environ, {"DANPUNG_CP_HISTORY_LEDGER": ""}), \
+        with patch.object(os, "environ", dict(os.environ, DANPUNG_CP_HISTORY_LEDGER="")), \
              patch.object(package_usb, "build", side_effect=lambda *a, **kw: {name: archive}):
             for verification in (False, True):
                 output = self.work / f"ax1-{verification}"
@@ -586,7 +588,7 @@ class Neev040FastTest(unittest.TestCase):
             )
 
         name = f"Danpung_{fmt.VERSION}_NEEV_V040_Fast_Install.zip"
-        self.assertEqual(name, "Danpung_0.9.8-r11_NEEV_V040_Fast_Install.zip")
+        self.assertEqual(name, "Danpung_0.9.9-r5_NEEV_V040_Fast_Install.zip")
         self.assertEqual(set(files), {name})
         self.assertNotIn(fmt.SAFEMODE_NAME, files)
         outer = fmt.read_zip(files[name])
@@ -658,7 +660,7 @@ class Neev040FastTest(unittest.TestCase):
             "neev040_fast_test": True, "vehicles": ["neev040"],
         }).encode("utf-8")
         archive = fmt.make_zip({"BUILD_RECEIPT.json": receipt_bytes})
-        with patch.dict(os.environ, {"DANPUNG_CP_HISTORY_LEDGER": ""}), \
+        with patch.object(os, "environ", dict(os.environ, DANPUNG_CP_HISTORY_LEDGER="")), \
              patch.object(package_usb, "build", side_effect=lambda *a, **kw: {name: archive}):
             for verification in (False, True):
                 output = self.work / f"v040-{verification}"
@@ -691,6 +693,75 @@ class Neev040FastTest(unittest.TestCase):
         }).encode("utf-8")}))
         with self.assertRaisesRegex(ValueError, "불일치"):
             cp_history_check.resolve_installed_native_dir(chain_out, wrong_zip)
+
+    def test_universal_trial_cp_binding_uses_full_chain_and_rejects_mixed_markers(self):
+        from tests.core.cp_packaged_history import profile_labels, profile_dex
+
+        trial = dict(package_variant="universal", test_build=True, universal_test=True,
+                     build_tier="fast-test", profile=fmt.OFFICIAL_PROFILES["neev"], dex_engine="dex")
+        tokens = "variant=universal tier=fast-test universal_test=1"
+        archive = self.work / "trial.zip"
+
+        def inventory(flags, metadata):
+            members = {"BUILD": f"{fmt.LABEL} {flags}\n".encode("ascii"), "NEMESIS.data": b"[nemesis]\n"}
+            payload = fmt.make_zip(members)
+            archive.write_bytes(fmt.make_zip({
+                "NEMESIS.data": b"[nemesis]\n", "packages/danpung.zip": payload,
+                "BUILD_RECEIPT.json": dump(dict(metadata, outer_sources=0, package_sha256=fmt.sha256(payload),
+                                               payload_sha256=fmt.payload_sha256(members))),
+            }))
+            return cp_history_check.archive_inventory(archive)["receipt"]
+
+        for bad in (tokens.replace(" universal_test=1", ""), tokens.replace(" universal_test=1", "\nuniversal_test=1"),
+                    tokens + " universal_test=1", tokens + " variant=fast", tokens + " tier=fast-test",
+                    tokens + " test_build=1", tokens + " build_tier=fast-test", tokens.replace("=1", "=0")):
+            with self.subTest(flags=bad), self.assertRaises(ValueError):
+                inventory(bad, trial)
+        for bad in ({"universal_test": 1}, {"test_build": False}, {"vehicles": ["neev"]},
+                    {"neev040_fast_test": True}, {"package_variant": "fast"}, {"dex_engine": "exec"},
+                    {"profile": fmt.OFFICIAL_PROFILES["neev040"]}, {"fast_delta_count": 0}):
+            with self.subTest(receipt=bad), self.assertRaises(ValueError):
+                inventory(tokens, trial | bad)
+        for missing in ("universal_test", "test_build", "build_tier"):
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                inventory(tokens, {k: v for k, v in trial.items() if k != missing})
+        official = dict(package_variant="universal", build_tier="official-release")
+        inventory("variant=universal tier=official-release", official)
+        with self.assertRaises(ValueError):
+            inventory("variant=universal tier=official-release universal_test=1", official)
+
+        receipt = inventory(tokens, trial)
+        labels = profile_labels(receipt)
+        self.assertEqual(labels, ("neev", "ax1", "nx4", "ceev", "neev040", "ax1040", "nx4040", "cvev040"))
+        sha = fmt.sha256(archive.read_bytes())
+        pkg = {"install_zips": {"universal": {"sha256": sha}}, "install_zip_sha256": sha}
+        output = self.work / "package/installed-native-universal"
+        output.mkdir(parents=True)
+        (self.work / "package/installed-native").mkdir()
+        chain = self.work / "chain-receipt.json"
+
+        def resolve(stage, *, marker=True, candidate=archive):
+            chain.write_bytes(dump({"universal_test": marker, "stages": {"package": stage}}))
+            return cp_history_check.resolve_installed_native_dir(self.work, candidate)
+
+        self.assertEqual(resolve(pkg), output)
+        self.assertEqual(resolve(pkg, candidate=""), output)
+        with self.assertRaises(ValueError):
+            resolve(pkg, marker=False)
+        for bad in ({"install_zips": {}}, {"install_zips": {"universal": {"sha256": "0" * 64}}},
+                    {"install_zips": pkg["install_zips"] | {"fast": {"sha256": sha}}},
+                    {"install_zip_sha256": "0" * 64}, {"neev_fast_test": True}):
+            with self.subTest(stage=bad), self.assertRaises(ValueError):
+                resolve(pkg | bad)
+        model, app = "cvev040", "HKMC_DiPO"
+        dex = self.work / "porter-fp" / ("verify-" + model) / (app + ".rebuilt.dex")
+        dex.parent.mkdir(parents=True)
+        dex.write_bytes(b"ev6")
+        stages = {"porter-fp": {"verify_" + model: {"apps": {app: {"rebuilt_dex_sha256": fmt.sha256(b"ev6")}}}}}
+        self.assertEqual(profile_dex(self.work, stages, receipt, model, app), b"ev6")
+        dex.write_bytes(b"wrong")
+        with self.assertRaises(AssertionError):
+            profile_dex(self.work, stages, receipt, model, app)
 
     def test_cp_history_verify_receipt_and_auto_jobs(self):
         self.assertEqual(cp_history_check.resolve_jobs("auto", platform="linux", cpu_count=12), 6)

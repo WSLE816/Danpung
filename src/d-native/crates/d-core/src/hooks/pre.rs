@@ -130,6 +130,16 @@ fn admits(
         return false;
     }
     let head = product.split('.').next().unwrap_or("");
+    // An unregistered Kia on a shared image may still use Universal. Neither
+    // a missing EV6 model nor another generation can qualify for Fast.
+    if matches!(head, "CVEV" | "ECOKMC") {
+        if head == "CVEV" && model != "cvev_kr" {
+            return false;
+        }
+        if !models.split(',').any(|s| s == "*_kr") && (model != "cvev_kr" || tier != "verified") {
+            return false;
+        }
+    }
     let direct = match head {
         "NEEV" => "neev_kr",
         "AX1" => "ax1_kr",
@@ -161,19 +171,17 @@ fn admits(
         .flatten()
         .all(|set| set.split(',').any(|s| glob(s, active)))
 }
-fn vehicle(pkg: &Path, product: &str) -> bool {
+fn vehicle(pkg: &Path, product: &str) -> Option<porter::Layout> {
     let (model, tier) = crate::ctl::install_vehicle(product);
     let restriction = match std::env::var("DANPUNG_ALLOWED_MODELS") {
         Ok(v) => Some(v),
         Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => return false,
+        Err(std::env::VarError::NotUnicode(_)) => return None,
     };
-    let descriptor = pkg.join("NEMESIS.data");
-    read_text(&descriptor, 65536).is_ok_and(|data| {
-        selectors(&data).is_some_and(|(os, models)| {
-            admits(product, &model, tier, os, models, restriction.as_deref())
-        })
-    })
+    let data = read_text(&pkg.join("NEMESIS.data"), 65536).ok()?;
+    let (os, models) = selectors(&data)?;
+    admits(product, &model, tier, os, models, restriction.as_deref())
+        .then(|| porter::layout(&data, models))
 }
 const SYMBOLS: &[&[u8]] = &[
     b"updateTBTInfo",
@@ -188,15 +196,59 @@ const SYMBOLS: &[&[u8]] = &[
     b"updateOperationStatus",
     b"responseNaviAliveStatus",
 ];
+// Keep the original substring contract (including overlapping names) within
+// one framework file. Retain just enough suffix for a split symbol.
+fn cluster_symbols(mut reader: impl Read) -> io::Result<bool> {
+    const CHUNK: usize = 32 * 1024;
+    let overlap = SYMBOLS.iter().map(|s| s.len()).max().unwrap_or(1) - 1;
+    let mut buf = vec![0u8; CHUNK + overlap];
+    let mut kept = 0;
+    let mut seen = [false; SYMBOLS.len()];
+    let mut remaining = seen.len();
+    loop {
+        let n = match reader.read(&mut buf[kept..]) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if n == 0 {
+            return Ok(remaining == 0);
+        }
+        if remaining == 0 {
+            // Read through EOF so a late I/O failure still rejects this file.
+            continue;
+        }
+        let data = &buf[..kept + n];
+        for (i, &first) in data.iter().enumerate() {
+            if first != b'u' && first != b'r' {
+                continue;
+            }
+            let candidate = &data[i..];
+            if !candidate.starts_with(b"update") && !candidate.starts_with(b"response") {
+                continue;
+            }
+            for (symbol, found) in SYMBOLS.iter().zip(&mut seen) {
+                if !*found && candidate.starts_with(symbol) {
+                    *found = true;
+                    remaining -= 1;
+                }
+            }
+            if remaining == 0 {
+                break;
+            }
+        }
+        let end = data.len();
+        kept = end.min(overlap);
+        buf.copy_within(end - kept..end, 0);
+    }
+}
+
 fn cluster_ok() -> bool {
     [
         "/system/framework/automotive.odex",
         "/system/framework/automotive.jar",
     ]
     .iter()
-    .any(|p| {
-        fs::read(path(p)).is_ok_and(|b| SYMBOLS.iter().all(|s| b.windows(s.len()).any(|w| w == *s)))
-    })
+    .any(|p| File::open(path(p)).and_then(cluster_symbols).unwrap_or(false))
 }
 fn audit(exe: &Path, role: &str, file: &Path) -> i32 {
     match quiet(exe)
@@ -295,9 +347,9 @@ pub(super) fn run() -> io::Result<()> {
     let pkg = std::env::current_dir()?;
     // Use the same firmware value for admission and selection, even across the audio audit.
     let product = prop::get("ro.build.product").unwrap_or_default();
-    if !vehicle(&pkg, &product) {
+    let Some(layout) = vehicle(&pkg, &product) else {
         return Err(refuse("펌웨어 버전을 확인해주세요"));
-    }
+    };
     if !cluster_ok() {
         return Err(refuse(
             "단풍 계기판 연동 API 11개 심볼을 확인하지 못했습니다.",
@@ -336,7 +388,9 @@ pub(super) fn run() -> io::Result<()> {
             )));
         }
     }
-    super::porter::activate(&pkg, &product)?;
+    porter::activate(&pkg, &product, layout).inspect_err(|_| {
+        let _ = refuse("단풍 앱 지문 팩을 확인할 수 없어 설치를 중단했습니다.");
+    })?;
     dalvik_clean(true, false, false);
     Ok(())
 }
@@ -344,6 +398,34 @@ pub(super) fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cluster_scan_matches_full_read_across_boundaries_and_short_reads() {
+        let all = SYMBOLS.join(&0u8);
+        let old = |data: &[u8]| SYMBOLS.iter().all(|s| data.windows(s.len()).any(|w| w == *s));
+        for cut in 0..=all.len() {
+            let split = all[..cut].chain(&all[cut..]);
+            assert!(cluster_symbols(split).unwrap());
+            assert_eq!(cluster_symbols(&all[..cut]).unwrap(), old(&all[..cut]));
+        }
+        for omit in 0..SYMBOLS.len() {
+            let mut parts = SYMBOLS.to_vec();
+            parts.remove(omit);
+            let data = parts.join(&0u8);
+            assert_eq!(cluster_symbols(data.as_slice()).unwrap(), old(&data));
+        }
+        let mut data = vec![0; 32765];
+        data.extend_from_slice(&all);
+        assert!(cluster_symbols(data.as_slice()).unwrap());
+        assert!(!cluster_symbols(&b""[..]).unwrap());
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::InvalidData.into())
+            }
+        }
+        assert!(cluster_symbols(all.as_slice().chain(Broken)).is_err());
+    }
     #[test]
     fn firmware_must_match_both_the_profile_and_active_model() {
         let models = "neev_kr,ax1_kr,nx4_kr,ceev_kr,*_kr";
@@ -393,6 +475,30 @@ mod tests {
         assert!(!admits(p, "none", "verified", os, "neev_kr", None));
         assert!(!admits(p, "neev_kr", "unsupported", os, models, None));
     }
+
+    #[test]
+    fn ev6_needs_its_active_model_and_fast_requires_the_registered_build() {
+        let os = "*.KOR.*.V039.*,*.KOR.*.V040.*";
+        let fast = "neev_kr,cvev_kr";
+        let universal = "neev_kr,cvev_kr,*_kr";
+        for head in ["CVEV", "ECOKMC"] {
+            for var in ["0000", "S5W_M"] {
+                let p = format!("{head}.KOR.{var}.V040.001.261103");
+                for models in [fast, universal] {
+                    assert!(admits(&p, "cvev_kr", "verified", os, models, None));
+                    assert!(!admits(&p, "cvev_kr", "verified", os, models, Some("neev_kr")));
+                    for bad in ["none", "ambiguous", "unreadable", "neev_kr"] {
+                        assert!(!admits(&p, bad, "unsupported", os, models, None));
+                    }
+                }
+                let other = format!("{head}.KOR.{var}.V039.001.260902");
+                assert!(!admits(&other, "cvev_kr", "compat", os, fast, None));
+                assert!(admits(&other, "cvev_kr", "compat", os, universal, None));
+                assert!(!admits(&p, "other_kr", "compat", os, "other_kr,cvev_kr", None));
+                assert_eq!(admits(&p, "other_kr", "compat", os, universal, None), head == "ECOKMC");
+            }
+        }
+    }
     #[test]
     fn descriptor_and_version() {
         let hdr = "[nemesis]\nid=danpung\nos=A,B\nmodels=x_kr\n[service.0]\nmodels=invalid";
@@ -434,6 +540,8 @@ mod tests {
                 ("ECOHMC", "neev_kr", "nx4_kr"),
                 ("AX1", "ax1_kr", "nx4_kr"),
                 ("NX4", "nx4_kr", "ax1_kr"),
+                ("CVEV", "cvev_kr", "neev_kr"),
+                ("ECOKMC", "cvev_kr", "ceev_kr"),
             ] {
                 cases.push((v040(head, var), good, "verified"));
                 cases.push((v040(head, var), bad, "unsupported"));
@@ -448,6 +556,14 @@ mod tests {
             // 목록 밖 국내 모델의 공용 머리, 그리고 V040 공식 범위 밖 CEEV는 기존 호환 규칙을 따른다.
             cases.push((v040("HYUNDAI", var), "cn7_kr", "compat"));
             cases.push((v040("CEEV", var), "ceev_kr", "compat"));
+            cases.push((v040("ECOKMC", var), "other_kr", "compat"));
+            cases.push((v040("CVEV", var), "other_kr", "unsupported"));
+            cases.push((v040("OTHER", var), "cvev_kr", "unsupported"));
+            for head in ["CVEV", "ECOKMC"] {
+                for suffix in ["V039.001.260902", "V040.001.261104", "V040.002.261103"] {
+                    cases.push((format!("{head}.KOR.{var}.{suffix}"), "cvev_kr", "compat"));
+                }
+            }
         }
         // 날짜·하위 번호가 다른 V040과 V039 기준은 바뀌지 않는다.
         cases.push(("NX4.KOR.0000.V040.001.270101".into(), "nx4_kr", "compat"));
@@ -571,6 +687,21 @@ mod tests {
         write_models("neev_kr,ax1_kr,nx4_kr,ceev_kr");
         run_pre("ok", "nx4_kr");
         assert_eq!(fs::read_to_string(&receipt).unwrap(), "v1 0 0\n");
+        // A universal descriptor still requires both generations if the entire
+        // pack tree and index have been lost. A stale active pack is no proof.
+        let dex = format!(
+            "[nemesis]\nid=danpung\nos={product}\nmodels=nx4_kr,*_kr\n[patch.5]\nengine=dex\npack=files/porter\n"
+        );
+        fs::write(&descriptor, &dex).unwrap();
+        run_pre("bad", "nx4_kr");
+        let active = pkg.join("files/porter");
+        fs::create_dir_all(&active).unwrap();
+        run_pre("bad", "nx4_kr");
+        fs::write(&descriptor, dex.replace("nx4_kr,*_kr", "nx4_kr")).unwrap();
+        run_pre("bad", "nx4_kr");
+        fs::remove_dir(&active).unwrap();
+        write_models("neev_kr,ax1_kr,nx4_kr,ceev_kr");
+        run_pre("ok", "nx4_kr");
         fs::remove_file(ram("system/lib/libopus.so")).unwrap();
         run_pre("bad", "nx4_kr");
         assert_eq!(fs::read_to_string(&receipt).unwrap(), "v1 0 24\n");

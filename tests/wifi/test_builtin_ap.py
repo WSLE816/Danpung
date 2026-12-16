@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tools.build import compile_java, jdk
+from tools.build import compile_java, ensure_wireless_host, jdk
 
 
 def android_jar():
@@ -30,11 +30,13 @@ class BuiltInApTest(unittest.TestCase):
         sdk = android_jar()
         if sdk is None:
             self.skipTest("Android SDK API 18 android.jar 필요(DANPUNG_ANDROID_JAR)")
+        ensure_wireless_host()
         with tempfile.TemporaryDirectory() as temp:
             classes = Path(temp) / "classes"
             sources = list((ROOT / "src/kr-usbwifi-existing").rglob("*.java"))
             sources.append(ROOT / "src/kr-cptheme/java/kr/danpung/cpc/StartSession.java")
             sources.extend((ROOT / "tests/wifi/builtin").rglob("*.java"))
+            sources.append(ROOT / "tests/wifi/android/ApFixture.java")
             sources.append(ROOT / "tests/wifi/android/BuiltInApTest.java")
             # 대역 소스가 android.jar의 같은 이름 클래스보다 먼저 컴파일·적재된다.
             compile_java(sources, classes, [sdk])

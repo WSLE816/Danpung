@@ -242,6 +242,10 @@ fn supervise(name: &str, signals: &mut Signals) -> io::Result<()> {
     fs::set_permissions(&control, fs::Permissions::from_mode(0o755))?;
     if name == "health" {
         clear_safemode(&control)?;
+        // Lifetime belongs to the one NEMESIS-managed native supervisor, across worker restarts.
+        if enabled(&control, name) {
+            crate::hub::start();
+        }
     }
     let boot = fs::read_to_string(path("/proc/sys/kernel/random/boot_id"))?;
     let boot = boot.trim_end();

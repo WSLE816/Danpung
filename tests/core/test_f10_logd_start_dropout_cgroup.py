@@ -83,7 +83,7 @@ def fake_logcat(args):
     def end_stream(_signal, _frame):
         if (root / "slow-term").exists():
             time.sleep(0.35)
-        (root / f"{role}.term-ns").write_text(str(time.time_ns()))
+        (root / f"{role}.term-ns").write_text(str(time.monotonic_ns()))
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, end_stream)
@@ -191,9 +191,10 @@ class LogdStartDropoutTest(unittest.TestCase):
         self.command("id", "echo 'uid=0(root)'")
         self.command("setprop", 'echo "$1=$2" >> "$F10_ROOT/setprops"\nexit 0')
         self.command("sync", "exit 0")
+        # 생산자 종료와 필터 완료를 같은 경과 시계로 잰다. RTC 변경은 시험 대상이다.
         self.command("mv", """case "$2" in
     */filter.done|*/detail.done)
-        /bin/mv "$@" && /bin/date +%s%N > "$F10_ROOT/${2##*/}.ns" ;;
+        /bin/mv "$@" && "$F10_PYTHON" -I -B -S -c 'import time; print(time.monotonic_ns())' > "$F10_ROOT/${2##*/}.ns" ;;
     *) exec /bin/mv "$@" ;;
 esac""")
         self.command("getprop", """case "$1" in
@@ -1258,6 +1259,17 @@ esac""")
                 self.setUp()
                 self.install()
                 install_counted_date()
+                # 날짜 조회가 한 번 끝나도 이전 버스트가 파이프에 남을 수 있다.
+                # 이 시험의 임시 사본에서만 입력 확인용 표식을 처리한다. 표식은
+                # 필터에 전달하지 않고 실제 50행의 시각과 순서도 유지한다.
+                script = self.manager / f"{name}.sh"
+                original = script.read_bytes()
+                loop = b'while IFS= read -r LINE || [ -n "$LINE" ]; do'
+                self.assertEqual(original.count(loop), 1)
+                ack = self.root / "burst-read"
+                script.write_bytes(original.replace(
+                    loop, loop + b'\n    if [ "$LINE" = F10_BURST_END ]; then : > "$F10_ROOT/burst-read"; continue; fi',
+                ))
                 self.set_clock("05-01 12:00:00")
                 token = "boota:s000001:900"
                 seg = self.seg
@@ -1276,8 +1288,10 @@ esac""")
                     for ms in range(200, 225):
                         proc.stdin.write(f"05-01 11:59:59.{ms:03d} 101 102 E DiPOManager: {ACTIVE}\n")
                         proc.stdin.write(f"05-01 11:59:59.{ms:03d} 101 102 I CarPlayService: {FAILED}\n")
+                    proc.stdin.write("F10_BURST_END\n")
                     proc.stdin.flush()
-                    self.wait_for(f"a:{name} 과거 버스트 평가 완료", lambda: date_calls() > calls_before_stale)
+                    self.wait_for(f"a:{name} 과거 버스트 날짜 확인", lambda: date_calls() > calls_before_stale)
+                    self.wait_for(f"a:{name} 과거 버스트 평가 완료", ack.is_file)
                     # 다음 10 ms 센티초(여전히 같은 정수 초 이내)로 롤백: 새 date 조회로 즉시 보존된다.
                     time.sleep(0.025)
                     self.set_clock("05-01 11:59:59")
@@ -1287,7 +1301,8 @@ esac""")
                     self.assertEqual(err, "")
                     saved = contents(seg / expected_file)
                     self.assertIn("05-01 11:59:59.800", saved)
-                    self.assertNotIn("05-01 11:59:59.200", saved)
+                    for ms in range(200, 225):
+                        self.assertNotIn(f"05-01 11:59:59.{ms:03d}", saved)
                     self.assertNotIn("05-01 11:59:40.100", saved)
                 finally:
                     close_filter(proc)

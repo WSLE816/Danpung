@@ -5,17 +5,58 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.Log;
 
-/** Keep the OEM night polarity on registered builds. Resolve a conflicting automatic night
- * indication only when the head unit explicitly displays day and a second input agrees. */
+/** Shared VideoSetup policy used by the AA receiver and the DiPO service.
+ * A projection callback can lag either edge of the current vehicle setting. */
 public final class DanpungProjectionNight {
     private static final String VIDEO = "com.hkmc.setup.IVideoSetupService";
     private static final String VIDEO_SERVICE = "com.hkmc.micom.videosetup";
     private static final int DAY = 16, NIGHT = 32;
-    private static volatile Reading cached;
+    static final DanpungProjectionNight AA = new DanpungProjectionNight();
+    static final DanpungProjectionNight CP = new DanpungProjectionNight();
+    private volatile Reading cached;
+    private long issued, applied, lastAt;
+    private String scope;
+    private boolean confirmedDay;
     private static long loggedAt;
     private static String lastRow;
 
     private DanpungProjectionNight() {}
+
+    // AA may receive no further events until the next tunnel. Reset on receiver
+    // lifecycle edges, not on an arbitrary timeout between sensor callbacks.
+    static void resetAa() {
+        synchronized (AA) {
+            AA.applied = ++AA.issued;
+            AA.confirmedDay = false;
+            AA.scope = null;
+        }
+    }
+
+    static String scope(int side) {
+        if ("1".equals(SystemProperties.get("sys.danpung.accstop",""))) return null;
+        String cycle = SystemProperties.get("sys.danpung.accgen","");
+        if (side == 1) return cycle;
+        // Only the session number is stable across layout rechecks. Diagnostics
+        // may be off, so a long break in the periodic CP reads also ends history.
+        String row = SystemProperties.get("sys.danpung.cpsess","");
+        int end = row.indexOf(';',3);
+        return cycle + "/" + (row.startsWith("v1;") && end > 3 ? row.substring(3,end) : "");
+    }
+
+    synchronized long begin() { return ++issued; }
+
+    synchronized int accept(long order, long now, String key, int raw, int dim, int illum, int why) {
+        if (order > applied) {
+            applied = order;
+            if (key == null || !key.equals(scope) || now < lastAt || (this == CP && now - lastAt > 60000L))
+                confirmedDay = false;
+            scope = key;
+            lastAt = now;
+            // A synthetic daylight fallback is never a real day sample.
+            if (key != null && why < 3 && dim == 0 && raw == 0 && illum == 1) confirmedDay = true;
+        }
+        return confirmedDay && key != null && key.equals(scope) && (why == 1 || why == 2) ? 0 : why;
+    }
 
     // Match the exact domestic builds admitted by DCore. A direct product can
     // retain its passive display policy when model properties are absent. Shared
@@ -31,6 +72,7 @@ public final class DanpungProjectionNight {
         if ("ax1_kr".equals(dir)) return 2;
         if ("nx4_kr".equals(dir)) return 3;
         if ("ceev_kr".equals(dir)) return 4;
+        if ("cvev_kr".equals(dir)) return 5;
         return -1;
     }
 
@@ -62,6 +104,7 @@ public final class DanpungProjectionNight {
             if ("NEEV".equals(product)) return active == 0 || active == 1;
             if ("NX4".equals(product)) return active == 0 || active == 3;
             if ("CEEV".equals(product)) return v039 && (active == 0 || active == 4);
+            if ("CVEV".equals(product) || "ECOKMC".equals(product)) return !v039 && active == 5;
             if ("ECOHMC".equals(product)) return active == 1;
             return "ECOHMCSE".equals(product) && v039 && active == 4;
         } catch (Throwable unavailable) { return false; }
@@ -103,12 +146,32 @@ public final class DanpungProjectionNight {
 
     public static int vehicleNight() {
         if (!enabled()) return -1;
-        Object video = service(VIDEO_SERVICE, VIDEO);
+        Object video = liveVideo();
         int dim = read(video,VIDEO,"getDim",3);
+        return mapVideo(dim, illumination(video,dim));
+    }
+
+    // MICOM can signal readiness before VideoSetup finishes initialising.
+    // Explicitly unavailable is a veto, not seeing the property is inconclusive.
+    private static Object liveVideo() {
+        try {
+            if ("1".equals(SystemProperties.get("sys.danpung.accstop",""))) return null;
+            String ready = SystemProperties.get("sys.micom_ready","");
+            if ("false".equals(ready) || "0".equals(ready)) return null;
+            return service(VIDEO_SERVICE, VIDEO);
+        } catch (Throwable unavailable) { return null; }
+    }
+
+    private static int illumination(Object video,int dim) {
+        return dim == 0 || dim == 3 ? read(video,VIDEO,"getIlluminateStatus",1) : -1;
+    }
+
+    // VideoSetup reports true for day. Mode 3 adjusts brightness manually
+    // but still follows vehicle illumination for the map palette.
+    static int mapVideo(int dim,int light) {
         if (dim == 1 || dim == 2) return dim - 1;
-        if (dim != 0 && dim != 3) return -1;
-        int light = read(video,VIDEO,"getIlluminateStatus",1);
-        return light < 0 ? -1 : 1 - light;
+        if ((dim == 0 || dim == 3) && (light == 0 || light == 1)) return 1 - light;
+        return -1;
     }
 
     /** 0 keeps OEM. 1 uses the confirmed day UI + bright sensor, 2 the vehicle's
@@ -126,13 +189,16 @@ public final class DanpungProjectionNight {
 
     private static final class Reading {
         final long at;
+        final int raw;
+        final String key;
         final int ui, dim, illum, theme, clock, newSensor, sensor;
-        Reading(long now,int display) {
+        Reading(long now,int display,int input,String session,Object video,int mode,int light) {
             at = now;
+            raw = input;
+            key = session;
             ui = display;
-            Object video = service(VIDEO_SERVICE, VIDEO);
-            dim = read(video,VIDEO,"getDim",3);
-            illum = read(video,VIDEO,"getIlluminateStatus",1);
+            dim = mode;
+            illum = light;
             newSensor = read(video,VIDEO,"isNewLightSensorOn",1);
             String scheduler = "com.hkmc.theme.IThemeScheduleService";
             theme = read(service("com.hkmc.theme",scheduler),scheduler,"getMode",3);
@@ -193,21 +259,35 @@ public final class DanpungProjectionNight {
     }
 
     private static int resolve(int side,int raw,int selection) {
-        if ((raw != 0 && raw != 1 && !(raw == -1 && selection >= 0)) || !enabled()) return raw;
+        if (raw < -1 || raw > 1 || !enabled()) return raw;
         int selected = selection < 0 ? -1 : selection & 1;
         try {
+            DanpungProjectionNight state = side == 1 ? AA : CP;
+            long order = state.begin();
+            String key = scope(side);
             long now = SystemClock.elapsedRealtime();
+            if (key == null) return selected >= 0 ? selected : raw;
+            Object video = liveVideo();
+            int dim = read(video,VIDEO,"getDim",3);
+            int light = illumination(video,dim);
+            int vehicle = mapVideo(dim,light);
+            int source = vehicle >= 0 ? vehicle : raw;
             int ui = uiMode();
-            Reading r = cached;
-            // CP's multiple producers share a short read snapshot. A new AA sensor event
-            // always samples again. No binder calls are made under the diagnostic lock.
-            if (side == 1 || r == null || r.ui != ui || now < r.at || now - r.at >= 500L) {
-                r = new Reading(now,ui);
-                cached = r;
+            Reading r = state.cached;
+            // Only the auxiliary startup inputs may be cached. A dim/illumination
+            // transition need not coincide with a UI or projection callback change.
+            if (side == 1 || r == null || r.ui != ui || r.raw != raw || r.dim != dim || r.illum != light
+                    || !key.equals(r.key) || now < r.at || now - r.at >= 500L) {
+                r = new Reading(now,ui,raw,key,video,dim,light);
             }
+            if (!key.equals(scope(side))) return selected >= 0 ? selected : raw;
             int why = selection >= 2 ? 4 : selected >= 0 ? 3
-                    : reason(raw,r.dim,r.illum,r.ui,r.theme,r.clock,r.newSensor,r.sensor);
-            int out = selected >= 0 ? selected : why == 0 ? raw : 0;
+                    : reason(source,r.dim,r.illum,r.ui,r.theme,r.clock,r.newSensor,r.sensor);
+            synchronized (state) {
+                if (side == 2 && order > state.applied) state.cached = r;
+                why = state.accept(order,now,key,source,r.dim,r.illum,why);
+            }
+            int out = selected >= 0 ? selected : why == 0 ? source : 0;
             String row = "projlight v=1 side=" + side + " dim=" + r.dim + " illum=" + r.illum
                     + " ui=" + r.ui + " theme=" + r.theme + " clock=" + r.clock + " new=" + r.newSensor
                     + " sensor=" + r.sensor + " raw=" + raw + " out=" + out + " why=" + why;

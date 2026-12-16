@@ -361,7 +361,9 @@ class RootsAndPolicyTest(unittest.TestCase):
             self.assertEqual("libDLanes.so" in dv.JNI_DSOS_BY_APP[app], lanes)
             self.assertEqual("Lkr/danpung/dnative/DLanesBridge;" in roots, lanes)
             self.assertEqual("Lkr/danpung/dnative/DLanesCodec;" in roots, lanes)
-        self.assertEqual(dc.JNI_ROOTS["Iap2ServerApp"], ("Lkr/danpung/dnative/DIap2Bridge;",))
+            self.assertEqual(dc.WIRELESS in roots, app != "HKMC_Navi_ExSL")
+            self.assertEqual("libDWireless.so" in dv.JNI_DSOS_BY_APP[app], dc.WIRELESS in roots)
+        self.assertEqual(dc.JNI_ROOTS["Iap2ServerApp"], ("Lkr/danpung/dnative/DIap2Bridge;", dc.WIRELESS))
         self.assertIn("Lkr/danpung/dnative/DAaBridge;", dc.JNI_ROOTS["HKMC_GPM"])
         self.assertIn("Lkr/danpung/dnative/DCarPlayBridge;", dc.JNI_ROOTS["HKMC_DiPO"])
         self.assertIn("Lkr/danpung/dnative/DIap2Bridge;", dc.JNI_ROOTS["Iap2ServerApp"])
@@ -420,14 +422,14 @@ class RootsAndPolicyTest(unittest.TestCase):
 
     def test_iap2_prunes_unused_lane_codec_but_fails_on_any_new_dependency(self):
         codec = "Lkr/danpung/dnative/DLanesCodec;"
-        jni = _cls("Lkr/danpung/dnative/DIap2Bridge;")
-        dex = _build_synthetic_dex([_cls(BASE), jni, _cls(codec)])
+        jni = [_cls(d) for d in dc.JNI_ROOTS["Iap2ServerApp"]]
+        dex = _build_synthetic_dex([_cls(BASE), *jni, _cls(codec)])
         plan = _plan(dex, app="Iap2ServerApp")
         self.assertEqual(plan.pruned, {codec})
-        dc.verify_closure_soundness(_build_synthetic_dex([_cls(BASE), jni]), dex, plan)
+        dc.verify_closure_soundness(_build_synthetic_dex([_cls(BASE), *jni]), dex, plan)
         for referenced in (
-            _build_synthetic_dex([_entry(lambda c: [0x001C, c.type_idx(codec), RET]), jni, _cls(codec)]),
-            _string_dex(lambda idx: [_entry([0x001A, idx["kr.danpung.dnative.DLanesCodec"], RET]), jni,
+            _build_synthetic_dex([_entry(lambda c: [0x001C, c.type_idx(codec), RET]), *jni, _cls(codec)]),
+            _string_dex(lambda idx: [_entry([0x001A, idx["kr.danpung.dnative.DLanesCodec"], RET]), *jni,
                                       _cls(codec)], ["kr.danpung.dnative.DLanesCodec"]),
         ):
             plan = _plan(referenced, app="Iap2ServerApp")
@@ -719,7 +721,7 @@ class DecouplingContractTest(unittest.TestCase):
         for name in ("attachDevices", "detachDevices"):
             self.assertIn(f'ppDevices("{name}",owner)', raw)
         hooks = json.loads((ROOT / "src/kr-usbwifi-existing/hooks.json").read_text(encoding="utf-8"))["hooks"]
-        self.assertEqual(len(hooks), 70)
+        self.assertEqual(len(hooks), 68)
 
     def test_soft_edges_name_their_targets_by_literal(self):
         sources = {"Lkr/danpung/DanpungAaLink;": ROOT / "src/kr-lanes/DanpungAaLink.java",
@@ -748,7 +750,7 @@ class DecouplingContractTest(unittest.TestCase):
             inputs = [p for p in lanes.glob("*.java") if p.stem not in omitted]
             inputs.append(ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java")
             inputs += [wifi / (name + ".java") for name in
-                       ("ApLease", "ExistingApClient", "DanpungExistingAp", "IapNativeHealth", "SwitchCore")]
+                       ("WirelessPolicy", "ApLease", "ExistingApClient", "DanpungExistingAp", "IapNativeHealth", "SwitchCore")]
             inputs += [stubs / name for name in
                        ("os/Process.java", "os/SystemClock.java", "os/SystemProperties.java", "util/Log.java")]
             activity = work / "ActivityThread.java"
@@ -1037,7 +1039,7 @@ class MissingClassRuntimeTest(unittest.TestCase):
             inputs = [p for p in lanes.glob("*.java") if p.stem not in omitted]
             inputs.append(ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java")
             inputs += [wifi / (name + ".java") for name in
-                       ("ApLease", "ExistingApClient", "DanpungExistingAp", "IapNativeHealth")]
+                       ("WirelessPolicy", "ApLease", "ExistingApClient", "DanpungExistingAp", "IapNativeHealth")]
             inputs += [stubs / name for name in
                        ("os/Process.java", "os/SystemClock.java", "os/SystemProperties.java", "util/Log.java")]
             compile_java([*inputs, activity, probe], classes, [android])
@@ -1180,6 +1182,73 @@ class Iap2DiagnosticFlagTest(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("DANPUNG_CHAIN_OUT"), "DANPUNG_CHAIN_OUT(rebuild --out) not set")
 class ChainOutputTest(unittest.TestCase):
     """리빌드 산출물: 최종 DEX마다 영수증의 폐포 계획이 바이트 수준 건전성을 다시 만족한다."""
+
+    def test_ap_fixture_is_absent_from_managed_dex(self):
+        out = Path(os.environ["DANPUNG_CHAIN_OUT"])
+        pkg = "Lkr/danpung/usbexisting/"
+        owner = pkg + "DanpungExistingAp"
+        client = pkg + "ExistingApClient"
+        switch = pkg + "DanpungPendingSwitch"
+        # Exact former test signatures only. Leave the production listener and
+        # the firmware-specific AP reflection paths under their own contracts.
+        removed = {
+            (owner + ";", "useStockHooksForTest", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Class;)V"),
+            (owner + ";", "resetForTest", "()V"),
+            (owner + "$PendingWake;", "reset", "()V"),
+            (owner + "$GpmWake;", "reset", "()V"),
+            (client + ";", "installForTest", f"({client}$Runtime;I{client}$Listener;)V"),
+            (switch + ";", "useProbe", f"({switch}$Probe;)V"),
+            (switch + ";", "useRuntime", f"({switch}$Runtime;)V"),
+            (switch + ";", "resetDevices", "()V"),
+        }
+        removed_fields = {(owner + ";", name, "Ljava/util/List;")
+                          for name in ("testLogSink", "testApLogSink")}
+        for app in ("PhoneProjection", "HKMC_GPM", "HKMC_DiPO", "Iap2ServerApp"):
+            paths = [out / "usbwifi-existing" / app / (app + ".dex")]
+            if (out / "neev040-port").is_dir():
+                paths.append(out / "neev040-port/dex" / (app + ".dex"))
+            for path in paths:
+                with self.subTest(image=path.relative_to(out)):
+                    image = dv.DexImage(path.read_bytes(), verify_header=True)
+                    self.assertFalse(removed.intersection(image.method_ids))
+                    self.assertFalse(removed_fields.intersection(image.field_ids))
+                    self.assertNotIn(pkg + "ApFixture;", image.types)
+                    self.assertNotIn(pkg + "SwitchFixture;", image.types)
+                    self.assertIn(("start", "(I)V"), image.classes[client + ";"].methods)
+                    self.assertIn(("stop", "()V"), image.classes[client + ";"].methods)
+                    self.assertIn(("detached", "()V"), image.classes[owner + "$PendingWake;"].methods)
+
+    def test_hud_host_controls_absent_and_outputs_present(self):
+        import rebuild
+        out = Path(os.environ["DANPUNG_CHAIN_OUT"])
+        pkg = "Lkr/danpung/"
+        std, bar = (pkg + name + ";" for name in ("DanpungStandard", "DanpungTrapBar"))
+        retired = {
+            std: {"speedForTest", "noThreadForTest", "sourceForTest", "hudClockForTest"},
+            bar: {"clockForTest", "noThreadForTest", "broadcastsForTest", "sentForTest",
+                  "clusterForTest", "beforeSendForTest", "renewalForTest"},
+            pkg + "DanpungLane;": {"gateFailForTest", "testFault"},
+            pkg + "DanpungJunction;": {"failForTest"},
+        }
+        removed = {(bar, "resetForTest", "()V"), (bar, "senderStep", "(J)[I"),
+                   (std, "hudResetForTest", "()V")}
+        roots = {"HKMC_GPM": ("hudTurnAa", "([B)V"),
+                 "HKMC_DiPO": ("hudTurnCp", "([B)V"),
+                 "HKMC_Navi_ExSL": ("hudTrapStock", "(Ljava/lang/Object;)V")}
+        for app, entry in roots.items():
+            paths = [rebuild._final_dex_map(out)[app]]
+            if (out / "neev040-port").is_dir():
+                paths.append(out / "neev040-port/dex" / (app + ".dex"))
+            for path in paths:
+                with self.subTest(image=path.relative_to(out)):
+                    image = dv.DexImage(path.read_bytes(), verify_header=True)
+                    self.assertFalse([(cls, field) for cls, field, _ in image.field_ids
+                                      if cls in retired and field in retired[cls]])
+                    self.assertFalse(removed.intersection(image.method_ids))
+                    self.assertNotIn(pkg + "HostHudTest;", image.types)
+                    self.assertIn(entry, image.classes[std].methods)
+                    self.assertIn(("onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V"),
+                                  image.classes[bar].methods)
 
     def test_no_parallel_aa_turn_writer(self):
         import dex_stages as ds

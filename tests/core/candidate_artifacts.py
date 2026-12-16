@@ -4,7 +4,9 @@ from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
+import json
 import os
+from pathlib import Path
 import sys
 from unittest.mock import patch
 import zipfile
@@ -36,6 +38,48 @@ def artifact_session(*, profile_jobs=1):
 def profile_jobs():
     session = _active.get()
     return session.profile_jobs if session is not None else 1
+
+
+def native_outputs(archive, inner, app):
+    """Read the packaged ARM program's bytes, bound to this USB and Java replay."""
+    from tools import package_format as fmt
+    from tools.cp_history_check import native_chain_tier
+
+    def member(name):
+        return inner.read(name) if isinstance(inner, zipfile.ZipFile) else inner[name]
+
+    def digest(data):
+        return sha256(data).hexdigest()
+
+    receipt = Path(os.environ["DANPUNG_CP_CHAIN_RECEIPT"])
+    chain = json.loads(receipt.read_bytes())
+    stages = chain["stages"]
+    package = stages["package"]
+    parity = package["dex_comparison"]
+    with zipfile.ZipFile(archive) as outer:
+        build = json.loads(outer.read("BUILD_RECEIPT.json"))
+    if (not fmt.native_receipt(build) or native_chain_tier(chain) != build["build_tier"]
+            or app not in fmt.PORTER_APPS or set(package["install_zips"]) != {"native"}
+            or digest(Path(archive).read_bytes()) != package["install_zips"]["native"]["sha256"]
+            or digest(member(fmt.DEX_NATIVE_TOOL)) != parity["arm_sha256"]
+            or digest(member(fmt.DEX_NATIVE_INDEX)) != parity["index_sha256"]
+            or parity["java_matches"] != 56 or set(parity["profiles"]) != set(fmt.OFFICIAL_PROFILES)):
+        raise AssertionError("Native ZIP과 ARM 비교 영수증 불일치")
+    for model, profile in fmt.OFFICIAL_PROFILES.items():
+        generation = "V040" if model.endswith("040") else "V039"
+        rules = f"files/dex-native/{generation}/{app}.dnp"
+        result = parity["profiles"][model][app]
+        java = stages["porter-fp"]["verify_" + model]["apps"][app]
+        root = Path(__file__).resolve().parents[2]
+        stock = json.loads((root / "profiles" / profile / "profile.json").read_bytes())["stock"]
+        data = (receipt.parent / "package/dex-compare" / ("restored-" + model) / (app + ".dex")).read_bytes()
+        if (result["stock_sha256"] != stock[f"app/{app}.odex"]["sha256"]
+                or result["rule_sha256"] != digest(member(rules))
+                or result["rule_sha256"] != build["members"][rules]
+                or result["bytes"] != len(data) or digest(data) != result["dex_sha256"]
+                or result["dex_sha256"] != java["rebuilt_dex_sha256"]):
+            raise AssertionError(f"{model}/{app}: ARM 복원본과 순정·규칙·Java 지문 불일치")
+        yield model, data
 
 
 def restore_delta(stock, delta):
@@ -80,7 +124,8 @@ def translate_rail(data, app, jar, roots=None):
 
     if roots is None:
         roots = ("kr/danpung/DanpungAaClimateClient",) + (
-            ("kr/danpung/cpc/", "kr/danpung/dnative/DCarPlayBridge") if app == "HKMC_DiPO"
+            ("kr/danpung/cpc/", "kr/danpung/dnative/DCarPlayBridge", "kr/danpung/usbexisting/WirelessPolicy")
+            if app == "HKMC_DiPO"
             else ("kr/danpung/dnative/DAaBridge", "kr/danpung/DanpungNav"))
 
     cache = _active.get()

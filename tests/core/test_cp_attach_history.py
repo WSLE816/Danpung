@@ -47,21 +47,24 @@ class FieldAttachHistory(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(content, encoding="utf-8")
                     stub_files.append(path)
-                # 공개 서명을 컴파일할 때만 제품 소스를 쓴다. 실행할 두 클래스는 복원 JAR이 제공한다.
+                # 공개 서명을 컴파일할 때만 제품 소스를 쓴다. 실행할 테마와 무선 정책 클래스는 복원 JAR이 제공한다.
                 product = [base.CPTHEME_JAVA / n for n in ("DanpungTheme.java", "CpLayoutDiag.java", "StartSession.java")]
-                build.compile_java([*product, *stub_files], api, [sdk])
+                build.compile_java([*product, base.WIRELESS_JAVA, *stub_files], api, [sdk])
                 build.compile_java([Path(__file__).with_name("BootstrapModeReplay.java")], fixtures, [api, sdk])
                 for cls in (api / "kr/danpung/cpc").glob("*.class"):
                     if cls.name.startswith(("DanpungTheme", "StartSession")):
                         cls.unlink()
+                (api / "kr/danpung/usbexisting/WirelessPolicy.class").unlink()
                 runtime = [fixtures, None, api, sdk]
-                prefixes = ("kr/danpung/cpc/DanpungTheme", "kr/danpung/cpc/StartSession")
+                prefixes = ("kr/danpung/cpc/DanpungTheme", "kr/danpung/cpc/StartSession",
+                            "kr/danpung/usbexisting/WirelessPolicy")
                 main, args = "kr.danpung.cpc.BootstrapModeReplay", []
             else:
                 helpers = list((repo / "src/kr-usbwifi-existing").rglob("*.java"))
                 build.compile_java(helpers, api, [sdk])
                 stubs = list((repo / "tests/wifi/builtin").rglob("*.java"))
-                build.compile_java([*stubs, repo / "tests/wifi/android/BuiltInApTest.java"], fixtures, [api, sdk])
+                build.compile_java([*stubs, repo / "tests/wifi/android/ApFixture.java",
+                                    repo / "tests/wifi/android/BuiltInApTest.java"], fixtures, [api, sdk])
                 runtime = [fixtures, None, sdk]
                 prefixes = ("kr/danpung/usbexisting/", "kr/danpung/cpc/StartSession")
                 main, args = "kr.danpung.usbexisting.BuiltInApTest", [case]
@@ -177,6 +180,7 @@ class AttachHistory(unittest.TestCase):
             p.parent.mkdir(parents=True,exist_ok=True)
             p.write_text(text,encoding="utf-8")
             sources.append(p)
+        sources.append(base.WIRELESS_JAVA)
         sources.extend(base.CPTHEME_JAVA/n for n in ("StartSession.java","DanpungTheme.java","CpLayoutDiag.java"))
         lanes=Path(__file__).resolve().parents[2]/"src/kr-lanes"
         sources.extend([lanes/"DIap2Bridge.java",lanes/"DanpungThemeGate.java"])
@@ -259,7 +263,7 @@ class OwnerAttachHistory(unittest.TestCase):
             "default boolean Iap2SvcTelephonyStartCallState(){return false;}\n"
             "default boolean Iap2SvcTelephonyStartUpdates(){return false;}")
         files["com/ev6/cpwl/OwnerRegressionSuite.java"]=owner.TEST_MAIN_JAVA
-        sources=[owner.OWNER_SRC,owner.DELETE_SRC,Path(__file__).with_name("OwnerAttachHistory.java")]
+        sources=[owner.ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java", owner.OWNER_SRC,owner.DELETE_SRC,Path(__file__).with_name("OwnerAttachHistory.java")]
         for rel,text in files.items():
             p=cls.root/rel;p.parent.mkdir(parents=True,exist_ok=True)
             p.write_text(text,encoding="utf-8");sources.append(p)

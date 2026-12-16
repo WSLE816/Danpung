@@ -12,7 +12,7 @@ import sys
 import tempfile
 import unittest
 
-from tests.core.candidate_artifacts import restore_delta, verified_image
+from tests.core.candidate_artifacts import native_outputs, restore_delta, verified_image
 from tools.package_format import read_fast_delta
 from tests.core.carplay_host_fixture import compile_host
 from tools.private_vault import find_private_vault
@@ -36,6 +36,29 @@ def _c_compiler():
     return []
 
 
+def exec_outputs(archive, inner, app, *, require_supplied=False):
+    """Replay each exec variant against its own restored DEX inputs."""
+    names = set(inner.namelist())
+    if "bin/lp-dex-porter" in names:
+        yield from native_outputs(archive, inner, app)
+        return
+    patches = sorted(n for n in names if n.startswith(f"patches/{app}.") and n.endswith(".lpd"))
+    if not patches:
+        raise AssertionError(f"Candidate archive lacks {app} LPD or Native DEX")
+    count = 0
+    for name in patches:
+        delta = read_fast_delta(inner, name)
+        stock = _find_matching_stock_odex(app, delta[8:24])
+        if stock is not None:
+            yield name, restore_delta(stock, delta)
+            count += 1
+    if not count:
+        message = f"INCOMPLETE Fast ZIP {app}.lpd 복원용 순정 {app}.odex 필요"
+        if require_supplied or os.environ.get("DANPUNG_CP_REQUIRE_ALL_STOCK") == "1":
+            raise AssertionError(message)
+        raise unittest.SkipTest(message)
+
+
 def v039_delta(names, app):
     """V039 OEM 메서드에 걸린 훅을 그 펌웨어용 팩에서 읽는다."""
     modern = f"files/porter-v039/delta/{app}.delta"
@@ -53,6 +76,7 @@ def _stock_odex_paths(app_name):
         yield Path(stock_env).parent.parent / "261103/system/app" / name
     vault = find_private_vault(test=True)
     if vault is not None:
+        yield vault / "stock/kia/cvev/kor/261103/system/app" / name
         private_stock = vault / "stock/hyundai"
         for model in ("neev", "ax1", "nx4"):
             yield private_stock / model / "kor/261103/system/app" / name
@@ -422,6 +446,8 @@ def check_hud_detail_filter(case):
 class CpLifecycleHistory(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from tools.build import ensure_wireless_host
+        ensure_wireless_host()
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         # Driver javac calls use only the already compiled runtime classes. Keeping
@@ -440,7 +466,7 @@ class CpLifecycleHistory(unittest.TestCase):
             default boolean Iap2SvcTelephonyStartUpdates(){return false;}""")
         key = "com/daudio/app/dipo/telechips/CarPlayService.java"
         stubs[key] = screen_service(stubs[key])
-        paths = [owner.OWNER_SRC, owner.DELETE_SRC, HERE / "CpLifecycleHistory.java", HERE / "CpScreenRecovery.java"]
+        paths = [owner.ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java", owner.OWNER_SRC, owner.DELETE_SRC, HERE / "CpLifecycleHistory.java", HERE / "CpScreenRecovery.java"]
         for name, body in stubs.items():
             path = source_dir / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -532,18 +558,8 @@ class CpLifecycleHistory(unittest.TestCase):
                     )
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            dex_bytes = restore_delta(stock_odex, lpd_bytes)
-                            _verify_decode_failure_hook_in_dex(self, dex_bytes)
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        _verify_decode_failure_hook_in_dex(self, dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -606,18 +622,8 @@ class CpLifecycleHistory(unittest.TestCase):
                     )
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            dex_bytes = restore_delta(stock_odex, lpd_bytes)
-                            _verify_cold_boot_first_frame_in_dex(self, dex_bytes)
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        _verify_cold_boot_first_frame_in_dex(self, dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -673,17 +679,8 @@ class CpLifecycleHistory(unittest.TestCase):
                     self.assertIsNotNone(_smali_method_block(ac_cls, "onScreenInterrupted()V"))
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names, "Candidate archive lacks HKMC_DiPO delta or LPD")
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            verify_dex(restore_delta(stock_odex, lpd_bytes))
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_dex(dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -717,9 +714,11 @@ class CpLifecycleHistory(unittest.TestCase):
             android_jar = next((Path(p).resolve() for p in jar_candidates if p and Path(p).is_file()), None)
             src_dir = ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting"
             sources = [
+                src_dir / "WirelessPolicy.java",
                 src_dir / "ApLease.java",
                 src_dir / "DanpungExistingAp.java",
                 src_dir / "ExistingApClient.java",
+                ROOT / "tests/wifi/android/ApFixture.java",
                 src_dir / "IapNativeHealth.java",
                 ROOT / "docs/technical/examples/connection/Message.java",
                 ROOT / "tests/wifi/android/ExistingApReadyRaceTest.java",
@@ -729,7 +728,6 @@ class CpLifecycleHistory(unittest.TestCase):
                 sources.extend([
                     src_dir / "DanpungPendingSwitch.java",
                     src_dir / "HolderTable.java",
-                    src_dir / "SppPreconditionModel.java",
                     src_dir / "SwitchCore.java",
                 ])
                 cp = ["-cp", str(android_jar)]
@@ -799,21 +797,9 @@ class CpLifecycleHistory(unittest.TestCase):
                             )
                     verified_candidate = True
                 else:
-                    reconstructed = 0
                     for app_name in ("PhoneProjection", "Iap2ServerApp", "HKMC_DiPO"):
-                        lpd_names = sorted(
-                            n for n in names if n.startswith(f"patches/{app_name}.") and n.endswith(".lpd")
-                        )
-                        self.assertTrue(lpd_names, f"Candidate archive lacks {app_name} LPD")
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex(app_name, lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                dex_bytes = restore_delta(stock_odex, lpd_bytes)
-                                _verify_existing_ap_race_in_dex(self, dex_bytes, app_name)
-                                reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP DanpungExistingAp 복원용 순정 ODEX 필요")
+                        for _, dex_bytes in exec_outputs(archive, inner, app_name):
+                            _verify_existing_ap_race_in_dex(self, dex_bytes, app_name)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -848,9 +834,11 @@ class CpLifecycleHistory(unittest.TestCase):
             android_jar = next((Path(p).resolve() for p in jar_candidates if p and Path(p).is_file()), None)
             src_dir = ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting"
             sources = [
+                src_dir / "WirelessPolicy.java",
                 src_dir / "ApLease.java",
                 src_dir / "DanpungExistingAp.java",
                 src_dir / "ExistingApClient.java",
+                ROOT / "tests/wifi/android/ApFixture.java",
                 src_dir / "IapNativeHealth.java",
                 ROOT / "docs/technical/examples/connection/Message.java",
                 ROOT / "tests/wifi/android/ExistingApReadyRaceTest.java",
@@ -860,7 +848,6 @@ class CpLifecycleHistory(unittest.TestCase):
                 sources.extend([
                     src_dir / "DanpungPendingSwitch.java",
                     src_dir / "HolderTable.java",
-                    src_dir / "SppPreconditionModel.java",
                     src_dir / "SwitchCore.java",
                 ])
                 cp = ["-cp", str(android_jar)]
@@ -926,19 +913,9 @@ class CpLifecycleHistory(unittest.TestCase):
                         self.assertIn("snapshotBinding(", ap_cls, f"{app_name}: missing snapshotBinding")
                     verified_candidate = True
                 else:
-                    reconstructed = 0
                     for app_name in ("PhoneProjection", "Iap2ServerApp", "HKMC_DiPO"):
-                        lpd_names = sorted(
-                            n for n in names if n.startswith(f"patches/{app_name}.") and n.endswith(".lpd")
-                        )
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex(app_name, lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_swap_dex(restore_delta(stock_odex, lpd_bytes), app_name)
-                                reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP DanpungExistingAp 복원용 순정 ODEX 필요")
+                        for _, dex_bytes in exec_outputs(archive, inner, app_name):
+                            verify_swap_dex(dex_bytes, app_name)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -1117,17 +1094,8 @@ public final class U1CallStateTest {
                     self.assertNotIn("0x7fffffff", block)
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names)
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            verify_u1_dex(restore_delta(stock_odex, lpd_bytes))
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_u1_dex(dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -1239,6 +1207,7 @@ public final class U2MediaSkipTest {
                     jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", "-cp", str(self.out),
                     "-d", str(work),
                     str(sp),
+                    str(ROOT / "tests/lanes/stubs/android/os/FileObserver.java"),
                     str(ROOT / "src/kr-lanes/DanpungLog.java"),
                     str(ROOT / "src/kr-lanes/DanpungMediaPopup.java"),
                     str(src),
@@ -1278,17 +1247,8 @@ public final class U2MediaSkipTest {
                     self.assertIn("lastNonEmptyTitle:Ljava/lang/String;", mp_cls)
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names)
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            verify_u2_dex(restore_delta(stock_odex, lpd_bytes))
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_u2_dex(dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -1458,17 +1418,8 @@ public final class CallCrossIsolationTest {
                     self.assertIsNotNone(_smali_method_block(owner_cls, "resetCallStateCache()V"))
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names)
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            verify_dex(restore_delta(stock_odex, lpd_bytes))
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_dex(dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -1559,6 +1510,7 @@ public final class P21MediaPopupGuardTest {
                     jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", "-cp", str(self.out),
                     "-d", str(work),
                     str(sp),
+                    str(ROOT / "tests/lanes/stubs/android/os/FileObserver.java"),
                     str(ROOT / "src/kr-lanes/DanpungLog.java"),
                     str(ROOT / "src/kr-lanes/DanpungMediaPopup.java"),
                     str(src),
@@ -1597,17 +1549,8 @@ public final class P21MediaPopupGuardTest {
                     self.assertIn("deferredKeyTitle:Ljava/lang/String;", mp_cls)
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names)
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            verify_dex(restore_delta(stock_odex, lpd_bytes))
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_dex(dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -1666,17 +1609,8 @@ public final class P21MediaPopupGuardTest {
                     self.assertGreaterEqual(run_m.count("DanpungProjectionOwner$AutoCarPlay;->ownerGeneration()J"), 2)
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_DiPO.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names)
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("HKMC_DiPO", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            verify_dex(restore_delta(stock_odex, lpd_bytes))
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP HKMC_DiPO.lpd 복원용 순정 HKMC_DiPO.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
+                        verify_dex(dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -1708,9 +1642,11 @@ public final class P21MediaPopupGuardTest {
             android_jar = next((Path(p).resolve() for p in jar_candidates if p and Path(p).is_file()), None)
             src_dir = ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting"
             sources = [
+                src_dir / "WirelessPolicy.java",
                 src_dir / "ApLease.java",
                 src_dir / "DanpungExistingAp.java",
                 src_dir / "ExistingApClient.java",
+                ROOT / "tests/wifi/android/ApFixture.java",
                 src_dir / "IapNativeHealth.java",
                 ROOT / "docs/technical/examples/connection/Message.java",
                 ROOT / "tests/wifi/android/ExistingApReadyRaceTest.java",
@@ -1720,7 +1656,6 @@ public final class P21MediaPopupGuardTest {
                 sources.extend([
                     src_dir / "DanpungPendingSwitch.java",
                     src_dir / "HolderTable.java",
-                    src_dir / "SppPreconditionModel.java",
                     src_dir / "SwitchCore.java",
                 ])
                 cp = ["-cp", str(android_jar)]
@@ -1781,17 +1716,8 @@ public final class P21MediaPopupGuardTest {
                     self.assertIsNotNone(_smali_method_block(ap_cls, "tryOfferIap12(Ljava/lang/Object;)Z"))
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/Iap2ServerApp.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names)
-                    reconstructed = 0
-                    for lpd_name in lpd_names:
-                        lpd_bytes = read_fast_delta(inner, lpd_name)
-                        stock_odex = _find_matching_stock_odex("Iap2ServerApp", lpd_bytes[8:24])
-                        if stock_odex is not None:
-                            verify_dex(restore_delta(stock_odex, lpd_bytes))
-                            reconstructed += 1
-                    if reconstructed == 0:
-                        self.skipTest("INCOMPLETE Fast ZIP Iap2ServerApp.lpd 복원용 순정 Iap2ServerApp.odex 필요")
+                    for _, dex_bytes in exec_outputs(archive, inner, "Iap2ServerApp"):
+                        verify_dex(dex_bytes)
                     verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -1906,8 +1832,8 @@ public final class LiveAaEmptySlotCpSwitchTest {
 
     static Env field1Env() {
         Env env = new Env();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         env.holdersMask = 2;
         env.gpmStatus = 6;
         env.gpmMode = 2;
@@ -2032,8 +1958,8 @@ public final class LiveAaEmptySlotCpSwitchTest {
 
             System.out.println("cp15_live_aa_empty_slot_wireless_cp_switch=ok");
         } finally {
-            DanpungPendingSwitch.useRuntime(null);
-            DanpungPendingSwitch.useProbe(null);
+            SwitchFixture.useRuntime(null);
+            SwitchFixture.useProbe(null);
         }
     }
 }
@@ -2049,6 +1975,7 @@ public final class LiveAaEmptySlotCpSwitchTest {
             sources = [
                 *sorted((ROOT / "src/kr-usbwifi-existing").rglob("*.java")),
                 ROOT / "docs/technical/examples/connection/Message.java",
+                ROOT / "tests/wifi/android/SwitchFixture.java",
                 drv,
             ]
             subprocess.run(
@@ -2067,7 +1994,36 @@ public final class LiveAaEmptySlotCpSwitchTest {
             if proc.returncode != 0 or "cp15_live_aa_empty_slot_wireless_cp_switch=ok" not in proc.stdout:
                 failures.append("java: " + (proc.stderr.strip() or proc.stdout.strip() or f"rc={proc.returncode}"))
 
-        # Evaluate candidate PhoneProjection.dex / PhoneProjection.delta so stale ZIPs fail.
+            # Only the driver, its state fixture and the Android Message double accompany restored DEX.
+            harness = {p.relative_to(classes): p.read_bytes() for p in classes.rglob("*.class")
+                       if p.name.startswith("LiveAaEmptySlotCpSwitchTest") or p.name == "SwitchFixture.class"
+                       or p.parent.name == "os"}
+
+        # The delay now lives in the shipped Rust policy. Keep the two behavioral 20 ms assertions
+        # above and run them again on every distinct restored PP DEX, without any source app classes.
+        replayed = set()
+
+        def replay_hold(data, label):
+            from tests.core.candidate_artifacts import translate_rail
+            digest = hashlib.sha256(data).digest()
+            if digest in replayed:
+                return
+            with tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                jar = work / "restored.jar"
+                translate_rail(data, "PhoneProjection", jar, roots=("kr/danpung/usbexisting/",))
+                for rel, binary in harness.items():
+                    dst = work / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(binary)
+                cp = os.pathsep.join(map(str, [jar, work, android_jar]))
+                result = subprocess.run([jdk("java"), "-Xverify:all", "-cp", cp,
+                    "kr.danpung.usbexisting.LiveAaEmptySlotCpSwitchTest"],
+                    capture_output=True, text=True, timeout=30)
+                if result.returncode or "cp15_live_aa_empty_slot_wireless_cp_switch=ok" not in result.stdout:
+                    failures.append(f"{label}: restored handover " + (result.stderr or result.stdout))
+                replayed.add(digest)
+
         archive = os.getenv("DANPUNG_CP_TEST_ARCHIVE")
         chain_env = os.getenv("DANPUNG_HISTORY_CHAIN_OUT")
         verified_candidate = False
@@ -2109,30 +2065,34 @@ public final class LiveAaEmptySlotCpSwitchTest {
             if hold_m is None:
                 failures.append(f"{label}: missing DanpungPendingSwitch.hold")
             else:
-                off = hold_m.code_off
-                cnt = struct.unpack_from("<I", dex.data, off + 12)[0]
-                u = struct.unpack_from(f"<{cnt}H", dex.data, off + 16)
-                pc = 0
-                has_20ms = False
-                while pc < cnt:
-                    op = u[pc] & 0xFF
-                    if op == 0x16 and pc + 1 < cnt and u[pc + 1] == 20:
-                        has_20ms = True
-                    pc += dv._INSN_WIDTH[op]
-                if not has_20ms:
-                    failures.append(f"{label}: DanpungPendingSwitch.hold missing 20ms CP_AFTER_AA_END_MS constant")
+                switch = "Lkr/danpung/usbexisting/SwitchCore;"
+                policy = "Lkr/danpung/usbexisting/WirelessPolicy;"
+                handover = ("handover", "(I)I")
+                delay = ("delay", "(IIJ)I")
+                for method, callee in (
+                    (hold_m, (switch, *handover)),
+                    (dex.classes[switch].methods[handover], (switch, *delay)),
+                    (dex.classes[switch].methods[delay], (policy, "decide", "(IIIIIJJ)I")),
+                ):
+                    if callee not in {ref for _, _, ref in dv._iter_method_ops(dex, method.code_off)[1]}:
+                        failures.append(f"{label}: missing handover call {callee}")
+                replay_hold(dex_bytes, label)
 
         if archive and Path(archive).is_file():
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
                 names = set(inner.namelist())
+                libs = [n for n in names if n.startswith("files/lib/") and n.endswith("/libDWireless.so")]
+                pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
+                if len(libs) != 1 or hashlib.sha256(inner.read(libs[0])).hexdigest() != pins["d-native/libDWireless.so"]:
+                    failures.append("CP15 wireless native policy differs from the tested build")
                 if v039_delta(names, "PhoneProjection") in names:
                     delta_text = inner.read(v039_delta(names, "PhoneProjection")).decode("utf-8")
                     dps_blk = _delta_new_class_block(delta_text, "Lkr/danpung/usbexisting/DanpungPendingSwitch;")
                     sc_blk = _delta_new_class_block(delta_text, "Lkr/danpung/usbexisting/SwitchCore;")
-                    if not sc_blk or "CP_AFTER_AA_END_MS:J = 0x14L" not in sc_blk:
-                        failures.append("PhoneProjection.delta: SwitchCore missing CP_AFTER_AA_END_MS = 20L")
+                    if not sc_blk or "SwitchCore;->delay(IIJ)I" not in sc_blk or "WirelessPolicy;->decide(IIIIIJJ)I" not in sc_blk:
+                        failures.append("PhoneProjection.delta: SwitchCore missing native delay policy")
                     if not dps_blk:
                         failures.append("PhoneProjection.delta: missing DanpungPendingSwitch")
                     else:
@@ -2143,24 +2103,13 @@ public final class LiveAaEmptySlotCpSwitchTest {
                             failures.append("PhoneProjection.delta: endOther missing aaFirst paired/lookup guard")
                         if not bm_blk or "DanpungPendingSwitch$Ticket;->other:" not in bm_blk:
                             failures.append("PhoneProjection.delta: beforeMessage missing Ticket.other symmetry check")
-                        if not hold_blk or not re.search(r"\bconst-wide/16\s+[vp]\d+,\s*0x14L?\b", hold_blk):
-                            failures.append("PhoneProjection.delta: hold missing const-wide/16 0x14 (CP_AFTER_AA_END_MS)")
+                        if not hold_blk or "SwitchCore;->handover(I)I" not in hold_blk:
+                            failures.append("PhoneProjection.delta: hold missing SwitchCore.handover")
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/PhoneProjection.") and n.endswith(".lpd"))
-                    if not lpd_names:
-                        failures.append("Fast archive lacks PhoneProjection LPD")
-                    else:
-                        reconstructed = 0
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex("PhoneProjection", lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_pp_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
-                                reconstructed += 1
-                        if reconstructed == 0:
-                            self.skipTest("INCOMPLETE Fast ZIP PhoneProjection.lpd 복원용 순정 PhoneProjection.odex 필요")
-                        verified_candidate = True
+                    for label, dex_bytes in exec_outputs(archive, inner, "PhoneProjection"):
+                        verify_pp_dex(dex_bytes, label)
+                    verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -2174,8 +2123,8 @@ public final class LiveAaEmptySlotCpSwitchTest {
 
         if not verified_candidate:
             sc_src = (ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/SwitchCore.java").read_text(encoding="utf-8")
-            if "CP_AFTER_AA_END_MS" not in sc_src:
-                failures.append("SwitchCore.java missing CP_AFTER_AA_END_MS")
+            if "WirelessPolicy.decide(51," not in sc_src:
+                failures.append("SwitchCore.java missing Rust delay decision")
 
         if failures:
             self.fail(" | ".join(failures))
@@ -2290,8 +2239,8 @@ public final class AaVersionSppWriteRetryTest {
 
         FakeRt rt = new FakeRt();
         Object svc = new Object();
-        DanpungExistingAp.resetForTest();
-        ExistingApClient.installForTest(rt, 1, null);
+        ApFixture.reset();
+        ApFixture.install(rt, 1);
         DanpungExistingAp.attachGpm(svc);
         ExistingApClient.pollOnce();
 
@@ -2400,7 +2349,7 @@ public final class AaVersionSppWriteRetryTest {
         check("mock-compat-unattempted-true", DanpungExistingAp.aaSendSuccess(ex, "G", 1));
 
         DanpungExistingAp.detach(svc);
-        DanpungExistingAp.resetForTest();
+        ApFixture.reset();
         System.out.println("cp16_aa_version_spp_retry=ok");
     }
 }
@@ -2422,9 +2371,11 @@ public final class AaVersionSppWriteRetryTest {
             drv.parent.mkdir(parents=True, exist_ok=True)
             drv.write_text(driver, encoding="utf-8", newline="\n")
             sources = [
+                src_dir / "WirelessPolicy.java",
                 src_dir / "ApLease.java",
                 src_dir / "DanpungExistingAp.java",
                 src_dir / "ExistingApClient.java",
+                ROOT / "tests/wifi/android/ApFixture.java",
                 src_dir / "IapNativeHealth.java",
                 ROOT / "docs/technical/examples/connection/Message.java",
                 drv,
@@ -2434,7 +2385,6 @@ public final class AaVersionSppWriteRetryTest {
                 sources.extend([
                     src_dir / "DanpungPendingSwitch.java",
                     src_dir / "HolderTable.java",
-                    src_dir / "SppPreconditionModel.java",
                     src_dir / "SwitchCore.java",
                 ])
                 cp = ["-cp", str(android_jar)]
@@ -2542,20 +2492,9 @@ public final class AaVersionSppWriteRetryTest {
                         failures.append("HKMC_GPM.delta: WirelessExplorer.handleVersionResponse missing aaVersionAnswered hook")
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_GPM.") and n.endswith(".lpd"))
-                    if not lpd_names:
-                        failures.append("Fast archive lacks HKMC_GPM LPD")
-                    else:
-                        reconstructed = 0
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex("HKMC_GPM", lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_gpm_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
-                                reconstructed += 1
-                        if reconstructed == 0:
-                            self.skipTest("INCOMPLETE Fast ZIP HKMC_GPM.lpd 복원용 순정 HKMC_GPM.odex 필요")
-                        verified_candidate = True
+                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_GPM"):
+                        verify_gpm_dex(dex_bytes, label)
+                    verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -2583,7 +2522,6 @@ public final class AaVersionSppWriteRetryTest {
         driver = """\
 package kr.danpung.usbexisting;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -2661,21 +2599,15 @@ public final class AaVersionStaleSelectedPeerTest {
         Method mConn = DanpungExistingAp.class.getDeclaredMethod("connection", Object.class, String.class, Integer.TYPE);
         mConn.setAccessible(true);
 
-        Field fSink = null;
-        try {
-            fSink = DanpungExistingAp.class.getDeclaredField("testLogSink");
-            fSink.setAccessible(true);
-        } catch (NoSuchFieldException ignored) { }
-
         List<String> sink = Collections.synchronizedList(new ArrayList<String>());
         FakeRt rt = new FakeRt();
         Object svc = new Object();
         try {
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rt, 1, null);
+            ApFixture.reset();
+            ApFixture.install(rt, 1);
             DanpungExistingAp.attachGpm(svc);
             ExistingApClient.pollOnce();
-            if (fSink != null) fSink.set(null, sink);
+            ApFixture.captureAaver(sink);
 
             String p1 = "AA:BB:CC:DD:EE:01";
             String p2 = "AA:BB:CC:DD:EE:02";
@@ -2752,8 +2684,13 @@ public final class AaVersionStaleSelectedPeerTest {
             rt.drain();
             check("busy-status3-0-retries", exBusy.callCount() == 0);
 
-            // 4. Non-PII aaver v=1 telemetry via testLogSink (0 MAC/SSID strings).
-            check("missing-testLogSink-field", fSink != null);
+            // 4. Capture the call to Log.i, then verify that the real log switch stops further output.
+            ApFixture.disableAaverLog();
+            Method emit = DanpungExistingAp.class.getDeclaredMethod("aaverLog", Integer.TYPE, Boolean.TYPE, Integer.TYPE);
+            emit.setAccessible(true);
+            int beforeOff = sink.size();
+            emit.invoke(null, 1, false, 1);
+            check("aaver-disabled-must-be-silent", sink.size() == beforeOff);
             List<String> captured;
             synchronized (sink) { captured = new ArrayList<String>(sink); }
             check("aaver-telemetry-non-empty", !captured.isEmpty());
@@ -2774,11 +2711,9 @@ public final class AaVersionStaleSelectedPeerTest {
             check("aaver-events-present:" + captured, hasEv1 && hasEv2 && hasEv3 && hasEv4 && hasEv6);
             System.out.println("cp16_aa_version_stale_selected_peer=ok");
         } finally {
-            if (fSink != null) {
-                try { fSink.set(null, null); } catch (Throwable ignored) { }
-            }
+            ApFixture.captureAaver(null);
             DanpungExistingAp.detach(svc);
-            DanpungExistingAp.resetForTest();
+            ApFixture.reset();
         }
     }
 }
@@ -2801,9 +2736,11 @@ public final class AaVersionStaleSelectedPeerTest {
             drv.parent.mkdir(parents=True, exist_ok=True)
             drv.write_text(driver, encoding="utf-8", newline="\n")
             sources = [
+                src_dir / "WirelessPolicy.java",
                 src_dir / "ApLease.java",
                 src_dir / "DanpungExistingAp.java",
                 src_dir / "ExistingApClient.java",
+                ROOT / "tests/wifi/android/ApFixture.java",
                 src_dir / "IapNativeHealth.java",
                 ROOT / "docs/technical/examples/connection/Message.java",
                 drv,
@@ -2813,7 +2750,6 @@ public final class AaVersionStaleSelectedPeerTest {
                 sources.extend([
                     src_dir / "DanpungPendingSwitch.java",
                     src_dir / "HolderTable.java",
-                    src_dir / "SppPreconditionModel.java",
                     src_dir / "SwitchCore.java",
                 ])
                 cp = ["-cp", str(android_jar)]
@@ -2871,20 +2807,9 @@ public final class AaVersionStaleSelectedPeerTest {
                     _verify_gpm_stale_bypass_in_delta(delta_text, "HKMC_GPM.delta", failures, require_aaver=True)
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_GPM.") and n.endswith(".lpd"))
-                    if not lpd_names:
-                        failures.append("Fast archive lacks HKMC_GPM LPD")
-                    else:
-                        reconstructed = 0
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex("HKMC_GPM", lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_gpm_r4_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
-                                reconstructed += 1
-                        if reconstructed == 0:
-                            self.skipTest("INCOMPLETE Fast ZIP HKMC_GPM.lpd 복원용 순정 HKMC_GPM.odex 필요")
-                        verified_candidate = True
+                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_GPM"):
+                        verify_gpm_r4_dex(dex_bytes, label)
+                    verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -2908,8 +2833,8 @@ public final class AaVersionStaleSelectedPeerTest {
             ap_src = (ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java").read_text(
                 encoding="utf-8"
             )
-            if "aaver v=1" not in ap_src or "testLogSink" not in ap_src:
-                failures.append("DanpungExistingAp.java missing aaver v=1 / testLogSink")
+            if "aaver v=1" not in ap_src or "aaverLogEnabled()" not in ap_src:
+                failures.append("DanpungExistingAp.java missing aaver v=1 or its log switch")
             for req in ("connectionForVersion", "isConfirmedIdleForStaleBypass"):
                 if req not in ap_src:
                     failures.append(f"DanpungExistingAp.java missing {req}")
@@ -3065,8 +2990,8 @@ public final class AaVersionReselectionAndDelayedCleanupTest {
         Rt rt = new Rt();
         Explorer ex = new Explorer();
         ex.mALConnectedThread.put(PEER, ex.first);
-        DanpungExistingAp.resetForTest();
-        ExistingApClient.installForTest(rt, 1, null);
+        ApFixture.reset();
+        ApFixture.install(rt, 1);
         DanpungExistingAp.attachGpm(ex.mService);
         ExistingApClient.pollOnce();
         try {
@@ -3161,7 +3086,7 @@ public final class AaVersionReselectionAndDelayedCleanupTest {
             }
         } finally {
             DanpungExistingAp.detach(ex.mService);
-            DanpungExistingAp.resetForTest();
+            ApFixture.reset();
         }
     }
 
@@ -3217,9 +3142,11 @@ public final class AaVersionReselectionAndDelayedCleanupTest {
             drv.parent.mkdir(parents=True, exist_ok=True)
             drv.write_text(driver, encoding="utf-8", newline="\n")
             sources = [
+                src_dir / "WirelessPolicy.java",
                 src_dir / "ApLease.java",
                 src_dir / "DanpungExistingAp.java",
                 src_dir / "ExistingApClient.java",
+                ROOT / "tests/wifi/android/ApFixture.java",
                 src_dir / "IapNativeHealth.java",
                 ROOT / "docs/technical/examples/connection/Message.java",
                 drv,
@@ -3229,7 +3156,6 @@ public final class AaVersionReselectionAndDelayedCleanupTest {
                 sources.extend([
                     src_dir / "DanpungPendingSwitch.java",
                     src_dir / "HolderTable.java",
-                    src_dir / "SppPreconditionModel.java",
                     src_dir / "SwitchCore.java",
                 ])
                 cp = ["-cp", str(android_jar)]
@@ -3299,20 +3225,9 @@ public final class AaVersionReselectionAndDelayedCleanupTest {
                                 failures.append(f"HKMC_GPM.delta: DanpungExistingAp missing {req}")
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_GPM.") and n.endswith(".lpd"))
-                    if not lpd_names:
-                        failures.append("Fast archive lacks HKMC_GPM LPD")
-                    else:
-                        reconstructed = 0
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex("HKMC_GPM", lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                verify_gpm_r2_dex(restore_delta(stock_odex, lpd_bytes), lpd_name)
-                                reconstructed += 1
-                        if reconstructed == 0:
-                            self.skipTest("INCOMPLETE Fast ZIP HKMC_GPM.lpd 복원용 순정 HKMC_GPM.odex 필요")
-                        verified_candidate = True
+                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_GPM"):
+                        verify_gpm_r2_dex(dex_bytes, label)
+                    verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -3425,8 +3340,8 @@ public final class DipoNegativeAndNullManagerFailClosedTest {
         Rt rt = new Rt();
         final Explorer ex = new Explorer();
         ex.mALConnectedThread.put(PEER, ex.first);
-        DanpungExistingAp.resetForTest();
-        ExistingApClient.installForTest(rt, 1, null);
+        ApFixture.reset();
+        ApFixture.install(rt, 1);
         DanpungExistingAp.attachGpm(ex.mService);
         ExistingApClient.pollOnce();
         try {
@@ -3508,7 +3423,7 @@ public final class DipoNegativeAndNullManagerFailClosedTest {
             }
         } finally {
             DanpungExistingAp.detach(ex.mService);
-            DanpungExistingAp.resetForTest();
+            ApFixture.reset();
         }
     }
 
@@ -3546,9 +3461,11 @@ public final class DipoNegativeAndNullManagerFailClosedTest {
             drv.parent.mkdir(parents=True, exist_ok=True)
             drv.write_text(driver, encoding="utf-8", newline="\n")
             sources = [
+                src_dir / "WirelessPolicy.java",
                 src_dir / "ApLease.java",
                 src_dir / "DanpungExistingAp.java",
                 src_dir / "ExistingApClient.java",
+                ROOT / "tests/wifi/android/ApFixture.java",
                 src_dir / "IapNativeHealth.java",
                 ROOT / "docs/technical/examples/connection/Message.java",
                 drv,
@@ -3558,7 +3475,6 @@ public final class DipoNegativeAndNullManagerFailClosedTest {
                 sources.extend([
                     src_dir / "DanpungPendingSwitch.java",
                     src_dir / "HolderTable.java",
-                    src_dir / "SppPreconditionModel.java",
                     src_dir / "SwitchCore.java",
                 ])
                 cp = ["-cp", str(android_jar)]
@@ -3610,20 +3526,9 @@ public final class DipoNegativeAndNullManagerFailClosedTest {
                     _verify_gpm_stale_bypass_in_delta(delta_text, "HKMC_GPM.delta", failures)
                     verified_candidate = True
                 else:
-                    lpd_names = sorted(n for n in names if n.startswith("patches/HKMC_GPM.") and n.endswith(".lpd"))
-                    if not lpd_names:
-                        failures.append("Fast archive lacks HKMC_GPM LPD")
-                    else:
-                        reconstructed = 0
-                        for lpd_name in lpd_names:
-                            lpd_bytes = read_fast_delta(inner, lpd_name)
-                            stock_odex = _find_matching_stock_odex("HKMC_GPM", lpd_bytes[8:24])
-                            if stock_odex is not None:
-                                _verify_gpm_stale_bypass_in_dex(restore_delta(stock_odex, lpd_bytes), lpd_name, failures)
-                                reconstructed += 1
-                        if reconstructed == 0:
-                            self.skipTest("INCOMPLETE Fast ZIP HKMC_GPM.lpd 복원용 순정 HKMC_GPM.odex 필요")
-                        verified_candidate = True
+                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_GPM"):
+                        _verify_gpm_stale_bypass_in_dex(dex_bytes, label, failures)
+                    verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)

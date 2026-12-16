@@ -73,14 +73,18 @@ pub fn apply(
         {
             return Err("LPD1 control exceeds input or output".into());
         }
-        for (j, &v) in diff[di..di + x].iter().enumerate() {
-            let index = old + j as i64;
-            let base = usize::try_from(index)
-                .ok()
-                .and_then(|n| source.get(n))
-                .copied()
-                .unwrap_or(0);
-            output.push(base.wrapping_add(v));
+        // BSDIFF treats source bytes outside the file as zero. Intersect each
+        // run once in signed coordinates, including seeks beyond 32-bit usize.
+        let run = &diff[di..di + x];
+        let begin = output.len();
+        output.extend_from_slice(run);
+        let lo = old.max(0);
+        let hi = (old + x as i64).min(source.len() as i64);
+        if lo < hi {
+            let at = begin + (lo - old) as usize;
+            for (v, base) in output[at..].iter_mut().zip(&source[lo as usize..hi as usize]) {
+                *v = v.wrapping_add(*base);
+            }
         }
         output.extend_from_slice(&extra[ei..ei + y]);
         old += x as i64 + i64::from(z);
@@ -91,4 +95,47 @@ pub fn apply(
         return Err("LPD1 output or payload consumption mismatch".into());
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_seeks_zero_fill_and_preserve_literal_boundaries() {
+        let source = [255u8, 7, 23];
+        // Walk through both edges, then beyond usize::MAX on ARM and back.
+        let controls: [(i32, i32, i32); 7] = [
+            (0, 1, -2),
+            (7, 1, i32::MAX),
+            (0, 0, i32::MAX),
+            (1, 0, -i32::MAX),
+            (0, 0, -i32::MAX),
+            (1, 0, -7),
+            (2, 0, 0),
+        ];
+        let expected = [44u8, 1, 1, 0, 8, 24, 1, 1, 55, 1, 1, 0, 8];
+        let mut body = (controls.len() as u32).to_le_bytes().to_vec();
+        for (x, y, z) in controls {
+            for v in [x, y, z] {
+                body.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        body.extend_from_slice(&11u32.to_le_bytes());
+        body.extend_from_slice(&[1; 11]);
+        body.extend_from_slice(&2u32.to_le_bytes());
+        body.extend_from_slice(&[44, 55]);
+        let mut patch = b"LPD1".to_vec();
+        patch.extend_from_slice(&(source.len() as u32).to_le_bytes());
+        patch.extend_from_slice(&::md5::compute(source).0);
+        patch.extend_from_slice(&(expected.len() as u32).to_le_bytes());
+        patch.extend_from_slice(&::md5::compute(expected).0);
+        patch.extend_from_slice(&0u32.to_le_bytes());
+        patch.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        patch.extend_from_slice(&body);
+        let restore = |p: &[u8]| apply(&source, p, &md5(&source), &md5(&expected));
+        assert_eq!(restore(&patch).unwrap(), expected);
+        patch[56..60].copy_from_slice(&(-1i32).to_le_bytes());
+        assert!(restore(&patch).is_err());
+    }
 }

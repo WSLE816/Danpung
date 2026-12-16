@@ -10,11 +10,13 @@ import java.io.DataOutputStream;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.lang.reflect.Method;
-import java.util.Timer;
-import java.util.TimerTask;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 
 /** Worker-only credential IPC. Hooks read a short-lived volatile lease only. */
-public final class ExistingApClient {
+public final class ExistingApClient implements ThreadFactory {
     static final int STATE_STOCK = 0;
     static final int STATE_EXTERNAL_READY = 1;
     static final int STATE_EXTERNAL_PENDING = 2;
@@ -27,106 +29,202 @@ public final class ExistingApClient {
         void post(Runnable action);
         void cancel();
     }
-    interface Listener { void changed(ApLease before, ApLease after); }
     interface StateListener { void stateChanged(int beforeState, int afterState, ApLease before, ApLease after); }
     private static volatile Runtime runtime=new AndroidRuntime();
     private static volatile ApLease lease;
-    private static volatile Listener listener;
+    private static volatile int leaseCycle;
     private static volatile StateListener stateListener;
     private static volatile int role;
     private static volatile int lastState=STATE_STOCK;
     private static volatile boolean running, everExternal;
     private static volatile long lifecycle;
+    // A service can be rebound without replacing its worker. Only the most
+    // recent sample of the current subscription may publish a result.
+    private static long revision;
+    // AP generations are local. Neither provider data nor credentials leave this client.
+    private static int publishedRole, observedRoute;
+    private static long routeGeneration;
     private static Thread worker;
     private static boolean manual;
+    // Nonsecret discovery hints only. The worker always rereads the property
+    // and authenticates the provider before publishing an external lease.
+    private static boolean pollRequested;
+    private static long sampledEpoch, sampledGeneration, hintedEpoch, hintedGeneration, hintedAt;
 
-    private ExistingApClient() { }
+    // Use monotonic delays even when the vehicle clock is corrected at boot.
+    // Keep socket cancellation independent of a blocked projection callback.
+    // Only the factory needs an instance. Session state belongs to the service.
+    private final String workerName;
+    private ExistingApClient(String name) { workerName = name; }
+
+    @Override public Thread newThread(Runnable task) {
+        Thread worker = new Thread(task, workerName);
+        worker.setDaemon(true);
+        return worker;
+    }
+
+    static ScheduledThreadPoolExecutor deadlines(String name) {
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, new ExistingApClient(name));
+        executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        // All deadlines are 750ms or shorter. No permanent timer thread after idle.
+        executor.setKeepAliveTime(2, TimeUnit.SECONDS);
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
 
     public static void start(int requestedRole) {
         if(requestedRole<1||requestedRole>4)return;
         Thread previous,next;
+        long sample;
         synchronized(ExistingApClient.class){
             if(running&&role==requestedRole)return;
             previous=worker;role=requestedRole;running=true;lifecycle++;
+            pollRequested=false;
+            sampledEpoch=sampledGeneration=hintedEpoch=hintedGeneration=0;
+            hintedAt=-1L;
+            sample=++revision;
             final long token=lifecycle;
             next=manual?null:new Thread(new Runnable(){public void run(){
                 while(running&&lifecycle==token){
-                    pollOnce();
-                    try{Thread.sleep(1000L);}catch(InterruptedException ignored){ }
+                    pollOnce(token);
+                    awaitPoll(token);
                 }
             }},"Danpung-existing-AP");
             worker=next;if(next!=null)next.setDaemon(true);
         }
-        runtime.cancel();if(previous!=null)previous.interrupt();publish(null);
+        runtime.cancel();if(previous!=null)previous.interrupt();publish(null,sample,WirelessPolicy.powerCycle());
         if(next!=null)next.start();
+    }
+
+    private static synchronized void awaitPoll(long token){
+        if(!running||lifecycle!=token)return;
+        if(!pollRequested){
+            try{ExistingApClient.class.wait(1000L);}catch(InterruptedException ignored){ }
+        }
+        if(lifecycle==token)pollRequested=false;
+    }
+
+    private static synchronized void requestPoll(long token,long[] gate,long now){
+        if(!running||lifecycle!=token||worker==null||lease!=null||gate==null)return;
+        int wake=WirelessPolicy.decide(34,
+                sampledEpoch==gate[0]&&sampledGeneration==gate[1]?1:0,
+                hintedEpoch==gate[0]&&hintedGeneration==gate[1]?1:0,
+                pollRequested?1:0,0,now,hintedAt);
+        if(wake!=1)return;
+        hintedEpoch=gate[0];hintedGeneration=gate[1];hintedAt=now;
+        pollRequested=true;
+        ExistingApClient.class.notifyAll();
     }
 
     public static void stop() {
         Thread previous;
-        synchronized(ExistingApClient.class){running=false;role=0;lifecycle++;previous=worker;worker=null;}
+        long sample;
+        synchronized(ExistingApClient.class){bindRoute(0);running=false;role=0;lifecycle++;sample=++revision;previous=worker;worker=null;}
         runtime.cancel();if(previous!=null)previous.interrupt();
-        publish(null);
+        publish(null,sample,WirelessPolicy.powerCycle());
     }
 
-    static void listen(Listener value){listener=value;stateListener=null;}
-    static void listenState(StateListener value){stateListener=value;}
+    static synchronized void listenState(StateListener value){
+        if(stateListener==value)return;
+        stateListener=value;
+        revision++;
+    }
+    private static void publishRoute(int source,int route){
+        try { WirelessPolicy.publish(3+source,++routeGeneration,route); } catch(Throwable ignored) { }
+    }
+    static synchronized void bindRoute(int requestedRole){
+        if(publishedRole!=0&&publishedRole!=requestedRole)publishRoute(publishedRole,0);
+        publishedRole=requestedRole;
+        if(requestedRole!=0)publishRoute(requestedRole,role==requestedRole&&running?observedRoute:0);
+    }
+    private static synchronized void resyncRoute(long sample){
+        if(sample!=revision||!running||publishedRole==0||publishedRole!=role)return;
+        try {
+            if(WirelessPolicy.needsResync(3+role))WirelessPolicy.publish(3+role,routeGeneration,observedRoute);
+        } catch(Throwable ignored) { }
+    }
+    // Called at the same revision commit as the consumer listener. Do not turn a fallback
+    // to OEM control into evidence that a stock AP was actually present.
+    private static void observeRoute(long[] discovery,int state,boolean changed){
+        int route=!running?0:state==STATE_EXTERNAL_READY?3:state==STATE_EXTERNAL_PENDING?2:
+                state==STATE_UNAVAILABLE?4:discovery!=null&&discovery[3]==1?1:0;
+        if(!changed&&observedRoute==route){resyncRoute(revision);return;}
+        observedRoute=route;
+        if(publishedRole!=0&&publishedRole==role)publishRoute(role,route);
+    }
     static void post(Runnable action){runtime.post(action);}
     static long now(){return runtime.now();}
     static boolean attempted(){return everExternal;}
 
-    static int discoveryStatus(String text) {
-        try {
-            if(text==null||text.length()>91)return -1;
-            String[] f=text.split(";",-1);
-            if(f.length!=5||!"1".equals(f[0]))return -1;
-            if(f[1].length()==0||f[1].length()>2)return -1;
-            for(int i=0;i<f[1].length();i++)if(f[1].charAt(i)<'0'||f[1].charAt(i)>'9')return -1;
-            int status=Integer.parseInt(f[1]);
-            if(status<0||status>10)return -1;
-            ApLease.positive(f[2]);
-            // gen can be 0 for initial BUILTIN_UNKNOWN before first transition; non-negative integer required.
-            if(f[3].length()==0||f[3].length()>19)return -1;
-            for(int i=0;i<f[3].length();i++)if(f[3].charAt(i)<'0'||f[3].charAt(i)>'9')return -1;
-            Long.parseLong(f[3]);
-            return status;
-        } catch(Throwable ignored) { return -1; }
+    static int classifyState(String text, long now, ApLease lease, boolean everExt) {
+        return classify(ApLease.discovery(text,now),now,lease,everExt);
     }
 
-    static int classifyState(String discovery, long now, ApLease liveLease, boolean everExt) {
-        if(liveLease!=null&&liveLease.current(discovery,now))return STATE_EXTERNAL_READY;
-        if(ApLease.gate(discovery,now)!=null||ApLease.pending(discovery))return STATE_EXTERNAL_PENDING;
-        int status=discoveryStatus(discovery);
-        if(status==1)return STATE_STOCK;
-        if(everExt) {
-            if(status==2)return STATE_EXTERNAL_PENDING;
-            return STATE_UNAVAILABLE;
-        }
-        return STATE_STOCK;
+    private static int classify(long[] discovery, long now, ApLease lease, boolean everExt) {
+        boolean live=lease!=null&&lease.matches(discovery,now);
+        boolean announced=discovery!=null&&discovery[2]>=0;
+        int status=discovery==null?-1:(int)discovery[3];
+        int state=WirelessPolicy.decide(30,status,announced?1:0,live?1:0,everExt?1:0,0L,0L);
+        if(state>=0)return state;
+        // No native policy: never approve an external transport, keep stock Wi-Fi available.
+        return status==1||(!announced&&!everExt)?STATE_STOCK:STATE_UNAVAILABLE;
     }
 
     static int state() {
+        if(WirelessPolicy.powerCycle()<0)return STATE_UNAVAILABLE;
+        long token=lifecycle;
         Runtime r=runtime;
+        ApLease value=running?lease:null;
         String discovery;
         long now;
         try { discovery=r.discovery(); now=r.now(); } catch(Throwable ignored) { discovery=""; now=-1L; }
-        ApLease live=running?current():null;
-        return classifyState(discovery,now,live,everExternal);
+        long[] hint=ApLease.discovery(discovery,now);
+        ApLease live=current(value,hint,now);
+        int state=classify(hint,now,live,everExternal);
+        if(state==STATE_EXTERNAL_PENDING&&hint!=null&&hint[2]>0)
+            requestPoll(token,hint,now);
+        return state;
     }
 
     /** Only the provider's fresh, nonsecret READY gate permits a socket open. */
-    static void pollOnce() {
-        final Runtime r=runtime;final long token=lifecycle;final int who=role;
-        if(!running||who==0)return;
+    static void pollOnce() {pollOnce(lifecycle);}
+    private static void pollOnce(long token) {
+        int cycle=WirelessPolicy.powerCycle();
+        // Keep only the original resume check. Never poll discovery or credentials in a parked cycle.
+        if(cycle<0&&lastState==STATE_UNAVAILABLE&&lease==null)return;
+        Runtime r;
+        int who;
+        long sample;
+        synchronized(ExistingApClient.class){
+            if(!running||role==0||lifecycle!=token)return;
+            sample=++revision;
+            r=runtime;who=role;
+        }
+        if(cycle<0){publish(null,sample,null,-1L,cycle);return;}
+        ApLease next=null;
         try {
-            long[] gate=ApLease.gate(r.discovery(),r.now());
-            if(gate==null){publish(null,token);return;}
-            ApLease next=r.fetch(who);
-            if(!running||lifecycle!=token||runtime!=r)return;
-            if(next==null||!next.current(r.discovery(),r.now())||next.epoch!=gate[0]||next.generation!=gate[1]) {
-                publish(null,token);return;
+            String discovery=r.discovery();
+            long now=r.now();
+            long[] gate=ApLease.discovery(discovery,now);
+            if(gate==null||gate[2]<=0){publish(null,sample,gate,now,cycle);return;}
+            synchronized(ExistingApClient.class){
+                if(!running||sample!=revision||token!=lifecycle)return;
+                sampledEpoch=gate[0];sampledGeneration=gate[1];
+                if(hintedEpoch==gate[0]&&hintedGeneration==gate[1])pollRequested=false;
             }
-            publish(next,token);
-        } catch(Throwable ignored) {publish(null,token);}
+            ApLease live=cycle==leaseCycle?lease:null;
+            // A repeated discovery does not extend the lease. Even a same-generation
+            // renewal must fetch the new expiry from the provider.
+            int reuse=WirelessPolicy.decide(31,live!=null&&live.epoch==gate[0]?1:0,
+                    live!=null&&live.generation==gate[1]?1:0,live!=null&&live.expires==gate[2]?1:0,
+                    live!=null&&live.fresh(now)?1:0,0L,0L);
+            if(reuse==1){resyncRoute(sample);return;}
+            if(reuse==0&&cycle==WirelessPolicy.powerCycle()){
+                ApLease reply=r.fetch(who);
+                if(reply!=null&&reply.epoch==gate[0]&&reply.generation==gate[1])next=reply;
+            }
+        } catch(Throwable ignored) { }
+        publish(next,sample,cycle);
     }
 
     /** Session-time observation must never invalidate a lease or dispatch a pending hotspot request. */
@@ -135,7 +233,8 @@ public final class ExistingApClient {
         ApLease value=lease;
         if(!running||value==null)return null;
         try{
-            return value.current(r.discovery(),r.now())&&running&&value==lease?value:null;
+            return leaseCycle==WirelessPolicy.powerCycle()&&value.current(r.discovery(),r.now())
+                    &&WirelessPolicy.available()&&running&&value==lease?value:null;
         }catch(Throwable unavailable){return null;}
     }
 
@@ -153,26 +252,28 @@ public final class ExistingApClient {
         Runtime r=runtime;
         String discovery="";
         long now=-1L;
-        try{
-            discovery=r.discovery();
-            now=r.now();
-            if(value.current(discovery,now)&&running&&lease==value)return value;
-        }catch(Throwable ignored){ }
-        Listener notify;
-        StateListener sNotify;
+        try { discovery=r.discovery();now=r.now(); } catch(Throwable ignored){ }
+        return current(value,ApLease.discovery(discovery,now),now);
+    }
+
+    private static ApLease current(ApLease value,long[] discovery,long now) {
+        if(value==null)return null;
+        if(value.matches(discovery,now)&&WirelessPolicy.available()&&leaseCycle==WirelessPolicy.powerCycle()
+                &&running&&lease==value)return value;
+        StateListener notify;
         int prevState,nextState;
         synchronized(ExistingApClient.class){
             if(lease!=value)return null;
             lease=null;
             prevState=lastState;
-            nextState=classifyState(discovery,now,null,everExternal);
+            nextState=classify(discovery,now,null,everExternal);
             lastState=nextState;
-            notify=listener;sNotify=stateListener;
+            observeRoute(discovery,nextState,true);
+            notify=stateListener;
         }
         // Never call the application listener while holding the client monitor:
         // detach holds the application monitor before stopping this worker.
-        if(notify!=null)try{notify.changed(value,null);}catch(Throwable ignored){ }
-        if(sNotify!=null)try{sNotify.stateChanged(prevState,nextState,value,null);}catch(Throwable ignored){ }
+        if(notify!=null)try{notify.stateChanged(prevState,nextState,value,null);}catch(Throwable ignored){ }
         return null;
     }
 
@@ -181,7 +282,6 @@ public final class ExistingApClient {
         return value!=null&&live!=null&&value.sameTransport(live);
     }
 
-    static boolean readyHint(){return ApLease.gate(runtime.discovery(),runtime.now())!=null;}
     static boolean pendingHint(){return state()==STATE_EXTERNAL_PENDING;}
 
     /** A previous external session cannot send cached credentials after revocation. */
@@ -190,32 +290,40 @@ public final class ExistingApClient {
         return s==STATE_UNAVAILABLE||(everExternal&&s==STATE_EXTERNAL_PENDING);
     }
 
-    private static void publish(ApLease next) {
-        publish(next,lifecycle);
-    }
-    private static void publish(ApLease next,long token) {
+    private static void publish(ApLease next,long sample,int cycle) {
         Runtime r=runtime;
         String discovery="";
         long now=-1L;
         try { discovery=r.discovery(); now=r.now(); } catch(Throwable ignored) { }
-        ApLease before;
-        int prevState,nextState;
-        synchronized(ExistingApClient.class){
-            if(token!=lifecycle||next!=null&&!running)return;
-            before=lease;lease=next;if(next!=null)everExternal=true;
-            prevState=lastState;
-            nextState=classifyState(discovery,now,next,everExternal);
-            lastState=nextState;
-        }
-        boolean changed=before==null?next!=null:next==null||!before.sameTransport(next);
-        Listener notify=listener;
-        StateListener sNotify=stateListener;
-        if(changed&&notify!=null)try{notify.changed(before,next);}catch(Throwable ignored){ }
-        if((changed||prevState!=nextState)&&sNotify!=null)try{sNotify.stateChanged(prevState,nextState,before,next);}catch(Throwable ignored){ }
+        // An IPC reply requires a fresh property and clock sample. Never reuse the pre-IPC hint.
+        publish(next,sample,ApLease.discovery(discovery,now),now,cycle);
     }
-
-    static void installForTest(Runtime replacement,int requestedRole,Listener changed) {
-        stop();manual=true;runtime=replacement;listener=changed;stateListener=null;everExternal=false;lastState=STATE_STOCK;start(requestedRole);
+    private static void publish(ApLease next,long sample,long[] discovery,long now,int cycle) {
+        ApLease before;
+        boolean changed;
+        int prevState,nextState;
+        StateListener notify;
+        synchronized(ExistingApClient.class){
+            if(sample!=revision||next!=null&&!running)return;
+            before=lease;
+            prevState=lastState;
+            int current=WirelessPolicy.powerCycle();
+            if(cycle!=current)next=null; // a fetch started in another power cycle is never usable
+            nextState=current<0?STATE_UNAVAILABLE:classify(discovery,now,next,everExternal);
+            if(nextState!=STATE_EXTERNAL_READY)next=null;
+            changed=before==null?next!=null:next==null||leaseCycle!=current||!before.sameTransport(next);
+            if(leaseCycle!=current){
+                lease=null;
+                leaseCycle=current;
+                sampledEpoch=sampledGeneration=hintedEpoch=hintedGeneration=0;
+                hintedAt=-1L;pollRequested=false;
+            }
+            lease=next;if(next!=null)everExternal=true;
+            lastState=nextState;
+            observeRoute(discovery,nextState,changed);
+            notify=stateListener;
+        }
+        if((changed||prevState!=nextState)&&notify!=null)try{notify.stateChanged(prevState,nextState,before,next);}catch(Throwable ignored){ }
     }
 
     interface CloseableSocket {
@@ -306,8 +414,8 @@ public final class ExistingApClient {
     /** No file, process, shell, network-interface mutation or credential logging exists here. */
     private static final class AndroidRuntime implements Runtime {
         private Method get;
-        private volatile LocalSocket pending;
-        private Timer watchdog;
+        private LocalSocket pending;
+        private ScheduledThreadPoolExecutor watchdog;
         private Handler main;
         public long now(){return SystemClock.elapsedRealtime();}
         public String discovery(){
@@ -317,10 +425,15 @@ public final class ExistingApClient {
             }catch(Throwable ignored){return "";}
         }
         public ApLease fetch(int role)throws Exception {
-            final LocalSocket socket=new LocalSocket();pending=socket;
-            TimerTask deadline=new TimerTask(){public void run(){closeSocket(socket);}};
-            synchronized(this){if(watchdog==null)watchdog=new Timer("Danpung-AP-deadline",true);watchdog.schedule(deadline,750L);}
+            final LocalSocket socket=new LocalSocket();
+            ScheduledFuture<?> deadline=null;
             try{
+                synchronized(this){
+                    if(watchdog==null)watchdog=deadlines("Danpung-AP-deadline");
+                    deadline=watchdog.schedule(new Runnable(){public void run(){closeSocket(socket);}},
+                            750L,TimeUnit.MILLISECONDS);
+                    pending=socket;
+                }
                 // Exact Korean connect(endpoint,timeout) throws UnsupportedOperationException, and
                 // KitKat setSoTimeout() before connect() throws IOException("socket not created").
                 // A worker and watchdog-bound close provide the connect deadline; setSoTimeout runs after connect.
@@ -334,10 +447,12 @@ public final class ExistingApClient {
                 if(value!=null&&!value.fresh(now()))throw new IOException("provider lease rejected");
                 return value;
             }finally{
-                deadline.cancel();
+                if(deadline!=null)deadline.cancel(false);
                 closeSocket(socket);
-                if(pending==socket)pending=null;
-                synchronized(this){if(watchdog!=null)watchdog.purge();}
+                synchronized(this){
+                    if(pending==socket)pending=null;
+                    if(watchdog!=null)watchdog.purge();
+                }
             }
         }
         public void post(Runnable action){
@@ -345,9 +460,12 @@ public final class ExistingApClient {
             main.post(action);
         }
         public void cancel(){
-            LocalSocket socket=pending;pending=null;
+            LocalSocket socket;
+            synchronized(this){
+                socket=pending;pending=null;
+                if(watchdog!=null){watchdog.shutdown();watchdog=null;}
+            }
             if(socket!=null)closeSocket(socket);
-            synchronized(this){if(watchdog!=null){watchdog.cancel();watchdog=null;}}
         }
     }
 }

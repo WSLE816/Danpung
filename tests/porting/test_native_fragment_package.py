@@ -164,7 +164,7 @@ class AaReceiverV2Test(unittest.TestCase):
 
 
 class ManifestV2VariantMatrixTest(unittest.TestCase):
-    """C-06: Fast (34 rows), NEEV Fast (14 rows) and Universal (0 rows) all carry both role-split slots
+    """C-06: Fast (41 rows), NEEV Fast (14 rows) and Universal (0 rows) all carry both role-split slots
     plus both external tables, and every variant refuses missing/tampered/swapped/V1/version-drift tables."""
 
     @classmethod
@@ -212,7 +212,7 @@ class ManifestV2VariantMatrixTest(unittest.TestCase):
         return members
 
     def test_positive_matrix(self):
-        for variant, rows in (("fast", 34), ("neev-fast", 14), ("universal", 0)):
+        for variant, rows in (("fast", 41), ("neev-fast", 14), ("universal", 0)):
             with self.subTest(variant=variant):
                 members = self.variants[variant]
                 meta = fmt.validate_nemesis_meta(members["NEMESIS.data"], members)
@@ -221,8 +221,8 @@ class ManifestV2VariantMatrixTest(unittest.TestCase):
                 self.assertEqual(meta["lp_tables"]["danpung"]["row_count"], rows)
                 self.assertEqual(meta["lp_tables"]["native-porter"]["row_count"], len(fmt.NATIVE_TARGETS))
                 sections, _ = fmt.parse_ini_strict(members["NEMESIS.data"].decode("utf-8"))
-                self.assertEqual(meta["d_libs"], [sections[f"file.{i}"]["source"] for i in (5, 6, 7)])
-                for i, library in enumerate(("libDLanes.so", "libDCarPlay.so", "libDAA.so"), 5):
+                self.assertEqual(meta["d_libs"], [sections[f"file.{i}"]["source"] for i in (5, 6, 7, 8)])
+                for i, library in enumerate(("libDLanes.so", "libDCarPlay.so", "libDAA.so", "libDWireless.so"), 5):
                     section = sections[f"file.{i}"]
                     self.assertEqual(section["target"], "/system/lib/" + library)
                     source = section["source"]

@@ -13,10 +13,10 @@
 | **L1. 순수 호스트 JVM 검사** | Windows / Linux / macOS 핵심 JAR (Python 3.11+, JDK 17; Android SDK 불필요) | 내비 패킷 파싱, 전화 키 정책, 레거시/CP 차선·TBT 변환, 외부 Wi-Fi 상태 머신, Bplist/OPACK/암호화, 기기 전환 세대 경쟁, DiPO `0x11` smali 구조, KitKat `LocalSocket` OS FD 회수 | Android API 18 IPC, Dalvik 검증기, 실제 헤드유닛 하드웨어 |
 | **L2. Android API 18 검사** | 호스트 + Android SDK API 18 `android.jar` | `AaClimateRailTest`(공조 IPC·외기 온도 좌석 선택·2/3단 제한), `BarrierReplay`(PhoneProjection CP 종료 250 ms × 3 장벽) | 실제 DATC/USM 차량 액추에이터 및 물리 버튼 반응 |
 | **L3. 포팅·연동 계약 검사** | Python 3.11+ (일부 사례에 별도 입력 필요) | `test_profile.py`(합성 펌웨어 프로필 생성·불일치 거절·델타 바인딩), HMG-API 훅 맵(6건), JMK 기능표(4건), 프로젝션 이벤트 관찰기(선택적 공식 SDK + API 35 컴파일) | 미확인 타 차종 펌웨어의 실제 메서드 서명·장비 유무 |
-| **L4. 관리 DEX·포터** | Windows 패스트 조립 또는 Linux x86-64 · API 18 · D8 · smali | 7개 앱의 Dalvik·JNI 검사, LPD1 복원. 정식 Linux 체인은 V039·V040 총 7프로필의 포터 결과를 검사 | 실제 차량 `dexopt`와 화면 |
-| **L5. ARM·APK·JAR** | Windows 로컬 빌드와 정적 검사, Linux ARM 실행 | 관리 앱 본문 7개, 도우미 JAR 3개, ELF·포터, 대상별 네이티브 5종 QEMU 결과 | 순정 프로세스 동적 심볼 바인딩과 실차 동작 |
+| **L4. 관리 DEX·포터** | Windows 패스트 조립 또는 Linux x86-64 · API 18 · D8 · smali | 7개 앱의 Dalvik·JNI 검사. [Native 정식 체인](native-dex-porter.md)에서 8개 순정 조합의 ARM 결과와 PC Java 기준 DEX 56개를 대조 | 실제 차량 `dexopt`와 화면 |
+| **L5. ARM·APK·JAR** | Windows 로컬 빌드와 정적 검사, Linux ARM 실행 | 관리 앱 본문 7개, 도우미 JAR 4개, ELF·포터, 대상별 네이티브 5종 QEMU 결과 | 순정 프로세스 동적 심볼 바인딩과 실차 동작 |
 | **L6. 패키징·트램펄린** | Python 및 `mksh` | 설치 ZIP 외부 3멤버, [설정 스키마](../../src/d-native/schema/danpung_contract.toml), 트램펄린 9개, 대상별 내부 멤버와 영수증 | 물리 설치 결과 |
-| **L7. 정차·주행 실차 시험** | 대상 차량 헤드유닛 + 스마트폰 A(AA) / B(CP) | LivePatch `20/20` 적용(마운트 13개, 팜 7개), 코덱 검사 Utils/Opus `0/0`, 실제 무선 페어링·양방향 전환·오디오 출력, 계기판/HUD 렌더링, 물리 공조·시트 동기화, 안전 모드 복귀 | `0.9.7-r3` 공식 4차종은 모두 수준 ③ 정차·④ 주행 및 8시간 `tee --shadow` 대기 |
+| **L7. 정차·주행 실차 시험** | 대상 차량 헤드유닛 + 스마트폰 A(AA) / B(CP) | LivePatch `21/21` 적용(마운트 13개, 팜 8개), 코덱 검사 Utils/Opus `0/0`, 실제 무선 페어링·양방향 전환·오디오 출력, 계기판/HUD 렌더링, 물리 공조·시트 동기화, 안전 모드 복귀 | [정식 설정의 실차 검증](../VERIFICATION_KO.md)은 ③ 정차·④ 주행 모두 대기 |
 
 ---
 
@@ -59,8 +59,8 @@ Windows에서는 [관리 앱·도우미](../../toolchain/README.md)와 [패스�
 
 | 산출물 | 검증 항목 | 이 검사가 확인하는 범위 (및 한계) |
 |---|---|---|
-| **관리 앱 (`DanpungManager.apk`)** | 서명본 전체 SHA-256([release.json](../../toolchain/manager/release.json), `versionCode=34`, `versionName=0.9.7-r3`, `993b9ed8…`) + 신규 서명 전 빌드의 본문 7개(`AndroidManifest.xml`, `classes.dex`, `resources.arsc`, 아이콘 4종) | 배포 APK 출처와 소스-본문 1:1 재현을 확인합니다. 개인 서명키 재현이나 차량 루트 브리지 실행은 범위 밖입니다. |
-| **독립 도우미 3종** | `dp-usbwifi/provider.jar`, `dp-manager/pattern.jar`, `dp-manager/DClimateBinder.jar` | [구성요소 전체 검사](../../toolchain/README.md)로 [배포 핀](../../packaging/binary-pins.json)과 대조합니다. |
+| **관리 앱 (`DanpungManager.apk`)** | 서명본 전체 SHA-256([release.json](../../toolchain/manager/release.json), `versionCode=54`, `versionName=0.9.9-r5`) + 신규 서명 전 빌드의 본문 7개(`AndroidManifest.xml`, `classes.dex`, `resources.arsc`, 아이콘 4종) | 배포 APK 출처와 소스-본문 1:1 재현을 확인합니다. 개인 서명키 재현이나 차량 루트 브리지 실행은 범위 밖입니다. |
+| **독립 도우미 4종** | `dp-usbwifi/provider.jar`, `dp-manager/pattern.jar`, `dp-manager/DClimateBinder.jar`, `dp-manager/DTbtBinder.jar` | [구성요소 전체 검사](../../toolchain/README.md)로 [배포 핀](../../packaging/binary-pins.json)과 대조합니다. |
 | **ARM 공조·테마 ELF** | Zig 0.17.1 Cortex-A8 freestanding PIC 2회 링크 결과 및 `.text.entry`+`.text`+`.rodata` 섹션 지문 | 미해결 기호·실행 시 재배치·동적 섹션·쓰기 가능 데이터 영역 0건을 강제합니다. 순정 프로세스의 동적 심볼과 실제 공조 체감은 대상 차량에서 확인합니다. |
 | **Rust LivePatch 실행기 두 종** | 고정한 Rust 1.98.1로 각각 두 번 빌드해 ARMv7 EABI5 템플릿(`lp-native-porter.tpl` `565,236 B`, `lp-danpung.tpl` `530,864 B`)과 지문 파일을 대조합니다. 호스트와 ARM QEMU에서 미각인 입력·정상 요청·잘못된 요청의 종료와 출력을 확인합니다. | 릴리스 실행기 재현과 시험 입력의 처리 결과를 기록합니다. 실제 헤드유닛의 바인드 마운트와 무선 세션은 별도 실차 확인 대상입니다. |
 | **패키지 메타·셸·ZIP** | `validate_nemesis_meta`, `check_livepatch_scripts`, `settings_contract` | [필수 목록](../../tests/core/cp_history_required.txt)과 해당 ZIP의 엄격 실행 영수증을 대조합니다. 총 건수와 결과는 후보별로 기록합니다. |
@@ -100,7 +100,7 @@ Windows에서는 [관리 앱·도우미](../../toolchain/README.md)와 [패스�
 
 ### 6.1 정차(P단) 필수 점검 (1단계)
 
-1. **LivePatch 무결성:** 단풍 앱 `[진단] → [무결성]`에서 `status=ok`, `wrapper=1`, `safe=0`, `mounted=13/13`, `farmed=7/7`, `out_verified=20/20` 및 `nemesis.history` 최근 설치 시도 상태 확인(선택형 EV6 어댑터 시 `farmed=8/8`, `out_verified=21/21`; 기타 국내형 호환 차량은 `compat_tier=compat` 병기 확인).
+1. **LivePatch 무결성** · r5 Native의 기본 구성에서 [단풍 앱의 진단 화면](../USER_GUIDE_KO.md)을 열고 `status=ok`, `wrapper=1`, `safe=0`, `mounted=13/13`, `farmed=8/8`과 전체 `21/21` 적용을 확인합니다. `nemesis.history`에서 최근 설치 결과도 확인합니다. 호환 모드 등 구성이 다른 경우 해당 설치본의 전체 대상 수를 함께 기록합니다.
 2. **무선 백엔드 · 네트워크 충돌 · 상시 진단:** `[진단] → [상태]`에서 `wifi.backend`(`builtin`/`usb-wlan0`/`grt`/`external-usb`), `wifi.eth_clash=0`, `service.logd`·`service.grt`·`service.native` 정상 여부, `native.install`(`utils:0`, `opus:0`), `cp.link.*`/`cp.link.prev.*`, 최근 2세션 CarPlay 좌석 통지(`cp.seats.*`), `navaudio` 협상·버퍼 요약 확인.
 3. **단일 기기 연결 & 양방향 전환:** A(AA) 최초 페어링·재접속, B(CP) 최초 연결·재접속, `AA → CP` 및 `CP → AA` 첫 탭 성공률, 전환 도중 취소, 음악 자동 재생 및 통화 후 오디오 복귀 확인.
 4. **공조·시트·프리셋·물리 버튼 대조:** `6.1` + AA 공조 ON/OFF, `240`/`216`/`200`/`180`/`160` DPI 변화, 외기 온도 기준 좌석 열선/통풍 표시(2단/3단 좌석별 상한), AA·CarPlay 공조 요소 편집(`cc.layout`/`cpcc.layout`) 및 내 프리셋 `1..3` 저장·적용·CarPlay 앞좌석 통풍 실측 단계 표시, 물리 버튼과 프로젝션 화면 간 동시 조작 동기화, 내기순환 해제(외기 유입) 실제 동작 확인.

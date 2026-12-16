@@ -143,6 +143,9 @@ impl Identities {
             CallerRole::Cp => "com.daudio.app.dipo",
             CallerRole::Aa => "com.google.android.projection.sink",
         };
+        self.verify_app(cred, package)
+    }
+    pub(crate) fn verify_app(&self, cred: Cred, package: &str) -> Result<u64, Reject> {
         let start = self.start(cred.pid).ok_or(Reject::NoStart)?;
         let list = fs::read_to_string(&self.packages).map_err(|_| Reject::NoList)?;
         check_uid(&list, package, cred.uid)?;

@@ -239,6 +239,91 @@ public final class SmartSeatSessionTest {
         }
     }
 
+    private static void awaitHeating(DanpungCarControl svc, byte[] expected) throws InterruptedException {
+        long deadline = System.nanoTime() + 4000000000L;
+        do {
+            synchronized (svc.sent) {
+                for (byte[] frame : svc.sent) if (Arrays.equals(frame, expected)) return;
+            }
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("missing heating update " + Arrays.toString(expected));
+    }
+
+    public static void heatingRecovery(int[] seed) throws Exception {
+        final int[] cold = seed.clone();
+        cold[DanpungAaClimateClient.STEER_HEAT] = cold[DanpungAaClimateClient.REAR_DEFROST] = -1;
+        cold[DanpungAaClimateClient.OPERABLE] &= ~(1 << DanpungAaClimateClient.REAR_DEFROST_TOGGLE);
+        int both = (1 << 9) | (1 << 17);
+        require((DanpungCarControl.initialEnabled(cold, 0) & both) == 0
+                && (DanpungCarControl.initialEnabled(null, 0) & both) == 0, "unknown BCM values disabled at AA startup");
+        int[] warm = cold.clone();
+        warm[DanpungAaClimateClient.STEER_HEAT] = 2;
+        require((DanpungCarControl.initialEnabled(warm, 0) & both) == (1 << 17), "two-step wheel alone recovered");
+        warm[DanpungAaClimateClient.REAR_DEFROST] = 0;
+        require((DanpungCarControl.initialEnabled(warm, 0) & both) == (1 << 17), "readable rear without toggle permission");
+        warm[DanpungAaClimateClient.OPERABLE] |= 1 << DanpungAaClimateClient.REAR_DEFROST_TOGGLE;
+        require((DanpungCarControl.initialEnabled(warm, 0) & both) == both, "known OFF is available");
+        final java.util.concurrent.atomic.AtomicReference<int[]> live =
+                new java.util.concurrent.atomic.AtomicReference<int[]>(cold);
+        final List<Integer> ops = Collections.synchronizedList(new ArrayList<Integer>());
+        String text = "v2:stepper:STEER_HEAT:REAR_DEF";
+        int[] spec = DanpungCcProto.parseLayout(text);
+        File oldLayout = DanpungCarControl.layoutFile;
+        File layout = File.createTempFile("aa-heating-", ".txt");
+        Files.write(layout.toPath(), text.getBytes(StandardCharsets.US_ASCII));
+        String old = SystemProperties.get(DanpungCarControl.KEY);
+        Constructor<GalReceiver> ctor = GalReceiver.class.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        GalReceiver receiver = ctor.newInstance();
+        Activity activity = new Activity();
+        try {
+            DanpungCarControl.layoutFile = layout;
+            SystemProperties.set(DanpungCarControl.KEY, "1");
+            DanpungCarControl.resumed(activity, new Focus(), new View());
+            AaClimateBridgeFixture.install(new AaClimateBridgeFixture.Daemon() {
+                public int[] reply(int op, int expected) { ops.add(op); return live.get().clone(); }
+            });
+            DanpungCarControl.start(receiver, 97, activity);
+            DanpungCarControl svc = (DanpungCarControl)VendorExtensionBase.registered;
+            require(svc != null, "AA heating endpoint");
+            svc.onChannelOpened();
+            byte[] wheel = DanpungCcProto.property(17), rear = DanpungCcProto.property(9);
+            ByteArrayOutputStream listen = new ByteArrayOutputStream();
+            listen.write(0x80); listen.write(0x03);
+            for (byte[] p : new byte[][] {wheel, rear}) {
+                listen.write(0x0a); listen.write(p.length); listen.write(p);
+            }
+            svc.onMessage(listen.toByteArray());
+            for (byte[] p : new byte[][] {wheel, rear})
+                awaitHeating(svc, DanpungCcProto.changeEvent(p, 0, p.length,
+                        DanpungCcProto.VALUE_NONE, 0, DanpungCcProto.UNAVAILABLE));
+            live.set(warm);
+            awaitHeating(svc, DanpungCcProto.changeEvent(wheel, 0, wheel.length,
+                    DanpungCcProto.VALUE_INT, 2, DanpungCcProto.AVAILABLE));
+            awaitHeating(svc, DanpungCcProto.changeEvent(rear, 0, rear.length,
+                    DanpungCcProto.VALUE_BOOL, 0, DanpungCcProto.AVAILABLE));
+            awaitHeating(svc, DanpungCcProto.groupUpdate(spec, both, 0));
+            int[] off = warm.clone();
+            off[DanpungAaClimateClient.STEER_HEAT] = 0;
+            live.set(off);
+            awaitHeating(svc, DanpungCcProto.changeEvent(wheel, 0, wheel.length,
+                    DanpungCcProto.VALUE_INT, 0, DanpungCcProto.AVAILABLE));
+            synchronized (ops) {
+                require(!ops.isEmpty() && Collections.frequency(ops, 0) == ops.size(), "heating replay is read-only");
+            }
+            System.out.println("ok   AA heating recovered via 0x8005 and 0x8007 in the same session");
+        } finally {
+            DanpungCarControl.stop(receiver);
+            DanpungCarControl.paused(activity);
+            SystemProperties.set(DanpungCarControl.KEY, old);
+            DanpungCarControl.layoutFile = oldLayout;
+            Files.deleteIfExists(layout.toPath());
+            AaClimateBridgeFixture.uninstall();
+            VendorExtensionBase.registered = null;
+        }
+    }
+
     /**
      * TEMP_PASS·DUAL만 있는 배치: needsSeed가 거짓이어도 시작 시 제한 판독을 시도하고, 판독 전 0x8007을 미리
      * 보내지 않으며, 싱글존(조수석·SYNC -1)으로 바뀌면 두 속성을 0x8005 UNAVAILABLE로 알린다.

@@ -39,7 +39,7 @@ pub(super) fn reconcile() -> i32 {
         if !jobs::ensure_service() {
             return refuse("기록 서비스 기동을 확인하지 못했습니다.");
         }
-        println!("기록 중입니다.");
+        jobs::report_start("기록 중입니다.");
     } else {
         if jobs::stop_idle_logger().is_err() {
             return 1;

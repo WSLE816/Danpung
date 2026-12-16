@@ -49,7 +49,7 @@ D_NATIVE_INPUTS = ("third_party", "src/d-native/Cargo.lock", "src/d-native/canon
                    "src/d-native/schema", "tools/build-d-native.py", "tools/d_native")
 SOURCE_ROOTS = ("src", "tools", "toolchain", "tests", "profiles", "packaging",
                 "docs/technical/examples", "artifacts/DanpungManager.apk", *D_NATIVE_INPUTS)
-BACKEND_ROOTS = ("src", "toolchain/chain", "toolchain/native-features", "toolchain/native-recipes",
+BACKEND_ROOTS = ("src", "toolchain/chain", "toolchain/dex_porter", "toolchain/native-features", "toolchain/native-recipes",
                  "toolchain/native-source", "tools/outer_sources.py", "packaging/runtime", "tools/asm_package_rows.py", "tools/build_cp_fingerprints.py",
                  "tools/build_aa_fingerprints.py", "tools/native_audio_formats.py", "tools/package_format.py",
                  "tools/build_neev040.py", "tools/v040_inputs.py",
@@ -388,6 +388,62 @@ def load_binding(path=BINDING, needed=None):
     return binding
 
 
+SCOPED_FAST_FLAGS = ("neev040_fast_test", "neev_fast_test", "neev_ax1_fast_test")
+
+
+def universal_test_receipt(receipt):
+    """Universal 실차 시험본은 전체 프로필과 두 세대 DEX 팩을 사용한다."""
+    if "universal_test" not in receipt and not (
+            receipt.get("package_variant") == "universal" and
+            (receipt.get("test_build") or receipt.get("build_tier") == "fast-test")):
+        return False
+    if (receipt.get("universal_test") is not True or receipt.get("test_build") is not True
+            or receipt.get("package_variant") != "universal" or receipt.get("build_tier") != "fast-test"
+            or receipt.get("dex_engine") != "dex" or receipt.get("profile") != fmt.OFFICIAL_PROFILES["neev"]
+            or any(key in receipt for key in (*SCOPED_FAST_FLAGS, "vehicles", "fast_delta_count"))):
+        raise ValueError("Universal 실차 시험 ZIP의 빌드 영수증 불일치")
+    return True
+
+
+def check_universal_build(receipt, build):
+    # DCore는 첫 줄만 읽고 payload_sha256은 커밋이 들어가는 BUILD를 제외한다.
+    trial = universal_test_receipt(receipt)
+    words = build.split()
+    if fmt.native_receipt(receipt):
+        if build.partition(b"\n")[0].split()[:1] != [fmt.LABEL.encode("ascii")]:
+            raise ValueError("Native 후보 ZIP의 BUILD 제품명 불일치")
+        fmt.validate_native_build(build, receipt["build_tier"])
+        return
+    if any(w == b"variant=native" or w.partition(b"=")[0] in (b"native_test", b"native_release") for w in words):
+        raise ValueError("다른 후보에 Native 표시가 있습니다")
+    if fmt.all_fast_test_receipt(receipt):
+        first = build.partition(b"\n")[0].split()
+        expected = [b"tier=fast-test", b"variant=fast"]
+        for row in (first, words):
+            if (row[:1] != [fmt.LABEL.encode("ascii")] or
+                    sorted(w for w in row if w.partition(b"=")[0] in
+                           (b"tier", b"variant", b"build_tier", b"test_build", b"universal_test")) != expected):
+                raise ValueError("전체 Fast 시험본의 BUILD 표시 불일치")
+        return
+    if not (trial or receipt.get("package_variant") == "universal" or b"variant=universal" in words
+            or any(w.partition(b"=")[0] == b"universal_test" for w in words)):
+        return
+    if not trial and "build_tier" not in receipt and "universal_test" not in receipt and not any(
+            w.partition(b"=")[0] in (b"tier", b"universal_test") for w in words):
+        return  # 빌드 티어 도입 이전의 보관본
+    first = build.partition(b"\n")[0].split()
+    expected = [b"variant=universal", b"tier=fast-test", b"universal_test=1"] if trial else [
+        b"variant=universal", b"tier=official-release"]
+    def tokens(line):
+        return sorted(w for w in line if w.partition(b"=")[0] in (
+            b"variant", b"tier", b"universal_test", b"test_build", b"build_tier"))
+    if (receipt.get("package_variant") != "universal"
+            or receipt.get("build_tier") != ("fast-test" if trial else "official-release")
+            or tokens(words) != sorted(expected) or tokens(first[1:]) != sorted(expected)
+            or (trial and first[:1] != [fmt.LABEL.encode("ascii")])):
+        raise ValueError("Universal 후보 ZIP의 BUILD 식별자와 빌드 영수증 불일치")
+
+
 def archive_inventory(archive):
     """Inner members, NEMESIS patch targets and (when present in legacy ZIPs) verified outer source/ members.
 
@@ -428,6 +484,13 @@ def archive_inventory(archive):
         tier_tokens = [w[5:].decode("ascii", "replace") for w in build.split() if w.startswith(b"tier=")]
         if tier_tokens and (len(tier_tokens) != 1 or tier_tokens[0] != build_tier):
             raise ValueError(f"후보 ZIP의 BUILD tier={tier_tokens!r}과 build_tier={build_tier!r}가 다릅니다")
+    check_universal_build(receipt, build)
+    if fmt.native_receipt(receipt):
+        if (fmt.native_dex_index(inner_bytes) != inner_bytes.get(fmt.DEX_NATIVE_INDEX)
+                or any(n.endswith(".lpd") or n.startswith("files/porter") for n in members)):
+            raise ValueError("Native 후보 ZIP의 포터, 규칙 또는 델타 구성 불일치")
+    elif fmt.DEX_NATIVE_TOOL in members or any(n.startswith("files/dex-native/") or n.endswith(".dnp") for n in members):
+        raise ValueError("다른 후보에 Native DEX 포터 또는 규칙이 있습니다")
     shipped = None
     if sources:
         listed = sources.pop("source/SOURCES.sha256", b"").decode("ascii")
@@ -1637,14 +1700,40 @@ def driver_problems(binding, needed, passed, kinds):
     return problems
 
 
+def native_chain_tier(chain):
+    """The chain records the installation policy even before CP qualification completes."""
+    package = chain.get("stages", {}).get("package", {})
+    installs = package.get("install_zips")
+    flags = [key for key in ("native_test", "native_release") if key in chain]
+    if not flags and not (isinstance(installs, dict) and "native" in installs):
+        return None
+    trial = flags == ["native_test"]
+    mode = "native-test-install-zip" if trial else "native-release-install-zip"
+    if (len(flags) != 1 or chain[flags[0]] is not True
+            or chain.get("host_os") != "linux" or chain.get("qemu_arm_verified") is not True
+            or chain.get("official_fast_only") or chain.get("propagate")
+            or any(k in chain or k in package for k in (*SCOPED_FAST_FLAGS, "universal_test", "with_fast_test"))
+            or package.get("mode") not in ("verified-candidate", mode)
+            or not isinstance(installs, dict) or set(installs) != {"native"}
+            or not isinstance(installs["native"], dict)
+            or not installs["native"].get("sha256")
+            or installs["native"]["sha256"] != package.get("install_zip_sha256")
+            or not isinstance(package.get("dex_comparison"), dict)
+            or package["dex_comparison"].get("java_matches") != 56
+            or "fast_deltas" in package):
+        raise ValueError("Native 체인의 티어, 설치 ZIP 또는 Java 비교 결과 불일치")
+    return "fast-test" if trial else "official-release"
+
+
 def resolve_installed_native_dir(chain_out, archive=None):
-    """Resolve package/installed-native-{fast,universal} from archive BUILD_RECEIPT + chain-receipt SHA-256."""
+    """Resolve the candidate's restored ARM files using both archive and chain receipts."""
     if not chain_out:
         return None
     root = Path(chain_out)
     pkg_dir = root / "package"
     receipt_path = root / "chain-receipt.json"
-    stages = json.loads(receipt_path.read_bytes())["stages"] if receipt_path.is_file() else None
+    chain = json.loads(receipt_path.read_bytes()) if receipt_path.is_file() else {}
+    stages = chain.get("stages")
     pkg_stage = stages.get("package", {}) if isinstance(stages, dict) else {}
     install_zips = pkg_stage.get("install_zips") if isinstance(pkg_stage, dict) else None
     neev040_test = pkg_stage.get("neev040_fast_test") is True
@@ -1653,6 +1742,19 @@ def resolve_installed_native_dir(chain_out, archive=None):
     if sum((neev040_test, neev_test, neev_ax1_test)) > 1:
         raise ValueError("체인 영수증에 복수의 실차 테스트 Fast 플래그가 설정됨")
     is_fast_test = neev040_test or neev_test or neev_ax1_test
+    universal_test = chain.get("universal_test") is True
+    native_tier = native_chain_tier(chain)
+    paired = chain.get("with_fast_test") is True
+    if "with_fast_test" in chain and (not paired or not universal_test):
+        raise ValueError("전체 Fast 시험본은 Universal 시험본과 함께 검증해야 합니다")
+    variants = {"universal", "fast"} if paired else {"universal"}
+    if universal_test and (is_fast_test or any(chain.get(k) for k in SCOPED_FAST_FLAGS)
+                           or not isinstance(install_zips, dict) or set(install_zips) != variants):
+        raise ValueError("Universal 실차 시험 체인의 ZIP 구성 불일치")
+    if paired and (pkg_stage.get("install_zip_sha256") != install_zips["universal"].get("sha256")
+                   or not install_zips["fast"].get("sha256")
+                   or install_zips["fast"]["sha256"] == pkg_stage.get("install_zip_sha256")):
+        raise ValueError("전체 시험본은 서로 다른 Universal·Fast 지문이 필요합니다")
     if neev040_test:
         fast_test_dir = pkg_dir / "installed-native-neev040-fast"
         expected_vehicles = ["neev040"]
@@ -1673,7 +1775,16 @@ def resolve_installed_native_dir(chain_out, archive=None):
         with zipfile.ZipFile(archive_path) as zf:
             build_receipt = json.loads(zf.read("BUILD_RECEIPT.json")) if "BUILD_RECEIPT.json" in zf.namelist() else {}
         variant = build_receipt.get("package_variant")
-        if is_fast_test or build_receipt.get("test_build") is True:
+        full_fast = fmt.all_fast_test_receipt(build_receipt)
+        if (build_receipt["build_tier"] if fmt.native_receipt(build_receipt) else None) != native_tier:
+            raise ValueError("Native ZIP과 체인 영수증의 티어 불일치")
+        if (full_fast != (paired and variant == "fast")
+                or universal_test_receipt(build_receipt) != (universal_test and not full_fast)):
+            raise ValueError("Universal 실차 시험 ZIP과 체인 영수증 불일치")
+        if universal_test or native_tier:
+            if not full_fast and pkg_stage.get("install_zip_sha256") != archive_sha:
+                raise ValueError("전체 후보 ZIP과 체인 SHA-256 불일치")
+        elif is_fast_test or build_receipt.get("test_build") is True:
             if (not is_fast_test or build_receipt.get("test_build") is not True or variant != "fast"
                     or neev040_test != (build_receipt.get("neev040_fast_test") is True)
                     or build_receipt.get("vehicles") != expected_vehicles or install_zips is not None
@@ -1683,7 +1794,7 @@ def resolve_installed_native_dir(chain_out, archive=None):
                 raise ValueError(f"실차 테스트 Fast 네이티브 출력 폴더가 없습니다: {fast_test_dir}")
             return fast_test_dir
         if isinstance(install_zips, dict):
-            if variant not in ("fast", "universal") or variant not in install_zips:
+            if variant not in ("fast", "universal", "native") or variant not in install_zips:
                 raise ValueError(f"chain-receipt.json에 변형 {variant!r} 항목이 없습니다")
             if install_zips[variant].get("sha256") != archive_sha:
                 raise ValueError(f"후보 ZIP({variant}) SHA-256과 chain-receipt.json이 다름")
@@ -1698,6 +1809,9 @@ def resolve_installed_native_dir(chain_out, archive=None):
 
     if is_fast_test:
         return fast_test_dir if fast_test_dir.is_dir() else None
+    if universal_test or native_tier:
+        target = pkg_dir / ("installed-native-native" if native_tier else "installed-native-universal")
+        return target if target.is_dir() else None
     for cand in ("installed-native", "installed-native-universal", "installed-native-fast"):
         d = pkg_dir / cand
         if d.is_dir():
@@ -1868,6 +1982,8 @@ def run(archive=None, ledger=None, *, strict=False, suite=None, needed=None, bin
         if needed != extra:
             raise ValueError("공개 시험 목록과 비공개 출고 목록의 차이 " + str(sorted(needed ^ extra)))
     if suite is None:
+        from tools.build import ensure_wireless_host
+        ensure_wireless_host()
         from tests.core import test_cp_connection_history
         suite = unittest.defaultTestLoader.loadTestsFromModule(test_cp_connection_history)
     if module_sources is None:

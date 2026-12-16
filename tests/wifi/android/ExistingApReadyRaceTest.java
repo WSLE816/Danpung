@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 public final class ExistingApReadyRaceTest {
     private static void attach(Object owner, int role) {
         switch (role) {
+            case 1: DanpungExistingAp.attachGpm(owner); break;
             case 2: DanpungExistingAp.attachPp(owner); break;
             case 3: DanpungExistingAp.attachIap2(owner); break;
             case 4: DanpungExistingAp.attachDipo(owner); break;
@@ -32,6 +33,8 @@ public final class ExistingApReadyRaceTest {
         long now = 10000L;
         String discovery = "";
         ApLease next;
+        int fetches, discoveryReads, clockReads;
+        Runnable duringFetch;
         final java.util.List<Runnable> posted = new java.util.ArrayList<Runnable>();
         final CountDownLatch sampled = new CountDownLatch(1);
         final CountDownLatch published = new CountDownLatch(1);
@@ -40,8 +43,9 @@ public final class ExistingApReadyRaceTest {
         volatile int readCount;
         volatile boolean timedOut;
 
-        public long now() { return now; }
+        public long now() { clockReads++; return now; }
         public String discovery() {
+            discoveryReads++;
             String snapshot = discovery;
             if (reader == Thread.currentThread()) {
                 int c = ++readCount;
@@ -54,7 +58,14 @@ public final class ExistingApReadyRaceTest {
             }
             return snapshot;
         }
-        public ApLease fetch(int role) { return next; }
+        public ApLease fetch(int role) {
+            fetches++;
+            ApLease result = next;
+            Runnable update = duringFetch;
+            duringFetch = null;
+            if (update != null) update.run();
+            return result;
+        }
         public void post(Runnable r) { synchronized (posted) { posted.add(r); } }
         public void cancel() { }
         void drain() {
@@ -126,8 +137,8 @@ public final class ExistingApReadyRaceTest {
         final Explorer explorer = new Explorer();
         explorer.mALConnectedThread.put("peer", new Object());
         rt.discovery = "1;6;1;1;0";
-        DanpungExistingAp.resetForTest();
-        ExistingApClient.installForTest(rt, 1, null);
+        ApFixture.reset();
+        ApFixture.install(rt, 1);
         DanpungExistingAp.attachGpm(owner);
         ExistingApClient.pollOnce();
         check("gpm-defer", DanpungExistingAp.aaDeferStart(explorer, "peer"));
@@ -159,10 +170,10 @@ public final class ExistingApReadyRaceTest {
         FakeDipoBridge.stockHotspotCalls = 0;
         rt.discovery = "1;6;1;1;0"; // STATE_EXTERNAL_PENDING
         rt.now = 10000L;
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(
+        ApFixture.reset();
+        ApFixture.stockHooks(
                 FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
-        ExistingApClient.installForTest(rt, role, null);
+        ApFixture.install(rt, role);
         attach(owner, role);
         ExistingApClient.pollOnce();
 
@@ -216,10 +227,10 @@ public final class ExistingApReadyRaceTest {
         FakeDipoBridge.stockHotspotCalls = 0;
         rt.discovery = "1;6;1;1;0"; // STATE_EXTERNAL_PENDING
         rt.now = 10000L;
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(
+        ApFixture.reset();
+        ApFixture.stockHooks(
                 FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
-        ExistingApClient.installForTest(rt, role, null);
+        ApFixture.install(rt, role);
         attach(owner, role);
         ExistingApClient.pollOnce();
 
@@ -253,10 +264,10 @@ public final class ExistingApReadyRaceTest {
         FakeDipoBridge.stockHotspotCalls = 0;
         rt4.discovery = "1;6;1;1;0";
         rt4.now = 10000L;
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(
+        ApFixture.reset();
+        ApFixture.stockHooks(
                 FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
-        ExistingApClient.installForTest(rt4, 4, null);
+        ApFixture.install(rt4, 4);
         attach(svc4, 4);
         ExistingApClient.pollOnce();
         // Publish READY right before dipoOwn's state() check sees it, while simulating state()==READY path.
@@ -272,8 +283,8 @@ public final class ExistingApReadyRaceTest {
         FakeService.mMsgQueue.clear();
         rt3.discovery = "1;6;1;1;0";
         rt3.now = 10000L;
-        DanpungExistingAp.resetForTest();
-        ExistingApClient.installForTest(rt3, 3, null);
+        ApFixture.reset();
+        ApFixture.install(rt3, 3);
         attach(svc3, 3);
         ExistingApClient.pollOnce();
         FutureTask<Boolean> req3 = new FutureTask<Boolean>(new Callable<Boolean>() {
@@ -299,10 +310,10 @@ public final class ExistingApReadyRaceTest {
         FakeDipoBridge.stockHotspotCalls = 0;
         rt.discovery = "1;6;1;1;0"; // STATE_EXTERNAL_PENDING
         rt.now = 10000L;
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(
+        ApFixture.reset();
+        ApFixture.stockHooks(
                 FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
-        ExistingApClient.installForTest(rt, role, null);
+        ApFixture.install(rt, role);
         attach(ownerA, role);
         ExistingApClient.pollOnce();
 
@@ -352,10 +363,10 @@ public final class ExistingApReadyRaceTest {
         FakeDipoBridge.stockHotspotCalls = 0;
         rt.discovery = "1;6;1;1;0"; // STATE_EXTERNAL_PENDING
         rt.now = 10000L;
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(
+        ApFixture.reset();
+        ApFixture.stockHooks(
                 FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
-        ExistingApClient.installForTest(rt, role, null);
+        ApFixture.install(rt, role);
         attach(ownerA, role);
         ExistingApClient.pollOnce();
 
@@ -382,10 +393,10 @@ public final class ExistingApReadyRaceTest {
         FakePpHelper.stockOnCalls = 0;
         FakeDipoBridge.stockHotspotCalls = 0;
         rt.discovery = "1;6;1;1;0";
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(
+        ApFixture.reset();
+        ApFixture.stockHooks(
                 FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
-        ExistingApClient.installForTest(rt, role, null);
+        ApFixture.install(rt, role);
         java.lang.reflect.Field listener = ExistingApClient.class.getDeclaredField("stateListener");
         listener.setAccessible(true);
         attach(first, role);
@@ -421,10 +432,10 @@ public final class ExistingApReadyRaceTest {
         final RaceRuntime rt = new RaceRuntime();
         final FakeService first = new FakeService();
         final FakeService second = new FakeService();
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(
+        ApFixture.reset();
+        ApFixture.stockHooks(
                 FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
-        ExistingApClient.installForTest(rt, 4, null);
+        ApFixture.install(rt, 4);
         attach(first, 4);
         rt.setStock(1, 2);
         FutureTask<Boolean> request = new FutureTask<Boolean>(new Callable<Boolean>() {
@@ -453,7 +464,7 @@ public final class ExistingApReadyRaceTest {
         runSignalToHandlerSwap(2, false);
         runSignalToHandlerSwap(2, true);
         runSignalToHandlerSwap(4, true);
-        DanpungExistingAp.resetForTest();
+        ApFixture.reset();
     }
 
     public static void runIap2FullQueueBoundedRetry() throws Exception {
@@ -465,8 +476,8 @@ public final class ExistingApReadyRaceTest {
             for (int i = 0; i < 100; i++) BoundedQueueService.mMsgQueue.add(new Object());
             rt.discovery = "1;6;1;1;0"; // STATE_EXTERNAL_PENDING
             rt.now = 10000L;
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rt, 3, null);
+            ApFixture.reset();
+            ApFixture.install(rt, 3);
             attach(owner, 3);
             ExistingApClient.pollOnce();
             check("iap2-full-armed", DanpungExistingAp.iap2Send(owner));
@@ -485,7 +496,7 @@ public final class ExistingApReadyRaceTest {
             DanpungExistingAp.detach(owner);
         }
 
-        // 2. 100-slot queue still full on Attempt 1, drained ~100ms later -> Timer delayed retry resumes once!
+        // 2. 100-slot queue still full on Attempt 1, drained ~100ms later -> a delayed retry resumes once.
         {
             RaceRuntime rt = new RaceRuntime();
             BoundedQueueService owner = new BoundedQueueService();
@@ -493,19 +504,19 @@ public final class ExistingApReadyRaceTest {
             for (int i = 0; i < 100; i++) BoundedQueueService.mMsgQueue.add(new Object());
             rt.discovery = "1;6;1;1;0";
             rt.now = 20000L;
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rt, 3, null);
+            ApFixture.reset();
+            ApFixture.install(rt, 3);
             attach(owner, 3);
             ExistingApClient.pollOnce();
             check("iap2-delayed-armed", DanpungExistingAp.iap2Send(owner));
             rt.setReady(1, 2, 20000L, 23000L);
-            // Attempt 1 runs while queue is STILL full -> schedules bounded Timer retry (75 ms)
+            // Attempt 1 runs while queue is STILL full -> schedules bounded retry (75 ms)
             rt.drain();
             check("iap2-delayed-still-full", BoundedQueueService.mMsgQueue.size() == 100);
-            // Now drain queue and wait for bounded Timer retry to post Attempt 2
+            // Now drain queue and wait for bounded retry to post Attempt 2
             BoundedQueueService.mMsgQueue.clear();
-            long end = System.currentTimeMillis() + 1500L;
-            while (System.currentTimeMillis() < end) {
+            long startNs = System.nanoTime();
+            while (System.nanoTime() - startNs < TimeUnit.MILLISECONDS.toNanos(1500L)) {
                 rt.drain();
                 if (!BoundedQueueService.mMsgQueue.isEmpty()) break;
                 Thread.sleep(20L);
@@ -525,8 +536,8 @@ public final class ExistingApReadyRaceTest {
             for (int i = 0; i < 100; i++) BoundedQueueService.mMsgQueue.add(new Object());
             rt.discovery = "1;6;1;1;0";
             rt.now = 30000L;
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rt, 3, null);
+            ApFixture.reset();
+            ApFixture.install(rt, 3);
             attach(ownerA, 3);
             ExistingApClient.pollOnce();
             check("iap2-swap-armed", DanpungExistingAp.iap2Send(ownerA));
@@ -549,8 +560,8 @@ public final class ExistingApReadyRaceTest {
             for (int i = 0; i < 100; i++) BoundedQueueService.mMsgQueue.add(new Object());
             rt.discovery = "1;6;1;1;0";
             rt.now = 40000L;
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rt, 3, null);
+            ApFixture.reset();
+            ApFixture.install(rt, 3);
             attach(owner, 3);
             ExistingApClient.pollOnce();
             check("iap2-expired-armed", DanpungExistingAp.iap2Send(owner));
@@ -563,10 +574,169 @@ public final class ExistingApReadyRaceTest {
         }
 
         BoundedQueueService.mMsgQueue.clear();
-        DanpungExistingAp.resetForTest();
+        ApFixture.reset();
+    }
+
+    // 같은 인스턴스의 중복 바인딩은 진행 중인 AP 요청에 영향을 주지 않는다.
+    static void duplicateAttach(int role, boolean toStock) throws Exception {
+        RaceRuntime rt = new RaceRuntime();
+        FakeService owner = new FakeService();
+        Explorer explorer = new Explorer();
+        explorer.mALConnectedThread.put("peer", new Object());
+        FakeService.mMsgQueue.clear();
+        FakePpHelper.stockOnCalls = FakeDipoBridge.stockHotspotCalls = 0;
+        ApFixture.reset();
+        ApFixture.stockHooks(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        rt.discovery = "1;8;11;1;0";
+        ApFixture.install(rt, role);
+        attach(owner, role);
+        boolean pending = role == 1 ? DanpungExistingAp.aaDeferStart(explorer, "peer")
+                : role == 2 ? DanpungExistingAp.ppTurnOn()
+                : role == 3 ? DanpungExistingAp.iap2Send(owner) : DanpungExistingAp.dipoOwn();
+        check("duplicate-pending-" + role, pending);
+        attach(owner, role);
+        if (toStock) rt.setStock(11, 2); else rt.setReady(11, 2, rt.now, rt.now + 3000);
+        attach(owner, role);
+        ExistingApClient.pollOnce();
+        rt.drain();
+        check("duplicate-wake-" + role + "-" + toStock,
+                explorer.starts == (role == 1 ? 1 : 0)
+                && owner.starts == (!toStock && role == 2 ? 1 : 0)
+                && FakePpHelper.stockOnCalls == (toStock && role == 2 ? 1 : 0)
+                && FakeService.mMsgQueue.size() == (role == 3 ? 1 : 0)
+                && FakeDipoBridge.stockHotspotCalls == (toStock && role == 4 ? 1 : 0));
+        DanpungExistingAp.detach(owner);
+        java.lang.reflect.Field listener = ExistingApClient.class.getDeclaredField("stateListener");
+        listener.setAccessible(true);
+        check("detach-unsubscribed-" + role, listener.get(null) == null && ExistingApClient.current() == null);
+    }
+
+    static void staleFetch(int role) {
+        final RaceRuntime rt = new RaceRuntime();
+        ApFixture.reset();
+        ApFixture.install(rt, role);
+        // 공급자가 재시작하고 같은 세대 번호를 다시 쓰는 사이, 옛 응답이 뒤늦게 도착한다.
+        rt.duringFetch = new Runnable() {
+            public void run() { rt.setReady(23, 5, rt.now, rt.now + 3000); }
+        };
+        rt.setReady(22, 5, rt.now, rt.now + 3000);
+        ApLease current = ExistingApClient.current();
+        check("late-reply-" + role, current != null && current.epoch == 23 && current.generation == 5);
+        ExistingApClient.stop();
+    }
+
+    static void repeatedDiscovery(int role) {
+        RaceRuntime rt = new RaceRuntime();
+        ApFixture.reset();
+        ApFixture.install(rt, role);
+        rt.setReady(30, 2, rt.now, rt.now + 3000);
+        ApLease first = ExistingApClient.current();
+        for (int i = 0; i < 5; ++i) ExistingApClient.pollOnce();
+        check("repeated-sample-" + role, first != null && ExistingApClient.current() == first && rt.fetches == 1);
+        rt.now += 1000;
+        rt.setReady(30, 2, rt.now, rt.now + 3000);
+        check("renew-same-" + role, rt.fetches == 2 && ExistingApClient.current(first)
+                && ExistingApClient.current().expires == rt.now + 3000);
+        rt.now += 3000;
+        ExistingApClient.pollOnce();
+        check("exact-expiry-" + role, rt.fetches == 2 && ExistingApClient.current() == null);
+        rt.setReady(31, 2, rt.now, rt.now + 3000);
+        check("restart-" + role, rt.fetches == 3 && ExistingApClient.current() != null && !ExistingApClient.current(first));
+        ExistingApClient.stop();
+    }
+
+    private static void runLifecycle(int role) throws Exception {
+        observeRoute(role);
+        duplicateAttach(role, true);
+        duplicateAttach(role, false);
+        staleFetch(role);
+        repeatedDiscovery(role);
+    }
+
+    private static void observeRoute(int role) throws Exception {
+        java.lang.reflect.Field generation=ExistingApClient.class.getDeclaredField("routeGeneration");
+        java.lang.reflect.Field flags=ExistingApClient.class.getDeclaredField("observedRoute");
+        generation.setAccessible(true);
+        flags.setAccessible(true);
+        RaceRuntime rt=new RaceRuntime();
+        FakeService old=new FakeService(), current=new FakeService();
+        ApFixture.reset();
+        ApFixture.install(rt, role);
+        attach(old,role);
+        check("no discovery evidence",flags.getInt(null)==0);
+        rt.setStock(11,1);
+        check("stock role",flags.getInt(null)==1);
+        rt.discovery="1;8;11;2;0";
+        ExistingApClient.pollOnce();
+        check("external pending",flags.getInt(null)==2);
+        rt.setReady(11,3,rt.now,rt.now+3000);
+        long first=generation.getLong(null);
+        check("fresh external lease",flags.getInt(null)==3);
+        rt.now+=1000;
+        rt.setReady(11,3,rt.now,rt.now+3000);
+        check("same transport renewal",generation.getLong(null)==first);
+        rt.setReady(12,3,rt.now,rt.now+3000);
+        check("restarted provider",generation.getLong(null)>first);
+        long renewed=generation.getLong(null);
+        attach(current,role);
+        DanpungExistingAp.detach(old);
+        check("service replaced",generation.getLong(null)==renewed+1 && flags.getInt(null)==3);
+        rt.now+=3000;
+        check("expiry",ExistingApClient.current()==null && flags.getInt(null)==4);
+        DanpungExistingAp.detach(current);
+        check("detached",flags.getInt(null)==0);
+    }
+
+    // Hold the first worker sample until READY has arrived on the hook thread.
+    // This also covers a notification that precedes the worker's timed wait.
+    private static void runWorkerWake(final int role) throws Exception {
+        final Thread caller = Thread.currentThread();
+        final CountDownLatch sampled = new CountDownLatch(1), release = new CountDownLatch(1);
+        final CountDownLatch fetched = new CountDownLatch(1);
+        final ExistingApClient.Runtime rt = new ExistingApClient.Runtime() {
+            public long now() { return 10000L; }
+            public String discovery() {
+                if (Thread.currentThread() != caller && sampled.getCount() != 0) {
+                    sampled.countDown();
+                    try { release.await(4, TimeUnit.SECONDS); }
+                    catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
+                    return "1;6;3;1;0";
+                }
+                return sampled.getCount() == 0 ? "1;0;3;2;12000" : "1;6;3;1;0";
+            }
+            public ApLease fetch(int who) {
+                if (who == role && Thread.currentThread() != caller) fetched.countDown();
+                return null;
+            }
+            public void cancel() { }
+            public void post(Runnable task) { throw new AssertionError("no pending job"); }
+        };
+        ApFixture.reset();
+        ApFixture.install(rt, role);
+        ExistingApClient.stop();
+        java.lang.reflect.Field manual = ExistingApClient.class.getDeclaredField("manual");
+        manual.setAccessible(true);
+        manual.setBoolean(null, false);
+        try {
+            ExistingApClient.start(role);
+            check("initial worker sample", sampled.await(4, TimeUnit.SECONDS));
+            for (int n=0; n<16; n++)
+                check("hint alone cannot supply credentials",
+                        ExistingApClient.state() == ExistingApClient.STATE_EXTERNAL_PENDING);
+            check("fetch stays on existing worker", fetched.getCount() == 1);
+            release.countDown();
+            check("missed READY before next 1s poll role=" + role, fetched.await(700, TimeUnit.MILLISECONDS));
+            check("provider refused", ExistingApClient.peekLease() == null);
+        } finally {
+            release.countDown();
+            ExistingApClient.stop();
+            manual.setBoolean(null, true);
+        }
     }
 
     public static void runAll() throws Exception {
+        for (int role = 1; role <= 4; role++) runWorkerWake(role);
+        for (int role = 1; role <= 4; role++) runLifecycle(role);
         runGpmPending();
         for (int role = 2; role <= 4; role++) {
             int control = runReadyRace(role, false);
@@ -579,12 +749,14 @@ public final class ExistingApReadyRaceTest {
         runCurrentToReadyWindow();
         runServiceSwapIsolation();
         runIap2FullQueueBoundedRetry();
-        DanpungExistingAp.resetForTest();
+        ApFixture.reset();
     }
 
     public static void main(String[] args) throws Exception {
         if (args.length == 2 && "role".equals(args[0])) {
             int role = Integer.parseInt(args[1]);
+            runWorkerWake(role);
+            runLifecycle(role);
             if (role == 1) {
                 runGpmPending();
                 System.out.println("existing_ap_restored_role=ok role=1");

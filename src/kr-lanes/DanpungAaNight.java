@@ -14,6 +14,8 @@ public final class DanpungAaNight implements Runnable {
     private int mode;
     private int selection;
     private int lastRaw;
+    private int lastReplay = -1;
+    private String cycle;
     private boolean automatic, replaying;
     private long revision;
     private Handler handler;
@@ -29,6 +31,7 @@ public final class DanpungAaNight implements Runnable {
         synchronized (LOCK) {
             if (active != null) active.cancel();
             active = null;
+            DanpungProjectionNight.resetAa();
             try {
                 if (owner != null && sensor != null && DanpungProjectionNight.enabled())
                     active = new DanpungAaNight(owner, sensor, DanpungProjectionNight.uiMode());
@@ -44,13 +47,32 @@ public final class DanpungAaNight implements Runnable {
                 active.replaying = false;
                 return true;
             }
-            active.automatic = true;
+            active.cycle = currentCycle();
+            active.automatic = active.cycle != null;
             active.lastRaw = raw ? 1 : 0;
+            // The stock callback is resolved by forAa after this hook returns.
+            // Its input alone cannot prove which value reached the phone.
+            active.lastReplay = -1;
             active.selection = DanpungProjectionNight.aaSelection();
-            active.arm(active.selection);
+            if (active.automatic) active.arm(active.selection);
+            else active.cancel();
             active.revision++;
             return false;
         }
+    }
+
+    private static String currentCycle() {
+        try { return DanpungProjectionNight.scope(1); }
+        catch (Throwable unavailable) { return null; }
+    }
+
+    // Under LOCK. A fresh live sensor report can establish a new ACC generation.
+    private boolean sameCycle() {
+        if (cycle != null && cycle.equals(currentCycle())) return true;
+        automatic = false;
+        revision++;
+        cancel();
+        return false;
     }
 
     /** Any override transaction suspends refresh until another automatic report. */
@@ -68,6 +90,7 @@ public final class DanpungAaNight implements Runnable {
             if (active != null && active.source.get() == sensor) {
                 active.cancel();
                 active = null;
+                DanpungProjectionNight.resetAa();
             }
         }
     }
@@ -122,7 +145,7 @@ public final class DanpungAaNight implements Runnable {
                     if (prior == mode) return;
                     session.mode = mode;
                 }
-                if (!session.automatic || (!resume && prior == 0)) return;
+                if (!session.automatic || !session.sameCycle() || (!resume && prior == 0)) return;
                 owner = session.receiver.get();
                 sensor = session.source.get();
                 if (owner == null || sensor == null || !DanpungProjectionNight.enabled()) {
@@ -132,7 +155,9 @@ public final class DanpungAaNight implements Runnable {
                 }
                 selection = DanpungProjectionNight.aaSelection();
                 session.arm(selection);
-                if (session.selection == selection && (resume || selection >= 0)) return;
+                // In automatic mode VideoSetup can change while AA is hidden,
+                // even if neither the UI theme nor the user's choice changed.
+                if (session.selection == selection && selection >= 0) return;
                 // Never leave a synthetic test phase latched after the test is disabled.
                 restoreRaw = session.selection >= 2 ? session.lastRaw : -1;
                 revision = ++session.revision;
@@ -148,9 +173,14 @@ public final class DanpungAaNight implements Runnable {
             // Only the original public reporting method applies overrides and calls JNI.
             synchronized (owner) {
                 synchronized (LOCK) {
-                    if (active != session || session.revision != revision || !session.automatic) return;
+                    if (active != session || session.revision != revision || !session.automatic
+                            || !session.sameCycle()) return;
                     if (DanpungProjectionNight.aaSelection() != selection) {
                         if (selection >= 2) session.arm(selection);
+                        return;
+                    }
+                    if (resume && selection < 0 && session.selection == selection && session.lastReplay == out) {
+                        if (raw >= 0) session.lastRaw = raw;
                         return;
                     }
                     // LOCK is reentrant and remains held until the call returns. A concurrent
@@ -159,6 +189,7 @@ public final class DanpungAaNight implements Runnable {
                     try {
                         report.invoke(sensor, Boolean.valueOf(out == 1));
                         session.selection = selection;
+                        session.lastReplay = out;
                         if (raw >= 0) session.lastRaw = raw;
                     }
                     finally { session.replaying = false; }

@@ -16,7 +16,8 @@ pub(crate) use shared::{stamp_shape as valid_stamp, mirrored_diagnostic, numeric
 pub use detail::DetailFilter;
 pub(crate) use detail::{export_line, high_signal};
 pub(crate) use detail::{
-    cache_finished_detail, closed_detail_cache, revoke_detail_cache, DetailExport, DETAIL_CACHE_DIR,
+    cache_finished_detail, closed_detail_cache, revoke_detail_cache, set_detail_cache_parked,
+    settle_detail_cache, DetailExport, DETAIL_CACHE_DIR,
 };
 #[cfg(test)]
 pub(crate) use detail::export_line_oracle;

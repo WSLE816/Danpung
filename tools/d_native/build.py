@@ -12,16 +12,17 @@ from fetch_tools import DEFAULT_CACHE, TARGET, check_rustc, prepare_kitkat
 
 REPO = Path(__file__).resolve().parents[2]
 MUSL = "armv7-unknown-linux-musleabi"
-LIBRARIES = (("d-lanes", "libDLanes.so"), ("d-carplay", "libDCarPlay.so"), ("d-aa", "libDAA.so"))
+LIBRARIES = (("d-lanes", "libDLanes.so"), ("d-carplay", "libDCarPlay.so"), ("d-aa", "libDAA.so"),
+             ("d-wireless", "libDWireless.so"))
 PRODUCT_NAMES = tuple(name for _, name in LIBRARIES) + ("bin/DCore",)
 LINTS = ("unwrap_used", "expect_used", "indexing_slicing", "arithmetic_side_effects", "panic", "todo", "unimplemented")
 # DCore 심볼 해시의 서브웨이브 입력.
-DEFAULT_WAVE = "098r11"
-BUILD_VERSION = "0.9.8-r11"
+DEFAULT_WAVE = "099r5"
+BUILD_VERSION = "0.9.9-r5"
 
 
 def wave_label(wave):
-    """릴리스 식별자 `danpung-0.9.8-r11`를 DCore 배지 `098r11`로 접는다. 그 밖의 라벨은 그대로 둔다."""
+    """릴리스 식별자 `danpung-0.9.9-r5`를 DCore 배지 `099r5`로 접는다. 그 밖의 라벨은 그대로 둔다."""
     if isinstance(wave, str) and (m := re.fullmatch(r"danpung-(\d)\.(\d)\.(\d)-r(\d{1,2})", wave)):
         return "".join(m.groups()[:3]) + "r" + m.group(4)
     return wave
@@ -105,7 +106,7 @@ def build(output, imports, musl_root, *, lint=True, wave=DEFAULT_WAVE, guest=Fal
 
         run("clean")
         if guest and lint:
-            run("test", "--offline", "--locked", "-p", "d-lanes", "--", "--nocapture")
+            run("test", "--offline", "--locked", "-p", "d-lanes", "-p", "d-wireless", "--", "--nocapture")
         from kitkat_metadata import metadata_flags
         common = ["-Clinker-flavor=ld.lld", f"-Clinker={lld}", "-Clto=fat", "-Ccodegen-units=1",
                   "-Clink-arg=--build-id=none", "-Clink-arg=-z", "-Clink-arg=noexecstack",

@@ -673,17 +673,28 @@ public final class SystemProbe implements ProviderCore.Probe {
         } finally { try { socket.close(); } finally { local.delete(); } }
     }
 
+    private static volatile Method propGet, propSet;
+
     public static String property(String name) {
         try {
-            return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class, String.class)
-                    .invoke(null, name, "");
+            Method read = propGet;
+            if (read == null) propGet = read = Class.forName("android.os.SystemProperties")
+                    .getMethod("get", String.class, String.class);
+            return (String) read.invoke(null, name, "");
         } catch (Throwable ignored) { return ""; }
     }
-    public static void publish(String value) {
+
+    // Compare the live value, not the previous attempt. A public READY expiry
+    // renewal or a lost property update must reach the clients on the next poll.
+    public static boolean publish(String value) {
         try {
-            Class.forName("android.os.SystemProperties").getMethod("set", String.class, String.class)
-                    .invoke(null, ProviderCore.PROPERTY, value);
-        } catch (Throwable ignored) { }
+            if (value.equals(property(ProviderCore.PROPERTY))) return true;
+            Method write = propSet;
+            if (write == null) propSet = write = Class.forName("android.os.SystemProperties")
+                    .getMethod("set", String.class, String.class);
+            write.invoke(null, ProviderCore.PROPERTY, value);
+            return value.equals(property(ProviderCore.PROPERTY));
+        } catch (Throwable ignored) { return false; }
     }
 
     public static String read(File file, int maximum) throws IOException {

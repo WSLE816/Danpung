@@ -11,9 +11,9 @@ if __name__ == "__main__" and sys.flags.isolated:
 
 # CP10·CP11·F07은 이 모듈의 domain_sources로 ProviderCore만 독립 검증한다.
 if __package__:
-    from .build import ROOT, SRC, compile_java, domain_sources as domain_sources, jdk, lane_host_sources
+    from .build import ROOT, SRC, compile_java, domain_sources as domain_sources, ensure_wireless_host, jdk, lane_host_sources
 else:
-    from build import ROOT, SRC, compile_java, domain_sources as domain_sources, jdk, lane_host_sources
+    from build import ROOT, SRC, compile_java, domain_sources as domain_sources, ensure_wireless_host, jdk, lane_host_sources
 
 
 def run_test(class_path, name, args=(), directory=None):
@@ -31,15 +31,20 @@ def host_tests(temp):
     classes = temp / "classes"
     tests = ROOT / "tests"
     inputs = lane_host_sources()
+    inputs.extend([SRC / "kr-lanes/DanpungAutoProjection.java", tests / "core/HostAutoProjectionTest.java"])
     inputs.extend((tests / "wifi").glob("*.java"))
     stream_fixture = tests / "climate/CpStreamBridgeFixture.java"
     if stream_fixture.is_file():
         inputs.append(stream_fixture)
     inputs.append(tests / "core/CoreFormatsTest.java")
     compile_java(inputs, classes)
-    for name in ("NavigationMessageTest", "HostPhoneKeyTest", "HostLegacyLanesTest", "HostCpStandardTest",
+    for name in ("HostAutoProjectionTest", "NavigationMessageTest", "HostPhoneKeyTest", "HostLegacyLanesTest", "HostCpStandardTest", "HostHudTest", "HostCpLookupTest",
                  "MediaPopupTest", "HostProjectionNightTest", "HostDLanesInvariantTest", "dnative.HostDLanesFuseTest"):
         run_test([classes], "kr.danpung." + name, directory=temp)
+    for watch in ("active", "denied"):
+        run_test([classes], "kr.danpung.HostLogFenceTest", [watch], directory=temp)
+    for source in ("aa", "cp"):
+        run_test([classes], "kr.danpung.HostHudTest", [source], directory=temp)
     run_test([classes], "kr.danpung.dnative.HostPrimaryBridgeTest", [temp], directory=temp)
     run_test([classes], "kr.danpung.grt.ProviderCoreTest", directory=temp)
     run_test([classes], "kr.danpung.cpc.CoreFormatsTest", directory=temp)
@@ -61,6 +66,11 @@ def climate_tests(temp, android_jar):
     test_inputs = [p for p in (ROOT / "tests/climate").rglob("*.java") if p.name != "UiSyncPanelHistory.java"]
     compile_java(test_inputs, classes, [src_classes, *dependencies])
     test_cp = [classes, src_classes, *dependencies]
+    power = temp / "cp-power"
+    power.mkdir()
+    subprocess.run([jdk("java"), "-Xverify:all", "-cp", os.pathsep.join(map(str, test_cp)),
+                    "kr.danpung.cpc.CarPlayPolicyTest", "--power-only"], cwd=temp, check=True,
+                   env=dict(os.environ, DANPUNG_HUB_HOST_MOCK=str(power)), timeout=30)
     run_test(test_cp, "kr.danpung.cpc.AaClimateRailTest", directory=temp)
     for name in ("kr.danpung.dnative.HostDCarPlayBridgeTest", "kr.danpung.dnative.HostDIap2BridgeTest",
                  "kr.danpung.cpc.CarPlayPolicyTest", "kr.danpung.cpc.BplistUiSyncTest",
@@ -80,8 +90,18 @@ def wifi_android_tests(temp, android_jar):
                   ("android/os/ServiceManager.java", "com/hkmc/gpm/IGpmInterfaces.java"))
     compile_java(inputs, classes, [android_jar])
     for name in ("kr.danpung.grt.SystemProbeExternalTest", "kr.danpung.usbexisting.WirelessSwitchRegressionTest",
-                 "kr.danpung.usbexisting.IapNativeHealthTest"):
+                 "kr.danpung.usbexisting.SwitchStateTest", "kr.danpung.usbexisting.IapNativeHealthTest",
+                 "kr.danpung.usbexisting.DiscoveryParityTest", "kr.danpung.usbexisting.ApDeadlineTest"):
         run_test([classes, android_jar], name, directory=temp)
+    power = temp / "power"
+    power.mkdir()
+    subprocess.run([jdk("java"), "-Xverify:all", "-cp", os.pathsep.join(map(str, [classes, android_jar])),
+                    "kr.danpung.usbexisting.PowerCycleTest"], env=dict(os.environ, DANPUNG_HUB_HOST_MOCK=str(power)),
+                   cwd=temp, check=True, timeout=40)
+    subprocess.run([jdk("java"), "-Djava.library.path=" + str(temp), "-cp",
+                    os.pathsep.join(map(str, [classes, android_jar])),
+                    "kr.danpung.usbexisting.WirelessSwitchRegressionTest", "no-native"],
+                   cwd=temp, check=True)
 
 
 if __name__ == "__main__":
@@ -89,6 +109,7 @@ if __name__ == "__main__":
     parser.add_argument("--android-jar", type=Path, help="공조 IPC 및 무선 전환 호스트 검사에 사용할 Android SDK API 18의 android.jar")
     parser.add_argument("--cp-history-receipt", type=Path, help="누적 CP 시험 결과 JSON을 기록할 경로")
     args = parser.parse_args()
+    ensure_wireless_host()
     with tempfile.TemporaryDirectory() as temp:
         host_tests(Path(temp))
         if args.android_jar:

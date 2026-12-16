@@ -49,7 +49,7 @@ fn standard_and_ultra_keep_full_catalog_bytes_and_style() -> Result<(), CodecErr
         assert_eq!(items.len(), 12);
         let hvac = entry(items, 512).ok_or(CodecErr::Unsupported)?;
         let seat = entry(items, 1024).ok_or(CodecErr::Unsupported)?;
-        assert!(matches!(hvac.get("version"), Some(Decoded::Ascii("1.63250"))));
+        assert!(matches!(hvac.get("version"), Some(Decoded::Ascii("2.63250"))));
         assert!(matches!(seat.get("version"), Some(Decoded::Ascii("1.21592"))));
         let style = entry(items, 768).ok_or(CodecErr::Unsupported)?;
         let chars = children(
@@ -58,7 +58,7 @@ fn standard_and_ultra_keep_full_catalog_bytes_and_style() -> Result<(), CodecErr
         );
         match kind {
             Catalog::Standard => {
-                assert_eq!(original.len(), 14_359);
+                assert_eq!(original.len(), 14_372);
                 assert_eq!(chars.len(), 1);
                 assert!(matches!(
                     entry(chars, 770)
@@ -68,7 +68,7 @@ fn standard_and_ultra_keep_full_catalog_bytes_and_style() -> Result<(), CodecErr
                 ));
             }
             Catalog::Ultra => {
-                assert_eq!(original.len(), 14_467);
+                assert_eq!(original.len(), 14_480);
                 assert!(matches!(style.get("version"), Some(Decoded::Ascii("1.1"))));
                 for id in 770..=772 {
                     assert!(matches!(

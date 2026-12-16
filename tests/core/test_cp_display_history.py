@@ -262,7 +262,7 @@ public final class InitialNightModeTest {
             files=dict(owner.STUBS)
             files["com/ev6/cpwl/OwnerRegressionSuite.java"]=owner.TEST_MAIN_JAVA
             files["com/ev6/cpwl/InitialNightModeTest.java"]=driver
-            paths=[owner.OWNER_SRC,owner.DELETE_SRC]
+            paths=[owner.ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java", owner.OWNER_SRC,owner.DELETE_SRC]
             for rel,data in files.items():
                 p=jwork/rel
                 p.parent.mkdir(parents=True,exist_ok=True)
@@ -392,14 +392,14 @@ public final class InitialNightModeTest {
             # labels and rebuilt DEX digests recorded by the porter for this ZIP.
             v040_inputs = {
                 json.loads(profile.read_bytes())["stock"]["app/HKMC_DiPO.odex"]["md5"]
-                for profile in (ROOT / "profiles/hyundai").glob("*/kor/261103/profile.json")
+                for profile in (ROOT / "profiles").glob("*/*/kor/261103/profile.json")
             }
             count = 0
             for label, data in archive_dex(archive, members, "HKMC_DiPO"):
                 if label in members:
                     v040 = read_fast_delta(members, label)[8:24].hex() in v040_inputs
                 else:
-                    v040 = label in {"neev040", "ax1040", "nx4040"}
+                    v040 = label in {"neev040", "ax1040", "nx4040", "cvev040"}
                 verify_dipo_dex(data, label, v040=v040)
                 count += 1
             self.assertGreater(count, 0, "후보 HKMC_DiPO 복원 누락")

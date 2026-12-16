@@ -12,16 +12,17 @@ import tempfile
 import tomllib
 import zipfile
 
-VERSION = "0.9.8-r11"
+VERSION = "0.9.9-r5"
 
-PACKAGE_VERSION = "0.9.8.11"
+# Use a fresh package revision for the native DEX porter.
+PACKAGE_VERSION = "0.9.9.5"
 
 LABEL = "danpung-" + VERSION
 WAVE = VERSION
 SAFEMODE_NAME = f"Danpung_{VERSION}_SafeMode.zip"
 BUILD_TIERS = frozenset({"fast-test", "official-release"})
 PAYLOAD_EXCLUDED_MEMBERS = frozenset({"BUILD"})
-ACTIVE_D_LIBS = ("libDLanes.so", "libDCarPlay.so", "libDAA.so")
+ACTIVE_D_LIBS = ("libDLanes.so", "libDCarPlay.so", "libDAA.so", "libDWireless.so")
 CLIMATE_SERVICE = {
     "name": "dp-climate", "kind": "sh", "path": "dp-manager/climate.sh",
     "exec": "dp-manager/climate.sh", "uid": "root", "mode": "restart",
@@ -63,11 +64,11 @@ V039_SELECTORS = (
 
 V040_SELECTORS = tuple(
     f"{product}.KOR.{variant}.V040.001.261103"
-    for product in ("ECOHMC", "NEEV", "AX1", "NX4", "HYUNDAI")
+    for product in ("ECOHMC", "NEEV", "AX1", "NX4", "HYUNDAI", "CVEV", "ECOKMC")
     for variant in ("0000", "S5W_M")
 )
 MULTI_VEHICLE_SELECTORS = V039_SELECTORS + V040_SELECTORS
-MULTI_VEHICLE_MODELS = "neev_kr,ax1_kr,nx4_kr,ceev_kr"
+MULTI_VEHICLE_MODELS = "neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr"
 NEEV040_SELECTORS = tuple(
     f"{product}.KOR.{variant}.V040.001.261103"
     for product in ("ECOHMC", "NEEV")
@@ -105,12 +106,15 @@ LP_ROLES = {
 }
 
 LP_TABLE_MAX = 64 * 1024
+DEX_NATIVE_TOOL = "bin/lp-dex-porter"
+DEX_NATIVE_INDEX = "files/dex-native/SHA256SUMS"
 
 # Members extracted with the executable bit (NEMESIS keeps the ZIP mode). bin/DCore is never a tool=
 # target (N-4), so it must carry 0755 itself (C-19, carbon P0-08).
 EXECUTABLE_MEMBERS = frozenset({
     "bin/lp-danpung",
     "bin/lp-native-porter",
+    DEX_NATIVE_TOOL,
     "bin/DCore",
 })
 
@@ -120,12 +124,13 @@ NATIVE_RUNTIME_NAMES = frozenset({
     "fragment.fp", "recipe.json", "feature.bin", "formats.bin", "pcm_write.bin", "converter.bin", "libev6aac.so",
 })
 
-# C-23 D-naming contract. Fixed exceptions (U-6): E-1/E-2 install-time patch executors keep their
+# C-23 D-naming contract. E-1/E-2/E-4 install-time patch executors keep their
 # NEMESIS tool= names, E-3 is the optional EV6 codec adapter that keeps its stock-compatible SONAME.
 D_NAMING_EXCEPTIONS = {
     "bin/lp-danpung": "E-1",
     "bin/lp-native-porter": "E-2",
     "libev6aac.so": "E-3",
+    DEX_NATIVE_TOOL: "E-4",
 }
 
 D_LIB_MEMBER_RE = re.compile(r"files/lib/([0-9a-f]{8})/(libD[A-Za-z0-9_]+\.so)")
@@ -138,8 +143,87 @@ OFFICIAL_PROFILES = {
     "neev040": "hyundai/neev/kor/261103",
     "ax1040": "hyundai/ax1/kor/261103",
     "nx4040": "hyundai/nx4/kor/261103",
+    "cvev040": "kia/cvev/kor/261103",
 }
+OFFICIAL_FAST_DELTA_COUNT = 41
 MULTI_VEHICLE_PROFILE_IDS = frozenset(OFFICIAL_PROFILES.values())
+
+
+def native_dex_index(members):
+    """Bind one static ARM program and one edit plan per generation and app."""
+    wanted = {DEX_NATIVE_TOOL, *DEX_NATIVE_RULES}
+    present = {n for n in members if (n.startswith("files/dex-native/") and n != DEX_NATIVE_INDEX)
+               or n == DEX_NATIVE_TOOL or n.endswith(".dnp")}
+    if present != wanted:
+        fail("Native requires exactly one DEX porter and fourteen edit plans")
+    elf = members[DEX_NATIVE_TOOL]
+    if (len(elf) < 52 or elf[:6] != b"\x7fELF\x01\x01" or elf[16:20] != b"\x02\x00\x28\x00"
+            or len(elf) > 4 << 20):
+        fail("Native DEX porter must be an ARM executable")
+    for path in DEX_NATIVE_RULES:
+        data = members[path]
+        if not 40 < len(data) <= (32 << 20) or data[:4] != b"DNP1" or not 0 < int.from_bytes(data[4:8], "little") <= (32 << 20):
+            fail(f"invalid native edit plan: {path}")
+    rows = "".join(f"{sha256(members[k])}  {k}\n" for k in sorted(DEX_NATIVE_RULES)).encode("ascii")
+    if elf.count(f"DANPUNG-DNP1|{VERSION}|{sha256(rows)}".encode("ascii")) != 1:
+        fail("Native DEX rule digest differs from the packaged ARM code")
+    return f"{sha256(elf)}  {DEX_NATIVE_TOOL}\n".encode("ascii") + rows
+
+
+def native_receipt(receipt):
+    """Both Native tiers require the same complete, ARM-verified rule set."""
+    if (receipt.get("package_variant") != "native"
+            and not any(k in receipt for k in ("native_test", "native_release", "native_rule_count"))):
+        return False
+    tier = receipt.get("build_tier")
+    if (receipt.get("package_variant") != "native" or tier not in ("fast-test", "official-release")
+            or receipt.get("profile") != OFFICIAL_PROFILES["neev"] or receipt.get("dex_engine") != "exec"
+            or receipt.get("host_os") != "linux" or receipt.get("qemu_arm_verified") is not True
+            or type(receipt.get("native_rule_count")) is not int or receipt["native_rule_count"] != len(DEX_NATIVE_RULES)
+            or type(receipt.get("fast_delta_count")) is not int or receipt["fast_delta_count"] != 0
+            or any(k in receipt for k in ("native_release", "universal_test", "all_fast_test", "vehicles", "neev040_fast_test",
+                                          "neev_fast_test", "neev_ax1_fast_test"))):
+        raise ValueError("Native 패키지의 엔진·검증 범위·규칙 수 불일치")
+    if tier == "fast-test":
+        if receipt.get("native_test") is not True or receipt.get("test_build") is not True:
+            raise ValueError("Native 시험본에는 native_test와 test_build가 모두 필요합니다.")
+    elif "native_test" in receipt or "test_build" in receipt:
+        raise ValueError("Native 정식 구성에는 시험 표식을 사용할 수 없습니다.")
+    return True
+
+
+def native_test_receipt(receipt):
+    return native_receipt(receipt) and receipt["build_tier"] == "fast-test"
+
+
+def validate_native_build(build: bytes, tier: str) -> None:
+    """The device reads line one. Reject duplicate or hidden tier markers anywhere."""
+    if tier not in ("fast-test", "official-release"):
+        raise ValueError("Native BUILD requires an explicit tier")
+    expected = [b"variant=native", b"tier=" + tier.encode("ascii")]
+    if tier == "fast-test":
+        expected.append(b"native_test=1")
+    keys = {b"variant", b"tier", b"native_test", b"native_release", b"universal_test",
+            b"build_tier", b"test_build", b"all_fast_test", b"neev040_fast_test",
+            b"neev_fast_test", b"neev_ax1_fast_test"}
+    for content in (build.partition(b"\n")[0], build):
+        if sorted(w for w in content.split() if w.partition(b"=")[0] in keys) != sorted(expected):
+            raise ValueError("Native BUILD requires unique first-line variant and matching tier markers")
+
+
+def all_fast_test_receipt(receipt):
+    """Recognize only the full Fast companion of a two-generation S2 trial."""
+    if "all_fast_test" not in receipt:
+        return False
+    if (receipt["all_fast_test"] is not True or receipt.get("test_build") is not True
+            or receipt.get("package_variant") != "fast" or receipt.get("build_tier") != "fast-test"
+            or receipt.get("profile") != OFFICIAL_PROFILES["neev"] or receipt.get("dex_engine") != "exec"
+            or receipt.get("host_os") != "linux" or receipt.get("qemu_arm_verified") is not True
+            or receipt.get("fast_delta_count") != OFFICIAL_FAST_DELTA_COUNT
+            or receipt.get("vehicles") != list(OFFICIAL_PROFILES)
+            or any(k in receipt for k in ("universal_test", "neev040_fast_test", "neev_fast_test", "neev_ax1_fast_test"))):
+        raise ValueError("전체 Fast 실차 시험본의 엔진·검증 범위·델타 수 불일치")
+    return True
 
 
 def verification_profile(profile, *, linux_verify, strict):
@@ -155,7 +239,7 @@ def native_output_reference(profile):
     A draft can inherit a digest only for byte-identical input. It is not a
     qualification. The packager still verifies the ARM output for external ports.
     """
-    if (VERSION != "0.9.8-r11" or PACKAGE_VERSION != "0.9.8.11"
+    if (VERSION != "0.9.9-r5" or PACKAGE_VERSION != "0.9.9.5"
             or profile.get("id") not in MULTI_VEHICLE_PROFILE_IDS):
         return profile
     expected_model = profile["id"].split("/")[1] + "_kr"
@@ -190,6 +274,8 @@ PORTER_APPS = (
     "Bluetooth",
     "HKMC_BtSettings",
 )
+DEX_NATIVE_RULES = tuple(f"files/dex-native/{gen}/{app}.dnp"
+                         for gen in ("V039", "V040") for app in PORTER_APPS)
 
 DEPENDS = (
     "usb-handler@>=1.17.2",
@@ -302,7 +388,7 @@ def check_d_naming(members: dict[str, bytes], sections: dict[str, dict[str, str]
     """C-23: every Danpung executable under bin/ and every farmed/added .so carries an uppercase D.
 
     Scope: bin/** executables, files/lib/** libraries and every *.so member.
-    N-1 uppercase D (or a fixed E-1..E-3 exception), N-2 bin/ names <= 15 bytes (comm), N-3 [A-Za-z0-9._-],
+    N-1 uppercase D (or a fixed E-1..E-4 exception), N-2 bin/ names <= 15 bytes (comm), N-3 [A-Za-z0-9._-],
     N-4 no [patch.N] tool= may reference bin/D* or libD*, and libD*.so SONAME equals its file name.
     """
     report = []
@@ -311,6 +397,9 @@ def check_d_naming(members: dict[str, bytes], sections: dict[str, dict[str, str]
         if not (name.startswith(("bin/", "files/lib/")) or base.endswith(".so")):
             continue
         exception = D_NAMING_EXCEPTIONS.get(name) or D_NAMING_EXCEPTIONS.get(base)
+        if name == DEX_NATIVE_TOOL and {s for s, row in sections.items() if row.get("tool") == name} != {
+                f"patch.{i}" for i in range(5, 12)}:
+            fail("C-23 E-4 is restricted to the seven install-time ODEX patches")
         if not re.fullmatch(r"[A-Za-z0-9._-]+", base):
             fail(f"C-23 N-3: invalid D-native file name {name!r}")
         if exception is None and "D" not in base:
@@ -697,7 +786,7 @@ def verify_no_outer_sources(outer: dict[str, bytes]) -> None:
         fail(f"outer install ZIP must not contain source/ members: {leaked[:4]}")
 
 
-PATCH_TOOL_PREFIXES = ("files/lp/", "files/native-porter/", "files/porter/", "files/porter-", "patches/")
+PATCH_TOOL_PREFIXES = ("files/lp/", "files/native-porter/", "files/dex-native/", "files/porter/", "files/porter-", "patches/")
 
 
 def patch_tool_surface(members: dict[str, bytes]) -> dict[str, str]:
@@ -706,7 +795,7 @@ def patch_tool_surface(members: dict[str, bytes]) -> dict[str, str]:
     `--expect-same-patch-tools` compares this surface of a runtime-only rebuild with the previous ZIP.
     """
     surface = {name: sha256(data) for name, data in members.items()
-               if name in ("bin/lp-danpung", "bin/lp-native-porter") or name.startswith(PATCH_TOOL_PREFIXES)}
+               if name in ("bin/lp-danpung", "bin/lp-native-porter", DEX_NATIVE_TOOL) or name.startswith(PATCH_TOOL_PREFIXES)}
     sections, _ = parse_ini_strict(members["NEMESIS.data"].decode("utf-8"))
     for sec_name, sec in sections.items():
         if sec_name.startswith("patch."):
@@ -973,6 +1062,7 @@ def validate_nemesis_meta(meta_bytes: bytes, members: dict[str, bytes]) -> dict:
     #   [patch.5..11]    .odex -> homogeneously either:
     #                             engine=dex  (Universal: pack=files/porter, app=<App>, 28 files, 0 .lpd)
     #                             engine=exec (Fast: tool=bin/lp-danpung, args=odex <App>, stamped .lpd, 0 files/porter/*)
+    #                             engine=exec (Native: bin/lp-dex-porter, 14 DNP1 rules, 0 .lpd)
     #   [patch.12]       cfg   -> engine=exec, tool=bin/lp-danpung, args=cfg featurexml, optional=1
     patch_secs = sorted(
         (int(s.split(".")[1]), s) for s in sections if re.fullmatch(r"patch\.\d+", s)
@@ -984,6 +1074,9 @@ def validate_nemesis_meta(meta_bytes: bytes, members: dict[str, bytes]) -> dict:
         from asm_extensions import policies
         extension_policy = policies()
     seen_targets = set()
+    native_dex = DEX_NATIVE_TOOL in members
+    if not native_dex and any(n.startswith("files/dex-native/") or n.endswith(".dnp") for n in members):
+        fail("native DEX rules without their porter")
     dex_engine: str | None = None
     odex_apps: list[str] = []
     for idx, sec_name in patch_secs:
@@ -1042,8 +1135,9 @@ def validate_nemesis_meta(meta_bytes: bytes, members: dict[str, bytes]) -> dict:
             else:
                 if "pack" in sec or "app" in sec:
                     fail(f"[{sec_name}] engine=exec must not set pack=/app=")
-                if sec.get("tool") != "bin/lp-danpung" or "bin/lp-danpung" not in members:
-                    fail(f"[{sec_name}] engine=exec .odex patch requires tool=bin/lp-danpung")
+                wanted_tool = DEX_NATIVE_TOOL if native_dex else "bin/lp-danpung"
+                if sec.get("tool") != wanted_tool or wanted_tool not in members:
+                    fail(f"[{sec_name}] engine=exec .odex patch requires tool={wanted_tool}")
                 args_val = sec.get("args", "")
                 if len(args_val.encode("utf-8")) > LP_ARGS_MAX or not args_val.startswith("odex "):
                     fail(f"[{sec_name}] expected args=odex <App>, got {args_val!r}")
@@ -1057,7 +1151,7 @@ def validate_nemesis_meta(meta_bytes: bytes, members: dict[str, bytes]) -> dict:
             if sec.get("engine") != "exec":
                 fail(f"[{sec_name}] expected engine=exec")
             tool = sec.get("tool", "")
-            if tool not in members:
+            if tool != "bin/lp-danpung" or tool not in members:
                 fail(f"[{sec_name}] tool missing: {tool!r}")
             args_val = sec.get("args", "")
             if target != "/system/onebin/*/featurexml.cfg" or target.count("*") != 1:
@@ -1117,7 +1211,16 @@ def validate_nemesis_meta(meta_bytes: bytes, members: dict[str, bytes]) -> dict:
         if not row.startswith("odex|") and row.split("|")[1] not in so_rows_allowed:
             fail(f"files/lp/manifest-dex.txt row without a declared so patch: {row[:60]!r}")
     fast_delta_count = 0
-    if dex_engine == "dex":
+    if native_dex:
+        if (dex_engine != "exec" or set(odex_apps) != set(PORTER_APPS)
+                or porter_members_list or lpd_members or odex_rows or dex_info["rows"]
+                or any(k.startswith("patches/") or k.endswith((".dex", ".odex", ".delta"))
+                       or v.startswith((b"LPD1", b"LPA1", b"dex\n", b"dey\n")) for k, v in members.items())):
+            fail("Native DEX requires seven exec patches without deltas or a Java porter pack")
+        index = native_dex_index(members)
+        if members.get(DEX_NATIVE_INDEX) != index or dex_info["porter_pack"] != sha256(index):
+            fail("native DEX manifest or program digest mismatch")
+    elif dex_engine == "dex":
         if lpd_members:
             fail(f"engine=dex package must not contain .lpd members: {lpd_members[:3]}")
         if odex_rows:
@@ -1194,8 +1297,30 @@ def validate_nemesis_meta(meta_bytes: bytes, members: dict[str, bytes]) -> dict:
     tier_tokens = [w[5:].decode("ascii", "replace") for w in build_words if w.startswith(b"tier=")]
     if tier_tokens and (len(tier_tokens) != 1 or tier_tokens[0] not in BUILD_TIERS):
         fail(f"Invalid BUILD tier token: {tier_tokens!r}")
+    if native_dex or any(w.partition(b"=")[0] in (b"native_test", b"native_release")
+                         or w == b"variant=native" for w in build_words):
+        try:
+            validate_native_build(members.get("BUILD", b""), tier_tokens[0] if tier_tokens else "")
+        except ValueError as exc:
+            fail(str(exc))
+        if not native_dex or models_val != UNIVERSAL_MODELS or os_val != ",".join(UNIVERSAL_SELECTORS):
+            fail("Native requires the ARM DEX porter and all domestic V039 and V040 selectors")
+    if (any(w.partition(b"=")[0] == b"universal_test" for w in build_words)
+            or (dex_engine == "dex" and tier_tokens == ["fast-test"])):
+        def trial_fields(words):
+            return sorted(w for w in words if w.partition(b"=")[0] in (
+                b"variant", b"tier", b"universal_test", b"test_build", b"build_tier"))
+
+        expected = sorted([b"variant=universal", b"tier=fast-test", b"universal_test=1"])
+        if (trial_fields(build_words) != expected
+                or trial_fields(members["BUILD"].splitlines()[0].split()) != expected):
+            fail("Universal test requires unique first-line variant, tier and universal_test=1")
+        if (dex_engine != "dex" or PORTER_PACK_INDEX not in members
+                or models_val != UNIVERSAL_MODELS or os_val != ",".join(UNIVERSAL_SELECTORS)):
+            fail("Universal test requires both firmware packs and all Universal selectors")
     if {b"wave=r2-w3", b"wave=r2-w4a", b"wave=r2-w4b", b"wave=0.9.7-r2", b"wave=0.9.7-r3", b"wave=0.9.7-r4", f"wave={WAVE}".encode("ascii")}.intersection(build_words):
-        if tuple(src.rsplit("/", 1)[-1] for src in active_d_libs) != ACTIVE_D_LIBS:
+        expected_libs = ACTIVE_D_LIBS if f"wave={WAVE}".encode("ascii") in build_words else ACTIVE_D_LIBS[:3]
+        if tuple(src.rsplit("/", 1)[-1] for src in active_d_libs) != expected_libs:
             fail(f"{WAVE} requires the active D-native libraries {ACTIVE_D_LIBS}")
     bindings = farmed_file_bindings(ev6_codec.HELPER in members, active_d_libs)
     if [s for _, s in file_secs] != [f"file.{i}" for i in range(1, len(bindings) + 1)]:
@@ -1558,8 +1683,9 @@ def render_inner_descriptor(
     model: str,
     description: str,
     dex_engine: str = "dex",
+    native_dex: bool = False,
 ) -> bytes:
-    if dex_engine not in ("dex", "exec"):
+    if dex_engine not in ("dex", "exec") or native_dex and dex_engine != "exec":
         fail(f"Unsupported dex_engine: {dex_engine!r}")
     lines = [
         "[nemesis]",
@@ -1617,7 +1743,7 @@ def render_inner_descriptor(
                     f'[patch.{row["index"]}]',
                     f'target={row["target"]}',
                     "engine=exec",
-                    "tool=bin/lp-danpung",
+                    f"tool={DEX_NATIVE_TOOL}" if native_dex else "tool=bin/lp-danpung",
                     f'args=odex {row["key"]}',
                     f'stop={row["stop"]}',
                 ])

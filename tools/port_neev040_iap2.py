@@ -43,6 +43,8 @@ ROOT = Path(__file__).resolve().parents[1]
 IPC_DEX = "85d7a636a5dad2142ba63ce614a60b071d31b77a342adf0594d67ef029ef6005"
 LEGACY_HELPERS_COUNT = 34
 LEGACY_HELPERS_SHA256 = "9309e5b0984a27424e63f985fba56dbfeb3ef57ca4a0bee5b40038eb86054f7f"
+WIRELESS_SO = "libDWireless.so"
+WIRELESS_JNI = ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I")
 
 
 def compiled_lanes_helpers(receipt):
@@ -56,32 +58,54 @@ def compiled_lanes_helpers(receipt):
             (n.endswith(".smali") and n.startswith(tuple(base + "$" for base in bases)))}
 
 
-def iap2_helpers(compilation, closure_receipt, donor_sha256, lanes_elf, carplay_elf):
+def iap2_helpers(compilation, closure_receipt, donor_sha256, lanes_elf, carplay_elf, wireless_elf=None):
     """차선 JNI가 없는 경우에도 전체 컴파일 목록과 기검증한 V039 입력에 제외 사유를 결속한다."""
     if not compilation or lanes_elf:
-        check(bool(compilation) == bool(lanes_elf) and (not carplay_elf or compilation),
+        check(not wireless_elf and bool(compilation) == bool(lanes_elf) and (not carplay_elf or compilation),
               "DLanes 도우미 영수증 및 JNI ELF 쌍")
         return compiled_lanes_helpers(compilation) if compilation else frozenset()
-    check(carplay_elf and proven_omissions(closure_receipt, donor_sha256), "iAP2 단독 JNI 증명")
+    omitted = proven_omissions(closure_receipt, donor_sha256)
+    check(carplay_elf and omitted, "iAP2 JNI 증명")
     stages = json.loads(read(closure_receipt))["stages"]
     files = json.loads(read(compilation))["smali_sha256"]
     check(stages["java-lanes"]["pass"] is True and files == stages["java-lanes"]["smali_sha256"],
           "V039 컴파일 영수증 불일치")
     app = "Iap2ServerApp"
     jni = stages["dalvik-verify"]["apps"][app]["jni_bindings"]
-    check(jni["pass"] is True and jni["elf_tables"] == ["libDCarPlay.so"]
-          and jni["elf_sha256"] == {"libDCarPlay.so": sha(carplay_elf)}
-          and jni["matched_owners"] == {"libDCarPlay.so": ["Lkr/danpung/dnative/DIap2Bridge;"]},
-          "V039 iAP2 단독 JNI 검증")
+    hashes = {"libDCarPlay.so": sha(carplay_elf)}
+    owners = {"libDCarPlay.so": ["Lkr/danpung/dnative/DIap2Bridge;"]}
+    extra = set()
+    if wireless_elf:
+        from toolchain.chain.dalvik_verify import read_dpjni_table
+        check(omitted == WAKE_OMITTED and read_dpjni_table(wireless_elf) == [WIRELESS_JNI]
+              and jni.get("matched_registrations", {}).get(WIRELESS_SO) == [list(WIRELESS_JNI)],
+              "V039 iAP2 무선 정책 JNI 서명")
+        hashes[WIRELESS_SO] = sha(wireless_elf)
+        owners[WIRELESS_SO] = [WIRELESS_JNI[0]]
+        extra.add(Path(WIRELESS_JNI[0][1:-1] + ".smali"))
+    check(jni["pass"] is True and jni["elf_tables"] == sorted(hashes)
+          and jni["elf_sha256"] == hashes and jni["matched_owners"] == owners,
+          "V039 iAP2 JNI 검증")
     helpers = compiled_lanes_helpers(compilation)
     excluded = {p for p in helpers if p.name.startswith("DLanes")}
     expected = {"DLanesBridge", "DLanesBridge$1", "DLanesBridge$Platform", "DLanesCodec"}
     pruned = stages["usbwifi-existing"]["apps"][app]["closure"]["pruned_classes"]
+    # Keep the legacy helper inventory pinned. Only this exact nested class
+    # can be added by the paired Java compilation and verified DEX closure.
+    observer = "kr/danpung/DanpungLog$FenceWatch.smali"
+    if observer in files:
+        defs = ("kr/danpung/DanpungLog.smali", observer)
+        check(wireless_elf and all(isinstance(files.get(name), str)
+                                   and re.fullmatch("[0-9a-f]{64}", files[name])
+                                   and "L" + name.removesuffix(".smali") + ";" not in pruned
+                                   for name in defs),
+              "V039 로그 작성자 컴파일·폐포 확인")
+        extra.add(Path(observer))
     check({p.stem for p in excluded} == expected
           and {p.stem for p in helpers - excluded} == {"DIap2Bridge", "DIap2Bridge$1", "DIap2Bridge$Platform"}
           and {"L" + p.with_suffix("").as_posix() + ";" for p in excluded} <= set(pruned),
           "V039 차선 JNI 제외 목록")
-    return helpers - excluded
+    return (helpers - excluded) | extra
 
 
 # V039의 정적 메서드 폐포로 제거된 경로만 원래 34개 목록에 역산한다.
@@ -96,6 +120,9 @@ OMITTED_HELPERS = frozenset(Path("kr/danpung/" + suffix + ".smali") for suffix i
 # 역산하지 않고 실제 24개 경로와 다른 세 프로세스의 제외 증명을 모두 검사한다.
 WAKE_HELPERS_COUNT = 24
 WAKE_HELPERS_SHA256 = "6182b39615e1f86b4d8504e1bfcd4ecfe424d0850899a34376872ba9d6176131"
+# 무선 정책과 기록 경계 감시자를 함께 검증한 기부자에서만 이전 Listener를 뺀 목록을 허용한다.
+STATE_WAKE_COUNT = 23
+STATE_WAKE_SHA256 = "f7c209fd8c81b85095c26865c1eeb0581acd6a79253861c7177498b9f659fd9b"
 _AP_PREFIX = "kr/danpung/usbexisting/DanpungExistingAp"
 WAKE_OMITTED = frozenset(Path(_AP_PREFIX + "$" + suffix + ".smali") for suffix in (
     "1", "1$1", "2", "AaWork", "DipoWake", "DipoWake$1", "GpmWake", "GpmWake$1", "PendingAa",
@@ -130,13 +157,19 @@ def proven_omissions(receipt, donor_sha256):
     return OMITTED_HELPERS
 
 
-def check_helpers(additions, lanes_helpers, omitted=frozenset()):
+def check_helpers(additions, lanes_helpers, omitted=frozenset(), verified_added=None):
     paths = set(additions)
     check(len(paths) == len(additions) and lanes_helpers <= paths, "V039 DLanes 도우미 목록")
+    if verified_added is not None:
+        check(len(paths) == verified_added, "V039 Dalvik 신규 클래스 수")
     check(omitted in (frozenset(), OMITTED_HELPERS, WAKE_OMITTED) and not paths & omitted, "V039 도우미 제외 집합")
     expected = paths - lanes_helpers
     if omitted == WAKE_OMITTED:
         count, digest = WAKE_HELPERS_COUNT, WAKE_HELPERS_SHA256
+        if verified_added == len(lanes_helpers) + STATE_WAKE_COUNT:
+            check({Path(WIRELESS_JNI[0][1:-1] + ".smali"), Path("kr/danpung/DanpungLog$FenceWatch.smali")}
+                  <= lanes_helpers, "V039 무선 정책 및 기록 감시자 확인")
+            count, digest = STATE_WAKE_COUNT, STATE_WAKE_SHA256
     else:
         count, digest = LEGACY_HELPERS_COUNT, LEGACY_HELPERS_SHA256
         expected.update(omitted)
@@ -158,7 +191,7 @@ def tree_digest(directory):
     return h.hexdigest()
 
 
-def prepare(repo, donor, stock, output, lanes_helpers=frozenset(), omitted=frozenset()):
+def prepare(repo, donor, stock, output, lanes_helpers=frozenset(), omitted=frozenset(), verified_added=None):
     """donor는 패치한 V039, stock은 V040 순정. 둘 다 API 17 baksmali 출력이다."""
     check(tree_digest(stock) == "780219c5b61127ac81f3e9d928467a7e9dcb9acaa347f5661446cfa5f7b5facb",
           "V040 deodex 결과")
@@ -213,7 +246,7 @@ def prepare(repo, donor, stock, output, lanes_helpers=frozenset(), omitted=froze
     # 외부 AP는 리플렉션으로 OEM 필드/메서드를 찾는다. 이 APK의 사본만 변경한다.
     additions = [p.relative_to(donor) for p in (donor / "kr/danpung").rglob("*.smali")]
     additions += [PKG / "Ev6BtTrigger.smali"]
-    check_helpers(additions, lanes_helpers, omitted)
+    check_helpers(additions, lanes_helpers, omitted, verified_added)
     for rel in additions:
         f = output / rel
         check(not f.exists(), rel)
@@ -281,11 +314,11 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def audit(stock, patched, edits, additions, lanes_helpers=frozenset(), omitted=frozenset()):
+def audit(stock, patched, edits, additions, lanes_helpers=frozenset(), omitted=frozenset(), verified_added=None):
     """재조립한 전체 클래스 집합과 순정 헤더·필드·메서드 변경 범위를 검사한다."""
     stock_classes = {f.relative_to(stock) for f in stock.rglob("*.smali")}
     allowed = set(additions)
-    check_helpers(additions, lanes_helpers, omitted)
+    check_helpers(additions, lanes_helpers, omitted, verified_added)
     check(not stock_classes.intersection(allowed), "V040 순정 클래스와 V039 도우미 충돌")
     expected = stock_classes | allowed
     found = {f.relative_to(patched) for f in patched.rglob("*.smali")}
@@ -325,6 +358,7 @@ def main():
     parser.add_argument("--lanes-receipt", type=Path, help="V039 java-lanes의 compile-receipt.json")
     parser.add_argument("--lanes-elf", type=Path, help="같은 V039 체인에서 검증한 libDLanes.so")
     parser.add_argument("--carplay-elf", type=Path, help="iAP2 브리지가 배정된 V039 libDCarPlay.so")
+    parser.add_argument("--wireless-elf", type=Path, help="무선 정책을 검증한 V039 libDWireless.so")
     parser.add_argument("--out", type=Path, required=True, help="공개 저장소 밖의 새 작업 디렉터리")
     parser.add_argument("--java", default="java")
     parser.add_argument("--cp", required=True, help="smali 및 baksmali 2.5.2 클래스 경로")
@@ -343,7 +377,13 @@ def main():
     check(sha(args.donor) == args.donor_sha256, "V039 donor")
     omitted = proven_omissions(args.closure_receipt, args.donor_sha256)
     lanes_helpers = iap2_helpers(args.lanes_receipt, args.closure_receipt, args.donor_sha256,
-                                 args.lanes_elf, args.carplay_elf)
+                                 args.lanes_elf, args.carplay_elf, args.wireless_elf)
+    verified_added = None
+    if args.wireless_elf:
+        # proven_omissions와 iap2_helpers에서 대조한 동일 DEX의 검증 수만 사용한다.
+        app = json.loads(read(args.closure_receipt))["stages"]["dalvik-verify"]["apps"]["Iap2ServerApp"]
+        check(app["dex_sha256"] == args.donor_sha256 and app["pass"] is True, "V039 iAP2 Dalvik 지문")
+        verified_added = app["added_classes_verified"]
     odex = args.stock / "app/Iap2ServerApp.odex"
     fw = args.stock / "framework"
     ipc = hashlib.sha256(extract_dex_bytes(fw / "com.tcc.iap2.odex")).hexdigest()
@@ -419,18 +459,21 @@ def main():
             f_donor = pool.submit(tool, "d", "-o", out / "donor", args.donor)
             f_stock.result()
             f_donor.result()
-        edits, additions = prepare(args.repo, out / "donor", out / "stock", out / "patched", lanes_helpers, omitted)
+        edits, additions = prepare(args.repo, out / "donor", out / "stock", out / "patched",
+                                   lanes_helpers, omitted, verified_added)
         candidate = out / "unverified.dex"
         tool("a", "-o", candidate, out / "patched")
         tool("d", "-o", out / "rebuilt", candidate)
     finally:
         tools.close()
-    edited = audit(out / "stock", out / "rebuilt", edits, additions, lanes_helpers, omitted)
+    edited = audit(out / "stock", out / "rebuilt", edits, additions, lanes_helpers, omitted, verified_added)
     elfs = {}
     if args.lanes_elf:
         elfs["libDLanes.so"] = args.lanes_elf
     if args.carplay_elf:
         elfs["libDCarPlay.so"] = args.carplay_elf
+    if args.wireless_elf:
+        elfs[WIRELESS_SO] = args.wireless_elf
     report = verify_app_subset({"Iap2ServerApp": candidate}, args.stock,
                                edited_methods_by_app={"Iap2ServerApp": edited}, jni_specs_by_app={"Iap2ServerApp": elfs})
     check(report["pass"], "Dalvik")

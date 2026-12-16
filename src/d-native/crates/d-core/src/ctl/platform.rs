@@ -129,7 +129,19 @@ pub(super) fn tier_for(product: &str, m: &str) -> &'static str {
     {
         return "unsupported";
     }
-    let official = matches!(m, "none" | "neev_kr" | "ax1_kr" | "nx4_kr" | "ceev_kr");
+    // EV6 has a V040 baseline only. Keep other generations out of the V039
+    // whitelist and never infer cvev_kr from either product name alone.
+    if matches!(*head, "CVEV" | "ECOKMC") && m == "cvev_kr" {
+        return if d_common::projection_vehicle(product.as_bytes(), m.as_bytes(), b"") {
+            "verified"
+        } else {
+            "compat"
+        };
+    }
+    if *head == "CVEV" {
+        return "unsupported";
+    }
+    let official = matches!(m, "none" | "neev_kr" | "ax1_kr" | "nx4_kr" | "ceev_kr" | "cvev_kr");
     let native = match *head {
         "NEEV" => "neev_kr",
         "AX1" => "ax1_kr",

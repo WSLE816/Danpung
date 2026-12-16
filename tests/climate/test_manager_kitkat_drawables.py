@@ -1510,11 +1510,11 @@ class ManagerKitKatDrawablesTest(unittest.TestCase):
         self.assertNotIn("onMeasure(", centered_block)
 
         manifest = (MANAGER_APP / "AndroidManifest.xml").read_text(encoding="utf-8")
-        self.assertIn('android:versionCode="48"', manifest)
+        self.assertIn('android:versionCode="54"', manifest)
         about = (MANAGER_SRC / "About.java").read_text(encoding="utf-8")
-        self.assertIn("VERSION_CODE = 48;", about)
-        self.assertIn('VERSION = "0.9.8-r11";', about)
-        self.assertIn('android:versionName="0.9.8-r11"', manifest)
+        self.assertIn("VERSION_CODE = 54;", about)
+        self.assertIn('VERSION = "0.9.9-r5";', about)
+        self.assertIn('android:versionName="0.9.9-r5"', manifest)
 
     def test_kitkat_drawable_contract_and_main_activity_walk(self) -> None:
         with tempfile.TemporaryDirectory(prefix="danpung-kitkat-drawables-") as td:

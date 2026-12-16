@@ -55,14 +55,16 @@ MEMBER_CLASSES = "Ldalvik/annotation/MemberClasses;"
 
 # libD*.so `DPJNI01` RegisterNatives 표가 FindClass하는 브리지 클래스. 네이티브가 이름으로 찾으므로 바이트코드
 # 간선이 없어도 반드시 남긴다. 키 집합은 dalvik_verify.JNI_DSOS_BY_APP과 같아야 한다(test_dex_closure 대조).
+WIRELESS = "Lkr/danpung/usbexisting/WirelessPolicy;"
 JNI_ROOTS: dict[str, tuple[str, ...]] = {
+    "PhoneProjection": (WIRELESS,),
     "HKMC_GPM": ("Lkr/danpung/dnative/DLanesBridge;", "Lkr/danpung/dnative/DLanesCodec;",
-                 "Lkr/danpung/dnative/DAaBridge;"),
+                 "Lkr/danpung/dnative/DAaBridge;", WIRELESS),
     "HKMC_DiPO": ("Lkr/danpung/dnative/DLanesBridge;", "Lkr/danpung/dnative/DLanesCodec;",
-                  "Lkr/danpung/dnative/DCarPlayBridge;"),
+                  "Lkr/danpung/dnative/DCarPlayBridge;", WIRELESS),
     "HKMC_Navi_ExSL": ("Lkr/danpung/dnative/DLanesBridge;", "Lkr/danpung/dnative/DLanesCodec;"),
     # iAP2는 수신한 차선 정보를 중계한다. 최종 프레임 인코딩은 DiPO에서만 수행한다.
-    "Iap2ServerApp": ("Lkr/danpung/dnative/DIap2Bridge;",),
+    "Iap2ServerApp": ("Lkr/danpung/dnative/DIap2Bridge;", WIRELESS),
 }
 
 # 0.9.7-r3: LEGACY_JAVA 공조 경로와 DCC4 추상 소켓 폴백을 제거했다. 공조는 D-네이티브 단일 경로이며 레일이

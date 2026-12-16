@@ -54,8 +54,7 @@ public final class DanpungJunction {
     private static Class<?> clusterClass;
     private static Method clusterCall;
 
-    /** Test hooks: the next binder call throws; a lane set instead of DanpungCpLaneSet.shownSet. */
-    static volatile boolean failForTest;
+    /** Host fixture for the lane set exposed by DanpungCpLaneSet.shownSet. */
     static volatile int[] setForTest;
     static volatile boolean useSetForTest;
 
@@ -450,7 +449,6 @@ public final class DanpungJunction {
     private static boolean call(Object cluster, int a, int b) {
         try {
             if (cluster == null) return false;
-            if (failForTest) throw new IllegalStateException("test fault");
             Method m;
             synchronized (CLUSTER_METHOD) {
                 if (clusterClass != cluster.getClass()) {
@@ -512,6 +510,6 @@ public final class DanpungJunction {
             clusterCall = null;
         }
         DanpungJunctionLog.resetForTest();
-        failForTest = false; setForTest = null; useSetForTest = false;
+        setForTest = null; useSetForTest = false;
     }
 }

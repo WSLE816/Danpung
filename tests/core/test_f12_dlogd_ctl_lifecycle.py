@@ -341,6 +341,26 @@ class ProcessLifecycle(unittest.TestCase):
             self.assertNotIn(f"seq={seq} ", saved)
         self.assertIn("recording=1", self.command("native", "ui-state").stdout.splitlines())
 
+    def test_f12_first_heartbeat_follows_storage_check(self):
+        # 첫 세그먼트의 용량 확인을 막는다. 준비를 알린 직후에는 감독자가
+        # collect.pin을 잡고 로그를 정리하는 구간이 남아 있으면 안 된다.
+        self.f.shim("df", """
+if [ -f "$DANPUNG_ROOT/data/nemesis/danpung-log/run/dfilter.pid" ]; then
+    touch "$DANPUNG_ROOT/checking"
+    while [ ! -f "$DANPUNG_ROOT/checked" ]; do sleep 0.05; done
+fi
+echo '/data 200.0M 100.0M 100.0M 4096'
+""")
+        self.log.mkdir(parents=True, exist_ok=True)
+        (self.log / "session").touch()
+        try:
+            self.command_service()
+            self.wait(lambda: (self.f.root / "checking").is_file(), "기록 세그먼트 용량 확인")
+            self.assertFalse((self.seg / "hb").exists())
+        finally:
+            (self.f.root / "checked").touch()
+        self.wait(lambda: (self.seg / "hb").is_file(), "정리 후 첫 준비 알림")
+
     def test_f12_collect_falls_back_when_barrier_owner_stalls(self):
         (self.f.live / "persist.danpung.lane.log").write_text("1")
         pid = self.live_without_ctl()

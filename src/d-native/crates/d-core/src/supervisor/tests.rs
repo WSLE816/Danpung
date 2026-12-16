@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::process::{Child, Command};
 
@@ -147,6 +148,142 @@ fn pipes(rings: &Path) -> Vec<File> {
 
 fn now() -> Duration {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap()
+}
+
+#[test]
+fn power_parked_owner_honors_termination_and_collect_lock() {
+    for reason in ["paused", "saved", "safe", "replaced", "collect"] {
+        let fixture = Fixture::new(&format!("parked-{reason}"));
+        let root = &fixture.0;
+        let _writers = pipes(&root.join("dev/log"));
+        let logs = root.join("data/nemesis/danpung-log");
+        let run = logs.join("run");
+        let props = root.join("props");
+        let power = props.join("sys.danpung.accstop");
+        let boot = read(&root.join("proc/sys/kernel/random/boot_id"));
+        fs::create_dir_all(&logs).unwrap();
+        if reason == "saved" {
+            fs::write(logs.join("session"), "manual").unwrap();
+        } else {
+            fs::write(props.join("persist.danpung.lane.log"), "1").unwrap();
+        }
+        fs::write(props.join("persist.danpung.log"), "1").unwrap();
+        fs::write(&power, "1").unwrap();
+        let mut child = fixture.launch();
+        await_condition(|| read(&run.join("state")).trim_end() == "parked", &mut child);
+        let owner = read(&run.join("logd.pid"));
+        assert!(fixture.launch().wait().unwrap().success());
+        assert_eq!(read(&run.join("logd.pid")), owner);
+        assert!(!logs.join("seq").exists());
+        assert_eq!(read(&props.join("persist.danpung.log")), "0");
+        let lock = run.join("lock");
+        match reason {
+            "paused" => fs::write(run.join("paused"), &boot).unwrap(),
+            "saved" => fs::remove_file(logs.join("session")).unwrap(),
+            "safe" => fs::write(root.join("data/nemesis/danpung-control/D.off.safemode"), "").unwrap(),
+            "replaced" => fs::write(run.join("logd.pid"), "replacement").unwrap(),
+            "collect" => {
+                fs::create_dir(&lock).unwrap();
+                let owner = crate::ctl::identity(std::process::id()).unwrap();
+                let (pid_start, _) = owner.rsplit_once(' ').unwrap();
+                fs::write(lock.join("owner"), format!("{pid_start} {boot}\n")).unwrap();
+                fs::write(lock.join("collecting"), "").unwrap();
+            }
+            _ => unreachable!(),
+        }
+        fs::write(&power, "0").unwrap();
+        if reason == "collect" {
+            thread::sleep(Duration::from_millis(1200));
+            assert!(!logs.join("seq").exists());
+            assert_eq!(read(&props.join("persist.danpung.log")), "0");
+            fs::remove_file(lock.join("collecting")).unwrap();
+            await_condition(|| run.join("ddetailf.pid").is_file(), &mut child);
+            fs::write(run.join("stop.request"), "").unwrap();
+        }
+        await_condition(|| !run.join("logd.pid").is_file() || reason == "replaced", &mut child);
+        assert!(child.wait().unwrap().success());
+        if reason == "replaced" {
+            assert_eq!(read(&run.join("logd.pid")), "replacement");
+        }
+        assert_eq!(logs.join("seq").exists(), reason == "collect");
+    }
+}
+
+#[test]
+fn power_stop_seals_once_and_resumes_with_fresh_epochs() {
+    for manual in [true, false] {
+        let fixture = Fixture::new(&format!("power-{manual}"));
+        let root = &fixture.0;
+        let mut writers = pipes(&root.join("dev/log"));
+        let logs = root.join("data/nemesis/danpung-log");
+        let run = logs.join("run");
+        let control = root.join("data/nemesis/danpung-control");
+        let props = root.join("props");
+        let power = props.join("sys.danpung.accstop");
+        let gate = props.join("persist.danpung.log");
+        let old = logs.join("seg/s000001");
+        let next = logs.join("seg/s000002");
+        fs::create_dir_all(&logs).unwrap();
+        if manual {
+            fs::write(logs.join("session"), "manual").unwrap();
+        } else {
+            fs::write(props.join("persist.danpung.lane.log"), "1").unwrap();
+        }
+        fs::write(&power, "0").unwrap();
+        let mut child = fixture.launch();
+        await_condition(|| run.join("ddetailf.pid").is_file(), &mut child);
+        let owner = read(&run.join("logd.pid"));
+        writers[0].write_all(&record(801, now())).unwrap();
+        await_condition(|| read(&old.join("detail.txt")).contains("seq=801 "), &mut child);
+        fs::write(&power, "1").unwrap();
+        let parked = || read(&run.join("state")).trim_end() == "parked";
+        await_condition(parked, &mut child);
+        assert_eq!(read(&gate).trim_end(), "0");
+        assert!(!run.join("dfilter.pid").exists() && !run.join("ddetailf.pid").exists());
+        assert!(!control.join("aaraw.on").exists());
+        for key in IAP2 {
+            assert_eq!(read(&props.join(key)), "f");
+        }
+        for f in ["filter.done", "detail.done"] { assert!(old.join(f).is_file()); }
+        let changed = |p: &Path| fs::metadata(p).unwrap().modified().unwrap();
+        let stopped = changed(&run.join("stop.wall"));
+        let state = changed(&run.join("state"));
+        let original = read(&old.join("detail.txt"));
+        for value in ["1", ""] {
+            fs::write(&power, value).unwrap();
+            thread::sleep(Duration::from_millis(1100));
+            assert!(parked() && !next.exists());
+            assert_eq!(changed(&run.join("stop.wall")), stopped);
+            assert_eq!(changed(&run.join("state")), state);
+            // A sealed standby segment remains the authoritative USB input.
+            // The optional export cache must not keep writing after park.
+            let cache = logs.join(crate::logd::DETAIL_CACHE_DIR);
+            assert!(!cache.exists() || fs::read_dir(cache).unwrap().next().is_none(),
+                    "unexpected detail export during standby");
+        }
+        writers[0].write_all(&record(802, now())).unwrap();
+        fs::write(&power, "0").unwrap();
+        await_condition(|| run.join("ddetailf.pid").is_file(), &mut child);
+        assert_eq!(read(&run.join("logd.pid")), owner);
+        assert_eq!(read(&gate).trim_end(), "1");
+        assert_eq!(control.join("aaraw.on").is_file(), manual);
+        writers[0].write_all(&record(803, now())).unwrap();
+        await_condition(|| read(&next.join("detail.txt")).contains("seq=803 "), &mut child);
+        fs::write(&power, "1").unwrap();
+        await_condition(parked, &mut child);
+        assert_eq!(read(&old.join("detail.txt")), original);
+        assert_eq!(original.matches("seq=801 ").count(), 1);
+        for name in ["events.txt", "detail.txt"] {
+            let rows = read(&next.join(name));
+            assert!(!rows.contains("seq=801 ") && !rows.contains("seq=802 "));
+            assert_eq!(rows.matches("seq=803 ").count(), 1);
+        }
+        fs::write(run.join("stop.request"), b"").unwrap();
+        fs::write(&power, "0").unwrap();
+        await_condition(|| !run.join("logd.pid").exists(), &mut child);
+        assert!(child.wait().unwrap().success());
+        assert!(!logs.join("seg/s000003").exists());
+    }
 }
 
 #[test]

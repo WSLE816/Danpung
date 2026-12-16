@@ -86,6 +86,17 @@ public final class DanpungMainOwner {
         } catch (Throwable ignored) { return false; }
     }
 
+    /** A distance-only HUD write may follow our own successful main clear.
+     * It cannot establish main ownership or override a newer peer. */
+    static synchronized boolean ownsClear(int role) {
+        if ((role != AA && role != CP) || RETIRED[role] || UNPUBLISHED[role]) return false;
+        try {
+            String token = OWN[role];
+            return token != null && token.endsWith(";0") && token.equals(SystemProperties.get(KEY, ""))
+                    && parse(token, SystemClock.elapsedRealtime()) != null;
+        } catch (Throwable ignored) { return false; }
+    }
+
     private static long[] parse(String token, long now) {
         if (token == null || token.length() == 0 || token.length() > 90 || now < 0) return null;
         String[] words = token.split(";", -1);

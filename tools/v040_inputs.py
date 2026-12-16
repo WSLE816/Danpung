@@ -10,6 +10,7 @@ INPUT_COUNTS = {
     NEEV_ID: 66,
     "hyundai/ax1/kor/261103": 66,
     "hyundai/nx4/kor/261103": 67,
+    "kia/cvev/kor/261103": 66,
 }
 
 

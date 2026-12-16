@@ -789,7 +789,7 @@ iput-object p1, p0, Lkr/danpung/DanpungGuide$Pub;->role:Ljava/lang/String;
 iput-object p2, p0, Lkr/danpung/DanpungGuide$Pub;->key:Ljava/lang/String;
 return-void
 .end method
-N Lkr/danpung/DanpungGuide; kr/danpung/DanpungGuide.smali 1470
+N Lkr/danpung/DanpungGuide; kr/danpung/DanpungGuide.smali 1469
 .class public final Lkr/danpung/DanpungGuide;
 .super Ljava/lang/Object;
 # annotations
@@ -2153,7 +2153,6 @@ sput-boolean v3, Lkr/danpung/DanpungGuide;->naviTickOn:Z
 sput-wide v5, Lkr/danpung/DanpungGuide;->naviLastHl:J
 sput-object v4, Lkr/danpung/DanpungGuide;->naviCluster:Ljava/lang/Object;
 invoke-static {}, Lkr/danpung/DanpungResend;->resetForTest()V
-sput-boolean v3, Lkr/danpung/DanpungLane;->gateFailForTest:Z
 sput-boolean v3, Lkr/danpung/DanpungGuide;->cacheValid:Z
 sput-object v4, Lkr/danpung/DanpungGuide;->remain:Ljava/lang/reflect/Method;
 sput-object v4, Lkr/danpung/DanpungGuide;->remainClass:Ljava/lang/Class;
@@ -2526,7 +2525,7 @@ iput v0, p0, Lkr/danpung/DanpungLane$NaviOut;->k:I
 iput v0, p0, Lkr/danpung/DanpungLane$NaviOut;->ld:I
 return-void
 .end method
-N Lkr/danpung/DanpungLane; kr/danpung/DanpungLane.smali 4321
+N Lkr/danpung/DanpungLane; kr/danpung/DanpungLane.smali 4322
 .class public final Lkr/danpung/DanpungLane;
 .super Ljava/lang/Object;
 # annotations
@@ -2537,7 +2536,7 @@ N Lkr/danpung/DanpungLane; kr/danpung/DanpungLane.smali 4321
 .end annotation
 # static fields
 .field static final ARROW_HIGHLIGHT:I = 0x100
-.field static final BUILD:Ljava/lang/String; = "danpung-0.9.8-r11 lanes-v35"
+.field static final BUILD:Ljava/lang/String; = "danpung-0.9.9-r5 lanes-v35"
 .field static final CP_HINT_SHIFT:I = 0x18
 .field static final CP_INFO:I = 0x10000
 .field static final CP_INVALID:I = 0x20000
@@ -2622,9 +2621,17 @@ N Lkr/danpung/DanpungLane; kr/danpung/DanpungLane.smali 4321
 .field static final STOCK_FRESH_MS:J = 0x7530L
 .field static final TAG:Ljava/lang/String; = "DanpungLane"
 .field private static final USABLE:I = 0x1
+.field private static final WALL_CLOCK:Ljava/lang/ThreadLocal;
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "Ljava/lang/ThreadLocal<",
+            "Ljava/text/SimpleDateFormat;",
+            ">;"
+        }
+    .end annotation
+.end field
 .field static ep:I
 .field private static fileWarned:Z
-.field static volatile gateFailForTest:Z
 .field static hLd:I
 .field static hLs:I
 .field static hM:I
@@ -2676,7 +2683,6 @@ N Lkr/danpung/DanpungLane; kr/danpung/DanpungLane.smali 4321
 .field static stripM:I
 .field static stripM2:I
 .field static stripPassed:Z
-.field static testFault:Z
 # direct methods
 .method static constructor <clinit>()V
     .registers 3
@@ -2714,6 +2720,9 @@ sput v0, Lkr/danpung/DanpungLane;->hLd:I
 sput v0, Lkr/danpung/DanpungLane;->stripD:I
 sput v0, Lkr/danpung/DanpungLane;->stripEp:I
 sput v0, Lkr/danpung/DanpungLane;->stripD2:I
+new-instance v0, Ljava/lang/ThreadLocal;
+invoke-direct {v0}, Ljava/lang/ThreadLocal;-><init>()V
+sput-object v0, Lkr/danpung/DanpungLane;->WALL_CLOCK:Ljava/lang/ThreadLocal;
 return-void
 .end method
 .method private constructor <init>()V
@@ -3908,28 +3917,28 @@ move-object/from16 v0, p0
 move/from16 v1, p1
 move-object/from16 v2, p2
 move/from16 v3, p6
-if-eqz v0, :cond_1d6
+if-eqz v0, :cond_1ca
 array-length v5, v0
 const/16 v6, 0x2b
-if-lt v5, v6, :cond_1d6
+if-lt v5, v6, :cond_1ca
 const/4 v5, 0x0
 aget-byte v6, v0, v5
 and-int/lit16 v6, v6, 0xff
 const/16 v7, 0xf1
-if-ne v6, v7, :cond_1d6
+if-ne v6, v7, :cond_1ca
 const/4 v6, 0x5
-if-lt v1, v6, :cond_1d6
+if-lt v1, v6, :cond_1ca
 const/4 v6, 0x7
 if-le v1, v6, :cond_20
-goto/16 :goto_1d6
+goto/16 :goto_1ca
 :cond_20
 const/4 v7, 0x1
 aget-byte v8, v0, v7
 and-int/lit16 v8, v8, 0xff
-if-lt v8, v7, :cond_1d4
+if-lt v8, v7, :cond_1c8
 const/16 v9, 0x8
 if-le v8, v9, :cond_2d
-goto/16 :goto_1d4
+goto/16 :goto_1c8
 :cond_2d
 new-array v10, v8, [I
 mul-int/lit8 v11, v8, 0x3
@@ -4237,28 +4246,21 @@ add-int/lit8 v2, v2, 0x1
 const/4 v4, 0x2
 goto/16 :goto_126
 :cond_1be
-sget-boolean v1, Lkr/danpung/DanpungLane;->testFault:Z
-if-nez v1, :cond_1cc
 invoke-static {v0, v6}, Lkr/danpung/DanpungLane;->same([B[B)Z
 move-result v0
-if-eqz v0, :cond_1ca
+if-eqz v0, :cond_1c6
 const/4 v4, 0x0
-goto :goto_1cb
-:cond_1ca
+goto :goto_1c7
+:cond_1c6
 move-object v4, v6
-:goto_1cb
+:goto_1c7
 return-object v4
-:cond_1cc
-new-instance v0, Ljava/lang/IllegalStateException;
-const-string v1, "test fault"
-invoke-direct {v0, v1}, Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;)V
-throw v0
-:cond_1d4
-:goto_1d4
+:cond_1c8
+:goto_1c8
 const/4 v0, 0x0
 return-object v0
-:cond_1d6
-:goto_1d6
+:cond_1ca
+:goto_1ca
 const/4 v0, 0x0
 return-object v0
 .end method
@@ -4266,24 +4268,24 @@ return-object v0
     .registers 27
 move-object/from16 v0, p0
 move-object/from16 v1, p1
-if-eqz v0, :cond_134
+if-eqz v0, :cond_128
 array-length v3, v0
 const/16 v4, 0x2b
-if-lt v3, v4, :cond_134
+if-lt v3, v4, :cond_128
 const/4 v3, 0x0
 aget-byte v4, v0, v3
 and-int/lit16 v4, v4, 0xff
 const/16 v5, 0xf1
 if-eq v4, v5, :cond_16
-goto/16 :goto_134
+goto/16 :goto_128
 :cond_16
 const/4 v4, 0x1
 aget-byte v5, v0, v4
 and-int/lit16 v5, v5, 0xff
-if-lt v5, v4, :cond_132
+if-lt v5, v4, :cond_126
 const/16 v14, 0x8
 if-le v5, v14, :cond_23
-goto/16 :goto_132
+goto/16 :goto_126
 :cond_23
 const/4 v6, 0x0
 :goto_24
@@ -4474,28 +4476,21 @@ const/4 v15, 0x4
 goto/16 :goto_63
 :cond_11b
 move-object v15, v13
-sget-boolean v1, Lkr/danpung/DanpungLane;->testFault:Z
-if-nez v1, :cond_12a
 invoke-static {v0, v15}, Lkr/danpung/DanpungLane;->same([B[B)Z
 move-result v0
-if-eqz v0, :cond_128
+if-eqz v0, :cond_124
 const/4 v2, 0x0
-goto :goto_129
-:cond_128
+goto :goto_125
+:cond_124
 move-object v2, v15
-:goto_129
+:goto_125
 return-object v2
-:cond_12a
-new-instance v0, Ljava/lang/IllegalStateException;
-const-string v1, "test fault"
-invoke-direct {v0, v1}, Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;)V
-throw v0
-:cond_132
-:goto_132
+:cond_126
+:goto_126
 const/4 v0, 0x0
 return-object v0
-:cond_134
-:goto_134
+:cond_128
+:goto_128
 const/4 v0, 0x0
 return-object v0
 .end method
@@ -5962,7 +5957,7 @@ invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBu
 const-string v1, " src="
 invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
 invoke-virtual {v0, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const-string p0, " build=danpung-0.9.8-r11 lanes-v35"
+const-string p0, " build=danpung-0.9.9-r5 lanes-v35"
 invoke-virtual {v0, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
 invoke-static {}, Lkr/danpung/DanpungLane;->bootField()Ljava/lang/String;
 move-result-object p0
@@ -6073,16 +6068,28 @@ const/4 v0, 0x3
 return v0
 .end method
 .method static stamp()Ljava/lang/String;
-    .registers 5
+    .registers 6
 invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
 move-result-wide v0
-new-instance v2, Ljava/text/SimpleDateFormat;
-const-string v3, "yyyy-MM-dd HH:mm:ss.SSS"
-sget-object v4, Ljava/util/Locale;->US:Ljava/util/Locale;
-invoke-direct {v2, v3, v4}, Ljava/text/SimpleDateFormat;-><init>(Ljava/lang/String;Ljava/util/Locale;)V
-new-instance v3, Ljava/util/Date;
-invoke-direct {v3, v0, v1}, Ljava/util/Date;-><init>(J)V
-invoke-virtual {v2, v3}, Ljava/text/SimpleDateFormat;->format(Ljava/util/Date;)Ljava/lang/String;
+sget-object v2, Lkr/danpung/DanpungLane;->WALL_CLOCK:Ljava/lang/ThreadLocal;
+invoke-virtual {v2}, Ljava/lang/ThreadLocal;->get()Ljava/lang/Object;
+move-result-object v3
+check-cast v3, Ljava/text/SimpleDateFormat;
+if-nez v3, :cond_1b
+new-instance v3, Ljava/text/SimpleDateFormat;
+const-string v4, "yyyy-MM-dd HH:mm:ss.SSS"
+sget-object v5, Ljava/util/Locale;->US:Ljava/util/Locale;
+invoke-direct {v3, v4, v5}, Ljava/text/SimpleDateFormat;-><init>(Ljava/lang/String;Ljava/util/Locale;)V
+invoke-virtual {v2, v3}, Ljava/lang/ThreadLocal;->set(Ljava/lang/Object;)V
+goto :goto_22
+:cond_1b
+invoke-static {}, Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;
+move-result-object v2
+invoke-virtual {v3, v2}, Ljava/text/SimpleDateFormat;->setTimeZone(Ljava/util/TimeZone;)V
+:goto_22
+new-instance v2, Ljava/util/Date;
+invoke-direct {v2, v0, v1}, Ljava/util/Date;-><init>(J)V
+invoke-virtual {v3, v2}, Ljava/text/SimpleDateFormat;->format(Ljava/util/Date;)Ljava/lang/String;
 move-result-object v2
 new-instance v3, Ljava/lang/StringBuilder;
 invoke-direct {v3}, Ljava/lang/StringBuilder;-><init>()V
@@ -6686,10 +6693,10 @@ goto :goto_36
 move v5, v4
 :goto_36
 const/4 v6, 0x3
-if-eq p1, v6, :cond_a9
+if-eq p1, v6, :cond_9d
 if-ne p1, v3, :cond_3e
 if-eqz v5, :cond_3e
-goto :goto_a9
+goto :goto_9d
 :cond_3e
 if-nez v1, :cond_45
 const-string p0, "empty"
@@ -6724,27 +6731,25 @@ const-string p0, "nomatch"
 iput-object p0, v0, Lkr/danpung/DanpungLane$NaviOut;->why:Ljava/lang/String;
 return-object v0
 :cond_76
-sget-boolean p2, Lkr/danpung/DanpungLane;->testFault:Z
-if-nez p2, :cond_a1
 const/4 p2, 0x0
-:goto_7b
-if-ge v2, v1, :cond_8e
+:goto_77
+if-ge v2, v1, :cond_8a
 const/16 p3, 0x10
-if-ge v2, p3, :cond_8e
+if-ge v2, p3, :cond_8a
 add-int/lit8 p3, v2, 0x3
 aget-byte v4, p1, p3
 aget-byte p3, p0, p3
-if-eq v4, p3, :cond_8b
+if-eq v4, p3, :cond_87
 add-int/lit8 p2, p2, 0x1
-:cond_8b
+:cond_87
 add-int/lit8 v2, v2, 0x1
-goto :goto_7b
-:cond_8e
-if-nez p2, :cond_91
-goto :goto_92
-:cond_91
+goto :goto_77
+:cond_8a
+if-nez p2, :cond_8d
+goto :goto_8e
+:cond_8d
 move-object p0, p1
-:goto_92
+:goto_8e
 iput-object p0, v0, Lkr/danpung/DanpungLane$NaviOut;->f:[B
 iput p2, v0, Lkr/danpung/DanpungLane$NaviOut;->k:I
 const-string p0, "lane"
@@ -6753,37 +6758,32 @@ const-string p0, "gated"
 iput-object p0, v0, Lkr/danpung/DanpungLane$NaviOut;->why:Ljava/lang/String;
 iput-boolean v3, v0, Lkr/danpung/DanpungLane$NaviOut;->gated:Z
 return-object v0
-:cond_a1
-new-instance p0, Ljava/lang/IllegalStateException;
-const-string p1, "test fault"
-invoke-direct {p0, p1}, Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;)V
-throw p0
-:cond_a9
-:goto_a9
-if-ne p1, v6, :cond_ae
+:cond_9d
+:goto_9d
+if-ne p1, v6, :cond_a2
 const-string p1, "phone"
-goto :goto_b0
-:cond_ae
+goto :goto_a4
+:cond_a2
 const-string p1, "recent"
-:goto_b0
+:goto_a4
 iput-object p1, v0, Lkr/danpung/DanpungLane$NaviOut;->why:Ljava/lang/String;
 iput-boolean v4, v0, Lkr/danpung/DanpungLane$NaviOut;->phoneOwns:Z
-if-eqz p3, :cond_c4
-if-nez v4, :cond_c4
-if-nez v1, :cond_bb
-goto :goto_bf
-:cond_bb
+if-eqz p3, :cond_b8
+if-nez v4, :cond_b8
+if-nez v1, :cond_af
+goto :goto_b3
+:cond_af
 invoke-static {p0}, Lkr/danpung/DanpungLane;->clearFrame([B)[B
 move-result-object p0
-:goto_bf
+:goto_b3
 iput-object p0, v0, Lkr/danpung/DanpungLane$NaviOut;->f:[B
 const-string p0, "clear"
-goto :goto_c9
-:cond_c4
+goto :goto_bd
+:cond_b8
 const/4 p0, 0x0
 iput-object p0, v0, Lkr/danpung/DanpungLane$NaviOut;->f:[B
 const-string p0, "block"
-:goto_c9
+:goto_bd
 iput-object p0, v0, Lkr/danpung/DanpungLane$NaviOut;->act:Ljava/lang/String;
 return-object v0
 .end method
@@ -6848,11 +6848,93 @@ move-exception p0
 monitor-exit v0
 throw p0
 .end method
-N Lkr/danpung/DanpungLog; kr/danpung/DanpungLog.smali 843
+N Lkr/danpung/DanpungLog$FenceWatch; kr/danpung/DanpungLog$FenceWatch.smali 75
+.class final Lkr/danpung/DanpungLog$FenceWatch;
+.super Landroid/os/FileObserver;
+# annotations
+.annotation system Ldalvik/annotation/EnclosingClass;
+    value = Lkr/danpung/DanpungLog;
+.end annotation
+.annotation system Ldalvik/annotation/InnerClass;
+    accessFlags = 0x1a
+    name = "FenceWatch"
+.end annotation
+# instance fields
+.field private pending:Z
+# direct methods
+.method constructor <init>(Ljava/io/File;)V
+    .registers 3
+invoke-virtual {p1}, Ljava/io/File;->getPath()Ljava/lang/String;
+move-result-object p1
+const/16 v0, 0x88
+invoke-direct {p0, p1, v0}, Landroid/os/FileObserver;-><init>(Ljava/lang/String;I)V
+return-void
+.end method
+# virtual methods
+.method declared-synchronized await(J)Z
+    .registers 4
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/InterruptedException;
+        }
+    .end annotation
+monitor-enter p0
+:try_start_1
+iget-boolean v0, p0, Lkr/danpung/DanpungLog$FenceWatch;->pending:Z
+if-nez v0, :cond_8
+invoke-virtual {p0, p1, p2}, Ljava/lang/Object;->wait(J)V
+:cond_8
+iget-boolean p1, p0, Lkr/danpung/DanpungLog$FenceWatch;->pending:Z
+const/4 p2, 0x0
+iput-boolean p2, p0, Lkr/danpung/DanpungLog$FenceWatch;->pending:Z
+:try_end_d
+    .catchall {:try_start_1 .. :try_end_d} :catchall_f
+monitor-exit p0
+return p1
+:catchall_f
+move-exception p1
+monitor-exit p0
+throw p1
+.end method
+.method public declared-synchronized onEvent(ILjava/lang/String;)V
+    .registers 3
+monitor-enter p0
+and-int/lit16 p1, p1, 0x88
+if-eqz p1, :cond_19
+:try_start_5
+const-string p1, "log-fence"
+invoke-virtual {p1, p2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+move-result p1
+if-nez p1, :cond_e
+goto :goto_19
+:cond_e
+const/4 p1, 0x1
+iput-boolean p1, p0, Lkr/danpung/DanpungLog$FenceWatch;->pending:Z
+invoke-virtual {p0}, Ljava/lang/Object;->notifyAll()V
+:try_end_14
+    .catchall {:try_start_5 .. :try_end_14} :catchall_16
+monitor-exit p0
+return-void
+:catchall_16
+move-exception p1
+monitor-exit p0
+throw p1
+:cond_19
+:goto_19
+monitor-exit p0
+return-void
+.end method
+N Lkr/danpung/DanpungLog; kr/danpung/DanpungLog.smali 975
 .class public final Lkr/danpung/DanpungLog;
 .super Ljava/lang/Object;
 # interfaces
 .implements Ljava/lang/Runnable;
+# annotations
+.annotation system Ldalvik/annotation/MemberClasses;
+    value = {
+        Lkr/danpung/DanpungLog$FenceWatch;
+    }
+.end annotation
 # static fields
 .field private static final ACK_PREFIX:Ljava/lang/String; = "danpung-log-ack."
 .field static final ALIAS:Ljava/lang/String; = "persist.danpung.lane.log"
@@ -6931,137 +7013,139 @@ monitor-exit p0
     .catchall {:try_start_c .. :try_end_19} :catchall_17
 throw p1
 .end method
-.method private barrier(Ljava/io/File;)V
-    .registers 10
-:try_start_0
+.method private barrier(Ljava/io/File;)Z
+    .registers 12
+const/4 v0, 0x1
+:try_start_1
 invoke-virtual {p1}, Ljava/io/File;->isFile()Z
-move-result v0
-if-nez v0, :cond_7
-return-void
-:cond_7
+move-result v1
+const/4 v2, 0x0
+if-nez v1, :cond_9
+return v2
+:cond_9
 invoke-static {p1}, Lkr/danpung/DanpungLog;->read(Ljava/io/File;)Ljava/lang/String;
 move-result-object p1
 invoke-virtual {p1}, Ljava/lang/String;->trim()Ljava/lang/String;
 move-result-object p1
-iget-object v0, p0, Lkr/danpung/DanpungLog;->accepted:Ljava/lang/String;
-invoke-virtual {p1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
-move-result v0
-if-eqz v0, :cond_18
-return-void
-:cond_18
+iget-object v1, p0, Lkr/danpung/DanpungLog;->accepted:Ljava/lang/String;
+invoke-virtual {p1, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+move-result v1
+if-eqz v1, :cond_1a
+return v2
+:cond_1a
 invoke-static {p1}, Lkr/danpung/DanpungLog;->epoch(Ljava/lang/String;)J
-move-result-wide v0
-const-wide/16 v2, 0x0
-cmp-long v4, v0, v2
-if-gtz v4, :cond_23
-return-void
-:cond_23
-sget-object v2, Lkr/danpung/DanpungLog;->WRITER:Ljava/lang/Object;
-monitor-enter v2
-:try_end_26
-    .catchall {:try_start_0 .. :try_end_26} :catchall_b1
-:try_start_26
-sget-wide v3, Lkr/danpung/DanpungLog;->fileGeneration:J
-cmp-long v5, v0, v3
-if-gez v5, :cond_2e
-monitor-exit v2
-return-void
-:cond_2e
-sget-object v3, Lkr/danpung/DanpungLog;->LOGCAT:Ljava/lang/Object;
-monitor-enter v3
-:try_end_31
-    .catchall {:try_start_26 .. :try_end_31} :catchall_ae
-:try_start_31
-invoke-static {v0, v1}, Lkr/danpung/DanpungLog;->advance(J)V
-sget-wide v0, Lkr/danpung/DanpungLog;->logSequence:J
-monitor-exit v3
-:try_end_37
-    .catchall {:try_start_31 .. :try_end_37} :catchall_ab
-const/4 v3, 0x1
-:try_start_38
-sput-boolean v3, Lkr/danpung/DanpungLog;->fileGenerationReady:Z
-sget-boolean v3, Lkr/danpung/DanpungLog;->writeFault:Z
-if-eqz v3, :cond_40
-monitor-exit v2
-return-void
-:cond_40
-new-instance v3, Ljava/io/File;
-new-instance v4, Ljava/lang/StringBuilder;
-invoke-direct {v4}, Ljava/lang/StringBuilder;-><init>()V
-iget-object v5, p0, Lkr/danpung/DanpungLog;->ack:Ljava/io/File;
-invoke-virtual {v5}, Ljava/io/File;->getPath()Ljava/lang/String;
-move-result-object v5
-invoke-virtual {v4, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const-string v5, ".tmp"
-invoke-virtual {v4, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v4}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object v4
-invoke-direct {v3, v4}, Ljava/io/File;-><init>(Ljava/lang/String;)V
-new-instance v4, Ljava/io/FileOutputStream;
-invoke-direct {v4, v3}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
-:try_end_61
-    .catchall {:try_start_38 .. :try_end_61} :catchall_ae
-:try_start_61
-new-instance v5, Ljava/lang/StringBuilder;
-invoke-direct {v5}, Ljava/lang/StringBuilder;-><init>()V
-invoke-virtual {v5, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const-string v6, " "
-invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-iget-object v6, p0, Lkr/danpung/DanpungLog;->started:Ljava/lang/String;
-invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const-string v6, " "
-invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-sget-wide v6, Lkr/danpung/DanpungLog;->fileSequence:J
-invoke-virtual {v5, v6, v7}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
-const-string v6, " "
-invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v5, v0, v1}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
-const-string v0, "\n"
-invoke-virtual {v5, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v5}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object v0
-const-string v1, "US-ASCII"
-invoke-virtual {v0, v1}, Ljava/lang/String;->getBytes(Ljava/lang/String;)[B
-move-result-object v0
-invoke-virtual {v4, v0}, Ljava/io/FileOutputStream;->write([B)V
-:try_end_97
-    .catchall {:try_start_61 .. :try_end_97} :catchall_a6
-:try_start_97
-invoke-virtual {v4}, Ljava/io/FileOutputStream;->close()V
-iget-object v0, p0, Lkr/danpung/DanpungLog;->ack:Ljava/io/File;
-invoke-virtual {v3, v0}, Ljava/io/File;->renameTo(Ljava/io/File;)Z
-move-result v0
-if-eqz v0, :cond_a4
+move-result-wide v3
+const-wide/16 v5, 0x0
+cmp-long v1, v3, v5
+if-gtz v1, :cond_25
+return v2
+:cond_25
+sget-object v1, Lkr/danpung/DanpungLog;->WRITER:Ljava/lang/Object;
+monitor-enter v1
+:try_end_28
+    .catchall {:try_start_1 .. :try_end_28} :catchall_b4
+:try_start_28
+sget-wide v5, Lkr/danpung/DanpungLog;->fileGeneration:J
+cmp-long v7, v3, v5
+if-gez v7, :cond_30
+monitor-exit v1
+return v2
+:cond_30
+sget-object v5, Lkr/danpung/DanpungLog;->LOGCAT:Ljava/lang/Object;
+monitor-enter v5
+:try_end_33
+    .catchall {:try_start_28 .. :try_end_33} :catchall_b1
+:try_start_33
+invoke-static {v3, v4}, Lkr/danpung/DanpungLog;->advance(J)V
+sget-wide v3, Lkr/danpung/DanpungLog;->logSequence:J
+monitor-exit v5
+:try_end_39
+    .catchall {:try_start_33 .. :try_end_39} :catchall_ae
+:try_start_39
+sput-boolean v0, Lkr/danpung/DanpungLog;->fileGenerationReady:Z
+sget-boolean v5, Lkr/danpung/DanpungLog;->writeFault:Z
+if-eqz v5, :cond_41
+monitor-exit v1
+return v0
+:cond_41
+new-instance v5, Ljava/io/File;
+new-instance v6, Ljava/lang/StringBuilder;
+invoke-direct {v6}, Ljava/lang/StringBuilder;-><init>()V
+iget-object v7, p0, Lkr/danpung/DanpungLog;->ack:Ljava/io/File;
+invoke-virtual {v7}, Ljava/io/File;->getPath()Ljava/lang/String;
+move-result-object v7
+invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+const-string v7, ".tmp"
+invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v6}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+move-result-object v6
+invoke-direct {v5, v6}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+new-instance v6, Ljava/io/FileOutputStream;
+invoke-direct {v6, v5}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
+:try_end_62
+    .catchall {:try_start_39 .. :try_end_62} :catchall_b1
+:try_start_62
+new-instance v7, Ljava/lang/StringBuilder;
+invoke-direct {v7}, Ljava/lang/StringBuilder;-><init>()V
+invoke-virtual {v7, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+const-string v8, " "
+invoke-virtual {v7, v8}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+iget-object v8, p0, Lkr/danpung/DanpungLog;->started:Ljava/lang/String;
+invoke-virtual {v7, v8}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+const-string v8, " "
+invoke-virtual {v7, v8}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+sget-wide v8, Lkr/danpung/DanpungLog;->fileSequence:J
+invoke-virtual {v7, v8, v9}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+const-string v8, " "
+invoke-virtual {v7, v8}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v7, v3, v4}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+const-string v3, "\n"
+invoke-virtual {v7, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v7}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+move-result-object v3
+const-string v4, "US-ASCII"
+invoke-virtual {v3, v4}, Ljava/lang/String;->getBytes(Ljava/lang/String;)[B
+move-result-object v3
+invoke-virtual {v6, v3}, Ljava/io/FileOutputStream;->write([B)V
+:try_end_98
+    .catchall {:try_start_62 .. :try_end_98} :catchall_a9
+:try_start_98
+invoke-virtual {v6}, Ljava/io/FileOutputStream;->close()V
+iget-object v3, p0, Lkr/danpung/DanpungLog;->ack:Ljava/io/File;
+invoke-virtual {v5, v3}, Ljava/io/File;->renameTo(Ljava/io/File;)Z
+move-result v3
+if-nez v3, :cond_a5
+monitor-exit v1
+return v0
+:cond_a5
 iput-object p1, p0, Lkr/danpung/DanpungLog;->accepted:Ljava/lang/String;
-:cond_a4
-monitor-exit v2
-goto :goto_b1
-:catchall_a6
+monitor-exit v1
+return v2
+:catchall_a9
 move-exception p1
-invoke-virtual {v4}, Ljava/io/FileOutputStream;->close()V
+invoke-virtual {v6}, Ljava/io/FileOutputStream;->close()V
 throw p1
-:try_end_ab
-    .catchall {:try_start_97 .. :try_end_ab} :catchall_ae
-:catchall_ab
-move-exception p1
-:try_start_ac
-monitor-exit v3
-:try_end_ad
-    .catchall {:try_start_ac .. :try_end_ad} :catchall_ab
-:try_start_ad
-throw p1
+:try_end_ae
+    .catchall {:try_start_98 .. :try_end_ae} :catchall_b1
 :catchall_ae
 move-exception p1
-monitor-exit v2
+:try_start_af
+monitor-exit v5
 :try_end_b0
-    .catchall {:try_start_ad .. :try_end_b0} :catchall_ae
+    .catchall {:try_start_af .. :try_end_b0} :catchall_ae
 :try_start_b0
 throw p1
-:try_end_b1
-    .catchall {:try_start_b0 .. :try_end_b1} :catchall_b1
 :catchall_b1
-:goto_b1
-return-void
+move-exception p1
+monitor-exit v1
+:try_end_b3
+    .catchall {:try_start_b0 .. :try_end_b3} :catchall_b1
+:try_start_b3
+throw p1
+:try_end_b4
+    .catchall {:try_start_b3 .. :try_end_b4} :catchall_b4
+:catchall_b4
+return v0
 .end method
 .method static cpDiagnostic(ILjava/lang/String;)V
     .registers 4
@@ -7457,6 +7541,57 @@ return v0
 :goto_c6
 return v2
 .end method
+.method private static parked()Z
+    .registers 5
+const/4 v0, 0x0
+:try_start_1
+const-string v1, "persist.danpung.log"
+const/4 v2, -0x1
+invoke-static {v1, v2}, Landroid/os/SystemProperties;->getInt(Ljava/lang/String;I)I
+move-result v1
+const/4 v3, 0x1
+if-nez v1, :cond_f
+sget-boolean v4, Lkr/danpung/DanpungLog;->cached:Z
+if-nez v4, :cond_19
+:cond_f
+if-ne v1, v3, :cond_27
+sget-boolean v4, Lkr/danpung/DanpungLog;->valid:Z
+if-eqz v4, :cond_27
+sget-boolean v4, Lkr/danpung/DanpungLog;->cached:Z
+if-nez v4, :cond_27
+:cond_19
+sget-object v4, Lkr/danpung/DanpungLog;->STATE:Ljava/lang/Object;
+monitor-enter v4
+:try_end_1c
+    .catchall {:try_start_1 .. :try_end_1c} :catchall_32
+:try_start_1c
+sput-boolean v0, Lkr/danpung/DanpungLog;->valid:Z
+if-nez v1, :cond_22
+sput-boolean v0, Lkr/danpung/DanpungLog;->cached:Z
+:cond_22
+monitor-exit v4
+goto :goto_27
+:catchall_24
+move-exception v1
+monitor-exit v4
+:try_end_26
+    .catchall {:try_start_1c .. :try_end_26} :catchall_24
+:try_start_26
+throw v1
+:cond_27
+:goto_27
+if-nez v1, :cond_32
+const-string v1, "sys.danpung.accstop"
+invoke-static {v1, v2}, Landroid/os/SystemProperties;->getInt(Ljava/lang/String;I)I
+move-result v1
+:try_end_2f
+    .catchall {:try_start_26 .. :try_end_2f} :catchall_32
+if-ne v1, v3, :cond_32
+const/4 v0, 0x1
+:catchall_32
+:cond_32
+return v0
+.end method
 .method private static pidToken(Ljava/lang/String;)Z
     .registers 6
 invoke-virtual {p0}, Ljava/lang/String;->length()I
@@ -7661,35 +7796,108 @@ monitor-exit v0
 throw v1
 .end method
 # virtual methods
+.method monitor(Ljava/io/File;Ljava/io/File;)V
+    .registers 10
+:try_start_0
+new-instance v0, Lkr/danpung/DanpungLog$FenceWatch;
+invoke-virtual {p2}, Ljava/io/File;->getParentFile()Ljava/io/File;
+move-result-object v1
+invoke-direct {v0, v1}, Lkr/danpung/DanpungLog$FenceWatch;-><init>(Ljava/io/File;)V
+invoke-virtual {v0}, Lkr/danpung/DanpungLog$FenceWatch;->startWatching()V
+:try_end_c
+    .catchall {:try_start_0 .. :try_end_c} :catchall_d
+goto :goto_e
+:catchall_d
+const/4 v0, 0x0
+:goto_e
+:try_start_e
+invoke-direct {p0, p1}, Lkr/danpung/DanpungLog;->barrier(Ljava/io/File;)Z
+const/4 p1, 0x0
+:cond_12
+:goto_12
+const/4 v1, 0x0
+:goto_13
+if-nez v1, :cond_1d
+invoke-direct {p0, p2}, Lkr/danpung/DanpungLog;->barrier(Ljava/io/File;)Z
+move-result v2
+if-eqz v2, :cond_1d
+const/4 v2, 0x1
+goto :goto_1e
+:cond_1d
+const/4 v2, 0x0
+:goto_1e
+const-wide/16 v3, 0x19
+if-nez v0, :cond_2b
+sget-boolean v5, Lkr/danpung/DanpungLog;->cached:Z
+if-eqz v5, :cond_28
+move-wide v5, v3
+goto :goto_2d
+:cond_28
+const-wide/16 v5, 0x32
+goto :goto_2d
+:cond_2b
+const-wide/16 v5, 0x50
+:goto_2d
+if-eqz v2, :cond_30
+goto :goto_31
+:cond_30
+move-wide v3, v5
+:goto_31
+if-nez v0, :cond_37
+invoke-static {v3, v4}, Ljava/lang/Thread;->sleep(J)V
+goto :goto_3d
+:cond_37
+invoke-virtual {v0, v3, v4}, Lkr/danpung/DanpungLog$FenceWatch;->await(J)Z
+move-result v3
+if-nez v3, :cond_12
+:goto_3d
+if-nez v2, :cond_12
+invoke-static {}, Lkr/danpung/DanpungLog;->parked()Z
+move-result v2
+if-nez v2, :cond_46
+goto :goto_12
+:cond_46
+add-int/lit8 v1, v1, 0x1
+rem-int/lit8 v1, v1, 0xc
+:try_end_4a
+    .catch Ljava/lang/InterruptedException; {:try_start_e .. :try_end_4a} :catch_52
+    .catchall {:try_start_e .. :try_end_4a} :catchall_4b
+goto :goto_13
+:catchall_4b
+move-exception p1
+if-eqz v0, :cond_51
+:try_start_4e
+invoke-virtual {v0}, Lkr/danpung/DanpungLog$FenceWatch;->stopWatching()V
+:try_end_51
+    .catchall {:try_start_4e .. :try_end_51} :catchall_51
+:catchall_51
+:cond_51
+throw p1
+:catch_52
+nop
+if-eqz v0, :cond_58
+:try_start_55
+invoke-virtual {v0}, Lkr/danpung/DanpungLog$FenceWatch;->stopWatching()V
+:try_end_58
+    .catchall {:try_start_55 .. :try_end_58} :catchall_58
+:catchall_58
+:cond_58
+return-void
+.end method
 .method public run()V
     .registers 3
 :try_start_0
 invoke-direct {p0}, Lkr/danpung/DanpungLog;->openWatcher()Z
 move-result v0
 :try_end_4
-    .catchall {:try_start_0 .. :try_end_4} :catchall_1e
+    .catchall {:try_start_0 .. :try_end_4} :catchall_e
 if-nez v0, :cond_7
 return-void
 :cond_7
 sget-object v0, Lkr/danpung/DanpungLog;->EPOCH:Ljava/io/File;
-invoke-direct {p0, v0}, Lkr/danpung/DanpungLog;->barrier(Ljava/io/File;)V
-:goto_c
-sget-object v0, Lkr/danpung/DanpungLog;->FENCE:Ljava/io/File;
-invoke-direct {p0, v0}, Lkr/danpung/DanpungLog;->barrier(Ljava/io/File;)V
-:try_start_11
-sget-boolean v0, Lkr/danpung/DanpungLog;->cached:Z
-if-eqz v0, :cond_18
-const-wide/16 v0, 0x19
-goto :goto_1a
-:cond_18
-const-wide/16 v0, 0x32
-:goto_1a
-invoke-static {v0, v1}, Ljava/lang/Thread;->sleep(J)V
-:try_end_1d
-    .catch Ljava/lang/InterruptedException; {:try_start_11 .. :try_end_1d} :catch_1e
-goto :goto_c
-:catch_1e
-:catchall_1e
+sget-object v1, Lkr/danpung/DanpungLog;->FENCE:Ljava/io/File;
+invoke-virtual {p0, v0, v1}, Lkr/danpung/DanpungLog;->monitor(Ljava/io/File;Ljava/io/File;)V
+:catchall_e
 return-void
 .end method
 N Lkr/danpung/DanpungMainOwner; kr/danpung/DanpungMainOwner.smali 267
@@ -9025,7 +9233,7 @@ throw v1
 :goto_18
 return-void
 .end method
-N Lkr/danpung/DanpungStandard; kr/danpung/DanpungStandard.smali 2169
+N Lkr/danpung/DanpungStandard; kr/danpung/DanpungStandard.smali 2032
 .class public final Lkr/danpung/DanpungStandard;
 .super Ljava/lang/Object;
 # interfaces
@@ -9112,12 +9320,10 @@ N Lkr/danpung/DanpungStandard; kr/danpung/DanpungStandard.smali 2169
 .field private static heldType:I = 0x0
 .field static holdKept:I = 0x0
 .field private static volatile holdUse:J = 0x0L
-.field static volatile hudClockForTest:Ljava/lang/Long; = null
 .field private static hudGeneration:I = 0x0
 .field private static hudSequence:I = 0x0
 .field private static lastShownUnit:I = 0x0
 .field private static volatile lastUse:J = 0x0L
-.field static volatile noThreadForTest:Z = false
 .field private static noteSet:Z = false
 .field private static noteTbt:I = 0x0
 .field private static noteTrap:I = 0x0
@@ -9126,9 +9332,7 @@ N Lkr/danpung/DanpungStandard; kr/danpung/DanpungStandard.smali 2169
 .field private static rawDistance:F = 0.0f
 .field private static rawUnit:I = 0x0
 .field private static volatile samplerRunning:Z = false
-.field static volatile sourceForTest:Ljava/lang/String; = null
 .field private static volatile speedAt:J = 0x0L
-.field static volatile speedForTest:Ljava/lang/Integer; = null
 .field private static volatile speedKmh:I = -0x1
 .field private static speedMethod:Ljava/lang/reflect/Method;
 .field private static speedService:Ljava/lang/Object;
@@ -9303,6 +9507,29 @@ invoke-static {}, Lkr/danpung/DanpungLog;->on()Z
 move-result v0
 return v0
 .end method
+.method static fillTrap(Ljava/lang/Object;[I)V
+    .registers 6
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/Exception;
+        }
+    .end annotation
+invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+move-result-object v0
+invoke-static {v0}, Lkr/danpung/DanpungStandard;->trapLayout(Ljava/lang/Class;)[Ljava/lang/reflect/Field;
+move-result-object v0
+const/4 v1, 0x0
+:goto_9
+array-length v2, v0
+if-ge v1, v2, :cond_16
+aget-object v2, v0, v1
+aget v3, p1, v1
+invoke-virtual {v2, p0, v3}, Ljava/lang/reflect/Field;->setInt(Ljava/lang/Object;I)V
+add-int/lit8 v1, v1, 0x1
+goto :goto_9
+:cond_16
+return-void
+.end method
 .method private static hasClass(Ljava/lang/String;)Z
     .registers 3
 const/4 v0, 0x0
@@ -9364,152 +9591,222 @@ monitor-exit v0
     .catchall {:try_start_3 .. :try_end_2e} :catchall_2c
 throw p0
 .end method
-.method private static hud(Ljava/lang/String;ILjava/lang/String;I[ILjava/lang/String;)V
-    .registers 19
-move-object/from16 v0, p4
-:try_start_2
+.method private static hud(Ljava/lang/String;ILjava/lang/String;I[I)V
+    .registers 16
+:try_start_0
 invoke-static {}, Lkr/danpung/DanpungLog;->on()Z
-move-result v1
-if-nez v1, :cond_9
+move-result v0
+if-nez v0, :cond_7
 return-void
-:cond_9
+:cond_7
 invoke-static {p0}, Lkr/danpung/DanpungStandard;->hudProjection(Ljava/lang/String;)I
-move-result v1
-array-length v2, v0
-const/4 v3, 0x1
-add-int/2addr v2, v3
-invoke-static {v0, v2}, Ljava/util/Arrays;->copyOf([II)[I
-move-result-object v2
-array-length v0, v0
-aput v1, v2, v0
-sget-object v4, Lkr/danpung/DanpungStandard;->LAST_HUD:[[I
-monitor-enter v4
-:try_end_1a
-    .catchall {:try_start_2 .. :try_end_1a} :catchall_dd
-:try_start_1a
+move-result v0
+array-length v1, p4
+const/4 v2, 0x1
+sub-int/2addr v1, v2
+aput v0, p4, v1
+sget-object v1, Lkr/danpung/DanpungStandard;->LAST_HUD:[[I
+monitor-enter v1
+:try_end_13
+    .catchall {:try_start_0 .. :try_end_13} :catchall_167
+:try_start_13
 invoke-static {}, Lkr/danpung/DanpungLog;->generation()I
-move-result v0
-sget v5, Lkr/danpung/DanpungStandard;->hudGeneration:I
-const/4 v6, 0x0
-if-eq v0, v5, :cond_2e
-sput v0, Lkr/danpung/DanpungStandard;->hudGeneration:I
-const/4 v0, 0x0
-invoke-static {v4, v0}, Ljava/util/Arrays;->fill([Ljava/lang/Object;Ljava/lang/Object;)V
-sget-object v0, Lkr/danpung/DanpungStandard;->HUD_SKIP:[I
-invoke-static {v0, v6}, Ljava/util/Arrays;->fill([II)V
-:cond_2e
-aget-object v0, v4, p1
-invoke-static {v2, v0}, Ljava/util/Arrays;->equals([I[I)Z
-move-result v0
-if-eqz v0, :cond_38
-monitor-exit v4
+move-result v3
+sget v4, Lkr/danpung/DanpungStandard;->hudGeneration:I
+const/4 v5, 0x0
+if-eq v3, v4, :cond_27
+sput v3, Lkr/danpung/DanpungStandard;->hudGeneration:I
+const/4 v3, 0x0
+invoke-static {v1, v3}, Ljava/util/Arrays;->fill([Ljava/lang/Object;Ljava/lang/Object;)V
+sget-object v3, Lkr/danpung/DanpungStandard;->HUD_SKIP:[I
+invoke-static {v3, v5}, Ljava/util/Arrays;->fill([II)V
+:cond_27
+aget-object v3, v1, p1
+invoke-static {p4, v3}, Ljava/util/Arrays;->equals([I[I)Z
+move-result v3
+if-eqz v3, :cond_31
+monitor-exit v1
 return-void
-:cond_38
-sget-object v0, Lkr/danpung/DanpungStandard;->hudClockForTest:Ljava/lang/Long;
-if-eqz v0, :cond_43
-sget-object v0, Lkr/danpung/DanpungStandard;->hudClockForTest:Ljava/lang/Long;
-invoke-virtual {v0}, Ljava/lang/Long;->longValue()J
-move-result-wide v7
-goto :goto_47
-:cond_43
+:cond_31
 invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
-move-result-wide v7
-:goto_47
-aget-object v0, v4, p1
-if-eqz v0, :cond_68
-sget-object v0, Lkr/danpung/DanpungStandard;->HUD_AT:[J
-aget-wide v9, v0, p1
-cmp-long v0, v7, v9
-if-ltz v0, :cond_68
-sub-long v9, v7, v9
-const-wide/16 v11, 0xc8
-cmp-long v0, v9, v11
-if-gez v0, :cond_68
-sget-object v0, Lkr/danpung/DanpungStandard;->HUD_SKIP:[I
-aget v1, v0, p1
-const/16 v2, 0x270f
-if-ge v1, v2, :cond_66
-add-int/2addr v1, v3
-aput v1, v0, p1
-:cond_66
-monitor-exit v4
+move-result-wide v3
+aget-object v6, v1, p1
+if-eqz v6, :cond_56
+sget-object v6, Lkr/danpung/DanpungStandard;->HUD_AT:[J
+aget-wide v7, v6, p1
+cmp-long v6, v3, v7
+if-ltz v6, :cond_56
+sub-long v7, v3, v7
+const-wide/16 v9, 0xc8
+cmp-long v6, v7, v9
+if-gez v6, :cond_56
+sget-object p0, Lkr/danpung/DanpungStandard;->HUD_SKIP:[I
+aget p2, p0, p1
+const/16 p3, 0x270f
+if-ge p2, p3, :cond_54
+add-int/2addr p2, v2
+aput p2, p0, p1
+:cond_54
+monitor-exit v1
 return-void
-:cond_68
-aput-object v2, v4, p1
-sget-object v0, Lkr/danpung/DanpungStandard;->HUD_AT:[J
-aput-wide v7, v0, p1
-sget-object v0, Lkr/danpung/DanpungStandard;->HUD_SKIP:[I
-aget v2, v0, p1
-aput v6, v0, p1
-sget v0, Lkr/danpung/DanpungStandard;->hudSequence:I
-const v5, 0x5f5e0ff
-if-lt v0, v5, :cond_7c
-goto :goto_7d
-:cond_7c
-add-int/2addr v3, v0
-:goto_7d
+:cond_56
+aput-object p4, v1, p1
+sget-object v6, Lkr/danpung/DanpungStandard;->HUD_AT:[J
+aput-wide v3, v6, p1
+sget-object v3, Lkr/danpung/DanpungStandard;->HUD_SKIP:[I
+aget v4, v3, p1
+aput v5, v3, p1
+sget v3, Lkr/danpung/DanpungStandard;->hudSequence:I
+const v6, 0x5f5e0ff
+if-lt v3, v6, :cond_6b
+const/4 v3, 0x1
+goto :goto_6c
+:cond_6b
+add-int/2addr v3, v2
+:goto_6c
 sput v3, Lkr/danpung/DanpungStandard;->hudSequence:I
-monitor-exit v4
-:try_end_80
-    .catchall {:try_start_1a .. :try_end_80} :catchall_da
-:try_start_80
+monitor-exit v1
+:try_end_6f
+    .catchall {:try_start_13 .. :try_end_6f} :catchall_164
+:try_start_6f
 invoke-static {}, Lkr/danpung/DanpungLog;->on()Z
-move-result v0
-if-eqz v0, :cond_dd
-const-string v0, "DanpungLane"
-new-instance v4, Ljava/lang/StringBuilder;
-invoke-direct {v4}, Ljava/lang/StringBuilder;-><init>()V
+move-result v1
+if-nez v1, :cond_76
+return-void
+:cond_76
+new-instance v1, Ljava/lang/StringBuilder;
+const/16 v6, 0xe0
+invoke-direct {v1, v6}, Ljava/lang/StringBuilder;-><init>(I)V
 invoke-static {}, Lkr/danpung/DanpungLane;->stamp()Ljava/lang/String;
-move-result-object v5
-invoke-virtual {v4, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const-string v5, " src="
-invoke-virtual {v4, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-move-object v5, p0
-invoke-virtual {v4, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const-string v5, " "
-invoke-virtual {v4, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-move-object v5, p2
-invoke-virtual {v4, p2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const-string v5, " v=1 seq="
-invoke-virtual {v4, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v4, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string v3, " path="
-invoke-virtual {v4, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-move/from16 v3, p3
-invoke-virtual {v4, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string v3, " "
-invoke-virtual {v4, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-move-object/from16 v3, p5
-invoke-virtual {v4, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const-string v3, " proj="
-invoke-virtual {v4, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v4, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string v1, " skip="
-invoke-virtual {v4, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v4, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-invoke-virtual {v4}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object v1
-invoke-static {v0, v1}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
-:try_end_d9
-    .catchall {:try_start_80 .. :try_end_d9} :catchall_dd
-goto :goto_dd
-:catchall_da
-move-exception v0
-:try_start_db
-monitor-exit v4
-:try_end_dc
-    .catchall {:try_start_db .. :try_end_dc} :catchall_da
-:try_start_dc
-throw v0
-:try_end_dd
-    .catchall {:try_start_dc .. :try_end_dd} :catchall_dd
-:catchall_dd
-:cond_dd
-:goto_dd
+move-result-object v6
+invoke-virtual {v1, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+const-string v6, " src="
+invoke-virtual {v1, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+const/16 p0, 0x20
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
+invoke-virtual {v1, p2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+const-string p2, " v=1 seq="
+invoke-virtual {v1, p2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const-string p2, " path="
+invoke-virtual {v1, p2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v1, p3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const/16 p2, 0x19
+const/4 p3, 0x2
+if-ne p1, p2, :cond_d4
+const-string p0, " dist="
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+aget p0, p4, v5
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const-string p0, " unit="
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+aget p0, p4, v2
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const-string p0, " dec="
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+aget p0, p4, p3
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const-string p0, " tg="
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+const/4 p0, 0x3
+aget p0, p4, p0
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+goto/16 :goto_14a
+:cond_d4
+const/4 p2, 0x7
+if-ge p1, p2, :cond_e5
+const-string p1, " n="
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+aget p1, p4, v5
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const/16 p1, 0x66
+:goto_e3
+const/4 p3, 0x1
+goto :goto_12d
+:cond_e5
+const/16 p2, 0x10
+const/16 v3, 0x62
+if-ge p1, p2, :cond_f8
+const-string p1, " len="
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+aget p1, p4, v5
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const/16 p1, 0x62
+goto :goto_e3
+:cond_f8
+const/16 p2, 0x14
+if-ge p1, p2, :cond_113
+const-string p1, " id="
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+aget p1, p4, v5
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const-string p1, " len="
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+aget p1, p4, v2
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const/16 p1, 0x62
+goto :goto_12d
+:cond_113
+const/16 p2, 0x1a
+if-lt p1, p2, :cond_12b
+const-string p1, " type="
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+aget p1, p4, v5
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const-string p1, " n="
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+aget p1, p4, v2
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+:cond_12b
+const/16 p1, 0x61
+:goto_12d
+move p2, p3
+:goto_12e
+array-length v3, p4
+sub-int/2addr v3, v2
+if-ge p2, v3, :cond_14a
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
+sub-int v3, p2, p3
+invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const/16 v3, 0x3d
+invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
+aget v3, p4, p2
+invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+add-int/lit8 p2, p2, 0x1
+goto :goto_12e
+:cond_14a
+:goto_14a
+const-string p0, " proj="
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const-string p0, " skip="
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v1, v4}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const-string p0, "DanpungLane"
+invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+move-result-object p1
+invoke-static {p0, p1}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+:try_end_163
+    .catchall {:try_start_6f .. :try_end_163} :catchall_167
+goto :goto_167
+:catchall_164
+move-exception p0
+:try_start_165
+monitor-exit v1
+:try_end_166
+    .catchall {:try_start_165 .. :try_end_166} :catchall_164
+:try_start_166
+throw p0
+:try_end_167
+    .catchall {:try_start_166 .. :try_end_167} :catchall_167
+:catchall_167
+:goto_167
 return-void
 .end method
 .method public static hudMsgStock(I[I)V
-    .registers 12
+    .registers 11
 :try_start_0
 invoke-static {}, Lkr/danpung/DanpungLog;->on()Z
 move-result v0
@@ -9518,94 +9815,68 @@ return-void
 :cond_7
 const/16 v0, 0x17e6
 const/4 v1, 0x0
-if-ne p0, v0, :cond_69
-const/4 p0, 0x4
-new-array v6, p0, [I
-const/4 v0, 0x0
-:goto_10
-if-ge v0, p0, :cond_2a
+if-ne p0, v0, :cond_34
+const/4 p0, 0x5
+new-array p0, p0, [I
+:goto_f
+const/4 v0, 0x4
+if-ge v1, v0, :cond_2a
 if-eqz p1, :cond_24
-array-length v2, p1
-if-ge v0, v2, :cond_24
-aget v2, p1, v0
-const v3, -0x5f5e0ff
-const v4, 0x5f5e0ff
-invoke-static {v2, v3, v4}, Lkr/danpung/DanpungStandard;->clamp(III)I
-move-result v2
+array-length v0, p1
+if-ge v1, v0, :cond_24
+aget v0, p1, v1
+const v2, -0x5f5e0ff
+const v3, 0x5f5e0ff
+invoke-static {v0, v2, v3}, Lkr/danpung/DanpungStandard;->clamp(III)I
+move-result v0
 goto :goto_25
 :cond_24
-const/4 v2, -0x1
+const/4 v0, -0x1
 :goto_25
-aput v2, v6, v0
-add-int/lit8 v0, v0, 0x1
-goto :goto_10
+aput v0, p0, v1
+add-int/lit8 v1, v1, 0x1
+goto :goto_f
 :cond_2a
-const-string v2, "stocknavi"
-const-string v4, "hudremain"
-new-instance p0, Ljava/lang/StringBuilder;
-invoke-direct {p0}, Ljava/lang/StringBuilder;-><init>()V
-const-string p1, "dist="
-invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-aget p1, v6, v1
-invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string p1, " unit="
-invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const/4 p1, 0x1
-aget p1, v6, p1
-invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string p1, " dec="
-invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const/4 p1, 0x2
-aget p1, v6, p1
-invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string p1, " tg="
-invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const/4 p1, 0x3
-aget p1, v6, p1
-invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-invoke-virtual {p0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object v7
-const/16 v3, 0x19
-const/4 v5, 0x4
-invoke-static/range {v2 .. v7}, Lkr/danpung/DanpungStandard;->hud(Ljava/lang/String;ILjava/lang/String;I[ILjava/lang/String;)V
-goto :goto_98
-:cond_69
+const-string p1, "stocknavi"
+const-string v1, "hudremain"
+const/16 v2, 0x19
+invoke-static {p1, v2, v1, v0, p0}, Lkr/danpung/DanpungStandard;->hud(Ljava/lang/String;ILjava/lang/String;I[I)V
+goto :goto_61
+:cond_34
 const/16 v0, 0x17ea
-if-ne p0, v0, :cond_7d
+if-ne p0, v0, :cond_47
 const-string v2, "stocknavi"
 const-string v4, "hudsub2c"
+const/16 v7, 0x9
 const/4 v8, 0x0
-const/4 v9, 0x0
 const/16 v3, 0x18
 const/4 v5, 0x4
-const/16 v7, 0x9
 move-object v6, p1
-invoke-static/range {v2 .. v9}, Lkr/danpung/DanpungStandard;->ints(Ljava/lang/String;ILjava/lang/String;I[IIZI)V
-goto :goto_98
-:cond_7d
-:goto_7d
+invoke-static/range {v2 .. v8}, Lkr/danpung/DanpungStandard;->ints(Ljava/lang/String;ILjava/lang/String;I[III)V
+goto :goto_61
+:cond_47
+:goto_47
 sget-object v0, Lkr/danpung/DanpungStandard;->MSG_INT:[I
 array-length v2, v0
-if-ge v1, v2, :cond_98
+if-ge v1, v2, :cond_61
 aget v0, v0, v1
-if-ne v0, p0, :cond_95
+if-ne v0, p0, :cond_5e
 const-string v2, "stocknavi"
 add-int/lit8 v3, v1, 0x1a
 const-string v4, "hudint"
-const/16 v7, 0xa
-const/4 v8, 0x1
 const/4 v5, 0x4
+const/16 v7, 0xa
 move-object v6, p1
-move v9, p0
-invoke-static/range {v2 .. v9}, Lkr/danpung/DanpungStandard;->ints(Ljava/lang/String;ILjava/lang/String;I[IIZI)V
-:try_end_95
-    .catchall {:try_start_0 .. :try_end_95} :catchall_98
-:cond_95
+move v8, p0
+invoke-static/range {v2 .. v8}, Lkr/danpung/DanpungStandard;->ints(Ljava/lang/String;ILjava/lang/String;I[III)V
+:try_end_5e
+    .catchall {:try_start_0 .. :try_end_5e} :catchall_61
+:cond_5e
 add-int/lit8 v1, v1, 0x1
-goto :goto_7d
-:catchall_98
-:cond_98
-:goto_98
+goto :goto_47
+:catchall_61
+:cond_61
+:goto_61
 return-void
 .end method
 .method public static hudPe03Parser([B)V
@@ -9653,181 +9924,87 @@ return p0
 :catchall_f
 return v0
 .end method
-.method static hudResetForTest()V
-    .registers 5
-sget-object v0, Lkr/danpung/DanpungStandard;->LAST_HUD:[[I
-monitor-enter v0
-const/4 v1, 0x0
-:try_start_4
-invoke-static {v0, v1}, Ljava/util/Arrays;->fill([Ljava/lang/Object;Ljava/lang/Object;)V
-sget-object v2, Lkr/danpung/DanpungStandard;->HUD_AT:[J
-const-wide/16 v3, 0x0
-invoke-static {v2, v3, v4}, Ljava/util/Arrays;->fill([JJ)V
-sget-object v2, Lkr/danpung/DanpungStandard;->HUD_SKIP:[I
-const/4 v3, 0x0
-invoke-static {v2, v3}, Ljava/util/Arrays;->fill([II)V
-sput v3, Lkr/danpung/DanpungStandard;->hudSequence:I
-monitor-exit v0
-:try_end_17
-    .catchall {:try_start_4 .. :try_end_17} :catchall_23
-sget-object v2, Lkr/danpung/DanpungStandard;->TRAP_FIELDS:[Ljava/lang/String;
-monitor-enter v2
-:try_start_1a
-sput-object v1, Lkr/danpung/DanpungStandard;->trapClass:Ljava/lang/Class;
-sput-object v1, Lkr/danpung/DanpungStandard;->trapFields:[Ljava/lang/reflect/Field;
-monitor-exit v2
-return-void
-:catchall_20
-move-exception v0
-monitor-exit v2
-:try_end_22
-    .catchall {:try_start_1a .. :try_end_22} :catchall_20
-throw v0
-:catchall_23
-move-exception v1
-:try_start_24
-monitor-exit v0
-:try_end_25
-    .catchall {:try_start_24 .. :try_end_25} :catchall_23
-throw v1
-.end method
 .method static hudTrap(Ljava/lang/String;I[I)V
-    .registers 12
+    .registers 9
+:try_start_0
+invoke-static {}, Lkr/danpung/DanpungLog;->on()Z
+move-result v0
+if-nez v0, :cond_7
+return-void
+:cond_7
 const/4 v0, 0x0
-if-nez p2, :cond_5
+if-nez p2, :cond_c
 const/4 v1, 0x0
-goto :goto_d
-:cond_5
-:try_start_5
+goto :goto_14
+:cond_c
 array-length v1, p2
 sget-object v2, Lkr/danpung/DanpungStandard;->TRAP_FIELDS:[Ljava/lang/String;
 array-length v2, v2
 invoke-static {v1, v2}, Ljava/lang/Math;->min(II)I
 move-result v1
-:goto_d
+:goto_14
 sget-object v2, Lkr/danpung/DanpungStandard;->TRAP_FIELDS:[Ljava/lang/String;
 array-length v2, v2
-add-int/lit8 v2, v2, 0x1
-new-array v7, v2, [I
-aput v1, v7, v0
-const/4 v2, 0x0
-:goto_17
+add-int/lit8 v2, v2, 0x2
+new-array v2, v2, [I
+aput v1, v2, v0
+:goto_1d
 sget-object v3, Lkr/danpung/DanpungStandard;->TRAP_FIELDS:[Ljava/lang/String;
 array-length v3, v3
-if-ge v2, v3, :cond_32
-add-int/lit8 v3, v2, 0x1
-if-ge v2, v1, :cond_2d
-aget v2, p2, v2
+if-ge v0, v3, :cond_38
+add-int/lit8 v3, v0, 0x1
+if-ge v0, v1, :cond_33
+aget v0, p2, v0
 const v4, -0x5f5e0ff
 const v5, 0x5f5e0ff
-invoke-static {v2, v4, v5}, Lkr/danpung/DanpungStandard;->clamp(III)I
-move-result v2
-goto :goto_2e
-:cond_2d
-const/4 v2, -0x1
-:goto_2e
-aput v2, v7, v3
-move v2, v3
-goto :goto_17
-:cond_32
-new-instance p2, Ljava/lang/StringBuilder;
-const-string v2, "n="
-invoke-direct {p2, v2}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-:goto_39
-invoke-virtual {p2, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-sget-object v1, Lkr/danpung/DanpungStandard;->TRAP_FIELDS:[Ljava/lang/String;
-array-length v1, v1
-if-ge v0, v1, :cond_53
-const-string v1, " f"
-invoke-virtual {p2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {p2, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const/16 v1, 0x3d
-invoke-virtual {p2, v1}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
-add-int/lit8 v0, v0, 0x1
-aget v1, v7, v0
-goto :goto_39
-:cond_53
-const-string v5, "hudtrap"
-invoke-virtual {p2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object v8
-move-object v3, p0
-move v4, p1
-move v6, p1
-invoke-static/range {v3 .. v8}, Lkr/danpung/DanpungStandard;->hud(Ljava/lang/String;ILjava/lang/String;I[ILjava/lang/String;)V
-:try_end_5f
-    .catchall {:try_start_5 .. :try_end_5f} :catchall_5f
-:catchall_5f
+invoke-static {v0, v4, v5}, Lkr/danpung/DanpungStandard;->clamp(III)I
+move-result v0
+goto :goto_34
+:cond_33
+const/4 v0, -0x1
+:goto_34
+aput v0, v2, v3
+move v0, v3
+goto :goto_1d
+:cond_38
+const-string p2, "hudtrap"
+invoke-static {p0, p1, p2, p1, v2}, Lkr/danpung/DanpungStandard;->hud(Ljava/lang/String;ILjava/lang/String;I[I)V
+:try_end_3d
+    .catchall {:try_start_0 .. :try_end_3d} :catchall_3d
+:catchall_3d
 return-void
 .end method
 .method public static hudTrapMessage(Ljava/lang/Object;)V
-    .registers 3
-const-string v0, "stocknavi"
-const/4 v1, 0x4
-invoke-static {v0, v1, p0}, Lkr/danpung/DanpungStandard;->trapRecord(Ljava/lang/String;ILjava/lang/Object;)V
-invoke-static {p0}, Lkr/danpung/DanpungTrapBar;->stockRecord(Ljava/lang/Object;)V
+    .registers 2
+const/4 v0, 0x4
+invoke-static {v0, p0}, Lkr/danpung/DanpungStandard;->stockTrap(ILjava/lang/Object;)V
 return-void
 .end method
 .method public static hudTrapMessage17(IIIIIIIIIIIIIIIII)I
-    .registers 36
-move/from16 v2, p0
-move/from16 v3, p1
-move/from16 v4, p2
-move/from16 v5, p3
-move/from16 v6, p4
-move/from16 v7, p5
-move/from16 v8, p6
-move/from16 v9, p7
-move/from16 v10, p8
-move/from16 v11, p9
-move/from16 v12, p10
-move/from16 v13, p11
-move/from16 v14, p12
-move/from16 v15, p13
-move/from16 v16, p14
-move/from16 v17, p15
-move/from16 v18, p16
-const-string v0, "stocknavi"
-const/4 v1, 0x5
-invoke-static/range {v0 .. v18}, Lkr/danpung/DanpungStandard;->trap17(Ljava/lang/String;IIIIIIIIIIIIIIIIII)V
+    .registers 20
 filled-new-array/range {p0 .. p16}, [I
 move-result-object v0
+const-string v1, "stocknavi"
+const/4 v2, 0x5
+invoke-static {v1, v2, v0}, Lkr/danpung/DanpungStandard;->hudTrap(Ljava/lang/String;I[I)V
 invoke-static {v0}, Lkr/danpung/DanpungTrapBar;->stock17([I)I
 move-result v0
 return v0
 .end method
 .method public static hudTrapReset17(IIIIIIIIIIIIIIIII)V
-    .registers 36
-move/from16 v2, p0
-move/from16 v3, p1
-move/from16 v4, p2
-move/from16 v5, p3
-move/from16 v6, p4
-move/from16 v7, p5
-move/from16 v8, p6
-move/from16 v9, p7
-move/from16 v10, p8
-move/from16 v11, p9
-move/from16 v12, p10
-move/from16 v13, p11
-move/from16 v14, p12
-move/from16 v15, p13
-move/from16 v16, p14
-move/from16 v17, p15
-move/from16 v18, p16
-const-string v0, "stocknavi"
-const/4 v1, 0x6
-invoke-static/range {v0 .. v18}, Lkr/danpung/DanpungStandard;->trap17(Ljava/lang/String;IIIIIIIIIIIIIIIIII)V
+    .registers 20
 filled-new-array/range {p0 .. p16}, [I
 move-result-object v0
+const-string v1, "stocknavi"
+const/4 v2, 0x6
+invoke-static {v1, v2, v0}, Lkr/danpung/DanpungStandard;->hudTrap(Ljava/lang/String;I[I)V
 invoke-static {v0}, Lkr/danpung/DanpungTrapBar;->stockReset([I)V
 return-void
 .end method
 .method public static hudTrapStock(Ljava/lang/Object;)V
-    .registers 3
-const-string v0, "stocknavi"
-const/4 v1, 0x3
-invoke-static {v0, v1, p0}, Lkr/danpung/DanpungStandard;->trapRecord(Ljava/lang/String;ILjava/lang/Object;)V
-invoke-static {p0}, Lkr/danpung/DanpungTrapBar;->stockRecord(Ljava/lang/Object;)V
+    .registers 2
+const/4 v0, 0x3
+invoke-static {v0, p0}, Lkr/danpung/DanpungStandard;->stockTrap(ILjava/lang/Object;)V
 return-void
 .end method
 .method public static hudTurnParser([B)V
@@ -9870,77 +10047,46 @@ invoke-static {v0, p0, p1}, Lkr/danpung/DanpungStandard;->clamp(III)I
 move-result p0
 return p0
 .end method
-.method private static ints(Ljava/lang/String;ILjava/lang/String;I[IIZI)V
-    .registers 15
-add-int/lit8 v0, p5, 0x2
-new-array v5, v0, [I
-const v0, 0xffff
-const/4 v1, 0x0
-invoke-static {p7, v1, v0}, Lkr/danpung/DanpungStandard;->clamp(III)I
-move-result p7
-aput p7, v5, v1
+.method private static ints(Ljava/lang/String;ILjava/lang/String;I[III)V
+    .registers 12
+add-int/lit8 v0, p5, 0x3
+new-array v0, v0, [I
+const v1, 0xffff
+const/4 v2, 0x0
+invoke-static {p6, v2, v1}, Lkr/danpung/DanpungStandard;->clamp(III)I
+move-result p6
+aput p6, v0, v2
 if-nez p4, :cond_12
-const/4 p7, 0x0
+const/4 p6, 0x0
 goto :goto_19
 :cond_12
-array-length p7, p4
-const/16 v0, 0x10
-invoke-static {p7, v0}, Ljava/lang/Math;->min(II)I
-move-result p7
+array-length p6, p4
+const/16 v1, 0x10
+invoke-static {p6, v1}, Ljava/lang/Math;->min(II)I
+move-result p6
 :goto_19
-const/4 v0, 0x1
-aput p7, v5, v0
-new-instance p7, Ljava/lang/StringBuilder;
-invoke-direct {p7}, Ljava/lang/StringBuilder;-><init>()V
-if-eqz p6, :cond_37
-const-string p6, "type="
-invoke-virtual {p7, p6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-aget p6, v5, v1
-invoke-virtual {p7, p6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string p6, " n="
-invoke-virtual {p7, p6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-aget p6, v5, v0
-invoke-virtual {p7, p6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-:cond_37
-:goto_37
-if-ge v1, p5, :cond_70
-add-int/lit8 p6, v1, 0x2
-if-eqz p4, :cond_4d
-array-length v0, p4
-if-ge v1, v0, :cond_4d
-aget v0, p4, v1
-const v2, -0x5f5e0ff
-const v3, 0x5f5e0ff
-invoke-static {v0, v2, v3}, Lkr/danpung/DanpungStandard;->clamp(III)I
-move-result v0
-goto :goto_4e
-:cond_4d
-const/4 v0, -0x1
-:goto_4e
-aput v0, v5, p6
-invoke-virtual {p7}, Ljava/lang/StringBuilder;->length()I
-move-result v0
-if-lez v0, :cond_5b
-const/16 v0, 0x20
-invoke-virtual {p7, v0}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
-:cond_5b
-const/16 v0, 0x61
-invoke-virtual {p7, v0}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
-invoke-virtual {p7, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const/16 v0, 0x3d
-invoke-virtual {p7, v0}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
-aget p6, v5, p6
-invoke-virtual {p7, p6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-add-int/lit8 v1, v1, 0x1
-goto :goto_37
-:cond_70
-invoke-virtual {p7}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object v6
-move-object v1, p0
-move v2, p1
-move-object v3, p2
-move v4, p3
-invoke-static/range {v1 .. v6}, Lkr/danpung/DanpungStandard;->hud(Ljava/lang/String;ILjava/lang/String;I[ILjava/lang/String;)V
+const/4 v1, 0x1
+aput p6, v0, v1
+:goto_1c
+if-ge v2, p5, :cond_38
+add-int/lit8 p6, v2, 0x2
+if-eqz p4, :cond_32
+array-length v1, p4
+if-ge v2, v1, :cond_32
+aget v1, p4, v2
+const v3, -0x5f5e0ff
+const v4, 0x5f5e0ff
+invoke-static {v1, v3, v4}, Lkr/danpung/DanpungStandard;->clamp(III)I
+move-result v1
+goto :goto_33
+:cond_32
+const/4 v1, -0x1
+:goto_33
+aput v1, v0, p6
+add-int/lit8 v2, v2, 0x1
+goto :goto_1c
+:cond_38
+invoke-static {p0, p1, p2, p3, v0}, Lkr/danpung/DanpungStandard;->hud(Ljava/lang/String;ILjava/lang/String;I[I)V
 return-void
 .end method
 .method static declared-synchronized keepSampling(J)Z
@@ -10097,84 +10243,59 @@ return-void
 :cond_7
 invoke-static {}, Lkr/danpung/DanpungStandard;->detail()Z
 move-result v0
-const/16 v1, 0xa
-new-array v6, v1, [I
-const/4 v1, 0x0
-aput p1, v6, v1
-const/16 v2, 0x8
+const/16 v1, 0xb
+new-array v1, v1, [I
+const/4 v2, 0x0
+aput p1, v1, v2
+const/16 v3, 0x8
 if-nez p2, :cond_18
-const/4 v3, 0x0
+const/4 v4, 0x0
 goto :goto_1d
 :cond_18
-array-length v3, p2
-invoke-static {v3, v2}, Ljava/lang/Math;->min(II)I
-move-result v3
+array-length v4, p2
+invoke-static {v4, v3}, Ljava/lang/Math;->min(II)I
+move-result v4
 :goto_1d
-const/4 v4, 0x1
-aput v3, v6, v4
-const/4 v3, 0x0
+const/4 v5, 0x1
+aput v4, v1, v5
+const/4 v4, 0x0
 :goto_21
-if-ge v3, v2, :cond_38
-add-int/lit8 v5, v3, 0x2
+if-ge v4, v3, :cond_38
+add-int/lit8 v6, v4, 0x2
 if-eqz v0, :cond_32
 if-eqz p2, :cond_32
-aget v7, v6, v4
-if-ge v3, v7, :cond_32
-aget-byte v7, p2, v3
+aget v7, v1, v5
+if-ge v4, v7, :cond_32
+aget-byte v7, p2, v4
 and-int/lit16 v7, v7, 0xff
 goto :goto_33
 :cond_32
 const/4 v7, -0x1
 :goto_33
-aput v7, v6, v5
-add-int/lit8 v3, v3, 0x1
+aput v7, v1, v6
+add-int/lit8 v4, v4, 0x1
 goto :goto_21
 :cond_38
-new-instance p2, Ljava/lang/StringBuilder;
-const-string v0, "id="
-invoke-direct {p2, v0}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-invoke-virtual {p2, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string v0, " len="
-invoke-virtual {p2, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-aget v0, v6, v4
-invoke-virtual {p2, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const/4 v0, 0x0
-:goto_4d
-if-ge v0, v2, :cond_66
-const-string v3, " b"
-invoke-virtual {p2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {p2, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const/16 v3, 0x3d
-invoke-virtual {p2, v3}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
-add-int/lit8 v3, v0, 0x2
-aget v3, v6, v3
-invoke-virtual {p2, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-add-int/lit8 v0, v0, 0x1
-goto :goto_4d
-:cond_66
-const-string v2, "stocknavi"
+const-string p2, "stocknavi"
 const/4 v0, 0x3
-if-ne p0, v0, :cond_6d
+if-ne p0, v0, :cond_3f
 const/4 v3, 0x0
-goto :goto_6e
-:cond_6d
+goto :goto_40
+:cond_3f
 const/4 v3, 0x2
-:goto_6e
+:goto_40
 add-int/lit8 v3, v3, 0x10
-if-ne p1, v0, :cond_73
-goto :goto_74
-:cond_73
-const/4 v1, 0x1
-:goto_74
-add-int/2addr v3, v1
-const-string v4, "hudpe"
-invoke-virtual {p2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object v7
-move v5, p0
-invoke-static/range {v2 .. v7}, Lkr/danpung/DanpungStandard;->hud(Ljava/lang/String;ILjava/lang/String;I[ILjava/lang/String;)V
-:try_end_7f
-    .catchall {:try_start_0 .. :try_end_7f} :catchall_7f
-:catchall_7f
+if-ne p1, v0, :cond_45
+goto :goto_46
+:cond_45
+const/4 v2, 0x1
+:goto_46
+add-int/2addr v3, v2
+const-string p1, "hudpe"
+invoke-static {p2, v3, p1, p0, v1}, Lkr/danpung/DanpungStandard;->hud(Ljava/lang/String;ILjava/lang/String;I[I)V
+:try_end_4c
+    .catchall {:try_start_0 .. :try_end_4c} :catchall_4c
+:catchall_4c
 return-void
 .end method
 .method static pick(J)[I
@@ -10224,24 +10345,20 @@ return-object p0
 .end method
 .method static processSource()Ljava/lang/String;
     .registers 1
-sget-object v0, Lkr/danpung/DanpungStandard;->sourceForTest:Ljava/lang/String;
-if-eqz v0, :cond_5
-return-object v0
-:cond_5
 const-string v0, "com.google.android.projection.sink.navigation.GpmNaviTBTManager"
 invoke-static {v0}, Lkr/danpung/DanpungStandard;->hasClass(Ljava/lang/String;)Z
 move-result v0
-if-eqz v0, :cond_10
+if-eqz v0, :cond_b
 const-string v0, "aa"
 return-object v0
-:cond_10
+:cond_b
 const-string v0, "com.daudio.app.dipo.e.u"
 invoke-static {v0}, Lkr/danpung/DanpungStandard;->hasClass(Ljava/lang/String;)Z
 move-result v0
-if-eqz v0, :cond_1b
+if-eqz v0, :cond_16
 const-string v0, "cp"
 return-object v0
-:cond_1b
+:cond_16
 const/4 v0, 0x0
 return-object v0
 .end method
@@ -10312,21 +10429,15 @@ return-void
 .end method
 .method static readSpeed()I
     .registers 9
-sget-object v0, Lkr/danpung/DanpungStandard;->speedForTest:Ljava/lang/Integer;
-if-eqz v0, :cond_9
-invoke-virtual {v0}, Ljava/lang/Integer;->intValue()I
-move-result v0
-return v0
-:cond_9
 const/4 v0, -0x1
 const/4 v1, 0x0
-:try_start_b
+:try_start_2
 sget-object v2, Lkr/danpung/DanpungStandard;->speedService:Ljava/lang/Object;
 sget-object v3, Lkr/danpung/DanpungStandard;->speedMethod:Ljava/lang/reflect/Method;
 const/4 v4, 0x0
-if-eqz v2, :cond_14
-if-nez v3, :cond_77
-:cond_14
+if-eqz v2, :cond_b
+if-nez v3, :cond_6e
+:cond_b
 const-string v2, "com.hkmc.Service"
 invoke-static {v2}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
 move-result-object v2
@@ -10350,9 +10461,9 @@ new-array v5, v6, [Ljava/lang/Object;
 aput-object v2, v5, v4
 invoke-virtual {v3, v1, v5}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
 move-result-object v2
-if-nez v2, :cond_44
+if-nez v2, :cond_3b
 return v0
-:cond_44
+:cond_3b
 const-string v3, "com.hkmc.micom.ISystemService$Stub"
 invoke-static {v3}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
 move-result-object v3
@@ -10368,9 +10479,9 @@ new-array v5, v6, [Ljava/lang/Object;
 aput-object v2, v5, v4
 invoke-virtual {v3, v1, v5}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
 move-result-object v2
-if-nez v2, :cond_65
+if-nez v2, :cond_5c
 return v0
-:cond_65
+:cond_5c
 const-string v3, "com.hkmc.micom.ISystemService"
 invoke-static {v3}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
 move-result-object v3
@@ -10380,17 +10491,17 @@ invoke-virtual {v3, v5, v6}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Lja
 move-result-object v3
 sput-object v2, Lkr/danpung/DanpungStandard;->speedService:Ljava/lang/Object;
 sput-object v3, Lkr/danpung/DanpungStandard;->speedMethod:Ljava/lang/reflect/Method;
-:cond_77
+:cond_6e
 new-array v4, v4, [Ljava/lang/Object;
 invoke-virtual {v3, v2, v4}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
 move-result-object v2
 check-cast v2, Ljava/lang/Integer;
 invoke-virtual {v2}, Ljava/lang/Integer;->intValue()I
 move-result v0
-:try_end_83
-    .catchall {:try_start_b .. :try_end_83} :catchall_84
+:try_end_7a
+    .catchall {:try_start_2 .. :try_end_7a} :catchall_7b
 return v0
-:catchall_84
+:catchall_7b
 sput-object v1, Lkr/danpung/DanpungStandard;->speedService:Ljava/lang/Object;
 sput-object v1, Lkr/danpung/DanpungStandard;->speedMethod:Ljava/lang/reflect/Method;
 return v0
@@ -10486,6 +10597,22 @@ sput-boolean p0, Lkr/danpung/DanpungStandard;->speedValid:Z
 :goto_e
 return-void
 .end method
+.method static setTrapBar(Ljava/lang/Object;I)V
+    .registers 4
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/Exception;
+        }
+    .end annotation
+invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+move-result-object v0
+invoke-static {v0}, Lkr/danpung/DanpungStandard;->trapLayout(Ljava/lang/Class;)[Ljava/lang/reflect/Field;
+move-result-object v0
+const/16 v1, 0xb
+aget-object v0, v0, v1
+invoke-virtual {v0, p0, p1}, Ljava/lang/reflect/Field;->setInt(Ljava/lang/Object;I)V
+return-void
+.end method
 .method private static declared-synchronized startSampler()V
     .registers 5
 const-class v0, Lkr/danpung/DanpungStandard;
@@ -10493,7 +10620,7 @@ monitor-enter v0
 :try_start_3
 sget-boolean v1, Lkr/danpung/DanpungStandard;->samplerRunning:Z
 :try_end_5
-    .catchall {:try_start_3 .. :try_end_5} :catchall_2a
+    .catchall {:try_start_3 .. :try_end_5} :catchall_24
 if-eqz v1, :cond_9
 monitor-exit v0
 return-void
@@ -10501,14 +10628,9 @@ return-void
 const/4 v1, 0x1
 :try_start_a
 sput-boolean v1, Lkr/danpung/DanpungStandard;->samplerRunning:Z
-sget-boolean v2, Lkr/danpung/DanpungStandard;->noThreadForTest:Z
-:try_end_e
-    .catchall {:try_start_a .. :try_end_e} :catchall_2a
-if-eqz v2, :cond_12
-monitor-exit v0
-return-void
-:cond_12
-:try_start_12
+:try_end_c
+    .catchall {:try_start_a .. :try_end_c} :catchall_24
+:try_start_c
 new-instance v2, Ljava/lang/Thread;
 new-instance v3, Lkr/danpung/DanpungStandard;
 invoke-direct {v3}, Lkr/danpung/DanpungStandard;-><init>()V
@@ -10516,19 +10638,19 @@ const-string v4, "danpung-arspeed"
 invoke-direct {v2, v3, v4}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;Ljava/lang/String;)V
 invoke-virtual {v2, v1}, Ljava/lang/Thread;->setDaemon(Z)V
 invoke-virtual {v2}, Ljava/lang/Thread;->start()V
-:try_end_24
-    .catchall {:try_start_12 .. :try_end_24} :catchall_25
-goto :goto_28
-:catchall_25
+:try_end_1e
+    .catchall {:try_start_c .. :try_end_1e} :catchall_1f
+goto :goto_22
+:catchall_1f
 const/4 v1, 0x0
-:try_start_26
+:try_start_20
 sput-boolean v1, Lkr/danpung/DanpungStandard;->samplerRunning:Z
-:try_end_28
-    .catchall {:try_start_26 .. :try_end_28} :catchall_2a
-:goto_28
+:try_end_22
+    .catchall {:try_start_20 .. :try_end_22} :catchall_24
+:goto_22
 monitor-exit v0
 return-void
-:catchall_2a
+:catchall_24
 move-exception v1
 monitor-exit v0
 throw v1
@@ -10618,6 +10740,15 @@ nop
 :catchall_23
 :cond_23
 :goto_23
+return-void
+.end method
+.method private static stockTrap(ILjava/lang/Object;)V
+    .registers 4
+invoke-static {p1}, Lkr/danpung/DanpungStandard;->trapValues(Ljava/lang/Object;)[I
+move-result-object v0
+const-string v1, "stocknavi"
+invoke-static {v1, p0, v0}, Lkr/danpung/DanpungStandard;->hudTrap(Ljava/lang/String;I[I)V
+invoke-static {p1, v0}, Lkr/danpung/DanpungTrapBar;->stockRecord(Ljava/lang/Object;[I)V
 return-void
 .end method
 .method private static tbt(Ljava/lang/String;IIIFFIIIII)V
@@ -10891,189 +11022,129 @@ throw v0
 :goto_2f
 return-void
 .end method
-.method private static trap17(Ljava/lang/String;IIIIIIIIIIIIIIIIII)V
-    .registers 22
-:try_start_0
-invoke-static {}, Lkr/danpung/DanpungLog;->on()Z
-move-result v0
-if-nez v0, :cond_7
-return-void
-:cond_7
-filled-new-array/range {p2 .. p18}, [I
-move-result-object v0
-move-object v1, p0
-move v2, p1
-invoke-static {p0, p1, v0}, Lkr/danpung/DanpungStandard;->hudTrap(Ljava/lang/String;I[I)V
-:try_end_10
-    .catchall {:try_start_0 .. :try_end_10} :catchall_10
-:catchall_10
-return-void
-.end method
-.method private static trapRecord(Ljava/lang/String;ILjava/lang/Object;)V
-    .registers 4
-:try_start_0
-invoke-static {}, Lkr/danpung/DanpungLog;->on()Z
-move-result v0
-if-nez v0, :cond_7
-return-void
-:cond_7
-invoke-static {p2}, Lkr/danpung/DanpungStandard;->trapValues(Ljava/lang/Object;)[I
-move-result-object p2
-invoke-static {p0, p1, p2}, Lkr/danpung/DanpungStandard;->hudTrap(Ljava/lang/String;I[I)V
-:try_end_e
-    .catchall {:try_start_0 .. :try_end_e} :catchall_e
-:catchall_e
-return-void
+.method private static trapLayout(Ljava/lang/Class;)[Ljava/lang/reflect/Field;
+    .registers 6
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "(",
+            "Ljava/lang/Class<",
+            "*>;)[",
+            "Ljava/lang/reflect/Field;"
+        }
+    .end annotation
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/NoSuchFieldException;
+        }
+    .end annotation
+sget-object v0, Lkr/danpung/DanpungStandard;->TRAP_FIELDS:[Ljava/lang/String;
+monitor-enter v0
+:try_start_3
+sget-object v1, Lkr/danpung/DanpungStandard;->trapClass:Ljava/lang/Class;
+if-eq v1, p0, :cond_1e
+array-length v1, v0
+new-array v2, v1, [Ljava/lang/reflect/Field;
+const/4 v3, 0x0
+:goto_b
+if-ge v3, v1, :cond_1a
+sget-object v4, Lkr/danpung/DanpungStandard;->TRAP_FIELDS:[Ljava/lang/String;
+aget-object v4, v4, v3
+invoke-virtual {p0, v4}, Ljava/lang/Class;->getField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+move-result-object v4
+aput-object v4, v2, v3
+add-int/lit8 v3, v3, 0x1
+goto :goto_b
+:cond_1a
+sput-object v2, Lkr/danpung/DanpungStandard;->trapFields:[Ljava/lang/reflect/Field;
+sput-object p0, Lkr/danpung/DanpungStandard;->trapClass:Ljava/lang/Class;
+:cond_1e
+sget-object p0, Lkr/danpung/DanpungStandard;->trapFields:[Ljava/lang/reflect/Field;
+monitor-exit v0
+return-object p0
+:catchall_22
+move-exception p0
+monitor-exit v0
+:try_end_24
+    .catchall {:try_start_3 .. :try_end_24} :catchall_22
+goto :goto_26
+:goto_25
+throw p0
+:goto_26
+goto :goto_25
 .end method
 .method static trapValues(Ljava/lang/Object;)[I
-    .registers 9
+    .registers 7
 const/4 v0, 0x0
 if-nez p0, :cond_4
 return-object v0
 :cond_4
 :try_start_4
-sget-object v1, Lkr/danpung/DanpungStandard;->TRAP_FIELDS:[Ljava/lang/String;
-monitor-enter v1
-:try_end_7
-    .catchall {:try_start_4 .. :try_end_7} :catchall_46
-:try_start_7
-sget-object v2, Lkr/danpung/DanpungStandard;->trapClass:Ljava/lang/Class;
 invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
-move-result-object v3
-const/4 v4, 0x0
-if-eq v2, v3, :cond_2f
+move-result-object v1
+invoke-static {v1}, Lkr/danpung/DanpungStandard;->trapLayout(Ljava/lang/Class;)[Ljava/lang/reflect/Field;
+move-result-object v1
 array-length v2, v1
-new-array v3, v2, [Ljava/lang/reflect/Field;
-const/4 v5, 0x0
-:goto_14
-if-ge v5, v2, :cond_27
-invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
-move-result-object v6
-sget-object v7, Lkr/danpung/DanpungStandard;->TRAP_FIELDS:[Ljava/lang/String;
-aget-object v7, v7, v5
-invoke-virtual {v6, v7}, Ljava/lang/Class;->getField(Ljava/lang/String;)Ljava/lang/reflect/Field;
-move-result-object v6
-aput-object v6, v3, v5
-add-int/lit8 v5, v5, 0x1
-goto :goto_14
-:cond_27
-sput-object v3, Lkr/danpung/DanpungStandard;->trapFields:[Ljava/lang/reflect/Field;
-invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
-move-result-object v2
-sput-object v2, Lkr/danpung/DanpungStandard;->trapClass:Ljava/lang/Class;
-:cond_2f
-sget-object v2, Lkr/danpung/DanpungStandard;->trapFields:[Ljava/lang/reflect/Field;
-monitor-exit v1
-:try_end_32
-    .catchall {:try_start_7 .. :try_end_32} :catchall_43
-:try_start_32
-array-length v1, v2
-new-array v3, v1, [I
-:goto_35
-if-ge v4, v1, :cond_42
-aget-object v5, v2, v4
+new-array v3, v2, [I
+const/4 v4, 0x0
+:goto_10
+if-ge v4, v2, :cond_1d
+aget-object v5, v1, v4
 invoke-virtual {v5, p0}, Ljava/lang/reflect/Field;->getInt(Ljava/lang/Object;)I
 move-result v5
 aput v5, v3, v4
-:try_end_3f
-    .catchall {:try_start_32 .. :try_end_3f} :catchall_46
+:try_end_1a
+    .catchall {:try_start_4 .. :try_end_1a} :catchall_1e
 add-int/lit8 v4, v4, 0x1
-goto :goto_35
-:cond_42
+goto :goto_10
+:cond_1d
 return-object v3
-:catchall_43
-move-exception p0
-:try_start_44
-monitor-exit v1
-:try_end_45
-    .catchall {:try_start_44 .. :try_end_45} :catchall_43
-:try_start_45
-throw p0
-:try_end_46
-    .catchall {:try_start_45 .. :try_end_46} :catchall_46
-:catchall_46
+:catchall_1e
 return-object v0
 .end method
 .method private static turn(Ljava/lang/String;I[B)V
-    .registers 10
+    .registers 8
 :try_start_0
 invoke-static {}, Lkr/danpung/DanpungLog;->on()Z
 move-result v0
 if-nez v0, :cond_7
 return-void
 :cond_7
-const/4 v0, 0x6
-new-array v5, v0, [I
-const/16 v0, 0xff
-const/4 v1, 0x0
-if-nez p2, :cond_11
+const/4 v0, 0x7
+new-array v0, v0, [I
+const/16 v1, 0xff
 const/4 v2, 0x0
+if-nez p2, :cond_11
+const/4 v3, 0x0
 goto :goto_16
 :cond_11
-array-length v2, p2
-invoke-static {v2, v0}, Ljava/lang/Math;->min(II)I
-move-result v2
+array-length v3, p2
+invoke-static {v3, v1}, Ljava/lang/Math;->min(II)I
+move-result v3
 :goto_16
-aput v2, v5, v1
-const/4 v2, 0x0
-:goto_19
+aput v3, v0, v2
+:goto_18
 const/4 v3, 0x5
-if-ge v2, v3, :cond_2c
+if-ge v2, v3, :cond_2b
 add-int/lit8 v3, v2, 0x1
-if-eqz p2, :cond_27
+if-eqz p2, :cond_26
 array-length v4, p2
-if-ge v2, v4, :cond_27
+if-ge v2, v4, :cond_26
 aget-byte v2, p2, v2
-and-int/2addr v2, v0
-goto :goto_28
-:cond_27
+and-int/2addr v2, v1
+goto :goto_27
+:cond_26
 const/4 v2, -0x1
-:goto_28
-aput v2, v5, v3
+:goto_27
+aput v2, v0, v3
 move v2, v3
-goto :goto_19
-:cond_2c
-add-int/lit8 v2, p1, 0x7
-const-string p2, "hudturn"
-new-instance v0, Ljava/lang/StringBuilder;
-invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
-const-string v4, "len="
-invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-aget v1, v5, v1
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string v1, " b0="
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const/4 v1, 0x1
-aget v1, v5, v1
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string v1, " b1="
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const/4 v1, 0x2
-aget v1, v5, v1
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string v1, " b2="
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const/4 v1, 0x3
-aget v1, v5, v1
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string v1, " b3="
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const/4 v1, 0x4
-aget v1, v5, v1
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string v1, " b4="
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-aget v1, v5, v3
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object v6
-move-object v1, p0
-move-object v3, p2
-move v4, p1
-invoke-static/range {v1 .. v6}, Lkr/danpung/DanpungStandard;->hud(Ljava/lang/String;ILjava/lang/String;I[ILjava/lang/String;)V
-:try_end_7f
-    .catchall {:try_start_0 .. :try_end_7f} :catchall_7f
-:catchall_7f
+goto :goto_18
+:cond_2b
+add-int/lit8 p2, p1, 0x7
+const-string v1, "hudturn"
+invoke-static {p0, p2, v1, p1, v0}, Lkr/danpung/DanpungStandard;->hud(Ljava/lang/String;ILjava/lang/String;I[I)V
+:try_end_32
+    .catchall {:try_start_0 .. :try_end_32} :catchall_32
+:catchall_32
 return-void
 .end method
 .method public static window()I
@@ -12845,7 +12916,7 @@ N Lkr/danpung/DanpungTrapBar$CpRenewal; kr/danpung/DanpungTrapBar$CpRenewal.smal
 # virtual methods
 .method public abstract active([I)Z
 .end method
-N Lkr/danpung/DanpungTrapBar; kr/danpung/DanpungTrapBar.smali 2348
+N Lkr/danpung/DanpungTrapBar; kr/danpung/DanpungTrapBar.smali 2193
 .class public final Lkr/danpung/DanpungTrapBar;
 .super Landroid/content/BroadcastReceiver;
 # interfaces
@@ -12901,17 +12972,6 @@ N Lkr/danpung/DanpungTrapBar; kr/danpung/DanpungTrapBar.smali 2348
 .field private static application:Ljava/lang/Object;
 .field private static applied:Z
 .field private static appliedBar:I
-.field static volatile beforeSendForTest:Ljava/lang/Runnable;
-.field static volatile broadcastsForTest:Ljava/util/List;
-    .annotation system Ldalvik/annotation/Signature;
-        value = {
-            "Ljava/util/List<",
-            "[I>;"
-        }
-    .end annotation
-.end field
-.field static volatile clockForTest:Ljava/lang/Long;
-.field static volatile clusterForTest:Ljava/lang/Object;
 .field private static clusterGetter:Ljava/lang/reflect/Method;
 .field static volatile cpRenewal:Lkr/danpung/DanpungTrapBar$CpRenewal;
 .field private static decidedCount:I
@@ -12929,24 +12989,14 @@ N Lkr/danpung/DanpungTrapBar; kr/danpung/DanpungTrapBar.smali 2348
 .field private static leaseUntil:J
 .field private static lineGeneration:I
 .field private static lineSequence:I
-.field static volatile noThreadForTest:Z
 .field private static outputAt:J
 .field private static outputs:I
 .field private static receiver:Lkr/danpung/DanpungTrapBar;
-.field static volatile renewalForTest:[I
 .field private static runKey:[I
 .field private static sendPath:I
 .field private static senderStarted:Z
 .field private static sentAt:J
 .field private static sentBar:I
-.field static volatile sentForTest:Ljava/util/List;
-    .annotation system Ldalvik/annotation/Signature;
-        value = {
-            "Ljava/util/List<",
-            "[I>;"
-        }
-    .end annotation
-.end field
 .field private static stockCount:I
 .field private static wantBar:I
 .field private static yielded:Z
@@ -13342,16 +13392,9 @@ goto :goto_8
 const-string v1, "cp"
 :goto_8
 :try_start_8
-sget-object v2, Lkr/danpung/DanpungTrapBar;->broadcastsForTest:Ljava/util/List;
-if-eqz v2, :cond_14
-filled-new-array {p0, p1}, [I
-move-result-object v0
-invoke-interface {v2, v0}, Ljava/util/List;->add(Ljava/lang/Object;)Z
-goto :goto_3d
-:cond_14
 invoke-static {}, Lkr/danpung/DanpungTrapBar;->application()Landroid/content/Context;
 move-result-object v2
-if-eqz v2, :cond_49
+if-eqz v2, :cond_3d
 new-instance v3, Landroid/content/Intent;
 const-string v4, "kr.danpung.action.TRAPBAR"
 invoke-direct {v3, v4}, Landroid/content/Intent;-><init>(Ljava/lang/String;)V
@@ -13366,8 +13409,7 @@ invoke-virtual {v3, v0, p0}, Landroid/content/Intent;->putExtra(Ljava/lang/Strin
 const-string v0, "bar"
 invoke-virtual {v3, v0, p1}, Landroid/content/Intent;->putExtra(Ljava/lang/String;I)Landroid/content/Intent;
 invoke-virtual {v2, v3}, Landroid/content/Context;->sendBroadcast(Landroid/content/Intent;)V
-:goto_3d
-if-eqz p2, :cond_5b
+if-eqz p2, :cond_4f
 const/4 v6, -0x1
 const/4 v7, -0x1
 move-object v2, v1
@@ -13375,15 +13417,15 @@ move v3, p2
 move v4, p0
 move v5, p1
 invoke-static/range {v2 .. v7}, Lkr/danpung/DanpungTrapBar;->line(Ljava/lang/String;IIIII)V
-goto :goto_5b
-:cond_49
+goto :goto_4f
+:cond_3d
 new-instance p2, Ljava/lang/IllegalStateException;
 const-string v0, "no application"
 invoke-direct {p2, v0}, Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;)V
 throw p2
-:try_end_51
-    .catchall {:try_start_8 .. :try_end_51} :catchall_51
-:catchall_51
+:try_end_45
+    .catchall {:try_start_8 .. :try_end_45} :catchall_45
+:catchall_45
 const/4 v6, -0x1
 const/4 v7, -0x1
 const/16 v3, 0xc
@@ -13391,12 +13433,12 @@ move-object v2, v1
 move v4, p0
 move v5, p1
 invoke-static/range {v2 .. v7}, Lkr/danpung/DanpungTrapBar;->line(Ljava/lang/String;IIIII)V
-:cond_5b
-:goto_5b
+:cond_4f
+:goto_4f
 return-void
 .end method
 .method static build(Ljava/lang/Class;[I)Ljava/lang/Object;
-    .registers 6
+    .registers 2
     .annotation system Ldalvik/annotation/Signature;
         value = {
             "(",
@@ -13411,21 +13453,9 @@ return-void
         }
     .end annotation
 invoke-virtual {p0}, Ljava/lang/Class;->newInstance()Ljava/lang/Object;
-move-result-object v0
-const/4 v1, 0x0
-:goto_5
-const/16 v2, 0x16
-if-ge v1, v2, :cond_19
-sget-object v2, Lkr/danpung/DanpungStandard;->TRAP_FIELDS:[Ljava/lang/String;
-aget-object v2, v2, v1
-invoke-virtual {p0, v2}, Ljava/lang/Class;->getField(Ljava/lang/String;)Ljava/lang/reflect/Field;
-move-result-object v2
-aget v3, p1, v1
-invoke-virtual {v2, v0, v3}, Ljava/lang/reflect/Field;->setInt(Ljava/lang/Object;I)V
-add-int/lit8 v1, v1, 0x1
-goto :goto_5
-:cond_19
-return-object v0
+move-result-object p0
+invoke-static {p0, p1}, Lkr/danpung/DanpungStandard;->fillTrap(Ljava/lang/Object;[I)V
+return-object p0
 .end method
 .method static cancelNavi(Ljava/lang/Runnable;)V
     .registers 3
@@ -14055,15 +14085,8 @@ return-object v0
 .end method
 .method static now()J
     .registers 2
-sget-object v0, Lkr/danpung/DanpungTrapBar;->clockForTest:Ljava/lang/Long;
-if-eqz v0, :cond_9
-invoke-virtual {v0}, Ljava/lang/Long;->longValue()J
-move-result-wide v0
-goto :goto_d
-:cond_9
 invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
 move-result-wide v0
-:goto_d
 return-wide v0
 .end method
 .method private static perform(I[I)V
@@ -14159,176 +14182,92 @@ const/4 v0, 0x0
 return v0
 .end method
 .method static renewal(I[I)I
-    .registers 10
-const/16 v0, 0xf
-:try_start_2
-sget-object v1, Lkr/danpung/DanpungTrapBar;->renewalForTest:[I
-const/4 v2, 0x0
-const/4 v3, 0x1
-if-eqz v1, :cond_f
-const/4 p0, 0x5
-invoke-static {v1, v3, p1, v2, p0}, Ljava/lang/System;->arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V
-aget p0, v1, v2
-return p0
-:cond_f
-const/4 v1, 0x2
-if-ne p0, v3, :cond_15
-sget-object v4, Lkr/danpung/DanpungGuide;->AA:Lkr/danpung/DanpungGuide$Pub;
-goto :goto_1b
-:cond_15
-if-ne p0, v1, :cond_1a
-sget-object v4, Lkr/danpung/DanpungGuide;->CP:Lkr/danpung/DanpungGuide$Pub;
-goto :goto_1b
-:cond_1a
-const/4 v4, 0x0
-:goto_1b
-const/16 v5, 0xe
-if-nez v4, :cond_20
-return v5
-:cond_20
-const-class v6, Lkr/danpung/DanpungLane;
-monitor-enter v6
-:try_end_23
-    .catchall {:try_start_2 .. :try_end_23} :catchall_5e
-:try_start_23
-iget-boolean v7, v4, Lkr/danpung/DanpungGuide$Pub;->ended:Z
-if-nez v7, :cond_59
-iget v7, v4, Lkr/danpung/DanpungGuide$Pub;->live:I
-if-ne v7, v3, :cond_59
-iget-boolean v4, v4, Lkr/danpung/DanpungGuide$Pub;->superseded:Z
-if-eqz v4, :cond_30
-goto :goto_59
-:cond_30
-monitor-exit v6
-:try_end_31
-    .catchall {:try_start_23 .. :try_end_31} :catchall_5b
-if-ne p0, v3, :cond_45
-:try_start_33
+    .registers 9
+const/4 v0, 0x2
+const/4 v1, 0x1
+const/16 v2, 0xf
+if-ne p0, v1, :cond_9
+:try_start_6
+sget-object v3, Lkr/danpung/DanpungGuide;->AA:Lkr/danpung/DanpungGuide$Pub;
+goto :goto_f
+:cond_9
+if-ne p0, v0, :cond_e
+sget-object v3, Lkr/danpung/DanpungGuide;->CP:Lkr/danpung/DanpungGuide$Pub;
+goto :goto_f
+:cond_e
+const/4 v3, 0x0
+:goto_f
+const/16 v4, 0xe
+if-nez v3, :cond_14
+return v4
+:cond_14
+const-class v5, Lkr/danpung/DanpungLane;
+monitor-enter v5
+:try_end_17
+    .catchall {:try_start_6 .. :try_end_17} :catchall_53
+:try_start_17
+iget-boolean v6, v3, Lkr/danpung/DanpungGuide$Pub;->ended:Z
+if-nez v6, :cond_4e
+iget v6, v3, Lkr/danpung/DanpungGuide$Pub;->live:I
+if-ne v6, v1, :cond_4e
+iget-boolean v3, v3, Lkr/danpung/DanpungGuide$Pub;->superseded:Z
+if-eqz v3, :cond_24
+goto :goto_4e
+:cond_24
+monitor-exit v5
+:try_end_25
+    .catchall {:try_start_17 .. :try_end_25} :catchall_50
+if-ne p0, v1, :cond_39
+:try_start_27
 invoke-static {}, Lkr/danpung/DanpungAaLink;->liveMainCluster()Ljava/lang/Object;
 move-result-object p0
-if-nez p0, :cond_3a
-return v0
-:cond_3a
-invoke-static {v3}, Lkr/danpung/DanpungMainOwner;->canClear(I)Z
-move-result p0
-if-nez p0, :cond_41
-return v0
-:cond_41
-invoke-static {p1}, Lkr/danpung/DanpungStandard;->holdIdentity([I)V
-goto :goto_57
-:cond_45
-sget-object p0, Lkr/danpung/DanpungTrapBar;->cpRenewal:Lkr/danpung/DanpungTrapBar$CpRenewal;
-if-eqz p0, :cond_58
-invoke-interface {p0, p1}, Lkr/danpung/DanpungTrapBar$CpRenewal;->active([I)Z
-move-result p0
-if-nez p0, :cond_50
-goto :goto_58
-:cond_50
+if-nez p0, :cond_2e
+return v2
+:cond_2e
 invoke-static {v1}, Lkr/danpung/DanpungMainOwner;->canClear(I)Z
 move-result p0
-:try_end_54
-    .catchall {:try_start_33 .. :try_end_54} :catchall_5e
-if-nez p0, :cond_57
-return v0
-:cond_57
-:goto_57
+if-nez p0, :cond_35
 return v2
-:cond_58
-:goto_58
-return v0
-:cond_59
-:goto_59
-:try_start_59
-monitor-exit v6
-return v5
-:catchall_5b
+:cond_35
+invoke-static {p1}, Lkr/danpung/DanpungStandard;->holdIdentity([I)V
+goto :goto_4b
+:cond_39
+sget-object p0, Lkr/danpung/DanpungTrapBar;->cpRenewal:Lkr/danpung/DanpungTrapBar$CpRenewal;
+if-eqz p0, :cond_4d
+invoke-interface {p0, p1}, Lkr/danpung/DanpungTrapBar$CpRenewal;->active([I)Z
+move-result p0
+if-nez p0, :cond_44
+goto :goto_4d
+:cond_44
+invoke-static {v0}, Lkr/danpung/DanpungMainOwner;->canClear(I)Z
+move-result p0
+:try_end_48
+    .catchall {:try_start_27 .. :try_end_48} :catchall_53
+if-nez p0, :cond_4b
+return v2
+:cond_4b
+:goto_4b
+const/4 p0, 0x0
+return p0
+:cond_4d
+:goto_4d
+return v2
+:cond_4e
+:goto_4e
+:try_start_4e
+monitor-exit v5
+return v4
+:catchall_50
 move-exception p0
-monitor-exit v6
-:try_end_5d
-    .catchall {:try_start_59 .. :try_end_5d} :catchall_5b
-:try_start_5d
+monitor-exit v5
+:try_end_52
+    .catchall {:try_start_4e .. :try_end_52} :catchall_50
+:try_start_52
 throw p0
-:try_end_5e
-    .catchall {:try_start_5d .. :try_end_5e} :catchall_5e
-:catchall_5e
-return v0
-.end method
-.method static resetForTest()V
-    .registers 6
-sget-object v0, Lkr/danpung/DanpungTrapBar;->SEND:Ljava/lang/Object;
-monitor-enter v0
-const/4 v1, 0x0
-:try_start_4
-sput v1, Lkr/danpung/DanpungTrapBar;->outputs:I
-sput v1, Lkr/danpung/DanpungTrapBar;->sentBar:I
-sput v1, Lkr/danpung/DanpungTrapBar;->wantBar:I
-sput v1, Lkr/danpung/DanpungTrapBar;->sendPath:I
-const-wide/16 v2, 0x0
-sput-wide v2, Lkr/danpung/DanpungTrapBar;->outputAt:J
-sput-wide v2, Lkr/danpung/DanpungTrapBar;->lastOutputAt:J
-sput-wide v2, Lkr/danpung/DanpungTrapBar;->sentAt:J
-sput-boolean v1, Lkr/danpung/DanpungTrapBar;->senderStarted:Z
-const/4 v4, 0x0
-sput-object v4, Lkr/danpung/DanpungTrapBar;->runKey:[I
-monitor-exit v0
-:try_end_1a
-    .catchall {:try_start_4 .. :try_end_1a} :catchall_5b
-sget-object v5, Lkr/danpung/DanpungTrapBar;->LOCK:Ljava/lang/Object;
-monitor-enter v5
-:try_start_1d
-sput-object v4, Lkr/danpung/DanpungTrapBar;->latest:[I
-sput-wide v2, Lkr/danpung/DanpungTrapBar;->leaseUntil:J
-sput v1, Lkr/danpung/DanpungTrapBar;->appliedBar:I
-sput v1, Lkr/danpung/DanpungTrapBar;->leaseBar:I
-sput v1, Lkr/danpung/DanpungTrapBar;->leasePath:I
-sput-boolean v1, Lkr/danpung/DanpungTrapBar;->yielded:Z
-sput-boolean v1, Lkr/danpung/DanpungTrapBar;->applied:Z
-sput v1, Lkr/danpung/DanpungTrapBar;->decidedCount:I
-sput v1, Lkr/danpung/DanpungTrapBar;->stockCount:I
-sput-object v4, Lkr/danpung/DanpungTrapBar;->receiver:Lkr/danpung/DanpungTrapBar;
-sput-object v4, Lkr/danpung/DanpungTrapBar;->handler:Landroid/os/Handler;
-sput v1, Lkr/danpung/DanpungTrapBar;->yields:I
-sput-object v4, Lkr/danpung/DanpungTrapBar;->heldPending:[I
-sput-boolean v1, Lkr/danpung/DanpungTrapBar;->zoneOn:Z
-sput v1, Lkr/danpung/DanpungTrapBar;->zoneCalls:I
-sput v1, Lkr/danpung/DanpungTrapBar;->zoneRuns:I
-sput-object v4, Lkr/danpung/DanpungTrapBar;->zonePending:[I
-monitor-exit v5
-:try_end_40
-    .catchall {:try_start_1d .. :try_end_40} :catchall_58
-sget-object v0, Lkr/danpung/DanpungTrapBar;->LINE:Ljava/lang/Object;
-monitor-enter v0
-:try_start_43
-sput v1, Lkr/danpung/DanpungTrapBar;->lineSequence:I
-sput-object v4, Lkr/danpung/DanpungTrapBar;->lastLine:Ljava/lang/String;
-sput v1, Lkr/danpung/DanpungTrapBar;->heldBar:I
-sput v1, Lkr/danpung/DanpungTrapBar;->heldPath:I
-sput v1, Lkr/danpung/DanpungTrapBar;->heldYield:I
-sput v1, Lkr/danpung/DanpungTrapBar;->zoneBar:I
-sput v1, Lkr/danpung/DanpungTrapBar;->zonePath:I
-sput v1, Lkr/danpung/DanpungTrapBar;->zoneRun:I
-monitor-exit v0
-return-void
-:catchall_55
-move-exception v1
-monitor-exit v0
-:try_end_57
-    .catchall {:try_start_43 .. :try_end_57} :catchall_55
-throw v1
-:catchall_58
-move-exception v0
-:try_start_59
-monitor-exit v5
-:try_end_5a
-    .catchall {:try_start_59 .. :try_end_5a} :catchall_58
-throw v0
-:catchall_5b
-move-exception v1
-:try_start_5c
-monitor-exit v0
-:try_end_5d
-    .catchall {:try_start_5c .. :try_end_5d} :catchall_5b
-throw v1
+:try_end_53
+    .catchall {:try_start_52 .. :try_end_53} :catchall_53
+:catchall_53
+return v2
 .end method
 .method private static same([I[I)Z
     .registers 6
@@ -14354,43 +14293,27 @@ const/4 p0, 0x1
 return p0
 .end method
 .method static send([I)Z
-    .registers 6
+    .registers 5
 const/4 v0, 0x0
 :try_start_1
-sget-object v1, Lkr/danpung/DanpungTrapBar;->beforeSendForTest:Ljava/lang/Runnable;
-const/4 v2, 0x0
-if-eqz v1, :cond_b
-sput-object v2, Lkr/danpung/DanpungTrapBar;->beforeSendForTest:Ljava/lang/Runnable;
-invoke-interface {v1}, Ljava/lang/Runnable;->run()V
-:cond_b
-sget-object v1, Lkr/danpung/DanpungTrapBar;->sentForTest:Ljava/util/List;
-if-eqz v1, :cond_18
-invoke-virtual {p0}, [I->clone()Ljava/lang/Object;
-move-result-object p0
-invoke-interface {v1, p0}, Ljava/util/List;->add(Ljava/lang/Object;)Z
-const/4 p0, 0x1
-return p0
-:cond_18
-sget-object v1, Lkr/danpung/DanpungTrapBar;->clusterForTest:Ljava/lang/Object;
-if-nez v1, :cond_36
 sget-object v1, Lkr/danpung/DanpungTrapBar;->clusterGetter:Ljava/lang/reflect/Method;
-if-nez v1, :cond_30
+if-nez v1, :cond_15
 const-string v1, "com.mnsoft.navi.message.a"
 invoke-static {v1}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
 move-result-object v1
-const-string v3, "al"
-new-array v4, v0, [Ljava/lang/Class;
-invoke-virtual {v1, v3, v4}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+const-string v2, "al"
+new-array v3, v0, [Ljava/lang/Class;
+invoke-virtual {v1, v2, v3}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
 move-result-object v1
 sput-object v1, Lkr/danpung/DanpungTrapBar;->clusterGetter:Ljava/lang/reflect/Method;
-:cond_30
-new-array v3, v0, [Ljava/lang/Object;
-invoke-virtual {v1, v2, v3}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+:cond_15
+new-array v2, v0, [Ljava/lang/Object;
+const/4 v3, 0x0
+invoke-virtual {v1, v3, v2}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
 move-result-object v1
-:cond_36
-if-nez v1, :cond_39
+if-nez v1, :cond_1f
 return v0
-:cond_39
+:cond_1f
 const-string v2, "com.hkmc.cluster.NavigationCluster$NaviTbtTrapInfo"
 invoke-static {v2}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
 move-result-object v2
@@ -14398,94 +14321,94 @@ invoke-static {v2, p0}, Lkr/danpung/DanpungTrapBar;->build(Ljava/lang/Class;[I)L
 move-result-object p0
 invoke-static {v1, p0}, Lkr/danpung/DanpungTrapBar;->deliver(Ljava/lang/Object;Ljava/lang/Object;)Z
 move-result p0
-:try_end_47
-    .catchall {:try_start_1 .. :try_end_47} :catchall_48
+:try_end_2d
+    .catchall {:try_start_1 .. :try_end_2d} :catchall_2e
 return p0
-:catchall_48
+:catchall_2e
 return v0
 .end method
 .method private sender()V
-    .registers 8
-:cond_0
-:goto_0
-sget-object v0, Lkr/danpung/DanpungTrapBar;->SEND:Ljava/lang/Object;
-monitor-enter v0
-const/4 v1, 0x0
-:try_start_4
+    .registers 9
+const/4 v0, 0x5
+new-array v0, v0, [I
+:cond_3
+:goto_3
+sget-object v1, Lkr/danpung/DanpungTrapBar;->SEND:Ljava/lang/Object;
+monitor-enter v1
+const/4 v2, 0x0
+:try_start_7
 invoke-static {}, Lkr/danpung/DanpungTrapBar;->now()J
-move-result-wide v2
-invoke-static {v2, v3}, Lkr/danpung/DanpungTrapBar;->dueIn(J)J
-move-result-wide v2
-const-wide/16 v4, 0x0
-cmp-long v6, v2, v4
-if-eqz v6, :cond_1f
-cmp-long v6, v2, v4
-if-gez v6, :cond_1a
-invoke-virtual {v0}, Ljava/lang/Object;->wait()V
-goto :goto_1d
-:cond_1a
-invoke-virtual {v0, v2, v3}, Ljava/lang/Object;->wait(J)V
-:try_end_1d
-    .catch Ljava/lang/InterruptedException; {:try_start_4 .. :try_end_1d} :catch_4e
-    .catchall {:try_start_4 .. :try_end_1d} :catchall_4c
-:goto_1d
-:try_start_1d
-monitor-exit v0
-goto :goto_0
-:cond_1f
-sget v2, Lkr/danpung/DanpungTrapBar;->sendPath:I
-sget v3, Lkr/danpung/DanpungTrapBar;->outputs:I
-monitor-exit v0
-:try_end_24
-    .catchall {:try_start_1d .. :try_end_24} :catchall_4c
-const/4 v4, 0x5
-new-array v4, v4, [I
-invoke-static {v2, v4}, Lkr/danpung/DanpungTrapBar;->renewal(I[I)I
-move-result v2
-monitor-enter v0
+move-result-wide v3
+invoke-static {v3, v4}, Lkr/danpung/DanpungTrapBar;->dueIn(J)J
+move-result-wide v3
+const-wide/16 v5, 0x0
+cmp-long v7, v3, v5
+if-eqz v7, :cond_22
+cmp-long v7, v3, v5
+if-gez v7, :cond_1d
+invoke-virtual {v1}, Ljava/lang/Object;->wait()V
+goto :goto_20
+:cond_1d
+invoke-virtual {v1, v3, v4}, Ljava/lang/Object;->wait(J)V
+:try_end_20
+    .catch Ljava/lang/InterruptedException; {:try_start_7 .. :try_end_20} :catch_4e
+    .catchall {:try_start_7 .. :try_end_20} :catchall_4c
+:goto_20
+:try_start_20
+monitor-exit v1
+goto :goto_3
+:cond_22
+sget v3, Lkr/danpung/DanpungTrapBar;->sendPath:I
+sget v4, Lkr/danpung/DanpungTrapBar;->outputs:I
+monitor-exit v1
+:try_end_27
+    .catchall {:try_start_20 .. :try_end_27} :catchall_4c
+invoke-static {v3, v0}, Lkr/danpung/DanpungTrapBar;->renewal(I[I)I
+move-result v3
+monitor-enter v1
 :try_start_2c
 sget v5, Lkr/danpung/DanpungTrapBar;->outputs:I
-if-eq v5, v3, :cond_32
-monitor-exit v0
-goto :goto_0
+if-eq v5, v4, :cond_32
+monitor-exit v1
+goto :goto_3
 :cond_32
 invoke-static {}, Lkr/danpung/DanpungTrapBar;->now()J
-move-result-wide v5
-invoke-static {v5, v6, v2, v4}, Lkr/danpung/DanpungTrapBar;->senderStep(JI[I)[I
-move-result-object v2
-monitor-exit v0
+move-result-wide v4
+invoke-static {v4, v5, v3, v0}, Lkr/danpung/DanpungTrapBar;->senderStep(JI[I)[I
+move-result-object v3
+monitor-exit v1
 :try_end_3b
     .catchall {:try_start_2c .. :try_end_3b} :catchall_49
-if-eqz v2, :cond_0
-aget v0, v2, v1
-const/4 v1, 0x1
-aget v1, v2, v1
-const/4 v3, 0x2
-aget v2, v2, v3
-invoke-static {v0, v1, v2}, Lkr/danpung/DanpungTrapBar;->broadcast(III)V
-goto :goto_0
+if-eqz v3, :cond_3
+aget v1, v3, v2
+const/4 v2, 0x1
+aget v2, v3, v2
+const/4 v4, 0x2
+aget v3, v3, v4
+invoke-static {v1, v2, v3}, Lkr/danpung/DanpungTrapBar;->broadcast(III)V
+goto :goto_3
 :catchall_49
-move-exception v1
+move-exception v0
 :try_start_4a
-monitor-exit v0
+monitor-exit v1
 :try_end_4b
     .catchall {:try_start_4a .. :try_end_4b} :catchall_49
-throw v1
+throw v0
 :catchall_4c
-move-exception v1
+move-exception v0
 goto :goto_52
 :catch_4e
 :try_start_4e
-sput-boolean v1, Lkr/danpung/DanpungTrapBar;->senderStarted:Z
-monitor-exit v0
+sput-boolean v2, Lkr/danpung/DanpungTrapBar;->senderStarted:Z
+monitor-exit v1
 return-void
 :goto_52
-monitor-exit v0
+monitor-exit v1
 :try_end_53
     .catchall {:try_start_4e .. :try_end_53} :catchall_4c
 goto :goto_55
 :goto_54
-throw v1
+throw v0
 :goto_55
 goto :goto_54
 .end method
@@ -14751,27 +14674,20 @@ return v1
 aget p0, p0, v0
 return p0
 .end method
-.method static stockRecord(Ljava/lang/Object;)V
+.method static stockRecord(Ljava/lang/Object;[I)V
     .registers 5
 :try_start_0
-invoke-static {p0}, Lkr/danpung/DanpungStandard;->trapValues(Ljava/lang/Object;)[I
-move-result-object v0
 invoke-static {}, Lkr/danpung/DanpungTrapBar;->now()J
-move-result-wide v1
-const/4 v3, 0x0
-invoke-static {v0, v3, v1, v2}, Lkr/danpung/DanpungTrapBar;->stock([IZJ)I
-move-result v0
-if-ltz v0, :cond_1c
-invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
-move-result-object v1
-const-string v2, "barGraphLevel"
-invoke-virtual {v1, v2}, Ljava/lang/Class;->getField(Ljava/lang/String;)Ljava/lang/reflect/Field;
-move-result-object v1
-invoke-virtual {v1, p0, v0}, Ljava/lang/reflect/Field;->setInt(Ljava/lang/Object;I)V
-:try_end_1c
-    .catchall {:try_start_0 .. :try_end_1c} :catchall_1c
-:catchall_1c
-:cond_1c
+move-result-wide v0
+const/4 v2, 0x0
+invoke-static {p1, v2, v0, v1}, Lkr/danpung/DanpungTrapBar;->stock([IZJ)I
+move-result p1
+if-ltz p1, :cond_e
+invoke-static {p0, p1}, Lkr/danpung/DanpungStandard;->setTrapBar(Ljava/lang/Object;I)V
+:try_end_e
+    .catchall {:try_start_0 .. :try_end_e} :catchall_e
+:catchall_e
+:cond_e
 return-void
 .end method
 .method static stockReset([I)V
@@ -18324,6 +18240,7 @@ R Landroid/content/Intent; setPackage(Ljava/lang/String;)Landroid/content/Intent
 R Landroid/content/IntentFilter; <init>(Ljava/lang/String;)V
 R Landroid/net/Uri; getPath()Ljava/lang/String;
 R Landroid/net/Uri; getScheme()Ljava/lang/String;
+R Landroid/os/FileObserver; <init>(Ljava/lang/String;I)V
 R Landroid/os/Handler; <init>(Landroid/os/Looper;)V
 R Landroid/os/Handler; postDelayed(Ljava/lang/Runnable;J)Z
 R Landroid/os/Handler; removeCallbacks(Ljava/lang/Runnable;)V
@@ -18514,7 +18431,6 @@ R Ljava/lang/Object; getClass()Ljava/lang/Class;
 R Ljava/lang/Object; notifyAll()V
 R Ljava/lang/Object; wait()V
 R Ljava/lang/Object; wait(J)V
-R Ljava/lang/Runnable; run()V
 R Ljava/lang/String; <init>([BIILjava/lang/String;)V
 R Ljava/lang/String; <init>([BLjava/lang/String;)V
 R Ljava/lang/String; charAt(I)C
@@ -18549,7 +18465,6 @@ R Ljava/lang/StringBuilder; append(J)Ljava/lang/StringBuilder;
 R Ljava/lang/StringBuilder; append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
 R Ljava/lang/StringBuilder; append(Ljava/lang/String;)Ljava/lang/StringBuilder;
 R Ljava/lang/StringBuilder; append(Z)Ljava/lang/StringBuilder;
-R Ljava/lang/StringBuilder; length()I
 R Ljava/lang/StringBuilder; toString()Ljava/lang/String;
 R Ljava/lang/System; arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V
 R Ljava/lang/System; currentTimeMillis()J
@@ -18561,6 +18476,8 @@ R Ljava/lang/Thread; setDaemon(Z)V
 R Ljava/lang/Thread; sleep(J)V
 R Ljava/lang/Thread; start()V
 R Ljava/lang/ThreadLocal; <init>()V
+R Ljava/lang/ThreadLocal; get()Ljava/lang/Object;
+R Ljava/lang/ThreadLocal; set(Ljava/lang/Object;)V
 R Ljava/lang/ref/WeakReference; <init>(Ljava/lang/Object;)V
 R Ljava/lang/ref/WeakReference; get()Ljava/lang/Object;
 R Ljava/lang/reflect/Array; newInstance(Ljava/lang/Class;[I)Ljava/lang/Object;
@@ -18573,11 +18490,10 @@ R Ljava/lang/reflect/Method; setAccessible(Z)V
 R Ljava/nio/channels/FileChannel; lock()Ljava/nio/channels/FileLock;
 R Ljava/text/SimpleDateFormat; <init>(Ljava/lang/String;Ljava/util/Locale;)V
 R Ljava/text/SimpleDateFormat; format(Ljava/util/Date;)Ljava/lang/String;
-R Ljava/util/Arrays; copyOf([II)[I
+R Ljava/text/SimpleDateFormat; setTimeZone(Ljava/util/TimeZone;)V
 R Ljava/util/Arrays; equals([B[B)Z
 R Ljava/util/Arrays; equals([I[I)Z
 R Ljava/util/Arrays; fill([II)V
-R Ljava/util/Arrays; fill([JJ)V
 R Ljava/util/Arrays; fill([Ljava/lang/Object;Ljava/lang/Object;)V
 R Ljava/util/Date; <init>(J)V
 R Ljava/util/HashMap; <init>()V
@@ -18590,6 +18506,7 @@ R Ljava/util/HashSet; clear()V
 R Ljava/util/HashSet; contains(Ljava/lang/Object;)Z
 R Ljava/util/List; add(Ljava/lang/Object;)Z
 R Ljava/util/Locale; US:Ljava/util/Locale;
+R Ljava/util/TimeZone; getDefault()Ljava/util/TimeZone;
 R Lkr/danpung/DanpungAaLink$Port; beat(J)V
 R Lkr/danpung/DanpungAaLink$Port; dropMain()V
 R Lkr/danpung/DanpungAaLink$Port; liveLaneCluster()Ljava/lang/Object;
@@ -18742,6 +18659,7 @@ R Lkr/danpung/DanpungLane; HEADER_WRITTEN:Ljava/util/HashSet;
 R Lkr/danpung/DanpungLane; LAST:Ljava/util/HashMap;
 R Lkr/danpung/DanpungLane; REPEATS:Ljava/util/HashMap;
 R Lkr/danpung/DanpungLane; SRC_NAMES:[Ljava/lang/String;
+R Lkr/danpung/DanpungLane; WALL_CLOCK:Ljava/lang/ThreadLocal;
 R Lkr/danpung/DanpungLane; aa([BI[I[I)V
 R Lkr/danpung/DanpungLane; aaSide(II)I
 R Lkr/danpung/DanpungLane; access$002(Z)Z
@@ -18768,7 +18686,6 @@ R Lkr/danpung/DanpungLane; ep:I
 R Lkr/danpung/DanpungLane; fileWarned:Z
 R Lkr/danpung/DanpungLane; forgetStock()V
 R Lkr/danpung/DanpungLane; forgetStrip()V
-R Lkr/danpung/DanpungLane; gateFailForTest:Z
 R Lkr/danpung/DanpungLane; gateM()I
 R Lkr/danpung/DanpungLane; gateTag(I)Ljava/lang/String;
 R Lkr/danpung/DanpungLane; gateWhy(Lkr/danpung/DanpungGuide$Hint;)Ljava/lang/String;
@@ -18847,12 +18764,16 @@ R Lkr/danpung/DanpungLane; stripM:I
 R Lkr/danpung/DanpungLane; stripPassed:Z
 R Lkr/danpung/DanpungLane; syncLogState(Ljava/lang/String;)V
 R Lkr/danpung/DanpungLane; synth(I[I[II)I
-R Lkr/danpung/DanpungLane; testFault:Z
 R Lkr/danpung/DanpungLane; track(Lkr/danpung/DanpungGuide$Hint;)V
 R Lkr/danpung/DanpungLane; unlit([B[B)[B
 R Lkr/danpung/DanpungLane; want([BILkr/danpung/DanpungGuide$Hint;Z)Lkr/danpung/DanpungLane$NaviOut;
 R Lkr/danpung/DanpungLane; warn(Ljava/lang/String;)V
 R Lkr/danpung/DanpungLane; write(Ljava/lang/String;Ljava/lang/String;)V
+R Lkr/danpung/DanpungLog$FenceWatch; <init>(Ljava/io/File;)V
+R Lkr/danpung/DanpungLog$FenceWatch; await(J)Z
+R Lkr/danpung/DanpungLog$FenceWatch; pending:Z
+R Lkr/danpung/DanpungLog$FenceWatch; startWatching()V
+R Lkr/danpung/DanpungLog$FenceWatch; stopWatching()V
 R Lkr/danpung/DanpungLog; <init>()V
 R Lkr/danpung/DanpungLog; EPOCH:Ljava/io/File;
 R Lkr/danpung/DanpungLog; FENCE:Ljava/io/File;
@@ -18863,7 +18784,7 @@ R Lkr/danpung/DanpungLog; accepted:Ljava/lang/String;
 R Lkr/danpung/DanpungLog; ack:Ljava/io/File;
 R Lkr/danpung/DanpungLog; advance(J)V
 R Lkr/danpung/DanpungLog; at:J
-R Lkr/danpung/DanpungLog; barrier(Ljava/io/File;)V
+R Lkr/danpung/DanpungLog; barrier(Ljava/io/File;)Z
 R Lkr/danpung/DanpungLog; cached:Z
 R Lkr/danpung/DanpungLog; cpDiagnostic(ILjava/lang/String;)V
 R Lkr/danpung/DanpungLog; cpSequence:I
@@ -18878,9 +18799,11 @@ R Lkr/danpung/DanpungLog; generation()I
 R Lkr/danpung/DanpungLog; generation:I
 R Lkr/danpung/DanpungLog; i(Ljava/lang/String;Ljava/lang/String;)V
 R Lkr/danpung/DanpungLog; logSequence:J
+R Lkr/danpung/DanpungLog; monitor(Ljava/io/File;Ljava/io/File;)V
 R Lkr/danpung/DanpungLog; nextCpSequence()I
 R Lkr/danpung/DanpungLog; on()Z
 R Lkr/danpung/DanpungLog; openWatcher()Z
+R Lkr/danpung/DanpungLog; parked()Z
 R Lkr/danpung/DanpungLog; pidToken(Ljava/lang/String;)Z
 R Lkr/danpung/DanpungLog; prepareFile()V
 R Lkr/danpung/DanpungLog; pruneAcks(Ljava/io/File;Ljava/io/File;Ljava/lang/String;)V
@@ -18957,6 +18880,7 @@ R Lkr/danpung/DanpungStandard; cfgRound:Z
 R Lkr/danpung/DanpungStandard; cfgSpeed:Z
 R Lkr/danpung/DanpungStandard; clamp(III)I
 R Lkr/danpung/DanpungStandard; detail()Z
+R Lkr/danpung/DanpungStandard; fillTrap(Ljava/lang/Object;[I)V
 R Lkr/danpung/DanpungStandard; hasClass(Ljava/lang/String;)Z
 R Lkr/danpung/DanpungStandard; held:Z
 R Lkr/danpung/DanpungStandard; heldDirection:I
@@ -18965,8 +18889,7 @@ R Lkr/danpung/DanpungStandard; heldStep:I
 R Lkr/danpung/DanpungStandard; heldType:I
 R Lkr/danpung/DanpungStandard; holdIdentity([I)V
 R Lkr/danpung/DanpungStandard; holdUse:J
-R Lkr/danpung/DanpungStandard; hud(Ljava/lang/String;ILjava/lang/String;I[ILjava/lang/String;)V
-R Lkr/danpung/DanpungStandard; hudClockForTest:Ljava/lang/Long;
+R Lkr/danpung/DanpungStandard; hud(Ljava/lang/String;ILjava/lang/String;I[I)V
 R Lkr/danpung/DanpungStandard; hudGeneration:I
 R Lkr/danpung/DanpungStandard; hudMsgStock(I[I)V
 R Lkr/danpung/DanpungStandard; hudPe03Parser([B)V
@@ -18983,11 +18906,10 @@ R Lkr/danpung/DanpungStandard; hudTrapStock(Ljava/lang/Object;)V
 R Lkr/danpung/DanpungStandard; hudTurnParser([B)V
 R Lkr/danpung/DanpungStandard; hudTurnStock([B)V
 R Lkr/danpung/DanpungStandard; interpolate(IIIII)I
-R Lkr/danpung/DanpungStandard; ints(Ljava/lang/String;ILjava/lang/String;I[IIZI)V
+R Lkr/danpung/DanpungStandard; ints(Ljava/lang/String;ILjava/lang/String;I[III)V
 R Lkr/danpung/DanpungStandard; keepSampling(J)Z
 R Lkr/danpung/DanpungStandard; lastUse:J
 R Lkr/danpung/DanpungStandard; loadConfig()V
-R Lkr/danpung/DanpungStandard; noThreadForTest:Z
 R Lkr/danpung/DanpungStandard; parseKmh(II)I
 R Lkr/danpung/DanpungStandard; parseMeters(II)I
 R Lkr/danpung/DanpungStandard; parseWindow(I)I
@@ -19004,9 +18926,8 @@ R Lkr/danpung/DanpungStandard; result(III)[I
 R Lkr/danpung/DanpungStandard; rounded(FFI)I
 R Lkr/danpung/DanpungStandard; sample(IJ)V
 R Lkr/danpung/DanpungStandard; samplerRunning:Z
-R Lkr/danpung/DanpungStandard; sourceForTest:Ljava/lang/String;
+R Lkr/danpung/DanpungStandard; setTrapBar(Ljava/lang/Object;I)V
 R Lkr/danpung/DanpungStandard; speedAt:J
-R Lkr/danpung/DanpungStandard; speedForTest:Ljava/lang/Integer;
 R Lkr/danpung/DanpungStandard; speedKmh:I
 R Lkr/danpung/DanpungStandard; speedMethod:Ljava/lang/reflect/Method;
 R Lkr/danpung/DanpungStandard; speedService:Ljava/lang/Object;
@@ -19014,16 +18935,16 @@ R Lkr/danpung/DanpungStandard; speedValid:Z
 R Lkr/danpung/DanpungStandard; startSampler()V
 R Lkr/danpung/DanpungStandard; stock(IIIIIII)[I
 R Lkr/danpung/DanpungStandard; stockTbt(IIIFFIIIII)V
+R Lkr/danpung/DanpungStandard; stockTrap(ILjava/lang/Object;)V
 R Lkr/danpung/DanpungStandard; tbt(Ljava/lang/String;IIIFFIIIII)V
 R Lkr/danpung/DanpungStandard; tbtGeneration:I
 R Lkr/danpung/DanpungStandard; tbtSequence:I
 R Lkr/danpung/DanpungStandard; tbtStock(IIFFIIIII)V
 R Lkr/danpung/DanpungStandard; tbtStockMessage(IIFFIIIII)V
 R Lkr/danpung/DanpungStandard; tbtStockReset(IIFFIIIII)V
-R Lkr/danpung/DanpungStandard; trap17(Ljava/lang/String;IIIIIIIIIIIIIIIIII)V
 R Lkr/danpung/DanpungStandard; trapClass:Ljava/lang/Class;
 R Lkr/danpung/DanpungStandard; trapFields:[Ljava/lang/reflect/Field;
-R Lkr/danpung/DanpungStandard; trapRecord(Ljava/lang/String;ILjava/lang/Object;)V
+R Lkr/danpung/DanpungStandard; trapLayout(Ljava/lang/Class;)[Ljava/lang/reflect/Field;
 R Lkr/danpung/DanpungStandard; trapValues(Ljava/lang/Object;)[I
 R Lkr/danpung/DanpungStandard; turn(Ljava/lang/String;I[B)V
 R Lkr/danpung/DanpungStandard; window()I
@@ -19106,13 +19027,9 @@ R Lkr/danpung/DanpungTrapBar; application:Ljava/lang/Object;
 R Lkr/danpung/DanpungTrapBar; applied:Z
 R Lkr/danpung/DanpungTrapBar; appliedBar:I
 R Lkr/danpung/DanpungTrapBar; attach(Landroid/content/Context;)V
-R Lkr/danpung/DanpungTrapBar; beforeSendForTest:Ljava/lang/Runnable;
 R Lkr/danpung/DanpungTrapBar; broadcast(III)V
-R Lkr/danpung/DanpungTrapBar; broadcastsForTest:Ljava/util/List;
 R Lkr/danpung/DanpungTrapBar; build(Ljava/lang/Class;[I)Ljava/lang/Object;
 R Lkr/danpung/DanpungTrapBar; cancelNavi(Ljava/lang/Runnable;)V
-R Lkr/danpung/DanpungTrapBar; clockForTest:Ljava/lang/Long;
-R Lkr/danpung/DanpungTrapBar; clusterForTest:Ljava/lang/Object;
 R Lkr/danpung/DanpungTrapBar; clusterGetter:Ljava/lang/reflect/Method;
 R Lkr/danpung/DanpungTrapBar; correction()[I
 R Lkr/danpung/DanpungTrapBar; cpRenewal:Lkr/danpung/DanpungTrapBar$CpRenewal;
@@ -19150,7 +19067,6 @@ R Lkr/danpung/DanpungTrapBar; postNavi(Ljava/lang/Runnable;J)Z
 R Lkr/danpung/DanpungTrapBar; projecting()Z
 R Lkr/danpung/DanpungTrapBar; receiver:Lkr/danpung/DanpungTrapBar;
 R Lkr/danpung/DanpungTrapBar; renewal(I[I)I
-R Lkr/danpung/DanpungTrapBar; renewalForTest:[I
 R Lkr/danpung/DanpungTrapBar; runKey:[I
 R Lkr/danpung/DanpungTrapBar; same([I[I)Z
 R Lkr/danpung/DanpungTrapBar; send([I)Z
@@ -19160,11 +19076,10 @@ R Lkr/danpung/DanpungTrapBar; senderStarted:Z
 R Lkr/danpung/DanpungTrapBar; senderStep(JI[I)[I
 R Lkr/danpung/DanpungTrapBar; sentAt:J
 R Lkr/danpung/DanpungTrapBar; sentBar:I
-R Lkr/danpung/DanpungTrapBar; sentForTest:Ljava/util/List;
 R Lkr/danpung/DanpungTrapBar; stock([IZJ)I
 R Lkr/danpung/DanpungTrapBar; stock17([I)I
 R Lkr/danpung/DanpungTrapBar; stockCount:I
-R Lkr/danpung/DanpungTrapBar; stockRecord(Ljava/lang/Object;)V
+R Lkr/danpung/DanpungTrapBar; stockRecord(Ljava/lang/Object;[I)V
 R Lkr/danpung/DanpungTrapBar; stockReset([I)V
 R Lkr/danpung/DanpungTrapBar; wantBar:I
 R Lkr/danpung/DanpungTrapBar; withEvent(I[I)[I

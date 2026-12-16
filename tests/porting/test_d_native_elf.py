@@ -42,15 +42,16 @@ def arm_image(code=b"\x02\x20\x70\x47", symbol=None, needed=None, symbol_kind=2,
         return result
 
     soname_off = add_string(strings, soname)
-    imp = add_string(strings, symbol) if symbol else None
+    imports = symbol if isinstance(symbol, tuple) else (symbol,) if symbol else ()
+    imp = [add_string(strings, item) for item in imports]
     dep = add_string(strings, needed) if needed else None
     def_entries = [(add_string(strings, n), rel, size, thumb) for n, rel, size, thumb in defined]
     assert len(code) <= 0x20, "synthetic .text fits 0xe0..0x100"
     data[0xe0:0xe0 + len(code)] = code
     data[0x100:0x100 + len(strings)] = strings
     sym_entries = []
-    if symbol:
-        sym_entries.append((imp, 0, 0, 0x10 | symbol_kind, 0, 0))
+    for item in imp:
+        sym_entries.append((item, 0, 0, 0x10 | symbol_kind, 0, 0))
     for name_off, rel, size, thumb in def_entries:
         sym_entries.append((name_off, (0xe0 + rel) | (1 if thumb else 0), size, 0x12, 0, 1))
     count = 1 + len(sym_entries)
@@ -140,23 +141,31 @@ class ArmGate(unittest.TestCase):
             product(padding=65_536)
 
     def test_climate_jni_products_require_active_abi_and_enforce_size_limits(self):
-        for name, limit in (("libDCarPlay.so", 163_840), ("libDAA.so", 97_280)):
+        for name, limit in (("libDCarPlay.so", 163_840), ("libDAA.so", 97_280), ("libDWireless.so", 32_768)):
             with self.subTest(name=name):
                 table = build_dpjni_table(JNI_ROWS[name])
-                def image(rows=table, exports=(("JNI_OnLoad", 0, 4, True),)):
-                    return arm_image(soname=name, rodata=rows, defined=exports)
+                imports = (("__system_property_get", "clock_gettime", "close", "connect", "send", "socket")
+                           if name == "libDWireless.so" else ())
+                providers = {"libc.so": {"symbols": dict.fromkeys(imports, "STT_FUNC")}}
+                def image(rows=table, exports=(("JNI_OnLoad", 0, 4, True),), symbols=imports):
+                    return arm_image(soname=name, rodata=rows, defined=exports, symbol=symbols,
+                                     needed="libc.so" if symbols else None)
 
+                if imports:
+                    for incomplete in ((), imports[:-1]):
+                        with self.assertRaisesRegex(ValueError, "wireless IPC"):
+                            _mock_elf(image(symbols=incomplete), name).verify(providers)
                 data = image().ljust(limit, b"\0")
-                self.assertEqual(_mock_elf(data, name).verify(PROVIDERS), ([], []))
+                self.assertEqual(_mock_elf(data, name).verify(providers), (["libc.so"] if imports else [], list(imports)))
                 with self.assertRaisesRegex(ValueError, f"{limit:,}"):
-                    _mock_elf(data + b"\0", name).verify(PROVIDERS)
+                    _mock_elf(data + b"\0", name).verify(providers)
                 with self.assertRaisesRegex(ValueError, "JNI_OnLoad"):
-                    _mock_elf(image(exports=()), name).verify(PROVIDERS)
+                    _mock_elf(image(exports=()), name).verify(providers)
                 with self.assertRaisesRegex(ValueError, "DPJNI01"):
-                    _mock_elf(image(rows=b"\0" * len(table)), name).verify(PROVIDERS)
-                for invalid in ([], JNI_ROWS[name][:-1], JNI_ROWS[name][::-1]):
+                    _mock_elf(image(rows=b"\0" * len(table)), name).verify(providers)
+                for invalid in ([], JNI_ROWS[name][:-1], JNI_ROWS[name][::-1] if len(JNI_ROWS[name])>1 else JNI_ROWS[name]*2):
                     with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "DPJNI01"):
-                        _mock_elf(image(rows=build_dpjni_table(invalid)), name).verify(PROVIDERS)
+                        _mock_elf(image(rows=build_dpjni_table(invalid)), name).verify(providers)
 
     def test_forbidden_untyped_unknown_and_wrong_provider(self):
         for name, dep, kind, error in [

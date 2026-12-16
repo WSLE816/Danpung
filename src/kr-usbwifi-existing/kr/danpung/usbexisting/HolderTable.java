@@ -20,7 +20,7 @@ final class HolderTable {
 
     Entry get(int type) { return type == 1 ? cp : type == 2 ? aa : null; }
     private void put(int type, Entry value) { if (type == 1) cp = value; else if (type == 2) aa = value; }
-    private int nextEpoch() { epochs = epochs < 1 || epochs >= SwitchCore.MAX_GENERATION ? 1 : epochs + 1; return epochs; }
+    private int nextEpoch() { epochs = SwitchCore.nextEpoch(epochs); return epochs; }
 
     /** One real status callback. Status 2/3 records the holder; only an empty entry or another identity starts a new
      * epoch. A status 2/3 of the phone the entry already names is a re-report of the same live session (stock
@@ -29,17 +29,19 @@ final class HolderTable {
     int report(SwitchCore.Peer peer, int status, long now) {
         if (peer == null || !peer.wirelessPhone()) return NONE;
         Entry old = get(peer.type);
-        if (status == 2 || status == 3) {
-            if (old != null && old.peer.same(peer)) {
+        int action = WirelessPolicy.decide(4, status, old == null ? 0 : 1,
+                old != null && old.peer.same(peer) ? 1 : 0, 0, 0, 0);
+        if (action < 0) { clear(); return NONE; } // observations across a disabled interval cannot prove continuity
+        if (action == 1 || action == 2) {
+            if (action == 2) {
                 put(peer.type, new Entry(status == 3 ? peer : old.peer, status, old.epoch, old.since, now));
                 return old.status == status ? NONE : SET;
             }
             put(peer.type, new Entry(peer, status, nextEpoch(), now, now));
             return SET;
         }
-        if (status == 0 || status == 1 || status == 4) {
-            if (old == null) return NONE;
-            if (!old.peer.same(peer)) return MISMATCH;
+        if (action == 4) return MISMATCH;
+        if (action == 3) {
             put(peer.type, null); return CLEARED;
         }
         return NONE;
@@ -64,9 +66,7 @@ final class HolderTable {
     boolean mayAsk(int type, int epoch, long now) {
         long at = type == 1 ? cpAskedAt : type == 2 ? aaAskedAt : -1L;
         int askedEp = type == 1 ? cpAskedEpoch : type == 2 ? aaAskedEpoch : 0;
-        if (at < 0) return true;
-        if (askedEp != epoch) return true;
-        return now < at || now - at >= SwitchCore.OTHER_END_MS;
+        return WirelessPolicy.decide(41, askedEp, epoch, 0, 0, at, now) == 1;
     }
     void asked(int type, long now) {
         Entry cur = get(type);

@@ -21,7 +21,9 @@ use std::{
 
 #[path = "export_cache.rs"]
 mod export_cache;
-pub(crate) use export_cache::{closed_detail_cache, revoke_detail_cache};
+pub(crate) use export_cache::{
+    closed_detail_cache, revoke_detail_cache, set_detail_cache_parked, settle_detail_cache,
+};
 pub(crate) use export_cache::DIR as DETAIL_CACHE_DIR;
 
 pub(crate) fn cache_finished_detail(segment: &Path) {

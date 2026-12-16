@@ -16,13 +16,13 @@ from dalvik_verify import DexImage, extract_dex_bytes
 
 
 def phone_members(image):
-    """Extract both names of each reflected member, including collisions with a different type."""
+    """Extract all known names of each reflected member, including collisions with a different type."""
     selected = {}
     for old, (new, owner, prototype) in reflection.MEMBERS.items():
         cls = image.classes[owner]
         declarations = cls.methods if prototype.startswith("(") else cls.fields
         for (name, signature), member in declarations.items():
-            if name in {reflection.phone_member_names(layout)[old] for layout in (39, 40, 139, 140)} and (
+            if name in {reflection.phone_member_names(layout)[old] for layout in (39, 139, *reflection.V040_LAYOUTS)} and (
                     not prototype.startswith("(") or signature.startswith("()")):
                 selected.setdefault(owner, {})[name, signature] = member.access_flags
     return selected
@@ -66,10 +66,34 @@ class Neev040(unittest.TestCase):
         self.directory = ROOT / "profiles" / usb.V040_ID
         self.profile = json.loads((self.directory/"profile.json").read_bytes())
 
+    def test_registered_vehicles_also_match_universal(self):
+        import fnmatch
+        fmt = usb.fmt
+        selectors, pairs = set(), set()
+        for label, pid in fmt.OFFICIAL_PROFILES.items():
+            data = usb.read_json(ROOT / "profiles" / pid / "profile.json")
+            self.assertEqual(data["id"], pid)
+            self.assertIn(data["model"], fmt.MULTI_VEHICLE_MODELS.split(","))
+            self.assertEqual(len(set(data["selectors"])), 4)
+            for product in data["selectors"]:
+                self.assertTrue(any(fnmatch.fnmatchcase(product, pat) for pat in fmt.UNIVERSAL_SELECTORS))
+                self.assertEqual(product.split(".")[3], "V040" if label.endswith("040") else "V039")
+                selectors.add(product)
+            pairs.update((row["key"], row["stock_md5"]) for row in data["patches"] if row["kind"] == "odex")
+        self.assertEqual(selectors, set(fmt.MULTI_VEHICLE_SELECTORS))
+        self.assertEqual(len(pairs), fmt.OFFICIAL_FAST_DELTA_COUNT)
+        self.assertEqual(set(reflection.V040_PHONE_LAYOUT),
+                         {model for model in fmt.OFFICIAL_PROFILES if model.endswith("040")})
+        self.assertEqual(reflection.V040_PHONE_LAYOUT["cvev040"], 240)
+        self.assertNotIn("cvev", fmt.OFFICIAL_PROFILES)
+        self.assertFalse(any(x.startswith(("CVEV.", "ECOKMC.")) for x in fmt.V039_SELECTORS))
+
     def test_registration(self):
-        for model, count, shared in (("neev", 66, "ECOHMC"), ("ax1", 66, "HYUNDAI"), ("nx4", 67, "HYUNDAI")):
+        for model, count, shared in (("neev", 66, "ECOHMC"), ("ax1", 66, "HYUNDAI"),
+                                     ("nx4", 67, "HYUNDAI"), ("cvev", 66, "ECOKMC")):
             with self.subTest(model=model):
-                profile_id = f"hyundai/{model}/kor/261103"
+                make = "kia" if model == "cvev" else "hyundai"
+                profile_id = f"{make}/{model}/kor/261103"
                 directory = ROOT / "profiles" / profile_id
                 profile = json.loads((directory / "profile.json").read_bytes())
                 inputs = json.loads((directory / "inputs.json").read_bytes())
@@ -92,11 +116,14 @@ class Neev040(unittest.TestCase):
                     self.assertIsNone(row["pkg_delta"])
                     self.assertEqual(row["stock_md5"], profile["stock"][row["stock_rel"]]["md5"])
                     self.assertRegex(row["output_sha256"], r"^[0-9a-f]{64}$")
-                # A trial can advance independently of the last published seven-profile pack.
+                # A trial can advance independently of the last published pack.
                 self.assertEqual(profile["package_version"], self.profile["package_version"])
         v039 = json.loads((ROOT / "profiles/hyundai/neev/kor/260902/porter-pins.json").read_bytes())
         self.assertEqual(self.profile["package_version"], v039["package_version"])
-        self.assertIn(v039["package_version"], ("0.9.7.6", usb.fmt.PACKAGE_VERSION))
+        # Trial builds keep the last official pack. Check the actual lock on
+        # both generations, including the V039 reference used by V040 trials.
+        self.assertIn(v039["package_version"], ("0.9.8.11", usb.fmt.PACKAGE_VERSION))
+        self.assertEqual(v039["locked_package_versions"][v039["package_version"]], v039["pack_sha256"])
         ax1 = usb.v040_profile(usb.fmt.OFFICIAL_PROFILES["ax1040"])
         nx4 = usb.v040_profile(usb.fmt.OFFICIAL_PROFILES["nx4040"])
         shared = {r["stock_rel"] for r in ax1["patches"] if r["kind"] in ("odex", "so")}
@@ -112,6 +139,56 @@ class Neev040(unittest.TestCase):
         for row in profile["patches"]:
             if row["kind"] == "odex":
                 self.assertEqual(row["output_sha256"],pins["reference_dex"][row["key"]]["output_sha256"])
+
+    def test_phone_layout_with_legacy_resume_and_v040_status(self):
+        """A public dg()V can coexist with V040 BTCM, handler owner and status getters."""
+        from common import ToolEnv, default_cache_dir
+        from tools.build import compile_java, jdk
+        ev = reflection.CVEV_V040
+        self.assertEqual(reflection.phone_member_names(ev), {
+            "dg": "dg", "xy": "xz", "Gv": "Gw", "lN": "lN", "lO": "lO", "lP": "lP", "lQ": "lQ",
+            "iU": "iW", "jN": "jP", "jO": "jQ", "jP": "jR",
+        })
+        jar = os.environ.get("DANPUNG_ANDROID_JAR") or ToolEnv(default_cache_dir()).android_jar
+        if not jar:
+            self.skipTest("PhoneProjection 호스트 검사에 Android API 18 android.jar 필요")
+        sources = ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting"
+        harness = ROOT / "tests/wifi/android/PhoneLayoutSignatureProbe.java"
+        with tempfile.TemporaryDirectory() as directory:
+            program = Path(directory) / "program"
+            compile_java([*sources.glob("*.java"), harness], program, [jar])
+            getters = {
+                "void": "public void jO() { mutations++; }",
+                "static": "public static int jO() { mutations++; return 1; }",
+                "private": "private int jO() { mutations++; return 1; }",
+            }
+            cases = [(str(layout), layout) for layout in (39, 139, *reflection.V040_LAYOUTS)]
+            for case, expected in [*cases, ("ambiguous", 39), *((name, 39) for name in getters)]:
+                with self.subTest(case=case):
+                    declarations = {}
+                    layouts = (ev, 39) if case == "ambiguous" else (ev,) if case in getters else (expected,)
+                    for layout in layouts:
+                        for old, name in reflection.phone_member_names(layout).items():
+                            _, owner, prototype = reflection.MEMBERS[old]
+                            declarations.setdefault(owner, {})[name, prototype] = 1
+                    # Same type as the device list. Looking up the first List field would pick the wrong one.
+                    declarations[reflection.SERVICE]["lL", "Ljava/util/List;"] = 2
+                    if case in getters:
+                        # Reject the incomplete CVEV layout, then prove even the V039 fallback cannot mutate it.
+                        declarations[reflection.STATUS]["jR", "()I"] = 9
+                    fixture = Path(directory) / case
+                    files = write_phone_fixture(declarations, fixture)
+                    if case in getters:
+                        status = fixture / (reflection.STATUS[1:-1] + ".java")
+                        body = status.read_text(encoding="utf-8").rsplit("}", 1)[0]
+                        status.write_text(body + "public static int mutations; public int jN(){return 1;} "
+                                          "public int iU(){return 1;} " + getters[case] + "}\n", encoding="utf-8")
+                    compile_java(files, fixture)
+                    cp = os.pathsep.join(map(str, (fixture, program, jar)))
+                    args = [jdk("java"), "-cp", cp, "kr.danpung.usbexisting.PhoneLayoutSignatureProbe", str(expected)]
+                    if case in getters:
+                        args.append("reject-getter")
+                    subprocess.run(args, check=True)
 
     def test_packaged_phone_layout_on_stock_and_restored_signatures(self):
         """Relate the executed JVM selector to the PhoneProjection DEX restored for every Fast target."""
@@ -150,6 +227,7 @@ class Neev040(unittest.TestCase):
             prefix + "DanpungPendingSwitch;": (
                 "<clinit>()V", "ppMatches(Ljava/lang/ClassLoader;I)Z",
                 "ppLayoutOf(Ljava/lang/ClassLoader;)I", "ppLayout(Ljava/lang/Object;)I",
+                "ppInt(Ljava/lang/Object;Ljava/lang/String;)I",
                 "ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;"),
             prefix + "DanpungExistingAp;": ("ppResumeName(Ljava/lang/Object;)Ljava/lang/String;",),
         }
@@ -165,7 +243,7 @@ class Neev040(unittest.TestCase):
             for key, profile in profiles.items():
                 stock = stock39 if key == "neev" else Path(
                     env.get(f"DANPUNG_{key.upper()}_STOCK_DIR", stock_root / profile["id"] / "system"))
-                fw = {"ceev": 139, "neev040": 40, "ax1040": 140, "nx4040": 140}.get(key, 39)
+                fw = {"ceev": 139, "neev040": 40, "ax1040": 140, "nx4040": 140, "cvev040": 240}.get(key, 39)
                 source = stock / app
                 stock_bytes = source.read_bytes()
                 self.assertEqual(usb.fmt.sha256(stock_bytes), profile["stock"][app]["sha256"])

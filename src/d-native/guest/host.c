@@ -16,6 +16,7 @@ extern char *strstr(const char *, const char *);
 extern void *mmap(void *, unsigned, int, int, int, long);
 extern int munmap(void *, unsigned);
 extern int run_lanes(const char *mode);
+extern int run_wireless(const char *mode);
 extern int run_carplay(const char *mode);
 extern int run_aa(const char *mode);
 extern int run_cpcore(const char *mode);
@@ -344,6 +345,7 @@ static int run_bind(void *guest, int deferred_only) {
 int guest_main(int argc, const char **argv) {
     if (argc != 2) return 10;
     if (strstr(argv[1], "DLanesBridge") == argv[1]) return run_lanes(argv[1]);
+    if (strstr(argv[1], "WirelessPolicy") == argv[1]) return run_wireless(argv[1]);
     if (strstr(argv[1], "DCarPlayBridge-") == argv[1]) return run_carplay(argv[1] + sizeof("DCarPlayBridge-") - 1);
     if (strstr(argv[1], "DAaBridge-") == argv[1]) return run_aa(argv[1] + sizeof("DAaBridge-") - 1);
     if (strstr(argv[1], "CarPlayCore-") == argv[1]) return run_cpcore(argv[1] + sizeof("CarPlayCore-") - 1);

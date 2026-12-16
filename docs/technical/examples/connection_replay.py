@@ -1,4 +1,4 @@
-"""공개 Java 소스로 휴대전화 선택·종료 경쟁 조건을 재생한다. Python 3.10 이상과 JDK가 필요하다."""
+"""공개 Rust·Java 소스로 휴대전화 선택·종료 경쟁 조건을 재생한다. Python 3.10 이상, Cargo와 JDK가 필요하다."""
 import argparse
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from build import SRC, compile_java, jdk
+from build import SRC, compile_java, ensure_wireless_host, jdk
 
 # 0.9.7-r5: 방금 페어링한 iPhone(BONDING -> BONDED)의 무선 CarPlay가 status 3에 이르면 PhoneProjection이 다른 휴대전화의
 # 활성 무선 AA를 명시 탭(aaFirst)과 같은 disconnectPP로 1회 종료한다. 순수 판정(SwitchCore.freshTakeover)과
@@ -87,16 +87,18 @@ def main():
     if android and not android.is_file():
         parser.error("지정한 android.jar 파일을 찾을 수 없습니다.")
 
+    ensure_wireless_host()
     source = SRC / "kr-usbwifi-existing/kr/danpung/usbexisting"
     examples = HERE / "connection"
     files = [examples / "ConnectionReplay.java"]
     mains = ["ConnectionReplay"]
     if android:
         files.extend(sorted(source.glob("*.java")))
-        files.extend([examples / "Message.java", examples / "BarrierReplay.java"])
+        files.extend([examples / "Message.java", examples / "BarrierReplay.java",
+                      SRC.parent / "tests/wifi/android/SwitchFixture.java"])
         mains.append("BarrierReplay")
     else:
-        files.extend([source / "SwitchCore.java", source / "HolderTable.java"])
+        files.extend([source / "WirelessPolicy.java", source / "SwitchCore.java", source / "HolderTable.java"])
     mains.append("FreshBondReplay")
     with tempfile.TemporaryDirectory() as temp:
         fresh = Path(temp) / "FreshBondReplay.java"

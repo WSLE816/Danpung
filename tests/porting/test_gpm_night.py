@@ -105,11 +105,17 @@ class GpmNightTest(unittest.TestCase):
 package kr.danpung;
 import android.os.Handler;
 class DanpungProjectionNight {
+    static void resetAa() {}
+    static String cycle = "1";
+    static String scope(int side) {
+        if (side != 1) throw new AssertionError("wrong projection");
+        return cycle;
+    }
     static final long TEST_INTERVAL_MS = 10000;
     static long age = -1;
     static long testAge() { return age; }
     static boolean enabled = true;
-    static int mode = 16, raw = 1, calls, selection = -1;
+    static int mode = 16, raw = 1, calls, reads, selection = -1;
     static int aaSelection() { return age < 0 ? selection : 2 + (int) (age / TEST_INTERVAL_MS & 1); }
     static int replayAa(int raw, int choice) { calls++; return choice < 0 ? raw : choice & 1; }
     static boolean forAa(boolean night) { return replayAa(night ? 1 : 0, aaSelection()) == 1; }
@@ -117,6 +123,7 @@ class DanpungProjectionNight {
     static boolean enabled() { return enabled; }
     static int uiMode() { return mode; }
     static int vehicleNight() {
+        reads++;
         if (duringRead != null) duringRead.run();
         duringRead = null;
         return raw;
@@ -243,6 +250,54 @@ public class NightProbe extends DanpungProjectionNight {
         age = 20000;
         old.run();
         if (sends != 17 || !Handler.Q.isEmpty()) throw new AssertionError("stopped session");
+
+        // Automatic AA can be backgrounded while the vehicle is changing modes.
+        // The Android UI and the user choice can both stay unchanged throughout.
+        age = -1;
+        selection = -1;
+        raw = 0;
+        DanpungAaNight.start(owner, a);
+        a.reportNightModeData(false);
+        int before = reads;
+        raw = 1;
+        DanpungAaNight.resumed();
+        if (!sent || sends != 19 || reads != before + 1)
+            throw new AssertionError("same-choice resume missed VideoSetup night");
+        DanpungAaNight.resumed();
+        if (sends != 19 || reads != before + 2) throw new AssertionError("duplicate replay or no fresh read");
+        raw = -1;
+        DanpungAaNight.resumed();
+        if (sends != 19 || !sent) throw new AssertionError("missing service must not invent light");
+        raw = 0;
+        DanpungAaNight.resumed();
+        if (sends != 20 || sent) throw new AssertionError("day on service recovery");
+        duringRead = () -> a.reportNightModeData(true);
+        DanpungAaNight.resumed();
+        if (sends != 21 || !sent) throw new AssertionError("late read beat a newer sensor report");
+        duringRead = () -> cycle = "2";
+        DanpungAaNight.resumed();
+        DanpungAaNight.resumed();
+        if (sends != 21) throw new AssertionError("old ACC generation was replayed");
+        a.reportNightModeData(true);
+        DanpungAaNight.resumed();
+        if (sends != 23 || sent) throw new AssertionError("new live sample did not resume automation");
+        age = 0;
+        a.reportNightModeData(true);
+        cycle = null;
+        age = 10000;
+        Handler.runAll();
+        if (sends != 24 || !Handler.Q.isEmpty()) throw new AssertionError("ACC stop left a test callback");
+        cycle = "3";
+        age = -1;
+        DanpungAaNight.resumed();
+        if (sends != 24) throw new AssertionError("old session revived on ACC start");
+        raw = -1;
+        a.reportNightModeData(false);
+        DanpungAaNight.resumed();
+        raw = 1;
+        a.reportNightModeData(true);
+        if (sends != 26 || !sent || !Handler.Q.isEmpty()) throw new AssertionError("live callback after unavailable startup");
+        DanpungAaNight.stop(a);
     }
 }
 """

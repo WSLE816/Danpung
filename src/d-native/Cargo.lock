@@ -78,6 +78,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "d-wireless"
+version = "0.1.0"
+dependencies = [
+ "d-common",
+ "d-kitkat-rt",
+]
+
+[[package]]
 name = "dcp-bplist"
 version = "0.1.0"
 dependencies = [

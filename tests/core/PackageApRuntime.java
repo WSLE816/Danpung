@@ -28,8 +28,8 @@ public final class PackageApRuntime implements ExistingApClient.Runtime,Provider
     public void post(Runnable r){queue.add(r);}
     public void cancel(){}
     public PackageApRuntime(){
-        DanpungExistingAp.resetForTest();
-        ExistingApClient.installForTest(this,4,null);
+        ApFixture.reset();
+        ApFixture.install(this, 4);
         DanpungExistingAp.attachDipo(service);step();
     }
     void step(){

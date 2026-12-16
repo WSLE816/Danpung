@@ -225,10 +225,168 @@ public final class DClimateBinderFixture {
                 && oem.peer.links == 1 && oem.peer.unlinks == 1, "listener lifecycle");
     }
 
+    private static class HeatingSlot extends DClimateListeners.Slot {
+        int primary, probes, released, wheel = 2, rear = 0;
+        boolean failRegister, failRelease;
+        Runnable during;
+        HeatingSlot() { super(2); }
+        @Override void register(IBinder binder, Registration registration) {
+            primary++;
+            registration.confirmed = true;
+            event(binder, 0x0201, new int[] {-1, -1});
+        }
+        @Override void unregister(IBinder binder, Registration registration) {}
+        @Override DClimateListeners.Slot heatingProbe() {
+            return new DClimateListeners.Slot(2) {
+                @Override void register(IBinder binder, Registration registration) {
+                    probes++;
+                    event(binder, 0x0202, new int[] {1, 2, 3, 4});
+                    event(binder, 0x0201, new int[] {wheel, rear});
+                    if (during != null) during.run();
+                    if (failRegister) throw new IllegalStateException("ambiguous registration");
+                    registration.confirmed = true;
+                }
+                @Override void unregister(IBinder binder, Registration registration) {
+                    if (failRelease) throw new IllegalStateException("unregister failed");
+                    released++;
+                }
+            };
+        }
+    }
+
+    private static void heatingEquals(HeatingSlot slot, int wheel, int rear, String why) {
+        require(Arrays.equals(slot.snapshot()[0], DClimateProtocol.event(0x0201, new int[] {wheel, rear})), why);
+    }
+
+    private static void heatingBoundaries() {
+        final Peer peer = new Peer();
+        final HeatingSlot slot = new HeatingSlot();
+        slot.attach(peer.binder);
+        slot.wheel = 255;
+        slot.rear = 255;
+        for (int t : new int[] {2000, 5000, 12000, 25000, 60000, 120000}) {
+            int before = slot.probes;
+            slot.refreshHeating(t - 1);
+            require(slot.probes == before, "early probe");
+            slot.refreshHeating(t);
+            slot.refreshHeating(t);
+            require(slot.probes == before + 1 && slot.released == slot.probes, "bounded independent probes");
+        }
+        slot.refreshHeating(Long.MAX_VALUE);
+        require(slot.probes == 6, "retry budget");
+        heatingEquals(slot, -1, -1, "unknown must not become off");
+        slot.event(peer.binder, 0x0201, new int[] {0, 1});
+        heatingEquals(slot, 0, 1, "primary still live after retries");
+        slot.detachAll();
+
+        HeatingSlot known = new HeatingSlot();
+        known.attach(peer.binder);
+        known.event(peer.binder, 0x0201, new int[] {0, 0});
+        known.refreshHeating(2000);
+        require(known.probes == 0, "initial OFF/OFF is valid");
+        known.detachAll();
+
+        HeatingSlot partial = new HeatingSlot();
+        partial.attach(peer.binder);
+        partial.wheel = 1;
+        partial.rear = 3;
+        partial.refreshHeating(2000);
+        heatingEquals(partial, 1, -1, "only verified wheel filled");
+        partial.wheel = 2;
+        partial.rear = 1;
+        partial.refreshHeating(5000);
+        partial.refreshHeating(12000);
+        require(partial.probes == 2, "stop after both observations");
+        heatingEquals(partial, 1, 1, "do not overwrite valid wheel");
+        partial.detachAll();
+
+        final HeatingSlot racing = new HeatingSlot();
+        racing.attach(peer.binder);
+        racing.during = new Runnable() {
+            @Override public void run() { racing.event(peer.binder, 0x0201, new int[] {1, 1}); }
+        };
+        racing.refreshHeating(2000);
+        heatingEquals(racing, 1, 1, "live callback supersedes replay");
+        racing.detachAll();
+
+        final HeatingSlot dead = new HeatingSlot();
+        dead.attach(peer.binder);
+        final IBinder.DeathRecipient primaryDeath = peer.death;
+        dead.during = new Runnable() {
+            @Override public void run() { primaryDeath.binderDied(); }
+        };
+        dead.refreshHeating(2000);
+        require(dead.snapshot()[0] == null && dead.released == 1, "death during replay");
+        dead.detachAll();
+
+        final HeatingSlot switched = new HeatingSlot();
+        final Peer other = new Peer();
+        switched.attach(peer.binder);
+        switched.during = new Runnable() {
+            @Override public void run() { switched.attach(other.binder); }
+        };
+        switched.refreshHeating(2000);
+        heatingEquals(switched, -1, -1, "different service cannot inherit the snapshot");
+        switched.detachAll();
+
+        HeatingSlot failed = new HeatingSlot();
+        failed.attach(peer.binder);
+        failed.failRegister = true;
+        failed.refreshHeating(2000);
+        require(failed.released == 1, "ambiguous registration detached");
+        heatingEquals(failed, -1, -1, "unconfirmed registration");
+        failed.failRegister = false;
+        failed.failRelease = true;
+        failed.refreshHeating(5000);
+        failed.refreshHeating(12000);
+        require(failed.probes == 2 && failed.released == 1, "no stacked listener");
+        heatingEquals(failed, -1, -1, "unconfirmed cleanup");
+        failed.failRelease = false;
+        require(failed.detachAll() && failed.released == 2, "shutdown retries original callback");
+        require(peer.links == peer.unlinks && other.links == other.unlinks, "every death recipient detached");
+    }
+
+    private static void coldBcmCache() throws Exception {
+        final MockOem oem = new MockOem();
+        final HeatingSlot slot = new HeatingSlot();
+        final DClimateBinderMain main = new DClimateBinderMain(oem, new DClimateListeners.Slot[] {slot},
+                SystemClock.elapsedRealtime() - 2000);
+        final PipedInputStream input = new PipedInputStream();
+        PipedOutputStream parent = new PipedOutputStream(input);
+        final CountDownLatch recovered = new CountDownLatch(1);
+        final ByteArrayOutputStream out = new ByteArrayOutputStream() {
+            @Override public synchronized void write(byte[] b, int off, int n) {
+                super.write(b, off, n);
+                if (Arrays.equals(b, DClimateProtocol.event(0x0201, new int[] {2, 0}))) recovered.countDown();
+            }
+        };
+        final Throwable[] problem = new Throwable[1];
+        Thread worker = new Thread() {
+            @Override public void run() {
+                try { main.serve(input, out); }
+                catch (Throwable failed) { problem[0] = failed; }
+            }
+        };
+        worker.start();
+        try {
+            require(recovered.await(4, TimeUnit.SECONDS), "BCM initial -1/-1 followed by cached 2/0 without button");
+        } finally {
+            parent.close();
+            worker.join(2000);
+            input.close();
+        }
+        require(!worker.isAlive() && problem[0] == null && oem.writes == 0, "read-only recovery");
+        require(slot.primary == 1 && slot.probes == 1 && slot.released == 1 && slot.snapshot()[1] == null,
+                "primary retained, only heating replayed");
+        require(slot.detachAll() && oem.peer.links == 2 && oem.peer.unlinks == 2, "release both listener identities");
+    }
+
     public static void main(String[] args) throws Exception {
         gate();
         framing();
         idleListener();
+        coldBcmCache();
+        heatingBoundaries();
         System.out.println("DClimateBinderFixture OK");
     }
 }

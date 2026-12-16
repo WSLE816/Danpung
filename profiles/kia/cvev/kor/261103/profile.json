@@ -1,0 +1,317 @@
+{
+  "schema": 1,
+  "id": "kia/cvev/kor/261103",
+  "name": "기아 EV6 국내형 V040",
+  "stock_product": "CVEV.KOR.0000.V040.001.261103",
+  "target_product": "CVEV.KOR.S5W_M.V040.001.261103",
+  "selectors": [
+    "CVEV.KOR.0000.V040.001.261103",
+    "CVEV.KOR.S5W_M.V040.001.261103",
+    "ECOKMC.KOR.0000.V040.001.261103",
+    "ECOKMC.KOR.S5W_M.V040.001.261103"
+  ],
+  "model": "cvev_kr",
+  "platform": "Gen5W TCC803x, Android 4.4.2 Dalvik",
+  "stock": {
+    "app/HKMC_DiPO.apk": {
+      "size": 1087989,
+      "md5": "56541eea13f74acda60c1e81aa45e0bd",
+      "sha256": "dc1673d68cccb36e539145d4fac0cd4c63aabefa220c7aaa1b5ea8954f5d588e"
+    },
+    "app/HKMC_DiPO.odex": {
+      "size": 921032,
+      "md5": "db179d5bf558dffdead827ca0fba8528",
+      "sha256": "4c0aa52783c26433b441b02e7a496a171811831c4c9d4a80a044c46afc011069"
+    },
+    "app/HKMC_GPM.apk": {
+      "size": 116551,
+      "md5": "c7797278d32a0d91e7ce8da60216a3ba",
+      "sha256": "d2a1ea0fa88353523174449d65847c61177ccf98ae45431f615f5dad0ee8f3d0"
+    },
+    "app/HKMC_GPM.odex": {
+      "size": 1853552,
+      "md5": "f22d670cbf4106482c7479879e12115c",
+      "sha256": "d9dc16a8050e7f3e5b8c4c27f1fe0b9ba6a7975ddad78b378b7402d319b76559"
+    },
+    "app/HKMC_Navi_ExSL.apk": {
+      "size": 338003,
+      "md5": "7d48254a08d8779f1e28f86663f34546",
+      "sha256": "d0f6669b059621c278016a8ea2f675912468a25e72274b457cf18a8c00d8b0c9"
+    },
+    "app/HKMC_Navi_ExSL.odex": {
+      "size": 928112,
+      "md5": "9e1dcc238308344f81626396782d55f8",
+      "sha256": "b0c7b79bd3b04e04f59dc147d952ae1c17095061bfda8e5d9fea147cbca3331e"
+    },
+    "app/Iap2ServerApp.apk": {
+      "size": 26627,
+      "md5": "b47931d2de32190a1250e9d931096750",
+      "sha256": "8cfd34f74e468ce14659ac7c8d1d94bc9a969bd20a374648b3bd13bfc6f1009e"
+    },
+    "app/Iap2ServerApp.odex": {
+      "size": 125952,
+      "md5": "438a3ec10811ecd8c18aca1c72e36b0b",
+      "sha256": "59da77c494fdedb20fd89f4d2e5494fa7069d3d21687692c6678009a69637086"
+    },
+    "lib/libautoreceiver_infobank.so": {
+      "size": 1837108,
+      "md5": "48ee793af8b86052503b8c952b034731",
+      "sha256": "eff8c509b0534950b5e7eeac9e4505e3ab92eb5e4cace27371c254281baa2840"
+    },
+    "app/PhoneProjection.apk": {
+      "size": 1731311,
+      "md5": "e1047bac17645b768a41eba9396bacce",
+      "sha256": "9b4fa17cf1f1c8eef7e4aab78946d1091dab29f4dc2dfee69e5e3832fe31acf1"
+    },
+    "app/PhoneProjection.odex": {
+      "size": 959272,
+      "md5": "8db617ca4f01e8a0996a07e05d4b1f81",
+      "sha256": "692649e98d041462bd345d32a36b2aaeb8f1d792faf7d681e6af9d6b8a68d804"
+    },
+    "lib/libiap2session.so": {
+      "size": 214252,
+      "md5": "fc7cb675b46a44bd893a1edc054c5e71",
+      "sha256": "910d59d4c1e892f0955e6033bbb45f6caf1ea24aa404d2371ef4178d5c1617e2"
+    },
+    "lib/libCarPlayAudio.so": {
+      "size": 38312,
+      "md5": "2b748bf85652b683abfbc4ce55db3efa",
+      "sha256": "46ccd778f5b1b5c71f1f17d84a0e09d63e85f6cd42dcfab38a3a560b535cedae"
+    },
+    "lib/libCarPlayCore.so": {
+      "size": 128952,
+      "md5": "ef49c09b7ab5eb72298f9973443b66b3",
+      "sha256": "3924bfb709e7c84a72b196a17b470edc3e5920de5e41cd699a8a289952af1585"
+    },
+    "lib/libCarPlayUtils.so": {
+      "size": 469316,
+      "md5": "e85385d70194efe82cc8a6d0f66f5115",
+      "sha256": "8bbb98a853748654e802a473bce5e79fd9bd9d04f26270262c2c8edca6545787"
+    },
+    "onebin/cvev_kr/featurexml.cfg": {
+      "size": 1422,
+      "md5": "75dc66816f09cab802caade384303431",
+      "sha256": "43e92db579467a31b1cd209031e2967a147199c51ca7ca5743ea55494689c40f"
+    },
+    "etc/permissions/com.hkmc.software.wifi.module.xml": {
+      "size": 83,
+      "md5": "bdb0ddac21eaeb3fb82383be46ac83d0",
+      "sha256": "938994c524161af0db5510286982ddf1a91d86ea1741793d29275f6170e2c1e2"
+    },
+    "app/HKMC_BtSettings.apk": {
+      "size": 5616065,
+      "md5": "fa58dd5ce37184f20639feef0e2b5e06",
+      "sha256": "398ba20f250d7aefec9edded96a66acee15e3f176983e46bd6355274f3c1e853"
+    },
+    "app/HKMC_BtSettings.odex": {
+      "size": 1059304,
+      "md5": "fea70ef16ae19c758e70bb68881f525b",
+      "sha256": "6d0896dd51b775e9958f96f8b47fa462145fbd49ba1253c6045b611c45f291f0"
+    },
+    "framework/com.broadcom.bt.jar": {
+      "size": 284841,
+      "md5": "dbf374aa8bde80fad95746a67719ce51",
+      "sha256": "989a1d37c63d848e1f6cc98614c6d08ae3a0df1dcd75d4250f524123b9ccd023"
+    },
+    "app/Bluetooth.apk": {
+      "size": 576575,
+      "md5": "6349b7b025aaea2fdfec180e19456852",
+      "sha256": "7f40bf9bf63558e15792f923752dac375a35f7ccd384153c9d259f6596124001"
+    },
+    "app/Bluetooth.odex": {
+      "size": 1926200,
+      "md5": "e4e5e8d4a6e35d853c3462843f22cfa4",
+      "sha256": "03a1e23d73d328450d9509b95ffad980acc52c536da1ea0005917ebf72c16f22"
+    }
+  },
+  "patches": [
+    {
+      "index": 1,
+      "kind": "so",
+      "key": "libautoreceiver_infobank.so",
+      "stock_rel": "lib/libautoreceiver_infobank.so",
+      "target": "/system/lib/libautoreceiver_infobank.so",
+      "stop": "com.google.android.projection.sink,com.daudio.app.dipo",
+      "stock_md5": "48ee793af8b86052503b8c952b034731",
+      "out_md5": "bc2e9a1dd8b75e60963ad67a37523f34",
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "optional": false,
+      "output_sha256": "de9426fb56f2159f1ec38e92c87d33e6711ba993892593d58c207c3a0b12514a",
+      "native_recipe": "aa-receiver"
+    },
+    {
+      "index": 2,
+      "kind": "so",
+      "key": "libiap2session.so",
+      "stock_rel": "lib/libiap2session.so",
+      "target": "/system/lib/libiap2session.so",
+      "stop": "com.tcc.iap2server,com.daudio.app.dipo",
+      "stock_md5": "fc7cb675b46a44bd893a1edc054c5e71",
+      "out_md5": "277127eddab5ce763a9fabceb527edd3",
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "optional": false,
+      "output_sha256": "52a66cdb3416924264c359d564c8fa876324efff2efd9e2884972835e63399ef",
+      "native_recipe": "iap2-session"
+    },
+    {
+      "index": 3,
+      "kind": "so",
+      "key": "libCarPlayCore.so",
+      "stock_rel": "lib/libCarPlayCore.so",
+      "target": "/system/lib/libCarPlayCore.so",
+      "stop": "com.daudio.app.dipo",
+      "stock_md5": "ef49c09b7ab5eb72298f9973443b66b3",
+      "out_md5": "a6da4c45aa6f581b06ab00c54b9ec611",
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "optional": false,
+      "output_sha256": "04e652dee7c2343e495fe7fccc3f59a1c57e715f544c6e93df997955ca2b6c6b",
+      "native_recipe": "carplay-core"
+    },
+    {
+      "index": 4,
+      "kind": "so",
+      "key": "libCarPlayAudio.so",
+      "stock_rel": "lib/libCarPlayAudio.so",
+      "target": "/system/lib/libCarPlayAudio.so",
+      "stop": "com.daudio.app.dipo",
+      "stock_md5": "2b748bf85652b683abfbc4ce55db3efa",
+      "out_md5": "4ad0faabc3e7eb9fbdf9ac9e8b479cb4",
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "optional": false,
+      "output_sha256": "607bb5c47ad8984af2698da6e99db6cb874eba8f58688c1f59fd991c9cdba7c6",
+      "native_recipe": "carplay-audio-formats"
+    },
+    {
+      "index": 5,
+      "kind": "odex",
+      "key": "HKMC_GPM",
+      "stock_rel": "app/HKMC_GPM.odex",
+      "target": "/system/app/HKMC_GPM.odex",
+      "stop": "com.google.android.projection.sink",
+      "stock_md5": "f22d670cbf4106482c7479879e12115c",
+      "out_md5": "de51cab1727df3b5f26c881876ed726f",
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "optional": false,
+      "output_sha256": "7c93c28c451d2e3b89c749b9b9529a1b01c0bcfc8b9bd8cb634ac5843a43be0c"
+    },
+    {
+      "index": 6,
+      "kind": "odex",
+      "key": "HKMC_DiPO",
+      "stock_rel": "app/HKMC_DiPO.odex",
+      "target": "/system/app/HKMC_DiPO.odex",
+      "stop": "com.daudio.app.dipo",
+      "stock_md5": "db179d5bf558dffdead827ca0fba8528",
+      "out_md5": "1cdfac4903eb38234a4e9e6c7862f546",
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "optional": false,
+      "output_sha256": "a8f239b870f0021126dc7d8c188e76b811ec68856d88bd54b7ee307f44578556"
+    },
+    {
+      "index": 7,
+      "kind": "odex",
+      "key": "HKMC_Navi_ExSL",
+      "stock_rel": "app/HKMC_Navi_ExSL.odex",
+      "target": "/system/app/HKMC_Navi_ExSL.odex",
+      "stop": "com.mnsoft.navi",
+      "stock_md5": "9e1dcc238308344f81626396782d55f8",
+      "out_md5": "5593d623e0cc44d77107c6f3acd57524",
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "optional": false,
+      "output_sha256": "6df340a13b079f7e48648335904e5770ef1975fda8d99434e44b50578be48396"
+    },
+    {
+      "index": 8,
+      "kind": "odex",
+      "key": "Iap2ServerApp",
+      "stock_rel": "app/Iap2ServerApp.odex",
+      "target": "/system/app/Iap2ServerApp.odex",
+      "stop": "com.tcc.iap2server",
+      "stock_md5": "438a3ec10811ecd8c18aca1c72e36b0b",
+      "out_md5": "be8d1d2884c81c333b73a16fd3bd6cb9",
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "optional": false,
+      "output_sha256": "11dd76600433abcb7a31c651164d7308be73f2c3192af681e0924b44aafda8bd"
+    },
+    {
+      "index": 9,
+      "kind": "odex",
+      "key": "PhoneProjection",
+      "stock_rel": "app/PhoneProjection.odex",
+      "target": "/system/app/PhoneProjection.odex",
+      "stop": "com.daudio.app.phoneprojection",
+      "stock_md5": "8db617ca4f01e8a0996a07e05d4b1f81",
+      "out_md5": "c0c51cf0c92a734ffa1636767de7d386",
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "optional": false,
+      "output_sha256": "b40c77d9754d892fe79abffad68c0b99b7b5861b2e7e2383f03ad0c5e763515c"
+    },
+    {
+      "index": 10,
+      "kind": "odex",
+      "key": "Bluetooth",
+      "stock_rel": "app/Bluetooth.odex",
+      "target": "/system/app/Bluetooth.odex",
+      "stop": "com.android.bluetooth",
+      "stock_md5": "e4e5e8d4a6e35d853c3462843f22cfa4",
+      "out_md5": "05295d17505808ec02ad23d2fc86d04e",
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "optional": false,
+      "output_sha256": "fb6ddb5752c9e8ad170f110790c34a352bacd0f314525ad199d0eeef0669620b"
+    },
+    {
+      "index": 11,
+      "kind": "odex",
+      "key": "HKMC_BtSettings",
+      "stock_rel": "app/HKMC_BtSettings.odex",
+      "target": "/system/app/HKMC_BtSettings.odex",
+      "stop": "com.android.btsettings",
+      "stock_md5": "fea70ef16ae19c758e70bb68881f525b",
+      "out_md5": "758540be2109f3b63537a90221468a9f",
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "optional": false,
+      "output_sha256": "9bc0173500481782e1037b9a3bebd7cd277e056aa299ecb6fe95fe4a367ed57d"
+    },
+    {
+      "index": 12,
+      "kind": "cfg",
+      "key": "featurexml",
+      "stock_rel": "onebin/cvev_kr/featurexml.cfg",
+      "target": "/system/onebin/*/featurexml.cfg",
+      "stop": "com.daudio.app.phoneprojection,com.daudio.app.dipo",
+      "stock_md5": "75dc66816f09cab802caade384303431",
+      "out_md5": null,
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "optional": true
+    },
+    {
+      "index": 13,
+      "kind": "so",
+      "key": "libCarPlayUtils.so",
+      "target": "/system/lib/libCarPlayUtils.so",
+      "stock_rel": "lib/libCarPlayUtils.so",
+      "stop": "com.daudio.app.dipo",
+      "optional": false,
+      "stock_md5": "e85385d70194efe82cc8a6d0f66f5115",
+      "out_md5": "e85385d70194efe82cc8a6d0f66f5115",
+      "output_sha256": "8bbb98a853748654e802a473bce5e79fd9bd9d04f26270262c2c8edca6545787",
+      "pkg_delta": null,
+      "delta_sha256": null,
+      "native_recipe": "carplay-utils-converter"
+    }
+  ],
+  "reference": false,
+  "package_version": "0.9.9.5"
+}

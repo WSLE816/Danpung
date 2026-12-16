@@ -14,7 +14,7 @@ import package_format as fmt
 import porter_stage as ps
 import rebuild
 from common import read_json, require, sha256_file, write_json
-from port_neev040_reflection import verify_navi, verify_phone
+from port_neev040_reflection import V040_PHONE_LAYOUT, verify_navi, verify_phone
 from v040_inputs import NEEV_ID, check_v040_inputs
 
 
@@ -44,7 +44,7 @@ def run_port(tools, stock039, stock040, chain, work, *, jni_elfs=None,
     final.mkdir()
     donor_hashes = {app: sha256_file(path) for app, path in donor.items()}
     if profile_id != NEEV_ID:
-        require(ref040_dir is not None, "AX1·NX4 이식에는 같은 빌드의 NEEV V040 기준 팩이 필요합니다")
+        require(ref040_dir is not None, "다른 차종 이식에는 같은 빌드의 NEEV V040 기준 팩이 필요합니다")
         require(read_json(ref040_dir / "donor-dex.json") == donor_hashes,
                 "NEEV V040 기준 팩의 V039 입력 DEX가 다릅니다")
         return port_from_v040(tools, stock040, work, ref040_dir, specs, profile_id,
@@ -62,6 +62,8 @@ def run_port(tools, stock039, stock040, chain, work, *, jni_elfs=None,
             receipt.extend(["--closure-receipt", chain / "chain-receipt.json"])
         if "libDCarPlay.so" in assigned:
             receipt.extend(["--carplay-elf", assigned["libDCarPlay.so"]])
+        if "libDWireless.so" in assigned:
+            receipt.extend(["--wireless-elf", assigned["libDWireless.so"]])
         script("port_neev040_iap2.py", "--stock", stock040, "--profile-id", profile_id, "--java", tools.java,
                "--cp", tools.smali_cp, "--donor", donor["Iap2ServerApp"],
                "--donor-sha256", stages["usbwifi-existing"]["apps"]["Iap2ServerApp"]["dex_sha256"],
@@ -137,7 +139,8 @@ def port_from_v040(tools, stock040, work, ref040_dir, specs, profile_id, *,
                                     verify_dalvik=False, jni_specs_by_app=specs)
     for app in fmt.PORTER_APPS:
         shutil.copyfile(work / "serve" / (app + ".rebuilt.dex"), work / "dex" / (app + ".dex"))
-    verify_phone((work / "dex/PhoneProjection.dex").read_bytes(), layout=140)
+    model, = (k for k, pid in fmt.OFFICIAL_PROFILES.items() if pid == profile_id)
+    verify_phone((work / "dex/PhoneProjection.dex").read_bytes(), layout=V040_PHONE_LAYOUT[model])
     verify_navi((work / "dex/HKMC_Navi_ExSL.dex").read_bytes())
     report = verify_port(tools, stock040, work, cls, specs, profile_id,
                          skip_ref040_pack=skip_ref040_pack)

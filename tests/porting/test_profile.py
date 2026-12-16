@@ -214,20 +214,20 @@ class PortedPackageBuildTest(unittest.TestCase):
         import package_format as fmt
 
         receipt = json.loads(outer["BUILD_RECEIPT.json"])
-        self.assertEqual(receipt["wave"], "0.9.8-r11")
+        self.assertEqual(receipt["wave"], "0.9.9-r5")
         self.assertEqual(receipt["label"], fmt.LABEL)
         from cp_history_check import checkout_commit
         self.assertEqual(receipt["commit"], checkout_commit())
         if pins is None:
             pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
         manager = json.loads((ROOT / "toolchain/manager/release.json").read_bytes())
-        self.assertEqual((manager["versionCode"], manager["versionName"]), (48, "0.9.8-r11"))
+        self.assertEqual((manager["versionCode"], manager["versionName"]), (54, "0.9.9-r5"))
         with zipfile.ZipFile(io.BytesIO(outer["packages/danpung.zip"])) as inner:
             self.assertEqual(fmt.sha256(inner.read("dp-manager/DanpungManager.apk")), manager["apk_sha256"])
             build = inner.read("BUILD").decode("ascii")
             # post.sh는 첫 줄 첫 단어를 읽어 개발자 설정의 build=와 대조한다.
             self.assertEqual(build.splitlines()[0].split()[0], fmt.LABEL)
-            self.assertIn("wave=0.9.8-r11", build.split())
+            self.assertIn("wave=0.9.9-r5", build.split())
             if receipt["commit"]:
                 for key in ("commit", "product_commit", "test_commit"):
                     self.assertEqual(build.split().count(f"{key}={receipt[key]}"), 1)
@@ -237,7 +237,7 @@ class PortedPackageBuildTest(unittest.TestCase):
             self.assertNotIn("bin/DCore", [section.get("tool") for section in sections.values()])
             sources = [n for n in inner.namelist() if n.startswith("files/lib/")]
             file_sections = {name for name in sections if name.startswith("file.")}
-            self.assertEqual(file_sections, {f"file.{i}" for i in range(1, 8)})
+            self.assertEqual(file_sections, {f"file.{i}" for i in range(1, 9)})
             self.assertEqual({s for s in sections if s.startswith("service.")}, {f"service.{i}" for i in range(4)})
             self.assertEqual(sections["service.3"], {
                 "name": "dp-climate", "kind": "sh", "uid": "root", "mode": "restart",
@@ -246,8 +246,8 @@ class PortedPackageBuildTest(unittest.TestCase):
             self.assertEqual(inner.read("dp-manager/climate.sh"),
                              (ROOT / "packaging/runtime/dp-manager/climate.sh").read_bytes())
             farm_rows = inner.read("dp-manager/livepatch-targets.txt").decode("utf-8").splitlines()
-            self.assertEqual(len(sources), 3)
-            for i, name in enumerate(("libDLanes.so", "libDCarPlay.so", "libDAA.so"), 5):
+            self.assertEqual(len(sources), 4)
+            for i, name in enumerate(("libDLanes.so", "libDCarPlay.so", "libDAA.so", "libDWireless.so"), 5):
                 section = sections[f"file.{i}"]
                 source = section["source"]
                 data = inner.read(source)
@@ -288,7 +288,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                 self.assertEqual(sections[f"patch.{index}"]["args"], f"odex {app}")
             self.assertEqual(sum(k.startswith("files/porter/") for k in members), 0)
             lpds = sorted(k for k in members if k.endswith(".lpd"))
-            self.assertEqual(len(lpds), 34)
+            self.assertEqual(len(lpds), 41)
             self.assertTrue(all(k.startswith("patches/") and any(k.startswith(f"patches/{app}.") for app in fmt.PORTER_APPS) for k in lpds))
         else:
             for index, app in enumerate(fmt.PORTER_APPS, 5):
@@ -306,8 +306,8 @@ class PortedPackageBuildTest(unittest.TestCase):
         self.assertEqual(sections["patch.12"]["tool"], "bin/lp-danpung")
         self.assertTrue(sections["patch.12"]["args"].startswith("cfg "))
         self.assertEqual(sorted(k for k in sections if k.startswith("file.")),
-                         [f"file.{i}" for i in range(1, 8)])
-        self.assertEqual([sections[f"file.{i}"]["target"] for i in (5, 6, 7)],
+                         [f"file.{i}" for i in range(1, 9)])
+        self.assertEqual([sections[f"file.{i}"]["target"] for i in (5, 6, 7, 8)],
                          ["/system/lib/" + name for name in fmt.ACTIVE_D_LIBS])
 
     def test_w4a_shipped_settings(self):
@@ -908,7 +908,7 @@ class PortedPackageBuildTest(unittest.TestCase):
         fmt.check_livepatch_scripts(inner, meta["hooks"])
 
     def _make_synthetic_fast_deltas(self, dest: Path, *, neev_stocks=None):
-        """공식 7프로필 34델타 또는 NEEV V039/V040 합성 순정 입력 14델타를 만든다."""
+        """공식 7프로필 41델타 또는 NEEV V039/V040 합성 순정 입력 14델타를 만든다."""
         import package_format as fmt
         import vehicle_port
 
@@ -932,7 +932,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                         veh["stock"][row["stock_rel"]].update(identity(data))
                         sizes[row["stock_md5"]] = len(data)
                     by_pair.setdefault((row["key"], row["stock_md5"]), []).append(vshort)
-        self.assertEqual(len(by_pair), 34 if neev_stocks is None else 14)
+        self.assertEqual(len(by_pair), 41 if neev_stocks is None else 14)
 
         rows = []
         (dest / "patches").mkdir(parents=True, exist_ok=True)
@@ -1056,17 +1056,17 @@ class PortedPackageBuildTest(unittest.TestCase):
                 build(d_native_dir=products)
 
     def test_dual_package_format_fast_and_universal_contracts(self):
-        """Dual packaging byte budgets, 34-delta deduplication, validate_nemesis_meta, and Fast pre.sh guard."""
+        """Dual packaging byte budgets, 41-delta deduplication, validate_nemesis_meta, and Fast pre.sh guard."""
         import package_format as fmt
         import package_usb
 
-        self.assertEqual(fmt.VERSION, "0.9.8-r11")
-        self.assertEqual(fmt.PACKAGE_VERSION, "0.9.8.11")
-        self.assertEqual(fmt.LABEL, "danpung-0.9.8-r11")
+        self.assertEqual(fmt.VERSION, "0.9.9-r5")
+        self.assertEqual(fmt.PACKAGE_VERSION, "0.9.9.5")
+        self.assertEqual(fmt.LABEL, "danpung-0.9.9-r5")
         self.assertEqual(len(fmt.NEEV_AX1_SELECTORS), 16)
         self.assertEqual(fmt.NEEV_AX1_MODELS, "neev_kr,ax1_kr")
-        self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 24)
-        self.assertEqual(len(",".join(fmt.MULTI_VEHICLE_SELECTORS).encode("utf-8")), 751)
+        self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 28)
+        self.assertEqual(len(",".join(fmt.MULTI_VEHICLE_SELECTORS).encode("utf-8")), 877)
         self.assertEqual(len(fmt.UNIVERSAL_SELECTORS), 16)
         self.assertEqual(fmt.UNIVERSAL_SELECTORS[:14], fmt.V039_SELECTORS)
         self.assertEqual(fmt.UNIVERSAL_SELECTORS[14], "*.KOR.*.V039.*")
@@ -1094,26 +1094,26 @@ class PortedPackageBuildTest(unittest.TestCase):
         self.assertFalse(os_matches("CV.EUR.S5W_M.V040.001.270101"))
         self.assertTrue(os_matches("cv.kor.s5w_m.v040.001.270101"))
         self.assertFalse(os_matches("CV.KOR.S5W_M.V04X.001.270101"))
-        self.assertEqual(fmt.MULTI_VEHICLE_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr")
-        self.assertEqual(fmt.UNIVERSAL_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,*_kr")
-        self.assertEqual(len(fmt.UNIVERSAL_MODELS.encode("utf-8")), 34)
+        self.assertEqual(fmt.MULTI_VEHICLE_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr")
+        self.assertEqual(fmt.UNIVERSAL_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr,*_kr")
+        self.assertEqual(len(fmt.UNIVERSAL_MODELS.encode("utf-8")), 42)
 
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
             fast_dir = work / "fast-deltas"
             profiles, expected_rows = self._make_synthetic_fast_deltas(fast_dir)
             lpd_members, loaded_rows = package_usb._load_fast_deltas(fast_dir, profiles, None)
-            self.assertEqual(len(lpd_members), 34)
-            self.assertEqual(len(loaded_rows), 34)
+            self.assertEqual(len(lpd_members), 41)
+            self.assertEqual(len(loaded_rows), 41)
 
             lp = package_usb.template_engine()
-            # DANPUNG_LP_MANIFEST_V2: the 34 odex rows live in files/lp/manifest-dex.txt; the slot is tiny.
+            # DANPUNG_LP_MANIFEST_V2: the 41 odex rows live in files/lp/manifest-dex.txt; the slot is tiny.
             stamped_lp, dex_table = lp.stamp_role(lp.TEMPLATE_PATH.read_bytes(), lp.ROLE_DEX, fmt.LABEL,
                                                   fmt.PACKAGE_VERSION, lp.dex_rows(loaded_rows))
             slot = fmt.extract_lp_manifest(stamped_lp)
             self.assertLess(len(slot), 256)
             self.assertEqual(slot.splitlines()[2:4], ["role=danpung", "table=files/lp/manifest-dex.txt"])
-            self.assertEqual(len(dex_table.splitlines()), 5 + 34)
+            self.assertEqual(len(dex_table.splitlines()), 5 + 41)
 
             # Assemble minimal valid Fast inner package members to test validate_nemesis_meta rigorously.
             ref = json.loads((ROOT / "profiles/hyundai/neev/kor/260902/profile.json").read_bytes())
@@ -1152,7 +1152,7 @@ class PortedPackageBuildTest(unittest.TestCase):
 
             meta = fmt.validate_nemesis_meta(members["NEMESIS.data"], members)
             self.assertEqual(meta["dex_engine"], "exec")
-            self.assertEqual(meta["fast_delta_count"], 34)
+            self.assertEqual(meta["fast_delta_count"], 41)
             self.assertLess(meta["bytes"], fmt.META_USB_MAX_BYTES)
             fmt.check_livepatch_scripts(members, meta["hooks"])
             # W3 이후 모든 후보에 필수 JNI 라이브러리가 있어야 한다.
@@ -1373,7 +1373,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                 package_usb.check_same_patch_tools(members, {"package_variant": "universal"}, [previous])
 
     def test_fast_mode_package_usb_build_reproducible(self):
-        """package_usb.build(mode='fast') produces deterministic 34-delta Fast ZIP with 0 files/porter/* and 0 native LPDs."""
+        """package_usb.build(mode='fast') produces deterministic 41-delta Fast ZIP with 0 files/porter/* and 0 native LPDs."""
         import package_format as fmt
         import package_usb
         import vehicle_port
@@ -1398,18 +1398,18 @@ class PortedPackageBuildTest(unittest.TestCase):
             receipt = json.loads(outer["BUILD_RECEIPT.json"].decode("utf-8"))
             self.assertEqual(receipt["package_variant"], "fast")
             self.assertEqual(receipt["dex_engine"], "exec")
-            self.assertEqual(receipt["fast_delta_count"], 34)
+            self.assertEqual(receipt["fast_delta_count"], 41)
             inner = fmt.read_zip(outer["packages/danpung.zip"])
             self.assert_base_patch_contract(inner, dex_engine="exec")
             self.assert_outer_sources(outer)
-            self.assertEqual(len(fmt.lp_table_rows(inner, "danpung")), 34)
+            self.assertEqual(len(fmt.lp_table_rows(inner, "danpung")), 41)
             self.assertIn(b"variant=fast", inner["BUILD"])
             self.assertIn(f"models={fmt.MULTI_VEHICLE_MODELS}\n".encode("ascii"), inner["NEMESIS.data"])
             self.assertNotIn(b"*.KOR.*.V039.*", inner["NEMESIS.data"])
             self.assertEqual(inner["scripts/pre.sh"], (ROOT / "packaging/runtime/scripts/pre.sh").read_bytes())
             meta = fmt.validate_nemesis_meta(inner["NEMESIS.data"], inner)
             self.assertEqual(meta["dex_engine"], "exec")
-            self.assertEqual(meta["fast_delta_count"], 34)
+            self.assertEqual(meta["fast_delta_count"], 41)
             fmt.check_livepatch_scripts(inner, meta["hooks"])
 
     def test_product_tier_matrix_and_pre_sh_fast_vs_universal_acceptance(self):
@@ -1585,8 +1585,8 @@ class PortedPackageBuildTest(unittest.TestCase):
             lpd_members, rows = package_usb._load_fast_deltas(
                 fast_dir, profiles, None, backend_sources_sha256=live_sha,
             )
-            self.assertEqual(len(lpd_members), 34)
-            self.assertEqual(len(rows), 34)
+            self.assertEqual(len(lpd_members), 41)
+            self.assertEqual(len(rows), 41)
 
             manifest_path = fast_dir / "fast-deltas-manifest.json"
             doc = json.loads(manifest_path.read_bytes())

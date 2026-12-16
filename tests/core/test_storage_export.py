@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import shutil
 import subprocess
@@ -558,6 +559,65 @@ class StorageExportTest(unittest.TestCase):
         self.assertIn("collect done 1 ", state.read_text())
         self.assertEqual(list(self.usb.iterdir()), [])
         self.assertEqual(source.read_bytes(), b"saved fixture\n")
+
+    def test_power_off_manual_usb_retry_and_next_session(self):
+        # Exercise ctl and its real supervisor, including the USB fallback when
+        # a parked owner intentionally has no live ring reader.
+        nemesis = self.root / "system/xbin/nemesis"
+        nemesis.parent.mkdir(parents=True)
+        command = self.command[2:] if self.command[0] == "unshare" else self.command
+        self.executable(nemesis, 'test "$*" = "service start danpung/dp-logd" || exit 1\n'
+                        f'exec {shlex.join(map(str, command))} logd supervise --svc logd.sh')
+        power = self.props / "sys.danpung.accstop"
+        gate = self.props / "persist.danpung.log"
+        power.write_text("1")
+        logs = self.run.parent
+        session = logs / "session"
+        owner = self.run / "logd.pid"
+
+        def shutdown():
+            if owner.exists():
+                (self.run / "stop.request").touch()
+                self.wait_for(lambda: not owner.exists())
+
+        self.addCleanup(shutdown)
+        started = self.action("start")
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        self.assertIn("대기", started.stdout)
+        self.assertTrue(session.is_file())
+        self.assertEqual((self.run / "state").read_text().strip(), "parked")
+        self.assertFalse((self.run / "dfilter.pid").exists())
+        self.assertEqual(gate.read_text(), "0")
+        segment = logs / "seg/s000001"
+        segment.mkdir(parents=True)
+        source = segment / "events.txt"
+        source.write_bytes(b"pre-acc fixture\n")
+        (segment / "filter.done").write_text("ok\n")
+        blocked, release = self.hold_sysinfo()
+        self.assertEqual(self.action("collect").returncode, 0)
+        self.wait_for(blocked.exists)
+        self.mountinfo.write_text("13 1 8:9 / /storage/usb0 rw - vfat /dev/block/fixture rw\n")
+        release.touch()
+        self.wait_for(lambda: "collect done 1 " in (self.run / "job.state").read_text())
+        self.assertTrue(session.is_file() and owner.exists())
+        self.assertFalse(self.archive_path(1).exists())
+        self.assertEqual(source.read_bytes(), b"pre-acc fixture\n")
+        self.assertEqual(gate.read_text(), "0")
+        self.assertEqual((self.run / "state").read_text().strip(), "parked")
+        saved = self.collect(1)
+        self.assertEqual((saved / "seg/s000001/events.txt").read_bytes(), b"pre-acc fixture\n")
+        self.assertFalse(session.exists() or owner.exists() or source.exists())
+        self.assertEqual(gate.read_text(), "0")
+        power.write_text("0")
+        self.assertNotIn("recording=1", self.action("ui-state").stdout)
+        power.write_text("1")
+        restarted = self.action("start")
+        self.assertEqual(restarted.returncode, 0, restarted.stdout + restarted.stderr)
+        self.assertTrue(session.is_file() and owner.exists())
+        self.assertEqual(gate.read_text(), "0")
+        self.assertEqual(self.action("stop").returncode, 0)
+        self.wait_for(lambda: "stop done 0 " in (self.run / "job.state").read_text())
+        self.assertFalse(session.exists() or owner.exists())
 
     def test_fault_journal_is_exported_without_its_original_segment(self):
         journal = self.nemesis / "danpung-log/faults"

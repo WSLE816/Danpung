@@ -485,6 +485,7 @@ def check_pins_consistency(
             "profiles/hyundai/neev/kor/261103/profile.json",
             "profiles/hyundai/ax1/kor/261103/profile.json",
             "profiles/hyundai/nx4/kor/261103/profile.json",
+            "profiles/kia/cvev/kor/261103/profile.json",
         ):
             pp = repo / p_rel
             if pp.is_file():
@@ -577,16 +578,46 @@ def check_archive_contract(
     if f"wave={fmt.WAVE}" not in line1_words:
         errors.append(f"BUILD 1행에 wave={fmt.WAVE} 누락")
 
+    universal_test = build_tier == "fast-test" and variant == "universal"
+    try:
+        native = fmt.native_receipt(receipt)
+        if native != (fmt.DEX_NATIVE_TOOL in members):
+            errors.append("Native 영수증과 ARM DEX 포터 구성 불일치")
+        if native:
+            fmt.validate_native_build(members.get("BUILD", b""), build_tier)
+    except ValueError as exc:
+        errors.append(str(exc))
+        native = False
+    try:
+        full_fast = fmt.all_fast_test_receipt(receipt)
+    except ValueError as exc:
+        errors.append(str(exc))
+        full_fast = False
+    if not universal_test and ("universal_test" in receipt or "universal_test=1" in line1_words):
+        errors.append("Universal 시험 전용 표시가 다른 아카이브에 있습니다")
     if build_tier == "fast-test":
-        if receipt.get("test_build") is not True or variant != "fast":
-            errors.append("fast-test 아카이브는 test_build=True 및 package_variant='fast'여야 합니다")
-        if receipt.get("fast_delta_count") not in (7, 14, 28):
+        if receipt.get("test_build") is not True or variant not in ("fast", "universal", "native"):
+            errors.append("fast-test 아카이브에는 test_build=True 및 Fast·Universal·Native 구분이 필요합니다")
+        if universal_test:
+            if (receipt.get("universal_test") is not True or "universal_test=1" not in line1_words
+                    or receipt.get("dex_engine") != "dex" or receipt.get("host_os") != "linux"
+                    or receipt.get("qemu_arm_verified") is not True
+                    or any(k in receipt for k in ("vehicles", "fast_delta_count", "neev040_fast_test",
+                                                  "neev_fast_test", "neev_ax1_fast_test"))):
+                errors.append("Universal 시험 표시·엔진·ARM 검증 또는 전체 차종 범위 불일치")
+        elif full_fast:
+            fields = [s for s in line1_words if s.partition("=")[0] in ("tier", "variant", "build_tier", "test_build")]
+            if sorted(fields) != ["tier=fast-test", "variant=fast"]:
+                errors.append("전체 Fast 시험본의 BUILD 표시 불일치")
+        elif not native and receipt.get("fast_delta_count") not in (7, 14, 28):
             errors.append(f"fast-test fast_delta_count 범위 오류: {receipt.get('fast_delta_count')!r}")
     elif build_tier == "official-release":
+        if variant not in ("fast", "universal", "native"):
+            errors.append("official-release 아카이브의 설치 방식이 올바르지 않습니다")
         if receipt.get("test_build"):
             errors.append("official-release 아카이브에 test_build=True가 설정되었습니다")
-        if variant == "fast" and receipt.get("fast_delta_count") != 34:
-            errors.append(f"official-release Fast 델타 수 오류: {receipt.get('fast_delta_count')!r} != 34")
+        if variant == "fast" and receipt.get("fast_delta_count") != fmt.OFFICIAL_FAST_DELTA_COUNT:
+            errors.append(f"official-release Fast 델타 수 오류: {receipt.get('fast_delta_count')!r} != {fmt.OFFICIAL_FAST_DELTA_COUNT}")
 
     try:
         meta = fmt.validate_nemesis_meta(members["NEMESIS.data"], members)

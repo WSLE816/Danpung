@@ -1,0 +1,21 @@
+[package]
+name = "danpung-single-exec"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[features]
+replay = []
+
+[dependencies]
+libc = "=0.2.177"
+md5 = "=0.7.0"
+miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = "symbols"

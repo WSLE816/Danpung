@@ -73,16 +73,34 @@ fn one_frame_per_call_only_receipt_zero_succeeds() {
             match ack {
                 0 => SENT,
                 1 | 2 => LOCAL,
+                4 => SUPERSEDED,
                 _ => UNKNOWN,
             }
         );
-        if ack > 2 {
+        if ack > 2 && ack != 4 {
             no_dial(&state);
             let later = state.retry.load(Ordering::Acquire);
             assert!(later.saturating_sub(now_ms().unwrap()) > 4_000);
         } else {
             assert_eq!(state.retry.load(Ordering::Acquire), 0);
         }
+    }
+}
+
+#[test]
+fn declined_stale_transfer_never_sends_locally_or_blocks_the_next_event() {
+    let state = Sender::new();
+    for (ack, expected) in [(4, SUPERSEDED), (0, SENT)] {
+        let (fd, mut peer) = pair();
+        peer.write_all(b"DTR1").unwrap();
+        peer.write_all(&[ack]).unwrap();
+        let actual = state.exchange(WORDS, || true, |_| Some(fd), || true);
+        assert_eq!(actual, expected);
+        if ack == 4 {
+            assert!(actual < 0);
+        }
+        assert_eq!(observed(peer), WIRE);
+        assert_eq!(state.retry.load(Ordering::Acquire), 0);
     }
 }
 
@@ -198,6 +216,72 @@ fn lost_ack_timeout_and_send_error_never_replay() {
         }
         no_dial(&state);
     }
+}
+
+#[test]
+fn scripted_25_and_75_ms_boundaries_preserve_single_submission() {
+    // Keep real socket I/O out of the boundary race. Both frames are already
+    // buffered. Only the last pre-commit and post-ack clock reads are scripted.
+    for (ready, total, ack, expected) in [
+        (24, 74, 0, SENT),
+        (25, 74, 0, LOCAL),
+        (26, 74, 0, LOCAL),
+        (24, 75, 0, UNKNOWN),
+        (24, 76, 0, UNKNOWN),
+        (24, 74, 1, LOCAL),
+        (24, 74, 2, LOCAL),
+        (24, 75, 2, UNKNOWN),
+        (24, 74, 3, UNKNOWN),
+        (24, 74, 4, SUPERSEDED),
+        (24, 75, 4, UNKNOWN),
+        (-1, 74, 0, LOCAL),
+    ] {
+        let (fd, mut peer) = pair();
+        peer.write_all(b"DTR1").unwrap();
+        if ready == 24 {
+            peer.write_all(&[ack]).unwrap();
+        }
+        let base = now_ms().unwrap().saturating_add(5_000);
+        let mut ticks = [ready, total].into_iter();
+        assert_eq!(
+            transfer(
+                base,
+                WORDS,
+                |_| Some(fd),
+                || true,
+                || ticks.next().map(|delta| base.saturating_add(delta))
+            ),
+            expected
+        );
+        let sent = observed(peer);
+        assert_eq!(
+            sent.as_slice(),
+            if ready == 24 { WIRE.as_slice() } else { &[] }
+        );
+    }
+}
+
+#[test]
+fn delayed_reply_cannot_be_used_for_the_following_clear() {
+    let state = Sender::new();
+    let (fd, mut peer) = pair();
+    peer.write_all(b"DTR1").unwrap();
+    assert_eq!(
+        state.exchange(WORDS, || true, |_| Some(fd), || true),
+        UNKNOWN
+    );
+    assert!(peer.write_all(&[0]).is_err());
+    let clear = [0, 0, 0, 0, -1, 0, 0, 0, -1];
+    assert_eq!(
+        state.exchange(clear, || true, |_| panic!("cooldown"), || true),
+        LOCAL
+    );
+    assert_eq!(observed(peer), WIRE);
+    state.retry.store(0, Ordering::Release);
+    let (fd, mut peer) = pair();
+    peer.write_all(b"DTR1\0").unwrap();
+    assert_eq!(state.exchange(clear, || true, |_| Some(fd), || true), SENT);
+    assert_eq!(observed(peer), encode(clear).as_flattened());
 }
 
 #[test]

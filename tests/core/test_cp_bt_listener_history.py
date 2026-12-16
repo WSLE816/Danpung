@@ -354,7 +354,12 @@ class BtListenerHistory(unittest.TestCase):
                 inner_bytes=outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
                 names=set(inner.namelist())
-                if v039_delta(names, "Bluetooth") in names:
+                if "bin/lp-dex-porter" in names:
+                    from .candidate_artifacts import native_outputs
+                    for label, data in native_outputs(archive, inner, "Bluetooth"):
+                        verify_bt_dex(verified_image(data), label)
+                    verified = True
+                elif v039_delta(names, "Bluetooth") in names:
                     delta_text=inner.read(v039_delta(names, "Bluetooth")).decode("utf-8")
                     block=_delta_method_block(
                         delta_text,

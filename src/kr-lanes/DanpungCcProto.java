@@ -18,6 +18,7 @@ public final class DanpungCcProto {
     public static final int UNIT_CELSIUS = 48, UNIT_FAHRENHEIT = 49;
     public static final int IGNITION_UNDEFINED = 0, IGNITION_ON = 4, IGNITION_START = 5;
     public static final int PAIR_FAN = 2, PAIR_AUTO = 5, PAIR_POWER = 14, PAIR_UNITS = 18, PAIR_IGNITION = 19;
+    static final int PAIR_REAR_DEF = 9, PAIR_STEER_HEAT = 17;
     // Work queue levels are nonnegative; 4..6 represent cooling 1..3. At the wire boundary those are -1..-3.
     private static final int MAX_SEAT_LEVEL = 3;
     public static final int AREA_GLOBAL = 0, AREA_WINDOW = 2, AREA_SEAT = 3;
@@ -311,12 +312,12 @@ public final class DanpungCcProto {
         return h;
     }
 
-    /** True when the layout includes any seat or steering-wheel control that benefits from the bounded start seed read. */
+    /** Seat and BCM heating controls need a bounded read before describing the initial layout. */
     public static boolean needsSeed(int[] spec) {
         if (spec == null) return true;
         for (int i = SPEC_HEAD; i < spec.length; i++) {
             int p = spec[i];
-            if ((p >= 10 && p <= 13) || (p >= 15 && p <= 17)) return true;
+            if ((p >= PAIR_REAR_DEF && p <= 13) || (p >= 15 && p <= PAIR_STEER_HEAT)) return true;
         }
         return false;
     }
@@ -1211,7 +1212,7 @@ public final class DanpungCcProto {
             }
             case 13: {
                 int steerMax = s[DanpungAaClimateClient.STEER_MAX];
-                if (steerMax < 1) return -1;
+                if (steerMax < 1 || steerMax > 2) return -1;
                 int cap = maxValue(pair, ventMask, vent2StepMask);
                 int eff = steerMax < cap ? steerMax : cap;
                 int word = s[DanpungAaClimateClient.STEER_HEAT];
@@ -1363,14 +1364,24 @@ public final class DanpungCcProto {
 
     /** Drive policy plus live hardware capability gating (unequipped steer, single-zone pass/SYNC, rear seats). */
     public static int allowed(int mode, int ventMask, int[] s) {
+        // Before SDP, the live STEER_MAX bounds the range. The session later
+        // also enforces the range it actually announced to the phone.
+        return allowed(mode, ventMask, s, 1 << STEP_STEER2_SHIFT);
+    }
+
+    static int allowed(int mode, int ventMask, int[] s, int stepMask) {
         int mask = allowed(mode, ventMask);
         if (s == null || s.length != DanpungAaClimateClient.REPLY_WORDS
                 || level(PAIR_AUTO, s) < 0) mask &= ~(1 << PAIR_AUTO);
         if (s == null || s.length != DanpungAaClimateClient.REPLY_WORDS
                 || level(PAIR_POWER, s) < 0 || s[DanpungAaClimateClient.OPERABLE] < 0
                 || !permitted(DanpungAaClimateClient.POWER_TOGGLE, s)) mask &= ~(1 << PAIR_POWER);
-        if (s != null && s.length == DanpungAaClimateClient.REPLY_WORDS) {
-            if (s[DanpungAaClimateClient.STEER_MAX] <= 0) mask &= ~(1 << 17);
+        if (s == null || s.length != DanpungAaClimateClient.REPLY_WORDS) {
+            mask &= ~((1 << PAIR_STEER_HEAT) | (1 << PAIR_REAR_DEF));
+        } else {
+            if (level(PAIR_STEER_HEAT, s, ventMask, stepMask) < 0) mask &= ~(1 << PAIR_STEER_HEAT);
+            if (level(PAIR_REAR_DEF, s) < 0 || s[DanpungAaClimateClient.OPERABLE] < 0
+                    || !permitted(DanpungAaClimateClient.REAR_DEFROST_TOGGLE, s)) mask &= ~(1 << PAIR_REAR_DEF);
             if (s[DanpungAaClimateClient.PASSENGER_TEMP_HALF_C] < 0
                     && s[DanpungAaClimateClient.DRIVER_ONLY] != 1) {
                 mask &= ~(1 << 1);

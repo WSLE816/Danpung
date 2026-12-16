@@ -7,36 +7,68 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-// Nonblocking sockets and one deadline for all fragments. Stop also cancels a hung HELLO.
-pub(crate) fn receive(
-    mut fd: &UnixStream,
-    mut buf: &mut [u8],
+// Finish a nonblocking frame without resetting the deadline on a short read.
+// The final read can itself cross the deadline if this worker was descheduled.
+// A partial or late acknowledgement never proves delivery or permits a replay.
+pub(super) fn receive_counted(
+    fd: &UnixStream,
+    buf: &mut [u8],
     ms: u64,
     stop: &AtomicBool,
+    count: &mut usize,
 ) -> io::Result<()> {
     let end = Instant::now() + Duration::from_millis(ms);
-    while !buf.is_empty() {
+    receive_until(fd, buf, end, stop, count, Instant::now)
+}
+
+fn receive_until(
+    mut fd: &UnixStream,
+    buf: &mut [u8],
+    end: Instant,
+    stop: &AtomicBool,
+    count: &mut usize,
+    mut now: impl FnMut() -> Instant,
+) -> io::Result<()> {
+    *count = 0;
+    loop {
         if stop.load(Ordering::Acquire) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        if Instant::now() >= end {
+        if now() >= end {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        match fd.read(buf) {
+        if *count == buf.len() {
+            return Ok(());
+        }
+        match fd.read(&mut buf[*count..]) {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(n) => buf = &mut buf[n..],
+            Ok(n) => *count += n,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                let remaining = end.saturating_duration_since(Instant::now());
-                platform::wait(
-                    &mut [PollFd::new(fd.as_raw_fd(), IN)],
-                    remaining.as_millis().clamp(1, 20) as i32,
-                )?
+                let remaining = end.saturating_duration_since(now());
+                if remaining.is_zero() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                // Round up only the poll interval, never the acceptance deadline.
+                let ms = remaining.as_nanos().div_ceil(1_000_000).min(20) as i32;
+                if let Err(err) = platform::wait(&mut [PollFd::new(fd.as_raw_fd(), IN)], ms) {
+                    if err.kind() != io::ErrorKind::Interrupted {
+                        return Err(err);
+                    }
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         }
     }
-    Ok(())
+}
+
+pub(crate) fn receive(
+    fd: &UnixStream,
+    buf: &mut [u8],
+    ms: u64,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    receive_counted(fd, buf, ms, stop, &mut 0)
 }
 
 pub(crate) fn header(kind: u8, status: u8, bytes: usize, seq: u32, caps: u32) -> [u8; 16] {
@@ -48,4 +80,39 @@ pub(crate) fn header(kind: u8, status: u8, bytes: usize, seq: u32, caps: u32) ->
     h[8..12].copy_from_slice(&seq.to_le_bytes());
     h[12..].copy_from_slice(&caps.to_le_bytes());
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn scripted_binder_deadline_covers_the_final_read() {
+        for ms in [34, 35, 36] {
+            let (reader, mut peer) = UnixStream::pair().unwrap();
+            reader.set_nonblocking(true).unwrap();
+            let frame = [4; 20];
+            peer.write_all(&frame).unwrap();
+            let start = Instant::now();
+            let mut times = [start, start + Duration::from_millis(ms)].into_iter();
+            let mut received = 0;
+            let mut buf = [0; 20];
+            let result = receive_until(
+                &reader,
+                &mut buf,
+                start + Duration::from_millis(35),
+                &AtomicBool::new(false),
+                &mut received,
+                || times.next().unwrap(),
+            );
+            assert_eq!(received, 20);
+            assert_eq!(buf, frame);
+            if ms == 34 {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            }
+        }
+    }
 }

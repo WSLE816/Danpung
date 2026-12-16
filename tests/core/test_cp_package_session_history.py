@@ -13,7 +13,7 @@ import zipfile
 from tests.core.candidate_artifacts import verified_image
 from . import test_cp_bootstrap_guard as b
 from .test_cp_attach_history import verify_frame
-from .cp_packaged_history import profile_labels, profile_dex, expected_delta_count
+from .cp_packaged_history import profile_labels, profile_dex, expected_delta_count, scoped_fast_test
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
@@ -42,11 +42,18 @@ class PackageSessions(unittest.TestCase):
             sys.path.insert(0,str(ROOT/"tools"))
         import package_format as fmt
         with zipfile.ZipFile(io.BytesIO(pack)) as z,tempfile.TemporaryDirectory() as tmp:
-            tmp=Path(tmp);members={n:z.read(n) for n in ("bin/DCore","dp-manager/control.sh","files/settings-default.conf")}
+            tmp=Path(tmp);members={n:z.read(n) for n in ("BUILD","bin/DCore","dp-manager/control.sh","files/settings-default.conf")}
             for k,v in members.items():self.assertEqual(sha(v),receipt["members"][k])
             dex_engine=receipt.get("dex_engine","dex")
             stamped_dipo_outs=set()
-            if dex_engine=="exec":
+            native = fmt.native_receipt(receipt)
+            if native:
+                self.assertEqual(dex_engine, "exec")
+                self.assertFalse(any(n.endswith(".lpd") or n.startswith("files/porter") for n in z.namelist()))
+                for gen in ("V039", "V040"):
+                    path = f"files/dex-native/{gen}/HKMC_DiPO.dnp"
+                    self.assertEqual(sha(z.read(path)), receipt["members"][path])
+            elif dex_engine=="exec":
                 self.assertEqual(variant,"fast")
                 self.assertEqual(receipt.get("fast_delta_count"),expected_delta_count(receipt))
                 self.assertFalse(any(n.startswith(("files/porter/", "files/porter-")) for n in z.namelist()))
@@ -69,7 +76,7 @@ class PackageSessions(unittest.TestCase):
             # Compile the real consumer/provider against the SDK. Their runtime calls
             # will use injected RF/clock/socket transport only in the host process.
             wifi=list((ROOT/"src/kr-usbwifi-existing").rglob("*.java"))
-            wifi+=list((ROOT/"src/dp-usbwifi").rglob("*.java"))+[HERE/"PackageApRuntime.java"]
+            wifi+=list((ROOT/"src/dp-usbwifi").rglob("*.java"))+[ROOT/"tests/wifi/android/ApFixture.java",HERE/"PackageApRuntime.java"]
             subprocess.run(["javac","-encoding","UTF-8","-cp",sdk,"-d",out,*wifi],check=True,timeout=90)
             stubs=dict(b.STUBS)
             del stubs["kr/danpung/cpc/AaDiag.java"]
@@ -89,13 +96,13 @@ class PackageSessions(unittest.TestCase):
             # contain the same tested functional entry points for each admitted model.
             desc=z.read("NEMESIS.data").decode()
             nemesis = fmt.parse_ini_strict(desc)[0]["nemesis"]
-            if receipt.get("test_build"):
+            if scoped_fast_test(receipt):
                 models = ",".join(v.removesuffix("040") + "_kr" for v in receipt["vehicles"])
                 self.assertEqual(nemesis["models"], models)
-            elif dex_engine=="exec":
+            elif variant=="fast":
                 self.assertIn(f"models={fmt.MULTI_VEHICLE_MODELS}\n",desc)
                 self.assertNotIn("*.KOR.*.V039.*",desc)
-            elif variant=="universal":
+            elif variant in ("universal", "native"):
                 self.assertIn(f"models={fmt.UNIVERSAL_MODELS}\n",desc)
                 self.assertIn("*.KOR.*.V039.*",desc)
             from .test_f12_dlogd_ctl_lifecycle import ProcessLifecycle
@@ -109,14 +116,16 @@ class PackageSessions(unittest.TestCase):
                 self.assertTrue(any(fnmatch.fnmatchcase(firmware, pat) for pat in selectors), label)
                 app = "HKMC_DiPO"
                 raw = profile_dex(chain, stages, receipt, label, app)
-                if not receipt.get("test_build"):
+                if not scoped_fast_test(receipt):
                     row = stages["porter-fp"]["verify_"+label]["apps"][app]
                     self.assertIn(row["reply"], ("ok identical", "ok learned"))
                     self.assertEqual((row["conflicts"], row["refs_differ"], row["renames"]), (0, 0, []))
                     check = stages["porter-fp"]["verify_"+label]["dalvik_verify"][app]
                     self.assertTrue(check["pass"])
                     self.assertEqual(check["violations"], 0)
-                if dex_engine=="exec":
+                if native:
+                    self.assertEqual(sha(raw), stages["package"]["dex_comparison"]["profiles"][label][app]["dex_sha256"])
+                elif dex_engine=="exec":
                     self.assertIn(hashlib.md5(raw).hexdigest(),stamped_dipo_outs)
                 image=verified_image(raw)
                 # C-25: the classes exercised below must be inside the DEX this candidate ships for every
@@ -130,7 +139,7 @@ class PackageSessions(unittest.TestCase):
                 for log in ("off","on"):
                     with self.subTest(profile=label, collect=log):
                         root=tmp/(firmware+log);root.mkdir()
-                        self.settings(shell,root,members,firmware,model,log)
+                        self.settings(root,members,firmware,model,log,receipt)
                         subprocess.run(["java","-cp",cp,"kr.danpung.cpc.PackageSession",root,model,log],
                                        cwd=root,check=True,timeout=20)
                         for i in (1,2):
@@ -138,7 +147,7 @@ class PackageSessions(unittest.TestCase):
                             self.assertEqual((episode/"frame.bin").read_bytes()[8],i)
                             verify_frame(self,episode)
 
-    def settings(self,shell,root,members,firmware,model,log):
+    def settings(self,root,members,firmware,model,log,receipt):
         from .test_f12_dlogd_ctl_lifecycle import ProcessLifecycle
         owner = ProcessLifecycle()
         owner.setUp()
@@ -148,7 +157,39 @@ class PackageSessions(unittest.TestCase):
             for key, value in (("ro.build.product", firmware), ("ro.mobis.onebindir", model + "_kr"),
                                ("ro.mobis.targetdir", "/system/onebin/" + model + "_kr")):
                 (h.props / key).write_text(value)
-            owner.command("shell", "set", "cp_climate_theme", "on")
+            # 설정을 수동으로 바꾸기 전에 ZIP의 BUILD와 실제 DCore 설치 훅으로 S0/S2를 확인한다.
+            (h.app/"BUILD").write_bytes(members["BUILD"])
+            (h.nemesis/"danpung-native").mkdir()
+            (h.root/"proc/sys/kernel/random/uuid").write_text("abcdef12-3456-4789-abcd-0123456789ab\n")
+            post = subprocess.run([*h.command,"hook","post"], env=h.env, text=True,
+                                  capture_output=True, timeout=40)
+            self.assertEqual(post.returncode, 0, (post.stdout, post.stderr))
+            settings = dict(line.split("=", 1) for line in (h.conf/"settings.conf").read_text().splitlines()
+                            if "=" in line and not line.startswith("#"))
+            trial = receipt.get("test_build") is True
+            # 정식 Native의 첫 설치도 S2다. 개발 모드는 시험판에서만 켜진다.
+            native_release = (receipt.get("package_variant") == "native"
+                              and receipt.get("build_tier") == "official-release")
+            first_s2 = trial or native_release
+            self.assertEqual(settings["log"], "off")
+            self.assertEqual(settings["cp_stability"], "on")
+            self.assertEqual((h.conf/"dev.mode").is_file(), trial)
+            for key, flag, prop in (
+                    ("cp_climate", "cpclimate.on", "persist.danpung.cp.climate"),
+                    ("cp_theme", "cptheme.on", "persist.danpung.cp.theme")):
+                self.assertEqual(settings[key], "on" if first_s2 else "off")
+                self.assertEqual((h.conf/flag).is_file(), first_s2, flag)
+                self.assertEqual((h.props/prop).read_text(), "1" if first_s2 else "0", prop)
+            if trial:
+                label = receipt["label"]
+                self.assertEqual((h.conf/"dev.mode").read_text(), f"v=1 build={label}\n")
+                self.assertEqual((h.conf/"dev.origin").read_text(), f"v1 {label} fast-test\n")
+                for key, value in (("cp_dock", "left"), ("cp_appearance", "auto"), ("cp_fps", "60")):
+                    self.assertEqual(settings[key], value)
+            elif native_release:
+                self.assertEqual(settings["cp_dock"], "auto")
+            else:
+                owner.command("shell", "set", "cp_climate_theme", "on")
             owner.command("shell", "set", "log", log)
             state = owner.command("native", "ui-state").stdout.splitlines()
             self.assertIn("compat_tier=verified", state)

@@ -58,6 +58,7 @@ class NativeContract(unittest.TestCase):
                 self.assertEqual(settings["defaults"].get(key), value, key)
         carplay = doc["carplay"]
         self.assertEqual(carplay["models"]["ax1_kr"], ["S0", "S1", "S2"])
+        self.assertEqual(carplay["models"]["cvev_kr"], ["S0", "S1", "S2"])
         for key, value in {"wired": "S0", "wireless_climate_off": "S0",
                            "wireless_climate_on_theme_off": "S1",
                            "wireless_climate_on_theme_on": "S2"}.items():
@@ -572,14 +573,14 @@ class DCoreBuildLabel(unittest.TestCase):
             spec.loader.exec_module(d_build)
         finally:
             sys.path.remove(str(ROOT / "toolchain/chain"))
-        self.assertEqual(d_build.PRODUCT_NAMES, ("libDLanes.so", "libDCarPlay.so", "libDAA.so", "bin/DCore"))
-        self.assertEqual(d_build.DEFAULT_WAVE, "098r11")
-        self.assertEqual(d_build.BUILD_VERSION, "0.9.8-r11")
-        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_098r11")
-        # 정식 검증 명령의 릴리스 식별자(--wave danpung-0.9.8-r11)는 같은 DCore 배지로 접힌다.
-        self.assertEqual(d_build.wave_label("danpung-0.9.8-r11"), "098r11")
-        self.assertEqual(d_build.dcore_metadata("danpung-0.9.8-r11"), d_build.dcore_metadata())
-        self.assertEqual(d_build.wave_label("098r11"), "098r11")
+        self.assertEqual(d_build.PRODUCT_NAMES, ("libDLanes.so", "libDCarPlay.so", "libDAA.so", "libDWireless.so", "bin/DCore"))
+        self.assertEqual(d_build.DEFAULT_WAVE, "099r5")
+        self.assertEqual(d_build.BUILD_VERSION, "0.9.9-r5")
+        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_099r5")
+        # 정식 검증 명령의 릴리스 식별자(--wave danpung-0.9.9-r5)는 같은 DCore 배지로 접힌다.
+        self.assertEqual(d_build.wave_label("danpung-0.9.9-r5"), "099r5")
+        self.assertEqual(d_build.dcore_metadata("danpung-0.9.9-r5"), d_build.dcore_metadata())
+        self.assertEqual(d_build.wave_label("099r5"), "099r5")
         with self.assertRaises(ValueError):
             d_build.dcore_metadata("danpung-0.9.7")
         self.assertEqual(d_build.dcore_metadata("w1a"), "-Cmetadata=danpung_dcore_w1a")

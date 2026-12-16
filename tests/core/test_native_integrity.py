@@ -12,6 +12,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 STOCK = "a" * 32
 PIN = hashlib.md5(b"danpung output").hexdigest()
+LIBRARIES = ("libDLanes.so", "libDCarPlay.so", "libDAA.so", "libDWireless.so")
 
 
 class PackageBinaryIntegrityTest(unittest.TestCase):
@@ -24,7 +25,7 @@ class PackageBinaryIntegrityTest(unittest.TestCase):
         core = b"\x7fELF-core"
         members = {"bin/DCore": core}
         product_keys = {"bin/DCore": "d-native/bin/DCore"}
-        for name in ("libDLanes.so", "libDCarPlay.so", "libDAA.so"):
+        for name in LIBRARIES:
             data = b"\x7fELF-" + name.encode()
             member = fmt.d_lib_member(fmt.LABEL, name, data)
             members[member] = data
@@ -87,9 +88,8 @@ class NativeIntegrityTest(unittest.TestCase):
             status_lines = [f"{target} mounted"]
             if full:
                 with targets.open("a") as goals, table_file.open("a") as ledger, active.open("a") as package_status:
-                    libraries = ("libDLanes.so", "libDCarPlay.so", "libDAA.so")
-                    for index in range(19):
-                        goal = "/system/" + ("lib/" + libraries[index - 16] if index >= 16 else f"etc/component-{index}")
+                    for index in range(16 + len(LIBRARIES)):
+                        goal = "/system/" + ("lib/" + LIBRARIES[index - 16] if index >= 16 else f"etc/component-{index}")
                         write(goal, b"danpung output")
                         built = output + goal
                         write(built, b"danpung output")
@@ -113,9 +113,9 @@ class NativeIntegrityTest(unittest.TestCase):
             line = next(s.removeprefix("integrity=") for s in proc.stdout.splitlines() if s.startswith("integrity="))
             fields = dict(pair.split("=",1) for pair in line.split())
             self.assertEqual((fields["status"],fields["out"],fields["shared"],fields["chain_only"]),
-                             (expect,f"{out + (19 if full else 0)}/{20 if full else 1}",str(shared),str(chain)),fields)
+                             (expect,f"{out + (20 if full else 0)}/{21 if full else 1}",str(shared),str(chain)),fields)
             if full:
-                self.assertEqual((fields["live"], fields["mounted"], fields["farmed"]), ("20/20", "13/13", "7/7"))
+                self.assertEqual((fields["live"], fields["mounted"], fields["farmed"]), ("21/21", "13/13", "8/8"))
 
     def test_original_single_package(self):
         self.verify(expect="ok",out=1)

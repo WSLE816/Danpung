@@ -564,7 +564,7 @@ mod tests {
         // Full 29-bit mask MUST NOT early-return before stamping dynamic versions!
         assert_eq!(filter_vspi_bytes(&src, 0x1fff_ffff, &mut out), Ok(src.len()));
         let doc = decode_validate(&out, DEFAULT_BUDGET_BYTES).unwrap();
-        assert_eq!(read_accessory_version(&doc, 512), Some("1.63250"));
+        assert_eq!(read_accessory_version(&doc, 512), Some("2.63250"));
         assert_eq!(read_accessory_version(&doc, 1024), Some("1.21592"));
         assert_eq!(read_accessory_version(&doc, 768), Some("1.0"));
 
@@ -631,7 +631,7 @@ mod tests {
 
             let full_doc = decode_validate(&bytes, MAX_DECODED_BYTES).unwrap();
             if has_7byte_slots {
-                assert_eq!(read_accessory_version(&full_doc, 512), Some("1.63250"));
+                assert_eq!(read_accessory_version(&full_doc, 512), Some("2.63250"));
                 assert_eq!(read_accessory_version(&full_doc, 1024), Some("1.21592"));
             }
 

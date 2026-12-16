@@ -139,6 +139,7 @@ public final class DClimateBinderMain {
         reader.start();
         try {
             long refreshAt = SystemClock.elapsedRealtime() + 1000;
+            boolean heatingDue = false;
             byte[][][] sent = new byte[slots.length][][];
             while (true) {
                 events(output, sent);
@@ -156,7 +157,14 @@ public final class DClimateBinderMain {
                 if (now >= refreshAt) {
                     // DCore resets its caches and reads a fresh HELLO from the replacement child.
                     if (refreshListeners() || oem.serviceCaps() != caps) return;
+                    heatingDue = true;
                     refreshAt = now + 1000;
+                }
+                // DCore can issue reads on the same one-second cadence. Keep the
+                // refresh pending until the next idle poll even when they coincide.
+                if (heatingDue && packet == null && incoming.isEmpty()) {
+                    heatingDue = false;
+                    for (DClimateListeners.Slot slot : slots) slot.refreshHeating(now - started);
                 }
             }
         } finally {

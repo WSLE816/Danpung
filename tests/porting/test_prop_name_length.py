@@ -3395,7 +3395,7 @@ def _resolve_java_expr(expr, owner, pos, source, constants, frames, type_fields=
             method = re.search(r"static String processSource\(\) \{(.*?)\n    }", source, re.S)
             returns = re.findall(r'\breturn ([^;]*);', method[1]) if method else []
             variants = [v[1:-1] for v in returns if re.fullmatch('"[^"]*"', v)]
-            if not variants or set(returns) - {'"' + v + '"' for v in variants} != {"null", "test"}:
+            if not variants or set(returns) - {'"' + v + '"' for v in variants} != {"null"}:
                 raise ValueError("processSource 쓰기 접미사를 결정할 수 없음")
             parts.append(variants)
         elif "." not in token:
@@ -5137,6 +5137,8 @@ def _dcore_prop_spans(source, frames):
     """DCore의 속성 서비스 쓰기와 같은 검사를 거치는 toolbox 폴백 두 리터럴을 확인한다."""
     functions = {}
     for _, lo, hi, header in frames:
+        if header.startswith("pub(crate) fn write("):
+            header = header.removeprefix("pub(crate) ")
         match = re.fullmatch(r"fn (check|tool|write)\((.*?)\)\s*->\s*(.*)", header, re.S)
         if match and _rust_direct_frame_id(lo, frames) == -1:
             if match[1] in functions:
@@ -5179,6 +5181,7 @@ def _dcore_prop_spans(source, frames):
     prefix = source[start:start + fallback.start()]
     prefix = re.sub(
         r'\b(?:check\(name\)\?;|dir\.join\(name\)|disk_file\(name\)|'
+        r'if\s+name\s*==\s*d_common::hub::KEY\s*(?=\{)|'
         r'name\.(?:len\(\)|as_bytes\(\)|starts_with\("persist\."\)))', "", prefix)
     if re.search(r"\b(?:name|check|tool|fn|use|unsafe|include|macro_rules)\b", prefix):
         return set()
@@ -5934,6 +5937,7 @@ class PropNameLength(unittest.TestCase):
         self.assertEqual(scan([(DCORE_PROP, source)], {}), [])
         for old, new in (
             ("name.len() > 31", "name.len() > 32"),
+            ("if name == d_common::hub::KEY", "let name = value;\n        if name == d_common::hub::KEY"),
             ("check(name)?;\n    if value.len()", "let _ = check(name);\n    if value.len()"),
             ("if tool(\"setprop\")", "let name = value;\n            if tool(\"setprop\")"),
             (".args([name, value])", ".args([value, name])"),
@@ -5944,6 +5948,16 @@ class PropNameLength(unittest.TestCase):
             with self.subTest(mutation=new):
                 self.assertIn(old, source)
                 self.assertTrue(scan([(DCORE_PROP, source.replace(old, new))], {}))
+
+    def test_process_source_allows_only_literal_suffixes_and_null(self):
+        path = Path("src/kr-lanes/DanpungStandard.java")
+        source = (ROOT / path).read_text("utf-8")
+        self.assertEqual(scan([(path, source)], {}), [])
+        for expr in ("test", "other()", '"' + "x" * 32 + '"'):
+            with self.subTest(expr=expr):
+                changed = source.replace('return "aa";', f"return {expr};")
+                self.assertNotEqual(changed, source)
+                self.assertTrue(scan([(path, changed)], {}))
 
     def test_all_repository_writes(self):
         settings = tomllib.loads((ROOT / "src/d-native/schema/danpung_contract.toml").read_text("utf-8"))["settings"]

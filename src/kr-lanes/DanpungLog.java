@@ -210,22 +210,23 @@ public final class DanpungLog implements Runnable {
         }
     }
 
-    private void barrier(File pointer) {
+    /** True only while an outstanding request needs a short retry. */
+    private boolean barrier(File pointer) {
         try {
-            if (!pointer.isFile()) return;
+            if (!pointer.isFile()) return false;
             String request = read(pointer).trim();
-            if (request.equals(accepted)) return;
+            if (request.equals(accepted)) return false;
             long next = epoch(request);
-            if (next <= 0) return;
+            if (next <= 0) return false;
             synchronized (WRITER) {
-                if (next < fileGeneration) return;
+                if (next < fileGeneration) return false;
                 long logs;
                 synchronized (LOGCAT) {
                     advance(next);
                     logs = logSequence;
                 }
                 fileGenerationReady = true;
-                if (writeFault) return;
+                if (writeFault) return true;
                 // No open append FD can overlap this section. Publish the ACK
                 // only after the switch and the previous write's close.
                 File temp = new File(ack.getPath() + ".tmp");
@@ -235,10 +236,86 @@ public final class DanpungLog implements Runnable {
                 } finally {
                     out.close();
                 }
-                if (temp.renameTo(ack)) accepted = request;
+                if (!temp.renameTo(ack)) return true;
+                accepted = request;
+                return false;
             }
         } catch (Throwable ignored) {
-            // Retry on the next poll. The old generation remains collectable.
+            // The old generation remains collectable.
+            return true;
+        }
+    }
+
+    // Android delivers the wakeup. The existing worker alone reads the marker,
+    // crosses the file/logcat locks and writes the receipt. A callback between
+    // the check and wait is remembered, and duplicate events cost one check.
+    private static final class FenceWatch extends android.os.FileObserver {
+        private boolean pending;
+
+        FenceWatch(File dir) {
+            super(dir.getPath(), MOVED_TO | CLOSE_WRITE);
+        }
+
+        @Override public synchronized void onEvent(int event, String name) {
+            if ((event & (MOVED_TO | CLOSE_WRITE)) == 0 || !"log-fence".equals(name)) return;
+            pending = true;
+            notifyAll();
+        }
+
+        synchronized boolean await(long delay) throws InterruptedException {
+            if (!pending) wait(delay);
+            boolean event = pending;
+            pending = false;
+            return event;
+        }
+    }
+
+    private static boolean parked() {
+        try {
+            int gate = SystemProperties.getInt(KEY, -1);
+            // A logd stop or resume can fit inside the normal two-second cache.
+            // Never open the gate here. The next writer must read its own value.
+            if ((gate == 0 && cached) || (gate == 1 && valid && !cached)) {
+                synchronized (STATE) {
+                    valid = false;
+                    if (gate == 0) cached = false;
+                }
+            }
+            return gate == 0 && SystemProperties.getInt("sys.danpung.accstop", -1) == 1;
+        } catch (Throwable unavailable) {
+            return false;
+        }
+    }
+
+    void monitor(File epochFile, File fence) {
+        FenceWatch observer = null;
+        try {
+            observer = new FenceWatch(fence.getParentFile());
+            observer.startWatching();
+        } catch (Throwable unavailable) {
+            observer = null;
+        }
+        try {
+            barrier(epochFile);
+            int quietTicks = 0;
+            while (true) {
+                // The app ACK deadline is 180ms. Even a silently dropped event
+                // cannot defer a live check or the resume check by more than
+                // one 80ms wait. During confirmed standby the native recorder
+                // has no writers. Keep only an occasional file check there.
+                boolean retry = quietTicks == 0 && barrier(fence);
+                long delay = observer == null ? (cached ? 25L : 50L) : 80L;
+                if (retry) delay = 25L;
+                boolean signaled = false;
+                if (observer == null) Thread.sleep(delay);
+                else signaled = observer.await(delay);
+                if (signaled || retry || !parked()) quietTicks = 0;
+                else quietTicks = (quietTicks + 1) % 12;
+            }
+        } catch (InterruptedException stopped) {
+            // Process shutdown.
+        } finally {
+            if (observer != null) try { observer.stopWatching(); } catch (Throwable ignored) { }
         }
     }
 
@@ -248,15 +325,7 @@ public final class DanpungLog implements Runnable {
         } catch (Throwable ignored) {
             return;
         }
-        barrier(EPOCH);
-        while (true) {
-            barrier(FENCE);
-            try {
-                Thread.sleep(cached ? 25L : 50L);
-            } catch (InterruptedException stopped) {
-                return;
-            }
-        }
+        monitor(EPOCH, FENCE);
     }
 
     /** Test hook: forget the cached value. */

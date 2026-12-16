@@ -1311,10 +1311,11 @@ def verify_dex(
 # 개별 검사에 JNI 산출물을 지정하지 않으면 빈 명세도 최종 DEX와 대조한다.
 REGISTER_NATIVES_BY_APP: dict[str, dict] = {}
 JNI_DSOS_BY_APP = {
-    "HKMC_GPM": ("libDLanes.so", "libDAA.so"),
-    "HKMC_DiPO": ("libDLanes.so", "libDCarPlay.so"),
+    "PhoneProjection": ("libDWireless.so",),
+    "HKMC_GPM": ("libDLanes.so", "libDAA.so", "libDWireless.so"),
+    "HKMC_DiPO": ("libDLanes.so", "libDCarPlay.so", "libDWireless.so"),
     "HKMC_Navi_ExSL": ("libDLanes.so",),
-    "Iap2ServerApp": ("libDCarPlay.so",),
+    "Iap2ServerApp": ("libDCarPlay.so", "libDWireless.so"),
 }
 _PRIMARY_TBT_ROW = ("Lkr/danpung/dnative/DCarPlayBridge;", "nativePrimaryTbt", "(IIIIIIIII)I")
 _W3_CARPLAY_ROWS = {
@@ -1329,6 +1330,8 @@ def jni_specs_by_app(elfs: dict) -> dict[str, dict]:
     """해당 빌드가 배포한 ELF만 각 소유 앱의 RegisterNatives 입력으로 사용한다."""
     specs = {app: {name: elfs[name] for name in names if name in elfs}
              for app, names in JNI_DSOS_BY_APP.items()}
+    if "libDWireless.so" not in elfs:
+        del specs["PhoneProjection"]
     # 같은 제품 버전의 이전 시험본도 실제 JNI 표를 기준으로 재검증한다.
     # W2는 DLanes만, W3는 DiPO 전용 CP 표, 이후 네이티브 TBT 전까지는 iAP2에도 DLanes가 있었다.
     cp = _jni_table("libDCarPlay.so", elfs["libDCarPlay.so"]) if "libDCarPlay.so" in elfs else None

@@ -15,7 +15,10 @@ use d_common::contract_generated::d_modules::TOGGLEABLE;
 pub(crate) use jobs::{identity, live, owned};
 pub(crate) use platform::{boot, dev_on, tier, up_raw};
 use platform::{model, number, uptime};
-pub(crate) use settings::{aa_version, install_fast_test_settings, install_settings, with_install_lock};
+pub(crate) use settings::{
+    aa_version, install_fast_test_settings, install_native_release_settings, install_settings,
+    with_install_lock,
+};
 pub(crate) use state::segment_has_raw;
 pub(crate) fn install_vehicle(product: &str) -> (String, &'static str) {
     let model = model();
@@ -75,7 +78,7 @@ fn regular(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|v| v.is_file())
 }
 // 앱이 기록 중에 이름을 바꾸더라도 검사한 일반 파일에서 한도만큼만 읽는다.
-fn read_app_record(p: &Path, max: usize) -> Option<String> {
+pub(crate) fn read_app_record(p: &Path, max: usize) -> Option<String> {
     use std::{io::Read, os::unix::fs::MetadataExt};
     if !regular(p) {
         return None;

@@ -7,7 +7,7 @@ from pathlib import Path
 
 NATIVE = Path(__file__).resolve().parents[2] / "src/d-native"
 SCHEMA = NATIVE / "schema/danpung_contract.toml"
-BUILD_VERSION = "0.9.8-r11"
+BUILD_VERSION = "0.9.9-r5"
 HEADER = NATIVE / "include/d_micro_abi_v2.h"
 RUST = NATIVE / "crates/d-kitkat-rt/src/abi_generated.rs"
 CONTRACT_RUST = NATIVE / "crates/d-common/src/contract_generated.rs"
@@ -19,7 +19,7 @@ TYPES = {
     "i32": ("__INT32_TYPE__", "i32"), "ptr32": ("const void *", "u32"),
 }
 MAGIC_NAMES = {"DTrampolineFooter": "D_TRAMPOLINE_FOOTER_MAGIC", "DAnchorV2": "D_ANCHOR_V2_MAGIC"}
-MODELS = ("neev_kr", "ax1_kr", "nx4_kr", "ceev_kr")
+MODELS = ("neev_kr", "ax1_kr", "nx4_kr", "ceev_kr", "cvev_kr")
 MODES = ("S0", "S1", "S2")
 D_MODULES = ("D", "DCore", "DCorectl", "DHealth", "DLogd", "DClimate", "DCarPlay", "DLanes", "DAA")
 D_MODULE_CONSTS = {

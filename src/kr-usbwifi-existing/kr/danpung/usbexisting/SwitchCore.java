@@ -3,11 +3,8 @@ package kr.danpung.usbexisting;
 /** Own bounded state only. Identity strings are transient matching inputs, never diagnostics. */
 final class SwitchCore {
      
-    static final long WAIT_END_MS = 10000L;
-     
-    static final long RETRY_WINDOW_MS = 10000L;
+    // Public replay constants. Executable delays and budgets come from d-wireless.
     static final long RETRY_DELAY_MS = 500L;
-    static final int MAX_ATTEMPTS = 20;
     static final int MAX_GENERATION = 99999999;
      
     static final long OTHER_END_MS = 8000L;
@@ -16,12 +13,6 @@ final class SwitchCore {
      
     static final long SPP_WAIT_MS = 130000L;
      
-    static final long AA_AFTER_CP_END_MS = 1000L;
-    static final long CP_AFTER_AA_END_MS = 20L;
-     
-    static final long END_SLACK_MS = 50L;
-     
-    static final long SPP_RETRY_DELAY_MS = 3500L;
     /** 0.9.7-r5: how long a pairing the user just completed (BOND_BONDING -> BOND_BONDED) may take over live AA. */
     static final long FRESH_BOND_MS = 90000L;
 
@@ -35,15 +26,12 @@ final class SwitchCore {
      */
     static int freshTakeover(Peer cp, int status, String freshAddress, long freshAt, long now, boolean switching,
                              Peer aa, int aaWhy, int aaMask, int aaGpm) {
-        if (cp == null || cp.type != 1 || cp.transfer != 1 || status != 3) return 1;
-        long age = now - freshAt;
-        if (freshAddress == null || freshAt < 0 || age < 0 || age > FRESH_BOND_MS
-                || cp.address.length() == 0 || !cp.address.equalsIgnoreCase(Peer.clean(freshAddress))) return 2;
-        if (switching) return 3;
-        if (aa == null || aa.type != 2 || aa.transfer != 1 || aaWhy != 0 || aaMask < 0 || (aaMask & 2) == 0
-                || aaGpm != 6) return 4;
-        if (aa.identity(cp.address, "")) return 5;
-        return 0;
+        boolean wireless = cp != null && cp.type == 1 && cp.transfer == 1 && status == 3;
+        boolean paired = cp != null && freshAddress != null && freshAt >= 0 && cp.address.length() != 0
+                && cp.address.equalsIgnoreCase(Peer.clean(freshAddress));
+        int facts = (switching ? 1 : 0) | (aa != null && aa.type == 2 && aa.transfer == 1 && aaWhy == 0 ? 2 : 0)
+                | (aa != null && cp != null && aa.identity(cp.address, "") ? 4 : 0);
+        return WirelessPolicy.decide(3, wireless ? 1 : 0, paired ? 1 : 0, facts, aaMask, now - freshAt, aaGpm);
     }
 
     /**
@@ -52,9 +40,7 @@ final class SwitchCore {
      * ended by a status re-report. Only a transient holders/AA read failure (live why 3 or 11) keeps it.
      */
     static boolean freshArmSpent(int why, int aaWhy) {
-        if (why == 0 || why == 3 || why == 5) return true;
-        if (why != 4) return false;
-        return aaWhy != 3 && aaWhy != 11;
+        return WirelessPolicy.decide(43, why, aaWhy, 0, 0, 0, 0) == 1;
     }
 
     /** R2 P1-1B: how long a wireless CarPlay status 3 waits for its own BONDING -> BONDED broadcast to arrive. */
@@ -79,14 +65,9 @@ final class SwitchCore {
      */
     static boolean freshLateBond(Peer parked, long parkedAt, String bondAddress, long bondAt) {
         if (parked == null || parkedAt < 0 || bondAddress == null || parked.address.length() == 0) return false;
-        long gap = bondAt - parkedAt;
-        return gap <= FRESH_ORDER_MS && gap >= -FRESH_ORDER_MS
-                && parked.address.equalsIgnoreCase(Peer.clean(bondAddress));
+        return WirelessPolicy.decide(42, parked.address.equalsIgnoreCase(Peer.clean(bondAddress)) ? 1 : 0,
+                1, 0, 0, bondAt - parkedAt, 0) == 1;
     }
-    static final long SPP_DEFER_MS = 1000L;
-    static final long SPP_RETRY_WINDOW_MS = 12000L;
-    static final int MAX_SPP_RETRIES = 2;
-    static final int MAX_SPP_DEFERRALS = 4;
 
     static final class Peer {
         final String address, serial;
@@ -159,8 +140,59 @@ final class SwitchCore {
     boolean sppWait;
     long sppWaitAt;
 
-    void advance() {
-        generation = generation < 1 || generation >= MAX_GENERATION ? 1 : generation + 1;
+    // These three identities stay inside PP and survive cancellation of the numeric ticket.
+    private Peer latest, prior, earlier;
+    private long lastTapAt;
+    void remember(Peer peer, Peer slot, long now) {
+        if (!peer.wirelessPhone()) return;
+        if (latest == null) earlier = slot != null && slot.wirelessPhone() ? slot : null;
+        else if (prior != null) earlier = prior;
+        prior = latest; latest = peer; lastTapAt = now;
+    }
+    void forget() { latest = prior = earlier = null; lastTapAt = 0; }
+    void forget(String address, String serial) {
+        if (latest != null && latest.identity(address, serial)) latest = null;
+        if (prior != null && prior.identity(address, serial)) prior = null;
+        if (earlier != null && earlier.identity(address, serial)) earlier = null;
+    }
+    boolean requireEvidence(Peer peer, boolean spp, long now) {
+        boolean recent = peer.same(latest) || peer.same(prior) || peer.same(earlier);
+        return WirelessPolicy.decide(54, recent?1:0, prior!=null?1:0, spp?1:0,
+                target!=null?1:0, now-lastTapAt, 0) != 0;
+    }
+
+    static int nextEpoch(int value) {
+        return Math.max(0, WirelessPolicy.decide(48, value, 0, 0, 0, 0, 0));
+    }
+    void advance() { generation = nextEpoch(generation); }
+    static int delay(int kind, int protocol, long age) {
+        return WirelessPolicy.decide(51, kind, protocol, 0, 0, age, 0);
+    }
+    static int handover(int protocol) { return delay(1, protocol, 0); }
+
+    // The reducer owns the numeric reservation. Java retains only matching message references.
+    static final int CONFIRM=1, QUEUE=2, TAKE=3, ORIGINAL=4, CONSUME=5, SPP=6,
+            ENDED=7, REACTIVATE=8, HOLD=9, ASK=10, ROLLBACK=11, FIRST=12;
+    boolean change(int event, boolean matched) {
+        int state = attempts | (queued?32:0) | (originalPending?64:0) | (confirmed?128:0)
+                | (hadSchedule?256:0) | (sppWait?512:0) | (otherEnded?1024:0) | (rearmed?2048:0)
+                | (held?4096:0) | (otherAsked?8192:0) | (endFirst?16384:0);
+        int next = WirelessPolicy.decide(49, event, state, matched?1:0, 0, 0, 0);
+        if (next < 0) return false;
+        attempts = next & 31;
+        queued = (next & 32) != 0;
+        originalPending = (next & 64) != 0;
+        confirmed = (next & 128) != 0;
+        hadSchedule = (next & 256) != 0;
+        sppWait = (next & 512) != 0;
+        otherEnded = (next & 1024) != 0;
+        rearmed = (next & 2048) != 0;
+        held = (next & 4096) != 0;
+        otherAsked = (next & 8192) != 0;
+        endFirst = (next & 16384) != 0;
+        if (!queued) queuedObject = null;
+        if (!originalPending) originalObject = null;
+        return true;
     }
     void cancel() {
         advance();
@@ -176,10 +208,8 @@ final class SwitchCore {
     }
     boolean select(Peer wanted, Peer current, int currentStatus, long now) {
         if (target != null) cancel();
-        if (generation == 0) generation = 1;
-        if (wanted == null || current == null || !wanted.wirelessPhone() || !current.wirelessPhone()
-                || wanted.user != current.user || wanted.same(current)
-                || currentStatus != 2 && currentStatus != 3 || now < 0) return false;
+        if (generation == 0) advance();
+        if (reason(wanted, current, currentStatus, now) != 0) return false;
         target = wanted; previous = current; selectedAt = now; return true;
     }
     /** Live holders from the OEM's own checks: 1 CarPlay, 2 Android Auto. True when the one the tap did not name also holds a session. */
@@ -190,44 +220,44 @@ final class SwitchCore {
      * so the phone stays wanted after the OEM ends it. The end of the other holder follows from the busy path, once. */
     boolean selectDual(Peer wanted, Peer current, int currentStatus, Peer holder, int epoch, long now) {
         if (target != null) cancel();
-        if (generation == 0) generation = 1;
-        if (wanted == null || current == null || !wanted.wirelessPhone() || !current.wirelessPhone()
-                || wanted.user != current.user || !wanted.same(current)
-                || currentStatus != 2 && currentStatus != 3 || now < 0
-                || holder == null || !holder.wirelessPhone() || holder.type == wanted.type || holder.user != wanted.user) return false;
+        if (generation == 0) advance();
+        if (!accept(1, wanted, current, holder, currentStatus, now)) return false;
         target = wanted; previous = current; selectedAt = now; dual = true; other = holder; otherEpoch = epoch; return true;
     }
      
     boolean selectEmpty(Peer wanted, Peer current, Peer holder, int epoch, long now) {
         if (target != null) cancel();
-        if (generation == 0) generation = 1;
-        if (wanted == null || current == null || !wanted.wirelessPhone() || current.type != 0 || now < 0
-                || holder == null || !holder.wirelessPhone() || holder.type == wanted.type || holder.user != wanted.user) return false;
+        if (generation == 0) advance();
+        if (!accept(2, wanted, current, holder, 0, now)) return false;
         target = wanted; previous = current; selectedAt = now; dual = true; other = holder; otherEpoch = epoch;
-        hadSchedule = true; confirmed = true; deadline = now + RETRY_WINDOW_MS; return true;
+        deadline = now + delay(2, 0, 0); return change(CONFIRM, true);
     }
      
     boolean selectWiredCp(Peer wanted, Peer current, Peer holder, long now) {
         if (target != null) cancel();
-        if (generation == 0) generation = 1;
-        if (wanted == null || current == null || !wanted.wirelessPhone() || now < 0
-                || holder == null || holder.type != 1 || holder.transfer != 0 || holder.user != wanted.user) return false;
+        if (generation == 0) advance();
+        if (!accept(3, wanted, current, holder, 0, now)) return false;
         target = wanted; previous = current; selectedAt = now; dual = true; other = holder; otherEpoch = 0;
-        endFirst = true; wiredCp = true; hadSchedule = true; confirmed = true; deadline = now + RETRY_WINDOW_MS;
-        return true;
+        wiredCp = true; deadline = now + delay(2, 0, 0);
+        return change(FIRST, true);
     }
      
-    void otherEnd(long now) {
-        otherEnded = true; otherEndedAt = now;
-        if (!rearmed && hadSchedule) { rearmed = true; if (now + RETRY_WINDOW_MS > deadline) deadline = now + RETRY_WINDOW_MS; }
+    boolean otherEnd(long now) {
+        boolean already = rearmed;
+        if (!change(ENDED, true)) return false;
+        otherEndedAt = now;
+        if (!already && rearmed) deadline = Math.max(deadline, now + delay(2, 0, 0));
+        return true;
     }
     /** Revive waiting for the same CarPlay holder to actually end when it reactivates before AA handover (#45). */
     void reactivateOther() {
-        otherEnded = false; otherEndedAt = 0; held = false; handoverDeadline = 0; attempts = 0;
+        if (change(REACTIVATE, true)) { otherEndedAt = 0; handoverDeadline = 0; }
     }
     /** Grant bounded execution time specifically for the single +1s handover after confirmed other end (#60). */
     void grantHandover(long now, long delayMs) {
-        long end = now + delayMs + 1000L;
+        int duration = delay(5, 0, delayMs);
+        if (duration < 0) return;
+        long end = now + duration;
         if (end > handoverDeadline) handoverDeadline = end;
         if (end > deadline) deadline = end;
     }
@@ -235,13 +265,23 @@ final class SwitchCore {
     static int reason(Peer wanted, Peer current, int currentStatus, long now) {
         if (wanted == null) return 1;
         if (current == null) return 2;
-        int fault = wanted.fault(4);
-        if (fault == 0) fault = current.fault(8);
-        if (fault != 0) return fault;
-        if (wanted.user != current.user) return 12;
-        if (wanted.same(current)) return 13;
-        if (currentStatus != 2 && currentStatus != 3) return 14;
-        return now < 0 ? 15 : 0;
+        int relation = wanted.user != current.user ? 0 : wanted.same(current) ? 1 : 2;
+        return WirelessPolicy.decide(1, wanted.fault(4), current.fault(8), relation, currentStatus, now, 0);
+    }
+
+    private static boolean accept(int path, Peer wanted, Peer slot, Peer held, int status, long now) {
+        if (wanted == null || slot == null || held == null) return false;
+        int flags = (wanted.wirelessPhone()?1:0) | (held.user==wanted.user?2:0)
+                | (held.wirelessPhone()?4:0) | (held.type!=wanted.type?8:0)
+                | (slot.wirelessPhone()?16:0) | (wanted.same(slot)?32:0)
+                | (held.type==1 && held.transfer==0?64:0);
+        return WirelessPolicy.decide(46, path, flags, slot.type, status, now, 0) == 1;
+    }
+
+    int transition(Peer peer, int status, boolean sameOther) {
+        int state = (dual?1:0) | (endFirst?2:0) | (otherAsked?4:0) | (otherEnded?8:0) | (hadSchedule?16:0);
+        int relation = (target.same(peer)?1:0) | (previous.same(peer)?2:0) | (sameOther?4:0);
+        return WirelessPolicy.decide(5, status, state, relation, 0, 0, 0);
     }
     boolean alive(long now) { return alive(target != null, selectedAt, hadSchedule, deadline, sppWait, sppWaitAt, handoverDeadline, now); }
     /** Shared with the helper's captured ticket so both read the same bounds. */
@@ -249,32 +289,33 @@ final class SwitchCore {
         return alive(present, selectedAt, hadSchedule, deadline, sppWait, sppWaitAt, 0L, now);
     }
     static boolean alive(boolean present, long selectedAt, boolean hadSchedule, long deadline, boolean sppWait, long sppWaitAt, long handoverDeadline, long now) {
-        if (!present || now < selectedAt) return false;
-        if (sppWait) return now >= sppWaitAt && now - sppWaitAt <= SPP_WAIT_MS;
-        if (handoverDeadline > 0L && now <= handoverDeadline) return true;
-        if (now - selectedAt > TICKET_MAX_MS) return false;
-        return hadSchedule ? now <= deadline : now - selectedAt <= WAIT_END_MS;
+        return present && WirelessPolicy.decide(2, hadSchedule?1:0, sppWait?1:0,
+                handoverDeadline>0 && now<=handoverDeadline?1:0, 0, now-selectedAt,
+                sppWait?now-sppWaitAt:deadline-now) == 1;
     }
     boolean confirmScheduled(Peer ended, int status, Peer requested, long now) {
-        if (!alive(now) || status != 4 || !previous.same(ended) || !target.same(requested)) return false;
-        if (!hadSchedule) { hadSchedule = true; deadline = now + RETRY_WINDOW_MS; }
-        confirmed = true; return true;
+        boolean already = hadSchedule;
+        if (!alive(now) || !change(CONFIRM, status == 4 && previous.same(ended) && target.same(requested))) return false;
+        if (!already) deadline = now + delay(2, 0, 0);
+        return true;
     }
     boolean mayRetry(String address, String serial, long now) {
         return alive(now) && hadSchedule && confirmed && target.identity(address, serial)
-                && attempts < MAX_ATTEMPTS;
+                && WirelessPolicy.decide(58, attempts, 0, 0, 0, 0, 0) == 1;
     }
     boolean markQueued(Object object, long now) {
-        if (!alive(now) || !confirmed || queued || originalPending || attempts >= MAX_ATTEMPTS || object == null) return false;
-        attempts++; queued = true; queuedObject = object; return true;
+        if (!alive(now) || !change(QUEUE, object != null)) return false;
+        queuedObject = object; return true;
     }
     boolean takeQueued(int token, Object object, long now) {
-        if (!alive(now) || !confirmed || !queued || originalPending || generation != token || queuedObject != object) return false;
-        queued = false; queuedObject = null; handoverDeadline = 0L; return true;
+        if (!alive(now) || !change(TAKE, generation == token && queuedObject == object)) return false;
+        handoverDeadline = 0L; return true;
     }
     /** 0 idle, 1 selected, 2 target ended, 3 queued, 4 other ending, 5 connecting after the other END, 6 SPP wait. */
     int phase() {
-        return target == null ? 0 : sppWait ? 6 : otherEnded ? 5 : otherAsked ? 4 : queued ? 3 : confirmed ? 2 : 1;
+        if (target == null) return 0;
+        return WirelessPolicy.decide(7, 1 | (confirmed?2:0) | (queued?4:0) | (otherAsked?8:0)
+                | (otherEnded?16:0) | (sppWait?32:0), 0, 0, 0, 0, 0);
     }
     int targetType() { return target == null ? 0 : target.type; }
 }

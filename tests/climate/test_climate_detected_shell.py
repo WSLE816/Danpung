@@ -219,8 +219,9 @@ class ClimateDetectedShellTest(unittest.TestCase):
             '"ECOHMC" => Some(&["neev_kr"][..])',
             '"ECOHMCSE" => Some(&["ceev_kr"][..])',
             '"HYUNDAI" => Some(&["ax1_kr", "nx4_kr"][..])',
-            # 0.9.7-r4: official V040(261103) pairs for neev/ax1/nx4 (explicit active model required).
-            'v == "040" && *sub == "001" && *date == "261103" && matches!(*var, "0000" | "S5W_M")',
+            'matches!(*head, "CVEV" | "ECOKMC") && m == "cvev_kr"',
+            'd_common::projection_vehicle(product.as_bytes(), m.as_bytes(), b"")',
+            '*version == "V040" && *sub == "001" && *date == "261103" && matches!(*var, "0000" | "S5W_M")',
             '"NEEV" | "ECOHMC" => Some(m == "neev_kr")',
             '"AX1" => Some(m == "ax1_kr")',
             '"NX4" => Some(m == "nx4_kr")',

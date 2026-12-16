@@ -10,7 +10,7 @@ public final class AttachSwitchHistory {
     static void must(boolean ok,String what){if(!ok)throw new AssertionError(what);}
     static FakeSwitchEnv env(){
         FakeSwitchEnv e=new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(e);DanpungPendingSwitch.useProbe(e);
+        SwitchFixture.useRuntime(e);SwitchFixture.useProbe(e);
         e.now=0;e.current=CP1;e.currentStatus=3;e.requested=AA1;
         DanpungPendingSwitch.selectionStart(e.service);
         DanpungPendingSwitch.selected(e.service,AA1,AA1.address);
@@ -57,9 +57,9 @@ public final class AttachSwitchHistory {
     static void provider() throws Exception {
         FakeApRuntime rt=new FakeApRuntime();
         Object d=new Object();
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(FakePpHelper.class.getName(),FakeDipoBridge.class.getName(),Object.class);
-        ExistingApClient.installForTest(rt,4,null);DanpungExistingAp.attachDipo(d);
+        ApFixture.reset();
+        ApFixture.stockHooks(FakePpHelper.class.getName(),FakeDipoBridge.class.getName(),Object.class);
+        ApFixture.install(rt, 4);DanpungExistingAp.attachDipo(d);
         FakeDipoBridge.reset();
         rt.now=1000;rt.discovery="1;8;10;1;0";ExistingApClient.pollOnce();
         FakeDipoBridge.ensureHotspot(d);

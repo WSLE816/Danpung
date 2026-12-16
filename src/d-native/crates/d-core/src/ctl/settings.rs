@@ -170,6 +170,7 @@ fn load() -> io::Result<(Config, bool)> {
     let mut conf = defaults();
     let mut alias = None;
     let mut explicit_log = false;
+    let mut climate_row = false;
     let mut theme_row = false;
     let mut pre_r6 = false;
     for (n, raw) in text.split_terminator('\n').enumerate() {
@@ -214,13 +215,14 @@ fn load() -> io::Result<(Config, bool)> {
             } else {
                 conf.insert(s.key, val.to_owned());
                 explicit_log |= k == "log";
+                climate_row |= k == "cp_climate";
             }
         }
     }
     if let Some(v) = alias.filter(|_| !explicit_log) {
         conf.insert("log", v);
     }
-    if pre_r6 {
+    if pre_r6 && !climate_row {
         conf.insert("cp_climate", "on".into());
     }
     if !regular(&control("keepbt0.migrated")) {
@@ -573,8 +575,19 @@ pub(crate) fn with_install_lock<T>(f: impl FnOnce() -> io::Result<T>) -> io::Res
     f()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstallMode {
+    Reapply,
+    NativeRelease,
+    FastTest,
+}
+
+pub(crate) fn install_native_release_settings() -> io::Result<()> {
+    with_install_lock(|| transaction::install(InstallMode::NativeRelease))
+}
+
 pub(crate) fn install_settings() -> io::Result<()> {
-    with_install_lock(|| transaction::install(false))
+    with_install_lock(|| transaction::install(InstallMode::Reapply))
 }
 
 pub(crate) fn install_fast_test_settings(build: &str) -> io::Result<()> {
@@ -586,7 +599,7 @@ pub(crate) fn install_fast_test_settings(build: &str) -> io::Result<()> {
             0o600,
         )?;
         super::actions::dev_origin(build, "fast-test");
-        transaction::install(true)
+        transaction::install(InstallMode::FastTest)
     })
 }
 

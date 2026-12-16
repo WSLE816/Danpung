@@ -3,6 +3,8 @@
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
 package kr.danpung.cpc;
 
+import kr.danpung.usbexisting.WirelessPolicy;
+
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -34,7 +36,12 @@ final class CpLayoutDiag {
     private static int okSessions;
     /** cpsessx ce: stock reported a connection failure (CarPlayService.onSessionFailed) since the last start or end. */
     private static boolean connectionError;
-    /** Health guard evaluation reason codes on cpsess ev=3 (-1 on ev=1..2). */
+    private static boolean cleanSetupEnd;
+
+    static synchronized boolean cleanSetupEnded() {
+        return cleanSetupEnd && !live && !connectionError && !guardTripped;
+    }
+    /** Health guard evaluation on cpsess ev=3 (-1 on ev=1..2 or a power interruption). */
     static final int GE_NONE = -1, GE_STRIKE = 0, GE_NOT_THEMED = 1, GE_DURATION = 2,
         GE_OWNER_DISC = 3, GE_PP_SWITCH = 4, GE_TRIPPED = 5, GE_HEALTHY_RESET = 6,
         GE_UNKNOWN_INPUT = 7, GE_ALREADY_GUARDED = 8;
@@ -88,6 +95,7 @@ final class CpLayoutDiag {
     private static boolean rotatedForUpcoming;
     private static int attachUp = -1, themeState = -1, themeWhy, themeUp = -1, firstReadyUp = -1, themeChanges;
     private static int session, transport, startUp = -1, createdUp = -1;
+    private static int sessionPower = -1;
     /** the session that owns the three "0" properties; 0 until a session wrote its properties */
     private static int firstSession;
     /** the request numbers last written out (rx, tx, last; -1 no record); -2 before anything was written */
@@ -335,6 +343,7 @@ final class CpLayoutDiag {
 
     /** DiPO started (CarPlayService.onCreate): where the files are, when, and no record of an earlier process. */
     static synchronized void attached(File files, boolean alreadyGuarded) {
+        cleanSetupEnd = false;
         try {
             dir = files;
             generation++;
@@ -493,12 +502,14 @@ final class CpLayoutDiag {
     }
 
     static synchronized void sessionCreated() {
+        cleanSetupEnd = false;
         if (!live && createdUp < 0) {
             if (!rotatedForUpcoming) {
                 rotateLegacySessionRecords();
             }
             rotatedForUpcoming = true;
             createdUp = uptime();
+            sessionPower = WirelessPolicy.powerCycle();
         }
     }
 
@@ -511,6 +522,7 @@ final class CpLayoutDiag {
 
     /** onSessionStarted. The patched library's records are read now and once more recheckMs later. */
     static synchronized void sessionStarted(int kind, ThemeChannels channels) {
+        cleanSetupEnd = false;
         try {
             rotatedForUpcoming = false;
             if (session < 9999) session++;
@@ -518,6 +530,7 @@ final class CpLayoutDiag {
             previousSetupTx = sessionSetupTx;
             sessionSetupTx = -1;
             transport = clamp(kind, -1, 9);
+            if (createdUp < 0 || live) sessionPower = WirelessPolicy.powerCycle();
             startUp = uptime();
             live = true;
             connectionError = false;
@@ -558,6 +571,7 @@ final class CpLayoutDiag {
 
     /** onSessionFinalized, before the theme sockets of the session are closed. Returns true when health guard newly tripped. */
     static synchronized boolean sessionEnded(int kind, ThemeChannels channels, long depthAtEnd, int ownerDisconnect, int switchChanged) {
+        cleanSetupEnd = false;
         try {
             boolean wasLive = live;
             if (!wasLive) {
@@ -585,6 +599,7 @@ final class CpLayoutDiag {
 
     /** CarPlayService.onSessionFailed: stock's own connection error; reported on the next cpsessx line. */
     static synchronized void noteConnectionError() {
+        cleanSetupEnd = false;
         connectionError = true;
     }
 
@@ -646,7 +661,15 @@ final class CpLayoutDiag {
         int ge = GE_NONE;
         boolean trippedNow = false;
         if (ev == END) {
-            ge = evaluateHealthGuard(dur, sy, guardThemed, ow, sw, wasLive);
+            // Only an attributed owner disconnect after a confirmed S2 SETUP
+            // and UI sync can retire a short startup at service destruction.
+            cleanSetupEnd = wasLive && depthShown == 1 && transport == 1 && ow == 1
+                    && !connectionError && sy == 1 && guardThemed == 1 && setup[0] == 2
+                    && setup[3] == 1 && setup[10] == 1 && setup[12] > 0 && setup[12] <= setup[11];
+            // Keep the actual owner and selection values. A confirmed power
+            // boundary contributes neither a strike nor healthy parked time.
+            if (transport != 1 || guardThemed != 1 || refUp < 0 || !WirelessPolicy.powerInterrupted(sessionPower))
+                ge = evaluateHealthGuard(dur, sy, guardThemed, ow, sw, wasLive);
             trippedNow = ge == GE_TRIPPED;
             if (guardThemed == 1) okSessions = bumped(okSessions);
         }
@@ -928,6 +951,7 @@ final class CpLayoutDiag {
 
     /** host tests: forget everything */
     static synchronized void reset() {
+        cleanSetupEnd = false;
         dir = null;
         generation++;
         holdDepth = 0;

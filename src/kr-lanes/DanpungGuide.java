@@ -893,7 +893,6 @@ public final class DanpungGuide {
         releaseLabel(NAVI);
         heartOn = false; naviTickOn = false; naviLastHl = 0; naviCluster = null;
         DanpungResend.resetForTest();
-        DanpungLane.gateFailForTest = false;
         cacheValid = false; remain = null; remainClass = null; remainBroken = 0; remainBrokenCluster = null;
     }
 }

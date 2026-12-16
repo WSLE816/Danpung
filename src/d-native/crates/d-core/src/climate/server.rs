@@ -223,6 +223,7 @@ enum Purpose {
     Fallback,
 }
 struct InFlight {
+    sent: bool,
     id: u32,
     role: CallerRole,
     call: Call,
@@ -231,6 +232,7 @@ struct InFlight {
 }
 #[derive(Default)]
 struct WriteConfirmQueue {
+    fence: crate::hub::Fence,
     request: Option<Request>,
     command: Option<Command>,
     confirm: Option<Confirmation>,
@@ -239,6 +241,7 @@ struct WriteConfirmQueue {
     write_at: Option<Instant>,
 }
 struct Server {
+    hub_epoch: u32,
     peers: BTreeMap<RawFd, Peer>,
     ids: Identities,
     bridge: Option<RawFd>,
@@ -292,6 +295,7 @@ impl Server {
             probe_times: VecDeque::new(),
             listener_probe_due: None,
             listener_probe_after: None,
+            hub_epoch: 0,
             last_auth_event: [None; 2],
             seq: 0,
             epoch: std::process::id(),
@@ -456,7 +460,18 @@ impl Server {
             self.queue.write_at = None;
         }
     }
+    fn publish_clients(&mut self) {
+        let mut flags = u32::from(self.bridge.is_some()) << 2;
+        for peer in self.peers.values().filter(|p| p.proto == Protocol::Dcl1) {
+            if let Some((role, _)) = peer.auth {
+                flags |= if role == CallerRole::Aa {1} else {2};
+                if peer.subscribed {flags |= if role==CallerRole::Aa {8} else {16};}
+            }
+        }
+        self.hub_epoch = crate::hub::climate(flags, self.epoch);
+    }
     fn remove(&mut self, fd: RawFd, now: Instant) {
+        let notify = self.bridge == Some(fd) || self.peers.get(&fd).is_some_and(|p| p.proto == Protocol::Dcl1 && p.auth.is_some());
         if let Some(peer) = self.peers.remove(&fd) {
             if peer.cred.is_none() {
                 // FD 0에 정상 EOF를 주고 읽기 쪽은 자식이 OEM 리스너를 해제할 때까지 유지한다.
@@ -495,6 +510,7 @@ impl Server {
                 }
             }
         }
+        if notify {self.publish_clients();}
     }
     fn authenticate(&mut self, fd: RawFd, role: CallerRole) -> bool {
         let Some(p) = self.peers.get_mut(&fd) else {
@@ -516,6 +532,7 @@ impl Server {
         p.auth = Some((role, start));
         if p.proto == Protocol::Dcl1 {
             self.auth_event(role, "0");
+            self.publish_clients();
         }
         true
     }
@@ -608,6 +625,7 @@ impl Server {
                             let checks = DrivingSafetyGate::reads(role)
                                 .chain(self.core.preflight(dcc4_op))
                                 .collect();
+                            self.queue.fence = crate::hub::Fence::capture(role);
                             self.queue.request = Some(Request {
                                 fd,
                                 role,
@@ -626,7 +644,10 @@ impl Server {
                         .get_mut(&fd)
                         .unwrap()
                         .client(Dcl1::Pong { nonce }),
-                    Dcl1::Sub { mask } => self.peers.get_mut(&fd).unwrap().subscribed = mask != 0,
+                    Dcl1::Sub { mask } => {
+                        self.peers.get_mut(&fd).unwrap().subscribed = mask != 0;
+                        self.publish_clients();
+                    }
                     _ => return false,
                 }
             }
@@ -647,6 +668,7 @@ impl Server {
                     self.bridge = Some(fd);
                     self.epoch = self.epoch.wrapping_add(1);
                     self.core.bridge(abi_ok_mask, service_caps);
+                    self.publish_clients();
                     self.schedule_probe();
                     self.probe_due = true;
                     self.probe_times.extend(
@@ -723,6 +745,11 @@ impl Server {
             self.remove(fd, Instant::now());
             return;
         }
+        if call.method.is_write() && !self.queue.fence.current(role) {
+            self.queue.confirm = None;
+            self.finish(dcc4::WHY_EXPIRED, 3, Instant::now());
+            return;
+        }
         let Some(p) = self.peers.get_mut(&fd) else { return };
         self.next_id = self.next_id.wrapping_add(1);
         let msg = Dcb1::Call {
@@ -744,6 +771,7 @@ impl Server {
             self.queue.write_at = Some(Instant::now());
         }
         self.queue.flight = Some(InFlight {
+            sent: false,
             id: self.next_id,
             role,
             call,
@@ -1255,11 +1283,24 @@ impl Server {
                 }
             }
         }
+        // A bridge has at most one DCB1 call pending. Check the owner again after POLLOUT.
+        // A partially transmitted call has unknown effect: never truncate or replay that frame.
+        if self.bridge == Some(fd) && self.queue.flight.as_ref().is_some_and(|f|
+            !f.sent && f.call.method.is_write()
+            && (!self.queue.fence.current(f.role) || !platform::climate_switches_on())) {
+            if let Some(p) = self.peers.get_mut(&fd) { p.output.clear(); }
+            self.queue.flight = None;
+            self.queue.confirm = None;
+            self.finish(dcc4::WHY_EXPIRED, 3, now);
+        }
         if let Some(p) = self.peers.get_mut(&fd) {
             if !p.output.is_empty() && poll.revents & (IN | OUT) != 0 {
                 match p.socket.write(&p.output) {
                     Ok(0) => p.failed = true,
                     Ok(n) => {
+                        if self.bridge == Some(fd) {
+                            if let Some(f) = self.queue.flight.as_mut() {f.sent = true;}
+                        }
                         p.output.drain(..n);
                     }
                     Err(e)
@@ -1403,6 +1444,10 @@ impl BinderRuntime {
         let check = now >= self.check_at;
         if check {
             self.switches_on = platform::climate_switches_on();
+            // Reuse this existing lifecycle check. No separate wake-up during parking.
+            if self.switches_on && server.bridge.is_some() && server.hub_epoch != crate::hub::epoch() {
+                server.publish_clients();
+            }
             self.check_at = now + Duration::from_millis(500);
         }
         let mut next_gate = if self.fixture {
@@ -1882,6 +1927,27 @@ mod seat_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn expired_owner_cannot_write_or_resend_after_backpressure() {
+        let dir = scratch("hub-expired");
+        let mut s = server(&dir);
+        let (bridge, _b) = peer(&mut s, Protocol::Dcb1);
+        let (client, _c) = peer(&mut s, Protocol::Dcl1);
+        s.bridge = Some(bridge);
+        casper(&mut s);
+        let now = Instant::now();
+        begin(&mut s, client, now);
+        assert!(s.queue.flight.as_ref().unwrap().call.method.is_write());
+        assert!(!s.peers[&bridge].output.is_empty());
+        s.queue.fence = crate::hub::Fence::for_test();
+        let mut event = PollFd::new(bridge, OUT);
+        event.revents = OUT;
+        s.peer_ready(&event, now);
+        assert!(s.peers[&bridge].output.is_empty());
+        assert!(s.queue.flight.is_none() && s.queue.confirm.is_none() && s.queue.request.is_none());
+        assert_eq!(s.bridge, Some(bridge));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn bcm_vr_front_write_falls_back_to_bcm_once_and_records_climprobe() {
         let dir = scratch("fallback");

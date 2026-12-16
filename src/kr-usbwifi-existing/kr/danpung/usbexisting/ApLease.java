@@ -24,37 +24,63 @@ public final class ApLease {
         this.prefix=prefix; this.frequency=frequency; this.channel=channel; this.security=security;
     }
 
-    /** Discovery contains no SSID, password, BSSID, device identity, or address. */
+    /** Read the Android discovery string once. Keep only numeric fields:
+     * epoch, generation, valid READY expiry (0 pending, -1 no offer), provider status.
+     * A status may be observable even when it cannot authorize credential IPC. */
+    static long[] discovery(String text, long now) {
+        if (text == null || text.length() > 91 || !text.startsWith("1;")) return null;
+        int codeEnd = text.indexOf(';', 2);
+        if (codeEnd < 3 || codeEnd > 4) return null;
+        int epochEnd = text.indexOf(';', codeEnd+1);
+        if (epochEnd < 0) return null;
+        int genEnd = text.indexOf(';', epochEnd+1);
+        if (genEnd < 0 || text.indexOf(';', genEnd+1) >= 0) return null;
+        long code = decimal(text, 2, codeEnd);
+        long epoch = decimal(text, codeEnd+1, epochEnd);
+        long generation = decimal(text, epochEnd+1, genEnd);
+        if (code < 0 || code > 10 || epoch <= 0 || generation < 0) return null;
+        long until = -1;
+        // Generation 0 is possible before the provider's first transition.
+        // Only canonical status words can announce a READY or pending lease.
+        if (codeEnd == 3 && generation > 0) {
+            if (code == 0 && now >= 0) {
+                long end = decimal(text, genEnd+1, text.length());
+                if (end > now && end-now <= MAX_LEASE_MS) until = end;
+            } else if ((code == 6 || code == 8) && genEnd+2 == text.length() && text.charAt(genEnd+1) == '0') {
+                until = 0;
+            }
+        }
+        return new long[]{epoch, generation, until, code};
+    }
+
+    private static long decimal(String s, int start, int end) {
+        if (end <= start || end-start > 19) return -1;
+        long value = 0;
+        for (int i=start; i<end; i++) {
+            int digit = s.charAt(i)-'0';
+            if (digit < 0 || digit > 9 || value > Long.MAX_VALUE/10
+                    || (value == Long.MAX_VALUE/10 && digit > 7)) return -1;
+            value = value*10 + digit;
+        }
+        return value;
+    }
+
     public static long[] gate(String text, long now) {
-        try {
-            if(text==null || text.length()>91) return null;
-            String[] f=text.split(";",-1);
-            if(f.length!=5 || !"1".equals(f[0]) || !"0".equals(f[1])) return null;
-            long epoch=positive(f[2]), gen=positive(f[3]), end=positive(f[4]);
-            if(now<0 || end<=now || end-now>MAX_LEASE_MS) return null;
-            return new long[]{epoch,gen,end};
-        } catch(Throwable ignored) { return null; }
+        long[] g = discovery(text, now);
+        return g != null && g[2] > 0 ? new long[]{g[0], g[1], g[2]} : null;
     }
 
-    /** Nonready external AP states allow a bounded retry, never credential IPC. */
     public static boolean pending(String text) {
-        try {
-            if(text==null||text.length()>91)return false;
-            String[] f=text.split(";",-1);
-            if(f.length!=5||!"1".equals(f[0])||!("6".equals(f[1])||"8".equals(f[1]))||!"0".equals(f[4]))return false;
-            positive(f[2]);positive(f[3]);return true;
-        }catch(Throwable ignored){return false;}
+        long[] g = discovery(text, -1L);
+        return g != null && g[2] == 0;
     }
 
-    static long positive(String s) {
-        if(s.length()==0 || s.length()>19) throw new IllegalArgumentException();
-        for(int i=0;i<s.length();i++) if(s.charAt(i)<'0'||s.charAt(i)>'9') throw new IllegalArgumentException();
-        long n=Long.parseLong(s);if(n<=0)throw new IllegalArgumentException();return n;
+    public boolean current(String text, long now) {
+        return matches(discovery(text, now), now);
     }
 
-    public boolean current(String discovery, long now) {
-        long[] g=gate(discovery,now);
-        return g!=null && g[0]==epoch && g[1]==generation && now>=issued && now<expires;
+    boolean matches(long[] g, long now) {
+        return g != null && g[2] > 0 && g[0] == epoch && g[1] == generation && now >= issued && now < expires;
     }
 
     /** True when another lease shares the exact provider generation and wireless transport parameters. */
@@ -83,7 +109,12 @@ public final class ApLease {
         if(status!=0)return null;
         if(epoch<=0||gen<=0||issued<0||expires<=issued
                 ||expires-issued>MAX_LEASE_MS)throw new IOException("provider lease rejected");
-        ApLease s=new ApLease(epoch,gen,issued,expires,utf(in,45),utf(in,96),utf(in,64),utf(in,17),utf(in,15),
+        // One bounded modified-UTF decoder per response. Never share its buffer across leases.
+        byte[] wire=new byte[2+96];
+        DataInputStream decoder=new DataInputStream(new ByteArrayInputStream(wire));
+        ApLease s=new ApLease(epoch,gen,issued,expires,
+                utf(in,45,wire,decoder),utf(in,96,wire,decoder),utf(in,64,wire,decoder),
+                utf(in,17,wire,decoder),utf(in,15,wire,decoder),
                 in.readInt(),in.readInt(),in.readInt(),in.readInt());
         if(!s.valid())throw new IOException("provider data rejected");
         return s;
@@ -91,23 +122,33 @@ public final class ApLease {
 
     boolean fresh(long now) { return now>=issued&&now<expires; }
 
-    /** DataOutputStream.writeUTF wire format, with a bound before allocation. */
-    private static String utf(DataInputStream in,int maximum)throws IOException {
+    /** Always consume a full field before decoding. readUTF uses exactly the new length. */
+    private static String utf(DataInputStream in,int maximum,byte[] wire,DataInputStream decoder)throws IOException {
         int n=in.readUnsignedShort();if(n>maximum)throw new IOException("provider field rejected");
-        byte[] wire=new byte[n+2];wire[0]=(byte)(n>>>8);wire[1]=(byte)n;in.readFully(wire,2,n);
-        return new DataInputStream(new ByteArrayInputStream(wire)).readUTF();
+        wire[1]=(byte)n;
+        in.readFully(wire,2,n);
+        decoder.reset();
+        return decoder.readUTF();
     }
 
     private boolean valid() {
         try {
-            if(iface==null || iface.length()<2 || iface.length()>15
-                    || !iface.matches("(?:rtwlan|wlan|ap|uap|softap|ra|ath)[0-9]{1,3}"))return false;
-            if(ssid==null||ssid.getBytes("UTF-8").length<1||ssid.getBytes("UTF-8").length>32||control(ssid))return false;
+            if(iface==null)return false;
+            int base=iface.startsWith("ap")||iface.startsWith("ra")?2:
+                    iface.startsWith("uap")||iface.startsWith("ath")?3:
+                    iface.startsWith("wlan")?4:
+                    iface.startsWith("rtwlan")||iface.startsWith("softap")?6:0;
+            if(base==0||iface.length()>base+3||decimal(iface,base,iface.length())<0)return false;
+            if(ssid==null||ssid.length()==0||ssid.getBytes("UTF-8").length>32||control(ssid))return false;
             if(psk==null||psk.length()<8||psk.length()>63)return false;
             for(int i=0;i<psk.length();i++)if(psk.charAt(i)<32||psk.charAt(i)>126)return false;
-            if(bssid==null||!bssid.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}"))return false;
-            if("00:00:00:00:00:00".equals(bssid)||"ff:ff:ff:ff:ff:ff".equalsIgnoreCase(bssid)
-                    ||(Integer.parseInt(bssid.substring(0,2),16)&1)!=0)return false;
+            // The second hex digit must be even for a unicast BSSID (also excludes broadcast).
+            if(bssid==null||bssid.length()!=17||"00:00:00:00:00:00".equals(bssid)
+                    ||"02468aAcCeE".indexOf(bssid.charAt(1))<0)return false;
+            for(int i=0;i<17;i++){
+                char c=bssid.charAt(i);
+                if(i%3==2?c!=':':"0123456789abcdefABCDEF".indexOf(c)<0)return false;
+            }
             if(!hostIpv4(ipv4,prefix)||security!=2)return false;
             int expected=channel>=1&&channel<=13?2407+5*channel:
                     channel==14?2484:
@@ -122,17 +163,19 @@ public final class ApLease {
     }
 
     private static boolean hostIpv4(String s,int prefix) {
-        try {
-            if(prefix<1||prefix>30)return false;
-            String[] a=s.split("\\.",-1);if(a.length!=4)return false;int[] x=new int[4];
-            for(int i=0;i<4;i++){
-                if(a[i].length()==0||a[i].length()>3||!a[i].matches("[0-9]+"))return false;
-                x[i]=Integer.parseInt(a[i]);if(x[i]>255)return false;
-            }
-            if(x[0]<=0||x[0]>=224||x[0]==127||x[0]==169&&x[1]==254)return false;
-            long address=0;for(int n:x)address=(address<<8)|n;
-            long mask=(1L<<(32-prefix))-1,host=address&mask;
-            return host!=0&&host!=mask;
-        }catch(Throwable ignored){return false;}
+        if(s==null||prefix<1||prefix>30)return false;
+        int start=0, address=0;
+        for(int i=0;i<4;i++){
+            int end=i<3?s.indexOf('.',start):s.length();
+            if(end<=start||end-start>3)return false;
+            int octet=(int)decimal(s,start,end);
+            if(octet<0||octet>255)return false;
+            address=(address<<8)|octet;
+            start=end+1;
+        }
+        int first=address>>>24;
+        if(first==0||first>=224||first==127||(address>>>16)==0xa9fe)return false;
+        int mask=-1>>>prefix, host=address&mask;
+        return host!=0&&host!=mask;
     }
 }

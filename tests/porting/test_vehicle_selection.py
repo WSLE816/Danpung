@@ -72,11 +72,11 @@ def _build_selection_matrix() -> tuple[list[dict], int, dict]:
         ("NEEV.KOR.S5W_M.V040.001.270101", "neev_kr", "", "neev_kr", "compat", False),
         ("NEEV.KOR.S5W_M.V040.001.270101", "nx4_kr", "", "nx4_kr", "unsupported", False),
         ("NX4.KOR.0000.V040.001.270101", tdir, "", "nx4_kr", "compat", False),
-        ("CVEV.KOR.0000.V040.001.261103", "cvev_kr", "", "cvev_kr", "compat", False),
         ("CVEV.KOR.S5W_M.V040.002.270101", "", "/system/onebin/cvev_kr", "cvev_kr", "compat", False),
-        ("CVEV.KOR.0000.V039.001.260902", "cvev_kr", "", "cvev_kr", "compat", False),
-        ("CVEV.KOR.0000.V040.001.261103", "", "", "none", "unsupported", False),
-        ("CVEV.KOR.0000.V040.001.261103", "cvev_kr", "nx4_kr", "ambiguous", "unsupported", False),
+        ("CVEV.KOR.0000.V040.001.261103", "cn7_kr", "", "cn7_kr", "unsupported", False),
+        ("CVEV.KOR.S5W_M.V040.001.261103", "", "cv_kr", "cv_kr", "unsupported", False),
+        ("ECOKMC.KOR.0000.V040.001.261103", "other_kr", "", "other_kr", "compat", False),
+        ("OTHER.KOR.0000.V040.001.261103", "cvev_kr", "", "cvev_kr", "unsupported", False),
         ("HYUNDAI.KOR.S5W_M.V041.001.270601", "ax1_kr", "", "ax1_kr", "unsupported", False),
         ("HYUNDAI.KOR.S5W_M.V041.001.270601", "nx4_kr", "", "nx4_kr", "unsupported", False),
         ("HYUNDAI.KOR.S5W_M.V041.001.270601", "cn7_kr", "", "cn7_kr", "unsupported", False),
@@ -112,6 +112,17 @@ def _build_selection_matrix() -> tuple[list[dict], int, dict]:
         ("ECOHMCSE.KOR.S5W_M.V039.001.260902", "", "_kr", "_kr", "unsupported", False),
         (shared.replace(".KOR.", ".EUR."), tdir, "", "nx4_kr", "unsupported", False),
     ]
+    for head in ("CVEV", "ECOKMC"):
+        for revision in ("0000", "S5W_M"):
+            product = f"{head}.KOR.{revision}.V040.001.261103"
+            raw_cases.extend([
+                (product, "cvev_kr", "", "cvev_kr", "verified", False),
+                (product, "", "/system/onebin/cvev_kr/", "cvev_kr", "verified", False),
+                (product, "", "", "none", "unsupported", False),
+                (product, "ceev_kr", "", "ceev_kr", "unsupported", False),
+                (product, "cvev_kr", "nx4_kr", "ambiguous", "unsupported", False),
+                (f"{head}.KOR.{revision}.V039.001.260902", "cvev_kr", "", "cvev_kr", "compat", False),
+            ])
     for product in ("CEEV", "ECOHMCSE"):
         for revision in ("0000", "S5W_M"):
             version = f"{product}.KOR.{revision}.V039.001.260902"
@@ -171,7 +182,7 @@ def _build_selection_matrix() -> tuple[list[dict], int, dict]:
     ):
         raw_cases.append((bad_prod, "", "other_kr", "other_kr", "unsupported", False))
 
-    official_models = {"neev_kr", "ax1_kr", "nx4_kr", "ceev_kr"}
+    official_models = {"neev_kr", "ax1_kr", "nx4_kr", "ceev_kr", "cvev_kr"}
     shared_heads = {"HYUNDAI", "ECOHMC", "ECOHMCSE"}
     cases = []
     for product, targetdir, onebindir, expected_model, expected_tier, scoped_allowed in raw_cases:

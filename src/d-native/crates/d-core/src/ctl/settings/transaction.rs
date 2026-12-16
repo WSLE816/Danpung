@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use super::super::jobs::capture_value;
 use schema::retired;
 const LEGACY_USB: &str = "persist.danpung.cp.skip_usb_reset";
 const CP_SWITCH: &str = "CarPlay 공조·테마 스위치를 맞추지 못했습니다. 다시 적용해 주세요.";
@@ -277,7 +278,7 @@ fn close(op: &str) -> io::Result<()> {
     if op == "defaults" {
         clear_if_present(retired::CP_NAV_AUDIO)?;
         let enabled = prop::get(schema::CLEANUP_ALIAS)? == "1" || path(SESSION).is_file();
-        prop::set(schema::LOG.property, if enabled { "1" } else { "0" })?;
+        prop::set(schema::LOG.property, capture_value(enabled))?;
     }
     unlink(&control(journal::JOURNAL))?;
     unlink(&control(journal::BACKUP))?;
@@ -598,14 +599,22 @@ pub(super) fn finish_idle() -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn install(fast_test: bool) -> io::Result<()> {
+pub(super) fn install(mode: InstallMode) -> io::Result<()> {
     recover()?;
     // Older builds selected a CarPlay audio mode by this file. Remove only the entry.
     unlink(&control("cp_nav_audio"))?;
-    let (mut c, _) = if exists(&control(CONF)) {
-        load()?
-    } else {
-        (defaults(), true)
+    // 보관 설정과 중단된 트랜잭션을 복구한 후, 설정 파일이 없을 때만 신규 설치로 본다.
+    let mut c = match fs::symlink_metadata(control(CONF)) {
+        Ok(_) => load()?.0,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let mut initial = defaults();
+            if mode == InstallMode::NativeRelease {
+                initial.insert("cp_climate", "on".into());
+                initial.insert("cp_theme", "on".into());
+            }
+            initial
+        }
+        Err(e) => return Err(e),
     };
     let dpi_marker = control("dpi216.migrated");
     let bt_marker = control("keepbt0.migrated");
@@ -615,7 +624,7 @@ pub(super) fn install(fast_test: bool) -> io::Result<()> {
     if !regular(&dpi_marker) {
         c.insert("aa_dpi", "216".into());
     }
-    if fast_test {
+    if mode == InstallMode::FastTest {
         for (key, value) in [
             ("cp_climate", "on"),
             ("cp_theme", "on"),
@@ -635,9 +644,10 @@ pub(super) fn install(fast_test: bool) -> io::Result<()> {
     .any(|(s, name)| regular(&control(name)) != (c[s.key] == "on"));
     let aa_layouts = layout::pending_migrations();
     begin(&c, "set", true, touch_cp, false, &writable(), &aa_layouts)?;
-    let active = c["log"] == "on" || regular(&path(SESSION));
+    let active = regular(&path(SESSION)) || (c["log"] == "on"
+        && super::super::first(&super::super::runfile("paused")) != super::super::boot());
     if let Err(e) = apply(&c, "install")
-        .and_then(|_| prop::set(schema::LOG.property, if active { "1" } else { "0" }))
+        .and_then(|_| prop::set(schema::LOG.property, capture_value(active)))
         .and_then(|_| {
             // Do not replace stored layouts unless their rollback record was secured first.
             // Readers already normalize safe legacy values if a file cannot be migrated on disk.

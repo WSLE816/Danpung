@@ -21,6 +21,7 @@ class CarPlayDisplayModes(unittest.TestCase):
             classes = Path(work) / "classes"
             inputs = list((ROOT / "src/kr-cpclimate/java").rglob("*.java"))
             inputs.extend((ROOT / "src/kr-cptheme/java").rglob("*.java"))
+            inputs.append(ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java")
             inputs.extend([ROOT / "tests/lanes/stubs/android/os/Process.java",
                            ROOT / "tests/climate/stubs/android/os/SystemProperties.java",
                            ROOT / "tests/climate/AppearanceRecordTest.java"])

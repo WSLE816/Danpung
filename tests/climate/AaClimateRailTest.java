@@ -134,10 +134,12 @@ public final class AaClimateRailTest {
         stepAndParity();
         ccProto();
         steeringWheelHeat();
+        kr.danpung.SmartSeatSessionTest.heatingRecovery(STEER2);
         customLayouts();
         linkedAutoSession();
         reviewClimateFixes();
         railModesAndCrashGuard();
+        shortClimateStarts();
         kr.danpung.SmartSeatSessionTest.run(SMART_SEED);
         int[][] physicalVent = new int[3][];
         for (int i = 0; i < physicalVent.length; i++) physicalVent[i] = with(IDLE, AaClimateMap.PASSENGER_VENT, i + 1);
@@ -145,6 +147,7 @@ public final class AaClimateRailTest {
         kr.danpung.SmartSeatSessionTest.tempPassDual(DUAL, CASPER);
         kr.danpung.PowerRailSessionTest.run(IDLE);
         check("no code path opened a local climate socket", android.net.LocalSocket.connects == 0);
+        serviceReleaseGuard();
     }
 
     /**
@@ -1289,7 +1292,7 @@ public final class AaClimateRailTest {
                     && DanpungClimate.suppressedOffLogs == 2;
             // Recovery via 60s wireless healthy_session logs 1 recovery with suppressed=2
             DanpungClimate.healthyTicket = 7;
-            boolean clearedHealthy = DanpungClimate.completeHealthySession(7, g);
+            boolean clearedHealthy = g.watch() && DanpungClimate.completeHealthySession(7, g);
             boolean healthyLogOk = clearedHealthy && logs.size() == 2
                     && logs.get(1).contains("healthy_session") && logs.get(1).contains("suppressed=2");
             // Next evaluateGate succeeds with 0 extra recovery logs
@@ -1344,6 +1347,134 @@ public final class AaClimateRailTest {
             DanpungClimate.lastOffWasFileError = savedWasFe;
             DanpungClimate.healthyTicket = savedTicket2;
             guardFile.delete();
+            new File(guardFile.getPath() + ".lock").delete();
+        }
+    }
+
+    // Keep the real attach, SETUP diagnostics, counters, session end and destroy callbacks.
+    // The host supplies listening sockets, marker publication and the UI-sync acknowledgement.
+    private static void serviceReleaseGuard() throws Exception {
+        final File dir = Files.createTempDirectory("dp-cpc-owner-").toFile();
+        File flag = new File(dir, "enabled");
+        File stamps = new File(dir, DanpungClimate.GUARD);
+        Field field = DanpungTheme.class.getDeclaredField("worker");
+        field.setAccessible(true);
+        DanpungClimate.LogSink prior = DanpungClimate.testLog;
+        List<String> events = new ArrayList<String>();
+        DanpungClimate.testLog = m -> { if (m.startsWith("cpcguard ")) events.add(m); };
+        try {
+            check("service fixture flag", flag.createNewFile());
+            SystemProperties.set(DanpungClimate.PROP_ON, "1");
+            SystemProperties.set(DanpungClimate.PROP_THEME, "1");
+            DanpungClimate.carplayOverride = 1;
+            DanpungClimate.rail = ClimateAuthority.OFF;
+            long t = System.currentTimeMillis() - 10000;
+            for (int i = 0; i < 4; i++) {
+                android.content.Context owner = new android.content.Context() {
+                    public File getFilesDir() { return dir; }
+                };
+                DanpungClimate.attach(owner, dir, null);
+                CrashGuard g = DanpungClimate.guard;
+                DanpungClimate.attach(owner, dir, null);
+                check("duplicate attach preserves the service guard", DanpungClimate.guard == g);
+                DanpungClimate.rail = null;
+                check("new climate admission " + i,
+                        DanpungClimate.evaluateGate("attach", "1", true, dir, t + i) == null);
+                VsChannel[] channels = new VsChannel[2];
+                DanpungClimate.lanes = channels;
+                DanpungClimate.state = new VehicleState[1];
+                for (int n = 0; n < channels.length; n++) {
+                    channels[n] = new VsChannel(n, dir, m -> {}, DanpungClimate.state, channels, null);
+                    channels[n].server = new java.net.ServerSocket();
+                }
+                DanpungClimate.up = true;
+                check("ready before SETUP", DanpungClimate.writeReady(dir, 4242));
+                DanpungTheme.Worker w = new DanpungTheme.Worker(owner, dir, flag, flag);
+                field.set(null, w);
+                CpLayoutDiag.attached(dir, false);
+                DanpungTheme.created();
+                Files.write(new File(dir, CpLayoutDiag.REC_SETUP).toPath(),
+                        "2 15 15 1 1 2 1 1 1 1 1 4 3 1\n".getBytes(StandardCharsets.US_ASCII));
+                w.channels = new ThemeChannels(dir);
+                w.channels.sync.count.ready = 1;
+                check("S2 session starts", DanpungTheme.started(1));
+                int ticket = DanpungClimate.healthyTicket;
+                if (i == 2) DanpungTheme.noteSessionFailed();
+                if (i != 3) {
+                    check("explicit end", DanpungTheme.finishCurrent(1, 1));
+                    DanpungClimate.finalized(1, flag, flag);
+                    check("expired healthy ticket", !DanpungClimate.completeHealthySession(ticket, g));
+                    check("still ready until detach", DanpungClimate.writeReady(dir, 4242));
+                }
+                DanpungTheme.detach(new android.content.Context());
+                check("stale destroy preserves service and history", DanpungClimate.lanes == channels
+                        && DanpungTheme.currentWorker() == w && g.count(t + i) == (i == 3 ? 2 : 1));
+                DanpungTheme.detach(owner);
+                DanpungTheme.detach(owner);
+                check("destroy retains failed or incomplete sessions " + i,
+                        DanpungClimate.lanes == null && g.count(t + i) == (i < 2 ? 0 : i - 1));
+                check("one admission event", events.size() == 2 && events.get(0).matches("cpcguard v=1 gen=[0-9]+ ev=1"));
+                check("same service release event", events.get(1).equals(events.get(0).replace("ev=1", "ev=2")
+                        + (i < 2 ? " clean=1 retired=1" : " clean=0 retired=0")));
+                events.clear();
+                DanpungClimate.rail = ClimateAuthority.OFF;
+            }
+            check("two unresolved starts still block S2", !new CrashGuard(stamps).admit(t + 10));
+        } finally {
+            DanpungClimate.testLog = prior;
+            DanpungTheme.reset();
+            DanpungClimate.detach();
+            CpLayoutDiag.reset();
+            for (File f : dir.listFiles()) f.delete();
+            dir.delete();
+        }
+    }
+
+    private static void shortClimateStarts() throws Exception {
+        File dir = Files.createTempDirectory("dp-cpc-start-").toFile();
+        File file = new File(dir, DanpungClimate.GUARD);
+        long now = 5_000_000L;
+        try {
+            CrashGuard first = new CrashGuard(file), second = new CrashGuard(file), third = new CrashGuard(file);
+            check("two confirmed releases allow another start",
+                    first.admit(now) && first.release(now + 10) && !first.release(now + 11)
+                    && second.admit(now + 100) && second.release(now + 110) && third.admit(now + 200));
+            byte[] orphan = Files.readAllBytes(file.toPath());
+            check("one normal release preserves a prior interrupted start byte for byte",
+                    first.admit(now + 300) && first.release(now + 310)
+                    && Arrays.equals(orphan, Files.readAllBytes(file.toPath())));
+            check("two interrupted starts still block the third until the exact ten-minute boundary",
+                    second.admit(now + 400) && !first.admit(now + 599999 + 200)
+                    && first.admit(now + CrashGuard.WINDOW_MS + 200));
+            check("a stale release cannot change the replacement", !second.release(now + 600300)
+                    && first.count(now + 600300) == 2);
+            now += 2 * CrashGuard.WINDOW_MS + 1000;
+            check("equal or rolled-back wall stamps never retire a startup",
+                    first.admit(now) && second.admit(now) && !second.release(now + 1) && !first.release(now + 1)
+                    && first.count(now - 1) == 2);
+            now += CrashGuard.WINDOW_MS;
+            check("clock reversal after admission consumes no history",
+                    first.admit(now) && !first.release(now - 1) && !first.release(now) && first.count(now) == 1);
+            check("a newer admission invalidates a pending healthy clear",
+                    first.watch() && second.admit(now + 1) && !first.clear() && first.count(now + 2) == 2);
+            now += CrashGuard.WINDOW_MS + 100;
+            check("same-byte replacement still invalidates an old receipt",
+                    first.admit(now) && second.watch() && second.clear() && second.admit(now)
+                    && !first.release(now) && first.count(now) == 1);
+            try (RandomAccessFile lock = new RandomAccessFile(new File(file.getPath() + ".lock"), "rw");
+                 java.nio.channels.FileLock held = lock.getChannel().lock()) {
+                check("lock contention preserves all stamps", held.isValid() && !second.release(now + 1)
+                        && !third.admit(now + 1) && third.count(now) == 1);
+            }
+            check("another admission after contention", third.admit(now + 1) && third.watch());
+            byte[] malformed = "bad-stamp\n".getBytes(StandardCharsets.US_ASCII);
+            Files.write(file.toPath(), malformed);
+            check("corrupt file is not cleared by a session, release or admission",
+                    !third.clear() && !third.release(now + 2) && !first.admit(now + 2)
+                    && Arrays.equals(malformed, Files.readAllBytes(file.toPath())));
+        } finally {
+            for (File f : dir.listFiles()) f.delete();
+            dir.delete();
         }
     }
 }

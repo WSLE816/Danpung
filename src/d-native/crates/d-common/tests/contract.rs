@@ -60,7 +60,7 @@ fn carplay_modes_follow_cp_climate_and_cp_theme() {
             }
         }
     }
-    for policy in [models::NEEV_KR, models::AX1_KR, models::NX4_KR, models::CEEV_KR] {
+    for policy in [models::NEEV_KR, models::AX1_KR, models::NX4_KR, models::CEEV_KR, models::CVEV_KR] {
         assert_eq!(policy, [Mode::S0, Mode::S1, Mode::S2]);
     }
     assert_eq!(ax1_kr::MODE_CLIMATE_SETTING, settings::CP_CLIMATE);

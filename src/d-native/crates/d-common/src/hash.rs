@@ -29,14 +29,19 @@ fn block(state: &mut [u32; 8], data: &[u8; 64]) {
         *dst = u32::from_be_bytes(*word);
     }
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-    for k in K {
-        let [w, x, _, _, _, _, _, _, _, t, _, _, _, _, y, _] = words;
-        let delta0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
-        let delta1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
-        let next = w.wrapping_add(delta0).wrapping_add(t).wrapping_add(delta1);
-        words.rotate_left(1);
-        if let Some(last) = words.last_mut() {
-            *last = next;
+    for (i, k) in K.into_iter().enumerate() {
+        // W[i-16], W[i-15], W[i-7], W[i-2] share a 16-word ring.
+        let at = |offset: usize| words.get(i.wrapping_add(offset) & 15).copied().unwrap_or_default();
+        let mut w = at(0);
+        if i >= 16 {
+            let x = at(1);
+            let y = at(14);
+            let delta0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
+            let delta1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
+            w = w.wrapping_add(delta0).wrapping_add(at(9)).wrapping_add(delta1);
+            if let Some(slot) = words.get_mut(i & 15) {
+                *slot = w;
+            }
         }
         let sigma1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
         let sigma0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
@@ -53,15 +58,45 @@ fn block(state: &mut [u32; 8], data: &[u8; 64]) {
     }
 }
 
-pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut state = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let (blocks, rest) = data.as_chunks::<64>();
-    for full in blocks {
-        block(&mut state, full);
+/// Complete blocks only. Pass the final unaligned bytes once to finish().
+pub struct Sha256Blocks {
+    state: [u32; 8],
+    bytes: u64,
+}
+
+impl Default for Sha256Blocks {
+    fn default() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+            ],
+            bytes: 0,
+        }
     }
+}
+
+impl Sha256Blocks {
+    pub fn update(&mut self, blocks: &[[u8; 64]]) {
+        for full in blocks {
+            block(&mut self.state, full);
+        }
+        self.bytes = self.bytes.wrapping_add((blocks.len() as u64).wrapping_mul(64));
+    }
+
+    pub fn finish(mut self, data: &[u8]) -> [u8; 32] {
+        let (blocks, rest) = data.as_chunks::<64>();
+        self.update(blocks);
+        let len = self.bytes.wrapping_add(rest.len() as u64);
+        finalize(self.state, rest, len)
+    }
+}
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    Sha256Blocks::default().finish(data)
+}
+
+fn finalize(mut state: [u32; 8], rest: &[u8], len: u64) -> [u8; 32] {
     let mut tail = [0u8; 64];
     for (dst, &b) in tail.iter_mut().zip(rest) {
         *dst = b;
@@ -76,7 +111,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     for (dst, b) in tail
         .iter_mut()
         .skip(56)
-        .zip((data.len() as u64).wrapping_mul(8).to_be_bytes())
+        .zip(len.wrapping_mul(8).to_be_bytes())
     {
         *dst = b;
     }

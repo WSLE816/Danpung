@@ -19,6 +19,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
+WIRELESS_JAVA = REPO / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java"
 CPTHEME_JAVA = REPO / "src" / "kr-cptheme" / "java" / "kr" / "danpung" / "cpc"
 # Host-only regression harness (not a DEX chain input): lives with the other tests/core Java harnesses.
 CPTHEME_TEST = REPO / "tests" / "core" / "CpLayoutDiagGuardTest.java"
@@ -217,6 +218,7 @@ public final class DanpungClimate {
     static void evaluate(String why, File cFlag, File tFlag) { evaluateCalls++; }
     static void clearIfAllOff(File cFlag, File tFlag) { clearIfAllOffCalls++; }
     static boolean crashGuardTripped(File dir) { return false; }
+    static void detach(Context context, boolean completed) { }
     static void started(int transport) { startedCalls++; }
     static void reset() {
         themeGuarded = false;
@@ -813,6 +815,116 @@ public final class BootstrapGuardTestRunner {
         StartSession.testBuiltInAddresses = Arrays.asList("192.168.0.1", "fe80::1");
 
         try {
+            // ACC interrupted an already-open, otherwise valid attempt. Keep real failures countable.
+            File power = new File(root, "power");
+            check(power.isDirectory(), "isolated power properties");
+            File stop = new File(power, "sys.danpung.accstop");
+            File generation = new File(power, "sys.danpung.accgen");
+            List<String> crossed = new ArrayList<String>();
+            for (int trial=0; trial<4; trial++) {
+                writeFile(stop, "0");
+                writeFile(generation, "7");
+                DanpungTheme.Worker cut = makeWorker(dir, themeFlag, climateFlag, wm, lines, props);
+                cut.context.wifiService = wm;
+                SystemProperties.set(DanpungTheme.PROP_PPSWITCH, "v2;1;500;1;500;1");
+                writeFile(new File(dir, CpLayoutDiag.REC_REQUEST), "1 1 1 1\\n");
+                CpLayoutDiag.testNow = 10000L;
+                cut.refresh();
+                if (trial >= 2) {
+                    cut.beginSession();
+                    writeFile(new File(dir, CpLayoutDiag.REC_SETUP), "2 15 15 1 1 3 1 1 1 1 1 1 1 1\\n");
+                    CpLayoutDiag.testNow = 11000L;
+                    cut.onSessionStarted(1);
+                }
+                if ((trial & 1) == 0) writeFile(stop, "1");
+                else writeFile(generation, "8");
+                if (trial < 2) {
+                    CpLayoutDiag.testNow = 20000L;
+                    cut.refresh();
+                    CpLayoutDiag.testNow = 20250L;
+                    cut.refresh();
+                } else {
+                    CpLayoutDiag.testNow = 14000L;
+                    cut.finishSession(1, 0);
+                }
+                if (CpLayoutDiag.currentGuardStrikes() != 0 || DanpungTheme.healthGuarded())
+                    crossed.add((trial < 2 ? "pre" : "post") + ((trial & 1) == 0 ? "-off" : "-resume"));
+                verifyAllCpsessLinesSchema(lines);
+                cut.close();
+            }
+            check(crossed.isEmpty(), "power interruption counted as CP failure " + crossed);
+            writeFile(stop, "0");
+            writeFile(generation, "9");
+
+            // A new request after a quick restart must get its own full window,
+            // even when it falls inside the usual same-boot coalescing period.
+            for (int delta : new int[]{1000, 6000, 10050}) {
+                writeFile(generation, "10");
+                DanpungTheme.Worker fresh = makeWorker(dir, themeFlag, climateFlag, wm, lines, props);
+                fresh.context.wifiService = wm;
+                SystemProperties.set(DanpungTheme.PROP_PPSWITCH, "v2;1;500;1;500;1");
+                writeFile(new File(dir, CpLayoutDiag.REC_REQUEST), "1 1 1 1\\n");
+                CpLayoutDiag.testNow = 10000L;
+                fresh.refresh();
+                if (delta > 10000) {
+                    CpLayoutDiag.testNow = 20000L;
+                    fresh.refresh();
+                    check(fresh.isBootstrapSettling(), "previous attempt is settling");
+                }
+                writeFile(generation, "11");
+                writeFile(new File(dir, CpLayoutDiag.REC_REQUEST), "1 2 2 1\\n");
+                CpLayoutDiag.testNow = 10000L + delta;
+                fresh.refresh();
+                CpLayoutDiag.testNow = 19999L + delta;
+                fresh.refresh();
+                check(fresh.isBootstrapActive() && !fresh.isBootstrapSettling()
+                        && CpLayoutDiag.currentGuardStrikes()==0, "stale deadline affected the next power cycle " + delta);
+                CpLayoutDiag.testNow = 20000L + delta;
+                fresh.refresh();
+                CpLayoutDiag.testNow += 250L;
+                fresh.refresh();
+                check(CpLayoutDiag.currentGuardStrikes()==1 && !fresh.isBootstrapActive(),
+                        "new timeout in next power cycle must count once " + delta);
+                fresh.close();
+            }
+
+            // The queued retry was also started before OFF. Opening it after
+            // the settle window must not make the old retry a new attempt.
+            writeFile(generation, "12");
+            DanpungTheme.Worker queued = makeWorker(dir, themeFlag, climateFlag, wm, lines, props);
+            queued.context.wifiService = wm;
+            SystemProperties.set(DanpungTheme.PROP_PPSWITCH, "v2;1;500;1;500;1");
+            writeFile(new File(dir, CpLayoutDiag.REC_REQUEST), "1 1 1 1\\n");
+            CpLayoutDiag.testNow = 10000L;
+            queued.refresh();
+            writeFile(new File(dir, CpLayoutDiag.REC_REQUEST), "1 2 2 1\\n");
+            CpLayoutDiag.testNow = 16000L;
+            queued.refresh();
+            check(queued.isBootstrapSettling(), "second request queued");
+            writeFile(generation, "13");
+            for (long time : new long[]{16250L, 26000L, 26250L}) {
+                CpLayoutDiag.testNow = time;
+                queued.refresh();
+            }
+            check(!queued.isBootstrapActive() && CpLayoutDiag.currentGuardStrikes()==0,
+                    "queued request must keep its original power generation");
+            queued.close();
+            // A lost observation alone is insufficient to excuse a failure.
+            DanpungTheme.Worker uncertain = makeWorker(dir, themeFlag, climateFlag, wm, lines, props);
+            uncertain.context.wifiService = wm;
+            SystemProperties.set(DanpungTheme.PROP_PPSWITCH, "v2;1;500;1;500;1");
+            writeFile(new File(dir, CpLayoutDiag.REC_REQUEST), "1 1 1 1\\n");
+            CpLayoutDiag.testNow = 10000L;
+            uncertain.refresh();
+            writeFile(generation, "bad");
+            CpLayoutDiag.testNow = 20000L;
+            uncertain.refresh();
+            CpLayoutDiag.testNow = 20250L;
+            uncertain.refresh();
+            check(CpLayoutDiag.currentGuardStrikes()==1, "missing generation must not excuse failure");
+            uncertain.close();
+            writeFile(generation, "14");
+
             // --- Scenario 1: 2 consecutive pre-SETUP timeouts -> trips guard & deletes READY/REPLY immediately ---
             DanpungTheme.Worker w = makeWorker(dir, themeFlag, climateFlag, wm, lines, props);
             final List<Boolean> ownerFailNotifs = new ArrayList<Boolean>();
@@ -1769,6 +1881,9 @@ class CpBootstrapGuardTests(unittest.TestCase):
             for name in ("StartSession.java", "DanpungTheme.java", "CpLayoutDiag.java"):
                 sources.append(str(CPTHEME_JAVA / name))
             sources.append(str(CPTHEME_TEST))
+            from tools.build import ensure_wireless_host
+            ensure_wireless_host()
+            sources.append(str(WIRELESS_JAVA))
 
             cp = subprocess.run(
                 [javac, "-encoding", "UTF-8", "-d", str(cls_dir), *sources],
@@ -1789,8 +1904,11 @@ class CpBootstrapGuardTests(unittest.TestCase):
             self.assertIn("ALL CHECKS PASSED", r1.stdout)
 
             # 2. Full StartSession + Pre-SETUP guard test matrix
+            power = work_dir / "power"
+            power.mkdir()
             r2 = subprocess.run(
                 [java, "-cp", str(cls_dir), "kr.danpung.cpc.BootstrapGuardTestRunner", str(work_dir)],
+                env=dict(os.environ, DANPUNG_HUB_HOST_MOCK=str(power)),
                 capture_output=True,
                 text=True,
                 check=False,

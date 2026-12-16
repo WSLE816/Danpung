@@ -15,6 +15,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import kr.danpung.grt.ProviderCore;
+import kr.danpung.grt.SystemProbeExternalTest.Radio;
 
 /**
  * Comprehensive host regression tests covering WP-2/WP-3 wireless AP consumer,
@@ -101,7 +102,7 @@ public final class WirelessSwitchRegressionTest {
         Object mWifiInfoValue;
     }
 
-    static final class FakeApRuntime implements ExistingApClient.Runtime {
+    static final class FakeApRuntime implements ExistingApClient.Runtime, ProviderCore.Clock {
         long now;
         String discovery = "";
         ApLease next;
@@ -192,7 +193,9 @@ public final class WirelessSwitchRegressionTest {
     static final SwitchCore.Peer WIRED_CP = new SwitchCore.Peer("cable", "usb0", 1, 0, 0);
 
     static final class FakeSwitchEnv implements DanpungPendingSwitch.Runtime, DanpungPendingSwitch.Probe {
-        final Object service = new Object();
+        final Object service;
+        FakeSwitchEnv() { this(new Object()); }
+        FakeSwitchEnv(Object service) { this.service = service; }
         final Object callback = new Object();
         final Object handler = new Object();
         long now = 1000L;
@@ -213,6 +216,9 @@ public final class WirelessSwitchRegressionTest {
         boolean dropTimeoutResult = true;
         int endProtocolMode = 1; // 1=true, 0=false(pre-call), -1=throw
         boolean throwOnLookup, throwOnUser, throwOnPaired, throwOnSpp;
+        boolean recording;
+        int extraReads;
+        Runnable onEnqueue, onUser;
         Runnable onPaired;
         int endCalls, aaShows, cpShows, sppCalls;
         SwitchCore.Peer lastEnded;
@@ -221,7 +227,12 @@ public final class WirelessSwitchRegressionTest {
         final List<Long> delays = new ArrayList<Long>();
 
         public long now() { return now; }
-        public int user(Object s) throws Exception { if (throwOnUser) throw new RuntimeException("ipc"); return user; }
+        public int user(Object s) throws Exception {
+            if (throwOnUser) throw new RuntimeException("ipc");
+            Runnable hook = onUser; onUser = null;
+            if (hook != null) hook.run();
+            return user;
+        }
         public SwitchCore.Peer current(Object s) { return current; }
         public int currentStatus(Object s) { return currentStatus; }
         public SwitchCore.Peer requested(Object s) { return requested; }
@@ -241,13 +252,17 @@ public final class WirelessSwitchRegressionTest {
         }
         public Object callbackOwner(Object c) { return service; }
         public Object handlerOwner(Object h) { return service; }
-        public boolean enqueue(Object s, Message m, long d) { queue.add(m); delays.add(d); return true; }
+        public boolean enqueue(Object s, Message m, long d) {
+            Runnable hook = onEnqueue; onEnqueue = null;
+            if (hook != null) hook.run();
+            queue.add(m); delays.add(d); return true;
+        }
         public void remove(Object s, Object token) {
             for (int i = queue.size() - 1; i >= 0; i--) {
                 if (queue.get(i).obj == token) { queue.remove(i); delays.remove(i); }
             }
         }
-        public boolean logEnabled() { return false; }
+        public boolean logEnabled() { return recording; }
         public boolean endProtocol(Object s, SwitchCore.Peer p) throws Exception {
             if (endProtocolMode < 0) throw new RuntimeException("remote");
             if (endProtocolMode == 0) return false;
@@ -271,10 +286,10 @@ public final class WirelessSwitchRegressionTest {
         public int gpmStatus(Object s) { return gpmStatus; }
         public int gpmMode(Object s) { return gpmMode; }
         public int caller() { return 1; }
-        public int[] front(Object s) { return new int[]{0, 0}; }
-        public int hfp(Object s, String c, String a) { return 0; }
+        public int[] front(Object s) { extraReads++; return new int[]{0, 0}; }
+        public int hfp(Object s, String c, String a) { extraReads++; return 0; }
         public int reason(Object s) { return 0; }
-        public int timers(Object s) { return hasTimer4 ? 1 : 0; }
+        public int timers(Object s) { extraReads++; return hasTimer4 ? 1 : 0; }
         public int btcmSppAction(Object s, String a) { return btcmAction; }
         public int wiredCp(Object s) { return wiredCpFlag; }
 
@@ -286,23 +301,302 @@ public final class WirelessSwitchRegressionTest {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && args[0].equals("no-native")) {
+            testMissingLibrary();
+            System.out.println("Missing wireless JNI preserves stock AP and timeout");
+            return;
+        }
         testExistingApAndGpm();
         testAaVersionStaleSelectedPeerAndAaver();
         testVersionProbeAndReselectionAbort();
         testQueueInterleave();
         testPhoneProjectionSwitch();
         testFreshBondReceiveOrder();
+        runSwitchMatrix(null);
+        testReselection();
+        testHandoverRaces();
         ExistingApReadyRaceTest.runAll();
         BuiltInApTest.runAll();
         System.out.println("WirelessSwitchRegressionTest " + checks + "/" + checks
-                + " builtin_ap=" + BuiltInApTest.checks + " parity=" + (BuiltInApTest.parityChecked ? "startsession" : "table"));
+                + " builtin_ap=" + BuiltInApTest.checks + " parity=" + (BuiltInApTest.parityChecked ? "startsession" : "table")
+                + " switch_matrix=64");
+    }
+
+    interface MatrixObserver {
+        void attach(Object service);
+        void detach();
+    }
+
+    static void testMissingLibrary() {
+        FakeSwitchEnv e = new FakeSwitchEnv();
+        SwitchFixture.useRuntime(e);
+        SwitchFixture.useProbe(e);
+        e.current = CP1;
+        e.currentStatus = 3;
+        e.holdersMask = 1;
+        Message timer = Message.obtain();
+        timer.what = 4;
+        timer.obj = AA1.address;
+        DanpungPendingSwitch.queued(e.service, timer);
+        DanpungPendingSwitch.selectionStart(e.service);
+        check("no-native-no-skip", !DanpungPendingSwitch.selected(e.service, AA1, AA1.address));
+        check("no-native-foreign-final", !DanpungPendingSwitch.allowFinalTimeoutCancel(e.service, CP1.address, 1));
+        check("no-native-own-final", DanpungPendingSwitch.allowFinalTimeoutCancel(e.service, AA1.address, 2));
+        DanpungPendingSwitch.apWaitSet(e.service, AA1.address, true, true);
+        check("no-native-stock-ap", DanpungPendingSwitch.apWaitConsume(e.service, AA1.address, 0));
+        check("no-native-ap-once", !DanpungPendingSwitch.apWaitConsume(e.service, AA1.address, 0));
+        DanpungPendingSwitch.apWaitSet(e.service, AA1.address, true, true);
+        DanpungPendingSwitch.selectionStart(e.service);
+        check("no-native-new-selection", !DanpungPendingSwitch.apWaitConsume(e.service, AA1.address, 0));
+        check("no-native-no-effect", e.queue.isEmpty() && e.endCalls == 0 && e.sppCalls == 0);
+        check("no-native-no-authorization", SwitchCore.freshTakeover(CP1, 3, CP1.address, 1, 2, false,
+                AA1, 0, 3, 6) < 0);
+    }
+
+    static void testHandoverRaces() {
+        final FakeSwitchEnv e = new FakeSwitchEnv();
+        SwitchFixture.useRuntime(e);
+        SwitchFixture.useProbe(e);
+        e.current = CP1;
+        e.currentStatus = 3;
+        e.holdersMask = 1;
+        e.recording = true;
+        DanpungPendingSwitch.status(e.callback, CP1, 3);
+        DanpungPendingSwitch.selectionStart(e.service);
+        DanpungPendingSwitch.selected(e.service, AA1, AA1.address);
+        e.recording = false;
+        DanpungPendingSwitch.apWaitSet(e.service, AA1.address, false, false);
+        DanpungPendingSwitch.destroyed(new Object());
+        boolean retained = DanpungPendingSwitch.apWaitConsume(e.service, AA1.address, 0);
+        boolean replay = DanpungPendingSwitch.apWaitConsume(e.service, AA1.address, 0);
+        e.onUser = new Runnable() {
+            public void run() { DanpungPendingSwitch.selectionStart(e.service); }
+        };
+        DanpungPendingSwitch.apWaitSet(e.service, AA1.address, true, true);
+        boolean stale = DanpungPendingSwitch.apWaitConsume(e.service, AA1.address, 0);
+        DanpungPendingSwitch.selectionStart(e.service);
+        DanpungPendingSwitch.selected(e.service, AA1, AA1.address);
+        e.onEnqueue = new Runnable() {
+            public void run() { DanpungPendingSwitch.selectionStart(e.service); }
+        };
+        DanpungPendingSwitch.sppRequest(e.service, AA1.address, 0);
+        System.out.println("handover old_owner_retained=" + retained + " duplicate=" + replay
+                + " stale=" + stale + " orphan_spp=" + e.queue.size() + " diagnostic_reads=" + e.extraReads);
+        check("replacement-owner-keeps-wait", retained);
+        check("no-double-ap-resume", !replay);
+        check("reselection-during-user-read", !stale);
+        check("no-orphan-spp-after-reentrant-enqueue", e.queue.isEmpty());
+        check("no-additional-front-hfp-timer-queries", e.extraReads == 0);
+        Message first = Message.obtain(), second = Message.obtain(), last = Message.obtain(), unknown = Message.obtain();
+        first.what = second.what = last.what = unknown.what = 4;
+        first.obj = new String(AA1.address);
+        second.obj = new String(CP1.address);
+        last.obj = new String(AA1.address);
+        unknown.obj = new String(AA1.address);
+        DanpungPendingSwitch.queued(e.service, first);
+        DanpungPendingSwitch.queued(e.service, second);
+        DanpungPendingSwitch.queued(e.service, last);
+        check("timeout-aba-replaced", !DanpungPendingSwitch.beforeMessage(e.handler, first));
+        check("timeout-aba-other", !DanpungPendingSwitch.beforeMessage(e.handler, second));
+        check("timeout-aba-current", DanpungPendingSwitch.beforeMessage(e.handler, last));
+        check("timeout-aba-unknown", DanpungPendingSwitch.beforeMessage(e.handler, unknown));
+        DanpungPendingSwitch.queued(e.service, first);
+        check("timeout-aba-reused-token", DanpungPendingSwitch.beforeMessage(e.handler, first));
+        SwitchFixture.useRuntime(null);
+        SwitchFixture.useProbe(null);
+    }
+
+    /** PP의 순정 슬롯·종료·AP 복귀·활성 통지만 합성한다. 선택, 재예약, 임대 판정은 제품 코드로 실행한다. */
+    static final class MatrixCase {
+        final FakeSwitchEnv e = new FakeSwitchEnv(this);
+        final FakeApRuntime ap = new FakeApRuntime();
+        final List<String> commands = new ArrayList<String>();
+        SwitchCore.Peer waiting;
+        int wakes, accepted;
+
+        void open(Radio radio, SwitchCore.Peer current, MatrixObserver observer) throws Exception {
+            SwitchFixture.useRuntime(e);
+            SwitchFixture.useProbe(e);
+            if (observer != null) observer.attach(this);
+            ApFixture.reset();
+            ApFixture.stockHooks(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+            FakePpHelper.reset(false, false);
+            ApFixture.install(ap, 2);
+            DanpungExistingAp.attachPp(this);
+            ProviderCore provider = new ProviderCore(radio, ap, 100);
+            for (long now : new long[]{1000, 3000, 6000, 7000}) {
+                e.now = ap.now = now;
+                ProviderCore.Snapshot s = provider.refresh();
+                int expected = radio.external == null ? ProviderCore.BUILTIN_PRESENT
+                        : now < 7000 ? ProviderCore.TRANSITION : ProviderCore.READY;
+                check("matrix-discovery-" + radio + "-" + now, s.status == expected);
+                ap.discovery = s.discovery();
+                ByteArrayOutputStream wire = new ByteArrayOutputStream();
+                ProviderCore.write(s, new DataOutputStream(wire));
+                ap.next = ApLease.read(new ByteArrayInputStream(wire.toByteArray()), 0, now);
+                ExistingApClient.pollOnce();
+                ap.drain();
+            }
+            ApLease live = ExistingApClient.current();
+            check("matrix-route-" + radio, radio.external == null
+                    ? live == null && DanpungExistingAp.ppMode() == -1
+                    : live != null && radio.external.equals(live.iface) && DanpungExistingAp.ppMode() == 2);
+            active(current);
+        }
+        void close(MatrixObserver observer) {
+            if (observer != null) observer.detach();
+            DanpungExistingAp.detach(this);
+            ApFixture.reset();
+            SwitchFixture.useRuntime(null);
+            SwitchFixture.useProbe(null);
+        }
+        void active(SwitchCore.Peer phone) {
+            e.current = phone;
+            e.currentStatus = 3;
+            e.holdersMask = phone.type;
+            e.gpmStatus = phone.type == 2 ? 6 : 0;
+            e.records.put(phone.address, new int[]{3, 1});
+            DanpungPendingSwitch.status(e.callback, phone, 3);
+        }
+        boolean tap(SwitchCore.Peer phone) {
+            Message timeout = Message.obtain();
+            timeout.what = 4;
+            timeout.obj = new String(phone.address);
+            e.hasTimer4 = true;
+            DanpungPendingSwitch.queued(this, timeout);
+            DanpungPendingSwitch.selectionStart(this);
+            boolean shown = DanpungPendingSwitch.selected(this, phone, (String)timeout.obj);
+            if (!shown) e.requested = phone;
+            return shown;
+        }
+        // 순정 what=0의 첫 실행이 busy인 경로를 재생해 실제 생성된 재예약의 대상과 횟수를 확인한다.
+        Message retry(SwitchCore.Peer from, SwitchCore.Peer to, String name) {
+            Message stock = Message.obtain();
+            stock.what = 0;
+            stock.obj = to.messageText();
+            SwitchCore.Peer third = from.type == 1 ? (to == AA1 ? AA2 : AA1) : (to == CP1 ? CP2 : CP1);
+            DanpungPendingSwitch.endScheduled(e.callback, third, 4, stock);
+            DanpungPendingSwitch.busy(this, to.address, to.serial);
+            check(name + "-foreign-end", e.queue.isEmpty() && e.endCalls == 0);
+            e.current = EMPTY;
+            e.currentStatus = e.holdersMask = e.gpmStatus = 0;
+            e.records.put(from.address, new int[]{0, 1});
+            DanpungPendingSwitch.status(e.callback, from, 4);
+            DanpungPendingSwitch.endScheduled(e.callback, from, 4, stock);
+            DanpungPendingSwitch.queued(this, stock);
+            check(name + "-stock", DanpungPendingSwitch.beforeMessage(e.handler, stock));
+            DanpungPendingSwitch.busy(this, to.address, to.serial);
+            DanpungPendingSwitch.busy(this, to.address, to.serial);
+            check(name + "-single-retry", e.queue.size() == 1 && e.delays.get(0) == SwitchCore.RETRY_DELAY_MS);
+            Message retry = e.popLast();
+            check(name + "-target", retry.what == 0 && to.messageText().equals(retry.obj));
+            commands.add("retry-" + to.serial + "-" + SwitchCore.RETRY_DELAY_MS);
+            return retry;
+        }
+        void awaitAp(SwitchCore.Peer phone) {
+            waiting = phone;
+            DanpungPendingSwitch.apWaitSet(this, phone.address, true, false);
+            FakePpHelper.k(this);
+            if (FakePpHelper.connectivityActive) dg(); // 순정 위임 이후의 AP 준비 통지
+        }
+        public void dg() {
+            wakes++;
+            if (waiting != null && DanpungPendingSwitch.apWaitConsume(this, waiting.address, e.user)) {
+                accepted++;
+                commands.add("ready-" + waiting.serial);
+            }
+            waiting = null;
+            DanpungPendingSwitch.apWaitSet(this, null, false, false);
+        }
+    }
+
+    static List<String> runSwitchMatrix(MatrixObserver observer) throws Exception {
+        List<String> trace = new ArrayList<String>();
+        SwitchCore.Peer[] phones = {CP1, CP2, AA1, AA2};
+        int same = 0, sibling = 0, cross = 0;
+        for (Radio radio : Radio.values()) for (SwitchCore.Peer from : phones) for (SwitchCore.Peer to : phones) {
+            MatrixCase c = new MatrixCase();
+            FakeSwitchEnv e = c.e;
+            String name = radio + "-" + from.serial + "-" + to.serial;
+            try {
+                c.open(radio, from, observer);
+                ApLease lease = ExistingApClient.current();
+                boolean shown = c.tap(to);
+                check(name + "-selection", shown == (from == to) && e.queue.isEmpty());
+                if (shown) {
+                    same++;
+                    check(name + "-screen", !e.hasTimer4 && e.cpShows + e.aaShows == 1
+                            && (to.type == 1 ? e.cpShows : e.aaShows) == 1 && FakePpHelper.ops.isEmpty());
+                    c.commands.add("show-" + to.serial);
+                } else {
+                    if (from.type == to.type) sibling++; else cross++;
+                    Message m = c.retry(from, to, name);
+                    c.ap.now = e.now += SwitchCore.RETRY_DELAY_MS;
+                    check(name + "-deliver-once", DanpungPendingSwitch.beforeMessage(e.handler, m)
+                            && !DanpungPendingSwitch.beforeMessage(e.handler, m));
+                    c.awaitAp(to);
+                    c.ap.drain();
+                    check(name + "-resume", c.wakes == 1 && c.accepted == 1 && e.cpShows + e.aaShows == 0
+                            && FakePpHelper.ops.equals(Collections.singletonList(lease == null ? "k:on" : "k:skipped")));
+                    DanpungPendingSwitch.idleDispatch(c, to.address, to.serial);
+                    DanpungPendingSwitch.connectDelegated(c, to.type, to.address, to.serial, to.transfer);
+                    c.active(to);
+                    DanpungPendingSwitch.status(e.callback, from, 4);
+                    DanpungPendingSwitch.status(e.callback, to, 3);
+                }
+                check(name + "-quiet", e.queue.isEmpty() && e.sppCalls == 0 && e.endCalls == 0
+                        && c.ap.posted.isEmpty() && ExistingApClient.current() == lease);
+                trace.add(name + " " + c.commands + " " + FakePpHelper.ops);
+            } finally { c.close(observer); }
+        }
+        check("matrix-count", same == 16 && sibling == 16 && cross == 32);
+        return trace;
+    }
+
+    /** 첫 A의 재예약은 이미 큐에서 꺼냈다. B의 AP 복귀와 A 재선택의 순서를 바꿔도 옛 실행 권한은 사라진다. */
+    static void testReselection() throws Exception {
+        for (SwitchCore.Peer a : new SwitchCore.Peer[]{CP1, AA1}) for (boolean readyFirst : new boolean[]{false, true}) {
+            SwitchCore.Peer b = a == CP1 ? CP2 : AA2;
+            SwitchCore.Peer previous = a == CP1 ? AA1 : CP1;
+            String name = "aba-" + a.serial + "-" + readyFirst;
+            MatrixCase c = new MatrixCase();
+            FakeSwitchEnv e = c.e;
+            try {
+                c.open(Radio.GRT, previous, null);
+                ApLease old = ExistingApClient.current();
+                check(name + "-first", !c.tap(a));
+                Message first = c.retry(previous, a, name);
+                c.active(previous);
+                check(name + "-second", !c.tap(b));
+                c.ap.discovery = "1;8;101;1;0";
+                ExistingApClient.pollOnce();
+                c.awaitAp(b);
+                check(name + "-pending", c.wakes == 0 && !ExistingApClient.current(old));
+                c.ap.now = e.now += 100;
+                if (readyFirst) c.ap.setReady(101, 2, e.now, e.now + 3000, 5180, 36);
+                check(name + "-reselect", !c.tap(a));
+                if (!readyFirst) c.ap.setReady(101, 2, e.now, e.now + 3000, 5180, 36);
+                c.ap.drain();
+                check(name + "-old-ready", c.wakes == 1 && c.accepted == 0 && !ExistingApClient.current(old));
+                check(name + "-foreign-final", !DanpungPendingSwitch.allowFinalTimeoutCancel(c, b.address, b.type));
+                Message latest = c.retry(previous, a, name);
+                c.ap.now = e.now += SwitchCore.RETRY_DELAY_MS;
+                check(name + "-same-peer-old-token", !DanpungPendingSwitch.beforeMessage(e.handler, first));
+                check(name + "-new-token", DanpungPendingSwitch.beforeMessage(e.handler, latest)
+                        && !DanpungPendingSwitch.beforeMessage(e.handler, latest));
+                c.awaitAp(a);
+                c.ap.drain();
+                check(name + "-current-ready", c.wakes == 2 && c.accepted == 1 && e.queue.isEmpty()
+                        && e.sppCalls == 0 && e.endCalls == 0 && DanpungPendingSwitch.allowFinalTimeoutCancel(c, a.address, a.type));
+            } finally { c.close(null); }
+        }
     }
 
     /** Live wireless AA of AA1 (holders 2, GPM 6, OEM record 2) with no CarPlay holder yet. */
     static FakeSwitchEnv freshBondEnv() {
         FakeSwitchEnv e = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(e);
-        DanpungPendingSwitch.useProbe(e);
+        SwitchFixture.useRuntime(e);
+        SwitchFixture.useProbe(e);
         e.holdersMask = 2; e.gpmStatus = 6; e.gpmMode = 2;
         e.records.put(AA1.address, new int[]{2, 1});
         e.records.put(CP1.address, new int[]{2, 0});
@@ -393,15 +687,15 @@ public final class WirelessSwitchRegressionTest {
                 && !SwitchCore.freshLateBond(CP1, 1000L, CP2.address, 1000L)
                 && !SwitchCore.freshLateBond(null, 1000L, CP1.address, 1000L)
                 && !SwitchCore.freshLateBond(CP1, -1L, CP1.address, 1000L));
-        DanpungPendingSwitch.useRuntime(new FakeSwitchEnv());
+        SwitchFixture.useRuntime(new FakeSwitchEnv());
     }
 
     static void testExistingApAndGpm() throws Exception {
         // #4, #16, #43, #47, #56, #57, #21, #17, #48, obs B
         FakeApRuntime rt = new FakeApRuntime();
         Object svc1 = new Object();
-        DanpungExistingAp.resetForTest();
-        ExistingApClient.installForTest(rt, 1, null);
+        ApFixture.reset();
+        ApFixture.install(rt, 1);
         DanpungExistingAp.attachGpm(svc1);
 
         // #4 & #16: two different peers + options preserved; lease flap does not wipe AA_PENDING; original deadline kept.
@@ -536,8 +830,8 @@ public final class WirelessSwitchRegressionTest {
 
         // obs B: Service replacement clears stale pendingPp; expired ppDeadline checked on main queue.
         FakePpService pp1 = new FakePpService(), pp2 = new FakePpService();
-        DanpungExistingAp.resetForTest();
-        ExistingApClient.installForTest(rt, 2, null);
+        ApFixture.reset();
+        ApFixture.install(rt, 2);
         DanpungExistingAp.attachPp(pp1);
         rt.now = 50000L;
         rt.discovery = "1;8;10;1;0";
@@ -561,10 +855,10 @@ public final class WirelessSwitchRegressionTest {
 
         // C2-07 (#43): PhoneProjection EXTERNAL_PENDING -> STOCK must invoke stock f.k(ctx) SoftAP startup
         // (turning off Hotspot first via f.l(ctx) if active) and call dg() directly ONLY when Connectivity AP was already ON.
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        ApFixture.reset();
+        ApFixture.stockHooks(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         FakePpService ppStock = new FakePpService();
-        ExistingApClient.installForTest(rt, 2, null);
+        ApFixture.install(rt, 2);
         DanpungExistingAp.attachPp(ppStock);
         // Case 1: SoftAP OFF (alreadyConn == false) -> calls f.k(ctx), keeps dg()=0 for WIFI_AP_STATE_CHANGED.
         FakePpHelper.reset(false, false);
@@ -613,10 +907,10 @@ public final class WirelessSwitchRegressionTest {
                         && FakePpHelper.ops.equals(java.util.Arrays.asList("b:HOTSPOT", "b:CONNECTIVITY", "k:on")));
 
         // C2-07 (#43): HKMC_DiPO (WHO_DIPO=4) EXTERNAL_PENDING -> STOCK and UNAVAILABLE -> STOCK re-invoke Bridge.ensureHotspot!
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        ApFixture.reset();
+        ApFixture.stockHooks(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         Object dipo1 = new Object(), dipo2 = new Object();
-        ExistingApClient.installForTest(rt, 4, null);
+        ApFixture.install(rt, 4);
         DanpungExistingAp.attachDipo(dipo1);
         FakeDipoBridge.reset();
         rt.now = 110000L; rt.discovery = "1;8;12;1;0"; ExistingApClient.pollOnce();
@@ -663,8 +957,8 @@ public final class WirelessSwitchRegressionTest {
         {
             FakeApRuntime rtVer = new FakeApRuntime();
             Object gpmSvc = new Object();
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rtVer, 1, null);
+            ApFixture.reset();
+            ApFixture.install(rtVer, 1);
             DanpungExistingAp.attachGpm(gpmSvc);
             rtVer.now = 50000L;
             rtVer.discovery = "1;1;1;1;0"; // STATE_STOCK
@@ -679,8 +973,8 @@ public final class WirelessSwitchRegressionTest {
             DanpungExistingAp.aaSppWriteAttempt("V1");
             DanpungExistingAp.aaSendWritten(exVer, "V1");
             check("ver-no-result-is-false", !DanpungExistingAp.aaSendSuccess(exVer, "V1", 1));
-            long end = System.currentTimeMillis() + 1500L;
-            while (System.currentTimeMillis() < end && exVer.calls.isEmpty()) {
+            long startNs = System.nanoTime();
+            while (System.nanoTime() - startNs < TimeUnit.MILLISECONDS.toNanos(1500L) && exVer.calls.isEmpty()) {
                 rtVer.drain();
                 if (!exVer.calls.isEmpty()) break;
                 Thread.sleep(20L);
@@ -723,8 +1017,8 @@ public final class WirelessSwitchRegressionTest {
             check("ver-detach-0-retries", exVer.calls.isEmpty());
 
             // 5. RetryProbe Case 1: connection swapped DURING 1st write -> 0 retries, 0 disconnects.
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rtVer, 1, null);
+            ApFixture.reset();
+            ApFixture.install(rtVer, 1);
             DanpungExistingAp.attachGpm(gpmSvc);
             rtVer.now = 50000L;
             rtVer.discovery = "1;1;1;1;0";
@@ -798,8 +1092,8 @@ public final class WirelessSwitchRegressionTest {
             DanpungExistingAp.aaSppWriteResult("P7", false);
             DanpungExistingAp.aaSendWritten(ex7, "P7");
             check("rp7-fail-false", !DanpungExistingAp.aaSendSuccess(ex7, "P7", 1));
-            long wait7 = System.currentTimeMillis() + 1500L;
-            while (System.currentTimeMillis() < wait7) {
+            long start7Ns = System.nanoTime();
+            while (System.nanoTime() - start7Ns < TimeUnit.MILLISECONDS.toNanos(1500L)) {
                 synchronized (rtVer.posted) {
                     if (!rtVer.posted.isEmpty()) break;
                 }
@@ -838,8 +1132,8 @@ public final class WirelessSwitchRegressionTest {
             DanpungExistingAp.aaSppWriteResult("DBL", false);
             DanpungExistingAp.aaSendWritten(exDbl, "DBL");
             check("dbl-1st-fail-false", !DanpungExistingAp.aaSendSuccess(exDbl, "DBL", 1));
-            long waitDbl = System.currentTimeMillis() + 1500L;
-            while (System.currentTimeMillis() < waitDbl && exDbl.calls.isEmpty()) {
+            long startDblNs = System.nanoTime();
+            while (System.nanoTime() - startDblNs < TimeUnit.MILLISECONDS.toNanos(1500L) && exDbl.calls.isEmpty()) {
                 rtVer.drain();
                 if (!exDbl.calls.isEmpty()) break;
                 Thread.sleep(20L);
@@ -885,7 +1179,7 @@ public final class WirelessSwitchRegressionTest {
             DanpungExistingAp.detach(gpmSvc);
         }
 
-        DanpungExistingAp.resetForTest();
+        ApFixture.reset();
     }
 
     /** Fix A2 (0.9.6-r4): stale mStartRequestedDeviceAddress bypass for kind==4, busy/active negative guards, and non-PII aaver telemetry. */
@@ -897,13 +1191,13 @@ public final class WirelessSwitchRegressionTest {
         FakeApRuntime rt = new FakeApRuntime();
         Object gpmSvc = new Object();
         try {
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rt, 1, null);
+            ApFixture.reset();
+            ApFixture.install(rt, 1);
             DanpungExistingAp.attachGpm(gpmSvc);
             rt.now = 10000L;
             rt.discovery = "1;1;30;1;0"; // STATE_STOCK
             ExistingApClient.pollOnce();
-            DanpungExistingAp.testLogSink = sink;
+            ApFixture.captureAaver(sink);
 
             String p1 = "AA:BB:CC:DD:EE:01";
             String p2 = "AA:BB:CC:DD:EE:02";
@@ -931,8 +1225,8 @@ public final class WirelessSwitchRegressionTest {
             DanpungExistingAp.aaSppWriteResult(p2, false);
             DanpungExistingAp.aaSendWritten(ex, p2);
             check("a2-stale-p1-write-fail-false", !DanpungExistingAp.aaSendSuccess(ex, p2, 1));
-            long end = System.currentTimeMillis() + 1500L;
-            while (System.currentTimeMillis() < end && ex.calls.isEmpty()) {
+            long startNs = System.nanoTime();
+            while (System.nanoTime() - startNs < TimeUnit.MILLISECONDS.toNanos(1500L) && ex.calls.isEmpty()) {
                 rt.drain();
                 if (!ex.calls.isEmpty()) break;
                 Thread.sleep(20L);
@@ -1051,9 +1345,9 @@ public final class WirelessSwitchRegressionTest {
             check("a2-aaver-ev5-whys", (ev5WhyMask & ((1 << 1) | (1 << 2) | (1 << 3))) == ((1 << 1) | (1 << 2) | (1 << 3)));
             check("a2-aaver-ev6-whys", (ev6WhyMask & ((1 << 1) | (1 << 2) | (1 << 3) | (1 << 4))) == ((1 << 1) | (1 << 2) | (1 << 3) | (1 << 4)));
         } finally {
-            DanpungExistingAp.testLogSink = null;
+            ApFixture.captureAaver(null);
             DanpungExistingAp.detach(gpmSvc);
-            DanpungExistingAp.resetForTest();
+            ApFixture.reset();
         }
     }
 
@@ -1143,8 +1437,8 @@ public final class WirelessSwitchRegressionTest {
             VersionProbeRuntime rt = new VersionProbeRuntime();
             final VersionProbeExplorer ex = new VersionProbeExplorer();
             ex.mALConnectedThread.put(peer, ex.first);
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rt, 1, null);
+            ApFixture.reset();
+            ApFixture.install(rt, 1);
             DanpungExistingAp.attachGpm(ex.mService);
             ExistingApClient.pollOnce();
             try {
@@ -1205,7 +1499,7 @@ public final class WirelessSwitchRegressionTest {
                 }
             } finally {
                 DanpungExistingAp.detach(ex.mService);
-                DanpungExistingAp.resetForTest();
+                ApFixture.reset();
             }
         }
 
@@ -1214,8 +1508,8 @@ public final class WirelessSwitchRegressionTest {
             VersionProbeRuntime rt = new VersionProbeRuntime();
             VersionProbeExplorer ex = new VersionProbeExplorer();
             ex.mALConnectedThread.put(peer, ex.first);
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rt, 1, null);
+            ApFixture.reset();
+            ApFixture.install(rt, 1);
             DanpungExistingAp.attachGpm(ex.mService);
             ExistingApClient.pollOnce();
             try {
@@ -1231,7 +1525,7 @@ public final class WirelessSwitchRegressionTest {
                 check("vp-reselect-2nd-aborted", ex.sends == 1 && ex.disconnects == 0 && ex.other == 0);
             } finally {
                 DanpungExistingAp.detach(ex.mService);
-                DanpungExistingAp.resetForTest();
+                ApFixture.reset();
             }
         }
 
@@ -1255,8 +1549,8 @@ public final class WirelessSwitchRegressionTest {
             VersionProbeRuntime rt = new VersionProbeRuntime();
             VersionProbeExplorer ex = new VersionProbeExplorer();
             ex.mALConnectedThread.put(peer, ex.first);
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rt, 1, null);
+            ApFixture.reset();
+            ApFixture.install(rt, 1);
             DanpungExistingAp.attachGpm(ex.mService);
             ExistingApClient.pollOnce();
             Object attachedSvc = ex.mService;
@@ -1292,7 +1586,7 @@ public final class WirelessSwitchRegressionTest {
                 }
             } finally {
                 DanpungExistingAp.detach(attachedSvc);
-                DanpungExistingAp.resetForTest();
+                ApFixture.reset();
             }
         }
         // Missing mDipoManager field on Explorer also fails closed on stale bypass.
@@ -1300,8 +1594,8 @@ public final class WirelessSwitchRegressionTest {
             VersionProbeRuntime rt = new VersionProbeRuntime();
             NoDipoExplorer exNoDipo = new NoDipoExplorer();
             exNoDipo.mALConnectedThread.put(peer, exNoDipo.first);
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rt, 1, null);
+            ApFixture.reset();
+            ApFixture.install(rt, 1);
             DanpungExistingAp.attachGpm(exNoDipo.mService);
             ExistingApClient.pollOnce();
             try {
@@ -1311,24 +1605,24 @@ public final class WirelessSwitchRegressionTest {
                 check("vp-stale-A-no-dipo-field-0", exNoDipo.sends == 0 && exNoDipo.disconnects == 0);
             } finally {
                 DanpungExistingAp.detach(exNoDipo.mService);
-                DanpungExistingAp.resetForTest();
+                ApFixture.reset();
             }
         }
 
-        // 4. Delayed TimerTask firing AFTER 2,000 ms deadline AND synchronous 1st-fail already past deadline
+        // 4. Delayed retry firing AFTER 2,000 ms deadline AND synchronous 1st-fail already past deadline
         //    both suppress resend and still guarantee one-shot rfcommDisconnect with aaver ev=4 why=1.
         {
             List<String> sink = Collections.synchronizedList(new ArrayList<String>());
             VersionProbeRuntime rt = new VersionProbeRuntime();
             VersionProbeExplorer ex = new VersionProbeExplorer();
             ex.mALConnectedThread.put(peer, ex.first);
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rt, 1, null);
+            ApFixture.reset();
+            ApFixture.install(rt, 1);
             DanpungExistingAp.attachGpm(ex.mService);
             ExistingApClient.pollOnce();
-            DanpungExistingAp.testLogSink = sink;
+            ApFixture.captureAaver(sink);
             try {
-                // 4a. Clock jumps +2001ms BEFORE the +100ms TimerTask fires -> TimerTask still posts cleanup!
+                // 4a. Clock jumps +2001ms before the +100ms retry runs. Only cleanup may be posted.
                 failVersionWrite(ex, peer, true);
                 rt.time += 2001L;
                 Runnable delayed = rt.queue.poll(3L, TimeUnit.SECONDS);
@@ -1371,9 +1665,9 @@ public final class WirelessSwitchRegressionTest {
                 }
                 check("vp-aaver-ev4-why1", sawDeadlineCleanup);
             } finally {
-                DanpungExistingAp.testLogSink = null;
+                ApFixture.captureAaver(null);
                 DanpungExistingAp.detach(ex.mService);
-                DanpungExistingAp.resetForTest();
+                ApFixture.reset();
             }
         }
 
@@ -1382,8 +1676,8 @@ public final class WirelessSwitchRegressionTest {
         {
             FakeApRuntime rt = new FakeApRuntime();
             Object gpmSvc = new Object();
-            DanpungExistingAp.resetForTest();
-            ExistingApClient.installForTest(rt, 1, null);
+            ApFixture.reset();
+            ApFixture.install(rt, 1);
             DanpungExistingAp.attachGpm(gpmSvc);
             try {
                 // 5a. "B" -> "C" before READY -> 0 replays.
@@ -1443,7 +1737,7 @@ public final class WirelessSwitchRegressionTest {
                 check("vp-defer-A-ok-replayed", ex.calls.size() == 1 && "ver:B:true".equals(ex.calls.get(0)));
             } finally {
                 DanpungExistingAp.detach(gpmSvc);
-                DanpungExistingAp.resetForTest();
+                ApFixture.reset();
             }
         }
     }
@@ -1453,8 +1747,8 @@ public final class WirelessSwitchRegressionTest {
         // Case 1: GPM normal (PENDING -> READY = 1, PENDING -> STOCK = 1)
         FakeApRuntime rt = new FakeApRuntime();
         Object gpm1 = new Object();
-        DanpungExistingAp.resetForTest();
-        ExistingApClient.installForTest(rt, 1, null);
+        ApFixture.reset();
+        ApFixture.install(rt, 1);
         DanpungExistingAp.attachGpm(gpm1);
         FakeExplorer ex = new FakeExplorer();
         ex.mALConnectedThread.put("A", new Object());
@@ -1508,10 +1802,10 @@ public final class WirelessSwitchRegressionTest {
         ex.calls.clear();
 
         // Case 5: PP normal (PENDING -> READY = 1 dg, PENDING -> STOCK = 1 SoftAP)
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        ApFixture.reset();
+        ApFixture.stockHooks(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         FakePpService pp1 = new FakePpService();
-        ExistingApClient.installForTest(rt, 2, null);
+        ApFixture.install(rt, 2);
         DanpungExistingAp.attachPp(pp1);
         FakePpHelper.reset(false, false);
         rt.now = 100000L; rt.discovery = "1;8;21;1;0"; ExistingApClient.pollOnce();
@@ -1564,10 +1858,10 @@ public final class WirelessSwitchRegressionTest {
         check("qi08-pp-pending-stock-ready-1", pp1.dgCalls == 1 && !FakePpHelper.connectivityActive);
 
         // Case 9: DiPO normal + temporary UNAVAILABLE -> recover STOCK = 1
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        ApFixture.reset();
+        ApFixture.stockHooks(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         Object dipoA = new Object(), dipoB = new Object();
-        ExistingApClient.installForTest(rt, 4, null);
+        ApFixture.install(rt, 4);
         DanpungExistingAp.attachDipo(dipoA);
         FakeDipoBridge.reset();
         rt.now = 200000L; rt.discovery = "1;8;22;1;0"; ExistingApClient.pollOnce();
@@ -1627,10 +1921,10 @@ public final class WirelessSwitchRegressionTest {
         check("qi12-dipo-direct-ready-then-stock-0", FakeDipoBridge.started.isEmpty());
 
         // Case 13: PP & DiPO A -> B service replacement interleave (old A runnable MUST NOT wipe B's pending/dispatching -> B = 1!)
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        ApFixture.reset();
+        ApFixture.stockHooks(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         FakePpService ppA = new FakePpService(), ppB = new FakePpService();
-        ExistingApClient.installForTest(rt, 2, null);
+        ApFixture.install(rt, 2);
         DanpungExistingAp.attachPp(ppA);
         rt.now = 300000L; rt.discovery = "1;8;23;1;0"; ExistingApClient.pollOnce();
         check("qi13-ppA-defer", DanpungExistingAp.ppTurnOn());
@@ -1643,10 +1937,10 @@ public final class WirelessSwitchRegressionTest {
         rt.drain(); // R_A runs FIRST, must NOT wipe ppB's pendingPp/ppDispatching; R_B runs SECOND -> ppB = 1!
         check("qi13-pp-replace-A0-B1", ppA.dgCalls == 0 && ppB.dgCalls == 1);
 
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        ApFixture.reset();
+        ApFixture.stockHooks(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         FakeDipoBridge.reset();
-        ExistingApClient.installForTest(rt, 4, null);
+        ApFixture.install(rt, 4);
         DanpungExistingAp.attachDipo(dipoA);
         rt.now = 310000L; rt.discovery = "1;8;24;1;0"; ExistingApClient.pollOnce();
         FakeDipoBridge.ensureHotspot(dipoA);
@@ -1660,10 +1954,10 @@ public final class WirelessSwitchRegressionTest {
         check("qi13-dipo-replace-A0-B1", FakeDipoBridge.started.size() == 1 && FakeDipoBridge.started.get(0) == dipoB);
 
         // Case 14: Same-service re-request interleave for PP & DiPO (older runnable MUST NOT wipe newer request -> 1!)
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        ApFixture.reset();
+        ApFixture.stockHooks(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         FakePpService ppSame = new FakePpService();
-        ExistingApClient.installForTest(rt, 2, null);
+        ApFixture.install(rt, 2);
         DanpungExistingAp.attachPp(ppSame);
         rt.now = 320000L; rt.discovery = "1;8;25;1;0"; ExistingApClient.pollOnce();
         check("qi14-pp-req1", DanpungExistingAp.ppTurnOn());
@@ -1675,10 +1969,10 @@ public final class WirelessSwitchRegressionTest {
         rt.drain(); // R1 sees seq mismatch and exits BEFORE touching pendingPp/ppDispatching; R2 dispatches 1x!
         check("qi14-pp-same-rerequest-1", ppSame.dgCalls == 1);
 
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        ApFixture.reset();
+        ApFixture.stockHooks(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         FakeDipoBridge.reset();
-        ExistingApClient.installForTest(rt, 4, null);
+        ApFixture.install(rt, 4);
         DanpungExistingAp.attachDipo(dipoA);
         rt.now = 340000L; rt.discovery = "1;8;26;1;0"; ExistingApClient.pollOnce();
         FakeDipoBridge.ensureHotspot(dipoA);
@@ -1690,10 +1984,10 @@ public final class WirelessSwitchRegressionTest {
         rt.drain(); // R1 sees seq mismatch and exits BEFORE touching pendingDipo/dipoDispatching; R2 dispatches 1x!
         check("qi14-dipo-same-rerequest-1", FakeDipoBridge.started.size() == 1 && FakeDipoBridge.started.get(0) == dipoA);
         // Active (unexpired) same-service re-request interleave for PP & DiPO -> still dispatches exactly 1x!
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        ApFixture.reset();
+        ApFixture.stockHooks(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         ppSame = new FakePpService();
-        ExistingApClient.installForTest(rt, 2, null);
+        ApFixture.install(rt, 2);
         DanpungExistingAp.attachPp(ppSame);
         rt.now = 360000L; rt.discovery = "1;8;27;1;0"; ExistingApClient.pollOnce();
         check("qi14-pp-active-req1", DanpungExistingAp.ppTurnOn());
@@ -1705,10 +1999,10 @@ public final class WirelessSwitchRegressionTest {
         rt.drain();
         check("qi14-pp-active-rerequest-1", ppSame.dgCalls == 1);
 
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
+        ApFixture.reset();
+        ApFixture.stockHooks(FakePpHelper.class.getName(), FakeDipoBridge.class.getName(), Object.class);
         FakeDipoBridge.reset();
-        ExistingApClient.installForTest(rt, 4, null);
+        ApFixture.install(rt, 4);
         DanpungExistingAp.attachDipo(dipoA);
         rt.now = 370000L; rt.discovery = "1;8;28;1;0"; ExistingApClient.pollOnce();
         FakeDipoBridge.ensureHotspot(dipoA);
@@ -1720,7 +2014,7 @@ public final class WirelessSwitchRegressionTest {
         rt.drain();
         check("qi14-dipo-active-rerequest-1", FakeDipoBridge.started.size() == 1 && FakeDipoBridge.started.get(0) == dipoA);
 
-        DanpungExistingAp.resetForTest();
+        ApFixture.reset();
     }
 
     static void testPhoneProjectionSwitch() throws Exception {
@@ -1739,8 +2033,8 @@ public final class WirelessSwitchRegressionTest {
 
         // #3: Pre-call endProtocol failure rolls back otherAsked & HolderTable cooldown; exception keeps cooldown.
         FakeSwitchEnv env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         env.holdersMask = 1;
         env.records.put(CP1.address, new int[]{3, 1});
         env.records.put(AA1.address, new int[]{0, 1});
@@ -1758,8 +2052,8 @@ public final class WirelessSwitchRegressionTest {
 
         // #45: Same wired CP reactivation revives wait & withdraws stale +1000ms timer.
         env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         env.holdersMask = 1; env.wiredCpFlag = 1; env.current = EMPTY; env.currentStatus = 0;
         DanpungPendingSwitch.selectionStart(env.service);
         DanpungPendingSwitch.selected(env.service, AA1, AA1.address);
@@ -1783,8 +2077,8 @@ public final class WirelessSwitchRegressionTest {
         // restores arg2 on delivery, blocked on reselect/reset/resetAll/remove, unrelated stock message kept.
         for (String ev : new String[]{"none", "reselect", "reset", "resetAll", "remove"}) {
             env = new FakeSwitchEnv();
-            DanpungPendingSwitch.useRuntime(env);
-            DanpungPendingSwitch.useProbe(env);
+            SwitchFixture.useRuntime(env);
+            SwitchFixture.useProbe(env);
             env.current = CP1; env.currentStatus = 3; env.requested = AA1;
             DanpungPendingSwitch.selectionStart(env.service);
             DanpungPendingSwitch.selected(env.service, AA1, AA1.address);
@@ -1814,8 +2108,8 @@ public final class WirelessSwitchRegressionTest {
         // #52: Real V039 tap order (c() queues what=4 BEFORE g() calls selectionStart() + selected()):
         // A's late final status does NOT cancel B's what=4; B's own final status cancels B's what=4!
         env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         Message t4 = Message.obtain(); t4.what = 4; t4.obj = AA2.address;
         env.hasTimer4 = true;
         DanpungPendingSwitch.queued(env.service, t4); // c(AA2) BEFORE g(AA2)
@@ -1826,8 +2120,8 @@ public final class WirelessSwitchRegressionTest {
 
         // #54: apWaitSet / apWaitConsume freshness across valid, selectionStart, resetAll, targetRemoved, user switch.
         env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         DanpungPendingSwitch.apWaitSet(env.service, AA1.address, true, true);
         check("sw54-valid-ap-wait-consumes-true", DanpungPendingSwitch.apWaitConsume(env.service, AA1.address, 0));
         DanpungPendingSwitch.apWaitSet(env.service, AA1.address, false, false);
@@ -1841,8 +2135,8 @@ public final class WirelessSwitchRegressionTest {
 
         // #53: holders=-1 preserves HolderTable, while confirmed mask>=0 bit-clear marks holder stale (DualSwitchTest:88).
         env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         env.records.put(CP1.address, new int[]{3, 1});
         env.records.put(AA1.address, new int[]{0, 1});
         DanpungPendingSwitch.status(env.callback, CP1, 3);
@@ -1868,8 +2162,8 @@ public final class WirelessSwitchRegressionTest {
         // #58 & #59: Sole AA in slot & sole CP with empty slot open screen 1x with 0 self-termination;
         // connectionTimedOut never wipes live HolderTable entry.
         env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         env.holdersMask = 2; env.gpmStatus = 6; env.gpmMode = 2;
         env.records.put(AA1.address, new int[]{3, 1});
         DanpungPendingSwitch.status(env.callback, AA1, 3);
@@ -1878,8 +2172,8 @@ public final class WirelessSwitchRegressionTest {
         check("sw58-sole-aa-in-slot-handled", DanpungPendingSwitch.selected(env.service, AA1, AA1.address) && env.aaShows == 1);
 
         env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         env.holdersMask = 1;
         env.records.put(CP1.address, new int[]{3, 1});
         DanpungPendingSwitch.status(env.callback, CP1, 3);
@@ -1897,8 +2191,8 @@ public final class WirelessSwitchRegressionTest {
         // #60: CP end at 9000..10000ms grants single +1000ms handover; 10001ms is rejected; normal selection still expires at 10001ms.
         for (long endAt : new long[]{9000L, 9001L, 9999L, 10000L}) {
             env = new FakeSwitchEnv();
-            DanpungPendingSwitch.useRuntime(env);
-            DanpungPendingSwitch.useProbe(env);
+            SwitchFixture.useRuntime(env);
+            SwitchFixture.useProbe(env);
             env.now = 0L; env.current = CP1; env.currentStatus = 3; env.requested = AA1;
             DanpungPendingSwitch.selectionStart(env.service);
             DanpungPendingSwitch.selected(env.service, AA1, AA1.address);
@@ -1910,8 +2204,8 @@ public final class WirelessSwitchRegressionTest {
         }
         // #61: connectDelegated consumes +1s reservation ONLY for matching (service, user, target, ppType, transfer).
         env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         env.now = 0L; env.current = CP1; env.currentStatus = 3; env.requested = AA1;
         DanpungPendingSwitch.selectionStart(env.service);
         DanpungPendingSwitch.selected(env.service, AA1, AA1.address);
@@ -1925,8 +2219,8 @@ public final class WirelessSwitchRegressionTest {
 
         // #7, #18, #37, #51, #53 + obs A: SPP retry checks.
         env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         env.now = 0L; env.current = CP1; env.currentStatus = 3; env.requested = AA1;
         DanpungPendingSwitch.selectionStart(env.service);
         DanpungPendingSwitch.selected(env.service, AA1, AA1.address);
@@ -1972,8 +2266,8 @@ public final class WirelessSwitchRegressionTest {
 
         // #7: Exception inside requestSpp (unknown receipt) does NOT schedule another auto-repeat!
         env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         env.now = 0L; env.current = CP1; env.currentStatus = 3; env.requested = AA1;
         DanpungPendingSwitch.selectionStart(env.service);
         DanpungPendingSwitch.selected(env.service, AA1, AA1.address);
@@ -1987,8 +2281,8 @@ public final class WirelessSwitchRegressionTest {
         // 20ms handover after AA END, early mask bit-2 clear holds once for 20ms, AA reactivation revives wait,
         // gpm!=6 does not enable endFirst, and selectDual (reason=17) retains ready[1]==1 guard.
         env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         env.holdersMask = 2; env.gpmStatus = 6; env.gpmMode = 2;
         env.records.put(AA1.address, new int[]{2, 1});
         env.records.put(CP1.address, new int[]{0, 0});
@@ -2019,8 +2313,8 @@ public final class WirelessSwitchRegressionTest {
 
         // Guard: gpmStatus != 6 does NOT enable aaFirst endFirst.
         env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         env.holdersMask = 2; env.gpmStatus = 4; env.gpmMode = 2;
         env.records.put(AA1.address, new int[]{2, 1});
         env.records.put(CP1.address, new int[]{0, 0});
@@ -2037,8 +2331,8 @@ public final class WirelessSwitchRegressionTest {
 
         // Guard: selectDual (reason=17, same-slot dual holder) still enforces ready[1]==1 (why=9).
         env = new FakeSwitchEnv();
-        DanpungPendingSwitch.useRuntime(env);
-        DanpungPendingSwitch.useProbe(env);
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
         env.holdersMask = 3; env.gpmStatus = 6; env.gpmMode = 2;
         env.records.put(AA1.address, new int[]{3, 1});
         env.records.put(CP1.address, new int[]{3, 0}); // ready[1]==0!
@@ -2055,8 +2349,8 @@ public final class WirelessSwitchRegressionTest {
         // Audit P1 (SlotReview): 4 during-paired TOCTOU counterexamples (epoch, other, expired, user -> endCalls=0; baseline -> 1).
         for (final String mode : new String[]{"baseline", "epoch", "other", "expired", "user"}) {
             final FakeSwitchEnv senv = new FakeSwitchEnv();
-            DanpungPendingSwitch.useRuntime(senv);
-            DanpungPendingSwitch.useProbe(senv);
+            SwitchFixture.useRuntime(senv);
+            SwitchFixture.useProbe(senv);
             senv.holdersMask = 2; senv.gpmStatus = 6; senv.gpmMode = 2;
             senv.records.put(AA1.address, new int[]{2, 1});
             senv.records.put(CP1.address, new int[]{0, 0});
@@ -2104,7 +2398,7 @@ public final class WirelessSwitchRegressionTest {
         }
 
         // #14: SystemProbe 3-class + external decision check (via reflection or direct package check in SystemProbeTest).
-        DanpungPendingSwitch.useRuntime(null);
-        DanpungPendingSwitch.useProbe(null);
+        SwitchFixture.useRuntime(null);
+        SwitchFixture.useProbe(null);
     }
 }

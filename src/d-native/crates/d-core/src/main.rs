@@ -6,6 +6,8 @@ mod ctl;
 #[cfg(target_os = "linux")]
 mod health;
 #[cfg(target_os = "linux")]
+mod hub;
+#[cfg(target_os = "linux")]
 mod hooks;
 #[cfg(target_os = "linux")]
 mod logd;
@@ -88,6 +90,7 @@ fn applet(name: &str) -> Option<(&'static str, &'static std::ffi::CStr)> {
     Some(match name {
         "DProp" | "prop" => ("prop", c"DProp"),
         "DCtl" | "ctl" => ("ctl", c"DCtl"),
+        "hub" => ("hub", c"DHub"),
         "DHealth" | "health" => ("health", c"DHealth"),
         "DClimate" | "climate" => ("climate", c"DClimate"),
         "DLogd" | "logd" => ("logd", c"DLogd"),
@@ -158,6 +161,8 @@ fn main() -> ExitCode {
             println!("DCore selftest ok");
             0
         }
+        #[cfg(target_os = "linux")]
+        "hub" => hub::run(&args),
         #[cfg(target_os = "linux")]
         "hook" => hooks::run(&args),
         #[cfg(target_os = "linux")]

@@ -7,12 +7,11 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
-import java.util.Timer;
-import java.util.TimerTask;
 import java.util.WeakHashMap;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Exact-Korean application consumers of an already running external GRT AP.
@@ -25,14 +24,14 @@ public final class DanpungExistingAp {
     private static WeakReference<Object> service=new WeakReference<Object>(null);
     private static int role;
     private static PendingWake pendingWake;
-    private static long attached;
+    private static volatile long attached;
+    private static volatile int requestCycle;
     private static boolean pendingPp,pendingIap,pendingDipo,ppDispatching,iapDispatching,dipoDispatching;
     private static WeakReference<Object> pendingPpOwner,pendingIapOwner,pendingDipoOwner;
     private static long pendingPpTok,pendingIapTok,pendingDipoTok;
     private static long ppDeadline,iapDeadline,dipoDeadline;
     private static long ppRequestSeq,iapRequestSeq,dipoRequestSeq,gpmRequestSeq;
-    private static Timer iapRetryTimer;
-    private static Timer aaVersionRetryTimer;
+    private static ScheduledThreadPoolExecutor retryTimer;
     private static final int IAP_RETRY_MAX=8;
     private static final long IAP_RETRY_DELAY_MS=75L;
     private static final long AA_VERSION_RETRY_DELAY_MS=100L;
@@ -41,7 +40,6 @@ public final class DanpungExistingAp {
     private static volatile String dipoBridgeClass="com.ev6.cpwl.Bridge";
     private static volatile Class<?> contextParamType=Context.class;
     private static final long RETRY_MS=10000L;
-    static volatile List<String> testLogSink;
     private static final String AAVER_TAG="DanpungPPSwitch";
     private static final Object AAVER_LOCK=new Object();
     private static int aaverSeq;
@@ -101,44 +99,67 @@ public final class DanpungExistingAp {
         pendingPpOwner=null;pendingIapOwner=null;pendingDipoOwner=null;
         pendingPpTok=0L;pendingIapTok=0L;pendingDipoTok=0L;
         ppDeadline=0L;iapDeadline=0L;dipoDeadline=0L;
-        if(iapRetryTimer!=null){
-            try{iapRetryTimer.cancel();}catch(Throwable ignored){ }
-            iapRetryTimer=null;
+        if(retryTimer!=null){
+            try{retryTimer.shutdown();}catch(Throwable ignored){ }
+            retryTimer=null;
         }
-        if(aaVersionRetryTimer!=null){
-            try{aaVersionRetryTimer.cancel();}catch(Throwable ignored){ }
-            aaVersionRetryTimer=null;
+    }
+
+    // One role can be attached at a time. Replacement detaches the old queue
+    // without interrupting an executing action. Each callback rechecks its owner.
+    private static void scheduleRetryLocked(Runnable action,long delay){
+        if(retryTimer==null)retryTimer=ExistingApClient.deadlines(
+                role==1?"Danpung-AP-aa-ver-retry":"Danpung-AP-iap-retry");
+        retryTimer.schedule(action,delay,TimeUnit.MILLISECONDS);
+    }
+
+    // AP readiness and ACC can race on independent threads. Move one service's
+    // requests together, but never rebind an old request to a new power cycle.
+    private static boolean beginCycleLocked(){
+        int current=WirelessPolicy.powerCycle();
+        if(current!=requestCycle){
+            attached++;
+            requestCycle=current;
+            clearPendingSlotsLocked();
+            if(pendingWake!=null)pendingWake.replaced();
         }
+        return current>=0;
+    }
+    private static boolean sameCycle(){
+        int current=WirelessPolicy.powerCycle();
+        return current>=0&&requestCycle==current;
     }
 
     private static synchronized ServiceBinding snapshotBinding(int expectedRole, Object explicitOwner){
         if(role!=expectedRole||pendingWake==null||pendingWake.targetRole!=expectedRole)return null;
         Object cur=service.get();
         if(cur==null||(explicitOwner!=null&&cur!=explicitOwner))return null;
+        beginCycleLocked();
         ExistingApClient.start(expectedRole);
         return new ServiceBinding(pendingWake,cur,attached);
     }
 
     private static boolean bindingCurrentLocked(ServiceBinding b){
-        return b!=null&&pendingWake==b.wake&&service.get()==b.owner&&attached==b.token;
+        return b!=null&&pendingWake==b.wake&&service.get()==b.owner&&attached==b.token&&sameCycle();
     }
 
     private static synchronized void attach(Object owner,PendingWake wake){
         if(owner==null)return;
         int which=wake.targetRole;
-        boolean replaced=service.get()!=owner||role!=which;
+        // Repeated lifecycle notifications for one live service must not
+        // invalidate an outstanding request or its already posted wake.
+        if(service.get()==owner&&role==which&&pendingWake!=null)return;
         service=new WeakReference<Object>(owner);role=which;attached++;
-        if(replaced){
-            clearPendingSlotsLocked();
-            ppRequestSeq++;iapRequestSeq++;dipoRequestSeq++;gpmRequestSeq++;
-            if(pendingWake!=null&&pendingWake.targetRole!=which)pendingWake.detached();
-            wake.replaced();
-        }
+        requestCycle=WirelessPolicy.powerCycle();
+        clearPendingSlotsLocked();
+        ppRequestSeq++;iapRequestSeq++;dipoRequestSeq++;gpmRequestSeq++;
+        if(pendingWake!=null&&pendingWake.targetRole!=which)pendingWake.detached();
+        wake.replaced();
         pendingWake=wake;
-        ExistingApClient.listen(null);
         ExistingApClient.listenState(wake);
         ExistingApClient.start(which);
         signalReady();
+        if(pendingWake==wake&&service.get()==owner)ExistingApClient.bindRoute(which);
     }
     public static void attachGpm(Object owner){attach(owner,new GpmWake());}
 
@@ -151,8 +172,10 @@ public final class DanpungExistingAp {
         if(service.get()!=owner)return;
         service.clear();attached++;clearPendingSlotsLocked();
         ppRequestSeq++;iapRequestSeq++;dipoRequestSeq++;gpmRequestSeq++;
+        ExistingApClient.listenState(null);
         ExistingApClient.stop();
         if(pendingWake!=null)pendingWake.detached();
+        pendingWake=null;
     }
 
     private static synchronized boolean ensure(int which){
@@ -223,7 +246,6 @@ public final class DanpungExistingAp {
     private static int builtInFixes;
     // DCore logd가 구조화 행(`<name> v=1 key=숫자`)으로 수집하는 기존 태그. SSID/PSK는 넣지 않는다.
     private static final String AP_TAG="DanpungExistingAp";
-    static volatile List<String> testApLogSink;
 
     /**
      * 초기화 직후 softap.conf에는 vendorSpecific이 없어 startAccessPoint()가 일반 SSID/preSharedKey로 hostapd를
@@ -287,7 +309,7 @@ public final class DanpungExistingAp {
                 // 반복 기동 요청은 마지막 시도당 한 행만 남긴다.
                 if(builtInSkipLoggedAt!=builtInFixAt){
                     builtInSkipLoggedAt=builtInFixAt;
-                    apLog("builtin-ap v=1 fix=2 vendor="+(vendor?1:0)+" mode="+mode+" on="+(on?1:0)+" live="+live
+                    writeLog(AP_TAG,"builtin-ap v=1 fix=2 vendor="+(vendor?1:0)+" mode="+mode+" on="+(on?1:0)+" live="+live
                             +" tries="+builtInFixes);
                 }
                 return;
@@ -302,14 +324,14 @@ public final class DanpungExistingAp {
             step=1;
             // WifiManager.setWifiApConfiguration은 boolean을 돌려준다. false면 저장되지 않은 것으로 보고 재시작하지 않는다.
             if(Boolean.FALSE.equals(apMethod(wifi,"setWifiApConfiguration",config,false).invoke(wifi,config))){
-                apLog("builtin-ap v=1 fix=0 step=1 restart="+(restart?1:0));
+                writeLog(AP_TAG,"builtin-ap v=1 fix=0 step=1 restart="+(restart?1:0));
                 return;
             }
             step=2;
             // 같은 WifiApConfigStore 채널로 저장 뒤에 처리되는 조회: 실제로 저장된 Connectivity 설정만 재시작에 쓴다.
             Object saved=call(wifi,"getWifiApConfiguration",new Class<?>[0]);
             if(saved==null||apText(saved,"vendorSpecific")==null||apInt(saved,"apMode")!=2){
-                apLog("builtin-ap v=1 fix=0 step=2 restart="+(restart?1:0));
+                writeLog(AP_TAG,"builtin-ap v=1 fix=0 step=2 restart="+(restart?1:0));
                 return;
             }
             step=3;
@@ -324,10 +346,10 @@ public final class DanpungExistingAp {
                 connectivity.invoke(wifi,saved,Boolean.TRUE);
                 step=5;
             }
-            apLog("builtin-ap v=1 fix=1 restart="+(restart?1:0)+" vendor="+(vendor?1:0)+" mode="+mode
+            writeLog(AP_TAG,"builtin-ap v=1 fix=1 restart="+(restart?1:0)+" vendor="+(vendor?1:0)+" mode="+mode
                     +" on="+(on?1:0)+" live="+live);
         }catch(Exception failed){
-            apLog("builtin-ap v=1 fix=0 step="+step+" restart="+(restart?1:0));
+            writeLog(AP_TAG,"builtin-ap v=1 fix=0 step="+step+" restart="+(restart?1:0));
         }
     }
 
@@ -412,18 +434,14 @@ public final class DanpungExistingAp {
             return v instanceof String?(String)v:"";
         }catch(Throwable ignored){return "";}
     }
-    private static void apLog(String line){
-        List<String> sink=testApLogSink;
-        if(sink!=null){
-            try{sink.add(line);}catch(Throwable ignored){ }
-        }
+    private static void writeLog(String tag,String line){
         try{
             Method m=logInfo;
             if(m==null){
                 m=Class.forName("android.util.Log").getMethod("i",String.class,String.class);
                 logInfo=m;
             }
-            m.invoke(null,AP_TAG,line);
+            m.invoke(null,tag,line);
         }catch(Throwable ignored){ }
     }
 
@@ -607,6 +625,7 @@ public final class DanpungExistingAp {
 
     private static synchronized boolean deferAa(Object explorer,String peer,int kind,Object extra){
         if(!ensure(1))return false;
+        if(!beginCycleLocked())return true;
         if(ExistingApClient.current()!=null)return false;
         if(!ExistingApClient.pendingHint())return ExistingApClient.blockStaleExternal();
         // Never replay a request against a new peer, a new SPP connection to the
@@ -1016,9 +1035,8 @@ public final class DanpungExistingAp {
             if(!GpmWake.RETRIED_CONNECTIONS.containsKey(conn)){
                 if(now<=deadline){
                     GpmWake.RETRIED_CONNECTIONS.put(conn,Boolean.TRUE);
-                    if(aaVersionRetryTimer==null)aaVersionRetryTimer=new Timer("Danpung-AP-aa-ver-retry",true);
                     try{
-                        aaVersionRetryTimer.schedule(new TimerTask(){public void run(){
+                        scheduleRetryLocked(new Runnable(){public void run(){
                             Object ex=exRef.get();
                             Object expectedConn=connRef.get();
                             if(ex==null||expectedConn==null)return;
@@ -1134,9 +1152,7 @@ public final class DanpungExistingAp {
     }
     private static void aaverLog(int ev, boolean compat, int why){
         try{
-            List<String> sink=testLogSink;
-            boolean logOn=aaverLogEnabled();
-            if(sink==null&&!logOn)return;
+            if(!aaverLogEnabled())return;
             if(ev<1||ev>6)return;
             if(why<0||why>7)why=0;
             int st=aaverState();
@@ -1145,20 +1161,7 @@ public final class DanpungExistingAp {
                 if(aaverSeq>=99999999||aaverSeq<0)aaverSeq=0;
                 seq=++aaverSeq;
             }
-            String line="aaver v=1 seq="+seq+" ev="+ev+" compat="+(compat?1:0)+" state="+st+" why="+why;
-            if(sink!=null){
-                try{sink.add(line);}catch(Throwable ignored){ }
-            }
-            if(logOn){
-                try{
-                    Method m=logInfo;
-                    if(m==null){
-                        m=Class.forName("android.util.Log").getMethod("i",String.class,String.class);
-                        logInfo=m;
-                    }
-                    m.invoke(null,AAVER_TAG,line);
-                }catch(Throwable ignored){ }
-            }
+            writeLog(AAVER_TAG,"aaver v=1 seq="+seq+" ev="+ev+" compat="+(compat?1:0)+" state="+st+" why="+why);
         }catch(Throwable ignored){ }
     }
     private static boolean samePeer(String a, String b){
@@ -1218,7 +1221,7 @@ public final class DanpungExistingAp {
             channel=builtInIap2(owner,built);
             if(channel<0)return false;
             ssid=built[0];psk=built[1];
-            if(aaverLogEnabled()||testApLogSink!=null)apLog("iap2-builtin v=1 channel="+channel);
+            if(aaverLogEnabled())writeLog(AP_TAG,"iap2-builtin v=1 channel="+channel);
         }else{
             ssid=s.ssid;psk=s.psk;channel=s.channel;
         }
@@ -1256,6 +1259,7 @@ public final class DanpungExistingAp {
                     long handle=((Long)call(owner,handleMethod,new Class<?>[0])).longValue();
                     if(handle==0)return !builtIn;
                     if(s!=null&&!ExistingApClient.current(s))return true;
+                    if(!sameCycle()||attached!=b.token)return true;
                     invoked=true;
                     if(!Boolean.TRUE.equals(send.invoke(null,Long.valueOf(handle),parcel)))
                         reason=IapNativeHealth.REJECTED;
@@ -1275,15 +1279,13 @@ public final class DanpungExistingAp {
         return !builtIn||invoked;
     }
 
-    private static synchronized void changedState(PendingWake wake,int afterState,ApLease before,ApLease after){
+    private static synchronized void changedState(PendingWake wake,int beforeState,int afterState,ApLease before,ApLease after){
         if(wake!=pendingWake||service.get()==null)return;
-        if(before!=null&&(after==null||!before.sameTransport(after))){
-            wake.lostTransport();
-        }
-        if(afterState==ExistingApClient.STATE_EXTERNAL_READY
-                ||afterState==ExistingApClient.STATE_STOCK){
-            signalPending();
-        }
+        if(!beginCycleLocked())return;
+        boolean changed=before==null?after!=null:!before.sameTransport(after);
+        int effects=WirelessPolicy.decide(33,beforeState,afterState,before!=null?1:0,changed?1:0,0L,0L);
+        if(before!=null&&(effects<0||(effects&1)!=0))wake.lostTransport();
+        if(effects>=0&&(effects&2)!=0)signalPending();
     }
     private static synchronized void clearExplorerDataIfExternal(Object explorer){
         if(explorer==null)return;
@@ -1319,7 +1321,16 @@ public final class DanpungExistingAp {
         PendingWake(int which){targetRole=which;}
 
         public final void stateChanged(int beforeState,int afterState,ApLease before,ApLease after){
-            changedState(this,afterState,before,after);
+            changedState(this,beforeState,afterState,before,after);
+        }
+        // The subscriber never exports an owner, peer, credential or network address.
+        static final int DROP=1, DISPATCH=2;
+        static int action(boolean bound,boolean pending,boolean posted,long now,long deadline){
+            return WirelessPolicy.decide(32,bound&&sameCycle()?1:0,pending?1:0,posted?1:0,0,now,deadline);
+        }
+        static int action(Object owner,long token,WeakReference<Object> request,long requestToken,
+                          boolean pending,boolean posted,long now,long deadline){
+            return action(request!=null&&request.get()==owner&&requestToken==token,pending,posted,now,deadline);
         }
         void onStock(ServiceBinding binding){ }
         boolean send(ServiceBinding binding,Object owner,ApLease lease,String lockMethod,String handleMethod){
@@ -1328,11 +1339,11 @@ public final class DanpungExistingAp {
         void lostTransport(){ }
         void replaced(){ }
         void detached(){ }
-        void reset(){ }
         abstract void dispatch(Object owner,long token,long now);
     }
 
     private static synchronized void signalPending(){
+        if(!sameCycle())return;
         ApLease live=ExistingApClient.current();
         if(live==null&&ExistingApClient.state()!=ExistingApClient.STATE_STOCK)return;
         Object owner=service.get();
@@ -1371,21 +1382,19 @@ public final class DanpungExistingAp {
             replaced();
             SEND_STACK.remove();REPLAY_DEADLINE.remove();
         }
-        @Override void reset(){
-            detached();
-            EXT_DATA_INSTANCES.clear();EXT_CRED_INSTANCES.clear();EXPLORER_CANCEL_SEQ.clear();
-        }
         @Override void dispatch(final Object owner,final long token,long now){
             if(AA_PENDING.isEmpty())return;
             final ArrayList<AaWork> waiting=new ArrayList<AaWork>();
             for(int i=AA_PENDING.size()-1;i>=0;i--){
                 PendingAa p=AA_PENDING.get(i);
                 Object o=p.owner.get();
-                if(o==null||p.token!=token||now>p.deadline||p.cancelSeq!=cancelSeqLocked(o)){
+                boolean bound=o!=null&&p.token==token&&p.cancelSeq==cancelSeqLocked(o);
+                int next=action(bound,true,p.dispatching,now,p.deadline);
+                if(next==DROP||next<0){
                     AA_PENDING.remove(i);
                     continue;
                 }
-                if(!p.dispatching){
+                if(next==DISPATCH){
                     long seq=++gpmRequestSeq;
                     p.dispatchSeq=seq;
                     p.dispatching=true;
@@ -1397,30 +1406,20 @@ public final class DanpungExistingAp {
                 for(AaWork w:waiting)try{
                     PendingAa p=w.item;
                     Object explorer=p.owner.get();
-                    boolean proceed=false;
                     synchronized(DanpungExistingAp.class){
                         if(service.get()!=owner||attached!=token)return;
                         if(!AA_PENDING.contains(p)||p.dispatchSeq!=w.seq)continue;
                         long runNow=ExistingApClient.now();
-                        if(explorer==null||p.token!=attached||runNow>p.deadline||p.cancelSeq!=cancelSeqLocked(explorer)){
+                        boolean bound=explorer!=null&&p.token==attached&&p.cancelSeq==cancelSeqLocked(explorer);
+                        if(action(bound,true,false,runNow,p.deadline)!=DISPATCH){
                             AA_PENDING.remove(p);
                             continue;
                         }
-                        if(ExistingApClient.current()==null){
-                            int st=ExistingApClient.state();
-                            if(st==ExistingApClient.STATE_STOCK){
-                                // Live state is stock: allow stock delivery below.
-                            }else if(st==ExistingApClient.STATE_EXTERNAL_READY&&ExistingApClient.current()!=null){
-                                // External lease became live concurrently: allow external delivery below.
-                            }else{
-                                // STATE_EXTERNAL_PENDING or transient STATE_UNAVAILABLE within deadline: preserve pending item.
-                                p.dispatching=false;
-                                continue;
-                            }
+                        if(dispatchTransport()==ExistingApClient.STATE_UNAVAILABLE){
+                            p.dispatching=false;
+                            continue;
                         }
-                        proceed=true;
                     }
-                    if(!proceed)continue;
                     Object liveConn=p.kind==4
                             ?connectionForVersion(explorer,p.peer,p.initialSelected,true)
                             :connection(explorer,p.peer,p.kind);
@@ -1432,7 +1431,7 @@ public final class DanpungExistingAp {
                     }
                     synchronized(DanpungExistingAp.class){
                         if(service.get()!=owner||attached!=token)return;
-                        if(p.dispatchSeq!=w.seq||!AA_PENDING.remove(p))continue;
+                        if(p.dispatchSeq!=w.seq||!AA_PENDING.remove(p)||!sameCycle())continue;
                     }
                     String method=p.kind==1?"handleRequestInfo":p.kind==2?"sendStartRequestMessage":p.kind==5?"handleStartRequest":"sendVersionRequestMessage";
                     Class<?>[] sig=p.kind==4?new Class<?>[]{String.class,Boolean.TYPE}:new Class<?>[]{String.class};
@@ -1454,90 +1453,96 @@ public final class DanpungExistingAp {
         }
     }
 
+    // A worker can publish between current() and state(). Only a live second
+    // sample allows external dispatch. Pending/unavailable requests stay queued.
+    private static int dispatchTransport(){
+        if(ExistingApClient.current()!=null)return ExistingApClient.STATE_EXTERNAL_READY;
+        int state=ExistingApClient.state();
+        if(state==ExistingApClient.STATE_STOCK)return state;
+        if(state==ExistingApClient.STATE_EXTERNAL_READY&&ExistingApClient.current()!=null)return state;
+        return ExistingApClient.STATE_UNAVAILABLE;
+    }
+
+    // Keep role-specific posts in their own classes for DEX closure. Access the
+    // private slots here so Java 7 needs no synthetic getter/setter per field.
     private static final class PpWake extends PendingWake {
         PpWake(){super(2);}
         @Override void dispatch(final Object owner,final long token,long now){
-            if(!pendingPp||ppDispatching)return;
-            if(now>ppDeadline||pendingPpOwner==null||pendingPpOwner.get()!=owner||pendingPpTok!=token){
-                pendingPp=false;pendingPpOwner=null;pendingPpTok=0L;return;
-            }
+            if(!beginPpLocked(owner,token,now))return;
             final long reqSeq=ppRequestSeq;
-            ppDispatching=true;
             ExistingApClient.post(new Runnable(){public void run(){
-                boolean runStock=false;
-                synchronized(DanpungExistingAp.class){
-                    if(role!=2||service.get()!=owner||attached!=token||ppRequestSeq!=reqSeq)return;
-                    if(pendingPpOwner==null||pendingPpOwner.get()!=owner||pendingPpTok!=token){
-                        pendingPp=false;pendingPpOwner=null;pendingPpTok=0L;ppDispatching=false;return;
-                    }
-                    ppDispatching=false;
-                    if(!pendingPp)return;
-                    if(ExistingApClient.now()>ppDeadline){pendingPp=false;pendingPpOwner=null;pendingPpTok=0L;return;}
-                    if(ExistingApClient.current()==null){
-                        int st=ExistingApClient.state();
-                        if(st==ExistingApClient.STATE_STOCK){
-                            runStock=true;
-                        }else if(st==ExistingApClient.STATE_EXTERNAL_READY&&ExistingApClient.current()!=null){
-                            runStock=false;
-                        }else{
-                            return;
-                        }
-                    }
-                    pendingPp=false;pendingPpOwner=null;pendingPpTok=0L;
-                }
-                synchronized(DanpungExistingAp.class){
-                    if(role!=2||service.get()!=owner||attached!=token)return;
-                }
-                try{
-                    if(runStock)resumePpStock(owner);
-                    else call(owner,ppResumeName(owner),new Class<?>[0]);
-                }catch(Throwable ignored){ }
+                runPpWake(owner,token,reqSeq);
             }});
         }
+    }
+
+    private static boolean beginPpLocked(Object owner,long token,long now){
+        int next=PendingWake.action(owner,token,pendingPpOwner,pendingPpTok,pendingPp,ppDispatching,now,ppDeadline);
+        if(next==PendingWake.DROP||next<0){pendingPp=false;pendingPpOwner=null;pendingPpTok=0L;ppDispatching=false;}
+        if(next!=PendingWake.DISPATCH)return false;
+        ppDispatching=true;
+        return true;
+    }
+
+    private static void runPpWake(Object owner,long token,long reqSeq){
+        int transport;
+        synchronized(DanpungExistingAp.class){
+            if(role!=2||service.get()!=owner||attached!=token||ppRequestSeq!=reqSeq)return;
+            ppDispatching=false;
+            if(PendingWake.action(owner,token,pendingPpOwner,pendingPpTok,pendingPp,false,
+                    ExistingApClient.now(),ppDeadline)!=PendingWake.DISPATCH){
+                pendingPp=false;pendingPpOwner=null;pendingPpTok=0L;return;
+            }
+            transport=dispatchTransport();
+            if(transport==ExistingApClient.STATE_UNAVAILABLE)return;
+            pendingPp=false;pendingPpOwner=null;pendingPpTok=0L;
+        }
+        synchronized(DanpungExistingAp.class){
+            if(role!=2||service.get()!=owner||attached!=token||ppRequestSeq!=reqSeq||!sameCycle())return;
+        }
+        try{
+            if(transport==ExistingApClient.STATE_STOCK)resumePpStock(owner);
+            else call(owner,ppResumeName(owner),new Class<?>[0]);
+        }catch(Throwable ignored){ }
     }
 
     private static final class DipoWake extends PendingWake {
         DipoWake(){super(4);}
         @Override void onStock(ServiceBinding binding){builtInConnectivity(binding);}
         @Override void dispatch(final Object owner,final long token,long now){
-            if(!pendingDipo||dipoDispatching)return;
-            if(now>dipoDeadline||pendingDipoOwner==null||pendingDipoOwner.get()!=owner||pendingDipoTok!=token){
-                pendingDipo=false;pendingDipoOwner=null;pendingDipoTok=0L;return;
-            }
+            if(!beginDipoLocked(owner,token,now))return;
             final long reqSeq=dipoRequestSeq;
-            dipoDispatching=true;
             ExistingApClient.post(new Runnable(){public void run(){
-                boolean runStock=false;
-                synchronized(DanpungExistingAp.class){
-                    if(role!=4||service.get()!=owner||attached!=token||dipoRequestSeq!=reqSeq)return;
-                    if(pendingDipoOwner==null||pendingDipoOwner.get()!=owner||pendingDipoTok!=token){
-                        pendingDipo=false;pendingDipoOwner=null;pendingDipoTok=0L;dipoDispatching=false;return;
-                    }
-                    dipoDispatching=false;
-                    if(!pendingDipo)return;
-                    if(ExistingApClient.now()>dipoDeadline){pendingDipo=false;pendingDipoOwner=null;pendingDipoTok=0L;return;}
-                    if(ExistingApClient.current()!=null){
-                        pendingDipo=false;pendingDipoOwner=null;pendingDipoTok=0L;
-                        return;
-                    }
-                    int st=ExistingApClient.state();
-                    if(st==ExistingApClient.STATE_STOCK){
-                        pendingDipo=false;pendingDipoOwner=null;pendingDipoTok=0L;
-                        runStock=true;
-                    }else if(st==ExistingApClient.STATE_EXTERNAL_READY&&ExistingApClient.current()!=null){
-                        pendingDipo=false;pendingDipoOwner=null;pendingDipoTok=0L;
-                        return;
-                    }else{
-                        return;
-                    }
-                }
-                if(!runStock)return;
-                synchronized(DanpungExistingAp.class){
-                    if(role!=4||service.get()!=owner||attached!=token)return;
-                }
-                try{resumeDipoStock(owner);}catch(Throwable ignored){ }
+                runDipoWake(owner,token,reqSeq);
             }});
         }
+    }
+
+    private static boolean beginDipoLocked(Object owner,long token,long now){
+        int next=PendingWake.action(owner,token,pendingDipoOwner,pendingDipoTok,pendingDipo,dipoDispatching,now,dipoDeadline);
+        if(next==PendingWake.DROP||next<0){pendingDipo=false;pendingDipoOwner=null;pendingDipoTok=0L;dipoDispatching=false;}
+        if(next!=PendingWake.DISPATCH)return false;
+        dipoDispatching=true;
+        return true;
+    }
+
+    private static void runDipoWake(Object owner,long token,long reqSeq){
+        synchronized(DanpungExistingAp.class){
+            if(role!=4||service.get()!=owner||attached!=token||dipoRequestSeq!=reqSeq)return;
+            dipoDispatching=false;
+            if(PendingWake.action(owner,token,pendingDipoOwner,pendingDipoTok,pendingDipo,false,
+                    ExistingApClient.now(),dipoDeadline)!=PendingWake.DISPATCH){
+                pendingDipo=false;pendingDipoOwner=null;pendingDipoTok=0L;return;
+            }
+            int transport=dispatchTransport();
+            if(transport==ExistingApClient.STATE_UNAVAILABLE)return;
+            pendingDipo=false;pendingDipoOwner=null;pendingDipoTok=0L;
+            if(transport!=ExistingApClient.STATE_STOCK)return;
+        }
+        synchronized(DanpungExistingAp.class){
+            if(role!=4||service.get()!=owner||attached!=token||dipoRequestSeq!=reqSeq||!sameCycle())return;
+        }
+        try{resumeDipoStock(owner);}catch(Throwable ignored){ }
     }
 
     private static final class IapWake extends PendingWake {
@@ -1545,19 +1550,21 @@ public final class DanpungExistingAp {
         @Override boolean send(ServiceBinding binding,Object owner,ApLease lease,String lockMethod,String handleMethod){
             return sendIapSettings(binding,owner,lease,lockMethod,handleMethod);
         }
-        @Override void dispatch(final Object owner,final long token,long now){
-            if(!pendingIap||iapDispatching)return;
-            if(now>iapDeadline||pendingIapOwner==null||pendingIapOwner.get()!=owner||pendingIapTok!=token){
-                pendingIap=false;pendingIapOwner=null;pendingIapTok=0L;return;
-            }
-            WeakReference<Object> savedOwner=pendingIapOwner;
-            long savedTok=pendingIapTok;
-            pendingIap=false;pendingIapOwner=null;pendingIapTok=0L;
-            boolean offered=tryOfferIap12(owner);
-            if(!offered){
-                pendingIap=true;pendingIapOwner=savedOwner;pendingIapTok=savedTok;
-                scheduleIapRetryLocked(owner,token,++iapRequestSeq,1);
-            }
+        @Override void dispatch(Object owner,long token,long now){
+            dispatchIapLocked(owner,token,now);
+        }
+    }
+
+    private static void dispatchIapLocked(Object owner,long token,long now){
+        int next=PendingWake.action(owner,token,pendingIapOwner,pendingIapTok,pendingIap,iapDispatching,now,iapDeadline);
+        if(next==PendingWake.DROP||next<0){pendingIap=false;pendingIapOwner=null;pendingIapTok=0L;iapDispatching=false;}
+        if(next!=PendingWake.DISPATCH)return;
+        WeakReference<Object> savedOwner=pendingIapOwner;
+        long savedTok=pendingIapTok;
+        pendingIap=false;pendingIapOwner=null;pendingIapTok=0L;
+        if(!tryOfferIap12(owner)){
+            pendingIap=true;pendingIapOwner=savedOwner;pendingIapTok=savedTok;
+            scheduleIapRetryLocked(owner,token,++iapRequestSeq,1);
         }
     }
 
@@ -1585,47 +1592,40 @@ public final class DanpungExistingAp {
 
     private static void scheduleIapRetryLocked(final Object owner,final long token,final long reqSeq,final int attempt){
         iapDispatching=true;
-        final Runnable task=new Runnable(){public void run(){
-            synchronized(DanpungExistingAp.class){
-                if(role!=3||service.get()!=owner||attached!=token||iapRequestSeq!=reqSeq)return;
-                if(pendingIapOwner==null||pendingIapOwner.get()!=owner||pendingIapTok!=token){
-                    pendingIap=false;pendingIapOwner=null;pendingIapTok=0L;iapDispatching=false;return;
-                }
-                if(!pendingIap){iapDispatching=false;return;}
-                if(ExistingApClient.now()>iapDeadline){
-                    pendingIap=false;pendingIapOwner=null;pendingIapTok=0L;iapDispatching=false;return;
-                }
-                if(ExistingApClient.current()==null){
-                    int st=ExistingApClient.state();
-                    if(st!=ExistingApClient.STATE_STOCK&&!(st==ExistingApClient.STATE_EXTERNAL_READY&&ExistingApClient.current()!=null)){
-                        iapDispatching=false;
-                        return;
-                    }
-                }
-                if(tryOfferIap12(owner)){
-                    pendingIap=false;pendingIapOwner=null;pendingIapTok=0L;iapDispatching=false;return;
-                }
-                if(attempt>=IAP_RETRY_MAX){
-                    pendingIap=false;pendingIapOwner=null;pendingIapTok=0L;iapDispatching=false;return;
-                }
-                scheduleIapRetryDelayedLocked(owner,token,reqSeq,attempt+1);
+        ExistingApClient.post(new Runnable(){public void run(){
+            runIapRetry(owner,token,reqSeq,attempt);
+        }});
+    }
+
+    private static synchronized void runIapRetry(Object owner,long token,long reqSeq,int attempt){
+        if(role!=3||service.get()!=owner||attached!=token||iapRequestSeq!=reqSeq)return;
+        if(PendingWake.action(owner,token,pendingIapOwner,pendingIapTok,pendingIap,false,
+                ExistingApClient.now(),iapDeadline)==PendingWake.DISPATCH){
+            if(dispatchTransport()==ExistingApClient.STATE_UNAVAILABLE){
+                iapDispatching=false;
+                return;
             }
-        }};
-        ExistingApClient.post(task);
+            if(!tryOfferIap12(owner)&&attempt<IAP_RETRY_MAX){
+                scheduleIapRetryDelayedLocked(owner,token,reqSeq,attempt+1);
+                return;
+            }
+        }
+        pendingIap=false;pendingIapOwner=null;pendingIapTok=0L;iapDispatching=false;
     }
 
     private static void scheduleIapRetryDelayedLocked(final Object owner,final long token,final long reqSeq,final int nextAttempt){
-        if(iapRetryTimer==null)iapRetryTimer=new Timer("Danpung-AP-iap-retry",true);
         try{
-            iapRetryTimer.schedule(new TimerTask(){public void run(){
-                synchronized(DanpungExistingAp.class){
-                    if(role!=3||service.get()!=owner||attached!=token||iapRequestSeq!=reqSeq||!pendingIap)return;
-                    scheduleIapRetryLocked(owner,token,reqSeq,nextAttempt);
-                }
+            scheduleRetryLocked(new Runnable(){public void run(){
+                postIapRetry(owner,token,reqSeq,nextAttempt);
             }},IAP_RETRY_DELAY_MS);
         }catch(Throwable ignored){
             iapDispatching=false;
         }
+    }
+
+    private static synchronized void postIapRetry(Object owner,long token,long reqSeq,int nextAttempt){
+        if(role!=3||service.get()!=owner||attached!=token||iapRequestSeq!=reqSeq||!pendingIap)return;
+        scheduleIapRetryLocked(owner,token,reqSeq,nextAttempt);
     }
 
     private static void resumePpStock(Object owner)throws Exception{
@@ -1759,19 +1759,4 @@ public final class DanpungExistingAp {
     }
     private static void set(Object target,String name,Object value)throws Exception{field(target.getClass(),name).set(target,value);}
 
-    static void useStockHooksForTest(String ppHelper,String dipoBridge,Class<?> ctxType){
-        ppHelperClass=ppHelper;dipoBridgeClass=dipoBridge;contextParamType=ctxType;
-    }
-    static synchronized void resetForTest(){
-        service.clear();attached++;role=0;clearPendingSlotsLocked();
-        if(pendingWake!=null)pendingWake.reset();
-        pendingWake=null;
-        ppRequestSeq++;dipoRequestSeq++;gpmRequestSeq++;
-        ppHelperClass="com.daudio.app.phoneprojection.wireless.a.f";
-        dipoBridgeClass="com.ev6.cpwl.Bridge";
-        contextParamType=Context.class;
-        ppSwitchResolved=false;ppSwitchClass=null;ppAttachDevices=null;ppDetachDevices=null;ppNameMethod=null;
-        testLogSink=null;testApLogSink=null;builtInFixes=0;builtInFixAt=0L;builtInSkipLoggedAt=-1L;
-        synchronized(AAVER_LOCK){aaverSeq=0;}
-    }
 }

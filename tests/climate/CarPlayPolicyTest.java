@@ -257,7 +257,7 @@ public final class CarPlayPolicyTest {
         check("".equals(DanpungClimate.onebinModel("")) && DanpungClimate.onebinModel("/vendor/x") == null
                 && DanpungClimate.onebinModel("car_region") == null && DanpungClimate.onebinModel("../x") == null,
                 "unset and malformed values");
-        for (String model : new String[] {"neev_kr", "ax1_kr", "nx4_kr", "ceev_kr"}) {
+        for (String model : new String[] {"neev_kr", "ax1_kr", "nx4_kr", "ceev_kr", "cvev_kr"}) {
             prop("ro.mobis.targetdir", "/system/onebin/" + model);
             prop("ro.mobis.onebindir", "/system/onebin/" + model + "/");
             check(DanpungClimate.activeModel().equals(model), model + " active model");
@@ -719,12 +719,48 @@ public final class CarPlayPolicyTest {
         CpAppearance.sessionMode(CarPlayPolicy.S0);
     }
 
+    static void powerInterruptedGuard(File climate, File theme, File files) throws Exception {
+        DanpungClimate.dir = files;
+        DanpungClimate.activeClimateFlag = climate;
+        DanpungClimate.activeThemeFlag = theme;
+        prop(DanpungClimate.PROP_ON, "1");
+        prop(DanpungClimate.PROP_THEME, "0");
+        prop(DanpungClimate.PROP_STD_GUARD, "");
+        DanpungClimate.resetStdGuardForTest();
+        check(DanpungClimate.mode() == CarPlayPolicy.S1, "S1 with a private power fixture");
+        String root = System.getenv("DANPUNG_HUB_HOST_MOCK");
+        check(root != null && new File(root).isDirectory(), "private power directory");
+        File stopped = new File(root, "sys.danpung.accstop");
+        File generation = new File(root, "sys.danpung.accgen");
+        Files.write(stopped.toPath(), new byte[]{'0'});
+        DanpungClimate.stdSessionStarted(1, 0L, "");
+        Files.write(stopped.toPath(), new byte[]{'1'});
+        check(!DanpungClimate.stdSessionEnded(1, 1500L, ""), "power off counted as failure");
+        Files.write(generation.toPath(), new byte[]{'1'});
+        Files.write(stopped.toPath(), new byte[]{'0'});
+        DanpungClimate.stdSessionStarted(1, 2000L, "");
+        Files.write(generation.toPath(), new byte[]{'2'});
+        check(!DanpungClimate.stdSessionEnded(1, 4500L, ""), "two power transitions tripped the S1 guard");
+        DanpungClimate.stdSessionStarted(1, 5000L, "");
+        check(!DanpungClimate.stdSessionEnded(1, 5800L, ""), "first actual S1 failure must remain a single strike");
+        DanpungClimate.stdSessionStarted(1, 6000L, "");
+        Files.write(generation.toPath(), new byte[]{'3'});
+        check(!DanpungClimate.stdSessionEnded(1, 70000L, ""), "parked time is not proof of a healthy connection");
+        DanpungClimate.stdSessionStarted(1, 71000L, "");
+        check(DanpungClimate.stdSessionEnded(1, 72000L, ""), "second real S1 failure still trips protection");
+    }
+
     public static void main(String[] args) throws Exception {
         File root = Files.createTempDirectory("cp-policy").toFile();
         File climate = new File(root, "cpclimate.on"), theme = new File(root, "cptheme.on"), dir = new File(root, "files");
         check(climate.createNewFile() && theme.createNewFile() && dir.mkdir(), "flags");
         DanpungClimate.carplayOverride = 1;
         try {
+            if (args.length == 1 && "--power-only".equals(args[0])) {
+                powerInterruptedGuard(climate, theme, dir);
+                System.out.println("S1 power transitions passed");
+                return;
+            }
             if (args.length == 1 && "--layout-only".equals(args[0])) {
                 layoutRows(climate, theme, dir);
                 System.out.println("DCP2/VS layout rows: " + assertions + " checks");
@@ -748,7 +784,7 @@ public final class CarPlayPolicyTest {
             DanpungClimate.carplayOverride = -1;
             DanpungClimate.resetStdGuardForTest();
         }
-        System.out.println("S0/S1/S2 for neev/ax1/nx4/ceev, DCP2 bytes, DiPlay properties, policy dedup and uiSync events, S1 guard: "
+        System.out.println("S0/S1/S2 for neev/ax1/nx4/ceev/cvev, DCP2 bytes, DiPlay properties, policy dedup and uiSync events, S1 guard: "
                 + assertions + " checks");
     }
 }

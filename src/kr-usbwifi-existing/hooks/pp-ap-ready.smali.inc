@@ -20,9 +20,19 @@
 
     move-result v2
 
+    # Only consume the object sampled at entry.
+    iget-object v0, p0, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->lF:Ljava/lang/String;
+
+    if-ne v0, v4, :danpung_pp_ap_done
+
     invoke-static {p0, v4, v2}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->apWaitConsume(Ljava/lang/Object;Ljava/lang/String;I)Z
 
     move-result v2
+
+    # A reentrant selection may have replaced the wait while stock callbacks ran.
+    iget-object v0, p0, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->lF:Ljava/lang/String;
+
+    if-ne v0, v4, :danpung_pp_ap_done
 
     const/4 v0, 0x0
 

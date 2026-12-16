@@ -149,7 +149,10 @@ def _audit_delta_classes(app, delta_path, edited_methods_by_app, *, firmware="26
         hooks = read_json(ROOT / "src/kr-usbwifi-existing/hooks.json")["hooks"]
         expected = {"L" + h["class_path"].removesuffix(".smali") + ";"
                     for h in hooks if h["app"] == app}
-        require(len(expected) == 5, f"{app}: expected five hooked classes")
+        # The retired SPP probes were the only hooks in c/b. Verify the actual remaining owners.
+        required = {"Lcom/daudio/app/phoneprojection/wireless/" + suffix + ";" for suffix in
+                    ("a/f", "service/a", "service/l", "service/WirelessPhoneProjectionService")}
+        require(expected == required, f"{app}: unexpected hook owners: {sorted(expected ^ required)}")
     else:
         expected = None
     if expected is not None:
@@ -961,7 +964,7 @@ def _verify_v040_pack(tools, stock039, targets, out_dir, jni_specs_by_app, jobs)
     """Build the V040 pack once, then replay that exact pack through NEMESIS serve."""
     from concurrent.futures import ThreadPoolExecutor
     from build_neev040 import run_port
-    from port_neev040_reflection import verify_navi, verify_phone
+    from port_neev040_reflection import V040_PHONE_LAYOUT, verify_navi, verify_phone
 
     work = out_dir.parent / "neev040-port"
     elfs = {name: path for spec in (jni_specs_by_app or {}).values() for name, path in spec.items()}
@@ -977,7 +980,7 @@ def _verify_v040_pack(tools, stock039, targets, out_dir, jni_specs_by_app, jobs)
     seen_keys: dict[tuple[str, int, bool], str] = {}
     for model, system in targets.items():
         digest = _vehicle_input_digest(system)
-        layout = 40 if model == "neev040" else 140
+        layout = V040_PHONE_LAYOUT[model]
         key = (digest, layout, model == "neev040")
         if key in seen_keys:
             dedup_peers.append((model, seen_keys[key], digest))
@@ -993,7 +996,7 @@ def _verify_v040_pack(tools, stock039, targets, out_dir, jni_specs_by_app, jobs)
             expected_dex_map=dex_map if model == "neev040" else None,
             require_identical=model == "neev040", jni_specs_by_app=jni_specs_by_app,
         )
-        verify_phone((dest / "PhoneProjection.rebuilt.dex").read_bytes(), layout=40 if model == "neev040" else 140)
+        verify_phone((dest / "PhoneProjection.rebuilt.dex").read_bytes(), layout=V040_PHONE_LAYOUT[model])
         verify_navi((dest / "HKMC_Navi_ExSL.rebuilt.dex").read_bytes())
         report["pack_sha256"] = pins["pack_sha256"]
         report["input_digest"] = digest

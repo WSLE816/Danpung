@@ -343,18 +343,22 @@ pub(super) fn stop_idle_logger() -> io::Result<()> {
         Err(io::Error::other("logger drain"))
     }
 }
+pub(super) fn capture_value(requested: bool) -> &'static str {
+    if requested && !crate::supervisor::power_stopped() { "1" } else { "0" }
+}
+pub(super) fn capture_requested(requested: bool) -> io::Result<()> {
+    let value = capture_value(requested);
+    if prop("persist.danpung.log") == value {
+        Ok(())
+    } else {
+        crate::prop::set("persist.danpung.log", value)
+    }
+}
 pub(super) fn end_session() -> io::Result<()> {
     remove(&path(LOG).join("session"))?;
     remove(&runfile("stop.wall"))?;
     unsafe { sync() }
-    crate::prop::set(
-        "persist.danpung.log",
-        if prop("persist.danpung.lane.log") == "1" {
-            "1"
-        } else {
-            "0"
-        },
-    )
+    capture_requested(prop("persist.danpung.lane.log") == "1" && first(&runfile("paused")) != boot())
 }
 pub(super) fn drain_writers() -> i32 {
     let start = Instant::now();
@@ -626,6 +630,7 @@ fn drain() -> i32 {
                     0o600,
                 )
             })
+            .and_then(|_| capture_requested(false))
             .is_err()
         {
             return 1;
@@ -765,6 +770,19 @@ pub(super) fn launch(mut lock: Lock, args: &[&str]) -> i32 {
     println!("job=started\njob_kind={kind}");
     0
 }
+fn parked() -> bool {
+    first(&runfile("state")) == "parked"
+        && owned("logd").is_some()
+        && !runfile("stop.request").exists()
+        && crate::supervisor::power_stopped()
+}
+pub(super) fn report_start(message: &str) {
+    if parked() {
+        println!("차량 전원이 복귀할 때까지 기록을 대기합니다.");
+    } else {
+        println!("{message}");
+    }
+}
 pub(super) fn ensure_service() -> bool {
     const POLL: Duration = Duration::from_millis(200);
     let retiring = || matches!(first(&runfile("state")).as_str(), "idle" | "stopped");
@@ -780,7 +798,7 @@ pub(super) fn ensure_service() -> bool {
     let mut launcher: Option<std::process::Child> = None;
     let mut retry_at = 0;
     while polls < 40 {
-        if filter_live() {
+        if filter_live() || parked() {
             return true;
         }
         // idle/stopped 게시 뒤 Owner 해제를 기다리며, 같은 대기 한도 안에서 후임을 시작한다.
@@ -803,7 +821,7 @@ pub(super) fn ensure_service() -> bool {
         polls += 1;
         thread::sleep((started + POLL * polls).saturating_duration_since(Instant::now()));
     }
-    filter_live()
+    filter_live() || parked()
 }
 pub(super) fn start() -> i32 {
     if with_install_lock(state::raw_off_if_disabled).is_err() {
@@ -816,14 +834,14 @@ pub(super) fn start() -> i32 {
         if !ensure_service() {
             return refuse("기록을 시작하지 못했습니다. 진단 탭의 상태를 누르세요.");
         }
-        println!("상시 기록 모드입니다. 기록 중입니다.");
+        report_start("상시 기록 모드입니다. 기록 중입니다.");
         return 0;
     }
     if session.is_file() {
         if !ensure_service() {
             return refuse("기록을 다시 시작하지 못했습니다. 진단 탭의 상태를 누르세요.");
         }
-        println!("이미 기록 중입니다.");
+        report_start("이미 기록 중입니다.");
         return 0;
     }
     if state::unsaved(true) {
@@ -846,7 +864,7 @@ pub(super) fn start() -> i32 {
     if state::move_own().is_err() {
         println!("주의: 이전 자체 로그 일부를 옮기지 못했습니다.")
     }
-    if crate::prop::set("persist.danpung.log", "1").is_err() {
+    if capture_requested(true).is_err() {
         let _ = end_session();
         return refuse("로그 스위치를 켤 수 없습니다.");
     }
@@ -871,6 +889,6 @@ pub(super) fn start() -> i32 {
         let _ = remove(&runfile("start.time"));
         return refuse("기록을 시작하지 못했습니다. 진단 탭의 상태를 누르세요.");
     }
-    println!("기록을 시작했습니다. 증상을 재현한 뒤 저장하세요. 재부팅해도 이어서 기록합니다.");
+    report_start("기록을 시작했습니다. 증상을 재현한 뒤 저장하세요. 재부팅해도 이어서 기록합니다.");
     0
 }

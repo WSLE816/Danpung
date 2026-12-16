@@ -2,13 +2,13 @@
 
 단풍은 국내형 현대·기아 Gen5W 내비게이션에서 **무선 Apple CarPlay와 Android Auto**를 사용할 수 있게 하는 오픈소스 패키지입니다. 지원 차량에서는 스마트폰의 길안내와 추천 차선을 계기판과 HUD에서 확인하고, 지도를 보면서 화면 양쪽의 공조 버튼으로 온도를 조절할 수 있습니다.
 
-**[설치 파일 선택](#설치-파일-선택)** · **[설치·업데이트](docs/INSTALL_AND_SAFEMODE_KO.md)** · [관리 앱 사용법](docs/USER_GUIDE_KO.md) · [안전 모드·복구](docs/INSTALL_AND_SAFEMODE_KO.md#71-안전-모드-전환-순정-부팅-및-복귀) · [0.9.8-r11 변경 사항](docs/CHANGELOG_KO.md)
+**[설치 파일 선택](#설치-파일-선택)** · **[설치·업데이트](docs/INSTALL_AND_SAFEMODE_KO.md)** · [관리 앱 사용법](docs/USER_GUIDE_KO.md) · [안전 모드·복구](docs/INSTALL_AND_SAFEMODE_KO.md#71-안전-모드-전환-순정-부팅-및-복귀) · [0.9.9-r5 변경 사항](docs/CHANGELOG_KO.md)
 
 **[Android Auto 공조 ADB 명령](docs/ADB_KO.md)** · [켜기](docs/ADB_KO.md#켜기) · [끄기와 복구](docs/ADB_KO.md#끄기와-복구)
 
 **[오류·차종 제보](docs/ISSUE_REPORT_KO.md)** · [이메일](mailto:interseb@naver.com) · [순정 파일 추출 도구](#stock-extractor) · [차종 포팅](docs/PORTING_KO.md) · [개발과 기여](#개발과-기여)
 
-**0.9.8-r11** · 국내형 Gen5W의 `V039`·`V040`이 대상입니다. [차량과 펌웨어 확인](#지원-차량) 후 설치 ZIP을 하나만 선택하세요. 차명이 목록에 없어도 **Universal**로 호환성을 확인할 수 있습니다.
+**[0.9.9-r5 릴리스](https://github.com/WSLE816/Danpung/releases/tag/v0.9.9-r5)** · 국내형 Gen5W **V039·V040**은 같은 **Native 설치 ZIP**을 사용합니다. [내비게이션 버전 확인](#지원-차량) 후 [설치 파일과 체크섬](#설치-파일-선택)을 받으세요. 목록에 없는 차종도 설치 시 호환성을 검사합니다.
 
 ## 단풍으로 달라지는 화면
 
@@ -18,7 +18,7 @@
 
 운전석과 동승석 온도를 화면 양쪽에서 조절하고 왼쪽 도크에서 앱을 전환할 수 있습니다. 아이오닉 5 와이드 화면 예시이며 지도는 가렸습니다.
 
-CarPlay 공조·테마는 **iOS 26 이상**이 필요하며 새로 설치하면 꺼져 있습니다. [단풍 앱의 CarPlay 설정](docs/USER_GUIDE_KO.md#carplay)에서 **CarPlay 공조 · 테마**를 켠 뒤 무선으로 다시 연결하세요.
+**0.9.9-r5를 처음 설치하면 CarPlay 공조·테마가 켜져 있습니다.** 이 기능은 iOS 26 이상에서 무선으로 연결할 때 사용할 수 있습니다. [단풍 앱의 CarPlay 설정](docs/USER_GUIDE_KO.md#carplay)에서 **CarPlay 공조 · 테마**를 바꾼 뒤 다시 연결하세요.
 
 **무선 연결 안정화**는 공조·테마와 별개입니다. 등록된 차량·펌웨어 조합에서는 기본으로 켜져 있습니다. 일반 모드에서도 **단풍 앱 → CarPlay → 무선 연결 안정화**에서 바꿀 수 있습니다. 변경은 다음 무선 연결부터 적용되고 재부팅과 업데이트 후에도 유지됩니다.
 
@@ -38,45 +38,45 @@ CarPlay 공조·테마는 **iOS 26 이상**이 필요하며 새로 설치하면 
 
 차명보다 **내비게이션 종류와 소프트웨어 버전**을 먼저 확인하세요. 차량의 **설정 → 일반 → SW 정보/업데이트**에서 전체 버전을 확인합니다. 예를 들어 `NEEV.KOR.S5W_M.V040.001.261103`에서 `KOR`는 국내형, `V040`은 펌웨어 세대, `261103`은 빌드 날짜입니다.
 
-- **국내형 현대·기아 표준형 5W(Gen5W), V039 또는 V040**이면 다음 표에서 설치 파일을 선택하세요. 같은 차종이라도 연식·트림에 따라 내비게이션이 다릅니다.
+- **국내형 현대·기아 표준형 5W(Gen5W), V039 또는 V040**이면 아래의 공용 설치 파일을 사용하세요. 같은 차종이라도 연식·트림에 따라 내비게이션이 다릅니다.
 - 다른 내비게이션이나 해외형, V038 이하와 V041 이상은 이번 버전의 설치 대상에서 제외됩니다. 구분이 어려우면 설치 전에 [호환성을 문의](docs/ISSUE_REPORT_KO.md)하세요.
 
 ## 설치 파일 선택
 
-[**0.9.8-r11 릴리스의 Assets**](https://github.com/WSLE816/Danpung/releases/tag/v0.9.8-r11)에서 **설치 ZIP 하나**와 `SHA256SUMS`를 받으세요. 두 파일 모두 무선 CarPlay, Android Auto와 단풍 앱을 제공합니다. 차이는 설치할 패치를 준비하는 방식입니다.
+[**0.9.9-r5 릴리스의 Assets**](https://github.com/WSLE816/Danpung/releases/tag/v0.9.9-r5)에서 아래 두 파일을 받으세요.
 
-| 내 차에 맞는 선택 | 받을 파일 | 설치 방식 |
-|---|---|---|
-| **Universal** · 국내형 Gen5W V039·V040. Fast 목록에 없는 차종과 빌드도 포함 | `Danpung_0.9.8-r11_Universal_Install.zip` | 차량의 순정 파일을 검사하고 해당 펌웨어 세대에 맞는 패치를 만듭니다. |
-| **Fast** · 아래에 등록된 차종과 펌웨어가 정확히 일치할 때 권장 | `Danpung_0.9.8-r11_Fast_Install.zip` | 미리 계산한 패치를 적용해 설치 시간을 줄입니다. |
+| 다운로드 | 용도 |
+|---|---|
+| [`Danpung_0.9.9-r5_Native_Install.zip`](https://github.com/WSLE816/Danpung/releases/download/v0.9.9-r5/Danpung_0.9.9-r5_Native_Install.zip) | 모든 대상 차종에 공통으로 쓰는 설치·업데이트 파일 |
+| [`SHA256SUMS`](https://github.com/WSLE816/Danpung/releases/download/v0.9.9-r5/SHA256SUMS) | 설치 ZIP을 USB에 풀기 전 PC에서 확인할 SHA-256 |
+
+이전 버전에서 Fast 또는 Universal을 사용하셨다면 이번에는 **Native 한 개**로 업데이트하세요. 단풍에 포함된 변환 도구가 차량의 순정 파일을 읽고 펌웨어 세대에 맞게 앱 7개를 처리합니다. [설치 방식 자세히 보기](docs/technical/native-dex-porter.md)
 
 <details>
-<summary><strong>Fast를 사용할 수 있는 7개 조합 확인하기</strong></summary>
+<summary><strong>순정 파일로 설치 과정을 검증한 8개 조합</strong></summary>
 
-| 국내형 차종 | V039.001.260902 | V040.001.261103 |
-|---|:---:|:---:|
-| 현대 아이오닉 5 | Fast | Fast |
-| 현대 캐스퍼 | Fast | Fast |
-| 현대 투싼 하이브리드 | Fast | Fast |
-| 현대 아이오닉 6 (2023) | Fast | Universal 호환성 검사 |
+| 국내형 펌웨어 | 검증에 사용한 차종 |
+|---|---|
+| `V039.001.260902` | 현대 아이오닉 5, 캐스퍼, 투싼 하이브리드, 아이오닉 6 (2023) |
+| `V040.001.261103` | 현대 아이오닉 5, 캐스퍼, 투싼 하이브리드, 기아 EV6 |
 
-공용 펌웨어명은 차량의 활성 모델도 일치해야 합니다. [전체 펌웨어 표기와 판정 조건](docs/INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)을 참고하세요.
+같은 차종이라도 펌웨어 빌드와 활성 모델에 따라 판정이 달라집니다. 예를 들어 **EV6는 V040**에서 순정 파일을 대조했으며 V039는 미등록입니다. [펌웨어 표기와 판정 조건](docs/INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)을 참고하세요.
 
 </details>
 
 > [!IMPORTANT]
-> Universal은 미등록 조합도 검사하지만 모든 차종의 설치나 기능 동작을 보장하지 않습니다. 호환성 검사에서 중단되면 오류 문구를 기록해 [제보](docs/ISSUE_REPORT_KO.md)해 주세요. **정식 r11 설치본의 정차·주행 시험은 아직 남아 있습니다.** [시험본과 정식판의 검증 범위](docs/VERIFICATION_KO.md)
+> 목록에 없는 국내형 V039·V040도 같은 ZIP으로 검사합니다. 순정 파일과 변환 조건이 맞지 않아 설치가 중단되면 오류 문구를 기록해 [제보](docs/ISSUE_REPORT_KO.md)해 주세요. 정식 설정으로 설치한 차량에서의 정차·주행 시험은 남아 있습니다. [검증 범위](docs/VERIFICATION_KO.md)
 
 [파일 지문 확인](docs/PUBLIC_RELEASE_KO.md) 후 다음 순서로 설치합니다.
 
 1. **현재 설치 상태를 확인합니다.** 구형 단풍 `0.8.0` 계열이나 구형 Leafia 사용자는 [순정 복원이 필요한 경로](docs/INSTALL_AND_SAFEMODE_KO.md#1-내-차-상태에-맞는-설치-경로-찾기)를 먼저 따르세요.
 2. **NEMESIS 1.17.2 이상**을 설치하거나 업데이트한 뒤 헤드유닛을 한 번 재부팅합니다. 내장 Wi-Fi가 없다면 [USB Wi-Fi 준비 사항](docs/INSTALL_AND_SAFEMODE_KO.md#24-무선-연결용-usb-wi-fi-준비-내장-wi-fi-미탑재-차량)을 확인하세요.
 3. **빈 FAT32 USB 최상위에 설치 ZIP 하나만** 압축 해제합니다. GitHub의 `Source code` 압축 파일과 관리 앱 APK는 설치 USB로 사용할 수 없습니다.
-4. 정차 상태에서 [설치 절차](docs/INSTALL_AND_SAFEMODE_KO.md)를 따릅니다. 설치가 끝날 때까지 전원을 끄거나 USB를 분리하지 마세요. 설치 후 NEMESIS에는 `0.9.8.11`으로 표시됩니다.
+4. 정차 상태에서 [설치 절차](docs/INSTALL_AND_SAFEMODE_KO.md)를 따릅니다. 설치가 끝날 때까지 전원을 끄거나 USB를 분리하지 마세요. 설치 후 NEMESIS에는 `0.9.9.5`로 표시됩니다.
 
 ## 연결과 복구
 
-- **첫 연결과 설정** — [무선 연결 확인표](docs/CONNECTION_CHECK_KO.md)와 [관리 앱 사용법](docs/USER_GUIDE_KO.md)을 참고하세요. 정식판을 새로 설치하면 CarPlay 공조·테마는 꺼져 있습니다.
+- **첫 연결과 설정** — [무선 연결 확인표](docs/CONNECTION_CHECK_KO.md)와 [관리 앱 사용법](docs/USER_GUIDE_KO.md)을 참고하세요. 업데이트하거나 저장된 설정이 있는 상태에서 재설치하면 기존 공조·테마 선택을 유지합니다. 앱에서 **기본값 복원**을 누르면 공조·테마가 꺼집니다.
 - **진단 기록** — 관리 앱의 **기록 → USB 저장**을 사용하세요. 공개 이슈에는 원본 로그와 차량·기기 식별 정보를 올리지 마세요.
 
 ## 공용 안전 모드 USB
@@ -107,6 +107,8 @@ CarPlay 공조·테마는 **iOS 26 이상**이 필요하며 새로 설치하면 
 3. PC에서 `DANPUNG-STOCK/RESULT_KO.txt`와 `collected.txt`를 확인합니다. ‘일부 없음’ 또는 `FAIL`이면 빌드 전에 필수 파일과 지문을 확인하세요. 결과는 공개 저장소 밖에 보관하고 제보할 때는 누락 파일명과 오류 문구만 보내 주세요.
 
 ## 개발과 기여
+
+[Native 범용 설치본의 조립·검증](docs/technical/native-dex-porter.md) · [정식 설정과 시험 설정](docs/USER_GUIDE_KO.md#native-trial) · [변경 기록](docs/CHANGELOG_KO.md) · [검증 범위](docs/VERIFICATION_KO.md#r5-scope)
 
 [기여 방법](CONTRIBUTING.md) · [작업 시작 순서](AGENTS.md#새-작업-시작) · [Windows · Linux · macOS 빌드](docs/BUILD_HOSTS_KO.md) · [구현과 아키텍처](docs/technical/PROJECT_GUIDE_KO.md) · [다른 차종 포팅](docs/PORTING_KO.md)
 

@@ -4,7 +4,7 @@ resolver = "2"
 members = [
     "crates/d-kitkat-rt", "crates/d-common", "crates/d-probe", "crates/d-core",
     "crates/d-lanes", "crates/d-climate-wire", "crates/d-carplay", "crates/d-aa",
-    "crates/d-projection-ipc",
+    "crates/d-projection-ipc", "crates/d-wireless",
     "crates/d-danpung-cp", "guest/rt-check",
     "../../third_party/diplay-derived/crates/dcp-bplist",
     "../../third_party/diplay-derived/crates/dcp-info",

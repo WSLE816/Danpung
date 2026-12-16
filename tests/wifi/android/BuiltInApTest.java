@@ -343,9 +343,9 @@ public final class BuiltInApTest {
         com.hkmc.gpm.IGpmInterfaces.Stub.status = 1;
         com.hkmc.gpm.IGpmInterfaces.Stub.mode = 0;
         com.hkmc.gpm.IGpmInterfaces.Stub.fail = false;
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest("absent.PpHelper", StockBridge.class.getName(), Object.class);
-        ExistingApClient.installForTest(rt, 4, null);
+        ApFixture.reset();
+        ApFixture.stockHooks("absent.PpHelper", StockBridge.class.getName(), Object.class);
+        ApFixture.install(rt, 4);
         DanpungExistingAp.attachDipo(owner);
         ExistingApClient.pollOnce();
         check("dipo-stock-state", ExistingApClient.state() == ExistingApClient.STATE_STOCK);
@@ -364,7 +364,7 @@ public final class BuiltInApTest {
         DipoService dipo = new DipoService(wifi);
         Runtime rt = stockDipo(dipo);
         List<String> log = new ArrayList<String>();
-        DanpungExistingAp.testApLogSink = log;
+        ApFixture.captureBuiltIn(log);
 
         StockBridge.ensureHotspot(dipo);
         check("b-" + tag + "-ops=" + wifi.ops, wifi.ops.equals(Arrays.asList("store", "off", "on")));
@@ -389,7 +389,7 @@ public final class BuiltInApTest {
         check("b-" + tag + "-idempotent-dipoOwn", !DanpungExistingAp.dipoOwn());
         check("b-" + tag + "-idempotent-no-ops", wifi.ops.isEmpty() && log.size() == 1);
         DanpungExistingAp.detach(dipo);
-        DanpungExistingAp.resetForTest();
+        ApFixture.reset();
         rt.posted.clear();
     }
 
@@ -544,7 +544,7 @@ public final class BuiltInApTest {
             DipoService dipo = new DipoService(wifi);
             Runtime rt = stockDipo(dipo);
             List<String> log = new ArrayList<String>();
-            DanpungExistingAp.testApLogSink = log;
+            ApFixture.captureBuiltIn(log);
             DanpungExistingAp.dipoOwn();
             check("b-loop-first=" + wifi.ops, wifi.ops.equals(Arrays.asList("store")) && wifi.enabled);
             check("b-loop-first-log=" + log, log.size() == 1 && log.get(0).equals("builtin-ap v=1 fix=0 step=2 restart=1"));
@@ -577,7 +577,7 @@ public final class BuiltInApTest {
             DipoService dipo = new DipoService(wifi);
             Runtime rt = stockDipo(dipo);
             List<String> log = new ArrayList<String>();
-            DanpungExistingAp.testApLogSink = log;
+            ApFixture.captureBuiltIn(log);
             List<String> once = Arrays.asList("store", "off", "on");
             DanpungExistingAp.dipoOwn();
             check("b-revert-first=" + wifi.ops, wifi.ops.equals(once));
@@ -610,7 +610,7 @@ public final class BuiltInApTest {
             DipoService dipo = new DipoService(wifi);
             stockDipo(dipo);
             List<String> log = new ArrayList<String>();
-            DanpungExistingAp.testApLogSink = log;
+            ApFixture.captureBuiltIn(log);
             check("b-save-rejected-dipoOwn-false", !DanpungExistingAp.dipoOwn());
             check("b-save-rejected-ops=" + wifi.ops, wifi.ops.equals(Arrays.asList("store")) && wifi.enabled);
             check("b-save-rejected-running-untouched", wifi.running == boot);
@@ -659,11 +659,11 @@ public final class BuiltInApTest {
             wifi.stored = firstBoot(); wifi.enabled = true; wifi.liveMode = 2;
             DipoService dipo = new DipoService(wifi);
             stockDipo(dipo);
-            DanpungExistingAp.useStockHooksForTest("absent.PpHelper", "absent.Bridge", android.content.Context.class);
+            ApFixture.stockHooks("absent.PpHelper", "absent.Bridge", android.content.Context.class);
             check("b-non-context-stock", !DanpungExistingAp.dipoOwn() && wifi.reads == 0 && wifi.ops.isEmpty());
             DanpungExistingAp.detach(dipo);
         }
-        DanpungExistingAp.resetForTest();
+        ApFixture.reset();
     }
 
     // ------------------------------------------------------------------ A: Iap2ServerApp 0x5703
@@ -707,9 +707,9 @@ public final class BuiltInApTest {
     static Iap2Service attachedIap2(Wifi wifi) {
         Runtime rt = new Runtime();
         Iap2Service svc = new Iap2Service(wifi);
-        DanpungExistingAp.resetForTest();
-        DanpungExistingAp.useStockHooksForTest("absent.PpHelper", "absent.Bridge", Object.class);
-        ExistingApClient.installForTest(rt, 3, null);
+        ApFixture.reset();
+        ApFixture.stockHooks("absent.PpHelper", "absent.Bridge", Object.class);
+        ApFixture.install(rt, 3);
         DanpungExistingAp.attachIap2(svc);
         ExistingApClient.pollOnce();
         check("a-stock-state", ExistingApClient.state() == ExistingApClient.STATE_STOCK);
@@ -727,9 +727,9 @@ public final class BuiltInApTest {
         {
             Runtime rt = new Runtime();
             Object plain = new Object();
-            DanpungExistingAp.resetForTest();
-            DanpungExistingAp.useStockHooksForTest("absent.PpHelper", "absent.Bridge", Object.class);
-            ExistingApClient.installForTest(rt, 3, null);
+            ApFixture.reset();
+            ApFixture.stockHooks("absent.PpHelper", "absent.Bridge", Object.class);
+            ApFixture.install(rt, 3);
             DanpungExistingAp.attachIap2(plain);
             ExistingApClient.pollOnce();
             check("a-plain-owner-stock", !DanpungExistingAp.iap2Send(plain));
@@ -743,13 +743,13 @@ public final class BuiltInApTest {
             ExistingApClient.pollOnce();
             Iap2Service.nativeCalls = 0;
             check("a-missing-pair-stock", !DanpungExistingAp.iap2Send(svc) && Iap2Service.nativeCalls == 0);
-            DanpungExistingAp.useStockHooksForTest("absent.PpHelper", "absent.Bridge", android.content.Context.class);
+            ApFixture.stockHooks("absent.PpHelper", "absent.Bridge", android.content.Context.class);
             Wifi ok = new Wifi(); ok.stored = firstBoot();
             Iap2Service svc2 = new Iap2Service(ok);
             DanpungExistingAp.attachIap2(svc2);
             check("a-non-context-stock", !DanpungExistingAp.iap2Send(svc2) && ok.reads == 0);
             DanpungExistingAp.detach(svc2);
-            DanpungExistingAp.resetForTest();
+            ApFixture.reset();
         }
         if (!parcelUsable()) return;
 
@@ -821,7 +821,7 @@ public final class BuiltInApTest {
                 Iap2Service.nativeThrows = false;
             }
             DanpungExistingAp.detach(throwing);
-            DanpungExistingAp.resetForTest();
+            ApFixture.reset();
         }
         // Connectivity AP: Connectivity 쌍과 운용 채널.
         Wifi conn = new Wifi(); conn.stored = firstBoot();
@@ -855,9 +855,9 @@ public final class BuiltInApTest {
             Runtime rt = new Runtime();
             Wifi wifi = new Wifi(); wifi.stored = firstBoot();
             Iap2Service svc = new Iap2Service(wifi);
-            DanpungExistingAp.resetForTest();
-            DanpungExistingAp.useStockHooksForTest("absent.PpHelper", "absent.Bridge", Object.class);
-            ExistingApClient.installForTest(rt, 3, null);
+            ApFixture.reset();
+            ApFixture.stockHooks("absent.PpHelper", "absent.Bridge", Object.class);
+            ApFixture.install(rt, 3);
             DanpungExistingAp.attachIap2(svc);
             rt.next = new ApLease(5, 6, rt.now, rt.now + 3000L, "rtwlan0", "SynthExtAP", "synth-ext-key",
                     "02:00:00:00:00:01", "192.168.43.1", 24, 5180, 36, 2);
@@ -872,7 +872,7 @@ public final class BuiltInApTest {
             check("a-external-no-builtin-read", wifi.reads == 0);
             DanpungExistingAp.detach(svc);
         }
-        DanpungExistingAp.resetForTest();
+        ApFixture.reset();
         sendChecked = true;
     }
 

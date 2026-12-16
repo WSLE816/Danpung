@@ -356,6 +356,11 @@ def main():
     audit = commands.add_parser('check',help='순정 폴더를 프로필과 대조')
     audit.add_argument('--profile',type=Path,default=REFERENCE)
     audit.add_argument('--stock',type=Path,required=True)
+    coverage = commands.add_parser('fast-coverage', help='순정 앱별 Fast 입력 재사용 범위 확인 (읽기 전용)')
+    coverage.add_argument('--stock', type=Path, required=True, help='추출한 system 디렉터리')
+    coverage.add_argument('--product', help='차량에서 확인한 ro.build.product (기본은 build.prop)')
+    coverage.add_argument('--model', help='활성 모델 코드 또는 /system/onebin/ 하위 경로')
+    coverage.add_argument('--json', action='store_true', help='경로와 차량 식별값을 제외한 JSON 출력')
     new = commands.add_parser('new',help='한국형 Gen5W의 새 프로필 작성')
     for flag in ('id','model','product','target','name'):
         new.add_argument('--'+flag,required=True)
@@ -372,7 +377,17 @@ def main():
     for flag in ('profile','stock'):
         native.add_argument('--'+flag,type=Path,required=True)
     args = cli.parse_args()
-    if args.cmd == 'new':
+    if args.cmd == 'fast-coverage':
+        if __package__:
+            from .fast_coverage import report, summary
+        else:
+            from fast_coverage import report, summary
+        try:
+            data = report(args.stock, args.product, args.model)
+        except (OSError, ValueError, KeyError, RuntimeError):
+            cli.error('순정 폴더와 기준 프로필을 읽을 수 없습니다. 경로와 입력 파일을 확인하세요.')
+        print(json.dumps(data, sort_keys=True) if args.json else summary(data))
+    elif args.cmd == 'new':
         create(args)
     elif args.cmd == 'bind':
         bind(args)

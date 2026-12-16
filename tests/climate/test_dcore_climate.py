@@ -832,6 +832,24 @@ echo "$status"
         self.assertEqual(len([c for c in bridge.calls if c[3]]), 2)
         print(f"브리지 응답 지연 {elapsed*1000:.2f} ms · 병행 PING {latency*1000:.2f} ms", flush=True)
 
+    def test_bcm_heating_replay_reaches_aa_and_cp_without_write(self):
+        self.launch()
+        bridge, _ = self.bridge()
+        aa, cp = self.client(1), self.client(2)
+        rear, operable, wheel, steps = 16, 17, 24, 25
+        for sock in (aa, cp):
+            cold = self.state(sock, lambda w: w[steps] == 2)
+            self.assertEqual((cold[wheel], cold[rear], cold[operable] & (1 << 18)), (-1, -1, 0))
+        # One BCM event feeds both connected clients. A confirmed zero must
+        # survive the same path as a nonzero level, including a partial reply.
+        for level, defog in ((0, -1), (0, 1), (2, 0), (0, 0)):
+            bridge.lsn(0x201, level, defog)
+            for sock in (aa, cp):
+                values = self.state(sock, lambda w: (w[wheel], w[rear]) == (level, defog))
+                self.assertEqual(values[steps], 2)
+                self.assertEqual(bool(values[operable] & (1 << 18)), defog >= 0)
+        self.assertFalse(bridge.wrote.is_set())
+
     def test_unsolicited_events_coalesce_for_both_roles(self):
         self.launch()
         bridge, _ = self.bridge()
@@ -929,6 +947,56 @@ echo "$status"
         self.assertEqual([(c[2], c[4]) for c in bridge.calls[before:] if c[3]], [(0x804, (8,))])
         self.assertRegex(probe.read_text(), r" last_wr=1,8,0x0804,0,8,\d+ fb=0\n$")
         self.assertEqual(len(txring.read_text().splitlines()), 2)
+
+    def test_power_cycle_during_command_preflight(self):
+        # OFF and ON can both occur between supervisor polls, even before the
+        # coordinator is available. The live switch alone is then already ON.
+        self.launch()
+        bridge, _ = self.bridge()
+        sock = self.client(2)
+        self.state(sock, lambda w: w[23] & 0x100 and w[3] == 0)
+        cycle = self.props / "sys.danpung.accgen"
+        old = bridge.value
+
+        def during_check(method, args):
+            if method == 0x601 and bridge.calls[-1][1] == 2:
+                bridge.value = old
+                cycle.write_text("1")
+            return old(method, args)
+
+        bridge.value = during_check
+        why, words = self.req(sock, 23, 1)
+        self.assertTrue(cycle.is_file())
+        self.assertEqual((why, words[0], words[7]), (8, 3, 0))
+        self.assertFalse(any(call[3] for call in bridge.calls))
+        self.assertEqual(self.req(sock, 23, 1)[0], 0)
+        self.state(sock, lambda w: w[3] == 1)
+        self.assertEqual(sum(call[3] for call in bridge.calls), 1)
+
+    def test_resume_cancels_only_unsent_fallback(self):
+        def casper(bridge):
+            bridge.usm_option = 0
+            bridge.seat_raw = 0
+            bridge.bcan.update({0x202: 2, 0x206: 2})
+            bridge.apply_vr = False
+        # Deliberately leave the old coordinator property in place on resume.
+        (self.props / "sys.danpung.hub").write_text("1;1;1;1;1;0;0")
+        cycle = self.props / "sys.danpung.accgen"
+        cycle.write_text("7")
+        self.launch()
+        bridge, _ = self.bridge(configure=casper)
+        sock = self.client(2)
+        self.state(sock, lambda w: w[23] & 0x100 and w[3] == 0)
+        self.assertEqual(self.req(sock, 23, 2)[0], 0)
+        self.assertTrue(bridge.wrote.is_set())
+        cycle.write_text("8")
+        time.sleep(.85)
+        self.assertEqual([c[2] for c in bridge.calls if c[3]], [0x803])
+        self.state(sock, lambda w: w[3] == 0)
+        bridge.apply_vr = True
+        self.assertEqual(self.req(sock, 23, 2)[0], 0)
+        self.state(sock, lambda w: w[3] == 2)
+        self.assertEqual([c[2] for c in bridge.calls if c[3]], [0x803, 0x803])
 
     def test_missing_abi_and_secondary_reverse_gate(self):
         self.launch()

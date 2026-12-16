@@ -506,6 +506,10 @@ def build(
     neev040_fast_test: bool = False,
     neev_fast_test: bool = False,
     neev_ax1_fast_test: bool = False,
+    universal_test: bool = False,
+    native_test_dir: Path | None = None,
+    native_release_dir: Path | None = None,
+    with_fast_test: bool = False,
     neev040_stock_dir: Path | None = None,
     ax1_stock_dir: Path | None = None,
     ax1040_stock_dir: Path | None = None,
@@ -517,8 +521,16 @@ def build(
     linux_verify: bool = False,
     verification_only: bool = False,
 ):
-    if mode not in ('universal', 'fast', 'both'):
+    native = mode == 'native'
+    native_test = native_test_dir is not None
+    native_release = native_release_dir is not None
+    native_dir = native_test_dir if native_test else native_release_dir
+    if mode not in ('universal', 'fast', 'both', 'native'):
         raise ValueError(f'지원하지 않는 패키징 모드: {mode!r}')
+    if (int(native_test) + int(native_release) != int(native)
+            or native and (universal_test or with_fast_test or fast_deltas_dir is not None)):
+        raise ValueError('Native는 --mode native와 정식 또는 시험 조립 디렉터리 한 개만 사용합니다.')
+    full_trial = universal_test or native_test
     fast_flags = [
         flag for enabled, flag in (
             (neev040_fast_test, '--neev040-fast-test'),
@@ -529,6 +541,18 @@ def build(
     if len(fast_flags) > 1:
         raise ValueError(f'{", ".join(fast_flags)}는 함께 사용할 수 없습니다.')
     is_fast_test = bool(fast_flags)
+    if native_release and (sys.platform != 'linux' or is_fast_test or binary_overrides or allow_held_delta
+                           or not all((stock_root, porter_dir, v040_porter_dir))
+                           or any(p is not None for p in (porter_pins_path, v040_porter_pins, v040_porter_reference))):
+        raise ValueError('정식 Native에는 Linux 전체 체인의 순정 입력과 두 세대의 기준 지문 팩이 필요합니다.')
+    if with_fast_test and not (universal_test and mode == 'both' and fast_deltas_dir is not None):
+        raise ValueError('--with-fast-test에는 --universal-test, --mode both와 전체 Fast 델타가 필요합니다.')
+    if full_trial:
+        if is_fast_test or (not with_fast_test and (mode not in ('universal', 'native') or fast_deltas_dir is not None)):
+            raise ValueError('--universal-test는 Fast 옵션과 함께 사용할 수 없습니다.')
+        if (sys.platform != 'linux' or not stock_root or binary_overrides or allow_held_delta
+                or not all((porter_dir, porter_pins_path, v040_porter_dir, v040_porter_pins, v040_porter_reference))):
+            raise ValueError('--universal-test에는 Linux 전체 체인의 순정 입력과 두 세대의 검증된 지문 팩이 필요합니다.')
     resolved_profile = profile_path.resolve()
     in_repo = resolved_profile.is_relative_to(ROOT.resolve())
     if allow_held_delta and in_repo:
@@ -589,6 +613,8 @@ def build(
     else:
         is_reference = resolved_profile == REFERENCE and fmt.sha256(profile_path.read_bytes()) == (
             ROOT / 'packaging/reference.sha256').read_text().strip()
+        if native_release and not is_reference:
+            raise ValueError('정식 Native는 등록된 기준 프로필로만 조립할 수 있습니다.')
         if not is_reference and not stock_root:
             raise ValueError('새 포트 또는 변경한 기준 프로필에는 --stock이 필요합니다.')
     if stock_root:
@@ -601,13 +627,18 @@ def build(
     extensions = extension_rows(profile, stock_root)
     is_bundled_multi = profile['id'] in fmt.MULTI_VEHICLE_PROFILE_IDS
     unified = is_bundled_multi and not extensions[0] and not adapter
+    if full_trial and (not unified or profile != dict(ref_profile, reference=False)
+                           or read_json(v040_porter_reference) != v040_profile()):
+        raise ValueError('Universal 시험본의 V039·V040 기준 프로필이 다릅니다.')
     if mode in ('fast', 'both'):
         if not unified:
-            raise ValueError('Fast(exec) 패키지는 공식 4차종 통합 프로필에서만 생성할 수 있습니다.')
+            raise ValueError('Fast(exec) 패키지는 등록 차종 통합 프로필에서만 생성할 수 있습니다.')
         if fast_deltas_dir is None:
             raise ValueError('--mode fast/both에는 --fast-deltas-dir가 필요합니다.')
 
-    want_universal = mode in ('universal', 'both')
+    # Native also verifies both sets of source edits. Only the compiled
+    # instructions will be staged in its installation archive.
+    want_universal = mode in ('universal', 'both', 'native')
     want_fast = mode in ('fast', 'both')
     host_os = 'windows-native' if _windows_native_host() else 'linux'
     allow_static_native_verify = _windows_native_host() and is_fast_test and not linux_verify
@@ -650,6 +681,13 @@ def build(
         porter_members = {k: v for k, v in base_members.items() if k.startswith('files/porter/')}
         if porter_pins_path is not None:
             pins_file = Path(porter_pins_path).resolve()
+            if full_trial:
+                # The trial uses this checkout's backend. Every other field is release-pinned.
+                for live, frozen in ((pins_file, REFERENCE.parent / 'porter-pins.json'),
+                                     (v040_porter_pins, ROOT / 'profiles' / V040_ID / 'porter-pins.json')):
+                    if (fmt.sha256(frozen.read_bytes()) != pins[frozen.relative_to(ROOT).as_posix()]
+                            or read_json(live) != dict(read_json(frozen), backend_sources_sha256=backend_sha)):
+                        raise ValueError(f'Universal 시험 지문 팩과 기준 핀 불일치: {frozen}')
             if not pins_file.is_file():
                 raise ValueError(f'porter-pins.json을 찾을 수 없습니다: {pins_file}')
             check_ref = profile if profile['id'] == ref_profile['id'] else ref_profile
@@ -753,7 +791,7 @@ def build(
             profile if pid == profile['id'] else read_json(ROOT / 'profiles' / pid / 'profile.json')
             for pid in sorted(fmt.MULTI_VEHICLE_PROFILE_IDS)
         ]
-    if unified and linux_verify and (is_fast_test or verification_only):
+    if unified and not native_release and linux_verify and (is_fast_test or verification_only):
         # checked_rows verified the primary input and ARM output. Only select the same
         # reviewed pair for the other registered profiles, without replacing caller data.
         if stock_root is None or fmt.verification_profile(profile, linux_verify=True, strict=False) != profile:
@@ -778,7 +816,24 @@ def build(
 
     def finalize_variant(variant: str) -> tuple[str, bytes]:
         is_fast = variant == 'fast'
-        if is_fast:
+        is_native = variant == 'native'
+        universal_trial = universal_test and not is_fast
+        full_fast_trial = with_fast_test and is_fast
+        if is_native:
+            members = {k: v for k, v in base_members.items() if not k.startswith('files/porter/')}
+            fast_rows = []
+            dex_lines = []
+            names = {fmt.DEX_NATIVE_TOOL, fmt.DEX_NATIVE_INDEX, *fmt.DEX_NATIVE_RULES}
+            if set(p.relative_to(native_dir).as_posix() for p in native_dir.rglob('*') if p.is_file()) != names:
+                raise ValueError('Native 조립 디렉터리에는 ARM 포터와 지문 목록, 14개 규칙만 허용됩니다.')
+            for name in sorted(names):
+                members[name] = relative_file(native_dir, name).read_bytes()
+            index = fmt.native_dex_index(members)
+            if (members[fmt.DEX_NATIVE_INDEX] != index or fmt.sha256(index) != pins.get(fmt.DEX_NATIVE_INDEX)
+                    or fmt.sha256(members[fmt.DEX_NATIVE_TOOL]) != pins.get(fmt.DEX_NATIVE_TOOL)):
+                raise ValueError('Native 포터 또는 세대별 편집 규칙 지문 불일치')
+            porter_pack = fmt.sha256(index)
+        elif is_fast:
             members = {k: v for k, v in base_members.items() if not k.startswith('files/porter/')}
             fast_lpd_members, fast_rows = _load_fast_deltas(
                 fast_deltas_dir, profiles, stock_root, backend_sources_sha256=backend_sha,
@@ -820,7 +875,7 @@ def build(
                 raise ValueError('Fast 설치 패키지에 승인되지 않은 .lpd가 포함되어 있습니다.')
         else:
             if any(k.endswith('.lpd') for k in members):
-                raise ValueError('Universal 설치 패키지에 .lpd가 포함되어 있습니다.')
+                raise ValueError(f'{variant} 설치 패키지에 .lpd가 포함되어 있습니다.')
 
         members['dp-manager/livepatch-targets.txt'] = livepatch_targets_bytes
         if neev040_fast_test:
@@ -839,24 +894,31 @@ def build(
             if is_fast:
                 os_ids = list(fmt.MULTI_VEHICLE_SELECTORS)
                 models_str = fmt.MULTI_VEHICLE_MODELS
-                desc = '현대 아이오닉 5·아이오닉 6·캐스퍼·투싼 하이브리드 공식 4차종 전용 고속 설치 패키지(Fast). 무선 Android Auto·CarPlay, 계기판 길안내와 공조 연동. NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
+                desc = '현대 아이오닉 5·아이오닉 6·캐스퍼·투싼 하이브리드 및 기아 EV6 V040 등록 펌웨어 전용 고속 설치 패키지(Fast). 무선 Android Auto·CarPlay, 계기판 길안내와 공조 연동. NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
             else:
                 os_ids = list(fmt.UNIVERSAL_SELECTORS)
                 models_str = fmt.UNIVERSAL_MODELS
-                desc = '현대 아이오닉 5·아이오닉 6·캐스퍼·투싼 하이브리드 및 국내형 Gen5W V039·V040용 무선 Android Auto·CarPlay, 계기판 길안내와 공조 연동(Universal). NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
+                desc = '현대 아이오닉 5·아이오닉 6·캐스퍼·투싼 하이브리드·기아 EV6 V040 및 국내형 Gen5W V039·V040용 무선 Android Auto·CarPlay, 계기판 길안내와 공조 연동(Universal). NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
         else:
             os_ids = list(profile['selectors'])
             models_str = profile['model']
             desc = f'{profile["name"]}용 무선 Android Auto·CarPlay, 계기판 길안내와 공조 연동. NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
+        if native_release:
+            desc = '국내형 Gen5W V039·V040용 Native 범용 설치본. 단풍 ARM 포터가 차량의 순정 ODEX에서 앱 7개를 변환합니다. NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
+        elif is_native:
+            desc = '국내형 Gen5W V039·V040용 Native 실차 시험본(S2). 차량 순정 ODEX와 부팅 프레임워크를 이용해 단풍 ARM 포터가 앱 7개를 변환합니다. NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
+        elif universal_test:
+            desc = '실차 시험용(S2). ' + desc
         if any(c in desc for c in '\r\n|'):
             raise ValueError('차종 이름에 허용되지 않는 문자가 있습니다.')
-        dex_engine = 'exec' if is_fast else 'dex'
+        dex_engine = 'exec' if is_fast or is_native else 'dex'
         members['NEMESIS.data'] = fmt.render_inner_descriptor(
-            fmt.PACKAGE_VERSION, rows, perms, os_ids, models_str, desc, dex_engine=dex_engine
+            fmt.PACKAGE_VERSION, rows, perms, os_ids, models_str, desc, dex_engine=dex_engine, native_dex=is_native
         )
-        build_tier = 'fast-test' if is_fast_test else 'official-release'
+        build_tier = 'fast-test' if is_fast_test or full_trial else 'official-release'
+        trial_marker = ' native_test=1' if native_test else ' universal_test=1' if universal_trial else ''
         members['BUILD'] = (f'{fmt.LABEL} target={profile["target_product"]} variant={variant} '
-                            f'tier={build_tier} livepatch=1.17.2 wave={fmt.WAVE}\n').encode('ascii')
+                            f'tier={build_tier}{trial_marker} livepatch=1.17.2 wave={fmt.WAVE}\n').encode('ascii')
         if commit:
             # 기기에서 읽는 첫 줄을 보존하고, 내부 패키지만 있어도 출고 리비전을 대조할 수 있게 한다.
             members['BUILD'] += (' '.join(f'{k}={v}' for k, v in revisions.items()) + '\n').encode('ascii')
@@ -889,7 +951,12 @@ def build(
             'wave': fmt.WAVE,
             'build_tier': build_tier,
             'package_variant': variant,
-            **({'host_os': host_os, 'qemu_arm_verified': qemu_arm_verified} if is_fast_test else {}),
+            **({'host_os': host_os, 'qemu_arm_verified': qemu_arm_verified} if is_fast_test or full_trial or is_native else {}),
+            **({'native_rule_count': len(fmt.DEX_NATIVE_RULES), 'fast_delta_count': 0} if is_native else {}),
+            **({'test_build': True, 'native_test': True} if native_test else {}),
+            **({'test_build': True, 'universal_test': True} if universal_trial else {}),
+            **({'test_build': True, 'all_fast_test': True, 'vehicles': list(fmt.OFFICIAL_PROFILES)}
+               if full_fast_trial else {}),
             **({'test_build': True, 'neev040_fast_test': True, 'vehicles': ['neev040']} if neev040_fast_test
                else {'test_build': True, 'vehicles': ['neev', 'ax1']} if neev_ax1_fast_test
                else {'test_build': True, 'vehicles': ['neev']} if neev_fast_test else {}),
@@ -905,6 +972,9 @@ def build(
         }
         if expected_patch_tools is not None:
             check_same_patch_tools(members, receipt, expected_patch_tools)
+        if is_native:
+            fmt.native_receipt(receipt)
+            fmt.validate_native_build(members['BUILD'], build_tier)
         outer_files = {
             'NEMESIS.data': b'[nemesis]\nversion=1.0\ntype=install\npath=packages/danpung.zip\n',
             'packages/danpung.zip': inner,
@@ -919,7 +989,9 @@ def build(
         elif neev_fast_test:
             zip_name = f'Danpung_{fmt.VERSION}_NEEV_Fast_Install.zip'
         elif unified:
-            tag = 'Fast' if is_fast else 'Universal'
+            tag = 'Native' if is_native else 'Fast' if is_fast else 'Universal'
+            if full_trial:
+                tag += '_Test'
             zip_name = f'Danpung_{fmt.VERSION}_{tag}_Install.zip'
         else:
             zip_name = f'Danpung_{fmt.VERSION}_Install.zip'
@@ -930,7 +1002,7 @@ def build(
         name, data = finalize_variant('fast')
         outputs[name] = data
     if want_universal:
-        name, data = finalize_variant('universal')
+        name, data = finalize_variant('native' if native else 'universal')
         outputs[name] = data
     if safe is not None:
         outputs[fmt.SAFEMODE_NAME] = safe
@@ -941,7 +1013,7 @@ def _qualify_installs(installs, ledger):
     """Qualify each staged archive before the caller publishes the directory."""
     def check(install, env=None):
         lower = install.name.lower()
-        suffix = '-fast' if '_fast_' in lower else '-universal' if '_universal_' in lower else ''
+        suffix = next(('-' + v for v in ('fast', 'universal', 'native') if f'_{v}_' in lower), '')
         receipt = install.with_name('cp-history-receipt' + suffix + '.json')
         result = subprocess.run([sys.executable, '-I', '-B', ROOT / 'tools/cp_history_check.py',
                                  '--strict-all-engines', '--archive', install, '--ledger', ledger,
@@ -991,16 +1063,23 @@ def main():
     cli.add_argument('--v040-porter-pins', type=Path, help='전파 빌드의 V040 지문 팩 핀')
     cli.add_argument('--v040-porter-reference', type=Path, help='전파 빌드의 V040 기준 DEX 출력 지문')
     cli.add_argument('--porter-pins', type=Path, help='공개 저장소 밖의 --propagate 전파 시 임시 porter-pins.json 지정')
-    cli.add_argument('--mode', choices=('universal', 'fast', 'both'), default=None,
-                     help='설치 패키지 종류 (universal: engine=dex, fast: 4차종 34-델타 engine=exec, both: 둘 다 생성; --fast-deltas-dir 미지정 시 기본 universal)')
+    native_dirs = cli.add_mutually_exclusive_group()
+    native_dirs.add_argument('--native-test-dir', type=Path, help='Native 시험용(S2) ARM DEX 포터와 세대별 규칙')
+    native_dirs.add_argument('--native-release-dir', type=Path, help='Native 정식 구성용 ARM DEX 포터와 세대별 규칙 (새 설치 시 CarPlay 공조·테마 켜짐)')
+    cli.add_argument('--mode', choices=('universal', 'fast', 'both', 'native'), default=None,
+                     help='native는 단풍 ARM 포터, universal은 Java 포터, fast는 등록 8조합 델타, both는 Fast와 Universal 조립')
     cli.add_argument('--fast-deltas-dir', type=Path,
-                     help='Fast(exec) 델타 디렉터리 (시험용 NEEV V040 7개 / NEEV 14개 / NEEV+AX1 28개 또는 공식 7프로필 34개)')
+                     help='Fast(exec) 델타 디렉터리 (시험용 NEEV V040 7개 / NEEV 14개 / NEEV+AX1 28개 또는 등록 8프로필 41개)')
     cli.add_argument('--output', type=Path, required=True, help='새 결과 디렉터리')
     cli.add_argument('--cp-history-ledger', type=Path, help='출고 시 독립 대조할 비공개 접속 시험 목록')
     cli.add_argument('--verification-only', action='store_true', help='출고 전 시험용 아카이브만 생성')
     cli.add_argument('--linux-verify', action='store_true',
                      help='fast-test에서도 qemu-arm-static 런타임 검증 강제 (Windows 네이티브 미지원 시 거부)')
+    cli.add_argument('--with-fast-test', action='store_true',
+                     help='--universal-test와 함께 등록 전체 Fast 시험본도 별도 검증')
     mode = cli.add_mutually_exclusive_group()
+    mode.add_argument('--universal-test', action='store_true',
+                      help='국내형 V039·V040 전체 Universal 실차 시험본(S2, Linux 전체 검증)')
     mode.add_argument('--neev040-fast-test', action='store_true',
                       help='실차 시험용 NEEV V040 단일 4-선택자·7-델타 Fast(engine=exec) 설치 USB만 최단 생성(SafeMode·릴리스 게이트 생략)')
     mode.add_argument('--neev-fast-test', action='store_true',
@@ -1020,6 +1099,9 @@ def main():
     cli.add_argument('--expect-same-patch-tools', action='append', type=Path, metavar='PREVIOUS_INSTALL_ZIP',
                      help='런타임 단독 재빌드: 같은 변형의 이전 설치 ZIP과 패치 실행기·표·델타·[patch.N]이 같아야 함(반복 지정)')
     args = cli.parse_args()
+    if (args.native_test_dir or args.native_release_dir or args.mode == 'native') and (
+            args.native_fragment or args.stock_extract_only or args.safemode_only):
+        cli.error('Native DEX는 독립 도구와 함께 조립할 수 없습니다.')
     if args.fragment_version is not None and not args.native_fragment:
         cli.error('--fragment-version은 --native-fragment에서 사용합니다.')
     if args.native_fragment and any((args.stock, args.porter_dir, args.porter_pins,
@@ -1036,6 +1118,10 @@ def main():
     if is_fast_test and args.mode not in (None, 'fast'):
         cli.error('--neev040-fast-test/--neev-fast-test/--neev-ax1-fast-test에는 --mode fast만 허용됩니다.')
     effective_mode = args.mode or ('fast' if is_fast_test or args.fast_deltas_dir is not None else 'universal')
+    if args.with_fast_test and not (args.universal_test and effective_mode == 'both' and args.fast_deltas_dir):
+        cli.error('--with-fast-test에는 --universal-test, --mode both, --fast-deltas-dir가 필요합니다.')
+    if args.universal_test and not args.with_fast_test and effective_mode != 'universal':
+        cli.error('--universal-test에는 --mode universal만 허용됩니다.')
     if effective_mode == 'universal' and args.fast_deltas_dir is not None:
         cli.error('--fast-deltas-dir는 --mode fast 또는 both와 함께 사용하세요.')
     if effective_mode in ('fast', 'both') and args.fast_deltas_dir is None:
@@ -1072,6 +1158,10 @@ def main():
             neev040_fast_test=args.neev040_fast_test,
             neev_fast_test=args.neev_fast_test,
             neev_ax1_fast_test=args.neev_ax1_fast_test,
+            universal_test=args.universal_test,
+            native_test_dir=args.native_test_dir,
+            native_release_dir=args.native_release_dir,
+            with_fast_test=args.with_fast_test,
             neev040_stock_dir=args.neev040_stock_dir,
             ax1_stock_dir=args.ax1_stock_dir, ax1040_stock_dir=args.ax1040_stock_dir,
             expected_patch_tools=args.expect_same_patch_tools,

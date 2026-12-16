@@ -30,6 +30,8 @@ SCENARIOS = {
 class OwnerHistory(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from tools.build import ensure_wireless_host
+        ensure_wireless_host()
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         cls.root = Path(temp.name)
@@ -42,7 +44,7 @@ public class RunCase {
         OwnerRegressionSuite.class.getDeclaredMethod(a[0]).invoke(null);
     }
 }"""
-        paths = [owner.OWNER_SRC, owner.DELETE_SRC, Path(__file__).with_name("AudioOwnership.java")]
+        paths = [owner.ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java", owner.OWNER_SRC, owner.DELETE_SRC, Path(__file__).with_name("AudioOwnership.java")]
         for rel, data in files.items():
             path = cls.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)

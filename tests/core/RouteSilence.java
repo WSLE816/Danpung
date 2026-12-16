@@ -70,6 +70,15 @@ public class RouteSilence {
                 new LinkedHashMap<Integer, LinkedHashMap<Integer, Object>>();
         int aCalls;
         boolean heldLockInA;
+        int hudMeters;
+        boolean rejectDistance;
+        private void sendHudDist(float distance, int unit) {
+            if (rejectDistance) throw new IllegalStateException();
+            check(unit == 0);
+            hudMeters = (int)distance;
+            Ak.updateTBTSubInfo2C(hudMeters,0,0,0,0,0,0,0,0);
+            DanpungCpTurn.distanceSent(Ak);
+        }
 
         void stockD(Message m) {
             int[] idx = null, ids = null;

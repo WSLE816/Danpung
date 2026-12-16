@@ -19,14 +19,48 @@ fn build_id(line: &str) -> io::Result<String> {
         _ => Err(io::Error::other("wave")),
     }
 }
+// package_format.validate_native_build와 같이 정식 Native의 명시적 표식만 허용한다.
+fn native_release_build(line: &str) -> bool {
+    let mut variant = false;
+    let mut tier = false;
+    for token in line.split_ascii_whitespace().skip(1) {
+        let key = token.split_once('=').map_or(token, |(key, _)| key);
+        match key {
+            "variant" if !variant && token == "variant=native" => variant = true,
+            "tier" if !tier && token == "tier=official-release" => tier = true,
+            "variant" | "tier" | "native_test" | "native_release" | "universal_test"
+            | "build_tier" | "test_build" | "all_fast_test" | "neev040_fast_test"
+            | "neev_fast_test" | "neev_ax1_fast_test" => return false,
+            _ => {}
+        }
+    }
+    variant && tier
+}
+
 fn fast_test_build(line: &str) -> bool {
     let tokens = || line.split_ascii_whitespace().skip(1);
     if tokens().any(|token| token == "tier=official-release") {
         return false;
     }
+    // Universal과 Native 시험본은 전용 표식을 각 한 번만 허용한다.
+    let key = |token: &str, name: &str| token == name
+        || token.strip_prefix(name).is_some_and(|rest| rest.starts_with('='));
+    for (variant, marker, value, other) in [
+        ("variant=universal", "universal_test", "universal_test=1", "native_test"),
+        ("variant=native", "native_test", "native_test=1", "universal_test"),
+    ] {
+        if !tokens().any(|t| t == variant || key(t, marker)) {
+            continue;
+        }
+        let once = |name: &str, expected: &str| tokens().filter(|t| key(t, name)).eq([expected]);
+        return once("variant", variant)
+            && once("tier", "tier=fast-test")
+            && once(marker, value)
+            && !tokens().any(|t| key(t, other) || key(t, "build_tier") || key(t, "test_build"));
+    }
     let mut variants = tokens().filter_map(|token| token.strip_prefix("variant="));
     let variant = variants.next();
-    if variants.next().is_some() || variant == Some("universal") {
+    if variants.next().is_some() {
         return false;
     }
     variant.is_some_and(|v| identifier(v) && v.ends_with("-fast"))
@@ -192,7 +226,12 @@ fn apply_settings(line: Option<&str>) -> io::Result<()> {
     if crate::ctl::install_dev().is_err() {
         eprintln!("단풍 설치 후 개발자 설정 적용이 보류되었습니다.");
     }
-    if crate::ctl::install_settings().is_err() {
+    let applied = if line.is_some_and(native_release_build) {
+        crate::ctl::install_native_release_settings()
+    } else {
+        crate::ctl::install_settings()
+    };
+    if applied.is_err() {
         eprintln!("단풍 설치 후 사용자 설정 적용이 보류되었습니다.");
     }
     Ok(())
@@ -302,6 +341,59 @@ mod tests {
     }
 
     #[test]
+    fn native_release_requires_one_variant_and_tier_without_trial_markers() {
+        let line = "danpung-0.9.9-r5 target=NEEV variant=native tier=official-release wave=0.9.9-r5";
+        assert!(native_release_build(line));
+        assert!(!fast_test_build(line));
+        for invalid in ["dp variant=native", "dp tier=official-release",
+                        "dp variant=fast tier=official-release", "dp variant=native tier=fast-test"] {
+            assert!(!native_release_build(invalid));
+        }
+        for extra in ["variant=native", "variant=fast", "tier=official-release", "tier=fast-test",
+                      "build_tier=fast-test", "native_test=0", "native_release", "universal_test=1",
+                      "test_build", "all_fast_test", "neev_fast_test=1", "neev040_fast_test",
+                      "neev_ax1_fast_test"] {
+            assert!(!native_release_build(&format!("{line} {extra}")), "{extra}");
+        }
+    }
+
+    #[test]
+    fn native_test_is_explicit_and_cannot_mix_with_universal() {
+        let label = "danpung-0.9.9-r5 variant=native tier=fast-test";
+        assert!(!fast_test_build(label));
+        let test = format!("{label} native_test=1");
+        assert!(fast_test_build(&test));
+        for suffix in ["native_test=1", "universal_test=1", "variant=fast", "tier=other", "test_build"] {
+            assert!(!fast_test_build(&format!("{test} {suffix}")));
+        }
+        assert!(!fast_test_build("dp variant=fast tier=fast-test native_test=1"));
+        assert!(!fast_test_build("dp variant=universal tier=fast-test universal_test=1 native_test=1"));
+    }
+
+    #[test]
+    fn universal_test_requires_unique_explicit_markers() {
+        let line = "danpung-0.9.9-r4 variant=universal tier=fast-test universal_test=1 wave=099r4";
+        assert!(fast_test_build(line));
+        for extra in [
+            "variant=universal", "variant=fast", "tier=fast-test", "tier=official-release",
+            "tier=other", "universal_test=1", "universal_test=0", "universal_test",
+            "test_build=true", "build_tier=fast-test",
+        ] {
+            assert!(!fast_test_build(&format!("{line} {extra}")), "{extra}");
+        }
+        for tokens in [
+            "tier=fast-test universal_test=1", "variant=universal universal_test=1",
+            "variant=universal tier=official-release universal_test=1",
+            "variant=universal tier=fast-test universal_test=0",
+            "variant=universal tier=fast-test universal_test=10",
+            "variant=universal build_tier=fast-test universal_test=1",
+            "variant=fast tier=fast-test universal_test=1",
+        ] {
+            assert!(!fast_test_build(&format!("danpung-0.9.9-r4 {tokens}")), "{tokens}");
+        }
+    }
+
+    #[test]
     fn fixture_fast_test_install_settings() {
         let Ok(kind) = std::env::var("DANPUNG_FIXTURE_INSTALL_SETTINGS") else { return };
         let build = path(APP).join("BUILD");
@@ -331,10 +423,45 @@ mod tests {
             assert!(control.join("cpclimate.on").is_file());
             assert!(control.join("cptheme.on").is_file());
         };
-        if kind == "fast-test" {
-            let line = "danpung-0.9.7-r5 variant=fast tier=fast-test wave=097r5";
+        if kind == "native-release" {
+            let line = "danpung-0.9.9-r5 variant=native tier=official-release wave=0.9.9-r5";
+            apply(line);
+            assert!(!crate::ctl::dev_on());
+            assert_eq!(value("cp_dock"), "auto");
+            assert_eq!(value("cp_stability"), "on");
+            assert_eq!(value("log"), "off");
+            for (key, property, gate) in [
+                ("cp_climate", "persist.danpung.cp.climate", "cpclimate.on"),
+                ("cp_theme", "persist.danpung.cp.theme", "cptheme.on"),
+            ] {
+                assert_eq!(value(key), "on");
+                assert_eq!(prop::get(property).unwrap(), "1");
+                assert!(control.join(gate).is_file());
+            }
+            fs::write(&settings, b"cp_climate=off\ncp_theme=off\ncp_stability=off\ncp_rear_defrost=on\n").unwrap();
+            apply(line);
+            apply(line);
+            assert_eq!(value("cp_climate"), "off");
+            assert_eq!(value("cp_theme"), "off");
+            assert_eq!(value("cp_stability"), "off");
+            assert!(!control.join("cpclimate.on").exists());
+            assert!(!control.join("cptheme.on").exists());
+            return;
+        }
+        if matches!(kind.as_str(), "fast-test" | "universal-test" | "native-test") {
+            let line = if kind == "native-test" {
+                "danpung-0.9.9-r5 variant=native tier=fast-test native_test=1 wave=099r5"
+            } else if kind == "universal-test" {
+                "danpung-0.9.9-r4 variant=universal tier=fast-test universal_test=1 wave=099r4"
+            } else {
+                "danpung-0.9.7-r5 variant=fast tier=fast-test wave=097r5"
+            };
             apply(line);
             check_fast("on", "off");
+            assert_eq!(
+                fs::read_to_string(control.join("dev.origin")).unwrap(),
+                format!("v1 {} fast-test\n", line.split_ascii_whitespace().next().unwrap())
+            );
             assert_eq!(value("cp_stability"), "on");
             assert_eq!(prop::get("persist.danpung.cp.stab").unwrap(), "1");
             fs::write(&settings, b"cp_climate=on\ncp_theme=off\ncp_dock=bottom\ncp_appearance=dark\ncp_fps=30\naa_climate=off\nlog=on\ncp_stability=off\n").unwrap();
@@ -375,7 +502,7 @@ mod tests {
         }
         fs::create_dir(&root).unwrap();
         let _temp = Temp(root.clone());
-        for kind in ["fast-test", "fast", "universal"] {
+        for kind in ["fast-test", "universal-test", "native-test", "native-release", "fast", "universal"] {
             let root = root.join(kind);
             for dir in [APP, CONTROL, "/data/data/com.daudio.app.dipo/files",
                 "/data/data/com.google.android.projection.sink/files", "/data/property", "/props"] {

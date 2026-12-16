@@ -3,9 +3,9 @@
   "target": "NEEV.KOR.0000.V039.001.260902",
   "base_stage": "after lanes",
   "input_dex_sha256": {
-    "HKMC_GPM": "5278a1cef0aedfdfad1f9cda8e09fe49327ceaf1b54bd5968d15c8f5e2a81b80",
-    "HKMC_DiPO": "80825e3bc94140fb0007203c1881f319fb80d6af395d72b32c4efdc69e68cf10",
-    "Iap2ServerApp": "d615018c7b8ab9888b2392b1cc7def226321fb165d45494f77bb7f71a340c885",
+    "HKMC_GPM": "9fa8b93c41dba1b5467c8f45830cd06e0a655a1b3b3e92d1f49bc786f4e7fa13",
+    "HKMC_DiPO": "3caf1702dda306c2133b7f3a201d485725ba3961ef01d57612191924b055b578",
+    "Iap2ServerApp": "95a4021d4ec4b5c1e902017e050b1d7d1bfe8fe928924bb828bbe8453bae859b",
     "PhoneProjection": "d7305bc05c2abe8f95f1f265d55f20f559f176a172831278ac58885f86b85197"
   },
   "hooks": [
@@ -560,28 +560,6 @@
       "kind": "bounded-switch-spp-request"
     },
     {
-      "app": "PhoneProjection",
-      "class_path": "com/daudio/app/phoneprojection/c/b.smali",
-      "method": "s(Ljava/lang/String;)V",
-      "body_sha256": "1631d2bdfd32e0c4e8ee2a2d5ee8f51ce965062e3dad430ded5b3ef247d25553",
-      "fragment": "hooks/pp-spp-before.smali.inc",
-      "fragment_sha256": "b4a83c0554ea3024a4759b5c3b487d2a91aba7a4a034746b2cf3770e6bf0f13a",
-      "anchor": "    :cond_3\n    const/4 v0, 0x0\n",
-      "split": "    :cond_3\n",
-      "kind": "bounded-spp-before"
-    },
-    {
-      "app": "PhoneProjection",
-      "class_path": "com/daudio/app/phoneprojection/c/b.smali",
-      "method": "s(Ljava/lang/String;)V",
-      "body_sha256": "1631d2bdfd32e0c4e8ee2a2d5ee8f51ce965062e3dad430ded5b3ef247d25553",
-      "fragment": "hooks/pp-spp-result.smali.inc",
-      "fragment_sha256": "b1778598ea5d48cda6dc0335fc8890585a4b13f38918fe8164eed1d116c676e3",
-      "anchor": "    :cond_e\n",
-      "split": "    :cond_e\n",
-      "kind": "bounded-spp-result"
-    },
-    {
       "app": "HKMC_GPM",
       "class_path": "com/google/android/projection/protocol/WirelessExplorer.smali",
       "method": "setCancelConnection(Z)V",
@@ -730,7 +708,7 @@
       "method": "dg()V",
       "body_sha256": "edd39327bb32a235a11ca2759a07a8490db39c8b2fe0da2ae41e3762390faec3",
       "fragment": "hooks/pp-ap-ready.smali.inc",
-      "fragment_sha256": "c5e193217e2b691b19bdc882236db82874fd5b30bcf0e7ed229ed8058b9df049",
+      "fragment_sha256": "1ea88320aeabfddbe7df7db2dc79623591a8e90a5b4c80c067acf31d1c3a967f",
       "anchor": "    .registers 7\n",
       "split": "    .registers 7\n",
       "kind": "ap-ready-capture"

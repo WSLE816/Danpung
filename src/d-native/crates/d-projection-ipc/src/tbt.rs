@@ -18,6 +18,7 @@ mod client {
 
     const SENT: i32 = 0;
     const UNKNOWN: i32 = -1;
+    const SUPERSEDED: i32 = -2;
     const READY_MS: i64 = 25;
     const TOTAL_MS: i64 = 75;
     const BUSY: i64 = -1;
@@ -65,7 +66,7 @@ mod client {
             let status;
             let delay;
             if enabled() {
-                status = transfer(start, fields, connect, || current() && enabled());
+                status = transfer(start, fields, connect, || current() && enabled(), now_ms);
                 delay = if status == UNKNOWN { 5_000 } else { 0 };
             } else {
                 status = LOCAL;
@@ -86,6 +87,7 @@ mod client {
         fields: [i32; 9],
         connect: impl FnOnce(Deadline) -> Option<Fd>,
         allow_commit: impl FnOnce() -> bool,
+        mut clock: impl FnMut() -> Option<i64>,
     ) -> i32 {
         let ready = Deadline(start.saturating_add(READY_MS));
         let total = Deadline(start.saturating_add(TOTAL_MS));
@@ -97,7 +99,7 @@ mod client {
             return LOCAL;
         }
         let packet = encode(fields);
-        if !allow_commit() || ready.remaining().is_none() {
+        if !allow_commit() || clock().is_none_or(|now| now >= ready.0 || now < start) {
             return LOCAL;
         }
         // Commit point. Even a short write or lost acknowledgement can mean
@@ -105,13 +107,16 @@ mod client {
         let mut reply = [0u8; 1];
         if fd.write_all(packet.as_flattened(), total).is_none()
             || fd.read_exact(&mut reply, total).is_none()
-            || total.remaining().is_none()
+            || clock().is_none_or(|now| now >= total.0 || now < start)
         {
             return UNKNOWN;
         }
         match reply {
             [0] => SENT,
             [1] | [2] => LOCAL,
+            // Negative blocks both success and local replay. The next *new*
+            // event can use the bridge immediately, unlike an uncertain write.
+            [d_common::TBT_SUPERSEDED] => SUPERSEDED,
             _ => UNKNOWN,
         }
     }

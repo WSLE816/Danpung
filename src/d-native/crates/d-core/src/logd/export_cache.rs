@@ -2,8 +2,8 @@
 //! Optional cache of already closed detail streams. The source is authoritative.
 
 use crate::ctl::{
+    collect::{render_closed_detail, update_crc, Sha256},
     NOFOLLOW,
-    collect::{Sha256, render_closed_detail, update_crc},
 };
 use d_common::contract_generated::climate_wire::BUILD_HASH;
 use std::{
@@ -27,6 +27,7 @@ const INPUT_MAX: u64 = 2 * 1024 * 1024;
 const OUTPUT_MAX: u64 = 4 * 1024 * 1024;
 const MAX_ENTRIES: usize = 3;
 static BUSY: AtomicBool = AtomicBool::new(false);
+static PARKED: AtomicBool = AtomicBool::new(false);
 static CACHE_EPOCH: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "C" {
@@ -121,7 +122,33 @@ fn cache_dir(root: &Path, create: bool) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+// Parking invalidates only speculative work in this producer process.
+// Existing sealed cache entries and the source remain available for USB export.
+pub(crate) fn set_detail_cache_parked(parked: bool) {
+    PARKED.store(parked, Ordering::Release);
+    if parked {
+        CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) fn settle_detail_cache() {
+    // The reader and samplers are already stopped. Allow an in-flight
+    // renderer to discard its private file without waiting on a hung disk.
+    let deadline = Instant::now() + Duration::from_millis(200);
+    while BUSY.load(Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn check_epoch(epoch: u32) -> io::Result<()> {
+    if PARKED.load(Ordering::Acquire) || CACHE_EPOCH.load(Ordering::Acquire) != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
+}
+
 struct HashReader<'a> {
+    background: Option<u32>,
     file: &'a mut File,
     sha: Sha256,
     len: u64,
@@ -131,6 +158,7 @@ struct HashReader<'a> {
 impl<'a> HashReader<'a> {
     fn new(file: &'a mut File, limit: u64) -> Self {
         Self {
+            background: None,
             file,
             sha: Sha256::new(),
             len: 0,
@@ -141,6 +169,9 @@ impl<'a> HashReader<'a> {
 
 impl Read for HashReader<'_> {
     fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+        if let Some(epoch) = self.background {
+            check_epoch(epoch)?;
+        }
         let count = self.file.read(data)?;
         self.len += count as u64;
         if self.len > self.limit {
@@ -151,8 +182,9 @@ impl Read for HashReader<'_> {
     }
 }
 
-fn hash(file: &mut File, limit: u64) -> io::Result<(u64, [u8; 32])> {
+fn hash(file: &mut File, limit: u64, background: Option<u32>) -> io::Result<(u64, [u8; 32])> {
     let mut input = HashReader::new(file, limit);
+    input.background = background;
     io::copy(&mut input, &mut io::sink())?;
     Ok((input.len, input.sha.finish()))
 }
@@ -173,6 +205,7 @@ fn hash_payload(file: &mut File, limit: u64) -> io::Result<(u64, [u8; 32], u32)>
     Ok((input.len, input.sha.finish(), !crc))
 }
 struct Output {
+    epoch: u32,
     file: BufWriter<File>,
     sha: Sha256,
     crc: u32,
@@ -181,6 +214,7 @@ struct Output {
 
 impl Write for Output {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        check_epoch(self.epoch)?;
         if self.len + data.len() as u64 > OUTPUT_MAX {
             return Err(invalid());
         }
@@ -287,7 +321,7 @@ fn load(spec: &Source, source: &mut File) -> io::Result<ClosedDetailCache> {
     }
     let start = Instant::now();
     source.rewind()?;
-    if hash(source, seal.raw_len)? != (seal.raw_len, seal.raw_sha)
+    if hash(source, seal.raw_len, None)? != (seal.raw_len, seal.raw_sha)
         || stamp(&source.metadata()?) != stamp(&raw)
         || !spec.matches(&raw)
         || hash_payload(&mut file, seal.clean_len)?
@@ -344,23 +378,43 @@ pub(crate) fn revoke_detail_cache(root: &Path) {
         trim(&dir, 0);
     }
 }
-fn publish(spec: &Source, mut source: File, raw: &Metadata, cache_epoch: u32) -> io::Result<()> {
-    let dir = cache_dir(&spec.root, true)?;
-    let lock = File::open(&dir)?;
-    if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 {
-        return Err(io::Error::last_os_error());
+struct PublicationLock(File);
+
+impl PublicationLock {
+    fn take(dir: &Path) -> io::Result<Self> {
+        let file = File::open(dir)?;
+        if unsafe { flock(file.as_raw_fd(), 2 | 4) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(file))
     }
+}
+
+impl Drop for PublicationLock {
+    fn drop(&mut self) {
+        // A concurrently forked sampler can still hold this open file description
+        // until exec. End our critical section before closing our descriptor.
+        let _ = unsafe { flock(self.0.as_raw_fd(), 8) }; // LOCK_UN
+    }
+}
+
+fn publish(spec: &Source, mut source: File, raw: &Metadata, cache_epoch: u32) -> io::Result<()> {
+    check_epoch(cache_epoch)?;
+    let dir = cache_dir(&spec.root, true)?;
+    let _lock = PublicationLock::take(&dir)?;
     let dest = dir.join(spec.key(raw));
     let pending = dir.join(".pending");
     let _ = fs::remove_file(&pending);
     trim(&dir, MAX_ENTRIES - 1);
     let result = (|| {
-        let (len, raw_sha) = hash(&mut source, raw.len())?;
+        let (len, raw_sha) = hash(&mut source, raw.len(), Some(cache_epoch))?;
         if len != raw.len() || stamp(&source.metadata()?) != stamp(raw) || !spec.matches(raw) {
             return Err(invalid());
         }
         source.rewind()?;
+        check_epoch(cache_epoch)?;
         let mut input = HashReader::new(&mut source, len);
+        input.background = Some(cache_epoch);
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -369,12 +423,19 @@ fn publish(spec: &Source, mut source: File, raw: &Metadata, cache_epoch: u32) ->
             .open(&pending)?;
         file.write_all(&[0; HEADER])?;
         let mut output = Output {
+            epoch: cache_epoch,
             file: BufWriter::with_capacity(64 * 1024, file),
             sha: Sha256::new(),
             crc: !0,
             len: 0,
         };
-        render_closed_detail(&mut input, spec.logical, &mut output)?;
+        if let Err(error) = render_closed_detail(&mut input, spec.logical, &mut output)
+            .and_then(|_| check_epoch(cache_epoch))
+        {
+            // An interrupted BufWriter must not flush another block on drop.
+            let _ = output.file.into_parts();
+            return Err(error);
+        }
         if input.len != len
             || input.sha.finish() != raw_sha
             || stamp(&source.metadata()?) != stamp(raw)
@@ -399,9 +460,7 @@ fn publish(spec: &Source, mut source: File, raw: &Metadata, cache_epoch: u32) ->
             .file
             .get_ref()
             .set_permissions(Permissions::from_mode(0o400))?;
-        if CACHE_EPOCH.load(Ordering::Acquire) != cache_epoch {
-            return Err(io::Error::from_raw_os_error(28));
-        }
+        check_epoch(cache_epoch)?;
         fs::rename(&pending, &dest)?;
         if CACHE_EPOCH.load(Ordering::Acquire) != cache_epoch {
             let _ = fs::remove_file(dest);
@@ -420,6 +479,10 @@ fn publish(spec: &Source, mut source: File, raw: &Metadata, cache_epoch: u32) ->
 /// Queues only an already closed, exact source FD. No sanitizer runs on the
 /// recording path. There is at most one worker in each producer process.
 pub(super) fn enqueue(path: &Path) {
+    let cache_epoch = CACHE_EPOCH.load(Ordering::Acquire);
+    if PARKED.load(Ordering::Acquire) {
+        return;
+    }
     let Some(spec) = Source::new(path) else {
         return;
     };
@@ -445,7 +508,9 @@ pub(super) fn enqueue(path: &Path) {
                 unsafe {
                     nice(10);
                 }
-                let cache_epoch = CACHE_EPOCH.load(Ordering::Acquire);
+                if check_epoch(cache_epoch).is_err() {
+                    return;
+                }
                 if (0..64).contains(&crate::supervisor::free_mib()) {
                     revoke_detail_cache(&spec.root);
                     return;
@@ -485,7 +550,49 @@ mod tests {
         let source = open(&spec.path).unwrap();
         let meta = source.metadata().unwrap();
         let name = spec.key(&meta);
-        publish(&spec, source, &meta, CACHE_EPOCH.load(Ordering::Acquire)).unwrap();
+        let cache_dir = cache_dir(&spec.root, true).unwrap();
+        let owner = PublicationLock::take(&cache_dir).unwrap();
+        let inherited = owner.0.try_clone().unwrap();
+        assert!(matches!(
+            PublicationLock::take(&cache_dir),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock
+        ));
+        drop(owner);
+        // The child may still have a duplicate until exec closes its descriptors.
+        let next = PublicationLock::take(&cache_dir).unwrap();
+        drop(inherited);
+        assert!(matches!(
+            PublicationLock::take(&cache_dir),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock
+        ));
+        drop(next);
+
+        let old_epoch = CACHE_EPOCH.load(Ordering::Acquire);
+        publish(&spec, source, &meta, old_epoch).unwrap();
+
+        // USB can read a previously completed cache during standby. A
+        // renderer from before the boundary cannot publish into the new epoch.
+        let mut reader = open(&spec.path).unwrap();
+        set_detail_cache_parked(true);
+        assert_eq!(
+            hash(&mut reader, meta.len(), Some(old_epoch))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(load(&spec, &mut reader).is_ok());
+        set_detail_cache_parked(false);
+        let old = publish(&spec, open(&spec.path).unwrap(), &meta, old_epoch);
+        assert_eq!(old.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(load(&spec, &mut reader).is_ok());
+        assert!(!spec.root.join(DIR).join(".pending").exists());
+        publish(
+            &spec,
+            open(&spec.path).unwrap(),
+            &meta,
+            CACHE_EPOCH.load(Ordering::Acquire),
+        )
+        .unwrap();
 
         let prev = spec.path.clone();
         spec.path.set_extension("2");

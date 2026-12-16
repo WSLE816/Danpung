@@ -240,11 +240,17 @@ public final class VehicleStateTest {
         int allPacked = (127 << 22) | CpClimateCatalog.ALL;
         check(VehicleState.accessoryVersionCode(512, allPacked) == 63250, "512 ALL vector 63250");
         check(VehicleState.accessoryVersionCode(1024, allPacked) == 21592, "1024 ALL vector 21592");
-        check("1.63250".equals(VehicleState.accessoryVersion(512, allPacked)), "1.63250 string");
+        check("2.63250".equals(VehicleState.accessoryVersion(512, allPacked)), "2.63250 string");
         check("1.21592".equals(VehicleState.accessoryVersion(1024, allPacked)), "1.21592 string");
 
+        for (int bit = 0; bit < 29; bit++) {
+            boolean shared = bit == 9 || bit == 13 || bit == 14;
+            check(VehicleState.accessoryVersion(512, 1 << bit).startsWith(shared ? "2." : "1."),
+                    "front layout revision bit " + bit);
+            check(VehicleState.accessoryVersion(1024, 1 << bit).startsWith("1."), "seat revision bit " + bit);
+        }
         VehicleState full = new VehicleState(QUIET, false, false, CpClimateCatalog.ALL, 127);
-        check("1.63250".equals(accessoryVersionFromConfig(full, 512L)), "configResponse 512 version");
+        check("2.63250".equals(accessoryVersionFromConfig(full, 512L)), "configResponse 512 version");
         check("1.21592".equals(accessoryVersionFromConfig(full, 1024L)), "configResponse 1024 version");
 
         // Bit-by-bit sensitivity and cross-isolation across all 22 mask bits and 7 step bits
@@ -253,7 +259,7 @@ public final class VehicleStateTest {
         VehicleState baseVs = new VehicleState(QUIET, false, false, baseMask, baseSteps);
         String base512 = accessoryVersionFromConfig(baseVs, 512L);
         String base1024 = accessoryVersionFromConfig(baseVs, 1024L);
-        check(base512 != null && base512.matches("^1\\.[1-9][0-9]{0,4}$"), "base512 format");
+        check(base512 != null && base512.matches("^2\\.[1-9][0-9]{0,4}$"), "base512 format");
         check(base1024 != null && base1024.matches("^1\\.[1-9][0-9]{0,4}$"), "base1024 format");
 
         for (int bit = 0; bit < 22; bit++) {
@@ -1294,10 +1300,41 @@ public final class VehicleStateTest {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    private static void testHeatingSubscriptionRecovery() {
+        for (int steps : new int[]{99, 127}) {
+            VehicleState vs = new VehicleState(QUIET, true, false, CpClimateCatalog.ALL, steps);
+            int[] words = new int[26];
+            Arrays.fill(words, -1);
+            words[0] = 0;
+            words[AaClimateMap.STEER_MAX] = steps == 99 ? 1 : 2;
+            vs.fromDcore(DCoreCpMap.readings(words, 0));
+            List<Long> pair = Arrays.asList(545L, 571L);
+            Map<Object, Object> registration = sendOp(vs, "registerRequest", pair);
+            for (Long iid : pair) {
+                check(!((Map<?, ?>)registration.get("values")).containsKey(iid), "no synthetic OFF for " + iid);
+                check(Long.valueOf(VehicleState.NO_VALUE).equals(((Map<?, ?>)registration.get("errors")).get(iid)),
+                        "missing BCM value at registration " + iid);
+            }
+            words[AaClimateMap.REAR_DEFROST] = 1;
+            words[AaClimateMap.STEER_HEAT] = 0;
+            Map<Long, Object> readings = DCoreCpMap.readings(words, 0);
+            List<VehicleState.Out> updates = vs.fromDcore(readings);
+            check(updates.size() == 1 && updates.get(0).lane == VehicleState.HIGH, "same-session heating notification");
+            Map<?, ?> outer = (Map<?, ?>)OpackCodec.decode(updates.get(0).message);
+            Map<?, ?> update = (Map<?, ?>)OpackCodec.decode((byte[])outer.get("pluginData"));
+            Map<?, ?> values = (Map<?, ?>)update.get("values");
+            check("updateNotify".equals(update.get("command")) && Long.valueOf(1).equals(values.get(545L))
+                    && Long.valueOf(0).equals(values.get(571L)), "rear ON and wheel OFF after BCM refresh");
+            check(vs.fromDcore(readings).isEmpty(), "duplicate BCM state is silent");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testLegsDiagnostics();
         testBrandingAndSchema();
         testDynamicFnv1aVersions();
+        testHeatingSubscriptionRecovery();
         testHonestNoValueForUnmeasuredSensors();
         testCpVehicleTelemetry();
         testOpackBackReferenceBombDefense();

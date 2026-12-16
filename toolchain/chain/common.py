@@ -49,9 +49,14 @@ _CASE_SENSITIVE_ROOTS: set[Path] = set()
 
 
 def java_base_opts() -> list[str]:
-    """Windows JVM에서 LF(\\n) 출력과 단기 JVM 고속 기동(C1 JIT + ParallelGC + 코어 상한)을 적용한다."""
+    """빌드용 JVM에서 Linux 공유 성능 파일을 끄고 Windows에서는 LF 출력과 단기 기동 옵션을 적용한다."""
     if os.name == "nt":
         return ["-Dline.separator=\n", "-XX:TieredStopAtLevel=1", "-XX:+UseParallelGC", "-XX:ActiveProcessorCount=8"]
+    # Concurrent JDK 17 jobs can reuse a PID in different Linux namespaces
+    # sharing /tmp. Keep hsperfdata out of these short-lived build tools.
+    # All smali/baksmali output still goes through the strict diagnostic check.
+    if sys.platform.startswith("linux"):
+        return ["-XX:-UsePerfData"]
     return []
 
 
@@ -913,6 +918,11 @@ def compile_java_to_smali(
     ]
     if classpath_jar is not None:
         javac_args += ["-classpath", classpath_jar]
+    # WirelessPolicy is compiled into each consuming app by the final USB Wi-Fi stage.
+    # Compile callers against the actual declaration, never package a duplicate JNI owner.
+    if any(p.name in {"DanpungProjectionOwner.java", "DanpungAutoProjection.java", "DanpungCpStandard.java"} for p in snapshots):
+        javac_args += ["-implicit:none", "-sourcepath", ROOT / "src/kr-usbwifi-existing"]
+        forbidden_stubs = (forbidden_stubs or set()) | {"Lkr/danpung/usbexisting/WirelessPolicy;"}
     javac_args += ["-d", classes_dir, *snapshots]
     if tools.use_smali_daemon():
         tools.run_smali_daemon("javac", *javac_args, log_path=out_dir / "javac.log")

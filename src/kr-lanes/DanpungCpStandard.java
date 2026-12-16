@@ -5,7 +5,9 @@ import java.lang.reflect.Field;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import android.os.SystemClock;
+import kr.danpung.usbexisting.WirelessPolicy;
 
 public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     private static final int MAX_TRACKED = 64;
@@ -17,8 +19,6 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     private static final WeakHashMap<Object, Leg> LEGS = new WeakHashMap<Object, Leg>();
     private static final WeakHashMap<Object, Progress> PROGRESS = new WeakHashMap<Object, Progress>();
     private static final WeakHashMap<Object, Boolean> ROUTE_BEGIN_SEEN = new WeakHashMap<Object, Boolean>();
-    private static final long LEG_JOIN_MS = 5000L;
-    private static final int TRIP_JITTER_METERS = 2;
     private static long nextLegSeq = 1L;
 
     private static final class Leg {
@@ -412,6 +412,16 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         LEGS.put(maneuver, leg);
     }
 
+    // 0x5202 DO is in metres even when its display uses kilometres. This
+    // evidence may veto stale item 10, never synthesize a distance by itself.
+    static synchronized int freshLegMeters(Object maneuver, Object scope, Object token, int storedMeters) {
+        Leg l = LEGS.get(maneuver);
+        if (l == null || l.meters != storedMeters || l.arrivalScope != scope
+                || (l.arrivalToken != null && !sameToken(l.arrivalToken, token))
+                || (l.boundScope != null && (l.boundScope != scope || !sameToken(l.boundToken, token)))) return -1;
+        return policy(92, 0, 0, 0, 0, SystemClock.elapsedRealtime() - l.at, 0) == 1 ? l.meters : -1;
+    }
+
     static synchronized long legSeq(Object maneuver) {
         if (maneuver == null) return -1L;
         Leg leg = LEGS.get(maneuver);
@@ -603,9 +613,8 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
                     p.entryTrip = -1;
                     return display;
                 }
-                boolean observedStart = index == 0
-                        || (p.component == comp && p.trip <= p.lastTrip
-                            && (p.hasAnchor || (p.seenUnanchored && index > p.index)));
+                boolean observedStart = policy(90, index, p.component == comp ? p.index : -1,
+                        p.trip, p.lastTrip, (p.hasAnchor ? 1 : 0) | (p.seenUnanchored ? 2 : 0), 0) == 1;
                 p.component = comp;
                 p.index = index;
                 p.type = kind;
@@ -615,7 +624,7 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
                 p.entryTrip = p.trip;
                 p.lastTrip = p.trip;
                 long age = SystemClock.elapsedRealtime() - leg.at;
-                boolean freshLeg = age >= 0 && age <= LEG_JOIN_MS && leg.meters <= p.trip;
+                boolean freshLeg = policy(78, leg.meters, p.trip, 0, 0, age, 0) == 1;
                 p.blocked = !observedStart || !freshLeg;
                 p.hasAnchor = !p.blocked;
                 p.seenUnanchored = !p.hasAnchor && freshLeg;
@@ -636,7 +645,7 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
                 p.type = kind;
                 p.leg = leg.meters;
                 long age = SystemClock.elapsedRealtime() - leg.at;
-                boolean freshLeg = age >= 0 && age <= LEG_JOIN_MS;
+                boolean freshLeg = policy(92, 0, 0, 0, 0, age, 0) == 1;
                 if (p.hasAnchor && !p.blocked && leg.meters == prevLeg && kind == prevType) {
                     // Duplicate 0x5202 mid-leg preserves initialTrip/initialMeters without jumping back.
                 } else if (p.hasAnchor && !p.blocked) {
@@ -651,20 +660,14 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
                         p.entryTrip = -1;
                     }
                 } else {
-                    if (p.entryObserved && p.entryTrip > 0 && p.trip <= p.entryTrip
-                            && p.trip - p.lastTrip <= TRIP_JITTER_METERS) {
-                        int minTrip = Math.min(p.lastTrip, p.trip);
-                        int alreadyTraveled = p.entryTrip - minTrip;
-                        if (freshLeg && leg.meters <= p.entryTrip
-                                && alreadyTraveled >= 0 && alreadyTraveled < leg.meters) {
-                            p.initialTrip = p.entryTrip;
-                            p.tripOverrun = false;
-                            p.lastTrip = minTrip;
-                            p.initialMeters = leg.meters;
-                            p.blocked = false;
-                            p.hasAnchor = true;
-                            p.seenUnanchored = false;
-                        }
+                    if (p.entryObserved && policy(91, p.entryTrip, leg.meters, p.trip, p.lastTrip, age, 0) == 1) {
+                        p.initialTrip = p.entryTrip;
+                        p.tripOverrun = false;
+                        p.lastTrip = Math.min(p.lastTrip, p.trip);
+                        p.initialMeters = leg.meters;
+                        p.blocked = false;
+                        p.hasAnchor = true;
+                        p.seenUnanchored = false;
                     } else if (!p.entryObserved) {
                         p.seenUnanchored = freshLeg && leg.meters <= p.trip;
                     }
@@ -686,68 +689,39 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
                 p.entryTrip = -1;
                 return display;
             }
-            // Keep the lowest total for this leg. Small rounding rebounds must not grow the
-            // estimate or accumulate across samples. A larger rise still invalidates the anchor.
-            int priorTrip = p.lastTrip;
-            if (p.trip - p.lastTrip > TRIP_JITTER_METERS) {
-                if (p.hasAnchor) markOverrun(p, priorTrip);
-                p.hasAnchor = false;
-                p.seenUnanchored = false;
-                p.blocked = true;
-                p.entryObserved = false;
-                p.entryTrip = -1;
-            }
-            p.lastTrip = Math.min(p.lastTrip, p.trip);
-            int traveled = p.initialTrip - p.lastTrip;
-            if (traveled < 0 || traveled >= p.initialMeters) {
+            int prior = p.lastTrip;
+            int remaining = policy(77, p.initialTrip, p.initialMeters, prior, p.trip, 0, 0);
+            p.lastTrip = Math.min(prior, p.trip);
+            if (remaining < 0) {
                 p.blocked = true;
                 if (p.hasAnchor) {
-                    markOverrun(p, priorTrip);
+                    p.tripRounded = policy(93, p.initialTrip, p.initialMeters, prior, p.trip,
+                            p.tripOverrun ? 1 : 0, p.tripRounded ? 1 : 0) == 1;
+                    p.tripOverrun = true;
+                    p.entryObserved = false;
+                    p.entryTrip = -1;
+                }
+                if (remaining == -3 || remaining == -1) {
+                    p.hasAnchor = false;
+                    p.seenUnanchored = false;
                     p.entryObserved = false;
                     p.entryTrip = -1;
                 }
             }
             if (p.tripOverrun && p.tripRounded && finePassage(p.initialTrip, p.initialMeters, p.trip)) {
-                // A later fine total past the same leg anchor (3,154 -> 3,100 -> 3,090 m) is a real passage.
                 p.tripRounded = false;
             }
-            if (!p.blocked) p.estimate = p.initialMeters - traveled;
+            if (!p.blocked) p.estimate = remaining;
             return p.estimate;
         } catch (Exception ignored) { return display; }
     }
 
-    /**
-     * iOS Maps rounds the 0x5201 trip total to whole kilometres on long routes (17,230 -> 17,000 m,
-     * 16,882 -> 17,000 m) and to 0.1 km (100 m) on 1.0..9.9 km routes (5,375 -> 5,400 m). Such a step
-     * says nothing about the progress on a short leg; any other overrun (a fine total crossing the leg)
-     * is a real passage. The first overrun of a leg decides; only a later fine total that certainly crosses the
-     * leg ({@link #finePassage}) turns a rounding hold into a passage.
-     */
-    private static void markOverrun(Progress p, int priorTrip) {
-        if (!p.tripOverrun) p.tripRounded = isCoarseTripStep(priorTrip, p.trip);
-        p.tripOverrun = true;
-    }
-
-    /**
-     * True when {@code trip} is a whole-km or 0.1 km total that a fine {@code priorTrip} can reach by any
-     * floor, ceiling or nearest quantization (field log: 3,154 -> 3,100 m floors by 54 m). The window is
-     * open on both sides: a step of a full unit is a genuine change of the quantized value, not rounding.
-     */
     static boolean isCoarseTripStep(int priorTrip, int trip) {
-        int step = trip - priorTrip;
-        return (trip >= 1000 && trip % 1000 == 0 && -1000 < step && step < 1000)
-                || (trip >= 1000 && trip % 100 == 0 && -100 < step && step < 100);
+        return policy(75, priorTrip, trip, 0, 0, 0, 0) == 1;
     }
 
-    /**
-     * True when a non-quantized {@code trip} proves the leg anchored at {@code initialTrip} was passed. A
-     * whole-km or 0.1 km anchor is widened by its open rounding window, so only a certain crossing counts.
-     */
     static boolean finePassage(int initialTrip, int initialMeters, int trip) {
-        if (trip < 0 || initialMeters <= 0 || (trip >= 1000 && trip % 100 == 0)) return false;
-        int slack = initialTrip >= 1000 && initialTrip % 1000 == 0 ? 999
-                : initialTrip >= 1000 && initialTrip % 100 == 0 ? 99 : 0;
-        return initialTrip - slack - trip >= initialMeters;
+        return policy(76, initialTrip, initialMeters, trip, 0, 0, 0) == 1;
     }
 
     static synchronized int guidanceMeters(Object route) {
@@ -812,23 +786,24 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         return anglePresence(maneuver) == 1;
     }
 
-    /** Signed heading change in (-180, 180], wrapping -315 -> +45 (right) and +315 -> -45 (left). */
-    static int signedAngle(int angle) {
-        int direction = normalize(angle);
-        return direction > 180 ? direction - 360 : direction;
+    // Shared in-process JNI entry. No binder or hub call on the TBT path.
+    static int policy(int op, int a, int b, int c, int d, long x, long y) {
+        return WirelessPolicy.decide(op, a, b, c, d, x, y);
     }
 
-    /** Explicit invalid/contradictory exit angle (+-180 deg, out of range, or inconsistent DU metadata). */
-    static final int ANGLE_INVALID = 2;
+    static boolean policyReady() {
+        return policy(70, 0, 0, 0, 0, 0, 0) == 180;
+    }
 
-    /** -1 left, +1 right, 0 absent or straight (0 deg), ANGLE_INVALID (2) for explicit +-180 deg or out-of-range. */
+    static int signedAngle(int angle) {
+        int result = policy(70, angle, 0, 0, 0, 0, 0);
+        return result < 0 ? 0 : result - 180;
+    }
+
+    static final int ANGLE_INVALID = 2;
     static int angleSign(int angle, boolean present) {
-        if (!present) return 0;
-        if (angle < -360 || angle > 360) return ANGLE_INVALID;
-        int signed = signedAngle(angle);
-        if (Math.abs(signed) >= 180) return ANGLE_INVALID;
-        if (signed == 0) return 0;
-        return signed < 0 ? -1 : 1;
+        int result = policy(71, angle, present ? 1 : 0, 0, 0, 0, 0);
+        return result < 0 ? ANGLE_INVALID : result - 1;
     }
 
     /** Reliable exit-angle sign of a CarPlay maneuver object using ANGLE presence tracking and signed normalization. */
@@ -844,141 +819,45 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         }
     }
 
-    /**
-     * Before the OEM zero-icon guard. Keep every existing icon unchanged. A known
-     * raw maneuver that the old exact-angle table omitted still needs a supported
-     * projection symbol to reach the main standard formatter and the HUD list.
-     * Named kinds select their established symbol family; no unknown kind is guessed.
-     */
     public static synchronized int projection(Object owner, Object component, Object route, int original) {
+        return projection(owner, component, route, original, false);
+    }
+
+    // Only DanpungCpTurn can authorize a missing icon on an unclassified turn.
+    static synchronized int projection(Object owner, Object component, Object route, int original, boolean approved) {
         if (original != 0) return original;
         try {
             int[] f = facts(owner, component, route);
-            if (f == null || f[5] == 0) return original;
-            int[] nativeTurn = nativeTurn(f[0], f[1], f[2], f[3], f[4] != 0, f[5]);
-            if (nativeTurn == null) {
-                // Kakao Navi sends EnterRoundabout (6) / ExitRoundabout (7) with junction==0 and no
-                // exit angle. Supply neutral proceed symbol 65 so DiPO's zero-icon guard does not
-                // freeze distance/text updates, without inventing roundabout exit geometry in format().
-                if ((f[0] == 6 || f[0] == 7) && f[4] == 0 && (f[2] == 0 || f[2] == 1)) return 65;
-                return original;
-            }
-            int shape = nativeTurn[0];
-            if (shape == 3 || (shape >= 112 && shape <= 114)) return shape;
-            if (shape == 31) return f[1] == 0 ? 72 : 73;
-            if (shape == 17) return 81;
-            if (shape == 18) return 82;
-            if (shape == 32 || shape == 33) return roundProjection(nativeTurn[1]);
-            switch (f[0]) {
-                case 3: return 65;
-                case 5: return 172;
-                case 1: case 20: return 70;
-                case 2: case 21: return 67;
-                case 13: case 52: return 174;
-                case 14: case 53: return 173;
-                case 47: return 69;
-                case 48: return 68;
-                case 49: return 71;
-                case 50: return 66;
-                default: return original;
-            }
+            if (f == null) return original;
+            int icon = policy(74, f[0], f[1], f[2], f[3], f[5], f[4] | (approved ? 2 : 0));
+            return icon > 0 ? icon : original;
         } catch (Throwable ignored) { return original; }
     }
 
     static int roundProjection(int degrees) {
-        int[] icons = {96,97,99,100,102,104,105,107};
-        return icons[((normalize(degrees) + 22) / 45) % icons.length];
+        return Math.max(0, policy(72, degrees, 0, 0, 0, 0, 0));
     }
 
-    /** {type, direction degrees, distance bar, side-street bits}, or OEM fallback. */
     public static synchronized int[] format(Object owner, Object component, Object route, int projectionIcon) {
+        return format(owner, component, route, projectionIcon, false);
+    }
+
+    static synchronized int[] format(Object owner, Object component, Object route, int projectionIcon, boolean approved) {
         try {
             int[] f = facts(owner, component, route);
             if (f == null || f[5] == 0 || projectionIcon == 0) return null;
-            int[] nativeTurn = nativeTurn(f[0], f[1], f[2], f[3], f[4] != 0, f[5]);
-            if (nativeTurn == null) return null;
-            // The old CP main call has direction zero; do not invert a HUD icon
-            // into an angle. The native direction is independent of that fallback.
-            
+            int packed = policy(73, f[0], f[1], f[2], f[3], f[5], f[4] | (approved ? 2 : 0));
+            if (packed < 0) return null;
             int step = component instanceof Integer ? DanpungStandard.cpStep(((Integer) component).intValue(), f[7]) : 0;
-            return DanpungStandard.stockHeld(step, nativeTurn[0], nativeTurn[1], projectionIcon, 0, f[6]);
+            return DanpungStandard.stockHeld(step, packed >>> 16, packed & 65535, projectionIcon, 0, f[6]);
         } catch (Throwable ignored) { return null; }
     }
 
-    /** Raw enum-based native shape/angle. No projection-icon inference occurs here. */
     static int[] nativeTurn(int type, int driving, int junction, int angle, boolean present, int state) {
-        if (state == 2) return pair(3, 0); // authentic RouteGuidanceState.Arrived
-        if (junction != 0 && junction != 1) return null;
-        if (present && (angle < -360 || angle > 360)) return null;
-        boolean has = present;
-        int direction = normalize(angle);
-        int signed = signedAngle(angle);
-
-        if (type == 12 || type == 24 || type == 25) {
-            return pair(type == 24 ? 114 : type == 25 ? 113 : 112, 0);
-        }
-        if (junction == 1 || type == 6 || type == 7) {
-            if (driving != 0 && driving != 1) return null;
-            boolean round = type == 1 || type == 2 || type == 6 || type == 7 || type == 19 || (type >= 28 && type <= 46);
-            if (!round) return null;
-            if (!has) {
-                if (type != 19) return null;
-                direction = 180; // named UseTheRoundaboutToMakeAUturn
-            }
-            return pair(driving == 0 ? 32 : 33, direction);
-        }
-
-        switch (type) {
-            case 3: case 5: // StraightAhead / ContinueToFollowTheRoad
-                return has && direction != 0 ? null : pair(13, 0);
-            case 1: case 20: return directional(13, -1, 270, 0, signed, has, direction);
-            case 2: case 21: return directional(13, 1, 90, 0, signed, has, direction);
-            case 13: return directional(13, -1, 315, 0, signed, has, direction);
-            case 14: return directional(13, 1, 45, 0, signed, has, direction);
-            case 47: return directional(13, -1, 225, 2, signed, has, direction);
-            case 48: return directional(13, 1, 135, 2, signed, has, direction);
-            case 49: return directional(13, -1, 315, 1, signed, has, direction);
-            case 50: return directional(13, 1, 45, 1, signed, has, direction);
-            case 22: return directional(18, -1, 270, 0, signed, has, direction);
-            case 23: return directional(17, 1, 90, 0, signed, has, direction);
-            case 52: return pair(25, 270); // ChangeHighwayLeft -> FORK_2 left
-            case 53: return pair(25, 90);  // ChangeHighwayRight -> FORK_2 right
-            case 8: // Generic OffRamp: raw exit angle when supplied; default by driving side when absent.
-                if (!has || direction == 0) {
-                    if (driving == 0) return pair(17, 90);
-                    if (driving == 1) return pair(18, 270);
-                    return null;
-                }
-                if (signed == 0 || Math.abs(signed) >= 180) return null;
-                return pair(signed < 0 ? 18 : 17, direction);
-            case 4: case 18: case 26:
-                if (driving != 0 && driving != 1) return null;
-                if (!has || direction == 0) return pair(31, driving == 0 ? 270 : 90);
-                // Native U_TURN has its own side-dependent display angle. A raw
-                // 180-degree heading change is not the native icon's angle contract.
-                return Math.abs(signed) >= 158 ? pair(31, driving == 0 ? 270 : 90) : null;
-            default:
-                // OnRamp, ferry, and other unknown kinds keep the existing projection output.
-                return null;
-        }
+        int packed = policy(73, type, driving, junction, angle, state, present ? 1 : 0);
+        return packed < 0 ? null : new int[] { packed >>> 16, packed & 65535 };
     }
 
-    private static int[] directional(int shape, int side, int fallback, int family,
-                                     int signed, boolean present, int direction) {
-        if (!present || direction == 0) return pair(shape, fallback);
-        if (signed == 0 || (signed < 0 ? -1 : 1) != side || Math.abs(signed) >= 180) return null;
-        int magnitude = Math.abs(signed);
-        // Trust explicit Slight/Sharp kinds across the 68..112 deg transition zone, while
-        // still rejecting genuine sector contradictions (Slight >= 113 deg, Sharp <= 67 deg).
-        if (family == 1 && magnitude >= 113) return null;
-        if (family == 2 && magnitude <= 67) return null;
-        return pair(shape, direction);
-    }
-
-    private static int[] pair(int type, int degrees) { return new int[] {type, degrees}; }
-    private static int normalize(int angle) { return ((angle % 360) + 360) % 360; }
-
-    /** {kind, driving side, junction, raw angle, angle present, state, exact meters, current maneuver index}. */
     private static int[] facts(Object owner, Object component, Object route) throws Exception {
         if (owner == null || component == null || route == null) return null;
         Object all = field(owner, "Am");
@@ -999,14 +878,31 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
                 rawAngle, a != null && a.intValue() == rawAngle ? 1 : 0, integer(route, "aR"), meters, list[0]};
     }
 
-    private static Object field(Object object, String name) throws Exception {
-        Field f = object.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        return f.get(object);
+    // Only declarations are shared. Always read the current OEM object's value.
+    // The V039 and V040 short names can collide. Match the full name and the
+    // actual class before reuse, without taking either route owner's monitor.
+    private static final AtomicReferenceArray<Field> READ_FIELDS = new AtomicReferenceArray<Field>(128);
+
+    private static Field declared(Class<?> type, String name) throws Exception {
+        int hash = name.hashCode();
+        int slot = (hash ^ (hash >>> 5)) & (READ_FIELDS.length() - 1);
+        Field f = READ_FIELDS.get(slot);
+        if (f == null || f.getDeclaringClass() != type || !name.equals(f.getName())) {
+            f = type.getDeclaredField(name);
+            f.setAccessible(true);
+            READ_FIELDS.set(slot, f);
+        }
+        return f;
     }
 
-    private static int integer(Object object, String name) throws Exception {
-        Object value = field(object, name);
+    static Object field(Object object, String name) throws Exception {
+        return declared(object.getClass(), name).get(object);
+    }
+
+    static int integer(Object object, String name) throws Exception {
+        Field f = declared(object.getClass(), name);
+        if (f.getType() == Integer.TYPE) return f.getInt(object);
+        Object value = f.get(object);
         if (!(value instanceof Integer)) throw new IllegalArgumentException("unexpected numeric field");
         return ((Integer) value).intValue();
     }

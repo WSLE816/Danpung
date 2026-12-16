@@ -6,6 +6,32 @@ import java.io.File;
 public final class SystemProbeExternalTest {
     private static int checks;
 
+    /** 합성 하드웨어 표본만 제공한다. 순정 위임과 외부 AP 대기는 제품의 분류기가 결정한다. */
+    public enum Radio implements ProviderCore.Probe {
+        BUILTIN(SystemProbe.WLAN0_BUILTIN, null),
+        STOCK_USB(SystemProbe.WLAN0_USB, null),
+        GRT(SystemProbe.WLAN0_NONE, "rtwlan0"),
+        SOFT_AP(SystemProbe.WLAN0_USB, "wlan0");
+
+        private final int wlan0;
+        public final String external;
+
+        Radio(int wlan0, String external) {
+            this.wlan0 = wlan0;
+            this.external = external;
+        }
+        public int builtin() {
+            return SystemProbe.resolveBuiltinClassWithExternal(wlan0, this != BUILTIN,
+                    this == SOFT_AP, this == GRT, Boolean.FALSE, "NONE", "1");
+        }
+        public ProviderCore.Sample ap() {
+            if (external == null) throw new AssertionError("stock AP probed");
+            return new ProviderCore.Sample(new ProviderCore.Candidate(external, "TestAP", "synthetic-only-key",
+                    "02:11:22:33:44:55", "192.168.43.1", 24, this == GRT ? 5220 : 2437,
+                    this == GRT ? 44 : 6, "1:1/2:2/3:3/5"));
+        }
+    }
+
     private static void check(String name, boolean pass) {
         checks++;
         if (!pass) throw new AssertionError(name);

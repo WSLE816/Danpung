@@ -136,7 +136,8 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
     }
 
     private static final int SEED_REQUIRED_MASK = (1 << DanpungCcProto.PAIR_POWER) | (1 << DanpungCcProto.PAIR_AUTO)
-            | (1 << 1) | (1 << 7) | (1 << 12) | (1 << 13) | (1 << 17);
+            | (1 << 1) | (1 << 7) | (1 << 12) | (1 << 13)
+            | (1 << DanpungCcProto.PAIR_REAR_DEF) | (1 << DanpungCcProto.PAIR_STEER_HEAT);
 
     static int initialEnabled(int[] seed, int ventMask) {
         if (seed == null || seed.length != DanpungAaClimateClient.REPLY_WORDS)
@@ -1250,9 +1251,10 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         for (int i = 0; i < heardAs.length; i++) {
             int pair = heardPair[i];
             if (setCount > 0 && hasPendingSet(pair)) continue;
-            if ((pair == 17 && s[DanpungAaClimateClient.STEER_MAX] <= 0)
-                    || ((pair == DanpungCcProto.PAIR_POWER || pair == DanpungCcProto.PAIR_AUTO || pair == 1 || pair == 7 || DanpungCcProto.seatPair(pair))
-                        && DanpungCcProto.level(pair, s, ventMask, vent2StepMask) < 0)) {
+            if ((pair == DanpungCcProto.PAIR_STEER_HEAT || pair == DanpungCcProto.PAIR_REAR_DEF
+                    || pair == DanpungCcProto.PAIR_POWER || pair == DanpungCcProto.PAIR_AUTO
+                    || pair == 1 || pair == 7 || DanpungCcProto.seatPair(pair))
+                    && DanpungCcProto.level(pair, s, ventMask, vent2StepMask) < 0) {
                 if (toldStatus[i] == DanpungCcProto.UNAVAILABLE) continue;
                 byte[] event = DanpungCcProto.changeEvent(heardAs[i], 0, heardAs[i].length,
                         DanpungCcProto.VALUE_NONE, 0, DanpungCcProto.UNAVAILABLE);
@@ -1291,7 +1293,7 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         }
         // Never send 0x8007 while the AA Activity is not in front (wireless auto-connect / transient background).
         if (!front()) { lockStreak = 0; return; }
-        int mask = DanpungCcProto.allowed(s[DanpungAaClimateClient.CAN_WRITE], ventMask, s) & shownMask;
+        int mask = DanpungCcProto.allowed(s[DanpungAaClimateClient.CAN_WRITE], ventMask, s, vent2StepMask) & shownMask;
         // Debounce transient enabled->0 flips (MainActivity.onResume racing DiPO ActivityManager.getRunningTasks(1)):
         // require 2 consecutive mask==0 polls before sending 0x8007 enabled=0, while re-enabling fires immediately.
         if (mask == 0 && enabledTold != 0) {

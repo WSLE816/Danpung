@@ -113,9 +113,9 @@ def verify(usb_path, profile, stock, qemu):
                    "unexpected LPD member or Universal odex row")
         else:
             if builder.get("test_build"):
-                want_rows = {("neev",): 14, ("neev", "ax1"): 28}.get(tuple(builder.get("vehicles", ())))
+                want_rows = {("neev040",): 7, ("neev",): 14, ("neev", "ax1"): 28}.get(tuple(builder.get("vehicles", ())))
             else:
-                want_rows = 34
+                want_rows = fmt.OFFICIAL_FAST_DELTA_COUNT
             expect(meta_info["fast_delta_count"] == want_rows == len(dex_rows)
                    and builder.get("fast_delta_count") in (None, want_rows)
                    and not any(n.startswith(("files/porter/", "files/porter-")) for n in members),

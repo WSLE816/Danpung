@@ -1,0 +1,27 @@
+[package]
+name = "lp-dex-porter"
+version = "0.9.9-r5"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[features]
+tools = []
+
+[dependencies]
+adler2 = "=2.0.1"
+miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
+libc = "=0.2.177"
+
+[dev-dependencies]
+md5 = "=0.7.0"
+
+[profile.release]
+overflow-checks = true
+panic = "abort"
+lto = true
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev]
+opt-level = 2

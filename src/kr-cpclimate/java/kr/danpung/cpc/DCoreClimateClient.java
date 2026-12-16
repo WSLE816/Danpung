@@ -22,7 +22,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
     private static final long TELEMETRY_REFRESH_MS = 2000L;
     private static final int WORD_BYTES = 4 * AaClimateMap.REPLY_WORDS;
     // SHA-256(ASCII 버전 || danpung_contract.toml 원문)의 상위 64비트를 HELLO에 LE로 전송한다.
-    private static final long BUILD_HASH = 0x7db73a9cade5c97eL;
+    private static final long BUILD_HASH = 0x2c568d002038f8f9L;
     static class Wire {
         int open() { return DCarPlayBridge.open(CHANNEL); }
         int send(int fd, byte[] frame, int timeoutMs) { return DCarPlayBridge.send(CHANNEL, fd, frame, timeoutMs); }

@@ -339,6 +339,9 @@ fn run() -> Result<i32, String> {
         }
         bytes
     };
+    // Do not retain the original ODEX and LPD1 when dexopt starts.
+    drop(source);
+    drop(patch);
     if mode == "odex" {
         let restore_ms = started.elapsed().as_millis();
         let dexopt_ms = odex::install(&result, out)?;

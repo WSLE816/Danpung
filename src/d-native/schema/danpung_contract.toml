@@ -215,6 +215,7 @@ neev_kr = ["S0", "S1", "S2"]
 ax1_kr = ["S0", "S1", "S2"]
 nx4_kr = ["S0", "S1", "S2"]
 ceev_kr = ["S0", "S1", "S2"]
+cvev_kr = ["S0", "S1", "S2"]
 
 # 캐스퍼 CarPlay 표시 계약: r2 목표 정책(사용자 지시) + 순정 바이너리 사실. 현행 W0 런타임 동작이 아니다.
 # W0에는 이 절의 런타임 소비자가 없으며, 소비자가 생길 때까지 src/kr-cpclimate/native/hooks.c의

@@ -1377,6 +1377,7 @@ pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
     );
     installation_and_power(&mut out);
     crate::climate::primary::summary(&mut out);
+    crate::hub::summary(&mut out);
     for &id in PROPS {
         let val = prop(id);
         let shown = if prop_valid(id, &val) {

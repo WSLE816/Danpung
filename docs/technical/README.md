@@ -1,6 +1,6 @@
 # 순정 Gen5W에서 단풍으로 — 기술 문서 가이드
 
-단풍 `0.9.9-r5`는 국내형 Gen5W V039·V040에서 [Native 범용 설치 ZIP 하나](native-dex-porter.md)를 사용합니다. 복원 검증 기준은 V039 네 차종(아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6)과 V040 네 차종([아이오닉 5·캐스퍼·투싼 하이브리드](neev-v040.md)와 [기아 EV6](../../profiles/kia/cvev/kor/261103/profile.json))입니다. 미등록 차량도 [펌웨어·활성 모델과 순정 파일](profiles-package.md)에 따라 호환 후보로 검사합니다.
+단풍 `1.0.0-r4`는 국내형 Gen5W V039·V040에서 [Native 범용 설치 ZIP 하나](native-dex-porter.md)를 사용합니다. 복원 검증 기준은 V039 네 차종(아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6)과 V040 다섯 차종([아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6](neev-v040.md)와 [기아 EV6](../../profiles/kia/cvev/kor/261103/profile.json))입니다. 미등록 차량도 [펌웨어·활성 모델과 순정 파일](profiles-package.md)에 따라 호환 후보로 검사합니다.
 
 순정 프레임워크는 회전·거리 콜백, 계기판·HUD 출력과 공조 서비스를 제공합니다. 단풍은 NEMESIS와 상위 프로젝트의 프로젝션 기반 위에서 한국형 계기판 안내·공조·연결을 구현합니다. [변경 근거 원장](modifications/README.md)에서 세 계층의 출처를 확인합니다.
 
@@ -17,10 +17,10 @@
 | 계층 | 국내형 V039 공식 4차종(`neev_kr` · `ax1_kr` · `nx4_kr` · `ceev_kr`) 순정 구성 | 단풍 설계에 미치는 결정적 제약 |
 |---|---|---|
 | **하드웨어 / OS** | Telechips TCC803x (ARMv7-A, 32비트 리틀엔디언), Linux 3.10, **Android 4.4.2 KitKat (API 19)** | `DEX035` 바이트코드만 허용, `dexopt` 프리검증 스킵 vs 런타임 `0xed` 함정(`dalvik-verify` 필수), `mksh` + 최소 `toolbox`(히어독·GNU 유틸리티·`mv -f` 부재), `LocalSocketImpl.accept()` FD 누수 버그 존재 |
-| **시스템 앱 형식** | **pure-odexed Dalvik** (`/system/app/*.apk` 내부에 `classes.dex` 없음, 형제 `.odex` 직접 로드) | `.apk` 교체만으로 코드를 바꿀 수 없고 `/system/app/<App>.odex` 자체를 `engine=dex` `porter`+`dexopt` 출력으로 바인드 마운트해야 함 |
+| **시스템 앱 형식** | **pure-odexed Dalvik** (`/system/app/*.apk` 내부에 `classes.dex` 없음, 형제 `.odex` 직접 로드) | `.apk` 교체만으로 코드를 바꿀 수 없고 `/system/app/<App>.odex` 자체를 Native의 `engine=exec` 포터와 순정 `dexopt`가 만든 출력으로 바인드 마운트해야 함 |
 | **무선 프로젝션 차단** | `onebin/{neev_kr,ax1_kr,nx4_kr,ceev_kr}/featurexml.cfg`에 3개 무선 권한 제외 행 존재, `/system/etc/permissions/` XML 4종 부재, 무선 `persist.*` 미설정, 내장 Wi-Fi 칩 부재 | 제외 행 선택 주석 + `tmpfs` 심볼릭 링크 팜으로 4종 XML 주입 + 4개 무선 속성 + 내장/USB `wlan0`/외부 AP 3계층 판별 필요 |
 | **OEM Binder 서비스** | `NavigationCluster`, `DATCService`, `USMService`, `BCMService`, `VRService`, `BTCM`, `ISystemService` | 비공개 Binder ABI(예: `IBCMListener` `0x25`/`0x27` `out byte[]` 미응답 시 부트루프, 한국형 신형 공조 `16.5..27.5 °C`, 싱글존 `SYNC` 유무)를 지문으로 사전 검증 후 호출 |
-| **런타임 패치** | `NEMESIS 1.17.2+` LivePatch 1.3, `engine=exec` 및 `engine=dex` | 두 패치 실행기는 `DANPUNG_LP_MANIFEST_V2` 슬롯으로 역할별 외부 표를 검증합니다. `engine=dex`의 캐시 키에는 `package-version`이 참여합니다. |
+| **런타임 패치** | `NEMESIS 1.17.2+` LivePatch 1.3, `engine=exec` 및 `engine=dex` | 두 패치 실행기는 `DANPUNG_LP_MANIFEST_V2` 슬롯으로 역할별 외부 표를 검증합니다. 1.17.4의 [캐시 키](profiles-package.md#21-nemesis-livepatchc의-chain_key-캐시-함정과-4-kib-rodata-각인)는 `engine=dex`에 앱별 팩 지문을, `engine=exec`에 패키지 버전과 실행 파일 및 인자를 반영합니다. |
 
 ---
 
@@ -30,7 +30,7 @@
 
 | 층 | 소속 주체 | 포함 구성요소 및 근거 | 라이선스 / 경계 |
 |---|---|---|---|
-| **1층 · 차량 순정** | 현대모비스 / OEM (`0.9.9-r5` 기준 `V039.001.260902` 4차종 · `V040.001.261103` 4차종, 공용 이미지의 경우 활성 모델 확인) | 22개 기준 파일(`HKMC_GPM`, `HKMC_DiPO`, `HKMC_Navi_ExSL`, `Iap2ServerApp`, `PhoneProjection`, `Bluetooth`, `HKMC_BtSettings` 각 APK·ODEX, 5개 `.so`, `com.broadcom.bt.jar`, `com.hkmc.software.wifi.module.xml`, `onebin/<model>/featurexml.cfg`) | 독점 OEM 자산. 저장소에는 파일 지문·계약만 수록하며 원본 바이너리·역어셈블 본문은 일절 포함하지 않음 |
+| **1층 · 차량 순정** | 현대모비스 / OEM (`1.0.0-r4` 기준 `V039.001.260902` 4차종 · `V040.001.261103` 5차종, 공용 이미지의 경우 활성 모델 확인) | 22개 기준 파일(`HKMC_GPM`, `HKMC_DiPO`, `HKMC_Navi_ExSL`, `Iap2ServerApp`, `PhoneProjection`, `Bluetooth`, `HKMC_BtSettings` 각 APK·ODEX, 5개 `.so`, `com.broadcom.bt.jar`, `com.hkmc.software.wifi.module.xml`, `onebin/<model>/featurexml.cfg`) | 독점 OEM 자산. 저장소에는 파일 지문·계약만 수록하며 원본 바이너리·역어셈블 본문은 일절 포함하지 않음 |
 | **2층 · 상류** | HMG Leafia Plus, NEMESIS, Open-HMG, LIVI, xcertplay·DiPlay, open-android-auto / aasdk | 무선 프로젝션·`EV_LANES=0x22` 콜백, 설치 엔진, CarPlay 차량 상태·테마, 표시 기하·plist·TLV, AA CarControl 정의 | `[patch.1]`의 Open-HMG 부분은 AGPL-3.0입니다. DiPlay·xcertplay 번역 코드와 LIVI 고지의 실제 파일 경계는 [출처 원장](../../THIRD_PARTY.md)을 따릅니다. |
 | **3층 · 단풍** | `src/d-native/`, `src/kr-*` | Rust 런타임, 한국형 차선·공조·소유권·미디어 정책, 무선 전환, 조립 포터와 관리 앱 | 독자 소스는 GPL-3.0-or-later입니다. `libDCarPlay.so`와 이를 포함한 설치 USB ZIP의 실효 배포 조건은 GPL-3.0-only입니다. [배포 고지](../../NOTICE.md) |
 
@@ -91,6 +91,8 @@ flowchart TD
 ```
 
 ### 3.3 무선 AP · `AA ↔ CP` 전환 · 공조/테마 IPC 파이프라인
+
+1.0.0-r4의 [USB Wi-Fi 지원 패키지와 동글 판정](usb-wifi-packages.md), [AP에서 AA·CP 수신 예외를 유지하는 조건](wireless-provider.md), [아이오닉 6 V040 등록 기준](neev-v040.md)을 함께 확인하세요.
 
 ```mermaid
 flowchart LR
@@ -214,7 +216,7 @@ flowchart LR
 | 검증 수준 | 대상과 방법 | 판정 범위 |
 |---|---|---|
 | ① PC 호스트·ARM QEMU | [JVM·회귀](../../tools/호스트검사.md), Linux ARM QEMU, 후보별 `--strict-all-engines` | Windows 정적 검사와 QEMU 실행을 구분합니다. 각 설치 ZIP에서 [필수 목록](../../tests/core/cp_history_required.txt)과 전체 시험의 통과·누락·실패·건너뜀·결속 위반을 확인합니다. |
-| ② 대상 펌웨어 복원 | Native 정식 체인은 8개 프로필, 차종 한정 Fast 시험은 지정한 프로필만 검증 | 7개 앱 DEX, JNI `DPJNI01`·`RegisterNatives`, 네이티브 5종의 설치 출력을 해당 순정과 대조합니다. Native는 두 설정 모두 ARM과 Java가 만든 DEX 56쌍을 바이트 단위로 비교합니다. |
+| ② 대상 펌웨어 복원 | Native 정식 체인은 9개 프로필, 차종 한정 Fast 시험은 지정한 프로필만 검증 | 7개 앱 DEX, JNI `DPJNI01`·`RegisterNatives`, 네이티브 5종의 설치 출력을 해당 순정과 대조합니다. Native는 두 설정 모두 ARM과 Java가 만든 DEX 63쌍을 바이트 단위로 비교합니다. |
 | ③ 정차 실차 | 시동·연결·첫 JNI 호출, 공조 응답·장비 상태 확인 | [차량 확인표](../CONNECTION_CHECK_KO.md)에 실제 확인한 차종·펌웨어·설치본을 기록합니다. |
 | ④ 주행 실차 | 실제 버튼·계기판·앞유리 HUD, 오디오 및 8시간 `tee --shadow` | [출고본 검증 범위](../VERIFICATION_KO.md)와 새 후보의 주행 결과를 구분합니다. |
 

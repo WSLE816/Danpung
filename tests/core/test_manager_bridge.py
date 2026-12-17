@@ -229,7 +229,7 @@ class ManagerBridgeTest(unittest.TestCase):
             "}\n", encoding="utf-8", newline="\n")
         manager = ROOT / "toolchain/manager/app/src/kr/danpung/manager"
         stubs = ROOT / "tests/lanes/stubs/android/os"
-        compile_java([manager / "Bridge.java", manager / "StatusModel.java",
+        compile_java([manager / "ControlMessages.java", manager / "UiText.java", manager / "Bridge.java", manager / "StatusModel.java",
                       manager / "Scenarios.java", manager / "ClimateLayoutSpec.java",
                       manager / "CpClimateLayout.java", stubs / "Looper.java", handler,
                       Path(__file__).with_name("ManagerBridgeTest.java")], cls.classes)
@@ -293,11 +293,14 @@ class ManagerBridgeTest(unittest.TestCase):
             "import android.content.Context;\n"
             "import android.content.DialogInterface;\n"
             "public class AlertDialog {\n"
+            "    public void dismiss() {}\n"
+            "    public boolean isShowing() { return true; }\n"
             "    public static int showCount = 0;\n"
             "    public static class Builder {\n"
             "        public Builder(Context ctx) {}\n"
             "        public Builder setTitle(CharSequence title) { return this; }\n"
             "        public Builder setMessage(CharSequence msg) { return this; }\n"
+            "        public Builder setView(android.view.View v) { return this; }\n"
             "        public Builder setItems(CharSequence[] items, DialogInterface.OnClickListener l) { return this; }\n"
             "        public Builder setNegativeButton(CharSequence text, DialogInterface.OnClickListener l) { return this; }\n"
             "        public Builder setPositiveButton(CharSequence text, DialogInterface.OnClickListener l) { return this; }\n"

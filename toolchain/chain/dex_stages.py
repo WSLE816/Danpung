@@ -902,7 +902,8 @@ def run_java_lanes(tools: ToolEnv, out_dir: Path) -> dict:
         forbidden_stubs={"L" + n + ";" for n in stub_names},
         required_prefix="Lkr/danpung/",
         expand_add_in=("kr/danpung/DanpungAaSide", "kr/danpung/DanpungLane", "kr/danpung/DanpungNavBridge",
-                       "kr/danpung/DanpungProjectionNight",
+                       "kr/danpung/DanpungProjectionNight", "kr/danpung/DanpungMapTheme",
+                       "kr/danpung/DanpungLaneOffer",
                        "kr/danpung/dnative/DIap2Bridge"),
         min_api=18,
     )

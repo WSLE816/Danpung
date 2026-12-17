@@ -155,6 +155,16 @@ USB 포트에 무선 Wi-Fi/블루투스 복합 동글을 꽂았을 때 `HKMC_GPM
 | `2` | **연결 진행 중 (`CONNECTING`)** | 선행 중복 `initSession(2)` **생략** (`0.9.3-r1` 수정: 이미 연결 중인 세션을 덮어쓰지 않음) | 기존 종료 요청 후 준비 통지 순서 **유지** (유효 세션 복구 경계 보존) |
 | `3` / `6` | 협상 후반 / 프로젝션 활성 | `> 2` 조건에 따라 기존 세션 정리·초기화 경로 실행 | 기존 종료 요청 후 준비 통지 순서 **유지** |
 
+<a id="100-r4-개발판의-휴대전화-발신-재연결"></a>
+
+#### 1.0.0-r4의 휴대전화 발신 재연결
+
+휴대전화 알림에서 AA를 끊었다가 다시 연결할 때, 순정 서비스는 무선 세션 객체가 없으면 시작 응답 전송에 성공하고도 화면 연결을 시작하지 못합니다. [기존 송신 완료 처리](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java)는 휴대전화의 시작 요청 안에서 실제 SPP 성공이 확인된 응답에 한해 순정 서비스 시작 직전의 준비 여부를 확인합니다.
+
+- 서비스 생성 스레드와 서비스·탐색기 쌍, 전원 세대, 취소 순번, 대상 전화와 SPP 객체가 같아야 합니다. 상대가 아직 선택되지 않았다면 SPP가 하나여야 합니다.
+- 차량과 휴대전화 연결이 유휴 상태이고 CarPlay, 기존 전송 객체, 시작 대기, 재설정, 무선 세션이 없을 때만 순정 `isEnableWirelessConnect`에 준비를 맡깁니다. 이 메서드의 반환값으로 연결 성공을 판단하지 않습니다.
+- 기존 순정 시작 검사, 차량에서 시작하는 경로와 RFCOMM 선행 중복 방지를 유지합니다. 별도 재시도나 상태 강제 변경을 하지 않습니다. [무선 회귀 시험](../../tests/wifi/android/WirelessSwitchRegressionTest.java)은 취소와 단말 교체, 경합, 중복 응답을 포함합니다.
+
 ### 3.2 `Bluetooth.apk` HFP 정리 대기와 PhoneProjection의 SPP 재시도
 
 안드로이드 전화가 이미 일반 통화 프로필(HFP)로 헤드유닛에 연결되어 있거나, 직전 iPhone의 HFP 정리가 큐(`HfDeviceBTCMService.iS`)에 걸려 있는 동안에는 순정 `btcmSppConnect`가 Android RFCOMM SPP 링크를 즉시 열지 못하고 조용히 실패할 수 있다. [Android SPP 준비 훅](../../src/kr-bluetooth/hooks/bt-android-spp-prepare.smali.inc) · [HFP 큐 크기 측정](../../src/kr-bluetooth/hooks/bt-android-af-before.smali.inc) · [0xb8a 재예약 훅](../../src/kr-bluetooth/hooks/bt-spp-open-retry.smali.inc)

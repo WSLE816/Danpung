@@ -76,11 +76,12 @@ class ProcessLifecycle(unittest.TestCase):
         self.tasks.parent.mkdir(parents=True)
         self.tasks.touch()
         # QEMU가 필요한 경우 실제 ARM ELF 앞에 사용자 공간 에뮬레이터만 둔다.
-        runner = f.root/"run-core"
+        runner = f.core.with_name("run-core")
         f.executable(runner,"exec "+shlex.join([str(word) for word in f.command])+' "$@"')
         self.core = str(runner)
         for name,script in (("control.sh",self.control_script),("logd.sh",self.service_script)):
-            (f.manager/name).write_text(script.replace("/data/nemesis/apps/danpung/bin/DCore",self.core))
+            (f.manager/name).write_text(script.replace("/data/nemesis", str(f.nemesis))
+                                        .replace("/bin/DCore", "/bin/run-core"))
         rings = f.root / "dev/log"
         rings.mkdir()
         self.rings = []

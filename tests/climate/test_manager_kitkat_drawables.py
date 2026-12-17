@@ -61,7 +61,7 @@ public class ApplicationInfo {
 }
 """,
     "android/content/res/Configuration.java": """package android.content.res;
-public class Configuration {}
+public class Configuration { public java.util.Locale locale = java.util.Locale.KOREAN; }
 """,
     "android/content/res/ColorStateList.java": """package android.content.res;
 public class ColorStateList {
@@ -74,6 +74,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.util.DisplayMetrics;
 public class Resources {
     public final DisplayMetrics dm = new DisplayMetrics();
+    public final Configuration config = new Configuration();
+    public Configuration getConfiguration() { return config; }
     public DisplayMetrics getDisplayMetrics() { return dm; }
     public Drawable getDrawable(int id) { return new GradientDrawable(); }
 }
@@ -88,10 +90,24 @@ public interface DialogInterface {
     }
 }
 """,
+    "android/content/SharedPreferences.java": """package android.content;
+public class SharedPreferences {
+    private final java.util.Map<String, String> map = new java.util.HashMap<>();
+    public String getString(String key, String fallback) { return map.containsKey(key) ? map.get(key) : fallback; }
+    public Editor edit() { return new Editor(); }
+    public class Editor {
+        public Editor putString(String key, String value) { map.put(key, value); return this; }
+        public void apply() {}
+    }
+}
+""",
     "android/content/Context.java": """package android.content;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Resources;
 public class Context {
+    public static final int MODE_PRIVATE = 0;
+    public SharedPreferences prefs = new SharedPreferences();
+    public SharedPreferences getSharedPreferences(String name, int mode) { return prefs; }
     public final Resources testResources = new Resources();
     public final ApplicationInfo testAppInfo = new ApplicationInfo();
     public Resources getResources() { return testResources; }
@@ -731,7 +747,8 @@ import android.content.Context;
 import android.view.ViewGroup;
 public class ScrollView extends ViewGroup {
     public ScrollView(Context context) { super(context); }
-    public void scrollTo(int x, int y) {}
+    public int offsetY;
+    public void scrollTo(int x, int y) { offsetY = y; }
 }
 """,
     "android/widget/TextView.java": """package android.widget;
@@ -816,15 +833,29 @@ public class Button extends TextView {
 import android.content.Context;
 import android.content.DialogInterface;
 public class AlertDialog {
+    public static int shown;
+    public static AlertDialog last;
+    public boolean dismissed;
+    public boolean isShowing() { return !dismissed; }
+    public android.view.View content;
+    public CharSequence[] items;
+    public DialogInterface.OnClickListener select;
+    public CharSequence title, message;
+    public DialogInterface.OnClickListener positive;
+    public void dismiss() { dismissed = true; }
     public static class Builder {
+        final AlertDialog dialog = new AlertDialog();
         public Builder(Context ctx) {}
-        public Builder setTitle(CharSequence title) { return this; }
-        public Builder setMessage(CharSequence msg) { return this; }
-        public Builder setItems(CharSequence[] items, DialogInterface.OnClickListener l) { return this; }
+        public Builder setTitle(CharSequence title) { dialog.title = title; return this; }
+        public Builder setMessage(CharSequence msg) { dialog.message = msg; return this; }
+        public Builder setItems(CharSequence[] items, DialogInterface.OnClickListener l) {
+            dialog.items = items; dialog.select = l; return this;
+        }
+        public Builder setView(android.view.View v) { dialog.content = v; return this; }
         public Builder setNegativeButton(CharSequence text, DialogInterface.OnClickListener l) { return this; }
-        public Builder setPositiveButton(CharSequence text, DialogInterface.OnClickListener l) { return this; }
+        public Builder setPositiveButton(CharSequence text, DialogInterface.OnClickListener l) { dialog.positive = l; return this; }
         public Builder setNeutralButton(CharSequence text, DialogInterface.OnClickListener l) { return this; }
-        public AlertDialog show() { return new AlertDialog(); }
+        public AlertDialog show() { shown++; last = dialog; return dialog; }
     }
 }
 """,
@@ -1058,16 +1089,142 @@ public final class KitKatDrawableHarnessTest {
     }
 
     private static Process response(String text) {
+        return response(text, 0);
+    }
+
+    private static Process response(String text, int code) {
         java.io.InputStream stream = new java.io.ByteArrayInputStream(
                 text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         return new Process() {
             public java.io.InputStream getInputStream() { return stream; }
             public java.io.OutputStream getOutputStream() { return new java.io.ByteArrayOutputStream(); }
             public java.io.InputStream getErrorStream() { return new java.io.ByteArrayInputStream(new byte[0]); }
-            public int waitFor() { return 0; }
-            public int exitValue() { return 0; }
+            public int waitFor() { return code; }
+            public int exitValue() { return code; }
             public void destroy() {}
         };
+    }
+
+    private static void checkDongle(int width, int height, float density, boolean dev) throws Exception {
+        int dialogs = android.app.AlertDialog.shown;
+        MainActivity act = new MainActivity();
+        act.testResources.dm.widthPixels = width;
+        act.testResources.dm.heightPixels = height;
+        act.testResources.dm.density = density;
+        act.onCreate(null);
+        List<String> requests = new ArrayList<>();
+        String[] reply = {"out=권장 사양 미달 · 2×2 이상 필요\nout=RTL8821CU 계열 · wlan0\n"
+                + "out=USB 0BDA:C811 · 드라이버 8821cu\nout=\nout=사양 확인 필요 · 무선 정보 부족\n"
+                + "out=USB Wi-Fi · wlan1\nout=드라이버 정보 없음\n"};
+        int[] code = {0};
+        Bridge bridge = new Bridge(action -> {
+            requests.add(action);
+            if ("ui-state".equals(action)) return response("build=danpung-1.0.0-r4\njob=none\ndev_mode=" + (dev ? 1 : 0));
+            if ("diag conn".equals(action)) return response("out=이전 연결 결과");
+            if ("diag wifi".equals(action)) return response(reply[0], code[0]);
+            throw new AssertionError(action);
+        }, 5000);
+        Field field = MainActivity.class.getDeclaredField("bridge");
+        field.setAccessible(true);
+        field.set(act, bridge);
+        Method show = MainActivity.class.getDeclaredMethod("show", int.class);
+        show.setAccessible(true);
+        Field buttons = MainActivity.class.getDeclaredField("diagTabButtons");
+        buttons.setAccessible(true);
+        Field out = MainActivity.class.getDeclaredField("diagOutput");
+        out.setAccessible(true);
+        Field scroll = MainActivity.class.getDeclaredField("pageScroll");
+        scroll.setAccessible(true);
+        act.onResume();
+        Handler.deliverReply();
+        show.invoke(act, StatusModel.TAB_DIAG);
+        Button[] tabs = (Button[])buttons.get(act);
+        String[] names = {"차선", "연결", "동글", "상태", "무결성", "LivePatch"};
+        check("진단 항목 여섯 개", tabs.length == names.length);
+        for (int i = 0; i < names.length; i++) {
+            check("진단 버튼 순서·접근성 " + names[i], names[i].contentEquals(tabs[i].getText())
+                    && tabs[i].isEnabled() && tabs[i].getVisibility() == View.VISIBLE);
+        }
+        check("좁은 폭은 3개씩 두 줄", (tabs[0].getParent() == tabs[3].getParent()) == (width / density >= 640));
+        TextView output = (TextView)out.get(act);
+        android.widget.ScrollView page = (android.widget.ScrollView)scroll.get(act);
+        check("긴 동글 결과를 잘라내지 않음", output.getLayoutParams().height == -2
+                && output.getMaxLines() == Integer.MAX_VALUE && output.getEllipsize() == null);
+        tabs[1].performClick();
+        Handler.deliverReply();
+        check("연결 결과 표시", output.getText().toString().contains("이전 연결 결과"));
+        page.scrollTo(0, 36);
+        tabs[2].performClick();
+        check("새 조회는 이전 결과를 즉시 지움", output.getText().toString().contains("확인 중")
+                && !output.getText().toString().contains("이전 연결 결과") && page.offsetY == 0
+                && !tabs[2].isEnabled());
+        Handler.deliverReply();
+        check("복수 동글의 등급·드라이버·빈 줄 유지", output.getText().toString().trim().equals(
+                reply[0].replace("out=", "").trim()) && tabs[2].isEnabled());
+        reply[0] = "out=USB Wi-Fi 동글이 감지되지 않았습니다.";
+        tabs[2].performClick();
+        Handler.deliverReply();
+        check("분리 후 재조회", output.getText().toString().trim().equals("USB Wi-Fi 동글이 감지되지 않았습니다."));
+        code[0] = 1;
+        reply[0] = "out=장치 정보를 읽지 못했습니다.";
+        tabs[2].performClick();
+        Handler.deliverReply();
+        check("오류 안내와 원래 이유 표시", output.getText().toString().contains("동글")
+                && output.getText().toString().contains("장치 정보를 읽지 못했습니다."));
+        reply[0] = "";
+        code[0] = 0;
+        tabs[2].performClick();
+        Handler.deliverReply();
+        check("빈 결과는 응답 없음", output.getText().toString().contains("응답이 없습니다"));
+        reply[0] = "out=늦은 응답";
+        tabs[2].performClick();
+        show.invoke(act, StatusModel.TAB_RECORD);
+        Handler.deliverReply();
+        show.invoke(act, StatusModel.TAB_DIAG);
+        check("이동 중 끝난 조회를 새 장치로 표시하지 않음", !output.getText().toString().contains("늦은 응답")
+                && !output.getText().toString().contains("확인 중") && tabs[2].isEnabled());
+        reply[0] = "out=AP 사용 불가";
+        tabs[2].performClick();
+        Handler.deliverReply();
+        check("AP 상태 표시", output.getText().toString().contains("AP 사용 불가"));
+        check("매번 독립 조회", requests.equals(Arrays.asList("ui-state", "diag conn", "diag wifi",
+                "diag wifi", "diag wifi", "diag wifi", "diag wifi", "diag wifi")));
+        check("동글 상세 결과만으로 설치 경고를 띄우지 않음", android.app.AlertDialog.shown == dialogs);
+        Method statusReply = MainActivity.class.getDeclaredMethod("handle", String.class, int.class, StatusModel.class);
+        statusReply.setAccessible(true);
+        StatusModel next = StatusModel.parse("aa_climate=on\naa_climate_state=active\naa_pause_next=1\n");
+        StatusModel paused = StatusModel.parse("aa_climate=on\naa_dpi=160\naa_climate_state=paused\n");
+        check("AA temporary retry", next.aaClimateStateLine().contains("3분") && next.aaClimateStateLine().contains("반복")
+                && paused.on("aa_climate") && paused.aaDpi() == 160 && !paused.hasLiveAaClimateSession()
+                && paused.aaClimateStateLine().contains("이번 연결만") && paused.ccLayoutLiveLine(true).contains("다음 연결"));
+        StatusModel missing = StatusModel.parse("build=danpung-1.0.0-r4\njob=none\nwifi_notice=missing\n");
+        statusReply.invoke(act, "ui-state", 0, missing);
+        statusReply.invoke(act, "ui-state", 0, missing);
+        android.app.AlertDialog notice = android.app.AlertDialog.last;
+        check("미인식 안내 한 번과 주소", android.app.AlertDialog.shown == dialogs + 1
+                && notice.title.toString().contains("Wi-Fi") && findTextContaining(notice.content, "jmk-wifi") != null
+                && findTextContaining(notice.content, "https://github.com/JMK-labs/jmk-gen5w") != null);
+        ViewGroup body = (ViewGroup)((ViewGroup)notice.content).getChildAt(0);
+        View qr = body.getChildAt(0);
+        int side = qr.getLayoutParams().width;
+        check("QR dimensions", qr instanceof JmkQr && side >= 123 && side % 41 == 0 && side <= width / 4
+                && side == qr.getLayoutParams().height && side + 140 * density <= height);
+        qr.layoutSize(side, side);
+        Canvas canvas = new Canvas();
+        qr.renderTo(canvas);
+        check("QR modules", canvas.drawOps > 400 && canvas.drawOps < 750);
+        reply[0] = "out=순정 관리 AP · 수신 정책\nout=AA 예외 적용 · CP 기본 허용 (IPv6)\n";
+        notice.positive.onClick(null, 0);
+        Handler.deliverReply();
+        check("안내에서 최신 수신 정책 조회", output.getText().toString().contains("AA 예외 적용 · CP 기본 허용"));
+        statusReply.invoke(act, "ui-state", 0, StatusModel.parse("build=danpung-1.0.0-r4\njob=none\n"));
+        check("장치 복귀 후 알림 제거", notice.dismissed);
+        act.onPause();
+        statusReply.invoke(act, "ui-state", 0, missing);
+        check("다른 화면 위에 설치 안내를 띄우지 않음", android.app.AlertDialog.shown == dialogs + 1);
+        check("복귀 시 수신 정책 결과 초기화", !output.getText().toString().contains("AA 예외 적용"));
+        check("복귀 시 연결이 바뀔 수 있으므로 결과 초기화", !output.getText().toString().contains("AP 사용 불가"));
+        act.onDestroy();
     }
 
     private static void expectPoll(long delay) {
@@ -1138,9 +1295,77 @@ public final class KitKatDrawableHarnessTest {
         check("화면 종료 시 예약 해제", Handler.delayed.isEmpty());
     }
 
+    private static void checkEnglish(View v) {
+        if (v instanceof TextView) {
+            String label = String.valueOf(((TextView) v).getText());
+            check("EN label " + label, !label.matches("(?s).*[가-힣].*"));
+        }
+        String desc = String.valueOf(v.getContentDescription());
+        check("EN description " + desc, !desc.matches("(?s).*[가-힣].*"));
+        if (v instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup)v;
+            for (int i = 0; i < group.getChildCount(); i++) checkEnglish(group.getChildAt(i));
+        }
+    }
+
+    private static void checkLanguage(int width, int height, float density) throws Exception {
+        MainActivity a = new MainActivity();
+        a.testResources.dm.widthPixels = width;
+        a.testResources.dm.heightPixels = height;
+        a.testResources.dm.density = density;
+        a.testResources.config.locale = java.util.Locale.US;
+        a.onCreate(null);
+        checkEnglish(a.rootView);
+        a.testResources.config.locale = java.util.Locale.KOREA;
+        a.onConfigurationChanged(a.testResources.config);
+        check("Korean by locale", findTextContaining(a.rootView, "진단") != null);
+        Method statusReply = MainActivity.class.getDeclaredMethod("handle", String.class, int.class, StatusModel.class);
+        statusReply.setAccessible(true);
+        statusReply.invoke(a, "ui-state", 0, StatusModel.parse("build=danpung-1.0.0-r4\njob=none\n"
+                + "dev_mode=1\naa_version=6.1\naa_climate=on\naa_dpi=216\ncp_climate=on\ncp_theme=on\n"
+                + "cp_stability=on\naa_climate_state=active\ncpcc_detected=255\n"));
+        Button ko = findButtonContaining(a.rootView, "KO");
+        ko.performClick();
+        android.app.AlertDialog picker = android.app.AlertDialog.last;
+        check("language picker", Arrays.equals(picker.items, new String[] {"KO", "EN"}));
+        picker.select.onClick(null, 1);
+        checkEnglish(a.rootView);
+        String diag = StatusModel.parse("out=권장 사양 미달 · 2×2 이상 필요\nout=순정 관리 AP · 수신 정책\n"
+                + "out=AA 예외 적용 · 요청 감지 · CP 기본 허용 (IPv6)\nout=USB 0BDA:B831 · 드라이버 rtl8851bu\n").text();
+        check("adapter details", diag.contains("Below target") && diag.contains("rtl8851bu")
+                && diag.contains("Request seen") && !diag.matches("(?s).*[가-힣].*"));
+        check("recording result", StatusModel.parse("out=저장 완료. DANPUNG-LOG-1.zip. 이제 USB를 빼도 됩니다.\n")
+                .jobText().contains("DANPUNG-LOG-1.zip. You can remove"));
+        check("English scenarios", Scenarios.title(1).contains("Cold start") && Scenarios.step(1, 3).contains("Start"));
+        check("localized all tabs", findTextContaining(a.rootView, "Diagnostics") != null
+                && findTextContaining(a.rootView, "Use factory lane data") != null);
+        a.onConfigurationChanged(a.testResources.config);
+        checkEnglish(a.rootView);
+        MainActivity b = new MainActivity();
+        b.prefs = a.prefs;
+        b.onCreate(null);
+        checkEnglish(b.rootView);
+        findButtonContaining(b.rootView, "JMK QR").performClick();
+        checkEnglish(android.app.AlertDialog.last.content);
+        findButtonContaining(b.rootView, "EN").performClick();
+        android.app.AlertDialog.last.select.onClick(null, 0);
+        check("manual KO", findTextContaining(b.rootView, "공통 설정") != null);
+        b.onDestroy();
+        a.onDestroy();
+    }
+
     public static void main(String[] args) throws Exception {
+        checkLanguage(1920, 720, 1.5f);
+        checkLanguage(1280, 720, 1.5f);
+        checkLanguage(1024, 768, 1f);
+        checkLanguage(800, 480, 1.5f);
         checkAbout();
         checkPolling();
+        for (boolean dev : new boolean[]{false,true}) {
+            checkDongle(1920, 720, 1.5f, dev);
+            checkDongle(800, 480, 1f, dev);
+            checkDongle(800, 480, 1.5f, dev);
+        }
         // 1. Negative control: prove our KitKat harness reproduces the exact 0.9.6-r1 NPE!
         boolean caughtNpe = false;
         try {
@@ -1462,6 +1687,7 @@ class ManagerKitKatDrawablesTest(unittest.TestCase):
         build = runpy.run_path(str(MANAGER_APP.parent / "build.py"))
         check = build["check_version"]
         release = build["RELEASE"]
+        self.assertEqual((release["versionCode"], release["versionName"]), (59, "1.0.0-r4"))
         check(MANAGER_APP, release)
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory)
@@ -1510,11 +1736,11 @@ class ManagerKitKatDrawablesTest(unittest.TestCase):
         self.assertNotIn("onMeasure(", centered_block)
 
         manifest = (MANAGER_APP / "AndroidManifest.xml").read_text(encoding="utf-8")
-        self.assertIn('android:versionCode="54"', manifest)
+        self.assertIn('android:versionCode="59"', manifest)
         about = (MANAGER_SRC / "About.java").read_text(encoding="utf-8")
-        self.assertIn("VERSION_CODE = 54;", about)
-        self.assertIn('VERSION = "0.9.9-r5";', about)
-        self.assertIn('android:versionName="0.9.9-r5"', manifest)
+        self.assertIn("VERSION_CODE = 59;", about)
+        self.assertIn('VERSION = "1.0.0-r4";', about)
+        self.assertIn('android:versionName="1.0.0-r4"', manifest)
 
     def test_kitkat_drawable_contract_and_main_activity_walk(self) -> None:
         with tempfile.TemporaryDirectory(prefix="danpung-kitkat-drawables-") as td:

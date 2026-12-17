@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! 정차 및 세션 검사는 첫 gate와 각 step에서 pattern.jar가 재확인한다.
 use super::*;
+use crate::sys::toast;
 use std::{
     io::Read,
     process::Stdio,
@@ -201,44 +202,7 @@ impl PatternLog {
             .status();
     }
 }
-fn toast(text: &str) {
-    // am.jar 앱을 직접 실행한다. 서비스가 지연돼도 시험 중단과 원상 복구는 진행한다.
-    if let Ok(mut child) = Command::new(path("/system/bin/app_process"))
-        .env("CLASSPATH", "/system/framework/am.jar")
-        .args([
-            "/system/bin",
-            "com.android.commands.am.Am",
-            "broadcast",
-            "-a",
-            "com.hkmc.intent.action.TOAST",
-            "-e",
-            "com.hkmc.intent.extra.TOAST_MESSAGE",
-            text,
-            "--ez",
-            "com.hkmc.intent.extra.TOAST_POPUPSHOWING",
-            "true",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        thread::spawn(move || {
-            let limit = Instant::now() + Duration::from_secs(5);
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) | Err(_) => break,
-                    Ok(None) if Instant::now() >= limit => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break;
-                    }
-                    _ => thread::sleep(Duration::from_millis(100)),
-                }
-            }
-        });
-    }
-}
+
 pub(super) fn run(case: &str) -> i32 {
     if !valid(case) || !dev_on() {
         return 1;

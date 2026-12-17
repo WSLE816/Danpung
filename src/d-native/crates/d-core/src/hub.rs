@@ -473,10 +473,7 @@ fn serve() -> io::Result<()> {
                                 | io::ErrorKind::Interrupted
                                 | io::ErrorKind::ConnectionAborted
                                 | io::ErrorKind::PermissionDenied
-                        ) =>
-                    {
-                        ()
-                    }
+                        ) => (),
                     Err(e) => return Err(e),
                 }
             }

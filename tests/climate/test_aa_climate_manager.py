@@ -816,8 +816,10 @@ class AaClimateManagerR2Test(unittest.TestCase):
                 p.write_text(content, encoding="utf-8", newline="\n")
                 stub_files.append(p)
             inputs = [
+                MANAGER_SRC / "UiText.java",
                 MANAGER_SRC / "ClimateLayoutSpec.java",
                 MANAGER_SRC / "CpClimateLayout.java",
+                MANAGER_SRC / "ControlMessages.java",
                 MANAGER_SRC / "StatusModel.java",
                 MANAGER_SRC / "Scenarios.java",
                 MANAGER_SRC / "Bridge.java",
@@ -857,7 +859,7 @@ class AaClimateManagerR2Test(unittest.TestCase):
             "scripts/postun.sh": ROOT / "packaging" / "runtime" / "scripts" / "postun.sh",
         }
         members = {}
-        dcore_exec_re = re.compile(r"^exec (?:/data/nemesis/apps/danpung|\.)/bin/DCore\b", re.M)
+        dcore_exec_re = re.compile(r'^exec (?:\./bin/DCore|"\$BIN") ', re.M)
         for pkg_rel, path in trampolines.items():
             self.assertTrue(path.is_file(), f"Missing runtime trampoline: {pkg_rel}")
             raw = path.read_bytes()
@@ -865,6 +867,8 @@ class AaClimateManagerR2Test(unittest.TestCase):
             self.assertNotIn(b"\r", raw, f"CRLF in {pkg_rel}")
             text = raw.decode("utf-8")
             self.assertIsNotNone(dcore_exec_re.search(text), f"{pkg_rel} must delegate to bin/DCore via exec")
+            if pkg_rel != "scripts/pre.sh":
+                self.assertIn("BIN=$APPS/danpung/bin/DCore\n", text)
             members[pkg_rel] = raw
 
         hooks = ["scripts/pre.sh", "scripts/post.sh", "scripts/preun.sh", "scripts/postun.sh"]
@@ -1316,6 +1320,7 @@ public final class UxComponentsHostTest {
                 MANAGER_SRC / "DanpungColors.java",
                 MANAGER_SRC / "DanpungIcons.java",
                 MANAGER_SRC / "MapleSliderView.java",
+                MANAGER_SRC / "UiText.java",
                 MANAGER_SRC / "ArSpeedCurveView.java",
                 driver,
                 *stub_files,

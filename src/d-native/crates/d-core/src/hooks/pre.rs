@@ -251,17 +251,15 @@ fn cluster_ok() -> bool {
     .any(|p| File::open(path(p)).and_then(cluster_symbols).unwrap_or(false))
 }
 fn audit(exe: &Path, role: &str, file: &Path) -> i32 {
-    match quiet(exe)
+    quiet(exe)
         .arg("audit-audio")
         .arg(role)
         .arg(file)
         .status()
         .ok()
         .and_then(|s| s.code())
-    {
-        Some(n @ (0 | 20..=23)) => n,
-        _ => 25,
-    }
+        .filter(|n| matches!(n, 0 | 20..=23))
+        .unwrap_or(25)
 }
 fn provider(exe: &Path, role: &str, name: &str) -> i32 {
     for d in ["/vendor/lib", "/system/lib"] {
@@ -542,6 +540,8 @@ mod tests {
                 ("NX4", "nx4_kr", "ax1_kr"),
                 ("CVEV", "cvev_kr", "neev_kr"),
                 ("ECOKMC", "cvev_kr", "ceev_kr"),
+                ("CEEV", "ceev_kr", "cvev_kr"),
+                ("ECOHMCSE", "ceev_kr", "neev_kr"),
             ] {
                 cases.push((v040(head, var), good, "verified"));
                 cases.push((v040(head, var), bad, "unsupported"));
@@ -553,9 +553,10 @@ mod tests {
             for model in ["", "neev_kr", "ceev_kr"] {
                 cases.push((v040("HYUNDAI", var), model, "unsupported"));
             }
-            // 목록 밖 국내 모델의 공용 머리, 그리고 V040 공식 범위 밖 CEEV는 기존 호환 규칙을 따른다.
+            // 목록 밖 국내 모델의 공용 머리와 미등록 펌웨어는 기존 호환 규칙을 따른다.
             cases.push((v040("HYUNDAI", var), "cn7_kr", "compat"));
-            cases.push((v040("CEEV", var), "ceev_kr", "compat"));
+            cases.push((v040("ECOHMCSE", var), "sv_kr", "compat"));
+            cases.push((format!("CEEV.KOR.{var}.V040.002.261103"), "ceev_kr", "compat"));
             cases.push((v040("ECOKMC", var), "other_kr", "compat"));
             cases.push((v040("CVEV", var), "other_kr", "unsupported"));
             cases.push((v040("OTHER", var), "cvev_kr", "unsupported"));

@@ -40,7 +40,7 @@ def profile_jobs():
     return session.profile_jobs if session is not None else 1
 
 
-def native_outputs(archive, inner, app):
+def native_outputs(archive, inner, app, *, chain_receipt=None):
     """Read the packaged ARM program's bytes, bound to this USB and Java replay."""
     from tools import package_format as fmt
     from tools.cp_history_check import native_chain_tier
@@ -51,7 +51,7 @@ def native_outputs(archive, inner, app):
     def digest(data):
         return sha256(data).hexdigest()
 
-    receipt = Path(os.environ["DANPUNG_CP_CHAIN_RECEIPT"])
+    receipt = Path(chain_receipt if chain_receipt is not None else os.environ["DANPUNG_CP_CHAIN_RECEIPT"])
     chain = json.loads(receipt.read_bytes())
     stages = chain["stages"]
     package = stages["package"]
@@ -63,7 +63,7 @@ def native_outputs(archive, inner, app):
             or digest(Path(archive).read_bytes()) != package["install_zips"]["native"]["sha256"]
             or digest(member(fmt.DEX_NATIVE_TOOL)) != parity["arm_sha256"]
             or digest(member(fmt.DEX_NATIVE_INDEX)) != parity["index_sha256"]
-            or parity["java_matches"] != 56 or set(parity["profiles"]) != set(fmt.OFFICIAL_PROFILES)):
+            or parity["java_matches"] != len(fmt.OFFICIAL_PROFILES) * len(fmt.PORTER_APPS) or set(parity["profiles"]) != set(fmt.OFFICIAL_PROFILES)):
         raise AssertionError("Native ZIP과 ARM 비교 영수증 불일치")
     for model, profile in fmt.OFFICIAL_PROFILES.items():
         generation = "V040" if model.endswith("040") else "V039"

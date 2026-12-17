@@ -297,7 +297,7 @@ impl ClimateStateCore {
                     let allowed = if role == CallerRole::Cp && op == ops::SET_VENT_MODE {
                         self.supports(M::SetVrClimateStatus) && s[w::VENT_MODE] >= 0
                     } else {
-                        s[w::OPERABLE] & (1 << ops::VENT_NEXT) != 0
+                        s[w::OPERABLE] & (1 << op) != 0
                     };
                     if !allowed {
                         return Err(invalid);
@@ -390,20 +390,27 @@ mod vent_mode_tests {
     }
 
     #[test]
-    fn cp_set_vent_mode_allowed_during_auto_and_defrost_while_aa_stays_gated() {
-        // AUTO=1, 일반 송풍(1..=3): CP SET_VENT_MODE 허용, AA 및 VENT_NEXT 거부.
+    fn direct_vent_during_auto_does_not_enable_legacy_cycle_or_aa_defrost_write() {
+        // AUTO에서도 명시적인 풍향 선택과 기존 순환 명령을 분리한다.
         let core = vent_core(1.0, 1.0);
         assert_eq!(core.words(1)[w::OPERABLE] & (1 << ops::VENT_NEXT), 0);
+        assert_ne!(core.words(1)[w::OPERABLE] & (1 << ops::SET_VENT_MODE), 0);
         for goal in [2, 3] {
             let cmd = core
                 .plan(Cp, ops::SET_VENT_MODE, (1 << 8) | goal, 1)
                 .unwrap();
             assert_eq!(cmd.call, Call::new(M::SetVrClimateStatus, &[VENT, goal, 0]));
             assert_eq!(cmd.goal, goal);
-            assert!(core
-                .plan(Aa, ops::SET_VENT_MODE, (1 << 8) | goal, 1)
-                .is_err());
+            for mode in [1, 2] {
+                let aa = core.plan(Aa, ops::SET_VENT_MODE, (1 << 8) | goal, mode).unwrap();
+                assert_eq!(aa.call, cmd.call);
+                assert_eq!(aa.goal, goal);
+            }
         }
+        for (expected, mode) in [(0x102, 0), (0x203, 1), (0x100, 1), (0x104, 1), (0x106, 1)] {
+            assert!(core.plan(Aa, ops::SET_VENT_MODE, expected, mode).is_err());
+        }
+        assert!(vent_core(-1.0, 1.0).plan(Aa, ops::SET_VENT_MODE, 0x102, 1).is_err());
         assert!(core.plan(Cp, ops::VENT_NEXT, 1, 1).is_err());
         assert!(core.plan(Aa, ops::VENT_NEXT, 1, 1).is_err());
 
@@ -412,6 +419,7 @@ mod vent_mode_tests {
             for current in [0, 4, 10] {
                 let core = vent_core(auto, current as f32);
                 assert_eq!(core.words(1)[w::OPERABLE] & (1 << ops::VENT_NEXT), 0);
+                assert_eq!(core.words(1)[w::OPERABLE] & (1 << ops::SET_VENT_MODE), 0);
                 for goal in 1..=3 {
                     let cmd = core
                         .plan(Cp, ops::SET_VENT_MODE, (current << 8) | goal, 1)
@@ -433,6 +441,9 @@ mod vent_mode_tests {
         no_vr.bridge(u64::MAX ^ (1 << M::SetVrClimateStatus.abi_bit()), 255);
         no_vr.read(&Call::status(VENT), 4.0_f32.to_bits() as i32);
         assert!(no_vr.plan(Cp, ops::SET_VENT_MODE, (4 << 8) | 1, 1).is_err());
+        no_vr.read(&Call::status(VENT), 1.0_f32.to_bits() as i32);
+        no_vr.read(&Call::status(AUTO), 1.0_f32.to_bits() as i32);
+        assert!(no_vr.plan(Aa, ops::SET_VENT_MODE, 0x102, 1).is_err());
 
         // AUTO=0, 송풍 1..=3: 기존 AA SET_VENT_MODE 및 VENT_NEXT 정상 허용 보존.
         let normal = vent_core(0.0, 1.0);

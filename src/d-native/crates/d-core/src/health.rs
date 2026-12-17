@@ -313,7 +313,7 @@ impl Monitor {
             "apps/danpung/dp-manager/common.sh",
         ] {
             match fs::symlink_metadata(parent.join(rel)) {
-                Ok(meta) if meta.is_symlink() => {
+                Ok(meta) if meta.is_symlink() && !crate::hooks::storage_alias(&parent.join(rel)) => {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
                 Ok(_) => (),

@@ -21,7 +21,7 @@ fn number(raw: &str, min: i32, max: i32) -> bool {
 fn number64(raw: &str, min: i64, max: i64) -> bool {
     let digits = raw.strip_prefix('-').unwrap_or(raw);
     !digits.is_empty()
-        && digits.len() <= 10
+        && digits.len() <= 19
         && digits.bytes().all(|c| c.is_ascii_digit())
         && (!digits.starts_with('0') || raw == "0")
         && raw.parse::<i64>().is_ok_and(|n| (min..=max).contains(&n))
@@ -437,7 +437,9 @@ pub(crate) fn structured_tag_line(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
 
 // These infrequent appearance/bridge measurements must survive boot bursts. Their version
 // and typed values are checked before either stream grants the budget exemption.
-pub(super) const LOSSLESS_V1: &[&[u8]] = &[b"cpdim", b"cpnight_tx", b"cptheme_neg", b"climbridge", b"projlight"];
+pub(super) const LOSSLESS_V1: &[&[u8]] = &[
+    b"cpdim", b"cpnight_tx", b"cptheme_neg", b"climbridge", b"projlight", b"maptheme", b"laneoffer",
+];
 pub(super) const LOSSLESS_V2: &[&[u8]] = &[b"cpinfo_appear", b"cpappear", b"cpuisync"];
 
 pub(crate) fn lossless_probe_version(name: &[u8]) -> Option<&'static str> {
@@ -507,6 +509,27 @@ fn lossless_fields(name: &[u8], version: &str, text: &str) -> bool {
                     field(&mut w, "prof") == Some("6")
                 })
         }
+        b"laneoffer" => {
+            matches!((field(&mut w, "ev"), field(&mut w, "side")),
+                (Some("write" | "relay"), Some("0"))
+                    | (Some("register" | "receive" | "gate"), Some("1")))
+                && metric(&mut w, "gen", -1, status.1)
+                && metric(&mut w, "on", 0, 1)
+                && metric(&mut w, "via", 0, 2)
+                && metric(&mut w, "age", -1, i64::MAX)
+                && metric(&mut w, "rc", 0, 9)
+        }
+        b"maptheme" => {
+            matches!((field(&mut w, "ev"), field(&mut w, "side")),
+                (Some("register" | "receive"), Some("0"))
+                    | (Some("initial"), Some("1" | "2"))
+                    | (Some("clear" | "relay"), Some("3")))
+                && metric(&mut w, "gen", 0, status.1)
+                && metric(&mut w, "seq", 0, status.1)
+                && metric(&mut w, "mode", -1, 1)
+                && metric(&mut w, "age", -1, i64::MAX)
+                && metric(&mut w, "rc", 0, 9)
+        }
         b"projlight" => {
             metric(&mut w, "side", 1, 2) && metric(&mut w, "dim", -1, 3)
                 && metric(&mut w, "illum", -1, 1)
@@ -514,8 +537,14 @@ fn lossless_fields(name: &[u8], version: &str, text: &str) -> bool {
                 && metric(&mut w, "theme", -1, 3) && metric(&mut w, "clock", -1, 1)
                 && metric(&mut w, "new", -1, 1) && metric(&mut w, "sensor", -1, 65535)
                 && field(&mut w, "raw").is_some_and(|raw| {
-                    number(raw, -1, 1) && metric(&mut w, "out", 0, 1)
-                        && metric(&mut w, "why", if raw == "-1" { 3 } else { 0 }, 4)
+                    let out = field(&mut w, "out");
+                    number(raw, -1, 1) && matches!(out, Some("0" | "1"))
+                        && match field(&mut w, "why") {
+                            Some("5") => out == Some("0"), // stock map reported day
+                            Some("6") => out == Some("1"), // stock map reported night
+                            Some(why) => number(why, if raw == "-1" { 3 } else { 0 }, 4),
+                            None => false,
+                        }
                 })
         }
         b"climbridge" => match field(&mut w, "side") {
@@ -771,11 +800,55 @@ mod tests {
     }
 
     #[test]
+    fn lane_offer_limits_the_event_and_rejects_unknown_fields() {
+        let valid = |s: &str| {
+            let line = format!("2026-12-17 09:32:53.733 t=1234 up=192567 src=aa {s}");
+            verified_probe_body(b"DanpungLane", line.as_bytes()).as_deref() == Some(s.as_bytes())
+        };
+        for (event, side) in [("write", 0), ("relay", 0), ("register", 1), ("receive", 1), ("gate", 1)] {
+            let row = format!("laneoffer v=1 ev={event} side={side} gen=1 on=1 via=2 age=340 rc=0");
+            assert!(valid(&row));
+            assert!(!valid(&row.replace(&format!("side={side}"), &format!("side={}", 1-side))));
+            assert!(!valid(&format!("{row} data=CANARY")));
+            for (field, bad) in [("age=340","age=-2"), ("via=2","via=3"), ("rc=0","rc=10"),
+                                  ("on=1","on=01"), ("gen=1","gen=2147483648")] {
+                assert!(!valid(&row.replace(field, bad)));
+            }
+        }
+    }
+
+    #[test]
+    fn maptheme_requires_the_exact_event_side_and_numeric_fields() {
+        let valid = |s: &str| structured_tag_line(b"DanpungTheme", s.as_bytes()).is_some();
+        let row = "maptheme v=1 ev=initial side=1 gen=0 seq=2 mode=0 age=147 rc=0";
+        assert!(valid(row));
+        assert!(valid("maptheme v=1 ev=register side=0 gen=0 seq=0 mode=-1 age=-1 rc=0"));
+        assert!(valid("maptheme v=1 ev=receive side=0 gen=1 seq=1 mode=1 age=0 rc=0"));
+        assert!(valid("maptheme v=1 ev=clear side=3 gen=2 seq=0 mode=-1 age=-1 rc=0"));
+        assert!(valid("maptheme v=1 ev=relay side=3 gen=2 seq=1 mode=1 age=51 rc=0"));
+        assert!(valid("maptheme v=1 ev=initial side=2 gen=2147483647 seq=2147483647 mode=1 age=9223372036854775807 rc=9"));
+        for bad in ["v=2", "ev=receive", "ev=clear", "ev=private", "side=0", "side=3", "gen=-1",
+                    "seq=2147483648", "mode=2", "age=-2", "age=01", "age=9223372036854775808", "rc=10"] {
+            let key = bad.split_once('=').unwrap().0;
+            let original = row.split(' ').find(|f| f.split_once('=').is_some_and(|(k, _)| k == key)).unwrap();
+            assert!(!valid(&row.replace(original, bad)), "{bad}");
+        }
+        assert!(!valid(&format!("{row} other=1")));
+        assert!(!valid(&format!("{row}\nprivate")));
+        assert!(!valid(&row.replace(" gen=0", "")));
+    }
+
+    #[test]
     fn projection_light_probes_only_accept_the_numeric_schema() {
         let row = "v=1 side=1 dim=0 illum=0 ui=16 theme=3 clock=1 new=1 sensor=321 raw=1 out=0 why=1";
         let valid = |s: &str| producer(b"projlight", s.as_bytes()) == Some(true);
         assert!(valid(row));
         assert!(valid(&row.replace("raw=1 out=0 why=1", "raw=-1 out=1 why=4")));
+        assert!(valid(&row.replace("why=1", "why=5")));
+        assert!(valid(&row.replace("raw=1 out=0 why=1", "raw=0 out=1 why=6")));
+        assert!(valid(&row.replace("raw=1 out=0 why=1", "raw=-1 out=1 why=6")));
+        assert!(!valid(&row.replace("why=1", "why=6")));
+        assert!(!valid(&row.replace("out=0 why=1", "out=1 why=5")));
         assert!(!valid(&row.replace("raw=1", "raw=-1")));
         assert!(valid("v=1 side=2 dim=-1 illum=-1 ui=0 theme=-1 clock=-1 new=-1 sensor=-1 raw=0 out=0 why=0"));
         for bad in ["side=0", "sensor=65536", "theme=4", "ui=21", "why=9"] {
@@ -826,19 +899,17 @@ mod tests {
             producer(b"stockrestore", b"v=1 seq=3 why=1 road=CANARY"),
             Some(false)
         );
-        assert_eq!(
+        assert!(
             validated_diagnostic(
                 b"DanpungLane",
                 b"2026-12-10 09:00:00.100 t=1796860800100 up=12345 src=stocknavi stockrestore v=1 seq=1 why=1 tbt=2 type=8 head=90 n=4 age=12"
-            ),
-            true
+            )
         );
-        assert_eq!(
+        assert!(
             validated_diagnostic(
                 b"DanpungLane",
                 b"src=stocknavi stockrestore v=1 seq=1 why=1 tbt=2 type=8 head=90 n=4 age=12"
-            ),
-            true
+            )
         );
     }
 }

@@ -1,6 +1,24 @@
-# 단풍 설정 24개, 내장 정책 3개, 은퇴 키 19개 및 런타임 속성 사전
+# 단풍 설정과 런타임 속성 사전
 
-`0.9.9-r5`의 공개 설정은 24개, 은퇴 키는 19개입니다. `lane_log` 별칭을 포함해 제거 시 정리하는 영구 속성은 44개입니다. Native 정식판은 새 설치 시 S2(`cp_climate=on`, `cp_theme=on`)를 요청하며 `cp_stability=on`, `dev=off`, `log=off`입니다. 업데이트하면 저장한 공조·테마 선택을 유지합니다. **기본값 복원**을 실행하면 `cp_climate=off`, `cp_theme=off`(S0)가 적용됩니다. [정식판과 시험본 구분](native-dex-porter.md) · [기본값 복원](../../packaging/runtime/files/settings-default.conf) · [설정 계약](../../src/d-native/schema/danpung_contract.toml)
+<a id="100-r1-개발판의-차선-설정"></a>
+
+## 1.0.0-r4의 차선 설정
+
+순정 차선 안내는 일반·개발 모드에서 제어한다. 공조 설정과 AA 연결 버전에 종속되지 않는다. [차선 표시와 거리의 기준](guidance-rendering.md#stock-lanes)을 참고한다.
+
+| 관리 앱 | 설정 키 | 영구 속성 | 기본값 |
+|---|---|---|---|
+| Android Auto → 순정 차선 안내 | `aa_stock_lanes` | `persist.danpung.aa.lanes` | `off` |
+
+r0의 무안내 차선 설정 `always_lanes`는 은퇴했다. 업데이트 시 이전 설정을 정리한다.
+
+관리 앱의 `on`과 `off`는 각각 속성값 `1`과 `0`에 대응한다. r4의 `sys.danpung.lane.stock`은 순정 차선 사용 여부를 GPM에 알린다. 버전, 시동 주기, 경과 시각, 같은 시각 내 순번, 사용 여부를 담는다. 지명과 경로는 포함하지 않으며 2.5초가 지나면 무효다. 기록을 확인할 수 없을 때의 [중계와 진단](guidance-rendering.md#stock-lanes)은 같은 설정을 따른다.
+
+<a id="정식-099-r5-기준"></a>
+
+## 정식 1.0.0-r4 기준
+
+`1.0.0-r4`의 공개 설정은 25개, 은퇴 키는 20개입니다. `persist.danpung.lane.log` 별칭을 포함해 제거 시 정리하는 영구 속성은 46개입니다. Native 정식판은 새 설치 시 S2(`cp_climate=on`, `cp_theme=on`)를 요청하며 `cp_stability=on`, `dev=off`, `log=off`입니다. 업데이트하면 저장한 공조·테마 선택을 유지합니다. **기본값 복원**을 실행하면 `cp_climate=off`, `cp_theme=off`(S0)가 적용됩니다. [정식판과 시험본 구분](native-dex-porter.md) · [기본값 복원](../../packaging/runtime/files/settings-default.conf) · [설정 계약](../../src/d-native/schema/danpung_contract.toml)
 
 관련 문서 · [정식 설치 설정 적용](../../src/d-native/crates/d-core/src/hooks/install.rs) · [DCore 설정 파서·검증기](../../src/d-native/crates/d-core/src/ctl/settings.rs) · [트랜잭션 저널·이주](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs) · [제어 트램펄린](../../packaging/runtime/dp-manager/control.sh) · [제거 훅](../../src/d-native/crates/d-core/src/hooks/uninstall.rs) · [패키지 설정 계약](../../tools/package_format.py) · [관리 앱 요청 흐름](manager-operations.md)
 
@@ -8,7 +26,9 @@
 
 일반 모드의 **CarPlay 공조 · 테마** 스위치는 `set cp_climate_theme on|off`로 두 값을 한 트랜잭션에서 기록합니다. 개발 모드에서는 두 설정을 따로 바꿀 수 있습니다.
 
-## 1. 영구 저장되는 24개 공개 설정 키 (`settings.conf`)
+<a id="1-영구-저장되는-24개-공개-설정-키-settingsconf"></a>
+
+## 1. 영구 저장되는 25개 공개 설정 키 (`settings.conf`)
 
 저장 파일 위치는 `/data/nemesis/danpung-control/settings.conf`입니다. 표의 기본값은 [일반 설정과 기본값 복원](../../packaging/runtime/files/settings-default.conf) 기준입니다. Native 정식판의 [설정 적용 코드](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)는 중단된 저장 작업을 복구한 뒤 `settings.conf`가 없을 때만 공조·테마를 함께 켭니다. 패키지를 제거했다가 다시 설치해도 이 파일이 남아 있으면 저장한 선택을 읽습니다. `DCore ctl`([`settings.rs`](../../src/d-native/crates/d-core/src/ctl/settings.rs))의 `load()`는 가져오기 호환을 위해 `default`, `1`/`0` 불리언·버퍼 별칭도 정규화하지만, 직접 편집하거나 관리 앱(`DCore ctl` / `Bridge.java`)을 통해 설정할 때는 아래 표의 정규 표기(`on`/`off`, `normal`/`large`, 정수/열거/버전 문자열)만 사용합니다.
 
@@ -21,7 +41,7 @@
 | 5 | `ar_high_kmh` | `80` | `0..200` (5 km/h 단위) | `persist.danpung.ar.high.kmh` | 숫자 그대로 | — | `DanpungStandard`. 고속 기준점 속도(이상 구간은 `ar_high_m` 고정) |
 | 6 | `ar_high_m` | `1000` | `50..1000` (10 m 단위) | `persist.danpung.ar.high.m` | 숫자 그대로 | — | `DanpungStandard`. 고속 기준점 거리(보간 후 10 m 단위 반올림) |
 | 7 | `dist_round` | `off` | `on`, `off` | `persist.danpung.dist.round` | `1` / `0` | — | `DanpungStandard`. 큰 회전 안내의 표시 거리만 순정 내비처럼 반올림(1 km↑ 0.1 km, 300~900 m 100 m, 300 m↓ 10 m). AR 진입·막대 계산용 실제 거리는 보존 |
-| 8 | `log` | `off` | `on`, `off` | `persist.danpung.log` + `persist.danpung.lane.log` | `1` / `0` | `reconcile`로 `dp-logd` 시작/중지 + 기록 중 `LL_IAP2_PROPS=t`, 수동 기록 또는 개발 모드에서 `aaraw.on` | `dp-logd` (`DCore logd supervise`), 런타임 진단 훅. 기록이 켜진 동안 기본 필터(`BasicFilter`)와 상세 진단(`DetailFilter`, 마스킹 적용)이 항상 함께 작동. 구형 `lane_log` 별칭 허용 |
+| 8 | `log` | `off` | `on`, `off` | `persist.danpung.log` + `persist.danpung.lane.log` | `1` / `0` | `reconcile`로 `dp-logd` 시작/중지 + 기록 중 `LL_IAP2_PROPS=t`, 수동 기록 또는 개발 모드에서 `aaraw.on` | `dp-logd` (`DCore logd supervise`), 런타임 진단 훅. 기록이 켜진 동안 기본 필터(`BasicFilter`)와 상세 진단(`DetailFilter`, 마스킹 적용)이 항상 함께 작동. 구형 `persist.danpung.lane.log` 별칭 허용 |
 | 9 | `aa_version` | `6.1` | `1.6`, `6.1` | `persist.danpung.aa.version` | `1.6` / `6.1` | `/data/nemesis/danpung-control/aa_version` (`6.1` 기록, `1.6` 시 삭제; 0644) | `libautoreceiver_infobank.so` 및 `HKMC_GPM`. 다음 AA 연결부터 적용. `1.6` 선택 시 `aa_climate`를 자동으로 `off`로 강제 전환 |
 | 10 | `switch_autoplay` | `on` | `on`, `off` | `persist.danpung.switch.autoplay` | `1` / `0` | — | `DanpungAutoProjection` (`HKMC_GPM`), `DanpungProjectionOwner` (`HKMC_DiPO`). 즉시 적용. 연결·전환 완료 후 미재생 상태에서만 비토글 재생 명령 송신(후진·통화·화면 꺼짐·종료 중 보호) |
 | 11 | `aa_climate` | `on` | `on`, `off` | `persist.danpung.aa.climate` | `1` / `0` | 변경 시 `danpung-cc-guard` 및 `sys.danpung.cc.guard` 초기화 | `DanpungCarControl`, `DCore climate`, `DipoBinderPort`. `aa_version=6.1` 전용(1.6에서 활성화 거부). 다음 AA 연결에서 `serviceId=13` 선언 |
@@ -37,15 +57,18 @@
 | 21 | `cp_dock` | `auto` | `auto`, `bottom`, `left` | `persist.danpung.cp.dock` | 문자열 그대로 | `viewAreaStatusBarEdge` 선택 | `libDCarPlay.so` (`d-danpung-cp`). 다음 무선 CarPlay 연결 시 독·상태바 가장자리 선택(`auto` 모드별 기본값, `bottom` 하단 독·공조 온도 바 표시, `left` 좌측 세로 독·세로 지도 확장) |
 | 22 | `cp_fps` | `60` | `60`, `30` | `persist.danpung.cp.fps` | 숫자 그대로 | `/info` `maxFPS` 상한 | `libDCarPlay.so` (`d-danpung-cp` / `dcp-info`). 다음 무선 CarPlay 연결 시 최대 영상 프레임레이트(`60` 부드러움 기본, `30` 발열·무선 대역폭 안정성 우선) |
 | 23 | `cp_nav_db` | `0` | `0`, `3`, `6`, `9`, `12` | `persist.danpung.cp.nav.db` | 숫자 그대로 | 101번 안내음 PCM 감쇄(dB) | `libDCarPlay.so` / CarPlay 101번 보조 안내음 경로(`d-danpung-cp`). 내비 안내음 볼륨을 `0 dB`(보정 없음) 또는 `-3/-6/-9/-12 dB` 감쇄 |
-| 24 | `cp_stability` | `on` | `on`, `off` | `persist.danpung.cp.stab` | `1` / `0` | CarPlay → 무선 연결 안정화 | [확인된 8개 펌웨어·활성 모델 조합](../../src/d-native/crates/d-common/src/lib.rs)에서 다음 무선 CarPlay 연결부터 적용 |
+| 24 | `cp_stability` | `on` | `on`, `off` | `persist.danpung.cp.stab` | `1` / `0` | CarPlay → 무선 연결 안정화 | [확인된 9개 펌웨어·활성 모델 조합](../../src/d-native/crates/d-common/src/lib.rs)에서 다음 무선 CarPlay 연결부터 적용 |
+| 25 | `aa_stock_lanes` | `off` | `on`, `off` | `persist.danpung.aa.lanes` | `1` / `0` | Android Auto → 순정 차선 안내 | AA 안내 중 추천 차선이 없을 때 [순정 차선 구간과 거리](guidance-rendering.md#stock-lanes)를 표시 |
 
 **무선 연결 안정화**는 일반 모드와 개발 모드에서 모두 설정할 수 있습니다. 공조·테마와 독립적이며, `off`로 바꾸면 재부팅·개발 모드 종료·업데이트 후에도 유지됩니다. 기본값을 복원하거나 이전 버전에 설정 키가 없으면 `on`으로 시작합니다. [패키지를 일반 제거](../../src/d-native/crates/d-core/src/hooks/uninstall.rs)할 때는 Android 속성을 정리하고 `settings.conf`와 정상 프리셋은 보존합니다. 재설치 시 저장된 `off` 값도 복원합니다. [네이티브 연결 처리](../../src/d-native/crates/d-carplay/src/arm/link.rs)는 차량과 무선 세션을 확인한 뒤 [`initial_tcp`](../../src/d-native/crates/d-carplay/src/policy.rs)에서 속성 값이 정확히 `0`일 때만 해당 동작을 끕니다. [관리 앱 설정](../USER_GUIDE_KO.md) · [차량과 펌웨어 확인](../../README.md#지원-차량)
 
 ---
 
-## 2. 상시 내장 정책 3개와 정리 대상 16개 (은퇴 키 총 19개)
+<a id="2-상시-내장-정책-3개와-정리-대상-16개-은퇴-키-총-19개"></a>
 
-`[settings.retired]` 계약은 **19개**의 이전 설정 이름을 받아들입니다. 이 가운데 상시 동작 3개는 속성 `1`(32바이트 이름 `persist.danpung.switch.autoenter`는 런타임 기본 `1` 내장 및 파일 부재 정리 전용)을 유지하고 나머지 **16개**(`0.9.7-r3`에서 은퇴한 `detail_log` 포함)의 속성은 비우고 `/data/property/*` 잔여 파일을 제거합니다. `cp_theme`와 `cp_keepbt`는 현행 공개 설정입니다.
+## 2. 상시 내장 정책 3개와 정리 대상 17개 (은퇴 키 총 20개)
+
+`[settings.retired]` 계약은 **20개**의 이전 설정 이름을 받아들입니다. 이 가운데 상시 동작 3개는 속성 `1`(32바이트 이름 `persist.danpung.switch.autoenter`는 런타임 기본 `1` 내장 및 파일 부재 정리 전용)을 유지하고 나머지 **17개**(`0.9.7-r3`에서 은퇴한 `detail_log` 포함)의 속성은 비우고 `/data/property/*` 잔여 파일을 제거합니다. `cp_theme`와 `cp_keepbt`는 현행 공개 설정입니다.
 
 ### 2.1 상시 내장 ON 정책 (3개 — 항상 활성)
 
@@ -57,14 +80,16 @@
 | `switch_keep` | `persist.danpung.switch.keep` | `1` | 듀얼폰 기기 전환 시 기존 세션 간섭 억제·매끄러운 화면 정리 항상 활성 |
 | `switch_autoenter` | `persist.danpung.switch.autoenter` | 내장 `true` (파일 정리) | 무선 CarPlay/AA 연결·전환 완료 후 프로젝션 화면 자동 진입(후진·통화·화면 꺼짐 보호 포함) 항상 활성 (32바이트 구 속성명은 파일 부재 확인·정리 전용) |
 
-### 2.2 완전 은퇴 키 (16개 — 빈 값 `""` 및 속성 파일 정리)
+<a id="22-완전-은퇴-키-16개--빈-값--및-속성-파일-정리"></a>
 
-설치·적용 시 `DCore` 설정 트랜잭션이 아래 16개 속성을 비우고 `/data/property/persist.danpung.*` 파일을 삭제하며, 제거 시 `DCore hook preun`([`uninstall.rs`](../../src/d-native/crates/d-core/src/hooks/uninstall.rs))이 전체 영구 속성을 정리합니다.
+### 2.2 완전 은퇴 키 (17개 — 빈 값 `""` 및 속성 파일 정리)
+
+설치·적용 시 `DCore` 설정 트랜잭션이 아래 17개 속성을 비우고 `/data/property/persist.danpung.*` 파일을 삭제하며, 제거 시 `DCore hook preun`([`uninstall.rs`](../../src/d-native/crates/d-core/src/hooks/uninstall.rs))이 전체 영구 속성을 정리합니다.
 
 | 은퇴 키 | Android 속성 | 은퇴 사유 / 대체 경로 |
 |---|---|---|
 | `detail_log` | `persist.danpung.detail.log` | `0.9.7-r3`부터 기록 중 상세 필터와 iAP2 진단을 함께 사용합니다. Android Auto 원본 수집은 수동 기록 또는 개발 모드에서만 요청합니다. |
-| `lane_source` | `persist.danpung.lane.src` | 폰 전용 차선 정책 고정(순정 차선 폴백 영구 폐지) |
+| `lane_source` | `persist.danpung.lane.src` | 기존 소스 선택 기능을 제거했습니다. Android Auto의 순정 차선 대체 표시는 별도 설정 `aa_stock_lanes`로 제어합니다. |
 | `lane_highlight` | `persist.danpung.lane.hl` | 명시적 방향 추천만 강조하는 표준 정책 고정 |
 | `lane_mode` | `persist.danpung.lane.mode` | 통합 표준 차선 프레임 인코더로 일원화 |
 | `lane_distance` | `persist.danpung.lane.dist` | `dist_round` + `ar_dist_m`로 대체 |
@@ -79,12 +104,15 @@
 | `delete_aa` | `persist.danpung.delete.aa` | AA 프로젝션 삭제 우회 옵션 폐지 |
 | `bt_relisten` | `persist.danpung.bt.relisten` | `Bluetooth.apk` 대칭 연결 제어 및 SPP 리스너 안정화로 통합 |
 | `cp_nav_audio` | `persist.danpung.cp.navaudio` | 시험용 안내음 모드 은퇴(`0.9.5-r5`). 업데이트·제거 시 속성과 구형 `cp_nav_audio` 모드 파일을 정리하며 네이티브 재생기는 이를 읽지 않음 |
+| `always_lanes` | `persist.danpung.lanes.always` | 1.0.0-r0 시험 설정을 제거했습니다. 안내가 없으면 나침반의 순정 표시를 유지합니다. |
 
-### 2.3 업그레이드 시 테마 선택과 44개 정리 속성
+<a id="23-업그레이드-시-테마-선택과-44개-정리-속성"></a>
 
-`settings.conf`에 유효한 `cp_theme` 행이 있으면 그 값을 우선합니다. r1에서 올라와 키가 없고 기존 설정이 남아 있으면 `DCore` 설정 로더([`settings.rs`](../../src/d-native/crates/d-core/src/ctl/settings.rs))와 트랜잭션 커밋([`transaction.rs`](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs))이 이전 `cp_climate` 선택을 이어받습니다. 설치가 성공하면 `cptheme1.migrated`를 기록합니다. `0.9.9-r5` Native 정식판의 새 설치 프리셋은 `cp_theme=on`이며 일반 기본값은 `off`입니다. [이주 및 커밋 처리](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)
+### 2.3 업그레이드 시 테마 선택과 46개 정리 속성
 
-공개 속성 **24개**, 숨김 별칭용 `persist.danpung.lane.log` **1개**, 은퇴 속성 **19개**(`detail_log` 포함)를 합해 정리 대상 영구 속성은 **44개**입니다. `package_format.py`와 `DCore` 계약 테스트가 정리 목록의 집합과 개수를 고정 검증합니다.
+`settings.conf`에 유효한 `cp_theme` 행이 있으면 그 값을 우선합니다. 이전 버전에서 이 키가 없고 기존 설정이 남아 있으면 `DCore` 설정 로더([`settings.rs`](../../src/d-native/crates/d-core/src/ctl/settings.rs))와 트랜잭션 커밋([`transaction.rs`](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs))이 이전 `cp_climate` 선택을 이어받습니다. 설치가 성공하면 `cptheme1.migrated`를 기록합니다. `1.0.0-r4` Native 정식판의 새 설치 프리셋은 `cp_theme=on`이며 일반 기본값은 `off`입니다. [이주 및 커밋 처리](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)
+
+공개 속성 **25개**, 숨김 별칭용 `persist.danpung.lane.log` **1개**, 은퇴 속성 **20개**(`detail_log` 포함)를 합해 정리 대상 영구 속성은 **46개**입니다. `package_format.py`와 `DCore` 계약 테스트가 정리 목록의 집합과 개수를 고정 검증합니다.
 
 ---
 
@@ -107,7 +135,7 @@
 
 ### 3.1 `/data/nemesis/danpung-control/` 파일 배치와 `DCore` 설정 파서 제약
 
-`DCore`의 [`settings.rs`](../../src/d-native/crates/d-core/src/ctl/settings.rs) `load()`는 설정 파일을 셸로 실행하지 않고 순수 데이터로 파싱하며, **최대 300줄 · 총 16,384바이트 · 행당 200자 · UTF-8/ASCII 정규화** 상한을 강제합니다. 1행의 UTF-8 BOM, `\r`(CRLF), 주석은 안전하게 무시하고, 같은 키가 중복되면 뒤에 나온 유효 값이 앞 값을 덮어씁니다. 파일이 정규 파일이 아니거나 상한을 넘기면 오류를 반환합니다. 설치 시(`install_settings`)에는 출하 기본값 24개로 안전 폴백하지만, 관리 앱 편집(`DCore ctl set`)에서는 기존 파일이 존재하는 한 읽기·파싱 실패 시 어떠한 속성 변경이나 파일 덮어쓰기 없이 즉시 거부합니다.
+`DCore`의 [`settings.rs`](../../src/d-native/crates/d-core/src/ctl/settings.rs) `load()`는 설정 파일을 셸로 실행하지 않고 순수 데이터로 파싱하며, **최대 300줄 · 총 16,384바이트 · 행당 200자 · UTF-8/ASCII 정규화** 상한을 강제합니다. 1행의 UTF-8 BOM, `\r`(CRLF), 주석은 안전하게 무시하고, 같은 키가 중복되면 뒤에 나온 유효 값이 앞 값을 덮어씁니다. 파일이 정규 파일이 아니거나 상한을 넘기면 오류를 반환합니다. 설치 시(`install_settings`)에는 기본값 25개로 안전 폴백하지만, 관리 앱 편집(`DCore ctl set`)에서는 기존 파일이 존재하는 한 읽기·파싱 실패 시 어떠한 속성 변경이나 파일 덮어쓰기 없이 즉시 거부합니다.
 
 | 파일 (`/data/nemesis/danpung-control/`) | 권한 | 기록 주체 | 소비 주체 | 실제 `Uninstall` 시 처리 |
 |---|---:|---|---|---|
@@ -130,7 +158,7 @@
 
 ## 4. 런타임 상태 속성과 LivePatch 시스템 속성
 
-일반 제거 시 [`DCore hook preun`](../../src/d-native/crates/d-core/src/hooks/uninstall.rs)은 `SYSTEM_PROPS`의 휘발성 속성 30개를 비우고 `DCore hook postun`은 세대 표식 `sys.danpung.native.gen`을 정리합니다. `sys.danpung.cpstd.guard`는 표준 모드 가드, `sys.danpung.d.carplay`는 바인딩 상태, `sys.danpung.d.climate`는 공조 권한자, `sys.danpung.doff_cleared`는 안전 모드 공통 차단의 해제를 나타냅니다. [제거 전 훅](../../packaging/runtime/scripts/preun.sh) · [제거 후 훅](../../packaging/runtime/scripts/postun.sh)
+일반 제거 시 [`DCore hook preun`](../../src/d-native/crates/d-core/src/hooks/uninstall.rs)은 `SYSTEM_PROPS`의 휘발성 속성 31개를 비우고 `DCore hook postun`은 세대 표식 `sys.danpung.native.gen`을 정리합니다. `sys.danpung.cpstd.guard`는 표준 모드 가드, `sys.danpung.d.carplay`는 바인딩 상태, `sys.danpung.d.climate`는 공조 권한자, `sys.danpung.doff_cleared`는 안전 모드 공통 차단의 해제를 나타냅니다. [제거 전 훅](../../packaging/runtime/scripts/preun.sh) · [제거 후 훅](../../packaging/runtime/scripts/postun.sh)
 
 | 속성 (`sys.danpung.*`) | 기록 주체 | 주요 소비자 | 값 형식 및 역할 |
 |---|---|---|---|
@@ -141,6 +169,9 @@
 | `sys.danpung.ar.cp` | `DanpungStandard` (`HKMC_DiPO`) | `control.sh:ar_live()` | CarPlay 측 속도 연동 AR 상태(`sys.danpung.ar.aa`와 동일 형식) |
 | `sys.danpung.aaclimate` | `DanpungCarControl` (`HKMC_GPM`) | `control.sh:aa_climate_state()` → `StatusModel` | `v2;<state 0..4>;<fails>;<last 0..3>;<lOk>;<lRef>;<tx5>;<rx1>;<dipo>;<layout>` (채널 13 선언·구독·송신·차량연동 실시간 상태) |
 | `sys.danpung.cc.guard` | `DanpungCarControl` (`HKMC_GPM`) | `control.sh` | `1`이면 이번 시동 AA 공조 보호 중지 상태(`set aa_climate` 또는 `defaults` 시 초기화) |
+| `sys.danpung.cc.pause` | `DCore ctl` | `DanpungAaSide` | 최대 180초 안에 다음 AA 연결에서 공조를 일시 중지할 수 있는 기한입니다. 저장한 배치를 유지합니다. |
+| `sys.danpung.lane.stock` | 순정 내비 프로세스의 단풍 코드 | GPM | [순정 차선 사용 여부](guidance-rendering.md#stock-lanes). 기록 실패 시 GPM 수신기로 중계합니다. |
+| `sys.danpung.maptheme` | 순정 내비 프로세스의 단풍 코드 또는 PhoneProjection | GPM·DiPO | [지도 주야간 상태](climate-theme.md#차량-조명에-따른-테마-전환). 이번 시동의 유효한 관측값만 첫 자동 판정에 사용합니다. |
 | `sys.danpung.cp.stopping` | `DanpungProjectionOwner` (`HKMC_DiPO`) | `DanpungPendingSwitch` (`PhoneProjection`) | `1`이면 `DipoService` 대체 정지(`0x1c` `STOP_DIPO`) 진행 중 장벽(250 ms × 3회 대기) |
 | `sys.danpung.cpc.guard` | `HKMC_DiPO` | `control.sh:cp_climate_state()` | `1`이면 10분 내 DiPO 2회 재시작 감지로 CarPlay 공조 보호 중지 |
 | `sys.danpung.cptheme` | `HKMC_DiPO` | `control.sh:cp_theme_state()` | `v1;<att>;<st>;<why>;...` (CarPlay 테마 5단계 상태: `off`, `wait_first`, `preparing`, `ready`, `guarded`) |
@@ -186,7 +217,7 @@
 1. **공유 계약 및 출하 기본 설정:** [`src/d-native/schema/danpung_contract.toml`](../../src/d-native/schema/danpung_contract.toml)(`[settings.public]`, `[settings.defaults]`) 및 생성 계약(`contract_generated.rs`)을 동기화하고 [`packaging/runtime/files/settings-default.conf`](../../packaging/runtime/files/settings-default.conf)에 `key=default` 추가.
 2. **`DCore` 설정 파서 및 트랜잭션 (`src/d-native/crates/d-core/src/ctl/settings.rs` · `transaction.rs`):**
    - `valid()`에 허용 범위/열거값 검증 추가, `stored()`에 속성 저장 변환 규칙(필요 시) 추가, `state.rs`의 `ui()`/`write_sysinfo()` 출력 반영.
-   - `settings.rs` 단위 시험의 활성·은퇴·별칭 속성 합계(현행 **44개**: 공개 24 + 은퇴 19 + 별칭 1) 검증을 갱신(보조 파일이 있으면 `transaction.rs` 커밋·롤백에 반영).
+   - `settings.rs` 단위 시험의 활성·은퇴·별칭 속성 합계(공개 25개와 은퇴 20개, 별칭 1개를 더한 **46개**) 검증을 갱신(보조 파일이 있으면 `transaction.rs` 커밋·롤백에 반영).
 3. **제거 훅 (`src/d-native/crates/d-core/src/hooks/uninstall.rs`):**
    - 계약 테이블을 통해 새 `persist.danpung.<prop>` 정리가 포함되는지 확인하고, 새 `sys.danpung.*`나 보조 플래그 파일이 있다면 `uninstall.rs` 정리 목록에 추가.
 4. **관리 앱 Java (`toolchain/manager/app/src/kr/danpung/manager/`):**

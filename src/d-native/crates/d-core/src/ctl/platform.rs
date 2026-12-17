@@ -161,17 +161,12 @@ pub(super) fn tier_for(product: &str, m: &str) -> &'static str {
     // 공식 V040(261103) 허용 쌍. 활성 모델이 명시적으로 일치해야 하며(미지정·ambiguous 거부),
     // 전용 머리의 불일치는 거부하고 공용 머리의 목록 밖 모델은 아래 일반 규칙(compat/거부)을 따른다.
     if *version == "V040" && *sub == "001" && *date == "261103" && matches!(*var, "0000" | "S5W_M") {
-        let pair = match *head {
-            "NEEV" | "ECOHMC" => Some(m == "neev_kr"),
-            "AX1" => Some(m == "ax1_kr"),
-            "NX4" => Some(m == "nx4_kr"),
-            "HYUNDAI" => Some(matches!(m, "ax1_kr" | "nx4_kr")),
-            _ => None,
-        };
-        match pair {
-            Some(true) => return "verified",
-            Some(false) if !native.is_empty() => return "unsupported",
-            _ => (),
+        // Keep V040 transport, settings and installation on the same exact model matrix.
+        if d_common::projection_vehicle(product.as_bytes(), m.as_bytes(), b"") {
+            return "verified";
+        }
+        if !native.is_empty() {
+            return "unsupported";
         }
     }
     let verified =

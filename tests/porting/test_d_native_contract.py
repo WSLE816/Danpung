@@ -14,6 +14,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
 
@@ -64,32 +65,43 @@ class NativeContract(unittest.TestCase):
                            "wireless_climate_on_theme_on": "S2"}.items():
             self.assertEqual(carplay[key], value)
 
-    def test_settings_surface_supports_r4_23_19_and_rejects_drift(self):
+    def test_settings_surface_preserves_aa_retires_idle_and_rejects_drift(self):
+        from tools import package_format
         doc_r3 = copy.deepcopy(schema())
         contract.validate_settings(doc_r3["settings"])
         # cp_vehicle은 은퇴 상태를 유지하고 무선 안정화는 일반 설정으로 저장한다.
         settings = doc_r3["settings"]
+        shipped = package_format.settings_contract(
+            None, None, (ROOT / "packaging/runtime/files/settings-default.conf").read_bytes())
+        self.assertEqual(shipped["public_defaults"], settings["defaults"])
+        self.assertEqual(shipped["retired_properties"], settings["retired"])
+        self.assertEqual(shipped["cleanup_property_count"], 46)
         self.assertEqual(settings["public"]["cp_stability"], "persist.danpung.cp.stab")
         self.assertEqual(settings["defaults"]["cp_stability"], "on")
+        self.assertEqual(settings["public"]["aa_stock_lanes"], "persist.danpung.aa.lanes")
+        self.assertEqual(settings["defaults"]["aa_stock_lanes"], "off")
+        self.assertNotIn("always_lanes", settings["public"])
+        self.assertNotIn("always_lanes", settings["defaults"])
+        self.assertEqual(settings["retired"]["always_lanes"], "persist.danpung.lanes.always")
         self.assertNotIn("cp_vehicle", settings["public"])
         self.assertNotIn("cp_vehicle", settings["defaults"])
         self.assertEqual(settings["retired"]["cp_vehicle"], "persist.danpung.cp.vehicle")
         self.assertEqual((settings["defaults"]["cp_climate"], settings["defaults"]["cp_theme"]), ("off", "off"))
         bad_missing = copy.deepcopy(doc_r3)
         bad_missing["settings"]["retired"].pop("detail_log")
-        with self.assertRaisesRegex(ValueError, "24/19/44"):
+        with self.assertRaisesRegex(ValueError, "25/20/46"):
             contract.validate_settings(bad_missing["settings"])
         bad_unretired = copy.deepcopy(doc_r3)
         bad_unretired["settings"]["public"]["cp_vehicle"] = bad_unretired["settings"]["retired"].pop("cp_vehicle")
         bad_unretired["settings"]["defaults"]["cp_vehicle"] = "on"
-        with self.assertRaisesRegex(ValueError, "24/19/44"):
+        with self.assertRaisesRegex(ValueError, "25/20/46"):
             contract.validate_settings(bad_unretired["settings"])
         bad_wrong_key = copy.deepcopy(doc_r3)
         bad_wrong_key["settings"]["public"]["detail_log"] = bad_wrong_key["settings"]["retired"].pop("detail_log")
         bad_wrong_key["settings"]["defaults"]["detail_log"] = "off"
         bad_wrong_key["settings"]["retired"]["log"] = bad_wrong_key["settings"]["public"].pop("log")
         bad_wrong_key["settings"]["defaults"].pop("log")
-        with self.assertRaisesRegex(ValueError, "24/19/44"):
+        with self.assertRaisesRegex(ValueError, "25/20/46"):
             contract.validate_settings(bad_wrong_key["settings"])
 
     def test_contract_rejects_existing_client_op_drift(self):
@@ -101,11 +113,11 @@ class NativeContract(unittest.TestCase):
                 contract.render()
 
     def test_climate_hello_build_hash(self):
-        # The HELLO hash binds the DCore contract version (tools/d_native/contract.py BUILD_VERSION). A fast test
-        # cycle may move it ahead of the manager APK's versionName; the official-release preflight requires both
-        # to equal the package version.
-        release = json.loads((ROOT / "toolchain/manager/release.json").read_bytes())
-        self.assertEqual(release["versionName"].rsplit("-r", 1)[0], contract.BUILD_VERSION.rsplit("-r", 1)[0])
+        # The development app and the generated DCore sources advance together. The signed release
+        # receipt stays bound to the published APK until a new release is prepared.
+        manifest = ET.parse(ROOT / "toolchain/manager/app/AndroidManifest.xml").getroot()
+        self.assertEqual(manifest.get("{http://schemas.android.com/apk/res/android}versionName"),
+                         contract.BUILD_VERSION)
         digest = hashlib.sha256(contract.BUILD_VERSION.encode("ascii") + contract.SCHEMA.read_bytes())
         literal = "0x" + digest.hexdigest()[:16]
         client = ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/DCoreClimateClient.java"
@@ -574,13 +586,15 @@ class DCoreBuildLabel(unittest.TestCase):
         finally:
             sys.path.remove(str(ROOT / "toolchain/chain"))
         self.assertEqual(d_build.PRODUCT_NAMES, ("libDLanes.so", "libDCarPlay.so", "libDAA.so", "libDWireless.so", "bin/DCore"))
-        self.assertEqual(d_build.DEFAULT_WAVE, "099r5")
-        self.assertEqual(d_build.BUILD_VERSION, "0.9.9-r5")
-        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_099r5")
-        # 정식 검증 명령의 릴리스 식별자(--wave danpung-0.9.9-r5)는 같은 DCore 배지로 접힌다.
+        self.assertEqual(d_build.DEFAULT_WAVE, "100r4")
+        self.assertEqual(d_build.BUILD_VERSION, "1.0.0-r4")
+        self.assertEqual(d_build.BUILD_VERSION, contract.BUILD_VERSION)
+        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_100r4")
+        # 정식 검증 명령의 릴리스 식별자(--wave danpung-1.0.0-r4)는 같은 DCore 배지로 접힌다.
+        self.assertEqual(d_build.wave_label("danpung-1.0.0-r4"), "100r4")
+        self.assertEqual(d_build.dcore_metadata("danpung-1.0.0-r4"), d_build.dcore_metadata())
+        self.assertEqual(d_build.wave_label("100r4"), "100r4")
         self.assertEqual(d_build.wave_label("danpung-0.9.9-r5"), "099r5")
-        self.assertEqual(d_build.dcore_metadata("danpung-0.9.9-r5"), d_build.dcore_metadata())
-        self.assertEqual(d_build.wave_label("099r5"), "099r5")
         with self.assertRaises(ValueError):
             d_build.dcore_metadata("danpung-0.9.7")
         self.assertEqual(d_build.dcore_metadata("w1a"), "-Cmetadata=danpung_dcore_w1a")

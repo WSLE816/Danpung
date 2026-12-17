@@ -30,7 +30,7 @@ fn interrupted() -> io::Result<()> {
     }
 }
 pub(super) fn clean(p: &Path) -> bool {
-    !p.ancestors().any(Path::is_symlink)
+    p.ancestors().all(|dir| !dir.is_symlink() || crate::hooks::storage_alias(dir))
 }
 fn safe_dir(p: &Path) -> bool {
     clean(p) && p.is_dir()

@@ -2,7 +2,7 @@
 
 [OS별 개발·검증 절차](BUILD_HOSTS_KO.md)에서 작업할 호스트와 빌드 티어를 먼저 정합니다. 이 문서는 공개 저장소에 포함하지 않는 순정 입력, 승인된 네이티브 소스 플랜, 서명 자산과 시험 원장의 배치 기준을 설명합니다. [호스트 JAR](../tools/호스트검사.md)는 순정 입력 없이 시작할 수 있습니다.
 
-직전 정식판 `0.9.8-r11`의 Fast·Universal은 현대 V039 4개와 [V040 3개 프로필](technical/neev-v040.md)을 검증합니다. `0.9.9-r5`의 [Native 정식 빌드](technical/native-dex-porter.md)에는 [기아 EV6 V040](../profiles/kia/cvev/kor/261103/profile.json)을 더해 8개 조합이 필요합니다. EV6 순정 입력은 `stock/kia/cvev/kor/261103/system`에 둡니다. 다른 위치를 쓰면 `rebuild.py --cvev040-stock-dir`에 해당 `system` 경로를 지정합니다. `CVEV`·`ECOKMC`는 활성 모델 `cvev_kr`를 함께 대조합니다. EV6 V039는 등록되지 않았습니다.
+`0.9.8-r11`의 Fast·Universal은 현대 V039 4개와 [V040 3개 프로필](technical/neev-v040.md)을 검증합니다. `0.9.9-r5`의 [Native 정식 빌드](technical/native-dex-porter.md)에는 [기아 EV6 V040](../profiles/kia/cvev/kor/261103/profile.json)을 더해 8개 조합을 사용했습니다. `1.0.0-r4`는 [아이오닉 6 V040](../profiles/hyundai/ceev/kor/261103/profile.json)을 추가한 9개 조합을 검증합니다. 해당 순정 입력은 `stock/hyundai/ceev/kor/261103/system`에 두거나 `--ceev040-stock-dir`로 지정합니다. EV6 순정 입력은 `stock/kia/cvev/kor/261103/system`에 둡니다. 다른 위치를 쓰면 `rebuild.py --cvev040-stock-dir`에 해당 `system` 경로를 지정합니다. `CVEV`·`ECOKMC`는 활성 모델 `cvev_kr`를 함께 대조합니다. EV6 V039는 등록되지 않았습니다.
 
 설치 ZIP의 대상과 체인 빌드에 필요한 입력을 구분하세요. 예를 들어 NEEV V040 단독 시험 체인도 V039 기준 입력을 사용합니다.
 
@@ -64,6 +64,7 @@ $DANPUNG_PRIVATE/                                # 공개 저장소(Danpung) 바
 │   ├── hyundai/neev/kor/261103/system/             # 전체 빌드 입력 66파일
 │   ├── hyundai/ax1/kor/261103/system/              # 전체 빌드 입력 66파일
 │   ├── hyundai/nx4/kor/261103/system/              # 전체 빌드 입력 67파일
+│   ├── hyundai/ceev/kor/261103/system/             # 아이오닉 6 V040 전체 빌드 입력 67파일
 │   └── kia/cvev/kor/261103/system/                 # EV6 V040 전체 빌드 입력 66파일
 ├── withheld/                                      # 네이티브 소스 플랜 기본 경로 (DANPUNG_NATIVE_PLANS로 지정 가능)
 │   └── 096r1-native-source-plans/
@@ -91,7 +92,7 @@ $DANPUNG_PRIVATE/                                # 공개 저장소(Danpung) 바
 
 | 디렉터리 / 파일 | 필수 여부 | 확인할 입력 | 사용하는 도구 및 근거 |
 |---|---|---|---|
-| `stock/<profile_id>/system/` | Native 정식판 8개 프로필의 순정 입력 | 각 프로필의 순정 22파일, V040 전체 빌드 입력은 NEEV 66개·AX1 66개·NX4 67개·[CVEV 66개](../profiles/kia/cvev/kor/261103/inputs.json)이며 각각 순정 22파일을 포함합니다. NX4에는 `onebin/nx4hev_kr/featurexml.cfg`가 필요합니다. | [프로필 검사](../tools/vehicle_port.py), [클린룸 체인](../toolchain/chain/README.md) |
+| `stock/<profile_id>/system/` | Native 정식판 9개 프로필의 순정 입력 | 각 프로필의 순정 22파일, V040 전체 빌드 입력은 NEEV 66개·AX1 66개·NX4 67개·[CEEV 67개](../profiles/hyundai/ceev/kor/261103/inputs.json)·[CVEV 66개](../profiles/kia/cvev/kor/261103/inputs.json)이며 각각 순정 22파일을 포함합니다. NX4에는 `onebin/nx4hev_kr/featurexml.cfg`가 필요합니다. | [프로필 검사](../tools/vehicle_port.py), [클린룸 체인](../toolchain/chain/README.md) |
 | `withheld/096r1-native-source-plans/` | 네이티브 단계 및 패키징 | **7개** (`aa-receiver`·`carplay-core`·`iap2-session` 각 `source_plan.json` + `feature.bin` 6개, `upstream/tbt-v039.thumb` 1개; `DANPUNG_NATIVE_PLANS`로 경로 지정 가능) | [`tools/projection_source_plans.py`](../tools/projection_source_plans.py), [`tools/package_usb.py`](../tools/package_usb.py), [`toolchain/chain/native_stages.py`](../toolchain/chain/native_stages.py), [`toolchain/chain/rebuild.py`](../toolchain/chain/README.md) |
 | `keys/danpung-control/` | **조건부 필수** | 2개 (`control-ui.jks`, `signing-password.txt`) | [`toolchain/manager/build.py`](../toolchain/manager/build.py) (`sign`), `rebuild.py --propagate` (관리 앱 소스를 수정하지 않으면 공개 `artifacts/DanpungManager.apk`를 자동 검증하므로 없어도 통과) |
 | `history/` | 세션 기록 및 엄격 회귀 | 비공개 사건 원장과 필수 변형 목록의 연결을 확인합니다. 위치는 `DANPUNG_CP_HISTORY_LEDGER`로 지정합니다. | [검사기](../tools/cp_history_check.py), [운영 점검](../tools/workflow_preflight.py), [문서 분류 정책](DOCUMENTATION_POLICY_KO.md) |
@@ -113,7 +114,7 @@ $DANPUNG_PRIVATE/                                # 공개 저장소(Danpung) 바
 
 **[순정 파일 전용 USB 다운로드](../artifacts/usb/Danpung_StockExtract_USB.zip)** · [공용 USB 체크섬](../artifacts/usb/SHA256SUMS) · [차종 호환성 제보](ISSUE_REPORT_KO.md)
 
-다운로드한 ZIP을 사용하면 PC 빌드는 생략할 수 있습니다. 본인 차량이거나 조사 권한을 받은 경우에만 사용하세요. 일반 문제를 제보할 때는 추출 도구가 필요 없습니다. 결과 폴더와 순정 바이너리는 이슈·메일로 보내지 마세요.
+다운로드한 ZIP을 사용하면 PC 빌드는 생략할 수 있습니다. 본인 차량이거나 조사 권한을 받은 경우에만 사용하세요. 일반 문제를 제보할 때는 추출 도구가 필요 없습니다. 확인 목록에 없는 차종·펌웨어라면 [추출본 제공 절차](ISSUE_REPORT_KO.md#stock)에 따라 제공 권한이 있는 파일만 골라 비공개로 전달할 수 있습니다. GitHub에는 파일이나 링크를 올리지 마세요.
 
 ### 2.1 PC에서 순정 추출 USB 빌드 및 준비
 
@@ -246,7 +247,7 @@ unset DANPUNG_KEYPASS
 
 - [OS별 환경 및 실행 명령](BUILD_HOSTS_KO.md)에서 도구 캐시와 현재 입력의 지문을 확인합니다. [전체 체인](../toolchain/chain/README.md)의 `--out`은 양쪽 저장소 바깥의 새 경로를 지정합니다.
 - Windows 정적 검증과 ARM 실행 결과를 구분합니다. ARM QEMU, `mksh -n`, 엄격 회귀, D-native 새 컴파일 및 정식 전체 체인은 Linux x86-64 또는 WSL2에서 확인합니다. 신규 차종은 [외부 포팅 프로필 승인](PORTING_KO.md#축-5-네이티브-5종-승인과-usb-패키지-조립)을 먼저 진행합니다.
-- `0.9.9-r5` [정식 출고](BUILD_HOSTS_KO.md#d-정식-출고)는 `--native-release`로 **Native 설치 ZIP 하나**를 조립합니다. `--native-test`는 실차 시험 설정(S2)입니다. 설치 방식 옵션을 생략하면 기존 Fast·Universal이 조립됩니다. [전체 프로필 시험](BUILD_HOSTS_KO.md)과 정식 출고는 체인에서 설치 ZIP마다 엄격 회귀를 실행합니다. 일부 차종만 조립하는 Fast 시험본은 [엄격 회귀](CONNECTION_CHECK_KO.md)를 별도로 실행합니다. 안전 모드와 순정 추출용 USB는 각각 `--safemode-only`, `--stock-extract-only`로 별도 생성합니다.
+- `1.0.0-r4` [정식 출고](BUILD_HOSTS_KO.md#d-정식-출고)는 `--native-release`로 **Native 설치 ZIP 하나**를 조립합니다. `--native-test`는 실차 시험 설정(S2)입니다. 설치 방식 옵션을 생략하면 기존 Fast·Universal이 조립됩니다. [전체 프로필 시험](BUILD_HOSTS_KO.md)과 정식 출고는 체인에서 설치 ZIP마다 엄격 회귀를 실행합니다. 일부 차종만 조립하는 Fast 시험본은 [엄격 회귀](CONNECTION_CHECK_KO.md)를 별도로 실행합니다. 안전 모드와 순정 추출용 USB는 각각 `--safemode-only`, `--stock-extract-only`로 별도 생성합니다.
 
 ### 4.3 WSL2 네이티브 `ext4` 고속 스테이징 (반복 빌드·감사 가속)
 

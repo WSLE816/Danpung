@@ -399,7 +399,7 @@ public final class InitialNightModeTest {
                 if label in members:
                     v040 = read_fast_delta(members, label)[8:24].hex() in v040_inputs
                 else:
-                    v040 = label in {"neev040", "ax1040", "nx4040", "cvev040"}
+                    v040 = label in {"neev040", "ax1040", "nx4040", "cvev040", "ceev040"}
                 verify_dipo_dex(data, label, v040=v040)
                 count += 1
             self.assertGreater(count, 0, "후보 HKMC_DiPO 복원 누락")

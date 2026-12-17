@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.manager;
 
+import static kr.danpung.manager.UiText.t;
+
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -307,8 +309,8 @@ final class ClimatePreviewView extends View {
         float statusMaxW = mapW - dp(10);
         text.setTextAlign(Paint.Align.CENTER);
         if (leftM.overflowCount > 0) {
-            String warn = "초과 · 좌 " + leftM.overflowCount + "개"
-                    + (rightM.overflowCount > 0 ? " · 우 " + rightM.overflowCount + "개" : "");
+            String warn = t("초과 · 좌 ", "Overflow · L ") + leftM.overflowCount + t("개", " items")
+                    + (rightM.overflowCount > 0 ? t(" · 우 ", " · R ") + rightM.overflowCount + t("개", " items") : "");
             float boxH = dp(22);
             rect.set(l + dp(5), statusMidY - boxH * 0.5f, mapR - dp(5), statusMidY + boxH * 0.5f);
             fill.setColor(CRIMSON_BG);
@@ -322,7 +324,7 @@ final class ClimatePreviewView extends View {
             canvas.drawText(drawSafe(warn, rect.width() - dp(6)), rect.centerX(),
                     rect.centerY() + sz * 0.35f, text);
         } else if (rightM.overflowCount > 0) {
-            String warn = "우측 " + rightM.overflowCount + "개 초과 · 더보기 예상";
+            String warn = t("우측 ", "Right ") + rightM.overflowCount + t("개 초과 · 더보기 예상", " extra · may move to More");
             float boxH = dp(22);
             rect.set(l + dp(5), statusMidY - boxH * 0.5f, mapR - dp(5), statusMidY + boxH * 0.5f);
             fill.setColor(AMBER_BG);
@@ -336,7 +338,7 @@ final class ClimatePreviewView extends View {
             canvas.drawText(drawSafe(warn, rect.width() - dp(6)), rect.centerX(),
                     rect.centerY() + sz * 0.35f, text);
         } else {
-            String okText = "양쪽 레일 모두 표시 예상";
+            String okText = t("양쪽 레일 모두 표시 예상", "Fits both rails");
             text.setColor(EMERALD);
             text.setTypeface(Typeface.DEFAULT_BOLD);
             float sz = fitTextSize(okText, statusMaxW, dp(9.2f), dp(6.5f));
@@ -345,9 +347,9 @@ final class ClimatePreviewView extends View {
         }
 
         // Bottom usage line (zero-ellipsis)
-        String bottomInfo = "좌 " + leftM.totalDp + "/" + leftM.usableDp
-                + " · 우 " + rightM.totalDp + "/" + rightM.usableDp + "dp"
-                + (rightM.expandPill ? " (+더보기)" : "");
+        String bottomInfo = t("좌 ", "L ") + leftM.totalDp + "/" + leftM.usableDp
+                + t(" · 우 ", " · R ") + rightM.totalDp + "/" + rightM.usableDp + "dp"
+                + (rightM.expandPill ? t(" (+더보기)", " (+More)") : "");
         text.setTypeface(Typeface.DEFAULT);
         text.setTextAlign(Paint.Align.LEFT);
         text.setColor(0xff94a3b8);
@@ -383,7 +385,7 @@ final class ClimatePreviewView extends View {
             canvas.drawText(drawSafe(appLbl, mW - dp(10)), mL + dp(5), cardTop + dp(7) + appSz * 0.7f, text);
 
             text.setColor(0xffffffff);
-            String modeLabel = spec.isEmpty() ? "공조 항목 없음" : spec.fanModeLabel();
+            String modeLabel = spec.isEmpty() ? t("공조 항목 없음", "No climate controls") : spec.fanModeLabel();
             String titleLbl = tightMedia ? modeLabel : "Danpung CarControl";
             float titleSz = fitTextSize(titleLbl, mW - dp(10), dp(tightMedia ? 7.8f : 9.4f), dp(6.2f));
             canvas.drawText(drawSafe(titleLbl, mW - dp(10)), mL + dp(5),
@@ -392,8 +394,8 @@ final class ClimatePreviewView extends View {
             text.setTypeface(Typeface.DEFAULT);
             text.setColor(0xffd6d3d1);
             String modeNote = tightMedia
-                    ? ("외기 " + seatThresholdC + "°C")
-                    : (modeLabel + " · 외기 " + seatThresholdC + "°C");
+                    ? (t("외기 ", "Outside ") + seatThresholdC + "°C")
+                    : (modeLabel + t(" · 외기 ", " · Outside ") + seatThresholdC + "°C");
             float noteSz = fitTextSize(modeNote, mW - dp(10), dp(tightMedia ? 7.2f : 8.2f), dp(6f));
             canvas.drawText(drawSafe(modeNote, mW - dp(10)), mL + dp(5),
                     cardTop + mH * 0.48f + noteSz + dp(3), text);
@@ -447,7 +449,7 @@ final class ClimatePreviewView extends View {
                 text.setTypeface(Typeface.DEFAULT_BOLD);
                 text.setTextAlign(Paint.Align.CENTER);
                 text.setColor(CRIMSON_TEXT);
-                String lbl = "+" + metrics.overflowCount + " 초과";
+                String lbl = "+" + metrics.overflowCount + t(" 초과", " over");
                 float sz = fitTextSize(lbl, cellW - dp(2), dp(6.8f), dp(5.4f));
                 canvas.drawText(drawSafe(lbl, cellW - dp(2)),
                         cx, rect.centerY() + sz * 0.35f, text);
@@ -455,8 +457,8 @@ final class ClimatePreviewView extends View {
                 text.setTypeface(Typeface.DEFAULT);
                 text.setTextAlign(Paint.Align.CENTER);
                 text.setColor(0xff6b7280);
-                fitTextSize("비어있음", cellW - dp(2), dp(7.5f), dp(5.8f));
-                canvas.drawText("비어있음", cx, (t + b) * 0.5f, text);
+                fitTextSize(t("비어있음", "Empty"), cellW - dp(2), dp(7.5f), dp(5.8f));
+                canvas.drawText(t("비어있음", "Empty"), cx, (t + b) * 0.5f, text);
             }
         } else {
             // Permanent bottom-right status cluster reserve (80dp)
@@ -472,8 +474,8 @@ final class ClimatePreviewView extends View {
             text.setTextAlign(Paint.Align.CENTER);
             text.setColor(0xff94a3b8);
             if (statusH >= dp(21)) {
-                fitTextSize("상태바", cellW - dp(2), dp(6.6f), dp(5.4f));
-                canvas.drawText("상태바", cx, rect.centerY() - dp(1.2f), text);
+                fitTextSize(t("상태바", "Status"), cellW - dp(2), dp(6.6f), dp(5.4f));
+                canvas.drawText(t("상태바", "Status"), cx, rect.centerY() - dp(1.2f), text);
                 text.setTypeface(Typeface.DEFAULT);
                 fitTextSize("80dp", cellW - dp(2), dp(6f), dp(5f));
                 canvas.drawText("80dp", cx, rect.centerY() + dp(6.4f), text);
@@ -496,15 +498,15 @@ final class ClimatePreviewView extends View {
                 text.setTypeface(Typeface.DEFAULT_BOLD);
                 text.setTextAlign(Paint.Align.CENTER);
                 text.setColor(AMBER_TEXT);
-                String lbl = cellW >= dp(40) ? "⌄ 더보기" : "⌄ 예상";
+                String lbl = cellW >= dp(40) ? t("⌄ 더보기", "⌄ More") : t("⌄ 예상", "⌄ Likely");
                 float sz = fitTextSize(lbl, cellW - dp(2), dp(6.5f), dp(5.2f));
                 canvas.drawText(drawSafe(lbl, cellW - dp(2)), cx, rect.centerY() + sz * 0.35f, text);
             } else if (metrics.drawnCount() == 0) {
                 text.setTypeface(Typeface.DEFAULT);
                 text.setTextAlign(Paint.Align.CENTER);
                 text.setColor(0xff6b7280);
-                fitTextSize("비어있음", cellW - dp(2), dp(7.5f), dp(5.8f));
-                canvas.drawText("비어있음", cx, (t + statusTop) * 0.5f, text);
+                fitTextSize(t("비어있음", "Empty"), cellW - dp(2), dp(7.5f), dp(5.8f));
+                canvas.drawText(t("비어있음", "Empty"), cx, (t + statusTop) * 0.5f, text);
             }
         }
     }
@@ -544,13 +546,13 @@ final class ClimatePreviewView extends View {
                 canvas.drawText("+", cx, t + h * 0.22f + sz * 0.25f, text);
                 text.setColor(0xffffffff);
                 if (spec.isCompactFan()) {
-                    canvas.drawText("풍 4", cx, midY - sz * 0.02f, text);
+                    canvas.drawText(t("풍 4", "Fan 4"), cx, midY - sz * 0.02f, text);
                     text.setTextSize(fitTextSize("AUTO", w - dp(2), sz * 0.70f, dp(5f)));
                     text.setColor(SKY);
                     canvas.drawText("AUTO", cx, midY + sz * 0.80f, text);
                     text.setTextSize(sz);
                 } else {
-                    canvas.drawText("풍 4", cx, midY + sz * 0.35f, text);
+                    canvas.drawText(t("풍 4", "Fan 4"), cx, midY + sz * 0.35f, text);
                 }
                 text.setColor(0xffd1d5db);
                 canvas.drawText("−", cx, b - h * 0.12f, text);
@@ -563,8 +565,8 @@ final class ClimatePreviewView extends View {
                         : info.kind == ClimateLayoutSpec.KIND_HEAT ? ROSE : AMBER;
                 text.setTypeface(Typeface.DEFAULT_BOLD);
                 text.setColor(accent);
-                String lbl = info.kind == ClimateLayoutSpec.KIND_SMART_SEAT ? "스마트"
-                        : info.kind == ClimateLayoutSpec.KIND_VENT ? "통풍" : "열선";
+                String lbl = info.kind == ClimateLayoutSpec.KIND_SMART_SEAT ? t("스마트", "Smart")
+                        : info.kind == ClimateLayoutSpec.KIND_VENT ? t("통풍", "Cool") : t("열선", "Heat");
                 float sz = fitTextSize(lbl, w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
                 canvas.drawText(drawSafe(lbl, w - dp(2)), cx, midY + sz * 0.10f, text);
                 // Step dots
@@ -582,8 +584,8 @@ final class ClimatePreviewView extends View {
             case ClimateLayoutSpec.KIND_STEER_HEAT: {
                 text.setTypeface(Typeface.DEFAULT_BOLD);
                 text.setColor(AMBER);
-                float sz = fitTextSize("핸들", w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
-                canvas.drawText("핸들", cx, midY + sz * 0.32f, text);
+                float sz = fitTextSize(t("핸들", "Wheel"), w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
+                canvas.drawText(t("핸들", "Wheel"), cx, midY + sz * 0.32f, text);
                 break;
             }
             case ClimateLayoutSpec.KIND_DEF_FRONT:
@@ -598,22 +600,22 @@ final class ClimatePreviewView extends View {
             case ClimateLayoutSpec.KIND_RECIRC: {
                 text.setTypeface(Typeface.DEFAULT_BOLD);
                 text.setColor(SKY);
-                float sz = fitTextSize("내기", w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
-                canvas.drawText("내기", cx, midY + sz * 0.35f, text);
+                float sz = fitTextSize(t("내기", "Recirc"), w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
+                canvas.drawText(t("내기", "Recirc"), cx, midY + sz * 0.35f, text);
                 break;
             }
             case ClimateLayoutSpec.KIND_VENT_DIR: {
                 text.setTypeface(Typeface.DEFAULT_BOLD);
                 text.setColor(0xffe5e7eb);
-                float sz = fitTextSize("풍향", w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
-                canvas.drawText("풍향", cx, midY + sz * 0.35f, text);
+                float sz = fitTextSize(t("풍향", "Airflow"), w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
+                canvas.drawText(t("풍향", "Airflow"), cx, midY + sz * 0.35f, text);
                 break;
             }
             default: {
                 text.setTypeface(Typeface.DEFAULT_BOLD);
                 text.setColor("DUAL".equals(id) ? EMERALD : SKY);
-                float sz = fitTextSize(info.shortLabel, w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
-                canvas.drawText(drawSafe(info.shortLabel, w - dp(2)), cx, midY + sz * 0.35f, text);
+                float sz = fitTextSize(UiText.label(info.shortLabel), w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
+                canvas.drawText(drawSafe(UiText.label(info.shortLabel), w - dp(2)), cx, midY + sz * 0.35f, text);
                 break;
             }
         }

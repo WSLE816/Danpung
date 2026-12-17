@@ -236,7 +236,7 @@ fn decode(p: &mut Pool, data: &[u8]) -> Result<Plan> {
     Ok(Plan {
         rules,
         imports,
-        fragments: reader::parse(p, dex, false)?,
+        fragments: reader::parse(p, dex)?,
     })
 }
 

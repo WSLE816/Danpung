@@ -1109,7 +1109,35 @@ public final class HostCpStandardTest {
 
     static void aaSideCasperAndWideTests() {
         try {
-            check("build-label-099r5-v35", "danpung-0.9.9-r5 lanes-v35".equals(DanpungLane.BUILD));
+            check("build-label-100r4-v35", "danpung-1.0.0-r4 lanes-v35".equals(DanpungLane.BUILD));
+
+            for (boolean compact : new boolean[]{false, true}) {
+                int w = compact ? 800 : 1920, h = compact ? 465 : 720, dpi = compact ? 160 : 240;
+                int real = compact ? 240 : 167, fps = compact ? 30 : 60;
+                android.os.SystemProperties.P.clear();
+                android.os.SystemProperties.S.clear();
+                android.os.SystemProperties.P.put(DanpungAaSide.KEY_CLIMATE, 1);
+                android.os.SystemProperties.P.put(DanpungAaSide.KEY_DPI, 180);
+                long now = android.os.SystemClock.elapsedRealtime();
+                check("queue-one-connection-" + w, DanpungAaSide.requestPause(now));
+                DanpungAaSide.begin();
+                check("aaside-paused-" + w, DanpungAaSide.climatePaused()
+                        && DanpungAaSide.width(w, h, dpi, real, fps, 3) == w
+                        && DanpungAaSide.height(w, h, dpi, real, fps, 3) == h
+                        && DanpungAaSide.density(w, h, dpi, real, fps, 3) == (compact ? DanpungAaSide.compactScaledDpi(180) : 180)
+                        && DanpungAaSide.realDensity(w, h, dpi, real, fps, 3) == real);
+                DanpungAaSide.begin();
+                check("aaside-resume-" + w, !DanpungAaSide.climatePaused()
+                        && DanpungAaSide.height(w, h, dpi, real, fps, 3) == (compact ? 1080 : 722)
+                        && DanpungAaSide.density(w, h, dpi, real, fps, 3) == (compact ? 253 : 180));
+                check("pause-expires-" + w, DanpungAaSide.requestPause(now)
+                        && !DanpungAaSide.takePause(now + DanpungAaSide.PAUSE_TTL_S * 1000L));
+                android.os.SystemProperties.S.put(DanpungAaSide.PROP_PAUSE, "987654321");
+                check("ignore-out-of-range-" + w, !DanpungAaSide.takePause(now));
+                android.os.SystemProperties.DENY.add(DanpungAaSide.PROP_PAUSE);
+                check("pause-denied-" + w, !DanpungAaSide.requestPause(now));
+                android.os.SystemProperties.DENY.clear();
+            }
 
             // 12.3" (real=167) & 10.25" (real=200) widescreen 1920x720 with aa_climate=on across 240/216/200/180/160 DPI
             for (int real : new int[]{167, 200}) {

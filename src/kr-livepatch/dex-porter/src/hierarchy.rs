@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Dalvik 036 field and virtual dispatch layout from the stock boot dependency list.
 //! No ART layout heuristics or unrelated application classes enter this table.
-use crate::{binary, model::*, reader};
+use crate::{
+    binary,
+    model::*,
+    reader::{self, Definition as Def},
+};
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
-struct Def {
-    flags: u32,
-    parent: Id,
-    interfaces: Vec<Id>,
-    instance: Vec<Id>,
-    virtuals: Vec<Id>,
-}
 #[derive(Default, Clone)]
 struct Layout {
     fields: Vec<(u32, Id)>,
@@ -79,22 +76,22 @@ impl Hierarchy {
             if &boot.dex[12..32] != hash {
                 return Err(format!("boot signature mismatch: {name}"));
             }
-            let classes = reader::parse(p, boot.dex, true).map_err(|e| format!("{name}: {e}"))?;
-            env.declare(&classes, false)?;
+            reader::boot(p, boot.dex, |ty, def| {
+                // Preserve the first definition in boot class path order.
+                env.defs.entry(ty).or_insert(def);
+            })
+            .map_err(|e| format!("{name}: {e}"))?;
         }
         if !env.defs.contains_key(&env.object) {
             return Err("missing Object".into());
         }
-        env.declare(app, true)?;
+        env.declare_app(app)?;
         Ok(env)
     }
-    fn declare(&mut self, classes: &[Class], app: bool) -> Result<()> {
+    fn declare_app(&mut self, classes: &[Class]) -> Result<()> {
         for c in classes {
             if self.defs.contains_key(&c.ty) {
-                if app {
-                    return Err("app shadows a boot class".into());
-                }
-                continue;
+                return Err("app shadows a boot class".into());
             }
             self.defs.insert(
                 c.ty,

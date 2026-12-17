@@ -10,6 +10,10 @@ use super::shared::{
 use super::{FeedStatus, Filter, Start};
 use std::path::{Path, PathBuf};
 
+mod aa_tcp;
+mod aa_video;
+mod projection_net;
+
 const NAV_LINE_CAP: i32 = 16384;
 const NAV_BYTE_CAP: i32 = 2097152;
 const EVENT_LINE_CAP: i32 = 2048;
@@ -637,6 +641,8 @@ fn list_pos(list: &[u8], sep: u8, w: &[u8]) -> Option<usize> {
 
 /// `_classified` 상태와 셸 전역 대응값.
 pub struct BasicFilter {
+    aa_tcp: aa_tcp::Monitor,
+    projection_net: projection_net::Monitor,
     dir: PathBuf,
     g: Gate,
     replay: Option<[Gate; 2]>,
@@ -834,6 +840,8 @@ impl BasicFilter {
 
     pub(super) fn state(dir:&Path)->Self {
         Self {
+            aa_tcp: aa_tcp::Monitor::default(),
+            projection_net: projection_net::Monitor::default(),
             dir: dir.to_path_buf(),
             g: Gate::default(),
             replay: None,
@@ -4099,12 +4107,10 @@ impl BasicFilter {
             let w = words(after(o, b" tbtout "));
             let d10 = field(&w, b"d10").unwrap_or_default();
             let unit = field(&w, b"unit").unwrap_or_default();
-            if !sw(&d10, b"-") {
-                if unit == b"0" && num(&d10) <= 5000 {
-                    self.near_note();
-                } else if unit == b"1" && num(&d10) <= 5 {
-                    self.near_note();
-                }
+            if !sw(&d10, b"-")
+                && ((unit == b"0" && num(&d10) <= 5000) || (unit == b"1" && num(&d10) <= 5))
+            {
+                self.near_note();
             }
         } else if sw(o, b"cpdiag ") {
             let st = field(&ow, b"stage").unwrap_or_default();
@@ -4659,6 +4665,17 @@ impl BasicFilter {
             self.live_dirty = true;
         }
         let mut ok = self.classify(&mut l);
+        // Only correlate admitted live rows. A replayed log must never sample current sockets.
+        if self.live_row && !skip_equal && self.g.s_active != 1 {
+            if let Some(row) = self.aa_tcp.observe(&l).or_else(|| aa_video::observe(&l)).or_else(|| self.projection_net.observe(&l, ok)) {
+                if ok {
+                    self.extra = row; // preserve existing systemevent and live.kv semantics
+                } else {
+                    self.out = row;
+                    ok = true;
+                }
+            }
+        }
         if self.nav.emit {
             if !self.out.is_empty() && ok {
                 self.extra = cat(&[b"navaudio v=1 ", &self.nav.summary]);

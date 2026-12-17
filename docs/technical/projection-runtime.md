@@ -148,7 +148,7 @@ sequenceDiagram
 | **`cp_keepbt`** | `on` \| **`off`** | `persist.danpung.cp.keepbt` (`1` \| `0`) + `/data/nemesis/danpung-control/keepbt0.migrated` | `DanpungProjectionOwner.keepBtOn()`은 **명시적 `"1"`일 때만 `true`**(미설정·`"0"`·오류 시 `false`로 순정 `f/c.g(true)` 블루투스 정리 실행). iPhone 통화 음성·마이크 보호를 위해 기본 `off`이며 업그레이드 시 `keepbt0.migrated` 표식이 없으면 1회 `off`로 강제 전환. |
 | **`cp_appearance`** | `auto`(기본) · `light` · `dark` | `persist.danpung.cp.appearance` | 자동은 차량 입력을 따르고 고정 정책은 세션 시작 때부터 적용합니다. |
 
-다음 3.3절은 `0.9.7-r3` 당시의 설정 목록이다. `0.9.9-r5`는 [현행 설정 사전](settings-reference.md)의 공개 24개와 은퇴 19개, 별칭 1개를 관리한다. Native 정식판 새 설치는 S2를 요청하며 기본값 복원은 S0을 적용한다.
+다음 3.3절은 `0.9.7-r3` 당시의 설정 목록이다. `1.0.0-r4`는 [현행 설정 사전](settings-reference.md)의 공개 25개와 은퇴 20개, 별칭 1개를 관리한다. Native 정식판 새 설치는 S2를 요청하며 기본값 복원은 S0을 적용한다.
 
 ### 3.3 `DCore` 설정 트랜잭션 `43`개 영구 속성 원자 정합 총람
 
@@ -224,6 +224,6 @@ sequenceDiagram
 | 검증 계층 | PC 호스트에서 확정할 수 있는 범위 (도구별 실행) | 실제 차량·단말에서만 확정되는 범위 |
 |---|---|---|
 | **정책·상태기계·직렬화** | `tools/check.py`(`ProviderCore` 3계층 판별, 내비·코덱·`MediaPopupTest` 핵심 테스트; `--android-jar` 시 `AaClimateRailTest`·`SystemProbeExternalTest`·`WirelessSwitchRegressionTest`·`IapNativeHealthTest`), `tests/core/test_dipo_owner.py`(`DanpungProjectionOwner` `keepbt`/`AutoCarPlay`/`0x11`/무선 재생·경로 구독 **31개 회귀 스위트** + smali 옵코드 게이트), `docs/technical/examples/connection_replay.py`(`SwitchCore`/`HolderTable` 전환 세대, `--android-jar` 시 `DanpungPendingSwitch` `250 ms × 3` 장벽), `connection_fd_check.py`(`ProviderMain` KitKat FD 정리). *(참고: `DanpungAutoProjection` 안전 가드·ACK 창 일부는 내부/빌드 시점 DEX·JVM 검증 스위트 범위)* | 블루투스 칩셋 RF 타이밍, iPhone/Android 실제 Wi-Fi 결합 및 TCP/AirPlay 핸드셰이크 (공식 4개 프로필 중 실차 테스트 수준 ③·④는 국내형 아이오닉 5 `NEEV`에서만 이전 버전 이력이 있으며, `0.9.7-r3`의 공식 4차종 전체는 수준 ①·② 설치 지원 단계로 실차 시험 대기) |
-| **패키징·설정·지문** | `tools/package_usb.py`(`package_format.py` `danpung_contract.toml` 공개 24·은퇴 19·제거 44개 속성 계약 및 9개 트램펄린 `mksh` 정적 검사), `tools/vehicle_port.py` · `tests/porting/test_profile.py`(22개 순정 파일 및 `managed-methods.json` 지문), `docs/technical/examples/connection_stop_check.py`(DiPO `0x11` smali 구조 검증) | 헤드유닛 Dalvik `dexopt` 실행, 차량 MICOM/오디오 포커스·실제 스피커 출력, 20분 이상 주행 안정성 |
+| **패키징·설정·지문** | `tools/package_usb.py`(`package_format.py` `danpung_contract.toml` 공개 25·은퇴 20·제거 46개 속성 계약 및 9개 트램펄린 `mksh` 정적 검사), `tools/vehicle_port.py` · `tests/porting/test_profile.py`(22개 순정 파일 및 `managed-methods.json` 지문), `docs/technical/examples/connection_stop_check.py`(DiPO `0x11` smali 구조 검증) | 헤드유닛 Dalvik `dexopt` 실행, 차량 MICOM/오디오 포커스·실제 스피커 출력, 20분 이상 주행 안정성 |
 
 [호스트 검사 가이드](../../tools/호스트검사.md) · [포팅 절차](../PORTING_KO.md) · [검증 범위](verification.md) · [공개본 검증 결과](../VERIFICATION_KO.md)

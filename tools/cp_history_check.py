@@ -1719,7 +1719,7 @@ def native_chain_tier(chain):
             or not installs["native"].get("sha256")
             or installs["native"]["sha256"] != package.get("install_zip_sha256")
             or not isinstance(package.get("dex_comparison"), dict)
-            or package["dex_comparison"].get("java_matches") != 56
+            or package["dex_comparison"].get("java_matches") != len(fmt.OFFICIAL_PROFILES) * len(fmt.PORTER_APPS)
             or "fast_deltas" in package):
         raise ValueError("Native 체인의 티어, 설치 ZIP 또는 Java 비교 결과 불일치")
     return "fast-test" if trial else "official-release"

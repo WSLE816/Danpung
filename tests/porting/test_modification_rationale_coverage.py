@@ -20,6 +20,7 @@ import json
 import re
 import sys
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -467,9 +468,13 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
             self.assertIsNone(row["pkg_delta"])
             self.assertIsNone(row["delta_sha256"])
 
-        # Fast-test may advance the manager before the official V039/V040 packs.
+        # Development sources advance together, while the signed APK and V039/V040 packs stay paired.
+        manifest = ET.parse(ROOT / "toolchain/manager/app/AndroidManifest.xml").getroot()
+        self.assertEqual(fmt.VERSION, manifest.get("{http://schemas.android.com/apk/res/android}versionName"))
         release = _load_json(ROOT / "toolchain" / "manager" / "release.json")
+        self.assertEqual((release["versionCode"], release["versionName"]), (59, "1.0.0-r4"))
         self.assertEqual(fmt.VERSION, release["versionName"])
+        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.0.4")
         # The climate revision keeps the r3 display name and installs new DEX
         # packs. Never reuse the original r3 cache key for either generation.
         original = fmt.VERSION.replace("-r", ".")
@@ -491,6 +496,10 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
             "260902": "cb9b3e1c6d1a9e51b08164dd681c926fc190d43ff4ba6a5877d2d008759fd90e",
             "261103": "c3a58ca097d12ab2e6c88e2524f33c1ce3ec528404fd44fc150a175dc31e5fb4",
         }
+        r5_packs = {
+            "260902": "e8542002f14b34ac4ca41ab0c9795cc6425db14a7e0ac2476df57400bb19ed6e",
+            "261103": "6336980d1d6cc0c737eed490ea11532dafe7ce8d88a0002c5028922b01db0453",
+        }
         for folder in (PROFILE_DIR, PROFILE_DIR.parent / "261103"):
             path = folder / "porter-pins.json"
             self.assertEqual(approved[path.relative_to(ROOT).as_posix()],
@@ -501,6 +510,8 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
             self.assertEqual(locks["0.9.9.3.1"], r3_climate_packs[folder.name])
             self.assertEqual(pack["package_version"], fmt.PACKAGE_VERSION)
             self.assertEqual(locks[fmt.PACKAGE_VERSION], pack["pack_sha256"])
+            self.assertEqual(locks["0.9.9.5"], r5_packs[folder.name])
+            self.assertNotEqual(locks[fmt.PACKAGE_VERSION], locks["0.9.9.5"])
             self.assertEqual(locks["0.9.9.4"], r4_packs[folder.name])
             self.assertEqual(locks["0.9.9.4.1"], video_packs[folder.name])
             self.assertNotIn(locks["0.9.9.5"], (locks["0.9.9.3"], locks["0.9.9.3.1"],
@@ -520,7 +531,10 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         self.assertEqual(pins["locked_package_versions"]["0.9.6.1"],
                          "17f5cd8b82ea8c6fb7f6d37bdd79462598e3fb6e14e6a06dd617339a15dd6b9b")
         self.assertEqual(fmt.MULTI_VEHICLE_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr")
-        self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 28)
+        self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 32)
+        self.assertTrue({"CEEV.KOR.0000.V040.001.261103", "CEEV.KOR.S5W_M.V040.001.261103",
+                         "ECOHMCSE.KOR.0000.V040.001.261103", "ECOHMCSE.KOR.S5W_M.V040.001.261103"}
+                        <= set(fmt.MULTI_VEHICLE_SELECTORS))
         self.assertEqual(fmt.UNIVERSAL_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr,*_kr")
         self.assertEqual(len(fmt.UNIVERSAL_SELECTORS), 16)
         self.assertTrue((ROOT / "toolchain" / "chain" / "dalvik_verify.py").is_file())

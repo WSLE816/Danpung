@@ -71,6 +71,20 @@ class FastCoverageTest(unittest.TestCase):
         self.assertEqual(coverage.report(self.stock)["status"], "identity_conflict")
         self.assertEqual(coverage.report(self.stock, model="/system/onebin/ax1_kr/")["status"], "fast_profile_match")
 
+    def test_shared_v040_image_requires_pinned_inputs_and_exact_active_product(self):
+        direct = "CEEV.KOR.0000.V040.001.261103"
+        image = direct.replace("CEEV", "ECOHMCSE")
+        self.props("ceev_kr", image)
+        with patch.object(coverage, "_v040_match", return_value=False):
+            self.assertEqual(coverage.report(self.stock, direct)["status"], "identity_conflict")
+        with patch.object(coverage, "_v040_match", return_value=True):
+            self.assertEqual(coverage.report(self.stock, direct)["registered_profile"], "ceev040")
+            for bad in ("NEEV" + direct[4:], direct.replace("0000", "S5W_M"), direct[:-1] + "4"):
+                self.assertEqual(coverage.report(self.stock, bad)["status"], "identity_conflict")
+            self.assertEqual(coverage.report(self.stock, direct, "cvev_kr")["status"], "identity_conflict")
+            self.props("cvev_kr", image)
+            self.assertEqual(coverage.report(self.stock, direct)["status"], "identity_conflict")
+
     def test_unregistered_even_with_seven_matching_pairs(self):
         self.props("other_kr", self.product.replace("AX1", "OTHER"))
         self.put("onebin/other_kr/featurexml.cfg", b"onebin/ax1_kr/featurexml.cfg")

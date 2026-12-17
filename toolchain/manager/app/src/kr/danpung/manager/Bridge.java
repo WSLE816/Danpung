@@ -1,5 +1,7 @@
 package kr.danpung.manager;
 
+import static kr.danpung.manager.UiText.t;
+
 import android.os.Handler;
 import android.os.Looper;
 import java.io.IOException;
@@ -71,9 +73,9 @@ final class Bridge {
             + "|livepatch-status|livepatch-safe (?:on|off)|livepatch-repair|cp-theme-retry"
             + "|(?:light-test|cp-stability) (?:on|off)"
             + "|d-set (?:D|DCore|DCorectl|DHealth|DLogd|DClimate|DCarPlay|DLanes|DAA) (?:on|off)|d-reset"
-            + "|diag (?:lanes|conn|health|integrity)|pattern (?:[a-l]|all|check)"
+            + "|diag (?:lanes|conn|wifi|health|integrity)|pattern (?:[a-l]|all|check)"
             + "|mark [1-5]" + AGE + "|scenario (?:[1-9]|[1-3][0-9]|40) (?:[1-9]|1[0-2]) [0-3]" + AGE
-            + "|set (?:ar_speed|log|dist_round|switch_autoplay|aa_climate|cp_climate_theme|cp_climate|cp_theme|cp_keepbt|media_auto_popup) (?:on|off)"
+            + "|set (?:ar_speed|log|dist_round|aa_stock_lanes|switch_autoplay|aa_climate|cp_climate_theme|cp_climate|cp_theme|cp_keepbt|media_auto_popup) (?:on|off)"
             + "|set (?:ar_dist_m|ar_low_m|ar_high_m) (?:[5-9]0|[1-9][0-9]0|1000)"
             + "|set (?:ar_low_kmh|ar_high_kmh) (?:0|5|[1-9][05]|1[0-9][05]|200)"
             + "|set aa_version (?:1\\.6|6\\.1)|set aa_seat_c (?:[0-9]|[12][0-9]|3[0-5])|set aa_dpi (?:240|216|200|180|160)|set aa_buffer (?:normal|large)"
@@ -201,7 +203,7 @@ final class Bridge {
         int code = -1;
         try {
             if (!allowedAction(action)) {
-                output.append("허용되지 않은 요청입니다. 화면 상태를 다시 확인하세요.\n");
+                output.append(t("허용되지 않은 요청입니다. 화면 상태를 다시 확인하세요.\n", "Request rejected. Refresh the status and try again.\n"));
                 return -1;
             }
             int space = action.indexOf(' ');
@@ -291,7 +293,7 @@ final class Bridge {
                         if (!closing.get()) {
                             synchronized (output) {
                                 if (!closing.get()) {
-                                    output.append("출력을 읽지 못했습니다.\n");
+                                    output.append(t("출력을 읽지 못했습니다.\n", "Could not read the response.\n"));
                                 }
                             }
                         }
@@ -341,7 +343,7 @@ final class Bridge {
                 process.destroy();
                 destroyed = true;
             }
-            synchronized (output) { output.append("응답이 없습니다. 차량 쪽 작업은 계속될 수 있습니다.\n"); }
+            synchronized (output) { output.append(t("응답이 없습니다. 차량 쪽 작업은 계속될 수 있습니다.\n", "No response. The vehicle may still be working.\n")); }
             return -1;
         } catch (InterruptedException interrupted) {
             closing.set(true);
@@ -350,7 +352,7 @@ final class Bridge {
                 destroyed = true;
             }
             Thread.currentThread().interrupt();
-            synchronized (output) { output.append("실행이 중단되었습니다.\n"); }
+            synchronized (output) { output.append(t("실행이 중단되었습니다.\n", "Operation interrupted.\n")); }
             return -1;
         } catch (Exception error) {
             closing.set(true);
@@ -359,7 +361,7 @@ final class Bridge {
                 destroyed = true;
             }
             synchronized (output) {
-                output.append("실행하지 못했습니다. NEMESIS와 본 패키지 설치 상태를 확인하세요.\n");
+                output.append(t("실행하지 못했습니다. NEMESIS와 본 패키지 설치 상태를 확인하세요.\n", "Could not start. Check the NEMESIS and Danpung installations.\n"));
             }
             return -1;
         } finally {

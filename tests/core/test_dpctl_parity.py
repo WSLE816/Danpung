@@ -30,7 +30,7 @@ MIGRATED = (
     "collect", "pattern a", "pattern-stop", "scenario 1 1 0", "scenario-arm",
     "livepatch-safe on", "livepatch-repair", "dev-from-usb", "dev-off", "erase-unsaved",
     "status", "cp-theme-retry", "reconcile", "diag health",
-    "diag integrity", "set log on", "set log off",
+    "diag integrity", "diag wifi", "set log on", "set log off",
 )
 CASES = [
     "ui-state", "job-status", "job-read", "livepatch-status", "diag lanes", "diag conn",
@@ -92,16 +92,16 @@ def fixture():
         f.doCleanups()
 
 
-POST_R2_CARPLAY_PREFIXES = tuple(f"{k}=".encode() for k in (
-    "cp_scale", "cp_dock", "cp_fps", "cp_vehicle", "cp_nav_db", "cp_stability"))
-POST_R2_CARPLAY_TXN_PREFIXES = tuple(f"prop={p}:".encode() for p in f11.POST_R2_CARPLAY_PROPS)
+POST_R2_PREFIXES = tuple(f"{k}=".encode() for k in (
+    "cp_scale", "cp_dock", "cp_fps", "cp_vehicle", "cp_nav_db", "cp_stability", "aa_stock_lanes", "always_lanes"))
+POST_R2_TXN_PREFIXES = tuple(f"prop={p}:".encode() for p in f11.POST_R2_PROPS)
 
 
 def comparable_rows(data):
     return b"".join(
         row for row in data.splitlines(keepends=True)
         if row not in (b"detail_log=on\n", b"detail_log=off\n")
-        and not row.startswith(POST_R2_CARPLAY_PREFIXES)
+        and not row.startswith(POST_R2_PREFIXES)
     )
 
 
@@ -115,12 +115,12 @@ def files(directory, r2_defaults=False):
     if "settings.txn" in result:
         rows = [
             row for row in result["settings.txn"].splitlines(keepends=True)
-            if not row.startswith(POST_R2_CARPLAY_TXN_PREFIXES)
+            if not row.startswith(POST_R2_TXN_PREFIXES)
         ]
         result["settings.txn"] = b"".join(sorted(rows, key=lambda row: row.startswith(b"prop=persist.danpung.detail.log:")))
     # r2 이후 추가된 속성은 전용 회귀 시험에서 전수 검증한다.
     result.pop("persist.danpung.detail.log",None)
-    for prop in f11.POST_R2_CARPLAY_PROPS:
+    for prop in f11.POST_R2_PROPS:
         result.pop(prop, None)
     if result.get("cpclimtheme1.migrated") == b"v=1\n":
         del result["cpclimtheme1.migrated"]
@@ -203,7 +203,7 @@ class DCoreParity(unittest.TestCase):
 
     def cp_settings(self, f, climate, theme):
         conf = dict(row.split("=", 1) for row in (f.conf / "settings.conf").read_text().splitlines())
-        self.assertEqual(len(conf), 24 if getattr(f,"checked_native",False) else 20)
+        self.assertEqual(len(conf), 25 if getattr(f,"checked_native",False) else 20)
         self.assertEqual((conf["cp_climate"], conf["cp_theme"]), (climate, theme))
         self.assertEqual((f.conf / "cptheme1.migrated").read_bytes(), b"v=1\n")
         for key, flag, desired in (("climate", "cpclimate.on", climate), ("theme", "cptheme.on", theme)):
@@ -249,22 +249,23 @@ class DCoreParity(unittest.TestCase):
         schema = ROOT / "src/d-native/schema/danpung_contract.toml"
         with schema.open("rb") as stream:
             settings = tomllib.load(stream)["settings"]
-        self.assertEqual((len(settings["public"]), len(settings["retired"])), (24, 19))
+        self.assertEqual((len(settings["public"]), len(settings["retired"])), (25, 20))
         cleanup = set(settings["public"].values()) | set(settings["retired"].values()) | {settings["cleanup_alias"]}
-        self.assertEqual(len(cleanup), 44)
+        self.assertEqual(len(cleanup), 46)
         self.assertEqual(settings["retired"]["cp_vehicle"], "persist.danpung.cp.vehicle")
         for route in ("install", "shell", "native"):
             with self.subTest(route=route), fixture() as f:
-                # 보관된 r1/F11 판정은 유지하고 네이티브는 44개, r2 셸 오라클은 38개 값을 스키마에서 읽는다.
+                # 보관된 r1/F11 판정은 유지하고 네이티브는 46개, r2 셸 오라클은 38개 값을 스키마에서 읽는다.
                 f.expected = dict(f.expected)
                 for key, prop in settings["public"].items():
-                    if route != "native" and prop in f11.POST_R2_CARPLAY_PROPS:
+                    if route != "native" and prop in f11.POST_R2_PROPS:
                         continue
                     value = settings["defaults"][key]
                     f.expected[prop] = {"on": "1", "off": "0", "normal": "0"}.get(value, value)
                 if route=="native":
                     f.expected["persist.danpung.detail.log"]=None
                     f.expected["persist.danpung.cp.vehicle"]=None
+                    f.expected["persist.danpung.lanes.always"]=None
                 else:
                     f.expected["persist.danpung.cp.climate"]="1"
                 f.seed_residues()
@@ -369,6 +370,53 @@ class DCoreParity(unittest.TestCase):
             self.assertEqual((f.live / "persist.danpung.cp.appearance").read_text(), "dark")
             self.assertEqual((f.conf / "cpclimtheme1.migrated").read_bytes(), b"v=1\n")
 
+    def test_aa_lanes_persist_in_both_modes_and_idle_setting_is_retired(self):
+        with fixture() as f:
+            def ctl(*args):
+                return self.invoke(f, list(args), True)
+
+            conf = f.conf / "settings.conf"
+            aa_prop = "persist.danpung.aa.lanes"
+            idle_prop = "persist.danpung.lanes.always"
+
+            def check(aa):
+                ui = ctl("ui-state").stdout.splitlines()
+                row = f"aa_stock_lanes={aa}"
+                self.assertIn(row, conf.read_text().splitlines())
+                self.assertIn(row.encode(), ui)
+                self.assertNotIn("always_lanes=", conf.read_text())
+                self.assertFalse(any(x.startswith(b"always_lanes=") for x in ui))
+                self.assertFalse((f.disk / idle_prop).exists())
+                for directory in (f.live, f.disk):
+                    self.assertEqual((directory / aa_prop).read_text(), "1" if aa == "on" else "0")
+
+            self.assertEqual(ctl("defaults").returncode, 0)
+            check("off")
+            self.assertEqual(ctl("set", "aa_version", "1.6").returncode, 0)
+            self.assertEqual(ctl("set", "aa_stock_lanes", "on").returncode, 0)
+            check("on")
+            self.developer(f)
+            with conf.open("a") as stream:
+                stream.write("always_lanes=on\n")
+            for directory in (f.live, f.disk):
+                (directory / idle_prop).write_text("1")
+            retired = ctl("set", "always_lanes", "on")
+            self.assertEqual((retired.returncode, retired.stdout), (0, "은퇴한 설정을 정리했습니다: always_lanes\n".encode()))
+            self.assertEqual((f.live / idle_prop).read_bytes(), b"")
+            check("on")
+            self.assertEqual(ctl("set", "aa_stock_lanes", "off").returncode, 0)
+            check("off")
+            self.assertEqual(ctl("set", "aa_stock_lanes", "on").returncode, 0)
+            self.assertEqual(ctl("dev-off").returncode, 0)
+            check("on")
+            (f.live / aa_prop).unlink()
+            self.assertEqual(ctl("reconcile").returncode, 0)
+            check("on")
+            self.assertNotEqual(ctl("set", "aa_stock_lanes", "1").returncode, 0)
+            check("on")
+            self.assertEqual(ctl("defaults").returncode, 0)
+            check("off")
+
     def test_cp_stability_persists_in_normal_and_developer_modes(self):
         with fixture() as f:
             def ctl(*args):
@@ -465,7 +513,7 @@ class DCoreParity(unittest.TestCase):
                     secondary.write_text(bad)
                     self.assertNotEqual(ctl("light-test", "on").returncode, 0)
                     self.assertNotEqual(ctl("cp-stability", "off").returncode, 0)
-            self.assertEqual(len(seen), 32)
+            self.assertEqual(len(seen), 36)
             self.assertEqual({name for _, name in seen}, set(fmt.MULTI_VEHICLE_SELECTORS))
             primary.write_text("")
             secondary.write_text("")
@@ -482,11 +530,43 @@ class DCoreParity(unittest.TestCase):
             self.assertNotEqual(ctl("light-test", "on").returncode, 0)
             self.assertNotEqual(ctl("cp-stability", "off").returncode, 0)
             primary.write_text("ceev_kr")
-            product.write_text("CEEV.KOR.0000.V040.001.261103")
+            product.write_text("CEEV.KOR.0000.V040.001.261104")
             self.assertNotEqual(ctl("light-test", "on").returncode, 0)
             self.assertNotEqual(ctl("cp-stability", "off").returncode, 0)
             self.assertEqual((f.live / "sys.danpung.lighttest").read_text(), "")
             self.assertEqual((f.live / "persist.danpung.cp.stab").read_text(), "1")
+
+    def test_listen_loop_pause_is_temporary_and_respects_explicit_selection(self):
+        with fixture() as f:
+            key = "sys.danpung.cc.pause"
+            def ctl(*args):
+                return self.invoke(f, list(args), True)
+            (f.live / "ro.build.product").write_text("NEEV.KOR.0000.V040.001.261103")
+            (f.live / "ro.mobis.targetdir").write_text("/system/onebin/neev_kr")
+            self.assertEqual(ctl("defaults").returncode, 0)
+            self.assertEqual(ctl("set", "aa_climate", "on").returncode, 0)
+            self.assertEqual(ctl("set", "aa_dpi", "160").returncode, 0)
+            saved = (f.conf / "settings.conf").read_bytes()
+            for expires in ("123", "304", "0", "-5", "0124", "1234-unsafe", ""):
+                (f.live / key).write_text(expires)
+                self.assertNotIn(b"aa_pause_next=1", ctl("ui-state").stdout.splitlines())
+            (f.live / key).write_text("303")
+            self.assertIn(b"aa_pause_next=1", ctl("ui-state").stdout.splitlines())
+            self.assertFalse((f.disk / key).exists())
+            (f.live / key).write_text("")
+            (f.live / "sys.danpung.aaclimate").write_text("paused")
+            state = ctl("ui-state").stdout.splitlines()
+            for line in (b"aa_climate=on", b"aa_dpi=160", b"aa_climate_state=paused"):
+                self.assertIn(line, state)
+            self.assertEqual((f.conf / "settings.conf").read_bytes(), saved)
+            (f.live / key).write_text("200")
+            self.assertEqual(ctl("set", "aa_climate", "off").returncode, 0)
+            self.assertEqual((f.live / key).read_text(), "")
+            self.assertEqual((f.live / "sys.danpung.aaclimate").read_text(), "")
+            self.assertEqual(ctl("set", "aa_climate", "on").returncode, 0)
+            (f.live / key).write_text("200")
+            self.assertEqual(ctl("defaults").returncode, 0)
+            self.assertEqual((f.live / key).read_text(), "")
 
     def test_light_test_uses_volatile_boot_epoch_and_leaves_preference_intact(self):
         with fixture() as f:
@@ -757,6 +837,92 @@ class DCoreParity(unittest.TestCase):
             result = self.invoke(f, ["start"], True)
             self.assertEqual((result.returncode, result.stdout), (0, "이미 기록 중입니다.\n".encode()))
             self.assertFalse((f.root / "data/nemesis/danpung-log/run/lock").exists())
+
+    def test_wifi_diagnostic_reads_current_dongles_without_log_or_dev(self):
+        with fixture() as f:
+            def read():
+                result = self.invoke(f, ["diag", "wifi"], True)
+                self.assertEqual(result.returncode, 0)
+                rows = result.stdout.decode("utf-8").splitlines()
+                self.assertTrue(rows and all(row.startswith("out=") for row in rows))
+                return "\n".join(row[4:] for row in rows)
+
+            def radio(name, index, parent):
+                dev = f.root / "sys/class/net" / name
+                dev.mkdir(parents=True)
+                parent.mkdir(parents=True)
+                (dev / "device").symlink_to(parent)
+                (dev / "ifindex").write_text(str(index))
+                return dev
+
+            self.assertNotEqual(self.invoke(f, ["diag", "wifi", "extra"], True).returncode, 0)
+            sys = f.root / "sys/devices"
+            builtin = radio("wlan0", 2, sys / "platform/wifi")
+            self.assertEqual(read(), "차량 Wi-Fi 감지 · 외장 USB 동글 없음")
+            (f.live / "sys.danpung.wlan").write_text("1;123400;stock;hit;zero;6")
+            live = read()
+            self.assertIn("순정 관리 AP", live)
+            self.assertIn("AA 예외 적용 · 요청 감지 · CP 예외 적용 · 요청 0건 (IPv6)", live)
+            self.assertNotIn("드라이버를 확인", live)
+            (f.live / "sys.danpung.wlan").unlink()
+            (builtin / "device").unlink()
+            parent = sys / "usb2/2-1"
+            child = parent / "2-1:1.0"
+            child.mkdir(parents=True)
+            (builtin / "device").symlink_to(child)
+            (child / "driver").symlink_to("/drivers/8821cu")
+            (parent / "idVendor").write_text("0bda\n")
+            (parent / "idProduct").write_text("c811\n")
+            (parent / "serial").write_text("NEVER_EXPORT")
+            before = read()
+            self.assertIn("권장 사양 미달 · 2×2 이상 필요", before)
+            self.assertIn("RTL8821CU 계열 · wlan0", before)
+            self.assertIn("USB 0BDA:C811 · 드라이버 8821cu", before)
+            self.assertNotIn("NEVER_EXPORT", before)
+            self.developer(f)
+            self.assertEqual(read(), before)
+            other = radio("wlx001122334455", 3, sys / "usb2/2-2/2-2:1.0")
+            both = read()
+            self.assertIn(before + "\n\n사양 확인 필요", both)
+            self.assertNotIn("001122334455", both)
+            (builtin / "device").unlink()
+            self.assertNotIn("RTL8821CU", read())
+            (other / "device").unlink()
+            self.assertIn("감지되지 않았습니다", read())
+
+    def test_missing_wlan_notice_needs_fresh_status_and_kernel_absence(self):
+        with fixture() as f:
+            def notice():
+                ui = self.invoke(f, ["ui-state"], True)
+                self.assertEqual(ui.returncode, 0)
+                return b"wifi_notice=missing" in ui.stdout.splitlines()
+
+            state = f.live / "sys.danpung.wlan"
+            state.write_text("1;123400;missing;off;off;0")
+            self.assertFalse(notice())  # An unreadable sysfs tree is inconclusive.
+            net = f.root / "sys/class/net"
+            (net / "lo").mkdir(parents=True)
+            self.assertTrue(notice())
+            usb = f.root / "sys/bus/usb/devices/2-1"
+            usb.mkdir(parents=True)
+            (usb / "idVendor").write_text("0bda")
+            (usb / "idProduct").write_text("b832")
+            (usb / "serial").write_text("NEVER_EXPORT")
+            reply = self.invoke(f, ["diag", "wifi"], True)
+            self.assertEqual(reply.returncode, 0)
+            text = reply.stdout.decode("utf-8")
+            self.assertIn("USB 0BDA:B832 · RTL8852BU 계열 후보 · WLAN 미생성", text)
+            self.assertIn("https://github.com/JMK-labs/jmk-gen5w", text)
+            self.assertNotIn("사양 미달", text)
+            self.assertNotIn("NEVER_EXPORT", text)
+            (net / "dl3ap0").mkdir()
+            self.assertFalse(notice())
+            self.assertNotIn(b"JMK", self.invoke(f, ["diag", "wifi"], True).stdout)
+            (net / "dl3ap0").rmdir()
+            for value in ("1;111450;missing;off;off;0", "1;123400;sta;off;off;0",
+                          "1;123400;missing;off;off;4", "1;123400;missing;INVALID;off;0"):
+                state.write_text(value)
+                self.assertFalse(notice(), value)
 
     def test_populated_connection_and_lane_diagnostics(self):
         def recording(f):

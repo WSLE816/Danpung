@@ -80,7 +80,7 @@ fn plan(app: &str, generation: &str) -> Result<Vec<u8>> {
 // does not run dexopt, write an app file, or accept arbitrary edit programs.
 pub fn verify(app: &str, generation: &str, stock: &str, fw: &str) -> Result<()> {
     let rules = plan(app, generation)?;
-    let dex = transform(&rules, Path::new(stock), Path::new(fw))?;
+    let dex = transform(&rules, Path::new(stock), Path::new(fw))?.dex;
     // The host compares the full byte stream and retains this ARM output for
     // regression tests. No path supplied by a caller is opened for writing.
     std::io::Write::write_all(&mut std::io::stdout().lock(), &dex).map_err(|e| e.to_string())
@@ -107,14 +107,88 @@ fn read_regular(path: &Path, max: usize, _follow: bool) -> std::io::Result<Vec<u
 }
 
 #[cfg(unix)]
+// LivePatch starts a separate process for each exec operation. Keep the exact
+// input alive through the shared dexopt publisher, without rereading stock.
+static INSTALL: std::sync::OnceLock<crate::Ported> = std::sync::OnceLock::new();
+
+/// KitKat retains the original SHA-1, DEX header layout and class table.
+/// It updates the Adler checksum, rewrites bytecode and marks class access flags.
+/// A deferred class is not necessarily invalid (some need app shared libraries).
+#[cfg(unix)]
+fn check_output(source: &crate::Ported, output: &binary::Odex<'_>) -> Result<(usize, usize)> {
+    let dex = &source.dex;
+    if dex.len() != output.dex.len()
+        || binary::part(dex, 12, 100)? != binary::part(output.dex, 12, 100)?
+    {
+        return Err("dexopt input signature or layout mismatch".into());
+    }
+    if source.boot.len() != 16
+        || source
+            .boot
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.as_slice()))
+            .ne(output.deps.iter().copied())
+    {
+        return Err("dexopt boot dependency mismatch".into());
+    }
+    let count = binary::uint(dex, 96)?;
+    let offset = binary::uint(dex, 100)?;
+    if !(1..=65536).contains(&count) || offset < 112 || !offset.is_multiple_of(4) {
+        return Err("dexopt class range".into());
+    }
+    let before = binary::part(dex, offset, count * 32)?;
+    let after = binary::part(output.dex, offset, count * 32)?;
+    let mut verified = 0;
+    for (a, b) in before.chunks_exact(32).zip(after.chunks_exact(32)) {
+        let flags = binary::int(b, 4)?;
+        if a[..4] != b[..4] || a[8..] != b[8..] || (flags ^ binary::int(a, 4)?) & !0x30000 != 0 {
+            return Err("dexopt class definition changed".into());
+        }
+        verified += usize::from(flags & 0x10000 != 0);
+    }
+    if verified == 0 {
+        return Err("dexopt did not preverify any class".into());
+    }
+    Ok((count, verified))
+}
+
+#[cfg(unix)]
+fn check_readback(mut file: &std::fs::File, expected: &[u8]) -> std::io::Result<()> {
+    use std::io::{Read, Seek};
+    file.rewind()?;
+    let mut buf = [0; 16384];
+    for block in expected.chunks(buf.len()) {
+        let bytes = &mut buf[..block.len()];
+        file.read_exact(bytes)?;
+        if bytes != block {
+            return Err(std::io::Error::other("read-back mismatch"));
+        }
+    }
+    if file.read(&mut buf[..1])? != 0 {
+        return Err(std::io::Error::other("read-back length changed"));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn publish(path: &Path, data: &[u8]) -> Result<()> {
-    use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
+    use std::{
+        fs,
+        io::Write,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    };
     // No partial output if dexopt, ODEX validation or read-back fails.
-    binary::odex(data)?;
+    let source = INSTALL.get().ok_or("no dexopt input")?;
+    let (count, verified) = check_output(source, &binary::odex(data)?)?;
+    eprintln!(
+        "dex-porter classes={count} verified={verified} deferred={}",
+        count - verified
+    );
     let dir = path.parent().ok_or("no output parent")?;
     let tmp = dir.join(format!(".lp-dex-porter.{}", std::process::id()));
     let mut file = fs::OpenOptions::new()
         .create_new(true)
+        .read(true)
         .write(true)
         .mode(0o600)
         .open(&tmp)
@@ -122,9 +196,11 @@ fn publish(path: &Path, data: &[u8]) -> Result<()> {
     let result = (|| -> std::io::Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
-        drop(file);
-        if read_regular(&tmp, delta::MAX_OUT, false)? != data {
-            return Err(std::io::Error::other("read-back mismatch"));
+        check_readback(&file, data)?;
+        let actual = file.metadata()?;
+        let entry = fs::symlink_metadata(&tmp)?;
+        if actual.nlink() != 1 || entry.dev() != actual.dev() || entry.ino() != actual.ino() {
+            return Err(std::io::Error::other("output entry changed"));
         }
         fs::rename(&tmp, path)
     })();
@@ -168,12 +244,17 @@ pub fn install(app: &str, input: &str, output: &str) -> Result<()> {
             .trim(),
     )?;
     let rules = plan(app, gen)?;
-    let dex = transform(&rules, Path::new(input), Path::new("/system/framework"))?;
+    let ported = transform(&rules, Path::new(input), Path::new("/system/framework"))?;
+    drop(rules);
+    INSTALL
+        .set(ported)
+        .map_err(|_| "multiple dexopt invocations")?;
+    let dex = &INSTALL.get().ok_or("no dexopt input")?.dex;
     let port_ms = started.elapsed().as_millis();
-    let dexopt_ms = odex::install(&dex, Path::new(output))?;
+    let dexopt_ms = odex::install(dex, Path::new(output))?;
     eprintln!(
         "dex-porter app={app} gen={gen} dex={} port_ms={port_ms} dexopt_ms={dexopt_ms}",
-        binary::sha(&dex)
+        binary::sha(dex)
     );
     Ok(())
 }
@@ -181,6 +262,67 @@ pub fn install(app: &str, input: &str, output: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn dexopt_must_preserve_input_identity_and_class_layout() {
+        let mut dex = vec![0; 112 + 2 * 32];
+        dex[96] = 2;
+        dex[100] = 112;
+        let boot: Vec<_> = (0..16)
+            .map(|i| (format!("boot{i}.odex"), vec![i; 20]))
+            .collect();
+        let ported = crate::Ported { dex, boot };
+        let mut optimized = ported.dex.clone();
+        optimized[118] = 3;
+        let deps: Vec<_> = ported
+            .boot
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.as_slice()))
+            .collect();
+        let check = |bytes: &[u8]| {
+            check_output(
+                &ported,
+                &binary::Odex {
+                    dex: bytes,
+                    deps: deps.clone(),
+                },
+            )
+        };
+        assert_eq!(check(&optimized).unwrap(), (2, 1));
+        for i in [12, 32, 96, 112, 120, 144] {
+            let mut wrong = optimized.clone();
+            wrong[i] ^= 1;
+            assert!(check(&wrong).is_err());
+        }
+        assert!(check(&ported.dex).is_err());
+        let mut invalid = binary::Odex {
+            dex: &optimized,
+            deps,
+        };
+        invalid.deps.swap(0, 1);
+        assert!(check_output(&ported, &invalid).is_err());
+        invalid.deps.swap(0, 1);
+        invalid.deps[0].1 = &[0xff; 20];
+        assert!(check_output(&ported, &invalid).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readback_checks_tail_and_exact_length() {
+        let path = std::env::temp_dir().join(format!("dp-readback-{}", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut data = vec![42u8; 32769];
+        std::io::Write::write_all(&mut file, &data).unwrap();
+        check_readback(&file, &data).unwrap();
+        assert!(check_readback(&file, &data[..32768]).is_err());
+        data[32768] = 0;
+        assert!(check_readback(&file, &data).is_err());
+        data[32768] = 42;
+        data.push(0);
+        assert!(check_readback(&file, &data).is_err());
+    }
+
     #[test]
     fn index_cannot_be_replaced_along_with_its_manifest() {
         let rows = "digest  plan\n".repeat(14);

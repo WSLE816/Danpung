@@ -697,6 +697,86 @@ fn canonical_i64(v: &str) -> Option<i64> {
     let n = v.parse::<i64>().ok()?;
     (n.to_string() == v && (-999_999_999_999..=999_999_999_999).contains(&n)).then_some(n)
 }
+
+// elapsedRealtime and /proc/uptime both include suspend. Procfs truncates to 10 ms.
+fn map_uptime_ms(raw: &str) -> Option<i64> {
+    let (sec, cs) = raw.split_once('.')?;
+    if !number(sec, 0, i64::MAX) || cs.len() != 2 || !cs.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    sec.parse::<i64>().ok()?.checked_mul(1000)?.checked_add(cs.parse::<i64>().ok()? * 10)
+}
+
+fn map_cycle() -> Option<u32> {
+    let cycle = crate::prop::get("sys.danpung.accgen").ok()?;
+    if !matches!(crate::prop::get("sys.danpung.accstop").ok()?.as_str(), "" | "0") {
+        return None;
+    }
+    if cycle.is_empty() { Some(0) } else { canonical_u32(&cycle, i32::MAX as u32) }
+}
+
+// A navigation receiver observation and the two initial projections have
+// different lifetimes. Show each one's own mode, sequence and age.
+fn map_slot(raw: &str, receiver: bool, cycle: u32, now: i64) -> Option<String> {
+    if raw.is_empty() {
+        return Some("unobserved".into());
+    }
+    if raw.len() > 91 {
+        return None;
+    }
+    let mut fields = raw.strip_prefix("v1;")?.split(';');
+    let generation = canonical_u32(fields.next()?, i32::MAX as u32)?;
+    let reg = if receiver { canonical_u32(fields.next()?, 1)? } else { 0 };
+    let seq = canonical_u32(fields.next()?, i32::MAX as u32)?;
+    let mode = canonical_i32(fields.next()?)?;
+    let time = fields.next()?;
+    if !(-1..=1).contains(&mode) || !number(time, 0, now.saturating_add(9)) {
+        return None;
+    }
+    let ms = time.parse::<i64>().ok()?;
+    let age = (now - ms).max(0);
+    let line = if receiver {
+        let dim = canonical_i32(fields.next()?)?;
+        let illum = canonical_i32(fields.next()?)?;
+        let ui = canonical_u32(fields.next()?, 32)?;
+        if !(-1..=3).contains(&dim) || !(-1..=1).contains(&illum) || !matches!(ui, 0 | 16 | 32) {
+            return None;
+        }
+        let age = match (reg, seq, mode, ms) {
+            (_, 0, -1, 0) => -1,
+            (1, 1.., 0 | 1, 1..) => age,
+            _ => return None,
+        };
+        format!("reg={reg} gen={generation} seq={seq} mode={mode} age_ms={age} dim={dim} illum={illum} ui={ui}")
+    } else {
+        let rc = canonical_u32(fields.next()?, 9)?;
+        if rc == 0 && (seq == 0 || mode == -1) {
+            return None;
+        }
+        format!("gen={generation} seq={seq} mode={mode} age_ms={age} rc={rc}")
+    };
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(if generation == cycle { line } else { "stale".into() })
+}
+
+fn map_summary(out: &mut String) {
+    let cycle = map_cycle();
+    let slots = ["maptheme", "mtaa", "mtcp"].map(|id| crate::prop::get(&format!("sys.danpung.{id}")));
+    let now = map_uptime_ms(&up_raw());
+    // An ACC transition during the three property reads invalidates the entire snapshot.
+    let stable = cycle.filter(|_| cycle == map_cycle()).zip(now);
+    for (key, raw) in ["maptheme", "maptheme_aa", "maptheme_cp"].into_iter().zip(slots) {
+        let value = match (stable, raw) {
+            (Some((generation, now)), Ok(raw)) => map_slot(&raw, key == "maptheme", generation, now)
+                .unwrap_or_else(|| "invalid".into()),
+            _ => "unavailable".into(),
+        };
+        let _ = writeln!(out, "{key}={value}");
+    }
+}
+
 fn semi_tuple(raw: &str, versions: &[&str], min_fields: usize, max_fields: usize, max_len: usize) -> bool {
     if raw.is_empty() || raw.len() > max_len {
         return false;
@@ -782,6 +862,7 @@ fn sys_prop_valid(id: &str, val: &str) -> bool {
         | "sys.danpung.d.carplay"
         | "sys.danpung.cc.guard" => matches!(val, "0" | "1"),
         "sys.danpung.cpappear.set" => matches!(val, "0" | "1" | "2"),
+        "sys.danpung.aaclimate" if val == "paused" => true,
         "sys.danpung.aaclimate" | "sys.danpung.ppswitch" => {
             semi_tuple(val, &["v1", "v2"], 1, 24, 91)
         }
@@ -1006,16 +1087,8 @@ fn net_summary(text: &str) -> String {
             continue;
         };
         let eth = *iface == "eth0";
-        if !eth
-            && !["wlan", "rtwlan", "ap", "uap", "softap", "ra", "ath", "p2p"]
-                .iter()
-                .any(|s| {
-                    iface.strip_prefix(s).is_some_and(|t| {
-                        !t.is_empty()
-                            && t.len() <= if s.ends_with("wlan") { 2 } else { 1 }
-                            && t.bytes().all(|b| b.is_ascii_digit())
-                    })
-                })
+        if !eth && !crate::usbwifi::wireless(iface)
+            && !iface.strip_prefix("p2p").is_some_and(|t| t.len() == 1 && t.as_bytes()[0].is_ascii_digit())
         {
             continue;
         }
@@ -1178,16 +1251,7 @@ fn wifi_health(out: &mut String) {
         let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name == "wlan0"
-            || !["wlan", "rtwlan", "ap", "uap", "softap", "ra", "ath"]
-                .iter()
-                .any(|prefix| {
-                    name.strip_prefix(prefix).is_some_and(|s| {
-                        !s.is_empty()
-                            && s.len() <= if prefix.ends_with("wlan") { 2 } else { 1 }
-                            && s.bytes().all(|b| b.is_ascii_digit())
-                    })
-                })
+        if name == "wlan0" || !crate::usbwifi::wireless(name)
             || !is_usb(&dev(name))
         {
             continue;
@@ -1359,6 +1423,7 @@ fn installation_and_power(out: &mut String) {
         _ => "unknown",
     };
     let test = dev && stop != 1 && number(&prop("sys.danpung.lighttest"), 1, i64::MAX);
+    let _ = writeln!(out, "aa_pause_next={}", super::super::settings::aa_pause_next() as u8);
     if let Some(enabled) = super::super::actions::cp_stability_state() {
         let _ = writeln!(out, "cp_stability_next={}", enabled as u8);
     }
@@ -1376,6 +1441,7 @@ pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
         model()
     );
     installation_and_power(&mut out);
+    map_summary(&mut out);
     crate::climate::primary::summary(&mut out);
     crate::hub::summary(&mut out);
     for &id in PROPS {
@@ -1524,6 +1590,33 @@ pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn maptheme_summary_guards_generation_time_and_field_shape() {
+        assert_eq!(map_uptime_ms("4321.98"), Some(4_321_980));
+        assert_eq!(map_uptime_ms("9223372036854775.99"), None);
+        assert_eq!(map_uptime_ms("0.1x"), None);
+        let observe = |s| map_slot(s, true, 7, 5000);
+        assert_eq!(observe("").as_deref(), Some("unobserved"));
+        assert_eq!(observe("v1;6;1;2;0;4000;0;1;16").as_deref(), Some("stale"));
+        assert_eq!(observe("v1;7;1;2;0;4000;0;1;16").as_deref(),
+            Some("reg=1 gen=7 seq=2 mode=0 age_ms=1000 dim=0 illum=1 ui=16"));
+        assert!(observe("v1;7;0;0;-1;0;-1;-1;0").unwrap().contains("age_ms=-1"));
+        assert!(observe("v1;7;1;2;1;5009;0;0;32").unwrap().contains("age_ms=0"));
+        for bad in ["v1;7;1;1;1;5010;0;0;32", "v1;7;1;0;1;0;0;0;32",
+                    "v1;7;0;1;1;123;0;0;32", "v1;7;1;0;-1;42;0;0;32",
+                    "v1;7;1;2;0;100;0;1;16\nprivate", "v1;7;1;2;0;100;0;1;16;0",
+                    "v1;7;1;2;0;100;0;1;12", "v1;7;1;2;0;100;0;1", "v1;07;1;2;0;100;0;1;16"] {
+            assert_eq!(observe(bad), None, "{bad}");
+        }
+        let initial = |s| map_slot(s, false, 7, 5000);
+        assert_eq!(initial("v1;7;2;1;2500;0").as_deref(), Some("gen=7 seq=2 mode=1 age_ms=2500 rc=0"));
+        assert_eq!(initial("v1;6;2;1;2500;0").as_deref(), Some("stale"));
+        assert!(initial("v1;7;0;0;2500;2").is_some());
+        for bad in ["v1;7;0;1;2500;0", "v1;7;2;1;2500;10", "v1;7;2;1;2500;0;1", "v1;7;2;1;2500;0\ncanary"] {
+            assert_eq!(initial(bad), None, "{bad}");
+        }
+    }
+
     #[test]
     fn sysinfo_reexports_only_complete_numeric_collect_tail_records() {
         let rows = b"TAIL report_tail_ms=77 reclaim_unlink_ms=88 internal_sync_ms=99\n\

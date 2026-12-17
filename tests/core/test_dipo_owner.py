@@ -240,9 +240,14 @@ public class Intent {
     public Intent addFlags(int f) { flags |= f; return this; }
     public Intent setClassName(String p, String c) { pkg = p; return this; }
     public Intent putExtra(String k, int v) { extras.put(k, Integer.valueOf(v)); return this; }
+    public Intent putExtra(String k, boolean v) { extras.put(k, Boolean.valueOf(v)); return this; }
     public Intent putExtra(String k, String v) { extras.put(k, v); return this; }
     public Intent putExtra(String k, Object v) { extras.put(k, v); return this; }
     public Object getParcelableExtra(String k) { return extras.get(k); }
+    public boolean getBooleanExtra(String k, boolean def) {
+        Object v = extras.get(k);
+        return v instanceof Boolean ? ((Boolean) v).booleanValue() : def;
+    }
     public int getIntExtra(String k, int def) {
         Object v = extras.get(k);
         return v instanceof Integer ? ((Integer) v).intValue() : def;

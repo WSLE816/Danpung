@@ -2,7 +2,7 @@
 
 [켜기](#켜기) · [끄기와 복구](#끄기와-복구) · [설치 안내와 적용 화면](INSTALL_AND_SAFEMODE_KO.md#aa-hero-adb) · [관리 앱 사용법](USER_GUIDE_KO.md)
 
-**대상은 차량에 연결할 Android 스마트폰입니다.** PC에서 실행합니다. Android Auto 화면 양쪽에 공조 레일(Hero)을 표시하려는 경우에만 사용하는 선택 설정입니다. 일반 무선 연결과 CarPlay에는 필요하지 않습니다. 휴대전화·Google Play 서비스 버전에 따라 적용되지 않거나 동기화 후 풀릴 수 있습니다.
+**대상은 차량에 연결할 Android 스마트폰입니다.** PC에서 실행합니다. Android Auto 화면 양쪽에 공조 레일(Hero)을 표시하려는 경우에만 사용하는 선택 설정입니다. 일반 무선 연결과 CarPlay, [AA 순정 차선 안내](USER_GUIDE_KO.md#계기판-차선)에는 필요하지 않습니다. 휴대전화·Google Play 서비스 버전에 따라 적용되지 않거나 동기화 후 풀릴 수 있습니다.
 
 ## 준비
 
@@ -41,4 +41,6 @@ adb shell am force-stop com.google.android.projection.gearhead
 
 ## 공조 레일이 보이지 않을 때
 
-[설치 조건](../README.md#지원-차량)과 [앱의 Android Auto 설정](USER_GUIDE_KO.md#android-auto)을 다시 확인하세요. 연결 자체가 안 되는 경우와 연결 후 공조 레일만 보이지 않는 경우를 구분해 [문제 제보 안내](ISSUE_REPORT_KO.md)를 따라 주세요. 휴대전화 기종, Android·Android Auto 버전, 차량의 펌웨어, 단풍 버전과 설치 파일명(예시 `Danpung_0.9.9-r5_Native_Install.zip`), Android Auto 공조 설정을 적으면 도움이 됩니다. `adb devices`에 나온 기기 식별자와 원본 로그는 보내지 마세요.
+먼저 **단풍 → Android Auto → 공조 · 스마트 시트**에서 공조 채널 상태를 확인하세요. **공조 일시 중지**가 표시되면 해당 연결에서만 공조를 쉬고 다음 연결에서 복원됩니다. 정차한 상태에서 한 번 더 연결해 보세요. 스마트폰 ADB 명령을 반복할 필요는 없습니다.
+
+[설치 조건](../README.md#지원-차량)과 [앱의 Android Auto 설정](USER_GUIDE_KO.md#android-auto)을 다시 확인하세요. 연결 자체가 안 되는 경우와 연결 후 공조 레일만 보이지 않는 경우를 구분해 [문제 제보 안내](ISSUE_REPORT_KO.md)를 따라 주세요. 휴대전화 기종, Android·Android Auto 버전, 차량의 펌웨어, 단풍 버전과 설치 파일명(예시 `Danpung_1.0.0-r4_Native_Install.zip`), Android Auto 공조 설정을 적으면 도움이 됩니다. [문제가 발생한 구간의 로그](ISSUE_REPORT_KO.md#logs)를 함께 보내 주세요. `adb devices`에 나온 기기 식별자 등은 가려 주세요.

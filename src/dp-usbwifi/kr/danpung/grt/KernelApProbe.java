@@ -18,7 +18,6 @@ public final class KernelApProbe {
             this.frequency = frequency; this.ssid = ssid; this.bssid = bssid;
         }
     }
-    private static final String DEFAULT_HELPER = "/data/nemesis/apps/danpung/bin/DCore";
     private static Task active;
     private KernelApProbe() { }
     private static Evidence failure(int status) { return new Evidence(status, 0, 0, 0, null, null); }
@@ -57,7 +56,7 @@ public final class KernelApProbe {
         String prop = System.getProperty("danpung.grt.native.helper");
         if (prop != null) return prop;
         String env = System.getenv("DANPUNG_GRT_NATIVE_HELPER");
-        return env != null ? env : DEFAULT_HELPER;
+        return env != null ? env : NemesisApps.HELPER;
     }
 
     /** One outstanding worker maximum, including a native process that fails to terminate. */
@@ -66,7 +65,8 @@ public final class KernelApProbe {
         try {
             String path = helperPath();
             if (path == null || path.isEmpty()) return failure(UNSUPPORTED);
-            File helper = new File(path);
+            File helper = NemesisApps.HELPER.equals(path) ? NemesisApps.helper() : new File(path);
+            if (helper == null) return failure(UNSUPPORTED);
             File parent = helper.getParentFile();
             if (!helper.isAbsolute() || !helper.isFile() || !helper.canExecute()
                     || !helper.getAbsolutePath().equals(helper.getCanonicalPath())

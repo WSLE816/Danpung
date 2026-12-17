@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -92,6 +93,18 @@ class BuiltSmaliContractsTest(unittest.TestCase):
             restored = publish(repo, "Test.java")
             self.assertEqual((restored / stage / "dex/classes.dex").read_bytes(), b"second")
             self.assertEqual(publish(repo, "Test.java"), restored)
+
+    def test_java_workers_release_stub_jar_after_compile_error(self):
+        # A failed owner build must release the same JAR before the temporary
+        # directory is removed. On Windows the open handle also blocks rename.
+        (ROOT / "build").mkdir(exist_ok=True)
+        with patch.object(sys, "path", [str(ROOT / "toolchain/chain"), *sys.path]), \
+                patch("dex_stages.run_java_lanes"), \
+                patch("dex_stages.run_java_owner", side_effect=ValueError("owner compile interrupted")), \
+                patch("common.ToolEnv") as env, tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
+            with self.assertRaisesRegex(ValueError, "owner compile interrupted"):
+                compile_smali(Path(tmp), None)
+            env.return_value.close.assert_called_once_with()
 
     def test_fresh_compile_reproduces_every_class(self):
         # 첫 번째는 실제 소비자가 읽는 산출물, 두 번째는 빈 디렉터리에서 독립 컴파일한다.

@@ -72,7 +72,7 @@ pub const BASIC_TAG_SPEC: &[(&str, u8)] = &[
     ("DanpungPattern", 4),
     ("MicomAudioManager", 3),
     ("CarPlay_", 4),
-    ("GalReceiver", 5),
+    ("GalReceiver", 4), // Wireless TCP listen and accept are INFO. Other native lines remain filtered.
     ("iAP2", 3),
     ("BTCMService", 4),
     ("TccCarPlay", 4),

@@ -5508,7 +5508,7 @@ move-exception p0
 invoke-virtual {v1}, Ljava/io/FileOutputStream;->close()V
 throw p0
 .end method
-N Lkr/danpung/usbexisting/ApLease; kr/danpung/usbexisting/ApLease.smali 836
+N Lkr/danpung/usbexisting/ApLease; kr/danpung/usbexisting/ApLease.smali 845
 .class public final Lkr/danpung/usbexisting/ApLease;
 .super Ljava/lang/Object;
 # static fields
@@ -6016,7 +6016,7 @@ invoke-direct {p0, p1}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
 throw p0
 .end method
 .method private valid()Z
-    .registers 8
+    .registers 9
 const/4 v0, 0x0
 :try_start_1
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->iface:Ljava/lang/String;
@@ -6026,216 +6026,225 @@ return v0
 const-string v2, "ap"
 invoke-virtual {v1, v2}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
 move-result v1
-const/4 v2, 0x2
-if-nez v1, :cond_56
+const/4 v2, 0x5
+const/4 v3, 0x2
+if-nez v1, :cond_63
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->iface:Ljava/lang/String;
-const-string v3, "ra"
-invoke-virtual {v1, v3}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+const-string v4, "ra"
+invoke-virtual {v1, v4}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
 move-result v1
-if-eqz v1, :cond_1a
-goto :goto_56
-:cond_1a
+if-eqz v1, :cond_1b
+goto :goto_63
+:cond_1b
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->iface:Ljava/lang/String;
-const-string v3, "uap"
-invoke-virtual {v1, v3}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+const-string v4, "uap"
+invoke-virtual {v1, v4}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
 move-result v1
-if-nez v1, :cond_54
+if-nez v1, :cond_61
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->iface:Ljava/lang/String;
-const-string v3, "ath"
-invoke-virtual {v1, v3}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+const-string v4, "ath"
+invoke-virtual {v1, v4}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
 move-result v1
-if-eqz v1, :cond_2f
-goto :goto_54
-:cond_2f
+if-eqz v1, :cond_30
+goto :goto_61
+:cond_30
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->iface:Ljava/lang/String;
-const-string v3, "wlan"
-invoke-virtual {v1, v3}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+const-string v4, "wlan"
+invoke-virtual {v1, v4}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
 move-result v1
-if-eqz v1, :cond_3b
+if-eqz v1, :cond_3c
 const/4 v1, 0x4
-goto :goto_57
-:cond_3b
+goto :goto_64
+:cond_3c
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->iface:Ljava/lang/String;
-const-string v3, "rtwlan"
-invoke-virtual {v1, v3}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+const-string v4, "dl3ap0"
+invoke-virtual {v1, v4}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
 move-result v1
-if-nez v1, :cond_52
+if-eqz v1, :cond_48
+const/4 v1, 0x5
+goto :goto_64
+:cond_48
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->iface:Ljava/lang/String;
-const-string v3, "softap"
-invoke-virtual {v1, v3}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+const-string v4, "rtwlan"
+invoke-virtual {v1, v4}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
 move-result v1
-if-eqz v1, :cond_50
-goto :goto_52
-:cond_50
+if-nez v1, :cond_5f
+iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->iface:Ljava/lang/String;
+const-string v4, "softap"
+invoke-virtual {v1, v4}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+move-result v1
+if-eqz v1, :cond_5d
+goto :goto_5f
+:cond_5d
 const/4 v1, 0x0
-goto :goto_57
-:cond_52
-:goto_52
+goto :goto_64
+:cond_5f
+:goto_5f
 const/4 v1, 0x6
-goto :goto_57
-:cond_54
-:goto_54
+goto :goto_64
+:cond_61
+:goto_61
 const/4 v1, 0x3
-goto :goto_57
-:cond_56
-:goto_56
+goto :goto_64
+:cond_63
+:goto_63
 const/4 v1, 0x2
-:goto_57
-if-eqz v1, :cond_14c
-iget-object v3, p0, Lkr/danpung/usbexisting/ApLease;->iface:Ljava/lang/String;
-invoke-virtual {v3}, Ljava/lang/String;->length()I
-move-result v3
-add-int/lit8 v4, v1, 0x3
-if-gt v3, v4, :cond_14c
-iget-object v3, p0, Lkr/danpung/usbexisting/ApLease;->iface:Ljava/lang/String;
-invoke-virtual {v3}, Ljava/lang/String;->length()I
+:goto_64
+if-eqz v1, :cond_159
+iget-object v4, p0, Lkr/danpung/usbexisting/ApLease;->iface:Ljava/lang/String;
+invoke-virtual {v4}, Ljava/lang/String;->length()I
 move-result v4
-invoke-static {v3, v1, v4}, Lkr/danpung/usbexisting/ApLease;->decimal(Ljava/lang/String;II)J
-move-result-wide v3
-const-wide/16 v5, 0x0
-cmp-long v1, v3, v5
-if-gez v1, :cond_75
-goto/16 :goto_14c
-:cond_75
+add-int/lit8 v5, v1, 0x3
+if-gt v4, v5, :cond_159
+iget-object v4, p0, Lkr/danpung/usbexisting/ApLease;->iface:Ljava/lang/String;
+invoke-virtual {v4}, Ljava/lang/String;->length()I
+move-result v5
+invoke-static {v4, v1, v5}, Lkr/danpung/usbexisting/ApLease;->decimal(Ljava/lang/String;II)J
+move-result-wide v4
+const-wide/16 v6, 0x0
+cmp-long v1, v4, v6
+if-gez v1, :cond_82
+goto/16 :goto_159
+:cond_82
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->ssid:Ljava/lang/String;
-if-eqz v1, :cond_14c
+if-eqz v1, :cond_159
 invoke-virtual {v1}, Ljava/lang/String;->length()I
 move-result v1
-if-eqz v1, :cond_14c
+if-eqz v1, :cond_159
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->ssid:Ljava/lang/String;
-const-string v3, "UTF-8"
-invoke-virtual {v1, v3}, Ljava/lang/String;->getBytes(Ljava/lang/String;)[B
+const-string v4, "UTF-8"
+invoke-virtual {v1, v4}, Ljava/lang/String;->getBytes(Ljava/lang/String;)[B
 move-result-object v1
 array-length v1, v1
-const/16 v3, 0x20
-if-gt v1, v3, :cond_14c
+const/16 v4, 0x20
+if-gt v1, v4, :cond_159
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->ssid:Ljava/lang/String;
 invoke-static {v1}, Lkr/danpung/usbexisting/ApLease;->control(Ljava/lang/String;)Z
 move-result v1
-if-eqz v1, :cond_96
-goto/16 :goto_14c
-:cond_96
+if-eqz v1, :cond_a3
+goto/16 :goto_159
+:cond_a3
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->psk:Ljava/lang/String;
-if-eqz v1, :cond_14c
+if-eqz v1, :cond_159
 invoke-virtual {v1}, Ljava/lang/String;->length()I
 move-result v1
-const/16 v4, 0x8
-if-lt v1, v4, :cond_14c
+const/16 v5, 0x8
+if-lt v1, v5, :cond_159
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->psk:Ljava/lang/String;
 invoke-virtual {v1}, Ljava/lang/String;->length()I
 move-result v1
-const/16 v4, 0x3f
-if-le v1, v4, :cond_ae
-goto/16 :goto_14c
-:cond_ae
+const/16 v5, 0x3f
+if-le v1, v5, :cond_bb
+goto/16 :goto_159
+:cond_bb
 const/4 v1, 0x0
-:goto_af
-iget-object v4, p0, Lkr/danpung/usbexisting/ApLease;->psk:Ljava/lang/String;
-invoke-virtual {v4}, Ljava/lang/String;->length()I
-move-result v4
-if-ge v1, v4, :cond_ce
-iget-object v4, p0, Lkr/danpung/usbexisting/ApLease;->psk:Ljava/lang/String;
-invoke-virtual {v4, v1}, Ljava/lang/String;->charAt(I)C
-move-result v4
-if-lt v4, v3, :cond_cd
-iget-object v4, p0, Lkr/danpung/usbexisting/ApLease;->psk:Ljava/lang/String;
-invoke-virtual {v4, v1}, Ljava/lang/String;->charAt(I)C
-move-result v4
-const/16 v5, 0x7e
-if-le v4, v5, :cond_ca
-goto :goto_cd
-:cond_ca
+:goto_bc
+iget-object v5, p0, Lkr/danpung/usbexisting/ApLease;->psk:Ljava/lang/String;
+invoke-virtual {v5}, Ljava/lang/String;->length()I
+move-result v5
+if-ge v1, v5, :cond_db
+iget-object v5, p0, Lkr/danpung/usbexisting/ApLease;->psk:Ljava/lang/String;
+invoke-virtual {v5, v1}, Ljava/lang/String;->charAt(I)C
+move-result v5
+if-lt v5, v4, :cond_da
+iget-object v5, p0, Lkr/danpung/usbexisting/ApLease;->psk:Ljava/lang/String;
+invoke-virtual {v5, v1}, Ljava/lang/String;->charAt(I)C
+move-result v5
+const/16 v6, 0x7e
+if-le v5, v6, :cond_d7
+goto :goto_da
+:cond_d7
 add-int/lit8 v1, v1, 0x1
-goto :goto_af
-:cond_cd
-:goto_cd
+goto :goto_bc
+:cond_da
+:goto_da
 return v0
-:cond_ce
+:cond_db
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->bssid:Ljava/lang/String;
-if-eqz v1, :cond_14c
+if-eqz v1, :cond_159
 invoke-virtual {v1}, Ljava/lang/String;->length()I
 move-result v1
-const/16 v3, 0x11
-if-ne v1, v3, :cond_14c
+const/16 v4, 0x11
+if-ne v1, v4, :cond_159
 const-string v1, "00:00:00:00:00:00"
-iget-object v4, p0, Lkr/danpung/usbexisting/ApLease;->bssid:Ljava/lang/String;
-invoke-virtual {v1, v4}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+iget-object v5, p0, Lkr/danpung/usbexisting/ApLease;->bssid:Ljava/lang/String;
+invoke-virtual {v1, v5}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
 move-result v1
-if-nez v1, :cond_14c
+if-nez v1, :cond_159
 const-string v1, "02468aAcCeE"
-iget-object v4, p0, Lkr/danpung/usbexisting/ApLease;->bssid:Ljava/lang/String;
-const/4 v5, 0x1
-invoke-virtual {v4, v5}, Ljava/lang/String;->charAt(I)C
-move-result v4
-invoke-virtual {v1, v4}, Ljava/lang/String;->indexOf(I)I
+iget-object v5, p0, Lkr/danpung/usbexisting/ApLease;->bssid:Ljava/lang/String;
+const/4 v6, 0x1
+invoke-virtual {v5, v6}, Ljava/lang/String;->charAt(I)C
+move-result v5
+invoke-virtual {v1, v5}, Ljava/lang/String;->indexOf(I)I
 move-result v1
-if-gez v1, :cond_f4
-goto :goto_14c
-:cond_f4
+if-gez v1, :cond_101
+goto :goto_159
+:cond_101
 const/4 v1, 0x0
-:goto_f5
-if-ge v1, v3, :cond_112
-iget-object v4, p0, Lkr/danpung/usbexisting/ApLease;->bssid:Ljava/lang/String;
-invoke-virtual {v4, v1}, Ljava/lang/String;->charAt(I)C
-move-result v4
-rem-int/lit8 v6, v1, 0x3
-if-ne v6, v2, :cond_106
-const/16 v6, 0x3a
-if-eq v4, v6, :cond_10f
-goto :goto_10e
-:cond_106
-const-string v6, "0123456789abcdefABCDEF"
-invoke-virtual {v6, v4}, Ljava/lang/String;->indexOf(I)I
-move-result v4
-if-gez v4, :cond_10f
-:goto_10e
+:goto_102
+if-ge v1, v4, :cond_11f
+iget-object v5, p0, Lkr/danpung/usbexisting/ApLease;->bssid:Ljava/lang/String;
+invoke-virtual {v5, v1}, Ljava/lang/String;->charAt(I)C
+move-result v5
+rem-int/lit8 v7, v1, 0x3
+if-ne v7, v3, :cond_113
+const/16 v7, 0x3a
+if-eq v5, v7, :cond_11c
+goto :goto_11b
+:cond_113
+const-string v7, "0123456789abcdefABCDEF"
+invoke-virtual {v7, v5}, Ljava/lang/String;->indexOf(I)I
+move-result v5
+if-gez v5, :cond_11c
+:goto_11b
 return v0
-:cond_10f
+:cond_11c
 add-int/lit8 v1, v1, 0x1
-goto :goto_f5
-:cond_112
+goto :goto_102
+:cond_11f
 iget-object v1, p0, Lkr/danpung/usbexisting/ApLease;->ipv4:Ljava/lang/String;
-iget v3, p0, Lkr/danpung/usbexisting/ApLease;->prefix:I
-invoke-static {v1, v3}, Lkr/danpung/usbexisting/ApLease;->hostIpv4(Ljava/lang/String;I)Z
+iget v4, p0, Lkr/danpung/usbexisting/ApLease;->prefix:I
+invoke-static {v1, v4}, Lkr/danpung/usbexisting/ApLease;->hostIpv4(Ljava/lang/String;I)Z
 move-result v1
-if-eqz v1, :cond_14c
+if-eqz v1, :cond_159
 iget v1, p0, Lkr/danpung/usbexisting/ApLease;->security:I
-if-eq v1, v2, :cond_121
-goto :goto_14c
-:cond_121
+if-eq v1, v3, :cond_12e
+goto :goto_159
+:cond_12e
 iget v1, p0, Lkr/danpung/usbexisting/ApLease;->channel:I
-if-lt v1, v5, :cond_12e
-const/16 v2, 0xd
-if-gt v1, v2, :cond_12e
+if-lt v1, v6, :cond_13b
+const/16 v3, 0xd
+if-gt v1, v3, :cond_13b
 mul-int/lit8 v1, v1, 0x5
 add-int/lit16 v1, v1, 0x967
-goto :goto_143
-:cond_12e
-const/16 v2, 0xe
-if-ne v1, v2, :cond_135
+goto :goto_150
+:cond_13b
+const/16 v3, 0xe
+if-ne v1, v3, :cond_142
 const/16 v1, 0x9b4
-goto :goto_143
-:cond_135
-const/16 v2, 0x24
-if-lt v1, v2, :cond_142
-const/16 v2, 0xb1
-if-gt v1, v2, :cond_142
+goto :goto_150
+:cond_142
+const/16 v3, 0x24
+if-lt v1, v3, :cond_14f
+const/16 v3, 0xb1
+if-gt v1, v3, :cond_14f
 mul-int/lit8 v1, v1, 0x5
 add-int/lit16 v1, v1, 0x1388
-goto :goto_143
-:cond_142
+goto :goto_150
+:cond_14f
 const/4 v1, -0x1
-:goto_143
-if-lez v1, :cond_14c
+:goto_150
+if-lez v1, :cond_159
 iget v2, p0, Lkr/danpung/usbexisting/ApLease;->frequency:I
-:try_end_147
-    .catchall {:try_start_1 .. :try_end_147} :catchall_14c
-if-lez v2, :cond_14c
-if-ne v1, v2, :cond_14c
+:try_end_154
+    .catchall {:try_start_1 .. :try_end_154} :catchall_159
+if-lez v2, :cond_159
+if-ne v1, v2, :cond_159
 const/4 v0, 0x1
-:catchall_14c
-:cond_14c
-:goto_14c
+:catchall_159
+:cond_159
+:goto_159
 return v0
 .end method
 # virtual methods

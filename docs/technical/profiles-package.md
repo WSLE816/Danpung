@@ -1,8 +1,8 @@
 # 단풍의 NEMESIS LivePatch 설치 방식과 차종 프로필
 
-단풍 `0.9.9-r5`의 배포 파일은 [Native 범용 설치 ZIP 한 개](../../README.md#설치-파일-선택)입니다. 패키지 ID는 `danpung`, `package-version`은 `0.9.9.5`, 관리 앱은 v54입니다. 국내형 Gen5W V039·V040에서 같은 ZIP을 사용합니다. 설치본의 `profile`과 `target`은 조립 기준인 아이오닉 5 V039를 가리킵니다. 차량에서는 펌웨어와 활성 모델, 순정 파일 및 패치 조건을 별도로 검사합니다.
+단풍 `1.0.0-r4`의 배포 파일은 [Native 범용 설치 ZIP 한 개](../../README.md#설치-파일-선택)입니다. 패키지 ID는 `danpung`, `package-version`은 `1.0.0.4`, 관리 앱은 v59입니다. 국내형 Gen5W V039·V040에서 같은 ZIP을 사용합니다. 설치본의 `profile`과 `target`은 조립 기준인 아이오닉 5 V039를 가리킵니다. 차량에서는 펌웨어와 활성 모델, 순정 파일 및 패치 조건을 별도로 검사합니다.
 
-이전 [`0.9.8-r11`](../changelogs/0.9.7-r6_to_0.9.8-r11_KO.md)은 Fast와 Universal 두 종류를 배포했습니다. r5에서도 두 방식의 빌드와 비교 시험은 가능합니다.
+이전 [`0.9.8-r11`](../changelogs/0.9.7-r6_to_0.9.8-r11_KO.md)은 Fast와 Universal 두 종류를 배포했습니다. 1.0.0-r4에서도 두 방식의 빌드와 비교 시험은 가능합니다.
 
 <a id="universal-test"></a>
 
@@ -10,14 +10,14 @@
 
 [단풍 네이티브 포터](native-dex-porter.md)가 순정 ODEX에서 앱 7개를 직접 변환합니다. `BUILD_RECEIPT.json`의 제품 커밋과 `payload_sha256`을 해당 설치본의 검증 영수증과 대조합니다.
 
-[Linux 빌드 환경](../BUILD_HOSTS_KO.md)에서 순정 입력 8종과 CP 원장을 지정한 뒤 아래 명령을 실행합니다. `$native`는 현재 소스로 검증한 D-native 산출물 디렉터리이며 `$out`에는 새 경로를 지정합니다.
+[Linux 빌드 환경](../BUILD_HOSTS_KO.md)에서 순정 입력 9종과 CP 원장을 지정한 뒤 아래 명령을 실행합니다. `$native`는 현재 소스로 검증한 D-native 산출물 디렉터리이며 `$out`에는 새 경로를 지정합니다.
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -I -B toolchain/chain/rebuild.py \
   --native-release --private-dir "$vault" --d-native-dir "$native" --out "$out"
 ```
 
-위 명령은 Native 정식 설치 ZIP 한 개를 만듭니다. 새로 설치하면 CarPlay 공조·테마가 켜지고(S2), 개발 모드와 로그는 꺼집니다. 업데이트할 때는 기존 공조·테마 선택을 유지합니다. [기본값 복원](settings-reference.md)에는 공통 기본값 S0을 적용합니다. `--native-release`를 생략하고 다른 방식도 지정하지 않으면 기존 Fast·Universal을 조립합니다. 개발 모드까지 켜는 Native 시험본(S2, `dev=on`)을 만들려면 `--native-release`를 `--native-test`로 바꾸고 새 출력 경로를 사용합니다. 두 경우 모두 `package_variant=native`, `dex_engine=exec`, `native_rule_count=14`, `fast_delta_count=0`입니다. 각 설치 ZIP으로 ARM과 Java의 DEX 56쌍을 비교하고 엄격 CP 회귀를 실행합니다.
+위 명령은 Native 정식 설치 ZIP 한 개를 만듭니다. 새로 설치하면 CarPlay 공조·테마가 켜지고(S2), 개발 모드와 로그는 꺼집니다. 업데이트할 때는 기존 공조·테마 선택을 유지합니다. [기본값 복원](settings-reference.md)에는 공통 기본값 S0을 적용합니다. `--native-release`를 생략하고 다른 방식도 지정하지 않으면 기존 Fast·Universal을 조립합니다. 개발 모드까지 켜는 Native 시험본(S2, `dev=on`)을 만들려면 `--native-release`를 `--native-test`로 바꾸고 새 출력 경로를 사용합니다. 두 경우 모두 `package_variant=native`, `dex_engine=exec`, `native_rule_count=14`, `fast_delta_count=0`입니다. 각 설치 ZIP으로 ARM과 Java의 DEX 63쌍을 비교하고 엄격 CP 회귀를 실행합니다.
 
 기존 두 방식의 시험본을 함께 만들려면 새 출력 경로로 아래 명령을 실행합니다.
 
@@ -26,14 +26,14 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -B toolchain/chain/rebuild.py \
   --private-dir "$vault" --d-native-dir "$native" --universal-test --with-fast-test --out "$paired_out"
 ```
 
-`--with-fast-test`를 생략하면 Universal만 생성합니다. 두 파일을 만들 때는 순정 8개 조합의 복원 결과를 대조하고 각 ZIP에서 엄격 CP 회귀를 따로 실행합니다. 설치·재설치 시 두 시험본 모두 `dev=on`, `cp_climate=on`, `cp_theme=on`, `cp_dock=left`, `cp_appearance=auto`, `cp_fps=60`을 적용합니다.
+`--with-fast-test`를 생략하면 Universal만 생성합니다. 두 파일을 만들 때는 순정 9개 조합의 복원 결과를 대조하고 각 ZIP에서 엄격 CP 회귀를 따로 실행합니다. 설치·재설치 시 두 시험본 모두 `dev=on`, `cp_climate=on`, `cp_theme=on`, `cp_dock=left`, `cp_appearance=auto`, `cp_fps=60`을 적용합니다.
 
 | `package/usb/`의 설치 파일 | DEX 복원 방식 | 설치 영수증 |
 |---|---|---|
-| `Danpung_0.9.9-r5_Native_Install.zip` | 세대별 규칙 7개로 순정 ODEX 직접 변환 | `build_tier=official-release`, 시험 표식 없음 |
-| `Danpung_0.9.9-r5_Native_Test_Install.zip` | 세대별 규칙 7개로 순정 ODEX 직접 변환 | `build_tier=fast-test`, `native_test=true` |
-| `Danpung_0.9.9-r5_Fast_Test_Install.zip` | 등록 8개 조합의 델타 41개 중 해당 7개를 적용 | `all_fast_test=true`, `dex_engine=exec` |
-| `Danpung_0.9.9-r5_Universal_Test_Install.zip` | V039·V040 중 해당 세대의 지문 팩을 사용 | `universal_test=true`, `dex_engine=dex` |
+| `Danpung_1.0.0-r4_Native_Install.zip` | 세대별 규칙 7개로 순정 ODEX 직접 변환 | `build_tier=official-release`, 시험 표식 없음 |
+| `Danpung_1.0.0-r4_Native_Test_Install.zip` | 세대별 규칙 7개로 순정 ODEX 직접 변환 | `build_tier=fast-test`, `native_test=true` |
+| `Danpung_1.0.0-r4_Fast_Test_Install.zip` | 등록 9개 조합의 델타 47개 중 해당 7개를 적용 | `all_fast_test=true`, `dex_engine=exec` |
+| `Danpung_1.0.0-r4_Universal_Test_Install.zip` | V039·V040 중 해당 세대의 지문 팩을 사용 | `universal_test=true`, `dex_engine=dex` |
 
 **비교 시험용 Fast와 Universal 중 선택하기**
 
@@ -52,31 +52,31 @@ Universal 시험본도 V039·V040 전체 선택자와 세대별 28파일을 사�
 
 **기아 EV6 국내형 V040과 활성 모델 확인**
 
-이전 `0.9.8-r11` Universal은 EV6의 V040 팩을 선택할 수 있지만, 순정 PhoneProjection의 `dg()V`만 보고 V039의 무선 연결 멤버 이름을 사용합니다. EV6 V040의 서비스 멤버 5개는 V039와 같고 BTCM·핸들러·상태 조회 멤버 6개는 아이오닉 5 V040과 같습니다. `0.9.9-r5`는 [호출 대상 11개](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungPendingSwitch.java)를 대조해 이 조합을 구분합니다. 전용 제품명 `CVEV`는 활성 모델이 `cvev_kr`일 때만 허용합니다. 공용 제품명 `ECOKMC`만으로 차종을 추정하지 않습니다.
+이전 `0.9.8-r11` Universal은 EV6의 V040 팩을 선택할 수 있지만, 순정 PhoneProjection의 `dg()V`만 보고 V039의 무선 연결 멤버 이름을 사용합니다. EV6 V040의 서비스 멤버 5개는 V039와 같고 BTCM·핸들러·상태 조회 멤버 6개는 아이오닉 5 V040과 같습니다. `1.0.0-r4`는 [호출 대상 11개](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungPendingSwitch.java)를 대조해 이 조합을 구분합니다. 전용 제품명 `CVEV`는 활성 모델이 `cvev_kr`일 때만 허용합니다. 공용 제품명 `ECOKMC`만으로 차종을 추정하지 않습니다.
 
-Native는 등록·미등록 차량 모두 펌웨어 세대에 해당하는 규칙 7개를 적용합니다. 비교용 Universal은 해당 세대 지문 팩 28파일을 사용하고, Fast는 등록 조합의 순정 지문을 기준으로 델타 41개 중 앱별로 하나씩 선택합니다. Fast에 쓰이는 28개 제품 선택자는 Native의 호환 범위를 제한하지 않습니다.
+Native는 등록·미등록 차량 모두 펌웨어 세대에 해당하는 규칙 7개를 적용합니다. 비교용 Universal은 해당 세대 지문 팩 28파일을 사용하고, Fast는 등록 조합의 순정 지문을 기준으로 델타 47개 중 앱별로 하나씩 선택합니다. Fast에 쓰이는 32개 제품 선택자는 Native의 호환 범위를 제한하지 않습니다.
 
 [EV6 V040 프로필](../../profiles/kia/cvev/kor/261103/profile.json)은 `CVEV`·`ECOKMC`의 국내형 `V040.001.261103` 중 활성 모델이 `cvev_kr`인 경우에 적용됩니다. 제품명 중 `0000`은 실물 자료가 있고 `S5W_M`은 합성 대조 범위입니다. EV6 V039는 순정 입력을 확보하지 못해 Fast와 검증 차종에 포함하지 않았습니다. Native의 미등록 호환 검사를 거치며 설치 여부는 미확인입니다. EV6 실차 정차·주행 확인도 남아 있습니다.
 
-아이오닉 5용 시험 ZIP은 EV6에 사용할 수 없습니다. 다른 차종을 추가할 때에도 [포터 결과의 멤버 검사](../../tools/port_neev040_reflection.py)와 [런타임 선택기 시험](../../tests/porting/test_neev040.py)을 함께 실행합니다. DEX 복원 성공만으로 이름 충돌을 검출할 수 없습니다.
+아이오닉 5 전용 Fast 시험 ZIP은 EV6에 사용할 수 없습니다. 다른 차종을 추가할 때에도 [포터 결과의 멤버 검사](../../tools/port_neev040_reflection.py)와 [런타임 선택기 시험](../../tests/porting/test_neev040.py)을 함께 실행합니다. DEX 복원 성공만으로 이름 충돌을 검출할 수 없습니다.
 
-앱별로 사용하는 코드만 포터에 포함합니다. 런타임 표기는 `danpung-0.9.9-r5 lanes-v35`입니다. [앱별 신규 클래스 집계](../CHANGELOG_KO.md#앱별-포터-신규-클래스-수)
+앱별로 사용하는 코드만 포터에 포함합니다. 런타임 표기는 `danpung-1.0.0-r4 lanes-v35`입니다. [앱별 신규 클래스 집계](../CHANGELOG_KO.md#앱별-포터-신규-클래스-수)
 
 ---
 
 ## 1. `/system` 직패치(`0.8.x`)에서 `NEMESIS 1.17.2+` 하이브리드 LivePatch(`0.9.4-r1`)로의 전환
 
-| 비교 항목 | 구형 `/system` 직패치 (`0.8.0-r6c` / `0.8.2` Stock-Vault) | `NEMESIS 1.17.2+` 하이브리드 LivePatch (`0.9.4-r1` 도입 · 현행 `0.9.9-r5`) |
+| 비교 항목 | 구형 `/system` 직패치 (`0.8.0-r6c` / `0.8.2` Stock-Vault) | `NEMESIS 1.17.2+` 하이브리드 LivePatch (`0.9.4-r1` 도입 · 현행 `1.0.0-r4`) |
 |---|---|---|
 | **`/system` 쓰기 여부** | `remount,rw` 후 APK·`.so`·`featurexml.cfg`·XML·`build.prop` 직접 덮어쓰기 및 `.odex` 삭제 | **0 바이트.** 모든 빌드 결과는 `/data/nemesis/livepatch/out/`에 생성되고 부팅 시 읽기 전용 바인드 마운트(`MS_BIND \| MS_REMOUNT \| MS_RDONLY`) 또는 `tmpfs` 심볼릭 링크 팜으로 중첩 |
 | **패키지 구성** | `danpung`과 `danpung.manager`를 분리하고 Stock-Vault 백업을 사용 | 단일 패키지 `id=danpung`. Native는 두 세대의 규칙 14개를 담고 차량에서는 한 세대의 규칙 7개를 적용합니다. |
 | **설치·업데이트 실패 위험** | `ro,remount` `EBUSY`(r8.1), `toolbox mv -f` 거부(`0.8.2-r1`), 반쯤 덮어쓴 `/system` 오염 위험 | `lp_prepare()`가 `/data/nemesis/livepatch/work/danpung`에서 전량 빌드·검증한 뒤 성공 시에만 원자적 커밋(`lp_commit()`). 설치 큐 완료 후 **단일 재부팅 카운트다운**(`stop=`은 `repair` 전용) |
 | **부트루프 복구** | 별도 Recovery USB 필수 | NEMESIS 내장 부팅 실패 카운터(`tries > 2` / `zy > 3`) 자동 안전 모드 + `app_process.real` 선기록 보호 + 앱 토글 + `Danpung_SafeMode_On_USB.zip` 3중 보호 |
-| **타 패키지 공존 및 다중 차종** | 같은 `/system` 파일 충돌 및 빌드별 `.lpd` 개별 생성 | 순정 `/system` 보존. 8개 등록 조합과 국내형 V039·V040 호환 후보를 검사합니다. Native로 같은 앱을 다른 패키지와 연속 수정하는 구성은 검증 범위에서 제외합니다. |
+| **타 패키지 공존 및 다중 차종** | 같은 `/system` 파일 충돌 및 빌드별 `.lpd` 개별 생성 | 순정 `/system` 보존. 9개 등록 조합과 국내형 V039·V040 호환 후보를 검사합니다. Native로 같은 앱을 다른 패키지와 연속 수정하는 구성은 검증 범위에서 제외합니다. |
 
 ### 1.1 왜 `NEMESIS 1.17.2` 이상과 업그레이드 직후 1회 재부팅이 필수인가
 
-단풍 `0.9.4-r1` 이후(현행 `0.9.9-r5` 포함)는 `NEMESIS.data`에 `version=1.3` 및 **`depends=usb-handler@>=1.17.2`**를 강제하고, 패키지 내부 `scripts/pre.sh` 트램펄린(`DCore hook pre`, 저장소 [`packaging/runtime/scripts/pre.sh`](../../packaging/runtime/scripts/pre.sh) → [`pre.rs`](../../src/d-native/crates/d-core/src/hooks/pre.rs))에서 `nemesis livepatch status` 첫 줄의 `wrapper=1`을 검증합니다.
+단풍 `0.9.4-r1` 이후(현행 `1.0.0-r4` 포함)는 `NEMESIS.data`에 `version=1.3` 및 **`depends=usb-handler@>=1.17.2`**를 강제하고, 패키지 내부 `scripts/pre.sh` 트램펄린(`DCore hook pre`, 저장소 [`packaging/runtime/scripts/pre.sh`](../../packaging/runtime/scripts/pre.sh) → [`pre.rs`](../../src/d-native/crates/d-core/src/hooks/pre.rs))에서 `nemesis livepatch status` 첫 줄의 `wrapper=1`을 검증합니다.
 
 1. **`1.17.2+` 필수 사유:** `1.17.0`의 엔진 파일 누락과 `1.17.1`의 `engine=exec` 통째 `.odex` 교체 한계를 넘어, **`NEMESIS 1.17.2`**가 도입한 `version=1.3` `engine=dex` 지문 팩(`pack=`, `app=`, `fp/*.{zip,ids}`, `delta/*.delta`, `ref/*.res`), 메서드 단위 체이닝, 최초 래퍼 설치 시 `/system/bin/app_process.real` 선기록 보호, 그리고 설치·제거 큐 완료 후 단일 재부팅 카운트다운을 활용합니다.
 2. **1회 재부팅이 `wrapper=1`을 켜는 이유:** NEMESIS 업데이트 스크립트 자체는 `/system/bin/app_process`를 즉시 교체하지 않습니다. 업데이트 후 **첫 부팅 시 `watchdog`(`svc.c`)이 `lp_wrapper_install()`을 실행**해 순정 `/system/bin/app_process`를 `/system/bin/app_process.real`로 선기록 보존하고 5줄 셸 래퍼를 설치해야 비로소 `wrapper=1`이 활성화됩니다.
@@ -110,7 +110,7 @@ sequenceDiagram
 
 ## 2. 실행 엔진과 패치 대상
 
-`0.9.9-r5` Native는 13개 패치 모두 `engine=exec` 호출을 사용합니다. `[patch.5..11]`의 앱 변환은 [`bin/lp-dex-porter`](native-dex-porter.md)가 담당합니다. 아래 표는 **이전 `0.9.8-r11` Fast·Universal**의 처리 방식을 비교합니다. [공용 네이티브 라이브러리 포터](native-assembly-porter.md)는 두 버전에서 모두 사용합니다.
+`1.0.0-r4` Native는 13개 패치 모두 `engine=exec` 호출을 사용합니다. `[patch.5..11]`의 앱 변환은 [`bin/lp-dex-porter`](native-dex-porter.md)가 담당합니다. 아래 표는 **이전 `0.9.8-r11` Fast·Universal**의 처리 방식을 비교합니다. [공용 네이티브 라이브러리 포터](native-assembly-porter.md)는 두 버전에서 모두 사용합니다.
 
 | 비교 기준 | `[patch.1..4, 13]` `bin/lp-native-porter` & `[patch.12]` `bin/lp-danpung` (`engine=exec`) | `[patch.5..11]` `engine=dex` (`files/porter/` 지문 팩) / `Fast` `engine=exec` 34델타 |
 |---|---|---|
@@ -123,19 +123,19 @@ sequenceDiagram
 
 ### 2.1 `NEMESIS livepatch.c`의 `chain_key()` 캐시 함정과 4 KiB `.rodata` 각인
 
-NEMESIS `livepatch.c`의 `chain_key()`는 `engine=exec` 단계의 캐시 키를 계산할 때 **`id@package-version`과 `md5(tool)`만 해시하고 `args`나 외부 파일 내용은 해시하지 않습니다.**
+NEMESIS 1.17.2의 `engine=exec` 캐시 키는 실행 파일과 패키지 버전에 의존한다. [1.17.4의 `chain_key()`와 `args_sig()`](https://github.com/xwtk/hmg_nemesis/blob/v1.17.4/NEMESIS%20Source/native/livepatch.c#L678-L736)는 인자 문자열과 인자 중 패키지 내부 파일을 가리키는 항목의 지문도 반영한다. `engine=dex` 단계는 앱별 지문 팩의 내용으로 변경 여부를 판정한다. 단풍 Native의 실행 인자 `odex <App>`에는 규칙 파일 경로가 없으므로 14개 규칙의 지문을 실행 파일에 계속 결속한다.
 
 `bin/lp-danpung`은 `files/lp/manifest-dex.txt`, `bin/lp-native-porter`는 `files/lp/manifest-native.txt`를 검증합니다. `DANPUNG_LP_MANIFEST_V2`의 4 KiB 슬롯에는 `build`, `version`, `role`, `table`, `table_sha256`이 들어갑니다. 네이티브 표의 `asmfrag` 행은 각 조각 지문을 담습니다. Native에서는 DEX 표의 `rows=0`이며 `lp-dex-porter`가 `files/dex-native/SHA256SUMS`와 DNP1 규칙을 사용합니다. 비교용 Fast는 델타 행을, Universal은 지문 팩 헤더를 사용합니다. [슬롯 판독](../../src/kr-livepatch/native/lp_manifest.rs) · [패키징 계약](../../tools/package_format.py)
 
 ### 2.2 실행 모드별 동작 흐름 (`lp-dex-porter` · `lp-native-porter` · `engine=dex` · `lp-danpung`)
 
-1. **`[patch.1..4, 13]` `engine=exec` · `bin/lp-native-porter fragment <feature>` (`0.9.9-r5`):**
+1. **`[patch.1..4, 13]` `engine=exec` · `bin/lp-native-porter fragment <feature>` (`1.0.0-r4`):**
    - `files/native-porter/<feature>/fragment.fp`와 각인된 매니페스트 지문을 검증한 뒤 대상 ARMv7 ELF의 심볼·재배치·호출 문맥을 구조 매칭해 `<out>`을 생성·재검증합니다(구형 `0.9.4-r1`~`r4`의 `bin/lp-danpung so <key> <in> <out>` 경로는 `LPD1` 델타를 메모리 `MAXOUT = 12 MiB`로 복원·재검증하는 호환용으로 보존).
 2. **`[patch.5..11]` `Native` `engine=exec` (`bin/lp-dex-porter odex <App>`) / `Universal` `engine=dex` (`pack=files/porter`) / `Fast` `engine=exec` (`bin/lp-danpung odex <App>`):**
    - 순정 V039·V040 시스템 앱 7종은 `.apk` 내부에 `classes.dex`가 없고 형제 `/system/app/<App>.odex`가 `dey\n036\0` 40바이트 헤더 + 내부 `DEX035` + `BOOTCLASSPATH` 의존성 표를 담고 있는 pure-odexed 구조입니다.
    - `Native`는 세대별 앱 편집 규칙을 선택하고 차량의 순정 파일을 읽어 DEX를 생성한 뒤 순정 `dexopt`로 최적화합니다. [변환·검증 순서](native-dex-porter.md)
    - `Universal` 설치 시 `NEMESIS 1.17.2` `porter`가 기기 안에서 각 앱에 대해 **`reading stock` → `matching names` → `porting / checking / building / optimizing`**을 실행하며, `Fast` 설치 시에는 `bin/lp-danpung odex <App>`가 순정 지문별 관리 델타에서 대상 DEX를 고속 복원한 뒤 `/system/bin/dexopt`로 현재 차량 프레임워크의 정확한 의존성 SHA-1 표를 가진 `.odex`를 생성합니다. [Rust ODEX 경로](../../src/kr-livepatch/rust/src/odex.rs)
-   - [Fast 패키지 생성기](../../tools/package_format.py)는 동일 앱에서 순정 MD5만 다른 델타를 찾으면 한 파일을 `LPD1`으로 보관합니다. 나머지는 `LPA1`과 해당 파일의 순정 MD5 16바이트로 구성된 참조를 사용합니다. 순정 지문별 항목은 `0.9.8-r11`에서 34개, `0.9.9-r5` Fast 비교본에서 41개입니다.
+   - [Fast 패키지 생성기](../../tools/package_format.py)는 동일 앱에서 순정 MD5만 다른 델타를 찾으면 한 파일을 `LPD1`으로 보관합니다. 나머지는 `LPA1`과 해당 파일의 순정 MD5 16바이트로 구성된 참조를 사용합니다. 순정 지문별 항목은 `0.9.8-r11`에서 34개, `1.0.0-r4` Fast 비교본에서 47개입니다.
 3. **`[patch.12]` `engine=exec` · `bin/lp-danpung cfg featurexml <in> <out>` (`optional=1`):**
    - `/system/onebin/*/featurexml.cfg` 단일 와일드카드 대상에서 한국형 무선 권한 제외 3행만 앞에 `#`을 붙여 주석 처리합니다. 일치하는 행이 0개면 `<out>`을 삭제하고 **`exit 10`(NEMESIS pass-through)**으로 조용히 건너뜁니다.
 
@@ -173,9 +173,11 @@ Universal의 [설치 전 검사](../../src/d-native/crates/d-core/src/hooks/port
 
 ## 4. 차종 프로필(`profile.json`) 22-파일 스키마와 국내형 V039·V040의 두 호환 등급
 
-### 4.1 `profile.json` 스키마 (등록 8개 프로필, V039 4개와 V040 4개)
+<a id="41-profilejson-스키마-등록-8개-프로필-v039-4개와-v040-4개"></a>
 
-V039 4개 프로필([`neev/260902`](../../profiles/hyundai/neev/kor/260902/profile.json), [`ax1/260902`](../../profiles/hyundai/ax1/kor/260902/profile.json), [`nx4/260902`](../../profiles/hyundai/nx4/kor/260902/profile.json), [`ceev/260902`](../../profiles/hyundai/ceev/kor/260902/profile.json))과 V040 4개 프로필([`neev/261103`](../../profiles/hyundai/neev/kor/261103/profile.json), [`ax1/261103`](../../profiles/hyundai/ax1/kor/261103/profile.json), [`nx4/261103`](../../profiles/hyundai/nx4/kor/261103/profile.json), [`cvev/261103`](../../profiles/kia/cvev/kor/261103/profile.json))은 모두 스키마 버전 `1`을 따릅니다.
+### 4.1 `profile.json` 스키마 (등록 9개 프로필, V039 4개와 V040 5개)
+
+V039 4개 프로필([`neev/260902`](../../profiles/hyundai/neev/kor/260902/profile.json), [`ax1/260902`](../../profiles/hyundai/ax1/kor/260902/profile.json), [`nx4/260902`](../../profiles/hyundai/nx4/kor/260902/profile.json), [`ceev/260902`](../../profiles/hyundai/ceev/kor/260902/profile.json))과 V040 5개 프로필([`neev/261103`](../../profiles/hyundai/neev/kor/261103/profile.json), [`ax1/261103`](../../profiles/hyundai/ax1/kor/261103/profile.json), [`nx4/261103`](../../profiles/hyundai/nx4/kor/261103/profile.json), [`ceev/261103`](../../profiles/hyundai/ceev/kor/261103/profile.json), [`cvev/261103`](../../profiles/kia/cvev/kor/261103/profile.json))은 모두 스키마 버전 `1`을 따릅니다.
 
 | 필드 | 의미 및 검증 계약 |
 |---|---|
@@ -192,10 +194,10 @@ V039 4개 프로필([`neev/260902`](../../profiles/hyundai/neev/kor/260902/profi
 1. **펌웨어와 활성 모델 판독** — `ro.build.product`를 점으로 나눈 여섯 필드가 `제품.KOR.변형.V039.001.260902` 형태여야 합니다. 제품과 변형에는 대문자·숫자·밑줄을 허용합니다. 네 번째 필드는 `V039` 또는 `V040`, 뒤 두 필드는 각각 숫자 3자리와 6자리여야 합니다. 활성 모델은 `ro.mobis.targetdir`과 `ro.mobis.onebindir`을 우선 확인하고, 둘 다 비어 있을 때 `/system/onebin`에서 찾습니다. 서로 다른 모델이 나오거나 모델을 읽을 수 없으면 거부합니다.
 2. **설치 등급과 패키지 조건** — `tier_for`가 `verified` 또는 `compat`로 판정해도 `admits`에서 패키지의 `os`, `models`와 차종 제한을 추가로 확인합니다. `verified`는 등록된 펌웨어·모델 조합을 뜻하며 정차·주행 시험 여부는 [검증 범위](../VERIFICATION_KO.md)에서 확인합니다.
    - **V039 등록 조합** · `V039.001.260902`의 `0000`·`S5W_M` 두 형식입니다. 전용 제품명 `NEEV`·`AX1`·`NX4`·`CEEV`는 각 모델과 일치하거나 활성 모델이 없는 `none`일 때 `verified`입니다. 별도 단일 차종 제한이 있으면 `none`을 허용하지 않습니다.
-   - **V040 등록 조합** · `V040.001.261103`의 `0000`·`S5W_M` 두 형식입니다. `NEEV`·`AX1`·`NX4`·`CVEV`의 활성 모델이 각각 `neev_kr`·`ax1_kr`·`nx4_kr`·`cvev_kr`로 확인돼야 합니다.
-   - **공용 제품명** · `ECOHMC`는 `neev_kr`, `HYUNDAI`는 `ax1_kr` 또는 `nx4_kr`, `ECOHMCSE`는 `ceev_kr`만 허용합니다. `ECOHMCSE`의 등록 조합은 V039에만 있습니다. EV6 V040의 공용 `ECOKMC`는 `cvev_kr`과 일치할 때 등록 조합으로 판정합니다. `ECOHMC`·`HYUNDAI`·`ECOHMCSE`에 다른 모델이 붙으면 `tier_for`에서 `compat`가 나와도 설치 전 검사에서 거부합니다.
+   - **V040 등록 조합** · `V040.001.261103`의 `0000`·`S5W_M` 두 형식입니다. `NEEV`·`AX1`·`NX4`·`CEEV`·`CVEV`의 활성 모델이 각각 `neev_kr`·`ax1_kr`·`nx4_kr`·`ceev_kr`·`cvev_kr`로 확인돼야 합니다.
+   - **공용 제품명** · `ECOHMC`는 `neev_kr`, `HYUNDAI`는 `ax1_kr` 또는 `nx4_kr`, `ECOHMCSE`는 `ceev_kr`만 허용합니다. `ECOHMCSE`는 V039와 V040에 모두 등록돼 있습니다. EV6 V040의 공용 `ECOKMC`는 `cvev_kr`과 일치할 때 등록 조합으로 판정합니다. `ECOHMC`·`HYUNDAI`·`ECOHMCSE`에 다른 모델이 붙으면 `tier_for`에서 `compat`가 나와도 설치 전 검사에서 거부합니다.
    - **그 밖의 호환 후보** · 미등록 제품명은 정상적인 국내 모델명(`*_kr`, 최대 32자)이 확인되고 등록된 다섯 모델과 겹치지 않을 때 `compat` 후보가 됩니다. 알려진 제품명의 다른 버전은 별도로 모델·날짜·세부 버전을 검사합니다. 전용 제품명과 활성 모델이 충돌하면 거부합니다.
-   - **설치 파일 선택** · Native와 비교용 Universal은 `*.KOR.*.V039.*`와 `*.KOR.*.V040.*`도 검사합니다. 두 방식 모두 설치가 허용되면 `verified`·`compat`에 관계없이 펌웨어의 네 번째 필드로 세대를 구분합니다. Native는 해당 세대의 편집 규칙을 적용하고, Universal은 해당 세대의 [지문 팩](../../src/d-native/crates/d-core/src/hooks/porter.rs)을 선택합니다. 비교용 Fast는 등록된 선택자 28개를 대조합니다.
+   - **설치 파일 선택** · Native와 비교용 Universal은 `*.KOR.*.V039.*`와 `*.KOR.*.V040.*`도 검사합니다. 두 방식 모두 설치가 허용되면 `verified`·`compat`에 관계없이 펌웨어의 네 번째 필드로 세대를 구분합니다. Native는 해당 세대의 편집 규칙을 적용하고, Universal은 해당 세대의 [지문 팩](../../src/d-native/crates/d-core/src/hooks/porter.rs)을 선택합니다. 비교용 Fast는 등록된 선택자 32개를 대조합니다.
    - **이전 개발판 `0.9.9-r1`** · 전용 제품명 `CVEV`는 활성 모델이 `cvev_kr`일 때만 호환 후보로 받습니다. 공용 `ECOKMC`는 미등록 공용 제품명 검사 절차를 따릅니다. EV6는 Fast 프로필에 등록하지 않았습니다.
    - **비교용 지문 팩 누락 검사** · 차량을 확인할 때 읽은 같은 설치 명세에서 앱 패치 유형을 확인합니다. `engine=dex`로 국내 미등록 모델까지 받는 Universal은 두 세대의 팩과 지문 목록이 모두 필요합니다. 이미 선택된 팩은 재실행 때도 목록과 대조합니다. 두 세대와 목록이 한꺼번에 사라져도 설치를 중단합니다. 특정 모델에 한정한 단일 팩은 직접 배치한 앱별 필수 파일을 확인합니다. Fast에는 지문 팩을 섞지 않습니다.
 3. **계기판 API 11-심볼 읽기 전용 검사:** `/system/framework/automotive.odex` 또는 `automotive.jar`에서 11개 심볼(`updateTBTInfo`, `updateTBTSubInfo`, `updateTBTSubInfo2C`, `updateTBTTrapInfo`, `updateTPTurnList`, `updateTPTurnListNew`, `updateTPCrossroadName`, `updateTPFlexibleDestinationName`, `updateLaneInfo`, `updateOperationStatus`, `responseNaviAliveStatus`) 존재 여부를 확인합니다.
@@ -212,7 +214,7 @@ V039 4개 프로필([`neev/260902`](../../profiles/hyundai/neev/kor/260902/profi
 | 패키지 | 대상 선택자 | 관리 앱 `[patch.5..11]` |
 |---|---|---|
 | **Native 정식판** (`--native-release`) | 국내형 V039·V040, `os` 16개(470 B), `models=neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr,*_kr` | `engine=exec`, 세대별 규칙 각 7개 |
-| Fast 비교용 | V039 4종·V040 4종, `os` 28개(877 B), `models=neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr` | `engine=exec`, 순정 지문별 관리 델타 41개 |
+| Fast 비교용 | V039 4종·V040 5종, `os` 32개(1,007 B), `models=neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr` | `engine=exec`, 순정 지문별 관리 델타 47개 |
 | Universal 비교용 | 국내 V039·V040, `os` 16개(470 B), `models=neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr,*_kr` | `engine=dex`, 7개 앱용 V039·V040 팩 각 28파일 |
 | NEEV V040 Fast (`--neev040-fast-test`) | 아이오닉 5 V040 단일, 선택자 4개, `models=neev_kr` | `engine=exec`, LPD1 7개 |
 | NEEV+AX1 Fast (`--neev-ax1-fast-test`) | 두 차종의 V039·V040, 선택자 16개(503 B), `models=neev_kr,ax1_kr` | `engine=exec`, 관리 델타 28개 |
@@ -226,13 +228,13 @@ V039 4개 프로필([`neev/260902`](../../profiles/hyundai/neev/kor/260902/profi
 | 제약 항목 | 상수명 (`package_format.py`) | 상한 / 규칙 |
 |---|---|---|
 | `NEMESIS.data` 전체 크기 | `META_USB_MAX_BYTES` / `META_MAX_BYTES` | `< 8,192 B` (USB 버퍼) / `< 16,384 B`, DB 구분자 `\|` 금지, LF UTF-8 무-BOM |
-| `id` / `name` / `package-version` | `META_ID_MAX` / `META_NAME_MAX` / `META_PKG_VER_MAX` | `<= 64 B` / `<= 127 B` (괄호 `()` 금지) / `<= 31 B` (`\d+(?:\.\d+)*`, 현행 `0.9.9.5`) |
+| `id` / `name` / `package-version` | `META_ID_MAX` / `META_NAME_MAX` / `META_PKG_VER_MAX` | `<= 64 B` / `<= 127 B` (괄호 `()` 금지) / `<= 31 B` (`\d+(?:\.\d+)*`, 현행 `1.0.0.4`) |
 | `short-desc` / `detailed-desc` | `META_SHORT_*` / `META_DETAIL_*` | `<= 64자 · 256 B` / `<= 256자 · 1,024 B` |
 | `depends` / `os` / `models` | `META_DEPENDS_MAX` / `META_OS_MAX` / `META_MODELS_MAX` | `<= 511 B` (자기 자신 참조 금지, **`usb-handler@>=1.17.2`** 필수) / `<= 1,023 B` (Native 16개, 470 B) / `<= 1,023 B` (Native 42 B) |
 | `[patch.N]` `args` / `stop` / `restart` | `LP_ARGS_MAX` / `LP_STOP_MAX` / `LP_RESTART_MAX` | `<= 255 B` / `<= 255 B` / `<= 127 B` |
 | `[prop.N]` `key` / `value` | `PROP_KEY_MAX` / `PROP_VAL_MAX` | 메타데이터 버퍼 `<= 95 B` / `<= 91 B`. KitKat Bionic에 게시할 실제 속성 이름은 ASCII 31바이트 이하 |
 | `dp-manager/livepatch-targets.txt` | `render_livepatch_targets()` | 공식 구성은 패치 13행과 팜 8행을 대조합니다. 선택형 EV6 코덱 어댑터를 더하면 팜이 한 행 늘어납니다. |
-| 정적 바이너리 · 지문 팩 · 셸 감사 | `binary-pins.json` · `validate_porter_pins()` · `check_livepatch_scripts()` | 정적 바이너리 해시 고정, 외부 ZIP `source/` 미포함(`OUTER_INSTALL_MEMBERS` 3멤버), Native 규칙 14개 검증, 비교용 `porter-pins.json` 및 `fast-deltas-manifest.json`의 `backend_sources_sha256` 일치 검증, `files/porter/fp/*.zip` 순정 옵코드/바이너리 `0`바이트 감사, `files/native-porter/` 5종 기능 팩(`16`파일) 무결성, **`24` 공개 / `19` 은퇴 / `44` 정리 설정 계약**, 9개 트램펄린 `mksh -n` + 금지 명령 19종 + 히어독 0건 + `/system` 쓰기 0건 |
+| 정적 바이너리 · 지문 팩 · 셸 감사 | `binary-pins.json` · `validate_porter_pins()` · `check_livepatch_scripts()` | 정적 바이너리 해시 고정, 외부 ZIP `source/` 미포함(`OUTER_INSTALL_MEMBERS` 3멤버), Native 규칙 14개 검증, 비교용 `porter-pins.json` 및 `fast-deltas-manifest.json`의 `backend_sources_sha256` 일치 검증, `files/porter/fp/*.zip` 순정 옵코드/바이너리 `0`바이트 감사, `files/native-porter/` 5종 기능 팩(`16`파일) 무결성, **`25` 공개 / `20` 은퇴 / `46` 정리 설정 계약**, 9개 트램펄린 `mksh -n` + 금지 명령 19종 + 히어독 0건 + `/system` 쓰기 0건 |
 
 ### 5.2 공존 패키지 vs 충돌 차단 (`depends=`)과 `engine=dex` 체이닝
 
@@ -243,11 +245,13 @@ V039 4개 프로필([`neev/260902`](../../profiles/hyundai/neev/kor/260902/profi
 
 ### 5.3 `--update` 설치 순서와 실제 `Uninstall` 분기 (`preun.sh` / `post.sh` / `postun.sh`)
 
+[NEMESIS 1.17.4](https://github.com/xwtk/hmg_nemesis/blob/v1.17.4/NEMESIS%20Source/native/pkg.c)는 업데이트할 때 기존 버전을 보관하고 실패하면 복구를 시도합니다. [저장소 이전](https://github.com/xwtk/hmg_nemesis/blob/v1.17.4/NEMESIS%20Source/native/storage.c) 뒤에는 `/data/nemesis/apps`가 `/data/nemesis/storage/apps`를 가리킵니다. [단풍의 설치 후크와 서비스](native-dex-porter.md)는 이전 전 디렉터리와 공식 링크를 구분해 검사합니다.
+
 NEMESIS 1.17.2는 새 패키지를 스테이징 디렉터리에 풉니다. `--update`에서는 기존 서비스를 중지하고 구버전 제거 훅과 APK 제거를 처리한 뒤 기존 패키지 디렉터리를 제거합니다. 이어서 신규 설치와 같은 `do_fresh_install()`을 호출합니다. 이 순서에서는 새 버전의 준비가 실패하면 기존 패키지 디렉터리가 이미 제거되어 있을 수 있습니다. [NEMESIS 1.17.2 업데이트 코드](https://github.com/xwtk/hmg_nemesis/blob/96fb4fd8d65a7fa3fd25c4a3ce8b670da5450456/NEMESIS%20Source/native/pkg.c#L904-L946)
 
-`do_fresh_install()`은 스테이징에서 `preinstall`을 실행합니다. 단풍 Universal은 이 시점에 V039·V040 두 세대 팩(합계 56파일)의 파일 지문을 확인하고, 허용된 제품명의 네 번째 필드에 맞는 28파일을 `files/porter`로 원자 게시합니다. NEMESIS는 `lp_check()`, `lp_prepare()`, 패키지 복사, APK 설치, `lp_commit()` 순서로 진행하며, `NEMESIS engine=dex` 포터 앵커가 대상 순정 파일과 일치하지 않으면 `lp_commit()` 전에 설치 전체가 중단되어 `/system`이 변경되지 않습니다(Fail-Closed). [원문 설치 코드](https://github.com/xwtk/hmg_nemesis/blob/96fb4fd8d65a7fa3fd25c4a3ce8b670da5450456/NEMESIS%20Source/native/pkg.c#L701-L726)
+`do_fresh_install()`은 스테이징에서 `preinstall`을 실행합니다. Native는 [설치 전 검사](../../src/d-native/crates/d-core/src/hooks/porter.rs)에서 양쪽 세대의 편집 규칙 14개와 ARM 실행 파일을 확인합니다. 비교용 Universal은 이 시점에 V039·V040 두 세대 팩(합계 56파일)의 파일 지문을 확인하고, 허용된 제품명의 네 번째 필드에 맞는 28파일을 `files/porter`로 원자 게시합니다. NEMESIS는 `lp_check()`, `lp_prepare()`, 패키지 복사, APK 설치, `lp_commit()` 순서로 진행하며, `NEMESIS engine=dex` 포터 앵커가 대상 순정 파일과 일치하지 않으면 `lp_commit()` 전에 설치 전체가 중단되어 `/system`이 변경되지 않습니다(Fail-Closed). [원문 설치 코드](https://github.com/xwtk/hmg_nemesis/blob/96fb4fd8d65a7fa3fd25c4a3ce8b670da5450456/NEMESIS%20Source/native/pkg.c#L701-L726)
 
-반면 **실제 `Uninstall`** 시에는 `LP_IS_UPDATE=0` 분기로 진입해 [`preun.sh`](../../packaging/runtime/scripts/preun.sh)와 [`postun.sh`](../../packaging/runtime/scripts/postun.sh)(`DCore hook preun`/`postun`, [`uninstall.rs`](../../src/d-native/crates/d-core/src/hooks/uninstall.rs))가 `adb.saved`를 원복하고, **44개 `persist.danpung.*`(+ 구형 `persist.leafia.*`)를 `setprop ""` 직후 `/data/property/<key>` 파일까지 삭제**(Android 4.4 빈 문자열 잔류 방지!), **`sys.danpung.*` 휘발 속성 29개(`sys.danpung.cpretry`·`sys.danpung.native.gen` 포함)** 초기화, **4개 `LL_IAP2_PROPS`** `f` 복원, DiPO/GPM 런타임 파일·7개 앱 dalvik-cache·`/data/local/tmp/lp-danpung.*` 정리 후 재설치 편의를 위해 `settings.conf`·`dpi216.migrated`·`keepbt0.migrated`·`cptheme1.migrated`·`cc.layout`·`cpcc.layout`·`cc.preset.[1-3]`·`cpcc.preset.[1-3]`(일반 파일, 심볼릭 링크만 제거)·`danpung-log/`만 보존합니다.
+반면 **실제 `Uninstall`** 시에는 업데이트 요청이 없는지 확인하고 [`preun.sh`](../../packaging/runtime/scripts/preun.sh)와 [`postun.sh`](../../packaging/runtime/scripts/postun.sh)(`DCore hook preun`/`postun`, [`uninstall.rs`](../../src/d-native/crates/d-core/src/hooks/uninstall.rs))가 `adb.saved`를 원복하고, **46개 `persist.danpung.*`(+ 구형 `persist.leafia.*`)를 `setprop ""` 직후 `/data/property/<key>` 파일까지 삭제**(Android 4.4 빈 문자열 잔류 방지!), **`sys.danpung.*` 휘발 속성 31개(`SYSTEM_PROPS`)와 별도 세대 표식 `sys.danpung.native.gen`** 초기화, **4개 `LL_IAP2_PROPS`** `f` 복원, DiPO/GPM 런타임 파일·7개 앱 dalvik-cache·`/data/local/tmp/lp-danpung.*` 정리 후 재설치 편의를 위해 `settings.conf`·`dpi216.migrated`·`keepbt0.migrated`·`cptheme1.migrated`·`cc.layout`·`cpcc.layout`·`cc.preset.[1-3]`·`cpcc.preset.[1-3]`(일반 파일, 심볼릭 링크만 제거)·`danpung-log/`만 보존합니다.
 
 ---
 
@@ -287,7 +291,7 @@ python -B tools/vehicle_port.py new --id "$PORT_ID" --name "$DISPLAY_NAME" \
   --stock "$STOCK_ROOT" --output "$NEW_PORT_DIR"
 python -B tools/vehicle_port.py check --profile "$NEW_PORT_DIR/profile.json" --stock "$STOCK_ROOT"
 
-# 3. 0.9.9-r5 네이티브 5종 어셈블리 포터 검증 및 프로필 등록 (Linux + QEMU ARM)
+# 3. 1.0.0-r4 네이티브 5종 어셈블리 포터 검증 및 프로필 등록 (Linux + QEMU ARM)
 python3 -B tools/vehicle_port.py qualify-native --profile "$NEW_PORT_DIR/profile.json" --stock "$STOCK_ROOT"
 
 # (선택) .odex 참고 LPD1 델타 생성 및 바인딩 (네이티브 .so는 bind 대신 위 qualify-native 사용)
@@ -299,7 +303,7 @@ python3 -B tools/vehicle_port.py qualify-native --profile "$NEW_PORT_DIR/profile
 # 4. 완성된 포트 + NEMESIS 1.17.2 지문 팩(--porter-dir) / 이중 Fast+Universal / 실차 시험(--neev-ax1-fast-test) USB 조립
 python -B tools/package_usb.py --profile "$NEW_PORT_DIR/profile.json" \
   --stock "$STOCK_ROOT" --porter-dir "$PORTER_PACK_DIR" --output build/candidate-usb
-# 0.9.9-r5 정식 Native 설치본 조립은 문서 상단의 --native-release 명령을 사용합니다.
+# 1.0.0-r4 정식 Native 설치본 조립은 문서 상단의 --native-release 명령을 사용합니다.
 # NEEV(V039/V040)+캐스퍼 AX1(V039/V040) 실차 시험본(16선택자, 28델타)은 rebuild.py / package_usb.py 에 --neev-ax1-fast-test 를 지정합니다.
 
 # 5. 순정 파일 없이 안전 모드 USB / 순정 추출 USB 단독 재현

@@ -442,6 +442,9 @@ public final class DanpungGuide {
                     boolean needClear = !wasShown || reclaimedFromPeer
                             || (cluster != null && prevCluster != null && cluster != prevCluster);
                     labelOff(p.label, cluster, p.role, needClear);
+                } else if (!wasShown && laneMeters(p) < 0 && DanpungStockLanes.enabled()) {
+                    // The previous label may belong to Navi, even with no local label state.
+                    labelOff(p.label, cluster, p.role, true);
                 } else {
                     label(p.label, cluster, laneMeters(p), p.role);
                 }

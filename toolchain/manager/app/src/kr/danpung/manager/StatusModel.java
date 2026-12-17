@@ -1,5 +1,7 @@
 package kr.danpung.manager;
 
+import static kr.danpung.manager.UiText.t;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -109,24 +111,24 @@ final class StatusModel {
             if (at <= 0 || !isKey(entry, at)) continue;
             String label;
             switch (entry.substring(at + 1)) {
-                case "ready": label = "준비됨"; break;
-                case "absent": label = "대기(재부팅 필요)"; break;
-                case "off": label = "꺼짐"; break;
-                case "fused": label = "자동 차단"; break;
+                case "ready": label = t("준비됨", "Ready"); break;
+                case "absent": label = t("대기(재부팅 필요)", "Pending reboot"); break;
+                case "off": label = t("꺼짐", "Off"); break;
+                case "fused": label = t("자동 차단", "Blocked"); break;
                 default: continue;
             }
             summary.append(entry.substring(0, at)).append("  ").append(label).append('\n');
         }
-        if (values.containsKey("d_off")) summary.append("꺼진 모듈  ").append(dModuleNames("d_off")).append('\n');
-        if (values.containsKey("d_fused")) summary.append("충돌로 차단된 모듈  ").append(dModuleNames("d_fused")).append('\n');
-        if ("1".equals(cleared)) summary.append("이전 D 모듈 차단을 해제했습니다.");
+        if (values.containsKey("d_off")) summary.append(t("꺼진 모듈  ", "Disabled modules  ")).append(dModuleNames("d_off")).append('\n');
+        if (values.containsKey("d_fused")) summary.append(t("충돌로 차단된 모듈  ", "Blocked after crashes  ")).append(dModuleNames("d_fused")).append('\n');
+        if ("1".equals(cleared)) summary.append(t("이전 D 모듈 차단을 해제했습니다.", "Previous D module block cleared."));
         return summary.toString().trim();
     }
 
     private String dModuleNames(String key) {
         String modules = get(key, "");
-        if ("none".equals(modules)) return "없음";
-        return modules.length() == 0 ? "확인 불가" : modules.replace(",", ", ");
+        if ("none".equals(modules)) return t("없음", "None");
+        return modules.length() == 0 ? t("확인 불가", "Unavailable") : modules.replace(",", ", ");
     }
 
     static final int TAB_RECORD = 0, TAB_DIAG = 4;
@@ -192,7 +194,7 @@ final class StatusModel {
 
     /** The main screen names the mode. dev_mode comes from control.sh (dev.mode of this BUILD), never from the app. */
     String modeLine() {
-        return "단풍 " + get("build", "?") + "  ·  " + (on("dev_mode") ? "개발 모드" : "배포판");
+        return t("단풍 ", "Danpung ") + get("build", "?") + "  ·  " + (on("dev_mode") ? t("개발 모드", "Developer mode") : t("배포판", "Standard"));
     }
 
     boolean cpClimateThemeOn() {
@@ -215,15 +217,15 @@ final class StatusModel {
     }
 
     String cpModeLine(boolean devMode) {
-        return "무선 설정 모드  " + cpModeName(cpSelectedMode(devMode))
-                + "\n현재 CarPlay 모드  " + cpModeName(get("cp_mode_live", ""));
+        return t("무선 설정 모드  ", "Wireless setting  ") + cpModeName(cpSelectedMode(devMode))
+                + t("\n현재 CarPlay 모드  ", "\nCurrent CarPlay mode  ") + cpModeName(get("cp_mode_live", ""));
     }
 
     private static String cpModeName(String mode) {
-        if ("S0".equals(mode)) return "S0 순정";
-        if ("S1".equals(mode)) return "S1 표준 외관·월페이퍼 + 공조";
-        if ("S2".equals(mode)) return "S2 Ultra 테마 + 공조";
-        return "확인 대기";
+        if ("S0".equals(mode)) return t("S0 순정", "S0 Stock");
+        if ("S1".equals(mode)) return t("S1 표준 외관·월페이퍼 + 공조", "S1 Standard appearance, wallpaper and climate");
+        if ("S2".equals(mode)) return t("S2 Ultra 테마 + 공조", "S2 Ultra theme and climate");
+        return t("확인 대기", "Pending");
     }
 
     // cp_probe v1. Keep wire indexes so a malformed field cannot shift the lane counters.
@@ -232,15 +234,15 @@ final class StatusModel {
     };
 
     private static String probeMask(int value) {
-        return value < 0 ? "미확인" : Integer.toString(value);
+        return value < 0 ? t("미확인", "Unknown") : Integer.toString(value);
     }
 
     /** The UI snapshot records observations on the head unit only. Empty means absent or invalid. */
     String cpProbeSummary() {
         if (!on("dev_mode")) return "";
         String raw = get("cp_probe", "");
-        if ("off".equals(raw)) return "수동 기록이 꺼져 있습니다.";
-        if ("waiting".equals(raw)) return "기록 중 · CarPlay 연결 대기";
+        if ("off".equals(raw)) return t("수동 기록이 꺼져 있습니다.", "Manual recording is off.");
+        if ("waiting".equals(raw)) return t("기록 중 · CarPlay 연결 대기", "Recording · Waiting for CarPlay");
         if (raw.length() > 96) return "";
         String[] fields = raw.split(";", -1);
         if (fields.length != 16 || !"v1".equals(fields[0])) return "";
@@ -261,7 +263,7 @@ final class StatusModel {
         String lanes;
         if (sets == 0) {
             if (!"-".equals(last)) return "";
-            lanes = "차로 미수신 · 판정 보류";
+            lanes = t("차로 미수신 · 판정 보류", "No lane data yet");
         } else {
             if (last.length() < 1 || last.length() > 8) return "";
             int recentGood = 0, recentPreferred = 0;
@@ -276,44 +278,44 @@ final class StatusModel {
             }
             if (recentGood > good || recentPreferred > preferred
                     || good + preferred - recentGood - recentPreferred > 8 * (sets - 1)) return "";
-            lanes = "원본 st=1 " + (good == 0 ? "미관측" : "수신 " + good + "개")
-                    + " · st=2 누적 " + preferred + "개"
-                    + "\n차로 " + sets + "묶음 · 최근 " + order
-                    + (recentPreferred > 1 ? " (추천 " + recentPreferred + "개)" : "");
+            lanes = t("원본 st=1 ", "Raw st=1 ") + (good == 0 ? t("미관측", "Unseen") : t("수신 ", "Received ") + good + t("개", " items"))
+                    + t(" · st=2 누적 ", " · Total st=2 ") + preferred + t("개", " items")
+                    + t("\n차로 ", "\nLane groups · ") + sets + t("묶음 · 최근 ", " · Recent ") + order
+                    + (recentPreferred > 1 ? t(" (추천 ", " (recommended ") + recentPreferred + t("개)", ")") : "");
         }
         String selected = cpSelectedMode(true);
-        String mode = v[3] < 0 ? "미확인" : "S" + v[3];
-        String size = v[6] == 0 || v[7] == 0 ? "크기 미확인" : v[6] + "×" + v[7] + " mm";
-        String edge = v[8] == 1 ? "하단" : v[8] == 2 ? "왼쪽" : "미확인";
-        String route = v[10] == 0 ? "경로 대기" : v[10] == 1 ? "경로 응답" : "경로 종료";
-        return "설정 " + (selected.isEmpty() ? "미확인" : selected) + " · 연결 " + v[1]
-                + (v[2] == 0 ? " 종료" : "") + " · 관측 " + mode
-                + (v[9] == 1 ? " · 첫 협상 공조 보호" : "")
-                + "\n제안 " + probeMask(v[4]) + " / 활성 " + probeMask(v[5]) + " · " + size + " · 독 " + edge
-                + " · " + route + " · 회전 상태 " + (v[11] == 1 ? "관측" : "미관측")
+        String mode = v[3] < 0 ? t("미확인", "Unknown") : "S" + v[3];
+        String size = v[6] == 0 || v[7] == 0 ? t("크기 미확인", "Size unknown") : v[6] + "×" + v[7] + " mm";
+        String edge = v[8] == 1 ? t("하단", "Bottom") : v[8] == 2 ? t("왼쪽", "Left") : t("미확인", "Unknown");
+        String route = v[10] == 0 ? t("경로 대기", "Waiting for route") : v[10] == 1 ? t("경로 응답", "Route received") : t("경로 종료", "Route ended");
+        return t("설정 ", "Setting ") + (selected.isEmpty() ? t("미확인", "Unknown") : selected) + t(" · 연결 ", " · Link ") + v[1]
+                + (v[2] == 0 ? t(" 종료", " ended") : "") + t(" · 관측 ", " · Observed ") + mode
+                + (v[9] == 1 ? t(" · 첫 협상 공조 보호", " · Initial climate protection") : "")
+                + t("\n제안 ", "\nOffered ") + probeMask(v[4]) + t(" / 활성 ", " / Active ") + probeMask(v[5]) + " · " + size + t(" · 독 ", " · Dock ") + edge
+                + " · " + route + t(" · 회전 상태 ", " · Turn ") + (v[11] == 1 ? t("관측", "Seen") : t("미관측", "Unseen"))
                 + "\n" + lanes;
     }
 
     /** the five CarPlay theme readiness states derived by control.sh from sys.danpung.cptheme. */
     String cpThemeStateLine() {
         String s = get("cp_theme_state", "");
-        if ("off".equals(s)) return "CarPlay 테마 상태: 꺼짐";
-        if ("wait_first".equals(s)) return "CarPlay 테마 상태: 첫 연결 대기(다음 연결부터 적용)";
-        if ("preparing".equals(s)) return "CarPlay 테마 상태: 준비 중";
-        if ("ready".equals(s)) return "CarPlay 테마 상태: 준비 완료";
-        if ("guarded".equals(s)) return "CarPlay 테마 상태: 이번 시동 Ultra 테마 보호 중지";
-        return "CarPlay 테마 상태: ?";
+        if ("off".equals(s)) return t("CarPlay 테마 상태: 꺼짐", "CarPlay theme · Off");
+        if ("wait_first".equals(s)) return t("CarPlay 테마 상태: 첫 연결 대기(다음 연결부터 적용)", "CarPlay theme · Awaiting first connection");
+        if ("preparing".equals(s)) return t("CarPlay 테마 상태: 준비 중", "CarPlay theme · Preparing");
+        if ("ready".equals(s)) return t("CarPlay 테마 상태: 준비 완료", "CarPlay theme · Ready");
+        if ("guarded".equals(s)) return t("CarPlay 테마 상태: 이번 시동 Ultra 테마 보호 중지", "CarPlay Ultra theme suspended until reboot");
+        return t("CarPlay 테마 상태: ?", "CarPlay theme · Unknown");
     }
 
     /** The DiPO diagnostic is the last CarPlay signal, not the phone's rendered theme or AA state. */
     String cpAppearanceStateLine() {
         String live = get("cp_appearance_live", "");
-        if ("unobserved".equals(live)) return "CarPlay 주야간 신호 대기 중";
+        if ("unobserved".equals(live)) return t("CarPlay 주야간 신호 대기 중", "Waiting for CarPlay day/night signal");
         String[] f = live.split(";", -1);
-        if (f.length != 6 || !"v1".equals(f[0])) return "CarPlay 주야간 신호 미확인";
-        String car = "0".equals(f[2]) ? "주간" : "1".equals(f[2]) ? "야간" : "미확인";
-        String eff = "0".equals(f[3]) ? "주간" : "1".equals(f[3]) ? "야간" : "미확인";
-        return "CarPlay 최근 신호 " + eff + " · 차량 입력 " + car;
+        if (f.length != 6 || !"v1".equals(f[0])) return t("CarPlay 주야간 신호 미확인", "CarPlay day/night signal unknown");
+        String car = "0".equals(f[2]) ? t("주간", "Day") : "1".equals(f[2]) ? t("야간", "Night") : t("미확인", "Unknown");
+        String eff = "0".equals(f[3]) ? t("주간", "Day") : "1".equals(f[3]) ? t("야간", "Night") : t("미확인", "Unknown");
+        return t("CarPlay 최근 신호 ", "Latest CarPlay signal · ") + eff + t(" · 차량 입력 ", " · Vehicle ") + car;
     }
 
     static boolean isAllowedAaDpi(int value) {
@@ -327,9 +329,9 @@ final class StatusModel {
 
     String aaDpiLine() {
         String raw = get("aa_dpi", "");
-        if (raw.length() == 0) return "Android Auto 화면 밀도(DPI): ?";
+        if (raw.length() == 0) return t("Android Auto 화면 밀도(DPI): ?", "AA density unknown");
         int v = number("aa_dpi", -1);
-        return "Android Auto 화면 밀도(DPI): " + (isAllowedAaDpi(v) ? Integer.toString(v) : raw);
+        return t("Android Auto 화면 밀도(DPI): ", "AA density · ") + (isAllowedAaDpi(v) ? Integer.toString(v) : raw);
     }
 
     static final class AaClimateDiag {
@@ -367,11 +369,11 @@ final class StatusModel {
         }
 
         String layoutLabel() {
-            if (layout >= 1 && layout <= ClimateLayoutSpec.PRESETS.length) return "배치 " + layout;
+            if (layout >= 1 && layout <= ClimateLayoutSpec.PRESETS.length) return t("배치 ", "Layout ") + layout;
             if (hasExt) {
-                return "사용자 배치(좌 " + leftCount + "/우 " + rightCount + (compactFan ? " · 풍량 컴팩트" : "") + ")";
+                return t("사용자 배치(좌 ", "Custom (L ") + leftCount + t("/우 ", "/R ") + rightCount + (compactFan ? t(" · 풍량 컴팩트", " · Compact fan") : "") + ")";
             }
-            return "사용자 배치";
+            return t("사용자 배치", "Custom layout");
         }
 
         boolean isLiveSession() {
@@ -468,102 +470,106 @@ final class StatusModel {
     /** State 1 of 3-state layout status: unsaved draft edits in the builder. Empty when not dirty. */
     String ccLayoutDraftLine(ClimateLayoutSpec draft, boolean draftDirty) {
         if (!draftDirty || draft == null) return "";
-        return "편집 중(미저장): " + draft.summaryLabel() + "  ·  [배치 적용]을 눌러 저장하세요";
+        return t("편집 중(미저장): ", "Unsaved draft · ") + draft.summaryLabel() + t("  ·  [배치 적용]을 눌러 저장하세요", "  ·  Tap Apply layout to save");
     }
 
     /** State 2 of 3-state layout status: persisted cc.layout on disk (applies on next AA reconnect). */
     String ccLayoutSavedLine(boolean statusValid) {
-        if (!statusValid) return "저장됨(다음 AA 재연결부터 적용): 확인 중";
+        if (!statusValid) return t("저장됨(다음 AA 재연결부터 적용): 확인 중", "Saved for next AA connection · Checking");
         ClimateLayoutSpec saved = ClimateLayoutSpec.parseOrDefault(savedCcLayoutSpec());
         AaClimateDiag diag = saved.isEmpty() ? parseAaClimateDiag() : null;
         if (liveAaClimateMatchesSaved() || (diag != null && diag.matchesSpec(saved, 0))) {
-            return "저장됨: " + saved.summaryLabel();
+            return t("저장됨: ", "Saved · ") + saved.summaryLabel();
         }
-        return "저장됨(다음 AA 재연결부터 적용): " + saved.summaryLabel();
+        return t("저장됨(다음 AA 재연결부터 적용): ", "Saved for next AA connection · ") + saved.summaryLabel();
     }
 
     /** State 3 of 3-state layout status: layout currently declared/active in the live AA session. */
     String ccLayoutLiveLine(boolean statusValid) {
-        if (!statusValid) return "현재 AA 연결 적용됨: 확인 중";
-        if ("1.6".equals(get("aa_version", "6.1"))) return "현재 AA 연결 적용됨: 꺼짐 (버전 요청 1.6)";
+        if (!statusValid) return t("현재 AA 연결 적용됨: 확인 중", "Current AA layout · Checking");
+        if ("1.6".equals(get("aa_version", "6.1"))) return t("현재 AA 연결 적용됨: 꺼짐 (버전 요청 1.6)", "Current AA · Off (1.6 requested)");
         String s = get("aa_climate_state", "");
-        if (!on("aa_climate") || "off".equals(s)) return "현재 AA 연결 적용됨: 꺼짐";
+        if (!on("aa_climate") || "off".equals(s)) return t("현재 AA 연결 적용됨: 꺼짐", "Current AA · Off");
+        if ("paused".equals(s)) return t("이번 연결은 공조를 쉬고 다음 연결부터 저장한 배치를 사용합니다.", "Climate is paused for this connection. The saved layout returns on the next connection.");
         AaClimateDiag d = parseAaClimateDiag();
-        if ("guarded".equals(s) || (d != null && d.state == 4)) return "현재 AA 연결 적용됨: 이번 시동 보호 중지";
+        if ("guarded".equals(s) || (d != null && d.state == 4)) return t("현재 AA 연결 적용됨: 이번 시동 보호 중지", "Current AA · Suspended until reboot");
         if (hasLiveAaClimateSession()) {
             String raw = savedCcLayoutSpec();
             ClimateLayoutSpec saved = ClimateLayoutSpec.parseOrDefault(raw);
-            String stateTag = d != null ? (d.state == 3 ? "활성" : d.state == 2 ? "채널 13 열림" : "선언 완료")
-                    : ("active".equals(s) ? "활성" : "선언 완료");
+            String stateTag = d != null ? (d.state == 3 ? t("활성", "Active") : d.state == 2 ? t("채널 13 열림", "Channel 13 open") : t("선언 완료", "Advertised"))
+                    : ("active".equals(s) ? t("활성", "Active") : t("선언 완료", "Advertised"));
             if (d != null && d.matchesSpec(saved, expectedLayoutId(raw, saved))) {
-                return "현재 AA 연결 적용됨: " + saved.summaryLabel() + " (" + stateTag + ")";
+                return t("현재 AA 연결 적용됨: ", "Current AA · ") + saved.summaryLabel() + " (" + stateTag + ")";
             }
-            String liveLabel = d != null ? d.layoutLabel() : "연결 중";
-            return "현재 AA 연결 적용됨: " + liveLabel + " (" + stateTag + " · 저장 배치 반영은 AA 재연결 필요)";
+            String liveLabel = d != null ? d.layoutLabel() : t("연결 중", "Connecting");
+            return t("현재 AA 연결 적용됨: ", "Current AA · ") + liveLabel + " (" + stateTag + t(" · 저장 배치 반영은 AA 재연결 필요)", " · Reconnect to load the saved layout)");
         }
-        if (savedCcLayoutSpec().startsWith("v3:")) return "현재 AA 연결 적용됨: 공조 항목 없음";
-        return "현재 AA 연결 적용됨: 연결 대기 (AA 연결 시 저장 배치가 적용됩니다)";
+        if (savedCcLayoutSpec().startsWith("v3:")) return t("현재 AA 연결 적용됨: 공조 항목 없음", "Current AA · No controls");
+        return t("현재 AA 연결 적용됨: 연결 대기 (AA 연결 시 저장 배치가 적용됩니다)", "Waiting for AA. The saved layout applies on connection.");
     }
 
     /** Android Auto CarControl channel states derived by control.sh from sys.danpung.aaclimate. */
     String aaClimateStateLine() {
         if ("1.6".equals(get("aa_version", "6.1"))) {
-            return "공조 채널 상태: 버전 요청 6.1 선택 시 사용 가능 (현재 1.6)";
+            return t("공조 채널 상태: 버전 요청 6.1 선택 시 사용 가능 (현재 1.6)", "Climate requires version 6.1 (currently 1.6)");
         }
         String s = get("aa_climate_state", "");
-        if ("off".equals(s)) return "공조 채널 상태: 꺼짐";
+        if ("off".equals(s)) return t("공조 채널 상태: 꺼짐", "Climate channel · Off");
+        if ("paused".equals(s)) return t("공조 요청 반복으로 이번 연결만 일시 중지했습니다. 다음 연결에서 복원됩니다.", "Repeated requests paused climate for this connection. It returns next time.");
+        if ("1".equals(get("aa_pause_next", "0")) && !"guarded".equals(s))
+            return t("공조 요청이 반복됐습니다. 3분 안에 다시 연결하면 한 번만 공조를 쉽니다.", "Repeated climate requests. Reconnect within 3 minutes to skip climate once.");
         boolean savedEmpty = savedCcLayoutSpec().startsWith("v3:");
-        if ("waiting".equals(s)) return savedEmpty ? "공조 채널 상태: 공조 항목 없음" : "공조 채널 상태: 연결 대기";
-        if ("declared".equals(s)) return "공조 채널 상태: 선언 완료 · 스마트폰 공조 UI 미요청";
-        if ("active".equals(s)) return "공조 채널 상태: 연결됨 (채널 13 활성)";
-        if ("guarded".equals(s)) return "공조 채널 상태: 이번 시동 보호 중지";
+        if ("waiting".equals(s)) return savedEmpty ? t("공조 채널 상태: 공조 항목 없음", "Climate channel · No controls") : t("공조 채널 상태: 연결 대기", "Climate channel · Waiting");
+        if ("declared".equals(s)) return t("공조 채널 상태: 선언 완료 · 스마트폰 공조 UI 미요청", "Climate advertised · Phone has not requested the controls");
+        if ("active".equals(s)) return t("공조 채널 상태: 연결됨 (채널 13 활성)", "Climate connected · Channel 13 active");
+        if ("guarded".equals(s)) return t("공조 채널 상태: 이번 시동 보호 중지", "Climate suspended until reboot");
         AaClimateDiag d = parseAaClimateDiag();
         if (d != null) {
             String layoutLabel = d.layoutLabel();
-            if (d.state == 4) return "공조 채널 상태: 이번 시동 보호 중지";
+            if (d.state == 4) return t("공조 채널 상태: 이번 시동 보호 중지", "Climate suspended until reboot");
             if (d.state == 1) {
-                return "공조 채널 상태: 선언 완료(" + layoutLabel + ") · 폰이 채널 13을 열지 않음";
+                return t("공조 채널 상태: 선언 완료(", "Climate advertised (") + layoutLabel + t(") · 폰이 채널 13을 열지 않음", ") · Phone did not open channel 13");
             }
             if (d.state == 2) {
-                if (d.lOk == 0 && d.lRef == 0) return "공조 채널 상태: 채널 13 열림(" + layoutLabel + ") · 구독 요청 대기";
-                return "공조 채널 상태: 채널 13 열림(" + layoutLabel + ") · 구독 " + d.lOk + "수락/" + d.lRef + "거절";
+                if (d.lOk == 0 && d.lRef == 0) return t("공조 채널 상태: 채널 13 열림(", "Channel 13 open (") + layoutLabel + t(") · 구독 요청 대기", ") · Waiting for subscriptions");
+                return t("공조 채널 상태: 채널 13 열림(", "Channel 13 open (") + layoutLabel + t(") · 구독 ", ") · Subscriptions ") + d.lOk + t("수락/", " accepted / ") + d.lRef + t("거절", " rejected");
             }
             if (d.state == 3) {
-                String car = d.dipo == 1 ? "차량연동 정상" : d.dipo == 0 ? "차량연동 대기" : "차량연동 실패 코드 " + d.dipo;
-                return "공조 채널 상태: 활성(" + layoutLabel + " · 구독 " + d.lOk + "수락/" + d.lRef + "거절 · 송신 " + d.tx5 + " · 조작수신 " + d.rx1 + " · " + car + ")";
+                String car = d.dipo == 1 ? t("차량연동 정상", "Vehicle connected") : d.dipo == 0 ? t("차량연동 대기", "Waiting for vehicle") : t("차량연동 실패 코드 ", "Vehicle error ") + d.dipo;
+                return t("공조 채널 상태: 활성(", "Climate active (") + layoutLabel + t(" · 구독 ", " · Subscriptions ") + d.lOk + t("수락/", " accepted / ") + d.lRef + t("거절 · 송신 ", " rejected · Sent ") + d.tx5 + t(" · 조작수신 ", " · Commands ") + d.rx1 + " · " + car + ")";
             }
-            if (savedEmpty) return "공조 채널 상태: 공조 항목 없음";
-            if (d.last == 1) return "공조 채널 상태: 연결 대기 (직전 연결: 선언 완료 · " + layoutLabel + " · 폰 채널 13 미개방)";
+            if (savedEmpty) return t("공조 채널 상태: 공조 항목 없음", "Climate channel · No controls");
+            if (d.last == 1) return t("공조 채널 상태: 연결 대기 (직전 연결: 선언 완료 · ", "Waiting (last connection advertised · ") + layoutLabel + t(" · 폰 채널 13 미개방)", " · Channel 13 unopened)");
             if (d.last == 2) {
-                String sub = (d.lOk == 0 && d.lRef == 0) ? "구독 미요청" : "구독 " + d.lOk + "수락/" + d.lRef + "거절";
-                return "공조 채널 상태: 연결 대기 (직전 연결: 채널 13 열림 · " + layoutLabel + " · " + sub + ")";
+                String sub = (d.lOk == 0 && d.lRef == 0) ? t("구독 미요청", "No subscriptions") : t("구독 ", "Subscriptions ") + d.lOk + t("수락/", " accepted / ") + d.lRef + t("거절", " rejected");
+                return t("공조 채널 상태: 연결 대기 (직전 연결: 채널 13 열림 · ", "Waiting (last connection opened channel 13 · ") + layoutLabel + " · " + sub + ")";
             }
             if (d.last == 3) {
-                return "공조 채널 상태: 연결 대기 (직전 연결: 활성 · " + layoutLabel + " · 구독 " + d.lOk + "수락/" + d.lRef + "거절 · 송신 " + d.tx5 + " · 조작수신 " + d.rx1 + ")";
+                return t("공조 채널 상태: 연결 대기 (직전 연결: 활성 · ", "Waiting (last connection active · ") + layoutLabel + t(" · 구독 ", " · Subscriptions ") + d.lOk + t("수락/", " accepted / ") + d.lRef + t("거절 · 송신 ", " rejected · Sent ") + d.tx5 + t(" · 조작수신 ", " · Commands ") + d.rx1 + ")";
             }
-            return "공조 채널 상태: 연결 대기";
+            return t("공조 채널 상태: 연결 대기", "Climate channel · Waiting");
         }
-        return savedEmpty && on("aa_climate") ? "공조 채널 상태: 공조 항목 없음" : "공조 채널 상태: ?";
+        return savedEmpty && on("aa_climate") ? t("공조 채널 상태: 공조 항목 없음", "Climate channel · No controls") : t("공조 채널 상태: ?", "Climate channel unknown");
     }
 
     /** wireless Android Auto audio buffer setting label (numeric frame counts stay hidden). */
     String aaBufferLine() {
         String s = get("aa_buffer", "");
-        if ("normal".equals(s)) return "오디오 버퍼: 기본";
-        if ("large".equals(s)) return "오디오 버퍼: 크게";
-        return "오디오 버퍼: ?";
+        if ("normal".equals(s)) return t("오디오 버퍼: 기본", "Audio buffer · Default");
+        if ("large".equals(s)) return t("오디오 버퍼: 크게", "Audio buffer · Large");
+        return t("오디오 버퍼: ?", "Audio buffer unknown");
     }
 
     String cpClimateStateLine() {
         String s = get("cp_climate_state", "");
-        if ("off".equals(s)) return "CarPlay 공조 상태: 꺼짐";
-        if ("not_ready".equals(s)) return "CarPlay 공조 상태: 준비 대기 (다음 연결부터 적용)";
-        if ("idle".equals(s)) return "CarPlay 공조 상태: 대기 중 (연결 이력 없음)";
-        if ("no_offer".equals(s)) return "CarPlay 공조 상태: 연결됨 · iPhone이 공조 프로토콜을 제안하지 않음 (iOS 26 이상 필요)";
-        if ("setup_only".equals(s)) return "CarPlay 공조 상태: SETUP 활성 · 데이터 스트림 대기";
-        if ("active".equals(s)) return "CarPlay 공조 상태: 활성 (스트림 연결됨)";
-        if ("guarded".equals(s)) return "CarPlay 공조 상태: 이번 시동 보호 중지";
-        return "CarPlay 공조 상태: ?";
+        if ("off".equals(s)) return t("CarPlay 공조 상태: 꺼짐", "CarPlay climate · Off");
+        if ("not_ready".equals(s)) return t("CarPlay 공조 상태: 준비 대기 (다음 연결부터 적용)", "CarPlay climate · Reconnect to apply");
+        if ("idle".equals(s)) return t("CarPlay 공조 상태: 대기 중 (연결 이력 없음)", "CarPlay climate · No previous connection");
+        if ("no_offer".equals(s)) return t("CarPlay 공조 상태: 연결됨 · iPhone이 공조 프로토콜을 제안하지 않음 (iOS 26 이상 필요)", "Connected. iPhone did not offer climate. Requires iOS 26 or later.");
+        if ("setup_only".equals(s)) return t("CarPlay 공조 상태: SETUP 활성 · 데이터 스트림 대기", "CarPlay climate · SETUP active, waiting for data");
+        if ("active".equals(s)) return t("CarPlay 공조 상태: 활성 (스트림 연결됨)", "CarPlay climate · Stream connected");
+        if ("guarded".equals(s)) return t("CarPlay 공조 상태: 이번 시동 보호 중지", "CarPlay climate suspended until reboot");
+        return t("CarPlay 공조 상태: ?", "CarPlay climate unknown");
     }
 
     /** The last scenario control.sh holds, 0 for none. It stays after a reboot; this app stores nothing. */
@@ -606,12 +612,12 @@ final class StatusModel {
     /** The large line of the 시나리오 tab. */
     String scenarioLine(int shown) {
         String head = shown + ". " + Scenarios.title(shown);
-        if (scenarioActive()) return "진행 중: " + head + "  ·  단계 " + scenarioStep() + "/" + Scenarios.steps(shown);
-        if (shown == scenario() && number("scenario_result", 0) == 1) return "성공: " + head;
-        if (shown == scenario() && number("scenario_result", 0) == 2) return "실패: " + head;
-        String next = saveDue(shown) > 0 ? "USB 저장 " + saveDue(shown) + " 뒤 시작: " : "다음 시작: ";
-        if (scenario() > 0 && number("scenario_result", 0) == 1) return next + head + "  ·  " + scenario() + "번 성공";
-        if (scenario() > 0 && number("scenario_result", 0) == 2) return next + head + "  ·  " + scenario() + "번 실패";
+        if (scenarioActive()) return t("진행 중: ", "Running · ") + head + t("  ·  단계 ", "  ·  Step ") + scenarioStep() + "/" + Scenarios.steps(shown);
+        if (shown == scenario() && number("scenario_result", 0) == 1) return t("성공: ", "Passed · ") + head;
+        if (shown == scenario() && number("scenario_result", 0) == 2) return t("실패: ", "Failed · ") + head;
+        String next = saveDue(shown) > 0 ? t("USB 저장 ", "USB save ") + saveDue(shown) + t(" 뒤 시작: ", " then start · ") : t("다음 시작: ", "Start next · ");
+        if (scenario() > 0 && number("scenario_result", 0) == 1) return next + head + "  ·  " + scenario() + t("번 성공", " passed");
+        if (scenario() > 0 && number("scenario_result", 0) == 2) return next + head + "  ·  " + scenario() + t("번 실패", " failed");
         return next + head;
     }
 
@@ -651,39 +657,39 @@ final class StatusModel {
 
     String livepatchSummary() {
         PatchState state = patchState();
-        if (state == PatchState.UNKNOWN) return "LivePatch 상태: 확인 불가";
-        if (state == PatchState.SAFE) return "LivePatch 상태: 안전 모드 (순정 부팅 중 · 단풍 패치 비활성)";
-        String counts = "마운트 " + patchCount("mounted_ok") + "/" + patchCount("mounted_total")
-                + " · 팜 " + patchCount("farmed_ok") + "/" + patchCount("farmed_total");
-        String compat = "compat".equals(get("compat_tier", "")) ? " · 미명시 한국 차량 호환 적용" : "";
+        if (state == PatchState.UNKNOWN) return t("LivePatch 상태: 확인 불가", "LivePatch status unavailable");
+        if (state == PatchState.SAFE) return t("LivePatch 상태: 안전 모드 (순정 부팅 중 · 단풍 패치 비활성)", "Safe mode · Stock boot, Danpung patches off");
+        String counts = t("마운트 ", "Mounts ") + patchCount("mounted_ok") + "/" + patchCount("mounted_total")
+                + t(" · 팜 ", " · Farm ") + patchCount("farmed_ok") + "/" + patchCount("farmed_total");
+        String compat = "compat".equals(get("compat_tier", "")) ? t(" · 미명시 한국 차량 호환 적용", " · Compatibility for unlisted Korean model") : "";
         if (state == PatchState.FAULT) {
-            return "LivePatch 상태: 점검 필요 (래퍼 " + get("lp_wrapper", get("wrapper", "?")) + " · " + counts
-                    + " · 미적용 " + patchCount("unmounted") + compat + ")";
+            return t("LivePatch 상태: 점검 필요 (래퍼 ", "LivePatch needs attention (wrapper ") + get("lp_wrapper", get("wrapper", "?")) + " · " + counts
+                    + t(" · 미적용 ", " · Missing ") + patchCount("unmounted") + compat + ")";
         }
-        return "LivePatch 상태: 정상 (" + counts + compat + ")";
+        return t("LivePatch 상태: 정상 (", "LivePatch OK (") + counts + compat + ")";
     }
 
     String livepatchNavNote() {
         PatchState state = patchState();
-        if (state == PatchState.UNKNOWN) return "차선 · 연결 · 상태 · 무결성";
-        if (state == PatchState.SAFE) return "안전 모드 (순정)";
-        if (state == PatchState.FAULT) return "점검 필요 (미적용 " + patchCount("unmounted") + ")";
-        String label = state == PatchState.COMPATIBLE ? "호환 적용 (" : "정상 (";
+        if (state == PatchState.UNKNOWN) return t("차선 · 연결 · 상태 · 무결성", "Lanes · Link · Status · Integrity");
+        if (state == PatchState.SAFE) return t("안전 모드 (순정)", "Safe mode (stock)");
+        if (state == PatchState.FAULT) return t("점검 필요 (미적용 ", "Check (missing ") + patchCount("unmounted") + ")";
+        String label = state == PatchState.COMPATIBLE ? t("호환 적용 (", "Compatible (") : t("정상 (", "OK (");
         return label + (patchCount("mounted_ok") + patchCount("farmed_ok")) + "/"
                 + (patchCount("mounted_total") + patchCount("farmed_total")) + ")";
     }
 
     String mountMetric() {
         PatchState s = patchState();
-        if (s == PatchState.UNKNOWN) return "확인 중";
-        if (s == PatchState.SAFE) return "안전 모드";
+        if (s == PatchState.UNKNOWN) return t("확인 중", "Checking");
+        if (s == PatchState.SAFE) return t("안전 모드", "Safe mode");
         return patchCount("mounted_ok") + " / " + patchCount("mounted_total");
     }
 
     String farmMetric() {
         PatchState s = patchState();
-        if (s == PatchState.UNKNOWN) return "확인 중";
-        if (s == PatchState.SAFE) return "비활성";
+        if (s == PatchState.UNKNOWN) return t("확인 중", "Checking");
+        if (s == PatchState.SAFE) return t("비활성", "Inactive");
         return patchCount("farmed_ok") + " / " + patchCount("farmed_total");
     }
 
@@ -691,32 +697,32 @@ final class StatusModel {
     String recordingLine() {
         if (jobRunning()) {
             String kind = get("job_kind", "");
-            if ("check".equals(kind)) return "변속 값 읽는 중 (표시 없음)";
-            if ("livepatch-repair".equals(kind)) return "LivePatch 패치 다시 빌드 중";
-            if ("stop".equals(kind)) return "기록 종료 중";
-            return "pattern".equals(kind) ? "패턴 시험 중" : "USB에 저장 중, USB를 빼지 마세요";
+            if ("check".equals(kind)) return t("변속 값 읽는 중 (표시 없음)", "Reading gear without display");
+            if ("livepatch-repair".equals(kind)) return t("LivePatch 패치 다시 빌드 중", "Rebuilding patches");
+            if ("stop".equals(kind)) return t("기록 종료 중", "Stopping recording");
+            return "pattern".equals(kind) ? t("패턴 시험 중", "Testing cluster") : t("USB에 저장 중, USB를 빼지 마세요", "Saving to USB. Keep the drive connected.");
         }
-        if (on("recording")) return on("session") ? "기록 중" : "상시 기록 중";
-        if (on("paused")) return "상시 기록 쉬는 중 (다음 부팅까지)";
-        if ("low_space".equals(get("alert", ""))) return "저장 공간 부족으로 멈춤";
-        if ("restart_limit".equals(get("alert", ""))) return "기록기가 반복 종료되어 멈춤";
-        return on("unsaved") ? "멈춤, 저장하지 않은 기록 있음" : "기록 중 아님";
+        if (on("recording")) return on("session") ? t("기록 중", "Recording") : t("상시 기록 중", "Auto recording");
+        if (on("paused")) return t("상시 기록 쉬는 중 (다음 부팅까지)", "Auto recording paused until reboot");
+        if ("low_space".equals(get("alert", ""))) return t("저장 공간 부족으로 멈춤", "Stopped · Low storage");
+        if ("restart_limit".equals(get("alert", ""))) return t("기록기가 반복 종료되어 멈춤", "Stopped · Repeated recorder exits");
+        return on("unsaved") ? t("멈춤, 저장하지 않은 기록 있음", "Stopped · Unsaved logs") : t("기록 중 아님", "Idle");
     }
 
     /** What a detached job says when it starts. A check sends nothing to the cluster, so it never says a test began. */
     static String startText(String action) {
-        if ("collect".equals(action)) return "저장을 시작했습니다. 끝날 때까지 USB를 빼지 마세요.";
-        if ("stop".equals(action)) return "기록을 종료하는 중...";
-        if ("livepatch-repair".equals(action)) return "패치 다시 빌드를 시작했습니다. 완료될 때까지 기다려 주세요.";
-        return "pattern check".equals(action) ? "변속 값을 읽는 중입니다 (표시 없음)." : "패턴 시험을 시작했습니다.";
+        if ("collect".equals(action)) return t("저장을 시작했습니다. 끝날 때까지 USB를 빼지 마세요.", "Saving. Keep the USB drive connected until complete.");
+        if ("stop".equals(action)) return t("기록을 종료하는 중...", "Stopping recording…");
+        if ("livepatch-repair".equals(action)) return t("패치 다시 빌드를 시작했습니다. 완료될 때까지 기다려 주세요.", "Rebuilding patches. Please wait.");
+        return "pattern check".equals(action) ? t("변속 값을 읽는 중입니다 (표시 없음).", "Reading gear without changing the display.") : t("패턴 시험을 시작했습니다.", "Cluster test started.");
     }
 
     /** L3: messages with any lane field, out of all guidance messages. */
     String laneMetric() {
         String value = get("lane_summary", "none");
         int slash = value.indexOf('/');
-        if (slash <= 0) return "없음";
-        return value + " 메시지";
+        if (slash <= 0) return t("없음", "None");
+        return value + t(" 메시지", " messages");
     }
 
     /** Clamps an AR distance value inside 50..1000 m. */
@@ -761,18 +767,18 @@ final class StatusModel {
     /** AR switch distance summary reflecting either live saved values or in-progress batch draft edits. */
     String arDraftLine(int fixed, int lowKmh, int lowM, int highKmh, int highM, boolean dirty) {
         if (!on("ar_speed")) {
-            return "근접 안내 전환 거리: 고정 " + fixed + " m (속도 연동 꺼짐)" + (dirty ? " · 미적용" : "");
+            return t("근접 안내 전환 거리: 고정 ", "Close-up at ") + fixed + t(" m (속도 연동 꺼짐)", " m (fixed)") + (dirty ? t(" · 미적용", " · Pending") : "");
         }
-        String band = "속도 연동: " + lowKmh + " km/h 이하 " + lowM + " m, " + highKmh + " km/h 이상 " + highM + " m"
-                + (dirty ? " · 미적용" : "");
-        if (lowKmh >= highKmh) return band + "\n저속 속도가 고속 속도보다 작아야 합니다. 지금은 고정 " + fixed + " m";
-        if (dirty) return band + "\n[적용]을 누르면 변경된 값이 2초 내에 반영됩니다.";
+        String band = t("속도 연동: ", "By speed · ") + lowKmh + t(" km/h 이하 ", " km/h or less → ") + lowM + " m, " + highKmh + t(" km/h 이상 ", " km/h or more → ") + highM + " m"
+                + (dirty ? t(" · 미적용", " · Pending") : "");
+        if (lowKmh >= highKmh) return band + t("\n저속 속도가 고속 속도보다 작아야 합니다. 지금은 고정 ", "\nLow speed must be below high speed. Using a fixed ") + fixed + " m";
+        if (dirty) return band + t("\n[적용]을 누르면 변경된 값이 2초 내에 반영됩니다.", "\nTap Apply for changes to take effect within 2 seconds.");
         String source = "cp".equals(get("ar_src", "-")) ? "CarPlay" : "Android Auto";
         int mode = number("ar_mode", -1), window = number("ar_win", -1);
-        if (mode == 1 && window > 0) return band + "\n지금 " + window + " m (" + number("ar_kmh", -1) + " km/h, " + source + ")";
+        if (mode == 1 && window > 0) return band + t("\n지금 ", "\nCurrent distance ") + window + " m (" + number("ar_kmh", -1) + " km/h, " + source + ")";
         // A stale sample keeps the last speed's window (before any reading the low-speed distance), never the fixed one.
-        if (mode == 2 && window > 0) return band + "\n지금 " + window + " m (속도를 읽지 못함, 마지막 속도 기준, " + source + ")";
-        return band + "\n지금 속도: 안내 중에만 읽습니다. 속도를 읽기 전에는 " + lowM + " m";
+        if (mode == 2 && window > 0) return band + t("\n지금 ", "\nCurrent distance ") + window + t(" m (속도를 읽지 못함, 마지막 속도 기준, ", " m (using last known speed, ") + source + ")";
+        return band + t("\n지금 속도: 안내 중에만 읽습니다. 속도를 읽기 전에는 ", "\nSpeed is read during guidance. Until then, using ") + lowM + " m";
     }
 
     /** Lines of diag or a finished job, as text. */
@@ -781,32 +787,32 @@ final class StatusModel {
         for (Map.Entry<String, String> entry : values.entrySet()) {
             out.append(entry.getKey()).append(" = ").append(entry.getValue()).append('\n');
         }
-        for (String line : lines) out.append(line).append('\n');
+        for (String line : lines) out.append(ControlMessages.display(line)).append('\n');
         return out.toString();
     }
 
     /** What a plain action said. Nothing said and exit 0 is the empty string: the last message stays. */
     String actionText(int exitCode) {
-        return exitCode == 0 ? outputText() : "실패\n" + outputText();
+        return exitCode == 0 ? outputText() : t("실패\n", "Failed\n") + outputText();
     }
 
     /** For a failed ui-state: its own words, because that is all that is known. */
     String failureText() {
         String said = outputText();
-        return said.length() > 0 ? said : "응답이 없습니다.\n";
+        return said.length() > 0 ? said : t("응답이 없습니다.\n", "No response.\n");
     }
 
     /** job-status. Empty while a job has printed nothing yet, so the start text is not blanked. */
     String jobText() {
         String said = outputText();
-        if ("lost".equals(get("job", ""))) return said + "작업이 중간에 끊겨 결과를 확인할 수 없습니다.\n";
-        if (said.length() == 0 && "done".equals(get("job", "")) && !"0".equals(get("rc", "0"))) return "작업이 실패했습니다.\n";
+        if ("lost".equals(get("job", ""))) return said + t("작업이 중간에 끊겨 결과를 확인할 수 없습니다.\n", "Interrupted. Result unavailable.\n");
+        if (said.length() == 0 && "done".equals(get("job", "")) && !"0".equals(get("rc", "0"))) return t("작업이 실패했습니다.\n", "Task failed.\n");
         return said;
     }
 
     String outputText() {
         StringBuilder out = new StringBuilder();
-        for (String line : lines) out.append(line).append('\n');
+        for (String line : lines) out.append(ControlMessages.display(line)).append('\n');
         return out.toString();
     }
 }

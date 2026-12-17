@@ -31,16 +31,29 @@ EQUIPMENT_MASK = (1 << 4) | (1 << 6) | (1 << 10) | (1 << 12) | (127 << 15)  # 41
 V1_EQUIPMENT_MASK = EQUIPMENT_MASK & ~((1 << 4) | (1 << 10))  # 4165696
 
 TRAMPOLINE_SPECS: tuple[tuple[str, str], ...] = (
-    ("packaging/runtime/dp-manager/control.sh", 'exec /data/nemesis/apps/danpung/bin/DCore ctl "$@"'),
-    ("packaging/runtime/dp-manager/climate.sh", 'exec /data/nemesis/apps/danpung/bin/DCore climate supervise "$@"'),
-    ("packaging/runtime/dp-manager/logd.sh", 'exec /data/nemesis/apps/danpung/bin/DCore logd supervise "$@"'),
-    ("packaging/runtime/dp-manager/native-health.sh", 'exec /data/nemesis/apps/danpung/bin/DCore health supervise "$@"'),
-    ("packaging/runtime/dp-usbwifi/service.sh", 'exec /data/nemesis/apps/danpung/bin/DCore usbwifi "$@"'),
+    ("packaging/runtime/dp-manager/control.sh", 'exec "$BIN" ctl "$@"'),
+    ("packaging/runtime/dp-manager/climate.sh", 'exec "$BIN" climate supervise "$@"'),
+    ("packaging/runtime/dp-manager/logd.sh", 'exec "$BIN" logd supervise "$@"'),
+    ("packaging/runtime/dp-manager/native-health.sh", 'exec "$BIN" health supervise "$@"'),
+    ("packaging/runtime/dp-usbwifi/service.sh", 'exec "$BIN" usbwifi "$@"'),
     ("packaging/runtime/scripts/pre.sh", 'exec ./bin/DCore hook pre "$@"'),
-    ("packaging/runtime/scripts/post.sh", 'exec /data/nemesis/apps/danpung/bin/DCore hook post "$@"'),
-    ("packaging/runtime/scripts/preun.sh", 'exec /data/nemesis/apps/danpung/bin/DCore hook preun "$@"'),
-    ("packaging/runtime/scripts/postun.sh", 'exec /data/nemesis/apps/danpung/bin/DCore hook postun "$@"'),
+    ("packaging/runtime/scripts/post.sh", 'exec "$BIN" hook post "$@"'),
+    ("packaging/runtime/scripts/preun.sh", 'exec "$BIN" hook preun "$@"'),
+    ("packaging/runtime/scripts/postun.sh", 'exec "$BIN" hook postun "$@"'),
 )
+
+INSTALLED_GUARD = r"""#!/system/bin/sh
+[ ! -L /data ] && [ ! -L /data/nemesis ] || exit 1
+APPS=/data/nemesis/apps
+if [ -L "$APPS" ]; then
+    # NEMESIS 1.17.4. The marker preserves any trailing newline in the link itself.
+    LINK=$(/system/bin/toolbox readlink "$APPS" && print -r -- .) || exit 1
+    APPS=/data/nemesis/storage/apps
+    [ "$LINK" = "$APPS"$'\n.' ] || exit 1
+    [ ! -L /data/nemesis/storage ] && [ ! -L "$APPS" ] && [ -d "$APPS" ] || exit 1
+fi
+BIN=$APPS/danpung/bin/DCore
+[ ! -L "$APPS/danpung" ] && [ ! -L "$APPS/danpung/bin" ] && [ ! -L "$BIN" ] || exit 1""".splitlines()
 
 SAFEMODE_SH = "packaging/safemode/NEMESIS.sh"
 
@@ -102,47 +115,14 @@ class ClimateDetectedShellTest(unittest.TestCase):
             lines = path.read_text(encoding="utf-8").splitlines()
             self.assertEqual(lines[0], "#!/system/bin/sh", f"Shebang mismatch in {rel}")
             self.assertEqual(lines[-1], expected_exec, f"DCore exec delegation mismatch in {rel}")
-            if rel.endswith("/postun.sh"):
-                self.assertEqual(
-                    lines,
-                    [
-                        "#!/system/bin/sh",
-                        '[ -e "/data/nemesis/apps/danpung/bin/DCore" ] || exit 0',
-                        "chmod 0755 /data/nemesis/apps/danpung/bin/DCore 2>/dev/null",
-                        expected_exec,
-                    ],
-                )
-            elif rel.endswith("/pre.sh"):
-                self.assertEqual(
-                    lines,
-                    [
-                        "#!/system/bin/sh",
-                        "chmod 0755 ./bin/DCore 2>/dev/null",
-                        expected_exec,
-                    ],
-                )
-            elif rel.endswith(("/post.sh", "/preun.sh")):
-                self.assertEqual(
-                    lines,
-                    [
-                        "#!/system/bin/sh",
-                        "chmod 0755 /data/nemesis/apps/danpung/bin/DCore 2>/dev/null",
-                        expected_exec,
-                    ],
-                    f"Unexpected install hook body in {rel}",
-                )
+            if rel.endswith("/pre.sh"):
+                expected = ["#!/system/bin/sh", "chmod 0755 ./bin/DCore 2>/dev/null", expected_exec]
             else:
-                self.assertEqual(
-                    lines,
-                    [
-                        "#!/system/bin/sh",
-                        "BIN=/data/nemesis/apps/danpung/bin/DCore",
-                        '[ -L /data/nemesis ] || [ -L /data/nemesis/apps ] || [ -L /data/nemesis/apps/danpung ] || [ -L /data/nemesis/apps/danpung/bin ] || [ -L "$BIN" ] && exit 1',
-                        'chmod 0755 "$BIN" 2>/dev/null',
-                        expected_exec,
-                    ],
-                    f"Unexpected trampoline body in {rel}",
-                )
+                expected = list(INSTALLED_GUARD)
+                if rel.endswith("/postun.sh"):
+                    expected.append('[ -e "$BIN" ] || exit 0')
+                expected.extend(['[ -f "$BIN" ] || exit 1', 'chmod 0755 "$BIN" 2>/dev/null', expected_exec])
+            self.assertEqual(lines, expected, f"Unexpected trampoline body in {rel}")
 
         dp_manager_dir = ROOT / "packaging/runtime/dp-manager"
         files_map = json.loads((ROOT / "packaging/files.json").read_text(encoding="utf-8"))
@@ -222,15 +202,15 @@ class ClimateDetectedShellTest(unittest.TestCase):
             'matches!(*head, "CVEV" | "ECOKMC") && m == "cvev_kr"',
             'd_common::projection_vehicle(product.as_bytes(), m.as_bytes(), b"")',
             '*version == "V040" && *sub == "001" && *date == "261103" && matches!(*var, "0000" | "S5W_M")',
-            '"NEEV" | "ECOHMC" => Some(m == "neev_kr")',
-            '"AX1" => Some(m == "ax1_kr")',
-            '"NX4" => Some(m == "nx4_kr")',
-            '"HYUNDAI" => Some(matches!(m, "ax1_kr" | "nx4_kr"))',
+            'if !native.is_empty() {',
             '"ambiguous".into()',
             '"unreadable".into()',
             '!m.ends_with("_kr")',
         ):
             self.assertIn(needle, platform_rs, f"Missing platform tier contract token: {needle}")
+        v040 = platform_rs.split('if *version == "V040" && *sub == "001"', 1)[1].split('let verified', 1)[0]
+        self.assertIn('d_common::projection_vehicle(product.as_bytes(), m.as_bytes(), b"")', v040)
+        self.assertIn('return "unsupported"', v040)
 
         # 4. danpung-cpc.detected preserved on --update (update_cmdline) and removed on full uninstall
         self.assertIn("fn update_cmdline(bytes: &[u8]) -> io::Result<bool>", uninstall_rs)

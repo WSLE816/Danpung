@@ -1,5 +1,7 @@
 package kr.danpung.manager;
 
+import static kr.danpung.manager.UiText.t;
+
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -23,7 +25,7 @@ final class UserPresetSlots {
         this.host = activity;
         this.carPlay = carPlay;
         this.draft = draft;
-        host.subHeading(page, "내 프리셋");
+        host.subHeading(page, t("내 프리셋", "My presets"));
         for (int i = 0; i < loads.length; i++) {
             final int index = i;
             loads[i] = host.plainButton("", new View.OnClickListener() {
@@ -31,13 +33,13 @@ final class UserPresetSlots {
                     if (ready && !values[index].isEmpty()) UserPresetSlots.this.draft.load(values[index]);
                 }
             });
-            saves[i] = host.plainButton("저장", new View.OnClickListener() {
+            saves[i] = host.plainButton(t("저장", "Save"), new View.OnClickListener() {
                 public void onClick(View view) {
                     if (ready) host.saveUserPreset(UserPresetSlots.this.carPlay, index + 1,
                             UserPresetSlots.this.draft.value(), !values[index].isEmpty());
                 }
             });
-            saves[i].setContentDescription("내 프리셋 " + (i + 1) + "에 저장");
+            saves[i].setContentDescription(t("내 프리셋 ", "Preset ") + (i + 1) + t("에 저장", " · Save"));
             host.presetRow(page, loads[i], saves[i]);
         }
     }
@@ -48,13 +50,13 @@ final class UserPresetSlots {
             values[i] = model.userPreset(carPlay, i + 1);
             boolean occupied = !values[i].isEmpty();
             boolean matches = occupied && values[i].equals(draft.value());
-            String title = "내 프리셋 " + (i + 1);
-            String summary = !occupied ? "비어 있음" : matches ? "현재 편집과 일치" : draft.summary(values[i]);
+            String title = t("내 프리셋 ", "Preset ") + (i + 1);
+            String summary = !occupied ? t("비어 있음", "Empty") : matches ? t("현재 편집과 일치", "Matches draft") : draft.summary(values[i]);
             host.chipLabel(loads[i], title, summary, matches);
             loads[i].setEnabled(enabled && occupied);
-            String action = occupied ? "덮어쓰기" : "저장";
+            String action = occupied ? t("덮어쓰기", "Replace") : t("저장", "Save");
             saves[i].setText(action);
-            saves[i].setContentDescription(title + "에 " + action);
+            saves[i].setContentDescription(title + t("에 ", " · ") + action);
             host.styleChipButton(saves[i], occupied);
             saves[i].setEnabled(enabled);
         }

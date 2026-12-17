@@ -12,10 +12,9 @@ import tempfile
 import tomllib
 import zipfile
 
-VERSION = "0.9.9-r5"
+VERSION = "1.0.0-r4"
 
-# Use a fresh package revision for the native DEX porter.
-PACKAGE_VERSION = "0.9.9.5"
+PACKAGE_VERSION = "1.0.0.4"
 
 LABEL = "danpung-" + VERSION
 WAVE = VERSION
@@ -64,7 +63,7 @@ V039_SELECTORS = (
 
 V040_SELECTORS = tuple(
     f"{product}.KOR.{variant}.V040.001.261103"
-    for product in ("ECOHMC", "NEEV", "AX1", "NX4", "HYUNDAI", "CVEV", "ECOKMC")
+    for product in ("ECOHMC", "NEEV", "AX1", "NX4", "HYUNDAI", "CVEV", "ECOKMC", "CEEV", "ECOHMCSE")
     for variant in ("0000", "S5W_M")
 )
 MULTI_VEHICLE_SELECTORS = V039_SELECTORS + V040_SELECTORS
@@ -144,8 +143,9 @@ OFFICIAL_PROFILES = {
     "ax1040": "hyundai/ax1/kor/261103",
     "nx4040": "hyundai/nx4/kor/261103",
     "cvev040": "kia/cvev/kor/261103",
+    "ceev040": "hyundai/ceev/kor/261103",
 }
-OFFICIAL_FAST_DELTA_COUNT = 41
+OFFICIAL_FAST_DELTA_COUNT = 47
 MULTI_VEHICLE_PROFILE_IDS = frozenset(OFFICIAL_PROFILES.values())
 
 
@@ -239,8 +239,7 @@ def native_output_reference(profile):
     A draft can inherit a digest only for byte-identical input. It is not a
     qualification. The packager still verifies the ARM output for external ports.
     """
-    if (VERSION != "0.9.9-r5" or PACKAGE_VERSION != "0.9.9.5"
-            or profile.get("id") not in MULTI_VEHICLE_PROFILE_IDS):
+    if profile.get("id") not in MULTI_VEHICLE_PROFILE_IDS:
         return profile
     expected_model = profile["id"].split("/")[1] + "_kr"
     core, = (r for r in profile["patches"] if r["index"] == 3)
@@ -256,7 +255,12 @@ def native_output_reference(profile):
                 "b15aa280387f2a050fd7febf60ba17d575f3c05806d7182770bb9b9a5be1eece")
     trial = ("a6da4c45aa6f581b06ab00c54b9ec611",
              "04e652dee7c2343e495fe7fccc3f59a1c57e715f544c6e93df997955ca2b6c6b")
-    if (core["out_md5"], core["output_sha256"]) not in (released, trial):
+    # Only the old r5 transition accepted both historical and new Core outputs.
+    # Keep validating the current input/output pair across later version bumps.
+    legacy = ((VERSION, PACKAGE_VERSION) == ("0.9.9-r5", "0.9.9.5")
+              and profile["id"] != OFFICIAL_PROFILES["ceev040"])
+    observed = core["out_md5"], core["output_sha256"]
+    if observed != trial and not (legacy and observed == released):
         raise ValueError("CarPlay Core 미승인 출력 지문")
     # Callers also replace DEX rows, so never share mutable patch rows with the input.
     return dict(profile, patches=[
@@ -1559,9 +1563,9 @@ def check_livepatch_scripts(
             checked.append(name)
     return checked
 
-PUBLIC_SETTING_COUNT = 24
-RETIRED_SETTING_COUNT = 19
-CLEANUP_PROPERTY_COUNT = 44
+PUBLIC_SETTING_COUNT = 25
+RETIRED_SETTING_COUNT = 20
+CLEANUP_PROPERTY_COUNT = 46
 
 
 def settings_contract(
@@ -1602,7 +1606,7 @@ def settings_contract(
     if preun is not None and re.search(r'^LP_PERSIST_PROPS="([^"]*)"$', preun.decode("utf-8"), re.M):
         cleanup = words(preun, "LP_PERSIST_PROPS")
         if len(cleanup) != CLEANUP_PROPERTY_COUNT or set(cleanup) != expected_cleanup:
-            fail("preun.sh must clear all forty-three persist.danpung.* properties")
+            fail(f"preun.sh must clear all {CLEANUP_PROPERTY_COUNT} persist.danpung.* properties")
     elif preun is not None:
         if "DCore" not in preun.decode("utf-8"):
             fail(f"preun.sh must declare LP_PERSIST_PROPS ({CLEANUP_PROPERTY_COUNT} entries) or delegate to DCore")

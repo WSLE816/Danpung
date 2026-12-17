@@ -87,7 +87,15 @@ fn list<T>(out: &mut String, items: &[T], mut each: impl FnMut(&mut String, &T))
     out.push(']');
 }
 
-fn part(out: &mut String, name: &str, tags: &[(&str, u8)], rules: &[(&str, &str)], file: &str, version: u32, keys: &str, rot: &[(&str, u32, u32, u32)]) {
+fn part(
+    out: &mut String,
+    name: &str,
+    tags: &[(&str, u8)],
+    rules: &[(&str, &str)],
+    stats: (&str, u32, &str),
+    rot: &[(&str, u32, u32, u32)],
+) {
+    let (file, version, keys) = stats;
     esc(out, name);
     out.push_str(":{\"tags\":");
     list(out, tags, |o, (t, p)| {
@@ -121,9 +129,9 @@ fn part(out: &mut String, name: &str, tags: &[(&str, u8)], rules: &[(&str, &str)
 
 pub(crate) fn json() -> String {
     let mut o = String::from("{\"schema\":\"danpung-logd-spec\",\"version\":1,");
-    part(&mut o, "basic", BASIC_TAG_SPEC, BASIC_RULES, "filter.stats", 3, BASIC_STATS, BASIC_ROT);
+    part(&mut o, "basic", BASIC_TAG_SPEC, BASIC_RULES, ("filter.stats", 3, BASIC_STATS), BASIC_ROT);
     o.push(',');
-    part(&mut o, "detail", DETAIL_TAG_SPEC, DETAIL_RULES, "detail.stats", 1, DETAIL_STATS, DETAIL_ROT);
+    part(&mut o, "detail", DETAIL_TAG_SPEC, DETAIL_RULES, ("detail.stats", 1, DETAIL_STATS), DETAIL_ROT);
     o.push_str("}\n");
     o
 }

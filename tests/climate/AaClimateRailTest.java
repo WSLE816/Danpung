@@ -408,6 +408,15 @@ public final class AaClimateRailTest {
             }
         }
         check("Car Control, direct vent op 27 jumps between face/face+feet/feet in one request", vent);
+        int[] auto = with(BASE, 10, 1, 13, 3, 17, 1 << 27);
+        check("AUTO allows an explicit direction with a live direct permission, no synthetic AUTO toggle",
+                DanpungCcProto.step(3, 3, auto, o) == 0 && o[0] == 27 && o[1] == 0x302 && o[2] == 3
+                && DanpungCcProto.step(3, 1, with(auto, 7, 0), o) == DanpungCcProto.NO_POLICY
+                && DanpungCcProto.step(3, 1, with(auto, 17, 0), o) == DanpungCcProto.NO_POLICY
+                && DanpungCcProto.step(3, 1, with(auto, 17, -1), o) == DanpungCcProto.NO_POLICY
+                && DanpungCcProto.step(3, 1, with(auto, 13, 4), o) == DanpungCcProto.NO_POLICY
+                && DanpungCcProto.step(3, 1, with(auto, 13, 10), o) == DanpungCcProto.NO_POLICY
+                && DanpungCcProto.step(3, 1, with(auto, 13, -1), o) == DanpungCcProto.NO_VALUE);
         boolean steps = true;
         for (int pair = 0; pair <= 1; pair++) for (int dir = -1; dir <= 1; dir += 2) {
             int level = kr.danpung.DanpungCcProto.level(pair, BASE), goal = level + 3 * dir;
@@ -682,6 +691,10 @@ public final class AaClimateRailTest {
             } else if (property == DanpungCcProto.FAN_SPEED && compact) {
                 if (associated.size() != 1 || !Arrays.equals((byte[]) associated.get(0), AUTO_PROPERTY))
                     throw new AssertionError("compact fan must reference HVAC_AUTO_ON");
+            } else if (property == 356517121) {
+                if (associated.size() != 1 || intField((byte[]) associated.get(0), 1) != 356582673
+                        || !Arrays.equals(messageField((byte[]) associated.get(0), 2), messageField(messageField(definition, 1), 2)))
+                    throw new AssertionError("direction must reference available directions at its own seat area");
             } else if (!associated.isEmpty()) throw new AssertionError("unexpected association for " + property);
         }
     }
@@ -693,11 +706,18 @@ public final class AaClimateRailTest {
         byte[] entry = DanpungCcProto.entry(spec, 0, 0);
         byte[] update = DanpungCcProto.groupUpdate(spec, all, 0);
         List<Object> configs = values(desc, 1);
-        int nAuto = 0, nPower = 0;
+        int nAuto = 0, nPower = 0, nDirections = 0;
         boolean fan = DanpungCcProto.hasPair(spec, 2);
         for (Object config : configs) {
             byte[] cfg = (byte[]) config;
             int id = intField(cfg, 1);
+            if (id == 356582673) {
+                nDirections++;
+                check(label + " read-only int32 direction array, front seats, no scalar bounds",
+                        intField(cfg, 2) == 7 && intField(cfg, 3) == 1 && intField(cfg, 5) == 3
+                        && values(cfg, 4).size() == 1 && Arrays.equals(messageField(cfg, 4), new byte[]{18,2,1,4})
+                        && values(cfg, 7).size() == 1 && Arrays.equals(messageField(cfg, 7), new byte[]{10,4,18,2,1,4}));
+            }
             if (id != AUTO_ID && id != 354419984) continue;
             if (id == AUTO_ID) nAuto++; else nPower++;
             check(label + " fan property " + id, intField(cfg, 2) == 2 && intField(cfg, 3) == (fan ? 3 : 1)
@@ -705,6 +725,14 @@ public final class AaClimateRailTest {
         }
         check(label + " implicit AUTO and POWER count", nPower == 1
                 && nAuto == (DanpungCcProto.isCompactFan(spec) && fan ? 1 : 0));
+        int[] list = {356582673, 3, 5, 0};
+        check(label + " available directions only where FAN_DIR is shown, LISTEN only",
+                nDirections == (DanpungCcProto.hasPair(spec, 3) ? 1 : 0)
+                && DanpungCcProto.pairsMask(spec, list, 0) == (nDirections << 20)
+                && DanpungCcProto.pairsMask(spec, new int[]{356582673, 0, 0, 0}, 0) == (nDirections << 20)
+                && DanpungCcProto.pairsMask(spec, new int[]{356582673, 3, 16, 0}, 0) == 0
+                && DanpungCcProto.pairsMask(spec, new int[]{356582673, 2, 5, 0}, 0) == 0
+                && DanpungCcProto.pair(spec, list, 0) == -1);
         byte[] group = messageField(messageField(desc, 2), 3);
         verifyGroup(group, controlCount, DanpungCcProto.isCompactFan(spec));
         byte[] service = messageField(entry, 1);
@@ -721,10 +749,10 @@ public final class AaClimateRailTest {
 
     private static void presetWireSizes() {
         int[][] expected = {
-            {773, 781, 317, 11, 13, 6, 7}, {773, 781, 317, 11, 13, 4, 9},
-            {825, 833, 337, 12, 14, 6, 8}, {587, 595, 225, 10, 9, 4, 5},
-            {305, 313, 94, 5, 3, 1, 2}, {781, 789, 305, 13, 12, 7, 5},
-            {719, 727, 281, 12, 12, 6, 6}
+            {815, 823, 331, 12, 13, 6, 7}, {815, 823, 331, 12, 13, 4, 9},
+            {867, 875, 351, 13, 14, 6, 8}, {629, 637, 239, 11, 9, 4, 5},
+            {305, 313, 94, 5, 3, 1, 2}, {823, 831, 319, 14, 12, 7, 5},
+            {761, 769, 295, 13, 12, 6, 6}
         };
         for (int i = 0; i < expected.length; i++) {
             int[] e = expected[i];
@@ -733,10 +761,10 @@ public final class AaClimateRailTest {
         }
         int[] reference = DanpungCcProto.parseLayout("v2:compact:SMART_SEAT_DRV,STEER_HEAT,FAN_SPEED,RECIRC,FRONT_DEF:"
                 + "SMART_SEAT_PASS,FAN_DIR,HEAT_RL,HEAT_RR,REAR_DEF");
-        verifyWireLayout("Compact user layout", reference, 619, 627, 237, 10, 10, 5, 5);
-        check("compact user layout keeps fingerprint 131616 and a 232 B PRIMARY group",
+        verifyWireLayout("Compact user layout", reference, 661, 669, 251, 11, 10, 5, 5);
+        check("compact user layout keeps fingerprint 131616 and has a 246 B PRIMARY group",
                 DanpungCcProto.specFingerprint(reference) == 131616
-                && DanpungCcProto.group(reference, DanpungCcProto.ALL, 0).length == 232);
+                && DanpungCcProto.group(reference, DanpungCcProto.ALL, 0).length == 246);
     }
 
     private static int wireType(byte[] packet) {
@@ -896,10 +924,10 @@ public final class AaClimateRailTest {
         byte[] d7Vent = kr.danpung.DanpungCcProto.descriptor(p7, kr.danpung.DanpungCcProto.ALL, 0x3, 0);
         int[] i7Heat = inspectDescriptorConfigs(d7Heat);
         int[] i7Vent = inspectDescriptorConfigs(d7Vent);
-        check("Preset 7 descriptor count is 12 for either signed range, keeps UNITS+IGNITION, and passes nameOk/groupUpdate",
-                i7Heat[0] == kr.danpung.DanpungCcProto.configs(p7, 0) && i7Heat[0] == 12
+        check("Preset 7 descriptor count is 13 for either signed range, keeps UNITS+IGNITION, and passes nameOk/groupUpdate",
+                i7Heat[0] == kr.danpung.DanpungCcProto.configs(p7, 0) && i7Heat[0] == 13
                 && i7Heat[1] == 0 && i7Heat[2] == 1 && i7Heat[3] == 1 && i7Heat[4] == 1
-                && i7Vent[0] == kr.danpung.DanpungCcProto.configs(p7, 0x3) && i7Vent[0] == 12
+                && i7Vent[0] == kr.danpung.DanpungCcProto.configs(p7, 0x3) && i7Vent[0] == 13
                 && i7Vent[1] == 0 && i7Vent[2] == 1 && i7Vent[3] == 1 && i7Vent[4] == 1
                 && kr.danpung.DanpungCcProto.nameOk(kr.danpung.DanpungCcProto.name(p7, 0, 0))
                 && kr.danpung.DanpungCcProto.nameOk(kr.danpung.DanpungCcProto.name(p7, 0x3, 0))

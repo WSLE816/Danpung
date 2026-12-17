@@ -722,6 +722,8 @@ impl SessionLatch {
     }
 
     /// 세션 도중 DCP2가 교체되어도 프로필은 입구와 일치시킨다. 주야간 값과 수동 선택은 계속 갱신한다.
+    #[cfg(any(test, target_os = "android",
+              all(feature = "host-ffi", target_os = "linux", target_pointer_width = "64")))]
     pub(crate) fn display_policy(&self, mut policy: Policy) -> Policy {
         if self.entered {
             policy.appearance_setting = (policy.appearance_setting & !DIAG_PROFILE_MASK)
@@ -923,7 +925,6 @@ mod tests {
         ] {
             for build in ["V039.001.260902", "V040.001.261103"] {
                 let supported = match direct {
-                    "CEEV" => build.starts_with("V039"),
                     "CVEV" => build.starts_with("V040"),
                     _ => true,
                 };

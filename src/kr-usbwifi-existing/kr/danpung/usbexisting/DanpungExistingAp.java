@@ -881,7 +881,74 @@ public final class DanpungExistingAp {
     public static void aaSendBegin(Object explorer, String peer, int tag){
         SendFrame cur=GpmWake.SEND_STACK.get();
         SendFrame parent=(tag==3&&cur!=null&&cur.tag==4&&cur.explorer==explorer&&samePeer(cur.peer,peer))?cur:null;
+        if(tag==4){
+            SendFrame incoming=incomingStart(explorer,peer);
+            if(incoming!=null){
+                GpmWake.SEND_STACK.set(incoming);
+                return;
+            }
+        }
         GpmWake.SEND_STACK.set(new SendFrame(explorer,peer,tag,false,null,null,null,0L,0L,Long.MAX_VALUE,parent));
+    }
+
+    // The phone's accepted StartRequest precedes the assignment of the OEM
+    // selected address. An empty selection is unambiguous only with one SPP link.
+    private static Object incomingLink(Object explorer,String peer) throws Exception {
+        Object conn=connection(explorer,peer,5);
+        if(conn==null)return null;
+        Object device=field(conn.getClass(),"mDevice").get(conn);
+        if(!peer.equals(peerAddress(device)))return null;
+        Object connected=call(explorer,"getConnectedDevice",new Class<?>[0]);
+        if(connected!=null&&!"".equals(connected)&&!peer.equals(connected))return null;
+        Object selected=call(explorer,"getStartRequestDevice",new Class<?>[0]);
+        if(peer.equals(selected))return conn;
+        if(selected!=null&&!"".equals(selected))return null;
+        Object map=field(explorer.getClass(),"mALConnectedThread").get(explorer);
+        return map instanceof Map&&((Map<?,?>)map).size()==1?conn:null;
+    }
+
+    private static SendFrame incomingStart(Object explorer,String peer){
+        try{
+            Object owner=field(explorer.getClass(),"mService").get(explorer);
+            if(owner==null)return null;
+            ServiceBinding b=snapshotBinding(1,owner);
+            if(b==null||!(b.wake instanceof GpmWake)||((GpmWake)b.wake).ownerThread!=Thread.currentThread())return null;
+            long seq;
+            synchronized(DanpungExistingAp.class){seq=cancelSeqLocked(explorer);}
+            Object conn=incomingLink(explorer,peer);
+            if(conn!=null)return new SendFrame(explorer,peer,4,false,b,conn,null,seq,0L,Long.MAX_VALUE,null);
+        }catch(Throwable unavailable){ /* keep the original send and service checks */ }
+        return null;
+    }
+
+    // A phone reconnect can reach sendStartServiceWireless with no wireless
+    // session. Reuse the stock preparation once, only after a confirmed write.
+    // Never initiate another negotiation or force a connection status.
+    private static void prepareIncomingStart(SendFrame response){
+        SendFrame request=response.parent;
+        if(request==null||request.tag!=4||request.binding==null||request.conn==null
+                ||!response.sppAttempted||!response.sppReported||!response.sppOk)return;
+        Object explorer=request.explorer,owner=request.binding.owner;
+        try{
+            Class<?>[] none=new Class<?>[0];
+            if(field(explorer.getClass(),"mService").get(explorer)!=owner
+                    ||field(owner.getClass(),"mWirelessExplorer").get(owner)!=explorer
+                    ||field(owner.getClass(),"mWifiTransport").get(owner)!=null)return;
+            Object dipo=field(explorer.getClass(),"mDipoManager").get(explorer);
+            if(!Integer.valueOf(0).equals(call(dipo,"getCurrentDiPOStat",none))
+                    ||!Boolean.FALSE.equals(call(owner,"isStartWaiting",none))
+                    ||((Integer)call(owner,"getSystemResetType",none)).intValue()>=0
+                    ||!Integer.valueOf(0).equals(call(owner,"getGpmConnectMode",none)))return;
+            Object manager=field(owner.getClass(),"mConnectionManager").get(owner);
+            if(manager==null||field(manager.getClass(),"mWirelessSession").get(manager)!=null
+                    ||!Integer.valueOf(0).equals(call(owner,"getWirelessConnectStatus",none))
+                    ||incomingLink(explorer,request.peer)!=request.conn)return;
+            synchronized(DanpungExistingAp.class){
+                if(!bindingCurrentLocked(request.binding)||cancelSeqLocked(explorer)!=request.cancelSeq)return;
+            }
+            call(explorer,"isEnableWirelessConnect",new Class<?>[]{String.class},request.peer);
+            // The service still checks the actual session and status in isStartConnection(2).
+        }catch(Throwable unavailable){ /* unknown stock state: preserve the original path */ }
     }
     public static void aaVersionBegin(Object explorer, String peer, boolean compat){
         ServiceBinding b=snapshotBinding(1,null);
@@ -955,6 +1022,7 @@ public final class DanpungExistingAp {
         boolean ok=matched.written;
         SendFrame next=matched.parent;
         if(ok&&next!=null&&next.explorer==explorer&&samePeer(next.peer,peer))next.written=true;
+        if(ok&&tag==3)prepareIncomingStart(matched);
         if(tag==1){
             if(ok){
                 Object sentConn=matched.conn;
@@ -1353,6 +1421,7 @@ public final class DanpungExistingAp {
     }
 
     private static final class GpmWake extends PendingWake {
+        final Thread ownerThread=Thread.currentThread(); // GalReceiverService.onCreate
         // Only GPM creates the per-peer caches, pending queue and per-send state.
         static final WeakHashMap<Object,Boolean> EXPLORERS=new WeakHashMap<Object,Boolean>();
         static final WeakHashMap<Object,Boolean> CREDS=new WeakHashMap<Object,Boolean>();

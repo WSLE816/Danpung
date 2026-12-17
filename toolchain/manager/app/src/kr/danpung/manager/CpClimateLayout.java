@@ -1,5 +1,7 @@
 package kr.danpung.manager;
 
+import static kr.danpung.manager.UiText.t;
+
 /** Version 1 layout persisted by control.sh. Each bit selects a CAF service or characteristic family. */
 final class CpClimateLayout {
     static final String[] LABELS = {
@@ -34,7 +36,7 @@ final class CpClimateLayout {
     }
 
     static String wire(int mask) {
-        if (mask < 0 || mask > FULL) throw new IllegalArgumentException("공조 요소 범위");
+        if (mask < 0 || mask > FULL) throw new IllegalArgumentException(t("공조 요소 범위", "Climate control range"));
         return "v1:" + mask;
     }
 

@@ -180,7 +180,7 @@ class NeevFastTest(unittest.TestCase):
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
             files = package_usb.build(profile_path, self.stock, mode="fast", fast_deltas_dir=deltas,
                                       neev_fast_test=True, d_native_dir=d_native_dir)
-            with self.assertRaisesRegex(ValueError, "got 14, want 41"):
+            with self.assertRaisesRegex(ValueError, "got 14, want 47"):
                 package_usb.build(REFERENCE, None, mode="fast", fast_deltas_dir=deltas,
                                   neev_fast_test=False, d_native_dir=d_native_dir)
         name = f"Danpung_{fmt.VERSION}_NEEV_Fast_Install.zip"
@@ -319,7 +319,7 @@ class NeevAx1FastTest(unittest.TestCase):
                 )
 
         name = f"Danpung_{fmt.VERSION}_NEEV_AX1_Fast_Install.zip"
-        self.assertEqual(name, "Danpung_0.9.9-r5_NEEV_AX1_Fast_Install.zip")
+        self.assertEqual(name, "Danpung_1.0.0-r4_NEEV_AX1_Fast_Install.zip")
         self.assertEqual(set(files), {name})
         outer = fmt.read_zip(files[name])
         self.assertEqual(set(outer), fmt.OUTER_INSTALL_MEMBERS)
@@ -327,8 +327,8 @@ class NeevAx1FastTest(unittest.TestCase):
         receipt = json.loads(outer["BUILD_RECEIPT.json"])
         self.assertIs(receipt["test_build"], True)
         self.assertEqual(receipt["build_tier"], "fast-test")
-        self.assertEqual(receipt["version"], "0.9.9-r5")
-        self.assertEqual(receipt["wave"], "0.9.9-r5")
+        self.assertEqual(receipt["version"], "1.0.0-r4")
+        self.assertEqual(receipt["wave"], "1.0.0-r4")
         self.assertEqual(receipt["vehicles"], ["neev", "ax1"])
         self.assertEqual(receipt["fast_delta_count"], 28)
         self.assertEqual(receipt["outer_sources"], 0)
@@ -527,6 +527,20 @@ class Neev040FastTest(unittest.TestCase):
                 current = fmt.verification_profile(profile, **options)
                 self.assertEqual(current, expected)
                 self.assertEqual(fmt.verification_profile(current, **options), expected)
+                self.assertIsNot(current["patches"], profile["patches"])
+                # Both historical hashes together are a real but obsolete pair.
+                stale = deepcopy(profile)
+                old_core, = (r for r in stale["patches"] if r["index"] == 3)
+                old_core["out_md5"] = "f9b625795eda7b1ea7e646553e97a350"
+                old_core["output_sha256"] = "b15aa280387f2a050fd7febf60ba17d575f3c05806d7182770bb9b9a5be1eece"
+                with self.assertRaisesRegex(ValueError, "미승인 출력"):
+                    fmt.verification_profile(stale, **options)
+                with patch.object(fmt, "VERSION", "0.9.9-r5"), patch.object(fmt, "PACKAGE_VERSION", "0.9.9.5"):
+                    if profile_id == fmt.OFFICIAL_PROFILES["ceev040"]:
+                        with self.assertRaisesRegex(ValueError, "미승인 출력"):
+                            fmt.verification_profile(stale, **options)
+                    else:
+                        self.assertEqual(fmt.verification_profile(stale, **options), expected)
                 self.assertEqual(profile, original)
                 self.assertEqual(json.loads(raw), original)
                 for flag, value in options.items():
@@ -588,7 +602,7 @@ class Neev040FastTest(unittest.TestCase):
             )
 
         name = f"Danpung_{fmt.VERSION}_NEEV_V040_Fast_Install.zip"
-        self.assertEqual(name, "Danpung_0.9.9-r5_NEEV_V040_Fast_Install.zip")
+        self.assertEqual(name, "Danpung_1.0.0-r4_NEEV_V040_Fast_Install.zip")
         self.assertEqual(set(files), {name})
         self.assertNotIn(fmt.SAFEMODE_NAME, files)
         outer = fmt.read_zip(files[name])
@@ -732,7 +746,7 @@ class Neev040FastTest(unittest.TestCase):
 
         receipt = inventory(tokens, trial)
         labels = profile_labels(receipt)
-        self.assertEqual(labels, ("neev", "ax1", "nx4", "ceev", "neev040", "ax1040", "nx4040", "cvev040"))
+        self.assertEqual(labels, ("neev", "ax1", "nx4", "ceev", "neev040", "ax1040", "nx4040", "cvev040", "ceev040"))
         sha = fmt.sha256(archive.read_bytes())
         pkg = {"install_zips": {"universal": {"sha256": sha}}, "install_zip_sha256": sha}
         output = self.work / "package/installed-native-universal"

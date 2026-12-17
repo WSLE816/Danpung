@@ -38,7 +38,7 @@ def host_tests(temp):
         inputs.append(stream_fixture)
     inputs.append(tests / "core/CoreFormatsTest.java")
     compile_java(inputs, classes)
-    for name in ("HostAutoProjectionTest", "NavigationMessageTest", "HostPhoneKeyTest", "HostLegacyLanesTest", "HostCpStandardTest", "HostHudTest", "HostCpLookupTest",
+    for name in ("HostAutoProjectionTest", "NavigationMessageTest", "HostPhoneKeyTest", "HostLegacyLanesTest", "HostStockLanesTest", "HostCpStandardTest", "HostHudTest", "HostCpLookupTest",
                  "MediaPopupTest", "HostProjectionNightTest", "HostDLanesInvariantTest", "dnative.HostDLanesFuseTest"):
         run_test([classes], "kr.danpung." + name, directory=temp)
     for watch in ("active", "denied"):
@@ -64,6 +64,9 @@ def climate_tests(temp, android_jar):
     dependencies = [android_jar, temp / "classes"]  # DanpungCcGuard, DanpungLane and DanpungLog from host_tests()
     compile_java(src_inputs, src_classes, dependencies)
     test_inputs = [p for p in (ROOT / "tests/climate").rglob("*.java") if p.name != "UiSyncPanelHistory.java"]
+    # ProjectionNight now receives the stock map's palette. The SDK receiver's
+    # constructor throws "Stub!" on a host JVM, even for static policy queries.
+    test_inputs.append(ROOT / "tests/lanes/stubs/android/content/BroadcastReceiver.java")
     compile_java(test_inputs, classes, [src_classes, *dependencies])
     test_cp = [classes, src_classes, *dependencies]
     power = temp / "cp-power"
@@ -72,6 +75,7 @@ def climate_tests(temp, android_jar):
                     "kr.danpung.cpc.CarPlayPolicyTest", "--power-only"], cwd=temp, check=True,
                    env=dict(os.environ, DANPUNG_HUB_HOST_MOCK=str(power)), timeout=30)
     run_test(test_cp, "kr.danpung.cpc.AaClimateRailTest", directory=temp)
+    run_test(test_cp, "kr.danpung.AaListenRefreshTest", directory=temp)
     for name in ("kr.danpung.dnative.HostDCarPlayBridgeTest", "kr.danpung.dnative.HostDIap2BridgeTest",
                  "kr.danpung.cpc.CarPlayPolicyTest", "kr.danpung.cpc.BplistUiSyncTest",
                  "kr.danpung.cpc.VehicleStateTest", "kr.danpung.cpc.DipoBinderPortTest"):
@@ -89,7 +93,8 @@ def wifi_android_tests(temp, android_jar):
     inputs.extend(ROOT / "tests/wifi/builtin" / rel for rel in
                   ("android/os/ServiceManager.java", "com/hkmc/gpm/IGpmInterfaces.java"))
     compile_java(inputs, classes, [android_jar])
-    for name in ("kr.danpung.grt.SystemProbeExternalTest", "kr.danpung.usbexisting.WirelessSwitchRegressionTest",
+    for name in ("kr.danpung.grt.SystemProbeExternalTest", "kr.danpung.grt.UsbProviderCompatibilityTest",
+                 "kr.danpung.usbexisting.WirelessSwitchRegressionTest",
                  "kr.danpung.usbexisting.SwitchStateTest", "kr.danpung.usbexisting.IapNativeHealthTest",
                  "kr.danpung.usbexisting.DiscoveryParityTest", "kr.danpung.usbexisting.ApDeadlineTest"):
         run_test([classes, android_jar], name, directory=temp)

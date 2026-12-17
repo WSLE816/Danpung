@@ -3,6 +3,7 @@
 //! Never writes to stderr and always writes a 64-byte binary frame to stdout (fd 1).
 
 use crate::climate::platform::PollFd;
+mod split;
 use std::{
     ffi::OsString,
     os::{
@@ -295,7 +296,7 @@ pub(crate) fn build_request(
     (p, size)
 }
 
-fn exchange(fd: i32, req: &[u8], reply: &mut [u8; CAP]) -> Option<usize> {
+fn send(fd: i32, req: &[u8]) -> Option<()> {
     let kernel = SockAddrNl {
         family: AF_NETLINK as u16,
         pad: 0,
@@ -304,11 +305,13 @@ fn exchange(fd: i32, req: &[u8], reply: &mut [u8; CAP]) -> Option<usize> {
     };
     let addr_len = std::mem::size_of::<SockAddrNl>() as u32;
     let sent = unsafe { sendto(fd, req.as_ptr(), req.len(), 0, &kernel, addr_len) };
-    if sent != req.len() as isize {
-        return None;
-    }
+    (sent == req.len() as isize).then_some(())
+}
+
+fn receive(fd: i32, reply: &mut [u8; CAP], timeout: i32) -> Option<usize> {
+    let addr_len = std::mem::size_of::<SockAddrNl>() as u32;
     let mut pfd = PollFd::new(fd, POLLIN);
-    if unsafe { poll(&mut pfd, 1, 250) } != 1 || pfd.revents != POLLIN {
+    if unsafe { poll(&mut pfd, 1, timeout) } != 1 || pfd.revents != POLLIN {
         return None;
     }
     let mut peer = SockAddrNl {
@@ -340,7 +343,8 @@ fn exchange(fd: i32, req: &[u8], reply: &mut [u8; CAP]) -> Option<usize> {
     Some(n as usize)
 }
 
-fn probe_kernel(wanted: u32) -> [u8; 64] {
+// Share the verified peer/sequence checks with the read-only radio inventory.
+fn family(reply: &mut [u8; CAP], timeout: i32) -> Result<(OwnedFd, u16, u32), u8> {
     let raw_fd = unsafe {
         socket(
             AF_NETLINK,
@@ -349,7 +353,7 @@ fn probe_kernel(wanted: u32) -> [u8; 64] {
         )
     };
     if raw_fd < 0 {
-        return result_frame(UNSUPPORTED);
+        return Err(UNSUPPORTED);
     }
     let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
     let addr_len = std::mem::size_of::<SockAddrNl>() as u32;
@@ -373,22 +377,42 @@ fn probe_kernel(wanted: u32) -> [u8; 64] {
         || local.groups != 0
         || local.pid == 0
     {
-        return result_frame(UNSUPPORTED);
+        return Err(UNSUPPORTED);
     }
     let pid = local.pid;
-    let mut reply = [0u8; CAP];
     let (req1, len1) = build_request(16, 1, pid, 3, 2, b"nl80211\0");
-    let Some(n1) = exchange(fd.as_raw_fd(), &req1[..len1], &mut reply) else {
-        return result_frame(UNSUPPORTED);
-    };
-    let family_id = match parse_family(&reply[..n1], 1, pid) {
-        Ok(id) => id,
-        Err(status) => return result_frame(status),
-    };
+    send(fd.as_raw_fd(), &req1[..len1]).ok_or(UNSUPPORTED)?;
+    let n1 = receive(fd.as_raw_fd(), reply, timeout).ok_or(UNSUPPORTED)?;
+    let family_id = parse_family(&reply[..n1], 1, pid)?;
+    Ok((fd, family_id, pid))
+}
+
+fn query(wanted: u32, command: u8, attr: u16, reply: &mut [u8; CAP], timeout: i32) -> Result<(usize, u16, u32), u8> {
+    let (fd, family_id, pid) = family(reply, timeout)?;
     let wanted_le = wanted.to_le_bytes();
-    let (req2, len2) = build_request(family_id, 2, pid, 5, 3, &wanted_le);
-    let Some(n2) = exchange(fd.as_raw_fd(), &req2[..len2], &mut reply) else {
-        return result_frame(NOT_READY);
+    let (req2, len2) = build_request(family_id, 2, pid, command, attr, &wanted_le);
+    send(fd.as_raw_fd(), &req2[..len2]).ok_or(NOT_READY)?;
+    let n2 = receive(fd.as_raw_fd(), reply, timeout).ok_or(NOT_READY)?;
+    Ok((n2, family_id, pid))
+}
+
+// HE per-interface capabilities require a split report. Retry old kernels on a
+// fresh socket so late multipart messages cannot contaminate the compact reply.
+pub(super) fn wiphy(index: u32) -> Option<Vec<u8>> {
+    if index > i32::MAX as u32 { return None; } // -1 means no wiphy filter
+    let mut reply = [0u8; CAP];
+    if let Some(report) = split::read(index, &mut reply) {
+        return Some(report);
+    }
+    let (n, family_id, pid) = query(index, 1, 1, &mut reply, 40).ok()?;
+    (header(&reply[..n], family_id, 2, pid, 3) == OK).then(|| reply[20..n].to_vec())
+}
+
+fn probe_kernel(wanted: u32) -> [u8; 64] {
+    let mut reply = [0u8; CAP];
+    let (n2, family_id, pid) = match query(wanted, 5, 3, &mut reply, 250) {
+        Ok(result) => result,
+        Err(status) => return result_frame(status),
     };
     parse_interface_reply(&reply[..n2], family_id, 2, pid, wanted)
 }
@@ -420,7 +444,7 @@ pub(crate) fn run_os(args: &[OsString]) -> i32 {
 mod tests {
     use super::*;
 
-    fn nla(kind: u16, payload: &[u8]) -> Vec<u8> {
+    pub(super) fn nla(kind: u16, payload: &[u8]) -> Vec<u8> {
         let n = (4 + payload.len()) as u16;
         let pad = align4(usize::from(n));
         let mut buf = vec![0u8; pad];
@@ -430,7 +454,7 @@ mod tests {
         buf
     }
 
-    fn genl_msg(msg_type: u16, flags: u16, seq: u32, pid: u32, cmd: u8, attrs: &[u8]) -> Vec<u8> {
+    pub(super) fn genl_msg(msg_type: u16, flags: u16, seq: u32, pid: u32, cmd: u8, attrs: &[u8]) -> Vec<u8> {
         let total = 20 + attrs.len();
         let mut buf = vec![0u8; total];
         buf[0..4].copy_from_slice(&(total as u32).to_le_bytes());

@@ -1286,7 +1286,7 @@ def verify_candidate_archives(tools, candidate_dir, native_inputs, out_dir, port
             content = fmt.read_zip(outer["packages/danpung.zip"])
             parity = native_dex.compare(content, native_inputs, porter_pack_dir.parent,
                                         out_dir / "dex-compare", package_usb.template_engine().find_qemu(None))
-            require(parity["java_matches"] == 56, "missing native DEX comparison")
+            require(parity["java_matches"] == len(fmt.OFFICIAL_PROFILES) * len(fmt.PORTER_APPS), "missing native DEX comparison")
         install_zips[variant] = {"path": str(archive), "sha256": sha256_file(archive)}
     if len(variants) == 2:
         require(native_results["universal"] == native_results["fast"], "Fast/Universal native mismatch")
@@ -1656,6 +1656,7 @@ def main() -> None:
     p.add_argument("--private-dir", type=Path,
                    help="비공개 보관소 (기본값은 DANPUNG_PRIVATE 또는 순정·플랜이 있는 인접 보관소)")
     p.add_argument("--ax1040-stock-dir", type=Path, help="AX1 V040 순정 system")
+    p.add_argument("--ceev040-stock-dir", type=Path, help="아이오닉 6 CEEV V040 순정 system")
     p.add_argument("--cvev040-stock-dir", type=Path, help="기아 EV6 CVEV V040 순정 system")
     p.add_argument("--nx4040-stock-dir", type=Path, help="NX4 V040 순정 system")
     p.add_argument("--neev040-stock-dir", type=Path, help="NEEV V040 순정 system")
@@ -1680,11 +1681,11 @@ def main() -> None:
                    help="리빌드한 관리 DEX 검증 델타 7개·porter 팩·profile.json을 새 디렉터리로 내보냄")
     test_mode = p.add_mutually_exclusive_group()
     test_mode.add_argument("--native-test", action="store_true",
-                           help="순정 ODEX를 ARM 포터로 직접 변환하고 Java와 56개 결과를 대조한 Native 시험본(S2) 생성")
+                           help="순정 ODEX를 ARM 포터로 직접 변환하고 Java와 등록된 모든 조합을 대조한 Native 시험본(S2) 생성")
     test_mode.add_argument("--native-release", action="store_true",
-                           help="등록 8개 조합에서 ARM·Java 출력 56개와 엄격 CP를 검증한 Native 정식 설치본 생성 (새 설치 시 CarPlay 공조·테마 켜짐)")
+                           help="등록된 모든 순정 조합에서 ARM·Java 출력와 엄격 CP를 검증한 Native 정식 설치본 생성 (새 설치 시 CarPlay 공조·테마 켜짐)")
     p.add_argument("--with-fast-test", action="store_true",
-                   help="--universal-test의 전체 순정 입력과 같은 8개 조합의 Fast 시험본도 검증해 함께 생성")
+                   help="--universal-test의 전체 순정 입력과 같은 조합의 Fast 시험본도 검증해 함께 생성")
     test_mode.add_argument("--universal-test", action="store_true",
                            help="V039·V040 전체 지문 팩과 등록 차종을 검증하고 Universal 실차 시험본(S2) 생성")
     test_mode.add_argument("--official-fast-only", action="store_true",
@@ -1695,7 +1696,7 @@ def main() -> None:
                            help="실차 시험용 NEEV V039/V040 14-델타 Fast 설치 패키지만 고속 빌드 (porter-fp·타 차종·커밋 핀 생략, Dalvik·네이티브 검증 유지)")
     test_mode.add_argument("--neev-ax1-fast-test", action="store_true",
                            help="실차 시험용 NEEV·AX1 V039/V040 28-델타 Fast 설치 패키지만 고속 빌드 (NX4·CEEV·Universal porter 팩·공식 출고 원장 생략)")
-    p.add_argument("--verification-only", action="store_true", help="출고 전 7프로필 복원 검사용 ZIP 생성")
+    p.add_argument("--verification-only", action="store_true", help="출고 전 등록 프로필 복원 검사용 ZIP 생성")
     p.add_argument("--expect-same-patch-tools", action="append", type=Path, default=[], metavar="PREVIOUS_INSTALL_ZIP",
                    help="런타임 단독 재빌드: 이전 설치 ZIP과 패치 실행기·V2 표·델타·[patch.N]이 같음을 강제(chain_key 불변)")
     p.add_argument("--cache", type=Path, default=default_cache_dir(),

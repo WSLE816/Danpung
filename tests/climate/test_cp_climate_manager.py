@@ -166,11 +166,15 @@ class CarPlayEditorTest(unittest.TestCase):
         for key in ("media_auto_popup", "switch_autoplay"):
             self.assertEqual(page("commonPage").count('"set ' + key + ' "'), 1)
             self.assertNotIn(key, page("carplayPage"))
-        for card in ("근접 안내 전환 거리", "거리 표시", "미디어 · 오디오"):
-            self.assertIn('sectionCard(page, "' + card + '")', page("commonPage"))
+        self.assertNotIn("always_lanes", body)
+        self.assertNotIn("항상 차선 안내 표시", body)
+        self.assertEqual(page("autoPage").count('"set aa_stock_lanes "'), 1)
+        self.assertNotIn("aa_stock_lanes", page("commonPage") + page("carplayPage"))
         common = page("commonPage")
-        self.assertLess(common.index('sectionCard(page, "미디어 · 오디오")'), common.index('sectionCard(page, "화면 테마")'))
-        self.assertLess(common.index('sectionCard(page, "화면 테마")'), common.index('sectionCard(page, "근접 안내 전환 거리")'))
+        cards = [("미디어 · 오디오", "Media and audio"), ("화면 테마", "Display theme"),
+                 ("근접 안내 전환 거리", "Close-up guidance"), ("거리 표시", "Distance display")]
+        positions = [common.index(f'sectionCard(page, t("{ko}", "{en}"))') for ko, en in cards]
+        self.assertEqual(positions, sorted(positions))
         self.assertEqual(common.count('choiceRow("cp_appearance"'), 1)
         self.assertNotIn('choiceRow("cp_appearance"', page("carplayPage"))
         self.assertIn("COMMON_TAB = 1", body)
@@ -187,7 +191,8 @@ class CarPlayEditorTest(unittest.TestCase):
                 path.write_bytes(body.encode("utf-8"))
                 paths.append(path)
             paths.extend(source / (name + ".java") for name in (
-                "CarPlayClimateEditor", "UserPresetSlots", "DanpungColors", "CpClimateLayout", "StatusModel", "ClimateLayoutSpec", "Scenarios"))
+                "CarPlayClimateEditor", "UserPresetSlots", "DanpungColors", "CpClimateLayout", "StatusModel",
+                "ClimateLayoutSpec", "Scenarios", "UiText", "ControlMessages"))
             classes = temp / "classes"
             compile_java(paths, classes)
             subprocess.run([jdk("java"), "-cp", str(classes), "kr.danpung.manager.CpEditorHostTest"], check=True)

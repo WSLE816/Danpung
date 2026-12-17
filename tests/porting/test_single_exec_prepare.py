@@ -12,12 +12,16 @@ class PrepareTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "receipt mismatch"):
                 prep.inputs(Path.cwd())
             pkg = {"pass": True, "cp_history": "passed",
-                   "fast_matches_universal": {k: list(prep.fmt.PORTER_APPS) for k in prep.fmt.OFFICIAL_PROFILES}}
+                   "fast_matches_universal": {k: list(prep.fmt.PORTER_APPS) for k in prep.R4_PROFILES}}
             chain = {"commit": prep.COMMIT, "universal_test": True, "with_fast_test": True,
                      "qemu_arm_verified": True, "stages": {"package": pkg}}
             with patch.object(prep, "proof", return_value=chain):
                 with self.assertRaisesRegex(ValueError, "wrong r4 fast ZIP"):
                     prep.inputs(Path.cwd())
+                self.assertEqual(len(prep.R4_PROFILES), 8)
+                with patch.dict(pkg["fast_matches_universal"], ceev040=list(prep.fmt.PORTER_APPS)):
+                    with self.assertRaisesRegex(ValueError, "incomplete paired chain"):
+                        prep.inputs(Path.cwd())
                 chain["commit"] = "0" * 40
                 with self.assertRaisesRegex(ValueError, "incomplete paired chain"):
                     prep.inputs(Path.cwd())

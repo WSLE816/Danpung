@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.manager;
 
+import static kr.danpung.manager.UiText.t;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -175,12 +177,12 @@ final class ClimateLayoutSpec {
         /** Selected aa_dpi, plus the declared density when the compact Hero rescales it. */
         private String dpiLabel(int dpi) {
             int d = effectiveDpi(dpi);
-            return mode == MODE_COMPACT_HERO ? d + " DPI (AA 선언 " + compactHeroDpi(d) + ")" : d + " DPI";
+            return mode == MODE_COMPACT_HERO ? d + t(" DPI (AA 선언 ", " DPI (AA reports ") + compactHeroDpi(d) + ")" : d + " DPI";
         }
 
         String resolutionBadge(int dpi) {
             String ratio = mode == MODE_COMPACT_HERO ? " (16:9)" : "";
-            return "차량 " + physicalW + "×" + physicalH + " → AA " + aaW + "×" + aaH + ratio + " · " + dpiLabel(dpi);
+            return t("차량 ", "Panel ") + physicalW + "×" + physicalH + " → AA " + aaW + "×" + aaH + ratio + " · " + dpiLabel(dpi);
         }
 
         String canvasBadge(int dpi) {
@@ -264,7 +266,7 @@ final class ClimateLayoutSpec {
                 if (item.fits) continue;
                 if (sb.length() > 0) sb.append(", ");
                 WidgetInfo info = info(item.id);
-                sb.append(info != null ? info.shortLabel : item.id);
+                sb.append(info != null ? UiText.label(info.shortLabel) : item.id);
             }
             return sb.toString();
         }
@@ -464,7 +466,7 @@ final class ClimateLayoutSpec {
     }
 
     String railCounts() {
-        return "좌 " + drawnCount(true) + " / 우 " + drawnCount(false);
+        return t("좌 ", "L ") + drawnCount(true) + t(" / 우 ", " / R ") + drawnCount(false);
     }
 
     boolean contains(String id) {
@@ -517,7 +519,7 @@ final class ClimateLayoutSpec {
     }
 
     String fanModeLabel() {
-        return compactFan ? "풍량 컴팩트" : "풍량 스텝퍼";
+        return compactFan ? t("풍량 컴팩트", "Compact fan") : t("풍량 스텝퍼", "Fan steps");
     }
 
     private static String joinRail(List<String> ids) {
@@ -536,21 +538,21 @@ final class ClimateLayoutSpec {
 
     /** Null if id can be added to a rail, else a short Korean conflict explanation. */
     String conflictReason(String id) {
-        if (!CATALOG_MAP.containsKey(id)) return "알 수 없는 항목";
-        if (contains(id)) return "이미 배치됨";
+        if (!CATALOG_MAP.containsKey(id)) return t("알 수 없는 항목", "Unknown control");
+        if (contains(id)) return t("이미 배치됨", "Already on a rail");
         if ("SMART_SEAT_DRV".equals(id) && (contains("HEAT_DRV") || contains("VENT_DRV"))) {
-            return "고정 열선/통풍(좌)과 중복";
+            return t("고정 열선/통풍(좌)과 중복", "Conflicts with left seat heat or cooling");
         }
         if (("HEAT_DRV".equals(id) || "VENT_DRV".equals(id)) && contains("SMART_SEAT_DRV")) {
-            return "스마트 시트(좌)와 중복";
+            return t("스마트 시트(좌)와 중복", "Conflicts with left smart seat");
         }
         if ("SMART_SEAT_PASS".equals(id) && (contains("HEAT_PASS") || contains("VENT_PASS"))) {
-            return "고정 열선/통풍(우)과 중복";
+            return t("고정 열선/통풍(우)과 중복", "Conflicts with right seat heat or cooling");
         }
         if (("HEAT_PASS".equals(id) || "VENT_PASS".equals(id)) && contains("SMART_SEAT_PASS")) {
-            return "스마트 시트(우)와 중복";
+            return t("스마트 시트(우)와 중복", "Conflicts with right smart seat");
         }
-        if (totalCount() >= CATALOG.length) return "최대 개수 도달";
+        if (totalCount() >= CATALOG.length) return t("최대 개수 도달", "Limit reached");
         return null;
     }
 
@@ -633,7 +635,7 @@ final class ClimateLayoutSpec {
 
     static String heroCanvasBadge(boolean compactHero, int dpi) {
         int d = dpi > 0 ? dpi : 216;
-        return compactHero ? "1920×1080 (1280×720) · " + d + " DPI (AA 선언 " + compactHeroDpi(d) + ")"
+        return compactHero ? "1920×1080 (1280×720) · " + d + t(" DPI (AA 선언 ", " DPI (AA reports ") + compactHeroDpi(d) + ")"
                 : "1920×722 · " + d + " DPI";
     }
 
@@ -890,26 +892,26 @@ final class ClimateLayoutSpec {
     }
 
     String summaryLabel() {
-        if (isEmpty()) return "사용자 배치 (공조 항목 없음)";
+        if (isEmpty()) return t("사용자 배치 (공조 항목 없음)", "Custom layout (empty)");
         int p = matchedPreset();
         if (p != 0) {
             PresetInfo info = presetInfo(p);
-            return "배치 " + p + " (" + info.description + " · " + railCounts() + ")";
+            return t("배치 ", "Layout ") + p + " (" + UiText.label(info.description) + " · " + railCounts() + ")";
         }
-        return "사용자 배치 (" + fanModeLabel() + " · " + railCounts() + ")";
+        return t("사용자 배치 (", "Custom layout (") + fanModeLabel() + " · " + railCounts() + ")";
     }
 
     /** Short one-line summary for the collapsible AA rail editor. */
     String compactSummary() {
         if (isEmpty()) return summaryLabel();
         int p = matchedPreset();
-        String head = p != 0 ? ("배치 " + p) : "사용자 배치";
+        String head = p != 0 ? (t("배치 ", "Layout ") + p) : t("사용자 배치", "Custom layout");
         return head + " (" + railCounts() + (compactFan ? " · " + fanModeLabel() : "") + ")";
     }
 
     static String describeApplied(String rawSpec) {
         ClimateLayoutSpec parsed = parseStrict(rawSpec);
-        if (parsed == null) return "배치 1 (기본 · 좌 온도/우 풍량)";
+        if (parsed == null) return t("배치 1 (기본 · 좌 온도/우 풍량)", "Layout 1 (temp L, fan R)");
         return parsed.summaryLabel();
     }
 

@@ -41,7 +41,7 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
     private static String[] crossroad, destNames;
     private static byte[] turnList;
     private static boolean turnListFromParser;
-    private static long tbtAt;
+    private static long tbtAt, remainAt;
     /** TBT_INFO[2] of the latest NO_ROUTE_GUIDE frame: the heading in 7.5 degree steps (22.5 degree grid). */
     private static int idleHeading;
     /** Live stock TBT writes the cache never saw (message/a.e path); e/a.c frames are cached by data(). */
@@ -170,10 +170,12 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
             if (mine()) return;
             synchronized (LOCK) {
                 if (cluster != null) msgCluster = cluster;
-                if (values == null) return;
-                if (type == MSG_REMAIN && values.length >= 4) remain = copy(values);
-                else if (type == MSG_SUB2C && values.length >= 9) sub2c = copy(values);
+                if (type == MSG_REMAIN) {
+                    remain = values != null && values.length >= 4 ? copy(values) : null;
+                    remainAt = now();
+                } else if (type == MSG_SUB2C && values != null && values.length >= 9) sub2c = copy(values);
             }
+            if (type == MSG_REMAIN) DanpungStockLanes.remain(cluster, values);
         } catch (Throwable ignored) { }
     }
 
@@ -194,6 +196,7 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
     /** NaviSpecialReceiver media/unmount reset (tbtStockReset): every cached frame is void. */
     static void invalidate() {
         if (mine()) return;
+        DanpungStockLanes.reset();
         synchronized (LOCK) {
             tbt = sub = sub2 = destInts = remain = sub2c = null;
             crossroad = destNames = null;
@@ -331,6 +334,8 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
         synchronized (LOCK) {
             owner = dataClass; parserOwner = parserClass; cluster = msgCluster;
             t = copy(tbt); s1 = copy(sub); s2 = copy(sub2); di = copy(destInts); rm = copy(remain); sc = copy(sub2c);
+            if (rm != null && rm[3] == 0 && (now() < remainAt || now() - remainAt > DanpungStockLanes.LABEL_MS)
+                    && DanpungStockLanes.enabled()) rm = null;
             cr = copy(crossroad); dn = copy(destNames); tl = copy(turnList); fromParser = turnListFromParser;
             liveAfterEnd = endSeq >= 0 && liveSeq != endSeq;
             idleAfter = idleOtherSeq != 0 && idleOtherSeq - tbtCachedSeq > 0;
@@ -437,7 +442,7 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
             crossroad = destNames = null;
             turnList = null;
             turnListFromParser = false;
-            tbtAt = 0L;
+            tbtAt = remainAt = 0L;
             idleHeading = 0;
             liveSeq = tbtCachedSeq = idleOtherSeq = 0;
             endSeq = -1;

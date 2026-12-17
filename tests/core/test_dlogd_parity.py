@@ -390,6 +390,21 @@ r3_basic_media_v3() {
 '''
             patched = basic.replace(self.loop, media_helper + self.loop + "\n    MEDIA_DROP=0", 1)
             patched = patched.replace(media_old, media_new, 1)
+            # 기존 공개 기준의 CP 부팅 창 안에서는 stage=7을 그대로 비교한다.
+            # 창 밖의 DHCPACK 카나리는 기본 필터에 사건 이름 하나만 남긴다.
+            previous = 'hostapd:I|hostapd:W|hostapd:E|dnsmasq:I) cp_active_line || cp_boot_line ;;'
+            assert patched.count(previous) == 1
+            patched = patched.replace(previous, r'''hostapd:I|hostapd:W|hostapd:E) cp_active_line || cp_boot_line ;;
+        dnsmasq:I)
+            cp_active_line || cp_boot_line || {
+                case "$MSG" in
+                    'DHCPACK('+([a-zA-Z0-9._-])') '?*)
+                        _iface=${MSG#'DHCPACK('}
+                        _iface=${_iface%%') '*}
+                        [ "${#_iface}" -le 15 ] && OUT="apdhcp v=1 ev=ack" ;;
+                    *) false ;;
+                esac
+            } ;;''', 1)
             patched = patched.replace(
                 '[ "$AUDIO_DROP" -eq 0 ] && [ "$HUD_DROP" -eq 0 ] || continue',
                 '[ "$AUDIO_DROP" -eq 0 ] && [ "$HUD_DROP" -eq 0 ] && [ "$MEDIA_DROP" -eq 0 ] || continue',

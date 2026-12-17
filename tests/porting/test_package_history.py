@@ -59,8 +59,9 @@ class PackageHistoryTests(unittest.TestCase):
                 with zipfile.ZipFile(archive, 'w') as z:
                     z.writestr('BUILD_RECEIPT.json', json.dumps(receipt))
                 digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                comparisons = len(fmt.OFFICIAL_PROFILES) * len(fmt.PORTER_APPS)
                 package = dict(mode='verified-candidate', install_zips={'native': dict(sha256=digest)},
-                               install_zip_sha256=digest, dex_comparison={'java_matches': 56})
+                               install_zip_sha256=digest, dex_comparison={'java_matches': comparisons})
                 flag = 'native_release' if receipt is release else 'native_test'
                 other = 'native_test' if receipt is release else 'native_release'
                 def resolve(flags, stage):
@@ -76,7 +77,9 @@ class PackageHistoryTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         resolve(invalid, package)
                 for invalid in (dict(mode=other.replace('_', '-') + '-install-zip'),
-                                dict(dex_comparison={'java_matches': 55}), dict(fast_deltas={}),
+                                dict(dex_comparison={'java_matches': 56}),
+                                dict(dex_comparison={'java_matches': comparisons - 1}),
+                                dict(dex_comparison={'java_matches': comparisons + 1}), dict(fast_deltas={}),
                                 dict(install_zips=dict(package['install_zips'], fast={})),
                                 dict(install_zip_sha256='0' * 64)):
                     with self.assertRaises(ValueError):

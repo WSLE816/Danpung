@@ -51,7 +51,7 @@ def archive_dex(archive, members, app):
         for rel, pin in stages[key].items():
             if hashlib.sha256(members[f"files/{directory}/{rel}"]).hexdigest() != pin["sha256"]:
                 raise AssertionError(f"{directory} {rel}: 복원 체인과 ZIP의 지문 팩 불일치")
-    models = ("neev", "ax1", "nx4", "ceev") + (("neev040", "ax1040", "nx4040", "cvev040") if dual else ())
+    models = ("neev", "ax1", "nx4", "ceev") + (("neev040", "ax1040", "nx4040", "cvev040", "ceev040") if dual else ())
     for model in models:
         directory = receipt.parent / "porter-fp" / f"verify-{model}"
         data = (directory / f"{app}.rebuilt.dex").read_bytes()

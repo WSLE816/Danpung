@@ -37,14 +37,14 @@ fn turn(row: &[u8]) -> Option<[u8; 37]> {
     if !(1..=5).contains(&packet[0]) {
         return None;
     }
-    for (i, dst) in packet[1..].chunks_exact_mut(4).enumerate() {
+    for (i, dst) in packet[1..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let x: i32 = fields.next()?.split_once('=')?.1.parse().ok()?;
         let word = match i {
             2 => (x as f32).to_le_bytes(),
             3 => (x as f32 / 10.0).to_le_bytes(),
             _ => x.to_le_bytes(),
         };
-        dst.copy_from_slice(&word);
+        *dst = word;
     }
     fields.next()?.strip_prefix("win=")?;
     Some(packet)
@@ -257,8 +257,8 @@ mod tests {
         let p=turn(b"stocknavi tbtout v=1 seq=7 path=5 type=3 side=2 dir=90 d10=155 a5=9 a6=-1 unit=0 bar=21 err=-1 win=50").unwrap();
         assert_eq!(p[0], 5);
         let words: Vec<_> = p[1..]
-            .chunks_exact(4)
-            .map(|w| i32::from_le_bytes(w.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0.iter().copied().map(i32::from_le_bytes)
             .collect();
         assert_eq!(
             words,

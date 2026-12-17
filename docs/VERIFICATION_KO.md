@@ -2,7 +2,7 @@
 
 ## 출고본과 개발 체크아웃 구분
 
-[단풍 0.9.9-r5](CHANGELOG_KO.md)의 설치 파일은 **`Danpung_0.9.9-r5_Native_Install.zip` 한 개**입니다. NEMESIS 표시 버전은 `0.9.9.5`, 관리 앱 `versionCode`는 `54`, DCore는 `099r5`, 런타임은 `danpung-0.9.9-r5 lanes-v35`입니다. 실차 시험본과 버전이 같을 수 있으므로 [설치 ZIP의 지문](PUBLIC_RELEASE_KO.md)과 영수증까지 대조합니다.
+[단풍 1.0.0-r4](CHANGELOG_KO.md)의 정식 설치 파일은 **`Danpung_1.0.0-r4_Native_Install.zip` 한 개**입니다. NEMESIS 표시 버전은 `1.0.0.4`, 관리 앱 `versionCode`는 `59`, DCore는 `100r4`, 런타임은 `danpung-1.0.0-r4 lanes-v35`입니다. 실차 시험본과 버전이 같으므로 [설치 ZIP의 지문](PUBLIC_RELEASE_KO.md)과 영수증까지 대조합니다.
 
 | 수준 | 확인할 수 있는 내용 | 판정할 때 필요한 정보 |
 |---|---|---|
@@ -11,7 +11,7 @@
 | ③ 정차 | 차량에서 실제 설치·부팅·연결·기기 전환·공조가 동작하는지 | 설치한 ZIP, 차종, 펌웨어, 휴대전화·앱, 연결 방식과 관찰 결과 |
 | ④ 주행 | 실제 길안내와 계기판·HUD 표시, 장시간 연결 안정성 | 시험본, 사용 환경, 주행 시간과 관찰하지 못한 항목 |
 
-[설치 파일 복원과 실차 시험 결과](#r5-scope)를 구분하세요. 정식 Native 설치본의 실차 설치·재부팅·주행은 해당 ZIP의 지문을 확인한 차량에서 각각 기록합니다. [문제 제보](ISSUE_REPORT_KO.md) 시 휴대전화와 지도 앱의 버전, 차량 중앙 화면과 계기판·HUD에 각각 나타난 증상을 알려 주세요.
+[설치 파일 복원과 실차 시험 결과](#r4-scope)를 구분하세요. 정식 Native 설치본의 실차 설치·재부팅·주행은 해당 ZIP의 지문을 확인한 차량에서 각각 기록합니다. [문제 제보](ISSUE_REPORT_KO.md) 시 휴대전화와 지도 앱의 버전, 차량 중앙 화면과 계기판·HUD에 각각 나타난 증상을 알려 주세요.
 
 작업 시작 시 `git rev-parse HEAD`와 [패키지 버전](../tools/package_format.py), [관리 앱 영수증](../toolchain/manager/release.json), [바이너리 핀](../packaging/binary-pins.json)을 확인합니다. 패스트 시험본은 [정식 프로필 참조](../packaging/reference.sha256)와 [포터 핀](../profiles/hyundai/neev/kor/260902/porter-pins.json)을 유지한 채 개발 버전이 앞설 수 있습니다. 새 후보의 회귀 범위는 [현재 필수 목록](../tests/core/cp_history_required.txt)과 해당 ZIP의 새 실행 결과로 판정합니다.
 
@@ -27,22 +27,24 @@
 
 ## 1. 수준 ①·② 호스트와 펌웨어 복원 검증 기준
 
-<a id="r5-scope"></a>
+<a id="r4-scope"></a>
 
-### 0.9.9-r5 Native 설치본의 검증 범위
+### 1.0.0-r4 Native 설치본의 검증 범위
 
-차량에 탑재하는 [단풍 ARM 포터](technical/native-dex-porter.md)는 두 세대의 편집 규칙 14개로 순정 앱 7개를 직접 변환합니다. 기존 Fast 델타와 Universal의 차량용 Java 지문 팩은 이 ZIP에 들어 있지 않습니다. [EV6 V040](../profiles/kia/cvev/kor/261103/profile.json)을 포함한 8개 조합을 복원 검증 기준으로 삼습니다.
+차량에 탑재하는 [단풍 ARM 포터](technical/native-dex-porter.md)는 두 세대의 편집 규칙 14개로 순정 앱 7개를 직접 변환합니다. 기존 Fast 델타와 Universal의 차량용 Java 지문 팩은 이 ZIP에 들어 있지 않습니다. [아이오닉 6 V040](../profiles/hyundai/ceev/kor/261103/profile.json)을 추가해 9개 조합을 복원 검증 기준으로 삼습니다.
 
-**정식 Native 설치본**의 새 설치 기본값은 `cp_climate=on`·`cp_theme=on`(S2), `cp_stability=on`, `dev=off`, `log=off`입니다. 실차 시험본도 새 설치 시 S2이지만 개발 모드는 켜집니다. 두 설치본을 구분할 때는 `build_tier`와 ZIP 지문을 확인합니다. 업데이트 검사는 공조·테마와 무선 연결 안정화를 켜 둔 경우와 꺼 둔 경우로 나누고 각각 저장값이 유지되는지 대조합니다.
+**정식 Native 설치본**의 새 설치 기본값은 `cp_climate=on`·`cp_theme=on`(S2), `cp_stability=on`, `dev=off`, `log=off`, `aa_stock_lanes=off`입니다. 실차 시험본도 새 설치 시 S2이지만 개발 모드는 켜집니다. 두 설치본을 구분할 때는 `build_tier`와 ZIP 지문을 확인합니다. 업데이트 검사는 공조·테마, 순정 차선 안내와 무선 연결 안정화를 켜 둔 경우와 꺼 둔 경우로 나누고 각각 저장값이 유지되는지 대조합니다.
 
 | 수준 | 검증 범위와 관찰 기록 | 결과를 해석할 때 주의할 점 |
 |---|---|---|
 | ① 호스트·ARM 가상 환경 | 정식 설정에서 17단계 조립 결과와 엄격한 CarPlay 회귀 결과를 확인합니다. 필수 변형 수와 전체 실행 결과는 해당 ZIP의 영수증에서 읽습니다. | 공개 커밋을 기록한 ZIP의 영수증 재대조는 새 회귀 실행과 구분합니다. |
-| ② 순정 입력 8개 조합 | ARM 포터가 만든 DEX 56개와 PC Java 기준 출력을 비교하고 양쪽을 순정 `dexopt`로 최적화한 ODEX 56쌍을 대조합니다. 클래스 로드·해결과 네이티브 라이브러리 40개도 확인합니다. | PC Java 기준 출력과 차량용 Java 포터의 출력은 구분합니다. 미등록 차종은 개별 순정 파일과 편집 위치가 맞아야 합니다. |
-| ③ 실제 헤드유닛 | 아이오닉 5 V040의 r5 **시험 설정**에서 설치 성공, 패치 13개와 파일 8개 적용, Android Auto ↔ CarPlay 전환과 핸들 열선 응답을 확인했습니다. | 로그에 설치 방식과 ZIP 지문이 없어 정식 Native의 결과로 볼 수 없습니다. 전원 복귀 후 통화 연결, 뒷유리 열선 조작과 운전석 팝업도 확인이 남았습니다. |
-| ④ 주행·표시 | 같은 시험 설정에서 주행 중 CarPlay 길안내 출력이 이어진 구간을 확인했습니다. | 계기판과 HUD에 실제로 표시된 내용, 야간·터널 전환과 휴대전화 화면은 별도 확인이 필요합니다. |
+| ② 순정 입력 9개 조합 | ARM 포터가 만든 DEX 63개와 PC Java 기준 출력을 비교하고 양쪽을 순정 `dexopt`로 최적화한 ODEX 63쌍을 대조합니다. 클래스 로드·해결과 네이티브 라이브러리 45개도 확인합니다. | 미등록 차종은 개별 순정 파일과 편집 위치가 맞아야 합니다. 가상 환경에서 사용하는 보조 파일의 출처를 따로 기록합니다. |
+| ③ 실제 헤드유닛 | 1.0.0-r4 **시험본**의 정상 동작 제보가 있습니다. | 차종·펌웨어, 설치한 ZIP 지문과 항목별 기록이 없어 정식판의 정차 시험 결과로 분류하지 않았습니다. |
+| ④ 주행·표시 | 정식판의 주행 결과는 확인이 남았습니다. | 차량 중앙 화면과 계기판·HUD의 차선과 거리, 지도 모드, 장시간 연결을 각각 확인합니다. |
 
-[정식 설정 조립](technical/native-dex-porter.md#재현과-검증)에는 `--native-release`를 사용합니다. 실차 시험본은 `--native-test`로 따로 조립합니다. 각 ZIP에서 ARM·PC Java DEX 56쌍을 비교하고 엄격한 CarPlay 회귀를 수행합니다.
+[정식 설정 조립](technical/native-dex-porter.md#재현과-검증)에는 `--native-release`를 사용합니다. 실차 시험본은 `--native-test`로 따로 조립합니다. 각 ZIP에서 ARM·PC Java DEX 63쌍을 비교하고 엄격한 CarPlay 회귀를 수행합니다.
+
+**1.0.0-r4 시험본의 비교 기록**에서 필수 변형 148개를 포함한 CarPlay 269건이 통과했습니다. 순정 앱 63개를 복원해 ODEX를 대조했고 클래스 33,711개를 로드하고 참조를 확인했습니다. 아이오닉 6 V040 가상 환경은 해당 차량의 파일 59개와 아이오닉 5 V040의 보조 파일 44개를 사용했습니다. 정식판의 결과는 해당 설치 ZIP으로 따로 검사합니다.
 
 ### 1.1 호스트 검사와 누적 회귀
 
@@ -53,7 +55,7 @@
 | 무선 연결·기기 전환 | [연결 사례별 대조](technical/connection-fixes.md)와 [접속 회귀](CONNECTION_CHECK_KO.md) | 신규 페어링, AA ↔ CarPlay 전환, 오디오 복귀와 무선 연결 안정화 설정을 분리해 검사합니다. |
 | 관리 앱·공조·화면 | 관리 앱 호스트 시험, API 18 컴파일과 설정 계약 검사 | 일반·개발 모드별 항목, 공통 화면 테마, 공조 장착 여부와 현재 상태, 쓰기 가능 여부를 구분합니다. |
 | 무선 연결 안정화 | `cp_stability`와 `persist.danpung.cp.stab`, [차량 식별 조건](../src/d-native/crates/d-common/src/lib.rs) 대조 | 기본값 `on`, `off` 선택 후 재부팅·개발 모드 해제·업데이트 시 유지, 기본값 복원·설정 삭제 시 초기화를 구분해 검사합니다. |
-| 설정 보존과 제거 | [설치](../src/d-native/crates/d-core/src/hooks/install.rs)와 [제거](../src/d-native/crates/d-core/src/hooks/uninstall.rs) 경로 | 공개 설정 24개와 은퇴·별칭을 포함한 정리 대상 44개를 대조합니다. 업데이트와 단독 제거를 구분하고 제거 후 시스템 속성 정리, `settings.conf` 보존, 재설치 후 사용자 값 복원을 각각 확인합니다. |
+| 설정 보존과 제거 | [설치](../src/d-native/crates/d-core/src/hooks/install.rs)와 [제거](../src/d-native/crates/d-core/src/hooks/uninstall.rs) 경로 | 공개 설정 25개와 은퇴·별칭을 포함한 정리 대상 46개를 대조합니다. 업데이트와 단독 제거를 구분하고 제거 후 시스템 속성 정리, `settings.conf` 보존, 재설치 후 사용자 값 복원을 각각 확인합니다. |
 | 기록·진단 | [DCore 수집기](../src/d-native/crates/d-core/src/ctl/collect.rs)와 ZIP 작성 시험 | 저장 지점, 중복 파일명, 복사·검증 실패 시 처리와 `RESULT=PARTIAL`을 확인합니다. 실제 USB 및 차량에서의 동작은 별도로 확인합니다. |
 | 운영 점검 | [사전·사후 검사기](../tools/workflow_preflight.py)와 `tests/porting` | 패키지·프로필·핀·티어·작업 트리 상태를 확인합니다. 입력이 없어 생략한 항목을 따로 적습니다. |
 | 누적 CarPlay 회귀 | [설치 ZIP과 원장 지정](CONNECTION_CHECK_KO.md) 후 `--strict-all-engines --jobs auto` 실행 | 필수·전체 시험 수를 해당 ZIP의 영수증에서 읽습니다. 실패·누락·건너뜀·결속 위반·트레이스 오류는 모두 0건이어야 합니다. |
@@ -61,7 +63,7 @@
 
 ### 1.2 순정 파일 복원과 설치 ZIP 검사
 
-국내형 [Gen5W V039·V040](../README.md#지원-차량)의 **복원 기준**은 V039의 NEEV·AX1·NX4·CEEV와 V040의 NEEV·AX1·NX4·CVEV입니다. 이 8개 조합을 [펌웨어 등록표](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)와 대조합니다. 목록 밖의 국내형 V039·V040에서 호환 적용된 결과는 따로 기록합니다.
+국내형 [Gen5W V039·V040](../README.md#지원-차량)의 **복원 기준**은 V039의 NEEV·AX1·NX4·CEEV와 V040의 NEEV·AX1·NX4·CEEV·CVEV입니다. 이 9개 조합을 [펌웨어 등록표](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)와 대조합니다. 목록 밖의 국내형 V039·V040에서 호환 적용된 결과는 따로 기록합니다.
 
 | 검증 대상 | 입력 및 실행 경로 | 확인 기준 및 핀 위치 | 관찰 경계 |
 |---|---|---|---|
@@ -74,9 +76,18 @@
 | **정적 ARM 실행기** | [설정·감사 실행기](../src/kr-livepatch/prebuilt/lp-danpung-manifest.json) · [네이티브 포터](../src/kr-livepatch/prebuilt/native-porter/manifest.json) · [DEX 포터](../src/kr-livepatch/dex-porter) | 앞의 두 실행기에는 `DANPUNG_LP_MANIFEST_V2`를 대조하고 DEX 포터는 [실행 파일과 세대별 규칙](technical/native-dex-porter.md)을 확인 | 실행기와 조립 입력 |
 | 설치 USB | `NEMESIS.data`, `packages/danpung.zip`, `BUILD_RECEIPT.json` | 위 세 파일만 포함하는지, 티어와 [정식 설정 기본값](../packaging/runtime/files/settings-default.conf)이 일치하는지 확인 | 공용 안전 모드와 순정 추출 USB는 [별도 지문](../artifacts/usb/SHA256SUMS)으로 검증 |
 
+### 1.3 저장소 이전과 차선 우선순위
+
+- **저장소 이전**은 기존 디렉터리와 NEMESIS 1.17.4의 공식 이전 링크에서 설치 후크, 업데이트 시 설정 보존, 서비스 시작 경로를 대조합니다. [경로 검사](../src/d-native/crates/d-core/src/hooks/storage_tests.rs)에서 상대 경로, 잘못된 대상, 중첩 링크와 과도한 쓰기 권한이 있는 경로를 거부하는지 확인합니다. 격리된 파일 시스템에서 후크를 실행해도 실제 차량의 파티션 이전과 부팅은 여전히 확인해야 합니다.
+- **AA 차선 안내**는 [호스트 시험](../tests/lanes/HostStockLanesTest.java)에서 직접 기록 성공, 기록 실패와 중계, 해제와 역순 수신, 만료와 시동 주기 변경을 구분합니다. 주 안내와 차선 구간 거리가 다를 때 각각 유지되는지, AA가 실제 추천 차선을 보내면 우선하는지 확인합니다. [진단 기록](technical/guidance-rendering.md#stock-lanes)에서 수신 확인과 계기판 표시를 구분합니다.
+
 ---
 
 ## 2. 이전 검증 기록을 읽을 때
+
+<a id="r5-scope"></a>
+
+[0.9.9-r5](changelogs/0.9.9-r5_DETAILS_KO.md)는 V039와 V040 각 4개 조합이 순정 복원 기준이었습니다. 아이오닉 5 V040에서 당시 시험 설정으로 설치와 Android Auto ↔ CarPlay 전환, 핸들 열선 응답 및 주행 중 CarPlay 안내 출력을 확인했습니다. 설치 방식과 ZIP 지문을 확인하지 못해 당시 정식판의 실차 결과에도 포함하지 않았습니다.
 
 [이전 공개판 0.9.7-r6](changelogs/0.9.7-r6_DETAILS_KO.md)의 Fast·Universal은 각각 필수 148건, 전체 261건을 통과했습니다. [0.9.8-r11](changelogs/0.9.8-r11_DETAILS_KO.md)은 설치본별로 필수 148건, 전체 267건을 통과했습니다. 이 기록은 해당 버전의 호스트 검사와 순정 복원 결과입니다. 아이오닉 5 V040에서 이전 r11 시험본의 CarPlay 추천 차로는 네이버 지도 6.12.3과 일치했고 6.13.0·6.13.1에서는 다르게 표시된 사례가 있었습니다. [r11 당시 관찰](https://github.com/WSLE816/Danpung/releases/tag/v0.9.8-r11)과 이번 버전의 실차 결과는 구분합니다. 새 버전은 [현재 필수 목록](../tests/core/cp_history_required.txt)과 후보별 영수증을 대조합니다.
 
@@ -94,5 +105,6 @@
 - **설치와 복구**를 확인합니다. Native 설치·재부팅 후 LivePatch 마운트·팜·무결성, 안전 모드 전환과 복귀, 제거 후 상태를 확인합니다. NEMESIS가 USB를 처리할 수 없는 경우에는 [복구 한계](INSTALL_AND_SAFEMODE_KO.md#74-복구-한계-필수-숙지)를 적용합니다.
 - **무선 연결과 오디오**를 확인합니다. 내장·USB Wi-Fi, 첫 페어링, 단독 재접속, AA ↔ CarPlay 기기 전환, 음악·통화·길안내, 장시간 연결과 재부팅 후 동작을 각각 기록합니다. 차량과 펌웨어를 인식한 등록 조합에서는 일반·개발 모드 모두 **무선 연결 안정화**의 기본 켜짐과 다음 무선 CarPlay 연결에서의 적용을 확인합니다. 공조·테마 설정을 따로 기록합니다.
 - **길안내·화면·공조**를 확인합니다. 휴대전화에서 보낸 차로와 회전 정보, 지도 화면, 계기판, HUD를 구분합니다. 화면 크기별 표시·터치, 주야간 전환, 공조 장착 사양과 실제 조작 결과, 시트 열선·통풍과 물리 버튼 동기화도 별도로 확인합니다.
+- **1.0.0-r4에서 달라진 동작**은 정차 후 재출발 시의 차선과 구간 거리, 휴대전화에서 AA 재연결을 요청했을 때의 차량 화면, 패널과 AA의 풍향 변경, 부팅 후 첫 연결과 터널 진입·이탈 때의 지도 모드를 확인합니다. 운전 중 조작은 피하고 관찰과 기록은 동승자에게 맡깁니다.
 
 실제 차량 확인 절차와 결과 기록 형식은 [차량 연결 확인표](CONNECTION_CHECK_KO.md)와 [기능 변경 후 상세 검증 가이드 §6](technical/verification.md#6-정차-및-주행-실차-시험-프로토콜)을 따르세요.

@@ -41,7 +41,7 @@ final class Scenarios {
 
     /** n is 1-based, as on the sheet and in control.sh. */
     static String title(int n) {
-        return n >= 1 && n <= TABLE.length ? TABLE[n - 1][0] : "?";
+        return n >= 1 && n <= TABLE.length ? UiText.label(TABLE[n - 1][0]) : "?";
     }
 
     static int steps(int n) {
@@ -49,7 +49,7 @@ final class Scenarios {
     }
 
     static String step(int n, int step) {
-        return step >= 1 && step <= steps(n) ? TABLE[n - 1][step] : "";
+        return step >= 1 && step <= steps(n) ? UiText.label(TABLE[n - 1][step]) : "";
     }
 
     /** The save the sheet puts before number n, 1-based; 0 for none. */

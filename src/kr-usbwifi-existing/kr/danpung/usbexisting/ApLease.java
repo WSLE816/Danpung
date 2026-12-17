@@ -137,6 +137,7 @@ public final class ApLease {
             int base=iface.startsWith("ap")||iface.startsWith("ra")?2:
                     iface.startsWith("uap")||iface.startsWith("ath")?3:
                     iface.startsWith("wlan")?4:
+                    iface.equals("dl3ap0")?5:
                     iface.startsWith("rtwlan")||iface.startsWith("softap")?6:0;
             if(base==0||iface.length()>base+3||decimal(iface,base,iface.length())<0)return false;
             if(ssid==null||ssid.length()==0||ssid.getBytes("UTF-8").length>32||control(ssid))return false;

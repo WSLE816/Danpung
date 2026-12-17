@@ -105,7 +105,7 @@ class GpmNightTest(unittest.TestCase):
 package kr.danpung;
 import android.os.Handler;
 class DanpungProjectionNight {
-    static void resetAa() {}
+    static void resetAa(Runnable refresh) {}
     static String cycle = "1";
     static String scope(int side) {
         if (side != 1) throw new AssertionError("wrong projection");

@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod access;
+mod link;
+pub(crate) use link::wireless;
 pub(crate) mod netlink_ap;
+pub(crate) mod radio;
+pub(crate) mod watch;
 
 use crate::{
     hooks::{checked_dir, nemesis_status, read_file, regular},
@@ -78,7 +83,7 @@ fn execute(mode: &str) -> io::Result<i32> {
         }
     }
     if mode != "stop" {
-        if !regular(&helper) {
+        if !checked_dir(&app.join("bin")) || !regular(&helper) {
             return Ok(1);
         }
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))?;
@@ -125,7 +130,7 @@ fn execute(mode: &str) -> io::Result<i32> {
 pub(crate) fn run(args: &[String]) -> i32 {
     let mode = match args {
         [] => "run",
-        [s] if matches!(s.as_str(), "run" | "stop" | "check") => s,
+        [s] if matches!(s.as_str(), "run" | "stop" | "check" | "watch") => s,
         _ => return 64,
     };
     if unsafe { geteuid() } != 0 {
@@ -135,7 +140,14 @@ pub(crate) fn run(args: &[String]) -> i32 {
         umask(0o077);
         setrlimit(4, &[0, 0]);
     }
-    execute(mode).unwrap_or(1)
+    if mode == "watch" {
+        return watch::run().unwrap_or(1);
+    }
+    let result = execute(mode).unwrap_or(1);
+    if mode == "stop" {
+        watch::cleanup();
+    }
+    result
 }
 #[cfg(test)]
 mod tests {

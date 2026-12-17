@@ -86,6 +86,7 @@ public final class DanpungNavBridge {
 
     /** L1: NavigationStatus.init arguments as called, with the enum as its wire number. */
     public static void navInit(int channel, long handle, int interval, Object type, int width, int height, int depth) {
+        DanpungLaneOffer.attachAa(null);
         try {
             int number = -1;
             try {
@@ -110,6 +111,7 @@ public final class DanpungNavBridge {
     /** L1: GalReceiver.startNavigationStatus. Each call is a new diagnostic session. */
     public static void navStart() {
         DLanesBridge.sessionStart();
+        DanpungLaneOffer.attachAa(null);
         
         try { DanpungResend.session(DanpungGuide.AA); } catch (Throwable ignored) { }
         try {

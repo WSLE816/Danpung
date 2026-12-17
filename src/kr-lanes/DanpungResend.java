@@ -228,6 +228,13 @@ public final class DanpungResend implements Runnable {
             dropLane(r, why, now);
             return false;
         }
+        if (r == AA && DanpungStockLanes.yieldToStock(LANE[r])) {
+            // A neutral phone layout can predate the first stock frame. Yield even if
+            // GPM never emits another update. Navi will replace it with the actual strip.
+            DanpungGuide.sent(p, LANE_CLUSTER[r], 0);
+            dropLane(r, WHY_BLANK, now);
+            return false;
+        }
         if (!broken(r, K_LANE, now) && !(now >= LANE_AT[r] && now - LANE_AT[r] < RESEND_MS)) {
             byte[] f = LANE[r];
             boolean ok = send(LANE_CLUSTER[r], f, false);

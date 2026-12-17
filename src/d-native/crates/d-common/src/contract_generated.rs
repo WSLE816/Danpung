@@ -96,6 +96,12 @@ pub mod settings {
         default: "normal",
     };
     const _: () = assert!(AA_BUFFER.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const AA_STOCK_LANES: Setting = Setting {
+        key: "aa_stock_lanes",
+        property: "persist.danpung.aa.lanes",
+        default: "off",
+    };
+    const _: () = assert!(AA_STOCK_LANES.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
     pub const CP_CLIMATE: Setting = Setting {
         key: "cp_climate",
         property: "persist.danpung.cp.climate",
@@ -156,7 +162,7 @@ pub mod settings {
         default: "0",
     };
     const _: () = assert!(CP_NAV_DB.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
-    pub const PUBLIC: [Setting; 24] = [
+    pub const PUBLIC: [Setting; 25] = [
         AR_DIST_M,
         AR_SPEED,
         AR_LOW_KMH,
@@ -171,6 +177,7 @@ pub mod settings {
         AA_SEAT_C,
         AA_DPI,
         AA_BUFFER,
+        AA_STOCK_LANES,
         CP_CLIMATE,
         CP_APPEARANCE,
         CP_KEEPBT,
@@ -203,7 +210,8 @@ pub mod settings {
         pub const SWITCH_AUTOENTER: &str = "persist.danpung.switch.autoenter";
         pub const CP_NAV_AUDIO: &str = "persist.danpung.cp.navaudio";
         pub const CP_VEHICLE: &str = "persist.danpung.cp.vehicle";
-        pub const ALL: [&str; 19] = [
+        pub const ALWAYS_LANES: &str = "persist.danpung.lanes.always";
+        pub const ALL: [&str; 20] = [
             DETAIL_LOG,
             LANE_SOURCE,
             LANE_HIGHLIGHT,
@@ -223,6 +231,7 @@ pub mod settings {
             SWITCH_AUTOENTER,
             CP_NAV_AUDIO,
             CP_VEHICLE,
+            ALWAYS_LANES,
         ];
     }
 }
@@ -286,7 +295,7 @@ pub mod dcc4 {
 }
 
 pub mod climate_wire {
-    pub const BUILD_HASH: u64 = 0x2c568d002038f8f9;
+    pub const BUILD_HASH: u64 = 0x50cee6e900fb1876;
     pub const VERSION: u32 = 2;
     pub const BYTE_ORDER: &str = "little";
     pub const HEADER_BYTES: usize = 8;

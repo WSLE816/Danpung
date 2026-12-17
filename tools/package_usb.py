@@ -1067,9 +1067,9 @@ def main():
     native_dirs.add_argument('--native-test-dir', type=Path, help='Native 시험용(S2) ARM DEX 포터와 세대별 규칙')
     native_dirs.add_argument('--native-release-dir', type=Path, help='Native 정식 구성용 ARM DEX 포터와 세대별 규칙 (새 설치 시 CarPlay 공조·테마 켜짐)')
     cli.add_argument('--mode', choices=('universal', 'fast', 'both', 'native'), default=None,
-                     help='native는 단풍 ARM 포터, universal은 Java 포터, fast는 등록 8조합 델타, both는 Fast와 Universal 조립')
+                     help=f'native는 단풍 ARM 포터, universal은 Java 포터, fast는 등록 {len(fmt.OFFICIAL_PROFILES)}조합 델타, both는 Fast와 Universal 조립')
     cli.add_argument('--fast-deltas-dir', type=Path,
-                     help='Fast(exec) 델타 디렉터리 (시험용 NEEV V040 7개 / NEEV 14개 / NEEV+AX1 28개 또는 등록 8프로필 41개)')
+                     help=f'Fast(exec) 델타 디렉터리 (시험용 NEEV V040 7개 / NEEV 14개 / NEEV+AX1 28개 또는 등록 {len(fmt.OFFICIAL_PROFILES)}프로필 {fmt.OFFICIAL_FAST_DELTA_COUNT}개)')
     cli.add_argument('--output', type=Path, required=True, help='새 결과 디렉터리')
     cli.add_argument('--cp-history-ledger', type=Path, help='출고 시 독립 대조할 비공개 접속 시험 목록')
     cli.add_argument('--verification-only', action='store_true', help='출고 전 시험용 아카이브만 생성')

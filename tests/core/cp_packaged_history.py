@@ -43,7 +43,7 @@ def profile_labels(receipt):
 
 
 def expected_delta_count(receipt):
-    return {1: 7, 2: 14, 4: 28, 8: 41}[len(profile_labels(receipt))]
+    return {1: 7, 2: 14, 4: 28, 9: 47}[len(profile_labels(receipt))]
 
 
 def profile_dex(chain, stages, receipt, model, app):
@@ -130,7 +130,7 @@ class PackagedHistory(TestCase):
                 method = dex.classes[cls].methods[name, sig]
                 _, calls = _iter_method_ops(dex, method.code_off)
                 self.assertIn(target, [ref for _, _, ref in calls])
-            layout = {"ceev": 139, "neev040": 40, "ax1040": 140, "nx4040": 140, "cvev040": 240}.get(model, 39)
+            layout = {"ceev": 139, "neev040": 40, "ax1040": 140, "nx4040": 140, "ceev040": 140, "cvev040": 240}.get(model, 39)
             self.assertEqual(verify_phone(rebuilt("PhoneProjection"), layout=layout), 11)
             if v040:
                 self.assertEqual(verify_navi(rebuilt("HKMC_Navi_ExSL")), 2)
@@ -197,7 +197,7 @@ class PackagedHistory(TestCase):
                 self.assertEqual(pre["dcore_sha256"], receipt["members"]["bin/DCore"])
                 self.assertEqual(set(pre["profiles"]), set(labels))
                 comparison = pkg_stage["dex_comparison"]
-                self.assertEqual(comparison["java_matches"], 56)
+                self.assertEqual(comparison["java_matches"], 63)
                 self.assertEqual(comparison["arm_sha256"], receipt["members"][fmt.DEX_NATIVE_TOOL])
                 self.assertEqual(comparison["index_sha256"], receipt["members"][fmt.DEX_NATIVE_INDEX])
                 self.assertEqual(set(comparison["profiles"]), set(labels))

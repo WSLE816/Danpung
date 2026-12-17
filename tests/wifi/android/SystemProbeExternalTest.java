@@ -38,6 +38,7 @@ public final class SystemProbeExternalTest {
     }
 
     public static void main(String[] args) {
+        projectionWatch();
         // Class 1 built-in Wi-Fi always returns BUILTIN_YES with zero delay, even if external signals exist.
         check("class1-non-usb-wlan0",
                 SystemProbe.resolveBuiltinClassWithExternal(
@@ -87,5 +88,35 @@ public final class SystemProbeExternalTest {
         check("missing-grt-prop-false", !SystemProbe.hasActiveGrtDaemon(new File("/proc"), new File("/tmp"), "0"));
 
         System.out.println("SystemProbeExternalTest " + checks + "/" + checks);
+    }
+
+    private static void projectionWatch() {
+        for (int state : new int[] {10, 11, 12, 13, 14}) for (int mode : new int[] {-1, 0, 1, 2, 3}) {
+            check("only-live-connectivity-ap", SystemProbe.connectivityMode(state, mode)
+                    == (state == 13 && mode == 2));
+        }
+        check("reject-binder-anomalies", !SystemProbe.connectivityMode(null, 2)
+                && !SystemProbe.connectivityMode("13", 2) && !SystemProbe.connectivityMode(13, true));
+        for (int status = 0; status <= ProviderCore.STOPPING; status++) {
+            ProviderCore.Candidate ap = status == ProviderCore.READY ? Radio.GRT.ap().candidate : null;
+            ProviderCore.Snapshot s = new ProviderCore.Snapshot(status, 1, 1, 5010, 8010, ap);
+            ProjectionWatch.Pulse p = ProjectionWatch.Pulse.from(s, false);
+            byte[] frame = p.frame(5500, 123);
+            check("pulse-format", frame.length == 32 && frame[0] == 'D' && frame[1] == 'P'
+                    && frame[2] == 'W' && frame[3] == '1' && frame[6] == 0 && frame[7] == 0
+                    && java.nio.ByteBuffer.wrap(frame).getLong(8) == 5010);
+            boolean external = status == ProviderCore.READY;
+            boolean stock = status == ProviderCore.BUILTIN_PRESENT;
+            check("active-roles-only", (frame[4] == 1) == stock && (frame[4] == 2) == external);
+            check("absence-needs-confirmation", (frame[4] == 3) == (status == ProviderCore.EXTERNAL_ABSENT));
+            String iface = external ? "rtwlan0" : stock ? "wlan0" : "";
+            check("no-credentials", frame[5] == iface.length() && new String(frame,16,12).trim().equals(iface));
+            for (int j = 16 + frame[5]; j < 28; j++) check("zero-padded", frame[j] == 0);
+            check("verified-ifindex", java.nio.ByteBuffer.wrap(frame).getInt(28) == (stock ? 123 : external ? 5 : 0));
+            check("expired-and-rolled-back", p.frame(8010, 123)[4] == 0 && p.frame(5009, 123)[4] == 0);
+            check("stop-wins", ProjectionWatch.Pulse.from(s, true).frame(5500,123)[4] == 7);
+            if (stock) check("no-stock-exception-for-sta", p.frame(5599,0)[4] == 5);
+        }
+        check("reject-non-wifi", new ProjectionWatch.Pulse(2,5000,"eth0").frame(5010,123)[4] == 6);
     }
 }

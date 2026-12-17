@@ -42,6 +42,13 @@ public final class WirelessSwitchRegressionTest {
     static final class FakeGpmService {
         int mode;
         int status;
+        boolean waiting;
+        int reset = -1;
+        FakeConnections mConnectionManager = new FakeConnections();
+        Object mWifiTransport, mWirelessExplorer;
+        public boolean isStartWaiting() { return waiting; }
+        public int getSystemResetType() { return reset; }
+        public int getWirelessConnectStatus() { return mConnectionManager.mWirelessSession == null ? 0 : status; }
         boolean fail;
         public int getGpmConnectMode() {
             if (fail) throw new IllegalStateException("gpm mode unavailable");
@@ -51,6 +58,15 @@ public final class WirelessSwitchRegressionTest {
             if (fail) throw new IllegalStateException("gpm status unavailable");
             return status;
         }
+    }
+
+    static final class FakeConnections {
+        Object mWirelessSession;
+    }
+
+    static final class FakeSpp {
+        String mDevice;
+        FakeSpp(String address) { mDevice = address; }
     }
 
     static final class FakeDipoManager {
@@ -75,6 +91,16 @@ public final class WirelessSwitchRegressionTest {
         boolean deferOnCall;
 
         public String getStartRequestDevice() { return selected; }
+        String connected = "";
+        int prepared;
+        public String getConnectedDevice() { return connected; }
+        public boolean isEnableWirelessConnect(String peer) {
+            if (!mALConnectedThread.containsKey(peer)) return false;
+            prepared++;
+            mService.mConnectionManager.mWirelessSession = new Object();
+            mService.status = 2;
+            return true;
+        }
         synchronized void sendVersionRequestMessage(String peer, boolean compat) {
             if (deferOnCall && DanpungExistingAp.aaDeferVersion(this, peer, compat)) return;
             synchronized (calls) { calls.add("ver:" + peer + ":" + compat); }
@@ -307,6 +333,7 @@ public final class WirelessSwitchRegressionTest {
             return;
         }
         testExistingApAndGpm();
+        testPhoneStartAfterDisconnect();
         testAaVersionStaleSelectedPeerAndAaver();
         testVersionProbeAndReselectionAbort();
         testQueueInterleave();
@@ -688,6 +715,69 @@ public final class WirelessSwitchRegressionTest {
                 && !SwitchCore.freshLateBond(null, 1000L, CP1.address, 1000L)
                 && !SwitchCore.freshLateBond(CP1, -1L, CP1.address, 1000L));
         SwitchFixture.useRuntime(new FakeSwitchEnv());
+    }
+
+    static void testPhoneStartAfterDisconnect() throws Exception {
+        // Reproduce phone StartRequest -> successful SPP response -> service start.
+        // The outer frame completes only AFTER the service start has been issued.
+        for (int i = 0; i <= 24; i++) {
+            FakeApRuntime rt = new FakeApRuntime();
+            ApFixture.reset();
+            ApFixture.install(rt, 1);
+            final FakeExplorer ex = new FakeExplorer();
+            ex.mService.mWirelessExplorer = ex;
+            DanpungExistingAp.attachGpm(ex.mService);
+            ex.mALConnectedThread.put("A", new FakeSpp(i == 24 ? "B" : "A"));
+            if (i == 1) ex.selected = "A";
+            if (i == 2) ex.selected = "B";
+            if (i == 3) ex.mService.mConnectionManager.mWirelessSession = new Object();
+            if (i == 4) ex.mService.mode = 1;
+            if (i == 5) ex.mDipoManager.stat = 1;
+            if (i == 6) ex.mService.waiting = true;
+            if (i == 7) ex.mService.reset = 0;
+            if (i == 8) ex.mService.fail = true;
+            if (i == 9) ex.connected = "B";
+            if (i == 19) ex.mService.mWifiTransport = new Object();
+            if (i == 20) ex.mALConnectedThread.put("B", new Object());
+            if (i == 21) ex.mService.mWirelessExplorer = new Object();
+            if (i == 22) ex.mDoCancelProcess = true;
+            if (i == 23) ex.mDipoManager.fail = true;
+            final int test = i;
+            Runnable request = new Runnable() {
+                public void run() {
+                    if (test != 10) DanpungExistingAp.aaSendBegin(ex, "A", 4);
+                    DanpungExistingAp.aaSendBegin(ex, "A", 3);
+                    if (test != 11) {
+                        DanpungExistingAp.aaSppWriteAttempt("A");
+                        DanpungExistingAp.aaSppWriteResult("A", test != 12);
+                    }
+                    if (test == 13) DanpungExistingAp.aaCancel(ex, true);
+                    if (test == 14) ex.mALConnectedThread.put("A", new FakeSpp("A"));
+                    if (test == 15) ex.mEnabledWireless = false;
+                    if (test == 16) DanpungExistingAp.detach(ex.mService);
+                    if (test == 17) ex.selected = "B";
+                    DanpungExistingAp.aaSendWritten(ex, "A");
+                    // Service detach clears both frames, even after a successful write.
+                    boolean sent = test != 12 && test != 16;
+                    check("phone-response-write-" + test, DanpungExistingAp.aaSendSuccess(ex, "A", 3) == sent);
+                    if (test < 2) check("phone-service-ready-" + test, ex.mService.getWirelessConnectStatus() == 2);
+                    if (test != 10) check("phone-request-write-" + test, DanpungExistingAp.aaSendSuccess(ex, "A", 4) == sent);
+                }
+            };
+            if (i == 18) {
+                java.util.concurrent.FutureTask<Void> bg = new java.util.concurrent.FutureTask<Void>(request, null);
+                new Thread(bg).start();
+                bg.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            } else request.run();
+            if (i < 2) {
+                check("phone-start-prepared-before-service-" + i, ex.mService.getWirelessConnectStatus() == 2);
+                request.run();
+            }
+            check("phone-start-only-missing-session-" + i, ex.prepared == (i < 2 ? 1 : 0));
+            check("phone-start-no-vehicle-retry-" + i, ex.calls.isEmpty() && ex.disconnects.isEmpty());
+            DanpungExistingAp.detach(ex.mService);
+        }
+        ApFixture.reset();
     }
 
     static void testExistingApAndGpm() throws Exception {

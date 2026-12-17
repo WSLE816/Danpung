@@ -140,6 +140,35 @@ class DisconnectCaptureTest(unittest.TestCase):
         self.active=self.base/"seg/s000002"
         self.wait(lambda:(self.active/"conn.txt").exists())
 
+    def test_wlan_absence_and_projection_policy_are_distinct_and_redacted(self):
+        proc = self.root / "proc"
+        proc.mkdir()
+        (proc / "uptime").write_text("200.00 0")
+        net = self.root / "sys/class/net"
+        (net / "lo").mkdir(parents=True)
+        node = self.root / "sys/bus/usb/devices/2-1"
+        node.mkdir(parents=True)
+        (node / "idVendor").write_text("0bda")
+        (node / "idProduct").write_text("b812")
+        (node / "serial").write_text("NEVER_EXPORT")
+        prop = self.props / "sys.danpung.wlan"
+        prop.write_text("1;199990;missing;off;off;0")
+        self.start_recorder()
+        conn = self.active / "conn.txt"
+        hint = "wifipending v=1 vid=0bda usbpid=b812 family=rtl88x2bu warn=no_wlan"
+        self.wait(lambda: hint in conn.read_text())
+        self.wait(lambda: "wifiproj v=1 ap=missing aa=off cp=off cpip=0" in conn.read_text())
+        (node / "idProduct").write_text("1a2b")  # Mass storage device
+        self.wait(lambda: "wifipending v=1 cleared=1" in conn.read_text())
+        prop.write_text("1;199995;usb;hit;zero;4")
+        self.wait(lambda: "wifiproj v=1 ap=usb aa=hit cp=zero cpip=4" in conn.read_text())
+        prop.write_text("1;199996;stock;zero;hit;6")
+        self.wait(lambda: "wifiproj v=1 ap=stock aa=zero cp=hit cpip=6" in conn.read_text())
+        log = conn.read_text()
+        self.assertEqual(log.count(hint), 1)
+        self.assertNotIn("NEVER_EXPORT", log)
+        self.assertNotIn("usbpid=1a2b", log)
+
     def test_health_lease_boundaries_and_live_process_sample(self):
         proc=self.root/"proc"
         dipo=proc/"203"

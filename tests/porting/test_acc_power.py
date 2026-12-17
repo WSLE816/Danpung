@@ -353,10 +353,12 @@ public abstract class BroadcastReceiver { public abstract void onReceive(Context
 public abstract class Context {
     public abstract Intent registerReceiver(BroadcastReceiver r, IntentFilter f, String perm, android.os.Handler h);
     public abstract void unregisterReceiver(BroadcastReceiver r);
+    public abstract void sendBroadcast(Intent i);
 }""",
                 "android.content.IntentFilter": """
 public class IntentFilter {
-    public IntentFilter(String action) {}
+    public final String action;
+    public IntentFilter(String action) { this.action=action; }
     public void addAction(String action) {}
 }""",
                 "android.os.Handler": """
@@ -368,13 +370,6 @@ public class Handler {
 public class d { public static int ea() { return 7; } }""",
                 "com.daudio.app.phoneprojection.wireless.service.WirelessPhoneProjectionService": """
 public class WirelessPhoneProjectionService extends kr.danpung.usbexisting.PhonePowerLifecycle.Registration {}""",
-                "android.content.Intent": """
-public class Intent {
-    private final String action;
-    public Intent(String a) { action=a; }
-    public String getAction() { return action; }
-    public int getIntExtra(String key,int fallback) { return 255; }
-}""",
                 "kr.danpung.usbexisting.AccProbe": """
 import android.os.*;
 import android.content.*;
@@ -396,8 +391,13 @@ public class AccProbe {
                 IMicomPowerService.state=0;
                 r.onReceive(null,event);check(stop,"0");
                 SystemProperties.set(test,"5678");
+                String[] slots={"sys.danpung.maptheme","sys.danpung.mtaa","sys.danpung.mtcp"};
+                for(String key:slots) SystemProperties.set(key,"before-stop");
+                r.onReceive(null,event);
+                for(String key:slots) check(key,"before-stop");
                 IMicomPowerService.state=state;
                 r.onReceive(null,event);check(stop,"1");check(test,"");
+                for(String key:slots) check(key,"");
                 // Intent extras are untrusted. Only the OEM cache can resume.
                 IMicomPowerService.state=2;
                 r.onReceive(null,event);check(stop,"1");
@@ -412,14 +412,15 @@ public class AccProbe {
             SystemProperties.set(target,"");
             r.onReceive(null,event);
             boolean needsModel=name.startsWith("HYUNDAI.")||name.startsWith("ECOHMC.")||name.startsWith("ECOHMCSE.")
-                    ||name.startsWith("CVEV.")||name.startsWith("ECOKMC.");
+                    ||name.startsWith("CVEV.")||name.startsWith("ECOKMC.")
+                    ||(name.startsWith("CEEV.")&&name.contains(".V040."));
             check(stop,needsModel?"1":"0");
             SystemProperties.set(onebin,model);
             r.onReceive(null,event);check(stop,"0");
         }
         SystemProperties.set(test,"987");
         IMicomPowerService.state=255;
-        for(String bad:new String[]{"CEEV.KOR.0000.V040.001.261103","NEEV.KOR.0000.V041.001.261103",
+        for(String bad:new String[]{"CEEV.KOR.0000.V040.001.261104","NEEV.KOR.0000.V041.001.261103",
                 "NEEV.USA.S5W_M.V039.001.260902","NEEV.KOR.0000.V039.001.261103","NEEV.KOR.0000.V040.001.261104",
                 "NEEV.KOR.X.V040.001.261103","OTHER.KOR.0000.V039.001.260902"}) {
             SystemProperties.set(product,bad);
@@ -435,7 +436,9 @@ public class AccProbe {
         java.lang.reflect.Field active=owner.getDeclaredField("btReceiver");
         active.setAccessible(true);
         active.set(null,r);
-        Intent event=new Intent("com.hkmc.intent.action.ACTION_ACC_STATUS_CHANGED");
+        Intent event=new Intent("com.hkmc.intent.action.ACTION_ACC_STATUS_CHANGED") {
+            @Override public int getIntExtra(String key,int fallback) { return 255; }
+        };
         String product="ro.build.product";
         SystemProperties.set(test,"123");
         IMicomPowerService.state=255;
@@ -475,6 +478,7 @@ public class AccProbe {
             }
             files = [ROOT / ("tests/lanes/stubs/android/os/" + x + ".java")
                      for x in ("SystemClock", "SystemProperties", "HandlerThread", "Looper")]
+            files.extend(ROOT / "tests/lanes/stubs/android" / name for name in ("content/Intent.java", "util/Log.java"))
             files.append(ROOT / "tests/porting/PhonePowerLifecycle.java")
             for qname, body in sources.items():
                 package, name = qname.rsplit(".", 1)
@@ -487,14 +491,14 @@ public class AccProbe {
             for pid in fmt.OFFICIAL_PROFILES.values():
                 profile = json.loads((ROOT / "profiles" / pid / "profile.json").read_bytes())
                 profiles.extend(f"{name}:{profile['model']}" for name in profile["selectors"])
-            self.assertEqual(len(set(profiles)), 32)
+            self.assertEqual(len(set(profiles)), 36)
             ensure_wireless_host()
             for label, phone in phone_products(work, product):
                 cp = os.pathsep.join(map(str, (mocks, phone, api)))
                 with self.subTest(product=label):
                     subprocess.run([jdk("java"), "-Xverify:all", "-cp", cp, "kr.danpung.usbexisting.AccProbe",
                                     *profiles], cwd=work, check=True, timeout=15)
-                for case in ("handoff", "reentrant", "repair", "stop", "ev6"):
+                for case in ("handoff", "reentrant", "repair", "stop", "ev6", "map"):
                     with self.subTest(product=label, case=case):
                         subprocess.run([jdk("java"), "-Xverify:all", "-cp", cp,
                                         "kr.danpung.usbexisting.PhonePowerLifecycle", case], cwd=work, check=True, timeout=15)

@@ -429,8 +429,11 @@ echo "system $2" >> "$F10_ROOT/markers"
         from tests.core.logd_archive_fixture import native_logd, logd_members
         engine=native_logd(self.root)
         wrapper=logd_members(["logd.sh"])["logd.sh"]
-        self.assertIn(b'exec /data/nemesis/apps/danpung/bin/DCore logd supervise "$@"',wrapper)
-        self.assertLessEqual(len(wrapper.splitlines()),5)
+        self.assertIn(b'BIN=$APPS/danpung/bin/DCore', wrapper)
+        self.assertIn(b'APPS=/data/nemesis/storage/apps', wrapper)
+        self.assertIn(b'/system/bin/toolbox readlink "$APPS"', wrapper)
+        self.assertEqual(wrapper.splitlines()[-1], b'exec "$BIN" logd supervise "$@"')
+        self.assertLessEqual(len(wrapper.splitlines()), 15)
         props=self.root/"props";props.mkdir()
         rings=self.root/"dev/log";rings.mkdir(parents=True)
         writers=[]

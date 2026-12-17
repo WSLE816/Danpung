@@ -121,8 +121,9 @@ class ExtensionTest(unittest.TestCase):
                              "target":f"/system/lib/{name}", "stop":"com.daudio.app.dipo"})
             self.assertEqual(sections["nemesis"]["models"], profile["model"])
             targets = members["dp-manager/livepatch-targets.txt"].splitlines()
-            self.assertEqual(len(targets), 21)
-            self.assertEqual([sections[f"file.{i}"]["target"] for i in (5, 6, 7)],
+            self.assertEqual(len(targets), 22)
+            self.assertEqual(len(fmt.ACTIVE_D_LIBS), 4)
+            self.assertEqual([sections[f"file.{i}"]["target"] for i in (5, 6, 7, 8)],
                              ["/system/lib/" + lib for lib in fmt.ACTIVE_D_LIBS])
             self.assertEqual(fmt.validate_nemesis_meta(members["NEMESIS.data"], members)["patch_count"], 14)
             self.assertFalse(any(member.endswith(".lpd") for member in members))

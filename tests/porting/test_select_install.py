@@ -48,7 +48,8 @@ class InstallSelectorTest(unittest.TestCase):
             fast = variant == "fast"
             os_list = si.fmt.MULTI_VEHICLE_SELECTORS if fast else si.fmt.UNIVERSAL_SELECTORS
             models = si.fmt.MULTI_VEHICLE_MODELS if fast else si.fmt.UNIVERSAL_MODELS
-            extra = (dict(all_fast_test=True, vehicles=list(si.fmt.OFFICIAL_PROFILES), fast_delta_count=41)
+            extra = (dict(all_fast_test=True, vehicles=list(si.fmt.OFFICIAL_PROFILES),
+                          fast_delta_count=si.fmt.OFFICIAL_FAST_DELTA_COUNT)
                      if fast else dict(universal_test=True))
             self.meta[variant] = dict(
                 commit=self.head, product_commit=self.head, test_commit=self.head,

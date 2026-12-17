@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import android.content.Intent;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.os.SystemProperties;
@@ -16,45 +17,64 @@ public final class HostProjectionNightTest {
         return DanpungProjectionNight.reason(raw, dim, illum, ui, theme, clock, 1, sensor);
     }
     static int auto(DanpungProjectionNight state, long now, String key, int raw, int illum) {
-        return state.accept(state.begin(),now,key,raw,0,illum,why(raw,0,illum,16,3,1,-1));
+        return state.accept(state.begin(),now,key,16,0,illum,why(raw,0,illum,16,3,1,-1));
     }
     static void tunnel() {
         DanpungProjectionNight aa = DanpungProjectionNight.AA, cp = DanpungProjectionNight.CP;
+        SystemProperties.set("ro.build.product","NEEV.KOR.0000.V040.001.261103");
+        SystemProperties.set("ro.mobis.targetdir","neev_kr");
+        Intent night = new Intent(DanpungProjectionNight.MAP).putExtra(DanpungProjectionNight.STATUS, true);
+        Intent day = new Intent(DanpungProjectionNight.MAP).putExtra(DanpungProjectionNight.STATUS, false);
         for (DanpungProjectionNight state : new DanpungProjectionNight[] {aa, cp}) {
-            // The scheduled UI stays white. A stale start and its repeats may
-            // be corrected, but a confirmed day followed by darkness must pass.
-            check(auto(state,100,"drive",1,0)==2);
-            check(auto(state,200,"drive",1,0)==2);
-            check(auto(state,300,"drive",0,0)==0);
-            check(auto(state,310,"drive",1,0)==2);
-            check(auto(state,400,"drive",0,1)==0);
-            check(auto(state,480,"drive",1,0)==0);
-            check(auto(state,490,"drive",1,0)==0);
-            check(state.accept(state.begin(),500,"drive",1,0,0,1)==0);
-            check(state.accept(state.begin(),520,"drive",1,0,0,3)==3);
-            check(state.accept(state.begin(),580,"drive",1,0,0,4)==4);
-            check(auto(state,700,"drive",0,1)==0);
-            check(auto(state,60000,"drive",1,0)==0);
-            check(auto(state,60010,"new",1,0)==2);
-            check(state.accept(state.begin(),60020,"new",0,0,1,3)==3);
-            check(auto(state,60030,"new",1,0)==2);
-            check(auto(state,60040,"new",0,1)==0);
-            check(auto(state,1,"new",1,0)==2);
-            // A late pre-transition read cannot re-arm a newer session.
+            String key = DanpungProjectionNight.scope(state == aa ? 1 : 2);
+            // A preceding day sample no longer turns every dark input into
+            // a tunnel. A completed night map still overrides scheduled day.
+            check(auto(state,100,key,1,0)==2);
+            check(auto(state,200,key,0,1)==0);
+            long at = 300;
+            for (long dwell : new long[] {6650,11290,23940,14020,81280}) {
+                check(auto(state,at,key,1,0)==2);
+                at += dwell;
+                check(auto(state,at,key,1,0)==2);
+                at += 100;
+                check(auto(state,at,key,0,1)==0);
+            }
+            check(auto(state,90000,key,1,0)==2);
+            state.onReceive(null, night);
+            check(auto(state,90001,key,1,0)==6);
+            check(state.accept(state.begin(),90002,key,16,0,0,1)==6);
+            check(state.accept(state.begin(),90003,key,16,0,0,3)==3);
+            check(state.accept(state.begin(),90004,key,16,0,0,4)==4);
+            state.onReceive(null, day);
+            check(auto(state,90005,key,1,0)==5);
+            check(state.accept(state.begin(),90006,key,32,0,0,0)==0);
+            state.onReceive(null, night);
+            check(auto(state,90007,key,1,0)==6);
+            check(auto(state,90008,key,0,1)==0);
+            state.onReceive(null, day);
+            check(state.accept(state.begin(),90009,key,16,2,-1,0)==0);
+            check(auto(state,90010,key,1,0)==2);
+            state.onReceive(null, night);
+            check(auto(state,90011,key,1,0)==6);
+            check(auto(state,1,key,1,0)==2);
             long stale = state.begin();
+            state.onReceive(null, night);
             check(auto(state,10,"next",1,0)==2);
-            state.accept(stale,9,"next",0,0,1,0);
+            state.accept(stale,9,key,16,0,1,0);
             check(auto(state,11,"next",1,0)==2);
         }
-        check(auto(aa,20,"cycle",0,1)==0);
-        check(auto(cp,21,"cycle",1,0)==2);
-        check(auto(aa,7200020,"cycle",1,0)==0);
+        String ak = DanpungProjectionNight.scope(1), ck = DanpungProjectionNight.scope(2);
+        check(auto(aa,20,ak,1,0)==2);
+        aa.onReceive(null,night);
+        check(auto(cp,21,ck,1,0)==2);
+        check(auto(aa,7200020,ak,1,0)==6);
         long prior = aa.begin();
-        DanpungProjectionNight.resetAa();
-        aa.accept(prior,7200021,"cycle",0,0,1,0);
-        check(auto(aa,7200022,"cycle",1,0)==2);
-        check(auto(cp,50,"cycle",0,1)==0);
-        check(auto(cp,60051,"cycle",1,0)==2);
+        DanpungProjectionNight.resetAa(null);
+        aa.accept(prior,7200021,ak,16,0,1,0);
+        check(auto(aa,7200022,ak,1,0)==2);
+        cp.onReceive(null,night);
+        check(auto(cp,50,ck,1,0)==6);
+        check(auto(cp,60051,ck,1,0)==2);
         String session = "sys.danpung.cpsess", gen = "sys.danpung.accgen";
         SystemProperties.set(gen,"1");
         SystemProperties.set(session,"v1;123;1;0;300");
@@ -134,12 +154,13 @@ public final class HostProjectionNightTest {
                 {"AX1","HYUNDAI","ax1_kr"}, {"NX4","HYUNDAI","nx4_kr"}, {"CVEV","ECOKMC","cvev_kr"}};
         for (String[] car : cars) for (String build : new String[]{"V039.001.260902","V040.001.261103"}) {
             boolean ev6 = "CVEV".equals(car[0]);
-            boolean ok = ev6 ? build.startsWith("V040") : !("CEEV".equals(car[0]) && build.startsWith("V040"));
+            boolean ok = !ev6 || build.startsWith("V040");
+            boolean needsModel = ev6 || ("CEEV".equals(car[0]) && build.startsWith("V040"));
             for (String head : new String[]{car[0], car[1]}) for (String variant : new String[]{"0000","S5W_M"}) {
                 SystemProperties.set(product, head+".KOR."+variant+"."+build);
                 SystemProperties.set(target, "");
                 SystemProperties.set(onebin, "");
-                check(DanpungProjectionNight.enabled() == (ok && !ev6 && head.equals(car[0])));
+                check(DanpungProjectionNight.enabled() == (ok && !needsModel && head.equals(car[0])));
                 hudRamps("AX1".equals(head));
                 SystemProperties.set(target, "/system/onebin/"+car[2]+"/");
                 check(DanpungProjectionNight.enabled()==ok);

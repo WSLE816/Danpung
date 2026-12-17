@@ -4,9 +4,9 @@
 
 ## 문제를 제보할 때
 
-오류, 설치 거부, 다른 차종의 동작 결과를 [GitHub 이슈](https://github.com/WSLE816/Danpung/issues/new?template=bug_report.md) 또는 [interseb@naver.com](mailto:interseb@naver.com)으로 알려 주세요. [제보 양식과 작성 예시](docs/ISSUE_REPORT_KO.md)를 복사해 쓰면 됩니다. 로그 없이도 제보할 수 있습니다.
+오류, 설치 거부, 다른 차종의 동작 결과를 [GitHub 이슈](https://github.com/WSLE816/Danpung/issues/new?template=bug_report.md) 또는 [interseb@naver.com](mailto:interseb@naver.com)으로 알려 주세요. [제보 양식과 작성 예시](docs/ISSUE_REPORT_KO.md)를 복사해 쓰면 됩니다. 오류에는 발생 시각과 [증상 전후의 로그](docs/ISSUE_REPORT_KO.md#logs)를 포함해 주세요. 설치 전이거나 수집에 실패했다면 그 사유를 적어 주세요.
 
-이슈와 이메일 모두 원본 로그 ZIP이나 순정 파일은 첨부하지 마세요. 화면과 오류 문구는 필요한 부분만 남기고 차량·휴대전화 식별자, 계정, 위치, 연결 정보를 가려 주세요.
+GitHub에는 개인정보를 가린 발췌만 올려 주세요. 로그 사본과 [미확인 차종·펌웨어의 순정 파일](docs/ISSUE_REPORT_KO.md#stock)은 제공 권한을 확인한 후 이메일로만 전달하세요. 이슈·PR·커밋에는 추출본이나 비공개 다운로드 링크를 넣지 마세요.
 
 ## 공개 소스만으로 시작하기
 

@@ -1,22 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.Log;
 
-/** Shared VideoSetup policy used by the AA receiver and the DiPO service.
- * A projection callback can lag either edge of the current vehicle setting. */
-public final class DanpungProjectionNight {
+/** Use the mode reported to the stock map engine. The broadcast can also
+ * arrive with no visible map window. VideoSetup covers missing observations. */
+public final class DanpungProjectionNight extends BroadcastReceiver {
     private static final String VIDEO = "com.hkmc.setup.IVideoSetupService";
     private static final String VIDEO_SERVICE = "com.hkmc.micom.videosetup";
     private static final int DAY = 16, NIGHT = 32;
+    static final String MAP = "com.mnsoft.navi.action.DAYNIGHT_CHANGED";
+    static final String STATUS = "daynight_status";
+    static final int MAP_DAY = 5, MAP_NIGHT = 6;
     static final DanpungProjectionNight AA = new DanpungProjectionNight();
     static final DanpungProjectionNight CP = new DanpungProjectionNight();
     private volatile Reading cached;
     private long issued, applied, lastAt;
     private String scope;
-    private boolean confirmedDay;
+    private String opening;
+    private int openingMode = -1;
+    private boolean listening;
+    private static volatile int cpGeneration;
+    private int palette = -1, paletteDim = -1, paletteLight, paletteUi;
+    private Runnable aaRefresh;
     private static long loggedAt;
     private static String lastRow;
 
@@ -24,11 +36,26 @@ public final class DanpungProjectionNight {
 
     // AA may receive no further events until the next tunnel. Reset on receiver
     // lifecycle edges, not on an arbitrary timeout between sensor callbacks.
-    static void resetAa() {
+    static void resetAa(Runnable refresh) {
         synchronized (AA) {
             AA.applied = ++AA.issued;
-            AA.confirmedDay = false;
+            AA.palette = -1;
             AA.scope = null;
+            AA.opening = null;
+            AA.aaRefresh = refresh;
+        }
+    }
+
+    /** The session diagnostics property can be absent or published asynchronously. */
+    public static void newCpSession() {
+        synchronized (CP) {
+            int next = cpGeneration + 1;
+            cpGeneration = next > 0 ? next : 1;
+            CP.applied = ++CP.issued;
+            CP.palette = -1;
+            CP.scope = null;
+            CP.opening = null;
+            CP.cached = null;
         }
     }
 
@@ -36,6 +63,8 @@ public final class DanpungProjectionNight {
         if ("1".equals(SystemProperties.get("sys.danpung.accstop",""))) return null;
         String cycle = SystemProperties.get("sys.danpung.accgen","");
         if (side == 1) return cycle;
+        int session = cpGeneration;
+        if (session > 0) return cycle + "/cp" + session;
         // Only the session number is stable across layout rechecks. Diagnostics
         // may be off, so a long break in the periodic CP reads also ends history.
         String row = SystemProperties.get("sys.danpung.cpsess","");
@@ -45,17 +74,78 @@ public final class DanpungProjectionNight {
 
     synchronized long begin() { return ++issued; }
 
-    synchronized int accept(long order, long now, String key, int raw, int dim, int illum, int why) {
+    // Listen once per process, with the Application as owner. Both generations
+    // of the stock navigation APK request this privileged sender permission.
+    private void listen() {
+        synchronized (this) {
+            if (listening) return;
+            listening = true;
+        }
+        try {
+            Context app = (Context) Class.forName("android.app.ActivityThread")
+                    .getMethod("currentApplication").invoke(null);
+            app.registerReceiver(this, new IntentFilter(MAP), "android.permission.WRITE_SECURE_SETTINGS", null);
+        } catch (Throwable unavailable) {
+            synchronized (this) { listening = false; }
+        }
+    }
+
+    @Override public void onReceive(Context context, Intent intent) {
+        try {
+            int value = DanpungMapTheme.value(intent);
+            if (value < 0 || !enabled()) return;
+            String key = scope(this == AA ? 1 : 2);
+            Runnable refresh;
+            synchronized (this) {
+                if (key == null) return;
+                if (key.equals(opening)) {
+                    openingMode = value;
+                    return;
+                }
+                if (!key.equals(scope)) return;
+                if (palette == value) return;
+                palette = value;
+                paletteDim = -1;
+                refresh = aaRefresh;
+            }
+            // DiPO already watches for changes. AA may receive no further
+            // callback, so re-evaluate through the live sensor outside the lock.
+            if (refresh != null) refresh.run();
+        } catch (Throwable unavailable) { }
+    }
+
+    private boolean changed(long now,String key) {
+        return key == null || !key.equals(scope) || now < lastAt
+                || (this == CP && cpGeneration == 0 && now - lastAt > 60000L);
+    }
+
+    synchronized int accept(long order, long now, String key, int ui, int dim, int illum, int why) {
+        return accept(order,now,key,ui,dim,illum,why,null);
+    }
+
+    private int accept(long order,long now,String key,int ui,int dim,int illum,int why,
+                       DanpungMapTheme.Initial initial) {
         if (order > applied) {
             applied = order;
-            if (key == null || !key.equals(scope) || now < lastAt || (this == CP && now - lastAt > 60000L))
-                confirmedDay = false;
+            if (changed(now,key)) {
+                palette = initial == null ? -1 : initial.mode;
+                paletteDim = -1;
+            }
             scope = key;
             lastAt = now;
-            // A synthetic daylight fallback is never a real day sample.
-            if (key != null && why < 3 && dim == 0 && raw == 0 && illum == 1) confirmedDay = true;
+            // A map observation describes one set of inputs. If a later edge
+            // occurs with navigation hidden, the earlier palette cannot latch.
+            if (dim == 1 || dim == 2 || (paletteDim >= 0 &&
+                    (paletteDim != dim || paletteLight != illum || paletteUi != ui))) palette = -1;
+            if (palette >= 0 && (dim == 0 || dim == 3)) {
+                paletteDim = dim;
+                paletteLight = illum;
+                paletteUi = ui;
+            }
         }
-        return confirmedDay && key != null && key.equals(scope) && (why == 1 || why == 2) ? 0 : why;
+        if (why < 3 && palette >= 0 && (dim == 0 || dim == 3) && key != null && key.equals(scope))
+            return palette == 1 ? MAP_NIGHT : MAP_DAY;
+        return why;
     }
 
     // Match the exact domestic builds admitted by DCore. A direct product can
@@ -103,10 +193,10 @@ public final class DanpungProjectionNight {
             if (ax1Only) return false;
             if ("NEEV".equals(product)) return active == 0 || active == 1;
             if ("NX4".equals(product)) return active == 0 || active == 3;
-            if ("CEEV".equals(product)) return v039 && (active == 0 || active == 4);
+            if ("CEEV".equals(product)) return active == 4 || (v039 && active == 0);
             if ("CVEV".equals(product) || "ECOKMC".equals(product)) return !v039 && active == 5;
             if ("ECOHMC".equals(product)) return active == 1;
-            return "ECOHMCSE".equals(product) && v039 && active == 4;
+            return "ECOHMCSE".equals(product) && active == 4;
         } catch (Throwable unavailable) { return false; }
     }
 
@@ -153,7 +243,7 @@ public final class DanpungProjectionNight {
 
     // MICOM can signal readiness before VideoSetup finishes initialising.
     // Explicitly unavailable is a veto, not seeing the property is inconclusive.
-    private static Object liveVideo() {
+    static Object liveVideo() {
         try {
             if ("1".equals(SystemProperties.get("sys.danpung.accstop",""))) return null;
             String ready = SystemProperties.get("sys.micom_ready","");
@@ -162,7 +252,9 @@ public final class DanpungProjectionNight {
         } catch (Throwable unavailable) { return null; }
     }
 
-    private static int illumination(Object video,int dim) {
+    static int dim(Object video) { return read(video,VIDEO,"getDim",3); }
+
+    static int illumination(Object video,int dim) {
         return dim == 0 || dim == 3 ? read(video,VIDEO,"getIlluminateStatus",1) : -1;
     }
 
@@ -267,14 +359,22 @@ public final class DanpungProjectionNight {
             String key = scope(side);
             long now = SystemClock.elapsedRealtime();
             if (key == null) return selected >= 0 ? selected : raw;
+            synchronized (state) {
+                if (order > state.applied && state.changed(now,key) && !key.equals(state.opening)) {
+                    // Registration and VideoSetup reads can overlap a direct broadcast.
+                    state.opening = key;
+                    state.openingMode = -1;
+                }
+            }
+            if (selection < 0) state.listen();
             Object video = liveVideo();
-            int dim = read(video,VIDEO,"getDim",3);
+            int dim = dim(video);
             int light = illumination(video,dim);
             int vehicle = mapVideo(dim,light);
             int source = vehicle >= 0 ? vehicle : raw;
             int ui = uiMode();
             Reading r = state.cached;
-            // Only the auxiliary startup inputs may be cached. A dim/illumination
+            // Only the auxiliary inputs may be cached. A dim/illumination
             // transition need not coincide with a UI or projection callback change.
             if (side == 1 || r == null || r.ui != ui || r.raw != raw || r.dim != dim || r.illum != light
                     || !key.equals(r.key) || now < r.at || now - r.at >= 500L) {
@@ -283,11 +383,24 @@ public final class DanpungProjectionNight {
             if (!key.equals(scope(side))) return selected >= 0 ? selected : raw;
             int why = selection >= 2 ? 4 : selected >= 0 ? 3
                     : reason(source,r.dim,r.illum,r.ui,r.theme,r.clock,r.newSensor,r.sensor);
+            DanpungMapTheme.Initial initial = null;
             synchronized (state) {
+                if (order > state.applied && state.changed(now,key)) {
+                    initial = new DanpungMapTheme.Initial(side,key,now,r.dim,r.illum,r.ui,why);
+                    if (key.equals(state.opening) && state.openingMode >= 0 && why < 3
+                            && (r.dim == 0 || r.dim == 3)) {
+                        initial.mode = state.openingMode;
+                        initial.seq = 0;
+                        initial.age = 0;
+                        initial.rc = 1;
+                    }
+                }
+                if (order > state.applied) state.opening = null;
                 if (side == 2 && order > state.applied) state.cached = r;
-                why = state.accept(order,now,key,source,r.dim,r.illum,why);
+                why = state.accept(order,now,key,r.ui,r.dim,r.illum,why,initial);
             }
-            int out = selected >= 0 ? selected : why == 0 ? source : 0;
+            int out = selected >= 0 ? selected : why == 0 ? source : why == MAP_NIGHT ? 1 : 0;
+            if (initial != null && key.equals(scope(side))) initial.record(side,out,now);
             String row = "projlight v=1 side=" + side + " dim=" + r.dim + " illum=" + r.illum
                     + " ui=" + r.ui + " theme=" + r.theme + " clock=" + r.clock + " new=" + r.newSensor
                     + " sensor=" + r.sensor + " raw=" + raw + " out=" + out + " why=" + why;

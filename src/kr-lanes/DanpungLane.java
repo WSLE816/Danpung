@@ -55,7 +55,7 @@ public final class DanpungLane {
     static final int FAM_L = 3;
     static final int FAM_U = 4;
     /** Session header label; keep in step with the release label. */
-    static final String BUILD = "danpung-0.9.9-r5 lanes-v35";
+    static final String BUILD = "danpung-1.0.0-r4 lanes-v35";
     static final int MAX_LANES = 8;
     static final int ARROW_HIGHLIGHT = 0x100;
      
@@ -91,7 +91,7 @@ public final class DanpungLane {
         return 6;
     }
 
-    /** Always the phone source; legacy properties are deliberately ignored. */
+    /** The old source and direction inference controls stay retired. */
     static int src() {
         return SRC_PHONE;
     }
@@ -281,6 +281,10 @@ public final class DanpungLane {
             if (n == 0 && DanpungGuide.phoneSuperseded(p)) {
                 out = null;
                 act = "skip-superseded";
+            } else if (p == DanpungGuide.AA && DanpungStockLanes.yieldToStock(frame)) {
+                // A first blank retires our resend/label ownership. Do not keep erasing the OEM strip.
+                out = p.shown ? clearFrame(frame) : null;
+                act = "stock-slot";
             } else if (s == SRC_STOCK) {
                 if (n > 0 && p.shown) {
                     out = clearFrame(frame);
@@ -720,6 +724,7 @@ public final class DanpungLane {
             boolean freshBinding = (naviClu != null && naviClu != cluster) || naviEnded
                     || (naviCur != null && !stockFresh());
             if (!proj) {
+                DanpungStockLanes.reset();
                 DanpungGuide.naviOff(cluster);
                 naviShown = n > 0;
                 forgetStock();
@@ -770,12 +775,19 @@ public final class DanpungLane {
                     clearStockState();
                 }
                 NaviOut o = want(frame, s, h, naviShown);
+                boolean stockSlot = DanpungStockLanes.frame(cluster, frame);
+                if (stockSlot) {
+                    o.f = frame;
+                    o.act = "pass";
+                    o.why = "aa-stock";
+                }
                 out = o.f;
                 act = o.act;
                 why = o.why;
                 k = o.k;
                 fam = o.fam;
                 naviEffects(cluster, o, h);
+                if (stockSlot) naviShown = false; // lifecycle belongs to DanpungStockLanes
                 if (keep) {
                     naviSent = out == null ? null : copy(out);
                     naviTick();
@@ -995,6 +1007,7 @@ public final class DanpungLane {
 
     /** Host tests: navi gate state back to the start. */
     static synchronized void resetNaviForTest() {
+        DanpungStockLanes.reset();
         naviShown = false;
         naviCur = null;
         naviSent = null;

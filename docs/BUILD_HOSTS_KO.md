@@ -60,7 +60,7 @@ macOS에서 JDK 17이 설치돼 있으면 `export JAVA_HOME="$(/usr/libexec/java
 
 - **기준 버전**은 [패키지 상수](../tools/package_format.py), [관리 앱 버전](../toolchain/manager/release.json), [D-native 계약](../tools/d_native/contract.py)에서 읽습니다. [변경 기록](CHANGELOG_KO.md)은 정식 출고 이력입니다. 실행 기록에는 시작 커밋, 테스트한 제품 커밋, 호스트와 실제 명령을 함께 남깁니다.
 - **비공개 입력**은 [보관소 안내](PRIVATE_VAULT_SETUP_KO.md)를 따릅니다. `DANPUNG_PRIVATE`는 해당 OS에서 읽을 수 있는 절대 경로로 지정합니다. 미설정 시 일부 도구는 조건을 만족하는 인접 디렉터리 하나를 탐색합니다. 공개 자료만 있는 작업은 `--require-vault`를 빼고 미실행 범위를 밝힙니다. OEM 원본·키·개인 경로·실차 로그는 공개 트리에 넣지 않습니다.
-- **범위**는 `fast-test`(개발 시험) 또는 `official-release`(정식 출고)로 고릅니다. `0.9.9-r5` 정식판에는 `--native-release`를 명시합니다. Fast와 Universal은 이전 배포본 및 별도 비교 조립에 사용합니다. 시험 작업은 정식 프로필·공식 사용자 문서·배포 체크섬을 바꾸지 않습니다. 관리 앱만 변경하거나 같은 버전을 재조립해도 후보마다 누적 CP 회귀를 수행합니다.
+- **범위**는 `fast-test`(개발 시험) 또는 `official-release`(정식 출고)로 고릅니다. `1.0.0-r4` 정식판에는 `--native-release`를 명시합니다. Fast와 Universal은 이전 배포본 및 별도 비교 조립에 사용합니다. 시험 작업은 정식 프로필·공식 사용자 문서·배포 체크섬을 바꾸지 않습니다. 관리 앱만 변경하거나 같은 버전을 재조립해도 후보마다 누적 CP 회귀를 수행합니다.
 
 Windows에서는 볼트 경로를 설정한 뒤 다음과 같이 시작합니다. 다른 호스트에서도 해당 셸의 볼트 경로와 티어를 사용합니다.
 
@@ -153,7 +153,7 @@ python3 -I -B tools/build-d-native.py --verify \
   --fixtures "$DANPUNG_PRIVATE/runtime-fixtures" --output "$work/d-native"
 ```
 
-출력된 해시 하위 디렉터리에서 `bin/DCore`, DSO, `SHA256SUMS`, `build-receipt.json`을 함께 보존합니다. `0.9.9-r5`의 [DSO 4개](../tools/package_format.py)는 `libDLanes.so`, `libDCarPlay.so`, `libDAA.so`, `libDWireless.so`입니다. 정식 `0.9.8-r11`에는 앞의 세 개만 들어갑니다. Windows에서 읽을 수 있는 경로로 해당 디렉터리만 전달하고 `DANPUNG_D_NATIVE_DIR`로 지정해 4절로 돌아갑니다.
+출력된 해시 하위 디렉터리에서 `bin/DCore`, DSO, `SHA256SUMS`, `build-receipt.json`을 함께 보존합니다. `1.0.0-r4`의 [DSO 4개](../tools/package_format.py)는 `libDLanes.so`, `libDCarPlay.so`, `libDAA.so`, `libDWireless.so`입니다. 정식 `0.9.8-r11`에는 앞의 세 개만 들어갑니다. Windows에서 읽을 수 있는 경로로 해당 디렉터리만 전달하고 `DANPUNG_D_NATIVE_DIR`로 지정해 4절로 돌아갑니다.
 
 ### B. 기존 Windows ZIP의 네이티브 5종만 검사할 때
 
@@ -196,7 +196,7 @@ python3 -I -B toolchain/chain/rebuild.py \
 
 같은 제품의 승인된 Linux 경로가 있으면 `--d-native-dir "$DANPUNG_D_NATIVE_DIR"`를 추가해 재컴파일을 줄입니다. 재조립 결과는 새 후보입니다. Linux의 `chain-receipt.json`에서 실제 단계별 성공, 대상과 QEMU 결과를 확인하고 **그 체인의 설치 ZIP**을 다음 단계에 사용합니다. Windows 후보와 지문이 다르면 양쪽 결과를 합치지 않습니다.
 
-**전체 프로필 시험**은 위의 환경과 [순정 입력 8개 조합](PRIVATE_VAULT_SETUP_KO.md)을 준비하고 다음 중 하나를 선택합니다. 아래는 `0.9.9-r5` [Native 시험본](technical/native-dex-porter.md#재현과-검증)을 만드는 예입니다.
+**전체 프로필 시험**은 위의 환경과 [순정 입력 9개 조합](PRIVATE_VAULT_SETUP_KO.md)을 준비하고 다음 중 하나를 선택합니다. 아래는 `1.0.0-r4` [Native 시험본](technical/native-dex-porter.md#재현과-검증)을 만드는 예입니다.
 
 ```sh
 out=$(mktemp -d /tmp/danpung-native.XXXXXXXX)
@@ -207,14 +207,14 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -B toolchain/chain/rebuild.py \
 | `rebuild.py` 시험 옵션 | 설치 ZIP과 검사 범위 |
 |---|---|
 | `--universal-test` | [Universal](technical/profiles-package.md#universal-test) 한 개를 조립하고 두 세대의 지문 팩을 검증합니다. |
-| `--universal-test --with-fast-test` | Universal과 Fast를 각각 조립하고 8개 조합에서 복원 결과를 대조합니다. |
-| `--native-test` | Native 한 개를 조립합니다. ARM 포터가 순정 ODEX에서 만든 DEX를 Java 포터 결과와 대조합니다. `chain-receipt.json`의 `stages.package.dex_comparison`에서 8개 조합 × 7개 앱의 결과를 확인합니다. |
+| `--universal-test --with-fast-test` | Universal과 Fast를 각각 조립하고 9개 조합에서 복원 결과를 대조합니다. |
+| `--native-test` | Native 한 개를 조립합니다. ARM 포터가 순정 ODEX에서 만든 DEX를 Java 포터 결과와 대조합니다. `chain-receipt.json`의 `stages.package.dex_comparison`에서 9개 조합 × 7개 앱의 결과를 확인합니다. |
 
 세 경우 모두 설치 기본값은 개발 시험용 S2(`tier=fast-test`, `dev=on`, `cp_climate=on`, `cp_theme=on`)입니다. 공조·테마 설정만으로는 정식 설치본과 구분할 수 없습니다. 체인이 ARM 실행과 설치 ZIP별 엄격 CP 회귀를 포함하므로 `stages.package.cp_history`가 `passed`인지 확인합니다. `--d-native-dir`은 공통 런타임을 재사용하는 옵션입니다. 설치 방식을 고를 때는 위 표의 옵션을 사용합니다.
 
 ### D. 정식 출고
 
-**0.9.9-r5 정식 릴리스**는 `--native-release`로 [Native 범용 설치본](technical/native-dex-porter.md) 하나를 만듭니다. 위 C의 Linux 환경에서 V039 4개·V040 4개 조합의 순정 입력과 CP 원장을 준비합니다. 아래는 같은 소스로 검증한 D-native를 재사용하는 예입니다.
+**1.0.0-r4 정식 릴리스**는 `--native-release`로 [Native 범용 설치본](technical/native-dex-porter.md) 하나를 만듭니다. 위 C의 Linux 환경에서 V039 4개·V040 5개 조합의 순정 입력과 CP 원장을 준비합니다. 아래는 같은 소스로 검증한 D-native를 재사용하는 예입니다.
 
 ```sh
 export PYTHONDONTWRITEBYTECODE=1 DANPUNG_VEHICLE_JOBS=auto DANPUNG_CP_JOBS=4 TMPDIR=/tmp
@@ -223,8 +223,8 @@ python3 -I -B toolchain/chain/rebuild.py --native-release \
   --private-dir "$DANPUNG_PRIVATE" --d-native-dir "$DANPUNG_D_NATIVE_DIR" --out "$out"
 ```
 
-- `$out/package/usb/Danpung_0.9.9-r5_Native_Install.zip`의 새 설치 기본값은 S2(`cp_climate=on`, `cp_theme=on`)이며 `dev=off`, `log=off`입니다. 업데이트하면 저장된 공조·테마 선택을 유지합니다. 기본값 복원 시 S0으로 돌아갑니다. 영수증에서 `package_variant=native`와 `build_tier=official-release`를 확인합니다. `native_test`와 `test_build`는 없어야 합니다.
-- 전체 17단계를 실행합니다. `chain-receipt.json`에서 `native_release=true`, `stages.package.dex_comparison`의 ARM·Java 대조 56건, `stages.package.cp_history=passed`를 확인합니다. [ZIP별 회귀 영수증](#6-실제-후보와-결과를-연결하기)의 지문도 대조합니다.
+- `$out/package/usb/Danpung_1.0.0-r4_Native_Install.zip`의 새 설치 기본값은 S2(`cp_climate=on`, `cp_theme=on`)이며 `dev=off`, `log=off`입니다. 업데이트하면 저장된 공조·테마 선택을 유지합니다. 기본값 복원 시 S0으로 돌아갑니다. 영수증에서 `package_variant=native`와 `build_tier=official-release`를 확인합니다. `native_test`와 `test_build`는 없어야 합니다.
+- 전체 17단계를 실행합니다. `chain-receipt.json`에서 `native_release=true`, `stages.package.dex_comparison`의 ARM·Java 대조 63건, `stages.package.cp_history=passed`를 확인합니다. [ZIP별 회귀 영수증](#6-실제-후보와-결과를-연결하기)의 지문도 대조합니다.
 
 위 예시는 회귀 검사 작업자 수를 4개로 지정합니다. 시험용 UNIX 소켓 경로가 너무 길어지는 것을 피하려면 `TMPDIR`에 짧은 경로를 사용합니다.
 
@@ -236,7 +236,7 @@ out=$(mktemp -d /tmp/danpung-release.XXXXXXXX)
 python3 -I -B toolchain/chain/rebuild.py --private-dir "$DANPUNG_PRIVATE" --out "$out"
 ```
 
-설치 방식 옵션을 생략하면 Fast와 Universal 두 설치 ZIP을 만듭니다. 이 두 구성의 정식 새 설치에는 공통 기본값 S0(공조·테마 꺼짐)을 적용합니다. Native 정식판에서만 새 설치 시 두 설정을 켜는 프리셋을 적용합니다. 비교용 Fast·Universal을 조립할 때도 V039 4개·V040 4개 프로필의 핀과 버전을 먼저 맞추고 두 방식의 복원 결과를 대조합니다. 이전 정식판 `0.9.8-r11`은 새 설치 기본값이 S0(공조·테마 꺼짐)이었으며 EV6 V040이 추가되기 전의 7개 프로필을 기준으로 했습니다. [Universal의 호환성 검사](../README.md#지원-차량)는 등록되지 않은 국내형 Gen5W V039·V040 조합도 대상으로 합니다. [패키저](../tools/package_usb.py)는 정식 설치 후보별로 엄격 회귀를 실행합니다. 두 설치 ZIP의 개별 영수증, 안전 모드 USB와 체크섬을 확인합니다. `--verification-only` 중간 산출물은 출고본으로 사용할 수 없습니다.
+설치 방식 옵션을 생략하면 Fast와 Universal 두 설치 ZIP을 만듭니다. 이 두 구성의 정식 새 설치에는 공통 기본값 S0(공조·테마 꺼짐)을 적용합니다. Native 정식판에서만 새 설치 시 두 설정을 켜는 프리셋을 적용합니다. 비교용 Fast·Universal을 조립할 때도 V039 4개·V040 5개 프로필의 핀과 버전을 먼저 맞추고 두 방식의 복원 결과를 대조합니다. `0.9.8-r11`은 새 설치 기본값이 S0(공조·테마 꺼짐)이었으며 EV6 V040이 추가되기 전의 7개 프로필을 기준으로 했습니다. [Universal의 호환성 검사](../README.md#지원-차량)는 등록되지 않은 국내형 Gen5W V039·V040 조합도 대상으로 합니다. [패키저](../tools/package_usb.py)는 정식 설치 후보별로 엄격 회귀를 실행합니다. 두 설치 ZIP의 개별 영수증, 안전 모드 USB와 체크섬을 확인합니다. `--verification-only` 중간 산출물은 출고본으로 사용할 수 없습니다.
 
 ## 6. 실제 후보와 결과를 연결하기
 

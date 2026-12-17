@@ -1,5 +1,127 @@
 # 무선 프로젝션 Wi-Fi 접속점 선정과 3계층 외부 AP 소비 구조
 
+## NEMESIS 1.17.4의 앱 저장소 이전
+
+단풍의 무선 감시기와 커널 AP 조회기는 [같은 경로 검사](../../src/dp-usbwifi/kr/danpung/grt/NemesisApps.java)를 거쳐 DCore를 실행합니다. 이전 전에는 `/data/nemesis/apps`를 사용합니다. 이전 후에는 링크 원문이 `/data/nemesis/storage/apps`와 정확히 일치하고 그 아래의 실제 파일도 지정한 위치에 있을 때만 이전된 경로로 실행합니다. 상대 링크와 중첩 링크는 거부합니다. DCore와 감시기가 확인하는 환경 변수 값은 기존 경로를 유지합니다.
+
+외부 접속점의 데몬이 실행 인자에 이전 전 경로를 남겨도 같은 검사로 실제 파일과 대조합니다. 설정 파일의 소유권과 권한, 제어 소켓, 접속점의 동작 상태 검사는 그대로 적용합니다.
+
+## 1.0.0-r4의 DHCP 및 무선 AA 시작 기록
+
+[기본 로그 필터](../../src/d-native/crates/d-core/src/logd/basic/projection_net.rs)는 서버 설정을 관측하면 `apdhcp v=1 ev=pool seconds=…`로 임대 시간을 초 단위로 기록합니다. DHCP 검색, 제안, 요청, 승인, 거절과 해제는 사건 종류만 남깁니다. 임대는 주소를 받은 시점부터 계산하며 실제 갱신은 만료 전에 가능합니다. 단풍이 외부 AP 상태를 재확인하는 3초 유효기간은 DHCP와 별개입니다.
+
+`aaopen`은 휴대전화 발신(`phone_request`)과 차량 발신(`car_request`), 시작 확인(`check`), 세션 미초기화(`uninitialized`), 준비와 연결을 구분합니다. `aatcp`로 수신 대기와 TCP 수락을 함께 확인하세요. 두 진단은 IP 주소, 기기 주소와 이름을 복사하지 않습니다. 서버 시작이 수집보다 빠르거나 관련 로그가 없으면 임대 시간이 보이지 않을 수 있습니다.
+
+<a id="1-0-0-r3-aa-video"></a>
+
+<a id="100-r3-개발판에서-aa-화면이-반복해서-꺼질-때"></a>
+
+## 1.0.0-r4에서 AA 화면이 반복해서 꺼질 때
+
+정차 후 관리 앱에서 기록을 수집한다. 화면이 꺼진 시각과 AA 연결 후 경과 시간을 함께 남기면 첫 연결 기록이 순환 저장 범위를 벗어난 경우에도 시점을 좁힐 수 있다. [영상 수신 필터](../../src/d-native/crates/d-core/src/logd/basic/aa_video.rs)는 순정 `GalReceiver`의 정해진 문구만 `events.txt`에 `aavideo v=1 ev=…`로 저장한다. 원문과 영상은 이 항목에 저장하지 않는다.
+
+| 같은 시각에 보이는 기록 | 확인할 내용 |
+|---|---|
+| `aatcp`의 새 시도와 `setup`, `surface`, `decoder`, `config`, `play` | 무선 연결과 영상 수신이 새로 시작됐는지 살핀다. |
+| `stop` 이후 `play` 또는 `shutdown` 이후 `setup` | 수신기 쪽 재생 중단과 재개, 수신기 종료 및 재설정을 구분한다. |
+| `focus1`, `focus2` | 순정 영상 포커스 모드다. 화면 전환이나 통화 등 정상적인 변화도 포함한다. |
+| [`aactl`의 공조 재구독 기록](climate-theme.md) | 같은 채널에서 공조를 다시 요청했는지, 다음 연결에서 공조를 잠시 쉬었는지 확인한다. |
+
+수신기 기록으로 휴대전화가 보낸 프레임의 색상이나 앱 종료 여부까지 알 수는 없다. 해당 문구를 출력하지 않는 펌웨어와 기록이 잘린 구간에서는 사건이 누락될 수 있다.
+
+<a id="100-r2-개발판의-ap-감시와-aacp-수신-예외"></a>
+
+## 1.0.0-r4의 AP 감시와 AA·CP 수신 예외
+
+[Wi-Fi 지원 패키지와 설치 조건](usb-wifi-packages.md)을 먼저 확인합니다. 관리 앱의 **진단 → 동글**에는 USB 사양과 AP 관리 방식, AA 및 CP의 수신 정책이 함께 표시됩니다. 개발 모드를 켜지 않아도 조회할 수 있습니다.
+
+### 언제 적용되는가
+
+단풍은 프로젝션용 AP를 확인한 동안 **휴대전화 연결을 기다리는 시점부터** 예외를 관리합니다. 특정 차종이나 실패 횟수에 의존하지 않습니다. 순정 AP는 `wlan0`과 순정 서비스의 AP 활성 상태(13), 프로젝션 모드(2)를 함께 확인합니다. 독립 USB AP는 아래 절차에서 유효한 `READY` 임대를 받은 경우에 한합니다. 휴대전화가 핫스팟에 접속한 뒤에만 규칙을 넣으면 첫 연결 요청을 놓칠 수 있습니다.
+
+[Java 제공자](../../src/dp-usbwifi/kr/danpung/grt/ProjectionWatch.java)가 별도 작업 스레드에서 역할, 경과 시각, 인터페이스 이름·번호를 32바이트 `DPW1`으로 전달합니다. [DCore 감시기](../../src/d-native/crates/d-core/src/usbwifi/watch.rs)는 전용 파이프로 받은 자료의 유효 시간을 3초로 제한합니다. 주소를 조회하기 전후에 커널 인터페이스 번호를 다시 대조합니다. 다른 동글이 같은 이름을 받더라도 이전 임대로 예외를 유지하지 않습니다. SSID, 암호, 휴대전화 식별자는 이 파이프와 진단 요약에 들어가지 않습니다.
+
+| 대상 | 예외가 적용되는 범위 |
+|---|---|
+| AA | AP의 사설 IPv4 주소로 오는 TCP 40515의 최초 연결 요청(SYN)입니다. 송신자는 AP에 직접 연결된 `/24`~`/30` 대역에 있어야 합니다. |
+| CP | 테마 세션에서 광고하는 제어 주소 순서를 따릅니다. 링크 로컬 IPv6가 있으면 해당 주소로 오는 TCP 7000 SYN만 다룹니다. 송신자는 같은 인터페이스의 `fe80::/10`입니다. 해당 주소가 없으면 AA와 같은 IPv4 범위에서 TCP 7000을 사용합니다. |
+| 공통 | 주소 체계별 `INPUT` 기본 정책이 `DROP`이고 현재 인터페이스와 주소가 확정된 경우에만 적용합니다. 미디어 UDP, 일반 인터넷 수신, 유선 연결, 다른 네트워크에는 예외를 추가하지 않습니다. |
+
+[Korea Projection 1.8.1](https://github.com/StopDragon/korea-projection/blob/2376092ad300332065ce3e48b29dcd11abc7c403/nemesis-pkg/korea.projection/svc/hotspot.sh#L960-L1024)은 자체 AP가 켜졌을 때 고정 IPv4 대역의 AA 최초 요청을 처리합니다. 이 릴리스에서 CP 예외를 새로 추가하지는 않았습니다. 단풍은 [현재 주소 확인](../../src/d-native/crates/d-core/src/usbwifi/link.rs)과 [프로토콜별 규칙 관리](../../src/d-native/crates/d-core/src/usbwifi/access.rs)를 Rust로 구현했습니다. 동글과 AP를 관리하는 기존 프로그램은 계속 해당 역할을 맡습니다.
+
+### 정책 유지와 회수
+
+- 단풍 전용 체인 `DANPUNG_PROJ`에 필요한 규칙을 준비한 뒤 확인한 무선 인터페이스에서만 연결합니다. 이전에 다른 모양의 규칙이나 참조가 있으면 변경을 보류합니다. 기존 체인을 비우거나 기본 정책을 바꾸지 않습니다.
+- AP가 유지되면 정상 상태에서 약 15초마다 정책을 확인합니다. 순정 정책 갱신 중에는 추가를 보류하고 종료 후 다시 대조합니다. 임대가 끝나거나 주소가 바뀌면 기존 예외를 회수합니다. 기본 허용 정책이 확인되면 추가 예외는 두지 않습니다.
+- ACC 종료, 제공자 종료, 입력 만료, AP 종료 때 단풍이 만든 규칙을 지정해서 삭제합니다. 감시기가 강제 종료되면 재시작 때 남은 규칙을 대조합니다. 도구가 사라지거나 실행에 실패하면 즉시 회수를 보장할 수 없습니다. 재시작 후 상태를 확인해야 합니다. 부팅 스크립트나 영구 정책에는 쓰지 않습니다.
+- 일반 AP 탐색에서 상대 설정 파일명은 신뢰할 수 있는 실행 경로와 비공개 작업 디렉터리, 단일 파일명, 소유자와 모드를 모두 확인한 경우에만 해석합니다. `GET_CONFIG`가 명시적으로 미지원이면 검증된 `STATUS` 또는 커널 응답과 설정 파일을 대조합니다. 시간 초과는 미지원으로 간주하지 않습니다.
+
+### 로그 읽기
+
+기본 수집의 `conn.txt`에서 `wifiproj v=1`을 찾습니다. 상태가 달라지면 다음 표본에 기록하고 유지되는 동안 약 1분마다 반복합니다. `ap=stock`은 순정 관리, `ap=usb`는 독립 USB AP입니다. 순정 관리 방식에서도 USB 동글을 사용할 수 있습니다. `cpip=6`과 `cpip=4`는 CP에 선택한 주소 체계이고 `0`은 대기 상태입니다.
+
+| `aa`, `cp` 필드 | 해석 |
+|---|---|
+| `off` | 해당 프로토콜의 예외 적용 조건이 충족되지 않았습니다. |
+| `pass` | 기본 정책이 허용입니다. 다른 개별 규칙의 영향이 남을 수 있습니다. |
+| `active` | 규칙을 확인했지만 카운터를 읽을 수 없습니다. |
+| `zero` / `hit` | 규칙이 만들어진 뒤 일치한 SYN 패킷 수가 각각 0이거나 1개 이상입니다. 누적값은 연결 시도마다 초기화하지 않습니다. 특정 휴대전화의 접속 성공을 뜻하지 않습니다. |
+| `reload` | 순정 정책이 갱신 중이거나 갱신 상태를 확인할 수 없습니다. |
+| `missing` / `conflict` / `error` | 실행 도구를 신뢰할 수 없거나 찾지 못한 경우, 충돌, 명령 실행 또는 확인 실패입니다. |
+
+`ap=missing`이 확인된 동안에만 USB 장치에서 알려진 후보를 찾아 `wifipending v=1`에 `vid`, `usbpid`, `family`, `warn=no_wlan`을 기록합니다. 후보가 사라지면 `cleared=1`을 기록할 수 있습니다. 정상 WLAN을 찾으면 `wifiusb`의 바인딩 상태를 우선합니다. 후보는 최대 4개로 제한하며 일련번호와 제품 문자열은 읽지 않습니다. USB 저장 장치로 바꾼 시점의 상태와 연결 시도 당시의 상태를 구분하세요.
+
+### 무선 Android Auto가 연결되지 않을 때
+
+[문제 제보](../ISSUE_REPORT_KO.md#logs)에는 증상 발생 시각과 **진단 → 동글** 화면을 포함해 주세요. 같은 시각의 `events.txt`에서 `aaopen`·`aatcp`를, `conn.txt`에서 `wifiproj`를 대조합니다.
+
+- **서비스 시작 단계**에서 `aaopen`의 `check` 뒤에 `uninitialized`가 나오면 무선 세션이 준비되지 않은 상태입니다. 수신 대기 전에 시작이 거절됐다면 세션 초기화와 서비스 시작 기록을 먼저 확인합니다.
+- **Wi-Fi 연결 후** 같은 시도의 `aatcp`에 `wifi=1`, `listen=1`, `accept=0`이 보이면 차량이 TCP 연결을 수락하기 전까지 기록된 것입니다. `aa=hit`으로 바뀌었다면 접속 대상과 수신 소켓을, `aa=zero`가 계속되면 휴대전화의 송신 여부와 IP 할당·경로도 확인합니다.
+
+방화벽은 수신 패킷을 거르고, SELinux는 앱이나 서비스가 파일·소켓 등에 접근할 권한을 제어합니다. `accept=0`이나 `error`만으로는 차단 여부를 알 수 없습니다. SELinux의 영향을 판단하려면 해당 프로세스에 강제 모드가 적용됐는지와 같은 시각에 관련 작업의 [SELinux 거부 기록](https://source.android.com/docs/security/features/selinux/validate)(`avc: denied`)이 있는지 함께 확인합니다.
+
+<a id="100-r1-개발판의-usb-동글과-무선-aa-진단"></a>
+
+## 1.0.0-r4의 USB 동글과 무선 AA 진단
+
+연결을 시도할 때 동글을 꽂아 둔다. 정차 후 로그 저장용 USB로 바꿔 **기록 → USB 저장**을 실행한다. 같은 부팅 구간의 `seg/s*/conn.txt`와 `events.txt`, 그 회전본을 함께 확인한다. 경고는 접속점 선택과 연결 허용 여부에 영향을 주지 않는다.
+
+### 외장 Wi-Fi 동글 확인
+
+관리 앱 56의 동글 진단이 추가된 r1 시험본에서는 일반·개발 모드 모두 **진단 → 동글**을 누르면 현재 장치를 조회한다. [진단 명령](../../src/d-native/crates/d-core/src/ctl/mod.rs) `diag wifi`는 [연결 기록과 같은 판정 코드](../../src/d-native/crates/d-core/src/usbwifi/radio.rs)를 사용한다. 로그를 시작하거나 저장용 USB를 연결할 필요가 없다. 동글을 바꿨다면 **동글**을 다시 누른다.
+
+장치마다 권장 사양 충족 여부와 근거, 식별 가능한 칩셋 계열, 인터페이스, USB 공급자·제품 ID와 드라이버가 표시된다. `사양 확인 필요`는 정보가 부족하다는 뜻이다. `AP 사용 불가`는 현재 드라이버에 AP 모드나 사용할 5 GHz 채널이 없다는 뜻이다. 내장 Wi-Fi만 있거나 외장 동글이 아직 인식되지 않았으면 USB 동글이 감지되지 않았다고 표시한다.
+
+기본 수집의 [연결 상태 기록](../../src/d-native/crates/d-core/src/supervisor/sample.rs)은 약 5초 간격으로 네트워크 장치 변화를 검사한다. `wifiusb v=1` 행은 새 장치 또는 판정 변경 시점, 약 1분 간격의 재확인과 분리 시점에 남는다. `wlan0`도 실제 USB 경로를 확인한다. 순정 스택이 관리하는 외장 동글도 `bus=usb`로 기록된다. 무선 인터페이스가 생성되지 않은 장치와 두 번의 검사 사이에 꽂았다 뺀 장치는 식별하지 못할 수 있다.
+
+| 필드 | 읽는 방법 |
+|---|---|
+| `if`, `bus`, `vid`, `usbpid`, `driver` | 인터페이스 분류, 연결 방식, USB 공급자·제품 ID와 커널 드라이버다. `wlx` 뒤의 주소, 일련번호와 제품 문자열은 기록하지 않는다. |
+| `family`, `basis` | 일부 USB ID에서 확인되는 드라이버 계열과 판정 근거다. `phy`는 드라이버가 보고한 무선 기능, `id`는 확인된 단일 스트림 계열이다. 같은 ID를 사용하는 판매 제품은 구별할 수 없다. |
+| `class=AC1200+`, `class=AX1800+` | 드라이버가 공개한 대역·스트림·변조 정보를 기준으로 권장 수준을 충족한다. USB 버스 속도나 현재 연결 속도만으로 판정하지 않는다. |
+| `class=below` | `warn=dual_band_required`, `two_streams_required` 또는 `below_AC1200_AX1800`으로 부족한 조건을 알린다. |
+| `class=unknown` | `warn=check_AC1200_AX1800`이면 정보가 부족하다. `warn=ap_unavailable`이면 AP 지원이 없거나 보고된 5 GHz 채널이 모두 비활성이다. |
+| `class=na`, `removed=1` | 각각 USB 평가 대상이 아닌 인터페이스와 이전 장치의 분리를 뜻한다. |
+
+[판정 코드](../../src/d-native/crates/d-core/src/usbwifi/radio.rs)는 2.4 GHz와 5 GHz를 함께 확인한다. AC 비교 기준은 2.4 GHz HT40 2스트림과 5 GHz VHT80 2스트림 MCS9·짧은 보호 간격, AX 비교 기준은 AP 모드의 HE40·HE80 2스트림 MCS11이다. 더 많은 스트림으로 같은 급의 전송률을 제공하는 경우도 고려한다. 표시된 등급은 드라이버에서 확인한 기능에 따른 추정이다. 순정 보드의 실제 활성 안테나 수나 차량에서의 처리량을 보증하지 않는다. 구형 커널의 단건 조회에서는 HE 정보가 빠져 AC 기준까지만 확인될 수 있다.
+
+기능 조회에는 Linux [nl80211 속성](https://github.com/torvalds/linux/blob/v6.1/include/uapi/linux/nl80211.h)과 [분할 응답](https://github.com/torvalds/linux/blob/v6.1/net/wireless/nl80211.c)을 사용한다. USB ID 계열의 대조 출처는 Linux rtw88의 [8821CU](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/realtek/rtw88/rtw8821cu.c), [8822BU](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/realtek/rtw88/rtw8822bu.c), [8812AU](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/realtek/rtw88/rtw8812au.c) 장치 표다.
+
+### 무선 AA 연결 단계
+
+[기본 필터](../../src/d-native/crates/d-core/src/logd/basic/aa_tcp.rs)의 `aatcp v=1` 행을 같은 기록 구간의 `try`별로 읽는다. `ms`는 Wi-Fi 결과부터 경과한 시간이며 결과를 보기 전에는 -1이다. `gpm`은 현재 단계, `peak`는 도달한 최고 단계다.
+
+| 관측 | 해석 |
+|---|---|
+| `ev=wifi wifi=1` | 휴대전화가 Wi-Fi 성공을 통보했다. 0은 비성공, -1은 미확인이다. |
+| `ev=listen`, `ev=accept`, `ev=callback` | 각각 차량 TCP 수신 대기, 접속 수락, 연결 콜백이다. `listen`, `accept`, `cb`는 해당 시도에서 각 신호를 보았는지 나타낸다. |
+| `ev=createfail`, `bindfail`, `listenfail`, `acceptfail`, `reject` | 소켓 생성·바인딩·수신 대기·접속 수락 실패 및 수락 직후 거절을 구별한다. |
+| `ev=start`, `gpm`, `bt`, `down`, `end` | 연결 시도와 단계 진행, 블루투스 제어 연결 종료, 데이터 연결 종료, 초기 상태 복귀를 나타낸다. `peak=6`은 세션 활성화 단계에 도달한 기록이다. |
+
+`tables`와 `tcp`는 이벤트 시점에 해당 앱 UID의 로컬 TCP 40515 포트만 집계한다. `tables`의 1은 IPv4, 2는 IPv6, 3은 둘 다 읽었음을 뜻한다. 0이면 읽은 표가 없고 -1이면 표본을 수집하지 않았다. `tcp`는 수신 대기 1, 연결 요청 수신 2, 연결 성립 4, 종료 중 8을 더한 값이다. 0은 읽은 표에 해당 상태가 없다는 뜻이고 -1은 미확인이다. 주소, UID, 소켓 번호는 이 진단 행에 남기지 않는다.
+
+예를 들어 `wifi=1 accept=0 cb=0 peak=3` 뒤에 종료됐다면 차량의 수락 기록이 나오기 전까지 조사 범위를 좁힐 수 있다. 커널의 순간 표본과 앱의 수락 신호는 구분한다. 수신 대기 소켓을 재사용하거나 표본 사이에 상태가 바뀌면 일부 기록이 없을 수 있다. 이 정보만으로 휴대전화의 미시도나 동글 불량을 확정할 수 없다.
+
 휴대전화가 블루투스 기기 목록에 정상적으로 나타나더라도 Android Auto(AA)나 CarPlay(CP)의 무선 프로젝션 세션이 열리려면 전화가 헤드유닛의 Wi-Fi 접속점(AP)에 연결해 TCP/AirPlay 제어 및 미디어 포트(`40515` / `7000`)에 도달해야 한다. 공식 V039 프로필 4종(`NEEV`·`AX1`·`NX4`·`CEEV`, `14`개 `os` 선택자) 및 호환 한국형(`*.KOR.*`) Gen5W 헤드유닛은 내장 Wi-Fi 칩셋이 없는 사양과 있는 사양이 공존하며, 외장 USB Wi-Fi 동글을 장착한 차량에서도 **순정 Wi-Fi 스택이 동글을 통합 관리하는 구성**과 **독립 `hostapd`가 별도 핫스팟을 운영하는 구성**이 갈린다.
 
 단풍(`0.9.2` 이후 범용 아키텍처, `0.9.3` `dp-usbwifi` 통일, `0.9.7-r3` `dp-usbwifi/service.sh` → `DCore usbwifi` 트램펄린 기동)은 **칩셋 이름과 외부 패키지 ID를 하드코딩하지 않는 3계층(3-Tier) Wi-Fi 소유권 판별기**를 통해 순정 관리 경로를 절대 훼손하지 않으면서, 독립 외부 USB AP가 이미 송출 중인 차량에서만 **읽기 전용**으로 실제 AP 자격정보·주파수·IPv4 주소를 관찰해 단기 메모리 임대(`ApLease`)로 프로젝션 앱에 전달한다. `[service.0]`의 [`packaging/runtime/dp-usbwifi/service.sh`](../../packaging/runtime/dp-usbwifi/service.sh)는 `exec /data/nemesis/apps/danpung/bin/DCore usbwifi "$@"` 3줄 트램펄린으로 [`DCore usbwifi`](../../src/d-native/crates/d-core/src/usbwifi.rs)에 진입해 `DANPUNG_GRT_NATIVE_HELPER` 환경변수와 `app_process` `ProviderMain` 수명을 감독한다. 드라이버 적재, 인터페이스 기동, `hostapd`/`dnsmasq` 실행과 채널 변경은 외부 동글·핫스팟 스택의 책임이며, 단풍 제공자는 이를 시작·정지·재설정하지 않는다. [제공자 코어](../../src/dp-usbwifi/kr/danpung/grt/ProviderCore.java) · [대상 환경 판별기](../../src/dp-usbwifi/kr/danpung/grt/SystemProbe.java) · [DCore usbwifi 감독자](../../src/d-native/crates/d-core/src/usbwifi.rs) · [프로젝션 소비자](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java)
@@ -84,10 +206,10 @@ stateDiagram-v2
 | 검사 영역 | 구현 메서드 (`SystemProbe` / `ProviderCore`) | 허용 계약 및 거부 조건 |
 |---|---|---|
 | **실행 인자 (`argv`)** | `parseHostapdArgs(argv)` | 위치 인자 `.conf`, `-c <conf>`, 선택적 `-i <iface>` 오버라이드, `-P/-e/-g/-G/-f/-u <val>`, `--` 지원. 설정 파일 2개 이상·빈 인자·중복 `-i`는 `invalid=true`로 거부 |
-| **경로·소유권·권한** | `safeConfigPath()`, `safeConfigOwnership()` (`lstat`), `approvedRoot()` | 심볼릭 링크 금지(`abs == canonical`), `STOCK_HOSTAPD_CONF` 제외, 허용 루트 4곳(`/data/misc/wifi/`, `/data/local/tmp/`, `/data/nemesis/`, `/data/system/`) 하위만 허용, `uid ∈ {0, 1010}`, 정규 파일(`0100000`), world-writable(`0002`) 금지 |
+| **경로·소유권·권한** | `safeConfigPath()`, `safeConfigOwnership()` (`lstat`), `approvedRoot()` | 심볼릭 링크 금지(`abs == canonical`), `STOCK_HOSTAPD_CONF` 제외, 허용 루트 4곳(`/data/misc/wifi/`, `/data/local/tmp/`, `/data/nemesis/`, `/data/system/`) 하위만 허용, `uid ∈ {0, 1010}`, 정규 파일(`0100000`), r2에서 그룹·기타 사용자 쓰기(`0022`) 금지 |
 | **설정 문법 및 WPA2 보안** | `ProviderCore.parse(text, 16384)`, `validHostapdSecurity()` | 최대 16 KiB 리터럴 `key=value`(셸 평가 0회, NUL·중복 키 거부). `driver=nl80211`(지정 시), `wpa=2`, `rsn_pairwise`/`wpa_pairwise`에 `CCMP`, `wpa_key_mgmt`에 `WPA-PSK`, UTF-8 `1..32 B` 제어문자 없는 SSID, `8..63` ASCII 인쇄 가능 PSK 필수 |
 | **제어 소켓 (`ctrl_interface`)** | `parseCtrlInterfaceDir()`, `safeSocketOwnership()` | `"/path"` 또는 `"DIR=/path [GROUP=...]"` 양식 지원, 허용 루트 하위·심볼릭 링크 금지·UNIX 소켓(`0140000`)·`uid ∈ {0, 1010}`·`PING → PONG` 응답 필수 (소켓 교환 타임아웃 `350 ms`) |
-| **무선 인터페이스·IPv4** | `validWirelessIface()`, `isUsbWirelessSysfs()`, `singleHostIpv4()` | 정규식 **`(?:rtwlan\|wlan\|ap\|uap\|softap\|ra\|ath)[0-9]{1,3}`** (`eth0`/`lo`/`rmnet*`/`wlx*` 차단). `wireless` 또는 `phy80211` + 물리 USB 버스 경로 + `UP` 상태 + 루프백·`169.254/16` 제외 **단일 호스트 IPv4**(`prefix 1..30`, 네트워크/브로드캐스트 주소 거부) |
+| **무선 인터페이스·IPv4** | `validWirelessIface()`, `isUsbWirelessSysfs()`, `singleHostIpv4()` | `dl3ap0` 또는 정규식 **`(?:rtwlan\|wlan\|ap\|uap\|softap\|ra\|ath)[0-9]{1,3}`** (`eth0`/`lo`/`rmnet*`/`wlx*` 차단). `wireless` 또는 `phy80211` + 물리 USB 버스 경로 + `UP` 상태 + 루프백·`169.254/16` 제외 **단일 호스트 IPv4**(`prefix 1..30`, 네트워크/브로드캐스트 주소 거부) |
 | **TOCTOU 재검증** | `probeGrtFastPath()` / `probeGenericExternalAp()` 말미 | 제어 소켓/커널 조회 직후 설정 파일 바이트, 프로세스 `pid:starttime`, `ifindex`가 조회 전과 100% 동일한지 재확인. 불일치 시 즉시 `TRANSITION (8)` 반환 |
 
 ### 3.3 ACS (`channel=0` / `acs_survey`)와 `DCore netlink-ap` `nl80211` 커널 조회

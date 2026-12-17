@@ -268,7 +268,7 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
     }
 
     /** The process's Application (hidden ActivityThread.currentApplication, read by reflection), cached once found. */
-    private static Context application() throws Exception {
+    static Context application() throws Exception {
         Object app = application;
         if (app == null) {
             app = Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
@@ -292,6 +292,8 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
             synchronized (LOCK) {
                 handler = h;
             }
+            DanpungLaneOffer.attachNavi(context);
+            try { DanpungMapTheme.attach(context, h); } catch (Throwable ignored) { }
             context.registerReceiver(receiver, new IntentFilter(ACTION), PERMISSION, h);
             DanpungStockCluster.attach(context, h);
             line("stocknavi", EV_ATTACH, 0, 0, -1, -1);

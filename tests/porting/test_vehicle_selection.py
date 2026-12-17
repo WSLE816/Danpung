@@ -131,6 +131,15 @@ def _build_selection_matrix() -> tuple[list[dict], int, dict]:
                 raw_cases.append((version, "", model if model != "none" else "", model, b_tier, False))
             if product == "ECOHMCSE":
                 raw_cases.append((version, "", "sv_kr", "sv_kr", "compat", False))
+            version = f"{product}.KOR.{revision}.V040.001.261103"
+            raw_cases.extend([
+                (version, "ceev_kr", "", "ceev_kr", "verified", False),
+                (version, "", "/system/onebin/ceev_kr/", "ceev_kr", "verified", False),
+                (version, "", "", "none", "unsupported", False),
+                (version, "ceev_kr", "cvev_kr", "ambiguous", "unsupported", False),
+                (version, "cvev_kr", "", "cvev_kr", "unsupported", False),
+                (version.replace(".261103", ".261104"), "ceev_kr", "", "ceev_kr", "compat", False),
+            ])
 
     selectors: set[str] = set()
     for name in ("neev", "ax1", "nx4", "ceev"):
@@ -657,10 +666,25 @@ def _load_or_run_dcore_batch() -> dict:
 class VehicleSelectionTest(unittest.TestCase):
     batch: dict | None = None
 
-    @classmethod
-    def _batch(cls) -> dict:
+    @staticmethod
+    def _cargo_output():
+        # A checkout may already have a developer's Cargo cache. The test build
+        # must leave it untouched and must not create one in a fresh checkout.
+        target = ROOT / "src/d-native/target"
+        if not target.exists():
+            return None
+        paths = [target, *target.rglob("*")]
+        return {p.relative_to(target): (s.st_ino, s.st_size, s.st_mode, s.st_mtime_ns)
+                for p in paths for s in (p.lstat(),)}
+
+    def _batch(self) -> dict:
+        cls = type(self)
         if cls.batch is None:
-            cls.batch = _load_or_run_dcore_batch()
+            before = self._cargo_output()
+            try:
+                cls.batch = _load_or_run_dcore_batch()
+            finally:
+                self.assertEqual(self._cargo_output(), before, "DCore batch changed src/d-native/target")
         return cls.batch
 
     def _assert_hook_outcome(self, actual: dict, allowed: bool, context: str) -> None:
@@ -768,8 +792,6 @@ class VehicleSelectionTest(unittest.TestCase):
                 self._assert_hook_outcome(actual["universal"], expected["universal_allowed"], label + " [universal]")
                 self._assert_hook_outcome(actual["scoped"], expected["scoped_allowed"], label + " [scoped=nx4_kr]")
 
-        self.assertFalse((ROOT / "src/d-native/target").exists())
-
     def test_ambiguous_multi_dir_and_unreadable_onebin(self) -> None:
         data = self._batch()
 
@@ -801,8 +823,6 @@ class VehicleSelectionTest(unittest.TestCase):
                 self._assert_ui_outcome(actual, "unsupported", "unreadable", f"unreadable {product}")
                 self._assert_hook_outcome(actual["universal"], False, f"unreadable {product} [universal]")
                 self._assert_hook_outcome(actual["scoped"], False, f"unreadable {product} [scoped]")
-
-        self.assertFalse((ROOT / "src/d-native/target").exists())
 
 
 if __name__ == "__main__":

@@ -85,12 +85,13 @@ class Neev040(unittest.TestCase):
         self.assertEqual(set(reflection.V040_PHONE_LAYOUT),
                          {model for model in fmt.OFFICIAL_PROFILES if model.endswith("040")})
         self.assertEqual(reflection.V040_PHONE_LAYOUT["cvev040"], 240)
+        self.assertEqual(reflection.V040_PHONE_LAYOUT["ceev040"], 140)
         self.assertNotIn("cvev", fmt.OFFICIAL_PROFILES)
         self.assertFalse(any(x.startswith(("CVEV.", "ECOKMC.")) for x in fmt.V039_SELECTORS))
 
     def test_registration(self):
         for model, count, shared in (("neev", 66, "ECOHMC"), ("ax1", 66, "HYUNDAI"),
-                                     ("nx4", 67, "HYUNDAI"), ("cvev", 66, "ECOKMC")):
+                                     ("nx4", 67, "HYUNDAI"), ("ceev", 67, "ECOHMCSE"), ("cvev", 66, "ECOKMC")):
             with self.subTest(model=model):
                 make = "kia" if model == "cvev" else "hyundai"
                 profile_id = f"{make}/{model}/kor/261103"
@@ -191,23 +192,30 @@ class Neev040(unittest.TestCase):
                     subprocess.run(args, check=True)
 
     def test_packaged_phone_layout_on_stock_and_restored_signatures(self):
-        """Relate the executed JVM selector to the PhoneProjection DEX restored for every Fast target."""
+        """Run the JVM selector on stock and restored PhoneProjection signatures for each Native or Fast target."""
         env = os.environ
         if not all(env.get(k) for k in ("DANPUNG_CP_TEST_ARCHIVE", "DANPUNG_HISTORY_CHAIN_OUT", "DANPUNG_STOCK_DIR")):
-            self.skipTest("NEEV Fast 시험 ZIP, 대응 체인, 순정 PhoneProjection ODEX 필요")
+            self.skipTest("Native 또는 Fast ZIP, 대응 체인, 순정 PhoneProjection ODEX 필요")
         from common import ToolEnv, default_cache_dir, baksmali_d
         from porter_stage import _smali_methods_by_class
         tools = ToolEnv(default_cache_dir())
+        self.addCleanup(tools.close)
         chain = Path(env["DANPUNG_HISTORY_CHAIN_OUT"])
-        package = Path(env["DANPUNG_CP_TEST_ARCHIVE"]).read_bytes()
-        stages = usb.read_json(chain / "chain-receipt.json")["stages"]
+        archive = Path(env["DANPUNG_CP_TEST_ARCHIVE"])
+        package = archive.read_bytes()
+        chain_receipt = chain / "chain-receipt.json"
+        stages = usb.read_json(chain_receipt)["stages"]
         package_hash = usb.fmt.sha256(package)
         package_stage = stages["package"]
-        official = package_stage.get("install_zips", {}).get("fast")
+        installs = package_stage.get("install_zips", {})
+        native = "native" in installs
+        official = installs.get("fast")
+        if native:
+            self.assertEqual(set(installs), {"native"})
         if official and official["sha256"] != package_hash:
             self.skipTest("PhoneProjection LPD1 복원은 Fast 후보에 적용")
         self.assertEqual(official["sha256"] if official else package_stage["install_zip_sha256"], package_hash)
-        keys = (tuple(usb.fmt.OFFICIAL_PROFILES) if official else
+        keys = (tuple(usb.fmt.OFFICIAL_PROFILES) if native or official else
                 ("neev040",) if package_stage.get("neev040_fast_test") else
                 ("neev", "neev040", "ax1", "ax1040") if package_stage.get("neev_ax1_fast_test") else
                 ("neev", "neev040"))
@@ -217,7 +225,16 @@ class Neev040(unittest.TestCase):
         profiles = {key: usb.read_json(ROOT / "profiles" / usb.fmt.OFFICIAL_PROFILES[key] / "profile.json")
                     for key in keys}
         app = "app/PhoneProjection.odex"
-        self.assertEqual({r[2] for r in rows}, {p["stock"][app]["md5"] for p in profiles.values()})
+        if native:
+            # Native ZIPs carry generation-specific rules. Bind the ARM replay to the
+            # same package, stock ODEX, edit rule and Java result before disassembly.
+            from tests.core.candidate_artifacts import native_outputs
+            self.assertFalse(rows)
+            restored_native = dict(native_outputs(archive, members, "PhoneProjection",
+                                                  chain_receipt=chain_receipt))
+            self.assertEqual(set(restored_native), set(profiles))
+        else:
+            self.assertEqual({r[2] for r in rows}, {p["stock"][app]["md5"] for p in profiles.values()})
         compiled = chain / "usbwifi-existing/compile"
         program = compiled / "program-only.jar"
         build = usb.read_json(compiled / "compile-receipt.json")
@@ -243,16 +260,19 @@ class Neev040(unittest.TestCase):
             for key, profile in profiles.items():
                 stock = stock39 if key == "neev" else Path(
                     env.get(f"DANPUNG_{key.upper()}_STOCK_DIR", stock_root / profile["id"] / "system"))
-                fw = {"ceev": 139, "neev040": 40, "ax1040": 140, "nx4040": 140, "cvev040": 240}.get(key, 39)
+                fw = {"ceev": 139, "neev040": 40, "ax1040": 140, "nx4040": 140, "ceev040": 140, "cvev040": 240}.get(key, 39)
                 source = stock / app
                 stock_bytes = source.read_bytes()
                 self.assertEqual(usb.fmt.sha256(stock_bytes), profile["stock"][app]["sha256"])
-                row, = [r for r in rows if r[2] == usb.fmt.md5(stock_bytes)]
-                logical = usb.fmt.read_fast_delta(members, row[4])
-                self.assertEqual(usb.fmt.sha256(logical), row[5])
-                restored = usb.delta_result(stock_bytes, logical)
-                self.assertEqual(usb.fmt.md5(restored), row[3])
-                if official:
+                if native:
+                    restored = restored_native[key]
+                else:
+                    row, = [r for r in rows if r[2] == usb.fmt.md5(stock_bytes)]
+                    logical = usb.fmt.read_fast_delta(members, row[4])
+                    self.assertEqual(usb.fmt.sha256(logical), row[5])
+                    restored = usb.delta_result(stock_bytes, logical)
+                    self.assertEqual(usb.fmt.md5(restored), row[3])
+                if native or official:
                     stage_digest = stages["porter-fp"]["verify_" + key]["apps"]["PhoneProjection"]["rebuilt_dex_sha256"]
                 elif key == "neev":
                     stage_digest = stages["dalvik-verify"]["apps"]["PhoneProjection"]["dex_sha256"]
@@ -281,7 +301,7 @@ class Neev040(unittest.TestCase):
                                         harness, *files], check=True)
                         result = subprocess.run([tools.java, "-cp", cp, "kr.danpung.usbexisting.PhoneLayoutSignatureProbe",
                                                  str(fw)], capture_output=True, text=True)
-                        print(f"PhoneProjection {label} zip={package_hash} {result.stdout.strip()}", flush=True)
+                        print(f"PhoneProjection {key} {label} zip={package_hash} {result.stdout.strip()}", flush=True)
                         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_neev_ax1_test_selectors(self):

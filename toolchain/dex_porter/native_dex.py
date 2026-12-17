@@ -85,7 +85,9 @@ def build(tools, work, stocks, packs):
 
 def compare(members, profiles, java_root, work, qemu):
     """Check the actual USB's ARM ELF and native rules directly on stock ODEX."""
-    require(len(profiles) == 8 and len({p[0] for p in profiles}) == 8, "all stock profiles required")
+    from package_format import OFFICIAL_PROFILES
+    require(len(profiles) == len(OFFICIAL_PROFILES)
+            and {p[0] for p in profiles} == set(OFFICIAL_PROFILES), "all stock profiles required")
     work.mkdir(parents=True, exist_ok=False)
     for name in (TOOL, INDEX, "files/lp/manifest-dex.txt"):
         dest = work / name

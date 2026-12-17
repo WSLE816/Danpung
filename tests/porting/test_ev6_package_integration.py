@@ -148,8 +148,14 @@ class ConditionalPackageTest(unittest.TestCase):
         (rand_dir / "uuid").write_text("11111111-2222-4333-8444-555555555555\n", encoding="utf-8")
         (rand_dir / "boot_id").write_text("66666666-7777-4888-8999-aaaaaaaaaaaa\n", encoding="utf-8")
         stage.mkdir(parents=True)
+        # The single-model descriptor uses the direct pack. Exercise the same
+        # preinstall checks as on the device, with all four inputs for each app.
+        direct = tuple(f"files/porter/{item}" for app in fmt.PORTER_APPS
+                       for item in (f"fp/{app}.zip", f"fp/{app}.ids", f"delta/{app}.delta", f"ref/{app}.res"))
+        self.assertEqual(len(direct), 28)
+        self.assertLessEqual(set(direct), members.keys())
         for name in ("BUILD", "NEMESIS.data", "bin/lp-danpung", "dp-manager/control.sh",
-                     "files/settings-default.conf", "scripts/pre.sh", "scripts/post.sh", ev6_codec.HELPER):
+                     "files/settings-default.conf", "scripts/pre.sh", "scripts/post.sh", ev6_codec.HELPER, *direct):
             dest = stage / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(members[name])
@@ -185,7 +191,7 @@ class ConditionalPackageTest(unittest.TestCase):
             subprocess.run([mksh, "-n"], input=source, text=True, check=True, timeout=5)
             if hook not in ("scripts/pre.sh", "scripts/post.sh"):
                 continue
-            mapped = source.replace("/data/nemesis/apps/danpung/bin/DCore", str(stage / "bin/DCore"))
+            mapped = source.replace("/data/nemesis", str(root / "data/nemesis"))
             ran = subprocess.run([*root_prefix, mksh, "-c", mapped], cwd=stage, env=env,
                                  capture_output=True, text=True, timeout=15)
             self.assertEqual(ran.returncode, 0, (hook, ran.stdout, ran.stderr))
@@ -212,7 +218,7 @@ class ConditionalPackageTest(unittest.TestCase):
         status.write_text(f"{dev_dest}\tok\tapplied\n", encoding="utf-8")
         command(nemesis, f"echo 'wrapper=1 safe=0'\necho '{dev_dest} farmed'")
         ctrl_mapped = members["dp-manager/control.sh"].decode().replace(
-            "/data/nemesis/apps/danpung/bin/DCore", str(stage / "bin/DCore")
+            "/data/nemesis", str(root / "data/nemesis")
         )
         integrity = subprocess.run([*root_prefix, mksh, "-c", ctrl_mapped, "control.sh", "diag", "integrity"],
                                    cwd=stage, env=env, capture_output=True, text=True, check=True, timeout=15)

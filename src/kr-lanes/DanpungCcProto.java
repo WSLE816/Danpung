@@ -12,12 +12,14 @@ public final class DanpungCcProto {
     /** status of a change event */
     public static final int AVAILABLE = 1, UNAVAILABLE = 2;
     public static final int TEMPERATURE = 358614275, FAN_SPEED = 356517120, FAN_DIRECTION = 356517121, AC = 354419973,
+            FAN_DIRECTION_AVAILABLE = 356582673,
             AUTO = 354419978, RECIRCULATION = 354419976, DUAL = 354419977, DEFROSTER = 320865540, SEAT_HEAT = 356517131,
             SEAT_VENT = 356517139, STEERING_WHEEL_HEAT = 289408269, POWER = 354419984,
             TEMPERATURE_DISPLAY_UNITS = 289408270, IGNITION_STATE = 289408009;
     public static final int UNIT_CELSIUS = 48, UNIT_FAHRENHEIT = 49;
     public static final int IGNITION_UNDEFINED = 0, IGNITION_ON = 4, IGNITION_START = 5;
     public static final int PAIR_FAN = 2, PAIR_AUTO = 5, PAIR_POWER = 14, PAIR_UNITS = 18, PAIR_IGNITION = 19;
+    static final int PAIR_DIRECTION = 3, PAIR_DIRECTIONS = 20, LISTENER_SLOTS = PAIR_DIRECTIONS + 1;
     static final int PAIR_REAR_DEF = 9, PAIR_STEER_HEAT = 17;
     // Work queue levels are nonnegative; 4..6 represent cooling 1..3. At the wire boundary those are -1..-3.
     private static final int MAX_SEAT_LEVEL = 3;
@@ -25,6 +27,10 @@ public final class DanpungCcProto {
     public static final int TYPE_BOOL = 1, TYPE_INT = 2, TYPE_FLOAT = 4;
     public static final int ACCESS_NONE = 0, ACCESS_READ = 1, ACCESS_WRITE = 2, ACCESS_READ_WRITE = 3;
     public static final int WIRE_TYPE_INT = 1, WIRE_TYPE_BOOL = 2, WIRE_TYPE_FLOAT = 3;
+    // Config type 7, CarPropertyValue oneof field 6. The list contains only writable AA directions.
+    private static final int WIRE_TYPE_INT_ARRAY = 7, VALUE_INT_ARRAY = 6;
+    private static final byte[] DIRECTIONS = {1, 2, 3}; // face, feet, face + feet
+    static final int DIRECTION_COUNT = DIRECTIONS.length;
     public static final int SIDE_DRIVER = 2, SIDE_PASSENGER = 1;
     /** kinds of a decoded or encoded value: the field number of the one-of in CarPropertyValue (0 none) */
     public static final int VALUE_NONE = 0, VALUE_INT = 1, VALUE_FLOAT = 2, VALUE_BOOL = 3;
@@ -386,7 +392,13 @@ public final class DanpungCcProto {
     public static int propertyId(int pair, int ventMask) {
         if (pair == PAIR_UNITS) return TEMPERATURE_DISPLAY_UNITS;
         if (pair == PAIR_IGNITION) return IGNITION_STATE;
+        if (pair == PAIR_DIRECTIONS) return FAN_DIRECTION_AVAILABLE;
         return actuator(pair) ? PAIRS[pair][P_ID] : 0;
+    }
+
+    static int areaBits(int pair) {
+        if (pair == PAIR_DIRECTIONS) pair = PAIR_DIRECTION;
+        return actuator(pair) ? PAIRS[pair][P_BITS] : 0;
     }
 
     private static int maxCooling(int pair, int steps) {
@@ -453,8 +465,8 @@ public final class DanpungCcProto {
     public static byte[] property(int pair, int ventMask) {
         if (pair == PAIR_UNITS) return unitsProperty();
         if (pair == PAIR_IGNITION) return ignitionProperty();
-        if (!actuator(pair)) return null;
-        int[] p = PAIRS[pair];
+        if (pair != PAIR_DIRECTIONS && !actuator(pair)) return null;
+        int[] p = PAIRS[pair == PAIR_DIRECTIONS ? PAIR_DIRECTION : pair];
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         number(out, 1, propertyId(pair, ventMask));
         bytes(out, 2, area(p[P_AREA], p[P_BITS]));
@@ -532,6 +544,21 @@ public final class DanpungCcProto {
         return out.toByteArray();
     }
 
+    /** AA resolves the direction and its available values by matching their seat areas. */
+    private static byte[] directionsConfig() {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(), range = new ByteArrayOutputStream();
+        int[] p = PAIRS[PAIR_DIRECTION];
+        byte[] where = area(p[P_AREA], p[P_BITS]);
+        number(out, 1, FAN_DIRECTION_AVAILABLE);
+        number(out, 2, WIRE_TYPE_INT_ARRAY);
+        number(out, 3, ACCESS_READ);
+        bytes(out, 4, where);
+        number(out, 5, p[P_AREA]);
+        bytes(range, 1, where);
+        bytes(out, 7, range.toByteArray());
+        return out.toByteArray();
+    }
+
     private static byte[] unitsConfig() {
         ByteArrayOutputStream out = new ByteArrayOutputStream(), range = new ByteArrayOutputStream(), array = new ByteArrayOutputStream();
         byte[] where = area(AREA_GLOBAL, 0);
@@ -583,7 +610,7 @@ public final class DanpungCcProto {
         return out;
     }
 
-    /** How many CarPropertyConfig entries a layout declares (control properties + UNITS [+ IGNITION_STATE]). */
+    /** Number of CarPropertyConfig entries, including the read-only companions. */
     public static int configs(int layout) {
         return configs(presetSpec(layout), 0);
     }
@@ -602,15 +629,16 @@ public final class DanpungCcProto {
             for (int j = 0; j < i; j++) if (propertyId(table[j], ventMask) == prop) first = false;
             if (first) n++;
         }
-        return n + 1 + (hasIgnition(layoutId(spec)) ? 1 : 0);
+        return n + 1 + (hasIgnition(layoutId(spec)) ? 1 : 0) + (hasPair(spec, PAIR_DIRECTION) ? 1 : 0);
     }
 
-    /** CarControl of one pair: {1: {1: property, [3: temperature units or compact fan AUTO]}, 4: enabled, 6: side}. */
+    /** CarControl of one pair: {1: {1: property, [3: associated property]}, 4: enabled, 6: side}. */
     private static byte[] control(int[] spec, int pair, boolean enabled, int ventMask) {
         ByteArrayOutputStream inner = new ByteArrayOutputStream(), out = new ByteArrayOutputStream();
         bytes(inner, 1, property(pair, ventMask));
         if (PAIRS[pair][P_ID] == TEMPERATURE) bytes(inner, 3, unitsProperty());
         else if (pair == PAIR_FAN && isCompactFan(spec)) bytes(inner, 3, property(PAIR_AUTO, 0));
+        else if (pair == PAIR_DIRECTION) bytes(inner, 3, property(PAIR_DIRECTIONS));
         bytes(out, 1, inner.toByteArray());
         number(out, 4, enabled ? 1 : 0);
         if (pair >= 10 && pair <= 13 && (smartSeatMask(spec) & (1 << (pair - 10))) != 0)
@@ -663,6 +691,7 @@ public final class DanpungCcProto {
             for (int j = 0; j < i; j++) if (propertyId(table[j], ventMask) == property) first = false;
             if (first) bytes(out, 1, config(spec, property, table, ventMask, vent2StepMask));
         }
+        if (hasPair(spec, PAIR_DIRECTION)) bytes(out, 1, directionsConfig());
         bytes(out, 1, unitsConfig());
         if (hasIgnition(id)) bytes(out, 1, ignitionConfig());
         ByteArrayOutputStream top = new ByteArrayOutputStream();
@@ -771,11 +800,23 @@ public final class DanpungCcProto {
      * property (status 2) carries no value: give VALUE_NONE.
      */
     public static byte[] changeEvent(byte[] source, int from, int to, int kind, int raw, int status) {
+        return event(source, from, to, kind == VALUE_NONE ? null : value(kind, raw), status);
+    }
+
+    private static byte[] event(byte[] source, int from, int to, byte[] encodedValue, int status) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         bytes(out, 1, source, from, to);
-        if (kind != VALUE_NONE) bytes(out, 2, value(kind, raw));
+        if (encodedValue != null) bytes(out, 2, encodedValue);
         number(out, 3, status);
         return typed(CHANGE_EVENT, out);
+    }
+
+    /** CarPropertyInt32Array.values is a packed list inside the value's array member. */
+    static byte[] directionsEvent(byte[] requested) {
+        ByteArrayOutputStream array = new ByteArrayOutputStream(), encoded = new ByteArrayOutputStream();
+        bytes(array, 1, DIRECTIONS);
+        bytes(encoded, VALUE_INT_ARRAY, array.toByteArray());
+        return event(requested, 0, requested.length, encoded.toByteArray(), AVAILABLE);
     }
 
     /** 0x8002: {1: property as asked, 2: status, 3: the request id as it came, when there was one}. No error code. */
@@ -1027,6 +1068,9 @@ public final class DanpungCcProto {
                 && decoded[1] == AREA_GLOBAL && decoded[2] == 0) return 1 << PAIR_UNITS;
         if (hasIgnition(layoutId(spec)) && decoded[3] == 0 && decoded[0] == IGNITION_STATE
                 && decoded[1] == AREA_GLOBAL && decoded[2] == 0) return 1 << PAIR_IGNITION;
+        if (decoded[0] == FAN_DIRECTION_AVAILABLE && decoded[3] == 0 && hasPair(spec, PAIR_DIRECTION)
+                && (decoded[2] == 0 && areaCompatible(decoded[1], AREA_SEAT)
+                    || decoded[1] == AREA_SEAT && decoded[2] == areaBits(PAIR_DIRECTION))) return 1 << PAIR_DIRECTIONS;
         int single = declaredPair(spec, decoded, ventMask);
         if (single >= 0) return 1 << single;
         if (decoded[3] != 0 || decoded[0] == 0 || decoded[2] != 0) return 0;
@@ -1176,8 +1220,8 @@ public final class DanpungCcProto {
     /**
      * The level of a declared pair in a usable reply, -1 when the car does not give it. A temperature outside the
      * declared range is not given. The passenger's temperature is the driver's while SYNC is on (the car holds no
-     * second value then) and not given in driver-only. The car's vent mode 1, 2, 3 is face, face and feet, feet; other
-     * modes are not given. A rear seat has two levels, which the car numbers 1 and 3 (owner: front three levels, rear two).
+     * second value then) and not given in driver-only. Vent modes 1, 2, 3 are face, face and feet, feet. Modes 4 and
+     * 10 include defrost and are read-only. A rear seat has two levels, which the car numbers 1 and 3.
      */
     public static int level(int pair, int[] s) {
         return level(pair, s, 0, 0);
@@ -1253,7 +1297,7 @@ public final class DanpungCcProto {
                 return previous >= minHalf(s) && previous <= maxHalf(s) ? previous : 44;
             }
             case 3:
-                return previous >= 1 ? previous : 1;
+                return -1; // No measured direction. Do not invent a face setting or repeat stale arrows.
             default:
                 return 0;
         }
@@ -1320,8 +1364,12 @@ public final class DanpungCcProto {
     private static boolean permitted(int op, int[] s) {
         if (!policy(op, s[DanpungAaClimateClient.CAN_WRITE])) return false;
         if (op == DanpungAaClimateClient.POWER_TOGGLE && s[DanpungAaClimateClient.OPERABLE] < 0) return false;
-        if (op == DanpungAaClimateClient.SET_VENT_MODE)
-            return (s[DanpungAaClimateClient.OPERABLE] >> DanpungAaClimateClient.VENT_NEXT & 1) != 0;
+        if (op == DanpungAaClimateClient.SET_VENT_MODE) {
+            int bits = s[DanpungAaClimateClient.OPERABLE];
+            // Older snapshots expose only the manual cycle bit. AUTO needs explicit direct permission.
+            return bits >= 0 && ((bits & (1 << op)) != 0 || (s[DanpungAaClimateClient.AUTO] == 0
+                    && (bits & (1 << DanpungAaClimateClient.VENT_NEXT)) != 0));
+        }
         return op < DanpungAaClimateClient.FRONT_DEFROST_TOGGLE || op > DanpungAaClimateClient.POWER_TOGGLE
                 || (s[DanpungAaClimateClient.OPERABLE] >> op & 1) != 0;
     }

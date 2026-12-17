@@ -126,14 +126,14 @@ fn hash_matches(expected: &str, digest: [u8; 32]) -> bool {
     expected.len() == 64
         && digest
             .iter()
-            .zip(expected.chunks_exact(2))
-            .all(|(&b, pair)| pair == [hex[usize::from(b >> 4)], hex[usize::from(b & 15)]])
+            .zip(expected.as_chunks::<2>().0)
+            .all(|(&b, &pair)| pair == [hex[usize::from(b >> 4)], hex[usize::from(b & 15)]])
 }
 
 // A single buffer covers both generations. A short read or data beyond the
 // length observed on the open file is an error, even for the inactive pack.
 const CHUNK: usize = 32 * 1024;
-const _: () = assert!(CHUNK > 0 && CHUNK % 64 == 0);
+const _: () = assert!(CHUNK > 0 && CHUNK.is_multiple_of(64));
 
 fn file_digest(path: &Path, buf: &mut [u8; CHUNK]) -> io::Result<[u8; 32]> {
     if !regular(path) {

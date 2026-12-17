@@ -159,7 +159,8 @@ fn remove(p: &Path) -> io::Result<()> {
 }
 pub(crate) fn dirs() -> io::Result<()> {
     for name in ["/data", "/data/nemesis", "/data/nemesis/apps", APP] {
-        if path(name).is_symlink() {
+        let entry = path(name);
+        if entry.is_symlink() && !crate::hooks::storage_alias(&entry) {
             return Err(io::ErrorKind::InvalidData.into());
         }
     }
@@ -183,10 +184,7 @@ pub fn run(args: &[String]) -> i32 {
             if matches!(
                 *rest,
                 ["collect" | "start" | "stop" | "livepatch-repair"] | ["pattern", _]
-            ) =>
-        {
-            ()
-        }
+            ) => (),
         ["collect" | "sysinfo" | "pattern-stop" | "scenario-arm" | "scenario-end"
         | "scenario-cancel" | "livepatch-repair" | "dev-from-usb" | "dev-off" | "erase-unsaved"
         | "status" | "stop-for-uninstall" | "cp-theme-retry" | "reconcile"] => (),
@@ -196,10 +194,7 @@ pub fn run(args: &[String]) -> i32 {
             if number(n, 1, 40)
                 && number(step, 1, 12)
                 && number(result, 0, 3)
-                && (age.is_empty() || age.len() == 1 && number(age[0], 0, 9999)) =>
-        {
-            ()
-        }
+                && (age.is_empty() || age.len() == 1 && number(age[0], 0, 9999)) => (),
         ["d-set", m, "on" | "off"] if TOGGLEABLE.contains(m) => (),
         ["mark", n, age @ ..] if age.len() <= 1 => {
             if !number(n, 1, 5) || age.first().is_some_and(|s| !number(s, 0, 9999)) {
@@ -216,7 +211,7 @@ pub fn run(args: &[String]) -> i32 {
         }
         ["ui-state" | "job-status" | "job-read" | "livepatch-status" | "defaults" | "start"
         | "stop" | "d-reset"]
-        | ["diag", "lanes" | "conn"]
+        | ["diag", "lanes" | "conn" | "wifi"]
         | ["set" | "cc-preset-save" | "cpcc-preset-save", _, _]
         | ["cc-layout" | "cpcc-layout" | "cc-preset-clear" | "cpcc-preset-clear", _] => (),
         ["diag", _] => return refuse("알 수 없는 진단입니다."),
@@ -338,6 +333,7 @@ pub fn run(args: &[String]) -> i32 {
         }
         "diag" => {
             match words[1] {
+                "wifi" => print!("{}", crate::usbwifi::watch::diagnostic()),
                 "health" => return collect::health(),
                 "integrity" => livepatch::diag_integrity(),
                 kind => state::diag(kind),
@@ -345,7 +341,7 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         "start" => jobs::start(),
-        "mark" | "pattern-note" => state::mark(&words),
+        "mark" | "pattern-note" => state::mark(words),
         _ => {
             let rc = settings::run(args);
             if rc != settings::RECONCILE {

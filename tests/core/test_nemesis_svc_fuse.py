@@ -483,7 +483,7 @@ exec "$REAL_DCORE" "$@"''',
             self.run_proc([self.mksh, "-n", path], rc=0)
         for path in trampolines:
             text = path.read_text(encoding="utf-8")
-            self.assertLessEqual(len(text.splitlines()), 6, path)
+            self.assertLessEqual(len(text.splitlines()), 16, path)
             self.assertIn("bin/DCore", text)
 
         # postun.sh는 bin/DCore가 이미 삭제된 뒤 호출되면 0으로 조용히 종료하고, 존재하면 0755 복구 후 실행한다.
@@ -531,6 +531,59 @@ exec "$REAL_DCORE" "$@"''',
         real_bin.unlink()
         saved_bin.rename(real_bin)
         self.install_dcore_wrapper()
+
+    def test_installed_scripts_allow_only_the_official_apps_migration(self):
+        self.command(self.commands / "toolbox", '[ "$1" = readlink ] && exec readlink "$2"')
+        apps = self.state / "apps"
+        storage = self.state / "storage"
+        storage.mkdir()
+        migrated = storage / "apps"
+        # Scripts are already opened by the caller in production. Keep copies outside
+        # the test tree so a wrong symlink cannot change the script under test.
+        scripts = [
+            (self.manager / "control.sh", "ctl"),
+            (self.manager / "climate.sh", "climate supervise"),
+            (self.manager / "logd.sh", "logd supervise"),
+            (self.manager / "native-health.sh", "health supervise"),
+            (self.usbwifi_svc, "usbwifi"),
+            (self.post, "hook post"),
+            (self.preun, "hook preun"),
+            (self.postun, "hook postun"),
+        ]
+        entry = self.root / "entry"
+        entry.mkdir()
+        for path, _ in scripts:
+            shutil.copyfile(path, entry / path.name)
+        self.command(self.dcore, 'echo "$0|$*"')
+
+        def exercise(target, ok):
+            for path, role in scripts:
+                with self.subTest(script=path.name, accepted=ok, target=target):
+                    target.chmod(0o600)
+                    out = self.run_shell(entry / path.name, "test", rc=0 if ok else 1)
+                    self.assertEqual(out, f"{target}|{role} test\n" if ok else "")
+                    self.assertEqual(mode(target), 0o755 if ok else 0o600)
+
+        exercise(self.dcore, True)
+        apps.rename(migrated)
+        core = migrated / "danpung/bin/DCore"
+        apps.symlink_to(migrated)
+        exercise(core, True)
+        apps.unlink()
+        for bad in ("storage/apps", str(migrated) + "/", str(migrated) + "\n", str(storage / "alias")):
+            apps.symlink_to(bad)
+            exercise(core, False)
+            apps.unlink()
+        apps.symlink_to(migrated)
+        for path in (core, core.parent, core.parent.parent, migrated, storage):
+            other = path.with_name(path.name + "-real")
+            path.rename(other)
+            path.symlink_to(other)
+            exercise(core, False)
+            path.unlink()
+            other.rename(path)
+        (self.commands / "toolbox").unlink()
+        exercise(core, False)
 
     def test_app_guard_clean_directory_allowlist_symlinks_and_lock_contention(self):
         app_data = self.root / "alt-app-data"

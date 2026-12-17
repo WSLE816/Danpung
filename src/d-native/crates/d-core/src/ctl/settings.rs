@@ -14,7 +14,7 @@ mod lock;
 mod modules;
 mod state;
 mod transaction;
-pub(super) use state::{climate_summary, ui};
+pub(super) use state::{aa_pause_next, climate_summary, ui};
 pub(super) const RECONCILE: i32 = 76;
 const CONF: &str = "settings.conf";
 const THEME: &str = "/data/data/com.daudio.app.dipo/files";
@@ -123,7 +123,8 @@ fn valid(k: &str, v: &str) -> bool {
         "cp_dock" => matches!(v, "auto" | "bottom" | "left"),
         "cp_fps" => matches!(v, "60" | "30"),
         "cp_nav_db" => matches!(v, "0" | "3" | "6" | "9" | "12"),
-        "ar_speed" | "dist_round" | "log" | "switch_autoplay" | "aa_climate" | "cp_climate"
+        "ar_speed" | "dist_round" | "aa_stock_lanes"
+        | "log" | "switch_autoplay" | "aa_climate" | "cp_climate"
         | "cp_theme" | "cp_keepbt" | "cp_stability" | "media_auto_popup" | CP_PAIR => matches!(v, "on" | "off"),
         _ => false,
     }
@@ -680,7 +681,7 @@ mod tests {
     }
 
     #[test]
-    fn active_retired_and_alias_cover_44_distinct_properties() {
+    fn active_retired_and_alias_cover_46_distinct_properties() {
         let active: Vec<_> = public().collect();
         let retired_section = include_str!("../../../../schema/danpung_contract.toml")
             .split_once("[settings.retired]")
@@ -691,8 +692,8 @@ mod tests {
             .take_while(|l| !l.starts_with('['))
             .filter_map(|l| l.split_once(" = ").map(|p| p.0))
             .collect::<Vec<_>>();
-        assert_eq!(active.len(), 24);
-        assert_eq!(retired.len(), 19);
+        assert_eq!(active.len(), 25);
+        assert_eq!(retired.len(), 20);
         assert!(configured("detail_log").is_none());
         assert!(configured("cp_vehicle").is_none());
         assert_eq!(
@@ -709,7 +710,28 @@ mod tests {
             .chain(retired.into_iter().map(|s| retired_property(s).unwrap()))
             .chain([schema::CLEANUP_ALIAS])
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(all.len(), 44);
+        assert_eq!(all.len(), 46);
+    }
+
+    #[test]
+    fn only_aa_lanes_remain_an_opt_in_in_both_modes() {
+        assert!(configured("always_lanes").is_none());
+        assert!(!valid("always_lanes", "on"));
+        assert_eq!(retired_property("always_lanes"), Some("persist.danpung.lanes.always"));
+        let key = "aa_stock_lanes";
+        assert!(valid(key, "on") && valid(key, "off"));
+        assert!(!valid(key, "1") && !valid(key, "auto"));
+        assert!(!DEV_ONLY.contains(&key));
+        for dev in [false, true] {
+            let mut c = defaults();
+            assert_eq!(c[key], "off");
+            c.insert(key, "on".into());
+            nondev(&mut c, dev);
+            assert_eq!(c[key], "on");
+            let bytes = conf_bytes(&c);
+            assert!(bytes.contains("aa_stock_lanes=on\n"));
+            assert!(!bytes.contains("always_lanes="));
+        }
     }
 
     #[test]

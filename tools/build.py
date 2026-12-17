@@ -1,5 +1,6 @@
 """호스트 JAR과 API 18 릴리스 체인의 Java 생성 smali를 빌드한다."""
 import argparse
+from contextlib import closing
 import functools
 import hashlib
 import json
@@ -133,13 +134,15 @@ def compile_smali(work, stubs_dir):
     inputs.mkdir()
     for name in ("oem-signatures.jar", "oem-signatures-provenance.json"):
         shutil.copyfile(stubs_dir / name, inputs / name)
-    tools = ToolEnv(default_cache_dir())
-    tools.require_java_dex_tools()
-    return {
-        "kr-lanes": run_java_lanes(tools, work / "java-lanes"),
-        "kr-projection-owner": run_java_owner(tools, inputs, work / "java-owner"),
-        "kr-projection-delete": run_java_delete(tools, inputs, work / "java-delete"),
-    }
+    # The Java worker can keep the stub JAR open. Close it before Windows
+    # publishes the generation or removes the scratch directory after a failure.
+    with closing(ToolEnv(default_cache_dir())) as tools:
+        tools.require_java_dex_tools()
+        return {
+            "kr-lanes": run_java_lanes(tools, work / "java-lanes"),
+            "kr-projection-owner": run_java_owner(tools, inputs, work / "java-owner"),
+            "kr-projection-delete": run_java_delete(tools, inputs, work / "java-delete"),
+        }
 
 
 def publish_smali(work, receipts, repo):
@@ -213,7 +216,7 @@ def domain_sources():
             "ClimateMap", "CpClimateCatalog", "AaClimateMap", "Opack", "OpackCodec", "VsData",
         ),
         "kr-usbwifi-existing/kr/danpung/usbexisting": ("WirelessPolicy", "SwitchCore", "HolderTable", "ApLease"),
-        "dp-usbwifi/kr/danpung/grt": ("ProviderCore", "KernelApProbe"),
+        "dp-usbwifi/kr/danpung/grt": ("ProviderCore", "KernelApProbe", "NemesisApps"),
     }
     return [SRC / folder / (name + ".java") for folder, names in components.items() for name in names]
 

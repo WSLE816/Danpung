@@ -2,13 +2,20 @@
 
 단풍은 국내형 현대·기아 Gen5W 내비게이션에서 **무선 Apple CarPlay와 Android Auto**를 사용할 수 있게 하는 오픈소스 패키지입니다. 지원 차량에서는 스마트폰의 길안내와 추천 차선을 계기판과 HUD에서 확인하고, 지도를 보면서 화면 양쪽의 공조 버튼으로 온도를 조절할 수 있습니다.
 
-**[설치 파일 선택](#설치-파일-선택)** · **[설치·업데이트](docs/INSTALL_AND_SAFEMODE_KO.md)** · [관리 앱 사용법](docs/USER_GUIDE_KO.md) · [안전 모드·복구](docs/INSTALL_AND_SAFEMODE_KO.md#71-안전-모드-전환-순정-부팅-및-복귀) · [0.9.9-r5 변경 사항](docs/CHANGELOG_KO.md)
+**[설치 파일 선택](#설치-파일-선택)** · **[설치·업데이트](docs/INSTALL_AND_SAFEMODE_KO.md)** · [관리 앱 사용법](docs/USER_GUIDE_KO.md) · [안전 모드·복구](docs/INSTALL_AND_SAFEMODE_KO.md#71-안전-모드-전환-순정-부팅-및-복귀) · [1.0.0-r4 변경 사항](docs/CHANGELOG_KO.md#release-100r4)
 
 **[Android Auto 공조 ADB 명령](docs/ADB_KO.md)** · [켜기](docs/ADB_KO.md#켜기) · [끄기와 복구](docs/ADB_KO.md#끄기와-복구)
 
 **[오류·차종 제보](docs/ISSUE_REPORT_KO.md)** · [이메일](mailto:interseb@naver.com) · [순정 파일 추출 도구](#stock-extractor) · [차종 포팅](docs/PORTING_KO.md) · [개발과 기여](#개발과-기여)
 
-**[0.9.9-r5 릴리스](https://github.com/WSLE816/Danpung/releases/tag/v0.9.9-r5)** · 국내형 Gen5W **V039·V040**은 같은 **Native 설치 ZIP**을 사용합니다. [내비게이션 버전 확인](#지원-차량) 후 [설치 파일과 체크섬](#설치-파일-선택)을 받으세요. 목록에 없는 차종도 설치 시 호환성을 검사합니다.
+**[1.0.0-r4 릴리스](https://github.com/WSLE816/Danpung/releases/tag/v1.0.0-r4)** · 국내형 Gen5W **V039·V040**은 같은 **Native 설치 ZIP**을 사용합니다. [내비게이션 버전 확인](#지원-차량) 후 [설치 파일과 체크섬](#설치-파일-선택)을 받으세요. 목록에 없는 차종도 설치 시 호환성을 검사합니다.
+
+### 1.0.0-r4에서 확인할 기능
+
+- **Android Auto → 계기판 차선 → 순정 차선 안내**를 켜면 휴대전화가 추천 차선을 보내지 않는 구간에 순정 차선 그림과 그 구간의 남은 거리를 표시합니다. 기본은 꺼짐이며, 휴대전화의 회전 안내 거리는 그대로 유지합니다.
+- **공통 설정 → 화면 테마 → 자동**은 차량 화면 설정도 자동일 때 순정 지도의 주야간 변경 알림을 우선합니다. 관리 앱의 [상단 KO / EN 버튼](docs/USER_GUIDE_KO.md#머리글)으로 한국어와 영어를 선택할 수 있습니다.
+- **진단 → 동글**에서 USB Wi-Fi 종류, 권장 사양 충족 여부와 무선 연결 상태를 확인하세요. Wi-Fi 장치를 찾지 못했을 때는 [드라이버 안내](docs/INSTALL_AND_SAFEMODE_KO.md#24-무선-연결용-usb-wi-fi-준비-내장-wi-fi-미탑재-차량)도 열 수 있습니다.
+- **NEMESIS 1.17.4**에서 앱 저장소를 옮긴 차량과 기존 저장소를 쓰는 차량을 모두 지원합니다. [설치 도구](docs/technical/native-dex-porter.md)의 처리와 결과 검증도 개선했습니다.
 
 ## 단풍으로 달라지는 화면
 
@@ -18,7 +25,7 @@
 
 운전석과 동승석 온도를 화면 양쪽에서 조절하고 왼쪽 도크에서 앱을 전환할 수 있습니다. 아이오닉 5 와이드 화면 예시이며 지도는 가렸습니다.
 
-**0.9.9-r5를 처음 설치하면 CarPlay 공조·테마가 켜져 있습니다.** 이 기능은 iOS 26 이상에서 무선으로 연결할 때 사용할 수 있습니다. [단풍 앱의 CarPlay 설정](docs/USER_GUIDE_KO.md#carplay)에서 **CarPlay 공조 · 테마**를 바꾼 뒤 다시 연결하세요.
+**저장한 설정 없이 1.0.0-r4를 처음 설치하면 CarPlay 공조·테마가 켜져 있습니다.** 이 기능은 iOS 26 이상에서 무선으로 연결할 때 사용할 수 있습니다. [단풍 앱의 CarPlay 설정](docs/USER_GUIDE_KO.md#carplay)에서 **CarPlay 공조 · 테마**를 바꾼 뒤 다시 연결하세요.
 
 **무선 연결 안정화**는 공조·테마와 별개입니다. 등록된 차량·펌웨어 조합에서는 기본으로 켜져 있습니다. 일반 모드에서도 **단풍 앱 → CarPlay → 무선 연결 안정화**에서 바꿀 수 있습니다. 변경은 다음 무선 연결부터 적용되고 재부팅과 업데이트 후에도 유지됩니다.
 
@@ -43,22 +50,22 @@
 
 ## 설치 파일 선택
 
-[**0.9.9-r5 릴리스의 Assets**](https://github.com/WSLE816/Danpung/releases/tag/v0.9.9-r5)에서 아래 두 파일을 받으세요.
+[**1.0.0-r4 릴리스의 Assets**](https://github.com/WSLE816/Danpung/releases/tag/v1.0.0-r4)에서 아래 두 파일을 받으세요.
 
 | 다운로드 | 용도 |
 |---|---|
-| [`Danpung_0.9.9-r5_Native_Install.zip`](https://github.com/WSLE816/Danpung/releases/download/v0.9.9-r5/Danpung_0.9.9-r5_Native_Install.zip) | 모든 대상 차종에 공통으로 쓰는 설치·업데이트 파일 |
-| [`SHA256SUMS`](https://github.com/WSLE816/Danpung/releases/download/v0.9.9-r5/SHA256SUMS) | 설치 ZIP을 USB에 풀기 전 PC에서 확인할 SHA-256 |
+| [`Danpung_1.0.0-r4_Native_Install.zip`](https://github.com/WSLE816/Danpung/releases/download/v1.0.0-r4/Danpung_1.0.0-r4_Native_Install.zip) | 모든 대상 차종에 공통으로 쓰는 설치·업데이트 파일 |
+| [`SHA256SUMS`](https://github.com/WSLE816/Danpung/releases/download/v1.0.0-r4/SHA256SUMS) | 설치 ZIP을 USB에 풀기 전 PC에서 확인할 SHA-256 |
 
-이전 버전에서 Fast 또는 Universal을 사용하셨다면 이번에는 **Native 한 개**로 업데이트하세요. 단풍에 포함된 변환 도구가 차량의 순정 파일을 읽고 펌웨어 세대에 맞게 앱 7개를 처리합니다. [설치 방식 자세히 보기](docs/technical/native-dex-porter.md)
+이전에 Native, Fast, Universal 중 어느 방식을 사용했어도 **새 Native 설치 ZIP 한 개**로 업데이트하세요. 단풍에 포함된 변환 도구가 차량의 순정 파일을 읽고 펌웨어 세대에 맞게 앱 7개를 처리합니다. 이름에 `_Test_`가 들어가는 시험본은 같은 버전이라도 초기 설정과 지문이 다릅니다. [설치 방식 자세히 보기](docs/technical/native-dex-porter.md)
 
 <details>
-<summary><strong>순정 파일로 설치 과정을 검증한 8개 조합</strong></summary>
+<summary><strong>순정 파일로 설치 과정을 검증한 9개 조합</strong></summary>
 
 | 국내형 펌웨어 | 검증에 사용한 차종 |
 |---|---|
 | `V039.001.260902` | 현대 아이오닉 5, 캐스퍼, 투싼 하이브리드, 아이오닉 6 (2023) |
-| `V040.001.261103` | 현대 아이오닉 5, 캐스퍼, 투싼 하이브리드, 기아 EV6 |
+| `V040.001.261103` | 현대 아이오닉 5, 캐스퍼, 투싼 하이브리드, 아이오닉 6, 기아 EV6 |
 
 같은 차종이라도 펌웨어 빌드와 활성 모델에 따라 판정이 달라집니다. 예를 들어 **EV6는 V040**에서 순정 파일을 대조했으며 V039는 미등록입니다. [펌웨어 표기와 판정 조건](docs/INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)을 참고하세요.
 
@@ -72,11 +79,11 @@
 1. **현재 설치 상태를 확인합니다.** 구형 단풍 `0.8.0` 계열이나 구형 Leafia 사용자는 [순정 복원이 필요한 경로](docs/INSTALL_AND_SAFEMODE_KO.md#1-내-차-상태에-맞는-설치-경로-찾기)를 먼저 따르세요.
 2. **NEMESIS 1.17.2 이상**을 설치하거나 업데이트한 뒤 헤드유닛을 한 번 재부팅합니다. 내장 Wi-Fi가 없다면 [USB Wi-Fi 준비 사항](docs/INSTALL_AND_SAFEMODE_KO.md#24-무선-연결용-usb-wi-fi-준비-내장-wi-fi-미탑재-차량)을 확인하세요.
 3. **빈 FAT32 USB 최상위에 설치 ZIP 하나만** 압축 해제합니다. GitHub의 `Source code` 압축 파일과 관리 앱 APK는 설치 USB로 사용할 수 없습니다.
-4. 정차 상태에서 [설치 절차](docs/INSTALL_AND_SAFEMODE_KO.md)를 따릅니다. 설치가 끝날 때까지 전원을 끄거나 USB를 분리하지 마세요. 설치 후 NEMESIS에는 `0.9.9.5`로 표시됩니다.
+4. 정차 상태에서 [설치 절차](docs/INSTALL_AND_SAFEMODE_KO.md)를 따릅니다. 설치가 끝날 때까지 전원을 끄거나 USB를 분리하지 마세요. 설치 후 NEMESIS에는 `1.0.0.4`로 표시됩니다.
 
 ## 연결과 복구
 
-- **첫 연결과 설정** — [무선 연결 확인표](docs/CONNECTION_CHECK_KO.md)와 [관리 앱 사용법](docs/USER_GUIDE_KO.md)을 참고하세요. 업데이트하거나 저장된 설정이 있는 상태에서 재설치하면 기존 공조·테마 선택을 유지합니다. 앱에서 **기본값 복원**을 누르면 공조·테마가 꺼집니다.
+- **첫 연결과 설정** — [무선 연결 확인표](docs/CONNECTION_CHECK_KO.md)와 [관리 앱 사용법](docs/USER_GUIDE_KO.md)을 참고하세요. 업데이트하거나 저장된 설정이 있는 상태에서 재설치하면 기존 공조·테마 선택을 유지합니다. 앱에서 **기본값 복원**을 누르면 CarPlay 공조·테마와 AA 순정 차선 안내는 꺼지고 AA 공조는 켜집니다.
 - **진단 기록** — 관리 앱의 **기록 → USB 저장**을 사용하세요. 공개 이슈에는 원본 로그와 차량·기기 식별 정보를 올리지 마세요.
 
 ## 공용 안전 모드 USB
@@ -94,21 +101,23 @@
 
 [**제보 방법과 복사용 양식**](docs/ISSUE_REPORT_KO.md) · [GitHub 이슈 작성](https://github.com/WSLE816/Danpung/issues/new?template=bug_report.md) · [interseb@naver.com](mailto:interseb@naver.com)
 
-차종·연식, 내비게이션 소프트웨어 버전 전체, 단풍 버전과 설치 파일, 휴대전화 기종·OS, 재현 순서와 실제 증상을 알려 주세요. 설치 전 호환성 문의도 가능합니다. **일반 제보에는 순정 파일 추출이 필요 없습니다.** 이메일에도 원본 로그나 추출 파일을 첨부하지 말고 개인정보를 지운 설명부터 보내 주세요.
+차종·연식, 내비게이션 소프트웨어 버전 전체, 단풍 버전과 설치 파일, 휴대전화 기종·OS, 재현 순서와 **[증상 전후의 로그](docs/ISSUE_REPORT_KO.md#logs)**를 함께 보내 주세요. 설치 전이거나 기록에 실패했다면 화면의 첫 오류 문구를 알려 주세요.
+
+[확인 목록](#지원-차량)에 없는 차종·펌웨어 조합은 [순정 펌웨어 추출본](docs/ISSUE_REPORT_KO.md#stock)도 제공할 수 있습니다. GitHub에는 개인정보를 가린 짧은 발췌만 올려 주세요. 파일은 **[interseb@naver.com](mailto:interseb@naver.com)**으로 첨부하거나 해당 주소로만 열 수 있는 링크를 보내 주세요.
 
 ## Stock Extractor
 
 [**순정 파일 추출 USB 다운로드**](artifacts/usb/Danpung_StockExtract_USB.zip) · [SHA-256](artifacts/usb/SHA256SUMS) · [구성 파일과 사용법](packaging/stock-extract/README_KO.txt) · [PC에서 순정 지문 대조](docs/PRIVATE_VAULT_SETUP_KO.md)
 
-새 차종을 포팅하거나 펌웨어를 비교하는 개발자용 도구입니다. 조사 권한이 있는 차량에서 지정된 순정 앱·라이브러리·프레임워크·설정 파일과 펌웨어 정보를 USB에 복사합니다. `/system`은 읽기 전용으로 접근하며 전체 펌웨어, 비밀키, 사용자 로그를 수집하지 않습니다.
+미확인 차종의 호환성을 확인하거나 다른 펌웨어를 비교할 때 사용합니다. 조사 권한이 있는 차량에서 지정된 순정 앱·라이브러리·프레임워크·설정 파일과 펌웨어 정보를 USB에 복사합니다. `/system`은 읽기 전용으로 접근하며 전체 펌웨어, 비밀키, 사용자 로그를 수집하지 않습니다.
 
 1. 패치가 적용된 상태라면 [순정 상태로 부팅](docs/INSTALL_AND_SAFEMODE_KO.md#71-안전-모드-전환-순정-부팅-및-복귀)합니다. LivePatch가 활성화되어 있으면 추출이 중단됩니다.
 2. 별도의 빈 FAT32 USB 최상위에 추출 ZIP만 풉니다. 정차 후 NEMESIS에서 실행을 승인하고 완료 안내가 나올 때까지 기다립니다.
-3. PC에서 `DANPUNG-STOCK/RESULT_KO.txt`와 `collected.txt`를 확인합니다. ‘일부 없음’ 또는 `FAIL`이면 빌드 전에 필수 파일과 지문을 확인하세요. 결과는 공개 저장소 밖에 보관하고 제보할 때는 누락 파일명과 오류 문구만 보내 주세요.
+3. PC에서 `DANPUNG-STOCK/RESULT_KO.txt`와 `collected.txt`를 확인합니다. ‘일부 없음’ 또는 `FAIL`이면 빌드 전에 필수 파일과 지문을 확인하세요. 원본은 비공개로 보관하세요. [미확인 차종 제보 방법](docs/ISSUE_REPORT_KO.md#stock)에 따라 제공 가능한 파일을 골라 별도 ZIP으로 묶어 주세요.
 
 ## 개발과 기여
 
-[Native 범용 설치본의 조립·검증](docs/technical/native-dex-porter.md) · [정식 설정과 시험 설정](docs/USER_GUIDE_KO.md#native-trial) · [변경 기록](docs/CHANGELOG_KO.md) · [검증 범위](docs/VERIFICATION_KO.md#r5-scope)
+[Native 범용 설치본의 조립·검증](docs/technical/native-dex-porter.md) · [정식 설정과 시험 설정](docs/USER_GUIDE_KO.md#native-trial) · [변경 기록](docs/CHANGELOG_KO.md) · [검증 범위](docs/VERIFICATION_KO.md#r4-scope)
 
 [기여 방법](CONTRIBUTING.md) · [작업 시작 순서](AGENTS.md#새-작업-시작) · [Windows · Linux · macOS 빌드](docs/BUILD_HOSTS_KO.md) · [구현과 아키텍처](docs/technical/PROJECT_GUIDE_KO.md) · [다른 차종 포팅](docs/PORTING_KO.md)
 

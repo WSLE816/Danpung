@@ -52,12 +52,25 @@ fn ar() {
         println!("{k}={v}");
     }
 }
+pub(in crate::ctl) fn aa_pause_next() -> bool {
+    let raw = p("sys.danpung.cc.pause");
+    if raw.is_empty() || raw.starts_with('0') || !digits(&raw, 12) {
+        return false;
+    }
+    let now = uptime();
+    now > 0 && raw.parse::<i64>()
+        .is_ok_and(|deadline| deadline > now && deadline <= now.saturating_add(180))
+}
+
 fn aa_state(enabled: bool) -> String {
     if !enabled {
         return "off".into();
     }
     let guard = p("sys.danpung.cc.guard") == "1";
     let raw = p("sys.danpung.aaclimate");
+    if raw == "paused" && !guard {
+        return "paused".into();
+    }
     let layout;
     let mut v: Vec<&str> = raw.split(';').collect();
     if v.first() == Some(&"v2") && raw.len() <= 91 && matches!(v.len(), 9 | 10 | 14) {
@@ -310,6 +323,9 @@ pub(in crate::ctl) fn ui() {
         on(p(schema::SWITCH_AUTOPLAY.property) != "0")
     );
     let aa_on = aa == "6.1" && p(schema::AA_CLIMATE.property) == "1";
+    if aa_on && aa_pause_next() {
+        println!("aa_pause_next=1");
+    }
     println!(
         "aa_climate={}\naa_climate_state={}",
         on(aa_on),
@@ -317,6 +333,7 @@ pub(in crate::ctl) fn ui() {
     );
     field(schema::AA_SEAT_C);
     field(schema::AA_DPI);
+    toggle(schema::AA_STOCK_LANES);
     println!(
         "aa_buffer={}",
         if p(schema::AA_BUFFER.property) == "1" {
@@ -395,7 +412,7 @@ pub(in crate::ctl) fn ui() {
 
 pub(in crate::ctl) fn climate_summary() -> (String, String) {
     (
-        aa_state(aa_version() == "6.1" && p(schema::AA_CLIMATE.property) == "1").into(),
+        aa_state(aa_version() == "6.1" && p(schema::AA_CLIMATE.property) == "1"),
         climate_state(p(schema::CP_CLIMATE.property) == "1").into(),
     )
 }

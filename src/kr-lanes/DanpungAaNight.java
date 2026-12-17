@@ -31,11 +31,11 @@ public final class DanpungAaNight implements Runnable {
         synchronized (LOCK) {
             if (active != null) active.cancel();
             active = null;
-            DanpungProjectionNight.resetAa();
             try {
                 if (owner != null && sensor != null && DanpungProjectionNight.enabled())
                     active = new DanpungAaNight(owner, sensor, DanpungProjectionNight.uiMode());
             } catch (Throwable unavailable) { /* keep the stock sensor path */ }
+            DanpungProjectionNight.resetAa(active);
         }
     }
 
@@ -90,7 +90,7 @@ public final class DanpungAaNight implements Runnable {
             if (active != null && active.source.get() == sensor) {
                 active.cancel();
                 active = null;
-                DanpungProjectionNight.resetAa();
+                DanpungProjectionNight.resetAa(null);
             }
         }
     }
@@ -131,7 +131,7 @@ public final class DanpungAaNight implements Runnable {
         refresh(0, true, null);
     }
 
-    private static void refresh(int mode, boolean resume, DanpungAaNight timer) {
+    private static void refresh(int mode, boolean resume, DanpungAaNight trigger) {
         try {
             DanpungAaNight session;
             Object owner, sensor;
@@ -139,7 +139,10 @@ public final class DanpungAaNight implements Runnable {
             int selection, restoreRaw;
             synchronized (LOCK) {
                 session = active;
-                if (session == null || (timer != null && (timer != session || timer.handler == null))) return;
+                if (session == null || (trigger != null && trigger != session)) return;
+                // A map render also invokes run() in automatic mode, without
+                // starting a timer. Manual choices ignore those callbacks.
+                if (trigger != null && trigger.handler == null && session.selection >= 0) return;
                 int prior = session.mode;
                 if (!resume) {
                     if (prior == mode) return;

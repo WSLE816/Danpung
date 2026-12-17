@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 public final class ProviderMain {
     private final ProviderCore core;
     private final Power power = new Power();
+    private final ProjectionWatch watch = new ProjectionWatch();
     private final LocalServerSocket server;
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(1, 2, 10L, TimeUnit.SECONDS,
             new ArrayBlockingQueue<Runnable>(8));
@@ -40,6 +41,7 @@ public final class ProviderMain {
         Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
             public void run() { stop(); }
         }, "danpung-grt-stop"));
+        watch.start();
         poller = new Thread(new Runnable() {
             public void run() {
                 int lastStatus = -1;
@@ -76,7 +78,9 @@ public final class ProviderMain {
 
     private synchronized boolean publish(ProviderCore.Snapshot snapshot) {
         if (!running || !power.canPublish(snapshot)) return false;
-        return SystemProbe.publish(snapshot.discovery());
+        boolean published = SystemProbe.publish(snapshot.discovery());
+        watch.offer(snapshot, !published || power.parked());
+        return published;
     }
 
     // Keep the existing resume deadline. A repeated OFF poll performs one
@@ -102,6 +106,8 @@ public final class ProviderMain {
             if (s.candidate != null) stopped(true);
             return !stopped && !needsPark;
         }
+
+        synchronized boolean parked() { return held != null || stopped || needsPark; }
 
         private boolean changedCycle() {
             String value = SystemProbe.property("sys.danpung.accgen");
@@ -286,6 +292,7 @@ public final class ProviderMain {
     private synchronized void stop() {
         if (!running) return;
         running = false;
+        watch.stop();
         SystemProbe.publish(core.stop().discovery());
         if (poller != null) poller.interrupt();
         try { server.close(); } catch (Throwable ignored) { }

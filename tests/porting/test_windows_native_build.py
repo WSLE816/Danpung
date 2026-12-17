@@ -8,6 +8,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -25,8 +26,18 @@ def _load_build_d_native():
     spec = importlib.util.spec_from_file_location("build_d_native_mod", ROOT / "tools/build-d-native.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # The CLI imports tools/d_native/build.py under the same short name as the
+    # host JAR builder. Keep both the import cache and search path local here.
+    with patch.dict(sys.modules), patch.object(sys, "path", list(sys.path)):
+        sys.modules.pop("build", None)
+        spec.loader.exec_module(mod)
     return mod
+
+
+def _windows_build_env(**settings):
+    # The simulated CLI must not change pathlib, Git's environment or other tests.
+    env = dict(os.environ, DANPUNG_NO_WSL="1", **settings)
+    return SimpleNamespace(**{**vars(os), "name": "nt", "environ": env, "getenv": env.get})
 
 
 def _make_arm_elf32(*, e_type: int = 2, e_machine: int = 40, e_flags: int = 0x05000200, ph_type: int = 1) -> bytes:
@@ -122,8 +133,7 @@ class WindowsNativeBuildTest(unittest.TestCase):
         mod = _load_build_d_native()
         out_dir = self.work / "d-native-out"
         with (
-            patch.object(mod.os, "name", "nt"),
-            patch.dict(os.environ, {"DANPUNG_NO_WSL": "1"}),
+            patch.object(mod, "os", _windows_build_env()),
             patch.object(mod, "d_native_sources_clean", return_value=False),
             patch.object(mod, "reexec_in_wsl", side_effect=AssertionError("wsl.exe must not be invoked")),
             patch.object(mod.sys, "argv", ["build-d-native.py", "--verify", "--fast", "--output", str(out_dir)]),
@@ -162,8 +172,8 @@ class WindowsNativeBuildTest(unittest.TestCase):
             return orig_read_bytes(p)
 
         with (
-            patch.object(mod.os, "name", "nt"),
-            patch.dict(os.environ, {"DANPUNG_NO_WSL": "1", "DANPUNG_D_NATIVE_DIR": str(prebuilt)}),
+            patch.object(mod, "os", _windows_build_env(
+                DANPUNG_D_NATIVE_DIR=str(prebuilt), DANPUNG_CACHE=str(self.work / "cache"))),
             patch.object(mod, "check_sources"),
             patch.object(mod, "d_native_sources_clean", return_value=True),
             patch.object(mod, "d_native_source_digest", return_value=src_sha),
@@ -214,8 +224,8 @@ class WindowsNativeBuildTest(unittest.TestCase):
                     return orig_read_bytes(p)
 
                 with (
-                    patch.object(mod.os, "name", "nt"),
-                    patch.dict(os.environ, {"DANPUNG_NO_WSL": "1", "DANPUNG_D_NATIVE_DIR": str(prebuilt)}),
+                    patch.object(mod, "os", _windows_build_env(
+                        DANPUNG_D_NATIVE_DIR=str(prebuilt), DANPUNG_CACHE=str(self.work / "cache"))),
                     patch.object(mod, "check_sources"),
                     patch.object(mod, "d_native_sources_clean", return_value=True),
                     patch.object(mod, "d_native_source_digest", return_value=new_src),
@@ -274,7 +284,7 @@ class WindowsNativeBuildTest(unittest.TestCase):
         t0 = time.monotonic()
         with (
             patch.object(cp_history_check.sys, "platform", "win32"),
-            patch.dict(os.environ, {"DANPUNG_NO_WSL": "1"}),
+            patch.object(os, "environ", dict(os.environ, DANPUNG_NO_WSL="1")),
         ):
             rc = cp_history_check.main([
                 "--strict-all-engines",
@@ -401,7 +411,9 @@ class WindowsNativeBuildTest(unittest.TestCase):
             patch.object(package_usb, "checked_rows", side_effect=lambda *a, **kw: ({}, None)),
             patch.object(package_usb.asm_package_rows, "portable_bundle", return_value=(fingerprints, frag_rows, {})),
             patch.object(package_usb, "read_json", side_effect=base_read_json),
-            patch.object(package_usb.sys, "platform", "win32"),
+            # Only simulate the packager's platform. shutil.which still uses
+            # the real host when verifying scripts with mksh on Linux.
+            patch.object(package_usb, "sys", SimpleNamespace(**{**vars(sys), "platform": "win32"})),
         ):
             files = package_usb.build(
                 profile_path, stock040, mode="fast", fast_deltas_dir=deltas,

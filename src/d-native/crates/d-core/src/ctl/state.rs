@@ -226,6 +226,9 @@ pub(super) fn ui() {
     println!("recording={}\nsession={}\nmode={}\npaused={}\nunsaved={}\nsegments={}\nfree_mib={}\nalert={alert}",
         recording as u8,session as u8,if auto{"on"}else{"off"},(auto && first(&runfile("paused"))==boot()) as u8,unsaved(false) as u8,segments.len(),free_mib());
     livepatch::print_status("lp_");
+    if crate::usbwifi::watch::Status::current().is_some_and(|s| s.missing()) {
+        println!("wifi_notice=missing");
+    }
     let j = jobs::job();
     println!(
         "job={}\njob_kind={}\njob_rc={}\njob_unread={}",

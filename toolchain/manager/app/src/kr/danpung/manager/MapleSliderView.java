@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.manager;
 
+import static kr.danpung.manager.UiText.t;
+
 import android.content.Context;
 import android.content.res.Resources;
 import android.graphics.Canvas;
@@ -439,11 +441,11 @@ final class MapleSliderView extends View {
             }
             text.setTextAlign(Paint.Align.LEFT);
             text.setColor(withScale(DanpungColors.MAPLE, alphaScale));
-            canvas.drawText("열선", dp(15f), textBaseline, text);
+            canvas.drawText(t("열선", "Heat"), dp(15f), textBaseline, text);
 
             text.setTextAlign(Paint.Align.RIGHT);
             text.setColor(withScale(DanpungColors.SKY, alphaScale));
-            canvas.drawText("통풍", w - dp(15f), textBaseline, text);
+            canvas.drawText(t("통풍", "Cool"), w - dp(15f), textBaseline, text);
             if (coolIcon != null) {
                 int ix = Math.round(w - dp(1f) - iconSize);
                 coolIcon.setAlpha(alphaScale);
@@ -453,9 +455,9 @@ final class MapleSliderView extends View {
         } else {
             text.setTextAlign(Paint.Align.CENTER);
             text.setColor(withScale(DanpungColors.MAPLE, alphaScale));
-            canvas.drawText("열선", (l - dp(4f)) * 0.5f, textBaseline, text);
+            canvas.drawText(t("열선", "Heat"), (l - dp(4f)) * 0.5f, textBaseline, text);
             text.setColor(withScale(DanpungColors.SKY, alphaScale));
-            canvas.drawText("통풍", r + dp(4f) + (w - r - dp(4f)) * 0.5f, textBaseline, text);
+            canvas.drawText(t("통풍", "Cool"), r + dp(4f) + (w - r - dp(4f)) * 0.5f, textBaseline, text);
         }
     }
 }

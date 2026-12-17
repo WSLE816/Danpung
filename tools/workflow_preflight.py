@@ -486,6 +486,7 @@ def check_pins_consistency(
             "profiles/hyundai/ax1/kor/261103/profile.json",
             "profiles/hyundai/nx4/kor/261103/profile.json",
             "profiles/kia/cvev/kor/261103/profile.json",
+            "profiles/hyundai/ceev/kor/261103/profile.json",
         ):
             pp = repo / p_rel
             if pp.is_file():

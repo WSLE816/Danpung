@@ -38,6 +38,10 @@
    자세한 절차는 docs/PRIVATE_VAULT_SETUP_KO.md를 참고하세요.
 
 [제보]
-GitHub 이슈 또는 interseb@naver.com으로 차종, 연식, 소프트웨어 버전 전체,
-오류 문구와 재현 순서만 먼저 알려 주세요. USB 결과 폴더, 원본 파일과 로그를 보내지 마세요.
-제보 양식과 개인정보 가림 기준은 docs/ISSUE_REPORT_KO.md에 있습니다.
+오류 제보에는 발생 시각과 개인정보를 가린 증상 전후의 로그를 함께 보내 주세요.
+확인 목록에 없는 차종·펌웨어 조합은 제공 권한이 있으면 DANPUNG-STOCK의
+FIRMWARE_INFO.txt, RESULT_KO.txt, collected.txt와 제공 가능한 system/ 파일을
+폴더 구조를 유지해 별도 ZIP으로 묶어 주세요. 일부 없음이나 FAIL 항목도 알려 주세요.
+첨부 파일이나 수신자 전용 링크는 차종·연식·소프트웨어 버전 전체와 함께
+interseb@naver.com으로 보내 주세요. 공개 이슈에는 파일이나 링크를 올리지 마세요.
+USB 전체, 개인정보, 키는 보내지 마세요. 자세한 안내는 docs/ISSUE_REPORT_KO.md에 있습니다.

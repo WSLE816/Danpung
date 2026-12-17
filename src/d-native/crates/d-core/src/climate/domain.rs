@@ -697,6 +697,12 @@ impl ClimateStateCore {
                 ops::VENT_NEXT,
                 vr && s[w::AUTO] == 0 && matches!(s[w::VENT_MODE], 1..=3),
             ),
+            // AA에서 사용자가 직접 고른 풍향은 AUTO 중에도 한 번만 보낸다.
+            // 미상·제상은 제외하고, 기존 순환 명령의 비트와 분리한다.
+            (
+                ops::SET_VENT_MODE,
+                vr && matches!(s[w::AUTO], 0 | 1) && matches!(s[w::VENT_MODE], 1..=3),
+            ),
             (
                 ops::SYNC_TOGGLE,
                 vr && s[w::SYNC] >= 0 && self.sync_write_allowed(),

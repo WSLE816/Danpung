@@ -11,6 +11,7 @@ INPUT_COUNTS = {
     "hyundai/ax1/kor/261103": 66,
     "hyundai/nx4/kor/261103": 67,
     "kia/cvev/kor/261103": 66,
+    "hyundai/ceev/kor/261103": 67,
 }
 
 
@@ -23,6 +24,9 @@ def check_v040_inputs(stock, profile_id=NEEV_ID):
     required = set(profile["stock"]) | {"lib/libc.so"}
     if profile["model"] == "nx4_kr":
         required.add("onebin/nx4hev_kr/featurexml.cfg")
+    if profile["model"] == "ceev_kr":
+        # 차량 추출본에는 활성 모델과 별개로 빈 지역 표시 파일이 포함된다.
+        required.add("onebin/car_region/featurexml.cfg")
     if len(pins) != INPUT_COUNTS[profile_id] or not required <= pins.keys():
         raise ValueError(f"{profile_id}: V040 순정 입력 목록 불일치")
     for name, expected in pins.items():

@@ -1272,10 +1272,7 @@ impl Server {
                         if matches!(
                             e.kind(),
                             io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) =>
-                    {
-                        ()
-                    }
+                        ) => (),
                     Err(_) => {
                         self.remove(fd, now);
                         return;
@@ -1307,10 +1304,7 @@ impl Server {
                         if matches!(
                             e.kind(),
                             io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) =>
-                    {
-                        ()
-                    }
+                        ) => (),
                     Err(_) => p.failed = true,
                 }
             }

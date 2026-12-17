@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// DEX035 reader. All references are converted to symbolic IDs on input.
+// DEX035 reader. Only references needed after parsing are interned.
 use crate::binary::*;
 use crate::model::*;
 use std::collections::{HashMap, HashSet};
 
-fn get(table: &[Id], idx: u32) -> Result<Id> {
+fn get<T: Copy>(table: &[T], idx: u32) -> Result<T> {
     table
         .get(idx as usize)
         .copied()
@@ -17,6 +17,7 @@ fn nullable(table: &[Id], idx: u32) -> Result<Id> {
         get(table, idx)
     }
 }
+#[derive(Default)]
 struct Image<'a> {
     data: &'a [u8],
     strings: Vec<Id>,
@@ -24,22 +25,130 @@ struct Image<'a> {
     protos: Vec<Id>,
     fields: Vec<Id>,
     methods: Vec<Id>,
-    boot: bool,
 }
-pub fn parse(p: &mut Pool, b: &[u8], boot: bool) -> Result<Vec<Class>> {
+
+pub fn parse(p: &mut Pool, b: &[u8]) -> Result<Vec<Class>> {
     let mut img = Image {
         data: b,
-        strings: vec![],
-        types: vec![],
-        protos: vec![],
-        fields: vec![],
-        methods: vec![],
-        boot,
+        ..Default::default()
     };
-    img.tables(p)?;
+    img.types_and_protos(p, false)?;
+    for off in img.table(80, 8)?.step_by(8) {
+        let (owner, sig, name) = img.member(off, false)?;
+        img.fields.push(p.fields.intern(Member {
+            owner,
+            name: get(&img.strings, name)?,
+            sig,
+        }));
+    }
+    for off in img.table(88, 8)?.step_by(8) {
+        let (owner, sig, name) = img.member(off, true)?;
+        img.methods.push(p.methods.intern(Member {
+            owner,
+            name: get(&img.strings, name)?,
+            sig,
+        }));
+    }
     img.classes(p)
 }
-impl Image<'_> {
+
+// Class data uses deltas within each of the four independently sorted member groups.
+fn next_member(r: &mut Reader, previous: u32, first: bool) -> Result<u32> {
+    let diff = r.uleb()?;
+    if !first && diff == 0 {
+        return Err("duplicate member".into());
+    }
+    previous
+        .checked_add(diff)
+        .ok_or_else(|| "bad member index".into())
+}
+
+pub struct Definition {
+    pub flags: u32,
+    pub parent: Id,
+    pub interfaces: Vec<Id>,
+    pub instance: Vec<Id>,
+    pub virtuals: Vec<Id>,
+}
+
+// Boot files only supply the layout of instances and virtual dispatch. Validate even
+// the unused rows, but keep their names borrowed until a layout needs them. No view
+// or reference into a boot file survives this call.
+pub fn boot(p: &mut Pool, b: &[u8], mut declare: impl FnMut(Id, Definition)) -> Result<()> {
+    let mut img = Image {
+        data: b,
+        ..Default::default()
+    };
+    let names = img.types_and_protos(p, true)?;
+    let members = |method| -> Result<Vec<_>> {
+        img.table(if method { 88 } else { 80 }, 8)?
+            .step_by(8)
+            .map(|off| {
+                let (owner, sig, name) = img.member(off, method)?;
+                Ok((owner, sig, get(&names, name)?))
+            })
+            .collect()
+    };
+    let fields = members(false)?;
+    let methods = members(true)?;
+    let mut seen = HashSet::new();
+    for off in img.table(96, 32)?.step_by(32) {
+        let ty = get(&img.types, int(b, off)?)?;
+        if !seen.insert(ty) {
+            return Err("duplicate class".into());
+        }
+        let mut def = Definition {
+            flags: int(b, off + 4)?,
+            parent: nullable(&img.types, int(b, off + 8)?)?,
+            interfaces: img.list(uint(b, off + 12)?)?,
+            instance: vec![],
+            virtuals: vec![],
+        };
+        let file = int(b, off + 16)?;
+        if file != NONE {
+            get(&names, file)?;
+        }
+        let data = uint(b, off + 24)?;
+        if data != 0 {
+            let mut r = Reader::new(b, data)?;
+            let sizes = [r.count()?, r.count()?, r.count()?, r.count()?];
+            Reader::new(b, uint(b, off + 28)?)?;
+            for (k, n) in sizes.into_iter().enumerate() {
+                let mut idx = 0;
+                for j in 0..n {
+                    idx = next_member(&mut r, idx, j == 0)?;
+                    let flags = r.uleb()?;
+                    if k < 2 {
+                        let (owner, sig, name) = get(&fields, idx)?;
+                        if owner != ty || (flags & STATIC != 0) != (k == 0) {
+                            return Err("invalid field definition".into());
+                        }
+                        if k == 1 {
+                            let name = p.sid(name);
+                            def.instance
+                                .push(p.fields.intern(Member { owner, name, sig }));
+                        }
+                    } else {
+                        let (owner, sig, name) = get(&methods, idx)?;
+                        if owner != ty {
+                            return Err("invalid method definition".into());
+                        }
+                        r.uleb()?; // code_off, not loaded for layout
+                        if k == 3 {
+                            let name = p.sid(name);
+                            def.virtuals
+                                .push(p.methods.intern(Member { owner, name, sig }));
+                        }
+                    }
+                }
+            }
+        }
+        declare(ty, def);
+    }
+    Ok(())
+}
+
+impl<'a> Image<'a> {
     fn table(&self, h: usize, entry: usize) -> Result<std::ops::Range<usize>> {
         let len = uint(self.data, h)?;
         let off = uint(self.data, h + 4)?;
@@ -50,9 +159,22 @@ impl Image<'_> {
         part(self.data, off, len * entry)?;
         Ok(off..off + len * entry)
     }
-    fn tables(&mut self, p: &mut Pool) -> Result<()> {
+    fn member(&self, off: usize, method: bool) -> Result<(Id, Id, u32)> {
+        let owner = get(&self.types, short(self.data, off)? as u32)?;
+        let sigs = if method { &self.protos } else { &self.types };
+        let sig = get(sigs, short(self.data, off + 2)? as u32)?;
+        Ok((owner, sig, int(self.data, off + 4)?))
+    }
+    fn types_and_protos(&mut self, p: &mut Pool, boot: bool) -> Result<Vec<&'a [u8]>> {
         let b = self.data;
-        for off in self.table(56, 4)?.step_by(4) {
+        let strings = self.table(56, 4)?;
+        let mut names = vec![];
+        if boot {
+            names.reserve(strings.len() / 4);
+        } else {
+            self.strings.reserve(strings.len() / 4);
+        }
+        for off in strings.step_by(4) {
             let mut r = Reader::new(b, uint(b, off)?)?;
             let n = r.uleb()? as usize;
             let tail = &b[r.at..];
@@ -65,35 +187,37 @@ impl Image<'_> {
             if s.iter().filter(|&&v| v & 0xc0 != 0x80).count() != n {
                 return Err("string length mismatch".into());
             }
-            self.strings.push(p.sid(s));
+            if boot {
+                names.push(s);
+            } else {
+                self.strings.push(p.sid(s));
+            }
         }
         for off in self.table(64, 4)?.step_by(4) {
-            self.types.push(get(&self.strings, int(b, off)?)?);
+            let name = int(b, off)?;
+            self.types.push(if boot {
+                p.sid(get(&names, name)?)
+            } else {
+                get(&self.strings, name)?
+            });
         }
         for off in self.table(72, 12)?.step_by(12) {
             let ret = get(&self.types, int(b, off + 4)?)?;
             let args = self.list(uint(b, off + 8)?)?;
             let id = p.protos.intern(Proto { ret, args });
-            if p.shorty(id) != get(&self.strings, int(b, off)?)? {
+            let name = int(b, off)?;
+            let shorty = p.shorty(id);
+            let matches = if boot {
+                p.bytes(shorty) == get(&names, name)?
+            } else {
+                shorty == get(&self.strings, name)?
+            };
+            if !matches {
                 return Err("bad method shorty".into());
             }
             self.protos.push(id);
         }
-        for off in self.table(80, 8)?.step_by(8) {
-            let owner = get(&self.types, short(b, off)? as u32)?;
-            let sig = get(&self.types, short(b, off + 2)? as u32)?;
-            let name = get(&self.strings, int(b, off + 4)?)?;
-            self.fields
-                .push(p.fields.intern(Member { owner, name, sig }));
-        }
-        for off in self.table(88, 8)?.step_by(8) {
-            let owner = get(&self.types, short(b, off)? as u32)?;
-            let sig = get(&self.protos, short(b, off + 2)? as u32)?;
-            let name = get(&self.strings, int(b, off + 4)?)?;
-            self.methods
-                .push(p.methods.intern(Member { owner, name, sig }));
-        }
-        Ok(())
+        Ok(names)
     }
     fn list(&self, off: usize) -> Result<Vec<Id>> {
         if off == 0 {
@@ -361,7 +485,7 @@ impl Image<'_> {
             let class_data = uint(b, off + 24)?;
             let initial = uint(b, off + 28)?;
             let mut annos: [HashMap<u32, usize>; 3] = Default::default();
-            if dir != 0 && !self.boot {
+            if dir != 0 {
                 let mut r = Reader::new(b, dir)?;
                 class.anns = self.annotations(r.le()? as usize)?;
                 for (tab, count) in annos.iter_mut().zip([r.le()?, r.le()?, r.le()?]) {
@@ -380,22 +504,14 @@ impl Image<'_> {
                 let mut r = Reader::new(b, class_data)?;
                 let sizes = [r.count()?, r.count()?, r.count()?, r.count()?];
                 let mut arr = Reader::new(b, initial)?;
-                let count = if initial != 0 && !self.boot {
-                    arr.count()?
-                } else {
-                    0
-                };
+                let count = if initial != 0 { arr.count()? } else { 0 };
                 if count > sizes[0] {
                     return Err("too many static initializers".into());
                 }
                 for (k, n) in sizes.into_iter().enumerate() {
                     let mut idx = 0u32;
                     for j in 0..n {
-                        let diff = r.uleb()?;
-                        if j > 0 && diff == 0 {
-                            return Err("duplicate member".into());
-                        }
-                        idx = idx.checked_add(diff).ok_or("bad member index")?;
+                        idx = next_member(&mut r, idx, j == 0)?;
                         let flags = r.uleb()?;
                         if k < 2 {
                             let id = get(&self.fields, idx)?;
@@ -422,10 +538,7 @@ impl Image<'_> {
                             }
                             let num_params = p.protos[member.sig].args.len();
                             let code_off = r.uleb()? as usize;
-                            if self.boot && k == 2 {
-                                continue;
-                            }
-                            let code = if !self.boot && code_off != 0 {
+                            let code = if code_off != 0 {
                                 let c = self
                                     .code(code_off, num_params)
                                     .map_err(|e| format!("{}: {e}", p.desc(member, true)))?;

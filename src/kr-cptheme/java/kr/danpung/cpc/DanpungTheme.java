@@ -276,6 +276,10 @@ public final class DanpungTheme {
     }
 
     public static synchronized void created() {
+        // The lanes helper is added in a later DEX stage. Reset even with CP logging disabled.
+        try {
+            Class.forName("kr.danpung.DanpungProjectionNight").getMethod("newCpSession").invoke(null);
+        } catch (Throwable unavailable) { }
         if (worker != null) worker.beginSession();
         else CpLayoutDiag.sessionCreated();
     }

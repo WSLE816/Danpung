@@ -279,15 +279,15 @@ fn scoped_seed_masks_v1_bits_and_keeps_known_steps() {
 #[test]
 fn cp_seat_directions_and_steering_sna_obey_live_write_guards() {
     let mut core = ready();
-    for index in 0..4 {
+    for (index, &state) in STATES.iter().enumerate() {
         let vent = ops::SET_DRIVER_VENT + index as u8;
         let heat = ops::SET_DRIVER_HEAT + index as u8;
         assert_eq!(core.plan(Cp, vent, 1, 1).is_ok(), index < 2);
         assert!(core.plan(Aa, vent, 1, 1).is_ok());
-        scalar(&mut core, STATES[index], 3);
+        scalar(&mut core, state, 3);
         assert!(core.plan(Cp, heat, 0, 1).is_err()); // 열선 OFF로 켜진 통풍을 끄지 않는다.
         assert!(core.plan(Cp, heat, 1, 1).is_ok());
-        scalar(&mut core, STATES[index], 6);
+        scalar(&mut core, state, 6);
         assert!(core.plan(Cp, vent, 0, 1).is_err());
     }
     for opt in [0, 3, -1] {
@@ -311,7 +311,7 @@ fn service_and_method_masks_separate_capabilities_from_observations() {
     assert!(c.state_reads().contains(&Call::status(ON)));
     assert_eq!(c.caps() as u32 & ALL, ALL);
     // 0x0802는 32번째 이후 메서드다. VR 서비스 존재만으로 메서드를 가정하면 안 된다.
-    c.bridge(u64::MAX & !(1 << M::SetStrgWhlHeatedCmdAvn.abi_bit()), 255);
+    c.bridge(!(1 << M::SetStrgWhlHeatedCmdAvn.abi_bit()), 255);
     assert!(c.supports(M::SetRrDefoggerCmdAvn));
     assert!(!c.supports(M::SetStrgWhlHeatedCmdAvn));
     assert_eq!(c.caps() & (1 << 17), 0);
@@ -629,12 +629,12 @@ fn all_zero_bcm_stub_invalid_states_and_unread_usm_never_open_bcm_writes() {
     assert!(c.probes().contains(&Call::new(BCM_OPTIONS[0], &[])));
     assert!(c.probes().contains(&Call::new(M::GetVrSeatDrvOption, &[])));
     // 한 좌석이라도 USM 사양이 유효해지면 USM이 이긴다.
-    for i in 0..4 {
-        scalar(&mut c, OPTIONS[i], if i == 2 { 1 } else { 0 });
+    for (i, &option) in OPTIONS.iter().enumerate() {
+        scalar(&mut c, option, if i == 2 { 1 } else { 0 });
     }
     assert_eq!(c.seat_backend(), Backend::Usm);
-    for i in 0..4 {
-        scalar(&mut c, OPTIONS[i], -1);
+    for &option in &OPTIONS {
+        scalar(&mut c, option, -1);
     }
     assert_eq!(c.seat_backend(), Backend::BcmVr);
     // USM 서비스 자체가 없는 펌웨어도 B-CAN 근거로 연다.

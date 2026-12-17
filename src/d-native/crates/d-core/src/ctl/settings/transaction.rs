@@ -69,10 +69,8 @@ fn gates(name: &str, on: bool) -> io::Result<()> {
     if had {
         private(THEME, THEME_OFF_CLEANUP)?;
     }
-    if name == "cptheme.on" {
-        if had || !control("cpclimate.on").is_file() {
-            private(THEME,"cpc-session.latch cpc-session.latch.tmp cpc-session.infofirst cpc-session.infofirst.tmp")?;
-        }
+    if name == "cptheme.on" && (had || !control("cpclimate.on").is_file()) {
+        private(THEME,"cpc-session.latch cpc-session.latch.tmp cpc-session.infofirst cpc-session.infofirst.tmp")?;
     }
     if !control("cptheme.on").is_file() && !control("cpclimate.on").is_file() {
         private(THEME,"danpung-cpc.ready danpung-cpc.ready.tmp danpung-cpc.caps danpung-cpc.caps.tmp cpc-vs-0.key cpc-vs-0.key.tmp cpc-vs-1.key cpc-vs-1.key.tmp cpc-session.latch cpc-session.latch.tmp cpc-session.infofirst cpc-session.infofirst.tmp")?;
@@ -83,12 +81,13 @@ fn clear_guards() -> io::Result<()> {
     let mut ok = true;
     for (p, always) in [
         ("sys.danpung.cc.guard", true),
+        ("sys.danpung.cc.pause", true),
         ("sys.danpung.aaclimate", false),
     ] {
         match prop::get(p) {
             Ok(v)
                 if !v.is_empty()
-                    && (always || v.starts_with("v1;3;") || v.starts_with("v2;4;")) =>
+                    && (always || v == "paused" || v.starts_with("v1;3;") || v.starts_with("v2;4;")) =>
             {
                 ok &= prop::set(p, "").is_ok()
             }
@@ -133,6 +132,7 @@ fn apply(c: &Config, op: &str) -> io::Result<()> {
         schema::AA_SEAT_C,
         schema::AA_DPI,
         schema::AA_BUFFER,
+        schema::AA_STOCK_LANES,
         schema::CP_CLIMATE,
         schema::CP_THEME,
         schema::CP_APPEARANCE,
@@ -545,7 +545,7 @@ pub(super) fn set(requested: &str, v: &str) -> Result<i32, &'static str> {
     if k == "cp_keepbt" {
         keepbt_mark();
     }
-    if k == "aa_climate" && clear_guards().is_err() {
+    if (k == "aa_climate" || force) && clear_guards().is_err() {
         println!("주의: Android Auto 공조의 보호 기록을 지우지 못했습니다. Android Auto를 한 번 연결했다 끊은 뒤 다시 켜 주세요.");
     }
     if pair {

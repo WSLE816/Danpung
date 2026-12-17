@@ -2182,9 +2182,10 @@ public final class DanpungPendingSwitch {
     static final String DEVICE_ASK_PERMISSION = "android.permission.INTERACT_ACROSS_USERS_FULL";
     static final int DEVICE_ANSWER_BASE = 100;
     private static Object deviceReceiver;
+    private static Object mapRelay;
     private static WeakReference<Object> deviceReceiverOwner;
     private static boolean registering;
-    /** The handler is process-wide. Each service owns its receiver pair. */
+    /** The handler is process-wide. Each service owns its receivers. */
     private static Handler deviceHandler;
     private static void unregister(Object context,Object receiver) {
         if(context==null||receiver==null)return;
@@ -2195,8 +2196,8 @@ public final class DanpungPendingSwitch {
         if(!(owner instanceof Context))return;
         Handler handler;
         WeakReference<Object> token;
-        Object previous,oldAsk=null,oldSteps=null;
-        boolean needAsk,needSteps;
+        Object previous,oldAsk=null,oldSteps=null,oldMap=null;
+        boolean needAsk,needSteps,needMap;
         try {
             synchronized(DanpungPendingSwitch.class) { if(retired(owner))return; }
             synchronized (DEVICE_LOCK) {
@@ -2207,15 +2208,16 @@ public final class DanpungPendingSwitch {
                 handler=deviceHandler;
                 previous=deviceReceiverOwner==null?null:deviceReceiverOwner.get();
                 if(previous!=owner) {
-                    oldAsk=deviceReceiver;oldSteps=btReceiver;
-                    deviceReceiver=btReceiver=null;
+                    oldAsk=deviceReceiver;oldSteps=btReceiver;oldMap=mapRelay;
+                    deviceReceiver=btReceiver=mapRelay=null;
                     deviceReceiverOwner=new WeakReference<Object>(owner);
                     registering=false;
                 }
                 token=deviceReceiverOwner;
                 needAsk=deviceReceiver==null;
                 needSteps=btReceiver==null;
-                if(registering||(!needAsk&&!needSteps))return;
+                needMap=mapRelay==null;
+                if(registering||(!needAsk&&!needSteps&&!needMap))return;
                 registering=true;
             }
         } catch(Throwable unavailable) { return; }
@@ -2223,6 +2225,7 @@ public final class DanpungPendingSwitch {
         // still owned by this exact token, and release stale receivers on their own Context.
         unregister(previous,oldAsk);
         unregister(previous,oldSteps);
+        unregister(previous,oldMap);
         synchronized(DEVICE_LOCK) { if(token!=deviceReceiverOwner)return; }
         try { new StateFeed(owner,handler).start(); } catch(Throwable ignored) { }
         DeviceAsk ask=null;
@@ -2232,22 +2235,84 @@ public final class DanpungPendingSwitch {
             ask=next;
         } catch(Throwable ignored) { }
         BtSteps steps=needSteps?registerBtSteps((Context)owner):null;
+        MapRelay relay=null;
+        if(needMap)try {
+            MapRelay next=new MapRelay();
+            ((Context)owner).registerReceiver(next,new android.content.IntentFilter(MapRelay.ACTION),
+                    "android.permission.WRITE_SECURE_SETTINGS",handler);
+            relay=next;
+        } catch(Throwable unavailable) { }
         boolean current;
         synchronized (DEVICE_LOCK) {
             current=deviceReceiverOwner==token;
             if(current) {
                 if(ask!=null)deviceReceiver=ask;
                 if(steps!=null)btReceiver=steps;
+                if(relay!=null)mapRelay=relay;
                 registering=false;
             }
         }
         if(!current) {
             unregister(owner,ask);
             unregister(owner,steps);
+            unregister(owner,relay);
             return;
         }
         if(steps!=null)try { handler.post(steps); } catch(Throwable ignored) { }
+        if(relay!=null)try {
+            Intent ready=new Intent("kr.danpung.action.MAP_THEME_READY");
+            ready.setPackage("com.mnsoft.navi");
+            ready.addFlags(0x40000000);
+            ((Context)owner).sendBroadcast(ready);
+        } catch(Throwable ignored) { }
         if(previous==null)noteSwitchActivity(0L,true);
+    }
+
+    /** Only the protected stock-map report can reach this receiver. PP can
+     * publish one fixed numeric snapshot if Navigation's own write failed. */
+    private static final class MapRelay extends android.content.BroadcastReceiver {
+        static final String ACTION="kr.danpung.action.MAP_THEME";
+        static final String KEY="sys.danpung.maptheme";
+        private static int field(Intent intent,String name) {
+            int n=intent.getIntExtra(name,0);
+            if(n!=intent.getIntExtra(name,1))throw new IllegalArgumentException();
+            return n;
+        }
+        @Override public void onReceive(Context owner,Intent msg) {
+            try {
+                if(msg==null||!ACTION.equals(msg.getAction()))return;
+                synchronized(DEVICE_LOCK) { if(mapRelay!=this)return; }
+                int gen=field(msg,"gen"),seq=field(msg,"seq"),mode=field(msg,"mode");
+                int dim=field(msg,"dim"),light=field(msg,"illum"),ui=field(msg,"ui");
+                long ms=((long)field(msg,"hi")<<32)|(field(msg,"lo")&0xffffffffL);
+                long now=SystemClock.elapsedRealtime();
+                if(field(msg,"reg")!=1||gen<0||seq<0||dim< -1||dim>3||light< -1||light>1
+                        ||(ui!=0&&ui!=16&&ui!=32)||ms<0||ms>now)return;
+                if(seq==0) {
+                    if(mode!=-1||ms!=0||dim!=-1||light!=-1||ui!=0)return;
+                } else if(ms==0||mode<0||mode>1)return;
+                Class<?> props=Class.forName("android.os.SystemProperties");
+                Method get=props.getMethod("get",String.class,String.class);
+                if(!verifiedPowerSource(get))return;
+                if(!"0".equals(get.invoke(null,"sys.danpung.accstop","0"))
+                        ||!Integer.toString(gen).equals(get.invoke(null,"sys.danpung.accgen","0")))return;
+                String row="v1;"+gen+";1;"+seq+";"+mode+";"+ms+";"+dim+";"+light+";"+ui;
+                String old=(String)get.invoke(null,KEY,"");
+                if(row.equals(old))return;
+                if(seq>0&&old.startsWith("v1;"+gen+";1;")) {
+                    String[] parts=old.split(";",-1);
+                    if(parts.length==9&&Long.parseLong(parts[5])>ms)return;
+                }
+                synchronized(DEVICE_LOCK) { if(mapRelay!=this)return; }
+                int rc=7;
+                try {
+                    props.getMethod("set",String.class,String.class).invoke(null,KEY,row);
+                    if(row.equals(get.invoke(null,KEY,"")))rc=0;
+                } catch(Throwable denied) { }
+                Log.i("DanpungTheme","maptheme v=1 ev=relay side=3 gen="+gen+" seq="+seq
+                        +" mode="+mode+" age="+(seq==0?-1:now-ms)+" rc="+rc);
+            } catch(Throwable ignored) { /* never affect the phone connection */ }
+        }
     }
     static final String ACTION_BOND_STATE = "android.bluetooth.device.action.BOND_STATE_CHANGED";
     static final String EXTRA_BOND_STATE = "android.bluetooth.device.extra.BOND_STATE";
@@ -2442,10 +2507,10 @@ public final class DanpungPendingSwitch {
         if("NEEV".equals(family))return active.isEmpty()||"neev_kr".equals(active);
         if("AX1".equals(family))return active.isEmpty()||"ax1_kr".equals(active);
         if("NX4".equals(family))return active.isEmpty()||"nx4_kr".equals(active);
-        if("CEEV".equals(family))return v039&&(active.isEmpty()||"ceev_kr".equals(active));
+        if("CEEV".equals(family))return "ceev_kr".equals(active)||(v039&&active.isEmpty());
         if("ECOHMC".equals(family))return "neev_kr".equals(active);
         if("HYUNDAI".equals(family))return "ax1_kr".equals(active)||"nx4_kr".equals(active);
-        return v039&&"ECOHMCSE".equals(family)&&"ceev_kr".equals(active);
+        return "ECOHMCSE".equals(family)&&"ceev_kr".equals(active);
     }
     private static final class BtSteps extends android.content.BroadcastReceiver implements Runnable {
         BtSteps() { }
@@ -2477,7 +2542,19 @@ public final class DanpungPendingSwitch {
                             String cycle="sys.danpung.accgen";
                             int last=Integer.parseInt((String)get.invoke(null,cycle,"0"));
                             int next=SwitchCore.nextEpoch(last);
-                            if(next>0)set.invoke(null,cycle,Integer.toString(next));
+                            if(next>0) {
+                                set.invoke(null,cycle,Integer.toString(next));
+                                // The generation is the validity fence even if a property cannot be cleared.
+                                int rc=0;
+                                for(String slot:new String[]{"sys.danpung.maptheme","sys.danpung.mtaa","sys.danpung.mtcp"}) {
+                                    try {
+                                        if(!"".equals(get.invoke(null,slot,"")))set.invoke(null,slot,"");
+                                        if(!"".equals(get.invoke(null,slot,"")))rc=7;
+                                    } catch(Throwable denied) { rc=7; }
+                                }
+                                Log.i("DanpungTheme","maptheme v=1 ev=clear side=3 gen="+next
+                                        +" seq=0 mode=-1 age=-1 rc="+rc);
+                            }
                         } catch(Throwable unavailable) { /* ACC stop still applies. */ }
                     }
                     WirelessPolicy.publish(8,SystemClock.elapsedRealtime(),stop);
@@ -2512,14 +2589,15 @@ public final class DanpungPendingSwitch {
     }
     public static void detachDevices(Object owner) {
         stopState(owner);
-        Object ask,steps;
+        Object ask,steps,relay;
         synchronized (DEVICE_LOCK) {
             if(owner==null||deviceReceiverOwner==null||deviceReceiverOwner.get()!=owner)return;
-            ask=deviceReceiver;steps=btReceiver;
-            deviceReceiver=btReceiver=null;deviceReceiverOwner=null;registering=false;
+            ask=deviceReceiver;steps=btReceiver;relay=mapRelay;
+            deviceReceiver=btReceiver=mapRelay=null;deviceReceiverOwner=null;registering=false;
         }
         unregister(owner,ask);
         unregister(owner,steps);
+        unregister(owner,relay);
     }
     /** The result code for one question: 100+n (n 1..9), 0 when logging is off or the address is not whole. */
     static int deviceAnswer(String address) {
@@ -2585,7 +2663,7 @@ public final class DanpungPendingSwitch {
     static final int PP_V039 = 39, PP_V040 = 40, PP_AX1_NX4_V040 = 140, PP_CEEV_V039 = 139, PP_CVEV_V040 = 240;
     /**
      * PhoneProjection V039 -> V040 for every stock member read by name: {kind (F field, M method), declaring class,
-     * V039 name, NEEV V040 name, declared/return type, AX1/NX4 V040 name, CEEV V039 name, CVEV V040 name}.
+     * V039 name, NEEV V040 name, declared/return type, AX1/NX4/CEEV V040 name, CEEV V039 name, CVEV V040 name}.
      * The names collide across firmwares (V039 lN is V040 lL while
      * V040 lN is V039 lP; V039 jN is V040 jP while V040 jP is V039 jN; V040 also has an unrelated jO()V), so a layout is
      * decided once and only that firmware's exact name is used, never one name and then the other.

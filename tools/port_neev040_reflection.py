@@ -15,7 +15,7 @@ HANDLER = PP + "wireless/service/l;"
 CVEV_V040 = 240
 V040_LAYOUTS = (40, 140, CVEV_V040)
 # EV6 mixes V039 and V040 declarations. Unknown models need an explicit audit.
-V040_PHONE_LAYOUT = {"neev040": 40, "ax1040": 140, "nx4040": 140, "cvev040": CVEV_V040}
+V040_PHONE_LAYOUT = {"neev040": 40, "ax1040": 140, "nx4040": 140, "ceev040": 140, "cvev040": CVEV_V040}
 # V039 이름 → V040 이름·선언 클래스·타입. 이름이 겹치므로 순차 치환하지 않는다.
 MEMBERS = {
     "dg": ("dd", SERVICE, "()V"),

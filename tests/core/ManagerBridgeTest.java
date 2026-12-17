@@ -83,6 +83,15 @@ public final class ManagerBridgeTest {
     }
 
     private static void allowlist() {
+        check(Bridge.allowedAction("diag wifi"), "USB 동글 조회");
+        for (String invalid : Arrays.asList("diag wifi wlan0", "diag wifi\n", "diag wifi;diag conn",
+                "diag wifi on", "diag  wifi", "diag WIFI", "diag wifi && d-reset")) {
+            check(!Bridge.allowedAction(invalid), "동글 조회 인자 거부 " + invalid);
+        }
+        String devices = "권장 사양 미달 · 2×2 이상 필요\nRTL8821CU 계열 · wlan0\nUSB 0BDA:C811 · 드라이버 8821cu"
+                + "\n\n권장 사양 충족 · AC1200급 이상\nRTL8812BU 계열 · wlan1\nUSB 0BDA:B812 · 드라이버 88x2bu";
+        String payload = "out=" + devices.replace("\n", "\nout=") + "\n";
+        check(StatusModel.parse(payload).text().equals(devices + "\n"), "동글별 줄바꿈과 구분 보존");
         // The combined action is a command, independent of the two stored preferences.
         String[] publicDefaults = {
             "ar_dist_m 350", "ar_speed off", "ar_low_kmh 30", "ar_low_m 300",
@@ -90,14 +99,21 @@ public final class ManagerBridgeTest {
             "switch_autoplay on", "aa_climate on", "aa_seat_c 18", "aa_dpi 216",
             "aa_buffer normal", "cp_climate off", "cp_appearance auto", "cp_keepbt off",
             "media_auto_popup off", "cp_theme off", "cp_scale 100", "cp_dock auto",
-            "cp_fps 60", "cp_nav_db 0"
+            "cp_fps 60", "cp_nav_db 0", "aa_stock_lanes off"
         };
         Set<String> keys = new HashSet<>();
         for (String setting : publicDefaults) {
             check(Bridge.allowedAction("set " + setting), "공개 설정 명령 " + setting);
             keys.add(setting.substring(0, setting.indexOf(' ')));
         }
-        check(keys.size() == 23, "공개 키 23개");
+        check(keys.size() == 24, "set 명령으로 바꾸는 공개 키 24개");
+        check(Bridge.allowedAction("set aa_stock_lanes on"), "순정 차선 활성화");
+        check(!Bridge.allowedAction("set aa_stock_lanes 1"), "숫자 입력 거부");
+        check(!Bridge.allowedAction("set aa_stock_lanes off extra"), "추가 인자 거부");
+        check(!Bridge.allowedAction("set always_lanes on"), "은퇴한 무안내 차선 명령 거부");
+        check(!Bridge.allowedAction("set always_lanes off"), "은퇴한 무안내 차선 명령 거부");
+        check(StatusModel.parse("aa_stock_lanes=on\n").on("aa_stock_lanes"), "순정 차선 설정 표시");
+        check(!StatusModel.parse("aa_version=6.1\n").on("aa_stock_lanes"), "기존 설정 기본값");
         for (String module : Arrays.asList("D", "DCore", "DCorectl", "DHealth", "DLogd",
                 "DClimate", "DCarPlay", "DLanes", "DAA")) {
             for (String state : Arrays.asList("on", "off")) {

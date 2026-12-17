@@ -80,6 +80,7 @@ fn stop_legacy_pidfile(name: &str, kind: &str) {
         .split(|b| *b == 0)
         .filter_map(|s| std::str::from_utf8(s).ok())
         .collect::<Vec<_>>();
+    let moved_core = path("/data/nemesis/storage/apps/danpung/bin/DCore");
     let owned = args.iter().any(|s| {
         Path::new(s).starts_with(path(APP))
             && (s
@@ -87,7 +88,12 @@ fn stop_legacy_pidfile(name: &str, kind: &str) {
                 .next()
                 .is_some_and(|n| n.strip_suffix(".sh") == Some(kind))
                 || s.ends_with("/bin/DCore") && args.contains(&kind))
-    }) || (kind == "pattern" && args.contains(&"kr.danpung.pattern.Main"));
+    }) || (args.contains(&kind)
+        && args.first().is_some_and(|arg| Path::new(arg) == moved_core)
+        && storage_alias(&path("/data/nemesis/apps"))
+        && moved_core.parent().is_some_and(checked_dir)
+        && regular(&moved_core))
+        || (kind == "pattern" && args.contains(&"kr.danpung.pattern.Main"));
     if owned && start().as_ref() == Some(&before) {
         unsafe extern "C" {
             fn kill(pid: i32, sig: i32) -> i32;
@@ -118,6 +124,7 @@ fn stop_services() {
                 .status();
         }
     }
+    crate::usbwifi::watch::cleanup();
     let _ = prop::set("sys.danpung.grt.ap", "");
     if owned {
         let _ = quiet(&exe).args(["ctl", "stop-for-uninstall"]).status();
@@ -208,6 +215,7 @@ const SYSTEM_PROPS: &[&str] = &[
     "ar.aa",
     "ar.cp",
     "cc.guard",
+    "cc.pause",
     "cp",
     "cp.stopping",
     "cpappear",
@@ -679,7 +687,7 @@ mod tests {
             .chain(settings::retired::ALL)
             .chain([settings::CLEANUP_ALIAS])
             .collect();
-        assert_eq!(names.len(), 44);
+        assert_eq!(names.len(), 46);
         for &name in &names {
             fs::write(disk.join(name), "1").unwrap();
             if name.len() <= 31 {

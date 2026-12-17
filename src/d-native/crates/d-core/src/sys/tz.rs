@@ -109,9 +109,9 @@ impl Zone {
         // Bionic/tzcode localtime은 첫 전이 전에는 첫 표준시(tt_isdst == 0)를
         // 사용하며 표준시가 없으면 0번 형식을 쓴다. TZif v2+ POSIX 꼬리 규칙은
         // 읽지 않는다. KitKat의 fat tzdata에는 2037년까지의 전이가 들어 있다.
-        let standard = body.infos.chunks_exact(6).find(|info| info[4] == 0);
+        let standard = body.infos.as_chunks::<6>().0.iter().find(|info| info[4] == 0);
         Some(Self {
-            initial: word(standard.unwrap_or(body.infos), 0)? as i32,
+            initial: word(standard.map_or(body.infos, |info| &info[..]), 0)? as i32,
             changes,
         })
     }

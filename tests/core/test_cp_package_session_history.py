@@ -174,6 +174,10 @@ class PackageSessions(unittest.TestCase):
             self.assertEqual(settings["log"], "off")
             self.assertEqual(settings["cp_stability"], "on")
             self.assertEqual((h.conf/"dev.mode").is_file(), trial)
+            self.assertEqual(settings["aa_stock_lanes"], "off")
+            self.assertEqual((h.props/"persist.danpung.aa.lanes").read_text(), "0")
+            self.assertNotIn("always_lanes", settings)
+            self.assertFalse((h.props/"persist.danpung.lanes.always").exists())
             for key, flag, prop in (
                     ("cp_climate", "cpclimate.on", "persist.danpung.cp.climate"),
                     ("cp_theme", "cptheme.on", "persist.danpung.cp.theme")):

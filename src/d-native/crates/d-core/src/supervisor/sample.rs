@@ -5,19 +5,16 @@ use super::{atomic, property, read, storage};
 use crate::{ctl::up_raw, path};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{fs::OpenOptionsExt, process::CommandExt},
-    },
+    io::{self, Write},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
-    process::{Command, Stdio},
+    process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub(super) enum Role {
@@ -62,54 +59,13 @@ pub(super) fn start(dir: &Path, role: Role) -> io::Result<Worker> {
 // Drain a bounded Binder dump without inheriting a shell watchdog. The child
 // dies with its parent on power loss or SIGKILL. Stop and rotation interrupt it.
 pub(super) fn query(bin: &str, args: &[&str], stop: &AtomicBool, limit: usize) -> String {
-    unsafe extern "C" {
-        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-        fn prctl(option: i32, ...) -> i32;
-        fn getppid() -> i32;
-    }
-    if stop.load(Ordering::Acquire) {
-        return String::new();
-    }
-    let pid = std::process::id() as i32;
-    let mut cmd = Command::new(path(bin));
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    unsafe {
-        cmd.pre_exec(move || {
-            if prctl(1, 9, 0, 0, 0) < 0 || getppid() != pid {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            Ok(())
-        });
-    }
-    let Ok(mut child) = cmd.spawn() else {
-        return String::new();
-    };
-    let mut out = Vec::new();
-    let mut pipe = child.stdout.take().unwrap();
-    let fd = pipe.as_raw_fd();
-    let flags = unsafe { fcntl(fd, 3) };
-    if flags >= 0 && unsafe { fcntl(fd, 4, flags | 0o4000) } >= 0 {
-        let deadline = Instant::now() + Duration::from_secs(4);
-        let mut buffer = [0; 4096];
-        while !stop.load(Ordering::Acquire) && Instant::now() < deadline && out.len() < limit {
-            match pipe.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => out.extend_from_slice(&buffer[..n.min(limit - out.len())]),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    thread::park_timeout(Duration::from_millis(10))
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                _ => break,
-            }
-        }
-    }
-    drop(pipe);
-    let _ = child.kill();
-    let _ = child.wait();
-    String::from_utf8_lossy(&out).into_owned()
+    let output = crate::sys::child::capture(
+        Command::new(path(bin)).args(args),
+        stop,
+        limit,
+        Duration::from_secs(4),
+    );
+    String::from_utf8_lossy(&output.bytes).into_owned()
 }
 pub(super) fn append(
     dir: &Path,
@@ -124,7 +80,6 @@ pub(super) fn append(
         *count = 0;
     }
     let mut out = OpenOptions::new()
-        .write(true)
         .append(true)
         .create(true)
         .mode(0o600)
@@ -435,10 +390,31 @@ fn connection(dir: &Path, stop: &AtomicBool) {
     let mut health = String::new();
     let mut mark = String::new();
     let mut bt = String::new();
+    let mut radios = crate::usbwifi::radio::Inventory::default();
+    let mut policy = None;
     while !stop.load(Ordering::Acquire) {
         let up = up_raw();
         let snap = snapshot(dir, &up);
-        if prev != snap.values || ticks % 12 == 0 {
+        let minute = ticks.is_multiple_of(12);
+        // Sample before a USB log export replaces the dongle with a flash drive.
+        for item in radios.changes(&path("/sys/class/net"), ticks) {
+            let _ = append(dir, "conn.txt", &format!("up={up} wifiusb v=1 {item}"), &mut lines, 2048);
+        }
+        let current = crate::usbwifi::watch::Status::current();
+        for item in radios.unbound_changes(
+            &path("/sys/bus/usb/devices"),
+            current.is_some_and(|s| s.missing()),
+            minute,
+        ) {
+            let _ = append(dir, "conn.txt", &format!("up={up} wifipending v=1 {item}"), &mut lines, 2048);
+        }
+        if policy != current || minute {
+            if let Some(status) = current {
+                let _ = append(dir, "conn.txt", &format!("up={up} {}", status.log()), &mut lines, 2048);
+            }
+            policy = current;
+        }
+        if prev != snap.values || minute {
             let row = format!(
                 "up={up} connsnap v=1 {} free_mib={}",
                 snap.values,
@@ -476,7 +452,7 @@ fn connection(dir: &Path, stop: &AtomicBool) {
         }
         basis = snap.basis;
         mark = fault.into();
-        if reason > 0 || ticks % 12 == 0 {
+        if reason > 0 || minute {
             let _ = append(
                 dir,
                 "conn.txt",
@@ -486,7 +462,7 @@ fn connection(dir: &Path, stop: &AtomicBool) {
             );
             health = snap.health;
         }
-        if ticks % 6 == 0 {
+        if ticks.is_multiple_of(6) {
             let next = bt_summary(&query(
                 "/system/bin/dumpsys",
                 &["bluetooth_manager"],

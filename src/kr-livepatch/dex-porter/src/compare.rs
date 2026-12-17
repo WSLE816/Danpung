@@ -5,7 +5,7 @@ use std::path::Path;
 pub fn compare(p: &mut Pool, classes: &[Class], oracle: &Path) -> Result<()> {
     let data = binary::read(oracle)?;
     binary::dex_header(&data, false)?;
-    let other = reader::parse(p, &data, false)?;
+    let other = reader::parse(p, &data)?;
     let map: std::collections::HashMap<_, _> = other.iter().map(|c| (c.ty, c)).collect();
     let (mut errors, mut methods) = (0, 0);
     if classes.len() != other.len() {

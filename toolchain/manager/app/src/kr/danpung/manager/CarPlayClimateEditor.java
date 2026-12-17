@@ -1,5 +1,7 @@
 package kr.danpung.manager;
 
+import static kr.danpung.manager.UiText.t;
+
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -16,9 +18,9 @@ final class CarPlayClimateEditor {
     private final List<Button> presets = new ArrayList<Button>();
     private final LinearLayout[] previewCards = new LinearLayout[4];
     private final TextView[] previewLabels = new TextView[4];
-    private static final String[] GROUPS = {"공통 공조", "운전석", "동승석", "뒷좌석"};
-    private static final String[] NAMES = {"표준 기본", "★ 한국형 추천", "전체 기능"};
-    private static final String[] HINTS = {"17개 · 기본 공조", "20개 · 구역 전원 제외", "22개 · 전체 선택"};
+    private final String[] GROUPS = {t("공통 공조", "Climate"), t("운전석", "Driver"), t("동승석", "Passenger"), t("뒷좌석", "Rear")};
+    private final String[] NAMES = {t("표준 기본", "Standard"), t("★ 한국형 추천", "★ Recommended"), t("전체 기능", "All controls")};
+    private final String[] HINTS = {t("17개 · 기본 공조", "17 · Basic controls"), t("20개 · 구역 전원 제외", "20 · No zone power"), t("22개 · 전체 선택", "22 · All selected")};
     private static final int[] MASKS = {CpClimateLayout.DEFAULT, CpClimateLayout.RECOMMENDED, CpClimateLayout.FULL};
     private final TextView empty, state;
     private final Button clear;
@@ -30,7 +32,7 @@ final class CarPlayClimateEditor {
 
     CarPlayClimateEditor(final MainActivity host, LinearLayout page, boolean compact) {
         this.host = host;
-        open = host.plainButton("CarPlay 공조 요소 편집", new View.OnClickListener() {
+        open = host.plainButton(t("CarPlay 공조 요소 편집", "Edit CarPlay controls"), new View.OnClickListener() {
             public void onClick(View v) { expand(); }
         });
         page.addView(open, host.weighted(48, true));
@@ -41,10 +43,10 @@ final class CarPlayClimateEditor {
 
         LinearLayout presetsCard = host.editorCard();
         panel.addView(presetsCard);
-        host.note(presetsCard, "표시할 공조 기능을 선택하세요. 위치는 iPhone이 정하며, 미탐지 항목도 선택할 수 있고 정상 작동이 확인되면 탐지됨으로 기록됩니다.");
+        host.note(presetsCard, t("표시할 공조 기능을 선택하세요. 위치는 iPhone이 정하며, 미탐지 항목도 선택할 수 있고 정상 작동이 확인되면 탐지됨으로 기록됩니다.", "Select climate controls. The iPhone sets their positions. You can select unverified controls. They are marked as detected once they work."));
         state = host.text("", compact ? 13 : 14);
         presetsCard.addView(state);
-        host.subHeading(presetsCard, "추천 프리셋");
+        host.subHeading(presetsCard, t("추천 프리셋", "Presets"));
         for (int i = 0; i < MASKS.length; i++) presets.add(preset(NAMES[i], MASKS[i]));
         presetsCard.addView(host.adaptiveButtons(presets, host.presetColumns(), 48));
         slots = new UserPresetSlots(host, presetsCard, true, new UserPresetSlots.Draft() {
@@ -52,8 +54,8 @@ final class CarPlayClimateEditor {
             public void load(String value) { change(CpClimateLayout.parse(value)); }
             public String summary(String value) {
                 int mask = CpClimateLayout.parse(value);
-                for (int i = 0; i < MASKS.length; i++) if (mask == MASKS[i]) return NAMES[i] + " · " + Integer.bitCount(mask) + "개";
-                return Integer.bitCount(mask) + "개 선택";
+                for (int i = 0; i < MASKS.length; i++) if (mask == MASKS[i]) return NAMES[i] + " · " + Integer.bitCount(mask) + t("개", " items");
+                return Integer.bitCount(mask) + t("개 선택", " selected");
             }
         });
 
@@ -73,7 +75,7 @@ final class CarPlayClimateEditor {
             groupsCard.addView(host.adaptiveButtons(options, compact ? 3 : 4, 48));
         }
 
-        host.subHeading(panel, "선택한 요소 미리보기");
+        host.subHeading(panel, t("선택한 요소 미리보기", "Selected controls"));
         for (int i = 0; i < GROUPS.length; i++) {
             previewCards[i] = host.editorCard();
             host.subHeading(previewCards[i], GROUPS[i]);
@@ -81,18 +83,18 @@ final class CarPlayClimateEditor {
             previewCards[i].addView(previewLabels[i]);
         }
         host.previewGrid(panel, previewCards, compact);
-        empty = host.text("표시할 공조 요소 없음", compact ? 13 : 14);
+        empty = host.text(t("표시할 공조 요소 없음", "No controls selected"), compact ? 13 : 14);
         panel.addView(empty);
         List<Button> commands = new ArrayList<Button>();
-        apply = host.plainButton("다음 연결에 적용", new View.OnClickListener() {
+        apply = host.plainButton(t("다음 연결에 적용", "Apply on reconnect"), new View.OnClickListener() {
             public void onClick(View v) { if (ready && dirty) host.saveCarPlayLayout(draft); }
         });
         commands.add(apply);
-        reload = host.plainButton("저장값 되돌리기", new View.OnClickListener() {
+        reload = host.plainButton(t("저장값 되돌리기", "Revert"), new View.OnClickListener() {
             public void onClick(View v) { if (ready) change(saved); }
         });
         commands.add(reload);
-        clear = preset("전체 해제", 0);
+        clear = preset(t("전체 해제", "Clear all"), 0);
         commands.add(clear);
         panel.addView(host.adaptiveButtons(commands, host.presetColumns(), 48));
         render();
@@ -112,8 +114,8 @@ final class CarPlayClimateEditor {
 
     private void updateOpenLabel() {
         boolean expanded = panel.getVisibility() == View.VISIBLE;
-        open.setText((expanded ? "▾ " : "▸ ") + "CarPlay 공조 요소 편집 · " + Integer.bitCount(draft) + "개 선택");
-        open.setContentDescription("CarPlay 공조 요소 편집 " + (expanded ? "접기" : "펼치기") + ", " + Integer.bitCount(draft) + "개 선택");
+        open.setText((expanded ? "▾ " : "▸ ") + t("CarPlay 공조 요소 편집 · ", "CarPlay controls · ") + Integer.bitCount(draft) + t("개 선택", " selected"));
+        open.setContentDescription(t("CarPlay 공조 요소 편집 ", "CarPlay controls ") + (expanded ? t("접기", "Collapse") : t("펼치기", "Expand")) + ", " + Integer.bitCount(draft) + t("개 선택", " selected"));
     }
 
     private void change(int mask) {
@@ -163,16 +165,16 @@ final class CarPlayClimateEditor {
             boolean selected = (draft & bit) != 0;
             boolean equippedOption = (CpClimateLayout.EQUIPMENT & bit) != 0;
             boolean isDetected = equippedOption && detected >= 0 && (detected & bit) != 0;
-            String hint = !equippedOption ? "기본" : (isDetected ? "탐지됨" : "미탐지");
-            String label = CpClimateLayout.LABELS[i];
+            String hint = !equippedOption ? t("기본", "Default") : (isDetected ? t("탐지됨", "Detected") : t("미탐지", "Unverified"));
+            String label = UiText.label(CpClimateLayout.LABELS[i]);
             choices[i].setEnabled(ready);
             host.chipLabel(choices[i], label, hint, selected);
-            choices[i].setContentDescription(label + (selected ? " 선택됨" : " 제외됨") + " · " + hint);
+            choices[i].setContentDescription(label + (selected ? t(" 선택됨", " selected") : t(" 제외됨", " excluded")) + " · " + hint);
             if (selected) {
                 StringBuilder list = groups[CpClimateLayout.group(i)];
                 if (list.length() > 0) list.append("  ·  ");
                 list.append(label);
-                if (equippedOption && !isDetected) list.append(" (미탐지)");
+                if (equippedOption && !isDetected) list.append(t(" (미탐지)", " (unverified)"));
             }
         }
         for (int i = 0; i < groups.length; i++) {
@@ -180,9 +182,9 @@ final class CarPlayClimateEditor {
             previewLabels[i].setText(groups[i].toString());
         }
         empty.setVisibility(draft == 0 ? View.VISIBLE : View.GONE);
-        state.setText("저장된 구성 " + Integer.bitCount(saved) + "개" + (dirty ? " · 편집 중(미저장)" : "")
-                + " · 선택 " + Integer.bitCount(draft) + "개 (탐지됨 " + Integer.bitCount(detEquip)
-                + " / 미탐지 " + Integer.bitCount(undetEquip) + ")");
+        state.setText(t("저장된 구성 ", "Saved ") + Integer.bitCount(saved) + t("개", " items") + (dirty ? t(" · 편집 중(미저장)", " · Unsaved") : "")
+                + t(" · 선택 ", " · Selected ") + Integer.bitCount(draft) + t("개 (탐지됨 ", " (detected ") + Integer.bitCount(detEquip)
+                + t(" / 미탐지 ", " / unverified ") + Integer.bitCount(undetEquip) + ")");
         state.setTextColor(dirty ? DanpungColors.AMBER : DanpungColors.SKY);
         for (int i = 0; i < presets.size(); i++) {
             host.chipLabel(presets.get(i), NAMES[i], HINTS[i], draft == MASKS[i]);

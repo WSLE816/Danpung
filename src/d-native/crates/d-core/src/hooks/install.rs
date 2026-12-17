@@ -410,8 +410,15 @@ mod tests {
                 .find_map(|(k, v)| (k == key).then(|| v.to_owned()))
                 .unwrap()
         };
+        let check_retired = || {
+            assert!(!fs::read_to_string(&settings).unwrap().contains("always_lanes="));
+            assert!(prop::get("persist.danpung.lanes.always").unwrap().is_empty());
+            assert!(!path("/data/property/persist.danpung.lanes.always").exists());
+        };
         let check_fast = |aa, log| {
             assert!(crate::ctl::dev_on());
+            check_retired();
+            assert_eq!(value("aa_stock_lanes"), "off");
             for (key, expected) in [
                 ("cp_climate", "on"), ("cp_theme", "on"), ("cp_dock", "left"),
                 ("cp_appearance", "auto"), ("cp_fps", "60"), ("aa_climate", aa), ("log", log),
@@ -428,6 +435,8 @@ mod tests {
             apply(line);
             assert!(!crate::ctl::dev_on());
             assert_eq!(value("cp_dock"), "auto");
+            check_retired();
+            assert_eq!(value("aa_stock_lanes"), "off");
             assert_eq!(value("cp_stability"), "on");
             assert_eq!(value("log"), "off");
             for (key, property, gate) in [
@@ -446,6 +455,14 @@ mod tests {
             assert_eq!(value("cp_stability"), "off");
             assert!(!control.join("cpclimate.on").exists());
             assert!(!control.join("cptheme.on").exists());
+            assert_eq!(value("aa_stock_lanes"), "off");
+            // Keep the AA choice from r0 but remove both copies of its retired idle setting.
+            fs::write(&settings, b"aa_stock_lanes=on\nalways_lanes=on\naa_version=1.6\n").unwrap();
+            prop::set("persist.danpung.lanes.always", "1").unwrap();
+            apply(line);
+            assert_eq!(value("aa_stock_lanes"), "on");
+            assert_eq!(prop::get("persist.danpung.aa.lanes").unwrap(), "1");
+            check_retired();
             return;
         }
         if matches!(kind.as_str(), "fast-test" | "universal-test" | "native-test") {
@@ -474,6 +491,14 @@ mod tests {
             assert!(crate::ctl::dev_on());
             apply(line);
             check_fast("off", "on");
+            if kind == "native-test" {
+                fs::write(&settings, b"aa_stock_lanes=on\nalways_lanes=on\ncp_stability=off\n").unwrap();
+                prop::set("persist.danpung.lanes.always", "1").unwrap();
+                apply(line);
+                check_retired();
+                assert_eq!(value("aa_stock_lanes"), "on");
+                assert_eq!(prop::get("persist.danpung.aa.lanes").unwrap(), "1");
+            }
         } else {
             let line = format!("danpung-0.9.7-r5 variant={kind} tier=official-release wave=097r5");
             apply(&line);

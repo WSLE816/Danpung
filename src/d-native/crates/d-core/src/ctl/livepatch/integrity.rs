@@ -94,7 +94,11 @@ fn owners(targets: &str) -> (BTreeMap<&str, Owners>, bool) {
         .filter(|target| tracks_owners(target))
         .map(|target| (target, Owners::default()))
         .collect();
-    let Ok(dirs) = fs::read_dir(path("/data/nemesis/livepatch/pkg")) else {
+    let root = path("/data/nemesis/livepatch/pkg");
+    if !collect::clean(&root) {
+        return (index, false);
+    }
+    let Ok(dirs) = fs::read_dir(root) else {
         return (index, false);
     };
     let mut complete = true;
@@ -163,7 +167,7 @@ fn output(
     record_md5: &mut dyn FnMut(u128, i32),
 ) -> Output {
     let out = path("/data/nemesis/livepatch/out").join(target.trim_start_matches('/'));
-    if out.ancestors().any(Path::is_symlink) || !regular(&out) {
+    if !collect::clean(&out) || !regular(&out) {
         return Output::Bad;
     }
     let Some(&(stock, expected)) = table.get(target) else {
@@ -236,8 +240,11 @@ pub(in crate::ctl) fn integrity_line(status: Option<&str>, record_md5: &mut dyn 
         .filter(|(w, s)| matches!(*w, "0" | "1") && matches!(*s, "0" | "1"))
         .unwrap_or(("unknown", "unknown"));
     let rows = lines.filter_map(|s| s.split_once(' ')).collect::<Vec<_>>();
-    let targets = contents(&path(APP).join("dp-manager/livepatch-targets.txt"));
-    let catalog = contents(&path("/data/nemesis/livepatch/table"));
+    let checked_contents = |p: PathBuf| {
+        if collect::clean(&p) { contents(&p) } else { String::new() }
+    };
+    let targets = checked_contents(path(APP).join("dp-manager/livepatch-targets.txt"));
+    let catalog = checked_contents(path("/data/nemesis/livepatch/table"));
     let table = catalog
         .lines()
         .filter_map(|row| {
@@ -246,7 +253,7 @@ pub(in crate::ctl) fn integrity_line(status: Option<&str>, record_md5: &mut dyn 
             md5(m).then_some((p, (s, m)))
         })
         .collect();
-    let pkg = contents(&path("/data/nemesis/livepatch/pkg/danpung/status"));
+    let pkg = checked_contents(path("/data/nemesis/livepatch/pkg/danpung/status"));
     let pkg_status = if pkg.is_empty() {
         "unavailable"
     } else if package_ok(&pkg) {
@@ -515,6 +522,27 @@ mod tests {
         assert!(sole.starts_with("status=ok "));
         assert!(sole.contains("out=1/1 "));
         assert!(sole.ends_with("out_chain=1/1"));
+        // NEMESIS can finish an apps move independently of the LivePatch roots.
+        let nemesis = root.join("data/nemesis");
+        let storage = nemesis.join("storage");
+        fs::create_dir_all(storage.join("livepatch")).unwrap();
+        for p in [&nemesis, &storage, &nemesis.join("livepatch"), &storage.join("livepatch")] {
+            fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for rel in ["apps", "livepatch/out", "livepatch/pkg"] {
+            let alias = nemesis.join(rel);
+            let dst = storage.join(rel);
+            fs::rename(&alias, &dst).unwrap();
+            fs::set_permissions(&dst, fs::Permissions::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink(&dst, &alias).unwrap();
+            assert_eq!(inspect(), sole, "{rel}");
+        }
+        let out = nemesis.join("livepatch/out");
+        fs::remove_file(&out).unwrap();
+        std::os::unix::fs::symlink("../storage/livepatch/out", &out).unwrap();
+        assert!(inspect().starts_with("status=mismatch "));
+        fs::remove_file(&out).unwrap();
+        std::os::unix::fs::symlink(storage.join("livepatch/out"), &out).unwrap();
         put(
             &format!("{pkg}/peer/status"),
             format!("{target}\tapplied\tnext\n").as_bytes(),

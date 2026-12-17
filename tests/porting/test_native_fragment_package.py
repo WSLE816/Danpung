@@ -164,7 +164,7 @@ class AaReceiverV2Test(unittest.TestCase):
 
 
 class ManifestV2VariantMatrixTest(unittest.TestCase):
-    """C-06: Fast (41 rows), NEEV Fast (14 rows) and Universal (0 rows) all carry both role-split slots
+    """C-06: Fast (47 rows), NEEV Fast (14 rows) and Universal (0 rows) all carry both role-split slots
     plus both external tables, and every variant refuses missing/tampered/swapped/V1/version-drift tables."""
 
     @classmethod
@@ -212,7 +212,8 @@ class ManifestV2VariantMatrixTest(unittest.TestCase):
         return members
 
     def test_positive_matrix(self):
-        for variant, rows in (("fast", 41), ("neev-fast", 14), ("universal", 0)):
+        self.assertEqual(fmt.OFFICIAL_FAST_DELTA_COUNT, 47)
+        for variant, rows in (("fast", fmt.OFFICIAL_FAST_DELTA_COUNT), ("neev-fast", 14), ("universal", 0)):
             with self.subTest(variant=variant):
                 members = self.variants[variant]
                 meta = fmt.validate_nemesis_meta(members["NEMESIS.data"], members)

@@ -151,12 +151,17 @@ public final class SystemProbe implements ProviderCore.Probe {
         return false;
     }
 
+    private static File hotspotApp() {
+        File logical = new File("/data/nemesis/apps/usbwifi.hotspot");
+        if (!logical.isDirectory()) return new File("/data/nemesis/packages/usbwifi.hotspot");
+        try { return NemesisApps.resolve(logical); }
+        catch (IOException invalid) { return null; }
+    }
+
     /** Non-secret GRT daemon liveness check (never reads hotspot.conf or hostapd.conf). */
     static boolean hasActiveGrtDaemon(File procRoot, File tmpDir, String hotspotProp) {
         if (!"1".equals(hotspotProp)) return false;
-        File app = new File("/data/nemesis/apps/usbwifi.hotspot");
-        if (!app.isDirectory()) app = new File("/data/nemesis/packages/usbwifi.hotspot");
-        return hasActiveGrtDaemon(app, procRoot, tmpDir, hotspotProp);
+        return hasActiveGrtDaemon(hotspotApp(), procRoot, tmpDir, hotspotProp);
     }
 
     static boolean hasActiveGrtDaemon(File app, File procRoot, File tmpDir, String hotspotProp) {
@@ -217,6 +222,28 @@ public final class SystemProbe implements ProviderCore.Probe {
             return ProviderCore.BUILTIN_NO_EXTERNAL;
         }
         return ProviderCore.BUILTIN_NO;
+    }
+
+    /** Only the live connectivity AP may receive projection traffic. A saved profile is insufficient. */
+    int stockProjectionIndex() {
+        try {
+            File wlan = new File("/sys/class/net/wlan0");
+            if (classifyWlan0(wlan) == WLAN0_NONE) return 0;
+            File ifindex = new File(wlan, "ifindex");
+            String before = read(ifindex, 32).trim();
+            if (!before.matches("[1-9][0-9]{0,8}")) return 0;
+            Object service = wifi();
+            if (service == null) return 0;
+            Class<?> api = Class.forName("android.net.wifi.IWifiManager");
+            if (connectivityMode(api.getMethod("getWifiApEnabledState").invoke(service),
+                    api.getMethod("getWifiApMode").invoke(service))
+                    && before.equals(read(ifindex, 32).trim())) return Integer.parseInt(before);
+        } catch (Throwable unreadable) { }
+        return 0;
+    }
+
+    static boolean connectivityMode(Object state, Object mode) {
+        return Integer.valueOf(13).equals(state) && Integer.valueOf(2).equals(mode);
     }
 
     private Object wifi() throws Exception {
@@ -311,6 +338,45 @@ public final class SystemProbe implements ProviderCore.Probe {
         catch (IOException ignored) { return path; }
     }
 
+    // A staged hostapd config is relative to that daemon, never to our own cwd.
+    static boolean relativeConfig(String path) {
+        return path != null && path.matches("[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}\\.conf")
+                && !path.contains("..");
+    }
+
+    static File hostConfig(File procRoot, Process host, HostapdArgs args) throws IOException {
+        if (args == null || args.invalid || args.configPath == null) return null;
+        File config = new File(args.configPath);
+        if (config.isAbsolute()) return NemesisApps.resolve(config);
+        if (!relativeConfig(args.configPath) || !isHostapdExecutable(host)) return null;
+        File proc = new File(procRoot, Integer.toString(host.pid));
+        File cwd = new File(proc, "cwd").getCanonicalFile();
+        String exe = new File(proc, "exe").getCanonicalPath();
+        if (!stagedHost(host, cwd.getPath(), exe) || !cwd.isDirectory() || !privateRunDirectory(cwd)) return null;
+        return new File(cwd, args.configPath);
+    }
+
+    static boolean stagedHost(Process host, String cwd, String exe) {
+        return host != null && (host.uid == 0 || host.uid == 1010) && !host.arguments.isEmpty()
+                && matchesAppPath(host.arguments.get(0), exe)
+                && isHostapdExecutable(host)
+                && cwd.startsWith("/data/nemesis/") && ProviderCore.approvedRoot(cwd)
+                && ((exe.startsWith("/data/nemesis/") && ProviderCore.approvedRoot(exe))
+                    || "/system/bin/hostapd".equals(exe));
+    }
+
+    static boolean privateRunStat(int uid, int mode) {
+        return (uid == 0 || uid == 1010) && (mode & 0170077) == 0040000;
+    }
+
+    private static boolean privateRunDirectory(File dir) {
+        if (LIBCORE_OS == null || LIBCORE_LSTAT == null || STAT_UID == null || STAT_MODE == null) return false;
+        try {
+            Object st = LIBCORE_LSTAT.invoke(LIBCORE_OS, dir.getAbsolutePath());
+            return privateRunStat(STAT_UID.getInt(st), STAT_MODE.getInt(st));
+        } catch (Throwable ignored) { return false; }
+    }
+
     /** Fast /proc/<pid>/comm prefilter; reads full proc metadata only for hostapd* processes. */
     static List<ExternalHostapd> findExternalHostapds(File procRoot) {
         List<ExternalHostapd> found = new ArrayList<ExternalHostapd>();
@@ -328,7 +394,8 @@ public final class SystemProbe implements ProviderCore.Probe {
                 if (p == null || (p.uid != 0 && p.uid != 1010) || !isHostapdExecutable(p)) continue;
                 HostapdArgs args = parseHostapdArgs(p.arguments);
                 if (!args.invalid && args.configPath == null) continue;
-                String canonicalConf = canonicalOrRaw(args.configPath);
+                String canonicalConf = args.configPath != null && new File(args.configPath).isAbsolute()
+                        ? canonicalOrRaw(args.configPath) : null;
                 if (isStockHostapd(procRoot, p, canonicalConf)) continue;
                 found.add(new ExternalHostapd(p, args));
                 if (found.size() > MAX_EXTERNAL_HOSTAPDS) break;
@@ -344,7 +411,7 @@ public final class SystemProbe implements ProviderCore.Probe {
     static boolean safeConfigStat(int uid, int mode) {
         return (uid == 0 || uid == 1010)
                 && (mode & 0170000) == 0100000
-                && (mode & 0000002) == 0;
+                && (mode & 0000022) == 0;
     }
 
     static boolean safeSocketStat(int uid, int mode) {
@@ -354,7 +421,7 @@ public final class SystemProbe implements ProviderCore.Probe {
     static boolean safeConfigOwnership(File file) {
         if (file == null) return false;
         if (LIBCORE_OS == null || LIBCORE_LSTAT == null || STAT_UID == null || STAT_MODE == null) {
-            return true;
+            return false;
         }
         try {
             Object st = LIBCORE_LSTAT.invoke(LIBCORE_OS, file.getAbsolutePath());
@@ -365,7 +432,7 @@ public final class SystemProbe implements ProviderCore.Probe {
     static boolean safeSocketOwnership(File file) {
         if (file == null) return false;
         if (LIBCORE_OS == null || LIBCORE_LSTAT == null || STAT_UID == null || STAT_MODE == null) {
-            return true;
+            return false;
         }
         try {
             Object st = LIBCORE_LSTAT.invoke(LIBCORE_OS, file.getAbsolutePath());
@@ -399,9 +466,8 @@ public final class SystemProbe implements ProviderCore.Probe {
         int fallbackStatus = ProviderCore.EXTERNAL_ABSENT;
         try {
             // Stage 1: GRT fast-path (usbwifi.hotspot), chipset-agnostic USB wireless sysfs.
-            File app = new File("/data/nemesis/apps/usbwifi.hotspot");
-            if (!app.isDirectory()) app = new File("/data/nemesis/packages/usbwifi.hotspot");
-            if (app.isDirectory() && app.getAbsolutePath().equals(app.getCanonicalPath())) {
+            File app = hotspotApp();
+            if (app != null && app.isDirectory() && app.getAbsolutePath().equals(app.getCanonicalPath())) {
                 if (!"1".equals(property("persist.sys.usbwifi.hotspot"))) {
                     fallbackStatus = ProviderCore.GRT_STOPPED;
                 } else {
@@ -442,6 +508,7 @@ public final class SystemProbe implements ProviderCore.Probe {
                 return null;
             }
             File config = new File(wifiDir, "hostapd.conf");
+            if (!safeConfigPath(config) || !safeConfigOwnership(config)) return sample(ProviderCore.INVALID_SOURCE);
             String before;
             try {
                 before = readPlain(config, 16384);
@@ -484,13 +551,14 @@ public final class SystemProbe implements ProviderCore.Probe {
                 if (kernel.status == KernelApProbe.UNSUPPORTED) return sample(ProviderCore.UNSUPPORTED);
                 if (kernel.status != KernelApProbe.OK) return sample(ProviderCore.AP_NOT_READY);
             }
-            String activeText = control(control, "GET_CONFIG");
+            String activeText = activeConfig(control);
             if (statusText != null) {
                 Map<String, String> status = ProviderCore.parse(statusText, 8192);
                 if (!"ENABLED".equals(status.get("state"))) return sample(ProviderCore.AP_NOT_READY);
             }
             // Recheck configuration, hardware ownership, and exact process incarnations so an in-flight restart yields no lease.
-            if (!before.equals(readPlain(config, 16384)) || !daemon.same(tryProcess(new File(tmpDir, "daemon.pid"), procRoot))
+            if (!safeConfigOwnership(config) || !before.equals(readPlain(config, 16384))
+                    || !daemon.same(tryProcess(new File(tmpDir, "daemon.pid"), procRoot))
                     || !host.same(tryProcess(new File(tmpDir, "hostapd.pid"), procRoot))
                     || !dhcp.same(tryProcess(new File(tmpDir, "dnsmasq.pid"), procRoot))
                     || !installedConfig.equals(readPlain(new File(app, "config/hotspot.conf"), 32768))
@@ -528,7 +596,7 @@ public final class SystemProbe implements ProviderCore.Probe {
             if (args == null || args.invalid || args.configPath == null) {
                 return sample(ProviderCore.INVALID_SOURCE);
             }
-            File config = new File(args.configPath);
+            File config = hostConfig(procRoot, host, args);
             if (!safeConfigPath(config) || !safeConfigOwnership(config)) {
                 return sample(ProviderCore.INVALID_SOURCE);
             }
@@ -564,8 +632,8 @@ public final class SystemProbe implements ProviderCore.Probe {
             if (h.containsKey("ctrl_interface")) {
                 String ctrlDir = ProviderCore.parseCtrlInterfaceDir(h.get("ctrl_interface"));
                 if (!ProviderCore.approvedRoot(ctrlDir)) return sample(ProviderCore.INVALID_SOURCE);
-                File control = new File(ctrlDir, iface);
-                if (!control.exists() || !control.getAbsolutePath().equals(control.getCanonicalPath())
+                File control = NemesisApps.resolve(new File(ctrlDir, iface));
+                if (control == null || !control.exists() || !control.getAbsolutePath().equals(control.getCanonicalPath())
                         || !ProviderCore.approvedRoot(control.getCanonicalPath())
                         || !safeSocketOwnership(control)) {
                     return sample(ProviderCore.AP_NOT_READY);
@@ -573,8 +641,7 @@ public final class SystemProbe implements ProviderCore.Probe {
                 if (!"PONG".equals(control(control, "PING").trim())) return sample(ProviderCore.AP_NOT_READY);
                 try { statusText = control(control, "STATUS"); }
                 catch (UnsupportedOperationException unsupportedStatus) { statusText = null; }
-                try { activeText = control(control, "GET_CONFIG"); }
-                catch (UnsupportedOperationException unsupportedGetConfig) { activeText = null; }
+                activeText = activeConfig(control);
             }
             if (statusText != null) {
                 Map<String, String> status = ProviderCore.parse(statusText, 8192);
@@ -585,7 +652,8 @@ public final class SystemProbe implements ProviderCore.Probe {
                 if (kernel.status != KernelApProbe.OK) return sample(ProviderCore.AP_NOT_READY);
             }
             // TOCTOU re-check: config bytes, exact hostapd incarnation, hardware ownership, and interface identity must stay unchanged.
-            if (!before.equals(readPlain(config, 16384)) || !host.same(process(procRoot, host.pid))
+            if (!host.same(process(procRoot, host.pid)) || !config.equals(hostConfig(procRoot, host, args))
+                    || !safeConfigOwnership(config) || !before.equals(readPlain(config, 16384))
                     || classifyWlan0(new File("/sys/class/net/wlan0")) == WLAN0_BUILTIN
                     || !isUsbWirelessSysfs(sys)
                     || !ifindex.equals(read(new File(sys, "ifindex"), 32).trim())
@@ -650,6 +718,13 @@ public final class SystemProbe implements ProviderCore.Probe {
     static boolean usbPath(String path) { return path.contains("/usb") && !path.contains("/../"); }
 
     /** Hidden public constructor exists in the exact Korean framework; API18 builds use reflection. */
+    private String activeConfig(File endpoint) throws Exception {
+        // Only an explicit unsupported reply may use the same live SSID+BSSID
+        // checks as the no-control path. Timeouts still block a lease.
+        try { return control(endpoint, "GET_CONFIG"); }
+        catch (UnsupportedOperationException unavailable) { return null; }
+    }
+
     private String control(File endpoint, String command) throws Exception {
         File directory = new File(SCRATCH);
         if (!directory.isDirectory() && !directory.mkdir()) throw new IOException("control directory unavailable");
@@ -723,6 +798,17 @@ public final class SystemProbe implements ProviderCore.Probe {
         int zero = raw.indexOf('\0');
         return zero < 0 ? raw : raw.substring(0, zero);
     }
+    // NEMESIS may retain the logical path in argv after migrating the app.
+    private static boolean matchesAppPath(String arg, String exact) {
+        if (exact.equals(arg)) return true;
+        if (arg == null || !arg.startsWith("/data/nemesis/apps/") || !exact.startsWith("/data/nemesis/storage/apps/"))
+            return false;
+        try {
+            File path = NemesisApps.resolve(new File(arg));
+            return path != null && exact.equals(path.getPath());
+        } catch (IOException invalid) { return false; }
+    }
+
     static final class Process {
         final int pid;
         final int uid, parent;
@@ -735,7 +821,7 @@ public final class SystemProbe implements ProviderCore.Probe {
         boolean executable(String exact) { return !arguments.isEmpty() && exact.equals(arguments.get(0)); }
         boolean shellScript(String exact) {
             return arguments.size() == 2 && (arguments.get(0).equals("/system/bin/sh") || arguments.get(0).equals("sh"))
-                    && arguments.get(1).equals(exact);
+                    && matchesAppPath(arguments.get(1), exact);
         }
         String identity() { return pid + ":" + start; }
         boolean same(Process other) { return other != null && pid == other.pid && uid == other.uid && parent == other.parent

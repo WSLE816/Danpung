@@ -655,7 +655,8 @@ class SoundnessTest(unittest.TestCase):
 class DecouplingContractTest(unittest.TestCase):
     """공유 클래스가 다른 출처 전용 클래스로 가는 정적 간선을 다시 만들지 않는다(폐포가 그 앱에서 떼어 냄)."""
 
-    SHARED_LANES = ("DanpungGuide", "DanpungLane", "DanpungResend", "DanpungTrapBar", "DanpungTurn",
+    SHARED_LANES = ("DanpungGuide", "DanpungLane", "DanpungResend", "DanpungTrapBar", "DanpungTurn", "DanpungMapTheme",
+                    "DanpungLaneOffer", "DanpungStockLanes",
                     "DanpungStandard", "DanpungStockJunction", "DanpungJunctionLog", "DanpungJunction",
                     "DanpungMainOwner", "DanpungAaLink")
 
@@ -1182,6 +1183,37 @@ class Iap2DiagnosticFlagTest(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("DANPUNG_CHAIN_OUT"), "DANPUNG_CHAIN_OUT(rebuild --out) not set")
 class ChainOutputTest(unittest.TestCase):
     """리빌드 산출물: 최종 DEX마다 영수증의 폐포 계획이 바이트 수준 건전성을 다시 만족한다."""
+
+    def test_shared_map_theme_cache_and_navigation_boot_registration(self):
+        import rebuild
+        out = Path(os.environ["DANPUNG_CHAIN_OUT"])
+        cache = "Lkr/danpung/DanpungMapTheme;"
+        bar = "Lkr/danpung/DanpungTrapBar;"
+        attach = (cache, "attach", "(Landroid/content/Context;Landroid/os/Handler;)V")
+        for app, v039 in rebuild._final_dex_map(out).items():
+            images = [v039]
+            if (out / "neev040-port").is_dir():
+                images.append(out / "neev040-port/dex" / (app + ".dex"))
+            for path in images:
+                with self.subTest(image=path.relative_to(out)):
+                    image = dv.DexImage(path.read_bytes(), verify_header=True)
+                    if app not in ("HKMC_Navi_ExSL", "HKMC_GPM", "HKMC_DiPO"):
+                        self.assertNotIn(cache, image.types)
+                        continue
+                    self.assertIn(cache, image.classes)
+                    self.assertIn("sys.danpung.maptheme", image.strings)
+                    if app != "HKMC_Navi_ExSL":
+                        self.assertIn("sys.danpung.mtaa" if app == "HKMC_GPM" else "sys.danpung.mtcp", image.strings)
+                        continue
+                    boot = image.classes["Lcom/mnsoft/navi/NAVIGATION;"].methods["onCreate", "()V"]
+                    boot_calls = dv._iter_method_ops(image, boot.code_off)[1]
+                    self.assertIn((bar, "attach", "(Landroid/content/Context;)V"),
+                                  [target for _, _, target in boot_calls])
+                    entry = image.classes[bar].methods["attach", "(Landroid/content/Context;)V"]
+                    calls = dv._iter_method_ops(image, entry.code_off)[1]
+                    self.assertEqual([target for _, _, target in calls if target == attach], [attach])
+                    self.assertIn(("onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V"),
+                                  image.classes[cache].methods)
 
     def test_ap_fixture_is_absent_from_managed_dex(self):
         out = Path(os.environ["DANPUNG_CHAIN_OUT"])

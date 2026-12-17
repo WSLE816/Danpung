@@ -4,6 +4,7 @@
 import csv
 import difflib
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -141,7 +142,16 @@ class LicenseBoundaries(unittest.TestCase):
         for path in notices:
             text = path.read_text(encoding="utf-8")
             with self.subTest(r3_notice=path):
-                self.assertIn("0.9.7-r4", text)
+                if path == about:
+                    release = json.loads((ROOT / "toolchain/manager/release.json").read_bytes())
+                    self.assertIn(f'static final String VERSION = "{release["versionName"]}";', text)
+                    self.assertIn(f'static final int VERSION_CODE = {release["versionCode"]};', text)
+                    self.assertIn('final String LICENCE = t("단풍 ", "Danpung ") + VERSION + ', text)
+                    self.assertIn("complete corresponding source", text)
+                    self.assertIn("WITHOUT ANY WARRANTY", text)
+                    self.assertIn("complete USB installer ZIP are distributed under GPL-3.0-only", text)
+                else:
+                    self.assertIn("0.9.7-r4", text)
                 self.assertNotIn("0.9.7-r2", text)
                 self.assertIn("단풍 공개 저장소(동일 버전·커밋)", text)
                 self.assertIn("전체 대응 소스", text)
@@ -243,7 +253,7 @@ class LicenseBoundaries(unittest.TestCase):
         self.assertEqual((DERIVED / "LICENSE").read_bytes(), git(refs / "DiPlay", "show", f"{DIPLAY}:LICENSE"))
 
     def test_explicit_ref_root_overrides_vault(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, clear=True):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(os, "environ", {}):
             private = Path(tmp)
             refs = private / "refs" / "carplay"
             refs.mkdir(parents=True)

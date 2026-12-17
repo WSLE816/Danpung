@@ -47,7 +47,7 @@ pub fn projection_vehicle(product: &[u8], target: &[u8], onebin: &[u8]) -> bool 
     }
     match head {
         b"NEEV" | b"ECOHMC" => active == b"neev_kr",
-        b"CEEV" | b"ECOHMCSE" => !v040 && active == b"ceev_kr",
+        b"CEEV" | b"ECOHMCSE" => active == b"ceev_kr",
         b"CVEV" | b"ECOKMC" => v040 && active == b"cvev_kr",
         b"AX1" => active == b"ax1_kr",
         b"NX4" => active == b"nx4_kr",

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.manager;
 
+import static kr.danpung.manager.UiText.t;
+
 import android.content.Context;
 import android.content.res.Resources;
 import android.graphics.Canvas;
@@ -155,18 +157,18 @@ final class ArSpeedCurveView extends View {
         text.setTextSize(capSize);
         text.setTextAlign(Paint.Align.LEFT);
         text.setColor(DanpungColors.TEXT_SOFT);
-        canvas.drawText("전환 곡선", padX, capBaseline, text);
+        canvas.drawText(t("전환 곡선", "Distance curve"), padX, capBaseline, text);
 
         String badge;
         int badgeColor;
         if (!valid) {
-            badge = "구간 오류";
+            badge = t("구간 오류", "Invalid range");
             badgeColor = DanpungColors.CRIMSON;
         } else if (speedModeActive) {
-            badge = "속도 연동";
+            badge = t("속도 연동", "By speed");
             badgeColor = DanpungColors.EMERALD;
         } else {
-            badge = "고정 " + fixedM + "m";
+            badge = t("고정 ", "Fixed ") + fixedM + "m";
             badgeColor = DanpungColors.MAPLE;
         }
         text.setTextAlign(Paint.Align.RIGHT);

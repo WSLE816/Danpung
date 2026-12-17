@@ -4,6 +4,8 @@ mod install;
 mod porter;
 mod pre;
 mod uninstall;
+#[cfg(test)]
+mod storage_tests;
 
 use crate::{path, prop};
 use std::{
@@ -11,7 +13,7 @@ use std::{
     io::{self, Read, Write},
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
@@ -52,30 +54,95 @@ struct Dir(File);
 pub(crate) fn checked_dir(path: &Path) -> bool {
     Dir::open(path).is_ok()
 }
+
+// 1.17.4 may move these trees independently. Only the exact link installed by
+// NEMESIS is allowed, never another spelling that happens to resolve there.
+// Callers checking existing path components use this only for symbolic links.
+pub(crate) fn storage_alias(p: &Path) -> bool {
+    let base = path("/data/nemesis");
+    let Ok(rel) = p.strip_prefix(&base) else { return false };
+    Dir::absolute(&base).and_then(|root| root.moved(&base, rel)).is_ok()
+}
+
 impl Dir {
     fn open(p: &Path) -> io::Result<Self> {
+        let apps = path("/data/nemesis/apps");
+        if let Ok(tail) = p.strip_prefix(&apps) {
+            let base = apps.parent().ok_or_else(invalid)?;
+            let root = Self::absolute(base)?;
+            let dir = match root.walk_child("apps") {
+                Ok(dir) => dir,
+                Err(_) => root.moved(base, Path::new("apps"))?,
+            };
+            return dir.walk(tail);
+        }
+        Self::absolute(p)
+    }
+    fn absolute(p: &Path) -> io::Result<Self> {
         if !p.is_absolute() {
             return Err(invalid());
         }
-        let mut dir = Self(File::open("/")?);
+        Self(File::open("/")?).walk(p)
+    }
+    fn walk_child(&self, name: impl AsRef<std::ffi::OsStr>) -> io::Result<Self> {
+        let directory = if cfg!(target_arch = "arm") { 0x4000 } else { 0x10000 };
+        Ok(Self(OpenOptions::new()
+            .read(true)
+            .custom_flags(crate::ctl::NOFOLLOW | directory)
+            .open(self.base().join(name.as_ref()))?))
+    }
+    fn walk(mut self, p: &Path) -> io::Result<Self> {
         for part in p.components() {
             match part {
                 Component::RootDir => continue,
-                Component::Normal(name) => {
-                    let directory = if cfg!(target_arch = "arm") {
-                        0x4000
-                    } else {
-                        0x10000
-                    };
-                    dir = Self(
-                        OpenOptions::new()
-                            .read(true)
-                            .custom_flags(crate::ctl::NOFOLLOW | directory)
-                            .open(dir.base().join(name))?,
-                    );
-                }
+                Component::Normal(name) => self = self.walk_child(name)?,
                 _ => return Err(invalid()),
             }
+        }
+        Ok(self)
+    }
+    fn trusted(&self) -> io::Result<()> {
+        let m = self.0.metadata()?;
+        #[cfg(not(test))]
+        let owner = 0;
+        #[cfg(test)]
+        let owner = {
+            unsafe extern "C" { fn geteuid() -> u32; }
+            unsafe { geteuid() }
+        };
+        if m.uid() != owner || m.mode() & 0o022 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+    fn moved(&self, base: &Path, rel: &Path) -> io::Result<Self> {
+        let (parent, name) = match rel.to_str() {
+            Some(name @ ("apps" | "logs")) => (None, name),
+            Some("livepatch/out") => (Some("livepatch"), "out"),
+            Some("livepatch/pkg") => (Some("livepatch"), "pkg"),
+            _ => return Err(invalid()),
+        };
+        self.trusted()?;
+        let lp = parent.map(|p| self.walk_child(p)).transpose()?;
+        if let Some(dir) = lp.as_ref() {
+            dir.trusted()?;
+        }
+        let source = lp.as_ref().unwrap_or(self);
+        let expected = base.join("storage").join(rel);
+        if fs::read_link(source.child(name))?.as_os_str() != expected.as_os_str() {
+            return Err(invalid());
+        }
+        // Never open the alias. Walk from the pinned NEMESIS directory through
+        // the bind mount. Even a changed link cannot redirect this FD.
+        let mut dst = self.walk_child("storage")?;
+        dst.trusted()?;
+        if let Some(p) = parent {
+            dst = dst.walk_child(p)?;
+            dst.trusted()?;
+        }
+        let dir = dst.walk_child(name)?;
+        if name != "logs" { // upstream intentionally creates logs with mode 0777
+            dir.trusted()?;
         }
         Ok(dir)
     }

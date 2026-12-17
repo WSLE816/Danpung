@@ -52,8 +52,8 @@ def _model(value):
     return value.rstrip("/").removeprefix("/system/onebin/")
 
 
-def _vehicle(stock, product, model):
-    products = set() if product is None else {product}
+def _vehicle(stock, product, model, profiles):
+    products = set()
     models = set() if model is None else {_model(model)}
     prop = relative_file(stock, "build.prop")
     if prop.is_file():
@@ -69,6 +69,19 @@ def _vehicle(stock, product, model):
     if not models and onebin.is_dir():
         models.update(d.name for d in onebin.iterdir() if d.name != "car_region"
                       and not d.is_symlink() and d.is_dir())
+    # A vehicle can report its dedicated product while the system image records
+    # the shared build. Accept only the exact verified pair for the active model.
+    if product is not None and len(products) == 1 and product not in products and len(models) == 1:
+        image = next(iter(products))
+        matching = [p for p in profiles.values()
+                    if p["model"] in models and product in (p["stock_product"], p["target_product"])
+                    and image in p["selectors"] and image.partition(".")[2] == product.partition(".")[2]
+                    and p["id"].endswith("/261103")]
+        if len(matching) != 1 or not _v040_match(stock, matching[0]["id"]):
+            return "", "", "identity_conflict"
+        products.clear()
+    if product is not None:
+        products.add(product)
     if len(products) > 1 or len(models) > 1:
         return "", "", "identity_conflict"
     if not products or not models:
@@ -102,7 +115,7 @@ def report(stock: Path, product: str | None = None, model: str | None = None) ->
     if not stock.is_dir():
         raise ValueError("system")
     profiles = _profiles()
-    product, model, blocked = _vehicle(stock, product, model)
+    product, model, blocked = _vehicle(stock, product, model, profiles)
     generation = product.split(".")[3] if product else None
     matches = [k for k, p in profiles.items() if model == p["model"] and product in p["selectors"]]
     registered = matches[0] if len(matches) == 1 else None

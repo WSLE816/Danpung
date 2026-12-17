@@ -15,6 +15,10 @@ from select_install import _shared
 from vehicle_port import delta_result, relative_file
 
 COMMIT = "24de25bea0f555fe628b21ab9a2d4cd16f7c9780"
+# This experiment is bound to the archived r4 inputs and their original cohort.
+R4_PROFILES = {key: fmt.OFFICIAL_PROFILES[key] for key in (
+    "neev", "ax1", "nx4", "ceev", "neev040", "ax1040", "nx4040", "cvev040",
+)}
 ARCHIVES = {
     "fast": "ef0728c2660faf7267206cf286f6f31756f5309cad54d82985d5accd08dfe6e7",
     "universal": "3ecc094b59a0274c629ef14e6ae84e863130154a222d600c452fd02f4fd5b7f0",
@@ -46,7 +50,7 @@ def inputs(bundle):
     require(chain["commit"] == COMMIT and chain["universal_test"] and chain["with_fast_test"]
             and chain["qemu_arm_verified"] and all(s["pass"] for s in stages.values())
             and pkg["cp_history"] == "passed"
-            and pkg["fast_matches_universal"] == {k: list(fmt.PORTER_APPS) for k in fmt.OFFICIAL_PROFILES},
+            and pkg["fast_matches_universal"] == {k: list(fmt.PORTER_APPS) for k in R4_PROFILES},
             "incomplete paired chain")
     members, shared = {}, {}
     for variant, expected in ARCHIVES.items():
@@ -112,7 +116,7 @@ def components(bundle: Path, vault: Path):
     files = packs(universal, fp)
     rows = deltas(fast)
     apps, frameworks = [], []
-    for key, profile in fmt.OFFICIAL_PROFILES.items():
+    for key, profile in R4_PROFILES.items():
         generation = "V040" if key.endswith("040") else "V039"
         system = relative_file(vault / "stock", profile + "/system")
         report = fp["verify_" + key]

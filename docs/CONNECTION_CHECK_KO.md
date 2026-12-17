@@ -1,6 +1,6 @@
 # 무선 연결 · 기기 전환 · 오디오 · 공조 차량 확인표
 
-[단풍 0.9.9-r5](CHANGELOG_KO.md)의 **Native 설치 ZIP**에서 `BUILD_RECEIPT.json`을 열어 `package_variant=native`, `build_tier=official-release`, 제품 커밋과 `payload_sha256`을 확인합니다. 같은 버전의 실차 시험본(`fast-test`)과 결과를 구분하세요. 국내형 Gen5W V039·V040 중 [복원 검증표](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)에 없는 조합은 진단 화면의 `호환 적용` 여부도 기록하세요.
+[단풍 1.0.0-r4](CHANGELOG_KO.md)의 **Native 설치 ZIP**에서 `BUILD_RECEIPT.json`을 열어 `package_variant=native`, `build_tier=official-release`, 제품 커밋과 `payload_sha256`을 확인합니다. 같은 버전의 실차 시험본(`fast-test`)과 결과를 구분하세요. 국내형 Gen5W V039·V040 중 [복원 검증표](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)에 없는 조합은 진단 화면의 `호환 적용` 여부도 기록하세요.
 
 > 일반 사용자는 이 시험표를 모두 수행할 필요가 없습니다. [제보 양식과 연락처](ISSUE_REPORT_KO.md)를 참고하세요. 운전 중에는 화면 조작과 촬영을 하지 마세요. 정차 후에 확인할 수 없는 항목은 미확인으로 남깁니다.
 

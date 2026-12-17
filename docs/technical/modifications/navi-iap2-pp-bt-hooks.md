@@ -1,10 +1,12 @@
 # 시스템 앱 5종 수정 근거 1-대-1 원장 — `HKMC_Navi_ExSL` · `Iap2ServerApp` · `PhoneProjection` · `Bluetooth` · `HKMC_BtSettings`
 
+**1.0.0-r4**는 아래 순정 `0x17ef` 차선 두 경로와 `0x17e6` 거리 진입점을 그대로 사용한다. [순정 차선 안내](../guidance-rendering.md#100-r4의-android-auto-순정-차선-안내)가 켜져 있고 AA 추천 차선이 없을 때에만 기존 프로젝션 차선 차단의 예외를 적용한다. AA 정차 시 실제 차속을 확인해 그림과 거리를 함께 유지한다. 무안내 상태는 순정 처리를 따른다. 새 순정 훅을 추가하지 않는다.
+
 V039 훅의 순정 메서드와 파일명은 아래 표를 따릅니다. NEEV V040은 별도 시그니처와 공개 범위를 검증합니다. [V040의 iAP2·PhoneProjection 이식](../neev-v040.md)
 
 이 원장의 클래스 수는 `0.9.7-r3`의 V039 대조 기록이다. 무선 훅 수와 역할은 `0.9.9-r0` 개발 소스에 맞췄다. [정식판의 클래스 수와 검증 범위](../../CHANGELOG_KO.md)는 정식 프로필을 따른다. 개발 시험본의 실제 적용 대상을 확인할 때는 해당 ZIP의 영수증을 사용한다.
 
-`0.9.9-r5`는 `files/lib/<build8>/libDWireless.so`를 `/system/lib/libDWireless.so`에 연결한다. 권한 XML 4개와 기존 DSO 3개 다음이므로 이 구성에서 `[file.8]`이 무선 코어이고, 선택형 EV6 어댑터를 포함할 때만 `[file.9]`가 추가된다. [파일 슬롯 생성기](../../../tools/package_format.py)는 실제 구성 순서대로 번호를 부여한다. 이전 정식판 `0.9.8-r11`에는 무선 코어 슬롯이 없다.
+`0.9.9-r5`부터 `files/lib/<build8>/libDWireless.so`를 `/system/lib/libDWireless.so`에 연결한다. 권한 XML 4개와 기존 DSO 3개 다음이므로 이 구성에서 `[file.8]`이 무선 코어이고, 선택형 EV6 어댑터를 포함할 때만 `[file.9]`가 추가된다. [파일 슬롯 생성기](../../../tools/package_format.py)는 실제 구성 순서대로 번호를 부여한다. 이전 정식판 `0.9.8-r11`에는 무선 코어 슬롯이 없다.
 
 `DPJNI01`의 `WirelessPolicy.nativeDecide(IIIIIJJ)I`는 GPM·DiPO·PhoneProjection·iAP2의 네 DEX에 각각 대응한다. [iAP2 이식기](../../../tools/port_neev040_iap2.py)는 기존 `libDCarPlay.so`의 `DIap2Bridge`와 함께 무선 코어 ELF·등록 행·도우미 경로를 V039 검증 영수증과 대조한다. [앱별 JNI 검사](../../../toolchain/chain/dalvik_verify.py)에서 소유자나 서명이 다르면 이식을 중단한다.
 

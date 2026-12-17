@@ -1150,7 +1150,7 @@ echo "$status"
         bridge.lsn(0x0105, 1, 1, 1, 1, 0, 0)
         bridge.lsn(0x0104, 4)
         words = self.state(aa, lambda w: w[10] == 1 and w[13] == 4 and (w[17] & hvac_mask) == hvac_mask)
-        self.assertEqual(words[17] & (1 << 15), 0)
+        self.assertEqual(words[17] & ((1 << 15) | (1 << 27)), 0)
 
         before = len(bridge.calls)
         why_aa, rep_aa = self.req(aa, 27, (4 << 8) | 2)
@@ -1165,17 +1165,23 @@ echo "$status"
         issued = next(c[0] for c in bridge.calls[before:] if c[3])
 
         # 확인 되읽기(60ms)가 끝나 confirm 슬롯이 비워진 뒤 AUTO=1 + 일반 송풍(VENT=2) 검증.
-        self.state(aa, lambda w: w[10] == 1 and w[13] == 2
-                   and time.monotonic() >= issued + .1
-                   and any(c[0] > issued and c[2] == 0x103 and c[4] == (6,) for c in bridge.calls[before:]))
+        words = self.state(aa, lambda w: w[10] == 1 and w[13] == 2
+                           and time.monotonic() >= issued + .1
+                           and any(c[0] > issued and c[2] == 0x103 and c[4] == (6,) for c in bridge.calls[before:]))
+        self.assertEqual(words[17] & ((1 << 15) | (1 << 27)), 1 << 27)
         before = len(bridge.calls)
         why_aa2, rep_aa2 = self.req(aa, 27, (2 << 8) | 3)
-        self.assertEqual((why_aa2, rep_aa2[0]), (0, 2))
-        self.assertFalse(any(c[3] for c in bridge.calls[before:]))
-
-        why_cp2, rep_cp2 = self.req(cp_cmd, 27, (2 << 8) | 3)
-        self.assertEqual((why_cp2, rep_cp2[0], rep_cp2[13]), (0, 1, 3))
+        self.assertEqual((why_aa2, rep_aa2[0], rep_aa2[13]), (0, 1, 3))
         self.assertEqual([(c[2], c[4]) for c in bridge.calls[before:] if c[3]], [(0x0104, (6, 3, 0))])
+        issued = next(c[0] for c in bridge.calls[before:] if c[3])
+        self.state(aa, lambda w: w[10] == 1 and w[13] == 3
+                   and time.monotonic() >= issued + .1
+                   and any(c[0] > issued and c[2] == 0x103 and c[4] == (6,) for c in bridge.calls[before:]))
+
+        before = len(bridge.calls)
+        why_cp2, rep_cp2 = self.req(cp_cmd, 27, (3 << 8) | 2)
+        self.assertEqual((why_cp2, rep_cp2[0], rep_cp2[13]), (0, 1, 2))
+        self.assertEqual([(c[2], c[4]) for c in bridge.calls[before:] if c[3]], [(0x0104, (6, 2, 0))])
 
 
 if __name__ == "__main__":

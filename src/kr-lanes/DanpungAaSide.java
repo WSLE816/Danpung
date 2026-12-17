@@ -16,10 +16,38 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.concurrent.TimeUnit;
 
 public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnable {
     static final String KEY_CLIMATE = "persist.danpung.aa.climate", KEY_DPI = "persist.danpung.aa.dpi",
             KEY_GUARD = "sys.danpung.cc.guard", KEY_VERSION = "persist.danpung.aa.version";
+    // A faulty redraw loop can outlive an otherwise successful startup. No persistent setting or
+    // failure count is involved. Only the GPM init hook calls begin().
+    static final String PROP_PAUSE = "sys.danpung.cc.pause";
+    static final long PAUSE_TTL_S = 180L;
+
+    static synchronized boolean requestPause(long now) {
+        if (now < 0) return false;
+        try {
+            String deadline = Long.toString(TimeUnit.MILLISECONDS.toSeconds(now) + PAUSE_TTL_S);
+            SystemProperties.set(PROP_PAUSE, deadline);
+            return deadline.equals(SystemProperties.get(PROP_PAUSE, ""));
+        } catch (Throwable denied) { return false; }
+    }
+
+    /** Called once at initGalReceiver, before both screen negotiation and service discovery. */
+    static synchronized boolean takePause(long now) {
+        try {
+            String raw = SystemProperties.get(PROP_PAUSE, "");
+            if (raw == null || raw.length() == 0) return false;
+            SystemProperties.set(PROP_PAUSE, "");
+            if (SystemProperties.get(PROP_PAUSE, "").length() != 0) return false;
+            long deadline = Long.parseLong(raw);
+            long sec = TimeUnit.MILLISECONDS.toSeconds(now);
+            return now >= 0 && raw.equals(Long.toString(deadline)) && deadline > sec && deadline <= sec + PAUSE_TTL_S;
+        } catch (Throwable denied) { return false; }
+    }
+
     static final int DPI_DEFAULT = 216, FULL_WIDE_HEIGHT = 722;
     /** stock's plain full-wide first call: width, height, density, fps, decoder depth (real > 0 accepts 12.3" 167 and 10.25" 200) */
     private static final int FULL_WIDE_W = 1920, FULL_WIDE_H = 720, FULL_WIDE_D = 240, FULL_WIDE_FPS = 60, FULL_WIDE_DEPTH = 3;
@@ -63,6 +91,9 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     private static final Object SNAP_IO = new Object();
 
     private static boolean armed, climate, guarded, version16;
+    private static volatile boolean climatePaused;
+
+    static boolean climatePaused() { return climatePaused; }
     /** wide session changes configuration 0 away from stock's 240 density / 720 height */
     private static boolean dense, tall;
     /** compact session: supersampled 1920x1080 (aa_climate=on) or proportional DPI on 800x465 (aa_climate=off) */
@@ -179,11 +210,15 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             compactRegTouchH = 0;
             resetSessionDiagLocked();
             armed = true;
+            climatePaused = false;
             try {
                 version16 = "1.6".equals(SystemProperties.get(KEY_VERSION, "6.1"));
                 climate = SystemProperties.getInt(KEY_CLIMATE, 0) == 1 && !version16;
                 guarded = SystemProperties.getInt(KEY_GUARD, 0) == 1;
                 dpi = allowed(SystemProperties.getInt(KEY_DPI, DPI_DEFAULT));
+                // Pin the decision for this handshake only. Custom DPI follows the normal climate-off path.
+                climatePaused = climate && !guarded && takePause(SystemClock.elapsedRealtime());
+                if (climatePaused) climate = false;
             } catch (Throwable unreadable) {
                 version16 = false;
                 climate = false;

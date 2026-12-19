@@ -1,6 +1,6 @@
 [package]
 name = "lp-dex-porter"
-version = "1.0.0-r4"
+version = "1.0.1-r7"
 edition = "2021"
 publish = false
 license = "GPL-3.0-or-later"

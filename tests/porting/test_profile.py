@@ -214,20 +214,20 @@ class PortedPackageBuildTest(unittest.TestCase):
         import package_format as fmt
 
         receipt = json.loads(outer["BUILD_RECEIPT.json"])
-        self.assertEqual(receipt["wave"], "1.0.0-r4")
+        self.assertEqual(receipt["wave"], "1.0.1-r7")
         self.assertEqual(receipt["label"], fmt.LABEL)
         from cp_history_check import checkout_commit
         self.assertEqual(receipt["commit"], checkout_commit())
         if pins is None:
             pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
         manager = json.loads((ROOT / "toolchain/manager/release.json").read_bytes())
-        self.assertEqual((manager["versionCode"], manager["versionName"]), (59, "1.0.0-r4"))
+        self.assertEqual((manager["versionCode"], manager["versionName"]), (67, "1.0.1-r7"))
         with zipfile.ZipFile(io.BytesIO(outer["packages/danpung.zip"])) as inner:
             self.assertEqual(fmt.sha256(inner.read("dp-manager/DanpungManager.apk")), manager["apk_sha256"])
             build = inner.read("BUILD").decode("ascii")
             # post.sh는 첫 줄 첫 단어를 읽어 개발자 설정의 build=와 대조한다.
             self.assertEqual(build.splitlines()[0].split()[0], fmt.LABEL)
-            self.assertIn("wave=1.0.0-r4", build.split())
+            self.assertIn("wave=1.0.1-r7", build.split())
             if receipt["commit"]:
                 for key in ("commit", "product_commit", "test_commit"):
                     self.assertEqual(build.split().count(f"{key}={receipt[key]}"), 1)
@@ -320,7 +320,7 @@ class PortedPackageBuildTest(unittest.TestCase):
         defaults = (runtime / "files/settings-default.conf").read_bytes()
         contract = fmt.settings_contract(None, preun, defaults)
         self.assertEqual((len(contract["public_defaults"]), len(contract["retired_properties"]),
-                          len(contract["cleanup_properties"])), (25, 20, 46))
+                          len(contract["cleanup_properties"])), (30, 22, 53))
         self.assertIsNone(contract["parser_sha256"])
         self.assertEqual(contract["public_properties"]["cp_stability"], "persist.danpung.cp.stab")
         self.assertEqual(contract["public_defaults"]["cp_stability"], "on")
@@ -398,7 +398,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                 inner["scripts/preun.sh"],
                 inner["files/settings-default.conf"],
             )
-            self.assertEqual(contract["cleanup_property_count"], 46)
+            self.assertEqual(contract["cleanup_property_count"], 53)
 
     def test_check_livepatch_scripts_hardened_patterns(self):
         import package_format as fmt
@@ -652,8 +652,11 @@ class PortedPackageBuildTest(unittest.TestCase):
                 self.assertRegex(row["out_md5"], r"^[0-9a-f]{32}$")
                 self.assertEqual(row["out_md5"], ref_row["out_md5"])
                 if row["key"] == "libiap2session.so":
-                    self.assertEqual(row["output_sha256"],
-                                     "52a66cdb3416924264c359d564c8fa876324efff2efd9e2884972835e63399ef")
+                    version = json.loads((ROOT / "profiles/hyundai/neev/kor/260902/porter-pins.json").read_bytes())
+                    # 공개 프로필과 개발 조립본의 해당 버전별 출력 한 개만 허용한다.
+                    expected = json.loads((ROOT / "tests/fixtures/iap2_outputs.json").read_bytes())
+                    self.assertEqual(row["output_sha256"], expected[version["package_version"]]["sha256"])
+                    self.assertEqual(row["output_sha256"], ref_row["output_sha256"])
             elif row["kind"] == "odex":
                 self.assertIsNone(row["pkg_delta"])
                 self.assertIsNone(row["delta_sha256"])
@@ -860,7 +863,7 @@ class PortedPackageBuildTest(unittest.TestCase):
         import vehicle_port
 
         with tempfile.TemporaryDirectory() as empty:
-            with mock.patch.dict(os.environ, {"DANPUNG_NATIVE_PLANS": empty}), \
+            with mock.patch.object(os, "environ", dict(os.environ, DANPUNG_NATIVE_PLANS=empty)), \
                  mock.patch.object(package_usb.fmt, "validate_porter_pins"):
                 with self.assertRaises(FileNotFoundError) as missing:
                     package_usb.build(vehicle_port.REFERENCE, None)
@@ -1060,9 +1063,9 @@ class PortedPackageBuildTest(unittest.TestCase):
         import package_format as fmt
         import package_usb
 
-        self.assertEqual(fmt.VERSION, "1.0.0-r4")
-        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.0.4")
-        self.assertEqual(fmt.LABEL, "danpung-1.0.0-r4")
+        self.assertEqual(fmt.VERSION, "1.0.1-r7")
+        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.1.7")
+        self.assertEqual(fmt.LABEL, "danpung-1.0.1-r7")
         self.assertEqual(len(fmt.NEEV_AX1_SELECTORS), 16)
         self.assertEqual(fmt.NEEV_AX1_MODELS, "neev_kr,ax1_kr")
         self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 32)
@@ -1690,21 +1693,21 @@ class StockExtractKitTest(unittest.TestCase):
         self.assertIn("/system/etc/permissions tmpfs", code)
         self.assertIn("LivePatch가 적용 중입니다. 안전 모드 USB로 부팅한 뒤 순정 상태에서 추출하세요.", code)
 
-        # 2. /data 읽기·접근 금지: 코드에서 /data 언급은 오직 /proc/mounts의 '/data/livepatch' 문자열 대조뿐이어야 한다.
+        # 2. /data는 오버레이 표시와 고정된 내비 라이브러리 디렉터리만 참조한다.
         data_lines = [line for line in code_lines if "/data" in line]
-        self.assertTrue(data_lines, "Expected /proc/mounts /data/livepatch guard line")
-        for line in data_lines:
-            self.assertIn("'/data/livepatch'", line, f"Unexpected /data reference in NEMESIS.sh: {line!r}")
-            self.assertNotIn("/data/nemesis", line)
-            self.assertNotIn("/data/data", line)
-            self.assertFalse(re.search(r"\b(?:cp|cat|ls|rm|mv|mkdir|cd|read)\b.*/data", line))
+        self.assertEqual(len(data_lines), 2)
+        self.assertIn("'/data/livepatch'", data_lines[0])
+        self.assertEqual(data_lines[1].strip(), "ex_nav_location app-bin /data/data/com.mnsoft.navi/BIN &&")
+        self.assertEqual(re.findall(r'^EX_NAV_LIBS="([^"]+)"$', code, re.M),
+                         ["libExSLNavi.so libExSLAndroidJNI.so"])
+        self.assertNotIn("/data/nemesis", code)
 
-        # 3. libExSLNavi.so 명시적 수집 차단 가드 (수집 목록에는 절대 미포함)
-        self.assertIn("libExSLNavi", code)
+        # 3. 별도 검증하는 두 엔진 파일은 일반 /system 프로필에 섞지 않는다.
         self.assertIn("SKIP_FORBIDDEN", code)
         libs_match = re.search(r'^EX_LIBS="([^"]+)"$', code, re.M)
         self.assertIsNotNone(libs_match)
         self.assertNotIn("libExSLNavi", libs_match.group(1))
+        self.assertNotIn("libExSLAndroidJNI", libs_match.group(1))
 
         # 4. profile.json 기준 22개 순정 대상 + framework/*.odex + build.prop 및 결과/동기화 절차 확인
         for app in ("Bluetooth", "HKMC_BtSettings", "HKMC_DiPO", "HKMC_GPM",

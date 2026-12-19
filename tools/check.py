@@ -11,16 +11,17 @@ if __name__ == "__main__" and sys.flags.isolated:
 
 # CP10·CP11·F07은 이 모듈의 domain_sources로 ProviderCore만 독립 검증한다.
 if __package__:
-    from .build import ROOT, SRC, compile_java, domain_sources as domain_sources, ensure_wireless_host, jdk, lane_host_sources
+    from .build import ROOT, SRC, compile_java, domain_sources as domain_sources, ensure_wireless_host, host_library, jdk, lane_host_sources
 else:
-    from build import ROOT, SRC, compile_java, domain_sources as domain_sources, ensure_wireless_host, jdk, lane_host_sources
+    from build import ROOT, SRC, compile_java, domain_sources as domain_sources, ensure_wireless_host, host_library, jdk, lane_host_sources
 
 
-def run_test(class_path, name, args=(), directory=None):
-    command = [jdk("java"), "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
+def run_test(class_path, name, args=(), directory=None, *, check_jni=False):
+    command = [jdk("java"), *(["-Xcheck:jni"] if check_jni else []),
+               "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
                "-cp", os.pathsep.join(map(str, class_path)), name, *map(str, args)]
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=directory)
-    if result.returncode:
+    if result.returncode or (check_jni and "WARNING in native method" in result.stdout + result.stderr):
         print(result.stdout[-12000:], result.stderr)
         raise SystemExit(f"실패  {name}")
     lines = result.stdout.strip().splitlines()
@@ -38,7 +39,10 @@ def host_tests(temp):
         inputs.append(stream_fixture)
     inputs.append(tests / "core/CoreFormatsTest.java")
     compile_java(inputs, classes)
-    for name in ("HostAutoProjectionTest", "NavigationMessageTest", "HostPhoneKeyTest", "HostLegacyLanesTest", "HostStockLanesTest", "HostCpStandardTest", "HostHudTest", "HostCpLookupTest",
+    run_test([classes], "kr.danpung.HostLaneFrameTest",
+             [host_library("d-lanes", "DLanes")], directory=temp, check_jni=True)
+    run_test([classes], "kr.danpung.HostMainReceiptTest", directory=temp)
+    for name in ("HostAutoProjectionTest", "NavigationMessageTest", "HostRouteFilterTest", "HostTunnelTest", "HostTunnelDistanceTest", "HostTunnelMotionTest", "HostPhoneKeyTest", "HostLegacyLanesTest", "HostStockLanesTest", "HostCpStandardTest", "HostHudTest", "HostCpLookupTest",
                  "MediaPopupTest", "HostProjectionNightTest", "HostDLanesInvariantTest", "dnative.HostDLanesFuseTest"):
         run_test([classes], "kr.danpung." + name, directory=temp)
     for watch in ("active", "denied"):
@@ -74,8 +78,15 @@ def climate_tests(temp, android_jar):
     subprocess.run([jdk("java"), "-Xverify:all", "-cp", os.pathsep.join(map(str, test_cp)),
                     "kr.danpung.cpc.CarPlayPolicyTest", "--power-only"], cwd=temp, check=True,
                    env=dict(os.environ, DANPUNG_HUB_HOST_MOCK=str(power)), timeout=30)
-    run_test(test_cp, "kr.danpung.cpc.AaClimateRailTest", directory=temp)
-    run_test(test_cp, "kr.danpung.AaListenRefreshTest", directory=temp)
+    control = host_library("d-aa", "DAA")
+    for name in ("kr.danpung.AaControlLayoutTest", "kr.danpung.AaControlWireTest", "kr.danpung.AaControlStateTest",
+                 "kr.danpung.cpc.AaClimateRailTest", "kr.danpung.AaListenRefreshTest"):
+        run_test(test_cp, name, [control], directory=temp, check_jni=True)
+    # Only this JVM observes logcat. Keep the normal KitKat/API-18 class path intact.
+    metrics = temp / "incident-logcat"
+    compile_java([ROOT / "tests/lanes/stubs/android/util/Log.java", ROOT / "tests/core/HostIncidentSignals.java"],
+                 metrics, test_cp)
+    run_test([metrics, *test_cp], "kr.danpung.HostIncidentSignals", [control], directory=temp, check_jni=True)
     for name in ("kr.danpung.dnative.HostDCarPlayBridgeTest", "kr.danpung.dnative.HostDIap2BridgeTest",
                  "kr.danpung.cpc.CarPlayPolicyTest", "kr.danpung.cpc.BplistUiSyncTest",
                  "kr.danpung.cpc.VehicleStateTest", "kr.danpung.cpc.DipoBinderPortTest"):

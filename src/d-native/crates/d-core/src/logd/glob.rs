@@ -7,6 +7,9 @@
 
 const MAX_NODES: usize = 512;
 const WORDS: usize = MAX_NODES / 64;
+// Node 0 dispatches to the pattern and node 1 is the sole accepting state.
+const ACCEPT: u16 = 1;
+const MAX_DEPTH: u8 = 16;
 
 #[derive(Clone, Copy)]
 enum Tok {
@@ -146,6 +149,17 @@ fn wild(s: &[u8], p: &[u8]) -> bool {
             let (t, n) = tok(p, pi);
             if let Tok::Star = t {
                 pi += n;
+                if pi == p.len() { return true; }
+                // An alphanumeric prefix following '*' is mandatory. Jump to
+                // its earliest occurrence, retaining the normal retry at the
+                // next byte when the following class or suffix does not fit.
+                let prefix = p.get(pi..).unwrap_or_default()
+                    .split(|c| !c.is_ascii_alphanumeric()).next().unwrap_or_default();
+                if prefix.len() >= 3 {
+                    let Some(skip) = s.get(si..).and_then(|rest| super::shared::find(rest, prefix))
+                        else { return false; };
+                    si += skip;
+                }
                 star = Some((pi, si));
                 continue;
             }
@@ -182,6 +196,7 @@ struct Nfa<'p> {
     p: &'p [u8],
     ops: [Op; MAX_NODES],
     len: usize,
+    depth: u8,
     ok: bool,
 }
 
@@ -190,10 +205,11 @@ impl<'p> Nfa<'p> {
         let mut nfa = Nfa {
             p,
             ops: [Op::Match; MAX_NODES],
-            len: 1,
+            len: 2,
+            depth: 0,
             ok: true,
         };
-        let start = nfa.seq(0, p.len(), 0);
+        let start = nfa.seq(0, p.len(), ACCEPT);
         nfa.ops[0] = Op::Jmp(start);
         // 0번은 시작 점프, Match 노드는 별도로 둔다.
         nfa
@@ -218,31 +234,38 @@ impl<'p> Nfa<'p> {
 
     /// p[a..b] 순서열을 `next`로 이어지게 컴파일하고 시작 노드를 돌려준다.
     fn seq(&mut self, a: usize, b: usize, next: u16) -> u16 {
-        let next = if next == 0 { self.push(Op::Match) } else { next };
-        let mut toks: [(Tok, usize); 200] = [(Tok::Any, 0); 200];
+        // Store offsets instead of full tokens on each recursive call.
+        // A maliciously deep pattern may not consume the logger's thread stack.
+        if self.depth >= MAX_DEPTH || !self.ok {
+            self.ok = false;
+            return next;
+        }
+        let mut toks = [0u16; 200];
         let mut n = 0;
         let mut i = a;
         while i < b {
-            let (t, len) = tok(self.p, i);
-            if n >= toks.len() {
+            let (_, len) = tok(self.p, i);
+            let (Some(slot), Ok(offset)) = (toks.get_mut(n), u16::try_from(i)) else {
                 self.ok = false;
                 return next;
-            }
-            toks[n] = (t, len);
+            };
+            *slot = offset;
             n += 1;
             i += len;
         }
         let mut cont = next;
-        while n > 0 {
-            n -= 1;
-            cont = self.elem(toks[n].0, cont);
+        self.depth += 1;
+        for &offset in toks.iter().take(n).rev() {
+            cont = self.elem(tok(self.p, usize::from(offset)).0, cont);
+            if !self.ok {break;}
         }
+        self.depth -= 1;
         cont
     }
 
     fn alts(&mut self, a: usize, b: usize, next: u16) -> u16 {
         // 최상위 `|`로 나눈 대안들을 Split 사슬로 묶는다.
-        let mut cuts: [usize; 33] = [0; 33];
+        let mut cuts = [0usize; 32];
         let mut n = 0;
         let mut i = a;
         let mut depth = 0usize;
@@ -262,11 +285,11 @@ impl<'p> Nfa<'p> {
                     i += 1;
                 }
                 Some(b'|') if depth == 0 => {
-                    if n + 1 >= cuts.len() {
+                    let Some(cut) = cuts.get_mut(n) else {
                         self.ok = false;
                         return next;
-                    }
-                    cuts[n] = i;
+                    };
+                    *cut = i;
                     n += 1;
                     i += 1;
                 }
@@ -275,10 +298,7 @@ impl<'p> Nfa<'p> {
         }
         let mut start = 0u16;
         let mut hi = b;
-        let mut k = n + 1;
-        while k > 0 {
-            k -= 1;
-            let lo = if k == 0 { a } else { cuts[k - 1] + 1 };
+        for lo in cuts.iter().take(n).rev().map(|&pos| pos + 1).chain([a]) {
             let s = self.seq(lo, hi, next);
             start = if start == 0 { s } else { self.push(Op::Split(s, start)) };
             hi = lo.saturating_sub(1);
@@ -334,20 +354,22 @@ impl<'p> Nfa<'p> {
         sp += 1;
         while sp > 0 {
             sp -= 1;
-            let n = stack[sp];
-            let (w, bit) = (usize::from(n) / 64, 1u64 << (n % 64));
-            if set[w] & bit != 0 {
+            let Some(active) = stack.get_mut(sp..) else { return };
+            let Some(&n) = active.first() else { return };
+            let bit = 1u64 << (n % 64);
+            let Some(word) = set.get_mut(usize::from(n) / 64) else { return };
+            if *word & bit != 0 {
                 continue;
             }
-            set[w] |= bit;
-            match self.ops[usize::from(n)] {
-                Op::Split(x, y) if sp + 2 <= stack.len() => {
-                    stack[sp] = y;
-                    stack[sp + 1] = x;
+            *word |= bit;
+            match (self.ops.get(usize::from(n)), active) {
+                (Some(Op::Split(x, y)), [first, second, ..]) => {
+                    *first = *y;
+                    *second = *x;
                     sp += 2;
                 }
-                Op::Jmp(x) if sp < stack.len() => {
-                    stack[sp] = x;
+                (Some(Op::Jmp(x)), [first, ..]) => {
+                    *first = *x;
                     sp += 1;
                 }
                 _ => {}
@@ -390,13 +412,26 @@ impl<'p> Nfa<'p> {
     }
 
     fn accepts(&self, set: &[u64; WORDS]) -> bool {
-        (1..self.len).any(|n| matches!(self.ops[n], Op::Match) && set[n / 64] & (1u64 << (n % 64)) != 0)
+        set[0] & (1u64 << ACCEPT) != 0
     }
 }
 
 /// 전체 문자열 일치(`case "$s" in p)`).
 pub fn gm(s: &[u8], p: &[u8]) -> bool {
-    if !has_group(p) {
+    // For *literal*literal* the earliest match leaves the most space for
+    // every subsequent token. Exclude escapes, classes, '?' and all groups.
+    if let Some(plain) = p.strip_prefix(b"*").and_then(|q| q.strip_suffix(b"*"))
+        .filter(|q| !q.iter().any(|&c| matches!(c, b'[' | b'\\' | b'?' | b'('))) {
+        let mut text = s;
+        for part in plain.split(|&c| c == b'*').filter(|v| !v.is_empty()) {
+            let Some(rest) = super::shared::find(text, part).and_then(|i| text.get(i + part.len()..)) else {
+                return false;
+            };
+            text = rest;
+        }
+        return true;
+    }
+    if !p.contains(&b'(') || !has_group(p) {
         return wild(s, p);
     }
     let nfa = Nfa::build(p);
@@ -491,6 +526,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn literal_spans_match_backtracking_including_overlap_and_empty_pieces() {
+        for text in [b"".as_slice(), b"a", b"aaccac", b"aaaa", b"aaaaab", b"\0a\xffa", b"c.d"] {
+            for a in [b"".as_slice(),b"aa",b"a",b"c",b"ac",b"\0",b"."] {
+                for b in [b"".as_slice(),b"ab",b"a",b"c",b"ca",b"\xff",b"."] {
+                    for mid in [b"*".as_slice(),b"**",b"***"] {
+                        let p=[b"*",a,mid,b,b"*"].concat();
+                        assert_eq!(gm(text, &p),wild(text, &p),"{text:?} {p:?}");
+                    }
+                }
+            }
+        }
+        assert!(!gm(b"xfoo*", br"*foo\**x"));
+        assert!(gm(b"xfoo*", br"*foo\**"));
+        assert!(gm(b"aAB3!", br"*+([A-Z])*"));
+    }
+
+    #[test]
+    fn mandatory_prefix_retains_overlaps_and_later_class_matches() {
+        assert!(gm(b"aaaabc7", b"*aaabc[0-9]"));
+        assert!(gm(b"imei2 imei: value", b"*imei[=: ]*"));
+        assert!(gm(b"ababa1", b"*aba[0-9]"));
+        assert!(gm(b"abcZabc1def0", b"*abc[0-9]*def?"));
+        assert!(gm(b"abc?*19", br"*abc\?\*[0-9]*"));
+        assert!(!gm(b"aaaabc7", b"*aaabc[0-6]"));
+        assert!(!gm(b"xxabc", b"*abcd[!x]"));
+    }
+
+    #[test]
     fn basics() {
         assert!(gm(b"abc", b"a*"));
         assert!(gm(b"abc", b"*c"));
@@ -504,6 +567,16 @@ mod tests {
         assert!(gm(b"[", b"["));
         assert!(gm(b"a,b", b"*[,\\;\\|=:\\{\\}\\[\\]]*"));
         assert!(gm(b"a]b", b"*[,\\;\\|=:\\{\\}\\[\\]]*"));
+    }
+
+    #[test]
+    fn nesting_and_alternative_limits_fail_closed() {
+        let nested = |n| format!("{}x{}", "@(".repeat(n), ")".repeat(n));
+        assert!(gm(b"x", nested(usize::from(MAX_DEPTH) - 1).as_bytes()));
+        assert!(!gm(b"x", nested(2000).as_bytes()));
+        let choices = |n| format!("@({}x)", "a|".repeat(n));
+        assert!(gm(b"x", choices(32).as_bytes()));
+        assert!(!gm(b"x", choices(33).as_bytes()));
     }
 
     #[test]

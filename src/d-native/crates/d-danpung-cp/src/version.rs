@@ -8,7 +8,7 @@
 //! ### 결정적 계산식 (Java `VehicleState` 대조 기준)
 //! 1. 액세서리별 유효 마스크(`effective: u32`):
 //!    - `iid == 512` (HVAC): 서비스 비트 `0..=14`, 핸들 열선(`570`) 비트 `17`, 핸들 단수 비트 `24`(`17 + 7`)
-//!      → `caps_mask & (0x0002_7fff | (1 << 24))` (`0x0102_7fff`)
+//!      → `caps_mask & 0x0102_7fff` 및 선택한 온도 범위(29..30)
 //!    - `iid == 1024` (Seat): 시트 서비스 비트 `15, 16, 18, 19, 20, 21`(`0x003d_8000`) +
 //!      시트 단수 비트 `22, 23, 25, 26, 27, 28`(`0x1ec0_0000`)
 //!      → `caps_mask & 0x1efd_8000`
@@ -34,6 +34,15 @@ pub const HVAC_EFFECTIVE_MASK: u32 = 0x0002_7fff | (1 << 24);
 pub const SEAT_EFFECTIVE_MASK: u32 = 0x1efd_8000;
 /// 전체 29비트(`22`개 제어 + `7`개 단수) 유효 마스크.
 pub const ALL_CAPS_MASK: u32 = 0x1fff_ffff;
+/// 온도 그룹이 실제로 선택된 DCP2에서만 범위를 추가한다.
+/// 0=기존 카탈로그, 1=신형, 2=구형, 3=공통 수치 구간.
+pub(crate) const fn temperature_bits(mask: u32) -> u32 {
+    if mask & (1 << 31) == 0 && mask & 0x18 != 0 {
+        mask & 0x6000_0000
+    } else {
+        0
+    }
+}
 
 const FNV1A_OFFSET_BASIS: u32 = 0x811c_9dc5;
 const FNV1A_PRIME: u32 = 0x0100_0193;
@@ -42,7 +51,7 @@ const FNV1A_PRIME: u32 = 0x0100_0193;
 #[must_use]
 pub const fn effective_caps_mask(iid: u16, caps_mask: u32) -> u32 {
     match iid {
-        HVAC_IID => caps_mask & HVAC_EFFECTIVE_MASK,
+        HVAC_IID => (caps_mask & HVAC_EFFECTIVE_MASK) | temperature_bits(caps_mask),
         SEAT_IID => caps_mask & SEAT_EFFECTIVE_MASK,
         _ => caps_mask & ALL_CAPS_MASK,
     }

@@ -107,28 +107,32 @@ pub(super) fn addresses(name: &str, expected: u32) -> Option<Addresses> {
     let mut cursor = owner.0;
     let mut result = Addresses::default();
     // SAFETY: entries, names and sockaddr pointers stay valid for the lifetime of owner.
-    // Linux AF_INET has four address octets at offset 4 and AF_INET6 has 16 at offset 8.
     while let Some(entry) = unsafe { cursor.as_ref() } {
         cursor = entry.next;
         if entry.name.is_null()
             || entry.addr.is_null()
             || entry.flags & 1 == 0
+            // SAFETY: getifaddrs provides a terminated name on this non-null entry.
             || unsafe { CStr::from_ptr(entry.name) }.to_bytes() != name.as_bytes()
         {
             continue;
         }
+        // SAFETY: each non-null Linux sockaddr starts with a sa_family_t.
         let family = unsafe { entry.addr.cast::<u16>().read_unaligned() };
         match family {
             2 => {
+                // SAFETY: as above, with the mask independently checked before use.
                 if entry.mask.is_null() || unsafe { entry.mask.cast::<u16>().read_unaligned() } != 2
                 {
                     return None;
                 }
+                // SAFETY: AF_INET guarantees four byte-aligned octets at offset 4.
                 let host = Ipv4Addr::from(unsafe { entry.addr.add(4).cast::<[u8; 4]>().read() });
                 if host.is_link_local() {
                     continue;
                 }
                 let mask =
+                    // SAFETY: the mask is also AF_INET, in network byte order.
                     u32::from_be_bytes(unsafe { entry.mask.add(4).cast::<[u8; 4]>().read() });
                 let prefix = mask.leading_ones();
                 if prefix == 0 || mask != u32::MAX << (32 - prefix) {
@@ -137,6 +141,7 @@ pub(super) fn addresses(name: &str, expected: u32) -> Option<Addresses> {
                 insert_one(&mut result.v4, LocalV4::new(host, prefix as u8)?)?;
             }
             10 => {
+                // SAFETY: AF_INET6 guarantees 16 byte-aligned octets at offset 8.
                 let host = Ipv6Addr::from(unsafe { entry.addr.add(8).cast::<[u8; 16]>().read() });
                 if host.is_unicast_link_local() {
                     insert_one(&mut result.v6, host)?;

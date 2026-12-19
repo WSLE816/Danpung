@@ -199,6 +199,8 @@ pub fn send_snapshot(words: &[u32; 8]) -> bool {
         fn close(fd: i32) -> i32;
     }
     // AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC. A full backlog is a dropped event.
+    // SAFETY: the abstract address length covers only initialized fields. The
+    // encoded frame is a fixed word array. The fresh descriptor is closed once.
     unsafe {
         let fd = socket(1, 1 | 0o4000 | 0o2000000, 0);
         if fd < 0 {

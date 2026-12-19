@@ -8,6 +8,7 @@ fn property(key: &core::ffi::CStr, dst: &mut [u8; 128]) -> usize {
     extern "C" {
         fn __system_property_get(key: *const core::ffi::c_char, dst: *mut u8) -> i32;
     }
+    // SAFETY: key is a CStr, and the destination exceeds the 92-byte property maximum.
     unsafe { __system_property_get(key.as_ptr(), dst.as_mut_ptr()).max(0) as usize }
 }
 

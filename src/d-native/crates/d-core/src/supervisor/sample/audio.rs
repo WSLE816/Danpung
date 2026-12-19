@@ -34,39 +34,33 @@ fn fields(micom: &str, android: &str) -> (String, Vec<String>, bool) {
     let mut stack = [[-1; 3]; 2];
     let mut groups = Vec::new();
     for row in micom.lines() {
-        for (i, (k, max)) in [
+        for (slot, (k, max)) in ctrl.iter_mut().zip([
             ("  mVolume: ", 99999),
             ("  mMute: ", 99999),
             ("  mIsNaviModeOn: ", 255),
             ("  mIsGvlsModeOn: ", 255),
             ("  mIsNaviVolumeAdjustable: ", 255),
-        ]
-        .iter()
-        .enumerate()
-        {
-            if let Some(v) = key(row, k, *max) {
-                ctrl[i] = v;
+        ]) {
+            if let Some(v) = key(row, k, max) {
+                *slot = v;
             }
         }
-        for (i, (label, entry)) in [
+        for (slots, (label, entry)) in stack.iter_mut().zip([
             ("[AudioStack]", "[Audio stack] : i["),
             ("[NaviAudioStack]", "[Navi stack] : i["),
-        ]
-        .iter()
-        .enumerate()
-        {
+        ]) {
             if row.contains(label) {
-                stack[i][0] = 0;
+                slots[0] = 0;
             }
             if row.contains(entry) {
                 let k = row
                     .split_once("] , AudioType : ")
                     .map_or(-1, |(_, s)| number(s.split(',').next().unwrap_or(""), 255));
-                if stack[i][0] <= 0 {
-                    stack[i][1] = k;
+                if slots[0] <= 0 {
+                    slots[1] = k;
                 }
-                stack[i][2] = k;
-                stack[i][0] = (stack[i][0].max(0) + 1).min(64);
+                slots[2] = k;
+                slots[0] = (slots[0].max(0) + 1).min(64);
             }
         }
         if groups.len() < 16 && row.contains("slot[") {
@@ -301,13 +295,13 @@ pub(super) fn run(dir: &Path, stop: &AtomicBool) {
                 }
             }
         }
-        for (i, name) in ["audiowant.mark", "audiowant"].iter().enumerate() {
+        for (i, (name, previous)) in ["audiowant.mark", "audiowant"].into_iter().zip(&mut trigger).enumerate() {
             if stop.load(Ordering::Acquire) {
                 return;
             }
             let raw = read(&dir.join(name));
             let line = raw.trim_end();
-            if line.is_empty() || line == trigger[i] {
+            if line.is_empty() || line == *previous {
                 continue;
             }
             let Some((time, why)) = line.split_once(' ') else {
@@ -319,12 +313,12 @@ pub(super) fn run(dir: &Path, stop: &AtomicBool) {
                 continue;
             }
             if i == 1 {
-                trigger[i] = line.into();
+                *previous = line.into();
             }
             if seconds - last_at <= if i == 0 { 2 } else { 10 } {
                 continue;
             }
-            trigger[i] = line.into();
+            *previous = line.into();
             let (v, groups, observed) = fields(&dump("com.hkmc.micom.audiosetup"), &dump("audio"));
             let under = if i == 0 && seconds - last_under >= 30 {
                 last_under = seconds;

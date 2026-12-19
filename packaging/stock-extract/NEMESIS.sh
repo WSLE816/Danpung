@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# Danpung read-only /system stock extraction USB script.
-# Pure KitKat mksh + toolbox only. ZERO writes under /system, ZERO /data reads.
+# Read-only OEM inputs. All output, including temporary files, goes to the USB.
+# The only application data sources are two fixed navigation library filenames.
 export PATH=/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin
 umask 022
 
@@ -15,6 +15,7 @@ EX_LIBS="libautoreceiver_infobank libiap2session libCarPlayAudio libCarPlayCore 
 # Platform reference (not a patch target): the OEM bionic property-area layout
 # (value[128], name at +132, 164 B setprop message on V039) is read from libc.so.
 EX_REF_LIBS="libc"
+EX_NAV_LIBS="libExSLNavi.so libExSLAndroidJNI.so"
 EX_NL='
 '
 EX_CR=$(print -n '\r')
@@ -45,12 +46,29 @@ ex_marker_ok() {
     [ "$_line" = "$EX_MARKER_VALUE" ]
 }
 
+# Check every component before inspecting a leaf. Missing optional directories
+# return 1, unsafe paths return 2 (also catches a dangling symlink).
+ex_dir_chain() {
+    local _path=$1 _part _current=
+    case "$_path" in /*) _path=${_path#/} ;; *) return 2 ;; esac
+    while [ -n "$_path" ]; do
+        _part=${_path%%/*}
+        case "$_part" in ''|.|..) return 2 ;; esac
+        _current=$_current/$_part
+        [ ! -L "$_current" ] || return 2
+        [ -e "$_current" ] || return 1
+        [ -d "$_current" ] && [ -x "$_current" ] || return 2
+        case "$_path" in */*) _path=${_path#*/} ;; *) break ;; esac
+    done
+    return 0
+}
+
 ex_find_usb() {
     local _self_dir= _r
     case "$0" in
         /storage/usb[012]/NEMESIS.sh|/mnt/media_rw/usb[012]/NEMESIS.sh)
             _self_dir=${0%/NEMESIS.sh}
-            if [ -d "$_self_dir" ] && [ ! -L "$_self_dir" ] &&
+            if ex_dir_chain "$_self_dir" &&
                [ -f "$_self_dir/NEMESIS.sh" ] && [ ! -L "$_self_dir/NEMESIS.sh" ] &&
                ex_marker_ok "$_self_dir/$EX_MARKER"; then
                 USB_ROOT=$_self_dir
@@ -59,7 +77,7 @@ ex_find_usb() {
             ;;
     esac
     for _r in $EX_USB_ROOTS; do
-        [ -d "$_r" ] && [ ! -L "$_r" ] || continue
+        ex_dir_chain "$_r" || continue
         [ -f "$_r/NEMESIS.sh" ] && [ ! -L "$_r/NEMESIS.sh" ] || continue
         if ex_marker_ok "$_r/$EX_MARKER"; then
             USB_ROOT=$_r
@@ -71,7 +89,7 @@ ex_find_usb() {
 
 ex_mkdir_rel() {
     local _base=$1 _rel=$2 _rest _seg _cur
-    [ -d "$_base" ] && [ ! -L "$_base" ] || return 1
+    ex_dir_chain "$_base" || return 1
     _cur=$_base
     _rest=$_rel
     while [ -n "$_rest" ]; do
@@ -90,7 +108,7 @@ ex_mkdir_rel() {
         _cur=$_cur/$_seg
         [ ! -L "$_cur" ] || return 1
         if [ ! -d "$_cur" ]; then
-            mkdir "$_cur" 2>/dev/null || [ -d "$_cur" ] || return 1
+            mkdir "$_cur" 2>/dev/null || return 1
         fi
     done
     return 0
@@ -140,12 +158,14 @@ ex_apk_has_dex() {
 
 ex_write_result() {
     local _status=$1 _msg=$2
-    [ -n "$OUT_DIR" ] && [ -d "$OUT_DIR" ] && [ ! -L "$OUT_DIR" ] || return 0
+    ex_dir_chain "$OUT_DIR" || return 1
+    [ ! -e "$OUT_DIR/RESULT_KO.txt" ] && [ ! -L "$OUT_DIR/RESULT_KO.txt" ] || return 1
     {
         print -r -- "단풍 순정 /system 추출 결과"
         print -r -- "상태: $_status"
         print -r -- "안내: $_msg"
         print -r -- "성공: ${OK_COUNT:-0} / 없음: ${ABSENT_COUNT:-0} / 실패: ${FAIL_COUNT:-0}"
+        print -r -- "내비 라이브러리 별도 확인 · 성공 $NAV_OK / 없음 $NAV_ABSENT / 실패 $NAV_FAIL"
         print -r -- "ro.build.product: ${PROP_PRODUCT:-}"
         print -r -- "ro.build.display.id: ${PROP_DISPLAY_ID:-}"
         print -r -- "ro.product.model: ${PROP_MODEL:-}"
@@ -154,7 +174,7 @@ ex_write_result() {
             print -r -- "APK 내부 classes.dex 점검: $APK_DEX_SUMMARY"
         fi
         print -r -- "다음 단계: PC에서 DANPUNG-STOCK/system/ 폴더를 비공개 보관소의 stock/{profile_id}/system/ 경로로 복사하고 tools/vehicle_port.py check --stock 으로 검증하세요."
-    } > "$OUT_DIR/RESULT_KO.txt" 2>/dev/null || true
+    } > "$OUT_DIR/RESULT_KO.txt" 2>/dev/null
 }
 
 # 1. Verify USB path and DANPUNG-STOCK-EXTRACT marker.
@@ -172,6 +192,17 @@ FW_INFO=$OUT_DIR/FIRMWARE_INFO.txt
 OK_COUNT=0
 ABSENT_COUNT=0
 FAIL_COUNT=0
+NAV_OK=0
+NAV_ABSENT=0
+NAV_FAIL=0
+
+# A fresh, exclusively created directory prevents stale results, links and
+# pre-existing metadata files from being reused after a partial collection.
+if ! mkdir "$OUT_DIR" 2>/dev/null || ! ex_dir_chain "$OUT_DIR"; then
+    print -r -- "Danpung StockExtract: REFUSED: fresh output directory required" >&2
+    ex_toast "단풍 순정 추출 거부: 기존 DANPUNG-STOCK 폴더를 보관하고 빈 USB를 사용하세요."
+    exit 1
+fi
 
 PROP_DISPLAY_ID=$(ex_getprop ro.build.display.id)
 PROP_PRODUCT=$(ex_getprop ro.build.product)
@@ -179,10 +210,6 @@ PROP_MODEL=$(ex_getprop ro.product.model)
 PROP_TARGETDIR=$(ex_getprop ro.mobis.targetdir)
 PROP_SDK=$(ex_getprop ro.build.version.sdk)
 PROP_PLATFORM=$(ex_getprop ro.board.platform)
-
-if [ ! -L "$OUT_DIR" ] && [ ! -d "$OUT_DIR" ]; then
-    mkdir "$OUT_DIR" 2>/dev/null || true
-fi
 
 # 2. Require boot completion.
 if [ "$(getprop sys.boot_completed 2>/dev/null)" != 1 ]; then
@@ -278,7 +305,7 @@ if [ -L "$OUT_DIR" ] || [ -L "$OUT_SYS" ] || ! ex_mkdir_rel "$USB_ROOT" "DANPUNG
     exit 1
 fi
 
-ex_toast "단풍 순정 파일 추출을 시작합니다. 완료 안내가 뜰 때까지 USB를 빼지 마세요."
+ex_toast "순정 파일과 내비 라이브러리 2종을 확인합니다. 완료 안내까지 USB를 빼지 마세요."
 
 if ! {
     print -r -- "kit=$EX_MARKER_VALUE"
@@ -302,15 +329,21 @@ fi
 
 ex_copy_stock() {
     local _rel=$1 _src _dst _dir _ls
-    # Hard safety guard: NEVER collect libExSLNavi.so or traverse outside /system.
+    # Navigation libraries never belong to the ordinary /system profile.
     case "$_rel" in
-        ''|/*|*..*|*\\*|*libExSLNavi*|*libexslnavi*)
+        ''|/*|*..*|*\\*|*libExSLNavi*|*libexslnavi*|*libExSLAndroidJNI*)
             print -r -- "SKIP_FORBIDDEN $_rel" >> "$COLLECTED_LOG" 2>/dev/null || true
             return 0
             ;;
     esac
     _src=$SYS_ROOT/$_rel
     _dst=$OUT_SYS/$_rel
+    ex_dir_chain "${_src%/*}"
+    if [ "$?" -eq 2 ]; then
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        print -r -- "FAIL $_rel (unsafe parent)" >> "$COLLECTED_LOG" 2>/dev/null || true
+        return 1
+    fi
     if [ ! -e "$_src" ] && [ ! -L "$_src" ]; then
         ABSENT_COUNT=$((ABSENT_COUNT + 1))
         print -r -- "absent $_rel" >> "$COLLECTED_LOG" 2>/dev/null || true
@@ -331,7 +364,7 @@ ex_copy_stock() {
             fi
             ;;
     esac
-    if [ -L "$_dst" ] || [ -d "$_dst" ]; then
+    if [ -L "$_dst" ] || [ -e "$_dst" ]; then
         FAIL_COUNT=$((FAIL_COUNT + 1))
         print -r -- "FAIL $_rel (unsafe destination)" >> "$COLLECTED_LOG" 2>/dev/null || true
         return 1
@@ -346,6 +379,87 @@ ex_copy_stock() {
     FAIL_COUNT=$((FAIL_COUNT + 1))
     print -r -- "FAIL $_rel (copy or verify failed)" >> "$COLLECTED_LOG" 2>/dev/null || true
     return 1
+}
+
+# Only two public filenames in the six OEM loader locations. Do not iterate
+# over application data or copy encrypted installation packages.
+ex_nav_elf() {
+    local _file=$1 _prefix _ok=1
+    # ELFCLASS32, ELFDATA2LSB, EV_CURRENT. All seven bytes are nonzero.
+    _prefix=$(dd if="$_file" bs=1 count=7 2>/dev/null) || return 1
+    [ "$_prefix" = "$(print -n '\0177ELF\01\01\01')" ] || return 1
+    # Type ET_DYN and machine EM_ARM contain embedded zeros. Compare the
+    # bytes as files because mksh command substitution strips NULs.
+    local _expected=$OUT_DIR/.elf-expected _actual=$OUT_DIR/.elf-actual
+    ex_dir_chain "$OUT_DIR" || return 1
+    [ ! -e "$_expected" ] && [ ! -L "$_expected" ] &&
+        [ ! -e "$_actual" ] && [ ! -L "$_actual" ] || return 1
+    if print -n '\03\00\050\00\01\00\00\00' > "$_expected" &&
+       dd if="$_file" of="$_actual" bs=1 skip=16 count=8 2>/dev/null &&
+       cmp "$_actual" "$_expected" >/dev/null 2>&1; then
+        _ok=0
+    fi
+    rm -f "$_expected" "$_actual" 2>/dev/null || return 1
+    return "$_ok"
+}
+
+ex_nav_copy() {
+    local _dir=$1 _label=$2 _lib=$3 _src _target _tmp _size _rc
+    case "$_lib" in libExSLNavi.so|libExSLAndroidJNI.so) ;; *) return 2 ;; esac
+    ex_dir_chain "$_dir"
+    _rc=$?
+    [ "$_rc" = 0 ] || return "$_rc"
+    _src=$_dir/$_lib
+    [ ! -L "$_src" ] || return 2
+    [ -e "$_src" ] || return 1
+    [ -f "$_src" ] && [ -r "$_src" ] || return 2
+    _size=$(ex_file_size "$_src") || return 2
+    case "$_size" in ''|0*|*[!0-9]*|??????????*) return 2 ;; esac
+    [ "$_size" -ge 52 ] && [ "$_size" -le 134217728 ] || return 2
+    ex_nav_elf "$_src" || return 2
+    ex_mkdir_rel "$OUT_DIR" "stock-extras/$_label" || return 2
+    _target=$OUT_DIR/stock-extras/$_label/$_lib
+    _tmp=$_target.part
+    [ ! -e "$_target" ] && [ ! -L "$_target" ] &&
+        [ ! -e "$_tmp" ] && [ ! -L "$_tmp" ] || return 2
+    # Never publish a partial file. Recheck after copying in case the loader
+    # changed this library while the USB was being written.
+    if ex_dir_chain "$_dir" && [ ! -L "$_src" ] && [ -f "$_src" ] &&
+       dd if="$_src" of="$_tmp" bs=65536 count=2048 2>/dev/null &&
+       ex_dir_chain "${_tmp%/*}" && [ ! -L "$_tmp" ] && [ -f "$_tmp" ] &&
+       [ "$(ex_file_size "$_tmp")" = "$_size" ] && ex_nav_elf "$_tmp" &&
+       ex_dir_chain "$_dir" && [ ! -L "$_src" ] && [ -f "$_src" ] &&
+       cmp "$_src" "$_tmp" >/dev/null 2>&1 &&
+       [ ! -e "$_target" ] && [ ! -L "$_target" ] &&
+       mv "$_tmp" "$_target" 2>/dev/null; then
+        return 0
+    fi
+    ex_dir_chain "${_tmp%/*}" && rm -f "$_tmp" 2>/dev/null
+    return 2
+}
+
+ex_nav_location() {
+    local _label=$1 _dir=$2 _name _state
+    for _name in $EX_NAV_LIBS; do
+        ex_nav_copy "$_dir" "$_label" "$_name"
+        case "$?" in
+            0) _state=ok; NAV_OK=$((NAV_OK + 1)) ;;
+            1) _state=absent; NAV_ABSENT=$((NAV_ABSENT + 1)) ;;
+            *) _state=FAIL; NAV_FAIL=$((NAV_FAIL + 1)) ;;
+        esac
+        print -r -- "$_state stock-extras/$_label/$_name" >> "$COLLECTED_LOG" 2>/dev/null ||
+            return 1
+    done
+    return 0
+}
+
+ex_navigation() {
+    ex_nav_location app-bin /data/data/com.mnsoft.navi/BIN &&
+    ex_nav_location system-lib "$SYS_ROOT/lib" &&
+    ex_nav_location navi-G40 /storage/navi/navi/BIN/G40 &&
+    ex_nav_location navi-G45 /storage/navi/navi/BIN/G45 &&
+    ex_nav_location navi2-G40 /storage/navi2/navi/BIN/G40 &&
+    ex_nav_location navi2-G45 /storage/navi2/navi/BIN/G45
 }
 
 # 5. Extract required stock files strictly from /system.
@@ -410,17 +524,30 @@ fi
 
 ex_copy_stock "build.prop"
 
+ex_navigation || NAV_FAIL=$((NAV_FAIL + 1))
+print -r -- "navigation ok=$NAV_OK absent=$NAV_ABSENT fail=$NAV_FAIL" >> "$COLLECTED_LOG" 2>/dev/null || NAV_FAIL=$((NAV_FAIL + 1))
 print -r -- "summary ok=$OK_COUNT absent=$ABSENT_COUNT fail=$FAIL_COUNT" >> "$COLLECTED_LOG" 2>/dev/null || true
 
 # 6. Write RESULT_KO.txt BEFORE sync, then flush USB and notify user.
+if [ "$NAV_FAIL" != 0 ]; then
+    ex_write_result "일부 실패" "내비 라이브러리의 경로, 파일 형식 또는 복사 검증이 실패했습니다. collected.txt에서 항목을 확인하세요."
+    sync
+    ex_toast "단풍 순정 추출 일부 실패. 내비 라이브러리 $NAV_OK개 저장. 결과 파일을 확인하세요."
+    exit 1
+fi
 if [ "$FAIL_COUNT" = 0 ]; then
     if [ "$ABSENT_COUNT" = 0 ]; then
         ex_write_result "완료" "모든 순정 파일을 안전하게 추출했습니다. 이제 USB를 분리해도 됩니다."
     else
         ex_write_result "완료(일부 없음)" "추출을 마쳤습니다(일부 파일 없음: $ABSENT_COUNT개). collected.txt를 확인하세요. 이제 USB를 분리해도 됩니다."
     fi
+    if [ "$?" != 0 ]; then
+        sync
+        ex_toast "단풍 순정 추출 결과를 기록할 수 없습니다. USB 용량을 확인하세요."
+        exit 1
+    fi
     sync
-    ex_toast "단풍 순정 추출 완료 (성공 ${OK_COUNT}개, 없음 ${ABSENT_COUNT}개). 이제 USB를 빼도 됩니다."
+    ex_toast "단풍 순정 추출 완료 (성공 ${OK_COUNT}개, 없음 ${ABSENT_COUNT}개, 내비 별도 ${NAV_OK}개). 이제 USB를 빼도 됩니다."
     exit 0
 fi
 

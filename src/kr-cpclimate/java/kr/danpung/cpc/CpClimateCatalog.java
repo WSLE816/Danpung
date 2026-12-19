@@ -19,6 +19,28 @@ final class CpClimateCatalog {
     static final int EQUIPMENT = (1 << 4) | (1 << 6) | (1 << 10) | (1 << 12) | (127 << 15);
     static final int BASE = ALL & ~EQUIPMENT;
     static final int STEPS_MASK = 127;
+    // DCP2: keep equipment/step bits 0..28; bits 29..30 are the session's
+    // temperature range. Do not persist those bits as seat capabilities.
+    static final int TEMPERATURE_MASK = 3 << 29;
+    static final int TEMPERATURE_GROUPS = (1 << 3) | (1 << 4);
+    static int profile(int[] words) {
+        int op = words[AaClimateMap.OPERABLE];
+        return op < 0 ? 5 : (op >>> 20) & 7;
+    }
+    static int range(int profile) {
+        return profile <= 2 ? profile : 3;
+    }
+    static int minHalf(int range) { return range == 1 ? 33 : 34; }
+    static int maxHalf(int range) { return range == 1 ? 55 : range == 2 ? 64 : 54; }
+    static boolean temperature(long iid) {
+        return iid == ClimateMap.DRIVER_TARGET || iid == ClimateMap.PASSENGER_TARGET;
+    }
+    static boolean inRange(int range, Object value) {
+        if (range == 0) return true;
+        if (!(value instanceof Double)) return false;
+        double half = ((Double)value).doubleValue() * 2.0;
+        return half >= minHalf(range) && half <= maxHalf(range) && half == Math.rint(half);
+    }
     static final String CAPS = "danpung-cpc.caps";
     private static final int[] GROUPS = {515,516,517,518,532,563,566,523,527,529,537,540,544,548,558,
             1025,1029,570,1033,1037,1041,1045};
@@ -33,7 +55,7 @@ final class CpClimateCatalog {
         File file = new File(dir,CAPS), tmp = new File(dir,CAPS+".tmp");
         try {
             FileOutputStream out = new FileOutputStream(tmp);
-            try { out.write(("1 "+pid+" "+(maskWithSteps & ALL)+" "+(maskWithSteps>>>22)+"\n").getBytes("US-ASCII")); }
+            try { out.write(("1 "+pid+" "+(maskWithSteps & ALL)+" "+((maskWithSteps>>>22)&STEPS_MASK)+"\n").getBytes("US-ASCII")); }
             finally { out.close(); }
             if (hostReplace == null ? tmp.renameTo(file) : hostReplace.move(tmp, file)) return true;
         } catch (java.io.IOException unavailable) { }
@@ -80,6 +102,11 @@ final class CpClimateCatalog {
                     } else {
                         int max=levelMaximum(steps,cid);
                         if(max>=0) ch.put("maximumValue",Long.valueOf(max));
+                        int tempRange = (steps >>> 7) & 3;
+                        if (tempRange != 0 && temperature(cid)) {
+                            ch.put("minimumValue", Double.valueOf(minHalf(tempRange) / 2.0));
+                            ch.put("maximumValue", Double.valueOf(maxHalf(tempRange) / 2.0));
+                        }
                         if (sid==570 || sid>=1033) {
                             values.put(cid,ch.get("initialValue"));
                             names.put(cid,"climate "+cid);

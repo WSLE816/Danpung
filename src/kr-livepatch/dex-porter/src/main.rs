@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Danpung on-device DEX porter. No Java VM or prebuilt app binaries.
+#![cfg_attr(not(test), deny(
+    clippy::print_stdout, clippy::print_stderr, clippy::unwrap_used, clippy::expect_used,
+    clippy::panic, clippy::unreachable, clippy::todo, clippy::unimplemented,
+    unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks,
+))]
 #![forbid(unsafe_code)]
 mod binary;
 #[cfg(feature = "tools")]
@@ -18,7 +23,7 @@ mod rules;
 mod tests;
 mod writer;
 use model::*;
-use std::path::Path;
+use std::{io::Write as _, path::Path};
 
 #[cfg(all(unix, test))]
 fn md5(data: &[u8]) -> String {
@@ -54,7 +59,10 @@ fn transform(plan: &[u8], file: &Path, fw: &Path) -> Result<Ported> {
 }
 
 fn run() -> Result<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().map_err(|_| "invalid argument encoding".to_string()))
+        .collect::<Result<Vec<_>>>()?;
     #[cfg(feature = "tools")]
     let mut pool = Pool::default();
     match args
@@ -74,7 +82,7 @@ fn run() -> Result<()> {
             let spec = std::fs::read_to_string(spec).map_err(|e| e.to_string())?;
             let plan = rules::compile(&mut pool, &classes, &mut patch, &spec)?;
             std::fs::write(dest, &plan).map_err(|e| e.to_string())?;
-            println!("{} bytes {}", plan.len(), binary::sha(&plan));
+            writeln!(std::io::stdout().lock(), "{} bytes {}", plan.len(), binary::sha(&plan)).map_err(|e| e.to_string())?;
         }
         #[cfg(feature = "tools")]
         ["compare", file, ref_file] => {
@@ -91,7 +99,7 @@ fn run() -> Result<()> {
             let plan = binary::read(Path::new(recipe))?;
             let dex = transform(&plan, Path::new(file), Path::new(fw))?.dex;
             std::fs::write(dest, &dex).map_err(|e| e.to_string())?;
-            println!("{} bytes {}", dex.len(), binary::sha(&dex));
+            writeln!(std::io::stdout().lock(), "{} bytes {}", dex.len(), binary::sha(&dex)).map_err(|e| e.to_string())?;
         }
         #[cfg(feature = "tools")]
         ["emit", file, out] => {
@@ -132,7 +140,7 @@ fn run() -> Result<()> {
                 };
                 let classes = reader::parse(&mut pool, dex).map_err(|e| format!("{f}: {e}"))?;
                 let methods = classes.iter().map(|c| c.methods.len()).sum::<usize>();
-                println!("{f} {} {methods}", classes.len());
+                writeln!(std::io::stdout().lock(), "{f} {} {methods}", classes.len()).map_err(|e| e.to_string())?;
             }
         }
         _ => return Err("invalid DEX porter invocation".into()),
@@ -141,7 +149,7 @@ fn run() -> Result<()> {
 }
 fn main() {
     if let Err(e) = run() {
-        eprintln!("dex-porter: {e}");
+        let _ = writeln!(std::io::stderr().lock(), "dex-porter: {e}");
         std::process::exit(1)
     }
 }

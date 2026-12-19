@@ -8,8 +8,13 @@ pub(super) fn observe(line: &Ln) -> Option<B> {
     if line.tag != b"GalReceiver" || line.level != b"I" {
         return None;
     }
-    // Exact, parameter-free V039/V040 signatures only. Never copy a source substring.
-    let ev: &[u8] = match line.msg.as_slice() {
+    let ev = milestone(&line.msg)?;
+    Some(super::cat(&[b"aavideo v=1 ev=", ev]))
+}
+
+// Exact, parameter-free V039/V040 signatures only. Never copy a source substring.
+pub(crate) fn milestone(msg: &[u8]) -> Option<&'static [u8]> {
+    Some(match msg {
         b"[VideoSink]handleSetup()" => b"setup",
         b"[VideoSink]setSurface()" => b"surface",
         b"[VideoSink]handleCodecConfig()" => b"config",
@@ -20,8 +25,7 @@ pub(super) fn observe(line: &Ln) -> Option<B> {
         b"[VideoSink]setVideoFocus() focusMode=1" => b"focus1",
         b"[VideoSink]setVideoFocus() focusMode=2" => b"focus2",
         _ => return None,
-    };
-    Some(super::cat(&[b"aavideo v=1 ev=", ev]))
+    })
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import runpy
 import shutil
 import struct
 
@@ -64,7 +65,8 @@ def _source_path(feature: str, name: str) -> Path:
 
 
 def _zig_compile(tools: ToolEnv, feature: str, build_dir: Path, out_dir: Path, env: dict) -> list[Path]:
-    spec = _source_build(feature)
+    build = read_json(SOURCE_BUILD)
+    spec = build["features"][feature]
     cfg, files = spec["zig_cc"], spec["files"]
     src = build_dir / "source"
     src.mkdir()
@@ -78,6 +80,11 @@ def _zig_compile(tools: ToolEnv, feature: str, build_dir: Path, out_dir: Path, e
         stem = Path(name).stem
         defines = [f'-D{key}="{ROOT / files[value]}"' for key, value in unit.get("defines", {}).items()]
         obj = build_dir / f"{stem}.o"
+        if name.endswith(".rs"):
+            command = runpy.run_path(str(SOURCE_BUILD.with_name("build.py")))["rust_object"]
+            run_cmd(command(build["toolchain"], src / name, obj), log_path=out_dir / f"rust-{stem}.log", env=env)
+            objs.append(obj)
+            continue
         run_cmd([
             tools.zig, "cc", *cfg["flags"], "-I", src, *defines,
             "-c", src / name, "-o", obj,

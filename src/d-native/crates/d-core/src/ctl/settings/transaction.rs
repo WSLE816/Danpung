@@ -8,12 +8,7 @@ const CP_THEME: &str = schema::CP_THEME.property;
 const SESSION: &str = "/data/nemesis/danpung-log/session";
 
 // 속성 서비스가 연 /data/property 파일도 같은 저널 커밋 경계에 들어간다.
-fn sync_system() {
-    unsafe extern "C" {
-        fn sync();
-    }
-    unsafe { sync() }
-}
+use crate::sys::process::sync_files as sync_system;
 fn persisted(p: &str) -> PathBuf {
     std::env::var_os("LL_PROP_DIR")
         .map(PathBuf::from)
@@ -115,7 +110,9 @@ fn clear_guards() -> io::Result<()> {
     }
 }
 fn apply(c: &Config, op: &str) -> io::Result<()> {
-    for s in [
+    // "log" has a separate commit point. Keep every other setting in the
+    // ordered restore list, including after a journal rollback.
+    let ordered: [schema::Setting; schema::PUBLIC.len() - 1] = [
         schema::AR_DIST_M,
         schema::AR_SPEED,
         schema::AR_LOW_KMH,
@@ -133,6 +130,11 @@ fn apply(c: &Config, op: &str) -> io::Result<()> {
         schema::AA_DPI,
         schema::AA_BUFFER,
         schema::AA_STOCK_LANES,
+        schema::AA_ROUNDABOUT,
+        schema::WARN_GUARD,
+        schema::ARRIVAL_HOLD,
+        schema::TUNNEL_GUIDE,
+        schema::BOOT_CONFIRM,
         schema::CP_CLIMATE,
         schema::CP_THEME,
         schema::CP_APPEARANCE,
@@ -140,7 +142,8 @@ fn apply(c: &Config, op: &str) -> io::Result<()> {
         schema::CP_DOCK,
         schema::CP_FPS,
         schema::CP_NAV_DB,
-    ] {
+    ];
+    for s in ordered {
         let value = &c[s.key];
         prop::set(s.property, stored(value))?;
         match s.key {
@@ -209,7 +212,7 @@ fn begin(
                 }
             ));
         }
-        layout::encode(&mut log, aa_layouts);
+        layout::encode(&mut log, aa_layouts)?;
         for p in props {
             let val = prop::get(p)?;
             if val.contains('\n') {
@@ -276,6 +279,7 @@ fn finish_theme(op: &str) -> io::Result<()> {
 fn close(op: &str) -> io::Result<()> {
     finish_theme(op)?;
     if op == "defaults" {
+        nav::install(true)?;
         clear_if_present(retired::CP_NAV_AUDIO)?;
         let enabled = prop::get(schema::CLEANUP_ALIAS)? == "1" || path(SESSION).is_file();
         prop::set(schema::LOG.property, capture_value(enabled))?;
@@ -379,6 +383,7 @@ fn rollback(log: &str) -> io::Result<()> {
     Ok(())
 }
 pub(super) fn recover() -> io::Result<()> {
+    nav::recover()?;
     let ledger = control(journal::JOURNAL);
     let staged = control(journal::STAGED);
     if !exists(&ledger) {
@@ -431,7 +436,7 @@ pub(super) fn recover() -> io::Result<()> {
     }
     close(op)
 }
-fn abort() -> io::Result<()> {
+fn rollback_pending() -> io::Result<()> {
     rollback(&fs::read_to_string(control(journal::JOURNAL))?)
 }
 fn keepbt_mark() {
@@ -509,6 +514,9 @@ pub(super) fn set(requested: &str, v: &str) -> Result<i32, &'static str> {
     props.extend(folded.iter().map(|f| f.property));
     begin(&c, "set", aa, cp, false, &props, &[]).map_err(|_| WRITE)?;
     let apply_result = (|| {
+        if k == schema::BOOT_CONFIRM.key && v == "on" {
+            crate::startup::next_start().map_err(|_| WRITE)?;
+        }
         prop::clear_persist(retired::SWITCH_AUTOENTER)
             .and_then(|_| prop::set(property, stored(v)))
             .map_err(|_| "값을 적용하지 못했습니다.")?;
@@ -537,7 +545,7 @@ pub(super) fn set(requested: &str, v: &str) -> Result<i32, &'static str> {
     })();
     if let Err(msg) = apply_result {
         if exists(&control(journal::STAGED)) {
-            let _ = abort();
+            let _ = rollback_pending();
         }
         return Err(msg);
     }
@@ -546,17 +554,17 @@ pub(super) fn set(requested: &str, v: &str) -> Result<i32, &'static str> {
         keepbt_mark();
     }
     if (k == "aa_climate" || force) && clear_guards().is_err() {
-        println!("주의: Android Auto 공조의 보호 기록을 지우지 못했습니다. Android Auto를 한 번 연결했다 끊은 뒤 다시 켜 주세요.");
+        replyln!("주의: Android Auto 공조의 보호 기록을 지우지 못했습니다. Android Auto를 한 번 연결했다 끊은 뒤 다시 켜 주세요.");
     }
     if pair {
-        println!(
+        replyln!(
             "설정했습니다: cp_climate={v}, cp_theme={v} (CarPlay {})",
             if v == "on" { "S2" } else { "S0" }
         );
     } else if k == schema::CP_STABILITY.key {
-        println!("다음 무선 CarPlay 연결부터 적용됩니다.");
+        replyln!("다음 무선 CarPlay 연결부터 적용됩니다.");
     } else {
-        println!("설정했습니다: {k}={v}");
+        replyln!("설정했습니다: {k}={v}");
     }
     Ok(if k == "log" { RECONCILE } else { 0 })
 }
@@ -569,12 +577,12 @@ pub(super) fn reset() -> Result<bool, &'static str> {
         .and_then(|_| layout_write("cpcc.layout", "absent"))
         .is_err()
     {
-        let _ = abort();
+        let _ = rollback_pending();
         return Err("기본값을 적용하지 못했습니다.");
     }
     if commit().is_err() {
         if exists(&control(journal::STAGED)) {
-            let _ = abort();
+            let _ = rollback_pending();
         }
         return Err(WRITE);
     }
@@ -588,12 +596,12 @@ pub(super) fn reset() -> Result<bool, &'static str> {
 pub(super) fn finish_idle() -> io::Result<()> {
     unlink(&path("/data/nemesis/danpung-log/run/paused"))?;
     if path(SESSION).is_file() {
-        println!("진행 중인 기록 구간을 유지합니다.");
+        replyln!("진행 중인 기록 구간을 유지합니다.");
     } else {
         super::super::jobs::stop_idle_logger()?;
-        println!("필요할 때만 기록으로 맞췄습니다.");
+        replyln!("필요할 때만 기록으로 맞췄습니다.");
         if super::super::unsaved() {
-            println!("저장하지 않은 기록이 남아 있습니다.");
+            replyln!("저장하지 않은 기록이 남아 있습니다.");
         }
     }
     Ok(())
@@ -624,7 +632,28 @@ pub(super) fn install(mode: InstallMode) -> io::Result<()> {
     if !regular(&dpi_marker) {
         c.insert("aa_dpi", "216".into());
     }
+    // R5 stored the on/off choice as a zero/nonzero duration. Import only
+    // that choice once. R6 durations are retired and cannot control the
+    // OEM tunnel signal. An explicit common switch always wins.
+    nav::recover()?;
+    let saved = fs::read_to_string(control(CONF)).unwrap_or_default();
+    let seen = |key: &str| {
+        saved.trim_start_matches('\u{feff}').lines().any(|line| {
+            line.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+        })
+    };
+    if !seen("tunnel_guide") {
+        let on = nav::prior_tunnel()
+            .map(|(limit, _)| limit != 0)
+            .unwrap_or(mode == InstallMode::FastTest);
+        if on {
+            c.insert("tunnel_guide", "on".into());
+        }
+    }
     if mode == InstallMode::FastTest {
+        if !seen("arrival_hold") {
+            c.insert("arrival_hold", "on".into());
+        }
         for (key, value) in [
             ("cp_climate", "on"),
             ("cp_theme", "on"),
@@ -656,11 +685,15 @@ pub(super) fn install(mode: InstallMode) -> io::Result<()> {
         })
     {
         if exists(&control(journal::STAGED)) {
-            abort()?;
+            rollback_pending()?;
         }
         return Err(e);
     }
     close("set")?;
+    nav::install(false)?;
+    // Diagnostic-only marker follows verified dev.mode on install and mode changes.
+    // A failed write must not break the user's navigation settings.
+    let _ = prop::set("sys.danpung.diag", if super::super::dev_on() { "1" } else { "0" });
     for marker in [dpi_marker, bt_marker] {
         if !regular(&marker) {
             atomic(&marker, b"v=1\n", 0o644)?;

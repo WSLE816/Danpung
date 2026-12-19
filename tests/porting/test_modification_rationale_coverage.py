@@ -460,8 +460,10 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         self.assertEqual(len(ax1["stock"]), 22)
         self.assertEqual(len(ax1["patches"]), 13)
         iap2 = next(p for p in ax1["patches"] if p["key"] == "libiap2session.so")
-        self.assertEqual(iap2["out_md5"], "277127eddab5ce763a9fabceb527edd3")
-        self.assertEqual(iap2["output_sha256"], "52a66cdb3416924264c359d564c8fa876324efff2efd9e2884972835e63399ef")
+        version = _load_json(PROFILE_DIR / "porter-pins.json")["package_version"]
+        expected = _load_json(ROOT / "tests/fixtures/iap2_outputs.json")[version]
+        self.assertEqual(iap2["out_md5"], expected["md5"])
+        self.assertEqual(iap2["output_sha256"], expected["sha256"])
         for pos, (name, feature) in fmt.NATIVE_TARGETS.items():
             row = next(p for p in ax1["patches"] if p["index"] == pos)
             self.assertEqual((row["key"], row["native_recipe"]), (name, feature))
@@ -472,9 +474,9 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         manifest = ET.parse(ROOT / "toolchain/manager/app/AndroidManifest.xml").getroot()
         self.assertEqual(fmt.VERSION, manifest.get("{http://schemas.android.com/apk/res/android}versionName"))
         release = _load_json(ROOT / "toolchain" / "manager" / "release.json")
-        self.assertEqual((release["versionCode"], release["versionName"]), (59, "1.0.0-r4"))
+        self.assertEqual((release["versionCode"], release["versionName"]), (67, "1.0.1-r7"))
         self.assertEqual(fmt.VERSION, release["versionName"])
-        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.0.4")
+        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.1.7")
         # The climate revision keeps the r3 display name and installs new DEX
         # packs. Never reuse the original r3 cache key for either generation.
         original = fmt.VERSION.replace("-r", ".")

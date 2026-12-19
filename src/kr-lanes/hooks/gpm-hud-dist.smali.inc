@@ -4,7 +4,7 @@
 
     iget v5, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mUnit:I
 
-    invoke-static {v4, v5}, Lkr/danpung/DanpungStandard;->hud(FI)[I
+    invoke-static {p0, v4, v5}, Lkr/danpung/DanpungNavBridge;->hudDistance(Ljava/lang/Object;FI)[I
 
     move-result-object v10
 

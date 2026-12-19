@@ -83,6 +83,17 @@ pub(crate) fn filter_vspi_bytes(src: &[u8], caps_mask: i32, output: &mut [u8]) -
                 if bit.is_some_and(|b| !mask_has_bit(mask, b)) {
                     return Ok(false);
                 }
+                if matches!(sid, 518 | 532) && version::temperature_bits(mask) != 0 {
+                    let chars = p.entries(p.field(service, b"characteristics")?, 0xa)?;
+                    for j in 0..chars.count {
+                        let ch = chars.reference(src, j)?;
+                        if p.iid(ch)? == sid.saturating_add(2) {
+                            p.temperature(ch, mask, out)?;
+                            return Ok(true);
+                        }
+                    }
+                    return Err(CatalogError::Layout);
+                }
                 if sid != 513 && !bit.is_some_and(|b| b >= 15) {
                     return Ok(true);
                 }
@@ -267,6 +278,35 @@ impl<'a> Plist<'a> {
     fn iid(&self, dict: u16) -> Result<u16> {
         self.integer(self.field(dict, b"iid")?)?
             .ok_or(CatalogError::Layout)
+    }
+
+    // Both embedded plists share the two target endpoints across 520/534
+    // only. Check the original tag and exact old value before overwriting.
+    fn temperature(&self, ch: u16, mask: u32, out: &mut [u8]) -> Result<()> {
+        let (lo, hi) = match version::temperature_bits(mask) >> 29 {
+            1 => (16.5_f64, 27.5_f64),
+            2 => (17.0, 32.0),
+            3 => (17.0, 27.0),
+            _ => return Err(CatalogError::Layout),
+        };
+        for (key, original, value) in [
+            (b"minimumValue", 16.0_f64, lo),
+            (b"maximumValue", 32.5_f64, hi),
+        ] {
+            let tag = self.offset(self.field(ch, key)?)?;
+            let at = tag.saturating_add(1);
+            let end = at.saturating_add(8);
+            if self.src.get(tag) != Some(&0x23)
+                || self.src.get(at..end) != Some(original.to_be_bytes().as_slice())
+                || end > self.table
+            {
+                return Err(CatalogError::Layout);
+            }
+            let dst = out.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<8>)
+                .ok_or(CatalogError::Capacity)?;
+            *dst = value.to_be_bytes();
+        }
+        Ok(())
     }
 
     fn version_ref_is_shared(&self, accessories_id: u16, owner: u16, ver_id: u16) -> Result<bool> {
@@ -614,6 +654,46 @@ mod tests {
             filter_vspi_bytes(&src_2, 0x1fff_ffff, &mut out_2),
             Err(CatalogError::Layout)
         );
+    }
+
+    #[test]
+    fn temperature_range_updates_both_targets_and_only_the_hvac_version() {
+        for kind in [Catalog::Standard, Catalog::Ultra] {
+            let mut out = std::vec![0u8; kind.bytes().len()];
+            for (tag, min, max, ver) in [
+                (1, 16.5, 27.5, "2.42418"),
+                (2, 17., 32., "2.18513"),
+                (3, 17., 27., "2.65265"),
+            ] {
+                let mask = 0x1fff_ffff | (tag << 29);
+                assert_eq!(kind.write_filtered(mask, &mut out), Ok(kind.bytes().len()));
+                let d = decode_validate(&out, MAX_DECODED_BYTES).unwrap();
+                assert_eq!(read_accessory_version(&d, 512), Some(ver));
+                assert_eq!(read_accessory_version(&d, 1024), Some("1.21592"));
+                let plugins = d.dict_get(d.root(), "pluginConfigs").unwrap();
+                let plugin = d.array_get(plugins, 0).unwrap();
+                let list = d.dict_get(plugin, "accessories").unwrap();
+                let mut seen = std::vec![];
+                for i in 0..d.array_len(list).unwrap() {
+                    let a = d.array_get(list, i).unwrap();
+                    if d.dict_get_i64(a, "iid") != Some(512) { continue; }
+                    let services = d.dict_get(a, "services").unwrap();
+                    for j in 0..d.array_len(services).unwrap() {
+                        let s = d.array_get(services, j).unwrap();
+                        let chars = d.dict_get(s, "characteristics").unwrap();
+                        for k in 0..d.array_len(chars).unwrap() {
+                            let ch = d.array_get(chars, k).unwrap();
+                            if let Some(iid @ (520 | 534)) = d.dict_get_i64(ch, "iid") {
+                                seen.push(iid);
+                                assert!(matches!(d.dict_get_value(ch, "minimumValue"), Some(BplistValue::Real(n)) if n == min));
+                                assert!(matches!(d.dict_get_value(ch, "maximumValue"), Some(BplistValue::Real(n)) if n == max));
+                            }
+                        }
+                    }
+                }
+                assert_eq!(seen, [520, 534]);
+            }
+        }
     }
 
     #[test]

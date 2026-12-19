@@ -125,6 +125,13 @@ final class DClimateProtocol {
         return frame(RET, 41).putInt(id).putInt(status).put((byte)count).putInt(value).array();
     }
 
+    // Preserve the v2 framing, method table and ABI bit numbers. Only the
+    // isNewTempRange response can carry V040's two optional booleans.
+    static byte[] rangeResult(int id, int value, int extended, int evLoHi) {
+        return frame(RET, 41).putInt(id).putInt(OK).put((byte)3)
+                .putInt(value).putInt(extended).putInt(evLoHi).array();
+    }
+
     static byte[] event(int kind, int[] values) {
         ByteBuffer b = frame(LSN, 36).put((byte)(kind >>> 8)).putShort((short)kind).put((byte)values.length);
         for (int value : values) b.putInt(value);

@@ -150,7 +150,7 @@ fn text_bytes<'a>(elf: &Image<'a>, va: u32, len: usize) -> Result<&'a [u8]> {
 }
 
 fn decoded(elf: &Image, pc: u32) -> Result<(Kind, u32)> {
-    decode(pc, text_bytes(elf, pc, 4)?.try_into().unwrap()).ok_or("invalid AA branch")
+    decode(pc, text_bytes(elf, pc, 4)?.try_into().map_err(|_| "truncated AA instruction")?).ok_or("invalid AA branch")
 }
 
 // Validate the entire normalized function body and resolve every masked
@@ -444,7 +444,7 @@ pub(crate) fn apply(soname: &str, input: &[u8], payload: &[u8]) -> Result<Vec<u8
     if host_off % 4 != 0
         || host_off as usize >= table
         || !block(&transport, host_off as usize, 4)?
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .all(|h| h[1] & 0xf8 == 0xe0)
     {
         return Err("invalid AA host veneers");
@@ -489,7 +489,7 @@ pub(crate) fn apply(soname: &str, input: &[u8], payload: &[u8]) -> Result<Vec<u8
                 return Err("AA installed hook differs from its binding");
             }
         } else if let Some((_, name)) = recipe::CALL_TARGETS.iter().find(|(site, _)| *site == id) {
-            if decode(va, old.try_into().unwrap()) != Some((Kind::Call, target(&elf, name)? & !1)) {
+            if decode(va, old.try_into().map_err(|_| "invalid AA call length")?) != Some((Kind::Call, target(&elf, name)? & !1)) {
                 return Err("AA original call target mismatch");
             }
         } else if crate::hex(&sha256(old)) != original_sha {

@@ -129,18 +129,27 @@ def queue_schema():
     arm = ROOT / "src/d-native/crates/d-carplay/src/arm"
     owner = (arm / "session.rs").read_text(encoding="utf-8")
     link = (arm / "link.rs").read_text(encoding="utf-8")
-    patterns = [(owner, r"let wireless = .*?wrapping_add\((0x[0-9a-f]+|[0-9]+)\)"),
-                (owner, r"fn main_active\(key: usize\) -> bool \{\s*[^\n]*?wrapping_add\(([0-9]+)\)"),
-                (owner, r"let queue = .*?wrapping_add\(([0-9]+)\)"),
-                (link, r"word\(session, ([0-9]+)\)"),
-                (link, r"\(field\(session, ([0-9]+)\), field"),
-                (link, r"\(field\(session, [0-9]+\), field\(session, ([0-9]+)\)"),
-                (link, r"field\(context, ([0-9]+)\)")]
+    # Match each actual read. The wireless field now has a shared accessor
+    # (SETUP and INFO), and the foreground flag is read through a byte pointer.
+    # SAFETY comments must not be mistaken for a second layout declaration.
+    owner = re.sub(r"//[^\n]*", "", owner)
+    link = re.sub(r"//[^\n]*", "", link)
+    patterns = [
+        ("wireless", owner, r"\bfn\s+session_wireless\(key: usize\) -> bool \{[^;]*?"
+                            r"ptr::read_unaligned\(key\.wrapping_add\((0x[0-9a-f]+|[0-9]+)\) as \*const usize\)"),
+        ("active", owner, r"\bfn\s+main_active\(key: usize\) -> bool \{[^;]*?"
+                         r"\(key as \*const u8\)\.add\(([0-9]+)\)"),
+        ("queue", owner, r"let queue = [^;]*?ptr::read_unaligned\(key\.wrapping_add\(([0-9]+)\)"),
+        ("transport", link, r"word\(session, ([0-9]+)\)"),
+        ("server", link, r"\(field\(session, ([0-9]+)\), field"),
+        ("context", link, r"\(field\(session, [0-9]+\), field\(session, ([0-9]+)\)"),
+        ("http", link, r"field\(context, ([0-9]+)\)"),
+    ]
     offsets = []
-    for text, pattern in patterns:
+    for field, text, pattern in patterns:
         values = re.findall(pattern, text)
         if len(values) != 1:
-            raise ValueError("합성 큐 세션의 데이터 선언 불명확")
+            raise ValueError(f"합성 큐 세션의 {field} 필드 선언이 {len(values)}개입니다")
         offsets.append(int(values[0], 0))
     return struct.pack("<7I", *offsets)
 

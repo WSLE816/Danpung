@@ -29,9 +29,7 @@ fn rotate_session_records() {
             continue;
         }
         if matches!(super::link::regular_or_absent(&dst), Some(true) | None) {
-            unsafe {
-                sys::rename(src.as_ptr(), dst.as_ptr());
-            }
+            src.rename_to(&dst);
         }
     }
 }
@@ -82,70 +80,72 @@ fn record(name: &[u8], temp: &[u8], values: &[u32]) -> bool {
 }
 
 unsafe fn first(c: &CoreCtx, array: Cf) -> Cf {
-    if c.api.is_array(array) && (c.api.array_count)(array) > 0 {
-        (c.api.array_at)(array, 0)
-    } else { ptr::null() }
+    // SAFETY: the borrowed value is type-checked before using the non-empty array.
+    unsafe {
+        if c.api.is_array(array) && (c.api.array_count)(array) > 0 {
+            (c.api.array_at)(array, 0)
+        } else { ptr::null() }
+    }
 }
 
 pub unsafe fn main_uuid(c: &CoreCtx, info: Cf) -> Cf {
-    let display = first(c, (c.api.get)(info, c.keys.displays));
-    if !c.api.is_dict(display) { return ptr::null(); }
-    let uuid = (c.api.get)(display, c.keys.uuid);
-    if !uuid.is_null() && (c.api.type_of)(uuid) == (c.api.string_type)() {
-        (c.api.retain)(uuid)
-    } else { ptr::null() }
+    // SAFETY: info stays live through lookup. Only a valid string is retained for the caller.
+    unsafe {
+        let display = first(c, (c.api.get)(info, c.keys.displays));
+        if !c.api.is_dict(display) { return ptr::null(); }
+        let uuid = (c.api.get)(display, c.keys.uuid);
+        if !uuid.is_null() && (c.api.type_of)(uuid) == (c.api.string_type)() {
+            (c.api.retain)(uuid)
+        } else { ptr::null() }
+    }
 }
 
 unsafe fn main_area(c: &CoreCtx, display: Cf) -> Cf {
-    let area = first(c, (c.api.get)(display, c.keys.view_areas));
-    if c.api.is_dict(area) { area } else { (c.api.get)(display, c.keys.view_area) }
+    // SAFETY: the caller checked display and owns its tree for the duration of this read.
+    unsafe {
+        let area = first(c, (c.api.get)(display, c.keys.view_areas));
+        if c.api.is_dict(area) { area } else { (c.api.get)(display, c.keys.view_area) }
+    }
 }
 
 /// `info_first`: 0 기능 SETUP이 먼저 입구를 정한 세션(실차 순서), 1 /info가 먼저 정한 세션(ifst).
 pub unsafe fn info(c: &CoreCtx, info: Cf, mode: Mode, policy: &Policy, info_first: u32) {
     let (api, k) = (&c.api, &c.keys);
-    let displays = (api.get)(info, k.displays);
-    let d = first(c, displays);
-    if !api.is_dict(d) { return; }
-    let area = main_area(c, d);
-    let count = |a| if api.is_array(a) { (api.array_count)(a).max(0) as u32 } else { 0 };
-    let number = |o, key| {
-        let mut err = 0;
-        let v = (api.get_int)(o, key, &mut err);
-        if err == 0 { v.clamp(0, 99_999_999) as u32 } else { 0 }
+    // SAFETY: info is a live dictionary. Count and read only checked arrays.
+    let (d, area, panels, display_count) = unsafe {
+        let displays = (api.get)(info, k.displays);
+        let d = first(c, displays);
+        if !api.is_dict(d) { return; }
+        let count = |a| if api.is_array(a) { (api.array_count)(a).max(0) as u32 } else { 0 };
+        let area = main_area(c, d);
+        (d, api.is_dict(area).then_some(area), count((api.get)(info, k.display_panels)), count(displays))
     };
+    // SAFETY: number is only used for checked display or area dictionaries.
+    let number = |o, key| unsafe { api.int(o, key).unwrap_or(0).clamp(0, 99_999_999) as u32 };
     let theme = u32::from(mode == Mode::S2);
     let bytes = if theme == 1 { Catalog::Ultra.bytes().len() } else { Catalog::Standard.bytes().len() };
     record(b"danpung-cpc.info", b".danpung-cpc.info.tmp", &[
-        2, bytes as u32, count((api.get)(info, k.display_panels)), u32::from(api.is_dict(area)),
-        if api.is_dict(area) { number(area, k.status_bar_edge) } else { 9 },
+        2, bytes as u32, panels, u32::from(area.is_some()),
+        area.map_or(9, |a| number(a, k.status_bar_edge)),
         number(d, k.width_pixels), number(d, k.height_pixels), number(d, k.width_mm), number(d, k.height_mm),
-        count(displays), u32::from(policy.mode == Mode::S2), theme, theme, 0, 2, theme, 0, info_first.min(1),
+        display_count, u32::from(policy.mode == Mode::S2), theme, theme, 0, 2, theme, 0, info_first.min(1),
     ]);
 }
 
 /// `danpung-cpc.diplay` v1: `1 <mode> <wpx> <hpx> <wmm> <hmm> <scale_pct> <edge> <fps> <nav_db>\n`.
 pub unsafe fn diplay(c: &CoreCtx, info: Cf, mode: Mode, policy: &Policy) {
     let (api, k) = (&c.api, &c.keys);
-    let d = first(c, (api.get)(info, k.displays));
-    if !api.is_dict(d) {
-        return;
-    }
-    let number = |o, key| {
-        let mut err = 0;
-        let v = (api.get_int)(o, key, &mut err);
-        if err == 0 {
-            v.clamp(0, 99_999_999) as u32
-        } else {
-            0
-        }
+    // SAFETY: the callback owns info. Check the display and area before
+    // passing their borrowed values to numeric lookups.
+    let (d, area) = unsafe {
+        let d = first(c, (api.get)(info, k.displays));
+        if !api.is_dict(d) { return; }
+        let area = main_area(c, d);
+        (d, api.is_dict(area).then_some(area))
     };
-    let area = main_area(c, d);
-    let edge = if api.is_dict(area) {
-        number(area, k.status_bar_edge)
-    } else {
-        0
-    };
+    // SAFETY: number is only used for checked display or area dictionaries.
+    let number = |o, key| unsafe { api.int(o, key).unwrap_or(0).clamp(0, 99_999_999) as u32 };
+    let edge = area.map_or(0, |a| number(a, k.status_bar_edge));
     let raw_fps = number(d, k.max_fps);
     let fps = if raw_fps > 0 {
         raw_fps
@@ -171,7 +171,7 @@ pub unsafe fn diplay(c: &CoreCtx, info: Cf, mode: Mode, policy: &Policy) {
 }
 
 /// `danpung-cpc.admit` v1 다중 행 기록(1행 최신 11정수 + 훅별 `key=value`)과 한 줄 로그.
-pub unsafe fn admit(c: &CoreCtx, generation: u32, row: &Admit) {
+pub fn admit(c: &CoreCtx, generation: u32, row: &Admit) {
     let values = row.values();
     let mut formatted = [0u8; 256];
     let (rotate, len) = ADMIT_LOG.with(|log| {
@@ -193,9 +193,12 @@ pub unsafe fn admit(c: &CoreCtx, generation: u32, row: &Admit) {
     }
     let [v, order, hook, policy, caps, wireless, admitted, latched, offer, approved, stage] = values;
     let (log, category) = logger(c);
-    log(category, c"danpung-climate".as_ptr(), 50,
-        c"### danpung-cpc-admit v=%u ord=%u hook=%u ps=%u cs=%u wl=%u ad=%u la=%u of=%u ap=%u st=%u\n".as_ptr(),
-        v, order, hook, policy, caps, wireless, admitted, latched, offer, approved, stage);
+    // SAFETY: eleven unsigned values match the fixed variadic format.
+    unsafe {
+        log(category, c"danpung-climate".as_ptr(), 50,
+            c"### danpung-cpc-admit v=%u ord=%u hook=%u ps=%u cs=%u wl=%u ad=%u la=%u of=%u ap=%u st=%u\n".as_ptr(),
+            v, order, hook, policy, caps, wireless, admitted, latched, offer, approved, stage);
+    }
 }
 
 // 원시 값은 DiPO의 기존 0600 부트스트랩 파일 안에서만 사용한다. 실패하면 오래된 응답도 폐기한다.
@@ -206,20 +209,26 @@ pub unsafe fn save_identity(c: &CoreCtx, info: Cf) {
     let Some(dir) = dir.get(..n) else { return };
     let saved = (|| {
         for (prefix, key) in [(b"pi=".as_slice(), c.keys.pairing_id), (b"deviceID=".as_slice(), c.keys.device_id)] {
-            let value = (c.api.get)(info, key);
-            if value.is_null() || (c.api.type_of)(value) != (c.api.string_type)() { return None; }
-            let text = (c.api.c_string)(value, 0x0800_0100).cast::<u8>();
-            if text.is_null() { return None; }
             row.push(prefix)?;
-            let mut size = 0usize;
-            while size < 96 {
-                let b = text.wrapping_add(size).read();
-                if b == 0 { break; }
-                if !(32..127).contains(&b) { return None; }
-                row.push(&[b])?;
-                size = size.checked_add(1)?;
+            // SAFETY: only a live, typed CF string is inspected. The pointer
+            // returned by CFLite is borrowed, NUL-terminated and not retained.
+            // Limit the read, and stop at the first NUL without creating a
+            // fixed-length slice that could extend past a shorter allocation.
+            unsafe {
+                let value = (c.api.get)(info, key);
+                if value.is_null() || (c.api.type_of)(value) != (c.api.string_type)() { return None; }
+                let text = (c.api.c_string)(value, 0x0800_0100).cast::<u8>();
+                if text.is_null() { return None; }
+                let mut size = 0usize;
+                while size < 96 {
+                    let b = text.add(size).read();
+                    if b == 0 { break; }
+                    if !(32..127).contains(&b) { return None; }
+                    row.push(&[b])?;
+                    size = size.checked_add(1)?;
+                }
+                if size == 0 || size == 96 { return None; }
             }
-            if size == 0 || size == 96 { return None; }
             row.push(b"\n")?;
         }
         row.push(b"sourceVersion=950.7.1\n")?;
@@ -227,10 +236,10 @@ pub unsafe fn save_identity(c: &CoreCtx, info: Cf) {
     })().is_some();
     if !saved {
         for name in [b"cpc-airplay".as_slice(), b"danpung-theme.reply"] {
-            if let Some(path) = sys::Path::join(dir, name) { sys::unlink(path.as_ptr()); }
+            if let Some(path) = sys::Path::join(dir, name) { path.remove(); }
         }
     }
-    for b in &mut row.data { ptr::write_volatile(b, 0); }
+    d_common::zeroize(&mut row.data);
     record(b"danpung-cpc.identity", b".danpung-cpc.identity.tmp", &[1, u32::from(saved)]);
 }
 
@@ -239,7 +248,7 @@ fn request_counts() -> Option<[u32; 4]> {
     let n = super::files_dir(&mut dir);
     let path = sys::Path::join(dir.get(..n)?, b"danpung-theme.req")?;
     let mut buf = [0; 48];
-    let size = sys::read_small(path.as_ptr(), &mut buf)?;
+    let size = path.read_small(&mut buf)?;
     let [1, seen, sent, result] = super::iap2::numbers::<4>(buf.get(..size)?, 4)? else { return None };
     (sent <= seen && result <= 6).then_some([1, seen, sent, result])
 }
@@ -264,92 +273,111 @@ pub fn streams(values: &[u32; 10]) {
 
 
 type Logger = unsafe extern "C" fn(*const core::ffi::c_void, *const core::ffi::c_char, i32, *const core::ffi::c_char, ...);
-unsafe fn logger(c: &CoreCtx) -> (Logger, Cf) {
-    let address = super::cf::target(c.table, super::cf::row::LOG_PRINT);
-    (core::mem::transmute::<usize, Logger>(address), super::cf::target(c.table, super::cf::row::LOG_CATEGORY) as Cf)
+fn logger(c: &CoreCtx) -> (Logger, Cf) {
+    // SAFETY: binding validated the logger code row and its distinct category data row.
+    unsafe {
+        let address = super::cf::target(c.table, super::cf::row::LOG_PRINT);
+        (core::mem::transmute::<usize, Logger>(address), super::cf::target(c.table, super::cf::row::LOG_CATEGORY) as Cf)
+    }
 }
 
 pub unsafe fn stock_appearance(c: &CoreCtx, info: Cf) -> [i32; 2] {
     let (api, k) = (&c.api, &c.keys);
-    let boolean = c.base.host.cf_boolean_true;
-    let main = first(c, (api.get)(info, k.displays));
-    let numeric = if api.is_dict(main) { (api.get)(main, k.width_pixels) } else { ptr::null() };
-    [k.stock_night,k.stock_default].map(|key| {
-        let value = (api.get)(info, key);
-        if value.is_null() { return -1; }
-        let kind = (api.type_of)(value);
-        if !boolean.is_null() && kind == (api.type_of)(boolean) {
-            return i32::from((api.equal)(value, boolean) != 0);
-        }
-        if !numeric.is_null() && kind == (api.type_of)(numeric) {
-            let mut err = 0;
-            let n = (api.get_int)(info, key, &mut err);
-            if err != 0 { return 99; }
-            return if n < 0 { -10 } else { 10i32.saturating_add(n.min(79) as i32) };
-        }
-        99
-    })
+    // SAFETY: info, its checked display and the boolean type exemplar stay live during all comparisons.
+    unsafe {
+        let boolean = c.base.host.cf_boolean_true;
+        let main = first(c, (api.get)(info, k.displays));
+        let numeric = if api.is_dict(main) { (api.get)(main, k.width_pixels) } else { ptr::null() };
+        [k.stock_night,k.stock_default].map(|key| {
+            let value = (api.get)(info, key);
+            if value.is_null() { return -1; }
+            let kind = (api.type_of)(value);
+            if !boolean.is_null() && kind == (api.type_of)(boolean) {
+                return i32::from((api.equal)(value, boolean) != 0);
+            }
+            if !numeric.is_null() && kind == (api.type_of)(numeric) {
+                let mut err = 0;
+                let n = (api.get_int)(info, key, &mut err);
+                if err != 0 { return 99; }
+                return if n < 0 { -10 } else { 10i32.saturating_add(n.min(79) as i32) };
+            }
+            99
+        })
+    }
 }
 
-pub unsafe fn log_info(c: &CoreCtx, (night, setting): (i8, u8), [stock_night, stock_default]: [i32; 2]) {
+pub fn log_info(c: &CoreCtx, (night, setting): (i8, u8), [stock_night, stock_default]: [i32; 2]) {
     let (log, category) = logger(c);
-    log(category, c"danpung-climate".as_ptr(), 50,
-        c"### danpung-info-appear night=%d set=%u stock_nm=%d stock_ad=%d\n".as_ptr(),
-        i32::from(night), u32::from(setting), stock_night, stock_default);
+    // SAFETY: one signed, one unsigned and two signed words match the static format.
+    unsafe {
+        log(category, c"danpung-climate".as_ptr(), 50,
+            c"### danpung-info-appear night=%d set=%u stock_nm=%d stock_ad=%d\n".as_ptr(),
+            i32::from(night), u32::from(setting), stock_night, stock_default);
+    }
 }
 
 unsafe fn read_root_night(c: &CoreCtx, info: Cf) -> i32 {
     let (api, k) = (&c.api, &c.keys);
-    let value = (api.get)(info, k.stock_night);
-    if value.is_null() {
-        return -1;
+    // SAFETY: read only live borrowed objects and a pinned type exemplar.
+    unsafe {
+        let value = (api.get)(info, k.stock_night);
+        if value.is_null() {
+            return -1;
+        }
+        let boolean = c.base.host.cf_boolean_true;
+        if !boolean.is_null() && (api.type_of)(value) == (api.type_of)(boolean) {
+            return i32::from((api.equal)(value, boolean) != 0);
+        }
+        let mut err = 0;
+        let n = (api.get_int)(info, k.stock_night, &mut err);
+        if err == 0 && (0..=1).contains(&n) { n as i32 } else { -1 }
     }
-    let boolean = c.base.host.cf_boolean_true;
-    if !boolean.is_null() && (api.type_of)(value) == (api.type_of)(boolean) {
-        return i32::from((api.equal)(value, boolean) != 0);
-    }
-    let mut err = 0;
-    let n = (api.get_int)(info, k.stock_night, &mut err);
-    if err == 0 && (0..=1).contains(&n) { n as i32 } else { -1 }
 }
 
 unsafe fn find_cluster_display(c: &CoreCtx, displays: Cf) -> Cf {
     let (api, k) = (&c.api, &c.keys);
-    if !api.is_array(displays) {
-        return ptr::null();
-    }
-    let count = (api.array_count)(displays);
-    let mut i = 1i32;
-    while i < count {
-        let item = (api.array_at)(displays, i);
-        if api.is_dict(item) {
-            let uuid = (api.get)(item, k.uuid);
-            if !uuid.is_null() && (api.equal)(uuid, k.cluster) != 0 {
-                return item;
-            }
-            let mut err = 0;
-            if (api.get_int)(item, k.kind, &mut err) == 111 && err == 0 {
-                return item;
-            }
+    // SAFETY: validate the array and each element before keyed access.
+    // No mutation can occur during the synchronous enumeration.
+    unsafe {
+        if !api.is_array(displays) {
+            return ptr::null();
         }
-        i = i.saturating_add(1);
+        let count = (api.array_count)(displays);
+        let mut i = 1i32;
+        while i < count {
+            let item = (api.array_at)(displays, i);
+            if api.is_dict(item) {
+                let uuid = (api.get)(item, k.uuid);
+                if !uuid.is_null() && (api.equal)(uuid, k.cluster) != 0 {
+                    return item;
+                }
+                let mut err = 0;
+                if (api.get_int)(item, k.kind, &mut err) == 111 && err == 0 {
+                    return item;
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        ptr::null()
     }
-    ptr::null()
 }
 
 unsafe fn read_appear_pair(api: &super::cf::Api, dict: Cf, mode_key: Cf, setting_key: Cf) -> (i32, i32) {
-    if !api.is_dict(dict) {
-        return (-1, -1);
-    }
-    let read_bounded = |key: Cf, max_val: i64| -> i32 {
-        if key.is_null() || (api.get)(dict, key).is_null() {
-            return -1;
+    // SAFETY: the value comes from the live info tree. Type and key checks precede both reads.
+    unsafe {
+        if !api.is_dict(dict) {
+            return (-1, -1);
         }
-        let mut err = 0;
-        let v = (api.get_int)(dict, key, &mut err);
-        if err == 0 && (0..=max_val).contains(&v) { v as i32 } else { -1 }
-    };
-    (read_bounded(mode_key, 1), read_bounded(setting_key, 2))
+        let read_bounded = |key: Cf, max_val: i64| -> i32 {
+            if key.is_null() || (api.get)(dict, key).is_null() {
+                return -1;
+            }
+            let mut err = 0;
+            let v = (api.get_int)(dict, key, &mut err);
+            if err == 0 && (0..=max_val).contains(&v) { v as i32 } else { -1 }
+        };
+        (read_bounded(mode_key, 1), read_bounded(setting_key, 2))
+    }
 }
 
 unsafe extern "C" {
@@ -416,15 +444,16 @@ impl<const N: usize> LogLine<N> {
         self.push_i32(b);
     }
 
-    unsafe fn emit_tcc_info(&mut self) {
+    fn emit_tcc_info(&mut self) {
         self.emit_info(c"TccCarPlay");
     }
 
-    unsafe fn emit_info(&mut self, tag: &core::ffi::CStr) {
-        if let Some(nul) = self.buf.get_mut(self.len.min(N.saturating_sub(1))) {
-            *nul = 0;
-        }
-        let _ = __android_log_write(4, tag.as_ptr(), self.buf.as_ptr().cast());
+    fn emit_info(&mut self, tag: &core::ffi::CStr) {
+        let Some(nul) = self.buf.get_mut(self.len.min(N.saturating_sub(1))) else { return };
+        *nul = 0;
+        // SAFETY: tag and message are terminated, including on truncation.
+        // A zero-length buffer returns above without passing a dangling byte.
+        unsafe { __android_log_write(4, tag.as_ptr(), self.buf.as_ptr().cast()) };
     }
 }
 
@@ -436,13 +465,14 @@ pub(super) unsafe fn lane_input(params: *const u8, length: i32) {
         return;
     }
     let mut flag = [0u8; 92];
-    if super::link::__system_property_get(c"persist.danpung.log".as_ptr(), flag.as_mut_ptr().cast()) != 1
+    // SAFETY: flag has the full KitKat property capacity and the key is terminated.
+    if unsafe { super::link::__system_property_get(c"persist.danpung.log".as_ptr(), flag.as_mut_ptr().cast()) } != 1
         || flag.first() != Some(&b'1')
     {
         return;
     }
-    // The caller is inside the validated callback. Do not retain the OEM pointer.
-    let bytes = core::slice::from_raw_parts(params, length as usize);
+    // SAFETY: the trampoline validated the complete block, still borrowed during this callback.
+    let bytes = unsafe { core::slice::from_raw_parts(params, length as usize) };
     let parsed = crate::lane_input::LaneInput::parse(bytes);
     let ok = parsed.is_some();
     let group = parsed.unwrap_or_default();
@@ -470,35 +500,38 @@ pub(super) unsafe fn lane_input(params: *const u8, length: i32) {
 /// 이 값만으로 폰의 센터 7135 협상까지 확인할 수는 없다.
 unsafe fn center_plugin(c: &CoreCtx, info: Cf) -> u32 {
     let (api, k) = (&c.api, &c.keys);
-    let panel = first(c, (api.get)(info, k.display_panels));
-    if !api.is_dict(panel) {
-        return 2;
+    // SAFETY: borrowed display tree. Check each collection type and count before following its members.
+    unsafe {
+        let panel = first(c, (api.get)(info, k.display_panels));
+        if !api.is_dict(panel) {
+            return 2;
+        }
+        let is_center = |id: Cf| !id.is_null() && (api.equal)(id, k.center) != 0;
+        if !is_center((api.get)(panel, k.uid)) {
+            return 2;
+        }
+        let plugins = (api.get)(panel, k.display_plugins);
+        if plugins.is_null() || (api.is_array(plugins) && (api.array_count)(plugins) == 0) {
+            return 0;
+        }
+        let plugin = first(c, plugins);
+        if !api.is_dict(plugin) || (api.array_count)(plugins) != 1 || !is_center((api.get)(plugin, k.uid)) {
+            return 2;
+        }
+        let video = (api.get)(plugin, k.video_streams);
+        if !api.is_array(video) || (api.array_count)(video) != 1 || !is_center(first(c, video)) {
+            return 2;
+        }
+        let initial = (api.get)(panel, k.initial_video_streams);
+        if !api.is_array(initial) {
+            return 2;
+        }
+        let matching = (0..(api.array_count)(initial)).filter(|&i| {
+            let entry = (api.array_at)(initial, i);
+            api.is_dict(entry) && is_center((api.get)(entry, k.uuid))
+        }).count();
+        if matching == 1 { 1 } else { 2 }
     }
-    let is_center = |id: Cf| !id.is_null() && (api.equal)(id, k.center) != 0;
-    if !is_center((api.get)(panel, k.uid)) {
-        return 2;
-    }
-    let plugins = (api.get)(panel, k.display_plugins);
-    if plugins.is_null() || (api.is_array(plugins) && (api.array_count)(plugins) == 0) {
-        return 0;
-    }
-    let plugin = first(c, plugins);
-    if !api.is_dict(plugin) || (api.array_count)(plugins) != 1 || !is_center((api.get)(plugin, k.uid)) {
-        return 2;
-    }
-    let video = (api.get)(plugin, k.video_streams);
-    if !api.is_array(video) || (api.array_count)(video) != 1 || !is_center(first(c, video)) {
-        return 2;
-    }
-    let initial = (api.get)(panel, k.initial_video_streams);
-    if !api.is_array(initial) {
-        return 2;
-    }
-    let matching = (0..(api.array_count)(initial)).filter(|&i| {
-        let entry = (api.array_at)(initial, i);
-        api.is_dict(entry) && is_center((api.get)(entry, k.uuid))
-    }).count();
-    if matching == 1 { 1 } else { 2 }
 }
 
 /// merge 직후 실제 `CFDictionary`를 재독해해 root `nightMode` 및 Center/Cluster 디스플레이 외관 필드를 검증·기록한다.
@@ -512,23 +545,20 @@ pub unsafe fn log_info_appear_v2(
     profile: DiagProfile,
 ) {
     let (api, k) = (&c.api, &c.keys);
-    let root_nm = read_root_night(c, info);
-    let displays = (api.get)(info, k.displays);
-    let center = first(c, displays);
-    let cluster = find_cluster_display(c, displays);
-    let k_ui_mode = api.text(c"uiAppearanceMode");
-    let k_ui_set = api.text(c"uiAppearanceSetting");
-    let k_map_mode = api.text(c"mapAppearanceMode");
-    let k_map_set = api.text(c"mapAppearanceSetting");
-    let (c_ui_m, c_ui_s) = read_appear_pair(api, center, k_ui_mode, k_ui_set);
-    let (c_map_m, c_map_s) = read_appear_pair(api, center, k_map_mode, k_map_set);
-    let (k_ui_m, k_ui_s) = read_appear_pair(api, cluster, k_ui_mode, k_ui_set);
-    let (k_map_m, k_map_s) = read_appear_pair(api, cluster, k_map_mode, k_map_set);
-    for key in [k_ui_mode, k_ui_set, k_map_mode, k_map_set] {
-        if !key.is_null() {
-            (api.release)(key);
-        }
-    }
+    // SAFETY: read the checked panel dictionaries synchronously. The four
+    // appearance keys are pinned with the ABI, not reallocated per report.
+    let (root_nm, (c_ui_m, c_ui_s), (c_map_m, c_map_s), (k_ui_m, k_ui_s), (k_map_m, k_map_s)) = unsafe {
+        let displays = (api.get)(info, k.displays);
+        let center = first(c, displays);
+        let cluster = find_cluster_display(c, displays);
+        (
+            read_root_night(c, info),
+            read_appear_pair(api, center, k.ui_mode, k.ui_setting),
+            read_appear_pair(api, center, k.map_mode, k.map_setting),
+            read_appear_pair(api, cluster, k.ui_mode, k.ui_setting),
+            read_appear_pair(api, cluster, k.map_mode, k.map_setting),
+        )
+    };
     let mut line = LogLine::<192>::new();
     line.push(b"cpinfo_appear v=2 gen=");
     line.push_u32(generation);
@@ -557,15 +587,15 @@ pub unsafe fn log_info_appear_v2(
     }
     if mode == Mode::S2 {
         line.push(b" cplug=");
-        line.push_u32(center_plugin(c, info));
+        // SAFETY: the original info dictionary is still borrowed.
+        line.push_u32(unsafe { center_plugin(c, info) });
     }
     line.emit_tcc_info();
 }
 
 /// Emits `cpnight_tx v=1`. Because `seg.S` calls `appearance_changed` before OEM `T_SEND_COMMAND`,
 /// `rc=-1` marks pre-call entry on a matched session (`sess=1`), while `rc=-6709` marks `sess=0`.
-pub unsafe fn log_night_tx(
-    _c: &CoreCtx,
+pub fn log_night_tx(
     generation: u32,
     sess: u32,
     arg: i32,
@@ -589,21 +619,24 @@ pub unsafe fn log_night_tx(
     line.emit_tcc_info();
 }
 
-pub unsafe fn log_appear_v2(c: &CoreCtx, generation: u32, why: u8, ticket: u32, status: i32, http: u32) {
+pub fn log_appear_v2(c: &CoreCtx, generation: u32, why: u8, ticket: u32, status: i32, http: u32) {
     let (log, category) = logger(c);
-    log(
-        category,
-        c"danpung-climate".as_ptr(),
-        50,
-        c"### cpappear v=2 gen=%u why=%u target=%u mode=%u setting=%u serial=%u status=%d http=%u\n".as_ptr(),
-        generation,
-        u32::from(why.clamp(1, 4)),
-        ticket & 3,
-        (ticket >> 2) & 1,
-        (ticket >> 3) & 3,
-        ticket >> 5,
-        status,
-        // Missing HTTPMessage or local submit error. Never export raw response data.
-        if (100..=599).contains(&http) { http } else { 0 },
-    );
+    // SAFETY: all eight arguments are 32-bit words of the signedness specified by the format.
+    unsafe {
+        log(
+            category,
+            c"danpung-climate".as_ptr(),
+            50,
+            c"### cpappear v=2 gen=%u why=%u target=%u mode=%u setting=%u serial=%u status=%d http=%u\n".as_ptr(),
+            generation,
+            u32::from(why.clamp(1, 4)),
+            ticket & 3,
+            (ticket >> 2) & 1,
+            (ticket >> 3) & 3,
+            ticket >> 5,
+            status,
+            // Missing HTTPMessage or local submit error. Never export raw response data.
+            if (100..=599).contains(&http) { http } else { 0 },
+        );
+    }
 }

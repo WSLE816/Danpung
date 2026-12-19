@@ -114,6 +114,28 @@ class HubContract(unittest.TestCase):
                 time.sleep(0.01)
             self.fail((wanted, result))
 
+        # An unread, root-private slot is a notification condition. Only a
+        # genuine accepted projection start may cause the OEM toast broadcast.
+        pending = base / "data/nemesis/danpung-log/incidents/slot-0.cap"
+        pending.parent.mkdir(parents=True, mode=0o700)
+        pending.write_bytes(b"unread")
+        pending.chmod(0o600)
+        overlay = base / "system/bin/app_process"
+        overlay.parent.mkdir(parents=True)
+        notices = base / "notices"
+        overlay.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DANPUNG_ROOT/notices"\n')
+        overlay.chmod(0o755)
+
+        def check_notices(n):
+            for _ in range(100):
+                lines = notices.read_text().splitlines() if notices.is_file() else []
+                if len(lines) >= n:
+                    break
+                time.sleep(.01)
+            self.assertEqual(len(lines), n, lines)
+            self.assertTrue(all("com.hkmc.intent.action.TOAST" in l for l in lines))
+            return lines[-1]
+
         daemon = server()
         pp, aa, cp, iap = [client(i, 100+i) for i in range(4)]
         self.assertEqual(send(aa), "CA")
@@ -121,7 +143,10 @@ class HubContract(unittest.TestCase):
         status("target=1 ", "s1=1,1,17,")
         self.assertEqual(send(aa), "C-")
         send(aa, "2 1 17")
+        self.assertIn("단풍 오류 기록", check_notices(1))
+        (props / "persist.sys.language").write_text("en")
         send(cp, "3 1 17")
+        self.assertIn("Danpung error log", check_notices(2))
         send(iap, "6 1 3")
         send(pp, "5 1 1")
         send(aa, "4 1 3")
@@ -142,6 +167,19 @@ class HubContract(unittest.TestCase):
         send(pp, "1 2 17")
         status("rejected=2 ", "target=2 ")
         self.assertEqual(send(cp), "-A")
+        check_notices(2)
+        # DiPO restarts its tasks on REPEATED_WIRED. No intervening END
+        # occurred. Keep validating new ownership but do not re-prompt.
+        send(cp, "3 2 0")
+        send(cp, "3 3 33")
+        self.assertIn("Danpung error log", check_notices(3))
+        send(cp, "3 3 35")
+        send(cp, "3 4 33")
+        status("s3=4,5,33,")
+        send(cp, "3 5 0")
+        send(cp, "3 6 33")
+        self.assertIn("Danpung error log", check_notices(4))
+        pending.unlink()
         (props / "sys.danpung.accstop").write_text("1")
         send(pp2, "8 100 1")
         self.assertNotIn("s2=", status("off=1 ", "selection=0 "))
@@ -150,12 +188,12 @@ class HubContract(unittest.TestCase):
         status("off=0 ", "target=0 ")
         self.assertEqual(send(cp), "CA")
         send(cp, "3 1 17")
-        status("s3=1,2,17,")
+        status("s3=1,8,17,")
         stop(daemon)
         self.assertEqual(send(aa, "2 2 17"), "CA")
         daemon = server()
         send(cp, "3 1 17")
-        status("s3=1,3,17,")
+        status("s3=1,9,17,")
         (props / "sys.danpung.main").write_text("1;2;12345;1;200;1")
         (props / "sys.danpung.cptheme").write_text("v1;1;3;0;100;99;1")
         report = subprocess.check_output([*cmd, "hub", "status"], env=env, cwd=base, text=True, timeout=4)
@@ -176,7 +214,7 @@ class HubContract(unittest.TestCase):
             before = time.monotonic()
             query.connect("\0danpung.hub.v1")
             query.sendall(b"DHR1")
-            self.assertIn(b"s3=1,3,17,", query.recv(768))
+            self.assertIn(b"s3=1,9,17,", query.recv(768))
             print("ten pending fragments, query ms", round((time.monotonic()-before)*1000, 2))
         # Also cover a valid query split into two writes.
         with socket.socket(socket.AF_UNIX) as peer:
@@ -223,6 +261,7 @@ class HubContract(unittest.TestCase):
             time.sleep(.01)
         self.assertEqual(prop.read_text().split(";")[5], "0", "an idle publisher cannot repair a lost release")
         self.assertEqual(send(cp), "CA")
+        check_notices(4)  # no notification after verified export or explicit deletion
 
 
 if __name__ == "__main__":

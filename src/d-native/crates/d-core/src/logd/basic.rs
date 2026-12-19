@@ -13,6 +13,31 @@ use std::path::{Path, PathBuf};
 mod aa_tcp;
 mod aa_video;
 mod projection_net;
+pub(crate) use aa_tcp::listen_failure;
+pub(crate) use aa_video::milestone;
+
+// Compare fields only after validating the complete production schema.
+// A carried startup mark, a disabled option and an OEM write refusal
+// must not manufacture another incident.
+pub(crate) fn control_failure(msg: &[u8]) -> Option<u8> {
+    if !has(msg, b" aactl v=1 ") || !has_src(msg, b"aa", b"aactl") {
+        return None;
+    }
+    let fields = after_word(msg, b"aactl");
+    let event = if has(fields, b" ev=13 a=6 b=4 ") || has(fields, b" ev=13 a=7 b=4 ")
+        || has(fields, b" ev=13 a=1 ") && has(fields, b" c=2 ") {
+        13 // Full LISTEN bursts or an unrecoverable callback during startup.
+    } else if has(fields, b" ev=12 ") && has(fields, b" c=9 ") {
+        12 // BAD_THREW in the message handler.
+    } else if has(fields, b" ev=9 ") && fields.ends_with(b" d=15") {
+        9 // R_THREW while processing SET.
+    } else if has(fields, b" ev=2 a=5 ") || has(fields, b" ev=2 a=8 ") {
+        2 // State storage or start hook failure.
+    } else {
+        return None;
+    };
+    fixed_fields(AACTL, fields).then_some(event)
+}
 
 const NAV_LINE_CAP: i32 = 16384;
 const NAV_BYTE_CAP: i32 = 2097152;
@@ -38,7 +63,7 @@ const CALLSTOCK: &[u8] = b"v:1:1 seq:1:99999999 act:-1:99 lng:0:1 can:0:1 wl:0:1
 const NOWSUB: &[u8] = b"v:1:1 seq:1:99999999 op:1:7 gen:0:99999999 try:0:3 np:-1:4 fin:-1:1";
 const AACLIM: &[u8] = b"v:1:1 seq:1:99999999 kind:1:2 code:0:15 a:-1:99 b:-1:99 own:-1:99 last:-1:99";
 const AASIDE: &[u8] = b"v:2:2 seq:1:99999999 why:1:4 clim:0:1 dpi:0:999";
-const AACTL: &[u8] = b"v:1:1 seq:1:99999999 ev:1:17 a:-1:2147483647 b:-255:2147483647 c:-9999:2147483647 d:-255:2147483647";
+const AACTL: &[u8] = b"v:1:1 seq:1:99999999 ev:1:19 a:-1:2147483647 b:-255:2147483647 c:-9999:2147483647 d:-255:2147483647";
 const AAAUDIO: &[u8] = b"v:1:1 seq:1:99999999 ch:0:99 mode:0:9 frames:1:99 aac:0:1 buf:0:1";
 const CPTHEME: &[u8] = b"v:1:1 seq:1:99999999 ev:1:2 up:0:99999999 st:-1:3 why:0:99 att:-1:99999999 first:-1:99999999 n:0:9999";
 const CPTHEME2: &[u8] = b"v:2:2 seq:1:99999999 ev:1:3 up:0:99999999 st:-1:5 why:0:99 att:-1:99999999 first:-1:99999999 n:0:9999 wk:0:3";
@@ -67,6 +92,7 @@ const HUDPE: &[u8] = b"v:1:1 seq:1:99999999 path:3:8 id:3:12 len:0:8 b0:-1:255 b
 const HUDSUB2C: &[u8] = b"v:1:1 seq:1:99999999 path:1:4 a0:-99999999:99999999 a1:-99999999:99999999 a2:-99999999:99999999 a3:-99999999:99999999 a4:-99999999:99999999 a5:-99999999:99999999 a6:-99999999:99999999 a7:-99999999:99999999 a8:-99999999:99999999 proj:-1:1 skip:0:9999";
 const HUDREMAIN: &[u8] = b"v:1:1 seq:1:99999999 path:4:4 dist:-99999999:99999999 unit:-99999999:99999999 dec:-99999999:99999999 tg:-99999999:99999999 proj:-1:1 skip:0:9999";
 const HUDINT: &[u8] = b"v:1:1 seq:1:99999999 path:4:4 type:6116:6124 n:0:16 a0:-99999999:99999999 a1:-99999999:99999999 a2:-99999999:99999999 a3:-99999999:99999999 a4:-99999999:99999999 a5:-99999999:99999999 a6:-99999999:99999999 a7:-99999999:99999999 a8:-99999999:99999999 a9:-99999999:99999999 proj:-1:1 skip:0:9999";
+const BAR_RESULT: &[u8] = b"v:1:1 seq:1:99999999 path:1:2 old:-1:255 new:-1:255 why:0:17 tx:0:2";
 const TRAPBAR: &[u8] = b"v:1:1 seq:1:99999999 ev:1:17 path:0:2 bar:-1:100 stock:-1:1 zone:-1:1";
 const TRAPHELD: &[u8] = b"v:1:1 seq:1:99999999 ev:18:18 path:1:2 bar:1:100 stock:1:1 zone:1:1 f0:-99999999:99999999 f1:-99999999:99999999 f3:-99999999:99999999 f4:-99999999:99999999 f5:-99999999:99999999 f6:-99999999:99999999 f7:-99999999:99999999 f9:-99999999:99999999 f10:-99999999:99999999 f11:-99999999:99999999 f13:-99999999:99999999 f17:-99999999:99999999 f18:-99999999:99999999 f19:-99999999:99999999 f21:-99999999:99999999";
 const TRAPZONE: &[u8] = b"v:1:1 seq:1:99999999 ev:19:19 path:1:2 bar:1:100 stock:1:1 zone:0:0 own:0:1 calls:0:99999999 f0:-99999999:99999999 f1:-99999999:99999999 f2:-99999999:99999999 f3:-99999999:99999999 f4:-99999999:99999999 f5:-99999999:99999999 f6:-99999999:99999999 f7:-99999999:99999999 f9:-99999999:99999999 f10:-99999999:99999999 f11:-99999999:99999999 f13:-99999999:99999999 f17:-99999999:99999999 f18:-99999999:99999999 f19:-99999999:99999999 f21:-99999999:99999999";
@@ -76,6 +102,7 @@ const ARWIN: &[u8] = b"v:1:1 mode:0:2 kmh:-1:510 win:50:1000";
 const CPLABEL: &[u8] = b"v:1:1 hl:0:30 main:0:4 show:0:1 why:0:6";
 const NAVLANE: &[u8] = b"v:1:1 seq:0:99999999 step:0:63 lanes:0:16 dirs:0:256 unrep:0:5 pshape:0:2047 rec:0:256 unkrec:0:256";
 const NAVPROTO: &[u8] = b"v:1:1 major:-1:65535 minor:-1:65535";
+const NAVFILTER: &[u8] = b"v:1:1 seq:1:99999999 rev:0:16777215 step:0:99999999 type:0:65535 base:-1:10000000 target:-1:65535 view:-1:10000000 age:-1:600000 kmh:-1:510 wait:0:15000 why:0:4 tx:0:2";
 const NAVHOLD: &[u8] = b"v:1:1 act:1:2 kmh:-1:510 quiet:0:600";
 const AAVERSION: &[u8] = b"v:1:1 major:1:6 minor:0:9 file:0:2";
 const AARAW: &[u8] = b"v:2:2 on:0:1 slot:0:1 recs:0:2147483647 bytes:0:2147483647 lost:0:2147483647 err:0:4095 rot:0:2147483647 masked:0:2147483647 tx:0:2147483647 ctrl:0:2147483647 txlost:0:2147483647 ctrllost:0:2147483647 txother:0:2147483647 epoch:0:2147483647";
@@ -627,8 +654,8 @@ fn remain_value(v: &[u8]) -> bool {
 const SRC_VALUES: &[u8] = b"aa cp stocknavi phone stock both auto none unknown AA CP N L P S T V R U pass drop skip skip-superseded hold clear reclaim block allow on off ok denied cont pair pair-new noproj enter-window reanchor new keep settle short-reuse deferred send lane hl error nomatch match far empty gated recent early epoch gate-off noclass nohint old pending-direction first jump class noflip starve nofresh end resend restore reattach-same reattach-epoch 0 1 2 3 4 5 6 7 8 9 -";
 const OWN_WORDS: &[u8] = b"session turn dist replay flip tick turnstat anchor arm disarm epoch resend same-frame rich snapshot short-reuse guide lost:";
 const INT_KEYS: &[u8] = b"pid uid m mode len n n_L n_N side ang num seq arm armed_s ad ah d dfar dnear k unit ls lc ld flips drops replays attr_cont attr_none attr_pair repeat ev lanes step primary generation epoch age";
-const OWN_REJECT: &[u8] = b"navdiag navlane navlegacy navmain navhold cpdiag switchdiag ppstate ppowner systemevent";
-const OWN_REJECT2: &[u8] = b"tbtout arwin cplabel hudtrap trapbar hudturn hudpe hudsub2c hudremain hudint hudjv btdev navproto aaversion aaraw aakind aasdp navinit navstart navsession connmask connstatus connselect conncancel conntable switchother cpstop callsub callkey callstock nowsub sppin sppstate sppcheck ppdev connfront connhold connend connattach aaver aarail aaclim cptheme cpsess cplayout cpreq themegate aaside aactl aaaudio stockrestore";
+const OWN_REJECT: &[u8] = b"navdiag navlane navlegacy navmain navhold navfilter cpdiag switchdiag ppstate ppowner systemevent";
+const OWN_REJECT2: &[u8] = b"tbtout arwin cplabel hudtrap trapbar barresult hudturn hudpe hudsub2c hudremain hudint hudjv btdev navproto aaversion aaraw aakind aasdp navinit navstart navsession connmask connstatus connselect conncancel conntable switchother cpstop callsub callkey callstock nowsub sppin sppstate sppcheck ppdev connfront connhold connend connattach aaver aarail aaclim cptheme cpsess cplayout cpreq themegate aaside aactl aaaudio stockrestore";
 
 fn in_list(list: &[u8], w: &[u8]) -> bool {
     list_pos(list, b' ', w).is_some()
@@ -641,6 +668,7 @@ fn list_pos(list: &[u8], sep: u8, w: &[u8]) -> Option<usize> {
 
 /// `_classified` 상태와 셸 전역 대응값.
 pub struct BasicFilter {
+    memory: Option<Box<super::recent::Primary>>,
     aa_tcp: aa_tcp::Monitor,
     projection_net: projection_net::Monitor,
     dir: PathBuf,
@@ -838,8 +866,19 @@ impl BasicFilter {
         Ok(f)
     }
 
+    pub(super) fn retrospective() -> Self {
+        let mut f = Self::state(Path::new(""));
+        f.memory = Some(Box::default());
+        f
+    }
+
+    pub(super) fn into_rows(self) -> Option<Box<super::recent::Primary>> {
+        self.memory
+    }
+
     pub(super) fn state(dir:&Path)->Self {
         Self {
+            memory: None,
             aa_tcp: aa_tcp::Monitor::default(),
             projection_net: projection_net::Monitor::default(),
             dir: dir.to_path_buf(),
@@ -1101,7 +1140,7 @@ impl BasicFilter {
         kvn(&mut s, "iap2_reject_class_reject", self.iap2_class[2]);
         kvn(&mut s, "iap2_reject_class_other", self.iap2_class[3]);
         kvn(&mut s, "patdiag_trailing_space", self.patdiag_trailing);
-        for (i, t) in REJECT_TAGS.iter().enumerate() {
+        for (i, (t, &count)) in REJECT_TAGS.iter().zip(&self.reject_tag).enumerate() {
             if i == 16 {
                 continue;
             }
@@ -1109,7 +1148,7 @@ impl BasicFilter {
             k.extend(t.iter().map(u8::to_ascii_lowercase).filter(|&c| c != b'_'));
             s.extend_from_slice(&k);
             s.push(b'=');
-            put(&mut s, self.reject_tag[i]);
+            put(&mut s, count);
             s.push(b'\n');
         }
         s.extend_from_slice(b"rejected_tag_other=");
@@ -1246,18 +1285,18 @@ impl BasicFilter {
                 }
             }
         }
-        let mut i = 0;
-        while a.len() - i >= 2 {
-            if a[i] == b"code" {
-                let v = chop_end(a[i + 1], b",");
+        for &[key, value] in a.array_windows::<2>() {
+            if key == b"code" {
+                let v = chop_end(value, b",");
                 if signed_number(v) {
                     code = v;
                 }
             }
-            if a.len() - i >= 3 && a[i] == b"fault" && a[i + 1] == b"addr" && hex32(a[i + 2]) {
-                addr = a[i + 2];
+        }
+        for &[key, field, value] in a.array_windows::<3>() {
+            if key == b"fault" && field == b"addr" && hex32(value) {
+                addr = value;
             }
-            i += 1;
         }
         if !addr.is_empty() {
             out.extend_from_slice(&cat(&[b" at ", addr]));
@@ -1774,6 +1813,8 @@ impl BasicFilter {
     }
 
     fn bt_dev(&mut self, l: &Ln, domain: i32, event: i32) {
+        // A historical address must never initiate a live PP request.
+        if self.memory.is_some() { return; }
         if let Ok(mut q) = self.btdev_async.lock() {
             for (k, no) in q.drain(..) {
                 if self.btdev.len() < BTDEV_KEEP && !self.btdev.iter().any(|(ek, _)| *ek == k) {
@@ -2253,7 +2294,10 @@ impl BasicFilter {
                 return self.trap_bar_line(l, s);
             }
         }
-        const S2: [(&[u8], &[u8]); 5] = [(b"navproto", NAVPROTO), (b"aaside", AASIDE), (b"aactl", AACTL), (b"aaaudio", AAAUDIO), (b"navhold", NAVHOLD)];
+        if src(b"stocknavi", b"barresult") {
+            return self.fixed_line(b"barresult", BAR_RESULT, &body(b"barresult"), b"src=stocknavi ");
+        }
+        const S2: [(&[u8], &[u8]); 6] = [(b"navfilter", NAVFILTER), (b"navproto", NAVPROTO), (b"aaside", AASIDE), (b"aactl", AACTL), (b"aaaudio", AAAUDIO), (b"navhold", NAVHOLD)];
         for (k, t) in S2 {
             if src(b"aa", k) {
                 return self.fixed_line(k, t, &body(k), b"src=aa ");
@@ -2531,7 +2575,7 @@ impl BasicFilter {
         self.cp_boot_tables = 0;
         let bit = 1i32 << stage;
         self.cp_boot_seen |= bit;
-        if sample && self.cp_boot_port > 0 && self.cp_boot_sampled & bit == 0 {
+        if self.memory.is_none() && sample && self.cp_boot_port > 0 && self.cp_boot_sampled & bit == 0 {
             self.cp_boot_sockets();
             self.cp_boot_sampled |= bit;
         }
@@ -2585,8 +2629,8 @@ impl BasicFilter {
         self.cpl_count = [0; 21];
         self.cpl_first = std::array::from_fn(|_| B::new());
         self.cpl_end = std::array::from_fn(|_| B::new());
-        if let Some(up) = uptime_secs() {
-            self.cpl_origin = up;
+        if self.memory.is_none() {
+            self.cpl_origin = uptime_secs().unwrap_or(-1);
         }
         self.cpl_ms = millis(&l.stamp);
         self.cp_route_first = 0;
@@ -2597,7 +2641,10 @@ impl BasicFilter {
 
     fn cp_link_sample(&mut self, l: &Ln, ev: i32, val: i32) -> bool {
         let mut elapsed = -1i32;
-        if let Some(up) = uptime_secs() {
+        if self.memory.is_some() {
+            let age = millis(&l.stamp) - self.cpl_ms;
+            if (0..=60_000).contains(&age) { elapsed = age / 1000; }
+        } else if let Some(up) = uptime_secs() {
             if self.cpl_origin >= 0 && up >= self.cpl_origin {
                 elapsed = up - self.cpl_origin;
             }
@@ -3346,8 +3393,7 @@ impl BasicFilter {
             (b"a : ==> Spp Connection TimeOut occur, but success re-connect!, clear SPP TimeOut!", 14, 14, 0),
             (b"", 0, 0, 0),
         ];
-        if let Some(i) = T.iter().take(26).position(|(t, _, _, _)| *t == m) {
-            let (_, d, e, a) = T[i];
+        if let Some((i, &(_, d, e, a))) = T.iter().take(26).enumerate().find(|(_, row)| row.0 == m) {
             // isReadyForPairing = false 네 형태의 b(1..4).
             let b = if (10..=13).contains(&i) { i as i32 - 9 } else { 0 };
             return self.se(d, e, a, b, 0);
@@ -4115,8 +4161,11 @@ impl BasicFilter {
         } else if sw(o, b"cpdiag ") {
             let st = field(&ow, b"stage").unwrap_or_default();
             if let [c @ b'1'..=b'6'] = st.as_slice() {
-                self.live_cp[usize::from(c - b'0')] = chop(o, b"cpdiag ").to_vec();
-                self.live_dirty = true;
+                if let Some(line) = self.live_cp.get_mut(usize::from(c - b'0')) {
+                    line.clear();
+                    line.extend_from_slice(chop(o, b"cpdiag "));
+                    self.live_dirty = true;
+                }
             }
         } else if let Some(b) = o.strip_prefix(b"src=aa navsession ") {
             self.live_session = b.to_vec();
@@ -4142,8 +4191,13 @@ impl BasicFilter {
             .iter()
             .any(|p| sw(o, p))
         {
-            self.live_conn[self.live_index] = cat(&[&l.stamp, b" ", o]);
-            self.live_index = (self.live_index + 1) & 15;
+            let index = self.live_index & 15;
+            let line = &mut self.live_conn[index];
+            line.clear();
+            line.extend_from_slice(&l.stamp);
+            line.push(b' ');
+            line.extend_from_slice(o);
+            self.live_index = (index + 1) & 15;
             self.live_dirty = true;
             self.live_now = true;
             if sw(o, b"patdiag v=1 ev=2 ") {
@@ -4217,9 +4271,10 @@ impl BasicFilter {
             kv(b"cplink.active", &nb(self.cpl_active));
             kv(b"cplink.last_fault", &self.cpl_fault);
             kv(b"cplink.last_event", &nb(self.cpl_last));
-            for i in 1..=20usize {
-                if self.cpl_count[i] > 0 {
-                    let v = cat(&[&self.cpl_first[i], b",", &self.cpl_end[i], b",", &nb(self.cpl_count[i])]);
+            for (i, ((&count, first), end)) in self.cpl_count.iter()
+                .zip(&self.cpl_first).zip(&self.cpl_end).enumerate().skip(1) {
+                if count > 0 {
+                    let v = cat(&[first, b",", end, b",", &nb(count)]);
                     kv(&cat(&[b"cplink.", &nb(i as i32)]), &v);
                 }
             }
@@ -4246,24 +4301,28 @@ impl BasicFilter {
         let a = field(b"a").unwrap_or_else(dash);
         let sig = cat(&[&d, b".", &e, b".", &a]);
         let pat = cat(&[b" ", &sig, b" "]);
-        if has(&self.head_seen[2], &pat) {
+        let [first, second, third] = &mut self.head_seen;
+        let target = if has(third, &pat) {
             self.head_sig_dropped += 1;
             return false;
-        }
-        for i in [1usize, 0] {
-            if has(&self.head_seen[i], &pat) {
-                self.head_seen[i + 1].extend_from_slice(&sig);
-                self.head_seen[i + 1].push(b' ');
-                return true;
-            }
-        }
-        self.head_seen[0].extend_from_slice(&sig);
-        self.head_seen[0].push(b' ');
+        } else if has(second, &pat) {
+            third
+        } else if has(first, &pat) {
+            second
+        } else {
+            first
+        };
+        target.extend_from_slice(&sig);
+        target.push(b' ');
         true
     }
 
     /// `append_long_stream`. 실패하면 false(셸 `failed`).
     fn append_stream(&mut self, l: &Ln, saved: &[u8], nav: bool, companion: bool) -> bool {
+        if let Some(rows) = &mut self.memory {
+            if nav { rows.nav.append(saved); } else { rows.events.append(saved); }
+            return true;
+        }
         let (stem, base, count, line_cap, byte_cap) = if nav { ("navlog.txt", 0usize, 8usize, NAV_LINE_CAP, NAV_BYTE_CAP) } else { ("events.txt", 8, 4, EVENT_LINE_CAP, EVENT_BYTE_CAP) };
         let size = saved.len() as i32 + 1;
         if size > byte_cap {
@@ -4298,15 +4357,20 @@ impl BasicFilter {
                 if super::shared::exists(&src) && std::fs::rename(&src, self.p(&name(i))).is_err() {
                     return false;
                 }
-                self.stream_lines[base + i] = self.stream_lines[base + j];
-                self.stream_bytes[base + i] = self.stream_bytes[base + j];
-                self.stream_first[base + i] = self.stream_first[base + j].clone();
-                self.stream_last[base + i] = self.stream_last[base + j].clone();
                 i = j;
             }
             if !write_file(&self.p(stem), b"", false) {
                 return false;
             }
+            // Move metadata with the files only after all renames succeeded.
+            // The two disjoint rings have eight navigation and four event slots.
+            fn rotate<T>(slots: &mut [T; 12], nav: bool) {
+                if nav { slots[..8].rotate_right(1) } else { slots[8..].rotate_right(1) }
+            }
+            rotate(&mut self.stream_lines, nav);
+            rotate(&mut self.stream_bytes, nav);
+            rotate(&mut self.stream_first, nav);
+            rotate(&mut self.stream_last, nav);
             self.stream_lines[base] = 0;
             self.stream_bytes[base] = 0;
             self.stream_first[base] = none();
@@ -4418,10 +4482,7 @@ impl BasicFilter {
         }
         self.sync_at = up;
         self.crash_syncs += 1;
-        extern "C" {
-            fn sync();
-        }
-        unsafe { sync() };
+        crate::sys::process::sync_files();
     }
 
     fn failed(&mut self) -> i32 {
@@ -4552,7 +4613,7 @@ impl BasicFilter {
 
     fn feed(&mut self, raw: &[u8], ring: Option<usize>) -> Result<FeedStatus, i32> {
         self.input += 1;
-        if self.input & 255 == 0 {
+        if self.memory.is_none() && self.input & 255 == 0 {
             self.stats();
             self.live_write(true, true);
         }
@@ -4667,7 +4728,7 @@ impl BasicFilter {
         let mut ok = self.classify(&mut l);
         // Only correlate admitted live rows. A replayed log must never sample current sockets.
         if self.live_row && !skip_equal && self.g.s_active != 1 {
-            if let Some(row) = self.aa_tcp.observe(&l).or_else(|| aa_video::observe(&l)).or_else(|| self.projection_net.observe(&l, ok)) {
+            if let Some(row) = self.aa_tcp.observe(&l, self.memory.is_none()).or_else(|| aa_video::observe(&l)).or_else(|| self.projection_net.observe(&l, ok)) {
                 if ok {
                     self.extra = row; // preserve existing systemevent and live.kv semantics
                 } else {
@@ -4742,6 +4803,7 @@ impl BasicFilter {
             }
         }
         self.head_taken = false;
+        if self.memory.is_some() { return Ok(FeedStatus::Continue); }
         if self.live_row {
             self.live_note(&l);
             self.live_write(false, true);
@@ -4825,6 +4887,23 @@ impl Filter for BasicFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_guidance_records_require_closed_numeric_fields() {
+        let turn = "v=1 seq=33 rev=16777215 step=5 type=2 base=300 target=8 view=1000 age=1000 kmh=60 wait=12000 why=3 tx=0";
+        for bad in [turn.replace("age=1000", "age=600001"), turn.replace("target=8", "target=road"),
+            turn.replace("kmh=60", "kmh=511"), turn.replace("wait=12000", "wait=15001")] {
+            assert!(!fixed_fields(NAVFILTER, bad.as_bytes()));
+        }
+        let bar = "v=1 seq=2 path=1 old=12 new=82 why=1 tx=2";
+        for (kind, row) in [(NAVFILTER, turn), (BAR_RESULT, bar)] {
+            assert!(fixed_fields(kind, row.as_bytes()));
+            for bad in [row.replace("tx=", "tx=3"), row.replace("seq=", "seq=0"),
+                row.replace("why=", "why=unknown"), format!("{row} to=road")] {
+                assert!(!fixed_fields(kind, bad.as_bytes()), "{bad}");
+            }
+        }
+    }
 
     #[test]
     fn pp_state_requires_the_complete_numeric_snapshot() {

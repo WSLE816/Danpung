@@ -15,8 +15,6 @@ unsafe extern "C" {
     fn dup2(src: i32, dest: i32) -> i32;
     fn close(fd: i32) -> i32;
     fn _exit(code: i32) -> !;
-    fn sync();
-    fn setpriority(which: i32, pid: u32, nice: i32) -> i32;
 }
 fn token(pid: u32) -> Option<String> {
     // 그룹 리더의 커널 starttime. qemu-user의 /proc/self/stat 에뮬레이션은
@@ -64,7 +62,10 @@ pub(super) fn signal(name: &str, sig: i32) {
     }
 }
 fn signal_pid(pid: u32, sig: i32) {
-    unsafe { kill(pid as i32, sig) };
+    if let Ok(id @ 2..) = i32::try_from(pid) {
+        // SAFETY: the caller verified the PID token. Never address init or a group.
+        unsafe { kill(id, sig) };
+    }
 }
 pub(super) struct Lock {
     dir: PathBuf,
@@ -79,11 +80,8 @@ impl Drop for Lock {
 }
 impl Lock {
     fn retire(dir: &Path) {
-        let gone = dir.with_file_name(format!(
-            "{}.gone.{}",
-            dir.file_name().unwrap().to_string_lossy(),
-            std::process::id()
-        ));
+        let Some(name) = dir.file_name() else { return };
+        let gone = dir.with_file_name(format!("{}.gone.{}", name.to_string_lossy(), std::process::id()));
         if fs::rename(dir, &gone).is_ok() {
             let _ = fs::remove_dir_all(gone);
         }
@@ -91,10 +89,8 @@ impl Lock {
     fn publish(dir: PathBuf) -> io::Result<Self> {
         let pid = std::process::id();
         let owner = identity(pid).ok_or(io::ErrorKind::NotFound)?;
-        let tmp = dir.with_file_name(format!(
-            "{}.{pid}.new",
-            dir.file_name().unwrap().to_string_lossy()
-        ));
+        let name = dir.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let tmp = dir.with_file_name(format!("{}.{pid}.new", name.to_string_lossy()));
         if tmp.exists() {
             fs::remove_dir_all(&tmp)?
         }
@@ -214,7 +210,7 @@ pub(super) fn job() -> Job {
 }
 pub(super) fn status() {
     let j = job();
-    println!("job={}\nkind={}\nrc={}", j.state, j.kind, j.rc);
+    replyln!("job={}\nkind={}\nrc={}", j.state, j.kind, j.rc);
     let p = runfile("job.out");
     if !regular(&p) {
         return;
@@ -235,8 +231,7 @@ pub(super) fn status() {
         let out = io::stdout();
         let mut lock = out.lock();
         for line in tail {
-            let _ = lock.write_all(b"out=");
-            let _ = lock.write_all(&line);
+            crate::output::track(lock.write_all(b"out=").and_then(|_| lock.write_all(&line)));
         }
     }
 }
@@ -246,6 +241,7 @@ pub(super) fn mark_read() {
     }
 }
 fn detach(keep: i32) -> io::Result<()> {
+    // SAFETY: only called in the detached job child before starting workers.
     if unsafe { setsid() } < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -254,6 +250,7 @@ fn detach(keep: i32) -> io::Result<()> {
         .write(true)
         .open("/dev/null")?;
     for fd in 0..3 {
+        // SAFETY: the live null handle replaces fds 0..2 before the child starts work.
         if unsafe { dup2(null.as_raw_fd(), fd) } < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -265,6 +262,8 @@ fn detach(keep: i32) -> io::Result<()> {
         .collect();
     for fd in fds {
         if fd > 2 && fd != keep {
+            // SAFETY: this single-threaded child has closed the /proc iterator. Only
+            // inherited fds remain here, except for the explicitly retained handoff socket.
             unsafe {
                 close(fd);
             }
@@ -287,9 +286,7 @@ pub(super) fn ready_stop() -> io::Result<()> {
         {
             let _ = writeln!(f, "{pid}");
         }
-        unsafe {
-            setpriority(0, pid, 0);
-        }
+        crate::sys::process::priority(pid, 0);
     }
     for name in PRODUCERS {
         signal(name, 15)
@@ -357,7 +354,7 @@ pub(super) fn capture_requested(requested: bool) -> io::Result<()> {
 pub(super) fn end_session() -> io::Result<()> {
     remove(&path(LOG).join("session"))?;
     remove(&runfile("stop.wall"))?;
-    unsafe { sync() }
+    crate::sys::process::sync_files();
     capture_requested(prop("persist.danpung.lane.log") == "1" && first(&runfile("paused")) != boot())
 }
 pub(super) fn drain_writers() -> i32 {
@@ -642,7 +639,7 @@ fn drain() -> i32 {
 }
 pub(super) fn launch(mut lock: Lock, args: &[&str]) -> i32 {
     let job_started = Instant::now();
-    let action = args[0];
+    let Some(&action) = args.first() else { return 1 };
     let kind = if args == ["pattern", "check"] {
         "check"
     } else {
@@ -661,6 +658,8 @@ pub(super) fn launch(mut lock: Lock, args: &[&str]) -> i32 {
     {
         return refuse("작업 상태를 준비하지 못했습니다.");
     }
+    // SAFETY: the control applet is single-threaded at dispatch. The child keeps only
+    // its UnixStream, detaches before starting work and terminates with _exit below.
     let pid = unsafe { fork() };
     if pid < 0 {
         return 1;
@@ -676,6 +675,7 @@ pub(super) fn launch(mut lock: Lock, args: &[&str]) -> i32 {
                 .append(true)
                 .custom_flags(NOFOLLOW)
                 .open(runfile("job.out"))?;
+            // SAFETY: the child exclusively owns both output slots. out stays open for both calls.
             if unsafe { dup2(out.as_raw_fd(), 1) } < 0 || unsafe { dup2(out.as_raw_fd(), 2) } < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -706,7 +706,7 @@ pub(super) fn launch(mut lock: Lock, args: &[&str]) -> i32 {
                     }
                     "pattern" => {
                         drop(lock.take());
-                        pattern::run(args[1])
+                        args.get(1).map_or(1, |case| pattern::run(case))
                     }
                     _ => 1,
                 }
@@ -740,6 +740,7 @@ pub(super) fn launch(mut lock: Lock, args: &[&str]) -> i32 {
             remove(&runfile("job.pid"))?;
             Ok(())
         })();
+        // SAFETY: end the detached child without running parent exit handlers.
         unsafe { _exit(if result.is_ok() { 0 } else { 1 }) }
     }
     drop(child);
@@ -767,7 +768,7 @@ pub(super) fn launch(mut lock: Lock, args: &[&str]) -> i32 {
     if result.is_err() {
         return 1;
     }
-    println!("job=started\njob_kind={kind}");
+    replyln!("job=started\njob_kind={kind}");
     0
 }
 fn parked() -> bool {
@@ -778,9 +779,9 @@ fn parked() -> bool {
 }
 pub(super) fn report_start(message: &str) {
     if parked() {
-        println!("차량 전원이 복귀할 때까지 기록을 대기합니다.");
+        replyln!("차량 전원이 복귀할 때까지 기록을 대기합니다.");
     } else {
-        println!("{message}");
+        replyln!("{message}");
     }
 }
 pub(super) fn ensure_service() -> bool {
@@ -844,7 +845,7 @@ pub(super) fn start() -> i32 {
         report_start("이미 기록 중입니다.");
         return 0;
     }
-    if state::unsaved(true) {
+    if state::ordinary_unsaved(true) {
         return refuse("저장하지 않은 기록이 있습니다. 먼저 USB에 저장하세요.");
     }
     let wall = Command::new("date")
@@ -860,9 +861,9 @@ pub(super) fn start() -> i32 {
     if atomic(&session, body.as_bytes(), 0o600).is_err() {
         return refuse("기록 표식을 쓸 수 없습니다.");
     }
-    unsafe { sync() }
+    crate::sys::process::sync_files();
     if state::move_own().is_err() {
-        println!("주의: 이전 자체 로그 일부를 옮기지 못했습니다.")
+        replyln!("주의: 이전 자체 로그 일부를 옮기지 못했습니다.")
     }
     if capture_requested(true).is_err() {
         let _ = end_session();

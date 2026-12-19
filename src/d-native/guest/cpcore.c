@@ -389,6 +389,15 @@ static int screen_round_trip(void *core,const struct DCarPlayCtxV2 *ctx) {
     if(create_screen(&screen)||!screen)return 104;
     if(start_screen(screen,session))return 105;
     if(pair(1,1,0,fds)||create_socket(&socket,fds[0])||!socket)return 106;
+    /* 바인딩이 헤더와 본문 사이에 끝나도 순정 판독기를 한 번만 호출하고 sp는 읽기 전용이다. */
+    unsigned stack[80], mock_screen[188]={0}, payload=0;
+    int no_reader[6]={0};
+    for(unsigned i=0;i<80;i++)stack[i]=~0u;
+    mock_screen[56/4]=4;
+    if(ctx->ops.screen_body(ctx,mock_screen,stack,no_reader,(void *)&payload)!=-22)return 132;
+    if(write(fds[1],"test",4)!=4 || ctx->ops.screen_body(ctx,mock_screen,stack,socket,(void *)&payload)
+       || memcmp(&payload,"test",4))return 133;
+    for(unsigned i=0;i<80;i++)if(stack[i]!=~0u)return 134;
     unsigned char frame[132]={4,0,0,0,2,0};
     if(write(fds[1],frame,sizeof frame)!=(int)sizeof frame || shutdown(fds[1],1))return 107;
     volatile unsigned canary[2]={0x13579bdu,0x2468aceu};

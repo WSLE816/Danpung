@@ -19,13 +19,14 @@ fn lookup<'a>(bytes: &'a [u8], zone: &str) -> Option<&'a [u8]> {
     let end = word(bytes, 20)? as usize;
     let rows = bytes.get(index..data)?;
     let bodies = bytes.get(data..end)?;
-    if index < 24 || rows.len() % 52 != 0 {
+    let (rows, tail) = rows.as_chunks::<52>();
+    if index < 24 || !tail.is_empty() {
         return None;
     }
-    let (mut low, mut high) = (0, rows.len() / 52);
+    let (mut low, mut high) = (0, rows.len());
     while low < high {
         let mid = low + (high - low) / 2;
-        let row = &rows[mid * 52..][..52];
+        let row = rows.get(mid)?;
         let name = row[..40].split(|&b| b == 0).next()?;
         match name.cmp(zone.as_bytes()) {
             Ordering::Less => low = mid + 1,
@@ -89,7 +90,7 @@ pub struct Zone {
 impl Zone {
     fn decode(bytes: &[u8]) -> Option<Self> {
         let first = block(bytes, 4)?;
-        let (body, width) = match bytes[4] {
+        let (body, width) = match *bytes.get(4)? {
             0 => (first, 4),
             b'2' | b'3' => (block(first.next, 8)?, 8),
             _ => return None,
@@ -140,11 +141,7 @@ impl Zone {
 
     fn offset(&self, sec: i64) -> i32 {
         let n = self.changes.partition_point(|&(t, _)| t <= sec);
-        if n == 0 {
-            self.initial
-        } else {
-            self.changes[n - 1].1
-        }
+        n.checked_sub(1).and_then(|i| self.changes.get(i)).map_or(self.initial, |&(_,offset)| offset)
     }
 
     pub fn stamp(&self, sec: i32, ns: u32) -> (String, String) {

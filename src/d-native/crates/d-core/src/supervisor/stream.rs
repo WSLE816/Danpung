@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::conn::Group;
 use crate::sys::{
-    logger::{Readers, RingId, BASIC_TAGS, DETAIL_TAGS},
+    logger::{Readers, RingId},
     tz::Zone,
 };
 use std::{
@@ -79,22 +79,14 @@ impl Source {
                     if e.tag == b"DanpungLogEpoch" && e.message.contains(&b'\n') {
                         return;
                     }
-                    let basic_tag = e.allowed(BASIC_TAGS);
-                    let detail_tag = e.allowed(DETAIL_TAGS);
-                    for message in e.message.split_inclusive(|&byte| byte == b'\n') {
-                        let msg = message.strip_suffix(b"\n").unwrap_or(message);
-                        let signal = crate::logd::high_signal(e.tag,msg);
-                        let basic = basic_tag || signal && crate::logd::numeric_diagnostic(e.tag,msg).is_some();
-                        let detail = detail_tag || signal;
-                        if basic || detail {
-                            let entry = crate::sys::logger::Entry { message, ..e };
-                            let epoch = (entry.tag == b"DanpungLogEpoch").then(|| (entry.pid, msg.to_vec()));
-                            let _ = tx.send(Ok(Frame {
-                                ring: e.ring, basic, detail, line: entry.threadtime(&zone),
-                                epoch, sequence: *cursor,
-                            }));
-                        }
-                    }
+                    crate::logd::Route::lines(e, |route, message, msg| {
+                        let entry = crate::sys::logger::Entry { message, ..e };
+                        let epoch = (entry.tag == b"DanpungLogEpoch").then(|| (entry.pid, msg.to_vec()));
+                        let _ = tx.send(Ok(Frame {
+                            ring: e.ring, basic: route.basic, detail: route.detail,
+                            line: entry.threadtime(&zone), epoch, sequence: *cursor,
+                        }));
+                    });
                 };
                 let result = if self.pipes.is_empty() {
                     self.readers.run_until(&flag, consume, |_| {})
@@ -147,7 +139,7 @@ impl Pump {
 struct ReaderTid(Arc<Mutex<u32>>);
 impl ReaderTid {
     fn register(slot: Arc<Mutex<u32>>, stop: &AtomicBool) -> Self {
-        let tid = unsafe { gettid() } as u32;
+        let tid = crate::sys::process::tid() as u32;
         {
             let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
             *guard = tid;
@@ -175,11 +167,6 @@ impl Drop for Pump {
     }
 }
 
-extern "C" {
-    fn gettid() -> i32;
-    fn setpriority(which: i32, who: u32, nice: i32) -> i32;
-}
-
 fn promote_tid(tid: u32) {
     if let Ok(mut tasks) = std::fs::OpenOptions::new()
         .append(true)
@@ -187,5 +174,5 @@ fn promote_tid(tid: u32) {
     {
         let _ = writeln!(tasks, "{tid}");
     }
-    unsafe { setpriority(0, tid, 0) };
+    crate::sys::process::priority(tid, 0);
 }

@@ -3,7 +3,7 @@
 //! rates/HE attributes and channel records in separate NEW_WIPHY messages.
 //! No station, network, MAC or wiphy name is retained.
 
-use super::{align4, build_request, family, header, le16, le32, receive, send, CAP, OK};
+use super::{align4, attribute, attributes, build_request, family, receive, send, CAP};
 use std::{os::fd::AsRawFd, time::Instant};
 
 const BUDGET_MS: i32 = 80;
@@ -16,10 +16,7 @@ const SEQ: u32 = 3;
 const MULTI: u16 = 2;
 
 fn next<'a>(data: &mut &'a [u8]) -> Option<(u16, &'a [u8])> {
-    let len = le16(data.get(..2)?) as usize;
-    let kind = le16(data.get(2..4)?);
-    let body = data.get(4..len)?;
-    *data = data.get(align4(len)..)?;
+    let (kind, body) = attribute(data)?;
     (kind & 0x4000 == 0).then_some((kind & 0x3fff, body))
 }
 
@@ -43,7 +40,8 @@ fn supported(mut data: &[u8]) -> bool {
             if feature.is_some() || v.len() != 4 {
                 return false;
             }
-            feature = Some(le32(v));
+            let Ok(bytes) = v.try_into() else {return false};
+            feature = Some(u32::from_le_bytes(bytes));
         }
     }
     feature.is_some_and(|bits| bits & 1 != 0)
@@ -164,20 +162,23 @@ impl Report {
             if self.parts > MAX_PARTS {
                 return None;
             }
-            let size = le32(packet.get(..4)?) as usize;
+            let size = u32::from_le_bytes(*packet.first_chunk()?) as usize;
             let msg = packet.get(..size)?;
             packet = packet.get(align4(size)..)?;
-            if size < 16 || le16(&msg[6..]) != MULTI || le32(&msg[8..]) != SEQ || le32(&msg[12..]) != pid {
+            let (h, body) = msg.split_first_chunk::<16>()?;
+            if h[6..8] != MULTI.to_le_bytes() || h[8..12] != SEQ.to_le_bytes()
+                || h[12..] != pid.to_le_bytes() {
                 return None;
             }
-            if le16(&msg[4..]) == 3 {
+            if h[4..6] == 3u16.to_le_bytes() {
                 // NLMSG_DONE. Reject interruption, trailing messages or non-zero errno.
-                return (packet.is_empty() && (size == 16 || size == 20 && le32(&msg[16..]) == 0)).then_some(true);
+                return (packet.is_empty() && (body.is_empty() || body == [0; 4])).then_some(true);
             }
-            if size < 20 || le16(&msg[4..]) != id || msg[16] != 3 || le16(&msg[18..]) != 0 {
+            let [3, _, 0, 0, attrs @ ..] = body else {return None};
+            if h[4..6] != id.to_le_bytes() {
                 return None;
             }
-            self.fragment(index, &msg[20..])?;
+            self.fragment(index, attrs)?;
         }
         Some(false)
     }
@@ -215,7 +216,7 @@ pub(super) fn read(index: u32, reply: &mut [u8; CAP]) -> Option<Vec<u8>> {
     ask[..4].copy_from_slice(&20u32.to_le_bytes());
     send(fd, &ask[..20])?;
     let n = receive(fd, reply, left(start)?)?;
-    if header(&reply[..n], id, 2, pid, GET_PROTOCOL_FEATURES) != OK || !supported(&reply[20..n]) {
+    if !supported(attributes(reply.get(..n)?, id, 2, pid, GET_PROTOCOL_FEATURES).ok()?) {
         return None;
     }
     send(fd, &request(id, pid, index))?;

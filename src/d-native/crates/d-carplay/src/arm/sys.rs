@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! KitKat Bionic 호출. kitkat19_symbols.json 허용 집합만 쓴다.
 use core::ffi::{c_char, c_int, c_long, c_void};
+use d_projection_ipc::local::Fd;
 
 #[repr(C)]
 pub struct Timespec {
@@ -9,15 +10,14 @@ pub struct Timespec {
 }
 
 extern "C" {
-    pub fn getpid() -> c_int;
-    pub fn open(path: *const c_char, flags: c_int, ...) -> c_int;
-    pub fn read(fd: c_int, data: *mut u8, len: usize) -> isize;
-    pub fn write(fd: c_int, data: *const u8, len: usize) -> isize;
-    pub fn close(fd: c_int) -> c_int;
+    fn getpid() -> c_int;
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+    fn read(fd: c_int, data: *mut u8, len: usize) -> isize;
+    fn write(fd: c_int, data: *const u8, len: usize) -> isize;
     pub fn unlink(path: *const c_char) -> c_int;
-    pub fn rename(from: *const c_char, to: *const c_char) -> c_int;
-    pub fn flock(fd: c_int, operation: c_int) -> c_int;
-    pub fn fchmod(fd: c_int, mode: u32) -> c_int;
+    fn rename(from: *const c_char, to: *const c_char) -> c_int;
+    fn flock(fd: c_int, operation: c_int) -> c_int;
+    fn fchmod(fd: c_int, mode: u32) -> c_int;
     pub fn clock_gettime(clock: c_int, time: *mut Timespec) -> c_int;
     pub fn nanosleep(req: *const Timespec, rem: *mut Timespec) -> c_int;
     pub fn pthread_create(
@@ -33,17 +33,23 @@ extern "C" {
     pub fn free(ptr: *mut c_void);
 }
 
-pub const O_RDONLY: c_int = 0;
-pub const O_WRONLY: c_int = 1;
-pub const O_CREAT: c_int = 0o100;
-pub const O_EXCL: c_int = 0o200;
-pub const O_NONBLOCK: c_int = 0o4000;
-pub const O_NOFOLLOW: c_int = 0o100000;
-pub const O_CLOEXEC: c_int = 0o2000000;
+const O_RDONLY: c_int = 0;
+const O_WRONLY: c_int = 1;
+const O_CREAT: c_int = 0o100;
+const O_EXCL: c_int = 0o200;
+const O_NONBLOCK: c_int = 0o4000;
+const O_NOFOLLOW: c_int = 0o100000;
+const O_CLOEXEC: c_int = 0o2000000;
+
+pub fn pid() -> u32 {
+    // SAFETY: no arguments. Bionic returns the current process ID.
+    unsafe { getpid() as u32 }
+}
 
 /// CLOCK_MONOTONIC 밀리초(2^32 순환).
 pub fn now_ms() -> u32 {
     let mut t = Timespec { sec: 0, nsec: 0 };
+    // SAFETY: the stack timespec has the KitKat long-width layout.
     if unsafe { clock_gettime(1, &mut t) } != 0 {
         return 0;
     }
@@ -57,6 +63,7 @@ pub fn sleep_ms(ms: u32) {
         sec: (ms / 1000) as c_long,
         nsec: ((ms % 1000) as c_long).wrapping_mul(1_000_000),
     };
+    // SAFETY: the timespec is initialized and the optional remainder is null.
     unsafe { nanosleep(&t, core::ptr::null_mut()) };
 }
 
@@ -73,7 +80,15 @@ impl Path {
             return None;
         }
         let mut at = 0usize;
-        for &b in dir.iter().chain(if dir.ends_with(b"/") { &b""[..] } else { &b"/"[..] }).chain(name) {
+        for &b in dir
+            .iter()
+            .chain(if dir.ends_with(b"/") {
+                &b""[..]
+            } else {
+                &b"/"[..]
+            })
+            .chain(name)
+        {
             *bytes.get_mut(at)? = b;
             at = at.checked_add(1)?;
         }
@@ -82,40 +97,78 @@ impl Path {
     pub fn as_ptr(&self) -> *const c_char {
         self.bytes.as_ptr().cast()
     }
+
+    // All paths are created by join with a trailing NUL and no interior NUL.
+    pub fn open_read(&self) -> Result<Fd, c_int> {
+        self.open(O_RDONLY)
+    }
+
+    pub fn open_rw(&self) -> Result<Fd, c_int> {
+        self.open(2) // O_RDWR
+    }
+
+    fn open(&self, mode: c_int) -> Result<Fd, c_int> {
+        let flags = mode | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
+        // SAFETY: a borrowed terminated path and non-creating flags. Only
+        // the successful branch takes ownership of the newly returned fd.
+        unsafe {
+            let raw = open(self.as_ptr(), flags);
+            if raw < 0 {
+                Err(last_errno())
+            } else {
+                Ok(Fd::from_raw(raw))
+            }
+        }
+    }
+
+    pub fn try_lock(&self) -> Option<Fd> {
+        let fd = self.open_read().ok()?;
+        // SAFETY: flock borrows the open directory. The guard releases it on drop.
+        (unsafe { flock(fd.raw(), 2 | 4) } == 0).then_some(fd)
+    }
+
+    pub fn remove(&self) -> bool {
+        // SAFETY: self owns the terminated path throughout unlink.
+        unsafe { unlink(self.as_ptr()) == 0 }
+    }
+
+    pub fn rename_to(&self, dest: &Self) -> bool {
+        // SAFETY: both terminated strings are live until rename returns.
+        unsafe { rename(self.as_ptr(), dest.as_ptr()) == 0 }
+    }
+
+    /// Oversized files are invalid, including a nonempty file with a zero-size limit.
+    pub fn read_small(&self, out: &mut [u8]) -> Option<usize> {
+        let fd = self.open_read().ok()?;
+        let n = read_prefix(&fd, out)?;
+        if n == out.len() && read_prefix(&fd, &mut [0u8])? != 0 {
+            return None;
+        }
+        Some(n)
+    }
 }
 
-/// 한 번에 들어가는 작은 파일만 읽는다(초과·오류는 None). EINTR은 네 번까지 다시 읽는다.
-pub fn read_small(path: *const c_char, out: &mut [u8]) -> Option<usize> {
-    let fd = unsafe { open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) };
-    if fd < 0 {
-        return None;
-    }
+/// Read at most one bounded prefix. A signal storm must not trap an OEM callback.
+pub fn read_prefix(fd: &Fd, out: &mut [u8]) -> Option<usize> {
     let mut count = 0usize;
     let mut interrupts = 0u32;
-    let result = loop {
-        let Some(rest) = out.get_mut(count..) else {
-            break None;
-        };
-        if rest.is_empty() {
-            // 남는 바이트가 있으면 크기 초과
-            let mut spare = 0u8;
-            break (unsafe { read(fd, &mut spare, 1) } == 0).then_some(count);
-        }
-        let n = unsafe { read(fd, rest.as_mut_ptr(), rest.len()) };
+    while count < out.len() {
+        let rest = out.get_mut(count..)?;
+        // SAFETY: the remaining slice is writable for the requested length.
+        let n = unsafe { read(fd.raw(), rest.as_mut_ptr(), rest.len()) };
         if n == 0 {
-            break Some(count);
+            break;
         }
         if n < 0 {
-            if unsafe { *errno() } == 4 && interrupts < 4 {
-                interrupts = interrupts.saturating_add(1);
-                continue;
+            if last_errno() != 4 || interrupts >= 4 {
+                return None;
             }
-            break None;
+            interrupts = interrupts.saturating_add(1);
+            continue;
         }
-        count = count.saturating_add(n as usize);
-    };
-    unsafe { close(fd) };
-    result
+        count = count.checked_add(n as usize)?;
+    }
+    Some(count)
 }
 
 extern "C" {
@@ -123,14 +176,28 @@ extern "C" {
     fn errno() -> *mut c_int;
 }
 
-pub fn last_errno() -> c_int { unsafe { *errno() } }
+pub fn last_errno() -> c_int {
+    // SAFETY: Bionic returns a pointer to errno for the calling thread.
+    unsafe { *errno() }
+}
 
-pub fn exists(path: *const c_char) -> bool {
-    let fd = unsafe { open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) };
-    if fd < 0 {
-        return false;
+fn write_all(fd: &Fd, mut rest: &[u8]) -> bool {
+    let mut interrupts = 0u32;
+    while !rest.is_empty() {
+        // SAFETY: write only reads the remaining slice and never retains it.
+        let n = unsafe { write(fd.raw(), rest.as_ptr(), rest.len()) };
+        if n < 0 && last_errno() == 4 && interrupts < 4 {
+            interrupts = interrupts.saturating_add(1);
+            continue;
+        }
+        if n <= 0 {
+            return false;
+        }
+        let Some(after) = rest.get(n as usize..) else {
+            return false;
+        };
+        rest = after;
     }
-    unsafe { close(fd) };
     true
 }
 
@@ -139,22 +206,26 @@ pub fn replace(dir: &[u8], name: &[u8], tmp: &[u8], data: &[u8]) -> bool {
     let (Some(dest), Some(temp)) = (Path::join(dir, name), Path::join(dir, tmp)) else {
         return false;
     };
-    unsafe {
-        unlink(temp.as_ptr());
-        let fd = open(
+    temp.remove();
+    // SAFETY: the temporary path is terminated. O_EXCL creates a new file
+    // with the supplied mode. Only a nonnegative result is owned here.
+    let fd = unsafe {
+        let raw = open(
             temp.as_ptr(),
             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
             0o600,
         );
-        if fd < 0 {
+        if raw < 0 {
             return false;
         }
-        let ok = fchmod(fd, 0o600) == 0 && write(fd, data.as_ptr(), data.len()) == data.len() as isize;
-        close(fd);
-        if ok && rename(temp.as_ptr(), dest.as_ptr()) == 0 {
-            return true;
-        }
-        unlink(temp.as_ptr());
-        false
+        Fd::from_raw(raw)
+    };
+    // SAFETY: fchmod borrows the owned descriptor and takes a scalar mode.
+    let ok = unsafe { fchmod(fd.raw(), 0o600) } == 0 && write_all(&fd, data);
+    drop(fd);
+    if ok && temp.rename_to(&dest) {
+        return true;
     }
+    temp.remove();
+    false
 }

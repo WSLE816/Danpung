@@ -2031,8 +2031,76 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     private Handler wiredRouteQueue;
     private Object wiredRouteOutput, wiredRouteScope;
     private Runnable wiredClearRetry;
+    private Runnable revokeDestination;
+    // Wired generation numbers may survive a transport switch. The queue
+    // binding itself is discarded on detach, even while sUsb is still set.
+    public static Object wiredDestinationScope(Object output) {
+        DanpungProjectionOwner o = current;
+        if (o == null) return null;
+        synchronized (o) {
+            return current == o && o.wiredRouteOutput == output ? o.wiredRouteScope : null;
+        }
+    }
+    private java.lang.ref.WeakReference<RouteTicket> stoppedTicket;
+    private long stoppedAt;
+
+    private void cancelDestinationLocked() {
+        Runnable revoke = revokeDestination;
+        revokeDestination = null;
+        if (revoke != null) revoke.run(); // volatile invalidation, never takes the CP turn lock
+    }
+
+    // Capture a phone-declared end before the stock parser clears the route.
+    // Do not call the CP turn code while holding the session monitor.
+    private void markDestinationEnd(RouteDispatch d, RouteTicket retiring) {
+        try {
+            if (retiring == null && !dispatchStillLive(d, d.output)) return;
+            Object token = retiring != null ? retiring : d.ticket != null ? d.ticket : wiredDestinationScope(d.output);
+            // Some phones relinquish Controller just before the terminal
+            // update. NA may witness only Inactive on this exact ticket,
+            // never a new route, maneuver, lane update or watchdog refresh.
+            String method = "destinationEnd";
+            if (retiring != null) {
+                boolean observed = routeOwner(retiring.sender, retiring.binder, d.output, "NA");
+                if (!observed && !routeController(retiring.sender, retiring.binder, d.output)) return;
+                synchronized (this) {
+                    if (!recentStopLocked(retiring) && !(observed && retiringLocked(retiring, d.output))) return;
+                }
+                if (observed) method = "releasedDestinationEnd";
+            }
+            Object mark = Class.forName("kr.danpung.DanpungCpTurn")
+                    .getMethod(method, Object.class, Object.class, Object.class)
+                    .invoke(null, d.output, d.message, token);
+            if (!(mark instanceof Runnable)) return;
+            synchronized (this) {
+                if (current != this || (retiring != null
+                        ? !recentStopLocked(retiring) && !retiringLocked(retiring, d.output)
+                        : !dispatchStillLive(d, d.output))) {
+                    ((Runnable)mark).run();
+                    return;
+                }
+                cancelDestinationLocked();
+                revokeDestination = (Runnable)mark;
+            }
+        } catch (Throwable ignored) { /* always preserve the OEM end */ }
+    }
+
+    private boolean retiringLocked(RouteTicket ticket, Object output) {
+        return ticket.liveLocked() && requestedSubscription == ticket && ticket.output == output
+                && ticket.queue != null && ticket.inputThread == Thread.currentThread()
+                && ticket.written != null && !ticket.ended && ticket.stoppedMs < 0;
+    }
+
+    private boolean recentStopLocked(RouteTicket stopped) {
+        long age = routeMillis() - stoppedAt;
+        return current == this && stoppedTicket != null && stoppedTicket.get() == stopped
+                && subscription == null && requestedSubscription == null && routeLiveLocked(stopped.generation)
+                && age >= 0L && age <= 500L;
+    }
 
     private void cancelWiredClearRetryLocked() {
+        stoppedTicket = null;
+        cancelDestinationLocked();
         if (wiredClearRetry != null && wiredRouteQueue != null) wiredRouteQueue.removeCallbacks(wiredClearRetry);
         wiredClearRetry = null;
         wiredRouteQueue = null;
@@ -2156,6 +2224,27 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     }
                     return;
                 }
+                // Silence alone may be expected in a tunnel. Keep the ordinary
+                // subscription probe. Only defer its final sweep while this
+                // exact successful receipt is being advanced by vehicle speed.
+                // Never defer an explicit end or a stopped subscription.
+                boolean keep=false;
+                if(!loss && stamp!=null) {
+                    try {
+                        keep=Boolean.TRUE.equals(Class.forName("kr.danpung.DanpungCpTurn")
+                                .getMethod("tunnelHolding",Object.class,Object.class)
+                                .invoke(null,target,stamp));
+                    } catch(Throwable unavailable) { }
+                }
+                if(keep) {
+                    synchronized(owner) {
+                        if(!ended && stoppedMs<0 && sameProbeLocked() && writeSeq==wSeq) {
+                            clearAttempts=0;
+                            postLocked(1000L);
+                            return;
+                        }
+                    }
+                }
                 Object expired=Class.forName("kr.danpung.DanpungCpTurn")
                         .getMethod("expireRoute",Object.class,Object.class,java.util.concurrent.Callable.class)
                         .invoke(null,target,stamp,this);
@@ -2170,10 +2259,14 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     static long routeMillis() { return java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(monoNs()); }
 
     private static boolean routeController(Object sender, Object binder, Object output) {
+        return routeOwner(sender, binder, output, "Controller");
+    }
+
+    private static boolean routeOwner(Object sender, Object binder, Object output, String expected) {
         try {
             Class<?> type=sender.getClass();
             Object mode=read(type,"ar",sender);
-            if (!(mode instanceof Enum) || !"Controller".equals(((Enum<?>)mode).name()) ||
+            if (!(mode instanceof Enum) || !expected.equals(((Enum<?>)mode).name()) ||
                     read(type,"ah",sender) != output) return false;
             return binder != null && binder == read(type,"ac",sender);
         } catch (Throwable error) { return false; }
@@ -2312,7 +2405,26 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     public static void routeStopped(Object sender) {
         DanpungProjectionOwner o=current;
         if(o!=null) synchronized(o) {
-            if(o.requestedSubscription!=null && o.requestedSubscription.sender==sender) o.cancelRouteLocked();
+            if(o.requestedSubscription!=null && o.requestedSubscription.sender==sender) {
+                RouteTicket t = o.subscription;
+                boolean tail = t != null && t == o.requestedSubscription && t.written != null
+                        && t.queue != null && t.liveLocked();
+                Runnable prior = o.revokeDestination;
+                if (tail) o.revokeDestination = null;
+                o.cancelRouteLocked();
+                if (tail) {
+                    o.revokeDestination = prior;
+                    // The retired ticket is deliberately weak on both sides.
+                    // Keep it reachable only for this short late packet window.
+                    // Its run() sees a dead subscription and cannot resubscribe.
+                    try {
+                        if (t.queue.postDelayed(t, 501L)) {
+                            o.stoppedTicket = new java.lang.ref.WeakReference<RouteTicket>(t);
+                            o.stoppedAt = routeMillis();
+                        }
+                    } catch (RuntimeException unavailable) { /* no late observation */ }
+                }
+            }
         }
     }
     /** Captured before the OEM Stop IPC. A delayed completion may not disarm a newer Start. */
@@ -2534,6 +2646,21 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         }
     }
 
+    /** Bind a confirmed Arrived write to this exact OEM route queue, including wired sessions. */
+    public static Object scheduleArrival(Object output, Object task) {
+        DanpungProjectionOwner o = current;
+        RouteDispatch dispatch = ROUTE_DISPATCH.get();
+        if (o == null || output == null || !(task instanceof Runnable) || dispatch == null
+                || dispatch.output != output || dispatch.laneOnly || dispatch.token == null
+                || !dispatchStillLive(dispatch, output)) return null;
+        synchronized (o) {
+            ClearRetry guard = new ClearRetry(o, dispatch.ticket, output);
+            if (guard.queue == null || !guard.liveLocked()
+                    || !guard.queue.postDelayed((Runnable)task, 3000L)) return null;
+            return guard;
+        }
+    }
+
     public static boolean scheduleClearRetry(final Object output, long delayMs) {
         DanpungProjectionOwner o = current;
         if (o == null || output == null) return false;
@@ -2588,6 +2715,10 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     wd.wiredToken = wiredToken;
                     wd.token = signal == 0 ? null : wiredToken;
                     wd.approved = true;
+                    if (signal == 0) o.markDestinationEnd(wd, null);
+                    else synchronized (o) {
+                        if (dispatchStillLive(wd, output)) o.cancelDestinationLocked();
+                    }
                 } else if (laneOnlyRouteSignal(output, message)) {
                     wd.wiredToken = wiredToken;
                     wd.token = LANE_ONLY_TOKEN;
@@ -2598,12 +2729,34 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             }
             RouteDispatch dispatch=new RouteDispatch(output,message);
             ROUTE_DISPATCH.set(dispatch);
-            RouteTicket t;
+            RouteTicket t, stopped;
             synchronized(o) {
                 t=o.subscription;
-                if(t==null || !t.liveLocked() || t.acceptedUptime<=0L) return;
+                stopped = o.stoppedTicket == null ? null : o.stoppedTicket.get();
+                if (t == null) {
+                    // A final Inactive may trail DISABLE, Stop and sendHudBlank.
+                    // Observe only on that exact queue. Never approve this input,
+                    // restore the subscription, refresh a watchdog or call OEM.
+                    if (stopped == null || !o.recentStopLocked(stopped) || stopped.output != output
+                            || stopped.queue != queue || stopped.inputThread != Thread.currentThread()
+                            || event.getWhen() <= stopped.acceptedUptime) return;
+                } else if(!t.liveLocked() || t.acceptedUptime<=0L) return;
             }
-            if(!routeController(t.sender,t.binder,output)) return;
+            if (t == null) {
+                o.markDestinationEnd(dispatch, stopped);
+                return;
+            }
+            if (!routeController(t.sender, t.binder, output)) {
+                // The release callback and the final 0x5201 can race on
+                // distinct loopers. Observe both orderings without approving
+                // input on the no-longer-owned projection.
+                synchronized (o) {
+                    if (!o.retiringLocked(t, output) || t.queue != queue
+                            || event.getWhen() <= t.acceptedUptime) return;
+                }
+                o.markDestinationEnd(dispatch, t);
+                return;
+            }
             if (event.getWhen() <= t.acceptedUptime) {
                 synchronized (o) {
                     if (t.liveLocked() && (t.queue == null || (t.queue == queue && t.output == output
@@ -2634,6 +2787,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 if(t.ended && signal!=2)return;
                 t.drainingOldInput = false;
                 boolean wasEnded = t.ended;
+                if (signal != 0) o.cancelDestinationLocked();
                 t.ended=signal==0;t.stoppedMs=-1L;
                 t.queue=queue; t.inputThread=Thread.currentThread(); t.output=output; t.inputMs=routeMillis();
                 t.pulse++;
@@ -2663,6 +2817,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     t.postLocked(delay);
                 }
             }
+            if (signal == 0) o.markDestinationEnd(dispatch, null);
         } catch(Throwable ignored) { }
     }
     /** Bind a successful OEM write to the real route handler and its captured subscription. */

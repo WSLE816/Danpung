@@ -19,18 +19,23 @@ impl<T> Default for Section<T> {
 }
 impl<T: Clone + Hash + Eq> Section<T> {
     fn add(&mut self, k: T) -> bool {
-        if self.pos.contains_key(&k) {
+        let std::collections::hash_map::Entry::Vacant(entry) = self.pos.entry(k) else {
             return false;
-        }
-        self.pos.insert(k.clone(), 0);
-        self.order.push(k);
+        };
+        self.order.push(entry.key().clone());
+        entry.insert(0);
         true
     }
-    fn offset(&mut self, k: &T, off: usize) {
-        *self.pos.get_mut(k).unwrap() = off as u32
+
+    // Reuse the keys gathered before layout. Re-inserting a deep copy here
+    // used to clone whole annotations even when only the offset changed.
+    fn offset(pos: &mut HashMap<T, u32>, k: &T, off: usize) -> Result<()> {
+        let slot = pos.get_mut(k).ok_or("missing section item")?;
+        *slot = u32::try_from(off).map_err(|_| "section offset overflow")?;
+        Ok(())
     }
-    fn at(&self, k: &T) -> u32 {
-        self.pos[k]
+    fn at(&self, k: &T) -> Result<u32> {
+        self.pos.get(k).copied().ok_or_else(|| "unregistered DEX item".into())
     }
 }
 impl Section<Id> {
@@ -40,15 +45,11 @@ impl Section<Id> {
             self.pos.insert(id, i as u32);
         }
     }
-    fn index(&self, id: Id) -> u32 {
-        if id == NONE {
-            NONE
-        } else {
-            self.pos[&id]
-        }
+    fn index(&self, id: Id) -> Result<u32> {
+        if id == NONE { Ok(NONE) } else { self.at(&id) }
     }
-    fn plus(&self, id: Id) -> u32 {
-        self.index(id).wrapping_add(1)
+    fn plus(&self, id: Id) -> Result<u32> {
+        Ok(self.index(id)?.wrapping_add(1))
     }
 }
 
@@ -174,16 +175,16 @@ impl Indexes {
             }
         }
     }
-    fn set_index(&self, anns: &Anns) -> u32 {
+    fn set_index(&self, anns: &Anns) -> Result<u32> {
         if anns.is_empty() {
-            0
+            Ok(0)
         } else {
             self.sets.at(anns)
         }
     }
-    fn list_index(&self, list: &Vec<Id>) -> u32 {
+    fn list_index(&self, list: &Vec<Id>) -> Result<u32> {
         if list.is_empty() {
-            0
+            Ok(0)
         } else {
             self.lists.at(list)
         }
@@ -269,17 +270,21 @@ impl Indexes {
         }
         Ok(())
     }
-    fn annotation_bytes(&self, b: &mut Vec<u8>, a: &Annotation) {
-        b.uleb(self.types.index(a.ty));
+    fn annotation_bytes(&self, b: &mut Vec<u8>, a: &Annotation) -> Result<()> {
+        b.uleb(self.types.index(a.ty)?);
         b.uleb(a.elements.len() as u32);
-        let mut fields: Vec<_> = a.elements.iter().collect();
-        fields.sort_by_key(|x| self.strings.index(x.0));
-        for (k, v) in fields {
-            b.uleb(self.strings.index(*k));
-            self.encode(b, v)
+        let mut fields = Vec::with_capacity(a.elements.len());
+        for (k, v) in &a.elements {
+            fields.push((self.strings.index(*k)?, v));
         }
+        fields.sort_by_key(|x| x.0);
+        for (k, v) in fields {
+            b.uleb(k);
+            self.encode(b, v)?;
+        }
+        Ok(())
     }
-    fn encode(&self, b: &mut Vec<u8>, v: &Value) {
+    fn encode(&self, b: &mut Vec<u8>, v: &Value) -> Result<()> {
         match v {
             Value::Number(t, bits) => {
                 let (n, raw) = match *t {
@@ -299,10 +304,10 @@ impl Indexes {
             }
             Value::Index(t, id) => {
                 let raw = match t {
-                    0x17 => self.strings.index(*id),
-                    0x18 => self.types.index(*id),
-                    0x1a => self.methods.index(*id),
-                    _ => self.fields.index(*id),
+                    0x17 => self.strings.index(*id)?,
+                    0x18 => self.types.index(*id)?,
+                    0x1a => self.methods.index(*id)?,
+                    _ => self.fields.index(*id)?,
                 };
                 let n = 4 - raw.leading_zeros().min(31) / 8;
                 b.push(*t | (((n - 1) as u8) << 5));
@@ -312,16 +317,17 @@ impl Indexes {
                 b.push(0x1c);
                 b.uleb(list.len() as u32);
                 for x in list {
-                    self.encode(b, x)
+                    self.encode(b, x)?;
                 }
             }
             Value::Nested(a) => {
                 b.push(0x1d);
-                self.annotation_bytes(b, a)
+                self.annotation_bytes(b, a)?;
             }
             Value::Bool(v) => b.push(0x1f | ((*v as u8) << 5)),
             Value::Null => b.push(0x1e),
         }
+        Ok(())
     }
     fn debug(&self, b: &mut Vec<u8>, debug: &Debug) -> Result<()> {
         let mut line = debug
@@ -338,7 +344,7 @@ impl Indexes {
         b.uleb(line as u32);
         b.uleb(debug.names.len() as u32);
         for &i in &debug.names {
-            b.uleb(self.strings.plus(i))
+            b.uleb(self.strings.plus(i)?)
         }
         let mut pc = 0;
         for &(pos, ref item) in &debug.events {
@@ -347,23 +353,7 @@ impl Indexes {
             }
             let mut delta = pos - pc;
             pc = pos;
-            if let DebugOp::Line(target) = *item {
-                let mut change = target.wrapping_sub(line);
-                line = target;
-                if !(-4..=10).contains(&change) {
-                    b.push(2);
-                    b.sleb(change);
-                    change = 0
-                }
-                if delta > if change < 2 { 16 } else { 15 } {
-                    b.push(1);
-                    b.uleb(delta);
-                    delta = 0
-                }
-                b.push((14 + delta as i32 * 15 + change) as u8);
-                continue;
-            }
-            if delta != 0 {
+            if delta != 0 && !matches!(item, DebugOp::Line(_)) {
                 b.push(1);
                 b.uleb(delta)
             }
@@ -371,10 +361,10 @@ impl Indexes {
                 DebugOp::Local(reg, name, ty, sig) => {
                     b.push(if sig == NONE { 3 } else { 4 });
                     b.uleb(reg);
-                    b.uleb(self.strings.plus(name));
-                    b.uleb(self.types.plus(ty));
+                    b.uleb(self.strings.plus(name)?);
+                    b.uleb(self.types.plus(ty)?);
                     if sig != NONE {
-                        b.uleb(self.strings.plus(sig))
+                        b.uleb(self.strings.plus(sig)?)
                     }
                 }
                 DebugOp::End(r) => {
@@ -389,9 +379,23 @@ impl Indexes {
                 DebugOp::Epilogue => b.push(8),
                 DebugOp::File(name) => {
                     b.push(9);
-                    b.uleb(self.strings.plus(name))
+                    b.uleb(self.strings.plus(name)?)
                 }
-                DebugOp::Line(_) => unreachable!(),
+                DebugOp::Line(target) => {
+                    let mut change = target.wrapping_sub(line);
+                    line = target;
+                    if !(-4..=10).contains(&change) {
+                        b.push(2);
+                        b.sleb(change);
+                        change = 0
+                    }
+                    if delta > if change < 2 { 16 } else { 15 } {
+                        b.push(1);
+                        b.uleb(delta);
+                        delta = 0
+                    }
+                    b.push((14 + delta as i32 * 15 + change) as u8);
+                }
             }
         }
         b.push(0);
@@ -420,11 +424,11 @@ impl Indexes {
                         let count =
                             p.words(p.methods[id].sig) + u32::from(!matches!(op, 0x71 | 0x77));
                         outs = outs.max(count);
-                        self.methods.index(id)
+                        self.methods.index(id)?
                     }
-                    Ref::Field => self.fields.index(id),
-                    Ref::String => self.strings.index(id),
-                    Ref::Type => self.types.index(id),
+                    Ref::Field => self.fields.index(id)?,
+                    Ref::String => self.strings.index(id)?,
+                    Ref::Type => self.types.index(id)?,
                 };
                 if op == 0x1b {
                     b.word(v);
@@ -450,7 +454,7 @@ impl Indexes {
             contents.uleb(handlers.order.len() as u32);
             for n in 0..handlers.order.len() {
                 let list = handlers.order[n];
-                handlers.offset(&list, contents.len());
+                Section::offset(&mut handlers.pos, &list, contents.len())?;
                 let count = list.len() as i32;
                 contents.sleb(if list.last().ok_or("no handlers")?.0 == NONE {
                     1 - count
@@ -459,7 +463,7 @@ impl Indexes {
                 });
                 for &(t, addr) in list {
                     if t != NONE {
-                        contents.uleb(self.types.index(t))
+                        contents.uleb(self.types.index(t)?)
                     }
                     contents.uleb(addr);
                 }
@@ -468,7 +472,7 @@ impl Indexes {
                 b.word(tr.start);
                 b.small(u16::try_from(tr.end - tr.start).map_err(|_| "try range overflow")?);
                 b.small(
-                    u16::try_from(handlers.at(&&tr.handlers))
+                    u16::try_from(handlers.at(&&tr.handlers)?)
                         .map_err(|_| "catch offset overflow")?,
                 );
             }
@@ -596,60 +600,63 @@ pub fn build(p: &mut Pool, classes: &mut [Class]) -> Result<Vec<u8>> {
         b.push(0);
     }
     for (i, &t) in idx.types.order.iter().enumerate() {
-        b.put(starts[1] + 4 * i, idx.strings.index(t))
+        b.put(starts[1] + 4 * i, idx.strings.index(t)?)
     }
     b.align();
     map.add(0x1001, b.len(), idx.lists.order.len());
     for list in &idx.lists.order {
         b.align();
-        idx.lists.pos.insert(list.clone(), b.len() as u32);
+        Section::offset(&mut idx.lists.pos, list, b.len())?;
         b.word(list.len() as u32);
         for &ty in list {
-            b.small(idx.types.index(ty) as u16)
+            b.small(idx.types.index(ty)? as u16)
         }
     }
     for (i, &id) in idx.protos.order.iter().enumerate() {
         let off = starts[2] + 12 * i;
         let proto = &p.protos[id];
-        b.put(off, idx.strings.index(idx.shorty[&id]));
-        b.put(off + 4, idx.types.index(proto.ret));
-        b.put(off + 8, idx.list_index(&proto.args));
+        b.put(off, idx.strings.index(*idx.shorty.get(&id).ok_or("missing short descriptor")?)?);
+        b.put(off + 4, idx.types.index(proto.ret)?);
+        b.put(off + 8, idx.list_index(&proto.args)?);
     }
     for (i, &id) in idx.fields.order.iter().enumerate() {
         let at = starts[3] + 8 * i;
         let f = p.fields[id];
-        b.put(at, idx.types.index(f.owner) | idx.types.index(f.sig) << 16);
-        b.put(at + 4, idx.strings.index(f.name));
+        b.put(at, idx.types.index(f.owner)? | idx.types.index(f.sig)? << 16);
+        b.put(at + 4, idx.strings.index(f.name)?);
     }
     for (i, &id) in idx.methods.order.iter().enumerate() {
         let at = starts[4] + 8 * i;
         let m = p.methods[id];
-        b.put(at, idx.types.index(m.owner) | idx.protos.index(m.sig) << 16);
-        b.put(at + 4, idx.strings.index(m.name));
+        b.put(at, idx.types.index(m.owner)? | idx.protos.index(m.sig)? << 16);
+        b.put(at + 4, idx.strings.index(m.name)?);
     }
     map.add(0x2005, b.len(), idx.arrays.order.len());
     for values in &idx.arrays.order {
-        idx.arrays.pos.insert(values.clone(), b.len() as u32);
+        Section::offset(&mut idx.arrays.pos, values, b.len())?;
         b.uleb(values.len() as u32);
         for v in values {
-            idx.encode(&mut b, v)
+            idx.encode(&mut b, v)?;
         }
     }
     map.add(0x2004, b.len(), idx.annotations.order.len());
     for ann in &idx.annotations.order {
-        idx.annotations.pos.insert(ann.clone(), b.len() as u32);
+        Section::offset(&mut idx.annotations.pos, ann, b.len())?;
         b.push(ann.visibility);
-        idx.annotation_bytes(&mut b, ann);
+        idx.annotation_bytes(&mut b, ann)?;
     }
     b.align();
     map.add(0x1003, b.len(), idx.sets.order.len());
     for anns in &idx.sets.order {
-        idx.sets.pos.insert(anns.clone(), b.len() as u32);
-        let mut v: Vec<_> = anns.iter().collect();
-        v.sort_by_key(|a| idx.types.index(a.ty));
-        b.word(v.len() as u32);
-        for a in v {
-            b.word(idx.annotations.at(a))
+        Section::offset(&mut idx.sets.pos, anns, b.len())?;
+        let mut entries = Vec::with_capacity(anns.len());
+        for a in anns {
+            entries.push((idx.types.index(a.ty)?, idx.annotations.at(a)?));
+        }
+        entries.sort_by_key(|row| row.0);
+        b.word(entries.len() as u32);
+        for (_, off) in entries {
+            b.word(off);
         }
     }
     let mut offset = b.len();
@@ -660,7 +667,7 @@ pub fn build(p: &mut Pool, classes: &mut [Class]) -> Result<Vec<u8>> {
             if m.params.iter().all(|x| x.is_empty()) {
                 continue;
             }
-            let offsets: Vec<_> = m.params.iter().map(|a| idx.set_index(a)).collect();
+            let offsets = m.params.iter().map(|a| idx.set_index(a)).collect::<Result<Vec<_>>>()?;
             let value = param_sets.entry(offsets.clone()).or_insert_with(|| {
                 let pos = b.len() as u32;
                 b.word(offsets.len() as u32);
@@ -678,24 +685,20 @@ pub fn build(p: &mut Pool, classes: &mut [Class]) -> Result<Vec<u8>> {
     let mut simple = HashMap::new();
     let mut count = 0;
     for c in &sorted {
-        let ca = idx.set_index(&c.anns);
-        let fa: Vec<_> = c
-            .fields
-            .iter()
-            .filter(|f| !f.anns.is_empty())
-            .map(|f| (idx.fields.index(f.id), idx.set_index(&f.anns)))
-            .collect();
-        let ma: Vec<_> = c
-            .methods
-            .iter()
-            .filter(|m| !m.anns.is_empty())
-            .map(|m| (idx.methods.index(m.id), idx.set_index(&m.anns)))
-            .collect();
-        let pa: Vec<_> = c
-            .methods
-            .iter()
-            .filter_map(|m| params.get(&m.id).map(|&v| (idx.methods.index(m.id), v)))
-            .collect();
+        let ca = idx.set_index(&c.anns)?;
+        let (mut fa, mut ma, mut pa) = (Vec::new(), Vec::new(), Vec::new());
+        for f in c.fields.iter().filter(|f| !f.anns.is_empty()) {
+            fa.push((idx.fields.index(f.id)?, idx.set_index(&f.anns)?));
+        }
+        for m in &c.methods {
+            let param = params.get(&m.id);
+            if m.anns.is_empty() && param.is_none() { continue; }
+            let method = idx.methods.index(m.id)?;
+            if !m.anns.is_empty() {
+                ma.push((method, idx.set_index(&m.anns)?));
+            }
+            if let Some(&offset) = param { pa.push((method, offset)); }
+        }
         if fa.is_empty() && ma.is_empty() && pa.is_empty() {
             if ca == 0 {
                 continue;
@@ -748,14 +751,14 @@ pub fn build(p: &mut Pool, classes: &mut [Class]) -> Result<Vec<u8>> {
     count = 0;
     for (n, c) in topo(&sorted)?.into_iter().enumerate() {
         let at = starts[5] + n * 32;
-        b.put(at, idx.types.index(c.ty));
+        b.put(at, idx.types.index(c.ty)?);
         b.put(at + 4, c.flags);
-        b.put(at + 8, idx.types.index(c.parent));
-        b.put(at + 12, idx.list_index(&c.interfaces));
-        b.put(at + 16, idx.strings.index(c.file));
+        b.put(at + 8, idx.types.index(c.parent)?);
+        b.put(at + 12, idx.list_index(&c.interfaces)?);
+        b.put(at + 16, idx.strings.index(c.file)?);
         b.put(at + 20, dirs.get(&c.ty).copied().unwrap_or(0));
         if let Some(arr) = idx.initial.get(&c.ty) {
-            b.put(at + 28, idx.arrays.at(arr))
+            b.put(at + 28, idx.arrays.at(arr)?)
         }
         if c.fields.is_empty() && c.methods.is_empty() {
             continue;
@@ -770,8 +773,8 @@ pub fn build(p: &mut Pool, classes: &mut [Class]) -> Result<Vec<u8>> {
         for st in [true, false] {
             let mut last = 0;
             for f in c.fields.iter().filter(|f| (f.flags & STATIC != 0) == st) {
-                let id = idx.fields.index(f.id);
-                b.uleb(id - last);
+                let id = idx.fields.index(f.id)?;
+                b.uleb(id.checked_sub(last).ok_or("unsorted DEX member")?);
                 last = id;
                 b.uleb(f.flags);
             }
@@ -779,8 +782,8 @@ pub fn build(p: &mut Pool, classes: &mut [Class]) -> Result<Vec<u8>> {
         for virt in [false, true] {
             let mut last = 0;
             for m in c.methods.iter().filter(|m| m.virtual_ == virt) {
-                let id = idx.methods.index(m.id);
-                b.uleb(id - last);
+                let id = idx.methods.index(m.id)?;
+                b.uleb(id.checked_sub(last).ok_or("unsorted DEX member")?);
                 last = id;
                 b.uleb(m.flags);
                 b.uleb(locations.get(&m.id).copied().unwrap_or(0));
@@ -791,4 +794,33 @@ pub fn build(p: &mut Pool, classes: &mut [Class]) -> Result<Vec<u8>> {
     map.write(&mut b, start);
     dex_header(&b, false)?;
     Ok(b)
+}
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+
+    #[test]
+    fn missing_items_cannot_turn_into_offsets_or_symbol_ids() {
+        let mut section = Section::<Id>::default();
+        assert_eq!(section.index(NONE), Ok(NONE));
+        assert_eq!(section.plus(NONE), Ok(0));
+        assert!(section.index(3).is_err());
+        assert!(Section::offset(&mut section.pos, &3, 22).is_err());
+        assert!(section.add(3));
+        assert!(!section.add(3));
+        Section::offset(&mut section.pos, &3, 22).unwrap();
+        assert_eq!(section.at(&3), Ok(22));
+        assert_eq!(section.order, [3]);
+    }
+
+    #[test]
+    fn unregistered_encoded_reference_returns_an_error() {
+        let idx = Indexes::default();
+        let mut output = Vec::new();
+        for ty in [0x17, 0x18, 0x19, 0x1a, 0x1b] {
+            assert!(idx.encode(&mut output, &Value::Index(ty, 3)).is_err());
+            assert!(output.is_empty());
+        }
+    }
 }

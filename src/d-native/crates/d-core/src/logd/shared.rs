@@ -16,18 +16,27 @@ pub(crate) type B = Vec<u8>;
 
 // ---------------------------------------------------------------- 바이트 도우미
 
+// Most searches in the log filters are misses. With a size-optimized ARM
+// build, comparing a dynamic slice at every offset calls memcmp repeatedly.
+// Check two literal bytes before comparing the complete candidate.
 pub(crate) fn find(h: &[u8], n: &[u8]) -> Option<usize> {
-    if n.is_empty() {
-        return Some(0);
+    match n {
+        [] => Some(0),
+        [c] => h.iter().position(|byte| byte == c),
+        [a, b, ..] => h.windows(n.len()).position(|part| {
+            matches!(part, [x, y, ..] if x == a && y == b && part == n)
+        }),
     }
-    h.windows(n.len()).position(|w| w == n)
 }
 
 pub(crate) fn rfind(h: &[u8], n: &[u8]) -> Option<usize> {
-    if n.is_empty() {
-        return Some(h.len());
+    match n {
+        [] => Some(h.len()),
+        [c] => h.iter().rposition(|byte| byte == c),
+        [a, b, ..] => h.windows(n.len()).rposition(|part| {
+            matches!(part, [x, y, ..] if x == a && y == b && part == n)
+        }),
     }
-    h.windows(n.len()).rposition(|w| w == n)
 }
 
 pub(crate) fn has(h: &[u8], n: &[u8]) -> bool {
@@ -170,23 +179,18 @@ pub(crate) fn num(s: &[u8]) -> i32 {
 }
 
 pub(crate) fn put(out: &mut B, n: i32) {
-    let mut buf = [0u8; 24];
-    let mut i = buf.len();
-    let neg = n < 0;
-    let mut v = n.unsigned_abs();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (v % 10) as u8;
-        v /= 10;
-        if v == 0 {
-            break;
-        }
+    // Ten decimal digits cover i32::MIN. Append the sign directly.
+    if n < 0 {out.push(b'-');}
+    let mut digits = [0u8;10];
+    let mut used = 0;
+    let mut value = n.unsigned_abs();
+    for slot in digits.iter_mut().rev() {
+        *slot = b'0' + (value % 10) as u8;
+        used += 1;
+        value /= 10;
+        if value == 0 { break; }
     }
-    if neg {
-        i -= 1;
-        buf[i] = b'-';
-    }
-    out.extend_from_slice(buf.get(i..).unwrap_or_default());
+    out.extend_from_slice(digits.get(digits.len() - used..).unwrap_or_default());
 }
 
 pub(crate) fn nb(n: i32) -> B {
@@ -512,11 +516,15 @@ pub(crate) fn request_reattach(file: &str, day: &[u8]) -> bool {
         if let Some(line) = read_first_line(&pidfile) {
             let w = words(&line);
             if let [pid, token, b] = w.as_slice() {
-                if digits(pid) && digits(token) && *b == boot.as_slice() && pid_token(pid).as_deref() == Some(*token) {
+                let Some(id @ 2..) = std::str::from_utf8(pid).ok().and_then(|s| s.parse::<i32>().ok()) else {
+                    return true; // The request is published even without a live reader.
+                };
+                if digits(token) && *b == boot.as_slice() && pid_token(pid).as_deref() == Some(*token) {
                     extern "C" {
                         fn kill(pid: i32, sig: i32) -> i32;
                     }
-                    unsafe { kill(num(pid), 10) };
+                    // SAFETY: only signal one positive PID whose boot and start time still match.
+                    unsafe { kill(id, 10) };
                 }
             }
         }
@@ -1849,10 +1857,9 @@ pub(crate) fn private_detail_identity(line: &[u8]) -> bool {
     if line.contains(&b'-')
         && line.split(|c| !word(c) && *c != b'-').any(|w| {
             w.len() == 36
-                && [8, 13, 18, 23].iter().all(|&idx| w[idx] == b'-')
-                && w.iter()
-                    .enumerate()
-                    .all(|(idx, c)| matches!(idx, 8 | 13 | 18 | 23) || c.is_ascii_hexdigit())
+                && w.iter().enumerate().all(|(idx, c)| {
+                    if matches!(idx, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_hexdigit() }
+                })
         })
     {
         return true;
@@ -1877,14 +1884,14 @@ pub(crate) fn private_detail_identity(line: &[u8]) -> bool {
     // 점(.) 또는 단일 공백 구분 국내 전화번호(예: 010.1234.5678, 010 1234 5678).
     for sep in *b". " {
         if line.contains(&sep) {
-            let groups: Vec<&[u8]> = line.split(|&c| c == sep).collect();
-            for win in groups.windows(3) {
-                let first_tail = win[0]
+            let mut groups = line.split(|&c| c == sep);
+            let (Some(mut first), Some(mut mid)) = (groups.next(), groups.next()) else { continue; };
+            for last in groups {
+                let first_tail = first
                     .rsplit(|c: &u8| !word(c))
                     .next()
                     .unwrap_or_default();
-                let mid = win[1];
-                let last_head = win[2]
+                let last_head = last
                     .split(|c: &u8| !word(c))
                     .next()
                     .unwrap_or_default();
@@ -1898,6 +1905,8 @@ pub(crate) fn private_detail_identity(line: &[u8]) -> bool {
                 {
                     return true;
                 }
+                first = mid;
+                mid = last;
             }
         }
     }
@@ -1922,7 +1931,8 @@ pub(crate) fn private_network_text(s: &[u8]) -> bool {
     const KEYS: [&[u8]; 10] = [
         b"ssid", b"psk", b"passphrase", b"password", b"passwd", b"presharedkey", b"pre_shared_key", b"pre-shared", b"wep_key", b"sae_",
     ];
-    if KEYS.iter().any(|k| has(s, k)) || gm(s, b"*wlx[0-9a-f][0-9a-f]*") {
+    static NETWORK: super::literals::Literals = super::literals::Literals::new(&KEYS);
+    if NETWORK.occurs_in(s) || gm(s, b"*wlx[0-9a-f][0-9a-f]*") {
         return true;
     }
     if gm(s, b"*.*.*.*") && gm(s, b"*+([0-9]).+([0-9]).+([0-9]).+([0-9])*") {
@@ -1983,14 +1993,21 @@ pub(crate) fn is_safe_diagnostic_tag(tag: &[u8]) -> bool {
         && tag.len() <= 64
         && tag.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
         && !has_long_digit_run(tag)
+        // Basic preserves the original tag. Refuse any identifier the
+        // detail and USB filters would have to replace in that same tag.
+        && !super::detail::has_identifier(tag)
         && !private_detail_identity(tag)
         && !private_network_text(&tag.to_ascii_lowercase())
 }
 
 pub(crate) fn numeric_diagnostic(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
-    is_safe_diagnostic_tag(tag)
-        .then(|| numeric_diagnostic_any_tag(tag, body))
-        .flatten()
+    // Most rows do not carry an envelope. Only a recognized row needs the
+    // full identity and network checks on the tag before admission.
+    if tag.is_empty() || tag.len() > 64 {
+        return None;
+    }
+    let row = numeric_diagnostic_any_tag(tag, body)?;
+    is_safe_diagnostic_tag(tag).then_some(row)
 }
 
 pub(crate) fn numeric_diagnostic_any_tag(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
@@ -2053,6 +2070,24 @@ pub(crate) fn numeric_diagnostic_any_tag(tag: &[u8], body: &[u8]) -> Option<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_search_matches_naive_oracle_in_both_directions() {
+        for hay in [b"".as_slice(), b"ababaccbacab", b"aaaaaaaaaa", b"\0\xff\xaa\x89\xff\xaa",
+                    b"12-18 19:00:00.120 I Test: aa.aacompact v=2"] {
+            for first in 0..=hay.len() {
+                for end in first..=hay.len() {
+                    let needle = &hay[first..end];
+                    for n in 0..=hay.len() {
+                        let text = &hay[..n];
+                        let matches = |i:&usize| text[*i..].starts_with(needle);
+                        assert_eq!(find(text, needle), (0..=n).find(matches));
+                        assert_eq!(rfind(text, needle), (0..=n).rev().find(matches));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn numbers() {
@@ -2141,6 +2176,24 @@ mod tests {
         assert!(numeric_diagnostic(b"Call010-8877-6655", b"aadisp v=1 seq=3").is_none());
         assert!(numeric_diagnostic(b"Tag(202) 555-0144", b"aadisp v=1 seq=3").is_none());
         assert!(numeric_diagnostic(b"Tag01073918462", b"aadisp v=1 seq=3").is_none());
+    }
+
+    #[test]
+    fn numeric_body_does_not_authorize_an_identifier_in_the_source_tag() {
+        let row = b"aadisp v=1 seq=3";
+        for unsafe_tag in [
+            b"AA-1b-2C-30-ef-9a".as_slice(),
+            b"AA_1b_2C_30_ef_9a",
+            b"Unit.0xABCDEFAAbbCC",
+            b"Unit.0123aBcDeF987654",
+            b"Serial_DEMO",
+            b"AFECEDEBAFFECAFE",
+        ] {
+            assert!(numeric_diagnostic(unsafe_tag, row).is_none());
+        }
+        for tag in [b"DanpungLane".as_slice(), b"DanpungCpLanes", b"DanpungExistingAp", b"OEM.Render_01"] {
+            assert!(numeric_diagnostic(tag, row).is_some());
+        }
     }
 
     #[test]

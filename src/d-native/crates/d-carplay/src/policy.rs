@@ -221,7 +221,8 @@ impl Policy {
             || DiagProfile::from_code((policy.appearance_setting & DIAG_PROFILE_MASK) >> DIAG_PROFILE_SHIFT)
                 .is_none()
             || !matches!(policy.car_night, -1..=1)
-            || !(-1..=0x1fff_ffff).contains(&policy.caps_mask)
+            || policy.caps_mask < -1
+            || (policy.caps_mask > 0x1fff_ffff && policy.caps_mask & 0x18 == 0)
             || !valid_flags(policy.flags)
             || policy.ui_sync_event > 2
             || !matches!(policy.phone_ui_pref, -1 | 0 | 1 | 2 | 9 | 99)
@@ -1014,6 +1015,8 @@ mod tests {
         }
         frame[8..12].copy_from_slice(&0x1fff_ffffi32.to_le_bytes());
         assert!(Policy::parse(&frame).is_ok());
+        frame[8..12].copy_from_slice(&0x6000_0018i32.to_le_bytes());
+        assert!(Policy::parse(&frame).is_ok());
         frame[8..12].copy_from_slice(&0x2000_0000i32.to_le_bytes());
         assert_eq!(Policy::parse(&frame), Err(PolicyError::Field));
         frame[11] = 0x80;
@@ -1075,7 +1078,7 @@ mod tests {
         let mut d=SessionLatch::new();
         assert_eq!(d.on_info(&p,true,true),Mode::S2);
         assert_eq!(d.caps(),Some(0));
-        p.caps_mask=-1;
+        p.caps_mask = -1;
         c.restrict(Some(&p));
         assert_eq!(c.caps(),None);
         assert_eq!(c.on_setup(Some(&p),true,Some(15)),None);

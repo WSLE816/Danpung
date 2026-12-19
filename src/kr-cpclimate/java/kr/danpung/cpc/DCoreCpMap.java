@@ -34,11 +34,8 @@ final class DCoreCpMap {
             values.put(ClimateMap.HVAC_ON, on);
             values.put(ClimateMap.DRIVER_ON, on);
             values.put(ClimateMap.DRIVER_ZONE_ON, on);
-            if (!on) {
-                values.put(ClimateMap.PASSENGER_ON, false);
-                values.put(ClimateMap.PASSENGER_ZONE_ON, false);
-            } else if (valid(w[AaClimateMap.DRIVER_ONLY], 1)) {
-                boolean passenger = w[AaClimateMap.DRIVER_ONLY] == 0;
+            if (valid(w[AaClimateMap.DRIVER_ONLY], 1)) {
+                boolean passenger = on && w[AaClimateMap.DRIVER_ONLY] == 0;
                 values.put(ClimateMap.PASSENGER_ON, passenger);
                 values.put(ClimateMap.PASSENGER_ZONE_ON, passenger);
             }
@@ -100,7 +97,29 @@ final class DCoreCpMap {
 
     static final class Goal {
         final int op, value;
-        Goal(int op, int value) { this.op = op; this.value = value; }
+        final long zone;
+        final boolean mayStart;
+        Goal(int op, int value) { this(op, value, 0, false); }
+        Goal(int op, int value, long zone, boolean mayStart) {
+            this.op = op;
+            this.value = value;
+            this.zone = zone;
+            this.mayStart = mayStart;
+        }
+        boolean allowed(int[] words, int caps) {
+            if (op == AaClimateMap.SET_DRIVER_TEMP || op == AaClimateMap.SET_PASS_TEMP)
+                return canWrite(words, caps, op == AaClimateMap.SET_DRIVER_TEMP
+                        ? ClimateMap.DRIVER_TARGET : ClimateMap.PASSENGER_TARGET, value / 2.0);
+            if (zone == 0) return true;
+            boolean fan = op == AaClimateMap.SET_FAN;
+            boolean on = (words[AaClimateMap.OPERABLE] & HVAC_ON_BIT) != 0;
+            boolean target = fan ? value > 0 : value == 0;
+            if (!canWrite(words, caps, zone, target)) return false;
+            if (zone == ClimateMap.DRIVER_ON || zone == ClimateMap.DRIVER_ZONE_ON) return on != target;
+            if (fan) return passengerFanNeeded(words);
+            // A companion fan request has already run. Do not start a second fan while waiting for ON.
+            return on || mayStart;
+        }
         // 불리언 토글도 전송 시점의 관측값과 목표가 같으면 생략한다.
         int expected(int current) {
             int max = op == AUTO_OP ? 1 : 255;
@@ -149,6 +168,38 @@ final class DCoreCpMap {
                 && operable >= 0 && (operable & (1 << AaClimateMap.DRIVER_ONLY_TOGGLE)) != 0;
     }
 
+    // A negotiated layout can outlive a fresh equipment probe. Check the selected
+    // actuator's own sample. Recheck zone power after a queue delay or BUSY.
+    static boolean canWrite(int[] w, int caps, long iid, Object value) {
+        if (CpClimateCatalog.temperature(iid)) {
+            int profile = CpClimateCatalog.profile(w);
+            if (profile == 3 || !CpClimateCatalog.inRange(CpClimateCatalog.range(profile), value)) return false;
+            if (iid == ClimateMap.DRIVER_TARGET) return w[1] >= 32 && w[1] <= 65;
+            return (caps & (1 << 4)) != 0 && w[8] >= 32 && w[8] <= 65;
+        }
+        int ops = w[AaClimateMap.OPERABLE];
+        if (iid == ClimateMap.ZONES_SYNCED) return value instanceof Boolean && (caps & (1 << 10)) != 0
+                && valid(w[AaClimateMap.SYNC], 1) && ops >= 0 && (ops & (1 << AaClimateMap.SYNC_TOGGLE)) != 0;
+        boolean passenger = iid == ClimateMap.PASSENGER_ON || iid == ClimateMap.PASSENGER_ZONE_ON;
+        if (!passenger && iid != ClimateMap.DRIVER_ON && iid != ClimateMap.DRIVER_ZONE_ON) return true;
+        if (!(value instanceof Boolean) || ops < 0 || (ops & HVAC_KNOWN_BIT) == 0
+                || (w[7] != 1 && w[7] != 2)) return false;
+        boolean fan = valid(w[2], 8) && (ops & (1 << AaClimateMap.POWER_TOGGLE)) != 0;
+        if (!passenger) return fan && (caps & (1 << (iid == ClimateMap.DRIVER_ON ? 3 : 5))) != 0;
+        int bit = iid == ClimateMap.PASSENGER_ON ? 4 : 6;
+        if ((caps & (1 << bit)) == 0 || !valid(w[AaClimateMap.DRIVER_ONLY], 1)) return false;
+        if ((ops & HVAC_ON_BIT) != 0) return driverOnlyOperable(w);
+        if (Boolean.FALSE.equals(value)) return true; // Already off.
+        return fan && w[2] == 0 && (w[AaClimateMap.DRIVER_ONLY] == 1 || driverOnlyOperable(w));
+    }
+
+    private static boolean passengerFanNeeded(int[] w) {
+        int ops = w[AaClimateMap.OPERABLE];
+        return w[AaClimateMap.DRIVER_ONLY] == 0 && w[2] == 0 && driverOnlyOperable(w)
+                && (ops & (HVAC_KNOWN_BIT | HVAC_ON_BIT)) == HVAC_KNOWN_BIT
+                && (ops & (1 << AaClimateMap.POWER_TOGGLE)) != 0;
+    }
+
     static List<Goal> goals(Map<Long,Object> written, Map<Long,Object> now, int steps, int[] words) {
         List<Goal> goals = new ArrayList<Goal>();
         // 온도는 DCC4의 half-C를 직접 전달한다. 실제 DATC 단위 환산은 DCore에서 수행한다.
@@ -159,15 +210,32 @@ final class DCoreCpMap {
             if (!(target instanceof Double)) continue;
             double c = ((Double)target).doubleValue();
             if (Double.isNaN(c) || Double.isInfinite(c)) continue;
+            int profile = CpClimateCatalog.profile(words);
+            if (profile == 3 || !CpClimateCatalog.inRange(CpClimateCatalog.range(profile), target)) continue;
             long half = Math.round(c * 2);
             int goal = (int)Math.max(newRange ? 33 : 34, Math.min(newRange ? 55 : 64, half));
             goals.add(new Goal(iid == ClimateMap.DRIVER_TARGET ? AaClimateMap.SET_DRIVER_TEMP : AaClimateMap.SET_PASS_TEMP, goal));
         }
         // CarPlay 배치 우선순위, MAX A/C 조합, 좌석 단계 및 앞뒤 송풍 선택(ClimateMap.commands).
-        // 조수석 기동에 필요한 파생 송풍은 DCore가 op17의 실제 전원·단독모드 확인 후 처리한다.
+        // Driver Only=1은 DCore의 op17이 송풍과 해제를 직렬 처리한다.
+        // 0이면 이미 해제된 상태라서 확인된 OFF에서만 1단 기동이 필요하다.
         for (ClimateMap.Command command : ClimateMap.commands(other, now, ClimateMap.CELSIUS, newRange, steps, false)) {
             Goal goal = convert(command, steps);
-            if (goal != null) goals.add(goal);
+            if (goal == null) continue;
+            if (goal.op == AaClimateMap.DRIVER_ONLY_TOGGLE) {
+                long source = other.containsKey(ClimateMap.PASSENGER_ON)
+                        ? ClimateMap.PASSENGER_ON : ClimateMap.PASSENGER_ZONE_ON;
+                boolean mayStart = goal.value == 0 && !ClimateMap.hasExplicitPowerOrFan(other);
+                goal = mayStart && passengerFanNeeded(words) ? new Goal(AaClimateMap.SET_FAN, 1, source, true)
+                        : new Goal(goal.op, goal.value, source, mayStart);
+            } else if (goal.op == AaClimateMap.SET_FAN && !other.containsKey(ClimateMap.FAN_LEVEL)
+                    && !other.containsKey(ClimateMap.FAN_ON) && !Boolean.TRUE.equals(other.get(ClimateMap.MAX_AC))
+                    && (other.containsKey(ClimateMap.DRIVER_ON) || other.containsKey(ClimateMap.DRIVER_ZONE_ON))) {
+                long source = other.containsKey(ClimateMap.DRIVER_ON) ? ClimateMap.DRIVER_ON : ClimateMap.DRIVER_ZONE_ON;
+                // Do not reuse a held fan level when the driver only requested power.
+                goal = new Goal(goal.op, goal.value == 0 ? 0 : 1, source, false);
+            }
+            goals.add(goal);
         }
         return goals;
     }

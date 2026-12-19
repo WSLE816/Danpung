@@ -102,6 +102,36 @@ pub mod settings {
         default: "off",
     };
     const _: () = assert!(AA_STOCK_LANES.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const AA_ROUNDABOUT: Setting = Setting {
+        key: "aa_roundabout",
+        property: "persist.danpung.aa.circle",
+        default: "auto",
+    };
+    const _: () = assert!(AA_ROUNDABOUT.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const WARN_GUARD: Setting = Setting {
+        key: "warn_guard",
+        property: "persist.danpung.warn.guard",
+        default: "on",
+    };
+    const _: () = assert!(WARN_GUARD.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const ARRIVAL_HOLD: Setting = Setting {
+        key: "arrival_hold",
+        property: "persist.danpung.arrival",
+        default: "off",
+    };
+    const _: () = assert!(ARRIVAL_HOLD.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const TUNNEL_GUIDE: Setting = Setting {
+        key: "tunnel_guide",
+        property: "persist.danpung.tunnel",
+        default: "off",
+    };
+    const _: () = assert!(TUNNEL_GUIDE.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const BOOT_CONFIRM: Setting = Setting {
+        key: "boot_confirm",
+        property: "persist.danpung.boot.confirm",
+        default: "off",
+    };
+    const _: () = assert!(BOOT_CONFIRM.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
     pub const CP_CLIMATE: Setting = Setting {
         key: "cp_climate",
         property: "persist.danpung.cp.climate",
@@ -162,7 +192,7 @@ pub mod settings {
         default: "0",
     };
     const _: () = assert!(CP_NAV_DB.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
-    pub const PUBLIC: [Setting; 25] = [
+    pub const PUBLIC: [Setting; 30] = [
         AR_DIST_M,
         AR_SPEED,
         AR_LOW_KMH,
@@ -178,6 +208,11 @@ pub mod settings {
         AA_DPI,
         AA_BUFFER,
         AA_STOCK_LANES,
+        AA_ROUNDABOUT,
+        WARN_GUARD,
+        ARRIVAL_HOLD,
+        TUNNEL_GUIDE,
+        BOOT_CONFIRM,
         CP_CLIMATE,
         CP_APPEARANCE,
         CP_KEEPBT,
@@ -211,7 +246,9 @@ pub mod settings {
         pub const CP_NAV_AUDIO: &str = "persist.danpung.cp.navaudio";
         pub const CP_VEHICLE: &str = "persist.danpung.cp.vehicle";
         pub const ALWAYS_LANES: &str = "persist.danpung.lanes.always";
-        pub const ALL: [&str; 20] = [
+        pub const TUNNEL_MAX_S: &str = "persist.danpung.tunnel.max";
+        pub const TUNNEL_EXIT_S: &str = "persist.danpung.tunnel.exit";
+        pub const ALL: [&str; 22] = [
             DETAIL_LOG,
             LANE_SOURCE,
             LANE_HIGHLIGHT,
@@ -232,6 +269,8 @@ pub mod settings {
             CP_NAV_AUDIO,
             CP_VEHICLE,
             ALWAYS_LANES,
+            TUNNEL_MAX_S,
+            TUNNEL_EXIT_S,
         ];
     }
 }
@@ -295,7 +334,7 @@ pub mod dcc4 {
 }
 
 pub mod climate_wire {
-    pub const BUILD_HASH: u64 = 0x50cee6e900fb1876;
+    pub const BUILD_HASH: u64 = 0xb4c021eb9b0c45dc;
     pub const VERSION: u32 = 2;
     pub const BYTE_ORDER: &str = "little";
     pub const HEADER_BYTES: usize = 8;

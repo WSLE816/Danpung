@@ -73,8 +73,8 @@ fn strip(p: &Pool, local: &HashSet<Id>, original: &Method, patched: &mut Method)
             }
             dst.units[new + j] = 0; // no OEM operation or operand in installed data
         }
-        if !edit.spans.is_empty() && last == (old, new) {
-            edit.spans.last_mut().unwrap().2 += len as u32;
+        if let Some(previous) = edit.spans.last_mut().filter(|_| last == (old, new)) {
+            previous.2 = previous.2.checked_add(len as u32).ok_or("span overflow")?;
         } else {
             edit.spans.push((old as u32, pc, len as u32))
         }
@@ -108,7 +108,7 @@ pub fn compile(
             }
             "K" => requested
                 .get_mut(current.ok_or("orphan edit")?)
-                .unwrap()
+                .ok_or("missing edit class")?
                 .push(s.to_owned()),
             _ => return Err("unknown edit".into()),
         }
@@ -202,7 +202,7 @@ fn decode(p: &mut Pool, data: &[u8]) -> Result<Plan> {
             let mut e = Edit {
                 signature: string(&mut r)?,
                 anchor: Anchor {
-                    shape: r.get(32)?.try_into().unwrap(),
+                    shape: r.array()?,
                     symbols: vec![],
                 },
                 spans: vec![],

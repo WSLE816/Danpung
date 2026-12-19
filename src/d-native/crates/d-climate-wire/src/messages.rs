@@ -209,7 +209,8 @@ pub enum Dcb1 {
         args: Args,
     },
     /// 단일 OEM 반환값은 vals[0]에 싣는다. F는 IEEE 754 원시 비트,
-    /// Z는 0/1이며 V의 성공 응답은 valc=0이다.
+    /// Z는 0/1이며 V의 성공 응답은 valc=0이다. 0x0107만 V040 선택 사양인
+    /// 확장 온도·EV LO/HI(-1/0/1)를 vals[1..3]에 추가할 수 있다.
     Ret {
         call_id: u32,
         status: i32,

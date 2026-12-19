@@ -1330,7 +1330,44 @@ public final class VehicleStateTest {
         }
     }
 
+    static void testVsTemperatureLayoutKeys() throws Exception {
+        File root = Files.createTempDirectory("vs-temperature-").toFile();
+        boolean files = VsChannel.hostKeyFiles;
+        VsChannel.KeyReads previous = VsChannel.keys;
+        try {
+            VsChannel.hostKeyFiles = false;
+            VsChannel.keys = new VsChannel.KeyReads();
+            // KeyRingHandle returns the same layout+1 jint as the native selectors.
+            for (int mask : new int[] {0, 0x1fffffff, 0x20000008, 0x40000010, 0x60000018,
+                    Integer.MAX_VALUE, 0x20000000, 0x60000001, -3}) {
+                try (HostDCarPlayBridgeTest.KeyRingHandle slots =
+                             HostDCarPlayBridgeTest.installKeyRingForTest(new File(root, "bridge-" + mask), mask)) {
+                    VehicleState[] shared = new VehicleState[1];
+                    VsChannel[] lanes = new VsChannel[2];
+                    for (int lane = 0; lane < 2; lane++) {
+                        lanes[lane] = new VsChannel(lane, root, QUIET, shared, lanes);
+                        byte[] key = lanes[lane].readKeys();
+                        check(slots.takes(lane) == 1 && lanes[lane].readKeys() == null, "one-shot layout");
+                        if (mask == 0x20000000 || mask == 0x60000001 || mask < 0) {
+                            check(key == null, "reject range without temperature group or negative result");
+                            continue;
+                        }
+                        check(key != null && key.length == 76, "read session layout " + mask);
+                        int actual = (key[72] & 255) | ((key[73] & 255) << 8)
+                                | ((key[74] & 255) << 16) | (key[75] << 24);
+                        check(actual == mask, "native VS layout preserved on both lanes");
+                    }
+                }
+            }
+        } finally {
+            VsChannel.keys = previous;
+            VsChannel.hostKeyFiles = files;
+            deleteTree(root);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        testVsTemperatureLayoutKeys();
         testLegsDiagnostics();
         testBrandingAndSchema();
         testDynamicFnv1aVersions();

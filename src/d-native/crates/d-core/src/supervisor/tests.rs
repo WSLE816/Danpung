@@ -506,10 +506,12 @@ fn same_boot_resume_skips_committed_rows_and_keeps_each_ring_gap() {
     let run = logs.join("run");
     let seg = logs.join("seg/s000043");
     fs::create_dir_all(&run).unwrap();
-    let timestamp = now() - Duration::from_secs(3);
-    let zone = Zone::system();
-    let (day, clock) = zone.stamp(timestamp.as_secs() as i32, timestamp.subsec_nanos());
-    let floor = format!("{day} {clock}|2");
+    // Same-day continuation. Do not accidentally test a host clock jump
+    // between sampling the floor and launching the child (covered below).
+    let timestamp = Duration::from_secs(1_764_990_000); // 2025-12-06 12:00 KST
+    let day = "12-06";
+    let floor = format!("{day} 12:00:00.000|2");
+    fs::write(root.join("wall"), format!("{day} 12:00:03")).unwrap();
     fs::write(
         run.join("last.stamp"),
         format!("00000000-0000-0000-0000-000000000001 {floor}\n"),
@@ -531,7 +533,7 @@ fn same_boot_resume_skips_committed_rows_and_keeps_each_ring_gap() {
     }
     let mut child = fixture.launch();
     await_condition(|| seg.join("hb").is_file(), &mut child);
-    writers[1].write_all(&record(5, now())).unwrap();
+    writers[1].write_all(&record(5, timestamp + Duration::from_secs(3))).unwrap();
     await_condition(
         || read(&seg.join("events.txt")).contains("seq=5 "),
         &mut child,

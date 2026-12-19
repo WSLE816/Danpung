@@ -167,6 +167,100 @@ fn single_zone_revokes_seed_and_rejects_false_sync_zero() {
 }
 
 #[test]
+fn second_zone_advertisement_tracks_spec_without_hiding_passenger_seats() {
+    let mut c = ready();
+    let full = c.caps();
+    let passenger = (1 << 4) | (1 << 6) | (1 << 10);
+    assert_eq!(full & passenger, passenger);
+    scalar(&mut c, M::IsSetAllDatcResp, 0);
+    c.settings(18, Some(0x2a), Some(1));
+    status(&mut c, ON, 2.);
+    status(&mut c, PASS_TEMP, 100000.);
+    c.read(&Call::new(M::GetClimateInfo, &[6]), 1);
+    scalar(&mut c, M::GetDriverOnlyValue, 1);
+    assert_eq!(c.caps(), full);
+    assert_ne!(c.cache.detected & (1 << 6), 0);
+    scalar(&mut c, M::IsSetAllDatcResp, 1);
+    for variant in [0, 0x2a] {
+        c.settings(18, Some(variant), Some(1));
+        status(&mut c, SYNC, 1.);
+        assert_eq!(c.caps(), full & !passenger);
+        assert_eq!(c.cache.detected & passenger as u32, 0);
+        assert_eq!(c.words(1)[w::PASSENGER_HEAT], 0);
+        for role in [Aa, Cp] {
+            for (op, expected) in [(16, 1), (17, 1), (21, (44 << 8) | 45)] {
+                assert!(c.plan(role, op, expected, 1).is_err());
+            }
+        }
+    }
+    c.settings(18, Some(6), Some(1));
+    scalar(&mut c, M::GetClimateType, 2);
+    scalar(&mut c, M::SupportFrontClimateControl, 1);
+    scalar(&mut c, M::IsFrontMtcType, 0);
+    assert_eq!(c.caps(), full);
+    assert_eq!(c.words(1)[w::PASSENGER_TEMP_HALF_C], -1);
+    assert_eq!(c.words(1)[w::DRIVER_ONLY], 1);
+}
+
+#[test]
+fn delayed_panel_range_is_common_until_confirmed_and_is_not_cached_across_bridges() {
+    let mut c = ready();
+    scalar(&mut c, M::IsSetAllDatcResp, 0);
+    status(&mut c, TEMP_DISP, 0.);
+    for full in [0, 0, 1] {
+        scalar(&mut c, M::IsSetAllDatcResp, full);
+        scalar(&mut c, M::IsNewTempRange, 0);
+        assert_eq!(temp::tag(c.words(1)[w::OPERABLE]), temp::PENDING);
+        if full == 0 {
+            assert!(c.confirm_old_panel().is_empty());
+        } else {
+            assert_eq!(c.confirm_old_panel(), [
+                Call::new(M::IsSetAllDatcResp, &[]),
+                Call::status(TEMP_DISP),
+                Call::new(M::IsNewTempRange, &[]),
+            ]);
+        }
+        assert!(c.plan(Aa, 20, 44 * 256 + 60, 1).is_err());
+        assert!(c.plan(Cp, 21, 44 * 256 + 33, 1).is_err());
+        assert!(c.plan(Aa, 20, 44 * 256 + 45, 1).is_ok());
+    }
+    let prev = c.step_option(20);
+    scalar(&mut c, M::IsNewTempRange, 0);
+    assert!(c.confirm_old_panel().is_empty());
+    assert_ne!(prev, c.step_option(20));
+    assert_eq!(c.range_diagnostic(), [1, 1, 0, 0, -1, -1, temp::OLD]);
+    for (role, op, driver) in [(Aa, 20, 28), (Cp, 21, 29)] {
+        assert_eq!(c.plan(role, op, 44 * 256 + 60, 1).unwrap().call,
+            Call::new(M::SetFrontClimateControl, &[driver, 32]));
+        assert!(c.plan(role, op, 44 * 256 + 64, 1).is_ok());
+        assert!(c.plan(role, op, 44 * 256 + 65, 1).is_err());
+    }
+    status(&mut c, TEMP_DISP, 1.);
+    assert!(c.state_reads().contains(&Call::new(M::IsNewTempRange, &[])));
+    scalar(&mut c, M::IsNewTempRange, 1);
+    assert!(c.range_features(1, [1; 8]));
+    assert!(!c.range_features(2, [1; 8]));
+    assert!(!c.range_features(3, [1, 2, 1, 0, 0, 0, 0, 0]));
+    assert!(!c.range_features(3, [1, 0, 2, 0, 0, 0, 0, 0]));
+    assert!(c.range_features(3, [1, -1, 1, 0, 0, 0, 0, 0]));
+    assert_eq!(temp::tag(c.words(1)[w::OPERABLE]), temp::PENDING);
+    assert!(c.range_features(3, [1, 0, 1, 0, 0, 0, 0, 0]));
+    assert_eq!(c.range_diagnostic(), [1, 1, 1, 1, 0, 1, temp::NEW]);
+    assert_eq!(c.plan(Aa, 20, 44 * 256 + 55, 1).unwrap().call,
+        Call::new(M::SetFrontClimateControl, &[28, 254]));
+    assert!(c.range_features(3, [1; 8]));
+    assert_eq!(temp::tag(c.words(1)[w::OPERABLE]), temp::EXTENDED);
+    assert!(c.plan(Cp, 21, 44 * 256 + 55, 1).is_err());
+    status(&mut c, TEMP, 141.);
+    assert_eq!(c.words(1)[w::TEMP_HALF_C], -1);
+    status(&mut c, TEMP_DISP, 2.);
+    assert_eq!(temp::tag(c.words(1)[w::OPERABLE]), temp::NONE);
+    assert!(c.plan(Cp, 21, 44 * 256 + 45, 1).is_err());
+    c.bridge(0, 0);
+    assert_eq!(c.range_diagnostic(), [-1, -1, -1, -1, -1, -1, 0]);
+}
+
+#[test]
 fn temp_range_units_passenger_memory_and_ambient_sentinels() {
     let mut c = ready();
     scalar(&mut c, M::IsNewTempRange, -1);
@@ -434,7 +528,12 @@ fn ax1_bcm_vr_backend_writes_front_by_vr_with_one_bcm_fallback_and_rear_by_bcm()
     assert_eq!(c.seat_backend_label(), "bcm_vr");
     let s = c.words(1);
     assert_eq!(
-        (s[w::DRIVER_HEAT], s[w::PASSENGER_HEAT], s[w::REAR_LEFT_HEAT], s[w::REAR_RIGHT_HEAT]),
+        (
+            s[w::DRIVER_HEAT],
+            s[w::PASSENGER_HEAT],
+            s[w::REAR_LEFT_HEAT],
+            s[w::REAR_RIGHT_HEAT]
+        ),
         (0, 0, 0, -1)
     );
     assert_eq!(s[w::SEAT_CAPS], (1 << 8) | (1 << 9) | (1 << 10) | (1 << 12));
@@ -478,7 +577,12 @@ fn ax1_bcm_vr_backend_writes_front_by_vr_with_one_bcm_fallback_and_rear_by_bcm()
     assert_eq!(rear.fallback, None);
     // 쓰기 직전 USM·BCM·VR 사양과 BCM 상태를 다시 읽는다. 모두 읽기다.
     let pre = c.preflight(ops::SET_DRIVER_HEAT);
-    for m in [OPTIONS[0], BCM_OPTIONS[0], M::GetVrSeatDrvOption, BCM_STATES[0]] {
+    for m in [
+        OPTIONS[0],
+        BCM_OPTIONS[0],
+        M::GetVrSeatDrvOption,
+        BCM_STATES[0],
+    ] {
         assert!(pre.contains(&Call::new(m, &[])), "{m:?}");
     }
     let pre_pass = c.preflight(ops::SET_PASS_HEAT);
@@ -532,7 +636,10 @@ fn ax1_bcm_vr_backend_writes_front_by_vr_with_one_bcm_fallback_and_rear_by_bcm()
     let legacy_cmd = no_profile.plan(Cp, ops::SET_DRIVER_HEAT, 1, 1).unwrap();
     assert_eq!(
         (legacy_cmd.call, legacy_cmd.fallback),
-        (Call::new(M::RequestSeatHeaterVentInfo, &[6, -1, -1, -1]), None)
+        (
+            Call::new(M::RequestSeatHeaterVentInfo, &[6, -1, -1, -1]),
+            None
+        )
     );
     // 쓰기 수단이 전혀 없으면 시트를 열지 않는다.
     no_vr = bcan(
@@ -558,7 +665,11 @@ fn option_zero_with_live_state_infers_front_heat_conservatively() {
     let s = c.words(1);
     // 앞좌석: 꺼짐(2)만 보여도 열선 기본(2단) 사양. 뒷좌석: 열선을 직접 보기 전에는 열지 않는다.
     assert_eq!(
-        (s[w::DRIVER_HEAT], s[w::PASSENGER_HEAT], s[w::REAR_LEFT_HEAT]),
+        (
+            s[w::DRIVER_HEAT],
+            s[w::PASSENGER_HEAT],
+            s[w::REAR_LEFT_HEAT]
+        ),
         (0, 0, -1)
     );
     assert_eq!(s[w::SEAT_CAPS], (1 << 8) | (1 << 9));
@@ -590,7 +701,9 @@ fn option_zero_with_live_state_infers_front_heat_conservatively() {
     scalar(&mut c, BCM_STATES[3], 6);
     assert_eq!(c.words(1)[w::REAR_RIGHT_HEAT], 1);
     assert_eq!(
-        c.plan(Cp, ops::SET_REAR_RIGHT_HEAT, 1 << 8, 1).unwrap().call,
+        c.plan(Cp, ops::SET_REAR_RIGHT_HEAT, 1 << 8, 1)
+            .unwrap()
+            .call,
         Call::new(
             M::RequestHeatingSeatProfileCmd,
             &[3, 3, 3, 15, 15, 15, 2, 3]
@@ -651,7 +764,10 @@ fn all_zero_bcm_stub_invalid_states_and_unread_usm_never_open_bcm_writes() {
 fn probe_fields_mark_unread_values_and_carry_the_64_bit_abi() {
     let c = datc_base(u64::MAX);
     let line = c.probe_fields();
-    assert!(line.starts_with("abi=0xffffffffffffffff backend=none "), "{line}");
+    assert!(
+        line.starts_with("abi=0xffffffffffffffff backend=none "),
+        "{line}"
+    );
     assert!(line.contains("usm_opt=-9,-9,-9,-9 usm_st=-1,-1,-1,-1"));
     assert!(line.contains("bcm_opt=-9,-9,-9,-9 bcm_st=-1,-1,-1,-1 vr_opt=-9,-9 caps=0x"));
     assert!(line.bytes().all(|b| b.is_ascii_graphic() || b == b' '));

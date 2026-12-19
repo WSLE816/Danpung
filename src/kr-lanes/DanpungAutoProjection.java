@@ -278,7 +278,7 @@ public final class DanpungAutoProjection {
 
         public boolean laneLogOn() {
             try {
-                return DanpungLog.on();
+                return DanpungLog.metrics();
             } catch (Throwable ignored) {
                 return false;
             }
@@ -286,7 +286,7 @@ public final class DanpungAutoProjection {
 
         public void noteAudio(String line) {
             try {
-                DanpungLane.note("aa", line);
+                DanpungLane.metric("aa", line);
             } catch (Throwable ignored) {
             }
         }

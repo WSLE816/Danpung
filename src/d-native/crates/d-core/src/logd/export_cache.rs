@@ -9,10 +9,7 @@ use d_common::contract_generated::climate_wire::BUILD_HASH;
 use std::{
     fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions},
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-    },
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
     time::{Duration, Instant},
@@ -31,9 +28,11 @@ static PARKED: AtomicBool = AtomicBool::new(false);
 static CACHE_EPOCH: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "C" {
-    fn geteuid() -> u32;
     fn nice(incr: i32) -> i32;
-    fn flock(fd: i32, operation: i32) -> i32;
+}
+
+fn owner() -> u32 {
+    crate::sys::process::uid()
 }
 
 fn invalid() -> io::Error {
@@ -115,7 +114,7 @@ fn cache_dir(root: &Path, create: bool) -> io::Result<PathBuf> {
         }
     }
     let metadata = fs::symlink_metadata(&dir)?;
-    if !metadata.is_dir() || metadata.uid() != unsafe { geteuid() } || metadata.mode() & 0o077 != 0
+    if !metadata.is_dir() || metadata.uid() != owner() || metadata.mode() & 0o077 != 0
     {
         return Err(invalid());
     }
@@ -173,11 +172,11 @@ impl Read for HashReader<'_> {
             check_epoch(epoch)?;
         }
         let count = self.file.read(data)?;
-        self.len += count as u64;
+        self.len = self.len.checked_add(count as u64).ok_or_else(invalid)?;
         if self.len > self.limit {
             return Err(invalid());
         }
-        self.sha.update(&data[..count]);
+        self.sha.update(data.get(..count).ok_or_else(invalid)?);
         Ok(count)
     }
 }
@@ -200,7 +199,7 @@ fn hash_payload(file: &mut File, limit: u64) -> io::Result<(u64, [u8; 32], u32)>
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         };
-        crc = update_crc(crc, &block[..n]);
+        crc = update_crc(crc, block.get(..n).ok_or_else(invalid)?);
     }
     Ok((input.len, input.sha.finish(), !crc))
 }
@@ -215,7 +214,7 @@ struct Output {
 impl Write for Output {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         check_epoch(self.epoch)?;
-        if self.len + data.len() as u64 > OUTPUT_MAX {
+        if data.len() as u64 > OUTPUT_MAX.saturating_sub(self.len) {
             return Err(invalid());
         }
         self.file.write_all(data)?;
@@ -264,17 +263,24 @@ impl Seal {
         if &header[..8] != MAGIC || header[BUILD_HASH_OFFSET..] != BUILD_HASH.to_le_bytes() {
             return Err(invalid());
         }
-        let u64_at = |i| u64::from_le_bytes(header[i..i + 8].try_into().unwrap());
-        Ok(Self {
-            generation: u32::from_le_bytes(header[8..12].try_into().unwrap()),
-            dev: u64_at(12),
-            ino: u64_at(20),
-            raw_len: u64_at(28),
-            raw_sha: header[36..68].try_into().unwrap(),
-            clean_len: u64_at(68),
-            clean_sha: header[76..108].try_into().unwrap(),
-            clean_crc: u32::from_le_bytes(header[108..112].try_into().unwrap()),
-        })
+        fn take<const N: usize>(data: &mut &[u8]) -> io::Result<[u8; N]> {
+            let (field, rest) = data.split_first_chunk().ok_or_else(invalid)?;
+            *data = rest;
+            Ok(*field)
+        }
+        let mut fields = &header[8..BUILD_HASH_OFFSET];
+        let seal = Self {
+            generation: u32::from_le_bytes(take(&mut fields)?),
+            dev: u64::from_le_bytes(take(&mut fields)?),
+            ino: u64::from_le_bytes(take(&mut fields)?),
+            raw_len: u64::from_le_bytes(take(&mut fields)?),
+            raw_sha: take(&mut fields)?,
+            clean_len: u64::from_le_bytes(take(&mut fields)?),
+            clean_sha: take(&mut fields)?,
+            clean_crc: u32::from_le_bytes(take(&mut fields)?),
+        };
+        if !fields.is_empty() { return Err(invalid()); }
+        Ok(seal)
     }
 }
 
@@ -308,7 +314,7 @@ fn load(spec: &Source, source: &mut File) -> io::Result<ClosedDetailCache> {
     let dir = cache_dir(&spec.root, false)?;
     let mut file = open(&dir.join(spec.key(&raw)))?;
     let before = file.metadata()?;
-    if before.uid() != unsafe { geteuid() } || before.mode() & 0o277 != 0 {
+    if before.uid() != owner() || before.mode() & 0o277 != 0 {
         return Err(invalid());
     }
     let seal = Seal::read(&mut file)?;
@@ -383,9 +389,7 @@ struct PublicationLock(File);
 impl PublicationLock {
     fn take(dir: &Path) -> io::Result<Self> {
         let file = File::open(dir)?;
-        if unsafe { flock(file.as_raw_fd(), 2 | 4) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        file.try_lock()?;
         Ok(Self(file))
     }
 }
@@ -394,7 +398,7 @@ impl Drop for PublicationLock {
     fn drop(&mut self) {
         // A concurrently forked sampler can still hold this open file description
         // until exec. End our critical section before closing our descriptor.
-        let _ = unsafe { flock(self.0.as_raw_fd(), 8) }; // LOCK_UN
+        let _ = self.0.unlock();
     }
 }
 
@@ -505,6 +509,7 @@ pub(super) fn enqueue(path: &Path) {
                     }
                 }
                 let _done = Done;
+                // SAFETY: nice takes a scalar increment and affects this background task.
                 unsafe {
                     nice(10);
                 }

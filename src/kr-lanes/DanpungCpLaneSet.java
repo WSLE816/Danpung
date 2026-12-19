@@ -363,7 +363,7 @@ public final class DanpungCpLaneSet {
     /** Numeric stage-10 line, log switch only. */
     private static void summary(int recv, int bound, int lanes, int act, int why, int[] info) {
         try {
-            if (!DanpungLog.on()) return;
+            if (!DanpungLog.metrics()) return;
             DanpungCpInput.emit(10, " recv=" + recv + " bound=" + bound + " cur=" + cur + " stored=" + stored()
                     + " lanes=" + lanes + " act=" + act + " why=" + why
                     + " unk=" + (info == null ? 0 : Math.min(info[I_UNK], 65535))

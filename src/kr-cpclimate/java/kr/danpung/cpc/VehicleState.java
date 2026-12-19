@@ -222,7 +222,7 @@ final class VehicleState {
             hiddenClimate.add(ClimateMap.DRIVER_VENT_LEVEL + 1);
             hiddenClimate.add(ClimateMap.PASSENGER_VENT_LEVEL + 1);
             acc = CpClimateCatalog.filter(acc,mask,steps,hiddenClimate,values,writable,shared,names);
-            int packed = ((steps & CpClimateCatalog.STEPS_MASK) << 22) | (mask & CpClimateCatalog.ALL);
+            int packed = ((steps & 511) << 22) | (mask & CpClimateCatalog.ALL);
             acc = stampAccessoryVersions(acc, packed);
             values.keySet().removeAll(hiddenClimate);
             writable.removeAll(hiddenClimate);
@@ -248,6 +248,8 @@ final class VehicleState {
         int effective;
         if (iid == 512) {
             effective = packedMaskAndSteps & 0x01027fff;
+            if (packedMaskAndSteps >= 0 && (packedMaskAndSteps & CpClimateCatalog.TEMPERATURE_GROUPS) != 0)
+                effective |= packedMaskAndSteps & CpClimateCatalog.TEMPERATURE_MASK;
         } else if (iid == 1024) {
             effective = packedMaskAndSteps & 0x1efd8000;
         } else {
@@ -409,6 +411,20 @@ final class VehicleState {
     }
 
     synchronized List<Out> fromDcore(Map<Long, Object> reported) {
+        int range = (climateSteps >>> 7) & 3;
+        if (range != 0 && (reported.containsKey(DRIVER_TARGET) || reported.containsKey(PASSENGER_TARGET))) {
+            // A late probe may expand the live limits. Keep both VS lanes
+            // inside the interval negotiated for this session only.
+            for (long iid : new long[] { DRIVER_TARGET, PASSENGER_TARGET }) {
+                Object raw = reported.get(iid);
+                if (raw instanceof Double && !CpClimateCatalog.inRange(range, raw)) {
+                    reported = new TreeMap<Long,Object>(reported);
+                    double c = ((Double)raw).doubleValue();
+                    reported.put(iid, Math.max(CpClimateCatalog.minHalf(range) / 2.0,
+                            Math.min(CpClimateCatalog.maxHalf(range) / 2.0, c)));
+                }
+            }
+        }
         for (Long iid : DCORE_VALUES) if (!reported.containsKey(iid)) values.remove(iid);
         return fromCar(reported);
     }
@@ -532,16 +548,6 @@ final class VehicleState {
         return answer;
     }
 
-    private boolean tempWithheld(long iid, Car c) {
-        if (!live || (iid != DRIVER_TARGET && iid != PASSENGER_TARGET)) return false;
-        return c instanceof DCoreClimateClient && !((DCoreClimateClient)c).tempUnitKnown();
-    }
-
-    boolean driverOnlyDetected() {
-        Car c = car;
-        return c instanceof DCoreClimateClient && ((DCoreClimateClient)c).driverOnlyDetected();
-    }
-
     // IID 260 is already decoded. Only inspect the named CPRouteSegment fields.
     // Public CarPlay names are a probe, not a guarantee about the VS wire schema.
     private void observeLegs(Object value) {
@@ -599,7 +605,10 @@ final class VehicleState {
             Object v = e.getValue();
             if (seatSnapshot != null && SeatSnapshot.index(iid) >= 0) seatSnapshot.write(iid,v);
             int max=CpClimateCatalog.levelMaximum(climateSteps,iid);
-            if (!writable.contains(iid) || !enabled || tempWithheld(iid, c)
+            if (!writable.contains(iid) || !enabled
+                    || (CpClimateCatalog.temperature(iid)
+                        && !CpClimateCatalog.inRange((climateSteps >>> 7) & 3, v))
+                    || (live && c instanceof DCoreClimateClient && !((DCoreClimateClient)c).canWrite(iid, v))
                     || (max>=0 && (!(v instanceof Long) || (Long)v<0 || (Long)v>max))
                     || (ClimateMap.seatSwitch(iid) && !(v instanceof Boolean))) {
                 out.log("VS phone may not write value " + iid);

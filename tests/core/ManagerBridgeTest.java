@@ -108,6 +108,19 @@ public final class ManagerBridgeTest {
         }
         check(keys.size() == 24, "set 명령으로 바꾸는 공개 키 24개");
         check(Bridge.allowedAction("set aa_stock_lanes on"), "순정 차선 활성화");
+        String sha = new String(new char[64]).replace('\0', 'a');
+        String draft = "nav-save 0 0 6470 1,8,40,1000,100,1500,12000,1,30,1,-120,80,0";
+        for (String a : new String[]{"nav-list", "nav-scan", "nav-off", draft, "nav-set 2 " + sha,
+                "nav-import 24 " + sha + " 0 0 6869", "nav-export 3 " + sha + " " + sha,
+                "nav-delete 26 " + sha + " 0"}) check(Bridge.allowedAction(a), "allowed " + a);
+        for (String a : new String[]{"nav-delete 3", "nav-import 0 /a.toml", "nav-set 27 " + sha,
+                "nav-save 0 0 aba 0", draft + " 1", draft + ";id", draft + "\n", "nav-scan /storage/usb0",
+                "nav-off && echo", "nav-set 1 " + sha + "0", "nav-list; echo hi"})
+            check(!Bridge.allowedAction(a), "invalid input " + a);
+        check(Bridge.allowedAction("set aa_stock_lanes estimate"), "추천 차선 추정");
+        check(Bridge.allowedAction("set aa_roundabout auto") && Bridge.allowedAction("set aa_roundabout cw")
+                && Bridge.allowedAction("set aa_roundabout ccw") && !Bridge.allowedAction("set aa_roundabout left"), "회전교차로");
+        check(Bridge.allowedAction("set arrival_hold on") && Bridge.allowedAction("set warn_guard off") && Bridge.allowedAction("set boot_confirm on"), "공통 옵션");
         check(!Bridge.allowedAction("set aa_stock_lanes 1"), "숫자 입력 거부");
         check(!Bridge.allowedAction("set aa_stock_lanes off extra"), "추가 인자 거부");
         check(!Bridge.allowedAction("set always_lanes on"), "은퇴한 무안내 차선 명령 거부");
@@ -537,6 +550,17 @@ public final class ManagerBridgeTest {
         check(StatusModel.startText("pattern a").contains("패턴"), "startText(pattern a)");
         check(StatusModel.startText("pattern check").contains("변속"), "startText(pattern check)");
         check(StatusModel.startText("livepatch-repair").contains("다시 빌드"), "startText(livepatch-repair)");
+
+        check("없음".equals(StatusModel.parse("unsaved=0\n").unsavedLabel()), "empty log tile");
+        check("있음".equals(StatusModel.parse("unsaved=1\n").unsavedLabel()), "ordinary log tile");
+        StatusModel ten = StatusModel.parse("unsaved=1\nincidents=10\n");
+        check("오류 10건".equals(ten.unsavedLabel()), "error log tile");
+        check(ten.canEraseUnsaved(), "a pending incident is not an active recording");
+        UiText.select("en", null);
+        check("10 errors".equals(ten.unsavedLabel()), "English incident count");
+        check("1 error".equals(StatusModel.parse("unsaved=1\nincidents=1\n").unsavedLabel()), "English singular");
+        check("Yes".equals(StatusModel.parse("unsaved=1\nincidents=11\n").unsavedLabel()), "bad count");
+        UiText.select("ko", null);
 
         StatusModel stopping = StatusModel.parse("job=running\njob_kind=stop\nrecording=1\nunsaved=1\nbuild=0.9.7-r2\n");
         check("기록 종료 중".equals(stopping.recordingLine()), "recordingLine(stop)=" + stopping.recordingLine());

@@ -272,7 +272,7 @@ class HistoryChecker(unittest.TestCase):
         oracle_dir = "/".join((LEGACY_TOP, "097r1", "src"))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for rel in ("src/kr-cptheme/native/item_span.c", oracle_dir + "/item_span.c", "integrations/dead.c"):
+            for rel in ("src/kr-cptheme/native/item_span.h", oracle_dir + "/item_span.h", "integrations/dead.c"):
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 (root / rel).write_bytes(b"int x;\n")
             event = lambda test, *argv: {"test": "m.C.test_" + test, "argv": ["/usr/bin/cc", *argv], "cwd": str(root)}  # noqa: E731
@@ -285,20 +285,20 @@ class HistoryChecker(unittest.TestCase):
                                          binding, root=root)
             self.assertEqual([v["reason"] for v in bad], [chk.UNSHIPPED] * 3)
             self.assertEqual([v["kind"] for v in bad], [LEGACY_TOP, "unshipped", LEGACY_TOP])
-            self.assertEqual(chk.binding_violations([event("cp02_y", oracle_dir + "/item_span.c")], binding, root=root), [])
+            self.assertEqual(chk.binding_violations([event("cp02_y", oracle_dir + "/item_span.h")], binding, root=root), [])
             # A tested source that differs from the corresponding source shipped in the candidate also fails.
-            shipped = {"source/native-porter/iap2-session/item_span.c": "0" * 64}
-            stale = chk.binding_violations([event("cp01_x", "src/kr-cptheme/native/item_span.c")], binding,
+            shipped = {"source/native-porter/iap2-session/item_span.h": "0" * 64}
+            stale = chk.binding_violations([event("cp01_x", "src/kr-cptheme/native/item_span.h")], binding,
                                            root=root, shipped_sources=shipped)
             self.assertEqual([v["kind"] for v in stale], ["unshipped"])
             # A harness wrapper under tests/ that #includes an oracle copy is caught through the include closure.
             wrapper = root / "tests/core/wrap.c"
             wrapper.parent.mkdir(parents=True, exist_ok=True)
-            wrapper.write_text('#include "item_span.c"\n', encoding="utf-8")
+            wrapper.write_text('#include "item_span.h"\n', encoding="utf-8")
             hidden = chk.binding_violations([event("cp01_x", "-I", oracle_dir, "tests/core/wrap.c")],
                                             binding, root=root)
             self.assertEqual(sorted(v["kind"] for v in hidden), [LEGACY_TOP, LEGACY_TOP])
-            self.assertTrue(any(v["path"].endswith("item_span.c") for v in hidden))
+            self.assertTrue(any(v["path"].endswith("item_span.h") for v in hidden))
             shipped_ok = chk.binding_violations([event("cp01_x", "-I", "src/kr-cptheme/native", "tests/core/wrap.c")],
                                                 binding, root=root)
             self.assertEqual(shipped_ok, [])
@@ -309,8 +309,8 @@ class HistoryChecker(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
             root = Path(tmp)
             files = {
-                "src/kr-cptheme/native/item_span.c": '#include "item_span.h"\n',
-                "src/kr-cptheme/native/item_span.h": "int c;\n",
+                "src/kr-cptheme/native/item_span.rs": "pub fn check() {}\n",
+                "src/kr-cptheme/native/item_span.h": '#include "theme.h"\n',
                 "src/kr-cptheme/native/hooks_retired.c": "int dead;\n",
                 "src/kr-cptheme/native/seg.S": '#include "theme.h"\n',
                 "src/kr-cptheme/native/theme.h": "#define T 1\n",
@@ -368,16 +368,21 @@ class HistoryChecker(unittest.TestCase):
                     os.rmdir(link)
             # Archive mode: exact member + SHA-256; the same basename under another feature never matches.
             wrapper = Path(outside) / "wrap.c"
-            wrapper.write_text("#include <item_span.c>\n", encoding="utf-8")
+            wrapper.write_text("#include <item_span.h>\n", encoding="utf-8")
             compile_span = event("/usr/bin/cc", "-I", "src/kr-cptheme/native", str(wrapper))
-            full = {"source/native-porter/iap2-session/item_span.c": sha("src/kr-cptheme/native/item_span.c"),
-                    "source/native-porter/iap2-session/item_span.h": sha("src/kr-cptheme/native/item_span.h")}
+            full = {"source/native-porter/iap2-session/item_span.h": sha("src/kr-cptheme/native/item_span.h"),
+                    "source/native-porter/iap2-session/theme.h": sha("src/kr-cptheme/native/theme.h")}
             self.assertEqual(verdict([compile_span], full), [])
-            self.assertEqual(verdict([compile_span], {**full, "source/native-porter/iap2-session/item_span.h": "0" * 64}),
-                             [("item_span.h", "unshipped")])
-            renamed = {"source/native-porter/carplay-core/item_span.c": full.pop("source/native-porter/iap2-session/item_span.c"),
+            self.assertEqual(verdict([compile_span], {**full, "source/native-porter/iap2-session/theme.h": "0" * 64}),
+                             [("theme.h", "unshipped")])
+            renamed = {"source/native-porter/carplay-core/item_span.h": full.pop("source/native-porter/iap2-session/item_span.h"),
                        **full}
-            self.assertEqual(verdict([compile_span], renamed), [("item_span.c", "unshipped")])
+            self.assertEqual(verdict([compile_span], renamed), [("item_span.h", "unshipped")])
+            rust = event("/usr/bin/rustc", "--test", "src/kr-cptheme/native/item_span.rs")
+            rust_member = "source/native-porter/iap2-session/item_span.rs"
+            self.assertEqual(verdict([rust], {rust_member: sha("src/kr-cptheme/native/item_span.rs")}), [])
+            self.assertEqual(verdict([rust], {rust_member: "0" * 64}), [("item_span.rs", "unshipped")])
+            self.assertEqual(verdict([rust], full), [("item_span.rs", "unshipped")])
             # .incbin MACRO with -DMACRO="path" and an #include reached from an assembler file.
             asm = Path(outside) / "wrap.S"
             asm.write_text('.incbin THEME\n#include "theme.h"\n', encoding="utf-8")
@@ -552,7 +557,7 @@ class HistoryChecker(unittest.TestCase):
             files = {"src/dp-usbwifi/native/ap_probe.c": "int dead_probe;\n",
                      LEGACY_TOP + "/097r1/src/hooks.c": "int oracle_only;\n",
                      LEGACY_TOP + "/097r1/src/same.c": "int live_and_archived;\n",
-                     "src/kr-cptheme/native/item_span.c": "int live_and_archived;\n"}
+                     "src/kr-cptheme/native/item_span.h": "int live_and_archived;\n"}
             for rel, text in files.items():
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 (root / rel).write_text(text, encoding="utf-8")

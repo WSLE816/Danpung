@@ -49,7 +49,7 @@ fn ar() {
         }
     }
     for (k, v) in ["ar_src", "ar_mode", "ar_kmh", "ar_win"].iter().zip(out) {
-        println!("{k}={v}");
+        replyln!("{k}={v}");
     }
 }
 pub(in crate::ctl) fn aa_pause_next() -> bool {
@@ -89,8 +89,8 @@ fn aa_state(enabled: bool) -> String {
                     .all(|s| s.parse::<u32>().is_ok_and(|n| n <= 20))
                 && matches!(v[12], "0" | "1"));
         if valid_base && valid_ext {
-            if guard {
-                v[1] = "4";
+            if let (true, Some(state)) = (guard, v.get_mut(1)) {
+                *state = "4";
             }
             return v.join(";");
         }
@@ -292,7 +292,7 @@ fn detected(climate_ready: bool) -> u32 {
 pub(in crate::ctl) fn ui() {
     let field = |s: schema::Setting| {
         let v = p(s.property);
-        println!(
+        replyln!(
             "{}={}",
             s.key,
             if valid(s.key, &v) { &v } else { s.default }
@@ -300,7 +300,7 @@ pub(in crate::ctl) fn ui() {
     };
     let toggle = |s: schema::Setting| {
         let enabled = p(s.property) == "1";
-        println!("{}={}", s.key, on(enabled));
+        replyln!("{}={}", s.key, on(enabled));
         enabled
     };
     field(schema::AR_DIST_M);
@@ -315,26 +315,37 @@ pub(in crate::ctl) fn ui() {
     }
     toggle(schema::DIST_ROUND);
     ar();
-    println!("log={}", on(p(schema::CLEANUP_ALIAS) == "1"));
+    replyln!("log={}", on(p(schema::CLEANUP_ALIAS) == "1"));
     let aa = aa_version();
-    println!("aa_version={aa}");
-    println!(
+    replyln!("aa_version={aa}");
+    replyln!(
         "switch_autoplay={}",
         on(p(schema::SWITCH_AUTOPLAY.property) != "0")
     );
     let aa_on = aa == "6.1" && p(schema::AA_CLIMATE.property) == "1";
     if aa_on && aa_pause_next() {
-        println!("aa_pause_next=1");
+        replyln!("aa_pause_next=1");
     }
-    println!(
+    replyln!(
         "aa_climate={}\naa_climate_state={}",
         on(aa_on),
         aa_state(aa_on)
     );
     field(schema::AA_SEAT_C);
     field(schema::AA_DPI);
-    toggle(schema::AA_STOCK_LANES);
-    println!(
+    let lanes = match p(schema::AA_STOCK_LANES.property).as_str() {
+        "2" => "estimate",
+        "1" => "on",
+        _ => "off",
+    };
+    replyln!("aa_stock_lanes={lanes}");
+    field(schema::AA_ROUNDABOUT);
+    replyln!("warn_guard={}", on(p(schema::WARN_GUARD.property) != "0"));
+    toggle(schema::ARRIVAL_HOLD);
+    toggle(schema::TUNNEL_GUIDE);
+    toggle(schema::BOOT_CONFIRM);
+    replyln!("{}", super::nav::summary());
+    replyln!(
         "aa_buffer={}",
         if p(schema::AA_BUFFER.property) == "1" {
             "large"
@@ -346,16 +357,16 @@ pub(in crate::ctl) fn ui() {
     toggle(schema::MEDIA_AUTO_POPUP);
     toggle(schema::CP_KEEPBT);
     if let Some(enabled) = super::super::actions::cp_stability_state() {
-        println!("cp_stability={}", on(enabled));
+        replyln!("cp_stability={}", on(enabled));
     }
     let theme = toggle(schema::CP_THEME);
-    println!("cp_mode_live={}", mode_live());
-    println!(
+    replyln!("cp_mode_live={}", mode_live());
+    replyln!(
         "cp_theme_gate={}\ncp_theme_state={}",
         on(regular(&control("cptheme.on"))),
         theme_state(theme)
     );
-    println!(
+    replyln!(
         "cp_climate_gate={}\ncp_climate_state={}",
         on(regular(&control("cpclimate.on"))),
         climate_state(cp)
@@ -366,7 +377,7 @@ pub(in crate::ctl) fn ui() {
     field(schema::CP_FPS);
     field(schema::CP_NAV_DB);
     let appearance = p("sys.danpung.cpappear");
-    println!(
+    replyln!(
         "cp_appearance_live={}",
         if appearance.is_empty() {
             "unobserved"
@@ -383,27 +394,27 @@ pub(in crate::ctl) fn ui() {
     );
     let dev = dev_on();
     if dev && p(super::super::actions::LIGHT_TEST).parse::<i64>().is_ok_and(|t| t > 0) {
-        println!("light_test=on");
+        replyln!("light_test=on");
     }
-    println!(
+    replyln!(
         "pattern_tools={}\ndev_mode={}",
         on(dev && regular(&path("/data/nemesis/apps/danpung/dp-manager/pattern.jar"))),
         dev as u8
     );
     let climate_ready = modules::print_status();
-    println!("cc_layout={}", layout_read("cc.layout"));
+    replyln!("cc_layout={}", layout_read("cc.layout"));
     {
-        println!("cpcc_layout={}", layout_read("cpcc.layout"));
+        replyln!("cpcc_layout={}", layout_read("cpcc.layout"));
         for k in ["cc", "cpcc"] {
             for slot in 1..=3 {
-                println!(
+                replyln!(
                     "{k}_preset_{slot}={}",
                     layout_read(&format!("{k}.preset.{slot}"))
                 );
             }
         }
     }
-    println!(
+    replyln!(
         "cpcc_caps={}\ncpcc_detected={}",
         caps(),
         detected(climate_ready)

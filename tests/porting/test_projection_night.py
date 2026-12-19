@@ -324,6 +324,7 @@ import android.util.Log;
 import com.hkmc.setup.IVideoSetupService;
 public class MapBootProbe {
     static final String CACHE = "sys.danpung.maptheme";
+    static final String FIRST = "sys.danpung.mtfirst";
     static final String AA = "sys.danpung.mtaa", CP = "sys.danpung.mtcp";
     static final String GEN = "sys.danpung.accgen", STOP = "sys.danpung.accstop";
     static final String MODE = "persist.danpung.cp.appearance";
@@ -354,6 +355,71 @@ public class MapBootProbe {
     static void newAa() { DanpungProjectionNight.resetAa(null); }
     static boolean aa() { return DanpungProjectionNight.forAa(false); }
     static int cp() { return DanpungProjectionNight.forCp(0); }
+
+    static void reconnect() {
+        newAa();
+        DanpungProjectionNight.newCpSession();
+    }
+    static void garage() {
+        // NEEV V040. The first map night predates logging. AA and CP connect later.
+        set(GEN,"12");
+        IVideoSetupService.light=false;
+        com.hkmc.cluster.IClusterService.sensor=-1;
+        SystemClock.T+=100;
+        long firstAt=SystemClock.T;
+        observe(night);
+        String first="v1;12;1;1;1;"+firstAt+";0;0;16";
+        Log.LINES.clear();
+        reconnect();
+        SystemClock.T+=116563;
+        check(cp()==0, "scheduled day prevails over first night on CP");
+        SystemClock.T+=12543;
+        check(!aa(), "scheduled day prevails over first night on AA");
+        check(first.equals(get(FIRST)), "late collection preserves original observation");
+        check(count("side=2 gen=12 seq=1 mode=0 age=116563 rc=9")==1
+                && count("side=1 gen=12 seq=1 mode=0 age=129106 rc=9")==1,
+                "source, age and reason for the garage decision");
+        check(get(AA).endsWith(";9") && get(CP).endsWith(";9"), "persist initial decision reasons");
+        SystemClock.T+=1000;
+        check(!aa() && cp()==0, "no relatching on a routine read");
+        com.hkmc.cluster.IClusterService.sensor=296;
+        reconnect();
+        check(!aa() && cp()==0 && get(AA).endsWith(";8") && get(CP).endsWith(";8"),
+                "bright live sensor has its own decision code");
+        com.hkmc.cluster.IClusterService.sensor=12;
+        reconnect();
+        check(aa() && cp()==1 && get(AA).endsWith(";0"), "positive evidence of darkness");
+        com.hkmc.cluster.IClusterService.sensor=-1;
+        android.content.res.Configuration.current=32;
+        reconnect();
+        check(aa() && cp()==1, "night UI");
+        android.content.res.Configuration.current=16;
+        set(MODE,"dark");
+        reconnect();
+        check(aa() && get(AA).endsWith(";4"), "fixed AA night");
+        set(MODE,"auto");
+        reconnect();
+        check(!aa() && cp()==0, "day fallback restored");
+        // Direct repeated night must override the withheld snapshot even if
+        // Navigation has not stored its second observation yet.
+        for (int j=1;j<3;j++) Context.receivers.get(j).onReceive(null,night);
+        check(aa() && cp()==1, "fresh night takes precedence immediately");
+        observe(night);
+        reconnect();
+        check(aa() && cp()==1 && get(AA).endsWith(";0"), "second night is authoritative");
+        observe(day);
+        check(first.equals(get(FIRST)) && !first.equals(get(CACHE)), "first remains independent of latest");
+        // A new navigation process can restart its sequence at one in the same ACC.
+        set(CACHE,"v1;12;1;1;1;"+SystemClock.T+";0;0;16");
+        reconnect();
+        check(aa() && cp()==1, "a restarted writer is not the ignition's first observation");
+        set(GEN,"13");
+        SystemClock.T+=1;
+        observe(day);
+        reconnect();
+        check(!aa() && cp()==0 && get(FIRST).equals(get(CACHE))
+                && get(FIRST).startsWith("v1;13;1;1;0;"), "new ignition replaces first");
+    }
 
     static void bootThenConnect() {
         // A navigation process restart in the same ignition cycle must reset the old writer.
@@ -405,6 +471,7 @@ public class MapBootProbe {
         check(!aa() && cp()==0, "reconnect uses last day");
         String next="v1;0;4;0;"+SystemClock.T+";0";
         check(get(AA).equals(next) && get(CP).equals(next), "new initial decisions");
+        garage();
     }
     static void boundaries() {
         set(GEN,"7");
@@ -487,6 +554,7 @@ public class MapBootProbe {
     }
     static void writesDenied() {
         SystemProperties.DENY.add(CACHE);
+        SystemProperties.DENY.add(FIRST);
         SystemProperties.DENY.add(AA);
         SystemProperties.DENY.add(CP);
         attach();
@@ -503,6 +571,13 @@ public class MapBootProbe {
                 "write denial is distinguishable from no broadcast");
         for (BroadcastReceiver r:Context.receivers) r.onReceive(nav,night);
         check(aa() && cp()==1, "direct broadcast unaffected by denied diagnostics");
+        relay(2,1,SystemClock.T);
+        ready();
+        check(Context.relayed.size()==2, "late PP registration recovers first and latest");
+        Intent initial=Context.relayed.remove(0);
+        check(initial.getIntExtra("firstOnly",0)==1 && initial.getIntExtra("seq",0)==1
+                && initial.getIntExtra("lo",0)==(int)received
+                && initial.getIntExtra("hi",0)==(int)(received>>>32), "first relay retains original time");
         relay(2,1,SystemClock.T);
         set(STOP,"1");
         ready();
@@ -558,6 +633,19 @@ public class MapBootProbe {
         check(cp()==0, "live CP day takes precedence over an older snapshot");
         check(count(" raw=0 out=0 why=5")==2, "initial live decisions");
         check(get(AA).endsWith(";1") && get(CP).endsWith(";1"), "direct notice initial source");
+        set(GEN,"6");
+        IVideoSetupService.light=false;
+        com.hkmc.cluster.IClusterService.sensor=-1;
+        observe(night);
+        reconnect();
+        for (int j=1;j<3;j++) {
+            final int side=j;
+            IVideoSetupService.onRead=new Runnable() {
+                public void run() { Context.receivers.get(side).onReceive(null,night); }
+            };
+            check(side==1 ? aa() : cp()==1, "direct night beats first-night deferral");
+        }
+        check(get(AA).endsWith(";1") && get(CP).endsWith(";1"), "direct night arrival recorded");
         String before=get(CACHE);
         IVideoSetupService.onRead=new Runnable() {
             public void run() { set(GEN,"7"); }

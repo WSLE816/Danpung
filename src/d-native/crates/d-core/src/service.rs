@@ -9,7 +9,6 @@ use std::{
         unix::{
             fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
             net::UnixStream,
-            process::CommandExt,
         },
     },
     path::Path,
@@ -26,8 +25,6 @@ unsafe extern "C" {
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
     fn send(fd: i32, ptr: *const std::ffi::c_void, len: usize, flags: i32) -> isize;
     fn kill(pid: i32, sig: i32) -> i32;
-    fn prctl(option: i32, ...) -> i32;
-    fn getppid() -> i32;
 }
 extern "C" fn notify(sig: i32) {
     if sig != CHILD_EXIT {
@@ -35,9 +32,11 @@ extern "C" fn notify(sig: i32) {
     }
     let fd = WAKE.load(Ordering::Relaxed);
     if fd >= 0 {
-        unsafe {
-            send(fd, b"x".as_ptr().cast(), 1, 0x4000); // MSG_NOSIGNAL
-        }
+        crate::sys::process::preserve_errno(|| {
+            // SAFETY: the supervisor keeps this nonblocking socket open during
+            // notification. send does not retain the one-byte static payload.
+            unsafe { send(fd, b"x".as_ptr().cast(), 1, 0x4000) }; // MSG_NOSIGNAL
+        });
     }
 }
 struct Signals {
@@ -54,6 +53,7 @@ impl Signals {
             _write: writer,
         };
         for sig in STOP_SIGNALS.iter().copied().chain([CHILD_EXIT]) {
+            // SAFETY: notify only updates atomics and sends one nonblocking wakeup.
             if unsafe { signal(sig, notify) } == usize::MAX {
                 return Err(io::Error::last_os_error());
             }
@@ -80,26 +80,14 @@ impl Drop for Signals {
         WAKE.store(-1, Ordering::Relaxed);
     }
 }
-fn stopped() -> bool {
+pub(crate) fn stopped() -> bool {
     STOP.load(Ordering::Relaxed)
 }
 
 struct Worker(Child);
 impl Worker {
     fn start(cmd: &mut Command) -> io::Result<Self> {
-        let parent = std::process::id() as i32;
-        // A supervisor killed by NEMESIS after its 200 ms grace period cannot strand its child.
-        unsafe {
-            cmd.pre_exec(move || {
-                if prctl(1, 9usize, 0usize, 0usize, 0usize) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if getppid() != parent {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                Ok(())
-            });
-        }
+        crate::sys::child::guard_parent(cmd);
         cmd.spawn().map(Self)
     }
     fn status(&mut self) -> io::Result<Option<i32>> {
@@ -111,6 +99,7 @@ impl Drop for Worker {
         if self.0.try_wait().is_ok_and(|s| s.is_some()) {
             return;
         }
+        // SAFETY: this is our live, unreaped child. The PID cannot refer to a group.
         unsafe {
             kill(self.0.id() as i32, 15);
         }
@@ -190,17 +179,33 @@ fn clear_safemode(control: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+fn incident_tags() -> Vec<String> {
+    if !crate::incident::monitor_allowed() {
+        return Vec::new();
+    }
+    let mut tags = std::collections::BTreeMap::new();
+    for &(name, level) in crate::logd::BASIC_TAG_SPEC
+        .iter()
+        .chain(crate::logd::DETAIL_TAG_SPEC)
+    {
+        let entry = tags.entry(name).or_insert(level);
+        *entry = (*entry).min(level);
+    }
+    tags.into_iter()
+        .filter_map(|(name, level)| {
+            let c = b"??VDIWEFS".get(usize::from(level))?;
+            Some(format!("{name}:{}", *c as char))
+        })
+        .collect()
+}
+
 fn fallback(core: &Path, signals: &mut Signals) -> io::Result<()> {
     // 동일한 분류/보존 규칙을 사용하되 부팅 퓨즈 발생 시 구형 logcat 텍스트 경로를 사용한다.
     let mut log = Worker::start(
         Command::new(path("/system/bin/logcat"))
+            .args(["-v", "threadtime", "-b", "main", "-b", "system"])
+            .args(incident_tags())
             .args([
-                "-v",
-                "threadtime",
-                "-b",
-                "main",
-                "-b",
-                "system",
                 "AndroidRuntime:E",
                 "linker:W",
                 "dalvikvm:W",
@@ -245,6 +250,9 @@ fn supervise(name: &str, signals: &mut Signals) -> io::Result<()> {
         // Lifetime belongs to the one NEMESIS-managed native supervisor, across worker restarts.
         if enabled(&control, name) {
             crate::hub::start();
+            if crate::ctl::restore_guidance().is_err() {
+                diagnostic!("DCore: guidance state unavailable");
+            }
         }
     }
     let boot = fs::read_to_string(path("/proc/sys/kernel/random/boot_id"))?;
@@ -304,7 +312,11 @@ pub(crate) fn run(name: &str) -> i32 {
     let Ok(mut signals) = Signals::install() else {
         return 1;
     };
-    if supervise(name, &mut signals).is_err() {
+    let result = supervise(name, &mut signals);
+    if name == "health" {
+        crate::incident::stop_producers();
+    }
+    if result.is_err() {
         if name == "climate" {
             let _ = signals.park();
         } else {

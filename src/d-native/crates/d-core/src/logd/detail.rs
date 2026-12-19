@@ -7,6 +7,7 @@
 //! `epoch2`(두 번째 링 토큰)가 있으면 `Gate::second`로 넘겨 그 링의 마커도 센다. 비어 있으면 셸과 같다.
 
 use super::glob::gm;
+use super::literals::Literals;
 use super::shared as sh;
 use super::shared::{Gate, Nav, B};
 use super::{FeedStatus, Filter, Start};
@@ -132,10 +133,6 @@ fn wc(s: &[u8]) -> usize {
 /// `${4%:}`.
 fn tag_of(head: &[u8]) -> &[u8] {
     chop_end(wn(head, 3), b":")
-}
-#[inline(never)]
-fn any_has(s: &[u8], l: &[S]) -> bool {
-    l.iter().any(|k| has(s, k))
 }
 #[inline(never)]
 fn first_gm(s: &[u8], l: &[S]) -> Option<usize> {
@@ -312,6 +309,7 @@ const PCM_EV: [(S, u8); 9] = [
 ];
 
 pub struct DetailFilter {
+    memory: Option<Box<super::recent::More>>,
     projection: Box<super::BasicFilter>,
     dir: PathBuf,
     faults: Option<PathBuf>,
@@ -508,6 +506,18 @@ const REPL: [(At, M, S); 7] = [
 /// `*$MAC*|*$PMAC*|*$PMAC2*|*[!*][*][*][*]*|*$D9*|*$HEX16*|*$X12*|*$LL6*`(+ 마지막 칸은 호출자가 고른다).
 const RESID: [At; 7] = [mac_at, pmac_at, pmac2_at, d9_at, hex16_at, x12_at, ll6_at];
 const IDS: [At; 9] = [mac_at, pmac_at, pmac2_at, star3_at, d9_at, hex16_at, x12_at, ll6_at, serial_at];
+
+// Cheap single pass for the full-row gate. Test only shapes whose
+// indispensable bytes or runs are present. Actual replacements retain
+// their original order and the independent residual check.
+pub(super) fn has_identifier(line: &[u8]) -> bool {
+    let bits = mask_candidates(line, true);
+    bits & MASK_SERIAL != 0
+        || bits & MASK_NAME != 0 && any_at(line, star3_at)
+        || REPL.iter().enumerate().any(|(k, (detect, _, _))| {
+            bits & (1 << k) != 0 && any_at(line, *detect)
+        })
+}
 
 #[inline(never)]
 fn any_id(s: &[u8], l: &[At]) -> bool {
@@ -1102,6 +1112,7 @@ const SIGK: [S; 30] = [
     b"usbhostmanager",
     b"usbdevicemanager",
 ];
+const ALT_LITERALS: [S; 4] = [b"CarPlay", b"cpuisync v=1 ", b"aacompact v=1 ", b"etNightMode"];
 const ALT: [S; 14] = [
     b"* [VDIWEF] CarPlayService:*onAudioStream*streamType(101)*",
     b"* [VDIWEF] CarPlay_:*NaviSound - DIPOALT*",
@@ -1240,30 +1251,10 @@ fn num_ctr(v: i32) -> Ctr {
 }
 
 impl DetailFilter {
-    pub fn open(dir: &Path, start: &Start) -> Result<Self, i32> {
-        let dirb = dir.as_os_str().as_bytes();
-        let mut skip = before(&start.skip, b"|").to_vec();
-        let mut inc = ew(&start.skip, b"|0");
-        let floor = skip.clone();
-        // FAULT_DIR: "$LL_SEG"/s[0-9]{6}이고 faults가 링크 아닌 디렉터리일 때만.
-        let seg = sh::root("/data/nemesis/danpung-log/seg");
-        let seg = seg.as_os_str().as_bytes();
-        let mut faults = None;
-        if dirb.len() == seg.len() + 8 && sw(dirb, seg) && sub(dirb, seg.len(), 2) == b"/s" && digits(sub(dirb, seg.len() + 2, 6)) {
-            let f = sh::root("/data/nemesis/danpung-log/faults");
-            if !sh::is_link(&f) && sh::is_dir(&f) {
-                faults = Some(f);
-            }
-        }
-        if !sw(dirb, b"/") || has(dirb, b"..") || dirb.contains(&b'\n') || !sh::is_dir(dir) || sh::is_link(dir) {
-            return Err(64);
-        }
-        if RING_NAMES.iter().any(|n| sh::is_link(&pj(dir, n))) {
-            return Err(64);
-        }
-        let _ = fs::remove_file(pj(dir, b"detail.done"));
+    fn state(dir: &Path, faults: Option<PathBuf>, epoch: bool) -> Self {
         let zero = || Some(Ctr::default());
-        let mut f = DetailFilter {
+        Self {
+            memory: None,
             projection: Box::new(super::BasicFilter::state(dir)),
             dir: dir.to_path_buf(),
             faults,
@@ -1274,7 +1265,7 @@ impl DetailFilter {
             first: b"none".to_vec(),
             last: b"none".to_vec(),
             processed: b"none".to_vec(),
-            epoch: !start.epoch.is_empty(),
+            epoch,
             gate: Gate::default(),
             replay: None,
             live_row: true,
@@ -1311,7 +1302,47 @@ impl DetailFilter {
             media_v3_min: [0; 11],
             media_v3_count: 0,
             need: false,
-        };
+        }
+    }
+
+    pub(super) fn retrospective() -> Self {
+        let mut f = Self::state(Path::new(""), None, false);
+        f.projection = Box::new(super::BasicFilter::retrospective());
+        f.memory = Some(Box::default());
+        f.live_row = false;
+        f
+    }
+
+    pub(super) fn into_rows(mut self) -> Option<Box<super::recent::More>> {
+        if self.pcm_dirty { self.pcm_flush(); }
+        let mut rows = self.memory?;
+        rows.rate_dropped = self.c[RATE_DROPPED].v;
+        Some(rows)
+    }
+
+    pub fn open(dir: &Path, start: &Start) -> Result<Self, i32> {
+        let dirb = dir.as_os_str().as_bytes();
+        let mut skip = before(&start.skip, b"|").to_vec();
+        let mut inc = ew(&start.skip, b"|0");
+        let floor = skip.clone();
+        // FAULT_DIR: "$LL_SEG"/s[0-9]{6}이고 faults가 링크 아닌 디렉터리일 때만.
+        let seg = sh::root("/data/nemesis/danpung-log/seg");
+        let seg = seg.as_os_str().as_bytes();
+        let mut faults = None;
+        if dirb.len() == seg.len() + 8 && sw(dirb, seg) && sub(dirb, seg.len(), 2) == b"/s" && digits(sub(dirb, seg.len() + 2, 6)) {
+            let f = sh::root("/data/nemesis/danpung-log/faults");
+            if !sh::is_link(&f) && sh::is_dir(&f) {
+                faults = Some(f);
+            }
+        }
+        if !sw(dirb, b"/") || has(dirb, b"..") || dirb.contains(&b'\n') || !sh::is_dir(dir) || sh::is_link(dir) {
+            return Err(64);
+        }
+        if RING_NAMES.iter().any(|n| sh::is_link(&pj(dir, n))) {
+            return Err(64);
+        }
+        let _ = fs::remove_file(pj(dir, b"detail.done"));
+        let mut f = Self::state(dir, faults, !start.epoch.is_empty());
         // 같은 세그먼트 재시작은 이어 간다.
         let stats = pj(dir, b"detail.stats");
         if sh::is_file(&stats) {
@@ -1523,10 +1554,10 @@ impl DetailFilter {
                 self.c[WRITE_FAILED].inc();
             }
         }
-        let path = pj(&self.dir, b"sessions.txt");
+        let path = self.memory.is_none().then(|| pj(&self.dir, b"sessions.txt"));
         let mut ok = true;
-        if self.sess_rows >= SESS_CAP {
-            ok = mv(&path, &pj(&self.dir, b"sessions.txt.1"));
+        if let Some(path) = path.as_ref().filter(|_| self.sess_rows >= SESS_CAP) {
+            ok = mv(path, &pj(&self.dir, b"sessions.txt.1"));
             if ok {
                 self.sess_rows = 0;
             }
@@ -1539,7 +1570,11 @@ impl DetailFilter {
                     push(&mut row, &[k, a(i)]);
                 }
             }
-            ok = sh::append_line(&path, &row);
+            if let Some(mem) = &mut self.memory {
+                mem.sessions.append(&row);
+            } else {
+                ok = path.is_some_and(|p| sh::append_line(&p, &row));
+            }
         }
         self.row = row;
         if !ok {
@@ -2422,7 +2457,7 @@ impl DetailFilter {
                 return None;
             }
         }
-        if self.need {
+        if self.need && self.memory.is_none() {
             self.need = false;
             self.stats(true);
         }
@@ -2470,6 +2505,10 @@ impl DetailFilter {
         let mut display = false;
         let mut scrubbed_probe = false;
         if let Some(row) = diagnostic {
+            if row.starts_with(b"aacompact v=1 ") && !legacy_compact_source(head) {
+                self.c[SHAPE].inc();
+                return None;
+            }
             let clean_head = if typed_probe_header_clean(head) {
                 head.to_vec()
             } else {
@@ -2488,7 +2527,7 @@ impl DetailFilter {
         } else if super::records::lossless_probe_candidate(tag, msg) {
             self.c[SHAPE].inc();
             return None;
-        } else if any_has(&line, &DISP) {
+        } else if DISP_INDEX.occurs_in(&line) {
             if line.len() > 512 {
                 self.c[SHAPE].inc();
                 return None;
@@ -2522,7 +2561,9 @@ impl DetailFilter {
                 }
                 transport.as_ref()?;
             }
-            if first_gm(l, &NAVK).is_some() {
+            // Every navigation pattern has this required literal. Skip nine
+            // shell matchers for the much more frequent non-CarPlay rows.
+            if has(l, b"CarPlay") && first_gm(l, &NAVK).is_some() {
                 let sender = cat(&[wn(head, 0), b"/", wn(head, 1)]);
                 let tb = sh::trim_start(msg);
                 let started = tag == b"CarPlayService" && gm(tb, b"\\[ CarPlayService ] onSessionStarted() : transportType([01])");
@@ -2572,13 +2613,13 @@ impl DetailFilter {
                 self.c[SHAPE].inc();
                 return None;
             }
-            if any_has(head, &RECK) && !is_media_v3 {
+            if RECK_INDEX.occurs_in(head) && !is_media_v3 {
                 self.reconnect_note(tag, msg);
                 if matches!(tag, b"DanpungMedia" | b"MediaFocusControl") && !media_v2 {
                     return None;
                 }
             }
-            if any_has(head, &CLUK) && (tag == b"ClusterManager" || tag == b"ClusterService") {
+            if CLUK_INDEX.occurs_in(head) && (tag == b"ClusterManager" || tag == b"ClusterService") {
                 let (p, t) = (wn(head, 0), wn(head, 1));
                 if dig_le(p, 7) && dig_le(t, 7) {
                     let worker = cat(&[p, b".", t]);
@@ -2606,7 +2647,7 @@ impl DetailFilter {
             if private_label(&lc) || sh::private_detail_field(&lc) {
                 let n = sh::private_detail_numbers(&lc);
                 self.withhold(&mut line, &n);
-            } else if any_has(&lc, &PRIV) || has2(&lc, b"avwidget", b"filename") {
+            } else if PRIV_INDEX.occurs_in(&lc) || has2(&lc, b"avwidget", b"filename") {
                 self.c[WITHHELD].inc();
                 return None;
             }
@@ -2614,13 +2655,12 @@ impl DetailFilter {
         let private_id = !validated_probe
             && (sh::private_detail_identity(sub(&line, 19, line.len())) || sh::private_network_text(&lc));
         let cut = line.len() > 512;
-        let mut sess = any_has(&line, &SESSK) && self.sess_note(&line);
-        if any_has(&lc, &SIGK) || has2(&lc, b"onscreen", b"()") {
+        let mut sess = SESSK_INDEX.occurs_in(&line) && self.sess_note(&line);
+        if SIGK_INDEX.occurs_in(&lc) || has2(&lc, b"onscreen", b"()") {
             self.signal_note(&line);
         }
-        const QUIET: [S; 3] = [b"UsbHostManager", b"UsbDeviceManager", b"WifiService"];
-        if any_has(&line, &QUIET)
-            && matches!(tag_of(sub(&line, 19, usize::MAX)), b"UsbHostManager" | b"UsbDeviceManager" | b"WifiService")
+
+        if matches!(tag_of(sub(&line, 19, usize::MAX)), b"UsbHostManager" | b"UsbDeviceManager" | b"WifiService")
         {
             return None;
         }
@@ -2656,7 +2696,7 @@ impl DetailFilter {
             lc = lower(&line);
             self.c[WITHHELD].inc();
         }
-        if !validated_probe && (any_has(&lc, &SECRET) || any_at(&lc, d6_at) || first_gm(&lc, &SECRET_P).is_some() || any_at(&lc, b64_at)) {
+        if !validated_probe && (SECRET_INDEX.occurs_in(&lc) || any_at(&lc, d6_at) || first_gm(&lc, &SECRET_P).is_some() || any_at(&lc, b64_at)) {
             self.withhold(&mut line, b"");
         }
         if has(&line, b" ActivityManager: ") && first_gm(&line, &AM_KEEP).is_none() && !ew(&line, b": <WITHHELD>") {
@@ -2664,14 +2704,14 @@ impl DetailFilter {
             return None;
         }
         let mut masks = Masker::default();
-        if !validated_probe && any_has(&line, &NAMEK) {
+        if !validated_probe && NAMEK_INDEX.occurs_in(&line) {
             if !masks.mask_names(&mut line) {
                 self.withhold(&mut line, b"");
             } else if masks.nhits != 0 {
                 self.c[NAMED].inc();
             }
         }
-        if any_id(&line, &IDS) && !display && !validated_probe && !masks.mask_line(&mut line) {
+        if !display && !validated_probe && has_identifier(&line) && !masks.mask_line(&mut line) {
             line = cat(&[&self.stamp, b" <WITHHELD mask failed>"]);
             self.c[WITHHELD].inc();
         }
@@ -2680,7 +2720,7 @@ impl DetailFilter {
         }
         // 식별자가 출력 경계에 걸쳐도 전체 값을 검사한 뒤 저장 길이를 제한한다.
         line.truncate(512);
-        if !sess && self.alt < 16 && first_gm(&line, &ALT).is_some() {
+        if !sess && self.alt < 16 && ALT_LITERALS_INDEX.occurs_in(&line) && first_gm(&line, &ALT).is_some() {
             self.alt += 1;
             sess = true;
         }
@@ -2749,6 +2789,10 @@ impl DetailFilter {
     }
 
     fn store_row(&mut self, mut line: B) {
+        if let Some(mem) = &mut self.memory {
+            mem.detail.append(&line);
+            return;
+        }
         let size = line.len() as i32 + 1;
         if (ari(&self.fb, 0).wrapping_add(size) > FILE_CAP || ari(&self.fl, 0) >= FILE_LINES_CAP)
             && !self.rotate()
@@ -2881,29 +2925,10 @@ pub(crate) fn high_signal(tag: &[u8], msg: &[u8]) -> bool {
             | b"climprobe"
             | b"cpdisp"
             | b"stockrestore"
-    ) || (has(msg, b"v=") && super::records::lossless_probe_candidate(tag, msg))
-        || (tag == b"DanpungTheme" && super::records::structured_tag_line(tag, msg).is_some())
+    ) || (tag == b"DanpungTheme" && super::records::structured_tag_line(tag, msg).is_some())
         || (tag == b"DanpungMedia" && sw(msg, b"media v=3 "))
         || tag.starts_with(b"danpung-")
-        || any_has(
-            msg,
-            &[
-                b"AC : Recv ->",
-                b"AC : Send <-",
-                b"danpung-",
-                b"aaside ",
-                b"aacompact ",
-                b"aatouch ",
-                b"aadisp ",
-                b"aavcfg ",
-                b"aactl ",
-                b"aasnap ",
-                b"ccbind ",
-                b"climprobe ",
-                b"cpdisp ",
-                b"stockrestore ",
-            ],
-        )
+        || super::route::embedded(tag, msg)
 }
 
 const PRIVATE_LABELS: [S; 11] = [
@@ -2911,8 +2936,43 @@ const PRIVATE_LABELS: [S; 11] = [
     b"device_name=", b"devicename=", b"mac=", b"bssid=", b"vin=",
 ];
 
+static DISP_INDEX: Literals = Literals::new(&DISP);
+static RECK_INDEX: Literals = Literals::new(&RECK);
+static CLUK_INDEX: Literals = Literals::new(&CLUK);
+static PRIV_INDEX: Literals = Literals::new(&PRIV);
+static SESSK_INDEX: Literals = Literals::new(&SESSK);
+static SIGK_INDEX: Literals = Literals::new(&SIGK);
+static SECRET_INDEX: Literals = Literals::new(&SECRET);
+static NAMEK_INDEX: Literals = Literals::new(&NAMEK);
+static ALT_LITERALS_INDEX: Literals = Literals::new(&ALT_LITERALS);
+static PRIVATE_LABELS_INDEX: Literals = Literals::new(&PRIVATE_LABELS);
+
 fn private_label(lc: &[u8]) -> bool {
-    any_has(lc, &PRIVATE_LABELS)
+    PRIVATE_LABELS_INDEX.occurs_in(lc)
+}
+
+/// Only the legacy compact display format allows a multi-word tag from
+/// another app. Validate the original header before the generic scrubber
+/// can turn a broken source into a plausible numeric screen observation.
+fn legacy_compact_source(header: &[u8]) -> bool {
+    // The timestamp has already been checked by DetailFilter::body.
+    let mut fields = header.split(ifs).filter(|word| !word.is_empty()).skip(2);
+    for _ in 0..2 {
+        if !fields.next().is_some_and(|id| display_uint(id, b"9999999")) {
+            return false;
+        }
+    }
+    if !matches!(fields.next(), Some([b'V' | b'D' | b'I' | b'W' | b'E' | b'F'])) {
+        return false;
+    }
+    let mut length = 0;
+    for word in fields {
+        length += word.len() + usize::from(length != 0);
+        if length > 64 || !word.iter().all(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'-')) {
+            return false;
+        }
+    }
+    length != 0
 }
 
 fn typed_probe_header_clean(header: &[u8]) -> bool {
@@ -2980,7 +3040,7 @@ fn scrub_probe_prefix(header: &[u8]) -> (B, bool) {
     }
     let (mut scrubbed, mut changed) = sh::mask_phones(rest);
     let mut masker = Masker::default();
-    if any_has(&scrubbed, &NAMEK) && !masker.mask_names(&mut scrubbed)
+    if NAMEK_INDEX.occurs_in(&scrubbed) && !masker.mask_names(&mut scrubbed)
         || !masker.mask_line(&mut scrubbed)
     {
         return fallback();
@@ -2989,10 +3049,10 @@ fn scrub_probe_prefix(header: &[u8]) -> (B, bool) {
     let lc = lower(&scrubbed);
     if private_label(&lc)
         || sh::private_detail_field(&lc)
-        || any_has(&lc, &PRIV)
+        || PRIV_INDEX.occurs_in(&lc)
         || sh::private_detail_identity(&scrubbed)
         || sh::private_network_text(&lc)
-        || any_has(&lc, &SECRET)
+        || SECRET_INDEX.occurs_in(&lc)
         || lc.starts_with(b"pi=")
         || lc.starts_with(b"pi:")
         || lc.starts_with(b"pi ")
@@ -3134,7 +3194,7 @@ fn mask_candidates(word: &[u8], fast: bool) -> u16 {
         if c == b'*' {
             candidates |= (1 << 1) | (1 << 2) | MASK_NAME;
         }
-        if matches!(c, b'x' | b'X') && i != 0 && word[i - 1] == b'0' {
+        if matches!(c, b'x' | b'X') && word.get(i.wrapping_sub(1)) == Some(&b'0') {
             candidates |= 1 << 4;
         }
         if c == b':' && word.get(i.wrapping_sub(4)..i).is_some_and(|p| p.eq_ignore_ascii_case(b"fe80")) {
@@ -3255,7 +3315,7 @@ fn scan_export(raw: &[u8], edits: &mut Vec<(usize, usize)>) -> ExportScan {
     }
     scan.legacy |= token_edit && raw.len() - token_start > 64;
     // All name cuts are conditional on a known tag and a matching lead.
-    scan.legacy |= possible_name && any_has(raw, &NAMEK) && NAME_TAGS.iter().any(|(pattern, group)| {
+    scan.legacy |= possible_name && NAMEK_INDEX.occurs_in(raw) && NAME_TAGS.iter().any(|(pattern, group)| {
         let tag = sub(pattern, 1, pattern.len().saturating_sub(2));
         has(raw, tag) && (*group == 2 || NAME_T.iter().any(|(g, _, _, lead, _)| g == group && has(raw, lead)))
     });
@@ -3344,12 +3404,18 @@ impl DetailExport {
                     if a >= end {
                         break;
                     }
-                    self.row.extend_from_slice(&raw[start..a]);
+                    let Some(span) = raw.get(start..a).filter(|_| a < b && b <= end) else {
+                        return (ExportValue::Rejected, ExportClass::Withheld, ExportReason::Mask);
+                    };
+                    self.row.extend_from_slice(span);
                     self.row.extend_from_slice(b"<NUM>");
                     start = b;
                     edit.next();
                 }
-                self.row.extend_from_slice(&raw[start..end]);
+                let Some(span) = raw.get(start..end) else {
+                    return (ExportValue::Rejected, ExportClass::Withheld, ExportReason::Mask);
+                };
+                self.row.extend_from_slice(span);
             }
             pos += token.len() + 1;
         }
@@ -3448,10 +3514,10 @@ fn export_line_sanitized(name: &str, raw: &[u8], stamped: bool, fast: bool) -> (
         return (cat(&[&withheld(), &sh::private_detail_numbers(&lc)]), ExportReason::Private);
     }
     if (name.starts_with("conn.txt") && has(&lc, b"btdump v=1"))
-        || any_has(&lc, &PRIV)
+        || PRIV_INDEX.occurs_in(&lc)
         || has2(&lc, b"avwidget", b"filename")
         || sh::private_network_text(&lc)
-        || any_has(&lc, &SECRET)
+        || SECRET_INDEX.occurs_in(&lc)
         || lc.starts_with(b"pi=")
         || lc.starts_with(b"pi:")
         || lc.starts_with(b"pi ")
@@ -3467,7 +3533,7 @@ fn export_line_sanitized(name: &str, raw: &[u8], stamped: bool, fast: bool) -> (
         return (withheld(), ExportReason::Identity);
     }
     let mut masker = Masker::default();
-    if any_has(&line, &NAMEK) && !masker.mask_names(&mut line) || !masker.mask_line_impl(&mut line, fast) {
+    if NAMEK_INDEX.occurs_in(&line) && !masker.mask_names(&mut line) || !masker.mask_line_impl(&mut line, fast) {
         return (withheld(), ExportReason::Secret);
     }
     let changed = phone_changed || masker.hits != 0 || masker.nhits != 0;
@@ -3478,6 +3544,43 @@ fn export_line_sanitized(name: &str, raw: &[u8], stamped: bool, fast: bool) -> (
 mod tests {
     use super::super::glob::replace_all;
     use super::*;
+
+    #[test]
+    fn pattern_shortcuts_have_a_required_literal_in_every_rule() {
+        assert!(NAVK.iter().all(|pat| has(pat, b"CarPlay")));
+        assert!(ALT.iter().all(|pat| ALT_LITERALS_INDEX.occurs_in(pat)));
+    }
+
+    #[test]
+    fn identifier_candidates_match_every_detector_on_partial_and_mixed_rows() {
+        let check = |s: &[u8]| assert_eq!(has_identifier(s), any_id(s, &IDS), "{s:?}");
+        for key in [
+            b"00:11:22:33:44:55".as_slice(), b"aa_bb_cc_dd_ee_ff", b"aa-0*",
+            b"**:33:", b"x***", b"012345678", b"abcdef012345abcd", b"0x012345abcdef",
+            b"Fe80:", b"SERIal", b"abc\x00", b"\0\xff",
+        ] {
+            for start in 0..=key.len() {
+                for end in start..=key.len() {
+                    let token = &key[start..end];
+                    check(token);
+                    check(&[b"11-15 07:15:00.000 48 72 I test: ".as_slice(), token, b" x="].concat());
+                    check(&[token,token].concat());
+                }
+            }
+        }
+        let mut state = 0x0012_3456u32;
+        for len in 0..=127 {
+            let mut row = [0; 128];
+            for _ in 0..32 {
+                let alphabet = b"0123456789*:_-xyzFfEeABCd\t\n ";
+                for c in &mut row[..len] {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    *c = alphabet[(state >> 24) as usize % alphabet.len()];
+                }
+                check(&row[..len]);
+            }
+        }
+    }
 
     #[test]
     fn export_byte_scan_matches_legacy_oracle() {
@@ -3644,7 +3747,7 @@ mod tests {
         fast.sort_unstable();
         oracle.sort_unstable();
         sha_only.sort_unstable();
-        println!("rows={} bytes={} parity=ok changed_rows={modified} fast_ms={:.3} fast_min_ms={:.3} fast_max_ms={:.3} oracle_ms={:.3} oracle_min_ms={:.3} oracle_max_ms={:.3} sha_ms={:.3} speedup={:.2}x\n{}",
+        replyln!("rows={} bytes={} parity=ok changed_rows={modified} fast_ms={:.3} fast_min_ms={:.3} fast_max_ms={:.3} oracle_ms={:.3} oracle_min_ms={:.3} oracle_max_ms={:.3} sha_ms={:.3} speedup={:.2}x\n{}",
             rows.len(), data.len(),
             fast[2].as_secs_f64() * 1000.0, fast[0].as_secs_f64() * 1000.0, fast[4].as_secs_f64() * 1000.0,
             oracle[2].as_secs_f64() * 1000.0, oracle[0].as_secs_f64() * 1000.0, oracle[4].as_secs_f64() * 1000.0,

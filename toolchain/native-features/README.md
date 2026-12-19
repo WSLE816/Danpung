@@ -1,6 +1,6 @@
 # ARM 네이티브 기능 빌드
 
-Core와 iAP2의 Thumb 트램펄린, iAP2 차선 길이 검사 C 코드를 독립적인 ARM ELF로 묶어 변경 결과를 비교할 수 있다. 입력은 이 저장소의 소스와 Zig 0.17.1이다. 컴파일러를 PATH에 두거나 실행 파일 경로를 `--zig`로 지정한다. [호스트별 준비](../../docs/BUILD_HOSTS_KO.md)와 [개별 도구](../README.md)를 먼저 확인한다. 이 검사는 두 ELF의 링크 결과를 비교한다. 차량용 패키지의 ARM 실행 결과는 [체인에서 QEMU로 검증](../chain/README.md)한다.
+Core와 iAP2의 Thumb 트램펄린, iAP2 차선 메시지 경계를 검사하는 Rust 코드를 독립적인 ARM ELF로 묶어 변경 결과를 비교할 수 있다. 조립에는 Zig 0.17.1, Rust 1.98.1과 `armv7a-none-eabi` 타깃을 사용한다. 표준 라이브러리 설치는 `rustup target add --toolchain 1.98.1 armv7a-none-eabi`로 할 수 있다. Zig를 PATH에 두거나 실행 파일 경로를 `--zig`로 지정한다. [호스트별 준비](../../docs/BUILD_HOSTS_KO.md)와 [개별 도구](../README.md)를 먼저 확인한다. 이 검사는 두 ELF의 링크 결과를 비교한다. 차량용 패키지의 ARM 실행 결과는 [체인에서 QEMU로 검증](../chain/README.md)한다.
 
 공개 저장소 루트에서 실행하고 `--out`에 존재하지 않는 새 경로를 지정한다. 아래는 Windows PowerShell의 기본 캐시 예다.
 
@@ -25,10 +25,10 @@ python3 -I -B toolchain/native-features/build.py --zig "$zig" --out "$work/nativ
 | 기능 | 수정 위치 | 확인할 경계 |
 | --- | --- | --- |
 | CarPlay Core | [Thumb 진입점](../../src/kr-cpclimate/native/seg.S) · [연결 진입점](../../src/kr-cpclimate/native/link_seg.inc) · [Rust 세션 처리](../../src/d-native/crates/d-carplay/src/arm/session.rs) | Core 조각은 2,168 B다. 별도 DSO가 승인 정책과 VSPI 카탈로그를 처리한다. 초기 SETUP의 선택적 저전력 비콘은 DSO가 명시적으로 거절할 때만 순정 TCP 연결 확인을 유지한다. |
-| iAP2 | [Thumb 진입점](../../src/kr-cptheme/native/seg.S) · [TLV 경계 검사](../../src/kr-cptheme/native/item_span.c) · [Rust 테마 처리](../../src/d-native/crates/d-carplay/src/arm/iap2.rs) | iAP2 조각은 680 B다. DSO를 바인딩하기 전에도 차선 TLV 경계를 확인한다. |
+| iAP2 | [Thumb 진입점](../../src/kr-cptheme/native/seg.S) · [TLV 경계 검사](../../src/kr-cptheme/native/item_span.rs) · [Rust 테마 처리](../../src/d-native/crates/d-carplay/src/arm/iap2.rs) | iAP2 조각은 680 B다. DSO를 바인딩하기 전에도 차선 TLV 경계를 확인한다. |
 | AA 내비게이션 표시 | [transport.S](../../src/kr-aanav/transport.S), [DanpungNav.java](../../src/kr-lanes/DanpungNav.java) | 네이티브 전달 규약과 Java의 메시지 파서가 짝을 이룬다. 호스트의 `NavigationMessageTest`로 가상의 메시지를 입력해 결과를 확인한다. |
 | 유선 문자 처리 | [utf8_prefix.S](../../src/kr-wired/utf8_prefix.S) | 입력 길이가 경계를 넘을 때 UTF-8 코드 포인트 중간을 자르지 않는지 확인한다. |
-| AAC 변환 | [ev6aac.c](../../src/ev6aac/ev6aac.c), [converter.S](../../src/ev6aac/converter.S), [build_ev6aac.py](build_ev6aac.py) | `--verify`로 ARM helper와 다섯 조각을 각각 두 번 재조립해 지문을 비교한다. 선택 프로필은 차량 순정 Utils, FDK, Opus를 함께 검사한다. |
+| AAC 변환 | [ev6aac.rs](../../src/ev6aac/ev6aac.rs), [converter.S](../../src/ev6aac/converter.S), [build_ev6aac.py](build_ev6aac.py) | `--verify`로 ARM helper와 다섯 조각을 각각 두 번 재조립해 지문을 비교한다. 선택 프로필은 차량 순정 Utils, FDK, Opus를 함께 검사한다. |
 
 ## 링크와 비교
 

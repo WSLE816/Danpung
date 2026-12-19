@@ -36,6 +36,7 @@ extern "C" {
 
 fn boot_ms() -> u64 {
     let mut t = sys::Timespec { sec: 0, nsec: 0 };
+    // SAFETY: the initialized timespec matches KitKat Bionic.
     if unsafe { sys::clock_gettime(7, &mut t) } != 0 {
         // Keep the monotonic value but exclude cross-clock selection matching.
         return (1u64 << 63) | u64::from(sys::now_ms());
@@ -45,6 +46,7 @@ fn boot_ms() -> u64 {
 
 fn selection() -> Option<(i32, u64, i32)> {
     let mut buf = [0u8; 96]; // PROP_VALUE_MAX=92
+    // SAFETY: the property key is terminated, and the buffer exceeds PROP_VALUE_MAX.
     let n = unsafe { __system_property_get(c"sys.danpung.ppswitch".as_ptr(), buf.as_mut_ptr().cast()) };
     history::selection(buf.get(..usize::try_from(n).ok()?)?)
 }
@@ -86,6 +88,7 @@ pub(super) fn regular_or_absent(path: &sys::Path) -> Option<bool> {
 
 pub(super) fn regular_identity(path: &sys::Path) -> Result<Option<(u64, u64)>, ()> {
     let mut stat = Stat::default();
+    // SAFETY: path owns a terminated name. stat is writable and uses the pinned Bionic ABI.
     if unsafe { lstat(path.as_ptr(), &mut stat) } == 0 {
         stat.regular().then_some(Some((stat.dev, stat.ino))).ok_or(())
     } else if sys::last_errno() == 2 {
@@ -170,6 +173,7 @@ static WAKE: AtomicU32 = AtomicU32::new(RUNNING);
 // Producers post outside LINK. The permit survives a race with sem_wait entry.
 fn wake_worker() {
     if WAKE.swap(CHANGED, Ordering::AcqRel) == PARKED {
+        // SAFETY: only the worker can publish PARKED, after successful sem_init.
         unsafe { sem_post(PERMIT.as_ptr()); }
     }
 }
@@ -177,10 +181,12 @@ fn wake_worker() {
 static SCREENS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 unsafe fn field(base: usize, offset: usize) -> usize {
-    ptr::read_unaligned(base.wrapping_add(offset) as *const usize)
+    // SAFETY: callers use the pointer fields of live V039/V040 callback objects.
+    unsafe { ptr::read_unaligned(base.wrapping_add(offset) as *const usize) }
 }
 unsafe fn word(base: usize, offset: usize) -> u32 {
-    ptr::read_unaligned(base.wrapping_add(offset) as *const u32)
+    // SAFETY: the caller supplies an initialized OEM word, possibly unaligned.
+    unsafe { ptr::read_unaligned(base.wrapping_add(offset) as *const u32) }
 }
 
 impl SessionSlot {
@@ -233,6 +239,8 @@ impl State {
             return;
         }
         let next = self.sequence.wrapping_add(2);
+        // SAFETY: LINK excludes replacement while we write. The owned, page-aligned
+        // DPS1 mapping contains eight words. All mutable fields use 32-bit atomics.
         unsafe {
             let at = |i: usize| AtomicU32::from_ptr(page.wrapping_add(i));
             at(3).store(next.wrapping_sub(1), Ordering::SeqCst);
@@ -254,46 +262,51 @@ impl State {
     }
 }
 
-fn wireless(session: usize) -> bool {
+unsafe fn wireless(session: usize) -> bool {
+    // SAFETY: the live receiver session has a transport word at this ABI offset.
     matches!(unsafe { word(session, 128) }, 2 | 32 | 64)
 }
 
 /// 경로 검사 후 파일이 바뀔 수 있어 실제로 연 FD에서 식별자와 크기를 다시 읽는다.
 fn open_page(path: &sys::Path) -> Option<(usize, (u64, u64))> {
+    let fd = path.open_rw().ok()?;
+    let mut stat = Stat::default();
+    // SAFETY: Bionic's ARM stat buffer is initialized and writable for fstat.
+    if unsafe { fstat(fd.raw(), &mut stat) } != 0 {
+        return None;
+    }
+    let id = stat.page_id()?;
+    // SAFETY: the fd has been checked for type and size. This page is mapped
+    // read/write and remains owned here until handed off under LINK below.
+    let address = unsafe { mmap(ptr::null_mut(), PAGE_BYTES, 3, 1, fd.raw(), 0) };
+    if address.is_null() || address as usize >= usize::MAX - 4095 {
+        return None;
+    }
+    // SAFETY: mmap is page aligned. The three immutable header words fit in
+    // PAGE_BYTES, and a rejected mapping is unmapped exactly here.
     unsafe {
-        let fd = sys::open(path.as_ptr(), 2 | sys::O_NONBLOCK | sys::O_NOFOLLOW | sys::O_CLOEXEC);
-        if fd < 0 {
-            return None;
-        }
-        let mut stat = Stat::default();
-        let id = (fstat(fd, &mut stat) == 0).then(|| stat.page_id()).flatten();
-        let address = id.map_or(ptr::null_mut(), |_| mmap(ptr::null_mut(), PAGE_BYTES, 3, 1, fd, 0));
-        sys::close(fd);
-        if address.is_null() || address as usize >= usize::MAX - 4095 {
-            return None;
-        }
-        let page = address as *const u32;
+        let page = address.cast::<u32>();
         if page.read() != DPS1 || (page.wrapping_add(1).read() | page.wrapping_add(2).read()) == 0 {
             munmap(address, PAGE_BYTES);
             return None;
         }
-        id.map(|id| (address as usize, id))
     }
+    Some((address as usize, id))
 }
 
 impl State {
-    fn offered_session(&mut self, session: usize) {
+    fn offered_session(&mut self, session: usize, wireless: bool) {
         // 겹친 생성 콜백은 OEM 식별 인자가 없다. 다른 폰과 섞지 않도록 증거를 보류한다.
         let overlap = self.offered != 0 && self.offered != session;
         self.offer = self.offer.wrapping_add(1);
         self.stream = 0;
         self.retiring = 0;
-        self.offered = if !overlap && wireless(session) { session } else { 0 };
+        self.offered = if !overlap && wireless { session } else { 0 };
         self.publish(if self.offered != 0 { 0 } else { SCREEN_CLOSED });
     }
 }
 
-fn offer(session: usize) {
+fn offer(session: usize, wireless: bool) {
     if session == 0 {
         return;
     }
@@ -302,11 +315,12 @@ fn offer(session: usize) {
     let path = dir.get(..n).and_then(|d| sys::Path::join(d, b"danpung-screen.state"));
     let mut stat = Stat::default();
     let id = path.as_ref()
+        // SAFETY: lstat borrows a live path and the writable stat buffer.
         .filter(|path| unsafe { lstat(path.as_ptr(), &mut stat) } == 0)
         .and_then(|_| stat.page_id());
     if id.is_some() && LINK.with(|t| {
         if t.page_id != id { return false; }
-        t.offered_session(session);
+        t.offered_session(session, wireless);
         true
     }) { return; }
     let mapped = id.and_then(|_| path.as_ref().and_then(open_page));
@@ -317,16 +331,19 @@ fn offer(session: usize) {
         }
         t.page = mapped.map_or(0, |(address, _)| address);
         t.page_id = mapped.map(|(_, id)| id);
-        t.offered_session(session);
+        t.offered_session(session, wireless);
         old
     });
     if old != 0 {
+        // SAFETY: ownership of the displaced mapping was taken under LINK.
+        // No operations on it can survive release of that lock.
         unsafe { munmap(old as *mut c_void, PAGE_BYTES) };
     }
 }
 
-fn begin(session: usize) {
-    if session == 0 || !wireless(session) {
+unsafe fn begin(session: usize) {
+    // SAFETY: BEGIN supplies a live session at this callback, never a saved address.
+    if session == 0 || !unsafe { wireless(session) } {
         return;
     }
     let at = sys::now_ms();
@@ -335,8 +352,12 @@ fn begin(session: usize) {
         if t.owner(session).is_some() {
             return;
         }
+        // SAFETY: BEGIN holds a session with initialized server and context fields.
         let (server, context) = unsafe { (field(session, 12), field(session, 16)) };
-        let http = if context != 0 { unsafe { field(context, 4) } } else { 0 };
+        let http = if context != 0 {
+            // SAFETY: the session owns its non-null context during BEGIN.
+            unsafe { field(context, 4) }
+        } else { 0 };
         let serial = if t.now.serial == i32::MAX { 1 } else { t.now.serial.saturating_add(1) };
         let prev = core::mem::replace(&mut t.now, SessionSlot {
             serial, session, server, context, http, diag: LinkDiagnostics::new(serial), ..EMPTY
@@ -446,9 +467,12 @@ pub(super) fn setup_reply(key: usize) {
 unsafe fn prefer_initial_tcp(c: &CoreCtx, key: usize) -> bool {
     if !c.initial_tcp_vehicle || key == 0 { return false; }
     let mut buf = [0u8; 92]; // KitKat PROP_VALUE_MAX
-    let n = __system_property_get(c"persist.danpung.cp.stab".as_ptr(), buf.as_mut_ptr().cast());
+    // SAFETY: the terminated property key and full KitKat value buffer are live.
+    let n = unsafe { __system_property_get(c"persist.danpung.cp.stab".as_ptr(), buf.as_mut_ptr().cast()) };
     let stability = buf.get(..n as usize).unwrap_or_default();
-    crate::policy::initial_tcp(c.initial_tcp_vehicle, wireless(key) && session::session_wireless(key), stability)
+    // SAFETY: the LP selector lends a live ARM session for both reads.
+    let is_wireless = unsafe { wireless(key) && session::session_wireless(key) };
+    crate::policy::initial_tcp(c.initial_tcp_vehicle, is_wireless, stability)
 }
 
 fn low_power_selected(key: usize, offered: bool, prefer_tcp: bool) -> bool {
@@ -494,11 +518,13 @@ fn end(key: usize, cause: EndCause, error: i32) {
     }
 }
 
-fn teardown_entry(session: usize) {
+unsafe fn teardown_entry(session: usize) {
     let at = sys::now_ms();
     LINK.with(|t| {
         if let Some(s) = t.owner(session) {
             if let Some(d) = s.diag.as_mut() { d.teardown_begin(at); }
+            // SAFETY: TEARDOWN_IN supplies the live session. The active mapping
+            // identifies the configured-screen byte in that session.
             if t.offered == session && t.stream != 0 && unsafe { *((session as *const u8).wrapping_add(5828)) } != 0 {
                 t.retiring = t.stream;
             }
@@ -506,7 +532,7 @@ fn teardown_entry(session: usize) {
     });
 }
 
-fn teardown_done(context: usize, whole: bool) {
+unsafe fn teardown_done(context: usize, whole: bool) {
     let end_time = boot_ms();
     let ending = LINK.with(|t| {
         let Some(s) = t.matching(|s| context != 0 && context == s.context && !s.closed) else { return 0 };
@@ -522,6 +548,8 @@ fn teardown_done(context: usize, whole: bool) {
             ending = session;
             t.finish(session);
         } else if t.offered == session && t.retiring != 0 {
+            // SAFETY: a partial teardown keeps the owner alive until this callback
+            // returns. Check the active context and screen retirement under LINK.
             let configured = unsafe { *((session as *const u8).wrapping_add(5828)) } != 0;
             if t.retiring == t.stream && !configured {
                 let flags = t.flags | SCREEN_RETIRED;
@@ -537,11 +565,13 @@ fn teardown_done(context: usize, whole: bool) {
     }
 }
 
-fn delivered(screen: usize, status: i32) {
+unsafe fn delivered(screen: usize, status: i32) {
     // OEM 완료 지점은 설정 패킷·복호 오류도 처리한다. 수용된 영상 본문만 인정한다.
-    if status != 0 || screen == 0 || unsafe { *((screen as *const u8).wrapping_add(60)) } != 0 || unsafe { word(screen, 56) } == 0 {
-        return;
-    }
+    if status != 0 || screen == 0 { return; }
+    // SAFETY: the active frame callback holds the screen through both
+    // metadata reads. Do not retain a pointer to any payload.
+    let video = unsafe { *(screen as *const u8).add(60) == 0 && word(screen, 56) != 0 };
+    if !video { return; }
     LINK.try_with(|t| {
         if t.offered != 0 && t.now.session == t.offered && t.now.screen == screen && t.flags == SCREEN_BOUND {
             t.publish(SCREEN_BOUND | SCREEN_FRAME);
@@ -587,16 +617,19 @@ pub unsafe extern "C" fn event(ctx: *const DCarPlayCtxV2, e: *const DCarPlayLink
     if ctx.is_null() || e.is_null() {
         return;
     }
-    let e = &*e;
+    // SAFETY: the trampoline passes a live, aligned event for this call.
+    let e = unsafe { &*e };
     let [a0, a1, ..] = e.args;
     let (a0, a1) = (a0 as usize, a1 as usize);
     match e.kind {
-        D_CP_LINK_OFFER => offer(a0),
+        // SAFETY: OFFER lends a live session, only its numeric identity is retained.
+        D_CP_LINK_OFFER => offer(a0, a0 != 0 && unsafe { wireless(a0) }),
         D_CP_LINK_RESULT => result(a0, a1 as i32),
         D_CP_LINK_TIMER_END => session::appearance_end(a0),
         D_CP_LINK_BEGIN => {
             session::appearance_begin(a0);
-            begin(a0);
+            // SAFETY: BEGIN is synchronous during OEM session initialization.
+            unsafe { begin(a0) };
         }
         D_CP_LINK_BIND => bind(a0, a1),
         D_CP_LINK_FINAL => finalize(a0),
@@ -615,26 +648,33 @@ pub unsafe extern "C" fn event(ctx: *const DCarPlayCtxV2, e: *const DCarPlayLink
         D_CP_LINK_LP_SELECT => {
             let [_, _, out, ..] = e.args;
             let words = out as *mut u32;
-            if !words.is_null() && words.is_aligned() && words.add(1).read() == 0 {
-                let offered = a1 != 0;
-                // Don't inspect the SETUP dictionary or depend on climate or appearance admission.
-                let prefer = offered && words.read() != 0 && prefer_initial_tcp(super::core(ctx), a0);
-                if low_power_selected(a0, offered, prefer) {
-                    words.add(1).write(1);
+            if !words.is_null() && words.is_aligned() {
+                // SAFETY: LP_SELECT supplies exactly two writable words on the
+                // calling stack. No SETUP dictionary or pointer is retained.
+                unsafe {
+                    if words.add(1).read() != 0 { return; }
+                    let offered = a1 != 0;
+                    let prefer = offered && words.read() != 0 && prefer_initial_tcp(super::core(ctx), a0);
+                    if low_power_selected(a0, offered, prefer) {
+                        words.add(1).write(1);
+                    }
                 }
             }
         }
         D_CP_LINK_DISCONNECT => end(a0, EndCause::Disconnect, a1 as i32),
         D_CP_LINK_DIED => end(a0, EndCause::SessionDied, -1),
-        D_CP_LINK_TEARDOWN_IN => teardown_entry(a0),
-        D_CP_LINK_TEARDOWN_OUT => teardown_done(a0, a1 & 0xff != 0),
+        // SAFETY: these two callbacks bracket the same synchronous OEM teardown.
+        D_CP_LINK_TEARDOWN_IN => unsafe { teardown_entry(a0) },
+        // SAFETY: the stub passes the original context and the OEM outDone byte.
+        D_CP_LINK_TEARDOWN_OUT => unsafe { teardown_done(a0, a1 & 0xff != 0) },
         D_CP_LINK_RTSP => {
             // 파서가 분리한 프로토콜 토큰만 읽는다. URL·본문은 보지 않는다.
             if a0 != 0 && a1 != 0 {
-                let size = word(a1, 1140) as usize;
-                let text = field(a1, 1136) as *const u8;
+                // SAFETY: the event lends the parsed request through this callback.
+                let (size, text) = unsafe { (word(a1, 1140) as usize, field(a1, 1136) as *const u8) };
                 if !text.is_null() && size == 8 {
-                    let token = core::slice::from_raw_parts(text, 8);
+                    // SAFETY: only the eight bytes of the live protocol token are read.
+                    let token = unsafe { core::slice::from_raw_parts(text, 8) };
                     if let Some(family) = RequestFamily::parse(token) {
                         let at = sys::now_ms();
                         LINK.with(|t| {
@@ -647,7 +687,8 @@ pub unsafe extern "C" fn event(ctx: *const DCarPlayCtxV2, e: *const DCarPlayLink
             }
         }
         D_CP_LINK_AUDIO => {
-            if a0 != 0 && word(a0, 1004) == 102 {
+            // SAFETY: AUDIO carries the current session, valid until return.
+            if a0 != 0 && unsafe { word(a0, 1004) } == 102 {
                 let at = sys::now_ms();
                 LINK.try_with(|t| {
                     if let Some(t) = t.owner(a0) {
@@ -663,7 +704,8 @@ pub unsafe extern "C" fn event(ctx: *const DCarPlayCtxV2, e: *const DCarPlayLink
                     t.apply(LinkInput::Frame, at);
                 }
             });
-            delivered(a0, a1 as i32);
+            // SAFETY: the frame completion callback still owns its screen.
+            unsafe { delivered(a0, a1 as i32) };
         }
         D_CP_LINK_INACTIVE => {
             let generation = screen_generation(a0);
@@ -681,44 +723,31 @@ const HISTORY: &[u8] = b"danpung-cpc.link.history";
 enum Leaf { Absent, Symlink, Record, InvalidRegular, NonRegular, Other }
 
 fn leaf(path: &sys::Path) -> Leaf {
-    let fd = unsafe { sys::open(path.as_ptr(), sys::O_RDONLY | sys::O_NONBLOCK | sys::O_NOFOLLOW | sys::O_CLOEXEC) };
-    if fd < 0 {
-        return match sys::last_errno() { 2 => Leaf::Absent, 40 => Leaf::Symlink, _ => Leaf::Other };
-    }
+    let fd = match path.open_read() {
+        Ok(fd) => fd,
+        Err(2) => return Leaf::Absent,
+        Err(40) => return Leaf::Symlink,
+        Err(_) => return Leaf::Other,
+    };
     let mut stat = Stat::default();
-    if unsafe { fstat(fd, &mut stat) } != 0 {
-        unsafe { sys::close(fd); }
+    // SAFETY: fstat writes the ARM stat layout while the descriptor is owned.
+    if unsafe { fstat(fd.raw(), &mut stat) } != 0 {
         return Leaf::Other;
     }
     if !stat.regular() {
-        unsafe { sys::close(fd); }
         return Leaf::NonRegular;
     }
     let mut data = [0; 769];
-    let mut len=0usize;
-    while let Some(dst) = data.get_mut(len..).filter(|slice| !slice.is_empty()) {
-        let got = unsafe { sys::read(fd, dst.as_mut_ptr(), dst.len()) };
-        if got==0 { break; }
-        if got<0 {
-            if sys::last_errno()==4 { continue; }
-            unsafe { sys::close(fd); }
-            return Leaf::Other;
-        }
-        len = len.saturating_add(got as usize);
+    let Some(len) = sys::read_prefix(&fd, &mut data) else { return Leaf::Other };
+    if data.get(..len).is_some_and(crate::link_v2::valid_record) {
+        Leaf::Record
+    } else {
+        Leaf::InvalidRegular
     }
-    unsafe { sys::close(fd); }
-    if data.get(..len).is_some_and(crate::link_v2::valid_record) { Leaf::Record } else { Leaf::InvalidRegular }
 }
 
-struct DirectoryLock(c_int);
-impl Drop for DirectoryLock { fn drop(&mut self) { unsafe { sys::close(self.0); } } }
-
-fn disk(dir: &[u8]) -> Option<DirectoryLock> {
-    let path = sys::Path::join(dir, b".")?;
-    let fd = unsafe { sys::open(path.as_ptr(), sys::O_RDONLY | sys::O_NOFOLLOW | sys::O_CLOEXEC) };
-    if fd < 0 { return None; }
-    let guard=DirectoryLock(fd);
-    (unsafe { sys::flock(fd, 2 | 4) } == 0).then_some(guard)
+fn disk(dir: &[u8]) -> Option<d_projection_ipc::local::Fd> {
+    sys::Path::join(dir, b".")?.try_lock()
 }
 
 static STALE: AtomicU32 = AtomicU32::new(0);
@@ -728,9 +757,9 @@ fn rotate(dir: &[u8]) -> bool {
     STALE.store(0,Ordering::Relaxed);
     match leaf(&from) {
         Leaf::Record => match leaf(&to) {
-            Leaf::Record | Leaf::Absent => unsafe { sys::rename(from.as_ptr(), to.as_ptr()) == 0 },
-            Leaf::InvalidRegular if unsafe { sys::unlink(to.as_ptr()) } == 0 =>
-                unsafe { sys::rename(from.as_ptr(), to.as_ptr()) == 0 },
+            Leaf::Record | Leaf::Absent => from.rename_to(&to),
+            Leaf::InvalidRegular if to.remove() =>
+                from.rename_to(&to),
             // .prev 교체가 불가능해도 새 세대의 현재 기록은 계속 게시한다.
             _ => true,
         },
@@ -748,7 +777,7 @@ fn write_record(dir: &[u8], name: &[u8], temp: &[u8], bytes: &[u8]) -> bool {
         // 교체하지 않는 .prev 디렉터리·링크 때문에 매 주기 불필요한 재시도를 하지 않는다.
         Leaf::NonRegular | Leaf::Symlink if !current => return true,
         Leaf::Symlink => current && STALE.load(Ordering::Relaxed)!=0,
-        Leaf::InvalidRegular => !current && unsafe { sys::unlink(path.as_ptr()) } == 0,
+        Leaf::InvalidRegular => !current && path.remove(),
         Leaf::NonRegular | Leaf::Other => false,
     };
     let wrote = allowed && sys::replace(dir,name,temp,bytes);
@@ -765,7 +794,7 @@ fn write_history(dir: &[u8], run: &mut i32, recent: &Recent) -> bool {
         None => b"",
         Some(false) => return false,
         Some(true) => {
-            let Some(bytes) = sys::read_small(path.as_ptr(), &mut data).and_then(|n| data.get(..n)) else { return false };
+            let Some(bytes) = path.read_small(&mut data).and_then(|n| data.get(..n)) else { return false };
             bytes
         }
     };
@@ -835,6 +864,8 @@ fn flush(context: &CoreCtx, run: &mut i32) {
             if let Some(bytes) = row.get_mut(..n) {
                 for b in bytes.iter_mut() { if *b == b'\n' { *b = b' '; } }
                 if let Some(last) = bytes.last_mut() { *last = 0; }
+                // SAFETY: the pinned table supplies the validated variadic logger.
+                // The nonempty row was explicitly terminated for the single %s argument.
                 unsafe {
                     let log: unsafe extern "C" fn(*const c_void, *const core::ffi::c_char, i32, *const core::ffi::c_char, ...) =
                         core::mem::transmute(super::cf::target(context.table, super::cf::row::LOG_PRINT));
@@ -848,6 +879,8 @@ fn flush(context: &CoreCtx, run: &mut i32) {
 
 extern "C" fn worker(context: *mut c_void) -> *mut c_void {
     let mut run = 0;
+    // SAFETY: one worker initializes this aligned 32-bit Bionic semaphore.
+    // Other threads only post after acquiring the PARKED publication.
     let mut can_park = unsafe { sem_init(PERMIT.as_ptr(), 0, 0) } == 0;
     let mut idle_retries = 0u32;
     loop {
@@ -863,6 +896,7 @@ extern "C" fn worker(context: *mut c_void) -> *mut c_void {
         });
         if park {
             idle_retries = 0;
+            // SAFETY: this path is enabled only after sem_init succeeds.
             while unsafe { sem_wait(PERMIT.as_ptr()) } != 0 {
                 if sys::last_errno() != 4 {
                     WAKE.store(RUNNING, Ordering::Release);
@@ -878,6 +912,7 @@ extern "C" fn worker(context: *mut c_void) -> *mut c_void {
         } else {
             idle_retries = idle_retries.saturating_add(1);
         }
+        // SAFETY: start_worker only submits the pinned, immutable CoreCtx.
         flush(unsafe { &*context.cast::<CoreCtx>() }, &mut run);
         // Retry a failed final publication without repeatedly reading the appearance file.
         sys::sleep_ms(if idle_retries > 5 { 1_000 } else { 100 });
@@ -885,13 +920,14 @@ extern "C" fn worker(context: *mut c_void) -> *mut c_void {
 }
 
 /// 첫 바인딩 성공 뒤 한 번만 비분리(detached) 워커를 띄운다.
-pub fn start_worker(context: *mut CoreCtx) {
+pub fn start_worker(context: &'static CoreCtx) {
     if WORKER.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
     let mut thread: c_long = 0;
+    // SAFETY: the worker only reads this immutable process-lifetime context.
     unsafe {
-        if sys::pthread_create(&mut thread, ptr::null(), worker, context.cast()) == 0 {
+        if sys::pthread_create(&mut thread, ptr::null(), worker, ptr::from_ref(context).cast_mut().cast()) == 0 {
             sys::pthread_detach(thread);
         } else {
             WORKER.store(0, Ordering::Release);

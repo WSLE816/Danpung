@@ -2,7 +2,7 @@
 //! Bounded stdout capture for short-lived, non-interactive system tools.
 use std::{
     io::{self, Read},
-    os::{fd::AsRawFd, unix::process::CommandExt},
+    os::unix::process::CommandExt,
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -16,44 +16,41 @@ pub(crate) struct Capture {
     pub complete: bool,
 }
 
+/// Do not leave short-lived tools or Binder bridges behind after a forced stop.
+pub(crate) fn guard_parent(cmd: &mut Command) {
+    let parent = std::process::id() as i32;
+    // SAFETY: the child only makes the two Linux calls needed to register
+    // SIGKILL and recheck its parent. It never allocates, logs or takes locks.
+    unsafe { cmd.pre_exec(move || super::process::die_with_parent(parent)) };
+}
+
 pub(crate) fn capture(
     cmd: &mut Command,
     stop: &AtomicBool,
     limit: usize,
     timeout: Duration,
 ) -> Capture {
-    unsafe extern "C" {
-        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-        fn prctl(option: i32, ...) -> i32;
-        fn getppid() -> i32;
-    }
     let mut out = Capture::default();
     if stop.load(Ordering::Acquire) || timeout.is_zero() {
         return out;
     }
-    let deadline = Instant::now() + timeout;
-    let pid = std::process::id() as i32;
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return out;
+    };
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // SAFETY: only async-signal-safe system calls before exec. Recheck the parent
-    // after PR_SET_PDEATHSIG to cover the race between fork and registration.
-    unsafe {
-        cmd.pre_exec(move || {
-            if prctl(1, 9, 0, 0, 0) < 0 || getppid() != pid {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            Ok(())
-        });
-    }
+    guard_parent(cmd);
     let Ok(mut child) = cmd.spawn() else {
         return out;
     };
-    let mut pipe = child.stdout.take().expect("piped stdout");
-    let fd = pipe.as_raw_fd();
-    // SAFETY: the pipe owns fd until the end of this function. F_GETFL / F_SETFL.
-    let flags = unsafe { fcntl(fd, 3) };
-    if flags >= 0 && unsafe { fcntl(fd, 4, flags | 0o4000) } >= 0 {
+    let Some(mut pipe) = child.stdout.take() else {
+        // Do not let a missing pipe leave a system helper alive or unreaped.
+        let _ = child.kill();
+        let _ = child.wait();
+        return out;
+    };
+    if super::process::nonblocking_pipe(&pipe).is_ok() {
         let mut buffer = [0; 4096];
         let mut eof = false;
         while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
@@ -95,6 +92,17 @@ pub(crate) fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unrepresentable_deadline_never_starts_a_child() {
+        let result = capture(
+            &mut Command::new("true"),
+            &AtomicBool::new(false),
+            16,
+            Duration::MAX,
+        );
+        assert!(!result.complete && result.bytes.is_empty());
+    }
 
     #[test]
     fn only_complete_success_is_usable_for_policy() {

@@ -5,6 +5,8 @@ import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
@@ -29,7 +31,49 @@ final class DClimateListeners {
         "onRRSeatHeaterStatusChanged"
     };
     static final int[] BCM_COUNTS = {2, 4, 4, 1, 1, 1, 1};
-    static final String[] STATUS_FIELDS = {"mOpStatus", "mAuto", "mAcOnOff", "mIntake", "mSyncDisp", "mDriverOnly"};
+
+    // DatcStatus exposes its values through methods on V039 and V040. The
+    // driver's distribution is getModeDrive(), not the one-bit vent option.
+    static final class StatusReader {
+        private static final Object[] NO_ARGS = new Object[0];
+        private final Method[] access;
+
+        StatusReader(Class<?> type) throws NoSuchMethodException {
+            String[] names = {"getMainBlowerLevel", "getModeDrive", "getOperationStatus", "getAuto",
+                    "getAirconOnOff", "getIntake", "getSyncDisp", "getDriverOnly"};
+            access = new Method[names.length];
+            for (int i = 0; i < names.length; i++) {
+                Method m = type.getMethod(names[i]);
+                if (m.getReturnType() != int.class || Modifier.isStatic(m.getModifiers()))
+                    throw new NoSuchMethodException(names[i]);
+                access[i] = m;
+            }
+        }
+
+        int[] values(Object status) throws Exception {
+            int[] sample = new int[access.length];
+            for (int i = 0; i < sample.length; i++) sample[i] = (Integer)access[i].invoke(status, NO_ARGS);
+            return sample;
+        }
+    }
+
+    // Resolve the OEM class once, lazily, so missing DATC support cannot
+    // disable the other listener or the temperature callback.
+    private static final class StatusParcel {
+        static final Parcelable.Creator<?> CREATOR;
+        static final StatusReader READER;
+        static {
+            Parcelable.Creator<?> creator = null;
+            StatusReader reader = null;
+            try {
+                Class<?> type = Class.forName("com.hkmc.datc.DatcStatus");
+                creator = (Parcelable.Creator<?>)type.getField("CREATOR").get(null);
+                reader = new StatusReader(type);
+            } catch (Exception unavailable) { /* No partial status frames. */ }
+            CREATOR = creator;
+            READER = reader;
+        }
+    }
 
     static class Slot {
         private static final int[] HEATING_REPLAY_MS = {2000, 5000, 12000, 25000, 60000, 120000};
@@ -308,17 +352,16 @@ final class DClimateListeners {
                 if (data.dataAvail() < 32) return;
                 slot.event(source, 0x0101, words(data, 8));
                 if (data.dataAvail() >= 16) slot.event(source, 0x0102, words(data, 4));
-            } else if (code == slot.events[1] && data.readInt() != 0) {
-                Class<?> type = Class.forName("com.hkmc.datc.DatcStatus");
-                Parcelable.Creator<?> creator = (Parcelable.Creator<?>)type.getField("CREATOR").get(null);
-                Object status = creator.createFromParcel(data);
-                int fan = type.getField("mMainBlowerLevel").getInt(status);
-                int mode = type.getField("mVentMode").getInt(status);
-                int[] climate = new int[STATUS_FIELDS.length];
-                for (int i = 0; i < climate.length; i++) climate[i] = type.getField(STATUS_FIELDS[i]).getInt(status);
-                slot.event(source, 0x0103, new int[] {fan});
-                slot.event(source, 0x0104, new int[] {mode});
-                slot.event(source, 0x0105, climate);
+            } else if (code == slot.events[1] && data.dataAvail() >= 4 && data.readInt() == 1
+                    && StatusParcel.READER != null && StatusParcel.CREATOR != null) {
+                Object status = StatusParcel.CREATOR.createFromParcel(data);
+                if (status == null) return;
+                int[] sample = StatusParcel.READER.values(status);
+                synchronized (slot) {
+                    slot.event(source, 0x0103, new int[] {sample[0]});
+                    slot.event(source, 0x0104, new int[] {sample[1]});
+                    slot.event(source, 0x0105, Arrays.copyOfRange(sample, 2, 8));
+                }
             }
         }
 

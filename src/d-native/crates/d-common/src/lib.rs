@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![no_std]
+#![cfg_attr(not(test), deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks))]
 /// danpung_contract.toml에서 생성한 설정·공조 통신·CarPlay 계약 상수.
 pub mod contract_generated;
 pub mod hub;
@@ -106,6 +107,7 @@ impl<'a> Safe<'a> {
 }
 pub fn zeroize(bytes: &mut [u8]) {
     for byte in bytes {
+        // SAFETY: each volatile write targets exactly one exclusively borrowed byte.
         unsafe { ptr::write_volatile(byte, 0) }
     }
     compiler_fence(Ordering::SeqCst);

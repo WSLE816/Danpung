@@ -198,12 +198,11 @@ impl SeatAndSteerPolicy {
         rear_lock: i32,
         steer: bool,
     ) {
-        for (i, has_set) in setters.into_iter().enumerate() {
+        for (i, &has_set) in setters.iter().enumerate() {
+            let (opt, raw) = (options[i], raws[i]);
             if !has_set || i >= 2 && rear_lock != 0 {
                 continue;
             }
-            let opt = options[i];
-            let raw = raws[i];
             let hbit = if i < 2 { i } else { i + 1 };
             if heat(opt) && (i < 2 || raw >= 0) || matches!(raw, 6..=8) {
                 cache.detected |= 1 << (15 + hbit);
@@ -248,15 +247,15 @@ impl SeatAndSteerPolicy {
         steer: bool,
     ) {
         let mut caps = 0;
-        for (i, has_set) in setters.into_iter().enumerate() {
+        for i in 0..setters.len() {
+            let (has_set, option, cached, raw) = (setters[i], options[i], cache.seats[i], raws[i]);
             if !has_set || i >= 2 && rear_lock != 0 {
                 continue;
             }
-            let opt = match options[i] {
-                1..=6 => options[i],
-                _ => cache.seats[i],
+            let opt = match option {
+                1..=6 => option,
+                _ => cached,
             };
-            let raw = raws[i];
             if heat(opt) {
                 caps |= 1 << (8 + i);
                 if high_heat(opt) {
@@ -308,10 +307,12 @@ impl SeatAndSteerPolicy {
     }
 
     pub(super) fn cooling(s: &[i32; dcc4::REPLY_WORDS], i: usize, threshold: i32) -> bool {
-        s[w::SEAT_CAPS] & (1 << i) != 0
-            && (s[w::DRIVER_VENT + i] > 0
-                || s[w::DRIVER_HEAT + i] <= 0
-                    && s[w::AMBIENT_HALF_C] != AMBIENT_UNKNOWN
-                    && s[w::AMBIENT_HALF_C] >= threshold * 2)
+        if i >= 4 || s[w::SEAT_CAPS] & (1 << i) == 0 {
+            return false;
+        }
+        s[w::DRIVER_VENT + i] > 0
+            || s[w::DRIVER_HEAT + i] <= 0
+                && s[w::AMBIENT_HALF_C] != AMBIENT_UNKNOWN
+                && threshold.checked_mul(2).is_some_and(|limit| s[w::AMBIENT_HALF_C] >= limit)
     }
 }

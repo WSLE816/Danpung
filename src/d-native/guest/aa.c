@@ -208,8 +208,23 @@ static struct {
     void *fn;
 } methods[] = {
     {"nativeAbiVersion", "()I", 0}, {"nativeBindAutoReceiver", "()I", 0},
-    {"nativeClimateExchange", "(III[B)Z", 0}, {"nativePrimaryTbt", "(IIIIIIIII)I", 0},
-    {"nativeTurnCorrection", "(II)I", 0}
+    {"nativeClimateExchange", "(III[I)Z", 0}, {"nativePrimaryTbt", "(IIIIIIIII)I", 0},
+    {"nativeTurnCorrection", "(III)I", 0},
+    {"nativeReadControl", "(I[BII[II)I", 0},
+    {"nativeControlDescription", "(I[IIII)[B", 0},
+    {"nativeControlReply", "(I[B[I[II)[B", 0},
+    {"nativeControlEvent", "([BIIIII)[B", 0},
+    {"nativeControlMatch", "([IIIIIZ)I", 0},
+    {"nativeControlListen", "([B[I[I)[B", 0},
+    {"nativeControlSnapshot", "(I[IIII[I)I", 0},
+    {"nativeControlLevel", "(I[IIIIZ)I", 0},
+    {"nativeControlPlan", "(II[III[I)I", 0},
+    {"nativeControlTarget", "(IIIII)I", 0},
+    {"nativeControlLimit", "(III)I", 0},
+    {"nativeControlCatalog", "([I)Z", 0},
+    {"nativeControlSet", "([B[III[I)Z", 0},
+    {"nativeControlLayout", "([BI)[I", 0},
+    {"nativeControlFingerprint", "([I)I", 0}
 };
 struct native_method { const char *name, *signature; void *fn; };
 static int token, variant, attempts, failures, frames, pushes, pops, total_refs, peak_refs;
@@ -517,14 +532,17 @@ int run_aa(const char *mode) {
     int (*abi)(void *, void *) = methods[0].fn;
     int (*bind)(void *, void *) = methods[1].fn;
     if (!abi || !bind || !methods[2].fn || !methods[3].fn || abi(&env, &token) != 2) return 15;
-    int (*turn)(void *, void *, int, int) = methods[4].fn;
-    if (!turn || turn(&env, &token, 0xa1, 0) != ((31 << 16) | 0xad)
-        || turn(&env, &token, 0xa5, 32) != ((331 << 16) | 0x52)
-        || turn(&env, &token, 0x42, 45) != ((31 << 16) | 0x42)
-        || turn(&env, &token, 0x47, 315) != ((331 << 16) | 0x47)
-        || turn(&env, &token, 0xca, 315) != 0x6a
-        || turn(&env, &token, 0x6a, 315) != 0
-        || turn(&env, &token, 0xad, 0) != 0) return 58;
+    int (*turn)(void *, void *, int, int, int) = methods[4].fn;
+    if (!turn || turn(&env, &token, 0xa1, 0, 0) != ((31 << 16) | 0xad)
+        || turn(&env, &token, 0xa5, 32, 0) != ((331 << 16) | 0x52)
+        || turn(&env, &token, 0x42, 45, 0) != ((31 << 16) | 0x42)
+        || turn(&env, &token, 0x47, 315, 0) != ((331 << 16) | 0x47)
+        || turn(&env, &token, 0xca, 315, 0) != 0x6a
+        || turn(&env, &token, 0x6a, 315, 0) != 0
+        || turn(&env, &token, 0x63, 90, (32 << 3) | (91 << 9)) != ((271 << 16) | 0xc9)
+        || turn(&env, &token, 0xc9, 270, (32 << 3) | (91 << 9)) != 0
+        || turn(&env, &token, 0xc3, 90, (34 << 3) | (91 << 9) | 4) != ((91 << 16) | 0x63)
+        || turn(&env, &token, 0xad, 0, 0) != 0) return 58;
     if (!strcmp(mode, "tbt") || !strcmp(mode, "tbt-off")) {
         int rc = run_tbt(slots, &env, &token, methods[3].fn, &pending, !strcmp(mode, "tbt-off"));
         return rc ? rc : pending || frames || total_refs || error || pushes != pops;

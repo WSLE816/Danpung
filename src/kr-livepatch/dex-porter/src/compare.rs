@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Test-only comparison by resolved symbols, not file indices.
 use crate::{binary, model::*, reader};
-use std::path::Path;
+use std::{io::Write as _, path::Path};
 pub fn compare(p: &mut Pool, classes: &[Class], oracle: &Path) -> Result<()> {
     let data = binary::read(oracle)?;
     binary::dex_header(&data, false)?;
@@ -23,7 +23,7 @@ pub fn compare(p: &mut Pool, classes: &[Class], oracle: &Path) -> Result<()> {
             || c.fields != d.fields
         {
             if errors < 12 {
-                eprintln!(
+                let _ = writeln!(std::io::stderr().lock(),
                     "class {} flags {:x}/{:x} parent {} file {} interfaces {} anns {} fields {}",
                     p.text(c.ty),
                     c.flags,
@@ -48,14 +48,14 @@ pub fn compare(p: &mut Pool, classes: &[Class], oracle: &Path) -> Result<()> {
             if a != b {
                 if errors < 12 {
                     let desc = p.desc(p.methods[a.id], true);
-                    eprintln!(
+                    let _ = writeln!(std::io::stderr().lock(),
                         "method {desc} flags={} ann={} params={}",
                         a.flags == b.flags,
                         a.anns == b.anns,
                         a.params == b.params
                     );
                     if let (Some(x), Some(y)) = (&a.code, &b.code) {
-                        eprintln!(
+                        let _ = writeln!(std::io::stderr().lock(),
                             " regs {}/{} units {}/{} tries={} debug={}",
                             x.regs,
                             y.regs,
@@ -78,7 +78,7 @@ pub fn compare(p: &mut Pool, classes: &[Class], oracle: &Path) -> Result<()> {
                                         Some(_) => p.text(z.units[i + 1]).to_owned(),
                                         None => String::new(),
                                     };
-                                    eprintln!(
+                                    let _ = writeln!(std::io::stderr().lock(),
                                         "  @{i} {:x?} {t}",
                                         &z.units[i..(i + width(&z.units, i)?).min(i + 5)]
                                     );
@@ -96,6 +96,6 @@ pub fn compare(p: &mut Pool, classes: &[Class], oracle: &Path) -> Result<()> {
     if errors > 0 {
         return Err(format!("{errors} semantic differences"));
     }
-    println!("matched {} classes {} methods", classes.len(), methods);
+    writeln!(std::io::stdout().lock(), "matched {} classes {} methods", classes.len(), methods).map_err(|e| e.to_string())?;
     Ok(())
 }

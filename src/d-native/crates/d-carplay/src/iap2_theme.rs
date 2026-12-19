@@ -14,7 +14,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use crate::iap2_gate::{fields, ReplyMode, MAX_REPLY};
+use crate::iap2_gate::{fields, Reply, ReplyMode, MAX_REPLY};
 const NOFOLLOW: i32 = if cfg!(target_arch = "arm") {
     0o100000
 } else {
@@ -117,16 +117,6 @@ fn numbers<const N: usize>(row: &[u8], digits: usize) -> Option<[u32; N]> {
     cols.next().is_none().then_some(out)
 }
 
-struct PrivateReply([u8; MAX_REPLY + 1]);
-impl Drop for PrivateReply {
-    fn drop(&mut self) {
-        for byte in &mut self.0 {
-            // 검증이 끝나면 스택에 있던 연결 정보도 제거한다.
-            unsafe { core::ptr::write_volatile(byte, 0) };
-        }
-    }
-}
-
 struct Markers {
     owner: u32,
     mode: ReplyMode,
@@ -217,7 +207,7 @@ impl ThemeFiles {
         let path = child(&dir, "danpung-theme.reply");
         let file = regular(&path)?;
         let length = {
-            let mut buffer = PrivateReply([0; MAX_REPLY + 1]);
+            let mut buffer = Reply::empty();
             let bytes = bounded(&file, &mut buffer.0)?;
             if !before.mode.accepts(bytes) {
                 return Err(invalid());

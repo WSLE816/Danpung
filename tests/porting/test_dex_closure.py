@@ -1289,15 +1289,15 @@ class ChainOutputTest(unittest.TestCase):
         img = dv.DexImage(raw, verify_header=True)
         ds.check_gpm_turn_dispatch(img)
         bridge = img.classes["Lkr/danpung/dnative/DAaBridge;"]
-        self.assertIn(("nativeTurnCorrection", "(II)I"), bridge.methods)
+        self.assertIn(("nativeTurnCorrection", "(III)I"), bridge.methods)
         delegate = img.classes[ds._GPM_TBT].methods["danpungUpdateTBTInfoOwned", "()V"]
         calls = dv._iter_method_ops(img, delegate.code_off)[1]
         (pc, kind, target), = [item for item in calls if item[2][1] == "turnCorrection"]
-        self.assertEqual((pc, kind, target[2]), (4, "static", "(II)I"))
+        self.assertEqual((pc, kind, target[2]), (8, "static", "(III)I"))
         # DEX 35c method index at the second code unit. Redirecting this
         # single call to the private native function must fail the route audit.
         bad = bytearray(raw)
-        index = img.method_ids.index((target[0], "nativeTurnCorrection", "(II)I"))
+        index = img.method_ids.index((target[0], "nativeTurnCorrection", "(III)I"))
         start = delegate.code_off + 16 + (pc + 1) * 2
         bad[start:start+2] = index.to_bytes(2, "little")
         with self.assertRaisesRegex(RuntimeError, "GPM turn correction"):

@@ -299,8 +299,7 @@ def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
             "final class DCoreClimateClient implements VehicleState.Car {\n"
             "    public void phoneWrote(VehicleState s, Map<Long, Object> w, Map<Long, Object> n) {}\n"
             "    boolean stateFresh() { return true; }\n"
-            "    boolean tempUnitKnown() { return true; }\n"
-            "    boolean driverOnlyDetected() { return false; }\n"
+            "    boolean canWrite(long iid, Object value) { return true; }\n"
             "    void seed(VehicleState vs) {}\n"
             "}\n",
             encoding="utf-8",

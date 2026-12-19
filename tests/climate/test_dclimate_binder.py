@@ -69,6 +69,21 @@ class BinderJvmTest(unittest.TestCase):
     def test_oem_guards_stream_framing_and_listener_lifecycle(self):
         subprocess.run([*self.java, "kr.danpung.dclimate.DClimateBinderFixture"], check=True, timeout=30)
 
+    def test_temperature_reply_preserves_v2_size_and_legacy_method_slot(self):
+        fixture = self.classes / "RangeReply.java"
+        fixture.write_text(
+            'package kr.danpung.dclimate; class RangeReply {'
+            ' public static void main(String[] a) throws Exception {'
+            ' System.out.write(DClimateProtocol.result(7, DClimateProtocol.OK, 1, 0));'
+            ' System.out.write(DClimateProtocol.rangeResult(8, 1, -1, 0));'
+            ' }}', encoding="ascii")
+        subprocess.run(["javac", "-d", self.classes, "-classpath", self.classes, fixture], check=True)
+        actual = subprocess.check_output([*self.java, "kr.danpung.dclimate.RangeReply"], timeout=10)
+        header = struct.pack("<4sBBH", b"DCB1", 2, 0x41, 41)
+        expected = (header + struct.pack("<iiBi28x", 7, 0, 1, 0)
+                    + header + struct.pack("<iiBiii20x", 8, 0, 3, 1, -1, 0))
+        self.assertEqual(actual, expected)
+
     @unittest.skipUnless(os.name == "posix", "상속된 Unix socketpair FD는 POSIX에서 검사한다")
     def test_main_inherited_stdio_starts_without_android_services(self):
         parent, child = socket.socketpair()

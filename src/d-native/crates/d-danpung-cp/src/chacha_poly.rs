@@ -20,6 +20,7 @@ pub const MAX_FRAME: usize = HEADER_BYTES + MAX_PAYLOAD + TAG_BYTES;
 #[inline]
 fn volatile_zero_slice(buf: &mut [u8]) {
     for b in buf.iter_mut() {
+        // SAFETY: the byte is exclusively owned for the wipe.
         unsafe { write_volatile(b, 0) };
     }
     compiler_fence(Ordering::SeqCst);
@@ -429,7 +430,7 @@ impl Poly1305 {
             .wrapping_add(f >> 32);
         let t3 = f as u32;
 
-        // 일회용 키 상태 소거
+        // SAFETY: the one-time state is exclusively borrowed at finalization.
         unsafe {
             write_volatile(&mut self.r0, 0);
             write_volatile(&mut self.r1, 0);
@@ -499,6 +500,7 @@ pub fn seal_in_place_with_nonce(
     chacha20_xor_in_place(&kw, 1, &nw, buf);
     let tag = aead_tag(&kw, &nw, aad, buf);
     for w in kw.iter_mut() {
+        // SAFETY: the aligned scratch word is exclusively borrowed and no longer used.
         unsafe { write_volatile(w, 0) };
     }
     compiler_fence(Ordering::SeqCst);
@@ -541,6 +543,7 @@ pub fn open_into_with_nonce(
         volatile_zero_slice(out);
     }
     for w in kw.iter_mut() {
+        // SAFETY: the aligned scratch word is exclusively borrowed and no longer used.
         unsafe { write_volatile(w, 0) };
     }
     compiler_fence(Ordering::SeqCst);
@@ -605,6 +608,15 @@ impl StreamCipher {
         }
     }
 
+    /// Host-only check of every field, never the unspecified padding bytes.
+    #[cfg(not(target_os = "android"))]
+    #[doc(hidden)]
+    pub fn cleared_for_test(&self) -> bool {
+        let Self { read_key, write_key, read_count, write_count, active } = self;
+        read_key.iter().chain(write_key).all(|&v| v == 0)
+            && *read_count == 0 && *write_count == 0 && !active
+    }
+
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.active
@@ -638,6 +650,8 @@ impl StreamCipher {
     pub fn clear(&mut self) {
         volatile_zero_slice(&mut self.read_key);
         volatile_zero_slice(&mut self.write_key);
+        // SAFETY: counters and flag are exclusively borrowed and each new
+        // value has the same type and alignment as its destination.
         unsafe {
             write_volatile(&mut self.read_count, 0);
             write_volatile(&mut self.write_count, 0);
@@ -900,7 +914,9 @@ mod tests {
         assert_eq!(receiver.read_count(), 4);
 
         // 4. clear() wipes keys/counters and deactivates.
+        assert!(!sender.cleared_for_test());
         sender.clear();
+        assert!(sender.cleared_for_test());
         assert!(!sender.is_active());
         assert_eq!(sender.write_count(), 0);
         assert_eq!(sender.read_count(), 0);

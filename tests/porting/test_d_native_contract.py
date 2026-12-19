@@ -75,7 +75,7 @@ class NativeContract(unittest.TestCase):
             None, None, (ROOT / "packaging/runtime/files/settings-default.conf").read_bytes())
         self.assertEqual(shipped["public_defaults"], settings["defaults"])
         self.assertEqual(shipped["retired_properties"], settings["retired"])
-        self.assertEqual(shipped["cleanup_property_count"], 46)
+        self.assertEqual(shipped["cleanup_property_count"], 53)
         self.assertEqual(settings["public"]["cp_stability"], "persist.danpung.cp.stab")
         self.assertEqual(settings["defaults"]["cp_stability"], "on")
         self.assertEqual(settings["public"]["aa_stock_lanes"], "persist.danpung.aa.lanes")
@@ -89,19 +89,19 @@ class NativeContract(unittest.TestCase):
         self.assertEqual((settings["defaults"]["cp_climate"], settings["defaults"]["cp_theme"]), ("off", "off"))
         bad_missing = copy.deepcopy(doc_r3)
         bad_missing["settings"]["retired"].pop("detail_log")
-        with self.assertRaisesRegex(ValueError, "25/20/46"):
+        with self.assertRaisesRegex(ValueError, "32/20/53"):
             contract.validate_settings(bad_missing["settings"])
         bad_unretired = copy.deepcopy(doc_r3)
         bad_unretired["settings"]["public"]["cp_vehicle"] = bad_unretired["settings"]["retired"].pop("cp_vehicle")
         bad_unretired["settings"]["defaults"]["cp_vehicle"] = "on"
-        with self.assertRaisesRegex(ValueError, "25/20/46"):
+        with self.assertRaisesRegex(ValueError, "32/20/53"):
             contract.validate_settings(bad_unretired["settings"])
         bad_wrong_key = copy.deepcopy(doc_r3)
         bad_wrong_key["settings"]["public"]["detail_log"] = bad_wrong_key["settings"]["retired"].pop("detail_log")
         bad_wrong_key["settings"]["defaults"]["detail_log"] = "off"
         bad_wrong_key["settings"]["retired"]["log"] = bad_wrong_key["settings"]["public"].pop("log")
         bad_wrong_key["settings"]["defaults"].pop("log")
-        with self.assertRaisesRegex(ValueError, "25/20/46"):
+        with self.assertRaisesRegex(ValueError, "32/20/53"):
             contract.validate_settings(bad_wrong_key["settings"])
 
     def test_contract_rejects_existing_client_op_drift(self):
@@ -562,14 +562,16 @@ class CasperDisplayContract(unittest.TestCase):
                 return real_read_bytes(path_self)
 
             clean_env = {k: v for k, v in os.environ.items() if k not in {"DANPUNG_TEST_VAULT", "DANPUNG_PRIVATE"}}
-            with patch.dict(os.environ, clean_env, clear=True), \
+            # Replacing a process-wide environment clears empty values in Windows
+            # child processes. Replace the mapping without touching the OS environment.
+            with patch.object(os, "environ", clean_env), \
                  patch.object(sys.modules[__name__], "vault", return_value=fake_vault), \
                  patch.object(Path, "read_bytes", deny_stock):
                 with self.assertRaises(unittest.SkipTest):
                     self.test_stock_touch_descriptor_when_vault_available()
 
             explicit_env = dict(clean_env, DANPUNG_TEST_VAULT=str(fake_vault))
-            with patch.dict(os.environ, explicit_env, clear=True), \
+            with patch.object(os, "environ", explicit_env), \
                  patch.object(Path, "read_bytes", deny_stock):
                 with self.assertRaises(PermissionError):
                     self.test_stock_touch_descriptor_when_vault_available()
@@ -586,14 +588,14 @@ class DCoreBuildLabel(unittest.TestCase):
         finally:
             sys.path.remove(str(ROOT / "toolchain/chain"))
         self.assertEqual(d_build.PRODUCT_NAMES, ("libDLanes.so", "libDCarPlay.so", "libDAA.so", "libDWireless.so", "bin/DCore"))
-        self.assertEqual(d_build.DEFAULT_WAVE, "100r4")
-        self.assertEqual(d_build.BUILD_VERSION, "1.0.0-r4")
+        self.assertEqual(d_build.DEFAULT_WAVE, "101r7")
+        self.assertEqual(d_build.BUILD_VERSION, "1.0.1-r7")
         self.assertEqual(d_build.BUILD_VERSION, contract.BUILD_VERSION)
-        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_100r4")
-        # 정식 검증 명령의 릴리스 식별자(--wave danpung-1.0.0-r4)는 같은 DCore 배지로 접힌다.
-        self.assertEqual(d_build.wave_label("danpung-1.0.0-r4"), "100r4")
-        self.assertEqual(d_build.dcore_metadata("danpung-1.0.0-r4"), d_build.dcore_metadata())
-        self.assertEqual(d_build.wave_label("100r4"), "100r4")
+        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_101r7")
+        # 정식 검증 명령의 릴리스 식별자(--wave danpung-1.0.1-r7)는 같은 DCore 배지로 접힌다.
+        self.assertEqual(d_build.wave_label("danpung-1.0.1-r7"), "101r7")
+        self.assertEqual(d_build.dcore_metadata("danpung-1.0.1-r7"), d_build.dcore_metadata())
+        self.assertEqual(d_build.wave_label("101r7"), "101r7")
         self.assertEqual(d_build.wave_label("danpung-0.9.9-r5"), "099r5")
         with self.assertRaises(ValueError):
             d_build.dcore_metadata("danpung-0.9.7")

@@ -439,6 +439,7 @@ pub(crate) fn structured_tag_line(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
 // and typed values are checked before either stream grants the budget exemption.
 pub(super) const LOSSLESS_V1: &[&[u8]] = &[
     b"cpdim", b"cpnight_tx", b"cptheme_neg", b"climbridge", b"projlight", b"maptheme", b"laneoffer",
+    b"climrange", b"tunnel", b"tunnelhold", b"tunnelmotion",
 ];
 pub(super) const LOSSLESS_V2: &[&[u8]] = &[b"cpinfo_appear", b"cpappear", b"cpuisync"];
 
@@ -519,6 +520,31 @@ fn lossless_fields(name: &[u8], version: &str, text: &str) -> bool {
                 && metric(&mut w, "age", -1, i64::MAX)
                 && metric(&mut w, "rc", 0, 9)
         }
+        b"climrange" => {
+            metric(&mut w, "unit", -1, 2) && metric(&mut w, "all", -1, 1)
+                && metric(&mut w, "type", -1, 2) && metric(&mut w, "new", -1, 1)
+                && metric(&mut w, "ext", -1, 1) && metric(&mut w, "evhi", -1, 1)
+                && metric(&mut w, "range", 0, 4)
+        }
+        b"tunnel" => {
+            matches!((field(&mut w, "ev"), field(&mut w, "side")),
+                (Some("register" | "receive"), Some("0" | "1" | "2"))
+                    | (Some("relay" | "ready"), Some("1" | "2")))
+                && metric(&mut w, "gen", -1, status.1) && metric(&mut w, "seq", 0, 99999999)
+                && metric(&mut w, "state", -1, 1) && metric(&mut w, "age", -1, i64::MAX)
+                && metric(&mut w, "rc", 0, 5)
+        }
+        b"tunnelmotion" => {
+            metric(&mut w, "role", 1, 2) && metric(&mut w, "mode", 0, 9)
+                && metric(&mut w, "kmh", -1, 510) && metric(&mut w, "raw", 1, 1000000)
+                && metric(&mut w, "left", 0, 1000000) && metric(&mut w, "travel", 0, 1000000)
+                && metric(&mut w, "used", 0, 601000)
+        }
+        b"tunnelhold" => {
+            metric(&mut w, "act", 0, 5) && metric(&mut w, "age", 0, 600000)
+                && metric(&mut w, "kmh", -1, 510) && metric(&mut w, "dist", 1, 10000000)
+                && metric(&mut w, "travel", 0, 10000000)
+        }
         b"maptheme" => {
             matches!((field(&mut w, "ev"), field(&mut w, "side")),
                 (Some("register" | "receive"), Some("0"))
@@ -596,8 +622,8 @@ pub(crate) fn strip_diagnostic_envelope<'a>(tag: &'a [u8], body: &'a [u8]) -> Op
     }
     if !matched {
         for prefix in [b" src=aa ".as_slice(), b" src=cp ", b" src=stocknavi ", b"[AirPlay] "] {
-            if let Some(pos) = b.windows(prefix.len()).position(|w| w == prefix) {
-                b = &b[pos + prefix.len()..];
+            if let Some(pos) = super::shared::find(b, prefix) {
+                b = b.get(pos + prefix.len()..)?;
                 break;
             }
         }
@@ -814,6 +840,24 @@ mod tests {
                                   ("on=1","on=01"), ("gen=1","gen=2147483648")] {
                 assert!(!valid(&row.replace(field, bad)));
             }
+        }
+    }
+
+    #[test]
+    fn tunnel_and_temperature_records_only_accept_bounded_numeric_fields() {
+        for (tag, line, bad) in [
+            ("DanpungTheme", "tunnel v=1 ev=relay side=1 gen=1 seq=2 state=1 age=0 rc=0", "state=2"),
+            ("DanpungTheme", "tunnelmotion v=1 role=2 mode=3 kmh=0 raw=640 left=460 travel=180 used=8100", "mode=10"),
+            ("DanpungTheme", "tunnelhold v=1 act=2 age=35000 kmh=60 dist=650 travel=583", "act=6"),
+            ("DanpungClimate", "climrange v=1 unit=1 all=1 type=1 new=1 ext=-1 evhi=-1 range=1", "range=5"),
+        ] {
+            let valid = |s: &str| structured_tag_line(tag.as_bytes(), s.as_bytes()).is_some();
+            let key = bad.split_once('=').unwrap().0;
+            let old = line.split(' ').find(|s| s.starts_with(key)).unwrap();
+            assert!(valid(line));
+            assert!(!valid(&line.replace(old, bad)));
+            assert!(!valid(&format!("{line} road=1")));
+            assert!(!valid(&line.replace("v=1", "v=2")));
         }
     }
 

@@ -1,7 +1,7 @@
 {
   "elf": {
-    "bytes": 565236,
-    "slot_offset": 20208,
+    "bytes": 563780,
+    "slot_offset": 21264,
     "slot_size": 4096
   },
   "kind": "danpung-native-fingerprint-porter",
@@ -20,18 +20,18 @@
     "src/kr-livepatch/native-porter/Cargo.lock": "3dceaa063ca2977dc68f3321570fd11509da4b01576c45e48a7d4527e3ab47ae",
     "src/kr-livepatch/native-porter/Cargo.toml": "315f017b84b49095815e3ffe702b0c42d3cb6c293c3fa695293b363eea72705c",
     "src/kr-livepatch/native-porter/src/aa_fingerprints.rs": "7e1e716d16ed75bf80489ab25489ff3f521bb10690dfc2b37fa7ffe5c1b1f91e",
-    "src/kr-livepatch/native-porter/src/aa_receiver.rs": "03747cd1d9709ec28e5417dad9e936d865781c0df01e8d355b4e44fffed41f01",
-    "src/kr-livepatch/native-porter/src/cp_elf.rs": "78fae329d1f7319856a5ee34caf7f2eae133657ae248d9fcf2cd0e68cbbc0a01",
-    "src/kr-livepatch/native-porter/src/cp_fingerprints.rs": "a136ae37f25901f11825429dd9e0acbf2e1fc107fac4b68e313568dab3c53832",
-    "src/kr-livepatch/native-porter/src/cp_projection.rs": "6c73655e7da620c67c9bd0381ae9b68d3597c93158241df561026a428373d31b",
-    "src/kr-livepatch/native-porter/src/fragment_elf.rs": "a6925ee65a4fbe65c79d77139759593e330546e9c0084b5ad221bddf2a6cdd5f",
-    "src/kr-livepatch/native-porter/src/main.rs": "ba70ee892212ed1767d28e4e2fbd190116771cfe81eb8b891bc8a7ea3ce125ed",
-    "src/kr-livepatch/native/assembly_slots.rs": "224b3456756fac3cd25a4b9c785a30e4f0bed1cb5bf2a63e92690820c2e4c72e",
-    "src/kr-livepatch/native/audio_provider.rs": "578708cb4b17245971fd7be599d2a23331771f55eeb949206aff0e47388a1dbd",
-    "src/kr-livepatch/native/carplay_audio_formats.rs": "5734e3e3d5c0295195da6e95f89166de5a4b9d7e7f7841441550c8985e88783f",
-    "src/kr-livepatch/native/ev6_codec.rs": "34ca7d8b007575095d79e853b0769db1f3d795bd31b9a1c14e108d72af1ee4ff",
+    "src/kr-livepatch/native-porter/src/aa_receiver.rs": "cd01a317180c142bec661ef45b1b26c5c4822aab4bae301bef85707da18d94a0",
+    "src/kr-livepatch/native-porter/src/cp_elf.rs": "b016a8a2ee525ca06f04c17c8ae9dc7e43e222ce6e22132cd9f1164804093124",
+    "src/kr-livepatch/native-porter/src/cp_fingerprints.rs": "5f9955c39d3099c1da305bcca86cdddd625b8dea432eb0a6b033de080e369eb7",
+    "src/kr-livepatch/native-porter/src/cp_projection.rs": "3348e30180731b93b15c1c454f209a27f6e80801f02d32f0ab8c0f416af7dbc4",
+    "src/kr-livepatch/native-porter/src/fragment_elf.rs": "f5ff42c6c7ffeffb74d7263747611bb675bb731736c99acbdcc3cf09a7fc5b5c",
+    "src/kr-livepatch/native-porter/src/main.rs": "29227a0bf6ad7159131af40c731787b6155c874d9430a665c1e30f0edd2bf97b",
+    "src/kr-livepatch/native/assembly_slots.rs": "92ae0211141dab8d44af10bdb69b86827cfa14367599593418082238232700fc",
+    "src/kr-livepatch/native/audio_provider.rs": "b4648b0b70b6bb49a5f625c16f7c3f1c3cf5e6adfb19a0b65ccb94a3eb8befc4",
+    "src/kr-livepatch/native/carplay_audio_formats.rs": "196ead9d0143d5cd4299bc19bacfe41ccecd8d85eaafccd140f70c4fe5d0874a",
+    "src/kr-livepatch/native/ev6_codec.rs": "5effcc9f69b37ddf7fac13853cc404ddf43d1553090544d651f434e4483b5911",
     "src/kr-livepatch/native/lp_manifest.rs": "19f0f0cdbeac7226e9e157f5944be5c34dc0ea9588e592c7754bd782d291e13f",
-    "src/kr-livepatch/native/pcm_write.rs": "90e8234dfea5404a6f6d1a543d378fbffdfa6f76ccf899336f3c6bd8f63cf1a9",
+    "src/kr-livepatch/native/pcm_write.rs": "8e7a4e5cf35f1664815b3cb2baab7e8bacc2c3e78c9cddbfa9d3208886eee891",
     "src/kr-livepatch/native/thumb_branch.rs": "0223e74ad870d3700a61b5215f426d8365811303cc4a8c9db8ec9571483f85dd",
     "toolchain/native-recipes/aa-receiver/helper-abi.json": "0c8e31f2298fd3e854c76f4acdc224681c520359af858456d3014a3343dc53a3",
     "tools/aa_pic.py": "99fe2b7f9f779554931ce97c6102aeb3d4bfb557113a857e8be52e73448ae8a1",
@@ -41,5 +41,5 @@
     "tools/build_cp_fingerprints.py": "42f5914355111caac301f53aacd1f933558481b7b55dba6d9da254b8a311a1d0",
     "tools/native_asm.py": "a792f51c9aa5d9c53310f7e419f5f2700c3d2f59c58dd22e92a4250738dd93a4"
   },
-  "template_sha256": "cc27b6c338d39e98bbe627b851d4fa5cd681bd4871093a9e766842d70aca2a1d"
+  "template_sha256": "d38c1098f473f1a816a68d4d8f26d1e81a24de9bcc8742cc3516b648493b6db5"
 }

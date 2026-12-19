@@ -125,15 +125,16 @@ impl Migration {
         })
     }
 
-    fn encode(&self, log: &mut String) {
-        let value = aa_value(self.name, &self.original).expect("validated original");
-        let ending = match &self.original[value.len()..] {
+    fn encode(&self, log: &mut String) -> io::Result<()> {
+        let value = aa_value(self.name, &self.original).ok_or_else(invalid)?;
+        let ending = match self.original.strip_prefix(value).ok_or_else(invalid)? {
             "\n" => "lf",
             "\r\n" => "crlf",
-            _ => "none",
+            "" => "none",
+            _ => return Err(invalid()),
         };
         use std::fmt::Write as _;
-        let _ = writeln!(log, "{ROW}{}|{ending}|{value}", self.name);
+        writeln!(log, "{ROW}{}|{ending}|{value}", self.name).map_err(|_| invalid())
     }
 
     fn replace(&self, before: &str, after: &str) -> io::Result<()> {
@@ -189,10 +190,8 @@ pub(super) fn pending_migrations() -> Vec<Migration> {
         .collect()
 }
 
-pub(super) fn encode(log: &mut String, migrations: &[Migration]) {
-    for migration in migrations {
-        migration.encode(log);
-    }
+pub(super) fn encode(log: &mut String, migrations: &[Migration]) -> io::Result<()> {
+    migrations.iter().try_for_each(|migration| migration.encode(log))
 }
 
 pub(super) fn migrate(migrations: &[Migration]) -> io::Result<()> {
@@ -209,8 +208,8 @@ pub(super) fn migrate(migrations: &[Migration]) -> io::Result<()> {
     };
     receipt.retain(|old| !migrations.iter().any(|new| old.name == new.name));
     let mut log = ROLLBACK_HEADER.to_owned();
-    encode(&mut log, &receipt);
-    encode(&mut log, migrations);
+    encode(&mut log, &receipt)?;
+    encode(&mut log, migrations)?;
     safe_write_target(&path, RECEIPT_SIZE)?;
     atomic(&path, log.as_bytes(), 0o600)?;
     for migration in migrations {

@@ -178,7 +178,11 @@ macro_rules! entry {
             #[cfg(any(target_os = "android", target_os = "linux"))]
             {
                 client::send(fields, $switch, || {
-                    d_kitkat_rt::jni::static_boolean(env, class, c"canSubmitPrimaryTbt") == Ok(true)
+                    // SAFETY: send rechecks the same bridge synchronously on the
+                    // originating JNI thread, before its local class expires.
+                    (unsafe {
+                        d_kitkat_rt::jni::static_boolean(env, class, c"canSubmitPrimaryTbt")
+                    }) == Ok(true)
                 })
             }
             #[cfg(not(any(target_os = "android", target_os = "linux")))]

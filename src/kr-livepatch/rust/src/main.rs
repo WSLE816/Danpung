@@ -1,4 +1,9 @@
 //! Danpung's NEMESIS exec tool. Output files are published only after validation.
+#![cfg_attr(not(test), deny(
+    clippy::print_stdout, clippy::print_stderr, clippy::unwrap_used, clippy::expect_used,
+    clippy::panic, clippy::unreachable, clippy::todo, clippy::unimplemented,
+    unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks,
+))]
 #[path = "../../native/assembly_slots.rs"]
 mod assembly_slots;
 mod carplay_audio;
@@ -84,6 +89,8 @@ pub fn read_regular(path: &Path, max: usize, follow: bool) -> io::Result<Vec<u8>
 
 fn manifest() -> Result<String, String> {
     // This reserved read-only area is stamped after linking. Never constant-fold its contents.
+    // SAFETY: MANIFEST is an aligned, initialized static of exactly SLOT_SIZE
+    // bytes. Its contents are stamped offline and never modified during execution.
     let bytes: [u8; SLOT_SIZE] = unsafe { std::ptr::read_volatile(std::ptr::addr_of!(MANIFEST.0)) };
     // Reverse order keeps the unique contiguous stamp marker exclusively in MANIFEST.
     let expected = std::hint::black_box(b"\x002V_TSEFINAM_PL_GNUPNAD");
@@ -123,38 +130,33 @@ fn select<'a>(manifest: &'a str, kind: &str, key: &str, actual: &str) -> Result<
     let mut repeat = None;
     let mut audio = None;
     for line in manifest.lines() {
-        let f: Vec<_> = line.split('|').collect();
-        if f.get(1) != Some(&key) {
-            continue;
-        }
-        let asm = kind == "so" && f[0] == "asmso";
-        if !asm && f[0] != kind {
-            continue;
-        }
-        if f.len() != if asm { 8 } else { 6 }
-            || !hex_field(f[2], 32)
-            || !hex_field(f[3], 32)
-            || !hex_field(f[5], 64)
-            || (asm && (!hex_field(f[6], 32) || f[7].is_empty()))
-        {
-            return Err("invalid stamped patch record".into());
-        }
-        let path = Path::new(f[4]);
-        if f[4].is_empty()
-            || f[4].contains(['\\', '\0'])
-            || f[4].contains("..")
+        let mut fields = line.split('|');
+        let Some(tag) = fields.next() else { continue };
+        if fields.next() != Some(key) { continue; }
+        let asm = kind == "so" && tag == "asmso";
+        if !asm && tag != kind { continue; }
+        let invalid = "invalid stamped patch record";
+        let input = fields.next().filter(|s| hex_field(s, 32)).ok_or(invalid)?;
+        let output = fields.next().filter(|s| hex_field(s, 32)).ok_or(invalid)?;
+        let member = fields.next().ok_or(invalid)?;
+        let sha = fields.next().filter(|s| hex_field(s, 64)).ok_or(invalid)?;
+        let (base, slots) = if asm {
+            let base = fields.next().filter(|s| hex_field(s, 32)).ok_or(invalid)?;
+            let slots = fields.next().filter(|s| !s.is_empty()).ok_or(invalid)?;
+            (base, Some(slots))
+        } else {
+            (output, None)
+        };
+        if fields.next().is_some() { return Err(invalid.into()); }
+        let path = Path::new(member);
+        if member.is_empty()
+            || member.contains(['\\', '\0'])
+            || member.contains("..")
             || !path.components().all(|c| matches!(c, Component::Normal(_)))
         {
             return Err("invalid package member path".into());
         }
-        let row = Row {
-            input: f[2],
-            output: f[3],
-            base: if asm { f[6] } else { f[3] },
-            path,
-            sha: f[5],
-            slots: if asm { Some(f[7]) } else { None },
-        };
+        let row = Row { input, output, base, path, sha, slots };
         if actual == row.input {
             if selected.is_some() {
                 return Err("ambiguous stock fingerprint".into());
@@ -267,7 +269,7 @@ fn cfg(key: &str, input: &[u8], output: &Path) -> Result<i32, String> {
             .iter()
             .rposition(|b| !matches!(b, b' ' | b'\t'))
             .map_or(first, |i| i + 1);
-        if allowed.contains(&&body[first..last]) {
+        if body.get(first..last).is_some_and(|s| allowed.contains(&s)) {
             bytes.push(b'#');
             changed = true;
         }
@@ -303,7 +305,7 @@ fn run() -> Result<i32, String> {
     let manifest = match manifest() {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("{e}");
+            let _ = writeln!(std::io::stderr().lock(), "{e}");
             return Ok(2);
         }
     };
@@ -362,15 +364,37 @@ fn run() -> Result<i32, String> {
 
 fn main() {
     // Same private creation mask as the previous KitKat executable.
+    // SAFETY: a scalar, process-wide permission mask set at single-threaded startup.
     unsafe {
         libc::umask(0o077);
     }
     let code = match run() {
         Ok(code) => code,
         Err(message) => {
-            eprintln!("lp-danpung: {message}");
+            let _ = writeln!(std::io::stderr().lock(), "lp-danpung: {message}");
             1
         }
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod stamped_row_tests {
+    use super::*;
+
+    #[test]
+    fn exact_fields_and_duplicate_source_guards_survive_streaming_parse() {
+        let hash = "a".repeat(32);
+        let digest = "c".repeat(64);
+        let row = format!("odex|a|{hash}|{hash}|files/a|{digest}");
+        assert!(select(&row, "odex", "a", &hash).is_ok());
+        let asm = format!("asmso|b|{hash}|{hash}|files/b|{digest}|{hash}|slot");
+        assert_eq!(select(&asm, "so", "b", &hash).unwrap().slots, Some("slot"));
+        for len in 0..asm.len() - 4 {
+            assert!(select(&asm[..len], "so", "b", &hash).is_err());
+        }
+        for broken in [format!("{row}|"), format!("{row}\n{row}"), row.replace("files/a", "../a")] {
+            assert!(select(&broken, "odex", "a", &hash).is_err());
+        }
+    }
 }

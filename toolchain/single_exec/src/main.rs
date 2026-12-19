@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Stock-only single-exec evaluation. No writes to NEMESIS, its queue or its caches.
+#![cfg_attr(not(test), deny(
+    clippy::print_stdout, clippy::print_stderr, clippy::unwrap_used, clippy::expect_used,
+    clippy::panic, clippy::unreachable, clippy::todo, clippy::unimplemented,
+    unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks,
+))]
 mod catalog;
 #[path = "../../../src/kr-livepatch/rust/src/delta.rs"]
 mod delta;
@@ -138,7 +143,7 @@ fn restore(
     publish(output, &dex)?;
     #[cfg(not(feature = "replay"))]
     odex::install(&dex, output)?;
-    eprintln!(
+    let _ = writeln!(std::io::stderr().lock(),
         "single-exec app={app} gen={gen} route={route} dex={}",
         digest(&dex)
     );
@@ -150,7 +155,10 @@ fn run() -> Result<()> {
         return Err("wrong catalog".into());
     }
     let c = Catalog::parse(std::str::from_utf8(&bytes)?)?;
-    let args: Vec<String> = env::args().skip(1).collect();
+    let args = env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().map_err(|_| "invalid argument encoding".into()))
+        .collect::<Result<Vec<_>>>()?;
     match args
         .iter()
         .map(String::as_str)
@@ -190,7 +198,7 @@ fn run() -> Result<()> {
 }
 fn main() {
     if let Err(e) = run() {
-        eprintln!("single-exec stopped: {e}");
+        let _ = writeln!(std::io::stderr().lock(), "single-exec stopped: {e}");
         std::process::exit(1)
     }
 }

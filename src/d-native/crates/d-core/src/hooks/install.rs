@@ -68,6 +68,35 @@ fn fast_test_build(line: &str) -> bool {
             matches!(token, "tier=fast-test" | "build_tier=fast-test" | "test_build" | "test_build=true" | "test_build=1")
         })
 }
+pub(crate) fn release_tier() -> &'static str {
+    let file = path(APP).join("BUILD");
+    if !super::checked_dir(&path(APP)) { return "unknown"; }
+    let Ok(text) = read_text(&file, 4096) else { return "unknown" };
+    channel(&text)
+}
+
+// A packaged BUILD can also carry the three revision receipts on line two.
+// Never interpret a hidden tier/variant there, or infer a tier from dev mode.
+fn channel(text: &str) -> &'static str {
+    let mut lines = text.lines();
+    let Some(line) = lines.next() else { return "unknown" };
+    if build_id(line).is_err() { return "unknown"; }
+    if let Some(revisions) = lines.next() {
+        let mut pairs = revisions.split_ascii_whitespace();
+        for name in ["commit", "product_commit", "test_commit"] {
+            let Some((key, hash)) = pairs.next().and_then(|p| p.split_once('=')) else { return "unknown" };
+            if key != name || hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return "unknown";
+            }
+        }
+        if pairs.next().is_some() || lines.next().is_some() { return "unknown"; }
+    }
+    if native_release_build(line) { "official-release" }
+    else if fast_test_build(line) && line.split_ascii_whitespace().filter(|v| v.starts_with("tier=")).eq(["tier=fast-test"]) {
+        "fast-test"
+    } else { "unknown" }
+}
+
 fn remove_legacy_keys() -> io::Result<()> {
     let dir = match Dir::open(&path(DIPO)) {
         Ok(dir) => dir,
@@ -79,7 +108,7 @@ fn remove_legacy_keys() -> io::Result<()> {
             unlink(&dir.child(&format!("cpc-vs-{id}{suffix}")))?;
         }
     }
-    println!("d_legacy_keys_removed=1");
+    replyln!("d_legacy_keys_removed=1");
     Ok(())
 }
 fn restore_build_flags(control: &Dir, id: &str) -> io::Result<()> {
@@ -224,7 +253,7 @@ fn apply_settings(line: Option<&str>) -> io::Result<()> {
     }
     // 기존 출고 설치는 USB의 개발 모드 설정을 먼저 적용한다.
     if crate::ctl::install_dev().is_err() {
-        eprintln!("단풍 설치 후 개발자 설정 적용이 보류되었습니다.");
+        diagnostic!("단풍 설치 후 개발자 설정 적용이 보류되었습니다.");
     }
     let applied = if line.is_some_and(native_release_build) {
         crate::ctl::install_native_release_settings()
@@ -232,7 +261,7 @@ fn apply_settings(line: Option<&str>) -> io::Result<()> {
         crate::ctl::install_settings()
     };
     if applied.is_err() {
-        eprintln!("단풍 설치 후 사용자 설정 적용이 보류되었습니다.");
+        diagnostic!("단풍 설치 후 사용자 설정 적용이 보류되었습니다.");
     }
     Ok(())
 }
@@ -269,7 +298,7 @@ pub(super) fn run() -> io::Result<()> {
         unlink(&layout)?;
     }
     if adb_mitigate(&control).is_err() {
-        eprintln!("단풍 설치 후 기존 ADB 경로 설정을 보전하지 못했습니다.");
+        diagnostic!("단풍 설치 후 기존 ADB 경로 설정을 보전하지 못했습니다.");
     }
     if let Ok(bin) = Dir::open(&path(APP).join("bin")) {
         let dcore = bin.child("DCore");
@@ -337,6 +366,21 @@ mod tests {
             "variant=neev-fast variant=fast", "variant=../neev-fast",
         ] {
             assert!(!fast_test_build(&format!("danpung-0.9.7-r5 {tokens}")));
+        }
+    }
+
+    #[test]
+    fn notice_accepts_real_revision_line_without_extra_markers() {
+        let sha = "a".repeat(40);
+        let revisions = format!("commit={sha} product_commit={sha} test_commit={sha}\n");
+        for (tier, extra) in [("official-release", ""), ("fast-test", " native_test=1")] {
+            let line = format!("danpung-test target=GEN5W variant=native tier={tier}{extra} wave=test\n");
+            assert_eq!(channel(&line), tier);
+            assert_eq!(channel(&format!("{line}{revisions}")), tier);
+            for bad in ["tier=official-release", "variant=native", "commit=1234", "test_build"] {
+                assert_eq!(channel(&format!("{line}{revisions}{bad}")), "unknown");
+                assert_eq!(channel(&format!("{line}{} {bad}", revisions.trim())), "unknown");
+            }
         }
     }
 
@@ -435,6 +479,8 @@ mod tests {
             apply(line);
             assert!(!crate::ctl::dev_on());
             assert_eq!(value("cp_dock"), "auto");
+            assert_eq!(value("arrival_hold"), "off");
+            assert_eq!(prop::get("persist.danpung.arrival").unwrap(), "0");
             check_retired();
             assert_eq!(value("aa_stock_lanes"), "off");
             assert_eq!(value("cp_stability"), "on");
@@ -475,6 +521,11 @@ mod tests {
             };
             apply(line);
             check_fast("on", "off");
+            assert_eq!(value("tunnel_guide"), "on");
+            assert!(!fs::read_to_string(&settings).unwrap().contains("tunnel_max_s="));
+            assert!(!fs::read_to_string(&settings).unwrap().contains("tunnel_exit_s="));
+            assert_eq!(value("arrival_hold"), "on");
+            assert_eq!(prop::get("persist.danpung.arrival").unwrap(), "1");
             assert_eq!(
                 fs::read_to_string(control.join("dev.origin")).unwrap(),
                 format!("v1 {} fast-test\n", line.split_ascii_whitespace().next().unwrap())
@@ -491,13 +542,40 @@ mod tests {
             assert!(crate::ctl::dev_on());
             apply(line);
             check_fast("off", "on");
+            assert_eq!(value("arrival_hold"), "off");
             if kind == "native-test" {
                 fs::write(&settings, b"aa_stock_lanes=on\nalways_lanes=on\ncp_stability=off\n").unwrap();
                 prop::set("persist.danpung.lanes.always", "1").unwrap();
                 apply(line);
                 check_retired();
+                assert_eq!(value("arrival_hold"), "on");
+                assert_eq!(prop::get("persist.danpung.arrival").unwrap(), "1");
                 assert_eq!(value("aa_stock_lanes"), "on");
                 assert_eq!(prop::get("persist.danpung.aa.lanes").unwrap(), "1");
+                // Generate a canonical r5 active snapshot with an independently
+                // computed header. Never auto-activate a saved draft.
+                let nav = control.join("nav.active");
+                let old = fs::read_to_string(&nav).unwrap();
+                let (_, body) = old.split_once('\n').unwrap();
+                for (limit, expected) in [(180, "on"), (0, "off")] {
+                    let custom = format!("{body}\n[tunnel]\nmax_s = {limit}\nexit_s = 8\n");
+                    let hash = d_common::sha256(format!("3:1\n{custom}").as_bytes());
+                    let digest = hash.iter().map(|x| format!("{x:02x}")).collect::<String>();
+                    let snapshot = format!("# Danpung 3 1 {digest}\n{custom}");
+                    fs::write(&nav, &snapshot).unwrap();
+                    fs::write(&settings, b"aa_stock_lanes=on\ncp_stability=off\n").unwrap();
+                    apply(line);
+                    assert_eq!(value("tunnel_guide"), expected);
+                    assert!(!fs::read_to_string(&settings).unwrap().contains("tunnel_max_s="));
+                    assert!(!fs::read_to_string(&settings).unwrap().contains("tunnel_exit_s="));
+                    assert_eq!(fs::read_to_string(&nav).unwrap(), snapshot);
+                    assert_eq!(prop::get("sys.danpung.nav").unwrap().split(',').count(), 13);
+                    fs::write(&settings, b"tunnel_guide=off\ntunnel_exit_s=2\ntunnel_max_s=20\ncp_stability=off\n").unwrap();
+                    apply(line);
+                    assert_eq!(value("tunnel_guide"), "off");
+                    assert!(!fs::read_to_string(&settings).unwrap().contains("tunnel_max_s="));
+                    assert!(!fs::read_to_string(&settings).unwrap().contains("tunnel_exit_s="));
+                }
             }
         } else {
             let line = format!("danpung-0.9.7-r5 variant={kind} tier=official-release wave=097r5");

@@ -171,7 +171,6 @@ class AttachHistory(unittest.TestCase):
         try { return Integer.parseInt(get(key)); } catch (NumberFormatException e) { return fallback; }
     }
     public static synchronized void set""")
-        files["kr/danpung/DanpungLog.java"] = "package kr.danpung; public final class DanpungLog { public static void i(String tag,String line) {} }"
         files["android/os/SystemClock.java"]=files["android/os/SystemClock.java"].replace(
             "public static long elapsedRealtime", "public static long uptimeMillis() { return nowMs; } public static long elapsedRealtime")
         files["kr/danpung/cpc/BootstrapGuardTestRunner.java"]=base.HARNESS_JAVA
@@ -181,9 +180,10 @@ class AttachHistory(unittest.TestCase):
             p.write_text(text,encoding="utf-8")
             sources.append(p)
         sources.append(base.WIRELESS_JAVA)
+        sources.append(Path(__file__).resolve().parents[1] / "lanes/stubs/android/os/FileObserver.java")
         sources.extend(base.CPTHEME_JAVA/n for n in ("StartSession.java","DanpungTheme.java","CpLayoutDiag.java"))
         lanes=Path(__file__).resolve().parents[2]/"src/kr-lanes"
-        sources.extend([lanes/"DIap2Bridge.java",lanes/"DanpungThemeGate.java"])
+        sources.extend([lanes/"DIap2Bridge.java",lanes/"DanpungThemeGate.java",lanes/"DanpungLog.java"])
         sources.extend([base.CPTHEME_TEST,Path(__file__).with_name("AttachHistory.java")])
         subprocess.run(["javac","-encoding","UTF-8","-d",cls.out,*sources],check=True,timeout=120)
 
@@ -200,6 +200,10 @@ class AttachHistory(unittest.TestCase):
         cc=os.getenv("CC") or shutil.which("cc")
         if not cc:self.skipTest("INCOMPLETE iAP2 송신 호스트 컴파일러 필요")
         core=Path(__file__).resolve().parent
+        span = core.parents[1] / "src/kr-cptheme/native/item_span.rs"
+        checker = self.out / "iap2-span"
+        subprocess.run(["rustc", "--edition=2021", "--test", span, "-o", checker], check=True, timeout=120)
+        subprocess.run([checker], check=True, timeout=30)
         bridge=self.out/"iap2-link"
         compile_host(core/"notify_start_session.c", bridge)
         # /proc/PID/cmdline 판독에도 실제 Linux PID를 사용한다.

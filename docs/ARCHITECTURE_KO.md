@@ -1,15 +1,15 @@
 # 단풍 시스템 아키텍처
 
-국내형 Gen5W V039·V040 헤드유닛은 Android 4.4.2 KitKat(API 19), Dalvik, ARMv7을 사용합니다. 단풍은 순정 파일 위에 읽기 전용 오버레이를 마운트합니다. 아래 표에서 [직전 공개판](changelogs/0.9.9-r5_DETAILS_KO.md)과 [현재 Native 정식판](technical/native-dex-porter.md)의 설치 방식과 복원 검증 범위를 확인할 수 있습니다.
+국내형 Gen5W V039·V040 헤드유닛은 Android 4.4.2 KitKat(API 19), Dalvik, ARMv7을 사용합니다. 단풍은 순정 파일 위에 읽기 전용 오버레이를 마운트합니다. 아래 표에서 [직전 공개판](changelogs/1.0.0-r4_DETAILS_KO.md)과 [현재 Native 정식판](technical/native-dex-porter.md)의 설치 방식과 복원 검증 범위를 확인할 수 있습니다.
 
 | 구분 | `package-version` | 관리 앱 `versionCode` · DCore | 등록 조합 | 설치 방식과 기본 설정 |
 |---|---|---|---|---|
-| 이전 `0.9.9-r5` | `0.9.9.5` | 54 · `099r5` | V039 4개 + V040 4개 | Native 범용 설치 ZIP 하나, `official-release` 새 설치 시 S2 |
-| 정식 `1.0.0-r4` | `1.0.0.4` | 59 · `100r4` | V039 4개 + V040 5개 | Native 범용 설치 ZIP 하나, `official-release` 새 설치 시 S2, `dev=off`·`log=off` |
+| 이전 `1.0.0-r4` | `1.0.0.4` | 59 · `100r4` | V039 4개 + V040 5개 | Native 범용 설치 ZIP 하나, `official-release` 새 설치 시 S2 |
+| 정식 `1.0.1-r7` | `1.0.1.7` | 67 · `101r7` | V039 4개 + V040 5개 | Native 범용 설치 ZIP 하나, 새 설치 S2, `dev=off`·`log=off` |
 
-설치 ZIP의 `BUILD_RECEIPT.json`에서 `package_variant`는 앱 복원 방식, `build_tier`는 설치 설정을 구분합니다. S0은 CarPlay 공조와 테마가 모두 꺼진 상태이고 S2는 둘 다 켜진 상태입니다. `1.0.0-r4`의 정식판과 실차 시험본은 모두 새 설치 시 S2를 요청합니다. 시험본은 개발 모드도 켭니다. Native 정식판으로 업데이트하면 기존 공조·테마 선택을 유지합니다. 앱에서 기본값 복원을 선택하면 일반 기본값 S0으로 돌아갑니다. 실제 연결에서는 유선 여부와 세션 보호 조건도 확인합니다. [관리 앱 버전](../toolchain/manager/release.json) · [DCore 빌드 표지](../tools/d_native/build.py) · [패키지 계약](../tools/package_format.py)
+설치 ZIP의 `BUILD_RECEIPT.json`에서 `package_variant`는 앱 복원 방식, `build_tier`는 설치 설정을 구분합니다. S0은 CarPlay 공조와 테마가 모두 꺼진 상태이고 S2는 둘 다 켜진 상태입니다. `1.0.1-r7`의 정식판과 실차 시험본은 모두 새 설치 시 S2를 요청합니다. 시험본은 개발 모드도 켭니다. Native 정식판으로 업데이트하면 기존 공조·테마 선택을 유지합니다. 앱에서 기본값 복원을 선택하면 일반 기본값 S0으로 돌아갑니다. 실제 연결에서는 유선 여부와 세션 보호 조건도 확인합니다. [관리 앱 버전](../toolchain/manager/release.json) · [DCore 빌드 표지](../tools/d_native/build.py) · [패키지 계약](../tools/package_format.py)
 
-두 버전 모두 앱마다 참조하는 바이트코드만 포함하며 공조는 `DCore climate` 단일 서버를 사용합니다. `LEGACY_JAVA` 공조 폴백은 `0.9.7-r3`에서 제거했습니다. 런타임 표기는 이전판 `danpung-0.9.9-r5 lanes-v35`, [현재판](../src/kr-lanes/DanpungLane.java) `danpung-1.0.0-r4 lanes-v35`입니다.
+두 버전 모두 앱마다 참조하는 바이트코드만 포함하며 공조는 `DCore climate` 단일 서버를 사용합니다. `LEGACY_JAVA` 공조 폴백은 `0.9.7-r3`에서 제거했습니다. 런타임 표기는 이전판 `danpung-1.0.0-r4 lanes-v35`, [현재판](../src/kr-lanes/DanpungLane.java) `danpung-1.0.1-r7 lanes-v35`입니다.
 
 [기준 펌웨어 13개 패치 대상](technical/stock-changes-evidence.md) · [변경 기록](CHANGELOG_KO.md) · [0.9.4-r5 포터 전환 기록](changelogs/0.9.4-r4_to_0.9.4-r5_KO.md) · [연구 방법론](RESEARCH_KO.md) · [설계 이력](research/EVOLUTION_AND_INSIGHTS_KO.md)
 
@@ -23,11 +23,11 @@
 
 ### 시스템 앱 7개의 복원 방식
 
-`1.0.0-r4`는 Native 한 종류로 배포합니다. [빌드 옵션](BUILD_HOSTS_KO.md#d-정식-출고)에 따라 이전 Fast·Universal 방식도 대조용으로 조립할 수 있습니다. 세 방식 모두 `id=danpung`과 LivePatch 1.3을 사용합니다. NEMESIS가 `[patch.5..11]`에 지정된 실행기로 앱을 처리합니다. 한 앱의 대조가 실패하면 다른 방식으로 재시도하지 않습니다.
+`1.0.1-r7`은 Native 한 종류로 배포합니다. [빌드 옵션](BUILD_HOSTS_KO.md#d-정식-출고)에 따라 이전 Fast·Universal 방식도 대조용으로 조립할 수 있습니다. 세 방식 모두 `id=danpung`과 LivePatch 1.3을 사용합니다. NEMESIS가 `[patch.5..11]`에 지정된 실행기로 앱을 처리합니다. 한 앱의 대조가 실패하면 다른 방식으로 재시도하지 않습니다.
 
 | 설치 방식 | 엔진과 실행기 | 순정 입력에 적용하는 자료 |
 |---|---|---|
-| Fast | `engine=exec` · `bin/lp-danpung` | 등록 조합별 이진 델타 `LPD1`을 적용합니다. 중복 본문은 `LPA1`으로 참조합니다. `0.9.9-r5`의 전체 Fast는 선택자 28개·델타 41개, `1.0.0-r4`는 선택자 32개·델타 47개입니다. |
+| Fast | `engine=exec` · `bin/lp-danpung` | 등록 조합별 이진 델타 `LPD1`을 적용합니다. 중복 본문은 `LPA1`으로 참조합니다. `0.9.9-r5`의 전체 Fast는 선택자 28개·델타 41개, `1.0.1-r7`은 선택자 32개·델타 47개입니다. |
 | Universal | `engine=dex` · NEMESIS Java 포터 | V039·V040 지문 팩 56파일 중 해당 세대 28파일을 `files/porter/`에서 읽습니다. 클래스·메서드 지문과 리소스 ID로 편집 대상을 찾습니다. 다른 패키지와 메서드가 겹칠 때는 NEMESIS의 체이닝 조건을 따릅니다. |
 | [Native](technical/native-dex-porter.md) | `engine=exec` · `bin/lp-dex-porter` | 단풍 ARMv7 Rust 실행기가 `files/dex-native/{V039,V040}/<app>.dnp`의 세대별 `DNP1` 규칙으로 순정 ODEX를 직접 변환합니다. |
 
@@ -57,7 +57,7 @@ Universal과 Native는 V039 명시값 14개와 국내형 V039·V040 패턴 2개�
    - [`DCore hook pre`](../src/d-native/crates/d-core/src/hooks/pre.rs)는 펌웨어와 활성 모델 조합을 검사합니다. [포터 검사](../src/d-native/crates/d-core/src/hooks/porter.rs)는 Universal의 `files/porter-v039`·`files/porter-v040`에 있는 56파일의 SHA-256을 대조한 뒤 선택한 디렉터리를 `files/porter`로 바꿉니다. Native는 `files/dex-native/SHA256SUMS`로 실행 파일과 두 세대의 규칙 14개를 모두 확인합니다. 앱 7개 중 하나라도 다른 포터를 지정하거나 다른 방식의 자료가 섞이면 중단합니다. [펌웨어별 포터 선택](technical/neev-v040.md)
    - NEMESIS는 `post.sh` 실행 전에 `register_services()`로 `[service.0]`부터 `[service.3]`까지 차례로 `dp-usbwifi-provider`, `dp-logd`, `dp-native-health`, `dp-climate`를 등록합니다.
    - `post.sh`(`DCore hook post`): `settings.conf` 적용(Native 정식판의 새 설치 프리셋 `dev=off`·`cp_climate=on`·`cp_theme=on`·`cp_stability=on`·`log=off`, 시험 `tier=fast-test` 설치 시 개발 시험 기본값 6종 적용), 1회 `dpi216.migrated`·`keepbt0.migrated`·`cptheme1.migrated` 변환, `danpung-native/generation` 갱신, `eth0` 서브넷 충돌 조건부 조정, 구형 서비스 PID/캐시 정리 및 `dp-climate` 기동 요청.
-   - `preun.sh`(`DCore hook preun`)는 업데이트와 단독 제거를 구분합니다. 업데이트 중에는 설정·로그·가드·`danpung-cpc.link{,.prev}`를 보존합니다. 단독 제거 시에는 영속 속성의 정리 목록 **46개**(공개 25개 + 은퇴 20개 + 별칭 `persist.danpung.lane.log`), 이전 버전의 별도 정리 항목 및 시스템 속성을 처리합니다. `settings.conf`, 마이그레이션 표식과 사용자 배치·프리셋은 보존하므로 다시 설치하면 저장한 설정을 읽습니다. [제거 처리](../src/d-native/crates/d-core/src/hooks/uninstall.rs)
+   - `preun.sh`(`DCore hook preun`)는 업데이트와 단독 제거를 구분합니다. 업데이트 중에는 설정·로그·가드·`danpung-cpc.link{,.prev}`를 보존합니다. 단독 제거 시에는 영속 속성의 정리 목록 **53개**(공개 30개 + 은퇴 22개 + 별칭 `persist.danpung.lane.log`), 이전 버전의 별도 정리 항목 및 시스템 속성을 처리합니다. `settings.conf`, 마이그레이션 표식과 사용자 배치·프리셋은 보존하므로 다시 설치하면 저장한 설정을 읽습니다. [제거 처리](../src/d-native/crates/d-core/src/hooks/uninstall.rs)
    - `postun.sh`(`DCore hook postun`): 실제 제거 시 `sys.danpung.native.gen`과 `/data/nemesis/danpung-native/`, `danpung-storage.key`, `danpung-iap-native.*` 잔여 네이티브 상태·저장소 조사 키를 정리합니다.
 
 ---
@@ -230,7 +230,7 @@ flowchart TD
 | **`sys.danpung.cp.stopping`** | `DiPO` → `PhoneProjection` | `DipoService.bQ()`(`TccCarPlay_Stop()`) 실행 구간 `"1"` 게시 → `DanpungPendingSwitch`가 무선 AA `what=0`을 `250 ms × 최대 3회(750 ms)` 유예 |
 | **`sys.danpung.hub`** (`0.9.9-r5`) | [`dp-native-health` 감독자](../src/d-native/crates/d-core/src/service.rs)와 무선 앱 4개 | 앱은 [`danpung.hub.v1` 소켓](../src/d-native/crates/d-common/src/hub.rs)으로 역할별 상태를 32바이트로 보냅니다. [DCore](../src/d-native/crates/d-core/src/hub.rs)가 발신 프로세스와 세대·시각을 검증해 선택 상태를 게시합니다. 기기 연결과 차량 명령 실행은 각 앱이 담당합니다. |
 | **시스템 속성** | 런타임 앱·서비스 → 관리 앱 | `sys.danpung.main`·`sys.danpung.cp.stopping` 등을 [제거 처리 목록](../src/d-native/crates/d-core/src/hooks/uninstall.rs)에 따라 정리합니다. `cp.link.*`·`cp.link.prev.*` 단절 요약은 DiPO 파일에 저장하며 단풍을 제거할 때 삭제합니다. |
-| **`settings.conf` 및 영속 속성** | `DCore ctl` ↔ 시스템 앱 | 공개 설정 25개(`aa_stock_lanes`·`cp_stability`·`cp_scale`·`cp_dock`·`cp_fps`·`cp_nav_db` 포함), 은퇴 20개(`always_lanes`, `cp_vehicle`, `detail_log` 포함), 호환 별칭 `persist.danpung.lane.log` 포함 정리 대상 46개입니다. `log=off`·`cp_climate=on`·`cp_theme=on`·`cp_stability=on`이 Native 정식판의 새 설치 설정입니다. 기본값 복원 시에는 공조와 테마를 모두 끕니다. Bionic 속성명은 31자 이하만 허용하며 길이를 초과하는 옛 이름은 저장 파일만 정리합니다. [설정 사전](technical/settings-reference.md) |
+| **`settings.conf` 및 영속 속성** | `DCore ctl` ↔ 시스템 앱 | 공개 설정 30개(`aa_stock_lanes`·`cp_stability`·`cp_scale`·`cp_dock`·`cp_fps`·`cp_nav_db` 포함), 은퇴 22개(`always_lanes`, `cp_vehicle`, `detail_log` 포함), 호환 별칭 `persist.danpung.lane.log` 포함 정리 대상 53개입니다. `log=off`·`cp_climate=on`·`cp_theme=on`·`cp_stability=on`이 Native 정식판의 새 설치 설정입니다. 기본값 복원 시에는 공조와 테마를 모두 끕니다. Bionic 속성명은 31자 이하만 허용하며 길이를 초과하는 옛 이름은 저장 파일만 정리합니다. [설정 사전](technical/settings-reference.md) |
 
 ---
 
@@ -238,7 +238,7 @@ flowchart TD
 
 ### 4.1 파이프라인 A: 무선 발견 → `AA ↔ CP` 단일 패스 전환 → `MainAudio` 자동 재생
 
-`1.0.0-r4`에서는 [무선 AP 구독과 연결](technical/connection-establishment.md), [전환과 재선택](technical/connection-handover.md) 조건을 `libDWireless.so`가 판정합니다. PhoneProjection이 선택과 전환을 진행하고 GPM·DiPO는 각 세션과 화면·오디오를, iAP2는 Wi-Fi 정보 송신을 담당합니다.
+`1.0.1-r7`에서는 [무선 AP 구독과 연결](technical/connection-establishment.md), [전환과 재선택](technical/connection-handover.md) 조건을 `libDWireless.so`가 판정합니다. PhoneProjection이 선택과 전환을 진행하고 GPM·DiPO는 각 세션과 화면·오디오를, iAP2는 Wi-Fi 정보 송신을 담당합니다.
 
 ```mermaid
 sequenceDiagram
@@ -343,13 +343,13 @@ sequenceDiagram
 
 - **공조 배치와 화면 소유권.** AA의 실제 위젯 위치는 휴대전화가 결정하며, 캐스퍼(`ax1_kr`)는 `MainActivity.az()V` 훅(`fixCompactSurfaceLayout`)으로 `SurfaceView`를 `1280×720`(`MATCH_PARENT`)으로 확장한 뒤 `aa_climate=on`에서 `1920×1080`(`16:9`, `1.5×`, `realDensity=276`) 풀스크린으로 협상합니다. 일반 모드에서는 단일 `CarPlay 공조 · 테마` 스위치가 S0(꺼짐)과 S2(켜짐)를 함께 전환하며, 개발 모드에서만 `cp_theme=off`와 `cp_climate=on`을 분리해 준비된 무선 세션의 S1 표준 외관·배경화면을 선택할 수 있습니다. 유선 연결·공조 끔·보호 조건에서는 S0(순정)으로 동작합니다. 또한 [`d-danpung-cp`](../src/d-native/crates/d-danpung-cp)와 `third_party/diplay-derived`를 통해 UI 배율(`cp_scale`), 독·상태바 위치(`cp_dock`), 최대 프레임레이트(`cp_fps`), 내비 안내음 dB 감쇄(`cp_nav_db`)와 외관 설정(`setting=1`) 일관화·차량 주/야간 3채널 동기화(`/info`, `TccCarPlay_SetNightMode`, `UpdateUIAppearance(target=0..3)`) 및 `0.9.8-r11`의 조도 초기 폴백(`IVideoSetupService`)·무손실(`tier0`) 계측(`cpdim`·`cpinfo_appear`·`cpnight_tx`·`cpappear`·`cpuisync`/`cptheme_neg`)을 지원하며, 기존 `cp_vehicle` 설정은 `0.9.7-r4`에서 은퇴해 S1/S2 활성 시 실시간 차량 상태가 자동으로 연동됩니다. AX1에서 S1/S2는 100..400 mm 범위의 물리 치수를 5 mm 단위로 조정하며 픽셀 크기와 `viewArea`는 보존합니다. 분할 화면은 `Basis::Height`를 사용하고, 전체 1920×720 패널이 1280×720으로 분할되어도 AX1로 분류하지 않습니다. [공조·테마](technical/climate-theme.md)
 - **자동 테마**는 [순정 내비의 지도 모드](technical/climate-theme.md#차량-조명에-따른-테마-전환)를 사용합니다. 내비 초기화 때 `DAYNIGHT_CHANGED` 수신기를 등록하고 같은 시동에서 받은 관측값을 보관합니다. 고정 설정과 개발용 시험이 우선하며 자동 전환 시 GPM과 DiPO는 [초기 판정](../src/kr-lanes/DanpungMapTheme.java)에서 유효한 값을 사용합니다. 기록을 직접 저장할 수 없으면 PhoneProjection에 중계합니다. 수신값을 쓸 수 없으면 [공통 판정](../src/kr-lanes/DanpungProjectionNight.java)의 차량 표시 설정과 알림을 따릅니다.
-- **무선 연결 안정화**(`cp_stability`, `persist.danpung.cp.stab`)는 [펌웨어·활성 모델](../src/d-native/crates/d-common/src/lib.rs)이 등록 조합(`1.0.0-r4` 9개, `0.9.9-r5` 8개)에 해당할 때 일반 모드와 개발 모드에 모두 표시됩니다. 기본은 켜짐이며 공조·테마와 독립적으로 다음 무선 CarPlay 연결부터 적용합니다. 꺼짐을 선택하면 재부팅·개발 모드 해제·업데이트 후에도 유지됩니다. 기본값 복원이나 저장한 설정 삭제 시 초기화합니다. [관리 앱 설정](USER_GUIDE_KO.md#carplay) · [설정 처리](../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)
+- **무선 연결 안정화**(`cp_stability`, `persist.danpung.cp.stab`)는 [펌웨어·활성 모델](../src/d-native/crates/d-common/src/lib.rs)이 등록 조합(`1.0.1-r7`과 `1.0.0-r4` 각 9개)에 해당할 때 일반 모드와 개발 모드에 모두 표시됩니다. 기본은 켜짐이며 공조·테마와 독립적으로 다음 무선 CarPlay 연결부터 적용합니다. 꺼짐을 선택하면 재부팅·개발 모드 해제·업데이트 후에도 유지됩니다. 기본값 복원이나 저장한 설정 삭제 시 초기화합니다. [관리 앱 설정](USER_GUIDE_KO.md#carplay) · [설정 처리](../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)
 - **무권한 앱 + 검증된 루트 브리지:** [`DanpungManager.apk`](../artifacts/DanpungManager.apk)는 Android 위험 권한을 일절 선언하지 않으며, 허용된 명령 집합만 NEMESIS 루트 브리지를 통해 `bin/DCore ctl`로 전달합니다. [`dp-manager/control.sh`](../packaging/runtime/dp-manager/control.sh)도 이 실행 파일로 위임합니다.
 - **M8 진단 로그.** `DCore logd`의 커널 리더가 `main`·`system` 두 링의 선두 레코드 중 `(sec, nsec)`가 가장 작은 것을 꺼내 시간순으로 병합합니다. 두 링의 `DanpungLogEpoch`를 따로 추적하고 Android `tzdata`로 현지 시각을 계산합니다. `detail_log` 설정은 `0.9.7-r3`에서 은퇴하여, 기록(`log=on` 또는 수동 기록) 중에는 `DCore logd supervise`가 기본·상세 이중 필터(`DLogBasic` + `DLogDetail`, `hostapd`/`wpa_supplicant` 속도 제한 버킷 분리 및 `_` 구분 MAC 마스킹 포함)와 `climprobe v=1`·`climbridge v=1` 등 숫자 진단을 프로세스 내에서 상시 함께 수집합니다. PCM XRUN 표본은 `/apps`, `nice 0`에서 별도로 수집합니다. [수집기](../src/d-native/crates/d-core/src/supervisor) · [필터](../src/d-native/crates/d-core/src/logd)
   - **내비게이션 링 (`navlog.txt` .. `.7`):** 세그먼트당 `16,384`행 / `2 MiB` × 8 = 최대 `16 MiB`. TBT·차선·AR·HUD 숫자 진단 줄 전용.
   - **이벤트 링 (`events.txt` .. `.3`):** 세그먼트당 `2,048`행 / `1 MiB` × 4 = 최대 `4 MiB`. 연결·전환·공조(`climprobe v=1`·`climbridge v=1` 포함)·오디오(`aaaudio`)·LivePatch 이벤트 전용.
   - **초기 이벤트 보존 (`events-first.txt`):** 부팅·세션 초반 핵심 이벤트를 최대 `256줄 · 512 KiB`까지 별도 보존해 1~2시간 연속 주행 뒤에도 초기 핸드셰이크와 전환 실패 기록이 밀려나지 않게 합니다.
-  - **`1.0.0-r4` 기록 준비와 수집**은 `collect.pin` 잠금으로 조정합니다. [기록 감독자](../src/d-native/crates/d-core/src/supervisor/mod.rs)는 디스크 공간 점검과 이전 기록 정리를 마친 뒤 상태 갱신 신호(심박)를 게시합니다. [USB 수집기](../src/d-native/crates/d-core/src/ctl/collect.rs)는 같은 잠금을 얻은 뒤에만 수집 상태를 바꾸고 스냅샷을 만듭니다. 일시적 경합이나 시스템 호출 중단 시 최대 1초 동안 20 ms 간격으로 재시도합니다.
+  - **`1.0.1-r7` 기록 준비와 수집**은 `collect.pin` 잠금으로 조정합니다. [기록 감독자](../src/d-native/crates/d-core/src/supervisor/mod.rs)는 디스크 공간 점검과 이전 기록 정리를 마친 뒤 상태 갱신 신호(심박)를 게시합니다. [USB 수집기](../src/d-native/crates/d-core/src/ctl/collect.rs)는 같은 잠금을 얻은 뒤에만 수집 상태를 바꾸고 스냅샷을 만듭니다. 일시적 경합이나 시스템 호출 중단 시 최대 1초 동안 20 ms 간격으로 재시도합니다.
   - **USB 진단 저장**은 `DANPUNG-LOG-<번호>.zip`에 `REPORT.txt`, `sysinfo.txt`와 수집 가능한 로그를 기록하고 저장 결과를 검증합니다. 수동 기록 시 Android Auto 원본과 이동 경로·기기 정보가 포함될 수 있습니다. 원본은 외부에 공유하지 말고 [제보 방법](ISSUE_REPORT_KO.md)을 확인하세요. [USB 수집기](../src/d-native/crates/d-core/src/ctl/collect.rs) · [ZIP 작성과 검증](../src/d-native/crates/d-core/src/ctl/collect/zip.rs) · [기존 파일 트리 보관본 비교](technical/storage-inventory.md)
   - **프라이버시 & 저장 안전:** 기본 숫자 진단 로그(`DLogBasic`)는 숫자 코드·카운터 위주로 기록하며, 기록 중 상시 함께 수집되는 상세 로그(`DLogDetail`, `detail.txt`)는 알려진 MAC 주소(`:`·`-`·`_` 구분 포함)·전화번호·VIN·기기명·비밀값 패턴을 마스킹합니다. 다만 상세 로그(`detail.txt`)에는 패턴 밖의 비정형 기기명이나 AP 이름 등이 일부 평문으로 남을 수 있으므로 외부 공유 전 반드시 확인하거나 공개 공유하지 않아야 합니다. `/data` 여유 공간 `64 MiB` 미만에서는 추가 기록을 중단하고, `[USB 저장]` 시 바이트 단위 읽기 대조 검증을 통과해야만 기록을 완료 처리합니다.
 - **비상 안전 모드 ([공용 안전 모드 ON](../README.md#공용-안전-모드-usb)):** 앱을 열기 어려울 때 FAT32 USB 최상위에 압축을 풀어 삽입하면 `NEMESIS.emergency`가 안전 모드를 활성화하고 재부팅합니다(이미 `safe=1`이면 무한 재부팅 방지를 위해 즉시 종료). *복구 한계:* 화면이 뜨지 않는 차는 단풍으로 되돌릴 수 없습니다.

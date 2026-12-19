@@ -5,8 +5,8 @@ pub const MAX_OUT: usize = 12 << 20;
 const MAX_RAW: usize = 16 << 20;
 
 fn word(data: &[u8], at: usize) -> Result<u32, String> {
-    let bytes = data.get(at..at + 4).ok_or("truncated LPD1 word")?;
-    Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
+    let bytes = data.get(at..).and_then(<[_]>::first_chunk).ok_or("truncated LPD1 word")?;
+    Ok(u32::from_le_bytes(*bytes))
 }
 
 pub fn payload(delta: &[u8]) -> Result<Vec<u8>, String> {
@@ -38,25 +38,19 @@ pub fn apply(
         return Err("LPD1 disagrees with the approved input or output".into());
     }
     let controls = word(&data, 0)? as usize;
-    if controls > data.len().saturating_sub(4) / 12 {
-        return Err("truncated LPD1 controls".into());
-    }
-    let diff_at = 4 + controls * 12;
-    let diff_len = word(&data, diff_at)? as usize;
-    let start = diff_at + 4;
-    let extra_at = start
-        .checked_add(diff_len)
-        .filter(|&i| i <= data.len())
+    let (table, body) = data.get(4..).and_then(|s| s.split_at_checked(controls.checked_mul(12)?))
+        .ok_or("truncated LPD1 controls")?;
+    let diff_len = word(body, 0)? as usize;
+    let (mut diff, literals) = body.get(4..).and_then(|s| s.split_at_checked(diff_len))
         .ok_or("truncated LPD1 differences")?;
-    let diff = &data[start..extra_at];
-    let extra_len = word(&data, extra_at)? as usize;
-    let extra = &data[extra_at + 4..];
+    let extra_len = word(literals, 0)? as usize;
+    let mut extra = literals.get(4..).ok_or("truncated LPD1 literals")?;
     if extra_len != extra.len() {
         return Err("truncated LPD1 literals".into());
     }
     let mut output = Vec::with_capacity(size);
-    let (mut old, mut di, mut ei) = (0i64, 0usize, 0usize);
-    for control in data[4..diff_at].chunks_exact(12) {
+    let mut old = 0i64;
+    for control in table.as_chunks::<12>().0 {
         let (x, y, z) = (
             word(control, 0)? as i32,
             word(control, 4)? as i32,
@@ -66,32 +60,32 @@ pub fn apply(
             return Err("invalid LPD1 control".into());
         }
         let (x, y) = (x as usize, y as usize);
-        if x > size - output.len()
-            || y > size - output.len() - x
-            || x > diff.len() - di
-            || y > extra.len() - ei
-        {
-            return Err("LPD1 control exceeds input or output".into());
+        let remaining = size.checked_sub(output.len()).ok_or("LPD1 output exceeds limit")?;
+        if x > remaining || y > remaining - x {
+            return Err("LPD1 control exceeds output".into());
         }
-        // BSDIFF treats source bytes outside the file as zero. Intersect each
-        // run once in signed coordinates, including seeks beyond 32-bit usize.
-        let run = &diff[di..di + x];
+        let (run, tail) = diff.split_at_checked(x).ok_or("truncated LPD1 differences")?;
+        diff = tail;
+        let (literal, tail) = extra.split_at_checked(y).ok_or("truncated LPD1 literals")?;
+        extra = tail;
+        // Intersect in signed coordinates. The control table is bounded by
+        // MAX_RAW and each seek is i32, so the running offset fits in i64.
         let begin = output.len();
         output.extend_from_slice(run);
         let lo = old.max(0);
         let hi = (old + x as i64).min(source.len() as i64);
         if lo < hi {
             let at = begin + (lo - old) as usize;
-            for (v, base) in output[at..].iter_mut().zip(&source[lo as usize..hi as usize]) {
+            let target = output.get_mut(at..).ok_or("LPD1 output position")?;
+            let base = source.get(lo as usize..hi as usize).ok_or("LPD1 input position")?;
+            for (v, base) in target.iter_mut().zip(base) {
                 *v = v.wrapping_add(*base);
             }
         }
-        output.extend_from_slice(&extra[ei..ei + y]);
+        output.extend_from_slice(literal);
         old += x as i64 + i64::from(z);
-        di += x;
-        ei += y;
     }
-    if output.len() != size || di != diff.len() || ei != extra.len() || md5(&output) != output_md5 {
+    if output.len() != size || !diff.is_empty() || !extra.is_empty() || md5(&output) != output_md5 {
         return Err("LPD1 output or payload consumption mismatch".into());
     }
     Ok(output)
@@ -135,6 +129,13 @@ mod tests {
         patch.extend_from_slice(&body);
         let restore = |p: &[u8]| apply(&source, p, &md5(&source), &md5(&expected));
         assert_eq!(restore(&patch).unwrap(), expected);
+        // Recompute the outer length so truncation reaches the control,
+        // difference and literal readers rather than just the header guard.
+        for end in 52..patch.len() {
+            let mut short = patch[..end].to_vec();
+            short[48..52].copy_from_slice(&((end - 52) as u32).to_le_bytes());
+            assert!(restore(&short).is_err(), "accepted prefix {end}");
+        }
         patch[56..60].copy_from_slice(&(-1i32).to_le_bytes());
         assert!(restore(&patch).is_err());
     }

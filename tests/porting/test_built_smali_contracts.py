@@ -25,7 +25,8 @@ class BuiltSmaliContractsTest(unittest.TestCase):
         bridge = (lanes / "dnative/DLanesBridge.smali").read_text(encoding="utf-8")
         native = re.findall(r"^\.method private static native (\S+)$", bridge, re.M)
         self.assertCountEqual(native, ["nativeAbiVersion()I", "nativeEncodeLane([BIIII)Z",
-                                       "nativeRecolourFrame([BIIZ[B)I", "nativeAaStepHint(III)I"])
+                                       "nativeRecolourFrame([BIIZ[B)I", "nativeAaStepHint(III)I",
+                                       "nativeEncodeAaFrame([BII[B)Z", "nativeEncodeCpFrame([BJI)Z"])
         self.assertTrue((lanes / "dnative/DLanesCodec.smali").is_file())
         owner = built_smali_dir("kr-projection-owner") / "com/ev6/cpwl/DanpungProjectionOwner.smali"
         self.assertNotIn("persist.danpung.cp.skip_usb_reset", owner.read_text(encoding="utf-8"))

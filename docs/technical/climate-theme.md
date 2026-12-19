@@ -1,10 +1,29 @@
 # 차량 공조·테마 통합 아키텍처 — Android Auto `CarControl`, 외기 연동 시트 자동 선택, `216` DPI, CarPlay 공조·테마
 
-`1.0.0-r4`는 Android Auto와 CarPlay의 공조 요청을 `[service.3]`의 `DCore climate` 단일 서버에 모으고(`0.9.7-r3`에서 구 `LEGACY_JAVA`·`DCC4` 폴백 완전 제거), **OEM Binder 중계를 독립 프로세스 `DClimateBinder`(`src/dp-climate-binder` → `dp-manager/DClimateBinder.jar`)로 분리**한 **Fail-Closed** 단일 경로로 고정합니다. GPM(`DAaBridge`, CarPlay 퓨즈 `DCarPlay.off` 독립)·DiPO(`DCoreClimateClient`)의 클라이언트는 `DCL1`을 사용하고(`WrapperInit` 계보 인증 포함), `DCore climate`는 `dp-manager/DClimateBinder.jar`의 루트 소유권·권한을 검증한 뒤 비공개 `socketpair`(`DCB1`, 24 B `HELLO` `abi_ok_mask: u64`, 46개 `MethodId`)로 `DClimateBinder`를 직접 기동·감독합니다(`HKMC_DiPO` 프로세스 의존성과 중복 `DipoBinderPort` 기동 제거; `DipoBinderPort`는 호스트 회귀 호환 클래스로 유지). `WrapperMonitor` 일시 타임아웃 내성·콜드부트 `backend=none` 디바운스 재탐색·`climbridge v=1` 진단을 지원하며, 킬스위치·안전 모드 감지 시 `DClimateBinder`를 퇴역시키고 `sys.danpung.d.climate=off`로 닫습니다. 시트 열선·통풍은 기존 **`USM`**(`IUSMService` 사양 `1..=6`, 아이오닉 5/6·투싼)에 더해 캐스퍼(`ax1_kr`)용 B-CAN **`BCM+VR`**(1열 `IVRService` 쓰기 + 되읽기 미달 시 `IBCMService` 4좌석 1회 폴백, 2열 `IBCMService`, 원시 진단 `climprobe v=1`) 이중 시트 백엔드를 자동 판별합니다. [공조 서버](../../src/d-native/crates/d-core/src/climate/server.rs) · [공조 도메인](../../src/d-native/crates/d-core/src/climate/domain.rs) · [이중 시트 백엔드](../../src/d-native/crates/d-core/src/climate/domain/seats.rs) · [독립 OEM 브리지](../../src/dp-climate-binder/kr/danpung/dclimate/DClimateBinderMain.java) · [권한 판정](../../src/kr-cpclimate/java/kr/danpung/cpc/ClimateAuthority.java) · [호스트 호환 포트](../../src/kr-cpclimate/java/kr/danpung/cpc/DipoBinderPort.java)
+## 1.0.1-r7의 차량별 온도 범위
+
+AA와 CarPlay는 공통 공조 서버에서 순정 전체 응답과 단위, 온도 표시 유형, 새 온도 범위 여부를 확인합니다. 구형은 같은 조건을 두 차례 확인합니다. 초기 미수신과 구형이 같은 값으로 나타날 수 있으므로 첫 응답만으로 범위를 넓히지 않습니다.
+
+| 순정 판정 | 화면에 알리는 섭씨 범위 | 제어 |
+|---|---|---|
+| 신형 | 16.5~27.5°C | 양 끝에 순정 LO·HI 매핑 적용 |
+| 구형 | 17~32°C | 재확인한 구형 범위 적용 |
+| 히터 미지원 | 제어 불가 | 온도 쓰기 거부 |
+| 확장형 또는 미확인 | 17~27°C | 확인 전에는 공통 숫자 구간으로 제한 |
+
+연결 후에 형식이 확인되면 다음 연결에서 표시 범위를 다시 협상합니다. 현재 연결에서는 처음에 공지한 범위를 유지합니다. 장치에 보내기 직전의 판정과 제어 권한도 확인합니다.
+
+- `climrange v=1`의 `range`는 판정 대기 0, 신형 1, 구형 2, 히터 미지원 3, 확장형 4입니다. `unit`, `all`, `type`, `new`, `ext`, `evhi`로 판정 근거를 확인합니다.
+- AA의 `aactl v=1 ev=19`는 연결 때 공지한 범위와 현재 범위를 비교합니다. 여기서는 구버전 호환이 0, 미확인이 5입니다. `ev=18`은 풍향 제어 상태를 나타냅니다. `a`는 활성 0, 쓰기 모드 불가 1, 제상 2, 풍향 미상 3, 자동 모드 미상 4, 직접 제어 권한 없음 5, 응답 없음 6입니다.
+- 단풍 관리 앱의 배경색은 [차량 시스템 UI의 주야간 모드](manager-operations.md)를 따릅니다. 공통 설정의 지도 테마는 별도로 지정합니다. [단풍 새 기능 · 1.0.0 → 1.0.1](../USER_GUIDE_KO.md#첫-실행과-새-기능)에서 달라진 기능을 확인할 수 있습니다.
+
+## 정식판 공조 구조
+
+`1.0.1-r7`은 Android Auto와 CarPlay의 공조 요청을 `[service.3]`의 `DCore climate` 단일 서버에 모으고(`0.9.7-r3`에서 구 `LEGACY_JAVA`·`DCC4` 폴백 완전 제거), **OEM Binder 중계를 독립 프로세스 `DClimateBinder`(`src/dp-climate-binder` → `dp-manager/DClimateBinder.jar`)로 분리**한 **Fail-Closed** 단일 경로로 고정합니다. GPM(`DAaBridge`, CarPlay 퓨즈 `DCarPlay.off` 독립)·DiPO(`DCoreClimateClient`)의 클라이언트는 `DCL1`을 사용하고(`WrapperInit` 계보 인증 포함), `DCore climate`는 `dp-manager/DClimateBinder.jar`의 루트 소유권·권한을 검증한 뒤 비공개 `socketpair`(`DCB1`, 24 B `HELLO` `abi_ok_mask: u64`, 46개 `MethodId`)로 `DClimateBinder`를 직접 기동·감독합니다(`HKMC_DiPO` 프로세스 의존성과 중복 `DipoBinderPort` 기동 제거; `DipoBinderPort`는 호스트 회귀 호환 클래스로 유지). `WrapperMonitor` 일시 타임아웃 내성·콜드부트 `backend=none` 디바운스 재탐색·`climbridge v=1` 진단을 지원하며, 킬스위치·안전 모드 감지 시 `DClimateBinder`를 퇴역시키고 `sys.danpung.d.climate=off`로 닫습니다. 시트 열선·통풍은 기존 **`USM`**(`IUSMService` 사양 `1..=6`, 아이오닉 5/6·투싼)에 더해 캐스퍼(`ax1_kr`)용 B-CAN **`BCM+VR`**(1열 `IVRService` 쓰기 + 되읽기 미달 시 `IBCMService` 4좌석 1회 폴백, 2열 `IBCMService`, 원시 진단 `climprobe v=1`) 이중 시트 백엔드를 자동 판별합니다. [공조 서버](../../src/d-native/crates/d-core/src/climate/server.rs) · [공조 도메인](../../src/d-native/crates/d-core/src/climate/domain.rs) · [이중 시트 백엔드](../../src/d-native/crates/d-core/src/climate/domain/seats.rs) · [독립 OEM 브리지](../../src/dp-climate-binder/kr/danpung/dclimate/DClimateBinderMain.java) · [권한 판정](../../src/kr-cpclimate/java/kr/danpung/cpc/ClimateAuthority.java) · [호스트 호환 포트](../../src/kr-cpclimate/java/kr/danpung/cpc/DipoBinderPort.java)
 
 `DrivingSafetyGate`는 OEM 쓰기 직전에 후방 화면·후진·기어·속도·주행 규제와 오디오 서비스·모드·SCO를 동기 판정합니다. AA에는 공조 활성과 프로젝션 전경 여부까지 10개 입력을 적용합니다. 재연결 전의 P단 표본으로 현재 쓰기를 승인할 수 없습니다. 장착 사양, 실제 관측값, 허용된 쓰기와 쓰기 후 확인값은 별도로 기록합니다. [공조 포트 시험](../../tests/climate/DipoBinderPortTest.java)
 
-`1.0.0-r4`는 25개 공개 키와 20개 은퇴 키를 관리하고 호환 별칭을 포함한 46개 속성을 정리합니다(`cp_vehicle`은 `0.9.7-r4`에서 은퇴). Native 정식판의 새 설치 프리셋은 `dev=off`·`cp_climate=on`·`cp_theme=on`·`log=off`입니다. 두 설정이 켜져 있으면 준비된 무선 세션에서 S2를 요청합니다. 업데이트할 때는 저장된 공조·테마 선택을 유지합니다. 기본값 복원 시에는 두 설정이 함께 꺼집니다(S0). 일반 모드의 **CarPlay 공조 · 테마** 스위치로 두 설정을 함께 전환합니다. 개발 모드에서만 S1을 선택할 수 있습니다. S1에는 `0x4301` 응답 파일이 없고 S2에서는 테마 자산을 포함한 항목 마스크 `0xfe`가 필요합니다. CarPlay의 **무선 연결 안정화**는 이 설정들과 독립적으로 작동합니다. [설정 사전](settings-reference.md)
+`1.0.1-r7`은 30개 공개 키와 22개 은퇴 키를 관리하고 호환 별칭을 포함한 53개 속성을 정리합니다(`cp_vehicle`은 `0.9.7-r4`에서 은퇴). Native 정식판의 새 설치 프리셋은 `dev=off`·`cp_climate=on`·`cp_theme=on`·`log=off`입니다. 두 설정이 켜져 있으면 준비된 무선 세션에서 S2를 요청합니다. 업데이트할 때는 저장된 공조·테마 선택을 유지합니다. 기본값 복원 시에는 두 설정이 함께 꺼집니다(S0). 일반 모드의 **CarPlay 공조 · 테마** 스위치로 두 설정을 함께 전환합니다. 개발 모드에서만 S1을 선택할 수 있습니다. S1에는 `0x4301` 응답 파일이 없고 S2에서는 테마 자산을 포함한 항목 마스크 `0xfe`가 필요합니다. CarPlay의 **무선 연결 안정화**는 이 설정들과 독립적으로 작동합니다. [설정 사전](settings-reference.md)
 
 **공통 설정 → 화면 테마**(`cp_appearance`)는 Android Auto와 CarPlay에 함께 적용합니다. `auto`는 차량의 주야간 상태를 따르고 `light`·`dark`는 주간·야간으로 고정합니다. Android Auto는 화면 복귀 또는 재연결 때 반영합니다. S2는 연결 초기에 센터 화면과 클러스터의 자동 외관을 선언합니다. 연결 후 주야간 전환은 센터 지도에 적용합니다. 휴대전화의 지도 다크 모드 고정 여부도 확인하세요. [Android Auto 처리](../../src/kr-lanes/DanpungAaNight.java) · [CarPlay 초기 선언](../../src/d-native/crates/d-carplay/src/display.rs) · [센터 신호](../../src/d-native/crates/d-carplay/src/ddp.rs)
 
@@ -35,6 +54,26 @@ iAP2 브리지가 바인딩되지 않았을 때, `persist.danpung.cp.theme=1`이
 아래 §1~§4의 프로토콜 규격과 타이밍 설계는 `0.9.0`~`0.9.7-r1`에서 확립되어 현행 `DCore` 단일 공조 서버(`server.rs`, `domain.rs`, `seats.rs`, `commands.rs`)와 `DClimateBinder`(호스트 호환 `DipoBinderPort`)로 그대로 계승·확장된 계약입니다. 정식 설치본과 차량 시험 후보의 [검증 범위](../VERIFICATION_KO.md)를 구분합니다.
 
 ---
+
+## 공조 상태 처리와 네이티브 경계
+
+AA 공조 채널 13의 [Rust 구현](../../src/d-native/crates/d-aa/src/control/mod.rs)이 레이아웃과 기능 선언, 구독·설정 요청의 유효성, 속성값 변환과 응답 인코딩을 맡는다. [Java 수신기](../../src/kr-lanes/DanpungCarControl.java)는 Android 세션과 메시지 큐를 관리한다. 계산한 제어 요청은 기존 공조 브리지와 차량 서비스의 권한 및 주행 규제 확인을 거친다.
+
+일반 기록을 꺼도 [오류 기록기](incident-logs.md)가 동작할 때에는 반복 구독과 처리 실패를 알리는 숫자 신호가 남는다. 사용자가 설정한 공조 배치와 기존의 일시 중지 조건은 유지한다. 공조 신호 외에 영상 재시작도 별도로 감지한다.
+
+### 물리 패널과 휴대전화의 상태 일치
+
+[공조 리스너](../../src/dp-climate-binder/kr/danpung/dclimate/DClimateListeners.java)는 순정 `DatcStatus`의 공개 메서드로 상태 여덟 개를 읽는다. 국내 V039·V040에서 운전석 풍향은 `getModeDrive()`이고, `getVentMode()`는 별도의 한 비트 옵션이다. 한 번의 상태 알림에서 풍량·풍향·나머지 공조 상태 세 묶음을 함께 갱신한다. [DCore](../../src/d-native/crates/d-core/src/climate/domain.rs)는 패널과 표시용 캐시의 갱신 시점 차이를 고려해 풍량과 풍향도 순정 서비스에서 다시 읽는다.
+
+| 상황 | 처리 |
+|---|---|
+| 패널 조작 직후 표시가 되돌아갈 때 | [풍량·풍향 표시](../../src/d-native/crates/d-core/src/climate/server/panel.rs)는 일반 조회가 직전 값으로 되돌아갈 때만 새 패널 값을 유지한다. 700ms 이후 첫 조회로 확정하고 조회가 끊겨도 최대 1.5초까지만 보정한다. 다른 값, 미확인 값, 명령 전후 판독은 즉시 반영한다. 단풍은 차량 제어 시 항상 실제 판독값을 사용한다. |
+| 단일존 확정 | CarPlay가 협상하는 동승석 공조, 동승석 전원, SYNC 그룹을 제외한다. 좌석 열선과 통풍은 별도로 판단한다. 공조가 꺼져 있거나 첫 응답이 늦는 것만으로는 단일존으로 확정하지 않는다. |
+| AA 연결 시 열선·통풍 단수 미확인 | 초기 화면에는 보수적인 범위를 사용한다. 나중에 높은 단계가 확인되면 표시만 협상 범위로 제한한다. 끄기 요청은 실제 차량 값을 기준으로 비교한다. 전체 단수 표시는 사양이 확인된 뒤 다시 연결해야 할 수 있다. |
+| CarPlay의 운전석 전원 | 519와 564를 같은 전원 요청으로 처리한다. 한 묶음의 중복 명령을 합치며 명시적인 끄기를 우선한다. |
+| CarPlay의 동승석 켜기 | 533 또는 567 요청에서 공조가 꺼져 있고 운전석 전용도 꺼진 상태라면, 풍량 0과 사용 권한까지 확인한 뒤 1단으로 시작한다. 운전석 전용이 켜져 있으면 기존 해제 절차를 쓴다. 대기 중 상태가 바뀌면 송신 직전에 다시 판정한다. |
+
+국내 V039·V040에서 `IVRService`는 선택 조회 `getVRStatus`를 제공하지 않는다. 이때 DCB1의 해당 메서드 비트는 0이다. 시트의 사양과 상태는 USM 또는 BCM 및 실제로 지원되는 VR 경로에서 읽는다. 서비스 인터페이스가 같아도 차량 트림과 개별 시트의 장착 사양, 제어 허용 상태는 다를 수 있다.
 
 ## 1. 전체 아키텍처 (End-to-End Architecture)
 
@@ -546,11 +585,11 @@ adb shell am force-stop com.google.android.projection.gearhead
 
 #### 차량 조명에 따른 테마 전환
 
-1.0.0-r4의 [AA와 CarPlay 공통 판정](../../src/kr-lanes/DanpungProjectionNight.java)은 순정 내비가 지도 엔진에 전달한 모드를 `com.mnsoft.navi.action.DAYNIGHT_CHANGED`에서 읽습니다. 불리언 `daynight_status`가 참이면 야간입니다. 지도 화면과 위젯이 모두 숨겨져 있어도 순정 내비는 변경을 알릴 수 있습니다. 이 알림만으로 실제 화면의 색을 확인할 수는 없습니다.
+1.0.1-r7의 [AA와 CarPlay 공통 판정](../../src/kr-lanes/DanpungProjectionNight.java)은 순정 내비가 지도 엔진에 전달한 모드를 `com.mnsoft.navi.action.DAYNIGHT_CHANGED`에서 읽습니다. 불리언 `daynight_status`가 참이면 야간입니다. 지도 화면과 위젯이 모두 숨겨져 있어도 순정 내비는 변경을 알릴 수 있습니다. 이 알림만으로 실제 화면의 색을 확인할 수는 없습니다.
 
-1.0.0-r4는 [기존 내비 초기화 지점](../../src/kr-lanes/DanpungTrapBar.java)에서 [수신기](../../src/kr-lanes/DanpungMapTheme.java)를 등록합니다. 내비와 GPM·DiPO 모두 `WRITE_SECURE_SETTINGS` 권한이 있는 발신자만 허용하고 누락되거나 잘못된 값은 버립니다. 내비는 기록 설정과 관계없이 이번 시동의 마지막 모드, 수신 시각, 횟수와 화면 입력을 휘발성 속성 `sys.danpung.maptheme` 하나에 함께 저장합니다. 내비 프로세스가 다시 시작하면 새 알림을 기다립니다. ACC 종료 시 상태를 지우고 읽는 쪽에서도 시동 주기를 대조합니다.
+1.0.1-r7은 [기존 내비 초기화 지점](../../src/kr-lanes/DanpungTrapBar.java)에서 [수신기](../../src/kr-lanes/DanpungMapTheme.java)를 등록합니다. 내비와 GPM·DiPO 모두 `WRITE_SECURE_SETTINGS` 권한이 있는 발신자만 허용하고 누락되거나 잘못된 값은 버립니다. 내비는 기록 설정과 관계없이 이번 시동의 마지막 모드, 수신 시각, 횟수와 화면 입력을 휘발성 속성 `sys.danpung.maptheme` 하나에 함께 저장합니다. 내비 프로세스가 다시 시작하면 새 알림을 기다립니다. ACC 종료 시 상태를 지우고 읽는 쪽에서도 시동 주기를 대조합니다.
 
-차종에 따라 내비 프로세스에 공유 속성 쓰기 권한이 없을 수 있습니다. 저장을 확인하지 못한 경우 내비는 마지막 값을 메모리에 두고 지정한 [PhoneProjection 수신기](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungPendingSwitch.java)에 전달합니다. 수신기가 늦게 등록되면 다시 요청합니다. 양쪽은 발신 권한과 대상 패키지를 제한합니다. PhoneProjection은 시동 주기, 수신 시각과 숫자 필드를 대조한 뒤 정해진 속성 하나만 갱신합니다. `maptheme`에서 직접 저장 실패(`rc=7`) 뒤 `ev=relay side=3 rc=0`이 기록되면 중계로 저장한 경우입니다.
+차종에 따라 내비 프로세스에 공유 속성 쓰기 권한이 없을 수 있습니다. 저장을 확인하지 못한 경우 내비는 마지막 값을 메모리에 두고 지정한 [PhoneProjection 수신기](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungPendingSwitch.java)에 전달합니다. 수신기가 늦게 등록되면 다시 요청합니다. 양쪽은 발신 권한과 대상 패키지를 제한합니다. PhoneProjection은 시동 주기, 수신 시각과 숫자 필드를 대조한 뒤 지정된 지도 관측 속성만 갱신합니다. `maptheme`에서 직접 저장 실패(`rc=7`) 뒤 `ev=relay side=3 rc=0`이 기록되면 중계로 저장한 경우입니다.
 
 수동 선택과 개발용 교대 시험이 우선합니다. 자동 모드에서는 차량의 고정 설정을 따릅니다. 차량 설정이 0 또는 3이면 AA·CP 각각의 첫 판정에 한해 저장된 순정 지도 모드를 확인합니다. 수신 이후 확인된 화면 입력이 달라졌거나 시동 주기·시각·형식이 맞지 않으면 사용하지 않습니다. 판정 도중 새 알림을 받으면 그 값을 우선합니다. 저장값을 쓸 수 없을 때의 초기 판정은 다음과 같습니다.
 
@@ -565,6 +604,12 @@ adb shell am force-stop com.google.android.projection.gearhead
 AA는 지도 알림과 화면 복귀 시 기존 센서 경로로 다시 판정합니다. CP는 [기존 변경 감시](../../src/kr-projection-owner/DanpungProjectionOwner.java)로 반영합니다. 화면 설정·조광·UI나 세션이 달라지면 앞선 지도 결과를 폐기합니다. CP는 세션 생성 시 초기 판정을 다시 시작합니다. 세션 생성을 확인하기 전에는 기존 진단 세션 번호와 60초 초과의 관측 공백을 보조 기준으로 사용합니다.
 
 기록 중에는 `navlog.txt`의 `maptheme v=1`에서 등록(`register`), 수신(`receive`), 첫 판정(`initial`), 시동 종료(`clear`)를 구분합니다. `side`는 내비 0, AA 1, DiPO 2, PhoneProjection 3입니다. `mode`는 미확인 -1, 주간 0, 야간 1입니다. 첫 판정에서 `rc=0`은 저장값 채택, 1은 판정 중 직접 수신, 2는 미수신, 3은 입력·시동 불일치, 4는 고정·시험 설정, 5는 형식·시각 오류, 6은 사용 불가입니다. 7은 속성 저장을 확인하지 못한 경우입니다. `age`는 참조한 방송이 얼마나 오래됐는지 밀리초로 표시하며 -1은 미확인입니다.
+
+**1.0.1의 첫 야간 신호 처리**
+
+자동 모드에서 시동 후 첫 순정 야간 신호가 저장되어 있고 새 지도 알림은 아직 없을 때, 주간 UI와 밝은 차량 센서(`rc=8`) 또는 센서 미수신 중 유효한 예약 주간 판정(`rc=9`)이 확인되면 연결 시 그 야간값을 보류합니다. 시동 최초 관측과 시각까지 일치하는 저장값에만 적용합니다. AA와 CarPlay가 직접 받은 새 지도 신호는 바로 사용합니다. 수동 고정 설정, 차량의 어두운 센서값, 이후 야간 신호는 그대로 유지합니다.
+
+시동마다 최초 유효 관측을 `sys.danpung.mtfirst`에 보존합니다. 내비가 직접 저장할 수 없을 때는 기존 PhoneProjection 중계를 이용합니다. 늦게 등록된 중계기에 첫 값과 최신 값이 함께 전달돼도 첫 값이 최신 값을 덮지 않습니다. `sysinfo.txt`의 `maptheme_first`에서 `mode`와 최초 관측 시각 `elapsed_ms`(부팅 후 밀리초), 수집 시점까지의 `age_ms`를 확인합니다. `unobserved`는 관측 없음, `stale`은 이전 시동, `invalid`는 형식·시각 오류, `unavailable`은 시동 전환 중이거나 읽을 수 없는 상태입니다. 수신기 등록 전 놓친 알림은 복원할 수 없습니다.
 
 USB 수집 시 `sysinfo.txt`의 `maptheme`, `maptheme_aa`, `maptheme_cp`에는 기록을 켜기 전이라도 보존된 마지막 수신과 각 쪽 첫 판정이 포함됩니다. `age_ms`는 수집 시점에서 해당 수신 또는 판정까지의 경과 시간입니다. 이 요약으로 전체 이력을 복원할 수는 없습니다. [서비스 모의 시험](../../tests/porting/test_projection_night.py)과 [호스트 재현](../../tests/lanes/HostProjectionNightTest.java)으로 수신과 입력 변화를 확인합니다. 실제 지도 표시는 앱의 외관 설정에 따라 달라질 수 있습니다.
 
@@ -651,7 +696,7 @@ SETUP 이전에 대기하던 재시도는 처음 관찰한 전원 세대를 유�
    - `MOVING_OPS = 0x1fffffffeL`의 전 연산 `1..32`(연산 `31`/`32` 64비트 `>>>` 포함) 정책 일치.
    - 2단·3단 열선/통풍(`option 1/2/5/6`) 및 1/2단 핸들 열선(`STEER_MAX=0/1/2`)의 직접 제어(`ops 23..32`), 교차 모드 물리 버튼 정합, 불법 중간값(`raw 4`/`7`) 거부, 프리셋 `1..7` 및 `v2:` 커스텀 배치 검증.
    - `AMBIENT_HALF_C`(`-0.5 °C → -1` vs `AMBIENT_UNKNOWN = -9999`), 단위 변환·센티널 거부, 한국형 `16.5..27.5 °C`(`0x01`/`0xfe`) 매핑, 캐스퍼 싱글존(`AX1`) `SYNC` 가드 검증.
-3. **독립 ARM 네이티브 빌드 및 실차 확인 경계:** 공조 `seg.S`/`hooks.c`와 테마 `seg.S`/`theme.c`/`item_span.c`는 고정 기준 주소(`0x10000`)로 독립 링크해 `.text`/`.rodata` 해시(`climate.elf` **`40,888 B`** `f011e5b4a81eb8babb04c42a47d1a21d695ff8534dc5634d2285af8f75205623`, `theme.elf` `2,608 B` `157db4b3…`)를 재현 검증할 수 있다([독립 네이티브 빌드](../../toolchain/native-features/README.md)). 당시 **`0.9.5-r5` (`package-version=0.9.5.5`)**에서는 `[patch.3]` `libCarPlayCore.so`(`out_md5=c5872401`, `danpung.cp_screen_link_095r5`)와 `[patch.2]` `libiap2session.so`(`iap2-session` / `danpung.iap2_theme_climate_pair_r5`, `out_md5=a2a52f9d`, 상위/하위 TLV 경계 검사 `dp_validate_lane_guidance` 포함)를 모두 `bin/lp-native-porter`(설치 ZIP `.lpd` 0개)로 배포하며, 국내형 아이오닉 5(`NEEV`) 정차 설치·무결성·진단 확인까지 완료했다(주행 시험 대기). 직전 `0.9.4-r5` 기준 이력인 2026-12-01 국내형 아이오닉 5(`NEEV`) 실차 시험에서는 LivePatch `status=ok`, 마운트 13/13, 권한 팜 4/4, 코덱 검사 Utils/Opus 0/0, 크래시·FD 소진 0건, 무선 CarPlay 2세션의 테마·공조 승인, 우회전 근접 막대 출력 및 계기판 서비스 읽기가 확인되었다(후속 추적: 상세 로그 AP명 마스킹 보강, 일시적 `0 m` 출력 후 복귀 현상, 물리 HUD 매 프레임·통화 음질 단독 판정 불가 및 수준 ④ 추가 확인 필요). 반면 **캐스퍼(`AX1`) `1280×720` 패널의 `MainActivity.az()V` 풀스크린 확장·`1920×1080 (16:9)` 슈퍼샘플링 표시·`1.5×` 터치 및 `BCM+VR` 시트 백엔드, 투싼 하이브리드(`NX4`), 아이오닉 6(`CEEV`), 구형 EV6 및 그 외 모든 차종**은 설치 지원(호스트·순정 복원 검증, 수준 ①·②) 단계이며 실제 차량의 AIDL ABI, 물리 공조기 반영 시간, 스마트폰 Hero 렌더링과 함께 별도 실차 테스트(수준 ③·④)가 필요하다([보류 범위](modifications/native-config-and-runtime.md)).
+3. **이전 구현의 독립 ARM 빌드와 실차 확인 범위**에서 다룬 공조 `seg.S`/`hooks.c`와 테마 `seg.S`/`theme.c`/`item_span.c`는 고정 기준 주소(`0x10000`)로 독립 링크해 `.text`/`.rodata` 해시(`climate.elf` **`40,888 B`** `f011e5b4a81eb8babb04c42a47d1a21d695ff8534dc5634d2285af8f75205623`, `theme.elf` `2,608 B` `157db4b3…`)를 재현 검증할 수 있다([독립 네이티브 빌드](../../toolchain/native-features/README.md)). 당시 **`0.9.5-r5` (`package-version=0.9.5.5`)**에서는 `[patch.3]` `libCarPlayCore.so`(`out_md5=c5872401`, `danpung.cp_screen_link_095r5`)와 `[patch.2]` `libiap2session.so`(`iap2-session` / `danpung.iap2_theme_climate_pair_r5`, `out_md5=a2a52f9d`, 상위/하위 TLV 경계 검사 `dp_validate_lane_guidance` 포함)를 모두 `bin/lp-native-porter`(설치 ZIP `.lpd` 0개)로 배포하며, 국내형 아이오닉 5(`NEEV`) 정차 설치·무결성·진단 확인까지 완료했다(주행 시험 대기). 직전 `0.9.4-r5` 기준 이력인 2026-12-01 국내형 아이오닉 5(`NEEV`) 실차 시험에서는 LivePatch `status=ok`, 마운트 13/13, 권한 팜 4/4, 코덱 검사 Utils/Opus 0/0, 크래시·FD 소진 0건, 무선 CarPlay 2세션의 테마·공조 승인, 우회전 근접 막대 출력 및 계기판 서비스 읽기가 확인되었다(후속 추적: 상세 로그 AP명 마스킹 보강, 일시적 `0 m` 출력 후 복귀 현상, 물리 HUD 매 프레임·통화 음질 단독 판정 불가 및 수준 ④ 추가 확인 필요). 반면 **캐스퍼(`AX1`) `1280×720` 패널의 `MainActivity.az()V` 풀스크린 확장·`1920×1080 (16:9)` 슈퍼샘플링 표시·`1.5×` 터치 및 `BCM+VR` 시트 백엔드, 투싼 하이브리드(`NX4`), 아이오닉 6(`CEEV`), 구형 EV6 및 그 외 모든 차종**은 설치 지원(호스트·순정 복원 검증, 수준 ①·②) 단계이며 실제 차량의 AIDL ABI, 물리 공조기 반영 시간, 스마트폰 Hero 렌더링과 함께 별도 실차 테스트(수준 ③·④)가 필요하다([보류 범위](modifications/native-config-and-runtime.md)).
 
 ### 8.2 새 차종 포팅 시 공조·테마 확인 절차
 

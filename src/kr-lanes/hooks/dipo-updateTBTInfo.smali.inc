@@ -12,6 +12,14 @@
     :danpung_cp_keep_display
     invoke-static {v0, v1, p2}, Lkr/danpung/DanpungGuide;->cpTbtRaw(Ljava/lang/Object;ILjava/lang/Object;)V
 
+    # Preserve raw Guide metadata. Only the visible distance and its gauge change.
+    invoke-static {p0, p1, p2, v7, v9}, Lkr/danpung/DanpungCpTurn;->tunnelDistance(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;II)I
+    move-result v5
+    if-ltz v5, :danpung_tunnel_done
+    int-to-float v4, v5
+    const/4 v7, 0x0
+    :danpung_tunnel_done
+
     # Preserve the projection icon for the following sendHud call. Only the
     # main updateTBTInfo arguments receive the shared native formatting.
     move v10, v1

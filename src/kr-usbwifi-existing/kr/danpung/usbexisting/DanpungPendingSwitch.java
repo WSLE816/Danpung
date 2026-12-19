@@ -2269,10 +2269,11 @@ public final class DanpungPendingSwitch {
     }
 
     /** Only the protected stock-map report can reach this receiver. PP can
-     * publish one fixed numeric snapshot if Navigation's own write failed. */
+     * publish the first and latest fixed numeric snapshots if Navi cannot. */
     private static final class MapRelay extends android.content.BroadcastReceiver {
         static final String ACTION="kr.danpung.action.MAP_THEME";
         static final String KEY="sys.danpung.maptheme";
+        static final String FIRST="sys.danpung.mtfirst";
         private static int field(Intent intent,String name) {
             int n=intent.getIntExtra(name,0);
             if(n!=intent.getIntExtra(name,1))throw new IllegalArgumentException();
@@ -2297,6 +2298,19 @@ public final class DanpungPendingSwitch {
                 if(!"0".equals(get.invoke(null,"sys.danpung.accstop","0"))
                         ||!Integer.toString(gen).equals(get.invoke(null,"sys.danpung.accgen","0")))return;
                 String row="v1;"+gen+";1;"+seq+";"+mode+";"+ms+";"+dim+";"+light+";"+ui;
+                int firstOnly=msg.getIntExtra("firstOnly",0);
+                if(firstOnly!=0&&(firstOnly!=1||seq!=1))return;
+                if(seq==1) {
+                    synchronized(DEVICE_LOCK) { if(mapRelay!=this)return; }
+                    try {
+                        String first=(String)get.invoke(null,FIRST,"");
+                        if(!first.startsWith("v1;"+gen+";1;1;"))
+                            props.getMethod("set",String.class,String.class).invoke(null,FIRST,row);
+                    } catch(Throwable denied) { /* keep the ordinary live report independent */ }
+                    if(firstOnly==1)return;
+                    if(!"0".equals(get.invoke(null,"sys.danpung.accstop","0"))
+                            ||!Integer.toString(gen).equals(get.invoke(null,"sys.danpung.accgen","0")))return;
+                }
                 String old=(String)get.invoke(null,KEY,"");
                 if(row.equals(old))return;
                 if(seq>0&&old.startsWith("v1;"+gen+";1;")) {
@@ -2546,7 +2560,7 @@ public final class DanpungPendingSwitch {
                                 set.invoke(null,cycle,Integer.toString(next));
                                 // The generation is the validity fence even if a property cannot be cleared.
                                 int rc=0;
-                                for(String slot:new String[]{"sys.danpung.maptheme","sys.danpung.mtaa","sys.danpung.mtcp"}) {
+                                for(String slot:new String[]{"sys.danpung.maptheme","sys.danpung.mtfirst","sys.danpung.mtaa","sys.danpung.mtcp"}) {
                                     try {
                                         if(!"".equals(get.invoke(null,slot,"")))set.invoke(null,slot,"");
                                         if(!"".equals(get.invoke(null,slot,"")))rc=7;

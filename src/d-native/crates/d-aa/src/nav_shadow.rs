@@ -51,28 +51,9 @@ impl Summary {
     }
 }
 
-// A Reader consumes exactly one length-delimited submessage. All readers of one
-// packet borrow the same field budget; only statically known levels are traversed.
-struct Reader<'a, 'b> {
-    buf: &'a [u8],
-    budget: &'b mut usize,
-    seen: u32,
-}
-
-enum Wire<'a> {
-    Var(u64),
-    Blob(&'a [u8]),
-    Fixed,
-}
+use crate::protobuf::{Reader, Wire};
 
 impl<'a> Wire<'a> {
-    fn bytes(self) -> Option<&'a [u8]> {
-        if let Self::Blob(b) = self {
-            Some(b)
-        } else {
-            None
-        }
-    }
     fn text(self) -> Option<&'a [u8]> {
         let b = self.bytes()?;
         if b.len() > 4096 {
@@ -96,59 +77,6 @@ impl<'a> Wire<'a> {
             return None;
         };
         (v as i64 >= -1).then_some(())
-    }
-}
-
-impl<'a> Reader<'a, '_> {
-    fn message(&mut self, field: Wire<'a>) -> Option<Reader<'a, '_>> {
-        Some(Reader {
-            buf: field.bytes()?,
-            budget: self.budget,
-            seen: 0,
-        })
-    }
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let (data, next) = self.buf.split_at_checked(n)?;
-        self.buf = next;
-        Some(data)
-    }
-    fn var(&mut self) -> Option<u64> {
-        let mut v = 0u64;
-        for shift in (0..=63).step_by(7) {
-            let (&b, next) = self.buf.split_first()?;
-            self.buf = next;
-            if shift == 63 && b > 1 {
-                return None;
-            }
-            v |= u64::from(b & 127) << shift;
-            if b < 128 {
-                return Some(v);
-            }
-        }
-        None
-    }
-    fn next(&mut self, singular: u32) -> Option<(u32, Wire<'a>)> {
-        *self.budget = self.budget.checked_sub(1)?;
-        let tag = u32::try_from(self.var()?).ok()?;
-        let id = tag >> 3;
-        let bit = singular & 1u32.checked_shl(id).unwrap_or(0);
-        if id == 0 || self.seen & bit != 0 {
-            return None;
-        }
-        self.seen |= bit;
-        let value = match tag & 7 {
-            0 => Wire::Var(self.var()?),
-            2 => {
-                let n = usize::try_from(self.var()?).ok()?;
-                Wire::Blob(self.take(n)?)
-            }
-            wire @ (1 | 5) => {
-                self.take(if wire == 1 { 8 } else { 4 })?;
-                Wire::Fixed
-            }
-            _ => return None,
-        };
-        Some((id, value))
     }
 }
 
@@ -447,11 +375,7 @@ pub(crate) fn parse(kind: i32, body: &[u8]) -> Option<Summary> {
         return None;
     }
     let mut budget = MAX_FIELDS;
-    let r = Reader {
-        buf: body,
-        budget: &mut budget,
-        seen: 0,
-    };
+    let r = Reader::new(body, &mut budget);
     match kind {
         0x8006 => state(r),
         0x8007 => position(r),
@@ -617,8 +541,8 @@ mod tests {
         }
         assert!(parse(0x8006, &msg(1, &[]).repeat(64)).is_some());
         assert!(parse(0x8006, &msg(1, &[]).repeat(65)).is_none());
-        assert!(parse(0x8006, &[msg(1, &[]), vec![0x18, 0].repeat(8191)].concat()).is_some());
-        assert!(parse(0x8006, &[msg(1, &[]), vec![0x18, 0].repeat(8192)].concat()).is_none());
+        assert!(parse(0x8006, &[msg(1, &[]), [0x18, 0].repeat(8191)].concat()).is_some());
+        assert!(parse(0x8006, &[msg(1, &[]), [0x18, 0].repeat(8192)].concat()).is_none());
         // Field 1 carries a one-byte value. A 10th varint byte greater than 1 is invalid.
         let invalid = [vec![8], vec![0x80; 9], vec![2]].concat();
         assert!(parse(0x8006, &msg(1, &msg(1, &invalid))).is_none());

@@ -143,7 +143,7 @@ impl<'a> Bridge<'a> {
     fn hello(fd: &'a UnixStream, stop: &'a AtomicBool) -> io::Result<Self> {
         let mut msg = [0; 16];
         receive(fd, &mut msg, 5000, stop)?;
-        let caps = u32::from_le_bytes(msg[12..].try_into().unwrap());
+        let caps = u32::from_le_bytes(*msg.last_chunk().ok_or(BAD)?);
         if caps > ALL || msg != header(0, if caps == ALL { 0 } else { 2 }, 0, 0, caps) {
             return Err(BAD.into());
         }
@@ -176,13 +176,14 @@ impl<'a> Bridge<'a> {
 }
 
 fn sample(msg: &[u8; TBT_SAMPLE_BYTES], stats: &mut Stats) -> bool {
-    if msg.starts_with(b"DTN1") && u32::from_le_bytes(msg[4..8].try_into().unwrap()) <= 16384 {
-        match u32::from_le_bytes(msg[8..12].try_into().unwrap()) {
-            0x8006 => {
+    let read = |at: usize| Some(u32::from_le_bytes(*msg.get(at..)?.first_chunk()?));
+    if msg.starts_with(b"DTN1") && read(4).is_some_and(|len| len <= 16384) {
+        match read(8) {
+            Some(0x8006) => {
                 stats.state += 1;
                 return true;
             }
-            0x8007 => {
+            Some(0x8007) => {
                 stats.position += 1;
                 return true;
             }
@@ -222,7 +223,8 @@ fn run(rx: &UnixDatagram, stop: &AtomicBool, stats: &mut Stats) -> io::Result<()
         if poll[0].revents != 0 {
             let mut frame = [0; 37];
             if rx.recv(&mut frame)? == frame.len() && (1..=5).contains(&frame[0]) {
-                stats.turns[usize::from(frame[0] - 1)] += 1;
+                let counter = stats.turns.get_mut(usize::from(frame[0] - 1)).ok_or(BAD)?;
+                *counter = counter.saturating_add(1);
                 bridge.check(1, &frame[1..], stats)?;
             }
         }

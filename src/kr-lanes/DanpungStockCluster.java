@@ -32,6 +32,7 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
     static final long STALE_ROUTE_MS = 300000L;
 
     private static final Object LOCK = new Object();
+    private static boolean compassPending;
     private static final DanpungStockCluster TASK = new DanpungStockCluster();
     private static final int MAX_SEQUENCE = 99999999;
 
@@ -41,7 +42,7 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
     private static String[] crossroad, destNames;
     private static byte[] turnList;
     private static boolean turnListFromParser;
-    private static long tbtAt, remainAt;
+    private static long tbtAt;
     /** TBT_INFO[2] of the latest NO_ROUTE_GUIDE frame: the heading in 7.5 degree steps (22.5 degree grid). */
     private static int idleHeading;
     /** Live stock TBT writes the cache never saw (message/a.e path); e/a.c frames are cached by data(). */
@@ -76,6 +77,9 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
             }
             context.registerReceiver(TASK, new IntentFilter(SOUND_ON), null, handler);
             context.registerReceiver(TASK, new IntentFilter(SOUND_OFF), null, handler);
+            try {
+                context.registerReceiver(TASK, new IntentFilter(DanpungStockArrival.ACTION), DanpungTrapBar.PERMISSION, handler);
+            } catch (Throwable unavailable) { /* no arrival, normal stock restore */ }
         } catch (Throwable t) {
             synchronized (LOCK) {
                 attached = false;
@@ -89,6 +93,8 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
             String action = intent == null ? null : intent.getAction();
             if (SOUND_ON.equals(action)) onSoundOn();
             else if (SOUND_OFF.equals(action)) onSoundOff();
+            else if (DanpungStockArrival.ACTION.equals(action))
+                DanpungStockArrival.receive(intent, DanpungTrapBar.stockCluster());
         } catch (Throwable ignored) {
             // stock keeps its own handling
         }
@@ -172,7 +178,6 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
                 if (cluster != null) msgCluster = cluster;
                 if (type == MSG_REMAIN) {
                     remain = values != null && values.length >= 4 ? copy(values) : null;
-                    remainAt = now();
                 } else if (type == MSG_SUB2C && values != null && values.length >= 9) sub2c = copy(values);
             }
             if (type == MSG_REMAIN) DanpungStockLanes.remain(cluster, values);
@@ -196,12 +201,14 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
     /** NaviSpecialReceiver media/unmount reset (tbtStockReset): every cached frame is void. */
     static void invalidate() {
         if (mine()) return;
+        DanpungStockArrival.cancel();
         DanpungStockLanes.reset();
         synchronized (LOCK) {
             tbt = sub = sub2 = destInts = remain = sub2c = null;
             crossroad = destNames = null;
             turnList = null;
             idleHeading = 0;
+            compassPending = false;
             restoreAt = 0L;
             liveSeq = liveSeq >= MAX_SEQUENCE ? 1 : liveSeq + 1;
         }
@@ -210,7 +217,9 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
     /** SOUND_OFF: a phone route may start; watch the projectionRoute() edge for a bounded time. */
     public static void onSoundOff() {
         try {
+            DanpungStockArrival.cancel();
             synchronized (LOCK) {
+                compassPending = false;
                 observed = true;
                 if (!watching) {
                     watching = true;
@@ -310,6 +319,25 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
 
     /** Replays the cached stock frames once the phone route is really gone. */
     static void restore() {
+        restore(false);
+    }
+
+    static void restoreAfterArrival() {
+        restore(true);
+    }
+
+    private static void restore(boolean compassOnly) {
+        if (DanpungStockArrival.hold()) return;
+        if (DanpungMainOwner.aaFinishing()) {
+            // AA still owns both outputs. Restore the compass after it
+            // releases them, even if the idle heading did not change.
+            synchronized (LOCK) {
+                compassPending = true;
+                restoreAt = now() + SETTLE_MS;
+                schedule(SETTLE_MS);
+            }
+            return;
+        }
         if (DanpungLane.proj()) {
             // SOUND_ON can precede the projectionRoute() flip: keep watching, restore at the falling edge.
             synchronized (LOCK) {
@@ -334,14 +362,25 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
         synchronized (LOCK) {
             owner = dataClass; parserOwner = parserClass; cluster = msgCluster;
             t = copy(tbt); s1 = copy(sub); s2 = copy(sub2); di = copy(destInts); rm = copy(remain); sc = copy(sub2c);
-            if (rm != null && rm[3] == 0 && (now() < remainAt || now() - remainAt > DanpungStockLanes.LABEL_MS)
-                    && DanpungStockLanes.enabled()) rm = null;
+            // The restore list has no matching F1 lane strip. A cached ordinary
+            // distance belongs to that old strip even when it is less than 10 s old.
+            // New stock callbacks and tollgate distances pass independently.
+            if (rm != null && rm[3] == 0 && DanpungStockLanes.enabled()) rm = null;
             cr = copy(crossroad); dn = copy(destNames); tl = copy(turnList); fromParser = turnListFromParser;
             liveAfterEnd = endSeq >= 0 && liveSeq != endSeq;
             idleAfter = idleOtherSeq != 0 && idleOtherSeq - tbtCachedSeq > 0;
             age = t == null ? -1L : now() - tbtAt;
             heading = idleHeading;
             why = restoreWhy;
+            // A live native route takes over via allow(). After a completed
+            // phone handover only the idle heading and road name are relevant.
+            if (compassOnly || compassPending) {
+                compassPending = false;
+                if (t != null && t[0] != NO_ROUTE_GUIDE) t = null;
+                s1 = s2 = sc = rm = di = null;
+                dn = null;
+                tl = null;
+            }
             observed = false;
             restores = restores >= MAX_SEQUENCE ? 1 : restores + 1;
         }
@@ -369,9 +408,6 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
         } finally {
             replaying = null;
         }
-        try {
-            DanpungLane.naviReconcile();
-        } catch (Throwable ignored) { }
         if (DanpungLog.on()) {
             DanpungLane.note("stocknavi", "stockrestore v=1 seq=" + restores + " why=" + why + " tbt=" + tbtMode
                     + " type=" + (t == null ? -1 : DanpungStandard.clamp(t[0], -1, 255))
@@ -442,7 +478,7 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
             crossroad = destNames = null;
             turnList = null;
             turnListFromParser = false;
-            tbtAt = remainAt = 0L;
+            tbtAt = 0L;
             idleHeading = 0;
             liveSeq = tbtCachedSeq = idleOtherSeq = 0;
             endSeq = -1;

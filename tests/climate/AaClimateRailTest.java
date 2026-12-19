@@ -86,6 +86,7 @@ public final class AaClimateRailTest {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 1) System.load(args[0]);
         // The rail tests stand in for a bound libCarPlayCore (S1/S2 possible); the S0 case is checked explicitly.
         DanpungClimate.carplayOverride = 1;
         if (args.length == 2 && args[0].equals("authority")) {

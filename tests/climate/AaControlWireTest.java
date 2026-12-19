@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package kr.danpung;
+
+import java.io.ByteArrayOutputStream;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.Random;
+import kr.danpung.dnative.DAaBridge;
+
+import static kr.danpung.DanpungCcProto.*;
+
+/** Byte-accurate r3 vectors. No phone, system services or host-specific car settings are used. */
+public final class AaControlWireTest {
+    private final MessageDigest digest;
+    private int cases;
+
+    private AaControlWireTest() throws Exception {
+        digest = MessageDigest.getInstance("SHA-256");
+    }
+
+    private void word(int n) {
+        for (int i = 0; i < 32; i += 8) digest.update((byte)(n >>> i));
+    }
+
+    private void record(byte[] b) {
+        word(b == null ? -1 : b.length);
+        if (b != null) digest.update(b);
+        cases++;
+    }
+
+    private void record(int[] words) {
+        for (int n : words) word(n);
+        cases++;
+    }
+
+    private void compare(String label, String expected) {
+        StringBuilder hex = new StringBuilder();
+        for (byte b : digest.digest()) hex.append(Integer.toHexString((b & 255) | 0x100).substring(1));
+        String actual = cases + " " + hex;
+        System.out.println("AA control " + label + " " + actual);
+        if (!expected.equals(actual)) throw new AssertionError(label + " expected " + expected);
+        cases = 0;
+    }
+
+    // Encode test inputs independently from either implementation.
+    private static byte[] packet(int type, byte[]... fields) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        if (type != 0) {
+            b.write(type >> 8);
+            b.write(type);
+        }
+        for (int i = fields.length - 1; i >= 0; i--) {
+            byte[] body = fields[i];
+            if (body == null) continue;
+            b.write((type == LISTEN_REQUEST ? 1 : i + 1) * 8 + 2);
+            int n = body.length;
+            while (n >= 128) {
+                b.write(n | 128);
+                n >>>= 7;
+            }
+            b.write(n);
+            b.write(body, 0, body.length);
+        }
+        return b.toByteArray();
+    }
+
+    private void layouts() {
+        String[] custom = {"v2:stepper:TEMP_DRV,HEAT_DRV,FAN_SPEED,FAN_DIR:TEMP_PASS,VENT_PASS,DUAL",
+                "v2:compact:STEER_HEAT,REAR_DEF,VENT_DRV:HEAT_RR,HEAT_RL,HEAT_PASS",
+                "v2:stepper:AUTO,FAN_SPEED:-", "v2:compact:-:AC"};
+        Random rand = new Random(20261218);
+        for (int l = 1; l <= 7 + custom.length; l++) {
+            int[] spec = l <= 7 ? presetSpec(l) : parseLayout(custom[l - 8]);
+            if (spec == null) throw new AssertionError("layout " + l);
+            record(declared(spec));
+            for (int vent = 0; vent < 16; vent++) {
+                word(configs(spec, vent));
+                for (int steps : new int[]{0, 0x1fff, 0x1f0, 0xf35, 0x10f0, rand.nextInt(8192)}) {
+                    for (int mask : new int[]{0, ALL, rand.nextInt() & ALL}) {
+                        record(entry(spec, vent, steps, mask));
+                        record(descriptor(spec, mask, vent, steps));
+                        record(group(spec, mask, vent));
+                        record(groupUpdate(spec, mask, vent));
+                    }
+                }
+            }
+        }
+    }
+
+    private void incoming(byte[] m, int kind) {
+        if (kind == SET_REQUEST) {
+            int[] set = new int[S_WORDS];
+            if (!setRequest(m, set)) { word(-1); return; }
+            record(set);
+            decode(m, set[S_PROPERTY], set[S_PROPERTY_END]);
+            record(setResponse(m, set, SET_FAILED));
+            record(setResponse(m, set, OK));
+        } else if (kind == LISTEN_REQUEST) {
+            int[] spans = new int[128];
+            int n = listeners(m, spans, 64);
+            word(n);
+            if (n < 0) return;
+            int[] status = new int[n];
+            for (int i = 0; i < n; i++) {
+                boolean ok = decode(m, spans[2 * i], spans[2 * i + 1]);
+                status[i] = ok && (i & 1) == 0 ? OK : LISTENER_FAILED;
+            }
+            record(Arrays.copyOf(spans, 2 * n));
+            record(listenersResponse(m, spans, n, status));
+        } else {
+            word(action(m));
+            cases++;
+        }
+    }
+
+    private boolean decode(byte[] m, int begin, int end) {
+        int[] v = new int[7];
+        if (!property(m, begin, end, v)) { word(-1); return false; }
+        record(v);
+        for (int l = 1; l <= 7; l++) {
+            word(pair(l, v, l));
+            word(pairsMask(l, v, l));
+        }
+        return true;
+    }
+
+    private void inputs() {
+        Random rand = new Random(15200510);
+        byte[][] requests = new byte[21][];
+        for (int p = 0; p < requests.length; p++) {
+            byte[] prop = property(p, p & 15);
+            record(prop);
+            requests[p] = prop;
+            byte[] wrap = packet(0, prop, new byte[]{42});
+            for (byte[] requested : new byte[][]{prop, wrap}) {
+                for (int kind = 1; kind <= 3; kind++) {
+                    for (int raw : new int[]{0, 1, -1, -3, 127, 128, 0x80000000, 0x7fffffff,
+                            Float.floatToRawIntBits(23.5f), rand.nextInt()}) {
+                        byte[] v = value(kind, raw);
+                        record(v);
+                        record(changeEvent(requested, 0, requested.length, kind, raw, AVAILABLE));
+                        byte[] msg = packet(SET_REQUEST, requested, v, (raw & 1) == 0 ? null : new byte[]{-126, 3, 17});
+                        for (int end = 2; end <= msg.length; end++) incoming(Arrays.copyOf(msg, end), SET_REQUEST);
+                    }
+                }
+                record(changeEvent(requested, 0, requested.length, VALUE_NONE, 0, UNAVAILABLE));
+                incoming(packet(LISTEN_REQUEST, requested, prop, wrap), LISTEN_REQUEST);
+            }
+        }
+        incoming(packet(LISTEN_REQUEST, requests), LISTEN_REQUEST);
+        for (int n : new int[]{0, 1, 63, 64, 65}) {
+            byte[][] many = new byte[n][];
+            Arrays.fill(many, requests[0]);
+            incoming(packet(LISTEN_REQUEST, many), LISTEN_REQUEST);
+        }
+        for (int n : new int[]{0, 127, 128, 1024, 8100}) {
+            byte[] unknown = new byte[n];
+            incoming(packet(SET_REQUEST, requests[10], value(VALUE_INT, -1), unknown), SET_REQUEST);
+            incoming(packet(LISTEN_REQUEST, packet(0, requests[17], unknown)), LISTEN_REQUEST);
+        }
+        for (int i = 0; i < 2048; i++) {
+            byte[] junk = new byte[1 + rand.nextInt(62)];
+            rand.nextBytes(junk);
+            incoming(packet(SET_REQUEST, junk, value(VALUE_BOOL, i & 1)), SET_REQUEST);
+            incoming(packet(LISTEN_REQUEST, junk), LISTEN_REQUEST);
+            incoming(packet(ACTION, junk), ACTION);
+            incoming(packet(ACTION, new byte[]{8, (byte)(i & 127)}), ACTION);
+        }
+        record(directionsEvent(requests[20]));
+    }
+
+    private static void verifyBatch(int[] spec, byte[] request) {
+        int[] output = new int[LISTEN_HEADER + MAX_LISTENERS * LISTEN_WORDS];
+        Arrays.fill(output, -101);
+        byte[] result = subscribe(request, spec, output);
+        int[] spans = new int[MAX_LISTENERS * 2];
+        int count = listeners(request, spans, MAX_LISTENERS);
+        if (output[0] != count || (count < 0) != (result == null)) throw new AssertionError("count");
+        if (count < 0) return;
+        int[] status = new int[count], fields = new int[7];
+        int accepted = 0;
+        for (int i = 0; i < count; i++) {
+            int row = LISTEN_HEADER + i * LISTEN_WORDS;
+            boolean valid = property(request, spans[2 * i], spans[2 * i + 1], fields);
+            int mask = valid ? pairsMask(spec, fields, 0) : 0;
+            if (valid) {
+                spans[2 * i] = fields[5];
+                spans[2 * i + 1] = fields[6];
+            }
+            if (output[row] != (valid ? fields[0] : -1) || output[row + 1] != (valid ? fields[1] : -1)
+                    || output[row + 2] != (valid ? fields[2] : -1) || output[row + 3] != mask
+                    || output[row + 4] != spans[2 * i] || output[row + 5] != spans[2 * i + 1]) {
+                throw new AssertionError("subscription row " + i);
+            }
+            if (mask != 0) accepted++;
+            else status[i] = LISTENER_FAILED;
+        }
+        if (output[1] != accepted || !Arrays.equals(result, listenersResponse(request, spans, count, status))) {
+            throw new AssertionError("subscription response");
+        }
+        for (int i = LISTEN_HEADER + count * LISTEN_WORDS; i < output.length; i++)
+            if (output[i] != -101) throw new AssertionError("write beyond reported length");
+    }
+
+    private static void commands() {
+        int[] old = new int[S_WORDS], decoded = new int[7], full = new int[COMMAND_WORDS];
+        for (int l = 1; l <= 7; l++) {
+            int[] spec = presetSpec(l);
+            for (int p = 0; p < LISTENER_SLOTS; p++) {
+                byte[] prop = property(p);
+                for (byte[] input : new byte[][]{prop, packet(0, prop), new byte[]{18, 1, 42}}) {
+                    for (int k = VALUE_INT; k <= VALUE_BOOL; k++) {
+                        int raw = k == VALUE_FLOAT ? Float.floatToIntBits(23.5f) : k == VALUE_BOOL ? 1 : -2;
+                        byte[] m = packet(SET_REQUEST, input, value(k, raw), new byte[]{5, 11});
+                        if (!setRequest(m, old) || !DAaBridge.controlSet(m, spec, 17, 255, full))
+                            throw new AssertionError("rejected request");
+                        boolean valid = property(m, old[0], old[1], decoded);
+                        if (valid) { old[0] = decoded[5]; old[1] = decoded[6]; }
+                        int slot = valid ? pair(spec, decoded, 17) : -1;
+                        int goal = slot < 0 ? 0 : target(slot, old[S_KIND], old[S_VALUE], 17, 255);
+                        if (!Arrays.equals(old, Arrays.copyOf(full, S_WORDS)) || full[S_PAIR] != slot
+                                || full[S_TARGET] != goal || full[S_PROPERTY_ID] != (valid ? decoded[0] : -1)
+                                || full[S_BITS] != (valid ? decoded[2] : -1)
+                                || !Arrays.equals(setResponse(m, old, SET_FAILED), setResponse(m, full, SET_FAILED)))
+                            throw new AssertionError("command mismatch " + l + "/" + p);
+                    }
+                }
+            }
+        }
+        int[] spec = presetSpec(3);
+        if (DAaBridge.controlSet(packet(LISTEN_REQUEST, property(PAIR_FAN)), spec, 0, 0, full)
+                || DAaBridge.controlSet(new byte[]{(byte)128, 1, 10, -1}, spec, 0, 0, full))
+            throw new AssertionError("wrong channel operation or bad length");
+    }
+
+    private static void subscriptions() {
+        Random random = new Random(7131);
+        for (int l = 1; l <= 7; l++) {
+            int[] spec = presetSpec(l);
+            for (int n : new int[]{0, 1, 7, 21, 64, 65}) {
+                byte[][] props = new byte[n][];
+                for (int i = 0; i < n; i++) {
+                    byte[] p = property(i % LISTENER_SLOTS);
+                    props[i] = i % 3 == 0 ? packet(0, p) : p;
+                }
+                verifyBatch(spec, packet(LISTEN_REQUEST, props));
+                for (int i = 0; i < n; i += 3) random.nextBytes(props[i]);
+                verifyBatch(spec, packet(LISTEN_REQUEST, props));
+            }
+            verifyBatch(spec, packet(LISTEN_REQUEST, new byte[8187]));
+            verifyBatch(spec, new byte[]{(byte)128, 3, 10, -128});
+        }
+        int[] all = presetSpec(3), seats = {SEAT_HEAT, AREA_SEAT, 0, 0};
+        if (pair(all, seats, 0) != -1 || pairsMask(all, seats, 0) != 0x3c00)
+            throw new AssertionError("multi-seat SET refused, LISTEN fanned out");
+        int[] shortOutput = {99, 100};
+        if (subscribe(packet(LISTEN_REQUEST, property(PAIR_FAN)), all, shortOutput) != null || shortOutput[0] != -1)
+            throw new AssertionError("partial response");
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length == 1) System.load(args[0]);
+        AaControlWireTest t = new AaControlWireTest();
+        t.layouts();
+        t.compare("layouts", "12683 3bbc00eebbae5b5c4bb12e4142a71b4df394d6d0af2fbd16a1899678e391cd25");
+        commands();
+        subscriptions();
+        t.inputs();
+        t.compare("requests", "21709 bb514b392ff709849002b8660766c2b2f93a5a2daafc2abce6e6fc600d877c3d");
+    }
+}

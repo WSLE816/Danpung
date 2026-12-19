@@ -1,5 +1,19 @@
 # `HKMC_GPM.odex` · `HKMC_DiPO.odex` 1-대-1 시스템 수정 근거 원장 (`NEEV.KOR V039.001.260902`)
 
+## 1.0.1-r7의 주 안내와 HUD 거리
+
+순정 내비의 터널 상태와 차량의 차속을 읽고, 단풍이 [같은 회전의 남은 거리](../guidance-filters.md)를 계산합니다. 기존 AA·CarPlay 안내 수신과 순정 차속 서비스는 그대로 사용합니다.
+
+| 기존 호출 지점 | 단풍이 확인하는 값과 처리 |
+|---|---|
+| [GPM 주 안내](../../../src/kr-lanes/hooks/gpm-updateTBTInfo.smali.inc) | AA 원문 거리, 단계·회전 방향과 현재 소유자를 대조합니다. 계기판에 실제로 쓴 뒤에만 주기 계산을 시작합니다. |
+| [GPM HUD 거리](../../../src/kr-lanes/hooks/gpm-hud-dist.smali.inc) | 같은 수신기에서 주 안내에 확정한 현재 거리를 사용합니다. 원문과 다음 회전·차선 데이터는 바꾸지 않습니다. |
+| [DiPO 주 안내](../../../src/kr-lanes/hooks/dipo-updateTBTInfo.smali.inc) | 같은 구독과 표시 대상, 순번, 승인된 회전과 미터 단위 거리가 필요합니다. 도착·경로 전체 거리와 계기판의 현재 회전을 구별합니다. 추정으로 회전을 해제해도 경로 전체 거리 수신은 유지합니다. |
+
+[거리 계산](../../../src/kr-lanes/DanpungTunnelDistance.java)은 순정 터널 신호로 구간을 결정하고 차속 표본 간격으로 이동량을 구합니다. [공통 출력](../../../src/kr-lanes/DanpungTunnelDrive.java)은 표시 권한과 시동 세대가 일치할 때만 같은 회전을 갱신합니다. 출구 신호가 오면 자동 출력을 중지하고 휴대전화가 보낸 후속 위치로 차이를 줄입니다. 추정값으로 휴대전화 수신 시각을 연장하지 않습니다.
+
+CarPlay의 마지막 목적지 처리에서는 [안내 구독](../../../src/kr-projection-owner/DanpungProjectionOwner.java)의 권한이 먼저 해제될 수 있습니다. 해제된 구독에서 `NA`를 관측한 경우 [마지막 출력](../../../src/kr-lanes/DanpungCpTurn.java)의 비활성화와 같은 수신 대상의 명시적 종료를 500ms 범위에서 대조합니다. 새 안내 입력·차선·연결 연장 권한을 주지 않습니다. 종료 메시지가 없거나 다른 대상이면 도착 추정도 시작하지 않습니다.
+
 ## V040 신규 페어링과 내장 AP
 
 `STATE_STOCK`에서는 `Iap2ServerApp`의 `iap2-send` 훅이 내장 SoftAP의 실제 자격 증명과 채널로 `0x5703`을 전송합니다. 자격 증명 값은 로그에 남기지 않습니다. 외부 AP를 기다리거나 리스가 철회되면 내장 자격 증명으로 진행하지 않습니다.

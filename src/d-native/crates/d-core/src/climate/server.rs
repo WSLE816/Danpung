@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod panel;
+
 use super::domain::{Call, ClimateStateCore, Command};
 use super::identity::Identities;
 use super::platform::{self, Cred, PollFd, IN, OUT};
@@ -62,20 +64,18 @@ impl Peer {
             last: None,
         }
     }
-    fn queue(&mut self, bytes: &[u8]) {
-        if self.output.len() + bytes.len() <= 65536 {
-            self.output.extend_from_slice(bytes);
-        } else {
-            self.failed = true;
+    fn queue(&mut self, buffer: &[u8], len: Option<usize>) {
+        let frame = len.and_then(|n| buffer.get(..n))
+            .filter(|bytes| bytes.len() <= 65536usize.saturating_sub(self.output.len()));
+        match frame {
+            Some(bytes) if !bytes.is_empty() => self.output.extend_from_slice(bytes),
+            _ => self.failed = true,
         }
     }
     fn client(&mut self, msg: Dcl1) {
         let mut buf = [0; 128];
-        if let Ok(n) = msg.encode(&mut buf) {
-            self.queue(&buf[..n]);
-        } else {
-            self.failed = true;
-        }
+        let n = msg.encode(&mut buf).ok();
+        self.queue(&buf, n);
     }
     fn read_frames(&mut self) -> io::Result<Vec<Vec<u8>>> {
         // 한 피어가 poll 한 회에 처리할 수 있는 입력을 제한한다.
@@ -100,7 +100,9 @@ impl Peer {
             cursor = end;
         }
         self.input.drain(..cursor);
-        debug_assert!(self.input.len() < MAX_PAYLOAD + HEADER_BYTES);
+        if self.input.len() >= MAX_PAYLOAD + HEADER_BYTES {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         Ok(frames)
     }
 }
@@ -247,6 +249,8 @@ struct Server {
     bridge: Option<RawFd>,
     closing_socket: Option<UnixStream>,
     core: ClimateStateCore,
+    panel: panel::Feedback,
+    range_log: Option<[i32; 7]>,
     disk: Cache,
     gate: DrivingSafetyGate,
     queue: WriteConfirmQueue,
@@ -285,6 +289,8 @@ impl Server {
             bridge: None,
             closing_socket: None,
             core,
+            panel: panel::Feedback::default(),
+            range_log: None,
             disk,
             gate: DrivingSafetyGate::new(),
             queue: WriteConfirmQueue::default(),
@@ -406,9 +412,12 @@ impl Server {
             words[word::CAN_WRITE] = 0;
             return (0, words);
         }
+        self.panel.display(&mut words, now);
         if let Some(c) = &self.queue.confirm {
             if now < c.started + HOLD {
-                words[c.command.field] = c.command.goal;
+                if let Some(field) = words.get_mut(c.command.field) {
+                    *field = c.command.goal;
+                }
             }
         }
         (self.core.caps(), words)
@@ -422,16 +431,16 @@ impl Server {
 
     // Coalesce all missed option reads. A long-idle client must not relaunch one
     // probe round per elapsed deadline or receive the old dynamic state as fresh.
-    fn renew_demand(&mut self, fd: RawFd, now: Instant) -> bool {
+    fn renew_demand(&mut self, fd: RawFd, now: Instant) -> Option<bool> {
         let resume = !self.has_demand(now) && self.state_due.is_some_and(|t| t <= now);
-        self.peers.get_mut(&fd).unwrap().demand_until = Some(now + DEMAND_TTL);
+        self.peers.get_mut(&fd)?.demand_until = Some(now.checked_add(DEMAND_TTL)?);
         if resume {
             self.refreshing_after_idle = true;
             self.gate.clear();
             self.gate_due = Some(now);
             self.state_due = Some(now);
         }
-        self.refreshing_after_idle
+        Some(self.refreshing_after_idle)
     }
     fn reply(&mut self, fd: RawFd, id: u32, why: i32, status_word: i32, now: Instant) {
         let Some((role, _)) = self.peers.get(&fd).and_then(|p| p.auth) else {
@@ -492,6 +501,8 @@ impl Server {
             self.state_due = None;
             self.gate.clear();
             self.core.bridge(0, 0);
+            self.panel = panel::Feedback::default();
+            self.range_log = None;
         } else if self.queue.request.as_ref().is_some_and(|r| r.fd == fd) {
             // fd 재사용 뒤 이전 쓰기/응답이 새 피어로 넘어가지 않게 한다.
             // 이미 발송한 쓰기는 RET 뒤에 읽기로 확인한다.
@@ -570,7 +581,7 @@ impl Server {
                         return false;
                     }
                     let snap = self.snapshot(role, now);
-                    let p = self.peers.get_mut(&fd).unwrap();
+                    let Some(p) = self.peers.get_mut(&fd) else { return false };
                     p.last = Some(snap);
                     p.client(Dcl1::HelloOk {
                         epoch: self.epoch,
@@ -599,15 +610,19 @@ impl Server {
                         } else if deadline_ms == 0 {
                             self.reply(fd, req_id, dcc4::WHY_EXPIRED, 3, now);
                         } else if dcc4_op == 0 {
-                            if self.peers[&fd].resume_read.is_some() {
+                            if p.resume_read.is_some() {
                                 // Only one outstanding read is supported while resuming.
                                 self.reply(fd, req_id, dcc4::WHY_BUSY, 3, now);
-                            } else if self.renew_demand(fd, now) {
-                                let budget = Duration::from_millis(u64::from(deadline_ms) / 2);
-                                self.peers.get_mut(&fd).unwrap().resume_read =
-                                    Some((req_id, now + RESUME_LIMIT.min(budget)));
                             } else {
-                                self.reply(fd, req_id, dcc4::ANSWERED, 0, now);
+                                match self.renew_demand(fd, now) {
+                                    None => return false,
+                                    Some(true) => {
+                                        let budget = Duration::from_millis(u64::from(deadline_ms) / 2);
+                                        let Some(peer) = self.peers.get_mut(&fd) else { return false };
+                                        peer.resume_read = Some((req_id, now + RESUME_LIMIT.min(budget)));
+                                    }
+                                    Some(false) => self.reply(fd, req_id, dcc4::ANSWERED, 0, now),
+                                }
                             }
                         } else if self.queue.request.is_some()
                             || self.queue.confirm.is_some()
@@ -620,7 +635,9 @@ impl Server {
                         {
                             self.reply(fd, req_id, dcc4::WHY_BUSY, 3, now);
                         } else {
-                            self.renew_demand(fd, now);
+                            if self.renew_demand(fd, now).is_none() {
+                                return false;
+                            }
                             storage::properties(&mut self.core);
                             let checks = DrivingSafetyGate::reads(role)
                                 .chain(self.core.preflight(dcc4_op))
@@ -639,13 +656,13 @@ impl Server {
                             });
                         }
                     }
-                    Dcl1::Ping { nonce } => self
-                        .peers
-                        .get_mut(&fd)
-                        .unwrap()
-                        .client(Dcl1::Pong { nonce }),
+                    Dcl1::Ping { nonce } => {
+                        let Some(peer) = self.peers.get_mut(&fd) else { return false };
+                        peer.client(Dcl1::Pong { nonce });
+                    }
                     Dcl1::Sub { mask } => {
-                        self.peers.get_mut(&fd).unwrap().subscribed = mask != 0;
+                        let Some(peer) = self.peers.get_mut(&fd) else { return false };
+                        peer.subscribed = mask != 0;
                         self.publish_clients();
                     }
                     _ => return false,
@@ -689,7 +706,7 @@ impl Server {
                         valc,
                         vals,
                     } => {
-                        if !self.complete_call(call_id, status, valc, vals[0], now) {
+                        if !self.complete_call(call_id, status, valc, vals, now) {
                             return false;
                         }
                     }
@@ -706,7 +723,7 @@ impl Server {
                             self.listener_probe_due
                                 .get_or_insert(self.listener_probe_after.unwrap_or(now).max(now));
                         }
-                        self.core.listener(kind, vals);
+                        self.panel.receive(&mut self.core, kind, vals, now);
                         for call in self.core.event_reads(kind) {
                             if !self.probes.contains(&call) {
                                 self.probes.push_back(call);
@@ -762,11 +779,8 @@ impl Server {
             args: call.args,
         };
         let mut buf = [0; 64];
-        if let Ok(n) = msg.encode(&mut buf) {
-            p.queue(&buf[..n]);
-        } else {
-            p.failed = true;
-        }
+        let encoded = msg.encode(&mut buf).ok();
+        p.queue(&buf, encoded);
         if purpose == Purpose::Write && self.queue.write_at.is_none() {
             self.queue.write_at = Some(Instant::now());
         }
@@ -779,7 +793,7 @@ impl Server {
             due,
         });
     }
-    fn complete_call(&mut self, id: u32, status: i32, valc: u8, value: i32, now: Instant) -> bool {
+    fn complete_call(&mut self, id: u32, status: i32, valc: u8, vals: [i32; 8], now: Instant) -> bool {
         let Some(f) = self.queue.flight.take() else {
             return false;
         };
@@ -790,8 +804,13 @@ impl Server {
             self.finish(dcc4::WHY_TIMEOUT, 3, now);
             return false;
         }
+        let value = vals[0];
         let write = f.call.method.is_write();
-        if status == status::OK && valc != u8::from(!write) {
+        if status == status::OK && f.call.method == MethodId::IsNewTempRange {
+            if !self.core.range_features(valc, vals) {
+                return false;
+            }
+        } else if status == status::OK && valc != u8::from(!write) {
             return false;
         }
         if status == status::OK && !write {
@@ -802,6 +821,22 @@ impl Server {
             self.core.read(&f.call, -1);
             self.gate.update(f.call.method, None, now);
             self.dirty(now);
+        }
+        if f.call.method == MethodId::GetVrClimateStatus {
+            self.panel.reconcile(&self.core, f.call.args[0], f.purpose == Purpose::Probe, now);
+        }
+        if f.purpose == Purpose::Probe && f.call.method == MethodId::IsNewTempRange {
+            self.enqueue_reads(self.core.confirm_old_panel());
+        }
+        if matches!(f.call.method, MethodId::IsNewTempRange | MethodId::GetTemperatureUnit) {
+            let sample = self.core.range_diagnostic();
+            if self.range_log != Some(sample) {
+                self.range_log = Some(sample);
+                let [unit, all, kind, new, ext, evhi, range] = sample;
+                storage::alog("DanpungClimate", &format!(
+                    "climrange v=1 unit={unit} all={all} type={kind} new={new} ext={ext} evhi={evhi} range={range}"
+                ));
+            }
         }
         if f.purpose == Purpose::Fallback {
             if let Some(c) = &mut self.queue.confirm {
@@ -928,13 +963,11 @@ impl Server {
         true
     }
     fn dispatch(&mut self, now: Instant) {
-        if self.bridge.is_none() {
-            return;
-        }
+        let Some(bridge) = self.bridge else { return };
         if self.queue.flight.as_ref().is_some_and(|f| now >= f.due) {
             self.finish(dcc4::WHY_TIMEOUT, 3, now);
             // 응답이 늦은 쓰기를 재송신하지 않는다. 기한을 넘긴 브리지와 다음 세션의 호출 ID를 분리한다.
-            self.remove(self.bridge.unwrap(), now);
+            self.remove(bridge, now);
             return;
         }
         if self
@@ -1016,7 +1049,12 @@ impl Server {
             return;
         }
         if let Some(c) = &mut self.queue.confirm {
-            let confirmed = self.core.words(0)[c.command.field] == c.command.goal;
+            let Some(&actual) = self.core.words(0).get(c.command.field) else {
+                // Never schedule a fallback write for an unrepresentable field.
+                self.queue.confirm = None;
+                return;
+            };
+            let confirmed = actual == c.command.goal;
             let limit = c.started + Duration::from_millis(2500);
             // B-CAN 앞좌석: VR 명령이 Binder에서 실패했거나 모든 되읽기 회차가 끝났는데 좌석 상태가
             // 목표에 닿지 않았으면 BCM 시트 요청(0x020b 우선, 미지원 시 0x020a)을 한 번만 보낸다.
@@ -1397,8 +1435,9 @@ impl BinderRuntime {
     }
     fn retry(&mut self, now: Instant) {
         const DELAYS: [u64; 7] = [200, 500, 1000, 2000, 5000, 15000, 30000];
-        self.retry_at = now + Duration::from_millis(DELAYS[self.failures]);
-        self.failures = (self.failures + 1).min(DELAYS.len() - 1);
+        let delay = DELAYS.get(self.failures).copied().unwrap_or(30_000);
+        self.retry_at = now + Duration::from_millis(delay);
+        self.failures = self.failures.saturating_add(1).min(DELAYS.len() - 1);
         self.transition("retry", -1);
     }
     fn retire(&mut self, server: &mut Server, now: Instant) {
@@ -1586,18 +1625,24 @@ pub fn serve() -> io::Result<()> {
             }
             break Err(e);
         }
-        if fds[0].revents != 0 {
+        let Some((signal, sockets)) = fds.split_first() else {
+            break Err(io::ErrorKind::InvalidData.into());
+        };
+        if signal.revents != 0 {
             break Ok(());
         }
+        let Some((listeners, peers)) = sockets.split_at_checked(bound.sockets.len()) else {
+            break Err(io::ErrorKind::InvalidData.into());
+        };
         let now = Instant::now();
         // 기존 fd 이벤트를 먼저 소비해야 같은 poll 주기에 새로 수락한 fd와 충돌하지 않는다.
-        for p in &fds[1 + bound.sockets.len()..] {
+        for p in peers {
             if p.revents != 0 {
                 server.peer_ready(p, now);
             }
         }
-        for (i, (proto, listener)) in bound.sockets.iter().enumerate() {
-            if fds[i + 1].revents & IN == 0 {
+        for (poll, (proto, listener)) in listeners.iter().zip(&bound.sockets) {
+            if poll.revents & IN == 0 {
                 continue;
             }
             if let Ok((socket, cred)) = platform::accept(listener) {
@@ -1757,7 +1802,7 @@ mod seat_tests {
         let f = s.queue.flight.as_ref().expect("in flight");
         let (id, call, purpose) = (f.id, f.call.clone(), f.purpose);
         let valc = u8::from(status == status::OK && !call.method.is_write());
-        assert!(s.complete_call(id, status, valc, value, now));
+        assert!(s.complete_call(id, status, valc, [value; 8], now));
         (call.method, call.args, purpose)
     }
     fn begin(s: &mut Server, client: RawFd, now: Instant) {
@@ -1856,6 +1901,54 @@ mod seat_tests {
     }
 
     #[test]
+    fn stale_client_and_failed_encoder_do_not_start_work_or_emit_prefixes() {
+        let dir = scratch("stale-client");
+        let mut s = server(&dir);
+        let now = Instant::now();
+        s.state_due = Some(now);
+        assert_eq!(s.renew_demand(-1, now), None);
+        assert!(!s.refreshing_after_idle && s.gate_due.is_none());
+        assert!(!s.frame(-1, &[], now));
+        let (fd, _keep) = peer(&mut s, Protocol::Dcl1);
+        let p = s.peers.get_mut(&fd).unwrap();
+        for length in [None, Some(0), Some(3), Some(usize::MAX)] {
+            p.failed = false;
+            p.queue(&[0u8;2], length);
+            assert!(p.failed && p.output.is_empty());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_panel_is_confirmed_before_first_cp_demand_without_continuous_polling() {
+        let dir = scratch("idle-old-panel");
+        let mut s = server(&dir);
+        let (bridge, _bridge) = peer(&mut s, Protocol::Dcb1);
+        let (client, _client) = peer(&mut s, Protocol::Dcl1);
+        s.bridge = Some(bridge);
+        s.core.bridge(u64::MAX, 255);
+        s.peers.get_mut(&client).unwrap().subscribed = true;
+        let t = Instant::now();
+        assert!(!s.has_demand(t));
+        s.enqueue_reads(s.core.probes());
+        let mut count = 0;
+        for _ in 0..64 {
+            s.dispatch(t);
+            let Some(f) = s.queue.flight.as_ref() else { break };
+            let value = match f.call.method {
+                MethodId::GetTemperatureUnit | MethodId::IsSetAllDatcResp => 1,
+                MethodId::IsNewTempRange => { count += 1; 0 }
+                _ => 0,
+            };
+            answer(&mut s, t, status::OK, value);
+        }
+        assert_eq!(count, 2);
+        assert!(s.probes.is_empty() && s.queue.flight.is_none());
+        assert_eq!(s.core.range_diagnostic(), [1, 1, 0, 0, -1, -1, dcc4::temperature::OLD]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn idle_connections_defer_probe_times_and_share_a_refresh_on_resume() {
         let dir = scratch("idle-demand");
         let mut s = server(&dir);
@@ -1876,11 +1969,11 @@ mod seat_tests {
         assert!(next.is_none_or(|due| due > resume));
         assert!(s.queue.flight.is_none() && s.probes.is_empty());
         assert_eq!(s.probe_times.len(), 2);
-        assert!(s.renew_demand(a, resume));
+        assert_eq!(s.renew_demand(a, resume), Some(true));
         s.dispatch(resume);
         assert!(s.probe_times.is_empty());
         assert!(s.queue.flight.is_some());
-        assert!(s.renew_demand(b, resume), "second reader waits for the same refresh");
+        assert_eq!(s.renew_demand(b, resume), Some(true), "second reader waits for the same refresh");
         assert!(s.has_demand(resume));
         assert!(!s.has_demand(resume + DEMAND_TTL));
         let _ = std::fs::remove_dir_all(dir);

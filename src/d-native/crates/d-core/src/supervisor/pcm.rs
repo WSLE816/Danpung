@@ -49,18 +49,14 @@ pub(super) fn start(segment: &Path) -> io::Result<Sampler> {
 }
 
 fn schedule(tasks: &Path) -> (&'static str, &'static str) {
-    extern "C" {
-        fn gettid() -> i32;
-        fn setpriority(which: i32, who: u32, nice: i32) -> i32;
-    }
     // Linux의 tasks는 스레드 ID를 받는다. setpriority(..., 0, ...)도 호출 스레드에만 적용된다.
-    let tid = unsafe { gettid() };
+    let tid = crate::sys::process::tid();
     let moved = fs::OpenOptions::new()
         .append(true)
         .open(tasks)
         .and_then(|mut f| writeln!(f, "{tid}"))
         .is_ok();
-    let raised = unsafe { setpriority(0, 0, 0) } == 0;
+    let raised = crate::sys::process::priority(0, 0);
     (
         if moved { "apps" } else { "unavailable" },
         if raised { "0" } else { "unavailable" },

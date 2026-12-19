@@ -6,6 +6,8 @@
 #ifndef DANPUNG_ITEM_SPAN_H
 #define DANPUNG_ITEM_SPAN_H
 
+#define DP_SPAN_SUCCESS 0
+#ifndef __ASSEMBLER__
 #include <stddef.h>
 #include <stdint.h>
 
@@ -13,7 +15,7 @@
 #define DP_LANE_INFO_GROUP_ID 2u
 
 enum dp_span_result {
-    DP_SPAN_OK,
+    DP_SPAN_OK = DP_SPAN_SUCCESS,
     DP_SPAN_ARGUMENT,
     DP_SPAN_LIMIT,
     DP_SPAN_HEADER,
@@ -34,4 +36,5 @@ enum dp_span_result dp_check_item_span(const uint8_t *bytes, size_t size,
 enum dp_span_result dp_validate_lane_guidance(const uint8_t *payload, int payload_len,
                                               size_t *top_count);
 
-#endif
+#endif /* !__ASSEMBLER__ */
+#endif /* DANPUNG_ITEM_SPAN_H */

@@ -4,6 +4,7 @@ import argparse
 from hashlib import sha256
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -15,8 +16,13 @@ ZIG = Path.home() / ".cache/danpung/zig/zig-x86_64-linux-0.17.1/zig"
 AS = Path.home() / ".cache/danpung/arm-binutils-root/usr/bin/arm-linux-gnueabi-as"
 FUNCTIONS = ("new", "dispose", "reset", "setprop", "fill")
 # Link-only declarations. The vehicle resolves imports from its own Bionic libraries.
-IMPORTS = {"libc": ("calloc", "free", "malloc", "memcpy", "memset", "pthread_mutex_lock", "pthread_mutex_unlock"),
-           "libdl": ("dlopen", "dlsym"), "liblog": ("__android_log_print",)}
+DRIVER = ROOT / "toolchain/native-source/build.py"
+SPEC = DRIVER.with_name("BUILD.json")
+BUILD = json.loads(SPEC.read_bytes())
+CONVERTER = BUILD["features"]["carplay-utils-converter"]
+ADAPTER = CONVERTER["adapter"]
+IMPORTS = ADAPTER["imports"]
+ARM = runpy.run_path(str(DRIVER))
 
 
 def build(work, zig, assembler):
@@ -29,18 +35,18 @@ def build(work, zig, assembler):
     def run(*args):
         subprocess.run(args, env=env, cwd=work, check=True, timeout=120)
 
-    cc = (zig, "cc", "-target", "arm-freestanding-eabi", "-mcpu=cortex_a8", "-mthumb", "-mfloat-abi=softfp",
-          "-Os", "-fPIC", "-ffreestanding", "-fno-stack-protector", "-fno-exceptions", "-fno-unwind-tables",
-          "-fno-asynchronous-unwind-tables", "-g0")
-    ld = (zig, "ld.lld", "-m", "armelf_linux_eabi", "-shared", "--hash-style=sysv", "--build-id=none")
+    ld = (zig, "ld.lld", *ADAPTER["ldflags"])
     for library, names in IMPORTS.items():
-        (work / "imports.c").write_text("".join(f"void {name}(void) {{}}\n" for name in names), encoding="ascii")
-        run(*cc, "-c", "imports.c", "-o", "imports.o")
+        (work / "imports.S").write_text(ARM["import_assembly"](names), encoding="ascii")
+        run(assembler, *ADAPTER["asflags"], "-o", "imports.o", "imports.S")
         run(*ld, "-soname", library + ".so", "-o", library + ".so", "imports.o")
-    (work / "ev6aac.c").write_bytes((SRC / "ev6aac.c").read_bytes())
-    run(*cc, "-c", "ev6aac.c", "-o", "codec.o")
-    run(*ld, "-z", "now", "--no-rosegment", "--no-undefined", "-soname", "libev6aac.so",
-        "-o", "libev6aac.so", "codec.o", *(n + ".so" for n in IMPORTS))
+    for filename in CONVERTER["adapter_files"]:
+        if filename.endswith(".rs"):
+            (work / filename).write_bytes((SRC / filename).read_bytes())
+    rust = BUILD["toolchain"]
+    run(*ARM["rust_object"](rust, ADAPTER["source"], Path("codec.o"), opt_level=ADAPTER["opt_level"]))
+    run(*ld, *ADAPTER["link"], "-soname", "libev6aac.so", "-o", "libev6aac.so",
+        "codec.o", ARM["rust_builtins"](rust), *(n + ".so" for n in IMPORTS))
 
     linker = assembler.with_name("arm-linux-gnueabi-ld")
     objcopy = assembler.with_name("arm-linux-gnueabi-objcopy")
@@ -60,16 +66,24 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--zig", type=Path, default=ZIG)
     cli.add_argument("--assembler", type=Path, default=AS)
-    cli.add_argument("--verify", action="store_true")
+    destination = cli.add_mutually_exclusive_group()
+    destination.add_argument("--verify", action="store_true")
+    destination.add_argument("--output", type=Path, help="저장소 템플릿을 갱신하지 않고 지정 경로에 어댑터만 작성")
     args = cli.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         r = Path(temp)
         payload = build(r / "a", args.zig.resolve(), args.assembler.resolve())
         if build(r / "b", args.zig.resolve(), args.assembler.resolve()) != payload:
             raise ValueError("독립 재빌드 결과 불일치")
-    names = [SRC / n for n in ("ev6aac.c", "converter.S", "utils.ld", "recipe.json")] + [Path(__file__).resolve()]
+    if args.output:
+        args.output.write_bytes(payload["libev6aac.so"])
+        print(args.output)
+        return
+    names = [SRC / n for n in (*CONVERTER["adapter_files"], "converter.S", "utils.ld", "recipe.json")]
+    names.extend([Path(__file__).resolve(), SPEC, DRIVER])
     receipt = {"sources": {n.relative_to(ROOT).as_posix(): sha256(n.read_bytes()).hexdigest() for n in names},
                "outputs": {k: sha256(v).hexdigest() for k,v in payload.items()},
+               "rust": BUILD["toolchain"]["rust"]["version"],
                "zig": subprocess.check_output([args.zig, "version"], text=True).strip()}
     payload["manifest.json"] = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8")
     if args.verify:

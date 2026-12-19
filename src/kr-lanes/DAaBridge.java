@@ -14,18 +14,116 @@ public final class DAaBridge {
 
     private static native int nativeAbiVersion();
     private static native int nativeBindAutoReceiver();
-    private static native int nativeTurnCorrection(int icon, int direction);
+    private static native int nativeTurnCorrection(int icon, int direction, int circle);
+
+    // Receiver-side protobuf and typed DCC4 decisions. These methods have no access to Android services.
+    private static native int nativeReadControl(int kind, byte[] packet, int from, int to, int[] words, int limit);
+    private static native byte[] nativeControlDescription(int operation, int[] spec, int enabled, int vent, int steps);
+    private static native byte[] nativeControlReply(int kind, byte[] packet, int[] spans, int[] status, int countOrCode);
+    private static native byte[] nativeControlEvent(byte[] property, int from, int to, int kind, int raw, int status);
+    private static native int nativeControlMatch(int[] spec, int id, int area, int bits, int mixed, boolean set);
+    private static native byte[] nativeControlListen(byte[] packet, int[] spec, int[] out);
+    private static native int nativeControlSnapshot(int mode, int[] input, int vent, int steps, int previous, int[] levels);
+    private static native int nativeControlLevel(int pair, int[] input, int previous, int vent, int steps, boolean display);
+    private static native int nativeControlPlan(int pair, int target, int[] input, int vent, int steps, int[] out);
+    private static native int nativeControlTarget(int pair, int kind, int raw, int vent, int steps);
+    private static native int nativeControlLimit(int pair, int vent, int steps);
+    private static native boolean nativeControlCatalog(int[] out);
+    private static native int[] nativeControlLayout(byte[] source, int sizeOrPreset);
+    private static native int nativeControlFingerprint(int[] spec);
+    private static native boolean nativeControlSet(byte[] packet, int[] spec, int vent, int steps, int[] out);
+
+    public static int[] controlLayout(byte[] source, int sizeOrPreset) {
+        try { return nativeControlLayout(source, sizeOrPreset); }
+        catch (LinkageError missing) { return null; }
+    }
+
+    public static int controlFingerprint(int[] spec) {
+        try { return nativeControlFingerprint(spec); }
+        catch (LinkageError missing) { return 0; }
+    }
+
+    public static boolean controlSet(byte[] packet, int[] spec, int vent, int steps, int[] out) {
+        try { return nativeControlSet(packet, spec, vent, steps, out); }
+        catch (LinkageError missing) { return false; }
+    }
+
+    public static int controlSnapshot(int mode, int[] input, int vent, int steps, int previous, int[] levels) {
+        try { return nativeControlSnapshot(mode, input, vent, steps, previous, levels); }
+        catch (LinkageError missing) { return -1; }
+    }
+
+    public static int controlLevel(int pair, int[] input, int previous, int vent, int steps, boolean display) {
+        try { return nativeControlLevel(pair, input, previous, vent, steps, display); }
+        catch (LinkageError missing) { return -1; }
+    }
+
+    public static int controlPlan(int pair, int target, int[] input, int vent, int steps, int[] out) {
+        try { return nativeControlPlan(pair, target, input, vent, steps, out); }
+        catch (LinkageError missing) { return 8; } // NO_POLICY
+    }
+
+    public static int controlTarget(int pair, int kind, int raw, int vent, int steps) {
+        try { return nativeControlTarget(pair, kind, raw, vent, steps); }
+        catch (LinkageError missing) { return -2; } // T_OUT_OF_RANGE
+    }
+
+    public static int controlLimit(int pair, int vent, int steps) {
+        try { return nativeControlLimit(pair, vent, steps); }
+        catch (LinkageError missing) { return 0; }
+    }
+
+    public static boolean controlCatalog(int[] out) {
+        try { return nativeControlCatalog(out); }
+        catch (LinkageError missing) { return false; }
+    }
+
+    public static int controlMatch(int[] spec, int[] property, boolean set) {
+        if (property == null || property.length < 4) return 0;
+        try {
+            return nativeControlMatch(spec, property[0], property[1], property[2], property[3], set);
+        } catch (LinkageError missing) { return 0; }
+    }
+
+    public static byte[] controlListen(byte[] packet, int[] spec, int[] out) {
+        try { return nativeControlListen(packet, spec, out); }
+        catch (LinkageError missing) { return null; }
+    }
+
+    public static byte[] controlDescription(int operation, int[] spec, int enabled, int vent, int steps) {
+        try { return nativeControlDescription(operation, spec, enabled, vent, steps); }
+        catch (LinkageError missing) { return null; }
+    }
+
+    public static byte[] controlReply(int kind, byte[] packet, int[] spans, int[] status, int countOrCode) {
+        try { return nativeControlReply(kind, packet, spans, status, countOrCode); }
+        catch (LinkageError missing) { return null; }
+    }
+
+    public static byte[] controlEvent(byte[] property, int from, int to, int kind, int raw, int status) {
+        try { return nativeControlEvent(property, from, to, kind, raw, status); }
+        catch (LinkageError missing) { return null; }
+    }
+
+    /** Pure channel-13 decoding. Failure never submits a request or changes its output buffer. */
+    public static int readControl(int kind, byte[] packet, int from, int to, int[] words, int limit) {
+        try {
+            return nativeReadControl(kind, packet, from, to, words, limit);
+        } catch (LinkageError missing) {
+            return -1;
+        }
+    }
 
     /** Zero keeps the unmodified OEM turn and direction, including when DAA is disabled. */
-    public static int turnCorrection(int icon, int direction) {
+    public static int turnCorrection(int icon, int direction, int circle) {
         if (!loaded || !bound || !active || broken) return 0;
         try {
-            return nativeTurnCorrection(icon, direction);
+            return nativeTurnCorrection(icon, direction, circle);
         } catch (LinkageError unavailable) {
             return 0;
         }
     }
-    private static native boolean nativeClimateExchange(int op, int expected, int timeoutMs, byte[] reply);
+    private static native boolean nativeClimateExchange(int op, int expected, int timeoutMs, int[] reply);
     private static native int nativePrimaryTbt(int type, int side, int directionBits, int distanceBits,
                                                int a5, int a6, int unit, int bar, int error);
 
@@ -40,7 +138,7 @@ public final class DAaBridge {
                                 int a5, int a6, int unit, int bar, int error) {
         if (cluster == null || !(loaded && bound && active && !broken) || Thread.currentThread().isInterrupted()) return 1;
         try {
-            return nativePrimaryTbt(type, side, Float.floatToRawIntBits(direction),
+            return platform.primary(type, side, Float.floatToRawIntBits(direction),
                     Float.floatToRawIntBits(distance), a5, a6, unit, bar, error);
         } catch (UnsatisfiedLinkError unavailable) {
             return 1;
@@ -80,8 +178,11 @@ public final class DAaBridge {
             return nativeAbiVersion();
         }
         int bind() { return nativeBindAutoReceiver(); }
-        boolean exchange(int op, int expected, int timeoutMs, byte[] reply) {
+        boolean exchange(int op, int expected, int timeoutMs, int[] reply) {
             return nativeClimateExchange(op, expected, timeoutMs, reply);
+        }
+        int primary(int type, int side, int direction, int distance, int a5, int a6, int unit, int bar, int error) {
+            return nativePrimaryTbt(type, side, direction, distance, a5, a6, unit, bar, error);
         }
         String climateRail() {
             try { return android.os.SystemProperties.get("sys.danpung.d.climate", ""); }
@@ -323,23 +424,20 @@ public final class DAaBridge {
             if ("off".equals(p.climateRail()) || !enabled(true) || climateOff) return null;
         }
         int[] words = new int[WORDS];
-        byte[] raw = new byte[WORDS * 4];
         try {
             int deadline = timeoutMs <= 0 ? 600 : Math.min(timeoutMs, 600);
-            if (p.exchange(op, expected, deadline, raw)) {
-                for (int i = 0; i < WORDS; i++) {
-                    int j = i * 4;
-                    words[i] = (raw[j] & 255) | (raw[j + 1] & 255) << 8
-                            | (raw[j + 2] & 255) << 16 | raw[j + 3] << 24;
-                }
-                return words;
-            }
+            if (p.exchange(op, expected, deadline, words)) return words;
         } catch (Throwable failure) {
             synchronized (DAaBridge.class) { broken = true; }
         }
+        java.util.Arrays.fill(words, 0);
         words[0] = 3;
         words[1] = WHY_UNAVAILABLE;
         return words;
+    }
+
+    public static synchronized boolean controlsReady(Object receiver) {
+        return receiver != null && session == receiver && loaded && bound && active && !broken;
     }
 
     public static synchronized void sessionStart(Object receiver) {

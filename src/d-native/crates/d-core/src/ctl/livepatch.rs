@@ -213,7 +213,7 @@ pub(super) fn print_status(prefix: &str) {
             }
         }
     }
-    println!("{prefix}wrapper={wrapper}\n{prefix}safe={safe}\n{prefix}mounted_ok={mo}\n{prefix}mounted_total={mt}\n{prefix}farmed_ok={fo}\n{prefix}farmed_total={ft}\n{prefix}unmounted={u}");
+    replyln!("{prefix}wrapper={wrapper}\n{prefix}safe={safe}\n{prefix}mounted_ok={mo}\n{prefix}mounted_total={mt}\n{prefix}farmed_ok={fo}\n{prefix}farmed_total={ft}\n{prefix}unmounted={u}");
 }
 fn queue(summary: &mut String) {
     use std::fmt::Write;
@@ -232,7 +232,7 @@ fn queue(summary: &mut String) {
     });
     let jobs = &jobs[jobs.len().saturating_sub(8)..];
     for p in jobs {
-        let seq = p.file_stem().unwrap().to_string_lossy();
+        let Some(seq) = p.file_stem().and_then(|name| name.to_str()) else { continue };
         let data = contents(p);
         let (mut state, mut action, mut id, mut rc, mut unclean) =
             ("unknown", "unknown", "other", "unknown", "unknown");
@@ -365,9 +365,9 @@ pub(super) fn history_summary() -> String {
     out
 }
 pub(super) fn status() {
-    print!("{}", history_summary());
+    reply_raw!("{}", history_summary());
     print_status("");
-    println!("build={}", build());
+    replyln!("build={}", build());
 }
 
 mod integrity;

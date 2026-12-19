@@ -253,10 +253,14 @@ pub fn reference(op: u8) -> Option<Ref> {
     })
 }
 pub fn width(u: &[u32], p: usize) -> Result<usize> {
-    let n = match u[p] as u8 {
-        0 if u[p] != 0 => {
-            let size = *u.get(p + 1).ok_or("missing payload size")? as usize;
-            match u[p] {
+    let word = *u.get(p).ok_or("missing instruction")?;
+    let n = match word as u8 {
+        0 if word != 0 => {
+            // A payload count is a 16-bit Dalvik code unit even after
+            // references in the same buffer have been widened for linking.
+            let size = *u.get(p + 1).ok_or("missing payload size")?;
+            let size = usize::from(u16::try_from(size).map_err(|_| "invalid payload size")?);
+            match word {
                 0x100 => 4 + size * 2,
                 0x200 => 2 + size * 4,
                 0x300 if matches!(size, 1 | 2 | 4 | 8) && p + 4 <= u.len() => {
@@ -321,4 +325,32 @@ pub fn width(u: &[u32], p: usize) -> Result<usize> {
         return Err("instruction overrun".into());
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod width_tests {
+    use super::width;
+
+    #[test]
+    fn empty_and_out_of_range_pc_are_errors() {
+        for (code, pc) in [(&[][..], 0), (&[0][..], 1), (&[0][..], usize::MAX)] {
+            assert!(width(code, pc).is_err());
+        }
+    }
+
+    #[test]
+    fn only_complete_dalvik_payloads_are_accepted() {
+        for payload in [
+            &[0x100, 1, 0, 0, 4, 0][..],
+            &[0x200, 1, 3, 0, 6, 0][..],
+            &[0x300, 1, 3, 0, 1, 2][..],
+        ] {
+            assert_eq!(width(payload, 0), Ok(payload.len()));
+            for end in 1..payload.len() {
+                assert!(width(&payload[..end], 0).is_err());
+            }
+        }
+        assert!(width(&[0x200, u32::MAX], 0).is_err());
+        assert!(width(&[0x300, 8, 0xffff, 0xffff], 0).is_err());
+    }
 }

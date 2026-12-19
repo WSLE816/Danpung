@@ -20,10 +20,7 @@ use crate::{
 use std::{
     fs::{self, File, OpenOptions},
     io,
-    os::{
-        fd::AsRawFd,
-        unix::fs::{OpenOptionsExt, PermissionsExt},
-    },
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -41,8 +38,6 @@ const DRAIN: Duration = Duration::from_secs(15);
 
 extern "C" {
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-    fn flock(fd: i32, operation: i32) -> i32;
-    fn umask(mode: u32) -> u32;
 }
 extern "C" fn notify(sig: i32) {
     if sig == 10 {
@@ -52,6 +47,7 @@ extern "C" fn notify(sig: i32) {
     }
 }
 pub(crate) fn install_signals() -> bool {
+    // SAFETY: notify only sets lock-free atomic flags.
     [1, 2, 10, 15]
         .iter()
         .all(|&sig| unsafe { signal(sig, notify) != usize::MAX })
@@ -92,8 +88,7 @@ struct Runtime {
 }
 impl Runtime {
     fn new() -> io::Result<Self> {
-        unsafe extern "C" { fn geteuid() -> u32; }
-        if std::env::var_os("DANPUNG_ROOT").is_none() && unsafe { geteuid() } != 0 {
+        if std::env::var_os("DANPUNG_ROOT").is_none() && crate::sys::process::uid() != 0 {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let root = path("/data/nemesis/danpung-log");
@@ -180,8 +175,7 @@ struct Owner<'a> {
 impl<'a> Owner<'a> {
     fn acquire(rt: &'a Runtime) -> io::Result<Option<Self>> {
         let lock = File::open(&rt.run)?;
-        if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 {
-            let e = io::Error::last_os_error();
+        if let Err(e) = lock.try_lock().map_err(io::Error::from) {
             return if e.kind() == io::ErrorKind::WouldBlock {
                 Ok(None)
             } else {
@@ -346,7 +340,6 @@ struct Active<'a> {
     boundary: Boundary,
     basic: Option<BasicFilter>,
     detail: Option<DetailFilter>,
-    detail_boundary: Option<Boundary>,
     detail_skip: String,
     resume: bool,
     conn: Option<sample::Worker>,
@@ -357,6 +350,10 @@ struct Active<'a> {
 }
 
 impl Active<'_> {
+    fn basic_mut(&mut self) -> io::Result<&mut BasicFilter> {
+        self.basic.as_mut().ok_or_else(|| io::Error::other("basic filter not active"))
+    }
+
     fn start_basic(&mut self, skip: &str, seen: [bool; 2]) -> io::Result<()> {
         let start = self.boundary.start(&self.seg.floor);
         let mut basic = BasicFilter::open(&self.seg.dir, &start).map_err(filter_error)?;
@@ -366,8 +363,8 @@ impl Active<'_> {
         Ok(())
     }
     fn start_detail(&mut self, floor: &str, seen: [bool; 2]) -> io::Result<()> {
-        let boundary = self.detail_boundary.as_ref().expect("detail boundary");
-        let start = boundary.start(floor);
+        // Both readers belong to the same pair of main/system epoch markers.
+        let start = self.boundary.start(floor);
         let mut detail = DetailFilter::open(&self.seg.dir, &start).map_err(filter_error)?;
         detail.resume_ring_input(self.detail_skip.as_bytes(), seen);
         atomic(
@@ -421,7 +418,7 @@ impl Active<'_> {
         self.rotate_at(format!("{day} 00:00:00.000|0"), false)
     }
     fn rotate_at(&mut self, floor: String, sealed: bool) -> io::Result<()> {
-        let basic_seen = self.basic.as_ref().unwrap().admitted();
+        let basic_seen = self.basic_mut()?.admitted();
         let detail_seen = self.detail.as_ref().map(DetailFilter::admitted);
         self.finish_segment()?;
         if sealed {
@@ -457,22 +454,11 @@ impl Active<'_> {
         for line in frame.line.split_inclusive(|&b| b == b'\n') {
             let line = line.strip_suffix(b"\n").unwrap_or(line);
             if frame.basic {
-                let status = self
-                    .basic
-                    .as_mut()
-                    .unwrap()
-                    .feed_ring_line(system, line)
-                    .map_err(filter_error)?;
+                let status = self.basic_mut()?.feed_ring_line(system, line).map_err(filter_error)?;
                 if let FeedStatus::Reattach(day) = status {
                     self.rotate(&day)?;
-                    self.basic
-                        .as_mut()
-                        .unwrap()
-                        .feed_ring_line(system, line)
-                        .map_err(filter_error)?;
+                    self.basic_mut()?.feed_ring_line(system, line).map_err(filter_error)?;
                 }
-            }
-            if frame.basic {
                 if let (Some(worker), Some(line)) =
                     (&mut self.tbt, self.basic.as_ref().and_then(BasicFilter::current_tbt))
                 {
@@ -487,7 +473,7 @@ impl Active<'_> {
                         self.rotate(&day)?;
                         self.detail
                             .as_mut()
-                            .unwrap()
+                            .ok_or_else(|| io::Error::other("detail filter not active"))?
                             .feed_ring_line(system, line)
                             .map_err(filter_error)?;
                     }
@@ -539,7 +525,7 @@ impl Active<'_> {
                         let _ = fs::remove_file(self.rt.run.join(name));
                     }
                 }
-                self.basic.as_mut().unwrap().tick_periodic();
+                self.basic_mut()?.tick_periodic();
                 self.detail_sync()?;
                 if regular(&self.rt.root.join("session")) && crate::ctl::dev_on()
                     && !self.rt.stopping()
@@ -605,8 +591,6 @@ fn segment(
     let boundary = Boundary::new(&format!("{}:{}:{}", rt.boot, seg.name, std::process::id()));
     boundary.write()?;
     let pump = source.start(Zone::system())?;
-    let detail_boundary =
-        Boundary::new(&format!("{}:{}:{}", rt.boot, seg.name, std::process::id()));
     let mut active = Active {
         rt,
         owner,
@@ -616,7 +600,6 @@ fn segment(
         resume: !skip.is_empty(),
         basic: None,
         detail: None,
-        detail_boundary: Some(detail_boundary),
         detail_skip,
         conn: None,
         sampler: None,
@@ -753,7 +736,7 @@ fn run_owned(owner: &Owner<'_>, pipe: bool) -> io::Result<End> {
     Ok(end)
 }
 fn service(pipe: bool) -> io::Result<i32> {
-    unsafe { umask(0o077) };
+    crate::sys::process::private_files();
     let rt = Runtime::new()?;
     if rt.disabled() {
         detail_mode(&rt, false)?;
@@ -843,9 +826,7 @@ fn detail_lock() -> io::Result<File> {
         .mode(0o600)
         .custom_flags(crate::ctl::NOFOLLOW)
         .open(path("/data/nemesis/danpung-log/run/iap2.lock"))?;
-    if unsafe { flock(lock.as_raw_fd(), 2) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    lock.lock()?;
     Ok(lock)
 }
 

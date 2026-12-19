@@ -11,7 +11,10 @@ pub struct AllocErr;
 
 #[cfg(not(windows))]
 extern "C" {
+    #[cfg(target_os = "android")]
     fn memalign(align: usize, size: usize) -> *mut u8;
+    #[cfg(not(target_os = "android"))]
+    fn posix_memalign(ptr: *mut *mut u8, align: usize, size: usize) -> i32;
     fn free(ptr: *mut u8);
 }
 #[cfg(windows)]
@@ -29,21 +32,44 @@ fn allocate<T>(count: usize) -> Result<NonNull<T>, AllocErr> {
         return Ok(NonNull::dangling());
     }
     let align = align_of::<T>().max(8);
-    #[cfg(not(windows))]
+    // align_of::<T>() and 8 are powers of two. The size is nonzero and
+    // bounded by isize::MAX. Every successful allocation uses its matching free.
+    #[cfg(target_os = "android")]
+    // SAFETY: KitKat's memalign accepts the checked alignment and size above.
     let p = unsafe { memalign(align, bytes) };
+    #[cfg(not(any(windows, target_os = "android")))]
+    let p = {
+        let mut p = ptr::null_mut::<u8>();
+        // SAFETY: the output pointer is live, and the requested alignment is a
+        // power-of-two multiple of sizeof(void*) on our 32- and 64-bit hosts.
+        if unsafe { posix_memalign(&mut p, align.max(size_of::<*mut u8>()), bytes) } != 0 {
+            return Err(AllocErr);
+        }
+        p
+    };
     #[cfg(windows)]
+    // SAFETY: the Windows CRT accepts the same arguments in reversed order.
     let p = unsafe { _aligned_malloc(bytes, align) };
     NonNull::new(p.cast()).ok_or(AllocErr)
 }
 
+/// # Safety
+/// p must be an allocation of count elements from allocate, with no live references
+/// or later users of the allocation. Zero-sized allocations have no external storage.
 unsafe fn deallocate<T>(p: NonNull<T>, count: usize) {
     if size_of::<T>() != 0 && count != 0 {
         #[cfg(test)]
         tests::record_free(p.as_ptr() as usize);
         #[cfg(not(windows))]
-        free(p.as_ptr().cast());
+        // SAFETY: both memalign and posix_memalign return storage owned by free.
+        unsafe {
+            free(p.as_ptr().cast())
+        };
         #[cfg(windows)]
-        _aligned_free(p.as_ptr().cast());
+        // SAFETY: allocate uses _aligned_malloc on Windows.
+        unsafe {
+            _aligned_free(p.as_ptr().cast())
+        };
     }
 }
 
@@ -54,6 +80,7 @@ struct FreeOnDrop<T> {
 }
 impl<T> Drop for FreeOnDrop<T> {
     fn drop(&mut self) {
+        // SAFETY: the guard has sole responsibility for releasing this allocation after element drop.
         unsafe { deallocate(self.ptr, self.count) }
     }
 }
@@ -63,6 +90,7 @@ pub struct FallibleBox<T>(NonNull<T>);
 impl<T> FallibleBox<T> {
     pub fn try_new(value: T) -> Result<Self, AllocErr> {
         let p = allocate(1)?;
+        // SAFETY: p is aligned uninitialized storage for exactly one T, including ZSTs.
         unsafe { ptr::write(p.as_ptr(), value) };
         Ok(Self(p))
     }
@@ -70,11 +98,13 @@ impl<T> FallibleBox<T> {
 impl<T> Deref for FallibleBox<T> {
     type Target = T;
     fn deref(&self) -> &T {
+        // SAFETY: the initialized T lives as long as this shared borrow.
         unsafe { self.0.as_ref() }
     }
 }
 impl<T> DerefMut for FallibleBox<T> {
     fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: the unique owner is mutably borrowed for the entire access.
         unsafe { self.0.as_mut() }
     }
 }
@@ -84,10 +114,13 @@ impl<T> Drop for FallibleBox<T> {
             ptr: self.0,
             count: 1,
         };
+        // SAFETY: the contained value was initialized once and drop has exclusive access.
         unsafe { ptr::drop_in_place(self.0.as_ptr()) }
     }
 }
+// SAFETY: moving the unique allocation owner transfers its T, subject to T: Send.
 unsafe impl<T: Send> Send for FallibleBox<T> {}
+// SAFETY: shared access exposes only &T, and no shared method frees the allocation.
 unsafe impl<T: Sync> Sync for FallibleBox<T> {}
 
 pub struct FallibleVec<T> {
@@ -117,9 +150,11 @@ impl<T> FallibleVec<T> {
         self.cap
     }
     pub fn as_slice(&self) -> &[T] {
+        // SAFETY: only the initialized prefix is exposed. Its size fits in isize.
         unsafe { slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
     pub fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: the initialized prefix is exclusively borrowed until this slice expires.
         unsafe { slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
     }
 
@@ -132,6 +167,8 @@ impl<T> FallibleVec<T> {
             return Ok(());
         }
         let next = allocate::<T>(cap)?;
+        // SAFETY: len <= cap, and a nonempty new allocation is distinct. Ownership of
+        // the initialized prefix moves to next. The old storage is then freed without drop.
         unsafe {
             if self.len != 0 && size_of::<T>() != 0 {
                 ptr::copy_nonoverlapping(self.ptr.as_ptr(), next.as_ptr(), self.len);
@@ -159,6 +196,7 @@ impl<T> FallibleVec<T> {
     }
     pub fn try_push(&mut self, value: T) -> Result<(), AllocErr> {
         self.try_reserve(1)?;
+        // SAFETY: reserve checked len + 1, and this slot is not initialized yet.
         unsafe { self.ptr.as_ptr().add(self.len).write(value) };
         self.len = self.len.wrapping_add(1);
         Ok(())
@@ -168,6 +206,7 @@ impl<T> FallibleVec<T> {
         T: Copy,
     {
         self.try_reserve(values.len())?;
+        // SAFETY: &mut self excludes aliases, reserve covered the entire tail and T is Copy.
         unsafe {
             ptr::copy_nonoverlapping(
                 values.as_ptr(),
@@ -180,6 +219,7 @@ impl<T> FallibleVec<T> {
     }
     pub fn pop(&mut self) -> Option<T> {
         self.len = self.len.checked_sub(1)?;
+        // SAFETY: the last initialized element leaves the prefix before being moved out.
         Some(unsafe { self.ptr.as_ptr().add(self.len).read() })
     }
     pub fn try_shrink_to_fit(&mut self) -> Result<(), AllocErr> {
@@ -204,10 +244,13 @@ impl<T> Drop for FallibleVec<T> {
             ptr: self.ptr,
             count: self.cap,
         };
+        // SAFETY: exactly len initialized values are dropped before _free releases the storage.
         unsafe { ptr::drop_in_place(self.as_mut_slice()) }
     }
 }
+// SAFETY: ownership of every initialized T and the whole allocation move together.
 unsafe impl<T: Send> Send for FallibleVec<T> {}
+// SAFETY: shared borrows only expose the initialized prefix as &[T].
 unsafe impl<T: Sync> Sync for FallibleVec<T> {}
 
 pub struct FixedVec<T, const N: usize> {
@@ -241,9 +284,11 @@ impl<T, const N: usize> FixedVec<T, N> {
         N
     }
     pub fn as_slice(&self) -> &[T] {
+        // SAFETY: len <= N and each slot below len contains a live T.
         unsafe { slice::from_raw_parts(self.slots.as_ptr().cast(), self.len) }
     }
     pub fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: only the initialized prefix is exposed through an exclusive borrow.
         unsafe { slice::from_raw_parts_mut(self.slots.as_mut_ptr().cast(), self.len) }
     }
     pub fn try_push(&mut self, value: T) -> Result<(), AllocErr> {
@@ -255,27 +300,25 @@ impl<T, const N: usize> FixedVec<T, N> {
     where
         T: Copy,
     {
-        if values.len() > N.saturating_sub(self.len) {
-            return Err(AllocErr);
+        let end = self.len.checked_add(values.len()).ok_or(AllocErr)?;
+        let tail = self.slots.get_mut(self.len..end).ok_or(AllocErr)?;
+        for (slot, value) in tail.iter_mut().zip(values) {
+            slot.write(*value);
         }
-        unsafe {
-            ptr::copy_nonoverlapping(
-                values.as_ptr(),
-                self.slots.as_mut_ptr().cast::<T>().add(self.len),
-                values.len(),
-            )
-        };
-        self.len = self.len.wrapping_add(values.len());
+        self.len = end;
         Ok(())
     }
     pub fn pop(&mut self) -> Option<T> {
         self.len = self.len.checked_sub(1)?;
-        Some(unsafe { self.slots.as_ptr().add(self.len).read().assume_init() })
+        let slot = self.slots.get(self.len)?;
+        // SAFETY: this slot was initialized and is no longer included in Drop.
+        Some(unsafe { slot.assume_init_read() })
     }
     pub fn clear(&mut self) {
         let live = self.as_mut_slice() as *mut [T];
-        // 원소 Drop이 패닉해도 이중 해제가 없도록 길이를 먼저 비운다.
         self.len = 0;
+        // SAFETY: live spans only initialized elements. Clearing len before drop
+        // prevents a second drop if an element destructor unwinds.
         unsafe { ptr::drop_in_place(live) }
     }
 }
@@ -292,9 +335,7 @@ impl<T, const N: usize> Deref for FixedVec<T, N> {
 }
 impl<T, const N: usize> Drop for FixedVec<T, N> {
     fn drop(&mut self) {
-        unsafe {
-            ptr::drop_in_place(self.as_mut_slice());
-        }
+        self.clear();
     }
 }
 

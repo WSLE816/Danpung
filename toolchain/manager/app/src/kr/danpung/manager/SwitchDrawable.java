@@ -16,7 +16,6 @@ import android.graphics.drawable.GradientDrawable;
  */
 final class SwitchDrawable extends Drawable {
     static final int UNKNOWN = -1, OFF = 0, ON = 1;
-    private static final int TRACK_ON = DanpungColors.MAPLE, TRACK_OFF = DanpungColors.WELL, TRACK_UNKNOWN = 0xff281f1a;
     private static final int TRACK_ON_RIM = 0x28ffffff;
     private static final int THUMB_ON = 0xffffffff, THUMB_OFF = 0xffd8ccc4, THUMB_UNKNOWN = 0xff8c7a6f;
     private static final int THUMB_RING = 0x30000000;
@@ -53,7 +52,9 @@ final class SwitchDrawable extends Drawable {
     }
 
     private void paint() {
-        track.setColor(state == ON ? TRACK_ON : state == OFF ? TRACK_OFF : TRACK_UNKNOWN);
+        track.setColor(state == ON ? DanpungColors.MAPLE : state == OFF
+                ? (DanpungColors.light ? 0xff9b9b94 : DanpungColors.WELL)
+                : (DanpungColors.light ? 0xffd2d2cd : 0xff281f1a));
         if (state == ON) {
             track.setStroke(1, TRACK_ON_RIM);
         } else if (state == OFF) {
@@ -61,7 +62,7 @@ final class SwitchDrawable extends Drawable {
         } else {
             track.setStroke(1, DanpungColors.RULE);
         }
-        thumb.setColor(state == ON ? THUMB_ON : state == OFF ? THUMB_OFF : THUMB_UNKNOWN);
+        thumb.setColor(state == ON ? THUMB_ON : state == OFF ? (DanpungColors.light ? THUMB_ON : THUMB_OFF) : THUMB_UNKNOWN);
         int alpha = dim ? 0x78 : 0xff;
         track.setAlpha(alpha);
         thumb.setAlpha(alpha);

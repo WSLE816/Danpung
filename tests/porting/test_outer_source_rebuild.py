@@ -144,9 +144,10 @@ class OuterSourceTable(unittest.TestCase):
                          ("source/d-native/LICENSE", "source/native-porter/LICENSE"))
         self.assertEqual(outer_sources.members_for("third_party/diplay-derived/crates/dcp-info/src/lib.rs"),
                          ("source/d-native/third_party/diplay-derived/crates/dcp-info/src/lib.rs",))
-        self.assertFalse(outer_sources.in_default_set("src/ev6aac/ev6aac.c"))
-        self.assertIn("source/native-porter/carplay-utils-converter/ev6aac.c",
-                      outer_sources.native_porter_map(include_adapter=True))
+        for name in ("ev6aac.rs", "providers.rs", "stream.rs", "ev6aac.c"):
+            self.assertFalse(outer_sources.in_default_set("src/ev6aac/" + name))
+            self.assertIn("source/native-porter/carplay-utils-converter/" + name,
+                          outer_sources.native_porter_map(include_adapter=True))
         mapping = outer_sources.outer_source_map()
         self.assertEqual(len(mapping), len(set(mapping)))
         for member, rel in mapping.items():
@@ -252,7 +253,9 @@ class OuterSourceTable(unittest.TestCase):
             elif "binary" in args:
                 Path(cwd, args[-1]).write_bytes(b"\x00\x01")
 
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(build_ev6aac.subprocess, "run", fake_ev6):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(build_ev6aac.subprocess, "run", fake_ev6), \
+                mock.patch.dict(build_ev6aac.ARM["rust_object"].__globals__, rust_compiler=lambda *_: "/opt/rustc"), \
+                mock.patch.dict(build_ev6aac.ARM, rust_builtins=lambda _: "/opt/libcompiler_builtins.rlib"):
             build_ev6aac.build(Path(tmp) / "w", Path("/opt/zig"), Path("/opt/bin/arm-linux-gnueabi-as"))
         unit = spec["carplay-utils-converter"]["units"][0]
         assembler = next(c for c in calls if c[0].endswith("arm-linux-gnueabi-as"))
@@ -265,11 +268,16 @@ class OuterSourceTable(unittest.TestCase):
         # The optional EV6 adapter unit (libev6aac.so) uses the same flags and import stubs as build_ev6aac.py.
         adapter = spec["carplay-utils-converter"]["adapter"]
         self.assertEqual({k: list(v) for k, v in build_ev6aac.IMPORTS.items()}, adapter["imports"])
-        codec = next(c for c in calls if c[1] == "cc" and "ev6aac.c" in c)
-        self.assertEqual(codec[2:codec.index("-c")], adapter["cflags"])
+        codec = next(c for c in calls if c[0] == "/opt/rustc")
+        self.assertEqual(codec[-1], "ev6aac.rs")
+        self.assertEqual(codec[1:codec.index("--emit=obj")],
+                         [*outer_sources.load_spec()["toolchain"]["rust"]["flags"], "-C",
+                          "opt-level=" + adapter["opt_level"]])
+        self.assertFalse(any("ev6aac.c" in c for c in calls))
         linked = next(c for c in calls if c[1] == "ld.lld" and "libev6aac.so" in c)
         self.assertEqual(linked[2:2 + len(adapter["ldflags"])], adapter["ldflags"])
         self.assertEqual(linked[2 + len(adapter["ldflags"]):linked.index("-soname")], adapter["link"])
+        self.assertIn("/opt/libcompiler_builtins.rlib", linked)
 
     def test_zig_flags_match_the_stockless_feature_build(self):
         features_build = load("toolchain/native-features/build.py", "danpung_native_features_build")
@@ -329,7 +337,10 @@ class IndependentRebuild(unittest.TestCase):
             seen = set()
             for depfile in (out / feature).glob("*.d"):
                 text = depfile.read_text(encoding="utf-8").replace("\\\n", " ")
-                for token in text.split(":", 1)[1].split():
+                # rustc emits one rule per target plus empty source rules. Validate every prerequisite.
+                rules = [row.partition(":") for row in text.splitlines() if row.strip()]
+                self.assertTrue(rules and all(colon for _, colon, _ in rules), depfile)
+                for token in (word for _, _, deps_row in rules for word in deps_row.split()):
                     path = Path(self.work / "source/native-porter" / feature, token).resolve()
                     deps += 1
                     seen.add(path.name)
@@ -338,14 +349,15 @@ class IndependentRebuild(unittest.TestCase):
                                     f"{depfile.name}: 추출 폴더·도구 밖 의존 {path}")
             dep_names[feature] = seen
         self.assertGreater(deps, 15)
-        self.assertLessEqual({"item_span.h", "theme.h", "d_micro_abi_v2.h"}, dep_names["iap2-session"])
+        self.assertLessEqual({"item_span.rs", "item_span.h", "theme.h", "d_micro_abi_v2.h"}, dep_names["iap2-session"])
         self.assertLessEqual({"cpc.h", "d_micro_abi_v2.h", "link_seg.inc"}, dep_names["carplay-core"])
         for command in (c for row in report.values() for c in row["commands"]):
             self.assertFalse([a for a in command["argv"] if str(root) in a], command)
 
     def test_missing_header_or_incbin_input_breaks_the_build(self):
         # .incbin inputs never appear in depfiles, so each input is also proven necessary by deleting it.
-        for feature, name in (("iap2-session", "item_span.h"), ("iap2-session", "theme.h"),
+        for feature, name in (("iap2-session", "item_span.rs"), ("iap2-session", "item_span.h"),
+                              ("iap2-session", "theme.h"),
                               ("carplay-core", "cpc.h"), ("carplay-core", "link_seg.inc"),
                               ("carplay-core", "d_micro_abi_v2.h"), ("carplay-utils-converter", "utils.ld")):
             with self.subTest(feature=feature, name=name):
@@ -374,7 +386,7 @@ class IndependentAdapterRebuild(unittest.TestCase):
         import ev6_codec
 
         files, _, origin = candidate()
-        if outer_sources.NATIVE_PREFIX + "carplay-utils-converter/ev6aac.c" not in files:
+        if outer_sources.NATIVE_PREFIX + "carplay-utils-converter/ev6aac.rs" not in files:
             # Official packages carry no adapter: prove the adapter variant from the packager's own generator.
             files = outer_sources.outer_sources(include_adapter=True)
             origin = "저장소 생성 source/(EV6 어댑터 변형)"
@@ -393,6 +405,9 @@ class IndependentAdapterRebuild(unittest.TestCase):
                          f"{origin}: libev6aac.so 재링크 불일치")
         depfile = (out / "carplay-utils-converter/adapter.d").read_text(encoding="utf-8")
         self.assertNotIn(str(ROOT.resolve()), depfile)
+        for name in ("ev6aac.rs", "providers.rs", "stream.rs"):
+            self.assertIn(name, depfile)
+        self.assertNotIn("ev6aac.c", depfile)
 
 
 class IndependentDNativeRebuild(unittest.TestCase):

@@ -24,7 +24,7 @@ public final class NavigationMessageTest {
     private static void eq(String name, long expected, long actual) { check(name, expected == actual); }
     private static void eq(String name, String expected, String actual) { check(name, expected.equals(actual)); }
 
-    private static final class Wire {
+    static final class Wire {
         final ByteArrayOutputStream out = new ByteArrayOutputStream();
         Wire var(long value) {
             do {
@@ -58,14 +58,14 @@ public final class NavigationMessageTest {
         for (byte[] direction : directions) w.message(1, direction);
         return w.bytes();
     }
-    private static byte[] step(int type, String name, byte[]... lanes) {
+    static byte[] step(int type, String name, byte[]... lanes) {
         Wire w = new Wire().message(1, new Wire().integer(1, type).bytes());
         w.message(2, new Wire().text(1, name).bytes());
         for (byte[] lane : lanes) w.message(3, lane);
         w.message(4, new Wire().text(1, name + "-road").bytes());
         return w.bytes();
     }
-    private static byte[] state(byte[]... steps) {
+    static byte[] state(byte[]... steps) {
         Wire w = new Wire();
         for (byte[] step : steps) w.message(1, step);
         return w.bytes();
@@ -73,14 +73,14 @@ public final class NavigationMessageTest {
     private static byte[] distance(int meters) {
         return new Wire().integer(1, meters).text(2, Integer.toString(meters)).integer(3, 1).bytes();
     }
-    private static byte[] position(int meters, int destinationMeters) {
+    static byte[] position(int meters, int destinationMeters) {
         return new Wire().message(1, new Wire().message(1, distance(meters)).integer(2, 12).bytes())
                 .message(2, new Wire().message(1, distance(destinationMeters)).text(2, "12:34")
                         .integer(3, 345).bytes())
                 .message(3, new Wire().text(1, "fixture-current-road").bytes()).bytes();
     }
     private static byte[] posDistance(byte[] d) { return new Wire().message(1, new Wire().message(1, d).bytes()).bytes(); }
-    private static int crc(byte[] b) { CRC32 c = new CRC32(); c.update(b); return (int) c.getValue(); }
+    static int crc(byte[] b) { CRC32 c = new CRC32(); c.update(b); return (int) c.getValue(); }
     private static String hex(byte[] b, int off, int count) {
         StringBuilder s = new StringBuilder(count * 2);
         for (int i = off; i < off + count; i++) {
@@ -122,12 +122,20 @@ public final class NavigationMessageTest {
     private static DanpungNav.Snapshot snapshot(Object receiver) { return DanpungNav.snapshot(receiver, now); }
     private static Object reset() { DanpungNav.endAll(); now += 100000; return new Object(); }
 
+    static DanpungNav.Step laneStep(int type, byte[][] lanes) {
+        Object receiver = reset();
+        byte[] message = state(step(type, "lane", lanes));
+        if (deliver(receiver, DanpungNav.STATE_KIND, message) != DanpungNav.STATE)
+            throw new AssertionError("lane fixture");
+        return snapshot(receiver).steps.get(0);
+    }
+
     private static final class ClusterReceiver {
         private final Object mClusterService = new HostCpStandardTest.FakeCluster();
     }
 
     // A native maneuver/distance callback occurs after COMMIT and before END.
-    private static void bridgeCommit(Object receiver, int kind, byte[] message) {
+    static void bridgeCommit(Object receiver, int kind, byte[] message) {
         int sum = crc(message);
         DanpungNavBridge.in(receiver, "", kind, DanpungNav.BEGIN, message.length, sum);
         DanpungNavBridge.in(receiver, hex(message, 0, message.length), kind, DanpungNav.CHUNK, 0, sum);
@@ -307,6 +315,80 @@ public final class NavigationMessageTest {
         }
     }
 
+    static void resetLive() {
+        DanpungNavBridge.endAll();
+        DanpungTurn.resetForTest();
+        DanpungGuide.resetForTest();
+        DanpungMainOwner.resetForTest();
+        DanpungResend.resetForTest();
+        DanpungGuide.noHandler = true;
+    }
+
+    private static void resumeBetweenBeats() {
+        long saved = android.os.SystemClock.T;
+        boolean oldHandler = DanpungGuide.noHandler;
+        try {
+            for (int phase : new int[]{1000, 5000}) {
+                for (int gap : new int[]{15000, 15001, 15999, 16001, 17000, 19999, 20001, 600000, 600001}) {
+                    resetLive();
+                    Object r = new ClusterReceiver();
+                    long base = android.os.SystemClock.T = 10000;
+                    String id = "position resume " + phase + "/" + gap;
+                    check(id + " setup", showMain(r, state(step(8, "turn")), 2, 4, 650));
+                    int before = clears(fake(r));
+                    for (int t = phase; t < gap; t += 5000) {
+                        android.os.SystemClock.T = base + t;
+                        DanpungStandard.sample(0, base + t);
+                        DanpungNavBridge.beat(base + t);
+                    }
+                    android.os.SystemClock.T = base + gap;
+                    DanpungStandard.sample(0, base + gap);
+                    byte[] msg = position(646, 2996);
+                    bridgeCommit(r, DanpungNav.POSITION_KIND, msg);
+                    boolean sent = DanpungNavBridge.distance(r)
+                            && DanpungTurn.dist(r, 646, 646, 1) && DanpungNavBridge.allowMain(r);
+                    DanpungNavBridge.in(r, "", DanpungNav.POSITION_KIND, DanpungNav.END, msg.length, crc(msg));
+                    DanpungNav.Snapshot n = DanpungNav.snapshot(r, base + gap);
+                    if (gap <= 600000) check(id, sent && n != null && n.currentDistance == 646 && clears(fake(r)) == before);
+                    else check(id + " cap", n == null && clears(fake(r)) == before + 1);
+                }
+            }
+        } finally {
+            resetLive();
+            DanpungGuide.noHandler = oldHandler;
+            android.os.SystemClock.T = saved;
+        }
+    }
+
+    private static void retiredReceiver() {
+        long saved = android.os.SystemClock.T;
+        boolean oldHandler = DanpungGuide.noHandler;
+        try {
+            for (int kind = 0; kind < 3; kind++) {
+                resetLive();
+                Object a = new ClusterReceiver(), b = new ClusterReceiver();
+                android.os.SystemClock.T = 10000;
+                check("first manager", showMain(a, state(step(8, "turn")), 2, 4, 650));
+                android.os.SystemClock.T += 100;
+                check("second manager", showMain(b, state(step(8, "turn")), 2, 4, 310));
+                DanpungGuide.aaTbt(fake(b), 67, 310, 0);
+                DanpungNavBridge.mainSent(b);
+                DanpungResend.f2Aa(new byte[]{(byte) 242, 2, 67, (byte) 173, 0});
+                boolean granted = kind == 0 ? DanpungNavBridge.canClear(a) : DanpungNavBridge.stopped(a, kind - 1);
+                check("retired cleanup " + kind, !granted && DanpungNav.snapshot(b, android.os.SystemClock.T) != null);
+                for (int i = 0; i < 5; i++) DanpungResend.tick(android.os.SystemClock.T += 2000);
+                check("current manager still resends " + kind, fake(b).ahead.size() == 5);
+                check("current manager may release " + kind, DanpungNavBridge.canClear(b));
+                DanpungResend.tick(android.os.SystemClock.T += 2000);
+                check("no resend after release " + kind, fake(b).ahead.size() == 5);
+            }
+        } finally {
+            resetLive();
+            DanpungGuide.noHandler = oldHandler;
+            android.os.SystemClock.T = saved;
+        }
+    }
+
     public static void main(String[] args) {
         data();
         laneStepHint();
@@ -317,6 +399,8 @@ public final class NavigationMessageTest {
         malformed();
         bounds();
         queuedTurnDistance();
+        resumeBetweenBeats();
+        retiredReceiver();
         forkAfterStraightMain();
         unknownStepZeroClearsMain();
         System.out.println("NavigationMessageTest " + (cases - failures) + "/" + cases);

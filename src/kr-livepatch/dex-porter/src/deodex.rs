@@ -229,16 +229,19 @@ fn analyze(p: &mut Pool, h: &mut Hierarchy, m: Member, flags: u32, c: &mut Code)
         left: u.len() * 64,
     };
     let mut entry = vec![NONE; n + 1];
-    let mut slot = n - c.ins as usize;
+    let mut slot = n.checked_sub(c.ins as usize).ok_or("invalid parameter count")?;
     if flags & STATIC == 0 {
-        entry[slot] = m.owner;
+        *entry.get_mut(slot).ok_or("missing receiver register")? = m.owner;
         slot += 1
     }
     for &t in &p.protos[m.sig].args {
         if p.reference(t) {
-            entry[slot] = t;
+            *entry.get_mut(slot).ok_or("invalid parameter register")? = t;
         }
         slot += 1 + usize::from(p.wide(t));
+    }
+    if slot != n {
+        return Err("inconsistent parameter words".into());
     }
     let mut exceptions = HashMap::new();
     let throwable = p.sid(b"Ljava/lang/Throwable;");
@@ -258,8 +261,10 @@ fn analyze(p: &mut Pool, h: &mut Hierarchy, m: Member, flags: u32, c: &mut Code)
             return Err("non-converging analysis".into());
         }
         flow.left -= 1;
-        flow.queued[pc] = false;
-        r.copy_from_slice(flow.regs[pc].as_ref().unwrap());
+        *flow.queued.get_mut(pc).ok_or("invalid queued pc")? = false;
+        let state = flow.regs.get(pc).and_then(Option::as_deref)
+            .filter(|regs| regs.len() == r.len()).ok_or("missing flow state")?;
+        r.copy_from_slice(state);
         let word = u[pc];
         let op = word as u8;
         let next = pc + width(u, pc)?;

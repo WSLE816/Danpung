@@ -3,6 +3,14 @@
 
     invoke-static {v0, v1, v4, v7}, Lkr/danpung/DanpungGuide;->aaTbt(Ljava/lang/Object;IFI)V
 
+    # Preserve raw Guide metadata. Only the visible distance and its gauge change.
+    invoke-static {p0, v1, v3, v7, v9}, Lkr/danpung/DanpungNavBridge;->tunnelDistance(Ljava/lang/Object;IFII)I
+    move-result v5
+    if-ltz v5, :danpung_tunnel_done
+    int-to-float v4, v5
+    const/4 v7, 0x0
+    :danpung_tunnel_done
+
     # v5/v6 are both zero at this exact anchor; restore them before the OEM call.
     # Only argument registers change. OEM fields and HUD list icons stay intact.
     invoke-static {v1, v3, v4, v7}, Lkr/danpung/DanpungTurn;->standard(IFFI)[I

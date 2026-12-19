@@ -82,7 +82,7 @@ pub(super) fn print_status() -> bool {
         format!("{module}:{state}")
     });
     for (key, list) in [("d_off", off), ("d_fused", blocked)] {
-        println!(
+        replyln!(
             "{key}={}",
             if list.is_empty() {
                 "none".into()
@@ -91,7 +91,7 @@ pub(super) fn print_status() -> bool {
             }
         );
     }
-    println!("d_state={}", states.join(","));
+    replyln!("d_state={}", states.join(","));
     climate_ready
 }
 
@@ -136,7 +136,7 @@ pub(super) fn apply_files(args: &[&str], commit: bool) -> io::Result<()> {
                 targets.push(item.path());
             }
         }
-        if args[0] == "d-reset" {
+        if args == ["d-reset"] {
             for name in TOGGLEABLE.into_iter().filter(|&name| name != "D") {
                 targets.push(off_flag(name));
             }

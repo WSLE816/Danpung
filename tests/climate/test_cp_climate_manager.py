@@ -168,7 +168,11 @@ class CarPlayEditorTest(unittest.TestCase):
             self.assertNotIn(key, page("carplayPage"))
         self.assertNotIn("always_lanes", body)
         self.assertNotIn("항상 차선 안내 표시", body)
-        self.assertEqual(page("autoPage").count('"set aa_stock_lanes "'), 1)
+        self.assertEqual(page("autoPage").count('choiceRow("aa_stock_lanes"'), 1)
+        self.assertIn('new String[]{"off", "on", "estimate"}', page("autoPage"))
+        self.assertEqual(page("autoPage").count('choiceRow("aa_roundabout"'), 1)
+        for key in ("warn_guard", "boot_confirm", "arrival_hold"):
+            self.assertEqual(page("commonPage").count('"set ' + key + ' "'), 1)
         self.assertNotIn("aa_stock_lanes", page("commonPage") + page("carplayPage"))
         common = page("commonPage")
         cards = [("미디어 · 오디오", "Media and audio"), ("화면 테마", "Display theme"),

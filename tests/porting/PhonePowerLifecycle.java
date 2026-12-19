@@ -20,6 +20,7 @@ public final class PhonePowerLifecycle {
     static final String POWER = "sys.danpung.accstop";
     static final String GEN = "sys.danpung.accgen";
     static final String THEME = "sys.danpung.maptheme";
+    static final String FIRST = "sys.danpung.mtfirst";
     static final String MAP = "kr.danpung.action.MAP_THEME";
     static final String READY = "kr.danpung.action.MAP_THEME_READY";
 
@@ -160,6 +161,7 @@ public final class PhonePowerLifecycle {
         r.onReceive(a, theme(9, 1, 1, at));
         String night = "v1;9;1;1;1;" + at + ";0;1;16";
         check(night.equals(SystemProperties.get(THEME, "")), "relay reconstructs unsigned low word");
+        check(night.equals(SystemProperties.get(FIRST, "")), "first map value when Navi cannot write");
         int lines = Log.LINES.size();
         r.onReceive(a, theme(9, 1, 1, at));
         check(lines == Log.LINES.size(), "identical observation is not re-announced");
@@ -200,14 +202,27 @@ public final class PhonePowerLifecycle {
                 "late response still valid in same cycle");
         check(Log.LINES.get(Log.LINES.size() - 1).endsWith("ev=relay side=3 gen=9 seq=2 mode=0 age=7200009 rc=0"),
                 "relay records receipt age, not retransmission time");
+        check(night.equals(SystemProperties.get(FIRST, "")), "late replacement does not rewrite first");
+        String saved=SystemProperties.get(THEME, "");
+        SystemProperties.set(FIRST, "");
+        b.relay.onReceive(b, theme(9, 1, 1, at).putExtra("firstOnly",1));
+        check(night.equals(SystemProperties.get(FIRST, "")) && saved.equals(SystemProperties.get(THEME, "")),
+                "first observation recovered without changing live source");
+        b.relay.onReceive(b, theme(9, 1, 0, at+2));
+        check(night.equals(SystemProperties.get(FIRST, "")), "writer restart preserves first");
         sample(b, b.power, 7, "1");
         b.relay.onReceive(b, theme(10, 1, 1, SystemClock.T));
-        check(SystemProperties.get(THEME, "").isEmpty(), "ACC off");
+        check(SystemProperties.get(THEME, "").isEmpty() && SystemProperties.get(FIRST, "").isEmpty(), "ACC off");
         sample(b, b.power, 0, "0");
         b.relay.onReceive(b, newer);
         check(SystemProperties.get(THEME, "").isEmpty(), "old ACC");
+        b.relay.onReceive(b, theme(9, 1, 0, at+2).putExtra("firstOnly",1));
+        b.relay.onReceive(b, theme(10, 2, 0, at+2).putExtra("firstOnly",1));
+        check(SystemProperties.get(THEME, "").isEmpty() && SystemProperties.get(FIRST, "").isEmpty(),
+                "reject prior cycle and non-initial relay");
         b.relay.onReceive(b, theme(10, 1, 1, SystemClock.T));
         check(("v1;10;1;1;1;" + SystemClock.T + ";0;1;16").equals(SystemProperties.get(THEME, "")), "resume");
+        check(SystemProperties.get(THEME, "").equals(SystemProperties.get(FIRST, "")), "new first sample");
         DanpungPendingSwitch.detachDevices(b);
         b.assertCount(0);
     }

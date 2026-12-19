@@ -2,9 +2,13 @@
 @ Danpung DIP2 Micro-ABI v2 trampoline for KR libiap2session.so (Iap2ServerApp).
 @ Each hook calls one DIap2OpsV2 entry once libDCarPlay.so publishes DAnchorV2.ctx; with
 @ ctx == NULL the stock entry runs. The 0x5204 LaneGuidanceInformation span check always
-@ runs inline (item_span.c) before the OEM handler, bound or not.
+@ runs inline (item_span.rs) before the OEM handler, bound or not.
 @ The original-entry adapters have no PC-relative instruction in the replaced span.
 #include "theme.h"
+#include "item_span.h"
+#if DP_SPAN_SUCCESS != 0
+#error "lane_guidance_notify uses cbz for success"
+#endif
 #include "d_micro_abi_v2.h"
     .syntax unified
     .thumb

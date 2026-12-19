@@ -2,7 +2,7 @@
 
 [OS별 개발·검증 절차](BUILD_HOSTS_KO.md)에서 작업할 호스트와 빌드 티어를 먼저 정합니다. 이 문서는 공개 저장소에 포함하지 않는 순정 입력, 승인된 네이티브 소스 플랜, 서명 자산과 시험 원장의 배치 기준을 설명합니다. [호스트 JAR](../tools/호스트검사.md)는 순정 입력 없이 시작할 수 있습니다.
 
-`0.9.8-r11`의 Fast·Universal은 현대 V039 4개와 [V040 3개 프로필](technical/neev-v040.md)을 검증합니다. `0.9.9-r5`의 [Native 정식 빌드](technical/native-dex-porter.md)에는 [기아 EV6 V040](../profiles/kia/cvev/kor/261103/profile.json)을 더해 8개 조합을 사용했습니다. `1.0.0-r4`는 [아이오닉 6 V040](../profiles/hyundai/ceev/kor/261103/profile.json)을 추가한 9개 조합을 검증합니다. 해당 순정 입력은 `stock/hyundai/ceev/kor/261103/system`에 두거나 `--ceev040-stock-dir`로 지정합니다. EV6 순정 입력은 `stock/kia/cvev/kor/261103/system`에 둡니다. 다른 위치를 쓰면 `rebuild.py --cvev040-stock-dir`에 해당 `system` 경로를 지정합니다. `CVEV`·`ECOKMC`는 활성 모델 `cvev_kr`를 함께 대조합니다. EV6 V039는 등록되지 않았습니다.
+`0.9.8-r11`의 Fast·Universal은 현대 V039 4개와 [V040 3개 프로필](technical/neev-v040.md)을 검증합니다. `0.9.9-r5`의 [Native 정식 빌드](technical/native-dex-porter.md)에는 [기아 EV6 V040](../profiles/kia/cvev/kor/261103/profile.json)을 더해 8개 조합을 사용했습니다. `1.0.0-r4`부터 [아이오닉 6 V040](../profiles/hyundai/ceev/kor/261103/profile.json)을 추가한 9개 조합을 검증합니다. 해당 순정 입력은 `stock/hyundai/ceev/kor/261103/system`에 두거나 `--ceev040-stock-dir`로 지정합니다. EV6 순정 입력은 `stock/kia/cvev/kor/261103/system`에 둡니다. 다른 위치를 쓰면 `rebuild.py --cvev040-stock-dir`에 해당 `system` 경로를 지정합니다. `CVEV`·`ECOKMC`는 활성 모델 `cvev_kr`를 함께 대조합니다. EV6 V039는 등록되지 않았습니다.
 
 설치 ZIP의 대상과 체인 빌드에 필요한 입력을 구분하세요. 예를 들어 NEEV V040 단독 시험 체인도 V039 기준 입력을 사용합니다.
 
@@ -40,7 +40,7 @@ $DANPUNG_PRIVATE/                                # 공개 저장소(Danpung) 바
 │   │       │   ├── Iap2ServerApp.odex
 │   │       │   ├── PhoneProjection.apk
 │   │       │   └── PhoneProjection.odex
-│   │       ├── lib/                               # 네이티브 5종 (libExSLNavi.so는 절대 수집·보관 금지!)
+│   │       ├── lib/                               # 패치 대상 5종과 참조용 libc.so. 내비 분석용 2종은 별도 보관
 │   │       │   ├── libautoreceiver_infobank.so
 │   │       │   ├── libiap2session.so
 │   │       │   ├── libCarPlayAudio.so
@@ -100,15 +100,15 @@ $DANPUNG_PRIVATE/                                # 공개 저장소(Danpung) 바
 경로가 존재해도 현재 소스에 승인된 파일인지 확인해야 합니다. 기본 플랜과 [승인된 명세 지문](../tools/projection_source_plans.py)이 다르면 승인본을 `DANPUNG_NATIVE_PLANS`로 지정합니다. 임의로 지문을 바꾸거나 캐시의 과거 사본을 덮어쓰지 않습니다. 정식·시험 설치 ZIP의 엄격 회귀에는 [비공개 원장과 대조 자료](CONNECTION_CHECK_KO.md)가 필요합니다. [운영 점검](../tools/workflow_preflight.py)의 보관소 위생 검사에는 `MANIFEST.json`과 `.gitignore`가 필요합니다. `history/`가 있으면 `history/sop/ORCHESTRATION_SOP_KO.md`도 검사합니다.
 
 > **포함 금지 항목 (프라이버시·안전 원칙):**
-> - `/data` 파티션 파일(기존 백업, 계정, 블루투스 페어링 기록, Wi-Fi 비밀번호 등)은 일절 수집·보관하지 않습니다.
-> - `/system/lib/libExSLNavi.so`는 절대 수집하지 않습니다(추출 스크립트에 명시적 차단 가드 내장).
+> - `/data`에서 읽는 파일은 `/data/data/com.mnsoft.navi/BIN/` 아래의 `libExSLNavi.so`와 `libExSLAndroidJNI.so` 두 이름으로 제한합니다. 사용자 계정, 내비 검색·방문 기록, 백업, 페어링 목록과 무선 설정을 수집하지 않습니다.
+> - 같은 두 이름을 `/system/lib/`와 두 내비 저장소의 `G40`·`G45` 폴더에서도 확인합니다. 링크를 거부하고 크기와 ARM ELF 헤더를 확인합니다. [도구의 전체 범위](../packaging/stock-extract/README_KO.txt)에 동의하고 조사 권한이 있는 차량에서만 실행하세요.
 > - VIN·시리얼·MAC 주소·인증서 비밀번호는 공개 저장소·이슈·PR·패키지 ZIP에 절대 넣지 않습니다.
 
 ---
 
 ## 2. 차량에서 순정 `/system` 추출하기 (`Danpung_StockExtract_USB.zip`)
 
-공개 저장소에는 순정 `/system`만 읽기 전용으로 복사하는 **`packaging/stock-extract/`** 툴킷이 포함되어 있습니다([`NEMESIS.sh`](../packaging/stock-extract/NEMESIS.sh) · [`README_KO.txt`](../packaging/stock-extract/README_KO.txt)).
+공개 저장소에는 선별한 순정 파일과 내비 분석용 라이브러리를 읽기 전용으로 복사하는 **`packaging/stock-extract/`** 툴킷이 포함되어 있습니다([`NEMESIS.sh`](../packaging/stock-extract/NEMESIS.sh) · [`README_KO.txt`](../packaging/stock-extract/README_KO.txt)).
 
 아래에서 `Danpung_StockExtract_USB.zip`을 내려받거나 `packaging/stock-extract/`에서 같은 파일을 직접 조립할 수 있습니다. 일반 설치와 안전 모드 전환에는 [공용 안전 모드 USB](../README.md#공용-안전-모드-usb)를 참고하세요.
 
@@ -153,13 +153,14 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -B tools/package_usb.py --stock-extract-onl
 1. 시동(또는 유틸리티 모드)을 켜고 **정차(P단)** 상태에서 헤드유닛 부팅이 완전히 끝날 때까지 기다립니다(`sys.boot_completed=1` 필수).
 2. 준비한 **순정 추출 USB**를 차량 USB 단자에 연결하고 NEMESIS 실행 팝업을 승인합니다.
 3. 추출이 시작되면 안내 토스트가 뜨고, 수십 초 뒤 **`"단풍 순정 추출 완료 (성공 N개, 없음 M개). 이제 USB를 빼도 됩니다."`** 토스트가 표시됩니다.
-   - 스크립트는 `DANPUNG-STOCK/RESULT_KO.txt`, `FIRMWARE_INFO.txt`, `collected.txt`를 모두 기록한 뒤 **`sync`**를 마친 다음에 완료 토스트를 띄웁니다. 토스트가 뜨기 전에는 USB를 분리하지 마세요.
+   - 스크립트는 `DANPUNG-STOCK/RESULT_KO.txt`, `FIRMWARE_INFO.txt`, `collected.txt`를 모두 기록한 뒤 `sync`를 마친 다음에 완료 토스트를 띄웁니다. 토스트가 뜨기 전에는 USB를 분리하지 마세요.
 4. 추출이 끝나면(안전 모드로 부팅했던 차량은) 필요 시 단풍 앱 `[진단] → [안전 모드 해제 (단풍 복귀)]`로 일상 상태로 복귀할 수 있습니다.
 
 ### 2.4 PC로 복사 및 지문 검증 (`vehicle_port.py check --stock`)
 
-1. USB를 PC에 연결해 `DANPUNG-STOCK/RESULT_KO.txt`와 `DANPUNG-STOCK/collected.txt`에서 실패(`FAIL`)와 누락(`absent`) 항목을 확인합니다. **완료(일부 없음)**으로 표시되면 필수 파일의 누락 여부를 먼저 대조하세요. 완료 알림만으로 순정 파일의 일치가 확인되지는 않습니다.
+1. USB를 PC에 연결해 `DANPUNG-STOCK/RESULT_KO.txt`와 `DANPUNG-STOCK/collected.txt`에서 실패(`FAIL`)와 누락(`absent`) 항목을 확인합니다. <strong>완료(일부 없음)</strong>으로 표시되면 필수 파일의 누락 여부를 먼저 대조하세요. 완료 알림만으로 순정 파일의 일치가 확인되지는 않습니다.
    - `DANPUNG-STOCK/FIRMWARE_INFO.txt`에는 `ro.build.display.id`, `ro.build.product`, `ro.product.model`, `ro.mobis.targetdir` 등 펌웨어 식별값만 기록됩니다(VIN·MAC·시리얼 없음).
+   - `navigation` 집계는 내비 분석용 별도 파일입니다. `DANPUNG-STOCK/stock-extras/`는 위치별로 비공개 보관하고 `system/`에 합치지 않습니다. 22개 순정 파일의 지문 대조와 분리하며 일반 호환성 제보에는 첨부할 필요가 없습니다.
 2. `DANPUNG-STOCK/system/`을 보관소 아래 해당 모델·펌웨어의 `stock/<profile_id>/system/`에 복사합니다. 기존 기준 입력을 덮어쓰거나 서로 다른 펌웨어의 파일을 합치지 않습니다.
 3. 저장소 루트에서 실제 차종·펌웨어의 `profile.json`과 대조합니다. 아래는 아이오닉 5 V040 예시입니다. `--profile` 생략 시 아이오닉 5 V039가 기본값입니다.
 
@@ -180,7 +181,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -B tools/vehicle_port.py check \
 
 ## 3. 관리 앱 v1 서명 키(`$DANPUNG_PRIVATE/keys/danpung-control/`) 준비
 
-관리 앱(`kr.danpung.manager`, `minSdkVersion=17` / Android 4.4.2 KitKat)은 [`toolchain/manager/build.py`](../toolchain/manager/build.py)에서 **v1 JAR 서명(`SHA1withRSA` / `SHA1`)**으로 서명·검증됩니다.
+관리 앱(`kr.danpung.manager`, `minSdkVersion=17` / Android 4.4.2 KitKat)은 [`toolchain/manager/build.py`](../toolchain/manager/build.py)에서 <strong>v1 JAR 서명(`SHA1withRSA` / `SHA1`)</strong>으로 서명·검증됩니다.
 
 ### 경우 A — 관리 앱(`toolchain/manager/app`)을 수정하지 않는 경우
 
@@ -233,7 +234,7 @@ unset DANPUNG_KEYPASS
 ```
 
 - `toolchain/manager/build.py sign`은 이 JKS 키로 `-sigalg SHA1withRSA -digestalg SHA1` v1 서명을 수행하고 `aapt2 dump badging`·무권한·`jarsigner -verify`·인증서 SHA-256 지문까지 자동 검증합니다.
-- **차량 업그레이드 시 서명 키 주의:** 기존에 다른 서명 키로 설치된 `kr.danpung.manager`가 차량에 남아 있는 상태에서 새 키로 서명한 APK를 바로 덮어쓰면 Android 서명 불일치 오류가 발생합니다. 새 키로 전환할 때는 차량에서 기존 단풍 패키지를 먼저 **`My Packages → Uninstall`**로 제거한 뒤 새 빌드를 설치하세요.
+- **차량 업그레이드 시 서명 키 주의:** 기존에 다른 서명 키로 설치된 `kr.danpung.manager`가 차량에 남아 있는 상태에서 새 키로 서명한 APK를 바로 덮어쓰면 Android 서명 불일치 오류가 발생합니다. 새 키로 전환할 때는 차량에서 기존 단풍 패키지를 먼저 `My Packages → Uninstall`로 제거한 뒤 새 빌드를 설치하세요.
 
 ---
 
@@ -247,7 +248,7 @@ unset DANPUNG_KEYPASS
 
 - [OS별 환경 및 실행 명령](BUILD_HOSTS_KO.md)에서 도구 캐시와 현재 입력의 지문을 확인합니다. [전체 체인](../toolchain/chain/README.md)의 `--out`은 양쪽 저장소 바깥의 새 경로를 지정합니다.
 - Windows 정적 검증과 ARM 실행 결과를 구분합니다. ARM QEMU, `mksh -n`, 엄격 회귀, D-native 새 컴파일 및 정식 전체 체인은 Linux x86-64 또는 WSL2에서 확인합니다. 신규 차종은 [외부 포팅 프로필 승인](PORTING_KO.md#축-5-네이티브-5종-승인과-usb-패키지-조립)을 먼저 진행합니다.
-- `1.0.0-r4` [정식 출고](BUILD_HOSTS_KO.md#d-정식-출고)는 `--native-release`로 **Native 설치 ZIP 하나**를 조립합니다. `--native-test`는 실차 시험 설정(S2)입니다. 설치 방식 옵션을 생략하면 기존 Fast·Universal이 조립됩니다. [전체 프로필 시험](BUILD_HOSTS_KO.md)과 정식 출고는 체인에서 설치 ZIP마다 엄격 회귀를 실행합니다. 일부 차종만 조립하는 Fast 시험본은 [엄격 회귀](CONNECTION_CHECK_KO.md)를 별도로 실행합니다. 안전 모드와 순정 추출용 USB는 각각 `--safemode-only`, `--stock-extract-only`로 별도 생성합니다.
+- `1.0.1-r7` [정식 출고](BUILD_HOSTS_KO.md#d-정식-출고)는 `--native-release`로 **Native 설치 ZIP 하나**를 조립합니다. `--native-test`는 실차 시험 설정(S2)입니다. 설치 방식 옵션을 생략하면 기존 Fast·Universal이 조립됩니다. [전체 프로필 시험](BUILD_HOSTS_KO.md)과 정식 출고는 체인에서 설치 ZIP마다 엄격 회귀를 실행합니다. 일부 차종만 조립하는 Fast 시험본은 [엄격 회귀](CONNECTION_CHECK_KO.md)를 별도로 실행합니다. 안전 모드와 순정 추출용 USB는 각각 `--safemode-only`, `--stock-extract-only`로 별도 생성합니다.
 
 ### 4.3 WSL2 네이티브 `ext4` 고속 스테이징 (반복 빌드·감사 가속)
 

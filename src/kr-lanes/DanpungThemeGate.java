@@ -146,7 +146,7 @@ public final class DanpungThemeGate {
                     // a refused write changes nothing else
                 }
             }
-            DanpungLog.i("DanpungCpLanes", "themegate v=2 seq=" + noteSequence + " up=" + up + " ok=" + (ok ? 1 : 0) + " why=" + why
+            DanpungLog.metric("DanpungCpLanes", "themegate v=2 seq=" + noteSequence + " up=" + up + " ok=" + (ok ? 1 : 0) + " why=" + why
                     + " n=" + notes + " up0=" + firstUp + " why0=" + firstWhy + " wr=" + written);
         } catch (Throwable ignored) {
             // diagnostics never affect the feature announcement

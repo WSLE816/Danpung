@@ -9,5 +9,5 @@ pub fn apply(input: &[u8], delta: &[u8], stock: &str, output: &str, digest: &str
         || delta.len() != 354 || crate::md5(delta) != "0432f007b6acd5976a04d1247b29adb3" {
         return Err("unrecognized legacy audio recipe".into());
     }
-    formats::apply_assembled(input, include_bytes!("../../audio-formats/formats.bin"))
+    formats::apply_parts(input, include_bytes!("../../audio-formats/formats.bin"), None)
 }

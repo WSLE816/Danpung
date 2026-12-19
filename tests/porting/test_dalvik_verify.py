@@ -1330,7 +1330,8 @@ class JniBindingTest(unittest.TestCase):
     def test_three_dsos_match_only_their_final_app_dexes_and_reject_implicit_export(self):
         owner = "Lkr/danpung/dnative/DLanesBridge;"
         rows = [(owner, "nativeAbiVersion", "()I"), (owner, "nativeEncodeLane", "([BIIII)Z"),
-                (owner, "nativeRecolourFrame", "([BIIZ[B)I"), (owner, "nativeAaStepHint", "(III)I")]
+                (owner, "nativeRecolourFrame", "([BIIZ[B)I"), (owner, "nativeAaStepHint", "(III)I"),
+                (owner, "nativeEncodeAaFrame", "([BII[B)Z"), (owner, "nativeEncodeCpFrame", "([BJI)Z")]
         flags = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_NATIVE
         carplay = "Lkr/danpung/dnative/DCarPlayBridge;"
         aa = "Lkr/danpung/dnative/DAaBridge;"
@@ -1340,7 +1341,7 @@ class JniBindingTest(unittest.TestCase):
                                (carplay, "nativeSend", "(II[BI)I"), (carplay, "nativeRecv", "(II[BI)I"),
                                (carplay, "nativeClose", "(I)V")],
             "libDAA.so": [(aa, "nativeAbiVersion", "()I"), (aa, "nativeBindAutoReceiver", "()I"),
-                          (aa, "nativeClimateExchange", "(III[B)Z")],
+                          (aa, "nativeClimateExchange", "(III[I)Z")],
         }
         expected = {"HKMC_GPM": ("libDLanes.so", "libDAA.so"), "HKMC_DiPO": ("libDLanes.so", "libDCarPlay.so"),
                     "HKMC_Navi_ExSL": ("libDLanes.so",), "Iap2ServerApp": ("libDLanes.so",)}

@@ -24,7 +24,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
     match server::serve() {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("DClimate: {e}");
+            diagnostic!("DClimate: {e}");
             1
         }
     }

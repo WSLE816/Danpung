@@ -20,6 +20,29 @@ import java.util.concurrent.TimeUnit;
 
 /** Host fixture only. CP33 loads the bridge itself from the installation ZIP. */
 public final class DClimateBinderFixture {
+    public static class Panel {
+        private final int mMainBlowerLevel = 5;
+        public int getMainBlowerLevel() { return mMainBlowerLevel; }
+        public int getVentMode() { return 1; }
+        public int getModeDrive() { return 3; }
+        public int getOperationStatus() { return 2; }
+        public int getAuto() { return 0; }
+        public int getAirconOnOff() { return 1; }
+        public int getIntake() { return 2; }
+        public int getSyncDisp() { return 1; }
+        public int getDriverOnly() { return 0; }
+    }
+
+    private static void panelStatus() throws Exception {
+        DClimateListeners.StatusReader reader = new DClimateListeners.StatusReader(Panel.class);
+        int[] expected = {5, 3, 2, 0, 1, 2, 1, 0};
+        require(Arrays.equals(reader.values(new Panel()), expected), "DATC public accessors and driver mode");
+        try {
+            new DClimateListeners.StatusReader(Object.class);
+            throw new AssertionError("incomplete DATC getter set");
+        } catch (NoSuchMethodException expectedFailure) { }
+    }
+
     static void require(boolean value, String why) {
         if (!value) throw new AssertionError(why);
     }
@@ -382,6 +405,7 @@ public final class DClimateBinderFixture {
     }
 
     public static void main(String[] args) throws Exception {
+        panelStatus();
         gate();
         framing();
         idleListener();

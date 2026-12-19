@@ -63,7 +63,7 @@ python3 -I -B toolchain/chain/rebuild.py fetch-tools
 | 11 | `porter-fp` | 최종 7개 DEX와 7프로필 순정 `.odex`·`.apk`·프레임워크 | `files/porter/{fp,delta,ref}`의 세대별 지문 팩 28파일씩, OEM 옵코드 유출 검사, 프로필별 `porter serve` 및 Dalvik 검증 결과 |
 | 12 | `aanav-native` | 순정에서 구성한 무선 베이스, `transport.S`, `utf8_prefix.S` | `libautoreceiver_infobank.so`, `plan/source_plan.json`, `plan/feature.bin` |
 | 13 | `cpcore-native` | 순정 CarPlay Core, `seg.S`·`link_seg.inc`의 Micro-ABI v2 트램펄린 | `libCarPlayCore.so`와 동일 구성의 소스 명세·조립물 |
-| 14 | `iap2-native` | 순정 iAP2, `seg.S`, `item_span.{c,h}` | `libiap2session.so`와 동일 구성의 소스 명세·조립물 |
+| 14 | `iap2-native` | 순정 iAP2, `seg.S`, `item_span.{rs,h}` | `libiap2session.so`와 동일 구성의 소스 명세·조립물 |
 | 15 | `components` | [`toolchain/components/build.py`](../components/build.py) | `DClimateBinder.jar`, `provider.jar`, `pattern.jar` (`netlink-ap`는 `bin/DCore`로 통합) |
 | 16 | `manager` | [`toolchain/manager/build.py`](../manager/build.py) (`verify` + `packaging/binary-pins.json` 대조, 수정 시 `--propagate`로 `sign`) | `DanpungManager.apk` 검증 또는 재서명 |
 | 17 | `package` | 관리 DEX·지문 팩·네이티브 5종·DSO 3개·DCore·도우미·관리 APK | `package/usb/`에 설치 ZIP과 보조 ZIP. 정식 전체는 두 변형의 네이티브 복원·재적용, Universal 설치 전 검사, 설치 ZIP별 엄격 CP 회귀 결과를 확인 |

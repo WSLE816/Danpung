@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::sys::{logger, tz::Zone};
+use crate::{
+    incident::{Cause, Recorder},
+    sys::{logger, tz::Zone},
+};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 extern "C" {
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
     fn _exit(code: i32) -> !;
 }
 extern "C" fn terminate(_: i32) {
+    // SAFETY: async-signal-safe exit without Rust destructors.
     unsafe { _exit(0) }
 }
 
@@ -22,6 +27,16 @@ fn native_app(app: &str) -> Option<Component> {
         "com.android.bluetooth" => "bt",
         _ => return None,
     })
+}
+
+pub(crate) fn incident_app(app: &str) -> Option<Component> {
+    match app {
+        "com.daudio.app.phoneprojection" => Some("phoneprojection"),
+        "com.mnsoft.navi" => Some("navigation"),
+        "kr.danpung.manager" => Some("manager"),
+        "com.android.btsettings" => Some("btsettings"),
+        _ => native_app(app),
+    }
 }
 
 fn jni_owner(message: &str) -> Option<Component> {
@@ -41,8 +56,8 @@ fn jni_owner(message: &str) -> Option<Component> {
     for &(owner, component, method) in OWNERS {
         for (start, _) in message.match_indices(owner) {
             let b = message.as_bytes();
-            if start > 0
-                && (b[start - 1].is_ascii_alphanumeric() || b"_./$".contains(&b[start - 1]))
+            if b.get(start.wrapping_sub(1))
+                .is_some_and(|prev| prev.is_ascii_alphanumeric() || b"_./$".contains(prev))
             {
                 continue;
             }
@@ -62,6 +77,7 @@ struct Row<'a> {
     clock: &'a str,
     pid: &'a str,
     tid: &'a str,
+    level: u8,
     tag: &'a str,
     msg: &'a str,
 }
@@ -103,7 +119,8 @@ fn threadtime(mut line: &str) -> Option<Row<'_>> {
         .iter()
         .position(|&b| priority.as_bytes() == [b])?
         + 2;
-    eligible(tag, level as u8).then_some(Row {
+    Some(Row {
+        level: level as u8,
         day,
         clock,
         pid,
@@ -111,6 +128,12 @@ fn threadtime(mut line: &str) -> Option<Row<'_>> {
         tag,
         msg,
     })
+}
+
+pub(crate) fn text_route(row: &[u8]) -> Option<crate::logd::Route> {
+    let r = threadtime(std::str::from_utf8(row).ok()?)?;
+    let tag = r.tag.as_bytes();
+    Some(crate::logd::Route::lookup(tag, r.level).line(tag, r.msg.as_bytes()))
 }
 
 fn eligible(tag: &str, priority: u8) -> bool {
@@ -129,6 +152,7 @@ enum Owner {
     Pending,
     Unknown,
     Known(Component),
+    AppOnly(Component),
 }
 #[derive(Default)]
 struct Crash {
@@ -161,7 +185,7 @@ impl Crashes {
                 self.next = (slot + 1) % self.slots.len();
                 slot
             });
-            self.slots[i] = Crash {
+            *self.slots.get_mut(i)? = Crash {
                 pid: r.pid.into(),
                 tid: r.tid.into(),
                 day: r.day.into(),
@@ -177,19 +201,25 @@ impl Crashes {
             let app = process
                 .split_once(", PID: ")
                 .and_then(|(app, pid)| (pid == r.pid).then_some(app))
-                .and_then(native_app);
+                .map(|name| match native_app(name) {
+                    Some(component) => Owner::Known(component),
+                    // Additional app diagnostics must not introduce native fuses.
+                    None => incident_app(name).map_or(Owner::Unknown, Owner::AppOnly),
+                });
             crash.owner = if matches!(crash.owner, Owner::Pending) && crash.tid == r.tid {
-                app.map_or(Owner::Unknown, Owner::Known)
+                app.unwrap_or(Owner::Unknown)
             } else {
                 Owner::Unknown
             };
         } else if r.msg.starts_with("FATAL EXCEPTION") {
             crash.owner = Owner::Unknown;
         } else if crash.tid == r.tid {
-            if r.msg
-                .split_once('.')
-                .is_some_and(|(_, tail)| tail.contains("Exception:") || tail.contains("Error:"))
-                || r.msg.starts_with("Caused by: ")
+            if r.msg.split_once('.').is_some_and(|(_, tail)| {
+                tail.contains("Exception:")
+                    || tail.contains("Error:")
+                    || tail.ends_with("Exception")
+                    || tail.ends_with("Error")
+            }) || r.msg.starts_with("Caused by: ")
                 || r.msg.starts_with("Suppressed: ")
             {
                 return Some(crash.owner);
@@ -251,16 +281,10 @@ fn classify(r: &Row, owner: Option<Owner>) -> Option<(Component, &'static str)> 
             _ => return None,
         }
     } else {
-        if r.pid.is_empty() || !r.pid.bytes().all(|c| c.is_ascii_digit()) {
+        if !r.pid.bytes().all(|c| c.is_ascii_digit()) {
             return None;
         }
-        let mut cmd = Vec::new();
-        File::open(crate::path("/proc").join(r.pid).join("cmdline"))
-            .ok()?
-            .take(512)
-            .read_to_end(&mut cmd)
-            .ok()?;
-        native_app(std::str::from_utf8(cmd.split(|&b| b == 0).next()?).ok()?)?
+        process_owner(r.pid.parse().ok()?)?
     };
     Some((component, reason))
 }
@@ -313,7 +337,9 @@ impl Monitor {
             "apps/danpung/dp-manager/common.sh",
         ] {
             match fs::symlink_metadata(parent.join(rel)) {
-                Ok(meta) if meta.is_symlink() && !crate::hooks::storage_alias(&parent.join(rel)) => {
+                Ok(meta)
+                    if meta.is_symlink() && !crate::hooks::storage_alias(&parent.join(rel)) =>
+                {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
                 Ok(_) => (),
@@ -351,7 +377,12 @@ impl Monitor {
             dir,
             generation: generation.into(),
             boot,
-            reader_marker: format!("{generation}:reader:{}", std::process::id()),
+            // A PID can be recycled while an old marker is still readable.
+            reader_marker: format!(
+                "{generation}:reader:{}{:010}",
+                std::process::id(),
+                d_common::hub::boot_ms().unwrap_or_default()
+            ),
             admitted,
             crashes: Crashes::default(),
         })
@@ -387,19 +418,45 @@ impl Monitor {
         result
     }
 
-    fn observe(&mut self, r: Row<'_>) {
+    fn observe(&mut self, r: &Row<'_>) -> Option<Cause> {
         if r.tag == "DanpungNativeEpoch" {
             self.admitted |= r.msg == self.generation || r.msg == self.reader_marker;
         } else if self.admitted {
             let owner = if r.tag == "AndroidRuntime" {
-                self.crashes.track(&r)
+                self.crashes.track(r)
             } else {
                 None
             };
-            if let Some((component, reason)) = classify(&r, owner) {
-                let _ = self.record(component, reason, &r);
+            if let Some((component, reason)) = classify(r, owner) {
+                let _ = self.record(component, reason, r);
+                return Some(Cause::NativeLoad(component, reason));
+            }
+            if let Some(Owner::Known(app) | Owner::AppOnly(app)) = owner {
+                return Some(Cause::JavaCrash(app));
             }
         }
+        None
+    }
+}
+
+fn process_owner(pid: i32) -> Option<Component> {
+    if pid <= 0 {
+        return None;
+    }
+    let mut cmd = Vec::new();
+    File::open(crate::path("/proc").join(pid.to_string()).join("cmdline"))
+        .ok()?
+        .take(512)
+        .read_to_end(&mut cmd)
+        .ok()?;
+    native_app(std::str::from_utf8(cmd.split(|&b| b == 0).next()?).ok()?)
+}
+
+fn fatal(e: logger::Entry<'_>) -> Option<Cause> {
+    if e.tag == b"libc" && e.priority == 7 && e.message.starts_with(b"Fatal signal ") {
+        process_owner(e.pid).map(Cause::NativeCrash)
+    } else {
+        None
     }
 }
 
@@ -410,36 +467,77 @@ fn watch(stdin: bool) -> io::Result<()> {
     } else {
         Some(logger::Readers::open()?)
     };
-    if !monitor.admitted {
-        // 설치자가 이미 기록한 generation 마커도 유효하다. 쓰기 실패 자체는 게이트를 열지 않는다.
+    let zone = Arc::new(Zone::system());
+    let mut recent = crate::incident::monitor_allowed()
+        .then(|| Recorder::new(&monitor.reader_marker, Arc::clone(&zone)));
+    // Native fuses may accept the installation marker or a previous boot.
+    // The incident window always needs its *own* fresh marker in each ring.
+    if !monitor.admitted || recent.is_some() {
         let _ = logger::native_epoch(&monitor.reader_marker, !stdin);
     }
+    if recent.is_some() && !stdin {
+        let _ = logger::incident_epoch(&monitor.reader_marker);
+    }
     if let Some(readers) = &mut readers {
-        let zone = Zone::system();
         readers.run(|entry| {
-            let Ok(tag) = std::str::from_utf8(entry.tag) else {
-                return;
-            };
-            if !eligible(tag, entry.priority) {
-                return;
+            let mut fault = None;
+            if let Ok(tag) = std::str::from_utf8(entry.tag) {
+                if eligible(tag, entry.priority) {
+                    let (day, clock) = zone.stamp(entry.sec, entry.nsec);
+                    let (pid, tid) = (entry.pid.to_string(), entry.tid.to_string());
+                    for msg in String::from_utf8_lossy(entry.message).lines() {
+                        let observed = monitor.observe(&Row {
+                            day: &day,
+                            clock: &clock,
+                            pid: &pid,
+                            tid: &tid,
+                            level: entry.priority,
+                            tag,
+                            msg: msg.trim(),
+                        });
+                        fault = observed.or(fault);
+                    }
+                }
             }
-            let (day, clock) = zone.stamp(entry.sec, entry.nsec);
-            let (pid, tid) = (entry.pid.to_string(), entry.tid.to_string());
-            for msg in String::from_utf8_lossy(entry.message).lines() {
-                monitor.observe(Row {
-                    day: &day,
-                    clock: &clock,
-                    pid: &pid,
-                    tid: &tid,
-                    tag,
-                    msg: msg.trim(),
-                });
+            if let Some(recorder) = recent.as_mut() {
+                recorder.receive(
+                    entry,
+                    None,
+                    monitor.admitted,
+                    fault.or_else(|| fatal(entry)),
+                );
             }
         })
     } else {
         for row in io::stdin().lock().split(b'\n') {
-            if let Some(r) = threadtime(&String::from_utf8_lossy(&row?)) {
-                monitor.observe(r);
+            let row = row?;
+            let line = String::from_utf8_lossy(&row);
+            let Some(r) = threadtime(&line) else { continue };
+            let fault = if eligible(r.tag, r.level) {
+                monitor.observe(&r)
+            } else {
+                None
+            };
+            if let Some(recorder) = recent.as_mut() {
+                let (Ok(pid), Ok(tid)) = (r.pid.parse(), r.tid.parse()) else {
+                    continue;
+                };
+                let entry = logger::Entry {
+                    ring: logger::RingId::Main,
+                    sec: 0,
+                    nsec: 0,
+                    pid,
+                    tid,
+                    priority: r.level,
+                    tag: r.tag.as_bytes(),
+                    message: r.msg.as_bytes(),
+                };
+                recorder.receive(
+                    entry,
+                    Some(line.as_bytes()),
+                    monitor.admitted,
+                    fault.or_else(|| fatal(entry)),
+                );
             }
         }
         Ok(())
@@ -447,6 +545,7 @@ fn watch(stdin: bool) -> io::Result<()> {
 }
 
 pub fn install_signals() -> bool {
+    // SAFETY: terminate only calls _exit and conforms to the signal ABI.
     [1, 2, 15]
         .iter()
         .all(|&sig| unsafe { signal(sig, terminate) } != usize::MAX)

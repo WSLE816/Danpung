@@ -66,8 +66,10 @@ public final class DanpungTurn {
     static int emittedEvent = -1;
     static int emittedSide;
     static int emittedMeters = -1;
+    static int tunnelMeters = -1;
     
     static int emittedType;
+    static boolean arrivalOnEnd;
     static int nPair, nCont, nNone;
     static final String[] ROADS = new String[16];
     static int roadNext;
@@ -459,11 +461,14 @@ public final class DanpungTurn {
     /** Integrated PR #75 main TBT format; unknown semantics keep the OEM arguments. */
     public static int[] standard(int icon, float direction, float distance, int unit) {
         try {
+            int visible = tunnelMeters;
+            tunnelMeters = -1;
             if (broken || emittedEvent < 0 || !(distance >= 0f)) return null;
             // PR #75 uses the raw meter callback, not its rounded km/mi/ft/yd
             // display value; AR window and 20 m boundaries must not move with units.
             
-            return DanpungStandard.formatHeld(emittedEvent, emittedSide, icon, (int) direction, emittedMeters, emittedType);
+            return DanpungStandard.formatHeld(emittedEvent, emittedSide, icon, (int) direction,
+                    visible > 0 ? visible : emittedMeters, emittedType);
         } catch (Throwable t) {
             return null;
         }
@@ -507,6 +512,7 @@ public final class DanpungTurn {
             emittedSide = 0;
             emittedMeters = -1;
             emittedType = 0;
+            arrivalOnEnd = false;
             DanpungStandard.releaseHold(); 
             burst = '-';
             lastPass = 0;

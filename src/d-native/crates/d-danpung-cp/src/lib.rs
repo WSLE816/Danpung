@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
 #![no_std]
+#![cfg_attr(not(test), deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks))]
 
 pub mod bplist;
 pub mod catalog;
@@ -49,22 +50,9 @@ mod tests {
     #[test]
     fn stream_cipher_and_ui_sync_const_initializers_are_all_zero_for_bss() {
         let cipher = super::StreamCipher::new();
-        let cipher_bytes = unsafe {
-            core::slice::from_raw_parts(
-                core::ptr::from_ref(&cipher).cast::<u8>(),
-                core::mem::size_of_val(&cipher),
-            )
-        };
-        assert!(cipher_bytes.iter().all(|&b| b == 0));
-
+        assert!(cipher.cleared_for_test());
         let ui = super::UiSyncState::new();
         assert_eq!(ui.phone_pref(), super::ui_sync::PREF_NONE);
-        let ui_bytes = unsafe {
-            core::slice::from_raw_parts(
-                core::ptr::from_ref(&ui).cast::<u8>(),
-                core::mem::size_of_val(&ui),
-            )
-        };
-        assert!(ui_bytes.iter().all(|&b| b == 0));
+        assert!(ui.cleared_for_test());
     }
 }

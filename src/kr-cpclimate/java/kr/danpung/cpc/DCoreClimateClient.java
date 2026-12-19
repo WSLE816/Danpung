@@ -22,7 +22,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
     private static final long TELEMETRY_REFRESH_MS = 2000L;
     private static final int WORD_BYTES = 4 * AaClimateMap.REPLY_WORDS;
     // SHA-256(ASCII 버전 || danpung_contract.toml 원문)의 상위 64비트를 HELLO에 LE로 전송한다.
-    private static final long BUILD_HASH = 0x50cee6e900fb1876L;
+    private static final long BUILD_HASH = 0xb4c021eb9b0c45dcL;
     static class Wire {
         int open() { return DCarPlayBridge.open(CHANNEL); }
         int send(int fd, byte[] frame, int timeoutMs) { return DCarPlayBridge.send(CHANNEL, fd, frame, timeoutMs); }
@@ -42,7 +42,9 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
             this.received = mono();
             words = new int[AaClimateMap.REPLY_WORDS];
             for (int i = 0; i < words.length; i++) words[i] = get32(frame, start + 4 * i);
-            this.caps = AaClimateMap.step(words) == AaClimateMap.ANSWERED ? caps : -1;
+            this.caps = AaClimateMap.step(words) == AaClimateMap.ANSWERED && caps >= 0
+                    ? (caps & ~CpClimateCatalog.TEMPERATURE_MASK)
+                      | (CpClimateCatalog.range(CpClimateCatalog.profile(words)) << 29) : -1;
         }
     }
 
@@ -145,15 +147,14 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
             return state[0] != null && state[0].car == this && !state[0].themeOnly;
         }
     }
-    boolean driverOnlyDetected() {
+    boolean canWrite(long iid, Object value) {
+        if (iid != ClimateMap.DRIVER_TARGET && iid != ClimateMap.PASSENGER_TARGET
+                && iid != ClimateMap.DRIVER_ON && iid != ClimateMap.DRIVER_ZONE_ON
+                && iid != ClimateMap.PASSENGER_ON && iid != ClimateMap.PASSENGER_ZONE_ON
+                && iid != ClimateMap.ZONES_SYNCED) return true;
         Snapshot s = fresh();
         return s != null && AaClimateMap.step(s.words) == AaClimateMap.ANSWERED
-                && (s.words[AaClimateMap.DRIVER_ONLY] == 1 || DCoreCpMap.driverOnlyOperable(s.words));
-    }
-    boolean tempUnitKnown() {
-        Snapshot s = fresh();
-        return s != null && AaClimateMap.step(s.words) == AaClimateMap.ANSWERED
-                && ((s.words[1] >= 32 && s.words[1] <= 65) || (s.words[8] >= 32 && s.words[8] <= 65));
+                && DCoreCpMap.canWrite(s.words, s.caps, iid, value);
     }
 
     void seed(VehicleState session) {
@@ -373,6 +374,10 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
                 continue;
             }
             if (AaClimateMap.step(s.words) != AaClimateMap.ANSWERED) return;
+            if (!g.allowed(s.words, s.caps)) {
+                index++;
+                continue;
+            }
             int current = s.words[AaClimateMap.FIELD[g.op]];
             if (current == g.value) {
                 index++;

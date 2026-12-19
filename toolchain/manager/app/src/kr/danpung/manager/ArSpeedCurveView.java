@@ -190,7 +190,7 @@ final class ArSpeedCurveView extends View {
         float y350 = plotB - clamp(350f / Y_MAX_M, 0f, 1f) * plotH;
         float y1000 = plotB - clamp(1000f / Y_MAX_M, 0f, 1f) * plotH;
         stroke.setStrokeWidth(1f);
-        stroke.setColor(GRID_LINE);
+        stroke.setColor(DanpungColors.light ? 0x1c35271f : GRID_LINE);
         canvas.drawLine(plotL, y350, plotR, y350, stroke);
         canvas.drawLine(plotL, y1000, plotR, y1000, stroke);
         stroke.setColor(DanpungColors.WELL_BORDER);
@@ -214,7 +214,7 @@ final class ArSpeedCurveView extends View {
             stroke.setStrokeWidth(dp(2f));
             canvas.drawLine(plotL, fy, plotR, fy, stroke);
         } else {
-            stroke.setColor(FIXED_MUTED);
+            stroke.setColor(DanpungColors.light ? 0x8062615a : FIXED_MUTED);
             stroke.setStrokeWidth(dp(1f));
             canvas.drawLine(plotL, fy, plotR, fy, stroke);
         }
@@ -254,10 +254,10 @@ final class ArSpeedCurveView extends View {
             canvas.drawCircle(x1, y1, dotR, fill);
             canvas.drawCircle(x2, y2, dotR, fill);
         } else {
-            stroke.setColor(SPEED_PREVIEW);
+            stroke.setColor(DanpungColors.light ? 0x9c066795 : SPEED_PREVIEW);
             stroke.setStrokeWidth(dp(1.2f));
             canvas.drawPath(linePath, stroke);
-            fill.setColor(SPEED_PREVIEW);
+            fill.setColor(DanpungColors.light ? 0x9c066795 : SPEED_PREVIEW);
             canvas.drawCircle(x1, y1, dp(1.8f), fill);
             canvas.drawCircle(x2, y2, dp(1.8f), fill);
         }

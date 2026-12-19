@@ -25,6 +25,8 @@ class DClimateOem {
     final int[] codes = new int[DClimateProtocol.METHODS.length];
     final long abi;
     private final Method getService;
+    private final int extendedCode = DClimateCarApi.code(DClimateCarApi.DATC, "isSupportExtTempRange", "()Z");
+    private final int evLoHiCode = DClimateCarApi.code(DClimateCarApi.DATC, "isSupportEVLoHiDisp", "()Z");
 
     DClimateOem() {
         long mask = 0;
@@ -58,17 +60,27 @@ class DClimateOem {
 
     int invoke(IBinder b, int index, int[] args) throws Exception {
         DClimateProtocol.Method m = DClimateProtocol.METHODS[index];
+        return transaction(b, m.service, codes[index], m.result, args);
+    }
+
+    private static int optionalFlag(IBinder b, int code) {
+        if (code <= 0) return -1;
+        try { return transaction(b, 1, code, 'Z', NO_ARGS); }
+        catch (Exception unavailable) { return -1; }
+    }
+
+    private static int transaction(IBinder b, int service, int code, char result, int[] args) throws Exception {
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
-            data.writeInterfaceToken(INTERFACES[m.service]);
+            data.writeInterfaceToken(INTERFACES[service]);
             for (int arg : args) data.writeInt(arg);
-            if (!b.transact(codes[index], data, reply, 0)) throw new IllegalStateException("transact");
+            if (!b.transact(code, data, reply, 0)) throw new IllegalStateException("transact");
             reply.readException();
-            if (m.write()) return 0;
+            if (result == 'V') return 0;
             if (reply.dataAvail() < 4) throw new IllegalStateException("short reply");
-            if (m.result == 'F') return Float.floatToRawIntBits(reply.readFloat());
+            if (result == 'F') return Float.floatToRawIntBits(reply.readFloat());
             int v = reply.readInt();
-            if (m.result == 'Z' && v != 0 && v != 1) throw new IllegalStateException("boolean");
+            if (result == 'Z' && v != 0 && v != 1) throw new IllegalStateException("boolean");
             return v;
         } finally {
             data.recycle();
@@ -205,6 +217,9 @@ class DClimateOem {
         if (m.write() && !allows(call)) return DClimateProtocol.result(call.id, DClimateProtocol.LOCKED, 0, 0);
         try {
             int value = invoke(b, call.index, call.args);
+            if (m.id == 0x0107 && (extendedCode > 0 || evLoHiCode > 0))
+                return DClimateProtocol.rangeResult(call.id, value, optionalFlag(b, extendedCode),
+                        optionalFlag(b, evLoHiCode));
             return DClimateProtocol.result(call.id, DClimateProtocol.OK, m.write() ? 0 : 1, value);
         } catch (Throwable failure) {
             return DClimateProtocol.result(call.id, DClimateProtocol.BINDER, 0, 0);

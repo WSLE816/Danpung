@@ -30,6 +30,13 @@ POST_R2_PROPS = (
     "persist.danpung.cp.nav.db",
     "persist.danpung.cp.stab",
     "persist.danpung.aa.lanes",
+    "persist.danpung.aa.circle",
+    "persist.danpung.warn.guard",
+    "persist.danpung.boot.confirm",
+    "persist.danpung.arrival",
+    "persist.danpung.tunnel",
+    "persist.danpung.tunnel.max",
+    "persist.danpung.tunnel.exit",
     "persist.danpung.lanes.always",
 )
 MEMBERS = ("dp-manager/settings.sh", "dp-manager/control.sh", "dp-manager/common.sh", "scripts/preun.sh")
@@ -134,7 +141,7 @@ fi
 printf 'write %s %s\n' "$1" "$2" >> "$F11_TRACE"
 printf '%s' "$2" > "$F11_LIVE/$1" || exit 1
 case "$1" in persist.*) printf '%s' "$2" > "$F11_DISK/$1" ;; esac""")
-        expected_count = 38 if (not self.native and self._testMethodName != "test_f11_r1_apply_oracle") else 46
+        expected_count = 38 if (not self.native and self._testMethodName != "test_f11_r1_apply_oracle") else 53
         self.assertEqual(len(self.expected), expected_count)
         self.seed_residues()
         if self.native:

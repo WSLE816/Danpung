@@ -10,10 +10,11 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.Log;
 
-/** The navigation Application owns the last map mode. A single volatile
- * property publishes all inputs atomically, even when recording is off. */
+/** The navigation Application publishes complete observations, even when
+ * recording is off. The first in this ignition cycle survives writer restarts. */
 final class DanpungMapTheme extends BroadcastReceiver {
     private static final String MAP_KEY = "sys.danpung.maptheme";
+    private static final String FIRST_KEY = "sys.danpung.mtfirst";
     private static final String AA_KEY = "sys.danpung.mtaa";
     private static final String CP_KEY = "sys.danpung.mtcp";
     private static final String GEN = "sys.danpung.accgen";
@@ -21,7 +22,7 @@ final class DanpungMapTheme extends BroadcastReceiver {
     private static final String PERMISSION = "android.permission.WRITE_SECURE_SETTINGS";
     private static DanpungMapTheme registered;
     private int cycle = -1, count;
-    private Intent pending;
+    private Intent pending, firstPending;
 
     private static int integer(String s) {
         int n = Integer.parseInt(s);
@@ -53,6 +54,15 @@ final class DanpungMapTheme extends BroadcastReceiver {
         } catch (Throwable denied) { return false; }
     }
 
+    private static boolean rememberFirst(int gen, String row) {
+        try {
+            if (generation() != gen) return false;
+            if (SystemProperties.get(FIRST_KEY,"").startsWith("v1;" + gen + ";1;1;")) return true;
+            SystemProperties.set(FIRST_KEY,row);
+            return row.equals(SystemProperties.get(FIRST_KEY,"")) && generation() == gen;
+        } catch (Throwable denied) { return false; }
+    }
+
     /** Runs before the stock boot receiver or service, even without a map window. */
     static synchronized void attach(Context app,Handler handler) {
         if (registered != null || app == null || handler == null) return;
@@ -67,13 +77,13 @@ final class DanpungMapTheme extends BroadcastReceiver {
         } catch (Throwable unavailable) { /* direct observation still works */ }
         // A restarted navigation process must first establish its own observation.
         boolean ok = publish(gen,"v1;" + gen + ";" + (registered == null ? 0 : 1) + ";0;-1;0;-1;-1;0");
-        if (!ok && registered != null) receiver.relay(app,gen,-1,0,-1,-1,0);
+        if (!ok && registered != null) receiver.relay(app,gen,-1,0,-1,-1,0,false);
         event("register",0,Math.max(0,gen),0,-1,-1,registered == null ? 6 : ok ? 0 : 7);
     }
 
-    // Navigation may run under an application UID. A late PP registration
-    // requests only the latest observation, never a property name or command.
-    private void relay(Context app,int gen,int mode,long ms,int dim,int light,int ui) {
+    // A late PhoneProjection receiver can recover the first observation
+    // without ever replaying that historical value over the latest map mode.
+    private void relay(Context app,int gen,int mode,long ms,int dim,int light,int ui,boolean firstOnly) {
         if (gen < 0 || gen != generation()) return;
         try {
             Intent value = new Intent("kr.danpung.action.MAP_THEME");
@@ -82,7 +92,12 @@ final class DanpungMapTheme extends BroadcastReceiver {
             value.putExtra("gen",gen).putExtra("reg",1).putExtra("seq",count).putExtra("mode",mode);
             value.putExtra("hi",(int)(ms >>> 32)).putExtra("lo",(int)ms);
             value.putExtra("dim",dim).putExtra("illum",light).putExtra("ui",ui);
-            pending = value;
+            if (firstOnly) {
+                firstPending = value.putExtra("firstOnly",1);
+            } else {
+                pending = value;
+                if (count == 1) firstPending = value;
+            }
             app.sendBroadcast(value);
         } catch (Throwable unavailable) { /* keep the live AA and CP subscriptions */ }
     }
@@ -98,6 +113,9 @@ final class DanpungMapTheme extends BroadcastReceiver {
         try {
             synchronized (DanpungMapTheme.class) { if (registered != this) return; }
             if (intent != null && READY.equals(intent.getAction())) {
+                if (firstPending != null && firstPending != pending
+                        && firstPending.getIntExtra("gen",-2) == generation())
+                    context.sendBroadcast(firstPending.putExtra("firstOnly",1));
                 if (pending != null && pending.getIntExtra("gen",-2) == generation())
                     context.sendBroadcast(pending);
                 return;
@@ -110,13 +128,15 @@ final class DanpungMapTheme extends BroadcastReceiver {
             int light = DanpungProjectionNight.illumination(video,dim);
             int ui = DanpungProjectionNight.uiMode();
             if (generation() != gen || now <= 0) return;
-            if (cycle != gen) { cycle = gen; count = 0; }
+            if (cycle != gen) { cycle = gen; count = 0; firstPending = null; }
             // Reserve zero for the initial state. The porter treats 0x7f...... literals as resources.
             if (++count <= 0) count = 1;
-            boolean ok = publish(gen,"v1;" + gen + ";1;" + count + ";" + mode + ";" + now
-                    + ";" + dim + ";" + light + ";" + ui);
+            String row = "v1;" + gen + ";1;" + count + ";" + mode + ";" + now
+                    + ";" + dim + ";" + light + ";" + ui;
+            boolean firstOk = count != 1 || rememberFirst(gen,row);
+            boolean ok = publish(gen,row);
             if (ok) pending = null;
-            else relay(context,gen,mode,now,dim,light,ui);
+            if (!ok || !firstOk) relay(context,gen,mode,now,dim,light,ui,ok);
             event("receive",0,gen,count,mode,0,ok ? 0 : 7);
         } catch (Throwable ignored) { /* do not disrupt navigation or the cluster handler */ }
     }
@@ -153,6 +173,14 @@ final class DanpungMapTheme extends BroadcastReceiver {
                 age = now - time;
                 if ((d >= 0 && d != dim) || (l >= 0 && illum != l) || (u != 0 && ui != u)
                         || gen != generation()) { rc = 3; return; }
+                // A process restart can also produce sequence one. Require
+                // identity with the ignition's first observation. Leave the
+                // palette unset, so the next live map event always takes over.
+                if (n == 1 && m == 1 && (why == 1 || why == 2)
+                        && raw.equals(SystemProperties.get(FIRST_KEY,""))) {
+                    rc = why == 1 ? 8 : 9;
+                    return;
+                }
                 mode = m;
                 rc = 0;
             } catch (Throwable malformed) { rc = 5; }

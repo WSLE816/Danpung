@@ -148,8 +148,8 @@ pub(super) static CORE:Recipe = Recipe {
 };
 pub(super) static IAP2:Recipe = Recipe {
     soname:"libiap2session.so",
-    spec_sha:"648f269d55e0b30cb00cfa5af9f5f8b96b53314748dc669db3f73b459e70b2b7",
-    sha:"b182a2bdf2fa329e435a2f33fea9ccf7a5d7eb57c9d0c1ca8e02d28ce1c63bf4", table:0, target:2, build:b"DI2097r3",
+    spec_sha:"6ff55fe7a43ba670ce2d730f9964731b0d2651ab522d88931cbc401212f72f56",
+    sha:"19e5ce334c79b518b98b03c5280d40cc7e885adf8b035d1e61a6113bec8988f7", table:0, target:2, build:b"DI2097r3",
     anchors:&[
         Anchor { label:"value", section:".text", owner:"iAP2ControlIden_WirelessGetPointer", back:8, len:24, mask:&[8, 9, 10, 11], tag:(0,63), sha:"757c5ae37812a7aadeef02a2ee9901c357803f4c07219fb9d0719c6bd77740bf" },
         Anchor { label:"group", section:".text", owner:"iAP2ControlIden_GetGroupCbPointer", back:8, len:24, mask:&[8, 9, 10, 11], tag:(0,233), sha:"c806105a31ad78cf2cbb3cbd8bbdb9897eeb049ee67a27500e3d1177942fa225" },

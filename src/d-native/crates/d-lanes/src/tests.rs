@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::lanes::{aa_step_hint, encode_lane, recolour_frame};
+use super::lanes::{aa_frame, aa_step_hint, cp_frame, encode_lane, recolour_frame, AA_INPUT_BYTES};
 
 type Arrow = (u8, u8); // (direction, colour)
 type Lane = (u8, [u8; 3]);
@@ -23,6 +23,128 @@ fn pack(arrows: &[Arrow]) -> i32 {
         .fold(arrows.len() as i32, |p, (i, &(a, c))| {
             p | (i32::from(a | c << 4) << (4 + 8 * i))
         })
+}
+
+#[test]
+fn cp_batch_matches_single_lane_for_every_slot_mark_status_and_hint() {
+    let mut tested = 0;
+    for value in 0..729 {
+        let geometry = [(value % 9) as u8, (value / 9 % 9) as u8, (value / 81) as u8];
+        for info in 0..32u8 {
+            let has_mark = (0..3).any(|j| geometry[j] != 0 && info & (1 << j) != 0);
+            let mut input = [(0, 0); 3];
+            let mut count = 0;
+            for (j, &code) in geometry.iter().enumerate() {
+                if code == 0 {
+                    continue;
+                }
+                let marked = info & (1 << j) != 0;
+                let raw = i32::from(info >> 3) - 1;
+                let colour = if raw == 0 || (raw >= 1 && has_mark && !marked) {
+                    3
+                } else if raw == 2 && marked {
+                    2
+                } else {
+                    1
+                };
+                input[count] = (code, colour);
+                count += 1;
+            }
+            for hint in 0..=8 {
+                let mut f = [0x77; 81];
+                f[0] = 0xf1;
+                f[1] = 1;
+                f[19..22].copy_from_slice(&geometry);
+                let expected = encode_lane(0, 1, pack(&input[..count]), hint);
+                let got =
+                    cp_frame(&mut f, u64::from(info), hint).map(|()| (f[3], [f[19], f[20], f[21]]));
+                assert_eq!(got, expected, "{geometry:?} {info} {hint}");
+                assert!(f[4..19].iter().chain(&f[22..]).all(|&v| v == 0x77));
+                tested += 1;
+            }
+        }
+    }
+    assert_eq!(tested, 209952);
+}
+
+#[test]
+fn aa_batch_compares_all_three_token_rows_against_scalar_encoding() {
+    let shapes = [1, 8, 2, 7, 3, 6, 4, 5, 5];
+    let mut tested = 0;
+    for mut value in 0..27usize.pow(3) {
+        let mut tokens = [3, 0, 0, 0];
+        let mut row = [(0, 0); 3];
+        for (entry, token) in row.iter_mut().zip(&mut tokens[1..]) {
+            let v = value % 27;
+            value /= 27;
+            *entry = (shapes[v % 9], [1, 3, 2][v / 9]);
+            *token = (v % 9 + 1 + (v / 9) * 16) as u8;
+        }
+        let mut rec = 0u16;
+        for (code, colour) in row {
+            if colour == 2 {
+                rec |= 1 << code;
+            }
+        }
+        for mode in 0..4 {
+            let adjusted = row.map(|(code, colour)| match colour {
+                2 if mode & 2 == 0 => (code, 1),
+                3 if mode & 1 == 0 || rec == 0 => (code, 1),
+                _ => (code, colour),
+            });
+            for kind in [0, 5, 6] {
+                let mut hint = aa_step_hint(kind, 0, 0);
+                if hint == 0 && rec.count_ones() == 1 {
+                    hint = rec.trailing_zeros() as i32;
+                }
+                let expected = encode_lane(0, 1, pack(&adjusted), hint);
+                let result = aa_frame(&tokens, kind, mode).map(|f| (f[3], [f[19], f[20], f[21]]));
+                assert_eq!(result, expected, "{tokens:?} {kind} {mode}");
+                tested += 1;
+            }
+        }
+    }
+    assert_eq!(tested, 236196);
+}
+
+#[test]
+fn whole_frame_bounds_and_cross_lane_recommendations() {
+    let mut max = [0x11; AA_INPUT_BYTES];
+    for row in max.chunks_exact_mut(17) {
+        row[0] = 16;
+    }
+    max[AA_INPUT_BYTES - 1] = 0x24;
+    let frame = aa_frame(&max, 0, 3).unwrap();
+    assert_eq!(&frame[..3], &[0xf1, 16, 0]);
+    assert_eq!(&frame[3..18], &[3; 15]);
+    assert_eq!(frame[18], 9);
+    assert_eq!(&frame[64..], &[9, 12, 0]);
+    assert!(aa_frame(&max[..AA_INPUT_BYTES - 1], 0, 3).is_none());
+    assert!(aa_frame(&[1; 34], 0, 3).is_none());
+    assert!(aa_frame(&[1, 2], 0, 4).is_none());
+    let invalid: &[&[u8]] = &[
+        &[],
+        &[0],
+        &[1],
+        &[1, 0],
+        &[1, 10],
+        &[1, 0x31],
+        &[17; 18],
+        &[4, 1, 2, 3, 4],
+        &[1, 5, 1, 0xff],
+    ];
+    for row in invalid {
+        assert!(aa_frame(row, 0, 3).is_none(), "{row:?}");
+    }
+    let mut f = [0; 43];
+    f[0] = 0xf1;
+    f[1] = 1;
+    f[19] = 7;
+    assert!(cp_frame(&mut f[..42], 0, 0).is_none());
+    assert!(cp_frame(&mut f, 0x20, 0).is_none());
+    assert!(cp_frame(&mut f, 0, 9).is_none());
+    f[1] = 9;
+    assert!(cp_frame(&mut f, 0, 0).is_none());
 }
 
 fn wire_family(code: u8) -> u8 {
@@ -378,14 +500,33 @@ mod jni_contract {
         static REGS: Cell<u32> = const { Cell::new(0) };
         static NONNATIVE_AT: Cell<i32> = const { Cell::new(-1) };
         static GOOD_AT: Cell<i32> = const { Cell::new(0) };
-        static ENV_PTR: Cell<usize> = const { Cell::new(0) };
+        static ENV_PTR: Cell<JniEnv> = const { Cell::new(ptr::null_mut()) };
         static FRAMES: Cell<i32> = const { Cell::new(0) };
+        static ERROR: Cell<Option<&'static str>> = const { Cell::new(None) };
     }
 
-    static mut GOOD_TOKEN: u8 = 0;
-    static mut BAD_TOKEN: u8 = 0;
+    static GOOD_TOKEN: u8 = 1;
+    static BAD_TOKEN: u8 = 2;
 
-    fn reset() {
+    fn fault(reason: &'static str) {
+        ERROR.set(Some(reason));
+        PENDING.set(true);
+    }
+
+    // Keep all assertions outside the non-unwinding JNI ABI.
+    struct CallCheck;
+    impl Drop for CallCheck {
+        fn drop(&mut self) {
+            ENV_PTR.set(ptr::null_mut());
+            if !std::thread::panicking() {
+                assert_eq!(ERROR.get(), None);
+                assert_eq!(FRAMES.get(), 0);
+            }
+        }
+    }
+
+    fn reset() -> CallCheck {
+        ERROR.set(None);
         PENDING.with(|v| v.set(false));
         CLEARS.with(|v| v.set(0));
         WRITES.with(|v| v.set(0));
@@ -396,43 +537,56 @@ mod jni_contract {
         NONNATIVE_AT.with(|v| v.set(-1));
         GOOD_AT.with(|v| v.set(0));
         FRAMES.with(|v| v.set(0));
+        CallCheck
     }
 
     unsafe extern "system" fn get_env(_: JavaVm, out: *mut JniEnv, ver: i32) -> i32 {
-        assert_eq!(ver, JNI_VERSION_1_6);
-        *out = ENV_PTR.with(Cell::get) as JniEnv;
+        if ver != JNI_VERSION_1_6 || out.is_null() {
+            fault("invalid GetEnv");
+            return -1;
+        }
+        // SAFETY: the mock getter receives room for one live JNIEnv.
+        unsafe { out.write(ENV_PTR.get()) };
         0
     }
 
     unsafe extern "system" fn find_class(_: JniEnv, name: *const c_char) -> *mut c_void {
-        assert!(!PENDING.with(Cell::get));
-        assert_eq!(FRAMES.with(Cell::get), 1);
+        if PENDING.get() || FRAMES.get() != 1 || name.is_null() {
+            fault("invalid FindClass");
+            return ptr::null_mut();
+        }
         let ord = LOOKUPS.with(|c| {
             let v = c.get();
-            c.set(v + 1);
+            c.set(v.saturating_add(1));
             v as i32
         });
-        let got = CStr::from_ptr(name).to_str().unwrap();
+        // SAFETY: FindClass receives a terminated name in the caller's frame.
+        let got = unsafe { CStr::from_ptr(name) }.to_bytes();
         let expected = if ord == 0 {
             std::string::String::from("kr/danpung/dnative/DLanesBridge")
         } else {
             std::format!("kr/danpung/dnative/DLanesBridge$nms{ord}")
         };
-        assert_eq!(got, expected);
+        if got != expected.as_bytes() {
+            fault("incorrect owner lookup order");
+            return ptr::null_mut();
+        }
         if ord == NONNATIVE_AT.with(Cell::get) {
-            return ptr::addr_of_mut!(BAD_TOKEN).cast();
+            return ptr::from_ref(&BAD_TOKEN).cast_mut().cast();
         }
         if ord == GOOD_AT.with(Cell::get) {
-            return ptr::addr_of_mut!(GOOD_TOKEN).cast();
+            return ptr::from_ref(&GOOD_TOKEN).cast_mut().cast();
         }
         PENDING.with(|p| p.set(true));
         ptr::null_mut()
     }
 
     unsafe extern "system" fn clear_exception(_: JniEnv) {
-        assert!(PENDING.with(Cell::get));
-        PENDING.with(|p| p.set(false));
-        CLEARS.with(|c| c.set(c.get() + 1));
+        if !PENDING.get() {
+            return fault("ExceptionClear without exception");
+        }
+        PENDING.set(false);
+        CLEARS.set(CLEARS.get().saturating_add(1));
     }
 
     unsafe extern "system" fn check_exception(_: JniEnv) -> u8 {
@@ -440,16 +594,18 @@ mod jni_contract {
     }
 
     unsafe extern "system" fn push_frame(_: JniEnv, cap: i32) -> i32 {
-        assert!(!PENDING.with(Cell::get));
-        assert!(cap >= 1);
-        assert_eq!(FRAMES.with(Cell::get), 0);
+        if PENDING.get() || cap < 1 || FRAMES.get() != 0 {
+            fault("PushLocalFrame contract");
+            return -1;
+        }
         FRAMES.with(|f| f.set(1));
         0
     }
 
     unsafe extern "system" fn pop_frame(_: JniEnv, res: *mut c_void) -> *mut c_void {
-        assert!(!PENDING.with(Cell::get));
-        assert_eq!(FRAMES.with(Cell::get), 1);
+        if PENDING.get() || FRAMES.get() != 1 {
+            fault("PopLocalFrame contract");
+        }
         FRAMES.with(|f| f.set(0));
         res
     }
@@ -460,31 +616,43 @@ mod jni_contract {
         methods: *const NativeMethod,
         count: i32,
     ) -> i32 {
-        assert!(!PENDING.with(Cell::get));
-        assert_eq!(FRAMES.with(Cell::get), 1);
-        assert!(!methods.is_null() && count == 4);
-        REGS.with(|r| r.set(r.get() + 1));
-        if cls == ptr::addr_of_mut!(BAD_TOKEN).cast() {
+        if PENDING.get() || FRAMES.get() != 1 || methods.is_null() || count != 6 {
+            fault("RegisterNatives contract");
+            return -1;
+        }
+        REGS.set(REGS.get().saturating_add(1));
+        if cls == ptr::from_ref(&BAD_TOKEN).cast_mut().cast() {
             PENDING.with(|p| p.set(true));
             return -1;
         }
-        assert_eq!(cls, ptr::addr_of_mut!(GOOD_TOKEN).cast());
+        if cls != ptr::from_ref(&GOOD_TOKEN).cast_mut().cast() {
+            fault("unexpected owner class");
+            return -1;
+        }
         0
     }
 
     unsafe extern "system" fn array_length(_: JniEnv, array: *mut c_void) -> i32 {
-        assert!(!PENDING.with(Cell::get));
-        (*(array.cast::<MockBytes>())).len
+        if PENDING.get() || array.is_null() {
+            fault("GetArrayLength contract");
+            return -1;
+        }
+        // SAFETY: only live MockBytes instances are used as byte[] handles.
+        unsafe { (*array.cast::<MockBytes>()).len }
     }
 
-    unsafe extern "system" fn wrong_boolean_trap(
-        _: JniEnv,
-        _: *mut c_void,
-        _: i32,
-        _: i32,
-        _: *mut c_void,
-    ) {
-        panic!("BooleanArrayRegion slot 199/207 must never be called");
+    unsafe extern "system" fn bad_get(_: JniEnv, _: *mut c_void, _: i32, _: i32, _: *mut u8) {
+        fault("Boolean getter for a byte array");
+    }
+
+    unsafe extern "system" fn bad_set(_: JniEnv, _: *mut c_void, _: i32, _: i32, _: *const u8) {
+        fault("Boolean setter for a byte array");
+    }
+
+    fn valid_range(arr: &MockBytes, start: i32, len: i32) -> Option<core::ops::Range<usize>> {
+        let end = start.checked_add(len)?;
+        (start >= 0 && end >= start && end <= arr.len && end as usize <= arr.data.len())
+            .then_some(start as usize..end as usize)
     }
 
     unsafe extern "system" fn get_byte_region(
@@ -494,16 +662,20 @@ mod jni_contract {
         len: i32,
         dst: *mut u8,
     ) {
-        assert!(!PENDING.with(Cell::get));
+        if PENDING.get() || array.is_null() || dst.is_null() {
+            return fault("invalid getter");
+        }
         if FAIL_GET.with(|f| f.replace(false)) {
             PENDING.with(|p| p.set(true));
             return;
         }
-        let arr = &*(array.cast::<MockBytes>());
-        let s = usize::try_from(start).unwrap();
-        let n = usize::try_from(len).unwrap();
-        assert!(s + n <= usize::try_from(arr.len).unwrap());
-        ptr::copy_nonoverlapping(arr.data.as_ptr().add(s), dst, n);
+        // SAFETY: the caller lends this mock array for the synchronous getter.
+        let arr = unsafe { &*array.cast::<MockBytes>() };
+        let Some(bytes) = valid_range(arr, start, len).and_then(|r| arr.data.get(r)) else {
+            return fault("getter range");
+        };
+        // SAFETY: the native workspace has room for len disjoint bytes.
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
     }
 
     unsafe extern "system" fn set_byte_region(
@@ -513,17 +685,21 @@ mod jni_contract {
         len: i32,
         src: *const u8,
     ) {
-        assert!(!PENDING.with(Cell::get));
+        if PENDING.get() || array.is_null() || src.is_null() {
+            return fault("invalid setter");
+        }
         if FAIL_SET.with(|f| f.replace(false)) {
             PENDING.with(|p| p.set(true));
             return;
         }
-        let arr = &mut *(array.cast::<MockBytes>());
-        let s = usize::try_from(start).unwrap();
-        let n = usize::try_from(len).unwrap();
-        assert!(s + n <= usize::try_from(arr.len).unwrap());
-        ptr::copy_nonoverlapping(src, arr.data.as_mut_ptr().add(s), n);
-        WRITES.with(|w| w.set(w.get() + 1));
+        // SAFETY: no getter borrow survives into this synchronous setter.
+        let arr = unsafe { &mut *array.cast::<MockBytes>() };
+        let Some(bytes) = valid_range(arr, start, len).and_then(|r| arr.data.get_mut(r)) else {
+            return fault("setter range");
+        };
+        // SAFETY: the caller provides len initialized bytes in a separate work buffer.
+        unsafe { ptr::copy_nonoverlapping(src, bytes.as_mut_ptr(), bytes.len()) };
+        WRITES.set(WRITES.get().saturating_add(1));
     }
 
     fn make_slots() -> [*const c_void; 229] {
@@ -533,9 +709,9 @@ mod jni_contract {
         s[19] = push_frame as *const c_void;
         s[20] = pop_frame as *const c_void;
         s[171] = array_length as *const c_void;
-        s[199] = wrong_boolean_trap as *const c_void;
+        s[199] = bad_get as *const c_void;
         s[200] = get_byte_region as *const c_void;
-        s[207] = wrong_boolean_trap as *const c_void;
+        s[207] = bad_set as *const c_void;
         s[208] = set_byte_region as *const c_void;
         s[215] = register_natives as *const c_void;
         s[228] = check_exception as *const c_void;
@@ -544,7 +720,7 @@ mod jni_contract {
 
     #[test]
     fn native_encode_dynamic_floor_43b_and_exact_bounds() {
-        reset();
+        let _check = reset();
         let slots = make_slots();
         let mut funcs = slots.as_ptr();
         let env: JniEnv = &mut funcs;
@@ -601,7 +777,7 @@ mod jni_contract {
 
     #[test]
     fn native_recolour_wide_frames_aliasing_and_untouched_output_on_error() {
-        reset();
+        let _check = reset();
         let slots = make_slots();
         let mut funcs = slots.as_ptr();
         let env: JniEnv = &mut funcs;
@@ -642,7 +818,8 @@ mod jni_contract {
 
             // source == output aliasing on wide frame
             let src_ptr = (&mut src as *mut MockBytes).cast::<c_void>();
-            let rc = unsafe { native_recolour_frame(env, ptr::null_mut(), src_ptr, 3, 2, 1, src_ptr) };
+            let rc =
+                unsafe { native_recolour_frame(env, ptr::null_mut(), src_ptr, 3, 2, 1, src_ptr) };
             assert_eq!(rc, 1, "aliased len={len}");
             assert_eq!(&src.data[..len as usize], &out.data[..len as usize]);
         }
@@ -676,7 +853,7 @@ mod jni_contract {
 
     #[test]
     fn native_entrypoints_guard_pending_and_region_exceptions() {
-        reset();
+        let _check = reset();
         let slots = make_slots();
         let mut funcs = slots.as_ptr();
         let env: JniEnv = &mut funcs;
@@ -806,14 +983,14 @@ mod jni_contract {
 
     #[test]
     fn bind_continues_to_nms1_after_nonnative_class_collision() {
-        reset();
+        let _check = reset();
         NONNATIVE_AT.with(|v| v.set(0));
         GOOD_AT.with(|v| v.set(1));
 
         let slots = make_slots();
         let mut funcs = slots.as_ptr();
         let env: JniEnv = &mut funcs;
-        ENV_PTR.with(|p| p.set(env as usize));
+        ENV_PTR.set(env);
 
         let mut vm_slots = [ptr::null::<c_void>(); 7];
         vm_slots[6] = get_env as *const c_void;

@@ -475,7 +475,15 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         clearRouteMessageToken(null, null);
         if (mode == null) return;
         if ("DISABLE".equals(mode.name())) {
-            if(!guidanceDisabled)guidanceScope=new Object();
+            TUNNEL.cancel();
+            if (!guidanceDisabled) {
+                Destination d = current != null && current.scope == guidanceScope ? current.destination : null;
+                guidanceScope = new Object();
+                if (d != null) {
+                    d.disabledScope = guidanceScope;
+                    d.disabledAt = nowMs();
+                }
+            }
             guidanceDisabled = true;
             WAITING.clear();
             LAST_DIST.clear();
@@ -483,10 +491,20 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
             stepLast = decisionLast = null;
             DanpungCpStandard.clearProgressAndLegs();
         }
-        else if ("ENABLE".equals(mode.name())) guidanceDisabled = false;
+        else if ("ENABLE".equals(mode.name())) {
+            if (guidanceDisabled) {
+                DanpungMainOwner.cancelCp();
+                if (current != null) current.destination = null;
+            }
+            guidanceDisabled = false;
+        }
     }
 
     public static synchronized void sessionCreated() {
+        TUNNEL.cancel();
+        DanpungTunnel.attachProjection(2);
+        DanpungMainOwner.cancelCp();
+        if (current != null) current.destination = null;
         clearRouteMessageToken(null, null);
         guidanceScope = new Object();
         guidanceDisabled = false;
@@ -508,6 +526,9 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         static final long CLEAR_RETRY_MIN_MS = 250L;
         final Object scope=guidanceScope;
         boolean clearPending, mainGiveUp;
+        // A speed-based passage retires only this turn. Keep the existing
+        // trip receipt available for a genuine release or route timeout.
+        boolean passedTurn;
         long lastMainFailMs = Long.MIN_VALUE, lastTripFailMs = Long.MIN_VALUE;
         long lastHudFailMs = Long.MIN_VALUE, lastHudDistFailMs = Long.MIN_VALUE;
         boolean main, trip, reusable, semantic, hud, lane, hudDistance, expired, resetSeen;
@@ -521,12 +542,202 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         WeakReference<Object> maneuver;
         WeakReference<Object> cluster;
         WeakReference<Object> lastClearMsg;
+        WeakReference<Object> arrivalTicket;
+        Long wiredArrival;
+        Destination destination;
+    }
+
+    // Repeated 0x5201 Arrived packets must neither extend nor restart a completed
+    // window. A new ordinary write replaces State and a new session changes scope.
+    private static boolean sameArrival(Object value, int comp, Object token) {
+        State s = current;
+        return s != null && s.scope == guidanceScope && !s.resetSeen && s.component == comp
+                && token != null && sameOwner(value)
+                && (s.wiredArrival != null ? s.wiredArrival.equals(token)
+                        : s.arrivalTicket != null && s.arrivalTicket.get() == token);
+    }
+
+    private static boolean arrived(Object message, int component) {
+        return DanpungCpRoute.hasExplicitArrivedState(message)
+                && DanpungCpRoute.routeSignal(message, component, true) == 2;
+    }
+
+    private static final class Arrival implements Runnable, java.util.concurrent.Callable<Boolean> {
+        final Object output, token;
+        final State written;
+        final int cycle;
+        java.util.concurrent.Callable<?> live;
+
+        Arrival(Object output, Object token, State written, int cycle) {
+            this.output = output;
+            this.token = token;
+            this.written = written;
+            this.cycle = cycle;
+        }
+
+        public Boolean call() throws Exception {
+            if (current != written || !written.main || !sameArrival(output, written.component, token)
+                    || cycle != DanpungMapTheme.generation()
+                    || !Boolean.TRUE.equals(live.call()) || !isRouteTokenValid(output, token)) return Boolean.FALSE;
+            Object route = ((Map<?, ?>)routeTable(output)).get(Integer.valueOf(written.component));
+            return Boolean.valueOf(storedRouteState(route) == 2);
+        }
+
+        public void run() {
+            synchronized (DanpungCpTurn.class) {
+                // The watchdog checks receipt, cluster, lane and peer ownership
+                // before each write. Never clear a replacement or a new phone.
+                expireRoute(output, written, this);
+            }
+        }
+    }
+
+    private static void startArrival(Object value, State written) throws Exception {
+        if (written.routeState != 2 || !DanpungCpStandard.explicitArrival()
+                || written != routeReceipt(value)) return;
+        Object msg = currentDispatchMessage(value);
+        if (!arrived(msg, written.component)) return;
+        int cycle = DanpungMapTheme.generation();
+        Object token = captureRouteToken(value, msg);
+        if (cycle < 0 || !isRouteTokenValid(value, token)) return;
+        Arrival task = new Arrival(value, token, written, cycle);
+        Object guard = ownerCall("scheduleArrival", value, task);
+        if (!(guard instanceof java.util.concurrent.Callable)) return;
+        task.live = (java.util.concurrent.Callable<?>)guard;
+        if (token instanceof Long) written.wiredArrival = (Long)token;
+        else written.arrivalTicket = new WeakReference<Object>(token);
+    }
+
+    // Only a successful, exact final-destination write can be inherited by
+    // Navi. The owner revokes it on transport loss without taking our lock.
+    private static final class Destination implements Runnable {
+        final int display, symbol, generation;
+        final long measured;
+        final WeakReference<Object> subscription, message;
+        final String active;
+        int meters;
+        boolean ending, cleared, blanking;
+        long disabledAt = -1, clearedAt = -1;
+        Object disabledScope;
+        volatile boolean revoked;
+        volatile String receipt;
+
+        Destination(int step, int total, int type, Object token, Object source, String writer, int cycle) {
+            display = step;
+            meters = Math.max(step, total);
+            symbol = type;
+            generation = cycle;
+            subscription = new WeakReference<Object>(token);
+            message = new WeakReference<Object>(source);
+            active = writer;
+            measured = nowMs();
+        }
+
+        public void run() {
+            revoked = true;
+            DanpungMainOwner.cancelArrival(receipt);
+        }
+    }
+
+    private static void rememberDestination(Object value, Object route, State written, Facts f,
+                                            RouteDistanceStamp stamp, int[] formatted) throws Exception {
+        if (f.routeState != 1 || !f.lastStep || (f.type != 12 && f.type != 24 && f.type != 25)
+                || formatted == null || formatted.length < 4 || formatted[0] < 112 || formatted[0] > 114
+                || stamp == null || stamp.projectedKind != 1 || stamp.index != f.index
+                || !DanpungCpStandard.explicitArrival() || routeReceipt(value) != written) return;
+        Object message = currentDispatchMessage(value);
+        Object token = captureRouteToken(value, message);
+        if (message == null || token == null || token == NO_OWNER_CLASS || Boolean.FALSE.equals(token)
+                || stamp.projectedMessage == null || stamp.projectedMessage.get() != message
+                || stamp.route.get() != route || stamp.owner.get() != value || stamp.scope != guidanceScope
+                || !sameToken(stamp.token, token) || !isManeuverApprovedForToken(f.maneuver, token)) return;
+        int step = DanpungCpRoute.uniqueItemInt(message, 10, 60);
+        int total = DanpungCpRoute.uniqueItemInt(message, 7, 60);
+        if (step < 0 || step != DanpungCpStandard.exactMeters(route)
+                || total < -1 || total >= 0 && !DanpungCpStandard.tripMatches(route, total)) return;
+        String active = DanpungMainOwner.activeToken(DanpungMainOwner.CP);
+        int cycle = DanpungMapTheme.generation();
+        Object scope = token instanceof Long ? ownerCall("wiredDestinationScope", value) : token;
+        if (cycle >= 0 && active != null && scope != null) {
+            written.destination = new Destination(step, total, formatted[0], scope, message, active, cycle);
+            destinationNote(1, written.destination);
+        }
+    }
+
+    private static void destinationNote(int stage, Destination d) {
+        if (DanpungLog.on()) DanpungLane.note("cp", "cparrival v=1 stage=" + stage
+                + " step=" + d.display + " target=" + d.meters + " age=" + (nowMs() - d.measured)
+                + " disabled=" + (d.disabledScope == null ? 0 : 1) + " cleared=" + (d.cleared ? 1 : 0));
+    }
+
+    /** NA is observational only. Require both the OEM mode transition and
+     * a strictly addressed Inactive on the same retiring subscription. */
+    public static synchronized Object releasedDestinationEnd(Object value, Object message, Object token) {
+        Destination d = current == null ? null : current.destination;
+        if (!guidanceDisabled || d == null || d.disabledScope != guidanceScope) return null;
+        return destinationEnd(value, message, token);
+    }
+
+    /** Called before OEM parsing, exclusively for accepted 0x5201 Inactive.
+     * A transport Stop, a timeout and a stale dispatch do not take this path. */
+    public static synchronized Object destinationEnd(Object value, Object message, Object token) {
+        State s = current;
+        if (s == null || s.destination == null || !sameOwner(value) || s.resetSeen || s.mainGiveUp
+                || s.clearPending || s.distanceHeld || !DanpungCpStandard.explicitArrival()
+                || s.cluster == null || s.cluster.get() == null || s.cluster.get() != clusterOf(value)
+                || message != currentDispatchMessage(value)
+                || DanpungCpRoute.uniqueItemInt(message, 0, 65535) != s.component
+                || DanpungCpRoute.routeSignal(message, s.component) != 0) return null;
+        Destination d = s.destination;
+        if (d.ending || token == null || d.subscription.get() != token || !eligible(s, d)) return null;
+        if (d.receipt == null ? !s.main || !d.active.equals(DanpungMainOwner.activeToken(DanpungMainOwner.CP))
+                : !d.receipt.equals(DanpungMainOwner.clearedToken(DanpungMainOwner.CP))) return null;
+        int step = DanpungCpRoute.uniqueItemInt(message, 10, 60);
+        int total = DanpungCpRoute.uniqueItemInt(message, 7, 60);
+        if (step < -1 || total < -1) return null;
+        d.meters = Math.max(d.meters, Math.max(step, total));
+        d.ending = true;
+        destinationNote(2, d);
+        if (d.receipt != null) handover(s, d);
+        return d;
+    }
+
+    private static boolean eligible(State s, Destination d) {
+        long now = nowMs();
+        return !d.revoked && current == s && d.generation == DanpungMapTheme.generation()
+                && now >= d.measured && now - d.measured <= 2500L
+                && (s.scope == guidanceScope || d.disabledScope == guidanceScope
+                        && now >= d.disabledAt && now - d.disabledAt <= 500L)
+                && (d.clearedAt < 0 || now >= d.clearedAt && now - d.clearedAt <= 500L);
+    }
+
+    private static void handover(State s, Destination d) {
+        if (!d.revoked && DanpungMainOwner.publishCp(d.meters, d.display, d.symbol, d.receipt)) {
+            s.expired = true;
+            if (d.revoked) DanpungMainOwner.cancelCp();
+            destinationNote(d.revoked ? 5 : 4, d);
+        } else destinationNote(5, d);
+    }
+
+    private static void mainCleared(State s) {
+        Destination d = s.destination;
+        boolean accepted = d != null && (d.ending || d.blanking) && d.cleared && eligible(s, d)
+                && d.active.equals(DanpungMainOwner.activeToken(DanpungMainOwner.CP));
+        DanpungMainOwner.cleared(DanpungMainOwner.CP);
+        if (!accepted) return;
+        // Some phones send the Inactive packet just after DISABLE and nS.
+        // Saving this clear receipt does not grant permission to infer arrival.
+        d.clearedAt = nowMs();
+        d.receipt = DanpungMainOwner.clearedToken(DanpungMainOwner.CP);
+        destinationNote(3, d);
+        if (d.ending && d.receipt != null) handover(s, d);
     }
 
     private static final class Facts {
         Facts() { }
 
         Object maneuver;
+        boolean lastStep;
         int component, index, type, driving, junction, routeState, angle, presence;
     }
 
@@ -563,7 +774,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
     private static int decisionGeneration;
 
     private static void recordDecision(int comp, int index, int kind, int inIcon, int outIcon, int why) {
-        if (!DanpungLog.on()) return;
+        if (!DanpungLog.metrics()) return;
         int c = DanpungStandard.clamp(comp, -1, 65535);
         int idx = DanpungStandard.clamp(index, -1, 65535);
         int k = DanpungStandard.clamp(kind, 0, 5);
@@ -935,6 +1146,9 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
             }
             return original;
         }
+        // A cached OEM aR=2 with a fresh distance alone is not another arrival.
+        if (storedRouteState(route) == 2 && DanpungCpStandard.explicitArrival()
+                && (sameArrival(value, comp, tok) || !arrived(dispatchMsg, comp))) return 0;
         if (routeDispatch) {
             Integer compId = (Integer) component;
             distKind = distanceKind(value, compId, route, tok, targetIndex, dispatchMsg, explicitList, true, target, target != null);
@@ -1005,6 +1219,113 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
     }
 
     /** Recompute the current distance gauge from current exact meters, retaining only geometry. */
+    private static final CpTunnel TUNNEL = new CpTunnel();
+
+    /** Scope follows the original subscription, component and approved
+     * manoeuvre. A distance-only HUD receipt cannot grant a main write. */
+    private static final class CpTunnel extends DanpungTunnelDrive {
+        private State output;
+        private RouteDistanceStamp sample;
+
+        CpTunnel() { super(2, DanpungCpTurn.class); }
+
+        void forget() { output = null; sample = null; }
+
+        boolean owns(Object receiver, Object service) throws Exception {
+            State s = output;
+            if (s == null || s != current || s.scope != guidanceScope || guidanceDisabled
+                    || !s.main || s.distanceOnly || s.clearPending || s.expired || s.resetSeen
+                    || s.distanceHeld || s.mainGiveUp || !s.semantic || s.routeState != 1
+                    || !sameOwner(receiver) || s.cluster == null || s.cluster.get() != service
+                    || s.maneuver == null || s.maneuver.get() == null || s != routeReceipt(receiver)
+                    || !laneClearAllowed(receiver) || sample == null) return false;
+            Integer key = Integer.valueOf(s.component);
+            RouteDistanceStamp latest = LAST_DIST.get(key);
+            return latest != null && latest.scope == guidanceScope && latest.index == s.index
+                    && latest.owner.get() == receiver && latest.maneuverRef != null
+                    && latest.maneuverRef.get() == s.maneuver.get()
+                    && sameToken(latest.token, sample.token) && !WAITING.containsKey(key)
+                    && isRouteTokenValid(receiver, sample.token);
+        }
+
+        int open(Object value, Object comp, Object route, int unit, int code) throws Exception {
+            Facts f = facts(value, comp, route);
+            RouteDistanceStamp stamp = LAST_DIST.get(comp);
+            Object message = currentDispatchMessage(value);
+            Object token = captureRouteToken(value, message);
+            boolean previous = f != null && output != null && same(output, f) && output.scope == guidanceScope
+                    && sample != null && sameToken(sample.token, token);
+            // A projected replay may reuse the running estimate. It cannot
+            // start a new one or advance its last verified position time.
+            boolean repeated = previous && stamp == sample && stamp.projectedKind == 2
+                    && stamp.projectedMessage != null && stamp.projectedMessage.get() == message
+                    && message != null && stamp.route.get() == route && stamp.verifiedMeters > 0
+                    && stamp.verifiedMeters == DanpungCpStandard.guidanceMeters(route);
+            if (unit != 0 && unit != 1 || f == null || f.routeState != 1 || f.type == 0
+                    || !guidanceAllowed() || !repeated && !currentDistance(value, route, token, message, f, stamp)) {
+                cancel();
+                return -1;
+            }
+            int corrected = preview(value, previous, stamp.verifiedMeters, stamp.atMs, code, nowMs());
+            sample = stamp;
+            return corrected;
+        }
+
+        void received(Object receiver, State next) {
+            try {
+                if (next == null || next != current || !next.main || next.routeState != 1
+                        || !next.semantic || next.shape <= 0 || next.shape == 3
+                        || next.shape >= 112 && next.shape <= 114 || next.projection <= 0
+                        || sample == null || sample.index != next.index || sample.scope != next.scope
+                        || sample != LAST_DIST.get(Integer.valueOf(next.component))
+                        || sample.maneuverRef == null || sample.maneuverRef.get() != next.maneuver.get()) {
+                    cancel();
+                    return;
+                }
+                output = next;
+                sent(receiver, next.cluster.get(), sample.verifiedMeters, sample.atMs, nowMs());
+            } catch (Throwable unavailable) { cancel(); }
+        }
+
+        int[] format(int meters) {
+            State s = output;
+            return DanpungCpStandard.stockTurn(DanpungStandard.cpStep(s.component, s.index),
+                    s.shape, s.direction, s.projection, meters);
+        }
+
+        int submit(Object service, int[] a, float d, int unit, int code) {
+            return DCarPlayBridge.submitTbt(service, a[0], a[3], a[1], d, 0, 0, unit, a[2], code);
+        }
+
+        @Override void hudPainted(Object service) { distanceSent(service); }
+
+        void passage(Object receiver, Object service) throws Exception {
+            if (!owns(receiver, service)) return;
+            output.passedTurn = output.trip;
+            clearOwnedTurnOutputs(receiver, output.component, null);
+        }
+    }
+
+    public static synchronized int tunnelDistance(Object value, Object component, Object route, int unit, int error) {
+        try {
+            if (DanpungTunnelDrive.enabled()) return TUNNEL.open(value, component, route, unit, error);
+        } catch (Throwable ignored) { }
+        TUNNEL.cancel();
+        return -1;
+    }
+
+    // Called from the synchronized DiPO main formatter. No reverse lock
+    // acquisition from DanpungCpStandard to DanpungCpTurn.
+    static int turnMeters(int raw) { return TUNNEL.pending > 0 ? TUNNEL.pending : raw; }
+
+    public static synchronized boolean tunnelHolding(Object value, Object receipt) {
+        try {
+            return receipt != null && receipt == current && receipt == TUNNEL.output
+                    && TUNNEL.matches(value) && TUNNEL.holding(nowMs())
+                    && TUNNEL.owns(value, current.cluster.get());
+        } catch (Throwable ignored) { return false; }
+    }
+
     public static synchronized int[] format(Object value, Object component, Object route, int projection) {
         try {
             if (current != null) current.reusedFormat = null;
@@ -1022,14 +1343,14 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
             }
             if (projection != 0 && mayReuse(value, facts) && (current.semantic || projection == current.projection)
                     && laneClearAllowed(value)) {
-                int meters = DanpungCpStandard.guidanceMeters(route);
+                int meters = turnMeters(DanpungCpStandard.guidanceMeters(route));
                 int step = DanpungStandard.cpStep(current.component, current.index);
                 int[] result;
                 if (current.semantic) {
                     // A nonzero OEM fallback icon can differ when this update omits
                     // its angle. Keep the proven main geometry, including its far
                     // projection; the caller independently restores the current HUD icon.
-                    result = DanpungStandard.stockHeld(step, current.shape, current.direction, current.projection, 0, meters);
+                    result = DanpungCpStandard.stockTurn(step, current.shape, current.direction, current.projection, meters);
                 } else {
                     // Unproven OEM geometry is reusable only for the same icon.
                     result = DanpungStandard.gaugeHeld(step, current.shape, current.direction, current.projection,
@@ -1048,6 +1369,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
     public static synchronized void sent(Object value, Object component, Object route,
                                           int projection, int[] formatted) {
         if (component instanceof Integer) WAITING.remove((Integer) component);
+        DanpungMainOwner.cancelCp();
         boolean sameMain=DanpungMainOwner.ownsActive(DanpungMainOwner.CP);
         DanpungMainOwner.sent(DanpungMainOwner.CP);
         try {
@@ -1083,6 +1405,8 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
                 next.angle = facts.angle; next.presence = facts.presence;
                 next.maneuver = new WeakReference<Object>(facts.maneuver);
                 RouteDistanceStamp stamp = LAST_DIST.get(component);
+                try { rememberDestination(value, route, next, facts, stamp, formatted); }
+                catch (Exception unavailable) { /* preserve the existing shape and explicit arrival path */ }
                 boolean inferred = facts.type == 0 && stamp != null && stamp.inferredIcon == projection && projection != 0;
                 next.reusable = !inferred && DanpungCpStandard.policyReady() && projection != 0 && facts.routeState != 0
                         && (!reused || (same(previous, facts) && facts.presence == 0 && facts.angle == 0));
@@ -1091,6 +1415,11 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
                 if (!reused && nativeTurn != null) {
                     next.semantic = true; next.shape = nativeTurn[0]; next.direction = nativeTurn[1];
                 }
+            }
+            TUNNEL.received(value, next);
+            if (formatted == null ? projection == 3 : formatted.length >= 4 && formatted[0] == 3) {
+                next.routeState = storedRouteState(route);
+                startArrival(value, next);
             }
         } catch (Throwable ignored) { }
         try { 
@@ -1110,7 +1439,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
     private static int stepGeneration;
 
     private static void step(Object component, Object route) {
-        if (route == null || !DanpungLog.on()) return;
+        if (route == null || !DanpungLog.metrics()) return;
         int comp = component instanceof Integer ? DanpungStandard.clamp(((Integer) component).intValue(), -1, 65535) : -1;
         int index = -1;
         try {
@@ -1158,6 +1487,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
 
     /** nT clears source/session data before its caller blanks output; retain output receipts until blank. */
     public static synchronized void reset(Object value) {
+        if (TUNNEL.matches(value)) TUNNEL.cancel();
         clearWaitingOwner(value);
         try { 
             DanpungJunction.reset(value);
@@ -1167,6 +1497,8 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         try {
             if (sameOwner(value)) DanpungStandard.releaseHold(); 
             if (sameOwner(value) && current != null) {
+                DanpungMainOwner.cancelCp();
+                current.destination = null;
                 current.lane=false;current.hud=false;current.hudDistance=false;
                 current.resetSeen = true;
                 current.reusable = false;
@@ -1185,7 +1517,8 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
                     && current.cluster.get() == field(value, "Ak")
                     && (current.distanceOnly
                         ? current.hudDistance && DanpungMainOwner.ownsClear(DanpungMainOwner.CP)
-                        : ((current.main && !current.mainGiveUp) || current.hud || current.hudDistance)
+                        : ((current.main && !current.mainGiveUp) || current.hud || current.hudDistance
+                                || current.passedTurn && !current.expired && !current.mainGiveUp)
                             && current.projection != 0 && DanpungMainOwner.ownsActive(DanpungMainOwner.CP))
                     ? current : null;
         } catch (Throwable ignored) { return null; }
@@ -1402,9 +1735,10 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
                 }
                 if(!mayExpire(value,s,guard))return true;
                 s.main = false;
+                if (s.destination != null) s.destination.cleared = true;
             }
             s.reusable = false; s.expired=true;
-            if (!s.mainGiveUp) DanpungMainOwner.cleared(DanpungMainOwner.CP);
+            if (!s.mainGiveUp) mainCleared(s);
             DanpungJunction.blank(value);
             DanpungGuide.cpDistanceInvalidate(cluster);
             DanpungLane.cpClear(cluster,null);
@@ -1421,6 +1755,8 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
      */
     public static synchronized boolean release(Object value) {
         clearWaitingOwner(value);
+        if (sameOwner(value) && current != null && current.destination != null
+                && current.destination.receipt != null && !current.main && !current.trip) return false;
         if(sameOwner(value) && current!=null && current.expired && !current.main && !current.trip
                 && !current.hud && !current.hudDistance && !current.lane)return false;
         try { 
@@ -1439,7 +1775,14 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
             }
             if (sameOwner(value) && current != null) {
                 current.reusable = false;
-                clearSlots(value, nowMs());
+                // This precedes the OEM sendHudBlank body which clears F1,
+                // F2 and the HUD distance itself. The main and trip must still
+                // have both been successfully cleared by this point.
+                Destination d = current.destination;
+                if (d != null) d.blanking = true;
+                current.passedTurn = false;
+                try { clearSlots(value, nowMs()); }
+                finally { if (d != null) d.blanking = false; }
             }
             DanpungStandard.releaseHold(); 
             return true;
@@ -1447,6 +1790,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
     }
 
     private static void retire(Object value) {
+        if (TUNNEL.matches(value)) TUNNEL.cancel();
         if (sameOwner(value) && current != null) {
             current.reusable = false;
             current.reusedFormat = null;
@@ -1548,6 +1892,8 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         if (comp >= 0 && current.component >= 0 && current.component != comp) return;
         if (alreadyClearedForMsg(current, activeMsg)) return;
         if (!retryGuardAllows()) return;
+        if (activeMsg != null) current.passedTurn = false;
+        if (TUNNEL.matches(value)) TUNNEL.cancel();
         State clearing = current;
         current.reusable = false;
         current.reusedFormat = null;
@@ -1606,7 +1952,8 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         }
         clearSlots(value, now);
         if (current != clearing || !retryGuardAllows()) return;
-        if (current.clearPending && (current.main || current.trip || current.hud || current.hudDistance)) {
+        if (current.clearPending && (current.main || current.trip && !current.passedTurn
+                || current.hud || current.hudDistance)) {
             try {
                 Class.forName("com.ev6.cpwl.DanpungProjectionOwner").getMethod("scheduleClearRetry", Object.class, Long.TYPE)
                         .invoke(null, value, Long.valueOf(State.CLEAR_RETRY_MIN_MS));
@@ -1654,6 +2001,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
                     DanpungStandard.tbtCp(0, 0, 0f, 0f, -1, 0, 0, 0, -1);
                     DanpungStandard.releaseHold();
                     current.main = false;
+                    if (current.destination != null) current.destination.cleared = true;
                     current.lastMainFailMs = Long.MIN_VALUE;
                 }
             } catch (Throwable ignored) {
@@ -1665,7 +2013,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
                 }
             }
         }
-        if (current.trip && retryDue(now, current.lastTripFailMs)) {
+        if (current.trip && !current.passedTurn && retryDue(now, current.lastTripFailMs)) {
             Object cluster = verifiedOwnedCluster(value);
             if (cluster == null) return;
             try {
@@ -1693,9 +2041,10 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
             if (!current.hudDistance) current.distanceOnly = false;
             return;
         }
-        if (!current.main && !current.mainGiveUp && !current.trip && !current.hud && !current.hudDistance
+        if (!current.main && !current.mainGiveUp && !current.trip
+                && (!current.hud && !current.hudDistance || current.destination != null && current.destination.blanking)
                 && retryGuardAllows() && DanpungMainOwner.canClear(DanpungMainOwner.CP)) {
-            DanpungMainOwner.cleared(DanpungMainOwner.CP);
+            mainCleared(clearing);
         }
     }
 
@@ -1715,6 +2064,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         if (maneuver == null) return null;
         Facts facts = new Facts();
         facts.component = componentId; facts.index = list[0]; facts.maneuver = maneuver;
+        facts.lastStep = list.length == 1;
         facts.type = integer(maneuver, "DM"); facts.driving = integer(maneuver, "DR");
         facts.junction = integer(maneuver, "DS"); facts.angle = integer(maneuver, "DU");
         facts.routeState = integer(route, "aR");
@@ -1778,6 +2128,17 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
             Object token = captureRouteToken(u, msg);
             if (isCurrentDispatchLaneOnly() || LANE_ONLY_TOKEN.equals(token)) return;
             boolean rejected = Boolean.FALSE.equals(token);
+            if (token != null && !rejected) {
+                synchronized (DanpungCpTurn.class) {
+                    // A reroute or failed replacement may produce no new TBT
+                    // write. Never carry a destination through such an update.
+                    if (sameOwner(u) && current != null && current.destination != null
+                            && current.destination.message.get() != msg) {
+                        current.destination = null;
+                        DanpungMainOwner.cancelCp();
+                    }
+                }
+            }
             if (token == null) {
                 synchronized (DanpungCpTurn.class) { clearWaitingOwner(u); }
                 return;
@@ -1839,6 +2200,12 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
                         WAITING.remove(compId);
                         LAST_DIST.remove(compId);
                         continue;
+                    }
+                    if (sameArrival(u, compId.intValue(), token)) {
+                        if (routeState == 2 && DanpungCpStandard.explicitArrival()) continue;
+                        // A replacement may start before the first new main is written.
+                        current.arrivalTicket = null;
+                        current.wiredArrival = null;
                     }
                     if (routeState == 0 || !(bdObj instanceof int[])) {
                         WAITING.remove(compId);
@@ -2109,6 +2476,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
     }
 
     static synchronized void resetForTest() {
+        TUNNEL.cancel();
         clearRouteMessageToken(null, null);
         owner = null; current = null; stepLast = null; decisionLast = null;
         guidanceDisabled = false; guidanceScope = new Object();

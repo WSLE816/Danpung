@@ -148,7 +148,7 @@ sequenceDiagram
 | **`cp_keepbt`** | `on` \| **`off`** | `persist.danpung.cp.keepbt` (`1` \| `0`) + `/data/nemesis/danpung-control/keepbt0.migrated` | `DanpungProjectionOwner.keepBtOn()`은 **명시적 `"1"`일 때만 `true`**(미설정·`"0"`·오류 시 `false`로 순정 `f/c.g(true)` 블루투스 정리 실행). iPhone 통화 음성·마이크 보호를 위해 기본 `off`이며 업그레이드 시 `keepbt0.migrated` 표식이 없으면 1회 `off`로 강제 전환. |
 | **`cp_appearance`** | `auto`(기본) · `light` · `dark` | `persist.danpung.cp.appearance` | 자동은 차량 입력을 따르고 고정 정책은 세션 시작 때부터 적용합니다. |
 
-다음 3.3절은 `0.9.7-r3` 당시의 설정 목록이다. `1.0.0-r4`는 [현행 설정 사전](settings-reference.md)의 공개 25개와 은퇴 20개, 별칭 1개를 관리한다. Native 정식판 새 설치는 S2를 요청하며 기본값 복원은 S0을 적용한다.
+다음 3.3절은 `0.9.7-r3` 당시의 설정 목록이다. `1.0.1-r7`은 [현행 설정 사전](settings-reference.md)의 공개 30개와 은퇴 22개, 별칭 1개를 관리한다. Native 정식판 새 설치는 S2를 요청하며 기본값 복원은 S0을 적용한다.
 
 ### 3.3 `DCore` 설정 트랜잭션 `43`개 영구 속성 원자 정합 총람
 
@@ -174,28 +174,31 @@ sequenceDiagram
 - 국내형 공식 V039 프로필 4종(`NEEV`·`AX1`·`NX4`·`CEEV`)은 모두 **순정 `/system/lib/libCarPlayUtils.so`(`469,316 B`, MD5 `e85385d7`) 안에 실제 네이티브 오디오 변환기 구현을 이미 내장**하고 있다.
 - 이전 빌드의 오디오 경로를 비교하면, 한국형 단풍 `0.9.5-r5` 빌드에는 별도 변환기 라이브러리(`libev6aac.so`)를 배포하지 않으며([패키지 파일 목록](../../packaging/files.json)), `/system/lib/libCarPlayCore.so`(`danpung.cp_screen_link_095r5`, `[patch.3]` `carplay-core`, `176,056 B`, `out_md5=c5872401` — 안내음 `101` 스트림 선행 도착 처리·무선 48 kHz 모노 Opus 1회 유예·무선 화면 `0.6초` 유예·`cp.link.*` 진단 포함), `/system/lib/libCarPlayAudio.so`(`danpung.cp_nav_audio_auto_095r5`, `[patch.4]` `carplay-audio-formats`, `38,312 B`, 상류 178 B와 바이트 동일 `out_md5=7e71ad01`, SHA-256 `2c8ef415ea9329bdd8fe090ff23fd68f02ae7936cecb072eb34dd7e61b447abb`), `/system/lib/libCarPlayUtils.so`(`469,316 B`, `[patch.13]` `carplay-utils-converter`, 내장 변환기 확인 후 바이트 보존) 모두 `.lpd` 델타 없이 `bin/lp-native-porter` 어셈블리 포터로 프로필 추적·검증한다. [CarPlay 오디오 지문](../../profiles/hyundai/neev/kor/260902/native-interfaces/libCarPlayAudio.so.json) · [오디오 네이티브 포터](native-audio-porter.md)
 
-### 4.2 스텁 타깃용 업스트림 참조 변환기 (`src/ev6aac/ev6aac.c`)
+### 4.2 선택형 EV6 오디오 어댑터
 
-해외·타 세대 Gen5W 펌웨어 중에는 `libCarPlayUtils.so`의 `AudioConverterNew` / `SetProperty` / `FillComplexBuffer` / `Reset` / `Dispose` 5개 심볼이 모두 `-6735 (kUnsupportedErr)`만 반환하는 스텁으로 출하되어 무선 CarPlay 음악이 시작되자마자 세션이 끊기는 경우가 있다. 저장소의 [`src/ev6aac/ev6aac.c`](../../src/ev6aac/ev6aac.c)와 [`build.sh`](../../src/ev6aac/build.sh)는 그러한 스텁 타깃에 포팅할 때 `libCarPlayUtils.so` 트램펄린이 `dlopen` + `dlsym("ev6_<name>")`으로 위임하는 참조 구현이다(`CONV_MAGIC = 0x45563641`, 플랫폼 ASBD 크기 `0x24` = 36 B, `MAX_FRAMES = 5760`, 오류 코드 `-6735 kUnsupportedErr` / `-6728 kNoMemoryErr` / `-6705 kParamErr`).
+일부 Gen5W의 `libCarPlayUtils.so`는 오디오 변환 함수 다섯 개에서 항상 `-6735`를 반환한다. 이 경우에만 명시적으로 `native_codec_adapter="ev6aac"`를 선택하고, 원본 심볼과 실제 코덱을 검사한 뒤 `libev6aac.so`를 추가한다. 국내형 등록 9개 프로필은 차량의 변환기를 쓴다.
 
-| 변환 방향 (`in.formatID → out.formatID`) | 용도 | 헤드유닛 기존 시스템 라이브러리 (`dlopen`, 번들 0) | 핵심 구현 세부 (`src/ev6aac/ev6aac.c`) |
+[함수표](../../src/ev6aac/providers.rs)는 차량에서 코덱을 한 번만 찾는다. [변환기](../../src/ev6aac/ev6aac.rs)는 한 번의 할당으로 헤더와 PCM 버퍼를 준비하고, [스트림](../../src/ev6aac/stream.rs)은 재생 중 남은 표본을 다음 호출에 이어 준다. 상류의 다섯 C 호출 규약과 순정 심볼 이름을 유지한다. [C 호출자](../../src/ev6aac/ev6aac.c)는 ARM 시험에서만 사용한다.
+
+| 변환 | 용도 | 차량 코덱 | 처리 |
 |---|---|---|---|
-| **`'aac '` (`0x61616320`) → `'lpcm'` (`0x6c70636d`)** | 무선 CarPlay 음악 (`MainHigh`) | `libstagefright_soft_aacdec.so` (폴백 `libbt-codec_aac_dec.so`) Fraunhofer FDK | ASBD에서 2바이트 `AudioSpecificConfig`(AAC-LC=2, 샘플레이트 인덱스, 채널 수) 생성 후 `TT_MP4_RAW`로 `aacDecoder_Open`·`ConfigRaw` 초기화. 디코딩 오류 시 세션을 죽이지 않고 1패킷 분량 무음(`memset 0`) 삽입으로 복구 (`16-bit LPCM`) |
-| **`'opus'` (`0x6f707573`) → `'lpcm'`** | Siri · 통화 수신 | `libopus.so` (`opus_decoder_create`/`decode`/`destroy`/`ctl`) | 허용 샘플레이트 `8/12/16/24/48 kHz` 검증. 디코딩 실패 시 `framesPerPacket`(또는 20 ms) 무음 대체 |
-| **`'lpcm'` → `'opus'`** | 마이크 음성 송신 | `libopus.so` (`opus_encoder_create` `OPUS_APPLICATION_VOIP`, `opus_encode`) | 콜백(`InputProc`)에서 한 Opus 프레임(`2.5/5/10/20/40/60 ms` 중 ASBD 일치값, 기본 20 ms)이 찰 때까지 PCM을 버퍼링(`fill_encode`)한 뒤 인코딩하고 `ASPD` 오프셋·바이트 길이를 채워 반환 |
-| **그 외 모든 형식 쌍 / 불일치 샘플레이트·채널** | 미지원 경로 | — | 순정 스텁과 동일하게 **`-6735 (kUnsupportedErr)`** 반환 |
+| AAC-LC → 16비트 LPCM | 무선 CarPlay 음악 | `libstagefright_soft_aacdec.so`, 차선책으로 `libbt-codec_aac_dec.so` | 원본 채널과 표본율로 2바이트 AudioSpecificConfig를 만든다. 디코딩 오류는 패킷 한 개 분량의 무음으로 처리한다. |
+| Opus → 16비트 LPCM | Siri 및 통화 수신 | `libopus.so` 디코더 | 8, 12, 16, 24, 48 kHz와 1·2채널을 지원한다. 디코더가 반환한 길이를 최대 5,760프레임과 비교한다. |
+| 16비트 LPCM → Opus | 마이크 송신 | `libopus.so` 인코더 | 2.5, 5, 10, 20, 40, 60 ms 중 요청과 일치하는 크기를 쓴다. 나머지는 20 ms다. 한 프레임보다 짧은 잔여분을 보관한다. |
 
-> **포팅 진단 팁**: 스텁 타깃에서 `ev6aac`를 활성화했을 때 음악은 나오는데 Siri/통화 마이크만 먹통이라면, 음악 재생은 FDK **디코더** 경로를 증명했을 뿐이므로 `libopus.so`의 `opus_encoder_create`/`opus_encode` 심볼과 `fill_encode()` 인코더 경로를 독립적으로 점검해야 한다.
+음악이 정상이어도 통화나 Siri가 동작하지 않으면 Opus 입력과 출력을 따로 확인한다. [재빌드](../../toolchain/native-features/build_ev6aac.py)와 [KitKat 링커 시험](../../tests/porting/test_ev6_runtime.py)에는 합성 입력을 쓴다. 차량별 실제 음악·마이크·통화 확인은 별도다.
 
-### 4.3 `src/ev6aac` 5개 진입점과 36바이트(`0x24`) 플랫폼 ASBD 계약
+### 4.3 36바이트 플랫폼 ASBD와 외부 호출
 
-| 내보내기 심볼 (`dlsym`) | 역할 및 반환 규약 (`src/ev6aac/ev6aac.c`) |
+| 심볼 | 동작 |
 |---|---|
-| `ev6_AudioConverterNew(in, out, outConv)` | `in`/`out`의 36바이트 ASBD(`u32`: `sampleRate`, `formatID`, `formatFlags`, `bytesPerPacket`, `framesPerPacket`, `bytesPerFrame`, `channelsPerFrame`, `bitsPerChannel`, `reserved`)를 검증해 `K_AAC_DEC`/`K_OPUS_DEC`/`K_OPUS_ENC` 생성 (`0` 성공, `-6705` 인자 오류, `-6728` 메모리 부족, `-6735` 미지원) |
-| `ev6_AudioConverterSetProperty(conv, prop, size, data)` | `CONV_MAGIC (0x45563641)` 검증 후 `0` 반환 (ASC는 ASBD에서 파생) |
-| `ev6_AudioConverterFillComplexBuffer(conv, proc, ud, ioPkts, outData, outDesc)` | 디코딩(`AAC`/`Opus` → `LPCM`)은 `c->pcm` 잔여분과 `decode_packet()` 출력으로 요청 프레임 수를 채움; 인코딩(`LPCM` → `Opus`)은 `fill_encode()`에서 1 Opus 프레임이 모일 때까지 콜백 호출 후 인코딩 |
-| `ev6_AudioConverterReset(conv)` | 내부 PCM 잔여 카운터 초기화 + FDK `AAC_TPDEC_CLEAR_BUFFER (0x0603)` 또는 `OPUS_RESET_STATE (4028)` 수행 |
-| `ev6_AudioConverterDispose(conv)` | 처리 패킷/오류 수 로그 후 코덱 핸들·PCM 버퍼·컨텍스트 해제 및 `magic = 0` 소거 |
+| `ev6_AudioConverterNew` | 원본과 출력의 표본율 및 채널 수가 같고 위의 변환 방향일 때 핸들을 만든다. 지원하지 않는 형식은 `-6735`, 할당 실패는 `-6728`, 인자 오류는 `-6705`다. |
+| `ev6_AudioConverterSetProperty` | 유효한 핸들이면 성공한다. 설정은 ASBD에서 정하므로 추가 버퍼를 읽지 않는다. |
+| `ev6_AudioConverterFillComplexBuffer` | 패킷 오프셋·길이와 출력 용량을 확인한다. 입력이 있으나 PCM 표본 하나를 구성할 수 없거나 인코더가 세 번 연속 실패하면 `-6705`로 중단한다. 이미 쓴 패킷 수와 바이트 수는 반환한다. |
+| `ev6_AudioConverterReset` | 보류 표본을 비우고 제공자가 지원하면 FDK `0x0603` 또는 Opus `4028`을 호출한다. |
+| `ev6_AudioConverterDispose` | 처리한 패킷 수와 오류 수를 기록하고 코덱과 버퍼를 해제한다. |
+
+이전 어댑터를 교체하려면 기존 파일이 단풍 관리 상태이고 이전에 검증한 지문과 일치해야 한다. 새 패키지에는 현재 Rust 구현 지문만 허용한다.
 
 ### 4.4 한국형 순정 vs 스텁 타깃 CarPlay 오디오 구성 대조표
 
@@ -224,6 +227,6 @@ sequenceDiagram
 | 검증 계층 | PC 호스트에서 확정할 수 있는 범위 (도구별 실행) | 실제 차량·단말에서만 확정되는 범위 |
 |---|---|---|
 | **정책·상태기계·직렬화** | `tools/check.py`(`ProviderCore` 3계층 판별, 내비·코덱·`MediaPopupTest` 핵심 테스트; `--android-jar` 시 `AaClimateRailTest`·`SystemProbeExternalTest`·`WirelessSwitchRegressionTest`·`IapNativeHealthTest`), `tests/core/test_dipo_owner.py`(`DanpungProjectionOwner` `keepbt`/`AutoCarPlay`/`0x11`/무선 재생·경로 구독 **31개 회귀 스위트** + smali 옵코드 게이트), `docs/technical/examples/connection_replay.py`(`SwitchCore`/`HolderTable` 전환 세대, `--android-jar` 시 `DanpungPendingSwitch` `250 ms × 3` 장벽), `connection_fd_check.py`(`ProviderMain` KitKat FD 정리). *(참고: `DanpungAutoProjection` 안전 가드·ACK 창 일부는 내부/빌드 시점 DEX·JVM 검증 스위트 범위)* | 블루투스 칩셋 RF 타이밍, iPhone/Android 실제 Wi-Fi 결합 및 TCP/AirPlay 핸드셰이크 (공식 4개 프로필 중 실차 테스트 수준 ③·④는 국내형 아이오닉 5 `NEEV`에서만 이전 버전 이력이 있으며, `0.9.7-r3`의 공식 4차종 전체는 수준 ①·② 설치 지원 단계로 실차 시험 대기) |
-| **패키징·설정·지문** | `tools/package_usb.py`(`package_format.py` `danpung_contract.toml` 공개 25·은퇴 20·제거 46개 속성 계약 및 9개 트램펄린 `mksh` 정적 검사), `tools/vehicle_port.py` · `tests/porting/test_profile.py`(22개 순정 파일 및 `managed-methods.json` 지문), `docs/technical/examples/connection_stop_check.py`(DiPO `0x11` smali 구조 검증) | 헤드유닛 Dalvik `dexopt` 실행, 차량 MICOM/오디오 포커스·실제 스피커 출력, 20분 이상 주행 안정성 |
+| **패키징·설정·지문** | `tools/package_usb.py`(`package_format.py` `danpung_contract.toml` 공개 30·은퇴 22·제거 53개 속성 계약 및 9개 트램펄린 `mksh` 정적 검사), `tools/vehicle_port.py` · `tests/porting/test_profile.py`(22개 순정 파일 및 `managed-methods.json` 지문), `docs/technical/examples/connection_stop_check.py`(DiPO `0x11` smali 구조 검증) | 헤드유닛 Dalvik `dexopt` 실행, 차량 MICOM/오디오 포커스·실제 스피커 출력, 20분 이상 주행 안정성 |
 
 [호스트 검사 가이드](../../tools/호스트검사.md) · [포팅 절차](../PORTING_KO.md) · [검증 범위](verification.md) · [공개본 검증 결과](../VERIFICATION_KO.md)

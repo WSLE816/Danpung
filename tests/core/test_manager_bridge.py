@@ -294,6 +294,8 @@ class ManagerBridgeTest(unittest.TestCase):
             "import android.content.DialogInterface;\n"
             "public class AlertDialog {\n"
             "    public void dismiss() {}\n"
+            "    public void setCanceledOnTouchOutside(boolean flag) {}\n"
+            "    public void setOnDismissListener(DialogInterface.OnDismissListener listener) {}\n"
             "    public boolean isShowing() { return true; }\n"
             "    public static int showCount = 0;\n"
             "    public static class Builder {\n"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![no_std]
+#![cfg_attr(not(test), deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks))]
 #![allow(non_snake_case)]
 
 #[cfg(target_os = "android")]
@@ -17,6 +18,7 @@ mod android {
         env: *mut *const *const c_void,
         class: *mut c_void,
     ) -> i32 {
+        // SAFETY: this guest probe receives a matched class and JNI table.
         unsafe { guest::jni_check(env, class) }
     }
 
@@ -35,6 +37,7 @@ mod android {
 
     #[no_mangle]
     pub unsafe extern "C" fn dp_check_jni_oom(env: *mut *const *const c_void) -> i32 {
+        // SAFETY: the host provides the failure-injecting VM table for this call.
         unsafe { guest::jni_oom_check(env) }
     }
 
@@ -48,6 +51,11 @@ mod android {
         dep_lib: *const i8,
         dep_syms: *const *const i8,
     ) -> i32 {
+        if name.is_null() || sym.is_null() || !dep_syms.is_aligned() {
+            return 2;
+        }
+        // SAFETY: the fixture supplies terminated names and either a null or
+        // a terminated pointer list. It pins the module and its context.
         unsafe {
             let mut names: [&CStr; 8] = [c""; 8];
             let mut count = 0usize;

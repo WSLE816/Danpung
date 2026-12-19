@@ -29,7 +29,9 @@ final class DipoListeners {
         "onRRSeatHeaterStatusChanged"
     };
     static final int[] BCM_COUNTS = {2, 4, 4, 1, 1, 1, 1};
-    static final String[] STATUS_FIELDS = {"mOpStatus", "mAuto", "mAcOnOff", "mIntake", "mSyncDisp", "mDriverOnly"};
+    // Host fixture for the retired in-app bridge. Match DClimateListeners' public OEM accessors.
+    static final String[] STATUS_GETTERS = {"getOperationStatus", "getAuto", "getAirconOnOff",
+            "getIntake", "getSyncDisp", "getDriverOnly"};
 
     static class Slot {
         final int service;
@@ -239,10 +241,10 @@ final class DipoListeners {
                 Class<?> type = Class.forName("com.hkmc.datc.DatcStatus");
                 Parcelable.Creator<?> creator = (Parcelable.Creator<?>)type.getField("CREATOR").get(null);
                 Object status = creator.createFromParcel(data);
-                int fan = type.getField("mMainBlowerLevel").getInt(status);
-                int mode = type.getField("mVentMode").getInt(status);
-                int[] climate = new int[STATUS_FIELDS.length];
-                for (int i = 0; i < climate.length; i++) climate[i] = type.getField(STATUS_FIELDS[i]).getInt(status);
+                int fan = (Integer)type.getMethod("getMainBlowerLevel").invoke(status);
+                int mode = (Integer)type.getMethod("getModeDrive").invoke(status);
+                int[] climate = new int[STATUS_GETTERS.length];
+                for (int i = 0; i < climate.length; i++) climate[i] = (Integer)type.getMethod(STATUS_GETTERS[i]).invoke(status);
                 slot.event(source, 0x0103, new int[] {fan});
                 slot.event(source, 0x0104, new int[] {mode});
                 slot.event(source, 0x0105, climate);

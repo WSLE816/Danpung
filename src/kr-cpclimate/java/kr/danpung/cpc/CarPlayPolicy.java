@@ -382,7 +382,10 @@ public final class CarPlayPolicy {
         if (packed < 0) return -1;
         int available = CpClimateCatalog.BASE | (packed & CpClimateCatalog.EQUIPMENT);
         int steps = packed & (CpClimateCatalog.STEPS_MASK << 22);
-        return steps | (layoutSelection(climateFlag) & available);
+        int selected = layoutSelection(climateFlag) & available;
+        int range = (selected & CpClimateCatalog.TEMPERATURE_GROUPS) == 0
+                ? 0 : packed & CpClimateCatalog.TEMPERATURE_MASK;
+        return steps | selected | range;
     }
 
     /**

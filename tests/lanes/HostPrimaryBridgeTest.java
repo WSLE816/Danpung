@@ -19,6 +19,28 @@ public final class HostPrimaryBridgeTest {
         f.set(null, value);
     }
 
+    /** Return an uncertain disposition at the exact JNI commit boundary. */
+    public static final class Ack extends DAaBridge.Platform {
+        public final java.util.ArrayList<Integer> sent = new java.util.ArrayList<Integer>();
+        final int symbol, status;
+        public boolean consumed;
+
+        public Ack(int type, int status) throws Exception {
+            this.symbol = type;
+            this.status = status;
+            DAaBridge.resetForTest(this);
+            for (String flag : new String[]{"loaded", "bound", "active"}) field(DAaBridge.class, flag, true);
+        }
+        @Override int primary(int type, int side, int direction, int distance, int a5, int a6, int unit, int bar, int error) {
+            if (type == symbol) {
+                sent.add(Math.round(Float.intBitsToFloat(distance)));
+                if (!consumed) { consumed = true; return status; }
+            }
+            return 1;
+        }
+        public void reset() { DAaBridge.resetForTest(new DAaBridge.Platform()); }
+    }
+
     static void exercise(Class<?> cls, File control, boolean cp) throws Exception {
         DAaBridge.Platform aa = new DAaBridge.Platform();
         DCarPlayBridge.Platform car = new DCarPlayBridge.Platform();
@@ -49,7 +71,7 @@ public final class HostPrimaryBridgeTest {
         check(dev.createNewFile() && (Boolean) guard.invoke(null), name + " enabled");
         // Module fuses are enforced twice by the shared Rust sender. The ARM guest
         // verifies each flag with no development marker and an actual socket.
-        if (!cp) check(DAaBridge.turnCorrection(0xa1, 0) == 0, "missing JNI keeps stock turn");
+        if (!cp) check(DAaBridge.turnCorrection(0xa1, 0, 0) == 0, "missing JNI keeps stock turn");
         Object owner = new Object();
         check((cp ? DCarPlayBridge.clearTbt(owner) : DAaBridge.clearTbt(owner)) == 1,
                 name + " missing JNI method must keep original sender");

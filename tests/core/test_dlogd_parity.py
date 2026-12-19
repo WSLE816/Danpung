@@ -3181,6 +3181,26 @@ class RustParityTest(Harness):
             self.assertEqual(stats["shape_rejected"], "6")
             self.assertEqual(stats["stored_lines"], str(len(controls) + 9))
 
+    def test_legacy_compact_header_must_be_valid_before_masking(self):
+        # A DEL in the tag was once hidden by the generic prefix sanitizer,
+        # letting a damaged row take a slot from a genuine screen observation.
+        body = "aacompact v=1 seq=6 vid=800x465 reg=800x465 surf=800x465 dpi=160"
+        msg = "2026-12-01 09:00:00.000 t=1700000000000 up=123 src=aa " + body
+        # A single 64-character hex token is an identifier, tested separately.
+        label = "Panel UI " * 7 + "Z"
+        self.assertEqual(len(label), 64)
+        valid = [tt("DanpungLane", msg), tt("Extra  Tag", msg), tt(label, msg)]
+        damaged = [tt("DanpungLa\x7fne", msg), tt(label + "X", msg),
+                   tt("ExtraTag", msg, level="X"), tt("ExtraTag", msg, pid="3\x011")]
+        for result, files in self.pair("detail", encode(damaged + valid), label="compact source"):
+            self.assertEqual(result.rc, 0)
+            detail = files["seg/s000001/detail.txt"]
+            self.assertEqual(detail.count((": " + body + "\n").encode("ascii")), len(valid))
+            self.assertNotIn(b"<MASKED>", detail)
+            stats = stats_of(files["seg/s000001/detail.stats"])
+            self.assertEqual(stats["shape_rejected"], str(len(damaged)))
+            self.assertEqual(stats["stored_lines"], str(len(valid)))
+
     def test_r6_wireless_flood_and_lossless_probes(self):
         world = self.world()
         seg = world.seg()

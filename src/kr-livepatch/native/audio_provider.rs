@@ -55,13 +55,15 @@ fn region(data: &[u8], offset: usize, length: usize) -> Check<&[u8]> {
         .ok_or(BAD_ELF)
 }
 
-// Called only on fixed-size ELF records after checking the containing slice.
-fn word(record: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(record[at..at + 4].try_into().unwrap())
+// Validate fixed records and dynamically indexed buckets at the same boundary.
+fn word(record: &[u8], at: usize) -> Check<u32> {
+    let bytes = record.get(at..).and_then(<[_]>::first_chunk).ok_or(BAD_ELF)?;
+    Ok(u32::from_le_bytes(*bytes))
 }
 
-fn half(record: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes(record[at..at + 2].try_into().unwrap())
+fn half(record: &[u8], at: usize) -> Check<u16> {
+    let bytes = record.get(at..).and_then(<[_]>::first_chunk).ok_or(BAD_ELF)?;
+    Ok(u16::from_le_bytes(*bytes))
 }
 
 fn named(strings: &[u8], index: u32, name: &str) -> bool {
@@ -83,19 +85,20 @@ impl<'a> Image<'a> {
             return Err(BAD_ELF);
         }
         let mut found = None;
-        for header in self.headers.chunks_exact(32).filter(|h| word(h, 0) == 1) {
-            let start = u64::from(word(header, 8));
-            if start >= end || start + u64::from(word(header, 20)) <= u64::from(addr) {
+        for header in self.headers.as_chunks::<32>().0 {
+            if word(header, 0)? != 1 { continue; }
+            let start = u64::from(word(header, 8)?);
+            if start >= end || start + u64::from(word(header, 20)?) <= u64::from(addr) {
                 continue;
             }
             if found.is_some()
                 || start > u64::from(addr)
-                || end > start + u64::from(word(header, 16))
-                || word(header, 24) & flags != flags
+                || end > start + u64::from(word(header, 16)?)
+                || word(header, 24)? & flags != flags
             {
                 return Err(BAD_ELF);
             }
-            let offset = (word(header, 4) as usize)
+            let offset = (word(header, 4)? as usize)
                 .checked_add((u64::from(addr) - start) as usize)
                 .ok_or(BAD_ELF)?;
             found = Some((offset, region(self.data, offset, count)?));
@@ -117,32 +120,32 @@ impl<'a> Provider<'a> {
     pub(super) fn read(data: &'a [u8], soname: &str) -> Check<Self> {
         let h = region(data, 0, 52)?;
         if !h.starts_with(b"\x7fELF\x01\x01\x01")
-            || half(h, 16) != 3
-            || half(h, 18) != 40
-            || word(h, 20) != 1
-            || word(h, 36) & 0xff00_0400 != 0x0500_0000
-            || half(h, 40) != 52
-            || half(h, 42) != 32
+            || half(h, 16)? != 3
+            || half(h, 18)? != 40
+            || word(h, 20)? != 1
+            || word(h, 36)? & 0xff00_0400 != 0x0500_0000
+            || half(h, 40)? != 52
+            || half(h, 42)? != 32
         {
             return Err(BAD_ELF);
         }
         let image = Image {
             data,
-            headers: region(data, word(h, 28) as usize, half(h, 44) as usize * 32)?,
+            headers: region(data, word(h, 28)? as usize, half(h, 44)? as usize * 32)?,
         };
         let mut dynamic = None;
-        for header in image.headers.chunks_exact(32) {
-            let size = word(header, 16);
-            if word(header, 0) == 1 {
-                if size > word(header, 20)
-                    || u64::from(word(header, 8)) + u64::from(word(header, 20)) > (1u64 << 32)
+        for header in image.headers.as_chunks::<32>().0 {
+            let size = word(header, 16)?;
+            if word(header, 0)? == 1 {
+                if size > word(header, 20)?
+                    || u64::from(word(header, 8)?) + u64::from(word(header, 20)?) > (1u64 << 32)
                 {
                     return Err(BAD_ELF);
                 }
-                region(data, word(header, 4) as usize, size as usize)?;
-            } else if word(header, 0) == 2 {
-                let (offset, table) = image.mapping(word(header, 8), size as usize, 4)?;
-                if offset != word(header, 4) as usize
+                region(data, word(header, 4)? as usize, size as usize)?;
+            } else if word(header, 0)? == 2 {
+                let (offset, table) = image.mapping(word(header, 8)?, size as usize, 4)?;
+                if offset != word(header, 4)? as usize
                     || size % 8 != 0
                     || dynamic.replace(table).is_some()
                 {
@@ -153,14 +156,14 @@ impl<'a> Provider<'a> {
         let dynamic = dynamic.ok_or(BAD_ELF)?;
         let mut values = [None; 15];
         let mut terminated = false;
-        for row in dynamic.chunks_exact(8) {
-            let tag = word(row, 0) as usize;
+        for row in dynamic.as_chunks::<8>().0 {
+            let tag = word(row, 0)? as usize;
             if tag == 0 {
                 terminated = true;
                 break;
             }
             if matches!(tag, 4 | 5 | 6 | 10 | 11 | 14)
-                && values[tag].replace(word(row, 4)).is_some()
+                && values[tag].replace(word(row, 4)?).is_some()
             {
                 return Err(BAD_ELF);
             }
@@ -179,8 +182,8 @@ impl<'a> Provider<'a> {
             return Err(BAD_ELF);
         }
         let header = image.mapping(hash, 8, 4)?.1;
-        let n = word(header, 0) as usize;
-        let m = word(header, 4) as usize;
+        let n = word(header, 0)? as usize;
+        let m = word(header, 4)? as usize;
         if n == 0 || m == 0 || n > data.len() / 4 || m > data.len() / 16 {
             return Err(BAD_ELF);
         }
@@ -209,18 +212,18 @@ impl<'a> Provider<'a> {
 
     pub(super) fn literal_string(&self, address: u32) -> Check<&'a [u8]> {
         let (file, _) = self.image.mapping(address, 1, 4)?;
-        for h in self.image.headers.chunks_exact(32) {
-            let delta = address.wrapping_sub(word(h, 8));
-            if word(h, 0) != 1 || delta >= word(h, 16) {
+        for h in self.image.headers.as_chunks::<32>().0 {
+            let delta = address.wrapping_sub(word(h, 8)?);
+            if word(h, 0)? != 1 || delta >= word(h, 16)? {
                 continue;
             }
-            if word(h, 24) & 2 != 0 {
+            if word(h, 24)? & 2 != 0 {
                 return Err(UNQUALIFIED);
             }
             let bytes = region(
                 self.image.data,
                 file,
-                ((word(h, 16) - delta) as usize).min(512),
+                ((word(h, 16)? - delta) as usize).min(512),
             )?;
             let len = bytes.iter().position(|&x| x == 0).ok_or(UNQUALIFIED)? + 1;
             return Ok(self.image.mapping(address, len, 4)?.1);
@@ -237,7 +240,7 @@ impl<'a> Provider<'a> {
         }
         let nbuckets = self.buckets.len() / 4;
         let nsyms = self.chains.len() / 4;
-        let mut index = word(self.buckets, (hash as usize % nbuckets) * 4) as usize;
+        let mut index = word(self.buckets, (hash as usize % nbuckets) * 4)? as usize;
         let mut visits = 0;
         let mut found = None;
         while index != 0 {
@@ -246,11 +249,11 @@ impl<'a> Provider<'a> {
             }
             visits += 1;
             let symbol = &self.symbols[index * 16..index * 16 + 16];
-            index = word(self.chains, index * 4) as usize;
-            let def = half(symbol, 14);
+            index = word(self.chains, index * 4)? as usize;
+            let def = half(symbol, 14)?;
             if !matches!(symbol[12] >> 4, 1 | 2)
                 || def == 0
-                || !named(self.strings, word(symbol, 0), name)
+                || !named(self.strings, word(symbol, 0)?, name)
             {
                 continue;
             }
@@ -260,11 +263,11 @@ impl<'a> Provider<'a> {
             if found.is_some() {
                 return Err(BAD_ELF);
             }
-            let size = word(symbol, 8) as usize;
-            let va = word(symbol, 4);
+            let size = word(symbol, 8)? as usize;
+            let va = word(symbol, 4)?;
             self.image
                 .mapping(if kind == 2 { va & !1 } else { va }, size.max(1), flags)?;
-            found = Some((word(symbol, 4), size));
+            found = Some((word(symbol, 4)?, size));
         }
         found.ok_or(NO_EXPORT)
     }
@@ -273,16 +276,12 @@ impl<'a> Provider<'a> {
         let result = self.image.mapping(address, size, 5)?;
         let span = (result.0 as u64, result.0 as u64 + size as u64);
         let mut mappings = 0;
-        for h in self
-            .image
-            .headers
-            .chunks_exact(32)
-            .filter(|h| word(h, 0) == 1)
-        {
-            let start = u64::from(word(h, 4));
-            let end = start + u64::from(word(h, 16));
+        for h in self.image.headers.as_chunks::<32>().0 {
+            if word(h, 0)? != 1 { continue; }
+            let start = u64::from(word(h, 4)?);
+            let end = start + u64::from(word(h, 16)?);
             if start < span.1 && span.0 < end {
-                if word(h, 24) != 5 {
+                if word(h, 24)? != 5 {
                     return Err(BAD_ELF);
                 }
                 mappings += 1;
@@ -310,8 +309,10 @@ impl<'a> Provider<'a> {
 
     fn tag(&self, tag: u32) -> Check<Option<u32>> {
         let mut found = None;
-        for r in self.dynamic.chunks_exact(8).take_while(|r| word(r, 0) != 0) {
-            if word(r, 0) == tag && found.replace(word(r, 4)).is_some() {
+        for r in self.dynamic.as_chunks::<8>().0 {
+            let kind = word(r, 0)?;
+            if kind == 0 { break; }
+            if kind == tag && found.replace(word(r, 4)?).is_some() {
                 return Err(BAD_ELF);
             }
         }
@@ -333,23 +334,23 @@ impl<'a> Provider<'a> {
             return Err(BAD_ELF);
         }
         let mut got = [None; 6];
-        for rel in relplt.chunks_exact(8) {
-            let info = word(rel, 4);
+        for rel in relplt.as_chunks::<8>().0 {
+            let info = word(rel, 4)?;
             if info & 255 != 22 {
                 return Err(BAD_ELF);
             }
             let symbol = region(self.symbols, (info >> 8) as usize * 16, 16)?;
             for (i, name) in CODEC_IMPORTS.iter().enumerate() {
-                if named(self.strings, word(symbol, 0), name) {
-                    if half(symbol, 14) != 0
+                if named(self.strings, word(symbol, 0)?, name) {
+                    if half(symbol, 14)? != 0
                         || !matches!(symbol[12] >> 4, 1 | 2)
                         || !matches!(symbol[12] & 15, 0 | 2)
                         || symbol[13] & 3 != 0
-                        || got[i].replace(word(rel, 0)).is_some()
+                        || got[i].replace(word(rel, 0)?).is_some()
                     {
                         return Err(BAD_ELF);
                     }
-                    self.image.mapping(word(rel, 0), 4, 6)?;
+                    self.image.mapping(word(rel, 0)?, 4, 6)?;
                 }
             }
         }
@@ -359,18 +360,14 @@ impl<'a> Provider<'a> {
             }
         }
         let mut plt = [None; 6];
-        for h in self
-            .image
-            .headers
-            .chunks_exact(32)
-            .filter(|h| word(h, 0) == 1 && word(h, 24) == 5)
-        {
-            let base = word(h, 8);
-            let bytes = region(self.image.data, word(h, 4) as usize, word(h, 16) as usize)?;
+        for h in self.image.headers.as_chunks::<32>().0 {
+            if word(h, 0)? != 1 || word(h, 24)? != 5 { continue; }
+            let base = word(h, 8)?;
+            let bytes = region(self.image.data, word(h, 4)? as usize, word(h, 16)? as usize)?;
             let start = (base.wrapping_neg() & 3) as usize;
             for offset in (start..bytes.len().saturating_sub(11)).step_by(4) {
                 let ins = &bytes[offset..offset + 12];
-                let (a, b, c) = (word(ins, 0), word(ins, 4), word(ins, 8));
+                let (a, b, c) = (word(ins, 0)?, word(ins, 4)?, word(ins, 8)?);
                 if a & 0xfffff000 != 0xe28fc000
                     || b & 0xfffff000 != 0xe28cc000
                     || c & 0xfffff000 != 0xe5bcf000
@@ -416,8 +413,8 @@ impl<'a> Provider<'a> {
             (None, None, None) => &[],
             _ => return Err(BAD_ELF),
         };
-        for rel in ordinary.chunks_exact(8).chain(relplt.chunks_exact(8)) {
-            let kind = word(rel, 4) & 255;
+        for rel in ordinary.as_chunks::<8>().0.iter().chain(relplt.as_chunks::<8>().0) {
+            let kind = word(rel, 4)? & 255;
             if kind == 0 {
                 continue;
             }
@@ -427,7 +424,7 @@ impl<'a> Provider<'a> {
                 13 => 8, // R_ARM_TLS_DESC
                 _ => return Err(BAD_ELF),
             };
-            let at = u64::from(word(rel, 0));
+            let at = u64::from(word(rel, 0)?);
             for (pos, size) in slots
                 .iter()
                 .copied()

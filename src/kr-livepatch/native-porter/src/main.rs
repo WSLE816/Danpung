@@ -1,4 +1,9 @@
 //! Danpung's dedicated KitKat ARM assembly feature porter.
+#![cfg_attr(not(test), deny(
+    clippy::print_stdout, clippy::print_stderr, clippy::unwrap_used, clippy::expect_used,
+    clippy::panic, clippy::unreachable, clippy::todo, clippy::unimplemented,
+    unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks,
+))]
 #[path = "../../native/assembly_slots.rs"]
 mod assembly_slots;
 #[path = "../../native/carplay_audio_formats.rs"]
@@ -10,8 +15,7 @@ mod fragment_elf;
 mod lp_manifest;
 mod cp_elf;
 mod cp_projection;
-#[path = "../../native/thumb_branch.rs"]
-mod thumb_branch;
+use ev6_codec::thumb as thumb_branch;
 mod aa_receiver;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
@@ -80,6 +84,8 @@ fn read_regular(path: &Path, max: usize) -> io::Result<Vec<u8>> {
 
 fn manifest() -> Result<String, String> {
     // This reserved read-only area is stamped after linking. Never constant-fold its contents.
+    // SAFETY: MANIFEST is an aligned, initialized static of exactly SLOT_SIZE
+    // bytes. Its contents are stamped offline and never modified during execution.
     let bytes: [u8; SLOT_SIZE] = unsafe { std::ptr::read_volatile(std::ptr::addr_of!(MANIFEST.0)) };
     // Reverse order keeps the unique contiguous stamp marker exclusively in MANIFEST.
     let expected = std::hint::black_box(b"\x002V_TSEFINAM_PL_GNUPNAD");
@@ -99,7 +105,7 @@ fn manifest() -> Result<String, String> {
         ROLE,
         TABLE,
         &["asmfrag"],
-        |path, max| read_regular(path, max),
+        read_regular,
         assembly_slots::sha256,
     )?;
     Ok(loaded.rows)
@@ -194,7 +200,7 @@ fn run() -> Result<i32, String> {
     let manifest = match manifest() {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("{e}");
+            let _ = writeln!(std::io::stderr().lock(), "{e}");
             return Ok(2);
         }
     };
@@ -229,7 +235,7 @@ fn run() -> Result<i32, String> {
 }
 
 fn refuse(reason: impl std::fmt::Display) -> Result<i32, String> {
-    eprintln!("lp-native-porter: {reason}");
+    let _ = writeln!(std::io::stderr().lock(), "lp-native-porter: {reason}");
     Ok(2)
 }
 
@@ -254,11 +260,24 @@ fn assemble(name: &str, id: &str, rules: &[u8], mut source: Vec<u8>) -> Result<V
         if rules != hex(&assembly_slots::sha256(&adapter)).as_bytes() {
             return Err("wrong converter assembly revision".into());
         }
-        if ev6_codec::audit_data("utils", &source).is_err() {
+        let mut edits = Vec::new();
+        let converter = ev6_codec::inspect(&source, &adapter, |pos, bytes| edits.push((pos, bytes)))
+            .map_err(|e| format!("unqualified EV6 converter ({e})"))?;
+        if converter != ev6_codec::Converter::BuiltIn {
             let helper = read_regular(&dir.join("libev6aac.so"), MAX_FILE).map_err(|e| e.to_string())?;
             ev6_codec::audit_data("ev6-helper", &helper).map_err(|_| "unqualified bundled codec")?;
         }
-        source = ev6_codec::apply(&source, &adapter)?;
+        if converter == ev6_codec::Converter::Original {
+            // Reuse the exclusively owned input only after all five sites and
+            // the helper have been verified. Never publish a partial image.
+            for (at, piece) in edits {
+                let end = at.checked_add(piece.len()).ok_or("EV6 region overflow")?;
+                let dst = source.get_mut(at..end).ok_or("truncated EV6 region")?;
+                dst.copy_from_slice(&piece);
+            }
+            ev6_codec::audit_data("utils-ev6-forwarded", &source)
+                .map_err(|_| "EV6 converter postimage mismatch")?;
+        }
     } else if id == "carplay-audio-formats" && name == "libCarPlayAudio.so" {
         const AUDIO_RECIPE: &str = "bd29bb96ba4fc7b5edac77c5b079884a93dab64ad1827c9a2f0fd52aa11de761";
         let dir = Path::new("files/native-porter/carplay-audio-formats");
@@ -280,7 +299,7 @@ fn main() {
     let code = match run() {
         Ok(code) => code,
         Err(message) => {
-            eprintln!("lp-native-porter: {message}");
+            let _ = writeln!(std::io::stderr().lock(), "lp-native-porter: {message}");
             1
         }
     };

@@ -10,14 +10,14 @@ pub(super) const DIGEST: [u8; 32] = [
 fn symbol(e: &Elf, data: &[u8], wanted: &[u8]) -> Option<(u64, u64, u64, u64)> {
     let names = e.strings.bytes(data)?;
     let mut found = None;
-    for (i, s) in e.sym.bytes(data)?.chunks_exact(16).enumerate() {
-        if string(names, word(s, 0))? != wanted {
+    for (i, s) in e.sym.bytes(data)?.as_chunks::<16>().0.iter().enumerate() {
+        if string(names, word(s, 0)?)? != wanted {
             continue;
         }
         if s[12] != 0x12 || s[13] & 3 != 0 || found.is_some() {
             return None;
         }
-        found = Some((i as u64, word(s, 4), word(s, 8), half(s, 14)));
+        found = Some((i as u64, word(s, 4)?, word(s, 8)?, half(s, 14)?));
     }
     found
 }
@@ -30,9 +30,9 @@ fn imported(e: &Elf, data: &[u8], name: &[u8]) -> Option<u64> {
     let mut reloc = e
         .relplt
         .bytes(data)?
-        .chunks_exact(8)
-        .filter(|r| word(r, 4) == (idx << 8 | 22));
-    let got = word(reloc.next()?, 0);
+        .as_chunks::<8>().0.iter()
+        .filter(|&r| word(r, 4) == Some(idx << 8 | 22));
+    let got = word(reloc.next()?, 0)?;
     if reloc.next().is_some() {
         return None;
     }
@@ -70,7 +70,7 @@ fn shared_data(e: &Elf, data: &[u8], out: &mut [u8], patched: bool) -> Option<u6
     }
     e.check_relocations(data, e.rel, false)?;
     if !patched {
-        let ph = word(out, 28) as usize + e.rw * 32;
+        let ph = (word(out, 28)? as usize).checked_add(e.rw.checked_mul(32)?)?;
         out.get_mut(ph + 20..ph + 24)?
             .copy_from_slice(&((rw.mem_size + 12) as u32).to_le_bytes());
     }
@@ -149,7 +149,7 @@ pub(super) fn instrument(
     let pre = [0x4f, 0xf0, 0x00, 0x0b, 0x30, 0x46, 0x29, 0x46, 0x42, 0x46];
     let mut writes = (10..body.len().checked_sub(24)?).step_by(2).filter(|&i| {
         body[i - 10..i] == pre
-            && half(body, i + 4) & 0xfd07 == 0xb100
+            && half(body, i + 4).is_some_and(|v| v & 0xfd07 == 0xb100)
             && body[i + 6..i + 12] == [0xd9, 0xf8, 0, 0x20, 0x5a, 0x2a]
             && body[i + 14..i + 24] == [0x0b, 0xf1, 1, 0x0b, 0xbb, 0xf1, 2, 0x0f, 0xf0, 0xd1]
     });

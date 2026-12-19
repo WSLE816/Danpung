@@ -290,8 +290,13 @@ public final class DanpungNav {
      * Consume one transport callback. The return value is for the integration hook, not the native
      * receiver: every recognized transport event must be hidden from OEM maneuver processing.
      */
-    public static synchronized int accept(Object receiver, String text, int side, int event,
-                                          int angle, int number, long now) {
+    public static int accept(Object receiver, String text, int side, int event,
+                             int angle, int number, long now) {
+        return accept(receiver, text, side, event, angle, number, now, false);
+    }
+
+    static synchronized int accept(Object receiver, String text, int side, int event,
+                                    int angle, int number, long now, boolean inTunnel) {
         if (!isEvent(event)) return NOT_EVENT;
         if (receiver == null || now < 0) return REJECTED;
         Stream s = STREAMS.get(receiver);
@@ -342,7 +347,7 @@ public final class DanpungNav {
             Diagnostics diagnostic = inspectSafely(a.kind, a.bytes);
             int accepted;
             try {
-                accepted = apply(s, a.kind, a.bytes, now);
+                accepted = apply(s, a.kind, a.bytes, now, inTunnel);
             } catch (Throwable invalid) {
                 reject(s);
                 s.diagnostics = parsedSafely(diagnostic, REJECTED);
@@ -402,6 +407,9 @@ public final class DanpungNav {
         if (s == null) return;
         s.held = true;
         if (s.assembly != null && ageOk(now, s.assembly.at, ASSEMBLY_MS)) return;
+        // EV_LANES and the heartbeat can both run between COMMIT and END.
+        // The matching END still needs the CRC and suppression scope.
+        if (s.committed && ageOk(now, s.commitAt, SCOPE_MS)) return;
         s.assembly = null; s.suppress = false; s.canArm = false; s.committed = false;
     }
 
@@ -609,8 +617,10 @@ public final class DanpungNav {
         }
     }
 
-    private static int apply(Stream s, int wireKind, byte[] bytes, long now) throws BadFrame {
-        long maxAge = s.held ? HOLD_MS : FRESH_MS;
+    private static int apply(Stream s, int wireKind, byte[] bytes, long now, boolean inTunnel) throws BadFrame {
+        // Only the bridge which owns this exact, still displayed manoeuvre
+        // may accept a position after a prolonged tunnel stop.
+        long maxAge = !s.held ? FRESH_MS : inTunnel ? Long.MAX_VALUE : HOLD_MS;
         if (wireKind == STATE_KIND) {
             StateData next = state(new Reader(bytes), bytes);
             s.held = false;

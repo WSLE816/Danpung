@@ -42,9 +42,14 @@ from build import compile_java, jdk  # noqa: E402
 KITKAT_STUBS: dict[str, str] = {
     "android/R.java": """package android;
 public final class R {
+    public static final class style {
+        public static final int Theme_Holo_Light_NoActionBar_Fullscreen = 1;
+        public static final int Theme_Holo_NoActionBar_Fullscreen = 2;
+    }
     public static final class attr {
         public static final int state_enabled = 16842910;
         public static final int state_pressed = 16842919;
+        public static final int state_focused = 16842908;
     }
 }
 """,
@@ -61,7 +66,11 @@ public class ApplicationInfo {
 }
 """,
     "android/content/res/Configuration.java": """package android.content.res;
-public class Configuration { public java.util.Locale locale = java.util.Locale.KOREAN; }
+public class Configuration {
+    public static final int UI_MODE_NIGHT_MASK = 48, UI_MODE_NIGHT_YES = 32, UI_MODE_NIGHT_NO = 16;
+    public int uiMode;
+    public java.util.Locale locale = java.util.Locale.KOREAN;
+}
 """,
     "android/content/res/ColorStateList.java": """package android.content.res;
 public class ColorStateList {
@@ -85,6 +94,7 @@ public class Intent {}
 """,
     "android/content/DialogInterface.java": """package android.content;
 public interface DialogInterface {
+    interface OnDismissListener { void onDismiss(DialogInterface dialog); }
     interface OnClickListener {
         void onClick(DialogInterface dialog, int which);
     }
@@ -94,9 +104,11 @@ public interface DialogInterface {
 public class SharedPreferences {
     private final java.util.Map<String, String> map = new java.util.HashMap<>();
     public String getString(String key, String fallback) { return map.containsKey(key) ? map.get(key) : fallback; }
+    public boolean failCommit;
     public Editor edit() { return new Editor(); }
     public class Editor {
         public Editor putString(String key, String value) { map.put(key, value); return this; }
+        public boolean commit() { return !failCommit; }
         public void apply() {}
     }
 }
@@ -304,7 +316,8 @@ public class GradientDrawable extends Drawable {
     public GradientDrawable() {}
     public GradientDrawable(Orientation orientation, int[] colors) {}
     public void setShape(int shape) {}
-    public void setColor(int argb) {}
+    public int fillColor;
+    public void setColor(int argb) { fillColor = argb; }
     public void setCornerRadius(float radius) {}
     public void setStroke(int width, int color) {}
     public void setSize(int width, int height) {}
@@ -631,6 +644,9 @@ public class View {
     public void setSelected(boolean s) {}
     public void setClickable(boolean c) {}
     public void setFocusable(boolean f) {}
+    private boolean focused;
+    public boolean requestFocus() { return focused = enabled && visibility == VISIBLE; }
+    public boolean isFocused() { return focused; }
     public void setMinimumWidth(int w) {}
     public void setMinimumHeight(int h) {}
     public void setPadding(int l, int t, int r, int b) {
@@ -748,7 +764,20 @@ import android.view.ViewGroup;
 public class ScrollView extends ViewGroup {
     public ScrollView(Context context) { super(context); }
     public int offsetY;
+    public int getScrollY() { return offsetY; }
     public void scrollTo(int x, int y) { offsetY = y; }
+}
+""",
+    "android/widget/EditText.java": """package android.widget;
+import android.content.Context;
+public class EditText extends TextView {
+    public EditText(Context context) { super(context); }
+    public void setInputType(int type) {}
+}
+""",
+    "android/text/InputType.java": """package android.text;
+public final class InputType {
+    public static final int TYPE_CLASS_NUMBER = 2, TYPE_NUMBER_FLAG_SIGNED = 4096;
 }
 """,
     "android/widget/TextView.java": """package android.widget;
@@ -833,6 +862,8 @@ public class Button extends TextView {
 import android.content.Context;
 import android.content.DialogInterface;
 public class AlertDialog {
+    public static final int THEME_HOLO_LIGHT = 3, THEME_HOLO_DARK = 2;
+    public int theme;
     public static int shown;
     public static AlertDialog last;
     public boolean dismissed;
@@ -842,11 +873,24 @@ public class AlertDialog {
     public DialogInterface.OnClickListener select;
     public CharSequence title, message;
     public DialogInterface.OnClickListener positive;
-    public void dismiss() { dismissed = true; }
+    private DialogInterface.OnDismissListener dismissListener;
+    public boolean outside = true;
+    public void setCanceledOnTouchOutside(boolean value) { outside = value; }
+    public void setOnDismissListener(DialogInterface.OnDismissListener l) { dismissListener = l; }
+    public void dismiss() {
+        if (dismissed) return;
+        dismissed = true;
+        if (dismissListener != null) dismissListener.onDismiss(null);
+    }
     public static class Builder {
         final AlertDialog dialog = new AlertDialog();
         public Builder(Context ctx) {}
+        public Builder(Context ctx, int theme) { dialog.theme = theme; }
         public Builder setTitle(CharSequence title) { dialog.title = title; return this; }
+        public Builder setCustomTitle(android.view.View title) {
+            dialog.title = ((android.widget.TextView) title).getText();
+            return this;
+        }
         public Builder setMessage(CharSequence msg) { dialog.message = msg; return this; }
         public Builder setItems(CharSequence[] items, DialogInterface.OnClickListener l) {
             dialog.items = items; dialog.select = l; return this;
@@ -868,6 +912,8 @@ import android.view.Display;
 import android.view.View;
 import android.view.WindowManager;
 public class Activity extends Context {
+    public int selectedTheme;
+    public void setTheme(int theme) { selectedTheme = theme; }
     public View rootView;
     private Intent intent;
     private final WindowManager wm = new WindowManager() {
@@ -1108,6 +1154,9 @@ public final class KitKatDrawableHarnessTest {
     private static void checkDongle(int width, int height, float density, boolean dev) throws Exception {
         int dialogs = android.app.AlertDialog.shown;
         MainActivity act = new MainActivity();
+        // Exercise the dongle modal in isolation after acknowledging the
+        // independent, local APK notice. Its lifecycle has its own fixture.
+        act.prefs.edit().putString("ack/app", About.VERSION + "/" + About.VERSION_CODE).commit();
         act.testResources.dm.widthPixels = width;
         act.testResources.dm.heightPixels = height;
         act.testResources.dm.density = density;
@@ -1119,7 +1168,7 @@ public final class KitKatDrawableHarnessTest {
         int[] code = {0};
         Bridge bridge = new Bridge(action -> {
             requests.add(action);
-            if ("ui-state".equals(action)) return response("build=danpung-1.0.0-r4\njob=none\ndev_mode=" + (dev ? 1 : 0));
+            if ("ui-state".equals(action)) return response("build=danpung-1.0.1-r7\njob=none\ndev_mode=" + (dev ? 1 : 0));
             if ("diag conn".equals(action)) return response("out=이전 연결 결과");
             if ("diag wifi".equals(action)) return response(reply[0], code[0]);
             throw new AssertionError(action);
@@ -1197,7 +1246,7 @@ public final class KitKatDrawableHarnessTest {
         check("AA temporary retry", next.aaClimateStateLine().contains("3분") && next.aaClimateStateLine().contains("반복")
                 && paused.on("aa_climate") && paused.aaDpi() == 160 && !paused.hasLiveAaClimateSession()
                 && paused.aaClimateStateLine().contains("이번 연결만") && paused.ccLayoutLiveLine(true).contains("다음 연결"));
-        StatusModel missing = StatusModel.parse("build=danpung-1.0.0-r4\njob=none\nwifi_notice=missing\n");
+        StatusModel missing = StatusModel.parse("build=danpung-1.0.1-r7\njob=none\nwifi_notice=missing\n");
         statusReply.invoke(act, "ui-state", 0, missing);
         statusReply.invoke(act, "ui-state", 0, missing);
         android.app.AlertDialog notice = android.app.AlertDialog.last;
@@ -1217,7 +1266,7 @@ public final class KitKatDrawableHarnessTest {
         notice.positive.onClick(null, 0);
         Handler.deliverReply();
         check("안내에서 최신 수신 정책 조회", output.getText().toString().contains("AA 예외 적용 · CP 기본 허용"));
-        statusReply.invoke(act, "ui-state", 0, StatusModel.parse("build=danpung-1.0.0-r4\njob=none\n"));
+        statusReply.invoke(act, "ui-state", 0, StatusModel.parse("build=danpung-1.0.1-r7\njob=none\n"));
         check("장치 복귀 후 알림 제거", notice.dismissed);
         act.onPause();
         statusReply.invoke(act, "ui-state", 0, missing);
@@ -1321,7 +1370,7 @@ public final class KitKatDrawableHarnessTest {
         check("Korean by locale", findTextContaining(a.rootView, "진단") != null);
         Method statusReply = MainActivity.class.getDeclaredMethod("handle", String.class, int.class, StatusModel.class);
         statusReply.setAccessible(true);
-        statusReply.invoke(a, "ui-state", 0, StatusModel.parse("build=danpung-1.0.0-r4\njob=none\n"
+        statusReply.invoke(a, "ui-state", 0, StatusModel.parse("build=danpung-1.0.1-r7\njob=none\n"
                 + "dev_mode=1\naa_version=6.1\naa_climate=on\naa_dpi=216\ncp_climate=on\ncp_theme=on\n"
                 + "cp_stability=on\naa_climate_state=active\ncpcc_detected=255\n"));
         Button ko = findButtonContaining(a.rootView, "KO");
@@ -1338,7 +1387,10 @@ public final class KitKatDrawableHarnessTest {
                 .jobText().contains("DANPUNG-LOG-1.zip. You can remove"));
         check("English scenarios", Scenarios.title(1).contains("Cold start") && Scenarios.step(1, 3).contains("Start"));
         check("localized all tabs", findTextContaining(a.rootView, "Diagnostics") != null
-                && findTextContaining(a.rootView, "Use factory lane data") != null);
+                && findTextContaining(a.rootView, "Cluster and HUD lanes") != null
+                && findTextContaining(a.rootView, "Use vehicle speed for distance") != null
+                && findTextContaining(a.rootView, "Waiting for confirmed settings.") != null
+                && findTextContaining(a.rootView, "After AA or CarPlay guidance ends, stopping within 10 m for 3 seconds") != null);
         a.onConfigurationChanged(a.testResources.config);
         checkEnglish(a.rootView);
         MainActivity b = new MainActivity();
@@ -1687,7 +1739,7 @@ class ManagerKitKatDrawablesTest(unittest.TestCase):
         build = runpy.run_path(str(MANAGER_APP.parent / "build.py"))
         check = build["check_version"]
         release = build["RELEASE"]
-        self.assertEqual((release["versionCode"], release["versionName"]), (59, "1.0.0-r4"))
+        self.assertEqual((release["versionCode"], release["versionName"]), (67, "1.0.1-r7"))
         check(MANAGER_APP, release)
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory)
@@ -1736,11 +1788,11 @@ class ManagerKitKatDrawablesTest(unittest.TestCase):
         self.assertNotIn("onMeasure(", centered_block)
 
         manifest = (MANAGER_APP / "AndroidManifest.xml").read_text(encoding="utf-8")
-        self.assertIn('android:versionCode="59"', manifest)
+        self.assertIn('android:versionCode="67"', manifest)
         about = (MANAGER_SRC / "About.java").read_text(encoding="utf-8")
-        self.assertIn("VERSION_CODE = 59;", about)
-        self.assertIn('VERSION = "1.0.0-r4";', about)
-        self.assertIn('android:versionName="1.0.0-r4"', manifest)
+        self.assertIn("VERSION_CODE = 67;", about)
+        self.assertIn('VERSION = "1.0.1-r7";', about)
+        self.assertIn('android:versionName="1.0.1-r7"', manifest)
 
     def test_kitkat_drawable_contract_and_main_activity_walk(self) -> None:
         with tempfile.TemporaryDirectory(prefix="danpung-kitkat-drawables-") as td:

@@ -1124,16 +1124,14 @@ mod tests {
         bomb.push(0x92); // 2-byte LE data length = 1024
         bomb.extend_from_slice(&1024u16.to_le_bytes());
         bomb.extend_from_slice(&[0x5a; 1024]);
-        for _ in 0..2_500 {
-            bomb.push(0xa0); // backref to item 0 (1027 B each)
-        }
+        bomb.extend(core::iter::repeat_n(0xa0, 2_500)); // backref to item 0 (1027 B each)
         bomb.push(0x03);
         assert_eq!(validate(&bomb).unwrap_err(), OpackError::Budget);
 
         // 2. Visit count bomb: > 32,768 booleans in an open array.
         let mut visit_bomb = Vec::with_capacity(MAX_VISITS + 4);
         visit_bomb.push(0xdf);
-        visit_bomb.extend(core::iter::repeat(0x01).take(MAX_VISITS));
+        visit_bomb.extend(core::iter::repeat_n(0x01, MAX_VISITS));
         visit_bomb.push(0x03);
         assert_eq!(validate(&visit_bomb).unwrap_err(), OpackError::Budget);
 

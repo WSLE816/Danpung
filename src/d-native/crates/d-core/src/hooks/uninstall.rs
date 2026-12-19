@@ -9,10 +9,7 @@ fn update_cmdline(bytes: &[u8]) -> io::Result<bool> {
     Ok(bytes.split(|b| *b == 0).any(|arg| arg == b"--update"))
 }
 fn updating() -> io::Result<bool> {
-    unsafe extern "C" {
-        fn getppid() -> i32;
-    }
-    let bytes = proc_file(unsafe { getppid() }, "cmdline")?;
+    let bytes = proc_file(crate::sys::process::parent(), "cmdline")?;
     update_cmdline(&bytes)
 }
 fn proc_file(pid: i32, name: &str) -> io::Result<Vec<u8>> {
@@ -98,6 +95,7 @@ fn stop_legacy_pidfile(name: &str, kind: &str) {
         unsafe extern "C" {
             fn kill(pid: i32, sig: i32) -> i32;
         }
+        // SAFETY: only signal a positive PID after confirming ownership and start time.
         unsafe {
             kill(pid, 15);
         }
@@ -235,6 +233,11 @@ const SYSTEM_PROPS: &[&str] = &[
     "d.carplay",
     "d.climate",
     "doff_cleared",
+    "diag",
+    "nav",
+    "aaroute",
+    "arrive",
+    "notice",
     "grt.ap",
     "main",
     "navpcm",
@@ -526,6 +529,10 @@ fn remove_runtime() -> io::Result<()> {
     }
     if let Ok(dir) = Dir::open(&path(CONTROL)) {
         dir.remove_matching(matches_flag_or_tmp, true)?;
+        // Preserve each user's TOML and store an explicit off even with no files.
+        // A normal package update never reaches this ordinary removal path.
+        unlink(&dir.child("nav.rollback"))?;
+        dir.atomic("nav.active", b"off\n", 0o600)?;
         for name in [
             "cc.layout",
             "cpcc.layout",
@@ -687,7 +694,7 @@ mod tests {
             .chain(settings::retired::ALL)
             .chain([settings::CLEANUP_ALIAS])
             .collect();
-        assert_eq!(names.len(), 46);
+        assert_eq!(names.len(), 53);
         for &name in &names {
             fs::write(disk.join(name), "1").unwrap();
             if name.len() <= 31 {

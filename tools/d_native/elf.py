@@ -22,6 +22,7 @@ LANES_BRIDGE = "Lkr/danpung/dnative/DLanesBridge;"
 LANES_JNI = [(LANES_BRIDGE, method, proto) for method, proto in (
     ("nativeAbiVersion", "()I"), ("nativeEncodeLane", "([BIIII)Z"),
     ("nativeRecolourFrame", "([BIIZ[B)I"), ("nativeAaStepHint", "(III)I"),
+    ("nativeEncodeAaFrame", "([BII[B)Z"), ("nativeEncodeCpFrame", "([BJI)Z"),
 )]
 JNI_ROWS = {
     "libDLanes.so": LANES_JNI,
@@ -42,9 +43,24 @@ JNI_ROWS = {
     )],
     "libDAA.so": [("Lkr/danpung/dnative/DAaBridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeBindAutoReceiver", "()I"),
-        ("nativeClimateExchange", "(III[B)Z"),
+        ("nativeClimateExchange", "(III[I)Z"),
         ("nativePrimaryTbt", "(IIIIIIIII)I"),
-        ("nativeTurnCorrection", "(II)I"),
+        ("nativeTurnCorrection", "(III)I"),
+        ("nativeReadControl", "(I[BII[II)I"),
+        ("nativeControlDescription", "(I[IIII)[B"),
+        ("nativeControlReply", "(I[B[I[II)[B"),
+        ("nativeControlEvent", "([BIIIII)[B"),
+        ("nativeControlMatch", "([IIIIIZ)I"),
+        ("nativeControlListen", "([B[I[I)[B"),
+        ("nativeControlSnapshot", "(I[IIII[I)I"),
+        ("nativeControlLevel", "(I[IIIIZ)I"),
+        ("nativeControlPlan", "(II[III[I)I"),
+        ("nativeControlTarget", "(IIIII)I"),
+        ("nativeControlLimit", "(III)I"),
+        ("nativeControlCatalog", "([I)Z"),
+        ("nativeControlSet", "([B[III[I)Z"),
+        ("nativeControlLayout", "([BI)[I"),
+        ("nativeControlFingerprint", "([I)I"),
     )],
 }
 

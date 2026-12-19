@@ -53,15 +53,16 @@ fn crc32(data: &[u8]) -> u32 {
     }
     !crc
 }
-fn word(data: &[u8], at: usize) -> usize {
-    u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize
+fn word(data: &[u8], at: usize) -> Result<usize> {
+    let bytes = data.get(at..).and_then(<[_]>::first_chunk).ok_or("truncated DEX field")?;
+    Ok(u32::from_le_bytes(*bytes) as usize)
 }
 pub fn check_dex(data: &[u8]) -> Result<()> {
     if data.len() < 112
         || !data.starts_with(b"dex\n035\0")
-        || word(data, 32) != data.len()
-        || word(data, 36) != 112
-        || word(data, 40) != 0x12345678
+        || word(data, 32)? != data.len()
+        || word(data, 36)? != 112
+        || word(data, 40)? != 0x12345678
     {
         return Err("invalid DEX header".into());
     }
@@ -70,7 +71,7 @@ pub fn check_dex(data: &[u8]) -> Result<()> {
         a = (a + *x as u32) % 65521;
         b = (b + a) % 65521
     }
-    if word(data, 8) != ((b << 16) | a) as usize {
+    if word(data, 8)? != ((b << 16) | a) as usize {
         return Err("DEX checksum".into());
     }
     Ok(())
@@ -78,14 +79,14 @@ pub fn check_dex(data: &[u8]) -> Result<()> {
 fn unpack(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.len() < 16
         || !bytes.starts_with(b"NDZ1")
-        || word(bytes, 12) != bytes.len() - 16
-        || !(112..=MAX).contains(&word(bytes, 8))
+        || word(bytes, 12)? != bytes.len() - 16
+        || !(112..=MAX).contains(&word(bytes, 8)?)
     {
         return Err("invalid porter output length".into());
     }
-    let dex = miniz_oxide::inflate::decompress_to_vec_with_limit(&bytes[16..], word(bytes, 8))
+    let dex = miniz_oxide::inflate::decompress_to_vec_with_limit(&bytes[16..], word(bytes, 8)?)
         .map_err(|_| "bad compressed DEX")?;
-    if dex.len() != word(bytes, 8) || crc32(&dex) as usize != word(bytes, 4) {
+    if dex.len() != word(bytes, 8)? || crc32(&dex) as usize != word(bytes, 4)? {
         return Err("NDZ1 checksum".into());
     }
     check_dex(&dex)?;

@@ -290,9 +290,41 @@ public final class AaListenRefreshTest {
     }
 
     public static void main(String[] args) throws Exception {
+        int[] probe = new Car().state;
+        check(DanpungCarControl.temperatureProfile(null) == 5, "unanswered panel");
+        for (int tag = 0; tag <= 5; tag++) {
+            probe[DanpungAaClimateClient.OPERABLE] = tag << 20;
+            check(DanpungCarControl.temperatureProfile(probe) == tag, "range tag");
+        }
+        check(DanpungCarControl.directionReason(null, 0) == 6, "no sample");
+        check(DanpungCarControl.directionReason(probe, 0) == 5, "vent not writable");
+        check(DanpungCarControl.directionReason(probe, 1 << DanpungCcProto.PAIR_DIRECTION) == 0, "vent enabled");
+        probe[DanpungAaClimateClient.AUTO] = -1;
+        check(DanpungCarControl.directionReason(probe, 0) == 4, "AUTO unknown");
+        probe[DanpungAaClimateClient.VENT_MODE] = 10;
+        check(DanpungCarControl.directionReason(probe, 0) == 2, "defrost");
+        probe[DanpungAaClimateClient.VENT_MODE] = -1;
+        check(DanpungCarControl.directionReason(probe, 0) == 3, "vent unknown");
+        probe[DanpungAaClimateClient.CAN_WRITE] = 0;
+        check(DanpungCarControl.directionReason(probe, 0) == 1, "mode denied");
+        if (args.length == 1) System.load(args[0]);
         Activity activity = new Activity();
         Car car = new Car();
         String active = SystemProperties.get(DanpungCarControl.KEY);
+        // The codec is loaded, but there is no bound projection receiver yet.
+        // An earlier process-local native load must not activate another session.
+        SystemProperties.set(DanpungCarControl.KEY, "1");
+        Constructor<GalReceiver> make = GalReceiver.class.getDeclaredConstructor();
+        make.setAccessible(true);
+        GalReceiver unbound = make.newInstance();
+        VendorExtensionBase.registered = null;
+        try {
+            DanpungCarControl.start(unbound, 1L, activity);
+            check(VendorExtensionBase.registered == null && car.reads == 0 && car.writes == 0,
+                    "no endpoint on inactive DAA");
+        } finally {
+            DanpungCarControl.stop(unbound);
+        }
         AaClimateBridgeFixture.install(car);
         try {
             SystemProperties.set(DanpungCarControl.KEY, "1");

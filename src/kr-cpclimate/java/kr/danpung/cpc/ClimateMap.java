@@ -98,6 +98,7 @@ final class ClimateMap {
      */
     static boolean hasExplicitPowerOrFan(Map<Long, Object> written) {
         return (written.get(HVAC_ON) instanceof Boolean)
+                || (written.get(DRIVER_ON) instanceof Boolean)
                 || (written.get(DRIVER_ZONE_ON) instanceof Boolean)
                 || (written.get(FAN_ON) instanceof Boolean)
                 || (written.get(FAN_LEVEL) instanceof Long)
@@ -106,6 +107,7 @@ final class ClimateMap {
 
     static boolean hasExplicitOff(Map<Long, Object> written) {
         if (Boolean.FALSE.equals(written.get(HVAC_ON))
+                || Boolean.FALSE.equals(written.get(DRIVER_ON))
                 || Boolean.FALSE.equals(written.get(DRIVER_ZONE_ON))
                 || Boolean.FALSE.equals(written.get(FAN_ON))) {
             return true;
@@ -126,40 +128,18 @@ final class ClimateMap {
         boolean suppressDerivedFan = hasExplicitPowerOrFan(written);
         boolean explicitOff = hasExplicitOff(written);
         boolean explicitPassengerOff = hasExplicitPassengerOff(written);
-        boolean emittedOff = false;
-        boolean emittedDerivedFan = false;
-        boolean emittedPassenger = false;
+        boolean emittedFan = false;
+        boolean passenger = false;
         for (Map.Entry<Long, Object> e : written.entrySet()) {
             long iid = e.getKey();
             Object v = e.getValue();
-            if ((iid == HVAC_ON || iid == DRIVER_ZONE_ON) && v instanceof Boolean) {
-                if (explicitOff) {
-                    if (!emittedOff) {
-                        out.add(fan(0));
-                        emittedOff = true;
-                    }
-                    continue;
-                }
-                // the driver's seat power is the whole system's: the car can't run the passenger zone alone
-                out.add(fan((Boolean) v ? Math.max(1, number(now.get(FAN_LEVEL), 1)) : 0));
-            } else if (iid == FAN_ON && v instanceof Boolean) {
-                if (explicitOff) {
-                    if (!emittedOff) {
-                        out.add(fan(0));
-                        emittedOff = true;
-                    }
-                    continue;
-                }
-                out.add(fan((Boolean) v ? Math.max(1, number(now.get(FAN_LEVEL), 1)) : 0));
-            } else if (iid == FAN_LEVEL && v instanceof Long) {
-                if (explicitOff) {
-                    if (!emittedOff) {
-                        out.add(fan(0));
-                        emittedOff = true;
-                    }
-                    continue;
-                }
-                out.add(fan((Long) v));
+            if (((iid == HVAC_ON || iid == DRIVER_ON || iid == DRIVER_ZONE_ON || iid == FAN_ON)
+                    && v instanceof Boolean) || (iid == FAN_LEVEL && v instanceof Long)) {
+                // 519 and 564 are two views of the same driver power. OFF wins regardless of wire order.
+                if (emittedFan || (!explicitOff && Boolean.TRUE.equals(written.get(MAX_AC)))) continue;
+                long target = number(written.get(FAN_LEVEL), Math.max(1, number(now.get(FAN_LEVEL), 1)));
+                out.add(fan(explicitOff ? 0 : target));
+                emittedFan = true;
             } else if ((iid == AUTO_CLIMATE || iid == FAN_AUTO) && v instanceof Boolean) {
                 out.add(new Command(VR, VR_AUTO, (Boolean) v ? 1 : 0, 0));
             } else if (iid == COMPRESSOR && v instanceof Boolean) {
@@ -176,29 +156,14 @@ final class ClimateMap {
                 // DATCService forwards set1 directly to HU_DATC_IntakeSet and stock HKMC_VoiceHandler sends setVRClimateStatus(11, 0, -1).
                 out.add(new Command(VR, 11, (Boolean) v ? 1 : 0, 0));
             } else if ((iid == PASSENGER_ON || iid == PASSENGER_ZONE_ON) && v instanceof Boolean) {
-                // Explicit HVAC/fan OFF in the same batch takes absolute priority over passenger-zone writes.
-                if (explicitOff || emittedPassenger) continue;
-                emittedPassenger = true;
-                if (explicitPassengerOff) {
-                    out.add(new Command(FRONT, FRONT_DRIVER_ONLY, 1, 0));
-                    continue;
-                }
-                // the passenger zone off is the car's Driver Only; turning it on while the system is confirmed off
-                // starts the system first only when no explicit power/fan command is present in the batch.
-                if ((Boolean) v && driverOnlyDetected && !suppressDerivedFan && !emittedDerivedFan
-                        && Boolean.FALSE.equals(now.get(HVAC_ON))
-                        && Boolean.FALSE.equals(now.get(DRIVER_ZONE_ON))) {
-                    out.add(fan(Math.max(1, number(now.get(FAN_LEVEL), 1))));
-                    emittedDerivedFan = true;
-                }
-                out.add(new Command(FRONT, FRONT_DRIVER_ONLY, (Boolean) v ? 0 : 1, 0));
+                passenger = true;
             } else if (iid == ZONES_SYNCED && v instanceof Boolean) {
                 out.add(new Command(VR, 22, (Boolean) v ? 2 : 1, 0));
             } else if (iid == MAX_AC && Boolean.TRUE.equals(v)) {
                 if (explicitOff) {
-                    if (!emittedOff) {
+                    if (!emittedFan) {
                         out.add(fan(0));
-                        emittedOff = true;
+                        emittedFan = true;
                     }
                     continue;
                 }
@@ -215,6 +180,14 @@ final class ClimateMap {
                     (Long)v<=CpClimateCatalog.levelMaximum(steps,iid)) {
                 out.add(new Command(STEER,((Long)v).intValue(),0,0));
             }
+        }
+        // An explicit power or fan command always runs before the passenger adjustment.
+        if (passenger && !explicitOff) {
+            if (!explicitPassengerOff && driverOnlyDetected && !suppressDerivedFan
+                    && Boolean.FALSE.equals(now.get(HVAC_ON)) && Boolean.FALSE.equals(now.get(DRIVER_ZONE_ON))) {
+                out.add(fan(Math.max(1, number(now.get(FAN_LEVEL), 1))));
+            }
+            out.add(new Command(FRONT, FRONT_DRIVER_ONLY, explicitPassengerOff ? 1 : 0, 0));
         }
         for (int i=0;i<4;i++) {
             long heat=i==0?DRIVER_SEAT_LEVEL:i==1?PASSENGER_SEAT_LEVEL:i==2?REAR_LEFT_LEVEL:REAR_RIGHT_LEVEL;

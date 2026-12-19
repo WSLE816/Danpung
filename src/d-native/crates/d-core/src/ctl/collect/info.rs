@@ -30,6 +30,11 @@ const PROPS: &[&str] = &[
     "persist.danpung.aa.seat_c",
     "persist.danpung.aa.dpi",
     "persist.danpung.aa.buffer",
+    "persist.danpung.aa.lanes",
+    "persist.danpung.aa.circle",
+    "persist.danpung.warn.guard",
+    "persist.danpung.arrival",
+    "persist.danpung.boot.confirm",
     "persist.danpung.cp.climate",
     "persist.danpung.cp.theme",
     "persist.danpung.cp.appearance",
@@ -717,7 +722,15 @@ fn map_cycle() -> Option<u32> {
 
 // A navigation receiver observation and the two initial projections have
 // different lifetimes. Show each one's own mode, sequence and age.
-fn map_slot(raw: &str, receiver: bool, cycle: u32, now: i64) -> Option<String> {
+#[derive(Clone, Copy, PartialEq)]
+enum MapSlot {
+    First,
+    Latest,
+    Projection,
+}
+
+fn map_slot(raw: &str, slot: MapSlot, cycle: u32, now: i64) -> Option<String> {
+    let receiver = slot != MapSlot::Projection;
     if raw.is_empty() {
         return Some("unobserved".into());
     }
@@ -747,7 +760,14 @@ fn map_slot(raw: &str, receiver: bool, cycle: u32, now: i64) -> Option<String> {
             (1, 1.., 0 | 1, 1..) => age,
             _ => return None,
         };
-        format!("reg={reg} gen={generation} seq={seq} mode={mode} age_ms={age} dim={dim} illum={illum} ui={ui}")
+        let mut value = format!("reg={reg} gen={generation} seq={seq} mode={mode} age_ms={age} dim={dim} illum={illum} ui={ui}");
+        if slot == MapSlot::First {
+            if seq != 1 {
+                return None;
+            }
+            let _ = write!(value, " elapsed_ms={ms}");
+        }
+        value
     } else {
         let rc = canonical_u32(fields.next()?, 9)?;
         if rc == 0 && (seq == 0 || mode == -1) {
@@ -763,13 +783,18 @@ fn map_slot(raw: &str, receiver: bool, cycle: u32, now: i64) -> Option<String> {
 
 fn map_summary(out: &mut String) {
     let cycle = map_cycle();
-    let slots = ["maptheme", "mtaa", "mtcp"].map(|id| crate::prop::get(&format!("sys.danpung.{id}")));
+    let slots = [
+        ("maptheme_first", "mtfirst", MapSlot::First),
+        ("maptheme", "maptheme", MapSlot::Latest),
+        ("maptheme_aa", "mtaa", MapSlot::Projection),
+        ("maptheme_cp", "mtcp", MapSlot::Projection),
+    ].map(|(key, id, slot)| (key, slot, crate::prop::get(&format!("sys.danpung.{id}"))));
     let now = map_uptime_ms(&up_raw());
-    // An ACC transition during the three property reads invalidates the entire snapshot.
+    // An ACC transition during the property reads invalidates the entire snapshot.
     let stable = cycle.filter(|_| cycle == map_cycle()).zip(now);
-    for (key, raw) in ["maptheme", "maptheme_aa", "maptheme_cp"].into_iter().zip(slots) {
+    for (key, slot, raw) in slots {
         let value = match (stable, raw) {
-            (Some((generation, now)), Ok(raw)) => map_slot(&raw, key == "maptheme", generation, now)
+            (Some((generation, now)), Ok(raw)) => map_slot(&raw, slot, generation, now)
                 .unwrap_or_else(|| "invalid".into()),
             _ => "unavailable".into(),
         };
@@ -817,6 +842,9 @@ fn prop_valid(id: &str, val: &str) -> bool {
         "persist.danpung.aa.version" => matches!(val, "1.6" | "6.1"),
         "persist.danpung.aa.dpi" => matches!(val, "240" | "216" | "200" | "180" | "160"),
         "persist.danpung.aa.buffer" => matches!(val, "0" | "1" | "normal" | "large"),
+        "persist.danpung.aa.lanes" => matches!(val, "0" | "1" | "2"),
+        "persist.danpung.aa.circle" => matches!(val, "auto" | "cw" | "ccw"),
+        "persist.danpung.arrival" | "persist.danpung.warn.guard" | "persist.danpung.boot.confirm" => matches!(val, "0" | "1"),
         "persist.danpung.cp.appearance" => matches!(val, "auto" | "light" | "dark"),
         "persist.danpung.cp.scale" => matches!(val, "85" | "92" | "100" | "108" | "115"),
         "persist.danpung.cp.dock" => matches!(val, "auto" | "bottom" | "left"),
@@ -1379,7 +1407,7 @@ pub(in crate::ctl) fn health() -> i32 {
     if let Some(c) = safe_text(&runfile("cluster.last"), 4096) {
         let _ = writeln!(out, "cluster={}", c.lines().next().unwrap_or(""));
     }
-    print!("{out}");
+    reply_raw!("{out}");
     0
 }
 fn cc_files() -> String {
@@ -1403,10 +1431,12 @@ fn cc_files() -> String {
 }
 fn installation_and_power(out: &mut String) {
     let build = livepatch::build();
-    let metadata = safe_text(&path(APP).join("BUILD"), 4096).unwrap_or_default();
-    let tier = metadata.lines().next().and_then(|l| l.split_ascii_whitespace()
-        .find_map(|s| s.strip_prefix("tier=")))
-        .filter(|s| matches!(*s, "official-release" | "fast-test")).unwrap_or("unknown");
+    let tier = crate::hooks::release_tier();
+    let _ = writeln!(out, "boot_notice={}", crate::startup::status());
+    if let Some(trace) = crate::startup::trace() {
+        let _ = writeln!(out, "boot_notice_tx={trace}");
+    }
+    let _ = writeln!(out, "{}", super::super::settings::guidance_summary());
     let dev = super::super::dev_on();
     let origin = safe_text(&path(CONF).join("dev.origin"), 128).unwrap_or_default();
     let source = match origin.strip_suffix('\n').and_then(|s| s.strip_prefix(&format!("v1 {build} "))) {
@@ -1595,7 +1625,15 @@ mod tests {
         assert_eq!(map_uptime_ms("4321.98"), Some(4_321_980));
         assert_eq!(map_uptime_ms("9223372036854775.99"), None);
         assert_eq!(map_uptime_ms("0.1x"), None);
-        let observe = |s| map_slot(s, true, 7, 5000);
+        let first = |s| map_slot(s, MapSlot::First, 7, 5000);
+        assert_eq!(first("v1;7;1;1;1;423;0;1;16").as_deref(),
+            Some("reg=1 gen=7 seq=1 mode=1 age_ms=4577 dim=0 illum=1 ui=16 elapsed_ms=423"));
+        assert_eq!(first("v1;6;1;1;0;423;0;1;16").as_deref(), Some("stale"));
+        assert_eq!(first("").as_deref(), Some("unobserved"));
+        assert!(first("v1;7;1;2;0;423;0;1;16").is_none());
+        assert!(first("v1;7;1;0;-1;0;0;1;16").is_none());
+        assert!(first("v1;7;1;1;1;6000;0;1;16").is_none());
+        let observe = |s| map_slot(s, MapSlot::Latest, 7, 5000);
         assert_eq!(observe("").as_deref(), Some("unobserved"));
         assert_eq!(observe("v1;6;1;2;0;4000;0;1;16").as_deref(), Some("stale"));
         assert_eq!(observe("v1;7;1;2;0;4000;0;1;16").as_deref(),
@@ -1608,7 +1646,11 @@ mod tests {
                     "v1;7;1;2;0;100;0;1;12", "v1;7;1;2;0;100;0;1", "v1;07;1;2;0;100;0;1;16"] {
             assert_eq!(observe(bad), None, "{bad}");
         }
-        let initial = |s| map_slot(s, false, 7, 5000);
+        let initial = |s: &str| map_slot(s, MapSlot::Projection, 7, 5000);
+        for rc in [8, 9] {
+            let value = format!("v1;7;1;1;2500;{rc}");
+            assert!(initial(&value).unwrap().ends_with(&format!("rc={rc}")));
+        }
         assert_eq!(initial("v1;7;2;1;2500;0").as_deref(), Some("gen=7 seq=2 mode=1 age_ms=2500 rc=0"));
         assert_eq!(initial("v1;6;2;1;2500;0").as_deref(), Some("stale"));
         assert!(initial("v1;7;0;0;2500;2").is_some());

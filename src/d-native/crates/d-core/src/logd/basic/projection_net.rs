@@ -52,8 +52,8 @@ fn dhcp(msg: &[u8]) -> Option<B> {
     let (verb, rest) = msg.split_at(msg.iter().position(|c| *c == b'(')?);
     let end = rest.iter().position(|c| *c == b')')?;
     if !(2..=16).contains(&end)
-        || !rest[1..end].iter().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
-        || !rest[end..].starts_with(b") ")
+        || !rest.get(1..end)?.iter().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
+        || !rest.get(end..)?.starts_with(b") ")
         || rest.len() <= end + 2
     {
         return None;

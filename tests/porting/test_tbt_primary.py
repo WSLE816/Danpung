@@ -82,16 +82,25 @@ class TbtPrimaryTest(unittest.TestCase):
                 restore = "    const/4 v5, " + ("-0x1" if role == "aa-clear" else "0x0")
                 self.assertTrue(branch.rstrip().endswith(restore))
                 self.assertIn("\n    :danpung_tbt_done\n" + restore, text)
+                if role != "cp":
+                    self.assertIn("if-gez v5, :danpung_tbt_confirmable", branch)
+                    self.assertIn("->unconfirmed(Ljava/lang/Object;)V\n    return-void", branch)
+                    self.assertLess(branch.index("->unconfirmed"), branch.index("\n    :danpung_tbt_confirmable"))
+                else:
+                    self.assertNotIn("->unconfirmed", branch)
+                    self.assertIn("if-ltz v5, :danpung_tbt_done", branch)
                 if role == "aa-clear":
                     self.assertIn("if-lez v5, :danpung_tbt_done", branch)
                     continue
-                self.assertIn("if-ltz v5, :danpung_tbt_done", branch)
                 self.assertIn("if-eqz v5, :danpung_tbt_sent", branch)
                 success = text.split("\n    :danpung_tbt_sent\n", 1)[1].split("\n    :danpung_tbt_done\n")[0]
                 if role == "aa":
-                    self.assertIn("->mainSent(", success)
+                    self.assertLess(success.index("->mainSent("), success.index("->barAa(II)V"))
+                    self.assertEqual(text.count("->barAa("), 1)
                 else:
                     self.assertLess(success.index("->sent("), success.index("->routeWritten("))
+                    self.assertLess(success.index("->routeWritten("), success.index("->barCp(II)V"))
+                    self.assertEqual(text.count("->barCp("), 1)
                     self.assertLess(text.index("\n    :danpung_tbt_done\n"), text.index("->rawDistance()F"))
                     self.assertLess(text.index("->rawDistance()F"), text.index("->rawUnit()I"))
 

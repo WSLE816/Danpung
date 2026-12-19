@@ -84,6 +84,10 @@ _V040_HELPERS = tuple(f"Lkr/danpung/{n};" for n in (
 _PROCESS = {
     **{d.partition("$")[0].removesuffix(";") + ";": "HKMC_DiPO" for d in _V040_HELPERS},
     "Lkr/danpung/DanpungNavBridge;": "HKMC_GPM",
+    "Lkr/danpung/DanpungRoutePolicy;": "HKMC_GPM",
+    "Lkr/danpung/DanpungRouteFilter;": "HKMC_GPM",
+    "Lkr/danpung/DanpungAaRoute;": "HKMC_GPM",
+    "Lkr/danpung/DanpungArrival;": "HKMC_GPM",
     "Lkr/danpung/dnative/DAaBridge;": "HKMC_GPM",
     "Lkr/danpung/dnative/DCarPlayBridge;": "HKMC_DiPO",
     "Lkr/danpung/dnative/DIap2Bridge;": "Iap2ServerApp",

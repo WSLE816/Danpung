@@ -1,10 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![cfg_attr(not(test), deny(
+    clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable,
+    clippy::todo, clippy::unimplemented, clippy::print_stdout, clippy::print_stderr,
+    unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks,
+))]
+
+#[macro_use]
+mod output;
+
 #[cfg(any(target_os = "linux", test))]
 mod climate;
 #[cfg(target_os = "linux")]
 mod ctl;
 #[cfg(target_os = "linux")]
 mod health;
+#[cfg(target_os = "linux")]
+mod incident;
 #[cfg(target_os = "linux")]
 mod hub;
 #[cfg(target_os = "linux")]
@@ -15,6 +26,8 @@ mod logd;
 mod prop;
 #[cfg(target_os = "linux")]
 mod service;
+#[cfg(target_os = "linux")]
+mod startup;
 #[cfg(target_os = "linux")]
 mod supervisor;
 #[cfg(target_os = "linux")]
@@ -37,9 +50,6 @@ pub(crate) fn path(absolute: &str) -> PathBuf {
 #[cfg(target_os = "linux")]
 fn background_health() {
     use std::{fs, io::Write};
-    extern "C" {
-        fn setpriority(which: i32, who: u32, prio: i32) -> i32;
-    }
     let dir = path("/data/nemesis/danpung-control");
     let setting = |name: &str| {
         let file = dir.join(name);
@@ -66,24 +76,19 @@ fn background_health() {
         .and_then(|v| v.trim_end().parse::<u8>().ok())
         .filter(|n| *n <= 19)
         .unwrap_or(19);
-    unsafe {
-        setpriority(0, 0, i32::from(nice));
-    }
+    sys::process::priority(0, nice);
 }
 
 #[cfg(target_os = "linux")]
 fn foreground_climate() {
     use std::io::Write;
-    extern "C" {
-        fn setpriority(which: i32, who: u32, prio: i32) -> i32;
-    }
     if let Ok(mut tasks) = std::fs::OpenOptions::new()
         .write(true)
         .open(path("/dev/cpuctl/apps/tasks"))
     {
         let _ = writeln!(tasks, "{}", std::process::id());
     }
-    unsafe { setpriority(0, 0, 0) };
+    sys::process::priority(0, 0);
 }
 
 fn applet(name: &str) -> Option<(&'static str, &'static std::ffi::CStr)> {
@@ -120,10 +125,7 @@ fn main() -> ExitCode {
     let raw_args: Vec<_> = args.collect();
     #[cfg(target_os = "linux")]
     if command == "netlink-ap" {
-        extern "C" {
-            fn prctl(option: i32, ...) -> i32;
-        }
-        let _ = unsafe { prctl(15, _comm.as_ptr(), 0usize, 0usize, 0usize) };
+        sys::process::set_comm(_comm);
         return ExitCode::from(usbwifi::netlink_ap::run_os(&raw_args) as u8);
     }
     let Some(args) = raw_args
@@ -149,16 +151,13 @@ fn main() -> ExitCode {
         {
             return ExitCode::FAILURE;
         }
-        extern "C" {
-            fn prctl(option: i32, ...) -> i32;
-        }
-        if unsafe { prctl(15, comm.as_ptr(), 0usize, 0usize, 0usize) } != 0 {
+        if !sys::process::set_comm(comm) {
             return ExitCode::FAILURE;
         }
     }
     let rc = match command {
         "selftest" if args.is_empty() => {
-            println!("DCore selftest ok");
+            replyln!("DCore selftest ok");
             0
         }
         #[cfg(target_os = "linux")]
@@ -195,5 +194,5 @@ fn main() -> ExitCode {
         "app-guard-clean" => ctl::app_guard_clean(&args),
         _ => 64,
     };
-    ExitCode::from(rc as u8)
+    ExitCode::from(output::finish(command, &args, rc))
 }

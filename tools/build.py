@@ -24,15 +24,23 @@ SMALI_STAGES = {
 }
 
 
+@functools.lru_cache(maxsize=None)
+def host_library(package, name):
+    """호스트에서 직접 빌드한 JNI 라이브러리의 절대 경로만 JVM에 넘긴다."""
+    target = ROOT / "build" / "wireless-host"
+    subprocess.run(["cargo", "build", "--locked", "--offline", "--manifest-path",
+                    SRC / "d-native/Cargo.toml", "-p", package, "--target-dir", target],
+                   cwd=ROOT, check=True)
+    filename = {"win32": name + ".dll", "darwin": "lib" + name + ".dylib"}.get(sys.platform, "lib" + name + ".so")
+    return (target / "debug" / filename).resolve(strict=True)
+
+
 @functools.lru_cache(maxsize=1)
 def ensure_wireless_host():
     """Build the same JNI policy for host JVMs. Never put the ARM install directory on this path."""
-    target = ROOT / "build" / "wireless-host"
-    subprocess.run(["cargo", "build", "--locked", "--offline", "--manifest-path",
-                    SRC / "d-native/Cargo.toml", "-p", "d-wireless", "--target-dir", target],
-                   cwd=ROOT, check=True)
+    library = host_library("d-wireless", "DWireless")
     key = {"win32": "PATH", "darwin": "DYLD_LIBRARY_PATH"}.get(sys.platform, "LD_LIBRARY_PATH")
-    directory = str(target / "debug")
+    directory = str(library.parent)
     prior = os.environ.get(key, "")
     if directory not in prior.split(os.pathsep):
         os.environ[key] = directory + (os.pathsep + prior if prior else "")

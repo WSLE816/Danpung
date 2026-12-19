@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import struct
 import subprocess
@@ -18,7 +19,7 @@ COMMON_FLAGS = [
 ]
 MODULES = {
     "climate": ("kr-cpclimate", "thumb-freestanding-eabi", ("seg.S",), "cpc_stub_info"),
-    "theme": ("kr-cptheme", "thumb-freestanding-eabi", ("seg.S", "item_span.c"), "theme_original_group"),
+    "theme": ("kr-cptheme", "thumb-freestanding-eabi", ("seg.S", "item_span.rs"), "theme_original_group"),
 }
 
 
@@ -60,7 +61,9 @@ def linked_text(path):
 def build_module(zig, name, directory):
     folder, target, sources, entry = MODULES[name]
     feature = {"climate": "carplay-core", "theme": "iap2-session"}[name]
-    spec = json.loads((ROOT / "toolchain/native-source/BUILD.json").read_bytes())["features"][feature]
+    spec_path = ROOT / "toolchain/native-source/BUILD.json"
+    build = json.loads(spec_path.read_bytes())
+    spec = build["features"][feature]
     native = directory.parent / (name + "-source")
     native.mkdir()
     for basename, rel in spec["files"].items():
@@ -70,7 +73,11 @@ def build_module(zig, name, directory):
     for source_name in sources:
         source = native / source_name
         obj = directory / f"{name}-{source.stem}.o"
-        run([zig, "cc", "-target", target, *COMMON_FLAGS, "-I", native, "-c", source, "-o", obj], cache)
+        if source.suffix == ".rs":
+            command = runpy.run_path(str(spec_path.with_name("build.py")))["rust_object"]
+            run(command(build["toolchain"], source, obj), cache)
+        else:
+            run([zig, "cc", "-target", target, *COMMON_FLAGS, "-I", native, "-c", source, "-o", obj], cache)
         objects.append(obj)
     script = directory / (name + ".ld")
     script.write_text(f"ENTRY({entry})\nSECTIONS {{\n"
@@ -79,7 +86,7 @@ def build_module(zig, name, directory):
                       "  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.attributes) *(.comment) *(.note*) }\n}\n",
                       encoding="ascii")
     elf = directory / (name + ".elf")
-    run([zig, "ld.lld", "-static", "--no-dynamic-linker", "-T", script, "-o", elf, *objects], cache)
+    run([zig, "ld.lld", *spec["zig_cc"]["link"]["flags"], "-T", script, "-o", elf, *objects], cache)
     section = linked_text(elf)
     contract = json.loads((ROOT / "toolchain/native-recipes" / feature / "recipe.json").read_bytes())
     if section[-32:-24] != b"DPTRMP02" or hashlib.sha256(section).hexdigest() != contract["payload_sha256"]:

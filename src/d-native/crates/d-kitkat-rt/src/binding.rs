@@ -4,6 +4,10 @@
 //! 순수 해석 계층(`/proc/self/maps` 줄 판독, ELF 헤더·푸터·앵커 검증)은 대상과 무관하게
 //! 컴파일되어 호스트 단위 시험으로 검증하고, `open`/`read`/`dl*` 호출만 Android 전용이다.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
+#![deny(unsafe_op_in_unsafe_fn)]
+mod gate;
+pub use gate::{BindConflict, Binding};
+
 use crate::{
     abi_generated::{
         DAnchorV2, DTrampolineFooter, D_ANCHOR_V2_MAGIC, D_MICRO_ABI_VERSION,
@@ -371,7 +375,9 @@ impl<'r> Image<'r> {
         }
         let ehdr = size_of::<Ehdr>();
         for at in Self::vaddr_at_file_offset(regions, 0, ehdr) {
-            let h: Ehdr = ptr::read_unaligned(at as *const Ehdr);
+            // SAFETY: vaddr_at_file_offset covered the entire header in a
+            // readable mapping. The integer-only ELF layout accepts arbitrary bytes.
+            let h: Ehdr = unsafe { ptr::read_unaligned(at as *const Ehdr) };
             if h.ident.get(..7) != Some(b"\x7fELF\x01\x01\x01".as_slice())
                 || h.kind != 3
                 || h.machine != 40
@@ -386,7 +392,9 @@ impl<'r> Image<'r> {
             let phoff = usize::try_from(h.phoff).ok()?;
             let table = usize::from(h.phnum).checked_mul(size_of::<Phdr>())?;
             for ph in Self::vaddr_at_file_offset(regions, phoff, table) {
-                let Some(image) = Self::from_table(regions, id, exec, ph, usize::from(h.phnum))
+                // SAFETY: the complete phnum * phentsize range is mapped.
+                let Some(image) =
+                    (unsafe { Self::from_table(regions, id, exec, ph, usize::from(h.phnum)) })
                 else {
                     continue;
                 };
@@ -413,7 +421,8 @@ impl<'r> Image<'r> {
         let mut dynamic = None;
         for i in 0..phnum {
             let at = ph.checked_add(i.checked_mul(size_of::<Phdr>())?)?;
-            let p: Phdr = ptr::read_unaligned(at as *const Phdr);
+            // SAFETY: i is inside the verified phnum range of plain ELF32 words.
+            let p: Phdr = unsafe { ptr::read_unaligned(at as *const Phdr) };
             match p.kind {
                 PT_LOAD => {
                     if p.memsz < p.filesz {
@@ -461,11 +470,30 @@ impl<'r> Image<'r> {
             .iter()
             .find(|m| accept(m) && m.contains(addr, len))
     }
+
+    fn table_fits(&self, addr: usize, bytes: usize) -> Option<()> {
+        let start = self.bias.checked_add(self.rx.vaddr as usize)?;
+        let relative_end = addr.checked_sub(start)?.checked_add(bytes)?;
+        let end = (self.rx.filesz as usize).checked_sub(size_of::<DTrampolineFooter>())?;
+        if addr == 0 || !addr.is_multiple_of(4) || bytes == 0 || relative_end > end {
+            return None;
+        }
+        self.region(addr, bytes, |m| {
+            m.exec && m.read_only() && segment_bias(m, &self.rx) == Some(self.bias)
+        })?;
+        Some(())
+    }
+
     /// # Safety
     /// regions는 현재 프로세스의 실제 매핑이어야 한다.
-    unsafe fn read_at<T: Copy>(&self, addr: usize) -> Option<T> {
-        self.region(addr, size_of::<T>(), |m| m.read)?;
-        Some(ptr::read_unaligned(addr as *const T))
+    unsafe fn dynamic_entry(&self, addr: usize) -> Option<[u32; 2]> {
+        if addr == 0 {
+            return None;
+        }
+        self.region(addr, size_of::<[u32; 2]>(), |m| m.read)?;
+        // SAFETY: both ELF32 words are initialized in the pinned mapping.
+        // Integer fields avoid interpreting arbitrary bytes as a typed Rust object.
+        Some(unsafe { ptr::read_unaligned(addr as *const [u32; 2]) })
     }
 
     /// RX 말미 푸터와 상대 오프셋으로 테이블·앵커를 찾는다. 앵커 [a, a + 32)는 같은 파일의
@@ -495,7 +523,9 @@ impl<'r> Image<'r> {
         {
             return None;
         }
-        let footer: DTrampolineFooter = ptr::read_unaligned(addr as *const DTrampolineFooter);
+        // SAFETY: the complete integer-only footer lies in the checked RX segment.
+        let footer: DTrampolineFooter =
+            unsafe { ptr::read_unaligned(addr as *const DTrampolineFooter) };
         if footer.magic != D_TRAMPOLINE_FOOTER_MAGIC
             || footer.abi_ver != D_MICRO_ABI_VERSION
             || footer.target_id != target
@@ -564,9 +594,15 @@ impl<'r> Image<'r> {
         };
         let base = self.bias.checked_add(d.vaddr as usize)?;
         let count = (d.filesz as usize).checked_div(8)?.min(512);
+        let entry = |i: usize| {
+            let addr = base.checked_add(i.checked_mul(8)?)?;
+            // SAFETY: the module owning PT_DYNAMIC remains loaded; the helper
+            // checks each pair before reading it, even for a corrupted count.
+            unsafe { self.dynamic_entry(addr) }
+        };
         let (mut strtab, mut strsz) = (None, None);
         for i in 0..count {
-            let [tag, value]: [u32; 2] = self.read_at(base.checked_add(i.checked_mul(8)?)?)?;
+            let [tag, value] = entry(i)?;
             match tag {
                 0 => break,
                 5 => strtab = Some(self.bias.checked_add(value as usize)?),
@@ -575,10 +611,15 @@ impl<'r> Image<'r> {
             }
         }
         let (strtab, strsz) = (strtab?, strsz?);
+        if strtab == 0 || strsz == 0 || strsz > isize::MAX as usize {
+            return None;
+        }
         self.region(strtab, strsz, |m| m.read)?;
-        let table = core::slice::from_raw_parts(strtab as *const u8, strsz);
+        // SAFETY: the pinned ELF string table is initialized, immutable while
+        // loaded, entirely inside one readable region and bounded by isize::MAX.
+        let table = unsafe { core::slice::from_raw_parts(strtab as *const u8, strsz) };
         for i in 0..count {
-            let [tag, value]: [u32; 2] = self.read_at(base.checked_add(i.checked_mul(8)?)?)?;
+            let [tag, value] = entry(i)?;
             match tag {
                 0 => break,
                 1 => {
@@ -631,12 +672,14 @@ pub(crate) mod os {
         pub(super) saddr: *mut c_void,
     }
     fn errno() -> c_int {
+        // SAFETY: Bionic returns a live per-thread errno pointer.
         unsafe { __errno().read() }
     }
     pub(super) struct Handle(pub(super) *mut c_void);
     impl Drop for Handle {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: this non-null handle owns exactly one loader reference.
                 unsafe {
                     dlclose(self.0);
                 }
@@ -651,10 +694,12 @@ pub(crate) mod os {
     }
     /// O_RDONLY | O_CLOEXEC
     pub(crate) unsafe fn open_maps() -> c_int {
-        open(c"/proc/self/maps".as_ptr(), 0x80000)
+        // SAFETY: constant terminated path, read-only flags without O_CREAT.
+        unsafe { open(c"/proc/self/maps".as_ptr(), 0x80000) }
     }
     pub(crate) unsafe fn read_fd(fd: c_int, data: *mut u8, len: usize) -> isize {
-        read(fd, data, len)
+        // SAFETY: ProcMaps::fill forwards a valid mutable slice of len bytes.
+        unsafe { read(fd, data, len) }
     }
     const REAL: Sys = Sys {
         open: open_maps,
@@ -669,12 +714,14 @@ pub(crate) mod os {
             Self::open_with(REAL)
         }
         pub(crate) fn open_with(sys: Sys) -> Option<Self> {
+            // SAFETY: the only providers implement open_maps or the test EINTR shim.
             let fd = open_retrying(|| unsafe { (sys.open)() }, errno)?;
             Some(Self { fd, read: sys.read })
         }
     }
     impl Drop for ProcMaps {
         fn drop(&mut self) {
+            // SAFETY: ProcMaps exclusively owns the descriptor from a successful open.
             unsafe {
                 close(self.fd);
             }
@@ -682,6 +729,7 @@ pub(crate) mod os {
     }
     impl MapsSource for ProcMaps {
         fn fill(&mut self, buf: &mut [u8]) -> Chunk {
+            // SAFETY: the reader receives the live fd and the full unique output buffer.
             let n = unsafe { (self.read)(self.fd, buf.as_mut_ptr(), buf.len()) };
             read_chunk(n, buf.len(), errno)
         }
@@ -744,6 +792,34 @@ impl BoundModule<'_> {
     pub fn table(&self) -> *const c_void {
         self.table
     }
+    /// The footer proves only the first word. Require the entire contract
+    /// (including trailing adapters) in read-only code before borrowing it.
+    pub fn table_words<const N: usize>(&self) -> Option<&[i32; N]> {
+        let p = self.table.cast::<[i32; N]>();
+        self.image.table_fits(p.addr(), size_of::<[i32; N]>())?;
+        // SAFETY: the loader reference pins this initialized, aligned RX range
+        // for the borrow. Every bit pattern is a valid i32.
+        Some(unsafe { &*p })
+    }
+
+    /// Local ARM/Thumb address, excluding the Thumb tag. A relative table
+    /// must never turn an arbitrary data address into a callable function.
+    pub fn local_code(&self, target: usize) -> bool {
+        let addr = target & !1;
+        addr != 0
+            && self.image.contains(addr)
+            && self
+                .image
+                .region(addr, 2, |m| m.exec && m.read_only())
+                .is_some()
+    }
+
+    /// Local GOT slots and constant tables read by a trampoline.
+    pub fn local_data(&self, target: usize, bytes: usize) -> bool {
+        target != 0
+            && self.image.contains(target)
+            && self.image.region(target, bytes, |m| m.read).is_some()
+    }
     /// 검증된 푸터의 anchor_rel_off가 가리키는 32 B DAnchorV2(이번 호출에서 게시 전).
     pub fn anchor(&self) -> *mut DAnchorV2 {
         self.anchor
@@ -773,27 +849,32 @@ impl BoundModule<'_> {
     ///
     /// 반환 포인터의 수명은 이번 바인딩이 `Bound`로 끝나 모듈 참조가 유지될 때만 보장된다.
     pub fn symbol(&self, name: &CStr) -> *const c_void {
+        // SAFETY: this type is only constructed while its loader handle is pinned.
         unsafe { self.resolve(name).unwrap_or(ptr::null()) }
     }
     unsafe fn resolve(&self, name: &CStr) -> Option<*const c_void> {
-        let own = os::dlsym(self.handle, name.as_ptr()) as *const c_void;
+        // SAFETY: the handle and the terminated symbol are live for this call.
+        let own = unsafe { os::dlsym(self.handle, name.as_ptr()) } as *const c_void;
         if !own.is_null() {
             return self.image.contains((own as usize) & !1).then_some(own);
         }
         let mut deps = FixedVec::<Dep, DEPS_MAX>::new();
         let me = basename(self.name.to_bytes());
-        push_needed(&mut deps, me, self.image)?;
+        // SAFETY: this handle pins the root module and the dependency closure.
+        unsafe { push_needed(&mut deps, me, self.image) }?;
         let (mut looked, mut expanded) = (0usize, 0usize);
         loop {
             while let Some(dep) = deps.as_mut_slice().get_mut(looked) {
-                if let Some(found) = dep_lookup(dep, name) {
+                // SAFETY: dep is a declared dependency of the retained module.
+                if let Some(found) = unsafe { dep_lookup(dep, name) } {
                     return Some(found);
                 }
                 looked = looked.checked_add(1)?;
             }
             let dep = *deps.get(expanded)?;
             expanded = expanded.checked_add(1)?;
-            expand(&mut deps, me, &dep)?;
+            // SAFETY: the dependency tree remains pinned by the root handle.
+            unsafe { expand(&mut deps, me, &dep) }?;
         }
     }
 }
@@ -839,14 +920,16 @@ unsafe fn push_needed(
     me: &[u8],
     image: &Image<'_>,
 ) -> Option<()> {
-    image.needed(|n| {
+    let visit = |n: &[u8]| {
         let base = basename(n);
         if base != me && !deps.iter().any(|d| basename(d.as_bytes()) == base) {
             let d = Dep::new(n)?;
             let _full = deps.try_push(d);
         }
         Some(())
-    })
+    };
+    // SAFETY: the caller keeps the entire dependency closure loaded.
+    unsafe { image.needed(visit) }
 }
 /// 확인된 의존 라이브러리의 DT_NEEDED를 덧붙인다. 확인되지 않은 의존은 펼치지 않는다.
 #[cfg(target_os = "android")]
@@ -860,8 +943,10 @@ unsafe fn expand(deps: &mut FixedVec<Dep, DEPS_MAX>, me: &[u8], dep: &Dep) -> Op
     let Some(exec) = regions.iter().find(|m| m.exec && m.read && !m.write) else {
         return Some(());
     };
-    match Image::parse(&regions, id, exec) {
-        Some(image) => push_needed(deps, me, &image),
+    // SAFETY: dep.id matched the process maps for this pinned DT_NEEDED module.
+    match unsafe { Image::parse(&regions, id, exec) } {
+        // SAFETY: the root module remains live while expanding its dependencies.
+        Some(image) => unsafe { push_needed(deps, me, &image) },
         None => Some(()),
     }
 }
@@ -872,12 +957,14 @@ unsafe fn dep_lookup(dep: &mut Dep, name: &CStr) -> Option<*const c_void> {
     let Some(Identity::Unique(id)) = os::ProcMaps::open().and_then(|s| identify(s, base)) else {
         return None;
     };
-    dep.id = Some(id);
-    let lib = os::Handle(os::dlopen(dep.as_cstr()?.as_ptr(), 0));
+    // SAFETY: dep is a terminated SONAME uniquely identified in the loaded closure.
+    let lib = os::Handle(unsafe { os::dlopen(dep.as_cstr()?.as_ptr(), 0) });
     if lib.0.is_null() {
         return None;
     }
-    let sym = os::dlsym(lib.0, name.as_ptr()) as *const c_void;
+    dep.id = Some(id);
+    // SAFETY: both the terminated symbol and the non-null handle are live.
+    let sym = unsafe { os::dlsym(lib.0, name.as_ptr()) } as *const c_void;
     if sym.is_null() {
         return None;
     }
@@ -887,10 +974,12 @@ unsafe fn dep_lookup(dep: &mut Dep, name: &CStr) -> Option<*const c_void> {
         sname: ptr::null(),
         saddr: ptr::null_mut(),
     };
-    if os::dladdr(sym, &mut info) == 0 || info.fname.is_null() {
+    // SAFETY: the resolved address remains mapped and info is writable.
+    if unsafe { os::dladdr(sym, &mut info) } == 0 || info.fname.is_null() {
         return None;
     }
-    let owner = CStr::from_ptr(info.fname).to_bytes();
+    // SAFETY: successful dladdr returns a loaded module's terminated filename.
+    let owner = unsafe { CStr::from_ptr(info.fname) }.to_bytes();
     (basename(owner) == basename(dep.as_bytes())).then_some(sym)
 }
 
@@ -908,7 +997,8 @@ pub unsafe fn bind_loaded(
     if ctx == 0 || !ctx.is_multiple_of(4) {
         return BindStatus::Rejected;
     }
-    bind_with_table(name, symbol, target, build, |_| Some(ctx))
+    // SAFETY: the caller supplies the verified, process-lifetime context.
+    unsafe { bind_with_table(name, symbol, target, build, |_| Some(ctx)) }
 }
 
 /// 검증된 푸터의 상대 오프셋으로 찾은 테이블에서 불변 컨텍스트를 작성한 뒤 공개한다.
@@ -927,6 +1017,20 @@ pub unsafe fn bind_with_table(
     build: u64,
     prepare: impl FnOnce(&BoundModule<'_>) -> Option<u32>,
 ) -> BindStatus {
+    // SAFETY: the caller owns publication for this anchor. Unbindable
+    // endpoints use Binding::bind so cancellation also covers this last step.
+    unsafe { bind_inner(name, symbol, target, build, prepare, None) }
+}
+
+#[cfg(target_os = "android")]
+unsafe fn bind_inner(
+    name: &CStr,
+    symbol: &CStr,
+    target: u32,
+    build: u64,
+    prepare: impl FnOnce(&BoundModule<'_>) -> Option<u32>,
+    attempt: Option<&gate::Attempt<'_>>,
+) -> BindStatus {
     if name.to_bytes().is_empty() || name.to_bytes().contains(&b'/') {
         return BindStatus::Rejected;
     }
@@ -935,11 +1039,13 @@ pub unsafe fn bind_with_table(
         Some(Identity::Missing) => return BindStatus::Deferred,
         Some(Identity::Ambiguous) | None => return BindStatus::Rejected,
     };
-    let handle = os::Handle(os::dlopen(name.as_ptr(), 0));
+    // SAFETY: the verified module is already resident, and name is terminated.
+    let handle = os::Handle(unsafe { os::dlopen(name.as_ptr(), 0) });
     if handle.0.is_null() {
         return BindStatus::Rejected;
     }
-    let sym = os::dlsym(handle.0, symbol.as_ptr()) as usize;
+    // SAFETY: the non-null loader handle stays pinned through publication.
+    let sym = unsafe { os::dlsym(handle.0, symbol.as_ptr()) } as usize;
     if sym == 0 {
         return BindStatus::Rejected;
     }
@@ -952,10 +1058,13 @@ pub unsafe fn bind_with_table(
     else {
         return BindStatus::Rejected;
     };
-    let Some(image) = Image::parse(&regions, id, exec) else {
+    // SAFETY: the owned handle pins the file identified by these readable maps.
+    let Some(image) = (unsafe { Image::parse(&regions, id, exec) }) else {
         return BindStatus::Rejected;
     };
-    let Some((anchor, table)) = image.anchor(target, build, &mut os::ProcMaps::open) else {
+    // SAFETY: the validated image and its file mappings are still pinned.
+    let Some((anchor, table)) = (unsafe { image.anchor(target, build, &mut os::ProcMaps::open) })
+    else {
         return BindStatus::Rejected;
     };
     let module = BoundModule {
@@ -968,7 +1077,15 @@ pub unsafe fn bind_with_table(
     let Some(ctx) = prepare(&module) else {
         return BindStatus::Rejected;
     };
-    match publish_state(anchor, ctx) {
+    // SAFETY: anchor is the aligned unique ABI slot in the verified writable
+    // mapping. Only successful publication retains this mapping permanently.
+    let published = unsafe {
+        match attempt {
+            Some(attempt) => attempt.publish(anchor, ctx),
+            None => publish_state(anchor, ctx),
+        }
+    };
+    match published {
         Publish::New => {
             // 첫 게시만 모듈 참조를 프로세스 수명 동안 유지한다.
             core::mem::forget(handle);
@@ -980,11 +1097,16 @@ pub unsafe fn bind_with_table(
 }
 
 unsafe fn publish_state(anchor: *mut DAnchorV2, ctx: u32) -> Publish {
-    if anchor.is_null() || ctx == 0 || !ctx.is_multiple_of(4) {
+    if anchor.is_null() || !anchor.is_aligned() || ctx == 0 || !ctx.is_multiple_of(4) {
         return Publish::Fail;
     }
-    let epoch = AtomicU32::from_ptr(ptr::addr_of_mut!((*anchor).bind_epoch));
-    let slot = AtomicU32::from_ptr(ptr::addr_of_mut!((*anchor).ctx));
+    // SAFETY: aligned, writable, non-overlapping, atomic-only ABI fields.
+    let (epoch, slot) = unsafe {
+        (
+            AtomicU32::from_ptr(ptr::addr_of_mut!((*anchor).bind_epoch)),
+            AtomicU32::from_ptr(ptr::addr_of_mut!((*anchor).ctx)),
+        )
+    };
     if epoch
         .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -995,31 +1117,37 @@ unsafe fn publish_state(anchor: *mut DAnchorV2, ctx: u32) -> Publish {
             Publish::Fail
         };
     }
-    if (*anchor).bound_magic != 0
-        || (*anchor).abi_ver != 0
-        || (*anchor).flags != 0
-        || (*anchor).reserved != 0
-        || (*anchor).diag_drops != 0
-        || slot.load(Ordering::Relaxed) != 0
-    {
-        epoch.store(0, Ordering::Release);
-        return Publish::Fail;
+    // SAFETY: the epoch winner has exclusive access to the other fields
+    // until the release store to ctx. Cancellation cannot overlap this step.
+    unsafe {
+        if (*anchor).bound_magic != 0
+            || (*anchor).abi_ver != 0
+            || (*anchor).flags != 0
+            || (*anchor).reserved != 0
+            || (*anchor).diag_drops != 0
+            || slot.load(Ordering::Relaxed) != 0
+        {
+            epoch.store(0, Ordering::Release);
+            return Publish::Fail;
+        }
+        (*anchor).bound_magic = D_ANCHOR_V2_MAGIC;
+        (*anchor).abi_ver = D_MICRO_ABI_VERSION;
+        (*anchor).flags = 1;
     }
-    (*anchor).bound_magic = D_ANCHOR_V2_MAGIC;
-    (*anchor).abi_ver = D_MICRO_ABI_VERSION;
-    (*anchor).flags = 1;
     slot.store(ctx, Ordering::Release);
     Publish::New
 }
 /// # Safety
 /// anchor는 검증된 ABI의 전용 정렬된 쓰기 가능 앵커이고 ctx는 프로세스 수명의 불변 컨텍스트이다.
 pub unsafe fn publish(anchor: *mut DAnchorV2, ctx: u32) -> bool {
-    publish_state(anchor, ctx) != Publish::Fail
+    // SAFETY: the caller owns a dedicated, zeroed, process-lifetime slot.
+    unsafe { publish_state(anchor, ctx) != Publish::Fail }
 }
 /// # Safety
 /// 이미 검증된 매핑이 유지되는 동안만 이 원자 슬롯을 읽을 수 있다.
 pub unsafe fn acquire_context(anchor: *mut DAnchorV2) -> u32 {
-    AtomicU32::from_ptr(ptr::addr_of_mut!((*anchor).ctx)).load(Ordering::Acquire)
+    // SAFETY: the caller pins the mapped aligned atomic slot for this read.
+    unsafe { AtomicU32::from_ptr(ptr::addr_of_mut!((*anchor).ctx)).load(Ordering::Acquire) }
 }
 
 #[cfg(test)]
@@ -1450,6 +1578,32 @@ mod tests {
         unsafe {
             assert!(publish(anchor as *mut DAnchorV2, 0x40));
             assert_eq!(acquire_context(anchor as *mut DAnchorV2), 0x40);
+        }
+    }
+
+    #[test]
+    fn table_must_fit_before_the_footer_in_the_same_rx_segment() {
+        let s = straddle(BUILD);
+        let text = render(&s.maps);
+        let Some(Identity::Unique(id)) = identify(Src::new(&text), MODULE.as_bytes()) else {
+            panic!("identity");
+        };
+        let regions = module_regions(Src::new(&text), id).unwrap();
+        let exec = regions.iter().find(|r| r.exec).unwrap();
+        // SAFETY: s owns every file mapping while the synthetic image is used.
+        let image = unsafe { Image::parse(&regions, id, exec) }.unwrap();
+        let table = s.addr(0x113d8);
+        assert_eq!(image.table_fits(table, 8), Some(()));
+        for (addr, bytes) in [
+            (0, 4),
+            (table, 0),
+            (table + 1, 4),
+            (table, 12),
+            (table, usize::MAX),
+            (s.addr(0x10000), 4),
+            (s.addr(0x12ff0), 4),
+        ] {
+            assert_eq!(image.table_fits(addr, bytes), None);
         }
     }
 

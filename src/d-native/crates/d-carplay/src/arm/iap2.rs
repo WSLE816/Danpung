@@ -10,12 +10,13 @@ use core::{
 };
 use d_kitkat_rt::abi_generated::DIap2CtxV2;
 
-use crate::iap2_gate::{fields, ReplyMode, MAX_REPLY};
+use crate::iap2_gate::{fields, Reply, ReplyMode, MAX_REPLY};
 const T_PACKET_CREATE: usize = 0;
 const T_PACKET_DESTROY: usize = 1;
 const T_SESSION_MALLOC: usize = 2;
 const T_SEND_PACKET: usize = 3;
-const T_WIRELESS_ROWS: usize = 6;
+pub(super) const T_WIRELESS_ROWS: usize = 6;
+pub(super) const WIRELESS_BYTES: usize = core::mem::size_of::<[Param; 4]>();
 const T_SET_FEATURE: usize = 8;
 const T_LANE_GUIDANCE_ORIG: usize = 9;
 
@@ -30,10 +31,27 @@ struct Param {
     done: u32,
     children: u32,
 }
+const _: () = assert!(core::mem::size_of::<Param>() == 24);
 const fn row(id: u16, kind: u16) -> Param {
-    Param { used: 1, id, kind, reserved: 0, init: 0, length: 0, done: 0, children: 0 }
+    Param {
+        used: 1,
+        id,
+        kind,
+        reserved: 0,
+        init: 0,
+        length: 0,
+        done: 0,
+        children: 0,
+    }
 }
-const WIRELESS_TEMPLATE: [Param; 6] = [row(0, 5), row(1, 10), row(2, 12), row(4, 12), row(5, 12), row(6, 10)];
+const WIRELESS_TEMPLATE: [Param; 6] = [
+    row(0, 5),
+    row(1, 10),
+    row(2, 12),
+    row(4, 12),
+    row(5, 12),
+    row(6, 10),
+];
 // OEM에 넘긴 사본은 OEM이 소유하며 Rust는 이후 내용을 읽지 않는다.
 static mut WIRELESS: [Param; 6] = WIRELESS_TEMPLATE;
 static PRESENT: u8 = 0;
@@ -48,11 +66,11 @@ fn path(dir: &[u8], name: &[u8]) -> Option<sys::Path> {
 
 fn read(dir: &[u8], name: &[u8], out: &mut [u8]) -> Option<usize> {
     let p = path(dir, name)?;
-    sys::read_small(p.as_ptr(), out)
+    p.read_small(out)
 }
 
 fn flag(name: &[u8]) -> bool {
-    path(CONTROL, name).is_some_and(|p| sys::exists(p.as_ptr()))
+    path(CONTROL, name).is_some_and(|p| p.open_read().is_ok())
 }
 
 fn number(bytes: &[u8], digits: usize) -> Option<u32> {
@@ -60,8 +78,10 @@ fn number(bytes: &[u8], digits: usize) -> Option<u32> {
         return None;
     }
     bytes.iter().try_fold(0u32, |acc, b| {
-        b.is_ascii_digit()
-            .then(|| acc.wrapping_mul(10).wrapping_add(u32::from(b.wrapping_sub(b'0'))))
+        b.is_ascii_digit().then(|| {
+            acc.wrapping_mul(10)
+                .wrapping_add(u32::from(b.wrapping_sub(b'0')))
+        })
     })
 }
 
@@ -76,6 +96,7 @@ pub(super) fn numbers<const N: usize>(row: &[u8], digits: usize) -> Option<[u32;
 
 fn monotonic_secs() -> u32 {
     let mut t = sys::Timespec { sec: 0, nsec: 0 };
+    // SAFETY: this initialized timespec uses the API 19 native long layout.
     if unsafe { sys::clock_gettime(1, &mut t) } != 0 {
         return 0;
     }
@@ -111,45 +132,35 @@ fn markers(now: u32) -> Option<Markers> {
         return None;
     }
     let owner = number(pid, 7)?;
-    let mut proc = [0u8; 32];
-    let prefix = b"/proc/";
-    let tail = b"/cmdline\0";
-    let total = prefix.len().checked_add(pid.len())?.checked_add(tail.len())?;
-    for (dst, src) in proc.iter_mut().zip(prefix.iter().chain(pid).chain(tail.iter())) {
+    // /proc/<pid>/cmdline can contain more arguments. Inspect only argv[0]
+    // including its terminator, with one bounded open and no whole-file retry.
+    let mut proc = [0u8; 16];
+    let tail = b"/cmdline";
+    let total = pid.len().checked_add(tail.len())?;
+    for (dst, src) in proc.iter_mut().zip(pid.iter().chain(tail)) {
         *dst = *src;
     }
-    if total > proc.len() {
-        return None;
-    }
-    let mut name = [0u8; 64];
-    let got = sys::read_small(proc.as_ptr().cast::<c_char>(), &mut name).or_else(|| {
-        // cmdline은 추가 인자를 가질 수 있다. 앞 20 B만 비교한다.
-        let fd = unsafe { sys::open(proc.as_ptr().cast(), sys::O_RDONLY | sys::O_CLOEXEC) };
-        if fd < 0 {
-            return None;
-        }
-        let n = unsafe { sys::read(fd, name.as_mut_ptr(), 20) };
-        unsafe { sys::close(fd) };
-        (n == 20).then_some(20)
-    })?;
+    let cmdline = path(b"/proc", proc.get(..total)?)?.open_read().ok()?;
     let expected = b"com.daudio.app.dipo\0";
-    if got < expected.len() || name.get(..expected.len())? != expected {
+    let mut name = [0u8; 20];
+    if sys::read_prefix(&cmdline, &mut name)? != name.len() || &name != expected {
         return None;
     }
+    drop(cmdline);
     let mut row = [0u8; 64];
     let n = read(FILES, b"danpung-theme.gate", &mut row)?;
     let gate = numbers::<5>(row.get(..n)?, 7)?;
     let mode = ReplyMode::from_gate(theme.is_some(), gate, now)?;
-    Some(Markers { owner, mode, gate, climate, theme, ready, gate_file, reply })
-}
-
-struct Reply([u8; MAX_REPLY + 1]);
-impl Drop for Reply {
-    fn drop(&mut self) {
-        for b in self.0.iter_mut() {
-            unsafe { ptr::write_volatile(b, 0) };
-        }
-    }
+    Some(Markers {
+        owner,
+        mode,
+        gate,
+        climate,
+        theme,
+        ready,
+        gate_file,
+        reply,
+    })
 }
 
 fn load_reply(reply: &mut Reply) -> Option<(usize, ReplyMode)> {
@@ -162,32 +173,56 @@ fn load_reply(reply: &mut Reply) -> Option<(usize, ReplyMode)> {
 }
 
 fn ready() -> Option<ReplyMode> {
-    let mut reply = Reply([0; MAX_REPLY + 1]);
+    let mut reply = Reply::empty();
     load_reply(&mut reply).map(|(_, mode)| mode)
 }
 
-unsafe fn host<'a>(ctx: *const DIap2CtxV2) -> &'a DIap2CtxV2 {
-    &*ctx
+/// # Safety
+/// The callback receives a bound iAP2 context for the duration of the call.
+unsafe fn host<'a>(ctx: *const DIap2CtxV2) -> Option<&'a DIap2CtxV2> {
+    if !ctx.is_aligned() {
+        return None;
+    }
+    // SAFETY: only the current callback borrows the validated context.
+    unsafe { ctx.as_ref() }
 }
 
 /// Feature 80은 Java CarPlay 훅만 켠다. OEM InitFeatures가 세션 목록을 다시 만드는 사이
 /// 설정이나 준비된 응답이 철회됐을 수 있으므로 여기서 다시 확인한다.
-pub unsafe extern "C" fn features(ctx: *const DIap2CtxV2, id: u16, kind: u16, key: *mut c_void) -> u32 {
-    let c = host(ctx);
-    if ready().is_none() {
-        let set: unsafe extern "C" fn(*mut c_void, i32, i32) =
-            core::mem::transmute::<usize, _>(cf::target(c.host.relative_table, T_SET_FEATURE));
-        set(key, 80, 0);
+pub unsafe extern "C" fn features(
+    ctx: *const DIap2CtxV2,
+    id: u16,
+    kind: u16,
+    key: *mut c_void,
+) -> u32 {
+    // SAFETY: the entry trampoline pins this context and provides the OEM key.
+    let Some(c) = (unsafe { host(ctx) }) else {
+        return 0;
+    };
+    if !key.is_null() && ready().is_none() {
+        // SAFETY: T_SET_FEATURE is a validated executable row with this C ABI.
+        unsafe {
+            let set: unsafe extern "C" fn(*mut c_void, i32, i32) =
+                core::mem::transmute::<usize, _>(cf::target(c.host.relative_table, T_SET_FEATURE));
+            set(key, 80, 0);
+        }
     }
-    (c.host.original_features)(id, kind, key)
+    // SAFETY: forward the original arguments synchronously to the verified target.
+    unsafe { (c.host.original_features)(id, kind, key) }
 }
 
 /// 원래 네 행이 모두 같을 때만 고정 확장을 쓴다. 예기치 못한 표 상태는 원래 표를 유지한다.
 unsafe fn wireless_matches(c: &DIap2CtxV2) -> bool {
-    let stock = cf::target(c.host.relative_table, T_WIRELESS_ROWS) as *const u8;
-    let template = WIRELESS_TEMPLATE;
-    let expected = template.as_ptr().cast::<u8>();
-    (0..core::mem::size_of::<[Param; 4]>()).all(|i| *stock.wrapping_add(i) == *expected.wrapping_add(i))
+    // SAFETY: bind checked this entire data span. Param consists of four
+    // u16s and four u32s with no padding. Compare the immutable template,
+    // never the six-row table already handed to the OEM.
+    unsafe {
+        let stock = cf::target(c.host.relative_table, T_WIRELESS_ROWS) as *const u8;
+        let template = WIRELESS_TEMPLATE;
+        let expected = template.as_ptr().cast::<u8>();
+        core::slice::from_raw_parts(stock, WIRELESS_BYTES)
+            == core::slice::from_raw_parts(expected, WIRELESS_BYTES)
+    }
 }
 
 pub unsafe extern "C" fn group(
@@ -198,15 +233,27 @@ pub unsafe extern "C" fn group(
     key: *mut c_void,
     more: *mut i32,
 ) -> *const c_void {
-    let c = host(ctx);
-    if id == 24 && !count.is_null() && !more.is_null() {
-        if ready().is_some() && wireless_matches(c) {
-            *more = 0;
-            *count = 6;
-            return ptr::addr_of_mut!(WIRELESS).cast();
+    // SAFETY: only the trampoline's current context is used.
+    let Some(c) = (unsafe { host(ctx) }) else {
+        return ptr::null();
+    };
+    if id == 24
+        && !count.is_null()
+        && !more.is_null()
+        && ready().is_some()
+        // SAFETY: the bound table is immutable and contains all four OEM rows.
+        && unsafe { wireless_matches(c) }
+    {
+        // SAFETY: the OEM supplies two writable response words. Do not form
+        // references to the returned storage, which the OEM can mutate.
+        unsafe {
+            more.write_unaligned(0);
+            count.write_unaligned(WIRELESS_TEMPLATE.len() as u32);
         }
+        return ptr::addr_of_mut!(WIRELESS).cast();
     }
-    (c.host.original_group)(id, kind, count, key, more)
+    // SAFETY: the original callback receives the untouched arguments.
+    unsafe { (c.host.original_group)(id, kind, count, key, more) }
 }
 
 pub unsafe extern "C" fn value(
@@ -217,13 +264,24 @@ pub unsafe extern "C" fn value(
     key: *mut c_void,
     more: *mut i32,
 ) -> *mut c_void {
-    let c = host(ctx);
+    // SAFETY: only the trampoline's current context is used.
+    let Some(c) = (unsafe { host(ctx) }) else {
+        return ptr::null_mut();
+    };
     // 원래 네 행은 이 id를 묻지 않는다. 이미 고른 표는 토글이 바뀌어도 끝까지 쓴다.
     if (id == 5 || id == 6) && !more.is_null() {
-        *more = 0;
-        return if id == 5 { &PRESENT as *const u8 } else { ASSET.as_ptr() }.cast_mut().cast();
+        // SAFETY: the OEM provides a writable result word and borrows static response data.
+        unsafe { more.write_unaligned(0) };
+        return if id == 5 {
+            &PRESENT as *const u8
+        } else {
+            ASSET.as_ptr()
+        }
+        .cast_mut()
+        .cast();
     }
-    (c.host.original_value)(id, kind, count, key, more)
+    // SAFETY: forward the untouched arguments with the original ABI.
+    unsafe { (c.host.original_value)(id, kind, count, key, more) }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -270,7 +328,9 @@ fn note(outcome: Note) {
         .and_then(|[v, rx, tx, _]| (v == 1).then_some((rx, tx)))
         .unwrap_or((0, 0));
     let rx = rx.saturating_add(1).min(9999);
-    let tx = tx.saturating_add(u32::from(outcome == Note::Sent)).min(9999);
+    let tx = tx
+        .saturating_add(u32::from(outcome == Note::Sent))
+        .min(9999);
     let mut out = [0u8; 32];
     let mut at = 0usize;
     for (i, v) in [1, rx, tx, outcome as u32].into_iter().enumerate() {
@@ -292,47 +352,83 @@ pub unsafe extern "C" fn theme_notify(
     params: *const u8,
     length: u32,
 ) -> u32 {
-    let c = host(ctx);
+    // SAFETY: the request trampoline supplies the live host and a readable
+    // parameter block. Do not form a slice for a null or oversize block.
+    let Some(c) = (unsafe { host(ctx) }) else {
+        return 0;
+    };
     let len = length as usize;
-    if len > MAX_REPLY || (len != 0 && (params.is_null() || !fields(core::slice::from_raw_parts(params, len), |_, _| true))) {
+    let valid = len == 0
+        || (len <= MAX_REPLY && !params.is_null() && {
+            // SAFETY: the OEM request owns all len bytes until this callback returns.
+            fields(
+                unsafe { core::slice::from_raw_parts(params, len) },
+                |_, _| true,
+            )
+        });
+    if !valid {
         note(Note::Parameters);
         return 0;
     }
-    let mut reply = Reply([0; MAX_REPLY + 1]);
+    let mut reply = Reply::empty();
     let Some((n, ReplyMode::Ultra)) = load_reply(&mut reply) else {
         note(Note::Reply);
         return 0;
     };
-    let note_ultra = note;
-    let table = c.host.relative_table;
-    let create: unsafe extern "C" fn(u32, u32) -> *mut u32 = core::mem::transmute::<usize, _>(cf::target(table, T_PACKET_CREATE));
-    let destroy: unsafe extern "C" fn(*mut u32) = core::mem::transmute::<usize, _>(cf::target(table, T_PACKET_DESTROY));
-    let malloc: unsafe extern "C" fn(u32, *const c_char, u32) -> *mut u8 =
-        core::mem::transmute::<usize, _>(cf::target(table, T_SESSION_MALLOC));
-    let send: unsafe extern "C" fn(*mut u32) -> i32 = core::mem::transmute::<usize, _>(cf::target(table, T_SEND_PACKET));
-    let packet = create(link, session);
-    if packet.is_null() {
-        note_ultra(Note::Packet);
-        return 0;
-    }
-    let payload = malloc(n as u32, c"danpung-theme".as_ptr(), 1);
-    if payload.is_null() {
-        destroy(packet);
-        note_ultra(Note::Memory);
-        return 0;
-    }
-    ptr::copy_nonoverlapping(reply.0.as_ptr(), payload, n);
-    packet.wrapping_add(1).write(payload as u32);
-    packet.wrapping_add(2).write(n as u32);
-    drop(reply);
-    // 0은 전송 콜백 전의 거절이다. 성공하면 그 콜백이 패킷을 소유한다.
-    if send(packet) == 0 {
-        destroy(packet);
-        note_ultra(Note::Link);
-        return 0;
-    }
-    note_ultra(Note::Sent);
+    // SAFETY: the host has verified the packet ABI. The payload size came
+    // from load_reply, and the reply stays live through the synchronous copy.
+    note(unsafe { send_reply(c, link, session, reply, n) });
     0
+}
+
+unsafe fn send_reply(c: &DIap2CtxV2, link: u32, session: u32, reply: Reply, n: usize) -> Note {
+    let table = c.host.relative_table;
+    let Some(bytes) = reply.0.get(..n).filter(|data| !data.is_empty()) else {
+        return Note::Reply;
+    };
+    type Create = unsafe extern "C" fn(u32, u32) -> *mut u32;
+    type Destroy = unsafe extern "C" fn(*mut u32);
+    type Alloc = unsafe extern "C" fn(u32, *const c_char, u32) -> *mut u8;
+    type SendPacket = unsafe extern "C" fn(*mut u32) -> i32;
+    // SAFETY: bind checked these four executable rows. All four functions
+    // belong to the same pinned iAP2 module and use its packet allocator.
+    let (create, destroy, malloc, send) = unsafe {
+        (
+            core::mem::transmute::<usize, Create>(cf::target(table, T_PACKET_CREATE)),
+            core::mem::transmute::<usize, Destroy>(cf::target(table, T_PACKET_DESTROY)),
+            core::mem::transmute::<usize, Alloc>(cf::target(table, T_SESSION_MALLOC)),
+            core::mem::transmute::<usize, SendPacket>(cf::target(table, T_SEND_PACKET)),
+        )
+    };
+    // SAFETY: the OEM owns the synchronous link and session arguments.
+    let packet = unsafe { create(link, session) };
+    if packet.is_null() {
+        return Note::Packet;
+    }
+    // SAFETY: bytes.len() is positive and bounded by MAX_REPLY + 1.
+    let payload = unsafe { malloc(bytes.len() as u32, c"danpung-theme".as_ptr(), 1) };
+    if payload.is_null() {
+        // SAFETY: creation succeeded and ownership has not been transferred.
+        unsafe { destroy(packet) };
+        return Note::Memory;
+    }
+    // SAFETY: the allocation does not alias our stack. Slots 1 and 2 of
+    // the ARMv7 packet are the owned payload pointer and its byte length.
+    unsafe {
+        ptr::copy_nonoverlapping(bytes.as_ptr(), payload, bytes.len());
+        packet.add(1).write(payload as u32);
+        packet.add(2).write(bytes.len() as u32);
+    }
+    drop(reply);
+    // SAFETY: on success the completion callback owns both objects. Zero
+    // means rejection before the callback, so only then do we destroy them.
+    unsafe {
+        if send(packet) == 0 {
+            destroy(packet);
+            return Note::Link;
+        }
+    }
+    Note::Sent
 }
 
 /// 트램펄린이 dp_validate_lane_guidance를 이미 통과시켰다. 원래 처리기로 넘긴다.
@@ -343,9 +439,19 @@ pub unsafe extern "C" fn lane_guidance(
     params: *const u8,
     length: i32,
 ) -> u32 {
-    let c = host(ctx);
-    let original: unsafe extern "C" fn(u32, u32, *const u8, i32) -> u32 =
-        core::mem::transmute::<usize, _>(cf::target(c.host.relative_table, T_LANE_GUIDANCE_ORIG));
-    super::diag::lane_input(params, length);
-    original(link, session, params, length)
+    // SAFETY: the lane trampoline validated the input and holds the context
+    // and bytes until the original synchronous callback returns.
+    let Some(c) = (unsafe { host(ctx) }) else {
+        return 0;
+    };
+    // SAFETY: T_LANE_GUIDANCE_ORIG was checked as executable at binding.
+    unsafe {
+        let original: unsafe extern "C" fn(u32, u32, *const u8, i32) -> u32 =
+            core::mem::transmute::<usize, _>(cf::target(
+                c.host.relative_table,
+                T_LANE_GUIDANCE_ORIG,
+            ));
+        super::diag::lane_input(params, length);
+        original(link, session, params, length)
+    }
 }

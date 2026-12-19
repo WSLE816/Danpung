@@ -14,6 +14,16 @@ public final class DLanesCodec {
         {1, 3, 7, 0x2f, 0x31, 0x35}
     };
 
+    public static boolean knownGroup(int a, int b, int c) {
+        if (b == 0 && c == 0) return a >= 1 && a <= 8;
+        if (c == 0) {
+            for (int[] row : PAIRS) if (row[2] == a && row[3] == b) return true;
+        } else {
+            for (int[] row : TRIPLES) if (row[3] == a && row[4] == b && row[5] == c) return true;
+        }
+        return false;
+    }
+
     public static boolean known(int code) {
         if (code >= 1 && code <= 8) return true;
         for (int[] pair : PAIRS) if (code == pair[2] || code == pair[3]) return true;
@@ -39,6 +49,13 @@ public final class DLanesCodec {
         if (a == 2 || b == 2) return 2;
         if (a == 1 || b == 1) return 1;
         return 3;
+    }
+
+    private static int addColour(int colours, int arrow, int colour) {
+        int shift = 2 * arrow;
+        int old = (colours >>> shift) & 3;
+        if (old != 0) colour = preferred(old, colour);
+        return (colours & ~(3 << shift)) | (colour << shift);
     }
 
     private static boolean write(byte[] frame, int lane, int state, int a, int b, int c) {
@@ -98,12 +115,14 @@ public final class DLanesCodec {
                 continue;
             }
             if (arrow < 1 || arrow > 8 || colour == 0) return false;
-            int shift = 2 * arrow;
-            if (legacy) colour = 1;
-            else if ((dirs & (1 << arrow)) != 0) colour = preferred(colour, (colours >>> shift) & 3);
             dirs |= 1 << arrow;
-            colours = (colours & ~(3 << shift)) | (colour << shift);
+            colours = addColour(colours, arrow, legacy ? 1 : colour);
         }
+        return encodeDirections(frame, lane, laneCount, dirs, colours, hint, legacy);
+    }
+
+    private static boolean encodeDirections(byte[] frame, int lane, int laneCount, int dirs,
+                                            int colours, int hint, boolean legacy) {
         if (exact(frame, lane, dirs, colours)) return true;
         if (legacy) return false;
 
@@ -176,5 +195,75 @@ public final class DLanesCodec {
     };
     static int aaStepHint(int type, int turnSide, int roundaboutAngle) {
         return type >= 0 && type < STEP_HINT.length ? STEP_HINT[type] : 0;
+    }
+
+    private static final byte[] AA_ARROWS = {0, 1, 8, 2, 7, 3, 6, 4, 5, 5};
+
+    public static int aaArrow(int shape) {
+        return shape > 0 && shape < AA_ARROWS.length ? AA_ARROWS[shape] : 0;
+    }
+
+    /** Rust 비활성 시에도 같은 입력 형식을 사용한다. 각 행은 길이와 원래 방향 값들로 구성된다. */
+    static boolean encodeAaFrame(byte[] rows, int type, boolean dim, boolean highlight, byte[] out) {
+        if (rows == null || rows.length == 0 || rows.length > 16 * 17 || out.length != 81) return false;
+        int count = 0, recommendations = 0;
+        for (int pos = 0; pos < rows.length; ) {
+            int n = rows[pos++] & 255;
+            if (++count > 16 || n < 1 || n > 16 || n > rows.length - pos) return false;
+            for (int end = pos + n; pos < end; pos++) {
+                int token = rows[pos] & 255;
+                int arrow = aaArrow(token & 15);
+                if (arrow == 0 || token >= 0x30) return false;
+                if (token >= 0x20) recommendations |= 1 << arrow;
+            }
+        }
+        int hint = aaStepHint(type, 0, 0);
+        if (hint == 0 && Integer.bitCount(recommendations) == 1)
+            hint = Integer.numberOfTrailingZeros(recommendations);
+        out[0] = (byte) 0xf1;
+        out[1] = (byte) count;
+        int pos = 0;
+        for (int lane = 0; lane < count; lane++) {
+            int n = rows[pos++], dirs = 0, colours = 0;
+            for (int end = pos + n; pos < end; pos++) {
+                int token = rows[pos];
+                int arrow = aaArrow(token & 15);
+                int colour = token >= 0x20 ? (highlight ? 2 : 1)
+                        : token >= 0x10 && dim && recommendations != 0 ? 3 : 1;
+                dirs |= 1 << arrow;
+                colours = addColour(colours, arrow, colour);
+            }
+            if (Integer.bitCount(dirs) > 3
+                    || !encodeDirections(out, lane, count, dirs, colours, hint, false)) return false;
+        }
+        return true;
+    }
+
+    /** 하위 바이트부터 차선별로 강조 세 비트와 item 1 상태+1 두 비트를 받는다. */
+    static boolean encodeCpFrame(byte[] frame, long metadata, int hint) {
+        if (frame.length < 43 || (frame[0] & 255) != 0xf1 || hint < 0 || hint > 8) return false;
+        int count = frame[1] & 255;
+        if (count < 1 || count > 8) return false;
+        frame[2] = 0;
+        for (int lane = 0; lane < count; lane++) {
+            int at = 19 + lane * 3;
+            int info = (int) (metadata >>> (8 * lane)) & 255;
+            if (info > 31) return false;
+            int raw = (info >>> 3) - 1;
+            int marks = 0, dirs = 0, colours = 0;
+            for (int j = 0; j < 3; j++)
+                if (frame[at + j] != 0) marks |= info & (1 << j);
+            for (int j = 0; j < 3; j++) {
+                int arrow = frame[at + j] & 255;
+                if (arrow == 0) continue;
+                if (arrow > 8) return false;
+                boolean marked = (marks & (1 << j)) != 0;
+                int colour = raw == 0 || (raw > 0 && marks != 0 && !marked) ? 3 : raw == 2 && marked ? 2 : 1;
+                dirs |= 1 << arrow;
+                colours = addColour(colours, arrow, colour);
+            }
+            if (dirs == 0 || !encodeDirections(frame, lane, count, dirs, colours, hint, false)) return false;
+        }
+        return true;
     }
 }

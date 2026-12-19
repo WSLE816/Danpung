@@ -11,13 +11,13 @@ const FUNCTION_NAMES: [&[u8]; 4] = [
     b"TccCarPlayAudioFeatures_CreateAudioFormatDictionary",
     b"TccCarPlayAudioFeatures_GetFormats",
 ];
-// ELF32 address arithmetic is widened even on the 32-bit vehicle. All calls to
-// half/word use fixed-size records or previously bounds-checked slices.
-fn half(data: &[u8], at: usize) -> u64 {
-    u16::from_le_bytes([data[at], data[at + 1]]) as u64
+// Keep the width check at the actual read. Address calculations remain
+// widened on ARM32, including offsets derived from variable ELF records.
+fn half(data: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from(u16::from_le_bytes(*data.get(at..)?.first_chunk()?)))
 }
-fn word(data: &[u8], at: usize) -> u64 {
-    u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as u64
+fn word(data: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from(u32::from_le_bytes(*data.get(at..)?.first_chunk()?)))
 }
 fn interval(data: &[u8], at: u64, len: u64) -> Option<&[u8]> {
     data.get(usize::try_from(at).ok()?..usize::try_from(at.checked_add(len)?).ok()?)
@@ -92,37 +92,37 @@ impl Elf {
     fn parse(input: &[u8], total_len: u64) -> Option<Self> {
         let h = input.get(..52)?;
         if !h.starts_with(b"\x7fELF\x01\x01\x01")
-            || half(h, 16) != 3
-            || half(h, 18) != 40
-            || word(h, 20) != 1
-            || word(h, 36) != 0x05000000
-            || half(h, 40) != 52
-            || half(h, 42) != 32
-            || half(h, 46) != 40
+            || half(h, 16)? != 3
+            || half(h, 18)? != 40
+            || word(h, 20)? != 1
+            || word(h, 36)? != 0x05000000
+            || half(h, 40)? != 52
+            || half(h, 42)? != 32
+            || half(h, 46)? != 40
         {
             return None;
         }
-        let (phoff, shoff) = (word(h, 28), word(h, 32));
-        let ph = interval(input, phoff, half(h, 44) * 32)?;
-        let sh = interval(input, shoff, half(h, 48) * 40)?;
+        let (phoff, shoff) = (word(h, 28)?, word(h, 32)?);
+        let ph = interval(input, phoff, half(h, 44)? * 32)?;
+        let sh = interval(input, shoff, half(h, 48)? * 40)?;
         let mut programs = Vec::new();
         let (mut rx, mut rw, mut dynamic) = (None, None, None);
         let mut extra_rx = None;
-        for (i, p) in ph.chunks_exact(32).enumerate() {
+        for (i, p) in ph.as_chunks::<32>().0.iter().enumerate() {
             let s = Segment {
-                kind: word(p, 0),
-                off: word(p, 4),
-                va: word(p, 8),
-                file_size: word(p, 16),
-                mem_size: word(p, 20),
-                flags: word(p, 24),
+                kind: word(p, 0)?,
+                off: word(p, 4)?,
+                va: word(p, 8)?,
+                file_size: word(p, 16)?,
+                mem_size: word(p, 20)?,
+                flags: word(p, 24)?,
             };
             interval(input, s.off, s.file_size)?;
             if s.va + s.mem_size > u32::MAX as u64 {
                 return None;
             }
             if s.kind == 1 {
-                let align = word(p, 28);
+                let align = word(p, 28)?;
                 if s.file_size > s.mem_size
                     || (align > 1 && (!align.is_power_of_two() || s.va % align != s.off % align))
                 {
@@ -135,8 +135,8 @@ impl Elf {
                         && s.file_size == ph.len() as u64 + total_len
                         && s.mem_size == s.file_size
                         && s.off == phoff
-                        && s.off % 4096 == 0
-                        && s.va % 4096 == 0
+                        && s.off.is_multiple_of(4096)
+                        && s.va.is_multiple_of(4096)
                         && align == 4096 =>
                     {
                         extra_rx = Some(i)
@@ -177,21 +177,21 @@ impl Elf {
             }
         }
         let sections: Vec<Section> = sh
-            .chunks_exact(40)
+            .as_chunks::<40>().0.iter()
             .enumerate()
-            .map(|(i, s)| Section {
-                name: word(s, 0),
-                kind: word(s, 4),
-                flags: word(s, 8),
-                va: word(s, 12),
-                off: word(s, 16),
-                len: word(s, 20),
-                link: word(s, 24),
-                entsize: word(s, 36),
+            .map(|(i, s)| Some(Section {
+                name: word(s, 0)?,
+                kind: word(s, 4)?,
+                flags: word(s, 8)?,
+                va: word(s, 12)?,
+                off: word(s, 16)?,
+                len: word(s, 20)?,
+                link: word(s, 24)?,
+                entsize: word(s, 36)?,
                 idx: i as u64,
-            })
-            .collect();
-        let names = sections.get(half(h, 50) as usize)?;
+            }))
+            .collect::<Option<_>>()?;
+        let names = sections.get(half(h, 50)? as usize)?;
         if names.kind != 3 {
             return None;
         }
@@ -265,8 +265,8 @@ impl Elf {
     fn check_dynamic(&self, input: &[u8]) -> Option<()> {
         let strings = self.strings.bytes(input)?;
         let (mut seen, mut needed) = (0u16, 0u8);
-        for item in self.dynamic.bytes(input)?.chunks_exact(8) {
-            let (tag, v) = (word(item, 0), word(item, 4));
+        for item in self.dynamic.bytes(input)?.as_chunks::<8>().0 {
+            let (tag, v) = (word(item, 0)?, word(item, 4)?);
             let (bit, expected) = match tag {
                 0 => return (seen == 2047 && needed == 3).then_some(()),
                 1 => {
@@ -305,8 +305,8 @@ impl Elf {
 
     fn check_relocations(&self, input: &[u8], section: Section, jump: bool) -> Option<()> {
         let rw = self.programs[self.rw];
-        for r in section.bytes(input)?.chunks_exact(8) {
-            let (at, info) = (word(r, 0), word(r, 4));
+        for r in section.bytes(input)?.as_chunks::<8>().0 {
+            let (at, info) = (word(r, 0)?, word(r, 4)?);
             let (kind, sym) = (info & 255, info >> 8);
             if at & 3 != 0 || sym >= self.sym.len / 16 || !inside(at, 4, rw.va, rw.mem_size) {
                 return None;
@@ -381,25 +381,25 @@ impl Symbols {
         let mut functions = [None; 4];
         let mut sizes = [0; 4];
         let mut imports = [None; 7];
-        for (i, sym) in e.sym.bytes(input)?.chunks_exact(16).enumerate().skip(1) {
-            let name = string(strings, word(sym, 0))?;
+        for (i, sym) in e.sym.bytes(input)?.as_chunks::<16>().0.iter().enumerate().skip(1) {
+            let name = string(strings, word(sym, 0)?)?;
             if let Some(k) = FUNCTION_NAMES.iter().position(|&v| v == name) {
-                let value = word(sym, 4);
+                let value = word(sym, 4)?;
                 if sym[12] != 0x12
                     || sym[13] & 3 != 0
                     || value & 1 == 0
-                    || half(sym, 14) != e.text.idx
-                    || word(sym, 8) < 12
-                    || word(sym, 8) % 2 != 0
-                    || !inside(value - 1, word(sym, 8), e.text.va, e.text.len)
+                    || half(sym, 14)? != e.text.idx
+                    || word(sym, 8)? < 12
+                    || word(sym, 8)? % 2 != 0
+                    || !inside(value - 1, word(sym, 8)?, e.text.va, e.text.len)
                     || functions[k].replace(value - 1).is_some()
                 {
                     return None;
                 }
-                sizes[k] = word(sym, 8);
+                sizes[k] = word(sym, 8)?;
             }
             if let Some(k) = IMPORTS.iter().position(|&v| v == name) {
-                if half(sym, 14) != 0 || sym[12] != 0x12 || imports[k].replace(i as u64).is_some() {
+                if half(sym, 14)? != 0 || sym[12] != 0x12 || imports[k].replace(i as u64).is_some() {
                     return None;
                 }
             }
@@ -411,10 +411,10 @@ impl Symbols {
             return None;
         }
         let mut got = [None; 7];
-        for rel in e.relplt.bytes(input)?.chunks_exact(8) {
-            let info = word(rel, 4);
+        for rel in e.relplt.bytes(input)?.as_chunks::<8>().0 {
+            let info = word(rel, 4)?;
             if let Some(k) = imports.iter().position(|&i| i == Some(info >> 8)) {
-                if info & 255 != 22 || got[k].replace(word(rel, 0)).is_some() {
+                if info & 255 != 22 || got[k].replace(word(rel, 0)?).is_some() {
                     return None;
                 }
             }
@@ -441,23 +441,23 @@ impl Symbols {
             if ro.len() - i < 34 {
                 break;
             }
-            if word(ro, i) == 0x10756
-                && word(ro, i + 4) == 0x7fffffff
+            if word(ro, i)? == 0x10756
+                && word(ro, i + 4)? == 0x7fffffff
                 && &ro[i + 8..i + 16] == b"default\0"
-                && word(ro, i + 16) == 0x10756 && word(ro, i + 20) == 0x7fffffff
+                && word(ro, i + 16)? == 0x10756 && word(ro, i + 20)? == 0x7fffffff
                 && ro.get(i + 24..i + 42) == Some(b"audioInputFormats\0")
                 && default_format.replace(e.ro.va + i as u64).is_some()
             {
                 return None;
             }
-            if word(ro, i - 24) == 0x10756
-                && word(ro, i - 20) == 0x7fffffff
+            if word(ro, i - 24)? == 0x10756
+                && word(ro, i - 20)? == 0x7fffffff
                 && &ro[i - 16..i - 2] == b"compatibility\0"
-                && word(ro, i) == 0x10756
-                && word(ro, i + 4) == 0x7fffffff
+                && word(ro, i)? == 0x10756
+                && word(ro, i + 4)? == 0x7fffffff
                 && &ro[i + 8..i + 16] == b"media\0\0\0"
-                && word(ro, i + 16) == 0x10756
-                && word(ro, i + 20) == 0x7fffffff
+                && word(ro, i + 16)? == 0x10756
+                && word(ro, i + 20)? == 0x7fffffff
                 && &ro[i + 24..i + 34] == b"telephony\0"
                 && media.replace(e.ro.va + i as u64).is_some()
             {
@@ -495,9 +495,9 @@ impl Symbols {
 
 fn plt_got(code: &[u8], off: usize, va: u64) -> Option<u64> {
     let (a, b, c) = (
-        word(code, off) as u32,
-        word(code, off + 4) as u32,
-        word(code, off + 8) as u32,
+        word(code, off)? as u32,
+        word(code, off + 4)? as u32,
+        word(code, off + 8)? as u32,
     );
     if a & 0xfffff000 != 0xe28fc000 || b & 0xfffff000 != 0xe28cc000 || c & 0xfffff000 != 0xe5bcf000
     {
@@ -600,35 +600,35 @@ impl Sites {
         // The input ABI returns a two-register format mask for the connection kind.
         sym.unique(e, input, 0, |x, _| {
             x.len() >= 10
-                && half(x, 0) == 0x4614
-                && half(x, 2) & 0xff00 == 0xdd00
-                && half(x, 4) == 0x2c01
-                && half(x, 6) & 0xff00 == 0xd000
-                && half(x, 8) == 0x2d64
+                && half(x, 0) == Some(0x4614)
+                && half(x, 2).is_some_and(|v| v & 0xff00 == 0xdd00)
+                && half(x, 4) == Some(0x2c01)
+                && half(x, 6).is_some_and(|v| v & 0xff00 == 0xd000)
+                && half(x, 8) == Some(0x2d64)
         })?;
         // Output flags follow CFEqual(media). The untouched narrow branch still
         // names the stock epilogue on both the first and every subsequent pass.
         let seq = sym.unique(e, input, 1, |x, va| {
             x.len() >= 18
-                && half(x, 0) & 0xff00 == 0x4900
-                && half(x, 2) == 0x4638
-                && half(x, 4) == 0x4479
-                && half(x, 6) == 0x3198
+                && half(x, 0).is_some_and(|v| v & 0xff00 == 0x4900)
+                && half(x, 2) == Some(0x4638)
+                && half(x, 4) == Some(0x4479)
+                && half(x, 6) == Some(0x3198)
                 && transfer(x, 8, va + 8, Call::Arm, sym.plt[2])
-                && half(x, 16) & 0xf800 == 0xe000
+                && half(x, 16).is_some_and(|v| v & 0xf800 == 0xe000)
         })?;
         let fo = e.text.file(seq, 18)?;
-        let literal_addr = ((seq + 4) & !3) + 4 * (half(input, fo) & 255);
+        let literal_addr = ((seq + 4) & !3) + 4 * (half(input, fo)? & 255);
         let fetch = e.text.file(literal_addr, 4)?;
         if !inside(literal_addr, 4, sym.functions[1], sym.sizes[1])
-            || (word(input, fetch) as u32)
+            || (word(input, fetch)? as u32)
                 .wrapping_add((seq + 8) as u32)
                 .wrapping_add(152) as u64
                 != sym.media
         {
             return None;
         }
-        let branch = half(input, fo + 16);
+        let branch = half(input, fo + 16)?;
         let displacement = ((branch as i16) << 5 >> 4) as i64;
         let resume = u64::try_from((seq + 20) as i64 + displacement).ok()?;
         if !inside(resume, 6, sym.functions[1], sym.sizes[1]) {
@@ -653,7 +653,7 @@ impl Sites {
             x.len() >= 30
                 && x.starts_with(&[0x28, 0x46, 0x39, 0x46])
                 && transfer(x, 4, va + 4, Call::Arm, sym.plt[0])
-                && half(x, 8) == 0x4638
+                && half(x, 8) == Some(0x4638)
                 && transfer(x, 10, va + 10, Call::Arm, sym.plt[1])
                 && x[18..26] == [0x79, 0x44, 0xe8, 0x31, 0x65, 0x20, 0x05, 0xab]
                 && transfer(x, 26, va + 26, Call::Thumb, sym.functions[2])
@@ -781,12 +781,12 @@ fn apply_recipe(input: &[u8], prototype: &[u8], e: &Elf, sym: &Symbols, observer
     for (i, &va) in sites.callers.iter().enumerate() {
         offsets[i] = e.text.file(va, 4)?;
     }
-    let pc_ldr = half(input, offsets[3]);
-    let pre = pc_ldr & 0xff00 == 0x4900 && half(input, offsets[3] + 2) == 0x4622;
+    let pc_ldr = half(input, offsets[3])?;
+    let pre = pc_ldr & 0xff00 == 0x4900 && half(input, offsets[3] + 2)? == 0x4622;
     if pre {
         let address = ((formats + 4) & !3) + 4 * (pc_ldr & 255);
         if !inside(address, 4, sym.functions[3], sym.sizes[3])
-            || word(input, e.text.file(address, 4)?) != sites.literal as u64
+            || word(input, e.text.file(address, 4)?)? != sites.literal as u64
         {
             return None;
         }
@@ -877,10 +877,6 @@ fn apply_recipe(input: &[u8], prototype: &[u8], e: &Elf, sym: &Symbols, observer
     dst.copy_from_slice(&fragment);
     Some(out)
 }
-pub fn apply_assembled(input: &[u8], prototype: &[u8]) -> Result<Vec<u8>, String> {
-    apply_parts(input, prototype, None)
-}
-
 pub fn apply_parts(input: &[u8], prototype: &[u8], observer: Option<&[u8]>) -> Result<Vec<u8>, String> {
     const EXPECTED: [u8; 32] = [
         0xe0, 0x52, 0xb4, 0xa3, 0x00, 0x1f, 0x34, 0xda, 0xf2, 0xde, 0x60, 0x8e, 0xb1, 0xfc, 0x09,

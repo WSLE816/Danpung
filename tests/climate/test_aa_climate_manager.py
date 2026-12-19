@@ -23,7 +23,7 @@ SHELL_DIR = ROOT / "packaging" / "runtime" / "dp-manager"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from build import compile_java, jdk  # noqa: E402
+from build import compile_java, jdk, host_library  # noqa: E402
 import package_format as fmt  # noqa: E402
 
 
@@ -43,6 +43,7 @@ public final class ManagerR2Test {
     }
 
     public static void main(String[] args) {
+        System.load(args[0]);
         // 1. Constants & FAN_SPEED height honesty (172dp in both stepper and compact modes)
         check("calibrated constants 172/64/12/40/108/152",
                 ClimateLayoutSpec.STEPPER_DP == 172
@@ -824,6 +825,8 @@ class AaClimateManagerR2Test(unittest.TestCase):
                 MANAGER_SRC / "Scenarios.java",
                 MANAGER_SRC / "Bridge.java",
                 LANES_SRC / "DanpungCcProto.java",
+                LANES_SRC / "DAaBridge.java",
+                LANES_SRC / "stubs/android/os/SystemProperties.java",
                 driver,
                 *stub_files,
             ]
@@ -837,6 +840,7 @@ class AaClimateManagerR2Test(unittest.TestCase):
                     "-cp",
                     str(classes),
                     "kr.danpung.manager.ManagerR2Test",
+                    str(host_library("d-aa", "DAA")),
                 ],
                 capture_output=True,
                 text=True,
@@ -892,7 +896,9 @@ class AaClimateManagerR2Test(unittest.TestCase):
         contract_toml = (ROOT / "src" / "d-native" / "schema" / "danpung_contract.toml").read_text(encoding="utf-8")
 
         self.assertIn('"aa_dpi" => matches!(v, "240" | "216" | "200" | "180" | "160")', settings_rs)
-        self.assertIn('matches!(value, "1" | "2" | "3" | "4" | "5" | "6" | "7")', settings_rs)
+        self.assertIn("d_climate_wire::aa_layout::Spec::parse(value)?", settings_rs)
+        grammar = (ROOT / "src/d-native/crates/d-climate-wire/src/aa_layout.rs").read_text(encoding="utf-8")
+        self.assertIn("b'1'..=b'7'", grammar)
         self.assertIn('matches!(*v, "1" | "2" | "3" | "4" | "5" | "6" | "7")', settings_rs)
         self.assertIn("number(v[9], 7).is_some()", state_rs)
         self.assertIn('aa_dpi = "persist.danpung.aa.dpi"', contract_toml)

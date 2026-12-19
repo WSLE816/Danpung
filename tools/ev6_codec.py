@@ -22,8 +22,10 @@ def profile_uses_adapter(profile):
 
 def package_members(include_adapter=False):
     pins = json.loads((SOURCE / "prebuilt/manifest.json").read_bytes())
-    expected_sources = {"src/ev6aac/" + n for n in ("ev6aac.c", "converter.S", "utils.ld", "recipe.json")}
-    expected_sources.add("toolchain/native-features/build_ev6aac.py")
+    expected_sources = {"src/ev6aac/" + n for n in ("ev6aac.rs", "providers.rs", "stream.rs", "ev6aac.c",
+                                                    "converter.S", "utils.ld", "recipe.json")}
+    expected_sources.update({"toolchain/native-features/build_ev6aac.py", "toolchain/native-source/BUILD.json",
+                             "toolchain/native-source/build.py"})
     if (set(pins["sources"]) != expected_sources
             or set(pins["outputs"]) != {"converter.bin", "libev6aac.so"}):
         raise ValueError("EV6 변환기 빌드 입력 또는 산출물 목록 불일치")

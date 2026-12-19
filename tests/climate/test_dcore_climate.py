@@ -783,6 +783,13 @@ echo "$status"
         bridge, _ = self.bridge()
         sock = self.client()
         words = self.state(sock, lambda w: w[23] & 0x100 and w[3] == 0)
+        # A confirmed single-zone cabin must not advertise CP passenger HVAC
+        # groups 532/566 or SYNC 537. Passenger seat controls are independent.
+        cp, _ = self.peer(DCL, CP)
+        _, caps, *cp_words = self.hello(cp, 2)
+        self.assertEqual(caps & ((1 << 4) | (1 << 6) | (1 << 10)), 0)
+        self.assertEqual(caps & (1 << 16), 1 << 16)
+        self.assertEqual([cp_words[i] for i in (8, 14, 15)], [-1, -1, -1])
         self.assertEqual(words[22], -9999)
         self.assertFalse(words[17] & (1 << 16))
         self.assertEqual(self.req(sock, 16, 0)[1][0], 2)
@@ -848,6 +855,68 @@ echo "$status"
                 values = self.state(sock, lambda w: (w[wheel], w[rear]) == (level, defog))
                 self.assertEqual(values[steps], 2)
                 self.assertEqual(bool(values[operable] & (1 << 18)), defog >= 0)
+        self.assertFalse(bridge.wrote.is_set())
+
+    def test_panel_feedback_uses_shipping_method_mask_and_refreshes_both_roles(self):
+        # All nine V039/V040 IVRService interfaces lack the optional getVRStatus RPC.
+        self.launch()
+        bridge, _ = self.bridge(methods=(1 << 45) - 1)
+        clients = [self.client(role) for role in (1, 2)]
+        for sock in clients:
+            self.state(sock, lambda w: w[2] == 3 and w[13] == 1)
+        bridge.readings.update({5: 6, 6: 3, 8: 1, 9: 0, 11: 2})
+        start = len(bridge.calls)
+        bridge.lsn(0x103, 5)
+        bridge.lsn(0x104, 2)
+        bridge.lsn(0x105, 1, 1, 0, 2, 0, 0)
+        for sock in clients:
+            self.state(sock, lambda w: (w[2], w[13], w[9], w[10], w[12]) == (5, 3, 0, 1, 0))
+        self.assertTrue({5, 6}.issubset({c[4][0] for c in bridge.calls[start:] if c[2] == 0x103}))
+        self.assertFalse(any(c[3] or c[2] == 0x806 for c in bridge.calls))
+
+    def test_panel_fan_and_mode_survive_delayed_vr_feedback_for_both_roles(self):
+        self.launch()
+        bridge, _ = self.bridge(methods=(1 << 45) - 1)
+        clients = [self.client(role) for role in (1, 2)]
+        hvac_on = (1 << 28) | (1 << 29)
+        for sock in clients:
+            self.state(sock, lambda w: w[7] == 1 and w[17] & hvac_on == hvac_on
+                       and (w[2], w[13]) == (3, 1))
+
+        # Bridge.calls records a request before it sends the answer. Wait for
+        # both stale replies to leave the single bridge worker before reading.
+        sent = set()
+        replied = threading.Event()
+        send = bridge.send
+
+        def track_reply(op, payload):
+            send(op, payload)
+            if op == 0x41:
+                at, _, method, _, args = bridge.calls[-1]
+                if at >= start and method == 0x103 and args in ((5,), (6,)):
+                    sent.add(args[0])
+                    if sent == {5, 6}:
+                        replied.set()
+
+        start = time.monotonic()
+        bridge.send = track_reply
+        # Keep the previous VR values for over 200 ms. A second real panel
+        # change must still take effect immediately, even in the opposite direction.
+        for old, new in [((4, 1), (6, 3)), ((6, 3), (4, 1))]:
+            bridge.readings.update({5: old[0], 6: old[1]})
+            sent.clear()
+            replied.clear()
+            start = time.monotonic()
+            bridge.lsn(0x103, new[0])
+            bridge.lsn(0x104, new[1])
+            self.assertTrue(replied.wait(.2), "missing fan or mode readback")
+            for offset in (.025, .140):
+                time.sleep(max(0, start + offset - time.monotonic()))
+                for sock in clients:
+                    why, words = self.req(sock)
+                    self.assertEqual((why, words[2], words[13]), (0, new[0] - 1, new[1]))
+                    self.assertLess(time.monotonic() - start, .2)
+            time.sleep(max(0, start + .210 - time.monotonic()))
         self.assertFalse(bridge.wrote.is_set())
 
     def test_unsolicited_events_coalesce_for_both_roles(self):

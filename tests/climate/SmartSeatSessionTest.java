@@ -84,6 +84,10 @@ public final class SmartSeatSessionTest {
         require(contains(DanpungCcProto.descriptor(spec, DanpungCcProto.ALL, mask, DanpungCarControl.computeSeatStepMask(mixed)),
                 config(-2, 0)), "cooling-only even when heat has three steps");
         int[] expanded = DanpungCcProto.parseLayout("v2:compact:VENT_DRV,HEAT_DRV,FAN_SPEED:-");
+        require(DanpungCcProto.sessionSeatMask(expanded, 1, 0) == 17,
+                "fixed HEAT+VENT keeps cooling on a ventilation-only option");
+        require(DanpungCcProto.sessionSeatMask(expanded, 0x100, 0) == 0,
+                "fixed HEAT+VENT does not add cooling on a heat-only option");
         int dual = DanpungCcProto.sessionSeatMask(expanded, caps, 0);
         require(dual == 1 && contains(DanpungCcProto.descriptor(expanded, DanpungCcProto.ALL, dual,
                 DanpungCarControl.computeSeatStepMask(mixed)), config(-2, 3)), "fixed combined uses expanded independent bounds");
@@ -251,13 +255,41 @@ public final class SmartSeatSessionTest {
     }
 
     public static void heatingRecovery(int[] seed) throws Exception {
+        installWindowsRename();
+        int provisional = DanpungCarControl.sessionSteps(null);
+        int[] seat = seed.clone(), plan = new int[3];
+        int[] coldSpec = DanpungCcProto.parseLayout("v2:compact:HEAT_DRV:VENT_PASS");
+        byte[] desc = DanpungCcProto.descriptor(coldSpec, DanpungCarControl.initialEnabled(null, 0), 0, provisional);
+        require(contains(desc, range(1, 0, 2)) && contains(desc, range(4, -2, 0)), "provisional seat bounds");
+        require((DanpungCarControl.initialEnabled(null, 0) & ((1 << 10) | (1 << 16))) == 0,
+                "no seat is enabled by a provisional range");
+        for (int steps : new int[]{2, 3}) {
+            seat[DanpungAaClimateClient.SEAT_CAPS] = steps == 2 ? 0x102 : 0x1122;
+            seat[DanpungAaClimateClient.DRIVER_HEAT] = 0;
+            seat[DanpungAaClimateClient.PASSENGER_VENT] = steps;
+            int resolved = DanpungCarControl.sessionSteps(seat);
+            desc = DanpungCcProto.descriptor(coldSpec, DanpungCcProto.ALL, 0, resolved);
+            require(contains(desc, range(1, 0, steps)) && contains(desc, range(4, -steps, 0)),
+                    "a known seat retains its advertised steps");
+            require(DanpungCcProto.step(10, 2, seat, plan, 0, provisional) == 0 && plan[0] == 23
+                    && plan[1] == (steps == 2 ? 3 : 2), "late heat uses the actual step coding");
+            require(DanpungCcProto.step(16, 0, seat, plan, 0, provisional) == 0 && plan[0] == 29
+                    && plan[1] == (steps << 8), "late ventilation retains the actual off comparison");
+        }
+        heatingRecovery(seed, false);
+        heatingRecovery(seed, true);
+    }
+
+    private static void heatingRecovery(int[] seed, boolean late) throws Exception {
         final int[] cold = seed.clone();
+        if (late) cold[DanpungAaClimateClient.STEER_MAX] = 0;
         cold[DanpungAaClimateClient.STEER_HEAT] = cold[DanpungAaClimateClient.REAR_DEFROST] = -1;
         cold[DanpungAaClimateClient.OPERABLE] &= ~(1 << DanpungAaClimateClient.REAR_DEFROST_TOGGLE);
         int both = (1 << 9) | (1 << 17);
         require((DanpungCarControl.initialEnabled(cold, 0) & both) == 0
                 && (DanpungCarControl.initialEnabled(null, 0) & both) == 0, "unknown BCM values disabled at AA startup");
         int[] warm = cold.clone();
+        warm[DanpungAaClimateClient.STEER_MAX] = 2;
         warm[DanpungAaClimateClient.STEER_HEAT] = 2;
         require((DanpungCarControl.initialEnabled(warm, 0) & both) == (1 << 17), "two-step wheel alone recovered");
         warm[DanpungAaClimateClient.REAR_DEFROST] = 0;
@@ -300,10 +332,13 @@ public final class SmartSeatSessionTest {
                         DanpungCcProto.VALUE_NONE, 0, DanpungCcProto.UNAVAILABLE));
             live.set(warm);
             awaitHeating(svc, DanpungCcProto.changeEvent(wheel, 0, wheel.length,
-                    DanpungCcProto.VALUE_INT, 2, DanpungCcProto.AVAILABLE));
+                    DanpungCcProto.VALUE_INT, late ? 1 : 2, DanpungCcProto.AVAILABLE));
             awaitHeating(svc, DanpungCcProto.changeEvent(rear, 0, rear.length,
                     DanpungCcProto.VALUE_BOOL, 0, DanpungCcProto.AVAILABLE));
             awaitHeating(svc, DanpungCcProto.groupUpdate(spec, both, 0));
+            int[] plan = new int[3];
+            require(DanpungCcProto.step(17, 0, warm, plan, 0, DanpungCarControl.sessionSteps(cold)) == 0
+                    && plan[0] == 32 && plan[1] == 0x200, "wheel off always compares the real second step");
             int[] off = warm.clone();
             off[DanpungAaClimateClient.STEER_HEAT] = 0;
             live.set(off);

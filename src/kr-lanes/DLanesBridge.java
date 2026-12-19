@@ -17,6 +17,8 @@ public final class DLanesBridge {
     private static native int nativeRecolourFrame(byte[] srcFrame, int maneuverFamily, int dimMode,
                                                   boolean highlight, byte[] outFrame);
     private static native int nativeAaStepHint(int maneuverType, int turnSide, int roundaboutAngle);
+    private static native boolean nativeEncodeAaFrame(byte[] rows, int type, int options, byte[] output);
+    private static native boolean nativeEncodeCpFrame(byte[] frame, long metadata, int hint);
 
     private static final long WINDOW_MS = 600000L;
     private static final long HEALTHY_MS = 5000L;
@@ -358,6 +360,31 @@ public final class DLanesBridge {
             } catch (Throwable failure) { nativeFailed(); }
         }
         return DLanesCodec.aaStepHint(type, side, angle);
+    }
+
+    /** 한 화면 안에서 엔진을 바꾸지 않는다. 실패한 화면의 일부를 호출자에게 내보내지 않는다. */
+    public static byte[] aaFrame(byte[] rows, int type, boolean dim, boolean highlight) {
+        byte[] result = new byte[81];
+        if (enabled(true)) {
+            try {
+                int options = (dim ? 1 : 0) | (highlight ? 2 : 0);
+                return nativeEncodeAaFrame(rows, type, options, result) ? result : null;
+            } catch (Throwable failure) { nativeFailed(); }
+        }
+        return DLanesCodec.encodeAaFrame(rows, type, dim, highlight, result) ? result : null;
+    }
+
+    public static byte[] cpFrame(byte[] source, long metadata, int hint) {
+        byte[] result = source.clone();
+        if (enabled(true)) {
+            try {
+                return nativeEncodeCpFrame(result, metadata, hint) ? result : null;
+            } catch (Throwable failure) {
+                nativeFailed();
+                System.arraycopy(source, 0, result, 0, source.length);
+            }
+        }
+        return DLanesCodec.encodeCpFrame(result, metadata, hint) ? result : null;
     }
 
     public static synchronized void sessionStart() {

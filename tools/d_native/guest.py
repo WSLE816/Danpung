@@ -56,8 +56,7 @@ def patched_carplay(work, fixture, assembler, run, env):
                      CARGO_TARGET_DIR=str(work / "porter-target"), DANPUNG_TEST_STOCK=str(stock),
                      DANPUNG_NATIVE_PLANS=str(features), DANPUNG_TEST_OUT=str(out))
     subprocess.run([cargo, "test", "--release", "--offline", "--locked", "cp_projection::tests::firmware"],
-                   cwd=ROOT / "src/kr-livepatch/native-porter", env=cargo_env, check=True, timeout=600,
-                   stdout=subprocess.DEVNULL)
+                   cwd=ROOT / "src/kr-livepatch/native-porter", env=cargo_env, check=True, timeout=600)
     for feature, (soname, _, _) in SONAMES.items():
         recipe = json.loads((ROOT / "toolchain/native-recipes" / feature / "recipe.json").read_bytes())
         symbols = json.loads((features / feature / "symbols.json").read_bytes())

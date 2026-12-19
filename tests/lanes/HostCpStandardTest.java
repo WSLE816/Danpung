@@ -368,8 +368,12 @@ public final class HostCpStandardTest {
             f.distance(20);expect("destination-"+type+"-20m",f.format(icon),icon,0,0,65535);
             f.distance(19);expect("destination-"+type+"-19m",f.format(icon),3,0,0,0);
             f.distance(0);expect("destination-"+type+"-explicit-zero",f.format(icon),3,0,0,0);
+            android.os.SystemProperties.set("persist.danpung.arrival", "1");
+            f.distance(19);expect("cp-wait-for-explicit-arrival-"+type,f.format(icon),icon,0,0,65535);
+            f.distance(0);expect("cp-zero-is-not-explicit-arrival-"+type,f.format(icon),icon,0,0,65535);
             DanpungCpStandard.routeBegin(f.route);f.route.aR=2;
             expect("destination-"+type+"-explicit-arrived-state",f.format(icon),3,0,0,0);
+            android.os.SystemProperties.set("persist.danpung.arrival", "0");
         }
         for(int drive:new int[]{0,1})for(int angle:new int[]{0,30,60,90,135,180,-90,-120,-180}){
             Fixture f=new Fixture(31,drive,1);f.distance(54);f.angle(angle);
@@ -459,6 +463,12 @@ public final class HostCpStandardTest {
         final java.util.ArrayList<byte[]> laneFrames = new java.util.ArrayList<byte[]>();
         final java.util.ArrayList<int[]> clu14 = new java.util.ArrayList<int[]>();
         final java.util.ArrayList<int[]> remainCalls = new java.util.ArrayList<int[]>();
+        final java.util.ArrayList<int[]> hudDistances = new java.util.ArrayList<int[]>();
+        public void updateTBTSubInfo2C(int a, int b, int c, int d, int e, int f, int g, int h, int i) {
+            hudDistances.add(new int[]{a, b, c, d, e, f, g, h, i});
+        }
+        final java.util.ArrayList<byte[]> ahead = new java.util.ArrayList<byte[]>();
+        public void updateTPTurnListNew(byte[] frame) { ahead.add(frame.clone()); }
         boolean failLane;
         public void updateLaneInfo(byte[] frame) {
             if (failLane) throw new RuntimeException("synthetic cluster failure");
@@ -1109,7 +1119,7 @@ public final class HostCpStandardTest {
 
     static void aaSideCasperAndWideTests() {
         try {
-            check("build-label-100r4-v35", "danpung-1.0.0-r4 lanes-v35".equals(DanpungLane.BUILD));
+            check("build-label-101r7-v35", "danpung-1.0.1-r7 lanes-v35".equals(DanpungLane.BUILD));
 
             for (boolean compact : new boolean[]{false, true}) {
                 int w = compact ? 800 : 1920, h = compact ? 465 : 720, dpi = compact ? 160 : 240;
@@ -3768,6 +3778,19 @@ public final class HostCpStandardTest {
                     && Integer.valueOf(0x64).equals(replay.get(0)[0]) && t == replay.get(3)
                     && ((int[]) t[1])[0] == 8 && ((int[]) t[1])[2] == 24);
             check("r3-stock-watch-ends-after-restore", !DanpungStockCluster.watchingForTest());
+            android.os.SystemProperties.P.put("persist.danpung.aa.lanes", 2);
+            try {
+                replay.clear();
+                DanpungStockCluster.msg(new Object(), 0x17e6, new int[]{210, 0, 0, 0});
+                DanpungStockCluster.restore();
+                check("no detached ordinary lane distance after projection", replay.size() == 3);
+                replay.clear();
+                DanpungStockCluster.msg(new Object(), 0x17e6, new int[]{200, 0, 0, 1});
+                DanpungStockCluster.restore();
+                check("tollgate distance preserved", replay.size() == 4 && "updateRemainDis".equals(replay.get(2)[0]));
+            } finally {
+                android.os.SystemProperties.P.remove("persist.danpung.aa.lanes");
+            }
 
             // Only an old route turn is cached and a message-path idle came after it: synthesize the idle frame.
             replay.clear();

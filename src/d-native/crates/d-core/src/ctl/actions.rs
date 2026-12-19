@@ -29,7 +29,7 @@ pub(super) fn reconcile() -> i32 {
             return 1;
         }
         if first(&paused) == boot() {
-            println!("상시 기록을 다음 부팅까지 쉽니다.");
+            replyln!("상시 기록을 다음 부팅까지 쉽니다.");
             return 0;
         }
     } else if remove(&paused).is_err() {
@@ -44,14 +44,14 @@ pub(super) fn reconcile() -> i32 {
         if jobs::stop_idle_logger().is_err() {
             return 1;
         }
-        println!("필요할 때만 기록으로 맞췄습니다.");
+        replyln!("필요할 때만 기록으로 맞췄습니다.");
     }
     0
 }
 
 pub(super) fn status() -> i32 {
     let auto = prop("persist.danpung.lane.log") == "1";
-    println!(
+    replyln!(
         "모드: {}\n기록 구간: {}\n기록기: {}",
         if auto {
             "상시 기록"
@@ -70,14 +70,14 @@ pub(super) fn status() -> i32 {
         }
     );
     if auto && first(&runfile("paused")) == boot() {
-        println!("상시 기록: 다음 부팅까지 쉬는 중");
+        replyln!("상시 기록: 다음 부팅까지 쉬는 중");
     }
     match first(&runfile("state")).as_str() {
-        "low_space" => println!("주의: 기록 공간이 부족합니다."),
-        "restart_limit" => println!("주의: 기록기가 반복 종료되었습니다."),
+        "low_space" => replyln!("주의: 기록 공간이 부족합니다."),
+        "restart_limit" => replyln!("주의: 기록기가 반복 종료되었습니다."),
         _ => (),
     }
-    println!(
+    replyln!(
         "구간 수: {}\n미저장 기록: {}\n/data 여유: {}MiB",
         state::segments().len(),
         if unsaved() { "있음" } else { "없음" },
@@ -104,6 +104,7 @@ pub(super) fn erase() -> i32 {
         for name in ["marks.txt", "marks.save", "lost", "scenario.state"] {
             remove(&root.join(name))?;
         }
+        collect::incidents::erase(&root)?;
         with_install_lock(state::raw_off_if_disabled)?;
         for (p, _) in state::own_files() {
             if !safe_file(&p) {
@@ -116,7 +117,7 @@ pub(super) fn erase() -> i32 {
     if result.is_err() {
         return refuse("미저장 기록 일부를 지우지 못했습니다.");
     }
-    println!("저장하지 않은 기록을 지웠습니다.");
+    replyln!("저장하지 않은 기록을 지웠습니다.");
     0
 }
 
@@ -133,13 +134,13 @@ pub(super) fn uninstall() -> i32 {
     {
         return 1;
     }
-    println!("기록기를 멈췄습니다.");
+    replyln!("기록기를 멈췄습니다.");
     0
 }
 
 pub(super) fn scenario(args: &[&str]) -> i32 {
     let path_state = path(LOG).join("scenario.state");
-    if args[0] == "scenario-arm" {
+    if args == ["scenario-arm"] {
         let rc = jobs::start();
         if rc != 0 {
             return rc;
@@ -154,31 +155,26 @@ pub(super) fn scenario(args: &[&str]) -> i32 {
         return refuse("기록기 준비를 확인하지 못했습니다.");
     }
     let previous = first(&path_state);
-    let saved: Vec<_> = previous.split_ascii_whitespace().collect();
-    let (n, step, result, age) = if args[0] == "scenario" {
-        (
-            args[1],
-            args[2],
-            args[3],
-            args.get(4).copied().unwrap_or("0"),
-        )
-    } else {
-        let [n, step, _] = saved.as_slice() else {
-            return refuse("진행 중인 시나리오가 없습니다.");
-        };
-        if !number(n, 1, 40) || !number(step, 1, 12) {
-            return 1;
+    let (n, step, result, age) = match args {
+        ["scenario", n, step, result] => (*n, *step, *result, "0"),
+        ["scenario", n, step, result, age] => (*n, *step, *result, *age),
+        [action @ ("scenario-end" | "scenario-cancel")] => {
+            let mut saved = previous.split_ascii_whitespace();
+            let (Some(n), Some(step), Some(_), None) =
+                (saved.next(), saved.next(), saved.next(), saved.next())
+            else {
+                return refuse("진행 중인 시나리오가 없습니다.");
+            };
+            if !number(n, 1, 40) || !number(step, 1, 12) {
+                return 1;
+            }
+            (n, step, if *action == "scenario-end" { "1" } else { "2" }, "0")
         }
-        (
-            *n,
-            *step,
-            if args[0] == "scenario-end" { "1" } else { "2" },
-            "0",
-        )
+        _ => return 1,
     };
     let recording = jobs::filter_live();
     if result == "0" && !recording {
-        println!("scenario_need=1");
+        replyln!("scenario_need=1");
         return 0;
     }
     let dir = state::segments().pop().filter(|_| recording);
@@ -225,7 +221,7 @@ pub(super) fn scenario(args: &[&str]) -> i32 {
             return 1;
         }
     }
-    println!("시나리오 {n}, 단계 {step}, 가동 시간 {}초", uptime());
+    replyln!("시나리오 {n}, 단계 {step}, 가동 시간 {}초", uptime());
     0
 }
 
@@ -247,7 +243,7 @@ pub(super) fn repair() -> i32 {
     if rc != 0 {
         return refuse("패치를 다시 빌드하지 못했습니다.");
     }
-    println!("패치 다시 빌드를 마쳤습니다.");
+    replyln!("패치 다시 빌드를 마쳤습니다.");
     0
 }
 
@@ -291,21 +287,19 @@ pub(super) fn safe(value: &str) -> i32 {
         "livepatch_safe",
         &format!("v=1 on={}", u8::from(value == "on")),
     );
-    unsafe extern "C" {
-        fn sync();
-    }
-    unsafe {
-        sync();
-    }
-    println!("안전 모드를 변경했습니다. 헤드유닛을 재부팅합니다.");
+    crate::sys::process::sync_files();
+    replyln!("안전 모드를 변경했습니다. 헤드유닛을 재부팅합니다.");
     // 지연 재부팅 프로세스가 관리 앱의 출력 파이프를 물려받지 않게 한다.
     unsafe extern "C" {
         fn fork() -> i32;
         fn setsid() -> i32;
         fn _exit(rc: i32) -> !;
     }
+    // SAFETY: DCtl dispatches this action before starting any threads. Only the child
+    // uses the copied command and exits via exec or _exit without running parent destructors.
     let pid = unsafe { fork() };
     if pid == 0 {
+        // SAFETY: called in the just-forked child, with no arguments.
         unsafe {
             setsid();
         }
@@ -316,6 +310,7 @@ pub(super) fn safe(value: &str) -> i32 {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .exec();
+        // SAFETY: failed exec must never fall through into the parent action.
         unsafe { _exit(1) }
     }
     i32::from(pid < 0)
@@ -470,7 +465,7 @@ pub(super) fn light_test(on: bool) -> i32 {
         if clear_light_test().is_err() {
             return refuse("주야간 신호 시험을 종료하지 못했습니다.");
         }
-        println!("주야간 신호 시험을 끄고 기존 설정으로 돌아갑니다.");
+        replyln!("주야간 신호 시험을 끄고 기존 설정으로 돌아갑니다.");
         return 0;
     }
     if !dev_on() {
@@ -490,7 +485,7 @@ pub(super) fn light_test(on: bool) -> i32 {
     {
         return refuse("주야간 신호 시험을 시작하지 못했습니다.");
     }
-    println!("주간부터 10초마다 주야간 신호를 바꿉니다.");
+    replyln!("주간부터 10초마다 주야간 신호를 바꿉니다.");
     0
 }
 
@@ -521,7 +516,7 @@ pub(super) fn dev(action: &str) -> i32 {
             "v=1 on=0 why=9"
         },
     );
-    println!("개발 모드를 {}.", if on { "켰습니다" } else { "껐습니다" });
+    replyln!("개발 모드를 {}.", if on { "켰습니다" } else { "껐습니다" });
     0
 }
 

@@ -39,7 +39,7 @@ fn cancelled() -> bool {
 pub(super) fn stop(wait: bool) -> i32 {
     let j = jobs::job();
     if j.state != "running" || !matches!(j.kind.as_str(), "check" | "pattern") {
-        println!("실행 중인 패턴 시험이 없습니다.");
+        replyln!("실행 중인 패턴 시험이 없습니다.");
         return 0;
     }
     if atomic(&runfile("pattern.cancel"), b"1\n", 0o600).is_err() {
@@ -54,7 +54,7 @@ pub(super) fn stop(wait: bool) -> i32 {
             return refuse("패턴 복구 완료를 확인하지 못했습니다.");
         }
     }
-    println!("패턴 시험 중단을 요청했습니다.");
+    replyln!("패턴 시험 중단을 요청했습니다.");
     0
 }
 
@@ -211,6 +211,7 @@ pub(super) fn run(case: &str) -> i32 {
         fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
     }
     for sig in [1, 2, 15] {
+        // SAFETY: interrupt is an extern C callback that only stores an atomic flag.
         if unsafe { signal(sig, interrupt) } == usize::MAX {
             return 1;
         }
@@ -263,7 +264,7 @@ pub(super) fn run(case: &str) -> i32 {
                 u8::from(case == "check")
             ),
         );
-        println!("CHECK reason={reason} {values}");
+        replyln!("CHECK reason={reason} {values}");
         toast(&format!("패턴 시험 상태: {values}"));
         return i32::from(case != "check");
     }
@@ -284,6 +285,11 @@ pub(super) fn run(case: &str) -> i32 {
     let mut cause = 0;
     let mut touched = Vec::new();
     for (case_id, count, types) in CASES.iter().filter(|c| case == "all" || case == c.0) {
+        let [letter @ b'a'..=b'z'] = case_id.as_bytes() else {
+            cause = 2;
+            break;
+        };
+        let number = letter - b'a' + 1;
         for t in types.split(',') {
             if !touched.contains(&t) {
                 touched.push(t);
@@ -294,7 +300,6 @@ pub(super) fn run(case: &str) -> i32 {
                 cause = 1;
                 break;
             }
-            let number = case_id.as_bytes()[0] - b'a' + 1;
             log.event(2, number, step, u32::from(*count), 0, 0);
             toast(&format!("패턴 {case_id} {step}/{count}"));
             let n = step.to_string();
@@ -304,7 +309,7 @@ pub(super) fn run(case: &str) -> i32 {
                 .unwrap_or_default();
             ran += 1;
             let result = line.strip_prefix(&prefix).unwrap_or("");
-            println!("{line}");
+            replyln!("{line}");
             let fail = line
                 .split_ascii_whitespace()
                 .find_map(|v| v.strip_prefix("fail=")?.parse::<i32>().ok())
@@ -347,7 +352,7 @@ pub(super) fn run(case: &str) -> i32 {
     } else {
         "클러스터 패턴 시험 원상 복구 실패. 정차 상태에서 헤드유닛을 다시 시작하세요."
     });
-    println!(
+    replyln!(
         "PATTERN END ran={ran} ok={ok} fail={failures} cause={cause} restored={}",
         i32::from(restored)
     );

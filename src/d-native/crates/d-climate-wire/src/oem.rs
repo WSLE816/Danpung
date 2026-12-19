@@ -197,7 +197,7 @@ event_table! {
         DatcAmbientTemperatures = 0x0102, 4;
         /// onDatcStatus의 mMainBlowerLevel.
         DatcFan = 0x0103, 1;
-        /// onDatcStatus의 mVentMode.
+        /// onDatcStatus의 getModeDrive() 운전석 풍향. getVentMode()는 별도 사양 비트다.
         DatcMode = 0x0104, 1;
         /// onDatcStatus의 mOpStatus, mAuto, mAcOnOff, mIntake, mSyncDisp, mDriverOnly.
         DatcClimate = 0x0105, 6;
@@ -263,7 +263,9 @@ mod tests {
     #[test]
     fn abi_bits_follow_ascending_wire_order_beyond_32() {
         assert_eq!(MethodId::ALL.len(), 46);
-        assert!(MethodId::ALL.windows(2).all(|w| matches!(w, [a, b] if (*a as u16) < (*b as u16))));
+        assert!(MethodId::ALL
+            .windows(2)
+            .all(|w| matches!(w, [a, b] if (*a as u16) < (*b as u16))));
         for (i, method) in MethodId::ALL.iter().enumerate() {
             assert_eq!(usize::try_from(method.abi_bit()).ok(), Some(i));
             assert!(method.in_mask(u64::MAX));

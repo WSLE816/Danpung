@@ -33,6 +33,14 @@ public final class DanpungStandard implements Runnable {
     private static volatile long lastUse;
      
     private static volatile long holdUse;
+    // The arrival handover and an active tunnel share this one sampler.
+    // Six recent samples cover a slow render tick without retaining a trip.
+    private static final long[] readings = new long[6];
+    private static final int[] speeds = new int[6];
+    private static int nextRead;
+    private static final long ARRIVAL_SAMPLE_MS = 250L;
+    private static long rapidUntil;
+    private static long zeroSince = -1L;
     private static volatile boolean samplerRunning;
     /** Sampler thread only: the cached binder proxy and its getter. */
     private static Object speedService;
@@ -71,7 +79,7 @@ public final class DanpungStandard implements Runnable {
     }
 
     /**
-     * The sampler: every 2 s one read-only binder call, never under the DanpungLane monitor. It stores the
+     * One read-only binder call every 2 s (250 ms during motion estimation), outside the lane lock. It stores the
      * speed, writes the arwin line when the window or its mode changes, and publishes sys.danpung.ar.aa|cp
      * for the control app. It sends nothing to the vehicle.
      */
@@ -81,6 +89,7 @@ public final class DanpungStandard implements Runnable {
         try {
             String source = processSource();
             int lastMode = -1, lastWin = -1, lastGeneration = -1;
+            long publishedAt = -1;
             while (true) {
                 if (!keepSampling(SystemClock.elapsedRealtime())) {
                     released = true;
@@ -88,20 +97,26 @@ public final class DanpungStandard implements Runnable {
                 }
                 sample(readSpeed(), SystemClock.elapsedRealtime());
                 long now = SystemClock.elapsedRealtime();
-                int[] pick = pick(now);
-                if (source != null) {
-                    if (DanpungLog.on()) {
+                // Rapid sampling feeds local distance only. Manager IPC and
+                // diagnostics retain their ordinary publication cadence.
+                if (source != null && (publishedAt < 0 || now < publishedAt || now - publishedAt >= SAMPLE_MS)) {
+                    publishedAt = now;
+                    int[] pick = pick(now);
+                    if (DanpungLog.metrics()) {
                         int generation = DanpungLog.generation();
                         if (generation != lastGeneration || pick[0] != lastMode || pick[1] != lastWin) {
                             lastGeneration = generation;
                             lastMode = pick[0];
                             lastWin = pick[1];
-                            DanpungLane.note(source, "arwin v=1 mode=" + pick[0] + " kmh=" + pick[2] + " win=" + pick[1]);
+                            DanpungLane.metric(source, "arwin v=1 mode=" + pick[0] + " kmh=" + pick[2] + " win=" + pick[1]);
                         }
                     }
                     publish(source, now, pick);
                 }
-                Thread.sleep(SAMPLE_MS);
+                synchronized (DanpungStandard.class) {
+                    long waitAt = SystemClock.elapsedRealtime();
+                    DanpungStandard.class.wait(waitAt < rapidUntil ? ARRIVAL_SAMPLE_MS : SAMPLE_MS);
+                }
             }
         } catch (Throwable t) {
             // diagnostics and display only; a stale sample keeps the window of the last speed read
@@ -257,12 +272,57 @@ public final class DanpungStandard implements Runnable {
     }
 
     /** One speed reading. A missing one keeps the older sample, which turns stale after 5 s but still sets the window. */
-    static void sample(int kmh, long now) {
+    static synchronized void sample(int kmh, long now) {
+        readings[nextRead] = now;
+        speeds[nextRead] = kmh;
+        if (++nextRead == readings.length) nextRead = 0;
+        // Only actual, uninterrupted MICOM observations can prove a stop.
+        // Keep AR's last usable speed on a failed read, but drop the proof.
+        if (kmh != 0 || now < 0) zeroSince = -1L;
+        else if (zeroSince < 0 || !speedValid || now < speedAt || now - speedAt > 2 * ARRIVAL_SAMPLE_MS)
+            zeroSince = now;
         if (kmh < 0 || kmh >= KMH_INVALID) return;
         speedKmh = kmh;
         speedAt = now;
         speedValid = true;
     }
+
+    // Don't reuse an earlier positive AR sample to move a stopped vehicle.
+    // A failed read during arrival expires in two polls, not five seconds.
+    static synchronized int arrivalSpeed(long now, long requested) {
+        rapid(now);
+        return speedValid && speedAt >= requested && speedAt <= now && now - speedAt <= 2 * ARRIVAL_SAMPLE_MS
+                ? speedKmh : -1;
+    }
+
+    static synchronized void tunnelSamples(DanpungTunnelDistance distance, long now) {
+        rapid(now);
+        int at = nextRead;
+        for (int i = 0; i < readings.length; i++) {
+            if (readings[at] > 0 && readings[at] <= now) distance.sample(readings[at], speeds[at]);
+            if (++at == readings.length) at = 0;
+        }
+    }
+
+    private static void rapid(long now) {
+        holdUse = now;
+        boolean wake = rapidUntil <= now;
+        rapidUntil = now + 750L;
+        if (!samplerRunning) startSampler();
+        else if (wake) DanpungStandard.class.notifyAll();
+    }
+
+    // Called with the sampler monitor held. A handler tick is not a sample.
+    static long arrivalZeroStart(long now, long requested) {
+        if (zeroSince < 0 || !speedValid || speedKmh != 0 || speedAt < requested
+                || speedAt > now || now - speedAt > 2 * ARRIVAL_SAMPLE_MS) return -1L;
+        // Even if the car was already at rest before the phone ended
+        // guidance, start the proof at the first post-handover sample.
+        if (zeroSince < requested) zeroSince = speedAt;
+        return zeroSince;
+    }
+
+    static long arrivalSampleTime() { return speedAt; }
 
     static int holdSpeed(long now) {
         holdUse = now;
@@ -284,12 +344,15 @@ public final class DanpungStandard implements Runnable {
     }
 
     /** Test hook: forget the speed sample and the sampler state. */
-    static void resetSpeed() {
+    static synchronized void resetSpeed() {
+        java.util.Arrays.fill(readings, 0L);
+        nextRead = 0;
         speedValid = false;
         speedKmh = -1;
         speedAt = 0L;
         lastUse = 0L;
-        holdUse = 0L;
+        holdUse = rapidUntil = 0L;
+        zeroSince = -1L;
         samplerRunning = false;
     }
 
@@ -404,27 +467,34 @@ public final class DanpungStandard implements Runnable {
     static int holdKept;
 
     static int[] formatHeld(int event, int side, int icon, int iconDirection, int meters, int type) {
+        if (event == 19 && DanpungTurn.arrivalOnEnd) {
+            releaseHold();
+            return result(side == 2 ? 113 : side == 1 ? 114 : 112, 0, 0);
+        }
         int win = window(); // every output keeps the sampler and the arwin trace alive, also while held
         int[] normal = format(event, side, icon, iconDirection, meters, type, win, win);
-        return hold(0, icon, normal, format(event, side, icon, iconDirection, meters, type, ((z0 - 1) >>> 1), win),
+        int[] out = hold(0, icon, normal, format(event, side, icon, iconDirection, meters, type, ((z0 - 1) >>> 1), win),
                 format(event, side, icon, iconDirection, meters, type, -1, win), meters, win);
+        return DanpungTrapBar.pairWarning(DanpungTrapBar.PATH_AA, out, meters);
     }
 
     static int[] stockHeld(int step, int standardType, int directionDegrees, int projectionIcon,
                            int projectionDegrees, int exactMeters) {
         int win = window();
         int[] normal = stock(standardType, directionDegrees, projectionIcon, projectionDegrees, exactMeters, win, win);
-        return hold(step, projectionIcon, normal,
+        int[] out = hold(step, projectionIcon, normal,
                 stock(standardType, directionDegrees, projectionIcon, projectionDegrees, exactMeters, ((z0 - 1) >>> 1), win),
                 stock(standardType, directionDegrees, projectionIcon, projectionDegrees, exactMeters, -1, win),
                 exactMeters, win);
+        return DanpungTrapBar.pairWarning(DanpungTrapBar.PATH_CP, out, exactMeters);
     }
 
     static int[] gaugeHeld(int step, int shape, int direction, int projection, int side, int exactMeters) {
         int win = window();
-        return hold(step, projection, new int[] {shape, direction, gauge(exactMeters, win, win), side},
+        int[] out = hold(step, projection, new int[] {shape, direction, gauge(exactMeters, win, win), side},
                 new int[] {shape, direction, gauge(exactMeters, ((z0 - 1) >>> 1), win), side},
                 new int[] {shape, direction, 0, side}, exactMeters, win);
+        return DanpungTrapBar.pairWarning(DanpungTrapBar.PATH_CP, out, exactMeters);
     }
 
     /** A CP step key from the RouteGuidance component and the current maneuver index; never 0. */
@@ -623,15 +693,24 @@ public final class DanpungStandard implements Runnable {
         target.invoke(cluster, 0, 0, 0f, 0f, -1, 0, 0, 0, -1);
     }
 
+    /** Called by the two successful primary paths only. A formatter or failed Binder call has no lease. */
+    public static void barAa(int type, int bar) {
+        DanpungTrapBar.ours(DanpungTrapBar.PATH_AA, type, trapFor(type, bar));
+    }
+
+    public static void barCp(int type, int bar) {
+        DanpungTrapBar.ours(DanpungTrapBar.PATH_CP, type, trapFor(type, bar));
+    }
+
     public static void tbtAa(int type, int side, float direction, float distance, int a5, int a6,
                              int unit, int bar, int error) {
-        DanpungTrapBar.ours(DanpungTrapBar.PATH_AA, type, trapFor(type, bar));
+        if (a5 == -1) DanpungTrapBar.ours(DanpungTrapBar.PATH_AA, 0, 0);
         tbt("aa", PATH_AA, type, side, direction, distance, a5, a6, unit, bar, error);
     }
 
     public static void tbtCp(int type, int side, float direction, float distance, int a5, int a6,
                              int unit, int bar, int error) {
-        DanpungTrapBar.ours(DanpungTrapBar.PATH_CP, type, trapFor(type, bar));
+        if (a5 == -1) DanpungTrapBar.ours(DanpungTrapBar.PATH_CP, 0, 0);
         tbt("cp", PATH_CP, type, side, direction, distance, a5, a6, unit, bar, error);
     }
 
@@ -687,7 +766,7 @@ public final class DanpungStandard implements Runnable {
     private static void tbt(String source, int path, int type, int side, float direction, float distance,
                             int a5, int a6, int unit, int bar, int error) {
         try {
-            if (!DanpungLog.on()) return;
+            if (!DanpungLog.metrics()) return;
             int[] line = {clamp(type, -1, 65535), clamp(side, -1, 65535), rounded(direction, 1f, 3600),
                     rounded(distance, 10f, 100000000), clamp(a5, -65536, 65536), clamp(a6, -65536, 65536),
                     clamp(unit, -1, 255), clamp(bar, -1, 255), clamp(error, -16, 16)};
@@ -703,7 +782,7 @@ public final class DanpungStandard implements Runnable {
                 tbtSequence = tbtSequence >= MAX_SEQUENCE ? 1 : tbtSequence + 1;
                 sequence = tbtSequence;
             }
-            DanpungLane.note(source, "tbtout v=1 seq=" + sequence + " path=" + path + " type=" + line[0]
+            DanpungLane.metric(source, "tbtout v=1 seq=" + sequence + " path=" + path + " type=" + line[0]
                     + " side=" + line[1] + " dir=" + line[2] + " d10=" + line[3] + " a5=" + line[4]
                     + " a6=" + line[5] + " unit=" + line[6] + " bar=" + line[7] + " err=" + line[8]
                     + " win=" + window(false));
@@ -934,12 +1013,15 @@ public final class DanpungStandard implements Runnable {
     }
 
     /**
-     * Stock message/a.b(I[I[D[String) at entry, before its own projection gate (RemainDis and SubInfo2C are muted
+     * Stock message/a.b(I[I[D[String) at entry, except 0x17e9 recorded after the OEM range call returns.
+     * (RemainDis and SubInfo2C are muted
      * while projecting, the other types pass): 0x17e6 hudremain, 0x17ea hudsub2c path 4, MSG_INT hudint (a key per
      * type), anything stock does not handle nothing.
      */
     public static void hudMsgStock(int type, int[] values) {
         try {
+            // The factory method has already returned. Logging is optional.
+            if (type == 0x17e9) DanpungTrapBar.warningDistance(values);
             if (!DanpungLog.on()) return;
             if (type == MSG_REMAIN) {
                 int[] line = new int[5];

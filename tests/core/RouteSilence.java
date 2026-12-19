@@ -21,10 +21,10 @@ import kr.danpung.DanpungMainOwner;
 import kr.danpung.DanpungStandard;
 
 public class RouteSilence {
-    enum Mode { Controller, Accessory }
+    enum Mode { Controller, Accessory, NA }
     enum Flag { DISABLE, ENABLE }
     public static class Cluster {
-        int meters, clears, trips, failures, lastIcon;
+        int meters, clears, trips, failures, lastIcon, motionMeters;
         int mains,huds,lanes,distances,hudClears,laneClears,distanceClears,failHud;
         Runnable afterTrip,afterLane;
         public void updateTBTInfo(int a,int b,float c,float d,int e,int f,int g,int h,int i) {
@@ -47,7 +47,12 @@ public class RouteSilence {
             huds++;if(b.length==2){check(b[1]==0);hudClears++;}
         }
         public void updateTBTSubInfo2C(int a,int b,int c,int d,int e,int f,int g,int h,int i){
-            distances++;if(a==0){check(b+c+d+e+f+g+h+i==0);distanceClears++;}
+            distances++;
+            if (a == 0 && c > 0 && (SystemProperties.getInt("persist.danpung.tunnel", 0) == 1
+                    || SystemProperties.getInt("persist.danpung.arrival", 0) == 1)) {
+                check(b+d+e+f+g+h+i == 0);
+                motionMeters = c;
+            } else if (a==0) {check(b+c+d+e+f+g+h+i==0);distanceClears++;}
         }
     }
     public static class RouteState {
@@ -2283,10 +2288,15 @@ public class RouteSilence {
             icon = DanpungCpTurn.projection(s.ah, 1, r, oemIcon);
             if (icon != 0) {
                 int meters = DanpungCpStandard.prepareDistance(s.ah, 1, r);
+                boolean tunnel = SystemProperties.getInt("persist.danpung.tunnel", 0) == 1;
+                if (tunnel) kr.danpung.DanpungGuide.cpTbtRaw(c, icon, r);
+                int corrected = DanpungCpTurn.tunnelDistance(s.ah, 1, r, 0, 0);
+                if (corrected > 0) meters = corrected;
                 int[] format = DanpungCpTurn.format(s.ah, 1, r, icon);
                 c.updateTBTInfo(icon, 0, 0, meters, 0, 0, 0, 0, 0);
                 DanpungCpTurn.sent(s.ah, 1, r, icon, format);
                 DanpungProjectionOwner.routeWritten(s.ah);
+                if (tunnel) DanpungCpTurn.distanceSent(c);
             }
         }
         if (deliverLanes) DanpungCpLaneSet.route(s.ah, msg);
@@ -3843,7 +3853,403 @@ public class RouteSilence {
         System.out.println("reroute-5201-before-5202-and-peak-bound=ok");
     }
 
-    public static void main(String[] unused) {
+    private static int arrivalFrame(RouteState r, int state, boolean emit) {
+        r.aR = state;
+        Message msg = new Message(new Item(0, 5, 1), new Item(1, 8, state), new Item(13, 5, 7),
+                new Item(10, 6, state == 2 ? 0 : 19));
+        input(msg);
+        DanpungCpStandard.routeBegin(r);
+        r.ba = state == 2 ? 0 : 19;
+        DanpungCpStandard.rawDistance(r, r.ba);
+        int icon = DanpungCpTurn.projection(s.ah, 1, r, 112);
+        int[] shape = icon == 0 ? null : DanpungCpTurn.format(s.ah, 1, r, icon);
+        if (emit && shape != null) {
+            c.updateTBTInfo(shape[0], 0, 0, r.ba, 0, 0, 0, 0, 0);
+            DanpungCpTurn.sent(s.ah, 1, r, icon, shape);
+            DanpungProjectionOwner.routeWritten(s.ah);
+        }
+        DanpungCpTurn.routeUpdated(s.ah, msg);
+        return shape == null ? 0 : shape[0];
+    }
+
+    private static void destinationWrite(RouteState r, int type, int meters, int total, boolean send) {
+        ((ManeuverState)s.ah.Am.get(1).get(7)).DM = type;
+        r.aR = 1;
+        ArrayList<Item> items = new ArrayList<Item>();
+        items.add(new Item(0, 5, 1));
+        items.add(new Item(1, 8, 1));
+        items.add(new Item(13, 5, 7));
+        items.add(new Item(10, 6, meters));
+        if (total >= 0) items.add(new Item(7, 6, total));
+        Message msg = new Message(items.toArray(new Item[0]));
+        input(msg);
+        DanpungCpStandard.routeBegin(r);
+        r.ba = meters;
+        DanpungCpStandard.rawDistance(r, meters);
+        if (total >= 0) {
+            r.aX = total;
+            DanpungCpStandard.rawTrip(r, total);
+        }
+        int icon = DanpungCpTurn.projection(s.ah, 1, r, 112);
+        int[] shape = DanpungCpTurn.format(s.ah, 1, r, icon);
+        if (send) {
+            check(shape != null, "destination shape");
+            c.updateTBTInfo(shape[0], 0, 0, meters, 0, 0, 0, 0, 0);
+            DanpungCpTurn.sent(s.ah, 1, r, icon, shape);
+            DanpungProjectionOwner.routeWritten(s.ah);
+        }
+        DanpungCpTurn.routeUpdated(s.ah, msg);
+    }
+
+    static void destinationEnd() throws Exception {
+        java.lang.reflect.Field application = Class.forName("kr.danpung.DanpungTrapBar").getDeclaredField("application");
+        application.setAccessible(true);
+        android.content.Context app = new android.content.Context();
+        application.set(null, app);
+        for (boolean wired : new boolean[]{false, true}) {
+            for (int mode = 0; mode < 23; mode++) {
+                if (wired && mode == 10) continue; // wireless watchdog only
+                RouteState r = initDistanceFixture(wired);
+                String tag = "CP inactive wired=" + wired + " mode=" + mode;
+                SystemProperties.set("persist.danpung.arrival", mode == 3 ? "0" : "1");
+                int step = mode == 1 ? 44 : mode == 17 ? 0 : 7;
+                int total = mode == 1 ? 32 : mode == 2 ? -1 : mode == 6 ? 61 : mode == 17 ? 0 : 10;
+                int kind = mode == 4 ? 1 : mode == 1 ? 24 : mode == 2 ? 25 : 12;
+                destinationWrite(r, kind, step, total, mode != 5);
+                if (mode == 7) advance(2501);
+                if (mode == 2 || mode == 10 || mode == 16) extras();
+                if (mode == 13) DanpungMainOwner.sent(DanpungMainOwner.AA);
+                if (mode == 15) SystemProperties.set("sys.danpung.accgen", "13");
+                app.broadcasts.clear();
+                Message end = new Message(mode == 9 ? 2 : 1, 1, 8, 0);
+                if (mode == 11) end = new Message(new Item(0, 5, 1), new Item(1, 8, 0), new Item(1, 8, 0));
+                if (mode == 18) end = new Message(new Item(0, 5, 1), new Item(1, 8, 0), new Item(7, 6, 500));
+                if (mode != 8) input(end);
+                if (mode == 12) DanpungCpTurn.sessionCreated();
+                if (mode == 14) c.failures = 8;
+                if (mode == 22) DanpungCpTurn.reset(s.ah);
+                if (mode != 10) DanpungCpTurn.release(s.ah);
+                DanpungCpTurn.routeUpdated(s.ah, end);
+                advance(1);
+                boolean expect = mode <= 2 || mode == 10 || mode == 16 || mode == 17 || mode >= 19 && mode <= 21;
+                List<android.content.Intent> arrivals = new ArrayList<android.content.Intent>();
+                for (android.content.Intent intent : app.broadcasts)
+                    if ("kr.danpung.action.ARRIVAL".equals(intent.getAction())) arrivals.add(intent);
+                check(arrivals.size() == (expect ? 1 : 0), tag + " arrival count=" + arrivals.size());
+                if (!expect) continue;
+                android.content.Intent event = arrivals.get(0);
+                String token = event.getStringExtra("receipt");
+                check(event.getIntExtra("role", -1) == 2 && event.getIntExtra("v", -1) == 3
+                        && event.getIntExtra("meters", -1) == Math.max(step, total)
+                        && event.getIntExtra("display", -1) == step
+                        && event.getIntExtra("symbol", -1) == (kind == 24 ? 114 : kind == 25 ? 113 : 112)
+                        && token.endsWith(";0") && token.equals(SystemProperties.get("sys.danpung.main"))
+                        && token.equals(SystemProperties.get("sys.danpung.arrive")), tag + " handover identity");
+                DanpungCpTurn.release(s.ah);
+                check(token.equals(SystemProperties.get("sys.danpung.main")), tag + " duplicate clear");
+                if (mode == 16) input(new Message(1,1,8,1));
+                if (mode == 19) DanpungCpTurn.sessionCreated();
+                if (mode == 20) { DanpungCpTurn.guidanceMode(Flag.DISABLE); DanpungCpTurn.guidanceMode(Flag.ENABLE); }
+                if (mode == 21) DanpungProjectionOwner.finalized(OwnerRegressionSuite.cp,wired?0:1);
+                if (mode == 16 || mode >= 19)
+                    check(!token.equals(SystemProperties.get("sys.danpung.arrive")), tag + " stale arrival");
+            }
+        }
+        for (boolean wired : new boolean[]{false, true}) {
+            for (int mode = 0; mode < 12; mode++) {
+                RouteState r = initDistanceFixture(wired);
+                SystemProperties.set("persist.danpung.arrival", "1");
+                destinationWrite(r, 12, 26, 39, true);
+                extras();
+                app.broadcasts.clear();
+                if (mode != 8) DanpungCpTurn.guidanceMode(Flag.DISABLE);
+                if (!wired) DanpungProjectionOwner.routeStopped(s);
+                if (mode != 9) DanpungCpTurn.release(s.ah);
+                check(app.broadcasts.isEmpty(), "DISABLE alone must never infer arrival");
+                if (mode == 2) DanpungCpTurn.reset(s.ah);
+                if (mode == 3) DanpungMainOwner.sent(DanpungMainOwner.AA);
+                if (mode == 4) DanpungProjectionOwner.finalized(OwnerRegressionSuite.cp, wired ? 0 : 1);
+                if (mode == 5) DanpungCpTurn.sessionCreated();
+                if (mode == 6) DanpungCpTurn.guidanceMode(Flag.ENABLE);
+                if (mode == 10 && !wired) DanpungProjectionOwner.routeRequest(s,s.ac,components(),true,false);
+                advance(mode == 1 ? 501 : 80);
+                Message end = new Message(new Item(0,5,mode == 7 ? 2 : 1), new Item(1,8,0),
+                        new Item(15,9,0), new Item(18,9,0),new Item(19,10,""), new Item(20,9,0));
+                input(end);
+                if (!wired) check(!DanpungProjectionOwner.routeApproved(s.ah,end), "no subscription revival");
+                if (mode == 9) DanpungCpTurn.release(s.ah);
+                if (mode == 11) { input(end); DanpungCpTurn.release(s.ah); }
+                int count = 0;
+                for (android.content.Intent item : app.broadcasts) if ("kr.danpung.action.ARRIVAL".equals(item.getAction())) {
+                    count++;
+                    check(item.getIntExtra("meters",-1)==39 && item.getIntExtra("display",-1)==26,"field pair");
+                }
+                boolean expected = mode==0 || mode==8 || mode==9 || mode==11 || mode==10 && wired;
+                check(count==(expected?1:0), "Cp late end " + wired + "/" + mode + " count=" + count);
+                check(!expected || !SystemProperties.get("sys.danpung.arrive").isEmpty(), "late clear identity");
+            }
+        }
+        System.out.println("destination-end=ok");
+    }
+
+    static void explicitArrival() {
+        for (boolean wired : new boolean[]{false, true}) {
+            for (int mode = 0; mode < 14; mode++) {
+                RouteState r = initDistanceFixture(wired);
+                ((ManeuverState)s.ah.Am.get(1).get(7)).DM = 12;
+                SystemProperties.set("persist.danpung.arrival", mode == 0 ? "0" : "1");
+                String tag = "CP arrived wired=" + wired + " mode=" + mode;
+                if (mode == 9) {
+                    check(arrivalFrame(r, 1, true) == 112 && arrivalFrame(r, 1, true) == 112, tag + " early icon");
+                    advance(3050);
+                    check(c.clears == 0, tag + " no actual arrival");
+                    continue;
+                }
+                if (mode == 10) {
+                    // The stored state may still be Arrived, but this is an ordinary distance packet.
+                    r.aR = 2;
+                    Message m = new Message(new Item(0, 5, 1), new Item(13, 5, 7), new Item(10, 6, 19));
+                    input(m);
+                    DanpungCpStandard.routeBegin(r);
+                    r.ba = 19;
+                    DanpungCpStandard.rawDistance(r, r.ba);
+                    check(DanpungCpTurn.projection(s.ah, 1, r, 112) == 0, tag + " sticky state");
+                    DanpungCpTurn.routeUpdated(s.ah, m);
+                    continue;
+                }
+                if (mode == 8) q.rejectDelayed = true;
+                check(arrivalFrame(r, 2, mode != 7) == 3, tag + " symbol");
+                advance(1200);
+                if (mode == 2) check(arrivalFrame(r, 2, true) == 0, tag + " duplicate");
+                if (mode == 3) write(95);
+                if (mode == 4) DanpungMainOwner.sent(DanpungMainOwner.AA);
+                if (mode == 5) DanpungCpTurn.sessionCreated();
+                if (mode == 6) DanpungCpTurn.release(s.ah);
+                if (mode == 11) SystemProperties.set("sys.danpung.accgen", "2");
+                if (mode == 12) DanpungCpTurn.reset(s.ah);
+                if (mode == 13) {
+                    r.aR = 1;
+                    Message m = new Message(new Item(0, 5, 1), new Item(1, 8, 1),
+                            new Item(13, 5, 7), new Item(10, 6, 90));
+                    input(m);
+                    DanpungCpStandard.routeBegin(r);
+                    r.ba = 90;
+                    DanpungCpStandard.rawDistance(r, r.ba);
+                    DanpungCpTurn.routeUpdated(s.ah, m);
+                    check(arrivalFrame(r, 2, true) == 3, tag + " new route without previous output");
+                }
+                int before = c.clears;
+                advance(1799);
+                check(c.clears == before, tag + " cleared early");
+                advance(1);
+                check(c.clears == before + (mode == 1 || mode == 2 ? 1 : 0), tag + " deadline");
+                if (mode == 1 || mode == 2) {
+                    check(arrivalFrame(r, 2, true) == 0 && c.lastIcon == 0, tag + " revived");
+                    check(arrivalFrame(r, 1, true) == 112, tag + " new route");
+                }
+                advance(3100);
+                if (mode == 3) check(c.meters == 95, tag + " wrong route cleared");
+                if (mode == 13) check(c.clears == before + 1, tag + " missed second arrival");
+                if (mode == 1 || mode == 2) check(c.lastIcon == 112 && c.clears == 1, tag + " second clear");
+            }
+        }
+        System.out.println("explicit-arrival=ok");
+    }
+
+    // A separate clock drives real KitKat callbacks and the original
+    // 50 + 10 s probe. No synthetic phone input is generated by the timer.
+    private static Method vehicleSpeed;
+
+    private static java.lang.reflect.Field access(Class<?> t, String name) throws Exception {
+        java.lang.reflect.Field f = t.getDeclaredField(name);
+        f.setAccessible(true);
+        return f;
+    }
+    private static void drive(int seconds, int kmh) throws Exception {
+        for (int i = 0; i < seconds * 4; i++) {
+            vehicleSpeed.invoke(null, kmh, ms + 250);
+            advance(250);
+        }
+    }
+    private static void tunnelEdge(int seq, int state) throws Exception {
+        Class<?> t = Class.forName("kr.danpung.DanpungTunnel");
+        android.content.BroadcastReceiver bus = (android.content.BroadcastReceiver)access(t, "projection").get(null);
+        android.content.Intent event = new android.content.Intent("kr.danpung.action.TUNNEL_SAMPLE")
+                .putExtra("v", 1).putExtra("side", 2).putExtra("gen", 0).putExtra("seq", seq)
+                .putExtra("sent", ms).putExtra("epoch", 10000L).putExtra("at", ms).putExtra("state", state);
+        bus.onReceive(null, event);
+    }
+    private static RouteState tunnelStart(boolean wired, int meters, int kmh) throws Exception {
+        access(Class.forName("kr.danpung.DanpungTunnel"), "projection").set(null, null);
+        RouteState r = initDistanceFixture(wired);
+        SystemProperties.set("persist.danpung.tunnel", "1");
+        access(kr.danpung.DanpungGuide.class, "handler").set(null, q);
+        access(kr.danpung.DanpungGuide.class, "noHandler").setBoolean(null, false);
+        access(DanpungStandard.class, "samplerRunning").setBoolean(null, true);
+        vehicleSpeed = DanpungStandard.class.getDeclaredMethod("sample", Integer.TYPE, Long.TYPE);
+        vehicleSpeed.setAccessible(true);
+        vehicleSpeed.invoke(null, kmh, ms);
+        approvedDetail(7, 2, meters);
+        check(approvedSnapshot(r, indexedSnapshot(1, 7, meters)) == 67 && c.meters == meters, "initial main");
+        tunnelEdge(1, 1);
+        check(DanpungCpTurn.tunnelHolding(s.ah, DanpungCpTurn.routeReceipt(s.ah)), "no tunnel receipt " + wired);
+        return r;
+    }
+    private static void tunnelMotion() throws Exception {
+        for (boolean wired : new boolean[]{false, true}) {
+            RouteState r = tunnelStart(wired, 850, 36);
+            Object proof = DanpungCpTurn.routeReceipt(s.ah);
+            drive(10, 36);
+            check(c.meters == 750 && c.motionMeters == 750, "cluster + HUD " + c.meters + "/" + c.motionMeters);
+            check(proof == DanpungCpTurn.routeReceipt(s.ah) && r.ba == 850 && cpGuidanceMeters(r) == 850,
+                    "an estimate must not advance route evidence");
+            drive(2, 0);
+            int writes = c.mains;
+            drive(905, 0);
+            check(writes == c.mains && c.meters == 749 && c.clears == 0, "park beyond probe " + c.meters);
+            if (!wired) check(s.ac.starts == 1 && s.ac.stops == 0, "still probe");
+            drive(4, 36);
+            check(c.meters == 710 && c.motionMeters == 710, "resume " + c.meters);
+            DanpungMainOwner.sent(1);
+            writes = c.mains;
+            drive(3, 36);
+            check(c.mains == writes && !DanpungCpTurn.tunnelHolding(s.ah, proof), "peer");
+            r = tunnelStart(wired, 900, 36);
+            drive(5, 36);
+            check(approvedSnapshot(r, indexedSnapshot(1, 7, 700)) == 67, "same step");
+            check(c.meters == 850 && r.ba == 700, "drifting exact distance " + c.meters);
+            tunnelEdge(2, 0);
+            drive(1, 36);
+            approvedSnapshot(r, indexedSnapshot(1, 7, 680));
+            check(c.meters == 840, "single exit jump");
+            drive(1, 36);
+            approvedSnapshot(r, indexedSnapshot(1, 7, 670));
+            writes = c.mains;
+            drive(1, 36);
+            check(c.meters == 830 && c.mains == writes, "exit must not paint on a timer " + c.meters);
+            approvedSnapshot(r, indexedSnapshot(1, 7, 660));
+            check(c.meters == 740, "GPS smoothing " + c.meters);
+            drive(1, 36);
+            approvedSnapshot(r, indexedSnapshot(1, 7, 650));
+            check(c.meters == 650, "GPS handover " + c.meters);
+            approvedDetail(8, 2, 90);
+            check(approvedSnapshot(r, indexedSnapshot(1, 8, 90)) == 67 && c.meters == 90, "new turn wins");
+            tunnelEdge(3, 1);
+            drive(3, 36);
+            check(c.meters == 60, "new turn countdown " + c.meters);
+            DanpungCpTurn.guidanceMode(Flag.DISABLE);
+            writes = c.mains;
+            drive(3, 36);
+            check(writes == c.mains, "guidance disabled");
+            r = tunnelStart(wired, 50, 36);
+            DanpungCpTurn.tripSent(s.ah);
+            Object trip = DanpungCpTurn.routeReceipt(s.ah);
+            drive(6, 36);
+            check(c.clears == 1 && c.meters == 0 && c.distanceClears == 1, "passage");
+            drive(2, 36);
+            check(c.clears == 1 && c.trips == 0 && trip == DanpungCpTurn.routeReceipt(s.ah),
+                    "estimated passage must not erase overall trip");
+            check(DanpungCpTurn.expireRoute(s.ah, trip, ALLOW_EXPIRY), "real route timeout");
+            check(c.trips == 1 && c.clears == 1 && DanpungCpTurn.routeReceipt(s.ah) == null,
+                    "expire retained trip exactly once");
+        }
+        RouteState r = tunnelStart(false, 860, 36);
+        drive(51, 36);
+        check(!stop(), "a stop after the recent-input window goes directly to release");
+        drive(6, 36);
+        check(c.clears == 1, "loss is not silence");
+        tunnelStart(false, 860, 36);
+        drive(2, 36);
+        check(stop(), "recent stop retains the short OEM probe");
+        drive(6, 36);
+        check(c.clears == 1, "no extension on subscription loss");
+        System.out.println("tunnel-motion=ok");
+    }
+    // Real ordering: final destination main and trip, Controller -> NA,
+    // DISABLE / Stop / nS, then the terminal 0x5201 on the route queue.
+    // Neither the release nor a transport Stop by itself proves arrival.
+    private static void relinquishedOwner() throws Exception {
+        android.content.Context app = new android.content.Context();
+        access(Class.forName("kr.danpung.DanpungTrapBar"), "application").set(null, app);
+        for (int scenario = 0; scenario < 18; scenario++) {
+            RouteState r = initDistanceFixture(false);
+            SystemProperties.set("persist.danpung.arrival", "1");
+            destinationWrite(r, 12, 23, 35, true);
+            extras();
+            app.broadcasts.clear();
+            advance(20);
+            s.ar = scenario == 1 ? Mode.Accessory : Mode.NA;
+            if (scenario != 2) DanpungCpTurn.guidanceMode(Flag.DISABLE);
+            advance(20);
+            if (scenario != 11 && scenario != 13) check(!stop(), "owner already relinquished");
+            check(app.broadcasts.isEmpty(), "not from the stop alone");
+            if (scenario == 3) s.ac = new Binder();
+            if (scenario == 4) DanpungMainOwner.sent(1);
+            if (scenario == 5) DanpungProjectionOwner.finalized(OwnerRegressionSuite.cp, 1);
+            if (scenario == 6) DanpungCpTurn.guidanceMode(Flag.ENABLE);
+            if (scenario == 7) DanpungCpTurn.sessionCreated();
+            if (scenario == 8) SystemProperties.set("persist.danpung.arrival", "0");
+            advance(scenario == 9 ? 501 : 40);
+            Message end = new Message(new Item(0,5,scenario == 10 ? 2 : 1), new Item(1,8,scenario == 12 ? 1 : 0),
+                    new Item(15,9,0), new Item(18,9,0),new Item(19,10,""), new Item(20,9,0));
+            if (scenario == 14) end = new Message(new Item(1, 8, 0));
+            if (scenario == 15) end = new Message(new Item(0, 5, 1), new Item(1, 8, 0), new Item(1, 8, 0));
+            if (scenario == 16) s.ah = new Output();
+            if (scenario == 17) q = new Handler();
+            input(end);
+            check(!DanpungProjectionOwner.routeApproved(s.ah, end), "no parser or subscription revival");
+            if (scenario == 13) {
+                check(app.broadcasts.isEmpty(), "no claim before nS");
+                check(!stop(), "late nS");
+            }
+            input(end);
+            List<android.content.Intent> matches = new ArrayList<android.content.Intent>();
+            for (android.content.Intent msg : app.broadcasts)
+                if ("kr.danpung.action.ARRIVAL".equals(msg.getAction())) matches.add(msg);
+            check(matches.size() == (scenario == 0 || scenario == 13 ? 1 : 0), "NA terminal " + scenario + " count=" + matches.size());
+            if (scenario != 0) continue;
+            android.content.Intent msg = matches.get(0);
+            check(msg.getIntExtra("meters",-1)==35 && msg.getIntExtra("display",-1)==23,
+                    "retain the longer trip distance");
+            check(msg.getStringExtra("receipt").equals(SystemProperties.get("sys.danpung.arrive")), "receipt");
+            // Follow the real Navi consumer as well as the DiPO publisher.
+            Class<?> arrival=Class.forName("kr.danpung.DanpungStockArrival");
+            Method deliver = arrival.getDeclaredMethod("receive", android.content.Intent.class, Object.class);
+            deliver.setAccessible(true);
+            access(Class.forName("kr.danpung.DanpungLane"), "projForTest").set(null, Boolean.FALSE);
+            access(kr.danpung.DanpungGuide.class, "handler").set(null, q);
+            access(kr.danpung.DanpungGuide.class, "noHandler").setBoolean(null, false);
+            access(DanpungStandard.class, "samplerRunning").setBoolean(null, true);
+            vehicleSpeed = DanpungStandard.class.getDeclaredMethod("sample", Integer.TYPE, Long.TYPE);
+            vehicleSpeed.setAccessible(true);
+            Cluster navi = new Cluster();
+            vehicleSpeed.invoke(null, 36, ms);
+            deliver.invoke(null, msg, navi);
+            check(navi.lastIcon == 112 && navi.meters == 23 && navi.motionMeters == 23, "restore both");
+            int last = 23;
+            for (int i = 1; i < 35; i++) {
+                vehicleSpeed.invoke(null, 36, ms + 100);
+                advance(100);
+                check(navi.lastIcon == 112 && navi.meters <= last && navi.meters > 0
+                        && navi.motionMeters == navi.meters, "monotonic HUD + cluster " + i);
+                last = navi.meters;
+            }
+            check(last < 5, "approach");
+            vehicleSpeed.invoke(null, 36, ms + 100);
+            advance(100);
+            check(navi.lastIcon == 3 && navi.meters == 0 && navi.distanceClears == 1, "arrival only after 35 m");
+            advance(2999);
+            check(navi.lastIcon == 3, "hold arrival for three seconds");
+            advance(1);
+            check(navi.clears == 1 && navi.lastIcon == 0, "yield to factory");
+        }
+        System.out.println("cp-owner-exit=ok");
+    }
+    public static void main(String[] unused) throws Exception {
+        if (unused.length != 0 && "owner-exit".equals(unused[0])) { relinquishedOwner(); return; }
+        if (unused.length != 0 && "tunnel-motion".equals(unused[0])) { tunnelMotion(); return; }
+        if (unused.length != 0 && "arrival-r1".equals(unused[0])) { explicitArrival(); return; }
+        if (unused.length != 0 && "destination-end".equals(unused[0])) { destinationEnd(); return; }
         if (unused.length != 0 && "held-turn-watchdog".equals(unused[0])) { heldTurnWatchdog(); return; }
         if (unused.length != 0 && "reroute-5201-before-5202-and-peak-bound".equals(unused[0])) {
             reroute5201Before5202AndPeakBound(); return;

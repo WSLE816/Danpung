@@ -52,6 +52,11 @@ fn boot_ms() -> Option<u64> {
     sec.parse::<u64>().ok()?.checked_mul(1000)?.checked_add(ms)
 }
 
+fn issued_at(frame: &[u8; 32]) -> u64 {
+    let [_, _, _, _, _, _, _, _, a,b,c,d,e,f,g,h, ..] = *frame;
+    u64::from_be_bytes([a,b,c,d,e,f,g,h])
+}
+
 fn decode(frame: &[u8; 32], now: u64) -> Option<Pulse<'_>> {
     let n = usize::from(frame[5]);
     if &frame[..4] != b"DPW1"
@@ -61,7 +66,7 @@ fn decode(frame: &[u8; 32], now: u64) -> Option<Pulse<'_>> {
     {
         return None;
     }
-    let issued = u64::from_be_bytes(frame[8..16].try_into().ok()?);
+    let issued = issued_at(frame);
     // /proc/uptime is rounded down to centiseconds.
     if issued == 0 || issued > now.saturating_add(50) || now.saturating_sub(issued) >= FRESH_MS {
         return None;
@@ -369,6 +374,7 @@ pub(super) fn run() -> io::Result<i32> {
         return Ok(77);
     }
     let Some(_owner) = lock() else { return Ok(1) };
+    // SAFETY: on_stop is a C signal callback that only stores an atomic flag.
     unsafe {
         super::signal(15, super::on_stop);
         super::signal(2, super::on_stop);
@@ -384,7 +390,7 @@ pub(super) fn run() -> io::Result<i32> {
         if pulse == Pulse::Park || prop::get("sys.danpung.accstop").is_ok_and(|s| s == "1") {
             break;
         }
-        let issued = u64::from_be_bytes(frame[8..16].try_into().unwrap());
+        let issued = issued_at(&frame);
         watcher.step(pulse, now);
         let Some(after) = boot_ms() else { break };
         timeout = FRESH_MS.saturating_sub(after.saturating_sub(issued));

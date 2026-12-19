@@ -298,7 +298,12 @@ fn utils(exe: &Path, pkg: &Path) -> i32 {
                     f.next() == Some("/system/lib/libev6aac.so") && f.next() == Some("ok")
                 })
             });
-        if !managed || provider(exe, "ev6-helper", "libev6aac.so") != 0 {
+        // 현재 패키지의 어댑터를 이미 검사한 뒤, 관리 중인 이전 단풍 사본만 교체한다.
+        let existing = path("/system/lib/libev6aac.so");
+        if !managed
+            || (audit(exe, "ev6-helper", &existing) != 0
+                && audit(exe, "ev6-previous", &existing) != 0)
+        {
             return 23;
         }
     }
@@ -340,7 +345,7 @@ pub(super) fn run() -> io::Result<()> {
         ));
     }
     if header.split_ascii_whitespace().any(|s| s == "safe=1") {
-        println!("단풍 설치 시점에 안전 모드가 켜져 있습니다.");
+        replyln!("단풍 설치 시점에 안전 모드가 켜져 있습니다.");
     }
     let pkg = std::env::current_dir()?;
     // Use the same firmware value for admission and selection, even across the audio audit.

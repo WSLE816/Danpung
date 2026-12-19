@@ -8,7 +8,7 @@
 //! 슬롯은 덮어쓰지 않는다. 락·할당·파일 I/O가 없다.
 use core::{
     cell::UnsafeCell,
-    sync::atomic::{compiler_fence, AtomicI32, AtomicU64, Ordering},
+    sync::atomic::{AtomicI32, AtomicU64, Ordering},
 };
 
 pub const KEY_BYTES: usize = 64;
@@ -31,9 +31,41 @@ pub struct KeyRing {
     lanes: [[Slot; 2]; 3],
     epoch: AtomicU64,
     revoked_below: AtomicU64,
+    consumed: [AtomicU64; 3],
 }
 
-// key는 상태 CAS로 WRITING/TAKING을 얻은 단일 소유자만 접근한다.
+/// A pending stream must not be consumable until the receiver accepts its
+/// reply. Dropping a reservation after an error or teardown erases only the
+/// slot claimed by that operation, even during an overlapping connection.
+pub(crate) struct Pending<'a> {
+    ring: &'a KeyRing,
+    slot: Option<&'a Slot>,
+    tag: u64,
+    epoch: u64,
+    consumed: &'a AtomicU64,
+}
+
+impl Pending<'_> {
+    pub(crate) fn commit(mut self) -> Option<u64> {
+        if self.epoch <= self.consumed.load(Ordering::Acquire) {
+            return None;
+        }
+        let slot = self.slot.take()?;
+        self.ring.finish_publish(slot, self.tag, self.epoch)
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            slot.wipe_owned();
+            slot.state.store(EMPTY, Ordering::Release);
+        }
+    }
+}
+
+// SAFETY: only the owner of WRITING/TAKING touches a key. Cancellation can
+// mark a slot, but only its owner may wipe it and publish EMPTY again.
 unsafe impl Sync for KeyRing {}
 
 #[derive(Debug, Eq, PartialEq)]
@@ -50,17 +82,12 @@ fn lane_index(lane: i32) -> Option<usize> {
     }
 }
 
-fn wipe(bytes: &mut [u8; KEY_BYTES]) {
-    for b in bytes.iter_mut() {
-        // volatile 쓰기는 최적화로 사라지지 않는다.
-        unsafe { core::ptr::write_volatile(b, 0) };
-    }
-    compiler_fence(Ordering::SeqCst);
-}
+use d_common::zeroize as wipe;
 
 impl Slot {
     /// WRITING 또는 TAKING을 소유한 스레드만 호출한다.
     fn wipe_owned(&self) {
+        // SAFETY: only the operation owning WRITING or TAKING releases a slot.
         unsafe { wipe(&mut *self.key.get()) };
         self.layout.store(-1, Ordering::Relaxed);
         self.epoch.store(0, Ordering::Relaxed);
@@ -104,6 +131,7 @@ impl KeyRing {
             lanes: [[SLOT, SLOT], [SLOT, SLOT], [SLOT, SLOT]],
             epoch: AtomicU64::new(0),
             revoked_below: AtomicU64::new(0),
+            consumed: [const { AtomicU64::new(0) }; 3],
         }
     }
 
@@ -117,8 +145,16 @@ impl KeyRing {
     }
 
     pub fn publish_session(&self, session: u32, lane: i32, read: &[u8; 32], write: &[u8; 32], layout: i32) -> Option<u64> {
-        if layout < 0 || layout == i32::MAX { return None; }
-        let slots = self.lanes.get(lane_index(lane)?)?;
+        self.prepare_session(session, lane, read, write, layout)?.commit()
+    }
+
+    pub(crate) fn prepare_session(
+        &self, session: u32, lane: i32, read: &[u8; 32], write: &[u8; 32], layout: i32,
+    ) -> Option<Pending<'_>> {
+        if layout < 0 { return None; }
+        let index = lane_index(lane)?;
+        let slots = self.lanes.get(index)?;
+        let consumed = self.consumed.get(index)?;
         let tag = u64::from(session) << 3;
         let epoch = self.epoch.fetch_update(Ordering::SeqCst, Ordering::Relaxed, |n| n.checked_add(1)).ok()?.wrapping_add(1);
         // 오래된(작은 에포크) 또는 빈 슬롯을 먼저 쓴다. 가져가는 중인 슬롯은 건너뛴다.
@@ -140,6 +176,7 @@ impl KeyRing {
             {
                 continue;
             }
+            // SAFETY: the successful CAS grants this producer exclusive access until commit or drop.
             unsafe {
                 if let ([r, w], _) = (*slot.key.get()).as_chunks_mut::<32>() {
                     *r = *read;
@@ -148,7 +185,7 @@ impl KeyRing {
             }
             slot.layout.store(layout, Ordering::Relaxed);
             slot.epoch.store(epoch, Ordering::Relaxed);
-            return self.finish_publish(slot, tag, epoch);
+            return Some(Pending { ring: self, slot: Some(slot), tag, epoch, consumed });
         }
         None
     }
@@ -178,10 +215,9 @@ impl KeyRing {
     /// 세션 없이 게시된 키는 0)를 함께 돌려준다. 7135 연결은 이 값으로 자기 CarPlay 세션 세대에 결속한다.
     pub fn take_result_tagged(&self, selector: i32, out: &mut [u8; KEY_BYTES]) -> Result<(i32, u32), TakeError> {
         let (lane, metadata) = match selector { 4 => (0,true), 5 => (1,true), lane => (lane,false) };
-        let slots = self
-            .lanes
-            .get(lane_index(lane).ok_or(TakeError::Lane)?)
-            .ok_or(TakeError::Lane)?;
+        let index = lane_index(lane).ok_or(TakeError::Lane)?;
+        let slots = self.lanes.get(index).ok_or(TakeError::Lane)?;
+        let consumed = self.consumed.get(index).ok_or(TakeError::Lane)?;
         loop {
             let newest = slots
                 .iter()
@@ -204,6 +240,7 @@ impl KeyRing {
             }
             let epoch = slot.epoch.load(Ordering::Relaxed);
             let layout = slot.layout.load(Ordering::Relaxed);
+            // SAFETY: the successful transition to TAKING excludes all other key accesses.
             unsafe { *out = *slot.key.get(); }
             slot.wipe_owned();
             if slot.state.compare_exchange(taking, EMPTY, Ordering::AcqRel, Ordering::Relaxed).is_err() {
@@ -214,6 +251,12 @@ impl KeyRing {
             if epoch <= self.revoked_below.load(Ordering::SeqCst) {
                 wipe(out);
                 return Ok((0, 0));
+            }
+            // A slow older reply can finish after a newer key was taken.
+            // Never hand it out on a later connection, even for the same lane.
+            if epoch <= consumed.fetch_max(epoch, Ordering::AcqRel) {
+                wipe(out);
+                continue;
             }
             // 같은 레인의 더 오래된 미수령 키는 다음 세션에 쓰이지 않도록 함께 지운다.
             for other in slots {
@@ -233,7 +276,9 @@ impl KeyRing {
                     other.state.store(EMPTY, Ordering::Release);
                 }
             }
-            return Ok((if metadata { layout.saturating_add(1) } else { KEY_BYTES as i32 }, tag));
+            // VS metadata is unsigned layout + 1 in a jint. All 31 bits
+            // set must reach Java as i32::MIN, distinct from 0 and -1.
+            return Ok((if metadata { layout.wrapping_add(1) } else { KEY_BYTES as i32 }, tag));
         }
     }
 
@@ -263,6 +308,89 @@ impl Default for KeyRing {
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_or_cancelled_reply_is_not_visible_and_leaves_no_key() {
+        for cancel in [false, true] {
+            let ring = KeyRing::new();
+            let mut out = [0; KEY_BYTES];
+            let pending = ring.prepare_session(3, 1, &[1; 32], &[2; 32], 7).unwrap();
+            assert_eq!(ring.take_result_tagged(5, &mut out), Ok((0, 0)));
+            ring.publish_session(4, 1, &[3; 32], &[4; 32], 5).unwrap();
+            if cancel {
+                ring.clear_session(3);
+                assert!(pending.commit().is_none());
+            } else {
+                drop(pending);
+            }
+            assert_eq!(ring.take_result_tagged(5, &mut out), Ok((6, 4)));
+            assert_eq!(out[0], 3);
+            assert_eq!(ring.take_result(5, &mut out), Ok(0));
+            for slot in &ring.lanes[1] {
+                assert_eq!(slot.state.load(Ordering::Acquire), EMPTY);
+                // SAFETY: the ring is unique and no producer is outstanding.
+                assert_eq!(unsafe { *slot.key.get() }, [0; KEY_BYTES]);
+            }
+        }
+    }
+
+    #[test]
+    fn late_older_reply_cannot_reappear_after_newer_take() {
+        let ring = KeyRing::new();
+        let mut out = [0; KEY_BYTES];
+        let earlier = ring.prepare_session(8, 0, &[7; 32], &[8; 32], 6).unwrap();
+        ring.publish_session(9, 0, &[2; 32], &[1; 32], 1).unwrap();
+        assert_eq!(ring.take_result_tagged(4, &mut out), Ok((2, 9)));
+        assert!(earlier.commit().is_none());
+        out.fill(0);
+        assert_eq!(ring.take_result_tagged(4, &mut out), Ok((0, 0)));
+        assert_eq!(out, [0; KEY_BYTES]);
+        ring.publish_session(10, 0, &[4; 32], &[5; 32], 8).unwrap();
+        assert_eq!(ring.take_result_tagged(4, &mut out), Ok((9, 10)));
+    }
+
+    #[test]
+    fn overlapping_producers_never_publish_partial_or_cancelled_bytes() {
+        let ring = KeyRing::new();
+        let turns: u32 = if cfg!(miri) { 4 } else { 1000 };
+        std::thread::scope(|scope| {
+            for producer in [1, 2] {
+                let ring = &ring;
+                scope.spawn(move || {
+                    for i in 0..turns {
+                        let session = producer + i * 2;
+                        let value = (session % 251) as u8;
+                        if let Some(pending) = ring.prepare_session(session, 3, &[value; 32], &[!value; 32], 7) {
+                            std::thread::yield_now();
+                            if session % 3 != 0 { pending.commit(); }
+                        }
+                    }
+                });
+            }
+            scope.spawn(|| {
+                for id in 1..=turns * 2 {
+                    ring.clear_session(id);
+                    std::thread::yield_now();
+                }
+            });
+            let mut out = [0; KEY_BYTES];
+            for _ in 0..turns * 2 {
+                if let (64, tag) = ring.take_result_tagged(3, &mut out).unwrap() {
+                    assert_ne!(tag % 3, 0);
+                    let value = (tag % 251) as u8;
+                    assert_eq!(&out[..32], &[value; 32]);
+                    assert_eq!(&out[32..], &[!value; 32]);
+                }
+                std::thread::yield_now();
+            }
+        });
+        ring.clear();
+        for slot in ring.lanes.iter().flatten() {
+            assert_eq!(slot.state.load(Ordering::Acquire), EMPTY);
+            // SAFETY: all producers and consumers have joined.
+            assert_eq!(unsafe { *slot.key.get() }, [0; KEY_BYTES]);
+        }
+    }
 
     #[test]
     fn take_returns_newest_and_zeroizes_both_slots() {
@@ -356,6 +484,10 @@ mod tests {
             ring.publish_with_layout(lane,&[7;32],&[8;32],12345).unwrap();
             assert_eq!(ring.take_result(lane,&mut bytes),Ok(64));
             assert_eq!(ring.take_result(selector,&mut bytes),Ok(0));
+            assert!(ring.publish_with_layout(lane, &[7;32], &[8;32], -1).is_none());
+            ring.publish_with_layout(lane, &[7;32], &[8;32], i32::MAX).unwrap();
+            assert_eq!(ring.take_result(selector, &mut bytes), Ok(i32::MIN));
+            assert_eq!(ring.take_result(lane, &mut bytes), Ok(0));
         }
         assert_eq!(ring.take_result(6,&mut bytes),Err(TakeError::Lane));
     }

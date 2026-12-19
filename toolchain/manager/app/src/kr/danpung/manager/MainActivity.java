@@ -125,6 +125,9 @@ public final class MainActivity extends Activity {
     private StatusModel status = StatusModel.parse("");
     private boolean statusValid;
     private boolean statusFailureShown;
+    private final WhatsNew news = new WhatsNew(this);
+    private final RouteEditor routes = new RouteEditor(this, new Bridge());
+    private TextView navSelection;
     private AlertDialog wifiNotice;
     private AlertDialog languageDialog;
     private boolean wifiNoticeShown;
@@ -148,6 +151,11 @@ public final class MainActivity extends Activity {
     private boolean watchingJob;
     private boolean suppressUnreadJobBanner;
     private TextView distanceLine;
+    private TextView bootNotice, releaseRead, laneCaption;
+    private GuidanceDiagram laneDiagram;
+    private GuidanceExamples commonExamples;
+
+    StatusModel previewStatus() { return statusValid ? status : StatusModel.parse(""); }
     private TextView arFixedValueLine;
     private Button speedToggle;
     private Button roundToggle;
@@ -301,10 +309,40 @@ public final class MainActivity extends Activity {
     };
 
     @Override public void onCreate(Bundle saved) {
+        syncTheme(getResources().getConfiguration(), true);
         super.onCreate(saved);
         syncLanguage(getResources().getConfiguration());
         measureViewport();
         buildContent(RECORD_TAB);
+    }
+
+    // Only Android's system UI night bits control the manager. Never
+    // modify the user's AA/CarPlay map setting or infer night from language.
+    private boolean syncTheme(Configuration config, boolean first) {
+        int mode = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        boolean light = mode == Configuration.UI_MODE_NIGHT_NO ||
+                !first && mode != Configuration.UI_MODE_NIGHT_YES && DanpungColors.light;
+        if (!first && light == DanpungColors.light) return false;
+        DanpungColors.select(light);
+        setTheme(light ? android.R.style.Theme_Holo_Light_NoActionBar_Fullscreen
+                : android.R.style.Theme_Holo_NoActionBar_Fullscreen);
+        return true;
+    }
+
+    AlertDialog.Builder dialogBuilder() {
+        return new AlertDialog.Builder(this, DanpungColors.light
+                ? AlertDialog.THEME_HOLO_LIGHT : AlertDialog.THEME_HOLO_DARK);
+    }
+
+    // The standard Holo dialog title uses a pale cyan on a light surface.
+    // Keep the platform controls but use the same readable heading as the app.
+    AlertDialog.Builder titledDialog(String value) {
+        TextView title = text(value, 18);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(DanpungColors.AMBER);
+        title.setBackgroundColor(DanpungColors.PANE);
+        title.setPadding(dp(14), dp(12), dp(14), dp(5));
+        return dialogBuilder().setCustomTitle(title);
     }
 
     private boolean syncLanguage(Configuration config) {
@@ -314,7 +352,7 @@ public final class MainActivity extends Activity {
 
     private void chooseLanguage() {
         if (languageDialog != null) languageDialog.dismiss();
-        languageDialog = new AlertDialog.Builder(this).setTitle("KO / EN")
+        languageDialog = titledDialog("KO / EN")
                 .setItems(new String[] {"KO", "EN"}, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         if (!alive() || which < 0 || which > 1) return;
@@ -334,8 +372,9 @@ public final class MainActivity extends Activity {
         int prevWidth = viewportWidthDp;
         int prevHeight = viewportHeightDp;
         measureViewport();
+        boolean themeChanged = syncTheme(newConfig, false);
         boolean languageChanged = syncLanguage(newConfig);
-        if (languageChanged || prevCompact != compactLayout || prevVeryCompact != veryCompactLayout
+        if (languageChanged || themeChanged || prevCompact != compactLayout || prevVeryCompact != veryCompactLayout
                 || prevCompactHero != compactHeroDisplay
                 || prevProfileMode != displayProfile.mode
                 || Math.abs(prevWidth - viewportWidthDp) >= 60
@@ -346,6 +385,16 @@ public final class MainActivity extends Activity {
 
     /** Reuse the live editor drafts and command queue across a display or language change. */
     private void rebuildPage(boolean languageChanged) {
+        int contentY = pageScroll == null ? 0 : pageScroll.getScrollY();
+        int navY = navScroll == null ? 0 : navScroll.getScrollY();
+        int example = commonExamples == null ? 0 : commonExamples.selected();
+        int scene = news.selected(), offset = news.offset();
+        boolean choose = languageDialog != null && languageDialog.isShowing();
+        if (choose) languageDialog.dismiss();
+        if (languageChanged) routes.close();
+        boolean showNews = news.showing();
+        boolean manualNews = news.manual();
+        news.dismiss();
         boolean showWifi = wifiNotice != null && wifiNotice.isShowing();
         boolean manual = manualWifiGuide;
         boolean needsAck = acknowledgeJob.getVisibility() == View.VISIBLE;
@@ -374,7 +423,24 @@ public final class MainActivity extends Activity {
         }
         applyDisplayedResult(tabResultText[shownPage], tabResultFault[shownPage], tabResultComplete[shownPage]);
         if (lastDiagText.length() > 0 && diagOutput != null) diagOutput.setText(lastDiagText);
-        if (showWifi && visible) showWifiGuide(manual);
+        if (commonExamples != null) commonExamples.select(example);
+        restoreScroll(pageScroll, contentY);
+        restoreScroll(navScroll, navY);
+        if (routes.showing()) routes.redraw();
+        else if (showWifi && visible) showWifiGuide(manual);
+        else if (showNews && visible) {
+            news.launch();
+            news.show(previewStatus(), manualNews, viewportHeightDp);
+            news.select(scene);
+            news.restoreOffset(offset);
+        } else if (choose && visible && !languageChanged) chooseLanguage();
+    }
+
+    static void restoreScroll(final ScrollView scroll, final int value) {
+        if (scroll == null || value <= 0) return;
+        scroll.post(new Runnable() {
+            @Override public void run() { scroll.scrollTo(0, value); }
+        });
     }
 
     private void measureViewport() {
@@ -509,13 +575,20 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        news.launch();
         relaunchResetTab = true;
+        if (visible) scheduleNotice();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        if (syncTheme(getResources().getConfiguration(), false)) rebuildPage(false);
         visible = true;
+        news.launch();
+        scheduleNotice();
         statusValid = false;
+        refreshLaneExample(previewStatus());
+        if (commonExamples != null) commonExamples.update(previewStatus());
         enable(!controlsLocked);
         jobAnswered = false;
         suppressUnreadJobBanner = false;
@@ -527,6 +600,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         visible = false;
+        MAIN.removeCallbacks(noticeFallback);
+        routes.close();
+        news.dismiss();
         if (languageDialog != null) {
             languageDialog.dismiss();
             languageDialog = null;
@@ -541,6 +617,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
+        MAIN.removeCallbacks(noticeFallback);
+        routes.close();
+        news.dismiss();
         dismissWifiNotice();
         resetJobPoll();
         MAIN.removeCallbacks(retryState);
@@ -705,7 +784,7 @@ public final class MainActivity extends Activity {
     }
 
     private void recordPage(LinearLayout page) {
-        pageTitle(page, UiText.label(TABS[RECORD_TAB]), t("주행·연결 기록 제어 및 증상 시각 표시", "Record drives and connections and mark when an issue occurs"));
+        pageTitle(page, UiText.label(TABS[RECORD_TAB]), t("오류 기록은 정차 후 USB에 저장해 개발자에게 보내 주세요.", "When parked, save error logs to USB and send them to the developer."));
         LinearLayout record = createSectionCard(t("기록 상태", "Recording"));
         stateLine = text(t("상태 확인 중", "Checking status"), compactLayout ? 13 : 14);
         stateLine.setTypeface(Typeface.DEFAULT_BOLD);
@@ -760,7 +839,7 @@ public final class MainActivity extends Activity {
         recordSave.setCompoundDrawablesWithIntrinsicBounds(
                 DanpungIcons.icon(DanpungIcons.ICON_USB, dp(14), DanpungColors.TEXT_SOFT), null, null, null);
         recordSave.setCompoundDrawablePadding(dp(4));
-        recordErase = fromStatus(button(t("미저장 삭제", "Discard"), confirm(t("저장하지 않은 기록을 지울까요? 되돌릴 수 없습니다.", "Delete unsaved logs? This cannot be undone."), "erase-unsaved")));
+        recordErase = fromStatus(button(t("미저장 삭제", "Discard"), confirm(t("미저장 일반 기록과 오류 기록을 모두 지울까요? 되돌릴 수 없습니다.", "Delete all unsaved logs, including error logs? This cannot be undone."), "erase-unsaved")));
         styleDangerAction(recordErase);
         controls.add(recordStart);
         controls.add(commandButton(t("종료", "Stop"), "stop"));
@@ -856,6 +935,22 @@ public final class MainActivity extends Activity {
                 t("10초마다 주간·야간 전환", "Alternate day and night every 10 seconds"), "light-test ", "light_test"))));
         note(lightTestControls, t("정차 시험용입니다. 주간부터 시작하며 화면을 나가도 계속됩니다. 끄거나 재부팅하면 위 설정으로 돌아갑니다.", "For parked tests. Starts in day mode and continues after you leave this page. Turn it off or reboot to restore the setting above."));
         lighting.addView(lightTestControls, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(4), 0, 0));
+
+        LinearLayout warnings = sectionCard(page, t("순정 경고와 근접 안내", "Factory warnings and close-up guidance"));
+        warnings.addView(fromStatus(toggle(t("순정 경고 막대 우선", "Prioritize the factory warning bar"),
+                "set warn_guard ", "warn_guard")), weighted(36, true));
+        note(warnings, t("경고가 끝나면 현재 회전 막대로 돌아옵니다. 끄면 회전 막대를 우선하며 단속 경고는 유지됩니다.",
+                "After a warning, the current turn bar returns. Turn this off to prioritize the turn bar. Camera alerts remain active."));
+
+        guidanceCard(page);
+
+        LinearLayout startup = sectionCard(page, t("시동 시 안내", "Startup notice"));
+        startup.addView(fromStatus(toggle(t("시동 안내 자동 확인", "Confirm startup notice automatically"),
+                "set boot_confirm ", "boot_confirm")), weighted(36, true));
+        note(startup, t("기본 꺼짐 · 다음 시동부터 P단 정차와 순정 시작 안내를 확인할 때만 작동합니다. 다른 패키지가 담당하면 건너뜁니다. 운전자 프로필이 늦게 나타날 수 있습니다.",
+                "Off by default. From the next start, requires Park, zero speed and the factory notice. Yields to other providers. The driver profile may appear later."));
+        bootNotice = text("", compactLayout ? 13 : 14);
+        startup.addView(bootNotice);
 
         LinearLayout near = sectionCard(page, t("근접 안내 전환 거리", "Close-up guidance"));
         distanceLine = text(t("근접 안내 전환 거리: 확인 중", "Close-up guidance · Checking"), compactLayout ? 13 : 14);
@@ -1437,7 +1532,7 @@ public final class MainActivity extends Activity {
                         ? t("안전 모드를 해제하고 헤드유닛을 재부팅할까요? 다음 부팅부터 단풍 패치가 다시 적용됩니다.", "Leave Safe mode and reboot? Danpung patches will apply on the next boot.")
                         : t("안전 모드로 전환하고 헤드유닛을 재부팅할까요? 다음 부팅부터 단풍 패치 없이 순정 상태로 부팅됩니다.", "Enter Safe mode and reboot? The next boot will use stock software without Danpung patches.");
                 final String action = safe ? "livepatch-safe off" : "livepatch-safe on";
-                new AlertDialog.Builder(MainActivity.this).setMessage(question).setNegativeButton(t("취소", "Cancel"), null)
+                MainActivity.this.dialogBuilder().setMessage(question).setNegativeButton(t("취소", "Cancel"), null)
                     .setPositiveButton(t("실행", "Run"), new DialogInterface.OnClickListener() {
                         @Override public void onClick(DialogInterface dialog, int which) { call(action); }
                     }).show();
@@ -1492,7 +1587,7 @@ public final class MainActivity extends Activity {
     private Button dModuleButton(final boolean on) {
         return fromStatus(button(on ? t("모듈 켜기", "Enable") : t("모듈 끄기", "Disable"), new View.OnClickListener() {
             @Override public void onClick(View view) {
-                new AlertDialog.Builder(MainActivity.this).setTitle(on ? t("켤 D 모듈 선택", "Enable a D module") : t("끌 D 모듈 선택", "Disable a D module"))
+                MainActivity.this.titledDialog(on ? t("켤 D 모듈 선택", "Enable a D module") : t("끌 D 모듈 선택", "Disable a D module"))
                     .setItems(D_MODULES, new DialogInterface.OnClickListener() {
                         @Override public void onClick(DialogInterface dialog, int index) {
                             call("d-set " + D_MODULES[index] + (on ? " on" : " off"));
@@ -1534,7 +1629,42 @@ public final class MainActivity extends Activity {
         }
     }
 
+    boolean routeReady() {
+        return visible && alive() && statusValid && !controlsLocked && !jobActive() && !status.on("lp_safe");
+    }
+
+    void refreshRoute() {
+        if (visible && alive()) call("ui-state");
+    }
+
+    void refreshAcknowledgement() {
+        if (releaseRead != null) releaseRead.setText(news.acknowledgement());
+    }
+
+    String releaseChannel() {
+        return statusValid ? WhatsNew.channel(status) : "";
+    }
+
+    // A prior USB job can remain unread across updates. It must not
+    // suppress the APK's local release notice on every subsequent launch.
+    private final Runnable noticeFallback = new Runnable() {
+        @Override public void run() { updateReleaseNotice(); }
+    };
+
+    private void scheduleNotice() {
+        MAIN.removeCallbacks(noticeFallback);
+        MAIN.postDelayed(noticeFallback, 1800L);
+    }
+
+    private void updateReleaseNotice() {
+        if (!visible || !alive() || jobActive() || routes.showing() || status.on("lp_safe")
+                || (languageDialog != null && languageDialog.isShowing())
+                || (wifiNotice != null && wifiNotice.isShowing())) return;
+        news.show(statusValid ? status : StatusModel.parse(""), false, viewportHeightDp);
+    }
+
     private void updateWifiNotice() {
+        if (news.showing() || routes.showing()) return;
         if (manualWifiGuide && wifiNotice != null && wifiNotice.isShowing()) return;
         if (!"missing".equals(status.get("wifi_notice", ""))) {
             dismissWifiNotice();
@@ -1570,8 +1700,7 @@ public final class MainActivity extends Activity {
         body.addView(instructions, new LinearLayout.LayoutParams(0, -2, 1));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(body);
-        wifiNotice = new AlertDialog.Builder(this)
-                .setTitle(missing ? t("Wi-Fi 장치를 찾을 수 없습니다", "No Wi-Fi device found") : "JMK Wi-Fi Driver")
+        wifiNotice = titledDialog(missing ? t("Wi-Fi 장치를 찾을 수 없습니다", "No Wi-Fi device found") : "JMK Wi-Fi Driver")
                 .setView(scroll)
                 .setNegativeButton(t("닫기", "Close"), null)
                 .setPositiveButton(t("동글 확인", "Check Wi-Fi"), new DialogInterface.OnClickListener() {
@@ -1581,6 +1710,11 @@ public final class MainActivity extends Activity {
                         runDiagnostic("diag wifi");
                     }
                 }).show();
+        wifiNotice.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(DialogInterface dialog) {
+                if (!manualWifiGuide && shownPage != DIAG_TAB) updateReleaseNotice();
+            }
+        });
     }
 
     private void setDiagText(String value) {
@@ -1894,10 +2028,21 @@ public final class MainActivity extends Activity {
 
         twoColumnRow(page, connAudio, 52, display, 48);
 
-        LinearLayout lanes = sectionCard(page, t("계기판 차선", "Cluster lanes"));
-        lanes.addView(fromStatus(toggle(t("순정 차선 안내", "Use factory lane data"), "set aa_stock_lanes ", "aa_stock_lanes")),
-                weighted(36, true));
-        note(lanes, t("추천 차선이 없으면 순정 내비의 차선 구성과 그 구간의 남은 거리를 표시합니다. 주 안내 거리는 그대로입니다.", "If AA has no recommended lane, show the factory lane layout and distance left in that section. Turn distance stays the same."));
+        LinearLayout lanes = sectionCard(page, t("계기판·HUD 차선 안내", "Cluster and HUD lanes"));
+        lanes.addView(choiceRow("aa_stock_lanes", new String[]{t("끔", "Off"), t("순정 차선", "Factory lanes"),
+                t("추천 추정", "Estimate lanes")}, new String[]{"off", "on", "estimate"}, 3));
+        laneDiagram = new GuidanceDiagram(this);
+        lanes.addView(laneDiagram, margins(new LinearLayout.LayoutParams(-1, dp(compactLayout ? 110 : 134)), 0, dp(5), 0, 0));
+        laneCaption = text("", 12);
+        laneCaption.setTextColor(DanpungColors.TEXT_SOFT);
+        laneCaption.setPadding(dp(3), dp(5), dp(3), dp(3));
+        lanes.addView(laneCaption);
+        refreshLaneExample(previewStatus());
+        LinearLayout circles = sectionCard(page, t("회전교차로 진행 방향", "Roundabout direction"));
+        circles.addView(choiceRow("aa_roundabout", new String[]{t("자동", "Auto"), t("반시계", "Counterclockwise"),
+                t("시계", "Clockwise")}, new String[]{"auto", "ccw", "cw"}, 3));
+        note(circles, t("자동은 현재 AA 안내 방향을 따릅니다. 방향이 없으면 차량 지역 설정을 사용합니다.",
+                "Auto uses the current AA maneuver. If direction is missing, the vehicle region sets the default."));
 
         LinearLayout climate = sectionCard(page, t("공조 · 스마트 시트", "Climate and smart seats"));
         LinearLayout climateLeft = new LinearLayout(this);
@@ -2599,7 +2744,7 @@ public final class MainActivity extends Activity {
     void saveUserPreset(boolean carPlay, int slot, String value, boolean occupied) {
         final String command = (carPlay ? "cpcc" : "cc") + "-preset-save " + slot + " " + value;
         if (!occupied) { call(command); return; }
-        new AlertDialog.Builder(this).setMessage(t("내 프리셋 ", "Preset ") + slot + t("을 현재 편집값으로 덮어쓸까요?", " — replace with this layout?"))
+        dialogBuilder().setMessage(t("내 프리셋 ", "Preset ") + slot + t("을 현재 편집값으로 덮어쓸까요?", " — replace with this layout?"))
                 .setNegativeButton(t("취소", "Cancel"), null).setPositiveButton(t("덮어쓰기", "Replace"), new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface dialog, int which) { call(command); }
                 }).show();
@@ -2668,7 +2813,7 @@ public final class MainActivity extends Activity {
                 + t("항목을 유지한 채 초과가 가장 적은 배치를 미리봅니다.", "The preview keeps all controls and minimizes overflow.");
         else message += "\n" + dpi + t(" DPI에서 양쪽 공간에 들어갈 것으로 예상됩니다.", " DPI should fit both rails.");
         boolean saveFit = save && !over;
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(t("공조 레일 배치", "Climate layout"))
+        AlertDialog.Builder dialog = titledDialog(t("공조 레일 배치", "Climate layout"))
                 .setMessage(message).setPositiveButton(saveFit ? t("옮겨서 저장", "Move & save") : t("편집기에 미리보기", "Preview"),
                         new DialogInterface.OnClickListener() {
                             @Override public void onClick(DialogInterface dialog, int which) {
@@ -3038,10 +3183,12 @@ public final class MainActivity extends Activity {
         settings.addView(logToggle, weighted(36, true));
         if (!compactLayout) settings.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
         note(settings, t("상시 기록을 켜면 주행 중 차선·연결 이벤트를 자동 저장합니다.", "Automatically log lane and connection events while driving."));
+        note(settings, t("상시 기록을 꺼도 오류가 감지되면 직전 1분을 최대 10건 보관합니다. 11번째부터 가장 오래된 기록을 교체합니다.",
+                "Even with background recording off, detected errors save the previous minute. The newest 10 reports are kept."));
 
         LinearLayout restore = createSectionCard(t("기록 삭제 및 설정 복원", "Logs and defaults"));
         Button defaultsBtn = button(t("기본값 복원", "Restore defaults"), confirm(t("AA와 CarPlay의 적용 배치를 기본값으로 되돌릴까요? 내 프리셋은 모두 보존됩니다.", "Restore the default AA and CarPlay layouts? Your presets will be kept."), "defaults"));
-        manageErase = fromStatus(button(t("미저장 기록 삭제", "Delete unsaved logs"), confirm(t("저장하지 않은 기록을 지울까요? 되돌릴 수 없습니다.", "Delete unsaved logs? This cannot be undone."), "erase-unsaved")));
+        manageErase = fromStatus(button(t("미저장 기록 삭제", "Delete unsaved logs"), confirm(t("미저장 일반 기록과 오류 기록을 모두 지울까요? 되돌릴 수 없습니다.", "Delete all unsaved logs, including error logs? This cannot be undone."), "erase-unsaved")));
         styleDangerAction(manageErase);
         jobActions.addAll(Arrays.asList(logToggle, defaultsBtn, manageErase));
         int btnH = compactLayout ? 34 : 36;
@@ -3134,6 +3281,15 @@ public final class MainActivity extends Activity {
         aboutBuild.setPadding(dp(9), dp(5), dp(8), dp(5));
         buildCard.addView(aboutBuild, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(1), 0, dp(3)));
         note(buildCard, t("관리 앱 ", "Manager ") + About.VERSION + " (v" + About.VERSION_CODE + ")");
+        releaseRead = text(news.acknowledgement(), 13);
+        releaseRead.setTextColor(DanpungColors.TEXT_SOFT);
+        releaseRead.setPadding(0, dp(2), 0, dp(5));
+        buildCard.addView(releaseRead);
+        buildCard.addView(button(t("새 기능 다시 보기", "What’s new"), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (visible && alive() && !jobActive()) news.show(status, true, viewportHeightDp);
+            }
+        }));
         TextView guide = text(info.INSTALL_GUIDE, 12);
         guide.setTextSize(11.5f);
         guide.setTextIsSelectable(true);
@@ -3210,7 +3366,7 @@ public final class MainActivity extends Activity {
                 mark("scenario " + shown + " 1 0");
                 return;
             }
-            new AlertDialog.Builder(this).setMessage(t("시험지의 저장 ", "USB save ") + save + t(" 차례입니다. ", " is due. Before test ") + shown + t("번 전에 기록 탭에서 USB 저장을 합니다. ", ", save to USB from Logs. ")
+            dialogBuilder().setMessage(t("시험지의 저장 ", "USB save ") + save + t(" 차례입니다. ", " is due. Before test ") + shown + t("번 전에 기록 탭에서 USB 저장을 합니다. ", ", save to USB from Logs. ")
                     + t("저장했으면 시작을 누르세요.", "Tap Start when done."))
                 .setNegativeButton(t("취소", "Cancel"), null)
                 .setPositiveButton(t("시작", "Start"), new DialogInterface.OnClickListener() {
@@ -3245,7 +3401,7 @@ public final class MainActivity extends Activity {
             showResult(t("진행 중인 작업이 끝나면 시나리오 기록을 시작하세요.", "Wait for the current task before starting a test."));
             return;
         }
-        new AlertDialog.Builder(this).setMessage(t("시나리오 기록을 시작합니다. 경로, 목적지, 기기 이름, 알림 내용, CP와 연결 로그가 저장될 수 있습니다. ", "Start test recording? Logs may contain routes, destinations, device names, notifications and CarPlay connection data. ")
+        dialogBuilder().setMessage(t("시나리오 기록을 시작합니다. 경로, 목적지, 기기 이름, 알림 내용, CP와 연결 로그가 저장될 수 있습니다. ", "Start test recording? Logs may contain routes, destinations, device names, notifications and CarPlay connection data. ")
                 + t("이 기록은 다른 사람과 공유하면 안 됩니다. 시험이 끝나면 기록 탭에서 종료하세요.", "Do not share these logs. Tap Stop under Logs when finished."))
             .setNegativeButton(t("취소", "Cancel"), null)
             .setPositiveButton(t("실행", "Run"), new DialogInterface.OnClickListener() {
@@ -3259,7 +3415,7 @@ public final class MainActivity extends Activity {
     private View.OnClickListener confirm(final String question, final String action) {
         return new View.OnClickListener() {
             @Override public void onClick(View view) {
-                new AlertDialog.Builder(MainActivity.this).setMessage(question).setNegativeButton(t("취소", "Cancel"), null)
+                MainActivity.this.dialogBuilder().setMessage(question).setNegativeButton(t("취소", "Cancel"), null)
                     .setPositiveButton(t("실행", "Run"), new DialogInterface.OnClickListener() {
                         @Override public void onClick(DialogInterface dialog, int which) { call(action); }
                     }).show();
@@ -3729,8 +3885,82 @@ public final class MainActivity extends Activity {
         return false;
     }
 
+    static String startupResult(String value) {
+        switch (value) {
+            case "off": return t("꺼짐", "Off");
+            case "waiting": return t("다음 시동 대기", "Waiting for next start");
+            case "checking": return t("기동 조건 확인 중", "Checking startup conditions");
+            case "factory82": return t("외부 담당 · local.hkmc.factory82", "External provider · local.hkmc.factory82");
+            case "comfort": return t("외부 담당 · Comfort", "External provider · Comfort");
+            case "shared": return t("보류 · 다른 시작 안내 기능이 있을 수 있음", "Skipped · Another startup provider may be active");
+            case "registry": return t("보류 · 패키지 등록 확인 불가", "Skipped · Could not verify registered packages");
+            case "storage": return t("보류 · 설치 상태 확인 불가", "Skipped · Could not verify installation");
+            case "disabled": return t("보류 · 안전 모드 또는 설정 변경 중", "Skipped · Safe mode or settings change");
+            case "model": return t("보류 · 차량 형식 확인 불가", "Skipped · Unverified vehicle");
+            case "power": return t("보류 · 정상 시동 확인 불가", "Skipped · Normal start unconfirmed");
+            case "transition": return t("보류 · 기기 전환 중", "Skipped · Projection changing");
+            case "stationary": return t("보류 · P단 정차 확인 불가", "Skipped · Park and zero speed unconfirmed");
+            case "service": return t("보류 · 순정 서비스 확인 불가", "Skipped · Factory service unavailable");
+            case "window": return t("보류 · 순정 시작 안내 창 확인 불가", "Skipped · Factory notice not detected");
+            case "confirmed": return t("순정 확인 상태 전환 감지", "Factory confirmation observed");
+            case "sent": return t("확인 요청 전송 · 화면 결과 미확인", "Request sent · Screen result unverified");
+            case "failed": return t("요청 실패 또는 응답 확인 불가", "Request failed or response unconfirmed");
+            default: return t("상태 확인 불가", "Status unavailable");
+        }
+    }
+
+    private void refreshLaneExample(StatusModel current) {
+        if (laneDiagram == null || laneCaption == null) return;
+        GuidancePreview preview = new GuidancePreview(current, null);
+        laneDiagram.show(GuidanceDiagram.LANES, preview);
+        laneCaption.setText(preview.caption(GuidanceDiagram.LANES));
+    }
+
+    private void guidanceCard(LinearLayout page) {
+        LinearLayout box = sectionCard(page, t("안내 보정 (알고리즘 기반)", "Guidance adjustments"));
+        sectionCaption(box, t("도착지 · AA와 CarPlay", "Arrival · AA and CarPlay"));
+        box.addView(fromStatus(toggle(t("도착 안내 유지", "Keep guidance until arrival"),
+                "set arrival_hold ", "arrival_hold")), weighted(36, true));
+        note(box, t("AA·CarPlay 안내 종료 후 남은 거리와 차속으로 도착을 추정합니다. 10m 이내에서 3초 연속 정차해도 도착으로 봅니다. 근처에서 직접 취소해도 표시될 수 있습니다. CarPlay 도착 신호가 우선합니다.",
+                "After AA or CarPlay guidance ends, stopping within 10 m for 3 seconds also counts as arrival. Canceling nearby may trigger it. CarPlay’s arrival signal takes priority."));
+
+        sectionCaption(box, t("터널 · AA와 CarPlay", "Tunnels · AA and CarPlay"));
+        box.addView(fromStatus(toggle(t("차속으로 남은 거리 보정", "Use vehicle speed for distance"),
+                "set tunnel_guide ", "tunnel_guide")), weighted(36, true));
+        note(box, t("순정 내비의 터널 진입부터 출구까지 차속으로 거리를 보완합니다. 멈추면 거리도 멈춥니다. 새 회전과 정상적인 휴대전화 안내가 우선합니다.",
+                "Vehicle speed helps track distance between factory tunnel entry and exit signals. Distance pauses at a stop. New turns and reliable phone updates take priority."));
+        commonExamples = new GuidanceExamples(this, null, compactLayout ? 110 : 124,
+                new int[]{GuidanceDiagram.ARRIVAL, GuidanceDiagram.TUNNEL});
+        box.addView(commonExamples);
+        sectionCaption(box, t("커스텀 필터 · Android Auto 전용", "Custom filters · Android Auto only"));
+        navSelection = text(t("필터 확인 중", "Checking filters"), 14);
+        navSelection.setTextColor(DanpungColors.SKY);
+        navSelection.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(navSelection);
+        Button filters = fromStatus(button(t("길안내 필터 및 프리셋", "Guidance filters and presets"), new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (routeReady()) routes.open("estimate".equals(status.get("aa_stock_lanes", "off")));
+            }
+        }));
+        jobActions.add(filters);
+        box.addView(filters, weighted(38, true));
+        note(box, t("정차 후 P단에서 프리셋을 편집하거나 USB로 옮길 수 있습니다. 필터는 Android Auto에만 적용됩니다.",
+                "Park to edit presets or transfer them by USB. Filters apply only to Android Auto."));
+    }
+
+    private void sectionCaption(LinearLayout box, String title) {
+        TextView caption = text(title, 14);
+        caption.setTypeface(Typeface.DEFAULT_BOLD);
+        caption.setTextColor(DanpungColors.AMBER);
+        caption.setPadding(dp(2), dp(8), dp(2), dp(3));
+        box.addView(caption);
+    }
+
     private void refreshCommonTabNote() {
         if (tabs[COMMON_TAB] == null) return;
+        if (bootNotice != null) {
+            bootNotice.setText(startupResult(statusValid ? status.get("boot_notice", "") : ""));
+        }
         if (statusValid) {
             String base = status.on("ar_speed") ? t("속도 연동", "By speed") : t("고정 ", "Fixed ") + savedArDistM + "m";
             if (!arDraftDirty && !compactLayout) base = base + t(" · 팝업 ", " · Popup ") + onOff(status.on("media_auto_popup"));
@@ -3845,7 +4075,7 @@ public final class MainActivity extends Activity {
         return d > 0f ? d : 1f;
     }
 
-    private int dp(int value) {
+    int dp(int value) {
         return (int) (value * density() + 0.5f);
     }
 
@@ -4024,6 +4254,7 @@ public final class MainActivity extends Activity {
                 call(next);
             } else {
                 if (controlsLocked || !"job-status".equals(action) || !result.jobRunning() || !statusValid) enable(true);
+                if ("ui-state".equals(action) || "job-status".equals(action) || "job-read".equals(action)) updateReleaseNotice();
                 schedule();
             }
         }
@@ -4031,9 +4262,12 @@ public final class MainActivity extends Activity {
 
     private void handle(String action, int exitCode, StatusModel result) {
         if ("ui-state".equals(action)) {
+            MAIN.removeCallbacks(noticeFallback);
             statusValid = result.validState(exitCode);
             if (statusValid) {
+                String previousChannel = WhatsNew.channel(status);
                 status = result;
+                if (!previousChannel.equals(WhatsNew.channel(status))) refreshAcknowledgement();
                 if (!status.jobRunning()) resetJobPoll();
                 render();
                 updateJobActions(!controlsLocked);
@@ -4048,6 +4282,7 @@ public final class MainActivity extends Activity {
                 }
                 if (statusFailureShown) clearResult();
                 updateWifiNotice();
+                updateReleaseNotice();
             } else {
                 dismissWifiNotice();
                 stateFailed(result);
@@ -4092,7 +4327,10 @@ public final class MainActivity extends Activity {
             scenarioPending = null;
             if (exitCode == 0 && start != null) mark(start);
         } else if ("job-read".equals(action)) {
-            if (exitCode == 0) acknowledgeJob.setVisibility(View.GONE);
+            if (exitCode == 0) {
+                acknowledgeJob.setVisibility(View.GONE);
+                unreadJob = null;
+            }
             return;
         } else if (action.startsWith("diag ") || "livepatch-status".equals(action)) {
             if (!action.equals(activeDiagAction)) return;
@@ -4242,6 +4480,17 @@ public final class MainActivity extends Activity {
     }
 
     private void render() {
+        StatusModel confirmed = previewStatus();
+        refreshLaneExample(confirmed);
+        if (commonExamples != null) commonExamples.update(confirmed);
+        news.update(confirmed);
+        int filterSlot = status.number("nav_slot", 0);
+        String mode = status.get("nav_filter", "");
+        navSelection.setText("damaged".equals(mode) ? t("필터 꺼짐 · 적용본 확인 필요", "Filter off · Check active file")
+                : !"on".equals(mode) ? t("길안내 필터 꺼짐", "Guidance filter off")
+                : filterSlot == 1 ? t("기본 프리셋 1 · 회전 우선", "Preset 1 · Turn priority")
+                : filterSlot == 2 ? t("기본 프리셋 2 · 최소 보정", "Preset 2 · Minimal changes")
+                : t("내 프리셋 ", "User preset ") + (filterSlot - 2) + " · r" + status.get("nav_revision", "?"));
         float d = density();
         displayProfile = ClimateLayoutSpec.DisplayProfile.resolve(
                 rawPanelWidthPx, rawPanelHeightPx, status.get("onebin_model", ""));
@@ -4255,7 +4504,7 @@ public final class MainActivity extends Activity {
                 DanpungIcons.dot(dp(10), recColor, recGlow), null, null, null);
         laneLine.setText(status.laneMetric());
         boolean hasUnsaved = status.on("unsaved");
-        unsavedLine.setText(hasUnsaved ? t("있음", "Yes") : t("없음", "None"));
+        unsavedLine.setText(status.unsavedLabel());
         unsavedLine.setTextColor(hasUnsaved ? DanpungColors.AMBER : DanpungColors.TEXT_SOFT);
         if (unsavedTile != null) {
             unsavedTile.setBackground(DanpungIcons.leftAccentSurface(d,

@@ -5,14 +5,20 @@ mod basic;
 mod cp_probe;
 mod detail;
 mod glob;
+mod literals;
 mod records;
+mod recent;
+mod route;
 mod shadow;
 mod shared;
 mod spec;
 
 pub use basic::BasicFilter;
+pub(crate) use basic::{control_failure, listen_failure, milestone};
+pub(crate) use route::Route;
+pub(crate) use recent::{Replay, Rows};
 pub(crate) use records::{climate_probe, media_ring_row, producer as record_producer, typed_kv_record};
-pub(crate) use shared::{stamp_shape as valid_stamp, mirrored_diagnostic, numeric_diagnostic};
+pub(crate) use shared::{cp_link_event, stamp_shape as valid_stamp, mirrored_diagnostic, numeric_diagnostic};
 pub use detail::DetailFilter;
 pub(crate) use detail::{export_line, high_signal};
 pub(crate) use detail::{
@@ -174,8 +180,6 @@ extern "C" fn on_hup(_: i32) {}
 
 extern "C" {
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-    fn umask(mask: u32) -> u32;
-    fn prctl(option: i32, ...) -> i32;
 }
 
 #[repr(C)]
@@ -235,6 +239,7 @@ impl Lines {
                 events: 1,
                 revents: 0,
             };
+            // SAFETY: one repr(C) pollfd is writable for this call.
             let r = unsafe { poll(&mut fd, 1, if sig != 0 { 0 } else { 100 }) };
             if r == 0 {
                 if sig != 0 {
@@ -254,6 +259,7 @@ impl Lines {
             if sig != 0 && !self.graceful {
                 return Err(sig);
             }
+            // SAFETY: chunk is writable for the requested byte count.
             let n = unsafe { read(0, chunk.as_mut_ptr(), chunk.len()) };
             if n < 0 {
                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
@@ -321,6 +327,7 @@ impl Lines {
 }
 
 pub(crate) fn install_signals() {
+    // SAFETY: callbacks have the signal ABI and do at most one atomic store.
     unsafe {
         signal(1, on_hup);
         signal(2, on_signal);
@@ -329,9 +336,7 @@ pub(crate) fn install_signals() {
 }
 
 pub(crate) fn set_comm(name: &std::ffi::CStr) {
-    unsafe {
-        prctl(15, name.as_ptr(), 0usize, 0usize, 0usize);
-    }
+    crate::sys::process::set_comm(name);
 }
 
 /// 두 필터 공통 동작.
@@ -416,9 +421,7 @@ pub(crate) fn run_filter(detail: bool, args: &[String]) -> i32 {
     let Some((dir, start)) = parse_start(args) else { return 64 };
     // 위치 인자는 셸 trap 계약(143/130), 서비스 플래그 형식은 남은 파이프를 소진하고 done을 기록한다.
     let graceful = args.first().is_some_and(|arg| arg.starts_with("--"));
-    unsafe {
-        umask(0o077);
-    }
+    crate::sys::process::private_files();
     install_signals();
     if detail {
         set_comm(c"DLogDetail");

@@ -12,6 +12,8 @@ use std::{
 mod layout;
 mod lock;
 mod modules;
+mod nav;
+pub(super) use nav::summary as guidance_summary;
 mod state;
 mod transaction;
 pub(super) use state::{aa_pause_next, climate_summary, ui};
@@ -123,7 +125,9 @@ fn valid(k: &str, v: &str) -> bool {
         "cp_dock" => matches!(v, "auto" | "bottom" | "left"),
         "cp_fps" => matches!(v, "60" | "30"),
         "cp_nav_db" => matches!(v, "0" | "3" | "6" | "9" | "12"),
-        "ar_speed" | "dist_round" | "aa_stock_lanes"
+        "aa_stock_lanes" => matches!(v, "off" | "on" | "estimate"),
+        "aa_roundabout" => matches!(v, "auto" | "cw" | "ccw"),
+        "ar_speed" | "dist_round" | "warn_guard" | "arrival_hold" | "boot_confirm" | "tunnel_guide"
         | "log" | "switch_autoplay" | "aa_climate" | "cp_climate"
         | "cp_theme" | "cp_keepbt" | "cp_stability" | "media_auto_popup" | CP_PAIR => matches!(v, "on" | "off"),
         _ => false,
@@ -133,6 +137,7 @@ fn stored(v: &str) -> &str {
     match v {
         "on" | "large" => "1",
         "off" | "normal" => "0",
+        "estimate" => "2",
         _ => v,
     }
 }
@@ -277,107 +282,18 @@ fn layout_valid(name: &str, value: &str) -> bool {
     normalize_aa_layout(value).is_some_and(|v| v == value)
 }
 
-const MAX_AA_LAYOUT: usize = 200;
+const MAX_AA_LAYOUT: usize = d_climate_wire::aa_layout::MAX_BYTES;
 
 pub(super) fn normalize_aa_layout(value: &str) -> Option<Cow<'_, str>> {
-    if matches!(value, "1" | "2" | "3" | "4" | "5" | "6" | "7") {
+    let spec = d_climate_wire::aa_layout::Spec::parse(value)?;
+    if !spec.needs_migration() {
         return Some(Cow::Borrowed(value));
     }
-    if value.len() > MAX_AA_LAYOUT {
-        return None;
-    }
-    let mut fields = value.split(':');
-    let (
-        Some(version @ ("v2" | "v3")),
-        Some(mode @ ("stepper" | "compact")),
-        Some(left),
-        Some(right),
-        None,
-    ) = (
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-    )
-    else {
-        return None;
-    };
-    const TOKENS: &[&str] = &[
-        "TEMP_DRV",
-        "TEMP_PASS",
-        "FAN_SPEED",
-        "FAN_DIR",
-        "AC",
-        "", // Stable token ID 5 is reserved for reading old AUTO layouts.
-        "RECIRC",
-        "DUAL",
-        "FRONT_DEF",
-        "REAR_DEF",
-        "SMART_SEAT_DRV",
-        "SMART_SEAT_PASS",
-        "HEAT_DRV",
-        "HEAT_PASS",
-        "VENT_DRV",
-        "VENT_PASS",
-        "HEAT_RL",
-        "HEAT_RR",
-        "STEER_HEAT",
-        "POWER", // Legacy ID 19. Like AUTO this is now a property, not a rail item.
-    ];
-    const LEGACY_AUTO_ID: usize = 5;
-    const LEGACY_AUTO: u32 = 1 << LEGACY_AUTO_ID;
-    const POWER: u32 = 1 << 19;
-    let mut seen = 0u32;
-    for side in [left, right].into_iter().filter(|s| *s != "-") {
-        for key in side.split(',') {
-            let i = if key == "AUTO" && version == "v2" {
-                LEGACY_AUTO_ID
-            } else {
-                TOKENS.iter().position(|k| !k.is_empty() && *k == key)?
-            };
-            let bit = 1 << i;
-            if seen & bit != 0 {
-                return None;
-            }
-            seen |= bit;
-        }
-    }
-    if (version == "v3" && seen & !POWER != 0)
-        || (version == "v2" && seen == 0)
-        || [(10, 12, 14), (11, 13, 15)]
-            .into_iter()
-            .any(|(smart, heat, vent)| {
-                seen & (1 << smart) != 0 && seen & ((1 << heat) | (1 << vent)) != 0
-            })
-    {
-        return None;
-    }
-    if seen & (LEGACY_AUTO | POWER) == 0 {
-        return Some(Cow::Borrowed(value));
-    }
-    let visible = |side: &str| {
-        let rail = side
-            .split(',')
-            .filter(|token| !matches!(*token, "AUTO" | "POWER"))
-            .collect::<Vec<_>>();
-        if rail.is_empty() {
-            "-".into()
-        } else {
-            rail.join(",")
-        }
-    };
-    let version = if seen & !(LEGACY_AUTO | POWER) == 0 {
-        "v3"
-    } else {
-        "v2"
-    };
-    Some(Cow::Owned(format!(
-        "{version}:{mode}:{}:{}",
-        visible(left),
-        visible(right)
-    )))
+    let mut text = String::with_capacity(value.len());
+    spec.write_custom(&mut text).ok()?;
+    Some(Cow::Owned(text))
 }
+
 fn layout_read(name: &str) -> String {
     if name.starts_with("cc.") {
         return layout::read_aa(name, false)
@@ -441,7 +357,7 @@ pub(super) fn app_guard_clean(args: &[String]) -> i32 {
     modules::app_guard_clean(args)
 }
 pub(super) fn recover_ui() {
-    if regular(&control(journal::JOURNAL)) {
+    if regular(&control(journal::JOURNAL)) || nav::pending() {
         if let Ok(_guard) = lock::SettingsLock::take(0) {
             let _ = transaction::recover();
         }
@@ -517,17 +433,18 @@ pub(super) fn run(args: &[String]) -> i32 {
     match a.as_slice() {
         ["set", key, _] if retired_property(key).is_some() => match transaction::retire(key) {
             Ok(()) => {
-                println!("은퇴한 설정을 정리했습니다: {key}");
+                replyln!("은퇴한 설정을 정리했습니다: {key}");
                 0
             }
             Err(_) => refuse(WRITE),
         },
+        [cmd, ..] if cmd.starts_with("nav-") => nav::run(&a),
         ["cp-stability", val] => transaction::set(schema::CP_STABILITY.key, val).unwrap_or_else(refuse),
         ["set", key, val] => transaction::set(key, val).unwrap_or_else(refuse),
         ["defaults"] => match transaction::reset() {
             Ok(log_changed) => {
                 drop(_guard);
-                println!("기본값으로 되돌렸습니다.");
+                replyln!("기본값으로 되돌렸습니다.");
                 if log_changed {
                     RECONCILE
                 } else {
@@ -543,11 +460,11 @@ pub(super) fn run(args: &[String]) -> i32 {
                 return refuse("차량 제어 배치 파일을 쓸 수 없습니다.");
             }
             if v.len() == 1 {
-                println!(
+                replyln!(
                     "차량 제어 배치 {v}번으로 맞췄습니다. 다음 Android Auto 연결부터 적용됩니다."
                 );
             } else {
-                println!("사용자 공조 배치를 저장했습니다. 다음 Android Auto 연결부터 적용됩니다.");
+                replyln!("사용자 공조 배치를 저장했습니다. 다음 Android Auto 연결부터 적용됩니다.");
             }
             0
         }
@@ -555,7 +472,7 @@ pub(super) fn run(args: &[String]) -> i32 {
             if layout_write("cpcc.layout", v).is_err() {
                 return refuse("CarPlay 공조 구성을 저장하지 못했습니다.");
             }
-            println!("CarPlay 공조 구성을 저장했습니다. 다음 CarPlay 연결부터 적용됩니다.");
+            replyln!("CarPlay 공조 구성을 저장했습니다. 다음 CarPlay 연결부터 적용됩니다.");
             0
         }
         [cmd, slot, ..] if cmd.contains("-preset-") => {
@@ -564,11 +481,21 @@ pub(super) fn run(args: &[String]) -> i32 {
             if layout_write(&format!("{kind}.preset.{slot}"), v).is_err() {
                 return refuse("프리셋을 변경하지 못했습니다.");
             }
-            println!("내 프리셋 {slot} 변경을 저장했습니다.");
+            replyln!("내 프리셋 {slot} 변경을 저장했습니다.");
             0
         }
         _ => refuse("알 수 없는 동작입니다."),
     }
+}
+
+pub(crate) fn restore_guidance() -> io::Result<()> {
+    let _guard = lock::SettingsLock::take(2).map_err(io::Error::other)?;
+    nav::restore_runtime()?;
+    let diag = if super::dev_on() { "1" } else { "0" };
+    if prop::get("sys.danpung.diag")? != diag {
+        prop::set("sys.danpung.diag", diag)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn with_install_lock<T>(f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
@@ -622,7 +549,7 @@ pub(super) fn retry_theme() -> i32 {
         if prop::get(prop::THEME_RETRY).as_deref().ok() == Some("done")
             && prop::get("sys.danpung.cptheme.guard").as_deref().ok() == Some("0")
         {
-            println!("테마 보호를 해제했습니다. iPhone을 다시 연결해 주세요.");
+            replyln!("테마 보호를 해제했습니다. iPhone을 다시 연결해 주세요.");
             return 0;
         }
     }
@@ -681,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn active_retired_and_alias_cover_46_distinct_properties() {
+    fn active_retired_and_alias_cover_53_distinct_properties() {
         let active: Vec<_> = public().collect();
         let retired_section = include_str!("../../../../schema/danpung_contract.toml")
             .split_once("[settings.retired]")
@@ -692,8 +619,8 @@ mod tests {
             .take_while(|l| !l.starts_with('['))
             .filter_map(|l| l.split_once(" = ").map(|p| p.0))
             .collect::<Vec<_>>();
-        assert_eq!(active.len(), 25);
-        assert_eq!(retired.len(), 20);
+        assert_eq!(active.len(), 30);
+        assert_eq!(retired.len(), 22);
         assert!(configured("detail_log").is_none());
         assert!(configured("cp_vehicle").is_none());
         assert_eq!(
@@ -710,7 +637,7 @@ mod tests {
             .chain(retired.into_iter().map(|s| retired_property(s).unwrap()))
             .chain([schema::CLEANUP_ALIAS])
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(all.len(), 46);
+        assert_eq!(all.len(), 53);
     }
 
     #[test]
@@ -721,6 +648,23 @@ mod tests {
         let key = "aa_stock_lanes";
         assert!(valid(key, "on") && valid(key, "off"));
         assert!(!valid(key, "1") && !valid(key, "auto"));
+        assert!(valid(key, "estimate"));
+        assert_eq!(stored("estimate"), "2");
+        assert_eq!(stored("on"), "1");
+        assert_eq!(defaults()["warn_guard"], "on");
+        assert_eq!(defaults()["arrival_hold"], "off");
+        assert_eq!(defaults()["tunnel_guide"], "off");
+        for key in ["tunnel_max_s", "tunnel_exit_s"] {
+            assert!(configured(key).is_none());
+            assert!(retired_property(key).is_some());
+            assert!(!defaults().contains_key(key));
+        }
+        assert_eq!(defaults()["boot_confirm"], "off");
+        assert_eq!(defaults()["aa_roundabout"], "auto");
+        for value in ["auto", "cw", "ccw"] {
+            assert!(valid("aa_roundabout", value));
+        }
+        assert!(!valid("aa_roundabout", "left"));
         assert!(!DEV_ONLY.contains(&key));
         for dev in [false, true] {
             let mut c = defaults();

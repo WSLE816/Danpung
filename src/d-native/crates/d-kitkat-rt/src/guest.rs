@@ -76,7 +76,8 @@ unsafe extern "system" fn probe(_env: JniEnv, _class: *mut c_void) -> i32 {
 /// # Safety
 /// 실제 JNI 함수표 또는 동일 호출 규약의 게스트 모의 함수표가 필요하다.
 pub unsafe fn jni_check(env: JniEnv, class: *mut c_void) -> i32 {
-    let Ok(_frame) = JniLocalFrameGuard::push(env) else {
+    // SAFETY: the KitKat test supplies its current JNI function table.
+    let Ok(_frame) = (unsafe { JniLocalFrameGuard::push(env) }) else {
         return 41;
     };
     let method = NativeMethod {
@@ -84,7 +85,8 @@ pub unsafe fn jni_check(env: JniEnv, class: *mut c_void) -> i32 {
         signature: c"()I".as_ptr(),
         function: probe as *mut c_void,
     };
-    if register_natives(env, class, &[method]).is_err() {
+    // SAFETY: class is local to the current frame. Probe has exactly the declared ()I ABI.
+    if unsafe { register_natives(env, class, &[method]) }.is_err() {
         return 42;
     }
     0
@@ -94,7 +96,8 @@ pub unsafe fn jni_check(env: JniEnv, class: *mut c_void) -> i32 {
 /// # Safety
 /// 실패하도록 설정된 게스트 모의 함수표가 필요하다.
 pub unsafe fn jni_oom_check(env: JniEnv) -> i32 {
-    match JniLocalFrameGuard::push(env) {
+    // SAFETY: use the test VM thread that simulates the pending OOM.
+    match unsafe { JniLocalFrameGuard::push(env) } {
         Ok(_) => 43,
         Err(_) => 0,
     }
@@ -126,22 +129,26 @@ pub unsafe fn bind_check(
     let mut contract = true;
     let prepare = |module: &BoundModule<'_>| {
         let own = module.symbol(symbol) as usize;
-        let table = module.table() as *const [u32; 2];
         contract = own != 0
             && own & !1 >= module.load_bias()
             && !module.handle().is_null()
             && module.symbol(c"dp_absent_symbol").is_null()
-            && table.is_aligned()
-            && table.read() == [2, 1];
+            && module.table_words::<2>() == Some(&[2, 1]);
         if let Some((lib, syms)) = dep {
             contract = contract && !syms.is_empty();
             for sym in syms {
-                let handle = dlopen(lib.as_ptr(), 0);
+                // SAFETY: lib is terminated. This probe owns the temporary handle.
+                let handle = unsafe { dlopen(lib.as_ptr(), 0) };
                 let direct = if handle.is_null() {
                     core::ptr::null_mut()
                 } else {
-                    let found = dlsym(handle, sym.as_ptr());
-                    dlclose(handle);
+                    // SAFETY: lookup before closing this handle. The comparison uses
+                    // only its numeric result and the module holds its own reference.
+                    let found = unsafe {
+                        let address = dlsym(handle, sym.as_ptr());
+                        dlclose(handle);
+                        address
+                    };
                     found
                 };
                 contract =
@@ -150,7 +157,8 @@ pub unsafe fn bind_check(
         }
         contract.then_some(ctx)
     };
-    match bind_with_table(name, symbol, target, build, prepare) {
+    // SAFETY: the fixture pins the module and its four-byte-aligned context.
+    match unsafe { bind_with_table(name, symbol, target, build, prepare) } {
         BindStatus::Bound => 0,
         BindStatus::Deferred => 1,
         BindStatus::Rejected if !contract => 3,
@@ -256,7 +264,7 @@ pub fn maps_check() -> i32 {
     if count(&[(VALID, 1), (LONG, 1), (b"a".as_slice(), 5000)], 2).is_some() {
         return 64;
     }
-    unsafe { syscall_check() }
+    syscall_check()
 }
 
 #[cfg(target_os = "android")]
@@ -277,27 +285,31 @@ mod flaky {
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
             .is_ok();
         if fail {
-            *os::__errno() = OPEN_ERRNO.load(Ordering::Relaxed);
+            // SAFETY: update only this probe thread’s Bionic errno.
+            unsafe { *os::__errno() = OPEN_ERRNO.load(Ordering::Relaxed) };
             return -1;
         }
-        os::open_maps()
+        // SAFETY: the probe caller takes sole ownership of a successful open.
+        unsafe { os::open_maps() }
     }
     /// 짝수 번째 호출은 errno를 남기고 -1, 나머지는 97 B 이하로 실제 read.
     pub(super) unsafe fn read(fd: c_int, data: *mut u8, len: usize) -> isize {
         let n = READS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         if n.is_multiple_of(2) {
             FAILED_READS.fetch_add(1, Ordering::Relaxed);
-            *os::__errno() = READ_ERRNO.load(Ordering::Relaxed);
+            // SAFETY: update only this probe thread’s Bionic errno.
+            unsafe { *os::__errno() = READ_ERRNO.load(Ordering::Relaxed) };
             return -1;
         }
-        os::read_fd(fd, data, len.min(97))
+        // SAFETY: the reader lent len writable bytes. Further limit the short read.
+        unsafe { os::read_fd(fd, data, len.min(97)) }
     }
 }
 
 /// 실제 maps 판독 경로(`ProcMaps::open_with` → `open_retrying`, `fill` → `read` 음수 반환 →
 /// Bionic `__errno()` → `read_chunk`)에서 EINTR 재시도와 그 밖의 errno 거부를 검사한다(65..70).
 #[cfg(target_os = "android")]
-unsafe fn syscall_check() -> i32 {
+fn syscall_check() -> i32 {
     use crate::binding::{os, scan};
     use core::sync::atomic::Ordering::Relaxed;
     let census = |maps: Option<os::ProcMaps>| {

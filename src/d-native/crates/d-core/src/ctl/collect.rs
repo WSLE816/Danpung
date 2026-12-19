@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! USB 복사가 끝날 때까지 닫힌 원본 파일과 USB 디렉터리의 신원을 유지한다.
 mod info;
+pub(crate) mod incidents;
+pub(super) mod filter_usb;
 mod timing;
 mod zip;
 use zip::Usb;
@@ -57,6 +59,7 @@ fn sync_fs(file: &File) -> io::Result<()> {
     unsafe extern "C" {
         fn syncfs(fd: i32) -> i32;
     }
+    // SAFETY: syncfs borrows the live mount descriptor only for this call.
     if unsafe { syncfs(file.as_raw_fd()) } == 0 {
         Ok(())
     } else {
@@ -591,7 +594,9 @@ impl InflateWindow<'_> {
         let mut copied = seed;
         while copied < len {
             let n = copied.min(len - copied);
-            run.copy_within(..n, copied);
+            let (initialized, tail) = run.split_at_mut_checked(copied).ok_or_else(bad)?;
+            let src = initialized.get(..n).ok_or_else(bad)?;
+            tail.get_mut(..n).ok_or_else(bad)?.copy_from_slice(src);
             copied += n;
         }
         self.append(&run[..len])
@@ -1028,16 +1033,20 @@ fn mask_roads_into(row: &[u8], out: &mut Vec<u8>) {
     out.clear();
     let mut tail = row;
     while let Some(at) = tail.windows(5).position(|w| w == b"road=") {
-        let value = &tail[at + 5..];
+        // The match includes the complete key. Never expose the unmasked
+        // tail if a future matcher violates that contract.
+        let Some((prefix, value)) = tail.split_at_checked(at + 5) else {
+            out.extend_from_slice(b"<masked>");
+            return;
+        };
+        out.extend_from_slice(prefix);
         let digits = value.iter().take_while(|v| v.is_ascii_digit()).count();
         if digits > 0 && value.get(digits) == Some(&b':') {
-            out.extend_from_slice(&tail[..at + 5]);
             out.extend_from_slice(b"<masked>");
             let end = value.iter().position(|b| b.is_ascii_whitespace()).unwrap_or(value.len());
             tail = &value[end..];
         } else {
             // A failed candidate can contain a later candidate after its '='.
-            out.extend_from_slice(&tail[..at + 5]);
             tail = value;
         }
     }
@@ -1207,6 +1216,7 @@ fn drop_cache(f: &File) -> bool {
         #[link_name = "posix_fadvise64"]
         fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
     }
+    // SAFETY: borrowed file, scalar offset/length and the off_t ABI selected above.
     unsafe { posix_fadvise(f.as_raw_fd(), 0, 0, POSIX_FADV_DONTNEED) == 0 }
 }
 
@@ -1222,6 +1232,7 @@ const SHA_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+#[derive(Clone)]
 pub(crate) struct Sha256 {
     state: [u32; 8],
     block: [u8; 64],
@@ -1532,6 +1543,9 @@ impl<W: Write> Write for Crc<W> {
 
 struct Member {
     source: Option<(PathBuf, Stamp)>,
+    // Sealed incidents can be read again through the original descriptor.
+    // Other inputs need a private copy of their filtered bytes.
+    incident: Option<incidents::Range>,
     relative: PathBuf,
     len: u64,
     sha: [u8; 32],
@@ -1566,7 +1580,7 @@ impl Member {
         time.sanitize += start.elapsed().saturating_sub((time.read - read) + (STAGE_IO.get() - stage_start));
         time.out_written = len;
         time.total += start.elapsed();
-        let member = Self { source, relative, len, sha, crc, time: *time };
+        let member = Self { source, incident: None, relative, len, sha, crc, time: *time };
         member.check_source()?;
         Ok(member)
     }
@@ -1589,6 +1603,7 @@ impl Write for StageWriter<'_> {
 struct Export {
     stage: File,
     files: Vec<Member>,
+    incidents: Vec<incidents::Slot>,
     failed_times: Vec<(PathBuf, FileTime)>,
     unsafe_files: u32,
     failed: bool,
@@ -1599,6 +1614,7 @@ impl Export {
         Ok(Self {
             stage: Prepared::spill_file()?,
             files: Vec::new(),
+            incidents: Vec::new(),
             failed_times: Vec::new(),
             unsafe_files: 0,
             failed: false,
@@ -1758,9 +1774,9 @@ struct Stats {
     last: String,
 }
 impl Stats {
-    fn segment(&mut self, dir: &Path) {
+    fn segment(&mut self, dir: &Path, name: &std::ffi::OsStr) {
         self.count += 1;
-        self.last = dir.file_name().unwrap().to_string_lossy().into_owned();
+        self.last = name.to_string_lossy().into_owned();
         if self.first.is_empty() {
             self.first = self.last.clone();
         }
@@ -1935,6 +1951,9 @@ fn usb_log(src: &Path, name: &str) -> io::Result<(Vec<u8>, FileTime)> {
 // Only names from the collector's vocabulary may appear in diagnostics. Spools
 // and old segments can contain arbitrary filenames; give those an opaque ordinal.
 fn trace_name(relative: &Path, index: usize) -> String {
+    if incidents::safe_label(relative) {
+        return relative.to_string_lossy().into_owned();
+    }
     let digits = |v: &str, min, max| (min..=max).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit());
     let known_dir = |dir: &str| {
         if matches!(dir, "seg" | "spool" | "before" | "nemesis" | "pending") { return true; }
@@ -2009,20 +2028,19 @@ fn write_payload(exp: &mut Export, base: &Path, upper: Option<u64>, trace: &mut 
             exp.source_dirs.push(d);
             continue;
         }
-        stats.segment(&d);
-        exp.dir(
-            &d,
-            &Path::new("seg").join(d.file_name().unwrap()),
-            false,
-        )?;
+        let name = d.file_name().ok_or(io::ErrorKind::InvalidData)?;
+        stats.segment(&d, name);
+        exp.dir(&d, &Path::new("seg").join(name), false)?;
     }
     for d in listed(&base.join("spool"))? {
-        exp.dir(&d, &Path::new("spool").join(d.file_name().unwrap()), true)?;
+        let name = d.file_name().ok_or(io::ErrorKind::InvalidData)?;
+        exp.dir(&d, &Path::new("spool").join(name), true)?;
     }
     exp.dir(&base.join("before"), Path::new("spool/before"), true)?;
     if regular(&saved) {
         exp.copy(saved, PathBuf::from("spool/marks.txt"), Format::Bytes);
     }
+    incidents::stage(base, exp)?;
     let log_files = exp.files.len();
     let mut usb_logs = 0;
     for (src, name) in [
@@ -2095,14 +2113,12 @@ fn snapshot_pin() -> io::Result<File> {
 }
 
 fn lock_snapshot(file: &File, budget: Duration) -> io::Result<()> {
-    unsafe extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
     let start = Instant::now();
     loop {
         interrupted()?;
-        if unsafe { flock(file.as_raw_fd(), 2 | 4) } == 0 {
+        let Err(err) = file.try_lock().map_err(io::Error::from) else {
             return Ok(());
-        }
-        let err = io::Error::last_os_error();
+        };
         let left = budget.saturating_sub(start.elapsed());
         if left.is_zero() || !matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) {
             return Err(err);
@@ -2128,8 +2144,8 @@ fn commit_archive(receipt: &str) -> io::Result<()> {
 
 fn reclaim(exp: Export, lost: &Path, lost_stamp: Option<Stamp>, collect: Instant, trace: &mut String) -> bool {
     let start = Instant::now();
-    let mut deleted = 0;
-    let mut pending = 0;
+    let mut pending = incidents::reclaim(&path(LOG), &exp.incidents);
+    let mut deleted = exp.incidents.len().saturating_sub(pending);
     for (src, identity) in exp.files.into_iter().filter_map(|m| m.source)
         .chain(lost_stamp.map(|s| (lost.to_owned(), s)))
     {
@@ -2219,6 +2235,9 @@ fn archive(usb: &Usb, block_io: Option<&BlockIo>, always: bool, session: bool, s
         stats.dropped, stats.lag, up_raw(), prepare.elapsed().as_millis(),
         sysinfo_time.as_millis(), started.elapsed().as_millis(),
     );
+    if !exp.incidents.is_empty() {
+        report.push_str(&format!("INCIDENTS included={} window_ms=60000 limit=10\n", exp.incidents.len()));
+    }
     report.push_str(&render_stats);
     use std::fmt::Write as _;
     for (i, m) in exp.files.iter().enumerate() {
@@ -2239,7 +2258,7 @@ fn archive(usb: &Usb, block_io: Option<&BlockIo>, always: bool, session: bool, s
     let start = Instant::now();
     let committed = interrupted().and_then(|_| commit_archive(&receipt)).is_ok();
     phase(trace, "receipt", started, start);
-    let originals = exp.files.iter().filter(|m| m.source.is_some()).count() + usize::from(lost_stamp.is_some());
+    let originals = exp.files.iter().filter(|m| m.source.is_some()).count() + exp.incidents.len() + usize::from(lost_stamp.is_some());
     let archive_name = published.name.clone();
     let confirmed = committed && published.cold && usb.confirmed(&published).is_ok();
     drop(published);
@@ -2253,7 +2272,7 @@ fn archive(usb: &Usb, block_io: Option<&BlockIo>, always: bool, session: bool, s
 }
 
 pub(super) fn sysinfo() -> i32 {
-    print!("{}", info::summary(0, &mut String::new()));
+    reply_raw!("{}", info::summary(0, &mut String::new()));
     0
 }
 pub(super) use info::health;
@@ -2264,6 +2283,7 @@ pub(super) fn run(explicit: Option<&str>, started: Instant, trace: &mut String) 
         fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
     }
     for sig in [1, 2, 15] {
+        // SAFETY: cancel has the signal ABI and only performs one atomic store.
         unsafe {
             signal(sig, cancel);
         }
@@ -2328,8 +2348,8 @@ pub(super) fn run(explicit: Option<&str>, started: Instant, trace: &mut String) 
                 "저장 완료."
             };
             phase(trace, "ui-ready", started, Instant::now());
-            println!("{message} {}. 이제 USB를 빼도 됩니다.", saved.archive_name);
-            if !recording { println!("기록 상태는 진단 탭에서 확인하세요."); }
+            replyln!("{message} {}. 이제 USB를 빼도 됩니다.", saved.archive_name);
+            if !recording { replyln!("기록 상태는 진단 탭에서 확인하세요."); }
             0
         }
         Err(e) => refuse(&format!("USB 저장 실패. 기록은 기기에 남아 있습니다. {e}")),
@@ -2359,7 +2379,12 @@ mod tests {
         lock_snapshot(&collecting, Duration::from_secs(1)).unwrap();
         release.join().unwrap();
         assert_eq!(lock_snapshot(&observer, Duration::ZERO).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        // fork can keep another descriptor alive until exec. Make that
+        // case deterministic and retain the immediate reacquisition check.
+        let duplicate = collecting.try_clone().unwrap();
         drop(collecting);
+        assert_eq!(lock_snapshot(&observer, Duration::ZERO).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        duplicate.unlock().unwrap();
         lock_snapshot(&observer, Duration::ZERO).unwrap();
     }
 
@@ -3680,7 +3705,7 @@ mod tests {
             assert_eq!(digest_file(File::open(&out).unwrap()).unwrap(), (len, sha));
             let new_t = t.elapsed();
             assert_eq!(fs::read(&out).unwrap(), old);
-            println!(
+            replyln!(
                 "{} plain={} out={} old(write+2 re-render)={:?} new(write+sha+fsync+1 readback)={:?}",
                 src.file_name().unwrap().to_string_lossy(),
                 plain.len(),
@@ -3708,7 +3733,7 @@ mod tests {
         let mut s = Sha256::new();
         s.update(&big);
         let _ = s.finish();
-        println!("encode old={a:?} new={b:?} decode old={c:?} new={d:?} sha256(16MiB)={:?}", t.elapsed());
+        replyln!("encode old={a:?} new={b:?} decode old={c:?} new={d:?} sha256(16MiB)={:?}", t.elapsed());
         fs::remove_dir_all(dir).unwrap();
     }
 }

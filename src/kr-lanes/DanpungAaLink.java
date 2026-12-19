@@ -95,11 +95,11 @@ final class DanpungAaLink {
 
     private static void logDiagnostic(String diagnostic) {
         try {
-            if (diagnostic != null && DanpungLog.on()) {
+            if (diagnostic != null && DanpungLog.metrics()) {
                 // Only GPM requires the bridge. KitKat exposes its bound package through ActivityThread.
                 if (!"absent".equals(diagnostic) || DanpungLane.packageFor("aa").equals(
                         Class.forName("android.app.ActivityThread").getMethod("currentPackageName").invoke(null))) {
-                    DanpungLog.i(DanpungLane.TAG, "aalink v=1 reason=" + diagnostic);
+                    DanpungLog.metric(DanpungLane.TAG, "aalink v=1 reason=" + diagnostic);
                 }
             }
         } catch (Throwable ignored) { /* Diagnostics must never interrupt an OEM hook. */ }

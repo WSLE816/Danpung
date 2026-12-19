@@ -394,6 +394,13 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         clearHandoff(p);
     }
 
+    // routeBegin clears this for every real update. A carried OEM field or a
+    // previously derived leg cannot certify the last distance of an entire trip.
+    static synchronized boolean tripMatches(Object route, int meters) {
+        Progress p = PROGRESS.get(route);
+        return meters >= 0 && p != null && p.trip == meters;
+    }
+
     /** Raw per-maneuver distance, captured while parsing that maneuver's own 0x5202. */
     public static synchronized void rawLeg(Object maneuver, int meters) {
         if (maneuver == null) return;
@@ -849,8 +856,23 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
             int packed = policy(73, f[0], f[1], f[2], f[3], f[5], f[4] | (approved ? 2 : 0));
             if (packed < 0) return null;
             int step = component instanceof Integer ? DanpungStandard.cpStep(((Integer) component).intValue(), f[7]) : 0;
-            return DanpungStandard.stockHeld(step, packed >>> 16, packed & 65535, projectionIcon, 0, f[6]);
+            return stockTurn(step, packed >>> 16, packed & 65535, projectionIcon, DanpungCpTurn.turnMeters(f[6]));
         } catch (Throwable ignored) { return null; }
+    }
+
+    static boolean explicitArrival() {
+        try { return "1".equals(android.os.SystemProperties.get("persist.danpung.arrival", "")); }
+        catch (Throwable unavailable) { return false; }
+    }
+
+    // With the shared option enabled, a near destination is still a destination.
+    // Only the phone's Arrived state produces type 3. Keep this true on angle reuse too.
+    static int[] stockTurn(int step, int shape, int direction, int icon, int meters) {
+        if (shape >= 112 && shape <= 114 && explicitArrival()) {
+            DanpungStandard.releaseHold();
+            return new int[] {shape, 0, 0, 65535};
+        }
+        return DanpungStandard.stockHeld(step, shape, direction, icon, 0, meters);
     }
 
     static int[] nativeTurn(int type, int driving, int junction, int angle, boolean present, int state) {

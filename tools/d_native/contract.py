@@ -7,7 +7,7 @@ from pathlib import Path
 
 NATIVE = Path(__file__).resolve().parents[2] / "src/d-native"
 SCHEMA = NATIVE / "schema/danpung_contract.toml"
-BUILD_VERSION = "1.0.0-r4"
+BUILD_VERSION = "1.0.1-r7"
 HEADER = NATIVE / "include/d_micro_abi_v2.h"
 RUST = NATIVE / "crates/d-kitkat-rt/src/abi_generated.rs"
 CONTRACT_RUST = NATIVE / "crates/d-common/src/contract_generated.rs"
@@ -81,8 +81,8 @@ def validate_settings(settings):
     cleanup = [*settings["public"].values(), *settings["retired"].values(), settings["cleanup_alias"]]
     counts = (len(settings["public"]), len(settings["retired"]), len(set(cleanup)))
     detail_in_retired = "detail_log" in settings["retired"] and "detail_log" not in settings["public"]
-    if counts != (25, 20, 46) or not detail_in_retired:
-        raise ValueError("설정 표면 25/20/46 불일치")
+    if counts != (30, 22, 53) or not detail_in_retired:
+        raise ValueError("설정 표면 32/20/53 불일치")
     if set(settings["public"]) != set(settings["defaults"]):
         raise ValueError("공개 설정 기본값 누락")
     oversized = {k for k in cleanup if len(k.encode()) > settings["max_writable_property_bytes"]}

@@ -120,7 +120,8 @@ fn empty_spool(dir: &Path, reclaim: bool) -> bool {
         && (!reclaim || fs::remove_dir(dir).is_ok())
 }
 
-pub(super) fn unsaved(locked: bool) -> bool {
+// Incident slots are independent. They never prevent a new recording.
+pub(super) fn ordinary_unsaved(locked: bool) -> bool {
     for d in segments() {
         if !empty_segment(&d) || segment_has_raw(&d) {
             return true;
@@ -132,7 +133,7 @@ pub(super) fn unsaved(locked: bool) -> bool {
     let root = path(LOG);
     for s in ["spool", "faults", "before"] {
         for p in entries(&root.join(s)) {
-            if !p.exists() || p.file_name().unwrap().as_encoded_bytes().starts_with(b".") {
+            if !p.exists() || p.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b".")) {
                 continue;
             }
             if s == "spool" && empty_spool(&p, locked) {
@@ -154,7 +155,7 @@ pub(super) fn trace_remaining(trace: &mut String) {
     let raw = raw_sources().filter(|(p, _)| regular(p) && nonempty(p)).count();
     trace.push_str(&format!(
         "REMAIN unsaved={} app_text={} aa_raw={} seg={} spool={} before={} faults={}\n",
-        unsaved(false) as u8, text_files().len(), raw, segments().len(),
+        super::unsaved() as u8, text_files().len(), raw, segments().len(),
         count("spool"), count("before"), count("faults")
     ));
 }
@@ -223,20 +224,26 @@ pub(super) fn ui() {
     } else {
         "none"
     };
-    println!("recording={}\nsession={}\nmode={}\npaused={}\nunsaved={}\nsegments={}\nfree_mib={}\nalert={alert}",
-        recording as u8,session as u8,if auto{"on"}else{"off"},(auto && first(&runfile("paused"))==boot()) as u8,unsaved(false) as u8,segments.len(),free_mib());
+    let incidents = collect::incidents::pending();
+    replyln!("recording={}\nsession={}\nmode={}\npaused={}\nunsaved={}\nsegments={}\nfree_mib={}\nalert={alert}",
+        recording as u8,session as u8,if auto{"on"}else{"off"},(auto && first(&runfile("paused"))==boot()) as u8,(incidents!=0 || ordinary_unsaved(false)) as u8,segments.len(),free_mib());
+    if incidents != 0 {
+        replyln!("incidents={incidents}");
+    }
     livepatch::print_status("lp_");
     if crate::usbwifi::watch::Status::current().is_some_and(|s| s.missing()) {
-        println!("wifi_notice=missing");
+        replyln!("wifi_notice=missing");
     }
     let j = jobs::job();
-    println!(
+    replyln!(
         "job={}\njob_kind={}\njob_rc={}\njob_unread={}",
         j.state, j.kind, j.rc, j.unread as u8
     );
     settings::ui();
+    replyln!("build_tier={}", crate::hooks::release_tier());
+    replyln!("boot_notice={}", crate::startup::status());
     let dir = path(CONF);
-    println!(
+    replyln!(
         "compat_tier={}\nonebin_model={}\nraw_log={}\ndetail_stream={}\nconf={}\nbuild={}",
         tier(),
         model(),
@@ -254,15 +261,11 @@ pub(super) fn ui() {
         livepatch::build()
     );
     let s = first(&root.join("scenario.state"));
-    let fields: Vec<_> = s.split_whitespace().collect();
-    let scenario = if fields.len() >= 3
-        && number(fields[0], 1, 40)
-        && number(fields[1], 1, 12)
-        && number(fields[2], 0, 3)
-    {
-        &fields[..3]
-    } else {
-        &["0", "0", "0"]
+    let mut fields = s.split_whitespace();
+    let scenario = match (fields.next(), fields.next(), fields.next()) {
+        (Some(n), Some(step), Some(result))
+            if number(n, 1, 40) && number(step, 1, 12) && number(result, 0, 3) => [n, step, result],
+        _ => ["0", "0", "0"],
     };
     let live = segments.last().and_then(|d| read_app_record(&d.join("live.kv"), 65536)).unwrap_or_default();
     let summary = live.lines().find_map(|l| l.strip_prefix("lane.summary=")).unwrap_or("none");
@@ -270,9 +273,9 @@ pub(super) fn ui() {
         let probe = if recording {
             segments.last().and_then(|d| cp_probe(d, &live)).unwrap_or("waiting")
         } else { "off" };
-        println!("cp_probe={probe}");
+        replyln!("cp_probe={probe}");
     }
-    println!(
+    replyln!(
         "scenario={}\nscenario_step={}\nscenario_result={}\nuptime_s={}\nlane_summary={summary}",
         scenario[0],
         scenario[1],
@@ -386,7 +389,7 @@ pub(super) fn link_history(dir: &Path) -> Option<String> {
 fn link_snapshot() {
     let dir = path("/data/data/com.daudio.app.dipo/files");
     if let Some(history) = link_history(&dir) {
-        print!("{history}");
+        reply_raw!("{history}");
     }
     for key in ["link", "link.prev"] {
         if dir.ancestors().any(Path::is_symlink) {
@@ -405,13 +408,13 @@ fn link_snapshot() {
         let lines: Vec<_> = payload.split('\n').collect();
         if lines.iter().all(|l| l.len() <= 32) && link_ok(&lines.join(" ")) {
             for line in lines {
-                println!("cp.{key}.{line}")
+                replyln!("cp.{key}.{line}")
             }
         }
     }
 }
 pub(super) fn diag(kind: &str) {
-    println!("recording={}", jobs::filter_live() as u8);
+    replyln!("recording={}", jobs::filter_live() as u8);
     if kind == "conn" {
         link_snapshot()
     }
@@ -426,7 +429,7 @@ pub(super) fn diag(kind: &str) {
                 && line.starts_with("cplink.")
                 && line.strip_prefix("cplink.native=").is_none_or(link_ok)
         {
-            println!("{line}")
+            replyln!("{line}")
         }
     }
 }
@@ -457,19 +460,25 @@ pub(super) fn bookmark(kind: &str, info: &str) -> io::Result<()> {
         .and_then(|mut f| writeln!(f, "kind={kind} up={} wall={wall} {info}", up_raw()))
 }
 pub(super) fn mark(args: &[&str]) -> i32 {
-    let (kind, info) = if args[0] == "mark" {
-        (
-            "symptom",
-            format!("id={} age={}", args[1], args.get(2).unwrap_or(&"0")),
-        )
-    } else {
-        (
+    let (kind, info, label) = match args {
+        ["mark", id, age @ ..] if age.len() <= 1 => {
+            let label = match *id {
+                "1" => "연결 실패",
+                "2" => "차선 없음",
+                "3" => "게이지",
+                "4" => "기타",
+                "5" => "소리 문제",
+                _ => return refuse("알 수 없는 표시입니다."),
+            };
+            let age = age.first().copied().unwrap_or("0");
+            ("symptom", format!("id={id} age={age}"), Some(label))
+        }
+        ["pattern-note", check, reason, gear, gpm, dipo, cps] => (
             "patgate",
-            format!(
-                "check={} reason={} gear={} gpm={} dipo={} cps={}",
-                args[1], args[2], args[3], args[4], args[5], args[6]
-            ),
-        )
+            format!("check={check} reason={reason} gear={gear} gpm={gpm} dipo={dipo} cps={cps}"),
+            None,
+        ),
+        _ => return refuse("알 수 없는 표시입니다."),
     };
     let write = bookmark(kind, &info);
     if write.is_err() {
@@ -479,10 +488,10 @@ pub(super) fn mark(args: &[&str]) -> i32 {
             1
         };
     }
-    if kind == "symptom" {
+    if let Some(label) = label {
         let up = uptime();
         let recording = jobs::filter_live();
-        if args[1] == "5" && recording {
+        if matches!(args, ["mark", "5", ..]) && recording {
             if let Some(d) = segments().pop() {
                 let p = d.join("audiowant.mark");
                 if !p.is_symlink() {
@@ -490,9 +499,7 @@ pub(super) fn mark(args: &[&str]) -> i32 {
                 }
             }
         }
-        let label = ["연결 실패", "차선 없음", "게이지", "기타", "소리 문제"]
-            [args[1].parse::<usize>().unwrap() - 1];
-        println!(
+        replyln!(
             "표시를 남겼습니다: {label}, 가동 시간 {up} 초{}",
             if recording {
                 ""

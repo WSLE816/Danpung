@@ -2,6 +2,8 @@
 //! Shared, bounded local IPC for the projection processes. Each library owns its
 //! own descriptors. No process, worker, cache or retry timer is started here.
 #![no_std]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
 #[cfg(test)]
 extern crate std;

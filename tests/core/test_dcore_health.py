@@ -235,6 +235,40 @@ class HealthTest(unittest.TestCase):
                 self.assertEqual(self.state(), expected_state)
                 self.assertFalse(fuse.exists(), f"{label}: unexpected dcrash.health")
 
+    def test_threadtime_fallback_uses_own_marker_not_old_incidents(self):
+        # On the recovery path logcat merges the two buffers as threadtime.
+        # Relay DCore's marker back through that stream, with its emitting PID.
+        (self.dir / "generation").write_text(f"v2 {GEN} {BOOT}\n")
+        with subprocess.Popen([self.qemu, self.exe, "health", "--stdin-threadtime"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=self.env) as proc:
+            try:
+                until = time.monotonic() + 3
+                while not (self.logs / "main").stat().st_size:
+                    self.assertLess(time.monotonic(), until)
+                    time.sleep(.01)
+                token = (self.logs / "main").read_bytes().split(b"\0")[1].decode()
+                lines = [
+                    "12-07 11:22:33.111 123 124 I CarPlayService: [ CarPlayService ] onScreenTimeout()",
+                    f"12-07 11:22:33.123 {proc.pid} {proc.pid} I DanpungNativeEpoch: {token}",
+                    "12-07 11:22:34.111 123 124 I GalReceiver: [VideoSink]playbackStart()",
+                    "12-07 11:22:35.111 123 124 E linker: dlopen failed libCarPlayCore",
+                ]
+                out, err = proc.communicate(("\n".join(lines) + "\n").encode(), timeout=8)
+                self.assertEqual((proc.returncode,out,err), (0,b"",b""))
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+        slots = list((self.dir.parent / "danpung-log/incidents").glob("*.cap"))
+        self.assertEqual(len(slots),1)
+        data = slots[0].read_bytes()
+        for field in (b"cause=native_module_failed", b"component=carplay", b"signal=load",
+                      b"aavideo v=1 ev=play", b"trigger=12-07 11:22:35.111"):
+            self.assertIn(field, data)
+        for private in (b"onScreenTimeout", b"dlopen failed", token.encode()):
+            self.assertNotIn(private, data)
+
     def test_binary_install_boot_with_kernel_headers(self):
         (self.dir / "generation").write_text(f"v2 {GEN} {BOOT}\n")
         trace = binary_row(24, 50, "linker", "dlopen failed libCarPlay")

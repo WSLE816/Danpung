@@ -25,7 +25,8 @@ static int available, nonnative_available = -1, refuse_registration;
 static int class_token, nonnative_token, pending, error;
 static int fail_get_region, fail_set_region;
 static int frames, pushes, pops, lookups, clears, registrations, writes;
-static void *registered[4];
+enum { METHOD_COUNT = 6 };
+static void *registered[METHOD_COUNT];
 static const void *slots[229], **env = slots;
 static const void *vm_slots[7], **vm = vm_slots;
 
@@ -74,14 +75,17 @@ static unsigned char check_exception(void *e) {
 
 static int register_methods(void *e, void *cls, const struct method *methods, int count) {
     static const char *const names[] = {
-        "nativeAbiVersion", "nativeEncodeLane", "nativeRecolourFrame", "nativeAaStepHint"
+        "nativeAbiVersion", "nativeEncodeLane", "nativeRecolourFrame", "nativeAaStepHint",
+        "nativeEncodeAaFrame", "nativeEncodeCpFrame"
     };
-    static const char *const signatures[] = {"()I", "([BIIII)Z", "([BIIZ[B)I", "(III)I"};
-    void *candidate[4];
-    for (int j = 0; j < 4; ++j) candidate[j] = 0;
+    static const char *const signatures[] = {
+        "()I", "([BIIII)Z", "([BIIZ[B)I", "(III)I", "([BII[B)Z", "([BJI)Z"
+    };
+    void *candidate[METHOD_COUNT];
+    for (int j = 0; j < METHOD_COUNT; ++j) candidate[j] = 0;
     ++registrations;
     if (e != &env || (cls != &class_token && cls != &nonnative_token) ||
-        !frames || pending || count != 4 || !methods)
+        !frames || pending || count != METHOD_COUNT || !methods)
         return -1;
     for (int i = 0; i < count; ++i) {
         const struct method *m = methods + i;
@@ -148,6 +152,57 @@ static void set_region(void *e, struct byte_array *a, int start, int size, const
         memcpy(a->bytes + start, src, size);
         ++writes;
     }
+}
+
+static int call_phone_frames(void) {
+    unsigned char (*aa)(void *, void *, struct byte_array *, int, int, struct byte_array *) = registered[4];
+    unsigned char (*cp)(void *, void *, struct byte_array *, long long, int) = registered[5];
+    if (!aa || !cp) return 125;
+    const unsigned char rows[] = {2, 0x11, 0x24, 1, 0x11};
+    source.length = sizeof(rows);
+    memcpy(source.bytes, rows, sizeof(rows));
+    output.length = 81;
+    for (int i = 0; i < 81; i++) output.bytes[i] = 0xcc;
+    int before = writes;
+    if (!aa(&env, &class_token, &source, 5, 3, &output) || writes != before + 1 ||
+        output.bytes[0] != 0xf1 || output.bytes[1] != 2 || output.bytes[2] != 0 ||
+        output.bytes[3] != 9 || output.bytes[4] != 3 || output.bytes[19] != 0x09 ||
+        output.bytes[20] != 0x0c || output.bytes[22] != 1 || output.bytes[66] != 0 ||
+        output.bytes[67] != 0xcc || memcmp(source.bytes, rows, sizeof(rows))) return 126;
+    before = writes;
+    source.bytes[4] = 0x2f;
+    if (aa(&env, &class_token, &source, 5, 3, &output) || writes != before) return 127;
+    source.bytes[4] = 0x11;
+    output.length = 80;
+    if (aa(&env, &class_token, &source, 5, 3, &output) || writes != before) return 128;
+    output.length = 81;
+    fail_set_region = 1;
+    if (aa(&env, &class_token, &source, 5, 3, &output) || writes != before ||
+        fail_set_region || pending || error) return 129;
+
+    /* ARM EABI의 64비트 인수와 마지막 차선의 3번 슬롯까지 전송되는지 검사한다. */
+    const long long info = 0x1c00000000000008LL;
+    for (int i = 0; i < 81; i++) source.bytes[i] = 0;
+    source.length = 81;
+    source.bytes[0] = 0xf1;
+    source.bytes[1] = 8;
+    source.bytes[2] = source.bytes[43] = 0x5a;
+    for (int i = 0; i < 8; i++) source.bytes[19 + 3 * i] = 1;
+    source.bytes[42] = 9;
+    if (cp(&env, &class_token, &source, info, 7) || writes != before ||
+        source.bytes[2] != 0x5a || source.bytes[3] != 0) return 130;
+    source.bytes[42] = 7;
+    pending = 1;
+    if (cp(&env, &class_token, &source, info, 7) || !pending || writes != before || error) return 131;
+    pending = 0;
+    fail_get_region = 1;
+    if (cp(&env, &class_token, &source, info, 7) || writes != before ||
+        fail_get_region || pending || error) return 132;
+    if (!cp(&env, &class_token, &source, info, 7) || writes != before + 1 ||
+        source.bytes[2] != 0 || source.bytes[3] != 3 || source.bytes[4] != 1 ||
+        source.bytes[10] != 9 || source.bytes[40] != 0x09 || source.bytes[41] != 0x0c ||
+        source.bytes[42] != 0 || source.bytes[43] != 0x5a || error || pending) return 133;
+    return 0;
 }
 
 static int call_registered(void) {
@@ -295,6 +350,8 @@ static int call_registered(void) {
     fail_set_region = 1;
     if (recolour(&env, &class_token, &source, 3, 2, 1, &output) != -1 ||
         pending || clears != prior_clears + 1 || writes != prior_writes || error) return 123;
+    int rc = call_phone_frames();
+    if (rc) return rc;
     if (frames || pushes != pops || pushes <= 1) return 124;
     return 0;
 }

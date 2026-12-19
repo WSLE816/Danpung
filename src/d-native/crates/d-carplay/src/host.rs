@@ -26,18 +26,23 @@ pub struct Session {
 }
 
 fn allocate<T>(value: T) -> *mut T {
-    let ptr = unsafe { alloc(Layout::new::<T>()) }.cast::<T>();
+    let layout = Layout::new::<T>();
+    if layout.size() == 0 { return ptr::null_mut(); }
+    // SAFETY: this non-zero layout matches Box<T>, used on the release path.
+    let ptr = unsafe { alloc(layout) }.cast::<T>();
     if !ptr.is_null() {
+        // SAFETY: the allocation has the alignment and exact size of T.
         unsafe { ptr.write(value) };
     }
     ptr
 }
 
 unsafe fn input<'a>(ptr: *const u8, len: usize, limit: usize) -> Option<&'a [u8]> {
-    if len > limit || ptr.is_null() {
+    if len > limit || len > isize::MAX as usize || ptr.is_null() {
         return None;
     }
-    Some(slice::from_raw_parts(ptr, len))
+    // SAFETY: the host lends a single initialized buffer for the call.
+    Some(unsafe { slice::from_raw_parts(ptr, len) })
 }
 
 #[no_mangle]
@@ -56,7 +61,8 @@ pub extern "C" fn dcp_host_new() -> *mut Session {
 #[no_mangle]
 pub unsafe extern "C" fn dcp_host_free(session: *mut Session) {
     if !session.is_null() {
-        drop(Box::from_raw(session));
+        // SAFETY: the host returns the sole live allocation from allocate exactly once.
+        unsafe { drop(Box::from_raw(session)) };
     }
 }
 
@@ -68,7 +74,8 @@ pub unsafe extern "C" fn dcp_host_info(
     wireless: i32,
     ready: i32,
 ) -> i32 {
-    let (Some(s), Some(frame)) = (session.as_mut(), input(frame, len, 512)) else {
+    // SAFETY: the host exclusively lends the session and a distinct read-only frame.
+    let (Some(s), Some(frame)) = (unsafe { (session.as_mut(), input(frame, len, 512)) }) else {
         return -1;
     };
     if !matches!(wireless, 0 | 1) || !matches!(ready, 0 | 1) {
@@ -134,7 +141,8 @@ pub extern "C" fn dcp_policy_new() -> *mut PolicyMailbox {
 #[no_mangle]
 pub unsafe extern "C" fn dcp_policy_free(mailbox: *mut PolicyMailbox) {
     if !mailbox.is_null() {
-        drop(Box::from_raw(mailbox));
+        // SAFETY: the host returns the sole live allocation from allocate exactly once.
+        unsafe { drop(Box::from_raw(mailbox)) };
     }
 }
 
@@ -144,7 +152,8 @@ pub unsafe extern "C" fn dcp_policy_sync(
     bytes: *const u8,
     len: usize,
 ) -> i32 {
-    let (Some(mailbox), Some(frame)) = (mailbox.as_ref(), input(bytes, len, 512)) else {
+    // SAFETY: the shared mailbox and independent input are live through publish.
+    let (Some(mailbox), Some(frame)) = (unsafe { (mailbox.as_ref(), input(bytes, len, 512)) }) else {
         return -1;
     };
     match mailbox.publish(frame) {
@@ -161,7 +170,8 @@ pub unsafe extern "C" fn dcp_host_info_from(
     wireless: i32,
     ready: i32,
 ) -> i32 {
-    let (Some(s), Some(mailbox)) = (session.as_mut(), mailbox.as_ref()) else {
+    // SAFETY: the mutable session and read-only policy handle are distinct.
+    let (Some(s), Some(mailbox)) = (unsafe { (session.as_mut(), mailbox.as_ref()) }) else {
         return -1;
     };
     if !matches!(wireless, 0 | 1) || !matches!(ready, 0 | 1) {
@@ -184,7 +194,12 @@ pub unsafe extern "C" fn dcp_host_info_from(
 
 #[no_mangle]
 pub unsafe extern "C" fn dcp_host_setup(session: *mut Session, offer: i32) -> i32 {
-    let Some(s) = session.as_mut() else { return -2 };
+    // SAFETY: the host lends a unique live session for this call.
+    let Some(s) = (unsafe { session.as_mut() }) else { return -2 };
+    setup(s, offer)
+}
+
+fn setup(s: &mut Session, offer: i32) -> i32 {
     let bits = match offer {
         -1 => None,
         0..=15 => Some(offer as u8),
@@ -197,21 +212,22 @@ pub unsafe extern "C" fn dcp_host_setup(session: *mut Session, offer: i32) -> i3
 
 #[no_mangle]
 pub unsafe extern "C" fn dcp_host_setup_from(session: *mut Session, mailbox: *const PolicyMailbox, offer: i32) -> i32 {
-    let (Some(s), Some(m)) = (session.as_mut(), mailbox.as_ref()) else { return -2 };
+    // SAFETY: the mutable session and read-only policy handle are distinct.
+    let (Some(s), Some(m)) = (unsafe { (session.as_mut(), mailbox.as_ref()) }) else { return -2 };
     s.policy = session_policy(m.policy(), s.policy);
-    dcp_host_setup(session, offer)
+    setup(s, offer)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn dcp_host_session_caps(session: *const Session) -> i32 {
-    session.as_ref().and_then(|s| s.latch.caps()).unwrap_or(-1)
+    // SAFETY: the host lends live read-only session state.
+    unsafe { session.as_ref() }.and_then(|s| s.latch.caps()).unwrap_or(-1)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn dcp_host_accepts_port(session: *const Session, port: u16) -> i32 {
-    session
-        .as_ref()
-        .map_or(-1, |s| i32::from(s.latch.accepts_port(port)))
+    // SAFETY: no mutable session calls may overlap this read.
+    unsafe { session.as_ref() }.map_or(-1, |s| i32::from(s.latch.accepts_port(port)))
 }
 
 #[no_mangle]
@@ -220,7 +236,8 @@ pub unsafe extern "C" fn dcp_host_catalog(
     out: *mut u8,
     capacity: usize,
 ) -> i32 {
-    let Some(s) = session.as_ref() else { return -1 };
+    // SAFETY: read-only borrow of the session until return.
+    let Some(s) = (unsafe { session.as_ref() }) else { return -1 };
     let catalog = match s.latch.mode() {
         Mode::S0 => return 0,
         Mode::S1 => Catalog::Standard,
@@ -234,14 +251,19 @@ pub unsafe extern "C" fn dcp_host_catalog(
     if out.is_null() || capacity < needed {
         return -1;
     }
-    catalog
-        .write_filtered(caps, slice::from_raw_parts_mut(out, needed))
-        .map_or(-1, |n| n as i32)
+    // SAFETY: the independent C output may be uninitialized. Initialize
+    // exactly the checked prefix before constructing a mutable Rust slice.
+    let bytes = unsafe {
+        out.write_bytes(0, needed);
+        slice::from_raw_parts_mut(out, needed)
+    };
+    catalog.write_filtered(caps, bytes).map_or(-1, |n| n as i32)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn dcp_host_stream_opened(session: *mut Session, port: u16) -> i32 {
-    let Some(s) = session.as_mut() else { return -1 };
+    // SAFETY: the host lends a unique live session for this call.
+    let Some(s) = (unsafe { session.as_mut() }) else { return -1 };
     if !s.latch.accepts_port(port) {
         return 0;
     }
@@ -268,11 +290,13 @@ pub unsafe extern "C" fn dcp_host_display_overlay(
     out: *mut u8,
     capacity: usize,
 ) -> i32 {
-    let Some(s) = session.as_ref() else { return -1 };
+    // SAFETY: read-only borrow of the session until return.
+    let Some(s) = (unsafe { session.as_ref() }) else { return -1 };
     if s.latch.mode() == Mode::S0 {
         return 0;
     }
-    let (Some(p), Some(bytes)) = (s.policy, input(stock, len, dcp_bplist::MAX_PAYLOAD_BYTES))
+    // SAFETY: the host lends this stock payload, distinct from the output buffer.
+    let (Some(p), Some(bytes)) = (unsafe { (s.policy, input(stock, len, dcp_bplist::MAX_PAYLOAD_BYTES)) })
     else {
         return -1;
     };
@@ -305,12 +329,14 @@ pub unsafe extern "C" fn dcp_host_display_overlay(
     if out.is_null() || capacity < overlay.len() {
         return -1;
     }
-    ptr::copy_nonoverlapping(overlay.as_ptr(), out, overlay.len());
+    // SAFETY: the caller owns capacity writable bytes disjoint from the new overlay.
+    unsafe { ptr::copy_nonoverlapping(overlay.as_ptr(), out, overlay.len()) };
     length
 }
 
 unsafe fn directory<'a>(path: *const u8, len: usize) -> Option<&'a Path> {
-    let name = core::str::from_utf8(input(path, len, 4096)?).ok()?;
+    // SAFETY: the caller supplies a directory buffer live for this borrow.
+    let name = core::str::from_utf8(unsafe { input(path, len, 4096) }?).ok()?;
     Some(Path::new(name))
 }
 
@@ -321,8 +347,9 @@ pub unsafe extern "C" fn dcp_theme_open(
     control: *const u8,
     control_len: usize,
 ) -> *mut ThemeFiles {
+    // SAFETY: both bounded directory inputs are borrowed only until open returns.
     let (Some(files), Some(control)) =
-        (directory(files, files_len), directory(control, control_len))
+        (unsafe { (directory(files, files_len), directory(control, control_len)) })
     else {
         return ptr::null_mut();
     };
@@ -336,10 +363,12 @@ pub unsafe extern "C" fn dcp_theme_validate(
     len: usize,
     monotonic_secs: u32,
 ) -> i32 {
-    let Some(t) = theme.as_ref() else { return -1 };
+    // SAFETY: the theme handle remains live for this operation.
+    let Some(t) = (unsafe { theme.as_ref() }) else { return -1 };
     let params = if len == 0 {
         &[]
-    } else if let Some(p) = input(params, len, 512) {
+    // SAFETY: a nonempty parameter block contains len readable bytes.
+    } else if let Some(p) = unsafe { input(params, len, 512) } {
         p
     } else {
         return -1;
@@ -349,7 +378,8 @@ pub unsafe extern "C" fn dcp_theme_validate(
 
 #[no_mangle]
 pub unsafe extern "C" fn dcp_theme_note(theme: *const ThemeFiles, outcome: i32) -> i32 {
-    let Some(t) = theme.as_ref() else { return -1 };
+    // SAFETY: the theme handle remains live for this operation.
+    let Some(t) = (unsafe { theme.as_ref() }) else { return -1 };
     let kind = match outcome {
         1 => RequestOutcome::Sent,
         2 => RequestOutcome::Parameters,
@@ -365,7 +395,8 @@ pub unsafe extern "C" fn dcp_theme_note(theme: *const ThemeFiles, outcome: i32) 
 #[no_mangle]
 pub unsafe extern "C" fn dcp_theme_close(theme: *mut ThemeFiles) {
     if !theme.is_null() {
-        drop(Box::from_raw(theme));
+        // SAFETY: the host returns the sole live allocation from allocate exactly once.
+        unsafe { drop(Box::from_raw(theme)) };
     }
 }
 
@@ -378,7 +409,8 @@ pub unsafe extern "C" fn dcp_host_ax1_physical(
     display_mm: *mut Dimensions,
     panel_mm: *mut Dimensions,
 ) -> i32 {
-    let Some(s) = session.as_ref() else { return -1 };
+    // SAFETY: read-only borrow of the session until return.
+    let Some(s) = (unsafe { session.as_ref() }) else { return -1 };
     let Some(p) = s.policy else { return -1 };
     if display_mm.is_null() || panel_mm.is_null() {
         return -1;
@@ -400,14 +432,12 @@ pub unsafe extern "C" fn dcp_host_ax1_physical(
     );
     match result {
         Ok(Some(mm)) => {
-            display_mm.write(Dimensions {
-                width: mm.width,
-                height: mm.height,
-            });
-            panel_mm.write(Dimensions {
-                width: mm.width,
-                height: mm.height,
-            });
+            // SAFETY: the caller supplies two independent writable outputs.
+            // Neither is read before writing its complete representation.
+            unsafe {
+                display_mm.write(Dimensions { width: mm.width, height: mm.height });
+                panel_mm.write(Dimensions { width: mm.width, height: mm.height });
+            }
             1
         }
         Ok(None) => 0,
@@ -421,14 +451,13 @@ pub unsafe extern "C" fn dcp_host_appearance_tick(
     foreground: i32,
     tickets: *mut [u32; 4],
 ) -> i32 {
-    let (Some(s), Some(out)) = (session.as_mut(), tickets.as_mut()) else {
-        return -1;
-    };
-    if !matches!(foreground, 0 | 1) {
-        return -1;
-    }
+    if tickets.is_null() || !matches!(foreground, 0 | 1) { return -1; }
+    // SAFETY: the session is uniquely borrowed; ticket storage is output-only.
+    let Some(s) = (unsafe { session.as_mut() }) else { return -1 };
     s.update_appearance();
-    *out = s.appearance.tick(foreground == 1);
+    let out = s.appearance.tick(foreground == 1);
+    // SAFETY: the caller provides space for four words, possibly uninitialized.
+    unsafe { tickets.write(out) };
     out.iter().filter(|&&t| t != 0).count() as i32
 }
 
@@ -436,7 +465,8 @@ pub unsafe extern "C" fn dcp_host_appearance_tick(
 pub unsafe extern "C" fn dcp_host_appearance_dispatch(
     session: *mut Session, foreground: i32, tickets: *mut [u32; 4]
 ) -> i32 {
-    let (Some(s), Some(tickets)) = (session.as_mut(), tickets.as_mut()) else { return -1 };
+    // SAFETY: dispatch takes a live session and the four initialized tickets from tick.
+    let (Some(s), Some(tickets)) = (unsafe { (session.as_mut(), tickets.as_mut()) }) else { return -1 };
     if !matches!(foreground, 0 | 1) { return -1; }
     s.update_appearance();
     *tickets = s.appearance.dispatch(*tickets, foreground == 1);
@@ -450,7 +480,8 @@ pub unsafe extern "C" fn dcp_host_appearance_complete(
     status: i32,
     http: u32,
 ) {
-    if let Some(s) = session.as_mut() {
+    // SAFETY: completion has exclusive access to this live session.
+    if let Some(s) = unsafe { session.as_mut() } {
         s.appearance.complete(ticket, status, http);
     }
 }
@@ -461,7 +492,8 @@ pub unsafe extern "C" fn dcp_link_start(
     len: usize,
     generation: i32,
 ) -> *mut LinkWorker {
-    let Some(bytes) = input(dir, len, 4096) else {
+    // SAFETY: the supplied directory bytes are borrowed for this call.
+    let Some(bytes) = (unsafe { input(dir, len, 4096) }) else {
         return ptr::null_mut();
     };
     let Ok(dir) = core::str::from_utf8(bytes) else {
@@ -514,7 +546,8 @@ impl LinkEvent {
 
 #[no_mangle]
 pub unsafe extern "C" fn dcp_link_event(worker: *const LinkWorker, event: *const LinkEvent) -> i32 {
-    let (Some(w), Some(ev)) = (worker.as_ref(), event.as_ref()) else {
+    // SAFETY: the worker and initialized event remain live during submission.
+    let (Some(w), Some(ev)) = (unsafe { (worker.as_ref(), event.as_ref()) }) else {
         return -1;
     };
     ev.decode()
@@ -528,7 +561,8 @@ pub unsafe extern "C" fn dcp_link_request(
     len: usize,
     at_ms: u32,
 ) -> i32 {
-    let (Some(w), Some(bytes)) = (worker.as_ref(), input(protocol, len, 8)) else {
+    // SAFETY: worker and protocol are borrowed only for request decoding.
+    let (Some(w), Some(bytes)) = (unsafe { (worker.as_ref(), input(protocol, len, 8)) }) else {
         return -1;
     };
     RequestFamily::parse(bytes).map_or(-1, |f| i32::from(w.submit(LinkInput::Request(f), at_ms)))
@@ -539,8 +573,10 @@ pub unsafe extern "C" fn dcp_link_finish(worker: *mut LinkWorker, drops: *mut u3
     if worker.is_null() || drops.is_null() {
         return -1;
     }
-    let worker = *Box::from_raw(worker);
-    drops.write(worker.drops());
+    // SAFETY: finalization takes the unique allocation back from the caller.
+    let worker = unsafe { *Box::from_raw(worker) };
+    // SAFETY: the independent destination is a writable u32, even on shutdown error.
+    unsafe { drops.write(worker.drops()) };
     worker.shutdown().map_or(-1, |()| 0)
 }
 
@@ -593,6 +629,33 @@ mod tests {
         assert!(len > 0, "overlay failed: {len}");
         out.truncate(len as usize);
         out
+    }
+
+    #[test]
+    fn host_outputs_can_be_fresh_uninitialized_c_storage() {
+        use core::mem::MaybeUninit;
+        let session = dcp_host_new();
+        assert!(!session.is_null());
+        let frame = make_frame(2, 0, 1, (1 << 1) | (1 << 2) | FLAG_SYNC_MAIN_MAP, "");
+        let mut tickets = MaybeUninit::<[u32; 4]>::uninit();
+        // SAFETY: a live, unique session, disjoint host buffers and a single free.
+        unsafe {
+            let count = dcp_host_appearance_tick(session, 1, tickets.as_mut_ptr());
+            let initialized = tickets.assume_init();
+            assert_eq!(initialized.iter().filter(|&&v| v != 0).count() as i32, count);
+            assert_eq!(dcp_host_info(session, frame.as_ptr(), frame.len(), 1, 1), 2);
+            let needed = dcp_host_catalog(session, ptr::null_mut(), 0);
+            assert!(needed > 0);
+            let mut space = std::vec![MaybeUninit::<u8>::uninit(); needed as usize + 1];
+            let dest = space.as_mut_ptr().cast::<u8>();
+            dest.add(needed as usize).write(0xa5);
+            assert_eq!(dcp_host_catalog(session, dest, needed as usize - 1), -1);
+            let n = dcp_host_catalog(session, dest, needed as usize);
+            assert!(n > 0 && n <= needed);
+            assert_eq!(dest.add(needed as usize).read(), 0xa5);
+            assert_eq!(slice::from_raw_parts(dest, 8), b"bplist00");
+            dcp_host_free(session);
+        }
     }
 
     #[test]

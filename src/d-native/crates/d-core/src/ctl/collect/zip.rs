@@ -8,6 +8,7 @@ const MAX_SIZE: u64 = u32::MAX as u64 - 1;
 fn member_name(path: &Path) -> io::Result<&str> {
     let name = path.to_str().ok_or_else(bad)?;
     let valid = match name.split('/').next().unwrap_or("") {
+        "incidents" => incidents::safe_label(path),
         "seg" | "spool" | "nemesis" => name.contains('/'),
         "sysinfo.txt" | "REPORT.txt" | "collect-trace.txt" | "storage-tree.tsv" => !name.contains('/'),
         _ => false,
@@ -63,7 +64,7 @@ fn entry(buf: &mut [u8], i: usize, m: &Member, name: &str) {
     put32(buf, i + 18, m.len as u32);
     put16(buf, i + 22, name.len() as u16);
 }
-fn emit(members: &[Member], layout: &Layout, stage: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
+fn emit(members: &[Member], layout: &Layout, stage: &mut impl Read, incidents: &[incidents::Slot], out: &mut impl Write) -> io::Result<()> {
     let mut buf = vec![0; BLOCK];
     for m in members {
         interrupted()?;
@@ -73,6 +74,10 @@ fn emit(members: &[Member], layout: &Layout, stage: &mut impl Read, out: &mut im
         entry(&mut header, 4, m, name);
         out.write_all(&header)?;
         out.write_all(name.as_bytes())?;
+        if let Some(range) = &m.incident {
+            range.write_to(incidents, m, &mut buf, out)?;
+            continue;
+        }
         let mut left = m.len;
         let mut crc = u32::MAX;
         while left != 0 {
@@ -116,7 +121,7 @@ pub(super) fn same_inode(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
-fn mount_identity(name: &str) -> Option<(u64, String)> {
+pub(super) fn mount_identity(name: &str) -> Option<(u64, String)> {
     let table = fs::read_to_string(path("/proc/self/mountinfo")).ok()?;
     let mut rows = table.lines().filter_map(|row| {
         let mut fields = row.split_ascii_whitespace();
@@ -159,10 +164,10 @@ impl Usb {
         usb.check()?;
         Ok(usb)
     }
-    fn root(&self) -> PathBuf {
+    pub(super) fn root(&self) -> PathBuf {
         format!("/proc/self/fd/{}", self.handle.as_raw_fd()).into()
     }
-    fn check(&self) -> io::Result<()> {
+    pub(super) fn check(&self) -> io::Result<()> {
         interrupted()?;
         let active = mounted(&self.name);
         #[cfg(test)]
@@ -218,7 +223,7 @@ impl Usb {
         let start = Instant::now();
         exp.stage.rewind()?;
         let mut out = BufWriter::with_capacity(BLOCK, Digest::new(&partial.file));
-        let emitted = emit(&exp.files, &layout, &mut exp.stage, &mut out).and_then(|()| out.flush());
+        let emitted = emit(&exp.files, &layout, &mut exp.stage, &exp.incidents, &mut out).and_then(|()| out.flush());
         let (digest, _) = out.into_parts();
         emitted?;
         let (_, bytes, sha) = digest.finish();
@@ -265,7 +270,7 @@ impl Usb {
     }
 }
 
-fn parent_barrier(dir: &File) -> io::Result<()> {
+pub(super) fn parent_barrier(dir: &File) -> io::Result<()> {
     match dir.sync_all() {
         Err(e) if matches!(e.raw_os_error(), Some(22 | 38 | 95)) => sync_fs(dir),
         other => other,
@@ -371,6 +376,7 @@ impl Partial<'_> {
         // collector's lifecycle lock and both names being free at this check.
         self.check(&self.tmp)?;
         self.check_destination(&root)?;
+        // SAFETY: both C strings and the pinned USB directory live through renameat.
         let result = if unsafe { renameat(fd, from.as_ptr(), fd, to.as_ptr()) } == 0 {
             self.renamed = true;
             Ok(())
@@ -409,6 +415,8 @@ fn rename_noreplace(fd: i32, from: &CString, to: &CString) -> io::Result<()> {
     const NR: c_long = 276;
     unsafe extern "C" { fn syscall(number: c_long, ...) -> c_long; }
     loop {
+        // SAFETY: Linux renameat2 number selected above. Both terminated names and
+        // our directory fd are live, with the single RENAME_NOREPLACE flag.
         if unsafe { syscall(NR, fd, from.as_ptr(), fd, to.as_ptr(), 1u32) } == 0 { return Ok(()); }
         let e = io::Error::last_os_error();
         if e.kind() != io::ErrorKind::Interrupted { return Err(e); }
@@ -456,7 +464,7 @@ mod tests {
         exp.stage.rewind().unwrap();
         let layout = Layout::new(&exp.files).unwrap();
         let mut out = Short(Vec::new(), false);
-        emit(&exp.files, &layout, &mut exp.stage, &mut out).unwrap();
+        emit(&exp.files, &layout, &mut exp.stage, &exp.incidents, &mut out).unwrap();
         let bytes = &out.0;
         assert_eq!(bytes.len() as u64, layout.total);
         assert_eq!(&bytes[..4], b"PK\x03\x04");
@@ -487,7 +495,9 @@ mod tests {
         assert!(usb.publish(&mut exp, Instant::now(), &mut String::new()).is_err());
         assert!(entries(&root.0).is_empty());
         assert_eq!(member_name(Path::new("storage-tree.tsv")).unwrap(), "storage-tree.tsv");
-        for path in ["seg/../REPORT.txt", "seg//event", "/seg/event", "seg/a\\b", "before/a", "sysinfo.txt/a", "storage-tree.tsv/a"] {
+        assert!(member_name(Path::new("incidents/i00000000000000000001/events.txt")).is_ok());
+        for path in ["incidents/private", "incidents/i1/events.txt",
+                     "incidents/i00000000000000000001/raw.bin", "seg/../REPORT.txt", "seg//event", "/seg/event", "seg/a\\b", "before/a", "sysinfo.txt/a", "storage-tree.tsv/a"] {
             assert!(member_name(Path::new(path)).is_err(), "{path}");
         }
     }

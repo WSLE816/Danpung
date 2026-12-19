@@ -157,6 +157,7 @@ mod unix {
     }
 
     fn socket_error() -> i32 {
+        // SAFETY: the platform libc provides a valid errno slot on this thread.
         match unsafe { *errno_address() } {
             4 => INTR,
             11 => AGAIN,
@@ -173,6 +174,7 @@ mod unix {
     impl FrameIo for Descriptors {
         fn now_ms(&self) -> Result<u32, i32> {
             let mut t = Timespec { sec: 0, nsec: 0 };
+            // SAFETY: the native timespec is fully writable during clock_gettime.
             if unsafe { clock_gettime(1, &raw mut t) } != 0
                 || t.sec < 0
                 || !(0..1_000_000_000).contains(&t.nsec)
@@ -190,6 +192,7 @@ mod unix {
                 events: 1,
                 revents: 0,
             });
+            // SAFETY: all three pollfd entries are writable and initialized.
             let result = unsafe { poll(fds.as_mut_ptr(), fds.len(), timeout_ms) };
             if result < 0 {
                 return Err(socket_error());
@@ -218,6 +221,8 @@ mod unix {
         }
 
         fn receive(&mut self, dst: &mut [MaybeUninit<u8>]) -> Result<usize, i32> {
+            // SAFETY: recv can initialize at most dst.len() bytes. Only the reported
+            // prefix is used, and the callback owner holds the descriptor until return.
             let n = unsafe { recv(self.data, dst.as_mut_ptr().cast(), dst.len(), 0x40) };
             if n < 0 {
                 Err(socket_error())
@@ -297,8 +302,11 @@ pub unsafe extern "C" fn dcp_read_frame_part(
         if dst.is_null() || (dst.addr() < frame_end && frame.addr() < dst_end) {
             return INVALID;
         }
+        // SAFETY: the host lends len writable bytes disjoint from the checked frame.
+        // The destination need not be initialized.
         unsafe { core::slice::from_raw_parts_mut(dst.cast::<MaybeUninit<u8>>(), len) }
     };
+    // SAFETY: the host lends this aligned, initialized record exclusively.
     unsafe { &mut *frame }.read_fds(
         data_fd,
         cancel_fd,

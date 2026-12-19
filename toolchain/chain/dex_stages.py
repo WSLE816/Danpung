@@ -987,6 +987,10 @@ _NAVI_DATA = ("com/mnsoft/navi/e/a.smali", "sendClusterData(I[I[D[Ljava/lang/Str
               "442d95e096a48d977d885098ebdf663bc3cbc058ddb89bf44239d942b601f84d")
 _NAVI_PARSER = ("com/mnsoft/navi/NativeCall.smali", "sendClusterParser([BI)V",
                 "f731c711186fed76f09fa51497d9f0cf9dbfa4ae66acf2e26d478ec58cc63276")
+_NAVI_WARN = ("com/mnsoft/navi/message/a.smali", "b(I[I[D[Ljava/lang/String;)V",
+              "32cef2557cdddaac5f7a0ae445e3cfcce95f2ced6239d7cc444f11238c459ca6")
+_NAVI_WARN_CALL = ("    invoke-virtual/range {v0 .. v10}, Lcom/hkmc/cluster/NavigationCluster;"
+                   "->updateNaviWarnDist2(IIIIIIIIII)V\n")
 _GPM_ROUTE = ("com/google/android/projection/service/GalReceiverService$8.smali",
               "onReceive(Landroid/content/Context;Landroid/content/Intent;)V",
               "e08ec4e5895a2d2efc3eb0c7985c0882ade696de0f4bd84df0e44481ff9af651")
@@ -1026,6 +1030,9 @@ STOCK_RESTORE_FRAGMENTS: dict[str, str] = {
         f"    iget v4, p0, {_GPM_TBT}->mDirection:I\n"
         "    invoke-static {v1, v2, v3, v4}, Lkr/danpung/DanpungTurn;->hudIcon(IIII)I\n"
         "    move-result v1\n"
+    ),
+    "navi-warning-return": (
+        "\n    invoke-static {p0, p1}, Lkr/danpung/DanpungStandard;->hudMsgStock(I[I)V\n"
     ),
     "navi-stock-cache": (
         "    move v12, v0\n"
@@ -1113,7 +1120,9 @@ STOCK_RESTORE_HOOKS: dict[str, tuple[dict, ...]] = {
                     "    :sswitch_57\n    :try_start_57\n"
                     "    invoke-static {}, Lcom/mnsoft/navi/message/a;->al()Lcom/hkmc/cluster/NavigationCluster;\n",
                     "    :sswitch_57\n"),
-        # The pinned lanes.navi-hud-msg hook also caches the frame at this same entry point.
+        # Do not send, gate or synthesize warning distances in the entry hook.
+        _stock_hook("lanes.navi-warning-return", _NAVI_WARN, "navi-warning-return",
+                    _NAVI_WARN_CALL, _NAVI_WARN_CALL),
     ),
     "HKMC_GPM": (
         _stock_hook("lanes.gpm-hud-icon", _GPM_HUD_LIST, "gpm-hud-icon",
@@ -1241,7 +1250,7 @@ def _cp_r1_wrapper(signature: str, delegate: str) -> str:
 
 
 def _route_primary_tbt(body: str, role: str) -> str:
-    """Branch at the existing final nine-argument OEM call. Keep the HUD tail on all outcomes."""
+    """Route the final OEM call. AA rejects unconfirmed HUD effects, CP retains its own lifecycle."""
     call = "    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V\n"
     bridge = "DCarPlayBridge" if role == "cp" else "DAaBridge"
     submit = (f"    invoke-static/range {{v0 .. v9}}, Lkr/danpung/dnative/{bridge};"
@@ -1260,6 +1269,12 @@ def _route_primary_tbt(body: str, role: str) -> str:
             f"{role}: primary TBT argument layout changed")
     restore = f"    const/4 v5, {value}\n\n"
     branch = submit + "\n    move-result v5\n\n"
+    if role != "cp":
+        # We are in a private delegate (not under an inline monitor). A
+        # superseded frame must not write either HUD channel or arm arrival.
+        branch += ("    if-gez v5, :danpung_tbt_confirmable\n\n"
+                   "    invoke-static {p0}, Lkr/danpung/DanpungNavBridge;->unconfirmed(Ljava/lang/Object;)V\n"
+                   "    return-void\n\n    :danpung_tbt_confirmable\n")
     if receipt:
         require(tail.count(receipt) == 1, f"{role}: missing primary success hook")
         if role == "cp":
@@ -1267,9 +1282,14 @@ def _route_primary_tbt(body: str, role: str) -> str:
                     < tail.find("DanpungStandard;->rawDistance()F"), "cp: primary receipt/HUD order changed")
         # 0 = confirmed. A negative result may already have changed the display. It is
         # neither a local retry permit nor a receipt for the new main owner.
-        branch += "    if-ltz v5, :danpung_tbt_done\n\n    if-eqz v5, :danpung_tbt_sent\n\n"
+        if role == "cp":
+            branch += "    if-ltz v5, :danpung_tbt_done\n\n"
+        branch += "    if-eqz v5, :danpung_tbt_sent\n\n"
         body = head + branch + restore + call + "\n    :danpung_tbt_sent\n" + tail
-        return body.replace(receipt, receipt + "\n    :danpung_tbt_done\n" + restore, 1)
+        # v1 and v8 still carry the actual icon and bar at both receipts.
+        bar = "barCp" if role == "cp" else "barAa"
+        confirm = f"    invoke-static {{v1, v8}}, Lkr/danpung/DanpungStandard;->{bar}(II)V\n"
+        return body.replace(receipt, receipt + confirm + "\n    :danpung_tbt_done\n" + restore, 1)
     return (head + branch + "    if-lez v5, :danpung_tbt_done\n\n" + restore + call +
             "\n    :danpung_tbt_done\n" + restore + tail)
 
@@ -1452,7 +1472,7 @@ def check_gpm_turn_dispatch(image: dv.DexImage) -> None:
     dispatchers = {caller: 2 if caller[1] == "access$800" else 1 for caller in expected.values()}
     # access$1200 inlines the destination and never enters the private setter.
     dispatchers[(_GPM_TBT, "access$1200", f"({_GPM_TBT})V")] = 1
-    correction = ("Lkr/danpung/dnative/DAaBridge;", "turnCorrection", "(II)I")
+    correction = ("Lkr/danpung/dnative/DAaBridge;", "turnCorrection", "(III)I")
     owners = []
     seen = set()
     for cls, info in image.classes.items():
@@ -1477,7 +1497,7 @@ def check_gpm_turn_dispatch(image: dv.DexImage) -> None:
                             f"GPM: selector no longer followed by main update at {caller} {pc}")
                     dispatchers[target] -= 1
     require(seen == expected.keys() and not any(dispatchers.values()), "GPM selector dispatch count changed")
-    require(owners == [((_GPM_TBT, "danpungUpdateTBTInfoOwned", "()V"), "static", 4)],
+    require(owners == [((_GPM_TBT, "danpungUpdateTBTInfoOwned", "()V"), "static", 8)],
             f"GPM turn correction must run once at the owned entry: {owners}")
 
 
@@ -1513,7 +1533,9 @@ def _restore_gpm_selectors(tools, stock_dir, work, new_dir, edits, bcp):
 _GPM_TURN_FIX = f"""
     iget v0, p0, {_GPM_TBT}->mDisplayType:I
     iget v1, p0, {_GPM_TBT}->mDirection:I
-    invoke-static {{v0, v1}}, Lkr/danpung/dnative/DAaBridge;->turnCorrection(II)I
+    invoke-static {{p0, v0}}, Lkr/danpung/DanpungNavBridge;->circleInput(Ljava/lang/Object;I)I
+    move-result v2
+    invoke-static {{v0, v1, v2}}, Lkr/danpung/dnative/DAaBridge;->turnCorrection(III)I
 
     move-result v0
     if-eqz v0, :danpung_turn_ready
@@ -1549,10 +1571,74 @@ def _apply_gpm_main_guard(old_dir: Path, new_dir: Path, edits: dict, spec: dict)
     after = before.replace(body, GPM_MAIN_WRAPPER + "\n\n" + owned, 1)
     release = table["releaseGuidance()V"]
     clear = _route_primary_tbt(release, "aa-clear")
+    # An uncertain main clear must not be replayed. Still let this owner
+    # release its independent trip and HUD slots after rechecking ownership.
+    uncertain = "    invoke-static {p0}, Lkr/danpung/DanpungNavBridge;->unconfirmed(Ljava/lang/Object;)V\n"
+    clear = _replace_once(clear, uncertain + "    return-void\n", uncertain + """
+    invoke-static {p0}, Lkr/danpung/DanpungNavBridge;->canClear(Ljava/lang/Object;)Z
+    move-result v5
+    if-nez v5, :danpung_tbt_done
+    return-void
+""")
+    # Preserve the HUD list, trip and destination as well as the main icon.
+    # GPM still ends the phone route immediately in onStatus(INACTIVE).
+    guard = "    invoke-static {p0}, Lkr/danpung/DanpungNavBridge;->canClear(Ljava/lang/Object;)Z\n"
+    clear = _replace_once(clear, guard + "\n    move-result v0\n", """    invoke-static {p0}, Lkr/danpung/DanpungNavBridge;->deferRelease(Ljava/lang/Object;)Z
+    move-result v0
+    if-eqz v0, :danpung_release_now
+    return-void
+
+    :danpung_release_now
+""" + guard + "\n    move-result v0\n")
+    destroy = table["destroy()V"]
+    require(destroy == old_table["destroy()V"] and destroy.count("->mClusterService:") == 2,
+            "GPM: unexpected manager teardown")
+    guarded_destroy = _replace_once(destroy, "    .registers 3\n", """    .registers 3
+    invoke-static {p0}, Lkr/danpung/DanpungNavBridge;->destroying(Ljava/lang/Object;)V
+""")
+    after = after.replace(destroy, guarded_destroy, 1)
+    blank = f"    invoke-direct {{p0}}, {_GPM_TBT}->sendHudBlank()V\n"
+    clear = _replace_once(clear, blank, blank +
+                          "\n    invoke-static {p0}, Lkr/danpung/DanpungNavBridge;->released(Ljava/lang/Object;)V\n")
     after = after.replace(release, clear, 1)
+    # The upstream list defaults a real FORK to straight. All three preview paths
+    # use this one selector. Keep its existing result for all other events.
+    ahead = table["aheadType(II)I"]
+    require(sha256_bytes(ahead.rstrip().encode()) == "82746fb5e629f68559d7096a00972a1f36a676f5dd8758798b594f5026d79113"
+            and ahead == old_table["aheadType(II)I"] and "->FORK:" not in ahead
+            and "->SLIGHT_TURN:" in ahead and before.count("->aheadType(II)I") == 3,
+            "GPM: unexpected ahead selector or callers")
+    changed = _replace_once(ahead, "    .registers 5\n", """    .registers 5
+
+    invoke-static {p1, p2}, Lkr/danpung/DanpungNavBridge;->aheadFork(II)I
+    move-result v0
+    if-eqz v0, :danpung_original_ahead
+    return v0
+    :danpung_original_ahead
+""")
+    after = after.replace(ahead, changed, 1)
+    # sendHudList was already checked by its hook anchor. Its deduplication
+    # key includes v2. Refresh a cached fork before comparing, then record
+    # the F2 bytes only after the real cluster call returned successfully.
+    hud = table["sendHudList()V"]
+    cache = f"    iget v4, p0, {_GPM_TBT}->mHudType:I\n"
+    record = "    invoke-static {v7}, Lkr/danpung/DanpungStandard;->hudTurnAa([B)V\n"
+    call = "    invoke-virtual {v0, v7}, Lcom/hkmc/cluster/NavigationCluster;->updateTPTurnListNew([B)V\n"
+    require(hud.index(cache) < hud.index(record) < hud.index(call), "GPM HUD cache order changed")
+    sent = _replace_once(hud, cache,
+        "    invoke-static {p0, v2}, Lkr/danpung/DanpungNavBridge;->nextIcon(Ljava/lang/Object;I)I\n"
+        "    move-result v2\n\n" + cache)
+    sent = _replace_once(_replace_once(sent, record, ""), call, call + "\n" + record)
+    after = after.replace(hud, sent, 1)
     target.write_text(after, encoding="utf-8", newline="\n")
 
     rows = edits[path_rel]
+    rows.append({"method": "destroy()V", "before_sha256": sha256_bytes(destroy.encode()),
+                 "after_sha256": sha256_bytes(guarded_destroy.encode())})
+    hud_row = next(r for r in rows if r["method"] == "sendHudList()V")
+    hud_row["after_sha256"] = sha256_bytes(sent.encode())
+    rows.append({"method": "aheadType(II)I", "before_sha256": sha256_bytes(ahead.encode()),
+                 "after_sha256": sha256_bytes(changed.encode())})
     release_row = next(r for r in rows if r["method"] == "releaseGuidance()V")
     release_row["after_sha256"] = hashlib.sha256(clear.encode()).hexdigest()
     row = next(r for r in rows if r["method"] == method_name)
@@ -1592,6 +1678,10 @@ def run_lanes(
 
     all_helper_files = sorted(p.relative_to(helper_smali_dir).as_posix() for p in helper_smali_dir.rglob("*.smali"))
     gpm_only_set = set(GPM_ONLY_HELPER_FILES)
+    gpm_only_set.update(n for n in all_helper_files if n.startswith((
+        "kr/danpung/DanpungRoutePolicy", "kr/danpung/DanpungRouteFilter",
+        "kr/danpung/DanpungAaRoute", "kr/danpung/DanpungArrival",
+    )))
     for rel in all_helper_files:
         text = (helper_smali_dir / rel).read_text(encoding="utf-8")
         if DAA_HELPER.fullmatch(rel) or "Lcom/google/android/projection/" in text:

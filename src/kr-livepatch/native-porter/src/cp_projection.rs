@@ -137,9 +137,7 @@ impl Anchor {
                 let address = va
                     .checked_add_signed(delta)
                     .ok_or("invalid import call address")?;
-                let op = block(image.data, range.file(address, 4)?, 4)?
-                    .try_into()
-                    .unwrap();
+                let op = crate::cp_elf::fixed(image.data, range.file(address, 4)?)?;
                 let branch = decode(address, op);
                 let valid = if let Some(symbol) = name.strip_prefix("sym:") {
                     let s = image.symbol(symbol)?;
@@ -285,7 +283,7 @@ pub fn apply(feature: &str, soname: &str, input: &[u8], payload: &[u8]) -> Resul
     // DTrampolineFooter occupies the last 32 B of the added RX segment.
     let footer = (size as usize)
         .checked_sub(32)
-        .filter(|f| f % 8 == 0 && (va as usize + f) % 8 == 0)
+        .filter(|f| f.is_multiple_of(8) && va.is_multiple_of(8))
         .ok_or("CarPlay footer alignment")?;
     let mut expected = b"DPTRMP02".to_vec();
     expected.extend_from_slice(&2u32.to_le_bytes());
@@ -344,6 +342,21 @@ pub fn apply(feature: &str, soname: &str, input: &[u8], payload: &[u8]) -> Resul
         let end = sum(loc, s.len as u32)?;
         let reloc: Vec<_> = elf.rel.range(loc.saturating_sub(3)..end).collect();
         let old = block(input, pos, s.len)?;
+        if !matches!(s.write, Write::Handler(..)) {
+            if !reloc.is_empty() {
+                return Err("unexpected relocation across CarPlay site");
+            }
+            if !repeat {
+                if a.label == "info" {
+                    let target = elf.symbol("AirPlayCopyServerInfo")?.value & !1;
+                    if old != branch(loc, target, true)? {
+                        return Err("AirPlayCopyServerInfo call mismatch");
+                    }
+                } else if hex(&sha256(old)) != s.before {
+                    return Err("CarPlay original site ABI mismatch");
+                }
+            }
+        }
         let next = match s.write {
             Write::Handler(stub, original) => {
                 if loc & 3 != 0
@@ -355,27 +368,9 @@ pub fn apply(feature: &str, soname: &str, input: &[u8], payload: &[u8]) -> Resul
                 }
                 sum(va, stub)?.to_le_bytes().to_vec()
             }
-            _ => {
-                if !reloc.is_empty() {
-                    return Err("unexpected relocation across CarPlay site");
-                }
-                if !repeat {
-                    if a.label == "info" {
-                        let target = elf.symbol("AirPlayCopyServerInfo")?.value & !1;
-                        if old != branch(loc, target, true)? {
-                            return Err("AirPlayCopyServerInfo call mismatch");
-                        }
-                    } else if hex(&sha256(old)) != s.before {
-                        return Err("CarPlay original site ABI mismatch");
-                    }
-                }
-                match s.write {
-                    Write::Bytes(data) => data.to_vec(),
-                    Write::Branch(stub) => branch(loc, sum(va, stub)?, false)?.to_vec(),
-                    Write::Call(stub) => branch(loc, sum(va, stub)?, true)?.to_vec(),
-                    _ => unreachable!(),
-                }
-            }
+            Write::Bytes(data) => data.to_vec(),
+            Write::Branch(stub) => branch(loc, sum(va, stub)?, false)?.to_vec(),
+            Write::Call(stub) => branch(loc, sum(va, stub)?, true)?.to_vec(),
         };
         if changes
             .iter()
@@ -431,7 +426,7 @@ mod tests {
             (
                 "iap2-session",
                 &fingerprints::IAP2,
-                "52a66cdb3416924264c359d564c8fa876324efff2efd9e2884972835e63399ef",
+                "4798ad49151a0934e581ef1aa55c4d864bffd9337923073adba5e64e6c383d81",
             ),
         ] {
             let before = fs::read(Path::new(&stock).join("lib").join(r.soname)).unwrap();

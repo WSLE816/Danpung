@@ -23,6 +23,8 @@ public final class DanpungStockJunction {
      * and any doubt, is stock (true).
      */
     public static boolean keep(Object cluster, int type, int[] values) {
+        // 0x17e9 has an independent OEM output. Observe only after it returns.
+        if (type == 0x17e9) return true;
         // Preserve the order of the two former hooks, including for frames suppressed below.
         DanpungStockCluster.msg(cluster, type, values);
         DanpungStandard.hudMsgStock(type, values);

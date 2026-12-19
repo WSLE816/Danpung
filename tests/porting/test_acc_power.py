@@ -391,7 +391,7 @@ public class AccProbe {
                 IMicomPowerService.state=0;
                 r.onReceive(null,event);check(stop,"0");
                 SystemProperties.set(test,"5678");
-                String[] slots={"sys.danpung.maptheme","sys.danpung.mtaa","sys.danpung.mtcp"};
+                String[] slots={"sys.danpung.maptheme","sys.danpung.mtfirst","sys.danpung.mtaa","sys.danpung.mtcp"};
                 for(String key:slots) SystemProperties.set(key,"before-stop");
                 r.onReceive(null,event);
                 for(String key:slots) check(key,"before-stop");

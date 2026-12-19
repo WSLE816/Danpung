@@ -127,10 +127,12 @@ fn read_cache(path: &Path) -> Option<String> {
         let leaf = parts.peek().is_none();
         let flags = crate::ctl::NOFOLLOW | 0o2000000 | if leaf { 0o4000 } else { DIRECTORY };
         let name = std::ffi::CString::new(name.as_bytes()).ok()?;
+        // SAFETY: name is a live NUL-terminated single component. No O_CREAT, so no mode.
         let fd = unsafe { openat(parent.as_raw_fd(), name.as_ptr(), flags) };
         if fd < 0 {
             return None;
         }
+        // SAFETY: successful openat returns one newly owned descriptor.
         parent = unsafe { fs::File::from_raw_fd(fd) };
         if leaf {
             if !parent.metadata().ok()?.is_file() {

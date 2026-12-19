@@ -185,7 +185,7 @@ fn golden_req_carries_signed_expected_and_650_ms_in_little_endian() -> Result<()
 
     for (offset, bad) in [(12, 33), (17, 0x8b)] {
         let mut malformed = bytes;
-        malformed[offset] = bad;
+        *malformed.get_mut(offset).ok_or(Error::InvalidField)? = bad;
         assert_eq!(Dcl1::decode(&malformed), Err(Error::InvalidField));
     }
     for (op, deadline) in [(33, 650), (0, 651)] {
@@ -252,7 +252,7 @@ fn bridge_rejects_unknown_ids_mistagged_writes_and_wrong_counts() -> Result<(), 
         (17, 9),
     ] {
         let mut malformed = frame;
-        malformed[offset] = bad;
+        *malformed.get_mut(offset).ok_or(Error::InvalidField)? = bad;
         assert_eq!(Dcb1::decode(&malformed), Err(Error::InvalidField));
     }
     let mut ret = [0; 49];
@@ -275,7 +275,7 @@ fn bridge_rejects_unknown_ids_mistagged_writes_and_wrong_counts() -> Result<(), 
     .encode(&mut lsn)?;
     for (offset, bad) in [(8, 2), (9, 0xff), (11, 7), (11, 9)] {
         let mut malformed = lsn;
-        malformed[offset] = bad;
+        *malformed.get_mut(offset).ok_or(Error::InvalidField)? = bad;
         assert_eq!(Dcb1::decode(&malformed), Err(Error::InvalidField));
     }
     Ok(())

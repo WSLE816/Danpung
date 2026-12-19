@@ -5,7 +5,11 @@
 //! 트램펄린 `cpc_stub_nav_alloc`이 바인딩과 무관하게 OEM 풀(1504 B × count) 끝에 0으로 채운
 //! 72 B 꼬리를 붙인다. `initialized`만 꼬리 +0에 DNAV를 게시하고, 나머지 훅은 DNAV를 확인한
 //! 뒤 스트림 로컬 필드와 원자 연산만 쓴다. OEM 세마포어/뮤텍스 안에서 실행되므로 락·할당이 없다.
-use core::{ptr, sync::atomic::{AtomicU32, Ordering}};
+#![deny(unsafe_op_in_unsafe_fn)]
+use core::{
+    ptr::{self, NonNull},
+    sync::atomic::{AtomicU32, Ordering},
+};
 use d_kitkat_rt::abi_generated::{D_CP_DNAV_MAGIC, D_CP_NAV_TAIL_BYTES};
 
 const NODE: usize = 1504;
@@ -28,7 +32,7 @@ const INIT_MS: usize = 13;
 const TARGET_RESTORED: usize = 14;
 const SHORT_PART: usize = 15;
 const SHORT_FULL: usize = 16;
-const _: () = assert!(4 * 18 == D_CP_NAV_TAIL_BYTES as usize);
+const _: () = assert!(core::mem::size_of::<Tail>() == D_CP_NAV_TAIL_BYTES as usize);
 
 /// 0, -3, -6, -9, -12 dB 안내음 감쇠에 대응하는 Q15 고정소수점 이득(32768 = 0 dB).
 pub const Q15_GAINS: [i32; 5] = [32_768, 23_198, 16_423, 11_627, 8_231];
@@ -54,48 +58,70 @@ pub fn attenuate_pcm16_le(pcm: &mut [u8], nav_db_code: u8) {
 }
 
 /// 한 지터 객체의 꼬리. 모든 접근은 같은 OEM 락 아래의 같은 스트림에서만 일어난다.
-pub struct Tail(*mut u32);
-
-unsafe fn word(base: *const u8, offset: usize) -> u32 {
-    ptr::read_unaligned(base.wrapping_add(offset).cast::<u32>())
+#[repr(C)]
+pub struct Tail {
+    magic: AtomicU32,
+    fields: [AtomicU32; 17],
 }
+
+/// # Safety
+/// The caller supplies a live OEM object with an initialized 4-byte field at offset.
+unsafe fn word(base: *const u8, offset: usize) -> u32 {
+    // SAFETY: the field is in the caller's live object. Do not assume natural alignment.
+    unsafe { ptr::read_unaligned(base.wrapping_add(offset).cast::<u32>()) }
+}
+
+/// # Safety
+/// The requested field must contain a native pointer, possibly null.
 unsafe fn pointer(base: *const u8, offset: usize) -> *mut u8 {
-    ptr::read_unaligned(base.wrapping_add(offset).cast::<*mut u8>())
+    // SAFETY: read the pointer as a pointer, without an integer round trip.
+    unsafe { ptr::read_unaligned(base.wrapping_add(offset).cast::<*mut u8>()) }
 }
 
 impl Tail {
-    /// 할당된 꼬리 위치. DNAV 게시 여부와 무관하다.
-    ///
     /// # Safety
-    /// q는 살아 있는 OEM RTPJitterBuffer이고 풀은 트램펄린이 72 B 꼬리를 붙여 할당했다.
-    unsafe fn slot(q: *const u8) -> Option<Self> {
-        let pool = pointer(q, 32);
-        if pool.is_null() {
+    /// q is null or a live OEM RTPJitterBuffer. Its pool must be allocated by
+    /// cpc_stub_nav_alloc using its immutable node count, with a zeroed 72-byte
+    /// tail. Keep it alive for the whole borrow and access the tail atomically.
+    unsafe fn slot<'a>(q: *const u8) -> Option<&'a Self> {
+        if q.is_null() {
             return None;
         }
-        let count = word(q, 60) as usize;
-        let offset = count.checked_mul(NODE)?;
-        Some(Self(pool.wrapping_add(offset).cast::<u32>()))
+        // SAFETY: +32 and +60 are the pointer and node count of the live OEM object.
+        let (pool, count) = unsafe { (pointer(q, 32), word(q, 60)) };
+        let pool = NonNull::new(pool)?;
+        let offset = count.checked_mul(NODE as u32)?;
+        let end = offset.checked_add(D_CP_NAV_TAIL_BYTES)?;
+        if end > i32::MAX as u32 || pool.as_ptr().addr().checked_add(end as usize).is_none() {
+            return None;
+        }
+        let data = NonNull::new(pool.as_ptr().wrapping_add(offset as usize))?.cast::<Self>();
+        if !data.is_aligned() {
+            return None;
+        }
+        // SAFETY: the checked offset uses the same 32-bit arithmetic as the
+        // allocation stub. The initialized tail is exclusively atomic, naturally
+        // aligned and borrowed only while the caller retains the stream.
+        Some(unsafe { data.as_ref() })
     }
+
     /// DNAV가 게시된 꼬리만 돌려준다.
     ///
     /// # Safety
-    /// [`Tail::slot`]과 같다.
-    pub unsafe fn of(q: *const u8) -> Option<Self> {
-        let t = Self::slot(q)?;
-        (t.magic().load(Ordering::Acquire) == D_CP_DNAV_MAGIC).then_some(t)
+    /// The allocation and lifetime requirements of slot apply until the borrow ends.
+    pub unsafe fn of<'a>(q: *const u8) -> Option<&'a Self> {
+        // SAFETY: the caller retains the zeroed tail for this stream.
+        let t = unsafe { Self::slot(q) }?;
+        (t.magic.load(Ordering::Acquire) == D_CP_DNAV_MAGIC).then_some(t)
     }
-    fn magic(&self) -> &AtomicU32 {
-        unsafe { AtomicU32::from_ptr(self.0) }
-    }
-    fn atomic(&self, i: usize) -> &AtomicU32 {
-        unsafe { AtomicU32::from_ptr(self.0.wrapping_add(1).wrapping_add(i)) }
-    }
+
     fn get(&self, i: usize) -> u32 {
-        self.atomic(i).load(Ordering::Relaxed)
+        self.fields.get(i).map_or(0, |v| v.load(Ordering::Relaxed))
     }
     fn set(&self, i: usize, v: u32) {
-        self.atomic(i).store(v, Ordering::Relaxed)
+        if let Some(slot) = self.fields.get(i) {
+            slot.store(v, Ordering::Relaxed);
+        }
     }
     fn bump(&self, i: usize) {
         let v = self.get(i);
@@ -104,43 +130,62 @@ impl Tail {
         }
     }
     pub fn policy(&self) -> u32 {
-        self.atomic(POLICY).load(Ordering::Acquire)
+        self.fields[POLICY].load(Ordering::Acquire)
     }
     /// 진단 요약: policy, codec, hz, channels, rebuffers, graces, saved_wakes, short_part, short_full, init_ms.
     pub fn summary(&self) -> [u32; 10] {
-        [POLICY, CODEC, HZ, CHANNELS, REBUFFERS, GRACES, SAVED_WAKES, SHORT_PART, SHORT_FULL, INIT_MS]
-            .map(|i| self.get(i))
+        [
+            POLICY,
+            CODEC,
+            HZ,
+            CHANNELS,
+            REBUFFERS,
+            GRACES,
+            SAVED_WAKES,
+            SHORT_PART,
+            SHORT_FULL,
+            INIT_MS,
+        ]
+        .map(|i| self.get(i))
     }
 }
 
 /// # Safety
 /// stream은 초기화를 성공한 OEM 오디오 스트림이고 같은 스레드가 소유한다.
 pub unsafe fn initialized(stream: *mut u8) {
-    if word(stream, 4) != 101 {
+    // SAFETY: stream is owned by this initializer. Offset +4 is the stream type.
+    if stream.is_null() || unsafe { word(stream, 4) } != 101 {
         return;
     }
     let q = stream.wrapping_add(40);
-    let Some(t) = Tail::slot(q) else { return };
-    // LPCM 전달과 Opus 복호 모두 이 작업자를 쓴다. Init은 조건·뮤텍스·스레드 생성 성공 뒤에만
-    // 이 핸들을 게시한다.
-    if pointer(q, 8) != q.wrapping_add(4)
-        || pointer(q, 16) != q.wrapping_add(12)
-        || pointer(q, 24) != q.wrapping_add(20)
-    {
-        return;
-    }
-    let hz = word(q, 68);
-    let channels = word(q, 92);
-    let codec = match word(q, 72) {
-        0x6f70_7573 => 1, // opus
-        0x6c70_636d => 2, // lpcm
-        _ => 0,
+    // SAFETY: init succeeded after the OEM allocated the pool and before its
+    // publication. The fields below are fixed in the verified 32-bit layout.
+    let (t, hz, channels, codec, sample_bytes, target) = unsafe {
+        let Some(t) = Tail::slot(q) else { return };
+        if pointer(q, 8) != q.wrapping_add(4)
+            || pointer(q, 16) != q.wrapping_add(12)
+            || pointer(q, 24) != q.wrapping_add(20)
+        {
+            return;
+        }
+        let codec = match word(q, 72) {
+            0x6f70_7573 => 1, // Opus
+            0x6c70_636d => 2, // LPCM
+            _ => 0,
+        };
+        (
+            t,
+            word(q, 68),
+            word(q, 92),
+            codec,
+            word(q, 124),
+            word(q, 164),
+        )
     };
     let mut policy = u32::from(codec != 0);
-    if codec == 1 && hz == 48_000 && channels == 1 && word(q, 124) == 2 {
+    if codec == 1 && hz == 48_000 && channels == 1 && sample_bytes == 2 {
         policy = 2;
     }
-    let target = word(q, 164);
     let mut init = target;
     for i in 0..17 {
         t.set(i, 0);
@@ -152,11 +197,12 @@ pub unsafe fn initialized(stream: *mut u8) {
     t.set(TARGET_RESTORED, u32::from(policy != 2));
     if policy == 2 {
         init = init.max(180);
-        ptr::write_unaligned(q.wrapping_add(164).cast::<u32>(), init);
+        // SAFETY: the initializer still owns the OEM target field.
+        unsafe { ptr::write_unaligned(q.wrapping_add(164).cast::<u32>(), init) };
     }
     t.set(INIT_MS, init);
-    t.atomic(POLICY).store(policy, Ordering::Release);
-    t.magic().store(D_CP_DNAV_MAGIC, Ordering::Release);
+    t.fields[POLICY].store(policy, Ordering::Release);
+    t.magic.store(D_CP_DNAV_MAGIC, Ordering::Release);
 }
 
 /// 두 호출 지점 모두 q의 조건 뮤텍스를 이미 쥐고 있다. OEM 복호기는 한 번에 큐 전체를
@@ -165,7 +211,8 @@ pub unsafe fn initialized(stream: *mut u8) {
 /// # Safety
 /// [`Tail::of`]와 같고, signal은 OEM이 넘긴 원래 pthread_cond_signal 호출이다.
 pub unsafe fn signal(q: *const u8, signal: impl FnOnce() -> i32) -> i32 {
-    if let Some(t) = Tail::of(q) {
+    // SAFETY: the caller holds this live jitter object for the duration of the hook.
+    if let Some(t) = unsafe { Tail::of(q) } {
         if t.policy() != 0 {
             t.set(PENDING_WAKE, 1);
         }
@@ -176,13 +223,15 @@ pub unsafe fn signal(q: *const u8, signal: impl FnOnce() -> i32) -> i32 {
 /// # Safety
 /// [`signal`]과 같고, wait는 원래 pthread_cond_wait 호출이다.
 pub unsafe fn wait(q: *const u8, wait: impl FnOnce() -> i32) -> i32 {
-    let tail = Tail::of(q);
+    // SAFETY: the stream remains alive across the OEM wait, which reacquires its lock.
+    let tail = unsafe { Tail::of(q) };
     if let Some(t) = &tail {
         if t.policy() != 0 {
-            if *q.wrapping_add(28) != 0 {
+            // SAFETY: the non-null queue is locked and +28 is the OEM ready byte.
+            if unsafe { *q.wrapping_add(28) } != 0 {
                 return 0;
             }
-            if t.atomic(PENDING_WAKE).swap(0, Ordering::Relaxed) != 0 {
+            if t.fields[PENDING_WAKE].swap(0, Ordering::Relaxed) != 0 {
                 t.bump(SAVED_WAKES);
                 return 0;
             }
@@ -200,20 +249,27 @@ pub unsafe fn wait(q: *const u8, wait: impl FnOnce() -> i32) -> i32 {
 /// # Safety
 /// [`Tail::of`]와 같다.
 pub unsafe fn begin(q: *mut u8, bytes: u32) {
-    let Some(t) = Tail::of(q) else { return };
+    // SAFETY: the caller keeps q and its tail valid and locked.
+    let Some(t) = (unsafe { Tail::of(q) }) else {
+        return;
+    };
     if t.policy() != 2 {
         return;
     }
-    if t.get(TARGET_RESTORED) == 0 && (word(q, 176) != 0 || word(q, 180) != 0) {
-        ptr::write_unaligned(q.wrapping_add(164).cast::<u32>(), t.get(ORIG_TARGET_MS));
+    // SAFETY: the queue lock protects the OEM playout state and target at +164.
+    if t.get(TARGET_RESTORED) == 0 && unsafe { word(q, 176) != 0 || word(q, 180) != 0 } {
+        // SAFETY: write the same field read at initialization, under the queue lock.
+        unsafe { ptr::write_unaligned(q.wrapping_add(164).cast::<u32>(), t.get(ORIG_TARGET_MS)) };
         t.set(TARGET_RESTORED, 1);
     }
-    let cursor = word(q, 168);
+    // SAFETY: read the OEM sample cursor under its lock.
+    let cursor = unsafe { word(q, 168) };
     let requested = t.get(REQUESTED);
     let full = requested != 0
         && t.get(COPIED) == requested
         && t.get(END) == cursor
-        && *q.wrapping_add(185) == 0;
+        // SAFETY: +185 is the reset byte of the same locked queue.
+        && unsafe { *q.wrapping_add(185) } == 0;
     t.set(PRIOR_FULL, u32::from(full));
     t.set(COPIED, 0);
     let next = if bytes == 256 { 128 } else { 0 };
@@ -226,7 +282,8 @@ pub unsafe fn begin(q: *mut u8, bytes: u32) {
 /// # Safety
 /// [`Tail::of`]와 같고, copy는 원래 memcpy 호출이다.
 pub unsafe fn copy(q: *const u8, bytes: u32, copy: impl FnOnce() -> *mut u8) -> *mut u8 {
-    copy_with_gain(q, bytes, 0, copy)
+    // SAFETY: identical callback contract, with attenuation disabled.
+    unsafe { copy_with_gain(q, bytes, 0, copy) }
 }
 
 /// 실제 복호 결과 memcpy를 수행하고, DNAV 안내음 스트림(`policy != 0`)이면 `nav_db_code` 감쇠를 적용한다.
@@ -239,7 +296,9 @@ pub unsafe fn copy_with_gain(
     nav_db_code: u8,
     copy: impl FnOnce() -> *mut u8,
 ) -> *mut u8 {
-    if let Some(t) = Tail::of(q) {
+    // SAFETY: the caller holds this live jitter object for the duration of the hook.
+    let tail = unsafe { Tail::of(q) };
+    if let Some(t) = tail {
         if t.policy() == 2 && t.get(REQUESTED) != 0 && bytes & 1 == 0 {
             t.set(COPIED, t.get(COPIED).wrapping_add(bytes >> 1));
         }
@@ -248,9 +307,12 @@ pub unsafe fn copy_with_gain(
     if nav_db_code != 0
         && !dst.is_null()
         && bytes >= 2
-        && Tail::of(q).is_some_and(|t| t.policy() != 0)
+        && bytes <= i32::MAX as u32
+        && tail.is_some_and(|t| t.policy() != 0)
     {
-        let pcm = core::slice::from_raw_parts_mut(dst, bytes as usize);
+        // SAFETY: memcpy returned exclusive initialized PCM storage for the
+        // requested byte count. It is distinct from the jitter metadata.
+        let pcm = unsafe { core::slice::from_raw_parts_mut(dst, bytes as usize) };
         attenuate_pcm16_le(pcm, nav_db_code);
     }
     dst
@@ -261,7 +323,10 @@ pub unsafe fn copy_with_gain(
 /// # Safety
 /// [`Tail::of`]와 같다.
 pub unsafe fn short(q: *const u8, missing: u32, first_missing: u32) -> i32 {
-    let Some(t) = Tail::of(q) else { return 0 };
+    // SAFETY: called on a live, locked OEM queue as required by Tail::of.
+    let Some(t) = (unsafe { Tail::of(q) }) else {
+        return 0;
+    };
     let requested = t.get(REQUESTED);
     let partial = missing > 0 && missing < requested;
     let full = requested != 0 && missing >= requested;
@@ -275,11 +340,16 @@ pub unsafe fn short(q: *const u8, missing: u32, first_missing: u32) -> i32 {
     if t.policy() == 2
         && t.get(PRIOR_FULL) != 0
         && first_missing.wrapping_add(missing) == t.get(END)
-        && ((partial && copied == requested.wrapping_sub(missing) && word(q, 84) >= requested)
+        && ((partial
+            && copied == requested.wrapping_sub(missing)
+            // SAFETY: +84 holds the locked queue depth, read only for partial loss.
+            && unsafe { word(q, 84) } >= requested)
             || (missing == 128 && requested == missing && copied == 0))
     {
-        let pending = pointer(q, 52);
-        if !pending.is_null() && word(pending, 12) == first_missing {
+        // SAFETY: the held queue lock pins the optional pending node at +52.
+        let pending = unsafe { pointer(q, 52) };
+        // SAFETY: a non-null pending node contains an initialized timestamp at +12.
+        if !pending.is_null() && unsafe { word(pending, 12) } == first_missing {
             t.set(PRIOR_FULL, 0);
             t.bump(GRACES);
             return 1;
@@ -292,7 +362,8 @@ pub unsafe fn short(q: *const u8, missing: u32, first_missing: u32) -> i32 {
 /// # Safety
 /// [`Tail::of`]와 같다.
 pub unsafe fn reset(q: *const u8) {
-    if let Some(t) = Tail::of(q) {
+    // SAFETY: the caller holds this live jitter object for the duration of the hook.
+    if let Some(t) = unsafe { Tail::of(q) } {
         t.set(REQUESTED, 0);
         t.set(PRIOR_FULL, 0);
         t.set(COPIED, 0);
@@ -300,7 +371,11 @@ pub unsafe fn reset(q: *const u8) {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::arithmetic_side_effects)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
     use std::vec;
@@ -315,22 +390,28 @@ mod tests {
                 stream: vec![0; 40 + 256],
                 pool: vec![0; (count as usize * NODE + D_CP_NAV_TAIL_BYTES as usize) / 4],
             };
-            let q = f.q() as usize;
-            let pool = f.pool.as_mut_ptr() as usize;
             let put = |s: &mut vec::Vec<u8>, off: usize, v: u32| {
                 s[off..off + 4].copy_from_slice(&v.to_le_bytes());
             };
             put(&mut f.stream, 4, 101);
-            for (field, at) in [(8, 4), (16, 12), (24, 20)] {
-                put(&mut f.stream, 40 + field, (q + at) as u32);
-            }
-            put(&mut f.stream, 40 + 32, pool as u32);
             put(&mut f.stream, 40 + 60, count);
             put(&mut f.stream, 40 + 68, 48_000);
             put(&mut f.stream, 40 + 72, 0x6f70_7573);
             put(&mut f.stream, 40 + 92, 1);
             put(&mut f.stream, 40 + 124, 2);
             put(&mut f.stream, 40 + 164, 100);
+            // Use pointers rather than serializing addresses as integers. The
+            // fixture must preserve the allocation provenance of the OEM pool.
+            let q = f.q();
+            let pool = f.pool.as_mut_ptr().cast::<u8>();
+            // SAFETY: the backing vector has 256 bytes from q. Slots are
+            // disjoint even on a host with eight-byte pointers.
+            unsafe {
+                for (field, at) in [(8, 4), (16, 12), (24, 20)] {
+                    ptr::write_unaligned(q.add(field).cast::<*mut u8>(), q.add(at));
+                }
+                ptr::write_unaligned(q.add(32).cast::<*mut u8>(), pool);
+            }
             f
         }
         fn q(&mut self) -> *mut u8 {
@@ -361,7 +442,7 @@ mod tests {
         assert_eq!(t.get(PRIOR_FULL), 1);
         let pending = f.pool.as_mut_ptr().cast::<u8>();
         unsafe {
-            ptr::write_unaligned(q.add(52).cast::<u32>(), pending as u32);
+            ptr::write_unaligned(q.add(52).cast::<*mut u8>(), pending);
             ptr::write_unaligned(pending.add(12).cast::<u32>(), 128);
             assert_eq!(short(q, 128, 128), 1);
             assert_eq!(short(q, 128, 128), 0);
@@ -369,9 +450,29 @@ mod tests {
     }
 
     #[test]
+    fn reject_bad_tail_alignment_and_size_before_atomic_access() {
+        let mut f = Fixture::new(2);
+        let q = f.q();
+        let pool = f.pool.as_mut_ptr().cast::<u8>();
+        // SAFETY: the fixture has space for all pointer fields and the complete
+        // allocation. Both malformed descriptors must fail before dereferencing.
+        unsafe {
+            assert!(Tail::slot(ptr::null()).is_none());
+            ptr::write_unaligned(q.add(32).cast::<*mut u8>(), pool.add(1));
+            assert!(Tail::slot(q).is_none());
+            ptr::write_unaligned(q.add(32).cast::<*mut u8>(), pool);
+            ptr::write_unaligned(q.add(60).cast::<u32>(), u32::MAX);
+            assert!(Tail::slot(q).is_none());
+            ptr::write_unaligned(q.add(60).cast::<u32>(), 2);
+            assert!(Tail::slot(q).is_some());
+            assert!(Tail::of(q).is_none());
+        }
+    }
+
+    #[test]
     fn missing_tail_or_magic_is_a_no_op() {
         let mut f = Fixture::new(2);
-        // 64비트 호스트에서는 OEM 32비트 포인터를 흉내 낼 수 없으므로 풀 없음 경로만 시험한다.
+        // A missing allocation must leave the stock calls intact.
         f.stream[40 + 32..40 + 40].fill(0);
         let q = f.q();
         assert!(unsafe { Tail::of(q) }.is_none());
@@ -404,7 +505,8 @@ mod tests {
                 let got = i16::from_le_bytes([raw[idx * 2], raw[idx * 2 + 1]]);
                 let want = (i32::from(s) * gain)
                     .wrapping_shr(15)
-                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    as i16;
                 assert_eq!(got, want, "code={code} sample={s}");
             }
         }
@@ -414,9 +516,7 @@ mod tests {
         f.stream[40 + 32..40 + 40].fill(0);
         let mut media_pcm = 10_000i16.to_le_bytes();
         let q = f.q();
-        let ptr_out = unsafe {
-            copy_with_gain(q, 2, 2, || media_pcm.as_mut_ptr())
-        };
+        let ptr_out = unsafe { copy_with_gain(q, 2, 2, || media_pcm.as_mut_ptr()) };
         assert_eq!(ptr_out, media_pcm.as_mut_ptr());
         assert_eq!(i16::from_le_bytes(media_pcm), 10_000);
     }

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![no_std]
+#![cfg_attr(not(test), deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks))]
 #![allow(non_snake_case)]
 
 #[cfg(not(target_os = "android"))]
 extern crate std;
 
 use core::ffi::c_void;
-use d_kitkat_rt::jni::{
-    find_class, get_env, register_natives, JavaVm, JniEnv, JniError, JniLocalFrameGuard,
-    NativeMethod, JNI_VERSION_1_6,
-};
+use d_kitkat_rt::jni::{JavaVm, JniEnv};
 
 mod hub;
 mod switch;
@@ -53,63 +51,17 @@ extern "system" fn decide(
     }
 }
 
-const CLASS: &[u8; b"Lkr/danpung/usbexisting/WirelessPolicy;\0".len()] =
-    b"Lkr/danpung/usbexisting/WirelessPolicy;\0";
-const NAME: &[u8; 13] = b"nativeDecide\0";
-const PROTO: &[u8; 11] = b"(IIIIIJJ)I\0";
-#[repr(C, align(4))]
-struct Table {
-    magic: [u8; 8],
-    count: u32,
-    size: u32,
-    class: [u8; CLASS.len()],
-    name: [u8; NAME.len()],
-    proto: [u8; PROTO.len()],
-}
-static TABLE: Table = Table {
-    magic: *b"DPJNI01\0",
-    count: 1,
-    size: (CLASS.len() + NAME.len() + PROTO.len()) as u32,
-    class: *CLASS,
-    name: *NAME,
-    proto: *PROTO,
-};
-
-unsafe fn bind(vm: JavaVm) -> Result<(), JniError> {
-    let env = get_env(vm)?;
-    let _frame = JniLocalFrameGuard::push(env)?;
-    let methods = [NativeMethod {
-        name: TABLE.name.as_ptr().cast(),
-        signature: TABLE.proto.as_ptr().cast(),
-        function: decide as *mut c_void,
-    }];
-    for name in [
-        c"kr/danpung/usbexisting/WirelessPolicy",
-        c"kr/danpung/usbexisting/WirelessPolicy$nms1",
-        c"kr/danpung/usbexisting/WirelessPolicy$nms2",
-        c"kr/danpung/usbexisting/WirelessPolicy$nms3",
-        c"kr/danpung/usbexisting/WirelessPolicy$nms4",
-        c"kr/danpung/usbexisting/WirelessPolicy$nms5",
-        c"kr/danpung/usbexisting/WirelessPolicy$nms6",
-        c"kr/danpung/usbexisting/WirelessPolicy$nms7",
-        c"kr/danpung/usbexisting/WirelessPolicy$nms8",
-    ] {
-        if let Some(class) = find_class(env, name)? {
-            if register_natives(env, class, &methods).is_ok() {
-                return Ok(());
-            }
-        }
-    }
-    Err(JniError)
+d_kitkat_rt::jni_registry! {
+    "kr/danpung/usbexisting/WirelessPolicy", methods, METHOD_COUNT => [
+        (decide, "nativeDecide", "(IIIIIJJ)I"),
+    ],
 }
 
 /// # Safety
 /// Called by the VM with a valid JavaVM on the library loading thread.
 #[no_mangle]
 pub unsafe extern "system" fn JNI_OnLoad(vm: JavaVm, _: *mut c_void) -> i32 {
-    if bind(vm).is_ok() {
-        JNI_VERSION_1_6
-    } else {
-        -1
-    }
+    // SAFETY: the loader calls this entry on its own thread. The generated
+    // registry uses this library's static names and exact signatures.
+    unsafe { d_kitkat_rt::jni::on_load(vm, register_bridges) }
 }

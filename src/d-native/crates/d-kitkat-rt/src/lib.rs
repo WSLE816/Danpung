@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![no_std]
+#![cfg_attr(not(test), deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks))]
 
 #[cfg(test)]
 extern crate std;
@@ -23,5 +24,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     extern "C" {
         fn d_unreachable_panic() -> !;
     }
+    // SAFETY: this deliberately undefined diverging symbol forces a link
+    // failure if the optimized shipping DSO contains a reachable panic path.
     unsafe { d_unreachable_panic() }
 }

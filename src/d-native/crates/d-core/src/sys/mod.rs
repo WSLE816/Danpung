@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 pub(crate) mod child;
 pub mod logger;
+pub(crate) mod process;
 pub mod tz;
 
 use std::{
@@ -39,14 +40,36 @@ pub(crate) fn atomic(file: &Path, data: &[u8]) -> io::Result<()> {
 
 /// Nonmodal OEM popup. The command has no access to the provider's input pipe.
 pub(crate) fn toast(text: &str) {
+    let text = text.to_owned();
+    toast_when(move || Some(text));
+}
+
+/// Resolve any disk-backed condition away from the session coordinator.
+pub(crate) fn toast_when(message: impl FnOnce() -> Option<String> + Send + 'static) {
     use std::{process::Command, sync::atomic::AtomicBool, thread, time::Duration};
-    let mut cmd = Command::new(crate::path("/system/bin/app_process"));
-    cmd.env("CLASSPATH", "/system/framework/am.jar").args([
-        "/system/bin", "com.android.commands.am.Am", "broadcast", "-a",
-        "com.hkmc.intent.action.TOAST", "-e", "com.hkmc.intent.extra.TOAST_MESSAGE",
-        text, "--ez", "com.hkmc.intent.extra.TOAST_POPUPSHOWING", "true",
-    ]);
-    let _ = thread::Builder::new().name("dp-toast".into()).spawn(move || {
-        let _ = child::capture(&mut cmd, &AtomicBool::new(false), 4096, Duration::from_secs(5));
-    });
+    let _ = thread::Builder::new()
+        .name("dp-toast".into())
+        .spawn(move || {
+            let Some(text) = message() else { return };
+            let mut cmd = Command::new(crate::path("/system/bin/app_process"));
+            cmd.env("CLASSPATH", "/system/framework/am.jar").args([
+                "/system/bin",
+                "com.android.commands.am.Am",
+                "broadcast",
+                "-a",
+                "com.hkmc.intent.action.TOAST",
+                "-e",
+                "com.hkmc.intent.extra.TOAST_MESSAGE",
+                &text,
+                "--ez",
+                "com.hkmc.intent.extra.TOAST_POPUPSHOWING",
+                "true",
+            ]);
+            let _ = child::capture(
+                &mut cmd,
+                &AtomicBool::new(false),
+                4096,
+                Duration::from_secs(5),
+            );
+        });
 }

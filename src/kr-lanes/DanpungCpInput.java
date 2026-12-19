@@ -116,7 +116,7 @@ public final class DanpungCpInput {
 
     static void laneRaw(int index, int status, int position, int[] angles, int na, int[] highlights, int nh, boolean ok) {
         try {
-            if (index < 0 || index >= 16 || !DanpungLog.on()) return;
+            if (index < 0 || index >= 16 || !DanpungLog.metrics()) return;
             StringBuilder b = new StringBuilder(" index=").append(index)
                     .append(" st=").append(status < 0 ? -1 : Math.min(status, 65535))
                     .append(" pos=").append(position < 0 ? -1 : Math.min(position, 65535))
@@ -150,7 +150,7 @@ public final class DanpungCpInput {
 
     private static void turnDecisionRecord(int comp, int index, int kind, int inIcon, int outIcon, int why) {
         try {
-            if (!DanpungLog.on()) return;
+            if (!DanpungLog.metrics()) return;
             emit(15, " comp=" + optionalCount(comp, 65535)
                     + " index=" + optionalCount(index, 65535)
                     + " kind=" + count(kind, 5)

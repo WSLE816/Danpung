@@ -491,7 +491,7 @@ final class VsChannel extends Thread {
                 out.log("VS" + lane + " cipher init failed: closed");
                 return;
             }
-            if ((mask >>> 22) > 127) return;
+            if (!validLayout(mask)) return;
             InputStream in = sock.getInputStream();
             OutputStream os = sock.getOutputStream();
             sessionVs = openSession(sock, mask);
@@ -855,6 +855,11 @@ final class VsChannel extends Thread {
     /** Host JVM tests only: r1 key files when libDCarPlay.so has no in-memory key. Never set on the head unit. */
     static volatile boolean hostKeyFiles;
 
+    private static boolean validLayout(int mask) {
+        return mask >= 0 && ((mask & CpClimateCatalog.TEMPERATURE_MASK) == 0
+                || (mask & CpClimateCatalog.TEMPERATURE_GROUPS) != 0);
+    }
+
     /**
      * The lane's 76-byte record in the r1 file layout: seed (unused), the key to read the phone with, the key to write
      * with and the layout mask. libDCarPlay.so hands over the 64 key bytes once and wipes its slot; the copy here is
@@ -865,13 +870,18 @@ final class VsChannel extends Thread {
         try {
             int result = DCarPlayBridge.takeVsKey(lane, taken);
             int mask = -1;
-            if (result > 0 && result <= (1 << 29)) {
+            // Native metadata is the unsigned 31-bit layout plus one.
+            // 0 means empty, -1 requests legacy handling. Only 0x80000000
+            // is a valid negative jint (every layout bit set).
+            if (result > 0 || result == Integer.MIN_VALUE) {
+                // Java subtraction wraps at MIN_VALUE, inverting the
+                // native increment without a DEX resource-like literal.
                 mask = result - 1;
-            } else if (result < 0 && DCarPlayBridge.takeStreamKey(lane, taken) == DCarPlayBridge.KEY_BYTES) {
+            } else if (result == -1 && DCarPlayBridge.takeStreamKey(lane, taken) == DCarPlayBridge.KEY_BYTES) {
                 // 이전 64바이트 전용 DSO는 레이아웃 선택자를 거부하고 키를 소비하지 않는다.
                 mask = CarPlayPolicy.keyMask();
             }
-            if (mask >= 0) {
+            if (validLayout(mask)) {
                 byte[] record = new byte[76];
                 System.arraycopy(taken, 0, record, 8, DCarPlayBridge.KEY_BYTES);
                 record[72] = (byte) mask;

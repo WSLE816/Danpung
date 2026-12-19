@@ -1,4 +1,4 @@
-    invoke-static {p0}, Lkr/danpung/DanpungNavBridge;->distance(Ljava/lang/Object;)Z
+    invoke-static {p0, p1, p2, p3}, Lkr/danpung/DanpungNavBridge;->distance(Ljava/lang/Object;III)Z
 
     move-result v0
 

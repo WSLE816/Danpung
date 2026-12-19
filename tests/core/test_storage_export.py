@@ -619,6 +619,224 @@ class StorageExportTest(unittest.TestCase):
         self.wait_for(lambda: "stop done 0 " in (self.run / "job.state").read_text())
         self.assertFalse(session.exists() or owner.exists())
 
+    def simulate_projection(self, rows, old=(), standby=False, space=192, while_live=None):
+        """Exercise real nonblocking logger_entry reads. Never start ordinary logd."""
+        from contextlib import ExitStack
+        import struct
+
+        props, rings = self.props, self.root / "dev/log"
+        directory = self.nemesis / "danpung-native"
+        boot = self.root / "proc/sys/kernel/random/boot_id"
+        for d in (rings, directory, boot.parent, self.root / "system/bin"):
+            d.mkdir(exist_ok=True, parents=True)
+        if space is not None:
+            self.executable(self.root / "system/bin/df", f'echo "/data 512M 320M {space}M 4096"')
+        boot.write_text("20000000-0000-4000-8000-000000000002\n")
+        gen = "10000000-0000-4000-8000-000000000001"
+        (directory / "generation").write_text(f"v2 {gen} {gen}\n")
+        (props / "persist.danpung.log").write_text("0")
+        (props / "sys.danpung.accstop").write_text("1" if standby else "0")
+        recent = props / "sys.danpung.recent"
+        recent.unlink(missing_ok=True)
+        env = dict(self.env, DANPUNG_DEV_LOG_DIR=str(rings), DANPUNG_TZ="Asia/Seoul")
+
+        def record(ms, tag, body, priority=4):
+            message = bytes([priority]) + tag.encode() + b"\0" + body.encode() + b"\0"
+            sec, rem = divmod(ms, 1000)
+            return struct.pack("<HHiiii", len(message), 0, 232, 236,
+                               1700000000 + sec, rem * 1000000) + message
+
+        with ExitStack() as held:
+            fds = []
+            for name in ("main", "system"):
+                p = rings / name
+                p.unlink(missing_ok=True)
+                os.mkfifo(p)
+                fd = os.open(p, os.O_RDWR | os.O_NONBLOCK)
+                held.callback(os.close, fd)
+                fds.append(fd)
+            for row in old:
+                os.write(fds[0], record(*row))
+            proc = subprocess.Popen([*self.command, "health"], env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                self.wait_for(lambda: recent.exists() and recent.read_text() == "1" or proc.poll() is not None)
+                self.assertIsNone(proc.poll())
+                for row in rows:
+                    raw = record(*row)
+                    self.assertEqual(os.write(fds[0], raw), len(raw))
+                if while_live:
+                    while_live(lambda row: os.write(fds[0], record(*row)))
+                held.close()
+                stdout, stderr = proc.communicate(timeout=25)
+                self.assertEqual((proc.returncode, stdout), (0, b""), stderr)
+                return stderr.decode()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+    @staticmethod
+    def video_restarts():
+        return [(t, "GalReceiver", "[VideoSink]playbackStart()")
+                for t in (3600000, 3601183, 3602116, 3604731, 3606064)]
+
+    def test_incident_from_live_video_without_recording_is_exported_once(self):
+        burst = self.video_restarts()
+        log = self.nemesis / "danpung-log"
+        self.assertEqual(self.simulate_projection(burst[:3], old=burst), "")
+        self.assertFalse((log / "incidents").exists(), "boot backlog or normal transitions triggered")
+        context = [
+            (3590000, "DanpungLane", "dp src=aa aactl v=1 seq=27 ev=5 a=2 b=2 c=0 d=32"),
+            (3591000, "GalReceiver", "[VideoSink]handleCodecConfig()"),
+            (3592000, "GalReceiver", "Failed to dispatch message of type 32789 size=4", 6),
+            (3593000, "GalReceiver", "dial 010-9988-7766"),
+            (3594000, "GalReceiver", "peer=13:24:59:A4:B3:C2"),
+        ]
+        self.assertEqual(self.simulate_projection(context + burst), "")
+        slots = list((log / "incidents").glob("*.cap"))
+        self.assertEqual(len(slots), 1)
+        for forbidden in (b"010-9988-7766", b"13:24:59:A4:B3:C2"):
+            self.assertNotIn(forbidden, slots[0].read_bytes())
+        state = self.action("ui-state").stdout.splitlines()
+        for kv in ("incidents=1", "recording=0", "session=0", "unsaved=1"):
+            self.assertIn(kv, state)
+        self.assertEqual((self.props / "persist.danpung.log").read_text(), "0")
+        arc = self.collect(1)
+        folder = arc / "incidents/i00000000000000000001"
+        self.assertIn("cause=aa_video_restarts", (folder / "incident.meta").read_text())
+        self.assertIn("window_ms=60000", (folder / "incident.meta").read_text())
+        self.assertIn("signal=play", (folder / "incident.meta").read_text())
+        self.assertIn("buffer_truncated=0", (folder / "incident.meta").read_text())
+        self.assertIn("aavideo v=1 ev=config", (folder / "events.txt").read_text())
+        self.assertEqual((folder / "events.txt").read_text().count("aavideo v=1 ev=play"), 4)
+        self.assertIn("seq=27 ev=5", (folder / "navlog.txt").read_text())
+        self.assertIn("seq=27 ev=5", (folder / "detail.txt").read_text())
+        self.assertIn("INCIDENTS included=1", (arc / "REPORT.txt").read_text())
+        self.assertFalse(slots[0].exists(), (self.run / "last-collect-trace.txt").read_text()[-1200:])
+        self.assertNotIn("incidents=1", self.action("ui-state").stdout)
+        self.assertFalse((self.collect(2) / "incidents").exists())
+
+    def test_incident_cp_and_aa_survive_usb_change_then_user_erase(self):
+        row = (3000, "CarPlayService", "[ CarPlayService ] onScreenTimeout()")
+        guard = (8000, "DanpungLane", "dp src=aa aactl v=1 seq=13 ev=13 a=6 b=4 c=4731 d=111")
+        self.assertEqual(self.simulate_projection([row, guard, guard]), "")
+        folder = self.nemesis / "danpung-log/incidents"
+        before = {p.name:p.read_bytes() for p in folder.glob("*.cap")}
+        self.assertEqual(len(before), 2)
+        self.assertIn(b"aa_control_guard", b"".join(before.values()))
+        self.assertIn(b"cp_screen_timeout", b"".join(before.values()))
+        started, release = self.hold_sysinfo()
+        self.assertEqual(self.action("collect").returncode, 0)
+        self.wait_for(started.exists)
+        self.mountinfo.write_text("13 1 8:9 / /storage/usb0 rw - vfat /dev/block/fixture rw\n")
+        release.touch()
+        state = self.run / "job.state"
+        self.wait_for(lambda: " done " in state.read_text())
+        self.assertIn("collect done 1 ", state.read_text())
+        self.assertEqual(before, {p.name:p.read_bytes() for p in folder.glob("*.cap")})
+        self.assertIn("incidents=2", self.action("ui-state").stdout)
+        self.assertEqual(self.action("erase-unsaved").returncode, 0)
+        self.assertFalse(list(folder.glob("*.cap")))
+        self.assertNotIn("incidents=2", self.action("ui-state").stdout)
+
+    def test_incident_runtime_dlogd_block_releases_memory_but_keeps_health_alive(self):
+        folder = self.nemesis / "danpung-log/incidents"
+        gate = self.nemesis / "danpung-control/DLogd.off"
+        gate.parent.mkdir(exist_ok=True)
+        active = self.props / "sys.danpung.recent"
+        def change_gate(send):
+            # The first accepted line after a one-second interval rechecks
+            # the control flag without starting an idle polling thread.
+            gate.touch()
+            time.sleep(1.1)
+            send((5100, "CarPlayService", "[ CarPlayService ] onScreenTimeout()"))
+            self.wait_for(lambda: active.read_text() == "0")
+            send((5300, "linker", "dlopen failed libCarPlayCore", 6))
+            self.wait_for(lambda: (self.nemesis / "danpung-native/carplay.load").exists())
+            self.assertFalse(list(folder.glob("*.cap")))
+            gate.unlink()
+            time.sleep(1.1)
+            send((7000, "CarPlayService", "[ CarPlayService ] onScreenTimeout()"))
+            self.wait_for(lambda: active.read_text() == "1")
+        prefix = [(100, "DanpungLane", "dp src=aa aactl v=1 seq=33333 ev=5 a=5 b=2 c=0 d=32")]
+        self.assertEqual(self.simulate_projection(prefix, while_live=change_gate), "")
+        slots = list(folder.glob("*.cap"))
+        self.assertEqual(len(slots), 1)
+        self.assertIn(b"cause=cp_screen_timeout", slots[0].read_bytes())
+        self.assertNotIn(b"seq=33333", slots[0].read_bytes())
+
+    def test_incident_managed_crash_is_private_and_does_not_trip_an_unrelated_fuse(self):
+        folder = self.nemesis / "danpung-log/incidents"
+        folder.mkdir(parents=True, mode=0o700)
+        pending = folder / ".pending"
+        pending.write_bytes(b"incomplete")
+        notes = [
+            (11, "AndroidRuntime", "FATAL EXCEPTION: main", 6),
+            (13, "AndroidRuntime", "Process: com.example.other, PID: 232", 6),
+            (17, "AndroidRuntime", "java.lang.IllegalStateException: unrelated", 6),
+        ]
+        self.assertEqual(self.simulate_projection(notes), "")
+        self.assertFalse(pending.exists())
+        self.assertFalse(list(folder.glob("*.cap")))
+        notes[1] = (13, "AndroidRuntime", "Process: com.daudio.app.phoneprojection, PID: 232", 6)
+        notes[2] = (17, "AndroidRuntime", "java.lang.NullPointerException", 6)
+        self.assertEqual(self.simulate_projection(notes), "")
+        saved = list(folder.glob("*.cap"))
+        self.assertEqual(len(saved), 1)
+        self.assertIn(b"cause=projection_java_crash", saved[0].read_bytes())
+        self.assertEqual([p.name for p in (self.nemesis / "danpung-native").iterdir()], ["generation"])
+
+    def test_incident_erase_cancels_the_unpublished_writer_and_forgets_ram_history(self):
+        # Block the background writer at the free space check, after filtering
+        # but before it obtains the slot lock. The reader must stay responsive.
+        entered, release = self.root / "checking-space", self.root / "release"
+        system = self.root / "system/bin"
+        system.mkdir(parents=True)
+        self.executable(system / "df", f'touch "{entered}"\n'
+                        f'i=0; while [ ! -f "{release}" ]; do i=$((i+1)); [ "$i" -lt 500 ] || exit 1; sleep .02; done\n'
+                        'echo "/data 512M 320M 192M 4096"')
+        self.addCleanup(release.touch)
+        folder = self.nemesis / "danpung-log/incidents"
+
+        def clear_and_fail_again(send):
+            try:
+                self.wait_for(entered.exists)
+                self.assertEqual(self.action("erase-unsaved").returncode, 0)
+                self.assertFalse(list(folder.glob("*.cap")))
+                send((3608800, "DanpungLane", "dp src=aa aactl v=1 seq=88888 ev=13 a=6 b=4 c=4731 d=3606"))
+            finally:
+                release.touch()
+
+        self.assertEqual(self.simulate_projection(self.video_restarts(), space=None, while_live=clear_and_fail_again), "")
+        slots = list(folder.glob("*.cap"))
+        self.assertEqual(len(slots), 1)
+        saved = slots[0].read_bytes()
+        self.assertIn(b"cause=aa_control_guard", saved)
+        self.assertIn(b"seq=88888", saved)
+        self.assertNotIn(b"aa_video_restarts", saved)
+        self.assertNotIn(b"aavideo v=1 ev=play", saved)
+        self.assertNotIn(b"[VideoSink]", saved)
+
+    def test_incident_parked_and_low_space_preserve_last_ten(self):
+        folder = self.nemesis / "danpung-log/incidents"
+        burst = self.video_restarts()
+        self.assertEqual(self.simulate_projection(burst, standby=True), "")
+        self.assertFalse(folder.exists())
+        for n in range(1, 13):
+            self.assertEqual(self.simulate_projection(burst), "")
+            files = list(folder.glob("*.cap"))
+            self.assertEqual(len(files), min(10, n))
+            self.assertEqual(sorted(int.from_bytes(p.read_bytes()[8:16], "little") for p in files),
+                             list(range(max(1,n-9), n+1)))
+        before = {p.name:p.read_bytes() for p in files}
+        self.simulate_projection(burst, space=65)
+        self.assertEqual(before, {p.name:p.read_bytes() for p in folder.glob("*.cap")})
+        arc = self.collect(1)
+        for n in range(3, 13):
+            self.assertTrue((arc / f"incidents/i{n:020d}/incident.meta").is_file())
+        self.assertFalse(list(folder.glob("*.cap")))
+
     def test_fault_journal_is_exported_without_its_original_segment(self):
         journal = self.nemesis / "danpung-log/faults"
         journal.mkdir(parents=True, exist_ok=True)

@@ -45,7 +45,8 @@ pub mod row {
 /// # Safety
 /// table은 포터가 채운 cpc_table/theme_table이고 i는 행 수 미만이다.
 pub unsafe fn target(table: *const i32, i: usize) -> usize {
-    let rel = table.wrapping_add(i).read();
+    // SAFETY: the caller validated the complete table and supplies a row within it.
+    let rel = unsafe { table.add(i).read() };
     (table as usize).wrapping_add(rel as isize as usize)
 }
 
@@ -66,14 +67,24 @@ macro_rules! cf_fns {
                 if plist_create.is_null() {
                     return None;
                 }
-                let got = |i| (target(table, i) as *const Cf).read();
-                Some(Self {
-                    $($name: core::mem::transmute::<usize, $ty>(target(table, $row)),)+
-                    key_cb: got(row::GOT_DKEY),
-                    value_cb: got(row::GOT_DVAL),
-                    array_cb: got(row::GOT_ARR),
-                    plist_create: core::mem::transmute::<*const c_void, unsafe extern "C" fn(Cf, *mut u32, *mut i32) -> *mut u8>(plist_create),
-                })
+                // SAFETY: binding validated the table length, the three GOT
+                // pointers as readable words, and each function as executable.
+                // This list fixes the C ABI for every row. A collection without
+                // retain/release callbacks must never receive temporary values.
+                unsafe {
+                    let got = |i| (target(table, i) as *const Cf).read_unaligned();
+                    let key_cb = got(row::GOT_DKEY);
+                    let value_cb = got(row::GOT_DVAL);
+                    let array_cb = got(row::GOT_ARR);
+                    if key_cb.is_null() || value_cb.is_null() || array_cb.is_null() {
+                        return None;
+                    }
+                    Some(Self {
+                        $($name: core::mem::transmute::<usize, $ty>(target(table, $row)),)+
+                        key_cb, value_cb, array_cb,
+                        plist_create: core::mem::transmute::<*const c_void, unsafe extern "C" fn(Cf, *mut u32, *mut i32) -> *mut u8>(plist_create),
+                    })
+                }
             }
         }
     };
@@ -102,53 +113,156 @@ cf_fns! {
     retain: unsafe extern "C" fn(Cf) -> Cf = row::RETAIN;
 }
 
+/// One +1 CFLite result. Raw pointers returned by getters are borrowed and
+/// must never be wrapped in this guard.
+pub(super) struct Owned<'a> {
+    api: &'a Api,
+    value: Cf,
+}
+
+impl Owned<'_> {
+    pub fn raw(&self) -> Cf { self.value }
+}
+
+impl Drop for Owned<'_> {
+    fn drop(&mut self) {
+        // SAFETY: creation took one non-null +1 reference from this same API.
+        unsafe { (self.api.release)(self.value) };
+    }
+}
+
+/// CFBinaryPlistV0Create returns malloc storage, not a CF object.
+pub(super) struct Encoded {
+    data: *mut u8,
+    len: usize,
+}
+
+impl Encoded {
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: encode checks the non-null, bounded result. The allocation
+        // is exclusively owned until Drop, so this borrow cannot outlive it.
+        unsafe { core::slice::from_raw_parts(self.data, self.len) }
+    }
+}
+
+impl Drop for Encoded {
+    fn drop(&mut self) {
+        // SAFETY: the encoder transfers ownership of one malloc buffer.
+        unsafe { super::sys::free(self.data.cast()) };
+    }
+}
+
 impl Api {
+    unsafe fn adopt(&self, value: Cf) -> Option<Owned<'_>> {
+        if value.is_null() { None } else { Some(Owned { api: self, value }) }
+    }
+
+    pub(super) fn dictionary(&self) -> Option<Owned<'_>> {
+        // SAFETY: a successful create returns one +1 reference, or null on failure.
+        unsafe { self.adopt(self.new_dict()) }
+    }
+
+    pub(super) fn array(&self) -> Option<Owned<'_>> {
+        // SAFETY: same ownership convention as dictionary creation.
+        unsafe { self.adopt(self.new_array()) }
+    }
+
+    pub(super) fn parse(&self, data: &[u8]) -> Option<Owned<'_>> {
+        let len = u32::try_from(data.len()).ok()?;
+        let mut error = 0;
+        // SAFETY: the parser borrows the full initialized slice and the status
+        // word during this call only. Any non-null result is owned.
+        let value = unsafe { self.adopt((self.plist)(data.as_ptr(), len, &mut error)) }?;
+        (error == 0).then_some(value)
+    }
+
+    pub(super) unsafe fn encode(&self, dict: Cf) -> Option<Encoded> {
+        let (mut len, mut error) = (0, 0);
+        // SAFETY: the caller supplies a live dictionary. Length and status
+        // are independent output words. The returned buffer is malloc-owned.
+        let data = unsafe { (self.plist_create)(dict, &mut len, &mut error) };
+        if data.is_null() {
+            return None;
+        }
+        let encoded = Encoded { data, len: len as usize };
+        (error == 0 && (1..=dcp_bplist::MAX_PAYLOAD_BYTES).contains(&encoded.len))
+            .then_some(encoded)
+    }
+
     pub unsafe fn is_array(&self, o: Cf) -> bool {
-        !o.is_null() && (self.type_of)(o) == (self.array_type)()
+        // SAFETY: the caller lends a live CF object or null. Type IDs are immutable.
+        unsafe { !o.is_null() && (self.type_of)(o) == (self.array_type)() }
     }
+
     pub unsafe fn is_dict(&self, o: Cf) -> bool {
-        !o.is_null() && (self.type_of)(o) == (self.dict_type)()
+        // SAFETY: same borrowed object contract, rejecting null before type_of.
+        unsafe { !o.is_null() && (self.type_of)(o) == (self.dict_type)() }
     }
-    pub unsafe fn new_dict(&self) -> Cf {
-        (self.dict_create)(core::ptr::null(), 0, self.key_cb, self.value_cb)
+
+    fn new_dict(&self) -> Cf {
+        // SAFETY: the callbacks are validated during binding and pinned with the module.
+        unsafe { (self.dict_create)(core::ptr::null(), 0, self.key_cb, self.value_cb) }
     }
-    pub unsafe fn new_array(&self) -> Cf {
-        (self.array_create)(core::ptr::null(), 0, self.array_cb)
+
+    fn new_array(&self) -> Cf {
+        // SAFETY: the pinned callback table retains objects appended to this array.
+        unsafe { (self.array_create)(core::ptr::null(), 0, self.array_cb) }
     }
-    pub unsafe fn text(&self, s: &CStr) -> Cf {
-        (self.string)(core::ptr::null(), s.as_ptr(), UTF8)
+
+    pub fn text(&self, s: &CStr) -> Cf {
+        // SAFETY: the constructor copies a terminated UTF-8 string before returning.
+        unsafe { (self.string)(core::ptr::null(), s.as_ptr(), UTF8) }
     }
-    /// set 후 소유권을 놓는다(값이 null이면 아무것도 하지 않음).
-    pub unsafe fn put(&self, d: Cf, k: Cf, v: Cf) {
-        if !v.is_null() {
-            (self.set)(d, k, v);
-            (self.release)(v);
-        }
+
+    pub unsafe fn int(&self, dict: Cf, key: Cf) -> Option<i64> {
+        let mut err = 0;
+        // SAFETY: caller lends a checked dictionary and key, and the error word
+        // remains writable until this call completes. Each lookup has its own error.
+        let value = unsafe { (self.get_int)(dict, key, &mut err) };
+        (err == 0).then_some(value)
     }
-    /// 가변 사본(얕은). 키·값은 원본과 공유한다.
-    pub unsafe fn dict_copy(&self, src: Cf) -> Cf {
+
+    /// Copy into a distinct mutable dictionary only after all staged edits succeed.
+    pub unsafe fn copy_into(&self, src: Cf, dst: Cf) {
         unsafe extern "C" fn copy(key: Cf, value: Cf, into: *mut c_void) {
-            let (api, dst) = *(into as *const (*const Api, Cf));
-            ((*api).set)(dst, key, value);
-        }
-        let dst = self.new_dict();
-        if dst.is_null() {
-            return dst;
-        }
-        if self.is_dict(src) {
-            let mut pair = (self as *const Api, dst);
-            (self.apply)(src, copy, (&mut pair as *mut (*const Api, Cf)).cast());
-        }
-        dst
-    }
-    pub unsafe fn array_copy(&self, src: Cf) -> Cf {
-        let dst = self.new_array();
-        if !dst.is_null() && self.is_array(src) {
-            for i in 0..(self.array_count)(src) {
-                (self.append)(dst, (self.array_at)(src, i));
+            // SAFETY: apply invokes copy synchronously with the stack pair below.
+            // The source lends the key and value. The destination retains them.
+            unsafe {
+                let (api, dst) = &*into.cast::<(&Api, Cf)>();
+                (api.set)(*dst, key, value);
             }
         }
-        dst
+        let mut pair = (self, dst);
+        // SAFETY: the caller supplied distinct live dictionaries. The callback
+        // only mutates dst and never retains the stack pair.
+        unsafe { (self.apply)(src, copy, core::ptr::from_mut(&mut pair).cast()) };
+    }
+
+    pub(super) unsafe fn dict_copy(&self, src: Cf) -> Option<Owned<'_>> {
+        let dst = self.dictionary()?;
+        // SAFETY: src is borrowed for this call and cannot alias the new dst.
+        unsafe {
+            if self.is_dict(src) {
+                self.copy_into(src, dst.raw());
+            }
+        }
+        Some(dst)
+    }
+
+    pub(super) unsafe fn array_copy(&self, src: Cf) -> Option<Owned<'_>> {
+        let dst = self.array()?;
+        // SAFETY: src stays immutable across the count and indexed reads.
+        // Only the new array is mutated, retaining each borrowed element.
+        unsafe {
+            if self.is_array(src) {
+                for i in 0..(self.array_count)(src) {
+                    let value = (self.array_at)(src, i);
+                    if value.is_null() { return None; }
+                    (self.append)(dst.raw(), value);
+                }
+            }
+        }
+        Some(dst)
     }
 }
 
@@ -158,14 +272,24 @@ macro_rules! keys {
         #[derive(Clone, Copy)]
         pub struct Keys { $(pub $name: Cf,)+ }
         impl Keys {
-            pub unsafe fn create(api: &Api) -> Option<Self> {
+            pub fn create(api: &Api) -> Option<Self> {
                 let mut keys = Self { $($name: core::ptr::null(),)+ };
-                $(keys.$name = api.text($text);
-                  if keys.$name.is_null() { keys.release_partial(api); return None; })+
+                $(
+                    keys.$name = api.text($text);
+                    if keys.$name.is_null() {
+                        keys.release_partial(api);
+                        return None;
+                    }
+                )+
                 Some(keys)
             }
-            unsafe fn release_partial(self, api: &Api) {
-                $(if !self.$name.is_null() { (api.release)(self.$name); })+
+            fn release_partial(self, api: &Api) {
+                $(
+                    if !self.$name.is_null() {
+                        // SAFETY: create owns one reference for each non-null field.
+                        unsafe { (api.release)(self.$name) };
+                    }
+                )+
             }
         }
     };
@@ -212,6 +336,10 @@ keys! {
     map_update = c"mapAppearanceUpdate";
     appearance_mode = c"appearanceMode";
     appearance_setting = c"appearanceSetting";
+    ui_mode = c"uiAppearanceMode";
+    ui_setting = c"uiAppearanceSetting";
+    map_mode = c"mapAppearanceMode";
+    map_setting = c"mapAppearanceSetting";
     center = c"Center_Display";
     cluster = c"Cluster_Display";
 }

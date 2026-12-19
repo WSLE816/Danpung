@@ -283,7 +283,178 @@ final class CpClimateCatalogTest {
         check(tempBlocked.isEmpty() && acAllowed.size() == 1, "unknown unit withholds temp writes, keeps A/C");
     }
 
+    /** Exercise actual OPACK admission, the queued batch, and the final DCL1 comparison. */
+    private static final class PowerWire extends DCoreClimateClient.Wire {
+        final int[] words;
+        final List<String> seen = new ArrayList<String>();
+        byte[] response;
+        PowerWire(int[] values) { words = values.clone(); }
+        @Override int send(int fd, byte[] frame, int timeout) {
+            java.nio.ByteBuffer req = java.nio.ByteBuffer.wrap(frame).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int op = req.get(12) & 255, expected = req.getInt(13);
+            seen.add(op + ":" + expected);
+            if (op == AaClimateMap.SET_FAN) {
+                words[2] = expected & 255;
+                if (words[2] == 0) words[17] &= ~DCoreCpMap.HVAC_ON_BIT;
+                else words[17] |= DCoreCpMap.HVAC_ON_BIT | (1 << AaClimateMap.DRIVER_ONLY_TOGGLE);
+            }
+            java.nio.ByteBuffer reply = java.nio.ByteBuffer.allocate(16 + words.length * 4)
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            reply.put(new byte[] {'D','C','L','1',2,0x11}).putShort((short)(reply.capacity() - 8));
+            reply.putInt(req.getInt(8)).putInt(0).putInt(1);
+            for (int i = 1; i < words.length; i++) reply.putInt(words[i]);
+            response = reply.array();
+            return frame.length;
+        }
+        @Override int recv(int fd, byte[] dst, int timeout) {
+            System.arraycopy(response, 0, dst, 0, response.length);
+            return response.length;
+        }
+    }
+
+    private static void snapshot(DCoreClimateClient client, Object connection, int[] words, int caps) throws Exception {
+        java.lang.reflect.Field f = DCoreClimateClient.class.getDeclaredField("latest");
+        f.setAccessible(true);
+        java.lang.reflect.Constructor<?> ctor = f.getType().getDeclaredConstructor(
+                Object.class, int.class, byte[].class, int.class);
+        ctor.setAccessible(true);
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(words.length * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (int w : words) b.putInt(w);
+        f.set(client, ctor.newInstance(connection, caps, b.array(), 0));
+    }
+
+    private static void exchange(int[] words, int[] refresh, Map<Long,Object> written, long result,
+                                 String... expected) throws Exception {
+        PowerWire wire = new PowerWire(words);
+        VehicleState vs = new VehicleState(QUIET, true, false, CpClimateCatalog.ALL);
+        DCoreClimateClient client = new DCoreClimateClient(new VehicleState[]{vs}, wire);
+        vs.car = client;
+        Object connection = new Object();
+        snapshot(client, connection, words, CpClimateCatalog.ALL);
+        client.seed(vs);
+        Map<?,?> errors = (Map<?,?>)request(vs, "writeRequest", written).get("errors");
+        for (Long iid : written.keySet())
+            check(Long.valueOf(result).equals(errors.get(iid)), "response " + written + " " + errors);
+        java.lang.reflect.Field q = DCoreClimateClient.class.getDeclaredField("writes");
+        q.setAccessible(true);
+        Queue<?> queue = (Queue<?>)q.get(client);
+        if (refresh != null) snapshot(client, connection, refresh, CpClimateCatalog.ALL);
+        if (!queue.isEmpty()) {
+            Object batch = queue.remove();
+            java.lang.reflect.Method send = DCoreClimateClient.class.getDeclaredMethod(
+                    "execute", int.class, Object.class, batch.getClass());
+            send.setAccessible(true);
+            send.invoke(client, 4, connection, batch);
+        }
+        check(queue.isEmpty() && wire.seen.equals(Arrays.asList(expected)), "DCL1 " + written + " " + wire.seen);
+    }
+
+    private static void powerWrites() throws Exception {
+        java.io.File flag = java.io.File.createTempFile("cp-zone", ".on");
+        java.io.File oldFlag = DanpungClimate.activeClimateFlag;
+        String oldOn = android.os.SystemProperties.get(DanpungClimate.PROP_ON), oldRail = DanpungClimate.rail;
+        try {
+            android.os.SystemProperties.set(DanpungClimate.PROP_ON, "1");
+            DanpungClimate.activeClimateFlag = flag;
+            DanpungClimate.rail = ClimateAuthority.DCORE;
+            int[] off = words();
+            off[2] = off[15] = 0;
+            off[17] = DCoreCpMap.HVAC_KNOWN_BIT | (1 << 17) | (1 << 19);
+            int[] on = off.clone();
+            on[2] = 3;
+            on[17] |= DCoreCpMap.HVAC_ON_BIT;
+            int[] single = off.clone();
+            single[15] = -1;
+            single[17] &= ~(1 << 17);
+            int[] only = off.clone();
+            only[15] = 1;
+            only[17] &= ~(1 << 17);
+            int[] unknown = off.clone();
+            unknown[17] &= ~DCoreCpMap.HVAC_KNOWN_BIT;
+            check(!DCoreCpMap.readings(single, CpClimateCatalog.ALL).containsKey(533L), "no passenger on single-zone OFF");
+            for (long iid : new long[]{519L, 564L, 533L, 567L}) {
+                exchange(off, null, map(iid, true), 0, "22:1");
+                exchange(on, null, map(iid, true), 0);
+                exchange(unknown, null, map(iid, true), VehicleState.NO_VALUE);
+                exchange(off, unknown, map(iid, true), 0);
+                exchange(off, on, map(iid, true), 0);
+            }
+            for (long iid : new long[]{533L, 567L}) {
+                exchange(single, null, map(iid, true), VehicleState.NO_VALUE);
+                exchange(off, single, map(iid, true), 0);
+                exchange(off, only, map(iid, true), 0);
+                exchange(only, null, map(iid, true), 0, "17:1");
+                exchange(on, null, map(iid, false), 0, "17:0");
+                exchange(off, null, map(iid, false), 0);
+            }
+            exchange(on, null, map(519L, false), 0, "22:768");
+            exchange(off, null, map(519L, true, 564L, true, 533L, true, 567L, true), 0, "22:1");
+            exchange(on, null, map(519L, false, 564L, true, 567L, true), 0, "22:768");
+            exchange(on, null, map(533L, true, 564L, true, 519L, false), 0, "22:768");
+            exchange(off, null, map(533L, true, 567L, false), 0);
+            exchange(only, null, map(533L, true, 525L, 4L, 519L, true), 0, "22:4", "17:1");
+            exchange(off, null, map(567L, true, 525L, 0L), 0);
+            exchange(off, null, map(519L, 1L), VehicleState.NO_VALUE);
+            int[] missing = off.clone();
+            missing[1] = 46;
+            exchange(missing, null, map(534L, 22.0), VehicleState.NO_VALUE);
+            exchange(missing, null, map(538L, true), VehicleState.NO_VALUE);
+            missing[2] = -1;
+            exchange(missing, null, map(567L, true), VehicleState.NO_VALUE);
+            missing[2] = 0;
+            missing[7] = 0;
+            exchange(missing, null, map(533L, true), VehicleState.NO_VALUE);
+        } finally {
+            DanpungClimate.activeClimateFlag = oldFlag;
+            DanpungClimate.rail = oldRail;
+            android.os.SystemProperties.set(DanpungClimate.PROP_ON, oldOn);
+            java.nio.file.Files.deleteIfExists(flag.toPath());
+        }
+    }
+
+    static void temperatureRanges() {
+        int[] hvacVersions={63250,42418,18513,65265};
+        double[] min={16,16.5,17,17},max={32.5,27.5,32,27};
+        for (int range=0; range<=3; range++) {
+            int packed=0x1fffffff | (range<<29);
+            check(VehicleState.accessoryVersionCode(512,packed)==hvacVersions[range],"native HVAC version");
+            check(VehicleState.accessoryVersionCode(1024,packed)==21592,"seat version unaffected");
+            VehicleState state=new VehicleState(QUIET,false,false,CpClimateCatalog.ALL,packed>>>22);
+            Map<?,?> reply=(Map<?,?>)request(state,"configRequest",Collections.emptyList()).get("values");
+            Set<Long> seen=new HashSet<Long>();
+            for(Object a:(List<?>)reply.get("accessories")) {
+                for(Object s:(List<?>)((Map<?,?>)a).get("services")) {
+                    for(Object c:(List<?>)((Map<?,?>)s).get("characteristics")) {
+                        Map<?,?> ch=(Map<?,?>)c;
+                        long iid=(Long)ch.get("iid");
+                        if (iid!=520 && iid!=534) continue;
+                        seen.add(iid);
+                        check(Double.valueOf(min[range]).equals(ch.get("minimumValue")),"minimum "+iid);
+                        check(Double.valueOf(max[range]).equals(ch.get("maximumValue")),"maximum "+iid);
+                    }
+                }
+            }
+            check(seen.size()==2,"both temperature controls");
+        }
+        int[] w=words();
+        w[1]=w[8]=44;
+        for (long iid:new long[] {520,534}) {
+            w[AaClimateMap.OPERABLE]=2<<20;
+            check(DCoreCpMap.canWrite(w,CpClimateCatalog.ALL,iid,30.0),"old numeric range");
+            w[AaClimateMap.OPERABLE]=(1<<30)|(1<<20);
+            check(!DCoreCpMap.canWrite(w,CpClimateCatalog.ALL,iid,30.0),"new avoids silently writing HI");
+            check(DCoreCpMap.canWrite(w,CpClimateCatalog.ALL,iid,27.5),"new HI");
+            check(!DCoreCpMap.canWrite(w,CpClimateCatalog.ALL,iid,22.25),"invalid half step");
+            w[AaClimateMap.OPERABLE]=5<<20;
+            check(!DCoreCpMap.canWrite(w,CpClimateCatalog.ALL,iid,27.5),"unresolved disallows HI");
+            w[AaClimateMap.OPERABLE]=3<<20;
+            check(!DCoreCpMap.canWrite(w,CpClimateCatalog.ALL,iid,22.0),"heaterless");
+        }
+    }
+
     static void run() throws Exception {
+        temperatureRanges();
+        powerWrites();
         cabinOff();
         staleOffAfterWrite();
         seatReports();

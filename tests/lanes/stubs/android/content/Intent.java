@@ -8,6 +8,15 @@ public class Intent {
     public final java.util.Map<String, Integer> extras = new java.util.LinkedHashMap<String, Integer>();
     private final java.util.Map<String, Boolean> booleans = new java.util.LinkedHashMap<String, Boolean>();
 
+    private final java.util.Map<String, Object> fields = new java.util.LinkedHashMap<String, Object>();
+
+    public Intent putExtra(String key, String value) { fields.put(key, value); return this; }
+    public String getStringExtra(String key) { return (String) fields.get(key); }
+    public Intent putExtra(String key, long value) { fields.put(key, value); return this; }
+    public long getLongExtra(String key, long fallback) {
+        return fields.containsKey(key) ? (Long) fields.get(key) : fallback;
+    }
+
     public Intent(String action) {
         this.action = action;
     }

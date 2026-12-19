@@ -159,7 +159,6 @@ fn prune_shadow(rt: &Runtime) -> io::Result<()> {
     Ok(())
 }
 pub(super) fn prune(rt: &Runtime, active: &Path) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
     let pin = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -170,8 +169,7 @@ pub(super) fn prune(rt: &Runtime, active: &Path) -> io::Result<()> {
     if !pin.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    if unsafe { super::flock(pin.as_raw_fd(), 2 | 4) } < 0 {
-        let error = io::Error::last_os_error();
+    if let Err(error) = pin.try_lock().map_err(io::Error::from) {
         return if error.kind() == io::ErrorKind::WouldBlock { Ok(()) } else { Err(error) };
     }
     if rt.collecting() {
@@ -222,6 +220,7 @@ pub(super) fn prune(rt: &Runtime, active: &Path) -> io::Result<()> {
             {
                 continue;
             }
+            let name = dir.file_name().ok_or(io::ErrorKind::InvalidData)?.to_string_lossy();
             let before = *size;
             if pass == "detail" {
                 if !has_data(dir, "detail.txt") {
@@ -251,10 +250,7 @@ pub(super) fn prune(rt: &Runtime, active: &Path) -> io::Result<()> {
             mark(
                 rt,
                 "evict",
-                &format!(
-                    "seg={} kib={freed} pass={pass}",
-                    dir.file_name().unwrap().to_string_lossy()
-                ),
+                &format!("seg={name} kib={freed} pass={pass}"),
             )?;
             atomic(
                 &rt.root.join("lost"),
@@ -377,7 +373,8 @@ pub(super) fn record(rt: &Runtime, dir: &Path) -> io::Result<()> {
                         .split_once(": ")
                         .is_some_and(|(_, body)| crate::logd::mirrored_diagnostic(body.as_bytes()))
                     {
-                        mirrored[index] += 1;
+                        let slot = mirrored.get_mut(index).ok_or(io::ErrorKind::InvalidData)?;
+                        *slot = slot.saturating_add(1);
                     } else {
                         count += 1;
                     }
@@ -402,7 +399,7 @@ pub(super) fn record(rt: &Runtime, dir: &Path) -> io::Result<()> {
     let prefix = format!(
         "{} {} ",
         rt.boot,
-        dir.file_name().unwrap().to_string_lossy()
+        dir.file_name().ok_or(io::ErrorKind::InvalidData)?.to_string_lossy()
     );
     if let Some(floor) = active.trim_end().strip_prefix(&prefix) {
         let mut stamp = floor.to_owned();

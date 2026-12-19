@@ -9,14 +9,16 @@ fn part(s: &[u8], start: usize, len: usize) -> Result<&[u8]> {
         .ok_or("outside image")
 }
 
-fn u16_at(s: &[u8], i: usize) -> Result<usize> {
-    let a = part(s, i, 2)?;
-    Ok(u16::from_le_bytes([a[0], a[1]]) as usize)
+pub(crate) fn fixed<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
+    bytes.get(at..)?.first_chunk().copied()
 }
 
-fn u32_at(s: &[u8], i: usize) -> Result<usize> {
-    let a = part(s, i, 4)?;
-    Ok(u32::from_le_bytes([a[0], a[1], a[2], a[3]]) as usize)
+pub(crate) fn u16_at(s: &[u8], i: usize) -> Result<usize> {
+    Ok(usize::from(u16::from_le_bytes(fixed(s, i).ok_or("outside image")?)))
+}
+
+pub(crate) fn u32_at(s: &[u8], i: usize) -> Result<usize> {
+    Ok(u32::from_le_bytes(fixed(s, i).ok_or("outside image")?) as usize)
 }
 
 #[derive(Clone, Copy)]
@@ -46,7 +48,7 @@ fn executable_text(image: &[u8]) -> Result<Text> {
     }
     let strings = part(image, u32_at(names, 16)?, u32_at(names, 20)?)?;
     let mut found = None;
-    for s in sh.chunks_exact(40) {
+    for s in sh.as_chunks::<40>().0 {
         let name = strings.get(u32_at(s, 0)?..).ok_or("invalid section name")?;
         if !name.starts_with(b".text\0") {
             continue;
@@ -67,7 +69,7 @@ fn executable_text(image: &[u8]) -> Result<Text> {
     }
     let t = found.ok_or("missing executable text")?;
     let mut mapped = false;
-    for p in ph.chunks_exact(32) {
+    for p in ph.as_chunks::<32>().0 {
         if u32_at(p, 0)? != 1 {
             continue;
         }
@@ -112,7 +114,7 @@ const K: [u32; 64] = [
 
 fn compress(state: &mut [u32; 8], block: &[u8]) {
     let mut words = [0u32; 64];
-    for (i, bytes) in block.chunks_exact(4).enumerate() {
+    for (i, bytes) in block.as_chunks::<4>().0.iter().enumerate() {
         words[i] = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     }
     for i in 16..64 {
@@ -154,11 +156,10 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
     ];
-    let mut chunks = data.chunks_exact(64);
-    for block in &mut chunks {
+    let (chunks, rest) = data.as_chunks::<64>();
+    for block in chunks {
         compress(&mut state, block);
     }
-    let rest = chunks.remainder();
     let mut tail = [0u8; 64];
     tail[..rest.len()].copy_from_slice(rest);
     tail[rest.len()] = 0x80;
@@ -169,7 +170,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     tail[56..].copy_from_slice(&((data.len() as u64) * 8).to_be_bytes());
     compress(&mut state, &tail);
     let mut out = [0u8; 32];
-    for (cell, val) in out.chunks_exact_mut(4).zip(state) {
+    for (cell, val) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
         cell.copy_from_slice(&val.to_be_bytes());
     }
     out
@@ -192,7 +193,7 @@ fn parse_digest(s: &[u8]) -> Result<[u8; 32]> {
         return Err("invalid SHA-256 length");
     }
     let mut hash = [0u8; 32];
-    for (v, pair) in hash.iter_mut().zip(s.chunks_exact(2)) {
+    for (v, pair) in hash.iter_mut().zip(s.as_chunks::<2>().0) {
         *v = byte(pair)?;
     }
     Ok(hash)
@@ -237,7 +238,7 @@ fn parse(rule: &[u8]) -> Result<Rule<'_>> {
         || !r.align.is_power_of_two()
         || r.align > 4096
         || r.hex.is_empty()
-        || r.hex.len() % 2 != 0
+        || !r.hex.len().is_multiple_of(2)
         || r.before == r.after
         || r.width
             .checked_sub(r.at)
@@ -245,7 +246,7 @@ fn parse(rule: &[u8]) -> Result<Rule<'_>> {
     {
         return Err("invalid slot geometry or digest");
     }
-    for pair in r.hex.chunks_exact(2) {
+    for pair in r.hex.as_chunks::<2>().0 {
         byte(pair)?;
     }
     Ok(r)
@@ -271,7 +272,7 @@ fn search(image: &[u8], t: Text, r: &Rule<'_>, blank_only: bool) -> Result<(usiz
             return Err("ambiguous assembly window");
         }
         if applied {
-            for (pair, &value) in r.hex.chunks_exact(2).zip(slot) {
+            for (pair, &value) in r.hex.as_chunks::<2>().0.iter().zip(slot) {
                 if byte(pair)? != value {
                     return Err("installed fragment mismatch");
                 }
@@ -320,7 +321,7 @@ pub fn apply(image: &mut [u8], rules: &[u8], blank_only: bool) -> Result<()> {
             let len = r.hex.len() / 2;
             let saved = &mut original[..len];
             saved.copy_from_slice(&window[r.at..r.at + len]);
-            for (dest, pair) in window[r.at..].iter_mut().zip(r.hex.chunks_exact(2)) {
+            for (dest, pair) in window[r.at..].iter_mut().zip(r.hex.as_chunks::<2>().0) {
                 *dest = byte(pair)?;
             }
             let valid = sha256(window) == r.after;
@@ -337,7 +338,7 @@ pub fn apply(image: &mut [u8], rules: &[u8], blank_only: bool) -> Result<()> {
     for (raw, (start, end)) in rules.split(|&b| b == b',').zip(spans) {
         let r = parse(raw)?;
         let window = &mut image[start..end];
-        for (v, pair) in window[r.at..].iter_mut().zip(r.hex.chunks_exact(2)) {
+        for (v, pair) in window[r.at..].iter_mut().zip(r.hex.as_chunks::<2>().0) {
             *v = byte(pair)?;
         }
     }

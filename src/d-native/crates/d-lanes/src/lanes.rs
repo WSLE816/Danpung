@@ -2,6 +2,9 @@
 
 type Encoded = (u8, [u8; 3]);
 
+mod phone;
+pub(crate) use phone::{aa_frame, cp_frame, AA_INPUT_BYTES, CP_FRAME_BYTES};
+
 const STRAIGHT: u8 = 1;
 const RIGHT: u8 = 2;
 const LEFT: u8 = 3;
@@ -31,7 +34,7 @@ fn only_arrow(mask: u8) -> u8 {
     (mask.trailing_zeros() as u8).wrapping_add(1)
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Directions {
     white: u8,
     cyan: u8,
@@ -39,6 +42,20 @@ struct Directions {
 }
 
 impl Directions {
+    fn add(&mut self, arrow: u8, colour: u8) -> Option<()> {
+        let mask = bit(arrow);
+        if mask == 0 {
+            return None;
+        }
+        match colour {
+            1 => self.white |= mask,
+            2 => self.cyan |= mask,
+            3 => self.grey |= mask,
+            _ => return None,
+        }
+        Some(())
+    }
+
     fn all(&self) -> u8 {
         self.white | self.cyan | self.grey
     }
@@ -196,18 +213,17 @@ pub(crate) fn encode_lane(index: i32, count: i32, packed: i32, hint: i32) -> Opt
                 return None;
             }
         } else {
-            let mask = bit(arrow);
-            if mask == 0 || colour == 0 {
+            if colour == 0 {
                 return None;
             }
-            match if legacy { 1 } else { colour } {
-                1 => dirs.white |= mask,
-                2 => dirs.cyan |= mask,
-                _ => dirs.grey |= mask,
-            }
+            dirs.add(arrow, if legacy { 1 } else { colour })?;
         }
     }
-    if let Some(exact) = direct(&dirs) {
+    encode(&dirs, index, count, hint, legacy)
+}
+
+fn encode(dirs: &Directions, index: i32, count: i32, hint: u8, legacy: bool) -> Option<Encoded> {
+    if let Some(exact) = direct(dirs) {
         return Some(exact);
     }
     if legacy {

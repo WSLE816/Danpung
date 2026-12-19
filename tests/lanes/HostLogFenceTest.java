@@ -123,8 +123,79 @@ public final class HostLogFenceTest {
         }
     }
 
+    private static void recentMetrics() throws Exception {
+        SystemProperties.P.put(DanpungLog.KEY, 0);
+        SystemProperties.P.put("sys.danpung.recent", 1);
+        SystemProperties.P.put("sys.danpung.accstop", 0);
+        DanpungLog.reset();
+        int generation = DanpungLog.generation();
+        check(!DanpungLog.on() && DanpungLog.metrics(), "RAM and ordinary gates must be independent");
+        check(!DanpungLog.developer(), "diagnostic mode must stay off");
+        android.util.Log.LINES.clear();
+        DanpungLane.note("aa", "not an approved observation");
+        DanpungLog.i("DanpungLane", "private free text");
+        check(android.util.Log.LINES.isEmpty(), "generic log path still disabled");
+        String guard = "aactl v=1 seq=14 ev=13 a=6 b=4 c=4731 d=3601";
+        DanpungLane.metric("aa", guard);
+        DanpungLog.cpStop(3, 2);
+        check(android.util.Log.LINES.size() == 2, "guard and CP stop reach health reader");
+        check(android.util.Log.LINES.get(0).contains("dp src=aa aactl v=1 seq=")
+                && android.util.Log.LINES.get(0).endsWith(" ev=13 a=6 b=4 c=4731 d=3601"), "typed guard");
+        check(android.util.Log.LINES.get(1).contains("cpdiag v=1 seq="), "typed CP observation");
+        check(DanpungLog.generation() == generation, "no file generation change");
+        SystemProperties.P.put("sys.danpung.accstop", 1);
+        DanpungLog.reset();
+        check(!DanpungLog.metrics(), "standby");
+        SystemProperties.P.put("sys.danpung.accstop", 0);
+        SystemProperties.P.put("sys.danpung.recent", 0);
+        DanpungLog.reset();
+        DanpungLane.metric("aa", guard);
+        check(android.util.Log.LINES.size() == 2, "inactive DHealth suppresses typed observations");
+    }
+
+    /** Use a real state frame so the memory-only gate also covers the hot AA diagnostics. */
+    private static void navigationMetrics(boolean enabled) {
+        android.util.Log.LINES.clear();
+        Object receiver = new Object() {
+            private final Object mClusterService = new HostCpStandardTest.FakeCluster();
+        };
+        boolean saved = DanpungGuide.noHandler;
+        byte[] lane = new NavigationMessageTest.Wire().message(1,
+                new NavigationMessageTest.Wire().integer(1, 1).integer(2, 1).bytes()).bytes();
+        byte[] state = NavigationMessageTest.state(NavigationMessageTest.step(3, "PRIVATE_TURN", lane));
+        try {
+            DanpungGuide.noHandler = true;
+            NavigationMessageTest.bridgeCommit(receiver, DanpungNav.STATE_KIND, state);
+            DanpungNavBridge.in(receiver, "", 2, 3, 0, 0);
+            DanpungNavBridge.in(receiver, "", DanpungNav.STATE_KIND, DanpungNav.END,
+                    state.length, NavigationMessageTest.crc(state));
+            int diag = 0, lanes = 0, main = 0;
+            for (String line : android.util.Log.LINES) {
+                check(!line.contains("PRIVATE_TURN"), "instruction must not reach diagnostics");
+                if (line.startsWith("I/DanpungLane: dp src=aa navdiag v=1 seq=")) diag++;
+                if (line.startsWith("I/DanpungLane: dp src=aa navlane v=1 seq=")) lanes++;
+                if (line.startsWith("I/DanpungLane: dp src=aa navmain v=1 seq=")) main++;
+            }
+            int expected = enabled ? 1 : 0;
+            check(diag == expected && lanes == expected && main == expected,
+                    "AA diagnostics " + enabled + " " + diag + "/" + lanes + "/" + main);
+        } finally {
+            DanpungGuide.noHandler = saved;
+            DanpungNav.end(receiver);
+            android.util.Log.LINES.clear();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         exercise(args.length != 0 && "denied".equals(args[0]));
+        recentMetrics();
+        navigationMetrics(false);
+        SystemProperties.P.put("sys.danpung.recent", 1);
+        DanpungLog.reset();
+        navigationMetrics(true);
+        SystemProperties.P.put("sys.danpung.accstop", 1);
+        DanpungLog.reset();
+        navigationMetrics(false);
         System.out.println("HostLogFenceTest passed=" + checks);
     }
 }

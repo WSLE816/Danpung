@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "profile_id": "hyundai/neev/kor/261103",
-  "package_version": "1.0.0.4",
-  "backend_sources_sha256": "f476af4b26a8fbeb92951b7ec285812e6fb3a51a40ed0496121fe9b98cee537e",
+  "package_version": "1.0.1.7",
+  "backend_sources_sha256": "23fc57b762e6922b4624de8ba4b8db5d8abcae17c2db7eca37e81ba8cd31255e",
   "porter_sources_sha256": "e13ec3a4bcb0ff4316e31eb37b426b86dc036030455b06c139619007a47cff19",
-  "pack_sha256": "e70daeee4b2f6d5c2e9472360a8012f146de6f01ee252855eb9a739dc9f1da78",
+  "pack_sha256": "8dc4b7cee56a16c514e68c0f35d07013924156b97afe83aa3ece16d594af19e7",
   "locked_package_versions": {
     "0.9.4": "legacy-lpd-pre-porter-0.9.4",
     "0.9.7.2": "269b7e9a07b9409bb100422cb60a97b582fc73c1469a86746dca98cfebeb0453",
@@ -21,43 +21,47 @@
     "1.0.0.1": "bd48083c4c8626d2965c31ba098a7bd97fd94694c4dceb202b0a2e77beded97a",
     "1.0.0.2": "92ac951faf368a72cb2e94603506f089b58240940b008b6c695294cd799fb74f",
     "1.0.0.3": "2aaf29490265af63f4dc351580e4092f233ec2a274bf02fce671f9653ee5a2c2",
-    "1.0.0.4": "e70daeee4b2f6d5c2e9472360a8012f146de6f01ee252855eb9a739dc9f1da78"
+    "1.0.0.4": "e70daeee4b2f6d5c2e9472360a8012f146de6f01ee252855eb9a739dc9f1da78",
+    "1.0.1.4": "cad28dbb3d76405801ebf469f84885387ac69e2ea94f75c6e695a7e44e836e05",
+    "1.0.1.5": "e45a960629f68626c76ba900d160974495d8188be3566222764e4f71b0b36ae0",
+    "1.0.1.6": "0d2c31b0fb39a5556f17f7b7d410540f7f6844886279c55d1fe5b007800cfbf8",
+    "1.0.1.7": "8dc4b7cee56a16c514e68c0f35d07013924156b97afe83aa3ece16d594af19e7"
   },
   "reference_dex": {
     "HKMC_GPM": {
       "stock_rel": "app/HKMC_GPM.odex",
       "stock_md5": "1e7d0da395b983d8c05a8c4df9f74898",
       "stock_sha256": "d861c9754251a464abf7ab952d37e9811917f54b62a34500db008aea0f3a5603",
-      "out_md5": "708d7038d98f4c8ead5e57958e6b7a74",
-      "output_sha256": "c3bb4ec79c3a2c3cbc1f24604e1fc485075e99741ebaf02f43fe6d35666da24e"
+      "out_md5": "271dd001223202887cd9fb9da0b11f24",
+      "output_sha256": "f9a550f7dd32e86097c4167e282f012e0d67e3e834f4aef30806524287ca5488"
     },
     "HKMC_DiPO": {
       "stock_rel": "app/HKMC_DiPO.odex",
       "stock_md5": "68149781ee02dda1bb1fd3ee5d9f999a",
       "stock_sha256": "314c6c60e88670091fa0913e8850989b65c3b4515eff03d6f2877d1eb6e4fbde",
-      "out_md5": "49632ec3cc2b659ee58d2a3d6f7515a3",
-      "output_sha256": "d4e7de48d6123149d2586d11b58fb4ef3e98c80ba5197ae59ddc98fc0fb72530"
+      "out_md5": "18151f79ab815edaaa6bec6632fea064",
+      "output_sha256": "8fe9c44cfdf38cdb0512f9775ab38a0ca92f03ae0f7a6ba3e9913287ff67393d"
     },
     "HKMC_Navi_ExSL": {
       "stock_rel": "app/HKMC_Navi_ExSL.odex",
       "stock_md5": "a894e2e5f4e2c298ee5d528e1d7471fc",
       "stock_sha256": "a51d69ef2bff2f5f5da0dbcd6fc95950885bd0507635561e5f8b4ddac66a2547",
-      "out_md5": "85efd173929552b8f9883583bfdaeff4",
-      "output_sha256": "aaef521437d849723b74f2bd93afc14f6a26dc6c68c04392a4734590a76245f2"
+      "out_md5": "4478cf1619e45be9d7f8de539fd48c49",
+      "output_sha256": "f855e7af49db2a72ceaf68d4934598af0acd9b6be49834b97fe7835b9f7f5e82"
     },
     "Iap2ServerApp": {
       "stock_rel": "app/Iap2ServerApp.odex",
       "stock_md5": "00a848b1e678dec7a97770db94542268",
       "stock_sha256": "ed21177114d107aa1ddfd7e96e91314bdde650e60b897354f8dec623d85a1910",
-      "out_md5": "d0e3aab3646ded019d227bea9a2f6fa6",
-      "output_sha256": "b3b1fa1190935f0b00cdff5068d301c6f5848dd8dfe224d6388189a4dd5ddd6c"
+      "out_md5": "f5311658833f8811105d2aae617e3908",
+      "output_sha256": "545637abdf02358246ff2c865f168b40787674b01c45146a59d8f01a87e015e0"
     },
     "PhoneProjection": {
       "stock_rel": "app/PhoneProjection.odex",
       "stock_md5": "9958b4416a0252db10bdb58f23de65ef",
       "stock_sha256": "e0edc246dfaa3cac135ddbe710a792707098861f389ca573c82dd254090b22d1",
-      "out_md5": "4321163d0144bb9efb6dd4d91a583230",
-      "output_sha256": "66006d186753970db90e6f138acc4b898062f20bfc1e2f61cfe07b9923cca805"
+      "out_md5": "923fbd9084bc74ffe7227031c77ec9e8",
+      "output_sha256": "b8ae956ca15b22710c4c0abe72334e9057f613d6e2a01fa556c768c33c5328c7"
     },
     "Bluetooth": {
       "stock_rel": "app/Bluetooth.odex",
@@ -84,24 +88,24 @@
       "sha256": "81a150c8850a949466e61a0f0dbd80d9ce714f0d2f767775269120d8fce85973"
     },
     "delta/HKMC_DiPO.delta": {
-      "size": 4578661,
-      "sha256": "758fa038b7404c3fa18921751a84af92aabd71086502445e20b8bfd07648e087"
+      "size": 4891062,
+      "sha256": "a233914d3d06b36fb80ddc7c29022e8798c41705ccf7d4e06bddc6ea6ae8a13d"
     },
     "delta/HKMC_GPM.delta": {
-      "size": 2409600,
-      "sha256": "e560aa0d84e5b7c5b6f138f1fb0dfca28684a44fe005e0c3050654c3c0e4d84e"
+      "size": 2722504,
+      "sha256": "a28a1400c508d1387e5eb7d1d8366e4c7f1d72f5f78d3c52caf9fd47ada7d01c"
     },
     "delta/HKMC_Navi_ExSL.delta": {
-      "size": 786688,
-      "sha256": "cc697fa3e2f6e841bb1721fef4b5b540351b096bc62bf85e7d2e839cc91a0b75"
+      "size": 914014,
+      "sha256": "497a7087f03b5e75ebbc811adda9335e8cb1131df2cda8f395bc24f0cde7de9c"
     },
     "delta/Iap2ServerApp.delta": {
-      "size": 438585,
-      "sha256": "1ec4815fc07de68eca047b180936b1102df390506f59fa6e9d7a2cbe095a1e1c"
+      "size": 441034,
+      "sha256": "201cadab13c1d6f8baaf6900ed63cb40e311e3ed3db7acd31380d09b4dec89b4"
     },
     "delta/PhoneProjection.delta": {
-      "size": 997050,
-      "sha256": "8ab82f12136dd19a0812d6060272d5f82e9616f5ab95c600f2717fe068c3c1cc"
+      "size": 1001730,
+      "sha256": "d30209c05bc7d08bf7f0b8f830b175b93e49e5d33758e5cd57f1ff5a9276cc8d"
     },
     "fp/Bluetooth.ids": {
       "size": 30986,

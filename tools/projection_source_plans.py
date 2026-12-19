@@ -17,11 +17,11 @@ TARGETS = {
                       "src/kr-cpclimate/native/cpc.h": "e2250ec67455cf18fd66ccc277dd3b6a1cb77fc044248fc1f198df365122c6b8",
                       "src/kr-cpclimate/native/link_seg.inc": "c63d076839bdc6694405803727cfd1d1dc1e05e78612dcefea514d8bfeb4b660",
                       "src/d-native/include/d_micro_abi_v2.h": "b77c773f091c4f1079c5de172f52438ff3a1ca73c65d3377f157d2a7a680b5b5"}),
-    "iap2-session": ("libiap2session.so", "2f299be06604f9fdbb57e5504218c39cb2cdcd3d9e64a11946248a1d474f43a6",
-                     {"src/kr-cptheme/native/seg.S": "c72c90c396f34cee09565cac71f0cb69efd435719e3b4c9cafa2b104bc0c39e6",
+    "iap2-session": ("libiap2session.so", "2797c761d16796c2333075f23d166490fd30b5d0fa72a843d58cc4d0b3067ce3",
+                     {"src/kr-cptheme/native/seg.S": "e740814385f2f1125927fe776312676fcc426fa8427233bb55852d2d818ee5ed",
                       "src/kr-cptheme/native/theme.h": "ecedcda82768676fce1b83f0820acd0584f4389d03332452e3192a358e9e6c86",
-                      "src/kr-cptheme/native/item_span.c": "0d5bea88c9e2ae7e8afec6107275257e631f4dc5953d87ed10a2368b56448523",
-                      "src/kr-cptheme/native/item_span.h": "743aeefbfff48fd42ae4e967e6c66a24bb084722d0fe87240c6465ab7351687e",
+                      "src/kr-cptheme/native/item_span.rs": "8a29072609fdf23068a65a58be60e9c6aca1bec0a6edd2b235a04e751ec146b1",
+                      "src/kr-cptheme/native/item_span.h": "45a1c7ef56bdc95f76f81333fe38b9dfb95f12fb31aef53a59b20a8c3388d1f3",
                       "src/d-native/include/d_micro_abi_v2.h": "b77c773f091c4f1079c5de172f52438ff3a1ca73c65d3377f157d2a7a680b5b5"}),
 }
 

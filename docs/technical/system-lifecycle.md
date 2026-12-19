@@ -166,6 +166,16 @@ sequenceDiagram
 
 ### 3.4 순정 단속 경고 즉시 양보와 3.5초 임대 만료 복원 (`DanpungTrapBar.java`)
 
+순정 계기판 서비스는 주 안내, 단속 정보, 경고 거리를 서로 다른 명령으로 보낸다. 순정 지도가 나침반을 표시할 때도 경고 거리를 받는다. 아래는 NEEV V039·V040에서 확인한 전송 경로다.
+
+| 정보 | 순정 API | MICOM 명령과 값 |
+|---|---|---|
+| 다음 회전 | `updateTBTInfo` | `0x04`의 7번 바이트 상위 4비트에 주 안내 막대 단계 |
+| 단속·경고 레코드 | `updateTBTTrapInfoNew` | `0x01`의 8번 바이트에 `barGraphLevel`. 순정 정수 배열 19번 또는 패킷 `0x4b`의 8번 바이트에 해당 |
+| 카메라 경고 거리 등 | `updateNaviWarnDist2` | `0x17e9`의 정수 10개를 순정 서비스가 `0x15`의 8바이트에 인코딩 |
+
+단풍은 `0x17e9`의 원본 호출을 한 번 유지한다. 반환 뒤 `DanpungTrapBar.warningDistance`로 거리를 전달하고 필요할 때 진단 로그를 남긴다. 거리 0m, 미수신 시간 또는 거리 해제 값 65535만으로 경고가 끝났다고 판단하지 않는다. 다른 경고가 이어질 수 있으므로 최신 순정 경고 레코드를 기준으로 양보한다. 3.5초는 휴대전화의 회전 막대에만 적용한다. 카메라보다 먼저 들어온 거리는 최대 1.2초 동안 한 번만 연결한다. 15초간 새 거리나 정차 증거가 없으면 계산한 막대를 숨긴다. 같은 카메라가 계속 활성 상태이고 유효한 소유자와 시동이 유지된 경우, 더 작은 거리 표본으로만 갱신을 재개한다.
+
 `DanpungTrapBar`는 GPM/DiPO(송신자)와 `HKMC_Navi_ExSL`(수신자) 사이에 **단기 임대(lease) 프로토콜**을 두어, 순정 내비게이션이 관리하는 22-int 단속·경고 레코드(`NaviTbtTrapInfo`)의 인덱스 11(`barGraphLevel`)을 안전하게 빌려 쓴다. [세로 막대 임대 엔진](../../src/kr-lanes/DanpungTrapBar.java)
 
 ```mermaid
@@ -185,13 +195,17 @@ sequenceDiagram
         N->>C: updateTBTTrapInfoNew(latest 복사본, [11]=70)
     end
 
-    S->>N: 순정 단속 카메라 레코드 도착 (fixedSpeed!=0, [11]=40)
+    S->>N: 순정 단속 카메라 레코드 도착 (cameraSafetyAlert=3, [11]=0)
     N->>N: stock(): yields(copy)==true -> EV_YIELD(3), applied=false
-    N->>C: 순정 카메라 레코드 원문 그대로 통과 ([11]=40 우선)
+    N->>C: 거리 수신 전에는 순정 카메라 레코드 통과
+    S->>C: 별도 경고 거리 updateNaviWarnDist2(300m 등)
+    N->>C: 확인된 카메라에 한해 경고 레코드의 빈 막대를 계산해 전송
+    N->>P: 권한을 확인한 수신기로 막대 단계 전달
+    P->>P: 원거리 회전의 빈 막대에만 반영
 
     S->>N: 카메라 통과 후 유휴 레코드 도착 (zone==false, [11]=0)
-    N->>N: stock(): 임대 활성 중 -> 제자리에 [11]=40 주입 (EV_STOCK)
-    N->>C: updateTBTTrapInfoNew(유휴 레코드, [11]=40)
+    N->>N: stock(): 임대 활성 중 -> 제자리에 [11]=70 주입 (EV_STOCK)
+    N->>C: updateTBTTrapInfoNew(유휴 레코드, [11]=70)
 
     Note over P,N: 회전 종료(bar=0) 또는 3.5초 무갱신 만료(LEASE_MS)
     N->>N: expire() · end(): applied==true 확인
@@ -203,7 +217,7 @@ sequenceDiagram
 | 권한·대상 한정 브로드캐스트 | `ACTION="kr.danpung.action.TRAPBAR"`, `setPackage("com.mnsoft.navi")`, `PERMISSION="android.permission.WRITE_SECURE_SETTINGS"`, `FLAG_RECEIVER_REGISTERED_ONLY` | `android.uid.system`인 GPM·DiPO만 송신 가능하며 외부 일반 앱이 계기판 경고 레코드를 조작할 수 없다. |
 | AR 회전 유형 한정 | `arType`: `13, 17, 18, 25, 31, 32, 33` 및 `0 < bar <= 100` | 원거리 아이콘·도착·미지원 타입에서는 세로 막대 임대를 열지 않는다. |
 | 송신 측 1초 생존·동일 회전 검증 | `RENEW_MS=1,000 ms`, `SETTLE_MS=250 ms`, `KEEP_MAX_MS=600,000 ms`, `renewal()` | 250 ms 안정화 이후 매 1초 갱신마다 `Pub.live`, `DanpungMainOwner.canClear()`, 회전 정체성(`runKey`: AA `holdIdentity` / CP `DanpungCpTurn.renewal`)을 재검증해 안내가 끊기거나 소유자가 바뀌면 즉시 `bar=0` 종료를 송신한다. |
-| 순정 경고 즉시 양보(`yields()`) | `ZONE` 13개 필드(`fixedSpeed`, `mobileSpeed`, `redlineSpeed`, `nonSpeed`, `warningZone`, `curveWarning`, `mergeWarning`, `tollGate`, `displayTG`, `busSpeed`, `warningZone2`, `warningZone3`, `cameraSafetyAlert`) 또는 `warningZone4(∉{0,-1,255})` 활성 **AND** `record[11] != 0` | 운전자가 봐야 할 순정 단속 카메라·경고 구역에 자체 거리 막대가 있으면 즉시 양보(`EV_YIELD=3`)해 단풍 막대를 숨긴다. 경고 구역이더라도 순정 자체 막대가 `0`이면(G2) 나머지 21개 순정 경고 필드를 100% 보존한 채 인덱스 11에만 단풍 막대를 넣는다. |
+| 순정 경고 즉시 양보(`yields()`) | `ZONE` 13개 필드(`fixedSpeed`, `mobileSpeed`, `redlineSpeed`, `nonSpeed`, `warningZone`, `curveWarning`, `mergeWarning`, `tollGate`, `displayTG`, `busSpeed`, `warningZone2`, `warningZone3`, `cameraSafetyAlert`) 또는 `warningZone4(∉{0,-1,255})` 활성 및 `warn_guard=on` | 기존 막대는 보존한다. 막대가 비어 있고 카메라와 거리가 확인되면 단풍이 막대를 계산한다. 다른 경고에는 회전 막대를 덮어쓰지 않는다. 옵션을 끄면 유효한 근접 회전 값이 있을 때만 막대 필드를 사용한다. |
 | 3.5초 임대 만료 및 원상 복원 | `LEASE_MS=3,500 ms` (타이머 `3,550 ms`), `expire()`, `end()` | GPM/DiPO가 크래시하거나 갱신이 끊겨도 3.5초 안에 자동 만료되며, 단풍이 실제로 막대를 적용했던(`applied==true`) 경우에만 기억해 둔 최신 순정 레코드(`latest`, 없으면 중립 레코드 `overSpeedAlarm=3, bar=0`)를 복원한다. |
 | 바인더 호출 중 경합 보정 | `stockCount != decidedCount` 시 최대 3회 `correction()` 재전송 | `DanpungTrapBar`의 비동기 `updateTBTTrapInfoNew` 바인더 호출 도중 순정 내비가 새 경고 레코드를 보냈다면, 최신 `latest` 상태를 기준으로 즉시 재보정해 순정 카메라 경고가 덮어쓰이는 경합을 제거한다. |
 
@@ -251,7 +265,7 @@ CarPlay 종료·경로 해제·연결 전환 시 `dipo-r1-release.smali.inc`가 
 |---|---|---|
 | `navmain v=1` | `DanpungNavBridge.traceMain` (`aa`) | `decision`: `1`=주 회전 통과, `2`=불일치 차단, `3`=소유 주 표시 `clearMain` 성공, `4`=지우기 실패, `5`=거리 통과, `6`=거리 차단, `7`=`allowMain` 차단, `8`=침묵 `HOLD` 시작, `9`=`HOLD` 해제(재개), `10`=`stopped()` 정리, `11`=주행 중 `takeDown`, `12`=`AWAIT_MS(200 ms)` 조기 갱신 보류 |
 | `navhold v=1` | `DanpungNavBridge.traceHold` (`aa`) | `act=1` 침묵 유지 진입, `act=2` 주행 감지 회수(`kmh` 마지막 속도, `quiet` 침묵 초) |
-| `trapbar v=1` | `DanpungTrapBar` (`aa`/`cp`/`stocknavi`) | `ev`: `1`=`EV_ON` 임대 개시, `2`=`EV_BAR` 막대 변경, `3`=`EV_YIELD` 순정 경고 양보, `4`=`EV_STOCK` 순정 레코드 제자리 주입, `5`=`EV_END` 종료 복원, `6`=`EV_EXPIRE` 3.5초 만료 복원, `13`=`EV_NOPROJ` 프로젝션 해제, `14..17`=송신자 중단(`GUIDE/MAIN/STEP/MAX`), `18`=`EV_HELD` 양보 당시 순정 경고 15필드, `19`=`EV_ZONE` 무막대 경고 구역(G2) 주입 기록 |
+| `trapbar v=1` | `DanpungTrapBar` (`aa`/`cp`/`stocknavi`) | `ev`: `1`=`EV_ON` 임대 개시, `2`=`EV_BAR` 막대 변경, `3`=`EV_YIELD` 순정 경고 양보, `4`=`EV_STOCK` 순정 레코드 제자리 주입, `5`=`EV_END` 종료 복원, `6`=`EV_EXPIRE` 3.5초 만료 복원, `13`=`EV_NOPROJ` 프로젝션 해제, `14..17`=송신자 중단(`GUIDE/MAIN/STEP/MAX`), `18`=`EV_HELD` 양보 당시 순정 경고 15필드, `19`=`EV_ZONE` 경고 우선이 꺼진 상태에서 회전 막대를 적용한 기록 |
 | `arwin v=1` | `DanpungStandard` (`aa`/`cp`) | `mode`: `0`=고정 창(`MODE_FIXED`), `1`=속도 연동(`MODE_SPEED`), `2`=속도 만료 유지(`MODE_STALE`); `kmh` 현재 속도, `win` 적용 창(m) |
 | `refresh v=1` | `DanpungResend` (`aa`/`cp`) | `k`: `1`=F2 턴리스트, `2`=0xF1 차선, `3`=RemainDis 라벨; `ev`: `1`=시작, `2`=중단, `3`=실패; `why`: `1`=지우기, `2`=비활성, `3`=60초 무갱신, `4`=타 폰 교체, `5`=주 소유권 상실, `6`=클러스터 변경, `7`=호출 실패, `8`=CP 차선 끔, `9`=AA 세션 종료 |
 

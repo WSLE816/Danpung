@@ -52,7 +52,7 @@ class Candidate:
             elif app == "HKMC_GPM":
                 roots += ["dnative/DAaBridge", "DanpungNav", "DanpungAaClimateClient"]
             elif app == "Iap2ServerApp":
-                roots += ["dnative/DIap2Bridge", "DanpungThemeGate"]
+                roots += ["dnative/DIap2Bridge", "DanpungThemeGate", "DanpungLog"]
             jars = {}
             for i, (label, data) in enumerate(rail.archive_dex(self.archive, self.members, app)):
                 jar = self.work / f"{app}-{i}.jar"
@@ -200,8 +200,11 @@ public class SystemClock {
     public static long uptimeMillis() { return 4321L; }
 }
 """,
-    "kr/danpung/DanpungLog.java": """package kr.danpung;
-public final class DanpungLog { public static void i(String tag, String line) {} }
+    "android/util/Log.java": """package android.util;
+public final class Log {
+    public static String last = "";
+    public static int i(String tag, String line) { last = tag + " " + line; return 0; }
+}
 """,
     "kr/danpung/Cp36ThemeGate.java": """package kr.danpung;
 import android.os.SystemProperties;
@@ -227,6 +230,8 @@ public final class Cp36ThemeGate {
         File root = new File(args[0]);
         File dir = new File(root, "dipo/files"), flag = new File(root, "cptheme.on"), proc = new File(root, "proc");
         check(dir.mkdirs() && flag.createNewFile(), "fixture");
+        SystemProperties.set("persist.danpung.log", "0");
+        SystemProperties.set("sys.danpung.recent", "1");
 
         // cp_theme=0: the setting alone refuses, the property stays empty and DiPO's directory is untouched.
         fresh();
@@ -245,6 +250,11 @@ public final class Cp36ThemeGate {
         check(v.length == 7 && "v1".equals(v[0]) && "1".equals(v[1]) && "0".equals(v[3]) && "1".equals(v[4])
                 && "1".equals(v[6]), "cp_theme=1 unbound refusal is visible as why=1: " + note());
         check(dir.list().length == 0, "an unbound refusal publishes no gate file");
+        String metric = android.util.Log.last;
+        check(metric.startsWith("DanpungCpLanes themegate v=2 ") && metric.contains(" ok=0 why=1 "),
+                "a refused theme emits its numeric diagnostic while ordinary logging is off");
+        DanpungLog.i("DanpungCpLanes", "free form");
+        check(metric.equals(android.util.Log.last), "recent diagnostics must not enable free text");
         SystemProperties.set("sys.danpung.d.carplay", "");
         check(!DanpungThemeGate.supported(flag, dir, proc, false), "unknown rail, unbound refuses");
         check(note().startsWith("v1;2;") && note().split(";")[4].equals("1"), "an unset rail is not S0: " + note());
@@ -314,7 +324,7 @@ class Cp36ThemeGate(unittest.TestCase):
         need_jdk()
         with tempfile.TemporaryDirectory(prefix="cp36-theme-") as tmp:
             root = Path(tmp)
-            sources = []
+            sources = [TESTS / "lanes/stubs/android/os/FileObserver.java"]
             for rel, text in THEME_STUBS.items():
                 path = root / "src" / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -322,7 +332,8 @@ class Cp36ThemeGate(unittest.TestCase):
                 sources.append(path)
             api = root / "api"
             classes = root / "fixtures"
-            build.compile_java([*sources, SRC / "kr-lanes/DanpungThemeGate.java", SRC / "kr-lanes/DIap2Bridge.java"], api)
+            build.compile_java([*sources, SRC / "kr-lanes/DanpungThemeGate.java", SRC / "kr-lanes/DIap2Bridge.java",
+                                SRC / "kr-lanes/DanpungLog.java"], api)
             cases = {"host": [api]}
             if candidate:
                 build.compile_java(sources, classes, [api])

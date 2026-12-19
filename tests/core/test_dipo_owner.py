@@ -243,6 +243,15 @@ public class Intent {
     public Intent putExtra(String k, boolean v) { extras.put(k, Boolean.valueOf(v)); return this; }
     public Intent putExtra(String k, String v) { extras.put(k, v); return this; }
     public Intent putExtra(String k, Object v) { extras.put(k, v); return this; }
+    public Intent putExtra(String k, long v) { extras.put(k, Long.valueOf(v)); return this; }
+    public String getStringExtra(String k) {
+        Object v = extras.get(k);
+        return v instanceof String ? (String) v : null;
+    }
+    public long getLongExtra(String k, long def) {
+        Object v = extras.get(k);
+        return v instanceof Long ? ((Long) v).longValue() : def;
+    }
     public Object getParcelableExtra(String k) { return extras.get(k); }
     public boolean getBooleanExtra(String k, boolean def) {
         Object v = extras.get(k);

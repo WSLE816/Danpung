@@ -59,7 +59,7 @@ Windows에서는 [관리 앱·도우미](../../toolchain/README.md)와 [패스�
 
 | 산출물 | 검증 항목 | 이 검사가 확인하는 범위 (및 한계) |
 |---|---|---|
-| **관리 앱 (`DanpungManager.apk`)** | 서명본 전체 SHA-256([release.json](../../toolchain/manager/release.json), `versionCode=59`, `versionName=1.0.0-r4`) + 신규 서명 전 빌드의 본문 7개(`AndroidManifest.xml`, `classes.dex`, `resources.arsc`, 아이콘 4종) | 배포 APK 출처와 소스-본문 1:1 재현을 확인합니다. 개인 서명키 재현이나 차량 루트 브리지 실행은 범위 밖입니다. |
+| **관리 앱 (`DanpungManager.apk`)** | 서명본 전체 SHA-256([release.json](../../toolchain/manager/release.json), `versionCode=67`, `versionName=1.0.1-r7`) + 신규 서명 전 빌드의 본문 7개(`AndroidManifest.xml`, `classes.dex`, `resources.arsc`, 아이콘 4종) | 배포 APK 출처와 소스-본문 1:1 재현을 확인합니다. 개인 서명키 재현이나 차량 루트 브리지 실행은 범위 밖입니다. |
 | **독립 도우미 4종** | `dp-usbwifi/provider.jar`, `dp-manager/pattern.jar`, `dp-manager/DClimateBinder.jar`, `dp-manager/DTbtBinder.jar` | [구성요소 전체 검사](../../toolchain/README.md)로 [배포 핀](../../packaging/binary-pins.json)과 대조합니다. |
 | **ARM 공조·테마 ELF** | Zig 0.17.1 Cortex-A8 freestanding PIC 2회 링크 결과 및 `.text.entry`+`.text`+`.rodata` 섹션 지문 | 미해결 기호·실행 시 재배치·동적 섹션·쓰기 가능 데이터 영역 0건을 강제합니다. 순정 프로세스의 동적 심볼과 실제 공조 체감은 대상 차량에서 확인합니다. |
 | **Rust LivePatch 실행기 두 종** | 고정한 Rust 1.98.1로 각각 두 번 빌드해 ARMv7 EABI5 템플릿(`lp-native-porter.tpl` `565,236 B`, `lp-danpung.tpl` `530,864 B`)과 지문 파일을 대조합니다. 호스트와 ARM QEMU에서 미각인 입력·정상 요청·잘못된 요청의 종료와 출력을 확인합니다. | 릴리스 실행기 재현과 시험 입력의 처리 결과를 기록합니다. 실제 헤드유닛의 바인드 마운트와 무선 세션은 별도 실차 확인 대상입니다. |

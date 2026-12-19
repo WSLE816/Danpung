@@ -9,13 +9,7 @@ fn part(bytes: &[u8], start: usize, len: usize) -> Result<&[u8]> {
         .ok_or("truncated ELF")
 }
 
-fn u16_at(bytes: &[u8], at: usize) -> Result<usize> {
-    Ok(u16::from_le_bytes(part(bytes, at, 2)?.try_into().unwrap()) as usize)
-}
-
-fn u32_at(bytes: &[u8], at: usize) -> Result<usize> {
-    Ok(u32::from_le_bytes(part(bytes, at, 4)?.try_into().unwrap()) as usize)
-}
+use assembly_slots::{u16_at, u32_at};
 
 #[derive(Clone, Copy)]
 struct Text {
@@ -43,7 +37,7 @@ impl<'a> Image<'a> {
         let names = part(sections, u16_at(bytes, 50)? * 40, 40)?;
         let strings = part(bytes, u32_at(names, 16)?, u32_at(names, 20)?)?;
         let mut text = None;
-        for section in sections.chunks_exact(40) {
+        for section in sections.as_chunks::<40>().0 {
             let name = strings
                 .get(u32_at(section, 0)?..)
                 .ok_or("invalid ELF section name")?;
@@ -75,7 +69,7 @@ impl<'a> Image<'a> {
         }
         // An alias of .text would let a write change another section or PT_LOAD at a different VA.
         let mut text_maps = 0;
-        for p in programs.chunks_exact(32) {
+        for p in programs.as_chunks::<32>().0 {
             let off = u32_at(p, 4)?;
             let size = u32_at(p, 16)?;
             part(bytes, off, size)?;
@@ -100,7 +94,7 @@ impl<'a> Image<'a> {
             return Err("assembly text has aliased file mappings");
         }
         let mut text_sections = 0;
-        for s in sections.chunks_exact(40) {
+        for s in sections.as_chunks::<40>().0 {
             let off = u32_at(s, 16)?;
             let size = u32_at(s, 20)?;
             let va = u32_at(s, 12)?;
@@ -132,7 +126,7 @@ impl<'a> Image<'a> {
             return Err("invalid dynamic pointer");
         }
         let mut hit = None;
-        for p in self.programs.chunks_exact(32) {
+        for p in self.programs.as_chunks::<32>().0 {
             if u32_at(p, 0)? != 1 {
                 continue;
             }
@@ -167,7 +161,7 @@ impl<'a> Image<'a> {
 
     fn dynamic(&self) -> Result<[Option<usize>; 24]> {
         let mut table = None;
-        for p in self.programs.chunks_exact(32) {
+        for p in self.programs.as_chunks::<32>().0 {
             if u32_at(p, 0)? == 2 {
                 let size = u32_at(p, 16)?;
                 let off = self.metadata(u32_at(p, 8)?, size)?;
@@ -180,7 +174,7 @@ impl<'a> Image<'a> {
             }
         }
         let mut tags = [None; 24];
-        for entry in table.ok_or("missing dynamic table")?.chunks_exact(8) {
+        for entry in table.ok_or("missing dynamic table")?.as_chunks::<8>().0 {
             match u32_at(entry, 0)? {
                 0 => return Ok(tags),
                 tag @ (2 | 5 | 7 | 8 | 9 | 10 | 14 | 17 | 18 | 19 | 20 | 23) => {

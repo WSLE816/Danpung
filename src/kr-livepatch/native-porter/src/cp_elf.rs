@@ -6,11 +6,14 @@ pub fn block(b: &[u8], at: usize, n: usize) -> Result<&[u8]> {
     b.get(at..at.checked_add(n).ok_or("ELF range overflow")?)
         .ok_or("truncated CarPlay ELF")
 }
+pub fn fixed<const N: usize>(b: &[u8], at: usize) -> Result<[u8; N]> {
+    crate::assembly_slots::fixed(b, at).ok_or("truncated CarPlay ELF")
+}
 pub fn word(b: &[u8], at: usize) -> Result<u32> {
-    Ok(u32::from_le_bytes(block(b, at, 4)?.try_into().unwrap()))
+    Ok(u32::from_le_bytes(fixed(b, at)?))
 }
 fn half(b: &[u8], at: usize) -> Result<u16> {
-    Ok(u16::from_le_bytes(block(b, at, 2)?.try_into().unwrap()))
+    Ok(u16::from_le_bytes(fixed(b, at)?))
 }
 fn string(b: &[u8], at: u32) -> Result<&str> {
     let s = b.get(at as usize..).ok_or("bad string offset")?;
@@ -85,7 +88,7 @@ impl<'a> Image<'a> {
         let p_at = word(b, 28)? as usize;
         let mut ph = Vec::new();
         for (i, p) in block(b, p_at, half(b, 44)? as usize * 32)?
-            .chunks_exact(32)
+            .as_chunks::<32>().0.iter()
             .enumerate()
         {
             let range = Range {
@@ -105,7 +108,7 @@ impl<'a> Image<'a> {
             sum(range.va, h.mem)?;
             if h.kind == 1
                 && (h.mem < range.size
-                    || !matches!(h.flags, 4 | 5 | 6)
+                    || !matches!(h.flags, 4..=6)
                     || word(p, 12)? != range.va
                     || align != 4096
                     || range.va % align != range.off % align)
@@ -127,7 +130,7 @@ impl<'a> Image<'a> {
         let names = block(sh, half(b, 50)? as usize * 40, 40)?;
         let strtab = block(b, word(names, 16)? as usize, word(names, 20)? as usize)?;
         let mut sections = BTreeMap::new();
-        for (idx, h) in sh.chunks_exact(40).enumerate().skip(1) {
+        for (idx, h) in sh.as_chunks::<40>().0.iter().enumerate().skip(1) {
             let name = string(strtab, word(h, 0)?)?;
             let r = Range {
                 va: word(h, 12)?,
@@ -154,7 +157,7 @@ impl<'a> Image<'a> {
                 {
                     return Err("feature section overlaps ELF headers");
                 }
-                for (j, other) in sh.chunks_exact(40).enumerate() {
+                for (j, other) in sh.as_chunks::<40>().0.iter().enumerate() {
                     if idx != j
                         && word(other, 4)? != 8
                         && overlap(word(other, 16)? as usize, word(other, 20)? as usize)
@@ -195,7 +198,7 @@ impl<'a> Image<'a> {
         }
         let mut dt = BTreeMap::new();
         let mut terminated = false;
-        for row in dyns.bytes(b)?.chunks_exact(8) {
+        for row in dyns.bytes(b)?.as_chunks::<8>().0 {
             let (tag, v) = (word(row, 0)?, word(row, 4)?);
             if tag == 0 {
                 terminated = true;
@@ -240,7 +243,7 @@ impl<'a> Image<'a> {
         if sy.size % 16 != 0 || rel.size % 8 != 0 || jump.size % 8 != 0 {
             return Err("unaligned ELF table");
         }
-        for s in sy.bytes(b)?.chunks_exact(16) {
+        for s in sy.bytes(b)?.as_chunks::<16>().0 {
             let name = string(strings, word(s, 0)?)?;
             let sym = Symbol {
                 value: word(s, 4)?,
@@ -262,7 +265,7 @@ impl<'a> Image<'a> {
         let mut plt = BTreeMap::new();
         let mut relocs = BTreeMap::new();
         for (table, is_plt) in [(rel, false), (jump, true)] {
-            for (i, r) in table.bytes(b)?.chunks_exact(8).enumerate() {
+            for (i, r) in table.bytes(b)?.as_chunks::<8>().0.iter().enumerate() {
                 let at = word(r, 0)?;
                 let info = word(r, 4)?;
                 let kind = info & 255;

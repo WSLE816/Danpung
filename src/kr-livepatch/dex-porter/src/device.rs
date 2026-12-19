@@ -139,7 +139,7 @@ fn check_output(source: &crate::Ported, output: &binary::Odex<'_>) -> Result<(us
     let before = binary::part(dex, offset, count * 32)?;
     let after = binary::part(output.dex, offset, count * 32)?;
     let mut verified = 0;
-    for (a, b) in before.chunks_exact(32).zip(after.chunks_exact(32)) {
+    for (a, b) in before.as_chunks::<32>().0.iter().zip(after.as_chunks::<32>().0) {
         let flags = binary::int(b, 4)?;
         if a[..4] != b[..4] || a[8..] != b[8..] || (flags ^ binary::int(a, 4)?) & !0x30000 != 0 {
             return Err("dexopt class definition changed".into());
@@ -180,7 +180,7 @@ fn publish(path: &Path, data: &[u8]) -> Result<()> {
     // No partial output if dexopt, ODEX validation or read-back fails.
     let source = INSTALL.get().ok_or("no dexopt input")?;
     let (count, verified) = check_output(source, &binary::odex(data)?)?;
-    eprintln!(
+    let _ = writeln!(std::io::stderr().lock(),
         "dex-porter classes={count} verified={verified} deferred={}",
         count - verified
     );
@@ -229,7 +229,7 @@ fn generation(product: &str) -> Result<&str> {
 
 #[cfg(unix)]
 pub fn install(app: &str, input: &str, output: &str) -> Result<()> {
-    use std::{process::Command, time::Instant};
+    use std::{io::Write as _, process::Command, time::Instant};
     let started = Instant::now();
     let state = Command::new("/system/bin/getprop")
         .arg("ro.build.product")
@@ -252,7 +252,7 @@ pub fn install(app: &str, input: &str, output: &str) -> Result<()> {
     let dex = &INSTALL.get().ok_or("no dexopt input")?.dex;
     let port_ms = started.elapsed().as_millis();
     let dexopt_ms = odex::install(dex, Path::new(output))?;
-    eprintln!(
+    let _ = writeln!(std::io::stderr().lock(),
         "dex-porter app={app} gen={gen} dex={} port_ms={port_ms} dexopt_ms={dexopt_ms}",
         binary::sha(dex)
     );

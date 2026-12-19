@@ -115,7 +115,7 @@ mod jni_streams {
         bplist::{self, BplistEncode},
         opack::OpackWriter,
     };
-    use std::vec::Vec;
+    use std::{cell::Cell, vec::Vec};
 
     struct MockArray {
         data: Vec<u8>,
@@ -124,36 +124,39 @@ mod jni_streams {
     #[repr(C)]
     struct MockEnvState {
         table_ptr: *const *const c_void,
-        table: [*const c_void; 229],
-        exception: bool,
-        frames: i32,
-        before_write: Option<fn() -> bool>,
+        exception: Cell<bool>,
+        frames: Cell<i32>,
+        before_write: Cell<Option<fn() -> bool>>,
     }
 
     unsafe extern "system" fn mock_clear(env: JniEnv) {
-        let st = &mut *(env as *mut MockEnvState);
-        st.exception = false;
+        // SAFETY: all callbacks share an immutable fixture. Only Cell state changes.
+        let st = unsafe { &*env.cast::<MockEnvState>() };
+        st.exception.set(false);
     }
 
     unsafe extern "system" fn mock_push(env: JniEnv, cap: i32) -> i32 {
-        let st = &mut *(env as *mut MockEnvState);
+        // SAFETY: all callbacks share an immutable fixture. Only Cell state changes.
+        let st = unsafe { &*env.cast::<MockEnvState>() };
         if cap <= 0 {
-            st.exception = true;
+            st.exception.set(true);
             return -1;
         }
-        st.frames += 1;
+        st.frames.set(st.frames.get().saturating_add(1));
         0
     }
 
     unsafe extern "system" fn mock_pop(env: JniEnv, res: *mut c_void) -> *mut c_void {
-        let st = &mut *(env as *mut MockEnvState);
-        st.frames -= 1;
+        // SAFETY: all callbacks share an immutable fixture. Only Cell state changes.
+        let st = unsafe { &*env.cast::<MockEnvState>() };
+        st.frames.set(st.frames.get().saturating_sub(1));
         res
     }
 
     unsafe extern "system" fn mock_len(_: JniEnv, arr: *mut c_void) -> i32 {
-        let a = &*(arr as *const MockArray);
-        i32::try_from(a.data.len()).unwrap()
+        // SAFETY: this mock receives a live MockArray as the only byte[] representation.
+        let a = unsafe { &*arr.cast::<MockArray>() };
+        i32::try_from(a.data.len()).unwrap_or(-1)
     }
 
     unsafe extern "system" fn mock_get(
@@ -163,15 +166,17 @@ mod jni_streams {
         len: i32,
         dst: *mut u8,
     ) {
-        let st = &mut *(env as *mut MockEnvState);
-        let a = &*(arr as *const MockArray);
-        let s = usize::try_from(start).unwrap();
-        let n = usize::try_from(len).unwrap();
-        if s + n > a.data.len() {
-            st.exception = true;
+        // SAFETY: all callbacks share an immutable fixture. Only Cell state changes.
+        let st = unsafe { &*env.cast::<MockEnvState>() };
+        // SAFETY: this mock receives a live MockArray as the only byte[] representation.
+        let a = unsafe { &*arr.cast::<MockArray>() };
+        let (s,n) = (start as usize, len as usize);
+        if s.checked_add(n).is_none_or(|end| end > a.data.len()) {
+            st.exception.set(true);
             return;
         }
-        core::ptr::copy_nonoverlapping(a.data.as_ptr().add(s), dst, n);
+        // SAFETY: the checked input and JNI destination are distinct buffers of n bytes.
+        unsafe { core::ptr::copy_nonoverlapping(a.data.as_ptr().add(s), dst, n) };
     }
 
     unsafe extern "system" fn mock_set(
@@ -181,45 +186,35 @@ mod jni_streams {
         len: i32,
         src: *const u8,
     ) {
-        let st = &mut *(env as *mut MockEnvState);
-        let a = &mut *(arr as *mut MockArray);
-        let s = usize::try_from(start).unwrap();
-        let n = usize::try_from(len).unwrap();
-        if s + n > a.data.len() || st.before_write.take().is_some_and(|hook| !hook()) {
-            st.exception = true;
+        // SAFETY: all callbacks share an immutable fixture. Only Cell state changes.
+        let st = unsafe { &*env.cast::<MockEnvState>() };
+        // SAFETY: the mock setter holds exclusive access for this synchronous copy.
+        let a = unsafe { &mut *arr.cast::<MockArray>() };
+        let (s,n) = (start as usize, len as usize);
+        if s.checked_add(n).is_none_or(|end| end > a.data.len()) || st.before_write.take().is_some_and(|hook| !hook()) {
+            st.exception.set(true);
             return;
         }
-        core::ptr::copy_nonoverlapping(src, a.data.as_mut_ptr().add(s), n);
+        // SAFETY: the range fits, and the source is a distinct native buffer.
+        unsafe { core::ptr::copy_nonoverlapping(src, a.data.as_mut_ptr().add(s), n) };
     }
 
     unsafe extern "system" fn mock_check(env: JniEnv) -> u8 {
-        let st = &*(env as *const MockEnvState);
-        u8::from(st.exception)
+        // SAFETY: the full mock lives on the invoking test thread.
+        let st = unsafe { &*env.cast::<MockEnvState>() };
+        u8::from(st.exception.get())
     }
 
-    impl MockEnvState {
-        fn new() -> std::boxed::Box<Self> {
-            let mut st = std::boxed::Box::new(Self {
-                table: [core::ptr::null(); 229],
-                table_ptr: core::ptr::null(),
-                exception: false,
-                frames: 0,
-                before_write: None,
-            });
-            st.table[17] = mock_clear as *const c_void;
-            st.table[19] = mock_push as *const c_void;
-            st.table[20] = mock_pop as *const c_void;
-            st.table[171] = mock_len as *const c_void;
-            st.table[200] = mock_get as *const c_void;
-            st.table[208] = mock_set as *const c_void;
-            st.table[228] = mock_check as *const c_void;
-            st.table_ptr = st.table.as_ptr();
-            st
-        }
-
-        fn env(&mut self) -> JniEnv {
-            core::ptr::addr_of_mut!(self.table_ptr)
-        }
+    fn mock_table() -> [*const c_void; 229] {
+        let mut slots = [core::ptr::null(); 229];
+        slots[17] = mock_clear as *const c_void;
+        slots[19] = mock_push as *const c_void;
+        slots[20] = mock_pop as *const c_void;
+        slots[171] = mock_len as *const c_void;
+        slots[200] = mock_get as *const c_void;
+        slots[208] = mock_set as *const c_void;
+        slots[228] = mock_check as *const c_void;
+        slots
     }
 
     #[test]
@@ -258,8 +253,16 @@ mod jni_streams {
 
     #[test]
     fn jni_stream_cipher_multi_frame_and_ui_sync_roundtrip() {
-        let mut mock = MockEnvState::new();
-        let env = mock.env();
+        // The function table has its own stable allocation. Callbacks only
+        // borrow immutable state and never invalidate the table's provenance.
+        let slots = mock_table();
+        let mock = MockEnvState {
+            table_ptr: slots.as_ptr(),
+            exception: Cell::new(false),
+            frames: Cell::new(0),
+            before_write: Cell::new(None),
+        };
+        let env: JniEnv = core::ptr::from_ref(&mock).cast_mut().cast();
         let cls = core::ptr::null_mut();
 
         // Invalid slots are rejected.
@@ -608,18 +611,32 @@ mod jni_streams {
         const CURRENT: u32 = 0x0040_0000;
         const NEXT: u32 = 0x0040_0001;
         let mut key = MockArray { data: std::vec![0u8; stream_keys::KEY_BYTES] };
+        // Same JNI selector and jint interpretation as both VehicleState lanes.
+        for lane in [0, 1] {
+            for layout in [0x2000_0008, 0x4000_0010, 0x6000_0018, i32::MAX] {
+                KEYS.publish_session(CURRENT, lane, &[3; 32], &[4; 32], layout).unwrap();
+                let mut read = || {
+                    // SAFETY: the mock JNIEnv and byte array are live on this thread.
+                    unsafe { native_take_stream_key(env, cls, lane + 4, (&mut key as *mut MockArray).cast()) }
+                };
+                assert_eq!(read(), layout.wrapping_add(1));
+                assert_eq!(read(), 0);
+                assert_eq!(key.data[0], 3);
+                assert_eq!(key.data[32], 4);
+            }
+        }
         let take_key = |key: &mut MockArray| unsafe {
             native_take_stream_key(env, cls, 3, (key as *mut MockArray).cast())
         };
         ddp::BOARD.publish(PREVIOUS, Some(0), Some(1));
         KEYS.publish_session(PREVIOUS, 3, &[5; 32], &[6; 32], 0).unwrap();
-        mock.before_write = Some(|| {
+        mock.before_write.set(Some(|| {
             // A has consumed its key but has not returned its tag. B publishes across the old 22-bit limit.
             // While A is paused, B must be excluded from both the lane-3 take and REOPEN critical section.
             ddp::BOARD.publish(CURRENT, Some(0), Some(0));
             KEYS.publish_session(CURRENT, 3, &[7; 32], &[8; 32], 0).is_some()
                 && UI_SYNC.try_with(|_| ()).is_none()
-        });
+        }));
         assert_eq!(take_key(&mut key), 64);
         assert_eq!(key.data[0], 5);
         assert_eq!(take_key(&mut key), 64);
@@ -726,24 +743,22 @@ mod jni_streams {
         );
         for slot_id in [0, 1, 3] {
             cipher_slot(slot_id).unwrap().with(|s| {
-                let bytes = unsafe {
-                    core::slice::from_raw_parts(
-                        core::ptr::from_ref(s).cast::<u8>(),
-                        core::mem::size_of_val(s),
-                    )
-                };
-                assert!(bytes.iter().all(|&b| b == 0));
+                // Never read repr(Rust) padding as initialized data.
+                let CipherSlotState {cipher,frame_buf,plain_buf} = s;
+                let CipherSlot {reader,write_key,write_count} = cipher;
+                assert!(reader.cleared_for_test());
+                assert_eq!(*write_count, 0);
+                assert!(write_key.iter().chain(frame_buf.iter()).chain(plain_buf.iter()).all(|&b| b == 0));
             });
         }
         UI_SYNC.with(|u| {
-            let bytes = unsafe {
-                core::slice::from_raw_parts(
-                    core::ptr::from_ref(u).cast::<u8>(),
-                    core::mem::size_of_val(u),
-                )
-            };
-            assert!(bytes.iter().all(|&b| b == 0));
+            let UiSyncSlot {state,pending_key_generation,in_buf,out_buf,opack_seen} = u;
+            assert!(state.cleared_for_test());
+            assert_eq!(*pending_key_generation, 0);
+            assert!(in_buf.iter().chain(out_buf.iter()).all(|&b| b == 0));
+            assert!(opack_seen.iter().all(|&word| word == 0));
         });
-        assert_eq!(mock.frames, 0);
+        assert_eq!(mock.frames.get(), 0);
+        assert!(!mock.exception.get());
     }
 }

@@ -77,7 +77,7 @@ public final class AaClimateBridgeFixture extends DAaBridge.Platform {
     @Override int bind() { return 1; }
     @Override String climateRail() { return rail; }
 
-    @Override boolean exchange(int op, int expected, int timeoutMs, byte[] reply) {
+    @Override boolean exchange(int op, int expected, int timeoutMs, int[] reply) {
         calls++;
         Daemon d = daemon;
         int[] words;
@@ -87,10 +87,8 @@ public final class AaClimateBridgeFixture extends DAaBridge.Platform {
             words = null;
         }
         if (words == null) return false;
-        if (words.length * 4 != reply.length) throw new AssertionError("DCC4 워드 수");
-        for (int i = 0; i < words.length; i++) {
-            for (int j = 0; j < 4; j++) reply[i * 4 + j] = (byte)(words[i] >>> (j * 8));
-        }
+        if (words.length != reply.length) throw new AssertionError("DCC4 워드 수");
+        System.arraycopy(words, 0, reply, 0, words.length);
         return true;
     }
 }

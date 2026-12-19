@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! AA 원문 전송. C++ 객체의 수명과 표현은 호출자에게 속한다.
+#![deny(unsafe_op_in_unsafe_fn)]
 use core::{ffi::c_void, slice};
 use d_common::crc32;
 use d_kitkat_rt::jni::{JniEnv, JniLocalFrameGuard};
@@ -15,39 +16,34 @@ const INVALID: i32 = 0x74;
 /// 본문은 콜백이 반환할 때까지만 유효한 소문자 16진 ASCII 바이트 범위다.
 pub type Emit = unsafe extern "C" fn(*mut c_void, i32, i32, u32, *const u8, u32);
 pub type Original = unsafe extern "C" fn(*mut c_void) -> i32;
-type Check = unsafe extern "system" fn(JniEnv) -> u8;
-type Clear = unsafe extern "system" fn(JniEnv);
-
 struct Receiver {
     env: JniEnv,
     opaque: *mut c_void,
     emit: Emit,
-    check: Check,
-    clear: Clear,
 }
 
 impl Receiver {
-    unsafe fn send(&self, event: i32, at: i32, number: u32, hex: &[u8]) -> bool {
-        let Ok(_frame) = JniLocalFrameGuard::push(self.env) else {
+    fn send(&self, event: i32, at: i32, number: u32, hex: &[u8]) -> bool {
+        // SAFETY: dispatch keeps this thread attached through every event.
+        let Ok(frame) = (unsafe { JniLocalFrameGuard::push(self.env) }) else {
             return false;
         };
-        (self.emit)(
-            self.opaque,
-            event,
-            at,
-            number,
-            hex.as_ptr(),
-            hex.len() as u32,
-        );
-        if (self.check)(self.env) == 0 {
-            return true;
-        }
-        // 단풍 이벤트에서 새로 발생한 예외는 정리하여 원래 콜백까지 전달한다.
-        (self.clear)(self.env);
-        false
+        // SAFETY: Receiver is private to dispatch and emit uses the caller's
+        // live opaque object. The event buffer is borrowed only during emit.
+        unsafe {
+            (self.emit)(
+                self.opaque,
+                event,
+                at,
+                number,
+                hex.as_ptr(),
+                hex.len() as u32,
+            )
+        };
+        frame.finish_callback().is_ok()
     }
 
-    unsafe fn send_body(&self, body: &[u8], length: i32, crc: u32) -> bool {
+    fn send_body(&self, body: &[u8], length: i32, crc: u32) -> bool {
         if !self.send(BEGIN, length, crc, &[]) {
             return false;
         }
@@ -96,32 +92,16 @@ pub unsafe extern "C" fn dispatch(
     emit: Option<Emit>,
     original: Original,
 ) -> i32 {
-    if env.is_null() || (*env).is_null() {
-        return original(opaque);
-    }
-    let check = (*env).add(228).read();
-    let clear = (*env).add(17).read();
-    if check.is_null() || clear.is_null() {
-        return original(opaque);
-    }
-    let check: Check = core::mem::transmute(check);
-    // 진입 전에 보류된 예외의 소유자는 기존 수신기다.
-    if check(env) != 0 {
-        return original(opaque);
-    }
-    let Ok(_original_frame) = JniLocalFrameGuard::push(env) else {
-        return original(opaque);
+    // SAFETY: the OEM callback and object outlive this synchronous call.
+    let stock = || unsafe { original(opaque) };
+    // SAFETY: the trampoline supplies either this thread's env or null.
+    let Ok(original_frame) = (unsafe { JniLocalFrameGuard::push(env) }) else {
+        return stock();
     };
     let Some(emit) = emit.filter(|_| matches!(kind, 0x8006 | 0x8007)) else {
-        return original(opaque);
+        return stock();
     };
-    let rx = Receiver {
-        env,
-        opaque,
-        emit,
-        check,
-        clear: core::mem::transmute::<*const c_void, Clear>(clear),
-    };
+    let rx = Receiver { env, opaque, emit };
     let mut crc = 0;
     let reason = if distance_available == 0 {
         4
@@ -132,7 +112,9 @@ pub unsafe extern "C" fn dispatch(
     } else if length > MAX_BYTES {
         3
     } else {
-        let body = slice::from_raw_parts(payload, length as usize);
+        // SAFETY: the non-null input has a checked 0..16 KiB length and
+        // the caller pins these bytes unchanged through the transfer.
+        let body = unsafe { slice::from_raw_parts(payload, length as usize) };
         let sum = crc32(body);
         // The independent input comparison never changes the Java transfer or OEM result.
         crate::tbt_tap::publish(kind, body);
@@ -147,9 +129,9 @@ pub unsafe extern "C" fn dispatch(
     if reason != 0 {
         rx.send(INVALID, length, reason, &[]);
     }
-    let result = original(opaque);
+    let result = stock();
     // 순정 콜백의 예외는 그 소유자에게 그대로 돌려준다.
-    if check(env) == 0 {
+    if !original_frame.exception_pending() {
         rx.send(END, length, crc, &[]);
     }
     result
@@ -197,7 +179,8 @@ mod tests {
     }
 
     unsafe extern "system" fn push(env: JniEnv, capacity: i32) -> i32 {
-        let vm = &mut *env.cast::<Vm>();
+        // SAFETY: Host supplies the entire exclusive repr(C) Vm to this callback.
+        let vm = unsafe { &mut *env.cast::<Vm>() };
         vm.bad |= capacity != 16 || vm.pending;
         if vm.fail_push == Some(vm.pushes) {
             vm.fail_push = None;
@@ -210,7 +193,8 @@ mod tests {
     }
 
     unsafe extern "system" fn pop(env: JniEnv, result: *mut c_void) -> *mut c_void {
-        let vm = &mut *env.cast::<Vm>();
+        // SAFETY: Host supplies the entire exclusive repr(C) Vm to this callback.
+        let vm = unsafe { &mut *env.cast::<Vm>() };
         vm.bad |= !result.is_null() || vm.frames.is_empty();
         vm.refs = vm.frames.pop().unwrap_or_default();
         vm.pops += 1;
@@ -218,11 +202,13 @@ mod tests {
     }
 
     unsafe extern "system" fn check(env: JniEnv) -> u8 {
-        u8::from((*env.cast::<Vm>()).pending)
+        // SAFETY: the callback env points to the full Vm, including its exception state.
+        u8::from(unsafe { (*env.cast::<Vm>()).pending })
     }
 
     unsafe extern "system" fn clear(env: JniEnv) {
-        (*env.cast::<Vm>()).pending = false;
+        // SAFETY: the mock VM belongs exclusively to this callback.
+        unsafe { (*env.cast::<Vm>()).pending = false };
     }
 
     #[derive(Debug)]
@@ -267,8 +253,11 @@ mod tests {
         }
 
         fn run(&mut self, ptr: *const u8, len: i32, distance: i32) {
-            let opaque = ptr::from_mut(self).cast();
-            let env = ptr::from_mut(&mut self.vm.slots);
+            let host = ptr::from_mut(self);
+            let opaque = host.cast();
+            // SAFETY: both pointers are derived from the same complete object.
+            // The mock JNIEnv accesses Vm fields beyond the first slot pointer.
+            let env = unsafe { ptr::addr_of_mut!((*host).vm) }.cast();
             assert_eq!(
                 unsafe {
                     dispatch(
@@ -305,14 +294,16 @@ mod tests {
         buf: *const u8,
         size: u32,
     ) {
-        let host = &mut *opaque.cast::<Host>();
+        // SAFETY: dispatch borrows the entire fixture, one callback at a time.
+        let host = unsafe { &mut *opaque.cast::<Host>() };
         host.local();
         host.vm.bad |= host.vm.frames.len() != 2;
         host.events.push(Event(
             event,
             at,
             number,
-            slice::from_raw_parts(buf, size as usize).to_vec(),
+            // SAFETY: the sender borrows exactly size bytes during emit.
+            unsafe { slice::from_raw_parts(buf, size as usize) }.to_vec(),
         ));
         if host.throw == Some(event) {
             host.vm.pending = true;
@@ -320,7 +311,8 @@ mod tests {
     }
 
     unsafe extern "C" fn original(opaque: *mut c_void) -> i32 {
-        let host = &mut *opaque.cast::<Host>();
+        // SAFETY: dispatch borrows the entire fixture, one callback at a time.
+        let host = unsafe { &mut *opaque.cast::<Host>() };
         if !host.vm.frames.is_empty() {
             host.local();
             host.vm.bad |= host.vm.frames.len() != 1;
@@ -423,8 +415,11 @@ mod tests {
     fn unrecognized_or_detached_only_runs_original() {
         let mut slots = [ptr::null(); 229];
         let mut host = Host::new(&mut slots);
-        let opaque = ptr::from_mut(&mut host).cast();
+        let owner = ptr::from_mut(&mut host);
+        let opaque = owner.cast();
+        // SAFETY: the mock uses nonoverlapping synchronous callbacks on this fixture.
         unsafe {
+            let env = ptr::addr_of_mut!((*owner).vm).cast();
             assert_eq!(
                 dispatch(
                     ptr::null_mut(),
@@ -439,29 +434,11 @@ mod tests {
                 RESULT
             );
             assert_eq!(
-                dispatch(
-                    &mut host.vm.slots,
-                    0x8005,
-                    ptr::null(),
-                    1,
-                    1,
-                    opaque,
-                    Some(emit),
-                    original
-                ),
+                dispatch(env, 0x8005, ptr::null(), 1, 1, opaque, Some(emit), original),
                 RESULT
             );
             assert_eq!(
-                dispatch(
-                    &mut host.vm.slots,
-                    0x8006,
-                    ptr::null(),
-                    1,
-                    1,
-                    opaque,
-                    None,
-                    original
-                ),
+                dispatch(env, 0x8006, ptr::null(), 1, 1, opaque, None, original),
                 RESULT
             );
         }

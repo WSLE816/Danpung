@@ -5,6 +5,31 @@ pub const MOVING_OPS: u64 = 0x1_ffff_fffe_u64;
 pub const HVAC_KNOWN: i32 = 1 << 28;
 pub const HVAC_ON: i32 = 1 << 29;
 
+/// OPERABLE bits 20..22 used to be reserved. A zero tag is an older peer,
+/// not a statement that a panel has the original temperature range.
+pub mod temperature {
+    pub const SHIFT: u32 = 20;
+    pub const NEW: i32 = 1;
+    pub const OLD: i32 = 2;
+    pub const NONE: i32 = 3;
+    pub const EXTENDED: i32 = 4;
+    pub const PENDING: i32 = 5;
+
+    pub const fn tag(operable: i32) -> i32 {
+        (operable >> SHIFT) & 7
+    }
+
+    /// Half degrees Celsius. Ambiguous hardware gets only ordinary numeric
+    /// setpoints shared by both mappings. No inferred LO or HI command.
+    pub const fn bounds(profile: i32) -> (i32, i32) {
+        match profile {
+            NEW => (33, 55),
+            OLD => (34, 64),
+            _ => (34, 54),
+        }
+    }
+}
+
 pub mod word {
     pub const STATUS: usize = 0;
     pub const TEMP_HALF_C: usize = 1;

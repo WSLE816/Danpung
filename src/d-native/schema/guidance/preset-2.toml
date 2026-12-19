@@ -1,0 +1,29 @@
+# 단풍 AA 길안내 필터 · 복사 후 이름을 바꿔 사용하세요.
+schema = 1
+name = "기본프리셋 2 · 최소 보정"
+target = "aa"
+
+# 확정 회전 중 비정상적으로 짧은 이름 변경 거리만 보류한다.
+[name_change]
+mode = "paired"
+speed_margin_mps = 8
+base_margin_m = 40
+long_from_m = 1000
+long_extra_m = 100
+pair_ms = 1500
+hold_ms = 12000
+
+# stop 상태 보존과 명시적 종료 처리는 공통 규칙으로 고정한다.
+[gap]
+mode = "bounded"
+max_s = 30
+increase = "confirm"
+
+# 추천 추정은 이 범위와 ±25m의 교집합을 사용한다. 차선 표시 모드와 경고 보호는 앱에서 선택한다.
+[lanes]
+min_delta_m = -120
+max_delta_m = 80
+
+[icons]
+# 후속 갈림길은 단풍 기본값(오른쪽 173, 왼쪽 174)을 따른다.
+fork = "original"

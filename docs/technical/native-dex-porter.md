@@ -2,18 +2,18 @@
 
 > **검증 기준** · [아이오닉 6 V040](neev-v040.md)을 포함해 V039 4종과 V040 5종을 확인한다. 각 조합에서 앱 7개의 결과를 비교하므로 설치 영수증과 결속한 체인의 `dex_comparison.java_matches`는 63이어야 한다.
 
-정식판 `1.0.0-r4`의 **Native 범용 설치본**은 국내형 Gen5W V039·V040에서 같은 ZIP을 사용한다. 순정 앱 7개를 차량에서 처리하는 실행 파일은 [`bin/lp-dex-porter`](../../src/kr-livepatch/dex-porter/src/main.rs)다. NEMESIS 1.17.2 이상의 기존 LivePatch `engine=exec` 호출 규약을 사용한다. [Fast와 Universal](profiles-package.md#universal-test)은 이전 방식과의 비교를 위해 빌드 경로를 유지한다. 릴리스에는 정식 설정의 Native 설치본만 첨부한다.
+정식판 `1.0.1-r7`의 **Native 범용 설치본**은 국내형 Gen5W V039·V040에서 같은 ZIP을 사용한다. 순정 앱 7개를 차량에서 처리하는 실행 파일은 [`bin/lp-dex-porter`](../../src/kr-livepatch/dex-porter/src/main.rs)다. NEMESIS 1.17.2 이상의 기존 LivePatch `engine=exec` 호출 규약을 사용한다. [Fast와 Universal](profiles-package.md#universal-test)은 이전 방식과의 비교를 위해 빌드 경로를 유지한다. 릴리스에는 정식 설정의 Native 설치본만 첨부한다.
 
 | 구분 | 조립 옵션 | 설치 ZIP | `BUILD_RECEIPT.json`의 설정 |
 |---|---|---|---|
-| 정식 배포 설정(S2, `dev=off`) | `--native-release` | `Danpung_1.0.0-r4_Native_Install.zip` | `build_tier=official-release`, 시험 표식 없음 |
-| 실차 시험 설정(S2, `dev=on`) | `--native-test` | `Danpung_1.0.0-r4_Native_Test_Install.zip` | `build_tier=fast-test`, `test_build=true`, `native_test=true` |
+| 정식 배포 설정(S2, `dev=off`) | `--native-release` | `Danpung_1.0.1-r7_Native_Install.zip` | `build_tier=official-release`, 시험 표식 없음 |
+| 실차 시험 설정(S2, `dev=on`) | `--native-test` | `Danpung_1.0.1-r7_Native_Test_Install.zip` | `build_tier=fast-test`, `test_build=true`, `native_test=true` |
 
 [새 설치 시](../USER_GUIDE_KO.md#native-trial) 두 구성 모두 무선 CarPlay 공조·테마를 켠 상태(S2)로 시작한다. 정식판은 개발 모드와 로그가 꺼져 있고, 시험본은 개발 모드를 켜고 시험 설정 6개를 적용한다. 정식판으로 업데이트하면 저장한 공조·테마 선택을 유지한다. [설치 후크](../../src/d-native/crates/d-core/src/hooks/install.rs)가 `NativeRelease`를 선택하면 [설정 적용 코드](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)는 복구 후 `settings.conf`가 없을 때만 두 항목을 켠다. 기본값 복원에는 [공통 기본값](../../packaging/runtime/files/settings-default.conf)인 공조·테마 꺼짐(S0)을 적용한다. 이전 [`0.9.8-r11`](../changelogs/0.9.7-r6_to_0.9.8-r11_KO.md)의 새 설치에서는 공조·테마가 꺼져 있었다(S0).
 
 | 항목 | 두 Native 구성의 공통 사항 |
 |---|---|
-| 버전 | `package-version=1.0.0.4`, 관리 앱 59, DCore `100r4` |
+| 버전 | `package-version=1.0.1.7`, 관리 앱 67, DCore `101r7` |
 | 설치 영수증 | `package_variant=native`, `dex_engine=exec`, `fast_delta_count=0`, `native_rule_count=14` |
 | 순정 입력 | 앱별 ODEX036 안의 DEX035와 해당 기기의 부팅 의존 파일 16개 |
 | 설치 입력 | 정적 ARMv7 실행 파일, `files/dex-native/SHA256SUMS`, `V039`와 `V040` 아래 앱별 `.dnp` 한 개씩 |

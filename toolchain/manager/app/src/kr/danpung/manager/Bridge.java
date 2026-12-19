@@ -67,6 +67,18 @@ final class Bridge {
     private static final long TIMEOUT_MS = 2L * 60L * 1000L;
     private static final long READER_DRAIN_CAP_NANOS = TimeUnit.MILLISECONDS.toNanos(1500L);
     private static final String AGE = "(?: (?:0|[1-9][0-9]{0,3}))?";
+    // Only fixed opcodes, bounded IDs, SHA-256, a hex UTF-8 display name and
+    // 17 decimal fields are admitted. No TOML, shell syntax or paths.
+    private static final String ID = "(?:[1-9]|1[0-9]|2[0-6])";
+    private static final String FP = "[0-9a-f]{64}";
+    private static final String NAME = "(?:[0-9a-f]{2}){1,160}";
+    private static final String TARGET = "(?:0 0|" + ID + " " + FP + ")";
+    private static final Pattern ROUTE = Pattern.compile(
+            "nav-(?:list|scan|off|edit)|nav-set " + ID + " " + FP
+            + "|nav-delete " + ID + " " + FP + " (?:0|" + FP + ")"
+            + "|nav-export " + ID + " " + FP + " " + FP
+            + "|nav-import " + ID + " " + FP + " " + TARGET + " " + NAME
+            + "|nav-save " + TARGET + " " + NAME + " (?:-?[0-9]{1,5},){12}-?[0-9]{1,5}");
     private static final Pattern CONTROL_ACTION = Pattern.compile(
             "ui-state|start|stop|collect|defaults|job-status|job-read|erase-unsaved|pattern-stop|scenario-arm|dev-from-usb|dev-off"
             + "|(?:cc|cpcc)-preset-clear [1-3]"
@@ -75,15 +87,17 @@ final class Bridge {
             + "|d-set (?:D|DCore|DCorectl|DHealth|DLogd|DClimate|DCarPlay|DLanes|DAA) (?:on|off)|d-reset"
             + "|diag (?:lanes|conn|wifi|health|integrity)|pattern (?:[a-l]|all|check)"
             + "|mark [1-5]" + AGE + "|scenario (?:[1-9]|[1-3][0-9]|40) (?:[1-9]|1[0-2]) [0-3]" + AGE
-            + "|set (?:ar_speed|log|dist_round|aa_stock_lanes|switch_autoplay|aa_climate|cp_climate_theme|cp_climate|cp_theme|cp_keepbt|media_auto_popup) (?:on|off)"
+            + "|set (?:ar_speed|log|dist_round|warn_guard|arrival_hold|tunnel_guide|boot_confirm|switch_autoplay|aa_climate|cp_climate_theme|cp_climate|cp_theme|cp_keepbt|media_auto_popup) (?:on|off)"
             + "|set (?:ar_dist_m|ar_low_m|ar_high_m) (?:[5-9]0|[1-9][0-9]0|1000)"
             + "|set (?:ar_low_kmh|ar_high_kmh) (?:0|5|[1-9][05]|1[0-9][05]|200)"
             + "|set aa_version (?:1\\.6|6\\.1)|set aa_seat_c (?:[0-9]|[12][0-9]|3[0-5])|set aa_dpi (?:240|216|200|180|160)|set aa_buffer (?:normal|large)"
+            + "|set aa_stock_lanes (?:off|on|estimate)|set aa_roundabout (?:auto|cw|ccw)"
             + "|set cp_appearance (?:auto|light|dark)"
             + "|set cp_scale (?:85|92|100|108|115)|set cp_dock (?:auto|bottom|left)|set cp_fps (?:60|30)|set cp_nav_db (?:0|3|6|9|12)");
 
     static boolean allowedAction(String action) {
         if (action == null) return false;
+        if (action.startsWith("nav-")) return action.length() <= 540 && ROUTE.matcher(action).matches();
         if (action.startsWith("cc-preset-save ") || action.startsWith("cpcc-preset-save ")) {
             String[] args = action.split(" ", -1);
             if (args.length != 3 || args[1].length() != 1 || args[1].charAt(0) < '1' || args[1].charAt(0) > '3') return false;

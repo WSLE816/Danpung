@@ -5,7 +5,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -88,9 +88,11 @@ fn read_key() -> io::Result<[u8; 32]> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(KEY)?;
     let m = f.metadata()?;
+    // SAFETY: geteuid returns the effective uid without pointers or side effects.
+    let owner = unsafe { libc::geteuid() };
     if !m.is_file()
         || m.mode() & 0o777 != 0o600
-        || m.uid() != unsafe { libc::geteuid() }
+        || m.uid() != owner
         || m.nlink() != 1
         || m.len() != 32
     {
@@ -147,6 +149,8 @@ fn display_path(key: &[u8; 32], path: &Path) -> String {
 /// Keep a kernel reference to each directory. Lookups never follow symlinks, including ancestors.
 fn open_dir_at(parent: RawFd, name: &OsStr) -> io::Result<File> {
     let name = c_name(name)?;
+    // SAFETY: parent is a pinned directory or AT_FDCWD. name is terminated,
+    // and the non-creating open flags do not take a mode argument.
     let fd = unsafe {
         libc::openat(
             parent,
@@ -157,6 +161,7 @@ fn open_dir_at(parent: RawFd, name: &OsStr) -> io::Result<File> {
     if fd < 0 {
         Err(io::Error::last_os_error())
     } else {
+        // SAFETY: openat returned a fresh descriptor which is owned exactly once.
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 }
@@ -186,18 +191,27 @@ struct Info {
     kind: char,
 }
 
+// dev_t, ino_t, nlink_t and block counts differ in width between
+// ARMv7 musl and host glibc. Widen only unsigned values, without truncation.
+fn wide(value: impl Into<u64>) -> u64 {
+    value.into()
+}
+
 impl Info {
     fn at(fd: RawFd, name: Option<&OsStr>) -> io::Result<Self> {
-        let mut st = MaybeUninit::<libc::stat>::uninit();
+        let mut st = MaybeUninit::<libc::stat>::zeroed();
         let rc = if let Some(s) = name {
             let c = c_name(s)?;
+            // SAFETY: both the terminated name and zeroed stat buffer live through the call.
             unsafe { libc::fstatat(fd, c.as_ptr(), st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) }
         } else {
+            // SAFETY: st has the target ABI and enough space for all output fields.
             unsafe { libc::fstat(fd, st.as_mut_ptr()) }
         };
         if rc != 0 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: a successful call populated stat. Any unused integer fields started at zero.
         let s = unsafe { st.assume_init() };
         let kind = match s.st_mode & libc::S_IFMT {
             libc::S_IFDIR => 'd',
@@ -206,11 +220,11 @@ impl Info {
             _ => 'o',
         };
         Ok(Self {
-            dev: Dev::decode(s.st_dev as u64),
-            ino: s.st_ino as u64,
+            dev: Dev::decode(wide(s.st_dev)),
+            ino: wide(s.st_ino),
             size: s.st_size.try_into().map_err(|_| bad())?,
             blocks: s.st_blocks.try_into().map_err(|_| bad())?,
-            links: s.st_nlink as u64,
+            links: wide(s.st_nlink),
             kind,
         })
     }
@@ -223,6 +237,7 @@ struct Dir {
 impl Dir {
     fn new(file: File) -> io::Result<Self> {
         let fd = file.as_raw_fd();
+        // SAFETY: transfer the live directory descriptor only if fdopendir succeeds.
         let stream = unsafe { libc::fdopendir(fd) };
         if stream.is_null() {
             return Err(io::Error::last_os_error());
@@ -232,6 +247,7 @@ impl Dir {
     }
     fn next(&mut self) -> io::Result<Option<OsString>> {
         loop {
+            // SAFETY: this Dir uniquely owns the stream. Reset this thread's errno to distinguish EOF.
             let entry = unsafe {
                 *libc::__errno_location() = 0;
                 libc::readdir(self.stream)
@@ -244,7 +260,15 @@ impl Dir {
                     _ => return Err(err),
                 }
             }
-            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes() };
+            // POSIX directory records have variable size. Never borrow an
+            // entire libc::dirent or its nominal 256-byte d_name array.
+            // SAFETY: readdir keeps the prefix and its terminated name live
+            // until the next call on this stream. We copy the bytes first.
+            let name = unsafe {
+                let base = entry.cast::<u8>();
+                let offset = std::mem::offset_of!(libc::dirent, d_name);
+                CStr::from_ptr(base.add(offset).cast()).to_bytes()
+            };
             if name != b"." && name != b".." {
                 return Ok(Some(OsString::from_vec(name.to_vec())));
             }
@@ -253,6 +277,7 @@ impl Dir {
 }
 impl Drop for Dir {
     fn drop(&mut self) {
+        // SAFETY: Dir owns the stream and fd. No directory entry is borrowed while dropping.
         unsafe {
             libc::closedir(self.stream);
         }
@@ -260,24 +285,26 @@ impl Drop for Dir {
 }
 
 fn space(fd: RawFd) -> io::Result<(u64, u64, u64)> {
-    let mut v = MaybeUninit::<libc::statvfs>::uninit();
+    let mut v = MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: a live descriptor and writable target statvfs are supplied.
     if unsafe { libc::fstatvfs(fd, v.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: fstatvfs succeeded, with any unused integral fields initialized to zero.
     let v = unsafe { v.assume_init() };
-    let unit = (if v.f_frsize != 0 {
+    let unit = wide(if v.f_frsize != 0 {
         v.f_frsize
     } else {
         v.f_bsize
-    }) as u64;
-    let blocks = v.f_blocks as u64;
+    });
+    let blocks = wide(v.f_blocks);
     if !unit.is_power_of_two() || v.f_bfree > v.f_blocks || v.f_bavail > v.f_bfree {
         return Err(bad());
     }
     Ok((
         blocks.checked_mul(unit).ok_or_else(bad)?,
-        (blocks - v.f_bfree as u64) * unit,
-        v.f_bavail as u64 * unit,
+        (blocks - wide(v.f_bfree)) * unit,
+        wide(v.f_bavail) * unit,
     ))
 }
 
@@ -291,11 +318,7 @@ struct Report {
 }
 impl Report {
     fn new() -> io::Result<Self> {
-        let fd = unsafe { libc::dup(libc::STDOUT_FILENO) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let file = unsafe { File::from_raw_fd(fd) };
+        let file = File::from(io::stdout().as_fd().try_clone_to_owned()?);
         let regular = file.metadata()?.is_file();
         Ok(Self {
             file,
@@ -580,7 +603,7 @@ fn backing_info(
 }
 
 fn top_view(i: usize, mounts: &[Mount], ids: &HashMap<u64, usize>) -> bool {
-    let m = &mounts[i];
+    let Some(m) = mounts.get(i) else { return false };
     let Ok(file) = open_dir(&m.path) else {
         return false;
     };
@@ -601,7 +624,8 @@ fn top_view(i: usize, mounts: &[Mount], ids: &HashMap<u64, usize>) -> bool {
         let Some(&index) = ids.get(&parent) else {
             break;
         };
-        parent = mounts[index].parent;
+        let Some(ancestor) = mounts.get(index) else { return false };
+        parent = ancestor.parent;
     }
     mounts.iter().all(|other| {
         other.path != m.path
@@ -686,7 +710,7 @@ fn partitions(mounts: &[Mount], mounted: &HashSet<Dev>, report: &mut Report) -> 
     }
     for line in bytes.split(|&b| b == b'\n') {
         let mut fields = line
-            .split(|c| u8::is_ascii_whitespace(c))
+            .split(u8::is_ascii_whitespace)
             .filter(|s| !s.is_empty());
         let Some(major) = fields.next() else { continue };
         if major == b"major" {
@@ -846,7 +870,7 @@ struct Frame {
 }
 
 fn walk(mounts: &[Mount], index: usize, key: &[u8; 32], out: &mut Report) -> io::Result<()> {
-    let volume = &mounts[index];
+    let volume = mounts.get(index).ok_or_else(bad)?;
     let mut raw = volume.path.clone();
     let mut display = display_path(key, &raw);
     let open = open_volume(volume)
@@ -885,7 +909,7 @@ fn walk(mounts: &[Mount], index: usize, key: &[u8; 32], out: &mut Report) -> io:
             out.error(Some(volume.dev), &shown, "view_path")?;
             continue;
         };
-        let view = &mounts[top.view];
+        let view = mounts.get(top.view).ok_or_else(bad)?;
         let Some(active) = translate(&backing, &view.root, &view.path) else {
             out.error(Some(volume.dev), &shown, "view_path")?;
             continue;
@@ -998,4 +1022,31 @@ fn inventory() -> io::Result<i32> {
 
 pub fn run() -> i32 {
     inventory().unwrap_or(4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variable_length_names_and_pinned_directory_handles() {
+        let tmp = std::env::temp_dir().join(format!("dp-records-{}", std::process::id()));
+        fs::create_dir(&tmp).unwrap();
+        let names: HashSet<_> = [vec![b'x'], vec![0xff, b'!'], vec![b'z'; 255]]
+            .into_iter().map(OsString::from_vec).collect();
+        for name in &names {
+            File::create_new(tmp.join(name)).unwrap();
+        }
+        let mut dir = Dir::new(File::open(&tmp).unwrap()).unwrap();
+        let mut found = HashSet::new();
+        while let Some(name) = dir.next().unwrap() {
+            assert_eq!(Info::at(dir.fd, Some(&name)).unwrap().kind, 'f');
+            assert!(found.insert(name));
+        }
+        assert_eq!(found, names);
+        assert_eq!(dir.next().unwrap(), None);
+        drop(dir);
+        for name in names { fs::remove_file(tmp.join(name)).unwrap(); }
+        fs::remove_dir(tmp).unwrap();
+    }
 }

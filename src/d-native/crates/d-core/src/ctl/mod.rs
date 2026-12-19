@@ -17,7 +17,7 @@ pub(crate) use platform::{boot, dev_on, tier, up_raw};
 use platform::{model, number, uptime};
 pub(crate) use settings::{
     aa_version, install_fast_test_settings, install_native_release_settings, install_settings,
-    with_install_lock,
+    restore_guidance, with_install_lock,
 };
 pub(crate) use state::segment_has_raw;
 pub(crate) fn install_vehicle(product: &str) -> (String, &'static str) {
@@ -68,10 +68,10 @@ pub(crate) fn climate_scope() -> String {
     )
 }
 fn unsaved() -> bool {
-    state::unsaved(false)
+    collect::incidents::pending() != 0 || state::ordinary_unsaved(false)
 }
 fn refuse(reason: &str) -> i32 {
-    println!("거부: {reason}");
+    replyln!("거부: {reason}");
     1
 }
 fn regular(p: &Path) -> bool {
@@ -194,7 +194,7 @@ pub fn run(args: &[String]) -> i32 {
             if number(n, 1, 40)
                 && number(step, 1, 12)
                 && number(result, 0, 3)
-                && (age.is_empty() || age.len() == 1 && number(age[0], 0, 9999)) => (),
+                && (age.is_empty() || matches!(age, [seconds] if number(seconds, 0, 9999))) => (),
         ["d-set", m, "on" | "off"] if TOGGLEABLE.contains(m) => (),
         ["mark", n, age @ ..] if age.len() <= 1 => {
             if !number(n, 1, 5) || age.first().is_some_and(|s| !number(s, 0, 9999)) {
@@ -209,7 +209,12 @@ pub fn run(args: &[String]) -> i32 {
                 return refuse("알 수 없는 표시입니다.");
             }
         }
-        ["ui-state" | "job-status" | "job-read" | "livepatch-status" | "defaults" | "start"
+        ["nav-list" | "nav-scan" | "nav-off" | "nav-edit"]
+        | ["nav-set", _, _]
+        | ["nav-export" | "nav-delete", _, _, _]
+        | ["nav-save", _, _, _, _]
+        | ["nav-import", _, _, _, _, _]
+        | ["ui-state" | "job-status" | "job-read" | "livepatch-status" | "defaults" | "start"
         | "stop" | "d-reset"]
         | ["diag", "lanes" | "conn" | "wifi"]
         | ["set" | "cc-preset-save" | "cpcc-preset-save", _, _]
@@ -220,19 +225,16 @@ pub fn run(args: &[String]) -> i32 {
     if let Some(rc) = settings::precheck(&words) {
         return rc;
     }
-    unsafe extern "C" {
-        fn geteuid() -> u32;
-    }
-    if unsafe { geteuid() } != 0 {
+    if crate::sys::process::uid() != 0 {
         return refuse("NEMESIS root 권한이 필요합니다.");
     }
-    let explicit_job = words[0] == "job";
-    let words = if explicit_job {
-        &words[1..]
-    } else {
-        words.as_slice()
+    let (explicit_job, words) = match words.as_slice() {
+        ["job", rest @ ..] => (true, rest),
+        other => (false, other),
     };
-    let action = words[0];
+    let Some((&action, params)) = words.split_first() else {
+        return refuse("알 수 없는 동작입니다.");
+    };
     if action != "stop-for-uninstall" {
         if tier() == "unsupported" {
             return refuse("한국형(*.KOR.*) Gen5W 차량 전용입니다.");
@@ -251,7 +253,7 @@ pub fn run(args: &[String]) -> i32 {
     {
         return refuse("개발 모드에서만 쓸 수 있습니다.");
     }
-    if action == "pattern" && !pattern::valid(words[1]) {
+    if action == "pattern" && !matches!(params, [case] if pattern::valid(case)) {
         return 1;
     }
     let needs_lock = explicit_job
@@ -275,7 +277,7 @@ pub fn run(args: &[String]) -> i32 {
                 | "status"
         )
         || matches!(words, ["set", "log" | "cp_stability", _]);
-    let mut lock = if needs_lock {
+    let lock = if needs_lock {
         match jobs::Lock::take() {
             Ok(l) => Some(l),
             Err(e) if action != "stop-for-uninstall" => return refuse(e),
@@ -293,55 +295,58 @@ pub fn run(args: &[String]) -> i32 {
         return refuse("패턴 시험 중입니다. 먼저 시험 중단을 누르세요.");
     }
     if explicit_job || matches!(action, "collect" | "pattern" | "livepatch-repair" | "stop") {
-        return jobs::launch(lock.take().unwrap(), words);
+        let Some(lock) = lock else {
+            return refuse("작업 잠금을 확인하지 못했습니다.");
+        };
+        return jobs::launch(lock, words);
     }
     if matches!(action, "dev-off" | "defaults" | "stop-for-uninstall")
         && actions::clear_light_test().is_err()
     {
         return refuse("주야간 신호 시험을 종료하지 못했습니다.");
     }
-    match action {
-        "light-test" => actions::light_test(words[1] == "on"),
-        "sysinfo" => collect::sysinfo(),
-        "scenario" | "scenario-arm" | "scenario-end" | "scenario-cancel" => {
+    match words {
+        ["light-test", value] => actions::light_test(*value == "on"),
+        ["sysinfo"] => collect::sysinfo(),
+        ["scenario" | "scenario-arm" | "scenario-end" | "scenario-cancel", ..] => {
             actions::scenario(words)
         }
-        "pattern-stop" => pattern::stop(false),
-        "dev-off" | "dev-from-usb" => actions::dev(action),
-        "livepatch-safe" => actions::safe(words[1]),
-        "cp-theme-retry" => settings::retry_theme(),
-        "erase-unsaved" => actions::erase(),
-        "status" => actions::status(),
-        "stop-for-uninstall" => actions::uninstall(),
-        "reconcile" => actions::reconcile(),
-        "job-status" => {
+        ["pattern-stop"] => pattern::stop(false),
+        ["dev-off" | "dev-from-usb"] => actions::dev(action),
+        ["livepatch-safe", value] => actions::safe(value),
+        ["cp-theme-retry"] => settings::retry_theme(),
+        ["erase-unsaved"] => actions::erase(),
+        ["status"] => actions::status(),
+        ["stop-for-uninstall"] => actions::uninstall(),
+        ["reconcile"] => actions::reconcile(),
+        ["job-status"] => {
             jobs::status();
             0
         }
-        "job-read" => {
+        ["job-read"] => {
             jobs::mark_read();
             0
         }
-        "ui-state" => {
+        ["ui-state"] => {
             settings::recover_ui();
             state::ui();
             0
         }
-        "livepatch-status" => {
+        ["livepatch-status"] => {
             livepatch::status();
             0
         }
-        "diag" => {
-            match words[1] {
-                "wifi" => print!("{}", crate::usbwifi::watch::diagnostic()),
+        ["diag", query] => {
+            match *query {
+                "wifi" => reply_raw!("{}", crate::usbwifi::watch::diagnostic()),
                 "health" => return collect::health(),
                 "integrity" => livepatch::diag_integrity(),
                 kind => state::diag(kind),
             }
             0
         }
-        "start" => jobs::start(),
-        "mark" | "pattern-note" => state::mark(words),
+        ["start"] => jobs::start(),
+        ["mark" | "pattern-note", ..] => state::mark(words),
         _ => {
             let rc = settings::run(args);
             if rc != settings::RECONCILE {

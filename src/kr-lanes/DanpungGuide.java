@@ -15,8 +15,6 @@ public final class DanpungGuide {
     static final long LOST_MS = 60000L;
     static final long THROTTLE_MS = 250L;
     static final long READ_CACHE_MS = 200L;
-    static final long NAVI_TICK_MS = 1000L;
-    static final long NAVI_HOLD_MS = 3000L;
     static final long LABEL_MIN_MS = 250L;
     static final long REMAIN_RETRY_MS = 60000L;
     /** A denied sys.danpung.* write is tried again after this long (slow init, transient refusal). */
@@ -114,14 +112,10 @@ public final class DanpungGuide {
         int meters(Object route);
     }
     static volatile CpDistance cpDistance;
-    static final Label NAVI = new Label();
     /** Host/DEX tests: set to run timers by hand (no Looper). */
     static Handler handler;
     static boolean noHandler;
     private static boolean heartOn;
-    private static boolean naviTickOn;
-    private static long naviLastHl;
-    private static Object naviCluster;
     private static Hint cache;
     private static long cacheAt;
     private static boolean cacheValid;
@@ -644,7 +638,8 @@ public final class DanpungGuide {
                 // The stock gate must not open under a main the AA role still answers for. A held rich
                 // main ends in beat() above; a main with no rich stream behind it is blanked here.
                 boolean main = p == AA && DanpungAaLink.mainKept();
-                if (p.live == 1 && (now() < p.lastTbt || now() - p.lastTbt > (main ? DanpungNav.HOLD_MS : LOST_MS))) {
+                boolean tunnel = (p == CP || main) && DanpungTunnel.tracking(p == CP ? 2 : 1, now());
+                if (p.live == 1 && !tunnel && (now() < p.lastTbt || now() - p.lastTbt > (main ? DanpungNav.HOLD_MS : LOST_MS))) {
                     if (main) DanpungAaLink.dropMain();
                     DanpungLane.note(p.role, "guide lost: no TBT for 60 s");
                     end(p, null);
@@ -713,72 +708,6 @@ public final class DanpungGuide {
         }
     }
 
-    static void naviGated(Object cluster, Hint h, int ld) {
-        try {
-            naviCluster = cluster;
-            naviLastHl = now();
-            if (h != null && h.sp == 1) {
-                // The phone already claimed the display. A late navi OFF would erase its new label.
-                releaseLabel(NAVI);
-            } else if (h == null) {
-                labelOff(NAVI, cluster, "stocknavi");
-            } else {
-                label(NAVI, cluster, ld, "stocknavi");
-            }
-            naviTick();
-        } catch (Throwable t) {
-            // diagnostics only
-        }
-    }
-
-    /** Navi passed or blocked a frame without the gate: drop its label (and the hold). */
-    static void naviOff(Object cluster) {
-        try {
-            naviLastHl = 0;
-            Hint h = phone();
-            if (h != null && h.sp == 1) releaseLabel(NAVI);
-            else labelOff(NAVI, cluster, "stocknavi");
-        } catch (Throwable t) {
-            // diagnostics only
-        }
-    }
-
-    static void naviTick() {
-        if (naviTickOn) return;
-        naviTickOn = post(new Runnable() {
-            public void run() {
-                naviTickOn = false;
-                naviBeat();
-            }
-        }, NAVI_TICK_MS);
-    }
-
-    static void naviBeat() {
-        synchronized (DanpungLane.class) {
-            naviBeat0();
-        }
-    }
-
-    /** Safety net: label off when no gated decision came for NAVI_HOLD_MS or the hint is gone. */
-    static void naviBeat0() {
-        try {
-            Hint h = phone();
-            if (h != null && h.sp == 1) {
-                releaseLabel(NAVI);
-                return;
-            }
-            if (h == null || now() - naviLastHl > NAVI_HOLD_MS) {
-                labelOff(NAVI, naviCluster, "stocknavi");
-                if (NAVI.pendingClear) naviTick();
-                return;
-            }
-            if (NAVI.pendingClear || NAVI.pendingSet) flushLabel(NAVI, naviCluster, "stocknavi");
-            naviTick();
-        } catch (Throwable t) {
-            // diagnostics only
-        }
-    }
-
     // ------------------------------------------------------------------ RemainDis label
 
     /** updateRemainDis arguments for a distance in meters, or null (no label). TG is always 0. */
@@ -844,8 +773,7 @@ public final class DanpungGuide {
 
     static void retryLabel(Label l) {
         if (l.cluster == null) return;
-        if ("stocknavi".equals(l.role)) naviTick();
-        else heart();
+        heart();
     }
 
     static boolean same(int[] a, int[] b) {
@@ -893,8 +821,7 @@ public final class DanpungGuide {
             p.superseded = false; p.peerLtAtClaim = -1; p.ownedLt = 0; p.claimAt = 0; p.ended = false;
             p.laneFam = 0; p.knownBt = -1; p.knownBd = -1; p.staleBd = -1; p.cpLabelLast = null;
         }
-        releaseLabel(NAVI);
-        heartOn = false; naviTickOn = false; naviLastHl = 0; naviCluster = null;
+        heartOn = false;
         DanpungResend.resetForTest();
         cacheValid = false; remain = null; remainClass = null; remainBroken = 0; remainBrokenCluster = null;
     }

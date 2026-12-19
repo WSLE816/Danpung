@@ -18,6 +18,7 @@ pub unsafe trait SeqValue: Sized {
     fn store(self, storage: &Self::Storage);
     fn load(storage: &Self::Storage) -> Self;
 }
+// SAFETY: both directions access only the fixed array of relaxed atomic words.
 unsafe impl<const N: usize> SeqValue for [u32; N] {
     type Storage = [AtomicU32; N];
     fn init(self) -> Self::Storage {
@@ -104,6 +105,8 @@ pub struct SpscRing<T, const N: usize> {
 /// split의 가변 대여 또는 원자적 일회성 청구로 생산자와 소비자는 각 하나만 존재한다.
 pub struct Producer<'a, T, const N: usize>(&'a SpscRing<T, N>);
 pub struct Consumer<'a, T, const N: usize>(&'a SpscRing<T, N>);
+// SAFETY: split uses an exclusive borrow, shared claims are issued only
+// once. A release of either cursor transfers one slot to the other endpoint.
 unsafe impl<T: Send, const N: usize> Sync for SpscRing<T, N> {}
 
 impl<T, const N: usize> SpscRing<T, N> {
@@ -158,6 +161,8 @@ impl<T, const N: usize> SpscRing<T, N> {
             return None;
         }
         let slot = self.slots.get(Self::index(head))?;
+        // SAFETY: tail Acquire observed the completed write. Only the sole
+        // consumer (or Drop with exclusive access) can move this value out.
         let value = unsafe { (*slot.get()).assume_init_read() };
         self.head.store(Self::advance(head), Ordering::Release);
         Some(value)
@@ -175,6 +180,8 @@ impl<T, const N: usize> Producer<'_, T, N> {
         let Some(slot) = ring.slots.get(index) else {
             return Err(value);
         };
+        // SAFETY: the sole producer observed free space after head Acquire.
+        // The consumer cannot read this slot until the tail Release below.
         unsafe {
             (*slot.get()).write(value);
         }

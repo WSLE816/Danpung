@@ -88,6 +88,25 @@ impl Coordinator {
         };
     }
 
+    // Decide only the reminder. The coordinator must still process each
+    // generation so that in-flight climate requests keep their owner checks.
+    fn projection_start(&self, e: Event, pid: i32, start: u64) -> bool {
+        const ACTIVE: u32 = 1;
+        const WIRED: u32 = 32;
+        if !matches!(e.source, 2 | 3) || e.flags & ACTIVE == 0 {
+            return false;
+        }
+        let Some(old) = self.roles.get(e.source as usize) else { return false };
+        if old.flags & ACTIVE == 0 || (old.pid, old.start) != (pid, start) {
+            return true;
+        }
+        // DiPO also advances the task generation on REPEATED_WIRED.
+        // An END followed by a start advances twice, even if END was lost.
+        let repeat = e.source == 3 && old.flags & e.flags & WIRED != 0
+            && e.generation == old.generation.wrapping_add(1);
+        e.generation != old.generation && !repeat
+    }
+
     // A source publishes the whole current snapshot. A gap never replays missing effects.
     fn apply(&mut self, e: Event, pid: i32, start: u64, now: u32) -> bool {
         if !e.valid()
@@ -194,7 +213,7 @@ fn encode(g: Grant) -> String {
     )
 }
 
-fn clock_ms() -> Option<u32> {
+pub(crate) fn clock_ms() -> Option<u32> {
     if let Some(ms) = d_common::hub::boot_ms() {
         return Some(ms);
     }
@@ -329,11 +348,21 @@ fn apply_snapshot(frame: &[u8; SIZE], cred: Cred, ids: &Identities, hub: &mut Co
     if e.source == 8 && (e.flags == 1) != stopped {
         return false;
     }
+    // ACCON may advance the epoch itself. Only the authenticated, fresh
+    // power observer can initiate the opt-in task; no USB or screen wake.
+    if e.source == 8 && !stopped && e.flags == 0 && e.valid()
+        && (-20..=AGE_MS as i32).contains(&(ms.wrapping_sub(e.ms) as i32)) {
+        crate::startup::observe();
+    }
     if e.epoch != hub.grant.epoch {
         return e.source == 8;
     }
+    let begin = hub.projection_start(e, cred.pid, start);
     if hub.apply(e, cred.pid, start, ms) {
         hub.accepted = hub.accepted.saturating_add(1);
+        if begin {
+            crate::incident::remind();
+        }
         true
     } else {
         false
@@ -394,6 +423,9 @@ fn serve() -> io::Result<()> {
     let mut hub = Coordinator::new(epoch, power_state().unwrap_or(false));
     hub.observed_cycle = power_cycle();
     prop::set(KEY, &encode(hub.grant))?;
+    // A cold start may precede PhoneProjection's first ACC observation.
+    // The notice worker independently verifies Micom power in that case.
+    crate::startup::observe();
     let mut publisher = Publisher::published(hub.grant);
     let mut pending = Vec::<Pending>::with_capacity(IN_FLIGHT);
     let mut polls = Vec::with_capacity(IN_FLIGHT + 1);
@@ -491,7 +523,7 @@ pub(crate) fn start() {
         .stack_size(256 * 1024)
         .spawn(|| {
             if let Err(e) = serve() {
-                eprintln!("DHub unavailable: {}", e.kind());
+                diagnostic!("DHub unavailable: {}", e.kind());
             }
         });
 }
@@ -569,13 +601,16 @@ fn query() -> io::Result<String> {
         fn socket(af: i32, kind: i32, protocol: i32) -> i32;
         fn connect(fd: i32, addr: *const u8, len: u32) -> i32;
     }
+    // SAFETY: AF_UNIX with nonblocking stream and close-on-exec flags.
     let fd = unsafe { socket(1, 1 | 0o4000 | 0o2000000, 0) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: this newly created nonnegative descriptor has no other owner.
     let mut stream = UnixStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
     let mut addr = vec![1, 0, 0];
     addr.extend_from_slice(NAME);
+    // SAFETY: addr holds an initialized AF_UNIX abstract address for the whole syscall.
     if unsafe { connect(fd, addr.as_ptr(), addr.len() as u32) } != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -583,7 +618,7 @@ fn query() -> io::Result<String> {
     platform::wait(&mut [PollFd::new(fd, IN)], 70)?;
     let mut buf = [0; 768];
     let n = stream.read(&mut buf)?;
-    let text = std::str::from_utf8(&buf[..n]).map_err(|_| io::ErrorKind::InvalidData)?;
+    let text = std::str::from_utf8(buf.get(..n).ok_or(io::ErrorKind::InvalidData)?).map_err(|_| io::ErrorKind::InvalidData)?;
     if !text.starts_with("hub v=1 ")
         || !text
             .bytes()
@@ -648,7 +683,7 @@ pub(crate) fn summary(out: &mut String) {
 pub(crate) fn run(args: &[String]) -> i32 {
     if args == ["status"] {
         if let Ok(report) = query() {
-            println!("{report}{}", observed());
+            replyln!("{report}{}", observed());
             return 0;
         }
         return 1;
@@ -703,6 +738,41 @@ mod tests {
             assert!(h.apply(e, 41, 201, received));
             assert_eq!(h.grant.until, e.ms.wrapping_add(INTENT_MS));
         }
+    }
+
+    #[test]
+    fn pending_log_notice_follows_accepted_starts_only() {
+        let mut h=Coordinator::new(91,false);
+        let mut accepted=|e:Event| {
+            let notify=h.projection_start(e,20,300);
+            h.apply(e,20,300,100) && notify
+        };
+        for role in [2,3] {
+            assert!(accepted(event(role,1,10,1|16)));
+            assert!(!accepted(event(role,2,10,1|16|2)));
+            assert!(!accepted(event(role,3,10,1|32|4)));
+            assert!(!accepted(event(role,1,11,1|32)));
+            assert!(!accepted(event(role,4,10,0)));
+            assert!(accepted(event(role,5,11,1|16)));
+            assert!(accepted(event(role,6,12,1|16)));
+        }
+        assert!(!accepted(event(1,1,1,1|16)));
+        assert!(!accepted(event(4,1,1,1)));
+    }
+
+    #[test]
+    fn wired_carplay_reactivation_retires_tasks_without_repeating_the_notice() {
+        let mut h = Coordinator::new(91, false);
+        assert!(h.apply(event(3, 1, 10, 33), 20, 300, 100));
+        let old = h.grant.cp;
+        let again = event(3, 2, 11, 33);
+        assert!(!h.projection_start(again, 20, 300));
+        assert!(h.projection_start(again, 24, 304));
+        assert!(h.apply(again, 20, 300, 100));
+        assert_ne!(h.grant.cp, old);
+        // A missed inactive snapshot must not suppress the next connection.
+        assert!(h.projection_start(event(3, 4, 13, 33), 20, 300));
+        assert!(h.projection_start(event(3, 3, 12, 17), 20, 300));
     }
 
     #[test]

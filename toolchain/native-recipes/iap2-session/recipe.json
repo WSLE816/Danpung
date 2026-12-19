@@ -2,7 +2,7 @@
   "schema": "danpung.carplay.structural/1",
   "feature": "iap2-session",
   "soname": "libiap2session.so",
-  "payload_sha256": "b182a2bdf2fa329e435a2f33fea9ccf7a5d7eb57c9d0c1ca8e02d28ce1c63bf4",
+  "payload_sha256": "19e5ce334c79b518b98b03c5280d40cc7e885adf8b035d1e61a6113bec8988f7",
   "table_in_payload": 0,
   "table_bindings": [
     "sym:iAP2SessionPacketCreate",

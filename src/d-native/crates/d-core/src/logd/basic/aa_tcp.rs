@@ -58,6 +58,10 @@ fn native_error(msg: &[u8]) -> Option<Event> {
     ranged(trim_start(value), -4095, 4095).then_some(event)
 }
 
+pub(crate) fn listen_failure(msg: &[u8]) -> bool {
+    matches!(native_error(msg), Some(Event::CreateFail | Event::BindFail | Event::ListenFail))
+}
+
 fn event(line: &Ln) -> Option<Event> {
     let m = line.msg.as_slice();
     match line.tag.as_slice() {
@@ -96,7 +100,7 @@ fn event(line: &Ln) -> Option<Event> {
 }
 
 impl Monitor {
-    pub(super) fn observe(&mut self, line: &Ln) -> Option<B> {
+    pub(super) fn observe(&mut self, line: &Ln, live: bool) -> Option<B> {
         let ev = event(line)?;
         let now = millis(&line.stamp);
         let pid = num(&line.pid);
@@ -163,7 +167,7 @@ impl Monitor {
             -1
         };
         // Limit procfs reads to transition points. GPM 2/3/4/5 are often just milliseconds apart.
-        let (tables, tcp) = if matches!(ev, Event::Gpm(2..=5) | Event::Callback) {
+        let (tables, tcp) = if !live || matches!(ev, Event::Gpm(2..=5) | Event::Callback) {
             (-1, -1)
         } else {
             snapshot(pid)

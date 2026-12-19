@@ -11,7 +11,7 @@ use cache::ALL;
 #[cfg(target_os = "linux")]
 pub use commands::Command;
 use d_climate_wire::{
-    dcc4::{self, ops, word as w},
+    dcc4::{self, ops, temperature as temp, word as w},
     ListenerEventKind as E, MethodId as M,
 };
 use seats::{
@@ -25,10 +25,13 @@ pub struct Call {
     pub args: [i32; 8],
 }
 impl Call {
-    pub fn new(method: M, args: &[i32]) -> Self {
-        debug_assert_eq!(args.len(), usize::from(method.argc()));
+    pub fn new<const N: usize>(method: M, args: &[i32; N]) -> Self {
+        // All calls are assembled locally. A future method cannot exceed the
+        // wire buffer even in a release build without debug assertions.
+        const { assert!(N <= 8) }
+        debug_assert_eq!(N, usize::from(method.argc()));
         let mut words = [0; 8];
-        words[..args.len()].copy_from_slice(args);
+        words[..N].copy_from_slice(args);
         Self {
             method,
             args: words,
@@ -41,21 +44,29 @@ impl Call {
 
 const AMBIENT_UNKNOWN: i32 = -9999;
 const TEMP_NORMAL: i32 = 0xffff;
+const TEMP_DISP: i32 = 1;
 const TEMP: i32 = 2;
-const FAN: i32 = 5;
-const VENT: i32 = 6;
+pub(super) const FAN: i32 = 5;
+pub(super) const VENT: i32 = 6;
 const AUTO: i32 = 8;
 const AC: i32 = 9;
 const DEFROST: i32 = 10;
 const INTAKE: i32 = 11;
-const ON: i32 = 12;
+pub(super) const ON: i32 = 12;
 const SYNC: i32 = 22;
 const PASS_TEMP: i32 = 29;
+// CarPlay groups 532 (passenger climate), 566 (passenger power) and
+// 537 (SYNC). A single-zone cabin can still have a passenger seat heater.
+const SECOND_ZONE: u32 = (1 << 4) | (1 << 6) | (1 << 10);
 
 #[derive(Clone)]
 struct Reading {
     unit: i32,
     new_range: i32,
+    old_samples: u8,
+    has_range_options: bool,
+    extended: i32,
+    ev_lo_hi: i32,
     driver_only: i32,
     status: [f32; 30],
     temps: [i32; 8],
@@ -76,6 +87,10 @@ impl Default for Reading {
         Self {
             unit: -1,
             new_range: -1,
+            old_samples: 0,
+            has_range_options: false,
+            extended: -1,
+            ev_lo_hi: -1,
             driver_only: -1,
             status: [f32::NAN; 30],
             temps: [-1; 8],
@@ -127,16 +142,44 @@ impl Reading {
     fn integer(&self, flag: i32) -> i32 {
         from_f(self.get(flag))
     }
+    fn temperature_profile(&self) -> i32 {
+        let display = self.integer(TEMP_DISP);
+        if display == 2 {
+            return temp::NONE;
+        }
+        if !matches!(self.unit, 1 | 2) || !matches!(self.new_range, 0 | 1) {
+            return temp::PENDING;
+        }
+        if self.extended == 1 {
+            return temp::EXTENDED;
+        }
+        if self.has_range_options && self.extended < 0 {
+            return temp::PENDING;
+        }
+        // The existing Fahrenheit actuator accepts 62..90 F and has no
+        // Celsius LO/HI sentinels. Never pass the Celsius encoding to it.
+        if self.unit == 2 {
+            return temp::OLD;
+        }
+        match (self.new_range, display) {
+            (1, 1 | -1) => temp::NEW,
+            (0, 0) if self.all_datc == 1 && self.old_samples >= 2 => temp::OLD,
+            _ => temp::PENDING,
+        }
+    }
     fn kr(&self) -> bool {
-        self.unit == 1 && self.new_range == 1
+        self.temperature_profile() == temp::NEW
     }
 
     fn celsius(&self, v: f32) -> i32 {
-        if self.kr() {
-            half(v).clamp(33, 55)
-        } else {
-            half(v).clamp(34, 64)
+        let profile = self.temperature_profile();
+        let (lo, hi) = temp::bounds(profile);
+        let h = half(v);
+        if profile == temp::NONE || (!matches!(profile, temp::NEW | temp::OLD) && !(lo..=hi).contains(&h)) {
+            // An uncertain endpoint cannot serve as a compare-before-write sample.
+            return -1;
         }
+        h.clamp(lo, hi)
     }
     fn driver_half(&self) -> i32 {
         let f = self.get(TEMP);
@@ -193,13 +236,10 @@ impl Reading {
         if !((4.0..=37.0).contains(&raw) || self.unit == 1 && (raw == 1.0 || raw == 254.0)) {
             return -1;
         }
-        let h = half(raw / 2.0 + 14.0);
-        if self.kr() {
-            h.clamp(33, 55)
-        } else if self.unit == 1 {
-            h.clamp(34, 64)
+        if self.unit == 1 {
+            self.celsius(raw / 2.0 + 14.0)
         } else {
-            h.clamp(32, 65)
+            half(raw / 2.0 + 14.0).clamp(32, 65)
         }
     }
     fn ambient_half(&self) -> i32 {
@@ -318,7 +358,11 @@ impl ClimateStateCore {
     }
     /// 현재 백엔드의 좌석 상태 원시값(쓰기 직후 되읽기 기록용).
     pub fn seat_raw(&self, i: usize) -> i32 {
-        self.seat_view(self.seat_backend()).1.get(i).copied().unwrap_or(-1)
+        self.seat_view(self.seat_backend())
+            .1
+            .get(i)
+            .copied()
+            .unwrap_or(-1)
     }
     /// 핸들 열선 원시값(트랜잭션 링 되읽기 기록용).
     pub fn steer_raw(&self) -> i32 {
@@ -371,16 +415,65 @@ impl ClimateStateCore {
     }
     pub fn state_reads(&self) -> Vec<Call> {
         let mut calls = self.readings(self.r.rear_lock == 0);
-        // 첫 TempDispSts 이전에는 신형 패널도 0을 돌려준다.
-        if self.r.new_range != 1 && self.supports(M::IsNewTempRange) {
-            calls.push(Call::new(M::IsNewTempRange, &[]));
+        // The OEM getter returns false during both startup and normal OLD
+        // operation. Confirm two complete readings before declaring OLD.
+        if self.r.temperature_profile() == temp::PENDING
+            && (self.r.new_range != 1 || matches!(self.r.unit, 1 | 2))
+        {
+            self.range_reads(&mut calls);
         }
         calls
     }
+    fn range_reads(&self, calls: &mut Vec<Call>) {
+        for c in [
+            Call::new(M::IsSetAllDatcResp, &[]),
+            Call::status(TEMP_DISP),
+            Call::new(M::IsNewTempRange, &[]),
+        ] {
+            if self.supports(c.method) {
+                calls.push(c);
+            }
+        }
+    }
+    /// A subscribed CP client can be idle until the first VS session.
+    /// Confirm a complete OLD sample once, without periodic polling or
+    /// adding another pass to the pre-write checks.
+    pub(super) fn confirm_old_panel(&self) -> Vec<Call> {
+        let mut calls = Vec::new();
+        // GetTemperatureUnit can still be queued behind the initial probe.
+        if self.r.old_samples == 1 && self.r.extended != 1 && self.r.unit != 2 {
+            self.range_reads(&mut calls);
+        }
+        calls
+    }
+    // V039 (one result) and V040 (three results) share the same method ID.
+    // A V040 option read failure is not proof that extended mode is off.
+    pub(super) fn range_features(&mut self, count: u8, values: [i32; 8]) -> bool {
+        let [new, ext, ev, ..] = values;
+        if !matches!(new, 0 | 1) {
+            return false;
+        }
+        let (extended, ev_lo_hi) = match count {
+            1 => (-1, -1),
+            3 if (-1..=1).contains(&ext) && (-1..=1).contains(&ev) => (ext, ev),
+            _ => return false,
+        };
+        self.r.has_range_options = count == 3;
+        self.r.extended = extended;
+        self.r.ev_lo_hi = ev_lo_hi;
+        true
+    }
+    pub(super) fn range_diagnostic(&self) -> [i32; 7] {
+        let r = &self.r;
+        let measured = |v: i32| if (0..=2).contains(&v) { v } else { -1 };
+        let tag = r.temperature_profile();
+        [measured(r.unit), binary(r.all_datc), measured(r.integer(TEMP_DISP)),
+            binary(r.new_range), r.extended, r.ev_lo_hi, if tag == temp::PENDING { 0 } else { tag }]
+    }
     pub fn probes(&self) -> Vec<Call> {
-        let mut calls = [
-            M::IsNewTempRange,
-            M::IsSetAllDatcResp,
+        let mut calls = Vec::new();
+        self.range_reads(&mut calls);
+        calls.extend([
             M::GetClimateType,
             M::IsFrontMtcType,
             M::SupportFrontClimateControl,
@@ -388,12 +481,11 @@ impl ClimateStateCore {
         ]
         .into_iter()
         .chain(OPTIONS)
-        .map(|m| Call::new(m, &[]))
-        .collect::<Vec<_>>();
+        .map(|m| Call::new(m, &[])));
         calls.push(Call::new(M::GetClimateInfo, &[6]));
         // USM 사양이 유효하지 않거나 아직 모르면 B-CAN 시트 사양·상태도 함께 읽어 백엔드를 정한다.
-        let usm_valid = (0..4)
-            .any(|i| self.supports(OPTIONS[i]) && valid_option(self.r.seats.options[i]));
+        let usm_valid =
+            (0..4).any(|i| self.supports(OPTIONS[i]) && valid_option(self.r.seats.options[i]));
         if !usm_valid {
             calls.extend(BCM_PROBES.map(|m| Call::new(m, &[])));
             calls.push(Call::new(M::GetVrStatus, &[0x52]));
@@ -406,7 +498,12 @@ impl ClimateStateCore {
         let r = &mut self.r;
         match call.method {
             M::GetTemperatureUnit => r.unit = value,
-            M::IsNewTempRange => r.new_range = value,
+            M::IsNewTempRange => {
+                r.new_range = value;
+                r.old_samples = if value == 0 && r.all_datc == 1 && r.integer(TEMP_DISP) == 0 {
+                    r.old_samples.saturating_add(1).min(2)
+                } else { 0 };
+            }
             M::GetDriverOnlyValue => r.driver_only = value,
             M::GetVrClimateStatus => {
                 if let Some(v) = r.status.get_mut(call.args[0] as usize) {
@@ -414,7 +511,10 @@ impl ClimateStateCore {
                 }
             }
             M::SupportARearLockSettings => r.rear_lock = value,
-            M::IsSetAllDatcResp => r.all_datc = value,
+            M::IsSetAllDatcResp => {
+                r.all_datc = value;
+                if value != 1 { r.old_samples = 0; }
+            }
             M::GetClimateInfo if call.args[0] == 6 => r.info6 = value,
             M::GetClimateType => r.climate_type = value,
             M::IsFrontMtcType => r.front_mtc = value,
@@ -448,10 +548,14 @@ impl ClimateStateCore {
             E::DatcFan => r.status[FAN as usize] = vals[0] as f32,
             E::DatcMode => r.status[VENT as usize] = vals[0] as f32,
             E::DatcClimate => {
-                for (flag, v) in [ON, AUTO, AC, INTAKE, SYNC].into_iter().zip(vals) {
-                    r.status[flag as usize] = v as f32;
-                }
-                r.driver_only = vals[5];
+                // DATC listener order is fixed, unlike the OEM status indices.
+                let [on, auto, ac, intake, sync, driver, _, _] = vals;
+                r.status[ON as usize] = on as f32;
+                r.status[AUTO as usize] = auto as f32;
+                r.status[AC as usize] = ac as f32;
+                r.status[INTAKE as usize] = intake as f32;
+                r.status[SYNC as usize] = sync as f32;
+                r.driver_only = driver;
             }
             E::BcmRemoteTeleHeating => {
                 r.seats.steer = vals[0];
@@ -469,7 +573,10 @@ impl ClimateStateCore {
     }
 
     pub fn event_reads(&self, kind: E) -> Vec<Call> {
-        if matches!(kind, E::DatcTemperatures | E::DatcClimate) {
+        if matches!(
+            kind,
+            E::DatcTemperatures | E::DatcFan | E::DatcMode | E::DatcClimate
+        ) {
             // F_DRIVER_F가 콜백 온도보다 우선한다. 새 단위·설정값·제상 상태를 같은 알림에서 다시 읽는다.
             let mut calls = match kind {
                 E::DatcTemperatures => vec![
@@ -477,6 +584,10 @@ impl ClimateStateCore {
                     Call::status(TEMP),
                     Call::status(PASS_TEMP),
                 ],
+                // Panel callbacks and the OEM display getters use separate caches.
+                // Reconcile a panel change with the same readings used before a write.
+                E::DatcFan => vec![Call::status(FAN)],
+                E::DatcMode => vec![Call::status(VENT)],
                 _ => vec![
                     Call::status(DEFROST),
                     Call::new(M::GetDriverOnlyValue, &[]),
@@ -502,8 +613,10 @@ impl ClimateStateCore {
         indices
             .iter()
             .copied()
-            .filter(|i| (*i < 2 || self.r.rear_lock == 0) && self.supports(states[*i]))
-            .map(|i| Call::new(states[i], &[]))
+            .filter(|&i| i < 2 || self.r.rear_lock == 0)
+            .filter_map(|i| states.get(i).copied())
+            .filter(|&method| self.supports(method))
+            .map(|method| Call::new(method, &[]))
             .collect()
     }
 
@@ -559,7 +672,7 @@ impl ClimateStateCore {
         self.r.remember_passenger();
         let r = &self.r;
         if self.single_zone() {
-            self.cache.detected &= !((1 << 4) | (1 << 10));
+            self.cache.detected &= !SECOND_ZONE;
         } else {
             let dual_spec = self.dual_zone_spec() == Some(true);
             if self.supports(M::SetFrontClimateControl)
@@ -571,15 +684,15 @@ impl ClimateStateCore {
             if self.supports(M::SetVrClimateStatus) && r.integer(SYNC) == 1 {
                 self.cache.detected |= 1 << 10;
             }
-        }
-        if self.supports(M::SetFrontClimateControl)
-            && (r.driver_only == 1
-                || r.all_datc == 1
-                    && self.option4.is_some()
-                    && matches!(r.driver_only, 0 | 1)
-                    && matches!(r.info6, 1 | 2))
-        {
-            self.cache.detected |= 1 << 6;
+            if self.supports(M::SetFrontClimateControl)
+                && (r.driver_only == 1
+                    || r.all_datc == 1
+                        && self.option4.is_some()
+                        && matches!(r.driver_only, 0 | 1)
+                        && matches!(r.info6, 1 | 2))
+            {
+                self.cache.detected |= 1 << 6;
+            }
         }
         if self.supports(M::SetRrDefoggerCmdAvn) && binary(r.rear) >= 0 {
             self.cache.detected |= 1 << 12;
@@ -588,10 +701,16 @@ impl ClimateStateCore {
         let allowed = self.seat_writers(backend);
         let view = self.seat_view(backend);
         let steer = self.supports(M::SetStrgWhlHeatedCmdAvn);
-        r.seats.detect(view, &mut self.cache, allowed, r.rear_lock, steer);
+        r.seats
+            .detect(view, &mut self.cache, allowed, r.rear_lock, steer);
     }
     pub fn caps(&self) -> u64 {
         let mut mask = ALL;
+        // A missing initial temperature or a switched-off HVAC system is
+        // not a specification. Use the same confirmed exclusion as words().
+        if self.single_zone() {
+            mask &= !SECOND_ZONE;
+        }
         for (method, bits) in [
             (M::SetFrontClimateControl, (1 << 4) | (1 << 6)),
             (M::SetVrClimateStatus, 1 << 10),
@@ -627,7 +746,8 @@ impl ClimateStateCore {
             3
         };
         s[w::CAN_WRITE] = if s[w::STATUS] == 0 { mode } else { 0 };
-        s[w::OPERABLE] = if r.kr() { 1 << 30 } else { 0 };
+        s[w::OPERABLE] = r.temperature_profile() << temp::SHIFT;
+        if r.kr() { s[w::OPERABLE] |= 1 << 30; }
         match r.integer(ON) {
             1 => s[w::OPERABLE] |= dcc4::HVAC_KNOWN | dcc4::HVAC_ON,
             2 => s[w::OPERABLE] |= dcc4::HVAC_KNOWN,
@@ -759,7 +879,10 @@ mod hvac_bits_tests {
         // ON=2(공조 꺼짐): HVAC_KNOWN=1, HVAC_ON=0.
         core.read(&Call::status(ON), 2.0_f32.to_bits() as i32);
         let op_off = core.words(1)[w::OPERABLE];
-        assert_eq!(op_off & (dcc4::HVAC_KNOWN | dcc4::HVAC_ON), dcc4::HVAC_KNOWN);
+        assert_eq!(
+            op_off & (dcc4::HVAC_KNOWN | dcc4::HVAC_ON),
+            dcc4::HVAC_KNOWN
+        );
 
         // ON=0 / 3 / NaN(비정상): 둘 다 0.
         for raw in [0.0_f32, 3.0, f32::NAN] {

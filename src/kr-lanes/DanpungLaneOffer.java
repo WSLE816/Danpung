@@ -182,7 +182,7 @@ final class DanpungLaneOffer extends BroadcastReceiver {
     /** Report changes, not every renewal or frame. The normal lane log also includes the process UID. */
     private static void event(int index, String ev, int side, int gen, int on, int via, long age, int rc) {
         try {
-            if (!DanpungLog.on()) return;
+            if (!DanpungLog.metrics()) return;
             if (logGeneration != DanpungLog.generation() || logCycle != gen) {
                 java.util.Arrays.fill(events, 0);
                 logGeneration = DanpungLog.generation();
@@ -191,7 +191,7 @@ final class DanpungLaneOffer extends BroadcastReceiver {
             int state = 1 + rc + 10 * via + 30 * on;
             if (events[index] == state) return;
             events[index] = state;
-            DanpungLane.note(side == 0 ? "stocknavi" : "aa", "laneoffer v=1 ev=" + ev
+            DanpungLane.metric(side == 0 ? "stocknavi" : "aa", "laneoffer v=1 ev=" + ev
                     + " side=" + side + " gen=" + gen + " on=" + on + " via=" + via
                     + " age=" + age + " rc=" + rc);
         } catch (Throwable ignored) { }

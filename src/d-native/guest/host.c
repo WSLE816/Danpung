@@ -33,6 +33,7 @@ static int oom_pending;
 static int clears;
 
 /* ExceptionClear: 보류 예외가 있을 때만 정상 호출이다. */
+static unsigned char check_exception(void *env) { return env && oom_pending; }
 static void clear(void *env) {
     if (!env || !oom_pending) {
         clears = -100;
@@ -377,7 +378,7 @@ int guest_main(int argc, const char **argv) {
     /* EINTR 재시도·4352 B 초과 줄 건너뛰기(61..64). */
     int maps_rc = check_maps();
     if (maps_rc) return maps_rc;
-    static const void *slots[229] = {[17] = clear, [19] = push, [20] = pop, [215] = reg};
+    static const void *slots[229] = {[17] = clear, [19] = push, [20] = pop, [215] = reg, [228] = check_exception};
     const void **env = slots;
     int rc = check_jni(&env, &class_token);
     if (rc) return rc;

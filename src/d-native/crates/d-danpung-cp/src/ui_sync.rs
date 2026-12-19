@@ -299,7 +299,8 @@ fn emit_diag_row(mut row: UiSyncDiagRow) {
     {
         let mut buf = [0u8; DIAG_ROW_CAP];
         let n = row.format(&mut buf);
-        if n > 0 {
+        if n > 0 && buf.get(n) == Some(&0) {
+            // SAFETY: the formatted row is explicitly terminated inside buf.
             unsafe {
                 __android_log_write(4, c"DanpungTheme".as_ptr(), buf.as_ptr().cast());
             }
@@ -399,6 +400,7 @@ enum Which {
 
 /// 디스플레이 채널 하나의 스칼라 상태(0 바이트 = 초기 상태).
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_os = "android"), derive(Default, PartialEq, Eq))]
 struct Scalars {
     panel_len: usize,
     panel_entries: usize,
@@ -567,6 +569,7 @@ impl CenterLayout {
 
 /// 센터 `RequestLayout` 능동 송신 상태(최신 값 우선 단일 슬롯).
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_os = "android"), derive(Default, PartialEq, Eq))]
 struct CenterRequest {
     target_valid: bool,
     target: u8,
@@ -697,12 +700,34 @@ impl UiSyncState {
         }
     }
 
+    /// Check the fields individually. Rust may leave padding uninitialized
+    /// even in a value whose fields are all zero, or after moving that value.
+    #[cfg(not(target_os = "android"))]
+    #[doc(hidden)]
+    pub fn cleared_for_test(&self) -> bool {
+        let Self {
+            cluster, center, phone_pref_val, has_phone_pref, center_off, active_optional,
+            profile, bound_gen, layout, staged, staged_dirty, request, rx_counts,
+            scratch_panel, scratch_bplist, scratch_cmd,
+        } = self;
+        [cluster, center].into_iter().all(|Channel { s, panel_raw, phone_id_raw }| {
+            *s == Scalars::default() && panel_raw.iter().chain(phone_id_raw).all(|&b| b == 0)
+        }) && *phone_pref_val == 0 && !has_phone_pref && !center_off && !active_optional
+            && *profile == 0 && *bound_gen == 0 && *layout == CenterLayout::EMPTY
+            && *staged == CenterLayout::EMPTY && !staged_dirty
+            && *request == CenterRequest::default() && *rx_counts == [[0; 4]; 4]
+            && scratch_panel.iter().chain(scratch_bplist).chain(scratch_cmd).all(|&b| b == 0)
+    }
+
     /// 언바인드 시 모든 버퍼와 상태(구조체 패딩 포함)를 `write_volatile`로 0 소거한다.
     pub fn clear(&mut self) {
         *self = Self::new();
         let ptr = core::ptr::from_mut(self).cast::<u8>();
         let len = core::mem::size_of::<Self>();
         for i in 0..len {
+            // SAFETY: i is inside the exclusive object. All fields are integers,
+            // bools or arrays thereof, and zero is their valid initial state.
+            // The wipe writes every byte without ever reading padding.
             unsafe { core::ptr::write_volatile(ptr.add(i), 0) };
         }
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
@@ -3324,11 +3349,9 @@ mod tests {
         s.bind_generation(4);
         s.set_center_target(Some(APPEARANCE_DARK), 4);
         center_with_layout(&mut s, Some(&ACTIVE));
+        assert!(!s.cleared_for_test());
         s.clear();
-        let bytes = unsafe {
-            core::slice::from_raw_parts(core::ptr::from_ref(&s).cast::<u8>(), core::mem::size_of_val(&s))
-        };
-        assert!(bytes.iter().all(|&b| b == 0));
+        assert!(s.cleared_for_test());
     }
 
     /// 임의 헤더 항목으로 센터 봉투를 만든다(asn 형식 오류 등 make_envelope로 만들 수 없는 경우).
@@ -3528,7 +3551,7 @@ mod tests {
         // An ACK of the earlier attempt is stale once a newer attempt was issued; the latest attempt completes it.
         ack(&mut s, &mut rx, Some(final_psn as i64));
         assert!(s.center_pending());
-        ack(&mut s, &mut rx, Some(retry_psn as i64));
+        ack(&mut s, &mut rx, Some(retry_psn));
         assert!(!s.center_pending());
         assert_eq!(s.center_ack(), ACK_ASN);
     }

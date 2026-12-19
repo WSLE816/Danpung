@@ -16,8 +16,6 @@ const F_SETLK: i32 = if cfg!(target_pointer_width = "32") {
 } else {
     6
 };
-const LOCK_EX: i32 = 2;
-const LOCK_NB: i32 = 4;
 const LOCK_SPIN_ATTEMPTS: usize = 120;
 const LOCK_SPIN_MS: u64 = 10;
 
@@ -32,7 +30,6 @@ struct Flock {
 
 unsafe extern "C" {
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-    fn flock(fd: i32, operation: i32) -> i32;
 }
 
 #[cfg_attr(test, derive(Debug))]
@@ -64,6 +61,8 @@ fn try_lock_exclusive(file: &fs::File) -> io::Result<bool> {
         l_pid: 0,
     };
     loop {
+        // SAFETY: F_SETLK reads the matching repr(C) flock for this ABI.
+        // This POSIX lock must also serialize against Java FileChannel.lock().
         if unsafe { fcntl(fd, F_SETLK, &lock) } == 0 {
             break;
         }
@@ -77,10 +76,9 @@ fn try_lock_exclusive(file: &fs::File) -> io::Result<bool> {
         return Err(err);
     }
     loop {
-        if unsafe { flock(fd, LOCK_EX | LOCK_NB) } == 0 {
+        let Err(err) = file.try_lock().map_err(io::Error::from) else {
             return Ok(true);
-        }
-        let err = io::Error::last_os_error();
+        };
         if err.kind() == io::ErrorKind::Interrupted {
             continue;
         }
@@ -89,6 +87,7 @@ fn try_lock_exclusive(file: &fs::File) -> io::Result<bool> {
                 l_type: F_UNLCK,
                 ..lock
             };
+            // SAFETY: same live file and ABI as above, releasing our POSIX lock.
             let _ = unsafe { fcntl(fd, F_SETLK, &unlock) };
             return Ok(false);
         }
@@ -403,7 +402,7 @@ mod tests {
             l_pid: 0,
         };
         assert_eq!(unsafe { fcntl(file.as_raw_fd(), F_SETLKW_TEST, &lock) }, 0);
-        println!("LOCKED");
+        replyln!("LOCKED");
         let _ = io::stdout().flush();
         let mut line = String::new();
         let _ = io::stdin().read_line(&mut line);

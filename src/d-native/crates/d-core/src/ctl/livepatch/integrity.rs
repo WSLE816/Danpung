@@ -386,12 +386,12 @@ pub(in crate::ctl) fn integrity_line(status: Option<&str>, record_md5: &mut dyn 
     format!("status={verdict} wrapper={wrapper} safe={safe} live={live}/{total} out={out_ok}/{total} mounted={mo}/{mt} farmed={fo}/{ft} unmounted={unmounted} sys_bad={sys_bad} pkg_status={pkg_status} build={build} shared={shared} peers={peers} chain_only={chain} out_chain={out_chain}/{total}")
 }
 pub(in crate::ctl) fn diag_integrity() {
-    print!("{}", history_summary());
+    reply_raw!("{}", history_summary());
     let line = integrity_line(None, &mut |_, _| {});
-    println!("integrity={line}");
+    replyln!("integrity={line}");
     for field in line.split_whitespace() {
         if let Some(value) = field.strip_prefix("out=") {
-            println!("out_verified={value}");
+            replyln!("out_verified={value}");
         } else if [
             "status=",
             "wrapper=",
@@ -406,10 +406,10 @@ pub(in crate::ctl) fn diag_integrity() {
         .iter()
         .any(|s| field.starts_with(s))
         {
-            println!("{field}");
+            replyln!("{field}");
         }
     }
-    println!("compat_tier={}\nonebin_model={}", tier(), model());
+    replyln!("compat_tier={}\nonebin_model={}", tier(), model());
 }
 
 #[cfg(test)]
@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn verify_fixture() {
         if std::env::var_os("DANPUNG_INTEGRITY_CASE").is_some() {
-            println!("integrity={}", integrity_line(None, &mut |_, _| {}));
+            replyln!("integrity={}", integrity_line(None, &mut |_, _| {}));
         }
     }
 

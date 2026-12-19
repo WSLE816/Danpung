@@ -90,6 +90,14 @@ final class StatusModel {
         return "done".equals(job) || "lost".equals(job);
     }
 
+    String unsavedLabel() {
+        int count = number("incidents", 0);
+        if (count >= 1 && count <= 10) {
+            return t("오류 " + count + "건", count + (count == 1 ? " error" : " errors"));
+        }
+        return on("unsaved") ? t("있음", "Yes") : t("없음", "None");
+    }
+
     /** Guard shared by both 미저장 기록 삭제 buttons (recordPage and managePage) to match control.sh do_erase(). */
     boolean canEraseUnsaved() {
         return !on("recording") && !on("session") && !jobRunning();

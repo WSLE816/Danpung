@@ -49,15 +49,25 @@ fn check_uid(list: &str, package: &str, uid: u32) -> Result<(), Reject> {
     Ok(())
 }
 
-// KitKat ZygoteConnection.applyInvokeWithSystemProperty truncates the ASCII package key
-// to 31 bytes and drops a trailing period after truncation.
-fn wrapper_key(package: &str) -> String {
-    let mut key = format!("wrap.{package}");
-    key.truncate(31);
-    if key.ends_with('.') {
-        key.pop();
+// KitKat ZygoteConnection.applyInvokeWithSystemProperty clips the ASCII
+// property name, including "wrap.", then removes one trailing period.
+const WRAP_LIMIT: usize = 31;
+
+fn wrapper_key<'a>(package: &str, buf: &'a mut [u8; WRAP_LIMIT]) -> Option<&'a str> {
+    // Reject invalid names before clipping, even if the prefix alone is valid.
+    if package.is_empty() || !package.is_ascii() || package.as_bytes().contains(&0) {
+        return None;
     }
-    key
+    let mut len = 0;
+    for (out, byte) in buf
+        .iter_mut()
+        .zip(b"wrap.".iter().chain(package.as_bytes()))
+    {
+        *out = *byte;
+        len += 1;
+    }
+    let key = std::str::from_utf8(buf.get(..len)?).ok()?;
+    Some(key.strip_suffix('.').unwrap_or(key))
 }
 
 pub struct Identities {
@@ -116,7 +126,10 @@ impl Identities {
     fn wrapped_orphan(&self, dir: &Path, package: &str) -> bool {
         // After the wrapper shell exits the kernel retains no grandparent. Check both
         // the configured wrapper and the executable image behind the adopted PID.
-        if !crate::prop::get(&wrapper_key(package)).is_ok_and(|wrap| !wrap.is_empty()) {
+        if !wrapper_key(package, &mut [0; WRAP_LIMIT])
+            .and_then(|name| crate::prop::get(name).ok())
+            .is_some_and(|wrap| !wrap.is_empty())
+        {
             return false;
         }
         let (Ok(image), Ok(root)) = (
@@ -191,17 +204,40 @@ mod tests {
 
     #[test]
     fn kitkat_wrapper_property_uses_the_zygote_key() {
-        assert_eq!(
-            wrapper_key("com.daudio.app.dipo"),
-            "wrap.com.daudio.app.dipo"
-        );
-        assert_eq!(
-            wrapper_key("com.google.android.projection.sink"),
-            "wrap.com.google.android.project"
-        );
-        assert_eq!(
-            wrapper_key("abcdefghijklmnopqrstuvwxy.zz"),
-            "wrap.abcdefghijklmnopqrstuvwxy"
-        );
+        let mut buf = [0; WRAP_LIMIT];
+        for (package, expected) in [
+            (
+                "com.daudio.app.phoneprojection",
+                "wrap.com.daudio.app.phoneprojec",
+            ),
+            (
+                "com.google.android.projection.sink",
+                "wrap.com.google.android.project",
+            ),
+            ("com.daudio.app.dipo", "wrap.com.daudio.app.dipo"),
+            ("com.tcc.iap2server", "wrap.com.tcc.iap2server"),
+            (
+                "abcdefghijklmnopqrstuvwxy.zz",
+                "wrap.abcdefghijklmnopqrstuvwxy",
+            ),
+        ] {
+            assert_eq!(wrapper_key(package, &mut buf), Some(expected));
+        }
+    }
+
+    #[test]
+    fn wrapper_key_rejects_non_ascii_and_nul_on_both_sides_of_the_limit() {
+        let mut buf = [0; WRAP_LIMIT];
+        assert_eq!(wrapper_key("", &mut buf), None);
+        for n in 0..=64 {
+            let name = "a".repeat(n);
+            for suffix in ["한글", "\0suffix", "é", "🚗"] {
+                assert_eq!(wrapper_key(&format!("{name}{suffix}"), &mut buf), None);
+            }
+            if n > 0 {
+                let expected = format!("wrap.{}", "a".repeat(n.min(26)));
+                assert_eq!(wrapper_key(&name, &mut buf), Some(expected.as_str()));
+            }
+        }
     }
 }

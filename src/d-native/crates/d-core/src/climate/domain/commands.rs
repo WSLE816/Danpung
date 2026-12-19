@@ -69,6 +69,9 @@ fn field(op: u8) -> Option<usize> {
 impl ClimateStateCore {
     /// USM/BCM 재조회 중 사양이나 시트 백엔드가 바뀐 좌석에는 이전 표시값으로 쓰지 않는다.
     pub fn step_option(&self, op: u8) -> Option<i32> {
+        if matches!(field(op), Some(w::TEMP_HALF_C | w::PASSENGER_TEMP_HALF_C)) {
+            return Some((self.r.unit << 8) | self.r.temperature_profile());
+        }
         if op == ops::SET_STEER_HEAT {
             Some(self.r.seats.steer_opt)
         } else {
@@ -128,9 +131,7 @@ impl ClimateStateCore {
         match field(op) {
             Some(w::TEMP_HALF_C | w::PASSENGER_TEMP_HALF_C) => {
                 reads.push(Call::new(M::GetTemperatureUnit, &[]));
-                if self.supports(M::IsNewTempRange) {
-                    reads.push(Call::new(M::IsNewTempRange, &[]));
-                }
+                self.range_reads(&mut reads);
             }
             Some(w::DRIVER_ONLY) => reads.push(Call::status(ON)),
             Some(w::SYNC) => {
@@ -162,7 +163,9 @@ impl ClimateStateCore {
         {
             return None;
         }
-        let (min, max) = if self.r.kr() { (33, 55) } else { (34, 64) };
+        let profile = self.r.temperature_profile();
+        if profile == temp::NONE { return None; }
+        let (min, max) = temp::bounds(profile);
         if !(min..=max).contains(&goal) {
             return None;
         }
@@ -215,7 +218,7 @@ impl ClimateStateCore {
         if let Some(i) = seat.filter(|_| auto_vent) {
             field = w::DRIVER_VENT + i;
         }
-        if s[w::STATUS] != 0 || s[field] != current {
+        if s[w::STATUS] != 0 || s.get(field) != Some(&current) {
             return Err(invalid);
         }
         let derived_fan = role == CallerRole::Cp

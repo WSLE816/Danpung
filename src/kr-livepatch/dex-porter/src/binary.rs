@@ -29,14 +29,20 @@ pub fn part(b: &[u8], o: usize, n: usize) -> Result<&[u8]> {
     b.get(o..o.saturating_add(n))
         .ok_or_else(|| format!("range {o}+{n} outside {}", b.len()))
 }
+fn fixed<const N: usize>(b: &[u8], offset: usize) -> Result<[u8; N]> {
+    b.get(offset..)
+        .and_then(<[_]>::first_chunk::<N>)
+        .copied()
+        .ok_or_else(|| format!("range {offset}+{N} outside {}", b.len()))
+}
 pub fn int(b: &[u8], o: usize) -> Result<u32> {
-    Ok(u32::from_le_bytes(part(b, o, 4)?.try_into().unwrap()))
+    Ok(u32::from_le_bytes(fixed(b, o)?))
 }
 pub fn uint(b: &[u8], o: usize) -> Result<usize> {
     Ok(int(b, o)? as usize)
 }
 pub fn short(b: &[u8], o: usize) -> Result<usize> {
-    Ok(u16::from_le_bytes(part(b, o, 2)?.try_into().unwrap()) as usize)
+    Ok(usize::from(u16::from_le_bytes(fixed(b, o)?)))
 }
 pub struct Reader<'a> {
     pub b: &'a [u8],
@@ -54,14 +60,21 @@ impl<'a> Reader<'a> {
         self.at += n;
         Ok(bytes)
     }
+    pub fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let value = fixed(self.b, self.at)?;
+        // fixed proved the full width fits. A failed read never advances at.
+        self.at += N;
+        Ok(value)
+    }
     pub fn byte(&mut self) -> Result<u8> {
-        Ok(self.get(1)?[0])
+        let [byte] = self.array()?;
+        Ok(byte)
     }
     pub fn le(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.get(4)?.try_into().unwrap()))
+        Ok(u32::from_le_bytes(self.array()?))
     }
     pub fn small(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(self.get(2)?.try_into().unwrap()))
+        Ok(u16::from_le_bytes(self.array()?))
     }
     pub fn uleb(&mut self) -> Result<u32> {
         let mut n = 0;
@@ -142,10 +155,11 @@ impl Output for Vec<u8> {
     }
 }
 pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(s, "{byte:02x}").unwrap()
+    for &byte in bytes {
+        s.push(char::from(HEX[usize::from(byte >> 4)]));
+        s.push(char::from(HEX[usize::from(byte & 15)]));
     }
     s
 }
@@ -303,5 +317,32 @@ mod tests {
             assert_eq!(r.uleb().unwrap(), i as u32);
         }
         assert!(Reader::new(&[0xff; 6], 0).unwrap().uleb().is_err());
+    }
+}
+
+#[cfg(test)]
+mod fixed_tests {
+    use super::*;
+
+    #[test]
+    fn clipped_fields_do_not_consume_the_prefix() {
+        let bytes = [0x78, 0x56, 0x34, 0x12, 0xff];
+        let mut r = Reader::new(&bytes, 0).unwrap();
+        assert_eq!(r.le(), Ok(0x1234_5678));
+        assert!(r.small().is_err());
+        assert!(r.array::<32>().is_err());
+        assert_eq!(r.at, 4);
+        assert_eq!(r.byte(), Ok(255));
+        assert!(r.byte().is_err());
+        assert_eq!(r.at, bytes.len());
+        assert!(int(&bytes, usize::MAX).is_err());
+        assert!(short(&bytes, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn hex_preserves_all_nibbles_including_zeroes() {
+        let bytes: Vec<_> = (0..=255u8).collect();
+        let expected: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex(&bytes), expected);
     }
 }

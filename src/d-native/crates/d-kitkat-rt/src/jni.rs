@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! KitKat JNI 1.6 interfaces. Every native entry owns its thread and its
+//! incoming argument references for the duration of the call.
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use core::{
     ffi::{c_char, c_void, CStr},
     marker::PhantomData,
@@ -6,19 +10,17 @@ use core::{
     ptr, slice,
 };
 
+mod registration;
+mod slots;
+mod vm;
+#[doc(hidden)]
+pub use registration::register_owner;
+use slots::{Clear, EnvTable, ExceptionCheck, GetRegion, NewArray, Pop, SetRegion};
+pub use vm::{get_env, ThreadEnv};
+
 pub type JniEnv = *mut *const *const c_void;
 pub type JavaVm = *mut *const *const c_void;
 pub const JNI_VERSION_1_6: i32 = 0x0001_0006;
-type GetEnv = unsafe extern "system" fn(JavaVm, *mut JniEnv, i32) -> i32;
-type FindClass = unsafe extern "system" fn(JniEnv, *const c_char) -> *mut c_void;
-type Clear = unsafe extern "system" fn(JniEnv);
-type Push = unsafe extern "system" fn(JniEnv, i32) -> i32;
-type Pop = unsafe extern "system" fn(JniEnv, *mut c_void) -> *mut c_void;
-type Register = unsafe extern "system" fn(JniEnv, *mut c_void, *const NativeMethod, i32) -> i32;
-type ArrayLength = unsafe extern "system" fn(JniEnv, *mut c_void) -> i32;
-type GetRegion = unsafe extern "system" fn(JniEnv, *mut c_void, i32, i32, *mut u8);
-type SetRegion = unsafe extern "system" fn(JniEnv, *mut c_void, i32, i32, *const u8);
-type ExceptionCheck = unsafe extern "system" fn(JniEnv) -> u8;
 
 #[repr(C)]
 pub struct NativeMethod {
@@ -29,38 +31,83 @@ pub struct NativeMethod {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct JniError;
 
-unsafe fn slot(env: JniEnv, index: usize) -> Result<*const c_void, JniError> {
-    if env.is_null() || (*env).is_null() {
-        return Err(JniError);
-    }
-    let f = (*env).add(index).read();
-    if f.is_null() {
-        Err(JniError)
+/// Register one DSO's current class-loader owners in a bounded local frame.
+///
+/// # Safety
+/// JNI_OnLoad must supply its live VM and a registration function matching
+/// the native method table of this DSO.
+pub unsafe fn on_load(vm: JavaVm, register: unsafe fn(JniEnv) -> Result<(), JniError>) -> i32 {
+    // SAFETY: this is the VM's loading thread. Keep the frame alive until
+    // registration returns, including every error and renamed-owner path.
+    let bind = || unsafe {
+        let env = get_env(vm)?;
+        let _frame = JniLocalFrameGuard::push(env)?;
+        register(env)
+    };
+    if bind().is_ok() {
+        JNI_VERSION_1_6
     } else {
-        Ok(f)
+        -1
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Exceptions {
+    env: JniEnv,
+    check: ExceptionCheck,
+    clear: Clear,
+}
+
+impl Exceptions {
+    /// Start with no pending exception. Only a later exception raised by our
+    /// own operation may be cleared by complete.
+    fn begin(env: JniEnv, table: EnvTable) -> Result<Self, JniError> {
+        let state = Self {
+            env,
+            check: table.check()?,
+            clear: table.clear()?,
+        };
+        state.ready()?;
+        Ok(state)
+    }
+
+    fn pending(self) -> bool {
+        // SAFETY: the environment and its function pointers belong to the
+        // current thread, for the lifetime of the frame or argument view.
+        unsafe { (self.check)(self.env) != 0 }
+    }
+
+    fn ready(self) -> Result<(), JniError> {
+        if self.pending() {
+            Err(JniError)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn complete(self) -> Result<(), JniError> {
+        if self.pending() {
+            // SAFETY: the immediately preceding JNI call ran with no pending
+            // exception. Handle its exception before any further JNI work.
+            unsafe { (self.clear)(self.env) };
+            Err(JniError)
+        } else {
+            Ok(())
+        }
     }
 }
 
 /// # Safety
-/// vm은 JNI_OnLoad의 현재 JavaVM이어야 한다.
-pub unsafe fn get_env(vm: JavaVm) -> Result<JniEnv, JniError> {
-    // JNIInvokeInterface의 슬롯 6은 GetEnv다.
-    let get: GetEnv = core::mem::transmute(slot(vm, 6)?);
-    let mut env: JniEnv = ptr::null_mut();
-    if get(vm, &mut env, JNI_VERSION_1_6) != 0 || env.is_null() {
-        return Err(JniError);
-    }
-    Ok(env)
-}
-
-/// # Safety
-/// env는 현재 스레드의 유효한 JNIEnv이고 보류 예외가 없어야 한다.
+/// env is the current thread's JNI 1.6 environment. The caller owns the
+/// local frame in which the returned class is valid.
 pub unsafe fn find_class(env: JniEnv, name: &CStr) -> Result<Option<*mut c_void>, JniError> {
-    let clear: Clear = core::mem::transmute(slot(env, 17)?);
-    let find: FindClass = core::mem::transmute(slot(env, 6)?);
-    let class = find(env, name.as_ptr());
-    if class.is_null() {
-        clear(env);
+    // SAFETY: this thread owns the supplied JNI interface.
+    let table = unsafe { EnvTable::open(env) }?;
+    let state = Exceptions::begin(env, table)?;
+    let find = table.find_class()?;
+    // SAFETY: the name is terminated and the caller keeps the local frame.
+    let class = unsafe { find(env, name.as_ptr()) };
+    if state.complete().is_err() || class.is_null() {
         return Ok(None);
     }
     Ok(Some(class))
@@ -77,81 +124,89 @@ pub unsafe fn static_boolean(
     class: *mut c_void,
     name: &CStr,
 ) -> Result<bool, JniError> {
-    type Lookup =
-        unsafe extern "system" fn(JniEnv, *mut c_void, *const c_char, *const c_char) -> *mut c_void;
-    type Invoke = unsafe extern "system" fn(JniEnv, *mut c_void, *mut c_void, *const c_void) -> u8;
     if class.is_null() {
         return Err(JniError);
     }
-    // JNI function table: GetStaticMethodID 113, CallStaticBooleanMethodA 119.
-    let check: ExceptionCheck = core::mem::transmute(slot(env, 228)?);
-    if check(env) != 0 {
-        return Err(JniError); // never clear an exception owned by the caller
-    }
-    let clear: Clear = core::mem::transmute(slot(env, 17)?);
-    let lookup: Lookup = core::mem::transmute(slot(env, 113)?);
-    let invoke: Invoke = core::mem::transmute(slot(env, 119)?);
-    let method = lookup(env, class, name.as_ptr(), c"()Z".as_ptr());
-    if check(env) != 0 {
-        clear(env);
-        return Err(JniError);
-    }
+    // SAFETY: this thread owns the supplied JNI interface.
+    let table = unsafe { EnvTable::open(env) }?;
+    let state = Exceptions::begin(env, table)?;
+    let lookup = table.lookup()?;
+    let invoke = table.invoke()?;
+    // SAFETY: the live class and both strings stay valid through lookup.
+    let method = unsafe { lookup(env, class, name.as_ptr(), c"()Z".as_ptr()) };
+    state.complete()?;
     if method.is_null() {
         return Err(JniError);
     }
-    let answer = invoke(env, class, method, core::ptr::null());
-    if check(env) != 0 {
-        clear(env);
-        return Err(JniError);
-    }
+    // SAFETY: this method ID came from the same class and takes no arguments.
+    let answer = unsafe { invoke(env, class, method, ptr::null()) };
+    state.complete()?;
     Ok(answer == 1)
 }
 
-/// 길이가 고정된 Java byte[]의 범위 복사. VM의 배열 주소를 보관하지 않는다.
-pub struct ByteArray {
-    env: JniEnv,
+pub type ByteArray<'call> = PrimitiveArray<'call, u8>;
+pub type IntArray<'call> = PrimitiveArray<'call, i32>;
+
+/// Borrow one incoming argument. Region calls copy the requested elements.
+/// The view cannot outlive the entry's environment or move to a different thread.
+pub struct PrimitiveArray<'call, T> {
     array: *mut c_void,
     length: i32,
-    get: GetRegion,
-    set: SetRegion,
-    check: ExceptionCheck,
-    clear: Clear,
+    get: GetRegion<T>,
+    set: SetRegion<T>,
+    state: Exceptions,
+    _argument: PhantomData<&'call JniEnv>,
 }
 
-impl ByteArray {
+impl<'call> ByteArray<'call> {
     /// # Safety
-    /// 모든 접근이 끝날 때까지 현재 스레드의 env와 byte[] 로컬 참조가 유효해야 한다.
-    /// 진입 시점에 이미 보류 예외가 있으면 JNI 호출 없이 거부한다.
-    pub unsafe fn open(env: JniEnv, array: *mut c_void) -> Result<Self, JniError> {
+    /// env is this thread's JNIEnv. array must be a live byte[] argument of
+    /// this JNI entry for the entire borrow, not a temporary of a nested frame.
+    pub unsafe fn open(env: &'call JniEnv, array: *mut c_void) -> Result<Self, JniError> {
+        // SAFETY: this entry owns the byte[] and the supplied environment.
+        let table = unsafe { EnvTable::open(*env) }?;
+        Self::from_argument(env, array, table, table.get_byte()?, table.set_byte()?)
+    }
+}
+
+impl<'call> IntArray<'call> {
+    /// # Safety
+    /// env is this thread's JNIEnv. array must be a live int[] argument of
+    /// this JNI entry for the entire borrow, not a temporary of a nested frame.
+    pub unsafe fn open(env: &'call JniEnv, array: *mut c_void) -> Result<Self, JniError> {
+        // SAFETY: this entry owns the int[] and the supplied environment.
+        let table = unsafe { EnvTable::open(*env) }?;
+        Self::from_argument(env, array, table, table.get_int()?, table.set_int()?)
+    }
+}
+
+impl<'call, T> PrimitiveArray<'call, T> {
+    // Only the two typed constructors above pair the argument with its own accessors.
+    fn from_argument(
+        env: &'call JniEnv,
+        array: *mut c_void,
+        table: EnvTable,
+        get: GetRegion<T>,
+        set: SetRegion<T>,
+    ) -> Result<Self, JniError> {
         if array.is_null() {
             return Err(JniError);
         }
-        // JNINativeInterface: 17 ExceptionClear, 171 GetArrayLength,
-        // 200 GetByteArrayRegion, 208 SetByteArrayRegion, 228 ExceptionCheck.
-        let clear: Clear = core::mem::transmute(slot(env, 17)?);
-        let len: ArrayLength = core::mem::transmute(slot(env, 171)?);
-        let get: GetRegion = core::mem::transmute(slot(env, 200)?);
-        let set: SetRegion = core::mem::transmute(slot(env, 208)?);
-        let check: ExceptionCheck = core::mem::transmute(slot(env, 228)?);
-        if check(env) != 0 {
-            return Err(JniError);
-        }
-        let length = len(env, array);
-        if check(env) != 0 {
-            clear(env);
-            return Err(JniError);
-        }
+        let state = Exceptions::begin(*env, table)?;
+        let len = table.len()?;
+        // SAFETY: GetArrayLength takes the live primitive array argument.
+        let length = unsafe { len(*env, array) };
+        state.complete()?;
         if length < 0 {
             return Err(JniError);
         }
         Ok(Self {
-            env,
             array,
             length,
             get,
             set,
-            check,
-            clear,
+            state,
+            _argument: PhantomData,
         })
     }
 
@@ -170,35 +225,30 @@ impl ByteArray {
     pub fn read<'a>(
         &self,
         start: i32,
-        dst: &'a mut [MaybeUninit<u8>],
-    ) -> Result<&'a mut [u8], JniError> {
+        dst: &'a mut [MaybeUninit<T>],
+    ) -> Result<&'a mut [T], JniError> {
         let len = self.region_len(start, dst.len())?;
-        let bytes = dst.as_mut_ptr().cast::<u8>();
-        unsafe {
-            if (self.check)(self.env) != 0 {
-                return Err(JniError);
-            }
-            (self.get)(self.env, self.array, start, len, bytes);
-            if (self.check)(self.env) != 0 {
-                (self.clear)(self.env);
-                return Err(JniError);
-            }
-            // 보류 예외 없이 GetByteArrayRegion이 성공했으므로 dst 전체가 초기화되었다.
-            Ok(slice::from_raw_parts_mut(bytes, dst.len()))
+        self.state.ready()?;
+        let items = dst.as_mut_ptr().cast::<T>();
+        if len != 0 {
+            // SAFETY: the checked region matches the supplied unique output
+            // slice and this view's exact element type.
+            unsafe { (self.get)(self.state.env, self.array, start, len, items) };
+            self.state.complete()?;
         }
+        // SAFETY: the no-exception region call initialized all requested
+        // elements. On a zero-length read there are no elements to initialize.
+        Ok(unsafe { slice::from_raw_parts_mut(items, dst.len()) })
     }
 
-    pub fn write(&self, start: i32, src: &[u8]) -> Result<(), JniError> {
+    pub fn write(&self, start: i32, src: &[T]) -> Result<(), JniError> {
         let len = self.region_len(start, src.len())?;
-        unsafe {
-            if (self.check)(self.env) != 0 {
-                return Err(JniError);
-            }
-            (self.set)(self.env, self.array, start, len, src.as_ptr());
-            if (self.check)(self.env) != 0 {
-                (self.clear)(self.env);
-                return Err(JniError);
-            }
+        self.state.ready()?;
+        if len != 0 {
+            // SAFETY: src has exactly len initialized elements of this view's
+            // type, and the checked interval is inside the live argument.
+            unsafe { (self.set)(self.state.env, self.array, start, len, src.as_ptr()) };
+            self.state.complete()?;
         }
         Ok(())
     }
@@ -221,64 +271,144 @@ pub unsafe fn register_natives(
     {
         return Err(JniError);
     }
-    // JNINativeInterface: 17 ExceptionClear, 215 RegisterNatives.
-    let clear: Clear = core::mem::transmute(slot(env, 17)?);
-    let f: Register = core::mem::transmute(slot(env, 215)?);
-    let rc = f(env, class, methods.as_ptr(), count);
-    if rc < 0 {
-        // Android 4.4.2 Dalvik(dvmRegisterJNIMethod)은 RegisterNatives 실패 시 NoSuchMethodError
-        // 또는 OutOfMemoryError를 보류시킨 채 -1을 반환한다. JniLocalFrameGuard 스코프의
-        // PopLocalFrame과 이후 JNI 호출이 보류 예외 상태에서 실행되지 않도록 즉시 지운다.
-        clear(env);
-        return Err(JniError);
-    }
+    // SAFETY: the loader supplied this thread's JNI interface.
+    let table = unsafe { EnvTable::open(env) }?;
+    let state = Exceptions::begin(env, table)?;
+    let register = table.register()?;
+    // SAFETY: each native address and signature has the registered class ABI.
+    let rc = unsafe { register(env, class, methods.as_ptr(), count) };
+    state.complete()?;
     if rc != 0 {
         return Err(JniError);
     }
     Ok(())
 }
+
 #[must_use]
 pub struct JniLocalFrameGuard<'a> {
-    env: JniEnv,
+    state: Exceptions,
+    table: EnvTable,
     pop: Pop,
     _thread: PhantomData<&'a mut *mut ()>,
 }
 impl JniLocalFrameGuard<'_> {
     /// # Safety
+    /// The thread owns env and the incoming byte[] for the entire call.
+    pub unsafe fn with_bytes(
+        env: &JniEnv,
+        array: *mut c_void,
+    ) -> Result<(Self, ByteArray<'_>), JniError> {
+        // SAFETY: arguments belong to the caller's frame and outlive this nested one.
+        unsafe { Ok((Self::push(*env)?, ByteArray::open(env, array)?)) }
+    }
+
+    /// # Safety
+    /// Both incoming references are byte[] arguments of the same JNI call.
+    pub unsafe fn with_pair(
+        env: &JniEnv,
+        first: *mut c_void,
+        second: *mut c_void,
+    ) -> Result<(Self, ByteArray<'_>, ByteArray<'_>), JniError> {
+        // SAFETY: both argument views borrow the current thread for this call.
+        unsafe {
+            let (frame, a) = Self::with_bytes(env, first)?;
+            Ok((frame, a, ByteArray::open(env, second)?))
+        }
+    }
+
+    /// # Safety
+    /// The thread owns env and the incoming int[] for the entire call.
+    pub unsafe fn with_words(
+        env: &JniEnv,
+        array: *mut c_void,
+    ) -> Result<(Self, IntArray<'_>), JniError> {
+        // SAFETY: the incoming array remains valid throughout this nested frame.
+        unsafe { Ok((Self::push(*env)?, IntArray::open(env, array)?)) }
+    }
+
+    /// # Safety
     /// 같은 스레드에서 가드가 해제될 때까지 env 및 JNIEnv 함수표가 유효해야 한다.
     pub unsafe fn push(env: JniEnv) -> Result<Self, JniError> {
-        // JNINativeInterface: 17 ExceptionClear, 19 PushLocalFrame, 20 PopLocalFrame,
-        // 228 ExceptionCheck. 진입 시 이미 보류 예외가 있으면 Push/Clear 없이 즉시 거부한다.
-        if let Ok(raw) = slot(env, 228) {
-            let check: ExceptionCheck = core::mem::transmute(raw);
-            if check(env) != 0 {
-                return Err(JniError);
-            }
-        }
-        let clear: Clear = core::mem::transmute(slot(env, 17)?);
-        let push: Push = core::mem::transmute(slot(env, 19)?);
-        let pop: Pop = core::mem::transmute(slot(env, 20)?);
-        let rc = push(env, 16);
-        if rc < 0 {
-            // 실패한 PushLocalFrame은 OutOfMemoryError를 보류시킨다. 상주 네이티브 스레드에
-            // 보류 예외가 남으면 이후 모든 JNI 호출이 금지 상태가 되므로 즉시 지운다.
-            clear(env);
-            return Err(JniError);
-        }
+        // SAFETY: this thread owns the JNI environment until drop.
+        let table = unsafe { EnvTable::open(env) }?;
+        let state = Exceptions::begin(env, table)?;
+        let push = table.push()?;
+        let pop = table.pop()?;
+        // SAFETY: PushLocalFrame receives a positive local-reference capacity.
+        let rc = unsafe { push(env, 16) };
         if rc != 0 {
+            // A failed push owns no local frame. Consume only its own exception.
+            let _ = state.complete();
             return Err(JniError);
         }
         Ok(Self {
-            env,
+            state,
+            table,
             pop,
             _thread: PhantomData,
         })
     }
+
+    /// Keep any exception from the original receiver for its owner.
+    pub fn exception_pending(&self) -> bool {
+        self.state.pending()
+    }
+
+    /// Complete one Danpung callback that ran with no pre-existing exception.
+    pub fn finish_callback(&self) -> Result<(), JniError> {
+        self.state.complete()
+    }
+
+    pub fn return_bytes(self, body: &[u8]) -> Result<*mut c_void, JniError> {
+        let table = self.table;
+        self.return_array(body, table.new_byte()?, table.set_byte()?)
+    }
+
+    pub fn return_words(self, words: &[i32]) -> Result<*mut c_void, JniError> {
+        let table = self.table;
+        self.return_array(words, table.new_int()?, table.set_int()?)
+    }
+
+    fn return_array<T>(
+        self,
+        body: &[T],
+        new: NewArray,
+        set: SetRegion<T>,
+    ) -> Result<*mut c_void, JniError> {
+        let len = i32::try_from(body.len()).map_err(|_| JniError)?;
+        let state = self.state;
+        let env = state.env;
+        state.ready()?;
+        // SAFETY: the two private callers pair each allocation with the
+        // corresponding SetArrayRegion and a checked, nonnegative length.
+        let array = unsafe { new(env, len) };
+        state.complete()?;
+        if array.is_null() {
+            return Err(JniError);
+        }
+        if len != 0 {
+            // SAFETY: the array was created with exactly body.len() elements
+            // and this thread exclusively owns the local result reference.
+            unsafe { set(env, array, 0, len, body.as_ptr()) };
+            state.complete()?;
+        }
+        // SAFETY: preserve only the fully initialized result in the caller's
+        // frame. This pop consumes the guard even when it raises an exception.
+        let result = unsafe { (self.pop)(env, array) };
+        core::mem::forget(self);
+        state.complete()?;
+        if result.is_null() {
+            Err(JniError)
+        } else {
+            Ok(result)
+        }
+    }
 }
+
 impl Drop for JniLocalFrameGuard<'_> {
     fn drop(&mut self) {
-        unsafe {
-            (self.pop)(self.env, ptr::null_mut());
-        }
+        // SAFETY: each successful push is popped exactly once by the same
+        // thread. Android permits PopLocalFrame with an exception pending.
+        unsafe { (self.pop)(self.state.env, ptr::null_mut()) };
     }
 }

@@ -177,6 +177,12 @@ sequenceDiagram
 
 ---
 
+## 1.0.1-r4 개발판의 차선 처리 경계
+
+[공통 차선 변환기](../../src/d-native/crates/d-lanes/src/lanes/phone.rs)가 AA와 CarPlay의 차선 묶음을 검증하고, 차선 한 묶음의 결과를 한 번의 JNI 호출로 반환한다. AA의 추천 필드가 없을 때와 명시적으로 추천하지 않을 때를 구분한다. 하나의 차선이라도 구조가 잘못되면 앞부분만 계기판에 보내지 않는다.
+
+CarPlay의 [iAP2 항목 길이 검사](../../src/kr-cptheme/native/item_span.rs)는 순정 수신 경로의 ARM 코드에 정적으로 결합된다. 외부 라이브러리가 아직 준비되지 않은 시점에도 0x5204 차선 정보가 주어진 길이 안에 들어오는지 확인한다. 이전 절에서 설명한 C 검사기는 도입 당시의 구현이다.
+
 ## 4. 81바이트 Gen5W 계기판 차선 프레임(`0xF1`) 명세
 
 `NavigationCluster.updateLaneInfo(byte[])`는 81바이트 배열을 수정 없이 `ClusterService`(메시지 `0x52`, `LANEINFOTP`) → `TP_TxHandleCon_H_UCLU_193` → MICOM으로 그대로 전달한다. Java 프레임워크 계층은 내부 바이트를 해석하지 않으므로 모든 바이트의 시각 의미는 계기판 ECU 계약으로 고정된다. [공유 프레임 인코더](../../src/kr-lanes/DanpungPhoneFrame.java) · [차선 인코딩 및 캡처](../../src/kr-lanes/DanpungLane.java)

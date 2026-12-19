@@ -1,6 +1,6 @@
 # 순정 Gen5W에서 단풍으로 — 기술 문서 가이드
 
-단풍 `1.0.0-r4`는 국내형 Gen5W V039·V040에서 [Native 범용 설치 ZIP 하나](native-dex-porter.md)를 사용합니다. 복원 검증 기준은 V039 네 차종(아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6)과 V040 다섯 차종([아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6](neev-v040.md)와 [기아 EV6](../../profiles/kia/cvev/kor/261103/profile.json))입니다. 미등록 차량도 [펌웨어·활성 모델과 순정 파일](profiles-package.md)에 따라 호환 후보로 검사합니다.
+단풍 `1.0.1-r7`은 국내형 Gen5W V039·V040에서 [Native 범용 설치 ZIP 하나](native-dex-porter.md)를 사용합니다. 복원 검증 기준은 V039 네 차종(아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6)과 V040 다섯 차종([아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6](neev-v040.md)와 [기아 EV6](../../profiles/kia/cvev/kor/261103/profile.json))입니다. 미등록 차량도 [펌웨어·활성 모델과 순정 파일](profiles-package.md)에 따라 호환 후보로 검사합니다.
 
 순정 프레임워크는 회전·거리 콜백, 계기판·HUD 출력과 공조 서비스를 제공합니다. 단풍은 NEMESIS와 상위 프로젝트의 프로젝션 기반 위에서 한국형 계기판 안내·공조·연결을 구현합니다. [변경 근거 원장](modifications/README.md)에서 세 계층의 출처를 확인합니다.
 
@@ -30,7 +30,7 @@
 
 | 층 | 소속 주체 | 포함 구성요소 및 근거 | 라이선스 / 경계 |
 |---|---|---|---|
-| **1층 · 차량 순정** | 현대모비스 / OEM (`1.0.0-r4` 기준 `V039.001.260902` 4차종 · `V040.001.261103` 5차종, 공용 이미지의 경우 활성 모델 확인) | 22개 기준 파일(`HKMC_GPM`, `HKMC_DiPO`, `HKMC_Navi_ExSL`, `Iap2ServerApp`, `PhoneProjection`, `Bluetooth`, `HKMC_BtSettings` 각 APK·ODEX, 5개 `.so`, `com.broadcom.bt.jar`, `com.hkmc.software.wifi.module.xml`, `onebin/<model>/featurexml.cfg`) | 독점 OEM 자산. 저장소에는 파일 지문·계약만 수록하며 원본 바이너리·역어셈블 본문은 일절 포함하지 않음 |
+| **1층 · 차량 순정** | 현대모비스 / OEM (`1.0.1-r7` 기준 `V039.001.260902` 4차종 · `V040.001.261103` 5차종, 공용 이미지의 경우 활성 모델 확인) | 22개 기준 파일(`HKMC_GPM`, `HKMC_DiPO`, `HKMC_Navi_ExSL`, `Iap2ServerApp`, `PhoneProjection`, `Bluetooth`, `HKMC_BtSettings` 각 APK·ODEX, 5개 `.so`, `com.broadcom.bt.jar`, `com.hkmc.software.wifi.module.xml`, `onebin/<model>/featurexml.cfg`) | 독점 OEM 자산. 저장소에는 파일 지문·계약만 수록하며 원본 바이너리·역어셈블 본문은 일절 포함하지 않음 |
 | **2층 · 상류** | HMG Leafia Plus, NEMESIS, Open-HMG, LIVI, xcertplay·DiPlay, open-android-auto / aasdk | 무선 프로젝션·`EV_LANES=0x22` 콜백, 설치 엔진, CarPlay 차량 상태·테마, 표시 기하·plist·TLV, AA CarControl 정의 | `[patch.1]`의 Open-HMG 부분은 AGPL-3.0입니다. DiPlay·xcertplay 번역 코드와 LIVI 고지의 실제 파일 경계는 [출처 원장](../../THIRD_PARTY.md)을 따릅니다. |
 | **3층 · 단풍** | `src/d-native/`, `src/kr-*` | Rust 런타임, 한국형 차선·공조·소유권·미디어 정책, 무선 전환, 조립 포터와 관리 앱 | 독자 소스는 GPL-3.0-or-later입니다. `libDCarPlay.so`와 이를 포함한 설치 USB ZIP의 실효 배포 조건은 GPL-3.0-only입니다. [배포 고지](../../NOTICE.md) |
 
@@ -41,6 +41,8 @@ Tier A의 `#![no_std]` ARMv7 DSO 네 개는 `/system/lib/`에 마운트합니다
 ## 3. 핵심 아키텍처 다이어그램 3종
 
 ### 3.1 길안내 · 차선 · 계기판/HUD 출력 파이프라인
+
+[1.0.1-r7 안내 보정과 AA 필터](guidance-filters.md)에서 공통 도착·터널 보정, AA 프리셋과 TOML, 독립적인 차선·회전교차로·경고 막대 설정을 설명합니다. [관리 앱 화면과 실제 메뉴](../USER_GUIDE_KO.md) · [자동 오류 기록과 보관 조건](incident-logs.md)
 
 ```mermaid
 flowchart LR
@@ -140,7 +142,7 @@ flowchart LR
 | **CarPlay 회전 · 차선 · 미디어** | 회전 기하·실제 거리·차선 세트가 분리된 iAP2 메시지로 도착, 강조 각도가 일반 목록에 빠질 수 있음, 회전 해제 후 늦은 경로 갱신·곡 전환 팝업 부재 | `DanpungCpStandard`로 이번 갱신의 직접 거리를 우선 사용하고 누락 시 제한적 구간 거리 복원(`guidanceMeters()`)·회전 해제 후 늦은 경로 갱신 차단을 적용하며, `DanpungCpLaneSet`에서 일반·강조 각도 합집합 계산 및 다음 회전 차선 배제(네이티브 생산자 `iap2-session`은 2026-12-01 NEEV `0.9.4-r5` 실차 확인 및 당시 `0.9.5-r5` NEEV 정차 확인, 타 차종 수준 ①·②). `DanpungMediaPopup`(`media_auto_popup`)으로 곡 전환·되감기 계기판 팝업 연동 | [guidance-rendering.md](guidance-rendering.md) · [modifications/native-config-and-runtime.md](modifications/native-config-and-runtime.md) |
 | **계기판 근접 AR 막대 · HUD** | 큰 회전, 작은 차선 띠, 옆 거리 막대, 단속 경고가 서로 다른 자원과 단위를 사용 | 실제 거리로 근접 창(`350 m` 또는 속도 연동)을 판정하고 표시 라벨만 반올림. `TRAPBAR`로 인덱스 11 옆 막대를 임대하되 순정 단속 경고가 활성화되면 즉시 양보 | [system-lifecycle.md](system-lifecycle.md) |
 | **AA Hero·CarPlay 공조와 테마** | 공조 버튼 표시와 OEM 쓰기 승인은 서로 다른 단계 | AA는 `CarControl` 채널 13, CarPlay는 S0/S1/S2 세션 정책과 화면·오디오 설정(`cp_scale`·`cp_dock`·`cp_fps`·`cp_nav_db`)을 사용합니다. `LEGACY_JAVA`(`DCC4`) 폴백을 제거하고 `DCore climate`와 독립 `DClimateBinder` 단일 경로(Fail-Closed)로 `USM` 및 캐스퍼 `BCM+VR` 이중 시트 백엔드(`climprobe v=1`)를 통합합니다. 캐스퍼 AA는 `MainActivity.az()V` `1280×720` 풀스크린 확장과 `1920×1080 (16:9)` `1.5×` 무크롭 슈퍼샘플링을 적용합니다. | [공조와 화면 정책](climate-theme.md) |
-| **설치·설정·진단** | 단일 로그나 설정 파일만으로는 어느 프로세스가 요청을 처리했는지 확인하기 어렵습니다. | 공개 설정·은퇴 키·정리 대상은 [설정 스키마](../../src/d-native/schema/danpung_contract.toml)에서 확인합니다. 런타임 `mksh` 본문을 제거하고 9개 트램펄린과 `bin/DCore`로 완전 이관했으며, 관리 앱은 모듈별 퓨즈와 실제 설정을 표시합니다. | [설정 사전](settings-reference.md) · [관리와 진단](manager-operations.md) |
+| **설치·설정·진단** | 단일 로그나 설정 파일만으로는 어느 프로세스가 요청을 처리했는지 확인하기 어렵습니다. | 공개 설정·은퇴 키·정리 대상은 [설정 스키마](../../src/d-native/schema/danpung_contract.toml)에서 확인합니다. 런타임 `mksh` 본문을 제거하고 9개 트램펄린과 `bin/DCore`로 완전 이관했으며, 관리 앱은 모듈별 퓨즈와 실제 설정을 표시합니다. | [설정 사전](settings-reference.md) · [관리와 진단](manager-operations.md) · [자동 오류 기록](incident-logs.md) |
 | **빌드 · 타 프로젝트 연동 · 포팅** | 펌웨어마다 클래스명·오프셋·ABI가 달라 수동 패치 재현과 타 차종 이식이 어려움 | 결정적 17단계 클린룸 파이프라인(JDK 17/API 18/D8/AAPT2/smali 2.5.2/GCC-13/Zig `0.17.1` + `dalvik-verify` + `porter-fp`), `LPD1` 델타 및 `vehicle_port.py`, HMG-API 훅 맵·JMK 기능표 연동 예제 | [build-toolchain.md](build-toolchain.md) · [integration-interfaces.md](integration-interfaces.md) · [../PORTING_KO.md](../PORTING_KO.md) |
 
 ---

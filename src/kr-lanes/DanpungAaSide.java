@@ -282,7 +282,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     private static void emitLines(String[] lines) {
         if (lines == null) return;
         for (int i = 0; i < lines.length; i++) {
-            if (lines[i] != null) DanpungLane.note("aa", lines[i]);
+            if (lines[i] != null) DanpungLane.metric("aa", lines[i]);
         }
     }
 
@@ -778,11 +778,8 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
                     + " wm=" + clampInt(wm, 0, 9999)
                     + " hm=" + clampInt(hm, 0, 9999);
             snapVcfg = vcfg;
-            if (logOn) {
-                vcfgLine = vcfg;
-            } else {
-                snapDirtyMask |= SNAP_BIT_VCFG;
-            }
+            if (!logOn) snapDirtyMask |= SNAP_BIT_VCFG;
+            if (logOn || DanpungLog.metrics()) vcfgLine = vcfg;
             int uw = codecW - wm;
             int uh = codecH - hm;
             if (uw > 0 && uh > 0) {
@@ -793,8 +790,8 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             persistSnapLocked();
         }
         emitLines(replay);
-        if (vcfgLine != null) DanpungLane.note("aa", vcfgLine);
-        if (compactLine != null) DanpungLane.note("aa", compactLine);
+        if (vcfgLine != null) DanpungLane.metric("aa", vcfgLine);
+        if (compactLine != null) DanpungLane.metric("aa", compactLine);
     }
 
     /**
@@ -848,17 +845,16 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
                         snapDispV2 = lineV2;
                         persistSnapLocked();
                     }
-                    if (logOn) {
+                    if (!logOn && !isWide) snapDirtyMask |= (SNAP_BIT_DISP1 | SNAP_BIT_DISP2);
+                    if (logOn || DanpungLog.metrics()) {
                         emitV1 = lineV1;
                         emitV2 = lineV2;
-                    } else if (!isWide) {
-                        snapDirtyMask |= (SNAP_BIT_DISP1 | SNAP_BIT_DISP2);
                     }
                 }
             }
             emitLines(replay);
-            if (emitV1 != null) DanpungLane.note("aa", emitV1);
-            if (emitV2 != null) DanpungLane.note("aa", emitV2);
+            if (emitV1 != null) DanpungLane.metric("aa", emitV1);
+            if (emitV2 != null) DanpungLane.metric("aa", emitV2);
         } catch (Throwable diagnosticsOnly) { /* never into UI init */ }
     }
 
@@ -886,9 +882,8 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
                 + " dpi=" + clampInt(effDpi, 0, 999)
                 + " real=" + clampInt(effReal, 0, 999);
         snapCompact = line;
-        if (logOn) return line;
-        snapDirtyMask |= SNAP_BIT_COMPACT;
-        return null;
+        if (!logOn) snapDirtyMask |= SNAP_BIT_COMPACT;
+        return logOn || DanpungLog.metrics() ? line : null;
     }
 
     private static View surfaceView() {
@@ -1151,7 +1146,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
                 if (!logOn) snapDirtyMask |= SNAP_BIT_SIDE;
                 persistSnapLocked();
             }
-            if (!logOn) return replay;
+            if (!logOn && !DanpungLog.metrics()) return replay;
             if (replay == null) return new String[] {line};
             String[] combined = new String[replay.length + 1];
             System.arraycopy(replay, 0, combined, 0, replay.length);

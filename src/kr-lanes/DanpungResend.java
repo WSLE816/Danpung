@@ -19,6 +19,8 @@ public final class DanpungResend implements Runnable {
     private static final byte[][] F2 = new byte[2][];
     private static final Object[] F2_CLUSTER = new Object[2];
     private static final long[] F2_AT = new long[2];
+    // Shared helper in GPM and DiPO. Only the AA slot is tied to an AA policy.
+    private static String aaPolicy;
     private static final byte[][] LANE = new byte[2][];
     private static final Object[] LANE_CLUSTER = new Object[2];
     private static final long[] LANE_AT = new long[2];
@@ -51,7 +53,7 @@ public final class DanpungResend implements Runnable {
         f2(DanpungGuide.CP, frame);
     }
 
-    /** GPM sendHudList, right before updateTPTurnListNew (DanpungStandard.hudTurnAa). */
+    /** GPM sendHudList, after updateTPTurnListNew returns successfully. */
     static void f2Aa(byte[] frame) {
         f2(DanpungGuide.AA, frame);
     }
@@ -65,6 +67,7 @@ public final class DanpungResend implements Runnable {
                     dropF2(r, WHY_BLANK, now);
                     return;
                 }
+                if (r == AA) aaPolicy = SystemProperties.get("sys.danpung.nav", "");
                 F2[r] = frame.clone();
                 F2_CLUSTER[r] = p.cluster;
                 F2_AT[r] = now;
@@ -184,13 +187,20 @@ public final class DanpungResend implements Runnable {
     static int veto(int r, long now) {
         DanpungGuide.Pub p = pub(r);
         if (p.ended || p.live != 1) return WHY_END;
-        if (now < p.lastTbt || now - p.lastTbt > DanpungGuide.LOST_MS) return WHY_SILENT;
+        long limit = r == AA && p.richHeld && DanpungAaLink.mainKept()
+                ? DanpungNav.HOLD_MS : DanpungGuide.LOST_MS;
+        if (now < p.lastTbt || now - p.lastTbt > limit) return WHY_SILENT;
         if (DanpungGuide.phoneSuperseded(p)) return WHY_PEER;
         return 0;
     }
 
     private static boolean tickF2(int r, int why, long now) {
-        
+        // A 1 s repeat can precede the normal 5 s policy refresh.
+        if (r == AA && (aaPolicy == null || !aaPolicy.equals(SystemProperties.get("sys.danpung.nav", "")))) {
+            dropF2(r, WHY_SESSION, now);
+            return false;
+        }
+
         // the owner check never runs before this role wrote a main. Lanes have their own owner rule (phoneSuperseded).
         if (why == 0 && !DanpungMainOwner.canClear(r == CP ? DanpungMainOwner.CP : DanpungMainOwner.AA)) why = WHY_OWNER;
         if (why == 0) {
@@ -294,6 +304,11 @@ public final class DanpungResend implements Runnable {
         }
     }
 
+    static boolean arrivalList(Object cluster, int symbol) {
+        return send(cluster, symbol == 0 ? new byte[]{(byte) 242, 0}
+                : new byte[]{(byte) 242, 1, (byte) symbol, 0, 0}, true);
+    }
+
     /** updateTPTurnListNew or updateLaneInfo with a copy of the recorded bytes. */
     private static boolean send(Object cluster, byte[] frame, boolean f2) {
         if (cluster == null || frame == null) return false;
@@ -347,9 +362,9 @@ public final class DanpungResend implements Runnable {
 
     private static void line(int r, int k, int ev, int n, long s, int why) {
         try {
-            if (!DanpungLog.on()) return;
+            if (!DanpungLog.metrics()) return;
             sequence = sequence >= MAX ? 1 : sequence + 1;
-            DanpungLane.note(r == CP ? "cp" : "aa", "refresh v=1 seq=" + sequence + " k=" + k + " ev=" + ev + " n=" + n
+            DanpungLane.metric(r == CP ? "cp" : "aa", "refresh v=1 seq=" + sequence + " k=" + k + " ev=" + ev + " n=" + n
                     + " s=" + s + " why=" + why);
         } catch (Throwable ignored) { }
     }
@@ -361,7 +376,7 @@ public final class DanpungResend implements Runnable {
             LANE[r] = null; LANE_CLUSTER[r] = null; LANE_AT[r] = 0; BOX_AT[r] = 0;
             for (int i = 0; i < 3; i++) { RUN[r][i] = 0; RUN_AT[r][i] = 0; BROKEN[r][i] = 0; TOTAL[r][i] = 0; }
         }
-        armed = false; sequence = 0;
+        armed = false; sequence = 0; aaPolicy = null;
         f2Method = null; laneMethod = null; boxMethod = null; f2Class = null; laneClass = null; boxClass = null;
     }
 

@@ -10,7 +10,6 @@ use std::{
     fs,
     collections::BTreeSet,
     io::{self, Write},
-    os::unix::io::AsRawFd,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -19,11 +18,9 @@ extern "C" {
     fn close(fd: i32) -> i32;
     fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
     fn write(fd: i32, buf: *const u8, n: usize) -> isize;
-    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
 }
 
 const EINTR: i32 = 4;
-const EAGAIN: i32 = 11;
 
 fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
@@ -32,9 +29,10 @@ fn errno() -> i32 {
 /// fd에 전부 쓴다(차단). 실패하면 false.
 fn write_all(fd: i32, mut b: &[u8]) -> bool {
     while !b.is_empty() {
+        // SAFETY: the entire byte slice stays readable during this write.
         let n = unsafe { write(fd, b.as_ptr(), b.len()) };
-        if n < 0 {
-            if errno() == EINTR {
+        if n <= 0 {
+            if n < 0 && errno() == EINTR {
                 continue;
             }
             return false;
@@ -142,9 +140,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
         pass_only();
         return 64;
     };
-    unsafe {
-        super::umask(0o077);
-    }
+    crate::sys::process::private_files();
     let base = seg.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let sdir = sdir.unwrap_or_else(|| root("/data/nemesis/danpung-log/shadow").join(format!("{kind}-{base}")));
     let isolated = (|| {
@@ -174,16 +170,16 @@ pub(crate) fn run(args: &[String]) -> i32 {
     });
     let mut child = child;
     let mut sink = child.as_mut().and_then(|c| c.stdin.take());
-    if let Some(s) = &sink {
-        unsafe {
-            let fd = s.as_raw_fd();
-            let fl = fcntl(fd, 3);
-            fcntl(fd, 4, fl | 0o4000);
-        }
-    }
     let (mut lines, mut bytes, mut h, mut overflow, mut last) = (0u64, 0u64, Fnv::new(), 0u8, b'\n');
+    // Never let an optional consumer stall the primary pipeline, even if
+    // setting O_NONBLOCK fails. Closing stdin lets the child finish normally.
+    if sink.as_ref().is_some_and(|s| crate::sys::process::nonblocking_pipe(s).is_err()) {
+        overflow = 2;
+        sink = None;
+    }
     let mut buf = [0u8; 16384];
     loop {
+        // SAFETY: the fixed buffer is writable for the requested length.
         let n = unsafe { read(0, buf.as_mut_ptr(), buf.len()) };
         if n < 0 && errno() == EINTR {
             continue;
@@ -199,22 +195,9 @@ pub(crate) fn run(args: &[String]) -> i32 {
         lines += chunk.iter().filter(|&&c| c == b'\n').count() as u64;
         last = chunk.last().copied().unwrap_or(last);
         h.eat(chunk);
-        if let Some(s) = &sink {
-            let fd = s.as_raw_fd();
-            let mut rest = chunk;
-            while !rest.is_empty() {
-                let w = unsafe { write(fd, rest.as_ptr(), rest.len()) };
-                if w < 0 && errno() == EINTR {
-                    continue;
-                }
-                if w <= 0 {
-                    // 그림자가 밀리거나 죽었다: 원문 통과를 위해 그림자만 포기한다.
-                    overflow = if w < 0 && errno() == EAGAIN { 1 } else { 2 };
-                    break;
-                }
-                rest = rest.get(w as usize..).unwrap_or_default();
-            }
-            if overflow != 0 {
+        if let Some(s) = &mut sink {
+            if let Err(e) = s.write_all(chunk) {
+                overflow = if e.kind() == io::ErrorKind::WouldBlock { 1 } else { 2 };
                 sink = None;
             }
         }
@@ -223,6 +206,8 @@ pub(crate) fn run(args: &[String]) -> i32 {
         lines += 1;
     }
     // stdout을 닫아 하류 셸이 EOF·done을 처리할 수 있게 한다.
+    // SAFETY: the tee applet exclusively owns this pipeline endpoint, and
+    // does not use stdout again after sending EOF to the downstream reader.
     unsafe { close(1) };
     drop(sink);
     let rc = child.as_mut().and_then(|c| c.wait().ok()).and_then(|s| s.code()).unwrap_or(-1);
@@ -251,6 +236,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
 fn pass_only() {
     let mut buf = [0u8; 16384];
     loop {
+        // SAFETY: the fixed buffer is writable for the requested length.
         let n = unsafe { read(0, buf.as_mut_ptr(), buf.len()) };
         if n < 0 && errno() == EINTR {
             continue;

@@ -26,6 +26,7 @@ pub enum RingId {
 const IDS: [RingId; 2] = [RingId::Main, RingId::System];
 const WATERMARK: Duration = Duration::from_millis(10);
 
+#[cfg(test)]
 pub use crate::logd::{BASIC_TAG_SPEC as BASIC_TAGS, DETAIL_TAG_SPEC as DETAIL_TAGS};
 
 fn path(ring: &str) -> PathBuf {
@@ -42,6 +43,22 @@ fn marker(ring: &str, tag: &str, message: &str, binary_replay: bool) -> io::Resu
     }
     let path = path(ring);
     let kind = fs::metadata(&path)?.file_type();
+    // A regular recording may end halfway through its last v1/v2 frame.
+    // Appending an epoch there would supply bytes for that old frame and
+    // corrupt the following boundary. Kernel devices publish whole frames.
+    if binary_replay && kind.is_file() {
+        let mut replay = Ring::new(File::open(&path)?);
+        loop {
+            replay.fill_head()?;
+            let Some((frame, _)) = replay.frame()? else {
+                break;
+            };
+            replay.cursor += frame.len();
+        }
+        if replay.cursor != replay.data.len() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
     let mut file = if kind.is_socket() {
         let socket = UnixDatagram::unbound()?;
         let fd: OwnedFd = if socket.connect(&path).is_ok() {
@@ -107,6 +124,10 @@ pub fn native_epoch(message: &str, binary_replay: bool) -> io::Result<()> {
     marker("main", "DanpungNativeEpoch", message, binary_replay)
 }
 
+pub fn incident_epoch(message: &str) -> io::Result<()> {
+    marker("system", "DanpungErrorEpoch", message, true)
+}
+
 pub fn log_epoch(main_token: &str, system_token: &str) -> io::Result<()> {
     let main = marker("main", "DanpungLogEpoch", main_token, true);
     let system = marker("system", "DanpungLogEpoch", system_token, true);
@@ -120,6 +141,7 @@ struct PollFd {
     revents: i16,
 }
 fn wait_readable(fds: &mut [PollFd; 2], timeout: i32) -> io::Result<()> {
+    // SAFETY: poll receives both writable repr(C) descriptors for this wait.
     if unsafe { poll(fds.as_mut_ptr(), fds.len(), timeout) } < 0 {
         let err = io::Error::last_os_error();
         if err.kind() != io::ErrorKind::Interrupted {
@@ -154,6 +176,7 @@ pub struct Entry<'a> {
 }
 
 impl Entry<'_> {
+    #[cfg(test)]
     pub fn allowed(&self, tags: &[(&str, u8)]) -> bool {
         if self.tag == b"DanpungLogEpoch" {
             return self.priority >= 4;
@@ -213,12 +236,15 @@ impl Ring {
     }
 
     fn frame(&self) -> io::Result<Option<(&[u8], usize)>> {
-        let rest = &self.data[self.cursor..];
-        if rest.len() < 4 {
+        let rest = self
+            .data
+            .get(self.cursor..)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let Some(&[lo, hi, h0, h1]) = rest.first_chunk() else {
             return Ok(None);
-        }
-        let n = u16::from_le_bytes([rest[0], rest[1]]) as usize;
-        let header = match u16::from_le_bytes([rest[2], rest[3]]) {
+        };
+        let n = usize::from(u16::from_le_bytes([lo, hi]));
+        let header = match u16::from_le_bytes([h0, h1]) {
             0 | 20 => 20,
             24 => 24,
             _ => return Err(io::ErrorKind::InvalidData.into()),
@@ -262,34 +288,38 @@ impl Ring {
     }
 }
 
-fn int(bytes: &[u8], pos: usize) -> i32 {
-    i32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+fn int(bytes: &[u8], pos: usize) -> Option<i32> {
+    Some(i32::from_le_bytes(*bytes.get(pos..)?.first_chunk()?))
 }
 
 pub struct Readers([Ring; 2]);
 
 fn decode(frame: &[u8], header: usize, ring: RingId) -> Option<Entry<'_>> {
-    let (&priority, body) = frame[header..].split_first()?;
+    if !matches!(header, 20 | 24) {
+        return None;
+    }
+    let (&priority, body) = frame.get(header..)?.split_first()?;
     let end = body.iter().position(|&b| b == 0)?;
-    let msg = &body[end + 1..];
+    let (tag, rest) = body.split_at_checked(end)?;
+    let msg = rest.strip_prefix(&[0])?;
     // KitKat liblog는 커널에서 잘린 문자열의 마지막 바이트를 NUL로 덮는다.
     let msg_end = msg
         .iter()
         .position(|&b| b == 0)
         .or_else(|| msg.len().checked_sub(1))?;
-    let nsec = int(frame, 16);
+    let nsec = int(frame, 16)?;
     if !(0..1_000_000_000).contains(&nsec) || !(2..=8).contains(&priority) {
         return None;
     }
     Some(Entry {
         ring,
-        sec: int(frame, 12),
+        sec: int(frame, 12)?,
         nsec: nsec as u32,
-        pid: int(frame, 4),
-        tid: int(frame, 8),
+        pid: int(frame, 4)?,
+        tid: int(frame, 8)?,
         priority,
-        tag: &body[..end],
-        message: &msg[..msg_end],
+        tag,
+        message: msg.get(..msg_end)?,
     })
 }
 
@@ -329,8 +359,13 @@ impl Readers {
     pub fn from_files(main: File, system: File) -> io::Result<Self> {
         for file in [&main, &system] {
             let fd = file.as_raw_fd();
-            let flags = unsafe { fcntl(fd, 3) }; // F_GETFL / F_SETFL
-            if flags == -1 || unsafe { fcntl(fd, 4, flags | NONBLOCK) } == -1 {
+            // SAFETY: both files own live descriptors. F_GETFL takes no extra
+            // argument, while F_SETFL accepts the existing flags plus O_NONBLOCK.
+            let failed = unsafe {
+                let flags = fcntl(fd, 3);
+                flags == -1 || fcntl(fd, 4, flags | NONBLOCK) == -1
+            };
+            if failed {
                 return Err(io::Error::last_os_error());
             }
         }
@@ -338,7 +373,9 @@ impl Readers {
     }
 
     pub fn run(&mut self, consume: impl FnMut(Entry<'_>)) -> io::Result<()> {
-        self.run_until(&AtomicBool::new(false), consume, |_| {})
+        // The standalone health process exits on a signal. With no stop
+        // flag to inspect it can sleep until a real event arrives.
+        self.merge(None, false, consume, |_| {}, wait_readable)
     }
 
     pub fn run_until(
@@ -347,7 +384,7 @@ impl Readers {
         consume: impl FnMut(Entry<'_>),
         health: impl FnMut(Entry<'_>),
     ) -> io::Result<()> {
-        self.merge(stop, false, consume, health, wait_readable)
+        self.merge(Some(stop), false, consume, health, wait_readable)
     }
 
     pub fn run_pipe_until(
@@ -356,12 +393,12 @@ impl Readers {
         consume: impl FnMut(Entry<'_>),
         health: impl FnMut(Entry<'_>),
     ) -> io::Result<()> {
-        self.merge(stop, true, consume, health, wait_readable)
+        self.merge(Some(stop), true, consume, health, wait_readable)
     }
 
     fn merge(
         &mut self,
-        stop: &AtomicBool,
+        stop: Option<&AtomicBool>,
         pipe: bool,
         mut consume: impl FnMut(Entry<'_>),
         mut health: impl FnMut(Entry<'_>),
@@ -370,13 +407,14 @@ impl Readers {
         let mut deadline = None;
         let mut pipe_bytes = None;
         loop {
-            let stopping = stop.load(Ordering::Acquire);
+            let stopping = stop.is_some_and(|stop| stop.load(Ordering::Acquire));
             // logcat 파이프에 이미 쓰인 바이트 수를 한 번만 고정한다. 계속 쓰는
             // 자식이 있어도 이 경계를 넘겨 읽지 않으며 두 링의 헤드는 끝까지 합친다.
             if stopping && pipe && pipe_bytes.is_none() {
                 let mut counts = [0; 2];
                 for (ring, count) in self.0.iter().zip(&mut counts) {
                     let mut available = 0i32;
+                    // SAFETY: FIONREAD writes one int into the local buffer for this open fd.
                     if unsafe { ioctl(ring.file.as_raw_fd(), 0x541b, &mut available) } < 0 {
                         return Err(io::Error::last_os_error());
                     }
@@ -390,31 +428,41 @@ impl Readers {
                 events: 1,
                 revents: 0,
             });
-            for (index, ring) in self.0.iter_mut().enumerate() {
+            for (index, ((ring, head), fd)) in
+                self.0.iter_mut().zip(&mut heads).zip(&mut fds).enumerate()
+            {
                 if let Some(counts) = &mut pipe_bytes {
-                    ring.fill_head_limited(&mut counts[index])?;
+                    let budget = counts.get_mut(index).ok_or(io::ErrorKind::InvalidData)?;
+                    ring.fill_head_limited(budget)?;
                 } else if !stopping {
                     ring.fill_head()?;
                 }
                 if let Some((f, _)) = ring.frame()? {
-                    heads[index] = Some((int(f, 12), int(f, 16), index));
+                    let sec = int(f, 12).ok_or(io::ErrorKind::InvalidData)?;
+                    let ns = int(f, 16).ok_or(io::ErrorKind::InvalidData)?;
+                    *head = Some((sec, ns, index));
                 } else if !ring.eof && !stopping {
-                    fds[index].fd = ring.file.as_raw_fd();
+                    fd.fd = ring.file.as_raw_fd();
                 }
             }
-            let mut timeout = 50; // 조용한 두 링에서도 감독 스레드의 정지를 관찰한다.
+            // Only a supervised log pump needs timed stop checks. A queued
+            // record below still has its bounded two-ring ordering deadline.
+            let mut timeout = if stop.is_some() { 50 } else { -1 };
             if let Some((sec, ns, index)) = heads.into_iter().flatten().min() {
                 let mut wait = Duration::ZERO;
-                if fds[1 - index].fd >= 0 {
+                // A ready ring has no fd to poll. Only the other ring can still
+                // need a wait. The original (sec, ns, ring) tie-break is unchanged.
+                if fds.iter().any(|fd| fd.fd >= 0) {
                     let remaining = watermark_wait(sec, ns, SystemTime::now());
                     // 실시간 시계가 역행하거나 미래 시각을 받아도 동일 머리는 최대 10 ms만 보류한다.
                     let limit = deadline.get_or_insert_with(|| Instant::now() + remaining);
                     wait = remaining.min(limit.saturating_duration_since(Instant::now()));
                 }
                 if wait.is_zero() {
-                    let ring = &mut self.0[index];
+                    let ring = self.0.get_mut(index).ok_or(io::ErrorKind::InvalidData)?;
+                    let id = *IDS.get(index).ok_or(io::ErrorKind::InvalidData)?;
                     if let Some((frame, header)) = ring.frame()? {
-                        if let Some(entry) = decode(frame, header, IDS[index]) {
+                        if let Some(entry) = decode(frame, header, id) {
                             if matches!(
                                 entry.tag,
                                 b"linker"
@@ -521,6 +569,19 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_header_or_missing_bytes_cannot_create_an_entry() {
+        let frame = record(20, 123, "linker", "message");
+        for header in [0, 1, 4, 19, 21, usize::MAX] {
+            assert!(decode(&frame, header, RingId::Main).is_none());
+        }
+        for n in 0..=20 {
+            assert!(decode(&frame[..n], 20, RingId::System).is_none());
+        }
+        let entry = decode(&frame, 20, RingId::Main).unwrap();
+        assert_eq!((entry.sec, entry.message), (123, b"message".as_slice()));
+    }
+
+    #[test]
     fn watermark_boundaries_across_seconds_and_future_clock() {
         let now = UNIX_EPOCH + Duration::new(80, 5_000_000);
         assert_eq!(watermark_wait(79, 995_000_000, now), Duration::ZERO);
@@ -557,6 +618,35 @@ mod tests {
     }
 
     #[test]
+    fn idle_health_waits_without_a_timer_but_log_pump_checks_stop() {
+        for supervised in [false, true] {
+            let (mut readers, main, system) = streams();
+            // A concurrent child can hold another reference until exec.
+            // Keep such a reference alive to exercise the same boundary.
+            let _other = main.try_clone().unwrap();
+            let stop = AtomicBool::new(false);
+            let mut calls = 0;
+            readers
+                .merge(
+                    supervised.then_some(&stop),
+                    false,
+                    |_| panic!("unexpected row"),
+                    |_| {},
+                    |fds, ms| {
+                        assert_eq!(ms, if supervised { 50 } else { -1 });
+                        calls += 1;
+                        assert_eq!(calls, 1);
+                        main.shutdown(std::net::Shutdown::Write)?;
+                        system.shutdown(std::net::Shutdown::Write)?;
+                        wait_readable(fds, ms)
+                    },
+                )
+                .unwrap();
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
     fn live_eagain_waits_for_older_peer_then_flushes_without_peer_eof() {
         let (mut readers, mut main, mut system) = streams();
         // 첫 EAGAIN 바로 뒤에 피어를 깨워 운영체제의 시험 스레드 스케줄링과 독립적으로 재현한다.
@@ -570,7 +660,7 @@ mod tests {
         let mut notices = Vec::new();
         readers
             .merge(
-                &stop,
+                Some(&stop),
                 false,
                 |e| {
                     seen.push(e.ring);

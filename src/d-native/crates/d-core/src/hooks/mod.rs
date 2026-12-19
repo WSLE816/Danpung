@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! NEMESIS 설치 수명주기. pre는 아직 설치되지 않은 새 패키지의 작업 디렉터리에서 실행한다.
 mod install;
+pub(crate) use install::release_tier;
 mod porter;
 mod pre;
 mod uninstall;
@@ -106,10 +107,7 @@ impl Dir {
         #[cfg(not(test))]
         let owner = 0;
         #[cfg(test)]
-        let owner = {
-            unsafe extern "C" { fn geteuid() -> u32; }
-            unsafe { geteuid() }
-        };
+        let owner = crate::sys::process::uid();
         if m.uid() != owner || m.mode() & 0o022 != 0 {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -220,7 +218,7 @@ pub(super) fn read_file(p: &Path, limit: usize) -> io::Result<Vec<u8>> {
     }
     Ok(buf)
 }
-fn read_text(p: &Path, limit: usize) -> io::Result<String> {
+pub(crate) fn read_text(p: &Path, limit: usize) -> io::Result<String> {
     String::from_utf8(read_file(p, limit)?).map_err(|_| invalid())
 }
 fn quiet(exe: &Path) -> Command {
@@ -290,18 +288,9 @@ fn stale_pids() {
         );
     }
 }
-fn sync() {
-    unsafe extern "C" {
-        fn sync();
-    }
-    unsafe { sync() }
-}
+use crate::sys::process::sync_files as sync;
 
 pub(crate) fn run(args: &[String]) -> i32 {
-    unsafe extern "C" {
-        fn geteuid() -> u32;
-        fn umask(mode: u32) -> u32;
-    }
     let (kind, update) = match args {
         [kind] => (kind, false),
         [kind, option] if matches!(kind.as_str(), "preun" | "postun") && option == "--update" => {
@@ -309,12 +298,10 @@ pub(crate) fn run(args: &[String]) -> i32 {
         }
         _ => return 64,
     };
-    if unsafe { geteuid() } != 0 {
+    if crate::sys::process::uid() != 0 {
         return 77;
     }
-    unsafe {
-        umask(0o077);
-    }
+    crate::sys::process::private_files();
     let result = match kind.as_str() {
         "pre" => pre::run(),
         "post" => install::run(),
@@ -353,7 +340,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
     match result {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("danpung.{kind}.error={e}");
+            diagnostic!("danpung.{kind}.error={e}");
             1
         }
     }

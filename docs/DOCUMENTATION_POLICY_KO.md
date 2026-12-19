@@ -49,14 +49,14 @@ flowchart TD
 | **내부 개발자 모드 · 진단 줄 · 로그 v2 명세** | `$DANPUNG_PRIVATE/history/chronicle/internal-specs/` | `DANPUNG-DEV.ini`, `DIAG_LINES_KO.md`, `LOG_V2_SPEC.md`, `FAST_TRACK_KO.md`, `DEV_ENV_KO.md`, `FILE_OWNERSHIP_KO.md`, `IPHONE_SESSION_BLOCK_KO.md`, `STATE_KO.md`, 비공개 Stock Extractor 명세(일반 사용자 보고서 수집은 `DanpungManager` `[기록] → [USB 저장]` 사용) | 일반화된 로그 보안·아키텍처 원리만 `docs/technical/manager-operations.md`에 요약 |
 | **실차·벤치 증상 보고 · 원시 로그 부검 · Pi 4 랩 인계** | `$DANPUNG_PRIVATE/history/reviews-and-diagnosis/` | 소유자 차량 주행 증상 메모, 원시 로그 부검 보고서, 62건 통합 런타임 리뷰 원문, Pi 4 순정 홈 실험 인계 | 근본 원인과 재발 방지 불변식만 익명화해 `docs/technical/`·`docs/research/` 승격 |
 | **로컬 빌드·릴리스 영수증** | `$DANPUNG_PRIVATE/history/sessions/` (및 `templates/RELEASE_RECEIPT_TEMPLATE_KO.md` 기반 영수증) | 로컬 17단계 클린룸 체인 실행 결과, 설치 ZIP과 비공개 도구의 SHA-256 및 검수 영수증 | 설치 파일의 지문은 주석 태그 본문과 릴리스 첨부 `SHA256SUMS`에, 공용 안전 모드 ON·OFF 지문은 [공용 목록](../artifacts/usb/SHA256SUMS)에 반영 |
-| **비공개 바이너리 · 서명키 · 소스 플랜** | `$DANPUNG_PRIVATE/{stock,keys,withheld}/` | V039 4종과 V040 3종의 순정 `/system` 입력(수량은 프로필·볼트 인벤토리 기준), `control-ui.jks`, `signing-password.txt`, `withheld/r5-native-source-plans/`(네이티브 3종 `aa-receiver`·`carplay-core`·`iap2-session` 소스 플랜·`feature.bin` 및 `upstream/tbt-v039.thumb` — `MANIFEST.json` 추적; 구축·추출 방법은 [`PRIVATE_VAULT_SETUP_KO.md`](PRIVATE_VAULT_SETUP_KO.md)) | 순정 바이너리·서명키·비공개 소스 플랜은 영구 비공개 |
-| **공식·테스트 릴리스 번들 (`dist/`)** | `$DANPUNG_PRIVATE/dist/` | 내부 빌드 출력, 시험본, 선택적 오프라인 문서, 비공개 자료를 공개 첨부 파일과 분리 보관 | [GitHub 릴리스](PUBLIC_RELEASE_KO.md)에는 Fast·Universal 설치 ZIP과 이 두 파일의 `SHA256SUMS`만 첨부 |
+| **비공개 바이너리 · 서명키 · 소스 플랜** | `$DANPUNG_PRIVATE/{stock,keys,withheld}/` | V039 4종과 V040 5종의 순정 `/system` 입력(수량은 프로필·볼트 인벤토리 기준), `control-ui.jks`, `signing-password.txt`, `withheld/r5-native-source-plans/`(네이티브 3종 `aa-receiver`·`carplay-core`·`iap2-session` 소스 플랜·`feature.bin` 및 `upstream/tbt-v039.thumb` — `MANIFEST.json` 추적; 구축·추출 방법은 [`PRIVATE_VAULT_SETUP_KO.md`](PRIVATE_VAULT_SETUP_KO.md)) | 순정 바이너리·서명키·비공개 소스 플랜은 영구 비공개 |
+| **공식·테스트 릴리스 번들 (`dist/`)** | `$DANPUNG_PRIVATE/dist/` | 내부 빌드 출력, 시험본, 선택적 오프라인 문서, 비공개 자료를 공개 첨부 파일과 분리 보관 | [GitHub 릴리스](PUBLIC_RELEASE_KO.md)에는 Native 설치 ZIP 하나와 이 파일의 `SHA256SUMS`만 첨부 |
 
 ---
 
 ### 2.3 GitHub 배포 범위
 
-- `1.0.0-r4`에는 Native 설치 ZIP 한 개와 `SHA256SUMS`를 첨부합니다. 기존 Native 배포본과 그보다 앞선 Fast·Universal 배포본 및 각 지문 목록은 해당 버전에 보존합니다. 주석 태그 본문의 설치본 지문 목록과 릴리스의 `SHA256SUMS`는 파일명과 지문이 모두 일치해야 합니다.
+- `1.0.1-r7`에는 Native 설치 ZIP 한 개와 `SHA256SUMS`를 첨부합니다. 기존 Native 배포본과 그보다 앞선 Fast·Universal 배포본 및 각 지문 목록은 해당 버전에 보존합니다. 주석 태그 본문의 설치본 지문 목록과 릴리스의 `SHA256SUMS`는 파일명과 지문이 모두 일치해야 합니다.
 - [README의 공용 안전 모드 USB](../README.md#공용-안전-모드-usb)는 매 릴리스에 첨부하지 않습니다. 빌드가 생성한 안전 모드 ON ZIP과 설치 영수증의 지문은 내부 검증용으로 보존합니다.
 - 설치·복구·관리 앱 안내와 변경 기록은 태그별 Markdown 문서를 사용합니다. 오프라인 PDF는 별도로 보관합니다. [순정 파일 전용 Stock Extractor](../README.md#stock-extractor)는 공용 안전 모드 USB와 함께 저장소와 공용 체크섬에서 제공합니다. 비공개 도구와 차량에서 추출한 자료는 공개 배포에서 제외합니다.
 

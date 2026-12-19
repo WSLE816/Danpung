@@ -84,15 +84,14 @@ public final class HostDAaTest {
             if (bindThrows) throw new LinkageError();
             return bindResult;
         }
-        boolean exchange(int op, int expected, int timeoutMs, byte[] reply) {
+        boolean exchange(int op, int expected, int timeoutMs, int[] reply) {
             calls++;
             deadline = timeoutMs;
-            check(op == 32 && expected == 0x0201 && reply.length == 104, "DCC4 쓰기 인자");
+            check(op == 32 && expected == 0x0201 && reply.length == 26, "DCC4 쓰기 인자");
             if (rpcThrows) throw new LinkageError();
-            if (!replyOk) return false;
+            if (!replyOk) { reply[25] = 0x0101; return false; }
             for (int i = 0; i < 26; i++) {
-                int word = i == 0 ? 0 : Integer.MIN_VALUE + 0x012345 + i;
-                for (int j = 0; j < 4; j++) reply[i * 4 + j] = (byte)(word >>> (j * 8));
+                reply[i] = i == 0 ? 0 : Integer.MIN_VALUE + 0x012345 + i;
             }
             return true;
         }
@@ -243,7 +242,7 @@ public final class HostDAaTest {
         d.replyOk = false;
         int calls = d.calls;
         int[] missing = rpc(350);
-        check(missing.length == 26 && missing[0] == 3 && missing[1] == 12 && d.calls == calls + 1, "데몬 무응답");
+        check(missing.length == 26 && missing[0] == 3 && missing[1] == 12 && missing[25] == 0 && d.calls == calls + 1, "데몬 무응답");
         d.replyOk = true;
         check(rpc(600)[0] == 0, "같은 세션 복구");
         d.rpcThrows = true;
@@ -324,12 +323,15 @@ public final class HostDAaTest {
         Device sess = new Device(new File(root, "sessions"));
         DAaBridge.onAutoReceiverLoaded();
         Object first = new Object();
+        check(!DAaBridge.controlsReady(first), "등록 직전 수신기 소유권 없음");
         DAaBridge.sessionStart(first);
         DAaBridge.sessionStart(first);
         DAaBridge.sessionEnd(new Object());
+        check(DAaBridge.controlsReady(first) && !DAaBridge.controlsReady(new Object()),
+                "실제 바인딩된 세션만 공조 서비스 열기");
         check(read(sess.file("sess_guard")).equals("boot-a 1 2500\n"), "중복 시작 및 이전 수신기 종료");
         DAaBridge.sessionEnd(first);
-        check(!sess.file("sess_guard").exists(), "정상 종료");
+        check(!sess.file("sess_guard").exists() && !DAaBridge.controlsReady(first), "정상 종료");
         DAaBridge.sessionStart(first);
         DAaBridge.resetForTest(sess); // 정상 종료 없이 재시작
         DAaBridge.onAutoReceiverLoaded();

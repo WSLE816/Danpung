@@ -379,6 +379,12 @@ class RouteSilenceTest(unittest.TestCase):
             proc.check_returncode()
         return proc.stdout.splitlines()
 
+    def test_cp_relinquished_owner_tail(self):
+        self.assertIn("cp-owner-exit=ok", self.run_case("owner-exit", "-Xcheck:jni"))
+
+    def test_tunnel_motion_and_owner_lease(self):
+        self.assertIn("tunnel-motion=ok", self.run_case("tunnel-motion", "-Xcheck:jni"))
+
     def test_cp29_accepted_route_stall_to_new_distance(self):
         self.assertTrue(any(s.startswith("CP silence:") for s in self.run_case("silent")))
 
@@ -386,6 +392,8 @@ class RouteSilenceTest(unittest.TestCase):
         self.assertIn("held-turn-watchdog=ok", self.run_case("held-turn-watchdog"))
 
     def test_f03_route_silence_or_explicit_stop(self):
+        self.assertIn("explicit-arrival=ok", self.run_case("arrival-r1"))
+        self.assertIn("destination-end=ok", self.run_case("destination-end"))
         traces=self.run_case("stopped")
         print("\n".join(traces))
         self.assertTrue(any(x.startswith("stop_recovered recovery_ms=270 starts=1 stops=2 ") for x in traces))

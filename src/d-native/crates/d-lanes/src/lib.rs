@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![no_std]
+#![cfg_attr(not(test), deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks))]
 #![allow(non_snake_case)]
 
 #[cfg(not(target_os = "android"))]
 extern crate std;
 
 use core::{ffi::c_void, mem::MaybeUninit};
-use d_kitkat_rt::jni::{
-    find_class, get_env, register_natives, ByteArray, JavaVm, JniEnv, JniError, JniLocalFrameGuard,
-    NativeMethod, JNI_VERSION_1_6,
-};
+use d_kitkat_rt::jni::{ByteArray, JavaVm, JniEnv, JniLocalFrameGuard};
 
 mod lanes;
 #[cfg(test)]
@@ -28,10 +26,8 @@ unsafe extern "system" fn native_encode_lane(
     packed: i32,
     hint: i32,
 ) -> u8 {
-    let Ok(_frame) = JniLocalFrameGuard::push(env) else {
-        return 0;
-    };
-    let Ok(array) = ByteArray::open(env, frame) else {
+    // SAFETY: frame is the current byte[] argument on this JNI thread.
+    let Ok((_frame, array)) = (unsafe { JniLocalFrameGuard::with_bytes(&env, frame) }) else {
         return 0;
     };
     if !(1..=16).contains(&count)
@@ -64,13 +60,9 @@ unsafe extern "system" fn native_recolour_frame(
     highlight: u8,
     output: *mut c_void,
 ) -> i32 {
-    let Ok(_frame) = JniLocalFrameGuard::push(env) else {
-        return -1;
-    };
-    let Ok(src) = ByteArray::open(env, source) else {
-        return -1;
-    };
-    let Ok(out) = ByteArray::open(env, output) else {
+    // SAFETY: source and output are the two byte[] arguments of this call.
+    let Ok((_frame, src, out)) = (unsafe { JniLocalFrameGuard::with_pair(&env, source, output) })
+    else {
         return -1;
     };
     let total = src.length();
@@ -119,85 +111,74 @@ extern "system" fn native_aa_step_hint(
     lanes::aa_step_hint(maneuver_type, side, angle)
 }
 
-const CLASS: &[u8; b"Lkr/danpung/dnative/DLanesBridge;\0".len()] =
-    b"Lkr/danpung/dnative/DLanesBridge;\0";
-
-// 서명표에 직접 들어 있는 문자열을 RegisterNatives에도 넘긴다.
-// 포인터가 없는 행 사이에는 정렬 패딩이 없고 테이블 시작만 4바이트 정렬이다.
-#[repr(C)]
-struct Row<const NAME: usize, const PROTO: usize> {
-    class: [u8; CLASS.len()],
-    name: [u8; NAME],
-    proto: [u8; PROTO],
-}
-
-macro_rules! native_methods {
-    ($(($function:ident, $name:literal, $proto:literal)),+ $(,)?) => {
-        const COUNT: usize = [$($name.as_slice()),+].len();
-        #[repr(C, align(4))]
-        struct Table {
-            magic: [u8; 8],
-            count: u32,
-            size: u32,
-            $($function: Row<{ $name.len() }, { $proto.len() }>,)+
-        }
-        static TABLE: Table = Table {
-            magic: *b"DPJNI01\0",
-            count: COUNT as u32,
-            size: (0usize $(+ CLASS.len() + $name.len() + $proto.len())+) as u32,
-            $($function: Row { class: *CLASS, name: *$name, proto: *$proto },)+
-        };
-        fn methods() -> [NativeMethod; COUNT] {
-            [$(NativeMethod {
-                name: TABLE.$function.name.as_ptr().cast(),
-                signature: TABLE.$function.proto.as_ptr().cast(),
-                function: $function as *mut c_void,
-            }),+]
-        }
+// 두 경로는 인자로 받은 배열을 영역 복사만 하며 새 JNI 참조를 만들지 않는다.
+// ByteArray는 호출자의 보류 예외를 보존한다. 모든 차선이 유효할 때 한 번만 쓴다.
+unsafe extern "system" fn native_encode_aa_frame(
+    env: JniEnv,
+    _: *mut c_void,
+    rows: *mut c_void,
+    kind: i32,
+    options: i32,
+    output: *mut c_void,
+) -> u8 {
+    // SAFETY: rows is a byte[] argument of the live lane call.
+    let Ok(input) = (unsafe { ByteArray::open(&env, rows) }) else {
+        return 0;
     };
+    let mut buf = [MaybeUninit::uninit(); lanes::AA_INPUT_BYTES];
+    let Some(region) = buf.get_mut(..input.length() as usize) else {
+        return 0;
+    };
+    let Ok(data) = input.read(0, region) else {
+        return 0;
+    };
+    let Some(frame) = lanes::aa_frame(data, kind, options) else {
+        return 0;
+    };
+    // SAFETY: output is a byte[] argument of the live lane call.
+    let Ok(out) = (unsafe { ByteArray::open(&env, output) }) else {
+        return 0;
+    };
+    u8::from(out.length() == 81 && out.write(0, &frame).is_ok())
 }
 
-native_methods!(
-    (native_abi_version, b"nativeAbiVersion\0", b"()I\0"),
-    (native_encode_lane, b"nativeEncodeLane\0", b"([BIIII)Z\0"),
-    (
-        native_recolour_frame,
-        b"nativeRecolourFrame\0",
-        b"([BIIZ[B)I\0"
-    ),
-    (native_aa_step_hint, b"nativeAaStepHint\0", b"(III)I\0"),
-);
-
-unsafe fn bind(vm: JavaVm) -> Result<(), JniError> {
-    let env = get_env(vm)?;
-    let _frame = JniLocalFrameGuard::push(env)?;
-    for name in [
-        c"kr/danpung/dnative/DLanesBridge",
-        c"kr/danpung/dnative/DLanesBridge$nms1",
-        c"kr/danpung/dnative/DLanesBridge$nms2",
-        c"kr/danpung/dnative/DLanesBridge$nms3",
-        c"kr/danpung/dnative/DLanesBridge$nms4",
-        c"kr/danpung/dnative/DLanesBridge$nms5",
-        c"kr/danpung/dnative/DLanesBridge$nms6",
-        c"kr/danpung/dnative/DLanesBridge$nms7",
-        c"kr/danpung/dnative/DLanesBridge$nms8",
-    ] {
-        if let Some(class) = find_class(env, name)? {
-            if register_natives(env, class, &methods()).is_ok() {
-                return Ok(());
-            }
-        }
+unsafe extern "system" fn native_encode_cp_frame(
+    env: JniEnv,
+    _: *mut c_void,
+    frame: *mut c_void,
+    metadata: i64,
+    hint: i32,
+) -> u8 {
+    // SAFETY: frame is a byte[] argument of the live lane call.
+    let Ok(array) = (unsafe { ByteArray::open(&env, frame) }) else {
+        return 0;
+    };
+    let mut buf = [MaybeUninit::uninit(); lanes::CP_FRAME_BYTES];
+    let Ok(head) = array.read(0, &mut buf) else {
+        return 0;
+    };
+    if lanes::cp_frame(head, metadata as u64, hint).is_none() {
+        return 0;
     }
-    Err(JniError)
+    u8::from(array.write(0, head).is_ok())
+}
+
+d_kitkat_rt::jni_registry! {
+    "kr/danpung/dnative/DLanesBridge", methods, METHOD_COUNT => [
+        (native_abi_version, "nativeAbiVersion", "()I"),
+        (native_encode_lane, "nativeEncodeLane", "([BIIII)Z"),
+        (native_recolour_frame, "nativeRecolourFrame", "([BIIZ[B)I"),
+        (native_aa_step_hint, "nativeAaStepHint", "(III)I"),
+        (native_encode_aa_frame, "nativeEncodeAaFrame", "([BII[B)Z"),
+        (native_encode_cp_frame, "nativeEncodeCpFrame", "([BJI)Z"),
+    ],
 }
 
 /// # Safety
 /// Dalvik이 호출하며 vm은 이 스레드의 JavaVM이어야 한다.
 #[no_mangle]
 pub unsafe extern "system" fn JNI_OnLoad(vm: JavaVm, _: *mut c_void) -> i32 {
-    if bind(vm).is_ok() {
-        JNI_VERSION_1_6
-    } else {
-        -1
-    }
+    // SAFETY: the loader calls this entry on its own thread. The generated
+    // registry uses this library's static names and exact signatures.
+    unsafe { d_kitkat_rt::jni::on_load(vm, register_bridges) }
 }

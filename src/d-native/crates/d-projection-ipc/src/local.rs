@@ -66,23 +66,29 @@ extern "C" {
 }
 
 fn errno() -> i32 {
+    // SAFETY: both supported C libraries return a pointer to this thread's errno.
     unsafe { *errno_address() }
 }
 
 /// These flags are owned by DCore. A positive marker can be private (0600).
 /// The receiver only tests its presence. DCore validates the build token and ACC.
 pub fn present(path: &CStr) -> bool {
+    // SAFETY: access borrows the live terminated path.
     unsafe { access(path.as_ptr(), 0) == 0 }
 }
 
 const ENOENT: i32 = 2;
 pub(crate) fn absent(path: &CStr) -> bool {
     // A permission or IO error must never clear an off switch.
+    // SAFETY: same CStr contract, and errno is read before another syscall.
     unsafe { access(path.as_ptr(), 0) != 0 && errno() == ENOENT }
 }
 
-pub fn close_fd(fd: i32) {
+/// # Safety
+/// A non-negative fd must be owned by the caller and never used after this call.
+pub unsafe fn close_fd(fd: i32) {
     if fd >= 0 {
+        // SAFETY: the caller transfers ownership. Do not retry close after EINTR.
         unsafe {
             close(fd);
         }
@@ -92,7 +98,8 @@ pub fn close_fd(fd: i32) {
 pub struct Fd(i32);
 impl Drop for Fd {
     fn drop(&mut self) {
-        close_fd(self.0);
+        // SAFETY: Fd owns the descriptor and Drop consumes that ownership.
+        unsafe { close_fd(self.0) };
     }
 }
 
@@ -112,17 +119,20 @@ impl Fd {
 
 pub fn now_ms() -> Option<i64> {
     let mut t = Timespec { sec: 0, nsec: 0 };
-    if unsafe { clock_gettime(1, &mut t) } != 0
-        || t.sec < 0
-        || !(0..1_000_000_000).contains(&t.nsec)
-    {
+    // SAFETY: CLOCK_MONOTONIC writes a native timespec into initialized storage.
+    if unsafe { clock_gettime(1, &mut t) } != 0 {
         return None;
     }
-    Some(
-        (t.sec as i64)
-            .saturating_mul(1000)
-            .saturating_add((t.nsec / 1_000_000) as i64),
-    )
+    millis(t.sec, t.nsec)
+}
+
+// KitKat ARM의 c_long은 32비트, Linux x86-64는 64비트다. 곱셈 전에 폭을 맞춘다.
+fn millis(sec: impl Into<i64>, nsec: impl Into<i64>) -> Option<i64> {
+    let (sec, nsec) = (sec.into(), nsec.into());
+    if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
+        return None;
+    }
+    Some(sec.saturating_mul(1000).saturating_add(nsec / 1_000_000))
 }
 #[derive(Clone, Copy)]
 pub struct Deadline(pub i64);
@@ -153,6 +163,7 @@ impl Deadline {
             if left == 0 {
                 return Ok(false);
             }
+            // SAFETY: one repr(C) pollfd is writable until poll returns.
             let n = unsafe { poll(&mut p, 1, left) };
             if n < 0 && errno() == EINTR {
                 continue;
@@ -168,9 +179,15 @@ impl Deadline {
     }
 }
 
-fn option<T: Default>(fd: i32, name: i32) -> Result<T, i32> {
-    let mut result = T::default();
+// SO_ERROR and SO_PEERCRED return respectively one and three native words.
+// Kernel writes must never target arbitrary Default types with invalid bit patterns.
+fn option<const N: usize>(fd: i32, name: i32) -> Result<[u32; N], i32> {
+    const {
+        assert!(N == 1 || N == 3);
+    }
+    let mut result = [0u32; N];
     let mut len = size_of_val(&result) as u32;
+    // SAFETY: the length covers the word buffer and is validated again on return.
     if unsafe { getsockopt(fd, 1, name, (&raw mut result).cast(), &mut len) } != 0
         || len as usize != size_of_val(&result)
     {
@@ -203,7 +220,11 @@ impl UnixAddr {
 
     // No deadline means one non-blocking attempt (passive observation only).
     fn dial(&self, used: usize, until: Option<Deadline>) -> Result<Fd, i32> {
-        let len = offset_of!(UnixAddr, path).saturating_add(used) as u32;
+        if !(2..=self.path.len()).contains(&used) || self.path[0] != 0 {
+            return Err(IO_ERROR);
+        }
+        let len = offset_of!(UnixAddr, path).checked_add(used).ok_or(IO_ERROR)? as u32;
+        // SAFETY: scalar socket constants. A successful descriptor is owned exactly once below.
         let raw = unsafe { socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
         if raw < 0 {
             return Err(errno());
@@ -213,6 +234,7 @@ impl UnixAddr {
             if let Some(deadline) = until {
                 deadline.remaining().ok_or(IO_ERROR)?;
             }
+            // SAFETY: the abstract prefix lies within the initialized sockaddr_un above.
             if unsafe { connect(raw, self, len) } == 0 {
                 break;
             }
@@ -227,6 +249,7 @@ impl UnixAddr {
                 // POLLOUT alone could claim success or spin on a disconnected fd.
                 EAGAIN => {
                     let delay = deadline.remaining().ok_or(IO_ERROR)?.min(5);
+                    // SAFETY: nfds=0 permits a null pointer for this bounded backoff.
                     if unsafe { poll(core::ptr::null_mut(), 0, delay) } < 0 && errno() != EINTR {
                         return Err(IO_ERROR);
                     }
@@ -235,15 +258,20 @@ impl UnixAddr {
                     if !deadline.ready(raw, POLLOUT)? {
                         return Err(IO_ERROR);
                     }
-                    match option::<i32>(raw, 4)? {
-                        0 => break,
-                        code => return Err(code),
+                    match option(raw, 4)? {
+                        [0] => break,
+                        [code] => return Err(code as i32),
                     }
                 }
                 code => return Err(code),
             }
         }
-        if !trusted(option::<Peer>(raw, 17)?) {
+        let [pid, uid, gid] = option(raw, 17)?;
+        if !trusted(Peer {
+            pid: pid as i32,
+            uid,
+            gid,
+        }) {
             return Err(IO_ERROR);
         }
         if let Some(deadline) = until {
@@ -254,6 +282,7 @@ impl UnixAddr {
 }
 
 fn boot_id(out: &mut [u8; 64]) -> Option<&str> {
+    // SAFETY: static terminated path, no O_CREAT and no mode argument.
     let raw = unsafe {
         file_open(
             c"/proc/sys/kernel/random/boot_id".as_ptr(),
@@ -264,6 +293,7 @@ fn boot_id(out: &mut [u8; 64]) -> Option<&str> {
         return None;
     }
     let fd = Fd(raw);
+    // SAFETY: out has exactly out.len() bytes writable during the syscall.
     let n = unsafe { read(fd.0, out.as_mut_ptr(), out.len()) };
     let bytes = out.get(..usize::try_from(n).ok()?)?;
     let text = core::str::from_utf8(bytes.strip_suffix(b"\n").unwrap_or(bytes)).ok()?;
@@ -319,6 +349,7 @@ impl Fd {
             return;
         };
         let packet = encode();
+        // SAFETY: the packet is initialized and borrowed only during the nonblocking send.
         unsafe {
             send(
                 fd.0,
@@ -348,6 +379,7 @@ pub fn fill(fd: i32, mut rest: &mut [u8], limit: Deadline) -> Result<bool, i32> 
         if limit.left()? == 0 {
             return if idle { Ok(false) } else { Err(IO_ERROR) };
         }
+        // SAFETY: the mutable remainder is writable for the entire requested length.
         let n = unsafe { recv(fd, rest.as_mut_ptr(), rest.len(), MSG_DONTWAIT) };
         if n > 0 {
             rest = rest.get_mut(n as usize..).ok_or(IO_ERROR)?;
@@ -375,6 +407,7 @@ pub fn write_all(fd: i32, mut rest: &[u8], limit: Deadline) -> Option<()> {
             return None;
         }
         limit.remaining()?;
+        // SAFETY: the slice is valid for rest.len() bytes for this synchronous call.
         let n = unsafe { send(fd, rest.as_ptr(), rest.len(), MSG_NOSIGNAL | MSG_DONTWAIT) };
         if n > 0 {
             rest = rest.get(n as usize..)?;
@@ -409,6 +442,16 @@ mod tests {
     }
 
     #[test]
+    fn timestamps_use_wide_arithmetic_for_both_long_widths() {
+        assert_eq!(millis(1i32, 999_999), Some(1000));
+        assert_eq!(millis(i32::MAX, 999_999_999), Some(2_147_483_647_999));
+        assert_eq!(millis(i64::MAX, 999_999_999), Some(i64::MAX));
+        assert_eq!(millis(-1, 0), None);
+        assert_eq!(millis(0, -1), None);
+        assert_eq!(millis(0, 1_000_000_000), None);
+    }
+
+    #[test]
     fn timeouts_and_abstract_namespace_bounds() {
         for ms in [-1, 0, 601] {
             assert!(Deadline::after(ms).is_none());
@@ -422,6 +465,9 @@ mod tests {
         let (addr, used) = UnixAddr::abstract_name(&[1; 107]).unwrap();
         assert_eq!(addr.path[0], 0);
         assert_eq!(used, 108);
+        for invalid in [0, 1, 109, usize::MAX] {
+            assert!(matches!(addr.dial(invalid, None), Err(IO_ERROR)));
+        }
         assert!(!trusted(Peer {
             pid: 0,
             uid: 0,

@@ -35,13 +35,15 @@ fn tool(cmd: &str) -> Command {
     let system = path(&format!("/system/bin/{cmd}"));
     Command::new(if system.is_file() { system } else { cmd.into() })
 }
-pub(crate) fn get(name: &str) -> io::Result<String> {
+// The always-on reader must never fork a getprop subprocess for a sample.
+pub(crate) fn mapped(name: &str) -> io::Result<Option<String>> {
     check(name)?;
     if let Some(dir) = mock_dir() {
         return match fs::read_to_string(dir.join(name)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
             result => result,
-        };
+        }
+        .map(Some);
     }
     static AREA: OnceLock<area::Area> = OnceLock::new();
     if AREA.get().is_none() {
@@ -54,7 +56,13 @@ pub(crate) fn get(name: &str) -> io::Result<String> {
         }
     }
     if let Some(area) = AREA.get() {
-        return area.get(name);
+        return area.get(name).map(Some);
+    }
+    Ok(None)
+}
+pub(crate) fn get(name: &str) -> io::Result<String> {
+    if let Some(value) = mapped(name)? {
+        return Ok(value);
     }
     let output = tool("getprop").arg(name).output()?;
     if !output.status.success() {
@@ -223,7 +231,7 @@ pub(crate) fn clear_persist(name: &str) -> io::Result<()> {
 }
 pub(crate) fn run(args: &[String]) -> i32 {
     let result = match args {
-        [op, name] if op == "get" => get(name).map(|s| println!("{s}")),
+        [op, name] if op == "get" => get(name).map(|s| replyln!("{s}")),
         [op, name, value] if op == "set" => set(name, value),
         [op, name] if op == "clear-persist" => clear_persist(name),
         _ => return 64,

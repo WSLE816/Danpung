@@ -5,7 +5,6 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -14,7 +13,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 const AF_UNIX: u16 = 1;
-const NONBLOCK: i32 = 0o4000;
+use crate::sys::process::NONBLOCK;
 const CLOEXEC: i32 = 0o2000000;
 pub const IN: i16 = 1;
 pub const OUT: i16 = 4;
@@ -54,16 +53,12 @@ extern "C" {
     fn bind(fd: i32, addr: *const core::ffi::c_void, size: u32) -> i32;
     fn listen(fd: i32, backlog: i32) -> i32;
     fn accept4(fd: i32, addr: *mut Address, size: *mut u32, flags: i32) -> i32;
-    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     fn getsockopt(fd: i32, level: i32, opt: i32, val: *mut Cred, len: *mut u32) -> i32;
     fn poll(fds: *mut PollFd, n: usize, ms: i32) -> i32;
     fn pipe2(pair: *mut i32, flags: i32) -> i32;
     fn write(fd: i32, buf: *const u8, size: usize) -> isize;
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
     fn kill(pid: i32, sig: i32) -> i32;
-    fn prctl(option: i32, ...) -> i32;
-    fn getppid() -> i32;
-    fn geteuid() -> u32;
 }
 
 fn checked(rc: i32) -> io::Result<i32> {
@@ -75,7 +70,7 @@ fn checked(rc: i32) -> io::Result<i32> {
 }
 
 fn nonblocking(fd: &OwnedFd) -> io::Result<()> {
-    let flags = checked(unsafe { fcntl(fd.as_raw_fd(), 3) })?;
+    let flags = crate::sys::process::flags(fd)?;
     if flags & NONBLOCK == 0 {
         return Err(io::Error::other("blocking climate socket"));
     }
@@ -99,15 +94,18 @@ pub fn listener(
             || !suffix
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || used + 1 + suffix.len() > addr.path.len()
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        addr.path[used] = b'.';
-        used += 1;
-        addr.path[used..used + suffix.len()].copy_from_slice(suffix.as_bytes());
-        used += suffix.len();
+        let Some((separator, tail)) = addr.path.get_mut(used..).and_then(<[_]>::split_first_mut) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let slot = tail.get_mut(..suffix.len()).ok_or(io::ErrorKind::InvalidInput)?;
+        *separator = b'.';
+        slot.copy_from_slice(suffix.as_bytes());
+        used += 1 + suffix.len();
     }
+    // SAFETY: socket returns a fresh fd. checked excludes the negative error value.
     let fd = unsafe {
         OwnedFd::from_raw_fd(checked(socket(
             i32::from(AF_UNIX),
@@ -116,6 +114,7 @@ pub fn listener(
         ))?)
     };
     nonblocking(&fd)?;
+    // SAFETY: used was bounded by addr.path. bind copies only the initialized prefix.
     checked(unsafe {
         bind(
             fd.as_raw_fd(),
@@ -123,11 +122,13 @@ pub fn listener(
             (std::mem::offset_of!(Address, path) + used) as u32,
         )
     })?;
+    // SAFETY: the owned fd is live and the backlog is a scalar.
     checked(unsafe { listen(fd.as_raw_fd(), 16) })?;
     Ok(fd.into())
 }
 
 pub fn accept(listener: &UnixListener) -> io::Result<(UnixStream, Cred)> {
+    // SAFETY: null peer arguments are paired. Only own the fresh fd on success.
     let fd = unsafe {
         OwnedFd::from_raw_fd(checked(accept4(
             listener.as_raw_fd(),
@@ -140,6 +141,7 @@ pub fn accept(listener: &UnixListener) -> io::Result<(UnixStream, Cred)> {
     let mut cred = Cred::default();
     let size = std::mem::size_of::<Cred>() as u32;
     let mut len = size;
+    // SAFETY: SO_PEERCRED writes at most size_of::<Cred>() bytes. Length is checked below.
     checked(unsafe { getsockopt(fd.as_raw_fd(), 1, 17, &mut cred, &mut len) })?;
     if len != size || cred.pid <= 0 {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -148,6 +150,7 @@ pub fn accept(listener: &UnixListener) -> io::Result<(UnixStream, Cred)> {
 }
 
 pub fn wait(fds: &mut [PollFd], ms: i32) -> io::Result<()> {
+    // SAFETY: the mutable slice contains exactly fds.len() Linux pollfd records.
     checked(unsafe { poll(fds.as_mut_ptr(), fds.len(), ms) }).map(|_| ())
 }
 
@@ -193,18 +196,7 @@ pub fn climate_switches_on() -> bool {
 
 // TERM/KILL로 DCore가 사라져도 진행 중인 자식과 OEM 리스너를 남기지 않는다.
 fn owned_child(cmd: &mut Command) -> io::Result<BinderChild> {
-    let parent_pid = std::process::id() as i32;
-    unsafe {
-        cmd.pre_exec(move || {
-            if prctl(1, 9usize, 0usize, 0usize, 0usize) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if getppid() != parent_pid {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            Ok(())
-        });
-    }
+    crate::sys::child::guard_parent(cmd);
     cmd.spawn().map(BinderChild)
 }
 
@@ -249,9 +241,7 @@ impl StatusRead {
                 .stderr(Stdio::null()),
         )?;
         let stdout = child.0.stdout.take().ok_or_else(crate::hooks::invalid)?;
-        let fd = stdout.as_raw_fd();
-        let flags = checked(unsafe { fcntl(fd, 3) })?;
-        checked(unsafe { fcntl(fd, 4, flags | NONBLOCK) })?;
+        crate::sys::process::nonblocking_pipe(&stdout)?;
         Ok(Self {
             child,
             stdout,
@@ -366,7 +356,7 @@ impl BinderChild {
         let dir = crate::path(MANAGER);
         let jar = dir.join(jar_name);
         let owner = if host_fixture() {
-            unsafe { geteuid() }
+            crate::sys::process::uid()
         } else {
             0
         };
@@ -401,6 +391,7 @@ impl BinderChild {
         self.0.try_wait().is_ok_and(|s| s.is_some())
     }
     pub fn terminate(&mut self) {
+        // SAFETY: the Binder child is still owned and has not been reaped.
         unsafe { kill(self.0.id() as i32, 15) };
     }
     pub fn kill(&mut self) {
@@ -429,24 +420,25 @@ impl Drop for BinderChild {
 static SIGNAL_FDS: OnceLock<[OwnedFd; 2]> = OnceLock::new();
 static SIGNAL_WRITER: AtomicI32 = AtomicI32::new(-1);
 extern "C" fn terminate(_: i32) {
-    unsafe {
-        write(
-            SIGNAL_WRITER.load(Ordering::Relaxed),
-            &[1u8] as *const u8,
-            1,
-        );
-    }
+    crate::sys::process::preserve_errno(|| {
+        // SAFETY: SIGNAL_FDS owns the nonblocking pipe for the process lifetime.
+        // The source is valid for this one-byte write.
+        unsafe { write(SIGNAL_WRITER.load(Ordering::Relaxed), [1u8].as_ptr(), 1) };
+    });
 }
 pub(crate) fn install_signals() -> bool {
     let mut pair = [-1; 2];
+    // SAFETY: pipe2 can write exactly two descriptors into pair.
     if unsafe { pipe2(pair.as_mut_ptr(), CLOEXEC | NONBLOCK) } < 0 {
         return false;
     }
+    // SAFETY: the successful pipe2 returned two fresh, distinct descriptors.
     let owned = pair.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
     if SIGNAL_FDS.set(owned).is_err() {
         return false;
     }
     SIGNAL_WRITER.store(pair[1], Ordering::Relaxed);
+    // SAFETY: the handler performs a nonblocking write with errno preservation.
     [2, 15]
         .into_iter()
         .all(|sig| unsafe { signal(sig, terminate) } != usize::MAX)

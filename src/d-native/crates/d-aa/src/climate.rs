@@ -160,7 +160,7 @@ pub(crate) mod unix {
             let words = fd.request(op, expected, until)?;
             (fd, words)
         } else {
-            // The swap above transferred the sole cached descriptor to this lease.
+            // SAFETY: the swap above transferred the sole cached descriptor to this lease.
             let cached_fd = unsafe { Fd::from_raw(cached) };
             if let Some(words) = cached_fd.request(op, expected, until) {
                 (cached_fd, words)
@@ -199,35 +199,50 @@ pub(crate) mod unix {
             thread,
         };
 
-        fn deadline(ms: i64) -> Deadline {
-            Deadline(now_ms().unwrap().saturating_add(ms))
+        fn invalid() -> io::Error {
+            io::ErrorKind::InvalidData.into()
         }
+
+        fn deadline(ms: i64) -> io::Result<Deadline> {
+            Ok(Deadline(now_ms().ok_or_else(invalid)?.saturating_add(ms)))
+        }
+
         fn next_frame(sock: &mut UnixStream) -> io::Result<Dcl1> {
             let mut bytes = [0; 256];
-            sock.read_exact(&mut bytes[..HEADER_BYTES])?;
-            let header = Protocol::Dcl1.decode_header(&bytes).unwrap();
-            let size = HEADER_BYTES + usize::from(header.len);
-            sock.read_exact(&mut bytes[HEADER_BYTES..size])?;
-            Ok(Dcl1::decode(&bytes[..size]).unwrap())
+            sock.read_exact(bytes.get_mut(..HEADER_BYTES).ok_or_else(invalid)?)?;
+            let header = Protocol::Dcl1
+                .decode_header(&bytes)
+                .map_err(|_| invalid())?;
+            let size = HEADER_BYTES
+                .checked_add(usize::from(header.len))
+                .ok_or_else(invalid)?;
+            sock.read_exact(bytes.get_mut(HEADER_BYTES..size).ok_or_else(invalid)?)?;
+            Dcl1::decode(bytes.get(..size).ok_or_else(invalid)?).map_err(|_| invalid())
         }
+
         fn send_frame(sock: &mut UnixStream, msg: Dcl1) -> io::Result<()> {
             let mut buf = [0; 256];
-            let n = msg.encode(&mut buf).unwrap();
+            let n = msg.encode(&mut buf).map_err(|_| invalid())?;
             // 수신자가 짧게 읽어도 같은 프레임으로 복원한다.
-            for part in buf[..n].chunks(7) {
+            for part in buf.get(..n).ok_or_else(invalid)?.chunks(7) {
                 sock.write_all(part)?;
             }
             Ok(())
         }
 
+        fn join(peer: thread::JoinHandle<io::Result<()>>) -> io::Result<()> {
+            peer.join()
+                .map_err(|_| io::Error::other("mock daemon failed"))?
+        }
+
         #[test]
-        fn actual_nonblocking_stream_hello_requests_and_eof() {
-            let (client, mut daemon) = UnixStream::pair().unwrap();
-            client.set_nonblocking(true).unwrap();
+        fn actual_nonblocking_stream_hello_requests_and_eof() -> io::Result<()> {
+            let (client, mut daemon) = UnixStream::pair()?;
+            client.set_nonblocking(true)?;
             let fd = unsafe { Fd::from_raw(client.into_raw_fd()) };
-            let peer = thread::spawn(move || {
+            let peer = thread::spawn(move || -> io::Result<()> {
                 assert_eq!(
-                    next_frame(&mut daemon).unwrap(),
+                    next_frame(&mut daemon)?,
                     Dcl1::Hello {
                         role: CallerRole::Aa,
                         abi_ver: D_MICRO_ABI_VERSION,
@@ -241,10 +256,9 @@ pub(crate) mod unix {
                         caps_mask: 1,
                         words: [0; 26],
                     },
-                )
-                .unwrap();
+                )?;
                 for expected in 0..128 {
-                    let req = next_frame(&mut daemon).unwrap();
+                    let req = next_frame(&mut daemon)?;
                     let Dcl1::Req {
                         req_id,
                         dcc4_op,
@@ -252,7 +266,7 @@ pub(crate) mod unix {
                         deadline_ms,
                     } = req
                     else {
-                        panic!()
+                        return Err(invalid());
                     };
                     assert_eq!((dcc4_op, value), (22, expected));
                     assert!((1..=600).contains(&deadline_ms));
@@ -263,41 +277,44 @@ pub(crate) mod unix {
                             why: 0,
                             words: [expected; 26],
                         },
-                    )
-                    .unwrap();
+                    )?;
                 }
+                Ok(())
             });
-            fd.hello(73, deadline(350)).unwrap();
+            assert_eq!(fd.hello(73, deadline(350)?), Some(()));
             for expected in 0..128 {
                 assert_eq!(
-                    fd.request(22, expected, deadline(600)),
+                    fd.request(22, expected, deadline(600)?),
                     Some([expected; 26])
                 );
             }
-            peer.join().unwrap();
+            join(peer)?;
             // MSG_NOSIGNAL: 서버 종료 시 AA 프로세스에 SIGPIPE가 전달되면 안 된다.
-            assert!(fd.request(22, 1, deadline(600)).is_none());
+            assert!(fd.request(22, 1, deadline(600)?).is_none());
+            Ok(())
         }
 
         #[test]
-        fn deadline_expires_on_partial_reply_without_resending() {
-            let (client, mut daemon) = UnixStream::pair().unwrap();
-            client.set_nonblocking(true).unwrap();
+        fn deadline_expires_on_partial_reply_without_resending() -> io::Result<()> {
+            let (client, mut daemon) = UnixStream::pair()?;
+            client.set_nonblocking(true)?;
             let fd = unsafe { Fd::from_raw(client.into_raw_fd()) };
-            let peer = thread::spawn(move || {
+            let peer = thread::spawn(move || -> io::Result<()> {
                 assert!(matches!(
-                    next_frame(&mut daemon).unwrap(),
+                    next_frame(&mut daemon)?,
                     Dcl1::Req { dcc4_op: 22, .. }
                 ));
-                daemon.write_all(b"DCL1").unwrap();
+                daemon.write_all(b"DCL1")?;
                 let mut b = [0];
-                assert_eq!(daemon.read(&mut b).unwrap(), 0);
+                assert_eq!(daemon.read(&mut b)?, 0);
+                Ok(())
             });
-            let until = deadline(60);
+            let until = deadline(60)?;
             assert!(fd.request(22, 3, until).is_none());
-            assert!(now_ms().unwrap() >= until.0);
+            assert!(now_ms().ok_or_else(invalid)? >= until.0);
             drop(fd);
-            peer.join().unwrap();
+            join(peer)?;
+            Ok(())
         }
 
         static SOCKET_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -310,26 +327,26 @@ pub(crate) mod unix {
         }
 
         #[test]
-        fn stale_cached_fd_reconnects_once_for_read_and_caches_new_fd() {
-            let _guard = SOCKET_TEST_LOCK.lock().unwrap();
+        fn stale_cached_fd_reconnects_once_for_read_and_caches_new_fd() -> io::Result<()> {
+            let _guard = SOCKET_TEST_LOCK.lock().map_err(|_| invalid())?;
             clear_cached_socket();
 
             // 이전 데몬이 종료되어 EOF 상태인 스테일 캐시 소켓을 SOCKET에 주입한다.
-            let (stale_client, stale_daemon) = UnixStream::pair().unwrap();
-            stale_client.set_nonblocking(true).unwrap();
+            let (stale_client, stale_daemon) = UnixStream::pair()?;
+            stale_client.set_nonblocking(true)?;
             drop(stale_daemon);
             SOCKET.store(stale_client.into_raw_fd(), Ordering::Release);
 
-            let (new_client, mut new_daemon) = UnixStream::pair().unwrap();
-            new_client.set_nonblocking(true).unwrap();
+            let (new_client, mut new_daemon) = UnixStream::pair()?;
+            new_client.set_nonblocking(true)?;
             let new_raw = new_client.into_raw_fd();
             let mut pending_fd = Some(unsafe { Fd::from_raw(new_raw) });
             let mut connects = 0usize;
 
-            let expected_words = core::array::from_fn(|i| 100 + i as i32);
-            let peer = thread::spawn(move || {
+            let expected_words = core::array::from_fn(|i| 100_i32.saturating_add(i as i32));
+            let peer = thread::spawn(move || -> io::Result<()> {
                 assert_eq!(
-                    next_frame(&mut new_daemon).unwrap(),
+                    next_frame(&mut new_daemon)?,
                     Dcl1::Hello {
                         role: CallerRole::Aa,
                         abi_ver: D_MICRO_ABI_VERSION,
@@ -343,17 +360,16 @@ pub(crate) mod unix {
                         caps_mask: 7,
                         words: [0; 26],
                     },
-                )
-                .unwrap();
+                )?;
                 for _ in 0..2 {
                     let Dcl1::Req {
                         req_id,
                         dcc4_op,
                         expected,
                         ..
-                    } = next_frame(&mut new_daemon).unwrap()
+                    } = next_frame(&mut new_daemon)?
                     else {
-                        panic!("expected Dcl1::Req");
+                        return Err(invalid());
                     };
                     assert_eq!((dcc4_op, expected), (d_climate_wire::dcc4::ops::READ, -1));
                     send_frame(
@@ -363,13 +379,13 @@ pub(crate) mod unix {
                             why: d_climate_wire::dcc4::ANSWERED,
                             words: expected_words,
                         },
-                    )
-                    .unwrap();
+                    )?;
                 }
+                Ok(())
             });
 
             let first = exchange_with(d_climate_wire::dcc4::ops::READ, -1, 600, 99, |_| {
-                connects += 1;
+                connects = connects.saturating_add(1);
                 pending_fd.take()
             });
             assert_eq!(first, Some(expected_words));
@@ -378,34 +394,35 @@ pub(crate) mod unix {
 
             // 두 번째 READ는 재연결 없이 새로 캐시된 FD를 그대로 재사용한다.
             let second = exchange_with(d_climate_wire::dcc4::ops::READ, -1, 600, 99, |_| {
-                connects += 1;
+                connects = connects.saturating_add(1);
                 None
             });
             assert_eq!(second, Some(expected_words));
             assert_eq!(connects, 1);
 
             clear_cached_socket();
-            peer.join().unwrap();
+            join(peer)?;
+            Ok(())
         }
 
         #[test]
-        fn stale_cached_fd_never_reconnects_or_resends_write_command() {
-            let _guard = SOCKET_TEST_LOCK.lock().unwrap();
+        fn stale_cached_fd_never_reconnects_or_resends_write_command() -> io::Result<()> {
+            let _guard = SOCKET_TEST_LOCK.lock().map_err(|_| invalid())?;
             clear_cached_socket();
 
-            let (stale_client, stale_daemon) = UnixStream::pair().unwrap();
-            stale_client.set_nonblocking(true).unwrap();
+            let (stale_client, stale_daemon) = UnixStream::pair()?;
+            stale_client.set_nonblocking(true)?;
             drop(stale_daemon);
             SOCKET.store(stale_client.into_raw_fd(), Ordering::Release);
 
-            let (unused_client, unused_daemon) = UnixStream::pair().unwrap();
-            unused_client.set_nonblocking(true).unwrap();
-            unused_daemon.set_nonblocking(true).unwrap();
+            let (unused_client, unused_daemon) = UnixStream::pair()?;
+            unused_client.set_nonblocking(true)?;
+            unused_daemon.set_nonblocking(true)?;
             let mut connects = 0usize;
 
             let result = exchange_with(22, 1, 600, 99, |_| {
-                connects += 1;
-                Some(unsafe { Fd::from_raw(unused_client.try_clone().unwrap().into_raw_fd()) })
+                connects = connects.saturating_add(1);
+                Some(unsafe { Fd::from_raw(unused_client.try_clone().ok()?.into_raw_fd()) })
             });
             assert_eq!(result, None);
             assert_eq!(
@@ -417,9 +434,10 @@ pub(crate) mod unix {
 
             // 새 데몬에는 어떠한 프레임도 도달하지 않아야 한다.
             let mut peek = [0u8; 1];
-            let err = (&unused_daemon).read(&mut peek).unwrap_err();
+            let err = (&unused_daemon).read(&mut peek).err().ok_or_else(invalid)?;
             assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
             clear_cached_socket();
+            Ok(())
         }
     }
 }
@@ -450,7 +468,7 @@ mod tests {
 
     #[test]
     fn only_matching_reply_can_update_dcc4() {
-        let words = core::array::from_fn(|n| n as i32 - 8);
+        let words = core::array::from_fn(|n| (n as i32).saturating_sub(8));
         let ok = Dcl1::Rep {
             req_id: 11,
             why: dcc4::ANSWERED,
@@ -464,8 +482,9 @@ mod tests {
             why: dcc4::WHY_FOREGROUND,
             words,
         };
-        let denied = reply(locked, 11).unwrap();
-        assert_eq!((denied[0], denied[1]), (3, dcc4::WHY_FOREGROUND));
-        assert_eq!(&denied[2..], &words[2..]);
+        let mut denied = words;
+        denied[0] = 3;
+        denied[1] = dcc4::WHY_FOREGROUND;
+        assert_eq!(reply(locked, 11), Some(denied));
     }
 }

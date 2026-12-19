@@ -5,6 +5,21 @@
 
 pub(super) const MAX_REPLY: usize = 512;
 
+/// One extra byte distinguishes an oversized reply from a full valid one.
+pub(super) struct Reply(pub(super) [u8; MAX_REPLY + 1]);
+
+impl Reply {
+    pub(super) fn empty() -> Self {
+        Self([0; MAX_REPLY + 1])
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        d_common::zeroize(&mut self.0);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReplyMode {
     Ultra,

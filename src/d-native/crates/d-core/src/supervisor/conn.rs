@@ -28,12 +28,15 @@ impl Group {
     }
     pub fn signal(&self, sig: i32) {
         if self.1.is_none() {
+            // SAFETY: signal our dedicated process group only while its leader is unreaped.
             unsafe { kill(-(self.0.id() as i32), sig) };
         }
     }
     fn exited(&self) -> io::Result<bool> {
         // WNOWAIT로 리더를 보존하여 최종 그룹 신호 전 PGID 재사용을 막는다.
         let mut info = SigInfo([0; 32]);
+        // SAFETY: 8-aligned 128-byte storage matches Linux siginfo_t. Only the initial
+        // si_signo field is inspected, and WNOWAIT preserves the group leader.
         while unsafe { waitid(1, self.0.id(), &mut info, 1 | 4 | 0x01000000) } < 0 {
             let err = io::Error::last_os_error();
             if err.kind() != io::ErrorKind::Interrupted {
@@ -52,6 +55,7 @@ impl Group {
                 let has_members = std::fs::read_dir("/proc").map_or(true, |entries| {
                     entries.flatten().any(|entry| {
                         let pid = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok());
+                        // SAFETY: positive PID, getpgid takes no pointer arguments.
                         pid.is_some_and(|pid| pid > 0 && pid != group && unsafe { getpgid(pid) } == group)
                     })
                 });

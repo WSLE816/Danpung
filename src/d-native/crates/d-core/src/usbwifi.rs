@@ -25,8 +25,6 @@ extern "C" fn on_stop(_: i32) {
     STOP.store(true, Ordering::Relaxed);
 }
 unsafe extern "C" {
-    fn geteuid() -> u32;
-    fn umask(mode: u32) -> u32;
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
     fn setrlimit(resource: i32, lim: *const [u64; 2]) -> i32;
 }
@@ -66,6 +64,7 @@ fn execute(mode: &str) -> io::Result<i32> {
             return Ok(1);
         }
         // 서비스 관리자가 부팅 대기 중인 PID에도 즉시 종료 신호를 보낼 수 있다.
+        // SAFETY: on_stop is a C signal callback that only stores an atomic flag.
         unsafe {
             signal(15, on_stop);
             signal(2, on_stop);
@@ -133,13 +132,12 @@ pub(crate) fn run(args: &[String]) -> i32 {
         [s] if matches!(s.as_str(), "run" | "stop" | "check" | "watch") => s,
         _ => return 64,
     };
-    if unsafe { geteuid() } != 0 {
+    if crate::sys::process::uid() != 0 {
         return 77;
     }
-    unsafe {
-        umask(0o077);
-        setrlimit(4, &[0, 0]);
-    }
+    crate::sys::process::private_files();
+    // SAFETY: two 64-bit rlim_t values match musl on ARM and glibc on x86-64.
+    unsafe { setrlimit(4, &[0, 0]) };
     if mode == "watch" {
         return watch::run().unwrap_or(1);
     }

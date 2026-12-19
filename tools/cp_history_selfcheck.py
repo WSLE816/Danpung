@@ -40,7 +40,7 @@ ORACLE = "cp01_selfcheck_oracle_diff"
 MISSING = Path(tempfile.gettempdir()) / "danpung-selfcheck-missing"
 # A real file under src/** that no outer source/ member and no DEX chain ships (dead for the history suite).
 DEAD_C = ROOT / "src/ev6aac/ev6aac.c"
-SHIPPED_C = ROOT / outer_sources.feature_files("iap2-session")["item_span.c"]
+SHIPPED_C = ROOT / outer_sources.feature_files("iap2-session")["item_span.h"]
 
 
 def binding_file(directory, role="SHIPPED_SOURCE", extra="", *, driver="host-c", archive_check="none"):

@@ -11,10 +11,11 @@
   링크해 미해결 기호·재배치·쓰기 가능 섹션이 없는지 확인한다(차량 주소 결합은 순정 ELF가 필요하다).
 - GNU as 기능(aa-receiver · carplay-audio-formats · carplay-utils-converter): 조립한 조각 바이트를
   <out>/<기능>/<output>에 쓴다. 내부 설치 패키지의 같은 이름 조각과 바이트 단위로 대조할 수 있다.
-- 선택형 EV6 어댑터 변형(carplay-utils-converter/ev6aac.c가 실린 경우): BUILD.json adapter 명세로
+- 선택형 EV6 어댑터 변형(carplay-utils-converter/ev6aac.rs가 실린 경우): BUILD.json adapter 명세로
   libev6aac.so를 링크한다(내부 패키지 files/native-porter/carplay-utils-converter/libev6aac.so와 대조).
 """
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -80,7 +81,54 @@ def run(command, cwd, env, log):
              + (result.stderr or result.stdout).decode(errors="replace").strip()[-2000:])
 
 
-def build_zig(feature, spec, src, out, zig, env, log):
+@functools.lru_cache(maxsize=1)
+def rust_compiler(version, commit, llvm):
+    """배포 도구 캐시와 PATH에서 같은 고정 도구만 허용한다."""
+    cached = Path.home() / ".cache/danpung" / ("rust-" + version) / "bin" / "rustc"
+    compiler = str(cached) if cached.is_file() else shutil.which("rustc")
+    if not compiler:
+        fail(f"Rust {version}과 armv7a-none-eabi 타깃이 필요합니다")
+    text = subprocess.check_output([compiler, "-vV"], text=True, timeout=30)
+    values = dict(row.split(": ", 1) for row in text.splitlines() if ": " in row)
+    if (values.get("release"), values.get("commit-hash"), values.get("LLVM version")) != (version, commit, llvm):
+        fail(f"Rust {version} / LLVM {llvm} 도구 지문 불일치")
+    return compiler
+
+
+def rust_object(toolchain, source, obj, *, dependencies=False, opt_level=None):
+    """포터 조각과 독립 재빌드가 동일한 freestanding ARM Rust 명령을 사용한다."""
+    cfg = toolchain["rust"]
+    compiler = rust_compiler(cfg["version"], cfg["commit"], cfg["llvm"])
+    if dependencies:
+        output = ["--emit=obj,dep-info", "--crate-name", obj.stem, "--out-dir", obj.parent]
+    else:
+        output = ["--emit=obj", "-o", obj]
+    level = opt_level or cfg["opt_level"]
+    return [compiler, *cfg["flags"], "-C", "opt-level=" + level, *output, source]
+
+
+def rust_builtins(toolchain):
+    """컴파일러가 산술·메모리 연산용으로 생성하는 ARM EABI 호출은 정적으로 해결한다."""
+    cfg = toolchain["rust"]
+    compiler = rust_compiler(cfg["version"], cfg["commit"], cfg["llvm"])
+    target, = (arg for arg in cfg["flags"] if arg.startswith("--target="))
+    directory = Path(subprocess.check_output([compiler, target, "--print", "target-libdir"],
+                                             text=True, timeout=30).strip())
+    files = list(directory.glob("libcompiler_builtins-*.rlib"))
+    if len(files) != 1:
+        fail("고정 타깃의 compiler_builtins 단일 사본이 필요합니다")
+    return files[0]
+
+
+def import_assembly(names):
+    """링크용 심볼만 선언한다. 차량에서는 동일한 SONAME의 순정 구현이 연결된다."""
+    if not names or not all(s.isascii() and s.isidentifier() for s in names):
+        fail("잘못된 ARM 기호 이름")
+    return ".syntax unified\n.thumb\n.text\n" + "".join(
+        f".global {s}\n.type {s},%function\n.thumb_func\n{s}: bx lr\n" for s in names)
+
+
+def build_zig(feature, spec, src, out, zig, env, log, toolchain):
     cfg = spec["zig_cc"]
     includes = []
     for name in cfg["include"]:
@@ -91,6 +139,10 @@ def build_zig(feature, spec, src, out, zig, env, log):
         stem = Path(source).stem
         defines = [f'-D{k}="{safe_name(v)}"' for k, v in unit.get("defines", {}).items()]
         obj = out / f"{stem}.o"
+        if source.endswith(".rs"):
+            run(rust_object(toolchain, source, obj, dependencies=True), src, env, log)
+            objects.append(obj)
+            continue
         # zig cc -MD changes the object bytes: the dependency list comes from a separate -M pass, and the object
         # is compiled with exactly the chain's flags (toolchain/chain/native_stages.py passes no -MD).
         # Preprocessing-only (-M) leaves zig's internal -Xclangas target-feature flags unused, which -Werror rejects.
@@ -142,24 +194,25 @@ def build_gnu(feature, spec, src, out, binutils, env, log):
     return produced
 
 
-def build_adapter(feature, spec, src, out, zig, env, log):
-    """선택형 EV6 어댑터: ev6aac.c가 실린 경우에만 import 스텁 라이브러리와 함께 libev6aac.so를 링크한다."""
+def build_adapter(spec, toolchain, src, out, zig, assembler, env, log):
+    """선택형 EV6 어댑터를 고정 Rust 도구와 차량의 심볼 명세로 조립한다."""
     cfg = spec["adapter"]
     source = safe_name(cfg["source"])
     work = out / "adapter"
     work.mkdir()
-    shutil.copyfile(src / source, work / source)
-    cc = [zig, "cc", *cfg["cflags"]]
+    for name in spec["adapter_files"]:
+        if name.endswith(".rs"):
+            shutil.copyfile(src / safe_name(name), work / name)
     ld = [zig, "ld.lld", *cfg["ldflags"]]
     for library, names in cfg["imports"].items():
-        (work / "imports.c").write_text("".join(f"void {name}(void) {{}}\n" for name in names), encoding="ascii")
-        run([*cc, "-c", "imports.c", "-o", "imports.o"], work, env, log)
+        (work / "imports.S").write_text(import_assembly(names), encoding="ascii")
+        run([assembler, *cfg["asflags"], "-o", "imports.o", "imports.S"], work, env, log)
         run([*ld, "-soname", library + ".so", "-o", library + ".so", "imports.o"], work, env, log)
-    # zig cc -MD changes the object bytes, so the dependency list comes from a separate -M pass.
-    run([*cc, "-Wno-unused-command-line-argument", "-M", "-MF", out / "adapter.d", source], work, env, log)
-    run([*cc, "-c", source, "-o", "codec.o"], work, env, log)
+    run(rust_object(toolchain, source, Path("codec.o"), dependencies=True,
+                    opt_level=cfg["opt_level"]), work, env, log)
+    shutil.copyfile(work / "codec.d", out / "adapter.d")
     output = safe_name(cfg["output"])
-    run([*ld, *cfg["link"], "-soname", output, "-o", output, "codec.o",
+    run([*ld, *cfg["link"], "-soname", output, "-o", output, "codec.o", rust_builtins(toolchain),
          *(library + ".so" for library in cfg["imports"])], work, env, log)
     data = (work / output).read_bytes()
     (out / output).write_bytes(data)
@@ -199,12 +252,13 @@ def main(argv=None):
         cache = out / "zig-cache"
         feature_env = dict(env, ZIG_GLOBAL_CACHE_DIR=str(cache), ZIG_LOCAL_CACHE_DIR=str(cache))
         if "zig_cc" in cfg:
-            produced = build_zig(feature, cfg, src, out, args.zig.resolve(), feature_env, log)
+            produced = build_zig(feature, cfg, src, out, args.zig.resolve(), feature_env, log, spec["toolchain"])
         else:
             produced = build_gnu(feature, cfg, src, out, args.binutils.resolve(), feature_env, log)
         adapter = cfg.get("adapter_files", {})
         if adapter and all((src / safe_name(n)).is_file() for n in adapter):
-            produced.update(build_adapter(feature, cfg, src, out, args.zig.resolve(), feature_env, log))
+            produced.update(build_adapter(cfg, spec["toolchain"], src, out, args.zig.resolve(),
+                                          args.binutils.resolve() / "arm-linux-gnueabi-as", feature_env, log))
         shutil.rmtree(cache, ignore_errors=True)
         report[feature] = {"outputs": {k: hashlib.sha256(v).hexdigest() for k, v in produced.items()},
                            "depfiles": sorted(p.name for p in out.glob("*.d")), "commands": log}

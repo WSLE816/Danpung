@@ -22,6 +22,7 @@ public final class DanpungLog implements Runnable {
     private static final Object LOGCAT = new Object();
     private static volatile long at;
     private static volatile boolean cached;
+    private static volatile boolean recent;
     private static volatile boolean valid;
     private static volatile int generation;
     private static volatile boolean watched;
@@ -38,8 +39,8 @@ public final class DanpungLog implements Runnable {
     }
 
     static void cpDiagnostic(int stage, String fields) {
-        if (!on()) return;
-        i("DanpungCpLanes", "cpdiag v=1 seq=" + nextCpSequence() + " stage=" + stage + fields);
+        if (!metrics()) return;
+        metric("DanpungCpLanes", "cpdiag v=1 seq=" + nextCpSequence() + " stage=" + stage + fields);
     }
 
     static void cpStop(int at, int reason) {
@@ -60,6 +61,16 @@ public final class DanpungLog implements Runnable {
 
     /** True when Danpung diagnostics are on. Any error: false. Each off to on change is a new generation. */
     public static boolean on() {
+        return enabled(false);
+    }
+
+    // For bounded numeric observations only. Never admit a log file, raw
+    // packet, app string, developer trace or a log-fence ACK through here.
+    static boolean metrics() {
+        return enabled(true);
+    }
+
+    private static boolean enabled(boolean allowRecent) {
         try {
             long now = SystemClock.elapsedRealtime();
             if (!valid || now < at || now - at >= CACHE_MS) {
@@ -74,6 +85,14 @@ public final class DanpungLog implements Runnable {
                         if (next && !cached) {
                             generation++;
                         }
+                        boolean ram = false;
+                        if (!next) {
+                            try {
+                                ram = SystemProperties.getInt("sys.danpung.recent", 0) == 1
+                                        && SystemProperties.getInt("sys.danpung.accstop", 0) != 1;
+                            } catch (Throwable unavailable) { /* ordinary logging remains independent */ }
+                        }
+                        recent = ram;
                         cached = next;
                         at = now;
                         valid = true;
@@ -83,10 +102,15 @@ public final class DanpungLog implements Runnable {
             if (!watched) {
                 watch();
             }
-            return cached;
+            return cached || (allowRecent && valid && recent);
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    static boolean developer() {
+        try { return on() && SystemProperties.getInt("sys.danpung.diag", 0) == 1; }
+        catch (Throwable unavailable) { return false; }
     }
 
     /** Count of off to on changes seen by {@link #on()}; DanpungLane drops its change-only log state on a new value. */
@@ -331,6 +355,13 @@ public final class DanpungLog implements Runnable {
     /** Test hook: forget the cached value. */
     static void reset() {
         valid = false;
+    }
+
+    static void metric(String tag, String message) {
+        try {
+            if (on()) i(tag, message);
+            else if (metrics()) Log.i(tag, message);
+        } catch (Throwable ignored) { }
     }
 
     /** logcat info line, only when logging is on. */

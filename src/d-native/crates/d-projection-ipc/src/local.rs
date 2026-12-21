@@ -432,13 +432,30 @@ pub fn write_all(fd: i32, mut rest: &[u8], limit: Deadline) -> Option<()> {
 mod tests {
     use super::*;
     use std::{
+        io,
         os::fd::{AsRawFd, IntoRawFd},
         os::linux::net::SocketAddrExt,
         os::unix::net::{SocketAddr, UnixListener, UnixStream},
     };
 
-    fn deadline(ms: i64) -> Deadline {
-        Deadline(now_ms().unwrap().saturating_add(ms))
+    fn clock() -> io::Result<i64> {
+        now_ms().ok_or_else(|| io::Error::other("CLOCK_MONOTONIC unavailable"))
+    }
+
+    fn deadline(ms: i64) -> io::Result<Deadline> {
+        Ok(Deadline(clock()?.saturating_add(ms)))
+    }
+
+    fn climate_address(suffix: &str) -> io::Result<SocketAddr> {
+        let mut path = [0; 108];
+        let n = Protocol::Dcl1
+            .address(Some(suffix), &mut path)
+            .map_err(|e| io::Error::other(std::format!("DCL1 address: {e:?}")))?;
+        assert_eq!(path[0], 0);
+        let name = path
+            .get(1..n)
+            .ok_or_else(|| io::Error::other("invalid DCL1 length"))?;
+        SocketAddr::from_abstract_name(name)
     }
 
     #[test]
@@ -452,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn timeouts_and_abstract_namespace_bounds() {
+    fn timeouts_and_abstract_namespace_bounds() -> io::Result<()> {
         for ms in [-1, 0, 601] {
             assert!(Deadline::after(ms).is_none());
         }
@@ -462,7 +479,8 @@ mod tests {
         for name in [b"".as_slice(), b"one\0two", &[1; 108]] {
             assert!(UnixAddr::abstract_name(name).is_none());
         }
-        let (addr, used) = UnixAddr::abstract_name(&[1; 107]).unwrap();
+        let (addr, used) = UnixAddr::abstract_name(&[1; 107])
+            .ok_or_else(|| io::Error::other("107-byte abstract name rejected"))?;
         assert_eq!(addr.path[0], 0);
         assert_eq!(used, 108);
         for invalid in [0, 1, 109, usize::MAX] {
@@ -473,70 +491,72 @@ mod tests {
             uid: 0,
             gid: 0
         }));
+        Ok(())
     }
 
     #[test]
-    fn no_bytes_sent_after_deadline_even_on_writable_fd() {
+    fn no_bytes_sent_after_deadline_even_on_writable_fd() -> io::Result<()> {
         use std::io::{ErrorKind, Read};
-        let (client, mut server) = UnixStream::pair().unwrap();
-        server.set_nonblocking(true).unwrap();
-        assert_eq!(write_all(client.as_raw_fd(), b"x", deadline(-1)), None);
-        assert_eq!(
-            server.read(&mut [0; 1]).unwrap_err().kind(),
-            ErrorKind::WouldBlock
-        );
+        let (client, mut server) = UnixStream::pair()?;
+        server.set_nonblocking(true)?;
+        assert_eq!(write_all(client.as_raw_fd(), b"x", deadline(-1)?), None);
+        assert!(matches!(server.read(&mut [0; 1]), Err(e) if e.kind() == ErrorKind::WouldBlock));
+        Ok(())
     }
 
     #[test]
-    fn abstract_socket_uses_kernel_credentials_and_creation_flags() {
+    fn abstract_socket_uses_kernel_credentials_and_creation_flags() -> io::Result<()> {
         let suffix = std::format!("test-{}", std::process::id());
-        let mut path = [0; 108];
-        let n = Protocol::Dcl1.address(Some(&suffix), &mut path).unwrap();
-        let addr = SocketAddr::from_abstract_name(&path[1..n]).unwrap();
-        let _listener = UnixListener::bind_addr(&addr).unwrap();
+        let addr = climate_address(&suffix)?;
+        let _listener = UnixListener::bind_addr(&addr)?;
         extern "C" {
             fn geteuid() -> u32;
             fn getegid() -> u32;
             fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         }
-        let result = dial_climate(Protocol::Dcl1, Some(&suffix), deadline(350));
+        let result = dial_climate(Protocol::Dcl1, Some(&suffix), deadline(350)?);
+        // SAFETY: these calls take no arguments and return the process credentials.
         if unsafe { geteuid() == 0 && getegid() == 0 } {
-            let fd = result.unwrap();
-            assert_ne!(unsafe { fcntl(fd.0, 3) } & SOCK_NONBLOCK, 0);
-            assert_ne!(unsafe { fcntl(fd.0, 1) } & 1, 0);
+            let fd = result.map_err(io::Error::from_raw_os_error)?;
+            // SAFETY: F_GETFL and F_GETFD query the live fd without a third argument.
+            let (status, descriptor) = unsafe { (fcntl(fd.0, 3), fcntl(fd.0, 1)) };
+            assert!(status >= 0 && descriptor >= 0);
+            assert_ne!(status & SOCK_NONBLOCK, 0);
+            assert_ne!(descriptor & 1, 0);
         } else {
             assert!(result.is_err());
         }
         for (uid, gid, allowed) in [(0, 0, true), (1000, 0, false), (0, 1000, false)] {
             assert_eq!(trusted(Peer { pid: 1, uid, gid }), allowed);
         }
+        Ok(())
     }
 
     #[test]
-    fn full_listen_queue_retries_only_until_connect_deadline() {
+    fn full_listen_queue_retries_only_until_connect_deadline() -> io::Result<()> {
         extern "C" {
             fn listen(fd: i32, backlog: i32) -> i32;
         }
         let suffix = std::format!("congested-{}", std::process::id());
-        let mut path = [0; 108];
-        let n = Protocol::Dcl1.address(Some(&suffix), &mut path).unwrap();
-        let addr = SocketAddr::from_abstract_name(&path[1..n]).unwrap();
-        let listener = UnixListener::bind_addr(&addr).unwrap();
+        let addr = climate_address(&suffix)?;
+        let listener = UnixListener::bind_addr(&addr)?;
+        // SAFETY: the listener owns this fd throughout the backlog update.
         assert_eq!(unsafe { listen(listener.as_raw_fd(), 0) }, 0);
-        let _queued = UnixStream::connect_addr(&addr).unwrap();
-        let until = deadline(35);
+        let _queued = UnixStream::connect_addr(&addr)?;
+        let until = deadline(35)?;
         assert!(dial_climate(Protocol::Dcl1, Some(&suffix), until).is_err());
-        assert!(now_ms().unwrap() >= until.0);
+        assert!(clock()? >= until.0);
+        Ok(())
     }
 
     #[test]
-    fn marker_falls_back_to_primary_address_when_boot_id_dial_fails() {
+    fn marker_falls_back_to_primary_address_when_boot_id_dial_fails() -> io::Result<()> {
         let mut attempts = std::vec::Vec::new();
-        let (client, _daemon) = UnixStream::pair().unwrap();
+        let (client, _daemon) = UnixStream::pair()?;
         let raw = client.into_raw_fd();
         let mut primary_fd = Some(Fd(raw));
 
-        let connected = connect_server_with(true, deadline(350), |id, _| {
+        let connected = connect_server_with(true, deadline(350)?, |id, _| {
             attempts.push(id.is_some());
             if id.is_some() {
                 Err(ECONNREFUSED)
@@ -544,8 +564,9 @@ mod tests {
                 primary_fd.take().ok_or(ECONNREFUSED)
             }
         });
-        let fd = connected.unwrap();
+        let fd = connected.ok_or_else(|| io::Error::other("primary address not reached"))?;
         assert_eq!(fd.0, raw);
         assert_eq!(attempts, std::vec![true, false]);
+        Ok(())
     }
 }

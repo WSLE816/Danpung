@@ -63,6 +63,7 @@ def main():
                    "--api-jar", signatures, "--smali-dir", EXAMPLE / "smali", "--output", dex,
                    "--java-source", parser, "--java-source", LANES / "DanpungPhoneFrame.java",
                    "--java-source", LANES / "DLanesBridge.java", "--java-source", LANES / "DLanesCodec.java",
+                   "--java-source", LANES / "NativeFiles.java",
                    "--java-source", EXAMPLE / "LanePanel.java"]
             if args.smali_classpath:
                 cmd += ["--smali-classpath", args.smali_classpath]

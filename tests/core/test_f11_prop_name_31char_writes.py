@@ -56,12 +56,14 @@ class PropNameWritesTest(unittest.TestCase):
             settings = tomllib.load(stream)["settings"]
         cls.file_only = {key: name for key, name in settings["retired"].items()
                          if name in settings["file_cleanup_only"]}
-        # W1a의 cp_theme는 공개 cp_climate를 따르며, W4a에서 독립 설정이 된다.
+        # Count protected process inputs in property writes, never in settings.conf.
         digits = {"on": "1", "off": "0", "normal": "0"}
         cls.expected = {
             prop: digits.get(settings["defaults"][key], settings["defaults"][key])
             for key, prop in settings["public"].items()
         }
+        cls.expected.update({row["property"]: digits.get(row["value"], row["value"])
+                             for row in settings["internal"].values()})
         cls.expected[settings["cleanup_alias"]] = cls.expected[settings["public"]["log"]]
         for key, prop in settings["retired"].items():
             cls.expected[prop] = "1" if key in ("cp_lanes", "switch_keep") else None
@@ -87,9 +89,8 @@ class PropNameWritesTest(unittest.TestCase):
             for key, prop in settings["public"].items():
                 if prop in POST_R2_PROPS and not re.search(rf"(?m)^{re.escape(key)}=".encode(), defaults):
                     cls.expected.pop(prop, None)
-        theme_prop = settings["public"]["cp_theme"]
-        cls.expected[theme_prop] = ("0" if re.search(rb"(?m)^cp_theme=", defaults)
-                                    else cls.expected[settings["public"]["cp_climate"]])
+            if b"cp_stability=" not in defaults:
+                cls.expected.pop("persist.danpung.cp.stab", None)
 
     def setUp(self, legacy=False):
         tmp = tempfile.TemporaryDirectory()
@@ -110,7 +111,8 @@ class PropNameWritesTest(unittest.TestCase):
             self.scripts = self.oracle_scripts
             self.expected = {
                 k: v for k, v in self.expected.items() if k not in POST_R2_PROPS
-            } | {"persist.danpung.detail.log":"0"}
+            } | {"persist.danpung.detail.log":"0", "persist.danpung.cp.theme":"0",
+                 "persist.danpung.cp.climate":"1"}
             for script in ("settings.sh", "control.sh", "common.sh"):
                 self.install(script, self.scripts[script])
         self.env = dict(os.environ, LC_ALL="C", F11_LIVE=str(self.live), F11_DISK=str(self.disk),

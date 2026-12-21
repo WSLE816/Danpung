@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import tomllib
 
 import dalvik_verify as dv
 import dex_closure
@@ -55,13 +56,19 @@ def _close_final_dex(tools: ToolEnv, app: str, new_dir: Path, dex_path: Path, wo
     full = work / f"{app}.closure-full.dex"
     smali_a(tools, new_dir, full, work / "assemble-full.log")
     full_bytes = full.read_bytes()
-    plan = dex_closure.plan_closure(dv.DexImage(full_bytes, source=full.name), baseline, app=app,
-                                    extra_roots=extra_roots)
+    image = dv.DexImage(full_bytes, source=full.name)
+    plan = dex_closure.plan_closure(image, baseline, app=app, extra_roots=extra_roots)
+    dex_closure.verify_ap_entries(image, plan)
+    del image
+    if app == "HKMC_DiPO":
+        retention = "Lcom/ev6/cpwl/DanpungProjectionOwner$BtRetention;"
+        require((retention in plan.retained) == _retain_bluetooth(),
+                "unexpected Bluetooth override in installed DEX")
     edited = {_desc(p) for p in edits}
     require(not edited & plan.pruned, f"closure: {app} edited class would be pruned: {sorted(edited & plan.pruned)}")
     require({_desc(p) for p in added} <= plan.injected, f"closure: {app} stage helpers counted as baseline")
     applied = dex_closure.apply_plan_to_smali(plan, new_dir)
-    if plan.pruned or plan.stale_members or plan.pruned_methods:
+    if plan.pruned or plan.stale_members or plan.pruned_methods or plan.pruned_fields:
         smali_a(tools, new_dir, dex_path, work / "assemble.log")
         if not skip_repeat_check:
             repeat = work / f"{app}.closure-repeat.dex"
@@ -109,11 +116,25 @@ def _check_climate_hello(java_source: str, rust_source: str, version: str, schem
     require(client == server == [digest], f"climate HELLO: mismatched Java/Rust build for {version}")
 
 
+def _retain_bluetooth() -> bool:
+    # The policy is identical in both build tiers. javac drops the writes
+    # and DEX closure drops the entire helper when the hook is absent.
+    schema = ROOT / "src/d-native/schema/danpung_contract.toml"
+    with schema.open("rb") as stream:
+        flag = tomllib.load(stream)["settings"]["internal"]["cp_keepbt"]["value"]
+    source = (ROOT / "src/kr-projection-owner/DanpungProjectionOwner.java").read_text(encoding="utf-8")
+    switches = re.findall(r"(?m)^\s*static final boolean RETAIN_BT = (true|false);$", source)
+    require(flag in ("on", "off") and switches == [str(flag == "on").lower()],
+            "Bluetooth retention policy differs between the owner and DCore")
+    return flag == "on"
+
+
 def run_java_owner(tools: ToolEnv, stubs_dir: Path, out_dir: Path) -> dict:
     """DanpungProjectionOwner + kr-cpclimate + kr-cptheme Java -> smali."""
     from package_format import VERSION
     prov = read_json(stubs_dir / "oem-signatures-provenance.json")
-    sources = [ROOT / "src/kr-projection-owner/DanpungProjectionOwner.java"]
+    sources = [ROOT / "src/kr-projection-owner/DanpungProjectionOwner.java",
+               ROOT / "src/kr-lanes/NativeFiles.java"]
     sources.extend(sorted((ROOT / "src/kr-cpclimate/java/kr/danpung/cpc").glob("*.java")))
     sources.extend(sorted((ROOT / "src/kr-cpclimate/java/kr/danpung/dnative").glob("*.java")))
     sources.extend(sorted((ROOT / "src/kr-cptheme/java/kr/danpung/cpc").glob("*.java")))
@@ -254,6 +275,94 @@ def run_owner(
 
     # libCarPlayCore.so is mapped as CarPlayAndroid's DT_NEEDED: bind before the first CarPlay session exists.
     edit(cp, "<clinit>()V", lambda b: _after_load_library(b, "CarPlayAndroid", DCARPLAY_CLINIT_CALL))
+    # DiPO samples the physical width for its Activity separately from the
+    # stream width. Re-read the OEM LCD profile once at creation only when
+    # the current split setting (fy) disagrees with the full-width bit (fx).
+    # Never resize a live SurfaceView or overwrite the driver's split setting.
+    def refresh_lcd(body: str) -> str:
+        lcd = "Lcom/daudio/app/dipo/e/a/i;"
+        lcd_field = {"V039": "aj", "V040": "ak"}[names["layout"]]
+        svc = "Lcom/daudio/app/dipo/service/DipoService;"
+        original = (f"    invoke-virtual {{v1}}, {lcd}->mU()I\n\n"
+                    "    move-result v1\n\n    move-object/from16 v0, p0\n")
+        require(".registers 62" in body and ".catch" not in body and
+                f"    iget-object v1, v0, Lcom/daudio/app/dipo/e/b;->{lcd_field}:{lcd}\n\n" + original in body,
+                "owner: unknown CarPlay creation registers")
+        # v1 holds the original LCD object. v0, v2 and v3 are scratch here.
+        hook = f"""    :danpung_lcd_start
+    invoke-static {{}}, Lkr/danpung/dnative/DCarPlayBridge;->displayBound()Z
+    move-result v0
+    if-eqz v0, :danpung_lcd_done
+
+    invoke-virtual {{v1}}, {lcd}->mY()I
+    move-result v2
+    const/16 v3, 0xf3
+    if-lt v2, v3, :danpung_lcd_done
+
+    invoke-virtual {{v1}}, {lcd}->mZ()I
+    move-result v3
+    if-lez v3, :danpung_lcd_done
+    if-ge v3, v2, :danpung_lcd_done
+
+    invoke-static {{}}, {svc}->bC(){svc}
+    move-result-object v0
+    if-eqz v0, :danpung_lcd_done
+    invoke-static {{v0}}, Lcom/daudio/app/dipo/i/e;->f(Landroid/content/Context;)Z
+    move-result v2
+    if-eqz v2, :danpung_lcd_done
+
+    invoke-virtual {{v0}}, {svc}->fy()Z
+    move-result v2
+    invoke-virtual {{v0}}, {svc}->fx()Z
+    move-result v3
+    if-ne v2, v3, :danpung_lcd_done
+
+    invoke-virtual {{v1}}, {lcd}->nc()V
+    :danpung_lcd_end
+    .catch Ljava/lang/Exception; {{:danpung_lcd_start .. :danpung_lcd_end}} :danpung_lcd_failure
+    goto :danpung_lcd_done
+
+    :danpung_lcd_failure
+    move-exception v0
+
+    :danpung_lcd_done
+"""
+        # mU's returned value (including the OEM early return) is the video
+        # width, unlike WindowManager's physical panel size. Publish it before
+        # the OEM creates its receiver: SETUP can precede onSessionCreated.
+        selected = _replace_once(original, "    move-result v1\n", (
+            "    move-result v1\n\n"
+            "    invoke-static {v1}, Lkr/danpung/cpc/DanpungTheme;->projectionSelected(I)V\n"))
+        return _replace_once(body, original, hook + selected)
+    edit("com/daudio/app/dipo/e/b.smali", "l()Z", refresh_lcd)
+
+    # mU drives all widths and both mW enums. The panel fallback can still
+    # return 1920 when the physical profile selected 1280 + 640.
+    # Only touch its full-width fallback; active, full and split are OEM mm.
+    def panel_width(body: str) -> str:
+        require(".registers 5" in body and "->isSupportWirelessCarPlay()Z" in body
+                and "->fy()Z" in body and "const/16 v0, 0x500" in body,
+                "owner: unknown CarPlay LCD width selection")
+        original = ("    :cond_3c\n"
+                    "    iget v0, v1, Landroid/util/DisplayMetrics;->widthPixels:I\n")
+        stock = "Lcom/daudio/app/dipo/e/a/i;"
+        hook = original + """
+    const/16 v2, 0x780
+
+    if-ne v0, v2, :danpung_panel_done
+
+"""
+        for reg, getter in enumerate(("mX", "mY", "mZ"), 1):
+            hook += (f"    invoke-virtual {{p0}}, {stock}->{getter}()I\n\n"
+                     f"    move-result v{reg}\n\n")
+        hook += """    invoke-static {v0, v1, v2, v3}, Lkr/danpung/dnative/DCarPlayBridge;->projectionWidth(IIII)I
+
+    move-result v0
+
+    :danpung_panel_done
+"""
+        return _replace_once(body, original, hook)
+    edit("com/daudio/app/dipo/e/a/i.smali", "mU()I", panel_width)
     edit(cp, "onCreate()V", lambda b: _replace_once(
         b,
         "    invoke-super {p0}, Landroid/app/Service;->onCreate()V\n",
@@ -528,7 +637,10 @@ def run_owner(
         "    sput-boolean v3, Lcom/ev6/cpwl/Bridge;->sSession:Z",
         invoke("{}", "keepSessionOnComp4Disconnect()Z")
         + "    move-result v0\n\n    if-nez v0, :danpung_keep_session\n\n"
-        + "    sput-boolean v3, Lcom/ev6/cpwl/Bridge;->sSession:Z\n\n    :danpung_keep_session",
+        + "    sget-boolean v0, Lcom/ev6/cpwl/Bridge;->sSession:Z\n\n"
+        + "    sput-boolean v3, Lcom/ev6/cpwl/Bridge;->sSession:Z\n\n"
+        + "    if-eqz v0, :danpung_keep_session\n\n"
+        + invoke("{}", "afterBtDetach()V") + "\n    :danpung_keep_session",
     ))
     edit(tx, "connected(ILjava/lang/String;)V", lambda b: _replace_once(
         b, "    return-void\n", invoke("{p1}", "onIap2Connected(I)V") + "    return-void\n"
@@ -539,12 +651,15 @@ def run_owner(
         "    sget-object v0, Lcom/ev6/cpwl/Bridge;->sAddr:Ljava/lang/String;\n\n"
         + invoke("{v0}", "cpClientAddress(Ljava/lang/String;)Ljava/lang/String;") + "    move-result-object v0",
     ))
-    bt_guard = (
-        "    if-eqz p1, :danpung_keep_bt_stock\n\n"
-        f"    invoke-static {{}}, {helper_desc}->keepWirelessBt()Z\n\n    move-result v0\n\n    if-eqz v0, :danpung_keep_bt_stock\n\n"
-        "    const/4 v0, 0x1\n\n    invoke-direct {p0, v0}, Lcom/daudio/app/dipo/f/c;->B(I)V\n\n    return v0\n\n    :danpung_keep_bt_stock\n"
-    )
-    edit(bt, "g(Z)Z", lambda b: _entry_hook(b, bt_guard))
+    if _retain_bluetooth():
+        bt_guard = (
+            "    if-eqz p1, :danpung_keep_bt_stock\n\n"
+            "    invoke-static {}, Lcom/ev6/cpwl/DanpungProjectionOwner$BtRetention;->keep()Z\n\n"
+            "    move-result v0\n\n    if-eqz v0, :danpung_keep_bt_stock\n\n"
+            "    const/4 v0, 0x1\n\n    invoke-direct {p0, v0}, Lcom/daudio/app/dipo/f/c;->B(I)V\n\n"
+            "    return v0\n\n    :danpung_keep_bt_stock\n"
+        )
+        edit(bt, "g(Z)Z", lambda b: _entry_hook(b, bt_guard))
 
     # NEMESIS 1.17.2 porter compatibility: avoid literal 0x7fffffff in notify() so Names.TOK does not flag missingRes.
     edit(
@@ -675,6 +790,19 @@ def run_owner(
             + "    move-result v0\n\n    if-nez v0, :danpung_auto_allowed\n\n    return-void\n\n    :danpung_auto_allowed\n",
         ))
 
+    # The queued HFP check already validated its token and saw a live
+    # SPP. If no SPP_UP arrived, the upstream branch would only log it.
+    def return_spp(body: str) -> str:
+        queued = "Lcom/ev6/cpwl/Bridge$1;"
+        anchor = '    const-string v2, "SPP already up for "\n'
+        require(".registers 5" in body and "->IbtcmIsSppConnectedDevice(Ljava/lang/String;)Z" in body,
+                "owner: unknown queued SPP check")
+        return _replace_once(body, anchor,
+            f"    iget-object v2, p0, {queued}->val$addr:Ljava/lang/String;\n\n"
+            f"    iget-object v3, p0, {queued}->danpungQueueToken:Ljava/lang/Object;\n\n"
+            + invoke("{v2, v3}", "returnWithSpp(Ljava/lang/String;Ljava/lang/Object;)V") + "\n" + anchor)
+    edit("com/ev6/cpwl/Bridge$1.smali", "run()V", return_spp)
+
     baseline = smali_tree_hashes(old_dir)
     modified = smali_tree_hashes(new_dir)
     require(set(baseline) == set(modified), "owner: unexpected existing class inventory")
@@ -690,7 +818,7 @@ def run_owner(
         require(
             re.fullmatch(r"com/ev6/cpwl/DanpungProjectionOwner(?:\$[A-Za-z0-9_]+)?\.smali", rel) is not None
             or re.fullmatch(r"kr/danpung/cpc/[A-Za-z0-9_]+(?:\$[A-Za-z0-9_]+)*\.smali", rel) is not None
-            or DCARPLAY_HELPER.fullmatch(rel) is not None,
+            or DCARPLAY_HELPER.fullmatch(rel) is not None or rel == NATIVE_FILES,
             f"owner: foreign helper class {rel}",
         )
         require(rel not in baseline, f"owner: helper collides with OEM class {rel}")
@@ -891,7 +1019,7 @@ def run_java_lanes(tools: ToolEnv, out_dir: Path) -> dict:
                        compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 
     java_sources = sorted((ROOT / "src/kr-lanes").glob("*.java"))
-    require({"DLanesBridge.java", "DLanesCodec.java"} <= {p.name for p in java_sources},
+    require({"DLanesBridge.java", "DLanesCodec.java", "NativeFiles.java"} <= {p.name for p in java_sources},
             "java-lanes: DLanes JNI 브리지 또는 Java 폴백 소스 누락")
     require(len(java_sources) >= 26, f"expected >=26 kr-lanes Java sources, found {len(java_sources)}")
     return compile_java_to_smali(
@@ -910,7 +1038,10 @@ def run_java_lanes(tools: ToolEnv, out_dir: Path) -> dict:
 
 
 # --------------------------------------------------------------------------- Stage 7: lanes
+NATIVE_FILES = "kr/danpung/dnative/NativeFiles.smali"
+
 IAP2_HELPER_FILES = (
+    NATIVE_FILES,
     "kr/danpung/dnative/DIap2Bridge.smali",
     "kr/danpung/dnative/DLanesBridge.smali",
     "kr/danpung/dnative/DLanesCodec.smali",
@@ -1052,6 +1183,12 @@ STOCK_RESTORE_FRAGMENTS: dict[str, str] = {
         "    invoke-static {v0, v9}, Lkr/danpung/DanpungNavBridge;->oemSoundOn(Ljava/lang/Object;Z)V\n"
         "\n"
     ),
+    # Capture the actual foreground result before stock returns to the
+    # previous Activity. v3 is still needed by the stock branch. v4 is scratch.
+    "gpm-wireless-leave": (
+        f"    iget-object v4, p0, {_GRS}$ConnectionHandler;->this$0:{_GRS};\n\n"
+        "    invoke-static {v4, v3}, Lkr/danpung/DanpungAutoProjection;->beforeWirelessLeave(Ljava/lang/Object;Z)V\n\n"
+    ),
     "gpm-oem-sound-disconnect": (
         "    invoke-static {v3, v1}, Lkr/danpung/DanpungNavBridge;->oemSoundOn(Ljava/lang/Object;Z)V\n"
         "\n"
@@ -1149,6 +1286,11 @@ STOCK_RESTORE_HOOKS: dict[str, tuple[dict, ...]] = {
                     f"    iget-object v0, p0, {_GRS}$8;->this$0:{_GRS};\n\n"
                     f"    invoke-virtual {{v0, v9}}, {_GRS};->setOemNaviSound(Z)V\n",
                     f"    iget-object v0, p0, {_GRS}$8;->this$0:{_GRS};\n\n"),
+        _stock_hook("lanes.gpm-wireless-leave", _GPM_CONN, "gpm-wireless-leave",
+                    "    invoke-virtual {v3}, Lcom/google/android/projection/sink/d/d;->cd()Z\n\n"
+                    "    move-result v3\n\n    if-eqz v3, :cond_494\n",
+                    "    invoke-virtual {v3}, Lcom/google/android/projection/sink/d/d;->cd()Z\n\n"
+                    "    move-result v3\n\n"),
         _stock_hook("lanes.gpm-oem-sound-disconnect", _GPM_CONN, "gpm-oem-sound-disconnect",
                     f"    iget-object v3, p0, {_GRS}$ConnectionHandler;->this$0:{_GRS};\n\n"
                     f"    invoke-virtual {{v3, v1}}, {_GRS};->setOemNaviSound(Z)V\n",
@@ -1697,7 +1839,12 @@ def run_lanes(
         return [
             n for n in all_helper_files
             if n != "kr/danpung/DanpungThemeGate.smali" and not DIAP2_HELPER.fullmatch(n)
+            # The owner stage already supplied this exact class for DiPO.
+            and not (app == "HKMC_DiPO" and n == NATIVE_FILES)
             and dex_closure.helper_process(_desc(n)) in (None, app)
+            # iAP2 uses the explicit list above. Do not put these readers
+            # in either AA or navigation, even in an intermediate DEX.
+            and (app == "HKMC_DiPO" or not dex_closure.cp_message_helper(_desc(n)))
             and (app == "HKMC_GPM" or n not in gpm_only_set)
             and (app in ("HKMC_GPM", "HKMC_DiPO") or n != "kr/danpung/DanpungMediaPopup.smali")
         ]
@@ -1812,8 +1959,11 @@ def run_lanes(
 
         baseline = smali_tree_hashes(old_dir)
         require(not any(n.startswith("kr/danpung/") and not n.startswith("kr/danpung/cpc/")
-                        and not (app == "HKMC_DiPO" and DCARPLAY_HELPER.fullmatch(n)) for n in baseline),
+                        and not (app == "HKMC_DiPO" and (DCARPLAY_HELPER.fullmatch(n) or n == NATIVE_FILES))
+                        for n in baseline),
                 f"lanes: helper already present in {app}")
+        if app == "HKMC_DiPO":
+            require(NATIVE_FILES in baseline, "lanes: missing owner file operations class")
         added: dict[str, str] = {}
         for rel in select_helpers(app):
             src_f = helper_smali_dir / rel
@@ -1837,7 +1987,11 @@ def run_lanes(
             # The next stage supplies this JNI owner. Closure and DPJNI01 recheck it on the final DEX.
             and not (nm == "kr/danpung/usbexisting/WirelessPolicy" and (app, p) in {
                 ("HKMC_GPM", "kr/danpung/DanpungAutoProjection.smali"),
+                ("HKMC_GPM", "kr/danpung/DanpungAutoProjection$Task.smali"),
+                ("HKMC_GPM", "kr/danpung/DanpungCarControl.smali"),
                 ("HKMC_DiPO", "kr/danpung/DanpungCpStandard.smali"),
+                ("HKMC_DiPO", "kr/danpung/DanpungCpRoute.smali"),
+                ("Iap2ServerApp", "kr/danpung/DanpungCpRoute.smali"),
             })
         })
         require(not absent, "lanes: edited/added class references missing helper: " + "; ".join(absent))

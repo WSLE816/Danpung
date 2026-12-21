@@ -198,11 +198,12 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
                 && index >= 0;
     }
 
-    /** Trip upper bound for an independent fresh display pair; a past derived-leg overrun does not veto it. */
-    static synchronized boolean exceedsTripBound(Object route, String display, int unit) {
+    /** Only a verified rounded overrun permits a fresh pair to replace the derived leg. */
+    static synchronized boolean exceedsTripBound(Object route, long digits, int unit, boolean roundedOverrun) {
         Progress p = route == null ? null : PROGRESS.get(route);
-        if (p == null || p.trip < 0) return false;
-        return DanpungCpRoute.exceedsVerifiedUpperBound(p.trip, display, unit);
+        if (p == null) return false;
+        if (p.tripOverrun && !roundedOverrun) return true;
+        return p.trip >= 0 && (DanpungCpRoute.displayFacts(p.trip, digits, unit) & DanpungCpRoute.OVER) != 0;
     }
 
     static synchronized void clearAllProgress() {

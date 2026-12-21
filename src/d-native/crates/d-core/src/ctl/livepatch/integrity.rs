@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod references;
+mod visibility;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::process::ExitStatusExt;
@@ -38,28 +40,64 @@ fn pin(spec: &str, stock: &str) -> Result<Option<String>, ()> {
     }
     Ok(found)
 }
-fn package_ok(rows: &str) -> bool {
-    let mut ok = false;
-    for row in rows.lines() {
-        let mut cols = row.splitn(3, '\t');
-        let _ = cols.next();
-        let state = cols.next().unwrap_or("").to_ascii_lowercase();
-        let lower = row.to_ascii_lowercase();
-        if ["failed", "damaged"]
-            .iter()
-            .any(|s| state.contains(s) || lower.split_whitespace().any(|w| w == *s))
-        {
-            return false;
-        }
-        ok |= state.contains("active")
-            || state.contains("applied")
-            || matches!(state.as_str(), "ok" | "done" | "patched")
-            || lower
-                .split_whitespace()
-                .any(|w| matches!(w, "active" | "applied" | "ok"));
-    }
-    ok
+// The optional fifth column is the NEMESIS chain key. It is not an
+// input fingerprint. Keep legacy four-column rows and never emit the key.
+#[derive(Clone, Copy)]
+enum Entry<'a> {
+    Pair { stock: &'a str, expected: &'a str, bound: bool },
+    Ambiguous,
+    Invalid,
 }
+type Table<'a> = BTreeMap<&'a str, Entry<'a>>;
+
+fn read_table(text: &str) -> Table<'_> {
+    let mut table = Table::new();
+    for row in text.lines() {
+        let mut cells = row.split_ascii_whitespace();
+        let Some(target) = cells.next() else { continue };
+        // NEMESIS must select the file we verify. Never follow a path
+        // supplied by this table. Both storage layouts use LP_OUT.
+        let parsed = match (cells.next(), cells.next(), cells.next(), cells.next()) {
+            (Some(out), Some(stock), Some(output), key)
+                if md5(output) && (stock == "-" || md5(stock))
+                    && key.is_none_or(|k| k.len() <= 40) && cells.next().is_none() =>
+            {
+                // The input fingerprint still describes the recorded input.
+                // Only a bound row can certify the resulting file.
+                let bound = out.strip_prefix("/data/nemesis/livepatch/out") == Some(target);
+                Entry::Pair { stock, expected: output, bound }
+            }
+            _ => Entry::Invalid,
+        };
+        table.entry(target).and_modify(|v| *v = Entry::Ambiguous).or_insert(parsed);
+    }
+    table
+}
+
+fn applied_state(state: &str) -> bool {
+    matches!(state, "ok" | "active" | "applied" | "done" | "patched")
+}
+
+// NEMESIS writes target TAB state TAB detail. A detail can describe a
+// previous outcome and is never authority for the current lifecycle.
+fn package_state(rows: &str) -> &'static str {
+    let mut pending = false;
+    let mut unknown = false;
+    let mut confirmed = false;
+    for row in rows.lines().filter(|s| !s.is_empty()) {
+        let mut cells = row.splitn(3, '\t');
+        let target = cells.next().unwrap_or("");
+        match cells.next() {
+            Some("failed" | "damaged") => return "bad",
+            Some("pending restart") => pending = true,
+            Some(s) if !target.is_empty() && applied_state(s) => confirmed = true,
+            _ => unknown = true,
+        }
+    }
+    if unknown { "unavailable" } else if pending { "pending" }
+    else if confirmed { "ok" } else { "unavailable" }
+}
+
 // Package directory names may be locally chosen. Only emit documented public IDs.
 // Keep active owners outside this catalog visible as 'unknown', even for valid ASCII names.
 fn public_peer(name: &std::ffi::OsStr) -> &'static str {
@@ -88,9 +126,13 @@ struct Owners {
     peers: BTreeSet<&'static str>,
 }
 
+// NEMESIS 1.17.4 uses up to 128 rows of 1,200 bytes for table,
+// and 128 rows of 900 bytes for package status.
+const REPORT_LIMIT: usize = 256 * 1024;
+
 fn owners(targets: &str) -> (BTreeMap<&str, Owners>, bool) {
-    let mut index: BTreeMap<_, _> = targets.lines()
-        .filter_map(|row| row.split_ascii_whitespace().nth(1))
+    let mut index: BTreeMap<_, _> = target_rows(targets)
+        .filter_map(|row| target_fields(row).map(|(_, target, _)| target))
         .filter(|target| tracks_owners(target))
         .map(|target| (target, Owners::default()))
         .collect();
@@ -116,11 +158,7 @@ fn owners(targets: &str) -> (BTreeMap<&str, Owners>, bool) {
             continue;
         }
         let status = p.join("status");
-        if !regular(&status) {
-            complete = false;
-            continue;
-        }
-        let Ok(data) = fs::read_to_string(&status) else {
+        let Some(data) = read_app_record(&status, REPORT_LIMIT) else {
             complete = false;
             continue;
         };
@@ -131,10 +169,7 @@ fn owners(targets: &str) -> (BTreeMap<&str, Owners>, bool) {
             let Some(owner) = index.get_mut(target) else {
                 continue;
             };
-            if matches!(
-                f.next(),
-                Some("ok" | "active" | "applied" | "done" | "patched")
-            ) {
+            if f.next().is_some_and(applied_state) {
                 if name == "danpung" {
                     owner.danpung = true;
                 } else {
@@ -163,14 +198,14 @@ fn output(
     target: &str,
     spec: &str,
     single: bool,
-    table: &BTreeMap<&str, (&str, &str)>,
+    table: &Table<'_>,
     record_md5: &mut dyn FnMut(u128, i32),
 ) -> Output {
     let out = path("/data/nemesis/livepatch/out").join(target.trim_start_matches('/'));
     if !collect::clean(&out) || !regular(&out) {
         return Output::Bad;
     }
-    let Some(&(stock, expected)) = table.get(target) else {
+    let Some(&Entry::Pair { stock, expected, bound: true }) = table.get(target) else {
         return Output::Missing;
     };
     if spec == "-" {
@@ -224,6 +259,72 @@ fn output(
 }
 
 pub(in crate::ctl) fn integrity_line(status: Option<&str>, record_md5: &mut dyn FnMut(u128, i32)) -> String {
+    inspect(status, record_md5, None).line
+}
+
+pub(in crate::ctl) fn integrity_report(
+    status: Option<&str>,
+    record_md5: &mut dyn FnMut(u128, i32),
+) -> (String, String) {
+    let mut details = visibility::Findings::default();
+    let summary = inspect(status, record_md5, Some(&mut details));
+    (summary.line, details.text())
+}
+
+/// The command result and this read-only result travel together in the
+/// detached job's atomic receipt. Never infer success from a child's stdout.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::ctl) struct RepairCheck {
+    pub(in crate::ctl) status: &'static str,
+    pub(in crate::ctl) live: u32,
+    pub(in crate::ctl) total: u32,
+}
+
+impl RepairCheck {
+    pub(in crate::ctl) fn parse(fields: &[String]) -> Option<Self> {
+        let [verdict, live, total] = fields else { return None };
+        let count = |s: &str| {
+            (s.len() <= 4 && (s == "0" || !s.starts_with('0')) && s.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| s.parse::<u32>().ok())
+                .flatten()
+        };
+        let (live, total) = (count(live)?, count(total)?);
+        if live > total {
+            return None;
+        }
+        let status = match verdict.as_str() {
+            "ok" if live == total && total > 0 => "ok",
+            "mismatch" => "mismatch",
+            "safe_mode" => "safe_mode",
+            "unavailable" => "unavailable",
+            _ => return None,
+        };
+        Some(Self { status, live, total })
+    }
+}
+
+struct Inspection {
+    line: String,
+    check: RepairCheck,
+    verified: u32,
+}
+
+pub(in crate::ctl) fn postcheck() -> RepairCheck {
+    let result = inspect(None, &mut |_, _| {}, None);
+    let check = result.check;
+    let _ = state::bookmark(
+        "livepatch_check",
+        &format!("v=1 status={} live={}/{} out={}/{}", check.status, check.live, check.total,
+                 result.verified, check.total),
+    );
+    check
+}
+
+fn inspect(
+    status: Option<&str>,
+    record_md5: &mut dyn FnMut(u128, i32),
+    mut details: Option<&mut visibility::Findings>,
+) -> Inspection {
     let fetched;
     let status = match status {
         Some(s) => s,
@@ -232,96 +333,68 @@ pub(in crate::ctl) fn integrity_line(status: Option<&str>, record_md5: &mut dyn 
             &fetched
         }
     };
-    let mut lines = status.lines();
-    let header = lines.next().unwrap_or("");
-    let (wrapper, safe) = header
-        .strip_prefix("wrapper=")
-        .and_then(|s| s.split_once(" safe="))
-        .filter(|(w, s)| matches!(*w, "0" | "1") && matches!(*s, "0" | "1"))
-        .unwrap_or(("unknown", "unknown"));
-    let rows = lines.filter_map(|s| s.split_once(' ')).collect::<Vec<_>>();
-    let checked_contents = |p: PathBuf| {
-        if collect::clean(&p) { contents(&p) } else { String::new() }
-    };
-    let targets = checked_contents(path(APP).join("dp-manager/livepatch-targets.txt"));
+    let (wrapper, safe, rows) = reports(status);
+    let checked_contents = |p: PathBuf| collect::safe_text(&p, REPORT_LIMIT).unwrap_or_default();
+    let targets = patch_targets();
     let catalog = checked_contents(path("/data/nemesis/livepatch/table"));
-    let table = catalog
-        .lines()
-        .filter_map(|row| {
-            let mut f = row.split_whitespace();
-            let (p, _, s, m) = (f.next()?, f.next()?, f.next()?, f.next()?);
-            md5(m).then_some((p, (s, m)))
-        })
-        .collect();
+    let table = read_table(&catalog);
+    if let Some(report) = details.as_deref_mut() {
+        report.stock_inputs(&table);
+    }
     let pkg = checked_contents(path("/data/nemesis/livepatch/pkg/danpung/status"));
-    let pkg_status = if pkg.is_empty() {
-        "unavailable"
-    } else if package_ok(&pkg) {
-        "ok"
-    } else {
-        "bad"
-    };
-    let (mut bad, mut missing) = (
-        pkg_status == "bad",
-        catalog.is_empty() || pkg_status == "unavailable",
-    );
+    let pkg_status = package_state(&pkg);
+    let mut bad = pkg_status == "bad";
+    let mut missing = table.is_empty() || pkg_status != "ok";
     let (mut total, mut out_ok, mut out_chain, mut sys_bad, mut shared, mut chain) = (0, 0, 0, 0, 0, 0);
-    let (mut mt, mut mo, mut ft, mut fo) = (0, 0, 0, 0);
+    let (mut mt, mut mo, mut ft, mut fo) = (0u32, 0u32, 0u32, 0u32);
     let (owners, complete) = owners(&targets);
     let mut peers = BTreeSet::new();
-    for row in targets
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.starts_with('#'))
-    {
-        total += 1;
-        let cols = row.split_ascii_whitespace().collect::<Vec<_>>();
-        let [expect, target, spec] = cols.as_slice() else {
+    let mut seen = BTreeSet::new();
+    for row in target_rows(&targets) {
+        let Some((expect, target, spec)) = target_fields(row) else {
             bad = true;
             continue;
         };
-        if !target.starts_with("/system/")
-            || target.contains("..")
-            || !matches!(*expect, "mounted" | "farmed")
-        {
+        if !seen.insert(target) {
             bad = true;
             continue;
         }
-        let fx = *spec == "featurexml"
-            && *target == "/system/onebin/*/featurexml.cfg"
-            && *expect == "mounted";
-        let actual = rows.iter().find_map(|&(p, s)| (p == *target).then_some(s));
+        total += 1;
+        let actual = rows.get(target).copied();
+        let fx = target == FEATURE_SET;
         let live = if fx {
-            featurexml(&rows, safe)
+            wrapper != "unknown" && featurexml(&rows, safe)
         } else {
-            actual == Some(*expect) || *expect == "mounted" && actual == Some("farmed")
+            actual == Some(expect) || expect == "mounted" && actual == Some("farmed")
         };
-        if *expect == "mounted" {
+        if expect == "mounted" {
             mt += 1;
-            mo += i32::from(live);
+            mo += u32::from(live);
         } else {
             ft += 1;
-            fo += i32::from(live);
+            fo += u32::from(live);
         }
         bad |= !live;
         let members: Vec<&str> = if fx {
-            rows.iter()
-                .filter_map(|&(p, _)| {
-                    let model = p
-                        .strip_prefix("/system/onebin/")?
-                        .strip_suffix("/featurexml.cfg")?;
-                    (!model.is_empty() && !model.contains('/') && !matches!(model, "." | ".."))
-                        .then_some(p)
-                })
-                .collect()
+            rows.keys().copied().filter(|p| feature_member(p)).collect()
         } else {
             vec![target]
         };
+        // Keep the public counters compatible with r4, where the logical
+        // featurexml group is counted in out only if the group is also live.
         let mut verified = !fx || live;
         let mut chain_verified = verified && !members.is_empty();
         let mut unreadable = false;
+        if fx && !live {
+            if let Some(log) = details.as_deref_mut() {
+                if members.is_empty() || active_feature().is_some_and(|active| !members.contains(&active.as_str())) {
+                    log.note(target, None, None, false);
+                }
+            }
+        }
         for member in members {
-            unreadable |= fs::File::open(path(member)).is_err();
+            let unreadable_now = fs::File::open(path(member)).is_err();
+            unreadable |= unreadable_now;
             let single = if let Some(owner) = owners.get(member) {
                 if owner.danpung && !owner.peers.is_empty() {
                     shared += 1;
@@ -331,7 +404,19 @@ pub(in crate::ctl) fn integrity_line(status: Option<&str>, record_md5: &mut dyn 
             } else {
                 true
             };
-            match output(member, spec, single, &table, record_md5) {
+            let result = output(member, spec, single, &table, record_md5);
+            if let Some(log) = details.as_deref_mut() {
+                let reported = if fx {
+                    rows.get(member).copied()
+                } else {
+                    actual
+                };
+                let applied = if fx { matches!(reported, Some("mounted" | "farmed")) } else { live };
+                if !applied || unreadable_now || !matches!(result, Output::Pinned) {
+                    log.note(member, reported, Some(&result), unreadable_now);
+                }
+            }
+            match result {
                 Output::Pinned => (),
                 Output::Bad => {
                     bad = true;
@@ -352,7 +437,7 @@ pub(in crate::ctl) fn integrity_line(status: Option<&str>, record_md5: &mut dyn 
         }
         sys_bad += i32::from(unreadable);
         bad |= unreadable;
-        out_ok += i32::from(verified);
+        out_ok += u32::from(verified);
         out_chain += i32::from(chain_verified);
     }
     let build = build();
@@ -362,7 +447,7 @@ pub(in crate::ctl) fn integrity_line(status: Option<&str>, record_md5: &mut dyn 
         "unavailable"
     } else if safe == "1" {
         "safe_mode"
-    } else if targets.is_empty() {
+    } else if targets.trim().is_empty() {
         "unavailable"
     } else if bad {
         "mismatch"
@@ -383,12 +468,18 @@ pub(in crate::ctl) fn integrity_line(status: Option<&str>, record_md5: &mut dyn 
     } else {
         peers.into_iter().collect::<Vec<_>>().join(",")
     };
-    format!("status={verdict} wrapper={wrapper} safe={safe} live={live}/{total} out={out_ok}/{total} mounted={mo}/{mt} farmed={fo}/{ft} unmounted={unmounted} sys_bad={sys_bad} pkg_status={pkg_status} build={build} shared={shared} peers={peers} chain_only={chain} out_chain={out_chain}/{total}")
+    let line = format!("status={verdict} wrapper={wrapper} safe={safe} live={live}/{total} out={out_ok}/{total} mounted={mo}/{mt} farmed={fo}/{ft} unmounted={unmounted} sys_bad={sys_bad} pkg_status={pkg_status} build={build} shared={shared} peers={peers} chain_only={chain} out_chain={out_chain}/{total}");
+    Inspection {
+        line,
+        check: RepairCheck { status: verdict, live, total },
+        verified: out_ok,
+    }
 }
 pub(in crate::ctl) fn diag_integrity() {
     reply_raw!("{}", history_summary());
-    let line = integrity_line(None, &mut |_, _| {});
+    let (line, detail) = integrity_report(None, &mut |_, _| {});
     replyln!("integrity={line}");
+    reply_raw!("{detail}");
     for field in line.split_whitespace() {
         if let Some(value) = field.strip_prefix("out=") {
             replyln!("out_verified={value}");
@@ -420,6 +511,23 @@ mod tests {
     const C: &str = "cccccccccccccccccccccccccccccccc";
 
     #[test]
+    fn repair_receipt_requires_a_complete_bounded_report() {
+        let parse = |line: &str| {
+            RepairCheck::parse(&line.split_ascii_whitespace().map(String::from).collect::<Vec<_>>())
+        };
+        for bad in [
+            "", "ok", "ok 20", "ok 21 21 extra", "ok 00 00", "ok 0 0",
+            "ok 13 21", "ok +21 21", "ok 21 021", "ok 50000 50000",
+            "other 13 21", "safe_mode 22 21", "mismatch -1 21",
+        ] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
+        for valid in ["ok 21 21", "mismatch 13 21", "mismatch 21 21", "unavailable 0 0", "safe_mode 0 21"] {
+            assert!(parse(valid).is_some(), "{valid}");
+        }
+    }
+
+    #[test]
     fn multi_vehicle_pins_require_unique_stock_and_exact_output() {
         assert_eq!(
             pin(&format!("assembly:{A}:{B},{C}:{A}"), C),
@@ -432,12 +540,29 @@ mod tests {
     }
 
     #[test]
+    fn applied_reports_are_unique_even_for_feature_groups() {
+        let p = "/system/onebin/model/featurexml.cfg";
+        for (a, b) in [("mounted", "mounted"), ("mounted", "unmounted"), ("unmounted", "farmed")] {
+            let raw = format!("wrapper=1 safe=0\n{p} {a}\n{p} {b}\n");
+            let (_, _, rows) = reports(&raw);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows.get(p).copied(), Some("ambiguous"));
+            assert!(feature_member(p));
+            assert!(!feature_member("/system/onebin//featurexml.cfg"));
+            assert!(!feature_member("/system/onebin/../featurexml.cfg"));
+        }
+        assert!(reports("\nwrapper=1 safe=0\n/file mounted").2.is_empty());
+    }
+
+    #[test]
     fn damaged_package_rows_override_active_status() {
-        assert!(package_ok("/system/lib/file.so\tok\tfrom cache\n"));
-        assert!(!package_ok(
-            "file\tok\tfrom cache\nother\tdamaged\tmissing\n"
-        ));
-        assert!(!package_ok("file\tpending restart\tfrom cache\n"));
+        assert_eq!(package_state("/system/lib/file.so\tok\tfrom cache\n"), "ok");
+        assert_eq!(package_state("file\tok\tfrom cache\nother\tdamaged\tmissing\n"), "bad");
+        assert_eq!(package_state("file\tpending restart\tfrom cache\n"), "pending");
+        assert_eq!(package_state("file\tinactive\tok\n"), "unavailable");
+        assert_eq!(package_state("file\tnot applied\tactive\n"), "unavailable");
+        assert_eq!(package_state("file\tok\tcached\nother\tpending restart\tactive\n"), "pending");
+        assert_eq!(package_state("file\tpending restart\tactive\nother\tfailed\tok\n"), "bad");
     }
     #[test]
     fn export_only_documented_public_package_ids() {
@@ -494,7 +619,7 @@ mod tests {
         );
         put(
             "data/nemesis/livepatch/table",
-            format!("{target} ignored {A} {md5}\n").as_bytes(),
+            format!("{target} /data/nemesis/livepatch/out{target} {A} {md5}\n").as_bytes(),
         );
         put(target.trim_start_matches('/'), b"");
         let file = put(&format!("data/nemesis/livepatch/out{target}"), b"");
@@ -572,7 +697,7 @@ mod tests {
         let dey = "2a1182cdc4e2086bb078136cb5f0e121";
         put("system/xbin/nemesis", format!("#!/bin/sh\necho 'wrapper=1 safe=0'\necho '{odex} farmed'\necho '{apk} farmed'\n").as_bytes());
         put(config, format!("mounted {odex} -\nfarmed {apk} {md5}\n").as_bytes());
-        put("data/nemesis/livepatch/table", format!("{odex} ignored {A} {dey}\n{apk} ignored {A} {md5}\n").as_bytes());
+        put("data/nemesis/livepatch/table", format!("{odex} /data/nemesis/livepatch/out{odex} {A} {dey}\n{apk} /data/nemesis/livepatch/out{apk} {A} {md5}\n").as_bytes());
         for (p, bytes) in [(odex, b"dey\n035\0".as_slice()), (apk, b"".as_slice())] {
             put(p.trim_start_matches('/'), bytes);
             put(&format!("data/nemesis/livepatch/out{p}"), bytes);

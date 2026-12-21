@@ -52,6 +52,7 @@ def smali_sources(module, repo=ROOT):
         for component in ("kr-cpclimate", "kr-cptheme"):
             sources.extend(sorted((repo / "src" / component / "java/kr/danpung/cpc").glob("*.java")))
         sources.extend(sorted((repo / "src/kr-cpclimate/java/kr/danpung/dnative").glob("*.java")))
+        sources.append(repo / "src/kr-lanes/NativeFiles.java")
     return sources
 
 
@@ -218,7 +219,7 @@ def domain_sources():
     components = {
         "kr-lanes": (
             "DanpungNav", "DanpungPhoneKey", "DanpungPhoneFrame", "DanpungLegacyLanes",
-            "DLanesBridge", "DLanesCodec",
+            "DLanesBridge", "DLanesCodec", "NativeFiles",
         ),
         "kr-cpclimate/java/kr/danpung/cpc": (
             "ClimateMap", "CpClimateCatalog", "AaClimateMap", "Opack", "OpackCodec", "VsData",

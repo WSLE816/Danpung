@@ -17,23 +17,27 @@ const ATLAS: [([u8; 3], [u8; 3]); 9] = [
 ];
 
 fn pack(arrows: &[Arrow]) -> i32 {
+    assert!(arrows.len() <= 3);
     arrows
         .iter()
-        .enumerate()
-        .fold(arrows.len() as i32, |p, (i, &(a, c))| {
-            p | (i32::from(a | c << 4) << (4 + 8 * i))
+        .zip([4, 12, 20])
+        .fold(arrows.len() as i32, |p, (&(a, c), shift)| {
+            p | (i32::from(a | c << 4) << shift)
         })
 }
 
 #[test]
 fn cp_batch_matches_single_lane_for_every_slot_mark_status_and_hint() {
     let mut tested = 0;
+    let mut input = std::vec::Vec::with_capacity(3);
     for value in 0..729 {
         let geometry = [(value % 9) as u8, (value / 9 % 9) as u8, (value / 81) as u8];
         for info in 0..32u8 {
-            let has_mark = (0..3).any(|j| geometry[j] != 0 && info & (1 << j) != 0);
-            let mut input = [(0, 0); 3];
-            let mut count = 0;
+            let has_mark = geometry
+                .iter()
+                .enumerate()
+                .any(|(j, &code)| code != 0 && info & (1 << j) != 0);
+            input.clear();
             for (j, &code) in geometry.iter().enumerate() {
                 if code == 0 {
                     continue;
@@ -47,15 +51,14 @@ fn cp_batch_matches_single_lane_for_every_slot_mark_status_and_hint() {
                 } else {
                     1
                 };
-                input[count] = (code, colour);
-                count += 1;
+                input.push((code, colour));
             }
             for hint in 0..=8 {
                 let mut f = [0x77; 81];
                 f[0] = 0xf1;
                 f[1] = 1;
                 f[19..22].copy_from_slice(&geometry);
-                let expected = encode_lane(0, 1, pack(&input[..count]), hint);
+                let expected = encode_lane(0, 1, pack(&input), hint);
                 let got =
                     cp_frame(&mut f, u64::from(info), hint).map(|()| (f[3], [f[19], f[20], f[21]]));
                 assert_eq!(got, expected, "{geometry:?} {info} {hint}");
@@ -68,7 +71,7 @@ fn cp_batch_matches_single_lane_for_every_slot_mark_status_and_hint() {
 }
 
 #[test]
-fn aa_batch_compares_all_three_token_rows_against_scalar_encoding() {
+fn aa_batch_compares_all_three_token_rows_against_scalar_encoding() -> Result<(), &'static str> {
     let shapes = [1, 8, 2, 7, 3, 6, 4, 5, 5];
     let mut tested = 0;
     for mut value in 0..27usize.pow(3) {
@@ -77,7 +80,9 @@ fn aa_batch_compares_all_three_token_rows_against_scalar_encoding() {
         for (entry, token) in row.iter_mut().zip(&mut tokens[1..]) {
             let v = value % 27;
             value /= 27;
-            *entry = (shapes[v % 9], [1, 3, 2][v / 9]);
+            let shape = *shapes.get(v % 9).ok_or("invalid AA shape index")?;
+            let colour = *[1, 3, 2].get(v / 9).ok_or("invalid AA colour index")?;
+            *entry = (shape, colour);
             *token = (v % 9 + 1 + (v / 9) * 16) as u8;
         }
         let mut rec = 0u16;
@@ -105,16 +110,19 @@ fn aa_batch_compares_all_three_token_rows_against_scalar_encoding() {
         }
     }
     assert_eq!(tested, 236196);
+    Ok(())
 }
 
 #[test]
-fn whole_frame_bounds_and_cross_lane_recommendations() {
+fn whole_frame_bounds_and_cross_lane_recommendations() -> Result<(), &'static str> {
     let mut max = [0x11; AA_INPUT_BYTES];
-    for row in max.chunks_exact_mut(17) {
+    let (rows, remainder) = max.as_chunks_mut::<17>();
+    assert!(remainder.is_empty());
+    for row in rows {
         row[0] = 16;
     }
     max[AA_INPUT_BYTES - 1] = 0x24;
-    let frame = aa_frame(&max, 0, 3).unwrap();
+    let frame = aa_frame(&max, 0, 3).ok_or("maximum AA frame rejected")?;
     assert_eq!(&frame[..3], &[0xf1, 16, 0]);
     assert_eq!(&frame[3..18], &[3; 15]);
     assert_eq!(frame[18], 9);
@@ -145,17 +153,18 @@ fn whole_frame_bounds_and_cross_lane_recommendations() {
     assert!(cp_frame(&mut f, 0, 9).is_none());
     f[1] = 9;
     assert!(cp_frame(&mut f, 0, 0).is_none());
+    Ok(())
 }
 
-fn wire_family(code: u8) -> u8 {
-    match code {
+fn wire_family(code: u8) -> Result<u8, std::string::String> {
+    Ok(match code {
         0 => 0,
         1 | 9 | 16 | 42 | 37 | 47 => 1,
         2 | 3 | 4 | 18 | 19 | 44 | 45 | 49 => 2,
         6 | 7 | 8 | 12 | 13 | 14 | 15 | 39 | 53 => 3,
         5 | 10 | 56 => 4,
-        _ => panic!("unknown emitted atlas code {code}"),
-    }
+        _ => return Err(std::format!("unknown emitted atlas code {code}")),
+    })
 }
 
 fn lane_colours(status: u8) -> [u8; 3] {
@@ -163,19 +172,20 @@ fn lane_colours(status: u8) -> [u8; 3] {
 }
 
 #[test]
-fn direct_atlas_slots_and_colours() {
+fn direct_atlas_slots_and_colours() -> Result<(), &'static str> {
     for (arrows, codes) in ATLAS {
         let size = if arrows[2] == 0 { 2 } else { 3 };
         for i in 0..3usize.pow(size as u32) {
             let mut input = [(0, 0); 3];
             let mut colours = [0; 3];
             let mut n = i;
-            for k in 0..size {
-                colours[k] = 1 + (n % 3) as u8;
-                input[k] = (arrows[k], colours[k]);
+            let slots = input.get_mut(..size).ok_or("invalid atlas entry")?;
+            for ((slot, colour), arrow) in slots.iter_mut().zip(&mut colours).zip(arrows) {
+                *colour = 1 + (n % 3) as u8;
+                *slot = (arrow, *colour);
                 n /= 3;
             }
-            let packed = pack(&input[..size]);
+            let packed = pack(slots);
             let got = encode_lane(0, 1, packed, 0);
             if size == 3 && !(colours[0] == colours[1] && colours[1] == colours[2]) {
                 if let Some((_, shapes)) = got {
@@ -194,13 +204,18 @@ fn direct_atlas_slots_and_colours() {
             }
         }
     }
+    Ok(())
 }
 
-fn check_recolour(lane: Lane, target: u8, dim: i32, hl: bool) {
+fn check_recolour(lane: Lane, target: u8, dim: i32, hl: bool) -> Result<(), std::string::String> {
     let (st, codes) = lane;
     let colours = lane_colours(st);
-    let families = codes.map(wire_family);
-    let matched = (0..3).any(|s| families[s] == target && colours[s] != 0);
+    let [a, b, c] = codes.map(wire_family);
+    let families = [a?, b?, c?];
+    let matched = families
+        .into_iter()
+        .zip(colours)
+        .any(|(family, colour)| family == target && colour != 0);
     // One lane suffices to check frameBytes's header/count/length checks and
     // each active slot's wire code. The Java consumer is updated on track T2.
     let mut frame = [0; 81];
@@ -210,14 +225,14 @@ fn check_recolour(lane: Lane, target: u8, dim: i32, hl: bool) {
     frame[19..22].copy_from_slice(&codes);
     let mut expected = frame;
     let mut out = colours;
-    for s in 0..3 {
-        if codes[s] != 0 {
-            if target == families[s] {
+    for (s, ((colour, code), family)) in out.iter_mut().zip(codes).zip(families).enumerate() {
+        if code != 0 {
+            if target == family {
                 if hl {
-                    out[s] = 2;
+                    *colour = 2;
                 }
             } else if (dim == 2 && !(s == 0 && matched)) || (dim == 1 && !matched) {
-                out[s] = 3;
+                *colour = 3;
             }
         }
     }
@@ -230,45 +245,39 @@ fn check_recolour(lane: Lane, target: u8, dim: i32, hl: bool) {
         i32::from(matched)
     );
     assert_eq!(frame, expected);
+    Ok(())
 }
 
 const POSITIONS: [(i32, i32); 4] = [(0, 1), (0, 3), (1, 3), (2, 3)];
-const PERMUTATIONS: [[usize; 3]; 6] = [
-    [0, 1, 2],
-    [1, 0, 2],
-    [0, 2, 1],
-    [1, 2, 0],
-    [2, 0, 1],
-    [2, 1, 0],
-];
 
-fn check_permutations(sorted: &[Arrow]) -> usize {
-    let size = sorted.len();
-    let turns = match size {
-        1 => 1,
-        2 => 2,
-        _ => 6,
+fn check_permutations(sorted: &[Arrow]) -> Result<usize, std::string::String> {
+    let unpermuted = pack(sorted);
+    let words: &[i32] = match *sorted {
+        [_] => &[unpermuted],
+        [a, b] => &[unpermuted, pack(&[b, a])],
+        [a, b, c] => &[
+            unpermuted,
+            pack(&[b, a, c]),
+            pack(&[a, c, b]),
+            pack(&[b, c, a]),
+            pack(&[c, a, b]),
+            pack(&[c, b, a]),
+        ],
+        _ => return Err("expected one to three arrows".into()),
     };
-    let mut words = [0; 6];
     let mut input_families = 0;
     let mut cyan_families = 0u8;
     let mut mask = 0u16;
     for &(a, c) in sorted {
         mask |= 1 << a;
-        input_families |= 1 << wire_family(a);
+        let family = wire_family(a)?;
+        input_families |= 1 << family;
         if c == 2 {
-            cyan_families |= 1 << wire_family(a);
+            cyan_families |= 1 << family;
         }
     }
-    for (p, word) in words[..turns].iter_mut().enumerate() {
-        let mut ordered = [(0, 0); 3];
-        for i in 0..size {
-            ordered[i] = sorted[PERMUTATIONS[p][i]];
-        }
-        *word = pack(&ordered[..size]);
-    }
-    let legacy = if size == 1 {
-        Some((1, [sorted[0].0, 0, 0]))
+    let legacy = if let [only] = sorted {
+        Some((1, [only.0, 0, 0]))
     } else {
         ATLAS
             .iter()
@@ -278,12 +287,14 @@ fn check_permutations(sorted: &[Arrow]) -> usize {
                     .fold(0u16, |m, &a| m | (1 << a))
                     == mask
             })
-            .map(|(_, codes)| (if size == 2 { 5 } else { 21 }, *codes))
+            .map(|(_, codes)| (if sorted.len() == 2 { 5 } else { 21 }, *codes))
     };
+    let mut checked = 0usize;
     for (index, count) in POSITIONS {
-        for hint in 0..=8 {
-            let canonical = encode_lane(index, count, words[0], hint);
-            for &packed in &words[..turns] {
+        for (hint, target) in (0..=8).zip((1..=4).cycle()) {
+            let canonical = encode_lane(index, count, unpermuted, hint);
+            for &packed in words {
+                checked = checked.checked_add(1).ok_or("lane case count overflow")?;
                 let got = encode_lane(index, count, packed, hint);
                 // ⑦ All permutations agree. ⑩ No inferred legacy colours,
                 // geometric hints or dropped arrows, even for adversarial colours.
@@ -292,17 +303,15 @@ fn check_permutations(sorted: &[Arrow]) -> usize {
                 // ⑧ Unbound/derived CP maneuvers can only supply zero to JNI.
                 // With opposing equally ranked arrows the only valid discriminator
                 // for zero is lane geometry. Single and interior lanes conflict.
-                if size == 2
-                    && hint == 0
-                    && sorted[0].1 == sorted[1].1
-                    && input_families == (1 << 2 | 1 << 3)
-                {
-                    let expected = match (index, count) {
-                        (0, 3) => Some((sorted[1].1, [sorted[1].0, 0, 0])),
-                        (2, 3) => Some((sorted[0].1, [sorted[0].0, 0, 0])),
-                        _ => None,
-                    };
-                    assert_eq!(got, expected);
+                if let [a, b] = sorted {
+                    if hint == 0 && a.1 == b.1 && input_families == (1 << 2 | 1 << 3) {
+                        let expected = match (index, count) {
+                            (0, 3) => Some((b.1, [b.0, 0, 0])),
+                            (2, 3) => Some((a.1, [a.0, 0, 0])),
+                            _ => None,
+                        };
+                        assert_eq!(got, expected);
+                    }
                 }
                 if cyan_families.is_power_of_two() {
                     assert!(got.is_some());
@@ -315,13 +324,13 @@ fn check_permutations(sorted: &[Arrow]) -> usize {
                 assert!(!matches!(st, 7 | 11));
                 assert!(!(colours[0] == 3 && colours[1..].contains(&2)));
                 assert_ne!(codes[0], 0);
-                for s in 0..3 {
-                    let f = wire_family(codes[s]);
-                    assert_eq!(f != 0, colours[s] != 0);
+                for (code, colour) in codes.into_iter().zip(colours) {
+                    let f = wire_family(code)?;
+                    assert_eq!(f != 0, colour != 0);
                     if f != 0 {
                         assert!(input_families & (1 << f) != 0);
-                        assert!(codes[1] == 0 || codes[s] > 8);
-                        if colours[s] == 2 {
+                        assert!(codes[1] == 0 || code > 8);
+                        if colour == 2 {
                             kept_cyan |= 1 << f;
                         }
                     }
@@ -333,29 +342,29 @@ fn check_permutations(sorted: &[Arrow]) -> usize {
                 // bits and all untouched bytes across the full matrix.
                 check_recolour(
                     (st, codes),
-                    (hint % 4 + 1) as u8,
-                    (index + hint) % 3,
+                    target,
+                    index.checked_add(hint).ok_or("lane hint overflow")? % 3,
                     hint % 2 == 0,
-                );
+                )?;
             }
         }
     }
-    turns * 4 * 9
+    Ok(checked)
 }
 
 #[test]
-fn exhaustive_345600() {
+fn exhaustive_345600() -> Result<(), std::string::String> {
     let start = std::time::Instant::now();
     let mut count = [0; 3];
     for a in 1..=8 {
         for ca in 1..=3 {
-            count[0] += check_permutations(&[(a, ca)]);
+            count[0] += check_permutations(&[(a, ca)])?;
             for b in a + 1..=8 {
                 for cb in 1..=3 {
-                    count[1] += check_permutations(&[(a, ca), (b, cb)]);
+                    count[1] += check_permutations(&[(a, ca), (b, cb)])?;
                     for c in b + 1..=8 {
                         for cc in 1..=3 {
-                            count[2] += check_permutations(&[(a, ca), (b, cb), (c, cc)]);
+                            count[2] += check_permutations(&[(a, ca), (b, cb), (c, cc)])?;
                         }
                     }
                 }
@@ -364,6 +373,7 @@ fn exhaustive_345600() {
     }
     assert_eq!(count, [864, 18_144, 326_592]);
     std::println!("345,600 cases / 10 invariants: {:?}", start.elapsed());
+    Ok(())
 }
 
 #[test]
@@ -410,7 +420,7 @@ fn input_validation_and_family_collapsing() {
 }
 
 #[test]
-fn recolour_bounds_and_third_slot() {
+fn recolour_bounds_and_third_slot() -> Result<(), &'static str> {
     let mut frame = [0x55; 256];
     frame[0] = 0xf1;
     frame[1] = 16;
@@ -423,7 +433,8 @@ fn recolour_bounds_and_third_slot() {
         short[0] = 0xf1;
         short[1] = 1;
         let before = short;
-        assert_eq!(recolour_frame(&mut short[..n], 2, 0, true), -1);
+        let prefix = short.get_mut(..n).ok_or("short frame fixture length")?;
+        assert_eq!(recolour_frame(prefix, 2, 0, true), -1);
         assert_eq!(short, before);
     }
     for n in [257usize, 258, 512] {
@@ -431,14 +442,17 @@ fn recolour_bounds_and_third_slot() {
         for (i, b) in wide.iter_mut().enumerate() {
             *b = ((i * 29) ^ 0x5a) as u8;
         }
-        wide[0] = 0xf1;
-        wide[1] = 16;
-        wide[18] = 0xf3;
-        wide[64..67].copy_from_slice(&[47, 49, 53]);
-        let tail_before = wide[67..].to_vec();
+        let header = wide
+            .first_chunk_mut::<67>()
+            .ok_or("missing wide frame header")?;
+        header[0] = 0xf1;
+        header[1] = 16;
+        header[18] = 0xf3;
+        header[64..67].copy_from_slice(&[47, 49, 53]);
+        let tail_before = wide.get(67..).ok_or("missing wide frame tail")?.to_vec();
         assert_eq!(recolour_frame(&mut wide, 3, 0, true), 1);
-        assert_eq!(wide[18], 0xe1);
-        assert_eq!(&wide[67..], tail_before.as_slice());
+        assert_eq!(wide.get(18), Some(&0xe1));
+        assert_eq!(wide.get(67..), Some(tail_before.as_slice()));
     }
     for (tag, count, fam) in [
         (0, 1, 1),
@@ -453,6 +467,7 @@ fn recolour_bounds_and_third_slot() {
         assert_eq!(recolour_frame(&mut frame, fam, 0, true), -1);
         assert_eq!(frame, before);
     }
+    Ok(())
 }
 
 #[test]
@@ -616,7 +631,7 @@ mod jni_contract {
         methods: *const NativeMethod,
         count: i32,
     ) -> i32 {
-        if PENDING.get() || FRAMES.get() != 1 || methods.is_null() || count != 6 {
+        if PENDING.get() || FRAMES.get() != 1 || methods.is_null() || count != 11 {
             fault("RegisterNatives contract");
             return -1;
         }
@@ -769,14 +784,18 @@ mod jni_contract {
                 )
             };
             assert_eq!(rc, 1, "count={count} len={min_len} must succeed");
-            assert_eq!(exact.data[(3 + index) as usize], 0x15);
+            assert_eq!(exact.data.get((3 + index) as usize), Some(&0x15));
             let at = (19 + index * 3) as usize;
-            assert_eq!(&exact.data[at..at + 3], &[0x2f, 0x31, 0x35]);
+            assert_eq!(
+                exact.data.get(at..at + 3),
+                Some([0x2f, 0x31, 0x35].as_slice())
+            );
         }
     }
 
     #[test]
-    fn native_recolour_wide_frames_aliasing_and_untouched_output_on_error() {
+    fn native_recolour_wide_frames_aliasing_and_untouched_output_on_error(
+    ) -> Result<(), &'static str> {
         let _check = reset();
         let slots = make_slots();
         let mut funcs = slots.as_ptr();
@@ -787,8 +806,13 @@ mod jni_contract {
                 len,
                 data: [0; 600],
             };
-            for i in 0..len as usize {
-                src.data[i] = ((i * 37) ^ 0x5a) as u8;
+            let width = len as usize;
+            let bytes = src
+                .data
+                .get_mut(..width)
+                .ok_or("invalid mock frame length")?;
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                *byte = ((i * 37) ^ 0x5a) as u8;
             }
             src.data[0] = 0xf1;
             src.data[1] = 1;
@@ -814,14 +838,15 @@ mod jni_contract {
             assert_eq!(out.data[3], 0xe1);
             assert_eq!(src.data[3], 0xd3);
             assert_eq!(&out.data[..3], &src.data[..3]);
-            assert_eq!(&out.data[4..len as usize], &src.data[4..len as usize]);
+            let produced = out.data.get(..width).ok_or("invalid JNI output length")?;
+            assert_eq!(produced.get(4..), src.data.get(4..width));
 
             // source == output aliasing on wide frame
             let src_ptr = (&mut src as *mut MockBytes).cast::<c_void>();
             let rc =
                 unsafe { native_recolour_frame(env, ptr::null_mut(), src_ptr, 3, 2, 1, src_ptr) };
             assert_eq!(rc, 1, "aliased len={len}");
-            assert_eq!(&src.data[..len as usize], &out.data[..len as usize]);
+            assert_eq!(src.data.get(..width), Some(produced));
         }
 
         // matches < 0 must leave output completely untouched without any writes
@@ -849,6 +874,7 @@ mod jni_contract {
         assert_eq!(rc, -1);
         assert_eq!(WRITES.with(Cell::get), writes_before);
         assert!(untouched_out.data[..512].iter().all(|&b| b == 0xee));
+        Ok(())
     }
 
     #[test]

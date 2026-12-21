@@ -17,7 +17,7 @@ import android.widget.TextView;
 
 /** The confirmation belongs to the installed APK. The notes compare product releases. */
 final class WhatsNew {
-    static final String RELEASE_RANGE = "1.0.0 → 1.0.1";
+    static final String RELEASE_RANGE = "1.0.1 → 1.0.2";
     private static final String BUILD = About.VERSION + "/" + About.VERSION_CODE;
     private final MainActivity app;
     private AlertDialog window;
@@ -143,7 +143,8 @@ final class WhatsNew {
         card.addView(header, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout body = new LinearLayout(app);
         body.setOrientation(LinearLayout.VERTICAL);
-        examples = new GuidanceExamples(app, null, height < 400 ? 110 : 138);
+        examples = new GuidanceExamples(app, null, height < 400 ? 110 : 138,
+                new int[]{GuidanceDiagram.CRAWL, GuidanceDiagram.TUNNEL, GuidanceDiagram.SPLIT});
         examples.update(status);
         body.addView(examples);
         releaseNotes(body);
@@ -224,35 +225,32 @@ final class WhatsNew {
     // This is one release comparison. Trial numbers only decide when the
     // window opens. The product changes are the same for every upgrade path.
     private void releaseNotes(LinearLayout body) {
-        item(body, t("터널 보정 · AA와 CarPlay", "Tunnel correction · AA and CarPlay"),
-                t("공통 설정 → 안내 보정에서 켤 수 있습니다. 순정 내비가 터널 진입을 알리면 차속에 맞춰 거리를 보완하고, 정차하면 거리를 유지합니다. 출구 신호에서 자동 계산을 멈춥니다.",
-                  "Enable this in General → Guidance adjustments. In a tunnel, distance follows vehicle speed and pauses in traffic. The factory map signals when to start and stop correction."));
-        item(body, t("목적지 앞에서 안내가 끝날 때", "When guidance ends near your destination"),
-                t("‘도착 안내 유지’를 켜면 차속과 남은 거리로 도착을 추정합니다. 안내 종료 후 10m 안에서 3초간 정차해도 도착 기호가 3초간 보입니다. 근처에서 직접 취소해도 표시될 수 있습니다.",
-                  "Keep guidance until arrival uses speed and distance. After guidance ends, a 3-second stop within 10 m also shows the arrival icon for 3 seconds. Cancelling nearby can trigger it too."));
-        item(body, t("교차로 추천 차선", "Lane recommendations"),
-                t("Android Auto → 계기판·HUD 차선 안내에서 기존 순정 차선 외에 ‘추천 추정’을 선택할 수 있습니다. AA가 추천을 보내지 않으면 앞 교차로의 직진은 흰색, 회전할 차선은 파란색으로 표시합니다. 판단이 어려우면 순정 표시를 유지합니다.",
-                  "In Android Auto → Cluster and HUD lanes, choose Estimate lanes to add highlights to factory lanes when AA sends none. White marks through lanes and blue marks the turn. Uncertain matches keep the factory markings."));
-        item(body, t("AA 회전 안내와 필터", "AA turns and filters"),
-                t("공통 설정에서 프리셋 1은 회전 유지를, 2는 최소 보정을 우선합니다. 직접 만든 필터도 USB로 옮길 수 있습니다. Android Auto 탭에서는 회전교차로 방향을 자동 또는 수동으로 정합니다.",
-                  "In General, preset 1 prioritizes turns and preset 2 makes minimal corrections. Transfer custom filters by USB. In Android Auto, select the roundabout direction or leave it on Auto."));
-        item(body, t("순정 경고 막대 우선", "Factory warning priority"),
-                t("순정 카메라 거리로 막대를 표시하고 경고가 끝나면 유효한 회전 막대로 돌아옵니다. 공통 설정에서 우선순위를 바꿀 수 있습니다.",
-                  "The gauge uses the factory camera distance. After the warning, it returns to the current turn if still valid. Change priority in General."));
-        item(body, t("차량별 공조 온도", "Vehicle temperature limits"),
-                t("AA와 CarPlay에서 차량 사양에 맞춰 온도 범위를 정합니다. 사양 확인이 늦으면 다시 연결할 때 반영됩니다.",
-                  "AA and CarPlay use the temperature range reported by your car. If detection finishes late, reconnect to refresh the range."));
-        item(body, t("주야간 테마와 안내 예시", "Day and night themes and guidance examples"),
-                t("단풍 앱은 차량 시스템에 맞춰 밝거나 어둡게 바뀝니다. 지도 테마는 따로 정합니다. 이 창과 설정 화면의 예시도 선택에 따라 바뀝니다.",
-                  "The manager follows system day and night mode. Map appearance is a separate setting. The illustrations here and in settings reflect your selections."));
-        item(body, t("시동 안내 자동 확인", "Automatic startup confirmation"),
-                t("처음에는 꺼져 있습니다. 공통 설정에서 켜면 P단 정차와 순정 안내창을 확인한 뒤에만 동작합니다. 다른 패키지가 처리하면 건너뜁니다.",
-                  "Off by default. When enabled in General, it checks that the car is stopped in Park and the factory notice is visible. It skips notices handled by another package."));
-        item(body, t("자동 오류 기록", "Automatic error logs"),
-                t("일반 기록을 꺼도 최근 1분의 진단 기록을 메모리에 둡니다. 반복적인 화면 재시작 등 이상 징후를 감지하면 차량에 최대 10건을 보관하고 오래된 순서로 교체합니다.",
-                  "Even with recording off, the last minute of diagnostics stays in memory. When a fault such as repeated screen restarts is detected, the vehicle keeps up to 10 logs, replacing the oldest first."));
-        item(body, t("정차 후 USB에 저장", "Save to USB when parked"),
-                t("미저장 오류가 있으면 AA·CarPlay를 시작할 때 알려 드립니다. 기록 탭에서 USB에 저장하세요. 자동 전송은 없습니다. 미저장 기록을 지우면 일반 기록과 오류 기록이 함께 지워집니다.",
-                  "AA and CarPlay remind you about unsaved errors. Use Logs to save them to USB. Nothing is sent automatically. Deleting unsaved logs clears both regular and error logs."));
+        item(body, t("목적지까지 천천히 이동할 때", "Approaching your destination slowly"),
+                t("AA와 CarPlay에서 ‘도착 안내 유지’를 켜면 내비 안내가 먼저 끝나도 이동이 확인되는 동안 최대 1분까지 남은 거리를 계산합니다. 목적지 근처에서 직접 취소해도 도착으로 추정할 수 있습니다.",
+                  "With arrival hold on, AA and CarPlay can keep estimating distance for up to one minute after guidance ends if movement continues. Cancelling nearby can also trigger an arrival."));
+        item(body, t("터널 출구 신호 재확인", "Checking the tunnel exit again"),
+                t("순정 내비의 출구 신호를 한 번 놓쳐도 다시 전달합니다. 도착과 터널 보정은 공통 설정 → 안내 보정에서 따로 켤 수 있습니다.",
+                  "The factory map’s exit signal is relayed again in case the first update was missed. Enable arrival and tunnel correction separately in General → Guidance adjustments."));
+        item(body, t("와이드 화면에서 순정 분할 사용", "Factory split screen on wide displays"),
+                t("분할 설정을 바꾼 뒤에는 다시 연결하세요. CarPlay는 분할 중 순정 모드(S0)를 쓰고 전체 화면으로 다시 연결하면 저장한 배치를 불러옵니다. 일부 휴대전화에서는 AA 공조 버튼이 숨겨집니다.",
+                  "Reconnect after changing split screen. CarPlay uses stock S0 in split screen and restores your saved layout on the next full-screen connection. Some phones may hide AA climate controls."));
+        item(body, t("간소해진 연결 설정", "Simpler connection settings"),
+            t("AA는 6.1과 공조를 자동으로 요청합니다. CarPlay 공조·테마는 무선 연결과 1920×720 전체 화면이 필요합니다. 무선 연결 안정화는 기본으로 켜지고 블루투스는 차량이 관리합니다.",
+              "Android Auto requests 6.1 and climate controls automatically. CarPlay climate and themes require wireless projection and a full 1920×720 display. Wireless connection stabilization is on by default. The car manages Bluetooth."));
+        item(body, t("같은 휴대전화로 돌아올 때", "Returning with the same phone"),
+                t("무선 연결이 잠시 끊기면 이전 화면으로 복귀를 시도합니다. 통화와 카메라가 우선입니다. 진단 → 연결에서 최근 연결 단계와 화면을 열지 못한 이유를 확인하세요.",
+                  "After a short wireless drop, Danpung tries to reopen AA or CarPlay. Calls and cameras take priority. Diagnostics → Link shows the last attempt and any reason the screen was held."));
+        item(body, t("열선·통풍 버튼이 비활성일 때", "When a seat control is unavailable"),
+                t("정차 중 진단 → 공조에서 좌석을 누르면 장착 여부와 제어 조건이 보입니다. 버튼별 상태 보기에서 연결 직후와 최근 상태를 비교하세요.",
+                  "While parked, tap a seat in Diagnostics → Climate to check equipment and control availability. Open button details to compare the initial and latest readings."));
+        item(body, t("적용을 확인하지 못한 파일", "When a patch is unconfirmed"),
+                t("진단 → 무결성에서 패치 적용 수와 실제 파일을 비교합니다. 순정 파일 대조 보기에서 구성품별 차이를 확인할 수 있습니다. 다시 빌드한 뒤에도 적용 상태를 확인합니다.",
+                  "Diagnostics → Integrity compares reported patches with the files in use. Open original file matches to check each component. The app checks the result again after a rebuild."));
+        item(body, t("오류 발생 후의 변화", "What happened after an error"),
+                t("오류 직전 1분의 기록과 함께 감지 직후의 상태 변화도 남깁니다. 정차 후 기록 → USB 저장으로 내보내세요. 외부로 자동 전송하지 않습니다.",
+                  "Error logs include the preceding minute and a summary of changes after detection. While parked, use Logs → Save to USB. Nothing is sent automatically."));
+        item(body, t("설치한 버전과 현재 모드", "Installed build and current mode"),
+                t("상단에 정식판·시험판과 일반·개발 모드를 구분해 표시합니다. 일반 모드로 전환할 때 바뀌는 CarPlay 설정도 미리 알려 드립니다.",
+                  "The header separates official and test builds from standard and developer modes. Review any CarPlay changes before switching to standard mode."));
     }
 }

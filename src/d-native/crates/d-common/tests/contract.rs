@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 #[test]
 fn settings_surface_is_writable_and_unique() {
-    assert_eq!(settings::PUBLIC.len(), 30);
+    assert_eq!(settings::PUBLIC.len(), 24);
     assert_eq!(settings::AA_ROUNDABOUT.default, "auto");
     assert_eq!(settings::WARN_GUARD.default, "on");
     assert_eq!(settings::BOOT_CONFIRM.default, "off");
@@ -18,9 +18,18 @@ fn settings_surface_is_writable_and_unique() {
     assert_eq!(settings::retired::ALWAYS_LANES, "persist.danpung.lanes.always");
     assert!(settings::PUBLIC.iter().all(|s| s.key != "cp_vehicle"));
     assert_eq!(settings::retired::CP_VEHICLE, "persist.danpung.cp.vehicle");
-    assert_eq!((settings::CP_CLIMATE.default, settings::CP_THEME.default), ("off", "off"));
+    assert_eq!((settings::CP_CLIMATE.default, settings::CP_THEME.default), ("on", "on"));
+    assert_eq!(settings::INTERNAL.len(), 6);
+    for flag in settings::INTERNAL {
+        assert!(!settings::PUBLIC.iter().any(|entry| entry.key == flag.key));
+        assert_eq!(flag.default, match flag.key {
+            "aa_version" => "6.1",
+            "cp_keepbt" => "off",
+            _ => "on",
+        });
+    }
     let mut all = BTreeSet::new();
-    for setting in settings::PUBLIC {
+    for setting in settings::PUBLIC.into_iter().chain(settings::INTERNAL) {
         assert!(setting.property.len() <= settings::MAX_WRITABLE_PROPERTY_BYTES, "{}", setting.key);
         assert!(Safe::new(setting.property).is_ok(), "{}", setting.property);
         assert!(!setting.default.is_empty(), "{}", setting.key);
@@ -46,7 +55,7 @@ fn transaction_and_wire_constants() {
     assert_eq!(&dcc4::MAGIC, b"DCC4");
     assert_eq!(dcc4::OP_COUNT, usize::from(dcc4::ops::SET_STEER_HEAT) + 1);
     assert_eq!((dcc4::ops::READ, dcc4::ops::SET_FAN), (0, 22));
-    assert!(climate_wire::HEADER_BYTES < climate_wire::MAX_PAYLOAD_BYTES);
+    const { assert!(climate_wire::HEADER_BYTES < climate_wire::MAX_PAYLOAD_BYTES) };
     assert_eq!((climate_wire::dcl1::HELLO, climate_wire::dcb1::CALL), (0x01, 0x40));
 }
 
@@ -79,11 +88,13 @@ fn casper_display_contract() {
     for bound in [ax1_kr::PHYSICAL_MM_SETTING_MIN, ax1_kr::PHYSICAL_MM_SETTING_MAX] {
         assert_eq!(bound % ax1_kr::PHYSICAL_MM_STEP, 0);
     }
-    assert!(ax1_kr::PHYSICAL_MM_REPORTED_MIN <= ax1_kr::PHYSICAL_MM_SETTING_MIN);
-    assert!(ax1_kr::PHYSICAL_MM_SETTING_MAX <= ax1_kr::PHYSICAL_MM_REPORTED_MAX);
+    const {
+        assert!(ax1_kr::PHYSICAL_MM_REPORTED_MIN <= ax1_kr::PHYSICAL_MM_SETTING_MIN);
+        assert!(ax1_kr::PHYSICAL_MM_SETTING_MAX <= ax1_kr::PHYSICAL_MM_REPORTED_MAX);
+        assert!(!ax1_kr::TOUCH_INVERSE_TRANSFORM);
+    }
     assert_eq!(ax1_kr::TOUCH_LOGICAL_MIN, 0);
     assert_eq!(ax1_kr::TOUCH_LOGICAL_MAX, (1 << (ax1_kr::TOUCH_REPORT_BITS - 1)) - 1);
-    assert!(!ax1_kr::TOUCH_INVERSE_TRANSFORM);
     let [panel_w, panel_h] = ax1_kr::PANEL_PIXELS;
     let [surface_w, surface_h] = ax1_kr::GPM_SURFACE_PIXELS;
     assert!(surface_w <= panel_w && surface_h <= panel_h);

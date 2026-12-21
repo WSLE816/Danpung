@@ -3,7 +3,9 @@
 //! retrospective health log use the same admission rules, including unknown
 //! OEM tags carrying a recognized numeric envelope.
 
-use super::{high_signal, numeric_diagnostic, BASIC_TAG_SPEC, DETAIL_TAG_SPEC};
+use super::{high_signal, BASIC_TAG_SPEC, DETAIL_TAG_SPEC};
+#[cfg(test)]
+use super::shared::numeric_diagnostic;
 use crate::sys::logger::Entry;
 
 #[derive(Clone, Copy)]
@@ -129,7 +131,7 @@ impl Route {
         }
         let signal = high_signal(tag, msg);
         Self {
-            basic: self.basic || signal && numeric_diagnostic(tag, msg).is_some(),
+            basic: self.basic || signal && super::shared::has_numeric_diagnostic(tag, msg),
             detail: self.detail || signal,
         }
     }

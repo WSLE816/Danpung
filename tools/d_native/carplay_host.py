@@ -52,8 +52,8 @@ def build_host(out):
                         WORKSPACE / "crates/d-carplay/tests/queue_frame.c",
                         artifact, "-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl",
                         "-o", harness], env=env, check=True)
-        stock_display = dict(uuid="Main", widthPixels=1280, heightPixels=720,
-                             widthPhysical=240, heightPhysical=135, viewArea={"widthPixels": 1280})
+        stock_display = dict(uuid="Main", widthPixels=1920, heightPixels=720,
+                             widthPhysical=292, heightPhysical=110, viewArea={"widthPixels": 1920})
         (scratch / "stock.bplist").write_bytes(plistlib.dumps({"displays": [stock_display]},
                                                               fmt=plistlib.FMT_BINARY))
         subprocess.run([harness, scratch], cwd=scratch, check=True, timeout=30)
@@ -62,11 +62,10 @@ def build_host(out):
         panel = overlay["displayPanels"][0]
         if (main["uuid"], cluster["uuid"], cluster["type"]) != ("Center_Display", "Cluster_Display", 111):
             raise ValueError("S2 주 화면 또는 클러스터 불일치")
-        for key in ("widthPhysical", "heightPhysical"):
-            if main[key] != panel[key]:
-                raise ValueError(f"패널 물리 치수 불일치 {key}")
-        if set(main) & {"widthPixels", "heightPixels", "viewArea", "viewAreas"}:
-            raise ValueError("캐스퍼 순정 픽셀 또는 viewArea 덮어쓰기")
+        if (panel["widthPhysical"], panel["heightPhysical"]) != (292, 110):
+            raise ValueError("S2 와이드 화면 물리 치수 불일치")
+        if set(main) & {"widthPixels", "heightPixels", "viewArea"} or main["viewAreas"][0]["widthPixels"] != 1920:
+            raise ValueError("S2 와이드 전체 화면 영역 불일치")
         with tempfile.TemporaryDirectory(dir=out) as stage:
             dest = Path(stage) / filename
             shutil.copyfile(artifact, dest)

@@ -1,4 +1,4 @@
-    invoke-static {}, Lkr/danpung/DanpungAaSide;->isCompactActive()Z
+    invoke-static {}, Lkr/danpung/DanpungAaSide;->needsTouchMapping()Z
 
     move-result v0
 

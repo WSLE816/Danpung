@@ -122,5 +122,11 @@ int run_wireless(const char *mode) {
     /* An expired power boundary cannot authorize a delayed wireless action. */
     if (registered(&env, &token, 61, 1, -2, 1, 0, 0, 0) != 0 ||
         registered(&env, &token, 61, 2, 0, 2, 0, 0, 0) != -1) return 104;
+    /* 0.25 mi and 0.250 mi differ in precision. Keep the high digits on ARM32. */
+    if (registered(&env, &token, 94, 402, 1, 2, 0, 25, 0) != 7 ||
+        registered(&env, &token, 94, 402, 1, 3, 0, 250, 0) != 1 ||
+        registered(&env, &token, 94, 20, 2, 10, 0, 350000000001LL, 0) != 8 ||
+        registered(&env, &token, 94, 0, 0, 1, 0, 1, 0) != 10 ||
+        registered(&env, &token, 94, 0, 0, 1, 0, 1, 1) != -1) return 105;
     return 0;
 }

@@ -23,8 +23,12 @@ flowchart TD
 
 | 구분 | 설정/속성 위치 | 값 범위 | 실제 소비자 및 역할 |
 |---|---|---|---|
-| **사용자 프로젝션 버전 요청** (`aa_version`) | `settings.conf` / `persist.danpung.aa.version` / `/data/nemesis/danpung-control/aa_version` | `1.6` 또는 `6.1` (기본 `6.1`) | `libautoreceiver_infobank.so`의 `danpung_aa_request`가 GAL `VERSION_REQUEST` 패킷에 실어 **휴대전화**에 협상하는 AA 프로젝션 프로토콜 버전. `1.6`은 순정 호환 폴백이며 `6.1`에서만 AA Hero 공조(채널 13)가 활성화된다. |
+| **휴대전화에 요청하는 AA 버전** (`aa_version`) | [공통 내부 플래그](climate-theme.md)와 `/data/nemesis/danpung-control/aa_version` | 1.0.2-r2는 `6.1` 고정 | `libautoreceiver_infobank.so`의 `danpung_aa_request`가 GAL `VERSION_REQUEST`에 실어 보낸다. `1.6`은 이전 버전의 선택값이자 순정 호환 경로다. 6.1을 요청해도 실제 공조 선언과 채널 13 활성화는 따로 확인한다. |
 | **GPM 내부 플랫폼 프로토콜 분기** (`ro.protocol.version`) | 시스템 속성 / `HKMC_GPM` 내부 헬퍼(`d.bF()`) | V039 순정 `14` (`0x0e`) vs 신형 `15` (`0x0f`) | `HKMC_GPM` Java 코드 내부에서 Wi-Fi 버전 요청 포맷, `mAudioSinks_AAC` 활성화, `BluetoothEndpoint` 인증 콜백, `VideoSink` JNI 시그니처, `GalReceiver.doStop` 종료 훅, TLS 시계 보정 등을 일괄 분기하는 **OEM 내부 플랫폼 분기 값**. |
+
+1.0.2-r2의 [AA 연결 어댑터](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java)는 Wi-Fi 주소와 BSSID를 `getWiFiInfo`에서 같은 임대 정보로 읽는다. 주소별 두 읽기 함수에 붙였던 훅은 제거했다. 연결된 스레드를 확인할 때 필드 위치만 재사용하고 현재 표와 소켓 객체를 새로 확인한다.
+
+이전 휴대전화가 선택된 채 남아 있으면 GPM의 연결 모드와 상태를 [Rust](../../src/d-native/crates/d-wireless/src/wireless_ap.rs)에서 사용 중·유휴·미확인으로 나눈다. 음수나 읽기 실패는 미확인이다. 이전 휴대전화의 SPP 연결이 없고 선택이 바뀌지 않았으며 GPM이 유휴이고 DiPO 상태도 정확히 0일 때만 새 요청을 계속한다. 새 기기가 선택되면 과거 작업을 중단한다.
 
 ### 1.2 전역 `ro.protocol.version=15` 부작용 감사표 및 3대 영역 결정
 

@@ -40,7 +40,9 @@ final class GuidancePreview {
 
     boolean ready(int scene) {
         switch (scene) {
+            case SPLIT: return true;
             case TUNNEL: return tunnel != UNKNOWN;
+            case CRAWL:
             case ARRIVAL: return arrival != UNKNOWN;
             case LANES: return lanes != UNKNOWN && (lanes != ESTIMATE || policy != null);
             default: return policy != null;
@@ -58,12 +60,21 @@ final class GuidancePreview {
     String caption(int scene) {
         if (!ready(scene)) return t("설정을 확인한 뒤 예시가 표시됩니다.", "Waiting for confirmed settings.");
         switch (scene) {
+            case SPLIT:
+                return t("1920×720 예시  ·  파란색은 휴대전화, 주황색은 순정 화면입니다. 분할 설정을 바꾸면 다시 연결하세요.",
+                        "1920×720 example  ·  Blue shows the phone, orange the car. Reconnect after changing split screen in the car.");
             case TUNNEL:
                 return tunnel == OFF
                         ? t("꺼짐 · 이 예시에서는 정차 중에도 휴대전화가 남은 거리를 줄입니다. 단풍은 그 값을 그대로 표시합니다.",
                             "Off · This phone keeps counting down in traffic. Danpung passes through the reported distance.")
                         : t("켜짐 · 순정 터널 신호에 따라 차속으로 거리를 계산합니다. 정차 중에는 350m를 유지하고 출구에서 계산을 멈춥니다.",
                             "On · Factory entry starts speed correction. Distance pauses at 350 m when stopped. The exit signal ends automatic updates.");
+            case CRAWL:
+                return arrival == OFF
+                        ? t("도착 안내 유지 꺼짐 · 목적지 40m 앞에서 AA 안내가 끝나면 거리 보정을 시작하지 않습니다.",
+                            "Arrival hold off · When AA guidance ends 40 m from the destination, no distance is estimated.")
+                        : t("도착 안내 유지 켜짐 · 40m 앞에서 안내가 끝나도 시속 5km로 계속 이동하면 약 29초 후 도착으로 추정합니다.",
+                            "Arrival hold on · If guidance ends with 40 m left, driving at 5 km/h gives an estimated arrival about 29 seconds later.");
             case ARRIVAL:
                 return arrival == OFF
                         ? t("꺼짐 · AA 안내가 종료되면 남은 거리를 추정하지 않습니다. CarPlay의 직접 도착 신호는 그대로 표시합니다.",

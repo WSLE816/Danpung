@@ -13,19 +13,20 @@ static void write_blob(const char *prefix, int mode, void *data, unsigned len) {
     assert(out && fwrite(data, 1, len, out) == len && !fclose(out));
 }
 
-static void check_session(int wireless, int climate, int theme, int caps, int height, int expected) {
+static void check_session(int wireless, int climate, int theme, int caps, int height, int expected, int limited) {
     uint8_t policy[24] = {0x32, 0x50, 0x43, 0x44, 2, 2, 2, 0};
     for (int i = 0; i < 4; i++) policy[8 + i] = (uint32_t)caps >> (8 * i);
-    policy[13] = 5; /* AX1 1280 px */
-    policy[14] = 1 | (climate << 1) | (theme << 2) | 32;
+    policy[12] = limited == 1 ? 0 : 128;
+    policy[13] = limited == 1 ? 5 : 7;
+    policy[14] = (climate << 1) | (theme << 2) | (limited == 1 ? 1 : limited == 2 ? 32 : 0);
     policy[18] = (uint8_t)height;
     policy[19] = (uint8_t)(height >> 8);
     policy[21] = 255;
     DcpHostSession *s = dcp_host_new();
     assert(s && dcp_host_info(s, policy, sizeof(policy), wireless, 1) == expected);
     int approved = dcp_host_setup(s, 15);
-    /* Compact auto dock leaves VIEW_AREAS (bit 2) with the stock screen. */
-    assert(approved == (expected == 0 ? -1 : expected == 1 ? 1 : 11));
+    /* Only wide full-screen sessions admit VSP. */
+    assert(approved == (expected == 0 ? -1 : expected == 1 ? 5 : 15));
     assert(dcp_host_accepts_port(s, 7130) == (expected != 0));
     assert(dcp_host_accepts_port(s, 7132) == (expected == 2));
     assert(dcp_host_accepts_port(s, 7135) == (expected == 2));
@@ -34,14 +35,9 @@ static void check_session(int wireless, int climate, int theme, int caps, int he
     int active = 0;
     for (int i = 0; i < 4; ++i) if (tickets[i]) active |= 1 << i;
     assert(active == (expected == 2 ? 13 : expected));
-    DcpDimensions current = {960, 720}, maximum = {1280, 720}, defaults = {240, 135};
-    DcpDimensions display = {0}, panel = {0};
-    assert(dcp_host_ax1_physical(s, current, maximum, defaults, &display, &panel) == (expected != 0));
-    if (expected) {
-        int mm = height < 100 ? 100 : height > 400 ? 400 : ((height + 2) / 5) * 5;
-        assert(display.height == mm && display.width == (mm * 960 + 360) / 720);
-        assert(panel.width == display.width && panel.height == display.height);
-    }
+    DcpDimensions maximum = {limited == 1 ? 1280 : 1920, 720};
+    DcpDimensions defaults = {292, 110}, display = {0}, panel = {0};
+    assert(dcp_host_ax1_physical(s, maximum, maximum, defaults, &display, &panel) == 0);
     if (height == 203 || !expected) {
         unsigned char stock[1024], overlay[8192], catalog[20000];
         FILE *in = fopen("stock.bplist", "rb");
@@ -76,12 +72,16 @@ static void check_link(const char *dir) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    check_session(0, 1, 1, 0x1fffffff, 203, 0);
-    check_session(1, 0, 1, 0x1fffffff, 203, 0);
-    check_session(1, 1, 1, -1, 203, 0);
+    check_session(0, 1, 1, 0x1fffffff, 203, 0, 0);
+    check_session(1, 0, 1, 0x1fffffff, 203, 0, 0);
+    check_session(1, 1, 1, -1, 203, 0, 0);
     for (int h = 97; h <= 403; ++h) {
-        check_session(1, 1, 0, 0x1fffffff, h, 1);
-        check_session(1, 1, 1, 0x1fffffff, h, 2);
+        check_session(1, 1, 0, 0x1fffffff, h, 1, 0);
+        check_session(1, 1, 1, 0x1fffffff, h, 2, 0);
+        for (int limit = 1; limit <= 2; ++limit) {
+            check_session(1, 1, 0, 0x1fffffff, h, 0, limit);
+            check_session(1, 1, 1, 0x1fffffff, h, 0, limit);
+        }
     }
     check_link(argv[1]);
     return 0;

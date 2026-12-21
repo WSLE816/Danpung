@@ -161,7 +161,7 @@ ex_write_result() {
     ex_dir_chain "$OUT_DIR" || return 1
     [ ! -e "$OUT_DIR/RESULT_KO.txt" ] && [ ! -L "$OUT_DIR/RESULT_KO.txt" ] || return 1
     {
-        print -r -- "단풍 순정 /system 추출 결과"
+        print -r -- "단풍 /system 파일 수집 결과"
         print -r -- "상태: $_status"
         print -r -- "안내: $_msg"
         print -r -- "성공: ${OK_COUNT:-0} / 없음: ${ABSENT_COUNT:-0} / 실패: ${FAIL_COUNT:-0}"
@@ -173,7 +173,7 @@ ex_write_result() {
         if [ -n "${APK_DEX_SUMMARY:-}" ]; then
             print -r -- "APK 내부 classes.dex 점검: $APK_DEX_SUMMARY"
         fi
-        print -r -- "다음 단계: PC에서 DANPUNG-STOCK/system/ 폴더를 비공개 보관소의 stock/{profile_id}/system/ 경로로 복사하고 tools/vehicle_port.py check --stock 으로 검증하세요."
+        print -r -- "DANPUNG-STOCK 폴더를 개발자에게 비공개로 전달하세요. 개발자가 수집 목록과 적용 상태를 확인합니다."
     } > "$OUT_DIR/RESULT_KO.txt" 2>/dev/null
 }
 
@@ -196,6 +196,14 @@ NAV_OK=0
 NAV_ABSENT=0
 NAV_FAIL=0
 
+# 2. Check boot before reserving a fresh directory so a retry works.
+if [ "$(getprop sys.boot_completed 2>/dev/null)" != 1 ]; then
+    print -r -- "Danpung StockExtract: FAIL: sys.boot_completed is not 1" >&2
+    ex_toast "부팅이 끝나지 않았습니다. 부팅 완료 후 USB를 다시 연결하세요."
+    exit 1
+fi
+
+
 # A fresh, exclusively created directory prevents stale results, links and
 # pre-existing metadata files from being reused after a partial collection.
 if ! mkdir "$OUT_DIR" 2>/dev/null || ! ex_dir_chain "$OUT_DIR"; then
@@ -211,92 +219,110 @@ PROP_TARGETDIR=$(ex_getprop ro.mobis.targetdir)
 PROP_SDK=$(ex_getprop ro.build.version.sdk)
 PROP_PLATFORM=$(ex_getprop ro.board.platform)
 
-# 2. Require boot completion.
-if [ "$(getprop sys.boot_completed 2>/dev/null)" != 1 ]; then
-    print -r -- "Danpung StockExtract: FAIL: sys.boot_completed is not 1" >&2
-    ex_write_result "거부" "부팅이 완료되지 않았습니다(sys.boot_completed != 1). 부팅 완료 후 다시 연결하세요."
-    sync
-    ex_toast "부팅이 끝나지 않았습니다. 부팅 완료 후 USB를 다시 연결하세요."
-    exit 1
-fi
-
-# 3. CRITICAL SAFETY GUARD: refuse if ANY LivePatch overlay is active on /system.
-LP_TAINTED=0
-LP_REASON=
-if [ -x "$EX_NEMESIS" ]; then
-    if _lp_status=$("$EX_NEMESIS" livepatch status 2>/dev/null); then
-        _lp_rest=
-        case "$_lp_status" in
-            *"$EX_NL"*) _lp_rest=${_lp_status#*"$EX_NL"} ;;
+# 3. Observe the environment for the reviewer. No mode or package is
+# required. Never run pkg-list: it also reseeds NEMESIS core packages.
+EX_PACKAGES_DB=/data/nemesis/packages.db
+EX_STOCK_VIEW=/data/nemesis/livepatch/stock/system
+EX_FARMS=" "
+ex_packages() {
+    local _size _row _id _n=0 _bad=0 _other=0
+    ex_dir_chain "${EX_PACKAGES_DB%/*}" && [ ! -L "$EX_PACKAGES_DB" ] &&
+        [ -f "$EX_PACKAGES_DB" ] && [ -r "$EX_PACKAGES_DB" ] || return 1
+    _size=$(ex_file_size "$EX_PACKAGES_DB") || return 1
+    [ "$_size" -gt 0 ] && [ "$_size" -le 262144 ] || return 1
+    while IFS= read -r _row || [ -n "$_row" ]; do
+        case "$_row" in
+            ''|'#'*) continue ;;
+            *'|'*'|'*'|'*) _id=${_row%%\|*} ;;
+            *) _bad=$((_bad + 1)); continue ;;
         esac
-        while [ -n "$_lp_rest" ]; do
-            case "$_lp_rest" in
-                *"$EX_NL"*)
-                    _lp_ln=${_lp_rest%%"$EX_NL"*}
-                    _lp_rest=${_lp_rest#*"$EX_NL"}
-                    ;;
-                *)
-                    _lp_ln=$_lp_rest
-                    _lp_rest=
-                    ;;
-            esac
-            case "$_lp_ln" in
-                *" mounted"|*" farmed")
-                    LP_TAINTED=1
-                    LP_REASON="nemesis livepatch status: $_lp_ln"
-                    break
-                    ;;
-            esac
-        done
-    fi
-fi
-
-if [ "$LP_TAINTED" = 0 ] && [ -r /proc/mounts ]; then
-    while IFS= read -r _mline || [ -n "$_mline" ]; do
-        case "$_mline" in
-            *'/data/livepatch'*|*'/system/etc/permissions tmpfs'*)
-                LP_TAINTED=1
-                LP_REASON="proc_mounts: livepatch overlay detected"
-                break
-                ;;
+        case "$_id" in
+            ''|.|*..*|*[!A-Za-z0-9._-]*) _bad=$((_bad + 1)); continue ;;
         esac
-        set -f
-        set -- $_mline
-        set +f
-        _mdev=${1:-}
-        _mmp=${2:-}
-        _mfs=${3:-}
-        case "$_mmp" in
-            /system/app/*|/system/lib/*|/system/framework/*|/system/onebin/*/featurexml.cfg)
-                LP_TAINTED=1
-                LP_REASON="proc_mounts: bind-mount on $_mmp"
-                break
-                ;;
-            /system/*)
-                if [ "$_mfs" = tmpfs ]; then
-                    LP_TAINTED=1
-                    LP_REASON="proc_mounts: tmpfs on $_mmp"
-                    break
-                fi
-                case "$_mdev" in
-                    *livepatch*|*nemesis*)
-                        LP_TAINTED=1
-                        LP_REASON="proc_mounts: overlay on $_mmp"
-                        break
-                        ;;
+        [ "${#_id}" -le 95 ] || { _bad=$((_bad + 1)); continue; }
+        _n=$((_n + 1))
+        case "$_id" in
+            usb-handler|nemesis.update-monitor) ;;
+            *) _other=$((_other + 1)) ;;
+        esac
+        print -r -- "nemesis_id $_id"
+    done < "$EX_PACKAGES_DB" || return 1
+    [ "$_n" -gt 0 ] || return 1
+    print -r -- "packages rows=$_n noncore=$_other unreadable=$_bad"
+}
+
+ex_mounts() {
+    local _dev _mp _fs _opts _end _n=0 _seen=0 _tag
+    [ -r /proc/mounts ] || return 1
+    while IFS=' ' read -r _dev _mp _fs _opts _end; do
+        _seen=1
+        case "$_mp" in
+            "$EX_STOCK_VIEW"/app|"$EX_STOCK_VIEW"/lib|"$EX_STOCK_VIEW"/framework|"$EX_STOCK_VIEW"/etc/permissions|"$EX_STOCK_VIEW"/onebin/*)
+                _tag=${_mp#"$EX_STOCK_VIEW"/}
+                case "$_tag" in
+                    onebin/*/*|onebin/.|onebin/|*..*|*[!A-Za-z0-9._/-]*) continue ;;
                 esac
-                ;;
+                case ",$_opts," in
+                    *,ro,*)
+                        EX_FARMS="$EX_FARMS$_tag "
+                        print -r -- "mount stock_view=$_tag" ;;
+                esac ;;
+            /system/*)
+                _n=$((_n + 1))
+                case "$_mp" in
+                    *..*|*[!A-Za-z0-9._/-]*) continue ;;
+                    /system/app|/system/lib|/system/framework|/system/etc/permissions|/system/app/*|/system/lib/*|/system/framework/*|/system/etc/permissions/*|/system/onebin/*/featurexml.cfg)
+                        print -r -- "mount target=$_mp" ;;
+                esac ;;
         esac
-    done < /proc/mounts
-fi
+    done < /proc/mounts || return 1
+    [ "$_seen" = 1 ] || return 1
+    print -r -- "mounts system_children=$_n"
+}
 
-if [ "$LP_TAINTED" != 0 ]; then
-    print -r -- "Danpung StockExtract: REFUSED: LivePatch active ($LP_REASON)" >&2
-    ex_write_result "거부(LivePatch 활성)" "LivePatch가 적용 중입니다($LP_REASON). 안전 모드 USB로 부팅한 뒤 순정 상태에서 추출하세요."
-    sync
-    ex_toast "LivePatch가 적용 중입니다. 안전 모드 USB로 부팅한 뒤 순정 상태에서 추출하세요."
-    exit 1
-fi
+ex_livepatch() {
+    local _rest _line _state _target _active=0 _idle=0 _bad=0
+    [ -x "$EX_NEMESIS" ] || return 1
+    _rest=$("$EX_NEMESIS" livepatch status 2>/dev/null) || return 1
+    [ -n "$_rest" ] || return 1
+    while [ -n "$_rest" ]; do
+        _line=${_rest%%"$EX_NL"*}
+        if [ "$_line" = "$_rest" ]; then _rest=; else _rest=${_rest#*"$EX_NL"}; fi
+        _line=${_line%"$EX_CR"}
+        case "$_line" in
+            wrapper=*|'') continue ;;
+            *" mounted"|*" farmed") _active=$((_active + 1)) ;;
+            *" unmounted") _idle=$((_idle + 1)) ;;
+            *) _bad=$((_bad + 1)); continue ;;
+        esac
+        _target=${_line% *}
+        _state=${_line##* }
+        case "$_target" in
+            *..*|*[!A-Za-z0-9._/-]*) continue ;;
+            /system/app/*|/system/lib/*|/system/framework/*|/system/etc/permissions/*|/system/onebin/*/featurexml.cfg)
+                print -r -- "livepatch $_state $_target" ;;
+        esac
+    done
+    print -r -- "livepatch active=$_active inactive=$_idle unreadable=$_bad"
+}
+
+# If a farm presents a symlink, use only its matching, read-only NEMESIS
+# stock view. Do not resolve the link or follow its actual destination.
+ex_source() {
+    local _rel=$1 _dir=${1%/*}
+    EX_SOURCE=$SYS_ROOT/$_rel
+    if [ -L "$EX_SOURCE" ]; then
+        case "$EX_FARMS" in
+            *" $_dir "*)
+                ex_dir_chain "$EX_STOCK_VIEW/$_dir" || return 0
+                if [ ! -L "$EX_STOCK_VIEW/$_rel" ] && [ -f "$EX_STOCK_VIEW/$_rel" ]; then
+                    EX_SOURCE=$EX_STOCK_VIEW/$_rel
+                    print -r -- "stock_view $_rel" >> "$COLLECTED_LOG" 2>/dev/null || true
+                fi ;;
+        esac
+    fi
+    return 0
+}
 
 # 4. Prepare USB output directory.
 if [ -L "$OUT_DIR" ] || [ -L "$OUT_SYS" ] || ! ex_mkdir_rel "$USB_ROOT" "DANPUNG-STOCK/system"; then
@@ -305,10 +331,11 @@ if [ -L "$OUT_DIR" ] || [ -L "$OUT_SYS" ] || ! ex_mkdir_rel "$USB_ROOT" "DANPUNG
     exit 1
 fi
 
-ex_toast "순정 파일과 내비 라이브러리 2종을 확인합니다. 완료 안내까지 USB를 빼지 마세요."
+ex_toast "차량 파일을 수집합니다. 완료 안내까지 USB를 빼지 마세요."
 
 if ! {
     print -r -- "kit=$EX_MARKER_VALUE"
+    print -r -- "inventory=observed-v2"
     print -r -- "ro.build.display.id=$PROP_DISPLAY_ID"
     print -r -- "ro.build.product=$PROP_PRODUCT"
     print -r -- "ro.product.model=$PROP_MODEL"
@@ -327,6 +354,13 @@ if ! print -r -- "# Danpung StockExtract collected inventory ($EX_MARKER_VALUE)"
     exit 1
 fi
 
+# Only bounded, structured observations go to the inventory. An unavailable
+# observer does not change the outcome of any copy.
+{
+    ex_mounts || print -r -- "mounts unknown"
+    ex_packages || print -r -- "packages unknown"
+} >> "$COLLECTED_LOG" 2>/dev/null || true
+
 ex_copy_stock() {
     local _rel=$1 _src _dst _dir _ls
     # Navigation libraries never belong to the ordinary /system profile.
@@ -336,7 +370,8 @@ ex_copy_stock() {
             return 0
             ;;
     esac
-    _src=$SYS_ROOT/$_rel
+    ex_source "$_rel"
+    _src=$EX_SOURCE
     _dst=$OUT_SYS/$_rel
     ex_dir_chain "${_src%/*}"
     if [ "$?" -eq 2 ]; then
@@ -440,8 +475,14 @@ ex_nav_copy() {
 
 ex_nav_location() {
     local _label=$1 _dir=$2 _name _state
+    local _source_dir
     for _name in $EX_NAV_LIBS; do
-        ex_nav_copy "$_dir" "$_label" "$_name"
+        _source_dir=$_dir
+        if [ "$_label" = system-lib ]; then
+            ex_source "lib/$_name"
+            _source_dir=${EX_SOURCE%/*}
+        fi
+        ex_nav_copy "$_source_dir" "$_label" "$_name"
         case "$?" in
             0) _state=ok; NAV_OK=$((NAV_OK + 1)) ;;
             1) _state=absent; NAV_ABSENT=$((NAV_ABSENT + 1)) ;;
@@ -526,20 +567,21 @@ ex_copy_stock "build.prop"
 
 ex_navigation || NAV_FAIL=$((NAV_FAIL + 1))
 print -r -- "navigation ok=$NAV_OK absent=$NAV_ABSENT fail=$NAV_FAIL" >> "$COLLECTED_LOG" 2>/dev/null || NAV_FAIL=$((NAV_FAIL + 1))
+{ ex_livepatch || print -r -- "livepatch unknown"; } >> "$COLLECTED_LOG" 2>/dev/null || true
 print -r -- "summary ok=$OK_COUNT absent=$ABSENT_COUNT fail=$FAIL_COUNT" >> "$COLLECTED_LOG" 2>/dev/null || true
 
 # 6. Write RESULT_KO.txt BEFORE sync, then flush USB and notify user.
 if [ "$NAV_FAIL" != 0 ]; then
-    ex_write_result "일부 실패" "내비 라이브러리의 경로, 파일 형식 또는 복사 검증이 실패했습니다. collected.txt에서 항목을 확인하세요."
+    ex_write_result "일부 실패" "일부 내비 라이브러리를 복사하지 못했습니다. 수집된 파일을 그대로 보내 주세요."
     sync
-    ex_toast "단풍 순정 추출 일부 실패. 내비 라이브러리 $NAV_OK개 저장. 결과 파일을 확인하세요."
+    ex_toast "일부만 수집했습니다. USB를 빼고 DANPUNG-STOCK 폴더를 그대로 전달하세요."
     exit 1
 fi
 if [ "$FAIL_COUNT" = 0 ]; then
     if [ "$ABSENT_COUNT" = 0 ]; then
-        ex_write_result "완료" "모든 순정 파일을 안전하게 추출했습니다. 이제 USB를 분리해도 됩니다."
+        ex_write_result "완료" "파일 수집을 마쳤습니다. 이제 USB를 분리해도 됩니다."
     else
-        ex_write_result "완료(일부 없음)" "추출을 마쳤습니다(일부 파일 없음: $ABSENT_COUNT개). collected.txt를 확인하세요. 이제 USB를 분리해도 됩니다."
+        ex_write_result "완료(일부 없음)" "수집을 마쳤습니다. 없는 파일은 개발자가 확인합니다. 이제 USB를 분리해도 됩니다."
     fi
     if [ "$?" != 0 ]; then
         sync
@@ -547,11 +589,11 @@ if [ "$FAIL_COUNT" = 0 ]; then
         exit 1
     fi
     sync
-    ex_toast "단풍 순정 추출 완료 (성공 ${OK_COUNT}개, 없음 ${ABSENT_COUNT}개, 내비 별도 ${NAV_OK}개). 이제 USB를 빼도 됩니다."
+    ex_toast "수집 완료. USB를 빼고 DANPUNG-STOCK 폴더를 개발자에게 전달하세요."
     exit 0
 fi
 
-ex_write_result "일부 실패" "일부 파일 복사 또는 검증에 실패했습니다(실패 ${FAIL_COUNT}개). USB 용량과 collected.txt를 확인하세요."
+ex_write_result "일부 실패" "일부 파일을 복사하지 못했습니다. 수집된 파일을 그대로 보내 주세요."
 sync
-ex_toast "단풍 순정 추출 일부 실패 (성공 ${OK_COUNT}개, 실패 ${FAIL_COUNT}개). USB의 RESULT_KO.txt를 확인하세요."
+ex_toast "일부만 수집했습니다. USB를 빼고 DANPUNG-STOCK 폴더를 그대로 전달하세요."
 exit 1

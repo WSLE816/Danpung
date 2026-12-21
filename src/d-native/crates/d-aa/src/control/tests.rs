@@ -177,6 +177,33 @@ fn display_fallback_is_never_a_writable_reading() {
 }
 
 #[test]
+fn smart_and_fixed_front_heat_use_the_live_mixed_snapshot() {
+    use super::state::Sample;
+    use d_climate_wire::dcc4::{ops, word as w, REPLY_WORDS};
+    let mut words = [-1; REPLY_WORDS];
+    words[w::CAN_WRITE] = 1;
+    words[w::SEAT_CAPS] = 0x3f33;
+    words[w::DRIVER_HEAT] = 2;
+    words[w::PASSENGER_HEAT] = 0;
+    words[w::DRIVER_VENT] = 0;
+    words[w::PASSENGER_VENT] = 0;
+    for vent in [0, 3] {
+        let limits = Limits { vent, steps: 0 };
+        let sample = Sample { words: &words, limits };
+        let both = DriverHeat.mask() | PassengerHeat.mask();
+        assert_eq!(sample.allowed(1) & both, both);
+        assert_eq!(sample.level(DriverHeat), 2);
+        assert_eq!(sample.level(PassengerHeat), 0);
+        assert_eq!(sample.plan(DriverHeat, 0), Ok([i32::from(ops::SET_DRIVER_HEAT), 2 << 8, 0]));
+        assert_eq!(sample.plan(PassengerHeat, 2), Ok([i32::from(ops::SET_PASS_HEAT), 2, 2]));
+        let mut missing = words;
+        missing[w::DRIVER_HEAT] = -1;
+        let no_driver = Sample { words: &missing, limits };
+        assert_eq!(no_driver.allowed(1) & both, PassengerHeat.mask());
+    }
+}
+
+#[test]
 fn seat_targets_require_a_supported_direction_and_live_source() {
     use super::{
         plan::{NO_VALUE, OUT_OF_RANGE},
@@ -387,4 +414,52 @@ fn displayed_directions_and_sync_do_not_grant_write_access() {
     };
     let mask = Dual.mask() | Direction.mask();
     assert_eq!(s.allowed(1) & mask, mask);
+}
+
+#[test]
+fn diagnostic_layout_matches_discovery_and_start_read_policy() {
+    use super::{catalog::SPEC_WORDS, output::layout_info};
+    use d_climate_wire::aa_layout::Spec;
+    let mut words = [0; 7 + SPEC_WORDS];
+    for id in 1..=7 {
+        let Some(spec) = Spec::preset(id) else {
+            unreachable!()
+        };
+        let Some(info) = layout_info(spec.words(), &mut words) else {
+            unreachable!()
+        };
+        let [_, left, right, declared, _, configs, seed, shown @ ..] = info else {
+            unreachable!()
+        };
+        assert_eq!(left + right, spec.words().len() as i32 - 4);
+        let mut ids = std::collections::BTreeSet::new();
+        for p in ACTUATORS {
+            if p.mask() & declared != 0 {
+                ids.insert(p.id());
+            }
+        }
+        assert_eq!(
+            *configs,
+            ids.len() as i32 + 2 + i32::from(shown.contains(&(Direction as i32)))
+        );
+        assert_eq!(
+            *seed & 1 != 0,
+            shown.iter().any(|n| matches!(n, 9..=13 | 15..=17))
+        );
+        assert_eq!(*seed & 2 != 0, shown.iter().any(|n| matches!(n, 0 | 1 | 7)));
+    }
+    let merged = [0, 1 << 15, 0, 0, 15, 10];
+    let Some(info) = layout_info(&merged, &mut words) else {
+        unreachable!()
+    };
+    assert!(matches!(info, [_, 1, 1, _, d, 4, 1, 10] if d & (1 << 10) != 0));
+    for bad in [
+        &[0i32, 0, 0, 0, 1, 1][..],
+        &[0, 0, 0, 0, -1],
+        &[0, 0, 0, 0, 18],
+        &[0; SPEC_WORDS + 1],
+        &[],
+    ] {
+        assert!(layout_info(bad, &mut words).is_none());
+    }
 }

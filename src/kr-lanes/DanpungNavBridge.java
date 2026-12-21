@@ -71,6 +71,12 @@ public final class DanpungNavBridge {
 
     private DanpungNavBridge() { }
 
+    static final DanpungNav.ShapeCounter SHAPE_COUNTER = new DanpungNav.ShapeCounter() {
+        @Override public int[] scan(int kind, byte[] bytes) {
+            return DAaBridge.navShape(kind, bytes);
+        }
+    };
+
     /** L1: GalReceiver.versionResponseCallback. The meaning of the two integers is presumed. */
     public static void version(int major, int minor) {
         try {
@@ -238,7 +244,7 @@ public final class DanpungNavBridge {
         }
         stateCount = count(stateCount);
         int lanes = 0;
-        for (DanpungNav.StepShape step : d.steps) lanes = Math.max(lanes, step.laneFields);
+        for (int i = 0; i < d.stepCount; i++) lanes = Math.max(lanes, d.laneFields(i));
         if (lanes > 0) laneStates = count(laneStates);
         maxLanes = Math.max(maxLanes, Math.min(lanes, 65535));
         maxSteps = Math.max(maxSteps, Math.min(d.stepFields, 65535));
@@ -312,7 +318,7 @@ public final class DanpungNavBridge {
                                 && DanpungNav.assembling(receiver, now)) DanpungNav.hold(receiver, now);
                     }
                     boolean tunnel = event == DanpungNav.COMMIT && TUNNEL.matches(receiver) && TUNNEL.holding(now);
-                    int status = DanpungNav.accept(receiver, text, side, event, angle, number, now, tunnel);
+                    int status = DanpungNav.accept(receiver, text, side, event, angle, number, now, tunnel, SHAPE_COUNTER);
                     sessionEvent(receiver, event, now);
                     if (event == DanpungNav.END && wasSuppressed) {
                         DanpungTurn.richEnd();
@@ -732,38 +738,29 @@ public final class DanpungNavBridge {
         b.append(" level=").append(d == null ? -1 : d.failureLevel);
         b.append(" fields=").append(d == null ? 0 : d.wireFields);
         b.append(" steps=").append(d == null ? 0 : d.stepFields);
-        int directions = 0, shapeFields = 0, recommendationFields = 0;
         b.append(" lanes=");
-        if (d == null || d.steps.isEmpty()) b.append('-');
-        else for (int i = 0; i < d.steps.size(); i++) {
+        if (d == null || d.stepCount == 0) b.append('-');
+        else for (int i = 0; i < d.stepCount; i++) {
             if (i != 0) b.append(',');
-            DanpungNav.StepShape step = d.steps.get(i);
-            b.append(step.laneFields);
-            for (DanpungNav.LaneShape lane : step.lanes) {
-                directions += lane.directionFields;
-                for (DanpungNav.DirectionShape direction : lane.directions) {
-                    shapeFields += direction.shapeFields;
-                    recommendationFields += direction.recommendationFields;
-                }
-            }
+            b.append(d.laneFields(i));
         }
-        b.append(" dirs=").append(directions).append(" shapes=").append(shapeFields);
-        b.append(" recfields=").append(recommendationFields);
+        b.append(" dirs=").append(d == null ? 0 : d.directions);
+        b.append(" shapes=").append(d == null ? 0 : d.shapes);
+        b.append(" recfields=").append(d == null ? 0 : d.recommendations);
         b.append(" unknown=").append(d == null ? 0 : d.unknownFields);
         b.append(" overflow=").append(d != null && d.unknownOverflow ? 1 : 0);
         int tagCapped = 0;
-        if (d != null) for (DanpungNav.FieldShape field : d.unknown) {
-            if (field.number > 65535) tagCapped = 1;
+        if (d != null) for (int i = 0; i < d.tagCount; i++) {
+            if (d.tagNumber(i) > 65535) tagCapped = 1;
         }
         // Larger unknown field IDs share an explicit sentinel; no long digit strings in logs.
         b.append(" tagcap=").append(tagCapped);
         b.append(" tags=");
-        if (d == null || d.unknown.isEmpty()) b.append('-');
-        else for (int i = 0; i < d.unknown.size(); i++) {
+        if (d == null || d.tagCount == 0) b.append('-');
+        else for (int i = 0; i < d.tagCount; i++) {
             if (i != 0) b.append(',');
-            DanpungNav.FieldShape field = d.unknown.get(i);
-            b.append(field.level).append('.').append(Math.min(field.number, 65536)).append('.')
-                    .append(field.wire).append('.').append(field.count);
+            b.append(d.tagLevel(i)).append('.').append(Math.min(d.tagNumber(i), 65536)).append('.')
+                    .append(d.tagWire(i)).append('.').append(d.tagRepeats(i));
         }
         b.append(" psteps=").append(snapshot == null ? 0 : snapshot.steps.size());
         b.append(" planes=");

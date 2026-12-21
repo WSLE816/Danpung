@@ -88,15 +88,27 @@ unsafe fn first(c: &CoreCtx, array: Cf) -> Cf {
     }
 }
 
-pub unsafe fn main_uuid(c: &CoreCtx, info: Cf) -> Cf {
-    // SAFETY: info stays live through lookup. Only a valid string is retained for the caller.
+pub unsafe fn main_display(c: &CoreCtx, info: Cf) -> (Cf, bool) {
+    // SAFETY: info stays live through lookup. Check the type before reading
+    // nested keys. Only a valid UUID string is retained for the caller.
     unsafe {
         let display = first(c, (c.api.get)(info, c.keys.displays));
-        if !c.api.is_dict(display) { return ptr::null(); }
+        if !c.api.is_dict(display) { return (ptr::null(), false); }
+        // viewAreas can list several alternatives. Only viewArea describes
+        // the selected rectangle, and a safe-area inset is not a split.
+        let active = (c.api.get)(display, c.keys.view_area);
+        let matches = |key, expected| {
+            (c.api.get)(active, key).is_null() || c.api.int(active, key) == Some(expected)
+        };
+        let full = c.api.int(display, c.keys.width_pixels) == Some(1920)
+            && c.api.int(display, c.keys.height_pixels) == Some(720)
+            && (active.is_null() || (c.api.is_dict(active)
+                && matches(c.keys.width_pixels, 1920) && matches(c.keys.height_pixels, 720)
+                && matches(c.keys.origin_x, 0) && matches(c.keys.origin_y, 0)));
         let uuid = (c.api.get)(display, c.keys.uuid);
         if !uuid.is_null() && (c.api.type_of)(uuid) == (c.api.string_type)() {
-            (c.api.retain)(uuid)
-        } else { ptr::null() }
+            ((c.api.retain)(uuid), full)
+        } else { (ptr::null(), full) }
     }
 }
 

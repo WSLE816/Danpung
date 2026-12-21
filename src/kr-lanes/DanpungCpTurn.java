@@ -651,8 +651,8 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
                 || stamp.projectedMessage == null || stamp.projectedMessage.get() != message
                 || stamp.route.get() != route || stamp.owner.get() != value || stamp.scope != guidanceScope
                 || !sameToken(stamp.token, token) || !isManeuverApprovedForToken(f.maneuver, token)) return;
-        int step = DanpungCpRoute.uniqueItemInt(message, 10, 60);
-        int total = DanpungCpRoute.uniqueItemInt(message, 7, 60);
+        DistanceItems arrival = new DistanceItems(message, true);
+        int step = arrival.step, total = arrival.total;
         if (step < 0 || step != DanpungCpStandard.exactMeters(route)
                 || total < -1 || total >= 0 && !DanpungCpStandard.tripMatches(route, total)) return;
         String active = DanpungMainOwner.activeToken(DanpungMainOwner.CP);
@@ -692,8 +692,8 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         if (d.ending || token == null || d.subscription.get() != token || !eligible(s, d)) return null;
         if (d.receipt == null ? !s.main || !d.active.equals(DanpungMainOwner.activeToken(DanpungMainOwner.CP))
                 : !d.receipt.equals(DanpungMainOwner.clearedToken(DanpungMainOwner.CP))) return null;
-        int step = DanpungCpRoute.uniqueItemInt(message, 10, 60);
-        int total = DanpungCpRoute.uniqueItemInt(message, 7, 60);
+        DistanceItems arrival = new DistanceItems(message, true);
+        int step = arrival.step, total = arrival.total;
         if (step < -1 || total < -1) return null;
         d.meters = Math.max(d.meters, Math.max(step, total));
         d.ending = true;
@@ -731,6 +731,51 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         d.receipt = DanpungMainOwner.clearedToken(DanpungMainOwner.CP);
         destinationNote(3, d);
         if (d.ending && d.receipt != null) handover(s, d);
+    }
+
+    /** Read distance siblings in one scan. A later decision always rereads the live message. */
+    static final class DistanceItems {
+        int step = -1, total = -1, unit = -1;
+        boolean hasDisplay;
+        private String display;
+
+        DistanceItems(Object message, boolean arrival) {
+            if (message == null) return;
+            try {
+                Object group = DanpungCpRoute.call(message, "getItemGroup");
+                if (group == null) return;
+                int count = DanpungCpRoute.number(group, "getItemCnt");
+                if (count <= 0 || count > DanpungCpRoute.MAX_ITEMS) return;
+                for (int i = 0; i < count; i++) {
+                    Object entry = DanpungCpRoute.item(group, i);
+                    if (entry == null) continue;
+                    int id = DanpungCpRoute.number(entry, "getItemId");
+                    if (id == 10) {
+                        step = step == -1 ? DanpungCpRoute.scalar(entry, id, arrival ? 60 : 99999999) : -2;
+                    } else if (arrival) {
+                        if (id == 7) total = total == -1 ? DanpungCpRoute.scalar(entry, id, 60) : -2;
+                    } else if (id == 12) {
+                        unit = unit == -1 ? DanpungCpRoute.scalar(entry, id, 4) : -2;
+                    } else if (id == 11) {
+                        display = hasDisplay ? null : DanpungCpRoute.displayText(entry);
+                        hasDisplay = true;
+                    }
+                }
+            } catch (Throwable unreadable) {
+                // An incomplete traversal proves no uniqueness. Distinguish
+                // unseen (-1) from invalid or possibly repeated (-2).
+                if (step >= 0) step = -2;
+                if (total >= 0) total = -2;
+                if (unit >= 0) unit = -2;
+                display = null;
+            }
+        }
+
+        long digits(String expected, int expectedUnit) {
+            if (unit < 0 || expectedUnit != unit || display == null
+                    || (expected != null && !expected.equals(display))) return -1;
+            return DanpungCpRoute.decimal(display);
+        }
     }
 
     private static final class Facts {
@@ -840,7 +885,8 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         if (fresh && approvedManeuver != null && (typeChanged || legUpdated)
                 && DanpungCpStandard.policy(82, (typeChanged ? 1 : 0) | (legUpdated ? 2 : 0),
                         maneuverBound, curManeuverMeters, 0, 0, 0) != 0) fresh = false;
-        int u10 = DanpungCpRoute.uniqueItemInt(message, 10, 99999999);
+        DistanceItems items = new DistanceItems(message, false);
+        int u10 = items.step;
         int exact = DanpungCpStandard.exactMeters(route);
         boolean exactStored = exact == u10 || (exact < 0 && !DanpungCpStandard.hasRouteBegin(route));
         int state = safeIntField(route, "aR", -1);
@@ -857,10 +903,13 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         }
         String display = safeStringField(route, "bb");
         int unit = safeIntField(route, "bc", -1);
-        boolean has11 = DanpungCpRoute.hasItem(message, 11);
-        int msg12 = DanpungCpRoute.uniqueItemInt(message, 12, 4);
-        boolean pair = has11 && msg12 >= 0 && msg12 == unit && DanpungCpRoute.hasFreshDisplayPair(message, display, unit);
-        boolean partial = !pair && (has11 || msg12 != -1);
+        // A missing field can prove the pair was present, never its distance.
+        long item11 = items.digits(display, unit);
+        double pairMeters = DanpungCpRoute.displayMeters(item11, unit);
+        boolean pair = pairMeters >= 0.0;
+        long digits = display == null ? -1 : item11;
+        int quality = 0;
+        boolean partial = !pair && (items.hasDisplay || items.unit != -1);
         int kind = 0;
         int meters = -1;
         boolean consistent = false;
@@ -869,7 +918,8 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
             kind = 5;
             meters = 0;
             DanpungCpStandard.clearExactDistance(route);
-            consistent = pair && DanpungCpRoute.isConsistentValueAndUnit(0, display, unit);
+            if (pair) quality = DanpungCpRoute.displayFacts(meters, digits, unit);
+            consistent = (quality & DanpungCpRoute.CONSISTENT) != 0;
             if (consistent) DanpungCpStandard.noteCurrentDisplayValidity(route, true);
             else DanpungCpStandard.noteStampDisplayOverride(route, 0);
         } else if (source <= 0) {
@@ -877,7 +927,8 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         } else if (source == 1) {
             kind = 1;
             meters = u10;
-            consistent = pair && DanpungCpRoute.isConsistentValueAndUnit(u10, display, unit);
+            if (pair) quality = DanpungCpRoute.displayFacts(meters, digits, unit);
+            consistent = (quality & DanpungCpRoute.CONSISTENT) != 0;
             if (exact >= 0 || consistent) DanpungCpStandard.noteCurrentDisplayValidity(route, consistent);
             else DanpungCpStandard.noteStampDisplayOverride(route, u10);
         } else {
@@ -885,27 +936,27 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
                     value, component, route, guidanceScope, token, explicitList) : -1;
             if (meters >= 0) {
                 kind = 3;
-                consistent = pair && DanpungCpRoute.isConsistentValueAndUnit(meters, display, unit);
+                if (pair) quality = DanpungCpRoute.displayFacts(meters, digits, unit);
+                consistent = (quality & DanpungCpRoute.CONSISTENT) != 0;
                 if (consistent) DanpungCpStandard.preserveDisplayForHandoff(route);
             } else if (pair) {
-                double curMeters = DanpungCpRoute.displayMeters(display, unit);
-                double val = DanpungCpRoute.parseNonNegativeDouble(display);
+                double curMeters = digits >= 0 ? pairMeters : -1.0;
+                double val = DanpungCpRoute.displayValue(digits);
                 double prevVal = fresh && prev.lastValidBb != null && prev.lastValidBc == unit
                         ? DanpungCpRoute.parseNonNegativeDouble(prev.lastValidBb) : -1.0;
-                boolean overrun = DanpungCpStandard.isDerivedTripOverrun(route, component.intValue(), index);
-                boolean blocked = overrun
-                        ? DanpungCpRoute.isCoarseUnitFormat(display, unit)
-                                || DanpungCpStandard.exceedsTripBound(route, display, unit)
-                        : DanpungCpStandard.isStampIncompatibleWithProgress(route, -1, display, unit);
                 int prior = fresh ? prev.verifiedMeters : -1;
+                quality = DanpungCpRoute.displayFacts(prior, digits, unit);
+                boolean overrun = DanpungCpStandard.isDerivedTripOverrun(route, component.intValue(), index);
+                boolean blocked = (quality & DanpungCpRoute.INVALID) != 0
+                        || overrun && (quality & DanpungCpRoute.COARSE) != 0
+                        || DanpungCpStandard.exceedsTripBound(route, digits, unit, overrun);
                 boolean exceeds = fresh && ((!prev.displayConsistent && sameString(prev.savedBb, display)
-                        && prev.savedBc == unit && (prior < 0
-                        || !DanpungCpRoute.isConsistentValueAndUnit(prior, display, unit)))
-                        || (prior >= 0 && DanpungCpRoute.exceedsVerifiedUpperBound(prior, display, unit)));
+                        && prev.savedBc == unit && (prior < 0 || (quality & DanpungCpRoute.CONSISTENT) == 0))
+                        || (prior >= 0 && (quality & DanpungCpRoute.OVER) != 0));
                 int facts = (fresh ? 1 : 0) | (fresh && prev.finePairSeen ? 2 : 0)
                         | (fresh && prev.lastValidBb != null ? 4 : 0)
                         | (fresh && prev.minPairMeters >= 0.0 && curMeters > prev.minPairMeters + 0.0001 ? 8 : 0)
-                        | (prior > 0 && DanpungCpRoute.isCoarseRoundedDisplay(prior, display, unit) ? 16 : 0)
+                        | ((quality & DanpungCpRoute.ROUNDED) != 0 ? 16 : 0)
                         | (prevVal >= 0.0 && val > prevVal + 0.0001 ? 32 : 0)
                         | (fresh && prev.minDisplayMeters >= 0.0 && curMeters > prev.minDisplayMeters + 0.0001 ? 64 : 0)
                         | (exceeds ? 128 : 0) | (overrun ? 256 : 0) | (blocked ? 512 : 0);
@@ -958,7 +1009,14 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
             boolean carryTurnPairHistory = (history & 2) != 0;
             boolean bindCurrentManeuver = (history & 4) != 0;
             long observed = kind == 2 ? prev.atMs : kind != 0 ? now : retainBound ? prev.atMs : Long.MIN_VALUE;
-            double currentPairMeters = consistent ? DanpungCpRoute.displayMeters(display, unit) : -1.0;
+            // A reused stamp refers to the saved route field even when
+            // this message has no item 11. Do not refresh its age.
+            if (consistent && kind == 2) {
+                digits = DanpungCpRoute.decimal(display);
+                quality = DanpungCpRoute.displayFacts(-1, digits, unit);
+                pairMeters = DanpungCpRoute.displayMeters(digits, unit);
+            }
+            double currentPairMeters = consistent ? pairMeters : -1.0;
             if (kind == 1 || kind == 3 || kind == 5) {
                 minDisplayMeters = Math.max((double) meters, currentPairMeters);
             } else if (kind == 2 || (retainBound && fresh)) {
@@ -971,7 +1029,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
                     ? (prevMinPair >= 0.0 ? Math.min(prevMinPair, currentPairMeters) : currentPairMeters)
                     : prevMinPair;
             boolean nextFineSeen = (carryTurnPairHistory && prev.finePairSeen)
-                    || (consistent && !DanpungCpRoute.isCoarseUnitFormat(display, unit));
+                    || (consistent && (quality & (DanpungCpRoute.COARSE | DanpungCpRoute.INVALID)) == 0);
             WeakReference<Object> nextManeuverRef = approvedManeuver != null
                     ? new WeakReference<Object>(approvedManeuver)
                     : (carryTurnPairHistory ? prev.maneuverRef : null);

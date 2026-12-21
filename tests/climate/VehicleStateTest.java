@@ -624,6 +624,7 @@ public final class VehicleStateTest {
             DanpungClimate.dir = filesDir;
             DanpungClimate.activeClimateFlag = climateFlag;
             DanpungClimate.activeThemeFlag = themeFlag;
+            DanpungClimate.projectionWidthPx = 1920;
             DanpungClimate.carplayOverride = 1;
             DanpungClimate.rail = null;
             android.os.SystemProperties.set(DanpungClimate.PROP_ON, "1");
@@ -1049,6 +1050,7 @@ public final class VehicleStateTest {
             DanpungClimate.activeThemeFlag = themeFlag;
             DanpungClimate.activeControl = ctrlDir;
             DanpungClimate.activeBootId = bootId;
+            DanpungClimate.projectionWidthPx = 1920;
             DanpungClimate.carplayOverride = 1;
             DanpungClimate.climateOverride = 1;
             DanpungClimate.rail = ClimateAuthority.DCORE;

@@ -402,6 +402,43 @@ def _find_v039_neev_stock() -> Path | None:
     return None
 
 
+class KitKatInstructionBoundaryTest(unittest.TestCase):
+    @staticmethod
+    def _decode(units):
+        # This is a decoder fixture, never a method to execute. A reference
+        # following the instruction makes a one-word drift observable.
+        data = _build_synthetic_dex([{
+            "desc": "Lt/Boundary;", "flags": dv.ACC_PUBLIC,
+            "direct_methods": [("probe", "()V", dv.ACC_STATIC, units)],
+        }])
+        image = dv.DexImage(data, verify_header=True)
+        method = image.classes["Lt/Boundary;"].methods["probe", "()V"]
+        return dv._iter_method_ops_detailed(image, method.code_off)
+
+    def test_optimized_opcodes_preserve_the_next_instruction(self):
+        # KitKat opcode-gen/bytecode.txt. The first digit counts 16-bit units.
+        formats = {
+            0xE9: "22c", 0xEA: "21c", 0xEB: "21c", 0xED: "20bc",
+            0xEE: "35mi", 0xEF: "3rmi", 0xF0: "35c", 0xF1: "10x", 0xF2: "22cs",
+        }
+        for op, fmt in formats.items():
+            with self.subTest(op=hex(op), fmt=fmt):
+                width = int(fmt[0])
+                insns = [op] + [0] * (width - 1)
+                _, _, types, errors = self._decode(insns + [0x1C, 0, 0x0E])
+                self.assertEqual([(pc, kind) for pc, kind, _ in types], [(width, "const-class")])
+                self.assertEqual(errors, [])
+                if width > 1:
+                    with self.assertRaisesRegex(ValueError, "overran insns_size"):
+                        self._decode(insns[:-1])
+
+    def test_constructor_barrier_and_debugger_breakpoint(self):
+        self.assertEqual(self._decode([0x01F0, 0, 0, 0x00F1]), ([], [], [], []))
+        # An on-disk breakpoint alone has no recoverable instruction width.
+        with self.assertRaisesRegex(ValueError, "opcode 0xec"):
+            self._decode([0xEC, 0, 0])
+
+
 class DalvikVerifySyntheticTest(unittest.TestCase):
     def _run_verify(self, dex_bytes: bytes, *, stock_bytes: bytes | None = None,
                     fail_on_error: bool = False, framework=None, file_stem="app", **kwargs) -> dict:
@@ -1331,7 +1368,10 @@ class JniBindingTest(unittest.TestCase):
         owner = "Lkr/danpung/dnative/DLanesBridge;"
         rows = [(owner, "nativeAbiVersion", "()I"), (owner, "nativeEncodeLane", "([BIIII)Z"),
                 (owner, "nativeRecolourFrame", "([BIIZ[B)I"), (owner, "nativeAaStepHint", "(III)I"),
-                (owner, "nativeEncodeAaFrame", "([BII[B)Z"), (owner, "nativeEncodeCpFrame", "([BJI)Z")]
+                (owner, "nativeEncodeAaFrame", "([BII[B)Z"), (owner, "nativeEncodeCpFrame", "([BJI)Z"),
+                (owner, "nativeStockDirections", "([B)I"), (owner, "nativeRenderJunction", "([BI)Z"),
+                (owner, "nativeCompareJunction", "(IIIIIIII)I"), (owner, "nativeCpExits", "([I)I"),
+                (owner, "nativeCpLane", "([B[I)I")]
         flags = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_NATIVE
         carplay = "Lkr/danpung/dnative/DCarPlayBridge;"
         aa = "Lkr/danpung/dnative/DAaBridge;"
@@ -1394,8 +1434,10 @@ class JniBindingTest(unittest.TestCase):
         iap2 = "Lkr/danpung/dnative/DIap2Bridge;"
         from d_native.elf import JNI_ROWS
         rows = list(JNI_ROWS[dso])
-        split_at = 14
-        self.assertEqual(rows[split_at - 1], (carplay, "nativePrimaryTbt", "(IIIIIIIII)I"))
+        split_at = 16
+        self.assertEqual(rows[split_at - 3], (carplay, "nativePrimaryTbt", "(IIIIIIIII)I"))
+        self.assertEqual(rows[split_at - 2:split_at], [(carplay, "nativeDisplayFlags", "()I"),
+                         (carplay, "nativeProjectionWidth", "(IIII)I")])
         self.assertEqual([row[0] for row in rows], [carplay] * split_at + [iap2] * 3)
         typo = ("Lkr/danpung/dnative/DIap2Brigde;", "nativeStop", "()V")
         flags = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_NATIVE
@@ -1560,20 +1602,49 @@ class JniBindingTest(unittest.TestCase):
         path = ROOT / "tests/fixtures/iap2_v039_legacy_helpers.txt"
         return {Path(name) for name in path.read_text(encoding="utf-8").splitlines()}
 
+    def _shipped_iap2_inventory(self, generation):
+        """The frozen 1.0.1 profile and the r0 trial profile carry different bridge files."""
+        import json
+
+        folder = Path("profiles/hyundai/neev/kor") / generation
+        ref = folder / "porter-pins.json"
+        pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
+        raw = (ROOT / ref).read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), pins[ref.as_posix()])
+        profile = json.loads(raw)
+        delta = "delta/Iap2ServerApp.delta"
+        data = (ROOT / folder / "porter" / delta).read_bytes()
+        self.assertEqual(len(data), profile["files"][delta]["size"])
+        self.assertEqual(hashlib.sha256(data).hexdigest(), profile["files"][delta]["sha256"])
+        added = []
+        for line in data.decode("utf-8").splitlines():
+            if line.startswith("N "):
+                _, descriptor, path, _ = line.split()
+                self.assertTrue(path.endswith(".smali"))
+                self.assertEqual(descriptor, "L" + path[:-6] + ";")
+                added.append(Path(path))
+        # Choose the expected class set from the verified profile, never from the observed count.
+        version = tuple(int(i) for i in profile["package_version"].split("."))
+        self.assertEqual(len(version), 4)
+        shared = version >= (1, 0, 2, 0)
+        self.assertEqual(len(added), len(set(added)))
+        self.assertEqual(len(added), 29 if shared else 28)
+        self.assertEqual(Path("kr/danpung/dnative/NativeFiles.smali") in added, shared)
+        return set(added), shared
+
     def test_iap2_shipped_inventory_matches_wake_helpers(self):
         import port_neev040_iap2 as port
 
         for generation in ("260902", "261103"):
             with self.subTest(generation=generation):
-                delta = ROOT / "profiles/hyundai/neev/kor" / generation / "porter/delta/Iap2ServerApp.delta"
-                added = [Path(line.split()[2]) for line in delta.read_text(encoding="utf-8").splitlines()
-                         if line.startswith("N ")]
+                added, shared = self._shipped_iap2_inventory(generation)
                 bridges = {Path("kr/danpung/dnative/DIap2Bridge" + suffix + ".smali")
                            for suffix in ("", "$1", "$Platform")}
                 bridges.update({Path("kr/danpung/usbexisting/WirelessPolicy.smali"),
                                 Path("kr/danpung/DanpungLog$FenceWatch.smali")})
-                self.assertEqual(len(added), 28)
-                port.check_helpers(added, bridges, port.WAKE_OMITTED, 28)
+                if shared:
+                    bridges.add(Path("kr/danpung/dnative/NativeFiles.smali"))
+                port.check_helpers(added, bridges, port.WAKE_OMITTED, 29 if shared else 28)
 
     def test_iap2_v040_helper_inventory_preserves_exact_legacy_and_w2_classes(self):
         import json
@@ -1750,6 +1821,20 @@ class JniBindingTest(unittest.TestCase):
             full.write_bytes(json.dumps({"smali_sha256": emitted}).encode())
             bound = checked(observed, compilation=full, wireless=wifi)
             self.assertEqual(bound, required | {nested})
+            with_shared = deepcopy(observed)
+            common = Path("kr/danpung/dnative/NativeFiles.smali")
+            files_shared = with_shared["java-lanes"]["smali_sha256"]
+            files_shared[common.as_posix()] = "c" * 64
+            expanded = Path(tmp) / "native-files.json"
+            expanded.write_bytes(json.dumps({"smali_sha256": files_shared}).encode())
+            self.assertEqual(checked(with_shared, compilation=expanded, wireless=wifi), bound | {common})
+            rejected = deepcopy(with_shared)
+            rejected["usbwifi-existing"]["apps"][app]["closure"]["pruned_classes"].append(
+                "Lkr/danpung/dnative/NativeFiles;")
+            with self.assertRaises(ValueError):
+                checked(rejected, compilation=expanded, wireless=wifi)
+            with self.assertRaises(ValueError):
+                checked(with_shared, compilation=full, wireless=wifi)
             for st, compile_file in ((observed, comp), (current, full)):
                 with self.assertRaises(ValueError):
                     checked(st, compilation=compile_file, wireless=wifi)
@@ -1767,11 +1852,18 @@ class JniBindingTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 checked(removed_observer, compilation=full, wireless=wifi)
             for generation in ("260902", "261103"):
-                delta = ROOT / "profiles/hyundai/neev/kor" / generation / "porter/delta/Iap2ServerApp.delta"
-                current_paths = {Path(line.split()[2]) for line in delta.read_text(encoding="utf-8").splitlines()
-                                 if line.startswith("N ")}
-                # Reconstruct the previous 24-path fixture independently of the
-                # two newer JNI/log helpers in the current 23-path inventory.
+                shipped, _ = self._shipped_iap2_inventory(generation)
+                # Exercise both compile closures even when the checkout pins only one of them.
+                current_paths = shipped - {common}
+                self.assertEqual(len(current_paths), 28)
+                port.check_helpers(current_paths, bound, port.WAKE_OMITTED, 28)
+                port.check_helpers(current_paths | {common}, bound | {common}, port.WAKE_OMITTED, 29)
+                for wrong in (current_paths, current_paths | {common.with_name("Other.smali")}):
+                    with self.assertRaises(ValueError):
+                        port.check_helpers(wrong, bound | {common}, port.WAKE_OMITTED, 29)
+                with self.assertRaises(ValueError):
+                    port.check_helpers(current_paths | {common}, bound, port.WAKE_OMITTED, 29)
+                # Rebuild the historical 24-path fixture without the shared bridge input.
                 client = Path("kr/danpung/usbexisting/ExistingApClient$Listener.smali")
                 self.assertNotIn(client, current_paths)
                 self.assertTrue(bound <= current_paths)

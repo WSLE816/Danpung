@@ -172,7 +172,6 @@ fn admits(
         .all(|set| set.split(',').any(|s| glob(s, active)))
 }
 fn vehicle(pkg: &Path, product: &str) -> Option<porter::Layout> {
-    let (model, tier) = crate::ctl::install_vehicle(product);
     let restriction = match std::env::var("DANPUNG_ALLOWED_MODELS") {
         Ok(v) => Some(v),
         Err(std::env::VarError::NotPresent) => None,
@@ -180,8 +179,10 @@ fn vehicle(pkg: &Path, product: &str) -> Option<porter::Layout> {
     };
     let data = read_text(&pkg.join("NEMESIS.data"), 65536).ok()?;
     let (os, models) = selectors(&data)?;
+    let layout = porter::layout(&data, models);
+    let (model, tier) = crate::ctl::install_vehicle(product, layout == porter::Layout::Native);
     admits(product, &model, tier, os, models, restriction.as_deref())
-        .then(|| porter::layout(&data, models))
+        .then_some(layout)
 }
 const SYMBOLS: &[&[u8]] = &[
     b"updateTBTInfo",

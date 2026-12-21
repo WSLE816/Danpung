@@ -275,7 +275,7 @@ impl TxRing {
 }
 
 /// KitKat /dev/log/main에 한 번의 writev로 쓴다. 브리지 전이 기록은 장치 실패 시 stderr를 사용한다.
-pub(super) fn alog(tag: &str, message: &str) {
+pub(crate) fn alog(tag: &str, message: &str) {
     const NONBLOCK: i32 = 0o4000;
     const CLOEXEC: i32 = 0o2000000;
     let path = crate::path("/dev/log/main");

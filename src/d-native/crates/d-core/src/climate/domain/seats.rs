@@ -5,7 +5,7 @@
 //! - BCM+VR: USM 사양이 모두 판독되었고 0 이하일 때 B-CAN `IBCMService` 사양·상태 또는
 //!   `IVRService.get_VR_SeatDrv_Option`이 유효하면 쓴다(캐스퍼). 사양·상태 인코딩은 USM과 같다.
 //!   (사양 1,2,5,6 열선 / 3..=6 통풍 / 2,6 열선 3단 / 4,6 통풍 3단, 상태 2 끔 / 3..=5 통풍 / 6..=8 열선)
-use super::{dcc4, w, DetectedCache, AMBIENT_UNKNOWN, M};
+use super::{dcc4, w, DetectedCache, M};
 
 pub(super) const OPTIONS: [M; 4] = [
     M::GetFrontSeatHeatDrvOption,
@@ -73,6 +73,8 @@ pub(super) struct SeatAndSteerPolicy {
     pub options: [i32; 4],
     /// IUSMService 상태.
     pub raw: [i32; 4],
+    /// Time of the last successful getter, separately for each service and front seat.
+    pub observed: [[Option<std::time::Instant>; 4]; 2],
     /// IBCMService 사양(UNREAD는 미판독).
     pub bcm_options: [i32; 4],
     /// IBCMService 상태.
@@ -90,6 +92,7 @@ impl Default for SeatAndSteerPolicy {
         Self {
             options: [UNREAD; 4],
             raw: [-1; 4],
+            observed: [[None; 4]; 2],
             bcm_options: [UNREAD; 4],
             bcm_raw: [-1; 4],
             vr_option: UNREAD,
@@ -134,8 +137,14 @@ pub(super) fn raw_goal(opt: i32, cool: bool, goal: i32) -> Option<i32> {
 }
 
 impl SeatAndSteerPolicy {
-    /// B-CAN 상태 판독을 기록하고 사양 증거를 누적한다.
+    pub(super) fn mark(&mut self, backend: Backend, index: usize, raw: i32) {
+        if let Some(time) = self.observed[usize::from(backend == Backend::BcmVr)].get_mut(index) {
+            *time = valid_state(raw).then(std::time::Instant::now);
+        }
+    }
+
     pub(super) fn bcm_state(&mut self, i: usize, value: i32) {
+        self.mark(Backend::BcmVr, i, value);
         let (Some(raw), Some(seen)) = (self.bcm_raw.get_mut(i), self.seen.get_mut(i)) else {
             return;
         };
@@ -168,26 +177,25 @@ impl SeatAndSteerPolicy {
     }
 
     /// 실제 판단에 쓰는 (사양, 상태). BCM 사양 → (운전석/동승석) VR 사양 → 관측 추론 순이다.
-    pub(super) fn view(&self, backend: Backend) -> ([i32; 4], [i32; 4]) {
-        match backend {
-            Backend::Usm => (self.options, self.raw),
-            Backend::BcmVr => {
-                let mut opts = [-1; 4];
-                for (i, opt) in opts.iter_mut().enumerate() {
-                    let bcm = self.bcm_options.get(i).copied().unwrap_or(-1);
-                    *opt = if valid_option(bcm) {
-                        bcm
-                    } else if i == 0 && valid_option(self.vr_option) {
-                        self.vr_option
-                    } else if i == 1 && valid_option(self.vr_ast_option) {
-                        self.vr_ast_option
-                    } else {
-                        self.inferred(i)
-                    };
-                }
-                (opts, self.bcm_raw)
+    pub(super) fn view(&self, routes: [Backend; 4]) -> ([i32; 4], [i32; 4]) {
+        let mut opts = self.options;
+        let mut raw = self.raw;
+        for (i, backend) in routes.into_iter().enumerate() {
+            if backend == Backend::BcmVr {
+                let bcm = self.bcm_options[i];
+                opts[i] = if valid_option(bcm) {
+                    bcm
+                } else if i == 0 && valid_option(self.vr_option) {
+                    self.vr_option
+                } else if i == 1 && valid_option(self.vr_ast_option) {
+                    self.vr_ast_option
+                } else {
+                    self.inferred(i)
+                };
+                raw[i] = self.bcm_raw[i];
             }
         }
+        (opts, raw)
     }
 
     pub(super) fn detect(
@@ -305,14 +313,97 @@ impl SeatAndSteerPolicy {
             s[w::STEER_HEAT] = self.steer;
         }
     }
+}
 
-    pub(super) fn cooling(s: &[i32; dcc4::REPLY_WORDS], i: usize, threshold: i32) -> bool {
-        if i >= 4 || s[w::SEAT_CAPS] & (1 << i) == 0 {
-            return false;
+/// Report the actual getter result, never a pending command or cached capability.
+#[derive(Debug)]
+pub(super) struct SeatObservation {
+    heat: i32,
+    vent: i32,
+    mode: &'static str,
+    level: i32,
+    reason: &'static str,
+    age: i32,
+}
+
+impl SeatObservation {
+    pub(super) fn rear(mut self, rear_lock: i32) -> Self {
+        // A rear option may describe ventilation but neither client exposes
+        // that command in a rear slot. Never infer control from the front.
+        if rear_lock != 0 {
+            self.reason = if rear_lock == 1 { "rear_locked" } else { "rear_pending" };
+            self.level = -1;
+            self.mode = "unknown";
+            self.age = -1;
+        } else if self.heat == 0 && self.vent > 0 {
+            self.reason = "no_heat";
         }
-        s[w::DRIVER_VENT + i] > 0
-            || s[w::DRIVER_HEAT + i] <= 0
-                && s[w::AMBIENT_HALF_C] != AMBIENT_UNKNOWN
-                && threshold.checked_mul(2).is_some_and(|limit| s[w::AMBIENT_HALF_C] >= limit)
+        self
+    }
+
+    pub(super) fn append(&self, out: &mut String, side: &str, cp: &Self, source: &str, raw: i32) {
+        use std::fmt::Write as _;
+        let _ = writeln!(out, "seat.{side}.heat={}\nseat.{side}.vent={}\nseat.{side}.mode={}\nseat.{side}.level={}\nseat.{side}.reason={}\nseat.{side}.age_ms={}",
+            self.heat, self.vent, self.mode, self.level, self.reason, self.age);
+        let _ = writeln!(out, "seat.{side}.cp_reason={}\nseat.{side}.source={source}\nseat.{side}.raw={raw}", cp.reason);
+    }
+}
+
+pub(super) fn diagnostic(opt: i32, raw: i32, age: i32, setter: bool, write: bool) -> SeatObservation {
+    let max = |has, high| match (has, high) {
+        (true, true) => 3,
+        (true, false) => 2,
+        _ if valid_option(opt) || opt == 0 && !valid_state(raw) => 0,
+        _ => -1,
+    };
+    let heat = max(heat(opt), high_heat(opt));
+    let vent = max(vent(opt), high_vent(opt));
+    // The OEM's top step is raw 8/5 even with two physical steps.
+    let (mode, level) = match raw {
+        2 => ("none", 0),
+        6 if heat > 0 => ("heat", 1),
+        7 if heat == 3 => ("heat", 2),
+        8 if heat > 0 => ("heat", heat),
+        3 if vent > 0 => ("vent", 1),
+        4 if vent == 3 => ("vent", 2),
+        5 if vent > 0 => ("vent", vent),
+        _ => ("unknown", -1),
+    };
+    // Diagnostic freshness only. Never modify control routing or its driving gates.
+    let reason = if heat == 0 && vent == 0 {
+        "no_equipment"
+    } else if !valid_option(opt) {
+        "unknown"
+    } else if level < 0 || age < 0 {
+        "no_state"
+    } else if age > 5000 {
+        "stale"
+    } else if !write || !setter {
+        "read_only"
+    } else {
+        "ready"
+    };
+    SeatObservation { heat, vent, mode, level, reason, age }
+}
+
+#[cfg(test)]
+mod diagnostics {
+    use super::*;
+    #[test]
+    fn does_not_infer_off_or_write_access_from_options() {
+        for opt in 1..=6 {
+            assert_eq!(diagnostic(opt, 0, -1, true, true).reason, "no_state");
+            assert_eq!(diagnostic(opt, 2, 20, false, true).reason, "read_only");
+            assert_eq!(diagnostic(opt, 2, 20, true, false).reason, "read_only");
+            assert_eq!(diagnostic(opt, 2, 0, true, true).reason, "ready");
+            assert_eq!(diagnostic(opt, 2, 5001, true, true).reason, "stale");
+        }
+        assert_eq!(diagnostic(UNREAD, -1, -1, true, true).heat, -1);
+        assert_eq!(diagnostic(0, 2, 0, true, true).reason, "unknown");
+        assert_eq!(diagnostic(5, 8, 1, true, true).level, 2);
+        assert_eq!(diagnostic(6, 8, 1, true, true).level, 3);
+        assert_eq!(diagnostic(5, 5, 1, true, true).level, 2);
+        assert_eq!(diagnostic(5, 7, 1, true, true).reason, "no_state");
+        assert_eq!(diagnostic(1, 3, 1, true, true).reason, "no_state");
     }
 }

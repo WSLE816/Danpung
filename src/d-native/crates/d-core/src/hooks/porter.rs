@@ -195,11 +195,17 @@ fn check_pack(
 }
 
 pub(super) fn activate(pkg: &Path, product: &str, layout: Layout) -> io::Result<()> {
-    // Never fall back to another generation, even with an older, broader descriptor.
-    let selected = match product.split('.').nth(3) {
-        Some("V039") => PACKS[0],
-        Some("V040") => PACKS[1],
-        _ => return Err(invalid()),
+    // Native verifies the complete set below. Only a legacy layout may
+    // publish a generation-specific Java pack.
+    let selected = if layout == Layout::Native {
+        d_common::firmware::domestic(product).ok_or_else(invalid)?;
+        None
+    } else {
+        Some(match product.split('.').nth(3) {
+            Some("V039") => PACKS[0],
+            Some("V040") => PACKS[1],
+            _ => return Err(invalid()),
+        })
     };
     let files = pkg.join("files");
     let native = files.join("dex-native");
@@ -295,6 +301,7 @@ pub(super) fn activate(pkg: &Path, product: &str, layout: Layout) -> io::Result<
             Err(invalid())
         };
     }
+    let selected = selected.ok_or_else(invalid)?;
     for pack in PACKS {
         let source = files.join(pack);
         if pack == selected && published {
@@ -417,9 +424,16 @@ mod tests {
         fs::write(pkg.join("files/dex-native/SHA256SUMS"), rows).unwrap();
         activate(&pkg, product, Layout::Native).unwrap();
         assert!(activate(&pkg, product, Layout::Exec).is_err());
-        assert!(activate(&pkg, "NEEV.KOR.0000.V041.001.261103", Layout::Native).is_err());
+        for product in ["NEEV.KOR.0000.V041.001.261103", "NEEV.KOR.S5W_M.V036.001.251027"] {
+            activate(&pkg, product, Layout::Native).unwrap();
+            assert!(!pkg.join("files/porter").exists());
+            assert!(activate(&pkg, product, Layout::Exec).is_err());
+            assert!(activate(&pkg, product, Layout::Universal).is_err());
+        }
+        assert!(activate(&pkg, "NEEV.KOR.0000.V04x.001.261103", Layout::Native).is_err());
         let name = "files/dex-native/V040/Bluetooth.dnp";
         fs::write(pkg.join(name), "bad").unwrap();
+        assert!(activate(&pkg, "NEEV.KOR.0000.V041.001.261103", Layout::Native).is_err());
         assert!(activate(&pkg, product, Layout::Native).is_err());
         fs::remove_file(pkg.join(name)).unwrap();
         assert!(activate(&pkg, product, Layout::Native).is_err());

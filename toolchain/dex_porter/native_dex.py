@@ -83,6 +83,26 @@ def build(tools, work, stocks, packs):
     return package
 
 
+def _verified_recipes(run, reference, label):
+    """Determine the expected recipe without consulting a product label."""
+    require(reference.startswith(b"dex\n035\0"), f"Bad Java reference {label}")
+    matched = []
+    output = None
+    for candidate in ("V039", "V040"):
+        result = run(candidate)
+        if result.returncode == 0:
+            require(result.stdout == reference and not result.stderr,
+                    f"Rust/Java mismatch {label} {candidate}")
+            matched.append(candidate)
+            output = result.stdout
+        else:
+            # A killed QEMU, I/O trace or partially emitted DEX is never a negative match.
+            require(result.returncode == 1 and not result.stdout and result.stderr.startswith(b"dex-porter: "),
+                    f"Failed native probe {label} {candidate}: {result.stderr[-500:]!r}")
+    require(matched, f"No compatible recipe for {label}")
+    return matched, output
+
+
 def compare(members, profiles, java_root, work, qemu):
     """Check the actual USB's ARM ELF and native rules directly on stock ODEX."""
     from package_format import OFFICIAL_PROFILES
@@ -107,17 +127,35 @@ def compare(members, profiles, java_root, work, qemu):
         src = system / "app" / (app + ".odex")
         stock_sha = sha(src.read_bytes())
         require(stock_sha == profile["stock"]["app/" + src.name]["sha256"], f"changed stock {key}/{app}")
-        result = subprocess.run([qemu, work / TOOL, "verify", app, gen, src, system / "framework"],
-                                cwd=work, capture_output=True, timeout=180)
-        require(result.returncode == 0, f"{key}/{app} native porter: {result.stderr[-500:]!r}")
         # Never pass the reference path, bytes, hash or profile to the ARM tool.
         ref = (java_root / ("verify-" + key) / (app + ".rebuilt.dex")).read_bytes()
-        require(result.stdout == ref and ref.startswith(b"dex\n035\0"), f"Rust/Java mismatch {key}/{app}")
+
+        def forced(candidate):
+            return subprocess.run([qemu, work / TOOL, "verify", app, candidate, src, system / "framework"],
+                                  cwd=work, capture_output=True, timeout=240)
+
+        matched, dex = _verified_recipes(forced, ref, f"{key}/{app}")
+        expected = "both" if len(matched) == 2 else matched[0]
+        probe = "V038" if gen == "V039" else "V041"
+        chosen = {}
+        # Change only field 4. Do not rewrite a product/model with a similar name.
+        fields = profile["stock_product"].split(".")
+        for label in dict.fromkeys((gen, "V039", "V040", probe)):
+            fields[3] = label
+            product = ".".join(fields)
+            trial = subprocess.run([qemu, work / TOOL, "verify-product", app, product, src, system / "framework"],
+                                   cwd=work, capture_output=True, timeout=240)
+            expected_line = f"dex-porter app={app} gen={label} recipe={expected}\n".encode("ascii")
+            require(trial.returncode == 0 and trial.stdout == dex and trial.stderr == expected_line,
+                    f"Native product probe {key}/{app} {label}: {trial.stderr[-500:]!r}")
+            chosen[label] = expected
         restored = work / ("restored-" + key) / (app + ".dex")
         restored.parent.mkdir(exist_ok=True)
-        restored.write_bytes(result.stdout)
-        return key, app, {"bytes": len(ref), "stock_sha256": stock_sha, "dex_sha256": sha(result.stdout),
-                          "rule_sha256": sha(members[f"files/dex-native/{gen}/{app}.dnp"])}
+        restored.write_bytes(dex)
+        rules = {g: sha(members[f"files/dex-native/{g}/{app}.dnp"]) for g in matched}
+        return key, app, {"bytes": len(ref), "stock_sha256": stock_sha, "dex_sha256": sha(dex),
+                          "rule_sha256": rules[gen if gen in rules else matched[0]], "matched_rules": rules,
+                          "synthetic_generation": probe, "selected_recipe": expected, "product_probes": chosen}
 
     with ThreadPoolExecutor(max_workers=min(6, os.cpu_count() or 1)) as pool:
         results = list(pool.map(run, [(p, a) for p in profiles for a in APPS]))

@@ -39,11 +39,15 @@ def host_tests(temp):
         inputs.append(stream_fixture)
     inputs.append(tests / "core/CoreFormatsTest.java")
     compile_java(inputs, classes)
-    run_test([classes], "kr.danpung.HostLaneFrameTest",
-             [host_library("d-lanes", "DLanes")], directory=temp, check_jni=True)
+    lanes = host_library("d-lanes", "DLanes")
+    for case in ("HostLaneFrameTest", "HostStockLanesTest", "dnative.HostJunctionTest", "HostCpJunctionTest", "HostCpBlobTest"):
+        run_test([classes], "kr.danpung." + case, [lanes], directory=temp, check_jni=True)
+    run_test([classes], "kr.danpung.HostNavShapeTest", [host_library("d-aa", "DAA")],
+             directory=temp, check_jni=True)
     run_test([classes], "kr.danpung.HostMainReceiptTest", directory=temp)
     for name in ("HostAutoProjectionTest", "NavigationMessageTest", "HostRouteFilterTest", "HostTunnelTest", "HostTunnelDistanceTest", "HostTunnelMotionTest", "HostPhoneKeyTest", "HostLegacyLanesTest", "HostStockLanesTest", "HostCpStandardTest", "HostHudTest", "HostCpLookupTest",
-                 "MediaPopupTest", "HostProjectionNightTest", "HostDLanesInvariantTest", "dnative.HostDLanesFuseTest"):
+                 "MediaPopupTest", "HostProjectionNightTest", "HostDLanesInvariantTest", "dnative.HostDLanesFuseTest",
+                 "dnative.HostNativeFilesTest"):
         run_test([classes], "kr.danpung." + name, directory=temp)
     for watch in ("active", "denied"):
         run_test([classes], "kr.danpung.HostLogFenceTest", [watch], directory=temp)
@@ -58,6 +62,7 @@ def climate_tests(temp, android_jar):
     src_classes = temp / "climate-src"
     classes = temp / "climate"
     src_inputs = list((SRC / "kr-cpclimate/java").rglob("*.java"))
+    src_inputs.extend((SRC / "dp-climate-binder/kr").rglob("*.java"))
     src_inputs.extend(SRC / "kr-lanes" / (name + ".java") for name in
                       ("DanpungAaClimateClient", "DanpungCcProto", "DanpungCarControl"))
     src_inputs.append(SRC / "kr-lanes/stubs/com/google/android/projection/protocol/GalReceiver.java")
@@ -71,6 +76,7 @@ def climate_tests(temp, android_jar):
     # ProjectionNight now receives the stock map's palette. The SDK receiver's
     # constructor throws "Stub!" on a host JVM, even for static policy queries.
     test_inputs.append(ROOT / "tests/lanes/stubs/android/content/BroadcastReceiver.java")
+    test_inputs.append(ROOT / "tests/core/CarPlayViewportTest.java")
     compile_java(test_inputs, classes, [src_classes, *dependencies])
     test_cp = [classes, src_classes, *dependencies]
     power = temp / "cp-power"
@@ -88,7 +94,8 @@ def climate_tests(temp, android_jar):
                  metrics, test_cp)
     run_test([metrics, *test_cp], "kr.danpung.HostIncidentSignals", [control], directory=temp, check_jni=True)
     for name in ("kr.danpung.dnative.HostDCarPlayBridgeTest", "kr.danpung.dnative.HostDIap2BridgeTest",
-                 "kr.danpung.cpc.CarPlayPolicyTest", "kr.danpung.cpc.BplistUiSyncTest",
+                 "kr.danpung.cpc.CarPlayPolicyTest", "kr.danpung.cpc.CarPlayViewportTest",
+                 "kr.danpung.cpc.BplistUiSyncTest",
                  "kr.danpung.cpc.VehicleStateTest", "kr.danpung.cpc.DipoBinderPortTest"):
         run_test(test_cp, name, directory=temp)
     run_test([classes, src_classes, temp / "classes", android_jar], "kr.danpung.dnative.HostDAaTest",

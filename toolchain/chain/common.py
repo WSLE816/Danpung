@@ -45,7 +45,6 @@ ZIG_WIN_URL = "https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip
 
 METHOD_RE = re.compile(r"^\.method [^\n]*\n.*?^\.end method$", re.M | re.S)
 _CASE_SENSITIVE_LOCK = threading.Lock()
-_CASE_SENSITIVE_ROOTS: set[Path] = set()
 
 
 def java_base_opts() -> list[str]:
@@ -70,25 +69,40 @@ def baksmali_jobs() -> int:
     return max(1, min(6, os.cpu_count() or 1))
 
 
+def _keeps_case_variants(target: Path) -> bool:
+    """smali 출력 하위 폴더에서 두 클래스가 별도 파일로 공존해야 한다."""
+    with tempfile.TemporaryDirectory(dir=target, prefix="dp-case-") as child:
+        probe = Path(child)
+        (probe / "A.smali").touch(exist_ok=False)
+        try:
+            (probe / "a.smali").touch(exist_ok=False)
+        except FileExistsError:
+            return False
+        return True
+
+
 def ensure_case_sensitive_dir(path: Path) -> Path:
-    """Windows NTFS 디렉터리에 대소문자 구분 속성을 활성화한다(하위 디렉터리에 자동 상속)."""
+    """Windows에서 대소문자만 다른 ODEX 클래스가 합쳐지기 전에 작업 경로를 검증한다."""
     target = Path(path).resolve()
     target.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
         return target
+    # An inherited flag avoids running fsutil. Check the filesystem instead
+    # of caching ancestors: temporary paths may be recycled or redirected.
     with _CASE_SENSITIVE_LOCK:
-        if any(parent in _CASE_SENSITIVE_ROOTS for parent in target.parents):
+        if _keeps_case_variants(target):
             return target
-    fsutil = shutil.which("fsutil.exe") or shutil.which("fsutil") or "fsutil.exe"
-    res = subprocess.run(
-        [fsutil, "file", "setCaseSensitiveInfo", str(target), "enable"],
-        capture_output=True, text=True, timeout=30,
-    )
-    if res.returncode != 0:
-        detail = (res.stdout + "\n" + res.stderr).strip()
-        raise RuntimeError(f"Windows NTFS 대소문자 구분 활성화 실패 ({target}): {detail}")
-    with _CASE_SENSITIVE_LOCK:
-        _CASE_SENSITIVE_ROOTS.add(target)
+        fsutil = shutil.which("fsutil.exe") or shutil.which("fsutil") or "fsutil.exe"
+        res = subprocess.run(
+            [fsutil, "file", "setCaseSensitiveInfo", str(target), "enable"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if res.returncode != 0 or not _keeps_case_variants(target):
+            detail = (res.stdout + "\n" + res.stderr).strip()
+            raise RuntimeError(
+                f"Windows NTFS 대소문자 구분 활성화 실패 ({target}). "
+                f"A.smali와 a.smali를 구분할 수 있는 빌드 폴더가 필요합니다. {detail}"
+            )
     return target
 
 

@@ -59,13 +59,17 @@ public final class AaListenRefreshTest {
 
     private static DanpungCarControl session(Car car, Activity activity) throws Exception {
         int[] spec = DanpungCcProto.parseLayout(SPEC);
-        String name = DanpungCcProto.name(spec, DanpungCcProto.ALL, 0);
+        int[] seed = car.state.clone();
+        int[] session = kr.danpung.dnative.DAaBridge.controlSession(spec, seed, 18);
+        check(session != null && session.length == 4, "discovery session");
+        String name = DanpungCcProto.name(spec, session[DanpungCarControl.SESSION_VENT],
+                session[DanpungCarControl.SESSION_STEPS], session[DanpungCarControl.SESSION_ENABLED]);
         Constructor<?> make = CC.getDeclaredConstructors()[0];
         make.setAccessible(true);
         Constructor<GalReceiver> owner = GalReceiver.class.getDeclaredConstructor();
         owner.setAccessible(true);
         DanpungCarControl c = (DanpungCarControl) make.newInstance(owner.newInstance(), name, spec,
-                0, 0, -1, 12, 18, car.state.clone(), DanpungCcGuard.open(activity.getFilesDir()), activity);
+                kr.danpung.dnative.DAaBridge.controlInfo(spec), session, 18, seed, DanpungCcGuard.open(activity.getFilesDir()), activity);
         field("current").set(null, c);
         c.onChannelOpened();
         invoke(c, "car", null);

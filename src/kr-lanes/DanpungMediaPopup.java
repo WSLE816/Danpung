@@ -5,10 +5,6 @@ import android.os.SystemProperties;
 import android.util.Log;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.lang.reflect.Array;
-import java.lang.reflect.Method;
 import java.util.HashSet;
 
 /**
@@ -484,47 +480,6 @@ public final class DanpungMediaPopup implements Runnable {
         return src == 1 ? "com.google.android.projection.sink" : "com.daudio.app.dipo";
     }
 
-    private static boolean safeRegularTarget(File dir, File f) throws IOException {
-        if (!f.getCanonicalFile().equals(f.getAbsoluteFile())) return false;
-        if (f.exists()) return f.isFile();
-        String[] names = dir.list();
-        if (names != null) {
-            String want = f.getName();
-            for (int i = 0; i < names.length; i++) {
-                if (want.equals(names[i])) return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean chmod0600(File f) {
-        boolean cleared = f.setReadable(false, false) && f.setWritable(false, false) && f.setExecutable(false, false);
-        boolean owner = f.setReadable(true, true) && f.setWritable(true, true);
-        return File.separatorChar == '/' ? (cleared && owner) : owner;
-    }
-
-    private static boolean atomicReplace(File src, File dst) {
-        if (File.separatorChar == '/') {
-            return src.renameTo(dst);
-        }
-        try {
-            Class<?> pathCls = Class.forName("java.nio.file.Path");
-            Class<?> copyOptCls = Class.forName("java.nio.file.CopyOption");
-            Class<?> stdOptCls = Class.forName("java.nio.file.StandardCopyOption");
-            Method toPath = File.class.getMethod("toPath");
-            Method valueOf = Enum.class.getMethod("valueOf", Class.class, String.class);
-            Object opts = Array.newInstance(copyOptCls, 2);
-            Array.set(opts, 0, valueOf.invoke(null, stdOptCls, "REPLACE_EXISTING"));
-            Array.set(opts, 1, valueOf.invoke(null, stdOptCls, "ATOMIC_MOVE"));
-            Method move = Class.forName("java.nio.file.Files").getMethod("move", pathCls, pathCls, opts.getClass());
-            move.invoke(null, toPath.invoke(src), toPath.invoke(dst), opts);
-            return true;
-        } catch (Throwable fallback) {
-            if (dst.exists() && !dst.delete()) return false;
-            return src.renameTo(dst);
-        }
-    }
-
     /**
      * Under the monitor only serializes the ring and hands it to the writer thread; no file I/O, no sync().
      * A newer snapshot for the same instance replaces an untaken one (the ring is cumulative).
@@ -589,55 +544,14 @@ public final class DanpungMediaPopup implements Runnable {
 
     /** Writer thread (or test flush) only, under RING_IO and outside every CP/AA monitor. */
     private void writeRing(String root, String src, String payload) {
-        File tmp = null;
-        boolean created = false;
         try {
-            File appDir = new File(root + packageFor("1".equals(src) ? 1 : 2));
-            if (!appDir.isDirectory() || !appDir.getCanonicalFile().equals(appDir.getAbsoluteFile())) return;
-            File filesDir = new File(appDir, "files");
-            if (!filesDir.exists()) {
-                if (!filesDir.mkdir()) return;
-                filesDir.setReadable(false, false);
-                filesDir.setWritable(false, false);
-                filesDir.setExecutable(false, false);
-                filesDir.setReadable(true, true);
-                filesDir.setWritable(true, true);
-                filesDir.setExecutable(true, true);
-            }
-            if (!filesDir.isDirectory() || !filesDir.getCanonicalFile().equals(filesDir.getAbsoluteFile())) return;
-            File target = new File(filesDir, RING_FILE);
-            tmp = new File(filesDir, RING_TMP);
-            if (!safeRegularTarget(filesDir, target) || !safeRegularTarget(filesDir, tmp)) return;
+            File dir = DanpungLog.privateFolder(root + packageFor("1".equals(src) ? 1 : 2));
+            if (dir == null) return;
             String key = root + "#" + src;
-            if (!rotatedRoots.contains(key)) {
-                // First write of this process: keep the previous process's ring once as .prev.
-                if (target.exists()) {
-                    File prev = new File(filesDir, RING_PREV);
-                    if (!safeRegularTarget(filesDir, prev) || !atomicReplace(target, prev)) return;
-                }
-                rotatedRoots.add(key);
-            }
-            if (tmp.exists() && !tmp.delete()) return;
-            if (!tmp.createNewFile()) return;
-            created = true;
-            if (!chmod0600(tmp)) return;
-            FileOutputStream out = new FileOutputStream(tmp);
-            try {
-                out.write(payload.getBytes("US-ASCII"));
-            } finally {
-                out.close();
-            }
-            // No boolean negation store (xor-int) in Dalvik code: delete the leftover explicitly.
-            boolean replaced = atomicReplace(tmp, target);
-            created = false;
-            if (!replaced) tmp.delete();
-        } catch (Throwable ignored) {
-            /* Diagnostics never affect cluster output or host tests without app files/. */
-        } finally {
-            if (created && tmp != null) {
-                try { tmp.delete(); } catch (Throwable ignored) { }
-            }
-        }
+            boolean rotate = !rotatedRoots.contains(key);
+            if (DanpungLog.snapshot(dir, RING_FILE, RING_TMP, rotate ? RING_PREV : null, payload, false)
+                    && rotate) rotatedRoots.add(key);
+        } catch (Throwable unavailable) { /* Background diagnostics only. */ }
     }
 
     private void trace(int src, int raw, int hook, boolean changed, boolean active, int state, int evidence,

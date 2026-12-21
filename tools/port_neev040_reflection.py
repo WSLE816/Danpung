@@ -31,6 +31,49 @@ MEMBERS = {
     "jP": ("jR", STATUS, "()I"),
 }
 
+# The left-hand keys are stable roles. These old names are only the lookup
+# keys used by the Danpung helper, never inputs to the reader search.
+STATUS_KEYS = {"mPPType": "jN", "mTransferType": "iU", "mDeviceStatus": "jO", "mReadyStatus": "jP"}
+PHONE_ROLE_KEYS = {**STATUS_KEYS, "apReady": "dg", "btManager": "xy", "handlerOwner": "Gv",
+                   "devices": "lN", "queue": "lO", "current": "lP", "requested": "lQ"}
+
+
+def status_readers(image: DexImage) -> dict[str, str]:
+    """Resolve direct reads independently in normalized DEX, before consulting any alias list."""
+    cls = image.classes[STATUS]
+    readers = {}
+    for (name, prototype), method in cls.methods.items():
+        if (prototype != "()I" or not method.code_off or method.access_flags not in (1, 17)
+                or not (cls.access_flags | method.access_flags) & 16):
+            continue
+        regs, ins, outs, tries, _, size = struct.unpack_from("<4H2I", image.data, method.code_off)
+        if not regs or (ins, outs, tries, size) != (1, 0, 0, 3):
+            continue
+        get, index, ret = struct.unpack_from("<3H", image.data, method.code_off + 16)
+        dest = get >> 8 & 15
+        if (get & 255 != 0x52 or get >> 12 != regs - 1 or dest >= regs
+                or ret != (dest << 8 | 0x0f) or index >= len(image.field_ids)):
+            continue
+        owner, field, kind = image.field_ids[index]
+        if owner != STATUS or field not in STATUS_KEYS or kind != "I":
+            continue
+        member = cls.fields.get((field, "I"))
+        if (not member or member.is_static or field in readers
+                or sum(n == field for n, _ in cls.fields) != 1
+                or sum(n == name and sig.startswith("()") for n, sig in cls.methods) != 1):
+            raise ValueError(f"PhoneProjection 상태 필드 또는 조회 함수 중복·불일치 {field}")
+        readers[field] = name
+    if readers.keys() != STATUS_KEYS.keys():
+        raise ValueError(f"PhoneProjection 직접 읽기 누락 {sorted(STATUS_KEYS.keys() - readers.keys())}")
+    return readers
+
+
+def verify_status_readers(image: DexImage, names: dict[str, str]) -> None:
+    for field, actual in status_readers(image).items():
+        selected = names[STATUS_KEYS[field]]
+        if selected != actual:
+            raise ValueError(f"PhoneProjection {field} 조회 함수 불일치 {selected} != {actual}")
+
 
 def _strings(image, method):
     """DEX035 코드 경계를 따라 문자열 인덱스의 위치와 크기를 읽는다."""
@@ -86,6 +129,9 @@ def verify_phone(data: bytes, layout=40) -> int:
     if not set(MEMBERS).union(row[0] for row in MEMBERS.values()).union(("xx", "xw")) <= table:
         raise ValueError("PhoneProjection 펌웨어별 심볼 테이블 불완전")
     names = phone_member_names(layout)
+    verify_status_readers(image, names)
+    if not {"@" + role for role in PHONE_ROLE_KEYS} <= table or not STATUS_KEYS.keys() <= table:
+        raise ValueError("PhoneProjection 역할 연결 슬롯 또는 직접 읽기 필드 누락")
     for old, (_, owner, typ) in MEMBERS.items():
         name = names[old]
         cls = image.classes[owner]
@@ -127,12 +173,24 @@ def verify_phone(data: bytes, layout=40) -> int:
         ("Ljava/lang/reflect/Modifier;", "isStatic"),
     } <= set(calls[:calls.index(invoke)]):
         raise ValueError("PhoneProjection 정수 조회의 호출 전 선언 검사 누락")
-    for suffix, expected, reads in (("ReflectProbe", 6, 3), ("ReflectRuntime", 10, 8)):
-        cls = image.classes[signature[0][:-1] + "$" + suffix + ";"]
+    owner = signature[0]
+    field = (owner, "member", "(Ljava/lang/Object;I)Ljava/lang/Object;")
+    scalar = (owner, "statusValue", "(Ljava/lang/Object;I)I")
+    for read, expected in ((scalar, ("getInt", "(Ljava/lang/Object;)I")),
+                           (field, ("get", "(Ljava/lang/Object;)Ljava/lang/Object;"))):
+        calls = [ref for _, _, ref in _iter_method_ops(image, helper.methods[read[1:]].code_off)[1]]
+        if calls != [(owner, "ppField", "(Ljava/lang/Object;I)Ljava/lang/reflect/Field;"),
+                     ("Ljava/lang/reflect/Field;", *expected)]:
+            raise ValueError(f"PhoneProjection 필드 직접 읽기 불일치 {read[1]}")
+    # Three framework WLDeviceInfo calls remain separate from the private
+    # status record. No current/requested device read may invoke an alias.
+    for suffix, objects, values, framework in (("ReflectProbe", 3, 3, 0), ("ReflectRuntime", 5, 5, 3)):
+        cls = image.classes[owner[:-1] + "$" + suffix + ";"]
         refs = [ref for method in cls.methods.values() if method.code_off
                 for _, _, ref in _iter_method_ops(image, method.code_off)[1]]
-        if refs.count(signature) != expected or refs.count(getter) != reads:
-            raise ValueError(f"PhoneProjection 선택기 또는 정수 조회 사용 위치 불일치 {suffix}")
+        if (signature in refs or refs.count(field) != objects or refs.count(scalar) != values
+                or refs.count(getter) != framework):
+            raise ValueError(f"PhoneProjection 역할별 읽기 위치 불일치 {suffix}")
     resolver = image.classes["Lkr/danpung/usbexisting/DanpungExistingAp;"].methods[
         "ppResumeName", "(Ljava/lang/Object;)Ljava/lang/String;"]
     if not {"dg", "ppName"} <= {s for s, _, _ in _strings(image, resolver)}:

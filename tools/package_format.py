@@ -12,9 +12,9 @@ import tempfile
 import tomllib
 import zipfile
 
-VERSION = "1.0.1-r7"
+VERSION = "1.0.2-r7"
 
-PACKAGE_VERSION = "1.0.1.7"
+PACKAGE_VERSION = "1.0.2.7"
 
 LABEL = "danpung-" + VERSION
 WAVE = VERSION
@@ -90,6 +90,10 @@ UNIVERSAL_SELECTORS = V039_SELECTORS + (
     "*.KOR.*.V039.*",
     "*.KOR.*.V040.*",
 )
+
+# Only the native porter can compare both rule sets against a previously
+# unseen device. DCore checks the numeric fields and the active model.
+NATIVE_SELECTORS = V039_SELECTORS + ("*.KOR.*.V???.???.??????",)
 
 UNIVERSAL_MODELS = MULTI_VEHICLE_MODELS + ",*_kr"
 
@@ -1307,8 +1311,8 @@ def validate_nemesis_meta(meta_bytes: bytes, members: dict[str, bytes]) -> dict:
             validate_native_build(members.get("BUILD", b""), tier_tokens[0] if tier_tokens else "")
         except ValueError as exc:
             fail(str(exc))
-        if not native_dex or models_val != UNIVERSAL_MODELS or os_val != ",".join(UNIVERSAL_SELECTORS):
-            fail("Native requires the ARM DEX porter and all domestic V039 and V040 selectors")
+        if not native_dex or models_val != UNIVERSAL_MODELS or os_val != ",".join(NATIVE_SELECTORS):
+            fail("Native requires the ARM DEX porter and the domestic firmware selector")
     if (any(w.partition(b"=")[0] == b"universal_test" for w in build_words)
             or (dex_engine == "dex" and tier_tokens == ["fast-test"])):
         def trial_fields(words):
@@ -1563,7 +1567,8 @@ def check_livepatch_scripts(
             checked.append(name)
     return checked
 
-PUBLIC_SETTING_COUNT = 30
+PUBLIC_SETTING_COUNT = 24
+INTERNAL_SETTING_COUNT = 6
 RETIRED_SETTING_COUNT = 22
 CLEANUP_PROPERTY_COUNT = 53
 
@@ -1580,17 +1585,23 @@ def settings_contract(
     contract_path = schema_path or (Path(__file__).resolve().parents[1] / "src/d-native/schema/danpung_contract.toml")
     with contract_path.open("rb") as stream:
         settings = tomllib.load(stream)["settings"]
+    if __package__:
+        from .d_native.contract import validate_settings
+    else:
+        from d_native.contract import validate_settings
+    try:
+        validate_settings(settings)
+    except (KeyError, ValueError, TypeError) as e:
+        fail(f"Invalid DCore settings contract: {e}")
     defaults = settings["defaults"]
     public = settings["public"]
+    internal = settings["internal"]
     retired = settings["retired"]
-    expected_cleanup = set(public.values()) | set(retired.values()) | {settings["cleanup_alias"]}
-    detail_in_retired = "detail_log" in retired and "detail_log" not in public
-    counts_ok = len(public) == PUBLIC_SETTING_COUNT and len(retired) == RETIRED_SETTING_COUNT and detail_in_retired
-    if not counts_ok or public.keys() != defaults.keys() or len(expected_cleanup) != CLEANUP_PROPERTY_COUNT:
-        fail(
-            f"Expected {PUBLIC_SETTING_COUNT} public defaults and {RETIRED_SETTING_COUNT} retired settings "
-            f"({CLEANUP_PROPERTY_COUNT} cleanup)"
-        )
+    expected_cleanup = { *public.values(), *(flag["property"] for flag in internal.values()),
+                         *retired.values(), settings["cleanup_alias"] }
+    if (len(public), len(internal), len(retired), len(expected_cleanup)) != (
+            PUBLIC_SETTING_COUNT, INTERNAL_SETTING_COUNT, RETIRED_SETTING_COUNT, CLEANUP_PROPERTY_COUNT):
+        fail("DCore and package setting counts disagree")
 
     def words(source: bytes, key: str) -> list[str]:
         values = re.findall(r'^' + re.escape(key) + r'="([^"]*)"$', source.decode("utf-8"), re.M)
@@ -1631,6 +1642,7 @@ def settings_contract(
     return {
         "public_defaults": defaults,
         "public_properties": public,
+        "internal_flags": internal,
         "hidden_alias": {"lane_log": "log"},
         "retired_properties": retired,
         "cleanup_properties": cleanup,

@@ -55,6 +55,7 @@ from common import (  # noqa: E402
     write_json,
 )
 from dex_stages import (  # noqa: E402
+    NATIVE_FILES,
     run_bluetooth,
     run_delete,
     run_java_delete,
@@ -1923,6 +1924,11 @@ def main() -> None:
         elif stage == "java-lanes":
             res = run_java_lanes(tools, out / "java-lanes")
         elif stage == "lanes":
+            # DiPO takes the copy compiled with its owner. Every other
+            # consumer takes the independently compiled lanes copy.
+            require(sha256_file(out / "java-lanes/compile/smali" / NATIVE_FILES)
+                    == sha256_file(out / "java-owner/smali" / NATIVE_FILES),
+                    "lanes: different pre-load file helpers in owner and lanes")
             res = run_lanes(
                 tools, stock_dir,
                 {

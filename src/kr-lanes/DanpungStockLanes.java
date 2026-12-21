@@ -99,9 +99,10 @@ final class DanpungStockLanes {
         if (!DanpungLog.metrics()) return;
         String detail = "";
         if (("pass".equals(action) || "repeat".equals(action)) && DanpungLog.developer() && mode() == 2) {
+            int directions = DanpungLaneEstimate.choices(layout);
             detail = " pockets=" + (layout[2] & 255) + " match=" + DanpungLaneEstimate.matchStage()
-                    + " choices=" + DanpungLaneEstimate.choices(layout)
-                    + " estimate=" + DanpungLaneEstimate.selected(layout, displayed);
+                    + " choices=" + directions
+                    + " estimate=" + DanpungLaneEstimate.selected(layout, displayed, directions);
         }
         DanpungLane.metric("stocknavi", "stocklanes v=1 source=" + scope + " action=" + action
                 + " n=" + DanpungLane.lanes(layout) + " meters=" + meters(distance) + detail);

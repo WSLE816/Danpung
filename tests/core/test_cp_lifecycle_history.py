@@ -325,6 +325,15 @@ def _verify_cold_boot_first_frame_in_dex(test, dex_bytes):
         )
 
 
+# V040 can rename the stock method. Identify the caller by its owner, type
+# and direct call at entry, then check the actual helper in every restored DEX.
+_AP_TARGET = {
+    "PhoneProjection": ("ppTurnOn", "Lcom/daudio/app/phoneprojection/wireless/a/f;", "(Landroid/content/Context;)V"),
+    "Iap2ServerApp": ("iap2Send", "Lcom/tcc/iap2server/Iap2Service;", "()V"),
+    "HKMC_DiPO": ("dipoOwn", "Lcom/ev6/cpwl/Bridge;", "(Landroid/content/Context;)V"),
+}
+
+
 def _verify_existing_ap_race_in_dex(test, dex_bytes, app_label):
     if str(ROOT / "toolchain/chain") not in sys.path:
         sys.path.insert(0, str(ROOT / "toolchain/chain"))
@@ -335,12 +344,25 @@ def _verify_existing_ap_race_in_dex(test, dex_bytes, app_label):
     test.assertIn(cls_desc, dex.classes, f"{app_label}: missing DanpungExistingAp")
     state_ref = ("Lkr/danpung/usbexisting/ExistingApClient;", "state", "()I")
     sig_ref = (cls_desc, "signalPending", "()V")
+    entry, caller, proto = _AP_TARGET[app_label]
+    test.assertIn(caller, dex.classes, f"{app_label}: missing AP caller")
     for name, sig, min_state, min_sig in (
         ("ppTurnOn", "()Z", 2, 1),
         ("iap2Send", "(Ljava/lang/Object;)Z", 2, 1),
         ("dipoOwn", "()Z", 2, 1),
     ):
         m = dex.classes[cls_desc].methods.get((name, sig))
+        if name == entry:
+            calls = [(pc, kind) for method in dex.classes[caller].methods.values()
+                     if method.code_off and method.proto_desc == proto
+                     for pc, kind, ref in dv._iter_method_ops(dex, method.code_off)[1]
+                     if ref == (cls_desc, name, sig)]
+            test.assertEqual(calls, [(0, "static")], f"{app_label}: missing or ambiguous AP entry hook")
+        elif m is None:
+            # Earlier candidates carried the two other roles. Check them
+            # as well if present. They must have no consumers if removed.
+            test.assertNotIn((cls_desc, name, sig), dex.method_ids)
+            continue
         test.assertIsNotNone(m, f"{app_label}: missing DanpungExistingAp.{name}{sig}")
         calls = dv._iter_method_ops(dex, m.code_off)[1]
         n_state = sum(1 for _, _, r in calls if r == state_ref)
@@ -696,7 +718,8 @@ class CpLifecycleHistory(unittest.TestCase):
 
         if not verified_candidate:
             owner_src = (ROOT / "src/kr-projection-owner/DanpungProjectionOwner.java").read_text(encoding="utf-8")
-            self.assertIn("STAGE_FIRST_FRAME_RETRY=5;", owner_src)
+            # It can share a declaration with the next stage.
+            self.assertRegex(owner_src, r"(?m)^\s*static\s+final\s+int\s+STAGE_FIRST_FRAME_RETRY\s*=\s*5\s*[,;]")
             self.assertIn("static void runFirstFrameRetry(", owner_src)
             self.assertIn("AutoCarPlay.onScreenInterrupted();", owner_src)
 
@@ -784,6 +807,10 @@ class CpLifecycleHistory(unittest.TestCase):
                             ("dipoOwn()Z", 2, 1),
                         ):
                             m_blk = _smali_method_block(ap_cls, m_sig)
+                            if m_blk is None and m_sig.split("(")[0] != _AP_TARGET[app_name][0]:
+                                self.assertNotIn("Lkr/danpung/usbexisting/DanpungExistingAp;->" + m_sig,
+                                                 delta_text)
+                                continue
                             self.assertIsNotNone(m_blk, f"{app_name}: missing {m_sig}")
                             self.assertGreaterEqual(
                                 m_blk.count("Lkr/danpung/usbexisting/ExistingApClient;->state()I"),

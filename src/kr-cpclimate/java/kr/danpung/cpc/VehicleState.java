@@ -68,15 +68,19 @@ final class VehicleState {
     }
 
     // S0 스냅샷이 소유하는 CAF 값. 알 수 없는 값은 초기 데모값이나 이전 연결 값으로 응답하지 않는다.
-    private static final Set<Long> DCORE_VALUES = new HashSet<Long>(Arrays.asList(
-            HVAC_ON, COMPRESSOR, AUTO_CLIMATE, FAN_AUTO, FAN_ON, FAN_LEVEL, RECIRCULATION,
-            DRIVER_TARGET, PASSENGER_TARGET, ZONES_SYNCED, ClimateMap.DRIVER_ON, ClimateMap.PASSENGER_ON,
-            ClimateMap.DRIVER_ZONE_ON, ClimateMap.PASSENGER_ZONE_ON, ClimateMap.MAX_DEFROST,
-            ClimateMap.FRONT_WINDOW_HEATING, ClimateMap.REAR_WINDOW_HEATING, ClimateMap.STEERING_LEVEL,
-            ClimateMap.UPPER_AUTO, ClimateMap.LOWER_AUTO, ClimateMap.UPPER_ON, ClimateMap.LOWER_ON));
-    static {
-        for (long[] pair : LEVELLED) for (long iid : pair) DCORE_VALUES.add(iid);
-    }
+    // Slots 0..21 match CpClimateCatalog.GROUPS. MAX AC has no independent
+    // OEM readback and uses fan and compressor observations. Remaining
+    // values are related properties cleaned on each update, never buttons.
+    private static final List<Long> DCORE_VALUES = Arrays.asList(
+            COMPRESSOR, FAN_ON, ClimateMap.MAX_DEFROST, DRIVER_TARGET, PASSENGER_TARGET,
+            ClimateMap.DRIVER_ZONE_ON, ClimateMap.PASSENGER_ZONE_ON, FAN_LEVEL, RECIRCULATION, AUTO_CLIMATE,
+            ZONES_SYNCED, ClimateMap.FRONT_WINDOW_HEATING, ClimateMap.REAR_WINDOW_HEATING,
+            ClimateMap.UPPER_ON, ClimateMap.LOWER_ON, ClimateMap.DRIVER_SEAT_LEVEL, ClimateMap.PASSENGER_SEAT_LEVEL,
+            ClimateMap.STEERING_LEVEL, ClimateMap.REAR_LEFT_LEVEL, ClimateMap.REAR_RIGHT_LEVEL,
+            ClimateMap.DRIVER_VENT_LEVEL, ClimateMap.PASSENGER_VENT_LEVEL,
+            HVAC_ON, FAN_AUTO, ClimateMap.DRIVER_ON, ClimateMap.PASSENGER_ON,
+            ClimateMap.UPPER_AUTO, ClimateMap.LOWER_AUTO, 1027L, 1031L, 1035L, 1039L, 1043L, 1047L);
+    private int firstReadings = -1;
 
     /** how long a value the phone wrote wins over the car's old one, while the car catches up */
     static final long HOLD_MS = 2500;
@@ -425,7 +429,21 @@ final class VehicleState {
                 }
             }
         }
-        for (Long iid : DCORE_VALUES) if (!reported.containsKey(iid)) values.remove(iid);
+        int known = 0;
+        for (int i = 0; i < DCORE_VALUES.size(); i++) {
+            Long iid = DCORE_VALUES.get(i);
+            if (!reported.containsKey(iid)) values.remove(iid);
+            else if (i < 22) known |= 1 << i;
+        }
+        if ((known & 1) == 0) known &= ~2;
+        known &= climateMask & CpClimateCatalog.ALL;
+        if (live && !themeOnly && car instanceof DCoreClimateClient) {
+            if (firstReadings < 0) firstReadings = known;
+            try {
+                kr.danpung.usbexisting.WirelessPolicy.buttons(14, climateMask & CpClimateCatalog.ALL,
+                        firstReadings, known);
+            } catch (Throwable unavailable) { /* diagnostics only */ }
+        }
         return fromCar(reported);
     }
 

@@ -15,14 +15,14 @@ static void tickets(DcpHostSession *s, unsigned expected, int night, int wire_se
     assert(mask==expected && n==__builtin_popcount(expected));
 }
 static void run(int mode,int setting,int night,int no_sync) {
-    uint8_t frame[24];test_frame(frame,mode,0,1280,mode==2?7:3);
+    uint8_t frame[24];test_frame(frame,mode,0,1920,mode==2?6:2);
     frame[6]=(uint8_t)setting;frame[7]=(uint8_t)night;
     int desired=setting?setting-1:night;
     int wire=1;
     DcpHostSession *s=dcp_host_new();assert(s);
     assert(dcp_host_info(s,frame,sizeof frame,1,1)==mode);
-    /* 0.9.7-r4: compact (1280, ax1) Dock::Auto carries no /info viewAreas, so SETUP drops VIEW_AREAS (4). */
-    assert(dcp_host_setup(s,no_sync?7:15)==(mode==2?(no_sync?3:11):1));
+    /* The full display keeps VIEW_AREAS with or without uiSync. */
+    assert(dcp_host_setup(s,no_sync?7:15)==(mode==2?(no_sync?7:15):5));
     unsigned mask=mode==2?13:1;
     uint32_t t[4],old[4];tickets(s,mask,desired,wire,t);memcpy(old,t,sizeof t);
     dcp_host_appearance_complete(s,t[0],0,200);
@@ -48,6 +48,23 @@ static void run(int mode,int setting,int night,int no_sync) {
     tickets(s,mode==2?9:1,!desired,1,t);
     assert(t[0]!=old[0]);
     dcp_host_free(s);
+}
+static void stock_screen(int mode,int setting,int night,int no_sync) {
+    /* Even a stale mode request cannot open a vehicle stream. Manual
+     * appearance in S0 is limited to the center display and its map. */
+    for(int split=0;split<=1;++split) for(int stale=0;stale<=1;++stale) {
+        uint8_t f[24];uint32_t t[4];
+        test_frame(f,stale?mode:0,0,split?1920:1280,(split?32:1)|(stale?(mode==2?6:2):0));
+        f[6]=(uint8_t)setting;f[7]=(uint8_t)night;
+        DcpHostSession *s=dcp_host_new();assert(s);
+        assert(dcp_host_info(s,f,sizeof f,1,1)==0);
+        assert(dcp_host_setup(s,no_sync?7:15)==-1);
+        assert(!dcp_host_accepts_port(s,7130) && !dcp_host_accepts_port(s,7135));
+        /* A rejected S1/S2 request has no authority to set appearance.
+         * The new, explicit S0 policy can still carry a manual selection. */
+        tickets(s,!stale && setting?3:0,setting?setting-1:night,1,t);
+        dcp_host_free(s);
+    }
 }
 static void record_setting(int night,int setting) {
     FILE *out=fopen("danpung-theme.appearance","w");
@@ -330,7 +347,10 @@ int main(int argc,char **argv) {
     }
     for(int mode=1;mode<=2;++mode) for(int setting=0;setting<3;++setting)
         for(int night=0;night<2;++night) for(int no_sync=0;no_sync<2;++no_sync)
-            run(mode,setting,night,no_sync);
+            {
+                run(mode,setting,night,no_sync);
+                stock_screen(mode,setting,night,no_sync);
+            }
     map_profiles();
     return 0;
 }

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Danpung</string>
-    <string name="version_name" translatable="false">1.0.1-r7</string>
-    <integer name="version_code">67</integer>
+    <string name="version_name" translatable="false">1.0.2-r7</string>
+    <integer name="version_code">75</integer>
 </resources>

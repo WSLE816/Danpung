@@ -14,6 +14,61 @@ public final class DLanesCodec {
         {1, 3, 7, 0x2f, 0x31, 0x35}
     };
 
+    // Java fallback when the native module is off, absent or fused.
+    static int stockDirections(byte[] f) {
+        if (f == null || f.length < 67 || (f[0] & 255) != 0xf1) return 0;
+        int count = f[1] & 255, pockets = f[2] & 255;
+        int left = 32 - Integer.numberOfLeadingZeros(pockets >>> 4);
+        int right = 32 - Integer.numberOfLeadingZeros(pockets & 15);
+        if (count > 16 || left + right >= count) return 0;
+        int mask = 0;
+        for (int lane = 0; lane < count; lane++) {
+            int at = 19 + lane * 3;
+            int a = f[at] & 255, b = f[at + 1] & 255, c = f[at + 2] & 255;
+            if (f[3 + lane] != (c != 0 ? 21 : b != 0 ? 5 : 1) || !knownGroup(a, b, c)) return 0;
+            mask |= (1 << family(a)) | (1 << family(b)) | (1 << family(c));
+        }
+        return mask >>> 1;
+    }
+
+    static boolean renderJunction(byte[] layout, int choice, byte[] out) {
+        if (choice < 1 || choice > 4 || (stockDirections(layout) & (1 << (choice - 1))) == 0
+                || recolourFrame(layout, choice, 2, choice != 1, out) <= 0) return false;
+        if (choice == 1) return true;
+        for (int lane = 0; lane < (out[1] & 255); lane++) {
+            int state = out[3 + lane] & 255;
+            if ((state & 3) != 1 || ((state >> 2) & 3) != 2 && ((state >> 4) & 3) != 2) continue;
+            int at = 19 + 3 * lane;
+            out[3 + lane] = 2;
+            out[at] = (byte) (choice == 2 ? 3 : choice == 3 ? 7 : 5);
+            out[at + 1] = out[at + 2] = 0;
+        }
+        return true;
+    }
+
+    static int compareJunction(int stock, int phone, int stockAge, int phoneAge, int kmh,
+                               int min, int max, int flags) {
+        if (stock <= 0 || phone < 1 || phone > 10000000 || stockAge < 0 || stockAge > 600000
+                || phoneAge < 0 || phoneAge > 600000 || min < -250 || min > 0 || max > 250 || max < 0
+                || (flags & ~31) != 0) return DLanesBridge.UNRELIABLE;
+        boolean passed = kmh > 0 && ((long) phoneAge * kmh >= phone * 3600L || (long) stockAge * kmh >= stock * 3600L);
+        if (passed && (flags & DLanesBridge.STOPPED) == 0) return DLanesBridge.UNRELIABLE;
+        if ((flags & DLanesBridge.PAIRED) == 0 || kmh != 0 && (phoneAge > 10000 || stockAge > 2500))
+            return DLanesBridge.BRIDGE_AGE;
+        long skew = phoneAge - stockAge;
+        if (passed || kmh < 0 && (phoneAge > 2500 || Math.abs(skew) > 250)) return DLanesBridge.UNRELIABLE;
+        long delta = ((long) phone - stock) * 3600L - skew * Math.max(kmh, 0);
+        int coarse = (phone >= 1000 ? 100 : 0) + (stock >= 1000 ? 100 : 0);
+        boolean delayed = kmh > 0 && phoneAge > 2500;
+        long margin = (35 + coarse) * 3600L + (delayed ? phoneAge * 144L : 0L);
+        if (delta > margin && (flags & DLanesBridge.ALLOW_THROUGH) != 0) return DLanesBridge.THROUGH;
+        if (coarse != 0 || delta < min * 3600L || delta > max * 3600L) return DLanesBridge.NO_MATCH;
+        if (!delayed && (flags & DLanesBridge.ALLOW_TURN) != 0 && Math.abs(delta) <= 25 * 3600L)
+            return DLanesBridge.TURN;
+        if ((flags & DLanesBridge.SAME_TURN) != 0 && Math.abs(delta) <= 45 * 3600L) return DLanesBridge.BRIDGE_DRIFT;
+        return DLanesBridge.NO_MATCH;
+    }
+
     public static boolean knownGroup(int a, int b, int c) {
         if (b == 0 && c == 0) return a >= 1 && a <= 8;
         if (c == 0) {

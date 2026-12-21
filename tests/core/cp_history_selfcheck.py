@@ -433,6 +433,8 @@ class HistoryChecker(unittest.TestCase):
             ("src/kr-cpclimate/java/kr/danpung/dnative", "glob", "*.java"),
             ("src/kr-cptheme/java/kr/danpung/cpc", "glob", "*.java"),
             ("src/kr-lanes", "glob", "*.java"),
+            # DiPO also compiles this pre-load helper explicitly, outside the lanes glob.
+            ("src/kr-lanes/NativeFiles.java", "file", None),
             ("src/kr-projection-delete/DanpungProjectionDelete.java", "file", None),
             ("src/kr-projection-owner/DanpungProjectionOwner.java", "file", None),
             ("src/kr-usbwifi-existing", "rglob", "*.java"),
@@ -443,6 +445,8 @@ class HistoryChecker(unittest.TestCase):
         self.assertTrue(chk.is_shipped_java("src/dp-tbt-binder/kr/danpung/dtbt/DTbtBinderMain.java"))
         self.assertFalse(chk.is_shipped_java("tests/core/dtbt/DTbtFixture.java"))
         self.assertTrue(chk.is_shipped_java("src/kr-lanes/DanpungNav.java"))
+        self.assertTrue(chk.is_shipped_java("src/kr-lanes/NativeFiles.java"))
+        self.assertFalse(chk.is_shipped_java("tests/lanes/HostNativeFilesTest.java"))
         self.assertFalse(chk.is_shipped_java("src/kr-lanes/stubs/android/os/SystemProperties.java"))
         self.assertFalse(chk.is_shipped_java("src/kr-cluster-pattern-r2/stubs/com/hkmc/cluster/NavigationCluster.java"))
         # Host regression harnesses live under tests/, never inside a shipped Java tree.

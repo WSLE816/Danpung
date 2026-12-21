@@ -466,13 +466,9 @@ pub(super) fn setup_reply(key: usize) {
 
 unsafe fn prefer_initial_tcp(c: &CoreCtx, key: usize) -> bool {
     if !c.initial_tcp_vehicle || key == 0 { return false; }
-    let mut buf = [0u8; 92]; // KitKat PROP_VALUE_MAX
-    // SAFETY: the terminated property key and full KitKat value buffer are live.
-    let n = unsafe { __system_property_get(c"persist.danpung.cp.stab".as_ptr(), buf.as_mut_ptr().cast()) };
-    let stability = buf.get(..n as usize).unwrap_or_default();
     // SAFETY: the LP selector lends a live ARM session for both reads.
     let is_wireless = unsafe { wireless(key) && session::session_wireless(key) };
-    crate::policy::initial_tcp(c.initial_tcp_vehicle, is_wireless, stability)
+    crate::policy::initial_tcp(c.initial_tcp_vehicle, is_wireless)
 }
 
 fn low_power_selected(key: usize, offered: bool, prefer_tcp: bool) -> bool {

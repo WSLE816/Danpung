@@ -58,7 +58,8 @@ class TbtPrimaryTest(unittest.TestCase):
     def test_loaded_bridge_only_and_missing_library_fallback(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)
-            sources = (ROOT / "src/kr-lanes/DAaBridge.java",
+            sources = (ROOT / "src/kr-lanes/NativeFiles.java",
+                       ROOT / "src/kr-lanes/DAaBridge.java",
                        ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java",
                        ROOT / "tests/lanes/stubs/android/os/SystemProperties.java",
                        ROOT / "tests/lanes/HostPrimaryBridgeTest.java")

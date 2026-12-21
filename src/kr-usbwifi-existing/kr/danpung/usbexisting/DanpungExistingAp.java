@@ -286,7 +286,7 @@ public final class DanpungExistingAp {
         try{
             wifi=call(owner,"getSystemService",new Class<?>[]{String.class},"wifi");
             if(wifi==null)return;
-            config=call(wifi,"getWifiApConfiguration",new Class<?>[0]);
+            config=call(wifi,"getWifiApConfiguration");
         }catch(Exception unavailable){return;}
         if(config==null||!apHas(config,"vendorSpecific")||!apHas(config,"apMode"))return;
         boolean vendor=apText(config,"vendorSpecific")!=null;
@@ -297,7 +297,7 @@ public final class DanpungExistingAp {
             if(Boolean.FALSE.equals(config.getClass().getMethod("isValid").invoke(config)))return;
         }catch(Exception absent){ }
         boolean on=false;
-        try{on=Boolean.TRUE.equals(call(wifi,"isWifiApEnabled",new Class<?>[0]));}catch(Exception ignored){ }
+        try{on=Boolean.TRUE.equals(call(wifi,"isWifiApEnabled"));}catch(Exception ignored){ }
         int live=apLiveMode(wifi);
         boolean restart=on&&live==2;
         if(restart&&!dipoWifiIdle(owner))return;
@@ -329,7 +329,7 @@ public final class DanpungExistingAp {
             }
             step=2;
             // 같은 WifiApConfigStore 채널로 저장 뒤에 처리되는 조회: 실제로 저장된 Connectivity 설정만 재시작에 쓴다.
-            Object saved=call(wifi,"getWifiApConfiguration",new Class<?>[0]);
+            Object saved=call(wifi,"getWifiApConfiguration");
             if(saved==null||apText(saved,"vendorSpecific")==null||apInt(saved,"apMode")!=2){
                 writeLog(AP_TAG,"builtin-ap v=1 fix=0 step=2 restart="+(restart?1:0));
                 return;
@@ -459,7 +459,7 @@ public final class DanpungExistingAp {
         try{
             Object wifi=call(owner,"getSystemService",new Class<?>[]{String.class},"wifi");
             if(wifi==null)return -1;
-            Object config=call(wifi,"getWifiApConfiguration",new Class<?>[0]);
+            Object config=call(wifi,"getWifiApConfiguration");
             if(config==null)return -1;
             String auth=apProp("wifi.info.auth"),factorySsid=apProp("wifi.info.factory_ssid"),
                     factoryPsk=apProp("wifi.info.factory_pw");
@@ -538,67 +538,71 @@ public final class DanpungExistingAp {
         return "STATUS_PROJECTION_ALREADY_STARTED".equals(status.toString());
     }
 
+    // Cache reflection metadata, not a selected phone, connection or value.
+    // An Android service restart can replace the link table on the same object.
+    private static Map<?,?> links(Object explorer) throws Exception {
+        Class<?> type = explorer.getClass();
+        Field table = GpmWake.linkTable;
+        if (table == null || table.getDeclaringClass() != type) {
+            table = field(type, "mALConnectedThread");
+            GpmWake.linkTable = table;
+        }
+        Object value = table.get(explorer);
+        return value instanceof Map ? (Map<?,?>)value : null;
+    }
+
+    private static boolean wirelessEnabled(Object explorer) throws Exception {
+        Class<?> type = explorer.getClass();
+        return field(type, "mEnabledWireless").getBoolean(explorer)
+                && !field(type, "mDoCancelProcess").getBoolean(explorer);
+    }
+
     private static boolean isLiveSppPeer(Object explorer, String peer){
         if(explorer==null||peer==null||peer.length()==0)return false;
         try{
-            if(!Boolean.TRUE.equals(field(explorer.getClass(),"mEnabledWireless").get(explorer))
-                    ||Boolean.TRUE.equals(field(explorer.getClass(),"mDoCancelProcess").get(explorer)))return false;
-            Object map=field(explorer.getClass(),"mALConnectedThread").get(explorer);
-            return map instanceof Map&&((Map<?,?>)map).get(peer)!=null;
+            if(!wirelessEnabled(explorer))return false;
+            Map<?,?> map=links(explorer);
+            return map!=null&&map.get(peer)!=null;
         }catch(Throwable ignored){return false;}
+    }
+
+    // 1 = busy, 0 = confirmed idle, -1 = unavailable. Mode zero does not
+    // require a second OEM status call. A failed read never grants a retry.
+    private static int gpmProjectionState(Object explorer) {
+        try {
+            Object svc = field(explorer.getClass(), "mService").get(explorer);
+            if (svc == null) return -1;
+            int mode = ((Integer)call(svc, "getGpmConnectMode")).intValue();
+            int status = mode <= 0 ? 0 : ((Integer)call(svc, "getGpmStatus",
+                    new Class<?>[]{Boolean.TYPE}, Boolean.FALSE)).intValue();
+            return WirelessPolicy.decide(36, mode, status, 0, 0, 0L, 0L);
+        } catch (Throwable unavailable) { return -1; }
     }
 
     private static boolean isBusyProjection(Object explorer){
         if(explorer==null)return false;
-        try{
-            Object svc=field(explorer.getClass(),"mService").get(explorer);
-            if(svc!=null){
-                int mode=((Integer)call(svc,"getGpmConnectMode",new Class<?>[0])).intValue();
-                if(mode!=0){
-                    int st=((Integer)call(svc,"getGpmStatus",new Class<?>[]{Boolean.TYPE},Boolean.FALSE)).intValue();
-                    if(st>=3)return true;
-                }
-            }
-        }catch(Throwable ignored){ }
+        if(gpmProjectionState(explorer)==1)return true;
         try{
             Object dipo=field(explorer.getClass(),"mDipoManager").get(explorer);
-            if(dipo!=null){
-                int stat=((Integer)call(dipo,"getCurrentDiPOStat",new Class<?>[0])).intValue();
-                if(stat>0)return true;
-            }
-        }catch(Throwable ignored){ }
-        return false;
+            return dipo!=null && ((Integer)call(dipo,"getCurrentDiPOStat")).intValue()>0;
+        }catch(Throwable unavailable){return false;}
     }
 
-    /** Fail-closed idle confirmation for stale mStartRequestedDeviceAddress bypass on kind==4. */
+    /** Require positive evidence of idle from both services, including DiPO == 0. */
     private static boolean isConfirmedIdleForStaleBypass(Object explorer){
-        if(explorer==null)return false;
-        try{
-            Object svc=field(explorer.getClass(),"mService").get(explorer);
-            if(svc==null)return false;
-            int mode=((Integer)call(svc,"getGpmConnectMode",new Class<?>[0])).intValue();
-            if(mode!=0){
-                int st=((Integer)call(svc,"getGpmStatus",new Class<?>[]{Boolean.TYPE},Boolean.FALSE)).intValue();
-                if(st>=3)return false;
-            }
-        }catch(Throwable ignored){
-            return false;
-        }
+        if(explorer==null||gpmProjectionState(explorer)!=0)return false;
         try{
             Object dipo=field(explorer.getClass(),"mDipoManager").get(explorer);
             if(dipo==null)return false;
-            int stat=((Integer)call(dipo,"getCurrentDiPOStat",new Class<?>[0])).intValue();
-            if(stat!=0)return false;
-        }catch(Throwable ignored){
-            return false;
-        }
-        return true;
+            int stat=((Integer)call(dipo,"getCurrentDiPOStat")).intValue();
+            return stat==0;
+        }catch(Throwable unavailable){return false;}
     }
 
     private static String startRequestDevice(Object explorer){
         if(explorer==null)return null;
         try{
-            Object selected=call(explorer,"getStartRequestDevice",new Class<?>[0]);
+            Object selected=call(explorer,"getStartRequestDevice");
             return selected instanceof String?(String)selected:null;
         }catch(Throwable ignored){
             return null;
@@ -675,8 +679,7 @@ public final class DanpungExistingAp {
             return null;
         }
         try{
-            if(!Boolean.TRUE.equals(field(explorer.getClass(),"mEnabledWireless").get(explorer))
-                    ||Boolean.TRUE.equals(field(explorer.getClass(),"mDoCancelProcess").get(explorer))){
+            if(!wirelessEnabled(explorer)){
                 aaverLog(6,false,1);
                 return null;
             }
@@ -686,7 +689,7 @@ public final class DanpungExistingAp {
         }
         Object selObj;
         try{
-            selObj=call(explorer,"getStartRequestDevice",new Class<?>[0]);
+            selObj=call(explorer,"getStartRequestDevice");
         }catch(Throwable ignored){
             return null;
         }
@@ -694,8 +697,7 @@ public final class DanpungExistingAp {
         String curSelected=(String)selObj;
         Map<?,?> map;
         try{
-            Object mapObj=field(explorer.getClass(),"mALConnectedThread").get(explorer);
-            map=mapObj instanceof Map?(Map<?,?>)mapObj:null;
+            map=links(explorer);
         }catch(Throwable ignored){
             map=null;
         }
@@ -734,17 +736,16 @@ public final class DanpungExistingAp {
             return connectionForVersion(explorer,peer,null,false);
         }
         if(explorer==null||peer==null||peer.length()==0
-                ||!Boolean.TRUE.equals(field(explorer.getClass(),"mEnabledWireless").get(explorer))
-                ||Boolean.TRUE.equals(field(explorer.getClass(),"mDoCancelProcess").get(explorer))){
+                ||!wirelessEnabled(explorer)){
             return null;
         }
-        Object selected=call(explorer,"getStartRequestDevice",new Class<?>[0]);
+        Object selected=call(explorer,"getStartRequestDevice");
         // The first start request precedes the OEM's assignment of
         // mStartRequestedDeviceAddress. An empty selection is legitimate then,
         // while an information request must belong to the selected peer.
         if(!peer.equals(selected)&&(kind==1||selected!=null&&!"".equals(selected)))return null;
-        Object map=field(explorer.getClass(),"mALConnectedThread").get(explorer);
-        return map instanceof Map?((Map<?,?>)map).get(peer):null;
+        Map<?,?> map=links(explorer);
+        return map==null?null:map.get(peer);
     }
     private static final class PendingAa{
         final WeakReference<Object> owner;final String peer;final int kind;final Object extra,connection;
@@ -766,7 +767,8 @@ public final class DanpungExistingAp {
         AaWork(PendingAa item,long seq){this.item=item;this.seq=seq;}
     }
 
-    /** Fresh data on every consumer call; never retain a credential builder across generations. */
+    /** Assemble IP, BSSID and credentials from one lease, before the stock
+     * getWiFiInfo body. Its IP and BSSID getters are left entirely stock. */
     public static Object aaWifiData(Object explorer){
         if(!ensure(1))return null;ApLease s=ExistingApClient.current();
         if(s==null)return null;
@@ -811,9 +813,6 @@ public final class DanpungExistingAp {
         }
         return aaFill(explorer);
     }
-    public static String aaHostIp(){if(!ensure(1))return null;ApLease s=ExistingApClient.current();return s==null?null:s.ipv4;}
-    public static String aaBssid(){if(!ensure(1))return null;ApLease s=ExistingApClient.current();return s==null?null:s.bssid;}
-
     public static Object aaCredentials(Object stub){
         if(!ensure(1))return null;ApLease s=ExistingApClient.current();if(s==null)return null;
         try{
@@ -823,7 +822,7 @@ public final class DanpungExistingAp {
             call(b,"setWifiPassword",new Class<?>[]{String.class},s.psk);
             call(b,"setWifiSecurityMode",new Class<?>[]{Integer.TYPE},Integer.valueOf(aaSecurity(loader)));
             call(b,"addSupportedWifiChannels",new Class<?>[]{int[].class},new int[]{s.frequency});
-            Object result=call(b,"build",new Class<?>[0]);
+            Object result=call(b,"build");
             if(!ExistingApClient.current(s))return null;
             set(stub,"mWifiCreds",result);
             synchronized(DanpungExistingAp.class){
@@ -860,7 +859,7 @@ public final class DanpungExistingAp {
             Class<?> channel=type(builder.getClass().getClassLoader(),GPM+"proto.WifiDiscoveryProtos$WifiChannelType");
             Object kind=channel.getField(s.frequency<3000?"CHANNELS_24GHZ_ONLY":"CHANNELS_5GHZ_ONLY").get(null);
             call(builder,"setSupportedWifiChannelType",new Class<?>[]{channel},kind);
-            call(builder,"clearSupportedWifiChannels",new Class<?>[0]);
+            call(builder,"clearSupportedWifiChannels");
             call(builder,"addSupportedWifiChannels",new Class<?>[]{Integer.TYPE},Integer.valueOf(s.frequency));
             GpmWake.CREDENTIAL_FREE_SEND.remove();
             GpmWake.MESSAGE_LEASE.set(s);
@@ -898,13 +897,13 @@ public final class DanpungExistingAp {
         if(conn==null)return null;
         Object device=field(conn.getClass(),"mDevice").get(conn);
         if(!peer.equals(peerAddress(device)))return null;
-        Object connected=call(explorer,"getConnectedDevice",new Class<?>[0]);
+        Object connected=call(explorer,"getConnectedDevice");
         if(connected!=null&&!"".equals(connected)&&!peer.equals(connected))return null;
-        Object selected=call(explorer,"getStartRequestDevice",new Class<?>[0]);
+        Object selected=call(explorer,"getStartRequestDevice");
         if(peer.equals(selected))return conn;
         if(selected!=null&&!"".equals(selected))return null;
-        Object map=field(explorer.getClass(),"mALConnectedThread").get(explorer);
-        return map instanceof Map&&((Map<?,?>)map).size()==1?conn:null;
+        Map<?,?> map=links(explorer);
+        return map!=null&&map.size()==1&&map.get(peer)==conn?conn:null;
     }
 
     private static SendFrame incomingStart(Object explorer,String peer){
@@ -930,18 +929,17 @@ public final class DanpungExistingAp {
                 ||!response.sppAttempted||!response.sppReported||!response.sppOk)return;
         Object explorer=request.explorer,owner=request.binding.owner;
         try{
-            Class<?>[] none=new Class<?>[0];
             if(field(explorer.getClass(),"mService").get(explorer)!=owner
                     ||field(owner.getClass(),"mWirelessExplorer").get(owner)!=explorer
                     ||field(owner.getClass(),"mWifiTransport").get(owner)!=null)return;
             Object dipo=field(explorer.getClass(),"mDipoManager").get(explorer);
-            if(!Integer.valueOf(0).equals(call(dipo,"getCurrentDiPOStat",none))
-                    ||!Boolean.FALSE.equals(call(owner,"isStartWaiting",none))
-                    ||((Integer)call(owner,"getSystemResetType",none)).intValue()>=0
-                    ||!Integer.valueOf(0).equals(call(owner,"getGpmConnectMode",none)))return;
+            if(!Integer.valueOf(0).equals(call(dipo,"getCurrentDiPOStat"))
+                    ||!Boolean.FALSE.equals(call(owner,"isStartWaiting"))
+                    ||((Integer)call(owner,"getSystemResetType")).intValue()>=0
+                    ||!Integer.valueOf(0).equals(call(owner,"getGpmConnectMode")))return;
             Object manager=field(owner.getClass(),"mConnectionManager").get(owner);
             if(manager==null||field(manager.getClass(),"mWirelessSession").get(manager)!=null
-                    ||!Integer.valueOf(0).equals(call(owner,"getWirelessConnectStatus",none))
+                    ||!Integer.valueOf(0).equals(call(owner,"getWirelessConnectStatus"))
                     ||incomingLink(explorer,request.peer)!=request.conn)return;
             synchronized(DanpungExistingAp.class){
                 if(!bindingCurrentLocked(request.binding)||cancelSeqLocked(explorer)!=request.cancelSeq)return;
@@ -979,6 +977,7 @@ public final class DanpungExistingAp {
         if(f!=null&&samePeer(f.peer,peer)&&f.sppAttempted){
             f.sppReported=true;
             f.sppOk=ok;
+            if(ok)WirelessPolicy.trace(11,0L,1);
         }
     }
     public static void aaVersionAnswered(Object explorer, Object device){
@@ -987,8 +986,8 @@ public final class DanpungExistingAp {
         if(peer==null||peer.length()==0)return;
         Object conn=null;
         try{
-            Object map=field(explorer.getClass(),"mALConnectedThread").get(explorer);
-            if(map instanceof Map)conn=((Map<?,?>)map).get(peer);
+            Map<?,?> map=links(explorer);
+            if(map!=null)conn=map.get(peer);
         }catch(Throwable ignored){ }
         if(conn==null)return;
         synchronized(DanpungExistingAp.class){
@@ -1048,7 +1047,7 @@ public final class DanpungExistingAp {
         if(device==null)return null;
         if(device instanceof String)return (String)device;
         try{
-            Object a=call(device,"getAddress",new Class<?>[0]);
+            Object a=call(device,"getAddress");
             return a instanceof String?(String)a:null;
         }catch(Throwable ignored){return null;}
     }
@@ -1306,11 +1305,11 @@ public final class DanpungExistingAp {
         boolean started=false, aborted=false, invoked=false;
         int reason=0;
         try{
-            Object lock=call(owner,lockMethod,new Class<?>[0]);
+            Object lock=call(owner,lockMethod);
             if(lock==null)return !builtIn;
                 ClassLoader loader=owner.getClass().getClassLoader();
                 Object message=type(loader,"com.tcc.iap2.Iap2NotiMsg").newInstance();
-                Object group=call(message,"getItemGroup",new Class<?>[0]);
+                Object group=call(message,"getItemGroup");
                 call(group,"addObject",new Class<?>[]{Integer.TYPE,Integer.TYPE,String[].class},1,10,new String[]{ssid});
                 call(group,"addObject",new Class<?>[]{Integer.TYPE,Integer.TYPE,String[].class},2,10,new String[]{psk});
                 call(group,"addObject",new Class<?>[]{Integer.TYPE,Integer.TYPE,int[].class},3,8,new int[]{2});
@@ -1324,7 +1323,7 @@ public final class DanpungExistingAp {
                 IapNativeHealth.begin(health,healthGeneration);
                 started=true;
                 synchronized(lock){
-                    long handle=((Long)call(owner,handleMethod,new Class<?>[0])).longValue();
+                    long handle=((Long)call(owner,handleMethod)).longValue();
                     if(handle==0)return !builtIn;
                     if(s!=null&&!ExistingApClient.current(s))return true;
                     if(!sameCycle()||attached!=b.token)return true;
@@ -1421,6 +1420,7 @@ public final class DanpungExistingAp {
     }
 
     private static final class GpmWake extends PendingWake {
+        static volatile Field linkTable;
         final Thread ownerThread=Thread.currentThread(); // GalReceiverService.onCreate
         // Only GPM creates the per-peer caches, pending queue and per-send state.
         static final WeakHashMap<Object,Boolean> EXPLORERS=new WeakHashMap<Object,Boolean>();
@@ -1571,7 +1571,7 @@ public final class DanpungExistingAp {
         }
         try{
             if(transport==ExistingApClient.STATE_STOCK)resumePpStock(owner);
-            else call(owner,ppResumeName(owner),new Class<?>[0]);
+            else resumePhone(owner);
         }catch(Throwable ignored){ }
     }
 
@@ -1711,7 +1711,7 @@ public final class DanpungExistingAp {
         boolean alreadyConn=Boolean.TRUE.equals(check.invoke(null,owner,"CONNECTIVITY"));
         Method on=helper.getDeclaredMethod("k",ctxType);on.setAccessible(true);
         on.invoke(null,owner);
-        if(alreadyConn)call(owner,ppResumeName(owner),new Class<?>[0]);
+        if(alreadyConn)resumePhone(owner);
     }
     private static void resumeDipoStock(Object owner)throws Exception{
         Class<?> ctxType=contextParamType;
@@ -1726,7 +1726,7 @@ public final class DanpungExistingAp {
     private static int aaSecurity(ClassLoader loader)throws Exception{
         Class<?> c=type(loader,GPM+"proto.WifiDiscoveryProtos$WifiSecurityMode");
         Object value=c.getField("WPA2_PERSONAL").get(null);
-        return ((Integer)call(value,"getNumber",new Class<?>[0])).intValue();
+        return ((Integer)call(value,"getNumber")).intValue();
     }
     private static Class<?> type(ClassLoader loader,String name)throws Exception{return Class.forName(name,true,loader);}
     /** PhoneProjection's switch machinery. Named only by string, so the DEX closure (toolchain/chain/dex_closure.py)
@@ -1799,11 +1799,23 @@ public final class DanpungExistingAp {
             latchPpSwitchBroken();
         }
     }
-    /** PhoneProjection's public resume (V039 dg(), V040 dd()) from DanpungPendingSwitch.ppName, by name so this class
-     * still builds beside a reduced switch class; without that helper the V039 name stays. */
+    private static void resumePhone(Object owner) throws Exception {
+        String name = ppResumeName(owner);
+        if (name == null) return;
+        Method resume = owner.getClass().getMethod(name);
+        if (resume.getReturnType() == Void.TYPE && !java.lang.reflect.Modifier.isStatic(resume.getModifiers())) {
+            resume.setAccessible(true);
+            resume.invoke(owner);
+        }
+    }
+
+    // The shared helper also runs without the switch class. Never guess the
+    // real service action on a missing, broken or partial table.
     private static String ppResumeName(Object owner){
         Class<?> sw=resolvePpSwitch();
-        if(sw==null)return "dg";
+        String fallback = owner != null && "com.daudio.app.phoneprojection.wireless.service.WirelessPhoneProjectionService"
+                .equals(owner.getClass().getName()) ? null : "dg";
+        if(sw==null)return fallback;
         try{
             Method m=ppNameMethod;
             if(m==null){
@@ -1818,7 +1830,12 @@ public final class DanpungExistingAp {
             rethrowIfThreadDeath(broken);
             latchPpSwitchBroken();
         }
-        return "dg";
+        return fallback;
+    }
+    // Empty parameter and argument arrays are immutable by construction.
+    private static final Class<?>[] NO_TYPES = new Class<?>[0];
+    private static Object call(Object target, String name) throws Exception {
+        return call(target, name, NO_TYPES, (Object[])NO_TYPES);
     }
     private static Object call(Object target,String name,Class<?>[] signature,Object...args)throws Exception{
         Method m=target.getClass().getMethod(name,signature);m.setAccessible(true);return m.invoke(target,args);

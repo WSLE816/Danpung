@@ -16,15 +16,17 @@ use d_projection_ipc::tbt::aa as native_primary_tbt;
 mod climate;
 mod control;
 use control::{
-    native_control_catalog, native_control_description, native_control_event,
-    native_control_fingerprint, native_control_layout, native_control_level, native_control_limit,
-    native_control_listen, native_control_match, native_control_plan, native_control_reply,
+    native_control_catalog, native_control_description, native_control_event, native_control_info,
+    native_control_layout, native_control_level, native_control_limit, native_control_listen,
+    native_control_match, native_control_plan, native_control_reply, native_control_session,
     native_control_set, native_control_snapshot, native_control_target, native_read_control,
 };
 #[cfg(any(target_os = "android", test))]
 mod nav;
 #[cfg(any(target_os = "android", test))]
 mod nav_shadow;
+mod nav_shape;
+use nav_shape::native_nav_shape;
 mod protobuf;
 #[cfg(target_os = "android")]
 mod receiver;
@@ -101,7 +103,9 @@ d_kitkat_rt::jni_registry! {
         (native_control_catalog, "nativeControlCatalog", "([I)Z"),
         (native_control_set, "nativeControlSet", "([B[III[I)Z"),
         (native_control_layout, "nativeControlLayout", "([BI)[I"),
-        (native_control_fingerprint, "nativeControlFingerprint", "([I)I"),
+        (native_control_info, "nativeControlInfo", "([I)[I"),
+        (native_nav_shape, "nativeNavShape", "(I[B)[I"),
+        (native_control_session, "nativeControlSession", "([I[II)[I"),
     ],
 }
 

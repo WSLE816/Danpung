@@ -19,12 +19,10 @@ public final class CpLifecycleHistory {
     static void calls(){
         for(String policy:new String[]{"","0","1"})for(int active:new int[]{0,1}){
             reset(false);Bridge.sCpWireless=true;Bridge.sCpClient=true;Bridge.sSession=true;Bridge.sAddr=A;
-            boolean keep="1".equals(policy);
             SystemProperties.set("persist.danpung.cp.keepbt",policy);
-            DanpungProjectionOwner.keepBtRead=false;
             Wire w=new Wire();Bridge.sIap2=w;
             publishSession(A,IDA);advance(500);
-            check(DanpungProjectionOwner.keepWirelessBt()==keep,"first CP keep-BT");
+            check(!DanpungProjectionOwner.BtRetention.keep(),"first CP keep-BT");
             // A late transport-end for the other phone cannot disconnect the in-call controller.
             FakeAutoOps p=new FakeAutoOps();p.foreground=true;p.mainAudio=1;
             p.phoneCall=1;p.callStatus=active==0?1:2;
@@ -47,7 +45,7 @@ public final class CpLifecycleHistory {
             DanpungProjectionOwner.onSppDownDetach(A);
             // A delayed old transport-end after B's confirmed activation must not republish A as current.
             check(owner().active!=null && B.equals(owner().active.address),"current phone B");
-            check(DanpungProjectionOwner.keepWirelessBt()==keep && w.media>=1,"media and keep-BT policy");
+            check(!DanpungProjectionOwner.BtRetention.keep() && w.media>=1,"media and keep-BT policy");
             dialGuard(w);DanpungProjectionOwner.cpAutoFinalized(svc);
             DanpungProjectionOwner.AutoCarPlay.useOps(null);
         }

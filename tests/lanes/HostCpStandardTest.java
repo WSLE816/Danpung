@@ -1117,9 +1117,155 @@ public final class HostCpStandardTest {
         public Object getHolder() { return holder; }
     }
 
+    static void wideSplitLayoutAndTouch() {
+        android.view.ViewGroup row = new android.view.ViewGroup();
+        android.view.ViewGroup slot = new android.view.ViewGroup();
+        android.view.View screen = new android.view.View();
+        android.view.View left = new android.view.View(), right = new android.view.View();
+        android.view.ViewGroup.MarginLayoutParams a = new android.view.ViewGroup.MarginLayoutParams(640, -1);
+        android.view.ViewGroup.MarginLayoutParams b = new android.view.ViewGroup.MarginLayoutParams(640, -1);
+        a.leftMargin = 40;
+        b.setMarginStart(40);
+        left.setLayoutParams(a);
+        right.setLayoutParams(b);
+        slot.setLayoutParams(new android.view.ViewGroup.LayoutParams(1240, -1));
+        row.addView(left);
+        row.addView(slot);
+        row.addView(right);
+        slot.addView(screen);
+        screen.setLayoutParams(new android.view.ViewGroup.LayoutParams(-2, -2));
+        DanpungAaSide.fixCompactSurfaceLayout(screen, true);
+        DanpungAaSide.fixCompactSurfaceLayout(screen, true);
+        check("split-widget-row", slot.getLayoutParams().width == 1280 && a.width == 640
+                && b.width == 640 && a.leftMargin == 0 && b.getMarginStart() == 0
+                && screen.layoutListenerCountForTest() == 1);
+        for (int margin : new int[]{0, 680, 0}) {
+            android.view.ViewGroup.MarginLayoutParams lp = new android.view.ViewGroup.MarginLayoutParams(1240, 720);
+            lp.rightMargin = margin;
+            screen.setLayoutParams(lp);
+            screen.setSizeForTest(1240, 720);
+            screen.setSizeForTest(1240, 720);
+            check("split-defer-" + margin, lp.width == 1240 && screen.drainPostedForTest() == 1);
+            int calls = screen.setLayoutParamsCalls;
+            screen.setSizeForTest(1280, 720);
+            check("split-device-and-overlay-" + margin, lp.width == 1280 && lp.height == 720
+                    && lp.rightMargin == (margin == 0 ? 0 : 640)
+                    && screen.setLayoutParamsCalls == calls && screen.drainPostedForTest() == 0);
+        }
+        android.view.MotionEvent.PointerProperties[] ids = {
+            new android.view.MotionEvent.PointerProperties(), new android.view.MotionEvent.PointerProperties()};
+        ids[0].id = 5; ids[1].id = 2;
+        android.view.MotionEvent.PointerCoords[] points = {
+            new android.view.MotionEvent.PointerCoords(), new android.view.MotionEvent.PointerCoords()};
+        points[0].x = 1239f; points[0].y = 0f;
+        points[1].x = 1279f; points[1].y = 719f;
+        android.view.MotionEvent input = android.view.MotionEvent.obtain(7, 15, 2, 2, ids, points,
+                0, 0, 1f, 1f, 4, 0, 4098, 0);
+        DanpungAaSide.begin();
+        DanpungAaSide.width(1240, 720, 240, 167, 60, 3);
+        DanpungAaSide.onCompactVideoConfig(1280, 720, 0, 0, true);
+        android.view.MotionEvent output = DanpungAaSide.scaleCompactMotion(input, 1920, 720, false, true);
+        check("split-motion-state", DanpungAaSide.needsTouchMapping() && !DanpungAaSide.isCompactActive()
+                && output != null && output.getPointerCount() == 2 && output.getAction() == 1 && input.getAction() == 2);
+        if (output != null) {
+            output.getPointerCoords(0, points[0]);
+            output.getPointerCoords(1, points[1]);
+            output.getPointerProperties(1, ids[1]);
+            check("split-edge-touch", points[0].x == 1239f && points[1].x == 1279f
+                    && points[1].y == 719f && ids[1].id == 2);
+        }
+        DanpungAaSide.onCompactVideoConfig(800, 480, 0, 15, true);
+        check("split-fallback", !DanpungAaSide.needsTouchMapping());
+        DanpungAaSide.onCompactVideoConfig(1280, 720, 40, 0, true);
+        check("split-old-margin", !DanpungAaSide.needsTouchMapping());
+        DanpungAaSide.onCompactVideoConfig(1280, 720, 0, 0, true);
+        DanpungAaSide.begin();
+        screen.setLayoutParams(new android.view.ViewGroup.LayoutParams(1240, 720));
+        screen.setSizeForTest(1240, 720);
+        screen.setLayoutParams(new android.view.ViewGroup.LayoutParams(1920, 720));
+        screen.setSizeForTest(1920, 720);
+        check("split-full-before-post", screen.drainPostedForTest() == 1 && screen.getLayoutParams().width == 1920);
+        DanpungAaSide.width(1920, 720, 240, 167, 60, 3);
+        DanpungAaSide.onCompactVideoConfig(1920, 1080, 0, 358, true);
+        check("split-to-full", screen.getLayoutParams().width == 1920 && !DanpungAaSide.needsTouchMapping());
+        screen.setLayoutParams(new android.view.ViewGroup.LayoutParams(1240, 720));
+        screen.setSizeForTest(1240, 720);
+        DanpungAaSide.fixCompactSurfaceLayout(null, true);
+        check("split-detached", screen.layoutListenerCountForTest() == 0 && screen.drainPostedForTest() == 0
+                && screen.getLayoutParams().width == 1240);
+    }
+
+    // Both USB and wireless use the same initGalReceiver video list on V039/V040.
+    static void aaSplitScreenTests() {
+        for (int real : new int[]{167, 200}) {
+            int fallbackReal = real == 167 ? 108 : 129;
+            for (int climate : new int[]{0, 1}) {
+                for (int dpi : new int[]{0, 216, 240, 200, 180, 160, 191}) {
+                    android.os.SystemProperties.P.clear();
+                    android.os.SystemProperties.S.clear();
+                    if (dpi != 0) android.os.SystemProperties.P.put(DanpungAaSide.KEY_DPI, dpi);
+                    android.os.SystemProperties.P.put(DanpungAaSide.KEY_CLIMATE, climate);
+                    DanpungAaSide.begin();
+                    int expected = dpi == 200 || dpi == 180 || dpi == 160 ? dpi : 240;
+                    check("aa-split-primary-" + real + "-" + climate + "-" + dpi,
+                            DanpungAaSide.width(1240, 720, 240, real, 60, 3) == 1280
+                            && DanpungAaSide.height(1240, 720, 240, real, 60, 3) == 720
+                            && DanpungAaSide.density(1240, 720, 240, real, 60, 3) == expected
+                            && DanpungAaSide.realDensity(1240, 720, 240, real, 60, 3) == real);
+                    check("aa-split-fallback-" + real + "-" + climate + "-" + dpi,
+                            DanpungAaSide.consumeCompactFallbackReal() == 0
+                            && DanpungAaSide.width(800, 465, 160, fallbackReal, 60, 3) == 800
+                            && DanpungAaSide.height(800, 465, 160, fallbackReal, 60, 3) == 465
+                            && DanpungAaSide.density(800, 465, 160, fallbackReal, 60, 3) == 160
+                            && DanpungAaSide.realDensity(800, 465, 160, fallbackReal, 60, 3) == fallbackReal
+                            && !DanpungAaSide.isCompactActive());
+                }
+            }
+        }
+        android.os.SystemProperties.P.clear();
+        android.os.SystemProperties.P.put(DanpungAaSide.KEY_DPI, 180);
+        android.os.SystemProperties.S.put(DanpungAaSide.KEY_VERSION, "1.6");
+        DanpungAaSide.begin();
+        check("aa-split-legacy", DanpungAaSide.density(1240, 720, 240, 167, 60, 3) == 240);
+        android.os.SystemProperties.S.clear();
+        for (int[] v : new int[][]{{1280,720,240,167,60,3}, {1240,720,240,167,30,3},
+                {1240,720,240,0,60,3}, {1240,720,240,129,60,3}, {1240,720,240,167,60,2}}) {
+            DanpungAaSide.begin();
+            check("aa-split-unknown-" + Arrays.toString(v),
+                    DanpungAaSide.density(v[0], v[1], v[2], v[3], v[4], v[5]) == v[2]);
+        }
+        android.os.SystemProperties.P.put("persist.danpung.log", 1);
+        DanpungLog.reset();
+        android.util.Log.LINES.clear();
+        android.view.View screen = new android.view.View();
+        screen.setLayoutParams(new android.view.ViewGroup.LayoutParams(1240, 720));
+        screen.setLayoutParamsCalls = 0;
+        DanpungAaSide.fixCompactSurfaceLayout(screen, true);
+        DanpungAaSide.begin();
+        DanpungAaSide.width(1240, 720, 240, 167, 60, 3);
+        DanpungAaSide.onCompactVideoConfig(1280, 720, 0, 0, true);
+        DanpungAaSide.onCompactVideoConfig(1280, 720, 0, 0, true);
+        DanpungAaSide.onCompactVideoConfig(800, 480, 0, 15, true);
+        int split = 0, fallback = 0;
+        for (String line : android.util.Log.LINES) {
+            if (!line.contains("aavcfg v=1 wide=1 ") || !line.contains(" req_w=1280 req_h=720 req_dpi=180")) continue;
+            if (line.contains(" w=1280 h=720 wm=0 hm=0 ")) split++;
+            if (line.contains(" w=800 h=480 wm=0 hm=15 ")) fallback++;
+        }
+        check("aa-split-video-log", split == 1 && fallback == 1);
+        check("aa-split-stock-layout-and-touch", screen.setLayoutParamsCalls == 0
+                && screen.getLayoutParams().width == 1240 && screen.getLayoutParams().height == 720
+                && screen.layoutListenerCountForTest() == 0 && !DanpungAaSide.isCompactActive()
+                && DanpungAaSide.compactTouchWidth(1280, true) == 1280
+                && DanpungAaSide.compactTouchHeight(720, true) == 720);
+        wideSplitLayoutAndTouch();
+        android.os.SystemProperties.P.clear();
+        DanpungLog.reset();
+    }
+
     static void aaSideCasperAndWideTests() {
         try {
-            check("build-label-101r7-v35", "danpung-1.0.1-r7 lanes-v35".equals(DanpungLane.BUILD));
+            check("build-label-102r7-v35", "danpung-1.0.2-r7 lanes-v35".equals(DanpungLane.BUILD));
 
             for (boolean compact : new boolean[]{false, true}) {
                 int w = compact ? 800 : 1920, h = compact ? 465 : 720, dpi = compact ? 160 : 240;
@@ -1529,7 +1675,7 @@ public final class HostCpStandardTest {
                 java.nio.file.Files.createDirectories(gpmFiles);
                 DanpungLane.root = snapRoot.toString() + java.io.File.separator;
 
-                // Verify wide == true writes ZERO danpung-aa.snap files and ZERO extra aavcfg/aadisp/aatouch logs (both log=off and log=on).
+                // No wide snapshots, layout or touch logs. One numeric record for the chosen codec when logging.
                 DanpungAaSide.simulateProcessRestartForTest();
                 android.os.SystemProperties.P.clear();
                 android.os.SystemProperties.P.put("persist.danpung.log", 0);
@@ -1540,7 +1686,7 @@ public final class HostCpStandardTest {
                 DanpungAaSide.begin();
                 DanpungAaSide.width(1920, 720, 240, 167, 60, 3);
                 DanpungAaSide.fixCompactSurfaceLayout(wideView, true);
-                DanpungAaSide.onCompactVideoConfig(1920, 722, 0, 0, true);
+                DanpungAaSide.onCompactVideoConfig(1920, 1080, 0, 358, true);
                 DanpungAaSide.flushSnapForTest();
                 boolean wideNoSnapOff = !java.nio.file.Files.exists(gpmFiles.resolve("danpung-aa.snap"))
                         && android.util.Log.LINES.isEmpty();
@@ -1551,15 +1697,18 @@ public final class HostCpStandardTest {
                 DanpungAaSide.begin();
                 DanpungAaSide.width(1920, 720, 240, 167, 60, 3);
                 DanpungAaSide.fixCompactSurfaceLayout(wideView, true);
-                DanpungAaSide.onCompactVideoConfig(1920, 722, 0, 0, true);
+                DanpungAaSide.onCompactVideoConfig(1920, 1080, 0, 358, true);
                 DanpungAaSide.flushSnapForTest();
                 boolean wideNoExtraLogsOn = !java.nio.file.Files.exists(gpmFiles.resolve("danpung-aa.snap"));
+                int wideChoices = 0;
                 for (String line : android.util.Log.LINES) {
-                    if (line.contains("aavcfg ") || line.contains("aadisp ") || line.contains("aatouch ") || line.contains("aacompact ")) {
+                    if (line.contains("aavcfg v=1 wide=1 clim=1 w=1920 h=1080 wm=0 hm=358 req_w=1920 req_h=722 req_dpi=240")) {
+                        wideChoices++;
+                    } else if (line.contains("aavcfg ") || line.contains("aadisp ") || line.contains("aatouch ") || line.contains("aacompact ")) {
                         wideNoExtraLogsOn = false;
                     }
                 }
-                boolean wideNoSnap = wideNoSnapOff && wideNoExtraLogsOn;
+                boolean wideNoSnap = wideNoSnapOff && wideNoExtraLogsOn && wideChoices == 1;
 
                 // Session 1 while log=off in real GPM startup order (MainActivity.az -> fixCompactSurfaceLayout BEFORE begin()):
                 // 4-level parent tree (p0..p3) + private FakeSurfaceHolder 1920x1080 + rail touches -> saved to danpung-aa.snap!
@@ -2498,6 +2647,23 @@ public final class HostCpStandardTest {
         checkRounding(280, "0.3", 0, true, true);
         checkRounding(160, "0.1", 1, true, true);
         checkRounding(400, "0.25", 1, true, true);
+        checkRounding(1207, "\t.75 ", 1, true, true);
+        checkRounding(1207, "0.750", 1, false, false);
+        checkRounding(1207, "0.75", 0, false, false);
+        checkRounding(1000, "1.", 0, true, true);
+        checkRounding(15, "0", 2, false, false);
+        checkRounding(0, "0", 0, true, false);
+        for (String raw : new String[]{"0", ".000000000000001", " 0.00000000000001\n",
+                "9999999999999999", "9007199254740993", "000000000000.110", "99999.999"}) {
+            check("numeric-display-bits-" + raw, Double.doubleToLongBits(DanpungCpRoute.parseNonNegativeDouble(raw))
+                    == Double.doubleToLongBits(Double.parseDouble(raw)));
+        }
+        for (String raw : new String[]{null, ".", "", "  ", "0xFF", "+1", ".0.", "1e0", "-0",
+                "1,2", "\u00a00.25", "9\u00001", "\u0661", "00000000000000001", "0.000000000000001"}) {
+            check("numeric-display-reject-" + raw, DanpungCpRoute.decimal(raw) == -1
+                    && DanpungCpRoute.displayFacts(0, DanpungCpRoute.decimal(raw), 0)
+                         == (DanpungCpRoute.OVER | DanpungCpRoute.INVALID));
+        }
         for (String fine : new String[]{"0.097", "0.115", "0.10"}) checkRounding(95, fine, 0, false, false);
         checkRounding(95, "0.061", 1, false, false);
         checkRounding(95, "95", 2, false, false);
@@ -2683,6 +2849,9 @@ public final class HostCpStandardTest {
                 ready.setBoolean(null, false);
                 check("native-off-keeps-oem", DanpungCpTurn.projection(h.owner, 1, h.route, 70) == 70);
                 check("native-off-no-geometry", DanpungCpTurn.format(h.owner, 1, h.route, 70) == null);
+                check("native-off-cannot-approve-any-display",
+                        DanpungCpRoute.displayFacts(400, DanpungCpRoute.decimal("0.25"), 1)
+                                == (DanpungCpRoute.OVER | DanpungCpRoute.INVALID));
             } finally {
                 checked.setLong(null, 0L);
             }
@@ -2739,6 +2908,7 @@ public final class HostCpStandardTest {
         reviewLaneAndJunctionFixes();
         cycle1LaneAndJunctionFixes();
         cycle2Angle5Fixes();
+        aaSplitScreenTests();
         aaSideCasperAndWideTests();
         cpLaneDistanceOffAndInvalidateTests();
         lateManeuverDetailTests();

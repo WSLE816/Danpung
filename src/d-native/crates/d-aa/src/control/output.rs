@@ -15,7 +15,7 @@ use d_kitkat_rt::jni::{ByteArray, IntArray, JniEnv, JniLocalFrameGuard};
 
 const MAX_REPLY: usize = MAX_MESSAGE + MAX_LISTENERS * 20 + 2;
 
-fn read_layout(input: &IntArray<'_>) -> Option<Layout> {
+pub(super) fn read_layout(input: &IntArray<'_>) -> Option<Layout> {
     let mut slots = [MaybeUninit::uninit(); SPEC_WORDS];
     let spec = input
         .read(0, slots.get_mut(..input.length() as usize)?)
@@ -343,19 +343,64 @@ pub(crate) unsafe extern "system" fn native_control_layout(
     layout().unwrap_or(ptr::null_mut())
 }
 
-pub(crate) unsafe extern "system" fn native_control_fingerprint(
+/// One allocation per declaration. The final slice is in the same order as
+/// the PRIMARY group. Left/right are counts of the original editor slots.
+pub(super) fn layout_info<'a>(
+    spec: &[i32],
+    out: &'a mut [i32; 7 + SPEC_WORDS],
+) -> Option<&'a [i32]> {
+    use super::catalog::Pair::*;
+    let (&[_, left, _, flags], slots) = spec.split_first_chunk::<4>()?;
+    let (header, shown) = out.split_first_chunk_mut::<7>()?;
+    let fp = aa_layout::fingerprint(spec)?;
+    if slots.is_empty() && flags & aa_layout::MIGRATED_EMPTY != 0 {
+        *header = [fp, 0, 0, 0, 0, 0, 0];
+        return out.get(..7);
+    }
+    let layout = Layout::new(spec)?;
+    let mut driver = left;
+    let mut seed = 0;
+    let controls = layout.controls()?;
+    for (&pair, dst) in controls.iter().zip(shown) {
+        *dst = pair as i32;
+        driver = (driver & !pair.mask()) | if layout.driver(pair) { pair.mask() } else { 0 };
+        seed |= match pair {
+            RearDefrost | DriverHeat | PassengerHeat | LeftRearHeat | RightRearHeat
+            | DriverVent | PassengerVent | SteeringHeat => 1,
+            DriverTemp | PassengerTemp | Dual => 2,
+            _ => 0,
+        };
+    }
+    let n = slots
+        .iter()
+        .filter(|&&slot| left & (1 << slot) != 0)
+        .count() as i32;
+    *header = [
+        fp,
+        n,
+        (slots.len() as i32).checked_sub(n)?,
+        layout.declared,
+        driver,
+        discovery::config_count(&layout),
+        seed,
+    ];
+    out.get(..controls.len().checked_add(7)?)
+}
+
+pub(crate) unsafe extern "system" fn native_control_info(
     env: JniEnv,
     _: *mut c_void,
     spec: *mut c_void,
-) -> i32 {
-    let fingerprint = || {
-        // SAFETY: the fingerprint receives the current layout int[].
-        let (_frame, source) = unsafe { JniLocalFrameGuard::with_words(&env, spec) }.ok()?;
+) -> *mut c_void {
+    let info = || {
+        // SAFETY: JNI provides a local layout int[] and a frame on this thread.
+        let (frame, source) = unsafe { JniLocalFrameGuard::with_words(&env, spec) }.ok()?;
         let mut data = [MaybeUninit::uninit(); SPEC_WORDS];
         let spec = source
             .read(0, data.get_mut(..source.length() as usize)?)
             .ok()?;
-        aa_layout::fingerprint(spec)
+        let mut out = [0; 7 + SPEC_WORDS];
+        frame.return_words(layout_info(spec, &mut out)?).ok()
     };
-    fingerprint().unwrap_or(0)
+    info().unwrap_or(ptr::null_mut())
 }

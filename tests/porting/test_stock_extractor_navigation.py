@@ -70,7 +70,8 @@ class StockNavigationTest(unittest.TestCase):
         s = s.replace(start, 'export PATH=/usr/bin:/bin\nsync() { :; }\n'
                             'getprop() { print -r -- 1; }\n' + extra)
         for assignment, path in [("SYS_ROOT", "system"), ("EX_NEMESIS", "nemesis"),
-                                 ("EX_AM", "am"), ("EX_USB_ROOTS", "usb")]:
+                                 ("EX_AM", "am"), ("EX_USB_ROOTS", "usb"), ("EX_PACKAGES_DB", "registry/packages.db"),
+                                 ("EX_STOCK_VIEW", "view/system")]:
             line = next(line for line in s.splitlines() if line.startswith(assignment + "="))
             s = s.replace(line, f'{assignment}="$MOCK_ROOT/{path}"')
         for prefix in ("/data/data/com.mnsoft.navi/BIN", "/storage/navi/", "/storage/navi2/", "/proc/mounts"):
@@ -155,12 +156,100 @@ class StockNavigationTest(unittest.TestCase):
         self.extract(1)
         self.assertFalse(list(other.iterdir()))
 
-    def test_active_patch_prevents_all_copying(self):
-        self.write(LOCATIONS["app-bin"] + "/" + LIBS[0], elf("cannot collect"))
+    def test_collect_even_with_active_patch(self):
+        dso = self.write(LOCATIONS["app-bin"] + "/" + LIBS[0], elf("collect"))
         self.mounts.write_text("device /system/app/HKMC_GPM.apk ext4 ro 0 0\n")
+        self.write("registry/packages.db", b"usb-handler|USB Handler|1|service\r\n"
+                   b"nemesis.update-monitor|Monitor|1|service\n"
+                   b"danpung|DO_NOT_COPY|0|livepatch\n"
+                   b"Other.test-2|DO_NOT_COPY|0|service\n"
+                   b"/unsafe/key|DO_NOT_COPY|0|other\n")
+        tool = self.write("nemesis", b'#!/bin/sh\n[ "$*" = "livepatch status" ] || exit 2\n'
+                          b'echo "wrapper=1 safe=0"\necho "/system/lib/active.so farmed"\n'
+                          b'echo "/system/app/HKMC_GPM.apk mounted"\n'
+                          b'echo "/system/framework/foo.odex unmounted"\n'
+                          b'echo "/storage/DO_NOT_COPY mounted"\n')
+        tool.chmod(0o700)
+        self.extract()
+        self.assertEqual(self.stock(), {n: n.encode() for n in self.ordinary})
+        self.assertEqual(self.extras()["app-bin/" + LIBS[0]], dso.read_bytes())
+        report = (self.out / "collected.txt").read_text()
+        for line in ("mount target=/system/app/HKMC_GPM.apk", "nemesis_id danpung",
+                     "nemesis_id Other.test-2", "packages rows=4 noncore=2 unreadable=1",
+                     "livepatch active=3 inactive=1 unreadable=0", "livepatch farmed /system/lib/active.so"):
+            self.assertIn(line, report.splitlines())
+        self.assertIn("상태: 완료", (self.out / "RESULT_KO.txt").read_text())
+        for path in self.out.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"DO_NOT_COPY", path.read_bytes())
+                self.assertNotIn(b"safe=0", path.read_bytes())
+
+    def test_unknown_is_not_an_empty_inventory(self):
+        self.write("nemesis", b"#!/bin/sh\nexit 1\n").chmod(0o700)
+        secret = self.write("outside", b"private|unrelated|0|app\n")
+        (self.base / "registry").mkdir()
+        (self.base / "registry/packages.db").symlink_to(secret)
+        self.mounts.unlink()
+        self.extract()
+        report = (self.out / "collected.txt").read_text()
+        for unknown in ("packages unknown", "livepatch unknown", "mounts unknown"):
+            self.assertIn(unknown, report.splitlines())
+        self.assertNotIn("nemesis_id", report)
+        self.assertEqual(len(self.stock()), len(self.ordinary))
+
+    def test_safe_header_does_not_select_sources(self):
+        self.write("nemesis", b'#!/bin/sh\necho "wrapper=0 safe=1"\n').chmod(0o700)
+        self.write("registry/packages.db", b"usb-handler|USB Handler|1|service\n")
+        self.extract()
+        report = (self.out / "collected.txt").read_text()
+        self.assertIn("packages rows=1 noncore=0 unreadable=0", report.splitlines())
+        self.assertIn("livepatch active=0 inactive=0 unreadable=0", report.splitlines())
+        self.assertEqual(len(self.stock()), len(self.ordinary))
+
+    def test_stock_view_reads_only_matching_files_with_readonly_mount(self):
+        self.mounts.write_text(f"device {self.base}/view/system/lib ext4 ro,nosuid 0 0\n")
+        src = self.base / "system/lib/libc.so"
+        src.unlink()
+        unrelated = self.write("elsewhere", b"unrelated")
+        src.symlink_to(unrelated)
+        self.write("view/system/lib/libc.so", b"stock reference")
+        self.write("view/system/lib/unrelated.so", b"unrelated")
+        self.write("view/system/lib/" + LIBS[0], elf("stock nav"))
+        (src.parent / LIBS[0]).symlink_to(unrelated)
+        self.extract()
+        self.assertEqual(self.stock()["lib/libc.so"], b"stock reference")
+        self.assertEqual(self.extras()["system-lib/" + LIBS[0]], elf("stock nav"))
+        self.assertEqual(len(self.stock()), len(self.ordinary))
+        self.assertIn("stock_view lib/libc.so", (self.out / "collected.txt").read_text())
+
+    def test_onebin_farm_and_unavailable_app_registry(self):
+        rel = "onebin/neev_kr/featurexml.cfg"
+        self.mounts.write_text(f"device {self.base}/view/system/onebin/neev_kr ext4 ro 0 0\n")
+        self.write("registry/packages.db", b"x" * 262145)
+        target = self.base / "system" / rel
+        target.unlink()
+        target.symlink_to(self.write("elsewhere", b"not the selected config"))
+        self.write("view/system/" + rel, b"read-only view")
+        self.extract()
+        self.assertEqual(self.stock()[rel], b"read-only view")
+        self.assertIn("packages unknown", (self.out / "collected.txt").read_text())
+        self.assertEqual(len(self.stock()), len(self.ordinary))
+
+    def test_early_usb_insertion_can_retry_without_losing_files(self):
+        self.extract(1, 'getprop() { print -r -- 0; }\n')
+        self.assertFalse(self.out.exists())
+        self.extract()
+        self.assertEqual(len(self.stock()), len(self.ordinary))
+
+    def test_regular_files_still_collected_when_symlink_is_unsafe(self):
+        self.mounts.write_text(f"device {self.base}/view/system/lib ext4 rw 0 0\n")
+        src = self.base / "system/lib/libc.so"
+        src.unlink()
+        src.symlink_to(self.write("elsewhere", b"private"))
+        self.write("view/system/lib/libc.so", b"not mounted read-only")
         self.extract(1)
-        self.assertFalse((self.out / "system").exists())
-        self.assertFalse((self.out / "stock-extras").exists())
+        self.assertNotIn("lib/libc.so", self.stock())
+        self.assertEqual(len(self.stock()), len(self.ordinary) - 1)
 
     def test_bad_marker_prevents_writes(self):
         self.marker.write_bytes(b"not authorized\n")

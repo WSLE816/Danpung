@@ -1,11 +1,66 @@
 # 관리 앱 아키텍처, 9개 트램펄린 + `DCore` 단일 런타임 및 `dp-logd` 진단 수집 운영
 
-## 1.0.1-r7 관리 앱
+## 1.0.2-r1 개발판에서 확인할 수 있는 진단
 
-[관리 앱 `1.0.1-r7`, `versionCode=67`](../../toolchain/manager/app/src/kr/danpung/manager/About.java)의 일반 모드에는 [일곱 메뉴](../USER_GUIDE_KO.md#메뉴-찾기)가 있다. 상단의 `배포판`은 현재 개발 모드가 꺼져 있다는 뜻이다. 설치 등급은 `BUILD_RECEIPT.json`의 `build_tier`로 확인한다.
+일반 모드와 개발 모드 모두 **진단**을 열고 원하는 항목을 누른다. 연결이나 공조에 관해 질문을 받으면 사용자가 화면을 확인한 시점과 어떤 연결에서 관측했는지 먼저 구분한다. 상시 기록을 켤 필요가 없다.
+
+| 항목 | 화면에서 읽는 방법 | 확인할 수 있는 범위 |
+| --- | --- | --- |
+| **연결** | 이번 시동에서 마지막으로 관측한 AA 또는 CarPlay 한 건을 표시한다. 각 단계의 `+ms`는 첫 관측부터의 누적 시간이다. | 무선은 블루투스 통신, 세션, 영상, 화면 요청과 실제 전면 확인을 나눠 본다. 연결 모드가 확정되면 내장 또는 USB Wi-Fi 관측값을 함께 표시한다. AP 종류만으로 휴대전화의 접속 완료 시각을 알아낼 수 없다. 유선에는 블루투스·Wi-Fi 단계를 표시하지 않는다. |
+| **공조** | 앞·뒷좌석을 눌러 지원 단계, 수신 값과 경과 시간, 차량 응답 경로, AA·CarPlay의 제어 조건을 확인한다. | 상태를 조회해도 열선이나 통풍 명령을 보내지 않는다. [공조 버튼별 상태](climate-theme.md)에서 연결 직후와 최근 값을 비교한다. |
+| **무결성** | **순정 파일 대조 보기**에서 설치 때의 입력 13개, 기기 연결 앱이 고른 형식, 무선 상태 조회 4개의 검증·호환·미확인 표시를 확인한다. | [비교 기준](profiles-package.md)은 적용 수, 생성 파일 검증, 펌웨어 지원 여부와 독립적이다. 한 구성품이 여러 차종에 공통일 수 있다. |
+
+[연결 기록](../../src/d-native/crates/d-core/src/hub/timeline.rs)은 전화번호, 기기 이름, 주소를 저장하지 않는다. 전면 표시를 요청해도 통화·후방 카메라·전원 조건으로 보류될 수 있다. 이미 전면에 있으면 별도 요청이 없을 수 있다. 종료 요청을 직접 확인한 경우에만 그 사실을 표시한다. `미확인`은 해당 단계를 읽지 못했다는 뜻이다. 시동이 바뀌거나 연결 관리 서비스가 다시 시작하면 이전 기록은 사라진다.
+
+### 개발 모드의 라이브러리 메모리 측정
+
+1. 정차 중 **진단 → 연결 전후 라이브러리 메모리 → 측정 시작**을 누르고 확인한다. 이전 시험 기록을 지우고 다음 연결을 기다린다.
+2. 같은 전화기, 같은 프로젝션, 같은 유선 또는 무선 방식으로 연결한다. 끊고 다시 연결하는 동작을 두 번 더 수행한다. 각 연결을 2초 이상 유지한다. 종류나 연결 방식이 달라지거나 종료가 누락되면 새로 시작한다. 전화기 식별자는 수집하지 않으므로 같은 기기인지는 직접 확인한다.
+3. **측정 결과**를 눌러 첫 번째와 세 번째 연결의 값을 비교한다. 메모리 측정 시각과 전면 확인 시각은 각각 해당 세션의 시작부터 잰다. 값이 없으면 `—`로 표시한다. **중단·지우기**, 개발 모드 해제 또는 시동 종료 시 기록을 비운다.
+
+[측정 코드](../../src/d-native/crates/d-core/src/hub/memory.rs)는 인증한 GPM 또는 DiPO 프로세스에서 메모리에 올라온 단풍 라이브러리만 집계한다. 측정 시점은 연결 시작 후 약 2초다. 파일 이름과 장치 번호, inode가 일치하는 메모리 영역에서 RSS, 공유·전용 페이지, 공유 지분을 반영한 PSS를 KiB로 읽는다. 앱 전체의 힙이나 다른 프로세스의 메모리는 포함하지 않는다. 원문을 저장하거나 자동으로 USB에 내보내지 않는다. [설치 전 파일 비교](build-toolchain.md) 결과와 구분한다.
+
+## 1.0.2-r1 개발판에서 적용 상태 확인
+
+관리 앱 69의 **진단 → LivePatch**는 패키지에 선언한 대상이 연결돼 있는지 요약한다. **진단 → 무결성**은 생성 파일 검증과 적용 보고를 함께 보여 준다. 이 두 화면은 상태만 읽는다. 파일을 다시 만들려면 별도로 **패치 다시 빌드**를 선택하고 확인해야 한다. 이때 내비게이션과 프로젝션 앱이 다시 시작될 수 있으므로 주차 중에 사용한다.
+
+| 확인할 값 | 해석 |
+| --- | --- |
+| `mounted` | 순정 파일 자리를 사용하는 대상 중 적용이 확인된 수. 상위 디렉터리 단위로 적용된 경우도 포함한다. |
+| `farmed` | 단풍이 추가하는 파일 중 상위 디렉터리로 적용됐다고 보고된 수 |
+| `live`, `unmounted` | 위 두 종류에서 적용 확인된 수와 확인되지 않은 수. 상태 행이 없을 때도 후자에 포함된다. |
+| `out`, `out_chain` | 생성 파일의 검증 결과. 차종 설정은 여러 파일을 한 항목으로 집계하고, 적용 여부도 검사한다. 공동 적용 주체가 있으면 단독 검증과 체인 검증을 구분한다. |
+
+가령 `mounted=5/13`, `farmed=8/8`이면 적용 확인은 13개, 미확인은 8개다. 손상 여부는 이 숫자만으로 알 수 없다. **진단 → 무결성** 또는 **기록 → USB 저장**을 실행하면 문제가 있는 구성품의 상태와 내용을 따로 확인할 수 있다. 상시 기록은 필요하지 않다.
+
+- [개별 확인](../../src/d-native/crates/d-core/src/ctl/livepatch/integrity/visibility.rs)에서 `same`은 두 경로가 같은 파일을 가리키고, `equal`은 비교한 내용이 같다는 뜻이다. `different`는 크기 또는 내용이 다름을 뜻한다. `unknown`과 `unreadable`은 판단 보류다. 현재 진단 프로세스가 볼 수 있는 파일만 확인하므로 이미 실행된 앱의 코드는 별도로 확인해야 한다.
+- 상세 확인은 요청당 32행과 추가 읽기 합계 64 MiB로 제한한다. 비교에 쓴 시간이 600 ms에 도달하면 새 묶음을 읽지 않는다. 읽기를 기다리는 시간까지 강제로 끊는 제한은 아니다. 이름은 허용한 구성품만 사용한다. 이 비교가 기존 무결성 경고를 해제하지 않는다.
+- [패치 다시 빌드](../../src/d-native/crates/d-core/src/ctl/actions.rs)는 직전 적용 수를 읽고 NEMESIS 명령을 한 번 실행한다. 성공하면 [무결성 판정](../../src/d-native/crates/d-core/src/ctl/livepatch/integrity.rs)을 새로 실행한다. 명령이 실패하면 그 결과만 표시한다. 재시도, 재설치, 재부팅을 자동으로 실행하지 않는다.
+- [작업 결과](../../src/d-native/crates/d-core/src/ctl/jobs.rs)의 `rc`는 작업의 종료값이다. `repair_status`와 `repair_live`는 해당 부팅에서 완료된 작업의 별도 확인 결과다. 앱은 모든 대상이 적용되고 `repair_status=ok`일 때만 확인 완료를 표시한다. 적용 수가 가득 차도 무결성 판정이 실패할 수 있다. 이전 부팅의 영수증과 외부 명령의 일반 메시지로는 정상 적용을 표시하지 않는다.
+- USB 기록의 `spool/marks.txt`에서 `livepatch_repair`의 `before`, `ok`, `rc`로 직전 집계와 외부 명령 결과를 확인한다. 성공 후 `livepatch_check`의 `status`, `live`, `out`이 후속 검사 결과다. 후속 행이 없을 때는 적용 여부를 추정하지 않는다.
+
+### 숫자가 같아도 판정이 달라지는 경우
+
+1. [대상 목록과 적용 보고](../../src/d-native/crates/d-core/src/ctl/livepatch.rs)를 맞춘다. 단풍의 대상 목록이 없거나 읽을 수 없으면 다른 패키지의 수를 가져오지 않는다. 같은 대상이 두 번 보고돼도 성공으로 세지 않는다. 적용 보고는 기존 파일과 추가 파일을 구분한다. 설치 이력은 가장 최근 8건을 받은 순서대로 표시한다.
+2. NEMESIS의 상태 열이 `pending restart`이면 재시작을 기다리는 중이다. 설명에 과거의 `active`가 남아 있어도 상태 열을 따른다. 적용 수가 모두 찼을 때도 생성 검증이 끝나지 않았거나 실패 기록이 있으면 앱은 검사 통과로 표시하지 않는다.
+3. 생성 파일을 검사할 때 NEMESIS 표의 출력 위치가 실제 검사할 대상과 일치하는지 먼저 확인한다. 표의 기존 4열과 체인 정보가 있는 5열을 모두 읽는다. 단독 검증이 불가능한 경우에는 다른 패키지와 함께 생성한 파일인지, 등록된 순정 자료에 없는지 원문에서 확인한다. 체인 정보 자체는 내보내지 않는다.
+4. [관리 앱의 상세 카드](../../toolchain/manager/app/src/kr/danpung/manager/IntegrityDiagnostics.java)에서 **파일별 결과 보기**로 개별 보고와 비교 결과를 확인한다. 예를 들어 앱 7개와 차량 설정 1묶음이 미확인이고 설정 파일이 2개면 적용 미확인은 8건이고 파일 비교는 9건이다. 이 예시의 구성품을 집계만 보고 확정할 수는 없다.
+5. **순정 파일 대조 보기**는 [등록 자료와 일치하는 구성품](profiles-package.md)을, **진단 원문 보기**는 이번 검사 응답을 보여 준다. 패널을 접고 펼칠 때 다시 읽거나 패치를 실행하지 않는다. 이전 검사 결과는 다른 진단을 선택하면 비운다.
+
+### 설정 확인과 새 기능
+
+- **새 기능**은 직전 정식판과 개발 중인 다음 정식판을 비교한다. `1.0.1 → 1.0.2`의 저속 도착과 터널 정체 그림은 저장 상태에 따라 바뀐다. 순정 분할 그림은 1920×720 화면의 예시로, 차에서 분할을 켜고 다시 연결했을 때의 화면 폭을 설명한다.
+- **닫기**는 이번 창만 닫는다. **다시 열지 않기**를 눌러 저장한 경우에만 확인 버전이 바뀐다. 같은 버전·티어의 시험본을 다시 설치할 때에는 **정보**에서 직접 열어 볼 수 있다.
+- AA와 CarPlay의 배치가 바뀌면 적용 전이라는 사실을 탭에 표시한다. 화면에 보이는 편집 내용, 저장한 값, 현재 연결에 적용된 값은 서로 다를 수 있다. 마지막 적용이 확인되기 전에는 새 배치로 바뀌었다고 판단하지 않는다.
+
+[관리 앱 표시와 조작 시험](../../tests/core/ManagerUiContractTest.java) · [분리 작업 시험](../../tests/core/test_storage_export.py) · [적용 보고와 실제 파일 대조](../../tests/core/test_native_integrity.py) · [관리 앱 명령 전달 시험](../../tests/core/ManagerBridgeTest.java)
+
+## 1.0.2-r7 관리 앱
+
+[관리 앱 `1.0.2-r7`, `versionCode=75`](../../toolchain/manager/app/src/kr/danpung/manager/About.java)은 [일곱 메뉴](../USER_GUIDE_KO.md#메뉴-찾기)를 사용합니다. 상단의 정식판·시험판은 설치 등급이고 일반 모드·개발 모드는 앱 설정입니다. `BUILD_RECEIPT.json`의 `build_tier`로 설치 등급을 확인할 수 있습니다.
 
 - [새 기능 창](../../toolchain/manager/app/src/kr/danpung/manager/WhatsNew.java)은 앱 전용 `releases.xml`의 확인 버전과 APK의 버전 이름·코드를 비교한다. **다시 열지 않기**로 저장한 경우에만 같은 빌드에서 자동 표시를 멈춘다. **닫기**는 저장하지 않는다. 빌드를 내려도 확인 기록을 되돌리지 않는다.
-- 표시 내용은 **1.0.0 → 1.0.1**에서 바뀐 기능 전체다. 마지막으로 확인한 시험판 번호에 따라 일부 변경점을 빼지 않는다. **정보 → 새 기능 다시 보기**에서도 같은 내용을 볼 수 있다.
+- **1.0.1 → 1.0.2** 변경 사항을 안내합니다. 직전 시험판 번호에 따라 일부 항목을 빼지 않습니다. **정보 → 새 기능 다시 보기**에서 같은 내용을 확인할 수 있습니다.
 - [안내 예시](../../toolchain/manager/app/src/kr/danpung/manager/GuidancePreview.java)는 고정된 주행 상황에 실제 설정을 적용한다. 공통 설정, AA 차선과 새 기능 창은 확인된 설정을 따른다. [필터 상세 화면](../../toolchain/manager/app/src/kr/danpung/manager/RouteEditor.java)은 선택한 규칙이나 편집 중 검사를 통과한 값을 보여 준다. 적용 중인 파일과 속성이 일치해야 DCore가 `nav_preview`의 수치 13개를 전달한다. 이름이나 경로는 이 필드에 넣지 않는다.
 - [화면 전환](../../toolchain/manager/app/src/kr/danpung/manager/MainActivity.java)은 Android의 `Configuration.uiMode`에서 야간 모드 비트만 읽는다. 주간은 밝게, 야간은 어둡게 표시한다. 처음 상태가 미정이면 기존 어두운 화면으로 열고, 사용 도중 미정으로 바뀌면 기존 색을 유지한다. 화면을 다시 그릴 때 편집 초안과 보고 있던 예시를 복원한다. AA와 CarPlay 지도 테마 설정과는 별개다.
 - **공통 설정 → 안내 보정 (알고리즘 기반)**에서 AA·CarPlay 도착 및 터널 설정을 고른다. [길안내 필터 편집기](../../toolchain/manager/app/src/kr/danpung/manager/RouteEditor.java)의 프리셋은 AA에만 적용한다. **계기판·HUD 차선 안내**와 **회전교차로 진행 방향**은 Android Auto 메뉴에 있다.
@@ -29,13 +84,13 @@
 
 관리 앱은 **진단 → 동글**에서 USB 칩셋 계열, 드라이버, 권장 사양, AP 관리 방식과 AA·CP 수신 예외를 표시합니다. 내장 Wi-Fi가 감지된 차량과 WLAN이 생성되지 않은 차량을 구분합니다. DCore가 부재를 확인하면 `wifi_notice=missing`을 전달합니다. 앱은 화면이 보이고 다른 작업과 안전 모드가 비활성일 때 안내 창을 한 번 표시합니다. 안내 창에서 **동글 확인**을 누르면 현재 장치를 다시 조회합니다. 자동 설치나 외부 앱 실행은 없습니다.
 
-[지원 패키지와 알림 조건](usb-wifi-packages.md) 및 [수신 정책과 카운터 해석](wireless-provider.md)을 참조하세요. 1.0.1-r7에서 CarPlay 무선 연결 안정화 설정은 아이오닉 6 V040을 포함한 등록 9개 조합에 표시합니다.
+[USB Wi-Fi 패키지와 알림](usb-wifi-packages.md) 및 [수신 정책과 카운터](wireless-provider.md)를 참조하세요. CarPlay 연결 안정화는 내부 정책입니다. 적용 여부는 진단에서 확인합니다.
 
 <a id="099-r5-native-설치와-수집-기록-해석"></a>
 
-## 1.0.1-r7 Native 설치와 수집 기록 해석
+## 1.0.2-r7 Native 설치와 수집 기록 해석
 
-정식판은 [관리 앱 67](../../toolchain/manager/release.json)과 DCore `101r7`을 사용합니다. [`--native-release`](native-dex-porter.md)로 조립한 ZIP의 `package_variant=native`와 `build_tier=official-release`를 확인하세요. 새 설치 시 정식판과 같은 버전의 `--native-test` 모두 CarPlay 공조·테마가 켜집니다(S2). 정식판은 개발 모드와 로그가 꺼져 있고 시험본은 개발 모드가 켜집니다. 정식판 업데이트에서는 저장된 공조·테마 선택을 유지합니다. 앱에서 **기본값 복원**을 선택하면 두 설정이 꺼집니다(S0).
+정식판은 [관리 앱 75](../../toolchain/manager/release.json)와 DCore `102r7`을 사용합니다. [Native 정식 조립](native-dex-porter.md)에서 `package_variant=native`, `build_tier=official-release`와 시험 표식이 없는지 확인합니다.
 
 - **설치 결과**는 해당 작업의 큐 등록, 작업 종료, `hooks.last`, `integrity`를 함께 확인합니다. `live`와 `out`은 대상 파일 수입니다. 패치 대상 13개와 추가 파일 8개의 적용 결과를 따로 대조합니다. 런타임 빌드 이름만으로 같은 버전의 ZIP을 구별할 수 없으므로 설치 ZIP의 지문과 `BUILD_RECEIPT.json`의 `package_variant`, `build_tier`도 보관합니다.
 - **설치 시간**은 같은 작업의 큐 등록부터 성공 종료까지 비교합니다. [앱별 시간 수집기](../../src/d-native/crates/d-core/src/ctl/collect/timing.rs)는 Fast와 Java 포터의 마지막 기록을 읽습니다. 다른 설치 방식으로 바꾸거나 캐시를 재사용하면 예전 값이 남습니다. `last_fast_ms`와 `last_porter_ms`를 [Native 설치본](native-dex-porter.md)의 시간으로 합산하지 마세요. Java의 단계 합계에는 VM 시작과 순정 최적화가 빠집니다.
@@ -43,13 +98,13 @@
 
 ## 관리 앱과 DCore
 
-관리 앱의 `versionCode`는 직전 1.0.0-r4에서 59, 이번 1.0.1-r7에서 67입니다. 관리 앱 `Bridge.java`와 런타임 [셸 스크립트 9개](../../packaging/runtime/dp-manager/control.sh)는 제어·수명주기·기록·감시·공조 작업을 [`bin/DCore`](../../src/d-native/crates/d-core/src/ctl/mod.rs)(`101r7`)에 위임합니다. 설정 계약은 공개 30개, 은퇴 22개, 별칭 포함 정리 53개입니다.
+관리 앱 버전 코드는 직전 `1.0.1-r7`의 67에서 `1.0.2-r7`의 75로 바뀌었습니다. 앱과 [셸 진입점](../../packaging/runtime/dp-manager/control.sh)은 관리와 진단을 [DCore](../../src/d-native/crates/d-core/src/ctl/mod.rs)에 위임합니다. 사용자 설정 24개와 내부 정책 6개를 구분합니다.
 
-단풍 관리 앱(`DanpungManager.apk`, 패키지명 `kr.danpung.manager`)은 국내형 V039·V040 Gen5W 헤드유닛에 설치된 단풍 LivePatch 런타임의 현재 상태를 조회하고, 사용자가 선택한 설정·진단·안전 모드·복구 작업을 NEMESIS 루트 브리지를 통해 `bin/DCore ctl`(및 호환 트램펄린 `dp-manager/control.sh`)에 위임합니다. 차량의 순정 설정 앱은 단풍의 근접 안내 거리, 스마트폰 공조 선언, CarPlay 표시·오디오 설정 네 가지, 무선 오디오 버퍼, 진단 링 버퍼 수집 및 USB 저장 상태를 알지 못하므로, 관리 앱이 이를 단일 인터페이스로 통합하고 **설정 파일에 영구 저장된 값**과 **현재 차량 런타임이 실제로 읽고 있는 값**을 명확히 구분해 표시합니다.
+단풍 관리 앱(`DanpungManager.apk`, 패키지명 `kr.danpung.manager`)은 국내형 Gen5W 헤드유닛에 설치된 단풍 LivePatch 런타임의 현재 상태를 조회하고, 사용자가 선택한 설정·진단·안전 모드·복구 작업을 NEMESIS 루트 브리지를 통해 `bin/DCore ctl`(및 호환 트램펄린 `dp-manager/control.sh`)에 위임합니다. 차량의 순정 설정 앱은 단풍의 근접 안내 거리, 스마트폰 공조 선언, CarPlay 표시·오디오 설정 네 가지, 무선 오디오 버퍼, 진단 링 버퍼 수집 및 USB 저장 상태를 알지 못하므로, 관리 앱이 이를 단일 인터페이스로 통합하고 **설정 파일에 영구 저장된 값**과 **현재 차량 런타임이 실제로 읽고 있는 값**을 명확히 구분해 표시합니다.
 
-**CarPlay → 무선 연결 안정화**(`cp_stability`)는 [확인된 9개 펌웨어·활성 모델 조합](../../src/d-native/crates/d-common/src/lib.rs)에서 일반 모드와 개발 모드 모두에 표시합니다. 기본값은 켜짐이며 공조·테마와 무관하게 다음 무선 CarPlay 연결부터 적용합니다. 끄면 `settings.conf`에 선택을 저장하고 `persist.danpung.cp.stab`에 반영합니다. 재부팅·개발 모드 종료·업데이트 후에도 이 선택을 유지합니다. 기본값을 복원하면 다시 켜집니다. [일반 제거](../../src/d-native/crates/d-core/src/hooks/uninstall.rs) 시 Android 속성을 정리하고 `settings.conf`와 정상 프리셋을 보존합니다. 재설치하면 보존된 설정을 다시 적용합니다. 주야간 교대 시험 등 나머지 개발용 설정은 일반 모드에서 숨깁니다.
+[화면 조건](climate-theme.md)에 따라 `cp_view`에는 `wide`, `split`, `compact`, `pending`을 표시합니다. `cp_mode_live`는 연결에서 관찰한 결과입니다. 관찰 전 상태와 S0을 구분하세요. `cp_stability`는 일반·개발 모드 공통 내부 설정입니다.
 
-[사용자 안내](../USER_GUIDE_KO.md) · [설치 및 안전 모드 안내](../INSTALL_AND_SAFEMODE_KO.md) · [30개 설정값 사전](settings-reference.md) · [공개본 검증 범위](../VERIFICATION_KO.md)
+[사용자 안내](../USER_GUIDE_KO.md) · [설치 및 안전 모드 안내](../INSTALL_AND_SAFEMODE_KO.md) · [24개 설정값과 내부 값 6개 사전](settings-reference.md) · [공개본 검증 범위](../VERIFICATION_KO.md)
 
 CarPlay 테마 보호 상태에서 **재시도**를 누르면 DCore가 이전 응답을 지웠는지 확인하고 `sys.danpung.cpretry`에 요청을 기록합니다. DiPO 워커는 요청을 받으면 `busy`를 기록하고 유휴 상태에서 보호를 해제한 뒤 `done`을 기록합니다. 관리 앱은 보호 속성 `0`과 완료 응답을 함께 확인해야 성공을 표시합니다. [제어 명령](../../src/d-native/crates/d-core/src/ctl/settings.rs) · [DiPO 워커](../../src/kr-cptheme/java/kr/danpung/cpc/DanpungTheme.java)
 
@@ -61,7 +116,7 @@ CarPlay 테마 보호 상태에서 **재시도**를 누르면 DCore가 이전 �
 
 ```mermaid
 flowchart LR
-    UI["MainActivity (API 18 UI Thread · v67)"]
+    UI["MainActivity (API 18 UI Thread · v75)"]
     B1["Primary Bridge (queue + 120s timeout)"]
     B2["markBridge (instant mark / scenario)"]
     B3["stopBridge (instant pattern-stop)"]
@@ -109,7 +164,7 @@ flowchart LR
 
 ### 1.2 `Bridge.allowedAction()` 화이트리스트와 실행 격리
 
-`Bridge.java`는 UI에서 조립한 고정 액션 문자열만 `/system/xbin/nemesis root -c "exec /data/nemesis/apps/danpung/bin/DCore ctl <action>"`으로 넘깁니다(`dp-manager/control.sh` 역시 동일한 `exec /data/nemesis/apps/danpung/bin/DCore ctl "$@"` 트램펄린입니다). 사용자 자유 입력 문자열은 앱 어디에서도 받지 않으며, 실행 직전 `Bridge.allowedAction()`이 일반 명령(`cp-theme-retry`, `(?:cc|cpcc)-preset-clear [1-3]`, CarPlay 표시·오디오 설정과 통합 공조 스위치 포함)은 **80자 이하 + `CONTROL_ACTION` 정규식 전체 일치(`matches()`)**로, `cc-layout <spec>` 및 `cc-preset-save <1-3> <spec>`은 **`ClimateLayoutSpec.isValidSpec()`**(최대 200자, 순수 ASCII `[A-Za-z0-9_,:-]`, 프리셋 `1..7` 또는 `v2:<stepper|compact>:<leftCsv|->:<rightCsv|->`, 20개 허용 토큰·중복·스마트시트 충돌 검증)으로, `cpcc-layout <v1:...>` 및 `cpcc-preset-save <1-3> <v1:...>`은 **`CpClimateLayout.parse()`**(`>= 0`, 22비트 CarPlay 공조 마스크)로 강제합니다. [Bridge.java](../../toolchain/manager/app/src/kr/danpung/manager/Bridge.java) · [ClimateLayoutSpec.java](../../toolchain/manager/app/src/kr/danpung/manager/ClimateLayoutSpec.java) · [CpClimateLayout.java](../../toolchain/manager/app/src/kr/danpung/manager/CpClimateLayout.java)
+`Bridge.java`는 UI에서 조립한 고정 액션 문자열만 `/system/xbin/nemesis root -c "exec /data/nemesis/apps/danpung/bin/DCore ctl <action>"`으로 넘깁니다(`dp-manager/control.sh` 역시 동일한 `exec /data/nemesis/apps/danpung/bin/DCore ctl "$@"` 트램펄린입니다). 사용자 자유 입력 문자열은 앱 어디에서도 받지 않으며, 실행 직전 `Bridge.allowedAction()`이 일반 명령(`cp-theme-retry`, `(?:cc|cpcc)-preset-clear [1-3]`, CarPlay 표시·오디오 설정과 공조 배치 포함)은 **80자 이하 + `CONTROL_ACTION` 정규식 전체 일치(`matches()`)**로, `cc-layout <spec>` 및 `cc-preset-save <1-3> <spec>`은 **`ClimateLayoutSpec.isValidSpec()`**(최대 200자, 순수 ASCII `[A-Za-z0-9_,:-]`, 프리셋 `1..7` 또는 `v2:<stepper|compact>:<leftCsv|->:<rightCsv|->`, 20개 허용 토큰·중복·스마트시트 충돌 검증)으로, `cpcc-layout <v1:...>` 및 `cpcc-preset-save <1-3> <v1:...>`은 **`CpClimateLayout.parse()`**(`>= 0`, 22비트 CarPlay 공조 마스크)로 강제합니다. [Bridge.java](../../toolchain/manager/app/src/kr/danpung/manager/Bridge.java) · [ClimateLayoutSpec.java](../../toolchain/manager/app/src/kr/danpung/manager/ClimateLayoutSpec.java) · [CpClimateLayout.java](../../toolchain/manager/app/src/kr/danpung/manager/CpClimateLayout.java)
 
 - **의미적 값 강제(Defense-in-Depth):** 예를 들어 무선 Android Auto 오디오 버퍼 변경 시 UI는 `set aa_buffer large` 또는 `set aa_buffer normal`만 허용하고, 내부 프레임 수에 해당하는 `set aa_buffer 36`이나 `set aa_buffer 24`는 Java 정규식 단계(`set aa_buffer (?:normal|large)`)와 셸 `control.sh` 1차 `case` 검증 양쪽에서 모두 거부합니다. 이렇게 UI 계약을 의미적 라벨로 고정함으로써 향후 펌웨어별 내부 크레딧 윈도우 값이 바뀌더라도 앱과 제어 스크립트의 인터페이스가 깨지지 않습니다.
 - **내부 진입점 차단:** 패키지 수명 주기 전용 명령(`reconcile`, `stop-for-uninstall`), 수동 북마크 명령(`status`), 내부 자식 호출(`pattern-note`, `job <...>`)은 `Bridge.allowedAction()` 목록에 의도적으로 제외되어 있어 UI 앱에서 호출할 수 없습니다.
@@ -170,7 +225,7 @@ can't create temporary file /tmp/shXXXXXX.tmp: Read-only file system
 
 - **PID 재사용 방지 소유권 토큰 (`ll_pid_token` · `ll_write_self`):** Android/Linux에서 PID만 저장하면 재부팅이나 PID 래핑 후 무관한 시스템 프로세스에 시그널을 보낼 위험이 있습니다. `common.sh`는 모든 PID 파일에 **`<pid> <starttime_ticks> <kernel_boot_id>`** 3튜플(`/proc/<pid>/stat`의 22번째 필드인 부팅 이후 시작 틱 + `/proc/sys/kernel/random/boot_id` 36자 UUID)을 기록하고, 시그널 송신 전 현재 `/proc` 값과 3요소가 모두 일치할 때만 소유 프로세스로 인정합니다.
 - **원자적 디렉터리 잠금 (`take_lock` · `EVICT` · `LL_SETTINGS_LOCK`):** `control.sh`는 파일 생성이 아닌 **임시 디렉터리(`lock.$$.new`)에 `owner`를 먼저 쓴 뒤 `mv`로 `lock`에 게시하고 자신의 `owner` 레코드를 다시 읽어 확인하는** 원자적 잠금을 사용합니다. 소유자가 죽은 채 남겨진 잠금은 별도 단기 잠금(`lock.evict`)을 획득한 단일 호출자만 죽은 소유자 레코드를 재확인한 뒤 안전하게 회수(`lock_clear_dead`)합니다. 또한 `settings.sh`/`logd.sh` 부팅 복구와 `control.sh` 설정 트랜잭션 사이의 동시 경합을 차단하기 위해 전용 `LL_SETTINGS_LOCK` 직렬화 계층을 사용하며, `do_ui_state()` 역시 `take_lock`을 비차단으로 시도해 미완료 트랜잭션을 경합 없이 정리합니다.
-- **설정 저장과 복구** · [저장 트랜잭션](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)이 공개 설정 30개와 관련 속성·파일을 함께 관리합니다. 중단된 변경이 있으면 설치 설정을 적용하기 전에 저널을 확인합니다.
+- **설정 저장과 복구** · [저장 트랜잭션](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)이 공개 설정 24개와 관련 속성·파일을 함께 관리합니다. 중단된 변경이 있으면 설치 설정을 적용하기 전에 저널을 확인합니다.
 - **2단계 영구 트랜잭션 저널 및 중단 복구 (`do_set` · `do_defaults` · `do_cc_layout` · `do_cpcc_layout` · `do_preset` · `logd.sh`):**
   - `do_set()`, `do_defaults()`, `do_cc_layout()`은 속성을 단 하나라도 변경하기 전에 기존 `settings.conf` 존재 시 열기·파싱 성공을 먼저 확인하고(`#26`), 이전 설정·속성·플래그(`aa_version`, `cpclimate.on`, `cptheme.on`, `cc.layout`) 스냅숏을 `settings.txn` + `settings.txn.old`에, 목표 설정을 `settings.txn.new`에 원자적으로 기록합니다(`txn_begin`). `do_cpcc_layout()`(`cpcc.layout`, `ls_cpcc_write`)과 `do_preset()`(`{cc,cpcc}.preset.[1-3]`, `ls_preset_write`) 역시 `LL_SETTINGS_LOCK` 안에서 `txn_recover` 후 원자적으로 저장하며, `do_defaults()`는 활성 배치 `cc.layout`(1번)과 `cpcc.layout`(기본값)을 모두 초기화하되 사용자 프리셋 `{cc,cpcc}.preset.[1-3]`은 보존합니다.
   - 이어서 모든 속성(`prop_set` / `prop_clear_if_set`)과 보조 플래그를 반영한 뒤 최종 커밋 지점(`txn_commit_conf`: `mv settings.txn.new settings.conf` → `txn_close`)을 수행합니다. 중간에 실패하거나 프로세스가 `SIGKILL`로 중단되면 다음 `do_set`/`do_defaults`/`do_cc_layout`/`do_cpcc_layout`/`do_preset`/`do_reconcile`/`do_ui_state`(비차단)는 물론, **부팅 직후 `logd.sh`가 `log=off`일 때도 최우선으로 `txn_recover`를 실행**하여 커밋 이전 중단은 **전부 이전값으로 롤백**, 커밋 이후 중단은 **전부 새값으로 롤포워드**합니다(`#27`, `#32`).
@@ -305,7 +360,7 @@ Broadcom AP가 단말 해제 사유를 출력하면 **17은 무선 ACK 연속 �
 1. **Java ↔ `DCore` 허용 계약 동기화:** `set aa_buffer large` 허용과 `set aa_buffer 36` 거부, 새 키 추가 시 `Bridge.java`의 `CONTROL_ACTION`과 `DCore` [`settings.rs`](../../src/d-native/crates/d-core/src/ctl/settings.rs)의 `valid()`/`precheck()` 및 [`danpung_contract.toml`](../../src/d-native/schema/danpung_contract.toml)이 모두 일치하는지 대조합니다.
 2. **`ui-state` 및 작업 경계 확인:** `job` 또는 `build` 키가 빠진 응답에서 스위치가 잠기는지, 알 수 없는 부가 키가 섞인 정상 응답을 안전하게 무시하는지, `job=running` 직후 소유 프로세스가 정상 종료(`done`)할 때와 비정상 소멸(`lost`)할 때를 구분하는지 확인합니다.
 3. **트램펄린·비상 셸 및 설정 계약 검사:** `tools/package_format.py`의 `check_livepatch_scripts()`(9개 트램펄린 및 안전 모드/추출 스크립트 LF-only, BOM 없음, 금지 명령 19종 0건, heredoc/here-string 0건, `/system` 쓰기 0건, `mksh -n` 통과)와 설정 계약(**25 공개 / 20 은퇴 / 46 정리**)을 통과해야 합니다.
-4. **관리 앱 확인.** `python -B toolchain/manager/build.py verify`로 패키지 `kr.danpung.manager`, `versionName=1.0.1-r7`, `versionCode=67`, v1 서명과 재빌드한 앱의 내용을 확인합니다. [관리 앱 빌더](../../toolchain/manager/build.py) · [배포 파일 지문](../../packaging/binary-pins.json)
+4. **관리 앱 확인.** `python -B toolchain/manager/build.py verify`로 패키지 `kr.danpung.manager`, `versionName=1.0.2-r7`, `versionCode=75`, v1 서명과 재빌드한 앱의 내용을 확인합니다. [관리 앱 빌더](../../toolchain/manager/build.py) · [배포 파일 지문](../../packaging/binary-pins.json)
 
 ## 0.9.6-r0 ~ 0.9.6-r4 진단 필터 및 안내음 출력 진단 (`navpcm` · `tp_*` · `routesub` · `AAVER`)
 

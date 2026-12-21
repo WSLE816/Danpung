@@ -63,6 +63,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     static final int OP_RECHECK_FINALIZE=20;
     static final int OP_THEME_BOOTSTRAP_FAIL=21;
     static final int OP_THEME_GUARD_TRIPPED=22;
+    static final int OP_RETURN_SPP=23;
     static final long THEME_FAIL_DETACH_MIN_AGE_NS=2000000000L;
     static final int DIPO_CONN_UNKNOWN=-1;
     static final int DIPO_CONN_DISCONNECTED=0;
@@ -113,6 +114,11 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     boolean closing, disconnectRequested;
     String handshake, pendingHandshake;
     Object queueToken=new Object();
+    // Only an involuntary end of a confirmed wireless session can arm this.
+    // The next bootstrap/selection replaces queueToken even before created().
+    private Object returnToken;
+    private boolean returnCheckPosted;
+    private int wirelessCycle=-1;
     Peer active, explicitConnect, connectRequest;
     long attemptSeq;
     Attempt pendingAttempt, activeAttempt, deferredAttempt;
@@ -298,34 +304,24 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         return false;
     }
      
-    static final String KEEP_BT_KEY="persist.danpung.cp.keepbt";
-    static final long KEEP_BT_CACHE_MS=2000L;
-    static volatile boolean keepBtRead, keepBtValue;
-    static volatile long keepBtAt;
-    /** Cached like DanpungStandard.window(). Default off: only explicit "1" keeps Bluetooth; unset/"0"/other/errors leave stock in charge. */
-    static boolean keepBtOn() {
-        long now=System.nanoTime()/1000000L;
-        if(keepBtRead&&now-keepBtAt<KEEP_BT_CACHE_MS)return keepBtValue;
-        try {
-            java.lang.reflect.Method get=Class.forName("android.os.SystemProperties").getMethod("get",String.class);
-            Object value=get.invoke(null,KEEP_BT_KEY);
-            if("1".equals(value))return keepBtStore(true,now);
-            return keepBtStore(false,now);
-        } catch(Throwable error) { return false; }
+    /** Build-only policy. Disabled builds omit the OEM g(Z)Z edit, all
+     * timestamp updates and this class from the installed DEX. */
+    public static final class BtRetention {
+        static final boolean RETAIN_BT = false;
+        private static final long TAIL_NS = 5000000000L;
+        static volatile long wirelessEndNs = -1L;
+
+        private BtRetention() {}
+
+        static boolean eligible(boolean wireless, boolean usb, long end, long now) {
+            return wireless || (!usb && end >= 0 && now >= end && now - end <= TAIL_NS);
+        }
+
+        public static boolean keep() {
+            return RETAIN_BT && eligible(Bridge.sCpWireless, Bridge.sUsb, wirelessEndNs, System.nanoTime());
+        }
     }
-    static boolean keepBtStore(boolean on,long now) { keepBtValue=on;keepBtAt=now;keepBtRead=true;return on; }
-    /** Called at the entry of f/c.g(true), the one place every route into the stock disconnect passes.
-     * True means this wireless session keeps the phone's Bluetooth and g(true) does nothing. Wired sessions
-     * never set Bridge.sCpWireless, so they stay stock. g(false) stays stock too: it is the only clear of the
-     * CP address W(I) publishes at every session start, and stock also reaches it with no g(true) before it.
-     * No native, Binder or Bluetooth call runs here; any failure leaves stock in charge.
-     */
-     
-    static final long KEEP_BT_TAIL_NS=5000000000L;
-    /** System.nanoTime of the last native wireless finalize, -1 none. Set before the owner lookup on the native callback
-     * thread; a wired start clears it. Only keepWirelessBt() does arithmetic on it: the pinned DEX harness that runs
-     * started()/finalized() models no long arithmetic. */
-    static volatile long wirelessEndNs=-1L;
+
     static volatile Object runtimeProbe=Object.class;
     /** Host/DEX test seam (-1 reads live GPM binder status; >=0 overrides getGpmStatus()). */
     static volatile int aaStatusOverride=-1;
@@ -521,28 +517,6 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         if(explicitConnect!=null&&same(normalized,explicitConnect.address))return true;
         return false;
     }
-    public static boolean keepWirelessBt() {
-        boolean keep=false;String line="cp keepbt passed disable";
-        try {
-            boolean live=Bridge.sCpWireless,tail=false;
-            if(!live) {
-                long end=wirelessEndNs;
-                if(end>=0L) {
-                    long age=System.nanoTime()-end;
-                    if(age>=0L&&age<=KEEP_BT_TAIL_NS)tail=true;
-                }
-            }
-            if(live||tail) {
-                // A wired session coming up right after a wireless end is stock's (USB never set sCpWireless).
-                if(!live&&Bridge.sUsb)line="cp keepbt passed disable usb";
-                else if(!keepBtOn())line="cp keepbt passed disable switch off";
-                else if(live) { keep=true;line="cp keepbt skipped disable"; }
-                else { keep=true;line="cp keepbt skipped disable after wireless end"; }
-            }
-        } catch(Throwable error) { keep=false;line="cp keepbt passed disable"; }
-        log(line);
-        return keep;
-    }
     static boolean present(String text) { return text!=null&&text.length()!=0; }
      
     static boolean bridgeGateOff() {
@@ -589,6 +563,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     public static void onSppUpAttached() {
         btAttachPendingAt=System.nanoTime();
         btAttachPending=true;
+        try { WirelessPolicy.trace(12,0L,1); } catch(Throwable ignored) { }
     }
      
     public static boolean onSppDownDetach(String addr) {
@@ -818,6 +793,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         Peer cancelled=null;boolean carried=false,rescued=false;
         ScreenSample offered=value.screenChannel==null?null:value.screenChannel.read();
         value.stopDropped();
+        int cycle=WirelessPolicy.powerCycle();
         int createdUser=-1;
         try { createdUser=value.user(); } catch(Exception ignored) { }
         long nowNs=monoNs();
@@ -835,6 +811,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 resetCallStateCache();
                 value.cancelRouteLocked();
                 value.generation++;value.createdAtNs=nowNs;value.createdSeen=true;
+                value.returnToken=null;value.wirelessCycle=cycle;
                 value.bindScreenLocked(offered);
                 value.nativeStarted=false;value.nativeFinalized=false;value.nativeWired=Bridge.sUsb;
                 value.connectedPosted=false;value.endPosted=false;value.failedFinalizeOwed=false;
@@ -849,7 +826,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 if(value.nativeWired) {
                     value.wiredGen=value.generation;
                     value.clearWirelessReservationsLocked();
-                    wirelessEndNs=-1L;
+                    if(BtRetention.RETAIN_BT) BtRetention.wirelessEndNs=-1L;
                 } else {
                     value.wiredGen=-1L;
                     value.attachCreated=true;value.attachEnded=false;value.detachSent=false;
@@ -1132,7 +1109,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             synchronized(THEME_LIFECYCLE) {
                 if(current!=null)return;
                 ownerlessThemeEpoch=new Object();
-                if(transport!=1)wirelessEndNs=-1L;
+                if(BtRetention.RETAIN_BT && transport!=1) BtRetention.wirelessEndNs=-1L;
                 try { kr.danpung.cpc.DanpungTheme.started(transport); } catch(Throwable error) { log("theme unavailable"); }
             }
             return;
@@ -1154,7 +1131,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                         checkUnsolicited=true;token=value.generation;
                     }
                 } else {
-                    wirelessEndNs=-1L;
+                    if(BtRetention.RETAIN_BT) BtRetention.wirelessEndNs=-1L;
                     if (value.subscription != null || value.requestedSubscription != null) value.cancelRouteLocked();
                     value.nativeWired=true;value.wiredGen=value.generation;value.nativeStarted=false;value.active=null;
                     value.clearWirelessReservationsLocked();
@@ -1239,7 +1216,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             } catch(Throwable error) { log("theme unavailable"); }
             try { kr.danpung.cpc.DanpungClimate.finalized(transport); }
             catch(Throwable error) { log("climate unavailable"); }
-            if(transport==1)wirelessEndNs=ownerDisconnect==1?-1L:System.nanoTime();
+            if(BtRetention.RETAIN_BT && transport==1) BtRetention.wirelessEndNs=ownerDisconnect==1?-1L:System.nanoTime();
             if(failed)clearBridgeOnSessionFailed();
         }
     }
@@ -1301,6 +1278,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         } catch(Throwable ignored) { }
     }
     Peer finishActiveWirelessLocked(boolean allowPromote) {
+        boolean intentional=disconnectRequested||stopPeer!=null||cancelTarget!=null;
         finals+=1L;held=null;
         if(attachCreated)attachEnded=true;
         if(!connectedPosted&&explicitConnect!=null&&explicitConnect.generation==generation) {
@@ -1318,9 +1296,72 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         pendingAmbiguousFinalizeGen=-1L;unattributedStatusEndGen=-1L;activeEndAttributed=false;
         sessionOriginUser=-1;pendingOriginUser=-1;
         handshake=null;pendingHandshake=null;cancelTarget=null;
-        queueToken=new Object();
+        endQueueLocked(intentional);
         return promoted;
     }
+    private void endQueueLocked(boolean intentional) {
+        boolean recover=!intentional&&connectedPosted&&active!=null&&active.generation==generation
+                &&wirelessCycle>=0&&wiredGen!=generation;
+        queueToken=new Object();
+        returnToken=recover?queueToken:null;
+        returnCheckPosted=false;
+    }
+
+    private boolean canReturnLocked(Peer peer,Object token) {
+        return peer!=null&&token!=null&&token==queueToken&&token==returnToken&&peer==active
+                &&validLocked(peer.generation)&&nativeFinalized&&!nativeStarted&&!createdSeen&&!nativeWired
+                &&explicitConnect==null&&connectRequest==null&&pendingAttempt==null&&deferredAttempt==null
+                &&!disconnectRequested&&stopPeer==null&&cancelTarget==null&&autoAllowedLocked(peer.address,peer.user)
+                &&!Bridge.sSession&&!Bridge.sCpClient&&!Bridge.sCpConnected&&!Bridge.sCpWireless&&!Bridge.sUsb
+                &&(Bridge.sAddr==null||same(peer.address,Bridge.sAddr));
+    }
+
+    // The HFP callback's delayed check found SPP already open, but there
+    // was no new SPP_UP to start iAP2. Use the original queue identity.
+    public static void returnWithSpp(String address,Object token) {
+        DanpungProjectionOwner value=current;
+        if(value==null)return;
+        Peer peer;
+        synchronized(value) {
+            peer=value.active;
+            if(!value.canReturnLocked(peer,token)||!same(peer.address,address))return;
+        }
+        value.tryReturnSpp(peer,token);
+    }
+
+    // Component 4 can close after onUsbGone skipped its check because the
+    // previous attach was still live. Schedule at most one equivalent check.
+    public static void afterBtDetach() {
+        DanpungProjectionOwner value=current;
+        if(value==null)return;
+        Peer peer;
+        synchronized(value) {
+            peer=value.active;
+            if(value.returnCheckPosted||!value.canReturnLocked(peer,value.returnToken))return;
+            value.returnCheckPosted=true;
+        }
+        value.postDelayedFor(peer.generation,OP_RETURN_SPP,peer,3000L);
+    }
+
+    private void tryReturnSpp(Peer peer,Object token) {
+        try {
+            int cycle;
+            synchronized(this) {
+                if(!canReturnLocked(peer,token))return;
+                cycle=wirelessCycle;
+            }
+            if(Bridge.sBtcm==null||!Bridge.sBtcm.IbtcmIsSppConnectedDevice(peer.address)
+                    ||user()!=peer.user||!paired(peer.address)||isAaProjectionActive()
+                    ||!WirelessPolicy.permitsAuto(1,cycle))return;
+            synchronized(this) {
+                if(!canReturnLocked(peer,token))return;
+                returnToken=null;
+            }
+            // Reuse the normal allowAuto and queued component-4 checks.
+            Bridge.onSppUp(peer.address);
+        } catch(Throwable unavailable) { log("cp return SPP unavailable"); }
+    }
+
     public static void sessionFailed(CarPlayService cp) {
         DanpungProjectionOwner value=owner(cp);
         if(value==null) {
@@ -1599,7 +1640,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     value.pendingAmbiguousFinalizeGen=-1L;value.unattributedStatusEndGen=-1L;value.activeEndAttributed=false;
                     value.sessionOriginUser=-1;value.pendingOriginUser=-1;
                     value.handshake=null;value.pendingHandshake=null;value.cancelTarget=null;
-                    value.queueToken=new Object();
+                    value.endQueueLocked(activeExplicitStop||value.wiredGen==value.generation);
                     themeEnd=value.snapshotThemeNegEndLocked();
                     action=3;
                 }
@@ -4605,6 +4646,12 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         try {
             if(operation==5) { unregister();return; }
             if(operation==4) { register();return; }
+            if(operation==OP_RETURN_SPP) {
+                Object ticket;
+                synchronized(this) { ticket=returnToken; }
+                tryReturnSpp(peer,ticket);
+                return;
+            }
             if(operation==OP_END_RETRY) { reconcileOwedEnds(token);return; }
             if(operation==OP_RECHECK_FINALIZE) { recheckAmbiguousFinalize(token,true);return; }
             if(operation==OP_THEME_BOOTSTRAP_FAIL||operation==OP_THEME_GUARD_TRIPPED) {
@@ -5768,7 +5815,11 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         public void startDipoActivity(Object svc,int mode) {
             if(svc==null)return;
             try {
-                svc.getClass().getMethod("Z",Integer.TYPE).invoke(svc,Integer.valueOf(mode));
+                long gen;
+                synchronized(AutoCarPlay.class) { gen=AutoCarPlay.cpSessionGen; }
+                try { svc.getClass().getMethod("Z",Integer.TYPE).invoke(svc,Integer.valueOf(mode)); }
+                catch(Throwable failed) { WirelessPolicy.trace(12,gen,12);return; }
+                postDelayed(new AutoCarPlayTask(AutoCarPlay.STAGE_CHECK_FRONT,svc,gen),600);
             } catch(Throwable error) { }
         }
         public boolean acquireAudioFocusAndMicom(Object svc) {
@@ -6092,6 +6143,10 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         final int stage;final Object service;final long gen;
         AutoCarPlayTask(int stage,Object service,long gen) { this.stage=stage;this.service=service;this.gen=gen; }
         public void run() {
+            if(stage==AutoCarPlay.STAGE_CHECK_FRONT) {
+                AutoCarPlay.observeFront(service,gen);
+                return;
+            }
             if(!WirelessPolicy.available()) {
                 // A disabled timer must not leave a play window open until a later screen callback.
                 // No JNI decision is possible here. Only retire this task's own registration.
@@ -6114,8 +6169,9 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     static final class ResumeIntent {
         final String peer;
         final boolean cpScreen, playing;
-        ResumeIntent(String peer,boolean screen,boolean playing) {
-            this.peer=peer;this.cpScreen=screen;this.playing=playing;
+        final int powerCycle;
+        ResumeIntent(String peer,boolean screen,boolean playing,int powerCycle) {
+            this.peer=peer;this.cpScreen=screen;this.playing=playing;this.powerCycle=powerCycle;
         }
         boolean matches(String other) { return peer!=null&&peer.equals(other); }
     }
@@ -6132,7 +6188,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         static final int STAGE_PLAY=2;
         static final int STAGE_PLAY_RETRY=3;
         static final int STAGE_PLAY_SCREEN=4;
-        static final int STAGE_FIRST_FRAME_RETRY=5;
+        static final int STAGE_FIRST_FRAME_RETRY=5, STAGE_CHECK_FRONT=6;
         // Scalar commands shared with d-wireless/wireless_cp.rs.
         static final int ACTIVATION=20, LIVE=21, PLAY_WINDOW=22, MAIN_AUDIO=23, FIRST_FRAME=24;
         static final int REPEATED_WIRELESS=2, REPEATED_WIRED=3, RESUME=4;
@@ -6232,16 +6288,16 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             return captureEnding(null);
         }
         static ResumeIntent captureEnding(ThemeNegEnd expected) {
-            Object svc; String peer; long generation;
+            Object svc; String peer; long generation; int cycle;
             synchronized(AutoCarPlay.class) {
                 if(expected!=null&&!themeEndCurrent(expected))return null;
                 if(liveService==null||liveTransport!=1)return null;
                 if(snapshot!=null)return snapshot;
-                svc=liveService;peer=livePeer;generation=cpSessionGen;
+                svc=liveService;peer=livePeer;generation=cpSessionGen;cycle=sessionPower;
             }
             AutoCarPlayOps o=ops;
             ResumeIntent observed=new ResumeIntent(peer,DIPO_ACTIVITY.equals(o.foregroundActivity(svc)),
-                    o.isMusicPlaying(svc)&&o.getMainAudio(svc)==1&&o.vehicleAudioMode(svc)==115);
+                    o.isMusicPlaying(svc)&&o.getMainAudio(svc)==1&&o.vehicleAudioMode(svc)==115,cycle);
             synchronized(AutoCarPlay.class) {
                 if(expected!=null&&!themeEndCurrent(expected))return null;
                 if(svc!=liveService||generation!=cpSessionGen)return null;
@@ -6273,6 +6329,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         static void commitNativeEnd(int requested,ResumeIntent ended) {
             synchronized(AutoCarPlay.class) {
                 if(ended==null||snapshot!=ended)return;
+                if(requested==1)WirelessPolicy.trace(12,cpSessionGen,11);
                 pendingResume=requested==1?null:ended;
                 liveService=null;liveTransport=-1;liveOwnerGeneration=-1L;livePeer=null;activeResume=null;snapshot=null;
                 cancelTasksLocked();
@@ -6281,7 +6338,11 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         static boolean hold(ResumeIntent intent,Object svc,boolean screen) {
             if(intent==null)return false;
             AutoCarPlayOps o=ops;
-            if(screen)return !intent.cpScreen||!DIPO_ACTIVITY.equals(o.foregroundActivity(svc));
+            // A lost wireless session leaves DiPO for Home, the map or another
+            // Activity. The pre-loss foreground is the user's screen choice.
+            // A later choice after activation is checked against initialTop.
+            if(screen)return !intent.cpScreen||!intent.matches(currentPeer())
+                    ||!WirelessPolicy.permitsAuto(1,intent.powerCycle);
             return !intent.playing||o.vehicleAudioMode(svc)!=115;
         }
         static boolean holdInitial(Object svc,boolean screen) {
@@ -6292,7 +6353,25 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 intent=liveService==svc?activeResume:pendingResume;
                 if(intent==null||!intent.matches(peer))return false;
             }
-            return hold(intent,svc,screen);
+            if(hold(intent,svc,screen))return true;
+            if(!screen)return false;
+            // The stock remembered TAKE is a second path after an auto-entry
+            // veto. Gate both initial offers for the same returning phone.
+            try {
+                AutoCarPlayOps o=ops;
+                return !propOn(o,PROP_AUTOENTER)||!present(o.foregroundActivity(svc))
+                        ||!safeGuards(o,svc,false)||!(o instanceof ScreenOps)
+                        ||!((ScreenOps)o).videoSafe(svc,false)||isAaProjectionActive();
+            } catch(Throwable unavailable) { return true; }
+        }
+        static boolean resumeStillSafe(AutoCarPlayOps o,ResumeIntent intent,Object svc,String initialTop) {
+            if(intent==null)return true;
+            // A frame query or Binder call can finish after a call, a camera
+            // transition, another projection or a deliberate screen change.
+            if(!present(initialTop)||!propOn(o,PROP_AUTOENTER)||!o.isActivated(svc)
+                    ||!safeGuards(o,svc,false)||!(o instanceof ScreenOps)
+                    ||!((ScreenOps)o).videoSafe(svc,false)||isAaProjectionActive())return false;
+            return initialTop.equals(o.foregroundActivity(svc))&&!hold(intent,svc,true);
         }
         static void cancelTasksLocked() {
             cpSessionGen++;playDone=true;playAttempted=true;initialWindowClosed=true;screenPlayArmed=false;
@@ -6329,18 +6408,25 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             if("0".equals(o.prop(key)))return false;
             return true;
         }
+        static int blockedBy(AutoCarPlayOps o,Object svc,boolean checkSoundSettings) {
+            if(svc==null||o.isTearingDown())return 8;
+            if(o.isPowerOff(svc)||!o.isScreenOn(svc))return 6;
+            if(o.isRearViewOn(svc))return 5;
+            if(o.getPhoneCall(svc)!=0||o.getCallStatus(svc)!=0)return 4;
+            if(o.isSiri(svc)||o.isVuiActive(svc))return 7;
+            return checkSoundSettings&&o.isSoundSettingsFocused(svc)?8:0;
+        }
         static boolean safeGuards(AutoCarPlayOps o,Object svc,boolean checkSoundSettings) {
-            if(svc==null)return false;
-            if(o.isTearingDown())return false;
-            if(o.isPowerOff(svc))return false;
-            if(!o.isScreenOn(svc))return false;
-            if(o.isRearViewOn(svc))return false;
-            if(o.getPhoneCall(svc)!=0)return false;
-            if(o.getCallStatus(svc)!=0)return false;
-            if(o.isSiri(svc))return false;
-            if(o.isVuiActive(svc))return false;
-            if(checkSoundSettings&&o.isSoundSettingsFocused(svc))return false;
-            return true;
+            return blockedBy(o,svc,checkSoundSettings)==0;
+        }
+        static void observeFront(Object svc,long gen) {
+            try {
+                synchronized(AutoCarPlay.class) { if(!currentSessionLocked(svc,gen))return; }
+                if(!DIPO_ACTIVITY.equals(ops.foregroundActivity(svc)))return;
+                synchronized(AutoCarPlay.class) {
+                    if(currentSessionLocked(svc,gen))WirelessPolicy.trace(12,gen,10);
+                }
+            } catch(Throwable unavailable) { }
         }
         static boolean allowAutoEnterInit(Object svc) {
             try {
@@ -6421,6 +6507,9 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                             sessionPower=cycle;
                             sessionFacts=0;
                             publishLocked(ACTIVE|(transport==1?WIRELESS:transport==0?WIRED:0));
+                        if(activeResume!=null)WirelessPolicy.trace(12,gen,2);
+                        if(!wantEnter)WirelessPolicy.trace(12,gen,3);
+                        if(DIPO_ACTIVITY.equals(foreground))WirelessPolicy.trace(12,gen,10);
                             mainRequested=false;
                             if(wantPlay) { playDone=false;initialWindowClosed=false; }
                             else { playDone=true;initialWindowClosed=true; }
@@ -6484,15 +6573,19 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     o.log("cp auto enter teardown gen="+gen);
                     return;
                 }
-                if(!o.isActivated(svc)||!safeGuards(o,svc,false)) {
+                int guard=o.isActivated(svc)?blockedBy(o,svc,false):13;
+                if(guard!=0) {
+                    WirelessPolicy.trace(12,gen,guard);
                     o.log("cp auto enter blocked gen="+gen);
                     return;
                 }
                 if((o instanceof ScreenOps)&&!((ScreenOps)o).videoSafe(svc,false)) {
+                    WirelessPolicy.trace(12,gen,8);
                     o.log("cp auto enter unsafe_video gen="+gen);
                     return;
                 }
                 if(hold(intent,svc,true)) {
+                    WirelessPolicy.trace(12,gen,8);
                     o.log("cp recovery hold screen");
                     return;
                 }
@@ -6515,6 +6608,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 boolean ownsScreen=screen==1;
                 if(ownsScreen) {
                     if(DIPO_ACTIVITY.equals(top)) {
+                        WirelessPolicy.trace(12,gen,10);
                         o.log("cp auto enter already_fg gen="+gen);
                         return;
                     }
@@ -6555,6 +6649,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     if(last.offer!=s.offer || last.stream!=s.stream || firstFrame(last)!=FRAME_READY)
                         return;
                 }
+                if(!resumeStillSafe(o,intent,svc,initialTop))return;
                 synchronized(AutoCarPlay.class) {
                     if(!currentSessionLocked(svc,gen)||firstFrameCancelled)return;
                     if(wireless&&(ownerGen<0||ownerGeneration()!=ownerGen))return;
@@ -6564,6 +6659,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     }
                 }
                 if(!autoAllowed(svc,gen))return;
+                WirelessPolicy.trace(12,gen,9);
                 o.startDipoActivity(svc,0);
                 o.log("cp auto enter fallback Z(0) gen="+gen);
             } catch(Throwable error) { }
@@ -6657,12 +6753,14 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     }
                     return;
                 }
+                if(!resumeStillSafe(o,intent,svc,initialTop))return;
                 synchronized(AutoCarPlay.class) {
                     if(!currentSessionLocked(svc,gen)||firstFrameCancelled||screenRecoverySent)return;
                     screenRecoverySent=true;
                     firstFrameChecks=0;
                 }
                 if(!autoAllowed(svc,gen))return;
+                WirelessPolicy.trace(12,gen,9);
                 o.startDipoActivity(svc,0);
                 o.log("cp auto enter fallback Z(0) gen="+gen);
             } catch(Throwable error) { }

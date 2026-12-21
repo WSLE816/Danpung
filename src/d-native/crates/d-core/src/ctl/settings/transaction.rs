@@ -3,8 +3,6 @@ use super::*;
 use super::super::jobs::capture_value;
 use schema::retired;
 const LEGACY_USB: &str = "persist.danpung.cp.skip_usb_reset";
-const CP_SWITCH: &str = "CarPlay 공조·테마 스위치를 맞추지 못했습니다. 다시 적용해 주세요.";
-const CP_THEME: &str = schema::CP_THEME.property;
 const SESSION: &str = "/data/nemesis/danpung-log/session";
 
 // 속성 서비스가 연 /data/property 파일도 같은 저널 커밋 경계에 들어간다.
@@ -22,7 +20,7 @@ fn clear_if_present(p: &str) -> io::Result<()> {
     prop::clear_persist(p)
 }
 fn writable() -> Vec<&'static str> {
-    let mut keys: Vec<_> = schema::PUBLIC.iter().map(|s| s.property).collect();
+    let mut keys: Vec<_> = schema::PUBLIC.iter().chain(&schema::INTERNAL).map(|s| s.property).collect();
     keys.push(schema::CLEANUP_ALIAS);
     keys.extend(
         retired::ALL
@@ -52,6 +50,7 @@ fn private(dir: &str, names: &str) -> io::Result<()> {
 }
 fn gates(name: &str, on: bool) -> io::Result<()> {
     let p = control(name);
+    safe_target(&p)?;
     let had = exists(&p);
     if on {
         // Retire the previous role before making a different handshake eligible.
@@ -109,49 +108,87 @@ fn clear_guards() -> io::Result<()> {
         Err(invalid())
     }
 }
-fn apply(c: &Config, op: &str) -> io::Result<()> {
-    // "log" has a separate commit point. Keep every other setting in the
-    // ordered restore list, including after a journal rollback.
-    let ordered: [schema::Setting; schema::PUBLIC.len() - 1] = [
-        schema::AR_DIST_M,
-        schema::AR_SPEED,
-        schema::AR_LOW_KMH,
-        schema::AR_LOW_M,
-        schema::AR_HIGH_KMH,
-        schema::AR_HIGH_M,
-        schema::DIST_ROUND,
-        schema::MEDIA_AUTO_POPUP,
-        schema::CP_KEEPBT,
-        schema::CP_STABILITY,
-        schema::AA_VERSION,
-        schema::SWITCH_AUTOPLAY,
-        schema::AA_CLIMATE,
-        schema::AA_SEAT_C,
-        schema::AA_DPI,
-        schema::AA_BUFFER,
-        schema::AA_STOCK_LANES,
-        schema::AA_ROUNDABOUT,
-        schema::WARN_GUARD,
-        schema::ARRIVAL_HOLD,
-        schema::TUNNEL_GUIDE,
-        schema::BOOT_CONFIRM,
-        schema::CP_CLIMATE,
-        schema::CP_THEME,
-        schema::CP_APPEARANCE,
-        schema::CP_SCALE,
-        schema::CP_DOCK,
-        schema::CP_FPS,
-        schema::CP_NAV_DB,
-    ];
-    for s in ordered {
-        let value = &c[s.key];
-        prop::set(s.property, stored(value))?;
-        match s.key {
-            "aa_version" => aa_write(value)?,
-            "cp_climate" => gates("cpclimate.on", value == "on")?,
-            "cp_theme" => gates("cptheme.on", value == "on")?,
-            _ => (),
+const CP_GATES: [(schema::Setting, &str); 2] = [
+    (schema::CP_CLIMATE, "cpclimate.on"),
+    (schema::CP_THEME, "cptheme.on"),
+];
+
+fn gate_drift() -> bool {
+    CP_GATES.iter().any(|(flag, gate)| regular(&control(gate)) != (flag.default == "on"))
+}
+
+struct FlagDrift {
+    changed: Vec<schema::Setting>,
+    aa: bool,
+    cp: bool,
+}
+
+impl FlagDrift {
+    fn read() -> io::Result<Self> {
+        let mut changed = Vec::new();
+        for flag in schema::INTERNAL {
+            if prop::get(flag.property)? != stored(flag.default) {
+                changed.push(flag);
+            }
         }
+        Ok(Self {
+            changed,
+            aa: aa_version() != schema::AA_VERSION.default,
+            cp: gate_drift(),
+        })
+    }
+
+    fn apply(&self) -> io::Result<()> {
+        apply_flags(&self.changed, self.aa, self.cp)
+    }
+}
+
+// Called once when the health supervisor starts. Never select a user
+// preset, write clean state, or preempt a new installation with defaults.
+pub(super) fn restore_flags() -> io::Result<()> {
+    if exists(&control(journal::JOURNAL)) {
+        recover()?;
+    }
+    if !exists(&control(CONF)) {
+        return Ok(());
+    }
+    let drift = FlagDrift::read()?;
+    if !drift.aa && !drift.cp && drift.changed.is_empty() {
+        return Ok(());
+    }
+    let (c, _) = load()?;
+    let props: Vec<_> = drift.changed.iter().map(|f| f.property).collect();
+    begin(&c, "set", drift.aa, drift.cp, false, &props, &[])?;
+    if let Err(e) = drift.apply().and_then(|_| commit()) {
+        if exists(&control(journal::STAGED)) {
+            rollback_pending()?;
+        }
+        return Err(e);
+    }
+    close("set")
+}
+
+fn apply_flags(flags: &[schema::Setting], aa: bool, cp: bool) -> io::Result<()> {
+    for flag in flags {
+        prop::set(flag.property, stored(flag.default))?;
+    }
+    if aa {
+        aa_write(schema::AA_VERSION.default)?;
+    }
+    if cp {
+        for (flag, gate) in CP_GATES {
+            gates(gate, flag.default == "on")?;
+        }
+    }
+    Ok(())
+}
+
+fn apply(c: &Config, op: &str) -> io::Result<()> {
+    // Both tiers publish the same flags. The guard files and the actual
+    // negotiated session remain independent of these requested values.
+    apply_flags(&schema::INTERNAL, true, true)?;
+    for setting in public().filter(|s| s.key != schema::LOG.key) {
+        prop::set(setting.property, stored(&c[setting.key]))?;
     }
     clear_if_present("persist.danpung.detail.log")?;
     for p in retired::ALL {
@@ -177,6 +214,16 @@ fn begin(
 ) -> io::Result<()> {
     let conf = control(CONF);
     safe_target(&conf)?;
+    // Reject unowned entries before the first property write. A journal
+    // records presence, so it cannot restore a link, FIFO or directory.
+    if aa {
+        safe_target(&control("aa_version"))?;
+    }
+    if cp {
+        for (_, gate) in CP_GATES {
+            safe_target(&control(gate))?;
+        }
+    }
     let backup = control(journal::BACKUP);
     let staged = control(journal::STAGED);
     let ledger = control(journal::JOURNAL);
@@ -235,50 +282,30 @@ fn commit() -> io::Result<()> {
     sync_system();
     Ok(())
 }
-fn finish_theme(op: &str) -> io::Result<()> {
-    let log = fs::read_to_string(control(journal::JOURNAL))?;
-    let old_property = log
-        .lines()
-        .find_map(|line| line.strip_prefix("prop=persist.danpung.cp.theme:"))
-        .and_then(|record| record.split_once(':').map(|(_, value)| value));
-    let old = journal_field(&log, "old_theme") == "1";
-    let new = regular(&control("cptheme.on"));
-    let changed = old_property
-        .is_some_and(|value| old != new || (matches!(value, "0" | "1") && (value == "1") != new));
-    if op == "defaults" || changed {
-        let file = control("cptheme.guard");
+// Changing the internal request, repairing files, or applying a user
+// preference must never defeat a guard for a failing session. Only the
+// explicit reset and retry paths can remove these protections.
+fn clear_theme_guards() -> io::Result<()> {
+    let dir = path(THEME);
+    if dir.ancestors().any(Path::is_symlink) {
+        return Err(invalid());
+    }
+    for (file, key) in [
+        (control("cptheme.guard"), "sys.danpung.cptheme.guard"),
+        (dir.join("cpstd.guard"), "sys.danpung.cpstd.guard"),
+    ] {
         safe_target(&file)?;
         unlink(&file)?;
-        if !prop::get("sys.danpung.cptheme.guard")?.is_empty() {
-            prop::set("sys.danpung.cptheme.guard", "")?;
+        if !prop::get(key)?.is_empty() {
+            prop::set(key, "")?;
         }
-    }
-    if op == "defaults" || journal_field(&log, "touch_cp") == "1" {
-        let dir = path(THEME);
-        if dir.ancestors().any(Path::is_symlink) {
-            return Err(invalid());
-        }
-        let file = dir.join("cpstd.guard");
-        safe_target(&file)?;
-        unlink(&file)?;
-        if !prop::get("sys.danpung.cpstd.guard")?.is_empty() {
-            prop::set("sys.danpung.cpstd.guard", "")?;
-        }
-    }
-    let marker = control("cptheme1.migrated");
-    if !regular(&marker) {
-        atomic(&marker, b"v=1\n", 0o644)?;
-    }
-    // 0.9.7-r4 공조·테마 통합(S1 개발 전용화)을 비개발 상태에서 한 번 적용했다는 기록.
-    let paired = control("cpclimtheme1.migrated");
-    if !super::super::dev_on() && !regular(&paired) {
-        atomic(&paired, b"v=1\n", 0o644)?;
     }
     Ok(())
 }
+
 fn close(op: &str) -> io::Result<()> {
-    finish_theme(op)?;
     if op == "defaults" {
+        clear_theme_guards()?;
         nav::install(true)?;
         clear_if_present(retired::CP_NAV_AUDIO)?;
         let enabled = prop::get(schema::CLEANUP_ALIAS)? == "1" || path(SESSION).is_file();
@@ -439,80 +466,40 @@ pub(super) fn recover() -> io::Result<()> {
 fn rollback_pending() -> io::Result<()> {
     rollback(&fs::read_to_string(control(journal::JOURNAL))?)
 }
-fn keepbt_mark() {
-    if !regular(&control("keepbt0.migrated")) {
-        let _ = atomic(&control("keepbt0.migrated"), b"v=1\n", 0o644);
-    }
-}
-pub(super) fn set(requested: &str, v: &str) -> Result<i32, &'static str> {
-    if requested == schema::CP_STABILITY.key && super::super::actions::cp_stability_state().is_none() {
-        return Err("무선 CarPlay 연결 안정화를 지원하는 차량인지 확인할 수 없습니다.");
-    }
+pub(super) fn set(k: &str, v: &str) -> Result<i32, &'static str> {
     let dev = super::super::dev_on();
-    if !dev && DEV_ONLY.contains(&requested) {
+    if !dev && DEV_ONLY.contains(&k) {
         return Err(DEV_ONLY_REFUSED);
     }
-    // 비개발 모드의 cp_climate는 cp_climate_theme와 같다(S0/S2만 허용).
-    let pair = requested == CP_PAIR || (!dev && requested == "cp_climate");
-    let k = if pair { "cp_climate" } else { requested };
     let s = configured(k).ok_or("허용되지 않은 설정입니다.")?;
-    let (mut c, migrate) = if exists(&control(CONF)) {
-        load().map_err(|_| "기존 설정 파일을 읽을 수 없습니다.")?
+    let mut c = if exists(&control(CONF)) {
+        load().map_err(|_| "기존 설정 파일을 읽을 수 없습니다.")?.0
     } else {
-        let mut c = defaults();
-        nondev(&mut c, dev);
-        (c, true)
+        defaults()
     };
-    if k == "aa_climate" && v == "on" && (aa_version() != "6.1" || c["aa_version"] != "6.1") {
-        return Err("Android Auto 공조는 버전 요청 6.1에서만 설정할 수 있습니다.");
-    }
-    let aa = k == "aa_version";
     c.insert(s.key, v.to_string());
-    if pair {
-        c.insert("cp_theme", v.to_string());
-    }
-    // 정규화나 짝 맞춤으로 관문 파일과 설정이 어긋나면 두 관문을 같은 저널에서 다시 쓴다.
-    let drift = [
-        (schema::CP_CLIMATE, "cpclimate.on"),
-        (schema::CP_THEME, "cptheme.on"),
-    ]
-    .into_iter()
-    .any(|(setting, gate)| regular(&control(gate)) != (c[setting.key] == "on"));
-    let cp = migrate || pair || drift || matches!(k, "cp_climate" | "cp_theme");
+    // Journal only the changed flags. Ordinary user settings must not
+    // restart the projection or clear a climate guard.
+    let drift = FlagDrift::read().map_err(|_| WRITE)?;
     let property = if k == "log" {
         schema::CLEANUP_ALIAS
     } else {
         s.property
     };
     let mut props = vec![property];
-    let mut force = false;
-    if aa && v == "1.6" {
-        force = c["aa_climate"] == "on"
-            || prop::get(schema::AA_CLIMATE.property).unwrap_or_default() == "1";
-        c.insert("aa_climate", "off".into());
-        if force {
-            props.push(schema::AA_CLIMATE.property);
-        }
-    }
-    if cp {
-        for p in [schema::CP_CLIMATE.property, CP_THEME] {
-            if p != s.property {
-                props.push(p);
-            }
-        }
-    }
+    props.extend(drift.changed.iter().map(|f| f.property));
     // 개발 모드 밖에서 load()가 접은 실험 키는 속성도 같은 트랜잭션에서 기본값으로 맞춘다.
     let folded: Vec<_> = if dev {
         Vec::new()
     } else {
-        DEV_DEFAULTED
+        DEV_ONLY
             .into_iter()
             .filter_map(configured)
             .filter(|f| f.key != k)
             .collect()
     };
     props.extend(folded.iter().map(|f| f.property));
-    begin(&c, "set", aa, cp, false, &props, &[]).map_err(|_| WRITE)?;
+    begin(&c, "set", drift.aa, drift.cp, false, &props, &[]).map_err(|_| WRITE)?;
     let apply_result = (|| {
         if k == schema::BOOT_CONFIRM.key && v == "on" {
             crate::startup::next_start().map_err(|_| WRITE)?;
@@ -520,26 +507,9 @@ pub(super) fn set(requested: &str, v: &str) -> Result<i32, &'static str> {
         prop::clear_persist(retired::SWITCH_AUTOENTER)
             .and_then(|_| prop::set(property, stored(v)))
             .map_err(|_| "값을 적용하지 못했습니다.")?;
-        if aa {
-            aa_write(v).map_err(|_| "AA 버전 파일을 쓸 수 없습니다.")?;
-        }
-        if force {
-            prop::set(schema::AA_CLIMATE.property, "0").map_err(|_| "값을 적용하지 못했습니다.")?;
-        }
+        drift.apply().map_err(|_| WRITE)?;
         for f in &folded {
             prop::set(f.property, stored(&c[f.key])).map_err(|_| "값을 적용하지 못했습니다.")?;
-        }
-        for (setting, gate) in [
-            (schema::CP_CLIMATE, "cpclimate.on"),
-            (schema::CP_THEME, "cptheme.on"),
-        ] {
-            if cp || setting.key == k {
-                let value = &c[setting.key];
-                if setting.key != k {
-                    prop::set(setting.property, stored(value)).map_err(|_| CP_SWITCH)?;
-                }
-                gates(gate, value == "on").map_err(|_| CP_SWITCH)?;
-            }
         }
         commit().map_err(|_| WRITE)
     })();
@@ -550,22 +520,7 @@ pub(super) fn set(requested: &str, v: &str) -> Result<i32, &'static str> {
         return Err(msg);
     }
     close("set").map_err(|_| "설정 트랜잭션 정리를 마치지 못했습니다. 잠시 후 다시 시도하세요.")?;
-    if k == "cp_keepbt" {
-        keepbt_mark();
-    }
-    if (k == "aa_climate" || force) && clear_guards().is_err() {
-        replyln!("주의: Android Auto 공조의 보호 기록을 지우지 못했습니다. Android Auto를 한 번 연결했다 끊은 뒤 다시 켜 주세요.");
-    }
-    if pair {
-        replyln!(
-            "설정했습니다: cp_climate={v}, cp_theme={v} (CarPlay {})",
-            if v == "on" { "S2" } else { "S0" }
-        );
-    } else if k == schema::CP_STABILITY.key {
-        replyln!("다음 무선 CarPlay 연결부터 적용됩니다.");
-    } else {
-        replyln!("설정했습니다: {k}={v}");
-    }
+    replyln!("설정했습니다: {k}={v}");
     Ok(if k == "log" { RECONCILE } else { 0 })
 }
 pub(super) fn reset() -> Result<bool, &'static str> {
@@ -589,7 +544,6 @@ pub(super) fn reset() -> Result<bool, &'static str> {
     clear_guards().map_err(|_|"기본 설정은 저장했으나 Android Auto 공조 보호 기록을 지우지 못했습니다. 잠시 후 기본값 복원을 다시 실행하세요.")?;
     close("defaults")
         .map_err(|_| "설정 복원 트랜잭션 정리를 마치지 못했습니다. 잠시 후 다시 시도하세요.")?;
-    keepbt_mark();
     Ok(old == "1")
 }
 
@@ -614,21 +568,11 @@ pub(super) fn install(mode: InstallMode) -> io::Result<()> {
     // 보관 설정과 중단된 트랜잭션을 복구한 후, 설정 파일이 없을 때만 신규 설치로 본다.
     let mut c = match fs::symlink_metadata(control(CONF)) {
         Ok(_) => load()?.0,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let mut initial = defaults();
-            if mode == InstallMode::NativeRelease {
-                initial.insert("cp_climate", "on".into());
-                initial.insert("cp_theme", "on".into());
-            }
-            initial
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => defaults(),
         Err(e) => return Err(e),
     };
     let dpi_marker = control("dpi216.migrated");
-    let bt_marker = control("keepbt0.migrated");
-    for marker in [&dpi_marker, &bt_marker] {
-        safe_target(marker)?;
-    }
+    safe_target(&dpi_marker)?;
     if !regular(&dpi_marker) {
         c.insert("aa_dpi", "216".into());
     }
@@ -655,8 +599,6 @@ pub(super) fn install(mode: InstallMode) -> io::Result<()> {
             c.insert("arrival_hold", "on".into());
         }
         for (key, value) in [
-            ("cp_climate", "on"),
-            ("cp_theme", "on"),
             ("cp_dock", "left"),
             ("cp_appearance", "auto"),
             ("cp_fps", "60"),
@@ -665,12 +607,7 @@ pub(super) fn install(mode: InstallMode) -> io::Result<()> {
         }
     }
     // 동일한 설정을 재적용할 때 기존 CarPlay 보호 상태를 지우지 않는다.
-    let touch_cp = [
-        (schema::CP_CLIMATE, "cpclimate.on"),
-        (schema::CP_THEME, "cptheme.on"),
-    ]
-    .into_iter()
-    .any(|(s, name)| regular(&control(name)) != (c[s.key] == "on"));
+    let touch_cp = gate_drift();
     let aa_layouts = layout::pending_migrations();
     begin(&c, "set", true, touch_cp, false, &writable(), &aa_layouts)?;
     let active = regular(&path(SESSION)) || (c["log"] == "on"
@@ -694,10 +631,8 @@ pub(super) fn install(mode: InstallMode) -> io::Result<()> {
     // Diagnostic-only marker follows verified dev.mode on install and mode changes.
     // A failed write must not break the user's navigation settings.
     let _ = prop::set("sys.danpung.diag", if super::super::dev_on() { "1" } else { "0" });
-    for marker in [dpi_marker, bt_marker] {
-        if !regular(&marker) {
-            atomic(&marker, b"v=1\n", 0o644)?;
-        }
+    if !regular(&dpi_marker) {
+        atomic(&dpi_marker,b"v=1\n",0o644)?;
     }
     Ok(())
 }

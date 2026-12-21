@@ -214,10 +214,91 @@ public final class HostTunnelTest {
         expect(-1, -1);
     }
 
+    private static void lostExit(int side) throws Exception {
+        App phone = new App(), nav = new App();
+        Handler thread = new Handler(Looper.getMainLooper());
+        Handler.Q.clear();
+        SystemProperties.P.clear();
+        SystemProperties.S.clear();
+        SystemProperties.P.put(GEN, 7);
+        SystemClock.T = 10000L;
+        set(DanpungTunnel.class, "navi", null);
+        set(DanpungTunnel.class, "projection", null);
+        set(DanpungTrapBar.class, "application", phone);
+        DanpungTunnel.attachNavi(nav, thread);
+        DanpungTunnel.attachProjection(side);
+        Handler.runAll();
+        nav.broadcasts.clear();
+        phone.broadcasts.clear();
+        nav.deliver(edge(true));
+        phone.deliver(nav.broadcasts.get(side - 1));
+        expect(1, 10000);
+
+        // Discard the first actual exit. Replaying a state never invents a new transition.
+        SystemClock.T = 50000L;
+        nav.broadcasts.clear();
+        nav.deliver(edge(false));
+        Intent lost = nav.broadcasts.get(side - 1);
+        expect(1, 10000);
+        nav.broadcasts.clear();
+        SystemClock.T = 50500L;
+        Handler.runAll();
+        check(nav.broadcasts.size() == 2 && Handler.Q.isEmpty(), "one recovery relay for both readers");
+        phone.deliver(nav.broadcasts.get(side - 1));
+        phone.deliver(lost);
+        expect(0, 50000);
+        check(DanpungTunnel.exitedAt(SystemClock.T) == 50000, "recovered exit time");
+
+        // A blocked projection looper can receive both broadcasts after transport expiry.
+        SystemClock.T = 60000L;
+        nav.broadcasts.clear();
+        nav.deliver(edge(true));
+        phone.deliver(nav.broadcasts.get(side - 1));
+        SystemClock.T = 70000L;
+        nav.broadcasts.clear();
+        nav.deliver(edge(false));
+        SystemClock.T = 70500L;
+        Handler.runAll();
+        SystemClock.T = 76000L;
+        for (int i = side - 1; i < nav.broadcasts.size(); i += 2) phone.deliver(nav.broadcasts.get(i));
+        expect(1, 60000);
+        Handler.runAll();
+        check(phone.broadcasts.size() == 1 && READY.equals(phone.last().action), "one fresh request");
+        nav.deliver(phone.last());
+        Intent answer = nav.last();
+        phone.deliver(answer);
+        expect(0, 70000);
+        check(DanpungTunnel.exitedAt(SystemClock.T) == 70000, "fresh reply keeps transition");
+        SystemClock.T = 83000L;
+        phone.deliver(answer);
+        Handler.runAll();
+        check(phone.broadcasts.size() == 1, "no stale feedback loop");
+
+        // A second tunnel takes priority over a pending retry, even in the same millisecond.
+        nav.deliver(edge(true));
+        nav.deliver(edge(false));
+        nav.deliver(edge(true));
+        phone.deliver(nav.broadcasts.get(nav.broadcasts.size() - 3 + side));
+        nav.broadcasts.clear();
+        SystemClock.T = 84000L;
+        Handler.runAll();
+        check(nav.broadcasts.isEmpty(), "pending exit cannot cross a new entry");
+        expect(1, 83000);
+        nav.deliver(edge(false));
+        nav.broadcasts.clear();
+        SystemProperties.P.put(GEN, 8);
+        SystemClock.T = 85000L;
+        Handler.runAll();
+        check(nav.broadcasts.isEmpty(), "no delayed exit after ACC");
+        expect(-1, -1);
+    }
+
     public static void main(String[] args) throws Exception {
         int writes = SystemProperties.sets;
         exercise(1);
         exercise(2);
+        lostExit(1);
+        lostExit(2);
         check(SystemProperties.sets == writes, "no cross-UID property write needed");
         boolean aa = false, cp = false;
         for (String row : Log.LINES) {

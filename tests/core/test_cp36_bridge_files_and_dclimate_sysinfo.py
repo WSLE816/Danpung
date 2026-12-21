@@ -46,7 +46,7 @@ class Candidate:
     def restored(self, app):
         if app not in self.jars:
             prefix = "kr/danpung/"
-            roots = ["dnative/DLanes"]
+            roots = ["dnative/DLanes", "dnative/NativeFiles"]
             if app == "HKMC_DiPO":
                 roots += ["cpc/", "dnative/DCarPlayBridge", "DanpungAaClimateClient"]
             elif app == "HKMC_GPM":
@@ -120,9 +120,10 @@ class Cp36BridgeFiles(unittest.TestCase):
         cls.lanes = cls.work / "lanes"
         build.compile_java(host_sources(), cls.lanes)
         cls.iap2 = cls.work / "iap2"
-        build.compile_java([SRC / "kr-lanes/DIap2Bridge.java", TESTS / "climate/HostDIap2BridgeTest.java"], cls.iap2)
+        build.compile_java([SRC / "kr-lanes/NativeFiles.java", SRC / "kr-lanes/DIap2Bridge.java", TESTS / "climate/HostDIap2BridgeTest.java"], cls.iap2)
         cls.carplay = cls.work / "carplay"
-        build.compile_java([SRC / "kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java",
+        build.compile_java([SRC / "kr-lanes/NativeFiles.java",
+                            SRC / "kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java",
                             TESTS / "climate/HostDCarPlayBridgeTest.java"], cls.carplay)
         if candidate:
             # 실행 경로에서는 제품 소스로 컴파일한 API 디렉터리를 모두 뺀다.
@@ -332,7 +333,8 @@ class Cp36ThemeGate(unittest.TestCase):
                 sources.append(path)
             api = root / "api"
             classes = root / "fixtures"
-            build.compile_java([*sources, SRC / "kr-lanes/DanpungThemeGate.java", SRC / "kr-lanes/DIap2Bridge.java",
+            build.compile_java([*sources, SRC / "kr-lanes/NativeFiles.java",
+                                SRC / "kr-lanes/DanpungThemeGate.java", SRC / "kr-lanes/DIap2Bridge.java",
                                 SRC / "kr-lanes/DanpungLog.java"], api)
             cases = {"host": [api]}
             if candidate:

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![no_std]
-#![cfg_attr(not(test), deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(
+    not(test),
+    deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)
+)]
 #![allow(non_snake_case)]
 
 #[cfg(not(target_os = "android"))]
 extern crate std;
 
 use core::{ffi::c_void, mem::MaybeUninit};
-use d_kitkat_rt::jni::{ByteArray, JavaVm, JniEnv, JniLocalFrameGuard};
+use d_kitkat_rt::jni::{ByteArray, IntArray, JavaVm, JniEnv, JniLocalFrameGuard};
 
 mod lanes;
 #[cfg(test)]
@@ -163,6 +166,116 @@ unsafe extern "system" fn native_encode_cp_frame(
     u8::from(array.write(0, head).is_ok())
 }
 
+// The read-only pass and the render pass touch the fixed OEM header only.
+// The caller provides a private clone for rendering. Its tail is never copied
+// across JNI or exposed on a failed write.
+unsafe extern "system" fn native_stock_directions(
+    env: JniEnv,
+    _: *mut c_void,
+    source: *mut c_void,
+) -> i32 {
+    // SAFETY: source is a byte[] argument of this live JNI call.
+    let Ok(src) = (unsafe { ByteArray::open(&env, source) }) else {
+        return 0;
+    };
+    let mut buf = [MaybeUninit::uninit(); lanes::junction::HEAD];
+    match src.read(0, &mut buf) {
+        Ok(header) => lanes::junction::directions(header),
+        Err(_) => 0,
+    }
+}
+
+unsafe extern "system" fn native_render_junction(
+    env: JniEnv,
+    _: *mut c_void,
+    frame: *mut c_void,
+    choice: i32,
+) -> u8 {
+    // SAFETY: frame is the private byte[] argument of this live JNI call.
+    let Ok(array) = (unsafe { ByteArray::open(&env, frame) }) else {
+        return 0;
+    };
+    let mut buf = [MaybeUninit::uninit(); lanes::junction::HEAD];
+    let Ok(header) = array.read(0, &mut buf) else {
+        return 0;
+    };
+    u8::from(lanes::junction::render(header, choice) && array.write(0, header).is_ok())
+}
+
+extern "system" fn native_compare_junction(
+    _: JniEnv,
+    _: *mut c_void,
+    stock_m: i32,
+    phone_m: i32,
+    stock_age: i32,
+    phone_age: i32,
+    kmh: i32,
+    min_m: i32,
+    max_m: i32,
+    flags: i32,
+) -> i32 {
+    lanes::junction::Sample {
+        stock_m,
+        phone_m,
+        stock_age,
+        phone_age,
+        kmh,
+        min_m,
+        max_m,
+        flags,
+    }
+    .assess() as i32
+}
+
+unsafe extern "system" fn native_cp_exits(env: JniEnv, _: *mut c_void, rows: *mut c_void) -> i32 {
+    // SAFETY: rows is an int[] argument of the current JNI call, read once.
+    let Ok(array) = (unsafe { IntArray::open(&env, rows) }) else {
+        return 0;
+    };
+    let mut buf = [MaybeUninit::uninit(); lanes::cp_exits::MAX_WORDS];
+    let len = (array.length() as usize).min(buf.len());
+    let Some(words) = buf.get_mut(..len) else {
+        return 0;
+    };
+    match array.read(0, words) {
+        Ok(input) => lanes::cp_exits::scores(input),
+        Err(_) => 0,
+    }
+}
+
+// -1 is an unavailable JNI result, not a CarPlay parse code. Nothing is
+// published directly: an entire message must pass before the caller commits.
+unsafe extern "system" fn native_cp_lane(
+    env: JniEnv,
+    _: *mut c_void,
+    source: *mut c_void,
+    scratch: *mut c_void,
+) -> i32 {
+    // SAFETY: the registered signature supplies a byte[] and int[] owned by
+    // this VM on the current thread. Region calls do not retain either array.
+    let (Ok(input), Ok(out)) =
+        (unsafe { (ByteArray::open(&env, source), IntArray::open(&env, scratch)) })
+    else {
+        return -1;
+    };
+    if out.length() != lanes::cp_blob::WORDS as i32 {
+        return -1;
+    }
+    let mut buffer = [MaybeUninit::uninit(); lanes::cp_blob::MAX_BYTES];
+    let Some(space) = buffer.get_mut(..input.length() as usize) else {
+        return -1;
+    };
+    let Ok(bytes) = input.read(0, space) else {
+        return -1;
+    };
+    let (why, words) = lanes::cp_blob::parse(bytes);
+    if out.write(0, &words).is_ok() {
+        why
+    } else {
+        -1
+    }
+}
+
 d_kitkat_rt::jni_registry! {
     "kr/danpung/dnative/DLanesBridge", methods, METHOD_COUNT => [
         (native_abi_version, "nativeAbiVersion", "()I"),
@@ -171,6 +284,11 @@ d_kitkat_rt::jni_registry! {
         (native_aa_step_hint, "nativeAaStepHint", "(III)I"),
         (native_encode_aa_frame, "nativeEncodeAaFrame", "([BII[B)Z"),
         (native_encode_cp_frame, "nativeEncodeCpFrame", "([BJI)Z"),
+        (native_stock_directions, "nativeStockDirections", "([B)I"),
+        (native_render_junction, "nativeRenderJunction", "([BI)Z"),
+        (native_compare_junction, "nativeCompareJunction", "(IIIIIIII)I"),
+        (native_cp_exits, "nativeCpExits", "([I)I"),
+        (native_cp_lane, "nativeCpLane", "([B[I)I"),
     ],
 }
 

@@ -11,7 +11,7 @@ use super::{
 use crate::ctl::{private_dir, LOG, NOFOLLOW};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::Instant,
@@ -147,7 +147,7 @@ impl Locked {
         Ok(())
     }
 
-    fn publish(&self, parts: &Parts) -> io::Result<()> {
+    fn publish(&self, parts: &Parts) -> io::Result<Ticket> {
         let slots = self.list()?;
         let next = slots
             .last()
@@ -158,6 +158,23 @@ impl Locked {
             .find(|&index| slots.iter().all(|s| s.index != index))
             .or_else(|| slots.first().map(|s| s.index))
             .ok_or_else(bad)?;
+        let old = slots.iter().find(|s| s.index == dest).map(|s| &s.identity);
+        let (identity, body) = self.replace(dest, old, |out| write_image(out, next, parts))?;
+        Ok(Ticket {
+            index: dest,
+            seq: next,
+            identity,
+            meta: parts[0].clone(),
+            body,
+        })
+    }
+
+    fn replace<T>(
+        &self,
+        dest: usize,
+        old: Option<&Stamp>,
+        write: impl FnOnce(&mut File) -> io::Result<T>,
+    ) -> io::Result<(Stamp, T)> {
         let target = self.dir.join(name(dest));
         let tmp = self.dir.join(TEMP);
         self.clear_temp()?;
@@ -168,18 +185,19 @@ impl Locked {
             .custom_flags(NOFOLLOW)
             .open(&tmp)?;
         let result = (|| {
-            write_image(&mut out, next, parts)?;
+            let value = write(&mut out)?;
             out.sync_all()?;
             // Do not replace an entry changed by a writer outside our lock.
-            if let Some(old) = slots.iter().find(|s| s.index == dest) {
-                if stamp(&target)? != old.identity {
+            if let Some(old) = old {
+                if &stamp(&target)? != old {
                     return Err(bad());
                 }
             } else if !absent(&target)? {
                 return Err(bad());
             }
             fs::rename(&tmp, target)?;
-            self.fd.sync_all()
+            self.fd.sync_all()?;
+            Ok((stamp_for(&out.metadata()?), value))
         })();
         if result.is_err() {
             let _ = fs::remove_file(tmp);
@@ -204,7 +222,7 @@ fn sequence(header: &[u8; 24]) -> u64 {
 // Version 2 seals the header followed by the five (length, SHA-256)
 // pairs in their fixed order. USB already computes each member digest,
 // so verifying the envelope no longer hashes all payload bytes twice.
-fn write_image(out: &mut impl Write, seq: u64, parts: &Parts) -> io::Result<()> {
+fn write_image(out: &mut impl Write, seq: u64, parts: &Parts) -> io::Result<Vec<u8>> {
     let size = parts.iter().fold(24 + 4 * NAMES.len() + 32, |sum, data| {
         sum.saturating_add(data.len())
     });
@@ -216,16 +234,89 @@ fn write_image(out: &mut impl Write, seq: u64, parts: &Parts) -> io::Result<()> 
         out.write_all(field)?;
         seal.update(field);
     }
-    for data in parts {
+    let mut body_seal = Vec::with_capacity(36 * (NAMES.len() - 1));
+    for (i, data) in parts.iter().enumerate() {
         let len = u32::try_from(data.len()).map_err(|_| bad())?.to_le_bytes();
         out.write_all(&len)?;
         out.write_all(data)?;
         let mut body = Sha256::new();
         body.update(data);
-        seal.update(&len);
-        seal.update(&body.finish());
+        let hash = body.finish();
+        if i == 0 {
+            seal.update(&len);
+            seal.update(&hash);
+        } else {
+            body_seal.extend(len);
+            body_seal.extend(hash);
+        }
     }
-    out.write_all(&seal.finish())
+    seal.update(&body_seal);
+    out.write_all(&seal.finish())?;
+    Ok(body_seal)
+}
+
+/// Hold only short metadata and the four (length, SHA-256) pairs. No raw
+/// frames or large Vecs survive the first commit. Sequence alone is unsafe:
+/// after export the next incident can use the very same slot and sequence.
+pub(crate) struct Ticket {
+    index: usize,
+    seq: u64,
+    identity: Stamp,
+    meta: Vec<u8>,
+    body: Vec<u8>,
+}
+
+impl Ticket {
+    pub(crate) fn complete(self, revision: u32, summary: &str) -> io::Result<()> {
+        if (0..68).contains(&crate::supervisor::free_mib()) {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        let Some(guard) = Locked::open(&crate::path(LOG), false)? else {
+            return Ok(());
+        };
+        if crate::incident::revision()? != revision {
+            return Ok(());
+        }
+        self.update(&guard, summary)
+    }
+
+    fn update(mut self, guard: &Locked, summary: &str) -> io::Result<()> {
+        let Some(mut slot) = guard.slot(self.index)? else {
+            return Ok(());
+        };
+        if self.seq != slot.seq || self.identity != slot.identity {
+            return Ok(());
+        }
+        let size = self.identity.2;
+        if size.saturating_add(summary.len() as u64) > BUDGET {
+            return Err(bad());
+        }
+        let start = 28 + self.meta.len() as u64;
+        let body_len = size.checked_sub(start + 32).ok_or_else(bad)?;
+        self.meta.extend_from_slice(summary.as_bytes());
+        // Retain the original hashes when copying the scrubbed body. Reusing
+        // the same sequence keeps rotation order, and an open USB reader sees
+        // the whole first snapshot. Its reclaim cannot remove the new inode.
+        guard.replace(self.index, Some(&self.identity), |out| {
+            let len = (self.meta.len() as u32).to_le_bytes();
+            let mut seal = Sha256::new();
+            seal.update(&slot.header);
+            seal.update(&len);
+            let mut hash = Sha256::new();
+            hash.update(&self.meta);
+            seal.update(&hash.finish());
+            seal.update(&self.body);
+            out.write_all(&slot.header)?;
+            out.write_all(&len)?;
+            out.write_all(&self.meta)?;
+            slot.file.seek(SeekFrom::Start(start))?;
+            if io::copy(&mut slot.file.take(body_len), out)? != body_len {
+                return Err(bad());
+            }
+            out.write_all(&seal.finish())
+        })?;
+        Ok(())
+    }
 }
 
 pub(super) struct Slot {
@@ -365,14 +456,18 @@ impl Slot {
     }
 }
 
-pub(crate) fn save(mut meta: String, rows: crate::logd::Rows, revision: u32) -> io::Result<()> {
+pub(crate) fn save(
+    mut meta: String,
+    rows: crate::logd::Rows,
+    revision: u32,
+) -> io::Result<Option<Ticket>> {
     // Keep the normal recorder's reserve even when all ten slots are full.
     let free = crate::supervisor::free_mib();
     if (0..68).contains(&free) {
         return Err(io::ErrorKind::StorageFull.into());
     }
     // An older incident may still be pending after a package update. Keep
-    // only the numeric release label, never an arbitrary BUILD line.
+    // only the numeric release label and parsed tier and revision fields.
     let current = crate::ctl::livepatch::build();
     if let Some(version) = current.strip_prefix("danpung-").filter(|v| {
         !v.is_empty()
@@ -383,12 +478,13 @@ pub(crate) fn save(mut meta: String, rows: crate::logd::Rows, revision: u32) -> 
         meta.push_str(version);
         meta.push('\n');
     }
+    meta.push_str(&crate::hooks::build_receipt());
     let parts = prepare(meta, rows)?;
     let guard = Locked::open(&crate::path(LOG), true)?.ok_or_else(bad)?;
     if crate::incident::revision()? != revision {
-        return Ok(());
+        return Ok(None);
     }
-    guard.publish(&parts)
+    guard.publish(&parts).map(Some)
 }
 
 fn prepare(meta: String, rows: crate::logd::Rows) -> io::Result<Parts> {
@@ -605,6 +701,64 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn followup_keeps_old_usb_snapshot_consistent_and_uses_no_extra_slot() {
+        let base = Base::new();
+        let mut data = local_data(7);
+        data[2] = vec![b'x'; CHUNK * 3 + 17];
+        data[3].clear();
+        let first = base.open().publish(&data).unwrap();
+        let mut before = Export::new().unwrap();
+        stage(&base.0, &mut before).unwrap();
+        let tail = "post_complete=1\npost.aa_connected=1,22,22,0\n";
+        first.update(&base.open(), tail).unwrap();
+        assert_eq!(base.seq(), [1]);
+        let mut after = Export::new().unwrap();
+        stage(&base.0, &mut after).unwrap();
+        let mut buf = vec![0; CHUNK];
+        for (i, expected) in data.iter_mut().enumerate() {
+            assert_eq!(
+                read_member(&before.files[i], &before.incidents, &mut buf).unwrap(),
+                *expected
+            );
+            if i == 0 {
+                expected.extend_from_slice(tail.as_bytes());
+            }
+            assert_eq!(
+                read_member(&after.files[i], &after.incidents, &mut buf).unwrap(),
+                *expected
+            );
+        }
+        assert_eq!(reclaim(&base.0, &before.incidents), 1);
+        assert_eq!(base.seq(), [1]);
+        assert_eq!(reclaim(&base.0, &after.incidents), 0);
+        assert!(base.seq().is_empty());
+    }
+
+    #[test]
+    fn late_or_oversize_summary_never_resurrects_or_replaces_another_incident() {
+        let base = Base::new();
+        let first = base.open().publish(&local_data(1)).unwrap();
+        let snapshot = base.open().list().unwrap();
+        assert_eq!(reclaim(&base.0, &snapshot), 0);
+        let second = base.open().publish(&local_data(2)).unwrap();
+        assert_eq!(first.seq, second.seq);
+        assert_eq!(first.index, second.index);
+        let path = base.open().dir.join(name(second.index));
+        let original = fs::read(&path).unwrap();
+        first.update(&base.open(), "post_complete=1\n").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(second
+            .update(&base.open(), &"x".repeat(BUDGET as usize))
+            .is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let third = base.open().publish(&local_data(3)).unwrap();
+        let snapshot = base.open().list().unwrap();
+        assert_eq!(reclaim(&base.0, &snapshot), 0);
+        third.update(&base.open(), "post_complete=1\n").unwrap();
+        assert!(base.seq().is_empty());
     }
 
     #[test]

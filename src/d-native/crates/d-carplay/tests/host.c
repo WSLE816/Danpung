@@ -11,7 +11,7 @@ void queue_frame_test(void);
 
 static void modes_and_appearance(void) {
     uint8_t frame[24] = {0x32, 0x50, 0x43, 0x44, 2, 2, 2, 0,
-                         0, 0, 0, 0, 0, 5, 7, 0, 199, 0, 0, 0, 0, 255, 0, 0};
+                         0, 0, 0, 0, 128, 7, 6, 0, 199, 0, 0, 0, 0, 255, 0, 0};
     DcpHostSession *s = dcp_host_new();
     DcpPolicyMailbox *mailbox = dcp_policy_new();
     assert(s && mailbox && dcp_host_info_from(s, mailbox, 1, 1) == 0);
@@ -22,8 +22,8 @@ static void modes_and_appearance(void) {
     s = dcp_host_new();
     assert(s && dcp_host_info_from(s, mailbox, 1, 1) == 2);
     dcp_policy_free(mailbox);
-    /* 0.9.7-r4: compact (Casper) Dock::Auto omits /info viewAreas, so SETUP drops VIEW_AREAS (bit 2). */
-    assert(dcp_host_setup(s, 15) == 11);
+    /* Wide full-width S2 admits all four features. */
+    assert(dcp_host_setup(s, 15) == 15);
     uint8_t vspi[14480];
     assert(dcp_host_catalog(s, NULL, 0) == (int)sizeof vspi);
     assert(dcp_host_catalog(s, vspi, sizeof vspi - 1) < 0);
@@ -38,10 +38,8 @@ static void modes_and_appearance(void) {
     for (int i = 0; i < 240; ++i) assert(dcp_host_appearance_tick(s, 0, t) == 0);
     assert(dcp_host_appearance_tick(s, 1, t) == 0);
     assert(dcp_host_appearance_tick(s, 1, t) == 2 && t[2] == 0);
-    DcpDimensions px = {1280, 720}, defaults = {240, 135}, display, panel;
-    assert(dcp_host_ax1_physical(s, px, px, defaults, &display, &panel) == 1);
-    assert(display.width == 200 && display.height == 113);
-    assert(panel.width == display.width && panel.height == display.height);
+    DcpDimensions px = {1920, 720}, defaults = {292, 110}, display, panel;
+    assert(dcp_host_ax1_physical(s, px, px, defaults, &display, &panel) == 0);
     FILE *f = fopen("stock.bplist", "rb");
     uint8_t stock[1024], overlay[4096];
     assert(f);
@@ -52,7 +50,7 @@ static void modes_and_appearance(void) {
     assert(dcp_host_display_overlay(s, stock, length, px, overlay, sizeof overlay) == need);
     f = fopen("overlay.bplist", "wb");
     assert(f && fwrite(overlay, 1, (size_t)need, f) == (size_t)need && !fclose(f));
-    assert(dcp_host_setup(s, 5) == 1 && dcp_host_setup(s, 15) == 1);
+    assert(dcp_host_setup(s, 5) == 5 && dcp_host_setup(s, 15) == 5);
     assert(dcp_host_accepts_port(s, 7131) == 1 && dcp_host_stream_opened(s, 7135) == 0);
     assert(dcp_host_info(s, frame, sizeof frame, 1, 0) == 0);
     assert(dcp_host_info(s, frame, sizeof frame, 1, 1) == 0);
@@ -63,19 +61,26 @@ static void modes_and_appearance(void) {
     assert(dcp_host_ax1_physical(s, px, px, defaults, &display, &panel) == 0);
     dcp_host_free(s);
 
-    /* DiPlay flags: FLAG_SYNC_MAIN_MAP (0x8000) issues target 1 (MainMap) + Casper 85% <= 245 mm clamp. */
+    /* Wide FLAG_SYNC_MAIN_MAP (0x8000) adds target 1 (MainMap). */
     uint8_t sync_frame[24] = {0x32, 0x50, 0x43, 0x44, 2, 2, 2, 0,
-                              0, 0, 0, 0, 0xb0, 4, 0x47, 0x80, 0, 0, 0, 0, 0, 255, 0, 0};
+                              0, 0, 0, 0, 128, 7, 0x46, 0x80, 0, 0, 0, 0, 0, 255, 0, 0};
     s = dcp_host_new();
     assert(s && dcp_host_info(s, sync_frame, sizeof sync_frame, 1, 1) == 2);
-    assert(dcp_host_setup(s, 15) == 11);
+    assert(dcp_host_setup(s, 15) == 15);
     assert(dcp_host_appearance_tick(s, 1, t) == 4 && t[0] != 0 && t[1] != 0 && t[2] != 0 && t[3] != 0);
-    DcpDimensions full1200 = {1200, 720}, split800 = {800, 720}, disp_split, panel_split;
-    assert(dcp_host_ax1_physical(s, full1200, full1200, defaults, &display, &panel) == 1);
-    assert(dcp_host_ax1_physical(s, split800, full1200, defaults, &disp_split, &panel_split) == 1);
-    assert(display.width == 245 && display.height == 147);
-    assert(disp_split.width == 163 && disp_split.height == 147);
     dcp_host_free(s);
+
+    /* Even a stale S2 frame on compact or split must not advertise VSP. */
+    for (int i = 0; i < 3; ++i) {
+        frame[12] = (i == 2 ? 128 : 0);
+        frame[13] = (i == 2 ? 7 : 5);
+        frame[14] = 6 | (i == 0 ? 1 : i == 2 ? 32 : 0);
+        s = dcp_host_new();
+        assert(s && dcp_host_info(s, frame, sizeof frame, 1, 1) == 0);
+        assert(dcp_host_setup(s, 15) == -1 && dcp_host_catalog(s, NULL, 0) == 0);
+        assert(!dcp_host_accepts_port(s, 7130) && !dcp_host_accepts_port(s, 7135));
+        dcp_host_free(s);
+    }
 }
 
 static void screen_reads(void) {

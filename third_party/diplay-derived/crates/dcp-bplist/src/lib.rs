@@ -668,43 +668,47 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded<'_>, CodecErr> {
 mod tests {
     use super::*;
 
-    type R = Result<(), CodecErr>;
+    // 단풍 2026-12-19. 시험 입력 생성 실패를 파서의 거부 결과와 분리해 전파한다.
+    type R<T = ()> = Result<T, CodecErr>;
 
-    fn bytes(v: &[u8]) -> FallibleVec<u8> {
-        let mut out = FallibleVec::try_new().unwrap();
-        out.try_extend_from_slice(v).unwrap();
-        out
+    fn bytes(v: &[u8]) -> R<FallibleVec<u8>> {
+        let mut out = FallibleVec::try_new()?;
+        out.try_extend_from_slice(v)?;
+        Ok(out)
     }
 
-    fn trailer_byte(data: &[u8], from_end: usize) -> u8 {
-        data[data.len() - from_end]
+    fn trailer_byte(data: &[u8], from_end: usize) -> R<u8> {
+        let at = data.len().checked_sub(from_end).ok_or(CodecErr::Trailer)?;
+        data.get(at).copied().ok_or(CodecErr::Trailer)
     }
 
-    fn trailer_field(data: &[u8], index: usize) -> u64 {
-        let at = data.len() - 24 + index * 8;
-        read_be(data, at, 8).unwrap()
+    fn trailer_field(data: &[u8], index: usize) -> R<u64> {
+        let fields = data.last_chunk::<24>().ok_or(CodecErr::Trailer)?;
+        let offset = index.checked_mul(8).ok_or(CodecErr::Trailer)?;
+        read_be(fields, offset, 8)
     }
 
     /// 객체 본문 목록으로 bplist를 직접 조립한다(오프셋 폭은 표 위치 기준).
-    fn plist(objects: &[&[u8]], ref_size: u8, top: u64) -> FallibleVec<u8> {
-        let mut out = bytes(MAGIC);
+    fn plist(objects: &[&[u8]], ref_size: u8, top: u64) -> R<FallibleVec<u8>> {
+        let mut out = bytes(MAGIC)?;
         let mut offsets = [0usize; 512];
-        for (i, body) in objects.iter().enumerate() {
-            offsets[i] = out.len();
-            out.try_extend_from_slice(body).unwrap();
+        let entries = offsets.get_mut(..objects.len()).ok_or(CodecErr::Size)?;
+        for (offset, body) in entries.iter_mut().zip(objects) {
+            *offset = out.len();
+            out.try_extend_from_slice(body)?;
         }
         let table = out.len();
         let width = offset_width(table);
-        for &offset in &offsets[..objects.len()] {
-            number(&mut out, offset as u64, width).unwrap();
+        for &offset in entries.iter() {
+            number(&mut out, offset as u64, width)?;
         }
-        out.try_extend_from_slice(&[0; 6]).unwrap();
-        out.try_push(width as u8).unwrap();
-        out.try_push(ref_size).unwrap();
+        out.try_extend_from_slice(&[0; 6])?;
+        out.try_push(width as u8)?;
+        out.try_push(ref_size)?;
         for field in [objects.len() as u64, top, table as u64] {
-            number(&mut out, field, 8).unwrap();
+            number(&mut out, field, 8)?;
         }
-        out
+        Ok(out)
     }
 
     fn roundtrip(value: &Value<'_>) -> Result<FallibleVec<u8>, CodecErr> {
@@ -713,9 +717,9 @@ mod tests {
         Ok(data)
     }
 
-    fn integer_body(data: &[u8]) -> &[u8] {
-        let table = trailer_field(data, 2) as usize;
-        &data[8..table]
+    fn integer_body(data: &[u8]) -> R<&[u8]> {
+        let table = trailer_field(data, 2)? as usize;
+        data.get(8..table).ok_or(CodecErr::Range)
     }
 
     #[test]
@@ -743,7 +747,7 @@ mod tests {
         ];
         for (value, expected) in cases {
             let data = roundtrip(&Value::Unsigned(value))?;
-            assert_eq!(integer_body(&data), expected, "{value:#x}");
+            assert_eq!(integer_body(&data)?, expected, "{value:#x}");
             assert!(matches!(decode(&data)?, Decoded::Unsigned(v) if v == value));
         }
         Ok(())
@@ -757,8 +761,8 @@ mod tests {
         assert_eq!(data.get(17..25), Some(&(1u64 << 63).to_be_bytes()[..]));
         assert_eq!(data.get(25), Some(&8));
         assert_eq!(data.len(), 25 + 1 + 32);
-        assert_eq!(trailer_field(&data, 0), 1);
-        assert_eq!(trailer_field(&data, 1), 0);
+        assert_eq!(trailer_field(&data, 0)?, 1);
+        assert_eq!(trailer_field(&data, 1)?, 0);
         assert_eq!(data.last(), Some(&25));
         Ok(())
     }
@@ -771,9 +775,9 @@ mod tests {
             (-256, [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]),
         ] {
             let data = roundtrip(&Value::Signed(value))?;
-            let body = integer_body(&data);
+            let body = integer_body(&data)?;
             assert_eq!(body.first(), Some(&0x13));
-            assert_eq!(&body[1..], &expected[..]);
+            assert_eq!(body.get(1..).ok_or(CodecErr::Truncated)?, &expected[..]);
             assert!(matches!(decode(&data)?, Decoded::Signed(v) if v == value));
         }
         Ok(())
@@ -788,7 +792,7 @@ mod tests {
             assert!(matches!(decode(&signed_bytes)?, Decoded::Unsigned(v) if v == value as u64));
         }
         // 0x13으로 쓴 비음수도 Unsigned로 정준화한다.
-        let data = plist(&[b"\x13\x00\x00\x00\x00\x00\x00\x00\x05"], 1, 0);
+        let data = plist(&[b"\x13\x00\x00\x00\x00\x00\x00\x00\x05"], 1, 0)?;
         assert!(matches!(decode(&data)?, Decoded::Unsigned(5)));
         Ok(())
     }
@@ -802,30 +806,31 @@ mod tests {
     }
 
     #[test]
-    fn sixteen_byte_integer_requires_zero_high_half() {
+    fn sixteen_byte_integer_requires_zero_high_half() -> R {
         for expected in [-1i64, -2i64, i64::MIN] {
             let raw = int128_object(u64::MAX, u64::from_be_bytes(expected.to_be_bytes()));
             assert!(
-                matches!(decode(&plist(&[&raw], 1, 0)), Ok(Decoded::Signed(v)) if v == expected),
+                matches!(decode(&plist(&[&raw], 1, 0)?), Ok(Decoded::Signed(v)) if v == expected),
                 "{expected}"
             );
         }
         for non_neg in [0i64, 5i64, i64::MAX] {
             let raw = int128_object(u64::MAX, u64::from_be_bytes(non_neg.to_be_bytes()));
             assert_eq!(
-                decode(&plist(&[&raw], 1, 0)).err(),
+                decode(&plist(&[&raw], 1, 0)?).err(),
                 Some(CodecErr::Range),
                 "{non_neg}"
             );
         }
         for bad_high in [1u64, u64::MAX - 1] {
             let raw = int128_object(bad_high, 0);
-            assert_eq!(decode(&plist(&[&raw], 1, 0)).err(), Some(CodecErr::Range));
+            assert_eq!(decode(&plist(&[&raw], 1, 0)?).err(), Some(CodecErr::Range));
         }
         assert_eq!(
-            decode(&plist(&[b"\x15\x00"], 1, 0)).err(),
+            decode(&plist(&[b"\x15\x00"], 1, 0)?).err(),
             Some(CodecErr::Unsupported)
         );
+        Ok(())
     }
 
     #[test]
@@ -840,11 +845,14 @@ mod tests {
             f64::NAN,
         ] {
             let data = roundtrip(&Value::Real(value))?;
-            let body = integer_body(&data);
+            let body = integer_body(&data)?;
             assert_eq!(body.first(), Some(&0x23));
-            assert_eq!(&body[1..], &value.to_bits().to_be_bytes()[..]);
+            assert_eq!(
+                body.get(1..).ok_or(CodecErr::Truncated)?,
+                &value.to_bits().to_be_bytes()[..]
+            );
         }
-        let single = plist(&[b"\x22\x3f\xc0\x00\x00"], 1, 0);
+        let single = plist(&[b"\x22\x3f\xc0\x00\x00"], 1, 0)?;
         assert!(matches!(decode(&single)?, Decoded::Real(v) if v == 1.5));
         Ok(())
     }
@@ -855,15 +863,17 @@ mod tests {
         // 배열 1개 + 원소 254개 = 255개 → 참조 1바이트.
         let items = [T; 255];
         let data = roundtrip(&Value::Array(&items[..254]))?;
-        assert_eq!(trailer_field(&data, 0), 255);
-        assert_eq!(trailer_byte(&data, 25), 1);
+        assert_eq!(trailer_field(&data, 0)?, 255);
+        assert_eq!(trailer_byte(&data, 25)?, 1);
         // 256개 → CF 판독기 조건(1 << 8 <= 256 거부)에 따라 2바이트.
         let data = roundtrip(&Value::Array(&items[..255]))?;
-        assert_eq!(trailer_field(&data, 0), 256);
-        assert_eq!(trailer_byte(&data, 25), 2);
-        let table = trailer_field(&data, 2) as usize;
+        assert_eq!(trailer_field(&data, 0)?, 256);
+        assert_eq!(trailer_byte(&data, 25)?, 2);
+        let table = trailer_field(&data, 2)? as usize;
         // 루트 배열: 0xaf 0x10 0xff 다음 2바이트 참조 255개.
-        assert_eq!(&data[table - 3 - 510..table - 510], b"\xaf\x10\xff");
+        let refs = table.checked_sub(510).ok_or(CodecErr::Range)?;
+        let header = data.get(..refs).and_then(|v| v.last_chunk::<3>());
+        assert_eq!(header, Some(b"\xaf\x10\xff"));
         Ok(())
     }
 
@@ -872,12 +882,12 @@ mod tests {
         // 오프셋 표가 255에서 시작 → 1바이트.
         let payload = [0x5au8; 245];
         let data = roundtrip(&Value::Data(&payload[..244]))?;
-        assert_eq!(trailer_field(&data, 2), 255);
-        assert_eq!(trailer_byte(&data, 26), 1);
+        assert_eq!(trailer_field(&data, 2)?, 255);
+        assert_eq!(trailer_byte(&data, 26)?, 1);
         // 256에서 시작 → 최대 객체 오프셋(8)과 무관하게 2바이트.
         let data = roundtrip(&Value::Data(&payload[..245]))?;
-        assert_eq!(trailer_field(&data, 2), 256);
-        assert_eq!(trailer_byte(&data, 26), 2);
+        assert_eq!(trailer_field(&data, 2)?, 256);
+        assert_eq!(trailer_byte(&data, 26)?, 2);
         Ok(())
     }
 
@@ -944,100 +954,92 @@ mod tests {
         Ok(())
     }
 
-    fn nest(level: usize, inner: &Value<'_>, check: &mut dyn FnMut(&Value<'_>)) {
-        if level == 0 {
-            check(inner);
-        } else {
+    fn nest(level: usize, inner: &Value<'_>, check: &mut dyn FnMut(&Value<'_>) -> R) -> R {
+        if let Some(next) = level.checked_sub(1) {
             let outer = Value::Array(core::slice::from_ref(inner));
-            nest(level - 1, &outer, check);
+            nest(next, &outer, check)
+        } else {
+            check(inner)
         }
     }
 
     #[test]
-    fn encode_depth_limit() {
+    fn encode_depth_limit() -> R {
         // 배열 64겹 + 잎 → 잎 깊이 64 허용.
         nest(64, &Value::Bool(true), &mut |v| {
-            let data = encode(v).unwrap();
-            assert!(decode(&data).unwrap().matches(v));
-        });
+            let data = encode(v)?;
+            assert!(decode(&data)?.matches(v));
+            Ok(())
+        })?;
         nest(65, &Value::Bool(true), &mut |v| {
             assert_eq!(encode(v).err(), Some(CodecErr::Depth));
-        });
+            Ok(())
+        })
     }
 
-    fn chain(arrays: usize) -> FallibleVec<u8> {
+    fn chain(arrays: usize) -> R<FallibleVec<u8>> {
         let mut bodies = [[0u8; 2]; 128];
-        for (i, body) in bodies.iter_mut().enumerate().take(arrays) {
-            *body = [0xa1, (i + 1) as u8];
+        for (next, body) in (1u8..).zip(bodies.iter_mut()).take(arrays) {
+            *body = [0xa1, next];
         }
-        bodies[arrays] = [0x09, 0x00];
-        let refs: [&[u8]; 128] = core::array::from_fn(|i| &bodies[i][..]);
-        plist(&refs[..=arrays], 1, 0)
+        *bodies.get_mut(arrays).ok_or(CodecErr::Size)? = [0x09, 0x00];
+        let refs = bodies.each_ref().map(|body| body.as_slice());
+        plist(refs.get(..=arrays).ok_or(CodecErr::Size)?, 1, 0)
     }
 
     #[test]
     fn decode_depth_limit() -> R {
-        assert!(matches!(decode(&chain(64))?, Decoded::Array(_)));
-        assert_eq!(decode(&chain(65)).err(), Some(CodecErr::Depth));
-        assert_eq!(decode(&chain(100)).err(), Some(CodecErr::Depth));
+        assert!(matches!(decode(&chain(64)?)?, Decoded::Array(_)));
+        assert_eq!(decode(&chain(65)?).err(), Some(CodecErr::Depth));
+        assert_eq!(decode(&chain(100)?).err(), Some(CodecErr::Depth));
         Ok(())
     }
 
     #[test]
-    fn cycles_are_rejected() {
+    fn cycles_are_rejected() -> R {
         // 자기 참조 배열.
         assert_eq!(
-            decode(&plist(&[b"\xa1\x00"], 1, 0)).err(),
+            decode(&plist(&[b"\xa1\x00"], 1, 0)?).err(),
             Some(CodecErr::Cycle)
         );
         // A → B → A.
         assert_eq!(
-            decode(&plist(&[b"\xa1\x01", b"\xa1\x00"], 1, 0)).err(),
+            decode(&plist(&[b"\xa1\x01", b"\xa1\x00"], 1, 0)?).err(),
             Some(CodecErr::Cycle)
         );
         // 사전 값이 자신을 가리킴.
         assert_eq!(
-            decode(&plist(&[b"\xd1\x01\x00", b"\x51k"], 1, 0)).err(),
+            decode(&plist(&[b"\xd1\x01\x00", b"\x51k"], 1, 0)?).err(),
             Some(CodecErr::Cycle)
         );
+        Ok(())
     }
 
     #[test]
     fn shared_children_are_allowed() -> R {
         // 순환이 아닌 공유 참조(DAG)는 허용.
-        let data = plist(&[b"\xa2\x01\x01", b"\x09"], 1, 0);
-        match decode(&data)? {
-            Decoded::Array(items) => assert_eq!(items.len(), 2),
-            _ => panic!("배열이어야 함"),
-        }
+        let data = plist(&[b"\xa2\x01\x01", b"\x09"], 1, 0)?;
+        assert!(matches!(decode(&data)?, Decoded::Array(items) if items.len() == 2));
         Ok(())
     }
 
     #[test]
-    fn fan_out_exhausts_read_budget() {
+    fn fan_out_exhausts_read_budget() -> R {
         // 12단계 × 15개 공유 참조 → 15^12 읽기. 0xaf는 확장 개수(0x10 15)를 뒤따르게 한다.
         let mut storage = [[0u8; 18]; 13];
-        for level in 0..12 {
-            storage[level][0] = 0xaf;
-            storage[level][1] = 0x10;
-            storage[level][2] = 15;
-            for j in 0..15 {
-                storage[level][3 + j] = (level + 1) as u8;
-            }
+        for (next, body) in (1u8..=12).zip(&mut storage) {
+            body[..3].copy_from_slice(&[0xaf, 0x10, 15]);
+            body[3..].fill(next);
         }
         storage[12][0] = 0x09;
-        let refs: [&[u8]; 13] = core::array::from_fn(|i| {
-            if i == 12 {
-                &storage[i][..1]
-            } else {
-                &storage[i][..]
-            }
-        });
-        assert_eq!(decode(&plist(&refs, 1, 0)).err(), Some(CodecErr::Budget));
+        let mut refs = storage.each_ref().map(|body| body.as_slice());
+        refs[12] = &storage[12][..1];
+        assert_eq!(decode(&plist(&refs, 1, 0)?).err(), Some(CodecErr::Budget));
+        Ok(())
     }
 
     #[test]
-    fn repeated_large_payload_exhausts_payload_budget() {
+    fn repeated_large_payload_exhausts_payload_budget() -> R {
         let mut text = [b'a'; 102];
         text[0] = 0x5f;
         text[1] = 0x10;
@@ -1046,24 +1048,26 @@ mod tests {
         root[0] = 0xaf;
         root[1] = 0x10;
         root[2] = 20;
-        let data = plist(&[&root, &text[..]], 1, 0);
+        let data = plist(&[&root, &text[..]], 1, 0)?;
         assert_eq!(decode(&data).err(), Some(CodecErr::Budget));
         // 한 번만 읽으면 통과.
         let mut once = [1u8; 4];
         once[0] = 0xa1;
-        assert!(decode(&plist(&[&once[..2], &text[..]], 1, 0)).is_ok());
+        assert!(decode(&plist(&[&once[..2], &text[..]], 1, 0)?).is_ok());
+        Ok(())
     }
 
     #[test]
-    fn dictionary_entry_count_is_bounded_by_reads() {
+    fn dictionary_entry_count_is_bounded_by_reads() -> R {
         // 개수 0xffff 사전: 개수가 남은 데이터보다 커 개수 판독 단계에서 먼저 거부된다.
-        let data = plist(&[b"\xdf\x11\xff\xff"], 1, 0);
+        let data = plist(&[b"\xdf\x11\xff\xff"], 1, 0)?;
         assert_eq!(decode(&data).err(), Some(CodecErr::Truncated));
-        let mut big = bytes(b"\xdf\x12\x00\x01\x00\x00");
+        let mut big = bytes(b"\xdf\x12\x00\x01\x00\x00")?;
         for _ in 0..(2 * 0x1_0000) {
-            big.try_push(0).unwrap();
+            big.try_push(0)?;
         }
-        assert_eq!(decode(&plist(&[&big], 1, 0)).err(), Some(CodecErr::Budget));
+        assert_eq!(decode(&plist(&[&big], 1, 0)?).err(), Some(CodecErr::Budget));
+        Ok(())
     }
 
     #[test]
@@ -1074,7 +1078,10 @@ mod tests {
             ("c", Value::Array(&[Value::Real(2.0), Value::Data(b"xyz")])),
         ]))?;
         for len in 0..data.len() {
-            assert!(decode(&data[..len]).is_err(), "길이 {len}");
+            assert!(
+                decode(data.get(..len).ok_or(CodecErr::Truncated)?).is_err(),
+                "길이 {len}"
+            );
         }
         assert!(decode(&data).is_ok());
         Ok(())
@@ -1090,12 +1097,12 @@ mod tests {
                 Value::Array(&[Value::Real(2.0), Value::Ascii("abcdefghijklmnopq")]),
             ),
         ]))?;
-        let mut copy = bytes(&data);
+        let mut copy = bytes(&data)?;
         for at in 0..copy.len() {
             for mask in [0x01u8, 0x0f, 0x10, 0x80, 0xff] {
-                copy[at] ^= mask;
+                *copy.get_mut(at).ok_or(CodecErr::Range)? ^= mask;
                 let _ = decode(&copy);
-                copy[at] ^= mask;
+                *copy.get_mut(at).ok_or(CodecErr::Range)? ^= mask;
             }
         }
         // 의사 난수 입력.
@@ -1110,7 +1117,7 @@ mod tests {
             }
             buf[..8].copy_from_slice(MAGIC);
             let len = 40 + round % 120;
-            let _ = decode(&buf[..len]);
+            let _ = decode(buf.get(..len).ok_or(CodecErr::Truncated)?);
         }
         Ok(())
     }
@@ -1120,29 +1127,29 @@ mod tests {
         let good = encode(&Value::Array(&[Value::Bool(true)]))?;
         let n = good.len();
         assert!(decode(&good).is_ok());
-        let mutate = |at: usize, value: u8| {
-            let mut copy = bytes(&good);
-            copy[at] = value;
-            decode(&copy).err()
+        let mutate = |at: usize, value: u8| -> R<Option<CodecErr>> {
+            let mut copy = bytes(&good)?;
+            *copy.get_mut(at).ok_or(CodecErr::Range)? = value;
+            Ok(decode(&copy).err())
         };
-        assert_eq!(mutate(0, b'x'), Some(CodecErr::Magic));
-        assert_eq!(mutate(7, b'1'), Some(CodecErr::Magic));
-        assert_eq!(mutate(n - 26, 0), Some(CodecErr::Trailer)); // 오프셋 폭 0
-        assert_eq!(mutate(n - 26, 9), Some(CodecErr::Trailer)); // 오프셋 폭 9
-        assert_eq!(mutate(n - 25, 0), Some(CodecErr::Trailer)); // 참조 폭 0
-        assert_eq!(mutate(n - 25, 9), Some(CodecErr::Trailer)); // 참조 폭 9
-        assert_eq!(mutate(n - 17, 0), Some(CodecErr::Trailer)); // 객체 0개
-        assert_eq!(mutate(n - 17, 200), Some(CodecErr::Trailer)); // 객체 수 > 객체 영역
-        assert_eq!(mutate(n - 9, 2), Some(CodecErr::Trailer)); // 루트 >= 객체 수
-        assert_eq!(mutate(n - 1, 8), Some(CodecErr::Trailer)); // 표가 객체 영역 없음
-        assert_eq!(mutate(n - 1, 200), Some(CodecErr::Trailer)); // 표가 트레일러 뒤
-        assert_eq!(mutate(n - 24, 1), Some(CodecErr::Trailer)); // 64비트 초과 객체 수
-                                                                // 오프셋이 오프셋 표 또는 머리말을 가리킴.
-        let table = trailer_field(&good, 2) as usize;
-        assert_eq!(mutate(table, table as u8), Some(CodecErr::Range));
-        assert_eq!(mutate(table, 3), Some(CodecErr::Range));
+        assert_eq!(mutate(0, b'x')?, Some(CodecErr::Magic));
+        assert_eq!(mutate(7, b'1')?, Some(CodecErr::Magic));
+        assert_eq!(mutate(n - 26, 0)?, Some(CodecErr::Trailer)); // 오프셋 폭 0
+        assert_eq!(mutate(n - 26, 9)?, Some(CodecErr::Trailer)); // 오프셋 폭 9
+        assert_eq!(mutate(n - 25, 0)?, Some(CodecErr::Trailer)); // 참조 폭 0
+        assert_eq!(mutate(n - 25, 9)?, Some(CodecErr::Trailer)); // 참조 폭 9
+        assert_eq!(mutate(n - 17, 0)?, Some(CodecErr::Trailer)); // 객체 0개
+        assert_eq!(mutate(n - 17, 200)?, Some(CodecErr::Trailer)); // 객체 수 > 객체 영역
+        assert_eq!(mutate(n - 9, 2)?, Some(CodecErr::Trailer)); // 루트 >= 객체 수
+        assert_eq!(mutate(n - 1, 8)?, Some(CodecErr::Trailer)); // 표가 객체 영역 없음
+        assert_eq!(mutate(n - 1, 200)?, Some(CodecErr::Trailer)); // 표가 트레일러 뒤
+        assert_eq!(mutate(n - 24, 1)?, Some(CodecErr::Trailer)); // 64비트 초과 객체 수
+                                                                 // 오프셋이 오프셋 표 또는 머리말을 가리킴.
+        let table = trailer_field(&good, 2)? as usize;
+        assert_eq!(mutate(table, table as u8)?, Some(CodecErr::Range));
+        assert_eq!(mutate(table, 3)?, Some(CodecErr::Range));
         // 범위 밖 참조.
-        assert_eq!(mutate(10, 7), Some(CodecErr::Range));
+        assert_eq!(mutate(10, 7)?, Some(CodecErr::Range));
         assert_eq!(decode(b"bplist00").err(), Some(CodecErr::Truncated));
         Ok(())
     }
@@ -1151,71 +1158,72 @@ mod tests {
     fn unreachable_bad_offset_is_rejected() -> R {
         // 루트(객체 0, 부울)는 객체 1을 참조하지 않는다. 지연 검사만으로는 객체 1의 잘못된
         // 오프셋을 놓치므로 해독 전 전체 오프셋 표 검사가 이를 거부해야 한다.
-        let good = plist(&[b"\x09", b"\x08"], 1, 0);
+        let good = plist(&[b"\x09", b"\x08"], 1, 0)?;
         assert!(matches!(decode(&good)?, Decoded::Bool(true)));
-        let table = trailer_field(&good, 2) as usize;
+        let table = trailer_field(&good, 2)? as usize;
         assert_eq!(offset_width(table), 1);
         for bad in [table as u8, (table + 1) as u8, 0xff, 3, 0] {
-            let mut copy = bytes(&good);
-            copy[table + 1] = bad;
+            let mut copy = bytes(&good)?;
+            *copy.get_mut(table + 1).ok_or(CodecErr::Range)? = bad;
             assert_eq!(decode(&copy).err(), Some(CodecErr::Range), "오프셋 {bad}");
         }
         Ok(())
     }
 
     #[test]
-    fn declared_objects_are_capped() {
-        let mut data = bytes(MAGIC);
+    fn declared_objects_are_capped() -> R {
+        let mut data = bytes(MAGIC)?;
         for _ in 0..(MAX_READS + 1) {
-            data.try_push(0x09).unwrap();
+            data.try_push(0x09)?;
         }
         let table = data.len();
         for _ in 0..(MAX_READS + 1) {
-            data.try_extend_from_slice(&[0, 8, 0, 0]).unwrap();
+            data.try_extend_from_slice(&[0, 8, 0, 0])?;
         }
-        data.try_extend_from_slice(&[0; 6]).unwrap();
-        data.try_push(4).unwrap();
-        data.try_push(4).unwrap();
+        data.try_extend_from_slice(&[0; 6])?;
+        data.try_push(4)?;
+        data.try_push(4)?;
         for field in [(MAX_READS + 1) as u64, 0, table as u64] {
-            number(&mut data, field, 8).unwrap();
+            number(&mut data, field, 8)?;
         }
         assert_eq!(decode(&data).err(), Some(CodecErr::Trailer));
+        Ok(())
     }
 
     #[test]
     fn extended_types_decode() -> R {
-        assert!(matches!(decode(&plist(&[b"\x00"], 1, 0))?, Decoded::Null));
+        assert!(matches!(decode(&plist(&[b"\x00"], 1, 0)?)?, Decoded::Null));
         assert!(matches!(
-            decode(&plist(&[b"\x08"], 1, 0))?,
+            decode(&plist(&[b"\x08"], 1, 0)?)?,
             Decoded::Bool(false)
         ));
         assert!(matches!(
-            decode(&plist(&[b"\x33\x41\xd0\x00\x00\x00\x00\x00\x00"], 1, 0))?,
+            decode(&plist(&[b"\x33\x41\xd0\x00\x00\x00\x00\x00\x00"], 1, 0)?)?,
             Decoded::Date(v) if v == 1_073_741_824.0
         ));
         assert!(matches!(
-            decode(&plist(&[b"\x81\x01\x02"], 1, 0))?,
+            decode(&plist(&[b"\x81\x01\x02"], 1, 0)?)?,
             Decoded::Uid(0x0102)
         ));
         assert!(matches!(
-            decode(&plist(&[b"\xc1\x01", b"\x09"], 1, 0))?,
+            decode(&plist(&[b"\xc1\x01", b"\x09"], 1, 0)?)?,
             Decoded::Array(_)
         ));
         // UTF-16 키 "단" 조회.
-        let raw = plist(&[b"\xd1\x01\x02", b"\x61\xb2\xe8", b"\x09"], 1, 0);
+        let raw = plist(&[b"\xd1\x01\x02", b"\x61\xb2\xe8", b"\x09"], 1, 0)?;
         let dict = decode(&raw)?;
         assert!(matches!(dict.get("단"), Some(Decoded::Bool(true))));
         assert!(dict.get("다").is_none());
         // 짝 없는 상위 서로게이트.
         assert_eq!(
-            decode(&plist(&[b"\x61\xd8\x00"], 1, 0)).err(),
+            decode(&plist(&[b"\x61\xd8\x00"], 1, 0)?).err(),
             Some(CodecErr::Encoding)
         );
         Ok(())
     }
 
     #[test]
-    fn malformed_objects_are_rejected() {
+    fn malformed_objects_are_rejected() -> R {
         let cases: [(&[&[u8]], CodecErr); 9] = [
             (&[b"\x51\x80"], CodecErr::NonAscii),
             (&[b"\xd1\x01\x02", b"\x10\x01", b"\x09"], CodecErr::Key),
@@ -1228,7 +1236,8 @@ mod tests {
             (&[b"\xa2\x01"], CodecErr::Truncated),
         ];
         for (objects, err) in cases {
-            assert_eq!(decode(&plist(objects, 1, 0)).err(), Some(err));
+            assert_eq!(decode(&plist(objects, 1, 0)?).err(), Some(err));
         }
+        Ok(())
     }
 }

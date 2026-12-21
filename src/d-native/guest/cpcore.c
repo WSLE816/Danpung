@@ -24,7 +24,7 @@ struct anchor { unsigned long long magic; unsigned abi, flags; const void *ctx; 
 static const void *slots[229], **env = slots;
 static const void *vm_slots[7], **vm = vm_slots;
 static int frames, exception, failed, want_cp, want_iap2, cp_class, iap2_class;
-static void *fn_cp[14], *fn_iap2[3];
+static void *fn_cp[16], *fn_iap2[3];
 
 static int get_env(void *machine, void **e, int version) {
     if (machine != &vm || version != JNI_VERSION) return -1;
@@ -44,11 +44,13 @@ static void *find(void *e, const char *name) {
 }
 static int register_methods(void *e, void *cls, const struct method *m, int n) {
     if (e != &env || !frames || exception) return -1;
-    if (cls == &cp_class && n == 14) {
-        for (int i = 0; i < 14; ++i) fn_cp[i] = m[i].fn;
+    if (cls == &cp_class && n == 16) {
+        for (int i = 0; i < 16; ++i) fn_cp[i] = m[i].fn;
         return strcmp(m[5].name, "nativeBindCarPlayCore") || strcmp(m[8].proto, "(I[B)I")
             || strcmp(m[12].name, "nativeUiSyncStep") || strcmp(m[12].proto, "(I[BII[B)I")
-            || strcmp(m[13].name, "nativePrimaryTbt") || strcmp(m[13].proto, "(IIIIIIIII)I");
+            || strcmp(m[13].name, "nativePrimaryTbt") || strcmp(m[13].proto, "(IIIIIIIII)I")
+            || strcmp(m[14].name, "nativeDisplayFlags") || strcmp(m[14].proto, "()I")
+            || strcmp(m[15].name, "nativeProjectionWidth") || strcmp(m[15].proto, "(IIII)I");
     }
     if (cls == &iap2_class && n == 3) {
         for (int i = 0; i < 3; ++i) fn_iap2[i] = m[i].fn;
@@ -226,9 +228,9 @@ static int mode_round_trip(const struct DCarPlayCtxV2 *ctx,int want,int wireless
     char *(*cwd)(char *,unsigned)=dlsym(dlopen("libc.so",0),"getcwd");
     if(!cwd || !cwd(dir,sizeof dir)) return 85;
     unsigned n=strlen(dir);
-    struct bytes policy={24+(int)n,{'2','P','C','D',2,0,1,0,0,0,0,0,0,5,1,0,0,0,135,0,0,255,0,0}};
+    struct bytes policy={24+(int)n,{'2','P','C','D',2,0,1,0,0,0,0,0,128,7,0,0,0,0,135,0,0,255,0,0}};
     policy.data[5]=(unsigned char)want;
-    policy.data[14]=(unsigned char)(1|32|(want?2:0)|(want==2?4:0));
+    policy.data[14]=(unsigned char)((want?2:0)|(want==2?4:0));
     if(!cap_ready) for(unsigned i=8;i<12;++i) policy.data[i]=255;
     policy.data[22]=(unsigned char)n;policy.data[23]=(unsigned char)(n>>8);
     memcpy(policy.data+24,dir,n);
@@ -242,7 +244,7 @@ static int mode_round_trip(const struct DCarPlayCtxV2 *ctx,int want,int wireless
     displays=value(ctx,&cf,info,"displays");
     if(cf.count(displays)!=(mode==2?2:1)) return 88;
     first=cf.at(displays,0);
-    if(numeric(ctx,&cf,first,"widthPixels")!=1280 || numeric(ctx,&cf,first,"heightPixels")!=720 ||
+    if(numeric(ctx,&cf,first,"widthPixels")!=1920 || numeric(ctx,&cf,first,"heightPixels")!=720 ||
         !cf.equal(area,value(ctx,&cf,first,"viewArea"))) return 89;
     if(mode) {
         Cf panels=value(ctx,&cf,info,"displayPanels");
@@ -253,14 +255,14 @@ static int mode_round_trip(const struct DCarPlayCtxV2 *ctx,int want,int wireless
             int mm=numeric(ctx,&cf,first,dim);
             if(mm<100 || mm>400 || numeric(ctx,&cf,panel,dim)!=mm) return 91;
         }
-        if(cf.count(enabled)!=(mode==2?3:1)) return 92;
+        if(cf.count(enabled)!=(mode==2?4:2)) return 92;
     }
     if(mode==1 && !cf.equal(uuid,value(ctx,&cf,first,"uuid"))) return 93;
     char latch[40]={0};
     int fd=open("danpung-theme.latch",0);
     if(fd<0) return 94;
     n=read(fd,latch,sizeof latch-1);close(fd);
-    if(n>=sizeof latch || strcmp(latch,mode==2?"4 2 11 13\n":mode==1?"4 1 1 1\n":"4 0 0 0\n")) return 95;
+    if(n>=sizeof latch || strcmp(latch,mode==2?"4 2 15 13\n":mode==1?"4 1 5 1\n":"4 0 0 0\n")) return 95;
     int retained=cf.refs(uuid);
     struct DCarPlayLinkEventV2 end={D_CP_LINK_TIMER_END,{(unsigned)session}};
     ctx->ops.link_event(ctx,&end);

@@ -118,26 +118,26 @@ pub(crate) fn trim_end(s: &[u8]) -> &[u8] {
 }
 
 /// 기본 IFS(공백·탭·줄바꿈) 단어 분리. `set -f` 아래 `set -- $s`.
-pub(crate) fn words(s: &[u8]) -> Vec<&[u8]> {
-    s.split(|&c| c == b' ' || c == b'\t' || c == b'\n')
-        .filter(|w| !w.is_empty())
-        .collect()
+pub(super) fn tokens(s: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
+    s.split(|&c| matches!(c, b' ' | b'\t' | b'\n')).filter(|w| !w.is_empty())
 }
 
-/// `set -- $s; [ "$*" = "$s" ]`.
+pub(crate) fn words(s: &[u8]) -> Vec<&[u8]> {
+    tokens(s).collect()
+}
+
+/// `set -- $s; [ "$*" = "$s" ]`. The empty list is canonical. Nonempty
+/// records need exactly one ASCII space between tokens and none at the ends.
 pub(crate) fn canon(s: &[u8]) -> bool {
-    let w = words(s);
-    let mut n = 0usize;
-    for (i, part) in w.iter().enumerate() {
-        n += part.len() + usize::from(i > 0);
+    let mut space = true;
+    for &byte in s {
+        match byte {
+            b'\t' | b'\n' => return false,
+            b' ' if space => return false,
+            _ => space = byte == b' ',
+        }
     }
-    if n != s.len() {
-        return false;
-    }
-    // 길이가 같으면 공백 한 칸씩으로만 이어져 있는지 본다.
-    !s.windows(2).any(|p| p == b"  ") && !s.contains(&b'\t') && !s.contains(&b'\n')
-        && s.first() != Some(&b' ')
-        && s.last() != Some(&b' ')
+    s.is_empty() || !space
 }
 
 pub(crate) fn cat(parts: &[&[u8]]) -> B {
@@ -150,6 +150,16 @@ pub(crate) fn cat(parts: &[&[u8]]) -> B {
 
 pub(crate) fn lower(s: &[u8]) -> B {
     s.to_ascii_lowercase()
+}
+
+// Avoid making a second copy of a lowercase numeric diagnostic. Network
+// masking always receives lowercase ASCII, including mixed-case input.
+pub(super) fn folded(s: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if s.iter().any(u8::is_ascii_uppercase) {
+        std::borrow::Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
 }
 
 pub(crate) fn upper(s: &[u8]) -> B {
@@ -210,7 +220,7 @@ pub(crate) fn diag_int(n: &[u8], lo: i32, hi: i32) -> bool {
     if !digits(d) || (d.len() > 1 && d.first() == Some(&b'0')) || d.len() >= 9 {
         return false;
     }
-    n == d && num(n) >= lo && num(n) <= hi
+    n == d && (lo..=hi).contains(&num(n))
 }
 
 /// logfilter `ranged`.
@@ -222,7 +232,7 @@ pub(crate) fn ranged(n: &[u8], lo: i32, hi: i32) -> bool {
     if d.len() == 10 && d > &b"2147483647"[..] {
         return false;
     }
-    n != b"-0" && num(n) >= lo && num(n) <= hi
+    n != b"-0" && (lo..=hi).contains(&num(n))
 }
 
 /// 기존 로거 `ll_cp_link_int_ok`.
@@ -247,9 +257,8 @@ pub(crate) fn fixed_fields(spec: &[u8], text: &[u8]) -> bool {
     if !canon(text) {
         return false;
     }
-    let toks = words(text);
-    let mut it = toks.iter();
-    for f in words(spec) {
+    let mut it = tokens(text);
+    for f in tokens(spec) {
         let Some(tok) = it.next() else { return false };
         if before(tok, b"=") != before(f, b":") {
             return false;
@@ -400,7 +409,8 @@ pub(crate) fn read_first_line(p: &Path) -> Option<B> {
 /// `read -r a _rest < /proc/uptime`의 a.
 pub(crate) fn uptime_raw() -> Option<B> {
     let line = read_first_line(&root("/proc/uptime"))?;
-    Some(words(&line).first().map(|w| w.to_vec()).unwrap_or_default())
+    let first = tokens(&line).next().unwrap_or_default();
+    Some(first.to_vec())
 }
 
 /// logfilter `live_up` · `crash_sync` · `bt_uptime`의 정수 초. 숫자가 아니면 None.
@@ -988,20 +998,17 @@ fn cp_link_fields_ok(line: &[u8]) -> bool {
     if line.len() > max {
         return false;
     }
-    let toks = words(line);
-    if toks.len() != count || !canon(line) {
+    if !canon(line) {
         return false;
     }
-    let mut keys = words(CP_LINK_V1);
-    if v2 {
-        keys.extend(words(CP_LINK_V2X));
-    }
-    for (key, tok) in keys.iter().zip(toks.iter()) {
-        let v = after(tok, b"=");
-        if *tok != cat(&[key, b"=", v]).as_slice() {
+    let mut fields = line.split(|&c| c == b' ');
+    let extra: &[u8] = if v2 { CP_LINK_V2X } else { b"" };
+    let mut seen = 0;
+    for k in tokens(CP_LINK_V1).chain(tokens(extra)) {
+        let Some(v) = fields.next().and_then(|tok| tok.strip_prefix(k)?.strip_prefix(b"=")) else {
             return false;
-        }
-        let k: &[u8] = key;
+        };
+        seen += 1;
         match k {
             b"v" => continue,
             b"ka_prof" | b"real_end" => {
@@ -1048,7 +1055,7 @@ fn cp_link_fields_ok(line: &[u8]) -> bool {
             return false;
         }
     }
-    true
+    seen == count && fields.next().is_none()
 }
 
 /// 기존 로거 `ll_cp_link_message`: 검증된 본문(`LL_CP_LINK_MESSAGE`).
@@ -1932,11 +1939,14 @@ pub(crate) fn private_network_text(s: &[u8]) -> bool {
         b"ssid", b"psk", b"passphrase", b"password", b"passwd", b"presharedkey", b"pre_shared_key", b"pre-shared", b"wep_key", b"sae_",
     ];
     static NETWORK: super::literals::Literals = super::literals::Literals::new(&KEYS);
-    if NETWORK.occurs_in(s) || gm(s, b"*wlx[0-9a-f][0-9a-f]*") {
+    if NETWORK.occurs_in(s) || s.contains(&b'w') && gm(s, b"*wlx[0-9a-f][0-9a-f]*") {
         return true;
     }
-    if gm(s, b"*.*.*.*") && gm(s, b"*+([0-9]).+([0-9]).+([0-9]).+([0-9])*") {
+    if s.contains(&b'.') && gm(s, b"*.*.*.*") && gm(s, b"*+([0-9]).+([0-9]).+([0-9]).+([0-9])*") {
         return true;
+    }
+    if !s.contains(&b':') {
+        return false;
     }
     if has(s, b"::") {
         let sp = cat(&[b" ", s, b" "]);
@@ -1997,20 +2007,34 @@ pub(crate) fn is_safe_diagnostic_tag(tag: &[u8]) -> bool {
         // detail and USB filters would have to replace in that same tag.
         && !super::detail::has_identifier(tag)
         && !private_detail_identity(tag)
-        && !private_network_text(&tag.to_ascii_lowercase())
+        && !private_network_text(&folded(tag))
 }
 
-pub(crate) fn numeric_diagnostic(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
-    // Most rows do not carry an envelope. Only a recognized row needs the
-    // full identity and network checks on the tag before admission.
+fn checked_diagnostic<'a>(tag: &'a [u8], body: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+    // Most rows do not carry an envelope. Validate identity only for
+    // recognized records, before constructing any presentation bytes.
     if tag.is_empty() || tag.len() > 64 {
         return None;
     }
-    let row = numeric_diagnostic_any_tag(tag, body)?;
+    let row = diagnostic_parts(tag, body)?;
     is_safe_diagnostic_tag(tag).then_some(row)
 }
 
+pub(super) fn has_numeric_diagnostic(tag: &[u8], body: &[u8]) -> bool {
+    checked_diagnostic(tag, body).is_some()
+}
+
+pub(crate) fn numeric_diagnostic(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+    let (name, fields) = checked_diagnostic(tag, body)?;
+    Some(cat(&[name, b" ", fields]))
+}
+
 pub(crate) fn numeric_diagnostic_any_tag(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+    let (name, fields) = diagnostic_parts(tag, body)?;
+    Some(cat(&[name, b" ", fields]))
+}
+
+fn diagnostic_parts<'a>(tag: &'a [u8], body: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
     let (name, fields) = super::records::strip_diagnostic_envelope(tag, body)?;
     // The original compact layout has a stricter v1 contract for geometry.
     if name == b"aacompact" && tag == b"DanpungLane" && fields.starts_with(b"v=1 ") {
@@ -2020,11 +2044,11 @@ pub(crate) fn numeric_diagnostic_any_tag(tag: &[u8], body: &[u8]) -> Option<Vec<
         return None;
     }
     if let Some(valid) = super::records::producer(name, fields) {
-        return valid.then(|| cat(&[name, b" ", fields]));
+        return valid.then_some((name, fields));
     }
     // Schema keys are short labels. Never allow arbitrary text, identifiers
     // or long digit strings to pass as a numeric measurement.
-    let private = fields.to_ascii_lowercase();
+    let private = folded(fields);
     if private_network_text(&private)
         || private_detail_identity(fields)
         || [
@@ -2064,7 +2088,7 @@ pub(crate) fn numeric_diagnostic_any_tag(tag: &[u8], body: &[u8]) -> Option<Vec<
             }
         }
     }
-    Some(cat(&[name, b" ", fields]))
+    Some((name, fields))
 }
 
 #[cfg(test)]
@@ -2117,6 +2141,43 @@ mod tests {
         assert!(!fixed_fields(spec, b"v=1  seq=5 ch=3 mode=1 frames=2 aac=0 buf=1"));
         assert!(!fixed_fields(spec, b"v=1 seq=05 ch=3 mode=1 frames=2 aac=0 buf=1"));
         assert!(fixed_fields(b"a:-99999999:99999999", b"a=-5"));
+    }
+
+    #[test]
+    fn canonical_spacing_matches_explicit_ifs_join() {
+        let alphabet = b"a 9\t\n\r\0\x80";
+        for length in 0..=5 {
+            for mut seed in 0..alphabet.len().pow(length) {
+                let mut data = [0; 5];
+                for byte in data.iter_mut().take(length as usize) {
+                    *byte = alphabet[seed % alphabet.len()];
+                    seed /= alphabet.len();
+                }
+                let line = &data[..length as usize];
+                let fields: Vec<_> = line.split(|&b| b == b' ' || b == b'\t' || b == b'\n')
+                    .filter(|s| !s.is_empty()).collect();
+                assert_eq!(canon(line), fields.join(&b' ') == line, "{line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn link_record_requires_the_complete_versioned_key_sequence() {
+        let v2 = "v=2 gen=1 ka_prof=0 ka_err=-5 lp_neg=1 first_end=0 end_err=0 scr_phase=2 scr_exp=1 scr_got=1 scr_err=0 grace_try=0 grace_ok=0 grace_fail=0 grace_cancel=0 dt_scr_end_ms=-1 dt_rtsp_ms=10 dt_aud_ms=0 dt_scr_ms=3 real_end=1 real_end_err=-1 bg_td_cnt=0 last_scr_phase=2 last_scr_exp=0 last_scr_got=0 last_scr_err=0 dt_http_ms=10 dt_ka3_ms=-1";
+        assert!(cp_link_fields_ok(v2.as_bytes()));
+        for bad in [
+            v2.replace("v=2", "v=1"),
+            v2.replace(" gen=", "  gen="),
+            v2.replace(" gen=", "\tgen="),
+            v2.replace("ka_prof=", "ka_prof"),
+            v2.replace("last_scr_exp=0 last_scr_got=0", "last_scr_got=0 last_scr_exp=0"),
+            v2.replace(" dt_ka3_ms=-1", ""),
+            v2.replace("ka_err=-5", "ka_err=-2147483649"),
+            format!("{v2} extra=3"),
+            format!("{v2} "),
+        ] {
+            assert!(!cp_link_fields_ok(bad.as_bytes()), "{bad}");
+        }
     }
 
     #[test]

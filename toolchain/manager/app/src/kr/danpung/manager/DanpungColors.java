@@ -46,7 +46,7 @@ final class DanpungColors {
         MAPLE = day ? 0xffbe411c : 0xffe2552d;
         MAPLE_DEEP = day ? 0xffa23516 : 0xffb93a1f;
         AMBER = day ? 0xff9c3c0b : 0xfff29b38;
-        CRIMSON = day ? 0xffaa2432 : 0xffd94444;
+        CRIMSON = day ? 0xffaa2432 : 0xffff7e76;
         EMERALD = day ? 0xff006f52 : 0xff34d399;
         SKY = day ? 0xff066795 : 0xff38bdf8;
         LINK = day ? SKY : GUIDE;

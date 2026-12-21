@@ -11,6 +11,9 @@ import java.util.Map;
 final class StatusModel {
     private final Map<String, String> values = new LinkedHashMap<String, String>();
     private final List<String> lines = new ArrayList<String>();
+    private boolean duplicateKeys;
+
+    boolean duplicateKeys() { return duplicateKeys; }
 
     static StatusModel parse(String text) {
         StatusModel model = new StatusModel();
@@ -21,10 +24,15 @@ final class StatusModel {
             int at = line.indexOf('=');
             if (at <= 0 || !isKey(line, at)) {
                 model.lines.add(line);
-            } else if ("out".equals(line.substring(0, at))) {
-                model.lines.add(line.substring(at + 1));
             } else {
-                model.values.put(line.substring(0, at), line.substring(at + 1));
+                String key = line.substring(0, at), value = line.substring(at + 1);
+                if ("out".equals(key)) model.lines.add(value);
+                else if ("nemesis.history".equals(key)) {
+                    // Up to eight chronological entries share this key.
+                    model.lines.add(key + " = " + value);
+                } else if (model.values.put(key, value) != null) {
+                    model.duplicateKeys = true;
+                }
             }
         }
         return model;
@@ -176,7 +184,7 @@ final class StatusModel {
     }
 
     static String followUp(String action, int exitCode, StatusModel result, boolean jobAnswered, boolean allowUnreadJob) {
-        if (action.startsWith("diag ") || "livepatch-status".equals(action)) return null;
+        if (action.startsWith("diag ") || action.startsWith("memory ") || "livepatch-status".equals(action)) return null;
         if ("ui-state".equals(action)) {
             return allowUnreadJob && !jobAnswered && result.validState(exitCode) && result.on("job_unread")
                     ? "job-status" : null;
@@ -200,33 +208,98 @@ final class StatusModel {
         return (int) Math.min(millis / 1000L, 9999L);
     }
 
-    /** The main screen names the mode. dev_mode comes from control.sh (dev.mode of this BUILD), never from the app. */
+    /** Installed payload and current access mode are independent. An older daemon may omit the tier. */
+    String tierLabel() {
+        String tier = get("build_tier", "");
+        if ("official-release".equals(tier)) return t("정식판", "Official");
+        if ("fast-test".equals(tier)) return t("시험판", "Test");
+        return t("등급 미확인", "Tier unknown");
+    }
+
+    String modeLabel() {
+        return on("dev_mode") ? t("개발 모드", "Developer mode") : t("일반 모드", "Standard mode");
+    }
+
+    String buildLabel() {
+        String build = get("build", "?");
+        return tierLabel() + " · " + (build.startsWith("danpung-") ? build.substring(8) : build);
+    }
+
     String modeLine() {
-        return t("단풍 ", "Danpung ") + get("build", "?") + "  ·  " + (on("dev_mode") ? t("개발 모드", "Developer mode") : t("배포판", "Standard"));
+        return buildLabel() + "  ·  " + modeLabel();
     }
 
-    boolean cpClimateThemeOn() {
-        return "on".equals(get("cp_climate", "off")) && "on".equals(get("cp_theme", "off"));
+    private String shortId(String key) {
+        String id = get(key, "");
+        return id.length() == 40 && id.matches("[0-9a-fA-F]{40}") ? id.substring(0, 12) : "";
     }
 
-    /** Independent climate and theme settings used by developer diagnostics. */
+    String buildDetails() {
+        String model = get("onebin_model", "");
+        StringBuilder details = new StringBuilder(t("차량  ", "Vehicle  "));
+        details.append(model.isEmpty() || model.equals("unknown") ? t("미확인", "Unknown") : model);
+        String commit = shortId("commit"), product = shortId("product_commit"), trial = shortId("test_commit");
+        if (!commit.isEmpty()) details.append(t("\n설치  ", "\nInstalled  ")).append(commit);
+        if (!product.isEmpty() && !product.equals(commit))
+            details.append(t("\n제품  ", "\nProduct  ")).append(product);
+        if (!trial.isEmpty() && !trial.equals(commit) && !trial.equals(product))
+            details.append(t("\n시험  ", "\nTest  ")).append(trial);
+        if (commit.isEmpty() && product.isEmpty() && trial.isEmpty())
+            details.append(t("\n빌드 식별자 미확인", "\nBuild ID unavailable"));
+        return details.toString();
+    }
+
+    /** Mirrors the settings that DCore normalizes on dev-off. Skip unchanged fields. */
+    String leaveDeveloperQuestion() {
+        StringBuilder changes = new StringBuilder();
+        String dock = get("cp_dock", "");
+        if ("bottom".equals(dock) || "left".equals(dock))
+            changes.append(t("\n• 독 위치 → 자동", "\n• Dock → Auto"));
+        if ("30".equals(get("cp_fps", "")))
+            changes.append(t("\n• 최대 프레임 → 60 FPS", "\n• Frame rate → 60 FPS"));
+        String affected = changes.length() == 0 ? "" : t("\n\nCarPlay 변경 사항", "\n\nCarPlay changes") + changes;
+        return t("계기판 시험과 시나리오 탭이 숨겨집니다. 설치한 버전은 유지됩니다.",
+                "Cluster tests and the Scenarios tab will be hidden. The installed build stays the same.")
+                + affected + t("\n\n다시 켜려면 DANPUNG-DEV.ini가 든 USB가 필요합니다.",
+                    "\n\nTo enable developer mode again, use a USB drive with DANPUNG-DEV.ini.");
+    }
+
+    // The negotiated session can still be stock or guarded when the
+    // requested features are enabled. Never infer a live mode from a flag.
+    String cpConnectionNote() {
+        String live = get("cp_mode_live", "");
+        return "S0".equals(live) || "S1".equals(live) || "S2".equals(live)
+                ? live + t(" 연결", " connected") : t("연결 대기", "Waiting");
+    }
+
+    private boolean widePanel = true;
+
+    void setCpWidePanel(boolean wide) { widePanel = wide; }
+
+    boolean cpWideAvailable() {
+        String view = get("cp_view", "");
+        return widePanel && !"compact".equals(view) && !"split".equals(view);
+    }
+
     String cpModeLine() {
-        return cpModeLine(true);
+        String mode = t("현재 CarPlay 모드  ", "Current CarPlay mode  ") + cpModeName(get("cp_mode_live", ""));
+        if (!widePanel || "compact".equals(get("cp_view", "")))
+            return mode + t("  ·  일반 화면", "  ·  Standard display");
+        if ("split".equals(get("cp_view", "")))
+            return mode + t("  ·  순정 분할 화면", "  ·  Factory split screen");
+        return mode;
     }
 
-    private String cpSelectedMode(boolean devMode) {
-        String selected = cpClimateThemeOn() ? "S2" : "S0";
-        if (devMode && !"S2".equals(selected)) {
-            String climate = get("cp_climate", "");
-            if ("on".equals(climate) && "off".equals(get("cp_theme", ""))) selected = "S1";
-            else if (!"off".equals(climate)) selected = "";
-        }
-        return selected;
+    // Diagnostics retain actual runtime values even for older service versions.
+    private String cpRequestedMode() {
+        if (!cpWideAvailable()) return "S0";
+        if ("off".equals(get("cp_climate", ""))) return "S0";
+        if (!on("cp_climate")) return "";
+        return on("cp_theme") ? "S2" : "off".equals(get("cp_theme", "")) ? "S1" : "";
     }
 
-    String cpModeLine(boolean devMode) {
-        return t("무선 설정 모드  ", "Wireless setting  ") + cpModeName(cpSelectedMode(devMode))
-                + t("\n현재 CarPlay 모드  ", "\nCurrent CarPlay mode  ") + cpModeName(get("cp_mode_live", ""));
+    boolean aaClimateRequested() {
+        return "6.1".equals(get("aa_version", "6.1")) && on("aa_climate");
     }
 
     private static String cpModeName(String mode) {
@@ -291,12 +364,12 @@ final class StatusModel {
                     + t("\n차로 ", "\nLane groups · ") + sets + t("묶음 · 최근 ", " · Recent ") + order
                     + (recentPreferred > 1 ? t(" (추천 ", " (recommended ") + recentPreferred + t("개)", ")") : "");
         }
-        String selected = cpSelectedMode(true);
+        String selected = cpRequestedMode();
         String mode = v[3] < 0 ? t("미확인", "Unknown") : "S" + v[3];
         String size = v[6] == 0 || v[7] == 0 ? t("크기 미확인", "Size unknown") : v[6] + "×" + v[7] + " mm";
         String edge = v[8] == 1 ? t("하단", "Bottom") : v[8] == 2 ? t("왼쪽", "Left") : t("미확인", "Unknown");
         String route = v[10] == 0 ? t("경로 대기", "Waiting for route") : v[10] == 1 ? t("경로 응답", "Route received") : t("경로 종료", "Route ended");
-        return t("설정 ", "Setting ") + (selected.isEmpty() ? t("미확인", "Unknown") : selected) + t(" · 연결 ", " · Link ") + v[1]
+        return t("요청 ", "Requested ") + (selected.isEmpty() ? t("미확인", "Unknown") : selected) + t(" · 연결 ", " · Link ") + v[1]
                 + (v[2] == 0 ? t(" 종료", " ended") : "") + t(" · 관측 ", " · Observed ") + mode
                 + (v[9] == 1 ? t(" · 첫 협상 공조 보호", " · Initial climate protection") : "")
                 + t("\n제안 ", "\nOffered ") + probeMask(v[4]) + t(" / 활성 ", " / Active ") + probeMask(v[5]) + " · " + size + t(" · 독 ", " · Dock ") + edge
@@ -304,9 +377,21 @@ final class StatusModel {
                 + "\n" + lanes;
     }
 
-    /** the five CarPlay theme readiness states derived by control.sh from sys.danpung.cptheme. */
+    // A live negotiation takes priority over a previous setup record.
+    // Keep a real guard visible even if the session fell back to stock.
+    String channelState(String key) {
+        String state = get(key, "");
+        if ("guarded".equals(state)) return state;
+        if (!cpWideAvailable() && ("cp_climate_state".equals(key) || "cp_theme_state".equals(key))) return "standard";
+        String mode = get("cp_mode_live", "");
+        if ("cp_theme_state".equals(key) && ("S0".equals(mode) || "S1".equals(mode))) return "standard";
+        if ("cp_climate_state".equals(key) && "S0".equals(mode)) return "standard";
+        return state;
+    }
+
     String cpThemeStateLine() {
-        String s = get("cp_theme_state", "");
+        String s = channelState("cp_theme_state");
+        if ("standard".equals(s)) return t("CarPlay 테마 상태: 표준 화면", "CarPlay theme · Standard");
         if ("off".equals(s)) return t("CarPlay 테마 상태: 꺼짐", "CarPlay theme · Off");
         if ("wait_first".equals(s)) return t("CarPlay 테마 상태: 첫 연결 대기(다음 연결부터 적용)", "CarPlay theme · Awaiting first connection");
         if ("preparing".equals(s)) return t("CarPlay 테마 상태: 준비 중", "CarPlay theme · Preparing");
@@ -454,7 +539,7 @@ final class StatusModel {
     }
 
     boolean hasLiveAaClimateSession() {
-        if ("1.6".equals(get("aa_version", "6.1")) || !on("aa_climate")) return false;
+        if (!aaClimateRequested()) return false;
         AaClimateDiag d = parseAaClimateDiag();
         if (d != null) return d.isLiveSession();
         String s = get("aa_climate_state", "");
@@ -519,7 +604,7 @@ final class StatusModel {
     /** Android Auto CarControl channel states derived by control.sh from sys.danpung.aaclimate. */
     String aaClimateStateLine() {
         if ("1.6".equals(get("aa_version", "6.1"))) {
-            return t("공조 채널 상태: 버전 요청 6.1 선택 시 사용 가능 (현재 1.6)", "Climate requires version 6.1 (currently 1.6)");
+            return t("AA 6.1이 적용되지 않았습니다. 연결 진단을 확인하세요.", "AA 6.1 was not applied. Check connection diagnostics.");
         }
         String s = get("aa_climate_state", "");
         if ("off".equals(s)) return t("공조 채널 상태: 꺼짐", "Climate channel · Off");
@@ -569,10 +654,11 @@ final class StatusModel {
     }
 
     String cpClimateStateLine() {
-        String s = get("cp_climate_state", "");
+        String s = channelState("cp_climate_state");
+        if ("standard".equals(s)) return t("공조는 차량에서 조절하세요", "Use the vehicle’s climate controls");
         if ("off".equals(s)) return t("CarPlay 공조 상태: 꺼짐", "CarPlay climate · Off");
         if ("not_ready".equals(s)) return t("CarPlay 공조 상태: 준비 대기 (다음 연결부터 적용)", "CarPlay climate · Reconnect to apply");
-        if ("idle".equals(s)) return t("CarPlay 공조 상태: 대기 중 (연결 이력 없음)", "CarPlay climate · No previous connection");
+        if ("idle".equals(s)) return t("CarPlay 공조 상태: 응답 대기 중", "CarPlay climate · Waiting for response");
         if ("no_offer".equals(s)) return t("CarPlay 공조 상태: 연결됨 · iPhone이 공조 프로토콜을 제안하지 않음 (iOS 26 이상 필요)", "Connected. iPhone did not offer climate. Requires iOS 26 or later.");
         if ("setup_only".equals(s)) return t("CarPlay 공조 상태: SETUP 활성 · 데이터 스트림 대기", "CarPlay climate · SETUP active, waiting for data");
         if ("active".equals(s)) return t("CarPlay 공조 상태: 활성 (스트림 연결됨)", "CarPlay climate · Stream connected");
@@ -640,65 +726,120 @@ final class StatusModel {
         return out.toString();
     }
 
-    /** ui-state의 lp_safe 또는 livepatch-status의 safe에서 안전 모드 상태를 읽는다. */
+    // ui-state uses lp_* and livepatch-status uses plain keys. Never
+    // combine partial replies from the two forms to manufacture a pass.
+    private String patchValue(String name) {
+        return get(values.containsKey("lp_wrapper") ? "lp_" + name : name, "");
+    }
+
     boolean livepatchSafe() {
-        return "1".equals(get("lp_safe", get("safe", "0")));
+        return on(values.containsKey("lp_safe") ? "lp_safe" : "safe");
     }
 
     enum PatchState { UNKNOWN, SAFE, HEALTHY, COMPATIBLE, FAULT }
 
-    private int patchCount(String name) {
-        return number("lp_" + name, number(name, 0));
+    static int countValue(String text) {
+        if (text.length() < 1 || text.length() > 4 || (text.length() > 1 && text.charAt(0) == '0')) return -1;
+        int value = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') return -1;
+            value = value * 10 + c - '0';
+        }
+        return value;
     }
 
-    PatchState patchState() {
-        String wrapper = get("lp_wrapper", get("wrapper", "unknown"));
-        if (!"0".equals(wrapper) && !"1".equals(wrapper)) return PatchState.UNKNOWN;
-        if (livepatchSafe()) return PatchState.SAFE;
-        int mounts = patchCount("mounted_total"), farms = patchCount("farmed_total");
-        if ("1".equals(wrapper) && patchCount("unmounted") == 0 && mounts + farms > 0
-                && patchCount("mounted_ok") == mounts && patchCount("farmed_ok") == farms) {
-            return "compat".equals(get("compat_tier", "")) ? PatchState.COMPATIBLE : PatchState.HEALTHY;
+    // A reply is immutable. Count it once even when several visible
+    // controls need its summary, badges and group colors on a refresh.
+    private static final class PatchCounts {
+        final String wrapper;
+        final int mounts, mounted, farms, farmed, missing;
+        final boolean complete, compat;
+        final PatchState state;
+
+        PatchCounts(StatusModel s) {
+            wrapper = s.patchValue("wrapper");
+            String safe = s.patchValue("safe");
+            mounts = countValue(s.patchValue("mounted_total"));
+            mounted = countValue(s.patchValue("mounted_ok"));
+            farms = countValue(s.patchValue("farmed_total"));
+            farmed = countValue(s.patchValue("farmed_ok"));
+            missing = countValue(s.patchValue("unmounted"));
+            compat = "compat".equals(s.get("compat_tier", ""));
+            complete = mounts + farms > 0 && mounted >= 0 && mounted <= mounts
+                    && farmed >= 0 && farmed <= farms && missing == mounts - mounted + farms - farmed;
+            if (s.livepatchSafe()) state = PatchState.SAFE;
+            else if ("0".equals(wrapper)) state = PatchState.FAULT;
+            else if (!"1".equals(wrapper) || !("0".equals(safe) || "off".equals(safe)) || !complete)
+                state = PatchState.UNKNOWN;
+            else if (missing != 0) state = PatchState.FAULT;
+            else state = compat ? PatchState.COMPATIBLE : PatchState.HEALTHY;
         }
-        return PatchState.FAULT;
+
+        String applied() { return (mounted + farmed) + "/" + (mounts + farms); }
     }
+
+    private PatchCounts patchCounts;
+
+    private PatchCounts patch() {
+        if (patchCounts == null) patchCounts = new PatchCounts(this);
+        return patchCounts;
+    }
+
+    PatchState patchState() { return patch().state; }
 
     String livepatchSummary() {
-        PatchState state = patchState();
-        if (state == PatchState.UNKNOWN) return t("LivePatch 상태: 확인 불가", "LivePatch status unavailable");
-        if (state == PatchState.SAFE) return t("LivePatch 상태: 안전 모드 (순정 부팅 중 · 단풍 패치 비활성)", "Safe mode · Stock boot, Danpung patches off");
-        String counts = t("마운트 ", "Mounts ") + patchCount("mounted_ok") + "/" + patchCount("mounted_total")
-                + t(" · 팜 ", " · Farm ") + patchCount("farmed_ok") + "/" + patchCount("farmed_total");
-        String compat = "compat".equals(get("compat_tier", "")) ? t(" · 미명시 한국 차량 호환 적용", " · Compatibility for unlisted Korean model") : "";
-        if (state == PatchState.FAULT) {
-            return t("LivePatch 상태: 점검 필요 (래퍼 ", "LivePatch needs attention (wrapper ") + get("lp_wrapper", get("wrapper", "?")) + " · " + counts
-                    + t(" · 미적용 ", " · Missing ") + patchCount("unmounted") + compat + ")";
-        }
-        return t("LivePatch 상태: 정상 (", "LivePatch OK (") + counts + compat + ")";
+        PatchCounts p = patch();
+        if (p.state == PatchState.UNKNOWN) return t("적용 상태를 확인할 수 없습니다.", "Application status unavailable.");
+        if (p.state == PatchState.SAFE) return t("안전 모드  ·  순정 상태로 부팅했습니다.", "Safe mode  ·  Stock boot");
+        if (!"1".equals(p.wrapper)) return t("LivePatch 실행 상태를 확인하세요.", "Check whether LivePatch is running.");
+        String counts = t("적용 확인  ", "Applied  ") + p.applied();
+        if (p.state == PatchState.FAULT) counts += t("  ·  미확인 ", "  ·  Unconfirmed ") + p.missing;
+        if (p.compat) counts += t("  ·  호환 모드", "  ·  Compatibility mode");
+        return counts;
     }
 
     String livepatchNavNote() {
-        PatchState state = patchState();
-        if (state == PatchState.UNKNOWN) return t("차선 · 연결 · 상태 · 무결성", "Lanes · Link · Status · Integrity");
-        if (state == PatchState.SAFE) return t("안전 모드 (순정)", "Safe mode (stock)");
-        if (state == PatchState.FAULT) return t("점검 필요 (미적용 ", "Check (missing ") + patchCount("unmounted") + ")";
-        String label = state == PatchState.COMPATIBLE ? t("호환 적용 (", "Compatible (") : t("정상 (", "OK (");
-        return label + (patchCount("mounted_ok") + patchCount("farmed_ok")) + "/"
-                + (patchCount("mounted_total") + patchCount("farmed_total")) + ")";
+        PatchCounts p = patch();
+        if (p.state == PatchState.UNKNOWN) return t("적용 미확인", "Not verified");
+        if (p.state == PatchState.SAFE) return t("안전 모드", "Safe mode");
+        if (p.state == PatchState.FAULT)
+            return t("점검 필요", "Check") + (p.complete ? " · " + p.applied() : "");
+        return (p.compat ? t("호환", "Compat.") : t("적용", "Applied")) + " · " + p.applied();
     }
 
     String mountMetric() {
-        PatchState s = patchState();
-        if (s == PatchState.UNKNOWN) return t("확인 중", "Checking");
-        if (s == PatchState.SAFE) return t("안전 모드", "Safe mode");
-        return patchCount("mounted_ok") + " / " + patchCount("mounted_total");
+        PatchCounts p = patch();
+        if (p.state == PatchState.SAFE) return t("안전 모드", "Safe mode");
+        return p.complete && p.state != PatchState.UNKNOWN ? p.mounted + " / " + p.mounts : "—";
     }
 
     String farmMetric() {
-        PatchState s = patchState();
-        if (s == PatchState.UNKNOWN) return t("확인 중", "Checking");
-        if (s == PatchState.SAFE) return t("비활성", "Inactive");
-        return patchCount("farmed_ok") + " / " + patchCount("farmed_total");
+        PatchCounts p = patch();
+        if (p.state == PatchState.SAFE) return t("비활성", "Inactive");
+        return p.complete && p.state != PatchState.UNKNOWN ? p.farmed + " / " + p.farms : "—";
+    }
+
+    boolean groupApplied(boolean additional) {
+        PatchCounts p = patch();
+        if (!"1".equals(p.wrapper) || p.state == PatchState.UNKNOWN || p.state == PatchState.SAFE) return false;
+        return additional ? p.farms > 0 && p.farmed == p.farms : p.mounts > 0 && p.mounted == p.mounts;
+    }
+
+    /** Compact text for the header and sidebar. The recording page keeps the full instruction. */
+    String recordingBadge() {
+        if (jobRunning()) {
+            String kind = get("job_kind", "");
+            if ("check".equals(kind)) return t("변속 확인 중", "Checking gear");
+            if ("livepatch-repair".equals(kind)) return t("다시 빌드 중", "Rebuilding");
+            if ("stop".equals(kind)) return t("기록 종료 중", "Stopping");
+            return "pattern".equals(kind) ? t("패턴 시험 중", "Testing") : t("USB 저장 중", "Saving to USB");
+        }
+        if (on("recording")) return recordingLine();
+        if (on("paused")) return t("상시 기록 쉼", "Paused");
+        if ("low_space".equals(get("alert", ""))) return t("공간 부족", "Low storage");
+        if ("restart_limit".equals(get("alert", ""))) return t("기록 오류", "Log error");
+        return on("unsaved") ? t("USB 저장 대기", "Logs to save") : recordingLine();
     }
 
     /** One large line on the 기록 tab. */
@@ -714,6 +855,7 @@ final class StatusModel {
         if (on("paused")) return t("상시 기록 쉬는 중 (다음 부팅까지)", "Auto recording paused until reboot");
         if ("low_space".equals(get("alert", ""))) return t("저장 공간 부족으로 멈춤", "Stopped · Low storage");
         if ("restart_limit".equals(get("alert", ""))) return t("기록기가 반복 종료되어 멈춤", "Stopped · Repeated recorder exits");
+        if (on("unsaved") && number("incidents", 0) > 0) return t("오류 기록 보관 중", "Error logs pending");
         return on("unsaved") ? t("멈춤, 저장하지 않은 기록 있음", "Stopped · Unsaved logs") : t("기록 중 아님", "Idle");
     }
 
@@ -810,8 +952,57 @@ final class StatusModel {
         return said.length() > 0 ? said : t("응답이 없습니다.\n", "No response.\n");
     }
 
+    // Only the atomic job receipt can confirm a rebuild. Subprocess output
+    // arrives as out= lines, and may include its own progress or status fields.
+    private boolean rebuilt() {
+        return "livepatch-repair".equals(get("kind", "")) && "done".equals(get("job", ""))
+                && "0".equals(get("rc", ""));
+    }
+
+    private String checkedCount() {
+        String counts = get("repair_live", "");
+        int slash = counts.indexOf('/');
+        if (slash < 1 || slash > 4 || counts.length() > 9) return "";
+        try {
+            int live = Integer.parseInt(counts.substring(0, slash));
+            int total = Integer.parseInt(counts.substring(slash + 1));
+            if (live < 0 || total <= 0 || total > 9999 || live > total
+                    || !counts.equals(live + "/" + total)
+                    || ("ok".equals(get("repair_status", "")) && live != total)) return "";
+            return counts;
+        } catch (NumberFormatException invalid) {
+            return "";
+        }
+    }
+
+    boolean repairNeedsAttention() {
+        return rebuilt() && (!"ok".equals(get("repair_status", "")) || checkedCount().length() == 0);
+    }
+
+    private String repairResult() {
+        String state = get("repair_status", "");
+        if ("safe_mode".equals(state)) {
+            return t("다시 빌드 완료 · 안전 모드에서는 패치가 꺼져 있습니다.",
+                     "Rebuilt · Patches are disabled in Safe mode.");
+        }
+        String count = checkedCount();
+        if (count.length() > 0) {
+            if ("ok".equals(state)) {
+                return t("다시 빌드 완료 · 적용 및 무결성 확인 ", "Rebuilt · Verified ") + count;
+            }
+            if ("mismatch".equals(state)) {
+                return t("다시 빌드 완료 · 적용 ", "Rebuilt · Applied ") + count
+                        + t("\n무결성 점검 필요 · 진단에서 무결성을 확인하세요.",
+                            "\nCheck required · Open Integrity in Diagnostics.");
+            }
+        }
+        return t("다시 빌드 완료 · 적용 확인 불가\n진단에서 무결성을 확인하세요.",
+                 "Rebuilt · Application unconfirmed\nOpen Integrity in Diagnostics.");
+    }
+
     /** job-status. Empty while a job has printed nothing yet, so the start text is not blanked. */
     String jobText() {
+        if (rebuilt()) return repairResult();
         String said = outputText();
         if ("lost".equals(get("job", ""))) return said + t("작업이 중간에 끊겨 결과를 확인할 수 없습니다.\n", "Interrupted. Result unavailable.\n");
         if (said.length() == 0 && "done".equals(get("job", "")) && !"0".equals(get("rc", "0"))) return t("작업이 실패했습니다.\n", "Task failed.\n");

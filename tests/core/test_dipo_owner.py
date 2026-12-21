@@ -1296,10 +1296,7 @@ public final class OwnerRegressionSuite {
 
         DanpungProjectionOwner.current = null;
         DanpungProjectionOwner.aaStatusOverride = 0;
-        DanpungProjectionOwner.wirelessEndNs = -1L;
-        DanpungProjectionOwner.keepBtRead = false;
-        DanpungProjectionOwner.keepBtValue = false;
-        DanpungProjectionOwner.keepBtAt = 0L;
+        DanpungProjectionOwner.BtRetention.wirelessEndNs = -1L;
         DanpungProjectionOwner.btAttachPending = false;
         synchronized (DanpungProjectionOwner.actions) {
             DanpungProjectionOwner.actions.manager = null;
@@ -1770,7 +1767,7 @@ public final class OwnerRegressionSuite {
         check(!DanpungProjectionOwner.cpHoldReconnectScreen(svc),"known different peer must not inherit a hold");
         DanpungProjectionOwner.handshake(A);
         check(DanpungProjectionOwner.cpHoldReconnectScreen(svc),"a fresh same-user handshake recognizes the recovery before details");
-        check(!new DanpungProjectionOwner.ResumeIntent(null,false,false).matches(null),
+        check(!new DanpungProjectionOwner.ResumeIntent(null,false,false,0).matches(null),
                 "unattributed session has no reusable screen/audio choice");
 
         // V039 screen ownership 1 can coexist with a different foreground Activity and CP music.
@@ -1804,11 +1801,142 @@ public final class OwnerRegressionSuite {
             ops.clock.advance(1600);
             check(ops.enterCalls==0 && ops.playCalls==0,"keep foreground, unknown, wired, user change, guards or stale task: "+scenario);
         }
+        testSamePhoneReturn();
+        testReturningSpp();
         testWirelessAutoOwnership();
         testAutoPlayInterruption();
         testWirelessPolicyLoss();
         DanpungProjectionOwner.AutoCarPlay.useOps(null);
         System.out.println("PASS test06_carplayInitialAutoplayWindow");
+    }
+
+    static void testReturningSpp() {
+        for (String path : new String[]{"ready", "late", "both", "duplicate", "stale", "other",
+                "wrong-user", "aa", "usb", "new-session", "manual", "deleted", "pending",
+                "other-address", "other-transport", "missing", "power", "already-open"}) {
+            reset(false);
+            Bridge.sCpWireless = true; Bridge.sCpClient = true; Bridge.sSession = true; Bridge.sAddr = A;
+            publishSession(A, IDA);
+            Bridge.sBtcm.sppUp.add(A);
+            if ("manual".equals(path)) owner().disconnectRequested = true;
+            DanpungProjectionOwner.finalized(cp, 1);
+            Bridge.sCpWireless = false; Bridge.sCpClient = false; Bridge.sCpConnected = false;
+            Bridge.sSession = false;
+            dipo.active = false;
+            DanpungProjectionOwner.status(cp, 0);
+            drain();
+            Object ticket = DanpungProjectionOwner.queueToken();
+            if (!"ready".equals(path)) {
+                DanpungProjectionOwner.afterBtDetach();
+                DanpungProjectionOwner.afterBtDetach();
+            }
+            if ("stale".equals(path)) DanpungProjectionOwner.bootstrap(B);
+            if ("wrong-user".equals(path)) UserProfileManager.type = 1;
+            if ("aa".equals(path)) DanpungProjectionOwner.aaStatusOverride = 6;
+            if ("usb".equals(path)) Bridge.sUsb = true;
+            if ("new-session".equals(path)) DanpungProjectionOwner.created(cp);
+            if ("deleted".equals(path)) owner().deleted.put(A, Boolean.TRUE);
+            if ("pending".equals(path)) owner().connectRequest = owner().active;
+            if ("other-address".equals(path)) Bridge.sAddr = B;
+            if ("other-transport".equals(path)) Bridge.sCpClient = true;
+            if ("missing".equals(path)) Bridge.sBtcm.sppUp.clear();
+            if ("power".equals(path)) {
+                try {
+                    java.lang.reflect.Field f = owner().getClass().getDeclaredField("wirelessCycle");
+                    f.setAccessible(true); f.setInt(owner(), -2);
+                } catch (Exception error) { throw new AssertionError(error); }
+            }
+            if ("already-open".equals(path)) Bridge.sSession = true;
+            if ("other".equals(path)) {
+                DanpungProjectionOwner.returnWithSpp(B, ticket);
+                Bridge.sBtcm.sppUp.clear();
+            } else if (!"late".equals(path)) {
+                DanpungProjectionOwner.returnWithSpp(A, ticket);
+                if ("duplicate".equals(path)) DanpungProjectionOwner.returnWithSpp(A, ticket);
+            }
+            if ("late".equals(path)) {
+                advance(2999L);
+                check(Bridge.sppUps.isEmpty(), "late detach must wait");
+            }
+            advance(30000L);
+            boolean restore = "ready".equals(path) || "late".equals(path)
+                    || "both".equals(path) || "duplicate".equals(path);
+            check(Bridge.sppUps.size() == (restore ? 1 : 0)
+                    && (!restore || A.equals(Bridge.sppUps.get(0))) && Bridge.scheduled.isEmpty(),
+                    "only the previous live SPP may recover once " + path);
+        }
+    }
+
+    static void testSamePhoneReturn() {
+        for (int minutes : new int[]{1, 5, 15}) for (int screen : new int[]{1, 2})
+        for (String scenario : new String[]{"home", "map", "app", "late-frame", "background",
+                "rear", "front", "call", "power", "dark", "voice", "aa", "unknown", "changed",
+                "late-call", "interrupted", "same-user-new-owner", "radio", "disabled"}) {
+            reset(false);
+            final String test = scenario;
+            FakeAutoOps ops = new FakeAutoOps() {
+                public String prop(String key) {
+                    return "disabled".equals(test) && key.endsWith("autoenter") ? "0" : "1";
+                }
+                public boolean videoSafe(Object s, boolean stopped) {
+                    return !"front".equals(test) && super.videoSafe(s, stopped);
+                }
+                public int getScreen(Object s) {
+                    if ("late-call".equals(test)) phoneCall = 1;
+                    return super.getScreen(s);
+                }
+            };
+            Object svc = new Object();
+            Bridge.sCpWireless = true; Bridge.sCpClient = true; Bridge.sSession = true; Bridge.sAddr = A;
+            publishSession(A, IDA);
+            DanpungProjectionOwner.AutoCarPlay.useOps(ops);
+            ops.foreground = !"background".equals(scenario);
+            ops.musicPlaying = true; ops.mainAudio = 1;
+            DanpungProjectionOwner.cpAutoActivated(svc, 1);
+            // Detach and finalize before the initial fallback can fire.
+            DanpungProjectionOwner.onSppDownDetach(A);
+            DanpungProjectionOwner.cpAutoFinalized(svc);
+            DanpungProjectionOwner.finalized(cp, 1);
+            dipo.active = false; DanpungProjectionOwner.status(cp, 0); drain();
+            Bridge.sCpWireless = false; Bridge.sCpClient = false; Bridge.sSession = false; Bridge.sAddr = null;
+            ops.clock.advance(minutes * 60000L); advance(minutes * 60000L);
+            check(ops.enterCalls == 0 && cp.connects == 0 && Bridge.scheduled.isEmpty(), "no polling during absence");
+            check(DanpungProjectionOwner.allowAuto(A), "unrequested loss accepts the returning bonded peer");
+            Bridge.sCpWireless = true; Bridge.sCpClient = true; Bridge.sSession = true; Bridge.sAddr = A;
+            publishSession(A, IDA);
+            ops.foreground = false; ops.screen = screen;
+            ops.vehicleScreen = "unknown".equals(test) ? null : "map".equals(test) ? "stock.map"
+                    : "app".equals(test) ? "other.app" : "stock.home";
+            ops.sample = new DanpungProjectionOwner.ScreenSample(1, 1, "late-frame".equals(test) ? 1 : 3);
+            ops.rearView = "rear".equals(test); ops.phoneCall = "call".equals(test) ? 1 : 0;
+            ops.powerOff = "power".equals(test); ops.screenOn = !"dark".equals(test);
+            ops.siri = "voice".equals(test);
+            if ("aa".equals(test)) DanpungProjectionOwner.aaStatusOverride = 6;
+            if ("radio".equals(test)) { ops.vehicleMode = 2; ops.musicPlaying = false; }
+            String label = test + " " + minutes + "min screen=" + screen;
+            boolean allow = "home".equals(test) || "map".equals(test) || "app".equals(test)
+                    || "late-frame".equals(test) || "radio".equals(test);
+            boolean initial = allow || "changed".equals(test) || "late-call".equals(test)
+                    || "interrupted".equals(test) || "same-user-new-owner".equals(test);
+            check(DanpungProjectionOwner.cpAllowAutoEnterInit(svc) == initial
+                    && DanpungProjectionOwner.cpHoldReconnectScreen(svc) != initial, "return initial " + label);
+            DanpungProjectionOwner.cpAutoActivated(svc, 1);
+            DanpungProjectionOwner.cpAutoActivated(svc, 1);
+            if ("changed".equals(test)) ops.vehicleScreen = "stock.settings";
+            if ("interrupted".equals(test)) DanpungProjectionOwner.screenInterrupted();
+            if ("same-user-new-owner".equals(test)) DanpungProjectionOwner.created(cp);
+            ops.clock.advance(1200L);
+            if ("late-frame".equals(test) && screen == 1) {
+                check(ops.enterCalls == 0, "wait for first frame");
+                ops.sample = new DanpungProjectionOwner.ScreenSample(1, 1, 3);
+            }
+            ops.clock.advance(14000L);
+            check(ops.enterCalls == (allow ? 1 : 0), "return exactly once " + label);
+            if ("radio".equals(test)) check(ops.focusCalls == 0 && ops.playCalls == 0,
+                    "screen recovery leaves a new radio source alone");
+            DanpungProjectionOwner.cpAutoFinalized(svc);
+            DanpungProjectionOwner.AutoCarPlay.useOps(null);
+        }
     }
 
     static void testAutoPlayInterruption() {
@@ -2884,7 +3012,7 @@ public final class OwnerRegressionSuite {
                 "C2-01(1a-def) B promoted 1x when A hit sessionFailed");
 
         // REPRO-1b: Live published A -> overlapping B created() -> B hits sessionFailed() ->
-        // A finalized(1) at +500ms AND at +15s runs Theme/Climate/keepWirelessBt/Bridge/deferred cleanup!
+        // A finalized(1) at +500ms AND at +15s runs Theme/Climate/Bridge/deferred cleanup!
         for (long lateMs : new long[]{500L, 15000L}) {
             reset(true);
             publishSession(A, IDA);
@@ -2908,13 +3036,11 @@ public final class OwnerRegressionSuite {
                     "C2-01(1b) Theme/Climate finalized 1x on last retiring drain lateMs=" + lateMs
                             + " clim=" + DanpungClimate.finalizedCalls + " th=" + DanpungTheme.channelEndCalls);
             check(!Bridge.sCpClient && Bridge.cpFinalizedCalls == 1, "C2-01(1b) Bridge cleared on drain");
-            check(DanpungProjectionOwner.wirelessEndNs >= 0L && !DanpungProjectionOwner.keepWirelessBt(),
-                    "C2-01(1b) wirelessEndNs set and default keepWirelessBt()==false");
+            check(DanpungProjectionOwner.BtRetention.wirelessEndNs == -1L,
+                  "C2-01(1b) retention timer must be absent even on late finalize");
             SystemProperties.set("persist.danpung.cp.keepbt", "1");
-            DanpungProjectionOwner.keepBtRead = false;
-            check(DanpungProjectionOwner.keepWirelessBt(), "C2-01(1b) keepWirelessBt()==true when cp.keepbt=1");
+            check(!DanpungProjectionOwner.BtRetention.keep(), "C2-01(1b) stale setting cannot override stock BT");
             SystemProperties.set("persist.danpung.cp.keepbt", "");
-            DanpungProjectionOwner.keepBtRead = false;
             check(countEvent("A/0=4") == 1, "C2-01(1b) A/0=4 posted 1x: " + pp.events);
             check(owner().explicitConnect != null && C.equals(owner().explicitConnect.address),
                     "C2-01(1b) deferred C promoted 1x once retiring A drained");
@@ -3020,13 +3146,11 @@ public final class OwnerRegressionSuite {
             check(DanpungTheme.channelEndCalls == 1 && DanpungClimate.finalizedCalls == 1 && DanpungTheme.openSessions() == 0L,
                     "C2-01(1C) Theme/Climate finalized 1x on 2nd sessionFailed lateMs=" + lateMs);
             check(!Bridge.sCpClient && Bridge.cpFinalizedCalls == 1, "C2-01(1C) Bridge cleared on 2nd sessionFailed");
-            check(DanpungProjectionOwner.wirelessEndNs >= 0L && !DanpungProjectionOwner.keepWirelessBt(),
-                    "C2-01(1C) wirelessEndNs set and default keepWirelessBt()==false");
+            check(DanpungProjectionOwner.BtRetention.wirelessEndNs == -1L,
+                  "C2-01(1C) retention timer must be absent even on late finalize");
             SystemProperties.set("persist.danpung.cp.keepbt", "1");
-            DanpungProjectionOwner.keepBtRead = false;
-            check(DanpungProjectionOwner.keepWirelessBt(), "C2-01(1C) keepWirelessBt()==true when cp.keepbt=1");
+            check(!DanpungProjectionOwner.BtRetention.keep(), "C2-01(1C) stale setting cannot override stock BT");
             SystemProperties.set("persist.danpung.cp.keepbt", "");
-            DanpungProjectionOwner.keepBtRead = false;
             check(countEvent("A/0=4") == 1, "C2-01(1C) A/0=4 posted 1x lateMs=" + lateMs + ": " + pp.events);
             check(owner().explicitConnect != null && C.equals(owner().explicitConnect.address),
                     "C2-01(1C) deferred C promoted 1x lateMs=" + lateMs);
@@ -3499,62 +3623,25 @@ public final class OwnerRegressionSuite {
 
     static void testKeepBtDefaultOffAndExplicitOn() {
         reset(false);
-        // 1. keepBtOn(): unset "", "0", "invalid"/"true"/"on" -> false; only explicit "1" -> true
-        SystemProperties.set("persist.danpung.cp.keepbt", "");
-        DanpungProjectionOwner.keepBtRead = false;
-        check(!DanpungProjectionOwner.keepBtOn(), "keepBtOn() unset -> false");
-
-        SystemProperties.set("persist.danpung.cp.keepbt", "0");
-        DanpungProjectionOwner.keepBtRead = false;
-        check(!DanpungProjectionOwner.keepBtOn(), "keepBtOn() 0 -> false");
-
-        for (String bad : new String[]{"invalid", "true", "on", "2"}) {
-            SystemProperties.set("persist.danpung.cp.keepbt", bad);
-            DanpungProjectionOwner.keepBtRead = false;
-            check(!DanpungProjectionOwner.keepBtOn(), "keepBtOn() " + bad + " -> false");
+        check(!DanpungProjectionOwner.BtRetention.RETAIN_BT, "no BT override hook in either build tier");
+        for (String legacy : new String[] {"", "0", "1", "on", "true", "invalid"}) {
+            SystemProperties.set("persist.danpung.cp.keepbt", legacy);
+            Bridge.sCpWireless = true;
+            check(!DanpungProjectionOwner.BtRetention.keep(), "live wireless, legacy value " + legacy);
+            Bridge.sCpWireless = false;
+            DanpungProjectionOwner.BtRetention.wirelessEndNs = System.nanoTime();
+            check(!DanpungProjectionOwner.BtRetention.keep(), "wireless tail, legacy value " + legacy);
+            Bridge.sUsb = true;
+            check(!DanpungProjectionOwner.BtRetention.keep(), "USB, legacy value " + legacy);
+            Bridge.sUsb = false;
         }
-
-        SystemProperties.set("persist.danpung.cp.keepbt", "1");
-        DanpungProjectionOwner.keepBtRead = false;
-        check(DanpungProjectionOwner.keepBtOn(), "keepBtOn() 1 -> true");
-
-        // 2. keepWirelessBt(): live wireless vs 5s tail vs wired sUsb vs expired tail
-        Bridge.sCpWireless = true;
-        Bridge.sUsb = false;
-        SystemProperties.set("persist.danpung.cp.keepbt", "");
-        DanpungProjectionOwner.keepBtRead = false;
-        check(!DanpungProjectionOwner.keepWirelessBt(), "keepWirelessBt() live + unset -> false");
-
-        SystemProperties.set("persist.danpung.cp.keepbt", "0");
-        DanpungProjectionOwner.keepBtRead = false;
-        check(!DanpungProjectionOwner.keepWirelessBt(), "keepWirelessBt() live + 0 -> false");
-
-        SystemProperties.set("persist.danpung.cp.keepbt", "1");
-        DanpungProjectionOwner.keepBtRead = false;
-        check(DanpungProjectionOwner.keepWirelessBt(), "keepWirelessBt() live + 1 -> true");
-
-        // 5s tail after wireless finalize
-        Bridge.sCpWireless = false;
-        Bridge.sUsb = false;
-        DanpungProjectionOwner.wirelessEndNs = System.nanoTime();
-        SystemProperties.set("persist.danpung.cp.keepbt", "0");
-        DanpungProjectionOwner.keepBtRead = false;
-        check(!DanpungProjectionOwner.keepWirelessBt(), "keepWirelessBt() tail + 0 -> false");
-
-        SystemProperties.set("persist.danpung.cp.keepbt", "1");
-        DanpungProjectionOwner.keepBtRead = false;
-        check(DanpungProjectionOwner.keepWirelessBt(), "keepWirelessBt() tail + 1 -> true");
-
-        // Wired session overrides tail even when keepbt=1
-        Bridge.sUsb = true;
-        DanpungProjectionOwner.keepBtRead = false;
-        check(!DanpungProjectionOwner.keepWirelessBt(), "keepWirelessBt() wired sUsb=true -> false");
-
-        // Expired tail (> 5s) -> false even when keepbt=1
-        Bridge.sUsb = false;
-        DanpungProjectionOwner.wirelessEndNs = System.nanoTime() - 6000000000L;
-        DanpungProjectionOwner.keepBtRead = false;
-        check(!DanpungProjectionOwner.keepWirelessBt(), "keepWirelessBt() expired tail -> false");
+        // Positive and negative boundaries of the optional build policy.
+        check(DanpungProjectionOwner.BtRetention.eligible(true, false, -1, 0), "wireless");
+        check(DanpungProjectionOwner.BtRetention.eligible(false, false, 2, 5000000002L), "5 second tail");
+        check(!DanpungProjectionOwner.BtRetention.eligible(false, false, 2, 5000000003L), "expired");
+        check(!DanpungProjectionOwner.BtRetention.eligible(false, true, 2, 3), "wired overrides tail");
+        check(!DanpungProjectionOwner.BtRetention.eligible(false, false, 2, 1), "clock rollback");
+        check(!DanpungProjectionOwner.BtRetention.eligible(false, false, -1, 1), "no previous session");
         System.out.println("PASS testKeepBtDefaultOffAndExplicitOn");
     }
 

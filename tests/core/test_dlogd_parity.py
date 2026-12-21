@@ -3435,6 +3435,39 @@ class RustParityTest(Harness):
         self.assertFalse(live.exists())
         self.assertEqual((outside / "detail.txt").read_bytes(), b"keep")
 
+    def test_air_direction_and_temperature_records_use_their_real_ranges(self):
+        # These two events postdate the frozen shell oracle. Exercise valid
+        # producer rows directly and keep its old invalid table vectors intact.
+        good = [
+            (18, 0, 3, 1, 1), (18, 0, 3, 1, 2), (18, 1, 3, 1, 0),
+            (18, 2, 10, 0, 1), (18, 2, 4, 1, 2), (18, 3, -1, 0, 1),
+            (18, 4, 1, -1, 1), (18, 5, 3, 0, 1), (18, 6, -1, -1, -1),
+            (19, 0, 5, 33, 55), (19, 1, 1, 33, 55), (19, 2, 2, 34, 64),
+            (19, 3, 3, 34, 54), (19, 4, 5, 34, 54), (19, 5, 1, 34, 54),
+        ]
+        bad = [
+            (18, 1073741823, 1073741696, 1073736824, 1073741696),
+            (18, 3, 8, 1, 1), (18, 2, 1, 1, 2), (18, 6, 2, 1, 1),
+            (18, 1, 2, 1, 2), (18, 0, 1, 2, 1), (18, 7, 1, 0, 1),
+            (19, 2, 2, 33, 55), (19, 1, 9, 33, 55), (19, 6, 1, 34, 54),
+        ]
+        cases = [f"src=aa aactl v=1 seq={i} ev={ev} a={a} b={b} c={c} d={d}"
+                 for i, (ev, a, b, c, d) in enumerate(good + bad, 1)]
+        data = encode([tt("DanpungLane", NAVHEAD + row, "I",
+                          stamp_of(ms_of("07:00:00.000") + i * 1000)) for i, row in enumerate(cases)])
+        engines = [self.engine]
+        if arm := os.environ.get("DANPUNG_DCORE_BIN"):
+            self.assertTrue(find_qemu())
+            engines.append(RustEngine(arm, find_qemu()))
+        for engine in engines:
+            with self.subTest(engine=engine.exe):
+                world = self.world()
+                seg = world.seg()
+                result = engine.run(world, "basic", seg, (), data)
+                self.assertEqual(result.rc, 0)
+                rows = (seg / "navlog.txt").read_text().splitlines()
+                self.assertEqual([line.split("DanpungLane: ", 1)[-1] for line in rows], cases[:len(good)])
+
     def test_basic_targeted_parity(self):
         for name, vecs in basic_groups().items():
             with self.subTest(group=name):

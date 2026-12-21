@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import os
 from pathlib import Path
 import plistlib
@@ -6,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 from tests.core.carplay_host_fixture import compile_host
 
@@ -37,6 +40,46 @@ public class CatalogDump {
 }"""
 
 class CarPlayCatalogTest(unittest.TestCase):
+    def test_compact_payloads_restore_the_original_bytes(self):
+        from tools.build import compile_java, jdk
+
+        # These are the original OPACK payloads sent to the phone, independent
+        # of the serializer and the representation used in Danpung's ODEX.
+        expected = [
+            (25682, "0ad87aad9507dc5fd45f479687334a9a1cbf1d7a12674dcb1067e035a56759cc"),
+            (869, "7ed4eaf0a2aa75843abc899a7059f30232be556651ce582baf8688feae197a50"),
+        ]
+        sample = zlib.compress(b"ok")
+        invalid = [b"", b"\x00\x00", b"\x00\x00" + sample, b"\xff\xff" + sample,
+                   b"\x00\x02" + sample[:-1], b"\x00\x01" + sample, b"\x00\x03" + sample,
+                   b"\x00\x02" + sample + b"x", b"\x00\x02" + sample[:-1] + b"\x00"]
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            test = work / "ReadCatalog.java"
+            test.write_text("""package kr.danpung.cpc;
+import java.io.FileOutputStream;
+public class ReadCatalog {
+    public static void main(String[] args) throws Exception {
+        String[] inputs = { VsData.ACCESSORIES, VsData.VALUES };
+        for (int i = 0; i < inputs.length; ++i) {
+            byte[] sample = VsData.bytes(inputs[i]);
+            sample[0] = 0;
+            FileOutputStream output = new FileOutputStream(args[i]);
+            try { output.write(VsData.bytes(inputs[i])); }
+            finally { output.close(); }
+        }
+        for (int i = 2; i < args.length; ++i) {
+            try { VsData.bytes(args[i]); throw new AssertionError("accepted invalid entry " + i); }
+            catch (IllegalArgumentException expected) { }
+        }
+    }
+}""", encoding="utf-8")
+            out = [work / "config", work / "values"]
+            compile_java([ROOT/"src/kr-cpclimate/java/kr/danpung/cpc/VsData.java", test], work/"classes")
+            subprocess.run([jdk("java"), "-cp", work/"classes", "kr.danpung.cpc.ReadCatalog",
+                            *out, *(base64.b64encode(b).decode() for b in invalid)], check=True)
+            self.assertEqual([(p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest()) for p in out], expected)
+
     def test_generated_catalog_is_current(self):
         subprocess.run([sys.executable,"-B",str(ROOT/"toolchain/native-features/cp_catalog.py")],check=True)
 
@@ -164,7 +207,7 @@ class CarPlayCatalogTest(unittest.TestCase):
             harness=wd/"CatalogDump.java";harness.write_text(JAVA,encoding="utf-8")
             src=area/"java/kr/danpung/cpc"
             subprocess.run([java,"com.sun.tools.javac.Main","--release","8","-Xlint:-options","-d",str(wd),
-                            *(str(src/(name+".java")) for name in ("VsData","ClimateMap","CpClimateCatalog","OpackCodec")),str(harness)],check=True)
+                            *(str(src/(name+".java")) for name in ("VsData","ClimateMap","AaClimateMap","CpClimateCatalog","OpackCodec")),str(harness)],check=True)
             full=(1<<22)-1
             cases=[(0,0),(131071,127),(130975,0),(4194207,127),(full,127),(full,0)]+[(1<<n,85) for n in range(22)]
             for mask,steps in cases:

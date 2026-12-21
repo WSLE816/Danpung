@@ -50,6 +50,7 @@ impl PollFd {
 
 extern "C" {
     fn socket(family: i32, kind: i32, protocol: i32) -> i32;
+    fn connect(fd: i32, addr: *const u8, len: u32) -> i32;
     fn bind(fd: i32, addr: *const core::ffi::c_void, size: u32) -> i32;
     fn listen(fd: i32, backlog: i32) -> i32;
     fn accept4(fd: i32, addr: *mut Address, size: *mut u32, flags: i32) -> i32;
@@ -138,15 +139,47 @@ pub fn accept(listener: &UnixListener) -> io::Result<(UnixStream, Cred)> {
         ))?)
     };
     nonblocking(&fd)?;
+    let cred = credentials(fd.as_raw_fd())?;
+    Ok((fd.into(), cred))
+}
+
+fn credentials(fd: RawFd) -> io::Result<Cred> {
     let mut cred = Cred::default();
     let size = std::mem::size_of::<Cred>() as u32;
     let mut len = size;
     // SAFETY: SO_PEERCRED writes at most size_of::<Cred>() bytes. Length is checked below.
-    checked(unsafe { getsockopt(fd.as_raw_fd(), 1, 17, &mut cred, &mut len) })?;
+    checked(unsafe { getsockopt(fd, 1, 17, &mut cred, &mut len) })?;
     if len != size || cred.pid <= 0 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok((fd.into(), cred))
+    Ok(cred)
+}
+
+/// Nonblocking connection to a known, fixed abstract socket in this boot.
+pub fn local_reader(name: &[u8]) -> io::Result<UnixStream> {
+    if name.is_empty() || name.len() > 107 || name.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // A full backlog must not hold up an on-demand USB export.
+    // SAFETY: AF_UNIX with nonblocking stream and close-on-exec flags.
+    let fd = unsafe { socket(1, 1 | 0o4000 | 0o2000000, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: this newly created nonnegative descriptor has no other owner.
+    let stream = UnixStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    let mut addr = AF_UNIX.to_ne_bytes().to_vec();
+    addr.push(0);
+    addr.extend_from_slice(name);
+    // SAFETY: addr holds an initialized AF_UNIX abstract address for the whole syscall.
+    if unsafe { connect(fd, addr.as_ptr(), addr.len() as u32) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(stream)
+}
+
+pub(crate) fn root_peer(stream: &UnixStream) -> bool {
+    credentials(stream.as_raw_fd()).is_ok_and(|c| c.uid == 0 && c.gid == 0)
 }
 
 pub fn wait(fds: &mut [PollFd], ms: i32) -> io::Result<()> {

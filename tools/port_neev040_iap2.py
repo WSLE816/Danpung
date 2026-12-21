@@ -101,6 +101,12 @@ def iap2_helpers(compilation, closure_receipt, donor_sha256, lanes_elf, carplay_
                                    for name in defs),
               "V039 로그 작성자 컴파일·폐포 확인")
         extra.add(Path(observer))
+    shared = "kr/danpung/dnative/NativeFiles.smali"
+    if shared in files:
+        check(wireless_elf and isinstance(files[shared], str) and re.fullmatch("[0-9a-f]{64}", files[shared])
+              and "L" + shared.removesuffix(".smali") + ";" not in pruned,
+              "V039 iAP2 공용 파일 연산의 컴파일·폐포 확인")
+        extra.add(Path(shared))
     check({p.stem for p in excluded} == expected
           and {p.stem for p in helpers - excluded} == {"DIap2Bridge", "DIap2Bridge$1", "DIap2Bridge$Platform"}
           and {"L" + p.with_suffix("").as_posix() + ";" for p in excluded} <= set(pruned),

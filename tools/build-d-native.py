@@ -17,12 +17,11 @@ ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE.parent / "d_native"), str(ROOT / "toolchain/chain"), str(ROOT)]
 from build import DEFAULT_WAVE, PRODUCT_NAMES, build, dcore_metadata, rust_tools, wave_label
 from contract import NATIVE, generate
-from elf import ArmElf, JNI_ROWS, require
+from elf import ArmElf, JNI_ROWS, MAX_DCORE_BYTES, PRODUCT_SIZE_LIMITS, check_product_size, require
 from fetch_tools import DEFAULT_CACHE
 from kitkat_fixture import build_imports, verify_fixture
 
 SCHEMA = NATIVE / "schema/kitkat19_symbols.json"
-MAX_DCORE_BYTES = 1_536 * 1024  # 1.5 MiB (r3: mksh 로직 DCore 통합 여유)
 
 
 def run_text(*args):
@@ -144,7 +143,6 @@ def linux_verify(fixture_dir, output, wave=DEFAULT_WAVE, *, fast=False):
         for version in ("v039", "v040"):
             manifest = verify_fixture(fixture_dir / ("kitkat19-neev-" + version))
             print(f"{version}: 실물 ELF {len(manifest)}개 지문 확인", flush=True)
-    providers = json.loads(SCHEMA.read_bytes())["providers"]
     _, _, lld = rust_tools()
     bundle = Path.home() / "leafia-dev/toolchain"
     tools = [Path.home() / ".cache/danpung/arm-binutils-root", bundle / "arm-binutils-root"]
@@ -165,24 +163,8 @@ def linux_verify(fixture_dir, output, wave=DEFAULT_WAVE, *, fast=False):
             from guest import verify as guest_verify
             guest_verify(scratch, fixture, products, stubs, assembler, lld, qemu)
             print("G-ELF5 OK", flush=True)
-        targets = PRODUCT_NAMES if fast else (*PRODUCT_NAMES, "libDGuest.so")
-        for name in targets:
-            digest = sha(products / name)
-            image = ArmElf(products / name)
-            size = len(image.data)
-            if name.endswith(".so"):
-                needed, undefined = image.verify(providers, lanes=name == "libDLanes.so")
-                print(f"{name} {size} B SHA256={digest} NEEDED={needed} UND={undefined}", flush=True)
-                if name == "libDLanes.so":
-                    print("G-ELF6 libDLanes.so svc #0=0", flush=True)
-                if name in JNI_ROWS:
-                    print(f"G-ELF6 {name} .dynsym=JNI_OnLoad · DPJNI01={len(JNI_ROWS[name])}", flush=True)
-            else:
-                require(image.kind == 2 and all(p[0] not in (2, 3) for p in image.ph), "DCore 정적 ELF")
-                sections = {n: s[5] for n, s in image.sections.items() if n}
-                print(f"{name} {size} B SHA256={digest} sections={sections}", flush=True)
-                require(size <= MAX_DCORE_BYTES, f"DCore {MAX_DCORE_BYTES:,} B 상한")
-                subprocess.run([qemu, products / name, "selftest"], check=True, timeout=15)
+        verify_static_products(products, include_guest=not fast)
+        subprocess.run([qemu, products / "bin/DCore", "selftest"], check=True, timeout=15)
         print("G-ELF2/3/6 OK (WSL Linux 단일 호스트)", flush=True)
         pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
         mismatches = [name for name in PRODUCT_NAMES if sha(products / name) != pins.get("d-native/" + name)]
@@ -398,12 +380,14 @@ def find_pinned_prebuilt(
     return None
 
 
-def verify_static_products(products: Path) -> None:
+def verify_static_products(products: Path, *, include_guest: bool = False) -> None:
     """순수 Python ELF 파서로 DSO/DCore 정적 게이트(G-ELF2/3/6)를 검증한다."""
     providers = json.loads(SCHEMA.read_bytes())["providers"]
-    for name in PRODUCT_NAMES:
-        digest = sha(products / name)
+    require(set(PRODUCT_NAMES) == set(PRODUCT_SIZE_LIMITS), "D-native 제품과 크기 예산 목록 불일치")
+    targets = (*PRODUCT_NAMES, "libDGuest.so") if include_guest else PRODUCT_NAMES
+    for name in targets:
         image = ArmElf(products / name)
+        digest = hashlib.sha256(image.data).hexdigest()
         size = len(image.data)
         if name.endswith(".so"):
             needed, undefined = image.verify(providers, lanes=name == "libDLanes.so")
@@ -414,8 +398,12 @@ def verify_static_products(products: Path) -> None:
                 print(f"G-ELF6 {name} .dynsym=JNI_OnLoad · DPJNI01={len(JNI_ROWS[name])}", flush=True)
         else:
             require(image.kind == 2 and all(p[0] not in (2, 3) for p in image.ph), "DCore 정적 ELF")
-            require(size <= MAX_DCORE_BYTES, f"DCore {MAX_DCORE_BYTES:,} B 상한")
-            print(f"{name} {size} B SHA256={digest} (정적 ELF 검증 통과)", flush=True)
+            check_product_size(name, size)
+            sections = {n: s[5] for n, s in image.sections.items() if n}
+            print(f"{name} {size} B SHA256={digest} sections={sections}", flush=True)
+        if name in PRODUCT_SIZE_LIMITS:
+            limit = PRODUCT_SIZE_LIMITS[name]
+            print(f"G-ELF6 {name} {size:,}/{limit:,} B · 여유 {limit - size:,} B", flush=True)
 
 
 def try_windows_pinned_reuse(args) -> bool:

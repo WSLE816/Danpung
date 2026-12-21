@@ -89,7 +89,7 @@ public final class ManagerR2Test {
                     && StatusModel.parse("cpcc_preset_" + slot + "=v1:0").userPreset(true, slot).equals("v1:0"));
         }
         check("CarPlay audio tuning has no public control", Bridge.allowedAction("diag health")
-                && Bridge.allowedAction("set cp_keepbt off")
+                && !Bridge.allowedAction("set cp_keepbt off")
                 && !Bridge.allowedAction("set cp_nav_audio default")
                 && !Bridge.allowedAction("set cp_nav_audio pcm")
                 && !Bridge.allowedAction("set cp_nav_audio grace"));
@@ -825,6 +825,7 @@ class AaClimateManagerR2Test(unittest.TestCase):
                 MANAGER_SRC / "Scenarios.java",
                 MANAGER_SRC / "Bridge.java",
                 LANES_SRC / "DanpungCcProto.java",
+                LANES_SRC / "NativeFiles.java",
                 LANES_SRC / "DAaBridge.java",
                 LANES_SRC / "stubs/android/os/SystemProperties.java",
                 driver,
@@ -1186,7 +1187,7 @@ public final class UxComponentsHostTest {
                 && DanpungColors.MAPLE == 0xffe2552d
                 && DanpungColors.MAPLE_DEEP == 0xffb93a1f
                 && DanpungColors.AMBER == 0xfff29b38
-                && DanpungColors.CRIMSON == 0xffd94444
+                && DanpungColors.CRIMSON == 0xffff7e76
                 && DanpungColors.EMERALD == 0xff34d399
                 && DanpungColors.SKY == 0xff38bdf8
                 && DanpungColors.CLEAR == 0x00000000);

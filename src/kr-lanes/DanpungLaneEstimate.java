@@ -3,6 +3,7 @@ package kr.danpung;
 
 import android.os.SystemProperties;
 import java.util.Arrays;
+import kr.danpung.dnative.DLanesBridge;
 import kr.danpung.dnative.DLanesCodec;
 
 /**
@@ -11,13 +12,9 @@ import kr.danpung.dnative.DLanesCodec;
  */
 final class DanpungLaneEstimate {
     static final String KEY = "sys.danpung.aaroute";
-    private static final long MAX_SKEW = 2500, SIMULTANEOUS = 250;
-    // Compare in km/h * ms. Allow one additional OEM countdown quantum
-    // between a possible turn and an earlier, through-only junction.
-    private static final int TURN_M = 25, THROUGH_M = TURN_M + 10;
+    private static final long SIMULTANEOUS = 250;
     private static final int COUNTDOWN_DRIFT_M = 20, CLEARANCE_M = 10, BRIDGED = 8;
     private static final long STEP_REFRESH_MS = 2000, BRIDGE_MS = 3500, NEXT_TICK_MS = 500;
-    private static final int STALE_MARGIN_KMH = 144; // additional 40 m/s of separation while AA is quiet
     private static String used, retired;
     private static int previousFamily;
     private static Reversal pending;
@@ -162,31 +159,18 @@ final class DanpungLaneEstimate {
 
     /** Direction bits (S/R/L/U = 1/2/4/8). Zero protects unknown or already marked lanes. */
     static int choices(byte[] f) {
-        if (!DanpungLane.stockFrame(f)) return 0;
-        int count = DanpungLane.lanes(f);
-        // F1[2] draws the pocket brackets. Its two nibbles mark dividers
-        // from the left and right edges, independently of the arrow colours.
-        // Keep this byte verbatim, including a bracket on a straight lane.
-        int pockets = f[2] & 255;
-        int left = 32 - Integer.numberOfLeadingZeros(pockets >>> 4);
-        int right = 32 - Integer.numberOfLeadingZeros(pockets & 15);
-        if (left + right >= count) return 0;
-        int mask = 0;
-        for (int lane = 0; lane < count; lane++) {
-            int state = f[3 + lane] & 255;
-            int at = 19 + lane * 3;
-            int a = f[at] & 255, b = f[at + 1] & 255, c = f[at + 2] & 255;
-            if (state != (c != 0 ? 21 : b != 0 ? 5 : 1) || !DLanesCodec.knownGroup(a, b, c)) return 0;
-            mask |= (1 << DLanesCodec.family(a)) | (1 << DLanesCodec.family(b)) | (1 << DLanesCodec.family(c));
-        }
-        return mask >>> 1;
+        return DLanesBridge.stockDirections(f);
     }
 
     static int matchStage() { return matchStage; }
 
     /** Diagnostic only. White through arrows count only when other directions were dimmed. */
     static int selected(byte[] layout, byte[] displayed) {
-        if (choices(layout) == 0 || !DanpungLane.stockFrame(displayed) || layout[1] != displayed[1]) return 0;
+        return selected(layout, displayed, choices(layout));
+    }
+
+    static int selected(byte[] layout, byte[] displayed, int directions) {
+        if (directions == 0 || !DanpungLane.stockFrame(displayed) || layout[1] != displayed[1]) return 0;
         boolean changed = false, through = false;
         for (int i = 0; i < DanpungLane.lanes(displayed); i++) {
             int colour = displayed[3 + i] & 3;
@@ -240,37 +224,21 @@ final class DanpungLaneEstimate {
         String route = f[1] + ":" + f[2] + ":" + f[4] + ":" + family + ":" + f[11] + ":" + f[12]
                 + ":" + min + ":" + max;
         int speed = DanpungStandard.speedNow(now);
-        long skew = stockAt - measured, age = now - measured;
-        boolean passed = speed > 0 && (age * speed >= phone * 3600L
-                || (now - stockAt) * speed >= stock * 3600L);
-        if (passed && !matchedStopped) return 0;
-        if (!paired || speed != 0 && (age > DanpungStockLanes.LABEL_MS || now - stockAt > MAX_SKEW))
+        int flags = (paired ? DLanesBridge.PAIRED : 0) | (matchedStopped ? DLanesBridge.STOPPED : 0);
+        if (through && family != DanpungLane.FAM_U && used == null && (available & 1) != 0)
+            flags |= DLanesBridge.ALLOW_THROUGH;
+        if ((available & (1 << (family - 1))) != 0) flags |= DLanesBridge.ALLOW_TURN;
+        if (matchedChoice == family) flags |= DLanesBridge.SAME_TURN;
+        // Both ages were checked against HOLD_MS before narrowing to 32 bits.
+        int decision = DLanesBridge.compareJunction(stock, phone, (int) (now - stockAt),
+                (int) (now - measured), speed, min, max, flags);
+        if (decision >= 0) matchStage = 6;
+        if (decision == DLanesBridge.BRIDGE_AGE || decision == DLanesBridge.BRIDGE_DRIFT)
             return bridge(route, id, stock, phone, now, speed, stockAt, measured);
-        if (speed < 0 && (age > MAX_SKEW || Math.abs(skew) > SIMULTANEOUS)) return 0;
-        long delta = ((long) phone - stock) * 3600L - skew * Math.max(speed, 0);
-        if (passed) return 0;
-        // At kilometre scale either source can report in 100 m increments.
-        // Demand extra separation and do not infer the exact turn from such a pair.
-        int coarse = (phone >= 1000 ? 100 : 0) + (stock >= 1000 ? 100 : 0);
-        // AA can repeat a rounded kilometre value or hold a camera warning.
-        // Require increasingly strong evidence for through travel during this
-        // gap. Never loosen the freshness requirement for a turn.
-        boolean delayed = speed > 0 && age > MAX_SKEW;
-        long margin = (THROUGH_M + coarse) * 3600L + (delayed ? age * STALE_MARGIN_KMH : 0L);
-        matchStage = 6; // distance comparison and permitted directions
-        if (delta > margin) {
-            // A pass-through is not the phone's turn. Do not retire that turn when
-            // this strip ends, even across several junctions with the same AA step.
-            if (through && family != DanpungLane.FAM_U && used == null && (available & 1) != 0)
-                return confirm(route, id, stock, phone, now, speed, DanpungLane.FAM_S);
-        }
-        if (delayed || coarse != 0 || delta < Math.max(-TURN_M, min) * 3600L
-                || delta > Math.min(TURN_M, max) * 3600L || (available & (1 << (family - 1))) == 0) {
-            if (matchedChoice == family && coarse == 0 && delta >= min * 3600L && delta <= max * 3600L
-                    && Math.abs(delta) <= (TURN_M + COUNTDOWN_DRIFT_M) * 3600L)
-                return bridge(route, id, stock, phone, now, speed, stockAt, measured);
-            return 0;
-        }
+        // A pass-through does not retire the phone's next turn at this junction.
+        if (decision == DLanesBridge.THROUGH)
+            return confirm(route, id, stock, phone, now, speed, DanpungLane.FAM_S);
+        if (decision != DLanesBridge.TURN) return 0;
         if (used != null && family != previousFamily) {
             // Both pairs must pass the normal receipt, geometry, distance and
             // freshness checks. A new writer or route needs its own junction.
@@ -302,25 +270,9 @@ final class DanpungLaneEstimate {
             if (match == 0) return layout;
             boolean bridged = matchStage == BRIDGED;
             matchStage = 7; // codec
-            byte[] out = new byte[layout.length];
-            // At earlier junctions straight is permitted (white), not the next turn
-            // (cyan). Both modes dim nonmatching arrows, including side branches.
-            int colored = DanpungLane.colour(layout, match, 2, match != DanpungLane.FAM_S, out);
-            if (colored <= 0) return layout;
+            byte[] out = DLanesBridge.renderJunction(layout, match);
+            if (out == null) return layout;
             matchStage = bridged ? BRIDGED : 0;
-            // The cluster masks a cyan branch behind a grey stem (0x0b).
-            // The generic codec protects that branch with a white stem, which
-            // would still suggest driving straight. For the estimate only, show
-            // the matching branch alone on those compound lanes.
-            int count = match == DanpungLane.FAM_S ? 0 : DanpungLane.lanes(out);
-            for (int lane = 0; lane < count; lane++) {
-                int state = out[3 + lane] & 255;
-                if ((state & 3) != 1 || ((state >> 2) & 3) != 2 && ((state >> 4) & 3) != 2) continue;
-                int at = 19 + 3 * lane;
-                out[3 + lane] = 2;
-                out[at] = (byte) (match == DanpungLane.FAM_R ? 3 : match == DanpungLane.FAM_L ? 7 : 5);
-                out[at + 1] = out[at + 2] = 0;
-            }
             rendered = true;
             return out;
         } catch (Throwable unavailable) { return layout; }

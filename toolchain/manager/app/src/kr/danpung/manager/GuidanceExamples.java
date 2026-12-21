@@ -68,9 +68,13 @@ final class GuidanceExamples extends LinearLayout {
         if (preset != null) return;
         GuidancePreview fresh = new GuidancePreview(status, null);
         int index = selected;
-        if (scenes.length == 2 && preview != null) {
-            if (fresh.arrival != preview.arrival && preview.arrival >= 0) index = 0;
-            if (fresh.tunnel != preview.tunnel && preview.tunnel >= 0) index = 1;
+        if (preview != null && scenes[index] != GuidanceDiagram.SPLIT) {
+            boolean arrivalChanged = fresh.arrival != preview.arrival && preview.arrival >= 0;
+            boolean tunnelChanged = fresh.tunnel != preview.tunnel && preview.tunnel >= 0;
+            for (int i = 0; i < scenes.length; i++) {
+                if (arrivalChanged && (scenes[i] == GuidanceDiagram.ARRIVAL || scenes[i] == GuidanceDiagram.CRAWL)) index = i;
+                if (tunnelChanged && scenes[i] == GuidanceDiagram.TUNNEL) index = i;
+            }
         }
         preview = fresh;
         select(index);
@@ -96,6 +100,8 @@ final class GuidanceExamples extends LinearLayout {
         switch (scene) {
             case GuidanceDiagram.TUNNEL: return t("터널 정체", "In traffic");
             case GuidanceDiagram.ARRIVAL: return t("도착 안내", "Arrival");
+            case GuidanceDiagram.CRAWL: return t("저속 도착", "Slow approach");
+            case GuidanceDiagram.SPLIT: return t("순정 분할", "Split screen");
             case GuidanceDiagram.LANES: return t("추천 차선", "Lanes");
             case GuidanceDiagram.GAP: return t("수신 중단", "Signal gap");
             case GuidanceDiagram.FORK: return t("갈림길", "Forks");

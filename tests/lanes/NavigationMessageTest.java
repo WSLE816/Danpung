@@ -90,7 +90,7 @@ public final class NavigationMessageTest {
         return s.toString();
     }
     private static int event(Object receiver, String text, int kind, int ev, int angle, int number) {
-        return DanpungNav.accept(receiver, text, kind, ev, angle, number, now);
+        return DanpungNav.accept(receiver, text, kind, ev, angle, number, now, false, DanpungNavBridge.SHAPE_COUNTER);
     }
     private static int begin(Object receiver, int kind, byte[] bytes) {
         return event(receiver, "", kind, DanpungNav.BEGIN, bytes.length, crc(bytes));
@@ -110,7 +110,7 @@ public final class NavigationMessageTest {
     private static int end(Object receiver, int kind, byte[] bytes) {
         return event(receiver, "", kind, DanpungNav.END, bytes.length, crc(bytes));
     }
-    private static int deliver(Object receiver, int kind, byte[] bytes) {
+    static int deliver(Object receiver, int kind, byte[] bytes) {
         int r = begin(receiver, kind, bytes);
         if (r < 0) return r;
         r = chunks(receiver, kind, bytes);

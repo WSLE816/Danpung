@@ -11,6 +11,7 @@ use d_kitkat_rt::jni::{JavaVm, JniEnv};
 
 mod hub;
 mod switch;
+mod tbt_display;
 mod tbt_distance;
 mod tbt_progress;
 mod tbt_turn;
@@ -43,6 +44,7 @@ extern "system" fn decide(
         70..=74 => tbt_turn::decide(op, a, b, c, d, x, y),
         75..=79 | 90..=93 => tbt_progress::decide(op, a, b, c, d, x, y),
         80..=89 => tbt_distance::decide(op, a, b, c, d, x, y),
+        94 if d == 0 && y == 0 => tbt_display::facts(a, b, c, x),
         1..=9 | 40..=59 => switch::decide(op, a, b, c, d, x, y),
         10..=19 => wireless_aa::decide(op, a, b, c, d, x, y),
         20..=29 => wireless_cp::decide(op, a, b, c, d, x, y),

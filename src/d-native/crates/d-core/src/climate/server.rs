@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod input;
 mod panel;
 
 use super::domain::{Call, ClimateStateCore, Command};
@@ -7,7 +8,7 @@ use super::platform::{self, Cred, PollFd, IN, OUT};
 use super::storage::{self, Bound, Cache, Probe, TxRing};
 use d_climate_wire::{
     dcc4::{self, word},
-    status, CallerRole, Dcb1, Dcl1, MethodId, OemService, Protocol, HEADER_BYTES, MAX_PAYLOAD,
+    status, CallerRole, Dcb1, Dcl1, MethodId, OemService, Protocol,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -77,34 +78,6 @@ impl Peer {
         let n = msg.encode(&mut buf).ok();
         self.queue(&buf, n);
     }
-    fn read_frames(&mut self) -> io::Result<Vec<Vec<u8>>> {
-        // 한 피어가 poll 한 회에 처리할 수 있는 입력을 제한한다.
-        let mut bytes = [0; 4096];
-        let n = self.socket.read(&mut bytes)?;
-        if n == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        self.input.extend_from_slice(&bytes[..n]);
-        let mut cursor = 0;
-        let mut frames = Vec::new();
-        while self.input.len() - cursor >= HEADER_BYTES {
-            let hdr = self
-                .proto
-                .decode_header(&self.input[cursor..])
-                .map_err(|_| io::ErrorKind::InvalidData)?;
-            let end = cursor + HEADER_BYTES + usize::from(hdr.len);
-            if self.input.len() < end {
-                break;
-            }
-            frames.push(self.input[cursor..end].to_vec());
-            cursor = end;
-        }
-        self.input.drain(..cursor);
-        if self.input.len() >= MAX_PAYLOAD + HEADER_BYTES {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(frames)
-    }
 }
 
 const GATE_METHODS: [MethodId; 5] = [
@@ -143,6 +116,11 @@ impl DrivingSafetyGate {
             .take(if role == CallerRole::Aa { 5 } else { 2 })
             .map(|m| Call::new(m, &[]))
     }
+    fn for_display(&self, mut reading: Snapshot, role: CallerRole, now: Instant) -> Snapshot {
+        ClimateStateCore::set_write_mode(&mut reading.1, self.mode(role, now, true));
+        reading
+    }
+
     fn mode(&self, role: CallerRole, now: Instant, display: bool) -> i32 {
         let fresh = |i: usize| {
             self.values[i]
@@ -178,6 +156,7 @@ struct Request {
 }
 struct Confirmation {
     command: Command,
+    step_option: Option<i32>,
     role: CallerRole,
     started: Instant,
     next: Instant,
@@ -405,7 +384,13 @@ impl Server {
         })
     }
     fn snapshot(&self, role: CallerRole, now: Instant) -> Snapshot {
-        let mut words = self.core.words(self.gate.mode(role, now, true));
+        self.gate.for_display(self.reading(now), role, now)
+    }
+
+    // Shared only within a single event pass. A reading is always read-only
+    // until the current peer's gate is evaluated for the same instant.
+    fn reading(&self, now: Instant) -> Snapshot {
+        let mut words = self.core.words(0);
         if self.bridge.is_none() || words[word::STATUS] == 3 {
             words[word::STATUS] = 3;
             words[word::WHY] = WHY_UNAVAILABLE;
@@ -941,6 +926,7 @@ impl Server {
                 if let Some(command) = self.queue.command.take() {
                     self.queue.confirm = Some(Confirmation {
                         command,
+                        step_option: r.step_option,
                         role,
                         started: now,
                         next: now + Duration::from_millis(CONFIRM_GAPS[0]),
@@ -1069,6 +1055,8 @@ impl Server {
                 && c.round >= CONFIRM_GAPS.len()
                 && c.reads.is_empty()
                 && missed
+                // A service change invalidates any delayed BCM fallback, too.
+                && self.core.step_option(c.command.op) == c.step_option
                 && self.gate.mode(c.role, now, false) != 0
             {
                 if let Some(call) = c
@@ -1139,6 +1127,37 @@ impl Server {
             }
         }
     }
+    // Prepare one set of readings per tick. Keep each subscription's
+    // permissions, elapsed time limits and last delivered value independent.
+    fn publish_changes(&mut self, now: Instant) -> bool {
+        let reading = self.reading(now);
+        let mut pending = false;
+        let mut sent = false;
+        for p in self.peers.values_mut().filter(|p| p.subscribed) {
+            let Some((role, _)) = p.auth else { continue };
+            let snap = self.gate.for_display(reading, role, now);
+            if p.last == Some(snap) {
+                continue;
+            }
+            if now < self.next_event {
+                pending = true;
+                continue;
+            }
+            p.client(Dcl1::Evt {
+                seq: self.seq,
+                caps_mask: snap.0,
+                words: snap.1,
+            });
+            p.last = Some(snap);
+            sent = true;
+        }
+        if sent {
+            self.seq = self.seq.wrapping_add(1);
+            self.next_event = now + EVT_RATE;
+        }
+        pending
+    }
+
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         let dead: Vec<_> = self
             .peers
@@ -1191,35 +1210,8 @@ impl Server {
             self.disk.save(&self.core.cache);
             self.cache_due = None;
         }
-        let aa = self.snapshot(CallerRole::Aa, now);
-        let cp = self.snapshot(CallerRole::Cp, now);
-        let mut pending = false;
-        let mut sent = false;
-        for p in self.peers.values_mut().filter(|p| p.subscribed && !self.refreshing_after_idle) {
-            let snap = if matches!(p.auth, Some((CallerRole::Aa, _))) {
-                aa
-            } else {
-                cp
-            };
-            if p.last == Some(snap) {
-                continue;
-            }
-            if now < self.next_event {
-                pending = true;
-                continue;
-            }
-            p.client(Dcl1::Evt {
-                seq: self.seq,
-                caps_mask: snap.0,
-                words: snap.1,
-            });
-            p.last = Some(snap);
-            sent = true;
-        }
-        if sent {
-            self.seq = self.seq.wrapping_add(1);
-            self.next_event = now + EVT_RATE;
-        }
+        let subscribed = self.peers.values().any(|p| p.subscribed);
+        let pending = subscribed && !self.refreshing_after_idle && self.publish_changes(now);
         let mut next = self.cache_due;
         let mut wake = |time: Instant| {
             next = Some(next.map_or(time, |t| t.min(time)));
@@ -1279,7 +1271,7 @@ impl Server {
             wake(p.hello_due);
         }
         // 브리지 조회가 지연되어도 CAN_WRITE 스냅샷의 1초 TTL은 만료된다.
-        if self.peers.values().any(|p| p.subscribed) {
+        if subscribed {
             for (_, t) in self.gate.values.iter().flatten() {
                 if *t + FRESH > now {
                     wake(*t + FRESH);
@@ -1293,14 +1285,14 @@ impl Server {
         }
         next
     }
-    fn peer_ready(&mut self, poll: &PollFd, now: Instant) {
+    fn peer_ready(&mut self, poll: &PollFd, now: Instant, batch: &mut input::FrameBatch) {
         let fd = poll.fd;
         if let Some(p) = self.peers.get_mut(&fd) {
             if poll.revents & IN != 0 {
-                match p.read_frames() {
+                match batch.read(&mut p.socket, p.proto, &mut p.input) {
                     Ok(frames) => {
                         for f in frames {
-                            if !self.frame(fd, &f, Instant::now()) {
+                            if !self.frame(fd, f, Instant::now()) {
                                 self.remove(fd, now);
                                 return;
                             }
@@ -1590,12 +1582,87 @@ impl Drop for BinderRuntime {
     }
 }
 
+// A one-way, root-only snapshot. No requests are parsed, no command or
+// subscription is issued and a slow reader cannot hold the climate loop.
+fn diagnostic_name() -> String {
+    let mut name = "kr.danpung.seat-report-v1".to_owned();
+    if let Ok(suffix) = std::env::var("DANPUNG_CLIMATE_SOCKET_SUFFIX") {
+        name.push('.');
+        name.push_str(&suffix);
+    }
+    name
+}
+
+fn diagnostic_listener() -> io::Result<std::os::unix::net::UnixListener> {
+    use std::os::{linux::net::SocketAddrExt, unix::net::{SocketAddr, UnixListener}};
+    let addr = SocketAddr::from_abstract_name(diagnostic_name())?;
+    let listener = UnixListener::bind_addr(&addr)?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+fn unavailable(reason: &str) -> String {
+    format!("seat.backend=none\nseat.driver.reason={reason}\nseat.passenger.reason={reason}\nseat.rear_left.reason={reason}\nseat.rear_right.reason={reason}\n")
+}
+
+fn report(server: &Server, now: Instant) -> String {
+    if !platform::climate_switches_on() {
+        return unavailable("disabled");
+    }
+    if server.bridge.is_none() {
+        return unavailable("unavailable");
+    }
+    let write = |role| {
+        let gate = server.gate.mode(role, now, true);
+        !server.refreshing_after_idle && server.core.words(gate)[word::CAN_WRITE] > 0
+    };
+    server.core.seat_report(now, write(CallerRole::Aa), write(CallerRole::Cp))
+}
+
+fn current_report() -> Option<String> {
+    let stream = platform::local_reader(diagnostic_name().as_bytes()).ok()?;
+    if !platform::root_peer(&stream) { return None; }
+    read_report(stream)
+}
+
+fn read_report(mut stream: std::os::unix::net::UnixStream) -> Option<String> {
+    let mut buf = [0u8; super::REPORT_MAX];
+    let mut used = 0usize;
+    let deadline = Instant::now().checked_add(Duration::from_millis(70))?;
+    let text = loop {
+        let rest = deadline.checked_duration_since(Instant::now())?;
+        if rest.is_zero() || used == buf.len() { return None; }
+        platform::wait(&mut [PollFd::new(stream.as_raw_fd(), IN)], rest.as_millis().max(1) as i32).ok()?;
+        let n = stream.read(buf.get_mut(used..)?).ok()?;
+        if n == 0 { return None; }
+        used = used.checked_add(n)?;
+        let slice = buf.get(..used)?;
+        if slice.ends_with(b"\nend\n") { break std::str::from_utf8(slice).ok()?; }
+    };
+    let body = text.strip_prefix("DPS1\n")?.strip_suffix("end\n")?;
+    (body.starts_with("seat.backend=") && body.ends_with('\n')
+        && body.lines().all(|line| line.starts_with("seat.") && line.len() < 72
+            && line.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".=_-".contains(&b))))
+        .then(|| body.to_owned())
+}
+
+pub(crate) fn diagnostic() -> String {
+    if !platform::climate_switches_on() {
+        return unavailable("disabled");
+    }
+    current_report().unwrap_or_else(|| unavailable("unavailable"))
+}
+
 pub fn serve() -> io::Result<()> {
     let fixture = platform::external_bridge_fixture();
     let bound = Bound::new(fixture)?;
+    let reports = diagnostic_listener().ok();
     let signal = platform::signal_fd()?;
     let mut binder = BinderRuntime::new(fixture, Instant::now());
     let mut server = Server::new();
+    // The descriptors are rebuilt every turn. Reuse capacity, never revents.
+    let mut fds = Vec::with_capacity(bound.sockets.len() + 6);
+    let mut batch = input::FrameBatch::new();
     let result = loop {
         let now = Instant::now();
         let next = server.tick(now);
@@ -1606,7 +1673,8 @@ pub fn serve() -> io::Result<()> {
             .as_micros()
             .div_ceil(1000)
             .min(i32::MAX as u128) as i32;
-        let mut fds = vec![PollFd::new(signal, IN)];
+        fds.clear();
+        fds.push(PollFd::new(signal, IN));
         fds.extend(
             bound
                 .sockets
@@ -1619,12 +1687,16 @@ pub fn serve() -> io::Result<()> {
                 .iter()
                 .map(|(&fd, p)| PollFd::new(fd, IN | if p.output.is_empty() { 0 } else { OUT })),
         );
+        if let Some(listener) = &reports {
+            fds.push(PollFd::new(listener.as_raw_fd(), IN));
+        }
         if let Err(e) = platform::wait(&mut fds, timeout) {
             if e.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
             break Err(e);
         }
+        let report_ready = reports.is_some() && fds.pop().is_some_and(|p| p.revents & IN != 0);
         let Some((signal, sockets)) = fds.split_first() else {
             break Err(io::ErrorKind::InvalidData.into());
         };
@@ -1638,7 +1710,17 @@ pub fn serve() -> io::Result<()> {
         // 기존 fd 이벤트를 먼저 소비해야 같은 poll 주기에 새로 수락한 fd와 충돌하지 않는다.
         for p in peers {
             if p.revents != 0 {
-                server.peer_ready(p, now);
+                server.peer_ready(p, now, &mut batch);
+            }
+        }
+        if let Some(listener) = reports.as_ref().filter(|_| report_ready) {
+            if let Ok((mut stream, cred)) = platform::accept(listener) {
+                if cred.uid == 0 && cred.gid == 0 {
+                    let snapshot = report(&server, now);
+                    if snapshot.len() + 9 <= super::REPORT_MAX {
+                        let _ = stream.write_all(format!("DPS1\n{snapshot}end\n").as_bytes());
+                    }
+                }
             }
         }
         for (poll, (proto, listener)) in listeners.iter().zip(&bound.sockets) {
@@ -1920,6 +2002,63 @@ mod seat_tests {
     }
 
     #[test]
+    fn subscriber_events_never_share_aa_and_cp_write_access() {
+        let dir = scratch("subscriber-access");
+        let mut s = server(&dir);
+        let (bridge, _keep) = peer(&mut s, Protocol::Dcb1);
+        let (aa, _aa) = peer(&mut s, Protocol::Dcl1);
+        let (cp, _cp) = peer(&mut s, Protocol::Dcl1);
+        s.bridge = Some(bridge);
+        s.core.bridge(u64::MAX, 255);
+        for (fd, role) in [(aa, CallerRole::Aa), (cp, CallerRole::Cp)] {
+            let p = s.peers.get_mut(&fd).unwrap();
+            p.subscribed = true;
+            p.auth.as_mut().unwrap().0 = role;
+        }
+        let t = Instant::now();
+        let mut step = 0;
+        for kr in [false, true] {
+            s.gate.kr = kr;
+            for values in [[0, 0, 1, 0, 0], [0, 0, 0, 45, 1], [1, 0, 1, 0, 0], [0, 1, 1, 0, 0]] {
+                for denied in 0..4 {
+                    step += 1;
+                    let now = t + EVT_RATE * step;
+                    for (method, value) in GATE_METHODS.into_iter().zip(values) {
+                        s.gate.update(method, Some(value), now);
+                    }
+                    s.gate.denied = [1, 2].map(|bit| (denied & bit != 0).then_some(now + FRESH));
+                    for fd in [aa, cp] {
+                        let peer = s.peers.get_mut(&fd).unwrap();
+                        peer.last = None;
+                        peer.output.clear();
+                    }
+                    s.next_event = now;
+                    s.tick(now);
+                    for (fd, role) in [(aa, CallerRole::Aa), (cp, CallerRole::Cp)] {
+                        let (caps, expected) = s.snapshot(role, now);
+                        let wire = Dcl1::decode(&s.peers[&fd].output).unwrap();
+                        let permit = s.gate.mode(role, now, true);
+                        assert_eq!(expected[word::CAN_WRITE], permit);
+                        assert_eq!(expected, s.core.words(permit));
+                        assert_eq!(wire, Dcl1::Evt {
+                            seq: s.seq.wrapping_sub(1),
+                            caps_mask: caps,
+                            words: expected,
+                        });
+                    }
+                }
+            }
+        }
+        s.bridge = None;
+        s.tick(t + EVT_RATE * (step + 1));
+        for fd in [aa, cp] {
+            let (caps, words) = s.peers[&fd].last.unwrap();
+            assert_eq!((caps, words[word::STATUS], words[word::CAN_WRITE]), (0, 3, 0));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn old_panel_is_confirmed_before_first_cp_demand_without_continuous_polling() {
         let dir = scratch("idle-old-panel");
         let mut s = server(&dir);
@@ -2029,12 +2168,35 @@ mod seat_tests {
         s.queue.fence = crate::hub::Fence::for_test();
         let mut event = PollFd::new(bridge, OUT);
         event.revents = OUT;
-        s.peer_ready(&event, now);
+        s.peer_ready(&event, now, &mut input::FrameBatch::new());
         assert!(s.peers[&bridge].output.is_empty());
         assert!(s.queue.flight.is_none() && s.queue.confirm.is_none() && s.queue.request.is_none());
         assert_eq!(s.bridge, Some(bridge));
         std::fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn a_late_usm_response_cancels_the_old_bcm_fallback() {
+        let dir = scratch("seat-authority");
+        let mut s = server(&dir);
+        let (bridge, _b) = peer(&mut s, Protocol::Dcb1);
+        let (client, _c) = peer(&mut s, Protocol::Dcl1);
+        s.bridge = Some(bridge);
+        casper(&mut s);
+        read(&mut s, MethodId::GetRearSeatHeatLeftOption, 1);
+        let t0 = Instant::now();
+        begin(&mut s, client, t0);
+        let (method, _, _) = answer(&mut s, t0, status::OK, 0);
+        assert_eq!(method, MethodId::SetFlSeatHeatVrCmdAvn);
+        let t = rounds(&mut s, t0, 2);
+        // The current USM option has the same value as the BCM option.
+        // Even then the original command no longer owns this seat.
+        read(&mut s, MethodId::GetFrontSeatHeatDrvOption, 2);
+        s.dispatch(t + Duration::from_millis(1));
+        assert!(s.queue.flight.is_none());
+        assert!(!s.queue.confirm.as_ref().is_some_and(|c| c.fallback_sent));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn bcm_vr_front_write_falls_back_to_bcm_once_and_records_climprobe() {
         let dir = scratch("fallback");
@@ -2150,5 +2312,30 @@ mod seat_tests {
         s.dispatch(t + Duration::from_millis(1));
         assert!(s.queue.flight.is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::read_report;
+    use std::{io::Write, os::unix::net::UnixStream};
+
+    #[test]
+    fn only_complete_bounded_responses() -> std::io::Result<()> {
+        let text = format!("seat.backend=usm\n{}", "seat.rear_left.mode=unknown\n".repeat(35));
+        assert!(text.len() > 768);
+        for (frame, accept) in [
+            (format!("DPS1\n{text}end\n"), true),
+            (format!("DPS1\n{text}"), false),
+            (format!("DPS1\n{text}{text}{text}end\n"), false),
+            (format!("DPS1\n{text}wrong.key=1\nend\n"), false),
+        ] {
+            let (client, mut server) = UnixStream::pair()?;
+            client.set_nonblocking(true)?;
+            server.write_all(frame.as_bytes())?;
+            drop(server);
+            assert_eq!(read_report(client).as_deref(), accept.then_some(text.as_str()));
+        }
+        Ok(())
     }
 }

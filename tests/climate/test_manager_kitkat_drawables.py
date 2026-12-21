@@ -12,7 +12,7 @@ Verifies:
      on ALL 6 custom Drawable classes (VectorGlyphDrawable, NavIconDrawable, DotDrawable,
      SurfaceDrawable, IconSurfaceDrawable, SwitchDrawable).
   3. Negative control proving the KitKat harness throws NullPointerException on a Drawable without ConstantState.
-  4. Full live MainActivity view-tree walk across both 1920x720@240dpi and 800x480@160dpi, all 8 tabs,
+  4. Full live MainActivity view-tree walk across 1920x720, 1280x720 and 800x480, all 8 tabs,
      dev_mode=1, and expanded CarPlay + AA climate editors.
   5. CenteredIconButton constructor guard & zero setPadding-in-onMeasure, MapleSliderView shader caching,
      zero "미지원" strings, and API 18 android.jar compilation (when available).
@@ -1168,7 +1168,7 @@ public final class KitKatDrawableHarnessTest {
         int[] code = {0};
         Bridge bridge = new Bridge(action -> {
             requests.add(action);
-            if ("ui-state".equals(action)) return response("build=danpung-1.0.1-r7\njob=none\ndev_mode=" + (dev ? 1 : 0));
+            if ("ui-state".equals(action)) return response("build=danpung-1.0.2-r7\njob=none\ndev_mode=" + (dev ? 1 : 0));
             if ("diag conn".equals(action)) return response("out=이전 연결 결과");
             if ("diag wifi".equals(action)) return response(reply[0], code[0]);
             throw new AssertionError(action);
@@ -1188,24 +1188,28 @@ public final class KitKatDrawableHarnessTest {
         Handler.deliverReply();
         show.invoke(act, StatusModel.TAB_DIAG);
         Button[] tabs = (Button[])buttons.get(act);
-        String[] names = {"차선", "연결", "동글", "상태", "무결성", "LivePatch"};
-        check("진단 항목 여섯 개", tabs.length == names.length);
+        String[] names = {"차선", "연결", "동글", "공조", "상태", "무결성", "LivePatch"};
+        check("진단 항목 일곱 개", tabs.length == names.length);
         for (int i = 0; i < names.length; i++) {
             check("진단 버튼 순서·접근성 " + names[i], names[i].contentEquals(tabs[i].getText())
                     && tabs[i].isEnabled() && tabs[i].getVisibility() == View.VISIBLE);
         }
-        check("좁은 폭은 3개씩 두 줄", (tabs[0].getParent() == tabs[3].getParent()) == (width / density >= 640));
+        check("좁은 폭은 두 줄", (tabs[0].getParent() == tabs[4].getParent()) == (width / density >= 800));
         TextView output = (TextView)out.get(act);
         android.widget.ScrollView page = (android.widget.ScrollView)scroll.get(act);
         check("긴 동글 결과를 잘라내지 않음", output.getLayoutParams().height == -2
                 && output.getMaxLines() == Integer.MAX_VALUE && output.getEllipsize() == null);
         tabs[1].performClick();
         Handler.deliverReply();
-        check("연결 결과 표시", output.getText().toString().contains("이전 연결 결과"));
+        Button raw = findButtonContaining(act.rootView, "진단 원문 보기");
+        TextView connection = findTextContaining(act.rootView, "이전 연결 결과");
+        check("연결 원문은 접힌 상태로 시작", raw != null && connection != null && connection.getVisibility() == View.GONE);
+        raw.performClick();
+        check("연결 결과 표시", connection.getVisibility() == View.VISIBLE);
         page.scrollTo(0, 36);
         tabs[2].performClick();
         check("새 조회는 이전 결과를 즉시 지움", output.getText().toString().contains("확인 중")
-                && !output.getText().toString().contains("이전 연결 결과") && page.offsetY == 0
+                && findTextContaining(act.rootView, "이전 연결 결과") == null && page.offsetY == 0
                 && !tabs[2].isEnabled());
         Handler.deliverReply();
         check("복수 동글의 등급·드라이버·빈 줄 유지", output.getText().toString().trim().equals(
@@ -1246,7 +1250,7 @@ public final class KitKatDrawableHarnessTest {
         check("AA temporary retry", next.aaClimateStateLine().contains("3분") && next.aaClimateStateLine().contains("반복")
                 && paused.on("aa_climate") && paused.aaDpi() == 160 && !paused.hasLiveAaClimateSession()
                 && paused.aaClimateStateLine().contains("이번 연결만") && paused.ccLayoutLiveLine(true).contains("다음 연결"));
-        StatusModel missing = StatusModel.parse("build=danpung-1.0.1-r7\njob=none\nwifi_notice=missing\n");
+        StatusModel missing = StatusModel.parse("build=danpung-1.0.2-r7\njob=none\nwifi_notice=missing\n");
         statusReply.invoke(act, "ui-state", 0, missing);
         statusReply.invoke(act, "ui-state", 0, missing);
         android.app.AlertDialog notice = android.app.AlertDialog.last;
@@ -1266,7 +1270,7 @@ public final class KitKatDrawableHarnessTest {
         notice.positive.onClick(null, 0);
         Handler.deliverReply();
         check("안내에서 최신 수신 정책 조회", output.getText().toString().contains("AA 예외 적용 · CP 기본 허용"));
-        statusReply.invoke(act, "ui-state", 0, StatusModel.parse("build=danpung-1.0.1-r7\njob=none\n"));
+        statusReply.invoke(act, "ui-state", 0, StatusModel.parse("build=danpung-1.0.2-r7\njob=none\n"));
         check("장치 복귀 후 알림 제거", notice.dismissed);
         act.onPause();
         statusReply.invoke(act, "ui-state", 0, missing);
@@ -1370,7 +1374,7 @@ public final class KitKatDrawableHarnessTest {
         check("Korean by locale", findTextContaining(a.rootView, "진단") != null);
         Method statusReply = MainActivity.class.getDeclaredMethod("handle", String.class, int.class, StatusModel.class);
         statusReply.setAccessible(true);
-        statusReply.invoke(a, "ui-state", 0, StatusModel.parse("build=danpung-1.0.1-r7\njob=none\n"
+        statusReply.invoke(a, "ui-state", 0, StatusModel.parse("build=danpung-1.0.2-r7\njob=none\n"
                 + "dev_mode=1\naa_version=6.1\naa_climate=on\naa_dpi=216\ncp_climate=on\ncp_theme=on\n"
                 + "cp_stability=on\naa_climate_state=active\ncpcc_detected=255\n"));
         Button ko = findButtonContaining(a.rootView, "KO");
@@ -1390,7 +1394,8 @@ public final class KitKatDrawableHarnessTest {
                 && findTextContaining(a.rootView, "Cluster and HUD lanes") != null
                 && findTextContaining(a.rootView, "Use vehicle speed for distance") != null
                 && findTextContaining(a.rootView, "Waiting for confirmed settings.") != null
-                && findTextContaining(a.rootView, "After AA or CarPlay guidance ends, stopping within 10 m for 3 seconds") != null);
+                && findTextContaining(a.rootView, "up to a minute while moving") != null
+                && findTextContaining(a.rootView, "A 3-second stop within 10 m also counts as arrival") != null);
         a.onConfigurationChanged(a.testResources.config);
         checkEnglish(a.rootView);
         MainActivity b = new MainActivity();
@@ -1451,9 +1456,10 @@ public final class KitKatDrawableHarnessTest {
         check("Direct LayerDrawable defense-in-depth covers all 6 distinct custom Drawable classes",
                 directClasses.size() == 6);
 
-        // 3. Full MainActivity instantiation & walk across BOTH 1920x720@240dpi and 800x480@160dpi
+        // 3. Full MainActivity instantiation & walk across 1920x720, 1280x720 and 800x480
         int[][] viewports = {
             {1920, 720, 150}, // 1920x720 @ 240dpi (density 1.5)
+            {1280, 720, 150}, // 1280x720 @ 240dpi
             {800, 480, 100},  // 800x480  @ 160dpi (density 1.0)
         };
         String uiStatePayload =
@@ -1543,21 +1549,26 @@ public final class KitKatDrawableHarnessTest {
                 showMethod.invoke(act, tab);
             }
 
-            // Expand CarPlay climate editor & AA climate layout editor
+            // CP is a wide-only editor. AA remains usable on all three panels.
             Button cpToggle = findButtonContaining(act.rootView, "CarPlay 공조 요소 편집");
-            check("CarPlay editor toggle button exists (" + w + "x" + h + ")", cpToggle != null);
-            cpToggle.performClick();
+            check("CarPlay editor availability (" + w + "x" + h + ")", (cpToggle != null) == (w == 1920));
+            if (cpToggle != null) cpToggle.performClick();
             Button aaToggle = findButtonContaining(act.rootView, "공조 레일 배치 · 미리보기 편집");
             check("AA editor toggle button exists (" + w + "x" + h + ")", aaToggle != null);
             aaToggle.performClick();
 
-            // Verify 2-state climate labels rendered in expanded CarPlay editor
-            check("CarPlay editor renders '기본' (" + w + "x" + h + ")",
-                    findButtonContaining(act.rootView, "기본") != null);
-            check("CarPlay editor renders '탐지됨' (" + w + "x" + h + ")",
-                    findButtonContaining(act.rootView, "탐지됨") != null);
-            check("CarPlay editor renders '미탐지' (" + w + "x" + h + ")",
-                    findButtonContaining(act.rootView, "미탐지") != null);
+            if (w == 1920) {
+                // Verify 2-state climate labels rendered in expanded CarPlay editor
+                check("CarPlay editor renders '기본' (" + w + "x" + h + ")",
+                        findButtonContaining(act.rootView, "기본") != null);
+                check("CarPlay editor renders '탐지됨' (" + w + "x" + h + ")",
+                        findButtonContaining(act.rootView, "탐지됨") != null);
+                check("CarPlay editor renders '미탐지' (" + w + "x" + h + ")",
+                        findButtonContaining(act.rootView, "미탐지") != null);
+            } else {
+                check("Stock-only CarPlay note (" + w + "x" + h + ")",
+                        findTextContaining(act.rootView, "1920×720 와이드 전체 화면") != null);
+            }
 
             // AA POWER is state only. Keep a fixed guidance note. A legacy
             // POWER token never produces the overflow warning by itself.
@@ -1710,10 +1721,12 @@ public final class KitKatDrawableHarnessTest {
             toggleKeysF.setAccessible(true);
             @SuppressWarnings("unchecked")
             List<String> tKeys = (List<String>) toggleKeysF.get(act);
-            check("cp_vehicle retired and combined/split switches registered (" + w + "x" + h + ")",
-                    !tKeys.contains("cp_vehicle") && tKeys.containsAll(Arrays.asList("cp_climate_theme", "cp_climate", "cp_theme")));
+            for (String name : Arrays.asList("cp_vehicle", "cp_climate_theme", "cp_climate", "cp_theme",
+                "cp_keepbt", "cp_stability", "aa_version", "aa_climate"))
+            check("no internal setting " + name + " (" + w + "x" + h + ")",
+                    !tKeys.contains(name) && !choicesByKey.containsKey(name));
 
-            Set<String> seenCustom = new HashSet<String>();
+        Set<String> seenCustom = new HashSet<String>();
             int[] viewCount = {0};
             int[] sliderCount = {0};
             int[] centeredCount = {0};
@@ -1739,7 +1752,7 @@ class ManagerKitKatDrawablesTest(unittest.TestCase):
         build = runpy.run_path(str(MANAGER_APP.parent / "build.py"))
         check = build["check_version"]
         release = build["RELEASE"]
-        self.assertEqual((release["versionCode"], release["versionName"]), (67, "1.0.1-r7"))
+        self.assertEqual((release["versionCode"], release["versionName"]), (75, "1.0.2-r7"))
         check(MANAGER_APP, release)
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory)
@@ -1788,11 +1801,11 @@ class ManagerKitKatDrawablesTest(unittest.TestCase):
         self.assertNotIn("onMeasure(", centered_block)
 
         manifest = (MANAGER_APP / "AndroidManifest.xml").read_text(encoding="utf-8")
-        self.assertIn('android:versionCode="67"', manifest)
+        self.assertIn('android:versionCode="75"', manifest)
         about = (MANAGER_SRC / "About.java").read_text(encoding="utf-8")
-        self.assertIn("VERSION_CODE = 67;", about)
-        self.assertIn('VERSION = "1.0.1-r7";', about)
-        self.assertIn('android:versionName="1.0.1-r7"', manifest)
+        self.assertIn("VERSION_CODE = 75;", about)
+        self.assertIn('VERSION = "1.0.2-r7";', about)
+        self.assertIn('android:versionName="1.0.2-r7"', manifest)
 
     def test_kitkat_drawable_contract_and_main_activity_walk(self) -> None:
         with tempfile.TemporaryDirectory(prefix="danpung-kitkat-drawables-") as td:

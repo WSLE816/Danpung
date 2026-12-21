@@ -179,7 +179,7 @@ pub(super) fn ready() -> Check {
         return Err("storage");
     }
     let product = prop::get("ro.build.product").map_err(|_| "model")?;
-    let (model, _) = ctl::install_vehicle(&product);
+    let (model, _) = ctl::install_vehicle(&product, false);
     if !d_common::projection_vehicle(product.as_bytes(), model.as_bytes(), b"") {
         return Err("model");
     }

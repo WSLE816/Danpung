@@ -15,7 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** DCarPlayBridge: 14개 JNI 선언, CarPlay/공조 레일 분리, <clinit> 바인딩 퓨즈, sys.danpung.d.carplay 게시, 키·정책·스트림·uiSync 경계. */
+/** DCarPlayBridge: 16개 JNI 선언, CarPlay/공조 레일 분리, <clinit> 바인딩 퓨즈, sys.danpung.d.carplay 게시, 키·정책·스트림·uiSync 경계. */
 public final class HostDCarPlayBridgeTest {
     private static int assertions;
 
@@ -213,6 +213,8 @@ public final class HostDCarPlayBridgeTest {
         want.put("nativeClose", "(I)V");
         want.put("nativeBindCarPlayCore", "()I");
         want.put("nativeUnbindCarPlayCore", "()V");
+        want.put("nativeDisplayFlags", "()I");
+        want.put("nativeProjectionWidth", "(IIII)I");
         want.put("nativeSyncCarPlayPolicy", "([B)I");
         want.put("nativeTakeStreamKey", "(I[B)I");
         want.put("nativeStreamCipherInit", "(I[B)I");
@@ -226,7 +228,7 @@ public final class HostDCarPlayBridgeTest {
             check(Modifier.isPrivate(m.getModifiers()) && Modifier.isStatic(m.getModifiers()), "private static " + m.getName());
             got.put(m.getName(), descriptor(m));
         }
-        check(got.size() == 14 && got.equals(want), "exactly the 14 DCarPlayBridge ACC_NATIVE rows: " + got);
+        check(got.size() == 16 && got.equals(want), "exactly the 16 DCarPlayBridge ACC_NATIVE rows: " + got);
         check(DCarPlayBridge.PROP_CARPLAY.length() == 21 && DCarPlayBridge.PROP_CARPLAY.length() <= 31,
                 "sys.danpung.d.carplay is 21 characters");
     }
@@ -253,12 +255,17 @@ public final class HostDCarPlayBridgeTest {
 
     static void cleanBindAndRails() throws IOException {
         Device d = new Device(fresh("clean"));
+        check(!DCarPlayBridge.displayBound() && DCarPlayBridge.projectionWidth(1920, 195, 292, 195) == 1920
+                && DCarPlayBridge.displayFlags() == 0 && d.loads == 0 && d.binds == 0,
+                "a display query before initialization must not load or bind");
         DCarPlayBridge.onCarPlayAndroidLoaded();
         check(d.loads == 1 && d.binds == 1, "one load, one bind in <clinit>");
         check(!d.receipt("d_carplay.loading").exists(), "loading marker cleared after bind returns");
         check(text(d.receipt("d_carplay.starts")).equals("boot-a 12500 1\n"), "one start counted");
         check(d.props.equals(Arrays.asList("sys.danpung.d.carplay=1")), "bound publishes 1 once: " + d.props);
         check(DCarPlayBridge.carplayAvailable(), "CarPlay rail on");
+        check(DCarPlayBridge.displayBound() && DCarPlayBridge.projectionWidth(1920, 195, 292, 195) == 1920
+                && DCarPlayBridge.displayFlags() == 0, "missing display JNI keeps the OEM width and defaults");
         check(DCarPlayBridge.climateAvailable(), "climate rail on");
         check(d.loads == 1, "climate rail reuses the loaded DSO");
 
@@ -285,6 +292,8 @@ public final class HostDCarPlayBridgeTest {
         check(DCarPlayBridge.carplayAvailable(), "hot path keeps the cached answer inside the recheck window");
         d.tick();
         check(!DCarPlayBridge.carplayAvailable(), "DCarPlay.off stops the CarPlay rail");
+        check(!DCarPlayBridge.displayBound() && DCarPlayBridge.projectionWidth(1920, 195, 292, 195) == 1920,
+                "disabled CarPlay skips LCD refresh and split override");
         check(d.unbinds == 1 && d.lastProp().equals("sys.danpung.d.carplay=0"), "unbind publishes 0");
         check(!DCarPlayBridge.climateAvailable(), "DCarPlay.off stops the climate rail");
         check(DCarPlayBridge.syncCarPlayPolicy(new byte[24]) == -1, "no policy without a binding");
@@ -704,7 +713,7 @@ public final class HostDCarPlayBridgeTest {
             killSwitchesAndFuses();
             climateDisabledContract();
             cp36FilesDir();
-            System.out.println("DCarPlayBridge 14 JNI rows, rail split, <clinit> fuse, d.carplay publish, keys, stream AEAD, uiSync and frames: "
+            System.out.println("DCarPlayBridge 16 JNI rows, rail split, <clinit> fuse, d.carplay publish, keys, stream AEAD, uiSync and frames: "
                     + assertions + " checks");
         } finally {
             DCarPlayBridge.setHostStreamEngine(null);

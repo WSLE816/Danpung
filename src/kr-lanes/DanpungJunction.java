@@ -4,6 +4,7 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
+import kr.danpung.dnative.DLanesBridge;
 
 public final class DanpungJunction {
     static final int NONE = 65535;
@@ -62,55 +63,62 @@ public final class DanpungJunction {
 
     // ================================================================ selection (pure)
 
-    /** Lane classes. */
-    private static final int C_OTHER = 0, C_THROUGH = 1, C_RIGHT = 2, C_LEFT = 3;
+    private static boolean junctionType(int type) {
+        return type == 8 || type == 13 || type == 14 || type == 22 || type == 23 || type == 51
+                || type == 52 || type == 53;
+    }
 
-    /**
-     * One lane's class from its arrow codes (DanpungLane.icon: 1 straight, 2 slight right, 3 right, 4 sharp right,
-     * 5 U-turn, 6 sharp left, 7 left, 8 slight left): straight only, right only (2, 3), left only (7, 8), or other
-     * (a mixed lane, a sharp or U-turn arrow, no arrow, an invalid lane). The stored codes are 45-degree steps, so a
-     * sharp arrow (113-157 degrees) is refused rather than judged against a finer threshold.
-     */
-    static int laneClass(int w0, int a0, int a1, int a2) {
-        if ((w0 & DanpungLane.CP_INFO) == 0 || (w0 & DanpungLane.CP_INVALID) != 0) return C_OTHER;
-        int[] codes = {a0 & 255, a1 & 255, a2 & 255};
-        int cls = -1;
-        for (int j = 0; j < 3; j++) {
-            int c = codes[j];
+    // Module-off fallback. One nibble per lane, low two bits S/R/L, bit 2 recommended.
+    // Only a single family of straight or slight/normal turns can describe an exit.
+    private static int fallbackLane(int[] set, int at) {
+        int status = set[at];
+        if ((status & (DanpungLane.CP_INFO | DanpungLane.CP_INVALID)) != DanpungLane.CP_INFO) return 0;
+        int cls = 0, highlights = 0;
+        for (int i = 1; i <= 3; i++) {
+            int angle = set[at + i], c = angle & 255;
+            highlights |= angle;
             if (c == 0) continue;
-            int k = c == 1 ? C_THROUGH : c == 2 || c == 3 ? C_RIGHT : c == 7 || c == 8 ? C_LEFT : C_OTHER;
-            if (k == C_OTHER) return C_OTHER;
-            if (cls >= 0 && cls != k) return C_OTHER;
+            int k = c == 1 ? 1 : c == 2 || c == 3 ? 2 : c == 7 || c == 8 ? 3 : 0;
+            if (k == 0 || cls != 0 && cls != k) return 0;
             cls = k;
         }
-        return cls < 0 ? C_OTHER : cls;
+        return cls | (((status >>> 8) & 255) == 3 && (highlights & DanpungLane.ARROW_HIGHLIGHT) != 0 ? 4 : 0);
     }
 
-    /** The phone's recommendation as the lane strip shows it (cyan): iAP2 status 2 and at least one highlight angle. */
-    static boolean recommended(int w0, int a0, int a1, int a2) {
-        int raw = (w0 & DanpungLane.CP_INFO) != 0 ? ((w0 >>> 8) & 255) - 1 : -1;
-        return raw == 2 && ((a0 | a1 | a2) & DanpungLane.ARROW_HIGHLIGHT) != 0;
-    }
-
-    /** 차로 0은 가장 왼쪽이다. 단순 진출 형상에서 추천 방향과 진출로 방향이 맞으면 가장자리의 진출 차로 수를 반환한다. */
-    static int shape(int[] cls, boolean[] rec, int side, boolean exit) {
-        int n = cls.length, want = side == SIDE_RIGHT ? C_RIGHT : C_LEFT, e = 0;
-        for (int i = 0; i < n; i++) {
-            int k = side == SIDE_RIGHT ? n - 1 - i : i;
-            if (cls[k] != want) break;
-            e++;
+    private static int fallbackShape(int rows, int n, boolean right, boolean exit) {
+        int e = 0;
+        for (; e < n; e++) {
+            int index = right ? n - 1 - e : e;
+            if (((rows >>> (4 * index)) & 3) != (right ? 2 : 3)) break;
         }
-        if (e < 1 || e > 2 || n - e < 1) return -W_SHAPE;
-        int recs = 0;
+        if (e < 1 || e > 2 || n <= e) return -W_SHAPE;
+        boolean matched = false;
         for (int i = 0; i < n; i++) {
-            boolean edge = side == SIDE_RIGHT ? i >= n - e : i < e;
-            if (!edge && cls[i] != C_THROUGH) return -W_SHAPE;
-            if (rec[i]) {
+            int lane = rows >>> (4 * i);
+            boolean edge = right ? i >= n - e : i < e;
+            if (!edge && (lane & 3) != 1) return -W_SHAPE;
+            if ((lane & 4) != 0) {
                 if (edge != exit) return -W_RECOMMEND;
-                recs++;
+                matched = true;
             }
         }
-        return recs == 0 ? -W_RECOMMEND : e;
+        return matched ? e : -W_RECOMMEND;
+    }
+
+    // Four signed bytes, left exit, past left, right exit, past right.
+    // Zero is reserved for incomplete geometry and cannot be a real score.
+    static int exitScores(int[] set) {
+        if (set == null || set.length < 2) return 0;
+        int n = set[0];
+        if (n < 1 || n > DanpungLane.MAX_LANES || set.length < 2 + 4 * n) return 0;
+        int scores = DLanesBridge.cpExitScores(set);
+        if (scores != 0) return scores;
+        int rows = 0;
+        for (int i = 0; i < n; i++) rows |= fallbackLane(set, 2 + 4 * i) << (4 * i);
+        return (fallbackShape(rows, n, false, true) & 255)
+                | ((fallbackShape(rows, n, false, false) & 255) << 8)
+                | ((fallbackShape(rows, n, true, true) & 255) << 16)
+                | (fallbackShape(rows, n, true, false) << 24);
     }
 
     /** 단순 진출 형상에 맞는 표시 쌍을 반환한다. 대응하는 형상이 없으면 null을 반환한다. */
@@ -133,10 +141,11 @@ public final class DanpungJunction {
                 : new int[] {picture[0], picture[1], side, mode, e, 0};
     }
 
-    private static int[] attempt(int[] cls, boolean[] rec, int side, int mode, boolean nextRightExit) {
-        int e = shape(cls, rec, side, mode == MODE_EXIT);
+    private static int[] attempt(int scores, int n, int side, int mode, boolean nextRightExit) {
+        int shift = (side == SIDE_RIGHT ? 16 : 0) + (mode == MODE_PAST ? 8 : 0);
+        int e = (byte)(scores >>> shift);
         if (e < 0) return result(null, side, mode, 0, -e);
-        int[] picture = template(mode, side, e, cls.length, nextRightExit);
+        int[] picture = template(mode, side, e, n, nextRightExit);
         return result(picture, side, mode, e, picture == null ? W_TEMPLATE : 0);
     }
 
@@ -163,42 +172,37 @@ public final class DanpungJunction {
     }
 
     static int[] select(int type, int curAngleSign, int nextType, int nextAngleSign, int[] set) {
-        boolean junction = type == 8 || type == 13 || type == 14 || type == 22 || type == 23 || type == 51
-                || type == 52 || type == 53;
-        if (!junction) return result(null, SIDE_NONE, MODE_NONE, 0, W_TYPE);
+        int scores = junctionType(type) && curAngleSign != DanpungCpStandard.ANGLE_INVALID ? exitScores(set) : 0;
+        return select(type, curAngleSign, nextType, nextAngleSign, set, scores);
+    }
+
+    /** No file access, native loading or other locks inside STATE. */
+    private static int[] select(int type, int curAngleSign, int nextType, int nextAngleSign, int[] set, int scores) {
+        if (!junctionType(type)) return result(null, SIDE_NONE, MODE_NONE, 0, W_TYPE);
         if (curAngleSign == DanpungCpStandard.ANGLE_INVALID) return result(null, SIDE_NONE, MODE_NONE, 0, W_SHAPE);
-        if (set == null || set.length < 2 || set[0] < 1 || set.length < 2 + 4 * set[0]) {
-            return result(null, SIDE_NONE, MODE_NONE, 0, W_NOLANES);
-        }
+        if (scores == 0) return result(null, SIDE_NONE, MODE_NONE, 0, W_NOLANES);
         int n = set[0];
-        int[] cls = new int[n];
-        boolean[] rec = new boolean[n];
-        for (int k = 0; k < n; k++) {
-            int at = 2 + 4 * k;
-            cls[k] = laneClass(set[at], set[at + 1], set[at + 2], set[at + 3]);
-            rec[k] = recommended(set[at], set[at + 1], set[at + 2], set[at + 3]);
-        }
         boolean next = rightExit(nextType, nextAngleSign);
         switch (type) {
             case 22: case 52: // HighwayOffRampLeft, ChangeHighwayLeft (iAP2 maneuver types)
                 if (curAngleSign == 1) return result(null, SIDE_NONE, MODE_NONE, 0, W_SHAPE);
-                return attempt(cls, rec, SIDE_LEFT, MODE_EXIT, next);
+                return attempt(scores, n, SIDE_LEFT, MODE_EXIT, next);
             case 23: case 53: // HighwayOffRampRight, ChangeHighwayRight
                 if (curAngleSign == -1) return result(null, SIDE_NONE, MODE_NONE, 0, W_SHAPE);
-                return attempt(cls, rec, SIDE_RIGHT, MODE_EXIT, next);
+                return attempt(scores, n, SIDE_RIGHT, MODE_EXIT, next);
             case 13: { // KeepLeft: a left exit, or straight on past a right exit
-                int[] r = attempt(cls, rec, SIDE_LEFT, MODE_EXIT, next);
-                return r[R_A] >= 0 ? r : attempt(cls, rec, SIDE_RIGHT, MODE_PAST, next);
+                int[] r = attempt(scores, n, SIDE_LEFT, MODE_EXIT, next);
+                return r[R_A] >= 0 ? r : attempt(scores, n, SIDE_RIGHT, MODE_PAST, next);
             }
             case 14: { // KeepRight: a right exit, or straight on past a left exit
-                int[] r = attempt(cls, rec, SIDE_RIGHT, MODE_EXIT, next);
-                return r[R_A] >= 0 ? r : attempt(cls, rec, SIDE_LEFT, MODE_PAST, next);
+                int[] r = attempt(scores, n, SIDE_RIGHT, MODE_EXIT, next);
+                return r[R_A] >= 0 ? r : attempt(scores, n, SIDE_LEFT, MODE_PAST, next);
             }
             default: { // 8 OffRamp, 51 ChangeHighway: respect explicit exit angle sign first; else infer from lanes
-                if (curAngleSign == 1) return attempt(cls, rec, SIDE_RIGHT, MODE_EXIT, next);
-                if (curAngleSign == -1) return attempt(cls, rec, SIDE_LEFT, MODE_EXIT, next);
-                int[] left = attempt(cls, rec, SIDE_LEFT, MODE_EXIT, next);
-                int[] right = attempt(cls, rec, SIDE_RIGHT, MODE_EXIT, next);
+                if (curAngleSign == 1) return attempt(scores, n, SIDE_RIGHT, MODE_EXIT, next);
+                if (curAngleSign == -1) return attempt(scores, n, SIDE_LEFT, MODE_EXIT, next);
+                int[] left = attempt(scores, n, SIDE_LEFT, MODE_EXIT, next);
+                int[] right = attempt(scores, n, SIDE_RIGHT, MODE_EXIT, next);
                 if (left[R_A] >= 0 && right[R_A] >= 0) return result(null, SIDE_NONE, MODE_EXIT, 0, W_BOTH);
                 return left[R_A] >= 0 ? left : right[R_A] >= 0 ? right : right[R_WHY] <= left[R_WHY] ? right : left;
             }
@@ -293,6 +297,10 @@ public final class DanpungJunction {
         int setIndex = set != null && set.length >= 2 ? set[1] : -1;
         int lanes = set != null && set.length >= 1 ? Math.max(0, Math.min(set[0], 8)) : 0;
         boolean nextRight = rightExit(nextType, nextAngleSign);
+        // shownSet() provides a private copy. Do all JNI work before the leaf lock.
+        int scores = state == 1 && key != 0 && meters >= MIN_START_M && junctionType(type)
+                && curAngleSign != DanpungCpStandard.ANGLE_INVALID && (link <= 0 || link == setIndex)
+                ? exitScores(set) : 0;
         int clearWhy = 0, noneWhy = 0;
         int[] pick = null, sel = null;
         boolean keep = false;
@@ -322,7 +330,7 @@ public final class DanpungJunction {
                 } else if (link > 0 && link != setIndex) {
                     sel = result(null, SIDE_NONE, MODE_NONE, 0, set == null ? W_NOLANES : W_LINK);
                 } else {
-                    sel = select(type, curAngleSign, nextType, nextAngleSign, set);
+                    sel = select(type, curAngleSign, nextType, nextAngleSign, set, scores);
                 }
                 if (shown && sel[R_A] == shownA && sel[R_B] == shownB) {
                     shownKey = key; // the same picture for the updated maneuver: kept, not resent
@@ -392,7 +400,7 @@ public final class DanpungJunction {
      * and a distance outside the window only for a junction type (a few lines per exit, not one per maneuver).
      */
     static boolean quietWhy(int why, int type) {
-        return why == W_TYPE || (why == W_DISTANCE && select(type, -1, null)[R_WHY] == W_TYPE);
+        return why == W_TYPE || (why == W_DISTANCE && !junctionType(type));
     }
 
     /** DanpungCpTurn.release (sendHudBlank: stop, route end, disconnect, source change). */

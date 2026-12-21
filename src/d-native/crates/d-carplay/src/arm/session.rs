@@ -413,8 +413,8 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
     // SAFETY: key is the session currently borrowed from the OEM callback.
     let wireless = unsafe { session_wireless(key) };
     DISPATCH_CTX.store(ptr::from_ref(c).cast_mut(), Ordering::Release);
-    // SAFETY: main_uuid retains the display identifier from the borrowed info dictionary.
-    let uuid = unsafe { super::diag::main_uuid(c, info) };
+    // SAFETY: main_display borrows the live dictionary and retains only its identifier.
+    let (uuid, full) = unsafe { super::diag::main_display(c, info) };
     let published = cached_appearance(true);
     let (generation, policy, mode, features, caps, evicted, replaced, appearance, row, profile) = SESSIONS.with(|t| {
         let latest = t.policy_snapshot();
@@ -423,7 +423,7 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
         let generation = s.generation;
         s.wireless = wireless;
         s.published = published;
-        let policy = session_policy(latest, s.policy);
+        let policy = session_policy(latest, s.policy).map(|p| p.for_display(full));
         s.policy = policy;
         match policy {
             // SETUP에서 이미 승인한 세션은 그 모드를 유지하고 낮추기만 한다.

@@ -2,9 +2,6 @@
 package kr.danpung.dnative;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 
@@ -29,6 +26,8 @@ public final class DCarPlayBridge {
     private static native void nativeClose(int fd);
     private static native int nativeBindCarPlayCore();
     private static native void nativeUnbindCarPlayCore();
+    private static native int nativeProjectionWidth(int pixels, int activeMm, int fullMm, int splitMm);
+    private static native int nativeDisplayFlags();
     private static native int nativeSyncCarPlayPolicy(byte[] dcp2Frame);
     private static native int nativeTakeStreamKey(int lane, byte[] out64);
     private static native int nativeStreamCipherInit(int slot, byte[] keys64);
@@ -95,7 +94,6 @@ public final class DCarPlayBridge {
     // 같은 프로세스 내 스레드 간 FileChannel.lock() 중첩(OverlappingFileLockException)을 직렬화한다.
     private static final Object FILE_LOCK = new Object();
     private static Platform platform = new Platform();
-    private static File files;
     private static String boot;
     private static volatile String state = "new";
     private static volatile boolean loaded;
@@ -117,17 +115,13 @@ public final class DCarPlayBridge {
     private static int published = -1;
 
     // Android Context 없이 사용하는 경로와 호스트 시험의 주입 지점.
-    static class Platform {
-        File control = new File("/data/nemesis/danpung-control");
+    static class Platform extends NativeFiles {
         File data = new File("/data/data");
-        File proc = new File("/proc");
+
+        Platform() { super("d_carplay."); }
 
         boolean libraryPresent() {
             return new File("/system/lib/libDCarPlay.so").isFile();
-        }
-
-        boolean isFile(File path) {
-            return path.isFile();
         }
 
         int loadAbi() {
@@ -175,27 +169,11 @@ public final class DCarPlayBridge {
                 // 속성 서비스가 없는 호스트
             }
         }
-
-        boolean replace(File temporary, File target) throws IOException {
-            return temporary.renameTo(target);
-        }
-
-        long monoMs() {
-            return System.nanoTime() / 1000000L;
-        }
-
-        long now() {
-            try {
-                double seconds = Double.parseDouble(readToken(new File(proc, "uptime"), ' '));
-                if (seconds >= 0 && seconds < Long.MAX_VALUE / 1000L) return (long)(seconds * 1000);
-            } catch (Exception ignored) {}
-            return monoMs();
-        }
     }
 
     static synchronized void resetForTest(Platform replacement) {
         platform = replacement;
-        files = null;
+        platform.files = null;
         boot = null;
         state = "new";
         loaded = false;
@@ -216,146 +194,23 @@ public final class DCarPlayBridge {
         DCarPlayBridge.class.notifyAll();
     }
 
-    // cmdline은 첫 NUL 이전만 읽는다. 손상된 영수증이 무한히 커져도 읽기량은 제한된다.
-    private static String readToken(File path, int delimiter) throws IOException {
-        FileInputStream in = new FileInputStream(path);
-        try {
-            byte[] bytes = new byte[257];
-            int used = 0;
-            while (used < bytes.length) {
-                int n = in.read(bytes, used, bytes.length - used);
-                if (n < 0) return new String(bytes, 0, used, "US-ASCII");
-                int end = used + n;
-                for (int i = used; i < end; i++)
-                    if (bytes[i] == delimiter) return new String(bytes, 0, i, "US-ASCII");
-                used = end;
-            }
-            throw new IOException("record too long");
-        } finally {
-            in.close();
-        }
-    }
-
-    private static String read(String name) throws IOException {
-        return read(platform, files, name);
-    }
-
-    private static String read(Platform p, File dir, String name) throws IOException {
-        File f = new File(dir, name);
-        if (!p.isFile(f)) return "";
-        try {
-            return readToken(f, '\n');
-        } catch (FileNotFoundException e) {
-            if (!f.exists()) return "";
-            throw e;
-        }
-    }
-
-    private static void write(String name, String record) throws IOException {
-        File tmp = new File(files, name + ".tmp");
-        FileOutputStream stream = new FileOutputStream(tmp);
-        try {
-            stream.write((record + "\n").getBytes("US-ASCII"));
-        } finally {
-            stream.close();
-        }
-        if (!platform.replace(tmp, new File(files, name))) throw new IOException("rename " + name);
-    }
-
-    private static void clear(String name) throws IOException {
-        clear(files, name);
-    }
-
-    private static void clear(File dir, String name) throws IOException {
-        File f = new File(dir, name);
-        if (!f.exists()) return;
-        if (!f.delete() && f.exists()) throw new IOException("unlink " + name);
-    }
-
-    // 같은 패키지의 :subproc와 갱신이 겹쳐도 카운터와 loading의 관찰 순서를 보존한다.
-    private static RandomAccessFile lock(File dir) throws IOException {
-        RandomAccessFile f = new RandomAccessFile(new File(dir, "d_carplay.lock"), "rw");
-        try {
-            f.getChannel().lock();
-            return f;
-        } catch (Throwable t) {
-            f.close();
-            throw t;
-        }
-    }
-
-    /**
-     * KitKat(API 19)은 설치 때 /data/data/&lt;pkg&gt;만 만들고 files/는 첫 getFilesDir()까지 없다. 패키지 확인 뒤에만
-     * 부른다. 실제 디렉터리인 부모 아래에 files/ 한 단계만(mkdirs() 아님) 이 앱 UID의 0700으로 만든다.
-     * 링크인 files/·부모, 일반 파일, 부모 부재는 만들지도 통과시키지도 않는다(fail-closed).
-     */
-    private static boolean ownFilesDir(File dir) {
-        try {
-            File parent = dir.getAbsoluteFile().getParentFile();
-            if (parent == null || !parent.isDirectory() || !realEntry(parent)) return false;
-            if (!dir.exists() && dir.mkdir()) {
-                // 다른 프로세스가 먼저 만든 디렉터리는 건드리지 않는다. 권한 실패여도 아래 검증으로 판정한다.
-                dir.setReadable(false, false);
-                dir.setWritable(false, false);
-                dir.setExecutable(false, false);
-                dir.setReadable(true, true);
-                dir.setWritable(true, true);
-                dir.setExecutable(true, true);
-            }
-            return dir.isDirectory() && dir.canWrite() && realEntry(dir);
-        } catch (Throwable refused) {
-            return false;
-        }
-    }
-
-    /** 마지막 경로 성분이 심볼릭 링크가 아니다. 상위 경로 정규화와 무관하며 java.nio.file 없이 동작한다. */
-    private static boolean realEntry(File path) throws IOException {
-        File absolute = path.getAbsoluteFile();
-        File up = absolute.getParentFile();
-        return up != null && absolute.getCanonicalFile().equals(new File(up.getCanonicalFile(), absolute.getName()));
-    }
-
     private static boolean appDirectory() throws IOException {
-        if (files != null && boot != null) return true;
-        String pkg = readToken(new File(platform.proc, "self/cmdline"), 0);
+        if (platform.files != null && boot != null) return true;
+        String pkg = platform.processName();
         if (!"com.daudio.app.dipo".equals(pkg)) return false;
         File dir = new File(new File(platform.data, pkg), "files");
-        if (!ownFilesDir(dir)) return false;
-        String id = readToken(new File(platform.proc, "sys/kernel/random/boot_id"), '\n').trim();
-        if (!id.matches("[A-Za-z0-9-]+")) return false;
-        files = dir;
+        if (!NativeFiles.ownFilesDir(dir)) return false;
+        String id = platform.bootId();
+        if (id == null) return false;
+        platform.files = dir;
         boot = id;
         return true;
-    }
-
-    private static long[] record(String name) throws IOException {
-        String[] fields = read(name).split(" ");
-        if (!boot.equals(fields[0])) return new long[] {0, 0};
-        if (fields.length != 3) throw new IOException("bad record " + name);
-        long a = Long.parseLong(fields[1]);
-        long b = Long.parseLong(fields[2]);
-        if (a < 0 || b < 0) throw new IOException("negative record " + name);
-        return new long[] {a, b};
-    }
-
-    private static String readCrashRecord(File fuse) throws IOException {
-        byte[] bytes = new byte[128];
-        FileInputStream in = new FileInputStream(fuse);
-        try {
-            int n = 0, count;
-            while (n < bytes.length && (count = in.read(bytes, n, bytes.length - n)) > 0) n = n + count;
-            if (n == bytes.length) throw new IOException("fuse record too long");
-            return new String(bytes, 0, n, "US-ASCII").trim();
-        } finally {
-            in.close();
-        }
     }
 
     private static String currentBootId() {
         if (boot != null) return boot;
         try {
-            String id = readToken(new File(platform.proc, "sys/kernel/random/boot_id"), '\n').trim();
-            return id.matches("[A-Za-z0-9-]+") ? id : null;
+            return platform.bootId();
         } catch (Throwable unavailable) {
             return null;
         }
@@ -365,49 +220,31 @@ public final class DCarPlayBridge {
         File fuse = new File(platform.control, name);
         if (!fuse.exists()) return false;
         if (!platform.isFile(fuse)) return fuse.exists();
-        String raw;
-        try {
-            raw = readCrashRecord(fuse);
-        } catch (FileNotFoundException gone) {
-            return fuse.exists();
-        } catch (Throwable malformed) {
-            return true;
-        }
-        if (raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) return true;
-        String[] fields = raw.split("[ \\t]+");
-        if (fields.length != 2) return true;
-        String id = currentBootId();
-        if (id == null || id.length() == 0) return true;
-        if (!id.equals(fields[0])) return false;
-        return !("0".equals(fields[1]) || "1".equals(fields[1]));
-    }
-
-    private static boolean off(String name) {
-        return platform.isFile(new File(platform.control, name));
+        return NativeFiles.crashFused(fuse, currentBootId());
     }
 
     /** CarPlay 레일 킬스위치: libCarPlayCore 바인딩·S0/S1/S2·키·화면·오디오. 공조 스위치와 무관하다. */
     static boolean carplayDisabled() {
-        return off("D.off") || off("D.off.safemode") || off("DCarPlay.off") || crashFused("dcrash.carplay");
+        return platform.off("D.off") || platform.off("D.off.safemode") || platform.off("DCarPlay.off") || crashFused("dcrash.carplay");
     }
 
     /** 공조 레일 킬스위치(DCL1/DCB1 소켓): CarPlay 레일 조건에 DCore·DClimate 스위치를 더한다. */
     static boolean disabled() {
-        return carplayDisabled() || off("DCore.off") || off("DClimate.off") || crashFused("dcrash.climate");
+        return carplayDisabled() || platform.off("DCore.off") || platform.off("DClimate.off") || crashFused("dcrash.climate");
     }
 
     private static boolean diskFused() throws IOException {
         String marker = "v=1 boot=" + boot;
-        if (marker.equals(read("d_carplay.loading"))) return true;
-        long[] guard = record("d_carplay.sess_guard");
+        if (marker.equals(platform.readMarker("loading"))) return true;
+        long[] guard = platform.counter("sess_guard", boot);
         if (guard[0] >= 2 && guard[1] == 0) return true;
-        return record("d_carplay.starts")[1] > 2;
+        return platform.counter("starts", boot)[1] > 2;
     }
 
     // 패키지 락 안에서만 호출한다. 시각 0은 이번 부팅의 세션 퓨즈로 예약한다.
     private static boolean latchUnclean(long[] guard) throws IOException {
         if (guard[0] < 2) return false;
-        if (guard[1] != 0) write("d_carplay.sess_guard", boot + " " + guard[0] + " 0");
+        if (guard[1] != 0) platform.writeMarker("sess_guard", boot + " " + guard[0] + " 0");
         state = "fused";
         return true;
     }
@@ -422,11 +259,11 @@ public final class DCarPlayBridge {
             return;
         }
         synchronized (FILE_LOCK) {
-            RandomAccessFile guard = lock(files);
+            RandomAccessFile guard = platform.guardLock();
             try {
                 String marker = "v=1 boot=" + boot;
-                long[] starts = record("d_carplay.starts");
-                if (marker.equals(read("d_carplay.loading")) || latchUnclean(record("d_carplay.sess_guard"))
+                long[] starts = platform.counter("starts", boot);
+                if (marker.equals(platform.readMarker("loading")) || latchUnclean(platform.counter("sess_guard", boot))
                         || starts[1] > 2) {
                     state = "fused";
                     return;
@@ -438,7 +275,7 @@ public final class DCarPlayBridge {
                         starts[1] = 0;
                     }
                     long count = starts[1] + 1;
-                    write("d_carplay.starts", boot + " " + starts[0] + " " + count);
+                    platform.writeMarker("starts", boot + " " + starts[0] + " " + count);
                     if (count > 2) {
                         state = "fused";
                         return;
@@ -447,7 +284,7 @@ public final class DCarPlayBridge {
                     state = "on";
                     return;
                 }
-                write("d_carplay.loading", marker);
+                platform.writeMarker("loading", marker);
                 try {
                     if (!loaded) {
                         int abi;
@@ -478,7 +315,7 @@ public final class DCarPlayBridge {
                         if (!bound && !deferred) bindFailed = true;
                     }
                 } finally {
-                    try { clear("d_carplay.loading"); } catch (IOException ignored) {}
+                    try { platform.clearMarker("loading"); } catch (IOException ignored) {}
                 }
             } finally {
                 guard.close();
@@ -512,7 +349,7 @@ public final class DCarPlayBridge {
         return climateOn = loaded && "on".equals(state);
     }
 
-    /** 공조 레일(DCL1/DCB1 소켓) 사용 가능 여부. ClimateAuthority·DipoBinderPort·DCoreClimateClient가 사용한다. */
+    /** 공조 레일(DCL1/DCB1 소켓) 사용 가능 여부. ClimateAuthority·DCoreClimateClient가 사용한다. */
     public static boolean climateAvailable() {
         return enabled(true);
     }
@@ -604,6 +441,25 @@ public final class DCarPlayBridge {
     /** CarPlay 레일 사용 가능 여부: libCarPlayCore 바인딩이 살아 있고 CarPlay 킬스위치·퓨즈가 없다. */
     public static boolean carplayAvailable() {
         return carplayEnabled(true);
+    }
+
+    /** Snapshot only. A display query must never load the module or take the session lock. */
+    public static boolean displayBound() {
+        return loaded && bound && !broken && "on".equals(state);
+    }
+
+    /** Called by the OEM width getter before choosing the dimensions and both video enums. */
+    public static int projectionWidth(int pixels, int activeMm, int fullMm, int splitMm) {
+        if (pixels != 1920 || !displayBound()) return pixels;
+        try { return nativeProjectionWidth(pixels, activeMm, fullMm, splitMm); }
+        catch (LinkageError unavailable) { return pixels; }
+    }
+
+    /** Display properties are read together on the Rust side. Session bits remain Java-owned. */
+    public static int displayFlags() {
+        if (!displayBound()) return 0;
+        try { return nativeDisplayFlags(); }
+        catch (LinkageError unavailable) { return 0; }
     }
 
     /** DCP2 정책 프레임(24 B 헤더 + filesDir, 512 B 이하)을 네이티브 SeqLock에 게시한다. 미바인딩이면 -1. */
@@ -827,19 +683,19 @@ public final class DCarPlayBridge {
 
     /** 무선·유선 CarPlay 세션 시작. DSO가 이미 적재된 경우에만 2단 세션 퓨즈를 올린다(새로 적재하지 않는다). */
     public static synchronized void sessionStart() {
-        if (session || !loaded || broken || files == null) return;
+        if (session || !loaded || broken || platform.files == null) return;
         try {
             boolean latched = false;
             synchronized (FILE_LOCK) {
-                RandomAccessFile guard = lock(files);
+                RandomAccessFile guard = platform.guardLock();
                 try {
-                    long[] receipt = record("d_carplay.sess_guard");
+                    long[] receipt = platform.counter("sess_guard", boot);
                     if (latchUnclean(receipt)) {
                         latched = true;
                     } else {
                         long wall = Math.max(1L, platform.now());
                         String nextGuard = boot + " " + (receipt[0] + 1) + " " + wall;
-                        write("d_carplay.sess_guard", nextGuard);
+                        platform.writeMarker("sess_guard", nextGuard);
                         sessionSinceMono = platform.monoMs();
                         ownGuard = nextGuard;
                         session = true;
@@ -880,7 +736,7 @@ public final class DCarPlayBridge {
                         long left = HEALTHY_MS - (elapsed < 0L ? 0L : elapsed);
                         if (left <= 0L) {
                             p = platform;
-                            dir = files;
+                            dir = platform.files;
                             target = ownGuard;
                         } else {
                             DCarPlayBridge.class.wait(Math.min(left, HEALTHY_MS));
@@ -893,7 +749,7 @@ public final class DCarPlayBridge {
                 }
                 clearGuardFile(p, dir, target);
                 synchronized (DCarPlayBridge.class) {
-                    if (dir == files && target.equals(ownGuard)) ownGuard = null;
+                    if (dir == platform.files && target.equals(ownGuard)) ownGuard = null;
                 }
             } catch (InterruptedException ignored) {
                 // 다음 순회에서 현재 세션과 시각을 다시 읽는다.
@@ -901,7 +757,7 @@ public final class DCarPlayBridge {
                 // 가드 정리 I/O 실패는 loaded 상태를 강등하지 않으며 잠시 대기 후 재시도한다.
                 try {
                     synchronized (DCarPlayBridge.class) {
-                        if (session && dir == files && target != null && target.equals(ownGuard)) {
+                        if (session && dir == platform.files && target != null && target.equals(ownGuard)) {
                             DCarPlayBridge.class.wait(RECHECK_MS);
                         }
                     }
@@ -913,20 +769,14 @@ public final class DCarPlayBridge {
     }
 
     private static void clearGuardFile(Platform p, File dir, String target) throws IOException {
-        if (dir == null || target == null) return;
         synchronized (FILE_LOCK) {
-            RandomAccessFile guard = lock(dir);
-            try {
-                if (target.equals(read(p, dir, "d_carplay.sess_guard"))) clear(dir, "d_carplay.sess_guard");
-            } finally {
-                guard.close();
-            }
+            p.clearMatchingGuard(dir, target);
         }
     }
 
     private static void clearOwnGuard() throws IOException {
-        if (ownGuard == null || files == null) return;
-        clearGuardFile(platform, files, ownGuard);
+        if (ownGuard == null || platform.files == null) return;
+        clearGuardFile(platform, platform.files, ownGuard);
         ownGuard = null;
     }
 

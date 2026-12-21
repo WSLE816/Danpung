@@ -186,7 +186,38 @@ public final class HostLogFenceTest {
         }
     }
 
+    private static void diagnosticSnapshots() throws Exception {
+        Path app = Files.createTempDirectory("danpung-cards-").toRealPath();
+        Path files = app.resolve("files"), target = files.resolve("current"), backup = files.resolve("prior");
+        Path tmp = files.resolve("staging");
+        try {
+            File dir = DanpungLog.privateFolder(app.toString());
+            check(dir != null, "private diagnostic directory");
+            check(DanpungLog.snapshot(dir, "current", "staging", null, "first", false), "initial snapshot");
+            Files.createDirectory(tmp);
+            check(!DanpungLog.snapshot(dir, "current", "staging", "prior", "blocked", false)
+                    && !Files.exists(backup) && Files.isRegularFile(target), "invalid staging never rotates");
+            Files.delete(tmp);
+            check(DanpungLog.snapshot(dir, "current", "staging", "prior", "second", true), "rotate and sync");
+            check("first".equals(new String(Files.readAllBytes(backup), "US-ASCII"))
+                    && "second".equals(new String(Files.readAllBytes(target), "US-ASCII"))
+                    && !Files.exists(tmp), "complete files retained");
+            if (File.separatorChar == '/') {
+                Files.createSymbolicLink(tmp, target);
+                check(!DanpungLog.snapshot(dir, "current", "staging", null, "third", false)
+                        && Files.isSymbolicLink(tmp) && Files.isRegularFile(target), "reject staging symlink");
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+            Files.deleteIfExists(backup);
+            Files.deleteIfExists(target);
+            Files.deleteIfExists(files);
+            Files.deleteIfExists(app);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        diagnosticSnapshots();
         exercise(args.length != 0 && "denied".equals(args[0]));
         recentMetrics();
         navigationMetrics(false);

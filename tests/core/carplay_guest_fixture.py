@@ -185,8 +185,10 @@ def prepare(fixture, images, product, *, version):
         for src in sorted((fixture / "system/lib").glob("*.so")):
             if not (system_lib / src.name).exists():
                 shutil.copyfile(src, system_lib / src.name)
-        main = {"uuid": "Exam_Main", "widthPixels": 1280, "heightPixels": 720,
-                "widthPhysical": 240, "heightPhysical": 135, "viewArea": {"widthPixels": 1280}}
+        main = {"uuid": "Exam_Main", "widthPixels": 1920, "heightPixels": 720,
+                "widthPhysical": 292, "heightPhysical": 110, "viewArea": {"widthPixels": 1920}}
+        compact = {**main, "widthPixels": 1280, "widthPhysical": 240, "heightPhysical": 135,
+                   "viewArea": {"widthPixels": 1280}}
         offer = {"features": ["vehicleStateProtocol", "altScreen", "viewAreas", "uiSync"]}
         for directory, source in (("overlap", "carplay_guest_overlap"), ("frame-test", "carplay_frame_history"),
                                   ("packet-test", "carplay_iap2_reject")):
@@ -219,8 +221,18 @@ def prepare(fixture, images, product, *, version):
                 "isScreenMirroringSession": True,
                 "features": ["vehicleStateProtocol", "viewAreas"]}
         audio = {"streams": [{"type": 101, "audioType": "default", "audioFormat": 8388608, "ct": 1, "spf": 352}]}
-        wide = {**main, "widthPixels": 1920, "viewArea": {"widthPixels": 1920}}
-        for name, obj in (("wide", {"displays": [wide]}), ("stock", {"displays": [main]}), ("offer", offer), ("stream", stream), ("audio", audio),
+        # Wide panels either negotiate a smaller stream or keep a wide buffer and
+        # identify the visible subrectangle separately. Neither is a compact car.
+        split_area = {"widthPixels": 1280, "heightPixels": 720, "originXPixels": 640,
+                      "originYPixels": 0, "safeArea": {"originXPixels": 10, "originYPixels": 0,
+                      "widthPixels": 1260, "heightPixels": 720, "drawUIOutsideSafeArea": False}}
+        crop = {**main, "viewArea": split_area}
+        narrow = {**compact, "widthPhysical": 195, "heightPhysical": 110,
+                  "viewArea": {"widthPixels": 1280, "heightPixels": 720}}
+        narrow_info = {"displays": [narrow], "hidDevices": [
+            {"displayUUID": "Exam_Main"}, {"displayUUID": "OtherScreen"}]}
+        for name, obj in (("crop", {"displays": [crop]}), ("narrow", narrow_info),
+                         ("compact", {"displays": [compact]}), ("wide", {"displays": [main]}), ("stock", {"displays": [main]}), ("offer", offer), ("stream", stream), ("audio", audio),
                          ("split", {"displays": [split]}), ("rtsp", rtsp), ("number", number), ("bool", boolean)):
             (work / ("guest-" + name + ".bplist")).write_bytes(plistlib.dumps(obj, fmt=plistlib.FMT_BINARY))
         return tmp, work, qemu
@@ -273,10 +285,10 @@ def execute(work, qemu, mode):
             (directory / "guest-queue-schema").write_bytes(queue_schema())
         (directory / "root").symlink_to(work / "root", target_is_directory=True)
         (directory / "host").symlink_to((work / "overlap" if side else work) / "host")
-        for name in ("stock", "wide", "offer", "stream", "audio", "split", "rtsp", "number", "bool",
-                     "truezero", "falsecap", "negother", "capseven"):
-            file = "guest-" + name + ".bplist"
-            (directory / file).symlink_to(work / file)
+        # Use the fixtures prepared for this guest, including both wide split
+        # inputs. A second name list can silently omit a newly generated case.
+        for fixture in work.glob("guest-*.bplist"):
+            (directory / fixture.name).symlink_to(fixture)
         if mode == "arm-stale-leaf":
             canary = directory / "untouched"
             canary.write_bytes(b"keep")

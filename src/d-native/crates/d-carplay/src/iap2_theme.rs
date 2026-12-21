@@ -377,7 +377,7 @@ mod tests {
         let reply = f.0.join("files/danpung-theme.reply");
         let mut standard = frame();
         standard.truncate(39);
-        standard[3] = 39;
+        *standard.get_mut(3).ok_or_else(|| io::Error::other("truncated iAP2 header"))? = 39;
         // 0.9.7-r4: 무자산 S1(테마 표식 없음·버전 2 게이트·0x7e 프레임)은 어떤 시각에도 승인하지 않는다.
         fs::remove_file(&theme)?;
         assert!(f.verify(&[], 350).is_err());

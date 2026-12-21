@@ -2,18 +2,22 @@
 #include "cp_test_policy.h"
 #include <stdlib.h>
 int main(void) {
-    for (int ax1=0;ax1<2;++ax1) for (int mode=0;mode<=2;++mode)
+    /* Exercise requests that predate the LCD selection as well as normal S0. */
+    static const struct { int width, display_flags, wide; } screens[] = {
+        {1920, 0, 1}, {1920, 32, 0}, {1280, 1, 0}, {1280, 0, 0},
+        {800, 0, 0}, {0, 0, 0}, {1920, 1, 0}
+    };
+    for (size_t screen=0;screen<sizeof screens/sizeof *screens;++screen)
+    for (int mode=0;mode<=2;++mode)
     for (int wireless=0;wireless<2;++wireless) for(int ready=0;ready<2;++ready)
     for (int caps=-1;caps<=0;++caps) {
-        uint8_t frame[24]; int flags=ax1 | (mode?2:0) | (mode==2?4:0);
-        test_frame(frame,mode,caps,ax1?1280:1920,flags);
+        uint8_t frame[24]; int flags=screens[screen].display_flags | (mode?2:0) | (mode==2?4:0);
+        test_frame(frame,mode,caps,screens[screen].width,flags);
         DcpHostSession *s=dcp_host_new(); assert(s);
-        int accepted=(wireless && ready && caps>=0)?mode:0;
+        int accepted=(screens[screen].wide && wireless && ready && caps>=0)?mode:0;
         assert(dcp_host_info(s,frame,sizeof frame,wireless,ready)==accepted);
         int bits=dcp_host_setup(s,15);
-        /* 0.9.7-r4: compact (ax1) Dock::Auto omits /info viewAreas, so SETUP also drops VIEW_AREAS (4). */
         int want=accepted==2?15:accepted==1?5:-1;
-        if (ax1 && want>0) want&=~4;
         assert(bits==want);
         assert(dcp_host_accepts_port(s,7130)==(accepted!=0));
         assert(dcp_host_accepts_port(s,7132)==(accepted==2));

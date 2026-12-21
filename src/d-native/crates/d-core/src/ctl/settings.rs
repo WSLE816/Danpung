@@ -18,6 +18,15 @@ mod state;
 mod transaction;
 pub(super) use state::{aa_pause_next, climate_summary, ui};
 pub(super) const RECONCILE: i32 = 76;
+pub(super) const CP_VIEW: &str = "sys.danpung.cpview";
+
+pub(super) fn valid_cp_view(raw: &str) -> bool {
+    matches!(raw, "wide" | "split" | "compact" | "pending")
+}
+
+fn restricted_view(view: &str) -> bool {
+    matches!(view, "split" | "compact")
+}
 const CONF: &str = "settings.conf";
 const THEME: &str = "/data/data/com.daudio.app.dipo/files";
 const SINK: &str = "/data/data/com.google.android.projection.sink/files";
@@ -26,13 +35,9 @@ const NO_DIR: &str = "설정 폴더에 쓸 수 없습니다. /data 상태를 확
 const RECOVER: &str = "이전 설정 복구를 마치지 못했습니다. 잠시 후 다시 시도하세요.";
 const WRITE: &str = "설정 파일을 쓸 수 없습니다.";
 const DEV_ONLY_REFUSED: &str = "개발 모드에서만 쓸 수 있습니다.";
-/// `cp_climate`·`cp_theme`를 한 저널 트랜잭션으로 맞추는 가상 키(S0/S2).
-const CP_PAIR: &str = "cp_climate_theme";
-/// 개발 모드 밖에서는 직접 쓸 수 없고 load()가 기본값으로 접는 CarPlay 실험 키.
-// cp_appearance는 기존 설정 키를 유지한 AA·CP 공통 주야간 신호다.
-const DEV_ONLY: [&str; 3] = ["cp_theme", "cp_dock", "cp_fps"];
-/// 개발 모드 밖에서 load()가 기본값으로 정규화하는 키(`cp_theme`은 `cp_climate`와 짝지음).
-const DEV_DEFAULTED: [&str; 2] = ["cp_dock", "cp_fps"];
+/// Only dock position and frame rate remain developer preferences.
+/// Appearance still follows the common day/night selector.
+const DEV_ONLY: [&str; 2] = ["cp_dock", "cp_fps"];
 
 fn control(name: &str) -> PathBuf {
     let dir = path(super::CONF);
@@ -118,7 +123,6 @@ fn valid(k: &str, v: &str) -> bool {
         "ar_low_kmh" | "ar_high_kmh" => number(v, 200).is_some_and(|n| n % 5 == 0),
         "aa_seat_c" => number(v, 35).is_some(),
         "aa_dpi" => matches!(v, "240" | "216" | "200" | "180" | "160"),
-        "aa_version" => matches!(v, "1.6" | "6.1"),
         "aa_buffer" => matches!(v, "normal" | "large"),
         "cp_appearance" => matches!(v, "auto" | "light" | "dark"),
         "cp_scale" => matches!(v, "85" | "92" | "100" | "108" | "115"),
@@ -128,8 +132,7 @@ fn valid(k: &str, v: &str) -> bool {
         "aa_stock_lanes" => matches!(v, "off" | "on" | "estimate"),
         "aa_roundabout" => matches!(v, "auto" | "cw" | "ccw"),
         "ar_speed" | "dist_round" | "warn_guard" | "arrival_hold" | "boot_confirm" | "tunnel_guide"
-        | "log" | "switch_autoplay" | "aa_climate" | "cp_climate"
-        | "cp_theme" | "cp_keepbt" | "cp_stability" | "media_auto_popup" | CP_PAIR => matches!(v, "on" | "off"),
+        | "log" | "switch_autoplay" | "media_auto_popup" => matches!(v, "on" | "off"),
         _ => false,
     }
 }
@@ -141,20 +144,11 @@ fn stored(v: &str) -> &str {
         _ => v,
     }
 }
-// 생성된 d-common이 같은 웨이브에 갱신되기 전에도 은퇴 행은 적용하지 않는다.
 fn retired_property(key: &str) -> Option<&'static str> {
-    include_str!("../../../../schema/danpung_contract.toml")
-        .split_once("[settings.retired]")?
-        .1
-        .lines()
-        .take_while(|line| !line.starts_with('['))
-        .filter_map(|line| line.split_once(" = "))
-        .find_map(|(name, value)| (name == key).then(|| value.trim_matches('"')))
+    schema::retired::BY_KEY.iter().find_map(|&(name, property)| (name == key).then_some(property))
 }
 fn public() -> impl Iterator<Item = &'static schema::Setting> {
-    schema::PUBLIC
-        .iter()
-        .filter(|s| retired_property(s.key).is_none())
+    schema::PUBLIC.iter()
 }
 fn configured(k: &str) -> Option<&'static schema::Setting> {
     public().find(|s| s.key == k)
@@ -176,9 +170,7 @@ fn load() -> io::Result<(Config, bool)> {
     let mut conf = defaults();
     let mut alias = None;
     let mut explicit_log = false;
-    let mut climate_row = false;
-    let mut theme_row = false;
-    let mut pre_r6 = false;
+    let mut legacy = false;
     for (n, raw) in text.split_terminator('\n').enumerate() {
         if n >= 300 {
             return Err(invalid());
@@ -196,9 +188,10 @@ fn load() -> io::Result<(Config, bool)> {
             continue;
         };
         let key = key.trim().to_ascii_lowercase();
-        theme_row |= key == "cp_theme";
-        if key == "cp_rear_defrost" {
-            pre_r6 = true;
+        // Ignore the old user switches even if repeated or mixed with
+        // obsolete values. Their replacement never comes from settings.conf.
+        if schema::INTERNAL.iter().any(|flag| flag.key == key) || key == "cp_climate_theme" {
+            legacy = true;
             continue;
         }
         let k = if key == "lane_log" { "log" } else { &key };
@@ -208,7 +201,6 @@ fn load() -> io::Result<(Config, bool)> {
         let val = v.trim().to_ascii_lowercase();
         let val = match (k, val.as_str()) {
             (_, "default") => s.default,
-            ("aa_version", "1.7" | "2.0" | "3.0" | "4.3" | "4.5" | "5.0" | "5.1" | "6.0") => "6.1",
             ("aa_buffer", "0") => "normal",
             ("aa_buffer", "1") => "large",
             (_, "1") if valid(k, "on") => "on",
@@ -221,49 +213,28 @@ fn load() -> io::Result<(Config, bool)> {
             } else {
                 conf.insert(s.key, val.to_owned());
                 explicit_log |= k == "log";
-                climate_row |= k == "cp_climate";
             }
         }
     }
     if let Some(v) = alias.filter(|_| !explicit_log) {
         conf.insert("log", v);
     }
-    if pre_r6 && !climate_row {
-        conf.insert("cp_climate", "on".into());
-    }
-    if !regular(&control("keepbt0.migrated")) {
-        conf.insert("cp_keepbt", "off".into());
-    }
-    if conf["aa_version"] == "1.6" {
-        conf.insert("aa_climate", "off".into());
-    }
-    let marked = regular(&control("cptheme1.migrated"));
-    if !theme_row && (!marked || regular(&control("cpclimate.on"))) {
-        conf.insert("cp_theme", conf["cp_climate"].clone());
-    }
     let normalized = nondev(&mut conf, super::dev_on());
-    Ok((conf, !theme_row || !marked || normalized))
+    Ok((conf, legacy || normalized))
 }
-/// 개발 모드 밖(`!dev_on()`) 정규화: 실험 키를 기본값으로 접고, 개발 전용 S1(`cp_climate=on`,
-/// `cp_theme=off`)은 0.9.7-r3 이하 업그레이드 차량을 포함해 통합 S2로, 반대 조합은 S0으로 짝짓는다.
-/// 바뀐 값이 있으면 참을 돌려 호출자가 설정 파일·속성·관문을 함께 다시 쓰게 한다.
+/// Fold only the developer preferences. Fixed flags never enter this map.
 fn nondev(c: &mut Config, dev: bool) -> bool {
     if dev {
         return false;
     }
     let mut changed = false;
-    for key in DEV_DEFAULTED {
+    for key in DEV_ONLY {
         if let Some(s) = configured(key) {
             if c.get(key).map(String::as_str) != Some(s.default) {
                 c.insert(s.key, s.default.to_owned());
                 changed = true;
             }
         }
-    }
-    let climate = c.get("cp_climate").cloned().unwrap_or_default();
-    if c.get("cp_theme") != Some(&climate) {
-        c.insert("cp_theme", climate);
-        changed = true;
     }
     changed
 }
@@ -294,7 +265,7 @@ pub(super) fn normalize_aa_layout(value: &str) -> Option<Cow<'_, str>> {
     Some(Cow::Owned(text))
 }
 
-fn layout_read(name: &str) -> String {
+pub(super) fn layout_read(name: &str) -> String {
     if name.starts_with("cc.") {
         return layout::read_aa(name, false)
             .ok()
@@ -336,9 +307,31 @@ fn layout_write(name: &str, v: &str) -> io::Result<()> {
     }
     atomic(&p, format!("{v}\n").as_bytes(), 0o644)
 }
+/// Diagnostic only. Published process inputs are distinct from the live
+/// negotiated mode. Do not copy arbitrary property values into the export.
+pub(super) fn projection_inputs() -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(160);
+    for flag in schema::INTERNAL {
+        let raw = prop::get(flag.property).unwrap_or_default();
+        let observed = match (flag.key, raw.as_str()) {
+            ("aa_version", v @ ("1.6" | "6.1")) => v,
+            ("aa_version", _) => "?",
+            (_, "1") => "on",
+            (_, "0") => "off",
+            _ => "?",
+        };
+        let _ = writeln!(out, "projection.{}={observed}", flag.key);
+    }
+    let _ = writeln!(out, "projection.gates={},{},{}", aa_version(),
+        regular(&control("cpclimate.on")) as u8, regular(&control("cptheme.on")) as u8);
+    out
+}
+
 pub(crate) fn aa_version() -> &'static str {
-    if first(&control("aa_version")) == "6.1" {
-        "6.1"
+    let version = super::read_app_record(&control("aa_version"), 4);
+    if version.as_deref().is_some_and(|v| v.strip_suffix('\n').unwrap_or(v) == schema::AA_VERSION.default) {
+        schema::AA_VERSION.default
     } else {
         "1.6"
     }
@@ -346,6 +339,7 @@ pub(crate) fn aa_version() -> &'static str {
 fn aa_write(v: &str) -> io::Result<()> {
     let p = control("aa_version");
     if v == "1.6" {
+        safe_target(&p)?;
         return unlink(&p);
     }
     if v != "6.1" {
@@ -439,7 +433,6 @@ pub(super) fn run(args: &[String]) -> i32 {
             Err(_) => refuse(WRITE),
         },
         [cmd, ..] if cmd.starts_with("nav-") => nav::run(&a),
-        ["cp-stability", val] => transaction::set(schema::CP_STABILITY.key, val).unwrap_or_else(refuse),
         ["set", key, val] => transaction::set(key, val).unwrap_or_else(refuse),
         ["defaults"] => match transaction::reset() {
             Ok(log_changed) => {
@@ -490,12 +483,13 @@ pub(super) fn run(args: &[String]) -> i32 {
 
 pub(crate) fn restore_guidance() -> io::Result<()> {
     let _guard = lock::SettingsLock::take(2).map_err(io::Error::other)?;
+    let flags = transaction::restore_flags();
     nav::restore_runtime()?;
     let diag = if super::dev_on() { "1" } else { "0" };
     if prop::get("sys.danpung.diag")? != diag {
         prop::set("sys.danpung.diag", diag)?;
     }
-    Ok(())
+    flags
 }
 
 pub(crate) fn with_install_lock<T>(f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
@@ -506,12 +500,7 @@ pub(crate) fn with_install_lock<T>(f: impl FnOnce() -> io::Result<T>) -> io::Res
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InstallMode {
     Reapply,
-    NativeRelease,
     FastTest,
-}
-
-pub(crate) fn install_native_release_settings() -> io::Result<()> {
-    with_install_lock(|| transaction::install(InstallMode::NativeRelease))
 }
 
 pub(crate) fn install_settings() -> io::Result<()> {
@@ -535,8 +524,9 @@ pub(super) fn retry_theme() -> i32 {
     let Ok(_guard) = lock::SettingsLock::take(10) else {
         return refuse(BUSY);
     };
-    if state::theme_state(prop::get(schema::CP_THEME.property).unwrap_or_default() == "1")
-        != "guarded"
+    if restricted_view(&prop::get(CP_VIEW).unwrap_or_default())
+        || state::theme_state(prop::get(schema::CP_THEME.property).unwrap_or_default() == "1")
+            != "guarded"
         || prop::get("sys.danpung.cptheme.guard").unwrap_or_default() != "1"
     {
         return refuse("CarPlay 테마 보호 중에만 재시도할 수 있습니다.");
@@ -609,7 +599,7 @@ mod tests {
 
     #[test]
     fn active_retired_and_alias_cover_53_distinct_properties() {
-        let active: Vec<_> = public().collect();
+        let active: Vec<_> = public().chain(schema::INTERNAL.iter()).collect();
         let retired_section = include_str!("../../../../schema/danpung_contract.toml")
             .split_once("[settings.retired]")
             .unwrap()
@@ -679,67 +669,37 @@ mod tests {
     }
 
     #[test]
-    fn r4_defaults_are_s0_and_pair_key_is_valid() {
-        let d = defaults();
-        assert_eq!(d["cp_climate"], "off");
-        assert_eq!(d["cp_theme"], "off");
-        assert_eq!(d["cp_stability"], "on");
-        assert!(!d.contains_key("cp_vehicle"));
-        for v in ["on", "off"] {
-            assert!(valid(CP_PAIR, v));
-            assert!(valid("cp_stability", v));
+    fn internal_flags_cannot_be_set_or_serialized() {
+        let mut c = defaults();
+        assert_eq!(c.len(),24);
+        for key in schema::INTERNAL.iter().map(|flag|flag.key).chain(["cp_climate_theme", "cp_vehicle"]) {
+            assert!(configured(key).is_none());
+            assert!(!c.contains_key(key));
+            for value in ["on", "off", "1", "0", "6.1", "1.6"] {
+                assert!(!valid(key, value));
+            }
+            c.insert(key, "invalid".into());
         }
-        assert!(!valid(CP_PAIR, "1"));
-        assert!(!valid("cp_stability", "1"));
-        assert!(!valid("cp_vehicle", "on"));
-        assert!(configured(CP_PAIR).is_none());
-        for key in DEV_ONLY.into_iter().chain(DEV_DEFAULTED) {
+        assert_eq!(conf_bytes(&c),conf_bytes(&defaults()));
+        for key in DEV_ONLY {
             assert!(configured(key).is_some(), "{key}");
         }
     }
 
     #[test]
-    fn nondev_normalization_pairs_s1_into_s2_and_folds_experimental_keys() {
-        let base = || {
-            let mut c = defaults();
-            c.insert("cp_appearance", "dark".into());
-            c.insert("cp_dock", "left".into());
-            c.insert("cp_fps", "30".into());
-            c.insert("cp_stability", "off".into());
-            c
-        };
-        // 개발 모드에서는 아무것도 바꾸지 않는다.
-        let mut dev = base();
-        dev.insert("cp_climate", "on".into());
-        assert!(!nondev(&mut dev, true));
-        assert_eq!(
-            (dev["cp_climate"].as_str(), dev["cp_theme"].as_str()),
-            ("on", "off")
-        );
-        assert_eq!(dev["cp_dock"], "left");
-        assert_eq!(dev["cp_stability"], "off");
-        // r3 이하 비개발 S1(on/off)은 통합 S2로 승격한다.
-        let mut upgrade = base();
-        upgrade.insert("cp_climate", "on".into());
-        assert!(nondev(&mut upgrade, false));
-        assert_eq!(upgrade["cp_theme"], "on");
-        assert_eq!(upgrade["cp_appearance"], "dark");
-        assert_eq!(upgrade["cp_dock"], "auto");
-        assert_eq!(upgrade["cp_fps"], "60");
-        assert_eq!(upgrade["cp_stability"], "off");
-        // off/on은 S0으로 접는다.
-        let mut stray = defaults();
-        stray.insert("cp_theme", "on".into());
-        assert!(nondev(&mut stray, false));
-        assert_eq!(stray["cp_theme"], "off");
-        // 신규 설치 기본값(S0)과 이미 정규화된 S2는 그대로다.
-        let mut fresh = defaults();
-        assert!(!nondev(&mut fresh, false));
-        assert_eq!(fresh, defaults());
-        let mut s2 = defaults();
-        s2.insert("cp_climate", "on".into());
-        s2.insert("cp_theme", "on".into());
-        assert!(!nondev(&mut s2, false));
+    fn nondev_folds_only_dock_and_frame_rate() {
+        let mut conf=defaults();
+        conf.insert("cp_appearance", "dark".into());
+        conf.insert("cp_dock", "left".into());
+        conf.insert("cp_fps", "30".into());
+        assert!(!nondev(&mut conf,true));
+        assert_eq!(conf["cp_dock"], "left");
+        assert_eq!(conf["cp_fps"], "30");
+        assert!(nondev(&mut conf,false));
+        assert_eq!(conf["cp_appearance"], "dark");
+        assert_eq!(conf["cp_dock"], "auto");
+        assert_eq!(conf["cp_fps"], "60");
+        assert!(!nondev(&mut conf,false));
     }
 
     #[test]

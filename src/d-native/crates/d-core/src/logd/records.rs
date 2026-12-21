@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! DCore·DiPO·GPM 생산자가 기록하는 실차 진단의 고정 필드와 허용 범위.
 
-use std::collections::BTreeSet;
-
 type Fields<'a> = std::str::Split<'a, char>;
 
 fn field<'a>(words: &mut Fields<'a>, name: &str) -> Option<&'a str> {
@@ -10,21 +8,30 @@ fn field<'a>(words: &mut Fields<'a>, name: &str) -> Option<&'a str> {
     (key == name).then_some(value)
 }
 
+// Integer parsing checks the rest of the digits and the target width.
+// Reject signs on zero, leading zeroes and an explicit plus before parsing.
 fn number(raw: &str, min: i32, max: i32) -> bool {
-    let digits = raw.strip_prefix('-').unwrap_or(raw);
-    !digits.is_empty()
-        && digits.bytes().all(|c| c.is_ascii_digit())
-        && (!digits.starts_with('0') || raw == "0")
-        && raw.parse::<i32>().is_ok_and(|n| (min..=max).contains(&n))
+    let n = match raw.as_bytes() {
+        [b'0'] => 0,
+        [d @ b'1'..=b'9'] => i32::from(*d - b'0'),
+        [b'-', d @ b'1'..=b'9'] => -i32::from(*d - b'0'),
+        [b'1'..=b'9', ..] | [b'-', b'1'..=b'9', ..] => {
+            let Ok(n) = raw.parse::<i32>() else { return false };
+            n
+        }
+        _ => return false,
+    };
+    (min..=max).contains(&n)
 }
 
 fn number64(raw: &str, min: i64, max: i64) -> bool {
-    let digits = raw.strip_prefix('-').unwrap_or(raw);
-    !digits.is_empty()
-        && digits.len() <= 19
-        && digits.bytes().all(|c| c.is_ascii_digit())
-        && (!digits.starts_with('0') || raw == "0")
-        && raw.parse::<i64>().is_ok_and(|n| (min..=max).contains(&n))
+    match raw.as_bytes() {
+        [b'0'] => (min..=max).contains(&0),
+        [b'1'..=b'9', ..] | [b'-', b'1'..=b'9', ..] => {
+            raw.len() <= 20 && raw.parse::<i64>().is_ok_and(|n| (min..=max).contains(&n))
+        }
+        _ => false,
+    }
 }
 
 fn pair(raw: &str, separator: char, min: i32, max: i32) -> bool {
@@ -56,12 +63,14 @@ fn hex_code(raw: &str, max_digits: usize) -> bool {
 /// d_climate.probe에는 태그 접두어 없이 동일한 한 줄이 저장된다.
 pub(crate) fn climate_probe(raw: &str) -> bool {
     let mut w = raw.split(' ');
-    if field(&mut w, "v") != Some("1")
-        || !field(&mut w, "abi").is_some_and(mask)
-        || !matches!(field(&mut w, "backend"), Some("usm" | "bcm_vr" | "none"))
-    {
+    if field(&mut w, "v") != Some("1") || !field(&mut w, "abi").is_some_and(mask) {
         return false;
     }
+    let mixed = match field(&mut w, "backend") {
+        Some("usm" | "bcm_vr" | "none") => false,
+        Some("mixed") => true,
+        _ => return false,
+    };
     for key in ["usm_opt", "usm_st", "bcm_opt", "bcm_st"] {
         let Some(raw) = field(&mut w, key) else {
             return false;
@@ -76,12 +85,19 @@ pub(crate) fn climate_probe(raw: &str) -> bool {
     let Some(vr_raw) = field(&mut w, "vr_opt") else {
         return false;
     };
-    let vr_parts: Vec<_> = vr_raw.split(',').collect();
-    if !(1..=2).contains(&vr_parts.len())
-        || !vr_parts
-            .iter()
-            .all(|v| number(v, i32::MIN, i32::MAX))
+    let mut vr_parts = vr_raw.split(',');
+    let vr = |v| number(v, i32::MIN, i32::MAX);
+    if !vr_parts.next().is_some_and(vr)
+        || vr_parts.next().is_some_and(|v| !vr(v))
+        || vr_parts.next().is_some()
         || !field(&mut w, "caps").is_some_and(mask)
+    {
+        return false;
+    }
+    // Only the three mixed front layouts produced by DCore. Never accept
+    // arbitrary text in either the export or the rolling incident buffer.
+    if mixed && !matches!(field(&mut w, "seat_routes"),
+        Some("bcm_vr,bcm_vr,usm,usm" | "bcm_vr,usm,usm,usm" | "usm,bcm_vr,usm,usm"))
     {
         return false;
     }
@@ -170,13 +186,12 @@ fn forbidden_key(key: &str) -> bool {
         "title", "artist", "album", "song", "track", "road", "dest", "label", "serial", "imei",
         "imsi", "iccid", "token", "secret", "passwd", "password", "addr", "address", "ip",
     ];
-    EXACT.contains(&key)
-        || [
-            "ssid", "psk", "pass", "mac", "bssid", "vin", "uuid", "phone", "title", "artist",
-            "album", "song", "road", "dest", "pair", "serial", "token", "secret", "addr",
-        ]
-        .iter()
-        .any(|sub| key.contains(sub))
+    static SENSITIVE: super::literals::Literals = super::literals::Literals::new(&[
+        b"ssid", b"psk", b"pass", b"mac", b"bssid", b"vin", b"uuid", b"phone",
+        b"title", b"artist", b"album", b"song", b"road", b"dest", b"pair", b"serial",
+        b"token", b"secret", b"addr",
+    ]);
+    EXACT.contains(&key) || SENSITIVE.occurs_in(key.as_bytes())
 }
 
 fn safe_enum_value(val: &str) -> bool {
@@ -270,7 +285,7 @@ fn safe_typed_value(key: &str, val: &str) -> bool {
     if SAFE_COUNTER_KEYS.contains(&key) {
         return number64(val, 0, 9_999_999);
     }
-    if safe_enum_value(val) || number64(val, -2_147_483_648, 2_147_483_647) {
+    if number(val, i32::MIN, i32::MAX) || safe_enum_value(val) {
         return true;
     }
     if let Some(max_hex) = hex_allowed_key(key) {
@@ -283,14 +298,31 @@ fn safe_typed_value(key: &str, val: &str) -> bool {
         .bytes()
         .any(|b| matches!(b, b'x' | b',' | b'/' | b'@' | b';'))
     {
-        let parts: Vec<_> = val.split(['x', ',', '/', '@', ';']).collect();
-        if (2..=8).contains(&parts.len())
-            && parts.iter().all(|p| number(p, -999_999, 9_999_999))
-        {
-            return true;
+        let mut count = 0;
+        for part in val.split(['x', ',', '/', '@', ';']) {
+            if count == 8 || !number(part, -999_999, 9_999_999) {
+                return false;
+            }
+            count += 1;
         }
+        return count >= 2;
     }
     false
+}
+
+// Only a negative bucket test is definitive. On a collision, compare the
+// complete key with all preceding fields. A line is limited to 480 bytes.
+fn repeated(text: &str, prior: usize, key: &str, buckets: &mut [u64; 4]) -> bool {
+    let hash = key.bytes().fold(0u8, |h, c| h.wrapping_mul(31).wrapping_add(c));
+    let slot = &mut buckets[usize::from(hash >> 6)];
+    let bit = 1u64 << (hash & 63);
+    if *slot & bit == 0 {
+        *slot |= bit;
+        return false;
+    }
+    text.split(' ').skip(1).take(prior).any(|word| {
+        word.strip_prefix(key).is_some_and(|tail| tail.starts_with('='))
+    })
 }
 
 /// Zero-PII typed `v=<expected> <key>=<val>...` record validator.
@@ -299,7 +331,7 @@ pub(crate) fn typed_versioned_fields(text: &str, expected_version: Option<&str>)
         || text.len() > 480
         || !super::shared::canon(text.as_bytes())
         || super::shared::private_detail_identity(text.as_bytes())
-        || super::shared::private_network_text(&text.as_bytes().to_ascii_lowercase())
+        || super::shared::private_network_text(&super::shared::folded(text.as_bytes()))
     {
         return false;
     }
@@ -317,7 +349,7 @@ pub(crate) fn typed_versioned_fields(text: &str, expected_version: Option<&str>)
     } else if !number(ver, 1, 9) {
         return false;
     }
-    let mut seen = BTreeSet::new();
+    let mut seen = [0u64; 4];
     let mut count = 0usize;
     for word in words {
         let Some((key, val)) = word.split_once('=') else {
@@ -331,7 +363,7 @@ pub(crate) fn typed_versioned_fields(text: &str, expected_version: Option<&str>)
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.'))
             || key == "v"
             || forbidden_key(key)
-            || !seen.insert(key)
+            || repeated(text, count, key, &mut seen)
             || !safe_typed_value(key, val)
         {
             return false;
@@ -788,6 +820,86 @@ pub(crate) fn producer(name: &[u8], fields: &[u8]) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_records_require_canonical_decimal_and_signed_bounds() {
+        for v in ["0", "-1", "1", "99", "-99", "-2147483648", "2147483647"] {
+            assert!(number(v, i32::MIN, i32::MAX), "{v}");
+            assert!(number64(v, i64::MIN, i64::MAX), "{v}");
+        }
+        for v in ["", "-", "+", " 0", "0 ", "-0", "00", "01", "-01", "+9", "-+9", "12_3", "1.5",
+                  "5x", "８", "9223372036854775808", "-9223372036854775809"] {
+            assert!(!number(v, i32::MIN, i32::MAX), "{v}");
+            assert!(!number64(v, i64::MIN, i64::MAX), "{v}");
+        }
+        for v in ["-2147483649", "2147483648", "-9223372036854775808", "9223372036854775807"] {
+            assert!(!number(v, i32::MIN, i32::MAX), "{v}");
+            assert!(number64(v, i64::MIN, i64::MAX), "{v}");
+        }
+        assert!(!number("-1", 0, 5));
+        assert!(!number("0", 1, 5));
+        assert!(!number("8", 0, 5));
+    }
+
+    #[test]
+    fn sensitive_keys_are_rejected_at_all_offsets() {
+        for marker in [
+            "ssid", "psk", "pass", "mac", "bssid", "vin", "uuid", "phone", "title", "artist",
+            "album", "song", "road", "dest", "pair", "serial", "token", "secret", "addr",
+        ] {
+            for s in [marker.to_string(), format!("pre_{marker}"), format!("{marker}0"), format!("a{marker}b")] {
+                if !SAFE_COUNTER_KEYS.contains(&s.as_str()) {
+                    assert!(forbidden_key(&s), "{s}");
+                }
+            }
+        }
+        for key in SAFE_COUNTER_KEYS {
+            assert!(!forbidden_key(key));
+        }
+    }
+
+    #[test]
+    fn typed_keys_require_an_exact_duplicate_even_in_one_bucket() {
+        // aa and yy both select bucket 32. A collision must not drop the
+        // message or allow a duplicate of the second key to slip through.
+        let valid = |line: &str| typed_versioned_fields(line, Some("1"));
+        assert!(valid("v=1 aa=1 yy=2 aa1=3"));
+        assert!(!valid("v=1 aa=1 yy=2 aa=3"));
+        assert!(!valid("v=1 aa=1 yy=2 yy=3"));
+        assert!(!valid("v=1 aa=1 yy=2 v=1"));
+        assert!(valid("v=1 box=1x2@3,4/5;6x7,8"));
+        assert!(!valid("v=1 box=1x2@3,4/5;6x7,8,9"));
+        assert!(!valid("v=1 box=1x2@3,4/5;6x7,"));
+        assert!(!valid("v=1 box=1x2@3,4/5;6x7,name"));
+        let mut full = String::from("v=1");
+        for index in 0..78 {
+            full.push_str(&format!(" k{index}=0"));
+        }
+        assert!(valid(&full));
+        assert!(!valid(&format!("{full} k0=1")));
+        assert!(!valid(&format!("{full} k77=1")));
+        assert!(!valid("v=1 aa=1 ssid=31"));
+        assert!(!valid("v=1 aa=1 pAsSwOrD=0"));
+    }
+
+    #[test]
+    fn mixed_seat_probe_uses_a_closed_set_of_nonidentifying_routes() {
+        let line = "v=1 abi=0x1fffffffffff backend=mixed usm_opt=-1,-1,1,1 usm_st=-1,-1,-1,-1 bcm_opt=6,6,1,1 bcm_st=7,2,2,2 vr_opt=6,-9 caps=0x19ffffff seat_routes=bcm_vr,bcm_vr,usm,usm last_wr=-1,-1,0x0000,0,-1,0 fb=0";
+        let routes = "bcm_vr,bcm_vr,usm,usm";
+        let valid = |raw: &str| producer(b"climprobe", raw.as_bytes()) == Some(true);
+        assert!(valid(line));
+        for good in ["bcm_vr,usm,usm,usm", "usm,bcm_vr,usm,usm"] {
+            assert!(valid(&line.replace(routes, good)));
+        }
+        for bad in ["", "usm", "CANARY,usm,usm,usm", "bcm_vr,bcm_vr,usm,usm,",
+                    "usm,usm,usm,usm", "usm,usm,bcm_vr,bcm_vr"] {
+            assert!(!valid(&line.replace(routes, bad)));
+        }
+        assert!(!valid(&line.replace("mixed", "bcm_vr")));
+        assert!(!valid(&line.replace(" seat_routes=bcm_vr,bcm_vr,usm,usm", "")));
+        assert!(!valid(&line.replace("6,-9 caps", "6,-9,0 caps")));
+        assert!(!valid(&format!("{line} phone=CANARY")));
+    }
 
     #[test]
     fn cpinfo_preserves_the_s2_latched_profile_and_legacy_rows() {

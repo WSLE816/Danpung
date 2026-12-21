@@ -102,6 +102,7 @@ class DisplayHistory(unittest.TestCase):
         cp=ROOT/"src/kr-cpclimate/java/kr/danpung/cpc"
         dnative=ROOT/"src/kr-cpclimate/java/kr/danpung/dnative"
         subprocess.run([javac,"-encoding","UTF-8","-d",tmp,cp/"OpackCodec.java",
+                        ROOT/"src/kr-lanes/NativeFiles.java",
                         cp/"CpAppearance.java",dnative/"DCarPlayBridge.java",
                         CLIMATE/"CpStreamBridgeFixture.java",
                         CLIMATE/"UiSyncPanelHistory.java"], check=True,timeout=45)

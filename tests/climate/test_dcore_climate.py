@@ -127,7 +127,8 @@ class Bridge:
         if 0x301 <= method <= 0x304:
             return (self.seat_raw, *self.other_seats)[method - 0x301]
         if 0x305 <= method <= 0x308:
-            return self.usm_option
+            return (self.usm_option[method - 0x305] if isinstance(self.usm_option, tuple)
+                    else self.usm_option)
         # USM 시트 차종의 B-CAN 시트 사양·상태와 VR 운전석·동승석 사양은 0이다(USM이 시트 백엔드를 유지).
         if 0x202 <= method <= 0x209 or method == 0x805:
             return self.bcan.get(method, 0)
@@ -968,6 +969,38 @@ echo "$status"
         self.assertEqual(self.req(sock)[1][3], 0)
         self.assertEqual(len([c for c in bridge.calls if c[3]]), 1)
 
+    def test_front_bcm_rear_usm_snapshot_listener_and_writes(self):
+        # Only an OEM simulator. A valid USM rear seat must not make both
+        # front seats unavailable. The same DCore instance serves AA and CP.
+        def configure(b):
+            b.usm_option = (-1, -1, 1, 1)
+            b.seat_raw, b.other_seats = -1, (-1, -1, -1)
+            b.bcan.update({0x202: 6, 0x203: 6, 0x204: 1, 0x205: 1, 0x805: 6,
+                           0x206: 7, 0x207: 2, 0x208: 2, 0x209: 2})
+        self.launch()
+        bridge, _ = self.bridge(configure=configure, methods=0x1fffffffffff)
+        aa, cp = self.client(1), self.client(2)
+        probe = self.ctrl / "d_climate.probe"
+        self.until(lambda: probe.is_file() and "seat_routes=bcm_vr,bcm_vr,usm,usm " in probe.read_text())
+        self.assertIn("backend=mixed ", probe.read_text())
+        for sock in (aa, cp):
+            w = self.state(sock, lambda s: s[3:5] == [2, 0])
+            self.assertEqual(w[18:20], [0, 0])
+            self.assertEqual(w[23] & 0x3333, 0x3333)
+        bridge.bcan[0x206] = 6
+        bridge.lsn(0x204, 6)
+        for sock in (aa, cp):
+            self.state(sock, lambda s: s[3:5] == [1, 0])
+        self.assertFalse(any(c[3] for c in bridge.calls))
+        self.assertEqual(self.req(aa, 23, 1 << 8)[0], 0)
+        self.until(lambda: "last_wr=0,2,0x0803,0,2," in probe.read_text())
+        self.assertEqual(self.req(cp, 24, 2)[0], 0)
+        self.until(lambda: "last_wr=1,7,0x0804,0,7," in probe.read_text())
+        for sock in (aa, cp):
+            self.state(sock, lambda s: s[3:5] == [0, 2])
+        self.assertEqual([(c[2], c[4]) for c in bridge.calls if c[3]],
+                         [(0x803, (2,)), (0x804, (7,))])
+
     def test_casper_bcan_seats_vr_first_then_one_bcm_fallback_and_climprobe(self):
         # 캐스퍼(B-CAN): USM 시트 사양·상태 0, BCM 운전석 3단, 동승석은 BCM 사양 0이지만 getVRStatus(0x52)=1(2단 열선).
         def casper(bridge):
@@ -1088,6 +1121,38 @@ echo "$status"
         why, words = self.req(aa, 23, 1)
         self.assertEqual((why, words[0], words[7]), (7, 3, 0))
         self.assertFalse(any(call[3] for call in bridge.calls))
+
+    def test_split_and_coalesced_reads_do_not_cross_projection_peers(self):
+        self.launch()
+        aa, cp = self.client(1), self.client(2)
+
+        def ping(i):
+            return frame(DCL, 0x30, struct.pack("<I", i))
+
+        def echoed(sock, i):
+            self.assertEqual(message(sock, DCL), (0x31, struct.pack("<I", i)))
+
+        # Interleave one incomplete AA frame with complete CarPlay packets.
+        for cut in range(1, len(ping(0))):
+            aa.sendall(ping(cut)[:cut])
+            cp.sendall(ping(100 + cut) + ping(200 + cut))
+            echoed(cp, 100 + cut)
+            echoed(cp, 200 + cut)
+            aa.sendall(ping(cut)[cut:])
+            echoed(aa, cut)
+        # Cross the 4 KiB read limit mid-frame and keep the exact order.
+        cp.sendall(b"".join(ping(1000 + i) for i in range(512)))
+        for i in range(512):
+            echoed(cp, 1000 + i)
+        # An impossible length terminates only its sender. A replacement
+        # socket must never receive the discarded prefix or buffered reply.
+        aa.sendall(HEADER.pack(DCL, 2, 0x30, 2049))
+        self.assertEqual(aa.recv(1), b"")
+        cp.sendall(ping(4097))
+        echoed(cp, 4097)
+        next_aa = self.client(1)
+        next_aa.sendall(ping(8123))
+        echoed(next_aa, 8123)
 
     def test_100000_rpc_fd_and_latency(self):
         self.launch()

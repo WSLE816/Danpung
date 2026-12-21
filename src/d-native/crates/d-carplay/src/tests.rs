@@ -218,13 +218,13 @@ mod jni_streams {
     }
 
     #[test]
-    fn dpjni01_table_has_seventeen_rows_matching_contract() {
+    fn dpjni01_table_has_nineteen_rows_matching_contract() {
         assert_eq!(&TABLE.magic, b"DPJNI01\0");
-        assert_eq!(TABLE.count, 17);
-        assert_eq!(CP_ROWS, 14);
+        assert_eq!(TABLE.count, 19);
+        assert_eq!(CP_ROWS, 16);
         assert_eq!(IAP2_ROWS, 3);
         let cp = carplay_methods();
-        let expected_cp: [(&[u8], &[u8]); 14] = [
+        let expected_cp: [(&[u8], &[u8]); 16] = [
             (b"nativeAbiVersion\0", b"()I\0"),
             (b"nativeOpen\0", b"(I)I\0"),
             (b"nativeSend\0", b"(II[BI)I\0"),
@@ -239,6 +239,8 @@ mod jni_streams {
             (b"nativeStreamOpen\0", b"(I[BII[BI)I\0"),
             (b"nativeUiSyncStep\0", b"(I[BII[B)I\0"),
             (b"nativePrimaryTbt\0", b"(IIIIIIIII)I\0"),
+            (b"nativeDisplayFlags\0", b"()I\0"),
+            (b"nativeProjectionWidth\0", b"(IIII)I\0"),
         ];
         for (row, (name, sig)) in cp.iter().zip(expected_cp) {
             let got_name =

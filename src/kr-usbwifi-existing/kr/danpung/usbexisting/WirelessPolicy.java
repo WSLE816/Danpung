@@ -14,20 +14,30 @@ public final class WirelessPolicy {
 
     // A complete role snapshot is sent on change. Repeated callbacks can resynchronize after loss.
     // No app ever waits for the coordinator to consume an event or receives an OEM command from it.
-    private static final long[] generation = new long[9];
-    private static final int[] bits = new int[9], sequence = new int[9];
-    private static final int[] delivered = new int[9];
+    private static final long[] generation = new long[15];
+    private static final int[] bits = new int[15], sequence = new int[15];
+    private static final int[] delivered = new int[15];
+    // Each process owns at most one climate role. Check the hub epoch on
+    // unchanged callbacks at most once a second. There is no polling task.
+    private static long nextButtonCheck;
 
     public static synchronized boolean needsResync(int source) {
-        if (source < 1 || source > 8 || !available()) return false;
+        if (source < 1 || source == 9 || source >= delivered.length || !available()) return false;
         int epoch = nativeDecide(62, 0, 0, 0, 0, 0L, 0L);
         return epoch != 0 && delivered[source] != epoch;
     }
 
     public static synchronized void publish(int source, long gen, int flags) {
-        if (source < 1 || source > 8 || !available()) return;
+        if (source < 1 || source == 9 || source >= delivered.length || !available()) return;
         if (delivered[source] != 0 && generation[source] == gen && bits[source] == flags
                 && !needsResync(source)) return;
+        // A new SPP exchange must be observable even if the previous
+        // session did not attempt an automatic screen change.
+        if ((source == 2 || source == 3) && ((flags & 1) == 0
+                || (bits[source] & 1) != 0 && generation[source] != gen)) {
+            delivered[source + 9] = delivered[source + 11] = 0;
+            nextButtonCheck = 0L;
+        }
         int epoch = nativeDecide(60, source, flags, ++sequence[source], 0, gen, 0L);
         if (epoch != 0) {
             delivered[source] = epoch;
@@ -36,6 +46,27 @@ public final class WirelessPolicy {
         } else {
             delivered[source] = 0;
         }
+    }
+
+    /** Selection and two availability masks only. Never send temperatures or seat levels. */
+    public static synchronized void buttons(int source, int flags, int first, int latest) {
+        if (source != 13 && source != 14) return;
+        try {
+            long value = ((long)first << 22) | latest;
+            long now = System.nanoTime();
+            if (nextButtonCheck != 0 && now - nextButtonCheck < 0
+                    && generation[source] == value && bits[source] == flags) return;
+            nextButtonCheck = now + 1000000000L;
+            publish(source, value, flags);
+        } catch (Throwable unavailable) { }
+    }
+
+    // Diagnostic roles 11/12. 1 SPP, 2 same phone, 3 disabled, 4 call, 5 rear
+    // camera, 6 power/display, 7 voice, 8 hold, 9 request, 10 foreground,
+    // 11 explicit stop, 12 request failed, 13 waiting. No command comes back.
+    public static void trace(int source, long gen, int flags) {
+        try { if (source == 11 || source == 12) publish(source, gen, flags); }
+        catch (Throwable unavailable) { /* Observation cannot block projection. */ }
     }
 
     /** A veto only. Existing owner checks still govern every Android action. */

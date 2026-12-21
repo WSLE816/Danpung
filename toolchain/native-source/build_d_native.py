@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""외부 USB source/d-native/에서 libDLanes.so, libDCarPlay.so, libDAA.so, bin/DCore를 재빌드한다.
+"""외부 USB source/d-native/에서 libDLanes.so, libDCarPlay.so, libDAA.so, libDWireless.so, bin/DCore를 재빌드한다.
 
   python3 -I -B toolchain/native-source/build_d_native.py --out <새 폴더> [--lint]
 
@@ -50,8 +50,8 @@ def build_products(out, *, lint=False):
     kitkat_fixture.build_imports(TREE / "src/d-native/schema/kitkat19_symbols.json", imports, assembler, lld)
     products = out / "products"
     dbuild.build(products, imports, fetch_tools.DEFAULT_CACHE, lint=lint)
-    for name, limit in elf.JNI_SIZE_LIMITS.items():
-        elf.require((products / name).stat().st_size <= limit, f"{name} {limit:,} B 상한")
+    for name in dbuild.PRODUCT_NAMES:
+        elf.check_product_size(name, (products / name).stat().st_size)
     digests = {n: hashlib.sha256((products / n).read_bytes()).hexdigest() for n in dbuild.PRODUCT_NAMES}
     return {"products": digests, "modules": {k: str(v) for k, v in loaded.items()}}
 

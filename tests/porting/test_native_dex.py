@@ -2,6 +2,8 @@
 """Portable Native DEX package contract checks. Private inputs are not required."""
 from __future__ import annotations
 import io
+import fnmatch
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,10 +11,48 @@ import zipfile
 
 from tools import package_format as fmt
 from tools import cp_history_check as cp
-from toolchain.dex_porter import patch_source as source
+from toolchain.dex_porter import native_dex, patch_source as source
 
 
 class NativePackageTest(unittest.TestCase):
+    def test_independent_recipe_control_ignores_generation_and_rejects_faults(self):
+        from subprocess import CompletedProcess
+        dex = b"dex\n035\0fixture"
+        valid = CompletedProcess([], 0, dex, b"")
+        mismatch = CompletedProcess([], 1, b"", b"dex-porter: context changed\n")
+
+        def verify(left, right):
+            run = {"V039": left, "V040": right}
+            return native_dex._verified_recipes(run.__getitem__, dex, "test")
+
+        self.assertEqual(verify(valid, mismatch), (["V039"], dex))
+        self.assertEqual(verify(mismatch, valid), (["V040"], dex))
+        self.assertEqual(verify(valid, valid), (["V039", "V040"], dex))
+        with self.assertRaises(ValueError):
+            verify(mismatch, mismatch)
+        for fault in (CompletedProcess([], 0, dex + b"changed", b""),
+                      CompletedProcess([], 1, dex, mismatch.stderr),
+                      CompletedProcess([], -9, b"", b""),
+                      CompletedProcess([], 1, b"", b"qemu: not found")):
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                verify(fault, valid)
+
+    def test_native_firmware_probe_is_separate_from_static_packages(self):
+        def accepts(product, selectors):
+            return any(fnmatch.fnmatchcase(product, item) for item in selectors)
+
+        for entry in fmt.MULTI_VEHICLE_SELECTORS:
+            self.assertTrue(accepts(entry, fmt.NATIVE_SELECTORS), entry)
+        for gen in ("V036", "V038", "V041", "V100"):
+            product = f"NEEV.KOR.0000.{gen}.001.261103"
+            self.assertTrue(accepts(product, fmt.NATIVE_SELECTORS))
+            self.assertFalse(accepts(product, fmt.UNIVERSAL_SELECTORS))
+            self.assertFalse(accepts(product, fmt.MULTI_VEHICLE_SELECTORS))
+        for product in ("NEEV.EUR.0000.V041.001.261103", "NEEV.KOR.0000.V41.001.261103",
+                        "NEEV.KOR.0000.V041.001", "NEEV.KOR.0000.V041.001.261103.1"):
+            self.assertFalse(accepts(product, fmt.NATIVE_SELECTORS), product)
+        self.assertLessEqual(len(",".join(fmt.NATIVE_SELECTORS).encode("ascii")), fmt.META_OS_MAX)
+
     def trial(self):
         return dict(package_variant="native", build_tier="fast-test", native_test=True,
                     test_build=True, dex_engine="exec", host_os="linux", qemu_arm_verified=True,
@@ -100,8 +140,31 @@ class NativePackageTest(unittest.TestCase):
         for key in ("neev", "neev040"):
             directory = root / "profiles" / fmt.OFFICIAL_PROFILES[key] / "porter" / "delta"
             apps = {app: source.edits(directory / (app + ".delta")) for app in source.APPS}
-            self.assertEqual(sum(len(row.get("K", ())) for classes in apps.values()
-                                 for row in classes.values()), 210)
+            pins = json.loads((directory.parents[1] / "porter-pins.json").read_bytes())
+            version = tuple(map(int, pins["package_version"].split(".")))
+            self.assertEqual(len(version), 4)
+            split = version >= (1, 0, 2, 0)
+            scoped_ap = version >= (1, 0, 2, 2)
+            # Match the two OEM split-screen anchors independently of the total edit count.
+            methods = {name: {(cls, method) for cls, row in classes.items() for method in row.get("K", ())}
+                       for name, classes in apps.items()}
+            anchors = {("Lcom/daudio/app/dipo/e/b;", "l()Z"), ("Lcom/daudio/app/dipo/e/a/i;", "mU()I")}
+            self.assertEqual(methods["HKMC_DiPO"] & anchors, anchors if split else set())
+            # The shared Wi-Fi entry point remains edited. The two private
+            # readers and the Bluetooth retention override now stay stock.
+            self.assertIn(("Lcom/google/android/projection/protocol/WirelessExplorer;", "getWiFiInfo()V"),
+                          methods["HKMC_GPM"])
+            for reader in ("dQ", "dR"):
+                entry = ("Lcom/google/android/projection/sink/wireless/a;", reader + "()Ljava/lang/String;")
+                self.assertEqual(entry in methods["HKMC_GPM"], not scoped_ap)
+            keep_bt = ("Lcom/daudio/app/dipo/f/c;", "g(Z)Z")
+            self.assertEqual(keep_bt in methods["HKMC_DiPO"], not scoped_ap)
+            self.assertEqual({name: len(rows) for name, rows in methods.items()}, {
+                "Bluetooth": 7, "HKMC_BtSettings": 2,
+                "HKMC_DiPO": 80 if scoped_ap else (81 if split else 79),
+                "HKMC_GPM": 74 if scoped_ap else 76,
+                "HKMC_Navi_ExSL": 11, "Iap2ServerApp": 11, "PhoneProjection": 24,
+            })
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "example.delta"
             for blob in (b"LPD1\n", b"dey\n036\0", b"N Lfoo; 2\n", b"C Lfoo;\nK no()V\nE\n"):

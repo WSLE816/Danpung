@@ -13,6 +13,8 @@ BtSettings=Stage 5 `delete`)에서 한 번만 적용한다. 앞 단계(owner/lan
   retained  = lfp(X = R_app ∪ edges(X)) ∩ injected,   pruned = injected - retained
   STATIC_HELPERS 목록에 있는 주입 final 클래스의 정적 본문은 별도 노드다. 일반 호출·범위 호출과
   주석의 method_id는 해당 오버로드까지, 리플렉션의 문자열 상수는 같은 이름 전체까지 따라간다.
+  이 목록과 INLINE_ONLY 목록의 private static final 정수·불리언 상수는 전체 코드와 주석에 필드 참조가 없고
+  문자열로도 이름을 찾지 않을 때만 선언을 걷어낸다. 컴파일러가 삽입한 정수 명령은 유지한다.
 
 간선 edges(C)는 컴파일된 DEX 바이트에서만 계산한다(정규식 목록으로 smali를 고르지 않는다).
   - class_def: super_desc, interfaces
@@ -100,7 +102,7 @@ def helper_process(desc: str) -> str | None:
 
 CONTRACT_ROOTS: dict[str, tuple[str, ...]] = {
     "HKMC_DiPO": _V040_HELPERS + (
-        # DipoBinderPort is a JVM fixture. On the vehicle the separate DClimateBinder.jar owns DCB1.
+        # The separate DClimateBinder.jar owns DCB1. The transport double lives under tests/climate.
         "Lkr/danpung/cpc/ClimateAuthority;",
         "Lkr/danpung/cpc/DCoreClimateClient;", "Lkr/danpung/dnative/DCarPlayBridge;",
         "Lcom/ev6/cpwl/DanpungProjectionOwner;", "Lcom/ev6/cpwl/DanpungProjectionOwner$AutoCarPlayReflect;"),
@@ -121,28 +123,80 @@ _AP = "Lkr/danpung/usbexisting/DanpungExistingAp;"
 _SHARED = frozenset(f"Lkr/danpung/Danpung{suffix};" for suffix in (
     "AaLink", "Guide", "Junction", "JunctionLog", "Lane", "MainOwner", "MediaPopup", "PhoneFrame",
     "Resend", "Standard", "StockCluster", "TrapBar", "Turn",
+    "StockLanes", "LaneEstimate", "LaneOffer", "MapTheme", "StockArrival", "Tunnel", "ProjectionNight", "Log",
 ))
 _CP = frozenset(("Lkr/danpung/DanpungCpRoute;", "Lkr/danpung/DanpungCpInput;"))
+
+
+def cp_message_helper(desc: str) -> bool:
+    """Only iAP2 and DiPO receive CarPlay messages, including item 11."""
+    return desc.partition("$")[0].removesuffix(";") + ";" in _CP
+
+
+_NETWORK = frozenset((_AP, "Lkr/danpung/usbexisting/ApLease;", "Lkr/danpung/usbexisting/ExistingApClient;"))
 STATIC_HELPERS = {
-    "HKMC_GPM": _SHARED | {_AP},
-    "HKMC_DiPO": _SHARED | _CP | {_AP},
+    "HKMC_GPM": _SHARED | _NETWORK | {"Lkr/danpung/DanpungCcProto;"},
+    "HKMC_DiPO": _SHARED | _CP | _NETWORK,
     "HKMC_Navi_ExSL": _SHARED,
-    "PhoneProjection": frozenset((_AP,)),
-    "Iap2ServerApp": _CP | {_AP},
+    "PhoneProjection": _NETWORK,
+    "Iap2ServerApp": _CP | _NETWORK | {"Lkr/danpung/DanpungLog;"},
+}
+
+# 호출자와 펌웨어가 찾는 메서드는 모두 보존한다. 이 목록에만 있는 클래스는 필드만 검토한다.
+# 이름을 동적으로 합성해 조회하는 코드와 JNI 브리지는 포함하지 않는다.
+INLINE_ONLY = {
+    "HKMC_GPM": frozenset(("Lkr/danpung/DanpungAaSide;", "Lkr/danpung/DanpungAutoProjection;",
+                           "Lkr/danpung/DanpungCarControl;", "Lkr/danpung/DanpungNavBridge;")),
+    "HKMC_DiPO": frozenset(("Lkr/danpung/DanpungCpLaneSet;", "Lkr/danpung/DanpungCpStandard;",
+                            "Lkr/danpung/DanpungCpTurn;", "Lkr/danpung/cpc/DCoreClimateClient;")),
+    "HKMC_Navi_ExSL": frozenset(("Lkr/danpung/DanpungStockJunction;",)),
+    "Iap2ServerApp": frozenset(("Lkr/danpung/DanpungThemeGate;",)),
 }
 
 # 이식·복원 검증이 이름으로 찾는 함수는 오버로드까지 유지한다.
-# F05는 무선 경합이 가능한 세 앱 각각에서 잠금 안의 상태 재확인과 후속 통지를 검사한다.
+# F05 makes each process prove its own AP race handling. The actual
+# invoke-static retains that entry. Foreign entries are not external roots.
+_AP_ENTRIES = {
+    "HKMC_DiPO": ("dipoOwn", "()Z"),
+    "Iap2ServerApp": ("iap2Send", "(Ljava/lang/Object;)Z"),
+    "PhoneProjection": ("ppTurnOn", "()Z"),
+}
 # F03은 CpRoute를 싣는 모든 사본에서 거리 검증과 리소스 상수 범위를 검사한다.
-_AP_RACE = frozenset(("ppTurnOn", "iap2Send", "dipoOwn", "snapshotBinding"))
 _DISPLAY_CHECK = frozenset(("hasConsistentDisplay", "hasFreshDisplayDistance"))
 _REQUIRED_NAMES = {
-    "HKMC_DiPO": _AP_RACE | _DISPLAY_CHECK,
-    "Iap2ServerApp": _AP_RACE | _DISPLAY_CHECK | {"tryOfferIap12"},
-    "PhoneProjection": _AP_RACE | {"ppResumeName"},
+    "HKMC_DiPO": _DISPLAY_CHECK | {"snapshotBinding", "forCp", "newCpSession", "testNight"},
+    "Iap2ServerApp": _DISPLAY_CHECK | {"snapshotBinding", "tryOfferIap12"},
+    "PhoneProjection": {"snapshotBinding", "ppResumeName"},
     "HKMC_Navi_ExSL": frozenset(("naviProjectionRoute", "proj", "projection")),
 }
 MethodKey = tuple[str, str, str]  # owner, name, proto
+FieldKey = tuple[str, str, str]  # owner, name, type
+_INLINE_FLAGS = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_FINAL
+
+# Keep every JNI owner, declaration and callback. Only these Java wrappers
+# around scalar or buffer operations are eligible for method-level reachability.
+# The descriptor is part of the contract. New overloads stay rooted by default.
+_JAVA_WRAPPERS = {
+    "Lkr/danpung/dnative/DLanesBridge;": frozenset((
+        ("aaFrame", "([BIZZ)[B"), ("aaStepHint", "(III)I"), ("encodeLane", "([BIIII)Z"),
+        ("recolourFrame", "([BIIZ[B)I"), ("cpExitScores", "([I)I"),
+        ("cpLaneBuffer", "()[I"), ("cpLaneRecord", "([B[I)I"),
+    )),
+    "Lkr/danpung/dnative/DLanesCodec;": frozenset((
+        ("aaArrow", "(I)I"), ("aaStepHint", "(III)I"), ("encodeAaFrame", "([BIZZ[B)Z"),
+        ("encodeLane", "([BIIII)Z"), ("known", "(I)Z"),
+    )),
+    WIRELESS: frozenset((
+        ("buttons", "(IIII)V"), ("permitsAuto", "(I)Z"), ("permitsAuto", "(II)Z"),
+        ("powerInterrupted", "(I)Z"), ("trace", "(IJI)V"),
+    )),
+}
+
+
+# CP38 replays the restored app from outside its DEX. Keep only the descriptor
+# its caller uses. The worker itself reaches pollOnce(long) with a session token.
+_POLL: MethodKey = ("Lkr/danpung/usbexisting/ExistingApClient;", "pollOnce", "()V")
+_EXTERNAL_CALLS = {"HKMC_DiPO": (_POLL,), "Iap2ServerApp": (_POLL,)}
 
 
 # 감사된 리플렉션 예외: (참조 클래스, 대상 클래스) -> (근거, 대상 부재를 허용하는 앱). 대상은 이름 문자열로만 찾고
@@ -191,6 +245,7 @@ class ClassRefs:
     strings: set[str] = field(default_factory=set)
     member_classes: set[str] = field(default_factory=set)
     methods: set[MethodKey] = field(default_factory=set)
+    fields: set[FieldKey] = field(default_factory=set)
 
 
 class _Reader:
@@ -225,7 +280,8 @@ class _Reader:
                 (refs.member_classes if member else refs.hard).add(t)
             return pos + size
         if vt in (0x19, 0x1B):
-            owner, _name, ftype = img.field_ids[self._u(pos, size)]
+            owner, name, ftype = img.field_ids[self._u(pos, size)]
+            refs.fields.add((owner, name, ftype))
             refs.hard.update(x for x in (_element(owner), _element(ftype)) if x)
             return pos + size
         if vt == 0x1A:
@@ -272,8 +328,10 @@ class _Reader:
         class_set, fields_n, methods_n, params_n = struct.unpack_from("<4I", data, ann_off)
         self.annotation_set(class_set, refs)
         pos = ann_off + 16
-        for _ in range(fields_n + methods_n):
-            _idx, set_off = struct.unpack_from("<II", data, pos)
+        for i in range(fields_n + methods_n):
+            idx, set_off = struct.unpack_from("<II", data, pos)
+            if i < fields_n:
+                refs.fields.add(self.img.field_ids[idx])
             self.annotation_set(set_off, refs)
             pos += 8
         for _ in range(params_n):
@@ -314,7 +372,8 @@ class _Reader:
                 if t:
                     refs.hard.add(t)
             elif 0x52 <= op <= 0x6D:
-                owner, _name, ftype = img.field_ids[struct.unpack_from("<H", data, arg)[0]]
+                owner, name, ftype = img.field_ids[struct.unpack_from("<H", data, arg)[0]]
+                refs.fields.add((owner, name, ftype))
                 refs.hard.update(x for x in (_element(owner), _element(ftype)) if x)
             elif op in dv.INVOKE_OP_KIND:
                 owner, name, proto = img.method_ids[struct.unpack_from("<H", data, arg)[0]]
@@ -334,7 +393,8 @@ class _Reader:
 
 
 def class_refs(img: dv.DexImage, desc: str, reader: _Reader | None = None, *,
-               deferred: dict[MethodKey, ClassRefs] | None = None) -> ClassRefs:
+               deferred: dict[MethodKey, ClassRefs] | None = None,
+               wrappers: frozenset[tuple[str, str]] | None = None) -> ClassRefs:
     """클래스 하나가 DEX035 바이트에서 참조하는 모든 디스크립터(문자열·MemberClasses 분리)."""
     reader = reader or _Reader(img)
     cdef = img.classes[desc]
@@ -348,7 +408,8 @@ def class_refs(img: dv.DexImage, desc: str, reader: _Reader | None = None, *,
     for m in cdef.methods.values():
         body = refs
         if (deferred is not None and m.is_direct and m.code_off and m.access_flags & dv.ACC_STATIC
-                and not m.access_flags & (dv.ACC_NATIVE | dv.ACC_ABSTRACT) and not m.name.startswith("<")):
+                and not m.access_flags & (dv.ACC_NATIVE | dv.ACC_ABSTRACT) and not m.name.startswith("<")
+                and (wrappers is None or (m.name, m.proto_desc) in wrappers)):
             body = deferred[desc, m.name, m.proto_desc] = ClassRefs()
         body.hard.update(x for x in map(_element, img.proto_types[m.proto_desc]) if x)
         if m.code_off:
@@ -366,28 +427,44 @@ def class_refs(img: dv.DexImage, desc: str, reader: _Reader | None = None, *,
 def _reference_graph(img: dv.DexImage, app: str | None, injected: frozenset[str]):
     """감사된 정적 본문만 분리한다. 메타데이터와 나머지 메서드는 클래스가 도달하면 모두 도달한다."""
     reader = _Reader(img)
-    eligible = STATIC_HELPERS.get(app, frozenset()) & injected
-    eligible = eligible.difference(JNI_ROOTS.get(app, ()))
+    eligible = STATIC_HELPERS.get(app, frozenset())
+    audited = (eligible | INLINE_ONLY.get(app, frozenset())) & injected
+    jni = set(JNI_ROOTS.get(app, ()))
+    audited = audited.difference(jni)
+    wrappers = jni.intersection(injected, _JAVA_WRAPPERS)
     if app in FROZEN_APPS:
-        eligible = frozenset()
+        audited = frozenset()
+        wrappers.clear()
     classes: dict[str, ClassRefs] = {}
     bodies: dict[MethodKey, ClassRefs] = {}
+    constants: set[FieldKey] = set()
     for desc, cls in img.classes.items():
-        split = (desc in eligible and cls.access_flags & dv.ACC_FINAL
-                 and not cls.access_flags & (dv.ACC_ABSTRACT | dv.ACC_INTERFACE)
-                 and not any(m.access_flags & dv.ACC_NATIVE for m in cls.methods.values()))
-        classes[desc] = class_refs(img, desc, reader, deferred=bodies if split else None)
-    if bodies:
+        final = bool(cls.access_flags & dv.ACC_FINAL and not cls.access_flags & (dv.ACC_ABSTRACT | dv.ACC_INTERFACE))
+        candidate = (desc in audited and final
+                     and not any(m.access_flags & dv.ACC_NATIVE for m in cls.methods.values()))
+        allow = _JAVA_WRAPPERS[desc] if desc in wrappers and final else None
+        split = allow is not None or (candidate and desc in eligible)
+        classes[desc] = class_refs(img, desc, reader, deferred=bodies if split else None, wrappers=allow)
+        if candidate:
+            # Javac inlines primitive literals. Keep all strings, object references, mutable
+            # state and fields accessible outside their owner, even if no code reads them.
+            constants.update((desc, n, t) for (n, t), f in cls.fields.items()
+                             if f.is_static and f.access_flags == _INLINE_FLAGS and t in ("I", "J", "Z")
+                             and re.fullmatch(r"[A-Z][A-Z0-9_]*", n))
+    if bodies or constants:
         # 보수적으로 미도달 코드, static_values와 annotation의 문자열까지 포함한다.
         names = set(_REQUIRED_NAMES.get(app, ()))
         for table in (classes, bodies):
             for refs in table.values():
                 names.update(refs.strings)
+                constants.difference_update(refs.fields)
         for key in bodies:
             desc, name, _ = key
-            if name in names or name.endswith("ForTest"):
+            if name in names or name.endswith("ForTest") or key in _EXTERNAL_CALLS.get(app, ()):
                 classes[desc].methods.add(key)
-    return classes, bodies
+        # Keep the independently checked DCL1 version tag easy to inspect in the final app.
+        constants = {key for key in constants if key[1] not in names and key[1] != "BUILD_HASH"}
+    return classes, bodies, constants
 
 
 def _string_targets(refs: ClassRefs, defined) -> set[str]:
@@ -419,6 +496,7 @@ class ClosurePlan:
     soft_dangling: tuple[tuple[str, str], ...]
     stale_members: dict[str, tuple[str, ...]]
     pruned_methods: tuple[MethodKey, ...] = ()
+    pruned_fields: tuple[FieldKey, ...] = ()
 
     def summary(self) -> dict:
         return {
@@ -428,12 +506,34 @@ class ClosurePlan:
             "retained": len(self.retained),
             "pruned": len(self.pruned),
             "pruned_classes": sorted(self.pruned),
+            "pruned_fields": [f"{d}->{n}:{t}" for d, n, t in self.pruned_fields],
             "pruned_methods": [f"{d}->{n}{p}" for d, n, p in self.pruned_methods],
             "root_reasons": {why: sum(1 for d, w in self.roots.items() if w == why and d in self.injected)
                              for why in sorted(set(self.roots.values()))},
             "soft_reflection_dangling": [list(p) for p in self.soft_dangling],
             "member_classes_stripped": {k: list(v) for k, v in sorted(self.stale_members.items())},
         }
+
+
+def verify_ap_entries(img: dv.DexImage, plan: ClosurePlan) -> None:
+    """Every full input must still pass all F05 checks before role-specific pruning."""
+    if plan.app not in _AP_ENTRIES:
+        return
+    helper = img.classes.get(_AP)
+    if helper is None or _AP not in plan.retained:
+        raise ClosureError(f"{plan.app}: AP client absent")
+    for role, entry in _AP_ENTRIES.items():
+        method = helper.methods.get(entry)
+        if not method or not method.code_off:
+            raise ClosureError(f"{plan.app}: no AP entry {entry} in full input")
+        calls = dv._iter_method_ops(img, method.code_off)[1]
+        reads = [pc for pc, _, ref in calls
+                 if ref == ("Lkr/danpung/usbexisting/ExistingApClient;", "state", "()I")]
+        signals = [pc for pc, _, ref in calls if ref == (_AP, "signalPending", "()V")]
+        if len(reads) < 2 or not signals or max(signals) <= reads[1]:
+            raise ClosureError(f"{plan.app}: incomplete AP recheck or notification in {entry}")
+        if ((_AP, *entry) in plan.pruned_methods) != (plan.app != role):
+            raise ClosureError(f"{plan.app}: unexpected AP call graph for {entry}")
 
 
 def plan_closure(
@@ -465,7 +565,7 @@ def plan_closure(
     for d, why in required.items():
         roots.setdefault(d, why)
 
-    cache, bodies = _reference_graph(img, app, injected)
+    cache, bodies, constants = _reference_graph(img, app, injected)
     reached = set(roots)
     witness: dict[str, str] = {}
     soft_dangling: set[tuple[str, str]] = set()
@@ -499,6 +599,7 @@ def plan_closure(
         app=app or "", defined=defined, baseline=baseline, injected=frozenset(injected), roots=roots,
         retained=retained, pruned=pruned, witness=witness,
         pruned_methods=tuple(sorted(key for key in bodies if key[0] in retained)),
+        pruned_fields=tuple(sorted(key for key in constants if key[0] in retained)),
         soft_dangling=tuple(sorted(p for p in soft_dangling if p[1] in pruned)), stale_members=stale,
     )
 
@@ -554,6 +655,25 @@ def _strip_static_methods(text: str, signatures: set[str]) -> str:
     return result
 
 
+def _strip_inlined_constants(text: str, signatures: set[str]) -> str:
+    """Remove only standalone primitive declarations, never a field with annotations."""
+    remaining = signatures.copy()
+    result = []
+    field = re.compile(r"\.field private static final ([A-Z][A-Z0-9_]*:[IJZ])"
+                       r"(?: = (?:-?0x[0-9a-fA-F]+L?|true|false|-?[0-9]+L?))?[ \t]*")
+    for line in text.splitlines(keepends=True):
+        m = field.fullmatch(line.rstrip("\r\n"))
+        if m and m[1] in signatures:
+            if m[1] not in remaining:
+                raise ClosureError(f"duplicate constant: {m[1]}")
+            remaining.remove(m[1])
+        else:
+            result.append(line)
+    if remaining:
+        raise ClosureError(f"missing or nonliteral private constant: {sorted(remaining)}")
+    return "".join(result)
+
+
 def apply_plan_to_smali(plan: ClosurePlan, smali_dir: Path) -> dict:
     """제외할 클래스·정적 메서드와 오래된 MemberClasses 항목만 조립용 사본에서 정리한다."""
     removed = []
@@ -568,20 +688,27 @@ def apply_plan_to_smali(plan: ClosurePlan, smali_dir: Path) -> dict:
         if desc not in plan.retained:
             raise ClosureError(f"{plan.app}: method outside retained helpers: {desc}")
         by_class.setdefault(desc, set()).add(name + proto)
-    for outer in sorted(plan.stale_members.keys() | by_class.keys()):
+    constants: dict[str, set[str]] = {}
+    for desc, name, type_desc in plan.pruned_fields:
+        if desc not in plan.retained:
+            raise ClosureError(f"{plan.app}: constant outside retained helpers: {desc}")
+        constants.setdefault(desc, set()).add(name + ":" + type_desc)
+    for outer in sorted(plan.stale_members.keys() | by_class.keys() | constants.keys()):
         path = smali_dir / smali_rel(outer)
         text = path.read_text(encoding="utf-8")
         if outer in plan.stale_members:
             text = strip_member_classes(text, set(plan.stale_members[outer]))
         if outer in by_class:
             text = _strip_static_methods(text, by_class[outer])
+        if outer in constants:
+            text = _strip_inlined_constants(text, constants[outer])
         path.write_text(text, encoding="utf-8", newline="\n")
     for parent in sorted({(smali_dir / r).parent for r in removed}, key=lambda p: len(p.parts), reverse=True):
         while parent != smali_dir and parent.is_dir() and not any(parent.iterdir()):
             parent.rmdir()
             parent = parent.parent
     return {"removed_smali": removed, "member_classes_stripped": sorted(plan.stale_members),
-            "removed_methods": len(plan.pruned_methods)}
+            "removed_methods": len(plan.pruned_methods), "removed_constants": len(plan.pruned_fields)}
 
 
 def _method_contract(m: dv.MethodDef) -> tuple[int, bool, bool]:
@@ -601,6 +728,11 @@ def verify_closure_soundness(pruned_dex: bytes, full_dex: bytes, plan: ClosurePl
     if got != expected:
         raise ClosureError(f"{plan.app}: final class set mismatch: missing {sorted(expected - got)[:5]}, "
                            f"extra {sorted(got - expected)[:5]}")
+    for owner, name, proto in _EXTERNAL_CALLS.get(plan.app, ()):
+        if owner in plan.injected:
+            method = final.classes[owner].methods.get((name, proto)) if owner in got else None
+            if not method or not method.code_off or not method.access_flags & dv.ACC_STATIC:
+                raise ClosureError(f"{plan.app}: missing external static call {owner}->{name}{proto}")
     typed = sorted({t for t in map(_element, final.types) if t} & plan.pruned)
     if typed:
         raise ClosureError(f"{plan.app}: final DEX type_ids still reference pruned classes: {typed[:5]}")
@@ -622,7 +754,26 @@ def verify_closure_soundness(pruned_dex: bytes, full_dex: bytes, plan: ClosurePl
         d not in plan.retained or (n, p) not in full.classes[d].methods for d, n, p in dropped
     ):
         raise ClosureError(f"{plan.app}: invalid pruned method inventory")
+    for desc, name, proto in dropped:
+        method = full.classes[desc].methods[name, proto]
+        if (not method.is_direct or not method.code_off or not method.access_flags & dv.ACC_STATIC
+                or method.access_flags & (dv.ACC_NATIVE | dv.ACC_ABSTRACT) or name.startswith("<")
+                or (desc in JNI_ROOTS.get(plan.app, ()) and
+                    (name, proto) not in _JAVA_WRAPPERS.get(desc, ()))):
+            raise ClosureError(f"{plan.app}: protected method omitted: {desc}->{name}{proto}")
+    omitted = set(plan.pruned_fields)
+    if omitted:
+        if omitted.intersection(final.field_ids):
+            raise ClosureError(f"{plan.app}: final field_ids reference pruned constants")
+        allowed = _reference_graph(full, plan.app, plan.injected)[2]
+        if (len(omitted) != len(plan.pruned_fields) or not omitted <= allowed or
+                any(owner not in plan.retained for owner, _, _ in omitted)):
+            raise ClosureError(f"{plan.app}: invalid pruned field inventory")
     for desc in sorted(got):
+        expected_fields = {key: (f.access_flags, f.is_static) for key, f in full.classes[desc].fields.items()
+                           if (desc, *key) not in omitted}
+        if {k: (f.access_flags, f.is_static) for k, f in final.classes[desc].fields.items()} != expected_fields:
+            raise ClosureError(f"{plan.app}: unexpected final field signatures or flags in {desc}")
         expected_methods = {(n, p): _method_contract(m)
                             for (n, p), m in full.classes[desc].methods.items() if (desc, n, p) not in dropped}
         if {key: _method_contract(m) for key, m in final.classes[desc].methods.items()} != expected_methods:
@@ -649,5 +800,6 @@ def verify_closure_soundness(pruned_dex: bytes, full_dex: bytes, plan: ClosurePl
         "final_classes": len(got),
         "pruned_refs": 0,
         "pruned_method_refs": 0,
+        "pruned_field_refs": 0,
         "soft_reflection_dangling": [list(p) for p in sorted(soft_seen)],
     }

@@ -18,7 +18,7 @@ pub(crate) use basic::{control_failure, listen_failure, milestone};
 pub(crate) use route::Route;
 pub(crate) use recent::{Replay, Rows};
 pub(crate) use records::{climate_probe, media_ring_row, producer as record_producer, typed_kv_record};
-pub(crate) use shared::{cp_link_event, stamp_shape as valid_stamp, mirrored_diagnostic, numeric_diagnostic};
+pub(crate) use shared::{cp_link_event, stamp_shape as valid_stamp, mirrored_diagnostic};
 pub use detail::DetailFilter;
 pub(crate) use detail::{export_line, high_signal};
 pub(crate) use detail::{

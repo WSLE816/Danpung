@@ -95,24 +95,6 @@ public final class DanpungCcProto {
         return spec != null && spec.length >= SPEC_HEAD && (spec[SPEC_FLAGS] & FLAG_FAN_COMPACT) != 0;
     }
 
-    /** Low bits allow cooling; high bits restrict a smart widget to cooling for this session. */
-    static int sessionSeatMask(int[] spec, int caps, int preferredVent) {
-        if (caps <= 0) return 0;
-        int heaters = caps >> DanpungAaClimateClient.CAPS_HEAT_SHIFT;
-        int selected = smartSeatMask(spec) & caps & (preferredVent | ~heaters) & 15;
-        // Fixed heat + ventilation share a property. A ventilation-only option
-        // must not lose the only usable control when the entries are merged.
-        int combined = 0;
-        for (int i = 0; i < 2; i++) if (fixedPair(spec, i)) combined |= (1 << i) & caps;
-        selected |= combined & ~heaters;
-        int cooling = selected | combined;
-        return cooling | (selected << 4);
-    }
-
-    private static boolean fixedPair(int[] spec, int index) {
-        return hasPair(spec, 10 + index) && hasPair(spec, 15 + index);
-    }
-
     public static boolean hasPair(int[] spec, int pair) {
         if (spec == null) return false;
         for (int i = SPEC_HEAD; i < spec.length; i++) if (spec[i] == pair) return true;
@@ -127,70 +109,36 @@ public final class DanpungCcProto {
         return spec != null && spec.length >= SPEC_HEAD && (spec[SPEC_FLAGS] & FLAG_MIGRATED_EMPTY) != 0;
     }
 
-    public static int leftCount(int[] spec) {
-        if (spec == null || spec.length <= SPEC_HEAD) return 0;
-        int mask = spec[SPEC_DRIVER_MASK], n = 0;
-        for (int i = SPEC_HEAD; i < spec.length; i++) if (((mask >> spec[i]) & 1) != 0) n++;
-        return n;
+    // Layout facts come from the same native Layout used to generate the declaration.
+    static final int INFO_FP = 0, INFO_LEFT = 1, INFO_RIGHT = 2, INFO_DECLARED = 3,
+            INFO_SIDE = 4, INFO_CONFIGS = 5, INFO_SEED = 6, INFO_HEAD = 7;
+
+    private static int info(int[] spec, int slot) {
+        int[] facts = DAaBridge.controlInfo(spec);
+        return facts == null ? 0 : facts[slot];
     }
 
-    public static int rightCount(int[] spec) {
-        if (spec == null || spec.length <= SPEC_HEAD) return 0;
-        return (spec.length - SPEC_HEAD) - leftCount(spec);
-    }
-
-    public static int specFingerprint(int[] spec) {
-        return spec == null ? 0 : DAaBridge.controlFingerprint(spec);
-    }
-
-    /** Seat and BCM heating controls need a bounded read before describing the initial layout. */
-    public static boolean needsSeed(int[] spec) {
-        if (spec == null) return true;
-        for (int i = SPEC_HEAD; i < spec.length; i++) {
-            int p = spec[i];
-            if ((p >= PAIR_REAR_DEF && p <= 13) || (p >= 15 && p <= PAIR_STEER_HEAT)) return true;
-        }
-        return false;
-    }
+    public static int leftCount(int[] spec) { return info(spec, INFO_LEFT); }
+    public static int rightCount(int[] spec) { return info(spec, INFO_RIGHT); }
+    public static int specFingerprint(int[] spec) { return info(spec, INFO_FP); }
+    public static boolean needsSeed(int[] spec) { return spec == null || (info(spec, INFO_SEED) & 1) != 0; }
 
     static int side(int layout, int pair) {
         return side(presetSpec(layout), pair);
     }
 
     public static int side(int[] spec, int pair) {
-        int[] source = spec != null && spec.length > SPEC_HEAD ? spec : presetSpec(1);
-        int mask = source == null ? 0 : source[SPEC_DRIVER_MASK];
-        if ((pair == 10 || pair == 11) && fixedPair(spec, pair - 10)) {
-            for (int i = SPEC_HEAD; i < spec.length; i++) {
-                if (spec[i] == pair || spec[i] == pair + 5) {
-                    return ((mask >> spec[i]) & 1) != 0 ? SIDE_DRIVER : SIDE_PASSENGER;
-                }
-            }
-        }
+        int mask = info(spec != null && spec.length > SPEC_HEAD ? spec : presetSpec(1), INFO_SIDE);
         return ((mask >> pair) & 1) != 0 ? SIDE_DRIVER : SIDE_PASSENGER;
     }
 
-    /** The pairs a layout shows, in screen order. */
     static int[] controls(int layout) {
         return controls(presetSpec(layout));
     }
 
     public static int[] controls(int[] spec) {
-        if (spec == null || spec.length < SPEC_HEAD) spec = presetSpec(1);
-        if (spec == null) return new int[0];
-        if (isEmptyLayout(spec)) return new int[0];
-        // A saved fixed HEAT+VENT combination has one property/area identity. Keep its first
-        // position and use the phone's expanded two-button presentation for that combined entry.
-        boolean driverBoth = fixedPair(spec, 0), passBoth = fixedPair(spec, 1);
-        int[] out = new int[spec.length - SPEC_HEAD - (driverBoth ? 1 : 0) - (passBoth ? 1 : 0)];
-        int seen = 0, n = 0;
-        for (int i = SPEC_HEAD; i < spec.length; i++) {
-            int pair = spec[i];
-            if ((pair == 15 && driverBoth) || (pair == 16 && passBoth)) pair -= 5;
-            if ((seen & (1 << pair)) == 0) out[n++] = pair;
-            seen |= 1 << pair;
-        }
-        return out;
+        int[] facts = DAaBridge.controlInfo(spec == null || spec.length < SPEC_HEAD ? presetSpec(1) : spec);
+        return facts == null ? new int[0] : java.util.Arrays.copyOfRange(facts, INFO_HEAD, facts.length);
     }
 
     /** Bitmask layout for seatStepMask: bits 0..3 = 2-step vent; bits 4..7 = explicit heat-step known; bits 8..11 = 2-step heat; bit 12 = 2-step steering heat. */
@@ -220,11 +168,7 @@ public final class DanpungCcProto {
 
     /** Discovery and LISTEN include companions without a standalone PRIMARY control. */
     public static int[] declared(int[] spec) {
-        int[] shown = controls(spec);
-        if (shown.length == 0) return new int[0];
-        int mask = 1 << PAIR_POWER;
-        if (isCompactFan(spec) && hasPair(spec, PAIR_FAN)) mask |= 1 << PAIR_AUTO;
-        for (int i = 0; i < shown.length; i++) mask |= 1 << shown[i];
+        int mask = info(spec, INFO_DECLARED);
         int[] out = new int[Integer.bitCount(mask)];
         int n = 0;
         for (int pair = 0; pair < PAIR_UNITS; pair++) {
@@ -243,16 +187,7 @@ public final class DanpungCcProto {
     }
 
     public static int configs(int[] spec, int ventMask) {
-        if (isEmptyLayout(spec)) return 0;
-        int[] table = declared(spec);
-        int n = 0;
-        for (int i = 0; i < table.length; i++) {
-            int prop = propertyId(table[i], ventMask);
-            boolean first = true;
-            for (int j = 0; j < i; j++) if (propertyId(table[j], ventMask) == prop) first = false;
-            if (first) n++;
-        }
-        return n + 2 + (hasPair(spec, PAIR_DIRECTION) ? 1 : 0);
+        return info(spec, INFO_CONFIGS);
     }
 
     /**

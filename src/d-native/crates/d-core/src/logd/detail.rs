@@ -2635,7 +2635,7 @@ impl DetailFilter {
         let tag=wn(header,5);
         let msg=after(&line,b": ");
         if !display && matches!(tag,b"DanpungPPOwner"|b"DanpungCpLanes"|b"DanpungLane"|b"DanpungPPSwitch")
-            && sh::numeric_diagnostic(tag,msg).is_none() {
+            && !sh::has_numeric_diagnostic(tag, msg) {
             let numeric=|word:&[u8]| -> bool { word.strip_prefix(b"status=").is_some_and(|v|dig_le(v,3)) };
             let safe=self.projection.projection_text(tag,msg).unwrap_or_else(|| {
                 if numeric(msg) || msg.strip_prefix(b"aaside ").is_some_and(numeric) {msg.to_vec()} else { b"<WITHHELD>".to_vec() }

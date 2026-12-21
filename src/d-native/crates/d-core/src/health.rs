@@ -130,10 +130,11 @@ fn threadtime(mut line: &str) -> Option<Row<'_>> {
     })
 }
 
-pub(crate) fn text_route(row: &[u8]) -> Option<crate::logd::Route> {
+pub(crate) fn text_route(row: &[u8]) -> Option<(crate::logd::Route, &[u8], &[u8])> {
     let r = threadtime(std::str::from_utf8(row).ok()?)?;
     let tag = r.tag.as_bytes();
-    Some(crate::logd::Route::lookup(tag, r.level).line(tag, r.msg.as_bytes()))
+    let msg = r.msg.as_bytes();
+    Some((crate::logd::Route::lookup(tag, r.level).line(tag, msg), tag, msg))
 }
 
 fn eligible(tag: &str, priority: u8) -> bool {

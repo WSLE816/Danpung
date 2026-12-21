@@ -4,6 +4,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Array;
+import java.lang.reflect.Method;
 
 import android.os.SystemClock;
 import android.os.SystemProperties;
@@ -38,9 +40,19 @@ public final class DanpungLog implements Runnable {
         return cpSequence;
     }
 
+    static StringBuilder cpLine(int stage, int capacity) {
+        if (!metrics()) return null;
+        return new StringBuilder(capacity).append("cpdiag v=1 seq=").append(nextCpSequence())
+                .append(" stage=").append(stage);
+    }
+
+    static void cpDiagnostic(StringBuilder line) {
+        metric("DanpungCpLanes", line.toString());
+    }
+
     static void cpDiagnostic(int stage, String fields) {
-        if (!metrics()) return;
-        metric("DanpungCpLanes", "cpdiag v=1 seq=" + nextCpSequence() + " stage=" + stage + fields);
+        StringBuilder line = cpLine(stage, fields.length() + 40);
+        if (line != null) cpDiagnostic(line.append(fields));
     }
 
     static void cpStop(int at, int reason) {
@@ -375,6 +387,87 @@ public final class DanpungLog implements Runnable {
             }
         } catch (Throwable t) {
             // diagnostics only
+        }
+    }
+
+    /** Called only from each diagnostic writer, under its own IO lock. */
+    static File privateFolder(String root) throws IOException {
+        File app = new File(root);
+        if (!app.isDirectory() || !app.getCanonicalFile().equals(app.getAbsoluteFile())) return null;
+        File dir = new File(app, "files");
+        if (!dir.exists() && dir.mkdir()) {
+            boolean privateMode = chmod0600(dir);
+            boolean searchable = dir.setExecutable(true, true);
+            if (File.separatorChar == '/' && !(privateMode && searchable)) return null;
+        }
+        return dir.isDirectory() && dir.getCanonicalFile().equals(dir.getAbsoluteFile()) ? dir : null;
+    }
+
+    static boolean snapshot(File dir, String name, String staging, String backup, String payload,
+                            boolean durable) throws IOException {
+        File target = new File(dir, name), tmp = new File(dir, staging);
+        File prev = backup == null ? null : new File(dir, backup);
+        if (!safeRegularTarget(dir, target) || !safeRegularTarget(dir, tmp)
+                || prev != null && !safeRegularTarget(dir, prev)) return false;
+        if (tmp.exists() && !tmp.delete() || !tmp.createNewFile()) return false;
+        boolean published = false;
+        try {
+            if (!chmod0600(tmp)) return false;
+            FileOutputStream stream = new FileOutputStream(tmp);
+            try {
+                stream.write(payload.getBytes("US-ASCII"));
+                if (durable) stream.getFD().sync();
+            } finally {
+                stream.close();
+            }
+            // Rotate only once the replacement is ready, preserving the prior
+            // record even if file creation, permission checks or writes fail.
+            if (prev != null && target.exists() && !atomicReplace(target, prev)) return false;
+            published = atomicReplace(tmp, target);
+            return published;
+        } finally {
+            if (!published) tmp.delete();
+        }
+    }
+
+    private static boolean safeRegularTarget(File dir, File f) throws IOException {
+        if (!f.getCanonicalFile().equals(f.getAbsoluteFile())) return false;
+        if (f.exists()) return f.isFile();
+        String[] names = dir.list();
+        if (names != null) {
+            String want = f.getName();
+            for (int i = 0; i < names.length; i++) {
+                if (want.equals(names[i])) return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean chmod0600(File f) {
+        boolean cleared = f.setReadable(false, false) && f.setWritable(false, false) && f.setExecutable(false, false);
+        boolean owner = f.setReadable(true, true) && f.setWritable(true, true);
+        return File.separatorChar == '/' ? (cleared && owner) : owner;
+    }
+
+    private static boolean atomicReplace(File src, File dst) {
+        if (File.separatorChar == '/') {
+            return src.renameTo(dst);
+        }
+        try {
+            Class<?> pathCls = Class.forName("java.nio.file.Path");
+            Class<?> copyOptCls = Class.forName("java.nio.file.CopyOption");
+            Class<?> stdOptCls = Class.forName("java.nio.file.StandardCopyOption");
+            Method toPath = File.class.getMethod("toPath");
+            Method valueOf = Enum.class.getMethod("valueOf", Class.class, String.class);
+            Object opts = Array.newInstance(copyOptCls, 2);
+            Array.set(opts, 0, valueOf.invoke(null, stdOptCls, "REPLACE_EXISTING"));
+            Array.set(opts, 1, valueOf.invoke(null, stdOptCls, "ATOMIC_MOVE"));
+            Method move = Class.forName("java.nio.file.Files").getMethod("move", pathCls, pathCls, opts.getClass());
+            move.invoke(null, toPath.invoke(src), toPath.invoke(dst), opts);
+            return true;
+        } catch (Throwable fallback) {
+            // Never sacrifice a prior diagnosis to emulate replacement.
+            return !dst.exists() && src.renameTo(dst);
         }
     }
 }

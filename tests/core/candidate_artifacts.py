@@ -123,7 +123,7 @@ def translate_rail(data, app, jar, roots=None):
     from enjarify.mutf8 import decode
 
     if roots is None:
-        roots = ("kr/danpung/DanpungAaClimateClient",) + (
+        roots = ("kr/danpung/DanpungAaClimateClient", "kr/danpung/dnative/NativeFiles") + (
             ("kr/danpung/cpc/", "kr/danpung/dnative/DCarPlayBridge", "kr/danpung/usbexisting/WirelessPolicy")
             if app == "HKMC_DiPO"
             else ("kr/danpung/dnative/DAaBridge", "kr/danpung/DanpungNav"))

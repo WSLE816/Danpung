@@ -230,18 +230,35 @@ public final class DanpungTheme {
             }
             File dir = context.getFilesDir();
             if (dir == null) return;
-            // S1 bootstraps like S0 (no 0x4301) but still drives the native /info·SETUP latch, so a CarPlay
-            // climate session (S1 or S2) starts from a clean latch and never inherits a stale S2/S1 gate or reply.
-            if (bootstrapMode(climateFlag, themeFlag) != CarPlayPolicy.S0 || DanpungClimate.controlsOn(climateFlag))
-                clear(dir, READY, REPLY, KEY, LATCH, INFO_FIRST, GATE);
+            // A previous process may have died on a wide session. The new
+            // receiver can still be waiting for its LCD selection at attach.
+            clear(dir, READY, REPLY, KEY, LATCH, INFO_FIRST, GATE);
             clearAppearance(dir);
-            // The width only feeds the DCP2 frame: every model, Casper included, follows S0/S1/S2 by its settings.
             DanpungClimate.publishScreenWidth(context);
             CpLayoutDiag.attached(dir, healthGuarded());
             log("theme worker starts up=" + CpLayoutDiag.uptime());
             Worker w = new Worker(context, dir, themeFlag, climateFlag);
             startAttachedWorker(w);
         } catch (Throwable t) { log("theme unavailable at attach"); }
+    }
+
+    /** Observe only the receiver being created, not an arbitrary call to the
+     * LCD getter. Do not change the user's switches or an existing Surface. */
+    public static void projectionSelected(int width) {
+        try {
+            Worker w;
+            synchronized (DanpungTheme.class) {
+                w = worker;
+                if (w == null) {
+                    // The service can attach after the LCD object is created.
+                    DanpungClimate.projectionWidthPx = width;
+                    return;
+                }
+            }
+            w.selectViewport(width);
+        } catch (Throwable unavailable) {
+            log("CarPlay viewport unavailable");
+        }
     }
 
     static synchronized void startAttachedWorker(Worker w) {
@@ -766,6 +783,38 @@ public final class DanpungTheme {
             wake();
         }
 
+        private void changeBootstrapModeLocked(int mode) {
+            if (lastBootstrapMode != mode) {
+                // Withhold the old reply even during a live-session hold.
+                if (lastBootstrapMode != CarPlayPolicy.S0) {
+                    clear(dir, READY, REPLY, KEY, GATE);
+                    erasePublished();
+                    if (channels != null) {
+                        channels.close();
+                        channels = null;
+                    }
+                    VehicleState.variant = "";
+                    resetBootstrapAllLocked();
+                }
+                lastBootstrapMode = mode;
+            }
+        }
+
+        synchronized void selectViewport(int width) {
+            if (!running || width == DanpungClimate.projectionWidthPx) return;
+            DanpungClimate.projectionWidthPx = width;
+            CarPlayPolicy.forget();
+            DanpungClimate.reportViewport();
+            if (!"wide".equals(DanpungClimate.viewport())) {
+                // No residual S2 iAP2 reply in the interval before the next
+                // worker tick. The stock session may start immediately.
+                changeBootstrapModeLocked(CarPlayPolicy.S0);
+                clear(dir, READY, REPLY, KEY, GATE, LATCH, INFO_FIRST);
+                DanpungClimate.clearIfAllOff(climateFlag, flag);
+            }
+            wake();
+        }
+
         synchronized void cancelPreSession() {
             if (!running) return;
             syncPreSessionTxLocked(CpLayoutDiag.clock());
@@ -1096,20 +1145,7 @@ public final class DanpungTheme {
             boolean climateOn = DanpungClimate.controlsOn(climateFlag);
             int mode = bootstrapMode(climateFlag, flag);
             boolean themed = mode == CarPlayPolicy.S2;
-            if (lastBootstrapMode != mode) {
-                // Withhold the old reply even during a live-session hold.
-                if (lastBootstrapMode != CarPlayPolicy.S0) {
-                    clear(dir, READY, REPLY, KEY, GATE);
-                    erasePublished();
-                    if (channels != null) {
-                        channels.close();
-                        channels = null;
-                    }
-                    VehicleState.variant = "";
-                    resetBootstrapAllLocked();
-                }
-                lastBootstrapMode = mode;
-            }
+            changeBootstrapModeLocked(mode);
             if (mode == CarPlayPolicy.S0) {
                 resetSessionHoldLocked();
                 CpLayoutDiag.clearSessionCreated();

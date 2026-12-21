@@ -139,7 +139,12 @@ fn check_output(source: &crate::Ported, output: &binary::Odex<'_>) -> Result<(us
     let before = binary::part(dex, offset, count * 32)?;
     let after = binary::part(output.dex, offset, count * 32)?;
     let mut verified = 0;
-    for (a, b) in before.as_chunks::<32>().0.iter().zip(after.as_chunks::<32>().0) {
+    for (a, b) in before
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .zip(after.as_chunks::<32>().0)
+    {
         let flags = binary::int(b, 4)?;
         if a[..4] != b[..4] || a[8..] != b[8..] || (flags ^ binary::int(a, 4)?) & !0x30000 != 0 {
             return Err("dexopt class definition changed".into());
@@ -180,7 +185,8 @@ fn publish(path: &Path, data: &[u8]) -> Result<()> {
     // No partial output if dexopt, ODEX validation or read-back fails.
     let source = INSTALL.get().ok_or("no dexopt input")?;
     let (count, verified) = check_output(source, &binary::odex(data)?)?;
-    let _ = writeln!(std::io::stderr().lock(),
+    let _ = writeln!(
+        std::io::stderr().lock(),
         "dex-porter classes={count} verified={verified} deferred={}",
         count - verified
     );
@@ -210,21 +216,79 @@ fn publish(path: &Path, data: &[u8]) -> Result<()> {
     result.map_err(|e| e.to_string())
 }
 
-#[cfg(any(test, unix))]
 fn generation(product: &str) -> Result<&str> {
-    let fields = product.split('.').collect::<Vec<_>>();
-    match fields.as_slice() {
-        [name, "KOR", kind, gen @ ("V039" | "V040"), revision, date]
-            if [name, kind, revision, date].iter().all(|s| {
-                !s.is_empty()
-                    && s.bytes()
-                        .all(|x| x.is_ascii_uppercase() || x.is_ascii_digit() || x == b'_')
-            }) =>
-        {
-            Ok(*gen)
-        }
-        _ => Err("unsupported firmware".into()),
+    crate::firmware::domestic(product)
+        .map(|[_, _, generation, _, _]| generation)
+        .ok_or_else(|| "invalid domestic firmware product".into())
+}
+
+fn agree<T: Eq>(a: Result<T>, b: Result<T>) -> Result<(&'static str, T)> {
+    match (a, b) {
+        (Ok(a), Ok(b)) if a == b => Ok(("both", a)),
+        (Ok(_), Ok(_)) => Err("two different valid outputs".into()),
+        (Ok(a), Err(_)) => Ok(("V039", a)),
+        (Err(_), Ok(b)) => Ok(("V040", b)),
+        (Err(a), Err(b)) => Err(format!("no compatible recipe (V039: {a}, V040: {b})")),
     }
+}
+
+// A stock read, framework failure, bad index or serialization error is fatal.
+// Only a rule mismatch may disqualify one candidate without stopping the other.
+// Every firmware including V039/V040 must prove the role and layout of this
+// individual app. The label only orders the attempts, never breaks a tie.
+fn select(app: &str, gen: &str, file: &Path, fw: &Path) -> Result<(&'static str, crate::Ported)> {
+    let a = plan(app, "V039")?;
+    let b = plan(app, "V040")?;
+    if a == b {
+        return Ok(("both", transform(&a, file, fw)?));
+    }
+    let raw = binary::read(file)?;
+    // Probe the less likely layout first. A failed preparation leaves the
+    // normalized classes untouched, saving a second framework decode on cars
+    // whose label matches the layout. A successful preparation has private
+    // edits, so always start the other probe from the original bytes.
+    let reverse = gen == "V039";
+    let (first, second) = if reverse { (&b, &a) } else { (&a, &b) };
+    let mut src = crate::decode_stock(&raw, fw)?;
+    let left = match src
+        .pool
+        .try_extend(|p| crate::rules::prepare(p, &src.classes, first))
+    {
+        Err(reason) => Err(reason),
+        Ok(prepared) => {
+            let result = match crate::rules::apply_prepared(&src.pool, &mut src.classes, prepared) {
+                Err(reason) => Err(reason),
+                Ok(()) => Ok(src.finish()?),
+            };
+            src = crate::decode_stock(&raw, fw)?;
+            result
+        }
+    };
+    drop(raw);
+    let right = match crate::rules::apply(&mut src.pool, &mut src.classes, second) {
+        Err(reason) => Err(reason),
+        Ok(()) => Ok(src.finish()?),
+    };
+    if reverse {
+        agree(right, left)
+    } else {
+        agree(left, right)
+    }
+}
+
+pub fn verify_product(app: &str, product: &str, file: &str, fw: &str) -> Result<()> {
+    let gen = generation(product)?;
+    let (recipe, ported) = select(app, gen, Path::new(file), Path::new(fw))?;
+    use std::io::Write as _;
+    writeln!(
+        std::io::stderr().lock(),
+        "dex-porter app={app} gen={gen} recipe={recipe}"
+    )
+    .map_err(|e| e.to_string())?;
+    std::io::stdout()
+        .lock()
+        .write_all(&ported.dex)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(unix)]
@@ -243,9 +307,8 @@ pub fn install(app: &str, input: &str, output: &str) -> Result<()> {
             .map_err(|_| "product encoding")?
             .trim(),
     )?;
-    let rules = plan(app, gen)?;
-    let ported = transform(&rules, Path::new(input), Path::new("/system/framework"))?;
-    drop(rules);
+    let (recipe, ported) = select(app, gen, Path::new(input), Path::new("/system/framework"))
+        .map_err(|e| format!("app={app} gen={gen} {e}"))?;
     INSTALL
         .set(ported)
         .map_err(|_| "multiple dexopt invocations")?;
@@ -253,7 +316,7 @@ pub fn install(app: &str, input: &str, output: &str) -> Result<()> {
     let port_ms = started.elapsed().as_millis();
     let dexopt_ms = odex::install(dex, Path::new(output))?;
     let _ = writeln!(std::io::stderr().lock(),
-        "dex-porter app={app} gen={gen} dex={} port_ms={port_ms} dexopt_ms={dexopt_ms}",
+        "dex-porter app={app} gen={gen} recipe={recipe} dex={} port_ms={port_ms} dexopt_ms={dexopt_ms}",
         binary::sha(dex)
     );
     Ok(())
@@ -337,7 +400,19 @@ mod tests {
         assert!(check_stamp(&index, "").is_err());
     }
     #[test]
+    fn probe_accepts_only_a_unique_result() {
+        let bad = || Err::<u8, _>("missing".to_string());
+        assert_eq!(agree(Ok(1), bad()).unwrap(), ("V039", 1));
+        assert_eq!(agree(bad(), Ok(2)).unwrap(), ("V040", 2));
+        assert_eq!(agree(Ok(2), Ok(2)).unwrap(), ("both", 2));
+        assert!(agree(Ok(1), Ok(2)).is_err());
+        assert!(agree(bad(), bad()).is_err());
+    }
+
+    #[test]
     fn firmware_field_is_positional() {
+        assert_eq!(generation("NEEV.KOR.0000.V041.001.270101").unwrap(), "V041");
+        assert_eq!(generation("AX1.KOR.S5W_M.V038.001.260602").unwrap(), "V038");
         assert_eq!(generation("AX1.KOR.0000.V039.001.260902").unwrap(), "V039");
         assert_eq!(
             generation("CVEV.KOR.S5W_M.V040.001.261103").unwrap(),

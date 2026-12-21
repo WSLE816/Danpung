@@ -75,15 +75,16 @@ impl ClimateStateCore {
         if op == ops::SET_STEER_HEAT {
             Some(self.r.seats.steer_opt)
         } else {
-            let backend = self.seat_backend();
-            let (opts, _) = self.seat_view(backend);
-            let tag = if backend == Backend::BcmVr { 1 << 24 } else { 0 };
-            seat_index(op).map(|i| opts[i] ^ tag)
+            let i = seat_index(op)?;
+            let routes = self.seat_routes();
+            let (opts, _) = self.seat_view(routes);
+            let tag = if routes[i] == Backend::BcmVr { 1 << 24 } else { 0 };
+            Some(opts[i] ^ tag)
         }
     }
     fn readback(&self, op: u8) -> Vec<Call> {
         let mut reads = if let Some(i) = seat_index(op) {
-            vec![Call::new(Self::seat_states(self.seat_backend())[i], &[])]
+            vec![Call::new(Self::seat_states(self.seat_routes())[i], &[])]
         } else {
             match field(op) {
                 Some(w::TEMP_HALF_C) => vec![Call::status(TEMP)],
@@ -113,11 +114,12 @@ impl ClimateStateCore {
                 reads.push(Call::new(M::SupportARearLockSettings, &[]));
             }
             // USM 사양을 먼저 새로 읽는다. USM이 유효하지 않은 차종은 B-CAN 사양·상태도 쓰기 직전에 확인한다.
+            let backend = self.seat_routes()[i];
             let usm = self.supports(OPTIONS[i]);
-            if usm || self.seat_backend() == Backend::Usm {
+            if usm || backend == Backend::Usm {
                 reads.push(Call::new(OPTIONS[i], &[]));
             }
-            if !(usm && valid_option(self.r.seats.options[i])) && self.seat_backend() == Backend::BcmVr {
+            if !(usm && valid_option(self.r.seats.options[i])) && backend == Backend::BcmVr {
                 if self.supports(BCM_OPTIONS[i]) {
                     reads.push(Call::new(BCM_OPTIONS[i], &[]));
                 }
@@ -208,12 +210,10 @@ impl ClimateStateCore {
         let current = if direct { expected >> 8 } else { expected };
         let s = self.words(mode);
         let seat = seat_index(op);
-        let backend = self.seat_backend();
-        let (seat_opts, _) = self.seat_view(backend);
         let auto_vent = seat.is_some_and(|i| {
             role == CallerRole::Aa
                 && op <= ops::REAR_RIGHT_HEAT_NEXT
-                && SeatAndSteerPolicy::cooling(&s, i, self.threshold)
+                && dcc4::prefers_vent(&s, i, self.threshold)
         });
         if let Some(i) = seat.filter(|_| auto_vent) {
             field = w::DRIVER_VENT + i;
@@ -238,6 +238,8 @@ impl ClimateStateCore {
         let mut seat_goal = None;
         let mut goal = if direct { expected & 255 } else { 1 - current };
         let call = if let Some(i) = seat {
+            let routes = self.seat_routes();
+            let (seat_opts, _) = self.seat_view(routes);
             if i >= 2 && self.r.rear_lock != 0 {
                 return Err(invalid);
             }
@@ -262,7 +264,7 @@ impl ClimateStateCore {
             // 쓰기는 캐시에만 남은 사양을 사용하지 않는다(실시간 사양·관측 추론만).
             let raw = raw_goal(seat_opts[i], cool, goal).ok_or(invalid)?;
             seat_goal = Some((i, raw));
-            let (primary, second) = self.seat_command(backend, i, raw).ok_or(invalid)?;
+            let (primary, second) = self.seat_command(routes[i], i, raw).ok_or(invalid)?;
             fallback = second;
             primary
         } else {

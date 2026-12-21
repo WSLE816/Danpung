@@ -103,13 +103,24 @@ class PackageSessions(unittest.TestCase):
                 self.assertIn(f"models={fmt.MULTI_VEHICLE_MODELS}\n",desc)
                 self.assertNotIn("*.KOR.*.V039.*",desc)
             elif variant in ("universal", "native"):
-                self.assertIn(f"models={fmt.UNIVERSAL_MODELS}\n",desc)
-                self.assertIn("*.KOR.*.V039.*",desc)
+                self.assertEqual(nemesis["models"], fmt.UNIVERSAL_MODELS)
+                expected = fmt.NATIVE_SELECTORS if variant == "native" else fmt.UNIVERSAL_SELECTORS
+                self.assertEqual(nemesis["os"], ",".join(expected))
             from .test_f12_dlogd_ctl_lifecycle import ProcessLifecycle
             ProcessLifecycle.setUpClass()
             self.addCleanup(ProcessLifecycle.doClassCleanups)
             import fnmatch
             selectors = nemesis["os"].split(",")
+            if variant in ("universal", "native"):
+                # Exercise the actual ZIP, including unregistered domestic
+                # products. A descriptor match still requires DCore admission.
+                for generation in ("V038", "V039", "V040", "V041"):
+                    product = f"OTHER.KOR.0000.{generation}.001.261103"
+                    allowed = variant == "native" or generation in ("V039", "V040")
+                    self.assertEqual(any(fnmatch.fnmatchcase(product, pat) for pat in selectors),
+                                     allowed, product)
+                    foreign = product.replace(".KOR.", ".EUR.")
+                    self.assertFalse(any(fnmatch.fnmatchcase(foreign, pat) for pat in selectors), foreign)
             for label in profile_labels(receipt):
                 model = label.removesuffix("040")
                 firmware = model.upper() + ".KOR.0000." + ("V040.001.261103" if label.endswith("040") else "V039.001.260902")
@@ -134,6 +145,8 @@ class PackageSessions(unittest.TestCase):
                 bound=load_binding(BINDING)["cp28_package_first_session_ap_and_collection_modes"]
                 self.assertIn("dex:"+app,bound["shipped_artifact"].split(";"))
                 self.assertEqual(bound["archive_sha_check"],"required")
+                self.assertNotIn("Lcom/ev6/cpwl/DanpungProjectionOwner$BtRetention;", image.classes)
+                self.assertNotIn(b"keepWirelessBt", raw)
                 self.assertIn("Lkr/danpung/cpc/StartSession;",image.classes)
                 self.assertIn("Lkr/danpung/usbexisting/ExistingApClient;",image.classes)
                 for log in ("off","on"):
@@ -157,7 +170,7 @@ class PackageSessions(unittest.TestCase):
             for key, value in (("ro.build.product", firmware), ("ro.mobis.onebindir", model + "_kr"),
                                ("ro.mobis.targetdir", "/system/onebin/" + model + "_kr")):
                 (h.props / key).write_text(value)
-            # 설정을 수동으로 바꾸기 전에 ZIP의 BUILD와 실제 DCore 설치 훅으로 S0/S2를 확인한다.
+            # 첫 연결 전 실제 ZIP의 BUILD와 DCore 설치 훅으로 내부 요청과 사용자 설정을 대조한다.
             (h.app/"BUILD").write_bytes(members["BUILD"])
             (h.nemesis/"danpung-native").mkdir()
             (h.root/"proc/sys/kernel/random/uuid").write_text("abcdef12-3456-4789-abcd-0123456789ab\n")
@@ -167,33 +180,31 @@ class PackageSessions(unittest.TestCase):
             settings = dict(line.split("=", 1) for line in (h.conf/"settings.conf").read_text().splitlines()
                             if "=" in line and not line.startswith("#"))
             trial = receipt.get("test_build") is True
-            # 정식 Native의 첫 설치도 S2다. 개발 모드는 시험판에서만 켜진다.
-            native_release = (receipt.get("package_variant") == "native"
-                              and receipt.get("build_tier") == "official-release")
-            first_s2 = trial or native_release
+            self.assertEqual(len(settings), 24)
             self.assertEqual(settings["log"], "off")
-            self.assertEqual(settings["cp_stability"], "on")
+            self.assertNotIn("cp_climate_theme", settings)
+            for key, prop, value in (
+                    ("aa_version", "aa.version", "6.1"), ("aa_climate", "aa.climate", "1"),
+                    ("cp_climate", "cp.climate", "1"), ("cp_theme", "cp.theme", "1"),
+                    ("cp_keepbt", "cp.keepbt", "0"), ("cp_stability", "cp.stab", "1")):
+                self.assertNotIn(key, settings)
+                self.assertEqual((h.props/("persist.danpung." + prop)).read_text(), value, key)
+            self.assertEqual((h.conf/"aa_version").read_bytes(), b"6.1\n")
             self.assertEqual((h.conf/"dev.mode").is_file(), trial)
             self.assertEqual(settings["aa_stock_lanes"], "off")
             self.assertEqual((h.props/"persist.danpung.aa.lanes").read_text(), "0")
             self.assertNotIn("always_lanes", settings)
             self.assertFalse((h.props/"persist.danpung.lanes.always").exists())
-            for key, flag, prop in (
-                    ("cp_climate", "cpclimate.on", "persist.danpung.cp.climate"),
-                    ("cp_theme", "cptheme.on", "persist.danpung.cp.theme")):
-                self.assertEqual(settings[key], "on" if first_s2 else "off")
-                self.assertEqual((h.conf/flag).is_file(), first_s2, flag)
-                self.assertEqual((h.props/prop).read_text(), "1" if first_s2 else "0", prop)
+            for name in ("cpclimate.on", "cptheme.on"):
+                self.assertEqual((h.conf/name).read_bytes(), b"on\n")
             if trial:
                 label = receipt["label"]
                 self.assertEqual((h.conf/"dev.mode").read_text(), f"v=1 build={label}\n")
                 self.assertEqual((h.conf/"dev.origin").read_text(), f"v1 {label} fast-test\n")
                 for key, value in (("cp_dock", "left"), ("cp_appearance", "auto"), ("cp_fps", "60")):
                     self.assertEqual(settings[key], value)
-            elif native_release:
-                self.assertEqual(settings["cp_dock"], "auto")
             else:
-                owner.command("shell", "set", "cp_climate_theme", "on")
+                self.assertEqual(settings["cp_dock"], "auto")
             owner.command("shell", "set", "log", log)
             state = owner.command("native", "ui-state").stdout.splitlines()
             self.assertIn("compat_tier=verified", state)

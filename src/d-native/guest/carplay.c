@@ -87,10 +87,10 @@ static int register_methods(void *e, void *cls, const struct method *m, int n) {
     const char *names[] = {"nativeAbiVersion", "nativeOpen", "nativeSend", "nativeRecv", "nativeClose",
                            "nativeBindCarPlayCore", "nativeUnbindCarPlayCore", "nativeSyncCarPlayPolicy",
                            "nativeTakeStreamKey", "nativeStreamCipherInit", "nativeStreamSeal",
-                           "nativeStreamOpen", "nativeUiSyncStep", "nativePrimaryTbt"};
+                           "nativeStreamOpen", "nativeUiSyncStep", "nativePrimaryTbt", "nativeDisplayFlags", "nativeProjectionWidth"};
     const char *types[] = {"()I", "(I)I", "(II[BI)I", "(II[BI)I", "(I)V", "()I", "()V", "([B)I", "(I[B)I",
-                           "(I[B)I", "(I[BII[BI)I", "(I[BII[BI)I", "(I[BII[B)I", "(IIIIIIIII)I"};
-    if (e != &env || cls != &available || !frames || exception || n != 14 || !m) return -1;
+                           "(I[B)I", "(I[BII[BI)I", "(I[BII[BI)I", "(I[BII[B)I", "(IIIIIIIII)I", "()I", "(IIII)I"};
+    if (e != &env || cls != &available || !frames || exception || n != 16 || !m) return -1;
     if (reject_first && lookup == 1) { exception = 1; return -1; }
     for (int i = 0; i < n; ++i)
         if (strcmp(m[i].name, names[i]) || strcmp(m[i].proto, types[i]) || !m[i].fn) return -1;
@@ -100,6 +100,12 @@ static int register_methods(void *e, void *cls, const struct method *m, int n) {
     recv_frame = m[3].fn;
     release = m[4].fn;
     primary = m[13].fn;
+    int (*flags)(void *, void *) = m[14].fn;
+    int (*width)(void *, void *, int, int, int, int) = m[15].fn;
+    if ((flags(e, cls) & ~0x7fc1) || width(e, cls, 1920, 195, 292, 195) != 1280 ||
+        width(e, cls, 1920, 292, 292, 195) != 1920 ||
+        width(e, cls, 1920, 0, 0, 0) != 1920 || width(e, cls, 1280, 176, 176, 176) != 1280)
+        return -1;
     return 0;
 }
 static int length(void *e, struct bytes *a) {

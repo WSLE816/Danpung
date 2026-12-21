@@ -234,6 +234,7 @@ pub(super) struct Layout {
     count: usize,
     driver: i32,
     smart: i32,
+    pub(super) combined: i32,
     pub(super) declared: i32,
 }
 
@@ -256,6 +257,8 @@ impl Layout {
             count: 0,
             driver: 0,
             smart,
+            combined: i32::from(visible & DriverHeat.mask() != 0 && visible & DriverVent.mask() != 0)
+                | (i32::from(visible & PassengerHeat.mask() != 0 && visible & PassengerVent.mask() != 0) << 1),
             declared: 0,
         };
         for &slot in controls {

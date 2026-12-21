@@ -642,9 +642,9 @@ mod tests {
         let dark = a.tick(true);
         a.configure(13, 0, 1);
         let light = a.dispatch(dark, true);
-        for target in [0, 2, 3] {
-            assert!(light[target] != 0 && light[target] != dark[target]);
-            assert_eq!((light[target] >> 2) & 1, 0);
+        for (current, previous) in [(light[0],dark[0]), (light[2],dark[2]), (light[3],dark[3])] {
+            assert!(current != 0 && current != previous);
+            assert_eq!((current >> 2) & 1, 0);
         }
         a.configure(1, 1, 2);
         for _ in 0..8 {
@@ -658,10 +658,10 @@ mod tests {
     }
 
     #[test]
-    fn retired_ticket_and_foreign_owner_cannot_change_the_new_session() {
+    fn retired_ticket_and_foreign_owner_cannot_change_the_new_session() -> Result<(), &'static str> {
         assert_eq!(published(b"2 123 1 0\n", 123), Some(Published { policy: None, night: 1, setting: 0 }));
         assert_eq!(published(b"1 123 0\n", 123), Some(Published { policy: None, night: 0, setting: 1 }));
-        let tagged = published(b"3 123 1 2 2\n", 123).unwrap();
+        let tagged = published(b"3 123 1 2 2\n", 123).ok_or("tagged publication rejected")?;
         assert_eq!(Published::unpack(tagged.packed()), tagged);
         assert_eq!(published(b"3 123 0 2 2\n", 123), None);
         assert_eq!(published(b"2 123 0 2\n", 122), None);
@@ -674,6 +674,7 @@ mod tests {
         assert!(new_id > old_id && old_id != 0);
         new.complete(old_id, -6735, 501);
         assert!(!new.targets[0].unsupported);
+        Ok(())
     }
 
     #[test]
@@ -793,8 +794,8 @@ mod tests {
             assert_ne!(*t, 0, "target {i}");
             assert_eq!(((*t >> 2) & 1, (*t >> 3) & 3), (1, if i == TARGET_CENTER_MAP { 2 } else { 1 }));
         }
-        for i in [0usize, 2, 3] {
-            assert_eq!(a.complete(tickets[i], 0, 200), Some(0));
+        for ticket in [tickets[0], tickets[2], tickets[3]] {
+            assert_eq!(a.complete(ticket, 0, 200), Some(0));
         }
         // Clearing the profile changes only target 1: its queued M2 ticket is stale and a USER ticket replaces it.
         a.configure_policy_targets(Some(&policy), Mode::S2, true, 1, 1, None);
@@ -854,9 +855,9 @@ mod tests {
         // Only target 1's expectation changes while the four tickets wait in the OEM queue.
         a.configure_policy_targets(Some(&policy), Mode::S2, true, 1, 1, None);
         let out = a.dispatch(queued, true);
-        for (i, t) in out.iter().enumerate() {
+        for (i, (t, previous)) in out.iter().zip(queued).enumerate() {
             assert_ne!(*t, 0, "target {i} is sent now, not after the retry wait");
-            assert_ne!(*t, queued[i]);
+            assert_ne!(*t, previous);
             assert_eq!(((*t >> 2) & 1, (*t >> 3) & 3), (1, 1));
             assert_eq!(a.complete_with_why(*t, 0, 200).map(|(s, _)| s), Some(0));
         }

@@ -57,7 +57,10 @@ class NativeIntegrityTest(unittest.TestCase):
 
     def verify(self, *, stock=STOCK, hint=None, contents=b"danpung output", table=None,
                own="ok", peer=None, peer_target=None, own_detail="from cache",
-               expect, shared=0, chain=0, out=0, full=False):
+               expect, shared=0, chain=0, out=0, full=False,
+               reported="mounted", visible=None, detail=None, repeat_table=False,
+               repeat_target=False, repeat_report=False, package_extra="", pkg_state=None,
+               output_name=None, table_tail="", hide_key=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             target = "/system/lib/libCarPlayAudio.so"
@@ -67,7 +70,7 @@ class NativeIntegrityTest(unittest.TestCase):
                 f.parent.mkdir(parents=True,exist_ok=True)
                 f.write_bytes(data)
                 return f
-            write(target,contents)
+            write(target,contents if visible is None else visible)
             write("/data/nemesis/apps/danpung/BUILD", b"danpung-test\n")
             targets = write("/data/nemesis/apps/danpung/dp-manager/livepatch-targets.txt", b"")
             targets.write_text(f"mounted {target} {hint or f'audio:{STOCK}:{PIN}'}\n")
@@ -75,7 +78,8 @@ class NativeIntegrityTest(unittest.TestCase):
             mounted = output + target
             write(mounted,contents)
             table_file = local("/data/nemesis/livepatch/table")
-            table_file.write_text(f"{target} {mounted} {stock} {table or hashlib.md5(contents).hexdigest()}\n")
+            table_file.write_text(f"{target} {output_name or mounted} {stock} "
+                                  f"{table or hashlib.md5(contents).hexdigest()}{table_tail}\n")
             pkg = local("/data/nemesis/livepatch/pkg/danpung")
             pkg.mkdir(parents=True)
             active = pkg / "status"
@@ -85,7 +89,7 @@ class NativeIntegrityTest(unittest.TestCase):
                 other.mkdir()
                 (other / "status").write_text(f"{peer_target or target}\t{peer}\tfrom cache\n")
             nemesis = write("/system/xbin/nemesis", b"")
-            status_lines = [f"{target} mounted"]
+            status_lines = [] if reported is None else [f"{target} {reported}"]
             if full:
                 with targets.open("a") as goals, table_file.open("a") as ledger, active.open("a") as package_status:
                     for index in range(16 + len(LIBRARIES)):
@@ -98,6 +102,15 @@ class NativeIntegrityTest(unittest.TestCase):
                         ledger.write(f"{goal} {built} {STOCK} {PIN}\n")
                         package_status.write(f"{goal}\tok\tfrom cache\n")
                         status_lines.append(f"{goal} {kind}")
+            if repeat_table:
+                table_file.write_text(f"{target} {mounted} {stock} {'f'*32}\n" + table_file.read_text())
+            if repeat_target:
+                targets.write_text(targets.read_text()*2)
+            if repeat_report:
+                status_lines.append(f"{target} unmounted")
+            if package_extra:
+                with active.open("a") as fp:
+                    fp.write(package_extra)
             nemesis.write_text("#!/bin/sh\necho 'wrapper=1 safe=0'\n" +
                                "".join(f"echo '{row}'\n" for row in status_lines))
             nemesis.chmod(0o755)
@@ -112,10 +125,94 @@ class NativeIntegrityTest(unittest.TestCase):
                                   capture_output=True, text=True,check=True,timeout=25)
             line = next(s.removeprefix("integrity=") for s in proc.stdout.splitlines() if s.startswith("integrity="))
             fields = dict(pair.split("=",1) for pair in line.split())
+            if hide_key is not None:
+                self.assertNotIn(hide_key, proc.stdout)
+                self.assertNotIn(hide_key, proc.stderr)
+            if pkg_state:
+                self.assertEqual(fields["pkg_status"],pkg_state)
             self.assertEqual((fields["status"],fields["out"],fields["shared"],fields["chain_only"]),
                              (expect,f"{out + (20 if full else 0)}/{21 if full else 1}",str(shared),str(chain)),fields)
             if full:
                 self.assertEqual((fields["live"], fields["mounted"], fields["farmed"]), ("21/21", "13/13", "8/8"))
+
+            if detail is not None:
+                self.assertIn("integrity_scope=collector", proc.stdout.splitlines())
+                self.assertIn("integrity_item_1=CarPlayAudio," + detail, proc.stdout.splitlines())
+            elif expect == "ok":
+                self.assertNotIn("integrity_detail=", proc.stdout)
+
+    def test_missing_or_broken_inventory_cannot_credit_unrelated_patches(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            nm = root / "system/xbin/nemesis"
+            nm.parent.mkdir(parents=True)
+            nm.write_text("#!/bin/sh\necho 'wrapper=1 safe=0'\n"
+                          "echo '/system/app/unrelated.odex mounted'\n"
+                          "echo '/system/lib/unrelated.so farmed'\n")
+            nm.chmod(0o755)
+            goals = root / "data/nemesis/apps/danpung/dp-manager/livepatch-targets.txt"
+            goals.parent.mkdir(parents=True)
+            (goals.parent.parent/"BUILD").write_text("danpung-test\n")
+            (root/"props").mkdir()
+            (root/"props/ro.build.product").write_text("NEEV.KOR.0000.V039.001.260902")
+            (root/"props/sys.boot_completed").write_text("1")
+            env = dict(os.environ,DANPUNG_ROOT=folder,DANPUNG_PROP_MOCK_DIR=str(root/"props"))
+            prefix = ["unshare", "-Ur"] if os.geteuid() else []
+            row = "mounted /system/app/unrelated.odex -\n"
+            for contents in (None, "", "  \n", row+"broken\n", row*2, row+"mounted /system/x\n"):
+                with self.subTest(contents=contents):
+                    if contents is not None:
+                        goals.write_text(contents)
+                    for action, key in (("livepatch-status", ""), ("ui-state", "lp_")):
+                        proc = subprocess.run([*prefix,*self.engine.prefix(),"ctl",action], env=env,
+                                              capture_output=True,text=True,timeout=20)
+                        self.assertEqual(proc.returncode, 0, proc.stdout[:120]+proc.stderr[:120])
+                        fields = dict(line.split("=",1) for line in proc.stdout.splitlines() if "=" in line)
+                        self.assertEqual((fields[key+"wrapper"],fields[key+"safe"]),("1","0"))
+                        for name in ("mounted_ok", "mounted_total", "farmed_ok", "farmed_total"):
+                            self.assertEqual(fields[key+name],"0",action+" "+name)
+
+    def test_conflicting_records_never_report_complete(self):
+        self.verify(expect="unavailable", repeat_table=True, detail="mounted,unavailable,unknown")
+        self.verify(expect="mismatch", out=1, repeat_report=True, detail="unknown,verified,equal")
+        self.verify(expect="mismatch", out=1, repeat_target=True)
+
+    def test_status_column_controls_package_health(self):
+        # A diagnostic detail can contain a word that looks like a state.
+        self.verify(own="pending restart",own_detail="active",expect="unavailable",chain=1,pkg_state="pending")
+        self.verify(own="inactive",own_detail="ok",expect="unavailable",chain=1,pkg_state="unavailable")
+        self.verify(own="failed",own_detail="ok",expect="mismatch",chain=1,pkg_state="bad")
+        self.verify(own="ok",expect="unavailable",out=1,pkg_state="pending",
+                    package_extra="/system/app/Other.odex\tpending restart\tfrom cache\n")
+
+    def test_mount_reporting_and_actual_file_are_independent(self):
+        self.verify(expect="mismatch", out=1, reported="unmounted", detail="unmounted,verified,equal")
+        self.verify(expect="mismatch", out=1, reported=None, detail="absent,verified,equal")
+        self.verify(expect="mismatch", out=1, reported="unmounted", visible=b"other system",
+                    detail="unmounted,verified,different")
+        self.verify(expect="mismatch", reported="unmounted", contents=b"other output",
+                    detail="unmounted,failed,unknown")
+
+    def test_bounded_compare_checks_the_last_byte(self):
+        data = b"a" * 16384 + b"x"
+        self.verify(expect="mismatch", out=1, reported="unmounted", contents=data,
+                    hint=hashlib.md5(data).hexdigest(), visible=data[:-1] + b"y",
+                    detail="unmounted,verified,different")
+
+    def test_livepatch_table_versions_and_target_binding(self):
+        key = "a3" * 20
+        self.verify(expect="ok", out=1, table_tail=" " + key, hide_key=key)
+        self.verify(expect="ok", out=1, full=True, table_tail=" " + key, hide_key=key)
+        # The patcher consumes the saved output column. A valid file found
+        # elsewhere cannot establish that the named object is the same.
+        for name in ("-", "/data/nemesis/livepatch/out/system/lib/elsewhere.so",
+                     "/data/nemesis/livepatch/out/../out/system/lib/libCarPlayAudio.so"):
+            with self.subTest(output=name):
+                self.verify(output_name=name, expect="unavailable", detail="mounted,unavailable,unknown")
+        for tail in (" " + key + " 7", " " + key + "7"):
+            with self.subTest(tail=tail):
+                self.verify(table_tail=tail, hide_key=key, expect="unavailable",
+                            detail="mounted,unavailable,unknown")
 
     def test_original_single_package(self):
         self.verify(expect="ok",out=1)

@@ -58,9 +58,11 @@ public final class AsyncStopUiTest {
     }
 
     private static void runStopScenario(String stopDoneOutput, boolean expectClearedBanner) throws Exception {
-        AlertDialog.showCount = 0;
+        AlertDialog.shown = 0;
         Handler.delayed.clear();
         MainActivity act = new MainActivity();
+        // Acknowledge this APK so the separate launch notice cannot mask an async-stop dialog.
+        act.prefs.edit().putString("ack/app", About.VERSION + "/" + About.VERSION_CODE).commit();
         act.onCreate(null);
         List<String> requests = new ArrayList<String>();
         final String[] state = {
@@ -99,7 +101,7 @@ public final class AsyncStopUiTest {
         check("stop started banner", "기록을 종료하는 중...".equals(resultOutput.getText().toString()));
         check("stop started routed to RECORD_TAB", "기록을 종료하는 중...".equals(tabResults[0]));
         check("stop started NOT routed to DIAG_TAB", "".equals(tabResults[4]));
-        check("no popup dialog on stop start", AlertDialog.showCount == 0);
+        check("no popup dialog on stop start", AlertDialog.shown == 0);
 
         Handler.deliverReply(); // follow-up ui-state (job=running, job_kind=stop)
         TextView stateLine = (TextView) field(act, "stateLine");
@@ -115,7 +117,7 @@ public final class AsyncStopUiTest {
         Handler.delayed.remove(0).task.run();
         Handler.deliverReply(); // job-status -> schedules job-read
         check("acknowledgeJob stays GONE on stop done", ack.getVisibility() == View.GONE);
-        check("no popup dialog on stop done", AlertDialog.showCount == 0);
+        check("no popup dialog on stop done", AlertDialog.shown == 0);
         if (expectClearedBanner) {
             check("empty stop done clears stale stopping banner", "".equals(resultOutput.getText().toString()));
         } else {
@@ -131,14 +133,16 @@ public final class AsyncStopUiTest {
                 "멈춤, 저장하지 않은 기록 있음".equals(stateLine.getText().toString()));
         check("polling stopped cleanly", Handler.delayed.isEmpty());
         check("acknowledgeJob stays GONE after refresh", ack.getVisibility() == View.GONE);
-        check("zero confirmation dialogs shown throughout async stop", AlertDialog.showCount == 0);
+        check("zero confirmation dialogs shown throughout async stop", AlertDialog.shown == 0);
         act.onDestroy();
     }
 
     private static void verifyCollectStillShowsAck() throws Exception {
-        AlertDialog.showCount = 0;
+        AlertDialog.shown = 0;
         Handler.delayed.clear();
         MainActivity act = new MainActivity();
+        // Acknowledge this APK so the separate launch notice cannot mask an async-stop dialog.
+        act.prefs.edit().putString("ack/app", About.VERSION + "/" + About.VERSION_CODE).commit();
         act.onCreate(null);
         final String[] state = { "build=0.9.7-r2\njob=none\nrecording=0\nunsaved=1\n" };
         final String[] jobStatus = { "job=done\nkind=collect\nrc=0\nout=저장 완료\n" };
@@ -170,9 +174,11 @@ public final class AsyncStopUiTest {
     }
 
     private static void verifyUnreadStopOnResume() throws Exception {
-        AlertDialog.showCount = 0;
+        AlertDialog.shown = 0;
         Handler.delayed.clear();
         MainActivity act = new MainActivity();
+        // Acknowledge this APK so the separate launch notice cannot mask an async-stop dialog.
+        act.prefs.edit().putString("ack/app", About.VERSION + "/" + About.VERSION_CODE).commit();
         act.onCreate(null);
         List<String> requests = new ArrayList<String>();
         final String[] state = {
@@ -197,7 +203,7 @@ public final class AsyncStopUiTest {
         check("unread stop resume sequence",
                 requests.equals(Arrays.asList("ui-state", "job-status", "job-read", "ui-state")));
         check("unread stop keeps acknowledgeJob GONE", ack.getVisibility() == View.GONE);
-        check("unread stop shows zero confirmation dialogs", AlertDialog.showCount == 0);
+        check("unread stop shows zero confirmation dialogs", AlertDialog.shown == 0);
         act.onDestroy();
     }
 
@@ -288,29 +294,6 @@ class ManagerBridgeTest(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         stubs = dict(mod.KITKAT_STUBS)
-        stubs["android/app/AlertDialog.java"] = (
-            "package android.app;\n"
-            "import android.content.Context;\n"
-            "import android.content.DialogInterface;\n"
-            "public class AlertDialog {\n"
-            "    public void dismiss() {}\n"
-            "    public void setCanceledOnTouchOutside(boolean flag) {}\n"
-            "    public void setOnDismissListener(DialogInterface.OnDismissListener listener) {}\n"
-            "    public boolean isShowing() { return true; }\n"
-            "    public static int showCount = 0;\n"
-            "    public static class Builder {\n"
-            "        public Builder(Context ctx) {}\n"
-            "        public Builder setTitle(CharSequence title) { return this; }\n"
-            "        public Builder setMessage(CharSequence msg) { return this; }\n"
-            "        public Builder setView(android.view.View v) { return this; }\n"
-            "        public Builder setItems(CharSequence[] items, DialogInterface.OnClickListener l) { return this; }\n"
-            "        public Builder setNegativeButton(CharSequence text, DialogInterface.OnClickListener l) { return this; }\n"
-            "        public Builder setPositiveButton(CharSequence text, DialogInterface.OnClickListener l) { return this; }\n"
-            "        public Builder setNeutralButton(CharSequence text, DialogInterface.OnClickListener l) { return this; }\n"
-            "        public AlertDialog show() { showCount++; return new AlertDialog(); }\n"
-            "    }\n"
-            "}\n"
-        )
         manager_src = ROOT / "toolchain/manager/app/src/kr/danpung/manager"
         with tempfile.TemporaryDirectory(prefix="danpung-async-stop-") as td:
             tmp = Path(td)

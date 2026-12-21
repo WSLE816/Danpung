@@ -4,7 +4,7 @@
 
 ## 1.0.0-r4의 아이오닉 6 V040
 
-등록 조합은 V039 4종과 V040 5종입니다. 아래 이전 기록의 세 차종에 [기아 EV6](../../profiles/kia/cvev/kor/261103/profile.json)와 [현대 아이오닉 6](../../profiles/hyundai/ceev/kor/261103/profile.json)이 추가되었습니다. [Native 설치본](native-dex-porter.md)은 V039·V040의 16개 선택자와 세대별 편집 규칙을 그대로 사용합니다. 등록은 순정 파일 대조와 장치별 검증 범위를 늘립니다.
+등록 조합은 V039 4종과 V040 5종입니다. 초기 기록에 [기아 EV6](../../profiles/kia/cvev/kor/261103/profile.json)와 [현대 아이오닉 6](../../profiles/hyundai/ceev/kor/261103/profile.json)이 추가되었습니다. [현재 Native](native-dex-porter.md)는 국내형 Gen5W에서 모델과 앱별 규칙을 확인합니다. 아래 과거 비교에서는 당시의 제품명 조건을 따릅니다.
 
 | V040 모델 | 제품명 머리 | 활성 모델 | 입력 |
 |---|---|---|---:|

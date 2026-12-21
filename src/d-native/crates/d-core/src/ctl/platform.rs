@@ -97,26 +97,24 @@ pub(super) fn model() -> String {
         .clone()
 }
 pub(crate) fn tier() -> &'static str {
-    tier_for(&prop("ro.build.product"), &model())
+    let product = prop("ro.build.product");
+    let model = model();
+    let standard = tier_for(&product, &model, false);
+    if standard == "unsupported" && crate::hooks::installed_native() {
+        tier_for(&product, &model, true)
+    } else {
+        standard
+    }
 }
 
-pub(super) fn tier_for(product: &str, m: &str) -> &'static str {
-    let parts: Vec<_> = product.split('.').collect();
-    let [head, "KOR", var, version, sub, date] = parts.as_slice() else {
+pub(super) fn tier_for(product: &str, m: &str, native_porter: bool) -> &'static str {
+    let Some([head, var, version, sub, date]) = d_common::firmware::domestic(product) else {
         return "unsupported";
     };
-    let alpha = |s: &str| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-    };
-    let digits = |s: &str, len| s.len() == len && s.bytes().all(|b| b.is_ascii_digit());
-    if !alpha(head)
-        || !alpha(var)
-        || !matches!(*version, "V039" | "V040")
-        || !digits(sub, 3)
-        || !digits(date, 6)
-    {
+    // Only an identified vehicle and the seven-slot Native package can
+    // attempt a version outside the original firmware pack range.
+    let probe = native_porter && m != "none";
+    if !probe && !matches!(version, "V039" | "V040") {
         return "unsupported";
     }
     if m != "none"
@@ -131,25 +129,25 @@ pub(super) fn tier_for(product: &str, m: &str) -> &'static str {
     }
     // EV6 has a V040 baseline only. Keep other generations out of the V039
     // whitelist and never infer cvev_kr from either product name alone.
-    if matches!(*head, "CVEV" | "ECOKMC") && m == "cvev_kr" {
+    if matches!(head, "CVEV" | "ECOKMC") && m == "cvev_kr" {
         return if d_common::projection_vehicle(product.as_bytes(), m.as_bytes(), b"") {
             "verified"
         } else {
             "compat"
         };
     }
-    if *head == "CVEV" {
+    if head == "CVEV" {
         return "unsupported";
     }
     let official = matches!(m, "none" | "neev_kr" | "ax1_kr" | "nx4_kr" | "ceev_kr" | "cvev_kr");
-    let native = match *head {
+    let native = match head {
         "NEEV" => "neev_kr",
         "AX1" => "ax1_kr",
         "NX4" => "nx4_kr",
         "CEEV" => "ceev_kr",
         _ => "",
     };
-    let pool = match *head {
+    let pool = match head {
         "ECOHMC" => Some(&["neev_kr"][..]),
         "ECOHMCSE" => Some(&["ceev_kr"][..]),
         "HYUNDAI" => Some(&["ax1_kr", "nx4_kr"][..]),
@@ -160,7 +158,7 @@ pub(super) fn tier_for(product: &str, m: &str) -> &'static str {
     }
     // 공식 V040(261103) 허용 쌍. 활성 모델이 명시적으로 일치해야 하며(미지정·ambiguous 거부),
     // 전용 머리의 불일치는 거부하고 공용 머리의 목록 밖 모델은 아래 일반 규칙(compat/거부)을 따른다.
-    if *version == "V040" && *sub == "001" && *date == "261103" && matches!(*var, "0000" | "S5W_M") {
+    if version == "V040" && sub == "001" && date == "261103" && matches!(var, "0000" | "S5W_M") {
         // Keep V040 transport, settings and installation on the same exact model matrix.
         if d_common::projection_vehicle(product.as_bytes(), m.as_bytes(), b"") {
             return "verified";
@@ -170,8 +168,8 @@ pub(super) fn tier_for(product: &str, m: &str) -> &'static str {
         }
     }
     let verified =
-        *version == "V039" && *sub == "001" && *date == "260902" && matches!(*var, "0000" | "S5W_M");
-    if !verified && !(*version == "V040" || *date > "260902" || (*date == "260902" && *sub > "001")) {
+        version == "V039" && sub == "001" && date == "260902" && matches!(var, "0000" | "S5W_M");
+    if !verified && !probe && !(version == "V040" || date > "260902" || (date == "260902" && sub > "001")) {
         return "unsupported";
     }
     if !native.is_empty() && (m == "none" || m == native) || pool.is_some_and(|p| p.contains(&m)) {
@@ -195,4 +193,36 @@ pub(crate) fn dev_on() -> bool {
     let b = first(&build);
     let token = b.split(' ').next().unwrap_or("");
     !token.is_empty() && first(&dir.join("dev.mode")) == format!("v=1 build={token}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tier_for;
+
+    #[test]
+    fn unregistered_generations_require_native_and_an_active_matching_model() {
+        for product in [
+            "NEEV.KOR.0000.V036.001.251027",
+            "NEEV.KOR.S5W_M.V038.002.260602",
+            "NEEV.KOR.0000.V039.001.260101",
+            "NEEV.KOR.S5W_M.V041.001.270101",
+            "NEEV.KOR.0000.V100.001.290101",
+        ] {
+            assert_eq!(tier_for(product, "neev_kr", true), "compat");
+            assert_eq!(tier_for(product, "neev_kr", false), "unsupported");
+            for bad in ["", "none", "ambiguous", "unreadable", "nx4_kr", "_kr"] {
+                assert_eq!(tier_for(product, bad, true), "unsupported");
+            }
+        }
+        for (product, model) in [
+            ("HYUNDAI.KOR.S5W_M.V038.001.260602", "nx4_kr"),
+            ("CVEV.KOR.0000.V041.001.270101", "cvev_kr"),
+            ("GN7.KOR.0000.V041.001.270101", "gn7_kr"),
+        ] {
+            assert_eq!(tier_for(product, model, true), "compat");
+            assert_eq!(tier_for(product, model, false), "unsupported");
+        }
+        assert_eq!(tier_for("NEEV.KOR.0000.V040.001.261103", "neev_kr", true), "verified");
+        assert_eq!(tier_for("NEEV.USA.0000.V041.001.270101", "neev_kr", true), "unsupported");
+    }
 }

@@ -1,15 +1,15 @@
 # 다른 한국형(`*.KOR.*`) Gen5W 차량으로 단풍 포팅하기
 
-이 문서는 국내형 Gen5W(Android 4.4.2 KitKat · Telechips TCC803x · pure-odexed Dalvik)의 다른 차종과 펌웨어에 단풍을 이식하는 개발자 체크리스트입니다. [1.0.1-r7 Native 설치 대상](../README.md#지원-차량)은 국내형 V039·V040으로 한정합니다. V041 이상은 별도의 포팅과 검증이 필요합니다.
+국내형 Gen5W(Android 4.4.2 KitKat · Telechips TCC803x · pure-odexed Dalvik)에서 다른 차종과 펌웨어를 조사하는 체크리스트입니다. [Native 설치기](technical/native-dex-porter.md)는 국내형 제품명과 모델, 라이브러리 및 순정 앱의 호환성을 확인합니다. 미등록 버전에 설치를 시도할 수 있어도 실제 동작 확인은 별도로 필요합니다.
 
 [Native 정식 설치본](technical/native-dex-porter.md)은 등록된 차종과 미등록 호환 후보에 같은 ZIP을 사용합니다. `compat`로 판정돼도 순정 라이브러리나 앱의 변환 조건이 맞지 않으면 설치가 중단됩니다. 아래 표에는 순정 파일로 복원을 대조한 조합을 모았습니다. [설치 전 판정](../src/d-native/crates/d-core/src/hooks/pre.rs) · [포터 검사](../src/d-native/crates/d-core/src/hooks/porter.rs)
 
-| 펌웨어 | 1.0.1-r7 Native 정식판의 복원 검증 기준 |
+| 펌웨어 | 1.0.2-r7 Native 정식판의 복원 검증 기준 |
 |---|---|
 | V039 `260902` | [아이오닉 5](../profiles/hyundai/neev/kor/260902/profile.json) · [캐스퍼](../profiles/hyundai/ax1/kor/260902/profile.json) · [투싼 하이브리드](../profiles/hyundai/nx4/kor/260902/profile.json) · [아이오닉 6](../profiles/hyundai/ceev/kor/260902/profile.json) |
 | V040 `261103` | [아이오닉 5](../profiles/hyundai/neev/kor/261103/profile.json) · [캐스퍼](../profiles/hyundai/ax1/kor/261103/profile.json) · [투싼 하이브리드](../profiles/hyundai/nx4/kor/261103/profile.json) · [아이오닉 6](../profiles/hyundai/ceev/kor/261103/profile.json) · [기아 EV6](../profiles/kia/cvev/kor/261103/profile.json) |
 
-[OS별 빌드 가이드](BUILD_HOSTS_KO.md)에서 작업 환경과 티어를 정한 뒤 [순정 추출과 비공개 보관소 구성](PRIVATE_VAULT_SETUP_KO.md)을 확인합니다. `1.0.1-r7`은 위 9개 조합에서 ARM 포터의 DEX를 PC의 Java 포터 결과와 대조합니다. 직전 1.0.0-r4와 동일한 9개 조합입니다. `--neev040-fast-test`, `--neev-fast-test`, `--neev-ax1-fast-test`는 각각 정해진 차종·세대만 검사합니다. [펌웨어 복원과 실차 검증](VERIFICATION_KO.md)
+[OS별 빌드](BUILD_HOSTS_KO.md)에 따라 승인된 입력으로 복원합니다. 등록 9개 조합의 결과 63개를 PC Java 출력과 대조합니다. 제품명에 V039·V040이 들어 있어도 각 앱은 두 규칙을 확인합니다. 미등록 차량의 파일은 [수집 안내](PRIVATE_VAULT_SETUP_KO.md)에 따라 별도 검증 후 보관합니다.
 
 ---
 
@@ -156,7 +156,7 @@ python3 -I -B tools/vehicle_port.py check \
 | **`libCarPlayAudio.so`** | 새 순정 파일에서 `qualify-native`로 네 함수의 구현·호출·재배치 및 CarPlay 안내음 자동 보정·`101`번 PCM 계측/공급 여유(`out_md5=4ad0faab`)를 확인한 뒤 출력 지문을 고정합니다. 설치 시 Utils의 변환기·AAC 및 별도 Opus 공급 파일도 함께 확인합니다. [오디오 레시피와 설치 코드표](technical/native-audio-porter.md) |
 | **`libiap2session.so`** | `[patch.2]` 포터 조각과 `libDCarPlay.so` iAP2 바인딩을 해당 순정 ELF에 재적용합니다. 잘린 상위·하위 TLV, 이웃 항목 경계, 바인딩 보류·재시도를 확인합니다. [네이티브 변경 근거](technical/modifications/native-config-and-runtime.md) |
 
-> **네이티브 포터 입력 상한 및 출력 재검증:** `1.0.1-r7` Native 설치 패키지는 네이티브 `.lpd` 없이 네이티브 5종을 모두 `bin/lp-native-porter`가 처리하며, 입력 파일 상한은 `8 MiB`(`MAX_FILE`)이고 출력 파일을 교체하기 전에 임시 파일을 다시 읽어 생성한 바이트와 대조합니다([조립 포터](../src/kr-livepatch/native-porter/src/main.rs)). `bin/lp-danpung`의 LPD1 크기 상한(입력 `8 MiB`, LPD `6 MiB`, 복원 결과 `12 MiB`)은 `Fast` 패키지의 `.odex` 델타 복원 및 구버전 호환 경로에 사용됩니다([델타 복원](../src/kr-livepatch/rust/src/delta.rs) · [파일 읽기 및 출력 검증](../src/kr-livepatch/rust/src/main.rs)).
+> **네이티브 포터 입력 상한 및 출력 재검증:** `1.0.2-r7` Native 설치 패키지는 네이티브 `.lpd` 없이 네이티브 5종을 모두 `bin/lp-native-porter`가 처리하며, 입력 파일 상한은 `8 MiB`(`MAX_FILE`)이고 출력 파일을 교체하기 전에 임시 파일을 다시 읽어 생성한 바이트와 대조합니다([조립 포터](../src/kr-livepatch/native-porter/src/main.rs)). `bin/lp-danpung`의 LPD1 크기 상한(입력 `8 MiB`, LPD `6 MiB`, 복원 결과 `12 MiB`)은 `Fast` 패키지의 `.odex` 델타 복원 및 구버전 호환 경로에 사용됩니다([델타 복원](../src/kr-livepatch/rust/src/delta.rs) · [파일 읽기 및 출력 검증](../src/kr-livepatch/rust/src/main.rs)).
 
 ### 축 3. OEM Binder · 공조 · 좌석 · 계기판 능력 검증 (부트루프 방지 핵심!)
 
@@ -177,7 +177,7 @@ python3 -I -B tools/vehicle_port.py check \
 
 ### 4.1 한국형 Gen5W 차종군별 우선 점검 차이표 (포팅 조사 가이드)
 
-아래 표는 정식판 `1.0.1-r7`의 등록 프로필 9개와 그 밖의 국내형 Gen5W를 비교할 때 먼저 확인할 항목입니다. Native는 V039 명시값 14개와 국내형 V039·V040 패턴 2개를 사용합니다. [세부 버전과 활성 모델](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내) 및 순정 지문을 대조하세요. [복원 검증](VERIFICATION_KO.md)은 해당 순정 입력에 한정됩니다.
+아래 표는 정식판 `1.0.2-r7`의 등록 프로필 9개와 그 밖의 국내형 Gen5W를 비교할 때 먼저 확인할 항목입니다. Native는 V039 명시값 14개와 국내형 V039·V040 패턴 2개를 사용합니다. [세부 버전과 활성 모델](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내) 및 순정 지문을 대조하세요. [복원 검증](VERIFICATION_KO.md)은 해당 순정 입력에 한정됩니다.
 
 | 차종군 예시 (`onebin/<model>`) | 순정 바이너리 · 공유 이미지 점검 | `libCarPlayUtils.so` 코덱 점검 | 공조 · 좌석 · 디스플레이 · Wi-Fi 중점 점검 |
 |---|---|---|---|
@@ -222,7 +222,7 @@ python3 -I -B tools/package_usb.py --verification-only \
 | **1. PC 구조 · `dalvik-verify` · `porter-fp` · 호스트 시험** | 22개 순정 지문 일치, `.so` 5종의 실제 ARM 설치 결과 일치, 7-DEX `dalvik-verify` (`violations=0`), `porter serve` 7/7 통과와 순정 옵코드 0바이트 감사, Native ARM·PC Java 결과 대조 및 순정 최적화 확인, `package_format` C-구조체·설정(`24/19/44` 공개/은퇴/정리 대상, 별칭 `lane_log`, 속성명 31자 이내)/9개 트램펄린 `mksh -n`/금지명령 감사 통과, `tools/check.py` 100% 통과 | [build-toolchain.md](technical/build-toolchain.md) · [verification.md](technical/verification.md) |
 | **2. 설치 · 무결성 · 안전 모드 왕복** | Native 포터의 변환과 순정 최적화 완료 후 재부팅. **진단 → LivePatch**에서 `마운트 13/13 · 팜 8/8`(기본 구성 21/21)을 확인합니다. 다른 버전이나 별도 어댑터를 사용한 경우 해당 `livepatch-targets.txt`를 기준으로 대조합니다. 안전 모드 전환, 순정 부팅, 복귀 및 제거 후 순정 동작도 확인합니다. | [설치와 복구](INSTALL_AND_SAFEMODE_KO.md) · [패키지 계약](technical/profiles-package.md) |
 | **3. 무선 연결 · 전환 · 오디오 · 장기 주행** | 최초 BT 페어링(30초 타임아웃 없음), 무선 AA(5 GHz·`AAC-LC`) & 무선 CP(`resetUSB` 미차단), 양방향 `AA ↔ CP` 단일 패스 전환, 자동 화면 진입 & `MainAudio` 비토글 자동 재생, 15분 이상 연속 유지 시 `EMFILE`/`FATAL` 0건 | [CONNECTION_CHECK_KO.md](CONNECTION_CHECK_KO.md) · [connection-fixes.md](technical/connection-fixes.md) |
-| **4. 계기판 · HUD · 공조 · 테마** | 주차 패턴 시험(`pattern.jar`) 합격, AA/CP 주 회전·차선 띠·근접 AR 옆 막대(단속 경고 양보 포함)·HUD 거리 일치, AA Hero 공조(캐스퍼는 `1920×1080` 풀스크린 영상·실측 `SurfaceView` 터치 좌표·`BCM+VR` 시트 백엔드·싱글존 `SYNC` 가드 포함) & 외기 시트 자동 선택 & 핸들 열선 & 물리 버튼 동시 조작 정합, 후방카메라/통화 중 쓰기 잠금, 무선 CarPlay S0/S1/S2 재연결·공조·표시·오디오 설정(`cp_scale`·`cp_dock`·`cp_fps`·`cp_nav_db`) 응답, AX1 S1/S2 물리 치수 보정 및 순정 픽셀·분할 표시 영역 보존 | [climate-theme.md](technical/climate-theme.md) · [system-lifecycle.md](technical/system-lifecycle.md) |
+| **4. 연결과 공조** | 유선·무선, AA 6.1과 공조, 순정 분할과 전체 복귀, 터치와 공조 배치를 확인합니다. | CarPlay 공조·테마는 무선 와이드 전체 화면에서만 확인합니다. 유선·분할·비와이드에서 S0을 확인하고 열선과 통풍은 정차 중 실제 차량 상태와 대조합니다. |
 
 ### 5.1 포팅 시험 중 주요 오류 증상별 즉시 대응표
 

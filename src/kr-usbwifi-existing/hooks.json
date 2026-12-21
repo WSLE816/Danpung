@@ -3,9 +3,9 @@
   "target": "NEEV.KOR.0000.V039.001.260902",
   "base_stage": "after lanes",
   "input_dex_sha256": {
-    "HKMC_GPM": "41a22c5878e69f4805bbe57f0e6fc7afda0f64f54ed857b83753667ea62174c0",
-    "HKMC_DiPO": "6fcb1417cb60afd08def6f15270cd6109848265c5c63e38bf50835aba1f25791",
-    "Iap2ServerApp": "f9da535d7313a38f7a37fdac71dc0b0fe10d54382a18c2ab1dbad7b7299c95f1",
+    "HKMC_GPM": "5886805d36a1330f6879bea818b4a56f968ac93ebb3e77dd9813bed96adb889f",
+    "HKMC_DiPO": "f9471a0fe85efb8d85df25342f855b56851a74582d3446e2a37e2333d24b9ef2",
+    "Iap2ServerApp": "7bb65b0b2d6a93ca83a34f2c2af5670a3828ee52e007551b16aeb17545a7be50",
     "PhoneProjection": "d7305bc05c2abe8f95f1f265d55f20f559f176a172831278ac58885f86b85197"
   },
   "hooks": [
@@ -104,28 +104,6 @@
       "body_sha256": "537c054bdecc37036a817b365dc0833e56fe07c8e400a99beaa463b98adbb2e9",
       "fragment": "hooks/gpm-data.smali.inc",
       "fragment_sha256": "c57b8ebeae1a1a48a7106ce27acc19f790d30191f3411fdf03f7e626505d0a18",
-      "anchor": "    .registers 2\n",
-      "split": "    .registers 2\n",
-      "kind": "entry"
-    },
-    {
-      "app": "HKMC_GPM",
-      "class_path": "com/google/android/projection/sink/wireless/a.smali",
-      "method": "dQ()Ljava/lang/String;",
-      "body_sha256": "d09e48e22ce667946d2296f316d53a57c39c87ab54da3490b2572a27d531c56d",
-      "fragment": "hooks/gpm-ip.smali.inc",
-      "fragment_sha256": "58b0767fa9739ac33ecd0038347fcc6042db5d29ba3c2de4f1827129e623a2c6",
-      "anchor": "    .registers 2\n",
-      "split": "    .registers 2\n",
-      "kind": "entry"
-    },
-    {
-      "app": "HKMC_GPM",
-      "class_path": "com/google/android/projection/sink/wireless/a.smali",
-      "method": "dR()Ljava/lang/String;",
-      "body_sha256": "e6825c9ef6d62495b55360dbeb14f6ce5eef4685e9ec7c0e4a6c242d02ba6326",
-      "fragment": "hooks/gpm-bssid.smali.inc",
-      "fragment_sha256": "8df7226fe6c79c757f1078ba4a6f8ac640fb84641f8d563b0066ad73da80db6a",
       "anchor": "    .registers 2\n",
       "split": "    .registers 2\n",
       "kind": "entry"
@@ -708,7 +686,7 @@
       "method": "dg()V",
       "body_sha256": "edd39327bb32a235a11ca2759a07a8490db39c8b2fe0da2ae41e3762390faec3",
       "fragment": "hooks/pp-ap-ready.smali.inc",
-      "fragment_sha256": "1ea88320aeabfddbe7df7db2dc79623591a8e90a5b4c80c067acf31d1c3a967f",
+      "fragment_sha256": "5d71851866f84eefc32de7d220111cf144aa127d62696ba904e21e961a2585ef",
       "anchor": "    .registers 7\n",
       "split": "    .registers 7\n",
       "kind": "ap-ready-capture"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 
 pub(super) fn nemesis_exe() -> Option<PathBuf> {
@@ -101,28 +102,38 @@ pub(super) fn build() -> String {
         "unreadable".into()
     }
 }
-fn featurexml(rows: &[(&str, &str)], safe: &str) -> bool {
+fn onebin_folder(dir: &str) -> bool {
+    dir.strip_prefix("/system/onebin/")
+        .is_some_and(|s| !s.is_empty() && !s.contains('/') && !matches!(s, "." | ".."))
+}
+
+fn active_feature() -> Option<String> {
     let td = prop("ro.mobis.targetdir");
     let td = td.trim_end_matches('/');
-    let child = |p: &str| {
-        p.strip_prefix("/system/onebin/")
-            .is_some_and(|s| !s.is_empty() && !s.contains('/') && !matches!(s, "." | ".."))
-    };
+    if !onebin_folder(td) { return None; }
     let active = format!("{td}/featurexml.cfg");
-    let need = child(td) && path(&active).is_file();
+    path(&active).is_file().then_some(active)
+}
+
+fn feature_member(path: &str) -> bool {
+    path.strip_suffix("/featurexml.cfg").is_some_and(onebin_folder)
+}
+
+fn featurexml(rows: &Reports<'_>, safe: &str) -> bool {
+    let active = active_feature();
     let mut seen = false;
     let mut matched = false;
-    for &(p, status) in rows {
-        if p.strip_suffix("/featurexml.cfg").is_none_or(|s| !child(s)) {
+    for (&p, &status) in rows {
+        if !feature_member(p) {
             continue;
         }
         matched = true;
-        seen |= p == active;
+        seen |= active.as_deref() == Some(p);
         if !matches!(status, "mounted" | "farmed") {
             return false;
         }
     }
-    (!need || seen)
+    (active.is_none() || seen)
         && (matched
             || safe != "1"
                 && entries(&path("/system/onebin"))
@@ -144,76 +155,112 @@ fn live_status() -> String {
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default()
 }
-pub(super) fn print_status(prefix: &str) {
-    let out = live_status();
-    let mut lines = out.lines().filter(|s| !s.is_empty());
-    let header = lines.next().unwrap_or("");
-    let (wrapper, safe) = header
+fn status_header(header: &str) -> (&str, &str) {
+    header
         .strip_prefix("wrapper=")
         .and_then(|s| s.split_once(" safe="))
         .filter(|(w, s)| matches!(*w, "0" | "1") && matches!(*s, "0" | "1"))
-        .unwrap_or(("unknown", "unknown"));
-    let rows: Vec<_> = if wrapper == "unknown" {
-        Vec::new()
-    } else {
-        lines.filter_map(|s| s.split_once(' ')).collect()
-    };
-    let (mut mo, mut mt, mut fo, mut ft, mut u) = (0, 0, 0, 0, 0);
-    let t = path(APP).join("dp-manager/livepatch-targets.txt");
-    if regular(&t) && t.metadata().is_ok_and(|m| m.len() > 0) {
-        for row in contents(&t).lines() {
-            let f: Vec<_> = row.split_whitespace().collect();
-            let Some(&kind) = f.first() else { continue };
-            let target = f.get(1).copied().unwrap_or("");
-            let actual = rows
-                .iter()
-                .find(|(p, _)| *p == target)
-                .map(|(_, s)| *s)
-                .unwrap_or("");
-            match kind {
-                "mounted" => {
-                    mt += 1;
-                    let ok = if target == "/system/onebin/*/featurexml.cfg"
-                        && f.get(2) == Some(&"featurexml")
-                    {
-                        wrapper != "unknown" && featurexml(&rows, safe)
-                    } else {
-                        matches!(actual, "mounted" | "farmed")
-                    };
-                    if ok {
-                        mo += 1
-                    } else {
-                        u += 1
-                    }
-                }
-                "farmed" => {
-                    ft += 1;
-                    if actual == "farmed" {
-                        fo += 1
-                    } else {
-                        u += 1
-                    }
-                }
-                _ => (),
-            }
-        }
-    } else {
-        for (_, s) in rows {
-            match s {
-                "mounted" => {
-                    mt += 1;
-                    mo += 1
-                }
-                "farmed" => {
-                    ft += 1;
-                    fo += 1
-                }
-                "unmounted" => u += 1,
-                _ => (),
-            }
+        .unwrap_or(("unknown", "unknown"))
+}
+
+#[derive(Default)]
+struct Mounts {
+    mounted: u32,
+    mounts: u32,
+    farmed: u32,
+    farms: u32,
+    missing: u32,
+}
+
+const FEATURE_SET: &str = "/system/onebin/*/featurexml.cfg";
+
+fn target_rows(targets: &str) -> impl Iterator<Item = &str> {
+    targets.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
+fn target_fields(row: &str) -> Option<(&str, &str, &str)> {
+    let mut fields = row.split_ascii_whitespace();
+    let kind @ ("mounted" | "farmed") = fields.next()? else { return None };
+    let (target, spec) = (fields.next()?, fields.next()?);
+    if fields.next().is_some() || !target.starts_with("/system/") || target.contains("..")
+        || target.bytes().any(|b| b.is_ascii_control())
+        || target.contains('*') && !(kind == "mounted" && target == FEATURE_SET && spec == "featurexml")
+    {
+        return None;
+    }
+    Some((kind, target, spec))
+}
+
+type Reports<'a> = BTreeMap<&'a str, &'a str>;
+
+// Index the NEMESIS table once, including the wildcard members.
+// A duplicated row is ambiguous even if the first status is positive.
+fn reports(status: &str) -> (&str, &str, Reports<'_>) {
+    let mut lines = status.lines();
+    let (wrapper, safe) = status_header(lines.next().unwrap_or(""));
+    let mut rows = Reports::new();
+    if wrapper != "unknown" {
+        for (target, state) in lines.filter_map(|s| s.split_once(' ')) {
+            rows.entry(target).and_modify(|v| *v = "ambiguous").or_insert(state);
         }
     }
-    replyln!("{prefix}wrapper={wrapper}\n{prefix}safe={safe}\n{prefix}mounted_ok={mo}\n{prefix}mounted_total={mt}\n{prefix}farmed_ok={fo}\n{prefix}farmed_total={ft}\n{prefix}unmounted={u}");
+    (wrapper, safe, rows)
+}
+
+fn mount_counts<'a>(status: &'a str, targets: &str) -> (&'a str, &'a str, Mounts) {
+    let (wrapper, safe, rows) = reports(status);
+    // NEMESIS reports all packages. Without our own inventory there is no
+    // denominator. Preserve the wrapper and safe-mode flags independently.
+    let mut counts = Mounts::default();
+    let mut seen = std::collections::BTreeSet::new();
+    for row in target_rows(targets) {
+        let Some((kind, target, _)) = target_fields(row) else {
+            return (wrapper, safe, Mounts::default());
+        };
+        if !seen.insert(target) {
+            return (wrapper, safe, Mounts::default());
+        }
+        if kind == "mounted" {
+            counts.mounts += 1;
+            let applied = if target == FEATURE_SET {
+                wrapper != "unknown" && featurexml(&rows, safe)
+            } else {
+                matches!(rows.get(target).copied(), Some("mounted" | "farmed"))
+            };
+            counts.mounted += u32::from(applied);
+        } else {
+            counts.farms += 1;
+            counts.farmed += u32::from(rows.get(target).copied() == Some("farmed"));
+        }
+    }
+    counts.missing = counts.mounts - counts.mounted + counts.farms - counts.farmed;
+    (wrapper, safe, counts)
+}
+
+fn patch_targets() -> String {
+    let file = path(APP).join("dp-manager/livepatch-targets.txt");
+    collect::safe_text(&file, 256 * 1024).unwrap_or_default()
+}
+
+/// Only the package's own targets are meaningful across a manual rebuild.
+/// No file hashing on the pre-check or on periodic manager refreshes.
+pub(super) fn before_repair() -> String {
+    let targets = patch_targets();
+    let status = live_status();
+    let (wrapper, _, c) = mount_counts(&status, &targets);
+    let total = c.mounts + c.farms;
+    if targets.is_empty() || wrapper == "unknown" || total == 0 {
+        "unknown".into()
+    } else {
+        format!("{}/{total}", c.mounted + c.farmed)
+    }
+}
+
+pub(super) fn print_status(prefix: &str) {
+    let status = live_status();
+    let (wrapper, safe, c) = mount_counts(&status, &patch_targets());
+    replyln!("{prefix}wrapper={wrapper}\n{prefix}safe={safe}\n{prefix}mounted_ok={}\n{prefix}mounted_total={}\n{prefix}farmed_ok={}\n{prefix}farmed_total={}\n{prefix}unmounted={}",
+             c.mounted, c.mounts, c.farmed, c.farms, c.missing);
 }
 fn queue(summary: &mut String) {
     use std::fmt::Write;
@@ -371,7 +418,7 @@ pub(super) fn status() {
 }
 
 mod integrity;
-pub(super) use integrity::{diag_integrity, integrity_line};
+pub(super) use integrity::{diag_integrity, integrity_line, integrity_report, postcheck, RepairCheck};
 
 #[cfg(test)]
 mod tests {

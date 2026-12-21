@@ -896,7 +896,7 @@ def build(
                 models_str = fmt.MULTI_VEHICLE_MODELS
                 desc = '현대 아이오닉 5·아이오닉 6·캐스퍼·투싼 하이브리드 및 기아 EV6 V040 등록 펌웨어 전용 고속 설치 패키지(Fast). 무선 Android Auto·CarPlay, 계기판 길안내와 공조 연동. NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
             else:
-                os_ids = list(fmt.UNIVERSAL_SELECTORS)
+                os_ids = list(fmt.NATIVE_SELECTORS if is_native else fmt.UNIVERSAL_SELECTORS)
                 models_str = fmt.UNIVERSAL_MODELS
                 desc = '현대 아이오닉 5·아이오닉 6·캐스퍼·투싼 하이브리드·기아 EV6 V040 및 국내형 Gen5W V039·V040용 무선 Android Auto·CarPlay, 계기판 길안내와 공조 연동(Universal). NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
         else:
@@ -904,9 +904,9 @@ def build(
             models_str = profile['model']
             desc = f'{profile["name"]}용 무선 Android Auto·CarPlay, 계기판 길안내와 공조 연동. NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
         if native_release:
-            desc = '국내형 Gen5W V039·V040용 Native 범용 설치본. 단풍 ARM 포터가 차량의 순정 ODEX에서 앱 7개를 변환합니다. NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
+            desc = '국내형 Gen5W Native 범용 설치본. V039·V040 등록 조합 외에는 순정 파일 호환성 검사 후 적용합니다. NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
         elif is_native:
-            desc = '국내형 Gen5W V039·V040용 Native 실차 시험본(S2). 차량 순정 ODEX와 부팅 프레임워크를 이용해 단풍 ARM 포터가 앱 7개를 변환합니다. NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
+            desc = '국내형 Gen5W Native 실차 시험본(S2). V039·V040 등록 조합 외에는 순정 파일 호환성을 검사하며 결과가 불명확하면 중단합니다. NEMESIS LivePatch 1.17.2 이상이 필요합니다.'
         elif universal_test:
             desc = '실차 시험용(S2). ' + desc
         if any(c in desc for c in '\r\n|'):

@@ -360,14 +360,16 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         assert isinstance(data, dict)
         hooks = data["hooks"]
         self.assertEqual(Counter(h["app"] for h in hooks),
-                         {"HKMC_GPM": 32, "PhoneProjection": 30, "HKMC_DiPO": 3, "Iap2ServerApp": 3})
+                         {"HKMC_GPM": 30, "PhoneProjection": 30, "HKMC_DiPO": 3, "Iap2ServerApp": 3})
 
         for idx, hook in enumerate(hooks):
             self.assertIn("fragment", hook, f"Missing fragment in hooks[{idx}]")
             self.assertTrue(hook["fragment"], f"Empty fragment in hooks[{idx}]")
 
         fragments = [Path(h["fragment"]).name for h in hooks]
-        self.assertEqual(len(set(fragments)), 67)
+        self.assertEqual(len(set(fragments)), 65)
+        self.assertFalse({"gpm-ip.smali.inc", "gpm-bssid.smali.inc"} & set(fragments))
+        self.assertIn("gpm-fill.smali.inc", fragments)
         self.assertFalse({"pp-spp-before.smali.inc", "pp-spp-result.smali.inc"} & set(fragments))
         self.assertIn("pp-spp-request.smali.inc", fragments)
         self._assert_all_present(fragments, "kr-usbwifi-existing hooks.json fragment basename")
@@ -397,6 +399,8 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         basenames = [p.name for p in smali_incs]
         retired = {"src/kr-bluetooth/hooks/bt-relisten-spp-connect.smali.inc",
                    "src/kr-bluetooth/hooks/bt-relisten-spp-disconnect.smali.inc",
+                   "src/kr-usbwifi-existing/hooks/gpm-ip.smali.inc",
+                   "src/kr-usbwifi-existing/hooks/gpm-bssid.smali.inc",
                    "src/kr-usbwifi-existing/hooks/pp-spp-before.smali.inc",
                    "src/kr-usbwifi-existing/hooks/pp-spp-result.smali.inc",
                    "src/kr-lanes/hooks/gpm-sendLanes.smali.inc"}
@@ -474,9 +478,9 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         manifest = ET.parse(ROOT / "toolchain/manager/app/AndroidManifest.xml").getroot()
         self.assertEqual(fmt.VERSION, manifest.get("{http://schemas.android.com/apk/res/android}versionName"))
         release = _load_json(ROOT / "toolchain" / "manager" / "release.json")
-        self.assertEqual((release["versionCode"], release["versionName"]), (67, "1.0.1-r7"))
+        self.assertEqual((release["versionCode"], release["versionName"]), (75, "1.0.2-r7"))
         self.assertEqual(fmt.VERSION, release["versionName"])
-        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.1.7")
+        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.2.7")
         # The climate revision keeps the r3 display name and installs new DEX
         # packs. Never reuse the original r3 cache key for either generation.
         original = fmt.VERSION.replace("-r", ".")

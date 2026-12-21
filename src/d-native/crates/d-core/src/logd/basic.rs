@@ -5,16 +5,45 @@ use super::glob::gm;
 use super::shared::{
     after, after_last, before, before_last, bt_guard_event, canon, cat, chop, chop_end, clock_ms_shape, clock_secs, cp_link_event, cp_link_int_ok,
     cp_link_message, day_shape, diag_int, digits, ew, fixed_fields, has, has2, is_file, is_link, millis, nb, num, put, ranged, request_reattach,
-    root, stamp_shape, sw, trim_end, trim_start, upper, uptime_raw, uptime_secs, wall_now, words, write_atomic, write_file, Gate, Nav, B,
+    root, stamp_shape, sw, tokens, trim_end, trim_start, upper, uptime_raw, uptime_secs, wall_now, words, write_atomic, write_file, Gate, Nav, B,
 };
 use super::{FeedStatus, Filter, Start};
 use std::path::{Path, PathBuf};
 
 mod aa_tcp;
+mod aa_timing;
 mod aa_video;
 mod projection_net;
 pub(crate) use aa_tcp::listen_failure;
 pub(crate) use aa_video::milestone;
+
+// Events 18 and 19 share the older command envelope, but the four
+// payload values are narrow enums. Keep the original event 1..17 range.
+fn current_control_fields(fields: &[u8]) -> bool {
+    let mut values = tokens(fields).skip(2).map(|field| num(after(field, b"=")));
+    let Some(event @ (18 | 19)) = values.next() else { return true };
+    let (Some(a), Some(b), Some(c), Some(d)) =
+        (values.next(), values.next(), values.next(), values.next()) else { return false };
+    if event == 19 {
+        // Session and current temperature profile. Bounds are half degrees.
+        return (0..=5).contains(&b) && matches!((a, c, d),
+            (0 | 1, 33, 55) | (2, 34, 64) | (3..=5, 34, 54));
+    }
+    // Direction reason, normalized vent mode, AUTO state, write permission.
+    if !matches!(b, -1..=4 | 10) || !(-1..=1).contains(&c) || !(-1..=2).contains(&d) {
+        return false;
+    }
+    match a {
+        0 => true, // Preserve inconsistent enablement reports for diagnostics.
+        1 => d <= 0,
+        2 => d > 0 && matches!(b, 4 | 10),
+        3 => d > 0 && b <= 0,
+        4 => d > 0 && (1..=3).contains(&b) && c == -1,
+        5 => d > 0 && (1..=3).contains(&b) && c >= 0,
+        6 => (b, c, d) == (-1, -1, -1),
+        _ => false,
+    }
+}
 
 // Compare fields only after validating the complete production schema.
 // A carried startup mark, a disabled option and an OEM write refusal
@@ -360,8 +389,9 @@ fn diag_tags(tags: &[u8]) -> bool {
         if sw(t, b".") || ew(t, b".") || has(t, b"..") {
             return false;
         }
-        let p: Vec<&[u8]> = t.split(|&c| c == b'.').collect();
-        let [a, b, c, d] = p.as_slice() else { return false };
+        let mut parts = t.split(|&c| c == b'.');
+        let (Some(a), Some(b), Some(c), Some(d), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
         if !(diag_int(a, 0, 3) && diag_int(b, 1, 65536) && diag_int(c, 0, 5) && diag_int(d, 1, 8192)) {
             return false;
         }
@@ -374,28 +404,26 @@ fn diag_tags(tags: &[u8]) -> bool {
 }
 
 /// `key=value` 고정 순서 단어 열을 키별 검사기로 본다.
-fn keyed(w: &[&[u8]], keys: &[&[u8]], mut check: impl FnMut(&[u8], &[u8]) -> bool) -> bool {
-    if w.len() < keys.len() {
-        return false;
-    }
-    for (tok, key) in w.iter().zip(keys) {
-        if before(tok, b"=") != *key || !check(key, after(tok, b"=")) {
+fn keyed<'a, 'b>(
+    mut row: impl Iterator<Item = &'a [u8]>,
+    keys: impl IntoIterator<Item = &'b [u8]>,
+    mut check: impl FnMut(&[u8], &[u8]) -> bool,
+) -> bool {
+    for key in keys {
+        let Some(tok) = row.next() else { return false };
+        if before(tok, b"=") != key || !check(key, after(tok, b"=")) {
             return false;
         }
     }
-    true
+    row.next().is_none()
 }
 
 fn nav_diag_ok(body: &[u8]) -> bool {
-    let w = words(body);
-    if w.len() != 25 {
-        return false;
-    }
     const KEYS: [&[u8]; 25] = [
         b"v", b"seq", b"kind", b"bytes", b"scan", b"parse", b"level", b"fields", b"steps", b"lanes", b"dirs", b"shapes", b"recfields", b"unknown",
         b"overflow", b"tagcap", b"tags", b"psteps", b"planes", b"pdirs", b"prec", b"selected", b"frame", b"gate", b"output",
     ];
-    keyed(&w, &KEYS, |k, v| match k {
+    keyed(tokens(body), KEYS.iter().copied(), |k, v| match k {
         b"v" => v == b"1",
         b"seq" => diag_int(v, 0, 99999999),
         b"kind" => matches!(v, b"0" | b"32774" | b"32775"),
@@ -418,16 +446,14 @@ fn nav_diag_ok(body: &[u8]) -> bool {
 }
 
 fn nav_legacy_ok(body: &[u8]) -> bool {
-    let w = words(body);
-    if w.len() == 3 && w.first() == Some(&&b"v=1"[..]) {
-        let s = w.get(1).copied().unwrap_or_default();
-        return before(s, b"=") == b"seq" && diag_int(after(s, b"="), 0, 99999999) && w.get(2) == Some(&&b"suppressed=1"[..]);
-    }
-    if w.len() != 11 {
-        return false;
+    let mut legacy = tokens(body);
+    if legacy.next() == Some(b"v=1") {
+        let Some(seq) = legacy.next() else { return false };
+        return before(seq, b"=") == b"seq" && diag_int(after(seq, b"="), 0, 99999999)
+            && legacy.next() == Some(b"suppressed=1") && legacy.next().is_none();
     }
     const KEYS: [&[u8]; 11] = [b"v", b"seq", b"status", b"reason", b"lanes", b"dirs", b"preferred", b"recommended", b"ambiguous", b"selected", b"output"];
-    keyed(&w, &KEYS, |k, v| match k {
+    keyed(tokens(body), KEYS.iter().copied(), |k, v| match k {
         b"v" => v == b"2",
         b"seq" => diag_int(v, 0, 99999999),
         b"status" => diag_int(v, 0, 2),
@@ -440,12 +466,8 @@ fn nav_legacy_ok(body: &[u8]) -> bool {
 }
 
 fn nav_main_ok(body: &[u8]) -> bool {
-    let w = words(body);
-    if w.len() != 10 {
-        return false;
-    }
     const KEYS: [&[u8]; 10] = [b"v", b"seq", b"kind", b"type", b"primary", b"event", b"side", b"scope", b"decision", b"meters"];
-    keyed(&w, &KEYS, |k, v| match k {
+    keyed(tokens(body), KEYS.iter().copied(), |k, v| match k {
         b"v" => v == b"1",
         b"seq" => diag_int(v, 0, 99999999),
         b"kind" => diag_int(v, 0, 65535),
@@ -528,12 +550,15 @@ fn cpd(stage: &[u8], k: &[u8], v: &[u8]) -> bool {
 }
 
 fn cp_diag_ok(body: &[u8]) -> bool {
-    let w = words(body);
-    let tok = |i: usize| w.get(i).copied().unwrap_or_default();
-    if !(w.len() >= 5 && tok(0) == b"v=1" && before(tok(1), b"=") == b"seq" && diag_int(after(tok(1), b"="), 1, 99999999) && before(tok(2), b"=") == b"stage") {
+    let mut row = tokens(body);
+    let (Some(b"v=1"), Some(seq), Some(slot)) = (row.next(), row.next(), row.next()) else {
+        return false;
+    };
+    if before(seq, b"=") != b"seq" || !diag_int(after(seq, b"="), 1, 99999999)
+        || before(slot, b"=") != b"stage" {
         return false;
     }
-    let stage = after(tok(2), b"=");
+    let stage = after(slot, b"=");
     let keys: &[u8] = match stage {
         b"1" => b"event value ids limit slots result",
         b"2" => b"boundary code object ready",
@@ -555,18 +580,12 @@ fn cp_diag_ok(body: &[u8]) -> bool {
         b"18" => b"active item2",
         _ => return false,
     };
-    let keys = words(keys);
-    let rest = w.get(3..).unwrap_or_default();
-    rest.len() == keys.len() && keyed(rest, &keys, |k, v| cpd(stage, k, v))
+    keyed(row, tokens(keys), |k, v| cpd(stage, k, v))
 }
 
 fn switch_diag_ok(body: &[u8]) -> bool {
-    let w = words(body);
-    if w.len() != 11 {
-        return false;
-    }
     const KEYS: [&[u8]; 11] = [b"v", b"seq", b"event", b"gen", b"target", b"phase", b"status", b"attempt", b"confirmed", b"queued", b"result"];
-    keyed(&w, &KEYS, |k, v| match k {
+    keyed(tokens(body), KEYS.iter().copied(), |k, v| match k {
         b"v" => v == b"1",
         b"seq" => diag_int(v, 1, 99999999),
         b"event" => diag_int(v, 1, 8),
@@ -670,6 +689,7 @@ fn list_pos(list: &[u8], sep: u8, w: &[u8]) -> Option<usize> {
 pub struct BasicFilter {
     memory: Option<Box<super::recent::Primary>>,
     aa_tcp: aa_tcp::Monitor,
+    aa_timing: aa_timing::Monitor,
     projection_net: projection_net::Monitor,
     dir: PathBuf,
     g: Gate,
@@ -880,6 +900,7 @@ impl BasicFilter {
         Self {
             memory: None,
             aa_tcp: aa_tcp::Monitor::default(),
+            aa_timing: aa_timing::Monitor::default(),
             projection_net: projection_net::Monitor::default(),
             dir: dir.to_path_buf(),
             g: Gate::default(),
@@ -1128,6 +1149,7 @@ impl BasicFilter {
         kvn(&mut s, "btdev_ask_count", self.btdev_asks);
         kvn(&mut s, "btdev_unanswered", self.btdev_unanswered);
         kvn(&mut s, "audio_suppressed", self.audio_suppressed);
+        self.aa_timing.append(&mut s);
         kvn(&mut s, "iap2_5204", self.iap2_5204);
         kvn(&mut s, "iap2_nomatch_other", self.iap2_other);
         kvn(&mut s, "iap2_suppressed", self.iap2_suppressed);
@@ -1157,7 +1179,7 @@ impl BasicFilter {
     }
 
     fn fixed_line(&mut self, marker: &[u8], table: &[u8], body: &[u8], front: &[u8]) -> bool {
-        if !fixed_fields(table, body) {
+        if !fixed_fields(table, body) || marker == b"aactl" && !current_control_fields(body) {
             return false;
         }
         self.out = cat(&[front, marker, b" ", body]);
@@ -1243,7 +1265,7 @@ impl BasicFilter {
         );
         let mut out = cat(&[kind, b": ", class, b" <message-redacted>"]);
         let mut refs = 0;
-        for w in words(rest) {
+        for w in tokens(rest) {
             if sw(w, b"length=") || sw(w, b"index=") || sw(w, b"size=") || sw(w, b"offset=") || sw(w, b"capacity=") {
                 let k = before(w, b"=");
                 let v = chop_end(chop_end(after(w, b"="), b";"), b",");
@@ -1379,7 +1401,7 @@ impl BasicFilter {
         };
         let mut refs = B::new();
         let mut count = 0;
-        for w in words(m) {
+        for w in tokens(m) {
             if count >= 4 {
                 break;
             }
@@ -1556,7 +1578,7 @@ impl BasicFilter {
                 return false;
             }
             let rec = before(after(m, b"ServiceRecord{"), b"}");
-            let comp = words(rec).into_iter().find(|w| has(w, b"/")).unwrap_or_default();
+            let comp = tokens(rec).find(|w| has(w, b"/")).unwrap_or_default();
             let Some((p, svc)) = act_service(comp) else { return false };
             out = cat(&[b"AM service stopped reason=excessive-crashes count=", cnt, b" package=", &p, b" service=", &svc]);
         } else {
@@ -2315,7 +2337,7 @@ impl BasicFilter {
                 return self.fixed_line(k, t, &body(k), b"src=aa ");
             }
         }
-        if words(OWN_REJECT).iter().any(|k| has(m, k)) || has(m, b" refresh v=") || words(OWN_REJECT2).iter().any(|k| has(m, k)) {
+        if tokens(OWN_REJECT).any(|k| has(m, k)) || has(m, b" refresh v=") || tokens(OWN_REJECT2).any(|k| has(m, k)) {
             return false;
         }
         if has(m, b"Exception") || has(m, b"Error") || has(m, b"disabled for this process:") {
@@ -2323,7 +2345,7 @@ impl BasicFilter {
             return true;
         }
         let mut out = B::new();
-        for w in words(m) {
+        for w in tokens(m) {
             let (mut safe, exact) = if has(w, b"=") {
                 match self.own_pair(w) {
                     Some(p) => p,
@@ -4725,6 +4747,9 @@ impl BasicFilter {
         if self.live_row && navable && self.nav.event(&l.tag, &l.msg, &l.stamp, &cat(&[&l.pid, b"/", &l.tid])) {
             self.live_dirty = true;
         }
+        if self.memory.is_none() && self.live_row && !skip_equal && self.g.s_active != 1 {
+            self.aa_timing.observe(&l);
+        }
         let mut ok = self.classify(&mut l);
         // Only correlate admitted live rows. A replayed log must never sample current sockets.
         if self.live_row && !skip_equal && self.g.s_active != 1 {
@@ -4887,6 +4912,27 @@ impl Filter for BasicFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_diagnostics_accept_only_the_exact_field_sequence() {
+        let row = "v=1 seq=10 kind=32774 bytes=579 scan=1 parse=2 level=-1 fields=253 steps=7 lanes=5,5,5,5,5,5,5 dirs=70 shapes=70 recfields=70 unknown=3 overflow=0 tagcap=0 tags=3.9.0.1,2.15.2.2 psteps=7 planes=5,5,5,5,5,5,5 pdirs=70 prec=17 selected=0 frame=1 gate=2 output=2";
+        assert!(nav_diag_ok(row.as_bytes()));
+        for bad in [
+            row.replace("3.9.0.1", "3.9.0.1.2"),
+            row.replace("3.9.0.1", "3.9.1"),
+            row.replace("3.9.0.1", "3.0.0.1"),
+            row.replace(" psteps=7", ""),
+            row.replace("gate=2", "gate=3"),
+            format!("{row} output=1"),
+            format!("{row} address=hidden"),
+        ] {
+            assert!(!nav_diag_ok(bad.as_bytes()), "{bad}");
+        }
+        assert!(cp_diag_ok(b"v=1 seq=9 stage=3 at=1 reason=1"));
+        assert!(!cp_diag_ok(b"v=1 seq=9 stage=3 at=1 reason=1 spare=1"));
+        assert!(nav_legacy_ok(b"v=1 seq=2 suppressed=1"));
+        assert!(!nav_legacy_ok(b"v=1 seq=2 suppressed=1 extra=4"));
+    }
 
     #[test]
     fn optional_guidance_records_require_closed_numeric_fields() {

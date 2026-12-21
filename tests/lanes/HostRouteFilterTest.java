@@ -594,7 +594,7 @@ public final class HostRouteFilterTest {
     private static final class Handover {
         final Manager manager;
         final java.util.List<float[]> frames;
-        final long start = approachAt += 30000L;
+        final long start = approachAt += 70000L;
         final String label;
 
         Handover(App app, boolean cp, int target, int speed, String name) throws Exception {
@@ -672,6 +672,78 @@ public final class HostRouteFilterTest {
             check(frames.size() == 2 && frames.get(1)[0] == 0 && !DanpungStockArrival.hold(),
                     label + " no synthetic arrival");
         }
+    }
+
+    private static void slowApproach(App app, boolean cp) throws Exception {
+        for (int[] route : new int[][]{{25,6,15000}, {40,5,28800}, {40,3,48000}, {60,5,43200}}) {
+            int speed = route[1], crossing = route[2];
+            Handover hand = new Handover(app, cp, route[0], speed, "crawl " + crossing);
+            for (int t = 100; t < crossing; t += 100) {
+                hand.tick(t, speed);
+                check(DanpungStockArrival.hold() && !DanpungStockArrival.allow(8), hand.label + " active " + t);
+                float[] frame = hand.frames.get(hand.frames.size() - 1);
+                check(frame[0] == (cp ? 113 : 112) && frame[3] > 0, hand.label + " destination " + t);
+            }
+            hand.tick(crossing, speed);
+            int n = hand.frames.size();
+            check(n > 2 && hand.frames.get(n - 1)[0] == 3, hand.label + " arrived");
+            hand.tick(crossing + 2999, 0);
+            check(hand.frames.size() == n && !DanpungStockArrival.allow(8), hand.label + " icon retained");
+            hand.tick(crossing + 3000, 0);
+            check(hand.frames.size() == n + 1 && hand.frames.get(n)[0] == 0
+                    && !DanpungStockArrival.hold(), hand.label + " compass");
+        }
+        for (int reason = 0; reason < 6; reason++) {
+            Handover hand = new Handover(app, cp, reason == 4 ? 24 : 60, 5, "extension guard " + reason);
+            for (int t = 100; t <= 16000; t += 100) hand.tick(t, 5);
+            check(DanpungStockArrival.hold(), hand.label + " still moving");
+            int n = hand.frames.size();
+            if (reason == 0) {
+                DanpungMainOwner.sent(cp ? 1 : 2);
+                hand.tick(16100, 5);
+                check(hand.frames.size() == n && !DanpungStockArrival.hold(), hand.label + " peer wins");
+            } else if (reason == 1) {
+                hand.tick(16501, 5);
+                check(!DanpungStockArrival.hold(), hand.label + " stalled callback");
+            } else if (reason == 5) {
+                for (int t = 16100; t <= 62000; t += 100) hand.tick(t, 1);
+                check(!DanpungStockArrival.hold(), hand.label + " movement bounded");
+            } else {
+                for (int t = 16100; t <= 19600; t += 100) hand.tick(t, reason == 2 ? -1 : 0);
+                check(DanpungStockArrival.hold() == (reason == 4), hand.label + " stop vs missing");
+                check(hand.frames.get(hand.frames.size() - 1)[0] == (reason == 4 ? 3 : 0), hand.label + " icon");
+                hand.tick(22100, 0);
+            }
+            if (reason != 4)
+                for (float[] frame : hand.frames) check(frame[0] != 3, hand.label + " no fabricated arrival");
+        }
+    }
+
+    // GPM retains both slots instead of handing over to Navi when it can delay release.
+    private static void heldCrawl() {
+        Manager m = arrivalManager(P2);
+        long at = approachAt += 70000L;
+        SystemClock.T = at;
+        DanpungStandard.sample(5, at);
+        DanpungNavBridge.navStatus(1);
+        m.turn(39, 3, 19);
+        m.input(position(26, 40), true, 0, 0, 26);
+        DanpungNavBridge.navStatus(2);
+        m.releaseGuidance();
+        for (int elapsed = 0; elapsed <= 31800; elapsed += 100) {
+            SystemClock.T = at + elapsed;
+            DanpungStandard.sample(5, SystemClock.T);
+            for (Runnable job : new java.util.ArrayList<Runnable>(Handler.Q)) {
+                if (job instanceof DanpungApproach) { Handler.Q.remove(job); job.run(); }
+            }
+            if (elapsed < 31800) check(m.blanks == 0 && !DanpungStockArrival.allow(8)
+                    && DanpungMainOwner.aaFinishing() && DanpungArrival.retaining(m), "retained " + elapsed);
+            int n = m.mClusterService.tbt.size();
+            if (elapsed >= 28800 && elapsed < 31800)
+                check(m.mClusterService.tbt.get(n - 1)[0] == 3
+                        && m.mClusterService.ahead.get(0)[2] == 3, "both slots arrived");
+        }
+        check(m.blanks == 1 && !DanpungMainOwner.aaFinishing(), "single delayed release");
     }
 
     private static void nearStop(App app, boolean cp) throws Exception {
@@ -866,6 +938,9 @@ public final class HostRouteFilterTest {
             for (int scenario = 0; scenario < 8; scenario++) stoppedEnd(app, scenario);
             nearStop(app, false);
             nearStop(app, true);
+            slowApproach(app, false);
+            slowApproach(app, true);
+            heldCrawl();
             for (String policy : new String[]{"", P1, P2}) {
                 approach(app, policy, 32, 44, 42, 3800L);
                 approach(app, policy, 44, 32, 42, 3800L);

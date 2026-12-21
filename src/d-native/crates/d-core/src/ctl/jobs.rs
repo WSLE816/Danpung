@@ -166,6 +166,7 @@ pub(super) struct Job {
     pub state: String,
     pub rc: String,
     pub unread: bool,
+    repair: Option<livepatch::RepairCheck>,
 }
 impl Job {
     pub fn is_running_pattern(&self) -> bool {
@@ -179,12 +180,13 @@ pub(super) fn job() -> Job {
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
-    let row = read();
+    let mut row = read();
     let mut job = Job {
         kind: "-".into(),
         state: "none".into(),
         rc: "0".into(),
         unread: false,
+        repair: None,
     };
     if row.len() < 2 || !matches!(&*row[1], "running" | "done") {
         return job;
@@ -200,10 +202,20 @@ pub(super) fn job() -> Job {
             && retry[1] == "done"
         {
             job.state = "done".into();
-            job.rc = retry[2].clone()
+            job.rc = retry[2].clone();
+            row = retry;
         } else {
             job.state = "lost".into()
         }
+    }
+    // A previous boot's completed repair cannot vouch for the mounts
+    // visible after reboot. Older receipts omit these fields altogether.
+    if job.kind == "livepatch-repair"
+        && job.state == "done"
+        && job.rc == "0"
+        && row.get(3).is_some_and(|id| *id == boot())
+    {
+        job.repair = row.get(4..).and_then(livepatch::RepairCheck::parse);
     }
     job.unread = job.state != "running" && !runfile("job.read").exists();
     job
@@ -211,6 +223,9 @@ pub(super) fn job() -> Job {
 pub(super) fn status() {
     let j = job();
     replyln!("job={}\nkind={}\nrc={}", j.state, j.kind, j.rc);
+    if let Some(check) = j.repair {
+        replyln!("repair_status={}\nrepair_live={}/{}", check.status, check.live, check.total);
+    }
     let p = runfile("job.out");
     if !regular(&p) {
         return;
@@ -689,6 +704,7 @@ pub(super) fn launch(mut lock: Lock, args: &[&str]) -> i32 {
             }
             let mut lock = Some(lock);
             let mut collect_trace = String::new();
+            let mut repair = None;
             let rc = if accepted || (action == "stop" && runfile("stop.request").is_file()) {
                 match action {
                     "stop" => drain(),
@@ -702,7 +718,9 @@ pub(super) fn launch(mut lock: Lock, args: &[&str]) -> i32 {
                     }
                     "livepatch-repair" => {
                         drop(lock.take());
-                        actions::repair()
+                        let (rc, check) = actions::repair();
+                        repair = check;
+                        rc
                     }
                     "pattern" => {
                         drop(lock.take());
@@ -724,7 +742,11 @@ pub(super) fn launch(mut lock: Lock, args: &[&str]) -> i32 {
                     .and_then(|_| fs::File::open(runfile(""))?.sync_all());
             }
             io::stdout().flush()?;
-            let mut done = format!("{kind} done {rc} {}\n", boot());
+            let mut done = format!("{kind} done {rc} {}", boot());
+            if let Some(check) = repair {
+                done.push_str(&format!(" {} {} {}", check.status, check.live, check.total));
+            }
+            done.push('\n');
             if action == "collect" {
                 for prefix in ["ARCHIVE ", "RECLAIM ", "STEP name=ui-ready "] {
                     if let Some(row) = collect_trace.lines().rev().find(|row| row.starts_with(prefix)) {

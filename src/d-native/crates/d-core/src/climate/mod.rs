@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod domain;
+#[cfg(any(target_os = "linux", test))]
+const REPORT_MAX: usize = 2048;
 #[cfg(target_os = "linux")]
 pub(crate) mod identity;
 #[cfg(target_os = "linux")]
 pub(crate) mod platform;
 #[cfg(target_os = "linux")]
 mod server;
+#[cfg(target_os = "linux")]
+pub(crate) fn diagnostic() -> String {
+    let mut text = server::diagnostic();
+    if let Some(views) = crate::hub::button_report() {
+        let (aa, cp) = crate::ctl::saved_rails();
+        domain::buttons::explain(&mut text, &views, &aa, &cp);
+    }
+    text
+}
+#[cfg(target_os = "linux")]
+pub(crate) use storage::alog;
 #[cfg(target_os = "linux")]
 mod storage;
 #[cfg(target_os = "linux")]

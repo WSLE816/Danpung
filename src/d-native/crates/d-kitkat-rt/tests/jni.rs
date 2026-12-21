@@ -473,7 +473,7 @@ unsafe extern "system" fn bad_set(_: JniEnv, _: *mut c_void, _: i32, _: i32, _: 
 }
 
 unsafe extern "system" fn allocate(_: JniEnv, size: i32) -> *mut c_void {
-    if PENDING.get() || size < 0 || size > 64 {
+    if PENDING.get() || !(0..=64).contains(&size) {
         fault("invalid array allocation");
         return ptr::null_mut();
     }

@@ -14,7 +14,6 @@ import android.view.Display;
 import android.view.WindowManager;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.lang.ref.WeakReference;
 import kr.danpung.dnative.DCarPlayBridge;
@@ -22,7 +21,6 @@ import kr.danpung.dnative.DCarPlayBridge;
 public final class DanpungClimate {
     static final String TAG = "DanpungClimate";
     static final String READY = "danpung-cpc.ready";
-    static final String SCREEN = "danpung-cpc.screen";
     static final String GUARD = "danpung-cpc.guard";
     static final String[] KEYS = { "cpc-vs-0.key", "cpc-vs-1.key" };
     static final String FLAG = "/data/nemesis/danpung-control/cpclimate.on";
@@ -34,7 +32,6 @@ public final class DanpungClimate {
     /** S1(표준 외관·공조) 2회 연속 실패 가드: 23자, 시스템 속성 이름 한도(31자) 안. */
     static final String PROP_STD_GUARD = "sys.danpung.cpstd.guard";
     static final String STD_GUARD = "cpstd.guard";
-    static final String MODEL_AX1 = "ax1_kr";
     /** S1 가드: 무선 S1 세션이 시작 후 이 시간 안에 끝나면 1회 실패, HEALTHY 이상 유지되면 실패 횟수를 지운다. */
     static final long STD_STRIKE_MS = 10000L, STD_HEALTHY_MS = 60000L;
     static volatile boolean themeGuarded;
@@ -51,6 +48,10 @@ public final class DanpungClimate {
     private static String stdStartSwitch;
     private static int stdPower = -1;
     static volatile int screenWidthPx;
+    // DiPO creates a receiver before the phone negotiates features. A wide
+    // panel alone is not evidence of a full-width projection.
+    static volatile int projectionWidthPx;
+    static final String PROP_VIEW = "sys.danpung.cpview";
     static final long LISTEN_WAIT_MS = 3000;
 
     static File dir;
@@ -205,79 +206,25 @@ public final class DanpungClimate {
         return 0;
     }
 
-    /** Atomically write "<widthPixels>\n" (0600) to files/danpung-cpc.screen for native hooks.c. */
-    public static boolean writeScreenWidth(File files, int widthPx) {
-        if (files == null || widthPx <= 0) return false;
-        File tmp = new File(files, SCREEN + ".tmp");
-        try {
-            if (!tmp.getCanonicalFile().equals(tmp.getAbsoluteFile())) return false;
-            FileOutputStream stream = new FileOutputStream(tmp);
-            try {
-                if (!tmp.setReadable(false, false) || !tmp.setWritable(false, false)
-                        || !tmp.setExecutable(false, false) || !tmp.setReadable(true, true)
-                        || !tmp.setWritable(true, true)) {
-                    return false;
-                }
-                stream.write((widthPx + "\n").getBytes("US-ASCII"));
-                stream.getFD().sync();
-            } finally {
-                stream.close();
-            }
-            if (tmp.renameTo(new File(files, SCREEN))) return true;
-        } catch (Throwable t) {
-            // below
-        }
-        tmp.delete();
-        return false;
-    }
-
-    /** Publish display width before danpung-cpc.ready / danpung-theme.ready so SETUP-first AX1 sees compact width. */
+    /** Publish real panel metrics via DCP2. The receiver never reads a width file. */
     public static int publishScreenWidth(Context context) {
-        if (context == null) return 0;
-        int w = readScreenWidth(context);
-        if (w > 0) {
-            screenWidthPx = w;
-            try {
-                File files = context.getFilesDir();
-                if (files != null) writeScreenWidth(files, w);
-            } catch (Throwable ignored) {
-            }
-        }
-        return w;
+        int width = readScreenWidth(context);
+        if (width > 0) screenWidthPx = width;
+        return width;
     }
 
-    /**
-     * The active onebin model as ll_onebin_model() reads it: ro.mobis.targetdir, else ro.mobis.onebindir, as
-     * /system/onebin/&lt;model&gt; or a bare name. Two different answers, or a malformed one, give "".
-     */
-    static String activeModel() {
-        String a = onebinModel(prop("ro.mobis.targetdir")), b = onebinModel(prop("ro.mobis.onebindir"));
-        if (a == null || b == null) return "";
-        if (a.length() == 0) return b;
-        if (b.length() == 0 || a.equals(b)) return a;
-        return "";
+    static String viewport() {
+        int screen = screenWidthPx, video = projectionWidthPx;
+        if (screen > 0 && screen != 1920) return "compact";
+        if (video == 1920) return "wide";
+        if (video > 0 && screen == 1920) return "split";
+        return "pending";
     }
 
-    /** "" for an unset value, null for a malformed one. */
-    static String onebinModel(String raw) {
-        if (raw == null) return "";
-        String dir = raw.trim();
-        while (dir.endsWith("/")) dir = dir.substring(0, dir.length() - 1);
-        if (dir.length() == 0) return "";
-        if (dir.startsWith("/system/onebin/")) dir = dir.substring("/system/onebin/".length());
-        if (dir.length() == 0 || dir.length() > 32 || dir.indexOf('/') >= 0 || ".".equals(dir) || "..".equals(dir)
-                || "car_region".equals(dir)) return null;
-        for (int i = 0; i < dir.length(); i++) {
-            char c = dir.charAt(i);
-            if (!(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '.' && c != '_'
-                    && c != '-') return null;
-        }
-        return dir;
-    }
-
-    /** Casper(ax1_kr): the four models share S0/S1/S2; this only feeds the DCP2 is_ax1_kr flag. */
-    static boolean isAx1() {
-        return MODEL_AX1.equals(activeModel());
+    static void reportViewport() {
+        String view = viewport();
+        setProp(PROP_VIEW, view);
+        log("cpview v=1 panel=" + screenWidthPx + " video=" + projectionWidthPx + " view=" + view);
     }
 
     /** libDCarPlay.so의 CarPlay DCL1 클라이언트 결속(호스트 시험은 climateOverride로 고정). */
@@ -385,6 +332,7 @@ public final class DanpungClimate {
                 clearReady(files);
                 clearKeys(files);
                 publishScreenWidth(context);
+            reportViewport();
                 if (dcoreRail() && dcoreStillAuthorized()) startDcore();
             }
             checkRail();
@@ -592,11 +540,11 @@ public final class DanpungClimate {
     }
 
     static boolean climateRequested(File climateFlag) {
-        return climateFlag != null && "1".equals(prop(PROP_ON)) && climateFlag.isFile();
+        return "wide".equals(viewport()) && climateFlag != null && "1".equals(prop(PROP_ON)) && climateFlag.isFile();
     }
 
     static boolean themeRequested(File themeFlag) {
-        return themeFlag != null && "1".equals(prop(PROP_THEME)) && themeFlag.isFile();
+        return "wide".equals(viewport()) && themeFlag != null && "1".equals(prop(PROP_THEME)) && themeFlag.isFile();
     }
 
     /**
@@ -873,6 +821,8 @@ public final class DanpungClimate {
             sessionActive = startedReady = endedReady = false;
             up = false;
             screenWidthPx = 0;
+            projectionWidthPx = 0;
+            setProp(PROP_VIEW, "");
             lastOffWhy = null;
             suppressedOffLogs = 0;
             lastOffWasCrashGuard = false;

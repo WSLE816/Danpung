@@ -48,6 +48,21 @@ def put(path, data):
 
 
 class VehicleProfileTest(unittest.TestCase):
+    def test_stock_reference_labels_are_bound_to_original_inputs(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        self.addCleanup(sys.path.pop, 0)
+        from package_format import OFFICIAL_PROFILES
+        from stock_references import reference_source, DESTINATION, REFERENCE_FILES
+        self.assertEqual(DESTINATION.read_text(encoding="utf-8"), reference_source())
+        grouped = {}
+        for profile in OFFICIAL_PROFILES.values():
+            source = json.loads((ROOT / "profiles" / profile / "profile.json").read_bytes())
+            self.assertEqual(len(REFERENCE_FILES), 13)
+            for _, path in REFERENCE_FILES:
+                entry = source["stock"][path.format(model=source["model"])]
+                key = path, entry["md5"]
+                self.assertEqual(grouped.setdefault(key, entry["sha256"]), entry["sha256"])
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -214,20 +229,20 @@ class PortedPackageBuildTest(unittest.TestCase):
         import package_format as fmt
 
         receipt = json.loads(outer["BUILD_RECEIPT.json"])
-        self.assertEqual(receipt["wave"], "1.0.1-r7")
+        self.assertEqual(receipt["wave"], "1.0.2-r7")
         self.assertEqual(receipt["label"], fmt.LABEL)
         from cp_history_check import checkout_commit
         self.assertEqual(receipt["commit"], checkout_commit())
         if pins is None:
             pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
         manager = json.loads((ROOT / "toolchain/manager/release.json").read_bytes())
-        self.assertEqual((manager["versionCode"], manager["versionName"]), (67, "1.0.1-r7"))
+        self.assertEqual((manager["versionCode"], manager["versionName"]), (75, "1.0.2-r7"))
         with zipfile.ZipFile(io.BytesIO(outer["packages/danpung.zip"])) as inner:
             self.assertEqual(fmt.sha256(inner.read("dp-manager/DanpungManager.apk")), manager["apk_sha256"])
             build = inner.read("BUILD").decode("ascii")
             # post.sh는 첫 줄 첫 단어를 읽어 개발자 설정의 build=와 대조한다.
             self.assertEqual(build.splitlines()[0].split()[0], fmt.LABEL)
-            self.assertIn("wave=1.0.1-r7", build.split())
+            self.assertIn("wave=1.0.2-r7", build.split())
             if receipt["commit"]:
                 for key in ("commit", "product_commit", "test_commit"):
                     self.assertEqual(build.split().count(f"{key}={receipt[key]}"), 1)
@@ -320,13 +335,16 @@ class PortedPackageBuildTest(unittest.TestCase):
         defaults = (runtime / "files/settings-default.conf").read_bytes()
         contract = fmt.settings_contract(None, preun, defaults)
         self.assertEqual((len(contract["public_defaults"]), len(contract["retired_properties"]),
-                          len(contract["cleanup_properties"])), (30, 22, 53))
+                          len(contract["cleanup_properties"])), (24, 22, 53))
         self.assertIsNone(contract["parser_sha256"])
-        self.assertEqual(contract["public_properties"]["cp_stability"], "persist.danpung.cp.stab")
-        self.assertEqual(contract["public_defaults"]["cp_stability"], "on")
-        self.assertEqual(contract["public_properties"]["cp_theme"], "persist.danpung.cp.theme")
-        self.assertEqual(contract["public_defaults"]["cp_climate"], "off")
-        self.assertEqual(contract["public_defaults"]["cp_theme"], "off")
+        flags = contract["internal_flags"]
+        self.assertEqual(flags["cp_stability"]["property"], "persist.danpung.cp.stab")
+        self.assertEqual(flags["cp_theme"]["property"], "persist.danpung.cp.theme")
+        self.assertEqual({k: v["value"] for k, v in flags.items()}, {
+            "cp_climate": "on", "cp_theme": "on", "cp_keepbt": "off",
+            "cp_stability": "on", "aa_version": "6.1", "aa_climate": "on"})
+        self.assertTrue(flags.keys().isdisjoint(contract["public_defaults"]))
+        self.assertTrue({f["property"] for f in flags.values()} <= set(contract["cleanup_properties"]))
         self.assertEqual(contract["public_defaults"]["cp_scale"], "100")
         self.assertEqual(contract["public_defaults"]["cp_dock"], "auto")
         self.assertEqual(contract["public_defaults"]["cp_fps"], "60")
@@ -336,7 +354,7 @@ class PortedPackageBuildTest(unittest.TestCase):
         self.assertIn("detail_log", contract["retired_properties"])
         self.assertNotIn("detail_log", contract["public_defaults"])
         with self.assertRaises(SystemExit):
-            fmt.settings_contract(None, preun, defaults.replace(b"cp_theme=off", b"cp_theme=on"))
+            fmt.settings_contract(None, preun, defaults + b"cp_theme=on\n")
         with self.assertRaises(SystemExit):
             fmt.settings_contract(None, b"#!/system/bin/sh\nexit 0\n", defaults)
 
@@ -1063,9 +1081,9 @@ class PortedPackageBuildTest(unittest.TestCase):
         import package_format as fmt
         import package_usb
 
-        self.assertEqual(fmt.VERSION, "1.0.1-r7")
-        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.1.7")
-        self.assertEqual(fmt.LABEL, "danpung-1.0.1-r7")
+        self.assertEqual(fmt.VERSION, "1.0.2-r7")
+        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.2.7")
+        self.assertEqual(fmt.LABEL, "danpung-1.0.2-r7")
         self.assertEqual(len(fmt.NEEV_AX1_SELECTORS), 16)
         self.assertEqual(fmt.NEEV_AX1_MODELS, "neev_kr,ax1_kr")
         self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 32)
@@ -1685,22 +1703,24 @@ class StockExtractKitTest(unittest.TestCase):
         code_lines = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
         code = "\n".join(code_lines)
 
-        # 1. LivePatch 오염 방지 이중 가드(nemesis livepatch status + /proc/mounts)와 거부 토스트
+        # 1. 상태는 개발자 기록용이다. 설치 앱이나 안전 모드는 복사 조건에 넣지 않는다.
         self.assertIn("livepatch status", code)
         self.assertIn('*" mounted"|*" farmed")', code)
         self.assertIn("/proc/mounts", code)
-        self.assertIn("/data/livepatch", code)
-        self.assertIn("/system/etc/permissions tmpfs", code)
-        self.assertIn("LivePatch가 적용 중입니다. 안전 모드 USB로 부팅한 뒤 순정 상태에서 추출하세요.", code)
-
-        # 2. /data는 오버레이 표시와 고정된 내비 라이브러리 디렉터리만 참조한다.
-        data_lines = [line for line in code_lines if "/data" in line]
-        self.assertEqual(len(data_lines), 2)
-        self.assertIn("'/data/livepatch'", data_lines[0])
-        self.assertEqual(data_lines[1].strip(), "ex_nav_location app-bin /data/data/com.mnsoft.navi/BIN &&")
+        self.assertIn("packages unknown", code)
+        self.assertIn("livepatch unknown", code)
+        self.assertNotIn("LP_TAINTED", code)
+        self.assertNotIn("안전 모드 USB", code)
+        self.assertNotIn("pkg-list", code)
+        # 2. Two fixed NEMESIS locations. Never archive the registry or scan app data.
+        data_lines = [line.strip() for line in code_lines if "/data" in line]
+        self.assertEqual(data_lines, [
+            "EX_PACKAGES_DB=/data/nemesis/packages.db",
+            "EX_STOCK_VIEW=/data/nemesis/livepatch/stock/system",
+            "ex_nav_location app-bin /data/data/com.mnsoft.navi/BIN &&",
+        ])
         self.assertEqual(re.findall(r'^EX_NAV_LIBS="([^"]+)"$', code, re.M),
                          ["libExSLNavi.so libExSLAndroidJNI.so"])
-        self.assertNotIn("/data/nemesis", code)
 
         # 3. 별도 검증하는 두 엔진 파일은 일반 /system 프로필에 섞지 않는다.
         self.assertIn("SKIP_FORBIDDEN", code)

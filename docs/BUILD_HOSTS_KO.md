@@ -60,7 +60,7 @@ macOS에서 JDK 17이 설치돼 있으면 `export JAVA_HOME="$(/usr/libexec/java
 
 - **기준 버전**은 [패키지 상수](../tools/package_format.py), [관리 앱 버전](../toolchain/manager/release.json), [D-native 계약](../tools/d_native/contract.py)에서 읽습니다. [변경 기록](CHANGELOG_KO.md)은 정식 출고 이력입니다. 실행 기록에는 시작 커밋, 테스트한 제품 커밋, 호스트와 실제 명령을 함께 남깁니다.
 - **비공개 입력**은 [보관소 안내](PRIVATE_VAULT_SETUP_KO.md)를 따릅니다. `DANPUNG_PRIVATE`는 해당 OS에서 읽을 수 있는 절대 경로로 지정합니다. 미설정 시 일부 도구는 조건을 만족하는 인접 디렉터리 하나를 탐색합니다. 공개 자료만 있는 작업은 `--require-vault`를 빼고 미실행 범위를 밝힙니다. OEM 원본·키·개인 경로·실차 로그는 공개 트리에 넣지 않습니다.
-- **범위**는 `fast-test`(개발 시험) 또는 `official-release`(정식 출고)로 고릅니다. `1.0.1-r7` 정식판에는 `--native-release`를 명시합니다. Fast와 Universal은 이전 배포본 및 별도 비교 조립에 사용합니다. 시험 작업은 정식 프로필·공식 사용자 문서·배포 체크섬을 바꾸지 않습니다. 관리 앱만 변경하거나 같은 버전을 재조립해도 후보마다 누적 CP 회귀를 수행합니다.
+- **범위**는 `fast-test`(개발 시험) 또는 `official-release`(정식 출고)로 고릅니다. `1.0.2-r7` 정식판에는 `--native-release`를 명시합니다. Fast와 Universal은 이전 배포본 및 별도 비교 조립에 사용합니다. 시험 작업은 정식 프로필·공식 사용자 문서·배포 체크섬을 바꾸지 않습니다. 관리 앱만 변경하거나 같은 버전을 재조립해도 후보마다 누적 CP 회귀를 수행합니다.
 
 Windows에서는 볼트 경로를 설정한 뒤 다음과 같이 시작합니다. 다른 호스트에서도 해당 셸의 볼트 경로와 티어를 사용합니다.
 
@@ -153,7 +153,7 @@ python3 -I -B tools/build-d-native.py --verify \
   --fixtures "$DANPUNG_PRIVATE/runtime-fixtures" --output "$work/d-native"
 ```
 
-출력된 해시 하위 디렉터리에서 `bin/DCore`, DSO, `SHA256SUMS`, `build-receipt.json`을 함께 보존합니다. `1.0.1-r7`의 [DSO 4개](../tools/package_format.py)는 `libDLanes.so`, `libDCarPlay.so`, `libDAA.so`, `libDWireless.so`입니다. 정식 `0.9.8-r11`에는 앞의 세 개만 들어갑니다. Windows에서 읽을 수 있는 경로로 해당 디렉터리만 전달하고 `DANPUNG_D_NATIVE_DIR`로 지정해 4절로 돌아갑니다.
+출력된 해시 하위 디렉터리에서 `bin/DCore`, DSO, `SHA256SUMS`, `build-receipt.json`을 함께 보존합니다. `1.0.2-r7`의 [DSO 4개](../tools/package_format.py)는 `libDLanes.so`, `libDCarPlay.so`, `libDAA.so`, `libDWireless.so`입니다. 정식 `0.9.8-r11`에는 앞의 세 개만 들어갑니다. Windows에서 읽을 수 있는 경로로 해당 디렉터리만 전달하고 `DANPUNG_D_NATIVE_DIR`로 지정해 4절로 돌아갑니다.
 
 ### B. 기존 Windows ZIP의 네이티브 5종만 검사할 때
 
@@ -196,7 +196,7 @@ python3 -I -B toolchain/chain/rebuild.py \
 
 같은 제품의 승인된 Linux 경로가 있으면 `--d-native-dir "$DANPUNG_D_NATIVE_DIR"`를 추가해 재컴파일을 줄입니다. 재조립 결과는 새 후보입니다. Linux의 `chain-receipt.json`에서 실제 단계별 성공, 대상과 QEMU 결과를 확인하고 **그 체인의 설치 ZIP**을 다음 단계에 사용합니다. Windows 후보와 지문이 다르면 양쪽 결과를 합치지 않습니다.
 
-**전체 프로필 시험**은 위의 환경과 [순정 입력 9개 조합](PRIVATE_VAULT_SETUP_KO.md)을 준비하고 다음 중 하나를 선택합니다. 아래는 `1.0.1-r7` [Native 시험본](technical/native-dex-porter.md#재현과-검증)을 만드는 예입니다.
+**전체 프로필 시험**은 위의 환경과 [순정 입력 9개 조합](PRIVATE_VAULT_SETUP_KO.md)을 준비하고 다음 중 하나를 선택합니다. 아래는 `1.0.2-r7` [Native 시험본](technical/native-dex-porter.md#재현과-검증)을 만드는 예입니다.
 
 ```sh
 out=$(mktemp -d /tmp/danpung-native.XXXXXXXX)
@@ -214,7 +214,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -B toolchain/chain/rebuild.py \
 
 ### D. 정식 출고
 
-**1.0.1-r7 정식 릴리스**는 `--native-release`로 [Native 범용 설치본](technical/native-dex-porter.md) 하나를 만듭니다. 위 C의 Linux 환경에서 V039 4개·V040 5개 조합의 순정 입력과 CP 원장을 준비합니다. 아래는 같은 소스로 검증한 D-native를 재사용하는 예입니다.
+**1.0.2-r7 정식 릴리스**는 `--native-release`로 [Native 범용 설치본](technical/native-dex-porter.md) 하나를 만듭니다. 위 C의 Linux 환경에서 V039 4개·V040 5개 조합의 순정 입력과 CP 원장을 준비합니다. 아래는 같은 소스로 검증한 D-native를 재사용하는 예입니다.
 
 ```sh
 export PYTHONDONTWRITEBYTECODE=1 DANPUNG_VEHICLE_JOBS=auto DANPUNG_CP_JOBS=4 TMPDIR=/tmp
@@ -223,7 +223,7 @@ python3 -I -B toolchain/chain/rebuild.py --native-release \
   --private-dir "$DANPUNG_PRIVATE" --d-native-dir "$DANPUNG_D_NATIVE_DIR" --out "$out"
 ```
 
-- `$out/package/usb/Danpung_1.0.1-r7_Native_Install.zip`의 새 설치 기본값은 S2(`cp_climate=on`, `cp_theme=on`)이며 `dev=off`, `log=off`입니다. 업데이트하면 저장된 공조·테마 선택을 유지합니다. 기본값 복원 시 S0으로 돌아갑니다. 영수증에서 `package_variant=native`와 `build_tier=official-release`를 확인합니다. `native_test`와 `test_build`는 없어야 합니다.
+- `$out/package/usb/Danpung_1.0.2-r7_Native_Install.zip`의 새 설치 기본값은 S2(`cp_climate=on`, `cp_theme=on`)이며 `dev=off`, `log=off`입니다. 업데이트하면 저장된 공조·테마 선택을 유지합니다. 기본값 복원 시 S0으로 돌아갑니다. 영수증에서 `package_variant=native`와 `build_tier=official-release`를 확인합니다. `native_test`와 `test_build`는 없어야 합니다.
 - 전체 17단계를 실행합니다. `chain-receipt.json`에서 `native_release=true`, `stages.package.dex_comparison`의 ARM·Java 대조 63건, `stages.package.cp_history=passed`를 확인합니다. [ZIP별 회귀 영수증](#6-실제-후보와-결과를-연결하기)의 지문도 대조합니다.
 
 위 예시는 회귀 검사 작업자 수를 4개로 지정합니다. 시험용 UNIX 소켓 경로가 너무 길어지는 것을 피하려면 `TMPDIR`에 짧은 경로를 사용합니다.

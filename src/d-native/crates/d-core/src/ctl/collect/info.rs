@@ -67,6 +67,7 @@ const SYS_PROPS: &[&str] = &[
     "sys.danpung.cplayout0",
     "sys.danpung.cpreq0",
     "sys.danpung.cpsess",
+    crate::ctl::settings::CP_VIEW,
     "sys.danpung.cplayout",
     "sys.danpung.cpreq",
     "sys.danpung.themegate",
@@ -883,6 +884,7 @@ fn sys_prop_valid(id: &str, val: &str) -> bool {
         return true;
     }
     match id {
+        crate::ctl::settings::CP_VIEW => crate::ctl::settings::valid_cp_view(val),
         "sys.danpung.d.climate" => matches!(val, "dcore" | "off" | "legacy" | "0" | "1"),
         "sys.danpung.cptheme.guard"
         | "sys.danpung.cpc.guard"
@@ -1431,7 +1433,7 @@ fn cc_files() -> String {
 }
 fn installation_and_power(out: &mut String) {
     let build = livepatch::build();
-    let tier = crate::hooks::release_tier();
+    let receipt = crate::hooks::build_receipt();
     let _ = writeln!(out, "boot_notice={}", crate::startup::status());
     if let Some(trace) = crate::startup::trace() {
         let _ = writeln!(out, "boot_notice_tx={trace}");
@@ -1453,11 +1455,12 @@ fn installation_and_power(out: &mut String) {
         _ => "unknown",
     };
     let test = dev && stop != 1 && number(&prop("sys.danpung.lighttest"), 1, i64::MAX);
+    out.push_str(&super::super::settings::projection_inputs());
     let _ = writeln!(out, "aa_pause_next={}", super::super::settings::aa_pause_next() as u8);
     if let Some(enabled) = super::super::actions::cp_stability_state() {
         let _ = writeln!(out, "cp_stability_next={}", enabled as u8);
     }
-    let _ = writeln!(out, "build_tier={tier}\ndev_mode={}\ndev_source={source}\nacc_stop={stop}\nacc_observation={acc}\nlight_test={}", dev as u8, test as u8);
+    let _ = writeln!(out, "{receipt}dev_mode={}\ndev_source={source}\nacc_stop={stop}\nacc_observation={acc}\nlight_test={}", dev as u8, test as u8);
 }
 
 pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
@@ -1474,6 +1477,9 @@ pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
     map_summary(&mut out);
     crate::climate::primary::summary(&mut out);
     crate::hub::summary(&mut out);
+    if let Some(detail) = crate::hub::last_return() {
+        out.push_str(&format!("return_trace={detail}\n"));
+    }
     for &id in PROPS {
         let val = prop(id);
         let shown = if prop_valid(id, &val) {
@@ -1549,6 +1555,7 @@ pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
         dlogd_drops_summary(),
         cc_files()
     );
+    out.push_str(&crate::climate::diagnostic());
     diagnostic_files(&mut out);
     let _ = writeln!(
         out,
@@ -1589,7 +1596,7 @@ pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
     let mut md5_calls = 0;
-    let integrity = livepatch::integrity_line(Some(&status), &mut |wall_ms, rc| {
+    let (integrity, detail) = livepatch::integrity_report(Some(&status), &mut |wall_ms, rc| {
         md5_calls += 1;
         let _ = writeln!(trace, "SYSINFO cmd=integrity_md5 wall_ms={wall_ms} rc={rc}");
     });
@@ -1598,6 +1605,7 @@ pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
     }
     let _=writeln!(out,"aa_climate_state={aa}\ncp_climate_state={cp}\naa_version={version}\nnet={}\nwall={}\nuptime={}\nboot_id={boot_status}\nnemesis={nv}\nmode={}\nintegrity={}\nprocesses={processes}",
         net,wall,up_raw(),if prop("persist.danpung.lane.log")=="1"{"on"}else{"off"},integrity);
+    out.push_str(&detail);
     for seg in entries(&path(LOG).join("seg")) {
         if safe_dir(&seg) {
             if let Some(name) = seg.file_name().and_then(|v| v.to_str()).filter(|s| {

@@ -111,6 +111,17 @@ fn config(w: &mut Writer<'_>, layout: &Layout, pair: Pair, session: Session) -> 
     w.number(1, pair.id())
 }
 
+fn listed(layout: &Layout, pair: Pair) -> bool {
+    layout.has(pair) && (layout.declared & pair.group_mask()).trailing_zeros() == pair as u32
+}
+
+/// Shared by service discovery and the diagnostic counters. Ventilation and
+/// heating on the same seat share one property even on opposite rails.
+pub(super) fn config_count(layout: &Layout) -> i32 {
+    let base = if layout.has(Direction) { 3i32 } else { 2i32 };
+    base.saturating_add(ACTUATORS.into_iter().filter(|&pair| listed(layout, pair)).count() as i32)
+}
+
 fn descriptor(w: &mut Writer<'_>, layout: &Layout, session: Session) -> Option<()> {
     w.message(2, |w| {
         w.number(4, 1)?;
@@ -123,7 +134,7 @@ fn descriptor(w: &mut Writer<'_>, layout: &Layout, session: Session) -> Option<(
     }
     // Emit a property once at its lowest declared slot. Areas are still listed separately.
     for p in ACTUATORS.into_iter().rev() {
-        if layout.has(p) && (layout.declared & p.group_mask()).trailing_zeros() == p as u32 {
+        if listed(layout, p) {
             w.message(1, |w| config(w, layout, p, session))?;
         }
     }

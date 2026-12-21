@@ -7,7 +7,7 @@ from pathlib import Path
 
 NATIVE = Path(__file__).resolve().parents[2] / "src/d-native"
 SCHEMA = NATIVE / "schema/danpung_contract.toml"
-BUILD_VERSION = "1.0.1-r7"
+BUILD_VERSION = "1.0.2-r7"
 HEADER = NATIVE / "include/d_micro_abi_v2.h"
 RUST = NATIVE / "crates/d-kitkat-rt/src/abi_generated.rs"
 CONTRACT_RUST = NATIVE / "crates/d-common/src/contract_generated.rs"
@@ -78,18 +78,31 @@ def rs_uint(value, bits):
 
 
 def validate_settings(settings):
-    cleanup = [*settings["public"].values(), *settings["retired"].values(), settings["cleanup_alias"]]
-    counts = (len(settings["public"]), len(settings["retired"]), len(set(cleanup)))
-    detail_in_retired = "detail_log" in settings["retired"] and "detail_log" not in settings["public"]
-    if counts != (30, 22, 53) or not detail_in_retired:
-        raise ValueError("설정 표면 32/20/53 불일치")
-    if set(settings["public"]) != set(settings["defaults"]):
+    public, internal, retired = (settings[name] for name in ("public", "internal", "retired"))
+    if len(public) != 24 or len(retired) != 22 or "detail_log" not in retired:
+        raise ValueError("설정 표면 24/6/22 불일치")
+    if set(public) != set(settings["defaults"]):
         raise ValueError("공개 설정 기본값 누락")
+    required = {
+        "aa_version": ("aa.version", "6.1"),
+        "aa_climate": ("aa.climate", "on"),
+        "cp_climate": ("cp.climate", "on"),
+        "cp_theme": ("cp.theme", "on"),
+        "cp_keepbt": ("cp.keepbt", "off"),
+        "cp_stability": ("cp.stab", "on"),
+    }
+    if internal != {k: {"property": "persist.danpung." + prop, "value": value}
+                    for k, (prop, value) in required.items()}:
+        raise ValueError("고정 프로젝션 플래그 불일치")
+    if not (public.keys().isdisjoint(internal) and (public.keys() | internal.keys()).isdisjoint(retired)):
+        raise ValueError("내부·공개·은퇴 키 중복")
+    active = [*public.values(), *(row["property"] for row in internal.values())]
+    cleanup = [*active, *retired.values(), settings["cleanup_alias"]]
+    if len(set(cleanup)) != 53:
+        raise ValueError("설정 속성 중복")
     oversized = {k for k in cleanup if len(k.encode()) > settings["max_writable_property_bytes"]}
-    if oversized != set(settings["file_cleanup_only"]) or oversized & set(settings["public"].values()):
+    if oversized != set(settings["file_cleanup_only"]) or oversized.intersection(active):
         raise ValueError("31바이트 초과 속성 쓰기")
-    if not set(settings["public"]).isdisjoint(settings["retired"]):
-        raise ValueError("은퇴 키와 공개 키 중복")
 
 
 def geometry_facts():
@@ -146,11 +159,11 @@ def validate_carplay(doc):
     if (ax1["touch_stock_file"], ax1["touch_logical_min"], bits, ax1["touch_logical_max"],
             ax1["touch_inverse_transform"]) != ("lib/libCarPlayUtils.so", 0, 16, (1 << (bits - 1)) - 1, False):
         raise ValueError("ax1_kr libCarPlayUtils 0..32767 정규화 터치 계약")
-    public = doc["settings"]["public"]
+    flags = doc["settings"]["internal"]
     modes = (ax1["mode_climate_setting"], ax1["mode_theme_setting"])
-    if modes != ("cp_climate", "cp_theme") or [public.get(k) for k in modes] != [
+    if modes != ("cp_climate", "cp_theme") or [flags.get(k, {}).get("property") for k in modes] != [
             "persist.danpung.cp.climate", "persist.danpung.cp.theme"]:
-        raise ValueError("ax1_kr S0/S1/S2 설정 토글 불일치")
+        raise ValueError("ax1_kr S0/S1/S2 내부 플래그 불일치")
 
 
 def validate_d_modules(doc):
@@ -190,16 +203,23 @@ def render_contract(doc):
            f"    pub const MAX_WRITABLE_PROPERTY_BYTES: usize = {rs_uint(limit, 8)};",
            f"    pub const CLEANUP_ALIAS: &str = {rs_str(settings['cleanup_alias'])};",
            f"    pub const FILE_CLEANUP_ONLY: {rs_strs(settings['file_cleanup_only'])};"]
-    for key, prop in settings["public"].items():
+    active = {key: (prop, settings["defaults"][key]) for key, prop in settings["public"].items()}
+    active.update({key: (row["property"], row["value"]) for key, row in settings["internal"].items()})
+    for key, (prop, value) in active.items():
         out += [f"    pub const {ident(key)}: Setting = Setting {{",
                 f"        key: {rs_str(key)},",
                 f"        property: {rs_str(prop)},",
-                f"        default: {rs_str(settings['defaults'][key])},",
+                f"        default: {rs_str(value)},",
                 "    };",
                 f"    const _: () = assert!({ident(key)}.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);"]
-    out.append(f"    pub const PUBLIC: [Setting; {len(settings['public'])}] = [")
-    out += [f"        {ident(key)}," for key in settings["public"]]
-    out += ["    ];", "", "    pub mod retired {"]
+    for group in ("public", "internal"):
+        out.append(f"    pub const {ident(group)}: [Setting; {len(settings[group])}] = [")
+        out += [f"        {ident(key)}," for key in settings[group]]
+        out.append("    ];")
+    out += ["", "    pub mod retired {"]
+    out.append(f"        pub const BY_KEY: [(&str, &str); {len(settings['retired'])}] = [")
+    out += [f"            ({rs_str(k)}, {ident(k)})," for k in settings["retired"]]
+    out.append("        ];")
     out += [f"        pub const {ident(k)}: &str = {rs_str(v)};" for k, v in settings["retired"].items()]
     out.append(f"        pub const ALL: [&str; {len(settings['retired'])}] = [")
     out += [f"            {ident(k)}," for k in settings["retired"]]
@@ -240,7 +260,7 @@ def render_contract(doc):
     for key in ("wired", "wireless_climate_off", "wireless_climate_on_theme_off", "wireless_climate_on_theme_on"):
         out.append(f"    pub const {ident(key)}: Mode = Mode::{carplay[key]};")
     out += ["",
-            "    /// 유선은 항상 WIRED, 무선은 cp_climate·cp_theme 설정 조합으로 고른다.",
+            "    /// 유선은 항상 WIRED, 무선은 공조·테마의 실제 가용 상태로 고른다.",
             "    pub const fn mode(wireless: bool, cp_climate: bool, cp_theme: bool) -> Mode {",
             "        match (wireless, cp_climate, cp_theme) {",
             "            (false, _, _) => WIRED,",

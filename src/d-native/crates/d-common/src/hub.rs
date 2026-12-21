@@ -105,6 +105,24 @@ pub struct Event {
     pub generation: u64,
 }
 
+/// Low byte identifies the table. Code 255 is reserved for a complete
+/// eleven-role binding (proof 5). Older builds can report proof 4 alongside
+/// a known layout when only their four status readers were rebound.
+pub fn phone_layout(flags: u32) -> bool {
+    matches!((flags >> 8, flags & 255), (0..=2 | 4, 39 | 40 | 139 | 140 | 240) | (3, 39) | (5, 255))
+}
+
+/// Only fixed masks. The receiver never treats an observation as control authority.
+pub fn climate_report(source: u32, flags: u32, packed: u64) -> bool {
+    let allowed = match source {
+        13 if flags & !0x43ff_ffff == 0 => flags & 0x3_ffff,
+        14 if flags < (1 << 22) => flags,
+        _ => return false,
+    };
+    let bits = u64::from(allowed);
+    packed & !(bits | (bits << 22)) == 0
+}
+
 impl Event {
     pub fn valid(self) -> bool {
         match self.source {
@@ -113,6 +131,14 @@ impl Event {
             4..=7 => self.flags <= 4,
             8 => self.flags <= 1,
             9 => self.flags < 32,
+            // Owner of the PhoneProjection selector only. No generation,
+            // address, member name or selector output can change a grant.
+            10 => self.generation == 0 && phone_layout(self.flags),
+            // Observation-only. 1 is transport evidence before a session.
+            11 | 12 if self.flags == 1 => self.generation == 0,
+            11 | 12 if (2..=13).contains(&self.flags) => true,
+            11 => self.flags & 128 != 0 && self.flags < 1024,
+            13 | 14 => climate_report(self.source, self.flags, self.generation),
             _ => false,
         }
     }
@@ -143,39 +169,6 @@ impl Event {
             generation: u64::from(lo) | (u64::from(hi) << 32),
         };
         (magic == MAGIC && e.valid()).then_some(e)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn power_cycle_is_bounded() {
-        for raw in [&b""[..], b"-1", b"1\n", b"2;3", b"100000000"] {
-            assert_eq!(cycle_value(raw), None);
-        }
-        assert_eq!(cycle_value(b"0"), Some(0));
-        assert_eq!(cycle_value(b"99999999"), Some(99_999_999));
-    }
-    #[test]
-    fn invalid_never_authorizes_a_veto() {
-        for bytes in [
-            &b""[..],
-            b"1;0;0;0;0;2;2",
-            b"1;1;1;1;1;1;4294967296",
-            b"1;1;1;1;1;1;2;",
-            b"1;1;1;1;1;3;2",
-        ] {
-            assert_eq!(Grant::parse(bytes), None);
-        }
-        let Some(g) = Grant::parse(b"1;10;11;12;13;2;100") else {
-            return assert!(false);
-        };
-        assert!(!g.permits(1, 99));
-        assert!(g.permits(2, 99));
-        assert!(g.permits(1, 100));
-        assert!(g.permits(1, 101));
-        assert!(!g.permits(1, u32::MAX));
     }
 }
 
@@ -210,5 +203,37 @@ pub fn send_snapshot(words: &[u32; 8]) -> bool {
             && send(fd, words.as_ptr(), SIZE, 0x4040) == SIZE as isize;
         close(fd);
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn power_cycle_is_bounded() {
+        for raw in [&b""[..], b"-1", b"1\n", b"2;3", b"100000000"] {
+            assert_eq!(cycle_value(raw), None);
+        }
+        assert_eq!(cycle_value(b"0"), Some(0));
+        assert_eq!(cycle_value(b"99999999"), Some(99_999_999));
+    }
+    #[test]
+    fn invalid_never_authorizes_a_veto() -> Result<(), &'static str> {
+        for bytes in [
+            &b""[..],
+            b"1;0;0;0;0;2;2",
+            b"1;1;1;1;1;1;4294967296",
+            b"1;1;1;1;1;1;2;",
+            b"1;1;1;1;1;3;2",
+        ] {
+            assert_eq!(Grant::parse(bytes), None);
+        }
+        let g = Grant::parse(b"1;10;11;12;13;2;100").ok_or("valid grant rejected")?;
+        assert!(!g.permits(1, 99));
+        assert!(g.permits(2, 99));
+        assert!(g.permits(1, 100));
+        assert!(g.permits(1, 101));
+        assert!(!g.permits(1, u32::MAX));
+        Ok(())
     }
 }

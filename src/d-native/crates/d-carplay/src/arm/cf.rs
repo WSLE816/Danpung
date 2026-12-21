@@ -314,6 +314,8 @@ keys! {
     extended_features = c"extendedFeatures";
     width_pixels = c"widthPixels";
     height_pixels = c"heightPixels";
+    origin_x = c"originXPixels";
+    origin_y = c"originYPixels";
     width_mm = c"widthPhysical";
     height_mm = c"heightPhysical";
     max_fps = c"maxFPS";

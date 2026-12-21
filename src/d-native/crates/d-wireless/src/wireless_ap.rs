@@ -79,6 +79,20 @@ pub(crate) fn decide(op: i32, a: i32, b: i32, c: i32, d: i32, x: i64, y: i64) ->
         34 if matches!(a, 0 | 1) && matches!(b, 0 | 1) && d == 0 && x >= 0 && y >= -1 => {
             i32::from(a == 0 && b == 0 && c == 0 && (y == -1 || x.saturating_sub(y) >= 200))
         }
+        // PhoneProjection AP ready, after validating the captured wait and
+        // checking SPP. Leave the other branch to the stock retry handler.
+        35 if matches!(b, 0 | 1) && c == 0 && d == 0 && x == 0 && y == 0 => {
+            i32::from(b == 0 && !matches!(a, 2 | 3))
+        }
+        // GPM supplies mode separately from connection status. A negative
+        // service result is not a disconnect. Unknown never authorizes a
+        // retry against an earlier selected phone.
+        36 if c == 0 && d == 0 && x == 0 && y == 0 => match (a, b) {
+            (0, 0) => 0,
+            (1.., 0..=2) => 0,
+            (1.., 3..) => 1,
+            _ => -1,
+        },
         _ => -1,
     }
 }
@@ -86,6 +100,34 @@ pub(crate) fn decide(op: i32, a: i32, b: i32, c: i32, d: i32, x: i64, y: i64) ->
 #[cfg(test)]
 mod tests {
     use super::decide;
+
+    #[test]
+    fn gpm_idle_requires_a_valid_pair() {
+        for (mode, status, result) in [
+            (0, 0, 0), (0, 1, -1), (-1, 0, -1), (1, -1, -1), (2, 2, 0), (1, 3, 1),
+            (1, i32::MIN, -1), (2, i32::MAX, 1),
+        ] {
+            assert_eq!(decide(36, mode, status, 0, 0, 0, 0), result);
+        }
+        for (c, d, x, y) in [(1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, -1)] {
+            assert_eq!(decide(36, 0, 0, c, d, x, y), -1);
+        }
+    }
+
+    #[test]
+    fn ap_ready_keeps_stock_retry_priority() {
+        for status in [i32::MIN, -1, 0, 1, 2, 3, 4, i32::MAX] {
+            assert_eq!(decide(35, status, 1, 0, 0, 0, 0), 0);
+            let free = i32::from(status != 2 && status != 3);
+            assert_eq!(decide(35, status, 0, 0, 0, 0, 0), free);
+        }
+        for args in [[2, 0, 0], [0, 1, 0], [0, 0, 1], [-1, 0, 0]] {
+            let [busy, c, d] = args;
+            assert_eq!(decide(35, 0, busy, c, d, 0, 0), -1);
+        }
+        assert_eq!(decide(35, 0, 0, 0, 0, 1, 0), -1);
+        assert_eq!(decide(35, 0, 0, 0, 0, 0, 1), -1);
+    }
 
     #[test]
     fn poll_hints_are_bounded() {

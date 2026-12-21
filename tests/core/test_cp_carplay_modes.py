@@ -25,8 +25,10 @@ class CarPlayModes(unittest.TestCase):
             self.elf = package.read(libs[0])
 
     def test_cp34_wireless_standard_mode_and_vspi_theme(self):
-        self.assertEqual([s for s in self.defaults if s.startswith(b"cp_theme=")],
-                         [b"cp_theme=off"], "후보에 독립 cp_theme 기본값 필요")
+        fields = [line.partition(b"=")[0] for line in self.defaults if line and not line.startswith(b"#")]
+        self.assertEqual(len(fields), 24)
+        self.assertTrue({b"cp_theme", b"cp_climate", b"cp_keepbt", b"cp_stability",
+                         b"aa_version", b"aa_climate", b"cp_climate_theme"}.isdisjoint(fields))
         from tests.core.carplay_mode_replay import replay_modes
         replay_modes(self.archive)
 
@@ -38,7 +40,7 @@ class CarPlayModes(unittest.TestCase):
     def test_cp35_dcarplay_trampoline_fallback(self):
         rows = read_dpjni_table(self.elf, "libDCarPlay.so")
         self.assertEqual(Counter(desc.rsplit("/", 1)[-1] for desc, _, _ in rows),
-                         {"DCarPlayBridge;": 14, "DIap2Bridge;": 3}, "후보 JNI 2프로세스 등록표")
+                         {"DCarPlayBridge;": 16, "DIap2Bridge;": 3}, "후보 JNI 2프로세스 등록표")
         self.assertEqual([(c, sig) for c, name, sig in rows if name == "nativePrimaryTbt"],
                          [("Lkr/danpung/dnative/DCarPlayBridge;", "(IIIIIIIII)I")])
         from tests.core.carplay_mode_replay import replay_fallback

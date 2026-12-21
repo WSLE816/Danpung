@@ -233,6 +233,20 @@ fn unbound_device_is_never_graded_or_promoted_to_an_ap() {
     );
     assert!(inv.unbound_changes(&tmp, false, false).is_empty());
     assert_eq!(inv.unbound_changes(&tmp, true, false), first);
+    // An unplug/replug can leave the same USB slot occupied by a hub or a phone.
+    // Never infer the adapter from the previous occupant or write a USB descriptor.
+    fs::write(node.join("bDeviceClass"), "09\n").unwrap();
+    assert!(pending(&tmp).is_empty());
+    assert_eq!(inv.unbound_changes(&tmp, true, false), vec!["cleared=1"]);
+    fs::write(node.join("bDeviceClass"), "00\n").unwrap();
+    fs::write(node.join("idVendor"), "04e8").unwrap();
+    fs::write(node.join("idProduct"), "6860").unwrap();
+    assert!(pending(&tmp).is_empty());
+    assert!(inv.unbound_changes(&tmp, true, false).is_empty());
+    assert_eq!(fs::read_to_string(node.join("idProduct")).unwrap(), "6860");
+    fs::write(node.join("idVendor"), "0bda").unwrap();
+    fs::write(node.join("idProduct"), "8179").unwrap();
+    assert_eq!(inv.unbound_changes(&tmp, true, false), first);
     fs::write(node.join("idProduct"), "1a2b").unwrap();
     assert_eq!(inv.unbound_changes(&tmp, true, false), vec!["cleared=1"]);
     assert!(inv.unbound_changes(&tmp, true, false).is_empty());

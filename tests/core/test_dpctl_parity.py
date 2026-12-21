@@ -92,6 +92,13 @@ def fixture():
         f.doCleanups()
 
 
+FIXED = {
+    "aa_version": ("aa.version", "6.1"), "aa_climate": ("aa.climate", "1"),
+    "cp_climate": ("cp.climate", "1"), "cp_theme": ("cp.theme", "1"),
+    "cp_keepbt": ("cp.keepbt", "0"), "cp_stability": ("cp.stab", "1"),
+}
+FIXED_PROPS = {f"persist.danpung.{prop}" for prop, _ in FIXED.values()}
+FIXED_ROWS = tuple(f"{key}=".encode() for key in FIXED)
 POST_R2_PREFIXES = tuple(f"{k}=".encode() for k in (
     "cp_scale", "cp_dock", "cp_fps", "cp_vehicle", "cp_nav_db", "cp_stability", "aa_stock_lanes", "aa_roundabout", "boot_confirm", "warn_guard", "arrival_hold", "tunnel_guide", "tunnel_max_s", "tunnel_exit_s", "always_lanes"))
 POST_R2_TXN_PREFIXES = tuple(f"prop={p}:".encode() for p in f11.POST_R2_PROPS)
@@ -111,11 +118,11 @@ def comparable_rows(data):
     return b"".join(
         row for row in data.splitlines(keepends=True)
         if row not in (b"detail_log=on\n", b"detail_log=off\n")
-        and not row.startswith(POST_R2_PREFIXES)
+        and not row.startswith(POST_R2_PREFIXES + FIXED_ROWS + (b"projection.",))
     )
 
 
-def files(directory, r2_defaults=False):
+def files(directory):
     result = {p.name:p.read_bytes() for p in directory.iterdir() if p.is_file()}
     for name in ("settings.conf","settings.txn.old","settings.txn.new"):
         if name in result:
@@ -127,7 +134,8 @@ def files(directory, r2_defaults=False):
             row for row in result["settings.txn"].splitlines(keepends=True)
             if not row.startswith(POST_R2_TXN_PREFIXES)
         ]
-        result["settings.txn"] = b"".join(sorted(rows, key=lambda row: row.startswith(b"prop=persist.danpung.detail.log:")))
+        moved = tuple(f"prop={name}:".encode() for name in FIXED_PROPS | {"persist.danpung.detail.log"})
+        result["settings.txn"] = b"".join(sorted(rows, key=lambda row: row if row.startswith(moved) else b""))
     # r2 이후 추가된 속성은 전용 회귀 시험에서 전수 검증한다.
     result.pop("persist.danpung.detail.log",None)
     for prop in f11.POST_R2_PROPS:
@@ -142,27 +150,22 @@ def files(directory, r2_defaults=False):
         digest = hashlib.sha256(b"2:1\n" + body).hexdigest().encode()
         if header == b"# Danpung 2 1 " + digest and digest.startswith(prefix):
             del result["nav.active"]
-    if result.get("cpclimtheme1.migrated") == b"v=1\n":
-        del result["cpclimtheme1.migrated"]
-    if r2_defaults:
-        # Translate only the documented r2 reset value. Preserve the rollback journal's old state.
-        for key in ("settings.conf", "settings.txn.new"):
-            if key in result:
-                result[key] = result[key].replace(b"\ncp_climate=on\n", b"\ncp_climate=off\n")
-        if result.get("persist.danpung.cp.climate") == b"1":
-            result["persist.danpung.cp.climate"] = b"0"
-        if result.get("cpclimate.on") == b"on\n":
-            del result["cpclimate.on"]
+    for obsolete in ("cpclimtheme1.migrated", "cptheme1.migrated", "keepbt0.migrated"):
+        if result.get(obsolete) == b"v=1\n":
+            del result[obsolete]
+    # Native pins these process inputs. Compare the other preferences
+    # against the legacy shell and assert the fixed values independently.
+    for key in FIXED_PROPS | {"cpclimate.on", "cptheme.on", "aa_version"}:
+        result.pop(key, None)
     return result
 
 
 def snapshot(f, result):
     conf = f.conf / "settings.conf"
     debris = sorted(p.name for p in f.conf.iterdir() if p.name.startswith(("settings.txn", "settings.lock")))
-    legacy_reset = getattr(f, "r2_defaults", False)
-    data = files(f.conf, legacy_reset).get("settings.conf") if conf.exists() else None
+    data = files(f.conf).get("settings.conf") if conf.exists() else None
     return (comparable_rows(result.stdout),result.returncode,data,
-            files(f.disk, legacy_reset),files(f.live, legacy_reset),debris)
+            files(f.disk),files(f.live),debris)
 
 
 class DCoreParity(unittest.TestCase):
@@ -199,7 +202,6 @@ class DCoreParity(unittest.TestCase):
 
     def invoke(self, f, args, native, applet="ctl", **kwargs):
         f.checked_native = native
-        f.r2_defaults = not native and args == ["defaults"]
         command = [*self.arm, applet] if native else [f.mksh, f.manager / "control.sh"]
         if native and os.geteuid() != 0:
             command = ["unshare", "-Ur", *command]
@@ -208,7 +210,7 @@ class DCoreParity(unittest.TestCase):
             self.assertEqual(result.stderr, b"", (args, result))
         return result
 
-    def compare(self, args, prepare=None):
+    def compare(self, args, prepare=None, *, committed_projection=False):
         states = []
         for native in (False, True):
             with fixture() as f:
@@ -218,8 +220,30 @@ class DCoreParity(unittest.TestCase):
                 if prepare:
                     prepare(f)
                 result = self.invoke(f, args, native)
-                states.append((snapshot(f, result), files(f.conf, f.r2_defaults)))
+                if native and not result.returncode and args[0] in ("defaults", "set"):
+                    self.fixed_inputs(f)
+                if committed_projection:
+                    self.assertEqual(result.returncode, 0)
+                    expected = (b"cp_theme_gate=on\ncp_theme_state=wait_first\ncp_climate_gate=on\ncp_climate_state=not_ready\n"
+                                if native else b"cp_theme_gate=off\ncp_theme_state=off\ncp_climate_gate=off\ncp_climate_state=off\n")
+                    view = comparable_rows(result.stdout)
+                    self.assertIn(expected, view)
+                    if native:
+                        self.fixed_inputs(f)
+                    result.stdout = view.replace(expected, b"", 1)
+                states.append((snapshot(f, result), files(f.conf)))
         self.assertEqual(states[0], states[1], args)
+
+    def fixed_inputs(self, f):
+        conf = (f.conf / "settings.conf").read_text().splitlines()
+        self.assertEqual(len(conf), 24)
+        self.assertFalse(any(k.partition("=")[0] in {*FIXED, "cp_climate_theme"} for k in conf))
+        for key, (prop, value) in FIXED.items():
+            for folder in (f.live, f.disk):
+                self.assertEqual((folder / ("persist.danpung." + prop)).read_text(), value, key)
+        self.assertEqual((f.conf / "aa_version").read_bytes(), b"6.1\n")
+        for gate in ("cpclimate.on", "cptheme.on"):
+            self.assertEqual((f.conf / gate).read_bytes(), b"on\n")
 
     def cp_settings(self, f, climate, theme):
         conf = dict(row.split("=", 1) for row in (f.conf / "settings.conf").read_text().splitlines())
@@ -228,8 +252,8 @@ class DCoreParity(unittest.TestCase):
                 self.assertEqual(set(conf), set(tomllib.load(schema)["settings"]["public"]))
         else:
             self.assertEqual(len(conf), 20)
-        self.assertEqual((conf["cp_climate"], conf["cp_theme"]), (climate, theme))
-        self.assertEqual((f.conf / "cptheme1.migrated").read_bytes(), b"v=1\n")
+            self.assertEqual((conf["cp_climate"], conf["cp_theme"]), (climate, theme))
+            self.assertEqual((f.conf / "cptheme1.migrated").read_bytes(), b"v=1\n")
         for key, flag, desired in (("climate", "cpclimate.on", climate), ("theme", "cptheme.on", theme)):
             expected = b"1" if desired == "on" else b"0"
             self.assertEqual((f.conf / flag).is_file(), desired == "on")
@@ -264,8 +288,8 @@ class DCoreParity(unittest.TestCase):
                             result = self.invoke(f, ["set", "ar_dist_m", "350"], route == "native")
                             self.assertEqual(result.returncode, 0, result.stdout)
                         if route == "native":
-                            selected = climate if old is not None else "off"
-                            self.cp_settings(f, selected, selected)
+                            self.cp_settings(f, "on", "on")
+                            self.fixed_inputs(f)
                         else:
                             self.cp_settings(f, climate, theme)
 
@@ -273,14 +297,15 @@ class DCoreParity(unittest.TestCase):
         schema = ROOT / "src/d-native/schema/danpung_contract.toml"
         with schema.open("rb") as stream:
             settings = tomllib.load(stream)["settings"]
-        self.assertEqual((len(settings["public"]), len(settings["retired"])), (30, 22))
+        self.assertEqual((len(settings["public"]), len(settings["internal"]), len(settings["retired"])), (24, 6, 22))
         cleanup = set(settings["public"].values()) | set(settings["retired"].values()) | {settings["cleanup_alias"]}
+        cleanup.update(row["property"] for row in settings["internal"].values())
         self.assertEqual(len(cleanup), 53)
         self.assertEqual(settings["retired"]["cp_vehicle"], "persist.danpung.cp.vehicle")
         for route in ("install", "shell", "native"):
             with self.subTest(route=route), fixture() as f:
                 # 보관된 r1/F11 판정은 유지하고 네이티브는 53개, r2 셸 오라클은 38개 값을 스키마에서 읽는다.
-                f.expected = dict(f.expected)
+                f.expected = dict(f11.PropNameWritesTest.expected if route == "native" else f.expected)
                 for key, prop in settings["public"].items():
                     if route != "native" and prop in f11.POST_R2_PROPS:
                         continue
@@ -300,7 +325,7 @@ class DCoreParity(unittest.TestCase):
                     result = self.invoke(f, ["defaults"], route == "native")
                     self.assertEqual(result.returncode, 0, result.stdout)
                     f.assert_state()
-                self.cp_settings(f, "off" if route == "native" else "on", "off")
+                self.cp_settings(f, "on", "on" if route == "native" else "off")
 
     def test_carplay_display_and_audio_settings_roundtrip_and_validation(self):
         cases = (
@@ -361,38 +386,39 @@ class DCoreParity(unittest.TestCase):
                         (directory / guard).write_bytes(b"blocked")
                         (f.live / f"sys.danpung.{guard}").write_bytes(b"1")
                     result = self.invoke(f, cmd, native)
-                    self.assertEqual(result.returncode, 0, result.stdout)
-                    self.cp_settings(f, climate, theme)
+                    rejected = native and cmd[0] == "set"
+                    self.assertEqual(result.returncode != 0, rejected, result.stdout)
+                    self.cp_settings(f, "on" if native else climate, "on" if native else theme)
                     for guard, directory in (("cptheme.guard", f.conf), ("cpstd.guard", dipo)):
-                        cleared = reset or guard == "cpstd.guard"
+                        cleared = cmd[0] == "defaults" if native else reset or guard == "cpstd.guard"
                         self.assertEqual((directory / guard).exists(), not cleared)
                         self.assertEqual((f.live / f"sys.danpung.{guard}").read_bytes(),
                                          b"" if cleared else b"1")
 
-    def test_r4_default_pair_and_developer_split(self):
-        with fixture() as f:
-            for args, pair in ((["defaults"], ("off", "off")),
-                               (["set", "cp_climate_theme", "on"], ("on", "on")),
-                               (["set", "cp_climate_theme", "off"], ("off", "off")),
-                               (["set", "cp_climate", "on"], ("on", "on"))):
-                self.assertEqual(self.invoke(f, args, True).returncode, 0)
-                self.cp_settings(f, *pair)
-            for value in ("light", "dark", "auto"):
-                self.assertEqual(self.invoke(f, ["set", "cp_appearance", value], True).returncode, 0)
-                self.assertEqual((f.live / "persist.danpung.cp.appearance").read_text(), value)
-                self.cp_settings(f, "on", "on")
-            for key, value in (("cp_theme", "off"), ("cp_dock", "left"), ("cp_fps", "30")):
-                self.assertNotEqual(self.invoke(f, ["set", key, value], True).returncode, 0)
-                self.cp_settings(f, "on", "on")
-            self.developer(f)
-            self.assertEqual(self.invoke(f, ["set", "cp_theme", "off"], True).returncode, 0)
-            self.cp_settings(f, "on", "off")
-            self.assertEqual(self.invoke(f, ["set", "cp_appearance", "dark"], True).returncode, 0)
-            (f.conf / "dev.mode").unlink()
-            self.assertEqual(self.invoke(f, ["set", "ar_dist_m", "450"], True).returncode, 0)
-            self.cp_settings(f, "on", "on")
-            self.assertEqual((f.live / "persist.danpung.cp.appearance").read_text(), "dark")
-            self.assertEqual((f.conf / "cpclimtheme1.migrated").read_bytes(), b"v=1\n")
+    def test_fixed_inputs_reject_legacy_commands_in_both_modes(self):
+        for dev in (False, True):
+            with self.subTest(dev=dev), fixture() as f:
+                if dev:
+                    self.developer(f)
+                self.assertEqual(self.invoke(f, ["defaults"], True).returncode, 0)
+                self.fixed_inputs(f)
+                for key in (*FIXED, "cp_climate_theme"):
+                    for value in (("6.1", "1.6") if key == "aa_version" else ("off", "on")):
+                        self.assertNotEqual(self.invoke(f, ["set", key, value], True).returncode, 0)
+                        self.fixed_inputs(f)
+                for val in ("light", "dark", "auto"):
+                    self.assertEqual(self.invoke(f, ["set", "cp_appearance", val], True).returncode, 0)
+                    self.assertEqual((f.live / "persist.danpung.cp.appearance").read_text(), val)
+                    self.fixed_inputs(f)
+                for key, val in (("cp_dock", "left"), ("cp_fps", "30")):
+                    self.assertEqual(self.invoke(f, ["set", key, val], True).returncode == 0, dev)
+                if dev:
+                    (f.conf / "dev.mode").unlink()
+                    self.assertEqual(self.invoke(f, ["set", "ar_dist_m", "450"], True).returncode, 0)
+                    conf = (f.conf / "settings.conf").read_text().splitlines()
+                    self.assertIn("cp_dock=auto", conf)
+                    self.assertIn("cp_fps=60", conf)
+                self.fixed_inputs(f)
 
     def test_aa_lanes_persist_in_both_modes_and_idle_setting_is_retired(self):
         with fixture() as f:
@@ -416,7 +442,7 @@ class DCoreParity(unittest.TestCase):
 
             self.assertEqual(ctl("defaults").returncode, 0)
             check("off")
-            self.assertEqual(ctl("set", "aa_version", "1.6").returncode, 0)
+            self.assertNotEqual(ctl("set", "aa_version", "1.6").returncode, 0)
             self.assertEqual(ctl("set", "aa_stock_lanes", "on").returncode, 0)
             check("on")
             self.developer(f)
@@ -441,70 +467,74 @@ class DCoreParity(unittest.TestCase):
             self.assertEqual(ctl("defaults").returncode, 0)
             check("off")
 
-    def test_cp_stability_persists_in_normal_and_developer_modes(self):
+    def test_common_projection_inputs_repair_and_read_only_diagnostics(self):
         with fixture() as f:
             def ctl(*args):
                 return self.invoke(f, list(args), True)
-            key = "persist.danpung.cp.stab"
             conf = f.conf / "settings.conf"
-            def check(value):
-                expected = "1" if value == "on" else "0"
-                for directory in (f.live, f.disk):
-                    self.assertEqual((directory / key).read_text(), expected)
-                row = f"cp_stability={value}"
-                self.assertIn(row, conf.read_text().splitlines())
-                self.assertIn(row.encode(), ctl("ui-state").stdout.splitlines())
             product = f.live / "ro.build.product"
             product.write_text("NEEV.KOR.0000.V040.001.261103")
             (f.live / "ro.mobis.targetdir").write_text("/system/onebin/neev_kr")
-            self.assertIn(b"cp_stability=on", ctl("ui-state").stdout.splitlines())
             self.assertEqual(ctl("defaults").returncode, 0)
-            self.assertNotIn(b"cp_probe=", ctl("ui-state").stdout)
-            check("on")
-            self.assertNotEqual(ctl("cp-stability", "1").returncode, 0)
-            self.assertNotEqual(ctl("set", "cp_stability", "0").returncode, 0)
-            reply = ctl("cp-stability", "off")
-            self.assertEqual(reply.returncode, 0)
-            self.assertIn("다음 무선 CarPlay 연결".encode(), reply.stdout)
-            check("off")
-            for value in ("on", "off"):
-                self.assertEqual(ctl("set", "cp_climate_theme", value).returncode, 0)
-                self.cp_settings(f, value, value)
-                check("off")
-            self.developer(f)
-            self.assertIn(b"cp_probe=off", ctl("ui-state").stdout.splitlines())
-            check("off")
-            self.assertEqual(ctl("set", "cp_stability", "on").returncode, 0)
-            check("on")
-            for c, t in (("off", "off"), ("on", "off"), ("on", "on")):
-                self.assertEqual(ctl("set", "cp_climate", c).returncode, 0)
-                self.assertEqual(ctl("set", "cp_theme", t).returncode, 0)
-                self.cp_settings(f, c, t)
+            for dev in (False, True):
+                if dev:
+                    self.developer(f)
+                ui = ctl("ui-state").stdout.splitlines()
+                self.assertIn(b"cp_stability=on", ui)
+                self.assertEqual(b"cp_probe=off" in ui, dev)
+                self.fixed_inputs(f)
                 saved = conf.read_bytes()
-                self.assertEqual(ctl("cp-stability", "off").returncode, 0)
-                check("off")
-                self.assertEqual(conf.read_bytes(), saved.replace(b"cp_stability=on", b"cp_stability=off"))
-                self.assertEqual(ctl("cp-stability", "on").returncode, 0)
-                check("on")
+                for old in ("on", "off", "1", "0"):
+                    self.assertNotEqual(ctl("cp-stability", old).returncode, 0)
+                    self.assertNotEqual(ctl("set", "cp_stability", old).returncode, 0)
                 self.assertEqual(conf.read_bytes(), saved)
-            self.assertEqual(ctl("cp-stability", "off").returncode, 0)
+                # Stale file, IPC properties and gates can disagree after a failed update.
+                with conf.open("a") as stream:
+                    stream.write("cp_climate_theme=off\ncp_stability=off\nCP_KEEPBT = on\n"
+                                 "CP_THEME=off\ncp_climate=off\naa_version=1.6\naa_climate=off\n")
+                for prop, value in FIXED.values():
+                    for directory in (f.live, f.disk):
+                        (directory / ("persist.danpung." + prop)).write_text("1" if value == "0" else "0")
+                for gate in ("cpclimate.on", "cptheme.on", "aa_version"):
+                    (f.conf / gate).unlink()
+                (f.conf / "cptheme.guard").write_text("guarded")
+                (f.live / "persist.danpung.aa.version").write_text("x-do-not-export")
+                before = conf.read_bytes()
+                report = ctl("diag", "conn").stdout
+                self.assertNotIn(b"x-do-not-export", report)
+                # Old property residue is visible only as raw diagnostic data.
+                view = ctl("ui-state").stdout.splitlines()
+                self.assertIn(b"cp_stability=on", view)
+                self.assertIn(b"cp_keepbt=off", view)
+                self.assertIn(b"projection.cp_stability=off", report)
+                self.assertIn(b"projection.cp_keepbt=on", report)
+                self.assertIn(b"projection.aa_version=?", report)
+                self.assertIn(b"projection.gates=1.6,0,0", report)
+                self.assertEqual(conf.read_bytes(), before)
+                self.assertEqual(ctl("set", "aa_dpi", "216").returncode, 0)
+                self.fixed_inputs(f)
+                self.assertEqual((f.conf / "cptheme.guard").read_text(), "guarded")
+                self.assertEqual(conf.read_bytes(), saved)
+                lines = ctl("diag", "conn").stdout.splitlines()
+                for key, (_, raw) in FIXED.items():
+                    value = {"0": "off", "1": "on"}.get(raw, raw)
+                    self.assertIn(f"projection.{key}={value}".encode(), lines)
+                self.assertIn(b"projection.gates=6.1,1,1", lines)
             self.assertEqual(ctl("dev-off").returncode, 0)
-            check("off")
-            (f.live / key).unlink()
+            (f.live / "persist.danpung.cp.stab").unlink()
             self.assertEqual(ctl("reconcile").returncode, 0)
-            check("off")
+            self.fixed_inputs(f)
             product.write_text("NEEV.KOR.0000.V041.001.261103")
-            saved = conf.read_bytes()
+            before = conf.read_bytes()
             self.assertNotIn(b"cp_stability=", ctl("ui-state").stdout)
             self.assertNotEqual(ctl("cp-stability", "on").returncode, 0)
             self.assertNotEqual(ctl("set", "cp_stability", "on").returncode, 0)
-            self.assertEqual(conf.read_bytes(), saved)
+            self.assertEqual(conf.read_bytes(), before)
             product.write_text("ECOHMC.KOR.S5W_M.V040.001.261103")
-            check("off")
             self.assertEqual(ctl("defaults").returncode, 0)
-            check("on")
+            self.fixed_inputs(f)
 
-    def test_registered_projection_switches_agree_with_eight_firmware_profiles(self):
+    def test_registered_projection_switches_agree_with_nine_firmware_profiles(self):
         import json
         from tools import package_format as fmt
 
@@ -517,6 +547,7 @@ class DCoreParity(unittest.TestCase):
             secondary = f.live / "ro.mobis.onebindir"
             (f.live / "sys.danpung.accstop").write_text("0")
             (f.root / "proc/uptime").write_text("123.45 100.00")
+            self.assertEqual(ctl("defaults").returncode, 0)
             seen = set()
             for key, pid in fmt.OFFICIAL_PROFILES.items():
                 profile = json.loads((ROOT / "profiles" / pid / "profile.json").read_bytes())
@@ -530,9 +561,10 @@ class DCoreParity(unittest.TestCase):
                         self.assertEqual(ctl("light-test", "on").returncode, 0)
                         self.assertEqual((f.live / "sys.danpung.lighttest").read_text(), "123450")
                         self.assertEqual(ctl("light-test", "off").returncode, 0)
-                        self.assertEqual(ctl("cp-stability", "off").returncode, 0)
-                        self.assertEqual((f.live / "persist.danpung.cp.stab").read_text(), "0")
-                        self.assertEqual(ctl("cp-stability", "on").returncode, 0)
+                        self.assertNotEqual(ctl("cp-stability", "off").returncode, 0)
+                        self.assertNotEqual(ctl("cp-stability", "on").returncode, 0)
+                        self.assertIn(b"cp_stability=on", ctl("ui-state").stdout.splitlines())
+                        self.fixed_inputs(f)
                 for bad in ("unknown_kr", "ax1_kr" if model != "ax1_kr" else "nx4_kr"):
                     secondary.write_text(bad)
                     self.assertNotEqual(ctl("light-test", "on").returncode, 0)
@@ -568,7 +600,7 @@ class DCoreParity(unittest.TestCase):
             (f.live / "ro.build.product").write_text("NEEV.KOR.0000.V040.001.261103")
             (f.live / "ro.mobis.targetdir").write_text("/system/onebin/neev_kr")
             self.assertEqual(ctl("defaults").returncode, 0)
-            self.assertEqual(ctl("set", "aa_climate", "on").returncode, 0)
+            self.assertNotEqual(ctl("set", "aa_climate", "on").returncode, 0)
             self.assertEqual(ctl("set", "aa_dpi", "160").returncode, 0)
             saved = (f.conf / "settings.conf").read_bytes()
             for expires in ("123", "304", "0", "-5", "0124", "1234-unsafe", ""):
@@ -584,11 +616,10 @@ class DCoreParity(unittest.TestCase):
                 self.assertIn(line, state)
             self.assertEqual((f.conf / "settings.conf").read_bytes(), saved)
             (f.live / key).write_text("200")
-            self.assertEqual(ctl("set", "aa_climate", "off").returncode, 0)
-            self.assertEqual((f.live / key).read_text(), "")
-            self.assertEqual((f.live / "sys.danpung.aaclimate").read_text(), "")
-            self.assertEqual(ctl("set", "aa_climate", "on").returncode, 0)
-            (f.live / key).write_text("200")
+            for action in ("off", "on"):
+                self.assertNotEqual(ctl("set", "aa_climate", action).returncode, 0)
+                self.assertEqual((f.live / key).read_text(), "200")
+                self.assertEqual((f.live / "sys.danpung.aaclimate").read_text(), "paused")
             self.assertEqual(ctl("defaults").returncode, 0)
             self.assertEqual((f.live / key).read_text(), "")
 
@@ -632,9 +663,9 @@ class DCoreParity(unittest.TestCase):
                 self.assertEqual(self.invoke(f, ["defaults"], native).returncode, 0)
                 conf = (f.conf / "settings.conf").read_bytes()
                 (f.conf / "settings.txn.old").write_bytes(conf)
-                (f.conf / "settings.txn.new").write_bytes(conf.replace(b"cp_theme=off", b"cp_theme=on"))
+                (f.conf / "settings.txn.new").write_bytes(conf.replace(b"ar_dist_m=350", b"ar_dist_m=500"))
                 (f.conf / "settings.txn").write_text(
-                    f"op=set\nold_conf=present\ntouch_cp=1\nold_cpc={0 if native else 1}\nold_theme=0\n"
+                    f"op=set\nold_conf=present\ntouch_cp=1\nold_cpc=1\nold_theme=0\n"
                     "prop=persist.danpung.cp.theme:1:0\n")
                 (f.conf / "cptheme.on").write_bytes(b"on\n")
                 (f.live / "persist.danpung.cp.theme").write_bytes(b"1")
@@ -643,7 +674,10 @@ class DCoreParity(unittest.TestCase):
                 guard.parent.mkdir(parents=True, exist_ok=True)
                 guard.write_bytes(b"blocked")
                 self.assertEqual(self.invoke(f, ["ui-state"], native).returncode, 0)
-                self.cp_settings(f, "off" if native else "on", "off")
+                self.cp_settings(f, "on", "off")
+                if native:
+                    self.assertEqual(self.invoke(f, ["set", "aa_dpi", "216"], True).returncode, 0)
+                    self.fixed_inputs(f)
                 self.assertEqual(guard.read_bytes(), b"blocked")
                 self.assertFalse((f.conf / "settings.txn").exists())
 
@@ -661,7 +695,7 @@ class DCoreParity(unittest.TestCase):
                             "prop=persist.danpung.ar.dist:0:350\n")
                         (f.live / "persist.danpung.ar.dist").write_text("500")
                         (f.disk / "persist.danpung.ar.dist").write_text("500")
-                    self.compare(["ui-state"], prepare)
+                    self.compare(["ui-state"], prepare, committed_projection=committed)
 
     def test_settings_sh_live_owner_and_native_waiter(self):
         with fixture() as f:
@@ -861,6 +895,34 @@ class DCoreParity(unittest.TestCase):
             result = self.invoke(f, ["start"], True)
             self.assertEqual((result.returncode, result.stdout), (0, "이미 기록 중입니다.\n".encode()))
             self.assertFalse((f.root / "data/nemesis/danpung-log/run/lock").exists())
+
+    def test_front_seat_diagnostic_and_installed_build_are_read_only(self):
+        with fixture() as f:
+            def ctl(*args):
+                result = self.invoke(f, list(args), True)
+                self.assertEqual(result.returncode, 0)
+                return dict(line.split("=", 1) for line in result.stdout.decode().splitlines() if "=" in line)
+            before = (f.conf / "settings.conf").read_bytes() if (f.conf / "settings.conf").is_file() else None
+            report = ctl("diag", "climate")
+            self.assertEqual(report["seat.backend"], "none")
+            for seat in ("driver", "passenger"):
+                self.assertEqual(report[f"seat.{seat}.reason"], "unavailable")
+            (f.conf / "DClimate.off").touch()
+            self.assertEqual(ctl("diag", "climate")["seat.driver.reason"], "disabled")
+            self.assertNotEqual(self.invoke(f, ["diag", "climate", "on"], True).returncode, 0)
+            target = f.manager.parent / "BUILD"
+            info = "danpung-1.0.2-r7 variant=native tier=fast-test native_test=1 wave=1.0.2-r7\n"
+            revision = {k: c * 40 for k,c in zip(("commit","product_commit","test_commit"),"abc")}
+            record = info + " ".join(f"{k}={v}" for k,v in revision.items()) + "\n"
+            target.write_text(record)
+            for action in ("ui-state", "sysinfo"):
+                values = ctl(action)
+                self.assertEqual(values["build_tier"], "fast-test")
+                self.assertEqual({k: values.get(k) for k in revision}, revision)
+            target.write_text(record + "junk=NEVER\n")
+            self.assertNotIn("product_commit", ctl("ui-state"))
+            self.assertEqual(ctl("ui-state")["build_tier"], "unknown")
+            self.assertEqual(before, (f.conf / "settings.conf").read_bytes() if (f.conf / "settings.conf").is_file() else None)
 
     def test_wifi_diagnostic_reads_current_dongles_without_log_or_dev(self):
         with fixture() as f:
@@ -1105,6 +1167,19 @@ class DCoreParity(unittest.TestCase):
                         self.assertIn(("cp_mode_live=" + expected).encode(), result.stdout.splitlines())
                         self.assertNotIn(b"USER_SECRET", result.stdout)
 
+    def test_cp_view_is_validated_and_separate_from_negotiated_mode(self):
+        with fixture() as f:
+            for view in ("compact", "split", "wide", "pending", "", "secret", "split;wide"):
+                with self.subTest(view=view):
+                    (f.live / "sys.danpung.cpview").write_text(view)
+                    result = self.invoke(f, ["ui-state"], True)
+                    self.assertEqual(result.returncode, 0)
+                    entries = result.stdout.decode().splitlines()
+                    actual = [row for row in entries if row.startswith("cp_view=")]
+                    self.assertEqual(actual, ["cp_view=" + view] if view in
+                                     ("compact", "split", "wide", "pending") else [])
+                    self.assertIn("cp_mode_live=unknown", entries)
+
     def test_post_and_preun_carplay_files(self):
         with fixture() as f:
             # 실제 ELF에서 post·preun 설치/갱신 경로를 재생한다.
@@ -1127,7 +1202,9 @@ class DCoreParity(unittest.TestCase):
             self.assertEqual(self.invoke(f,["post"],True,applet="hook").returncode,0)
             self.assertEqual({p.name for p in dipo.glob("cpc-vs-*")}, {"cpc-vs-2.key", "cpc-vs-2.key.tmp"})
             marker = f.conf / "cptheme1.migrated"
-            self.assertEqual(marker.read_text(), "v=1\n")
+            self.assertFalse(marker.exists())
+            marker.write_text("v=1\n")  # legacy receipt is preserved
+            self.fixed_inputs(f)
             for name in ("d_carplay.loading", "d_carplay.starts.new", "d_carplay.lock", "other"):
                 (iap2 / name).touch()
             guard = dipo / "cpstd.guard"
@@ -1869,6 +1946,26 @@ class DCoreParity(unittest.TestCase):
             self.assertEqual(values["raw_log"], "off")
             self.assertEqual(values["conf"], "absent")
 
+    def test_fixed_inputs_reject_links_before_any_setting_write(self):
+        for gate in ("aa_version", "cpclimate.on", "cptheme.on"):
+            with self.subTest(gate=gate), fixture() as f:
+                self.assertEqual(self.invoke(f, ["defaults"], True).returncode, 0)
+                self.fixed_inputs(f)
+                outside = f.root / "other"
+                outside.write_bytes(b"6.1\n")
+                slot = f.conf / gate
+                slot.unlink()
+                slot.symlink_to(outside)
+                saved = (f.conf / "settings.conf").read_bytes()
+                before = {p.name: p.read_bytes() for p in f.disk.iterdir()}
+                for cmd in (["set", "aa_dpi", "160"], ["defaults"]):
+                    self.assertNotEqual(self.invoke(f, cmd, True).returncode, 0)
+                    self.assertTrue(slot.is_symlink(), "rollback must not remove an unowned entry")
+                    self.assertEqual(outside.read_bytes(), b"6.1\n")
+                    self.assertEqual((f.conf / "settings.conf").read_bytes(), saved)
+                    self.assertEqual({p.name: p.read_bytes() for p in f.disk.iterdir()}, before)
+                    self.assertFalse((f.conf / "settings.txn").exists())
+
     def test_native_module_reset_waits_for_shell_settings_lock(self):
         with fixture() as f:
             flag = f.conf / "DHealth.off"
@@ -1958,7 +2055,8 @@ class DCoreParity(unittest.TestCase):
             dest.parent.mkdir(parents=True)
             dest.write_bytes(odex)
         h.executable(h.commands / "md5", 'exec md5sum "$@"')
-        (patch_dir / "table").write_text(f"{target} - {digest} {digest}\n")
+        # NEMESIS uses LP_OUT + target in column two, including farmed rows.
+        (patch_dir / "table").write_text(f"{target} /data/nemesis/livepatch/out{target} {digest} {digest}\n")
         (h.bin / "livepatch-targets.txt").write_text(f"farmed {target} -\n")
         for package in ("danpung", "korea.projection"):
             pkg_status = patch_dir / "pkg" / package / "status"
@@ -2109,7 +2207,20 @@ class DCoreParity(unittest.TestCase):
 
 def _case(command):
     def check(self):
-        self.compare(command.split())
+        args = command.split()
+        if args[0] == "set" and args[1] in FIXED:
+            for native in (False, True):
+                with fixture() as f:
+                    self.developer(f)
+                    if args[1] == "aa_climate":
+                        (f.conf / "aa_version").write_bytes(b"6.1\n")
+                    before = [(p.name, p.read_bytes()) for p in f.conf.iterdir() if p.is_file()]
+                    result = self.invoke(f, args, native)
+                    self.assertEqual(result.returncode != 0, native, command)
+                    if native:
+                        self.assertEqual(before, [(p.name, p.read_bytes()) for p in f.conf.iterdir() if p.is_file()])
+        else:
+            self.compare(args)
     return check
 
 

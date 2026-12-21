@@ -240,7 +240,7 @@ pub(super) fn ui() {
         j.state, j.kind, j.rc, j.unread as u8
     );
     settings::ui();
-    replyln!("build_tier={}", crate::hooks::release_tier());
+    reply_raw!("{}", crate::hooks::build_receipt());
     replyln!("boot_notice={}", crate::startup::status());
     let dir = path(CONF);
     replyln!(
@@ -416,6 +416,10 @@ fn link_snapshot() {
 pub(super) fn diag(kind: &str) {
     replyln!("recording={}", jobs::filter_live() as u8);
     if kind == "conn" {
+        reply_raw!("{}", super::settings::projection_inputs());
+        if let Some(detail) = crate::hub::last_return() {
+            replyln!("return_trace={detail}");
+        }
         link_snapshot()
     }
     let Some(seg) = segments().pop() else { return };

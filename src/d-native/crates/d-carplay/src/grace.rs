@@ -340,10 +340,11 @@ mod tests {
         assert_eq!(sender_budget_ms(10, u64::MAX, 9), 0);
     }
 
+    // 대기 시간, poll 반환값, recv 반환값
+    type ClockEvent = (u32, Result<(), i32>, Result<usize, i32>);
     struct Clock {
         now: u32,
-        // 대기 시간, poll 반환값, recv 반환값
-        events: VecDeque<(u32, Result<(), i32>, Result<usize, i32>)>,
+        events: VecDeque<ClockEvent>,
         next_read: Result<usize, i32>,
         reads: u32,
     }

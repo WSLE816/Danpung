@@ -76,7 +76,7 @@ pub fn publish(source: i32, flags: i32, seq: i32, generation: i64) -> i32 {
         ms,
         generation: generation as u64,
     };
-    if !event.valid() || event.source > 8 {
+    if !event.valid() || event.source == 9 {
         return 0;
     }
     if send_snapshot(&event.words()) {

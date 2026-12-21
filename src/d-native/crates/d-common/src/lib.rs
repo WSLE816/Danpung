@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks))]
 /// danpung_contract.toml에서 생성한 설정·공조 통신·CarPlay 계약 상수.
 pub mod contract_generated;
+pub mod firmware;
 pub mod hub;
 mod hash;
 pub use hash::{crc32, sha256, Sha256Blocks};
@@ -19,6 +20,11 @@ pub const TBT_FRAME_BYTES: usize = 40;
 /// DCore discarded the entire stale frame before touching the OEM bridge.
 /// No local replay, success receipt, or post-submission cooldown is warranted.
 pub const TBT_SUPERSEDED: u8 = 4;
+
+/// One build flag for the initial wireless transport and its diagnostic.
+/// The mirrored legacy property is never a fallback source of policy.
+pub const CP_STABILITY: bool =
+    matches!(contract_generated::settings::CP_STABILITY.default.as_bytes(), b"on");
 
 /// Immutable, explicitly confirmed model/firmware pairs. Used by the wireless
 /// CarPlay transport and developer controls. A generic install match is not

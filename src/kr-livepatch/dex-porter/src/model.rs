@@ -16,6 +16,12 @@ pub struct Symbols<T> {
     index: HashMap<T, Id>,
 }
 impl<T: Hash + Eq + Clone> Symbols<T> {
+    fn rollback(&mut self, len: usize) {
+        for added in self.items.drain(len..) {
+            self.index.remove(&added);
+        }
+    }
+
     pub fn intern(&mut self, v: T) -> Id {
         if let Some(&i) = self.index.get(&v) {
             return i;
@@ -51,6 +57,25 @@ pub struct Pool {
     pub methods: Symbols<Member>,
 }
 impl Pool {
+    // Preparation interns names and references but never rewrites an existing
+    // symbol. An unsuccessful probe cannot leave its imports for the next one.
+    pub fn try_extend<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let mark = (
+            self.strings.items.len(),
+            self.protos.items.len(),
+            self.fields.items.len(),
+            self.methods.items.len(),
+        );
+        let result = f(self);
+        if result.is_err() {
+            self.methods.rollback(mark.3);
+            self.fields.rollback(mark.2);
+            self.protos.rollback(mark.1);
+            self.strings.rollback(mark.0);
+        }
+        result
+    }
+
     pub fn sid(&mut self, b: &[u8]) -> Id {
         self.strings
             .index
@@ -325,6 +350,61 @@ pub fn width(u: &[u32], p: usize) -> Result<usize> {
         return Err("instruction overrun".into());
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod symbol_tests {
+    use super::*;
+
+    #[test]
+    fn failed_rule_discards_only_its_imports_and_reuses_ids() {
+        let mut pool = Pool::default();
+        let owner = pool.sid(b"LStock;");
+        let counts = |p: &Pool| {
+            [
+                p.strings.items.len(),
+                p.protos.items.len(),
+                p.fields.items.len(),
+                p.methods.items.len(),
+            ]
+        };
+        let extend = |p: &mut Pool, name: &[u8]| {
+            let name = p.sid(name);
+            let sig = p.protos.intern(Proto {
+                ret: owner,
+                args: vec![owner],
+            });
+            let field = p.fields.intern(Member {
+                owner,
+                name,
+                sig: owner,
+            });
+            let method = p.methods.intern(Member { owner, name, sig });
+            (name, sig, field, method)
+        };
+        let existing = extend(&mut pool, b"saved");
+        let before = counts(&pool);
+        let failed = pool.try_extend(|p| {
+            assert_eq!(existing, extend(p, b"saved"));
+            let temp = p.sid(b"LRejected;");
+            p.protos.intern(Proto {
+                ret: temp,
+                args: vec![],
+            });
+            extend(p, b"rejected");
+            Err::<(), _>("role mismatch".to_owned())
+        });
+        assert!(failed.is_err());
+        assert_eq!(counts(&pool), before);
+        assert_eq!(pool.lookup("LRejected;"), None);
+        assert_eq!(pool.lookup("rejected"), None);
+        assert_eq!(existing, extend(&mut pool, b"saved"));
+        let accepted = pool.try_extend(|p| Ok(extend(p, b"accepted"))).unwrap();
+        assert_eq!(accepted, (2, existing.1, 1, 1));
+        assert_eq!(pool.text(pool.methods[accepted.3].name), "accepted");
+        assert_eq!(pool.text(pool.fields[accepted.2].name), "accepted");
+        assert_eq!(extend(&mut pool, b"rejected"), (3, existing.1, 2, 2));
+    }
 }
 
 #[cfg(test)]

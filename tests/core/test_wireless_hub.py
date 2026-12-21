@@ -26,6 +26,9 @@ class HubClient {
             String[] a = line.split(" ");
             if (a.length == 3)
                 WirelessPolicy.publish(Integer.parseInt(a[0]), Long.parseLong(a[1]), Integer.parseInt(a[2]));
+            if (a.length == 4)
+                WirelessPolicy.buttons(Integer.parseInt(a[0]), Integer.parseInt(a[1]),
+                        Integer.parseInt(a[2]), Integer.parseInt(a[3]));
             System.out.println((WirelessPolicy.permitsAuto(1) ? "C" : "-")
                     + (WirelessPolicy.permitsAuto(2) ? "A" : "-"));
         }
@@ -262,6 +265,94 @@ class HubContract(unittest.TestCase):
         self.assertEqual(prop.read_text().split(";")[5], "0", "an idle publisher cannot repair a lost release")
         self.assertEqual(send(cp), "CA")
         check_notices(4)  # no notification after verified export or explicit deletion
+
+        def request(command, wanted):
+            deadline = time.monotonic() + 5
+            while True:
+                with socket.socket(socket.AF_UNIX) as peer:
+                    peer.settimeout(2)
+                    peer.connect("\0danpung.hub.v1")
+                    peer.sendall(command)
+                    result = peer.recv(768).decode()
+                if result.startswith(wanted):
+                    return result
+                if time.monotonic() >= deadline or command == b"DMM1":
+                    self.fail((wanted, result))
+                time.sleep(.04)
+
+        # A synthetic procfs tree contains no real client memory. The same
+        # developer-only trial is replayed on host and packaged ARM DCore.
+        request(b"DMM1", "memory idle")
+        dev = base / "data/nemesis/danpung-control/dev.mode"
+        dev.parent.mkdir(parents=True, exist_ok=True)
+        build = base / "data/nemesis/apps/danpung/BUILD"
+        build.parent.mkdir(parents=True, exist_ok=True)
+        build.write_text("probe tier=fast-test\n")
+        dev.write_text("v=1 build=probe\n")
+        path = base / "system/lib/libDAA.so"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"fixture only")
+        file = path.stat()
+        smaps = base / str(aa.pid) / "smaps"
+
+        def sample(n):
+            smaps.write_text(f"1000-4000 r-xp 00000000 {os.major(file.st_dev):x}:{os.minor(file.st_dev):x} "
+                             f"{file.st_ino} /system/lib/libDAA.so\n"
+                             f"Rss: {n} kB\nPss: {n-2} kB\nShared_Clean: 4 kB\nShared_Dirty: 0 kB\n"
+                             f"Private_Clean: {n-4} kB\nPrivate_Dirty: 0 kB\n")
+
+        request(b"DMM2", "memory idle")
+        request(b"DMM1", "memory waiting,0,0,0")
+        sample(8)
+        send(pp2, "10 0 496")  # EV6 mixed signatures, one match
+        request(b"DHL1", "layout 496")
+        send(aa, "11 0 1")
+        send(aa, "2 80 17")
+        send(aa, "11 80 2")
+        send(aa, "11 80 9")
+        send(aa, "11 80 10")
+        send(aa, "13 3 3 1")
+        request(b"DHB1", "buttons 2,3,12582913,")
+        request(b"DHT1", "timeline 2,1,1,0,0,")
+        first = request(b"DMM2", "memory waiting,1,2,16")
+        self.assertIn(" 8,4,4,6 ", first)
+        send(aa, "2 81 0")
+        status("s2=81,")
+        self.assertEqual(request(b"DHB1", "buttons"), "buttons")
+        send(aa, "2 82 17")
+        request(b"DMM2", "memory waiting,2,2,16")
+        send(aa, "2 83 0")
+        sample(12)
+        send(aa, "2 84 17")
+        send(aa, "11 84 10")
+        measured = request(b"DMM2", "memory done,3,2,16")
+        self.assertIn(" 8,4,4,6 ", measured)
+        self.assertIn(" 12,4,8,10 ", measured)
+        self.assertNotIn("/", measured)
+        print("memory synthetic", measured)
+        dev.unlink()
+        request(b"DMM2", "memory idle")
+        request(b"DMM1", "memory idle")
+        request(b"DMM3", "memory idle")
+
+        # App callback / JNI / daemon. The second start deliberately misses an
+        # END. An unchanged reading is valid only after a fresh callback.
+        send(aa, "2 85 0")
+        status("s2=85,")
+        for proc, owner in ((aa, 2), (cp, 3)):
+            view = str(owner + 11) + " 3 3 1"
+            send(proc, f"{owner} 90 17")
+            send(proc, view)
+            request(b"DHB1", f"buttons {owner},3,12582913,")
+            send(proc, f"{owner} 91 17")
+            status(f"s{owner}=91,")
+            self.assertEqual(request(b"DHB1", "buttons"), "buttons")
+            send(proc, view)
+            request(b"DHB1", f"buttons {owner},3,12582913,")
+            send(proc, f"{owner} 92 0")
+            status(f"s{owner}=92,")
+            self.assertEqual(request(b"DHB1", "buttons"), "buttons")
+
 
 
 if __name__ == "__main__":

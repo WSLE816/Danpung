@@ -309,6 +309,7 @@ public final class VsChannelSecurityTest {
             DanpungClimate.dir = filesDir;
             DanpungClimate.activeClimateFlag = climateFlag;
             DanpungClimate.activeThemeFlag = themeFlag;
+            DanpungClimate.projectionWidthPx = 1920;
             DanpungClimate.carplayOverride = 1;
             DanpungClimate.rail = null;
             android.os.SystemProperties.set(DanpungClimate.PROP_ON, "1");

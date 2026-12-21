@@ -42,45 +42,32 @@ public final class DanpungNav {
      * Counts in an incomplete scan are a prefix and must never be interpreted as proof of absence.
      */
     public static final class Diagnostics {
+        // Private, immutable copy from libDAA: header, one count per observed
+        // step, then (level, field, wire, count) for each distinct unknown.
+        private static final int HEADER = 12;
+        private static final int[] UNAVAILABLE = {DIAG_UNAVAILABLE, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        private final int[] counts;
         public final long sequence;
         public final int kind, length, scanStatus, parseStatus, failureLevel;
         public final int wireFields, stepFields, unknownFields, destinationFields;
         public final boolean unknownOverflow;
-        public final List<StepShape> steps;
-        public final List<FieldShape> unknown;
-        private Diagnostics(long seq, int k, int len, int scan, int parsed, int level,
-                            int fields, int stepCount, int unknownCount, int destinationCount, boolean overflow,
-                            List<StepShape> s, List<FieldShape> u) {
-            sequence = seq; kind = k; length = len; scanStatus = scan; parseStatus = parsed;
-            failureLevel = level; wireFields = fields; stepFields = stepCount;
-            unknownFields = unknownCount; destinationFields = destinationCount;
-            unknownOverflow = overflow; steps = s; unknown = u;
-        }
-        private Diagnostics parsed(int status) {
-            return new Diagnostics(sequence, kind, length, scanStatus, status, failureLevel,
-                    wireFields, stepFields, unknownFields, destinationFields, unknownOverflow, steps, unknown);
-        }
-    }
+        final int directions, shapes, recommendations, stepCount, tagCount;
 
-    public static final class StepShape {
-        public final int laneFields;
-        public final List<LaneShape> lanes;
-        private StepShape(int count, List<LaneShape> values) { laneFields = count; lanes = frozen(values); }
-    }
-    public static final class LaneShape {
-        public final int directionFields;
-        public final List<DirectionShape> directions;
-        private LaneShape(int count, List<DirectionShape> values) { directionFields = count; directions = frozen(values); }
-    }
-    public static final class DirectionShape {
-        public final int shapeFields, recommendationFields;
-        private DirectionShape(int shapes, int recommendations) {
-            shapeFields = shapes; recommendationFields = recommendations;
+        private Diagnostics(long seq, int k, int len, int parsed, int[] scan) {
+            if (scan == null || scan.length < HEADER || scan[0] < DIAG_COMPLETE || scan[0] > DIAG_LIMIT
+                    || scan[10] < 0 || scan[10] > MAX_STEPS || scan[11] < 0 || scan[11] > MAX_DIAGNOSTIC_UNKNOWN
+                    || scan.length != HEADER + scan[10] + 4 * scan[11]) scan = UNAVAILABLE;
+            sequence = seq; kind = k; length = len; parseStatus = parsed; counts = scan;
+            scanStatus = scan[0]; failureLevel = scan[1]; wireFields = scan[2]; stepFields = scan[3];
+            unknownFields = scan[4]; destinationFields = scan[5]; unknownOverflow = scan[6] != 0;
+            directions = scan[7]; shapes = scan[8]; recommendations = scan[9];
+            stepCount = scan[10]; tagCount = scan[11];
         }
-    }
-    public static final class FieldShape {
-        public final int level, number, wire, count;
-        private FieldShape(int l, int n, int w, int c) { level = l; number = n; wire = w; count = c; }
+        int laneFields(int step) { return counts[HEADER + step]; }
+        int tagLevel(int i) { return counts[HEADER + stepCount + 4 * i]; }
+        int tagNumber(int i) { return counts[HEADER + stepCount + 4 * i + 1]; }
+        int tagWire(int i) { return counts[HEADER + stepCount + 4 * i + 2]; }
+        int tagRepeats(int i) { return counts[HEADER + stepCount + 4 * i + 3]; }
     }
 
     private DanpungNav() { }
@@ -284,6 +271,12 @@ public final class DanpungNav {
         Diagnostics diagnostics;
     }
 
+    // The standalone domain JAR has no Android loader. GPM supplies its
+    // stateless observer with the call, without changing global parser state.
+    interface ShapeCounter {
+        int[] scan(int kind, byte[] bytes);
+    }
+
     public static boolean isEvent(int event) { return event >= BEGIN && event <= INVALID; }
 
     /**
@@ -292,11 +285,11 @@ public final class DanpungNav {
      */
     public static int accept(Object receiver, String text, int side, int event,
                              int angle, int number, long now) {
-        return accept(receiver, text, side, event, angle, number, now, false);
+        return accept(receiver, text, side, event, angle, number, now, false, null);
     }
 
     static synchronized int accept(Object receiver, String text, int side, int event,
-                                    int angle, int number, long now, boolean inTunnel) {
+                                    int angle, int number, long now, boolean inTunnel, ShapeCounter counter) {
         if (!isEvent(event)) return NOT_EVENT;
         if (receiver == null || now < 0) return REJECTED;
         Stream s = STREAMS.get(receiver);
@@ -343,17 +336,16 @@ public final class DanpungNav {
             CRC32 crc = new CRC32();
             crc.update(a.bytes);
             if ((int) crc.getValue() != a.crc) return reject(s);
-            // Diagnostic limits/failures are isolated from the original acceptance decision.
-            Diagnostics diagnostic = inspectSafely(a.kind, a.bytes);
+            // The semantic verdict must not depend on availability or limits of the diagnostic scan.
             int accepted;
             try {
                 accepted = apply(s, a.kind, a.bytes, now, inTunnel);
             } catch (Throwable invalid) {
                 reject(s);
-                s.diagnostics = parsedSafely(diagnostic, REJECTED);
+                s.diagnostics = inspectSafely(a.kind, a.bytes, REJECTED, counter);
                 return REJECTED;
             }
-            s.diagnostics = parsedSafely(diagnostic, accepted);
+            s.diagnostics = inspectSafely(a.kind, a.bytes, accepted, counter);
             s.assembly = null;
             s.commitKind = a.kind; s.commitLength = a.length; s.commitCrc = a.crc; s.commitAt = now;
             s.committed = true;
@@ -429,191 +421,33 @@ public final class DanpungNav {
         return REJECTED;
     }
 
-    private static Diagnostics parsedSafely(Diagnostics diagnostic, int status) {
-        try { return diagnostic == null ? null : diagnostic.parsed(status); }
-        catch (Throwable ignored) { return null; }
+    // The common position envelope has only length-delimited fields 1..3
+    // and fits in one short frame. Count these flat envelopes in place and
+    // avoid a JNI round trip. Every other input gets the full independent scan.
+    private static int[] shortPosition(byte[] body) {
+        if (body.length > 127) return null;
+        int fields = 0, destinations = 0, at = 0;
+        while (at + 1 < body.length) {
+            int tag = body[at], size = body[at + 1];
+            if (size < 0 || (tag != 10 && tag != 18 && tag != 26)) return null;
+            if (tag == 18) destinations++;
+            fields++;
+            at += 2 + size;
+        }
+        return at == body.length
+                ? new int[] {DIAG_COMPLETE, -1, fields, 0, 0, destinations, 0, 0, 0, 0, 0, 0}
+                : null;
     }
 
-    /** Separate walker: does not reuse semantic Reader, construct strings, or retain bytes. */
-    private static Diagnostics inspectSafely(int kind, byte[] bytes) {
+    private static Diagnostics inspectSafely(int kind, byte[] bytes, int parsed, ShapeCounter counter) {
         try {
             long sequence = nextDiagnosticSequence++;
             if (nextDiagnosticSequence <= 0) nextDiagnosticSequence = 1;
-            ShapeScan scan = new ShapeScan();
-            int status = DIAG_COMPLETE, level = -1;
-            try {
-                scan.root(new ShapeReader(bytes, 0, bytes.length, scan, DIAG_ROOT), kind);
-            } catch (ShapeFailure failure) {
-                status = failure.status; level = failure.level;
-            } catch (Throwable unavailable) {
-                status = DIAG_UNAVAILABLE;
-            }
-            return scan.freeze(sequence, kind, bytes.length, status, level);
-        } catch (Throwable unavailable) { return null; }
-    }
-
-    private static final class StepCount {
-        int laneFields;
-        final List<LaneCount> lanes = new ArrayList<LaneCount>();
-    }
-    private static final class LaneCount {
-        int directionFields;
-        final List<DirectionCount> directions = new ArrayList<DirectionCount>();
-    }
-    private static final class DirectionCount { int shapes, recommendations; }
-    private static final class FieldCount {
-        final int level, number, wire;
-        int count = 1;
-        FieldCount(int l, int n, int w) { level = l; number = n; wire = w; }
-    }
-    private static final class ShapeFailure extends Exception {
-        private static final long serialVersionUID = 1L;
-        final int status, level;
-        ShapeFailure(int s, int l) { status = s; level = l; }
-    }
-
-    private static final class ShapeScan {
-        int fields, stepFields, unknownFields, destinationFields;
-        boolean unknownOverflow;
-        final List<StepCount> steps = new ArrayList<StepCount>();
-        final List<FieldCount> unknown = new ArrayList<FieldCount>();
-        void unknown(int level, int number, int wire) {
-            unknownFields++;
-            for (FieldCount field : unknown) {
-                if (field.level == level && field.number == number && field.wire == wire) {
-                    field.count++; return;
-                }
-            }
-            if (unknown.size() >= MAX_DIAGNOSTIC_UNKNOWN) unknownOverflow = true;
-            else unknown.add(new FieldCount(level, number, wire));
-        }
-        void root(ShapeReader r, int kind) throws ShapeFailure {
-            while (r.more()) {
-                int tag = r.tag(), field = tag >>> 3;
-                if (kind == STATE_KIND && field == 1) {
-                    stepFields++;
-                    r.bound(steps.size(), MAX_STEPS);
-                    StepCount step = new StepCount(); steps.add(step);
-                    step(r.message(tag, DIAG_STEP), step);
-                } else {
-                    boolean known = kind == STATE_KIND ? field == 2 : field >= 1 && field <= 3;
-                    if (known) r.wire(tag, 2);
-                    else unknown(DIAG_ROOT, field, tag & 7);
-                    // Field 2 is the destination list in both messages. 0x8007 has it where 0x8006 may not.
-                    if (known && field == 2) destinationFields++;
-                    r.skip(tag);
-                }
-            }
-        }
-        void step(ShapeReader r, StepCount step) throws ShapeFailure {
-            while (r.more()) {
-                int tag = r.tag(), field = tag >>> 3;
-                if (field == 3) {
-                    step.laneFields++;
-                    r.bound(step.lanes.size(), MAX_LANES);
-                    LaneCount lane = new LaneCount(); step.lanes.add(lane);
-                    lane(r.message(tag, DIAG_LANE), lane);
-                } else {
-                    if (field == 1 || field == 2 || field == 4) r.wire(tag, 2);
-                    else unknown(DIAG_STEP, field, tag & 7);
-                    r.skip(tag);
-                }
-            }
-        }
-        void lane(ShapeReader r, LaneCount lane) throws ShapeFailure {
-            while (r.more()) {
-                int tag = r.tag(), field = tag >>> 3;
-                if (field == 1) {
-                    lane.directionFields++;
-                    r.bound(lane.directions.size(), MAX_DIRECTIONS);
-                    DirectionCount direction = new DirectionCount(); lane.directions.add(direction);
-                    direction(r.message(tag, DIAG_DIRECTION), direction);
-                } else {
-                    unknown(DIAG_LANE, field, tag & 7); r.skip(tag);
-                }
-            }
-        }
-        void direction(ShapeReader r, DirectionCount direction) throws ShapeFailure {
-            while (r.more()) {
-                int tag = r.tag(), field = tag >>> 3;
-                if (field == 1) { direction.shapes++; r.wire(tag, 0); }
-                else if (field == 2) { direction.recommendations++; r.wire(tag, 0); }
-                else unknown(DIAG_DIRECTION, field, tag & 7);
-                r.skip(tag);
-            }
-        }
-        Diagnostics freeze(long sequence, int kind, int length, int status, int level) {
-            List<StepShape> stepShapes = new ArrayList<StepShape>();
-            for (StepCount step : steps) {
-                List<LaneShape> lanes = new ArrayList<LaneShape>();
-                for (LaneCount lane : step.lanes) {
-                    List<DirectionShape> directions = new ArrayList<DirectionShape>();
-                    for (DirectionCount direction : lane.directions)
-                        directions.add(new DirectionShape(direction.shapes, direction.recommendations));
-                    lanes.add(new LaneShape(lane.directionFields, directions));
-                }
-                stepShapes.add(new StepShape(step.laneFields, lanes));
-            }
-            List<FieldShape> fields = new ArrayList<FieldShape>();
-            for (FieldCount field : unknown)
-                fields.add(new FieldShape(field.level, field.number, field.wire, field.count));
-            return new Diagnostics(sequence, kind, length, status, CONTROL, level,
-                    this.fields, stepFields, unknownFields, destinationFields, unknownOverflow,
-                    frozen(stepShapes), frozen(fields));
-        }
-    }
-
-    private static final class ShapeReader {
-        private final byte[] bytes;
-        private final int end, level;
-        private final ShapeScan scan;
-        private int at;
-        ShapeReader(byte[] b, int a, int e, ShapeScan s, int l) {
-            bytes = b; at = a; end = e; scan = s; level = l;
-        }
-        boolean more() { return at < end; }
-        void bad() throws ShapeFailure { throw new ShapeFailure(DIAG_MALFORMED, level); }
-        void bound(int count, int maximum) throws ShapeFailure {
-            if (count >= maximum) throw new ShapeFailure(DIAG_LIMIT, level);
-        }
-        long varint() throws ShapeFailure {
-            long value = 0;
-            for (int n = 0; n < 10; n++) {
-                if (at >= end) bad();
-                int next = bytes[at++] & 255;
-                if (n == 9 && next > 1) bad();
-                value |= ((long) (next & 127)) << (7 * n);
-                if (next < 128) return value;
-            }
-            bad(); return 0;
-        }
-        int tag() throws ShapeFailure {
-            bound(scan.fields, MAX_DIAGNOSTIC_FIELDS);
-            long value = varint();
-            if (value <= 0 || value > 0xffffffffL || (value >>> 3) == 0) bad();
-            int wire = (int) value & 7;
-            if (wire != 0 && wire != 1 && wire != 2 && wire != 5) bad();
-            scan.fields++;
-            return (int) value;
-        }
-        void wire(int tag, int expected) throws ShapeFailure { if ((tag & 7) != expected) bad(); }
-        int length() throws ShapeFailure {
-            long length = varint();
-            if (length < 0 || length > end - at) bad();
-            return (int) length;
-        }
-        ShapeReader message(int tag, int childLevel) throws ShapeFailure {
-            wire(tag, 2);
-            int length = length(), begin = at;
-            at += length;
-            return new ShapeReader(bytes, begin, at, scan, childLevel);
-        }
-        void skip(int tag) throws ShapeFailure {
-            int wire = tag & 7;
-            if (wire == 0) { varint(); return; }
-            int length = wire == 1 ? 8 : wire == 5 ? 4 : length();
-            if (length > end - at) bad();
-            at += length;
+            int[] counts = kind == POSITION_KIND ? shortPosition(bytes) : null;
+            if (counts == null && counter != null) counts = counter.scan(kind, bytes);
+            return new Diagnostics(sequence, kind, bytes.length, parsed, counts);
+        } catch (Throwable unavailable) {
+            return null;
         }
     }
 

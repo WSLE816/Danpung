@@ -26,8 +26,16 @@ class BuiltSmaliContractsTest(unittest.TestCase):
         native = re.findall(r"^\.method private static native (\S+)$", bridge, re.M)
         self.assertCountEqual(native, ["nativeAbiVersion()I", "nativeEncodeLane([BIIII)Z",
                                        "nativeRecolourFrame([BIIZ[B)I", "nativeAaStepHint(III)I",
-                                       "nativeEncodeAaFrame([BII[B)Z", "nativeEncodeCpFrame([BJI)Z"])
+                                       "nativeEncodeAaFrame([BII[B)Z", "nativeEncodeCpFrame([BJI)Z",
+                                       "nativeStockDirections([B)I", "nativeRenderJunction([BI)Z",
+                                       "nativeCompareJunction(IIIIIIII)I", "nativeCpExits([I)I",
+                                       "nativeCpLane([B[I)I"])
         self.assertTrue((lanes / "dnative/DLanesCodec.smali").is_file())
+        helper = "kr/danpung/dnative/NativeFiles.smali"
+        lane_code = (built_smali_dir("kr-lanes") / helper).read_bytes()
+        owner_code = (built_smali_dir("kr-projection-owner") / helper).read_bytes()
+        self.assertEqual(lane_code, owner_code)
+        self.assertFalse((built_smali_dir("kr-projection-delete") / helper).exists())
         owner = built_smali_dir("kr-projection-owner") / "com/ev6/cpwl/DanpungProjectionOwner.smali"
         self.assertNotIn("persist.danpung.cp.skip_usb_reset", owner.read_text(encoding="utf-8"))
 
@@ -57,8 +65,10 @@ class BuiltSmaliContractsTest(unittest.TestCase):
                     fingerprint = hashlib.sha256(bytecode).hexdigest()
                     (tree / "smali/Test.smali").write_bytes(bytecode)
                     (tree / "dex/classes.dex").write_bytes(bytecode)
+                    inputs = {src.name: hashlib.sha256(src.read_bytes()).hexdigest()
+                              for src in smali_sources(mod, repo)}
                     receipt = {"pass": True, "program_classes": ["LTest;"], "dex_sha256": fingerprint,
-                               "source_sha256": {filename: fingerprint}, "smali_sha256": {"Test.smali": fingerprint}}
+                               "source_sha256": inputs, "smali_sha256": {"Test.smali": fingerprint}}
                     (tree / "compile-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
                     receipts[mod] = receipt
                 return publish_smali(work, receipts, repo)
@@ -69,7 +79,16 @@ class BuiltSmaliContractsTest(unittest.TestCase):
             for module in SMALI_STAGES:
                 (repo / "src" / module).mkdir(parents=True)
                 (repo / "src" / module / "Test.java").write_bytes(b"first")
+            shared = repo / "src/kr-lanes/NativeFiles.java"
+            shared.write_bytes(b"shared first")
+            original = publish(repo, "Test.java")
+            shared.write_bytes(b"shared second")
+            for user in ("kr-lanes", "kr-projection-owner"):
+                with self.assertRaisesRegex(ValueError, "Java"):
+                    built_smali_dir(user, repo, chain_out=original)
+            built_smali_dir("kr-projection-delete", repo, chain_out=original)
             before = publish(repo, "Test.java")
+            self.assertNotEqual(original, before)
             mod = "kr-lanes"
             stage = Path(SMALI_STAGES[mod])
             (repo / "src" / mod / "Test.java").write_bytes(b"second")

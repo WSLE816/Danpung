@@ -68,11 +68,42 @@ fn fast_test_build(line: &str) -> bool {
             matches!(token, "tier=fast-test" | "build_tier=fast-test" | "test_build" | "test_build=true" | "test_build=1")
         })
 }
+fn installed_build() -> Option<String> {
+    let dir = path(APP);
+    if !super::checked_dir(&dir) { return None; }
+    read_text(&dir.join("BUILD"), 4096).ok()
+}
+
 pub(crate) fn release_tier() -> &'static str {
-    let file = path(APP).join("BUILD");
-    if !super::checked_dir(&path(APP)) { return "unknown"; }
-    let Ok(text) = read_text(&file, 4096) else { return "unknown" };
-    channel(&text)
+    installed_build().as_deref().map_or("unknown", channel)
+}
+
+pub(crate) fn installed_native() -> bool {
+    installed_build().is_some_and(|text| {
+        channel(&text) != "unknown" && text.lines().next().is_some_and(|line| {
+            line.split_ascii_whitespace().any(|token| token == "variant=native")
+        })
+    })
+}
+
+// Only validated numeric revision fields can cross the control/log boundary.
+// Read tier and revisions from the same file once, even during an upgrade.
+pub(crate) fn build_receipt() -> String {
+    receipt(installed_build().as_deref().unwrap_or_default())
+}
+
+fn receipt(text: &str) -> String {
+    let tier = channel(text);
+    let mut out = format!("build_tier={tier}\n");
+    if tier != "unknown" {
+        if let Some(revisions) = text.lines().nth(1) {
+            for pair in revisions.split_ascii_whitespace() {
+                out.push_str(pair);
+                out.push('\n');
+            }
+        }
+    }
+    out
 }
 
 // A packaged BUILD can also carry the three revision receipts on line two.
@@ -255,12 +286,7 @@ fn apply_settings(line: Option<&str>) -> io::Result<()> {
     if crate::ctl::install_dev().is_err() {
         diagnostic!("단풍 설치 후 개발자 설정 적용이 보류되었습니다.");
     }
-    let applied = if line.is_some_and(native_release_build) {
-        crate::ctl::install_native_release_settings()
-    } else {
-        crate::ctl::install_settings()
-    };
-    if applied.is_err() {
+    if crate::ctl::install_settings().is_err() {
         diagnostic!("단풍 설치 후 사용자 설정 적용이 보류되었습니다.");
     }
     Ok(())
@@ -377,6 +403,11 @@ mod tests {
             let line = format!("danpung-test target=GEN5W variant=native tier={tier}{extra} wave=test\n");
             assert_eq!(channel(&line), tier);
             assert_eq!(channel(&format!("{line}{revisions}")), tier);
+            let report = receipt(&format!("{line}{revisions}"));
+            assert_eq!(report.lines().count(), 4);
+            assert!(report.starts_with(&format!("build_tier={tier}\ncommit=")));
+            assert_eq!(receipt(&format!("{line}{revisions} extra=oops")), "build_tier=unknown\n");
+            assert!(!report.contains("target="));
             for bad in ["tier=official-release", "variant=native", "commit=1234", "test_build"] {
                 assert_eq!(channel(&format!("{line}{revisions}{bad}")), "unknown");
                 assert_eq!(channel(&format!("{line}{} {bad}", revisions.trim())), "unknown");
@@ -443,9 +474,27 @@ mod tests {
         let build = path(APP).join("BUILD");
         let control = path(CONTROL);
         let settings = control.join("settings.conf");
+        let check_fixed = || {
+            let conf=fs::read_to_string(&settings).unwrap();
+            assert_eq!(conf.lines().count(),24);
+            for flag in d_common::contract_generated::settings::INTERNAL {
+                assert!(!conf.lines().any(|l|l.split_once('=').is_some_and(|(k,_)|k==flag.key)));
+                let expected = match flag.key {
+                    "aa_version" => "6.1",
+                    "cp_keepbt" => "0",
+                    _ => "1",
+                };
+                assert_eq!(prop::get(flag.property).unwrap(), expected, "{}",flag.key);
+            }
+            assert_eq!(fs::read_to_string(control.join("aa_version")).unwrap(), "6.1\n");
+            for name in ["cpclimate.on", "cptheme.on"] {
+                assert!(control.join(name).is_file());
+            }
+        };
         let apply = |line: &str| {
             fs::write(&build, format!("{line}\n")).unwrap();
             apply_settings(Some(line)).unwrap();
+            check_fixed();
         };
         let value = |key| {
             let conf = fs::read_to_string(&settings).unwrap();
@@ -459,13 +508,36 @@ mod tests {
             assert!(prop::get("persist.danpung.lanes.always").unwrap().is_empty());
             assert!(!path("/data/property/persist.danpung.lanes.always").exists());
         };
-        let check_fast = |aa, log| {
+        let check_boot = || {
+            use std::os::unix::fs::MetadataExt;
+            let protected = control.join("cptheme.guard");
+            fs::write(&protected, b"guarded\n").unwrap();
+            prop::set("sys.danpung.cpstd.guard", "1").unwrap();
+            let before = fs::read(&settings).unwrap();
+            for flag in d_common::contract_generated::settings::INTERNAL {
+                prop::set(flag.property, if flag.default == "off" { "1" } else { "0" }).unwrap();
+            }
+            for f in ["cpclimate.on", "cptheme.on", "aa_version"] {
+                fs::remove_file(control.join(f)).unwrap();
+            }
+            crate::ctl::restore_guidance().unwrap();
+            check_fixed();
+            assert_eq!(before, fs::read(&settings).unwrap());
+            let inodes = || ["settings.conf", "cpclimate.on", "cptheme.on", "aa_version"]
+                .map(|f| fs::metadata(control.join(f)).unwrap().ino());
+            let stable = inodes();
+            crate::ctl::restore_guidance().unwrap();
+            assert_eq!(stable, inodes(), "clean boot must not recreate settings or gates");
+            assert_eq!(fs::read(&protected).unwrap(), b"guarded\n");
+            assert_eq!(prop::get("sys.danpung.cpstd.guard").unwrap(), "1");
+        };
+        let check_fast = |log| {
             assert!(crate::ctl::dev_on());
             check_retired();
             assert_eq!(value("aa_stock_lanes"), "off");
             for (key, expected) in [
-                ("cp_climate", "on"), ("cp_theme", "on"), ("cp_dock", "left"),
-                ("cp_appearance", "auto"), ("cp_fps", "60"), ("aa_climate", aa), ("log", log),
+                ("cp_dock", "left"),
+                ("cp_appearance", "auto"), ("cp_fps", "60"), ("log", log),
             ] {
                 assert_eq!(value(key), expected, "{key}");
             }
@@ -477,30 +549,17 @@ mod tests {
         if kind == "native-release" {
             let line = "danpung-0.9.9-r5 variant=native tier=official-release wave=0.9.9-r5";
             apply(line);
+            check_boot();
             assert!(!crate::ctl::dev_on());
             assert_eq!(value("cp_dock"), "auto");
             assert_eq!(value("arrival_hold"), "off");
             assert_eq!(prop::get("persist.danpung.arrival").unwrap(), "0");
             check_retired();
             assert_eq!(value("aa_stock_lanes"), "off");
-            assert_eq!(value("cp_stability"), "on");
             assert_eq!(value("log"), "off");
-            for (key, property, gate) in [
-                ("cp_climate", "persist.danpung.cp.climate", "cpclimate.on"),
-                ("cp_theme", "persist.danpung.cp.theme", "cptheme.on"),
-            ] {
-                assert_eq!(value(key), "on");
-                assert_eq!(prop::get(property).unwrap(), "1");
-                assert!(control.join(gate).is_file());
-            }
             fs::write(&settings, b"cp_climate=off\ncp_theme=off\ncp_stability=off\ncp_rear_defrost=on\n").unwrap();
             apply(line);
             apply(line);
-            assert_eq!(value("cp_climate"), "off");
-            assert_eq!(value("cp_theme"), "off");
-            assert_eq!(value("cp_stability"), "off");
-            assert!(!control.join("cpclimate.on").exists());
-            assert!(!control.join("cptheme.on").exists());
             assert_eq!(value("aa_stock_lanes"), "off");
             // Keep the AA choice from r0 but remove both copies of its retired idle setting.
             fs::write(&settings, b"aa_stock_lanes=on\nalways_lanes=on\naa_version=1.6\n").unwrap();
@@ -520,7 +579,8 @@ mod tests {
                 "danpung-0.9.7-r5 variant=fast tier=fast-test wave=097r5"
             };
             apply(line);
-            check_fast("on", "off");
+            check_fast("off");
+            check_boot();
             assert_eq!(value("tunnel_guide"), "on");
             assert!(!fs::read_to_string(&settings).unwrap().contains("tunnel_max_s="));
             assert!(!fs::read_to_string(&settings).unwrap().contains("tunnel_exit_s="));
@@ -530,18 +590,16 @@ mod tests {
                 fs::read_to_string(control.join("dev.origin")).unwrap(),
                 format!("v1 {} fast-test\n", line.split_ascii_whitespace().next().unwrap())
             );
-            assert_eq!(value("cp_stability"), "on");
             assert_eq!(prop::get("persist.danpung.cp.stab").unwrap(), "1");
             fs::write(&settings, b"cp_climate=on\ncp_theme=off\ncp_dock=bottom\ncp_appearance=dark\ncp_fps=30\naa_climate=off\nlog=on\ncp_stability=off\n").unwrap();
             crate::ctl::install_settings().unwrap();
-            assert_eq!(value("cp_theme"), "off");
+            check_fixed();
             assert_eq!(value("cp_dock"), "bottom");
             assert_eq!(value("cp_appearance"), "dark");
             assert_eq!(value("cp_fps"), "30");
-            assert_eq!(value("cp_stability"), "off");
             assert!(crate::ctl::dev_on());
             apply(line);
-            check_fast("off", "on");
+            check_fast("on");
             assert_eq!(value("arrival_hold"), "off");
             if kind == "native-test" {
                 fs::write(&settings, b"aa_stock_lanes=on\nalways_lanes=on\ncp_stability=off\n").unwrap();
@@ -581,19 +639,13 @@ mod tests {
             let line = format!("danpung-0.9.7-r5 variant={kind} tier=official-release wave=097r5");
             apply(&line);
             assert!(!crate::ctl::dev_on());
-            assert_eq!(value("cp_climate"), "off");
-            assert_eq!(value("cp_theme"), "off");
-            assert_eq!(value("cp_stability"), "on");
             assert_eq!(prop::get("persist.danpung.cp.stab").unwrap(), "1");
             fs::write(&settings, b"cp_climate=on\ncp_theme=on\naa_climate=on\nlog=on\ncp_stability=off\n").unwrap();
             apply(&line);
             assert!(!crate::ctl::dev_on());
-            for key in ["cp_climate", "cp_theme", "aa_climate", "log"] {
-                assert_eq!(value(key), "on");
-            }
+            assert_eq!(value("log"), "on");
         }
-        assert_eq!(value("cp_stability"), "off");
-        assert_eq!(prop::get("persist.danpung.cp.stab").unwrap(), "0");
+        check_fixed();
     }
 
     #[test]

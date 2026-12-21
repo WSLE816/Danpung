@@ -9,7 +9,7 @@ macro_rules! check_table {
         let offsets = [$(offset_of!($table, $field)),+];
         assert_eq!(size_of::<$table>(), size_of_val(&offsets));
         for (slot, offset) in offsets.into_iter().enumerate() {
-            assert_eq!(offset, slot * size_of::<usize>());
+            assert_eq!(Some(offset), slot.checked_mul(size_of::<usize>()));
         }
     }};
 }

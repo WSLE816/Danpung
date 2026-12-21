@@ -125,7 +125,7 @@ mod tests {
         use crate::policy::{Mode, SessionLatch};
         use core::sync::atomic::{AtomicBool, Ordering};
         use std::{thread, time::{Duration, Instant}};
-        let frame = *b"2PCD\x02\x02\x00\xff\x00\x00\x00\x00\x00\x05\x07\x00\x00\x00\x00\x00\x00\xff\x03\x00/aa";
+        let frame = *b"2PCD\x02\x02\x00\xff\x00\x00\x00\x00\x80\x07\x06\x00\x00\x00\x00\x00\x00\xff\x03\x00/aa";
         let mailbox = PolicyMailbox::default();
         assert!(mailbox.publish(&frame).is_ok());
         let previous = mailbox.policy().ok();

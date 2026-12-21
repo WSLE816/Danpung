@@ -139,6 +139,7 @@ final class UiText {
             case "차선": return "Lanes";
             case "연결": return "Link";
             case "동글": return "Wi-Fi";
+            case "공조": return "Climate";
             case "상태": return "Status";
             case "무결성": return "Integrity";
             case "막대": return "Bar";

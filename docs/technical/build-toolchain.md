@@ -2,6 +2,50 @@
 
 > 이 문서의 버전·지문 표는 당시의 설계 기록입니다. 작업을 시작할 때는 [현행 호스트별 빌드 절차](../BUILD_HOSTS_KO.md)에서 Windows 우선 경로, Linux QEMU와 macOS의 실행 범위를 확인합니다.
 
+## 1.0.2-r1 개발판의 DEX와 네이티브 크기 확인
+
+Native 시험 ZIP에는 차종별 완성 ODEX가 들어 있지 않다. 설치 때 [네이티브 포터](native-dex-porter.md)가 순정 ODEX와 세대별 편집 규칙으로 DEX를 만들고, Dalvik이 차량의 부트 클래스 경로에 맞춰 최적화한다. 크기를 비교할 때는 같은 순정 입력, 같은 7개 앱, 같은 KitKat 환경으로 맞춘다. ZIP 크기, DEX 길이, 최적화한 ODEX의 길이, Java 소스 줄 수를 각각 기록한다.
+
+- [앱별 참조 검사](../../toolchain/chain/dex_closure.py)는 감사한 단풍 클래스에 한해 컴파일된 코드에 이미 들어간 비공개 정수·불리언 상수의 중복 선언을 제거한다. 바이트코드, 주석 또는 이름 문자열로 참조된 필드와 공조 버전 지문은 유지한다. `INLINE_ONLY`는 필드에만 적용한다. 순정 클래스, JNI 진입점, 생성자와 가상 호출 대상은 그대로 둔다. 마지막에 남은 필드·메서드 참조를 다시 검사한다.
+- AA 공조의 초기 표시·제어 마스크는 [Rust 공조 코드](../../src/d-native/crates/d-aa/src/control/output.rs)에서 한 번에 계산한다. CarPlay의 고정 공조 자료는 [VsData](../../src/kr-cpclimate/java/kr/danpung/cpc/VsData.java)가 정해진 길이로 복원한다. [호스트 시험](../../tests/climate/test_cp_catalog.py)에서 실제 전송 자료와 대조한다.
+- [네이티브 크기 비교](../../tools/native_sizes.py)는 두 설치 ZIP의 내부 패키지와 영수증을 대조하고 DCore와 JNI 라이브러리 4개의 파일·코드·적재 구간을 바이트 단위로 출력한다. 앱 수는 소스의 JNI 등록 대상 수다. 실행 중의 메모리 비용은 [관리 앱에서 직접 측정](manager-operations.md)한다.
+
+```powershell
+python -B tools/native_sizes.py previous.zip current.zip --table native-sizes.md
+```
+
+## 1.0.2-r1 개발판의 네이티브 로드 전 검사
+
+[NativeFiles](../../src/kr-lanes/NativeFiles.java)는 라이브러리를 불러오기 전에 필요한 파일 처리만 제공한다. 부팅 식별자와 세션 기록은 256바이트까지 읽고, 잠금과 임시 파일은 각 호출자가 지정한 위치에 둔다. 단풍 라이브러리의 실행을 막아 둔 상태에서도 이 검사가 먼저 동작해야 한다. 어떤 앱에서 어떤 모듈을 허용하는지, 실패 횟수와 대기 시간을 어떻게 적용하는지는 네 브리지에서 각각 판단한다. 네 앱에서 공통으로 쓰는 파일 연산과 각 인스턴스의 경로를 분리하고, 늦게 도착한 정리 콜백은 처음 잠근 디렉터리의 기록이 해당 세션과 일치할 때만 지운다.
+
+- DiPO는 `java-owner`, GPM·순정 내비·iAP2는 `java-lanes`에서 같은 소스를 받는다. [체인](../../toolchain/chain/rebuild.py)에서 두 컴파일 결과의 해당 클래스 지문을 비교하고 DiPO 내 중복 삽입을 금지한다.
+- [호스트 생성물](../../tools/build.py)의 두 컴파일 영수증 모두 공용 파일에 의존한다. 이 파일이 바뀌면 두 결과를 다시 만들고, Bluetooth 설정 삭제용 생성물은 유지한다.
+- [파일 동작 검사](../../tests/lanes/HostNativeFilesTest.java)에서 읽기 한도, 손상된 카운터, 이전 부팅, 잠금 해제와 경로 변경을 검증한다. [최종 DEX 검사](../../tests/porting/test_dex_closure.py)는 네 앱의 클래스 정의를 확인하고 PhoneProjection과 Bluetooth 두 앱에 이 클래스 참조가 들어오면 실패한다.
+
+### ARM 실행 파일의 크기 검사
+
+[파일별 한도](../../tools/d_native/elf.py)는 단풍의 빌드 검사에서 사용하는 수치다. 차량 또는 NEMESIS가 같은 크기에서 로드를 중단한다는 의미는 없다. 1 KiB는 1,024바이트로 계산한다.
+
+| 파일 | 한도 | 판단 근거 |
+| --- | ---: | --- |
+| `libDCarPlay.so` | 256 KiB | 화면·오디오·세션 처리를 함께 싣는다. 이전 160 KiB 한도를 상향했다. |
+| `libDLanes.so` | 64 KiB | 차선 기하와 메시지 해석을 포함한 현재 사용량을 수용한다. |
+| `libDAA.so` | 95 KiB | AA 수신 진단이 들어간 빌드에도 여유가 있다. |
+| `libDWireless.so` | 32 KiB | 여러 앱에 로드한다. 현재 계산과 읽기 전용 표를 포함해 기존 한도 안에서 확인한다. |
+| `bin/DCore` | 1,536 KiB | 정적 실행 파일이다. 진단과 USB 저장을 포함한 결과물을 별도로 확인한다. |
+
+[일반 빌드](../../tools/build-d-native.py)와 [재현 빌드](../../toolchain/native-source/build_d_native.py)는 같은 크기 기준을 쓴다. 압축된 ZIP 크기와 ELF 파일 크기, 로더의 메모리 매핑, 실제 공유·상주 메모리 사용량은 각각 따로 비교해야 한다. [한도 회귀 시험](../../tests/porting/test_d_native_elf.py)
+
+### 순정 ODEX와 설치용 DEX의 명령 길이
+
+[Native 조립 절차](native-dex-porter.md)는 V039 네 조합과 V040 다섯 조합에서 순정 ODEX를 읽고 앱별 DEX를 대조한다. 차량에서 `dexopt`로 다시 최적화한 ODEX에는 원본 DEX와 길이가 다른 명령이 나타날 수 있다. 따라서 두 형식에서 다음 명령의 시작 위치를 각각 검사한다.
+
+[PC 판독기](../../toolchain/chain/dalvik_verify.py)는 [Android 4.4.2의 명령 형식](https://android.googlesource.com/platform/dalvik/+/refs/tags/android-4.4.2_r1/opcode-gen/bytecode.txt)을 기준으로 16비트 단위로 읽는다. 예를 들어 `0xf0`은 세 단위, `0xf1`은 한 단위다. 두 명령을 모두 두 단위로 읽으면 총길이가 우연히 같아도 중간 피연산자를 별도 명령으로 오인할 수 있다. [회귀 검사](../../tests/porting/test_dalvik_verify.py)의 `KitKatInstructionBoundaryTest`는 각 명령 뒤의 참조 위치와 잘린 입력을 확인한다.
+
+디버거가 원래 명령을 임시로 대체한 `0xec`는 독립 파일에서 길이를 결정할 수 없어 거부한다. PC 도구는 진단을 위해 `0xed`의 길이를 읽을 수 있다. [차량용 Rust 포터](../../src/kr-livepatch/dex-porter/src/model.rs)는 이 검증 오류 명령이 포함된 메서드의 변환을 거부한다. 명령의 길이를 읽는 것만으로 해당 앱의 실행 가능 여부나 LivePatch 적용을 확인할 수는 없다.
+
+## 이전 빌드 체인
+
 단풍 `0.9.7-r3`(`package-version=0.9.7.3`)의 빌드 시스템은 **차량 순정 파일 없이 PC에서 독립 검증되는 계층**과 **차종별 로컬 순정 입력 및 비공개 네이티브 소스 플랜을 결합하는 포트·패키징 계층**을 엄격히 분리합니다. 특히 [`tools/package_usb.py`](../../tools/package_usb.py)는 소스를 직접 컴파일하지 않고, 사전 검증·지문 고정된 산출물([`packaging/binary-pins.json`](../../packaging/binary-pins.json)), `files/native-porter/` 네이티브 5종 조각 지문(네이티브 `.lpd` 0개), `files/porter/` 7앱 지문 팩, 정적 ARM 실행기 2종(`lp-native-porter.tpl`·`lp-danpung.tpl`), 차종 프로필(`profile.json`)을 읽어 **`NEMESIS 1.17.2+` (`version=1.3`) 하이브리드 LivePatch** 패키지를 외부 `source/` 트리 없이 3멤버(`NEMESIS.data`, `packages/danpung.zip`, `BUILD_RECEIPT.json`)로 결정적으로 조립합니다(대응 소스는 동일 버전·커밋의 공개 저장소에서 제공). 모든 명령의 작업 디렉터리는 저장소 최상위입니다.
 
 ---

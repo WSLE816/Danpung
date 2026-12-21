@@ -90,77 +90,43 @@ H 1 1 0 3 99774cf98858d00a 1
 invoke-static {p0, p1, p2, p3}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->apWaitSet(Ljava/lang/Object;Ljava/lang/String;ZZ)V
 K dd()V
 M 0e896509cd6875e4 0 1
-H 1 1 0 3 cedb6f635182a567 90
+H 1 1 0 3 cedb6f635182a567 53
 iget-object v4, p0, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->lD:Ljava/lang/String;
-if-eqz v4, :np_cond_a5
+if-eqz v4, :np_cond_5e
 invoke-virtual {v4}, Ljava/lang/String;->isEmpty()Z
 move-result v0
-if-nez v0, :np_cond_a5
+if-nez v0, :np_cond_5e
 invoke-direct {p0}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->dg()Z
 move-result v5
-invoke-direct {p0}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->dh()Z
-move-result v3
 invoke-static {}, Lcom/daudio/app/phoneprojection/d;->ea()I
 move-result v2
 iget-object v0, p0, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->lD:Ljava/lang/String;
-if-ne v0, v4, :np_cond_a4
+if-ne v0, v4, :np_cond_5d
 invoke-static {p0, v4, v2}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->apWaitConsume(Ljava/lang/Object;Ljava/lang/String;I)Z
 move-result v2
 iget-object v0, p0, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->lD:Ljava/lang/String;
-if-ne v0, v4, :np_cond_a4
+if-ne v0, v4, :np_cond_5d
 const/4 v0, 0x0
 const/4 v1, 0x0
 invoke-virtual {p0, v0, v1, v1}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->b(Ljava/lang/String;ZZ)V
-if-nez v2, :np_cond_2a
+if-nez v2, :np_cond_26
 return-void
-:np_cond_2a
-const/4 v0, 0x0
+:np_cond_26
 const/4 v2, 0x0
 invoke-direct {p0, v4, v2}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->b(Ljava/lang/String;Ljava/lang/String;)Z
-move-result v1
-if-eqz v1, :np_cond_33
-const/4 v0, 0x1
-:np_cond_33
-new-instance v2, Ljava/lang/StringBuilder;
-invoke-direct {v2}, Ljava/lang/StringBuilder;-><init>()V
-const-string v1, "onWiFiConnectivityAP isConnectPP = "
-invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-move-result-object v2
-invoke-virtual {v2, v5}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
-move-result-object v2
-const-string v1, ", isPopup = "
-invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-move-result-object v2
-invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
-move-result-object v2
+move-result v0
 iget-object v3, p0, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->lN:Lcom/daudio/app/phoneprojection/wireless/info/WPPDeviceStatusInfo;
 invoke-virtual {v3}, Lcom/daudio/app/phoneprojection/wireless/info/WPPDeviceStatusInfo;->jQ()I
 move-result v3
-const-string v1, ", nReady = "
-invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-move-result-object v2
-invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-move-result-object v2
-const-string v1, ", mDeviceStatus = "
-invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-move-result-object v2
-invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-move-result-object v2
-invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object v2
-sget-object v1, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->LOG_TAG:Ljava/lang/String;
-invoke-static {v1, v2}, Lcom/daudio/app/phoneprojection/b/c;->d(Ljava/lang/String;Ljava/lang/String;)V
 iget-object v1, p0, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->bm:Lcom/daudio/app/phoneprojection/c/b;
 invoke-virtual {v1, v4}, Lcom/daudio/app/phoneprojection/c/b;->r(Ljava/lang/String;)Z
 move-result v1
-if-eqz v1, :np_cond_90
+if-eqz v1, :np_cond_50
 invoke-static {}, Lcom/daudio/app/phoneprojection/d;->dV()Z
 move-result v1
-if-nez v1, :np_cond_90
-const/4 v1, 0x2
-if-eq v3, v1, :np_cond_90
-const/4 v1, 0x3
-if-eq v3, v1, :np_cond_90
+invoke-static {v3, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->apReadyConnect(IZ)Z
+move-result v1
+if-eqz v1, :np_cond_50
 const/4 v2, 0x0
 invoke-static {}, Lcom/daudio/app/phoneprojection/d;->ea()I
 move-result v1
@@ -168,19 +134,16 @@ invoke-static {p0, v4, v2, v1}, Lcom/daudio/app/phoneprojection/wireless/a/f;->a
 move-result-object v1
 invoke-direct {p0, v1, v0, v5}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->a(Landroid/phoneprojection/WLDeviceInfo;IZ)V
 return-void
-:np_cond_90
-sget-object v0, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->LOG_TAG:Ljava/lang/String;
-const-string v1, "onWiFiConnectivityAP Init popup show Device is not Bt connected!"
-invoke-static {v0, v1}, Lcom/daudio/app/phoneprojection/b/c;->e(Ljava/lang/String;Ljava/lang/String;)V
+:np_cond_50
 invoke-virtual {p0, v4}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->j(Ljava/lang/String;)Z
 move-result v0
-if-eqz v0, :np_cond_a4
+if-eqz v0, :np_cond_5d
 invoke-static {}, Lcom/daudio/app/phoneprojection/d;->ea()I
 move-result v1
 invoke-direct {p0, v4, v1}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->a(Ljava/lang/String;I)V
-:np_cond_a4
+:np_cond_5d
 return-void
-:np_cond_a5
+:np_cond_5e
 K dm()V
 M 0f174011f8ec8fd9 0 1
 H 1 1 0 3 87808444166efc93 1
@@ -244,7 +207,7 @@ return-void
 H 153 153 151 155 7851e5fd60eba121 1
 nop
 E
-N Lkr/danpung/usbexisting/ApLease; kr/danpung/usbexisting/ApLease.smali 845
+N Lkr/danpung/usbexisting/ApLease; kr/danpung/usbexisting/ApLease.smali 797
 .class public final Lkr/danpung/usbexisting/ApLease;
 .super Ljava/lang/Object;
 # static fields
@@ -478,31 +441,6 @@ return-object v0
 :goto_b4
 return-object v1
 .end method
-.method public static gate(Ljava/lang/String;J)[J
-    .registers 10
-invoke-static {p0, p1, p2}, Lkr/danpung/usbexisting/ApLease;->discovery(Ljava/lang/String;J)[J
-move-result-object p0
-if-eqz p0, :cond_1f
-const/4 p1, 0x2
-aget-wide v0, p0, p1
-const-wide/16 v2, 0x0
-cmp-long p2, v0, v2
-if-lez p2, :cond_1f
-const/4 p2, 0x0
-aget-wide v2, p0, p2
-const/4 v4, 0x1
-aget-wide v5, p0, v4
-const/4 p0, 0x3
-new-array p0, p0, [J
-aput-wide v2, p0, p2
-aput-wide v5, p0, v4
-aput-wide v0, p0, p1
-goto :goto_20
-:cond_1f
-const/4 p0, 0x0
-:goto_20
-return-object p0
-.end method
 .method private static hostIpv4(Ljava/lang/String;I)Z
     .registers 10
 const/4 v0, 0x0
@@ -702,29 +640,6 @@ goto :goto_14
 const/4 p0, 0x0
 :goto_14
 return p0
-.end method
-.method public static read(Ljava/io/InputStream;IJ)Lkr/danpung/usbexisting/ApLease;
-    .registers 4
-    .annotation system Ldalvik/annotation/Throws;
-        value = {
-            Ljava/io/IOException;
-        }
-    .end annotation
-invoke-static {p0, p1}, Lkr/danpung/usbexisting/ApLease;->parse(Ljava/io/InputStream;I)Lkr/danpung/usbexisting/ApLease;
-move-result-object p0
-if-eqz p0, :cond_15
-invoke-virtual {p0, p2, p3}, Lkr/danpung/usbexisting/ApLease;->fresh(J)Z
-move-result p1
-if-eqz p1, :cond_d
-goto :goto_15
-:cond_d
-new-instance p0, Ljava/io/IOException;
-const-string p1, "provider lease rejected"
-invoke-direct {p0, p1}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
-throw p0
-:cond_15
-:goto_15
-return-object p0
 .end method
 .method private static utf(Ljava/io/DataInputStream;I[BLjava/io/DataInputStream;)Ljava/lang/String;
     .registers 6
@@ -1309,7 +1224,7 @@ iput-object p2, p0, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->o
 iput-wide p3, p0, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->token:J
 return-void
 .end method
-N Lkr/danpung/usbexisting/DanpungExistingAp; kr/danpung/usbexisting/DanpungExistingAp.smali 1666
+N Lkr/danpung/usbexisting/DanpungExistingAp; kr/danpung/usbexisting/DanpungExistingAp.smali 1432
 .class public final Lkr/danpung/usbexisting/DanpungExistingAp;
 .super Ljava/lang/Object;
 # annotations
@@ -1323,17 +1238,19 @@ N Lkr/danpung/usbexisting/DanpungExistingAp; kr/danpung/usbexisting/DanpungExist
 # static fields
 .field private static final AAVER_LOCK:Ljava/lang/Object;
 .field private static final AAVER_TAG:Ljava/lang/String; = "DanpungPPSwitch"
-.field private static final AA_VERSION_RETRY_DEADLINE_MS:J = 0x7d0L
-.field private static final AA_VERSION_RETRY_DELAY_MS:J = 0x64L
 .field private static final AP_TAG:Ljava/lang/String; = "DanpungExistingAp"
-.field private static final BUILTIN_FIX_COOLDOWN_MS:J = 0xea60L
-.field private static final BUILTIN_FIX_MAX:I = 0x3
 .field static final CONNECTIVITY_IE:Ljava/lang/String; = "0000020021"
 .field private static final GPM:Ljava/lang/String; = "com.google.android.projection."
-.field private static final IAP_RETRY_DELAY_MS:J = 0x4bL
-.field private static final IAP_RETRY_MAX:I = 0x8
+.field private static final NO_TYPES:[Ljava/lang/Class;
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "[",
+            "Ljava/lang/Class<",
+            "*>;"
+        }
+    .end annotation
+.end field
 .field static final PP_SWITCH:Ljava/lang/String; = "kr.danpung.usbexisting.DanpungPendingSwitch"
-.field private static final RETRY_MS:J = 0x2710L
 .field private static aaverSeq:I
 .field private static volatile attached:J
 .field private static builtInFixAt:J
@@ -1437,6 +1354,9 @@ invoke-direct {v0}, Ljava/lang/Object;-><init>()V
 sput-object v0, Lkr/danpung/usbexisting/DanpungExistingAp;->AAVER_LOCK:Ljava/lang/Object;
 const-wide/16 v0, -0x1
 sput-wide v0, Lkr/danpung/usbexisting/DanpungExistingAp;->builtInSkipLoggedAt:J
+const/4 v0, 0x0
+new-array v0, v0, [Ljava/lang/Class;
+sput-object v0, Lkr/danpung/usbexisting/DanpungExistingAp;->NO_TYPES:[Ljava/lang/Class;
 return-void
 .end method
 .method private constructor <init>()V
@@ -1637,36 +1557,6 @@ const/4 p0, 0x0
 :goto_23
 return p0
 .end method
-.method private static varargs call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
-    .registers 5
-    .annotation system Ldalvik/annotation/Signature;
-        value = {
-            "(",
-            "Ljava/lang/Object;",
-            "Ljava/lang/String;",
-            "[",
-            "Ljava/lang/Class<",
-            "*>;[",
-            "Ljava/lang/Object;",
-            ")",
-            "Ljava/lang/Object;"
-        }
-    .end annotation
-    .annotation system Ldalvik/annotation/Throws;
-        value = {
-            Ljava/lang/Exception;
-        }
-    .end annotation
-invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
-move-result-object v0
-invoke-virtual {v0, p1, p2}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
-move-result-object p1
-const/4 p2, 0x1
-invoke-virtual {p1, p2}, Ljava/lang/reflect/Method;->setAccessible(Z)V
-invoke-virtual {p1, p0, p3}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
-move-result-object p0
-return-object p0
-.end method
 .method private static declared-synchronized changedState(Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake;IILkr/danpung/usbexisting/ApLease;Lkr/danpung/usbexisting/ApLease;)V
     .registers 19
 const-class v1, Lkr/danpung/usbexisting/DanpungExistingAp;
@@ -1836,169 +1726,6 @@ move-exception p0
 monitor-exit v0
 throw p0
 .end method
-.method public static dipoOwn()Z
-    .registers 14
-const/4 v0, 0x4
-const/4 v1, 0x0
-invoke-static {v0, v1}, Lkr/danpung/usbexisting/DanpungExistingAp;->snapshotBinding(ILjava/lang/Object;)Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;
-move-result-object v0
-const/4 v2, 0x0
-if-nez v0, :cond_a
-return v2
-:cond_a
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->current()Lkr/danpung/usbexisting/ApLease;
-move-result-object v3
-const-wide/16 v4, 0x1
-const-wide/16 v6, 0x0
-const/4 v8, 0x1
-if-eqz v3, :cond_30
-const-class v3, Lkr/danpung/usbexisting/DanpungExistingAp;
-monitor-enter v3
-:try_start_18
-invoke-static {v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->bindingCurrentLocked(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)Z
-move-result v0
-if-eqz v0, :cond_2b
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipo:Z
-sput-object v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoOwner:Ljava/lang/ref/WeakReference;
-sput-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoTok:J
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoDispatching:Z
-sget-wide v0, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-add-long/2addr v0, v4
-sput-wide v0, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-:cond_2b
-monitor-exit v3
-return v8
-:catchall_2d
-move-exception v0
-monitor-exit v3
-:try_end_2f
-    .catchall {:try_start_18 .. :try_end_2f} :catchall_2d
-throw v0
-:cond_30
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->state()I
-move-result v3
-if-ne v3, v8, :cond_51
-const-class v9, Lkr/danpung/usbexisting/DanpungExistingAp;
-monitor-enter v9
-:try_start_39
-invoke-static {v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->bindingCurrentLocked(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)Z
-move-result v0
-if-eqz v0, :cond_4c
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipo:Z
-sput-object v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoOwner:Ljava/lang/ref/WeakReference;
-sput-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoTok:J
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoDispatching:Z
-sget-wide v0, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-add-long/2addr v0, v4
-sput-wide v0, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-:cond_4c
-monitor-exit v9
-return v8
-:catchall_4e
-move-exception v0
-monitor-exit v9
-:try_end_50
-    .catchall {:try_start_39 .. :try_end_50} :catchall_4e
-throw v0
-:cond_51
-const/4 v9, 0x2
-if-eq v3, v9, :cond_7c
-const/4 v9, 0x3
-if-ne v3, v9, :cond_58
-goto :goto_7c
-:cond_58
-const-class v9, Lkr/danpung/usbexisting/DanpungExistingAp;
-monitor-enter v9
-:try_start_5b
-invoke-static {v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->bindingCurrentLocked(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)Z
-move-result v8
-if-nez v8, :cond_63
-monitor-exit v9
-return v2
-:cond_63
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipo:Z
-sput-object v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoOwner:Ljava/lang/ref/WeakReference;
-sput-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoTok:J
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoDispatching:Z
-sget-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-add-long/2addr v6, v4
-sput-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-monitor-exit v9
-:try_end_71
-    .catchall {:try_start_5b .. :try_end_71} :catchall_79
-if-nez v3, :cond_78
-iget-object v1, v0, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->wake:Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake;
-invoke-virtual {v1, v0}, Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake;->onStock(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)V
-:cond_78
-return v2
-:catchall_79
-move-exception v0
-:try_start_7a
-monitor-exit v9
-:try_end_7b
-    .catchall {:try_start_7a .. :try_end_7b} :catchall_79
-throw v0
-:cond_7c
-:goto_7c
-const-class v3, Lkr/danpung/usbexisting/DanpungExistingAp;
-monitor-enter v3
-:try_start_7f
-invoke-static {v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->bindingCurrentLocked(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)Z
-move-result v9
-if-nez v9, :cond_87
-monitor-exit v3
-return v8
-:cond_87
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->now()J
-move-result-wide v9
-sget-boolean v11, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipo:Z
-if-eqz v11, :cond_95
-sget-wide v11, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoDeadline:J
-cmp-long v13, v9, v11
-if-lez v13, :cond_9a
-:cond_95
-const-wide/16 v11, 0x2710
-add-long/2addr v9, v11
-sput-wide v9, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoDeadline:J
-:cond_9a
-sput-boolean v8, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipo:Z
-new-instance v9, Ljava/lang/ref/WeakReference;
-iget-object v10, v0, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->owner:Ljava/lang/Object;
-invoke-direct {v9, v10}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
-sput-object v9, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoOwner:Ljava/lang/ref/WeakReference;
-iget-wide v9, v0, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->token:J
-sput-wide v9, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoTok:J
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoDispatching:Z
-sget-wide v9, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-add-long/2addr v9, v4
-sput-wide v9, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->state()I
-move-result v0
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->current()Lkr/danpung/usbexisting/ApLease;
-move-result-object v4
-if-nez v4, :cond_c3
-if-ne v0, v8, :cond_bd
-goto :goto_c3
-:cond_bd
-if-nez v0, :cond_c9
-invoke-static {}, Lkr/danpung/usbexisting/DanpungExistingAp;->signalPending()V
-goto :goto_c9
-:cond_c3
-:goto_c3
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipo:Z
-sput-object v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoOwner:Ljava/lang/ref/WeakReference;
-sput-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoTok:J
-:cond_c9
-:goto_c9
-monitor-exit v3
-return v8
-:catchall_cb
-move-exception v0
-monitor-exit v3
-:try_end_cd
-    .catchall {:try_start_7f .. :try_end_cd} :catchall_cb
-throw v0
-.end method
 .method private static dispatchTransport()I
     .registers 2
 invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->current()Lkr/danpung/usbexisting/ApLease;
@@ -2135,92 +1862,6 @@ new-instance p0, Ljava/lang/IllegalArgumentException;
 invoke-direct {p0}, Ljava/lang/IllegalArgumentException;-><init>()V
 throw p0
 .end method
-.method public static iap2Send(Ljava/lang/Object;)Z
-    .registers 9
-const/4 v0, 0x3
-invoke-static {v0, p0}, Lkr/danpung/usbexisting/DanpungExistingAp;->snapshotBinding(ILjava/lang/Object;)Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;
-move-result-object v2
-const/4 v1, 0x0
-if-nez v2, :cond_9
-return v1
-:cond_9
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->current()Lkr/danpung/usbexisting/ApLease;
-move-result-object v3
-if-nez v3, :cond_6a
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->state()I
-move-result v4
-const/4 v5, 0x1
-if-ne v4, v5, :cond_1a
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->current()Lkr/danpung/usbexisting/ApLease;
-move-result-object v3
-:cond_1a
-if-nez v3, :cond_6a
-if-eq v4, v5, :cond_27
-const/4 v6, 0x2
-if-eq v4, v6, :cond_27
-if-ne v4, v0, :cond_24
-goto :goto_27
-:cond_24
-if-eqz v4, :cond_6a
-return v1
-:cond_27
-:goto_27
-const-class v0, Lkr/danpung/usbexisting/DanpungExistingAp;
-monitor-enter v0
-:try_start_2a
-invoke-static {v2}, Lkr/danpung/usbexisting/DanpungExistingAp;->bindingCurrentLocked(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)Z
-move-result p0
-if-nez p0, :cond_32
-monitor-exit v0
-return v5
-:cond_32
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->now()J
-move-result-wide v3
-sget-boolean p0, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingIap:Z
-if-eqz p0, :cond_40
-sget-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->iapDeadline:J
-cmp-long p0, v3, v6
-if-lez p0, :cond_45
-:cond_40
-const-wide/16 v6, 0x2710
-add-long/2addr v3, v6
-sput-wide v3, Lkr/danpung/usbexisting/DanpungExistingAp;->iapDeadline:J
-:cond_45
-sput-boolean v5, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingIap:Z
-new-instance p0, Ljava/lang/ref/WeakReference;
-iget-object v1, v2, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->owner:Ljava/lang/Object;
-invoke-direct {p0, v1}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
-sput-object p0, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingIapOwner:Ljava/lang/ref/WeakReference;
-iget-wide v1, v2, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->token:J
-sput-wide v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingIapTok:J
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->state()I
-move-result p0
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->current()Lkr/danpung/usbexisting/ApLease;
-move-result-object v1
-if-nez v1, :cond_62
-if-eq p0, v5, :cond_62
-if-nez p0, :cond_65
-:cond_62
-invoke-static {}, Lkr/danpung/usbexisting/DanpungExistingAp;->signalPending()V
-:cond_65
-monitor-exit v0
-return v5
-:catchall_67
-move-exception p0
-monitor-exit v0
-:try_end_69
-    .catchall {:try_start_2a .. :try_end_69} :catchall_67
-throw p0
-:cond_6a
-move-object v4, v3
-iget-object v1, v2, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->wake:Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake;
-const-string v5, "getmLock"
-const-string v6, "getmHandleIap2"
-move-object v3, p0
-invoke-virtual/range {v1 .. v6}, Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake;->send(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;Ljava/lang/Object;Lkr/danpung/usbexisting/ApLease;Ljava/lang/String;Ljava/lang/String;)Z
-move-result p0
-return p0
-.end method
 .method private static declared-synchronized latchPpSwitchBroken()V
     .registers 2
 const-class v0, Lkr/danpung/usbexisting/DanpungExistingAp;
@@ -2355,51 +1996,65 @@ move-result v0
 return v0
 .end method
 .method private static ppResumeName(Ljava/lang/Object;)Ljava/lang/String;
-    .registers 9
+    .registers 11
 invoke-static {}, Lkr/danpung/usbexisting/DanpungExistingAp;->resolvePpSwitch()Ljava/lang/Class;
 move-result-object v0
-const-string v1, "dg"
-if-nez v0, :cond_9
-return-object v1
-:cond_9
-:try_start_9
-sget-object v2, Lkr/danpung/usbexisting/DanpungExistingAp;->ppNameMethod:Ljava/lang/reflect/Method;
-const/4 v3, 0x0
-const/4 v4, 0x2
-const/4 v5, 0x1
-if-nez v2, :cond_25
-const-string v2, "ppName"
-new-array v6, v4, [Ljava/lang/Class;
-const-class v7, Ljava/lang/Object;
-aput-object v7, v6, v3
-const-class v7, Ljava/lang/String;
-aput-object v7, v6, v5
-invoke-virtual {v0, v2, v6}, Ljava/lang/Class;->getDeclaredMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
-move-result-object v2
-invoke-virtual {v2, v5}, Ljava/lang/reflect/Method;->setAccessible(Z)V
-sput-object v2, Lkr/danpung/usbexisting/DanpungExistingAp;->ppNameMethod:Ljava/lang/reflect/Method;
-:cond_25
-new-array v0, v4, [Ljava/lang/Object;
-aput-object p0, v0, v3
-aput-object v1, v0, v5
-const/4 p0, 0x0
-invoke-virtual {v2, p0, v0}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+const/4 v1, 0x0
+const-string v2, "dg"
+if-eqz p0, :cond_1b
+invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+move-result-object v3
+invoke-virtual {v3}, Ljava/lang/Class;->getName()Ljava/lang/String;
+move-result-object v3
+const-string v4, "com.daudio.app.phoneprojection.wireless.service.WirelessPhoneProjectionService"
+invoke-virtual {v4, v3}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+move-result v3
+if-eqz v3, :cond_1b
+move-object v3, v1
+goto :goto_1c
+:cond_1b
+move-object v3, v2
+:goto_1c
+if-nez v0, :cond_1f
+return-object v3
+:cond_1f
+:try_start_1f
+sget-object v4, Lkr/danpung/usbexisting/DanpungExistingAp;->ppNameMethod:Ljava/lang/reflect/Method;
+const/4 v5, 0x0
+const/4 v6, 0x2
+const/4 v7, 0x1
+if-nez v4, :cond_3b
+const-string v4, "ppName"
+new-array v8, v6, [Ljava/lang/Class;
+const-class v9, Ljava/lang/Object;
+aput-object v9, v8, v5
+const-class v9, Ljava/lang/String;
+aput-object v9, v8, v7
+invoke-virtual {v0, v4, v8}, Ljava/lang/Class;->getDeclaredMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+move-result-object v4
+invoke-virtual {v4, v7}, Ljava/lang/reflect/Method;->setAccessible(Z)V
+sput-object v4, Lkr/danpung/usbexisting/DanpungExistingAp;->ppNameMethod:Ljava/lang/reflect/Method;
+:cond_3b
+new-array v0, v6, [Ljava/lang/Object;
+aput-object p0, v0, v5
+aput-object v2, v0, v7
+invoke-virtual {v4, v1, v0}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
 move-result-object p0
 instance-of v0, p0, Ljava/lang/String;
-if-eqz v0, :cond_37
+if-eqz v0, :cond_4c
 check-cast p0, Ljava/lang/String;
 return-object p0
-:cond_37
+:cond_4c
 invoke-static {}, Lkr/danpung/usbexisting/DanpungExistingAp;->latchPpSwitchBroken()V
-:try_end_3a
-    .catchall {:try_start_9 .. :try_end_3a} :catchall_3b
-goto :goto_42
-:catchall_3b
+:try_end_4f
+    .catchall {:try_start_1f .. :try_end_4f} :catchall_50
+goto :goto_57
+:catchall_50
 move-exception p0
 invoke-static {p0}, Lkr/danpung/usbexisting/DanpungExistingAp;->rethrowIfThreadDeath(Ljava/lang/Throwable;)V
 invoke-static {}, Lkr/danpung/usbexisting/DanpungExistingAp;->latchPpSwitchBroken()V
-:goto_42
-return-object v1
+:goto_57
+return-object v3
 .end method
 .method public static ppTurnOn()Z
     .registers 12
@@ -2560,6 +2215,40 @@ monitor-exit v0
     .catchall {:try_start_2c .. :try_end_3a} :catchall_38
 throw v1
 .end method
+.method private static resumePhone(Ljava/lang/Object;)V
+    .registers 5
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/Exception;
+        }
+    .end annotation
+invoke-static {p0}, Lkr/danpung/usbexisting/DanpungExistingAp;->ppResumeName(Ljava/lang/Object;)Ljava/lang/String;
+move-result-object v0
+if-nez v0, :cond_7
+return-void
+:cond_7
+invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+move-result-object v1
+const/4 v2, 0x0
+new-array v3, v2, [Ljava/lang/Class;
+invoke-virtual {v1, v0, v3}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+move-result-object v0
+invoke-virtual {v0}, Ljava/lang/reflect/Method;->getReturnType()Ljava/lang/Class;
+move-result-object v1
+sget-object v3, Ljava/lang/Void;->TYPE:Ljava/lang/Class;
+if-ne v1, v3, :cond_2d
+invoke-virtual {v0}, Ljava/lang/reflect/Method;->getModifiers()I
+move-result v1
+invoke-static {v1}, Ljava/lang/reflect/Modifier;->isStatic(I)Z
+move-result v1
+if-nez v1, :cond_2d
+const/4 v1, 0x1
+invoke-virtual {v0, v1}, Ljava/lang/reflect/Method;->setAccessible(Z)V
+new-array v1, v2, [Ljava/lang/Object;
+invoke-virtual {v0, p0, v1}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+:cond_2d
+return-void
+.end method
 .method private static resumePpStock(Ljava/lang/Object;)V
     .registers 10
     .annotation system Ldalvik/annotation/Throws;
@@ -2568,12 +2257,12 @@ throw v1
         }
     .end annotation
 sget-object v0, Lkr/danpung/usbexisting/DanpungExistingAp;->contextParamType:Ljava/lang/Class;
-if-eqz p0, :cond_94
-if-eqz v0, :cond_94
+if-eqz p0, :cond_8c
+if-eqz v0, :cond_8c
 invoke-virtual {v0, p0}, Ljava/lang/Class;->isInstance(Ljava/lang/Object;)Z
 move-result v1
 if-nez v1, :cond_e
-goto/16 :goto_94
+goto/16 :goto_8c
 :cond_e
 invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
 move-result-object v1
@@ -2637,14 +2326,10 @@ invoke-virtual {v0, v6}, Ljava/lang/reflect/Method;->setAccessible(Z)V
 new-array v1, v6, [Ljava/lang/Object;
 aput-object p0, v1, v4
 invoke-virtual {v0, v8, v1}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
-if-eqz v2, :cond_94
-invoke-static {p0}, Lkr/danpung/usbexisting/DanpungExistingAp;->ppResumeName(Ljava/lang/Object;)Ljava/lang/String;
-move-result-object v0
-new-array v1, v4, [Ljava/lang/Class;
-new-array v2, v4, [Ljava/lang/Object;
-invoke-static {p0, v0, v1, v2}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
-:cond_94
-:goto_94
+if-eqz v2, :cond_8c
+invoke-static {p0}, Lkr/danpung/usbexisting/DanpungExistingAp;->resumePhone(Ljava/lang/Object;)V
+:cond_8c
+:goto_8c
 return-void
 .end method
 .method private static rethrowIfThreadDeath(Ljava/lang/Throwable;)V
@@ -2696,19 +2381,19 @@ monitor-enter v13
 :try_start_5
 sget v1, Lkr/danpung/usbexisting/DanpungExistingAp;->role:I
 const/4 v14, 0x2
-if-ne v1, v14, :cond_8f
+if-ne v1, v14, :cond_86
 sget-object v1, Lkr/danpung/usbexisting/DanpungExistingAp;->service:Ljava/lang/ref/WeakReference;
 invoke-virtual {v1}, Ljava/lang/ref/WeakReference;->get()Ljava/lang/Object;
 move-result-object v1
-if-ne v1, v0, :cond_8f
+if-ne v1, v0, :cond_86
 sget-wide v1, Lkr/danpung/usbexisting/DanpungExistingAp;->attached:J
 cmp-long v3, v1, p1
-if-nez v3, :cond_8f
+if-nez v3, :cond_86
 sget-wide v1, Lkr/danpung/usbexisting/DanpungExistingAp;->ppRequestSeq:J
 cmp-long v3, v1, p3
-if-eqz v3, :cond_20
-goto/16 :goto_8f
-:cond_20
+if-eqz v3, :cond_1f
+goto :goto_86
+:cond_1f
 const/4 v15, 0x0
 sput-boolean v15, Lkr/danpung/usbexisting/DanpungExistingAp;->ppDispatching:Z
 sget-object v4, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPpOwner:Ljava/lang/ref/WeakReference;
@@ -2724,85 +2409,81 @@ invoke-static/range {v1 .. v12}, Lkr/danpung/usbexisting/DanpungExistingAp$Pendi
 move-result v1
 const-wide/16 v2, 0x0
 const/4 v4, 0x0
-if-eq v1, v14, :cond_45
+if-eq v1, v14, :cond_44
 sput-boolean v15, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPp:Z
 sput-object v4, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPpOwner:Ljava/lang/ref/WeakReference;
 sput-wide v2, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPpTok:J
 monitor-exit v13
 return-void
-:cond_45
+:cond_44
 invoke-static {}, Lkr/danpung/usbexisting/DanpungExistingAp;->dispatchTransport()I
 move-result v1
 const/4 v5, 0x3
-if-ne v1, v5, :cond_4e
+if-ne v1, v5, :cond_4d
 monitor-exit v13
 return-void
-:cond_4e
+:cond_4d
 sput-boolean v15, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPp:Z
 sput-object v4, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPpOwner:Ljava/lang/ref/WeakReference;
 sput-wide v2, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPpTok:J
 monitor-exit v13
-:try_end_55
-    .catchall {:try_start_5 .. :try_end_55} :catchall_91
+:try_end_54
+    .catchall {:try_start_5 .. :try_end_54} :catchall_88
 const-class v2, Lkr/danpung/usbexisting/DanpungExistingAp;
 monitor-enter v2
-:try_start_58
+:try_start_57
 sget v3, Lkr/danpung/usbexisting/DanpungExistingAp;->role:I
-if-ne v3, v14, :cond_8a
+if-ne v3, v14, :cond_81
 sget-object v3, Lkr/danpung/usbexisting/DanpungExistingAp;->service:Ljava/lang/ref/WeakReference;
 invoke-virtual {v3}, Ljava/lang/ref/WeakReference;->get()Ljava/lang/Object;
 move-result-object v3
-if-ne v3, v0, :cond_8a
+if-ne v3, v0, :cond_81
 sget-wide v3, Lkr/danpung/usbexisting/DanpungExistingAp;->attached:J
 cmp-long v5, v3, p1
-if-nez v5, :cond_8a
+if-nez v5, :cond_81
 sget-wide v3, Lkr/danpung/usbexisting/DanpungExistingAp;->ppRequestSeq:J
 cmp-long v5, v3, p3
-if-nez v5, :cond_8a
+if-nez v5, :cond_81
 invoke-static {}, Lkr/danpung/usbexisting/DanpungExistingAp;->sameCycle()Z
 move-result v3
-if-nez v3, :cond_77
-goto :goto_8a
-:cond_77
+if-nez v3, :cond_76
+goto :goto_81
+:cond_76
 monitor-exit v2
-:try_end_78
-    .catchall {:try_start_58 .. :try_end_78} :catchall_8c
-if-nez v1, :cond_7e
-:try_start_7a
+:try_end_77
+    .catchall {:try_start_57 .. :try_end_77} :catchall_83
+if-nez v1, :cond_7d
+:try_start_79
 invoke-static/range {p0 .. p0}, Lkr/danpung/usbexisting/DanpungExistingAp;->resumePpStock(Ljava/lang/Object;)V
-goto :goto_89
-:cond_7e
-invoke-static/range {p0 .. p0}, Lkr/danpung/usbexisting/DanpungExistingAp;->ppResumeName(Ljava/lang/Object;)Ljava/lang/String;
-move-result-object v1
-new-array v2, v15, [Ljava/lang/Class;
-new-array v3, v15, [Ljava/lang/Object;
-invoke-static {v0, v1, v2, v3}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
-:try_end_89
-    .catchall {:try_start_7a .. :try_end_89} :catchall_89
-:catchall_89
-:goto_89
+goto :goto_80
+:cond_7d
+invoke-static/range {p0 .. p0}, Lkr/danpung/usbexisting/DanpungExistingAp;->resumePhone(Ljava/lang/Object;)V
+:try_end_80
+    .catchall {:try_start_79 .. :try_end_80} :catchall_80
+:catchall_80
+:goto_80
 return-void
-:cond_8a
-:goto_8a
-:try_start_8a
+:cond_81
+:goto_81
+:try_start_81
 monitor-exit v2
 return-void
-:catchall_8c
+:catchall_83
 move-exception v0
 monitor-exit v2
-:try_end_8e
-    .catchall {:try_start_8a .. :try_end_8e} :catchall_8c
+:try_end_85
+    .catchall {:try_start_81 .. :try_end_85} :catchall_83
 throw v0
-:cond_8f
-:goto_8f
-:try_start_8f
+:cond_86
+:goto_86
+:try_start_86
 monitor-exit v13
 return-void
-:catchall_91
+:catchall_88
 move-exception v0
 monitor-exit v13
-:try_end_93
-    .catchall {:try_start_8f .. :try_end_93} :catchall_91
+:try_end_8a
+    .catchall {:try_start_86 .. :try_end_8a} :catchall_88
 throw v0
 .end method
 .method private static sameCycle()Z
@@ -4458,7 +4139,7 @@ N Lkr/danpung/usbexisting/DanpungPendingSwitch$Probe; kr/danpung/usbexisting/Dan
         }
     .end annotation
 .end method
-N Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectProbe; kr/danpung/usbexisting/DanpungPendingSwitch$ReflectProbe.smali 592
+N Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectProbe; kr/danpung/usbexisting/DanpungPendingSwitch$ReflectProbe.smali 566
 .class final Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectProbe;
 .super Ljava/lang/Object;
 # interfaces
@@ -4675,31 +4356,25 @@ const/4 v0, 0x0
 if-nez p1, :cond_4
 return v0
 :cond_4
-const-string v1, "jN"
-invoke-static {p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v1
-invoke-static {p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppInt(Ljava/lang/Object;Ljava/lang/String;)I
+const/16 v1, 0x8
+invoke-static {p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->statusValue(Ljava/lang/Object;I)I
 move-result v1
-const-string v2, "iU"
-invoke-static {p1, v2}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v2
-invoke-static {p1, v2}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppInt(Ljava/lang/Object;Ljava/lang/String;)I
+const/4 v2, 0x7
+invoke-static {p1, v2}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->statusValue(Ljava/lang/Object;I)I
 move-result v2
-const-string v3, "jO"
-invoke-static {p1, v3}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v3
-invoke-static {p1, v3}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppInt(Ljava/lang/Object;Ljava/lang/String;)I
+const/16 v3, 0x9
+invoke-static {p1, v3}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->statusValue(Ljava/lang/Object;I)I
 move-result p1
 const/4 v3, 0x1
-if-ne v1, v3, :cond_2e
-if-ne v2, v3, :cond_2e
+if-ne v1, v3, :cond_21
+if-ne v2, v3, :cond_21
 const/4 v1, 0x2
-if-eq p1, v1, :cond_2d
+if-eq p1, v1, :cond_20
 const/4 v1, 0x3
-if-ne p1, v1, :cond_2e
-:cond_2d
+if-ne p1, v1, :cond_21
+:cond_20
 const/4 v0, 0x1
-:cond_2e
+:cond_21
 return v0
 .end method
 # virtual methods
@@ -4711,39 +4386,33 @@ return v0
         }
     .end annotation
 const/4 v0, 0x0
-if-eqz p2, :cond_e2
+if-eqz p2, :cond_d5
 const-string v1, ""
 invoke-virtual {v1, p2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
 move-result v1
 if-eqz v1, :cond_d
-goto/16 :goto_e2
+goto/16 :goto_d5
 :cond_d
 invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
-move-result-object v1
-invoke-virtual {v1}, Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;
-move-result-object v1
-const-string v2, "com.daudio.app.phoneprojection.c.b"
-invoke-static {v2, v0, v1}, Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;
-move-result-object v1
-const-string v2, "gu"
-new-array v3, v0, [Ljava/lang/Class;
-invoke-virtual {v1, v2, v3}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
-move-result-object v2
-const/4 v3, 0x0
-new-array v4, v0, [Ljava/lang/Object;
-invoke-virtual {v2, v3, v4}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
-move-result-object v2
-if-eqz v2, :cond_dc
-const-string v3, "xy"
-invoke-static {p1, v3}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
 move-result-object p1
-invoke-virtual {v1, p1}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+invoke-virtual {p1}, Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;
 move-result-object p1
+const-string v1, "com.daudio.app.phoneprojection.c.b"
+invoke-static {v1, v0, p1}, Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;
+move-result-object p1
+const-string v1, "gu"
+new-array v2, v0, [Ljava/lang/Class;
+invoke-virtual {p1, v1, v2}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+move-result-object p1
+const/4 v1, 0x0
+new-array v2, v0, [Ljava/lang/Object;
+invoke-virtual {p1, v1, v2}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+move-result-object p1
+if-eqz p1, :cond_cf
 const/4 v1, 0x1
-invoke-virtual {p1, v1}, Ljava/lang/reflect/Field;->setAccessible(Z)V
-invoke-virtual {p1, v2}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+invoke-static {p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->member(Ljava/lang/Object;I)Ljava/lang/Object;
 move-result-object p1
-if-eqz p1, :cond_d6
+if-eqz p1, :cond_c9
 invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
 move-result-object v2
 new-array v3, v1, [Ljava/lang/Class;
@@ -4759,10 +4428,10 @@ move-result-object v3
 check-cast v3, Ljava/lang/Boolean;
 invoke-virtual {v3}, Ljava/lang/Boolean;->booleanValue()Z
 move-result v3
-if-eqz v3, :cond_62
+if-eqz v3, :cond_55
 const/4 p1, 0x2
 return p1
-:cond_62
+:cond_55
 const-string v3, "IbtcmGetCurrentState"
 new-array v4, v0, [Ljava/lang/Class;
 invoke-virtual {v2, v3, v4}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
@@ -4773,13 +4442,13 @@ move-result-object v3
 check-cast v3, Ljava/lang/Integer;
 invoke-virtual {v3}, Ljava/lang/Integer;->intValue()I
 move-result v3
-if-eq v3, v1, :cond_d5
+if-eq v3, v1, :cond_c8
 const/4 v4, 0x3
-if-eq v3, v4, :cond_d5
+if-eq v3, v4, :cond_c8
 const/4 v5, 0x4
-if-ne v3, v5, :cond_7f
-goto :goto_d5
-:cond_7f
+if-ne v3, v5, :cond_72
+goto :goto_c8
+:cond_72
 const-string v3, "IbtcmIsBusy"
 new-array v5, v0, [Ljava/lang/Class;
 invoke-virtual {v2, v3, v5}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
@@ -4790,9 +4459,9 @@ move-result-object v3
 check-cast v3, Ljava/lang/Boolean;
 invoke-virtual {v3}, Ljava/lang/Boolean;->booleanValue()Z
 move-result v3
-if-eqz v3, :cond_96
+if-eqz v3, :cond_89
 return v1
-:cond_96
+:cond_89
 new-array v3, v1, [Ljava/lang/Class;
 const-class v5, Ljava/lang/String;
 aput-object v5, v3, v0
@@ -4806,9 +4475,9 @@ move-result-object v3
 check-cast v3, Ljava/lang/Integer;
 invoke-virtual {v3}, Ljava/lang/Integer;->intValue()I
 move-result v3
-if-ne v3, v1, :cond_b3
+if-ne v3, v1, :cond_a6
 return v1
-:cond_b3
+:cond_a6
 const-string v1, "IbtcmGetHfpConnectedDevice"
 new-array v3, v0, [Ljava/lang/Class;
 invoke-virtual {v2, v1, v3}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
@@ -4817,30 +4486,30 @@ new-array v2, v0, [Ljava/lang/Object;
 invoke-virtual {v1, p1, v2}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
 move-result-object p1
 instance-of v1, p1, Landroid/bluetooth/BluetoothDevice;
-if-eqz v1, :cond_d4
+if-eqz v1, :cond_c7
 check-cast p1, Landroid/bluetooth/BluetoothDevice;
 invoke-virtual {p1}, Landroid/bluetooth/BluetoothDevice;->getAddress()Ljava/lang/String;
 move-result-object p1
-if-eqz p1, :cond_d4
+if-eqz p1, :cond_c7
 invoke-virtual {p1, p2}, Ljava/lang/String;->equalsIgnoreCase(Ljava/lang/String;)Z
 move-result p1
-if-eqz p1, :cond_d4
+if-eqz p1, :cond_c7
 return v4
-:cond_d4
+:cond_c7
 return v0
+:cond_c8
+:goto_c8
+return v1
+:cond_c9
+new-instance p1, Ljava/lang/IllegalArgumentException;
+invoke-direct {p1}, Ljava/lang/IllegalArgumentException;-><init>()V
+throw p1
+:cond_cf
+new-instance p1, Ljava/lang/IllegalArgumentException;
+invoke-direct {p1}, Ljava/lang/IllegalArgumentException;-><init>()V
+throw p1
 :cond_d5
 :goto_d5
-return v1
-:cond_d6
-new-instance p1, Ljava/lang/IllegalArgumentException;
-invoke-direct {p1}, Ljava/lang/IllegalArgumentException;-><init>()V
-throw p1
-:cond_dc
-new-instance p1, Ljava/lang/IllegalArgumentException;
-invoke-direct {p1}, Ljava/lang/IllegalArgumentException;-><init>()V
-throw p1
-:cond_e2
-:goto_e2
 return v0
 .end method
 .method public caller()I
@@ -4980,7 +4649,7 @@ move-result p1
 return p1
 .end method
 .method public wiredCp(Ljava/lang/Object;)I
-    .registers 6
+    .registers 5
     .annotation system Ldalvik/annotation/Throws;
         value = {
             Ljava/lang/Exception;
@@ -4991,67 +4660,53 @@ move-result v0
 if-gtz v0, :cond_7
 return v0
 :cond_7
-invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
-move-result-object v0
-const-string v1, "lP"
-invoke-static {p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v1
-invoke-virtual {v0, v1}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
-move-result-object v0
-const/4 v1, 0x1
-invoke-virtual {v0, v1}, Ljava/lang/reflect/Field;->setAccessible(Z)V
-invoke-virtual {v0, p1}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+const/4 v0, 0x5
+invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->member(Ljava/lang/Object;I)Ljava/lang/Object;
 move-result-object v0
 invoke-direct {p0, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectProbe;->wirelessCpActive(Ljava/lang/Object;)Z
 move-result v0
-const/4 v2, 0x0
-if-eqz v0, :cond_25
-return v2
-:cond_25
-invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
-move-result-object v0
-const-string v3, "lN"
-invoke-static {p1, v3}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v3
-invoke-virtual {v0, v3}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
-move-result-object v0
-invoke-virtual {v0, v1}, Ljava/lang/reflect/Field;->setAccessible(Z)V
-invoke-virtual {v0, p1}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+const/4 v1, 0x0
+if-eqz v0, :cond_14
+return v1
+:cond_14
+const/4 v0, 0x3
+invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->member(Ljava/lang/Object;I)Ljava/lang/Object;
 move-result-object p1
 instance-of v0, p1, Ljava/util/List;
-if-eqz v0, :cond_5c
+if-eqz v0, :cond_3b
 check-cast p1, Ljava/util/List;
 monitor-enter p1
 const/4 v0, 0x0
-:goto_42
-:try_start_42
+:goto_21
+:try_start_21
 invoke-interface {p1}, Ljava/util/List;->size()I
-move-result v3
-if-ge v0, v3, :cond_57
+move-result v2
+if-ge v0, v2, :cond_36
 invoke-interface {p1, v0}, Ljava/util/List;->get(I)Ljava/lang/Object;
-move-result-object v3
-invoke-direct {p0, v3}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectProbe;->wirelessCpActive(Ljava/lang/Object;)Z
-move-result v3
-if-eqz v3, :cond_54
+move-result-object v2
+invoke-direct {p0, v2}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectProbe;->wirelessCpActive(Ljava/lang/Object;)Z
+move-result v2
+if-eqz v2, :cond_33
 monitor-exit p1
-return v2
-:cond_54
+return v1
+:cond_33
 add-int/lit8 v0, v0, 0x1
-goto :goto_42
-:cond_57
+goto :goto_21
+:cond_36
 monitor-exit p1
-goto :goto_5c
-:catchall_59
+goto :goto_3b
+:catchall_38
 move-exception v0
 monitor-exit p1
-:try_end_5b
-    .catchall {:try_start_42 .. :try_end_5b} :catchall_59
+:try_end_3a
+    .catchall {:try_start_21 .. :try_end_3a} :catchall_38
 throw v0
-:cond_5c
-:goto_5c
-return v1
+:cond_3b
+:goto_3b
+const/4 p1, 0x1
+return p1
 .end method
-N Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime; kr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime.smali 880
+N Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime; kr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime.smali 860
 .class final Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;
 .super Ljava/lang/Object;
 # interfaces
@@ -5132,10 +4787,8 @@ return-object p1
         }
     .end annotation
 invoke-direct {p0, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->service(Ljava/lang/Object;)V
-const-string v0, "lO"
-invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v0
-invoke-direct {p0, p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->field(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
+const/4 v0, 0x4
+invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->member(Ljava/lang/Object;I)Ljava/lang/Object;
 move-result-object p1
 check-cast p1, Landroid/os/Handler;
 return-object p1
@@ -5206,7 +4859,7 @@ return-object p1
             Ljava/lang/Exception;
         }
     .end annotation
-if-eqz p1, :cond_3a
+if-eqz p1, :cond_31
 invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
 move-result-object v0
 invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
@@ -5214,7 +4867,7 @@ move-result-object v0
 const-string v1, "com.daudio.app.phoneprojection.wireless.info.WPPDeviceStatusInfo"
 invoke-virtual {v1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
 move-result v0
-if-eqz v0, :cond_3a
+if-eqz v0, :cond_31
 new-instance v0, Lkr/danpung/usbexisting/SwitchCore$Peer;
 const-string v1, "hp"
 invoke-direct {p0, p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->string(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
@@ -5222,21 +4875,17 @@ move-result-object v2
 const-string v1, "hq"
 invoke-direct {p0, p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->string(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
 move-result-object v3
-const-string v1, "jN"
-invoke-static {p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v1
-invoke-static {p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppInt(Ljava/lang/Object;Ljava/lang/String;)I
+const/16 v1, 0x8
+invoke-static {p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->statusValue(Ljava/lang/Object;I)I
 move-result v4
-const-string v1, "iU"
-invoke-static {p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v1
-invoke-static {p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppInt(Ljava/lang/Object;Ljava/lang/String;)I
+const/4 v1, 0x7
+invoke-static {p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->statusValue(Ljava/lang/Object;I)I
 move-result v5
 move-object v1, v0
 move v6, p2
 invoke-direct/range {v1 .. v6}, Lkr/danpung/usbexisting/SwitchCore$Peer;-><init>(Ljava/lang/String;Ljava/lang/String;III)V
 return-object v0
-:cond_3a
+:cond_31
 new-instance p1, Ljava/lang/IllegalArgumentException;
 invoke-direct {p1}, Ljava/lang/IllegalArgumentException;-><init>()V
 throw p1
@@ -5315,10 +4964,8 @@ return v0
         }
     .end annotation
 invoke-direct {p0, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->service(Ljava/lang/Object;)V
-const-string v0, "lP"
-invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v0
-invoke-direct {p0, p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->field(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
+const/4 v0, 0x5
+invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->member(Ljava/lang/Object;I)Ljava/lang/Object;
 move-result-object v0
 invoke-virtual {p0, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->user(Ljava/lang/Object;)I
 move-result p1
@@ -5327,22 +4974,18 @@ move-result-object p1
 return-object p1
 .end method
 .method public currentStatus(Ljava/lang/Object;)I
-    .registers 4
+    .registers 3
     .annotation system Ldalvik/annotation/Throws;
         value = {
             Ljava/lang/Exception;
         }
     .end annotation
 invoke-direct {p0, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->service(Ljava/lang/Object;)V
-const-string v0, "lP"
-invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v0
-invoke-direct {p0, p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->field(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
-move-result-object v0
-const-string v1, "jO"
-invoke-static {p1, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
+const/4 v0, 0x5
+invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->member(Ljava/lang/Object;I)Ljava/lang/Object;
 move-result-object p1
-invoke-static {v0, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppInt(Ljava/lang/Object;Ljava/lang/String;)I
+const/16 v0, 0x9
+invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->statusValue(Ljava/lang/Object;I)I
 move-result p1
 return p1
 .end method
@@ -5541,10 +5184,8 @@ return p1
             Ljava/lang/Exception;
         }
     .end annotation
-const-string v0, "Gv"
-invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v0
-invoke-direct {p0, p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->field(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
+const/4 v0, 0x2
+invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->member(Ljava/lang/Object;I)Ljava/lang/Object;
 move-result-object p1
 invoke-direct {p0, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->service(Ljava/lang/Object;)V
 return-object p1
@@ -5722,21 +5363,17 @@ move-result-object p2
 const-string v0, "com.daudio.app.phoneprojection.wireless.info.WPPDeviceStatusInfo"
 invoke-virtual {v0, p2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
 move-result p2
-if-eqz p2, :cond_4b
-const-string p2, "jO"
-invoke-static {p1, p2}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object p2
-invoke-static {p1, p2}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppInt(Ljava/lang/Object;Ljava/lang/String;)I
+if-eqz p2, :cond_43
+const/16 p2, 0x9
+invoke-static {p1, p2}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->statusValue(Ljava/lang/Object;I)I
 move-result p2
-const-string v0, "jP"
-invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v0
-invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppInt(Ljava/lang/Object;Ljava/lang/String;)I
+const/16 v0, 0xa
+invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->statusValue(Ljava/lang/Object;I)I
 move-result p1
 filled-new-array {p2, p1}, [I
 move-result-object p1
 return-object p1
-:cond_4b
+:cond_43
 new-instance p1, Ljava/lang/IllegalArgumentException;
 invoke-direct {p1}, Ljava/lang/IllegalArgumentException;-><init>()V
 throw p1
@@ -5815,10 +5452,8 @@ return-void
         }
     .end annotation
 invoke-direct {p0, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->service(Ljava/lang/Object;)V
-const-string v0, "lQ"
-invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-move-result-object v0
-invoke-direct {p0, p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->field(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
+const/4 v0, 0x6
+invoke-static {p1, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->member(Ljava/lang/Object;I)Ljava/lang/Object;
 move-result-object v0
 invoke-virtual {p0, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch$ReflectRuntime;->user(Ljava/lang/Object;)I
 move-result p1
@@ -7094,7 +6729,7 @@ invoke-static/range {v2 .. v14}, Lkr/danpung/usbexisting/SwitchCore;->alive(ZJZJ
 move-result v1
 return v1
 .end method
-N Lkr/danpung/usbexisting/DanpungPendingSwitch; kr/danpung/usbexisting/DanpungPendingSwitch.smali 13482
+N Lkr/danpung/usbexisting/DanpungPendingSwitch; kr/danpung/usbexisting/DanpungPendingSwitch.smali 13907
 .class public final Lkr/danpung/usbexisting/DanpungPendingSwitch;
 .super Ljava/lang/Object;
 # annotations
@@ -7126,6 +6761,7 @@ N Lkr/danpung/usbexisting/DanpungPendingSwitch; kr/danpung/usbexisting/DanpungPe
 .field static final BOND_BONDED:I = 0xc
 .field static final BOND_BONDING:I = 0xb
 .field static final BOND_NONE:I = 0xa
+.field private static final BTCM:I = 0x1
 .field private static final CP_DEFERS:Ljava/util/ArrayList;
     .annotation system Ldalvik/annotation/Signature;
         value = {
@@ -7135,6 +6771,8 @@ N Lkr/danpung/usbexisting/DanpungPendingSwitch; kr/danpung/usbexisting/DanpungPe
         }
     .end annotation
 .end field
+.field private static final CURRENT:I = 0x5
+.field private static final DEVICES:I = 0x3
 .field static final DEVICE_ANSWER_BASE:I = 0x64
 .field static final DEVICE_ASK:Ljava/lang/String; = "kr.danpung.ppdev.NUMBER"
 .field static final DEVICE_ASK_PERMISSION:Ljava/lang/String; = "android.permission.INTERACT_ACROSS_USERS_FULL"
@@ -7146,12 +6784,14 @@ N Lkr/danpung/usbexisting/DanpungPendingSwitch; kr/danpung/usbexisting/DanpungPe
 .field static final FRESH_TAKEOVER_LINE:Ljava/lang/String; = "cp fresh bond ends live aa"
 .field static final MARKER:I = 0x4c535704
 .field private static final MAX_CP_DEFERS:I = 0x8
+.field private static final OWNER:I = 0x2
 .field static final PP:Ljava/lang/String; = "com.daudio.app.phoneprojection."
 .field static final PP_AX1_NX4_V040:I = 0x8c
 .field static final PP_BTCM:Ljava/lang/String; = "com.daudio.app.phoneprojection.c.b"
 .field static final PP_CEEV_V039:I = 0x8b
 .field static final PP_CVEV_V040:I = 0xf0
 .field static final PP_HANDLER:Ljava/lang/String; = "com.daudio.app.phoneprojection.wireless.service.l"
+.field static final PP_NATIVE:I = 0xff
 .field static final PP_SERVICE:Ljava/lang/String; = "com.daudio.app.phoneprojection.wireless.service.WirelessPhoneProjectionService"
 .field static final PP_STATUS:Ljava/lang/String; = "com.daudio.app.phoneprojection.wireless.info.WPPDeviceStatusInfo"
 .field static final PP_V039:I = 0x27
@@ -7159,9 +6799,16 @@ N Lkr/danpung/usbexisting/DanpungPendingSwitch; kr/danpung/usbexisting/DanpungPe
 .field static final PP_V040_MEMBERS:[[Ljava/lang/String;
 .field static final PROP_SWITCH:Ljava/lang/String; = "sys.danpung.ppswitch"
 .field private static final PUBLISH_LOCK:Ljava/lang/Object;
+.field private static final QUEUE:I = 0x4
+.field private static final READY:I = 0xa
+.field private static final REQUESTED:I = 0x6
 .field static final SPP_RETRY_MARKER:I = 0x4c535705
+.field private static final STATE:I = 0x9
+.field private static final STATUS_FIELDS:[Ljava/lang/String;
 .field private static final SWITCH_PROP_LOCK:Ljava/lang/Object;
 .field private static final TAG:Ljava/lang/String; = "DanpungPPSwitch"
+.field private static final TRANSFER:I = 0x7
+.field private static final TYPE:I = 0x8
 .field static final WIRED_CP_SERIAL:Ljava/lang/String; = "danpung-wired-cp"
 .field private static apWaitAddr:Ljava/lang/String;
 .field private static apWaitOwner:Ljava/lang/ref/WeakReference;
@@ -7218,7 +6865,9 @@ N Lkr/danpung/usbexisting/DanpungPendingSwitch; kr/danpung/usbexisting/DanpungPe
     .end annotation
 .end field
 .field private static volatile powerStopped:Z
+.field private static volatile ppFields:[Ljava/lang/reflect/Field;
 .field private static volatile ppLayout:I
+.field private static volatile ppObservation:I
 .field private static priorTimeout:Ljava/lang/ref/WeakReference;
     .annotation system Ldalvik/annotation/Signature;
         value = {
@@ -7310,7 +6959,7 @@ N Lkr/danpung/usbexisting/DanpungPendingSwitch; kr/danpung/usbexisting/DanpungPe
 .field private static watch:Lkr/danpung/usbexisting/DanpungPendingSwitch$AttachWatch;
 # direct methods
 .method static constructor <clinit>()V
-    .registers 25
+    .registers 26
 new-instance v0, Ljava/lang/Object;
 invoke-direct {v0}, Ljava/lang/Object;-><init>()V
 sput-object v0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->PUBLISH_LOCK:Ljava/lang/Object;
@@ -7332,170 +6981,227 @@ sput-object v1, Lkr/danpung/usbexisting/DanpungPendingSwitch;->SWITCH_PROP_LOCK:
 const-wide/16 v1, -0x1
 sput-wide v1, Lkr/danpung/usbexisting/DanpungPendingSwitch;->freshBondAt:J
 sput-wide v1, Lkr/danpung/usbexisting/DanpungPendingSwitch;->earlyCpAt:J
-new-array v1, v0, [Ljava/lang/String;
-const/4 v2, 0x0
-const-string v3, "M"
-aput-object v3, v1, v2
-const/4 v4, 0x1
-const-string v5, "com.daudio.app.phoneprojection.wireless.service.WirelessPhoneProjectionService"
-aput-object v5, v1, v4
-const/4 v6, 0x2
-const-string v7, "dg"
-aput-object v7, v1, v6
-const/4 v8, 0x3
-const-string v9, "dd"
-aput-object v9, v1, v8
-const/4 v10, 0x4
-const-string v11, "void"
-aput-object v11, v1, v10
-const/4 v11, 0x5
-aput-object v9, v1, v11
-const/4 v12, 0x6
-aput-object v9, v1, v12
-const/4 v9, 0x7
-aput-object v7, v1, v9
-new-array v7, v0, [Ljava/lang/String;
-const-string v13, "F"
-aput-object v13, v7, v2
-const-string v14, "com.daudio.app.phoneprojection.c.b"
-aput-object v14, v7, v4
-const-string v14, "xy"
-aput-object v14, v7, v6
-const-string v14, "xz"
-aput-object v14, v7, v8
-const-string v15, "com.broadcom.bt.hfdevice.hfbtcm.HfDeviceBTCMManager"
-aput-object v15, v7, v10
-const-string v15, "xx"
-aput-object v15, v7, v11
-const-string v15, "xw"
-aput-object v15, v7, v12
-aput-object v14, v7, v9
-new-array v14, v0, [Ljava/lang/String;
-aput-object v13, v14, v2
-const-string v15, "com.daudio.app.phoneprojection.wireless.service.l"
-aput-object v15, v14, v4
-const-string v16, "Gv"
-aput-object v16, v14, v6
-const-string v17, "Gw"
-aput-object v17, v14, v8
-aput-object v5, v14, v10
-aput-object v17, v14, v11
-aput-object v16, v14, v12
-aput-object v17, v14, v9
-new-array v9, v0, [Ljava/lang/String;
-aput-object v13, v9, v2
-aput-object v5, v9, v4
-const-string v17, "lN"
-aput-object v17, v9, v6
-const-string v18, "lL"
-aput-object v18, v9, v8
-const-string v19, "java.util.List"
-aput-object v19, v9, v10
-aput-object v18, v9, v11
-aput-object v18, v9, v12
+const/16 v1, 0x9
+new-array v2, v1, [Ljava/lang/String;
+const/4 v3, 0x0
+const-string v4, "M"
+aput-object v4, v2, v3
+const/4 v5, 0x1
+const-string v6, "com.daudio.app.phoneprojection.wireless.service.WirelessPhoneProjectionService"
+aput-object v6, v2, v5
+const/4 v7, 0x2
+const-string v8, "dg"
+aput-object v8, v2, v7
+const/4 v9, 0x3
+const-string v10, "dd"
+aput-object v10, v2, v9
+const/4 v11, 0x4
+const-string v12, "void"
+aput-object v12, v2, v11
+const/4 v12, 0x5
+aput-object v10, v2, v12
+const/4 v13, 0x6
+aput-object v10, v2, v13
+const/4 v10, 0x7
+aput-object v8, v2, v10
+const-string v8, "@apReady"
+aput-object v8, v2, v0
+new-array v8, v1, [Ljava/lang/String;
+const-string v14, "F"
+aput-object v14, v8, v3
+const-string v15, "com.daudio.app.phoneprojection.c.b"
+aput-object v15, v8, v5
+const-string v15, "xy"
+aput-object v15, v8, v7
+const-string v15, "xz"
+aput-object v15, v8, v9
+const-string v16, "com.broadcom.bt.hfdevice.hfbtcm.HfDeviceBTCMManager"
+aput-object v16, v8, v11
+const-string v16, "xx"
+aput-object v16, v8, v12
+const-string v16, "xw"
+aput-object v16, v8, v13
+aput-object v15, v8, v10
+const-string v15, "@btManager"
+aput-object v15, v8, v0
+new-array v15, v1, [Ljava/lang/String;
+aput-object v14, v15, v3
+const-string v16, "com.daudio.app.phoneprojection.wireless.service.l"
+aput-object v16, v15, v5
+const-string v17, "Gv"
+aput-object v17, v15, v7
+const-string v18, "Gw"
+aput-object v18, v15, v9
+aput-object v6, v15, v11
+aput-object v18, v15, v12
+aput-object v17, v15, v13
+aput-object v18, v15, v10
+const-string v17, "@handlerOwner"
+aput-object v17, v15, v0
+new-array v0, v1, [Ljava/lang/String;
+aput-object v14, v0, v3
+aput-object v6, v0, v5
+const-string v18, "lN"
+aput-object v18, v0, v7
+const-string v19, "lL"
+aput-object v19, v0, v9
+const-string v20, "java.util.List"
+aput-object v20, v0, v11
+aput-object v19, v0, v12
+aput-object v19, v0, v13
+aput-object v18, v0, v10
+const-string v19, "@devices"
+const/16 v17, 0x8
+aput-object v19, v0, v17
+new-array v10, v1, [Ljava/lang/String;
+aput-object v14, v10, v3
+aput-object v6, v10, v5
+const-string v20, "lO"
+aput-object v20, v10, v7
+const-string v21, "lM"
+aput-object v21, v10, v9
+aput-object v16, v10, v11
+aput-object v21, v10, v12
+aput-object v21, v10, v13
 const/16 v16, 0x7
-aput-object v17, v9, v16
-new-array v12, v0, [Ljava/lang/String;
-aput-object v13, v12, v2
-aput-object v5, v12, v4
-const-string v19, "lO"
-aput-object v19, v12, v6
-const-string v20, "lM"
-aput-object v20, v12, v8
-aput-object v15, v12, v10
-aput-object v20, v12, v11
-const/4 v15, 0x6
-aput-object v20, v12, v15
-aput-object v19, v12, v16
-new-array v15, v0, [Ljava/lang/String;
-aput-object v13, v15, v2
-aput-object v5, v15, v4
-const-string v20, "lP"
-aput-object v20, v15, v6
-aput-object v17, v15, v8
-const-string v21, "com.daudio.app.phoneprojection.wireless.info.WPPDeviceStatusInfo"
-aput-object v21, v15, v10
-aput-object v17, v15, v11
-const/16 v18, 0x6
-aput-object v17, v15, v18
-aput-object v20, v15, v16
-new-array v11, v0, [Ljava/lang/String;
-aput-object v13, v11, v2
-aput-object v5, v11, v4
-const-string v5, "lQ"
-aput-object v5, v11, v6
-aput-object v19, v11, v8
-aput-object v21, v11, v10
-const/4 v13, 0x5
-aput-object v19, v11, v13
-aput-object v19, v11, v18
-aput-object v5, v11, v16
-new-array v5, v0, [Ljava/lang/String;
-aput-object v3, v5, v2
-aput-object v21, v5, v4
-const-string v13, "iU"
-aput-object v13, v5, v6
-const-string v19, "iW"
-aput-object v19, v5, v8
-const-string v20, "int"
-aput-object v20, v5, v10
-const/16 v17, 0x5
-aput-object v19, v5, v17
-const/16 v18, 0x6
-aput-object v13, v5, v18
-const/4 v13, 0x7
-aput-object v19, v5, v13
-new-array v13, v0, [Ljava/lang/String;
-aput-object v3, v13, v2
-aput-object v21, v13, v4
-const-string v19, "jN"
-aput-object v19, v13, v6
-const-string v22, "jP"
-aput-object v22, v13, v8
-aput-object v20, v13, v10
-aput-object v22, v13, v17
-aput-object v19, v13, v18
-const/16 v16, 0x7
-aput-object v22, v13, v16
-new-array v10, v0, [Ljava/lang/String;
-aput-object v3, v10, v2
-aput-object v21, v10, v4
-const-string v23, "jO"
-aput-object v23, v10, v6
-const-string v24, "jQ"
-aput-object v24, v10, v8
-const/16 v19, 0x4
-aput-object v20, v10, v19
-aput-object v24, v10, v17
-aput-object v23, v10, v18
-aput-object v24, v10, v16
-new-array v8, v0, [Ljava/lang/String;
-aput-object v3, v8, v2
-aput-object v21, v8, v4
-aput-object v22, v8, v6
-const-string v3, "jR"
-const/16 v21, 0x3
-aput-object v3, v8, v21
-aput-object v20, v8, v19
-aput-object v3, v8, v17
-aput-object v22, v8, v18
-aput-object v3, v8, v16
-const/16 v3, 0xb
-new-array v3, v3, [[Ljava/lang/String;
-aput-object v1, v3, v2
-aput-object v7, v3, v4
-aput-object v14, v3, v6
-aput-object v9, v3, v21
-aput-object v12, v3, v19
-aput-object v15, v3, v17
-aput-object v11, v3, v18
-aput-object v5, v3, v16
-aput-object v13, v3, v0
-const/16 v0, 0x9
-aput-object v10, v3, v0
-const/16 v0, 0xa
-aput-object v8, v3, v0
-sput-object v3, Lkr/danpung/usbexisting/DanpungPendingSwitch;->PP_V040_MEMBERS:[[Ljava/lang/String;
+aput-object v20, v10, v16
+const-string v16, "@queue"
+const/16 v17, 0x8
+aput-object v16, v10, v17
+new-array v13, v1, [Ljava/lang/String;
+aput-object v14, v13, v3
+aput-object v6, v13, v5
+const-string v21, "lP"
+aput-object v21, v13, v7
+aput-object v18, v13, v9
+const-string v22, "com.daudio.app.phoneprojection.wireless.info.WPPDeviceStatusInfo"
+aput-object v22, v13, v11
+aput-object v18, v13, v12
+const/16 v16, 0x6
+aput-object v18, v13, v16
+const/16 v18, 0x7
+aput-object v21, v13, v18
+const-string v18, "@current"
+const/16 v17, 0x8
+aput-object v18, v13, v17
+new-array v12, v1, [Ljava/lang/String;
+aput-object v14, v12, v3
+aput-object v6, v12, v5
+const-string v6, "lQ"
+aput-object v6, v12, v7
+aput-object v20, v12, v9
+aput-object v22, v12, v11
+const/4 v14, 0x5
+aput-object v20, v12, v14
+const/4 v14, 0x6
+aput-object v20, v12, v14
+const/4 v14, 0x7
+aput-object v6, v12, v14
+const-string v6, "@requested"
+const/16 v14, 0x8
+aput-object v6, v12, v14
+new-array v6, v1, [Ljava/lang/String;
+aput-object v4, v6, v3
+aput-object v22, v6, v5
+const-string v14, "iU"
+aput-object v14, v6, v7
+const-string v20, "iW"
+aput-object v20, v6, v9
+const-string v21, "int"
+aput-object v21, v6, v11
+const/16 v18, 0x5
+aput-object v20, v6, v18
+const/16 v16, 0x6
+aput-object v14, v6, v16
+const/4 v14, 0x7
+aput-object v20, v6, v14
+const-string v14, "@mTransferType"
+const/16 v17, 0x8
+aput-object v14, v6, v17
+new-array v14, v1, [Ljava/lang/String;
+aput-object v4, v14, v3
+aput-object v22, v14, v5
+const-string v20, "jN"
+aput-object v20, v14, v7
+const-string v23, "jP"
+aput-object v23, v14, v9
+aput-object v21, v14, v11
+const/16 v18, 0x5
+aput-object v23, v14, v18
+const/16 v16, 0x6
+aput-object v20, v14, v16
+const/16 v19, 0x7
+aput-object v23, v14, v19
+const-string v20, "@mPPType"
+const/16 v17, 0x8
+aput-object v20, v14, v17
+new-array v11, v1, [Ljava/lang/String;
+aput-object v4, v11, v3
+aput-object v22, v11, v5
+const-string v24, "jO"
+aput-object v24, v11, v7
+const-string v25, "jQ"
+aput-object v25, v11, v9
+const/16 v20, 0x4
+aput-object v21, v11, v20
+const/16 v18, 0x5
+aput-object v25, v11, v18
+const/16 v16, 0x6
+aput-object v24, v11, v16
+const/16 v19, 0x7
+aput-object v25, v11, v19
+const-string v24, "@mDeviceStatus"
+const/16 v17, 0x8
+aput-object v24, v11, v17
+new-array v9, v1, [Ljava/lang/String;
+aput-object v4, v9, v3
+aput-object v22, v9, v5
+aput-object v23, v9, v7
+const-string v4, "jR"
+const/16 v22, 0x3
+aput-object v4, v9, v22
+const/16 v20, 0x4
+aput-object v21, v9, v20
+const/16 v18, 0x5
+aput-object v4, v9, v18
+const/16 v16, 0x6
+aput-object v23, v9, v16
+const/16 v19, 0x7
+aput-object v4, v9, v19
+const-string v4, "@mReadyStatus"
+const/16 v17, 0x8
+aput-object v4, v9, v17
+const/16 v4, 0xb
+new-array v4, v4, [[Ljava/lang/String;
+aput-object v2, v4, v3
+aput-object v8, v4, v5
+aput-object v15, v4, v7
+const/4 v2, 0x3
+aput-object v0, v4, v2
+const/4 v0, 0x4
+aput-object v10, v4, v0
+const/4 v2, 0x5
+aput-object v13, v4, v2
+const/4 v2, 0x6
+aput-object v12, v4, v2
+const/4 v2, 0x7
+aput-object v6, v4, v2
+aput-object v14, v4, v17
+aput-object v11, v4, v1
+const/16 v1, 0xa
+aput-object v9, v4, v1
+sput-object v4, Lkr/danpung/usbexisting/DanpungPendingSwitch;->PP_V040_MEMBERS:[[Ljava/lang/String;
+new-array v0, v0, [Ljava/lang/String;
+const-string v1, "mTransferType"
+aput-object v1, v0, v3
+const-string v1, "mPPType"
+aput-object v1, v0, v5
+const-string v1, "mDeviceStatus"
+aput-object v1, v0, v7
+const-string v1, "mReadyStatus"
+const/4 v2, 0x3
+aput-object v1, v0, v2
+sput-object v0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->STATUS_FIELDS:[Ljava/lang/String;
 return-void
 .end method
 .method private constructor <init>()V
@@ -7801,6 +7507,33 @@ throw v0
     .catchall {:try_start_9e .. :try_end_9f} :catchall_9f
 :catchall_9f
 return v2
+.end method
+.method public static apReadyConnect(IZ)Z
+    .registers 11
+const-wide/16 v5, 0x0
+const-wide/16 v7, 0x0
+const/16 v0, 0x23
+const/4 v3, 0x0
+const/4 v4, 0x0
+move v1, p0
+move v2, p1
+invoke-static/range {v0 .. v8}, Lkr/danpung/usbexisting/WirelessPolicy;->decide(IIIIIJJ)I
+move-result v0
+const/4 v1, 0x0
+const/4 v2, 0x1
+if-gez v0, :cond_1b
+if-nez p1, :cond_1e
+const/4 p1, 0x2
+if-eq p0, p1, :cond_1e
+const/4 p1, 0x3
+if-eq p0, p1, :cond_1e
+goto :goto_1d
+:cond_1b
+if-ne v0, v2, :cond_1e
+:goto_1d
+const/4 v1, 0x1
+:cond_1e
+return v1
 .end method
 .method public static declared-synchronized apWaitConsume(Ljava/lang/Object;Ljava/lang/String;I)Z
     .registers 16
@@ -9475,6 +9208,85 @@ return v1
 :goto_32d
 return v2
 .end method
+.method private static bindFields(Ljava/lang/Object;)[Ljava/lang/reflect/Field;
+    .registers 10
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/Exception;
+        }
+    .end annotation
+invoke-static {p0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppLayout(Ljava/lang/Object;)I
+move-result v0
+sget v1, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppObservation:I
+ushr-int/lit8 v1, v1, 0x8
+const/4 v2, 0x1
+if-eq v1, v2, :cond_17
+const/4 v3, 0x5
+if-ne v1, v3, :cond_f
+goto :goto_17
+:cond_f
+new-instance p0, Ljava/lang/NoSuchMethodException;
+const-string v0, "unverified PhoneProjection"
+invoke-direct {p0, v0}, Ljava/lang/NoSuchMethodException;-><init>(Ljava/lang/String;)V
+throw p0
+:cond_17
+:goto_17
+invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+move-result-object p0
+invoke-virtual {p0}, Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;
+move-result-object p0
+sget-object v1, Lkr/danpung/usbexisting/DanpungPendingSwitch;->PP_V040_MEMBERS:[[Ljava/lang/String;
+array-length v1, v1
+new-array v3, v1, [Ljava/lang/reflect/Field;
+const/4 v4, 0x1
+:goto_25
+if-ge v4, v1, :cond_71
+sget-object v5, Lkr/danpung/usbexisting/DanpungPendingSwitch;->PP_V040_MEMBERS:[[Ljava/lang/String;
+aget-object v5, v5, v4
+aget-object v6, v5, v2
+const/4 v7, 0x0
+invoke-static {v6, v7, p0}, Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;
+move-result-object v6
+const/4 v7, 0x7
+if-ge v4, v7, :cond_3e
+invoke-static {v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->column(I)I
+move-result v7
+invoke-static {v5, v7}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMember([Ljava/lang/String;I)Ljava/lang/String;
+move-result-object v7
+goto :goto_44
+:cond_3e
+sget-object v7, Lkr/danpung/usbexisting/DanpungPendingSwitch;->STATUS_FIELDS:[Ljava/lang/String;
+add-int/lit8 v8, v4, -0x7
+aget-object v7, v7, v8
+:goto_44
+invoke-virtual {v6, v7}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+move-result-object v6
+invoke-virtual {v6}, Ljava/lang/reflect/Field;->getModifiers()I
+move-result v8
+invoke-static {v8}, Ljava/lang/reflect/Modifier;->isStatic(I)Z
+move-result v8
+if-nez v8, :cond_6b
+const/4 v8, 0x4
+aget-object v5, v5, v8
+invoke-virtual {v6}, Ljava/lang/reflect/Field;->getType()Ljava/lang/Class;
+move-result-object v8
+invoke-virtual {v8}, Ljava/lang/Class;->getName()Ljava/lang/String;
+move-result-object v8
+invoke-virtual {v5, v8}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+move-result v5
+if-eqz v5, :cond_6b
+invoke-virtual {v6, v2}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+aput-object v6, v3, v4
+add-int/lit8 v4, v4, 0x1
+goto :goto_25
+:cond_6b
+new-instance p0, Ljava/lang/NoSuchFieldException;
+invoke-direct {p0, v7}, Ljava/lang/NoSuchFieldException;-><init>(Ljava/lang/String;)V
+throw p0
+:cond_71
+sput-object v3, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppFields:[Ljava/lang/reflect/Field;
+return-object v3
+.end method
 .method static bondChanged(Ljava/lang/String;IIJ)V
     .registers 15
 if-eqz p0, :cond_74
@@ -9574,6 +9386,22 @@ move p0, p2
 :cond_7
 :goto_7
 return p0
+.end method
+.method private static boundReader([Ljava/lang/String;)Z
+    .registers 4
+array-length v0, p0
+const/16 v1, 0x9
+const/4 v2, 0x0
+if-ne v0, v1, :cond_13
+const/16 v0, 0x8
+aget-object p0, p0, v0
+invoke-virtual {p0, v2}, Ljava/lang/String;->charAt(I)C
+move-result p0
+const/16 v0, 0x40
+if-eq p0, v0, :cond_13
+const/4 v2, 0x1
+:cond_13
+return v2
 .end method
 .method private static btRecord([I)V
     .registers 3
@@ -10392,6 +10220,37 @@ throw v1
 :catchall_19
 :goto_19
 return-void
+.end method
+.method private static column(I)I
+    .registers 2
+const/16 v0, 0xff
+if-ne p0, v0, :cond_7
+const/16 p0, 0x8
+goto :goto_20
+:cond_7
+const/16 v0, 0x27
+if-ne p0, v0, :cond_d
+const/4 p0, 0x2
+goto :goto_20
+:cond_d
+const/16 v0, 0x28
+if-ne p0, v0, :cond_13
+const/4 p0, 0x3
+goto :goto_20
+:cond_13
+const/16 v0, 0x8c
+if-ne p0, v0, :cond_19
+const/4 p0, 0x5
+goto :goto_20
+:cond_19
+const/16 v0, 0xf0
+if-ne p0, v0, :cond_1f
+const/4 p0, 0x7
+goto :goto_20
+:cond_1f
+const/4 p0, 0x6
+:goto_20
+return p0
 .end method
 .method private static connCancel([III)V
     .registers 6
@@ -14938,6 +14797,19 @@ monitor-exit v1
     .catchall {:try_start_cd .. :try_end_ce} :catchall_cc
 throw p0
 .end method
+.method static member(Ljava/lang/Object;I)Ljava/lang/Object;
+    .registers 2
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/Exception;
+        }
+    .end annotation
+invoke-static {p0, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppField(Ljava/lang/Object;I)Ljava/lang/reflect/Field;
+move-result-object p1
+invoke-virtual {p1, p0}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+move-result-object p0
+return-object p0
+.end method
 .method private static messageMatches(Lkr/danpung/usbexisting/SwitchCore$Peer;Ljava/lang/String;)Z
     .registers 6
 const-string v0, " "
@@ -15412,6 +15284,91 @@ monitor-exit v1
     .catchall {:try_start_8a .. :try_end_8b} :catchall_89
 throw p0
 .end method
+.method static ppEvidence(Ljava/lang/ClassLoader;I)I
+    .registers 7
+const/16 v0, 0xff
+const/4 v1, 0x5
+const/4 v2, 0x0
+if-ne p1, v0, :cond_11
+const/16 p1, 0x8
+:try_start_8
+invoke-static {p0, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMatches(Ljava/lang/ClassLoader;I)Z
+move-result p0
+if-eqz p0, :cond_f
+goto :goto_10
+:cond_f
+const/4 v1, 0x0
+:goto_10
+return v1
+:cond_11
+const/16 v0, 0x27
+const/4 v3, 0x3
+const/4 v4, 0x2
+if-ne p1, v0, :cond_26
+invoke-static {p0, v4}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMatches(Ljava/lang/ClassLoader;I)Z
+move-result v0
+if-nez v0, :cond_1e
+return v3
+:cond_1e
+const/4 v0, 0x7
+invoke-static {p0, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMatches(Ljava/lang/ClassLoader;I)Z
+move-result v0
+if-eqz v0, :cond_26
+return v4
+:cond_26
+const/16 v0, 0x28
+if-eq p1, v0, :cond_31
+invoke-static {p0, v3}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMatches(Ljava/lang/ClassLoader;I)Z
+move-result v0
+if-eqz v0, :cond_31
+return v4
+:cond_31
+const/16 v0, 0x8c
+if-eq p1, v0, :cond_3c
+invoke-static {p0, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMatches(Ljava/lang/ClassLoader;I)Z
+move-result v0
+if-eqz v0, :cond_3c
+return v4
+:cond_3c
+const/16 v0, 0x8b
+if-eq p1, v0, :cond_49
+const/4 p1, 0x6
+invoke-static {p0, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMatches(Ljava/lang/ClassLoader;I)Z
+move-result p0
+:try_end_45
+    .catchall {:try_start_8 .. :try_end_45} :catchall_48
+if-eqz p0, :cond_49
+return v4
+:catchall_48
+return v2
+:cond_49
+const/4 p0, 0x1
+return p0
+.end method
+.method static ppField(Ljava/lang/Object;I)Ljava/lang/reflect/Field;
+    .registers 3
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/Exception;
+        }
+    .end annotation
+sget-object v0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppFields:[Ljava/lang/reflect/Field;
+if-nez v0, :cond_8
+invoke-static {p0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->bindFields(Ljava/lang/Object;)[Ljava/lang/reflect/Field;
+move-result-object v0
+:cond_8
+aget-object p1, v0, p1
+invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+move-result-object p0
+invoke-virtual {p1}, Ljava/lang/reflect/Field;->getDeclaringClass()Ljava/lang/Class;
+move-result-object v0
+if-ne p0, v0, :cond_15
+return-object p1
+:cond_15
+new-instance p0, Ljava/lang/IllegalArgumentException;
+invoke-direct {p0}, Ljava/lang/IllegalArgumentException;-><init>()V
+throw p0
+.end method
 .method static ppInt(Ljava/lang/Object;Ljava/lang/String;)I
     .registers 7
     .annotation system Ldalvik/annotation/Throws;
@@ -15450,7 +15407,7 @@ invoke-direct {p0, p1}, Ljava/lang/NoSuchMethodException;-><init>(Ljava/lang/Str
 throw p0
 .end method
 .method static ppLayout(Ljava/lang/Object;)I
-    .registers 2
+    .registers 3
 sget v0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppLayout:I
 if-eqz v0, :cond_5
 return v0
@@ -15470,84 +15427,120 @@ if-nez p0, :cond_16
 return v0
 :cond_16
 invoke-static {p0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppLayoutOf(Ljava/lang/ClassLoader;)I
+move-result v1
+invoke-static {p0, v1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppEvidence(Ljava/lang/ClassLoader;I)I
 move-result p0
-:try_end_1a
-    .catchall {:try_start_b .. :try_end_1a} :catchall_1d
-sput p0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppLayout:I
-return p0
-:catchall_1d
+invoke-static {v1, p0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppReport(II)V
+:try_end_21
+    .catchall {:try_start_b .. :try_end_21} :catchall_24
+sput v1, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppLayout:I
+return v1
+:catchall_24
+const/4 p0, 0x0
+invoke-static {v0, p0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppReport(II)V
 return v0
 .end method
 .method static ppLayoutOf(Ljava/lang/ClassLoader;)I
-    .registers 5
+    .registers 7
     .annotation system Ldalvik/annotation/Throws;
         value = {
             Ljava/lang/ClassNotFoundException;
         }
     .end annotation
+sget-object v0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->PP_V040_MEMBERS:[[Ljava/lang/String;
+array-length v1, v0
+const/4 v2, 0x0
+const/4 v3, 0x0
+const/4 v4, 0x0
+:goto_6
+if-ge v3, v1, :cond_15
+aget-object v5, v0, v3
+invoke-static {v5}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->boundReader([Ljava/lang/String;)Z
+move-result v5
+if-eqz v5, :cond_12
+add-int/lit8 v4, v4, 0x1
+:cond_12
+add-int/lit8 v3, v3, 0x1
+goto :goto_6
+:cond_15
+if-eqz v4, :cond_2f
+sget-object v0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->PP_V040_MEMBERS:[[Ljava/lang/String;
+array-length v0, v0
+if-ne v4, v0, :cond_27
+const/16 v0, 0x8
+invoke-static {p0, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMatches(Ljava/lang/ClassLoader;I)Z
+move-result p0
+if-eqz p0, :cond_27
+const/16 p0, 0xff
+return p0
+:cond_27
+new-instance p0, Ljava/lang/ClassNotFoundException;
+const-string v0, "invalid PhoneProjection role table"
+invoke-direct {p0, v0}, Ljava/lang/ClassNotFoundException;-><init>(Ljava/lang/String;)V
+throw p0
+:cond_2f
 const-string v0, "com.daudio.app.phoneprojection.wireless.service.WirelessPhoneProjectionService"
-const/4 v1, 0x0
-invoke-static {v0, v1, p0}, Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;
+invoke-static {v0, v2, p0}, Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;
 move-result-object v0
-const/16 v2, 0x27
-:try_start_9
+const/16 v1, 0x27
+:try_start_37
 const-string v3, "dg"
-new-array v1, v1, [Ljava/lang/Class;
-invoke-virtual {v0, v3, v1}, Ljava/lang/Class;->getDeclaredMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+new-array v2, v2, [Ljava/lang/Class;
+invoke-virtual {v0, v3, v2}, Ljava/lang/Class;->getDeclaredMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
 move-result-object v0
 invoke-virtual {v0}, Ljava/lang/reflect/Method;->getReturnType()Ljava/lang/Class;
-move-result-object v1
+move-result-object v2
 sget-object v3, Ljava/lang/Void;->TYPE:Ljava/lang/Class;
-if-ne v1, v3, :cond_40
+if-ne v2, v3, :cond_6e
 invoke-virtual {v0}, Ljava/lang/reflect/Method;->getModifiers()I
-move-result v1
-invoke-static {v1}, Ljava/lang/reflect/Modifier;->isPublic(I)Z
-move-result v1
-if-eqz v1, :cond_40
+move-result v2
+invoke-static {v2}, Ljava/lang/reflect/Modifier;->isPublic(I)Z
+move-result v2
+if-eqz v2, :cond_6e
 invoke-virtual {v0}, Ljava/lang/reflect/Method;->getModifiers()I
 move-result v0
 invoke-static {v0}, Ljava/lang/reflect/Modifier;->isStatic(I)Z
 move-result v0
-if-nez v0, :cond_40
+if-nez v0, :cond_6e
 const/4 v0, 0x7
 invoke-static {p0, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMatches(Ljava/lang/ClassLoader;I)Z
 move-result v0
-if-eqz v0, :cond_3e
+if-eqz v0, :cond_6c
 const/4 v0, 0x2
 invoke-static {p0, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMatches(Ljava/lang/ClassLoader;I)Z
 move-result p0
-:try_end_39
-    .catch Ljava/lang/NoSuchMethodException; {:try_start_9 .. :try_end_39} :catch_3f
-if-nez p0, :cond_3e
+:try_end_67
+    .catch Ljava/lang/NoSuchMethodException; {:try_start_37 .. :try_end_67} :catch_6d
+if-nez p0, :cond_6c
 const/16 p0, 0xf0
 return p0
-:cond_3e
-return v2
-:catch_3f
+:cond_6c
+return v1
+:catch_6d
 nop
-:cond_40
+:cond_6e
 const/4 v0, 0x3
 invoke-static {p0, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMatches(Ljava/lang/ClassLoader;I)Z
 move-result v0
-if-eqz v0, :cond_4a
+if-eqz v0, :cond_78
 const/16 p0, 0x28
 return p0
-:cond_4a
+:cond_78
 const/4 v0, 0x5
 invoke-static {p0, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMatches(Ljava/lang/ClassLoader;I)Z
 move-result v0
-if-eqz v0, :cond_54
+if-eqz v0, :cond_82
 const/16 p0, 0x8c
 return p0
-:cond_54
+:cond_82
 const/4 v0, 0x6
 invoke-static {p0, v0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMatches(Ljava/lang/ClassLoader;I)Z
 move-result p0
-if-eqz p0, :cond_5e
+if-eqz p0, :cond_8c
 const/16 p0, 0x8b
 return p0
-:cond_5e
-return v2
+:cond_8c
+return v1
 .end method
 .method private static ppMatches(Ljava/lang/ClassLoader;I)Z
     .registers 10
@@ -15558,7 +15551,7 @@ array-length v2, v1
 const/4 v3, 0x0
 :goto_5
 const/4 v4, 0x1
-if-ge v3, v2, :cond_58
+if-ge v3, v2, :cond_5c
 aget-object v5, v1, v3
 aget-object v4, v5, v4
 invoke-static {v4, v0, p0}, Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;
@@ -15567,8 +15560,9 @@ const-string v6, "M"
 aget-object v7, v5, v0
 invoke-virtual {v6, v7}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
 move-result v6
-if-eqz v6, :cond_32
-aget-object v6, v5, p1
+if-eqz v6, :cond_34
+invoke-static {v5, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMember([Ljava/lang/String;I)Ljava/lang/String;
+move-result-object v6
 new-array v7, v0, [Ljava/lang/Class;
 invoke-virtual {v4, v6, v7}, Ljava/lang/Class;->getDeclaredMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
 move-result-object v4
@@ -15576,89 +15570,133 @@ invoke-virtual {v4}, Ljava/lang/reflect/Method;->getModifiers()I
 move-result v6
 invoke-static {v6}, Ljava/lang/reflect/Modifier;->isPublic(I)Z
 move-result v7
-if-nez v7, :cond_2d
+if-nez v7, :cond_2f
 return v0
-:cond_2d
+:cond_2f
 invoke-virtual {v4}, Ljava/lang/reflect/Method;->getReturnType()Ljava/lang/Class;
 move-result-object v4
-goto :goto_40
-:cond_32
-aget-object v6, v5, p1
+goto :goto_44
+:cond_34
+invoke-static {v5, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMember([Ljava/lang/String;I)Ljava/lang/String;
+move-result-object v6
 invoke-virtual {v4, v6}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
 move-result-object v4
 invoke-virtual {v4}, Ljava/lang/reflect/Field;->getModifiers()I
 move-result v6
 invoke-virtual {v4}, Ljava/lang/reflect/Field;->getType()Ljava/lang/Class;
 move-result-object v4
-:goto_40
+:goto_44
 invoke-static {v6}, Ljava/lang/reflect/Modifier;->isStatic(I)Z
 move-result v6
-if-eqz v6, :cond_47
+if-eqz v6, :cond_4b
 return v0
-:cond_47
+:cond_4b
 const/4 v6, 0x4
 aget-object v5, v5, v6
 invoke-virtual {v4}, Ljava/lang/Class;->getName()Ljava/lang/String;
 move-result-object v4
 invoke-virtual {v5, v4}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
 move-result v4
-:try_end_52
-    .catch Ljava/lang/ClassNotFoundException; {:try_start_1 .. :try_end_52} :catch_59
-    .catch Ljava/lang/NoSuchMethodException; {:try_start_1 .. :try_end_52} :catch_59
-    .catch Ljava/lang/NoSuchFieldException; {:try_start_1 .. :try_end_52} :catch_59
-if-nez v4, :cond_55
+:try_end_56
+    .catch Ljava/lang/ClassNotFoundException; {:try_start_1 .. :try_end_56} :catch_5d
+    .catch Ljava/lang/NoSuchMethodException; {:try_start_1 .. :try_end_56} :catch_5d
+    .catch Ljava/lang/NoSuchFieldException; {:try_start_1 .. :try_end_56} :catch_5d
+if-nez v4, :cond_59
 return v0
-:cond_55
+:cond_59
 add-int/lit8 v3, v3, 0x1
 goto :goto_5
-:cond_58
+:cond_5c
 return v4
-:catch_59
+:catch_5d
 return v0
 .end method
+.method private static ppMember([Ljava/lang/String;I)Ljava/lang/String;
+    .registers 3
+invoke-static {p0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->boundReader([Ljava/lang/String;)Z
+move-result v0
+if-eqz v0, :cond_b
+const/16 p1, 0x8
+aget-object p0, p0, p1
+goto :goto_d
+:cond_b
+aget-object p0, p0, p1
+:goto_d
+return-object p0
+.end method
 .method static ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
-    .registers 7
+    .registers 9
 invoke-static {p0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppLayout(Ljava/lang/Object;)I
 move-result p0
-const/16 v0, 0x27
-if-ne p0, v0, :cond_9
-return-object p1
-:cond_9
-const/16 v0, 0x28
-if-ne p0, v0, :cond_f
-const/4 p0, 0x3
-goto :goto_1c
+sget v0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppObservation:I
+ushr-int/lit8 v0, v0, 0x8
+const/4 v1, 0x1
+if-eq v0, v1, :cond_15
+const/4 v2, 0x5
+if-ne v0, v2, :cond_f
+goto :goto_15
 :cond_f
-const/16 v0, 0x8c
-if-ne p0, v0, :cond_15
-const/4 p0, 0x5
-goto :goto_1c
+new-instance p0, Ljava/lang/IllegalStateException;
+invoke-direct {p0}, Ljava/lang/IllegalStateException;-><init>()V
+throw p0
 :cond_15
-const/16 v0, 0xf0
-if-ne p0, v0, :cond_1b
-const/4 p0, 0x7
-goto :goto_1c
-:cond_1b
-const/4 p0, 0x6
-:goto_1c
+:goto_15
 sget-object v0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->PP_V040_MEMBERS:[[Ljava/lang/String;
-array-length v1, v0
-const/4 v2, 0x0
-:goto_20
-if-ge v2, v1, :cond_33
-aget-object v3, v0, v2
-const/4 v4, 0x2
-aget-object v4, v3, v4
-invoke-virtual {v4, p1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
-move-result v4
-if-eqz v4, :cond_30
-aget-object p0, v3, p0
-return-object p0
+array-length v2, v0
+const/4 v3, 0x0
+const/4 v4, 0x0
+:goto_1a
+if-ge v4, v2, :cond_45
+aget-object v5, v0, v4
+const/4 v6, 0x2
+aget-object v6, v5, v6
+invoke-virtual {v6, p1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+move-result v6
+if-eqz v6, :cond_42
+invoke-static {v5}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->boundReader([Ljava/lang/String;)Z
+move-result p1
+const/16 v0, 0xff
+if-ne p0, v0, :cond_30
+goto :goto_31
 :cond_30
-add-int/lit8 v2, v2, 0x1
-goto :goto_20
-:cond_33
-return-object p1
+const/4 v1, 0x0
+:goto_31
+if-ne p1, v1, :cond_3c
+invoke-static {p0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->column(I)I
+move-result p0
+invoke-static {v5, p0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppMember([Ljava/lang/String;I)Ljava/lang/String;
+move-result-object p0
+return-object p0
+:cond_3c
+new-instance p0, Ljava/lang/IllegalStateException;
+invoke-direct {p0}, Ljava/lang/IllegalStateException;-><init>()V
+throw p0
+:cond_42
+add-int/lit8 v4, v4, 0x1
+goto :goto_1a
+:cond_45
+new-instance p0, Ljava/lang/IllegalArgumentException;
+invoke-direct {p0}, Ljava/lang/IllegalArgumentException;-><init>()V
+goto :goto_4c
+:goto_4b
+throw p0
+:goto_4c
+goto :goto_4b
+.end method
+.method private static ppReport(II)V
+    .registers 4
+shl-int/lit8 p1, p1, 0x8
+or-int/2addr p0, p1
+sput p0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppObservation:I
+:try_start_5
+sget p0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppObservation:I
+const/16 p1, 0xa
+const-wide/16 v0, 0x0
+invoke-static {p1, v0, v1, p0}, Lkr/danpung/usbexisting/WirelessPolicy;->publish(IJI)V
+:try_end_e
+    .catchall {:try_start_5 .. :try_end_e} :catchall_e
+:catchall_e
+return-void
 .end method
 .method private static probe()Lkr/danpung/usbexisting/DanpungPendingSwitch$Probe;
     .registers 2
@@ -15682,7 +15720,7 @@ monitor-exit v0
 throw v1
 .end method
 .method private static publish(Ljava/lang/Object;Z)V
-    .registers 10
+    .registers 13
 if-nez p0, :cond_3
 return-void
 :cond_3
@@ -15690,12 +15728,12 @@ return-void
 sget-object v0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->PUBLISH_LOCK:Ljava/lang/Object;
 monitor-enter v0
 :try_end_6
-    .catchall {:try_start_3 .. :try_end_6} :catchall_ca
+    .catchall {:try_start_3 .. :try_end_6} :catchall_db
 :try_start_6
 const-class v1, Lkr/danpung/usbexisting/DanpungPendingSwitch;
 monitor-enter v1
 :try_end_9
-    .catchall {:try_start_6 .. :try_end_9} :catchall_c7
+    .catchall {:try_start_6 .. :try_end_9} :catchall_d8
 :try_start_9
 sget-object v2, Lkr/danpung/usbexisting/DanpungPendingSwitch;->stateFeed:Lkr/danpung/usbexisting/DanpungPendingSwitch$StateFeed;
 if-eqz v2, :cond_1a
@@ -15707,176 +15745,185 @@ move-result-object v3
 if-eq v3, p0, :cond_1a
 monitor-exit v1
 :try_end_18
-    .catchall {:try_start_9 .. :try_end_18} :catchall_c4
+    .catchall {:try_start_9 .. :try_end_18} :catchall_d5
 :try_start_18
 monitor-exit v0
 :try_end_19
-    .catchall {:try_start_18 .. :try_end_19} :catchall_c7
+    .catchall {:try_start_18 .. :try_end_19} :catchall_d8
 return-void
 :cond_1a
 :try_start_1a
 sget v3, Lkr/danpung/usbexisting/DanpungPendingSwitch;->selectionEpoch:I
-const/4 v4, 0x1
-const/4 v5, 0x0
-if-eqz p1, :cond_37
+const-wide/16 v4, 0x0
+const/4 v6, 0x1
+const/4 v7, 0x0
+if-eqz p1, :cond_39
 sget-object p0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->owner:Ljava/lang/ref/WeakReference;
-if-eqz p0, :cond_2a
+if-eqz p0, :cond_2c
 invoke-virtual {p0}, Ljava/lang/ref/WeakReference;->get()Ljava/lang/Object;
 move-result-object p0
-if-nez p0, :cond_34
-:cond_2a
+if-nez p0, :cond_36
+:cond_2c
 sget-object p0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->tableOwner:Ljava/lang/ref/WeakReference;
 if-eqz p0, :cond_ba
 invoke-virtual {p0}, Ljava/lang/ref/WeakReference;->get()Ljava/lang/Object;
 move-result-object p0
 if-eqz p0, :cond_ba
-:cond_34
+:cond_36
 monitor-exit v1
-:try_end_35
-    .catchall {:try_start_1a .. :try_end_35} :catchall_c4
-:try_start_35
-monitor-exit v0
-:try_end_36
-    .catchall {:try_start_35 .. :try_end_36} :catchall_c7
-return-void
-:cond_37
+:try_end_37
+    .catchall {:try_start_1a .. :try_end_37} :catchall_d5
 :try_start_37
+monitor-exit v0
+:try_end_38
+    .catchall {:try_start_37 .. :try_end_38} :catchall_d8
+return-void
+:cond_39
+:try_start_39
 invoke-static {p0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->retired(Ljava/lang/Object;)Z
-move-result p1
-if-nez p1, :cond_c1
-if-eqz v2, :cond_47
+move-result v8
+if-nez v8, :cond_d2
+if-eqz v2, :cond_49
     # getter for: Lkr/danpung/usbexisting/DanpungPendingSwitch$StateFeed;->paused:Z
 invoke-static {v2}, Lkr/danpung/usbexisting/DanpungPendingSwitch$StateFeed;->access$1100(Lkr/danpung/usbexisting/DanpungPendingSwitch$StateFeed;)Z
-move-result p1
-if-eqz p1, :cond_47
-goto/16 :goto_c1
-:cond_47
-invoke-static {p0, v5}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->tableFor(Ljava/lang/Object;Z)Lkr/danpung/usbexisting/HolderTable;
-move-result-object p1
+move-result v2
+if-eqz v2, :cond_49
+goto/16 :goto_d2
+:cond_49
+invoke-static {p0, v7}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->tableFor(Ljava/lang/Object;Z)Lkr/danpung/usbexisting/HolderTable;
+move-result-object v2
 invoke-static {p0}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->owns(Ljava/lang/Object;)Z
 move-result p0
-if-nez p0, :cond_56
-if-nez p1, :cond_56
+if-nez p0, :cond_58
+if-nez v2, :cond_58
 monitor-exit v1
-:try_end_54
-    .catchall {:try_start_37 .. :try_end_54} :catchall_c4
-:try_start_54
+:try_end_56
+    .catchall {:try_start_39 .. :try_end_56} :catchall_d5
+:try_start_56
 monitor-exit v0
-:try_end_55
-    .catchall {:try_start_54 .. :try_end_55} :catchall_c7
+:try_end_57
+    .catchall {:try_start_56 .. :try_end_57} :catchall_d8
 return-void
-:cond_56
-const/4 v2, 0x4
-if-eqz p1, :cond_6f
-:try_start_59
-invoke-virtual {p1, v4}, Lkr/danpung/usbexisting/HolderTable;->get(I)Lkr/danpung/usbexisting/HolderTable$Entry;
-move-result-object v6
-if-eqz v6, :cond_61
-const/4 v6, 0x4
-goto :goto_62
-:cond_61
-const/4 v6, 0x0
-:goto_62
-const/4 v7, 0x2
-invoke-virtual {p1, v7}, Lkr/danpung/usbexisting/HolderTable;->get(I)Lkr/danpung/usbexisting/HolderTable$Entry;
-move-result-object p1
-if-eqz p1, :cond_6c
-const/16 p1, 0x8
-goto :goto_6d
-:cond_6c
-const/4 p1, 0x0
-:goto_6d
-or-int/2addr p1, v6
-goto :goto_70
-:cond_6f
-const/4 p1, 0x0
-:goto_70
+:cond_58
+const/4 v8, 0x4
+if-eqz v2, :cond_71
+:try_start_5b
+invoke-virtual {v2, v6}, Lkr/danpung/usbexisting/HolderTable;->get(I)Lkr/danpung/usbexisting/HolderTable$Entry;
+move-result-object v9
+if-eqz v9, :cond_63
+const/4 v9, 0x4
+goto :goto_64
+:cond_63
+const/4 v9, 0x0
+:goto_64
+const/4 v10, 0x2
+invoke-virtual {v2, v10}, Lkr/danpung/usbexisting/HolderTable;->get(I)Lkr/danpung/usbexisting/HolderTable$Entry;
+move-result-object v2
+if-eqz v2, :cond_6e
+const/16 v2, 0x8
+goto :goto_6f
+:cond_6e
+const/4 v2, 0x0
+:goto_6f
+or-int/2addr v2, v9
+goto :goto_72
+:cond_71
+const/4 v2, 0x0
+:goto_72
 if-eqz p0, :cond_b9
 sget-object p0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->core:Lkr/danpung/usbexisting/SwitchCore;
 invoke-static {}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->rt()Lkr/danpung/usbexisting/DanpungPendingSwitch$Runtime;
-move-result-object v6
-invoke-interface {v6}, Lkr/danpung/usbexisting/DanpungPendingSwitch$Runtime;->now()J
-move-result-wide v6
-invoke-virtual {p0, v6, v7}, Lkr/danpung/usbexisting/SwitchCore;->alive(J)Z
+move-result-object v9
+invoke-interface {v9}, Lkr/danpung/usbexisting/DanpungPendingSwitch$Runtime;->now()J
+move-result-wide v9
+invoke-virtual {p0, v9, v10}, Lkr/danpung/usbexisting/SwitchCore;->alive(J)Z
 move-result p0
 if-eqz p0, :cond_b9
 sget-object p0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->core:Lkr/danpung/usbexisting/SwitchCore;
 invoke-virtual {p0}, Lkr/danpung/usbexisting/SwitchCore;->targetType()I
 move-result p0
-sget-object v6, Lkr/danpung/usbexisting/DanpungPendingSwitch;->core:Lkr/danpung/usbexisting/SwitchCore;
-iget-boolean v6, v6, Lkr/danpung/usbexisting/SwitchCore;->confirmed:Z
-if-eqz v6, :cond_91
-const/16 v6, 0x10
-goto :goto_92
-:cond_91
-const/4 v6, 0x0
-:goto_92
-or-int/2addr p0, v6
-sget-object v6, Lkr/danpung/usbexisting/DanpungPendingSwitch;->core:Lkr/danpung/usbexisting/SwitchCore;
-iget-boolean v6, v6, Lkr/danpung/usbexisting/SwitchCore;->sppWait:Z
-if-eqz v6, :cond_9b
-const/16 v5, 0x20
-:cond_9b
-or-int/2addr p0, v5
-or-int v5, p1, p0
+sget-object v9, Lkr/danpung/usbexisting/DanpungPendingSwitch;->core:Lkr/danpung/usbexisting/SwitchCore;
+iget-boolean v9, v9, Lkr/danpung/usbexisting/SwitchCore;->confirmed:Z
+if-eqz v9, :cond_93
+const/16 v9, 0x10
+goto :goto_94
+:cond_93
+const/4 v9, 0x0
+:goto_94
+or-int/2addr p0, v9
+sget-object v9, Lkr/danpung/usbexisting/DanpungPendingSwitch;->core:Lkr/danpung/usbexisting/SwitchCore;
+iget-boolean v9, v9, Lkr/danpung/usbexisting/SwitchCore;->sppWait:Z
+if-eqz v9, :cond_9d
+const/16 v7, 0x20
+:cond_9d
+or-int/2addr p0, v7
+or-int v7, v2, p0
 sget-object p0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->watch:Lkr/danpung/usbexisting/DanpungPendingSwitch$AttachWatch;
 if-eqz p0, :cond_ba
 iget-object p0, p0, Lkr/danpung/usbexisting/DanpungPendingSwitch$AttachWatch;->target:Lkr/danpung/usbexisting/SwitchCore$Peer;
-sget-object p1, Lkr/danpung/usbexisting/DanpungPendingSwitch;->core:Lkr/danpung/usbexisting/SwitchCore;
-iget-object p1, p1, Lkr/danpung/usbexisting/SwitchCore;->target:Lkr/danpung/usbexisting/SwitchCore$Peer;
-if-ne p0, p1, :cond_ba
+sget-object v2, Lkr/danpung/usbexisting/DanpungPendingSwitch;->core:Lkr/danpung/usbexisting/SwitchCore;
+iget-object v2, v2, Lkr/danpung/usbexisting/SwitchCore;->target:Lkr/danpung/usbexisting/SwitchCore$Peer;
+if-ne p0, v2, :cond_ba
 sget-object p0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->watch:Lkr/danpung/usbexisting/DanpungPendingSwitch$AttachWatch;
 iget-object p0, p0, Lkr/danpung/usbexisting/DanpungPendingSwitch$AttachWatch;->btAt:[J
-aget-wide v6, p0, v2
-const-wide/16 p0, 0x0
-cmp-long v2, v6, p0
-if-ltz v2, :cond_ba
-or-int/lit8 v5, v5, 0x40
+aget-wide v8, p0, v8
+cmp-long p0, v8, v4
+if-ltz p0, :cond_ba
+or-int/lit8 v7, v7, 0x40
 goto :goto_ba
 :cond_b9
-move v5, p1
+move v7, v2
 :cond_ba
 :goto_ba
 monitor-exit v1
 :try_end_bb
-    .catchall {:try_start_59 .. :try_end_bb} :catchall_c4
-int-to-long p0, v3
+    .catchall {:try_start_5b .. :try_end_bb} :catchall_d5
+int-to-long v1, v3
 :try_start_bc
-invoke-static {v4, p0, p1, v5}, Lkr/danpung/usbexisting/WirelessPolicy;->publish(IJI)V
+invoke-static {v6, v1, v2, v7}, Lkr/danpung/usbexisting/WirelessPolicy;->publish(IJI)V
+sget p0, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppObservation:I
+if-nez p1, :cond_d0
+if-eqz p0, :cond_d0
+const/16 p1, 0xa
+invoke-static {p1}, Lkr/danpung/usbexisting/WirelessPolicy;->needsResync(I)Z
+move-result v1
+if-eqz v1, :cond_d0
+invoke-static {p1, v4, v5, p0}, Lkr/danpung/usbexisting/WirelessPolicy;->publish(IJI)V
+:cond_d0
 monitor-exit v0
-:try_end_c0
-    .catchall {:try_start_bc .. :try_end_c0} :catchall_c7
-goto :goto_ca
-:cond_c1
-:goto_c1
-:try_start_c1
+:try_end_d1
+    .catchall {:try_start_bc .. :try_end_d1} :catchall_d8
+goto :goto_db
+:cond_d2
+:goto_d2
+:try_start_d2
 monitor-exit v1
-:try_end_c2
-    .catchall {:try_start_c1 .. :try_end_c2} :catchall_c4
-:try_start_c2
+:try_end_d3
+    .catchall {:try_start_d2 .. :try_end_d3} :catchall_d5
+:try_start_d3
 monitor-exit v0
-:try_end_c3
-    .catchall {:try_start_c2 .. :try_end_c3} :catchall_c7
+:try_end_d4
+    .catchall {:try_start_d3 .. :try_end_d4} :catchall_d8
 return-void
-:catchall_c4
+:catchall_d5
 move-exception p0
-:try_start_c5
+:try_start_d6
 monitor-exit v1
-:try_end_c6
-    .catchall {:try_start_c5 .. :try_end_c6} :catchall_c4
-:try_start_c6
+:try_end_d7
+    .catchall {:try_start_d6 .. :try_end_d7} :catchall_d5
+:try_start_d7
 throw p0
-:catchall_c7
+:catchall_d8
 move-exception p0
 monitor-exit v0
-:try_end_c9
-    .catchall {:try_start_c6 .. :try_end_c9} :catchall_c7
-:try_start_c9
+:try_end_da
+    .catchall {:try_start_d7 .. :try_end_da} :catchall_d8
+:try_start_da
 throw p0
-:try_end_ca
-    .catchall {:try_start_c9 .. :try_end_ca} :catchall_ca
-:catchall_ca
-:goto_ca
+:try_end_db
+    .catchall {:try_start_da .. :try_end_db} :catchall_db
+:catchall_db
+:goto_db
 return-void
 .end method
 .method private static queue(Lkr/danpung/usbexisting/DanpungPendingSwitch$Ticket;)V
@@ -19510,6 +19557,19 @@ const-string v0, "DanpungPPSwitch"
 invoke-static {v0, p0}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
 return-void
 .end method
+.method static statusValue(Ljava/lang/Object;I)I
+    .registers 2
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/Exception;
+        }
+    .end annotation
+invoke-static {p0, p1}, Lkr/danpung/usbexisting/DanpungPendingSwitch;->ppField(Ljava/lang/Object;I)Ljava/lang/reflect/Field;
+move-result-object p1
+invoke-virtual {p1, p0}, Ljava/lang/reflect/Field;->getInt(Ljava/lang/Object;)I
+move-result p0
+return p0
+.end method
 .method static declared-synchronized stopState(Ljava/lang/Object;)V
     .registers 3
 const-class v0, Lkr/danpung/usbexisting/DanpungPendingSwitch;
@@ -21099,7 +21159,7 @@ N Lkr/danpung/usbexisting/ExistingApClient$StateListener; kr/danpung/usbexisting
 # virtual methods
 .method public abstract stateChanged(IILkr/danpung/usbexisting/ApLease;Lkr/danpung/usbexisting/ApLease;)V
 .end method
-N Lkr/danpung/usbexisting/ExistingApClient; kr/danpung/usbexisting/ExistingApClient.smali 1379
+N Lkr/danpung/usbexisting/ExistingApClient; kr/danpung/usbexisting/ExistingApClient.smali 1259
 .class public final Lkr/danpung/usbexisting/ExistingApClient;
 .super Ljava/lang/Object;
 # interfaces
@@ -21251,11 +21311,6 @@ return-void
 invoke-static {p0, p1}, Lkr/danpung/usbexisting/ExistingApClient;->awaitPoll(J)V
 return-void
 .end method
-.method static attempted()Z
-    .registers 1
-sget-boolean v0, Lkr/danpung/usbexisting/ExistingApClient;->everExternal:Z
-return v0
-.end method
 .method private static declared-synchronized awaitPoll(J)V
     .registers 6
 const-class v0, Lkr/danpung/usbexisting/ExistingApClient;
@@ -21403,14 +21458,6 @@ const/4 v1, 0x3
 :cond_3b
 :goto_3b
 return v1
-.end method
-.method static classifyState(Ljava/lang/String;JLkr/danpung/usbexisting/ApLease;Z)I
-    .registers 5
-invoke-static {p0, p1, p2}, Lkr/danpung/usbexisting/ApLease;->discovery(Ljava/lang/String;J)[J
-move-result-object p0
-invoke-static {p0, p1, p2, p3, p4}, Lkr/danpung/usbexisting/ExistingApClient;->classify([JJLkr/danpung/usbexisting/ApLease;Z)I
-move-result p0
-return p0
 .end method
 .method static closeRawFd(Ljava/io/FileDescriptor;)V
     .registers 7
@@ -21625,22 +21672,6 @@ monitor-exit v1
     .catchall {:try_start_44 .. :try_end_45} :catchall_43
 throw p0
 .end method
-.method static current(Lkr/danpung/usbexisting/ApLease;)Z
-    .registers 2
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->current()Lkr/danpung/usbexisting/ApLease;
-move-result-object v0
-if-eqz p0, :cond_10
-if-eqz v0, :cond_10
-invoke-virtual {p0, v0}, Lkr/danpung/usbexisting/ApLease;->sameTransport(Lkr/danpung/usbexisting/ApLease;)Z
-move-result p0
-if-eqz p0, :cond_10
-const/4 p0, 0x1
-goto :goto_11
-:cond_10
-const/4 p0, 0x0
-:goto_11
-return p0
-.end method
 .method static deadlines(Ljava/lang/String;)Ljava/util/concurrent/ScheduledThreadPoolExecutor;
     .registers 5
 new-instance v0, Ljava/util/concurrent/ScheduledThreadPoolExecutor;
@@ -21655,37 +21686,6 @@ sget-object v3, Ljava/util/concurrent/TimeUnit;->SECONDS:Ljava/util/concurrent/T
 invoke-virtual {v0, v1, v2, v3}, Ljava/util/concurrent/ScheduledThreadPoolExecutor;->setKeepAliveTime(JLjava/util/concurrent/TimeUnit;)V
 invoke-virtual {v0, p0}, Ljava/util/concurrent/ScheduledThreadPoolExecutor;->allowCoreThreadTimeOut(Z)V
 return-object v0
-.end method
-.method public static externalOwned()Z
-    .registers 5
-sget-object v0, Lkr/danpung/usbexisting/ExistingApClient;->runtime:Lkr/danpung/usbexisting/ExistingApClient$Runtime;
-:try_start_2
-invoke-interface {v0}, Lkr/danpung/usbexisting/ExistingApClient$Runtime;->discovery()Ljava/lang/String;
-move-result-object v1
-invoke-interface {v0}, Lkr/danpung/usbexisting/ExistingApClient$Runtime;->now()J
-move-result-wide v2
-sget-boolean v0, Lkr/danpung/usbexisting/ExistingApClient;->running:Z
-if-eqz v0, :cond_11
-sget-object v0, Lkr/danpung/usbexisting/ExistingApClient;->lease:Lkr/danpung/usbexisting/ApLease;
-goto :goto_12
-:cond_11
-const/4 v0, 0x0
-:goto_12
-sget-boolean v4, Lkr/danpung/usbexisting/ExistingApClient;->everExternal:Z
-invoke-static {v1, v2, v3, v0, v4}, Lkr/danpung/usbexisting/ExistingApClient;->classifyState(Ljava/lang/String;JLkr/danpung/usbexisting/ApLease;Z)I
-move-result v0
-:try_end_18
-    .catchall {:try_start_2 .. :try_end_18} :catchall_1e
-if-eqz v0, :cond_1c
-const/4 v0, 0x1
-goto :goto_1d
-:cond_1c
-const/4 v0, 0x0
-:goto_1d
-return v0
-:catchall_1e
-sget-boolean v0, Lkr/danpung/usbexisting/ExistingApClient;->everExternal:Z
-return v0
 .end method
 .method static declared-synchronized listenState(Lkr/danpung/usbexisting/ExistingApClient$StateListener;)V
     .registers 6
@@ -21766,66 +21766,6 @@ if-ne p0, p1, :cond_3b
 sget p0, Lkr/danpung/usbexisting/ExistingApClient;->role:I
 invoke-static {p0, v1}, Lkr/danpung/usbexisting/ExistingApClient;->publishRoute(II)V
 :cond_3b
-return-void
-.end method
-.method public static peekLease()Lkr/danpung/usbexisting/ApLease;
-    .registers 6
-sget-object v0, Lkr/danpung/usbexisting/ExistingApClient;->runtime:Lkr/danpung/usbexisting/ExistingApClient$Runtime;
-sget-object v1, Lkr/danpung/usbexisting/ExistingApClient;->lease:Lkr/danpung/usbexisting/ApLease;
-sget-boolean v2, Lkr/danpung/usbexisting/ExistingApClient;->running:Z
-const/4 v3, 0x0
-if-eqz v2, :cond_33
-if-nez v1, :cond_c
-goto :goto_33
-:cond_c
-:try_start_c
-sget v2, Lkr/danpung/usbexisting/ExistingApClient;->leaseCycle:I
-invoke-static {}, Lkr/danpung/usbexisting/WirelessPolicy;->powerCycle()I
-move-result v4
-if-ne v2, v4, :cond_31
-invoke-interface {v0}, Lkr/danpung/usbexisting/ExistingApClient$Runtime;->discovery()Ljava/lang/String;
-move-result-object v2
-invoke-interface {v0}, Lkr/danpung/usbexisting/ExistingApClient$Runtime;->now()J
-move-result-wide v4
-invoke-virtual {v1, v2, v4, v5}, Lkr/danpung/usbexisting/ApLease;->current(Ljava/lang/String;J)Z
-move-result v0
-if-eqz v0, :cond_31
-invoke-static {}, Lkr/danpung/usbexisting/WirelessPolicy;->available()Z
-move-result v0
-if-eqz v0, :cond_31
-sget-boolean v0, Lkr/danpung/usbexisting/ExistingApClient;->running:Z
-if-eqz v0, :cond_31
-sget-object v0, Lkr/danpung/usbexisting/ExistingApClient;->lease:Lkr/danpung/usbexisting/ApLease;
-:try_end_2e
-    .catchall {:try_start_c .. :try_end_2e} :catchall_33
-if-ne v1, v0, :cond_31
-goto :goto_32
-:cond_31
-move-object v1, v3
-:goto_32
-return-object v1
-:catchall_33
-:cond_33
-:goto_33
-return-object v3
-.end method
-.method static pendingHint()Z
-    .registers 2
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->state()I
-move-result v0
-const/4 v1, 0x2
-if-ne v0, v1, :cond_9
-const/4 v0, 0x1
-goto :goto_a
-:cond_9
-const/4 v0, 0x0
-:goto_a
-return v0
-.end method
-.method static pollOnce()V
-    .registers 2
-sget-wide v0, Lkr/danpung/usbexisting/ExistingApClient;->lifecycle:J
-invoke-static {v0, v1}, Lkr/danpung/usbexisting/ExistingApClient;->pollOnce(J)V
 return-void
 .end method
 .method private static pollOnce(J)V
@@ -24448,7 +24388,7 @@ invoke-static/range {v7 .. v15}, Lkr/danpung/usbexisting/WirelessPolicy;->decide
 move-result v1
 return v1
 .end method
-N Lkr/danpung/usbexisting/WirelessPolicy; kr/danpung/usbexisting/WirelessPolicy.smali 350
+N Lkr/danpung/usbexisting/WirelessPolicy; kr/danpung/usbexisting/WirelessPolicy.smali 318
 .class public final Lkr/danpung/usbexisting/WirelessPolicy;
 .super Ljava/lang/Object;
 # static fields
@@ -24460,12 +24400,13 @@ N Lkr/danpung/usbexisting/WirelessPolicy; kr/danpung/usbexisting/WirelessPolicy.
 .field private static final delivered:[I
 .field private static final generation:[J
 .field private static loaded:Z
+.field private static nextButtonCheck:J
 .field private static volatile ready:Z
 .field private static final sequence:[I
 # direct methods
 .method static constructor <clinit>()V
     .registers 2
-const/16 v0, 0x9
+const/16 v0, 0xf
 new-array v1, v0, [J
 sput-object v1, Lkr/danpung/usbexisting/WirelessPolicy;->generation:[J
 new-array v1, v0, [I
@@ -24517,88 +24458,49 @@ return p0
 .method private static native nativeDecide(IIIIIJJ)I
 .end method
 .method public static declared-synchronized needsResync(I)Z
-    .registers 14
+    .registers 15
 const-class v0, Lkr/danpung/usbexisting/WirelessPolicy;
 monitor-enter v0
 const/4 v1, 0x0
 const/4 v2, 0x1
-if-lt p0, v2, :cond_2e
-const/16 v3, 0x8
-if-gt p0, v3, :cond_2e
+if-lt p0, v2, :cond_31
+const/16 v3, 0x9
+if-eq p0, v3, :cond_31
 :try_start_b
+sget-object v3, Lkr/danpung/usbexisting/WirelessPolicy;->delivered:[I
+array-length v4, v3
+if-ge p0, v4, :cond_31
 invoke-static {}, Lkr/danpung/usbexisting/WirelessPolicy;->available()Z
-move-result v3
-if-nez v3, :cond_12
-goto :goto_2e
-:cond_12
-const-wide/16 v9, 0x0
-const-wide/16 v11, 0x0
-const/16 v4, 0x3e
-const/4 v5, 0x0
+move-result v4
+if-nez v4, :cond_17
+goto :goto_31
+:cond_17
+const-wide/16 v10, 0x0
+const-wide/16 v12, 0x0
+const/16 v5, 0x3e
 const/4 v6, 0x0
 const/4 v7, 0x0
 const/4 v8, 0x0
-invoke-static/range {v4 .. v12}, Lkr/danpung/usbexisting/WirelessPolicy;->nativeDecide(IIIIIJJ)I
-move-result v3
-if-eqz v3, :cond_29
-sget-object v4, Lkr/danpung/usbexisting/WirelessPolicy;->delivered:[I
-aget p0, v4, p0
-:try_end_26
-    .catchall {:try_start_b .. :try_end_26} :catchall_2b
-if-eq p0, v3, :cond_29
+const/4 v9, 0x0
+invoke-static/range {v5 .. v13}, Lkr/danpung/usbexisting/WirelessPolicy;->nativeDecide(IIIIIJJ)I
+move-result v4
+if-eqz v4, :cond_2c
+aget p0, v3, p0
+:try_end_29
+    .catchall {:try_start_b .. :try_end_29} :catchall_2e
+if-eq p0, v4, :cond_2c
 const/4 v1, 0x1
-:cond_29
+:cond_2c
 monitor-exit v0
 return v1
-:catchall_2b
+:catchall_2e
 move-exception p0
 monitor-exit v0
 throw p0
-:cond_2e
-:goto_2e
+:cond_31
+:goto_31
 monitor-exit v0
 return v1
-.end method
-.method public static permitsAuto(I)Z
-    .registers 11
-invoke-static {}, Lkr/danpung/usbexisting/WirelessPolicy;->available()Z
-move-result v0
-if-eqz v0, :cond_18
-const-wide/16 v6, 0x0
-const-wide/16 v8, 0x0
-const/16 v1, 0x3d
-const/4 v3, 0x0
-const/4 v4, 0x0
-const/4 v5, 0x0
-move v2, p0
-invoke-static/range {v1 .. v9}, Lkr/danpung/usbexisting/WirelessPolicy;->nativeDecide(IIIIIJJ)I
-move-result p0
-const/4 v0, 0x1
-if-ne p0, v0, :cond_18
-goto :goto_19
-:cond_18
-const/4 v0, 0x0
-:goto_19
-return v0
-.end method
-.method public static permitsAuto(II)Z
-    .registers 11
-const-wide/16 v5, 0x0
-const-wide/16 v7, 0x0
-const/16 v0, 0x3d
-const/4 v3, 0x1
-const/4 v4, 0x0
-move v1, p0
-move v2, p1
-invoke-static/range {v0 .. v8}, Lkr/danpung/usbexisting/WirelessPolicy;->decide(IIIIIJJ)I
-move-result p0
-const/4 p1, 0x1
-if-ne p0, p1, :cond_12
-goto :goto_13
-:cond_12
-const/4 p1, 0x0
-:goto_13
-return p1
 .end method
 .method public static powerCycle()I
     .registers 9
@@ -24617,60 +24519,67 @@ const/4 v0, 0x0
 :cond_12
 return v0
 .end method
-.method public static powerInterrupted(I)Z
-    .registers 10
-const-wide/16 v5, 0x0
-const-wide/16 v7, 0x0
-const/16 v0, 0x40
-const/4 v2, 0x0
-const/4 v3, 0x0
-const/4 v4, 0x0
-move v1, p0
-invoke-static/range {v0 .. v8}, Lkr/danpung/usbexisting/WirelessPolicy;->decide(IIIIIJJ)I
-move-result p0
-const/4 v0, 0x1
-if-ne p0, v0, :cond_12
-goto :goto_13
-:cond_12
-const/4 v0, 0x0
-:goto_13
-return v0
-.end method
 .method public static declared-synchronized publish(IJI)V
-    .registers 17
+    .registers 18
 move v0, p0
 move/from16 v10, p3
 const-class v11, Lkr/danpung/usbexisting/WirelessPolicy;
 monitor-enter v11
 const/4 v1, 0x1
-if-lt v0, v1, :cond_5a
-const/16 v2, 0x8
-if-gt v0, v2, :cond_5a
+if-lt v0, v1, :cond_82
+const/16 v2, 0x9
+if-eq v0, v2, :cond_82
 :try_start_d
+sget-object v12, Lkr/danpung/usbexisting/WirelessPolicy;->delivered:[I
+array-length v2, v12
+if-ge v0, v2, :cond_82
 invoke-static {}, Lkr/danpung/usbexisting/WirelessPolicy;->available()Z
 move-result v2
-if-nez v2, :cond_14
-goto :goto_5a
-:cond_14
-sget-object v12, Lkr/danpung/usbexisting/WirelessPolicy;->delivered:[I
+if-nez v2, :cond_19
+goto :goto_82
+:cond_19
 aget v2, v12, v0
-if-eqz v2, :cond_30
+if-eqz v2, :cond_33
 sget-object v2, Lkr/danpung/usbexisting/WirelessPolicy;->generation:[J
 aget-wide v3, v2, v0
 cmp-long v2, v3, p1
-if-nez v2, :cond_30
+if-nez v2, :cond_33
 sget-object v2, Lkr/danpung/usbexisting/WirelessPolicy;->bits:[I
 aget v2, v2, v0
-if-ne v2, v10, :cond_30
+if-ne v2, v10, :cond_33
 invoke-static {p0}, Lkr/danpung/usbexisting/WirelessPolicy;->needsResync(I)Z
 move-result v2
-:try_end_2c
-    .catchall {:try_start_d .. :try_end_2c} :catchall_57
-if-nez v2, :cond_30
+:try_end_2f
+    .catchall {:try_start_d .. :try_end_2f} :catchall_7f
+if-nez v2, :cond_33
 monitor-exit v11
 return-void
-:cond_30
-:try_start_30
+:cond_33
+const/4 v2, 0x2
+const/4 v13, 0x0
+if-eq v0, v2, :cond_3a
+const/4 v2, 0x3
+if-ne v0, v2, :cond_59
+:cond_3a
+and-int/lit8 v2, v10, 0x1
+if-eqz v2, :cond_4d
+:try_start_3e
+sget-object v2, Lkr/danpung/usbexisting/WirelessPolicy;->bits:[I
+aget v2, v2, v0
+and-int/2addr v2, v1
+if-eqz v2, :cond_59
+sget-object v2, Lkr/danpung/usbexisting/WirelessPolicy;->generation:[J
+aget-wide v3, v2, v0
+cmp-long v2, v3, p1
+if-eqz v2, :cond_59
+:cond_4d
+add-int/lit8 v2, v0, 0x9
+add-int/lit8 v3, v0, 0xb
+aput v13, v12, v3
+aput v13, v12, v2
+const-wide/16 v2, 0x0
+sput-wide v2, Lkr/danpung/usbexisting/WirelessPolicy;->nextButtonCheck:J
+:cond_59
 sget-object v2, Lkr/danpung/usbexisting/WirelessPolicy;->sequence:[I
 aget v3, v2, v0
 add-int/lit8 v4, v3, 0x1
@@ -24683,27 +24592,26 @@ move/from16 v3, p3
 move-wide v6, p1
 invoke-static/range {v1 .. v9}, Lkr/danpung/usbexisting/WirelessPolicy;->nativeDecide(IIIIIJJ)I
 move-result v1
-if-eqz v1, :cond_52
+if-eqz v1, :cond_7b
 aput v1, v12, v0
 sget-object v1, Lkr/danpung/usbexisting/WirelessPolicy;->generation:[J
 aput-wide p1, v1, v0
 sget-object v1, Lkr/danpung/usbexisting/WirelessPolicy;->bits:[I
 aput v10, v1, v0
-goto :goto_55
-:cond_52
-const/4 v1, 0x0
-aput v1, v12, v0
-:try_end_55
-    .catchall {:try_start_30 .. :try_end_55} :catchall_57
-:goto_55
+goto :goto_7d
+:cond_7b
+aput v13, v12, v0
+:try_end_7d
+    .catchall {:try_start_3e .. :try_end_7d} :catchall_7f
+:goto_7d
 monitor-exit v11
 return-void
-:catchall_57
+:catchall_7f
 move-exception v0
 monitor-exit v11
 throw v0
-:cond_5a
-:goto_5a
+:cond_82
+:goto_82
 monitor-exit v11
 return-void
 .end method
@@ -25060,7 +24968,9 @@ R Ljava/lang/Class; getField(Ljava/lang/String;)Ljava/lang/reflect/Field;
 R Ljava/lang/Class; getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
 R Ljava/lang/Class; getName()Ljava/lang/String;
 R Ljava/lang/Class; isInstance(Ljava/lang/Object;)Z
+R Ljava/lang/ClassNotFoundException; <init>(Ljava/lang/String;)V
 R Ljava/lang/IllegalArgumentException; <init>()V
+R Ljava/lang/IllegalStateException; <init>()V
 R Ljava/lang/Integer; TYPE:Ljava/lang/Class;
 R Ljava/lang/Integer; intValue()I
 R Ljava/lang/Integer; parseInt(Ljava/lang/String;)I
@@ -25069,6 +24979,7 @@ R Ljava/lang/Integer; valueOf(I)Ljava/lang/Integer;
 R Ljava/lang/Long; parseLong(Ljava/lang/String;)J
 R Ljava/lang/Math; max(II)I
 R Ljava/lang/Math; max(JJ)J
+R Ljava/lang/NoSuchFieldException; <init>(Ljava/lang/String;)V
 R Ljava/lang/NoSuchMethodException; <init>(Ljava/lang/String;)V
 R Ljava/lang/Object; <init>()V
 R Ljava/lang/Object; getClass()Ljava/lang/Class;
@@ -25113,6 +25024,8 @@ R Ljava/lang/ref/WeakReference; <init>(Ljava/lang/Object;)V
 R Ljava/lang/ref/WeakReference; clear()V
 R Ljava/lang/ref/WeakReference; get()Ljava/lang/Object;
 R Ljava/lang/reflect/Field; get(Ljava/lang/Object;)Ljava/lang/Object;
+R Ljava/lang/reflect/Field; getDeclaringClass()Ljava/lang/Class;
+R Ljava/lang/reflect/Field; getInt(Ljava/lang/Object;)I
 R Ljava/lang/reflect/Field; getModifiers()I
 R Ljava/lang/reflect/Field; getType()Ljava/lang/Class;
 R Ljava/lang/reflect/Field; set(Ljava/lang/Object;Ljava/lang/Object;)V
@@ -25158,7 +25071,6 @@ R Lkr/danpung/usbexisting/ApLease; <init>(JJJJLjava/lang/String;Ljava/lang/Strin
 R Lkr/danpung/usbexisting/ApLease; bssid:Ljava/lang/String;
 R Lkr/danpung/usbexisting/ApLease; channel:I
 R Lkr/danpung/usbexisting/ApLease; control(Ljava/lang/String;)Z
-R Lkr/danpung/usbexisting/ApLease; current(Ljava/lang/String;J)Z
 R Lkr/danpung/usbexisting/ApLease; decimal(Ljava/lang/String;II)J
 R Lkr/danpung/usbexisting/ApLease; discovery(Ljava/lang/String;J)[J
 R Lkr/danpung/usbexisting/ApLease; epoch:J
@@ -25185,9 +25097,7 @@ R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; action(ZZZJJ)I
 R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; detached()V
 R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; dispatch(Ljava/lang/Object;JJ)V
 R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; lostTransport()V
-R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; onStock(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)V
 R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; replaced()V
-R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; send(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;Ljava/lang/Object;Lkr/danpung/usbexisting/ApLease;Ljava/lang/String;Ljava/lang/String;)Z
 R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; targetRole:I
 R Lkr/danpung/usbexisting/DanpungExistingAp$PpWake$1; <init>(Lkr/danpung/usbexisting/DanpungExistingAp$PpWake;Ljava/lang/Object;JJ)V
 R Lkr/danpung/usbexisting/DanpungExistingAp$PpWake$1; this$0:Lkr/danpung/usbexisting/DanpungExistingAp$PpWake;
@@ -25201,6 +25111,7 @@ R Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding; owner:Ljava/lang/Obj
 R Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding; token:J
 R Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding; wake:Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake;
 R Lkr/danpung/usbexisting/DanpungExistingAp; AAVER_LOCK:Ljava/lang/Object;
+R Lkr/danpung/usbexisting/DanpungExistingAp; NO_TYPES:[Ljava/lang/Class;
 R Lkr/danpung/usbexisting/DanpungExistingAp; access$1400(Ljava/lang/Object;JJ)Z
 R Lkr/danpung/usbexisting/DanpungExistingAp; access$1500()J
 R Lkr/danpung/usbexisting/DanpungExistingAp; access$1600(Ljava/lang/Object;JJ)V
@@ -25213,7 +25124,6 @@ R Lkr/danpung/usbexisting/DanpungExistingAp; beginCycleLocked()Z
 R Lkr/danpung/usbexisting/DanpungExistingAp; beginPpLocked(Ljava/lang/Object;JJ)Z
 R Lkr/danpung/usbexisting/DanpungExistingAp; bindingCurrentLocked(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)Z
 R Lkr/danpung/usbexisting/DanpungExistingAp; builtInSkipLoggedAt:J
-R Lkr/danpung/usbexisting/DanpungExistingAp; call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
 R Lkr/danpung/usbexisting/DanpungExistingAp; changedState(Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake;IILkr/danpung/usbexisting/ApLease;Lkr/danpung/usbexisting/ApLease;)V
 R Lkr/danpung/usbexisting/DanpungExistingAp; clearPendingSlotsLocked()V
 R Lkr/danpung/usbexisting/DanpungExistingAp; contextParamType:Ljava/lang/Class;
@@ -25258,6 +25168,7 @@ R Lkr/danpung/usbexisting/DanpungExistingAp; ppSwitchResolved:Z
 R Lkr/danpung/usbexisting/DanpungExistingAp; ppTurnOn()Z
 R Lkr/danpung/usbexisting/DanpungExistingAp; requestCycle:I
 R Lkr/danpung/usbexisting/DanpungExistingAp; resolvePpSwitch()Ljava/lang/Class;
+R Lkr/danpung/usbexisting/DanpungExistingAp; resumePhone(Ljava/lang/Object;)V
 R Lkr/danpung/usbexisting/DanpungExistingAp; resumePpStock(Ljava/lang/Object;)V
 R Lkr/danpung/usbexisting/DanpungExistingAp; rethrowIfThreadDeath(Ljava/lang/Throwable;)V
 R Lkr/danpung/usbexisting/DanpungExistingAp; retryTimer:Ljava/util/concurrent/ScheduledThreadPoolExecutor;
@@ -25439,6 +25350,7 @@ R Lkr/danpung/usbexisting/DanpungPendingSwitch; CP_DEFERS:Ljava/util/ArrayList;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; DEVICE_LOCK:Ljava/lang/Object;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; PP_V040_MEMBERS:[[Ljava/lang/String;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; PUBLISH_LOCK:Ljava/lang/Object;
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; STATUS_FIELDS:[Ljava/lang/String;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; SWITCH_PROP_LOCK:Ljava/lang/Object;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; accStop(I)I
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; access$000(Ljava/lang/Object;)Z
@@ -25465,6 +25377,7 @@ R Lkr/danpung/usbexisting/DanpungPendingSwitch; access$800()I
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; access$802(I)I
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; access$900()Lkr/danpung/usbexisting/DanpungPendingSwitch$Runtime;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; allowFinalTimeoutCancel(Ljava/lang/Object;Ljava/lang/String;I)Z
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; apReadyConnect(IZ)Z
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; apWaitAddr:Ljava/lang/String;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; apWaitConsume(Ljava/lang/Object;Ljava/lang/String;I)Z
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; apWaitOwner:Ljava/lang/ref/WeakReference;
@@ -25479,8 +25392,10 @@ R Lkr/danpung/usbexisting/DanpungPendingSwitch; attachLine([I)V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; attachRecord([I)V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; attachStatus(Lkr/danpung/usbexisting/SwitchCore$Peer;IJ)V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; beforeMessage(Ljava/lang/Object;Landroid/os/Message;)Z
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; bindFields(Ljava/lang/Object;)[Ljava/lang/reflect/Field;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; bondChanged(Ljava/lang/String;IIJ)V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; bound(III)I
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; boundReader([Ljava/lang/String;)Z
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; btReceiver:Ljava/lang/Object;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; btRecord([I)V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; btSeen(ILjava/lang/String;)V
@@ -25496,6 +25411,7 @@ R Lkr/danpung/usbexisting/DanpungPendingSwitch; cancelSppRetryIfSame(Ljava/lang/
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; clearEarlyCpLocked()V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; clearSppLocked()Ljava/lang/Object;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; clearSwitchActivity()V
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; column(I)I
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; connCancel([III)V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; connEnd(Ljava/lang/Object;ILkr/danpung/usbexisting/SwitchCore$Peer;I)V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; connSelect([IILkr/danpung/usbexisting/SwitchCore$Peer;Lkr/danpung/usbexisting/SwitchCore$Peer;I)I
@@ -25555,6 +25471,7 @@ R Lkr/danpung/usbexisting/DanpungPendingSwitch; invalid(Lkr/danpung/usbexisting/
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; isSameOther(Lkr/danpung/usbexisting/SwitchCore;Lkr/danpung/usbexisting/SwitchCore$Peer;)Z
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; live(Ljava/lang/Object;Lkr/danpung/usbexisting/DanpungPendingSwitch$Runtime;II)Lkr/danpung/usbexisting/DanpungPendingSwitch$Live;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; mapRelay:Ljava/lang/Object;
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; member(Ljava/lang/Object;I)Ljava/lang/Object;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; messageMatches(Lkr/danpung/usbexisting/SwitchCore$Peer;Ljava/lang/String;)Z
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; nextCpDeferIdLocked()I
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; nextProbe()I
@@ -25568,12 +25485,17 @@ R Lkr/danpung/usbexisting/DanpungPendingSwitch; owner:Ljava/lang/ref/WeakReferen
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; owns(Ljava/lang/Object;)Z
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; powerBoundary(I)V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; powerStopped:Z
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; ppEvidence(Ljava/lang/ClassLoader;I)I
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; ppField(Ljava/lang/Object;I)Ljava/lang/reflect/Field;
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; ppFields:[Ljava/lang/reflect/Field;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; ppInt(Ljava/lang/Object;Ljava/lang/String;)I
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; ppLayout(Ljava/lang/Object;)I
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; ppLayout:I
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; ppLayoutOf(Ljava/lang/ClassLoader;)I
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; ppMatches(Ljava/lang/ClassLoader;I)Z
-R Lkr/danpung/usbexisting/DanpungPendingSwitch; ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; ppMember([Ljava/lang/String;I)Ljava/lang/String;
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; ppObservation:I
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; ppReport(II)V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; priorTimeout:Ljava/lang/ref/WeakReference;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; probe()Lkr/danpung/usbexisting/DanpungPendingSwitch$Probe;
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; probe:Lkr/danpung/usbexisting/DanpungPendingSwitch$Probe;
@@ -25624,6 +25546,7 @@ R Lkr/danpung/usbexisting/DanpungPendingSwitch; stateLogging:Z
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; stateSource:I
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; status(Ljava/lang/Object;Ljava/lang/Object;I)V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; statusRecord([I)V
+R Lkr/danpung/usbexisting/DanpungPendingSwitch; statusValue(Ljava/lang/Object;I)I
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; stopState(Ljava/lang/Object;)V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; submitSppRetry(Ljava/lang/Object;Lkr/danpung/usbexisting/DanpungPendingSwitch$Runtime;Lkr/danpung/usbexisting/SwitchCore$Peer;ILandroid/os/Message;J)V
 R Lkr/danpung/usbexisting/DanpungPendingSwitch; supersededCp:I
@@ -25698,7 +25621,6 @@ R Lkr/danpung/usbexisting/ExistingApClient; awaitPoll(J)V
 R Lkr/danpung/usbexisting/ExistingApClient; bindRoute(I)V
 R Lkr/danpung/usbexisting/ExistingApClient; blockStaleExternal()Z
 R Lkr/danpung/usbexisting/ExistingApClient; classify([JJLkr/danpung/usbexisting/ApLease;Z)I
-R Lkr/danpung/usbexisting/ExistingApClient; classifyState(Ljava/lang/String;JLkr/danpung/usbexisting/ApLease;Z)I
 R Lkr/danpung/usbexisting/ExistingApClient; closeRawFd(Ljava/io/FileDescriptor;)V
 R Lkr/danpung/usbexisting/ExistingApClient; closeSocket(Landroid/net/LocalSocket;)V
 R Lkr/danpung/usbexisting/ExistingApClient; closeSocket(Lkr/danpung/usbexisting/ExistingApClient$CloseableSocket;Lkr/danpung/usbexisting/ExistingApClient$FdCloser;)V
@@ -25856,6 +25778,7 @@ R Lkr/danpung/usbexisting/WirelessPolicy; generation:[J
 R Lkr/danpung/usbexisting/WirelessPolicy; loaded:Z
 R Lkr/danpung/usbexisting/WirelessPolicy; nativeDecide(IIIIIJJ)I
 R Lkr/danpung/usbexisting/WirelessPolicy; needsResync(I)Z
+R Lkr/danpung/usbexisting/WirelessPolicy; nextButtonCheck:J
 R Lkr/danpung/usbexisting/WirelessPolicy; powerCycle()I
 R Lkr/danpung/usbexisting/WirelessPolicy; publish(IJI)V
 R Lkr/danpung/usbexisting/WirelessPolicy; ready:Z

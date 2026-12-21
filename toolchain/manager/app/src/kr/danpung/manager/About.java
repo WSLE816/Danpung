@@ -10,8 +10,8 @@ final class About {
 
     final String TITLE = t("단풍 (Danpung)", "Danpung");
 
-    static final String VERSION = "1.0.1-r7";
-    static final int VERSION_CODE = 67;
+    static final String VERSION = "1.0.2-r7";
+    static final int VERSION_CODE = 75;
     final String LICENCE = t("단풍 ", "Danpung ") + VERSION + t("는 자유 소프트웨어입니다. GNU 일반 공중 사용 허가서(GNU General Public License) 3판에 따라 ", " is free software. You can redistribute and modify it under ")
         + t("다시 배포하거나 고칠 수 있습니다. src/d-native/의 단풍 고유 소스 파일에는 GPL-3.0-or-later가 적용됩니다. ", "version 3 of the GNU General Public License. Original Danpung sources in src/d-native/ use GPL-3.0-or-later. ")
         + t("third_party/diplay-derived/의 번역 코드를 정적 링크한 libDCarPlay.so와 이를 포함하는 단풍 설치 USB ZIP 전체의 실효 배포 조건은 GPL-3.0-only입니다. ", "The translated code in third_party/diplay-derived/ is linked into libDCarPlay.so. Both the library and the complete USB installer ZIP are distributed under GPL-3.0-only. ")

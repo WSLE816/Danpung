@@ -134,6 +134,188 @@ class StorageExportTest(unittest.TestCase):
         output = self.run / "job.out"
         self.fail("USB 저장 작업 대기 시간 초과 " + (output.read_text() if output.exists() else ""))
 
+    def test_repair_separates_command_from_postcheck(self):
+        # The rebuild command can return success even if the single bind did
+        # not become visible. Exercise the detached job and its persisted result.
+        import hashlib
+        data = b"expected image"
+        target = "/system/lib/libCarPlayAudio.so"
+        digest = hashlib.md5(data).hexdigest()
+        system = self.root / target[1:]
+        system.parent.mkdir(parents=True)
+        system.write_bytes(data)
+        (self.app / "BUILD").write_text("danpung-test\n")
+        (self.bin / "livepatch-targets.txt").write_text(f"mounted {target} {digest}\n")
+        tree = self.nemesis / "livepatch"
+        dest = tree / "out" / target[1:]
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(data)
+        (tree / "table").write_text(f"{target} /data/nemesis/livepatch/out{target} {'a'*32} {digest}\n")
+        pkg = tree / "pkg/danpung"
+        pkg.mkdir(parents=True)
+        (pkg / "status").write_text(f"{target}\tok\tfrom cache\n")
+        self.executable(self.commands / "md5", 'exec md5sum "$1"')
+        nemesis = self.root / "system/xbin/nemesis"
+        nemesis.parent.mkdir()
+        self.executable(nemesis, """
+echo "$*" >> "$DANPUNG_ROOT/calls"
+case "$*" in
+  'livepatch status') cat "$DANPUNG_ROOT/view" ;;
+  'livepatch repair danpung')
+    echo 'repair_status=ok'
+    cp "$DANPUNG_ROOT/next" "$DANPUNG_ROOT/view"
+    exit "$(cat "$DANPUNG_ROOT/rc")" ;;
+  *) exit 75 ;;
+esac""")
+        initial = f"wrapper=1 safe=0\n{target} unmounted\n"
+        visible = f"wrapper=1 safe=0\n{target} mounted\n"
+        marks = self.nemesis / "danpung-log/marks.txt"
+        job = self.run / "job.state"
+        for after, rc, verdict, count, content in [
+            (initial, 0, "mismatch", "0/1", data),
+            (visible, 0, "ok", "1/1", data),
+            (visible, 0, "mismatch", "1/1", b"different"),
+            (visible.replace("safe=0", "safe=1"), 0, "safe_mode", "1/1", data),
+            ("", 0, "unavailable", "0/1", data),
+            (visible, 26, None, None, data),
+        ]:
+            with self.subTest(verdict=verdict, count=count):
+                dest.write_bytes(content)
+                (self.root / "rc").write_text(str(rc))
+                (self.root / "view").write_text(initial)
+                (self.root / "next").write_text(after)
+                calls = self.root / "calls"
+                calls.write_text("")
+                nmarks = len(marks.read_text().splitlines()) if marks.exists() else 0
+                proc = self.action("livepatch-repair")
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.wait_for(lambda: job.exists() and " done " in job.read_text()
+                              and not (self.run / "job.pid").exists())
+                out = self.action("job-status").stdout.splitlines()
+                self.assertIn("job=done", out)
+                self.assertIn("kind=livepatch-repair", out)
+                self.assertIn("rc=0" if rc == 0 else "rc=1", out)
+                self.assertIn("out=repair_status=ok", out)
+                new = marks.read_text().splitlines()[nmarks:]
+                self.assertIn(f"ok={int(rc == 0)} rc={rc}", new[0])
+                self.assertIn("before=0/1", new[0])
+                expected = ["livepatch status", "livepatch repair danpung"]
+                if rc == 0:
+                    expected.append("livepatch status")
+                    self.assertEqual([x for x in out if x.startswith("repair_status=")],
+                                     ["repair_status=" + verdict], out)
+                    self.assertIn("repair_live=" + count, out)
+                    self.assertIn("kind=livepatch_check ", new[1])
+                    self.assertIn("status=" + verdict + " live=" + count, new[1])
+                else:
+                    self.assertFalse(any(x.startswith("repair_") for x in out))
+                    self.assertEqual(len(new), 1)
+                self.assertEqual(calls.read_text().splitlines(), expected)
+
+    def test_repair_receipts_are_bound_to_the_current_boot_and_job(self):
+        boot_file = self.root / "proc/sys/kernel/random/boot_id"
+        boot_file.parent.mkdir(parents=True)
+        current, older = "1" * 36, "2" * 36
+        boot_file.write_text(current)
+        self.run.mkdir(parents=True, exist_ok=True)
+        (self.run / "job.out").write_text("repair_status=ok\n")
+        for kind, rc, boot, fields, expected in [
+                ("livepatch-repair", 0, current, "ok 21 21", True),
+                ("livepatch-repair", 0, current, "ok 13 21", False),
+                ("livepatch-repair", 0, current, "", False),
+                ("livepatch-repair", 0, older, "ok 21 21", False),
+                ("livepatch-repair", 1, current, "ok 21 21", False),
+                ("collect", 0, current, "ok 21 21", False)]:
+            with self.subTest(kind=kind, rc=rc, boot=boot, fields=fields):
+                (self.run / "job.state").write_text(f"{kind} done {rc} {boot} {fields}\n")
+                lines = self.action("job-status").stdout.splitlines()
+                self.assertIn("out=repair_status=ok", lines)
+                self.assertEqual("repair_status=ok" in lines, expected, lines)
+                self.assertEqual("repair_live=21/21" in lines, expected, lines)
+
+    def test_stock_reference_signals_are_observations_only(self):
+        # A V040 car may share the receiver input from an unrelated V039 model.
+        # Never infer the vehicle, or make the archive claim which code is live.
+        self.assertFalse((self.nemesis / "livepatch/table").exists())
+        tree = self.nemesis / "livepatch"
+        tree.mkdir()
+        table = tree / "table"
+        aa = "/system/lib/libautoreceiver_infobank.so"
+        pp = "/system/app/PhoneProjection.odex"
+        gpm = "/system/app/HKMC_GPM.odex"
+        seen = "/system/app/Iap2ServerApp.odex"
+        private = "abcdef0123456789" * 2
+        real = json.loads((ROOT / "profiles/kia/cvev/kor/261103/profile.json").read_bytes())["stock"]
+        def entry(name, stock):
+            return f"{name} /private/{Path(name).name} {stock} {'b' * 32} private-key\n"
+        one = entry(aa, real[aa[8:]]["md5"].upper())
+        table.write_text(one + entry(pp, private) + entry(gpm, "private-id") + entry("/extra", private))
+        def inspect():
+            return self.action("diag", "integrity").stdout
+        result = inspect()
+        self.assertIn("stock_inputs=livepatch_table_v1", result.splitlines())
+        self.assertIn("stock_aa_receiver=AX1.V039,CVEV.V040,NEEV.V039,NX4.V039", result.splitlines())
+        self.assertIn("stock_phone_projection=unlisted", result.splitlines())
+        self.assertIn("stock_gpm=invalid", result.splitlines())
+        self.assertIn("stock_iap2=missing", result.splitlines())
+        self.assertNotIn("status=ok", result)
+        self.assertNotIn(private, result)
+        self.assertNotIn("private", result)
+        table.write_text(one + one + entry(seen, real[seen[8:]]["md5"]))
+        repeat = inspect()
+        self.assertIn("stock_aa_receiver=ambiguous", repeat.splitlines())
+        self.assertIn("stock_iap2=CVEV.V040", repeat.splitlines())
+        self.assertEqual(next(s for s in result.splitlines() if s.startswith("integrity=")),
+                         next(s for s in repeat.splitlines() if s.startswith("integrity=")))
+
+    def test_integrity_card_matches_real_usb_zip_with_recording_off(self):
+        """Compare the app response and USB evidence before and after a file changes."""
+        import hashlib
+        target = "/system/lib/libautoreceiver_infobank.so"
+        original = json.loads((ROOT / "profiles/kia/cvev/kor/261103/profile.json").read_bytes())
+        stock = original["stock"][target[8:]]["md5"]
+        image = b"private fixture image"
+        digest = hashlib.md5(image).hexdigest()
+        (self.app / "BUILD").write_text("danpung-test\n")
+        (self.bin / "livepatch-targets.txt").write_text(f"mounted {target} assembly:{stock}:{digest}\n")
+        tree = self.nemesis / "livepatch"
+        package = tree / "pkg/danpung"
+        package.mkdir(parents=True)
+        (package / "status").write_text(f"{target}\tok\tprivate-detail\n")
+        live = self.root / target[1:]
+        built = tree / "out" / target[1:]
+        for file in (live, built):
+            file.parent.mkdir(parents=True)
+            file.write_bytes(image)
+        ledger = f"{target} /data/nemesis/livepatch/out{target} {stock} {digest} private-chain-key\n"
+        (tree / "table").write_text(ledger)
+        self.executable(self.commands / "md5", 'exec md5sum "$1"')
+        service = self.root / "system/xbin/nemesis"
+        service.parent.mkdir()
+        self.executable(service, f"""case "$*" in
+  'livepatch status') echo wrapper=1 safe=0; echo '{target} unmounted';;
+  'version') echo '1.17.4';;
+  *) exit 75;;
+esac""")
+        for sequence, state in enumerate(("equal", "different"), 1):
+            if sequence == 2:
+                live.write_bytes(image[:-1] + b"!")
+            report = self.action("diag", "integrity").stdout
+            saved = self.collect(sequence)
+            info = (saved / "sysinfo.txt").read_text()
+            self.assertIn("integrity=status=mismatch ", report)
+            self.assertIn("live=0/1 out=1/1 mounted=0/1 farmed=0/0 unmounted=1", report)
+            self.assertIn("stock_aa_receiver=AX1.V039,CVEV.V040,NEEV.V039,NX4.V039", report.splitlines())
+            self.assertIn("integrity_item_1=AaReceiver,unmounted,verified," + state, report.splitlines())
+            evidence = ("integrity=", "integrity_", "stock_")
+            self.assertEqual([l for l in report.splitlines() if l.startswith(evidence)],
+                             [l for l in info.splitlines() if l.startswith(evidence)])
+            for secret in (stock, digest, "private-chain-key", "private-detail", str(self.root)):
+                self.assertNotIn(secret, report + info)
+            self.assertEqual((tree / "table").read_text(), ledger)
+            self.assertEqual(built.read_bytes(), image)
+            self.assertFalse((self.props / "persist.danpung.lane.log").exists())
+
     def test_queue_diagnostics_bounded_redacted_and_read_only(self):
         queue = self.nemesis / "queue"
         self.assertIn("nemesis_queue_rows=0", self.action("diag", "integrity").stdout)
@@ -253,7 +435,7 @@ class StorageExportTest(unittest.TestCase):
         (self.props/"persist.danpung.cp.stab").write_text("0")
         out = (self.collect(1)/"sysinfo.txt").read_text().splitlines()
         for row in ("dev_mode=1", "dev_source=fast-test", "build_tier=fast-test",
-                    "acc_stop=1", "acc_observation=1;255;55821", "light_test=0", "cp_stability_next=0"):
+                    "acc_stop=1", "acc_observation=1;255;55821", "light_test=0", "cp_stability_next=1", "projection.cp_stability=off"):
             self.assertIn(row, out)
         (self.props/"sys.danpung.accobs").write_text("1;255;00010\nprivate")
         (self.props/"persist.danpung.cp.stab").write_text("0\nprivate")
@@ -265,7 +447,7 @@ class StorageExportTest(unittest.TestCase):
         self.assertNotIn("private",out)
         (control/"dev.mode").unlink()
         (self.props/"persist.danpung.cp.stab").write_text("0")
-        self.assertIn("cp_stability_next=0", self.action("sysinfo").stdout.splitlines())
+        self.assertIn("cp_stability_next=1", self.action("sysinfo").stdout.splitlines())
         (self.props/"ro.mobis.targetdir").write_text("unknown_kr")
         self.assertNotIn("cp_stability_next=", self.action("sysinfo").stdout)
 
@@ -716,6 +898,55 @@ class StorageExportTest(unittest.TestCase):
         self.assertFalse(slots[0].exists(), (self.run / "last-collect-trace.txt").read_text()[-1200:])
         self.assertNotIn("incidents=1", self.action("ui-state").stdout)
         self.assertFalse((self.collect(2) / "incidents").exists())
+
+    def test_incident_captures_followup_without_duplication_or_raw_context(self):
+        first = self.nemesis / "danpung-log/incidents/slot-0.cap"
+
+        def after_commit(send):
+            self.wait_for(first.is_file)
+            self.assertIn(b"cause=aa_video_restarts\n", first.read_bytes())
+            self.assertNotIn(b"post.aa_connected", first.read_bytes())
+            send((3606500, "AAProjection", "GalConnectionSession : Wireless << setGpmStatus: 6"))
+            send((3606600, "AAProjection", "GalConnectionSession : guidanceStreamCallback = false"))
+
+        rows = [
+            (3590000, "GalReceiver", "Failed to dispatch message of type 32789 size=4", 6),
+            (3591000, "AAProjection", "GalConnectionSession : guidanceStreamCallback = true"),
+        ] + self.video_restarts() + [
+            (3606220, "AAProjection", "GalReceiver : AA ping timed out!! [10000]ms has been passed."),
+            (3606310, "GalReceiver", "Failed to dispatch message of type 32789 size=4", 6),
+            (3606400, "GalReceiver", "dial 010-9988-7766"),
+        ]
+        self.assertEqual(self.simulate_projection(rows, while_live=after_commit), "")
+        incidents = self.collect(1) / "incidents"
+        self.assertEqual(len(list(incidents.iterdir())), 1)
+        folder = incidents / "i00000000000000000001"
+        meta = (folder / "incident.meta").read_text()
+        for mark in ("pre.dispatch32789=1,", "pre.guidance_start=1,",
+                     "post.video_play=1,", "post.aa_ping_timeout=1,",
+                     "post.dispatch32789=1,", "post.aa_connected=1,", "post.guidance_stop=1,",
+                     "post_window_ms=15000", "post_complete=0"):
+            self.assertIn(mark, meta)
+        self.assertNotIn("010-9988-7766", meta)
+        self.assertNotIn("GalReceiver", meta)
+        self.assertEqual((folder / "events.txt").read_text().count("aavideo v=1 ev=play"), 4)
+
+    def test_incident_xrun_does_not_consume_video_or_crash_slots(self):
+        rows = [(100, "DanpungPCM", "xrun v=1 active=0"),
+                (150, "DanpungPCM", "xrun v=1 active=1 unrecognized"),
+                (170, "DanpungPCM", "xrun v=1 active=1"),
+                (300, "DanpungPCM", "xrun v=1 active=1"),
+                (500, "GalReceiver", "[GalMediaCodec]GalMediaCodec() - create ERROR", 6)]
+        self.assertEqual(self.simulate_projection(rows), "")
+        folder = self.collect(1) / "incidents"
+        meta = [file.read_text() for file in sorted(folder.glob("*/incident.meta"), key=str)]
+        self.assertEqual(len(meta), 2)
+        self.assertIn("cause=pcm_xrun\n", meta[0])
+        self.assertIn("post.pcm_xrun=1,", meta[0])
+        self.assertIn("post.aa_codec_failure=1,", meta[0])
+        self.assertIn("cause=aa_codec_failure\n", meta[1])
+        self.assertNotIn("unrecognized", "".join(meta))
+        self.assertIn("build_tier=unknown\n", meta[0])
 
     def test_incident_cp_and_aa_survive_usb_change_then_user_erase(self):
         row = (3000, "CarPlayService", "[ CarPlayService ] onScreenTimeout()")

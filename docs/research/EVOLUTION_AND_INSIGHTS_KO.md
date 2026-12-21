@@ -143,7 +143,7 @@ flowchart TD
 ### 9. `BCMService` `IBCMListener` `0x25`/`0x27` `out byte[]` 미응답 부트루프
 - **현상:** 후열 성에 상태를 읽기 위해 `BCMService` 리스너를 등록할 때 단순 빈 `onTransact`를 쓰면 헤드유닛이 부트루프에 빠짐(2026-11-07 교훈).
 - **근본 원인:** 순정 `IBCMListener.Stub`(55개 호출 `1..0x37`) 중 `onDigitalKeyDataChanged`(`0x25`)와 `onModemInfoChanged`(`0x27`)는 `out byte[]` 매개변수를 가지며, 수신한 길이 `n`과 동일한 배열을 돌려주지 않으면 `system_server` 프록시가 `bad array lengths` 예외를 던지며 재부팅됩니다.
-- **채택 해법:** [`DipoListeners.java`](../../src/kr-cpclimate/java/kr/danpung/cpc/DipoListeners.java)(`replyOutArray`) 및 [`DipoBinderPort.java`](../../src/kr-cpclimate/java/kr/danpung/cpc/DipoBinderPort.java)에서 `0x25`/`0x27`에 대해 요청 길이 범위 내의 `new byte[n]`을 반드시 반환하고, 등록 전 `CarApi.fingerprint()`로 리스너 ABI를 검증합니다.
+- **채택 해법:** [`DClimateListeners.java`](../../src/dp-climate-binder/kr/danpung/dclimate/DClimateListeners.java)(`replyOutArray`) 및 [`DClimateBinderMain.java`](../../src/dp-climate-binder/kr/danpung/dclimate/DClimateBinderMain.java)에서 `0x25`/`0x27`에 대해 요청 길이 범위 내의 `new byte[n]`을 반드시 반환하고, 등록 전 `DClimateCarApi.fingerprint()`로 리스너 ABI를 검증합니다.
 
 ### 10. Android 4.2/4.4 `setprop persist.<k> ""`의 `/data/property/` 잔류 함정
 - **현상:** 패키지 제거 시 `setprop persist.<k> ""`만 호출하면 재부팅 후 `/system/build.prop` 기본값이 복원되지 않고 빈 문자열이 유지됨.

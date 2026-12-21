@@ -18,6 +18,8 @@ public final class HostAutoProjectionTest {
     static final class Service {
         int mode = 2;
         int duringRead;
+        String peer;
+        public String getGpmBtAddress(int slot) { return slot == 2 ? peer : null; }
         public int getGpmStartMode() {
             if (duringRead == 1) DanpungAutoProjection.onVideoFocusMode(this, 1);
             if (duringRead == 2) DanpungAutoProjection.onServiceDestroy(this);
@@ -189,6 +191,110 @@ public final class HostAutoProjectionTest {
         DanpungAutoProjection.onGpmStatus(f.a, 6);
         f.fire(350);
         check(f.entered == f.b, "late status 6 resurrected old service");
+    }
+
+    static Fake returning(int seconds, boolean foreground, String before, String after, int mode) {
+        Fake f = new Fake();
+        f.a.mode = mode;
+        f.a.peer = before;
+        f.noPlay = true;
+        DanpungAutoProjection.onGpmStatus(f.a, 6);
+        DanpungAutoProjection.beforeWirelessLeave(f.a, foreground);
+        f.foreground = false; // OEM can already be on its native home page.
+        DanpungAutoProjection.onGpmStatus(f.a, 1);
+        check(f.tasks.isEmpty(), "departing tasks");
+        SystemClock.T += seconds * 1000L;
+        f.foreground = false;
+        f.a.peer = after;
+        DanpungAutoProjection.onGpmStatus(f.a, 6);
+        return f;
+    }
+
+    static void shortAbsence() {
+        String a = "12:34:56:78:9A:BC", b = "12:34:56:78:9A:BD";
+        for (int seconds : new int[]{60, 300, 900}) {
+            for (int reason : new int[]{1, 7, 0}) {
+                Fake f = returning(seconds, true, a, "123456789abc", 2);
+                f.blocked = reason;
+                f.rejectEntry = reason == 0;
+                SystemClock.T += 350;
+                f.fire(350);
+                check(f.enters == 0 && f.tasks.size() == 1 && f.tasks.containsKey(500L), "one recheck " + reason);
+                Runnable retry = f.tasks.get(500L);
+                f.blocked = 0;
+                f.rejectEntry = false;
+                SystemClock.T += 250;
+                DanpungAutoProjection.onVideoFocusMode(f.a, 1);
+                DanpungAutoProjection.onGpmStatus(f.a, 6);
+                check(f.tasks.size() == 1 && f.tasks.get(500L) == retry, "late focus must not duplicate a recheck");
+                SystemClock.T += 250;
+                f.fire(500);
+                retry.run();
+                check(f.enters == 1 && f.entered == f.a && f.tasks.isEmpty() && f.requests == 0, "one return");
+            }
+        }
+        for (int why = 0; why < 16; why++) {
+            Fake f = returning(60, true, a, a, 2);
+            f.blocked = 7;
+            SystemClock.T += 350;
+            f.fire(350);
+            Runnable retry = f.tasks.get(500L);
+            check(retry != null, "pending recheck " + why);
+            f.blocked = why <= 7 ? why : 0;
+            if (why == 0) f.rejectEntry = true;
+            if (why == 8) f.a.peer = b;
+            if (why == 9) f.foreground = true;
+            if (why == 10) f.noEnter = true;
+            if (why == 11) f.a.mode = 1;
+            if (why == 12) DanpungAutoProjection.onVideoFocusMode(f.a, 0);
+            if (why == 13) DanpungAutoProjection.onGpmStatus(f.a, 2);
+            if (why == 14) DanpungAutoProjection.onServiceDestroy(f.a);
+            if (why == 15) f.a.peer = null;
+            if (why >= 12 && why <= 14) check(f.tasks.isEmpty(), "cancel callback " + why);
+            SystemClock.T += 500;
+            if (f.tasks.containsKey(500L)) f.fire(500);
+            retry.run();
+            check(f.enters == 0 && f.tasks.isEmpty() && f.requests == 0, "stale or inhibited return " + why);
+        }
+        for (int why = 0; why < 16; why++) {
+            String first = why == 0 ? null : why == 1 ? "00:00:00:00:00:00" : why == 2 ? "invalid" : a;
+            Fake f = returning(why == 3 ? 1800 : 60, why != 4, first, why == 5 ? b : first, why == 6 ? 1 : 2);
+            f.blocked = why < 7 ? 1 : why < 12 ? why - 5 : 7;
+            if (why == 12) f.foreground = true;
+            if (why == 13) f.noEnter = true;
+            if (why == 14) f.a.peer = b;
+            if (why == 15) DanpungAutoProjection.onVideoFocusMode(f.a, 0);
+            if (f.tasks.containsKey(350L)) f.fire(350);
+            check(f.enters == 0 && f.tasks.isEmpty(), "no new return opportunity " + why);
+        }
+        for (int why = 0; why < 5; why++) {
+            Fake f = new Fake();
+            f.a.peer = f.b.peer = a;
+            f.noPlay = true;
+            DanpungAutoProjection.onGpmStatus(f.a, 6);
+            DanpungAutoProjection.onVideoFocusMode(f.a, 1);
+            if (why == 1) DanpungAutoProjection.beforeWirelessLeave(f.b, true);
+            if (why >= 2) DanpungAutoProjection.beforeWirelessLeave(f.a, true);
+            if (why == 2) DanpungAutoProjection.beforeWirelessLeave(f.a, false);
+            DanpungAutoProjection.onGpmStatus(f.a, 1);
+            if (why == 3) DanpungAutoProjection.onServiceDestroy(f.a);
+            SystemClock.T += 60000;
+            DanpungAutoProjection.onGpmStatus(why >= 3 ? f.b : f.a, 6);
+            f.blocked = 7;
+            f.fire(350);
+            check(f.tasks.isEmpty(), "require actual foreground on same service " + why);
+        }
+        Fake f = returning(60, true, a, a, 2);
+        f.blocked = 7;
+        f.fire(350);
+        Runnable pending = f.tasks.get(500L);
+        DanpungAutoProjection.beforeWirelessLeave(f.a, true);
+        f.blocked = 0;
+        pending.run();
+        check(f.tasks.isEmpty() && f.enters == 0, "leave before terminal notification");
+        f = returning(60, true, a, a, 2);
+        f.fire(350);
+        check(f.enters == 1 && f.tasks.isEmpty(), "ordinary deadline on same-phone return");
     }
 
     static void focus() {
@@ -366,6 +472,7 @@ public final class HostAutoProjectionTest {
         check(!locked && !wrongGain, "external call under lock or wrong gain");
         if (!errors.isEmpty()) throw new AssertionError(errors);
         observed();
+        shortAbsence();
         DanpungAutoProjection.useRuntime(null);
         System.out.println("HostAutoProjectionTest passed " + checks);
     }

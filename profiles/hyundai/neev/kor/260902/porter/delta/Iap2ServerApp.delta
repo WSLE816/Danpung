@@ -583,12 +583,12 @@ invoke-static {v1, v0}, Lkr/danpung/DanpungCpInput;->emit(ILjava/lang/String;)V
 :catchall_6
 return-void
 .end method
-N Lkr/danpung/DanpungCpRoute; kr/danpung/DanpungCpRoute.smali 1110
+N Lkr/danpung/DanpungCpRoute; kr/danpung/DanpungCpRoute.smali 1018
 .class public final Lkr/danpung/DanpungCpRoute;
 .super Ljava/lang/Object;
 # static fields
-.field private static final ALL:I = 0x1f
-.field private static final FAILED:I = -0x80000000
+.field static final COARSE:I = 0x2
+.field static final CONSISTENT:I = 0x1
 .field private static final GETTERS:Ljava/util/concurrent/atomic/AtomicReferenceArray;
     .annotation system Ldalvik/annotation/Signature;
         value = {
@@ -599,19 +599,15 @@ N Lkr/danpung/DanpungCpRoute; kr/danpung/DanpungCpRoute.smali 1110
     .end annotation
 .end field
 .field static final IDLE_MS:J = 0xea60L
-.field private static final INDEX:I = 0x4
+.field static final INVALID:I = 0x10
 .field private static final KNOWN:[I
-.field private static final MAX_COUNT:I = 0x5f5e0ff
-.field private static final MAX_ITEMS:I = 0x100
-.field private static final MAX_REJECTED:I = 0x10
+.field static final MAX_ITEMS:I = 0x100
 .field static final MAX_UNKNOWN:I = 0x10
 .field private static final NO_ARGS:[Ljava/lang/Object;
-.field private static final SHOWN:I = 0x10
+.field static final OVER:I = 0x8
+.field static final ROUNDED:I = 0x4
 .field static final SIG_GAP_MS:J = 0x7530L
 .field static final SIG_IDLE_MS:J = 0x493e0L
-.field private static final STATE:I = 0x1
-.field private static final TOTAL:I = 0x8
-.field private static final VISIBLE:I = 0x2
 .field private static index:I = -0x1
 .field private static lastFailed:I = 0x0
 .field private static lastFirst:I = -0x2
@@ -688,7 +684,7 @@ move p0, p1
 :goto_7
 return p0
 .end method
-.method private static call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
+.method static call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
     .registers 3
     .annotation system Ldalvik/annotation/Throws;
         value = {
@@ -702,88 +698,211 @@ invoke-virtual {p1, p0, v0}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Objec
 move-result-object p0
 return-object p0
 .end method
-.method static displayMeters(Ljava/lang/String;I)D
-    .registers 9
-invoke-static {p0}, Lkr/danpung/DanpungCpRoute;->parseNonNegativeDouble(Ljava/lang/String;)D
-move-result-wide v0
-invoke-static {p1}, Lkr/danpung/DanpungCpRoute;->unitScale(I)D
-move-result-wide p0
-const-wide/high16 v2, -0x4010000000000000L    # -1.0
-const-wide/16 v4, 0x0
-cmpg-double v6, v0, v4
-if-ltz v6, :cond_21
-cmpg-double v6, p0, v4
-if-gtz v6, :cond_15
-goto :goto_21
-:cond_15
-mul-double v0, v0, p0
-const-wide p0, 0x4197d783fc000000L    # 9.9999999E7
-cmpg-double v4, v0, p0
-if-gtz v4, :cond_21
-move-wide v2, v0
-:cond_21
-:goto_21
-return-wide v2
+.method static decimal(Ljava/lang/String;)J
+    .registers 12
+const-wide/16 v0, -0x1
+if-nez p0, :cond_5
+return-wide v0
+:cond_5
+invoke-virtual {p0}, Ljava/lang/String;->length()I
+move-result v2
+const/4 v3, 0x0
+:goto_a
+const/16 v4, 0x20
+if-ge v3, v2, :cond_17
+invoke-virtual {p0, v3}, Ljava/lang/String;->charAt(I)C
+move-result v5
+if-gt v5, v4, :cond_17
+add-int/lit8 v3, v3, 0x1
+goto :goto_a
+:cond_17
+:goto_17
+if-ge v3, v2, :cond_24
+add-int/lit8 v5, v2, -0x1
+invoke-virtual {p0, v5}, Ljava/lang/String;->charAt(I)C
+move-result v5
+if-gt v5, v4, :cond_24
+add-int/lit8 v2, v2, -0x1
+goto :goto_17
+:cond_24
+if-le v2, v3, :cond_60
+sub-int v4, v2, v3
+const/16 v5, 0x10
+if-le v4, v5, :cond_2d
+goto :goto_60
+:cond_2d
+const/4 v5, -0x1
+const-wide/16 v6, 0x0
+:goto_30
+if-ge v3, v2, :cond_52
+invoke-virtual {p0, v3}, Ljava/lang/String;->charAt(I)C
+move-result v8
+const/16 v9, 0x30
+if-lt v8, v9, :cond_47
+const/16 v9, 0x39
+if-gt v8, v9, :cond_47
+const-wide/16 v9, 0xa
+mul-long v6, v6, v9
+add-int/lit8 v8, v8, -0x30
+int-to-long v8, v8
+add-long/2addr v6, v8
+goto :goto_4e
+:cond_47
+const/16 v9, 0x2e
+if-ne v8, v9, :cond_51
+if-gez v5, :cond_51
+move v5, v3
+:goto_4e
+add-int/lit8 v3, v3, 0x1
+goto :goto_30
+:cond_51
+return-wide v0
+:cond_52
+if-gez v5, :cond_55
+return-wide v6
+:cond_55
+const/4 p0, 0x1
+if-ne v4, p0, :cond_59
+return-wide v0
+:cond_59
+sub-int/2addr v2, v5
+sub-int/2addr v2, p0
+int-to-long v0, v2
+const/16 p0, 0x36
+shl-long/2addr v0, p0
+or-long/2addr v0, v6
+:cond_60
+:goto_60
+return-wide v0
 .end method
-.method private static displayTolerance(ILjava/lang/String;I)D
-    .registers 10
-invoke-virtual {p1}, Ljava/lang/String;->trim()Ljava/lang/String;
-move-result-object p1
-const/16 v0, 0x2e
-invoke-virtual {p1, v0}, Ljava/lang/String;->indexOf(I)I
-move-result v0
+.method static displayFacts(IJI)I
+    .registers 16
+const-wide/16 v0, 0x0
+const/16 v2, 0x18
+cmp-long v3, p1, v0
+if-gez v3, :cond_9
+return v2
+:cond_9
+const/16 v0, 0x36
+ushr-long v0, p1, v0
+long-to-int v6, v0
+const-wide v0, 0x3fffffffffffffL
+and-long v8, p1, v0
+const-wide/16 v10, 0x0
+const/16 v3, 0x5e
+const/4 v7, 0x0
+move v4, p0
+move v5, p3
+invoke-static/range {v3 .. v11}, Lkr/danpung/usbexisting/WirelessPolicy;->decide(IIIIIJJ)I
+move-result p0
+if-ltz p0, :cond_27
+const/16 p1, 0xf
+if-gt p0, p1, :cond_27
+move v2, p0
+:cond_27
+return v2
+.end method
+.method static displayText(Ljava/lang/Object;)Ljava/lang/String;
+    .registers 4
+const/4 v0, 0x0
+:try_start_1
+const-string v1, "getItemParamType"
+invoke-static {p0, v1}, Lkr/danpung/DanpungCpRoute;->number(Ljava/lang/Object;Ljava/lang/String;)I
+move-result v1
+const/16 v2, 0xa
+if-eq v1, v2, :cond_c
+return-object v0
+:cond_c
+const-string v1, "getItemStringArray"
+invoke-static {p0, v1}, Lkr/danpung/DanpungCpRoute;->call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
+move-result-object p0
+check-cast p0, [Ljava/lang/String;
+if-eqz p0, :cond_1c
+array-length v1, p0
+if-lez v1, :cond_1c
 const/4 v1, 0x0
-const/4 v2, 0x1
-if-ltz v0, :cond_15
-invoke-virtual {p1}, Ljava/lang/String;->length()I
-move-result p1
-sub-int/2addr p1, v0
-sub-int/2addr p1, v2
-goto :goto_16
-:cond_15
-const/4 p1, 0x0
-:goto_16
-const/4 v0, 0x6
-if-le p1, v0, :cond_1a
-const/4 p1, 0x6
-:cond_1a
-const-wide/high16 v3, 0x3ff0000000000000L    # 1.0
-:goto_1c
-if-ge v1, p1, :cond_25
-const-wide/high16 v5, 0x4024000000000000L    # 10.0
-mul-double v3, v3, v5
-add-int/lit8 v1, v1, 0x1
-goto :goto_1c
-:cond_25
-const-wide v0, 0x3fe199999999999aL    # 0.55
-invoke-static {p2}, Lkr/danpung/DanpungCpRoute;->unitScale(I)D
-move-result-wide v5
-mul-double v5, v5, v0
-div-double/2addr v5, v3
-const/16 p1, 0x1e
-const-wide/high16 v0, 0x402e000000000000L    # 15.0
-if-ge p0, p1, :cond_44
-int-to-double p0, p0
-const-wide/high16 v2, 0x3fe0000000000000L    # 0.5
-:goto_3a
-invoke-static {p0, p1}, Ljava/lang/Double;->isNaN(D)Z
-mul-double p0, p0, v2
-invoke-static {v0, v1, p0, p1}, Ljava/lang/Math;->max(DD)D
-move-result-wide p0
-goto :goto_54
-:cond_44
-if-gt p2, v2, :cond_50
-const-wide/high16 p1, 0x405e000000000000L    # 120.0
-invoke-static {v0, v1, v5, v6}, Ljava/lang/Math;->max(DD)D
-move-result-wide v0
-invoke-static {p1, p2, v0, v1}, Ljava/lang/Math;->min(DD)D
-move-result-wide v0
-:cond_50
-int-to-double p0, p0
-const-wide/high16 v2, 0x3fd0000000000000L    # 0.25
-goto :goto_3a
-:goto_54
-return-wide p0
+aget-object v0, p0, v1
+:try_end_1c
+    .catchall {:try_start_1 .. :try_end_1c} :catchall_1c
+:catchall_1c
+:cond_1c
+return-object v0
+.end method
+.method static freshDisplayDecimal(Ljava/lang/Object;Ljava/lang/Object;)J
+    .registers 12
+const-wide/16 v0, -0x1
+if-nez p0, :cond_5
+return-wide v0
+:cond_5
+:try_start_5
+const-string v2, "getItemGroup"
+invoke-static {p0, v2}, Lkr/danpung/DanpungCpRoute;->call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
+move-result-object p0
+if-nez p0, :cond_e
+return-wide v0
+:cond_e
+const-string v2, "getItemCnt"
+invoke-static {p0, v2}, Lkr/danpung/DanpungCpRoute;->number(Ljava/lang/Object;Ljava/lang/String;)I
+move-result v2
+if-lez v2, :cond_5a
+const/16 v3, 0x100
+if-le v2, v3, :cond_1b
+goto :goto_5a
+:cond_1b
+const/4 v3, 0x0
+move-wide v4, v0
+:goto_1d
+if-ge v3, v2, :cond_59
+invoke-static {p0, v3}, Lkr/danpung/DanpungCpRoute;->item(Ljava/lang/Object;I)Ljava/lang/Object;
+move-result-object v6
+if-nez v6, :cond_26
+goto :goto_56
+:cond_26
+const-string v7, "getItemId"
+invoke-static {v6, v7}, Lkr/danpung/DanpungCpRoute;->number(Ljava/lang/Object;Ljava/lang/String;)I
+move-result v7
+const/16 v8, 0xb
+if-eq v7, v8, :cond_31
+goto :goto_56
+:cond_31
+const-wide/16 v7, 0x0
+cmp-long v9, v4, v7
+if-ltz v9, :cond_39
+const/4 v4, 0x0
+goto :goto_3d
+:cond_39
+invoke-static {v6}, Lkr/danpung/DanpungCpRoute;->displayText(Ljava/lang/Object;)Ljava/lang/String;
+move-result-object v4
+:goto_3d
+if-nez v4, :cond_40
+return-wide v0
+:cond_40
+if-eqz p1, :cond_4d
+instance-of v5, p1, Ljava/lang/String;
+if-eqz v5, :cond_4c
+invoke-virtual {p1, v4}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+move-result v5
+if-nez v5, :cond_4d
+:cond_4c
+return-wide v0
+:cond_4d
+invoke-static {v4}, Lkr/danpung/DanpungCpRoute;->decimal(Ljava/lang/String;)J
+move-result-wide v4
+:try_end_51
+    .catchall {:try_start_5 .. :try_end_51} :catchall_5a
+cmp-long v6, v4, v7
+if-gez v6, :cond_56
+return-wide v0
+:cond_56
+:goto_56
+add-int/lit8 v3, v3, 0x1
+goto :goto_1d
+:cond_59
+return-wide v4
+:catchall_5a
+:cond_5a
+:goto_5a
+return-wide v0
 .end method
 .method private static getter(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/reflect/Method;
     .registers 8
@@ -842,43 +961,42 @@ return-object v2
 .method static hasConsistentDisplay(Ljava/lang/Object;ILjava/lang/Object;I)Z
     .registers 7
 const/4 v0, 0x0
-if-eqz p0, :cond_21
+if-eqz p0, :cond_20
 if-gez p1, :cond_6
-goto :goto_21
+goto :goto_20
 :cond_6
 const/16 v1, 0xc
 const/4 v2, 0x4
 invoke-static {p0, v1, v2}, Lkr/danpung/DanpungCpRoute;->uniqueItemInt(Ljava/lang/Object;II)I
 move-result v1
-if-gez v1, :cond_10
-return v0
-:cond_10
-if-ltz p3, :cond_15
-if-eq v1, p3, :cond_15
-return v0
-:cond_15
-invoke-static {p0, p2}, Lkr/danpung/DanpungCpRoute;->readFreshDisplayString(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
-move-result-object p0
-if-nez p0, :cond_1c
-return v0
-:cond_1c
-invoke-static {p1, p0, v1}, Lkr/danpung/DanpungCpRoute;->isConsistentValueAndUnit(ILjava/lang/String;I)Z
+if-ltz v1, :cond_20
+if-ltz p3, :cond_13
+if-ne v1, p3, :cond_20
+:cond_13
+invoke-static {p0, p2}, Lkr/danpung/DanpungCpRoute;->freshDisplayDecimal(Ljava/lang/Object;Ljava/lang/Object;)J
+move-result-wide p2
+invoke-static {p1, p2, p3, v1}, Lkr/danpung/DanpungCpRoute;->displayFacts(IJI)I
 move-result p0
-return p0
-:cond_21
-:goto_21
+const/4 p1, 0x1
+and-int/2addr p0, p1
+if-eqz p0, :cond_20
+const/4 v0, 0x1
+:cond_20
+:goto_20
 return v0
 .end method
 .method static hasFreshDisplayDistance(Ljava/lang/Object;Ljava/lang/Object;)Z
-    .registers 2
-invoke-static {p0, p1}, Lkr/danpung/DanpungCpRoute;->readFreshDisplayString(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
-move-result-object p0
-if-eqz p0, :cond_8
+    .registers 5
+invoke-static {p0, p1}, Lkr/danpung/DanpungCpRoute;->freshDisplayDecimal(Ljava/lang/Object;Ljava/lang/Object;)J
+move-result-wide p0
+const-wide/16 v0, 0x0
+cmp-long v2, p0, v0
+if-ltz v2, :cond_c
 const/4 p0, 0x1
-goto :goto_9
-:cond_8
+goto :goto_d
+:cond_c
 const/4 p0, 0x0
-:goto_9
+:goto_d
 return p0
 .end method
 .method private static integerType(I)Z
@@ -905,47 +1023,7 @@ const/4 v0, 0x0
 :goto_1b
 return v0
 .end method
-.method static isConsistentValueAndUnit(ILjava/lang/String;I)Z
-    .registers 11
-invoke-static {p1, p2}, Lkr/danpung/DanpungCpRoute;->displayMeters(Ljava/lang/String;I)D
-move-result-wide v0
-const/4 v2, 0x0
-if-ltz p0, :cond_2f
-const-wide/16 v3, 0x0
-cmpg-double v5, v0, v3
-if-ltz v5, :cond_2f
-const/4 v5, 0x1
-if-nez p0, :cond_12
-const/4 v6, 0x1
-goto :goto_13
-:cond_12
-const/4 v6, 0x0
-:goto_13
-cmpl-double v7, v0, v3
-if-nez v7, :cond_19
-const/4 v3, 0x1
-goto :goto_1a
-:cond_19
-const/4 v3, 0x0
-:goto_1a
-if-eq v6, v3, :cond_1d
-goto :goto_2f
-:cond_1d
-int-to-double v3, p0
-invoke-static {v3, v4}, Ljava/lang/Double;->isNaN(D)Z
-sub-double/2addr v0, v3
-invoke-static {v0, v1}, Ljava/lang/Math;->abs(D)D
-move-result-wide v0
-invoke-static {p0, p1, p2}, Lkr/danpung/DanpungCpRoute;->displayTolerance(ILjava/lang/String;I)D
-move-result-wide p0
-cmpg-double p2, v0, p0
-if-gtz p2, :cond_2f
-const/4 v2, 0x1
-:cond_2f
-:goto_2f
-return v2
-.end method
-.method private static item(Ljava/lang/Object;I)Ljava/lang/Object;
+.method static item(Ljava/lang/Object;I)Ljava/lang/Object;
     .registers 5
     .annotation system Ldalvik/annotation/Throws;
         value = {
@@ -965,7 +1043,7 @@ invoke-virtual {v0, p0, v1}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Objec
 move-result-object p0
 return-object p0
 .end method
-.method private static number(Ljava/lang/Object;Ljava/lang/String;)I
+.method static number(Ljava/lang/Object;Ljava/lang/String;)I
     .registers 2
     .annotation system Ldalvik/annotation/Throws;
         value = {
@@ -978,161 +1056,6 @@ check-cast p0, Ljava/lang/Integer;
 invoke-virtual {p0}, Ljava/lang/Integer;->intValue()I
 move-result p0
 return p0
-.end method
-.method static parseNonNegativeDouble(Ljava/lang/String;)D
-    .registers 10
-const-wide/high16 v0, -0x4010000000000000L    # -1.0
-if-nez p0, :cond_5
-return-wide v0
-:cond_5
-invoke-virtual {p0}, Ljava/lang/String;->trim()Ljava/lang/String;
-move-result-object p0
-invoke-virtual {p0}, Ljava/lang/String;->length()I
-move-result v2
-if-eqz v2, :cond_4c
-const/16 v3, 0x10
-if-le v2, v3, :cond_14
-goto :goto_4c
-:cond_14
-const/4 v3, 0x0
-const/4 v4, 0x0
-const/4 v5, 0x0
-:goto_17
-if-ge v3, v2, :cond_33
-invoke-virtual {p0, v3}, Ljava/lang/String;->charAt(I)C
-move-result v6
-const/16 v7, 0x30
-const/4 v8, 0x1
-if-lt v6, v7, :cond_28
-const/16 v7, 0x39
-if-gt v6, v7, :cond_28
-const/4 v4, 0x1
-goto :goto_2f
-:cond_28
-const/16 v7, 0x2e
-if-ne v6, v7, :cond_32
-if-nez v5, :cond_32
-const/4 v5, 0x1
-:goto_2f
-add-int/lit8 v3, v3, 0x1
-goto :goto_17
-:cond_32
-return-wide v0
-:cond_33
-if-nez v4, :cond_36
-return-wide v0
-:cond_36
-:try_start_36
-invoke-static {p0}, Ljava/lang/Double;->parseDouble(Ljava/lang/String;)D
-move-result-wide v2
-cmpl-double p0, v2, v2
-if-nez p0, :cond_4c
-invoke-static {v2, v3}, Ljava/lang/Double;->isInfinite(D)Z
-move-result p0
-:try_end_42
-    .catchall {:try_start_36 .. :try_end_42} :catchall_4c
-if-nez p0, :cond_4c
-const-wide/16 v4, 0x0
-cmpg-double p0, v2, v4
-if-gez p0, :cond_4b
-goto :goto_4c
-:cond_4b
-return-wide v2
-:catchall_4c
-:cond_4c
-:goto_4c
-return-wide v0
-.end method
-.method private static readFreshDisplayString(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
-    .registers 12
-const/4 v0, 0x0
-if-nez p0, :cond_4
-return-object v0
-:cond_4
-:try_start_4
-const-string v1, "getItemGroup"
-invoke-static {p0, v1}, Lkr/danpung/DanpungCpRoute;->call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
-move-result-object p0
-if-nez p0, :cond_d
-return-object v0
-:cond_d
-const-string v1, "getItemCnt"
-invoke-static {p0, v1}, Lkr/danpung/DanpungCpRoute;->number(Ljava/lang/Object;Ljava/lang/String;)I
-move-result v1
-if-lez v1, :cond_71
-const/16 v2, 0x100
-if-le v1, v2, :cond_1a
-goto :goto_71
-:cond_1a
-const/4 v2, 0x0
-move-object v5, v0
-const/4 v3, 0x0
-const/4 v4, 0x0
-:goto_1e
-if-ge v3, v1, :cond_6e
-invoke-static {p0, v3}, Lkr/danpung/DanpungCpRoute;->item(Ljava/lang/Object;I)Ljava/lang/Object;
-move-result-object v6
-if-nez v6, :cond_27
-goto :goto_6a
-:cond_27
-const-string v7, "getItemId"
-invoke-static {v6, v7}, Lkr/danpung/DanpungCpRoute;->number(Ljava/lang/Object;Ljava/lang/String;)I
-move-result v7
-const/16 v8, 0xb
-if-eq v7, v8, :cond_32
-goto :goto_6a
-:cond_32
-if-nez v4, :cond_6d
-const-string v4, "getItemParamType"
-invoke-static {v6, v4}, Lkr/danpung/DanpungCpRoute;->number(Ljava/lang/Object;Ljava/lang/String;)I
-move-result v4
-const/16 v5, 0xa
-if-eq v4, v5, :cond_3f
-goto :goto_6d
-:cond_3f
-const-string v4, "getItemStringArray"
-invoke-static {v6, v4}, Lkr/danpung/DanpungCpRoute;->call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
-move-result-object v4
-check-cast v4, [Ljava/lang/String;
-if-eqz v4, :cond_6d
-array-length v5, v4
-if-eqz v5, :cond_6d
-aget-object v5, v4, v2
-if-nez v5, :cond_51
-goto :goto_6d
-:cond_51
-if-eqz p1, :cond_5e
-instance-of v4, p1, Ljava/lang/String;
-if-eqz v4, :cond_5d
-invoke-virtual {p1, v5}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
-move-result v4
-if-nez v4, :cond_5e
-:cond_5d
-return-object v0
-:cond_5e
-invoke-static {v5}, Lkr/danpung/DanpungCpRoute;->parseNonNegativeDouble(Ljava/lang/String;)D
-move-result-wide v6
-:try_end_62
-    .catchall {:try_start_4 .. :try_end_62} :catchall_71
-const-wide/16 v8, 0x0
-cmpg-double v4, v6, v8
-if-gez v4, :cond_69
-return-object v0
-:cond_69
-const/4 v4, 0x1
-:goto_6a
-add-int/lit8 v3, v3, 0x1
-goto :goto_1e
-:cond_6d
-:goto_6d
-return-object v0
-:cond_6e
-if-eqz v4, :cond_71
-move-object v0, v5
-:catchall_71
-:cond_71
-:goto_71
-return-object v0
 .end method
 .method public static rejected(Ljava/lang/Object;)V
     .registers 2
@@ -1296,12 +1219,46 @@ goto :goto_8a
 :cond_c2
 return-void
 .end method
+.method static scalar(Ljava/lang/Object;II)I
+    .registers 5
+const/4 v0, -0x2
+:try_start_1
+const-string v1, "getItemParamType"
+invoke-static {p0, v1}, Lkr/danpung/DanpungCpRoute;->number(Ljava/lang/Object;Ljava/lang/String;)I
+move-result v1
+invoke-static {p1, v1}, Lkr/danpung/DanpungCpRoute;->validParamTypeForId(II)Z
+move-result p1
+if-nez p1, :cond_e
+return v0
+:cond_e
+const-string p1, "getItemIntArray"
+invoke-static {p0, p1}, Lkr/danpung/DanpungCpRoute;->call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
+move-result-object p0
+check-cast p0, [I
+if-eqz p0, :cond_25
+array-length p1, p0
+const/4 v1, 0x1
+if-ne p1, v1, :cond_25
+const/4 p1, 0x0
+aget p0, p0, p1
+:try_end_1f
+    .catchall {:try_start_1 .. :try_end_1f} :catchall_25
+if-ltz p0, :cond_25
+if-le p0, p2, :cond_24
+goto :goto_25
+:cond_24
+return p0
+:catchall_25
+:cond_25
+:goto_25
+return v0
+.end method
 .method static uniqueItemInt(Ljava/lang/Object;II)I
-    .registers 12
+    .registers 11
 const/4 v0, -0x1
-if-eqz p0, :cond_65
+if-eqz p0, :cond_48
 if-gez p2, :cond_6
-goto :goto_65
+goto :goto_48
 :cond_6
 :try_start_6
 const-string v1, "getItemGroup"
@@ -1314,109 +1271,60 @@ const-string v1, "getItemCnt"
 invoke-static {p0, v1}, Lkr/danpung/DanpungCpRoute;->number(Ljava/lang/Object;Ljava/lang/String;)I
 move-result v1
 :try_end_15
-    .catchall {:try_start_6 .. :try_end_15} :catchall_65
-if-lez v1, :cond_65
+    .catchall {:try_start_6 .. :try_end_15} :catchall_48
+if-lez v1, :cond_48
 const/16 v2, 0x100
 if-le v1, v2, :cond_1c
-goto :goto_65
+goto :goto_48
 :cond_1c
 const/4 v2, 0x0
 const/4 v3, 0x0
-const/4 v4, 0x0
-const/4 v5, -0x1
-:goto_20
-if-ge v3, v1, :cond_62
-const/4 v6, -0x2
-:try_start_23
-invoke-static {p0, v3}, Lkr/danpung/DanpungCpRoute;->item(Ljava/lang/Object;I)Ljava/lang/Object;
-move-result-object v7
-if-nez v7, :cond_2a
-goto :goto_59
-:cond_2a
-const-string v8, "getItemId"
-invoke-static {v7, v8}, Lkr/danpung/DanpungCpRoute;->number(Ljava/lang/Object;Ljava/lang/String;)I
-move-result v8
-:try_end_30
-    .catchall {:try_start_23 .. :try_end_30} :catchall_5d
-if-eq v8, p1, :cond_33
-goto :goto_59
-:cond_33
-if-eqz v4, :cond_36
-return v6
-:cond_36
-:try_start_36
-const-string v4, "getItemParamType"
-invoke-static {v7, v4}, Lkr/danpung/DanpungCpRoute;->number(Ljava/lang/Object;Ljava/lang/String;)I
+const/4 v4, -0x1
+:goto_1f
+if-ge v2, v1, :cond_45
+const/4 v5, -0x2
+:try_start_22
+invoke-static {p0, v2}, Lkr/danpung/DanpungCpRoute;->item(Ljava/lang/Object;I)Ljava/lang/Object;
+move-result-object v6
+if-nez v6, :cond_29
+goto :goto_3d
+:cond_29
+const-string v7, "getItemId"
+invoke-static {v6, v7}, Lkr/danpung/DanpungCpRoute;->number(Ljava/lang/Object;Ljava/lang/String;)I
+move-result v7
+:try_end_2f
+    .catchall {:try_start_22 .. :try_end_2f} :catchall_40
+if-eq v7, p1, :cond_32
+goto :goto_3d
+:cond_32
+if-eqz v3, :cond_35
+return v5
+:cond_35
+:try_start_35
+invoke-static {v6, p1, p2}, Lkr/danpung/DanpungCpRoute;->scalar(Ljava/lang/Object;II)I
 move-result v4
-invoke-static {p1, v4}, Lkr/danpung/DanpungCpRoute;->validParamTypeForId(II)Z
-move-result v4
-if-nez v4, :cond_43
-return v6
-:cond_43
-const-string v4, "getItemIntArray"
-invoke-static {v7, v4}, Lkr/danpung/DanpungCpRoute;->call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
-move-result-object v4
-check-cast v4, [I
-if-eqz v4, :cond_5c
-array-length v5, v4
-const/4 v7, 0x1
-if-ne v5, v7, :cond_5c
-aget v5, v4, v2
-:try_end_53
-    .catchall {:try_start_36 .. :try_end_53} :catchall_60
-if-ltz v5, :cond_5c
-if-le v5, p2, :cond_58
-goto :goto_5c
-:cond_58
-const/4 v4, 0x1
-:goto_59
-add-int/lit8 v3, v3, 0x1
-goto :goto_20
-:cond_5c
-:goto_5c
-return v6
-:catchall_5d
+:try_end_39
+    .catchall {:try_start_35 .. :try_end_39} :catchall_43
+if-gez v4, :cond_3c
+return v4
+:cond_3c
+const/4 v3, 0x1
+:goto_3d
+add-int/lit8 v2, v2, 0x1
+goto :goto_1f
+:catchall_40
 nop
-if-eqz v4, :cond_65
-:catchall_60
+if-eqz v3, :cond_48
+:catchall_43
 const/4 v0, -0x2
-goto :goto_65
-:cond_62
-if-eqz v4, :cond_65
-move v0, v5
-:catchall_65
-:cond_65
-:goto_65
+goto :goto_48
+:cond_45
+if-eqz v3, :cond_48
+move v0, v4
+:catchall_48
+:cond_48
+:goto_48
 return v0
-.end method
-.method static unitScale(I)D
-    .registers 3
-if-eqz p0, :cond_26
-const/4 v0, 0x1
-if-eq p0, v0, :cond_20
-const/4 v0, 0x2
-if-eq p0, v0, :cond_1d
-const/4 v0, 0x3
-if-eq p0, v0, :cond_17
-const/4 v0, 0x4
-if-eq p0, v0, :cond_11
-const-wide/high16 v0, -0x4010000000000000L    # -1.0
-return-wide v0
-:cond_11
-const-wide v0, 0x3fd381d7dbf487fdL    # 0.3048
-return-wide v0
-:cond_17
-const-wide v0, 0x3fed42c3c9eecbfbL    # 0.9144
-return-wide v0
-:cond_1d
-const-wide/high16 v0, 0x3ff0000000000000L    # 1.0
-return-wide v0
-:cond_20
-const-wide v0, 0x409925604189374cL    # 1609.344
-return-wide v0
-:cond_26
-const-wide v0, 0x408f400000000000L    # 1000.0
-return-wide v0
 .end method
 .method private static unknown(IIILjava/lang/Object;)V
     .registers 14
@@ -1770,7 +1678,7 @@ throw p1
 monitor-exit p0
 return-void
 .end method
-N Lkr/danpung/DanpungLog; kr/danpung/DanpungLog.smali 1060
+N Lkr/danpung/DanpungLog; kr/danpung/DanpungLog.smali 961
 .class public final Lkr/danpung/DanpungLog;
 .super Ljava/lang/Object;
 # interfaces
@@ -1789,7 +1697,6 @@ N Lkr/danpung/DanpungLog; kr/danpung/DanpungLog.smali 1060
 .field private static final FENCE:Ljava/io/File;
 .field static final KEY:Ljava/lang/String; = "persist.danpung.log"
 .field private static final LOGCAT:Ljava/lang/Object;
-.field private static final STALE_ACK_AGE_MS:J = 0xea60L
 .field private static final STATE:Ljava/lang/Object;
 .field static final WRITER:Ljava/lang/Object;
 .field private static volatile at:J
@@ -1995,75 +1902,45 @@ throw p1
 return v0
 .end method
 .method static cpDiagnostic(ILjava/lang/String;)V
-    .registers 4
+    .registers 3
+invoke-virtual {p1}, Ljava/lang/String;->length()I
+move-result v0
+add-int/lit8 v0, v0, 0x28
+invoke-static {p0, v0}, Lkr/danpung/DanpungLog;->cpLine(II)Ljava/lang/StringBuilder;
+move-result-object p0
+if-eqz p0, :cond_12
+invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-static {p0}, Lkr/danpung/DanpungLog;->cpDiagnostic(Ljava/lang/StringBuilder;)V
+:cond_12
+return-void
+.end method
+.method static cpDiagnostic(Ljava/lang/StringBuilder;)V
+    .registers 2
+const-string v0, "DanpungCpLanes"
+invoke-virtual {p0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+move-result-object p0
+invoke-static {v0, p0}, Lkr/danpung/DanpungLog;->metric(Ljava/lang/String;Ljava/lang/String;)V
+return-void
+.end method
+.method static cpLine(II)Ljava/lang/StringBuilder;
+    .registers 3
 invoke-static {}, Lkr/danpung/DanpungLog;->metrics()Z
 move-result v0
-if-nez v0, :cond_7
-return-void
-:cond_7
+if-nez v0, :cond_8
+const/4 p0, 0x0
+return-object p0
+:cond_8
 new-instance v0, Ljava/lang/StringBuilder;
-const-string v1, "cpdiag v=1 seq="
-invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-invoke-static {}, Lkr/danpung/DanpungLog;->nextCpSequence()I
-move-result v1
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string v1, " stage="
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v0, p0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+invoke-direct {v0, p1}, Ljava/lang/StringBuilder;-><init>(I)V
+const-string p1, "cpdiag v=1 seq="
 invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object p0
-const-string p1, "DanpungCpLanes"
-invoke-static {p1, p0}, Lkr/danpung/DanpungLog;->metric(Ljava/lang/String;Ljava/lang/String;)V
-return-void
-.end method
-.method static cpStop(II)V
-    .registers 5
-const-string v0, " at="
-const/4 v1, 0x1
-if-lt p0, v1, :cond_26
-const/16 v2, 0x8
-if-gt p0, v2, :cond_26
-if-lt p1, v1, :cond_26
-if-le p1, v2, :cond_e
-goto :goto_26
-:cond_e
-:try_start_e
-new-instance v1, Ljava/lang/StringBuilder;
-invoke-direct {v1, v0}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-const-string p0, " reason="
-invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object p0
-const/4 p1, 0x3
-invoke-static {p1, p0}, Lkr/danpung/DanpungLog;->cpDiagnostic(ILjava/lang/String;)V
-:try_end_26
-    .catchall {:try_start_e .. :try_end_26} :catchall_26
-:catchall_26
-:cond_26
-:goto_26
-return-void
-.end method
-.method static developer()Z
-    .registers 3
-const/4 v0, 0x0
-:try_start_1
-invoke-static {}, Lkr/danpung/DanpungLog;->on()Z
-move-result v1
-if-eqz v1, :cond_11
-const-string v1, "sys.danpung.diag"
-invoke-static {v1, v0}, Landroid/os/SystemProperties;->getInt(Ljava/lang/String;I)I
-move-result v1
-:try_end_d
-    .catchall {:try_start_1 .. :try_end_d} :catchall_11
-const/4 v2, 0x1
-if-ne v1, v2, :cond_11
-const/4 v0, 0x1
-:catchall_11
-:cond_11
-return v0
+invoke-static {}, Lkr/danpung/DanpungLog;->nextCpSequence()I
+move-result p1
+invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+const-string p1, " stage="
+invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v0, p0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+return-object v0
 .end method
 .method private static enabled(Z)Z
     .registers 11
@@ -2217,41 +2094,6 @@ return-wide v0
 :cond_2a
 :goto_2a
 return-wide v2
-.end method
-.method static fileClosed(Z)V
-    .registers 5
-if-eqz p0, :cond_9
-sget-wide v0, Lkr/danpung/DanpungLog;->fileSequence:J
-const-wide/16 v2, 0x1
-add-long/2addr v0, v2
-sput-wide v0, Lkr/danpung/DanpungLog;->fileSequence:J
-:cond_9
-xor-int/lit8 p0, p0, 0x1
-sput-boolean p0, Lkr/danpung/DanpungLog;->writeFault:Z
-return-void
-.end method
-.method static fileName()Ljava/lang/String;
-    .registers 5
-sget-wide v0, Lkr/danpung/DanpungLog;->fileGeneration:J
-const-wide/16 v2, 0x0
-cmp-long v4, v0, v2
-if-nez v4, :cond_b
-const-string v0, "danpung-lane.log"
-goto :goto_19
-:cond_b
-new-instance v2, Ljava/lang/StringBuilder;
-const-string v3, "danpung-lane.log.g"
-invoke-direct {v2, v3}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-invoke-virtual {v2, v0, v1}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
-invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object v0
-:goto_19
-return-object v0
-.end method
-.method static generation()I
-    .registers 1
-sget v0, Lkr/danpung/DanpungLog;->generation:I
-return v0
 .end method
 .method public static i(Ljava/lang/String;Ljava/lang/String;)V
     .registers 5
@@ -2559,33 +2401,6 @@ return p0
 :goto_28
 return v1
 .end method
-.method static prepareFile()V
-    .registers 2
-    .annotation system Ldalvik/annotation/Throws;
-        value = {
-            Ljava/io/IOException;
-        }
-    .end annotation
-sget-boolean v0, Lkr/danpung/DanpungLog;->fileGenerationReady:Z
-if-eqz v0, :cond_5
-return-void
-:cond_5
-sget-object v0, Lkr/danpung/DanpungLog;->EPOCH:Ljava/io/File;
-invoke-virtual {v0}, Ljava/io/File;->isFile()Z
-move-result v1
-if-eqz v1, :cond_1c
-invoke-static {v0}, Lkr/danpung/DanpungLog;->read(Ljava/io/File;)Ljava/lang/String;
-move-result-object v0
-invoke-virtual {v0}, Ljava/lang/String;->trim()Ljava/lang/String;
-move-result-object v0
-invoke-static {v0}, Lkr/danpung/DanpungLog;->epoch(Ljava/lang/String;)J
-move-result-wide v0
-invoke-static {v0, v1}, Lkr/danpung/DanpungLog;->advance(J)V
-:cond_1c
-const/4 v0, 0x1
-sput-boolean v0, Lkr/danpung/DanpungLog;->fileGenerationReady:Z
-return-void
-.end method
 .method static pruneAcks(Ljava/io/File;Ljava/io/File;Ljava/lang/String;)V
     .registers 15
 invoke-virtual {p0}, Ljava/io/File;->listFiles()[Ljava/io/File;
@@ -2691,12 +2506,6 @@ return-object p0
 move-exception p0
 invoke-virtual {v1}, Ljava/io/FileInputStream;->close()V
 throw p0
-.end method
-.method static reset()V
-    .registers 1
-const/4 v0, 0x0
-sput-boolean v0, Lkr/danpung/DanpungLog;->valid:Z
-return-void
 .end method
 .method private static watch()V
     .registers 4
@@ -2831,7 +2640,7 @@ invoke-virtual {p0, v0, v1}, Lkr/danpung/DanpungLog;->monitor(Ljava/io/File;Ljav
 :catchall_e
 return-void
 .end method
-N Lkr/danpung/DanpungThemeGate; kr/danpung/DanpungThemeGate.smali 1236
+N Lkr/danpung/DanpungThemeGate; kr/danpung/DanpungThemeGate.smali 1234
 .class public final Lkr/danpung/DanpungThemeGate;
 .super Ljava/lang/Object;
 # static fields
@@ -2841,8 +2650,6 @@ N Lkr/danpung/DanpungThemeGate; kr/danpung/DanpungThemeGate.smali 1236
 .field static final NOTE_MAX:I = 0x5f5e0ff
 .field static final NOTE_PROPERTY:Ljava/lang/String; = "sys.danpung.themegate"
 .field private static final PROCESS:Ljava/lang/String; = "com.daudio.app.dipo"
-.field private static final S0:I = 0x0
-.field private static final S2:I = 0x2
 .field static final WHY_CONTENT:I = 0x5
 .field static final WHY_FLAG:I = 0x2
 .field static final WHY_MARKER:I = 0x3
@@ -4094,9 +3901,9 @@ return-void
 invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->access$300()V
 return-void
 .end method
-N Lkr/danpung/dnative/DIap2Bridge$Platform; kr/danpung/dnative/DIap2Bridge$Platform.smali 89
+N Lkr/danpung/dnative/DIap2Bridge$Platform; kr/danpung/dnative/DIap2Bridge$Platform.smali 53
 .class Lkr/danpung/dnative/DIap2Bridge$Platform;
-.super Ljava/lang/Object;
+.super Lkr/danpung/dnative/NativeFiles;
 # annotations
 .annotation system Ldalvik/annotation/EnclosingClass;
     value = Lkr/danpung/dnative/DIap2Bridge;
@@ -4105,26 +3912,15 @@ N Lkr/danpung/dnative/DIap2Bridge$Platform; kr/danpung/dnative/DIap2Bridge$Platf
     accessFlags = 0x8
     name = "Platform"
 .end annotation
-# instance fields
-.field control:Ljava/io/File;
-.field files:Ljava/io/File;
-.field proc:Ljava/io/File;
 # direct methods
 .method constructor <init>()V
     .registers 3
-invoke-direct {p0}, Ljava/lang/Object;-><init>()V
-new-instance v0, Ljava/io/File;
-const-string v1, "/data/nemesis/danpung-control"
-invoke-direct {v0, v1}, Ljava/io/File;-><init>(Ljava/lang/String;)V
-iput-object v0, p0, Lkr/danpung/dnative/DIap2Bridge$Platform;->control:Ljava/io/File;
+const-string v0, "d_carplay."
+invoke-direct {p0, v0}, Lkr/danpung/dnative/NativeFiles;-><init>(Ljava/lang/String;)V
 new-instance v0, Ljava/io/File;
 const-string v1, "/data/data/com.tcc.iap2server/files"
 invoke-direct {v0, v1}, Ljava/io/File;-><init>(Ljava/lang/String;)V
 iput-object v0, p0, Lkr/danpung/dnative/DIap2Bridge$Platform;->files:Ljava/io/File;
-new-instance v0, Ljava/io/File;
-const-string v1, "/proc"
-invoke-direct {v0, v1}, Ljava/io/File;-><init>(Ljava/lang/String;)V
-iput-object v0, p0, Lkr/danpung/dnative/DIap2Bridge$Platform;->proc:Ljava/io/File;
 return-void
 .end method
 # virtual methods
@@ -4134,12 +3930,6 @@ return-void
 invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->access$100()I
 move-result v0
 return v0
-.end method
-.method isFile(Ljava/io/File;)Z
-    .registers 2
-invoke-virtual {p1}, Ljava/io/File;->isFile()Z
-move-result p1
-return p1
 .end method
 .method libraryPresent()Z
     .registers 3
@@ -4159,32 +3949,13 @@ invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->access$000()I
 move-result v0
 return v0
 .end method
-.method monoMs()J
-    .registers 5
-invoke-static {}, Ljava/lang/System;->nanoTime()J
-move-result-wide v0
-const-wide/32 v2, 0xf4240
-div-long/2addr v0, v2
-return-wide v0
-.end method
-.method replace(Ljava/io/File;Ljava/io/File;)Z
-    .registers 3
-    .annotation system Ldalvik/annotation/Throws;
-        value = {
-            Ljava/io/IOException;
-        }
-    .end annotation
-invoke-virtual {p1, p2}, Ljava/io/File;->renameTo(Ljava/io/File;)Z
-move-result p1
-return p1
-.end method
 .method unbind()V
     .registers 1
     # invokes: Lkr/danpung/dnative/DIap2Bridge;->nativeUnbindIap2Session()V
 invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->access$200()V
 return-void
 .end method
-N Lkr/danpung/dnative/DIap2Bridge; kr/danpung/dnative/DIap2Bridge.smali 1412
+N Lkr/danpung/dnative/DIap2Bridge; kr/danpung/dnative/DIap2Bridge.smali 858
 .class public final Lkr/danpung/dnative/DIap2Bridge;
 .super Ljava/lang/Object;
 # annotations
@@ -4281,187 +4052,166 @@ sget-object v1, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
 invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
 invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
 move-result-object v0
-const-string v1, "starts"
-invoke-static {v1}, Lkr/danpung/dnative/DIap2Bridge;->record(Ljava/lang/String;)[J
+sget-object v1, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
+const-string v3, "starts"
+invoke-virtual {v1, v3, v2}, Lkr/danpung/dnative/DIap2Bridge$Platform;->counter(Ljava/lang/String;Ljava/lang/String;)[J
+move-result-object v1
+sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+const-string v4, "loading"
+invoke-virtual {v2, v4}, Lkr/danpung/dnative/DIap2Bridge$Platform;->readMarker(Ljava/lang/String;)Ljava/lang/String;
 move-result-object v2
-const-string v3, "loading"
-invoke-static {v3}, Lkr/danpung/dnative/DIap2Bridge;->read(Ljava/lang/String;)Ljava/lang/String;
-move-result-object v4
-invoke-virtual {v0, v4}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
-move-result v4
-if-nez v4, :cond_ca
-const-string v4, "sess_guard"
-invoke-static {v4}, Lkr/danpung/dnative/DIap2Bridge;->record(Ljava/lang/String;)[J
-move-result-object v4
-invoke-static {v4}, Lkr/danpung/dnative/DIap2Bridge;->latchUnclean([J)Z
-move-result v4
-if-nez v4, :cond_ca
-const/4 v4, 0x1
-aget-wide v5, v2, v4
+invoke-virtual {v0, v2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+move-result v2
+if-nez v2, :cond_e2
+sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+const-string v5, "sess_guard"
+sget-object v6, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
+invoke-virtual {v2, v5, v6}, Lkr/danpung/dnative/DIap2Bridge$Platform;->counter(Ljava/lang/String;Ljava/lang/String;)[J
+move-result-object v2
+invoke-static {v2}, Lkr/danpung/dnative/DIap2Bridge;->latchUnclean([J)Z
+move-result v2
+if-nez v2, :cond_e2
+const/4 v2, 0x1
+aget-wide v5, v1, v2
 const-wide/16 v7, 0x2
 cmp-long v9, v5, v7
-if-lez v9, :cond_39
-goto/16 :goto_ca
-:cond_39
+if-lez v9, :cond_43
+goto/16 :goto_e2
+:cond_43
 sget-boolean v5, Lkr/danpung/dnative/DIap2Bridge;->loaded:Z
 const/4 v6, 0x0
-if-nez v5, :cond_88
-invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->uptime()J
+if-nez v5, :cond_96
+sget-object v5, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+invoke-virtual {v5}, Lkr/danpung/dnative/DIap2Bridge$Platform;->now()J
 move-result-wide v9
-aget-wide v11, v2, v4
+aget-wide v11, v1, v2
 const-wide/16 v13, 0x0
 cmp-long v5, v11, v13
-if-eqz v5, :cond_59
-aget-wide v11, v2, v6
+if-eqz v5, :cond_65
+aget-wide v11, v1, v6
 cmp-long v5, v9, v11
-if-ltz v5, :cond_59
+if-ltz v5, :cond_65
 sub-long v11, v9, v11
 const-wide/32 v15, 0x927c0
 cmp-long v5, v11, v15
-if-ltz v5, :cond_5d
-:cond_59
-aput-wide v9, v2, v6
-aput-wide v13, v2, v4
-:cond_5d
-aget-wide v9, v2, v4
+if-ltz v5, :cond_69
+:cond_65
+aput-wide v9, v1, v6
+aput-wide v13, v1, v2
+:cond_69
+aget-wide v9, v1, v2
 const-wide/16 v11, 0x1
 add-long/2addr v9, v11
-new-instance v5, Ljava/lang/StringBuilder;
-invoke-direct {v5}, Ljava/lang/StringBuilder;-><init>()V
-sget-object v11, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
-invoke-virtual {v5, v11}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const-string v11, " "
-invoke-virtual {v5, v11}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-aget-wide v12, v2, v6
-invoke-virtual {v5, v12, v13}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
-invoke-virtual {v5, v11}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v5, v9, v10}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
-invoke-virtual {v5}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object v2
-invoke-static {v1, v2}, Lkr/danpung/dnative/DIap2Bridge;->write(Ljava/lang/String;Ljava/lang/String;)V
+sget-object v5, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+new-instance v11, Ljava/lang/StringBuilder;
+invoke-direct {v11}, Ljava/lang/StringBuilder;-><init>()V
+sget-object v12, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
+invoke-virtual {v11, v12}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+const-string v12, " "
+invoke-virtual {v11, v12}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+aget-wide v13, v1, v6
+invoke-virtual {v11, v13, v14}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+invoke-virtual {v11, v12}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v11, v9, v10}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+invoke-virtual {v11}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+move-result-object v1
+invoke-virtual {v5, v3, v1}, Lkr/danpung/dnative/DIap2Bridge$Platform;->writeMarker(Ljava/lang/String;Ljava/lang/String;)V
 cmp-long v1, v9, v7
-if-lez v1, :cond_88
+if-lez v1, :cond_96
 return-void
-:cond_88
-invoke-static {v3, v0}, Lkr/danpung/dnative/DIap2Bridge;->write(Ljava/lang/String;Ljava/lang/String;)V
-:try_start_8b
+:cond_96
+sget-object v1, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+invoke-virtual {v1, v4, v0}, Lkr/danpung/dnative/DIap2Bridge$Platform;->writeMarker(Ljava/lang/String;Ljava/lang/String;)V
+:try_start_9b
 sget-boolean v0, Lkr/danpung/dnative/DIap2Bridge;->loaded:Z
-:try_end_8d
-    .catchall {:try_start_8b .. :try_end_8d} :catchall_c5
-if-nez v0, :cond_a7
-:try_start_8f
+:try_end_9d
+    .catchall {:try_start_9b .. :try_end_9d} :catchall_db
+if-nez v0, :cond_bb
+:try_start_9f
 sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
 invoke-virtual {v0}, Lkr/danpung/dnative/DIap2Bridge$Platform;->loadAbi()I
 move-result v0
-:try_end_95
-    .catchall {:try_start_8f .. :try_end_95} :catchall_a1
+:try_end_a5
+    .catchall {:try_start_9f .. :try_end_a5} :catchall_b3
 const/4 v1, 0x2
-if-eq v0, v1, :cond_9e
-:try_start_98
-sput-boolean v4, Lkr/danpung/dnative/DIap2Bridge;->broken:Z
-:try_end_9a
-    .catchall {:try_start_98 .. :try_end_9a} :catchall_c5
-:try_start_9a
-invoke-static {v3}, Lkr/danpung/dnative/DIap2Bridge;->clear(Ljava/lang/String;)V
-:try_end_9d
-    .catch Ljava/io/IOException; {:try_start_9a .. :try_end_9d} :catch_9d
-:catch_9d
+if-eq v0, v1, :cond_b0
+:try_start_a8
+sput-boolean v2, Lkr/danpung/dnative/DIap2Bridge;->broken:Z
+:try_end_aa
+    .catchall {:try_start_a8 .. :try_end_aa} :catchall_db
+:try_start_aa
+sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+invoke-virtual {v0, v4}, Lkr/danpung/dnative/DIap2Bridge$Platform;->clearMarker(Ljava/lang/String;)V
+:try_end_af
+    .catch Ljava/io/IOException; {:try_start_aa .. :try_end_af} :catch_af
+:catch_af
 return-void
-:cond_9e
-:try_start_9e
-sput-boolean v4, Lkr/danpung/dnative/DIap2Bridge;->loaded:Z
-goto :goto_a7
-:catchall_a1
-sput-boolean v4, Lkr/danpung/dnative/DIap2Bridge;->broken:Z
-:try_end_a3
-    .catchall {:try_start_9e .. :try_end_a3} :catchall_c5
-:try_start_a3
-invoke-static {v3}, Lkr/danpung/dnative/DIap2Bridge;->clear(Ljava/lang/String;)V
-:try_end_a6
-    .catch Ljava/io/IOException; {:try_start_a3 .. :try_end_a6} :catch_a6
-:catch_a6
+:cond_b0
+:try_start_b0
+sput-boolean v2, Lkr/danpung/dnative/DIap2Bridge;->loaded:Z
+goto :goto_bb
+:catchall_b3
+sput-boolean v2, Lkr/danpung/dnative/DIap2Bridge;->broken:Z
+:try_end_b5
+    .catchall {:try_start_b0 .. :try_end_b5} :catchall_db
+:try_start_b5
+sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+invoke-virtual {v0, v4}, Lkr/danpung/dnative/DIap2Bridge$Platform;->clearMarker(Ljava/lang/String;)V
+:try_end_ba
+    .catch Ljava/io/IOException; {:try_start_b5 .. :try_end_ba} :catch_ba
+:catch_ba
 return-void
-:cond_a7
-:goto_a7
-:try_start_a7
+:cond_bb
+:goto_bb
+:try_start_bb
 sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
 invoke-virtual {v0}, Lkr/danpung/dnative/DIap2Bridge$Platform;->bind()I
 move-result v0
-:try_end_ad
-    .catchall {:try_start_a7 .. :try_end_ad} :catchall_ae
-goto :goto_af
-:catchall_ae
-const/4 v0, -0x1
-:goto_af
-if-nez v0, :cond_b3
-const/4 v1, 0x1
-goto :goto_b4
-:cond_b3
-const/4 v1, 0x0
-:goto_b4
-:try_start_b4
-sput-boolean v1, Lkr/danpung/dnative/DIap2Bridge;->bound:Z
-if-ne v0, v4, :cond_b9
-const/4 v6, 0x1
-:cond_b9
-sput-boolean v6, Lkr/danpung/dnative/DIap2Bridge;->deferred:Z
-if-nez v1, :cond_c1
-if-nez v6, :cond_c1
-sput-boolean v4, Lkr/danpung/dnative/DIap2Bridge;->bindFailed:Z
 :try_end_c1
-    .catchall {:try_start_b4 .. :try_end_c1} :catchall_c5
-:cond_c1
-:try_start_c1
-invoke-static {v3}, Lkr/danpung/dnative/DIap2Bridge;->clear(Ljava/lang/String;)V
-:try_end_c4
-    .catch Ljava/io/IOException; {:try_start_c1 .. :try_end_c4} :catch_c4
-:catch_c4
+    .catchall {:try_start_bb .. :try_end_c1} :catchall_c2
+goto :goto_c3
+:catchall_c2
+const/4 v0, -0x1
+:goto_c3
+if-nez v0, :cond_c7
+const/4 v1, 0x1
+goto :goto_c8
+:cond_c7
+const/4 v1, 0x0
+:goto_c8
+:try_start_c8
+sput-boolean v1, Lkr/danpung/dnative/DIap2Bridge;->bound:Z
+if-ne v0, v2, :cond_cd
+const/4 v6, 0x1
+:cond_cd
+sput-boolean v6, Lkr/danpung/dnative/DIap2Bridge;->deferred:Z
+if-nez v1, :cond_d5
+if-nez v6, :cond_d5
+sput-boolean v2, Lkr/danpung/dnative/DIap2Bridge;->bindFailed:Z
+:try_end_d5
+    .catchall {:try_start_c8 .. :try_end_d5} :catchall_db
+:cond_d5
+:try_start_d5
+sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+invoke-virtual {v0, v4}, Lkr/danpung/dnative/DIap2Bridge$Platform;->clearMarker(Ljava/lang/String;)V
+:try_end_da
+    .catch Ljava/io/IOException; {:try_start_d5 .. :try_end_da} :catch_da
+:catch_da
 return-void
-:catchall_c5
+:catchall_db
 move-exception v0
-:try_start_c6
-invoke-static {v3}, Lkr/danpung/dnative/DIap2Bridge;->clear(Ljava/lang/String;)V
-:try_end_c9
-    .catch Ljava/io/IOException; {:try_start_c6 .. :try_end_c9} :catch_c9
-:catch_c9
+:try_start_dc
+sget-object v1, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+invoke-virtual {v1, v4}, Lkr/danpung/dnative/DIap2Bridge$Platform;->clearMarker(Ljava/lang/String;)V
+:try_end_e1
+    .catch Ljava/io/IOException; {:try_start_dc .. :try_end_e1} :catch_e1
+:catch_e1
 throw v0
-:cond_ca
-:goto_ca
+:cond_e2
+:goto_e2
 sget-boolean v0, Lkr/danpung/dnative/DIap2Bridge;->loaded:Z
 sput-boolean v0, Lkr/danpung/dnative/DIap2Bridge;->fused:Z
-return-void
-.end method
-.method private static clear(Ljava/lang/String;)V
-    .registers 4
-    .annotation system Ldalvik/annotation/Throws;
-        value = {
-            Ljava/io/IOException;
-        }
-    .end annotation
-invoke-static {p0}, Lkr/danpung/dnative/DIap2Bridge;->receipt(Ljava/lang/String;)Ljava/io/File;
-move-result-object v0
-invoke-virtual {v0}, Ljava/io/File;->exists()Z
-move-result v1
-if-eqz v1, :cond_2b
-invoke-virtual {v0}, Ljava/io/File;->delete()Z
-move-result v1
-if-nez v1, :cond_2b
-invoke-virtual {v0}, Ljava/io/File;->exists()Z
-move-result v0
-if-nez v0, :cond_17
-goto :goto_2b
-:cond_17
-new-instance v0, Ljava/io/IOException;
-new-instance v1, Ljava/lang/StringBuilder;
-const-string v2, "unlink "
-invoke-direct {v1, v2}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object p0
-invoke-direct {v0, p0}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
-throw v0
-:cond_2b
-:goto_2b
 return-void
 .end method
 .method private static clearOwnGuard()V
@@ -4478,150 +4228,57 @@ return-void
 sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->FILE_LOCK:Ljava/lang/Object;
 monitor-enter v0
 :try_start_8
-invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->lock()Ljava/io/RandomAccessFile;
-move-result-object v1
-:try_end_c
-    .catchall {:try_start_8 .. :try_end_c} :catchall_2f
-:try_start_c
-sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->ownGuard:Ljava/lang/String;
-const-string v3, "sess_guard"
-invoke-static {v3}, Lkr/danpung/dnative/DIap2Bridge;->read(Ljava/lang/String;)Ljava/lang/String;
-move-result-object v3
-invoke-virtual {v2, v3}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
-move-result v2
-if-eqz v2, :cond_1f
-const-string v2, "sess_guard"
-invoke-static {v2}, Lkr/danpung/dnative/DIap2Bridge;->clear(Ljava/lang/String;)V
-:try_end_1f
-    .catchall {:try_start_c .. :try_end_1f} :catchall_2a
-:cond_1f
-:try_start_1f
-invoke-virtual {v1}, Ljava/io/RandomAccessFile;->close()V
+sget-object v1, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+iget-object v2, v1, Lkr/danpung/dnative/DIap2Bridge$Platform;->files:Ljava/io/File;
+sget-object v3, Lkr/danpung/dnative/DIap2Bridge;->ownGuard:Ljava/lang/String;
+invoke-virtual {v1, v2, v3}, Lkr/danpung/dnative/DIap2Bridge$Platform;->clearMatchingGuard(Ljava/io/File;Ljava/lang/String;)V
 monitor-exit v0
-:try_end_23
-    .catchall {:try_start_1f .. :try_end_23} :catchall_2f
+:try_end_12
+    .catchall {:try_start_8 .. :try_end_12} :catchall_19
 const/4 v0, 0x0
 sput-object v0, Lkr/danpung/dnative/DIap2Bridge;->ownGuard:Ljava/lang/String;
 const/4 v0, 0x0
 sput-boolean v0, Lkr/danpung/dnative/DIap2Bridge;->session:Z
 return-void
-:catchall_2a
-move-exception v2
-:try_start_2b
-invoke-virtual {v1}, Ljava/io/RandomAccessFile;->close()V
-throw v2
-:catchall_2f
+:catchall_19
 move-exception v1
+:try_start_1a
 monitor-exit v0
-:try_end_31
-    .catchall {:try_start_2b .. :try_end_31} :catchall_2f
+:try_end_1b
+    .catchall {:try_start_1a .. :try_end_1b} :catchall_19
 throw v1
 .end method
-.method private static crashFused(Ljava/lang/String;)Z
-    .registers 5
-new-instance v0, Ljava/io/File;
-sget-object v1, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
-iget-object v1, v1, Lkr/danpung/dnative/DIap2Bridge$Platform;->control:Ljava/io/File;
-invoke-direct {v0, v1, p0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
-invoke-virtual {v0}, Ljava/io/File;->exists()Z
-move-result p0
-const/4 v1, 0x0
-if-nez p0, :cond_11
-return v1
-:cond_11
-sget-object p0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
-invoke-virtual {p0, v0}, Lkr/danpung/dnative/DIap2Bridge$Platform;->isFile(Ljava/io/File;)Z
-move-result p0
-if-nez p0, :cond_1e
-invoke-virtual {v0}, Ljava/io/File;->exists()Z
-move-result p0
-return p0
-:cond_1e
-const/4 p0, 0x1
-:try_start_1f
-invoke-static {v0}, Lkr/danpung/dnative/DIap2Bridge;->readCrashRecord(Ljava/io/File;)Ljava/lang/String;
-move-result-object v0
-:try_end_23
-    .catch Ljava/io/FileNotFoundException; {:try_start_1f .. :try_end_23} :catch_6b
-    .catchall {:try_start_1f .. :try_end_23} :catchall_6a
-const/16 v2, 0xa
-invoke-virtual {v0, v2}, Ljava/lang/String;->indexOf(I)I
-move-result v2
-if-gez v2, :cond_6a
-const/16 v2, 0xd
-invoke-virtual {v0, v2}, Ljava/lang/String;->indexOf(I)I
-move-result v2
-if-ltz v2, :cond_34
-goto :goto_6a
-:cond_34
-const-string v2, "[ \\t]+"
-invoke-virtual {v0, v2}, Ljava/lang/String;->split(Ljava/lang/String;)[Ljava/lang/String;
-move-result-object v0
-array-length v2, v0
-const/4 v3, 0x2
-if-eq v2, v3, :cond_3f
-return p0
-:cond_3f
-sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
-if-eqz v2, :cond_6a
-invoke-virtual {v2}, Ljava/lang/String;->length()I
-move-result v2
-if-nez v2, :cond_4a
-goto :goto_6a
-:cond_4a
-sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
-aget-object v3, v0, v1
-invoke-virtual {v2, v3}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
-move-result v2
-if-eqz v2, :cond_69
-const-string v2, "0"
-aget-object v3, v0, p0
-invoke-virtual {v2, v3}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
-move-result v2
-if-nez v2, :cond_69
-const-string v2, "1"
-aget-object v0, v0, p0
-invoke-virtual {v2, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
-move-result v0
-if-nez v0, :cond_69
-const/4 v1, 0x1
-:cond_69
-return v1
-:catchall_6a
-:cond_6a
-:goto_6a
-return p0
-:catch_6b
-invoke-virtual {v0}, Ljava/io/File;->exists()Z
-move-result p0
-return p0
-.end method
 .method static disabled()Z
-    .registers 1
-const-string v0, "D.off"
-invoke-static {v0}, Lkr/danpung/dnative/DIap2Bridge;->off(Ljava/lang/String;)Z
+    .registers 3
+sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+const-string v1, "D.off"
+invoke-virtual {v0, v1}, Lkr/danpung/dnative/DIap2Bridge$Platform;->off(Ljava/lang/String;)Z
 move-result v0
-if-nez v0, :cond_23
-const-string v0, "D.off.safemode"
-invoke-static {v0}, Lkr/danpung/dnative/DIap2Bridge;->off(Ljava/lang/String;)Z
+if-nez v0, :cond_2d
+sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+const-string v1, "D.off.safemode"
+invoke-virtual {v0, v1}, Lkr/danpung/dnative/DIap2Bridge$Platform;->off(Ljava/lang/String;)Z
 move-result v0
-if-nez v0, :cond_23
-const-string v0, "DCarPlay.off"
-invoke-static {v0}, Lkr/danpung/dnative/DIap2Bridge;->off(Ljava/lang/String;)Z
+if-nez v0, :cond_2d
+sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+const-string v1, "DCarPlay.off"
+invoke-virtual {v0, v1}, Lkr/danpung/dnative/DIap2Bridge$Platform;->off(Ljava/lang/String;)Z
 move-result v0
-if-nez v0, :cond_23
-const-string v0, "dcrash.carplay"
-invoke-static {v0}, Lkr/danpung/dnative/DIap2Bridge;->crashFused(Ljava/lang/String;)Z
+if-nez v0, :cond_2d
+sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+const-string v1, "dcrash.carplay"
+sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
+invoke-virtual {v0, v1, v2}, Lkr/danpung/dnative/DIap2Bridge$Platform;->fused(Ljava/lang/String;Ljava/lang/String;)Z
 move-result v0
-if-eqz v0, :cond_21
-goto :goto_23
-:cond_21
+if-eqz v0, :cond_2b
+goto :goto_2d
+:cond_2b
 const/4 v0, 0x0
-goto :goto_24
-:cond_23
-:goto_23
+goto :goto_2e
+:cond_2d
+:goto_2d
 const/4 v0, 0x1
-:goto_24
+:goto_2e
 return v0
 .end method
 .method private static declared-synchronized enabled(Z)Z
@@ -4631,7 +4288,7 @@ monitor-enter v0
 :try_start_3
 sget-boolean v1, Lkr/danpung/dnative/DIap2Bridge;->accLoaded:Z
 :try_end_5
-    .catchall {:try_start_3 .. :try_end_5} :catchall_8e
+    .catchall {:try_start_3 .. :try_end_5} :catchall_90
 const/4 v2, 0x0
 if-nez v1, :cond_a
 monitor-exit v0
@@ -4653,7 +4310,7 @@ cmp-long p0, v5, v7
 if-gez p0, :cond_28
 sget-boolean p0, Lkr/danpung/dnative/DIap2Bridge;->bound:Z
 :try_end_26
-    .catchall {:try_start_a .. :try_end_26} :catchall_8e
+    .catchall {:try_start_a .. :try_end_26} :catchall_90
 monitor-exit v0
 return p0
 :cond_28
@@ -4662,23 +4319,23 @@ const/4 p0, 0x1
 sput-boolean p0, Lkr/danpung/dnative/DIap2Bridge;->checked:Z
 sput-wide v3, Lkr/danpung/dnative/DIap2Bridge;->lastCheckMs:J
 :try_end_2d
-    .catchall {:try_start_29 .. :try_end_2d} :catchall_8e
+    .catchall {:try_start_29 .. :try_end_2d} :catchall_90
 :try_start_2d
 invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->identify()Z
 move-result p0
 :try_end_31
-    .catchall {:try_start_2d .. :try_end_31} :catchall_84
+    .catchall {:try_start_2d .. :try_end_31} :catchall_86
 if-nez p0, :cond_35
 monitor-exit v0
 return v2
 :cond_35
 :try_start_35
 sget-boolean p0, Lkr/danpung/dnative/DIap2Bridge;->broken:Z
-if-nez p0, :cond_7f
+if-nez p0, :cond_81
 invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->disabled()Z
 move-result p0
 if-eqz p0, :cond_40
-goto :goto_7f
+goto :goto_81
 :cond_40
 sget-boolean p0, Lkr/danpung/dnative/DIap2Bridge;->fused:Z
 if-eqz p0, :cond_4d
@@ -4686,25 +4343,25 @@ sget-boolean p0, Lkr/danpung/dnative/DIap2Bridge;->loaded:Z
 if-eqz p0, :cond_4d
 invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->unbindLocked()V
 :try_end_4b
-    .catchall {:try_start_35 .. :try_end_4b} :catchall_84
+    .catchall {:try_start_35 .. :try_end_4b} :catchall_86
 monitor-exit v0
 return v2
 :cond_4d
 :try_start_4d
 sget-boolean p0, Lkr/danpung/dnative/DIap2Bridge;->bound:Z
-if-nez p0, :cond_7d
+if-nez p0, :cond_7f
 sget-boolean v1, Lkr/danpung/dnative/DIap2Bridge;->bindFailed:Z
-if-nez v1, :cond_7d
+if-nez v1, :cond_7f
 sget-boolean v1, Lkr/danpung/dnative/DIap2Bridge;->session:Z
 if-eqz v1, :cond_5a
-goto :goto_7d
+goto :goto_7f
 :cond_5a
 sget-object p0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
 iget-object p0, p0, Lkr/danpung/dnative/DIap2Bridge$Platform;->files:Ljava/io/File;
-invoke-static {p0}, Lkr/danpung/dnative/DIap2Bridge;->ownFilesDir(Ljava/io/File;)Z
+invoke-static {p0}, Lkr/danpung/dnative/NativeFiles;->ownFilesDir(Ljava/io/File;)Z
 move-result p0
 :try_end_62
-    .catchall {:try_start_4d .. :try_end_62} :catchall_84
+    .catchall {:try_start_4d .. :try_end_62} :catchall_86
 if-nez p0, :cond_66
 monitor-exit v0
 return v2
@@ -4713,64 +4370,65 @@ return v2
 sget-object p0, Lkr/danpung/dnative/DIap2Bridge;->FILE_LOCK:Ljava/lang/Object;
 monitor-enter p0
 :try_end_69
-    .catchall {:try_start_66 .. :try_end_69} :catchall_84
+    .catchall {:try_start_66 .. :try_end_69} :catchall_86
 :try_start_69
-invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->lock()Ljava/io/RandomAccessFile;
+sget-object v1, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+invoke-virtual {v1}, Lkr/danpung/dnative/DIap2Bridge$Platform;->guardLock()Ljava/io/RandomAccessFile;
 move-result-object v1
-:try_end_6d
-    .catchall {:try_start_69 .. :try_end_6d} :catchall_7a
-:try_start_6d
+:try_end_6f
+    .catchall {:try_start_69 .. :try_end_6f} :catchall_7c
+:try_start_6f
 invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->bindLocked()V
-:try_end_70
-    .catchall {:try_start_6d .. :try_end_70} :catchall_75
-:try_start_70
+:try_end_72
+    .catchall {:try_start_6f .. :try_end_72} :catchall_77
+:try_start_72
 invoke-virtual {v1}, Ljava/io/RandomAccessFile;->close()V
 monitor-exit p0
-goto :goto_8a
-:catchall_75
+goto :goto_8c
+:catchall_77
 move-exception v3
 invoke-virtual {v1}, Ljava/io/RandomAccessFile;->close()V
 throw v3
-:catchall_7a
+:catchall_7c
 move-exception v1
 monitor-exit p0
-:try_end_7c
-    .catchall {:try_start_70 .. :try_end_7c} :catchall_7a
-:try_start_7c
+:try_end_7e
+    .catchall {:try_start_72 .. :try_end_7e} :catchall_7c
+:try_start_7e
 throw v1
-:try_end_7d
-    .catchall {:try_start_7c .. :try_end_7d} :catchall_84
-:cond_7d
-:goto_7d
-monitor-exit v0
-return p0
+:try_end_7f
+    .catchall {:try_start_7e .. :try_end_7f} :catchall_86
 :cond_7f
 :goto_7f
-:try_start_7f
-invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->unbindLocked()V
-:try_end_82
-    .catchall {:try_start_7f .. :try_end_82} :catchall_84
-monitor-exit v0
-return v2
-:catchall_84
-:try_start_84
-sget-boolean p0, Lkr/danpung/dnative/DIap2Bridge;->loaded:Z
-if-nez p0, :cond_8a
-sput-boolean v2, Lkr/danpung/dnative/DIap2Bridge;->bound:Z
-:cond_8a
-:goto_8a
-sget-boolean p0, Lkr/danpung/dnative/DIap2Bridge;->bound:Z
-:try_end_8c
-    .catchall {:try_start_84 .. :try_end_8c} :catchall_8e
 monitor-exit v0
 return p0
-:catchall_8e
+:cond_81
+:goto_81
+:try_start_81
+invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->unbindLocked()V
+:try_end_84
+    .catchall {:try_start_81 .. :try_end_84} :catchall_86
+monitor-exit v0
+return v2
+:catchall_86
+:try_start_86
+sget-boolean p0, Lkr/danpung/dnative/DIap2Bridge;->loaded:Z
+if-nez p0, :cond_8c
+sput-boolean v2, Lkr/danpung/dnative/DIap2Bridge;->bound:Z
+:cond_8c
+:goto_8c
+sget-boolean p0, Lkr/danpung/dnative/DIap2Bridge;->bound:Z
+:try_end_8e
+    .catchall {:try_start_86 .. :try_end_8e} :catchall_90
+monitor-exit v0
+return p0
+:catchall_90
 move-exception p0
 monitor-exit v0
 throw p0
 .end method
 .method private static identify()Z
-    .registers 5
+    .registers 4
     .annotation system Ldalvik/annotation/Throws;
         value = {
             Ljava/io/IOException;
@@ -4785,40 +4443,26 @@ sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/D
 invoke-virtual {v0}, Lkr/danpung/dnative/DIap2Bridge$Platform;->libraryPresent()Z
 move-result v0
 const/4 v2, 0x0
-if-eqz v0, :cond_48
-new-instance v0, Ljava/io/File;
-sget-object v3, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
-iget-object v3, v3, Lkr/danpung/dnative/DIap2Bridge$Platform;->proc:Ljava/io/File;
-const-string v4, "self/cmdline"
-invoke-direct {v0, v3, v4}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
-invoke-static {v0, v2}, Lkr/danpung/dnative/DIap2Bridge;->token(Ljava/io/File;I)Ljava/lang/String;
+if-eqz v0, :cond_2a
+sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+invoke-virtual {v0}, Lkr/danpung/dnative/DIap2Bridge$Platform;->processName()Ljava/lang/String;
 move-result-object v0
 const-string v3, "com.tcc.iap2server"
 invoke-virtual {v3, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
 move-result v0
+if-nez v0, :cond_1e
+goto :goto_2a
+:cond_1e
+sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+invoke-virtual {v0}, Lkr/danpung/dnative/DIap2Bridge$Platform;->bootId()Ljava/lang/String;
+move-result-object v0
 if-nez v0, :cond_27
-goto :goto_48
-:cond_27
-new-instance v0, Ljava/io/File;
-sget-object v3, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
-iget-object v3, v3, Lkr/danpung/dnative/DIap2Bridge$Platform;->proc:Ljava/io/File;
-const-string v4, "sys/kernel/random/boot_id"
-invoke-direct {v0, v3, v4}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
-const/16 v3, 0xa
-invoke-static {v0, v3}, Lkr/danpung/dnative/DIap2Bridge;->token(Ljava/io/File;I)Ljava/lang/String;
-move-result-object v0
-invoke-virtual {v0}, Ljava/lang/String;->trim()Ljava/lang/String;
-move-result-object v0
-const-string v3, "[A-Za-z0-9-]+"
-invoke-virtual {v0, v3}, Ljava/lang/String;->matches(Ljava/lang/String;)Z
-move-result v3
-if-nez v3, :cond_45
 return v2
-:cond_45
+:cond_27
 sput-object v0, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
 return v1
-:cond_48
-:goto_48
+:cond_2a
+:goto_2a
 return v2
 .end method
 .method private static latchUnclean([J)Z
@@ -4839,65 +4483,30 @@ const/4 v1, 0x1
 aget-wide v2, p0, v1
 const-wide/16 v4, 0x0
 cmp-long v6, v2, v4
-if-eqz v6, :cond_35
-new-instance v2, Ljava/lang/StringBuilder;
-invoke-direct {v2}, Ljava/lang/StringBuilder;-><init>()V
-sget-object v3, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
-invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const-string v3, " "
-invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-aget-wide v3, p0, v0
-invoke-virtual {v2, v3, v4}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+if-eqz v6, :cond_37
+sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+new-instance v3, Ljava/lang/StringBuilder;
+invoke-direct {v3}, Ljava/lang/StringBuilder;-><init>()V
+sget-object v4, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
+invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+const-string v4, " "
+invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+aget-wide v4, p0, v0
+invoke-virtual {v3, v4, v5}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
 const-string p0, " 0"
-invoke-virtual {v2, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+invoke-virtual {v3, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
 move-result-object p0
 const-string v0, "sess_guard"
-invoke-static {v0, p0}, Lkr/danpung/dnative/DIap2Bridge;->write(Ljava/lang/String;Ljava/lang/String;)V
-:cond_35
+invoke-virtual {v2, v0, p0}, Lkr/danpung/dnative/DIap2Bridge$Platform;->writeMarker(Ljava/lang/String;Ljava/lang/String;)V
+:cond_37
 return v1
-.end method
-.method private static lock()Ljava/io/RandomAccessFile;
-    .registers 3
-    .annotation system Ldalvik/annotation/Throws;
-        value = {
-            Ljava/io/IOException;
-        }
-    .end annotation
-new-instance v0, Ljava/io/RandomAccessFile;
-const-string v1, "lock"
-invoke-static {v1}, Lkr/danpung/dnative/DIap2Bridge;->receipt(Ljava/lang/String;)Ljava/io/File;
-move-result-object v1
-const-string v2, "rw"
-invoke-direct {v0, v1, v2}, Ljava/io/RandomAccessFile;-><init>(Ljava/io/File;Ljava/lang/String;)V
-:try_start_d
-invoke-virtual {v0}, Ljava/io/RandomAccessFile;->getChannel()Ljava/nio/channels/FileChannel;
-move-result-object v1
-invoke-virtual {v1}, Ljava/nio/channels/FileChannel;->lock()Ljava/nio/channels/FileLock;
-:try_end_14
-    .catchall {:try_start_d .. :try_end_14} :catchall_15
-return-object v0
-:catchall_15
-move-exception v1
-invoke-virtual {v0}, Ljava/io/RandomAccessFile;->close()V
-throw v1
 .end method
 .method private static native nativeAbiVersion()I
 .end method
 .method private static native nativeBindIap2Session()I
 .end method
 .method private static native nativeUnbindIap2Session()V
-.end method
-.method private static off(Ljava/lang/String;)Z
-    .registers 4
-sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
-new-instance v1, Ljava/io/File;
-sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
-iget-object v2, v2, Lkr/danpung/dnative/DIap2Bridge$Platform;->control:Ljava/io/File;
-invoke-direct {v1, v2, p0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
-invoke-virtual {v0, v1}, Lkr/danpung/dnative/DIap2Bridge$Platform;->isFile(Ljava/io/File;)Z
-move-result p0
-return p0
 .end method
 .method public static onIap2AccLoaded()V
     .registers 2
@@ -4926,250 +4535,6 @@ throw v1
 :catchall_11
 :goto_11
 return-void
-.end method
-.method private static ownFilesDir(Ljava/io/File;)Z
-    .registers 4
-const/4 v0, 0x0
-:try_start_1
-invoke-virtual {p0}, Ljava/io/File;->getAbsoluteFile()Ljava/io/File;
-move-result-object v1
-invoke-virtual {v1}, Ljava/io/File;->getParentFile()Ljava/io/File;
-move-result-object v1
-if-eqz v1, :cond_4a
-invoke-virtual {v1}, Ljava/io/File;->isDirectory()Z
-move-result v2
-if-eqz v2, :cond_4a
-invoke-static {v1}, Lkr/danpung/dnative/DIap2Bridge;->realEntry(Ljava/io/File;)Z
-move-result v1
-if-nez v1, :cond_18
-goto :goto_4a
-:cond_18
-invoke-virtual {p0}, Ljava/io/File;->exists()Z
-move-result v1
-const/4 v2, 0x1
-if-nez v1, :cond_37
-invoke-virtual {p0}, Ljava/io/File;->mkdir()Z
-move-result v1
-if-eqz v1, :cond_37
-invoke-virtual {p0, v0, v0}, Ljava/io/File;->setReadable(ZZ)Z
-invoke-virtual {p0, v0, v0}, Ljava/io/File;->setWritable(ZZ)Z
-invoke-virtual {p0, v0, v0}, Ljava/io/File;->setExecutable(ZZ)Z
-invoke-virtual {p0, v2, v2}, Ljava/io/File;->setReadable(ZZ)Z
-invoke-virtual {p0, v2, v2}, Ljava/io/File;->setWritable(ZZ)Z
-invoke-virtual {p0, v2, v2}, Ljava/io/File;->setExecutable(ZZ)Z
-:cond_37
-invoke-virtual {p0}, Ljava/io/File;->isDirectory()Z
-move-result v1
-if-eqz v1, :cond_4a
-invoke-virtual {p0}, Ljava/io/File;->canWrite()Z
-move-result v1
-if-eqz v1, :cond_4a
-invoke-static {p0}, Lkr/danpung/dnative/DIap2Bridge;->realEntry(Ljava/io/File;)Z
-move-result p0
-:try_end_47
-    .catchall {:try_start_1 .. :try_end_47} :catchall_4a
-if-eqz p0, :cond_4a
-const/4 v0, 0x1
-:catchall_4a
-:cond_4a
-:goto_4a
-return v0
-.end method
-.method private static read(Ljava/lang/String;)Ljava/lang/String;
-    .registers 3
-    .annotation system Ldalvik/annotation/Throws;
-        value = {
-            Ljava/io/IOException;
-        }
-    .end annotation
-invoke-static {p0}, Lkr/danpung/dnative/DIap2Bridge;->receipt(Ljava/lang/String;)Ljava/io/File;
-move-result-object p0
-sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
-invoke-virtual {v0, p0}, Lkr/danpung/dnative/DIap2Bridge$Platform;->isFile(Ljava/io/File;)Z
-move-result v0
-const-string v1, ""
-if-nez v0, :cond_f
-return-object v1
-:cond_f
-const/16 v0, 0xa
-:try_start_11
-invoke-static {p0, v0}, Lkr/danpung/dnative/DIap2Bridge;->token(Ljava/io/File;I)Ljava/lang/String;
-move-result-object p0
-:try_end_15
-    .catch Ljava/io/FileNotFoundException; {:try_start_11 .. :try_end_15} :catch_16
-return-object p0
-:catch_16
-move-exception v0
-invoke-virtual {p0}, Ljava/io/File;->exists()Z
-move-result p0
-if-nez p0, :cond_1e
-return-object v1
-:cond_1e
-throw v0
-.end method
-.method private static readCrashRecord(Ljava/io/File;)Ljava/lang/String;
-    .registers 6
-    .annotation system Ldalvik/annotation/Throws;
-        value = {
-            Ljava/io/IOException;
-        }
-    .end annotation
-const/16 v0, 0x80
-new-array v1, v0, [B
-new-instance v2, Ljava/io/FileInputStream;
-invoke-direct {v2, p0}, Ljava/io/FileInputStream;-><init>(Ljava/io/File;)V
-const/4 p0, 0x0
-const/4 v3, 0x0
-:goto_b
-if-ge v3, v0, :cond_1a
-rsub-int v4, v3, 0x80
-:try_start_f
-invoke-virtual {v2, v1, v3, v4}, Ljava/io/FileInputStream;->read([BII)I
-move-result v4
-if-lez v4, :cond_1a
-add-int v3, v3, v4
-goto :goto_b
-:catchall_18
-move-exception p0
-goto :goto_33
-:cond_1a
-if-eq v3, v0, :cond_2b
-new-instance v0, Ljava/lang/String;
-const-string v4, "US-ASCII"
-invoke-direct {v0, v1, p0, v3, v4}, Ljava/lang/String;-><init>([BIILjava/lang/String;)V
-invoke-virtual {v0}, Ljava/lang/String;->trim()Ljava/lang/String;
-move-result-object p0
-:try_end_27
-    .catchall {:try_start_f .. :try_end_27} :catchall_18
-invoke-virtual {v2}, Ljava/io/FileInputStream;->close()V
-return-object p0
-:cond_2b
-:try_start_2b
-new-instance p0, Ljava/io/IOException;
-const-string v0, "fuse record too long"
-invoke-direct {p0, v0}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
-throw p0
-:try_end_33
-    .catchall {:try_start_2b .. :try_end_33} :catchall_18
-:goto_33
-invoke-virtual {v2}, Ljava/io/FileInputStream;->close()V
-goto :goto_38
-:goto_37
-throw p0
-:goto_38
-goto :goto_37
-.end method
-.method private static realEntry(Ljava/io/File;)Z
-    .registers 4
-    .annotation system Ldalvik/annotation/Throws;
-        value = {
-            Ljava/io/IOException;
-        }
-    .end annotation
-invoke-virtual {p0}, Ljava/io/File;->getAbsoluteFile()Ljava/io/File;
-move-result-object p0
-invoke-virtual {p0}, Ljava/io/File;->getParentFile()Ljava/io/File;
-move-result-object v0
-if-eqz v0, :cond_23
-invoke-virtual {p0}, Ljava/io/File;->getCanonicalFile()Ljava/io/File;
-move-result-object v1
-new-instance v2, Ljava/io/File;
-invoke-virtual {v0}, Ljava/io/File;->getCanonicalFile()Ljava/io/File;
-move-result-object v0
-invoke-virtual {p0}, Ljava/io/File;->getName()Ljava/lang/String;
-move-result-object p0
-invoke-direct {v2, v0, p0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
-invoke-virtual {v1, v2}, Ljava/io/File;->equals(Ljava/lang/Object;)Z
-move-result p0
-if-eqz p0, :cond_23
-const/4 p0, 0x1
-goto :goto_24
-:cond_23
-const/4 p0, 0x0
-:goto_24
-return p0
-.end method
-.method private static receipt(Ljava/lang/String;)Ljava/io/File;
-    .registers 5
-new-instance v0, Ljava/io/File;
-sget-object v1, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
-iget-object v1, v1, Lkr/danpung/dnative/DIap2Bridge$Platform;->files:Ljava/io/File;
-new-instance v2, Ljava/lang/StringBuilder;
-const-string v3, "d_carplay."
-invoke-direct {v2, v3}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-invoke-virtual {v2, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object p0
-invoke-direct {v0, v1, p0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
-return-object v0
-.end method
-.method private static record(Ljava/lang/String;)[J
-    .registers 11
-    .annotation system Ldalvik/annotation/Throws;
-        value = {
-            Ljava/io/IOException;
-        }
-    .end annotation
-invoke-static {p0}, Lkr/danpung/dnative/DIap2Bridge;->read(Ljava/lang/String;)Ljava/lang/String;
-move-result-object v0
-const-string v1, " "
-invoke-virtual {v0, v1}, Ljava/lang/String;->split(Ljava/lang/String;)[Ljava/lang/String;
-move-result-object v0
-sget-object v1, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
-const/4 v2, 0x0
-aget-object v3, v0, v2
-invoke-virtual {v1, v3}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
-move-result v1
-const/4 v3, 0x2
-if-nez v1, :cond_1c
-new-array p0, v3, [J
-fill-array-data p0, :array_66
-return-object p0
-:cond_1c
-array-length v1, v0
-const/4 v4, 0x3
-if-ne v1, v4, :cond_52
-const/4 v1, 0x1
-aget-object v4, v0, v1
-invoke-static {v4}, Ljava/lang/Long;->parseLong(Ljava/lang/String;)J
-move-result-wide v4
-aget-object v0, v0, v3
-invoke-static {v0}, Ljava/lang/Long;->parseLong(Ljava/lang/String;)J
-move-result-wide v6
-const-wide/16 v8, 0x0
-cmp-long v0, v4, v8
-if-ltz v0, :cond_3e
-cmp-long v0, v6, v8
-if-ltz v0, :cond_3e
-new-array p0, v3, [J
-aput-wide v4, p0, v2
-aput-wide v6, p0, v1
-return-object p0
-:cond_3e
-new-instance v0, Ljava/io/IOException;
-new-instance v1, Ljava/lang/StringBuilder;
-const-string v2, "negative record "
-invoke-direct {v1, v2}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object p0
-invoke-direct {v0, p0}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
-throw v0
-:cond_52
-new-instance v0, Ljava/io/IOException;
-new-instance v1, Ljava/lang/StringBuilder;
-const-string v2, "bad record "
-invoke-direct {v1, v2}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object p0
-invoke-direct {v0, p0}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
-throw v0
-:array_66
-    .array-data 8
-        0x0
-        0x0
-    .end array-data
 .end method
 .method static declared-synchronized resetForTest(Lkr/danpung/dnative/DIap2Bridge$Platform;)V
     .registers 4
@@ -5243,10 +4608,10 @@ const/4 v1, 0x1
 :try_start_4
 invoke-static {v1}, Lkr/danpung/dnative/DIap2Bridge;->enabled(Z)Z
 move-result v2
-if-eqz v2, :cond_b3
+if-eqz v2, :cond_bd
 sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
 if-nez v2, :cond_10
-goto/16 :goto_b3
+goto/16 :goto_bd
 :cond_10
 sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->ownGuard:Ljava/lang/String;
 if-eqz v2, :cond_2e
@@ -5255,7 +4620,7 @@ invoke-virtual {v2}, Lkr/danpung/dnative/DIap2Bridge$Platform;->monoMs()J
 move-result-wide v2
 sget-wide v4, Lkr/danpung/dnative/DIap2Bridge;->sessionSinceMono:J
 :try_end_1c
-    .catchall {:try_start_4 .. :try_end_1c} :catchall_b5
+    .catchall {:try_start_4 .. :try_end_1c} :catchall_bf
 sub-long/2addr v2, v4
 const-wide/16 v4, 0x0
 cmp-long v6, v2, v4
@@ -5272,32 +4637,35 @@ invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->clearOwnGuard()V
 sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->FILE_LOCK:Ljava/lang/Object;
 monitor-enter v2
 :try_end_31
-    .catchall {:try_start_2b .. :try_end_31} :catchall_b5
+    .catchall {:try_start_2b .. :try_end_31} :catchall_bf
 :try_start_31
-invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->lock()Ljava/io/RandomAccessFile;
+sget-object v3, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+invoke-virtual {v3}, Lkr/danpung/dnative/DIap2Bridge$Platform;->guardLock()Ljava/io/RandomAccessFile;
 move-result-object v3
-:try_end_35
-    .catchall {:try_start_31 .. :try_end_35} :catchall_b0
-:try_start_35
-const-string v4, "sess_guard"
-invoke-static {v4}, Lkr/danpung/dnative/DIap2Bridge;->record(Ljava/lang/String;)[J
+:try_end_37
+    .catchall {:try_start_31 .. :try_end_37} :catchall_ba
+:try_start_37
+sget-object v4, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+const-string v5, "sess_guard"
+sget-object v6, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
+invoke-virtual {v4, v5, v6}, Lkr/danpung/dnative/DIap2Bridge$Platform;->counter(Ljava/lang/String;Ljava/lang/String;)[J
 move-result-object v4
 invoke-static {v4}, Lkr/danpung/dnative/DIap2Bridge;->latchUnclean([J)Z
 move-result v5
-if-eqz v5, :cond_4c
+if-eqz v5, :cond_52
 sput-boolean v1, Lkr/danpung/dnative/DIap2Bridge;->fused:Z
 invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->unbindLocked()V
-:try_end_46
-    .catchall {:try_start_35 .. :try_end_46} :catchall_ab
-:try_start_46
+:try_end_4c
+    .catchall {:try_start_37 .. :try_end_4c} :catchall_b5
+:try_start_4c
 invoke-virtual {v3}, Ljava/io/RandomAccessFile;->close()V
 monitor-exit v2
-:try_end_4a
-    .catchall {:try_start_46 .. :try_end_4a} :catchall_b0
+:try_end_50
+    .catchall {:try_start_4c .. :try_end_50} :catchall_ba
 monitor-exit v0
 return-void
-:cond_4c
-:try_start_4c
+:cond_52
+:try_start_52
 new-instance v5, Ljava/lang/StringBuilder;
 invoke-direct {v5}, Ljava/lang/StringBuilder;-><init>()V
 sget-object v6, Lkr/danpung/dnative/DIap2Bridge;->boot:Ljava/lang/String;
@@ -5311,31 +4679,33 @@ add-long/2addr v6, v8
 invoke-virtual {v5, v6, v7}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
 const-string v4, " "
 invoke-virtual {v5, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-static {}, Lkr/danpung/dnative/DIap2Bridge;->uptime()J
+sget-object v4, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+invoke-virtual {v4}, Lkr/danpung/dnative/DIap2Bridge$Platform;->now()J
 move-result-wide v6
 invoke-static {v8, v9, v6, v7}, Ljava/lang/Math;->max(JJ)J
 move-result-wide v6
 invoke-virtual {v5, v6, v7}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
 invoke-virtual {v5}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
 move-result-object v4
-const-string v5, "sess_guard"
-invoke-static {v5, v4}, Lkr/danpung/dnative/DIap2Bridge;->write(Ljava/lang/String;Ljava/lang/String;)V
+sget-object v5, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
+const-string v6, "sess_guard"
+invoke-virtual {v5, v6, v4}, Lkr/danpung/dnative/DIap2Bridge$Platform;->writeMarker(Ljava/lang/String;Ljava/lang/String;)V
 sput-object v4, Lkr/danpung/dnative/DIap2Bridge;->ownGuard:Ljava/lang/String;
 sput-boolean v1, Lkr/danpung/dnative/DIap2Bridge;->session:Z
 sget-object v4, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
 invoke-virtual {v4}, Lkr/danpung/dnative/DIap2Bridge$Platform;->monoMs()J
 move-result-wide v4
 sput-wide v4, Lkr/danpung/dnative/DIap2Bridge;->sessionSinceMono:J
-:try_end_89
-    .catchall {:try_start_4c .. :try_end_89} :catchall_ab
-:try_start_89
+:try_end_93
+    .catchall {:try_start_52 .. :try_end_93} :catchall_b5
+:try_start_93
 invoke-virtual {v3}, Ljava/io/RandomAccessFile;->close()V
 monitor-exit v2
-:try_end_8d
-    .catchall {:try_start_89 .. :try_end_8d} :catchall_b0
-:try_start_8d
+:try_end_97
+    .catchall {:try_start_93 .. :try_end_97} :catchall_ba
+:try_start_97
 sget-object v2, Lkr/danpung/dnative/DIap2Bridge;->watcher:Ljava/lang/Thread;
-if-nez v2, :cond_a5
+if-nez v2, :cond_af
 new-instance v2, Ljava/lang/Thread;
 new-instance v3, Lkr/danpung/dnative/DIap2Bridge$1;
 invoke-direct {v3}, Lkr/danpung/dnative/DIap2Bridge$1;-><init>()V
@@ -5344,100 +4714,34 @@ invoke-direct {v2, v3, v4}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;Ljava
 invoke-virtual {v2, v1}, Ljava/lang/Thread;->setDaemon(Z)V
 invoke-virtual {v2}, Ljava/lang/Thread;->start()V
 sput-object v2, Lkr/danpung/dnative/DIap2Bridge;->watcher:Ljava/lang/Thread;
-:cond_a5
+:cond_af
 const-class v1, Lkr/danpung/dnative/DIap2Bridge;
 invoke-virtual {v1}, Ljava/lang/Object;->notifyAll()V
-:try_end_aa
-    .catchall {:try_start_8d .. :try_end_aa} :catchall_b5
-goto :goto_b5
-:catchall_ab
+:try_end_b4
+    .catchall {:try_start_97 .. :try_end_b4} :catchall_bf
+goto :goto_bf
+:catchall_b5
 move-exception v1
-:try_start_ac
+:try_start_b6
 invoke-virtual {v3}, Ljava/io/RandomAccessFile;->close()V
 throw v1
-:catchall_b0
+:catchall_ba
 move-exception v1
 monitor-exit v2
-:try_end_b2
-    .catchall {:try_start_ac .. :try_end_b2} :catchall_b0
-:try_start_b2
+:try_end_bc
+    .catchall {:try_start_b6 .. :try_end_bc} :catchall_ba
+:try_start_bc
 throw v1
-:try_end_b3
-    .catchall {:try_start_b2 .. :try_end_b3} :catchall_b5
-:cond_b3
-:goto_b3
+:try_end_bd
+    .catchall {:try_start_bc .. :try_end_bd} :catchall_bf
+:cond_bd
+:goto_bd
 monitor-exit v0
 return-void
-:catchall_b5
-:goto_b5
+:catchall_bf
+:goto_bf
 monitor-exit v0
 return-void
-.end method
-.method private static token(Ljava/io/File;I)Ljava/lang/String;
-    .registers 9
-    .annotation system Ldalvik/annotation/Throws;
-        value = {
-            Ljava/io/IOException;
-        }
-    .end annotation
-new-instance v0, Ljava/io/FileInputStream;
-invoke-direct {v0, p0}, Ljava/io/FileInputStream;-><init>(Ljava/io/File;)V
-const/16 p0, 0x101
-:try_start_7
-new-array v1, p0, [B
-const/4 v2, 0x0
-const/4 v3, 0x0
-:goto_b
-if-ge v3, p0, :cond_36
-rsub-int v4, v3, 0x101
-invoke-virtual {v0, v1, v3, v4}, Ljava/io/FileInputStream;->read([BII)I
-move-result v4
-:try_end_13
-    .catchall {:try_start_7 .. :try_end_13} :catchall_3e
-const-string v5, "US-ASCII"
-if-gez v4, :cond_20
-:try_start_17
-new-instance p0, Ljava/lang/String;
-invoke-direct {p0, v1, v2, v3, v5}, Ljava/lang/String;-><init>([BIILjava/lang/String;)V
-:try_end_1c
-    .catchall {:try_start_17 .. :try_end_1c} :catchall_3e
-invoke-virtual {v0}, Ljava/io/FileInputStream;->close()V
-return-object p0
-:cond_20
-add-int v4, v4, v3
-:goto_22
-if-ge v3, v4, :cond_34
-:try_start_24
-aget-byte v6, v1, v3
-if-ne v6, p1, :cond_31
-new-instance p0, Ljava/lang/String;
-invoke-direct {p0, v1, v2, v3, v5}, Ljava/lang/String;-><init>([BIILjava/lang/String;)V
-:try_end_2d
-    .catchall {:try_start_24 .. :try_end_2d} :catchall_3e
-invoke-virtual {v0}, Ljava/io/FileInputStream;->close()V
-return-object p0
-:cond_31
-add-int/lit8 v3, v3, 0x1
-goto :goto_22
-:cond_34
-move v3, v4
-goto :goto_b
-:cond_36
-:try_start_36
-new-instance p0, Ljava/io/IOException;
-const-string p1, "record too long"
-invoke-direct {p0, p1}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
-throw p0
-:try_end_3e
-    .catchall {:try_start_36 .. :try_end_3e} :catchall_3e
-:catchall_3e
-move-exception p0
-invoke-virtual {v0}, Ljava/io/FileInputStream;->close()V
-goto :goto_44
-:goto_43
-throw p0
-:goto_44
-goto :goto_43
 .end method
 .method private static unbindLocked()V
     .registers 1
@@ -5458,38 +4762,6 @@ const/4 v0, 0x1
 sput-boolean v0, Lkr/danpung/dnative/DIap2Bridge;->broken:Z
 :goto_11
 return-void
-.end method
-.method private static uptime()J
-    .registers 5
-:try_start_0
-new-instance v0, Ljava/io/File;
-sget-object v1, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
-iget-object v1, v1, Lkr/danpung/dnative/DIap2Bridge$Platform;->proc:Ljava/io/File;
-const-string v2, "uptime"
-invoke-direct {v0, v1, v2}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
-const/16 v1, 0x20
-invoke-static {v0, v1}, Lkr/danpung/dnative/DIap2Bridge;->token(Ljava/io/File;I)Ljava/lang/String;
-move-result-object v0
-invoke-static {v0}, Ljava/lang/Double;->parseDouble(Ljava/lang/String;)D
-move-result-wide v0
-:try_end_15
-    .catch Ljava/lang/Exception; {:try_start_0 .. :try_end_15} :catch_2d
-const-wide/16 v2, 0x0
-cmpl-double v4, v0, v2
-if-ltz v4, :cond_2d
-const-wide v2, 0x4340624dd2f1a9fcL    # 9.223372036854776E15
-cmpg-double v4, v0, v2
-if-gez v4, :cond_2d
-const-wide v2, 0x408f400000000000L    # 1000.0
-mul-double v0, v0, v2
-double-to-long v0, v0
-return-wide v0
-:catch_2d
-:cond_2d
-sget-object v0, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
-invoke-virtual {v0}, Lkr/danpung/dnative/DIap2Bridge$Platform;->monoMs()J
-move-result-wide v0
-return-wide v0
 .end method
 .method private static declared-synchronized watch()V
     .registers 6
@@ -5542,62 +4814,773 @@ throw v1
 :goto_39
 goto :goto_38
 .end method
-.method private static write(Ljava/lang/String;Ljava/lang/String;)V
+N Lkr/danpung/dnative/NativeFiles; kr/danpung/dnative/NativeFiles.smali 765
+.class abstract Lkr/danpung/dnative/NativeFiles;
+.super Ljava/lang/Object;
+# instance fields
+.field control:Ljava/io/File;
+.field files:Ljava/io/File;
+.field private final prefix:Ljava/lang/String;
+.field proc:Ljava/io/File;
+# direct methods
+.method constructor <init>(Ljava/lang/String;)V
+    .registers 4
+invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+new-instance v0, Ljava/io/File;
+const-string v1, "/data/nemesis/danpung-control"
+invoke-direct {v0, v1}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+iput-object v0, p0, Lkr/danpung/dnative/NativeFiles;->control:Ljava/io/File;
+new-instance v0, Ljava/io/File;
+const-string v1, "/proc"
+invoke-direct {v0, v1}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+iput-object v0, p0, Lkr/danpung/dnative/NativeFiles;->proc:Ljava/io/File;
+iput-object p1, p0, Lkr/danpung/dnative/NativeFiles;->prefix:Ljava/lang/String;
+return-void
+.end method
+.method static clear(Ljava/io/File;)V
+    .registers 4
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+invoke-virtual {p0}, Ljava/io/File;->exists()Z
+move-result v0
+if-eqz v0, :cond_2b
+invoke-virtual {p0}, Ljava/io/File;->delete()Z
+move-result v0
+if-nez v0, :cond_2b
+invoke-virtual {p0}, Ljava/io/File;->exists()Z
+move-result v0
+if-nez v0, :cond_13
+goto :goto_2b
+:cond_13
+new-instance v0, Ljava/io/IOException;
+new-instance v1, Ljava/lang/StringBuilder;
+const-string v2, "unlink "
+invoke-direct {v1, v2}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+invoke-virtual {p0}, Ljava/io/File;->getName()Ljava/lang/String;
+move-result-object p0
+invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+move-result-object p0
+invoke-direct {v0, p0}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+throw v0
+:cond_2b
+:goto_2b
+return-void
+.end method
+.method static crashFused(Ljava/io/File;Ljava/lang/String;)Z
+    .registers 5
+const/4 v0, 0x1
+:try_start_1
+invoke-static {p0}, Lkr/danpung/dnative/NativeFiles;->readCrashRecord(Ljava/io/File;)Ljava/lang/String;
+move-result-object p0
+:try_end_5
+    .catch Ljava/io/FileNotFoundException; {:try_start_1 .. :try_end_5} :catch_4a
+    .catchall {:try_start_1 .. :try_end_5} :catchall_49
+const/16 v1, 0xa
+invoke-virtual {p0, v1}, Ljava/lang/String;->indexOf(I)I
+move-result v1
+if-gez v1, :cond_49
+const/16 v1, 0xd
+invoke-virtual {p0, v1}, Ljava/lang/String;->indexOf(I)I
+move-result v1
+if-ltz v1, :cond_16
+goto :goto_49
+:cond_16
+const-string v1, "[ \\t]+"
+invoke-virtual {p0, v1}, Ljava/lang/String;->split(Ljava/lang/String;)[Ljava/lang/String;
+move-result-object p0
+array-length v1, p0
+const/4 v2, 0x2
+if-eq v1, v2, :cond_21
+return v0
+:cond_21
+if-eqz p1, :cond_49
+invoke-virtual {p1}, Ljava/lang/String;->length()I
+move-result v1
+if-nez v1, :cond_2a
+goto :goto_49
+:cond_2a
+const/4 v1, 0x0
+aget-object v2, p0, v1
+invoke-virtual {p1, v2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+move-result p1
+if-eqz p1, :cond_48
+const-string p1, "0"
+aget-object v2, p0, v0
+invoke-virtual {p1, v2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+move-result p1
+if-nez p1, :cond_48
+const-string p1, "1"
+aget-object p0, p0, v0
+invoke-virtual {p1, p0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+move-result p0
+if-nez p0, :cond_48
+goto :goto_49
+:cond_48
+const/4 v0, 0x0
+:catchall_49
+:cond_49
+:goto_49
+return v0
+:catch_4a
+invoke-virtual {p0}, Ljava/io/File;->exists()Z
+move-result p0
+return p0
+.end method
+.method static lock(Ljava/io/File;)Ljava/io/RandomAccessFile;
+    .registers 3
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+new-instance v0, Ljava/io/RandomAccessFile;
+const-string v1, "rw"
+invoke-direct {v0, p0, v1}, Ljava/io/RandomAccessFile;-><init>(Ljava/io/File;Ljava/lang/String;)V
+:try_start_7
+invoke-virtual {v0}, Ljava/io/RandomAccessFile;->getChannel()Ljava/nio/channels/FileChannel;
+move-result-object p0
+invoke-virtual {p0}, Ljava/nio/channels/FileChannel;->lock()Ljava/nio/channels/FileLock;
+:try_end_e
+    .catchall {:try_start_7 .. :try_end_e} :catchall_f
+return-object v0
+:catchall_f
+move-exception p0
+invoke-virtual {v0}, Ljava/io/RandomAccessFile;->close()V
+throw p0
+.end method
+.method static ownFilesDir(Ljava/io/File;)Z
+    .registers 4
+const/4 v0, 0x0
+:try_start_1
+invoke-virtual {p0}, Ljava/io/File;->getAbsoluteFile()Ljava/io/File;
+move-result-object v1
+invoke-virtual {v1}, Ljava/io/File;->getParentFile()Ljava/io/File;
+move-result-object v1
+if-eqz v1, :cond_4a
+invoke-virtual {v1}, Ljava/io/File;->isDirectory()Z
+move-result v2
+if-eqz v2, :cond_4a
+invoke-static {v1}, Lkr/danpung/dnative/NativeFiles;->realEntry(Ljava/io/File;)Z
+move-result v1
+if-nez v1, :cond_18
+goto :goto_4a
+:cond_18
+invoke-virtual {p0}, Ljava/io/File;->exists()Z
+move-result v1
+const/4 v2, 0x1
+if-nez v1, :cond_37
+invoke-virtual {p0}, Ljava/io/File;->mkdir()Z
+move-result v1
+if-eqz v1, :cond_37
+invoke-virtual {p0, v0, v0}, Ljava/io/File;->setReadable(ZZ)Z
+invoke-virtual {p0, v0, v0}, Ljava/io/File;->setWritable(ZZ)Z
+invoke-virtual {p0, v0, v0}, Ljava/io/File;->setExecutable(ZZ)Z
+invoke-virtual {p0, v2, v2}, Ljava/io/File;->setReadable(ZZ)Z
+invoke-virtual {p0, v2, v2}, Ljava/io/File;->setWritable(ZZ)Z
+invoke-virtual {p0, v2, v2}, Ljava/io/File;->setExecutable(ZZ)Z
+:cond_37
+invoke-virtual {p0}, Ljava/io/File;->isDirectory()Z
+move-result v1
+if-eqz v1, :cond_4a
+invoke-virtual {p0}, Ljava/io/File;->canWrite()Z
+move-result v1
+if-eqz v1, :cond_4a
+invoke-static {p0}, Lkr/danpung/dnative/NativeFiles;->realEntry(Ljava/io/File;)Z
+move-result p0
+:try_end_47
+    .catchall {:try_start_1 .. :try_end_47} :catchall_4a
+if-eqz p0, :cond_4a
+const/4 v0, 0x1
+:catchall_4a
+:cond_4a
+:goto_4a
+return v0
+.end method
+.method private path(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;
+    .registers 6
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+if-eqz p1, :cond_19
+new-instance v0, Ljava/io/File;
+new-instance v1, Ljava/lang/StringBuilder;
+invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+iget-object v2, p0, Lkr/danpung/dnative/NativeFiles;->prefix:Ljava/lang/String;
+invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v1, p2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+move-result-object p2
+invoke-direct {v0, p1, p2}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+return-object v0
+:cond_19
+new-instance p1, Ljava/io/IOException;
+const-string p2, "app files not ready"
+invoke-direct {p1, p2}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+throw p1
+.end method
+.method private static readCrashRecord(Ljava/io/File;)Ljava/lang/String;
+    .registers 6
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+const/16 v0, 0x80
+new-array v1, v0, [B
+new-instance v2, Ljava/io/FileInputStream;
+invoke-direct {v2, p0}, Ljava/io/FileInputStream;-><init>(Ljava/io/File;)V
+const/4 p0, 0x0
+const/4 v3, 0x0
+:goto_b
+if-ge v3, v0, :cond_19
+rsub-int v4, v3, 0x80
+:try_start_f
+invoke-virtual {v2, v1, v3, v4}, Ljava/io/FileInputStream;->read([BII)I
+move-result v4
+if-lez v4, :cond_19
+add-int/2addr v3, v4
+goto :goto_b
+:catchall_17
+move-exception p0
+goto :goto_32
+:cond_19
+if-eq v3, v0, :cond_2a
+new-instance v0, Ljava/lang/String;
+const-string v4, "US-ASCII"
+invoke-direct {v0, v1, p0, v3, v4}, Ljava/lang/String;-><init>([BIILjava/lang/String;)V
+invoke-virtual {v0}, Ljava/lang/String;->trim()Ljava/lang/String;
+move-result-object p0
+:try_end_26
+    .catchall {:try_start_f .. :try_end_26} :catchall_17
+invoke-virtual {v2}, Ljava/io/FileInputStream;->close()V
+return-object p0
+:cond_2a
+:try_start_2a
+new-instance p0, Ljava/io/IOException;
+const-string v0, "fuse record too long"
+invoke-direct {p0, v0}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+throw p0
+:try_end_32
+    .catchall {:try_start_2a .. :try_end_32} :catchall_17
+:goto_32
+invoke-virtual {v2}, Ljava/io/FileInputStream;->close()V
+goto :goto_37
+:goto_36
+throw p0
+:goto_37
+goto :goto_36
+.end method
+.method private static realEntry(Ljava/io/File;)Z
+    .registers 4
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+invoke-virtual {p0}, Ljava/io/File;->getAbsoluteFile()Ljava/io/File;
+move-result-object p0
+invoke-virtual {p0}, Ljava/io/File;->getParentFile()Ljava/io/File;
+move-result-object v0
+if-eqz v0, :cond_23
+invoke-virtual {p0}, Ljava/io/File;->getCanonicalFile()Ljava/io/File;
+move-result-object v1
+new-instance v2, Ljava/io/File;
+invoke-virtual {v0}, Ljava/io/File;->getCanonicalFile()Ljava/io/File;
+move-result-object v0
+invoke-virtual {p0}, Ljava/io/File;->getName()Ljava/lang/String;
+move-result-object p0
+invoke-direct {v2, v0, p0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+invoke-virtual {v1, v2}, Ljava/io/File;->equals(Ljava/lang/Object;)Z
+move-result p0
+if-eqz p0, :cond_23
+const/4 p0, 0x1
+goto :goto_24
+:cond_23
+const/4 p0, 0x0
+:goto_24
+return p0
+.end method
+.method static receipt(Ljava/io/File;)Ljava/lang/String;
+    .registers 2
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+const/16 v0, 0xa
+:try_start_2
+invoke-static {p0, v0}, Lkr/danpung/dnative/NativeFiles;->token(Ljava/io/File;I)Ljava/lang/String;
+move-result-object p0
+:try_end_6
+    .catch Ljava/io/FileNotFoundException; {:try_start_2 .. :try_end_6} :catch_7
+return-object p0
+:catch_7
+move-exception v0
+invoke-virtual {p0}, Ljava/io/File;->exists()Z
+move-result p0
+if-nez p0, :cond_11
+const-string p0, ""
+return-object p0
+:cond_11
+throw v0
+.end method
+.method static record(Ljava/lang/String;Ljava/lang/String;)[J
+    .registers 10
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+const-string v0, " "
+invoke-virtual {p0, v0}, Ljava/lang/String;->split(Ljava/lang/String;)[Ljava/lang/String;
+move-result-object p0
+array-length v0, p0
+if-eqz v0, :cond_4d
+if-eqz p1, :cond_4d
+const/4 v0, 0x0
+aget-object v1, p0, v0
+invoke-virtual {p1, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+move-result p1
+const/4 v1, 0x2
+if-nez p1, :cond_1b
+new-array p0, v1, [J
+fill-array-data p0, :array_56
+return-object p0
+:cond_1b
+array-length p1, p0
+const/4 v2, 0x3
+if-ne p1, v2, :cond_45
+const/4 p1, 0x1
+aget-object v2, p0, p1
+invoke-static {v2}, Ljava/lang/Long;->parseLong(Ljava/lang/String;)J
+move-result-wide v2
+aget-object p0, p0, v1
+invoke-static {p0}, Ljava/lang/Long;->parseLong(Ljava/lang/String;)J
+move-result-wide v4
+const-wide/16 v6, 0x0
+cmp-long p0, v2, v6
+if-ltz p0, :cond_3d
+cmp-long p0, v4, v6
+if-ltz p0, :cond_3d
+new-array p0, v1, [J
+aput-wide v2, p0, v0
+aput-wide v4, p0, p1
+return-object p0
+:cond_3d
+new-instance p0, Ljava/io/IOException;
+const-string p1, "negative counter"
+invoke-direct {p0, p1}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+throw p0
+:cond_45
+new-instance p0, Ljava/io/IOException;
+const-string p1, "bad counter record"
+invoke-direct {p0, p1}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+throw p0
+:cond_4d
+new-instance p0, Ljava/io/IOException;
+const-string p1, "missing boot token"
+invoke-direct {p0, p1}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+throw p0
+nop
+:array_56
+    .array-data 8
+        0x0
+        0x0
+    .end array-data
+.end method
+.method static stage(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;
     .registers 5
     .annotation system Ldalvik/annotation/Throws;
         value = {
             Ljava/io/IOException;
         }
     .end annotation
-new-instance v0, Ljava/lang/StringBuilder;
-invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
-invoke-virtual {v0, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const-string v1, ".tmp"
-invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object v0
-invoke-static {v0}, Lkr/danpung/dnative/DIap2Bridge;->receipt(Ljava/lang/String;)Ljava/io/File;
-move-result-object v0
-new-instance v1, Ljava/io/FileOutputStream;
-invoke-direct {v1, v0}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
-:try_start_1a
+new-instance v0, Ljava/io/File;
+invoke-virtual {p0}, Ljava/io/File;->getParentFile()Ljava/io/File;
+move-result-object v1
 new-instance v2, Ljava/lang/StringBuilder;
 invoke-direct {v2}, Ljava/lang/StringBuilder;-><init>()V
-invoke-virtual {v2, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-const-string p1, "\n"
-invoke-virtual {v2, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {p0}, Ljava/io/File;->getName()Ljava/lang/String;
+move-result-object p0
+invoke-virtual {v2, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+const-string p0, ".tmp"
+invoke-virtual {v2, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
 invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+move-result-object p0
+invoke-direct {v0, v1, p0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+new-instance p0, Ljava/io/FileOutputStream;
+invoke-direct {p0, v0}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
+:try_start_23
+new-instance v1, Ljava/lang/StringBuilder;
+invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+const-string p1, "\n"
+invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
 move-result-object p1
-const-string v2, "US-ASCII"
-invoke-virtual {p1, v2}, Ljava/lang/String;->getBytes(Ljava/lang/String;)[B
+const-string v1, "US-ASCII"
+invoke-virtual {p1, v1}, Ljava/lang/String;->getBytes(Ljava/lang/String;)[B
 move-result-object p1
-invoke-virtual {v1, p1}, Ljava/io/FileOutputStream;->write([B)V
-:try_end_34
-    .catchall {:try_start_1a .. :try_end_34} :catchall_58
-invoke-virtual {v1}, Ljava/io/FileOutputStream;->close()V
-sget-object p1, Lkr/danpung/dnative/DIap2Bridge;->platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
-invoke-static {p0}, Lkr/danpung/dnative/DIap2Bridge;->receipt(Ljava/lang/String;)Ljava/io/File;
-move-result-object v1
-invoke-virtual {p1, v0, v1}, Lkr/danpung/dnative/DIap2Bridge$Platform;->replace(Ljava/io/File;Ljava/io/File;)Z
-move-result p1
-if-eqz p1, :cond_44
+invoke-virtual {p0, p1}, Ljava/io/FileOutputStream;->write([B)V
+:try_end_3d
+    .catchall {:try_start_23 .. :try_end_3d} :catchall_41
+invoke-virtual {p0}, Ljava/io/FileOutputStream;->close()V
+return-object v0
+:catchall_41
+move-exception p1
+invoke-virtual {p0}, Ljava/io/FileOutputStream;->close()V
+throw p1
+.end method
+.method static token(Ljava/io/File;I)Ljava/lang/String;
+    .registers 9
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+new-instance v0, Ljava/io/FileInputStream;
+invoke-direct {v0, p0}, Ljava/io/FileInputStream;-><init>(Ljava/io/File;)V
+const/16 p0, 0x101
+:try_start_7
+new-array v1, p0, [B
+const/4 v2, 0x0
+const/4 v3, 0x0
+:goto_b
+if-ge v3, p0, :cond_3f
+rsub-int v4, v3, 0x101
+invoke-virtual {v0, v1, v3, v4}, Ljava/io/FileInputStream;->read([BII)I
+move-result v4
+:try_end_13
+    .catchall {:try_start_7 .. :try_end_13} :catchall_47
+const-string v5, "US-ASCII"
+if-gez v4, :cond_20
+:try_start_17
+new-instance p0, Ljava/lang/String;
+invoke-direct {p0, v1, v2, v3, v5}, Ljava/lang/String;-><init>([BIILjava/lang/String;)V
+:try_end_1c
+    .catchall {:try_start_17 .. :try_end_1c} :catchall_47
+invoke-virtual {v0}, Ljava/io/FileInputStream;->close()V
+return-object p0
+:cond_20
+if-eqz v4, :cond_37
+add-int/2addr v4, v3
+:goto_23
+if-ge v3, v4, :cond_35
+:try_start_25
+aget-byte v6, v1, v3
+if-ne v6, p1, :cond_32
+new-instance p0, Ljava/lang/String;
+invoke-direct {p0, v1, v2, v3, v5}, Ljava/lang/String;-><init>([BIILjava/lang/String;)V
+:try_end_2e
+    .catchall {:try_start_25 .. :try_end_2e} :catchall_47
+invoke-virtual {v0}, Ljava/io/FileInputStream;->close()V
+return-object p0
+:cond_32
+add-int/lit8 v3, v3, 0x1
+goto :goto_23
+:cond_35
+move v3, v4
+goto :goto_b
+:cond_37
+:try_start_37
+new-instance p0, Ljava/io/IOException;
+const-string p1, "empty read"
+invoke-direct {p0, p1}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+throw p0
+:cond_3f
+new-instance p0, Ljava/io/IOException;
+const-string p1, "record too long"
+invoke-direct {p0, p1}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+throw p0
+:try_end_47
+    .catchall {:try_start_37 .. :try_end_47} :catchall_47
+:catchall_47
+move-exception p0
+invoke-virtual {v0}, Ljava/io/FileInputStream;->close()V
+goto :goto_4d
+:goto_4c
+throw p0
+:goto_4d
+goto :goto_4c
+.end method
+.method static uptimeMillis(Ljava/io/File;)J
+    .registers 5
+:try_start_0
+new-instance v0, Ljava/io/File;
+const-string v1, "uptime"
+invoke-direct {v0, p0, v1}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+const/16 p0, 0x20
+invoke-static {v0, p0}, Lkr/danpung/dnative/NativeFiles;->token(Ljava/io/File;I)Ljava/lang/String;
+move-result-object p0
+invoke-static {p0}, Ljava/lang/Double;->parseDouble(Ljava/lang/String;)D
+move-result-wide v0
+:try_end_11
+    .catch Ljava/lang/Exception; {:try_start_0 .. :try_end_11} :catch_29
+const-wide/16 v2, 0x0
+cmpl-double p0, v0, v2
+if-ltz p0, :cond_29
+const-wide v2, 0x4340624dd2f1a9fcL    # 9.223372036854776E15
+cmpg-double p0, v0, v2
+if-gez p0, :cond_29
+const-wide v2, 0x408f400000000000L    # 1000.0
+mul-double v0, v0, v2
+double-to-long v0, v0
+return-wide v0
+:catch_29
+:cond_29
+const-wide/16 v0, -0x1
+return-wide v0
+.end method
+# virtual methods
+.method final bootId()Ljava/lang/String;
+    .registers 4
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+new-instance v0, Ljava/io/File;
+iget-object v1, p0, Lkr/danpung/dnative/NativeFiles;->proc:Ljava/io/File;
+const-string v2, "sys/kernel/random/boot_id"
+invoke-direct {v0, v1, v2}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+const/16 v1, 0xa
+invoke-static {v0, v1}, Lkr/danpung/dnative/NativeFiles;->token(Ljava/io/File;I)Ljava/lang/String;
+move-result-object v0
+invoke-virtual {v0}, Ljava/lang/String;->trim()Ljava/lang/String;
+move-result-object v0
+const-string v1, "[A-Za-z0-9-]+"
+invoke-virtual {v0, v1}, Ljava/lang/String;->matches(Ljava/lang/String;)Z
+move-result v1
+if-eqz v1, :cond_1c
+goto :goto_1d
+:cond_1c
+const/4 v0, 0x0
+:goto_1d
+return-object v0
+.end method
+.method final clearMarker(Ljava/lang/String;)V
+    .registers 3
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+iget-object v0, p0, Lkr/danpung/dnative/NativeFiles;->files:Ljava/io/File;
+invoke-direct {p0, v0, p1}, Lkr/danpung/dnative/NativeFiles;->path(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;
+move-result-object p1
+invoke-static {p1}, Lkr/danpung/dnative/NativeFiles;->clear(Ljava/io/File;)V
 return-void
-:cond_44
-new-instance p1, Ljava/io/IOException;
+.end method
+.method final clearMatchingGuard(Ljava/io/File;Ljava/lang/String;)V
+    .registers 5
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+if-eqz p1, :cond_31
+if-nez p2, :cond_5
+goto :goto_31
+:cond_5
+const-string v0, "lock"
+invoke-direct {p0, p1, v0}, Lkr/danpung/dnative/NativeFiles;->path(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;
+move-result-object v0
+invoke-static {v0}, Lkr/danpung/dnative/NativeFiles;->lock(Ljava/io/File;)Ljava/io/RandomAccessFile;
+move-result-object v0
+:try_start_f
+const-string v1, "sess_guard"
+invoke-direct {p0, p1, v1}, Lkr/danpung/dnative/NativeFiles;->path(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;
+move-result-object p1
+invoke-virtual {p0, p1}, Lkr/danpung/dnative/NativeFiles;->isFile(Ljava/io/File;)Z
+move-result v1
+if-eqz v1, :cond_28
+invoke-static {p1}, Lkr/danpung/dnative/NativeFiles;->receipt(Ljava/io/File;)Ljava/lang/String;
+move-result-object v1
+invoke-virtual {p2, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+move-result p2
+if-eqz p2, :cond_28
+invoke-static {p1}, Lkr/danpung/dnative/NativeFiles;->clear(Ljava/io/File;)V
+:try_end_28
+    .catchall {:try_start_f .. :try_end_28} :catchall_2c
+:cond_28
+invoke-virtual {v0}, Ljava/io/RandomAccessFile;->close()V
+return-void
+:catchall_2c
+move-exception p1
+invoke-virtual {v0}, Ljava/io/RandomAccessFile;->close()V
+throw p1
+:cond_31
+:goto_31
+return-void
+.end method
+.method final counter(Ljava/lang/String;Ljava/lang/String;)[J
+    .registers 3
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+invoke-virtual {p0, p1}, Lkr/danpung/dnative/NativeFiles;->readMarker(Ljava/lang/String;)Ljava/lang/String;
+move-result-object p1
+invoke-static {p1, p2}, Lkr/danpung/dnative/NativeFiles;->record(Ljava/lang/String;Ljava/lang/String;)[J
+move-result-object p1
+return-object p1
+.end method
+.method final fused(Ljava/lang/String;Ljava/lang/String;)Z
+    .registers 5
+new-instance v0, Ljava/io/File;
+iget-object v1, p0, Lkr/danpung/dnative/NativeFiles;->control:Ljava/io/File;
+invoke-direct {v0, v1, p1}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+invoke-virtual {v0}, Ljava/io/File;->exists()Z
+move-result p1
+if-nez p1, :cond_f
+const/4 p1, 0x0
+return p1
+:cond_f
+invoke-virtual {p0, v0}, Lkr/danpung/dnative/NativeFiles;->isFile(Ljava/io/File;)Z
+move-result p1
+if-nez p1, :cond_1a
+invoke-virtual {v0}, Ljava/io/File;->exists()Z
+move-result p1
+return p1
+:cond_1a
+invoke-static {v0, p2}, Lkr/danpung/dnative/NativeFiles;->crashFused(Ljava/io/File;Ljava/lang/String;)Z
+move-result p1
+return p1
+.end method
+.method final guardLock()Ljava/io/RandomAccessFile;
+    .registers 3
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+iget-object v0, p0, Lkr/danpung/dnative/NativeFiles;->files:Ljava/io/File;
+const-string v1, "lock"
+invoke-direct {p0, v0, v1}, Lkr/danpung/dnative/NativeFiles;->path(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;
+move-result-object v0
+invoke-static {v0}, Lkr/danpung/dnative/NativeFiles;->lock(Ljava/io/File;)Ljava/io/RandomAccessFile;
+move-result-object v0
+return-object v0
+.end method
+.method isFile(Ljava/io/File;)Z
+    .registers 2
+invoke-virtual {p1}, Ljava/io/File;->isFile()Z
+move-result p1
+return p1
+.end method
+.method monoMs()J
+    .registers 5
+invoke-static {}, Ljava/lang/System;->nanoTime()J
+move-result-wide v0
+const-wide/32 v2, 0xf4240
+div-long/2addr v0, v2
+return-wide v0
+.end method
+.method now()J
+    .registers 6
+iget-object v0, p0, Lkr/danpung/dnative/NativeFiles;->proc:Ljava/io/File;
+invoke-static {v0}, Lkr/danpung/dnative/NativeFiles;->uptimeMillis(Ljava/io/File;)J
+move-result-wide v0
+const-wide/16 v2, 0x0
+cmp-long v4, v0, v2
+if-gez v4, :cond_10
+invoke-virtual {p0}, Lkr/danpung/dnative/NativeFiles;->monoMs()J
+move-result-wide v0
+:cond_10
+return-wide v0
+.end method
+.method final off(Ljava/lang/String;)Z
+    .registers 4
+new-instance v0, Ljava/io/File;
+iget-object v1, p0, Lkr/danpung/dnative/NativeFiles;->control:Ljava/io/File;
+invoke-direct {v0, v1, p1}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+invoke-virtual {p0, v0}, Lkr/danpung/dnative/NativeFiles;->isFile(Ljava/io/File;)Z
+move-result p1
+return p1
+.end method
+.method final processName()Ljava/lang/String;
+    .registers 4
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+new-instance v0, Ljava/io/File;
+iget-object v1, p0, Lkr/danpung/dnative/NativeFiles;->proc:Ljava/io/File;
+const-string v2, "self/cmdline"
+invoke-direct {v0, v1, v2}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+const/4 v1, 0x0
+invoke-static {v0, v1}, Lkr/danpung/dnative/NativeFiles;->token(Ljava/io/File;I)Ljava/lang/String;
+move-result-object v0
+return-object v0
+.end method
+.method final readMarker(Ljava/lang/String;)Ljava/lang/String;
+    .registers 3
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+iget-object v0, p0, Lkr/danpung/dnative/NativeFiles;->files:Ljava/io/File;
+invoke-direct {p0, v0, p1}, Lkr/danpung/dnative/NativeFiles;->path(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;
+move-result-object p1
+invoke-virtual {p0, p1}, Lkr/danpung/dnative/NativeFiles;->isFile(Ljava/io/File;)Z
+move-result v0
+if-eqz v0, :cond_11
+invoke-static {p1}, Lkr/danpung/dnative/NativeFiles;->receipt(Ljava/io/File;)Ljava/lang/String;
+move-result-object p1
+goto :goto_13
+:cond_11
+const-string p1, ""
+:goto_13
+return-object p1
+.end method
+.method replace(Ljava/io/File;Ljava/io/File;)Z
+    .registers 3
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+invoke-virtual {p1, p2}, Ljava/io/File;->renameTo(Ljava/io/File;)Z
+move-result p1
+return p1
+.end method
+.method final writeMarker(Ljava/lang/String;Ljava/lang/String;)V
+    .registers 5
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/io/IOException;
+        }
+    .end annotation
+iget-object v0, p0, Lkr/danpung/dnative/NativeFiles;->files:Ljava/io/File;
+invoke-direct {p0, v0, p1}, Lkr/danpung/dnative/NativeFiles;->path(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;
+move-result-object v0
+invoke-static {v0, p2}, Lkr/danpung/dnative/NativeFiles;->stage(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;
+move-result-object p2
+invoke-virtual {p0, p2, v0}, Lkr/danpung/dnative/NativeFiles;->replace(Ljava/io/File;Ljava/io/File;)Z
+move-result p2
+if-eqz p2, :cond_11
+return-void
+:cond_11
+new-instance p2, Ljava/io/IOException;
 new-instance v0, Ljava/lang/StringBuilder;
 const-string v1, "rename "
 invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-invoke-virtual {v0, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
 invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-move-result-object p0
-invoke-direct {p1, p0}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
-throw p1
-:catchall_58
-move-exception p0
-invoke-virtual {v1}, Ljava/io/FileOutputStream;->close()V
-throw p0
+move-result-object p1
+invoke-direct {p2, p1}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+throw p2
 .end method
-N Lkr/danpung/usbexisting/ApLease; kr/danpung/usbexisting/ApLease.smali 845
+N Lkr/danpung/usbexisting/ApLease; kr/danpung/usbexisting/ApLease.smali 797
 .class public final Lkr/danpung/usbexisting/ApLease;
 .super Ljava/lang/Object;
 # static fields
@@ -5831,31 +5814,6 @@ return-object v0
 :goto_b4
 return-object v1
 .end method
-.method public static gate(Ljava/lang/String;J)[J
-    .registers 10
-invoke-static {p0, p1, p2}, Lkr/danpung/usbexisting/ApLease;->discovery(Ljava/lang/String;J)[J
-move-result-object p0
-if-eqz p0, :cond_1f
-const/4 p1, 0x2
-aget-wide v0, p0, p1
-const-wide/16 v2, 0x0
-cmp-long p2, v0, v2
-if-lez p2, :cond_1f
-const/4 p2, 0x0
-aget-wide v2, p0, p2
-const/4 v4, 0x1
-aget-wide v5, p0, v4
-const/4 p0, 0x3
-new-array p0, p0, [J
-aput-wide v2, p0, p2
-aput-wide v5, p0, v4
-aput-wide v0, p0, p1
-goto :goto_20
-:cond_1f
-const/4 p0, 0x0
-:goto_20
-return-object p0
-.end method
 .method private static hostIpv4(Ljava/lang/String;I)Z
     .registers 10
 const/4 v0, 0x0
@@ -6055,29 +6013,6 @@ goto :goto_14
 const/4 p0, 0x0
 :goto_14
 return p0
-.end method
-.method public static read(Ljava/io/InputStream;IJ)Lkr/danpung/usbexisting/ApLease;
-    .registers 4
-    .annotation system Ldalvik/annotation/Throws;
-        value = {
-            Ljava/io/IOException;
-        }
-    .end annotation
-invoke-static {p0, p1}, Lkr/danpung/usbexisting/ApLease;->parse(Ljava/io/InputStream;I)Lkr/danpung/usbexisting/ApLease;
-move-result-object p0
-if-eqz p0, :cond_15
-invoke-virtual {p0, p2, p3}, Lkr/danpung/usbexisting/ApLease;->fresh(J)Z
-move-result p1
-if-eqz p1, :cond_d
-goto :goto_15
-:cond_d
-new-instance p0, Ljava/io/IOException;
-const-string p1, "provider lease rejected"
-invoke-direct {p0, p1}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
-throw p0
-:cond_15
-:goto_15
-return-object p0
 .end method
 .method private static utf(Ljava/io/DataInputStream;I[BLjava/io/DataInputStream;)Ljava/lang/String;
     .registers 6
@@ -6700,7 +6635,7 @@ iput-object p2, p0, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->o
 iput-wide p3, p0, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->token:J
 return-void
 .end method
-N Lkr/danpung/usbexisting/DanpungExistingAp; kr/danpung/usbexisting/DanpungExistingAp.smali 2538
+N Lkr/danpung/usbexisting/DanpungExistingAp; kr/danpung/usbexisting/DanpungExistingAp.smali 2291
 .class public final Lkr/danpung/usbexisting/DanpungExistingAp;
 .super Ljava/lang/Object;
 # annotations
@@ -6714,17 +6649,19 @@ N Lkr/danpung/usbexisting/DanpungExistingAp; kr/danpung/usbexisting/DanpungExist
 # static fields
 .field private static final AAVER_LOCK:Ljava/lang/Object;
 .field private static final AAVER_TAG:Ljava/lang/String; = "DanpungPPSwitch"
-.field private static final AA_VERSION_RETRY_DEADLINE_MS:J = 0x7d0L
-.field private static final AA_VERSION_RETRY_DELAY_MS:J = 0x64L
 .field private static final AP_TAG:Ljava/lang/String; = "DanpungExistingAp"
-.field private static final BUILTIN_FIX_COOLDOWN_MS:J = 0xea60L
-.field private static final BUILTIN_FIX_MAX:I = 0x3
 .field static final CONNECTIVITY_IE:Ljava/lang/String; = "0000020021"
 .field private static final GPM:Ljava/lang/String; = "com.google.android.projection."
-.field private static final IAP_RETRY_DELAY_MS:J = 0x4bL
-.field private static final IAP_RETRY_MAX:I = 0x8
+.field private static final NO_TYPES:[Ljava/lang/Class;
+    .annotation system Ldalvik/annotation/Signature;
+        value = {
+            "[",
+            "Ljava/lang/Class<",
+            "*>;"
+        }
+    .end annotation
+.end field
 .field static final PP_SWITCH:Ljava/lang/String; = "kr.danpung.usbexisting.DanpungPendingSwitch"
-.field private static final RETRY_MS:J = 0x2710L
 .field private static aaverSeq:I
 .field private static volatile attached:J
 .field private static builtInFixAt:J
@@ -6828,6 +6765,9 @@ invoke-direct {v0}, Ljava/lang/Object;-><init>()V
 sput-object v0, Lkr/danpung/usbexisting/DanpungExistingAp;->AAVER_LOCK:Ljava/lang/Object;
 const-wide/16 v0, -0x1
 sput-wide v0, Lkr/danpung/usbexisting/DanpungExistingAp;->builtInSkipLoggedAt:J
+const/4 v0, 0x0
+new-array v0, v0, [Ljava/lang/Class;
+sput-object v0, Lkr/danpung/usbexisting/DanpungExistingAp;->NO_TYPES:[Ljava/lang/Class;
 return-void
 .end method
 .method private constructor <init>()V
@@ -7373,12 +7313,12 @@ return-object v4
 const-string v0, "apMode"
 sget-object v1, Lkr/danpung/usbexisting/DanpungExistingAp;->contextParamType:Ljava/lang/Class;
 const/4 v2, -0x1
-if-eqz p0, :cond_9e
-if-eqz v1, :cond_9e
+if-eqz p0, :cond_9a
+if-eqz v1, :cond_9a
 invoke-virtual {v1, p0}, Ljava/lang/Class;->isInstance(Ljava/lang/Object;)Z
 move-result v1
 if-nez v1, :cond_11
-goto/16 :goto_9e
+goto/16 :goto_9a
 :cond_11
 :try_start_11
 const-string v1, "getSystemService"
@@ -7396,13 +7336,11 @@ if-nez p0, :cond_28
 return v2
 :cond_28
 const-string v1, "getWifiApConfiguration"
-new-array v4, v6, [Ljava/lang/Class;
-new-array v5, v6, [Ljava/lang/Object;
-invoke-static {p0, v1, v4, v5}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
+invoke-static {p0, v1}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
 move-result-object v1
-if-nez v1, :cond_35
+if-nez v1, :cond_31
 return v2
-:cond_35
+:cond_31
 const-string v4, "wifi.info.auth"
 invoke-static {v4}, Lkr/danpung/usbexisting/DanpungExistingAp;->apProp(Ljava/lang/String;)Ljava/lang/String;
 move-result-object v4
@@ -7414,77 +7352,91 @@ invoke-static {v7}, Lkr/danpung/usbexisting/DanpungExistingAp;->apProp(Ljava/lan
 move-result-object v7
 invoke-static {v1, v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->apHas(Ljava/lang/Object;Ljava/lang/String;)Z
 move-result v8
-if-eqz v8, :cond_56
+if-eqz v8, :cond_52
 invoke-static {v1, v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->apInt(Ljava/lang/Object;Ljava/lang/String;)I
 move-result v0
 const/4 v8, 0x2
-if-eq v0, v8, :cond_56
+if-eq v0, v8, :cond_52
 const/4 v0, 0x1
-goto :goto_57
-:cond_56
+goto :goto_53
+:cond_52
 const/4 v0, 0x0
-:goto_57
+:goto_53
 invoke-virtual {v4}, Ljava/lang/String;->length()I
 move-result v8
-if-gtz v8, :cond_6c
+if-gtz v8, :cond_68
 invoke-virtual {v5}, Ljava/lang/String;->length()I
 move-result v8
-if-lez v8, :cond_6a
+if-lez v8, :cond_66
 invoke-virtual {v7}, Ljava/lang/String;->length()I
 move-result v8
-if-lez v8, :cond_6a
-goto :goto_6c
-:cond_6a
+if-lez v8, :cond_66
+goto :goto_68
+:cond_66
 const/4 v8, 0x0
-goto :goto_6d
-:cond_6c
-:goto_6c
+goto :goto_69
+:cond_68
+:goto_68
 const/4 v8, 0x1
-:goto_6d
-if-eqz v0, :cond_7a
-if-nez v8, :cond_7a
+:goto_69
+if-eqz v0, :cond_76
+if-nez v8, :cond_76
 const-string v0, "vendorSpecific"
 invoke-static {v1, v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->apRaw(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
 move-result-object v0
-if-eqz v0, :cond_7a
+if-eqz v0, :cond_76
 return v2
-:cond_7a
+:cond_76
 invoke-static {p0, v1, v4, v5, v7}, Lkr/danpung/usbexisting/DanpungExistingAp;->builtInCredentials(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;
 move-result-object p0
-if-eqz p0, :cond_9e
+if-eqz p0, :cond_9a
 aget-object v0, p0, v6
-if-eqz v0, :cond_9e
+if-eqz v0, :cond_9a
 aget-object v0, p0, v3
-if-nez v0, :cond_89
-goto :goto_9e
-:cond_89
+if-nez v0, :cond_85
+goto :goto_9a
+:cond_85
 const-string v0, "wifi.info.channel"
 invoke-static {v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->apProp(Ljava/lang/String;)Ljava/lang/String;
 move-result-object v0
-:try_end_8f
-    .catch Ljava/lang/Exception; {:try_start_11 .. :try_end_8f} :catch_9e
-:try_start_8f
+:try_end_8b
+    .catch Ljava/lang/Exception; {:try_start_11 .. :try_end_8b} :catch_9a
+:try_start_8b
 invoke-static {v1, v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->builtInChannel(Ljava/lang/Object;Ljava/lang/String;)I
 move-result v0
-:try_end_93
-    .catch Ljava/lang/RuntimeException; {:try_start_8f .. :try_end_93} :catch_94
-    .catch Ljava/lang/Exception; {:try_start_8f .. :try_end_93} :catch_9e
-goto :goto_95
-:catch_94
+:try_end_8f
+    .catch Ljava/lang/RuntimeException; {:try_start_8b .. :try_end_8f} :catch_90
+    .catch Ljava/lang/Exception; {:try_start_8b .. :try_end_8f} :catch_9a
+goto :goto_91
+:catch_90
 const/4 v0, 0x0
-:goto_95
-:try_start_95
+:goto_91
+:try_start_91
 aget-object v1, p0, v6
 aput-object v1, p1, v6
 aget-object p0, p0, v3
 aput-object p0, p1, v3
-:try_end_9d
-    .catch Ljava/lang/Exception; {:try_start_95 .. :try_end_9d} :catch_9e
+:try_end_99
+    .catch Ljava/lang/Exception; {:try_start_91 .. :try_end_99} :catch_9a
 return v0
-:catch_9e
-:cond_9e
-:goto_9e
+:catch_9a
+:cond_9a
+:goto_9a
 return v2
+.end method
+.method private static call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
+    .registers 4
+    .annotation system Ldalvik/annotation/Throws;
+        value = {
+            Ljava/lang/Exception;
+        }
+    .end annotation
+sget-object v0, Lkr/danpung/usbexisting/DanpungExistingAp;->NO_TYPES:[Ljava/lang/Class;
+move-object v1, v0
+check-cast v1, [Ljava/lang/Object;
+invoke-static {p0, p1, v0, v1}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
+move-result-object p0
+return-object p0
 .end method
 .method private static varargs call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
     .registers 5
@@ -7684,169 +7636,6 @@ return-void
 move-exception p0
 monitor-exit v0
 throw p0
-.end method
-.method public static dipoOwn()Z
-    .registers 14
-const/4 v0, 0x4
-const/4 v1, 0x0
-invoke-static {v0, v1}, Lkr/danpung/usbexisting/DanpungExistingAp;->snapshotBinding(ILjava/lang/Object;)Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;
-move-result-object v0
-const/4 v2, 0x0
-if-nez v0, :cond_a
-return v2
-:cond_a
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->current()Lkr/danpung/usbexisting/ApLease;
-move-result-object v3
-const-wide/16 v4, 0x1
-const-wide/16 v6, 0x0
-const/4 v8, 0x1
-if-eqz v3, :cond_30
-const-class v3, Lkr/danpung/usbexisting/DanpungExistingAp;
-monitor-enter v3
-:try_start_18
-invoke-static {v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->bindingCurrentLocked(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)Z
-move-result v0
-if-eqz v0, :cond_2b
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipo:Z
-sput-object v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoOwner:Ljava/lang/ref/WeakReference;
-sput-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoTok:J
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoDispatching:Z
-sget-wide v0, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-add-long/2addr v0, v4
-sput-wide v0, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-:cond_2b
-monitor-exit v3
-return v8
-:catchall_2d
-move-exception v0
-monitor-exit v3
-:try_end_2f
-    .catchall {:try_start_18 .. :try_end_2f} :catchall_2d
-throw v0
-:cond_30
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->state()I
-move-result v3
-if-ne v3, v8, :cond_51
-const-class v9, Lkr/danpung/usbexisting/DanpungExistingAp;
-monitor-enter v9
-:try_start_39
-invoke-static {v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->bindingCurrentLocked(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)Z
-move-result v0
-if-eqz v0, :cond_4c
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipo:Z
-sput-object v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoOwner:Ljava/lang/ref/WeakReference;
-sput-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoTok:J
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoDispatching:Z
-sget-wide v0, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-add-long/2addr v0, v4
-sput-wide v0, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-:cond_4c
-monitor-exit v9
-return v8
-:catchall_4e
-move-exception v0
-monitor-exit v9
-:try_end_50
-    .catchall {:try_start_39 .. :try_end_50} :catchall_4e
-throw v0
-:cond_51
-const/4 v9, 0x2
-if-eq v3, v9, :cond_7c
-const/4 v9, 0x3
-if-ne v3, v9, :cond_58
-goto :goto_7c
-:cond_58
-const-class v9, Lkr/danpung/usbexisting/DanpungExistingAp;
-monitor-enter v9
-:try_start_5b
-invoke-static {v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->bindingCurrentLocked(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)Z
-move-result v8
-if-nez v8, :cond_63
-monitor-exit v9
-return v2
-:cond_63
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipo:Z
-sput-object v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoOwner:Ljava/lang/ref/WeakReference;
-sput-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoTok:J
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoDispatching:Z
-sget-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-add-long/2addr v6, v4
-sput-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-monitor-exit v9
-:try_end_71
-    .catchall {:try_start_5b .. :try_end_71} :catchall_79
-if-nez v3, :cond_78
-iget-object v1, v0, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->wake:Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake;
-invoke-virtual {v1, v0}, Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake;->onStock(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)V
-:cond_78
-return v2
-:catchall_79
-move-exception v0
-:try_start_7a
-monitor-exit v9
-:try_end_7b
-    .catchall {:try_start_7a .. :try_end_7b} :catchall_79
-throw v0
-:cond_7c
-:goto_7c
-const-class v3, Lkr/danpung/usbexisting/DanpungExistingAp;
-monitor-enter v3
-:try_start_7f
-invoke-static {v0}, Lkr/danpung/usbexisting/DanpungExistingAp;->bindingCurrentLocked(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)Z
-move-result v9
-if-nez v9, :cond_87
-monitor-exit v3
-return v8
-:cond_87
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->now()J
-move-result-wide v9
-sget-boolean v11, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipo:Z
-if-eqz v11, :cond_95
-sget-wide v11, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoDeadline:J
-cmp-long v13, v9, v11
-if-lez v13, :cond_9a
-:cond_95
-const-wide/16 v11, 0x2710
-add-long/2addr v9, v11
-sput-wide v9, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoDeadline:J
-:cond_9a
-sput-boolean v8, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipo:Z
-new-instance v9, Ljava/lang/ref/WeakReference;
-iget-object v10, v0, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->owner:Ljava/lang/Object;
-invoke-direct {v9, v10}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
-sput-object v9, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoOwner:Ljava/lang/ref/WeakReference;
-iget-wide v9, v0, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->token:J
-sput-wide v9, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoTok:J
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoDispatching:Z
-sget-wide v9, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-add-long/2addr v9, v4
-sput-wide v9, Lkr/danpung/usbexisting/DanpungExistingAp;->dipoRequestSeq:J
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->state()I
-move-result v0
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->current()Lkr/danpung/usbexisting/ApLease;
-move-result-object v4
-if-nez v4, :cond_c3
-if-ne v0, v8, :cond_bd
-goto :goto_c3
-:cond_bd
-if-nez v0, :cond_c9
-invoke-static {}, Lkr/danpung/usbexisting/DanpungExistingAp;->signalPending()V
-goto :goto_c9
-:cond_c3
-:goto_c3
-sput-boolean v2, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipo:Z
-sput-object v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoOwner:Ljava/lang/ref/WeakReference;
-sput-wide v6, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingDipoTok:J
-:cond_c9
-:goto_c9
-monitor-exit v3
-return v8
-:catchall_cb
-move-exception v0
-monitor-exit v3
-:try_end_cd
-    .catchall {:try_start_7f .. :try_end_cd} :catchall_cb
-throw v0
 .end method
 .method private static dispatchIapLocked(Ljava/lang/Object;JJ)V
     .registers 17
@@ -8148,103 +7937,6 @@ invoke-static {}, Lkr/danpung/usbexisting/DanpungExistingAp;->latchPpSwitchBroke
 :goto_5e
 return-void
 .end method
-.method public static ppTurnOn()Z
-    .registers 12
-const/4 v0, 0x2
-const/4 v1, 0x0
-invoke-static {v0, v1}, Lkr/danpung/usbexisting/DanpungExistingAp;->snapshotBinding(ILjava/lang/Object;)Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;
-move-result-object v2
-const/4 v3, 0x0
-if-nez v2, :cond_a
-return v3
-:cond_a
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->state()I
-move-result v4
-const-wide/16 v5, 0x1
-const/4 v7, 0x1
-if-eq v4, v7, :cond_36
-if-eq v4, v0, :cond_36
-const/4 v0, 0x3
-if-ne v4, v0, :cond_19
-goto :goto_36
-:cond_19
-const-class v0, Lkr/danpung/usbexisting/DanpungExistingAp;
-monitor-enter v0
-:try_start_1c
-invoke-static {v2}, Lkr/danpung/usbexisting/DanpungExistingAp;->bindingCurrentLocked(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)Z
-move-result v2
-if-eqz v2, :cond_31
-sput-boolean v3, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPp:Z
-sput-object v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPpOwner:Ljava/lang/ref/WeakReference;
-const-wide/16 v1, 0x0
-sput-wide v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPpTok:J
-sput-boolean v3, Lkr/danpung/usbexisting/DanpungExistingAp;->ppDispatching:Z
-sget-wide v1, Lkr/danpung/usbexisting/DanpungExistingAp;->ppRequestSeq:J
-add-long/2addr v1, v5
-sput-wide v1, Lkr/danpung/usbexisting/DanpungExistingAp;->ppRequestSeq:J
-:cond_31
-monitor-exit v0
-return v3
-:catchall_33
-move-exception v1
-monitor-exit v0
-:try_end_35
-    .catchall {:try_start_1c .. :try_end_35} :catchall_33
-throw v1
-:cond_36
-:goto_36
-const-class v0, Lkr/danpung/usbexisting/DanpungExistingAp;
-monitor-enter v0
-:try_start_39
-invoke-static {v2}, Lkr/danpung/usbexisting/DanpungExistingAp;->bindingCurrentLocked(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)Z
-move-result v1
-if-nez v1, :cond_41
-monitor-exit v0
-return v7
-:cond_41
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->now()J
-move-result-wide v8
-sget-boolean v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPp:Z
-if-eqz v1, :cond_4f
-sget-wide v10, Lkr/danpung/usbexisting/DanpungExistingAp;->ppDeadline:J
-cmp-long v1, v8, v10
-if-lez v1, :cond_54
-:cond_4f
-const-wide/16 v10, 0x2710
-add-long/2addr v8, v10
-sput-wide v8, Lkr/danpung/usbexisting/DanpungExistingAp;->ppDeadline:J
-:cond_54
-sput-boolean v7, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPp:Z
-new-instance v1, Ljava/lang/ref/WeakReference;
-iget-object v8, v2, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->owner:Ljava/lang/Object;
-invoke-direct {v1, v8}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
-sput-object v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPpOwner:Ljava/lang/ref/WeakReference;
-iget-wide v1, v2, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->token:J
-sput-wide v1, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingPpTok:J
-sput-boolean v3, Lkr/danpung/usbexisting/DanpungExistingAp;->ppDispatching:Z
-sget-wide v1, Lkr/danpung/usbexisting/DanpungExistingAp;->ppRequestSeq:J
-add-long/2addr v1, v5
-sput-wide v1, Lkr/danpung/usbexisting/DanpungExistingAp;->ppRequestSeq:J
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->state()I
-move-result v1
-if-eq v4, v7, :cond_7a
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->current()Lkr/danpung/usbexisting/ApLease;
-move-result-object v2
-if-nez v2, :cond_7a
-if-eq v1, v7, :cond_7a
-if-nez v1, :cond_7d
-:cond_7a
-invoke-static {}, Lkr/danpung/usbexisting/DanpungExistingAp;->signalPending()V
-:cond_7d
-monitor-exit v0
-return v7
-:catchall_7f
-move-exception v1
-monitor-exit v0
-:try_end_81
-    .catchall {:try_start_39 .. :try_end_81} :catchall_7f
-throw v1
-.end method
 .method private static recycleQuietly(Landroid/os/Message;)V
     .registers 5
 if-nez p0, :cond_3
@@ -8525,17 +8217,17 @@ return-void
 move-object/from16 v0, p1
 move-object/from16 v1, p2
 const/4 v2, 0x2
-const/4 v3, 0x1
-const/4 v4, 0x0
+const/4 v3, 0x0
+const/4 v4, 0x1
 if-nez v1, :cond_30
 new-array v5, v2, [Ljava/lang/String;
 invoke-static {v0, v5}, Lkr/danpung/usbexisting/DanpungExistingAp;->builtInIap2(Ljava/lang/Object;[Ljava/lang/String;)I
 move-result v6
 if-gez v6, :cond_12
-return v4
+return v3
 :cond_12
-aget-object v7, v5, v4
-aget-object v5, v5, v3
+aget-object v7, v5, v3
+aget-object v5, v5, v4
 invoke-static {}, Lkr/danpung/usbexisting/DanpungExistingAp;->aaverLogEnabled()Z
 move-result v8
 if-eqz v8, :cond_36
@@ -8570,451 +8262,447 @@ xor-int/lit8 v0, v8, 0x1
 monitor-exit v9
 return v0
 :cond_48
-sput-boolean v4, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingIap:Z
+sput-boolean v3, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingIap:Z
 const/4 v10, 0x0
 sput-object v10, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingIapOwner:Ljava/lang/ref/WeakReference;
 const-wide/16 v11, 0x0
 sput-wide v11, Lkr/danpung/usbexisting/DanpungExistingAp;->pendingIapTok:J
-sput-boolean v4, Lkr/danpung/usbexisting/DanpungExistingAp;->iapDispatching:Z
+sput-boolean v3, Lkr/danpung/usbexisting/DanpungExistingAp;->iapDispatching:Z
 sget-wide v13, Lkr/danpung/usbexisting/DanpungExistingAp;->iapRequestSeq:J
 const-wide/16 v15, 0x1
 add-long/2addr v13, v15
 sput-wide v13, Lkr/danpung/usbexisting/DanpungExistingAp;->iapRequestSeq:J
 monitor-exit v9
 :try_end_5b
-    .catchall {:try_start_3e .. :try_end_5b} :catchall_28c
+    .catchall {:try_start_3e .. :try_end_5b} :catchall_281
 invoke-static/range {p1 .. p1}, Lkr/danpung/usbexisting/IapNativeHealth;->directory(Ljava/lang/Object;)Ljava/io/File;
 move-result-object v9
 invoke-static {}, Lkr/danpung/usbexisting/IapNativeHealth;->generation()Ljava/lang/String;
 move-result-object v13
-:try_start_63
-new-array v14, v4, [Ljava/lang/Class;
-new-array v15, v4, [Ljava/lang/Object;
-:try_end_67
-    .catchall {:try_start_63 .. :try_end_67} :catchall_233
-move-object/from16 v10, p3
-:try_start_69
-invoke-static {v0, v10, v14, v15}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
-move-result-object v10
-if-nez v10, :cond_72
+move-object/from16 v14, p3
+:try_start_65
+invoke-static {v0, v14}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
+move-result-object v14
+if-nez v14, :cond_6e
 xor-int/lit8 v0, v8, 0x1
 return v0
-:cond_72
+:cond_6e
 invoke-virtual/range {p1 .. p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
-move-result-object v14
-invoke-virtual {v14}, Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;
-move-result-object v14
-const-string v15, "com.tcc.iap2.Iap2NotiMsg"
-invoke-static {v14, v15}, Lkr/danpung/usbexisting/DanpungExistingAp;->type(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;
-move-result-object v14
-invoke-virtual {v14}, Ljava/lang/Class;->newInstance()Ljava/lang/Object;
-move-result-object v14
+move-result-object v15
+invoke-virtual {v15}, Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;
+move-result-object v15
+:try_end_76
+    .catchall {:try_start_65 .. :try_end_76} :catchall_226
+:try_start_76
+const-string v10, "com.tcc.iap2.Iap2NotiMsg"
+invoke-static {v15, v10}, Lkr/danpung/usbexisting/DanpungExistingAp;->type(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;
+move-result-object v10
+invoke-virtual {v10}, Ljava/lang/Class;->newInstance()Ljava/lang/Object;
+move-result-object v10
 const-string v15, "getItemGroup"
-new-array v11, v4, [Ljava/lang/Class;
-new-array v12, v4, [Ljava/lang/Object;
-invoke-static {v14, v15, v11, v12}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
-move-result-object v11
-const-string v12, "addObject"
-const/4 v15, 0x3
-new-array v2, v15, [Ljava/lang/Class;
-sget-object v18, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
-aput-object v18, v2, v4
+invoke-static {v10, v15}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
+move-result-object v15
+const-string v11, "addObject"
+const/4 v12, 0x3
+new-array v2, v12, [Ljava/lang/Class;
 sget-object v18, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
 aput-object v18, v2, v3
+sget-object v18, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+aput-object v18, v2, v4
 const-class v18, [Ljava/lang/String;
 const/16 v17, 0x2
 aput-object v18, v2, v17
-new-array v4, v15, [Ljava/lang/Object;
-invoke-static {v3}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+new-array v3, v12, [Ljava/lang/Object;
+invoke-static {v4}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
 move-result-object v19
 const/16 v18, 0x0
-aput-object v19, v4, v18
+aput-object v19, v3, v18
 const/16 v19, 0xa
 invoke-static/range {v19 .. v19}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
 move-result-object v20
-aput-object v20, v4, v3
-new-array v15, v3, [Ljava/lang/String;
-aput-object v7, v15, v18
+aput-object v20, v3, v4
+new-array v12, v4, [Ljava/lang/String;
+aput-object v7, v12, v18
 const/4 v7, 0x2
-aput-object v15, v4, v7
-invoke-static {v11, v12, v2, v4}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
+aput-object v12, v3, v7
+invoke-static {v15, v11, v2, v3}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
 const-string v2, "addObject"
-const/4 v4, 0x3
-new-array v7, v4, [Ljava/lang/Class;
-sget-object v4, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
-const/4 v12, 0x0
-aput-object v4, v7, v12
-sget-object v4, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
-aput-object v4, v7, v3
-const-class v4, [Ljava/lang/String;
-const/4 v12, 0x2
-aput-object v4, v7, v12
-const/4 v4, 0x3
-new-array v15, v4, [Ljava/lang/Object;
-invoke-static {v12}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
-move-result-object v4
-const/4 v12, 0x0
-aput-object v4, v15, v12
+const/4 v3, 0x3
+new-array v7, v3, [Ljava/lang/Class;
+sget-object v3, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+const/4 v11, 0x0
+aput-object v3, v7, v11
+sget-object v3, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+aput-object v3, v7, v4
+const-class v3, [Ljava/lang/String;
+const/4 v11, 0x2
+aput-object v3, v7, v11
+const/4 v3, 0x3
+new-array v12, v3, [Ljava/lang/Object;
+invoke-static {v11}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+move-result-object v3
+const/4 v11, 0x0
+aput-object v3, v12, v11
 invoke-static/range {v19 .. v19}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
-move-result-object v4
-aput-object v4, v15, v3
-new-array v4, v3, [Ljava/lang/String;
-aput-object v5, v4, v12
+move-result-object v3
+aput-object v3, v12, v4
+new-array v3, v4, [Ljava/lang/String;
+aput-object v5, v3, v11
 const/4 v5, 0x2
-aput-object v4, v15, v5
-invoke-static {v11, v2, v7, v15}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
+aput-object v3, v12, v5
+invoke-static {v15, v2, v7, v12}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
 const-string v2, "addObject"
-const/4 v4, 0x3
-new-array v5, v4, [Ljava/lang/Class;
-sget-object v4, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+const/4 v3, 0x3
+new-array v5, v3, [Ljava/lang/Class;
+sget-object v3, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
 const/4 v7, 0x0
-aput-object v4, v5, v7
-sget-object v4, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
-aput-object v4, v5, v3
-const-class v4, [I
+aput-object v3, v5, v7
+sget-object v3, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+aput-object v3, v5, v4
+const-class v3, [I
 const/4 v7, 0x2
-aput-object v4, v5, v7
-const/4 v4, 0x3
-new-array v7, v4, [Ljava/lang/Object;
-invoke-static {v4}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
-move-result-object v12
-const/4 v4, 0x0
-aput-object v12, v7, v4
-const/16 v4, 0x8
-invoke-static {v4}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
-move-result-object v4
-aput-object v4, v7, v3
-const/4 v4, 0x2
-filled-new-array {v4}, [I
-move-result-object v12
-aput-object v12, v7, v4
-invoke-static {v11, v2, v5, v7}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
-if-nez v1, :cond_120
-if-lez v6, :cond_11e
-goto :goto_120
-:cond_11e
+aput-object v3, v5, v7
+const/4 v3, 0x3
+new-array v7, v3, [Ljava/lang/Object;
+invoke-static {v3}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+move-result-object v11
+const/4 v3, 0x0
+aput-object v11, v7, v3
+const/16 v3, 0x8
+invoke-static {v3}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+move-result-object v3
+aput-object v3, v7, v4
+const/4 v3, 0x2
+filled-new-array {v3}, [I
+move-result-object v11
+aput-object v11, v7, v3
+invoke-static {v15, v2, v5, v7}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
+if-nez v1, :cond_118
+if-lez v6, :cond_116
+goto :goto_118
+:cond_116
 const/4 v7, 0x2
-goto :goto_14e
-:cond_120
-:goto_120
+goto :goto_146
+:cond_118
+:goto_118
 const-string v2, "addObject"
-const/4 v4, 0x3
-new-array v5, v4, [Ljava/lang/Class;
-sget-object v4, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+const/4 v3, 0x3
+new-array v5, v3, [Ljava/lang/Class;
+sget-object v3, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
 const/4 v7, 0x0
-aput-object v4, v5, v7
-sget-object v4, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
-aput-object v4, v5, v3
-const-class v4, [I
+aput-object v3, v5, v7
+sget-object v3, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+aput-object v3, v5, v4
+const-class v3, [I
 const/4 v7, 0x2
-aput-object v4, v5, v7
-const/4 v4, 0x3
-new-array v4, v4, [Ljava/lang/Object;
+aput-object v3, v5, v7
+const/4 v3, 0x3
+new-array v3, v3, [Ljava/lang/Object;
 const/4 v7, 0x4
 invoke-static {v7}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
-move-result-object v12
-const/4 v15, 0x0
-aput-object v12, v4, v15
+move-result-object v11
+const/4 v12, 0x0
+aput-object v11, v3, v12
 invoke-static {v7}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
 move-result-object v7
-aput-object v7, v4, v3
+aput-object v7, v3, v4
 filled-new-array {v6}, [I
 move-result-object v6
 const/4 v7, 0x2
-aput-object v6, v4, v7
-invoke-static {v11, v2, v5, v4}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
-:goto_14e
+aput-object v6, v3, v7
+invoke-static {v15, v2, v5, v3}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
+:goto_146
 invoke-static {}, Landroid/os/Parcel;->obtain()Landroid/os/Parcel;
 move-result-object v2
-:try_end_152
-    .catchall {:try_start_69 .. :try_end_152} :catchall_22e
-:try_start_152
-const-string v4, "writeToParcel"
+:try_end_14a
+    .catchall {:try_start_76 .. :try_end_14a} :catchall_221
+:try_start_14a
+const-string v3, "writeToParcel"
 new-array v5, v7, [Ljava/lang/Class;
 const-class v6, Landroid/os/Parcel;
 const/4 v11, 0x0
 aput-object v6, v5, v11
 sget-object v6, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
-aput-object v6, v5, v3
+aput-object v6, v5, v4
 new-array v6, v7, [Ljava/lang/Object;
 aput-object v2, v6, v11
 invoke-static {v11}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
 move-result-object v7
-aput-object v7, v6, v3
-invoke-static {v14, v4, v5, v6}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
-:try_end_16c
-    .catchall {:try_start_152 .. :try_end_16c} :catchall_22a
-if-eqz v1, :cond_17e
-:try_start_16e
+aput-object v7, v6, v4
+invoke-static {v10, v3, v5, v6}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
+:try_end_164
+    .catchall {:try_start_14a .. :try_end_164} :catchall_21d
+if-eqz v1, :cond_176
+:try_start_166
 invoke-static/range {p2 .. p2}, Lkr/danpung/usbexisting/ExistingApClient;->current(Lkr/danpung/usbexisting/ApLease;)Z
-move-result v4
-:try_end_172
-    .catchall {:try_start_16e .. :try_end_172} :catchall_17a
-if-nez v4, :cond_17e
-if-eqz v2, :cond_179
+move-result v3
+:try_end_16a
+    .catchall {:try_start_166 .. :try_end_16a} :catchall_172
+if-nez v3, :cond_176
+if-eqz v2, :cond_171
 invoke-virtual {v2}, Landroid/os/Parcel;->recycle()V
-:cond_179
-return v3
-:catchall_17a
+:cond_171
+return v4
+:catchall_172
 move-exception v0
 move-object v10, v2
-goto/16 :goto_235
-:cond_17e
-:try_start_17e
+goto/16 :goto_228
+:cond_176
+:try_start_176
 invoke-virtual/range {p1 .. p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
-move-result-object v4
+move-result-object v3
 const-string v5, "Iap2WiFiAccessoryConfigInformation"
 const/4 v6, 0x2
 new-array v7, v6, [Ljava/lang/Class;
 sget-object v6, Ljava/lang/Long;->TYPE:Ljava/lang/Class;
-const/4 v11, 0x0
-aput-object v6, v7, v11
+const/4 v10, 0x0
+aput-object v6, v7, v10
 const-class v6, Landroid/os/Parcel;
-aput-object v6, v7, v3
-invoke-virtual {v4, v5, v7}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
-move-result-object v4
+aput-object v6, v7, v4
+invoke-virtual {v3, v5, v7}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+move-result-object v3
 invoke-static {v9, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->begin(Ljava/io/File;Ljava/lang/String;)V
-:try_end_197
-    .catchall {:try_start_17e .. :try_end_197} :catchall_22a
-:try_start_197
-monitor-enter v10
-:try_end_198
-    .catchall {:try_start_197 .. :try_end_198} :catchall_225
-const/4 v5, 0x0
-:try_start_199
-new-array v6, v5, [Ljava/lang/Class;
-new-array v7, v5, [Ljava/lang/Object;
+:try_end_18f
+    .catchall {:try_start_176 .. :try_end_18f} :catchall_21d
+:try_start_18f
+monitor-enter v14
+:try_end_190
+    .catchall {:try_start_18f .. :try_end_190} :catchall_218
 move-object/from16 v5, p4
-invoke-static {v0, v5, v6, v7}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
+:try_start_192
+invoke-static {v0, v5}, Lkr/danpung/usbexisting/DanpungExistingAp;->call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
 move-result-object v0
 check-cast v0, Ljava/lang/Long;
 invoke-virtual {v0}, Ljava/lang/Long;->longValue()J
 move-result-wide v5
-const-wide/16 v11, 0x0
-cmp-long v7, v5, v11
-if-nez v7, :cond_1bc
+const-wide/16 v10, 0x0
+cmp-long v7, v5, v10
+if-nez v7, :cond_1af
 xor-int/lit8 v0, v8, 0x1
-monitor-exit v10
-:try_end_1b2
-    .catchall {:try_start_199 .. :try_end_1b2} :catchall_218
-if-eqz v2, :cond_1b7
+monitor-exit v14
+:try_end_1a5
+    .catchall {:try_start_192 .. :try_end_1a5} :catchall_20b
+if-eqz v2, :cond_1aa
 invoke-virtual {v2}, Landroid/os/Parcel;->recycle()V
-:cond_1b7
+:cond_1aa
 const/4 v1, 0x0
 invoke-static {v9, v1, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->end(Ljava/io/File;ILjava/lang/String;)V
 return v0
-:cond_1bc
-if-eqz v1, :cond_1cf
-:try_start_1be
+:cond_1af
+if-eqz v1, :cond_1c2
+:try_start_1b1
 invoke-static/range {p2 .. p2}, Lkr/danpung/usbexisting/ExistingApClient;->current(Lkr/danpung/usbexisting/ApLease;)Z
 move-result v1
-if-nez v1, :cond_1cf
-monitor-exit v10
-:try_end_1c5
-    .catchall {:try_start_1be .. :try_end_1c5} :catchall_218
-if-eqz v2, :cond_1ca
+if-nez v1, :cond_1c2
+monitor-exit v14
+:try_end_1b8
+    .catchall {:try_start_1b1 .. :try_end_1b8} :catchall_20b
+if-eqz v2, :cond_1bd
 invoke-virtual {v2}, Landroid/os/Parcel;->recycle()V
-:cond_1ca
+:cond_1bd
 const/4 v1, 0x0
 invoke-static {v9, v1, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->end(Ljava/io/File;ILjava/lang/String;)V
-return v3
-:cond_1cf
-:try_start_1cf
+return v4
+:cond_1c2
+:try_start_1c2
 invoke-static {}, Lkr/danpung/usbexisting/DanpungExistingAp;->sameCycle()Z
 move-result v1
-if-eqz v1, :cond_20d
+if-eqz v1, :cond_200
 sget-wide v5, Lkr/danpung/usbexisting/DanpungExistingAp;->attached:J
 move-object/from16 v1, p0
-iget-wide v11, v1, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->token:J
-:try_end_1db
-    .catchall {:try_start_1cf .. :try_end_1db} :catchall_218
-cmp-long v1, v5, v11
-if-eqz v1, :cond_1e0
-goto :goto_20d
-:cond_1e0
-:try_start_1e0
+iget-wide v10, v1, Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;->token:J
+:try_end_1ce
+    .catchall {:try_start_1c2 .. :try_end_1ce} :catchall_20b
+cmp-long v1, v5, v10
+if-eqz v1, :cond_1d3
+goto :goto_200
+:cond_1d3
+:try_start_1d3
 sget-object v1, Ljava/lang/Boolean;->TRUE:Ljava/lang/Boolean;
 const/4 v5, 0x2
 new-array v5, v5, [Ljava/lang/Object;
 const/4 v6, 0x0
 aput-object v0, v5, v6
-aput-object v2, v5, v3
+aput-object v2, v5, v4
 const/4 v6, 0x0
-invoke-virtual {v4, v6, v5}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+invoke-virtual {v3, v6, v5}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
 move-result-object v0
 invoke-virtual {v1, v0}, Ljava/lang/Boolean;->equals(Ljava/lang/Object;)Z
 move-result v0
-:try_end_1f3
-    .catchall {:try_start_1e0 .. :try_end_1f3} :catchall_207
+:try_end_1e6
+    .catchall {:try_start_1d3 .. :try_end_1e6} :catchall_1fa
 xor-int/lit8 v1, v0, 0x1
-:try_start_1f5
-monitor-exit v10
-:try_end_1f6
-    .catchall {:try_start_1f5 .. :try_end_1f6} :catchall_203
-if-eqz v2, :cond_1fb
+:try_start_1e8
+monitor-exit v14
+:try_end_1e9
+    .catchall {:try_start_1e8 .. :try_end_1e9} :catchall_1f6
+if-eqz v2, :cond_1ee
 invoke-virtual {v2}, Landroid/os/Parcel;->recycle()V
-:cond_1fb
+:cond_1ee
 invoke-static {v9, v1, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->end(Ljava/io/File;ILjava/lang/String;)V
 const/4 v1, 0x0
 const/16 v18, 0x1
-goto/16 :goto_264
-:catchall_203
+goto/16 :goto_257
+:catchall_1f6
 move-exception v0
-move v4, v1
+move v3, v1
 const/4 v1, 0x0
-goto :goto_20a
-:catchall_207
+goto :goto_1fd
+:catchall_1fa
 move-exception v0
 const/4 v1, 0x0
-const/4 v4, 0x0
-:goto_20a
+const/4 v3, 0x0
+:goto_1fd
 const/16 v18, 0x1
-goto :goto_21d
-:cond_20d
-:goto_20d
-:try_start_20d
-monitor-exit v10
-:try_end_20e
-    .catchall {:try_start_20d .. :try_end_20e} :catchall_218
-if-eqz v2, :cond_213
+goto :goto_210
+:cond_200
+:goto_200
+:try_start_200
+monitor-exit v14
+:try_end_201
+    .catchall {:try_start_200 .. :try_end_201} :catchall_20b
+if-eqz v2, :cond_206
 invoke-virtual {v2}, Landroid/os/Parcel;->recycle()V
-:cond_213
+:cond_206
 const/4 v1, 0x0
 invoke-static {v9, v1, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->end(Ljava/io/File;ILjava/lang/String;)V
-return v3
+return v4
+:catchall_20b
+move-exception v0
+const/4 v1, 0x0
+const/4 v3, 0x0
+const/16 v18, 0x0
+:goto_210
+:try_start_210
+monitor-exit v14
+:try_end_211
+    .catchall {:try_start_210 .. :try_end_211} :catchall_216
+:try_start_211
+throw v0
+:try_end_212
+    .catchall {:try_start_211 .. :try_end_212} :catchall_212
+:catchall_212
+move-exception v0
+move-object v10, v2
+const/4 v2, 0x1
+goto :goto_22d
+:catchall_216
+move-exception v0
+goto :goto_210
 :catchall_218
 move-exception v0
 const/4 v1, 0x0
-const/4 v4, 0x0
-const/16 v18, 0x0
-:goto_21d
-:try_start_21d
-monitor-exit v10
-:try_end_21e
-    .catchall {:try_start_21d .. :try_end_21e} :catchall_223
-:try_start_21e
-throw v0
-:try_end_21f
-    .catchall {:try_start_21e .. :try_end_21f} :catchall_21f
-:catchall_21f
-move-exception v0
 move-object v10, v2
 const/4 v2, 0x1
-goto :goto_23a
-:catchall_223
-move-exception v0
-goto :goto_21d
-:catchall_225
+goto :goto_22a
+:catchall_21d
 move-exception v0
 const/4 v1, 0x0
 move-object v10, v2
-const/4 v2, 0x1
-goto :goto_237
-:catchall_22a
-move-exception v0
-const/4 v1, 0x0
-move-object v10, v2
-goto :goto_236
-:catchall_22e
+goto :goto_229
+:catchall_221
 move-exception v0
 const/4 v1, 0x0
 const/4 v6, 0x0
 move-object v10, v6
-goto :goto_236
-:catchall_233
+goto :goto_229
+:catchall_226
 move-exception v0
 move-object v6, v10
-:goto_235
+:goto_228
 const/4 v1, 0x0
-:goto_236
+:goto_229
 const/4 v2, 0x0
-:goto_237
-const/4 v4, 0x0
+:goto_22a
+const/4 v3, 0x0
 const/16 v18, 0x0
-:goto_23a
-:try_start_23a
+:goto_22d
+:try_start_22d
 instance-of v5, v0, Ljava/lang/reflect/InvocationTargetException;
-if-eqz v5, :cond_243
+if-eqz v5, :cond_236
 invoke-virtual {v0}, Ljava/lang/Throwable;->getCause()Ljava/lang/Throwable;
 move-result-object v5
-goto :goto_244
-:cond_243
+goto :goto_237
+:cond_236
 move-object v5, v0
-:goto_244
+:goto_237
 instance-of v6, v5, Ljava/lang/VirtualMachineError;
-if-nez v6, :cond_26e
+if-nez v6, :cond_263
 instance-of v6, v5, Ljava/lang/ThreadDeath;
-if-nez v6, :cond_26b
-if-eqz v8, :cond_250
-if-eqz v18, :cond_254
-:cond_250
+if-nez v6, :cond_260
+if-eqz v8, :cond_243
+if-eqz v18, :cond_247
+:cond_243
 invoke-static {v0}, Lkr/danpung/usbexisting/IapNativeHealth;->classify(Ljava/lang/Throwable;)I
-move-result v4
-:try_end_254
-    .catchall {:try_start_23a .. :try_end_254} :catchall_273
-:cond_254
-if-eqz v10, :cond_259
+move-result v3
+:try_end_247
+    .catchall {:try_start_22d .. :try_end_247} :catchall_269
+:cond_247
+if-eqz v10, :cond_24c
 invoke-virtual {v10}, Landroid/os/Parcel;->recycle()V
-:cond_259
-if-eqz v2, :cond_25f
-invoke-static {v9, v4, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->end(Ljava/io/File;ILjava/lang/String;)V
-goto :goto_264
-:cond_25f
-if-eqz v4, :cond_264
-invoke-static {v9, v4, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->fault(Ljava/io/File;ILjava/lang/String;)Z
-:cond_264
-:goto_264
-if-eqz v8, :cond_26a
-if-eqz v18, :cond_269
-goto :goto_26a
-:cond_269
+:cond_24c
+if-eqz v2, :cond_252
+invoke-static {v9, v3, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->end(Ljava/io/File;ILjava/lang/String;)V
+goto :goto_257
+:cond_252
+if-eqz v3, :cond_257
+invoke-static {v9, v3, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->fault(Ljava/io/File;ILjava/lang/String;)Z
+:cond_257
+:goto_257
+if-eqz v8, :cond_25e
+if-eqz v18, :cond_25c
+goto :goto_25e
+:cond_25c
 const/4 v3, 0x0
-:cond_26a
-:goto_26a
+goto :goto_25f
+:cond_25e
+:goto_25e
+const/4 v3, 0x1
+:goto_25f
 return v3
-:cond_26b
-:try_start_26b
+:cond_260
+:try_start_260
 check-cast v5, Ljava/lang/ThreadDeath;
 throw v5
-:cond_26e
+:cond_263
 check-cast v5, Ljava/lang/VirtualMachineError;
 throw v5
-:try_end_271
-    .catchall {:try_start_26b .. :try_end_271} :catchall_271
-:catchall_271
+:try_end_266
+    .catchall {:try_start_260 .. :try_end_266} :catchall_266
+:catchall_266
 move-exception v0
-goto :goto_275
-:catchall_273
+const/4 v1, 0x1
+goto :goto_26a
+:catchall_269
 move-exception v0
-const/4 v3, 0x0
-:goto_275
-if-eqz v10, :cond_27a
+:goto_26a
+if-eqz v10, :cond_26f
 invoke-virtual {v10}, Landroid/os/Parcel;->recycle()V
-:cond_27a
-if-eqz v2, :cond_286
-if-eqz v3, :cond_282
+:cond_26f
+if-eqz v2, :cond_27b
+if-eqz v1, :cond_277
 invoke-static {}, Lkr/danpung/usbexisting/IapNativeHealth;->abandon()V
-goto :goto_28b
-:cond_282
-invoke-static {v9, v4, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->end(Ljava/io/File;ILjava/lang/String;)V
-goto :goto_28b
-:cond_286
-if-eqz v4, :cond_28b
-invoke-static {v9, v4, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->fault(Ljava/io/File;ILjava/lang/String;)Z
-:cond_28b
-:goto_28b
+goto :goto_280
+:cond_277
+invoke-static {v9, v3, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->end(Ljava/io/File;ILjava/lang/String;)V
+goto :goto_280
+:cond_27b
+if-eqz v3, :cond_280
+invoke-static {v9, v3, v13}, Lkr/danpung/usbexisting/IapNativeHealth;->fault(Ljava/io/File;ILjava/lang/String;)Z
+:cond_280
+:goto_280
 throw v0
-:catchall_28c
+:catchall_281
 move-exception v0
-:try_start_28d
+:try_start_282
 monitor-exit v9
-:try_end_28e
-    .catchall {:try_start_28d .. :try_end_28e} :catchall_28c
-goto :goto_290
-:goto_28f
+:try_end_283
+    .catchall {:try_start_282 .. :try_end_283} :catchall_281
+goto :goto_285
+:goto_284
 throw v0
-:goto_290
-goto :goto_28f
+:goto_285
+goto :goto_284
 .end method
 .method private static set(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;)V
     .registers 4
@@ -9761,7 +9449,7 @@ N Lkr/danpung/usbexisting/ExistingApClient$StateListener; kr/danpung/usbexisting
 # virtual methods
 .method public abstract stateChanged(IILkr/danpung/usbexisting/ApLease;Lkr/danpung/usbexisting/ApLease;)V
 .end method
-N Lkr/danpung/usbexisting/ExistingApClient; kr/danpung/usbexisting/ExistingApClient.smali 1379
+N Lkr/danpung/usbexisting/ExistingApClient; kr/danpung/usbexisting/ExistingApClient.smali 1261
 .class public final Lkr/danpung/usbexisting/ExistingApClient;
 .super Ljava/lang/Object;
 # interfaces
@@ -9913,11 +9601,6 @@ return-void
 invoke-static {p0, p1}, Lkr/danpung/usbexisting/ExistingApClient;->awaitPoll(J)V
 return-void
 .end method
-.method static attempted()Z
-    .registers 1
-sget-boolean v0, Lkr/danpung/usbexisting/ExistingApClient;->everExternal:Z
-return v0
-.end method
 .method private static declared-synchronized awaitPoll(J)V
     .registers 6
 const-class v0, Lkr/danpung/usbexisting/ExistingApClient;
@@ -9993,26 +9676,6 @@ move-exception p0
 monitor-exit v0
 throw p0
 .end method
-.method static blockStaleExternal()Z
-    .registers 2
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->state()I
-move-result v0
-const/4 v1, 0x3
-if-eq v0, v1, :cond_11
-sget-boolean v1, Lkr/danpung/usbexisting/ExistingApClient;->everExternal:Z
-if-eqz v1, :cond_f
-const/4 v1, 0x2
-if-ne v0, v1, :cond_f
-goto :goto_11
-:cond_f
-const/4 v0, 0x0
-goto :goto_12
-:cond_11
-:goto_11
-const/4 v0, 0x1
-:goto_12
-return v0
-.end method
 .method private static classify([JJLkr/danpung/usbexisting/ApLease;Z)I
     .registers 16
 const/4 v0, 0x1
@@ -10065,14 +9728,6 @@ const/4 v1, 0x3
 :cond_3b
 :goto_3b
 return v1
-.end method
-.method static classifyState(Ljava/lang/String;JLkr/danpung/usbexisting/ApLease;Z)I
-    .registers 5
-invoke-static {p0, p1, p2}, Lkr/danpung/usbexisting/ApLease;->discovery(Ljava/lang/String;J)[J
-move-result-object p0
-invoke-static {p0, p1, p2, p3, p4}, Lkr/danpung/usbexisting/ExistingApClient;->classify([JJLkr/danpung/usbexisting/ApLease;Z)I
-move-result p0
-return p0
 .end method
 .method static closeRawFd(Ljava/io/FileDescriptor;)V
     .registers 7
@@ -10318,37 +9973,6 @@ invoke-virtual {v0, v1, v2, v3}, Ljava/util/concurrent/ScheduledThreadPoolExecut
 invoke-virtual {v0, p0}, Ljava/util/concurrent/ScheduledThreadPoolExecutor;->allowCoreThreadTimeOut(Z)V
 return-object v0
 .end method
-.method public static externalOwned()Z
-    .registers 5
-sget-object v0, Lkr/danpung/usbexisting/ExistingApClient;->runtime:Lkr/danpung/usbexisting/ExistingApClient$Runtime;
-:try_start_2
-invoke-interface {v0}, Lkr/danpung/usbexisting/ExistingApClient$Runtime;->discovery()Ljava/lang/String;
-move-result-object v1
-invoke-interface {v0}, Lkr/danpung/usbexisting/ExistingApClient$Runtime;->now()J
-move-result-wide v2
-sget-boolean v0, Lkr/danpung/usbexisting/ExistingApClient;->running:Z
-if-eqz v0, :cond_11
-sget-object v0, Lkr/danpung/usbexisting/ExistingApClient;->lease:Lkr/danpung/usbexisting/ApLease;
-goto :goto_12
-:cond_11
-const/4 v0, 0x0
-:goto_12
-sget-boolean v4, Lkr/danpung/usbexisting/ExistingApClient;->everExternal:Z
-invoke-static {v1, v2, v3, v0, v4}, Lkr/danpung/usbexisting/ExistingApClient;->classifyState(Ljava/lang/String;JLkr/danpung/usbexisting/ApLease;Z)I
-move-result v0
-:try_end_18
-    .catchall {:try_start_2 .. :try_end_18} :catchall_1e
-if-eqz v0, :cond_1c
-const/4 v0, 0x1
-goto :goto_1d
-:cond_1c
-const/4 v0, 0x0
-:goto_1d
-return v0
-:catchall_1e
-sget-boolean v0, Lkr/danpung/usbexisting/ExistingApClient;->everExternal:Z
-return v0
-.end method
 .method static declared-synchronized listenState(Lkr/danpung/usbexisting/ExistingApClient$StateListener;)V
     .registers 6
 const-class v0, Lkr/danpung/usbexisting/ExistingApClient;
@@ -10429,60 +10053,6 @@ sget p0, Lkr/danpung/usbexisting/ExistingApClient;->role:I
 invoke-static {p0, v1}, Lkr/danpung/usbexisting/ExistingApClient;->publishRoute(II)V
 :cond_3b
 return-void
-.end method
-.method public static peekLease()Lkr/danpung/usbexisting/ApLease;
-    .registers 6
-sget-object v0, Lkr/danpung/usbexisting/ExistingApClient;->runtime:Lkr/danpung/usbexisting/ExistingApClient$Runtime;
-sget-object v1, Lkr/danpung/usbexisting/ExistingApClient;->lease:Lkr/danpung/usbexisting/ApLease;
-sget-boolean v2, Lkr/danpung/usbexisting/ExistingApClient;->running:Z
-const/4 v3, 0x0
-if-eqz v2, :cond_33
-if-nez v1, :cond_c
-goto :goto_33
-:cond_c
-:try_start_c
-sget v2, Lkr/danpung/usbexisting/ExistingApClient;->leaseCycle:I
-invoke-static {}, Lkr/danpung/usbexisting/WirelessPolicy;->powerCycle()I
-move-result v4
-if-ne v2, v4, :cond_31
-invoke-interface {v0}, Lkr/danpung/usbexisting/ExistingApClient$Runtime;->discovery()Ljava/lang/String;
-move-result-object v2
-invoke-interface {v0}, Lkr/danpung/usbexisting/ExistingApClient$Runtime;->now()J
-move-result-wide v4
-invoke-virtual {v1, v2, v4, v5}, Lkr/danpung/usbexisting/ApLease;->current(Ljava/lang/String;J)Z
-move-result v0
-if-eqz v0, :cond_31
-invoke-static {}, Lkr/danpung/usbexisting/WirelessPolicy;->available()Z
-move-result v0
-if-eqz v0, :cond_31
-sget-boolean v0, Lkr/danpung/usbexisting/ExistingApClient;->running:Z
-if-eqz v0, :cond_31
-sget-object v0, Lkr/danpung/usbexisting/ExistingApClient;->lease:Lkr/danpung/usbexisting/ApLease;
-:try_end_2e
-    .catchall {:try_start_c .. :try_end_2e} :catchall_33
-if-ne v1, v0, :cond_31
-goto :goto_32
-:cond_31
-move-object v1, v3
-:goto_32
-return-object v1
-:catchall_33
-:cond_33
-:goto_33
-return-object v3
-.end method
-.method static pendingHint()Z
-    .registers 2
-invoke-static {}, Lkr/danpung/usbexisting/ExistingApClient;->state()I
-move-result v0
-const/4 v1, 0x2
-if-ne v0, v1, :cond_9
-const/4 v0, 0x1
-goto :goto_a
-:cond_9
-const/4 v0, 0x0
-:goto_a
-return v0
 .end method
 .method static pollOnce()V
     .registers 2
@@ -11497,7 +11067,7 @@ return v3
 monitor-exit v2
 return v3
 .end method
-N Lkr/danpung/usbexisting/WirelessPolicy; kr/danpung/usbexisting/WirelessPolicy.smali 350
+N Lkr/danpung/usbexisting/WirelessPolicy; kr/danpung/usbexisting/WirelessPolicy.smali 318
 .class public final Lkr/danpung/usbexisting/WirelessPolicy;
 .super Ljava/lang/Object;
 # static fields
@@ -11509,12 +11079,13 @@ N Lkr/danpung/usbexisting/WirelessPolicy; kr/danpung/usbexisting/WirelessPolicy.
 .field private static final delivered:[I
 .field private static final generation:[J
 .field private static loaded:Z
+.field private static nextButtonCheck:J
 .field private static volatile ready:Z
 .field private static final sequence:[I
 # direct methods
 .method static constructor <clinit>()V
     .registers 2
-const/16 v0, 0x9
+const/16 v0, 0xf
 new-array v1, v0, [J
 sput-object v1, Lkr/danpung/usbexisting/WirelessPolicy;->generation:[J
 new-array v1, v0, [I
@@ -11566,88 +11137,49 @@ return p0
 .method private static native nativeDecide(IIIIIJJ)I
 .end method
 .method public static declared-synchronized needsResync(I)Z
-    .registers 14
+    .registers 15
 const-class v0, Lkr/danpung/usbexisting/WirelessPolicy;
 monitor-enter v0
 const/4 v1, 0x0
 const/4 v2, 0x1
-if-lt p0, v2, :cond_2e
-const/16 v3, 0x8
-if-gt p0, v3, :cond_2e
+if-lt p0, v2, :cond_31
+const/16 v3, 0x9
+if-eq p0, v3, :cond_31
 :try_start_b
+sget-object v3, Lkr/danpung/usbexisting/WirelessPolicy;->delivered:[I
+array-length v4, v3
+if-ge p0, v4, :cond_31
 invoke-static {}, Lkr/danpung/usbexisting/WirelessPolicy;->available()Z
-move-result v3
-if-nez v3, :cond_12
-goto :goto_2e
-:cond_12
-const-wide/16 v9, 0x0
-const-wide/16 v11, 0x0
-const/16 v4, 0x3e
-const/4 v5, 0x0
+move-result v4
+if-nez v4, :cond_17
+goto :goto_31
+:cond_17
+const-wide/16 v10, 0x0
+const-wide/16 v12, 0x0
+const/16 v5, 0x3e
 const/4 v6, 0x0
 const/4 v7, 0x0
 const/4 v8, 0x0
-invoke-static/range {v4 .. v12}, Lkr/danpung/usbexisting/WirelessPolicy;->nativeDecide(IIIIIJJ)I
-move-result v3
-if-eqz v3, :cond_29
-sget-object v4, Lkr/danpung/usbexisting/WirelessPolicy;->delivered:[I
-aget p0, v4, p0
-:try_end_26
-    .catchall {:try_start_b .. :try_end_26} :catchall_2b
-if-eq p0, v3, :cond_29
+const/4 v9, 0x0
+invoke-static/range {v5 .. v13}, Lkr/danpung/usbexisting/WirelessPolicy;->nativeDecide(IIIIIJJ)I
+move-result v4
+if-eqz v4, :cond_2c
+aget p0, v3, p0
+:try_end_29
+    .catchall {:try_start_b .. :try_end_29} :catchall_2e
+if-eq p0, v4, :cond_2c
 const/4 v1, 0x1
-:cond_29
+:cond_2c
 monitor-exit v0
 return v1
-:catchall_2b
+:catchall_2e
 move-exception p0
 monitor-exit v0
 throw p0
-:cond_2e
-:goto_2e
+:cond_31
+:goto_31
 monitor-exit v0
 return v1
-.end method
-.method public static permitsAuto(I)Z
-    .registers 11
-invoke-static {}, Lkr/danpung/usbexisting/WirelessPolicy;->available()Z
-move-result v0
-if-eqz v0, :cond_18
-const-wide/16 v6, 0x0
-const-wide/16 v8, 0x0
-const/16 v1, 0x3d
-const/4 v3, 0x0
-const/4 v4, 0x0
-const/4 v5, 0x0
-move v2, p0
-invoke-static/range {v1 .. v9}, Lkr/danpung/usbexisting/WirelessPolicy;->nativeDecide(IIIIIJJ)I
-move-result p0
-const/4 v0, 0x1
-if-ne p0, v0, :cond_18
-goto :goto_19
-:cond_18
-const/4 v0, 0x0
-:goto_19
-return v0
-.end method
-.method public static permitsAuto(II)Z
-    .registers 11
-const-wide/16 v5, 0x0
-const-wide/16 v7, 0x0
-const/16 v0, 0x3d
-const/4 v3, 0x1
-const/4 v4, 0x0
-move v1, p0
-move v2, p1
-invoke-static/range {v0 .. v8}, Lkr/danpung/usbexisting/WirelessPolicy;->decide(IIIIIJJ)I
-move-result p0
-const/4 p1, 0x1
-if-ne p0, p1, :cond_12
-goto :goto_13
-:cond_12
-const/4 p1, 0x0
-:goto_13
-return p1
 .end method
 .method public static powerCycle()I
     .registers 9
@@ -11666,60 +11198,67 @@ const/4 v0, 0x0
 :cond_12
 return v0
 .end method
-.method public static powerInterrupted(I)Z
-    .registers 10
-const-wide/16 v5, 0x0
-const-wide/16 v7, 0x0
-const/16 v0, 0x40
-const/4 v2, 0x0
-const/4 v3, 0x0
-const/4 v4, 0x0
-move v1, p0
-invoke-static/range {v0 .. v8}, Lkr/danpung/usbexisting/WirelessPolicy;->decide(IIIIIJJ)I
-move-result p0
-const/4 v0, 0x1
-if-ne p0, v0, :cond_12
-goto :goto_13
-:cond_12
-const/4 v0, 0x0
-:goto_13
-return v0
-.end method
 .method public static declared-synchronized publish(IJI)V
-    .registers 17
+    .registers 18
 move v0, p0
 move/from16 v10, p3
 const-class v11, Lkr/danpung/usbexisting/WirelessPolicy;
 monitor-enter v11
 const/4 v1, 0x1
-if-lt v0, v1, :cond_5a
-const/16 v2, 0x8
-if-gt v0, v2, :cond_5a
+if-lt v0, v1, :cond_82
+const/16 v2, 0x9
+if-eq v0, v2, :cond_82
 :try_start_d
+sget-object v12, Lkr/danpung/usbexisting/WirelessPolicy;->delivered:[I
+array-length v2, v12
+if-ge v0, v2, :cond_82
 invoke-static {}, Lkr/danpung/usbexisting/WirelessPolicy;->available()Z
 move-result v2
-if-nez v2, :cond_14
-goto :goto_5a
-:cond_14
-sget-object v12, Lkr/danpung/usbexisting/WirelessPolicy;->delivered:[I
+if-nez v2, :cond_19
+goto :goto_82
+:cond_19
 aget v2, v12, v0
-if-eqz v2, :cond_30
+if-eqz v2, :cond_33
 sget-object v2, Lkr/danpung/usbexisting/WirelessPolicy;->generation:[J
 aget-wide v3, v2, v0
 cmp-long v2, v3, p1
-if-nez v2, :cond_30
+if-nez v2, :cond_33
 sget-object v2, Lkr/danpung/usbexisting/WirelessPolicy;->bits:[I
 aget v2, v2, v0
-if-ne v2, v10, :cond_30
+if-ne v2, v10, :cond_33
 invoke-static {p0}, Lkr/danpung/usbexisting/WirelessPolicy;->needsResync(I)Z
 move-result v2
-:try_end_2c
-    .catchall {:try_start_d .. :try_end_2c} :catchall_57
-if-nez v2, :cond_30
+:try_end_2f
+    .catchall {:try_start_d .. :try_end_2f} :catchall_7f
+if-nez v2, :cond_33
 monitor-exit v11
 return-void
-:cond_30
-:try_start_30
+:cond_33
+const/4 v2, 0x2
+const/4 v13, 0x0
+if-eq v0, v2, :cond_3a
+const/4 v2, 0x3
+if-ne v0, v2, :cond_59
+:cond_3a
+and-int/lit8 v2, v10, 0x1
+if-eqz v2, :cond_4d
+:try_start_3e
+sget-object v2, Lkr/danpung/usbexisting/WirelessPolicy;->bits:[I
+aget v2, v2, v0
+and-int/2addr v2, v1
+if-eqz v2, :cond_59
+sget-object v2, Lkr/danpung/usbexisting/WirelessPolicy;->generation:[J
+aget-wide v3, v2, v0
+cmp-long v2, v3, p1
+if-eqz v2, :cond_59
+:cond_4d
+add-int/lit8 v2, v0, 0x9
+add-int/lit8 v3, v0, 0xb
+aput v13, v12, v3
+aput v13, v12, v2
+const-wide/16 v2, 0x0
+sput-wide v2, Lkr/danpung/usbexisting/WirelessPolicy;->nextButtonCheck:J
+:cond_59
 sget-object v2, Lkr/danpung/usbexisting/WirelessPolicy;->sequence:[I
 aget v3, v2, v0
 add-int/lit8 v4, v3, 0x1
@@ -11732,27 +11271,26 @@ move/from16 v3, p3
 move-wide v6, p1
 invoke-static/range {v1 .. v9}, Lkr/danpung/usbexisting/WirelessPolicy;->nativeDecide(IIIIIJJ)I
 move-result v1
-if-eqz v1, :cond_52
+if-eqz v1, :cond_7b
 aput v1, v12, v0
 sget-object v1, Lkr/danpung/usbexisting/WirelessPolicy;->generation:[J
 aput-wide p1, v1, v0
 sget-object v1, Lkr/danpung/usbexisting/WirelessPolicy;->bits:[I
 aput v10, v1, v0
-goto :goto_55
-:cond_52
-const/4 v1, 0x0
-aput v1, v12, v0
-:try_end_55
-    .catchall {:try_start_30 .. :try_end_55} :catchall_57
-:goto_55
+goto :goto_7d
+:cond_7b
+aput v13, v12, v0
+:try_end_7d
+    .catchall {:try_start_3e .. :try_end_7d} :catchall_7f
+:goto_7d
 monitor-exit v11
 return-void
-:catchall_57
+:catchall_7f
 move-exception v0
 monitor-exit v11
 throw v0
-:cond_5a
-:goto_5a
+:cond_82
+:goto_82
 monitor-exit v11
 return-void
 .end method
@@ -12132,8 +11670,6 @@ R Ljava/lang/Class; getName()Ljava/lang/String;
 R Ljava/lang/Class; isInstance(Ljava/lang/Object;)Z
 R Ljava/lang/Class; newInstance()Ljava/lang/Object;
 R Ljava/lang/Class; toString()Ljava/lang/String;
-R Ljava/lang/Double; isInfinite(D)Z
-R Ljava/lang/Double; isNaN(D)Z
 R Ljava/lang/Double; parseDouble(Ljava/lang/String;)D
 R Ljava/lang/IllegalArgumentException; <init>(Ljava/lang/String;)V
 R Ljava/lang/Integer; TYPE:Ljava/lang/Class;
@@ -12144,10 +11680,7 @@ R Ljava/lang/InterruptedException; printStackTrace()V
 R Ljava/lang/Long; TYPE:Ljava/lang/Class;
 R Ljava/lang/Long; longValue()J
 R Ljava/lang/Long; parseLong(Ljava/lang/String;)J
-R Ljava/lang/Math; abs(D)D
-R Ljava/lang/Math; max(DD)D
 R Ljava/lang/Math; max(JJ)J
-R Ljava/lang/Math; min(DD)D
 R Ljava/lang/Math; min(II)I
 R Ljava/lang/Object; <init>()V
 R Ljava/lang/Object; equals(Ljava/lang/Object;)Z
@@ -12174,6 +11707,7 @@ R Ljava/lang/String; substring(I)Ljava/lang/String;
 R Ljava/lang/String; substring(II)Ljava/lang/String;
 R Ljava/lang/String; trim()Ljava/lang/String;
 R Ljava/lang/StringBuilder; <init>()V
+R Ljava/lang/StringBuilder; <init>(I)V
 R Ljava/lang/StringBuilder; <init>(Ljava/lang/String;)V
 R Ljava/lang/StringBuilder; append(I)Ljava/lang/StringBuilder;
 R Ljava/lang/StringBuilder; append(J)Ljava/lang/StringBuilder;
@@ -12246,24 +11780,23 @@ R Lkr/danpung/DanpungCpRoute; KNOWN:[I
 R Lkr/danpung/DanpungCpRoute; NO_ARGS:[Ljava/lang/Object;
 R Lkr/danpung/DanpungCpRoute; bounded(II)I
 R Lkr/danpung/DanpungCpRoute; call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
-R Lkr/danpung/DanpungCpRoute; displayMeters(Ljava/lang/String;I)D
-R Lkr/danpung/DanpungCpRoute; displayTolerance(ILjava/lang/String;I)D
+R Lkr/danpung/DanpungCpRoute; decimal(Ljava/lang/String;)J
+R Lkr/danpung/DanpungCpRoute; displayFacts(IJI)I
+R Lkr/danpung/DanpungCpRoute; displayText(Ljava/lang/Object;)Ljava/lang/String;
+R Lkr/danpung/DanpungCpRoute; freshDisplayDecimal(Ljava/lang/Object;Ljava/lang/Object;)J
 R Lkr/danpung/DanpungCpRoute; getter(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/reflect/Method;
 R Lkr/danpung/DanpungCpRoute; integerType(I)Z
-R Lkr/danpung/DanpungCpRoute; isConsistentValueAndUnit(ILjava/lang/String;I)Z
 R Lkr/danpung/DanpungCpRoute; item(Ljava/lang/Object;I)Ljava/lang/Object;
 R Lkr/danpung/DanpungCpRoute; number(Ljava/lang/Object;Ljava/lang/String;)I
-R Lkr/danpung/DanpungCpRoute; parseNonNegativeDouble(Ljava/lang/String;)D
-R Lkr/danpung/DanpungCpRoute; readFreshDisplayString(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
 R Lkr/danpung/DanpungCpRoute; rejected(Ljava/lang/Object;)V
 R Lkr/danpung/DanpungCpRoute; rejectedRecord(Ljava/lang/Object;)V
+R Lkr/danpung/DanpungCpRoute; scalar(Ljava/lang/Object;II)I
 R Lkr/danpung/DanpungCpRoute; sigAt:[J
 R Lkr/danpung/DanpungCpRoute; sigChanges:[I
 R Lkr/danpung/DanpungCpRoute; sigLast:[[I
 R Lkr/danpung/DanpungCpRoute; sigPrev:[[I
 R Lkr/danpung/DanpungCpRoute; sigReps:[I
 R Lkr/danpung/DanpungCpRoute; uniqueItemInt(Ljava/lang/Object;II)I
-R Lkr/danpung/DanpungCpRoute; unitScale(I)D
 R Lkr/danpung/DanpungCpRoute; unkId:[I
 R Lkr/danpung/DanpungCpRoute; unkMsg:[I
 R Lkr/danpung/DanpungCpRoute; unkValue:[I
@@ -12288,6 +11821,8 @@ R Lkr/danpung/DanpungLog; at:J
 R Lkr/danpung/DanpungLog; barrier(Ljava/io/File;)Z
 R Lkr/danpung/DanpungLog; cached:Z
 R Lkr/danpung/DanpungLog; cpDiagnostic(ILjava/lang/String;)V
+R Lkr/danpung/DanpungLog; cpDiagnostic(Ljava/lang/StringBuilder;)V
+R Lkr/danpung/DanpungLog; cpLine(II)Ljava/lang/StringBuilder;
 R Lkr/danpung/DanpungLog; cpSequence:I
 R Lkr/danpung/DanpungLog; enabled(Z)Z
 R Lkr/danpung/DanpungLog; epoch(Ljava/lang/String;)J
@@ -12338,15 +11873,22 @@ R Lkr/danpung/DanpungThemeGate; validReply([BI)Z
 R Lkr/danpung/dnative/DIap2Bridge$1; <init>()V
 R Lkr/danpung/dnative/DIap2Bridge$Platform; <init>()V
 R Lkr/danpung/dnative/DIap2Bridge$Platform; bind()I
-R Lkr/danpung/dnative/DIap2Bridge$Platform; control:Ljava/io/File;
+R Lkr/danpung/dnative/DIap2Bridge$Platform; bootId()Ljava/lang/String;
+R Lkr/danpung/dnative/DIap2Bridge$Platform; clearMarker(Ljava/lang/String;)V
+R Lkr/danpung/dnative/DIap2Bridge$Platform; clearMatchingGuard(Ljava/io/File;Ljava/lang/String;)V
+R Lkr/danpung/dnative/DIap2Bridge$Platform; counter(Ljava/lang/String;Ljava/lang/String;)[J
 R Lkr/danpung/dnative/DIap2Bridge$Platform; files:Ljava/io/File;
-R Lkr/danpung/dnative/DIap2Bridge$Platform; isFile(Ljava/io/File;)Z
+R Lkr/danpung/dnative/DIap2Bridge$Platform; fused(Ljava/lang/String;Ljava/lang/String;)Z
+R Lkr/danpung/dnative/DIap2Bridge$Platform; guardLock()Ljava/io/RandomAccessFile;
 R Lkr/danpung/dnative/DIap2Bridge$Platform; libraryPresent()Z
 R Lkr/danpung/dnative/DIap2Bridge$Platform; loadAbi()I
 R Lkr/danpung/dnative/DIap2Bridge$Platform; monoMs()J
-R Lkr/danpung/dnative/DIap2Bridge$Platform; proc:Ljava/io/File;
-R Lkr/danpung/dnative/DIap2Bridge$Platform; replace(Ljava/io/File;Ljava/io/File;)Z
+R Lkr/danpung/dnative/DIap2Bridge$Platform; now()J
+R Lkr/danpung/dnative/DIap2Bridge$Platform; off(Ljava/lang/String;)Z
+R Lkr/danpung/dnative/DIap2Bridge$Platform; processName()Ljava/lang/String;
+R Lkr/danpung/dnative/DIap2Bridge$Platform; readMarker(Ljava/lang/String;)Ljava/lang/String;
 R Lkr/danpung/dnative/DIap2Bridge$Platform; unbind()V
+R Lkr/danpung/dnative/DIap2Bridge$Platform; writeMarker(Ljava/lang/String;Ljava/lang/String;)V
 R Lkr/danpung/dnative/DIap2Bridge; FILE_LOCK:Ljava/lang/Object;
 R Lkr/danpung/dnative/DIap2Bridge; accLoaded:Z
 R Lkr/danpung/dnative/DIap2Bridge; access$000()I
@@ -12360,9 +11902,7 @@ R Lkr/danpung/dnative/DIap2Bridge; boot:Ljava/lang/String;
 R Lkr/danpung/dnative/DIap2Bridge; bound:Z
 R Lkr/danpung/dnative/DIap2Bridge; broken:Z
 R Lkr/danpung/dnative/DIap2Bridge; checked:Z
-R Lkr/danpung/dnative/DIap2Bridge; clear(Ljava/lang/String;)V
 R Lkr/danpung/dnative/DIap2Bridge; clearOwnGuard()V
-R Lkr/danpung/dnative/DIap2Bridge; crashFused(Ljava/lang/String;)Z
 R Lkr/danpung/dnative/DIap2Bridge; deferred:Z
 R Lkr/danpung/dnative/DIap2Bridge; disabled()Z
 R Lkr/danpung/dnative/DIap2Bridge; enabled(Z)Z
@@ -12371,34 +11911,43 @@ R Lkr/danpung/dnative/DIap2Bridge; identify()Z
 R Lkr/danpung/dnative/DIap2Bridge; lastCheckMs:J
 R Lkr/danpung/dnative/DIap2Bridge; latchUnclean([J)Z
 R Lkr/danpung/dnative/DIap2Bridge; loaded:Z
-R Lkr/danpung/dnative/DIap2Bridge; lock()Ljava/io/RandomAccessFile;
 R Lkr/danpung/dnative/DIap2Bridge; nativeAbiVersion()I
 R Lkr/danpung/dnative/DIap2Bridge; nativeBindIap2Session()I
 R Lkr/danpung/dnative/DIap2Bridge; nativeUnbindIap2Session()V
-R Lkr/danpung/dnative/DIap2Bridge; off(Ljava/lang/String;)Z
 R Lkr/danpung/dnative/DIap2Bridge; onIap2AccLoaded()V
-R Lkr/danpung/dnative/DIap2Bridge; ownFilesDir(Ljava/io/File;)Z
 R Lkr/danpung/dnative/DIap2Bridge; ownGuard:Ljava/lang/String;
 R Lkr/danpung/dnative/DIap2Bridge; platform:Lkr/danpung/dnative/DIap2Bridge$Platform;
-R Lkr/danpung/dnative/DIap2Bridge; read(Ljava/lang/String;)Ljava/lang/String;
-R Lkr/danpung/dnative/DIap2Bridge; readCrashRecord(Ljava/io/File;)Ljava/lang/String;
-R Lkr/danpung/dnative/DIap2Bridge; realEntry(Ljava/io/File;)Z
-R Lkr/danpung/dnative/DIap2Bridge; receipt(Ljava/lang/String;)Ljava/io/File;
-R Lkr/danpung/dnative/DIap2Bridge; record(Ljava/lang/String;)[J
 R Lkr/danpung/dnative/DIap2Bridge; session:Z
 R Lkr/danpung/dnative/DIap2Bridge; sessionSinceMono:J
 R Lkr/danpung/dnative/DIap2Bridge; sessionStart()V
-R Lkr/danpung/dnative/DIap2Bridge; token(Ljava/io/File;I)Ljava/lang/String;
 R Lkr/danpung/dnative/DIap2Bridge; unbindLocked()V
-R Lkr/danpung/dnative/DIap2Bridge; uptime()J
 R Lkr/danpung/dnative/DIap2Bridge; watch()V
 R Lkr/danpung/dnative/DIap2Bridge; watcher:Ljava/lang/Thread;
-R Lkr/danpung/dnative/DIap2Bridge; write(Ljava/lang/String;Ljava/lang/String;)V
+R Lkr/danpung/dnative/NativeFiles; <init>(Ljava/lang/String;)V
+R Lkr/danpung/dnative/NativeFiles; clear(Ljava/io/File;)V
+R Lkr/danpung/dnative/NativeFiles; control:Ljava/io/File;
+R Lkr/danpung/dnative/NativeFiles; crashFused(Ljava/io/File;Ljava/lang/String;)Z
+R Lkr/danpung/dnative/NativeFiles; files:Ljava/io/File;
+R Lkr/danpung/dnative/NativeFiles; isFile(Ljava/io/File;)Z
+R Lkr/danpung/dnative/NativeFiles; lock(Ljava/io/File;)Ljava/io/RandomAccessFile;
+R Lkr/danpung/dnative/NativeFiles; monoMs()J
+R Lkr/danpung/dnative/NativeFiles; ownFilesDir(Ljava/io/File;)Z
+R Lkr/danpung/dnative/NativeFiles; path(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;
+R Lkr/danpung/dnative/NativeFiles; prefix:Ljava/lang/String;
+R Lkr/danpung/dnative/NativeFiles; proc:Ljava/io/File;
+R Lkr/danpung/dnative/NativeFiles; readCrashRecord(Ljava/io/File;)Ljava/lang/String;
+R Lkr/danpung/dnative/NativeFiles; readMarker(Ljava/lang/String;)Ljava/lang/String;
+R Lkr/danpung/dnative/NativeFiles; realEntry(Ljava/io/File;)Z
+R Lkr/danpung/dnative/NativeFiles; receipt(Ljava/io/File;)Ljava/lang/String;
+R Lkr/danpung/dnative/NativeFiles; record(Ljava/lang/String;Ljava/lang/String;)[J
+R Lkr/danpung/dnative/NativeFiles; replace(Ljava/io/File;Ljava/io/File;)Z
+R Lkr/danpung/dnative/NativeFiles; stage(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;
+R Lkr/danpung/dnative/NativeFiles; token(Ljava/io/File;I)Ljava/lang/String;
+R Lkr/danpung/dnative/NativeFiles; uptimeMillis(Ljava/io/File;)J
 R Lkr/danpung/usbexisting/ApLease; <init>(JJJJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IIII)V
 R Lkr/danpung/usbexisting/ApLease; bssid:Ljava/lang/String;
 R Lkr/danpung/usbexisting/ApLease; channel:I
 R Lkr/danpung/usbexisting/ApLease; control(Ljava/lang/String;)Z
-R Lkr/danpung/usbexisting/ApLease; current(Ljava/lang/String;J)Z
 R Lkr/danpung/usbexisting/ApLease; decimal(Ljava/lang/String;II)J
 R Lkr/danpung/usbexisting/ApLease; discovery(Ljava/lang/String;J)[J
 R Lkr/danpung/usbexisting/ApLease; epoch:J
@@ -12436,7 +11985,6 @@ R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; action(ZZZJJ)I
 R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; detached()V
 R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; dispatch(Ljava/lang/Object;JJ)V
 R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; lostTransport()V
-R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; onStock(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;)V
 R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; replaced()V
 R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; send(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;Ljava/lang/Object;Lkr/danpung/usbexisting/ApLease;Ljava/lang/String;Ljava/lang/String;)Z
 R Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake; targetRole:I
@@ -12445,6 +11993,7 @@ R Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding; owner:Ljava/lang/Obj
 R Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding; token:J
 R Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding; wake:Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake;
 R Lkr/danpung/usbexisting/DanpungExistingAp; AAVER_LOCK:Ljava/lang/Object;
+R Lkr/danpung/usbexisting/DanpungExistingAp; NO_TYPES:[Ljava/lang/Class;
 R Lkr/danpung/usbexisting/DanpungExistingAp; aaverLogEnabled()Z
 R Lkr/danpung/usbexisting/DanpungExistingAp; access$2100(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;Ljava/lang/Object;Lkr/danpung/usbexisting/ApLease;Ljava/lang/String;Ljava/lang/String;)Z
 R Lkr/danpung/usbexisting/DanpungExistingAp; access$2200(Ljava/lang/Object;JJ)V
@@ -12468,6 +12017,7 @@ R Lkr/danpung/usbexisting/DanpungExistingAp; builtInChannel(Ljava/lang/Object;Lj
 R Lkr/danpung/usbexisting/DanpungExistingAp; builtInCredentials(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;
 R Lkr/danpung/usbexisting/DanpungExistingAp; builtInIap2(Ljava/lang/Object;[Ljava/lang/String;)I
 R Lkr/danpung/usbexisting/DanpungExistingAp; builtInSkipLoggedAt:J
+R Lkr/danpung/usbexisting/DanpungExistingAp; call(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;
 R Lkr/danpung/usbexisting/DanpungExistingAp; call(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;
 R Lkr/danpung/usbexisting/DanpungExistingAp; changedState(Lkr/danpung/usbexisting/DanpungExistingAp$PendingWake;IILkr/danpung/usbexisting/ApLease;Lkr/danpung/usbexisting/ApLease;)V
 R Lkr/danpung/usbexisting/DanpungExistingAp; clearPendingSlotsLocked()V
@@ -12567,7 +12117,6 @@ R Lkr/danpung/usbexisting/ExistingApClient; access$400(J)V
 R Lkr/danpung/usbexisting/ExistingApClient; awaitPoll(J)V
 R Lkr/danpung/usbexisting/ExistingApClient; bindRoute(I)V
 R Lkr/danpung/usbexisting/ExistingApClient; classify([JJLkr/danpung/usbexisting/ApLease;Z)I
-R Lkr/danpung/usbexisting/ExistingApClient; classifyState(Ljava/lang/String;JLkr/danpung/usbexisting/ApLease;Z)I
 R Lkr/danpung/usbexisting/ExistingApClient; closeRawFd(Ljava/io/FileDescriptor;)V
 R Lkr/danpung/usbexisting/ExistingApClient; closeSocket(Landroid/net/LocalSocket;)V
 R Lkr/danpung/usbexisting/ExistingApClient; closeSocket(Lkr/danpung/usbexisting/ExistingApClient$CloseableSocket;Lkr/danpung/usbexisting/ExistingApClient$FdCloser;)V
@@ -12630,6 +12179,7 @@ R Lkr/danpung/usbexisting/WirelessPolicy; generation:[J
 R Lkr/danpung/usbexisting/WirelessPolicy; loaded:Z
 R Lkr/danpung/usbexisting/WirelessPolicy; nativeDecide(IIIIIJJ)I
 R Lkr/danpung/usbexisting/WirelessPolicy; needsResync(I)Z
+R Lkr/danpung/usbexisting/WirelessPolicy; nextButtonCheck:J
 R Lkr/danpung/usbexisting/WirelessPolicy; powerCycle()I
 R Lkr/danpung/usbexisting/WirelessPolicy; publish(IJI)V
 R Lkr/danpung/usbexisting/WirelessPolicy; ready:Z

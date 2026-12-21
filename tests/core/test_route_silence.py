@@ -1623,12 +1623,20 @@ class RouteSilenceTest(unittest.TestCase):
         libraries = {"libDLanes.so": JNI_ROWS["libDLanes.so"]}
         wireless = "libDWireless.so"
         wireless_apps = {"PhoneProjection", "HKMC_DiPO", "HKMC_GPM", "Iap2ServerApp"}
-        if b"wave=r2-w2" not in members["BUILD"].split():
+        # ABI generations are part of the build contract. From 1.0.2-r2
+        # cp_theme is internal, so it no longer appears in the default file.
+        waves = [word for word in members["BUILD"].split() if word.startswith(b"wave=")]
+        self.assertEqual(len(waves), 1, "missing or ambiguous native generation")
+        if waves[0] != b"wave=r2-w2":
             libraries.update({name: JNI_ROWS[name] for name in ("libDCarPlay.so", "libDAA.so")})
-            if not re.search(rb"(?m)^cp_theme=", members["files/settings-default.conf"]):
+            if waves[0] == b"wave=r2-w3":
                 libraries["libDCarPlay.so"] = sorted(dv._W3_CARPLAY_ROWS)
             else:
                 libraries[wireless] = JNI_ROWS[wireless]
+        declared = [sec["target"].removeprefix("/system/lib/") for key, sec in sections.items()
+                    if key.startswith("file.") and sec.get("target", "").startswith("/system/lib/")
+                    and sec["target"].removeprefix("/system/lib/") in JNI_ROWS]
+        self.assertCountEqual(declared, libraries.keys())
         elfs = {}
         for name, contract in libraries.items():
             source, = [sec["source"] for key, sec in sections.items()

@@ -589,7 +589,7 @@ mod tests {
 
     fn make_frame(mode: u8, appearance_byte: u8, car_night: i8, flags: u16, dir: &str) -> std::vec::Vec<u8> {
         let dir_bytes = dir.as_bytes();
-        let mut frame = std::vec::Vec::with_capacity(24 + dir_bytes.len());
+        let mut frame = std::vec::Vec::with_capacity(24usize.saturating_add(dir_bytes.len()));
         frame.extend_from_slice(&0x4443_5032u32.to_le_bytes());
         frame.push(2); // version
         frame.push(mode);
@@ -607,7 +607,7 @@ mod tests {
         frame
     }
 
-    fn stock_info() -> d_kitkat_rt::FallibleVec<u8> {
+    fn stock_info() -> Result<d_kitkat_rt::FallibleVec<u8>, &'static str> {
         let main = [
             ("uuid", Value::Ascii("Stock-Main")),
             ("widthPixels", Value::Unsigned(1920)),
@@ -617,7 +617,7 @@ mod tests {
             ("features", Value::Unsigned(8)),
         ];
         let displays = [Value::Dict(&main)];
-        encode(&Value::Dict(&[("displays", Value::Array(&displays))])).unwrap()
+        encode(&Value::Dict(&[("displays", Value::Array(&displays))])).map_err(|_| "encode stock displays")
     }
 
     fn decode_overlay(session: &Session, stock: &[u8]) -> std::vec::Vec<u8> {
@@ -659,20 +659,21 @@ mod tests {
     }
 
     #[test]
-    fn host_p0_s2_auto_bench_zero_cleared_and_deleted_reverts_info_and_uisync_to_user() {
+    fn host_p0_s2_auto_bench_zero_cleared_and_deleted_reverts_info_and_uisync_to_user() -> Result<(), &'static str> {
         let dir = std::env::temp_dir().join(std::format!("dcp-host-p0-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let dir_str = dir.to_str().unwrap();
+        fs::create_dir_all(&dir).map_err(|_| "create appearance directory")?;
+        let dir_str = dir.to_str().ok_or("non-UTF8 appearance directory")?;
         let appear_file = dir.join("danpung-theme.appearance");
-        let stock = stock_info();
+        let stock = stock_info()?;
         let flags = (1 << 1) | (1 << 2) | FLAG_SYNC_MAIN_MAP;
 
         let s = dcp_host_new();
         assert!(!s.is_null());
         unsafe {
             // 1. S2 auto with bench override 0 published in both DCP2 and appearance file.
-            fs::write(&appear_file, std::format!("3 {} 1 0 0\n", std::process::id())).unwrap();
+            fs::write(&appear_file, std::format!("3 {} 1 0 0\n", std::process::id()))
+                .map_err(|_| "write appearance")?;
             let f_bench = make_frame(2, 1 << BENCH_WIRE_SHIFT, 1, flags, dir_str);
             assert_eq!(dcp_host_info(s, f_bench.as_ptr(), f_bench.len(), 1, 1), 2);
             assert_eq!(dcp_host_setup(s, 15), 15);
@@ -684,15 +685,15 @@ mod tests {
             }
 
             // 2. Bench override cleared and appearance file deleted (sensor unknown).
-            fs::remove_file(&appear_file).unwrap();
+            fs::remove_file(&appear_file).map_err(|_| "remove appearance")?;
             let f_clear = make_frame(2, 0, 1, flags, dir_str);
             assert_eq!(dcp_host_info(s, f_clear.as_ptr(), f_clear.len(), 1, 1), 2);
 
             // 3. /info overlay MUST carry setting=1 on both Center and Cluster displays.
             let overlay_bytes = decode_overlay(&*s, &stock);
-            let patch = decode(&overlay_bytes).unwrap();
+            let patch = decode(&overlay_bytes).map_err(|_| "decode display overlay")?;
             let Some(Decoded::Array(displays)) = patch.get("displays") else {
-                panic!("missing displays");
+                return Err("missing displays");
             };
             assert_eq!(displays.len(), 2);
             for d in displays.as_slice() {
@@ -715,12 +716,12 @@ mod tests {
             }
             dcp_host_free(s);
         }
-        let _ = fs::remove_dir_all(&dir);
+        fs::remove_dir(&dir).map_err(|_| "remove appearance directory")
     }
 
     #[test]
-    fn host_p1_1_light_to_auto_callback_before_policy_converges_all_three_channels_to_night() {
-        let stock = stock_info();
+    fn host_p1_1_light_to_auto_callback_before_policy_converges_all_three_channels_to_night() -> Result<(), &'static str> {
+        let stock = stock_info()?;
         let flags = (1 << 1) | (1 << 2) | FLAG_SYNC_MAIN_MAP;
         let f_auto_day = make_frame(2, 0, 0, flags, "");
         let f_light = make_frame(2, 1, 0, flags, "");
@@ -753,11 +754,12 @@ mod tests {
 
             // Channel 2: /info overlay MUST report nightMode=true and mode=1 on Center + Cluster.
             let overlay_bytes = decode_overlay(&*s, &stock);
-            let patch = decode(&overlay_bytes).unwrap();
+            let patch = decode(&overlay_bytes).map_err(|_| "decode display overlay")?;
             assert!(matches!(patch.get("nightMode"), Some(Decoded::Bool(true))));
             let Some(Decoded::Array(displays)) = patch.get("displays") else {
-                panic!("missing displays");
+                return Err("missing displays");
             };
+            assert_eq!(displays.len(), 2);
             for d in displays.as_slice() {
                 assert!(matches!(d.get("uiAppearanceMode"), Some(Decoded::Unsigned(1))));
                 assert!(matches!(d.get("mapAppearanceMode"), Some(Decoded::Unsigned(1))));
@@ -774,5 +776,6 @@ mod tests {
             }
             dcp_host_free(s);
         }
+        Ok(())
     }
 }

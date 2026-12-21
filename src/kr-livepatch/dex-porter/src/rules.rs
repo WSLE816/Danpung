@@ -30,10 +30,16 @@ fn key(p: &Pool, id: Id) -> String {
 }
 
 #[cfg(feature = "tools")]
-fn strip(p: &Pool, local: &HashSet<Id>, original: &Method, patched: &mut Method) -> Result<Edit> {
+fn strip(
+    p: &Pool,
+    local: &HashSet<Id>,
+    original: &Method,
+    patched: &mut Method,
+    roles: Option<&crate::roles::Roles>,
+) -> Result<Edit> {
     let mut edit = Edit {
         signature: key(p, original.id),
-        anchor: anchor(p, local, original)?,
+        anchor: anchor(p, local, original, roles)?,
         spans: vec![],
         fixups: vec![],
     };
@@ -114,6 +120,8 @@ pub fn compile(
         }
     }
     let local = reference.iter().map(|c| c.ty).collect();
+    let roles = crate::roles::discover(p, reference, &local, |key| requested.contains_key(key))?;
+    let mut layouts = crate::layout::Layouts::default();
     let mut plan = Vec::new();
     plan.uleb(requested.len() as u32);
     if fragments.len() != requested.len() + new_classes.len() {
@@ -142,7 +150,16 @@ pub fn compile(
                 .iter_mut()
                 .find(|m| m.id == original.id)
                 .ok_or("signature change")?;
-            let e = strip(p, &local, original, patch)
+            if let Some(tag) = roles.as_ref().and_then(|r| r.layout_role(original.id)) {
+                layouts.capture(
+                    p,
+                    old,
+                    original,
+                    tag,
+                    roles.as_ref().ok_or("missing roles")?.loggers(),
+                )?;
+            }
+            let e = strip(p, &local, original, patch, roles.as_ref())
                 .map_err(|e| format!("{}: {e}", p.desc(p.methods[original.id], true)))?;
             text(&mut plan, e.signature.as_bytes());
             plan.extend_from_slice(&e.anchor.shape);
@@ -172,6 +189,7 @@ pub fn compile(
     let dex = writer::build(p, fragments)?;
     plan.word(dex.len() as u32);
     plan.extend_from_slice(&dex);
+    layouts.encode(&mut plan);
     let mut bytes = MAGIC.to_vec();
     bytes.word(plan.len() as u32);
     bytes.extend_from_slice(&hash::sha256(&plan));
@@ -179,6 +197,7 @@ pub fn compile(
     Ok(bytes)
 }
 struct Plan {
+    layouts: crate::layout::Layouts,
     rules: Rules,
     imports: Vec<(String, u32)>,
     fragments: Vec<Class>,
@@ -229,19 +248,18 @@ fn decode(p: &mut Pool, data: &[u8]) -> Result<Plan> {
     }
     let len = r.le()? as usize;
     let dex = r.get(len)?;
-    if r.at != bytes.len() {
-        return Err("trailing data".into());
-    }
+    let layouts = crate::layout::Layouts::decode(&mut r, bytes.len())?;
     dex_header(dex, false)?;
     Ok(Plan {
+        layouts,
         rules,
         imports,
         fragments: reader::parse(p, dex)?,
     })
 }
 
-fn graft(old: &Method, patch: &mut Method, e: &Edit) -> Result<()> {
-    let src = &old.code.as_ref().ok_or("no source code")?.units;
+fn graft(source: &Code, patch: &mut Method, e: &Edit) -> Result<()> {
+    let src = &source.units;
     let dst = &mut patch.code.as_mut().ok_or("no fragment code")?.units;
     let mut last = (0, 0);
     let mut retained = vec![false; dst.len()];
@@ -299,41 +317,150 @@ fn graft(old: &Method, patch: &mut Method, e: &Edit) -> Result<()> {
     Ok(())
 }
 
-pub fn apply(p: &mut Pool, classes: &mut Vec<Class>, data: &[u8]) -> Result<()> {
+pub(crate) struct Prepared {
+    // Canonical fragment positions paired with the proven stock slots.
+    // Keep neither the edit strings nor the anchors alive during emission.
+    slots: HashMap<Id, Vec<(usize, usize)>>,
+    fragments: Vec<Class>,
+    stock: HashMap<Id, usize>,
+    pub(crate) targets: HashMap<Id, Id>,
+    #[cfg(feature = "tools")]
+    pub(crate) layout_targets: HashMap<Id, u8>,
+}
+
+// No edit is made to the input until every role, relocation and import is
+// resolved. The optional host audit reports these exact same targets.
+pub(crate) fn prepare(p: &mut Pool, classes: &[Class], data: &[u8]) -> Result<Prepared> {
     let Plan {
-        mut rules,
+        layouts,
+        rules,
         imports,
         mut fragments,
     } = decode(p, data)?;
     if rules.is_empty() || fragments.is_empty() {
         return Err("empty native plan".into());
     }
-    let mut stock: HashMap<_, _> = classes.iter().enumerate().map(|(i, c)| (c.ty, i)).collect();
+    let stock: HashMap<_, _> = classes.iter().enumerate().map(|(i, c)| (c.ty, i)).collect();
     let local = stock.keys().copied().collect();
+    let mut roles = crate::roles::discover(p, classes, &local, |key| rules.contains_key(key))?;
+    crate::roles::align(
+        &mut roles,
+        p,
+        classes,
+        &local,
+        |key| rules.contains_key(key),
+        &layouts,
+    )?;
+    if let Some(crate::roles::Roles::Phone(phone)) = &roles {
+        crate::phone::bind(p, classes, &stock, &mut fragments, &phone.table)?;
+    }
     let mut bindings = Bindings::default();
     let mut targets = HashMap::new();
+    let mut slots = HashMap::new();
     for c in &fragments {
         let Some(edits) = rules.get(p.text(c.ty)) else {
             continue;
         };
         let old = &classes[*stock.get(&c.ty).ok_or("missing target class")?];
+        // Index a descriptor once per fragment. The linker changes only
+        // operands, never method order or a declaration's identifier.
+        let names: HashMap<_, _> = c
+            .methods
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (key(p, m.id), i))
+            .collect();
+        let indices: HashMap<_, _> = old
+            .methods
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.id, i))
+            .collect();
+        if names.len() != c.methods.len() || indices.len() != old.methods.len() {
+            return Err("duplicate method declaration".into());
+        }
+        let mut selected = Vec::with_capacity(edits.len());
         for e in edits {
-            let method = c
-                .methods
-                .iter()
-                .find(|m| key(p, m.id) == e.signature)
-                .ok_or("missing hook method")?;
-            let target = bindings.resolve(p, &local, old, method.id, &e.anchor)?;
-            if targets.insert(method.id, target).is_some() {
+            let dst = *names.get(&e.signature).ok_or("missing hook method")?;
+            let id = c.methods[dst].id;
+            let target = bindings.resolve(p, &local, old, id, &e.anchor, roles.as_ref())?;
+            if targets.insert(id, target).is_some() {
                 return Err("duplicate method edit".into());
             }
+            selected.push((dst, *indices.get(&target).ok_or("missing stock method")?));
         }
+        if slots.insert(c.ty, selected).is_some() {
+            return Err("duplicate edit class".into());
+        }
+    }
+    if slots.len() != rules.len() {
+        return Err("missing edit class".into());
     }
     bindings.require_imports(p, classes, &imports)?;
     bindings.relocate(p, &mut fragments)?;
+    // Materialize in a private fragment only. Audit and install both reject
+    // unsafe insertions before a single stock class changes.
+    let mut checked = 0;
+    #[cfg(feature = "tools")]
+    let mut layout_targets = HashMap::new();
+    for c in &mut fragments {
+        let Some(edits) = rules.get(p.text(c.ty)) else {
+            continue;
+        };
+        let source = &classes[*stock.get(&c.ty).ok_or("unknown edited owner")?];
+        let selected = slots.get(&c.ty).ok_or("missing edit slots")?;
+        for (edit, &(i, j)) in edits.iter().zip(selected) {
+            let dst = &mut c.methods[i];
+            let original = &source.methods[j];
+            let target = original.id;
+            if let Some(_tag) = roles.as_ref().and_then(|r| r.layout_role(target)) {
+                checked += 1;
+                #[cfg(feature = "tools")]
+                layout_targets.insert(target, _tag);
+            }
+            let adjusted = roles.as_ref().and_then(|r| r.adjustment(target));
+            let code = adjusted
+                .map(|v| &v.code)
+                .or(original.code.as_deref())
+                .ok_or("no source code")?;
+            graft(code, dst, edit)?;
+            if let Some(change) = adjusted {
+                change.restore(
+                    dst.code.as_deref_mut().ok_or("missing fragment")?,
+                    &edit.spans,
+                )?;
+            }
+        }
+    }
+    if checked != layouts.len() {
+        return Err("unbound edit layout".into());
+    }
+    Ok(Prepared {
+        slots,
+        fragments,
+        stock,
+        targets,
+        #[cfg(feature = "tools")]
+        layout_targets,
+    })
+}
+
+pub fn apply(p: &mut Pool, classes: &mut Vec<Class>, data: &[u8]) -> Result<()> {
+    let prepared = prepare(p, classes, data)?;
+    apply_prepared(p, classes, prepared)
+}
+
+pub(crate) fn apply_prepared(p: &Pool, classes: &mut Vec<Class>, prepared: Prepared) -> Result<()> {
+    let Prepared {
+        mut slots,
+        mut fragments,
+        mut stock,
+        targets,
+        ..
+    } = prepared;
     let mut touched = HashSet::new();
     for c in &mut fragments {
-        let Some(edits) = rules.remove(p.text(c.ty)) else {
+        let Some(edits) = slots.remove(&c.ty) else {
             if stock.contains_key(&c.ty) {
                 return Err(format!("new class already present: {}", p.text(c.ty)));
             }
@@ -363,23 +490,13 @@ pub fn apply(p: &mut Pool, classes: &mut Vec<Class>, data: &[u8]) -> Result<()> 
         }
         let mut used = HashSet::new();
         let mut replaced = HashSet::new();
-        for edit in edits {
-            let name = &edit.signature;
-            let method = c
-                .methods
-                .iter_mut()
-                .find(|m| key(p, m.id) == *name)
-                .ok_or("missing hook method")?;
+        for (i, j) in edits {
+            let method = &c.methods[i];
             let target = *targets.get(&method.id).ok_or("unresolved hook")?;
-            if !used.insert(target) {
-                return Err("duplicate hook".into());
+            let item = &mut changed.methods[j];
+            if item.id != target || !used.insert(target) {
+                return Err("duplicate or displaced hook".into());
             }
-            let item = changed
-                .methods
-                .iter_mut()
-                .find(|m| m.id == target)
-                .ok_or_else(|| format!("missing method {}->{name}", p.text(c.ty)))?;
-            graft(item, method, &edit)?;
             let mut body = method.clone();
             body.id = target;
             *item = body;
@@ -403,7 +520,7 @@ pub fn apply(p: &mut Pool, classes: &mut Vec<Class>, data: &[u8]) -> Result<()> 
         touched.insert(c.ty);
         *c = changed;
     }
-    if !rules.is_empty() {
+    if !slots.is_empty() {
         return Err("missing edit class".into());
     }
     classes.retain(|c| !touched.contains(&c.ty));

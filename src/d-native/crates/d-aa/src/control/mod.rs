@@ -9,19 +9,19 @@ mod output;
 mod plan;
 mod request;
 mod selection;
+mod session;
 mod snapshot;
 mod state;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use output::{
-    native_control_description, native_control_event, native_control_fingerprint,
-    native_control_layout, native_control_listen, native_control_match, native_control_reply,
-    native_control_set,
+    native_control_description, native_control_event, native_control_info, native_control_layout,
+    native_control_listen, native_control_match, native_control_reply, native_control_set,
 };
 pub(crate) use snapshot::{
     native_control_catalog, native_control_level, native_control_limit, native_control_plan,
-    native_control_snapshot, native_control_target,
+    native_control_session, native_control_snapshot, native_control_target,
 };
 
 use core::{ffi::c_void, mem::MaybeUninit};

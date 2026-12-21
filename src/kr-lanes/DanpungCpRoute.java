@@ -1,13 +1,15 @@
 package kr.danpung;
 
 import android.os.SystemClock;
+import kr.danpung.usbexisting.WirelessPolicy;
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 public final class DanpungCpRoute {
     static final long IDLE_MS = 60000L;
     private static final int STATE = 1, VISIBLE = 2, INDEX = 4, TOTAL = 8, SHOWN = 16, ALL = 31;
-    private static final int MAX_COUNT = 99999999, MAX_ITEMS = 256, MAX_REJECTED = 16;
+    static final int MAX_ITEMS = 256;
+    private static final int MAX_COUNT = 99999999, MAX_REJECTED = 16;
     private static final int FAILED = Integer.MIN_VALUE;
     private static int routeMessages, state = -1, visible = -1, index = -1, total = -1, shown = -1, lastFailed;
     private static boolean maneuverFieldSeen;
@@ -87,15 +89,15 @@ public final class DanpungCpRoute {
         return method;
     }
 
-    private static Object call(Object target, String name) throws Exception {
+    static Object call(Object target, String name) throws Exception {
         return getter(target, name).invoke(target, NO_ARGS);
     }
 
-    private static Object item(Object group, int position) throws Exception {
+    static Object item(Object group, int position) throws Exception {
         return getter(group, "getObjItem").invoke(group, Integer.valueOf(position));
     }
 
-    private static int number(Object target, String name) throws Exception {
+    static int number(Object target, String name) throws Exception {
         return ((Integer) call(target, name)).intValue();
     }
 
@@ -169,6 +171,19 @@ public final class DanpungCpRoute {
         }
     }
 
+    // Decode just this entry. A bad scalar must not suppress a valid
+    // sibling field. -1 is reserved for an absent item.
+    static int scalar(Object entry, int id, int maximum) {
+        try {
+            if (!validParamTypeForId(id, number(entry, "getItemParamType"))) return -2;
+            int[] values = (int[]) call(entry, "getItemIntArray");
+            if (values == null || values.length != 1 || values[0] < 0 || values[0] > maximum) return -2;
+            return values[0];
+        } catch (Throwable malformed) {
+            return -2;
+        }
+    }
+
     /**
      * Scan all items in getItemGroup() for targetId. Returns -1 when absent,
      * -2 on duplicate (>=2 occurrences), wrong paramType for targetId, or out-of-range/multi-element array,
@@ -189,10 +204,8 @@ public final class DanpungCpRoute {
                 if (number(entry, "getItemId") != targetId) continue;
                 if (found) return -2;
                 found = true;
-                if (!validParamTypeForId(targetId, number(entry, "getItemParamType"))) return -2;
-                int[] arr = (int[]) call(entry, "getItemIntArray");
-                if (arr == null || arr.length != 1 || arr[0] < 0 || arr[0] > maximum) return -2;
-                result = arr[0];
+                result = scalar(entry, targetId, maximum);
+                if (result < 0) return result;
             }
             return found ? result : -1;
         } catch (Throwable ignored) {
@@ -200,32 +213,42 @@ public final class DanpungCpRoute {
         }
     }
 
-    /** Parse plain non-negative decimal double (max 16 chars, digits and at most one dot); -1.0 on invalid. */
+    // Plain decimal, 16 trimmed characters at most. Keep the decimal
+    // places even when trailing digits are zero. No copies or float parser.
+    private static final int PLACES = 54;
+    private static final long DIGITS = (1L << PLACES) - 1;
+    static final int CONSISTENT = 1, COARSE = 2, ROUNDED = 4, OVER = 8, INVALID = 16;
+
+    static long decimal(String raw) {
+        if (raw == null) return -1;
+        int begin = 0, end = raw.length();
+        while (begin < end && raw.charAt(begin) <= ' ') begin++;
+        while (begin < end && raw.charAt(end - 1) <= ' ') end--;
+        if (end <= begin || end - begin > 16) return -1;
+        long digits = 0;
+        int dot = -1;
+        for (int i = begin; i < end; i++) {
+            char ch = raw.charAt(i);
+            if (ch >= '0' && ch <= '9') digits = digits * 10 + (ch - '0');
+            else if (ch == '.' && dot < 0) dot = i;
+            else return -1;
+        }
+        if (dot < 0) return digits;
+        if (end - begin == 1) return -1;
+        return digits | ((long) (end - dot - 1) << PLACES);
+    }
+
+    // Raw unrounded values are needed for the per-route minimum. For a
+    // fractional input both operands have <= 15 digits and are exact.
+    static double displayValue(long packed) {
+        if (packed < 0) return -1.0;
+        double divisor = 1.0;
+        for (int n = (int) (packed >>> PLACES); n > 0; n--) divisor *= 10.0;
+        return (packed & DIGITS) / divisor;
+    }
+
     static double parseNonNegativeDouble(String raw) {
-        if (raw == null) return -1.0;
-        String trimmed = raw.trim();
-        int len = trimmed.length();
-        if (len == 0 || len > 16) return -1.0;
-        boolean seenDot = false;
-        boolean seenDigit = false;
-        for (int i = 0; i < len; i++) {
-            char ch = trimmed.charAt(i);
-            if (ch >= '0' && ch <= '9') {
-                seenDigit = true;
-            } else if (ch == '.' && !seenDot) {
-                seenDot = true;
-            } else {
-                return -1.0;
-            }
-        }
-        if (!seenDigit) return -1.0;
-        try {
-            double val = Double.parseDouble(trimmed);
-            if (val != val || Double.isInfinite(val) || val < 0.0) return -1.0;
-            return val;
-        } catch (Throwable ignored) {
-            return -1.0;
-        }
+        return displayValue(decimal(raw));
     }
 
     /** Stock V039 e/u.a display unit conversion factor to metres, or -1.0 when unit is out of 0..4. */
@@ -240,150 +263,99 @@ public final class DanpungCpRoute {
         }
     }
 
-    /** Read unique valid 0x5201 item 11 display distance string, or null on missing/duplicate/invalid. */
-    private static String readFreshDisplayString(Object message, Object expectedStr) {
-        if (message == null) return null;
+    static String displayText(Object entry) {
         try {
-            Object group = call(message, "getItemGroup");
-            if (group == null) return null;
-            int count = number(group, "getItemCnt");
-            if (count <= 0 || count > MAX_ITEMS) return null;
-            boolean found = false;
-            String matched = null;
-            for (int i = 0; i < count; i++) {
-                Object entry = item(group, i);
-                if (entry == null) continue;
-                if (number(entry, "getItemId") != 11) continue;
-                if (found || number(entry, "getItemParamType") != 10) return null;
-                String[] arr = (String[]) call(entry, "getItemStringArray");
-                if (arr == null || arr.length == 0 || arr[0] == null) return null;
-                String raw = arr[0];
-                if (expectedStr != null && (!(expectedStr instanceof String) || !expectedStr.equals(raw))) {
-                    return null;
-                }
-                if (parseNonNegativeDouble(raw) < 0.0) return null;
-                matched = raw;
-                found = true;
-            }
-            return found ? matched : null;
-        } catch (Throwable ignored) {
+            if (number(entry, "getItemParamType") != 10) return null;
+            String[] values = (String[]) call(entry, "getItemStringArray");
+            return values != null && values.length > 0 ? values[0] : null;
+        } catch (Throwable malformed) {
             return null;
         }
     }
 
-    /** 0x5201 item 11 display distance string: non-empty finite plain decimal >= 0 matching expectedStr when supplied. */
-    static boolean hasFreshDisplayDistance(Object message, Object expectedStr) {
-        return readFreshDisplayString(message, expectedStr) != null;
-    }
-
-    /** Verify unique (item 11, item 12) pair with plain decimal value and realistic meter cap <= MAX_COUNT. */
-    static boolean hasFreshDisplayPair(Object message, Object expectedStr, int expectedUnit) {
-        if (message == null) return false;
-        int unit = uniqueItemInt(message, 12, 4);
-        if (unit < 0) return false;
-        if (expectedUnit >= 0 && unit != expectedUnit) return false;
-        return displayMeters(readFreshDisplayString(message, expectedStr), unit) >= 0.0;
-    }
-
-    static double displayMeters(String rawDisplay, int unit) {
-        double val = parseNonNegativeDouble(rawDisplay);
-        double scale = unitScale(unit);
-        if (val < 0.0 || scale <= 0.0) return -1.0;
-        double meters = val * scale;
-        return meters <= 99999999.0 ? meters : -1.0;
-    }
-
-    private static boolean isQuarterMileSuffix(String trimmed) {
-        return trimmed.endsWith(".25") || trimmed.endsWith(".75");
-    }
-
-    /** Coarse display format whose quantization step is >= 15 m: km with <= 1 decimal, or mi with <= 1 decimal or quarter-mile (.25/.75). */
-    static boolean isCoarseUnitFormat(String rawDisplay, int unit) {
-        if (rawDisplay == null || (unit != 0 && unit != 1)) return false;
-        if (displayMeters(rawDisplay, unit) < 0.0) return false;
-        String trimmed = rawDisplay.trim();
-        int dot = trimmed.indexOf('.');
-        int decimals = dot >= 0 ? trimmed.length() - dot - 1 : 0;
-        if (decimals <= 1) return true;
-        return unit == 1 && decimals == 2 && isQuarterMileSuffix(trimmed);
-    }
-
-    /** True only when a coarse km/mi display is within the rounding half-ULP (capped at 120 m) of exactMeters. */
-    static boolean isCoarseRoundedDisplay(int exactMeters, String rawDisplay, int unit) {
-        if (exactMeters <= 0 || !isCoarseUnitFormat(rawDisplay, unit)) return false;
-        double meters = displayMeters(rawDisplay, unit);
-        if (meters <= 0.0) return false;
-        String trimmed = rawDisplay.trim();
-        int dot = trimmed.indexOf('.');
-        int decimals = dot >= 0 ? trimmed.length() - dot - 1 : 0;
-        double divisor = decimals <= 0 ? 1.0 : decimals == 1 ? 10.0 : 20.0;
-        double halfUlp = Math.min(120.0, 0.55 * unitScale(unit) / divisor);
-        return Math.abs(meters - exactMeters) <= halfUlp
-                && isConsistentValueAndUnit(exactMeters, rawDisplay, unit);
-    }
-
-    static boolean exceedsVerifiedUpperBound(int verifiedMeters, String rawDisplay, int unit) {
-        double meters = displayMeters(rawDisplay, unit);
-        return meters < 0.0 || meters > verifiedMeters + displayTolerance(verifiedMeters, rawDisplay, unit);
-    }
-
-    static boolean isConsistentValueAndUnit(int exactMeters, String rawDisplay, int unit) {
-        double meters = displayMeters(rawDisplay, unit);
-        if (exactMeters < 0 || meters < 0.0 || ((exactMeters == 0) != (meters == 0.0))) return false;
-        return Math.abs(meters - exactMeters) <= displayTolerance(exactMeters, rawDisplay, unit);
-    }
-
-    private static double displayTolerance(int exactMeters, String rawDisplay, int unit) {
-        String trimmed = rawDisplay.trim();
-        int dot = trimmed.indexOf('.');
-        int decimals = dot >= 0 ? trimmed.length() - dot - 1 : 0;
-        if (decimals > 6) decimals = 6;
-        double pow10 = 1.0;
-        for (int i = 0; i < decimals; i++) pow10 *= 10.0;
-        double halfUlp = 0.55 * unitScale(unit) / pow10;
-        double tol;
-        if (exactMeters < 30) {
-            tol = Math.max(15.0, exactMeters * 0.5);
-        } else {
-            double unitFloor = unit <= 1 ? Math.min(120.0, Math.max(15.0, halfUlp)) : 15.0;
-            tol = Math.max(unitFloor, exactMeters * 0.25);
+    /** Read unique valid 0x5201 item 11 display distance as digits, or -1 on missing/duplicate/invalid. */
+    static long freshDisplayDecimal(Object message, Object expectedStr) {
+        if (message == null) return -1;
+        try {
+            Object group = call(message, "getItemGroup");
+            if (group == null) return -1;
+            int count = number(group, "getItemCnt");
+            if (count <= 0 || count > MAX_ITEMS) return -1;
+            long matched = -1;
+            for (int i = 0; i < count; i++) {
+                Object entry = item(group, i);
+                if (entry == null) continue;
+                if (number(entry, "getItemId") != 11) continue;
+                String raw = matched >= 0 ? null : displayText(entry);
+                if (raw == null) return -1;
+                if (expectedStr != null && (!(expectedStr instanceof String) || !expectedStr.equals(raw))) {
+                    return -1;
+                }
+                matched = decimal(raw);
+                if (matched < 0) return -1;
+            }
+            return matched;
+        } catch (Throwable ignored) {
+            return -1;
         }
-        return tol;
     }
 
-    /** Verify fresh item 11 + item 12 unit are present and numerically consistent with exactMeters (item 10). */
-    static boolean hasConsistentDisplay(Object message, int exactMeters, Object expectedStr, int expectedUnit) {
-        if (message == null || exactMeters < 0) return false;
+    static boolean hasFreshDisplayDistance(Object message, Object expectedStr) {
+        return freshDisplayDecimal(message, expectedStr) >= 0;
+    }
+
+    static boolean hasFreshDisplayPair(Object message, Object expectedStr, int expectedUnit) {
         int unit = uniqueItemInt(message, 12, 4);
-        if (unit < 0) return false;
-        if (expectedUnit >= 0 && unit != expectedUnit) return false;
-        String raw = readFreshDisplayString(message, expectedStr);
-        if (raw == null) return false;
-        return isConsistentValueAndUnit(exactMeters, raw, unit);
+        return unit >= 0 && (expectedUnit < 0 || unit == expectedUnit)
+                && displayMeters(freshDisplayDecimal(message, expectedStr), unit) >= 0.0;
+    }
+
+    static double displayMeters(String raw, int unit) {
+        return displayMeters(decimal(raw), unit);
+    }
+
+    static double displayMeters(long packed, int unit) {
+        double scale = unitScale(unit);
+        if (packed < 0 || scale <= 0.0) return -1.0;
+        double meters = displayValue(packed) * scale;
+        return meters <= MAX_COUNT ? meters : -1.0;
+    }
+
+    // A malformed pair or unavailable policy must not authorize an
+    // override. Return veto bits only, never bits from a negative status.
+    static int displayFacts(int exact, long packed, int unit) {
+        if (packed < 0) return OVER | INVALID;
+        int facts = WirelessPolicy.decide(94, exact, unit, (int) (packed >>> PLACES), 0, packed & DIGITS, 0);
+        return facts >= 0 && facts <= 15 ? facts : OVER | INVALID;
+    }
+
+    static boolean isCoarseUnitFormat(String raw, int unit) {
+        return (displayFacts(-1, decimal(raw), unit) & COARSE) != 0;
+    }
+
+    static boolean isCoarseRoundedDisplay(int exact, String raw, int unit) {
+        return (displayFacts(exact, decimal(raw), unit) & ROUNDED) != 0;
+    }
+
+    static boolean exceedsVerifiedUpperBound(int exact, String raw, int unit) {
+        return (displayFacts(exact, decimal(raw), unit) & OVER) != 0;
+    }
+
+    static boolean isConsistentValueAndUnit(int exact, String raw, int unit) {
+        return (displayFacts(exact, decimal(raw), unit) & CONSISTENT) != 0;
+    }
+
+    /** Require fresh, unique items 11 and 12 and consistency with item 10. */
+    static boolean hasConsistentDisplay(Object message, int exact, Object expectedStr, int expectedUnit) {
+        if (message == null || exact < 0) return false;
+        int unit = uniqueItemInt(message, 12, 4);
+        return unit >= 0 && (expectedUnit < 0 || unit == expectedUnit)
+                && (displayFacts(exact, freshDisplayDecimal(message, expectedStr), unit) & CONSISTENT) != 0;
     }
 
     /** 0x5201 explicit item 1 == 2 (RouteGuidanceState.Arrived, param type 8, single element). */
     static boolean hasExplicitArrivedState(Object message) {
-        if (message == null) return false;
-        try {
-            Object group = call(message, "getItemGroup");
-            if (group == null) return false;
-            int count = number(group, "getItemCnt");
-            if (count <= 0 || count > MAX_ITEMS) return false;
-            boolean found = false;
-            for (int i = 0; i < count; i++) {
-                Object entry = item(group, i);
-                if (entry == null) continue;
-                if (number(entry, "getItemId") != 1) continue;
-                if (found || number(entry, "getItemParamType") != 8) return false;
-                int[] arr = (int[]) call(entry, "getItemIntArray");
-                if (arr == null || arr.length != 1 || arr[0] != 2) return false;
-                found = true;
-            }
-            return found;
-        } catch (Throwable ignored) {
-            return false;
-        }
+        return uniqueItemInt(message, 1, 2) == 2;
     }
 
     private static int[] boundedValues(Object entry, int max) throws Exception {

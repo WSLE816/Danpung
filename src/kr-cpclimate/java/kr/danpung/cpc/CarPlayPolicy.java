@@ -51,10 +51,12 @@ public final class CarPlayPolicy {
 
     /** 호스트 시험의 주입 지점: 네이티브 정책 수신자. */
     interface Sink {
+        int displayFlags();
         int sync(byte[] frame);
     }
 
     static final Sink NATIVE = new Sink() {
+        public int displayFlags() { return DCarPlayBridge.displayFlags(); }
         public int sync(byte[] frame) { return DCarPlayBridge.syncCarPlayPolicy(frame); }
     };
 
@@ -86,51 +88,6 @@ public final class CarPlayPolicy {
                     boolean cpthemeGuarded) {
         if (!carplayBound || !climateOn || cpstdGuarded) return S0;
         return themeOn && !cpthemeGuarded ? S2 : S1;
-    }
-
-    static int flags(boolean ax1, boolean climateOn, boolean themeOn, boolean cpstdGuarded, boolean cpthemeGuarded,
-                     boolean splitScreen) {
-        int f = 0;
-        if (ax1) f |= FLAG_AX1;
-        if (climateOn) f |= FLAG_CLIMATE;
-        if (themeOn) f |= FLAG_THEME;
-        if (cpstdGuarded) f |= FLAG_CPSTD_GUARDED;
-        if (cpthemeGuarded) f |= FLAG_CPTHEME_GUARDED;
-        if (splitScreen) f |= FLAG_SPLIT_SCREEN;
-        return f;
-    }
-
-    static int scaleCode(String raw) {
-        if (raw == null) return 0;
-        String v = raw.trim();
-        if ("85".equals(v)) return 1;
-        if ("92".equals(v)) return 2;
-        if ("108".equals(v)) return 3;
-        if ("115".equals(v)) return 4;
-        return 0;
-    }
-
-    static int dockCode(String raw) {
-        if (raw == null) return 0;
-        String v = raw.trim();
-        if ("bottom".equals(v)) return 1;
-        if ("left".equals(v)) return 2;
-        return 0;
-    }
-
-    static int fpsCode(String raw) {
-        if (raw == null) return 0;
-        return "30".equals(raw.trim()) ? 1 : 0;
-    }
-
-    static int navDbCode(String raw) {
-        if (raw == null) return 0;
-        String v = raw.trim();
-        if ("3".equals(v)) return 1;
-        if ("6".equals(v)) return 2;
-        if ("9".equals(v)) return 3;
-        if ("12".equals(v)) return 4;
-        return 0;
     }
 
     /**
@@ -281,17 +238,18 @@ public final class CarPlayPolicy {
                 int test = CpAppearance.testNight(signal && bound);
                 if (test >= 0) appearance = CpAppearance.phasePolicy(mapDiag, test);
                 int caps = m == S0 ? -1 : selectedCaps(climateFlag, DanpungClimate.readyCapsMask());
-                int fl = flags(DanpungClimate.isAx1(), climateOn, themeOn, stdGuarded, themeGuarded, false)
-                        | (scaleCode(DanpungClimate.prop("persist.danpung.cp.scale")) << SCALE_SHIFT)
-                        | (dockCode(DanpungClimate.prop("persist.danpung.cp.dock")) << DOCK_SHIFT)
-                        | (fpsCode(DanpungClimate.prop("persist.danpung.cp.fps")) << FPS_SHIFT)
-                        | (navDbCode(DanpungClimate.prop("persist.danpung.cp.nav.db")) << NAV_DB_SHIFT);
+                Sink out = sink;
+                int fl = bound ? out.displayFlags() : 0;
+                if ("split".equals(DanpungClimate.viewport())) fl |= FLAG_SPLIT_SCREEN;
+                if (climateOn) fl |= FLAG_CLIMATE;
+                if (themeOn) fl |= FLAG_THEME;
+                if (stdGuarded) fl |= FLAG_CPSTD_GUARDED;
+                if (themeGuarded) fl |= FLAG_CPTHEME_GUARDED;
                 // In profile 6 only an explicit manual selection or test phase controls center appearance.
                 if (mapDiag == CpAppearance.MAP_DIAG_CENTER ? appearance != CpAppearance.POLICY_AUTO
                         : !signal && syncsMainMap(appearance, m)) fl |= FLAG_SYNC_MAIN_MAP;
                 File dir = DanpungClimate.dir;
                 String path = dir == null ? "" : dir.getPath();
-                Sink out = sink;
                 long now = VehicleState.monoMs();
                 boolean sample;
                 int raw;
@@ -321,7 +279,9 @@ public final class CarPlayPolicy {
                         lastNightMs = now;
                         carNight = raw;
                     }
-                    byte[] frame = encode(m, appearance, benchCode, mapDiag, projected, caps, DanpungClimate.screenWidthPx, fl,
+                    int panel = DanpungClimate.screenWidthPx;
+                    byte[] frame = encode(m, appearance, benchCode, mapDiag, projected, caps,
+                            panel > 0 ? panel : DanpungClimate.projectionWidthPx, fl,
                             0, 0, event, event == EVENT_PHONE_PREF ? pref : PREF_NONE, path);
                     if (frame == null) return;
                     if (event == EVENT_POLICY && lastFrame != null && Arrays.equals(frame, lastFrame)) return;

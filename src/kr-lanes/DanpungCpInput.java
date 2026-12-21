@@ -107,30 +107,35 @@ public final class DanpungCpInput {
     public static void lane(int index, int status, int angles, int highlights) {
         try {
             if (index < 0 || index >= 16) return;
+            StringBuilder line = DanpungLog.cpLine(5, 96);
+            if (line == null) return;
             int kind = status >= -1 && status <= 2 ? status : 3;
-            emit(5, " index=" + index + " status=" + kind
-                    + " angles=" + optionalCount(angles, 65535)
-                    + " highlights=" + optionalCount(highlights, 65535));
+            DanpungLog.cpDiagnostic(line.append(" index=").append(index).append(" status=").append(kind)
+                    .append(" angles=").append(optionalCount(angles, 65535))
+                    .append(" highlights=").append(optionalCount(highlights, 65535)));
         } catch (Throwable ignored) { }
     }
 
-    static void laneRaw(int index, int status, int position, int[] angles, int na, int[] highlights, int nh, boolean ok) {
+    static void laneRaw(int index, int status, int position, int[] angles, int first, int na,
+                        int[] highlights, int marked, int nh, boolean ok) {
         try {
-            if (index < 0 || index >= 16 || !DanpungLog.metrics()) return;
-            StringBuilder b = new StringBuilder(" index=").append(index)
+            if (index < 0 || index >= 16) return;
+            StringBuilder b = DanpungLog.cpLine(11, 160);
+            if (b == null) return;
+            b.append(" index=").append(index)
                     .append(" st=").append(status < 0 ? -1 : Math.min(status, 65535))
                     .append(" pos=").append(position < 0 ? -1 : Math.min(position, 65535))
                     .append(" na=").append(count(na, 3));
-            for (int i = 0; i < 3; i++) b.append(" a").append(i).append('=').append(angle(angles, na, i));
+            for (int i = 0; i < 3; i++) b.append(" a").append(i).append('=').append(angle(angles, first, na, i));
             b.append(" nh=").append(count(nh, 3));
-            for (int i = 0; i < 3; i++) b.append(" h").append(i).append('=').append(angle(highlights, nh, i));
-            emit(11, b.append(" ok=").append(ok ? 1 : 0).toString());
+            for (int i = 0; i < 3; i++) b.append(" h").append(i).append('=').append(angle(highlights, marked, nh, i));
+            DanpungLog.cpDiagnostic(b.append(" ok=").append(ok ? 1 : 0));
         } catch (Throwable ignored) { }
     }
 
-    private static int angle(int[] values, int n, int i) {
-        if (values == null || i >= n || i >= values.length) return 32767;
-        int v = values[i];
+    private static int angle(int[] values, int start, int n, int i) {
+        if (values == null || i >= n || start < 0 || start >= values.length - i) return 32767;
+        int v = values[start + i];
         return v < -32768 ? -32768 : v > 32766 ? 32766 : v;
     }
 

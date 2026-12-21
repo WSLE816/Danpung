@@ -3,9 +3,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +27,9 @@ def phone_members(image):
             if name in {reflection.phone_member_names(layout)[old] for layout in (39, 139, *reflection.V040_LAYOUTS)} and (
                     not prototype.startswith("(") or signature.startswith("()")):
                 selected.setdefault(owner, {})[name, signature] = member.access_flags
+    for member in reflection.STATUS_KEYS:
+        field = image.classes[reflection.STATUS].fields[member, "I"]
+        selected[reflection.STATUS][member, "I"] = field.access_flags
     return selected
 
 
@@ -59,6 +64,44 @@ def write_phone_fixture(declarations, root):
                         "\n".join(members) + "\n}\n", encoding="utf-8")
         sources.append(str(file))
     return sources
+
+
+class StatusReaderTest(unittest.TestCase):
+    def status(self, names, *, code=(0x1052, 3, 15), flags=17, duplicate=False):
+        # Only normalized iget and return, deliberately independent of the target's declaration table.
+        ids = [(reflection.STATUS, f, "I") for f in
+               ("mPPType", "mTransferType", "mDeviceStatus", "mReadyStatus")]
+        fields = {(name, "I"): SimpleNamespace(is_static=False) for _, name, _ in ids}
+        data, methods = bytearray(16), {}
+        for index, name in enumerate(names):
+            words = code if index == 3 else (0x1052, index, 15)
+            methods[name, "()I"] = SimpleNamespace(access_flags=flags, code_off=len(data))
+            data.extend(struct.pack("<4H2I", 2, 1, 0, 0, 0, len(words)))
+            data.extend(struct.pack("<" + "H" * len(words), *words))
+        if duplicate:
+            methods["alsoReady", "()I"] = methods[names[3], "()I"]
+        owner = SimpleNamespace(fields=fields, methods=methods, access_flags=17)
+        return SimpleNamespace(data=data, field_ids=ids, classes={reflection.STATUS: owner})
+
+    def test_swapped_names_reject_the_wrong_reference(self):
+        old = self.status(("jN", "iU", "jO", "jP"))
+        new = self.status(("jP", "iW", "jQ", "jR"))
+        for layout in (39, 139, *reflection.V040_LAYOUTS):
+            reflection.verify_status_readers(old if layout in (39, 139) else new, reflection.phone_member_names(layout))
+        swap = self.status(("jR", "iW", "jQ", "jP"))
+        self.assertEqual(reflection.status_readers(swap)["mReadyStatus"], "jP")
+        with self.assertRaisesRegex(ValueError, "mPPType"):
+            reflection.verify_status_readers(swap, reflection.phone_member_names(40))
+
+    def test_only_unambiguous_direct_readers(self):
+        names = ("type", "wire", "active", "ready")
+        self.assertEqual(reflection.status_readers(self.status(names))["mReadyStatus"], "ready")
+        for options in (dict(duplicate=True), dict(flags=9), dict(flags=0),
+                        dict(code=(0x52, 3, 15)), dict(code=(0x1052, 3, 0x10f)),
+                        dict(code=(0x1052, 3, 15, 0)), dict(code=(0x1052, 2, 15)),
+                        dict(code=(0x10f2, 24, 15)), dict(code=(0x1052, 256, 15))):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                reflection.status_readers(self.status(names, **options))
 
 
 class Neev040(unittest.TestCase):
@@ -164,6 +207,7 @@ class Neev040(unittest.TestCase):
                 "private": "private int jO() { mutations++; return 1; }",
             }
             cases = [(str(layout), layout) for layout in (39, 139, *reflection.V040_LAYOUTS)]
+            cases.extend(("bound-" + name, num) for name, num in cases.copy())
             for case, expected in [*cases, ("ambiguous", 39), *((name, 39) for name in getters)]:
                 with self.subTest(case=case):
                     declarations = {}
@@ -177,8 +221,26 @@ class Neev040(unittest.TestCase):
                     if case in getters:
                         # Reject the incomplete CVEV layout, then prove even the V039 fallback cannot mutate it.
                         declarations[reflection.STATUS]["jR", "()I"] = 9
+                    if case.startswith("bound-"):
+                        declarations[reflection.STATUS] = {}
+                        # Deliberately use names of other same-type members.
+                        # A sequential rename would alias these two records.
+                        names = reflection.phone_member_names(expected)
+                        for role, alias in (("dg", "resumeNow"), ("xy", "btRef"), ("Gv", "parentRef"),
+                                            ("lN", "records"), ("lO", "timer")):
+                            _, target, typ = reflection.MEMBERS[role]
+                            del declarations[target][names[role], typ]
+                            declarations[target][alias, typ] = 1
+                    for field in reflection.STATUS_KEYS:
+                        declarations[reflection.STATUS][field, "I"] = 2
                     fixture = Path(directory) / case
                     files = write_phone_fixture(declarations, fixture)
+                    if case.startswith("bound-"):
+                        status = fixture / (reflection.STATUS[1:-1] + ".java")
+                        body = status.read_text(encoding="utf-8").rsplit("}", 1)[0]
+                        status.write_text(body + "public static int calls; public int jR(){calls++;return 7;} "
+                                          "public int wire(){calls++;return 11;} public int now(){calls++;return 13;} "
+                                          "public int jP(){calls++;return 17;} }", encoding="utf-8")
                     if case in getters:
                         status = fixture / (reflection.STATUS[1:-1] + ".java")
                         body = status.read_text(encoding="utf-8").rsplit("}", 1)[0]
@@ -189,6 +251,10 @@ class Neev040(unittest.TestCase):
                     args = [jdk("java"), "-cp", cp, "kr.danpung.usbexisting.PhoneLayoutSignatureProbe", str(expected)]
                     if case in getters:
                         args.append("reject-getter")
+                    elif case == "ambiguous":
+                        args.append("ambiguous")
+                    elif case.startswith("bound-"):
+                        args.append("bound")
                     subprocess.run(args, check=True)
 
     def test_packaged_phone_layout_on_stock_and_restored_signatures(self):
@@ -244,8 +310,14 @@ class Neev040(unittest.TestCase):
             prefix + "DanpungPendingSwitch;": (
                 "<clinit>()V", "ppMatches(Ljava/lang/ClassLoader;I)Z",
                 "ppLayoutOf(Ljava/lang/ClassLoader;)I", "ppLayout(Ljava/lang/Object;)I",
+                "ppEvidence(Ljava/lang/ClassLoader;I)I", "ppReport(II)V",
+                "boundReader([Ljava/lang/String;)Z", "ppMember([Ljava/lang/String;I)Ljava/lang/String;",
                 "ppInt(Ljava/lang/Object;Ljava/lang/String;)I",
-                "ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;"),
+                "ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;",
+                "column(I)I", "bindFields(Ljava/lang/Object;)[Ljava/lang/reflect/Field;",
+                "ppField(Ljava/lang/Object;I)Ljava/lang/reflect/Field;",
+                "statusValue(Ljava/lang/Object;I)I", "member(Ljava/lang/Object;I)Ljava/lang/Object;",
+                "apReadyConnect(IZ)Z"),
             prefix + "DanpungExistingAp;": ("ppResumeName(Ljava/lang/Object;)Ljava/lang/String;",),
         }
         stock39 = Path(env["DANPUNG_STOCK_DIR"])
@@ -290,7 +362,9 @@ class Neev040(unittest.TestCase):
                     for signature in signatures:
                         self.assertEqual(donor[cls][signature], target[cls][signature], (fw, cls, signature))
                 stock_declarations = phone_members(DexImage(extract_dex_bytes(source)))
-                restored_declarations = phone_members(DexImage(restored, verify_header=True))
+                image = DexImage(restored, verify_header=True)
+                restored_declarations = phone_members(image)
+                reflection.verify_status_readers(image, reflection.phone_member_names(fw))
                 self.assertEqual(restored_declarations, stock_declarations)
                 for label, declarations in (("stock", stock_declarations), ("restored", restored_declarations)):
                     with self.subTest(profile=key, source=label):

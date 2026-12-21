@@ -25,6 +25,19 @@ public final class CarPlayPolicyTest {
     }
 
     static final class Capture implements CarPlayPolicy.Sink {
+        // Fixture for the Java frame writer. Android property conversion and malformed
+        // onebin inputs are tested directly in d-carplay::policy::panel_tests.
+        private int code(String property, String... values) {
+            String raw = DanpungClimate.prop(property);
+            return raw == null ? 0 : Math.max(0, Arrays.asList(values).indexOf(raw.trim()));
+        }
+        public int displayFlags() {
+            int ax = "/system/onebin/ax1_kr".equals(DanpungClimate.prop("ro.mobis.targetdir")) ? 1 : 0;
+            return ax | (code(CarPlayPolicy.PROP_SCALE, "100","85","92","108","115") << 6)
+                    | (code(CarPlayPolicy.PROP_DOCK, "auto","bottom","left") << 9)
+                    | (code(CarPlayPolicy.PROP_FPS, "60","30") << 11)
+                    | (code(CarPlayPolicy.PROP_NAV_DB, "0","3","6","9","12") << 12);
+        }
         final List<byte[]> frames = new ArrayList<byte[]>();
         public int sync(byte[] frame) {
             frames.add(frame.clone());
@@ -252,36 +265,31 @@ public final class CarPlayPolicyTest {
     static void models(File climate, File theme) {
         DanpungClimate.activeClimateFlag = climate;
         DanpungClimate.activeThemeFlag = theme;
-        check("ax1_kr".equals(DanpungClimate.onebinModel("/system/onebin/ax1_kr/")), "targetdir form");
-        check("nx4_kr".equals(DanpungClimate.onebinModel("nx4_kr")), "bare form");
-        check("".equals(DanpungClimate.onebinModel("")) && DanpungClimate.onebinModel("/vendor/x") == null
-                && DanpungClimate.onebinModel("car_region") == null && DanpungClimate.onebinModel("../x") == null,
-                "unset and malformed values");
         for (String model : new String[] {"neev_kr", "ax1_kr", "nx4_kr", "ceev_kr", "cvev_kr"}) {
             prop("ro.mobis.targetdir", "/system/onebin/" + model);
             prop("ro.mobis.onebindir", "/system/onebin/" + model + "/");
-            check(DanpungClimate.activeModel().equals(model), model + " active model");
-            check(DanpungClimate.isAx1() == "ax1_kr".equals(model), model + " DCP2 is_ax1_kr");
             for (int width : new int[] {800, 1280, 1920}) {
                 DanpungClimate.screenWidthPx = width;
+                DanpungClimate.projectionWidthPx = width;
                 prop(DanpungClimate.PROP_ON, "0");
                 prop(DanpungClimate.PROP_THEME, "1");
                 check(DanpungClimate.mode() == CarPlayPolicy.S0 && !DanpungClimate.controlsOn() && !DanpungClimate.themeOn(),
                         model + "@" + width + " cp_climate=off: S0");
                 prop(DanpungClimate.PROP_ON, "1");
                 prop(DanpungClimate.PROP_THEME, "0");
-                check(DanpungClimate.mode() == CarPlayPolicy.S1 && DanpungClimate.controlsOn() && !DanpungClimate.themeOn(),
-                        model + "@" + width + " climate on, theme off: S1 (no compact block)");
+                boolean wide = width == 1920;
+                check(DanpungClimate.mode() == (wide ? CarPlayPolicy.S1 : CarPlayPolicy.S0)
+                        && DanpungClimate.controlsOn() == wide && !DanpungClimate.themeOn(),
+                        model + "@" + width + " S1 requires the full wide display");
                 prop(DanpungClimate.PROP_THEME, "1");
-                check(DanpungClimate.mode() == CarPlayPolicy.S2 && DanpungClimate.controlsOn() && DanpungClimate.themeOn()
-                        && DanpungClimate.pairRequested(climate, theme), model + "@" + width + " both on: S2");
+                check(DanpungClimate.mode() == (wide ? CarPlayPolicy.S2 : CarPlayPolicy.S0)
+                        && DanpungClimate.controlsOn() == wide && DanpungClimate.themeOn() == wide
+                        && DanpungClimate.pairRequested(climate, theme) == wide, model + "@" + width + " S2 requires wide");
             }
         }
         prop("ro.mobis.targetdir", "/system/onebin/ax1_kr");
         prop("ro.mobis.onebindir", "/system/onebin/nx4_kr");
-        check("".equals(DanpungClimate.activeModel()), "two different onebin answers are unknown");
         prop("ro.mobis.onebindir", "");
-        check(DanpungClimate.isAx1(), "targetdir alone");
         DanpungClimate.carplayOverride = 0;
         check(DanpungClimate.mode() == CarPlayPolicy.S0 && !DanpungClimate.controlsOn() && !DanpungClimate.themeOn()
                 && !DanpungClimate.pairRequested(climate, theme), "unbound CarPlay rail: S0 for every switch");
@@ -314,10 +322,11 @@ public final class CarPlayPolicyTest {
         DanpungClimate.activeClimateFlag = climate;
         DanpungClimate.activeThemeFlag = theme;
         DanpungClimate.dir = dir;
-        DanpungClimate.screenWidthPx = 1280;
+        DanpungClimate.screenWidthPx = 1920;
+        DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.readyMarked = false;
         DanpungClimate.capsPublished = -1;
-        prop("ro.mobis.targetdir", "/system/onebin/ax1_kr");
+        prop("ro.mobis.targetdir", "/system/onebin/neev_kr");
         prop(DanpungClimate.PROP_ON, "1");
         prop(DanpungClimate.PROP_THEME, "1");
         prop(CpAppearance.PROP, "");
@@ -325,9 +334,9 @@ public final class CarPlayPolicyTest {
         CarPlayPolicy.refresh();
         check(sink.frames.size() == 1, "first policy frame");
         byte[] f = sink.last();
-        check(f[5] == 2 && f[6] == 0 && f[7] == 1 && s32(f, 8) == -1 && u16(f, 12) == 1280
-                && u16(f, 14) == (7 | CarPlayPolicy.FLAG_SYNC_MAIN_MAP) && f[20] == 0 && f[21] == -1,
-                "S2, auto (follows the car: FLAG_SYNC_MAIN_MAP), night, climate not ready, 1280, ax1|climate|theme, event 0");
+        check(f[5] == 2 && f[6] == 0 && f[7] == 1 && s32(f, 8) == -1 && u16(f, 12) == 1920
+                && u16(f, 14) == (6 | CarPlayPolicy.FLAG_SYNC_MAIN_MAP) && f[20] == 0 && f[21] == -1,
+                "S2, auto (follows the car: FLAG_SYNC_MAIN_MAP), night, climate not ready, 1920, climate|theme, event 0");
         check(CpAppearance.settingForPolicy(CpAppearance.POLICY_AUTO, "") == CpAppearance.SETTING_USER,
                 "auto in a sent S2 session resolves SETTING_USER (1)");
         check(new String(f, 24, u16(f, 22)).equals(dir.getPath()), "filesDir carried");
@@ -342,7 +351,7 @@ public final class CarPlayPolicyTest {
         prop(CpAppearance.PROP, "dark");
         CarPlayPolicy.refresh();
         check(sink.frames.size() == 3 && sink.last()[6] == 2
-                && u16(sink.last(), 14) == (7 | CarPlayPolicy.FLAG_SYNC_MAIN_MAP),
+                && u16(sink.last(), 14) == (6 | CarPlayPolicy.FLAG_SYNC_MAIN_MAP),
                 "cp_appearance=dark sets FLAG_SYNC_MAIN_MAP (0x8000)");
 
         // P0: toggling sys.danpung.cpappear.set emits distinct DCP2 byte 6 so native WireSource drops stale bench 0.
@@ -469,42 +478,6 @@ public final class CarPlayPolicyTest {
     static void diplayProperties(File climate, File theme, File dir) {
         Capture sink = new Capture();
         try {
-            // 1. Scale codes: 85->1, 92->2, 100/unset/unknown->0, 108->3, 115->4
-            String[][] scales = {
-                {"", "0"}, {"100", "0"}, {"85", "1"}, {"92", "2"}, {"108", "3"}, {"115", "4"}, {" 92 ", "2"}, {"70", "0"}
-            };
-            for (String[] row : scales) {
-                check(CarPlayPolicy.scaleCode(row[0]) == Integer.parseInt(row[1]),
-                        "scaleCode(" + row[0] + ") == " + row[1]);
-            }
-
-            // 2. Dock codes: auto/unset/unknown->0, bottom->1, left->2
-            String[][] docks = {
-                {"", "0"}, {"auto", "0"}, {"bottom", "1"}, {"left", "2"}, {" left ", "2"}, {"right", "0"}
-            };
-            for (String[] row : docks) {
-                check(CarPlayPolicy.dockCode(row[0]) == Integer.parseInt(row[1]),
-                        "dockCode(" + row[0] + ") == " + row[1]);
-            }
-
-            // 3. FPS codes: 60/unset/unknown->0, 30->1
-            String[][] fpsCases = {
-                {"", "0"}, {"60", "0"}, {"30", "1"}, {" 30 ", "1"}, {"120", "0"}
-            };
-            for (String[] row : fpsCases) {
-                check(CarPlayPolicy.fpsCode(row[0]) == Integer.parseInt(row[1]),
-                        "fpsCode(" + row[0] + ") == " + row[1]);
-            }
-
-            // 4. Nav dB codes: 0/unset/unknown->0, 3->1, 6->2, 9->3, 12->4
-            String[][] navCases = {
-                {"", "0"}, {"0", "0"}, {"3", "1"}, {"6", "2"}, {"9", "3"}, {"12", "4"}, {" 6 ", "2"}, {"15", "0"}
-            };
-            for (String[] row : navCases) {
-                check(CarPlayPolicy.navDbCode(row[0]) == Integer.parseInt(row[1]),
-                        "navDbCode(" + row[0] + ") == " + row[1]);
-            }
-
             // 5. 0.9.7-r4: cp_vehicle is retired. Telemetry follows the S1/S2 session for every stale property value.
             for (String stale : new String[] { null, "", "1", "on", "0", " 0 ", "off", "OFF" }) {
                 prop(RETIRED_VEHICLE, stale);
@@ -755,6 +728,8 @@ public final class CarPlayPolicyTest {
         File climate = new File(root, "cpclimate.on"), theme = new File(root, "cptheme.on"), dir = new File(root, "files");
         check(climate.createNewFile() && theme.createNewFile() && dir.mkdir(), "flags");
         DanpungClimate.carplayOverride = 1;
+        DanpungClimate.projectionWidthPx = 1920;
+        DanpungClimate.screenWidthPx = 1920;
         try {
             if (args.length == 1 && "--power-only".equals(args[0])) {
                 powerInterruptedGuard(climate, theme, dir);

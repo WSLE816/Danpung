@@ -1627,11 +1627,15 @@ public final class WirelessSwitchRegressionTest {
             "stale-A-dipo-neg1-begin",
             "stale-A-dipo-null-begin",
             "stale-A-svc-throws-begin",
+            "stale-A-mode-neg1-begin",
+            "stale-A-status-neg1-begin",
             "stale-A-svc-null-begin",
             "stale-A-dipo-throws-retry",
             "stale-A-dipo-neg1-retry",
             "stale-A-dipo-null-retry",
             "stale-A-svc-throws-retry",
+            "stale-A-mode-neg1-retry",
+            "stale-A-status-neg1-retry",
             "stale-A-reselect-C-retry",
             "empty-reselect-C-retry",
         };
@@ -1651,6 +1655,8 @@ public final class WirelessSwitchRegressionTest {
                 if ("stale-A-dipo-neg1-begin".equals(name)) ex.mDipoManager.stat = -1;
                 if ("stale-A-dipo-null-begin".equals(name)) ex.mDipoManager = null;
                 if ("stale-A-svc-throws-begin".equals(name)) ex.mService.fail = true;
+                if ("stale-A-mode-neg1-begin".equals(name)) ex.mService.mode = -1;
+                if ("stale-A-status-neg1-begin".equals(name)) { ex.mService.mode = 2; ex.mService.status = -1; }
                 if ("stale-A-svc-null-begin".equals(name)) ex.mService = null;
                 failVersionWrite(ex, peer, false);
                 if (name.endsWith("-begin")) {
@@ -1664,6 +1670,8 @@ public final class WirelessSwitchRegressionTest {
                     if ("stale-A-dipo-neg1-retry".equals(name)) ex.mDipoManager.stat = -1;
                     if ("stale-A-dipo-null-retry".equals(name)) ex.mDipoManager = null;
                     if ("stale-A-svc-throws-retry".equals(name)) ex.mService.fail = true;
+                    if ("stale-A-mode-neg1-retry".equals(name)) ex.mService.mode = -1;
+                    if ("stale-A-status-neg1-retry".equals(name)) { ex.mService.mode = 2; ex.mService.status = -1; }
                     if ("stale-A-reselect-C-retry".equals(name) || "empty-reselect-C-retry".equals(name)) {
                         ex.selected = "C";
                     }

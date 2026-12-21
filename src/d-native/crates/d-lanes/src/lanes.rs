@@ -2,6 +2,9 @@
 
 type Encoded = (u8, [u8; 3]);
 
+pub(crate) mod cp_blob;
+pub(crate) mod cp_exits;
+pub(crate) mod junction;
 mod phone;
 pub(crate) use phone::{aa_frame, cp_frame, AA_INPUT_BYTES, CP_FRAME_BYTES};
 
@@ -84,36 +87,34 @@ impl Directions {
     }
 }
 
-const fn pair(a: u8, b: u8) -> u8 {
-    bit(a) | bit(b)
+// OEM arrow slots are ordered. Generate both directions from this list so
+// the stock decoder never accepts an unrecognised combination of known slots.
+macro_rules! shapes {
+    ($($key:ident : [$a:literal, $b:literal, $c:literal] => [$i:literal, $j:literal, $k:literal]),+ $(,)?) => {
+        fn atlas(mask: u8) -> Option<([u8; 3], [u8; 3])> {
+            $(const $key: u8 = bit($a) | bit($b) | bit($c);)+
+            match mask {
+                $($key => Some(([$a, $b, $c], [$i, $j, $k])),)+
+                _ => None,
+            }
+        }
+
+        fn known_shape(codes: [u8; 3]) -> bool {
+            matches!(codes, [1..=8, 0, 0] $(| [$i, $j, $k])+)
+        }
+    };
 }
 
-const fn triple(a: u8, b: u8, c: u8) -> u8 {
-    pair(a, b) | bit(c)
-}
-
-fn atlas(mask: u8) -> Option<([u8; 3], [u8; 3])> {
-    const S_L: u8 = pair(1, 7);
-    const S_SL: u8 = pair(1, 8);
-    const S_R: u8 = pair(1, 3);
-    const S_SR: u8 = pair(1, 2);
-    const L_U: u8 = pair(7, 5);
-    const SL_U: u8 = pair(8, 5);
-    const S_R_HR: u8 = triple(1, 3, 4);
-    const S_L_U: u8 = triple(1, 7, 5);
-    const S_R_L: u8 = triple(1, 3, 7);
-    Some(match mask {
-        S_L => ([1, 7, 0], [0x09, 0x0c, 0]),
-        S_SL => ([1, 8, 0], [0x09, 0x0d, 0]),
-        S_R => ([1, 3, 0], [0x10, 0x12, 0]),
-        S_SR => ([1, 2, 0], [0x10, 0x13, 0]),
-        L_U => ([7, 5, 0], [0x0e, 0x0a, 0]),
-        SL_U => ([8, 5, 0], [0x0f, 0x0a, 0]),
-        S_R_HR => ([1, 3, 4], [0x2a, 0x2c, 0x2d]),
-        S_L_U => ([1, 7, 5], [0x25, 0x27, 0x38]),
-        S_R_L => ([1, 3, 7], [0x2f, 0x31, 0x35]),
-        _ => return None,
-    })
+shapes! {
+    S_L:    [1, 7, 0] => [0x09, 0x0c, 0],
+    S_SL:   [1, 8, 0] => [0x09, 0x0d, 0],
+    S_R:    [1, 3, 0] => [0x10, 0x12, 0],
+    S_SR:   [1, 2, 0] => [0x10, 0x13, 0],
+    L_U:    [7, 5, 0] => [0x0e, 0x0a, 0],
+    SL_U:   [8, 5, 0] => [0x0f, 0x0a, 0],
+    S_R_HR: [1, 3, 4] => [0x2a, 0x2c, 0x2d],
+    S_L_U:  [1, 7, 5] => [0x25, 0x27, 0x38],
+    S_R_L:  [1, 3, 7] => [0x2f, 0x31, 0x35],
 }
 
 fn status(main: u8, o1: u8, o2: u8) -> u8 {

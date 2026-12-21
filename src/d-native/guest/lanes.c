@@ -21,11 +21,13 @@ struct byte_array {
 };
 
 static struct byte_array source, output;
+static int cp_rows[] = {2, 7, 0x10000, 1, 0, 0, 0x10300, 0x103, 0, 0};
 static int available, nonnative_available = -1, refuse_registration;
 static int class_token, nonnative_token, pending, error;
 static int fail_get_region, fail_set_region;
 static int frames, pushes, pops, lookups, clears, registrations, writes;
-enum { METHOD_COUNT = 6 };
+enum { METHOD_COUNT = 11 };
+static int cp_work[18];
 static void *registered[METHOD_COUNT];
 static const void *slots[229], **env = slots;
 static const void *vm_slots[7], **vm = vm_slots;
@@ -76,10 +78,11 @@ static unsigned char check_exception(void *e) {
 static int register_methods(void *e, void *cls, const struct method *methods, int count) {
     static const char *const names[] = {
         "nativeAbiVersion", "nativeEncodeLane", "nativeRecolourFrame", "nativeAaStepHint",
-        "nativeEncodeAaFrame", "nativeEncodeCpFrame"
+        "nativeEncodeAaFrame", "nativeEncodeCpFrame",
+        "nativeStockDirections", "nativeRenderJunction", "nativeCompareJunction", "nativeCpExits", "nativeCpLane"
     };
     static const char *const signatures[] = {
-        "()I", "([BIIII)Z", "([BIIZ[B)I", "(III)I", "([BII[B)Z", "([BJI)Z"
+        "()I", "([BIIII)Z", "([BIIZ[B)I", "(III)I", "([BII[B)Z", "([BJI)Z", "([B)I", "([BI)Z", "(IIIIIIII)I", "([I)I", "([B[I)I"
     };
     void *candidate[METHOD_COUNT];
     for (int j = 0; j < METHOD_COUNT; ++j) candidate[j] = 0;
@@ -104,6 +107,10 @@ static int register_methods(void *e, void *cls, const struct method *methods, in
 }
 
 static int array_length(void *e, const struct byte_array *a) {
+    if (e == &env && !pending && (const void *)a == cp_work)
+        return (int)(sizeof(cp_work) / sizeof(*cp_work));
+    if (e == &env && !pending && (const void *)a == cp_rows)
+        return (int)(sizeof(cp_rows) / sizeof(*cp_rows));
     if (e != &env || pending || (a != &source && a != &output)) {
         error = 1;
         return -1;
@@ -120,6 +127,18 @@ static int valid_region(void *e, const struct byte_array *a, int start, int size
         return 0;
     }
     return 1;
+}
+
+static void get_words(void *e, const int *a, int start, int count, int *dest) {
+    if (a != cp_rows || e != &env || pending || start || count != 10) { error = 1; return; }
+    memcpy(dest, cp_rows, sizeof(cp_rows));
+}
+
+static void put_words(void *e, int *a, int start, int count, const int *src) {
+    if (a != cp_work || e != &env || pending || start || count != 18) { error = 1; return; }
+    if (fail_set_region) { fail_set_region = 0; pending = 1; return; }
+    memcpy(cp_work, src, sizeof(cp_work));
+    ++writes;
 }
 
 static void wrong_boolean_region_trap(void *e, void *a, int start, int size, void *buf) {
@@ -202,6 +221,47 @@ static int call_phone_frames(void) {
         source.bytes[2] != 0 || source.bytes[3] != 3 || source.bytes[4] != 1 ||
         source.bytes[10] != 9 || source.bytes[40] != 0x09 || source.bytes[41] != 0x0c ||
         source.bytes[42] != 0 || source.bytes[43] != 0x5a || error || pending) return 133;
+    return 0;
+}
+
+/* KitKat ARM ABI and failure paths for the two-lane 39 m / 30 m regression. */
+static int call_junction(void) {
+    int (*directions)(void *, void *, struct byte_array *) = registered[6];
+    unsigned char (*render)(void *, void *, struct byte_array *, int) = registered[7];
+    int (*decision)(void *, void *, int, int, int, int, int, int, int, int) = registered[8];
+    source.length = 81;
+    for (int i = 0; i < source.length; ++i) source.bytes[i] = 0;
+    source.bytes[0] = 0xf1;
+    source.bytes[1] = 2;
+    source.bytes[3] = source.bytes[4] = 5;
+    source.bytes[19] = 9;
+    source.bytes[20] = 12;
+    source.bytes[22] = 16;
+    source.bytes[23] = 18;
+    source.bytes[80] = 0xa5;
+    int (*exits)(void *, void *, int *) = registered[9];
+    int before = writes;
+    if (!exits || (unsigned)exits(&env, &class_token, cp_rows) != 0xf101f2f2u ||
+        writes != before || error || pending) return 139;
+    if (!directions || !render || !decision ||
+        directions(&env, &class_token, &source) != 7 ||
+        decision(&env, &class_token, 30, 39, 10, 3500, 0, -120, 80, 13) != 2 ||
+        decision(&env, &class_token, 30, 500, 10, 10, 0, -120, 80, 13) != 1 ||
+        decision(&env, &class_token, 30, 39, 10, 3000, 60, -120, 80, 13) != -1 ||
+        writes != before || error || pending) return 134;
+    source.length = 66;
+    if (directions(&env, &class_token, &source) || render(&env, &class_token, &source, 2) ||
+        writes != before || error || pending) return 135;
+    source.length = 81;
+    pending = 1;
+    if (exits(&env, &class_token, cp_rows) || directions(&env, &class_token, &source) ||
+        render(&env, &class_token, &source, 2) || !pending || writes != before || error) return 136;
+    pending = 0;
+    if (!render(&env, &class_token, &source, 2) || writes != before + 1 ||
+        source.bytes[3] != 15 || source.bytes[4] != 2 || source.bytes[22] != 3 ||
+        source.bytes[23] || source.bytes[80] != 0xa5 || error || pending) return 137;
+    if (directions(&env, &class_token, &source) || render(&env, &class_token, &source, 2) ||
+        writes != before + 1 || error || pending) return 138;
     return 0;
 }
 
@@ -352,6 +412,27 @@ static int call_registered(void) {
         pending || clears != prior_clears + 1 || writes != prior_writes || error) return 123;
     int rc = call_phone_frames();
     if (rc) return rc;
+    rc = call_junction();
+    if (rc) return rc;
+    int (*parse)(void *, void *, struct byte_array *, int *) = registered[10];
+    const unsigned char blob[] = {0, 6, 0, 3, 255, 211, 0, 5, 0, 1, 2, 0, 5, 0, 2, 0};
+    const int parsed[] = {0x10301, 1, 0x108, 0, 2, -1, 1, 1, 0, 0, 0, -45, 0, 0, 0, 0, 0, 3};
+    memcpy(source.bytes, blob, sizeof(blob));
+    source.length = sizeof(blob);
+    prior_writes = writes;
+    prior_clears = clears;
+    if (!parse || parse(&env, &class_token, &source, cp_work) ||
+        memcmp(cp_work, parsed, sizeof(parsed)) || writes != prior_writes + 1) return 170;
+    if (parse(&env, &class_token, &source, cp_rows) != -1 || writes != prior_writes + 1) return 171;
+    fail_get_region = 1;
+    if (parse(&env, &class_token, &source, cp_work) != -1 || clears != prior_clears + 1 ||
+        writes != prior_writes + 1 || pending || error) return 172;
+    fail_set_region = 1;
+    if (parse(&env, &class_token, &source, cp_work) != -1 || clears != prior_clears + 2 ||
+        writes != prior_writes + 1 || pending || error) return 173;
+    source.length--;
+    if (parse(&env, &class_token, &source, cp_work) != 6 || cp_work[0] || cp_work[1] ||
+        cp_work[2] || cp_work[3] || writes != prior_writes + 2 || error) return 174;
     if (frames || pushes != pops || pushes <= 1) return 124;
     return 0;
 }
@@ -378,6 +459,8 @@ int run_lanes(const char *mode) {
     slots[171] = array_length;
     slots[199] = wrong_boolean_region_trap;
     slots[200] = get_region;
+    slots[203] = get_words;
+    slots[211] = put_words;
     slots[207] = wrong_boolean_region_trap;
     slots[208] = set_region;
     slots[215] = register_methods;

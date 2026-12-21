@@ -84,6 +84,11 @@ public final class ManagerBridgeTest {
 
     private static void allowlist() {
         check(Bridge.allowedAction("diag wifi"), "USB 동글 조회");
+        check(Bridge.allowedAction("diag climate"), "read-only seat diagnostics");
+        for (String invalid : Arrays.asList("diag climate on", "diag climate\n", "diag climate;dev-off",
+                "diag  climate", "diag CLIMATE", "diag climate && set cp_climate on")) {
+            check(!Bridge.allowedAction(invalid), "reject malformed climate request");
+        }
         for (String invalid : Arrays.asList("diag wifi wlan0", "diag wifi\n", "diag wifi;diag conn",
                 "diag wifi on", "diag  wifi", "diag WIFI", "diag wifi && d-reset")) {
             check(!Bridge.allowedAction(invalid), "동글 조회 인자 거부 " + invalid);
@@ -93,13 +98,20 @@ public final class ManagerBridgeTest {
         String payload = "out=" + devices.replace("\n", "\nout=") + "\n";
         check(StatusModel.parse(payload).text().equals(devices + "\n"), "동글별 줄바꿈과 구분 보존");
         // The combined action is a command, independent of the two stored preferences.
+        for (String key : Arrays.asList("cp_climate", "cp_theme", "cp_climate_theme", "cp_keepbt",
+                "cp_stability", "aa_climate", "aa_version")) {
+            for (String value : Arrays.asList("on", "off", "1.6", "6.1", "default"))
+                check(!Bridge.allowedAction("set " + key + " " + value), "internal key exposed " + key);
+        }
+        check(!Bridge.allowedAction("cp-stability on") && !Bridge.allowedAction("cp-stability off"),
+                "stability command exposed");
         String[] publicDefaults = {
             "ar_dist_m 350", "ar_speed off", "ar_low_kmh 30", "ar_low_m 300",
-            "ar_high_kmh 80", "ar_high_m 1000", "dist_round off", "log off", "aa_version 6.1",
-            "switch_autoplay on", "aa_climate on", "aa_seat_c 18", "aa_dpi 216",
-            "aa_buffer normal", "cp_climate off", "cp_appearance auto", "cp_keepbt off",
-            "media_auto_popup off", "cp_theme off", "cp_scale 100", "cp_dock auto",
-            "cp_fps 60", "cp_nav_db 0", "aa_stock_lanes off"
+            "ar_high_kmh 80", "ar_high_m 1000", "dist_round off", "log off",
+            "switch_autoplay on", "aa_seat_c 18", "aa_dpi 216", "aa_buffer normal",
+            "aa_stock_lanes off", "aa_roundabout auto", "warn_guard on", "arrival_hold off",
+            "tunnel_guide off", "boot_confirm off", "cp_appearance auto", "media_auto_popup off",
+            "cp_scale 100", "cp_dock auto", "cp_fps 60", "cp_nav_db 0"
         };
         Set<String> keys = new HashSet<>();
         for (String setting : publicDefaults) {
@@ -135,10 +147,8 @@ public final class ManagerBridgeTest {
         }
         check(!Bridge.allowedAction("light-test on 10") && !Bridge.allowedAction("light-test auto"),
                 "deny unknown light-test commands");
-        for (String action : Arrays.asList("d-reset", "set cp_theme on", "set cp_theme off", "light-test on", "light-test off",
-                "cp-stability on", "cp-stability off",
+        for (String action : Arrays.asList("d-reset", "light-test on", "light-test off",
                 "ui-state", "job-status", "set cp_appearance dark", "set log on", "stop",
-                "set cp_climate on", "set cp_climate off", "set cp_climate_theme on", "set cp_climate_theme off",
                 "set cp_scale 85", "set cp_scale 92", "set cp_scale 100", "set cp_scale 108", "set cp_scale 115",
                 "set cp_dock auto", "set cp_dock bottom", "set cp_dock left",
                 "set cp_fps 60", "set cp_fps 30",
@@ -255,7 +265,7 @@ public final class ManagerBridgeTest {
         AtomicInteger issued = new AtomicInteger();
         Bridge bridge = new Bridge(action -> completed(issued.getAndIncrement(), "fixture-output"), 5000);
         for (int i = 0; i < 70; i++) {
-            String action = i % 2 == 0 ? "set cp_theme on" : "mark 1 9999";
+            String action = i % 2 == 0 ? "set cp_scale 100" : "mark 1 9999";
             check(bridge.execute(action, new StringBuilder()) == i, "종료 코드 " + i);
         }
         Bridge.Timing[] rows = Bridge.timingSnapshot();
@@ -550,6 +560,29 @@ public final class ManagerBridgeTest {
         check(StatusModel.startText("pattern a").contains("패턴"), "startText(pattern a)");
         check(StatusModel.startText("pattern check").contains("변속"), "startText(pattern check)");
         check(StatusModel.startText("livepatch-repair").contains("다시 빌드"), "startText(livepatch-repair)");
+
+        String done = "kind=livepatch-repair\njob=done\nrc=0\nout=repair_status=ok\n";
+        StatusModel pending = StatusModel.parse(done);
+        check(pending.repairNeedsAttention() && pending.jobText().contains("확인 불가"), "unverified rebuild");
+        StatusModel missing = StatusModel.parse(done + "repair_status=mismatch\nrepair_live=13/21\n");
+        check(missing.repairNeedsAttention() && missing.jobText().contains("13/21")
+                && missing.jobText().contains("무결성"), "independent postcheck");
+        StatusModel failedOutput = StatusModel.parse(done + "repair_status=mismatch\nrepair_live=21/21\n");
+        check(failedOutput.repairNeedsAttention(), "all mounts alone do not verify generated files");
+        StatusModel rebuilt = StatusModel.parse(done + "repair_status=ok\nrepair_live=21/21\n");
+        check(!rebuilt.repairNeedsAttention() && rebuilt.jobText().contains("확인 21/21"), "rebuild verified");
+        for (String invalid : new String[]{"0/0", "22/21", "13/21", "2/+2", "3/3/3", "arbitrary"}) {
+            StatusModel refused = StatusModel.parse(done + "repair_status=ok\nrepair_live=" + invalid + "\n");
+            check(refused.repairNeedsAttention() && refused.jobText().contains("확인 불가"), "invalid " + invalid);
+        }
+        check(!StatusModel.parse(done.replace("done", "running")).repairNeedsAttention(), "in progress");
+        UiText.select("en", null);
+        check(missing.jobText().contains("13/21") && missing.jobText().contains("Integrity"), "mismatch EN");
+        check(rebuilt.jobText().contains("Verified"), "rebuilt EN");
+        check(StatusModel.parse(done + "repair_status=safe_mode\n").jobText().contains("Safe mode"), "safe EN");
+        check(StatusModel.parse(done.replace("rc=0", "rc=1") + "out=패치를 다시 빌드하지 못했습니다.\n")
+                .jobText().contains("failed"), "nonzero repair command takes precedence");
+        UiText.select("ko", null);
 
         check("없음".equals(StatusModel.parse("unsaved=0\n").unsavedLabel()), "empty log tile");
         check("있음".equals(StatusModel.parse("unsaved=1\n").unsavedLabel()), "ordinary log tile");

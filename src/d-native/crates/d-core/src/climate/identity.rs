@@ -92,6 +92,9 @@ impl Identities {
         fs::read(dir.join("cmdline"))
             .is_ok_and(|bytes| bytes.split(|b| *b == 0).next() == Some(name))
     }
+    pub(crate) fn smaps(&self, pid: i32) -> PathBuf {
+        self.proc_root.join(pid.to_string()).join("smaps")
+    }
     pub fn start(&self, pid: i32) -> Option<u64> {
         let stat = fs::read_to_string(self.proc_root.join(pid.to_string()).join("stat")).ok()?;
         let (actual_pid, rest) = stat.split_once(" (")?;

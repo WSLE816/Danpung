@@ -69,15 +69,25 @@ class NativeContract(unittest.TestCase):
         from tools import package_format
         doc_r3 = copy.deepcopy(schema())
         contract.validate_settings(doc_r3["settings"])
-        # cp_vehicle은 은퇴 상태를 유지하고 무선 안정화는 일반 설정으로 저장한다.
+        # 기존 설정 파일과 배포·개발 공통 내부 플래그의 경계가 겹치지 않아야 한다.
         settings = doc_r3["settings"]
         shipped = package_format.settings_contract(
             None, None, (ROOT / "packaging/runtime/files/settings-default.conf").read_bytes())
         self.assertEqual(shipped["public_defaults"], settings["defaults"])
         self.assertEqual(shipped["retired_properties"], settings["retired"])
+        self.assertEqual((len(settings["public"]), len(settings["retired"])), (24, 22))
         self.assertEqual(shipped["cleanup_property_count"], 53)
-        self.assertEqual(settings["public"]["cp_stability"], "persist.danpung.cp.stab")
-        self.assertEqual(settings["defaults"]["cp_stability"], "on")
+        for obsolete in ("tunnel_max_s", "tunnel_exit_s"):
+            self.assertNotIn(obsolete, settings["public"])
+            self.assertIn(obsolete, settings["retired"])
+        self.assertEqual(shipped["internal_flags"], settings["internal"])
+        self.assertTrue(shipped["internal_flags"].keys().isdisjoint(settings["public"]))
+        for key, flag in settings["internal"].items():
+            for field in ("property", "value"):
+                broken = copy.deepcopy(settings)
+                broken["internal"][key][field] += "x"
+                with self.assertRaisesRegex(ValueError, "플래그"):
+                    contract.validate_settings(broken)
         self.assertEqual(settings["public"]["aa_stock_lanes"], "persist.danpung.aa.lanes")
         self.assertEqual(settings["defaults"]["aa_stock_lanes"], "off")
         self.assertNotIn("always_lanes", settings["public"])
@@ -86,22 +96,21 @@ class NativeContract(unittest.TestCase):
         self.assertNotIn("cp_vehicle", settings["public"])
         self.assertNotIn("cp_vehicle", settings["defaults"])
         self.assertEqual(settings["retired"]["cp_vehicle"], "persist.danpung.cp.vehicle")
-        self.assertEqual((settings["defaults"]["cp_climate"], settings["defaults"]["cp_theme"]), ("off", "off"))
         bad_missing = copy.deepcopy(doc_r3)
         bad_missing["settings"]["retired"].pop("detail_log")
-        with self.assertRaisesRegex(ValueError, "32/20/53"):
+        with self.assertRaisesRegex(ValueError, "24/6/22"):
             contract.validate_settings(bad_missing["settings"])
         bad_unretired = copy.deepcopy(doc_r3)
         bad_unretired["settings"]["public"]["cp_vehicle"] = bad_unretired["settings"]["retired"].pop("cp_vehicle")
         bad_unretired["settings"]["defaults"]["cp_vehicle"] = "on"
-        with self.assertRaisesRegex(ValueError, "32/20/53"):
+        with self.assertRaisesRegex(ValueError, "24/6/22"):
             contract.validate_settings(bad_unretired["settings"])
         bad_wrong_key = copy.deepcopy(doc_r3)
         bad_wrong_key["settings"]["public"]["detail_log"] = bad_wrong_key["settings"]["retired"].pop("detail_log")
         bad_wrong_key["settings"]["defaults"]["detail_log"] = "off"
         bad_wrong_key["settings"]["retired"]["log"] = bad_wrong_key["settings"]["public"].pop("log")
         bad_wrong_key["settings"]["defaults"].pop("log")
-        with self.assertRaisesRegex(ValueError, "32/20/53"):
+        with self.assertRaisesRegex(ValueError, "24/6/22"):
             contract.validate_settings(bad_wrong_key["settings"])
 
     def test_contract_rejects_existing_client_op_drift(self):
@@ -125,9 +134,9 @@ class NativeContract(unittest.TestCase):
         self.assertIn(f"BUILD_HASH: u64 = {literal};", contract.CONTRACT_RUST.read_text(encoding="utf-8"))
 
     def test_dcb1_methods_match_java_oem_bindings(self):
-        # 0.9.7-r3: 레거시 Java 공조 엔진이 없다. DiPO가 실제로 결속하는 DcbProtocol.METHODS와
+        # 차량의 독립 Binder가 결속하는 DClimateProtocol.METHODS와
         # d-climate-wire MethodId 표가 같은 순서(HELLO.abi_ok_mask 비트 순서)·이름·서명이어야 한다.
-        java = (ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/DcbProtocol.java").read_text(encoding="utf-8")
+        java = (ROOT / "src/dp-climate-binder/kr/danpung/dclimate/DClimateProtocol.java").read_text(encoding="utf-8")
         body = java.split("static final Method[] METHODS = {", 1)[1].split("};", 1)[0]
         expected = [(int(mid, 16), name, sig) for mid, name, sig in
                     re.findall(r'new Method\(0x([0-9a-f]{4}),\s*"(\w+)",\s*"([^"]+)"\)', body)]
@@ -155,7 +164,7 @@ class NativeContract(unittest.TestCase):
                                (0x0805, "get_VR_SeatDrv_Option", "()I"),
                                (0x0806, "getVRStatus", "(I)I")):
             self.assertIn((mid, name, sig), expected)
-        oem = (ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/DipoOem.java").read_text(encoding="utf-8")
+        oem = (ROOT / "src/dp-climate-binder/kr/danpung/dclimate/DClimateOem.java").read_text(encoding="utf-8")
         self.assertIn("mask |= 1L << i;", oem)
         self.assertNotIn("mask |= 1 << i;", oem)
 
@@ -354,8 +363,8 @@ class CasperDisplayContract(unittest.TestCase):
                          ("stock_displays0", "virtual_mm_grid", "Height"))
         self.assertEqual((ax1["touch_logical_min"], ax1["touch_logical_max"], ax1["touch_report_bits"]), (0, 32767, 16))
         self.assertIs(ax1["touch_inverse_transform"], False)
-        public = schema()["settings"]["public"]
-        self.assertEqual([public[ax1[k]] for k in ("mode_climate_setting", "mode_theme_setting")],
+        internal = schema()["settings"]["internal"]
+        self.assertEqual([internal[ax1[k]]["property"] for k in ("mode_climate_setting", "mode_theme_setting")],
                          ["persist.danpung.cp.climate", "persist.danpung.cp.theme"])
         generated = contract.CONTRACT_RUST.read_text(encoding="utf-8")
         self.assertIn("pub const MODE_CLIMATE_SETTING: Setting = settings::CP_CLIMATE;", generated)
@@ -588,14 +597,14 @@ class DCoreBuildLabel(unittest.TestCase):
         finally:
             sys.path.remove(str(ROOT / "toolchain/chain"))
         self.assertEqual(d_build.PRODUCT_NAMES, ("libDLanes.so", "libDCarPlay.so", "libDAA.so", "libDWireless.so", "bin/DCore"))
-        self.assertEqual(d_build.DEFAULT_WAVE, "101r7")
-        self.assertEqual(d_build.BUILD_VERSION, "1.0.1-r7")
+        self.assertEqual(d_build.DEFAULT_WAVE, "102r7")
+        self.assertEqual(d_build.BUILD_VERSION, "1.0.2-r7")
         self.assertEqual(d_build.BUILD_VERSION, contract.BUILD_VERSION)
-        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_101r7")
-        # 정식 검증 명령의 릴리스 식별자(--wave danpung-1.0.1-r7)는 같은 DCore 배지로 접힌다.
-        self.assertEqual(d_build.wave_label("danpung-1.0.1-r7"), "101r7")
-        self.assertEqual(d_build.dcore_metadata("danpung-1.0.1-r7"), d_build.dcore_metadata())
-        self.assertEqual(d_build.wave_label("101r7"), "101r7")
+        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_102r7")
+        # 정식 검증 명령의 릴리스 식별자(--wave danpung-1.0.2-r7)는 같은 DCore 배지로 접힌다.
+        self.assertEqual(d_build.wave_label("danpung-1.0.2-r7"), "102r7")
+        self.assertEqual(d_build.dcore_metadata("danpung-1.0.2-r7"), d_build.dcore_metadata())
+        self.assertEqual(d_build.wave_label("102r7"), "102r7")
         self.assertEqual(d_build.wave_label("danpung-0.9.9-r5"), "099r5")
         with self.assertRaises(ValueError):
             d_build.dcore_metadata("danpung-0.9.7")

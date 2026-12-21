@@ -125,16 +125,18 @@ def compile_harness(work, sdk):
     signature_sources = list((ROOT / "src/kr-cpclimate/java").rglob("*.java"))
     signature_sources.extend(p for p in build.domain_sources() if p.parent == lanes or p.name == "WirelessPolicy.java")
     signature_sources.extend(lanes / f"{name}.java"
-                             for name in ("DAaBridge", "DIap2Bridge", "DanpungAaClimateClient"))
+                             for name in ("NativeFiles", "DAaBridge", "DIap2Bridge", "DanpungAaClimateClient"))
+    signature_sources.extend((ROOT / "src/dp-climate-binder/kr").rglob("*.java"))
     build.compile_java(signature_sources, api, [stubs, sdk])
     build.compile_java([climate / "ClimateOwnerFixture.java", climate / "DipoBinderPortTest.java",
+                        *sorted((climate / "dcb").glob("*.java")),
                         climate / "CarPlayPolicyTest.java",
                         ROOT / "tests/lanes/HostDAaTest.java"], harness, [api, stubs, sdk])
     return harness, stubs
 
 
 def binder_fixtures(work, sdk, members, stubs):
-    """Test the actual standalone bridge. Only the retired in-app mock uses a host supplement."""
+    """Test the actual standalone bridge. Never add the declaration directory to the runtime classpath."""
     from tools.check import run_test
     binder = ROOT / "src/dp-climate-binder"
     with zipfile.ZipFile(io.BytesIO(members["dp-manager/DClimateBinder.jar"])) as jar:
@@ -153,15 +155,9 @@ def binder_fixtures(work, sdk, members, stubs):
     build.compile_java((binder / "kr").rglob("*.java"), declarations, [stubs, sdk])
     build.compile_java([ROOT / "tests/core/dclimate/DClimateBinderFixture.java"], fixture, [declarations, stubs, sdk])
     run_test([fixture, stubs, shipped, sdk], "kr.danpung.dclimate.DClimateBinderFixture", directory=work)
-    # The old mock implements DCB1. Never let it supply the actual owner/client/bridge.
-    hosts = {"DipoBinderPort", "DipoListeners", "DipoOem", "DcbProtocol", "CarApi"}
-    api = work / "compile-api"
-    legacy = work / "binder-mock.jar"
-    with zipfile.ZipFile(legacy, "w") as out:
-        for path in sorted((api / "kr/danpung/cpc").glob("*.class")):
-            if path.stem.split("$")[0] in hosts:
-                out.write(path, path.relative_to(api).as_posix())
-    return legacy
+    # Only the test transport and assertions come from the harness. Every
+    # wire function, OEM method and listener below must resolve to this JAR.
+    return shipped
 
 
 def check_climate_hello(data):
@@ -239,7 +235,7 @@ class ClimateRailHistory(unittest.TestCase):
 
             from tools.check import run_test
             harness, stubs = compile_harness(work, sdk)
-            legacy = binder_fixtures(work, sdk, members, stubs)
+            shipped_binder = binder_fixtures(work, sdk, members, stubs)
             jars = {app: {} for app in LIBS}
             for app, lib in LIBS.items():
                 specs = {name: libraries[name] for name in ("libDLanes.so", lib, wireless)}
@@ -261,18 +257,19 @@ class ClimateRailHistory(unittest.TestCase):
                         jars[app][label] = jar
             dipo, gpm = jars["HKMC_DiPO"], jars["HKMC_GPM"]
             pairs = matching_pairs(dipo, gpm)
-            theme_setting = any(line.startswith(b"cp_theme=")
-                                for line in members["files/settings-default.conf"].splitlines())
+            # Internal S2 inputs are no longer settings.conf entries. Verify
+            # the current gates and always exercise the complete modern rail.
+            defaults = members["files/settings-default.conf"].splitlines()
+            self.assertFalse(any(line.startswith((b"cp_theme=", b"cp_climate=")) for line in defaults))
             run_owner_profiles(self, work, [
                 ({"dipo": a, "gpm": b}, [harness, stubs, dipo[a], gpm[b], Path(sdk).resolve()])
                 for a, b in pairs
-            ], legacy="0" if theme_setting else "1")
+            ], legacy="0")
             for a, b in pairs:
                 with self.subTest(dipo=a, gpm=b):
                     # 같은 펌웨어에 복원되는 두 앱만 결합한다. 각 프로세스는 자신의 공통 클래스가 앞선다.
                     paths = [harness, stubs, dipo[a], gpm[b], Path(sdk).resolve()]
-                    if theme_setting:
-                        run_test(paths, "kr.danpung.cpc.CarPlayPolicyTest", ["--layout-only"], work)
-                    run_test([*paths, legacy], "kr.danpung.cpc.DipoBinderPortTest", directory=work)
+                    run_test(paths, "kr.danpung.cpc.CarPlayPolicyTest", ["--layout-only"], work)
+                    run_test([*paths, shipped_binder], "kr.danpung.cpc.DipoBinderPortTest", directory=work)
                     run_test([harness, stubs, gpm[b], dipo[a], Path(sdk).resolve()],
                              "kr.danpung.dnative.HostDAaTest", ["--climate-only"], work)

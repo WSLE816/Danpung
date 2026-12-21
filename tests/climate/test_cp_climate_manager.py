@@ -171,9 +171,17 @@ class CarPlayEditorTest(unittest.TestCase):
         self.assertEqual(page("autoPage").count('choiceRow("aa_stock_lanes"'), 1)
         self.assertIn('new String[]{"off", "on", "estimate"}', page("autoPage"))
         self.assertEqual(page("autoPage").count('choiceRow("aa_roundabout"'), 1)
-        for key in ("warn_guard", "boot_confirm", "arrival_hold"):
+        for key in ("warn_guard", "boot_confirm"):
             self.assertEqual(page("commonPage").count('"set ' + key + ' "'), 1)
+        self.assertEqual(page("commonPage").count("guidanceCard(page);"), 1)
+        for key in ("arrival_hold", "tunnel_guide"):
+            command = '"set ' + key + ' "'
+            self.assertEqual(page("guidanceCard").count(command), 1)
+            self.assertEqual(body.count(command), 1)
         self.assertNotIn("aa_stock_lanes", page("commonPage") + page("carplayPage"))
+        # The shared filter editor reads the selection for previews, but only the AA tab can change it.
+        self.assertEqual(body.count('choiceRow("aa_stock_lanes"'), 1)
+        self.assertIn('status.get("aa_stock_lanes", "off")', page("guidanceCard"))
         common = page("commonPage")
         cards = [("미디어 · 오디오", "Media and audio"), ("화면 테마", "Display theme"),
                  ("근접 안내 전환 거리", "Close-up guidance"), ("거리 표시", "Distance display")]

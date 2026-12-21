@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.stream.Stream;
+import kr.danpung.dnative.HostLaneLibrary;
 
 /** Two independent stock callbacks, with elapsed time and shared phone properties. */
 public final class HostStockLanesTest {
@@ -1017,6 +1018,8 @@ public final class HostStockLanesTest {
     }
 
     public static void main(String[] args) throws Exception {
+        HostLaneLibrary library = args.length == 0 ? null : new HostLaneLibrary(args[0]);
+        if (library != null) library.enable(true);
         Cluster c = reset(true);
         phone(DanpungGuide.KEY_AA, 0, 0);
         byte[] f = lane(3);
@@ -1044,6 +1047,7 @@ public final class HostStockLanesTest {
         replacedTurn();
         reversalBoundaries();
         estimateLog();
-        System.out.println("HostStockLanesTest checks=" + checks);
+        if (library != null) library.expect(true);
+        System.out.println("HostStockLanesTest checks=" + checks + (library == null ? " Java" : " JNI"));
     }
 }

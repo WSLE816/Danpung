@@ -16,13 +16,13 @@ pub(crate) use jobs::{identity, live, owned};
 pub(crate) use platform::{boot, dev_on, tier, up_raw};
 use platform::{model, number, uptime};
 pub(crate) use settings::{
-    aa_version, install_fast_test_settings, install_native_release_settings, install_settings,
+    aa_version, install_fast_test_settings, install_settings,
     restore_guidance, with_install_lock,
 };
 pub(crate) use state::segment_has_raw;
-pub(crate) fn install_vehicle(product: &str) -> (String, &'static str) {
+pub(crate) fn install_vehicle(product: &str, native: bool) -> (String, &'static str) {
     let model = model();
-    let tier = platform::tier_for(product, &model);
+    let tier = platform::tier_for(product, &model, native);
     (model, tier)
 }
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -47,6 +47,9 @@ fn runfile(name: &str) -> PathBuf {
 }
 fn prop(key: &str) -> String {
     crate::prop::get(key).unwrap_or_default()
+}
+pub(crate) fn saved_rails() -> (String, String) {
+    (settings::layout_read("cc.layout"), settings::layout_read("cpcc.layout"))
 }
 pub(crate) fn climate_scope() -> String {
     fn clean(s: String, max: usize) -> String {
@@ -189,7 +192,8 @@ pub fn run(args: &[String]) -> i32 {
         | "scenario-cancel" | "livepatch-repair" | "dev-from-usb" | "dev-off" | "erase-unsaved"
         | "status" | "stop-for-uninstall" | "cp-theme-retry" | "reconcile"] => (),
         ["pattern", case] if pattern::valid(case) => (),
-        ["livepatch-safe" | "light-test" | "cp-stability", "on" | "off"] | ["diag", "health" | "integrity"] => (),
+        ["memory", "arm" | "status" | "clear"] => (),
+        ["livepatch-safe" | "light-test", "on" | "off"] | ["diag", "health" | "integrity"] => (),
         ["scenario", n, step, result, age @ ..]
             if number(n, 1, 40)
                 && number(step, 1, 12)
@@ -216,7 +220,7 @@ pub fn run(args: &[String]) -> i32 {
         | ["nav-import", _, _, _, _, _]
         | ["ui-state" | "job-status" | "job-read" | "livepatch-status" | "defaults" | "start"
         | "stop" | "d-reset"]
-        | ["diag", "lanes" | "conn" | "wifi"]
+        | ["diag", "lanes" | "conn" | "wifi" | "climate"]
         | ["set" | "cc-preset-save" | "cpcc-preset-save", _, _]
         | ["cc-layout" | "cpcc-layout" | "cc-preset-clear" | "cpcc-preset-clear", _] => (),
         ["diag", _] => return refuse("알 수 없는 진단입니다."),
@@ -248,7 +252,7 @@ pub fn run(args: &[String]) -> i32 {
     }
     if matches!(
         action,
-        "pattern" | "scenario" | "scenario-arm" | "scenario-end" | "scenario-cancel"
+        "pattern" | "scenario" | "scenario-arm" | "scenario-end" | "scenario-cancel" | "memory"
     ) && !dev_on()
     {
         return refuse("개발 모드에서만 쓸 수 있습니다.");
@@ -271,12 +275,11 @@ pub fn run(args: &[String]) -> i32 {
                 | "dev-from-usb"
                 | "dev-off"
                 | "light-test"
-                | "cp-stability"
                 | "scenario-arm"
                 | "stop-for-uninstall"
                 | "status"
         )
-        || matches!(words, ["set", "log" | "cp_stability", _]);
+        || matches!(words, ["set", "log", _]);
     let lock = if needs_lock {
         match jobs::Lock::take() {
             Ok(l) => Some(l),
@@ -305,6 +308,9 @@ pub fn run(args: &[String]) -> i32 {
     {
         return refuse("주야간 신호 시험을 종료하지 못했습니다.");
     }
+    if matches!(action, "dev-off" | "defaults" | "stop-for-uninstall") && dev_on() {
+        let _ = crate::hub::memory_action("clear");
+    }
     match words {
         ["light-test", value] => actions::light_test(*value == "on"),
         ["sysinfo"] => collect::sysinfo(),
@@ -332,12 +338,20 @@ pub fn run(args: &[String]) -> i32 {
             state::ui();
             0
         }
+        ["memory", action] => {
+            let Some(report) = crate::hub::memory_action(action) else {
+                return refuse("측정 상태를 확인할 수 없습니다.");
+            };
+            replyln!("memory={report}");
+            0
+        }
         ["livepatch-status"] => {
             livepatch::status();
             0
         }
         ["diag", query] => {
             match *query {
+                "climate" => reply_raw!("{}", crate::climate::diagnostic()),
                 "wifi" => reply_raw!("{}", crate::usbwifi::watch::diagnostic()),
                 "health" => return collect::health(),
                 "integrity" => livepatch::diag_integrity(),

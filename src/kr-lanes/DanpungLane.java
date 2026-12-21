@@ -27,7 +27,7 @@ public final class DanpungLane {
     static final int FAM_L = 3;
     static final int FAM_U = 4;
     /** Session header label; keep in step with the release label. */
-    static final String BUILD = "danpung-1.0.1-r7 lanes-v35";
+    static final String BUILD = "danpung-1.0.2-r7 lanes-v35";
     static final int MAX_LANES = 8;
     static final int ARROW_HIGHLIGHT = 0x100;
 

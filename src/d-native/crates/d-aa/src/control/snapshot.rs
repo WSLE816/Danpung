@@ -18,6 +18,30 @@ fn words(source: &IntArray<'_>) -> Option<Words> {
     source.read(0, &mut buffer).ok()?.try_into().ok()
 }
 
+pub(crate) unsafe extern "system" fn native_control_session(
+    env: JniEnv,
+    _: *mut c_void,
+    spec: *mut c_void,
+    input: *mut c_void,
+    threshold_c: i32,
+) -> *mut c_void {
+    let configure = || {
+        // SAFETY: the JNI entry borrows the current thread's layout int[].
+        // No Java pointer or local reference escapes the local frame.
+        let (frame, source) = unsafe { JniLocalFrameGuard::with_words(&env, spec) }.ok()?;
+        let layout = super::output::read_layout(&source)?;
+        let seed = if input.is_null() {
+            None
+        } else {
+            // SAFETY: the second non-null int[] is borrowed during this call.
+            Some(words(&unsafe { IntArray::open(&env, input) }.ok()?)?)
+        };
+        let result = super::session::configure(&layout, seed.as_ref(), threshold_c.clamp(0, 35))?;
+        frame.return_words(&result).ok()
+    };
+    configure().unwrap_or(core::ptr::null_mut())
+}
+
 pub(crate) unsafe extern "system" fn native_control_snapshot(
     env: JniEnv,
     _: *mut c_void,

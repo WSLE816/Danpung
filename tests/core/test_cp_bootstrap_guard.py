@@ -199,7 +199,13 @@ public final class DanpungClimate {
     static final int COMPACT_WIDTH_MAX = 1280;
     static volatile boolean themeGuarded;
     static volatile boolean up = true;
-    static volatile int screenWidthPx = 1920;
+    static volatile int screenWidthPx = 1920, projectionWidthPx = 1920;
+    static String viewport() {
+        if (screenWidthPx > 0 && screenWidthPx != 1920) return "compact";
+        if (projectionWidthPx == 1920) return "wide";
+        return projectionWidthPx > 0 && screenWidthPx == 1920 ? "split" : "pending";
+    }
+    static void reportViewport() { setProp("sys.danpung.cpview", viewport()); }
     static volatile boolean compact;
     static int evaluateCalls;
     static int clearIfAllOffCalls;
@@ -209,9 +215,9 @@ public final class DanpungClimate {
     static boolean isThemeGuarded() {
         return themeGuarded || "1".equals(prop("sys.danpung.cptheme.guard"));
     }
-    static boolean controlsOn(File flag) { return !isThemeGuarded() && flag != null && flag.isFile() && "1".equals(prop(PROP_ON)); }
+    static boolean controlsOn(File flag) { return "wide".equals(viewport()) && !isThemeGuarded() && flag != null && flag.isFile() && "1".equals(prop(PROP_ON)); }
     static boolean pairRequested(File climate, File theme) {
-        return "1".equals(prop(PROP_ON)) && "1".equals(prop(DanpungTheme.PROP)) && climate.isFile() && theme.isFile();
+        return "wide".equals(viewport()) && "1".equals(prop(PROP_ON)) && "1".equals(prop(DanpungTheme.PROP)) && climate.isFile() && theme.isFile();
     }
     static boolean isCompactScreen(Context ctx) { return compact; }
     static int publishScreenWidth(Context ctx) { return screenWidthPx; }
@@ -223,7 +229,7 @@ public final class DanpungClimate {
     static void reset() {
         themeGuarded = false;
         up = true;
-        screenWidthPx = 1920;
+        screenWidthPx = projectionWidthPx = 1920;
         compact = false;
         evaluateCalls = 0;
         clearIfAllOffCalls = 0;
@@ -239,7 +245,7 @@ final class VehicleState {
 """,
     "kr/danpung/cpc/CarPlayPolicy.java": """\
 package kr.danpung.cpc;
-final class CarPlayPolicy { static final int S0 = 0, S1 = 1, S2 = 2; }
+final class CarPlayPolicy { static final int S0 = 0, S1 = 1, S2 = 2; static void forget() { } }
 """,
     "kr/danpung/cpc/VsChannel.java": """\
 package kr.danpung.cpc;
@@ -1322,6 +1328,16 @@ public final class BootstrapGuardTestRunner {
         try {
             w.refresh();
             check(nativeValidReply(StartSession.readBounded(reply, 512)), "S2 requires exact item mask 0xfe");
+            w.selectViewport(1280);
+            check(!reply.exists() && !new File(dir, DanpungTheme.READY).exists()
+                    && w.channels() == null && w.publishedFacts == null && "".equals(VehicleState.variant),
+                    "split withdraws wide state synchronously");
+            check(theme.isFile() && climate.isFile() && !DanpungTheme.enabled(climate, theme),
+                    "both switches survive temporary S0");
+            w.selectViewport(1920);
+            w.refresh();
+            check(nativeValidReply(StartSession.readBounded(reply, 512)) && w.channels().ready(),
+                    "fresh offer even when both LCD selections precede one worker tick");
             SystemProperties.set(DanpungTheme.PROP, "0");
             check(theme.delete(), "disable theme marker");
             w.refresh();

@@ -17,17 +17,28 @@ THUMB2_DMB_ISH_BYTES = struct.pack("<HH", *THUMB2_DMB_ISH)
 ARM_DMB_ISH_BYTES = struct.pack("<I", ARM_DMB_ISH)
 # build-d-native.py --verify 대상 중 d-kitkat-rt SMP 배리어를 실제 인스턴스화하는 .so
 DEFAULT_DMB_TARGETS = {"libDGuest.so": ("dp_check_bind",)}
-JNI_SIZE_LIMITS = {"libDLanes.so": 65_536, "libDCarPlay.so": 163_840, "libDAA.so": 97_280, "libDWireless.so": 32_768}
+# 단풍이 관리하는 파일 크기 예산. 기기의 로딩 제한이나 상주 메모리 크기와 별개다.
+JNI_SIZE_LIMITS = {
+    "libDLanes.so": 64 * 1024,
+    "libDCarPlay.so": 256 * 1024,
+    "libDAA.so": 95 * 1024,
+    "libDWireless.so": 32 * 1024,
+}
+MAX_DCORE_BYTES = 1_536 * 1024
+PRODUCT_SIZE_LIMITS = {**JNI_SIZE_LIMITS, "bin/DCore": MAX_DCORE_BYTES}
 LANES_BRIDGE = "Lkr/danpung/dnative/DLanesBridge;"
 LANES_JNI = [(LANES_BRIDGE, method, proto) for method, proto in (
     ("nativeAbiVersion", "()I"), ("nativeEncodeLane", "([BIIII)Z"),
     ("nativeRecolourFrame", "([BIIZ[B)I"), ("nativeAaStepHint", "(III)I"),
     ("nativeEncodeAaFrame", "([BII[B)Z"), ("nativeEncodeCpFrame", "([BJI)Z"),
+    ("nativeStockDirections", "([B)I"), ("nativeRenderJunction", "([BI)Z"),
+    ("nativeCompareJunction", "(IIIIIIII)I"), ("nativeCpExits", "([I)I"),
+    ("nativeCpLane", "([B[I)I"),
 )]
 JNI_ROWS = {
     "libDLanes.so": LANES_JNI,
     "libDWireless.so": [("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I")],
-    # HKMC_DiPO(DCarPlayBridge 14행)와 Iap2ServerApp(DIap2Bridge 3행)이 한 표를 공유한다.
+    # HKMC_DiPO(DCarPlayBridge 16행)와 Iap2ServerApp(DIap2Bridge 3행)이 한 표를 공유한다.
     "libDCarPlay.so": [("Lkr/danpung/dnative/DCarPlayBridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeOpen", "(I)I"), ("nativeSend", "(II[BI)I"),
         ("nativeRecv", "(II[BI)I"), ("nativeClose", "(I)V"), ("nativeBindCarPlayCore", "()I"),
@@ -38,6 +49,7 @@ JNI_ROWS = {
         ("nativeStreamOpen", "(I[BII[BI)I"),
         ("nativeUiSyncStep", "(I[BII[B)I"),
         ("nativePrimaryTbt", "(IIIIIIIII)I"),
+        ("nativeDisplayFlags", "()I"), ("nativeProjectionWidth", "(IIII)I"),
     )] + [("Lkr/danpung/dnative/DIap2Bridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeBindIap2Session", "()I"), ("nativeUnbindIap2Session", "()V"),
     )],
@@ -60,7 +72,9 @@ JNI_ROWS = {
         ("nativeControlCatalog", "([I)Z"),
         ("nativeControlSet", "([B[III[I)Z"),
         ("nativeControlLayout", "([BI)[I"),
-        ("nativeControlFingerprint", "([I)I"),
+        ("nativeControlInfo", "([I)[I"),
+        ("nativeNavShape", "(I[B)[I"),
+        ("nativeControlSession", "([I[II)[I"),
     )],
 }
 
@@ -93,6 +107,13 @@ def _scan_dmb_ish(code, base_va, mode=None):
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def check_product_size(name: str, size: int) -> None:
+    """빌드·재사용·소스 재현에서 동일한 파일 길이 제한을 적용한다."""
+    require(name in PRODUCT_SIZE_LIMITS, f"G-ELF6 크기 예산 미등록 {name}")
+    limit = PRODUCT_SIZE_LIMITS[name]
+    require(0 < size <= limit, f"G-ELF6 {name} {limit:,} B 상한 (실측 {size:,} B)")
 
 
 def inside(start, length, base, span):
@@ -314,8 +335,7 @@ class ArmElf:
         from toolchain.chain.dalvik_verify import read_dpjni_table
 
         name = self.path.name
-        limit = JNI_SIZE_LIMITS[name]
-        require(len(self.data) <= limit, f"G-ELF6 {name} {limit:,} B 상한")
+        check_product_size(name, len(self.data))
         dyn = self.section(".dynsym", 11)
         exports = []
         for offset, _, _, info, visibility, section in struct.iter_unpack(

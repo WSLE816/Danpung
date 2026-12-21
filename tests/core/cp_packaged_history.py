@@ -271,7 +271,7 @@ class PackagedHistory(TestCase):
                 self.assertEqual(fmt.native_dex_index(members), members[fmt.DEX_NATIVE_INDEX])
                 self.assertEqual(receipt["payload_sha256"], fmt.payload_sha256(members))
                 self.assertEqual(sections["nemesis"]["models"], fmt.UNIVERSAL_MODELS)
-                self.assertEqual(sections["nemesis"]["os"], ",".join(fmt.UNIVERSAL_SELECTORS))
+                self.assertEqual(sections["nemesis"]["os"], ",".join(fmt.NATIVE_SELECTORS))
                 self.assertFalse(any(n.endswith(".lpd") or n.startswith("files/porter") for n in names))
                 for app in fmt.PORTER_APPS:
                     outputs = native_outputs(archive, members, app)

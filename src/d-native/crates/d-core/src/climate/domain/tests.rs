@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod split_seats;
 use super::*;
 use d_climate_wire::CallerRole::{Aa, Cp};
 
@@ -741,7 +742,7 @@ fn all_zero_bcm_stub_invalid_states_and_unread_usm_never_open_bcm_writes() {
     assert!(c.plan(Cp, ops::SET_DRIVER_HEAT, 1, 1).is_err());
     assert!(c.probes().contains(&Call::new(BCM_OPTIONS[0], &[])));
     assert!(c.probes().contains(&Call::new(M::GetVrSeatDrvOption, &[])));
-    // 한 좌석이라도 USM 사양이 유효해지면 USM이 이긴다.
+    // 차량 기본 경로는 USM이다. 개별 앞좌석은 확인된 자체 사양을 따른다.
     for (i, &option) in OPTIONS.iter().enumerate() {
         scalar(&mut c, option, if i == 2 { 1 } else { 0 });
     }
@@ -771,4 +772,86 @@ fn probe_fields_mark_unread_values_and_carry_the_64_bit_abi() {
     assert!(line.contains("usm_opt=-9,-9,-9,-9 usm_st=-1,-1,-1,-1"));
     assert!(line.contains("bcm_opt=-9,-9,-9,-9 bcm_st=-1,-1,-1,-1 vr_opt=-9,-9 caps=0x"));
     assert!(line.bytes().all(|b| b.is_ascii_graphic() || b == b' '));
+}
+
+#[test]
+fn seat_report_never_mixes_usm_capability_with_bcm_state() {
+    use std::time::Instant;
+    let mut c = ready();
+    scalar(&mut c, OPTIONS[0], 2);
+    scalar(&mut c, OPTIONS[1], 6);
+    scalar(&mut c, STATES[0], 0);
+    scalar(&mut c, STATES[1], 8);
+    scalar(&mut c, BCM_STATES[0], 2);
+    let text = c.seat_report(Instant::now(), true, true);
+    assert!(text.contains("seat.backend=usm\n"));
+    assert!(text.contains("seat.driver.heat=3\n"));
+    assert!(text.contains("seat.driver.reason=no_state\n"));
+    assert!(text.contains("seat.driver.age_ms=-1\n"));
+    assert!(text.contains("seat.passenger.mode=heat\n"));
+    assert!(text.contains("seat.passenger.reason=ready\n"));
+    assert_eq!(c.seat_raw(0), 0);
+    scalar(&mut c, STATES[0], 2);
+    assert!(c.seat_report(Instant::now(), true, true).contains("seat.driver.reason=ready\n"));
+    c.bridge(0, 0);
+    assert!(c.seat_report(Instant::now(), true, true).contains("seat.driver.age_ms=-1\n"));
+}
+
+#[test]
+fn diagnostic_separates_projection_limits_and_never_certifies_inferred_equipment() {
+    use std::time::Instant;
+    let mut c = ready();
+    let text = c.seat_report(Instant::now(), false, true);
+    assert!(text.contains("seat.driver.reason=read_only\n"));
+    assert!(text.contains("seat.driver.cp_reason=ready\n"));
+    for i in 0..4 {
+        scalar(&mut c, OPTIONS[i], 0);
+        scalar(&mut c, BCM_OPTIONS[i], 0);
+    }
+    scalar(&mut c, M::GetVrSeatDrvOption, 0);
+    scalar(&mut c, BCM_STATES[0], 2);
+    scalar(&mut c, BCM_OPTIONS[1], 6);
+    scalar(&mut c, BCM_STATES[1], 3);
+    assert_eq!(c.seat_backend(), Backend::BcmVr);
+    let before = c.words(1);
+    let text = c.seat_report(Instant::now(), true, false);
+    assert!(text.contains("seat.driver.source=unknown\n"));
+    assert!(text.contains("seat.driver.heat=-1\n"));
+    assert!(text.contains("seat.driver.vent=-1\n"));
+    assert!(text.contains("seat.driver.mode=none\n"));
+    assert!(text.contains("seat.driver.reason=unknown\n"));
+    assert!(text.contains("seat.passenger.source=bcm\n"));
+    assert!(text.contains("seat.passenger.cp_reason=read_only\n"));
+    assert!(text.contains("seat.passenger.reason=ready\n"));
+    assert_eq!(before, c.words(1));
+    scalar(&mut c, M::GetVrSeatDrvOption, 2);
+    let text = c.seat_report(Instant::now(), true, true);
+    assert!(text.contains("seat.driver.source=vr\n"));
+    assert!(text.contains("seat.driver.heat=3\n"));
+    assert!(text.len() + 9 <= crate::climate::REPORT_MAX);
+}
+
+#[test]
+fn seat_card_uses_each_rear_observation_and_respects_the_rear_lock() {
+    use std::time::{Duration, Instant};
+    let mut c = ready();
+    scalar(&mut c, M::SupportARearLockSettings, 0);
+    scalar(&mut c, OPTIONS[2], 1);
+    scalar(&mut c, OPTIONS[3], 2);
+    scalar(&mut c, STATES[2], 8);
+    scalar(&mut c, STATES[3], 2);
+    let now = Instant::now();
+    let s = c.seat_report(now, true, false);
+    for value in ["seat.rear_left.level=2", "seat.rear_left.mode=heat", "seat.rear_right.mode=none",
+        "seat.rear_left.cp_reason=read_only", "seat.rear_right.reason=ready"] {
+        assert!(s.lines().any(|l| l == value), "{value} in {s}");
+    }
+    assert!(c.seat_report(now + Duration::from_secs(6), true, true).contains("seat.rear_left.reason=stale"));
+    scalar(&mut c, M::SupportARearLockSettings, 1);
+    let locked = c.seat_report(Instant::now(), true, true);
+    assert!(locked.contains("seat.rear_left.reason=rear_locked"));
+    assert!(locked.contains("seat.rear_right.cp_reason=rear_locked"));
+    assert!(locked.contains("seat.rear_right.level=-1"));
+    assert!(locked.contains("seat.rear_left.raw=-1"));
+    assert!(!locked.contains("seat.driver.reason=rear_locked"));
 }

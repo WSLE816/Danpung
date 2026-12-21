@@ -35,7 +35,9 @@ public final class PackageSession {
         check(AaDiag.on()==logs,"packaged log setting not applied");
         File theme=new File(flags,"cptheme.on"),climate=new File(flags,"cpclimate.on");
         check(theme.isFile() && climate.isFile() && DanpungTheme.enabled(climate,theme),"paired settings");
-        DanpungClimate.up=true;DanpungClimate.compact=compact;DanpungClimate.screenWidthPx=compact?1280:1920;
+        DanpungClimate.up=true;DanpungClimate.compact=compact;
+        DanpungClimate.projectionWidthPx=DanpungClimate.screenWidthPx=compact?1280:1920;
+        check(DanpungTheme.enabled(climate,theme)!=compact,"screen admission");
         BootstrapGuardTestRunner.FakeWifiConfigV039 c=new BootstrapGuardTestRunner.FakeWifiConfigV039();
         c.ConnectivitySSID=AttachHistory.SSID;c.ConnectivityPSK=AttachHistory.KEY;c.channel=149;
         BootstrapGuardTestRunner.FakeWifiManager wm=new BootstrapGuardTestRunner.FakeWifiManager();wm.config=c;
@@ -55,11 +57,20 @@ public final class PackageSession {
                 if(i==1)provider.external();else provider.builtinAgain();
                 BootstrapGuardTestRunner.writeFile(id,identity);
                 byte[] offer=refresh(w,reply,t);
-                check(offer != null && new File(dir, DanpungTheme.READY).isFile(), "theme offer missing");
+                int[] facts=w.publishedFacts;
+                if(compact){
+                    check(offer==null && !new File(dir,DanpungTheme.READY).exists() && facts==null
+                            && w.channels()==null, "compact session must remain stock");
+                    // Exercise the AP resolver independently. This control is
+                    // never published by the compact receiver.
+                    facts=new int[9];
+                    offer=StartSession.build(ctx,dir,facts);
+                    check(!reply.exists(),"AP lookup must not publish a theme");
+                }else check(offer != null && new File(dir, DanpungTheme.READY).isFile(), "theme offer missing");
                 AttachHistory.Radio radio=i==1?new AttachHistory.Radio("PackageExternal","SyntheticRadioKey",
                     "10.9.8.1",36):new AttachHistory.Radio(AttachHistory.SSID,AttachHistory.KEY,"127.0.0.1",149);
                 AttachHistory.exchange(radio,offer,receiver);
-                check((i==1)==(w.publishedFacts[0]==4),"wrong AP owner");
+                check((i==1)==(facts[0]==4),"wrong AP owner");
                 w.beginSession();check(w.acceptSessionStarted(1),"session start");
                 frame(receiver,new File(root,"session"+i),i);
                 CpLayoutDiag.testNow=t+5000;

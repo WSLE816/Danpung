@@ -60,24 +60,12 @@ pub mod settings {
         default: "off",
     };
     const _: () = assert!(LOG.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
-    pub const AA_VERSION: Setting = Setting {
-        key: "aa_version",
-        property: "persist.danpung.aa.version",
-        default: "6.1",
-    };
-    const _: () = assert!(AA_VERSION.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
     pub const SWITCH_AUTOPLAY: Setting = Setting {
         key: "switch_autoplay",
         property: "persist.danpung.switch.autoplay",
         default: "on",
     };
     const _: () = assert!(SWITCH_AUTOPLAY.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
-    pub const AA_CLIMATE: Setting = Setting {
-        key: "aa_climate",
-        property: "persist.danpung.aa.climate",
-        default: "on",
-    };
-    const _: () = assert!(AA_CLIMATE.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
     pub const AA_SEAT_C: Setting = Setting {
         key: "aa_seat_c",
         property: "persist.danpung.aa.seat_c",
@@ -132,42 +120,18 @@ pub mod settings {
         default: "off",
     };
     const _: () = assert!(BOOT_CONFIRM.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
-    pub const CP_CLIMATE: Setting = Setting {
-        key: "cp_climate",
-        property: "persist.danpung.cp.climate",
-        default: "off",
-    };
-    const _: () = assert!(CP_CLIMATE.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
     pub const CP_APPEARANCE: Setting = Setting {
         key: "cp_appearance",
         property: "persist.danpung.cp.appearance",
         default: "auto",
     };
     const _: () = assert!(CP_APPEARANCE.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
-    pub const CP_KEEPBT: Setting = Setting {
-        key: "cp_keepbt",
-        property: "persist.danpung.cp.keepbt",
-        default: "off",
-    };
-    const _: () = assert!(CP_KEEPBT.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
-    pub const CP_STABILITY: Setting = Setting {
-        key: "cp_stability",
-        property: "persist.danpung.cp.stab",
-        default: "on",
-    };
-    const _: () = assert!(CP_STABILITY.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
     pub const MEDIA_AUTO_POPUP: Setting = Setting {
         key: "media_auto_popup",
         property: "persist.danpung.media.autopopup",
         default: "off",
     };
     const _: () = assert!(MEDIA_AUTO_POPUP.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
-    pub const CP_THEME: Setting = Setting {
-        key: "cp_theme",
-        property: "persist.danpung.cp.theme",
-        default: "off",
-    };
-    const _: () = assert!(CP_THEME.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
     pub const CP_SCALE: Setting = Setting {
         key: "cp_scale",
         property: "persist.danpung.cp.scale",
@@ -192,7 +156,43 @@ pub mod settings {
         default: "0",
     };
     const _: () = assert!(CP_NAV_DB.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
-    pub const PUBLIC: [Setting; 30] = [
+    pub const AA_VERSION: Setting = Setting {
+        key: "aa_version",
+        property: "persist.danpung.aa.version",
+        default: "6.1",
+    };
+    const _: () = assert!(AA_VERSION.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const AA_CLIMATE: Setting = Setting {
+        key: "aa_climate",
+        property: "persist.danpung.aa.climate",
+        default: "on",
+    };
+    const _: () = assert!(AA_CLIMATE.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const CP_CLIMATE: Setting = Setting {
+        key: "cp_climate",
+        property: "persist.danpung.cp.climate",
+        default: "on",
+    };
+    const _: () = assert!(CP_CLIMATE.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const CP_THEME: Setting = Setting {
+        key: "cp_theme",
+        property: "persist.danpung.cp.theme",
+        default: "on",
+    };
+    const _: () = assert!(CP_THEME.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const CP_KEEPBT: Setting = Setting {
+        key: "cp_keepbt",
+        property: "persist.danpung.cp.keepbt",
+        default: "off",
+    };
+    const _: () = assert!(CP_KEEPBT.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const CP_STABILITY: Setting = Setting {
+        key: "cp_stability",
+        property: "persist.danpung.cp.stab",
+        default: "on",
+    };
+    const _: () = assert!(CP_STABILITY.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const PUBLIC: [Setting; 24] = [
         AR_DIST_M,
         AR_SPEED,
         AR_LOW_KMH,
@@ -201,9 +201,7 @@ pub mod settings {
         AR_HIGH_M,
         DIST_ROUND,
         LOG,
-        AA_VERSION,
         SWITCH_AUTOPLAY,
-        AA_CLIMATE,
         AA_SEAT_C,
         AA_DPI,
         AA_BUFFER,
@@ -213,19 +211,47 @@ pub mod settings {
         ARRIVAL_HOLD,
         TUNNEL_GUIDE,
         BOOT_CONFIRM,
-        CP_CLIMATE,
         CP_APPEARANCE,
-        CP_KEEPBT,
-        CP_STABILITY,
         MEDIA_AUTO_POPUP,
-        CP_THEME,
         CP_SCALE,
         CP_DOCK,
         CP_FPS,
         CP_NAV_DB,
     ];
+    pub const INTERNAL: [Setting; 6] = [
+        AA_VERSION,
+        AA_CLIMATE,
+        CP_CLIMATE,
+        CP_THEME,
+        CP_KEEPBT,
+        CP_STABILITY,
+    ];
 
     pub mod retired {
+        pub const BY_KEY: [(&str, &str); 22] = [
+            ("detail_log", DETAIL_LOG),
+            ("lane_source", LANE_SOURCE),
+            ("lane_highlight", LANE_HIGHLIGHT),
+            ("lane_mode", LANE_MODE),
+            ("lane_distance", LANE_DISTANCE),
+            ("lane_gauge", LANE_GAUGE),
+            ("lane_dim", LANE_DIM),
+            ("lane_gate_m", LANE_GATE_M),
+            ("turn_split", TURN_SPLIT),
+            ("owner_r4bridge", OWNER_R4BRIDGE),
+            ("tbt_standard", TBT_STANDARD),
+            ("cp_rear_defrost", CP_REAR_DEFROST),
+            ("cp_lanes", CP_LANES),
+            ("delete_aa", DELETE_AA),
+            ("bt_relisten", BT_RELISTEN),
+            ("switch_keep", SWITCH_KEEP),
+            ("switch_autoenter", SWITCH_AUTOENTER),
+            ("cp_nav_audio", CP_NAV_AUDIO),
+            ("cp_vehicle", CP_VEHICLE),
+            ("always_lanes", ALWAYS_LANES),
+            ("tunnel_max_s", TUNNEL_MAX_S),
+            ("tunnel_exit_s", TUNNEL_EXIT_S),
+        ];
         pub const DETAIL_LOG: &str = "persist.danpung.detail.log";
         pub const LANE_SOURCE: &str = "persist.danpung.lane.src";
         pub const LANE_HIGHLIGHT: &str = "persist.danpung.lane.hl";
@@ -334,7 +360,7 @@ pub mod dcc4 {
 }
 
 pub mod climate_wire {
-    pub const BUILD_HASH: u64 = 0xb4c021eb9b0c45dc;
+    pub const BUILD_HASH: u64 = 0x41a69fcacb52ae50;
     pub const VERSION: u32 = 2;
     pub const BYTE_ORDER: &str = "little";
     pub const HEADER_BYTES: usize = 8;
@@ -374,7 +400,7 @@ pub mod carplay {
     pub const WIRELESS_CLIMATE_ON_THEME_OFF: Mode = Mode::S1;
     pub const WIRELESS_CLIMATE_ON_THEME_ON: Mode = Mode::S2;
 
-    /// 유선은 항상 WIRED, 무선은 cp_climate·cp_theme 설정 조합으로 고른다.
+    /// 유선은 항상 WIRED, 무선은 공조·테마의 실제 가용 상태로 고른다.
     pub const fn mode(wireless: bool, cp_climate: bool, cp_theme: bool) -> Mode {
         match (wireless, cp_climate, cp_theme) {
             (false, _, _) => WIRED,

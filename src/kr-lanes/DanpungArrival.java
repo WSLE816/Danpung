@@ -124,7 +124,9 @@ final class DanpungArrival {
     private static final class Held extends DanpungApproach implements Runnable {
         final Object receiver, cluster;
         final Method release;
-        final String key, token;
+        final String token;
+        String key;
+        private long leaseAt;
         final int generation, icon;
         int lastMain, uncertainDistance = -1;
         boolean uncertain, superseded;
@@ -137,6 +139,7 @@ final class DanpungArrival {
             cluster = target;
             release = method;
             key = value;
+            leaseAt = now;
             token = receipt;
             generation = cycle;
         }
@@ -149,6 +152,19 @@ final class DanpungArrival {
             return generation == DanpungMapTheme.generation()
                     && DanpungMainOwner.current(1, token, DanpungGuide.now())
                     && !DanpungGuide.clearSuperseded(DanpungGuide.AA);
+        }
+
+        // Navi's compass veto must expire promptly if GPM dies. Only a
+        // live, moving approach may renew it, using the original receipt.
+        private boolean keepLease(long now) {
+            if (now - leaseAt <= LIMIT_MS) return true;
+            String next = "H" + generation + ";" + now + ";" + token;
+            if (next.length() > 90 || !owns()
+                    || !key.equals(SystemProperties.get(DanpungMainOwner.ARRIVAL, ""))) return false;
+            SystemProperties.set(DanpungMainOwner.ARRIVAL, next);
+            key = next;
+            leaseAt = now;
+            return next.equals(SystemProperties.get(DanpungMainOwner.ARRIVAL, "")) && owns();
         }
 
         void trace(int stage, int hud) {
@@ -221,7 +237,7 @@ final class DanpungArrival {
                 try {
                     long now = DanpungGuide.now();
                     if (owns() && enabled() && key.equals(SystemProperties.get(DanpungMainOwner.ARRIVAL, ""))) {
-                        if (shown < 0 && approaching(now)) {
+                        if (shown < 0 && approaching(now) && keepLease(now)) {
                             boolean done = advance(now);
                             painted = true;
                             if (done && arrived()) shown = DanpungGuide.now();

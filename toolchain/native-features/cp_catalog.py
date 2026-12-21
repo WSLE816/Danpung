@@ -6,6 +6,7 @@ from pathlib import Path
 import plistlib
 import re
 import struct
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "src/kr-cpclimate/data/vspi.bplist"
@@ -504,9 +505,15 @@ def characteristic_name(svc, ch):
     raise KeyError(f"unmapped characteristic iid={ch['iid']} svc={st:#010x} type={ct:#010x} q={qualifier!r}")
 
 
-def format_b64_chunks(raw):
-    encoded = base64.b64encode(raw).decode()
-    return ",\n".join('            "' + encoded[i : i + 16000] + '"' for i in range(0, len(encoded), 16000))
+def format_catalog(raw):
+    """Generate one bounded constant for KitKat, independent of Android resource IDs."""
+    if not 0 < len(raw) <= 32768:
+        raise ValueError("OPACK catalog size outside the expected range")
+    blob = struct.pack(">H", len(raw)) + zlib.compress(raw, 9)
+    encoded = base64.b64encode(blob).decode("ascii")
+    if len(encoded) > 16000:
+        raise ValueError("compressed OPACK catalog no longer fits in one constant")
+    return encoded
 
 
 def format_int_array(values):
@@ -557,21 +564,12 @@ def render_vsdata(text, items):
                         shared.append(cid)
 
     sorted_values = dict(sorted(values.items()))
-    acc_chunks = format_b64_chunks(opack(items))
-    val_chunks = format_b64_chunks(opack(sorted_values))
-
-    text = replace_field(
-        text,
-        r"(static final String\[\] ACCESSORIES = \{\n).*?\};",
-        lambda m: m[1] + acc_chunks + " };",
-        "ACCESSORIES",
-    )
-    text = replace_field(
-        text,
-        r"(static final String\[\] VALUES = \{\n).*?\};",
-        lambda m: m[1] + val_chunks + " };",
-        "VALUES",
-    )
+    for label, payload in (("ACCESSORIES", opack(items)), ("VALUES", opack(sorted_values))):
+        encoded = format_catalog(payload)
+        text = replace_field(
+            text, rf'(static final String {label} = )"[^"]*";',
+            lambda m: m[1] + '"' + encoded + '";', label,
+        )
     for field, arr in (
         ("WRITABLE", format_int_array(writable)),
         ("SHARED", format_int_array(shared)),

@@ -211,52 +211,56 @@ mod tests {
     use super::*;
     use crate::link_v2::{EndCause, LinkInput, RequestFamily};
 
-    fn at(n: i32) -> LinkDiagnostics { LinkDiagnostics::new(n).unwrap() }
+    fn at(n: i32) -> Result<LinkDiagnostics, &'static str> {
+        LinkDiagnostics::new(n).ok_or("invalid generation for link history fixture")
+    }
 
     #[test]
-    fn initial_transport_requires_the_first_offer_and_a_successful_tcp_profile() {
-        let mut d = at(1);
+    fn initial_transport_requires_the_first_offer_and_a_successful_tcp_profile() -> Result<(), &'static str> {
+        let mut d = at(1)?;
         d.keepalive(1, 0, 42);
         assert!(d.low_power_selected(true, true));
         assert!(d.lp_observed() && !d.low_power);
         assert!(!d.low_power_selected(true, true));
         for (profile, error) in [(0,0),(1,-1),(2,0),(3,0)] {
-            let mut d = at(2);
+            let mut d = at(2)?;
             d.keepalive(profile, error, 42);
             assert!(!d.low_power_selected(true, true));
             assert!(d.low_power);
         }
-        let mut ended = at(3);
+        let mut ended = at(3)?;
         ended.keepalive(1, 0, 20);
         ended.end(EndCause::SessionDied, -1, 30);
         assert!(!ended.low_power_selected(true, true));
+        Ok(())
     }
 
     #[test]
-    fn later_setup_and_developer_changes_cannot_reselect_transport() {
-        let mut replied = at(1);
+    fn later_setup_and_developer_changes_cannot_reselect_transport() -> Result<(), &'static str> {
+        let mut replied = at(1)?;
         replied.keepalive(1, 0, 1);
         replied.setup_replied();
         assert!(!replied.lp_observed());
         assert!(!replied.low_power_selected(true, true));
         assert!(replied.low_power);
 
-        let mut disabled = at(2);
+        let mut disabled = at(2)?;
         disabled.keepalive(1, 0, 1);
         assert!(!disabled.low_power_selected(true, false));
         assert!(!disabled.low_power_selected(true, true));
         assert!(disabled.low_power);
 
-        let mut missing = at(3);
+        let mut missing = at(3)?;
         missing.keepalive(1, 0, 1);
         assert!(!missing.low_power_selected(false, true));
         assert!(!missing.low_power_selected(true, true));
         assert!(!missing.low_power);
+        Ok(())
     }
 
     #[test]
-    fn stale_or_post_session_switch_cannot_be_attributed_to_an_earlier_start() {
-        let mut d = at(1);
+    fn stale_or_post_session_switch_cannot_be_attributed_to_an_earlier_start() -> Result<(), &'static str> {
+        let mut d = at(1)?;
         d.begin_history(2147483658);
         for invalid in [b"v2;3;88;3;;1".as_slice(),b"v2;3;88;3;88;3",b"v2;3;88;3;88;1;extra",b"v2;3;88;3;88x;1"] {
             assert!(selection(invalid).is_none());
@@ -265,24 +269,25 @@ mod tests {
             d.selection_at_start((3,stamp,1));
             assert_eq!(d.history.pick,[0;3]);
         }
-        d.selection_at_start(selection(b"v2;6;2147483660;3;2147483649;1").unwrap());
+        d.selection_at_start(selection(b"v2;6;2147483660;3;2147483649;1").ok_or("valid selection rejected")?);
         d.selection_at_start((8,2147483660,2));
         let mut recent = Recent::empty();
         recent.push(&d,false,40);
         assert_eq!(recent.rows[7][36..],[3,1,1]);
-        let saved = bytes(&recent,1,&[]);
-        assert_eq!(Recent::decode(&saved).unwrap().rows[7][36..],[3,1,1]);
+        let saved = bytes(&recent,1,&[])?;
+        assert_eq!(Recent::decode(&saved).ok_or("history decode rejected")?.rows[7][36..],[3,1,1]);
+        Ok(())
     }
 
-    fn bytes(recent: &Recent, run: i32, prior: &[u8]) -> std::vec::Vec<u8> {
+    fn bytes(recent: &Recent, run: i32, prior: &[u8]) -> Result<std::vec::Vec<u8>, &'static str> {
         let mut data = [0u8; MAX_BYTES];
-        let n = recent.encode(run, prior, &mut data).unwrap();
-        data[..n].to_vec()
+        let n = recent.encode(run, prior, &mut data).ok_or("history encode rejected")?;
+        Ok(data.get(..n).ok_or("encoded history exceeds maximum")?.to_vec())
     }
 
     #[test]
-    fn r2_ka3_disconnect_remains_after_multiple_later_sessions() {
-        let mut d = at(4);
+    fn r2_ka3_disconnect_remains_after_multiple_later_sessions() -> Result<(), &'static str> {
+        let mut d = at(4)?;
         d.begin_history(356_000);
         d.keepalive(3, 0, 100);
         d.keepalive(3, 0, 200);
@@ -295,56 +300,59 @@ mod tests {
         d.finish_history(391_001);
         let mut recent = Recent::empty();
         recent.push(&d, true, 42_000);
-        for i in 5..=11 { recent.push(&at(i), false, 45_000); }
-        let encoded = bytes(&recent, 1, &[]);
-        let parsed = Recent::decode(&encoded).unwrap();
+        for i in 5..=11 { recent.push(&at(i)?, false, 45_000); }
+        let encoded = bytes(&recent, 1, &[])?;
+        let parsed = Recent::decode(&encoded).ok_or("history decode rejected")?;
         let first = parsed.rows[0];
         assert_eq!(first[0..8], [1, 1, 356000, 386244, 1, 1, 1, 12]);
         assert_eq!(first[8..13], [2,4,3,-7,1]);
         assert_eq!(first[27..30], [2,-1,0]);
         assert_eq!(first[34..36], [782,30144]);
         assert_eq!(parsed.rows[7][9], 11);
-        recent.push(&at(12), false, 46_000);
-        let shifted = Recent::decode(&bytes(&recent, 1, &encoded)).unwrap();
+        recent.push(&at(12)?, false, 46_000);
+        let shifted = Recent::decode(&bytes(&recent, 1, &encoded)?).ok_or("history decode rejected")?;
         assert_eq!(shifted.rows[0][9], 5);
         assert_eq!(shifted.rows[7][9], 12);
+        Ok(())
     }
 
     #[test]
-    fn separate_runs_reuse_generation_numbers_without_overwriting_previous_records() {
+    fn separate_runs_reuse_generation_numbers_without_overwriting_previous_records() -> Result<(), &'static str> {
         let mut old = Recent::empty();
-        let mut d = at(1);
+        let mut d = at(1)?;
         d.begin_history(5);
         d.main_audio(10);
         d.frame(20);
         d.teardown_begin(30);
         assert!(d.teardown_finished(false));
         old.push(&d, false, 41);
-        let prior = bytes(&old, 99, &[]);
+        let prior = bytes(&old, 99, &[])?;
         let mut new = Recent::empty();
-        new.push(&at(1), false, 0);
-        let run = Recent::next_run(&prior).unwrap();
+        new.push(&at(1)?, false, 0);
+        let run = Recent::next_run(&prior).ok_or("missing run")?;
         assert_eq!(run, 100);
-        let now = bytes(&new, run, &prior);
-        assert_eq!(bytes(&new, run, &now), now);
-        assert_eq!(&now[..prior.len()], prior);
-        let parsed = Recent::decode(&now).unwrap();
+        let now = bytes(&new, run, &prior)?;
+        assert_eq!(bytes(&new, run, &now)?, now);
+        assert!(now.starts_with(&prior));
+        let parsed = Recent::decode(&now).ok_or("history decode rejected")?;
         assert_eq!(parsed.rows[6][0..8], [1,99,5,-1,0,0,0,3]);
         assert_eq!(parsed.rows[6][27..30], [0,-1,1]);
         assert_eq!(parsed.rows[7][1], 100);
         assert_eq!(parsed.rows[7][9], 1);
-        assert_eq!(Recent::next_run(&bytes(&new, i32::MAX, &[])), Some(1));
+        assert_eq!(Recent::next_run(&bytes(&new, i32::MAX, &[])?), Some(1));
+        Ok(())
     }
 
     #[test]
-    fn bounded_format_rejects_truncated_malformed_and_out_of_range_records() {
+    fn bounded_format_rejects_truncated_malformed_and_out_of_range_records() -> Result<(), &'static str> {
         let mut recent = Recent::empty();
-        recent.push(&at(1), true, 0);
-        let data = bytes(&recent, 1, &[]);
-        let text = core::str::from_utf8(&data).unwrap();
+        recent.push(&at(1)?, true, 0);
+        let data = bytes(&recent, 1, &[])?;
+        let text = core::str::from_utf8(&data).map_err(|_| "non-UTF8 history")?;
         assert_eq!(text.split_whitespace().count(), 39);
         assert_eq!(Recent::next_run(&[]), Some(1));
-        assert!(Recent::next_run(&data[..data.len()-1]).is_none());
+        let truncated = data.strip_suffix(b"\n").ok_or("missing history delimiter")?;
+        assert!(Recent::next_run(truncated).is_none());
         assert!(Recent::next_run(&data.repeat(9)).is_none());
         assert!(Recent::next_run(&[b'0'; MAX_BYTES+1]).is_none());
         for bad in ["-1","0","010","2147483648","*","1 2","3\r","ssid"] {
@@ -354,9 +362,10 @@ mod tests {
         for bad in ["4", "16", "-1"] {
             let column = if bad == "4" {10} else {7};
             let mut nums: std::vec::Vec<_> = text.split_whitespace().collect();
-            nums[column] = bad;
+            *nums.get_mut(column).ok_or("missing history column")? = bad;
             assert!(Recent::next_run(std::format!("{}\n",nums.join(" ")).as_bytes()).is_none());
         }
         assert!(recent.encode(1, &[], &mut [0;8]).is_none());
+        Ok(())
     }
 }

@@ -193,6 +193,9 @@ public final class DanpungPendingSwitch {
                     }
                 }
                 WirelessPolicy.publish(1,epoch,flags);
+                int selected = ppObservation;
+                if (!teardown && selected != 0 && WirelessPolicy.needsResync(10))
+                    WirelessPolicy.publish(10, 0L, selected);
             }
         } catch(Throwable unavailable) { }
     }
@@ -1528,6 +1531,13 @@ public final class DanpungPendingSwitch {
             }
         }
     }
+    /** Only the owner thread performs an OEM call. SPP is already connected.
+     * A missing policy library keeps the stock branch for this existing wait. */
+    public static boolean apReadyConnect(int status, boolean occupied) {
+        int result = WirelessPolicy.decide(35, status, occupied ? 1 : 0, 0, 0, 0L, 0L);
+        return result < 0 ? !occupied && status != 2 && status != 3 : result == 1;
+    }
+
     public static synchronized boolean apWaitConsume(Object service,String addr,int curUser) {
         if(service==null||addr==null||addr.length()==0||retired(service))return false;
         if(apWaitOwner==null)return true; // stock callback predating this adapter
@@ -2674,29 +2684,64 @@ public final class DanpungPendingSwitch {
     static final String PP_STATUS = PP + "wireless.info.WPPDeviceStatusInfo";
     static final String PP_HANDLER = PP + "wireless.service.l";
     static final String PP_BTCM = PP + "c.b";
-    static final int PP_V039 = 39, PP_V040 = 40, PP_AX1_NX4_V040 = 140, PP_CEEV_V039 = 139, PP_CVEV_V040 = 240;
+    static final int PP_V039 = 39, PP_V040 = 40, PP_AX1_NX4_V040 = 140, PP_CEEV_V039 = 139, PP_CVEV_V040 = 240, PP_NATIVE = 255;
     /**
      * PhoneProjection V039 -> V040 for every stock member read by name: {kind (F field, M method), declaring class,
      * V039 name, NEEV V040 name, declared/return type, AX1/NX4/CEEV V040 name, CEEV V039 name, CVEV V040 name}.
      * The names collide across firmwares (V039 lN is V040 lL while
      * V040 lN is V039 lP; V039 jN is V040 jP while V040 jP is V039 jN; V040 also has an unrelated jO()V), so a layout is
      * decided once and only that firmware's exact name is used, never one name and then the other.
+     * Column 8 holds one complete Native binding or eleven untouched markers.
+     * Keep column 2 unchanged: it identifies the role even when its name is reused by another reader.
      */
     static final String[][] PP_V040_MEMBERS = {
-        {"M", PP_SERVICE, "dg", "dd", "void", "dd", "dd", "dg"},
-        {"F", PP_BTCM, "xy", "xz", "com.broadcom.bt.hfdevice.hfbtcm.HfDeviceBTCMManager", "xx", "xw", "xz"},
-        {"F", PP_HANDLER, "Gv", "Gw", PP_SERVICE, "Gw", "Gv", "Gw"},
-        {"F", PP_SERVICE, "lN", "lL", "java.util.List", "lL", "lL", "lN"},
-        {"F", PP_SERVICE, "lO", "lM", PP_HANDLER, "lM", "lM", "lO"},
-        {"F", PP_SERVICE, "lP", "lN", PP_STATUS, "lN", "lN", "lP"},
-        {"F", PP_SERVICE, "lQ", "lO", PP_STATUS, "lO", "lO", "lQ"},
-        {"M", PP_STATUS, "iU", "iW", "int", "iW", "iU", "iW"},
-        {"M", PP_STATUS, "jN", "jP", "int", "jP", "jN", "jP"},
-        {"M", PP_STATUS, "jO", "jQ", "int", "jQ", "jO", "jQ"},
-        {"M", PP_STATUS, "jP", "jR", "int", "jR", "jP", "jR"},
+        {"M", PP_SERVICE, "dg", "dd", "void", "dd", "dd", "dg", "@apReady"},
+        {"F", PP_BTCM, "xy", "xz", "com.broadcom.bt.hfdevice.hfbtcm.HfDeviceBTCMManager", "xx", "xw", "xz", "@btManager"},
+        {"F", PP_HANDLER, "Gv", "Gw", PP_SERVICE, "Gw", "Gv", "Gw", "@handlerOwner"},
+        {"F", PP_SERVICE, "lN", "lL", "java.util.List", "lL", "lL", "lN", "@devices"},
+        {"F", PP_SERVICE, "lO", "lM", PP_HANDLER, "lM", "lM", "lO", "@queue"},
+        {"F", PP_SERVICE, "lP", "lN", PP_STATUS, "lN", "lN", "lP", "@current"},
+        {"F", PP_SERVICE, "lQ", "lO", PP_STATUS, "lO", "lO", "lQ", "@requested"},
+        {"M", PP_STATUS, "iU", "iW", "int", "iW", "iU", "iW", "@mTransferType"},
+        {"M", PP_STATUS, "jN", "jP", "int", "jP", "jN", "jP", "@mPPType"},
+        {"M", PP_STATUS, "jO", "jQ", "int", "jQ", "jO", "jQ", "@mDeviceStatus"},
+        {"M", PP_STATUS, "jP", "jR", "int", "jR", "jP", "jR", "@mReadyStatus"},
     };
     /** Selected from the complete table for this PhoneProjection process. */
-    private static volatile int ppLayout;
+    private static volatile int ppLayout, ppObservation;
+
+    // The selector above the transport is authoritative. Audit the result once
+    // without invoking a vehicle method or changing its fallback on any error.
+    // 1 = unique, 2 = competing tables, 3 = incomplete, 4 = legacy reader binding, 5 = complete Native binding, 0 = no reflection.
+    static int ppEvidence(ClassLoader loader, int selected) {
+        try {
+            if (selected == PP_NATIVE) return ppMatches(loader, 8) ? 5 : 0;
+            if (selected == PP_V039) {
+                if (!ppMatches(loader, 2)) return 3;
+                if (ppMatches(loader, 7)) return 2;
+            }
+            if (selected != PP_V040 && ppMatches(loader, 3)) return 2;
+            if (selected != PP_AX1_NX4_V040 && ppMatches(loader, 5)) return 2;
+            if (selected != PP_CEEV_V039 && ppMatches(loader, 6)) return 2;
+            return 1;
+        } catch (Throwable unavailable) {
+            return 0;
+        }
+    }
+
+    private static void ppReport(int selected, int proof) {
+        ppObservation = selected | proof << 8;
+        try { WirelessPolicy.publish(10, 0L, ppObservation); }
+        catch (Throwable unavailable) { /* diagnostic sink is optional */ }
+    }
+
+    private static boolean boundReader(String[] row) {
+        return row.length == 9 && row[8].charAt(0) != '@';
+    }
+
+    private static String ppMember(String[] row, int column) {
+        return boundReader(row) ? row[8] : row[column];
+    }
 
     private static boolean ppMatches(ClassLoader loader, int column) {
         try {
@@ -2705,12 +2750,12 @@ public final class DanpungPendingSwitch {
                 Class<?> type;
                 int modifiers;
                 if ("M".equals(row[0])) {
-                    Method method = owner.getDeclaredMethod(row[column]);
+                    Method method = owner.getDeclaredMethod(ppMember(row, column));
                     modifiers = method.getModifiers();
                     if (!java.lang.reflect.Modifier.isPublic(modifiers)) return false;
                     type = method.getReturnType();
                 } else {
-                    Field field = owner.getDeclaredField(row[column]);
+                    Field field = owner.getDeclaredField(ppMember(row, column));
                     modifiers = field.getModifiers();
                     type = field.getType();
                 }
@@ -2728,6 +2773,13 @@ public final class DanpungPendingSwitch {
     }
 
     static int ppLayoutOf(ClassLoader loader) throws ClassNotFoundException {
+        int bound = 0;
+        for (String[] row : PP_V040_MEMBERS) if (boundReader(row)) bound++;
+        if (bound != 0) {
+            if (bound != PP_V040_MEMBERS.length || !ppMatches(loader, 8))
+                throw new ClassNotFoundException("invalid PhoneProjection role table");
+            return PP_NATIVE;
+        }
         Class<?> service = Class.forName(PP_SERVICE, false, loader);
         try {
             Method resume = service.getDeclaredMethod("dg");
@@ -2755,7 +2807,9 @@ public final class DanpungPendingSwitch {
             ClassLoader loader = context == null ? null : context.getClass().getClassLoader();
             if (loader == null) return PP_V039;
             layout = ppLayoutOf(loader);
+            ppReport(layout, ppEvidence(loader, layout));
         } catch (Throwable notPhoneProjection) {
+            ppReport(PP_V039, 0);
             return PP_V039;
         }
         ppLayout = layout;
@@ -2765,10 +2819,65 @@ public final class DanpungPendingSwitch {
     /** A stock member's name on this PhoneProjection: the V039 name as written, or its V040 replacement. */
     static String ppName(Object context, String v039) {
         int layout = ppLayout(context);
-        if (layout == PP_V039) return v039;
-        int column = layout == PP_V040 ? 3 : layout == PP_AX1_NX4_V040 ? 5 : layout == PP_CVEV_V040 ? 7 : 6;
-        for (String[] row : PP_V040_MEMBERS) if (row[2].equals(v039)) return row[column];
-        return v039;
+        int proof = ppObservation >>> 8;
+        if (proof != 1 && proof != 5) throw new IllegalStateException();
+        for (String[] row : PP_V040_MEMBERS) if (row[2].equals(v039)) {
+            if (boundReader(row) != (layout == PP_NATIVE)) throw new IllegalStateException();
+            return ppMember(row, column(layout));
+        }
+        throw new IllegalArgumentException();
+    }
+
+    // Only immutable descriptors are cached. Each access reads the live
+    // Dalvik field. Never cache a service, device, peer or prior field value.
+    private static final int BTCM = 1, OWNER = 2, DEVICES = 3, QUEUE = 4, CURRENT = 5, REQUESTED = 6;
+    private static final int TRANSFER = 7, TYPE = 8, STATE = 9, READY = 10;
+    private static final String[] STATUS_FIELDS = {
+        "mTransferType", "mPPType", "mDeviceStatus", "mReadyStatus"
+    };
+    private static volatile Field[] ppFields;
+
+    private static int column(int layout) {
+        return layout == PP_NATIVE ? 8 : layout == PP_V039 ? 2 : layout == PP_V040 ? 3
+                : layout == PP_AX1_NX4_V040 ? 5 : layout == PP_CVEV_V040 ? 7 : 6;
+    }
+
+    private static Field[] bindFields(Object context) throws Exception {
+        int layout = ppLayout(context);
+        int proof = ppObservation >>> 8;
+        if (proof != 1 && proof != 5) throw new NoSuchMethodException("unverified PhoneProjection");
+        ClassLoader loader = context.getClass().getClassLoader();
+        Field[] fields = new Field[PP_V040_MEMBERS.length];
+        for (int i = BTCM; i < fields.length; i++) {
+            String[] row = PP_V040_MEMBERS[i];
+            Class<?> owner = Class.forName(row[1], false, loader);
+            String name = i < TRANSFER ? ppMember(row, column(layout)) : STATUS_FIELDS[i - TRANSFER];
+            Field f = owner.getDeclaredField(name);
+            if (java.lang.reflect.Modifier.isStatic(f.getModifiers()) || !row[4].equals(f.getType().getName()))
+                throw new NoSuchFieldException(name);
+            f.setAccessible(true);
+            fields[i] = f;
+        }
+        // Concurrent first reads may resolve the same table. Publish only
+        // complete tables and never hold a switch lock during class loading.
+        ppFields = fields;
+        return fields;
+    }
+
+    static Field ppField(Object object, int role) throws Exception {
+        Field[] fields = ppFields;
+        if (fields == null) fields = bindFields(object);
+        Field f = fields[role];
+        if (object.getClass() != f.getDeclaringClass()) throw new IllegalArgumentException();
+        return f;
+    }
+
+    static int statusValue(Object info, int role) throws Exception {
+        return ppField(info, role).getInt(info);
+    }
+
+    static Object member(Object instance, int role) throws Exception {
+        return ppField(instance, role).get(instance);
     }
 
     /** A mismatched status name can name a void reset. Reject it before the first invocation. */
@@ -2853,8 +2962,7 @@ public final class DanpungPendingSwitch {
             Class<?> helper=Class.forName("com.daudio.app.phoneprojection.c.b",false,service.getClass().getClassLoader());
             Object holder=helper.getMethod("gu").invoke(null);
             if(holder==null)throw new IllegalArgumentException();
-            Field field=helper.getDeclaredField(ppName(service,"xy"));field.setAccessible(true);
-            Object manager=field.get(holder);
+            Object manager=member(holder, BTCM);
             if(manager==null)throw new IllegalArgumentException();
             Class<?> mc=manager.getClass();
             if(((Boolean)mc.getMethod("IbtcmIsSppConnectedDevice",String.class).invoke(manager,address)).booleanValue())return 2;
@@ -2871,18 +2979,16 @@ public final class DanpungPendingSwitch {
         }
         private boolean wirelessCpActive(Object info) throws Exception {
             if(info==null)return false;
-            int type=ppInt(info,ppName(info,"jN"));
-            int transfer=ppInt(info,ppName(info,"iU"));
-            int status=ppInt(info,ppName(info,"jO"));
+            int type=statusValue(info, TYPE);
+            int transfer=statusValue(info, TRANSFER);
+            int status=statusValue(info, STATE);
             return type==1&&transfer==1&&(status==2||status==3);
         }
         public int wiredCp(Object service) throws Exception {
             int cp=cpStatus(service);
             if(cp<=0)return cp;
-            Field lpField=service.getClass().getDeclaredField(ppName(service,"lP"));lpField.setAccessible(true);
-            if(wirelessCpActive(lpField.get(service)))return 0;
-            Field lnField=service.getClass().getDeclaredField(ppName(service,"lN"));lnField.setAccessible(true);
-            Object raw=lnField.get(service);
+            if(wirelessCpActive(member(service, CURRENT)))return 0;
+            Object raw=member(service, DEVICES);
             if(raw instanceof List) {
                 List<?> list=(List<?>)raw;
                 synchronized (list) {
@@ -2922,14 +3028,14 @@ public final class DanpungPendingSwitch {
         }
         private SwitchCore.Peer statusPeer(Object value, int user) throws Exception {
             if (value == null || !STATUS.equals(value.getClass().getName())) throw new IllegalArgumentException();
-            return new SwitchCore.Peer(string(value, "hp"), string(value, "hq"), ppInt(value, ppName(value, "jN")),
-                    ppInt(value, ppName(value, "iU")), user);
+            return new SwitchCore.Peer(string(value, "hp"), string(value, "hq"), statusValue(value, TYPE),
+                    statusValue(value, TRANSFER), user);
         }
-        public SwitchCore.Peer current(Object value) throws Exception { service(value); return statusPeer(field(value, ppName(value, "lP")), user(value)); }
+        public SwitchCore.Peer current(Object value) throws Exception { service(value); return statusPeer(member(value, CURRENT), user(value)); }
         public int currentStatus(Object value) throws Exception {
-            service(value); return ppInt(field(value, ppName(value, "lP")), ppName(value, "jO"));
+            service(value); return statusValue(member(value, CURRENT), STATE);
         }
-        public SwitchCore.Peer requested(Object value) throws Exception { service(value); return statusPeer(field(value, ppName(value, "lQ")), user(value)); }
+        public SwitchCore.Peer requested(Object value) throws Exception { service(value); return statusPeer(member(value, REQUESTED), user(value)); }
         public SwitchCore.Peer device(Object value) throws Exception {
             if (value == null || !DEVICE.equals(value.getClass().getName())) throw new IllegalArgumentException();
             return new SwitchCore.Peer(string(value, "getWLDevBtAddr"), string(value, "getWLDevSerialNum"), ppInt(value, "getWLDType"),
@@ -2946,8 +3052,8 @@ public final class DanpungPendingSwitch {
             service(value); return ((Boolean) call(value, "j", new Class<?>[] { String.class }, target.address)).booleanValue();
         }
         public Object callbackOwner(Object value) throws Exception { Object result = field(value, "cZ"); service(result); return result; }
-        public Object handlerOwner(Object value) throws Exception { Object result = field(value, ppName(value, "Gv")); service(result); return result; }
-        private Handler handler(Object value) throws Exception { service(value); return (Handler) field(value, ppName(value, "lO")); }
+        public Object handlerOwner(Object value) throws Exception { Object result = member(value, OWNER); service(result); return result; }
+        private Handler handler(Object value) throws Exception { service(value); return (Handler) member(value, QUEUE); }
         public boolean enqueue(Object value, Message message, long delay) throws Exception {
             Handler handler = handler(value); if (handler == null) return false;
             // Direct same-handler send preserves ordinary what=0 cancellation while
@@ -3014,7 +3120,7 @@ public final class DanpungPendingSwitch {
             Object record = call(value, "j", new Class<?>[] { String.class, String.class }, peer.address, peer.serial);
             if (record == null) return null;
             if (!STATUS.equals(record.getClass().getName())) throw new IllegalArgumentException();
-            return new int[] { ppInt(record, ppName(record, "jO")), ppInt(record, ppName(record, "jP")) };
+            return new int[] { statusValue(record, STATE), statusValue(record, READY) };
         }
         public boolean logEnabled() { return logEnabled(false); }
         boolean logEnabled(boolean immediate) {

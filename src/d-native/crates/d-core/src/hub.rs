@@ -25,6 +25,11 @@ const AA: &str = "com.google.android.projection.sink";
 const CP: &str = "com.daudio.app.dipo";
 const IAP: &str = "com.tcc.iap2server";
 const QUERY: &[u8; 4] = b"DHR1";
+const LAYOUT: &[u8; 4] = b"DHL1";
+const TIMELINE: &[u8; 4] = b"DHT1";
+const BUTTONS: &[u8; 4] = b"DHB1";
+mod timeline;
+mod memory;
 
 #[derive(Default, Clone, Copy, Debug)]
 struct Slot {
@@ -35,11 +40,15 @@ struct Slot {
     flags: u32,
     since: u32,
     seen: u32,
+    // Keep the process and sequence floor across sessions, discard its old observation.
+    retired: bool,
 }
 #[derive(Default)]
 struct Coordinator {
     grant: Grant,
-    roles: [Slot; 10],
+    roles: [Slot; 15],
+    trace: timeline::Trace,
+    trial: Option<Box<memory::Trial>>,
     off: bool,
     observed_cycle: Option<i32>,
     accepted: u64,
@@ -81,6 +90,8 @@ impl Coordinator {
         }
         self.off = off;
         self.roles = Default::default();
+        self.trace = timeline::Trace::default();
+        self.trial = None;
         advance(&mut self.grant.epoch);
         self.grant = Grant {
             epoch: self.grant.epoch,
@@ -132,6 +143,7 @@ impl Coordinator {
         } else {
             e.ms
         };
+        let begin = self.projection_start(e, pid, start);
         let Some(slot) = self.roles.get_mut(e.source as usize) else {
             return false;
         };
@@ -141,20 +153,29 @@ impl Coordinator {
                 return false;
             }
         } else {
-            if !newer(e.seq, slot.seq) {
+            if !newer(e.seq, slot.seq) || slot.retired && (observed.wrapping_sub(slot.seen) as i32) < 0 {
                 return false;
             }
             let diff = e.seq.wrapping_sub(slot.seq);
             self.gaps = self.gaps.saturating_add(u64::from(diff.saturating_sub(1)));
-            if e.generation == slot.generation && e.flags == slot.flags {
+            if !slot.retired && e.generation == slot.generation && e.flags == slot.flags {
                 slot.seq = e.seq;
                 slot.seen = observed;
                 self.duplicates = self.duplicates.saturating_add(1);
                 return true;
             }
         }
-        let changed = replaced || e.generation != slot.generation;
-        let since = if changed { observed } else { slot.since };
+        let previous_owner = if matches!(e.source, 2 | 3) && e.flags & 1 == 0 {
+            Some((pid, start))
+        } else if begin && slot.flags & 1 != 0 {
+            // The next generation arrived without a stop. A fresh process
+            // may already have declared controls before its start message.
+            Some((slot.pid, slot.start))
+        } else {
+            None
+        };
+        let changed = replaced || e.generation != slot.generation || slot.retired;
+        let since = if changed || begin { observed } else { slot.since };
         let boundary = changed || sessions(slot.flags) != sessions(e.flags);
         *slot = Slot {
             pid,
@@ -164,7 +185,19 @@ impl Coordinator {
             flags: e.flags,
             since,
             seen: observed,
+            retired: false,
         };
+        self.trace.observe(e, observed, begin, &self.roles);
+        if let Some(owner) = previous_owner {
+            for offset in [9, 11] {
+                if let Some(previous) = self.roles.get_mut(e.source as usize + offset) {
+                    if (previous.pid, previous.start) == owner {
+                        previous.retired = true;
+                        previous.seen = observed;
+                    }
+                }
+            }
+        }
         match e.source {
             1 => {
                 if changed {
@@ -184,12 +217,52 @@ impl Coordinator {
         }
         true
     }
+    fn button_report(&self, now: u32) -> String {
+        use std::fmt::Write;
+        let mut out = String::from("buttons");
+        for src in [2usize, 3] {
+            let (Some(app), Some(view)) = (self.roles.get(src), self.roles.get(src + 11)) else {
+                continue;
+            };
+            if app.flags & 1 == 0 || view.retired || view.pid == 0
+                || (view.pid, view.start) != (app.pid, app.start) {
+                continue;
+            }
+            // A declaration may precede activation. Never carry an old
+            // registration over a new session whose stop event was lost.
+            if (app.since.wrapping_sub(view.seen) as i32) > 90_000 {
+                continue;
+            }
+            let elapsed = (now.wrapping_sub(app.since) as i32).max(0);
+            let _ = write!(out, " {src},{},{},{}", view.flags, view.generation, elapsed);
+        }
+        out
+    }
+
+    fn memory(&mut self, command: &[u8]) -> String {
+        if command == memory::CLEAR || self.off || !crate::ctl::dev_on() {
+            self.trial = None;
+        } else if command == memory::ARM {
+            self.trial = Some(Box::default());
+        }
+        self.trial.as_mut().map_or_else(|| "memory idle".into(), |t| t.report())
+    }
+
+    fn phone_selection(&self) -> u32 {
+        let Some(layout) = self.roles.get(10) else { return 0 };
+        // A replacement PP process cannot inherit its predecessor's evidence.
+        if self.roles.get(1).is_some_and(|pp| pp.start > layout.start) {
+            return 0;
+        }
+        layout.flags
+    }
+
     fn report(&self, now: u32) -> String {
         let mut s=format!("hub v=1 epoch={} off={} selection={} target={} aa={} cp={} accepted={} rejected={} gaps={} duplicates={}",
             self.grant.epoch,u8::from(self.off),self.grant.selection,
             if self.grant.permits(1,now)&&self.grant.permits(2,now){0}else{self.grant.target},
             self.grant.aa,self.grant.cp,self.accepted,self.rejected,self.gaps,self.duplicates);
-        for (id, slot) in self.roles.iter().enumerate().skip(1) {
+        for (id, slot) in self.roles.iter().take(10).enumerate().skip(1) {
             if slot.pid > 0 {
                 use std::fmt::Write;
                 let _ = write!(
@@ -248,9 +321,9 @@ pub(crate) fn power_state() -> Option<bool> {
 
 fn authenticate(ids: &Identities, cred: Cred, source: u32) -> Option<u64> {
     let package = match source {
-        1 | 5 | 8 => PP,
-        2 | 4 => AA,
-        3 | 7 => CP,
+        1 | 5 | 8 | 10 => PP,
+        2 | 4 | timeline::AA | 13 => AA,
+        3 | 7 | timeline::CP | 14 => CP,
         6 => IAP,
         9 => {
             let exe = fs::read_link(format!("/proc/{}/exe", cred.pid)).ok()?;
@@ -303,15 +376,29 @@ impl Pending {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
                 Err(e) => return Err(e),
             }
-            if self.filled >= QUERY.len() && self.frame.starts_with(QUERY) {
+            let command = self.frame.get(..QUERY.len()).unwrap_or_default();
+            let measurement = command == memory::ARM || command == memory::SHOW || command == memory::CLEAR;
+            if self.filled >= QUERY.len()
+                && (command == QUERY || command == LAYOUT || command == TIMELINE || command == BUTTONS || measurement)
+            {
                 if self.cred.uid != 0 && path("/") == std::path::Path::new("/") {
                     return Ok(Some(false));
                 }
                 if let Some(stopped) = power_state() {
                     hub.observe_power(stopped, power_cycle());
                 }
-                self.stream
-                    .write_all(hub.report(clock_ms().unwrap_or(0)).as_bytes())?;
+                let text = if measurement {
+                    hub.memory(command)
+                } else if command == LAYOUT {
+                    format!("layout {}", hub.phone_selection())
+                } else if command == TIMELINE {
+                    hub.trace.report()
+                } else if command == BUTTONS {
+                    hub.button_report(clock_ms().unwrap_or(0))
+                } else {
+                    hub.report(clock_ms().unwrap_or(0))
+                };
+                self.stream.write_all(text.as_bytes())?;
                 return Ok(Some(true));
             }
             if self.filled == SIZE {
@@ -360,6 +447,9 @@ fn apply_snapshot(frame: &[u8; SIZE], cred: Cred, ids: &Identities, hub: &mut Co
     let begin = hub.projection_start(e, cred.pid, start);
     if hub.apply(e, cred.pid, start, ms) {
         hub.accepted = hub.accepted.saturating_add(1);
+        if let Some(trial) = hub.trial.as_mut() {
+            trial.observe(e, begin, cred, start, hub.observed_cycle, hub.trace.foreground(e.source));
+        }
         if begin {
             crate::incident::remind();
         }
@@ -445,6 +535,13 @@ fn serve() -> io::Result<()> {
                 0
             }
         };
+        if let Some(trial) = hub.trial.as_mut() {
+            let now = Instant::now();
+            trial.tick(now);
+            if let Some(ms) = trial.wait(now) {
+                timeout = if timeout < 0 { ms } else { timeout.min(ms) };
+            }
+        }
         if let Some(at) = publisher.due {
             let ms = at
                 .saturating_duration_since(Instant::now())
@@ -595,31 +692,53 @@ pub(crate) fn climate(flags: u32, gen: u32) -> u32 {
 }
 
 fn query() -> io::Result<String> {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    // A full backlog must not hold up an on-demand USB export.
-    extern "C" {
-        fn socket(af: i32, kind: i32, protocol: i32) -> i32;
-        fn connect(fd: i32, addr: *const u8, len: u32) -> i32;
+    request(QUERY, "hub v=1 ")
+}
+
+pub(crate) fn phone_layout() -> Option<u32> {
+    grant()?;
+    let answer = request(LAYOUT, "layout ").ok()?;
+    let code = answer.strip_prefix("layout ")?.parse().ok()?;
+    d_common::hub::phone_layout(code).then_some(code)
+}
+
+pub(crate) fn memory_action(action: &str) -> Option<String> {
+    let command = match action {
+        "arm" => memory::ARM,
+        "status" => memory::SHOW,
+        "clear" => memory::CLEAR,
+        _ => return None,
+    };
+    grant()?;
+    let result = request(command, "memory ").ok()?;
+    Some(result.strip_prefix("memory ")?.into())
+}
+
+pub(crate) fn button_report() -> Option<String> {
+    grant()?;
+    request(BUTTONS, "buttons ").ok()
+}
+
+pub(crate) fn last_return() -> Option<String> {
+    grant()?;
+    let answer = request(TIMELINE, "timeline ").ok()?;
+    let data = answer.strip_prefix("timeline ")?;
+    (data.len() <= 128 && data.bytes().all(|c| c.is_ascii_digit() || b",x".contains(&c)))
+        .then(|| data.to_owned())
+}
+
+fn request(command: &[u8; 4], prefix: &str) -> io::Result<String> {
+    let mut stream = platform::local_reader(NAME)?;
+    if path("/") == std::path::Path::new("/") && !platform::root_peer(&stream) {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
-    // SAFETY: AF_UNIX with nonblocking stream and close-on-exec flags.
-    let fd = unsafe { socket(1, 1 | 0o4000 | 0o2000000, 0) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: this newly created nonnegative descriptor has no other owner.
-    let mut stream = UnixStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    let mut addr = vec![1, 0, 0];
-    addr.extend_from_slice(NAME);
-    // SAFETY: addr holds an initialized AF_UNIX abstract address for the whole syscall.
-    if unsafe { connect(fd, addr.as_ptr(), addr.len() as u32) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    stream.write_all(QUERY)?;
+    let fd = stream.as_raw_fd();
+    stream.write_all(command)?;
     platform::wait(&mut [PollFd::new(fd, IN)], 70)?;
     let mut buf = [0; 768];
     let n = stream.read(&mut buf)?;
     let text = std::str::from_utf8(buf.get(..n).ok_or(io::ErrorKind::InvalidData)?).map_err(|_| io::ErrorKind::InvalidData)?;
-    if !text.starts_with("hub v=1 ")
+    if !text.starts_with(prefix)
         || !text
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b" =,".contains(&b))
@@ -910,6 +1029,77 @@ mod tests {
         assert_eq!(hub.grant.epoch, 93);
         hub.observe_power(false, Some(2));
         assert_eq!(hub.grant.epoch, 94);
+    }
+    #[test]
+    fn declaration_evidence_is_diagnostic_only_and_follows_the_owner() {
+        let mut h = Coordinator::new(91, false);
+        let initial = h.grant;
+        for (seq, flags) in [39, 256 + 240, 512 + 39, 768 + 39, 1024 + 240].into_iter().enumerate() {
+            assert!(h.apply(event(10, seq as u32 + 1, 0, flags), 7, 1, 100));
+            assert_eq!(h.grant, initial);
+            assert_eq!(h.phone_selection(), flags);
+        }
+        assert!(!h.apply(event(10, 6, 0, 768 + 240), 7, 1, 100));
+        assert!(!h.apply(event(10, 6, 0, 1024 + 250), 7, 1, 100));
+        assert!(!h.apply(event(10, 6, 0, 1280 + 240), 7, 1, 100));
+        assert!(!h.apply(event(10, 6, 1, 39), 7, 1, 100));
+        assert!(h.apply(event(1, 1, 1, 0), 8, 2, 100));
+        assert_eq!(h.phone_selection(), 0);
+        assert!(h.apply(event(10, 1, 0, 295), 8, 2, 100));
+        h.power(true);
+        assert_eq!(h.phone_selection(), 0);
+    }
+
+    #[test]
+    fn climate_observations_belong_to_one_live_process_and_never_grant_access() {
+        let mut h = Coordinator::new(91, false);
+        let before = h.grant;
+        let mut sample = event(13, 1, (3 << 22) | 1, 3);
+        assert!(h.apply(sample, 7, 1, 100));
+        assert_eq!(h.grant, before);
+        assert_eq!(h.button_report(100), "buttons");
+        assert!(h.apply(event(2, 1, 1, 17), 7, 1, 100));
+        assert_eq!(h.button_report(200), "buttons 2,3,12582913,100");
+        sample.seq = 2;
+        sample.generation = 4;
+        assert!(!h.apply(sample, 7, 1, 100));
+        assert!(h.apply(event(14, 1, 1, 1), 9, 2, 100));
+        assert!(h.apply(event(3, 1, 1, 17), 10, 3, 100));
+        assert_eq!(h.button_report(200), "buttons 2,3,12582913,100");
+        assert!(h.apply(event(2, 2, 2, 0), 7, 1, 100));
+        assert_eq!(h.button_report(200), "buttons");
+        assert!(h.apply(event(2, 3, 3, 33), 7, 1, 100));
+        assert_eq!(h.button_report(200), "buttons");
+    }
+
+    #[test]
+    fn new_session_cannot_inherit_climate_readings_after_a_missed_stop() {
+        for source in [2, 3] {
+            let mut h = Coordinator::new(91, false);
+            assert!(h.apply(event(source, 1, 7, 17), 7, 1, 100));
+            assert!(h.apply(event(source + 11, 1, (3 << 22) | 1, 3), 7, 1, 100));
+            assert_ne!(h.button_report(100), "buttons");
+            assert!(h.apply(event(source, 2, 7, 19), 7, 1, 100));
+            assert_ne!(h.button_report(100), "buttons");
+            assert!(h.apply(event(source, 3, 8, 17), 7, 1, 100));
+            assert_eq!(h.button_report(100), "buttons");
+            assert!(!h.apply(event(source + 11, 1, (3 << 22) | 1, 3), 7, 1, 100));
+            let mut delayed = event(source + 11, 2, (1 << 22) | 1, 1);
+            delayed.ms = 99;
+            assert!(!h.apply(delayed, 7, 1, 100));
+            assert!(h.apply(event(source + 11, 2, (1 << 22) | 1, 1), 7, 1, 100));
+            assert_eq!(h.button_report(110), format!("buttons {source},1,4194305,10"));
+        }
+    }
+    #[test]
+    fn a_second_attempt_can_observe_the_same_spp_marker_without_a_screen_change() {
+        let mut h = Coordinator::new(91, false);
+        for n in 1u32..=2 {
+            assert!(h.apply(event(11, n, 0, 1), 5, 1, 100));
+            assert!(h.apply(event(2, n * 2, n.into(), 17), 5, 1, 100));
+            assert!(h.trace.report().starts_with("timeline 2,1,0,0,0,0,1,0,"), "{n}");
+            assert!(h.apply(event(2, n * 2 + 1, n.into(), 0), 5, 1, 100));
+        }
     }
     #[test]
     fn malformed_and_wrap() {

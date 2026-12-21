@@ -15,9 +15,7 @@ ar_high_kmh = "persist.danpung.ar.high.kmh"
 ar_high_m = "persist.danpung.ar.high.m"
 dist_round = "persist.danpung.dist.round"
 log = "persist.danpung.log"
-aa_version = "persist.danpung.aa.version"
 switch_autoplay = "persist.danpung.switch.autoplay"
-aa_climate = "persist.danpung.aa.climate"
 aa_seat_c = "persist.danpung.aa.seat_c"
 aa_dpi = "persist.danpung.aa.dpi"
 aa_buffer = "persist.danpung.aa.buffer"
@@ -27,12 +25,8 @@ warn_guard = "persist.danpung.warn.guard"
 arrival_hold = "persist.danpung.arrival"
 tunnel_guide = "persist.danpung.tunnel"
 boot_confirm = "persist.danpung.boot.confirm"
-cp_climate = "persist.danpung.cp.climate"
 cp_appearance = "persist.danpung.cp.appearance"
-cp_keepbt = "persist.danpung.cp.keepbt"
-cp_stability = "persist.danpung.cp.stab"
 media_auto_popup = "persist.danpung.media.autopopup"
-cp_theme = "persist.danpung.cp.theme"
 cp_scale = "persist.danpung.cp.scale"
 cp_dock = "persist.danpung.cp.dock"
 cp_fps = "persist.danpung.cp.fps"
@@ -47,9 +41,7 @@ ar_high_kmh = "80"
 ar_high_m = "1000"
 dist_round = "off"
 log = "off"
-aa_version = "6.1"
 switch_autoplay = "on"
-aa_climate = "on"
 aa_seat_c = "18"
 aa_dpi = "216"
 aa_buffer = "normal"
@@ -59,16 +51,22 @@ warn_guard = "on"
 arrival_hold = "off"
 tunnel_guide = "off"
 boot_confirm = "off"
-cp_climate = "off"
 cp_appearance = "auto"
-cp_keepbt = "off"
-cp_stability = "on"
 media_auto_popup = "off"
-cp_theme = "off"
 cp_scale = "100"
 cp_dock = "auto"
 cp_fps = "60"
 cp_nav_db = "0"
+
+# 관리 앱이나 settings.conf에서 바꾸지 않는 런타임 전달값.
+# 정식·시험·일반·개발 모드에 같은 값을 적용한다.
+[settings.internal]
+aa_version = { property = "persist.danpung.aa.version", value = "6.1" }
+aa_climate = { property = "persist.danpung.aa.climate", value = "on" }
+cp_climate = { property = "persist.danpung.cp.climate", value = "on" }
+cp_theme = { property = "persist.danpung.cp.theme", value = "on" }
+cp_keepbt = { property = "persist.danpung.cp.keepbt", value = "off" }
+cp_stability = { property = "persist.danpung.cp.stab", value = "on" }
 
 [settings.retired]
 detail_log = "persist.danpung.detail.log"
@@ -257,7 +255,7 @@ touch_logical_min = 0
 touch_logical_max = 32767
 touch_report_bits = 16
 touch_inverse_transform = false
-# S0/S1/S2는 [carplay] 표의 cp_climate·cp_theme 설정 조합으로 고른다.
+# 요청은 S2로 고정한다. 실제 S0/S1/S2는 유선 여부와 런타임 보호 상태를 반영한다.
 mode_climate_setting = "cp_climate"
 mode_theme_setting = "cp_theme"
 # 참고 사실(AA 경로, DanpungAaSide): 패널 1280×720 @240dpi, GPM SurfaceView 1200×720.

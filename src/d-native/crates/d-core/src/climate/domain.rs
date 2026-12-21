@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
 //! DiPO DCB1 브리지로 받은 OEM 판독을 DCC4 상태로 바꾸고 명령을 계획한다(D-네이티브 단일 경로).
+#[cfg(any(target_os = "linux", test))]
+pub(super) mod buttons;
 mod cache;
 mod commands;
+mod seat_routes;
 mod seats;
 #[cfg(test)]
 mod tests;
@@ -42,7 +45,7 @@ impl Call {
     }
 }
 
-const AMBIENT_UNKNOWN: i32 = -9999;
+use d_climate_wire::dcc4::AMBIENT_UNKNOWN;
 const TEMP_NORMAL: i32 = 0xffff;
 const TEMP_DISP: i32 = 1;
 const TEMP: i32 = 2;
@@ -295,75 +298,6 @@ impl ClimateStateCore {
         self.service_available(method.service()) && method.in_mask(self.abi)
     }
 
-    /// 시트 백엔드. USM 사양이 하나라도 유효하거나 아직 미판독이면 USM(기존 경로 그대로)이고,
-    /// USM 사양이 모두 판독되어 0 이하일 때만 B-CAN 증거(BCM 사양·VR 사양·BCM 상태)로 BCM+VR을 고른다.
-    /// 둘 다 아니면 기존 USM 상태 기반 판정을 유지한다.
-    #[inline(never)]
-    pub fn seat_backend(&self) -> Backend {
-        let s = &self.r.seats;
-        let mut bcan = self.supports(M::GetVrSeatDrvOption) && valid_option(s.vr_option)
-            || self.supports(M::GetVrStatus) && valid_option(s.vr_ast_option);
-        for i in 0..4 {
-            let usm = s.options[i];
-            if self.supports(OPTIONS[i]) && (valid_option(usm) || usm == UNREAD) {
-                return Backend::Usm;
-            }
-            bcan |= self.supports(BCM_OPTIONS[i]) && valid_option(s.bcm_options[i])
-                || self.supports(BCM_STATES[i]) && valid_state(s.bcm_raw[i]);
-        }
-        if bcan {
-            Backend::BcmVr
-        } else {
-            Backend::Usm
-        }
-    }
-    /// 수집기 표기: 실제로 근거가 있는 백엔드만 usm/bcm_vr, 나머지는 none.
-    pub fn seat_backend_label(&self) -> &'static str {
-        let s = &self.r.seats;
-        match self.seat_backend() {
-            Backend::BcmVr => "bcm_vr",
-            Backend::Usm
-                if (0..4).any(|i| {
-                    self.supports(OPTIONS[i])
-                        && (valid_option(s.options[i]) || valid_state(s.raw[i]))
-                }) =>
-            {
-                "usm"
-            }
-            Backend::Usm => "none",
-        }
-    }
-    fn seat_view(&self, backend: Backend) -> ([i32; 4], [i32; 4]) {
-        self.r.seats.view(backend)
-    }
-    fn seat_states(backend: Backend) -> [M; 4] {
-        match backend {
-            Backend::Usm => STATES,
-            Backend::BcmVr => BCM_STATES,
-        }
-    }
-    /// 이 좌석에 쓸 수 있는 OEM 세터가 있는가.
-    fn seat_writer(&self, backend: Backend, i: usize) -> bool {
-        match backend {
-            Backend::Usm => SETTERS.get(i).is_some_and(|m| self.supports(*m)),
-            Backend::BcmVr => {
-                VR_SETTERS.get(i).is_some_and(|m| self.supports(*m))
-                    || self.supports(M::RequestHeatingSeatProfileCmd)
-                    || self.supports(M::RequestSeatHeaterVentInfo)
-            }
-        }
-    }
-    fn seat_writers(&self, backend: Backend) -> [bool; 4] {
-        [0, 1, 2, 3].map(|i| self.seat_writer(backend, i))
-    }
-    /// 현재 백엔드의 좌석 상태 원시값(쓰기 직후 되읽기 기록용).
-    pub fn seat_raw(&self, i: usize) -> i32 {
-        self.seat_view(self.seat_backend())
-            .1
-            .get(i)
-            .copied()
-            .unwrap_or(-1)
-    }
     /// 핸들 열선 원시값(트랜잭션 링 되읽기 기록용).
     pub fn steer_raw(&self) -> i32 {
         self.r.seats.steer
@@ -373,10 +307,11 @@ impl ClimateStateCore {
         let s = &self.r.seats;
         let n = |v: i32| if v == UNREAD { -9 } else { v };
         let four = |a: [i32; 4]| format!("{},{},{},{}", n(a[0]), n(a[1]), n(a[2]), n(a[3]));
-        format!(
+        let backend = self.seat_backend_label();
+        let mut fields = format!(
             "abi=0x{:x} backend={} usm_opt={} usm_st={} bcm_opt={} bcm_st={} vr_opt={},{} caps=0x{:x}",
             self.abi,
-            self.seat_backend_label(),
+            backend,
             four(s.options),
             four(s.raw),
             four(s.bcm_options),
@@ -384,7 +319,16 @@ impl ClimateStateCore {
             n(s.vr_option),
             n(s.vr_ast_option),
             self.caps()
-        )
+        );
+        if backend == "mixed" {
+            let labels = self.seat_routes().map(|route| match route {
+                Backend::Usm => "usm",
+                Backend::BcmVr => "bcm_vr",
+            });
+            fields.push_str(" seat_routes=");
+            fields.push_str(&labels.join(","));
+        }
+        fields
     }
     pub fn settings(&mut self, seat_threshold: i32, variant: Option<i8>, option4: Option<i8>) {
         self.threshold = seat_threshold.clamp(0, 35);
@@ -406,7 +350,7 @@ impl ClimateStateCore {
             calls.push(Call::status(flag));
         }
         calls.extend(
-            Self::seat_states(self.seat_backend())[..if include_rear { 4 } else { 2 }]
+            Self::seat_states(self.seat_routes())[..if include_rear { 4 } else { 2 }]
                 .iter()
                 .map(|m| Call::new(*m, &[])),
         );
@@ -483,13 +427,7 @@ impl ClimateStateCore {
         .chain(OPTIONS)
         .map(|m| Call::new(m, &[])));
         calls.push(Call::new(M::GetClimateInfo, &[6]));
-        // USM 사양이 유효하지 않거나 아직 모르면 B-CAN 시트 사양·상태도 함께 읽어 백엔드를 정한다.
-        let usm_valid =
-            (0..4).any(|i| self.supports(OPTIONS[i]) && valid_option(self.r.seats.options[i]));
-        if !usm_valid {
-            calls.extend(BCM_PROBES.map(|m| Call::new(m, &[])));
-            calls.push(Call::new(M::GetVrStatus, &[0x52]));
-        }
+        self.add_seat_probes(&mut calls);
         calls.retain(|c| self.supports(c.method));
         calls.extend(self.readings(true));
         calls
@@ -526,6 +464,7 @@ impl ClimateStateCore {
                 if let Some(i) = OPTIONS.iter().position(|o| *o == m) {
                     r.seats.options[i] = value;
                 } else if let Some(i) = STATES.iter().position(|s| *s == m) {
+                    r.seats.mark(Backend::Usm, i, value);
                     r.seats.raw[i] = value;
                 } else if let Some(i) = BCM_OPTIONS.iter().position(|o| *o == m) {
                     r.seats.bcm_options[i] = value;
@@ -609,15 +548,7 @@ impl ClimateStateCore {
             E::BcmRearRightSeatHeat => &[3],
             _ => &[],
         };
-        let states = Self::seat_states(self.seat_backend());
-        indices
-            .iter()
-            .copied()
-            .filter(|&i| i < 2 || self.r.rear_lock == 0)
-            .filter_map(|i| states.get(i).copied())
-            .filter(|&method| self.supports(method))
-            .map(|method| Call::new(method, &[]))
-            .collect()
+        self.seat_event_reads(indices)
     }
 
     /// Some(false)는 단일존, Some(true)는 전방 듀얼존에 대한 현재 브리지의 사양 응답이다.
@@ -697,9 +628,9 @@ impl ClimateStateCore {
         if self.supports(M::SetRrDefoggerCmdAvn) && binary(r.rear) >= 0 {
             self.cache.detected |= 1 << 12;
         }
-        let backend = self.seat_backend();
-        let allowed = self.seat_writers(backend);
-        let view = self.seat_view(backend);
+        let routes = self.seat_routes();
+        let allowed = self.seat_writers(routes);
+        let view = self.seat_view(routes);
         let steer = self.supports(M::SetStrgWhlHeatedCmdAvn);
         r.seats
             .detect(view, &mut self.cache, allowed, r.rear_lock, steer);
@@ -721,7 +652,7 @@ impl ClimateStateCore {
                 mask &= !bits;
             }
         }
-        let writers = self.seat_writers(self.seat_backend());
+        let writers = self.seat_writers(self.seat_routes());
         for (writer, bits) in writers.into_iter().zip([
             (1 << 15) | (1 << 20),
             (1 << 16) | (1 << 21),
@@ -737,6 +668,10 @@ impl ClimateStateCore {
         }
         u64::from(mask | ((self.cache.steps & self.cache.known) << 22))
     }
+    pub(super) fn set_write_mode(s: &mut [i32; dcc4::REPLY_WORDS], mode: i32) {
+        s[w::CAN_WRITE] = if s[w::STATUS] == 0 { mode } else { 0 };
+    }
+
     pub fn words(&self, mode: i32) -> [i32; dcc4::REPLY_WORDS] {
         let r = &self.r;
         let mut s = [-1; dcc4::REPLY_WORDS];
@@ -745,7 +680,7 @@ impl ClimateStateCore {
         } else {
             3
         };
-        s[w::CAN_WRITE] = if s[w::STATUS] == 0 { mode } else { 0 };
+        Self::set_write_mode(&mut s, mode);
         s[w::OPERABLE] = r.temperature_profile() << temp::SHIFT;
         if r.kr() { s[w::OPERABLE] |= 1 << 30; }
         match r.integer(ON) {
@@ -801,12 +736,12 @@ impl ClimateStateCore {
             _ => -1,
         };
         s[w::REAR_DEFROST] = binary(r.rear);
-        let backend = self.seat_backend();
+        let routes = self.seat_routes();
         r.seats.snapshot(
-            self.seat_view(backend),
+            self.seat_view(routes),
             &mut s,
             &self.cache,
-            self.seat_writers(backend),
+            self.seat_writers(routes),
             r.rear_lock,
             self.supports(M::SetStrgWhlHeatedCmdAvn),
         );

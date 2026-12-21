@@ -7,6 +7,7 @@ use crate::logd;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Cause {
     AaVideo(&'static str),
+    AaCodec,
     AaGuard,
     AaController,
     ClimateBridge,
@@ -16,6 +17,8 @@ pub(crate) enum Cause {
     CpTimeout,
     CpFailed,
     CpTransport,
+    CpAudio,
+    PcmXrun,
     NativeLoad(&'static str, &'static str),
     JavaCrash(&'static str),
     NativeCrash(&'static str),
@@ -28,6 +31,7 @@ impl Cause {
     pub(super) fn labels(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::AaVideo(kind) => ("aa_video_restarts", "aa", kind),
+            Self::AaCodec => ("aa_codec_failure", "aa", "create_error"),
             Self::AaGuard => ("aa_control_guard", "aa", "aactl_13"),
             Self::AaController => ("aa_control_failure", "aa", "controller"),
             Self::ClimateBridge => ("climate_bridge_restarts", "climate", "binder_retry"),
@@ -37,6 +41,8 @@ impl Cause {
             Self::CpTimeout => ("cp_screen_timeout", "carplay", "screen_timeout"),
             Self::CpFailed => ("cp_session_failed", "carplay", "session"),
             Self::CpTransport => ("cp_transport_failed", "carplay", "transport"),
+            Self::CpAudio => ("cp_pcm_write_failures", "carplay", "pcm_retry"),
+            Self::PcmXrun => ("pcm_xrun", "audio", "active_xrun"),
             Self::NativeLoad(component, kind) => ("native_module_failed", component, kind),
             Self::JavaCrash(component) => ("projection_java_crash", component, "fatal_exception"),
             Self::NativeCrash(component) => ("projection_native_crash", component, "fatal_signal"),
@@ -78,6 +84,7 @@ pub(super) struct Detector {
     config: Burst,
     cp_start: Burst,
     cp_stall: Burst,
+    cp_audio: Burst,
     bridge: Burst,
 }
 
@@ -101,7 +108,13 @@ impl Detector {
             return None;
         }
         match tag {
+            b"DanpungPCM" if (4..=6).contains(&level) && msg == super::summary::XRUN => {
+                Some(Cause::PcmXrun)
+            }
             b"GalReceiver" if (4..=6).contains(&level) => {
+                if level >= 5 && msg == super::summary::CODEC {
+                    return Some(Cause::AaCodec);
+                }
                 if logd::listen_failure(msg) {
                     return Some(Cause::AaListen);
                 }
@@ -155,6 +168,9 @@ impl Detector {
                 _ => None,
             },
             b"CarPlay_" | b"TccCarPlay" => {
+                if tag == b"TccCarPlay" && super::summary::cp_retry(msg) {
+                    return self.cp_audio.repeated(pid, ms).then_some(Cause::CpAudio);
+                }
                 // A transient timeout may be recovered by the CP screen guard.
                 if contains_ascii(msg, b"screen stream timeout - ") {
                     return self.cp_stall.repeated(pid, ms).then_some(Cause::CpTimeout);

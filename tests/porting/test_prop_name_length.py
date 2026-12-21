@@ -51,7 +51,8 @@ def check_settings(settings):
     file_only = set(settings["file_cleanup_only"])
     if not file_only <= set(settings["retired"].values()):
         raise ValueError("file_cleanup_only에는 은퇴 키만 지정할 수 있다")
-    for name in (*settings["public"].values(), settings["cleanup_alias"]):
+    for name in (*settings["public"].values(), *(row["property"] for row in settings.get("internal", {}).values()),
+                 settings["cleanup_alias"]):
         check(name)
     for name in settings["retired"].values():
         if name not in file_only:

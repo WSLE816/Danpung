@@ -88,7 +88,19 @@ def verify_selection(archive, stock_profiles, pack039, pack040, work, *, fast=Fa
                 actual_files = {p.relative_to(active): p.read_bytes() for p in active.rglob("*") if p.is_file()}
                 require(len(actual_files) == 28 and actual_files == checked_files,
                         f"{key} preinstall differs from the 7-app porter serve input")
+            probes = {}
             if native:
+                # Change only the product string. This exercises the Native
+                # admission checks, not an actual release of another firmware.
+                fields = profile["stock_product"].split(".")
+                for version, ok in (("V038", True), ("V041", True), ("V04x", False), ("V000", False)):
+                    fields[3] = version
+                    (props / "ro.build.product").write_text(".".join(fields), encoding="ascii")
+                    result = subprocess.run(cmd, cwd=stage, env=env, capture_output=True, timeout=90)
+                    require((result.returncode == 0) == ok and not active.exists(),
+                            f"{key} Native generation check {version}: {result.stderr!r}")
+                    probes[version] = ok
+                (props / "ro.build.product").write_text(profile["stock_product"], encoding="ascii")
                 # Damage the inactive generation. Preinstall must refuse the
                 # entire set before launching any of the managed patches.
                 inactive = "V039" if selected == "v040" else "V040"
@@ -97,7 +109,8 @@ def verify_selection(archive, stock_profiles, pack039, pack040, work, *, fast=Fa
                 result = subprocess.run(cmd, cwd=stage, env=env, capture_output=True, timeout=90)
                 require(result.returncode != 0 and not active.exists(), f"{key} accepted a damaged native recipe")
             rows[key] = {"selected": "exec" if fast else selected, "files_equal_to_porter_serve": len(checked_files),
-                         **({"native_rules": 14, "damaged_rule_rejected": True} if native else {}),
+                         **({"native_rules": 14, "damaged_rule_rejected": True,
+                             "synthetic_product_checks": probes} if native else {}),
                          "preinstall_runs": len(products), "products": products,
                          "audio_precondition": "provider-audit" if opus.is_file() else "fixture"}
     return {"profiles": rows, "nemesis_service": "fixture", "dcore_sha256": fmt.sha256(inner["bin/DCore"])}

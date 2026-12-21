@@ -4,6 +4,7 @@
 //! Only an incident starts the deferred filter and storage worker.
 mod detect;
 mod ring;
+mod summary;
 use crate::{
     ctl::collect::incidents,
     logd::{Replay, Route},
@@ -16,14 +17,18 @@ pub(crate) use detect::Cause;
 use detect::Detector;
 use ring::{Record, Ring, Window, WINDOW_MS};
 use std::{
+    collections::VecDeque,
     io,
     sync::{mpsc, Arc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
+pub(crate) use summary::signal;
+use summary::{Follow, Samples, FOLLOW_MS};
 
 const ACTIVE: &str = "sys.danpung.recent";
 const CLEARED: &str = "sys.danpung.errclear";
+const FAMILIES: usize = 4;
 
 pub(crate) fn running() -> bool {
     crate::prop::mapped(ACTIVE).is_ok_and(|v| v.as_deref() == Some("1"))
@@ -114,6 +119,7 @@ struct Cooldown {
     aa: Option<u32>,
     cp: Option<u32>,
     crash: Option<u32>,
+    audio: Option<u32>,
 }
 
 impl Cooldown {
@@ -121,14 +127,18 @@ impl Cooldown {
         // Coalesce evidence from the same episode, not a later failure
         // after a switch to another projection or a native crash.
         let last = match cause {
+            Cause::PcmXrun => &mut self.audio,
             Cause::AaVideo(_)
+            | Cause::AaCodec
             | Cause::AaGuard
             | Cause::AaPing
             | Cause::AaListen
             | Cause::AaController => &mut self.aa,
-            Cause::CpVideo | Cause::CpTimeout | Cause::CpFailed | Cause::CpTransport => {
-                &mut self.cp
-            }
+            Cause::CpVideo
+            | Cause::CpTimeout
+            | Cause::CpFailed
+            | Cause::CpTransport
+            | Cause::CpAudio => &mut self.cp,
             Cause::ClimateBridge
             | Cause::NativeLoad(..)
             | Cause::NativeCrash(_)
@@ -150,21 +160,27 @@ struct Job {
     stamp: String,
     zone: Arc<Zone>,
     skipped: u32,
+    follow: Arc<Follow>,
 }
 
 impl Job {
-    fn save(self) -> io::Result<()> {
+    fn save(self) -> io::Result<Option<Pending>> {
         if revision()? != self.revision {
-            return Ok(());
+            return Ok(None);
         }
         let mut replay = Replay::new();
+        let mut signals = Samples::default();
         let mut oldest = 0;
         let mut frames = 0u32;
         for (at, row) in self.window.rows() {
-            oldest = oldest.max(self.window.at.wrapping_sub(at));
+            let age = self.window.at.wrapping_sub(at);
+            oldest = oldest.max(age);
             frames = frames.saturating_add(1);
             match row {
                 Record::Kernel(e) => {
+                    if let Some(mark) = summary::signal(e.tag, e.message) {
+                        signals.add(mark, age);
+                    }
                     let mut result = Ok(());
                     Route::lines(e, |route, message, _| {
                         if result.is_ok() {
@@ -175,7 +191,10 @@ impl Job {
                     result?;
                 }
                 Record::Threadtime(line) => {
-                    if let Some(route) = crate::health::text_route(line) {
+                    if let Some((route, tag, msg)) = crate::health::text_route(line) {
+                        if let Some(mark) = summary::signal(tag, msg) {
+                            signals.add(mark, age);
+                        }
                         replay.feed(route, line)?;
                     }
                 }
@@ -186,17 +205,88 @@ impl Job {
         let stamp = self.stamp;
         let boot_ms = self.window.at;
         let partial = u8::from(self.window.truncated);
-        let meta = format!(
+        let mut meta = format!(
             "incident_version=1\ncause={cause}\ncomponent={component}\nsignal={signal}\n\
              trigger={stamp}\nboot_ms={boot_ms}\nwindow_ms={WINDOW_MS}\noldest_ms={oldest}\n\
              frames={frames}\nbuffer_truncated={partial}\noutput_dropped={}\n\
-             detail_rate_dropped={}\nqueue_dropped={}\n",
+             detail_rate_dropped={}\nqueue_dropped={}\npost_window_ms={FOLLOW_MS}\n\
+             summary_fields=count,first_ms,last_ms,max_gap_ms\n",
             rows.dropped, rows.rate_dropped, self.skipped,
         );
+        signals.append(&mut meta, "pre");
         if !enabled() {
-            return Ok(());
+            return Ok(None);
         }
-        incidents::save(meta, rows, self.revision)
+        Ok(
+            incidents::save(meta, rows, self.revision)?.map(|ticket| Pending {
+                ticket,
+                revision: self.revision,
+                follow: self.follow,
+            }),
+        )
+    }
+}
+
+struct Pending {
+    ticket: incidents::Ticket,
+    revision: u32,
+    follow: Arc<Follow>,
+}
+
+impl Pending {
+    fn finish(self) {
+        if !enabled() {
+            return;
+        }
+        if let Some(text) = self.follow.finish() {
+            if let Err(e) = self.ticket.complete(self.revision, &text) {
+                diagnostic!("DIncident follow-up failed: {}", e.kind());
+            }
+        }
+    }
+}
+
+// Single worker, deadline only while a committed incident needs a follow-up.
+// Never wait for a quiet 15 s before saving the next incident's initial file.
+fn drain(rx: mpsc::Receiver<Job>) {
+    let mut pending: VecDeque<Pending> = VecDeque::new();
+    let span = Duration::from_millis(u64::from(FOLLOW_MS));
+    loop {
+        let job = if let Some(front) = pending.front() {
+            let left = span.saturating_sub(front.follow.start.elapsed());
+            if left.is_zero() {
+                if let Some(item) = pending.pop_front() {
+                    item.finish();
+                }
+                continue;
+            }
+            match rx.recv_timeout(left) {
+                Ok(job) => job,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else if let Ok(job) = rx.recv() {
+            job
+        } else {
+            break;
+        };
+        match job.save() {
+            Ok(Some(item)) => {
+                // A reset can admit another burst; bound
+                // outstanding metadata even across rapid power transitions.
+                if pending.len() == FAMILIES {
+                    if let Some(old) = pending.pop_front() {
+                        old.finish();
+                    }
+                }
+                pending.push_back(item);
+            }
+            Ok(None) => {}
+            Err(e) => diagnostic!("DIncident write failed: {}", e.kind()),
+        }
+    }
+    for item in pending {
+        item.finish();
     }
 }
 
@@ -209,16 +299,10 @@ impl Writer {
     fn start() -> io::Result<Self> {
         // One immediately admitted trigger per family, even when a second
         // session fails before the new worker first gets scheduled.
-        let (tx, rx) = mpsc::sync_channel::<Job>(3);
+        let (tx, rx) = mpsc::sync_channel::<Job>(FAMILIES);
         let handle = thread::Builder::new()
             .name("DIncident".into())
-            .spawn(move || {
-                for job in rx {
-                    if let Err(e) = job.save() {
-                        diagnostic!("DIncident write failed: {}", e.kind());
-                    }
-                }
-            })?;
+            .spawn(move || drain(rx))?;
         let _ = crate::sys::process::idle_writer(&handle);
         Ok(Self {
             tx: Some(tx),
@@ -256,6 +340,7 @@ pub(crate) struct Recorder {
     detector: Detector,
     cooldown: Cooldown,
     writer: Option<Writer>,
+    following: Vec<Arc<Follow>>,
     skipped: u32,
 }
 
@@ -278,6 +363,7 @@ impl Recorder {
             detector: Detector::default(),
             cooldown: Cooldown::default(),
             writer: None,
+            following: Vec::new(),
             skipped: 0,
         }
     }
@@ -286,6 +372,9 @@ impl Recorder {
         self.ring = Ring::default();
         self.detector = Detector::default();
         self.cooldown = Cooldown::default();
+        for follow in self.following.drain(..) {
+            follow.stop();
+        }
     }
 
     fn refresh_revision(&mut self) -> bool {
@@ -353,7 +442,12 @@ impl Recorder {
         if !admitted || !live {
             return;
         }
-        let candidate = Route::candidate(entry);
+        // DLogd only emits a fixed marker for a measured PCM transition.
+        // Do not widen the collector's logcat tag list or admit arbitrary rows.
+        let candidate = Route::candidate(entry)
+            || (entry.tag == b"DanpungPCM"
+                && (4..=6).contains(&entry.priority)
+                && entry.message.trim_ascii_end() == summary::XRUN);
         if !candidate && fault.is_none() {
             return;
         }
@@ -386,6 +480,14 @@ impl Recorder {
             self.ring
                 .push(now, text.map_or(Record::Kernel(entry), Record::Threadtime));
         }
+        if !self.following.is_empty() {
+            self.following
+                .retain(|f| now.wrapping_sub(f.origin) < FOLLOW_MS);
+            let signal = summary::signal(entry.tag, entry.message);
+            for follow in &self.following {
+                follow.observe(now, signal, issue);
+            }
+        }
         let Some(reason) = issue else { return };
         if !self.cooldown.accept(now, reason) || crate::hub::power_state() == Some(true) {
             return;
@@ -400,6 +502,7 @@ impl Recorder {
             let (day, time) = self.zone.stamp(entry.sec, entry.nsec);
             format!("{day} {time}")
         };
+        let follow = Arc::new(Follow::new(now));
         let job = Job {
             window: self.ring.window(now),
             revision: self.revision,
@@ -407,11 +510,13 @@ impl Recorder {
             stamp,
             zone: self.zone.clone(),
             skipped: self.skipped,
+            follow: Arc::clone(&follow),
         };
         if self.writer.is_none() {
             self.writer = Writer::start().ok();
         }
         if self.writer.as_ref().is_some_and(|w| w.send(job)) {
+            self.following.push(follow);
             self.skipped = 0;
         } else {
             self.skipped = self.skipped.saturating_add(1);

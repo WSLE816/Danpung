@@ -112,7 +112,7 @@ public final class OwnerAttachHistory {
             DanpungProjectionOwner.onIap2Connected(5);
             phone.reachable=path!=1;
             publishSession(A,IDA);
-            check(DanpungProjectionOwner.keepWirelessBt()==keep,"wrong active BT policy");
+            check(!DanpungProjectionOwner.BtRetention.keep(),"wrong active BT policy");
             Bridge.sBtcm.sppUp.clear();DanpungProjectionOwner.onSppDownDetach(A);
             advance(500);advance(500);advance(500);
             check(countEvent("A/0=3")==1 && countEvent("A/0=4")==0,"BT-only callback ended control");

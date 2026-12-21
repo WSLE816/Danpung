@@ -106,13 +106,13 @@ $DANPUNG_PRIVATE/                                # 공개 저장소(Danpung) 바
 
 ---
 
-## 2. 차량에서 순정 `/system` 추출하기 (`Danpung_StockExtract_USB.zip`)
+## 2. 차량 파일 수집과 순정 지문 대조 (`Danpung_StockExtract_USB.zip`)
 
-공개 저장소에는 선별한 순정 파일과 내비 분석용 라이브러리를 읽기 전용으로 복사하는 **`packaging/stock-extract/`** 툴킷이 포함되어 있습니다([`NEMESIS.sh`](../packaging/stock-extract/NEMESIS.sh) · [`README_KO.txt`](../packaging/stock-extract/README_KO.txt)).
+[차량 파일 수집 도구](../packaging/stock-extract/README_KO.txt)는 지정한 앱과 라이브러리, 프레임워크, 일부 설정 및 펌웨어 식별값을 USB로 복사합니다. 읽기 전용으로 처리하며 패치가 적용된 파일도 포함될 수 있습니다. 수집만으로 순정 파일임을 증명할 수 없습니다.
 
 아래에서 `Danpung_StockExtract_USB.zip`을 내려받거나 `packaging/stock-extract/`에서 같은 파일을 직접 조립할 수 있습니다. 일반 설치와 안전 모드 전환에는 [공용 안전 모드 USB](../README.md#공용-안전-모드-usb)를 참고하세요.
 
-**[순정 파일 전용 USB 다운로드](../artifacts/usb/Danpung_StockExtract_USB.zip)** · [공용 USB 체크섬](../artifacts/usb/SHA256SUMS) · [차종 호환성 제보](ISSUE_REPORT_KO.md)
+**[차량 파일 수집 USB 다운로드](../artifacts/usb/Danpung_StockExtract_USB.zip)** · [공용 USB 체크섬](../artifacts/usb/SHA256SUMS) · [차종 호환성 제보](ISSUE_REPORT_KO.md#stock)
 
 다운로드한 ZIP을 사용하면 PC 빌드는 생략할 수 있습니다. 본인 차량이거나 조사 권한을 받은 경우에만 사용하세요. 일반 문제를 제보할 때는 추출 도구가 필요 없습니다. 확인 목록에 없는 차종·펌웨어라면 [추출본 제공 절차](ISSUE_REPORT_KO.md#stock)에 따라 제공 권한이 있는 파일만 골라 비공개로 전달할 수 있습니다. GitHub에는 파일이나 링크를 올리지 마세요.
 
@@ -136,32 +136,23 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -B tools/package_usb.py --stock-extract-onl
 1. 빈 **FAT32** USB 메모리 최상위(루트)에 `build/extract-usb/Danpung_StockExtract_USB.zip`의 내용물 4개(`NEMESIS.data`, `DANPUNG-STOCK-EXTRACT`, `NEMESIS.sh`, `README_KO.txt`)를 **단독으로** 압축 해제합니다.
 2. 설치 USB(`Danpung_*_Install.zip`)나 안전 모드 USB(`Danpung_SafeMode_On_USB.zip`)와 같은 USB에 섞어 넣지 마세요(모두 루트에 `NEMESIS.data`를 사용합니다).
 
-### 2.2 추출 전 필수 안전 절차 — LivePatch 오염 방지 (안전 모드 부팅)
+### 2.2 수집 전에 확인할 사항
 
-**이미 단풍이나 다른 NEMESIS LivePatch 패키지가 설치된 차량이라면, 반드시 먼저 순정 안전 모드로 부팅한 뒤 추출해야 합니다.**
+차량 소유자나 조사와 자료 제공 권한을 가진 사람이 실행합니다. 수집 범위는 [동봉 안내](../packaging/stock-extract/README_KO.txt)를 확인하세요. **안전 모드로 부팅하거나 다른 앱을 지울 필요가 없습니다.** 수집기는 NEMESIS의 패키지 ID와 적용 상태를 조회할 수 있는 만큼 기록합니다. 조회 결과가 없거나 패치가 활성 상태여도 복사를 계속합니다.
 
-1. 별도의 빈 FAT32 USB에 안전 모드 USB([`artifacts/usb/Danpung_SafeMode_On_USB.zip`](../artifacts/usb/Danpung_SafeMode_On_USB.zip), 또는 `python -B tools/package_usb.py --safemode-only --output build/safemode-usb`)를 풀어 차량에 적용해 안전 모드(순정 `/system`)로 부팅합니다(자세한 절차는 [설치 및 안전 모드 안내서](INSTALL_AND_SAFEMODE_KO.md#71-안전-모드-전환-순정-부팅-및-복귀)).
-   - *이미 단풍 앱이 열려 있다면 단풍 앱 `[진단] → [안전 모드 전환 (순정 부팅)]`을 이용해도 됩니다.*
-   - *구형 `/system` 직접 수정 패키지가 깔려 있는 차량은 안전 모드로 풀리지 않으므로, 먼저 `NEMESIS Manager → My Packages → Uninstall` 또는 해당 패키지의 복원 절차로 순정 `/system`을 복구해야 합니다.*
-2. **`NEMESIS.sh`의 내장 이중 안전 가드:** 추출 스크립트는 파일을 단 1바이트도 복사하기 전에
-   - `/system/xbin/nemesis livepatch status` 출력에 `" mounted"` 또는 `" farmed"` 항목이 있는지, 그리고
-   - `/proc/mounts`에 `/data/livepatch`, `/system/etc/permissions tmpfs`, 또는 `/system/{app,lib,framework,onebin}/*` 바인드 마운트가 남아 있는지
-   를 **이중 검사**합니다. LivePatch 오버레이가 하나라도 활성이면 즉시 추출을 중단하고 화면에 `"LivePatch가 적용 중입니다. 안전 모드 USB로 부팅한 뒤 순정 상태에서 추출하세요."` 토스트를 띄워 패치된 파일이 순정으로 오인되는 사고를 원천 차단합니다.
+### 2.3 차량에서 실행하고 전달하기
 
-### 2.3 차량에서 추출 실행
-
-1. 시동(또는 유틸리티 모드)을 켜고 **정차(P단)** 상태에서 헤드유닛 부팅이 완전히 끝날 때까지 기다립니다(`sys.boot_completed=1` 필수).
-2. 준비한 **순정 추출 USB**를 차량 USB 단자에 연결하고 NEMESIS 실행 팝업을 승인합니다.
-3. 추출이 시작되면 안내 토스트가 뜨고, 수십 초 뒤 **`"단풍 순정 추출 완료 (성공 N개, 없음 M개). 이제 USB를 빼도 됩니다."`** 토스트가 표시됩니다.
-   - 스크립트는 `DANPUNG-STOCK/RESULT_KO.txt`, `FIRMWARE_INFO.txt`, `collected.txt`를 모두 기록한 뒤 `sync`를 마친 다음에 완료 토스트를 띄웁니다. 토스트가 뜨기 전에는 USB를 분리하지 마세요.
-4. 추출이 끝나면(안전 모드로 부팅했던 차량은) 필요 시 단풍 앱 `[진단] → [안전 모드 해제 (단풍 복귀)]`로 일상 상태로 복귀할 수 있습니다.
+1. 정차(P단) 상태에서 차량의 부팅이 끝난 다음 수집 USB를 꽂습니다. NEMESIS 실행 팝업을 승인합니다.
+2. USB를 분리하라는 안내까지 기다립니다. 같은 USB에 이전 `DANPUNG-STOCK` 폴더가 남아 있으면 먼저 PC에 보관하고 빈 USB를 사용합니다.
+3. PC에서 새 `DANPUNG-STOCK` 폴더만 압축해 [개발자에게 비공개로 전달](ISSUE_REPORT_KO.md#stock)합니다. **일부 없음**이나 **일부만 수집**도 그대로 보냅니다. 개별 파일의 출처와 누락 여부는 개발자가 확인합니다.
 
 ### 2.4 PC로 복사 및 지문 검증 (`vehicle_port.py check --stock`)
 
-1. USB를 PC에 연결해 `DANPUNG-STOCK/RESULT_KO.txt`와 `DANPUNG-STOCK/collected.txt`에서 실패(`FAIL`)와 누락(`absent`) 항목을 확인합니다. <strong>완료(일부 없음)</strong>으로 표시되면 필수 파일의 누락 여부를 먼저 대조하세요. 완료 알림만으로 순정 파일의 일치가 확인되지는 않습니다.
-   - `DANPUNG-STOCK/FIRMWARE_INFO.txt`에는 `ro.build.display.id`, `ro.build.product`, `ro.product.model`, `ro.mobis.targetdir` 등 펌웨어 식별값만 기록됩니다(VIN·MAC·시리얼 없음).
-   - `navigation` 집계는 내비 분석용 별도 파일입니다. `DANPUNG-STOCK/stock-extras/`는 위치별로 비공개 보관하고 `system/`에 합치지 않습니다. 22개 순정 파일의 지문 대조와 분리하며 일반 호환성 제보에는 첨부할 필요가 없습니다.
-2. `DANPUNG-STOCK/system/`을 보관소 아래 해당 모델·펌웨어의 `stock/<profile_id>/system/`에 복사합니다. 기존 기준 입력을 덮어쓰거나 서로 다른 펌웨어의 파일을 합치지 않습니다.
+1. 개발자는 받은 폴더를 등록된 순정 자료와 분리해 보관합니다. `FIRMWARE_INFO.txt`에서 `inventory=observed-v2`와 제품명, 활성 모델을 확인하고 `RESULT_KO.txt`와 `collected.txt`를 대조합니다.
+   - `packages`의 `noncore`는 NEMESIS 기본 패키지 두 종을 뺀 등록 수입니다. `unknown`이나 읽기 오류는 미확인 상태입니다. 등록 수가 0이라는 이유만으로 원본을 확정하지 않습니다.
+   - `mounts`와 `livepatch`는 경로 상태를, `stock_view` 행은 같은 위치의 읽기 전용 원본 경로에서 복사한 항목을 뜻합니다. `FAIL`과 `absent`는 따로 확인합니다.
+   - `stock-extras/`의 내비 분석용 라이브러리는 `system/` 및 프로필 22개 파일과 별도로 보관합니다. 전체 수집 결과를 공개 저장소에 추가하지 않습니다.
+2. 등록된 프로필과 파일별 지문을 먼저 대조합니다. 미등록 조합은 별도 검토가 필요합니다. 기존 기준 자료를 덮어쓰거나 다른 펌웨어의 파일로 채우지 않습니다. 대조가 끝난 파일만 `stock/<profile_id>/system/`에 보관합니다.
 3. 저장소 루트에서 실제 차종·펌웨어의 `profile.json`과 대조합니다. 아래는 아이오닉 5 V040 예시입니다. `--profile` 생략 시 아이오닉 5 V039가 기본값입니다.
 
 ```powershell
@@ -248,7 +239,7 @@ unset DANPUNG_KEYPASS
 
 - [OS별 환경 및 실행 명령](BUILD_HOSTS_KO.md)에서 도구 캐시와 현재 입력의 지문을 확인합니다. [전체 체인](../toolchain/chain/README.md)의 `--out`은 양쪽 저장소 바깥의 새 경로를 지정합니다.
 - Windows 정적 검증과 ARM 실행 결과를 구분합니다. ARM QEMU, `mksh -n`, 엄격 회귀, D-native 새 컴파일 및 정식 전체 체인은 Linux x86-64 또는 WSL2에서 확인합니다. 신규 차종은 [외부 포팅 프로필 승인](PORTING_KO.md#축-5-네이티브-5종-승인과-usb-패키지-조립)을 먼저 진행합니다.
-- `1.0.1-r7` [정식 출고](BUILD_HOSTS_KO.md#d-정식-출고)는 `--native-release`로 **Native 설치 ZIP 하나**를 조립합니다. `--native-test`는 실차 시험 설정(S2)입니다. 설치 방식 옵션을 생략하면 기존 Fast·Universal이 조립됩니다. [전체 프로필 시험](BUILD_HOSTS_KO.md)과 정식 출고는 체인에서 설치 ZIP마다 엄격 회귀를 실행합니다. 일부 차종만 조립하는 Fast 시험본은 [엄격 회귀](CONNECTION_CHECK_KO.md)를 별도로 실행합니다. 안전 모드와 순정 추출용 USB는 각각 `--safemode-only`, `--stock-extract-only`로 별도 생성합니다.
+- `1.0.2-r7` [정식 출고](BUILD_HOSTS_KO.md#d-정식-출고)는 `--native-release`로 **Native 설치 ZIP 하나**를 조립합니다. `--native-test`는 실차 시험 설정(S2)입니다. 설치 방식 옵션을 생략하면 기존 Fast·Universal이 조립됩니다. [전체 프로필 시험](BUILD_HOSTS_KO.md)과 정식 출고는 체인에서 설치 ZIP마다 엄격 회귀를 실행합니다. 일부 차종만 조립하는 Fast 시험본은 [엄격 회귀](CONNECTION_CHECK_KO.md)를 별도로 실행합니다. 안전 모드와 순정 추출용 USB는 각각 `--safemode-only`, `--stock-extract-only`로 별도 생성합니다.
 
 ### 4.3 WSL2 네이티브 `ext4` 고속 스테이징 (반복 빌드·감사 가속)
 

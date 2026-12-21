@@ -56,6 +56,10 @@ fn await_condition(mut predicate: impl FnMut() -> bool, child: &mut Child) {
 
 impl Fixture {
     fn new(name: &str) -> Self {
+        Self::with_uptime(name, None)
+    }
+
+    fn with_uptime(name: &str, fixed: Option<&str>) -> Self {
         let fixture = Fixture(
             std::env::temp_dir().join(format!("danpung-logd-{name}-{}", std::process::id())),
         );
@@ -81,7 +85,12 @@ impl Fixture {
         )
         .unwrap();
         fs::create_dir_all(root.join("proc")).unwrap();
-        symlink("/proc/uptime", root.join("proc/uptime")).unwrap();
+        let uptime = root.join("proc/uptime");
+        if let Some(value) = fixed {
+            fs::write(uptime, value).unwrap();
+        } else {
+            symlink("/proc/uptime", uptime).unwrap();
+        }
         let logcat = root.join("system/bin/logcat");
         fs::write(&logcat, "#!/bin/sh\nexec cat \"$DANPUNG_DEV_LOG_DIR/$3\"\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -500,7 +509,9 @@ fn sampler_refuses_link_at_output() {
 
 #[test]
 fn same_boot_resume_skips_committed_rows_and_keeps_each_ring_gap() {
-    let fixture = Fixture::new("resume");
+    // The wall clock for this case is frozen. Advancing only uptime by
+    // >1.1 s while the host is busy simulates an RTC rollback instead.
+    let fixture = Fixture::with_uptime("resume", Some("100.00 10.00\n"));
     let root = &fixture.0;
     let logs = root.join("data/nemesis/danpung-log");
     let run = logs.join("run");

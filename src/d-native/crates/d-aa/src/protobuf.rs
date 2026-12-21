@@ -1,6 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Length-bounded AA navigation and CarControl protobuf input. Each parent sets its own duplicate-field policy.
 
+// The semantic reader and the independent field counter share only this
+// bounded unframing primitive. Neither can advance the other one's cursor.
+pub(crate) fn varint(buf: &mut &[u8]) -> Option<u64> {
+    let mut v = 0u64;
+    for shift in (0..=63).step_by(7) {
+        let (&b, next) = buf.split_first()?;
+        *buf = next;
+        if shift == 63 && b > 1 {
+            return None;
+        }
+        v |= u64::from(b & 127) << shift;
+        if b < 128 {
+            return Some(v);
+        }
+    }
+    None
+}
+
 // A Reader consumes exactly one length-delimited submessage. All readers of one
 // packet borrow the same field budget; only statically known levels are traversed.
 pub(crate) struct Reader<'a, 'b> {
@@ -44,19 +62,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         Some(data)
     }
     pub(crate) fn var(&mut self) -> Option<u64> {
-        let mut v = 0u64;
-        for shift in (0..=63).step_by(7) {
-            let (&b, next) = self.buf.split_first()?;
-            self.buf = next;
-            if shift == 63 && b > 1 {
-                return None;
-            }
-            v |= u64::from(b & 127) << shift;
-            if b < 128 {
-                return Some(v);
-            }
-        }
-        None
+        varint(&mut self.buf)
     }
     pub(crate) fn next(&mut self, singular: u32) -> Option<(u32, Wire<'a>)> {
         *self.budget = self.budget.checked_sub(1)?;

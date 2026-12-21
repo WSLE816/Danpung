@@ -106,6 +106,16 @@ fn aa_state(enabled: bool) -> String {
     })
     .into()
 }
+// The selected screen describes the next receiver. Keep the measured
+// mode of any live session and real guard states separately observable.
+fn view_state(view: &str, state: &'static str) -> &'static str {
+    if restricted_view(view) && !matches!(state, "off" | "guarded") {
+        "standard"
+    } else {
+        state
+    }
+}
+
 pub(super) fn theme_state(enabled: bool) -> &'static str {
     if !enabled || !regular(&control("cptheme.on")) {
         return "off";
@@ -355,21 +365,27 @@ pub(in crate::ctl) fn ui() {
     );
     let cp = toggle(schema::CP_CLIMATE);
     toggle(schema::MEDIA_AUTO_POPUP);
-    toggle(schema::CP_KEEPBT);
+    // The legacy mirror is visible in diag conn. The installed DEX
+    // carries no Bluetooth-retention override when this flag is off.
+    replyln!("cp_keepbt={}", schema::CP_KEEPBT.default);
     if let Some(enabled) = super::super::actions::cp_stability_state() {
         replyln!("cp_stability={}", on(enabled));
     }
     let theme = toggle(schema::CP_THEME);
     replyln!("cp_mode_live={}", mode_live());
+    let view = p(CP_VIEW);
+    if valid_cp_view(&view) {
+        replyln!("cp_view={view}");
+    }
     replyln!(
         "cp_theme_gate={}\ncp_theme_state={}",
         on(regular(&control("cptheme.on"))),
-        theme_state(theme)
+        view_state(&view, theme_state(theme))
     );
     replyln!(
         "cp_climate_gate={}\ncp_climate_state={}",
         on(regular(&control("cpclimate.on"))),
-        climate_state(cp)
+        view_state(&view, climate_state(cp))
     );
     field(schema::CP_APPEARANCE);
     field(schema::CP_SCALE);
@@ -424,6 +440,6 @@ pub(in crate::ctl) fn ui() {
 pub(in crate::ctl) fn climate_summary() -> (String, String) {
     (
         aa_state(aa_version() == "6.1" && p(schema::AA_CLIMATE.property) == "1"),
-        climate_state(p(schema::CP_CLIMATE.property) == "1").into(),
+        view_state(&p(CP_VIEW), climate_state(p(schema::CP_CLIMATE.property) == "1")).into(),
     )
 }

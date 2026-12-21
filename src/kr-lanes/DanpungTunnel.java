@@ -20,6 +20,7 @@ final class DanpungTunnel extends BroadcastReceiver implements Runnable {
     private static final String READY = "kr.danpung.action.TUNNEL_READY";
     private static final String SAMPLE = "kr.danpung.action.TUNNEL_SAMPLE";
     private static final long DELIVERY_MS = 5000L;
+    private static final long EXIT_RELAY_MS = 350L;
     private static DanpungTunnel navi, projection;
     // The two readers live in separate app processes. Navi never loads
     // a projection-specific owner or takes its output lock.
@@ -41,18 +42,22 @@ final class DanpungTunnel extends BroadcastReceiver implements Runnable {
 
     private final int side;
     private final Context source;
+    private final Handler sender;
     private boolean listening, scheduled;
     private int gen = -1, seq, state = -1;
     private long epoch, at = -1, exitAt = -1;
+    private long requestedEpoch;
+    private int requestedSeq = -1;
 
-    private DanpungTunnel(int side, Context source) {
+    private DanpungTunnel(int side, Context source, Handler sender) {
         this.side = side;
         this.source = source;
+        this.sender = sender;
     }
 
     static synchronized void attachNavi(Context app, Handler handler) {
         if (navi != null || app == null || handler == null) return;
-        DanpungTunnel receiver = new DanpungTunnel(0, app);
+        DanpungTunnel receiver = new DanpungTunnel(0, app, handler);
         int generation = DanpungMapTheme.generation();
         try {
             app.registerReceiver(receiver, new IntentFilter(OEM), DanpungTrapBar.PERMISSION, handler);
@@ -71,7 +76,7 @@ final class DanpungTunnel extends BroadcastReceiver implements Runnable {
     static synchronized void attachProjection(int side) {
         if (side != 1 && side != 2) return;
         try {
-            if (projection == null) projection = new DanpungTunnel(side, null);
+            if (projection == null) projection = new DanpungTunnel(side, null, null);
             if (projection.side != side || projection.scheduled) return;
             projection.scheduled = new Handler(Looper.getMainLooper()).postDelayed(projection, 0L);
             if (projection.scheduled) return;
@@ -84,11 +89,11 @@ final class DanpungTunnel extends BroadcastReceiver implements Runnable {
         try {
             long now = SystemClock.elapsedRealtime();
             if (side == 0) {
-                if (gen < 0 && cycle >= 0 && now > 0) {
-                    reset(cycle, now);
-                    relay(source, 1, now);
-                    relay(source, 2, now);
-                }
+                if (navi != this || cycle < 0 || now <= 0) return;
+                if (gen < 0) reset(cycle, now);
+                else if (cycle != gen || state != 0 || seq < 2 || now < at) return;
+                relay(source, 1, now);
+                relay(source, 2, now);
                 return;
             }
             synchronized (DanpungTunnel.class) {
@@ -160,13 +165,19 @@ final class DanpungTunnel extends BroadcastReceiver implements Runnable {
                 log("receive", 0, gen, seq, state, 0, 0);
                 relay(app, 1, now);
                 relay(app, 2, now);
+                // No periodic broadcasts. Replay only an observed exit,
+                // with the same edge stamp and sequence, on Navi's own
+                // handler. A new edge supersedes the pending replay.
+                sender.removeCallbacks(this);
+                if (!inside && seq > 1) sender.postDelayed(this, EXIT_RELAY_MS);
                 return;
             }
             if (!(side == 0 ? READY : SAMPLE).equals(action)) return;
             int path = intent.getIntExtra("side", -1);
             long sent = intent.getLongExtra("sent", -1L);
             if (intent.getIntExtra("v", 0) != 1 || (path != 1 && path != 2) || (side != 0 && path != side)) return;
-            if (cycle != intent.getIntExtra("gen", -1) || sent <= 0 || sent > now || now - sent > DELIVERY_MS) {
+            if (cycle != intent.getIntExtra("gen", -1) || sent <= 0 || sent > now
+                    || side == 0 && now - sent > DELIVERY_MS) {
                 log("receive", side, cycle, 0, -1, -1, 4);
                 return;
             }
@@ -201,6 +212,18 @@ final class DanpungTunnel extends BroadcastReceiver implements Runnable {
             // can be outside without any prior entry, including after restart.
             // A late subscriber can still recognize a genuine 1 -> 0 transition.
             if (same && seq > 0 && ((n - seq) & 1) != (value == state ? 0 : 1)) return;
+            if (now - sent > DELIVERY_MS) {
+                // A blocked receiver may miss both deliveries. Ask Navi
+                // once for its current state. Never apply stale data or
+                // keep requesting the same delayed response in a loop.
+                if (requestedEpoch != start || requestedSeq != n) {
+                    requestedEpoch = start;
+                    requestedSeq = n;
+                    attachProjection(side);
+                }
+                log("receive", side, cycle, n, value, stamp < 0 ? -1 : now - stamp, 4);
+                return;
+            }
             gen = cycle;
             epoch = start;
             seq = n;

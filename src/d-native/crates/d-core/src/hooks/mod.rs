@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! NEMESIS 설치 수명주기. pre는 아직 설치되지 않은 새 패키지의 작업 디렉터리에서 실행한다.
 mod install;
-pub(crate) use install::release_tier;
+pub(crate) use install::{build_receipt, installed_native, release_tier};
 mod porter;
 mod pre;
 mod uninstall;

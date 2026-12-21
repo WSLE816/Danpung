@@ -11,7 +11,7 @@ import java.util.*;
 public final class ClimateOwnerFixture {
     public static class FakeBinder implements android.os.IBinder {
         volatile boolean alive = true;
-        @Override public String getInterfaceDescriptor() { return CarApi.DATC; }
+        @Override public String getInterfaceDescriptor() { return "com.hkmc.datc.IDATCService"; }
         @Override public boolean pingBinder() { return alive; }
         @Override public boolean isBinderAlive() { return alive; }
         @Override public android.os.IInterface queryLocalInterface(String d) { return null; }
@@ -25,6 +25,7 @@ public final class ClimateOwnerFixture {
     public static void main(String[] args) throws Exception {
         // CarPlay climate (S1/S2) needs libCarPlayCore bound; this JVM stands in for a bound rail.
         if (!"1".equals(System.getenv("DANPUNG_CP33_LEGACY_CLIMATE"))) {
+            DanpungClimate.projectionWidthPx = 1920;
             DanpungClimate.carplayOverride = 1;
         }
         if (args.length == 2 && args[0].equals("--only")) run(args[1]);
@@ -139,8 +140,8 @@ public final class ClimateOwnerFixture {
         java.lang.reflect.Constructor<?> ctor = platClass.getDeclaredConstructor();
         ctor.setAccessible(true);
         Object plat = ctor.newInstance();
-        java.lang.reflect.Field fCtrl = platClass.getDeclaredField("control");
-        java.lang.reflect.Field fProc = platClass.getDeclaredField("proc");
+        java.lang.reflect.Field fCtrl = platClass.getSuperclass().getDeclaredField("control");
+        java.lang.reflect.Field fProc = platClass.getSuperclass().getDeclaredField("proc");
         fCtrl.setAccessible(true);
         fProc.setAccessible(true);
         fCtrl.set(plat, ctrl);
@@ -330,7 +331,7 @@ public final class ClimateOwnerFixture {
             ctor.setAccessible(true);
             platform = ctor.newInstance();
             for (Object[] kv : new Object[][] { {"control", ctrl}, {"files", files}, {"proc", proc} }) {
-                java.lang.reflect.Field f = platClass.getDeclaredField((String)kv[0]);
+                java.lang.reflect.Field f = platClass.getSuperclass().getDeclaredField((String)kv[0]);
                 f.setAccessible(true);
                 f.set(platform, kv[1]);
             }
@@ -403,6 +404,7 @@ public final class ClimateOwnerFixture {
     private static void exerciseReconnect(File dir, File boot) throws Exception {
         DanpungClimate.climateOverride = 1;
         android.content.Context context = new android.content.Context();
+        DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.attach(context, dir, boot);
         require(DanpungClimate.dcoreRail(), "reconnect: dcore rail");
         Wire wire = new Wire();
@@ -442,6 +444,7 @@ public final class ClimateOwnerFixture {
         File flag = new File(dir, "enabled"), ready = new File(dir, DanpungClimate.READY);
         File caps = new File(dir, CpClimateCatalog.CAPS);
         climateRequested(flag);
+        DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.attach(context, dir, boot);
         require(DanpungClimate.dcoreRail(), "unreachable: dcore rail");
         Wire wire = new Wire();
@@ -478,6 +481,7 @@ public final class ClimateOwnerFixture {
         android.content.Context context = new android.content.Context();
         File flag = new File(dir, "enabled"), ready = new File(dir, DanpungClimate.READY);
         climateRequested(flag);
+        DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.attach(context, dir, boot);
         Wire wire = new Wire();
         DCoreClimateClient peer = replaceClient(wire);
@@ -486,6 +490,7 @@ public final class ClimateOwnerFixture {
             DanpungClimate.evaluate("reattach-setup", flag, flag);
             await(() -> wire.tries.get() >= 3, "reattach: retries");
             DanpungClimate.detach();
+            DanpungClimate.projectionWidthPx = 1920;
             DanpungClimate.attach(context, dir, boot);
             DanpungClimate.evaluate("reattach", flag, flag);
             await(() -> wire.tries.get() >= 6, "reattach: retries after service recreation");
@@ -511,6 +516,7 @@ public final class ClimateOwnerFixture {
         File flag = new File(dir, "enabled"), ready = new File(dir, DanpungClimate.READY);
         File caps = new File(dir, CpClimateCatalog.CAPS);
         climateRequested(flag);
+        DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.attach(context, dir, boot);
         Wire wire = new Wire();
         DCoreClimateClient peer = replaceClient(wire);
@@ -556,6 +562,7 @@ public final class ClimateOwnerFixture {
         File caps = new File(dir, CpClimateCatalog.CAPS);
         climateRequested(flag);
 
+        DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.attach(context, dir, boot);
         require(DanpungClimate.dcoreRail(), "revoke start dcore");
 
@@ -610,6 +617,7 @@ public final class ClimateOwnerFixture {
         // 역방향 전이 불가: 퓨즈/플래그 제거 후 재attach 해도 off 유지, 새 작업자 없음
         if (useCrashFuse) require(new File(dir, "dcrash.climate").delete(), "del dcrash");
         else require(new File(dir, "DClimate.off").delete(), "del DClimate.off");
+        DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.attach(context, dir, boot);
         DanpungClimate.evaluate("after-revoke", flag, flag);
         require(DanpungClimate.railOff() && DanpungClimate.dcore == null && !ready.exists(),
@@ -625,6 +633,7 @@ public final class ClimateOwnerFixture {
         File caps = new File(dir, CpClimateCatalog.CAPS);
         climateRequested(flag);
         android.os.SystemProperties.VALUES.put("persist.danpung.cp.theme", "1");
+        DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.attach(context, dir, boot);
         require(DanpungClimate.railOff(), "unbound DSO: rail off");
         require(DanpungClimate.dcore == null, "no DCL1 worker on an off rail");
@@ -633,6 +642,7 @@ public final class ClimateOwnerFixture {
                 && DanpungClimate.readyCapsMask() == -1, "cp_climate=on with the rail off stays stock CarPlay");
         // DSO가 나중에 결속돼도 같은 프로세스에서는 off를 유지한다(단방향).
         DanpungClimate.climateOverride = 1;
+        DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.attach(context, dir, boot);
         DanpungClimate.evaluate("fixture-off-again", flag, flag);
         require(DanpungClimate.railOff() && DanpungClimate.dcore == null && !ready.exists(),
@@ -664,9 +674,11 @@ public final class ClimateOwnerFixture {
         DanpungClimate.climateOverride = 1;
         android.content.Context context = new android.content.Context();
         android.os.SystemProperties.VALUES.put("persist.danpung.aa.climate", "1");
+        DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.attach(context, dir, boot);
         DCoreClimateClient client = DanpungClimate.dcore;
         require(DanpungClimate.dcoreRail(), "dcore rail");
+        DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.attach(context, dir, boot);
         require(client != null && client.isAlive() && client == DanpungClimate.dcore, "worker uniqueness");
         client.shutdown();
@@ -737,6 +749,7 @@ public final class ClimateOwnerFixture {
             Thread.sleep(800);
             require(wire.tries.get() == parkedTries && peer.isAlive() && peer.connectedCaps() == -1,
                     "detached worker should park and stop reconnecting");
+            DanpungClimate.projectionWidthPx = 1920;
             DanpungClimate.attach(context, dir, boot);
             require(peer == DanpungClimate.dcore,
                     "service recreation changed process owner");

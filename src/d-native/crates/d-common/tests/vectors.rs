@@ -27,22 +27,25 @@ fn known_answers() {
     );
 }
 #[test]
-fn streaming_sha256_crosses_block_and_padding_boundaries() {
+fn streaming_sha256_crosses_block_and_padding_boundaries() -> Result<(), &'static str> {
     let data = vec![b'a'; 1_000_000];
     let mut digest = Sha256Blocks::default();
-    let mut chunks = data.chunks_exact(32768);
-    for buf in &mut chunks {
+    let (chunks, remainder) = data.as_chunks::<32768>();
+    for buf in chunks {
         digest.update(buf.as_chunks::<64>().0);
     }
     assert_eq!(
-        hex(&digest.finish(chunks.remainder())),
+        hex(&digest.finish(remainder)),
         "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
     );
     for len in [0, 1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129] {
         let mut hash = Sha256Blocks::default();
         hash.update(&[[b'a'; 64]; 2]);
-        assert_eq!(hash.finish(&data[..len]), sha256(&data[..128 + len]));
+        let tail = data.get(..len).ok_or("fixture tail too short")?;
+        let full = data.get(..128 + len).ok_or("fixture message too short")?;
+        assert_eq!(hash.finish(tail), sha256(full));
     }
+    Ok(())
 }
 
 #[test]

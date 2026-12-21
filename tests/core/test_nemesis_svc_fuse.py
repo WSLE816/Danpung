@@ -54,7 +54,7 @@ def mode(path: Path) -> int:
 
 def contract_owned_properties() -> tuple[list[str], list[str], str, list[str]]:
     settings = CONTRACT["settings"]
-    public = list(settings["public"].values())
+    public = [*settings["public"].values(), *(row["property"] for row in settings["internal"].values())]
     retired = list(settings["retired"].values())
     cleanup_alias = settings["cleanup_alias"]
     distinct = list(dict.fromkeys([*public, *retired, cleanup_alias]))

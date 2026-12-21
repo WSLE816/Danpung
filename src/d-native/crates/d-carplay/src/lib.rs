@@ -379,6 +379,19 @@ extern "system" fn native_unbind_carplay_core(_: JniEnv, _: *mut c_void) {
     arm::unbind_carplay_core();
 }
 
+extern "system" fn native_display_flags(_: JniEnv, _: *mut c_void) -> i32 {
+    #[cfg(target_os = "android")]
+    { i32::from(arm::display_flags()) }
+    #[cfg(not(target_os = "android"))]
+    { 0 }
+}
+
+extern "system" fn native_projection_width(
+    _: JniEnv, _: *mut c_void, panel: i32, current: i32, full: i32, split: i32,
+) -> i32 {
+    policy::projection_width(panel, current, full, split)
+}
+
 const POLICY_MAX: usize = 24 + 480;
 
 /// 성공 0, 입력 오류 -1, 게시 경합 -2.
@@ -882,6 +895,8 @@ d_kitkat_rt::jni_registry! {
         (native_stream_open, "nativeStreamOpen", "(I[BII[BI)I"),
         (native_ui_sync_step, "nativeUiSyncStep", "(I[BII[B)I"),
         (native_primary_tbt, "nativePrimaryTbt", "(IIIIIIIII)I"),
+        (native_display_flags, "nativeDisplayFlags", "()I"),
+        (native_projection_width, "nativeProjectionWidth", "(IIII)I"),
     ],
     "kr/danpung/dnative/DIap2Bridge", iap2_methods, IAP2_ROWS => [
         (native_iap2_abi_version, "nativeAbiVersion", "()I"),
@@ -889,7 +904,7 @@ d_kitkat_rt::jni_registry! {
         (native_unbind_iap2_session, "nativeUnbindIap2Session", "()V"),
     ],
 }
-const _: () = assert!(CP_ROWS == 14 && IAP2_ROWS == 3);
+const _: () = assert!(CP_ROWS == 16 && IAP2_ROWS == 3);
 
 /// # Safety
 /// Dalvik이 호출하며 vm은 이 스레드의 JavaVM이어야 한다.

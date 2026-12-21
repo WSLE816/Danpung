@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Resolve short, locally obfuscated member names in each vehicle from
 //! instruction context. No model names, saved mappings or target DEX inputs.
-use crate::{binary::Output, hash, model::*};
+use crate::{binary::Output, hash, model::*, roles::Roles};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -10,21 +10,21 @@ pub struct Anchor {
     // Names in reference order. Pairing uses the *same instruction* on both sides.
     pub symbols: Vec<String>,
 }
-fn blob(b: &mut Vec<u8>, v: &[u8]) {
+pub(crate) fn blob(b: &mut Vec<u8>, v: &[u8]) {
     b.uleb(v.len() as u32);
     b.extend_from_slice(v)
 }
-fn kind(p: &Pool, id: Id, b: &mut Vec<u8>) {
+pub(crate) fn kind(p: &Pool, id: Id, b: &mut Vec<u8>) {
     if id == NONE {
         b.uleb(0)
     } else {
         blob(b, p.bytes(id))
     }
 }
-fn short(name: &str) -> bool {
+pub(crate) fn short(name: &str) -> bool {
     (1..=3).contains(&name.len()) && name.bytes().all(|x| x.is_ascii_alphabetic())
 }
-fn owner(s: &str) -> &str {
+pub(crate) fn owner(s: &str) -> &str {
     if let Some((package, part)) = s.trim_end_matches(';').rsplit_once('/') {
         if short(part) {
             return package;
@@ -39,10 +39,26 @@ fn member(p: &Pool, t: Ref, id: Id) -> Member {
         p.methods[id]
     }
 }
-pub fn anchor(p: &Pool, local: &HashSet<Id>, m: &Method) -> Result<Anchor> {
-    let code = m.code.as_ref().ok_or("missing code for patch target")?;
+pub fn anchor(p: &Pool, local: &HashSet<Id>, m: &Method, roles: Option<&Roles>) -> Result<Anchor> {
+    let code = roles
+        .and_then(|r| r.adjustment(m.id))
+        .map(|a| &a.code)
+        .or(m.code.as_deref())
+        .ok_or("missing code for patch target")?;
     let mut b = vec![];
     let mut symbols = vec![];
+    // Preserve alias relationships before selecting a method. Two reads
+    // followed by a write to the first field are different from a write
+    // to the second, even if all descriptors and registers match. Number
+    // by first occurrence, never by the firmware's sorted DEX index.
+    let mut owners = HashMap::new();
+    let mut members = HashMap::new();
+    if let Some(tag) = roles.and_then(|roles| roles.tag(Ref::Method, m.id)) {
+        b.extend_from_slice(&[0x50, tag]);
+    }
+    if let Some(roles) = roles {
+        roles.context(Ref::Method, m.id, &mut b);
+    }
     b.word(m.flags);
     b.push(m.virtual_ as u8);
     b.small(code.regs);
@@ -61,8 +77,18 @@ pub fn anchor(p: &Pool, local: &HashSet<Id>, m: &Method) -> Result<Anchor> {
                 Ref::Field | Ref::Method => {
                     let r = member(p, t, id);
                     let (d, name) = (p.text(r.owner), p.text(r.name));
-                    if local.contains(&r.owner) && (short(name) || owner(d) != d) {
+                    if let Some(tag) = roles.and_then(|roles| roles.tag(t, id)) {
+                        // A proven role may have any valid member name. Keep
+                        // its owner, type, access direction and call registers.
+                        b.extend_from_slice(&[2, tag]);
+                        kind(p, r.owner, &mut b);
+                        symbols.push(p.desc(r, t == Ref::Method));
+                    } else if local.contains(&r.owner) && (short(name) || owner(d) != d) {
                         b.push(1);
+                        let next_owner = owners.len() as u32;
+                        let next_member = members.len() as u32;
+                        b.uleb(*owners.entry(r.owner).or_insert(next_owner));
+                        b.uleb(*members.entry((t == Ref::Method, id)).or_insert(next_member));
                         blob(&mut b, owner(d).as_bytes());
                         blob(&mut b, if short(name) { b"" } else { name.as_bytes() });
                         symbols.push(p.desc(r, t == Ref::Method));
@@ -70,6 +96,9 @@ pub fn anchor(p: &Pool, local: &HashSet<Id>, m: &Method) -> Result<Anchor> {
                         b.push(0);
                         kind(p, r.owner, &mut b);
                         kind(p, r.name, &mut b);
+                    }
+                    if let Some(roles) = roles {
+                        roles.context(t, id, &mut b);
                     }
                     if t == Ref::Field {
                         kind(p, r.sig, &mut b)
@@ -174,6 +203,7 @@ impl Bindings {
         class: &Class,
         id: Id,
         expected: &Anchor,
+        roles: Option<&Roles>,
     ) -> Result<Id> {
         let r = p.methods[id];
         let mut found = None;
@@ -183,15 +213,21 @@ impl Bindings {
             if candidate.sig != r.sig
                 || m.code.is_none()
                 || (r.name != candidate.name
-                    && !(short(p.text(r.name)) && short(p.text(candidate.name))))
+                    && !(short(p.text(r.name)) && short(p.text(candidate.name)))
+                    && roles
+                        .and_then(|roles| roles.tag(Ref::Method, m.id))
+                        .is_none())
             {
                 continue;
             }
-            let got = anchor(p, local, m)?;
+            let got = anchor(p, local, m, roles)?;
             if got.shape != expected.shape {
                 continue;
             }
-            if m.id == id && got == *expected {
+            // Short local names can be reused. For these applications check
+            // the remaining candidates even if the spelling happened to match.
+            let check_peers = matches!(roles, Some(Roles::App(_))) && short(p.text(r.name));
+            if !check_peers && m.id == id && got == *expected {
                 found = Some((m.id, got));
                 break;
             }

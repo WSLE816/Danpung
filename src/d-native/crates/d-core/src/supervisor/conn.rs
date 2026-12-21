@@ -94,12 +94,14 @@ mod tests {
 
     #[test]
     fn stop_allows_final_write_and_reaps_unresponsive_leader() {
-        let output_file = std::env::temp_dir().join(format!("danpung-group-{}", std::process::id()));
+        // Observe the final write on the existing logcat pipe. A separate
+        // file on a busy build volume can be truncated while its writer waits
+        // for I/O, long after TERM was delivered to the group.
         for (script, graceful) in [
-            (r#"trap 'exit 0' TERM; (trap 'sleep 0.03; echo saved > "$1"; exit' TERM; echo ready; while :; do :; done) & wait"#, true),
+            (r#"trap 'exit 0' TERM; (trap 'sleep 0.03; echo saved; exit' TERM; echo ready; while :; do :; done) & wait"#, true),
             ("trap '' TERM; echo ready; exec sleep 5", false),
         ] {
-            let mut child = Group::spawn(Command::new("/bin/sh").args(["-c", script, "test"]).arg(&output_file)
+            let mut child = Group::spawn(Command::new("/bin/sh").args(["-c", script, "test"])
                 .stdout(Stdio::piped()).stderr(Stdio::null())).unwrap();
             let mut output = BufReader::new(child.0.stdout.take().unwrap());
             let mut ready = String::new();
@@ -109,8 +111,10 @@ mod tests {
             child.stop().unwrap();
             assert!(before.elapsed() < Duration::from_secs(1));
             if graceful {
-                assert_eq!(std::fs::read(&output_file).unwrap(), b"saved\n");
-                std::fs::remove_file(&output_file).unwrap();
+                let mut last = String::new();
+                output.read_line(&mut last).unwrap();
+                assert_eq!(last, "saved\n");
+                assert_eq!(output.read_line(&mut last).unwrap(), 0);
             } else {
                 assert_eq!(child.1.unwrap().signal(), Some(9));
             }

@@ -6,12 +6,14 @@ const SKIP: i32 = 0;
 const ACT: i32 = 1;
 const RETRY_MS: i32 = 1500;
 const EARLY_MS: i32 = 800;
+const ENTRY_RECHECK_MS: i32 = 500;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
     Enter,
     Play,
     Retry,
+    Return,
 }
 
 impl Stage {
@@ -20,6 +22,7 @@ impl Stage {
             1 => Some(Self::Enter),
             2 => Some(Self::Play),
             3 => Some(Self::Retry),
+            4 => Some(Self::Return),
             _ => None,
         }
     }
@@ -84,13 +87,17 @@ fn ready(stage: Stage, facts: i32, already: bool, enabled: bool) -> i32 {
         SKIP
     } else if facts & (ACTIVE | CONFIRMED | inhibit) == (ACTIVE | CONFIRMED) {
         ACT
+    } else if stage == Stage::Return && facts & inhibit == 0 {
+        // Only activation or confirmation is missing. Inhibitors must
+        // end the attempt even if they might clear before the next tick.
+        ENTRY_RECHECK_MS
     } else {
         stage.blocked()
     }
 }
 
 fn focus(stage: Stage, request: i32, held: bool, playing: bool) -> i32 {
-    if stage == Stage::Enter {
+    if matches!(stage, Stage::Enter | Stage::Return) {
         INVALID
     } else if playing {
         SKIP
@@ -136,6 +143,7 @@ pub(crate) fn decide(op: i32, a: i32, b: i32, c: i32, d: i32, x: i64, y: i64) ->
                     SKIP
                 }
             }
+            Some(Stage::Return) if b == 1 => ENTRY_RECHECK_MS,
             _ => INVALID,
         },
         14 if bit(c) && bit(d) => Stage::parse(a).map_or(INVALID, |s| focus(s, b, c == 1, d == 1)),
@@ -188,7 +196,17 @@ mod tests {
             assert_eq!(ready(Stage::Retry, flags, false, true), i32::from(play));
             assert_eq!(ready(Stage::Play, flags, true, true), SKIP);
             assert_eq!(ready(Stage::Play, flags, false, false), SKIP);
+            let returning = match flags {
+                65 => ACT,
+                0 | 1 | 64 => ENTRY_RECHECK_MS,
+                _ => SKIP,
+            };
+            assert_eq!(decide(12, 4, flags, 0, 1, 0, 0), returning);
+            assert_eq!(decide(12, 4, flags, 1, 1, 0, 0), SKIP);
+            assert_eq!(decide(12, 4, flags, 0, 0, 0, 0), SKIP);
         }
+        assert_eq!(decide(13, 4, 1, 0, 0, 0, 0), ENTRY_RECHECK_MS);
+        assert_eq!(focus(Stage::Return, 1, true, false), INVALID);
         assert_eq!(focus(Stage::Play, 0, false, false), RETRY_MS);
         assert_eq!(focus(Stage::Retry, 0, false, false), SKIP);
         assert_eq!(focus(Stage::Play, 1, false, true), SKIP);

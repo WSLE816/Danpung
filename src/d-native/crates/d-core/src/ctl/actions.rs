@@ -225,10 +225,11 @@ pub(super) fn scenario(args: &[&str]) -> i32 {
     0
 }
 
-pub(super) fn repair() -> i32 {
+pub(super) fn repair() -> (i32, Option<livepatch::RepairCheck>) {
     let Some(exe) = livepatch::nemesis_exe() else {
-        return refuse("NEMESIS 실행 파일을 찾을 수 없습니다.");
+        return (refuse("NEMESIS 실행 파일을 찾을 수 없습니다."), None);
     };
+    let before = livepatch::before_repair();
     let rc = Command::new(exe)
         .args(["livepatch", "repair", "danpung"])
         .stdin(Stdio::null())
@@ -238,13 +239,13 @@ pub(super) fn repair() -> i32 {
         .unwrap_or(1);
     let _ = state::bookmark(
         "livepatch_repair",
-        &format!("v=1 ok={} rc={rc}", u8::from(rc == 0)),
+        &format!("v=1 ok={} rc={rc} before={before}", u8::from(rc == 0)),
     );
     if rc != 0 {
-        return refuse("패치를 다시 빌드하지 못했습니다.");
+        return (refuse("패치를 다시 빌드하지 못했습니다."), None);
     }
     replyln!("패치 다시 빌드를 마쳤습니다.");
-    0
+    (0, Some(livepatch::postcheck()))
 }
 
 pub(super) fn safe(value: &str) -> i32 {
@@ -434,12 +435,7 @@ fn confirmed_projection() -> bool {
 }
 
 pub(super) fn cp_stability_state() -> Option<bool> {
-    use d_common::contract_generated::settings::CP_STABILITY;
-    if !confirmed_projection() {
-        return None;
-    }
-    // Match d-carplay::policy::initial_tcp when upgrading from a build without this key.
-    Some(crate::prop::get(CP_STABILITY.property).ok()? != "0")
+    confirmed_projection().then_some(d_common::CP_STABILITY)
 }
 
 pub(crate) fn clear_light_test() -> io::Result<()> {

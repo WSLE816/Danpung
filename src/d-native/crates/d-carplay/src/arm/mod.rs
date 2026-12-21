@@ -147,17 +147,33 @@ fn table<const N: usize>(
     Some(base)
 }
 
-fn initial_tcp_vehicle() -> bool {
-    // KitKat PROP_VALUE_MAX includes the terminator. Only read immutable ro.* properties.
-    fn value<'a>(name: &CStr, buf: &'a mut [u8; 92]) -> Option<&'a [u8]> {
-        // SAFETY: name is terminated and buf includes all PROP_VALUE_MAX bytes.
-        let n = unsafe { link::__system_property_get(name.as_ptr(), buf.as_mut_ptr().cast()) };
-        let n = usize::try_from(n).ok()?;
-        if buf.get(n) != Some(&0) {
-            return None;
-        }
-        buf.get(..n)
+// KitKat PROP_VALUE_MAX includes the terminator.
+fn value<'a>(name: &CStr, buf: &'a mut [u8; 92]) -> Option<&'a [u8]> {
+    // SAFETY: name is terminated and buf includes all PROP_VALUE_MAX bytes.
+    let n = unsafe { link::__system_property_get(name.as_ptr(), buf.as_mut_ptr().cast()) };
+    let n = usize::try_from(n).ok()?;
+    if buf.get(n) != Some(&0) {
+        return None;
     }
+    buf.get(..n)
+}
+
+/// One JNI transition, no Java reflection and no temporary Strings.
+/// Re-read mutable preferences even when switching between two phones.
+pub(super) fn display_flags() -> u16 {
+    let mut props = [[0; 92]; 6];
+    let [target, onebin, scale, dock, fps, gain] = &mut props;
+    crate::policy::display_flags(
+        value(c"ro.mobis.targetdir", target).unwrap_or_default(),
+        value(c"ro.mobis.onebindir", onebin).unwrap_or_default(),
+        value(c"persist.danpung.cp.scale", scale).unwrap_or_default(),
+        value(c"persist.danpung.cp.dock", dock).unwrap_or_default(),
+        value(c"persist.danpung.cp.fps", fps).unwrap_or_default(),
+        value(c"persist.danpung.cp.nav.db", gain).unwrap_or_default(),
+    )
+}
+
+fn initial_tcp_vehicle() -> bool {
     let (mut p, mut a, mut b) = ([0; 92], [0; 92], [0; 92]);
     match (
         value(c"ro.build.product", &mut p),

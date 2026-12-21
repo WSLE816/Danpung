@@ -45,6 +45,90 @@ fn dimension(d: &Decoded<'_>, name: &str) -> Result<i32, CodecErr> {
     i32::try_from(integer(d.get(name))?).map_err(|_| CodecErr::Range)
 }
 
+/// A stock view can be smaller than the video buffer. Safe-area coordinates
+/// are local to that view. Never change the encoder size or HID coordinate space here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+impl Rect {
+    #[inline(never)]
+    fn within(self, field: Option<&Decoded<'_>>) -> Option<Self> {
+        let d = field?;
+        let x = dimension(d, "originXPixels").ok()?;
+        let y = dimension(d, "originYPixels").ok()?;
+        let w = dimension(d, "widthPixels").ok()?;
+        let h = dimension(d, "heightPixels").ok()?;
+        (w > 0 && h > 0 && x.checked_add(w)? <= self.w && y.checked_add(h)? <= self.h)
+            .then_some(Self { x, y, w, h })
+    }
+
+    fn local(self) -> Self {
+        Self { x: 0, y: 0, ..self }
+    }
+
+    #[inline(never)]
+    fn safe_fields(self, outside: bool) -> [(&'static str, Value<'static>); 5] {
+        [
+            ("widthPixels", Value::Unsigned(self.w as u64)),
+            ("heightPixels", Value::Unsigned(self.h as u64)),
+            ("originXPixels", Value::Unsigned(self.x as u64)),
+            ("originYPixels", Value::Unsigned(self.y as u64)),
+            ("drawUIOutsideSafeArea", Value::Bool(outside)),
+        ]
+    }
+
+    #[inline(never)]
+    fn view_fields<'a>(self, edge: Option<u64>, safe: &'a [(&'a str, Value<'a>)]) -> [(&'a str, Value<'a>); 8] {
+        [
+            ("widthPixels", Value::Unsigned(self.w as u64)),
+            ("heightPixels", Value::Unsigned(self.h as u64)),
+            ("originXPixels", Value::Unsigned(self.x as u64)),
+            ("originYPixels", Value::Unsigned(self.y as u64)),
+            ("viewAreaStatusBarEdge", Value::Unsigned(edge.unwrap_or(1))),
+            ("viewAreaTransitionControl", Value::Bool(false)),
+            ("viewAreaSupportsFocusTransfer", Value::Bool(false)),
+            ("safeArea", Value::Dict(safe)),
+        ]
+    }
+}
+
+struct View {
+    rect: Rect,
+    safe: Rect,
+    allow_outside: bool,
+    keep_list: bool,
+}
+
+impl View {
+    #[inline(never)]
+    fn stock(main: &Decoded<'_>, pixels: Pixels, maximum: Pixels) -> Self {
+        let canvas = Rect { x: 0, y: 0, w: pixels.width, h: pixels.height };
+        let wide = maximum.width == 1920 && maximum.height == 720;
+        let current = main.get("viewArea").filter(|_| wide && pixels.height == 720);
+        let active = canvas.within(current);
+        let rect = active.unwrap_or(canvas);
+        let local = rect.local();
+        let insets = current.filter(|_| active.is_some()).and_then(|d| d.get("safeArea"));
+        let safe = local.within(insets).unwrap_or(local);
+        let allow_outside = !matches!(insets.and_then(|d| d.get("drawUIOutsideSafeArea")), Some(Decoded::Bool(false)));
+        // Preserve stock indexes, safe insets and the ability to change view.
+        // A forced dock must never replace an OEM split list with a single full view.
+        let keep_list = wide && array(main.get("viewAreas")).is_ok_and(|entries| {
+            match entries {
+                [] => false,
+                [only] => canvas.within(Some(only)).is_some_and(|item| item != canvas),
+                _ => entries.iter().all(|entry| canvas.within(Some(entry)).is_some()),
+            }
+        });
+        Self { rect, safe, allow_outside, keep_list }
+    }
+}
+
 fn scalar_text_is(v: Option<&Decoded<'_>>, expected: &str) -> bool {
     match v {
         Some(Decoded::Ascii(s)) => *s == expected,
@@ -64,7 +148,6 @@ fn scalar_text_is(v: Option<&Decoded<'_>>, expected: &str) -> bool {
 fn uuid_bytes(v: Option<&Decoded<'_>>) -> Result<FallibleVec<u8>, CodecErr> {
     let mut result = FallibleVec::try_new()?;
     match v {
-        Some(Decoded::Ascii(s)) => result.try_extend_from_slice(s.as_bytes())?,
         Some(Decoded::Utf16(bytes)) => {
             for pair in bytes.as_chunks::<2>().0 {
                 match pair {
@@ -88,6 +171,57 @@ fn as_str(bytes: &[u8]) -> Result<&str, CodecErr> {
 fn put_dimension(fields: &mut Fields<'_>, name: &'static str, n: i32) -> Result<(), CodecErr> {
     if n > 0 {
         fields.try_push((name, Value::Unsigned(n as u64)))?;
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn stock_dimensions(main: &Decoded<'_>) -> Result<(Pixels, Millimeters), CodecErr> {
+    let pixels = Pixels {
+        width: dimension(main, "widthPixels")?,
+        height: dimension(main, "heightPixels")?,
+    };
+    if pixels.width <= 0 || pixels.height <= 0 {
+        return Err(CodecErr::Range);
+    }
+    let stock_mm = Millimeters {
+        width: dimension(main, "widthPhysical")?,
+        height: dimension(main, "heightPhysical")?,
+    };
+    Ok((pixels, stock_mm))
+}
+
+#[inline(never)]
+fn append_geometry<'a>(
+    main_fields: &mut Fields<'a>,
+    main: &Decoded<'_>,
+    virtual_mm: Option<Millimeters>,
+    areas: Option<&'a [Value<'a>]>,
+    light: bool,
+    fps: u8,
+) -> Result<(), CodecErr> {
+    if let Some(size) = virtual_mm {
+        put_dimension(main_fields, "widthPhysical", size.width)?;
+        put_dimension(main_fields, "heightPhysical", size.height)?;
+    }
+    if let Some(views) = areas {
+        main_fields.try_push(("viewAreas", Value::Array(views)))?;
+        main_fields.try_push((
+            "features",
+            Value::Unsigned(integer(main.get("features"))? | 2),
+        ))?;
+        if main.get("initialViewArea").is_none() {
+            main_fields.try_push(("initialViewArea", Value::Unsigned(0)))?;
+        }
+        if main.get("adjacentViewAreas").is_none() {
+            main_fields.try_push(("adjacentViewAreas", Value::Array(&[])))?;
+        }
+    }
+    if areas.is_some() || (virtual_mm.is_some() && (light || main.get("cornerMasks").is_none())) {
+        main_fields.try_push(("cornerMasks", Value::Bool(false)))?;
+    }
+    if fps == 30 {
+        main_fields.try_push(("maxFPS", Value::Unsigned(30)))?;
     }
     Ok(())
 }
@@ -154,21 +288,19 @@ pub fn overlay_with_profile(
     let doc = decode(stock_info)?;
     let displays = array(doc.get("displays"))?;
     let main = displays.first().ok_or(CodecErr::Unsupported)?;
-    let old = uuid_bytes(main.get("uuid"))?;
-    let old_id = as_str(&old)?;
+    // Borrow the common ASCII UUID. Only UTF-16 input needs scratch space.
+    let converted;
+    let old_id = match main.get("uuid") {
+        Some(Decoded::Ascii(s)) if !s.is_empty() && !s.as_bytes().contains(&0) => *s,
+        Some(Decoded::Ascii(_)) => return Err(CodecErr::Encoding),
+        other => {
+            converted = uuid_bytes(other)?;
+            as_str(&converted)?
+        }
+    };
     let themed = mode == Mode::S2;
     let main_id = if themed { CENTER } else { old_id };
-    let pixels = Pixels {
-        width: dimension(main, "widthPixels")?,
-        height: dimension(main, "heightPixels")?,
-    };
-    if pixels.width <= 0 || pixels.height <= 0 {
-        return Err(CodecErr::Range);
-    }
-    let stock_mm = Millimeters {
-        width: dimension(main, "widthPhysical")?,
-        height: dimension(main, "heightPhysical")?,
-    };
+    let (pixels, stock_mm) = stock_dimensions(main)?;
     let virtual_mm = policy
         .display_physical(mode, false, pixels, maximum, stock_mm)
         .map_err(|_| CodecErr::Range)?;
@@ -187,34 +319,18 @@ pub fn overlay_with_profile(
     let request = if center { policy.center_request() } else { None };
     let (night, wire_setting) = request.map_or((night, wire_setting), |(n, s)| (Some(n), s));
     let center_map = if themed { profile.center_map_setting().unwrap_or(wire_setting) } else { wire_setting };
-    let width = pixels.width as u64;
-    let height = pixels.height as u64;
+    let view = View::stock(main, pixels, maximum);
     // SETUP의 VIEW_AREAS 승인(래치 기능 비트)과 같은 판정만 viewAreas를 싣는다. 와이드 자동 독은 순정에
     // 표시 영역이 없을 때만 하단(1)을 더하고(0.9.7-r1 실차 계약), 컴팩트 자동 독은 양쪽 모두 생략한다.
     let inject_edge = policy
         .themed_view_area_edge()
-        .filter(|_| approved & VIEW_AREAS != 0)
+        .filter(|_| approved & VIEW_AREAS != 0 && !view.keep_list)
         // 순정 단수 viewArea는 현재 영역이다. 다중 영역 협상에 필요한 viewAreas를 대체하지 않는다.
-        .filter(|_| policy.dock() != Dock::Auto || main.get("viewAreas").is_none());
-    let safe = [
-        ("widthPixels", Value::Unsigned(width)),
-        ("heightPixels", Value::Unsigned(height)),
-        ("originXPixels", Value::Unsigned(0)),
-        ("originYPixels", Value::Unsigned(0)),
-        ("drawUIOutsideSafeArea", Value::Bool(true)),
-    ];
-    let full = [
-        ("widthPixels", Value::Unsigned(width)),
-        ("heightPixels", Value::Unsigned(height)),
-        ("originXPixels", Value::Unsigned(0)),
-        ("originYPixels", Value::Unsigned(0)),
-        ("viewAreaStatusBarEdge", Value::Unsigned(inject_edge.unwrap_or(1))),
-        ("viewAreaTransitionControl", Value::Bool(false)),
-        ("viewAreaSupportsFocusTransfer", Value::Bool(false)),
-        ("safeArea", Value::Dict(&safe)),
-    ];
+        .filter(|_| policy.dock() != Dock::Auto || main.get("viewAreas").is_none() || view.rect.w < pixels.width);
+    let safe = view.safe.safe_fields(view.allow_outside);
+    let full = view.rect.view_fields(inject_edge, &safe);
     let areas = [Value::Dict(&full)];
-    let mut main_fields = Fields::try_new()?;
+    let mut main_fields = Fields::try_with_capacity(16)?;
     let standard_appearance = !matches!(profile, DiagProfile::SignalOnly | DiagProfile::CenterAppearance);
     if themed && center {
         // Declare automatic appearance once in /info. Keep an existing OEM UI
@@ -232,29 +348,7 @@ pub fn overlay_with_profile(
     if themed {
         main_fields.try_push(("uuid", Value::Ascii(CENTER)))?;
     }
-    if let Some(size) = virtual_mm {
-        put_dimension(&mut main_fields, "widthPhysical", size.width)?;
-        put_dimension(&mut main_fields, "heightPhysical", size.height)?;
-    }
-    if inject_edge.is_some() {
-        main_fields.try_push(("viewAreas", Value::Array(&areas)))?;
-        main_fields.try_push((
-            "features",
-            Value::Unsigned(integer(main.get("features"))? | 2),
-        ))?;
-        if main.get("initialViewArea").is_none() {
-            main_fields.try_push(("initialViewArea", Value::Unsigned(0)))?;
-        }
-        if main.get("adjacentViewAreas").is_none() {
-            main_fields.try_push(("adjacentViewAreas", Value::Array(&[])))?;
-        }
-    }
-    if inject_edge.is_some() || (virtual_mm.is_some() && main.get("cornerMasks").is_none()) {
-        main_fields.try_push(("cornerMasks", Value::Bool(false)))?;
-    }
-    if policy.max_fps() == 30 {
-        main_fields.try_push(("maxFPS", Value::Unsigned(30)))?;
-    }
+    append_geometry(&mut main_fields, main, virtual_mm, inject_edge.map(|_| areas.as_slice()), false, policy.max_fps())?;
 
     let mut cluster_index = None;
     if themed {
@@ -270,16 +364,25 @@ pub fn overlay_with_profile(
             }
         }
     }
-    let mut cluster_fields = Fields::try_new()?;
+    // A wide head unit can reconnect with a real 1280x720 encoder. Advertising a
+    // second, wider canvas then gives the phone two different horizontal extents.
+    // Do not mistake a sub-rectangle of a 1920 stream or an AX1 for this case.
+    // Keep the virtual panel independent of the user's center UI scale.
+    let narrow = cluster_index.is_none()
+        && (maximum.width, maximum.height) == (1920, 720)
+        && (pixels.width, pixels.height) == (1280, 720)
+        && !policy.is_ax1(maximum);
+    let (cluster_px, cluster_mm) = if narrow { (1280, 195) } else { (1920, 292) };
+    let mut cluster_fields = Fields::try_with_capacity(if themed { 16 } else { 0 })?;
     if themed {
         if cluster_index.is_none() {
             for (key, value) in [
                 ("uuid", Value::Ascii(CLUSTER)),
                 ("type", Value::Unsigned(111)),
                 ("maxFPS", Value::Unsigned(30)),
-                ("widthPixels", Value::Unsigned(1920)),
+                ("widthPixels", Value::Unsigned(cluster_px)),
                 ("heightPixels", Value::Unsigned(720)),
-                ("widthPhysical", Value::Unsigned(292)),
+                ("widthPhysical", Value::Unsigned(cluster_mm)),
                 ("heightPhysical", Value::Unsigned(110)),
                 ("features", Value::Unsigned(10)),
                 ("primaryInputDevice", Value::Unsigned(3)),
@@ -304,7 +407,9 @@ pub fn overlay_with_profile(
             )?;
         }
     }
-    let mut display_patches = FallibleVec::try_new()?;
+    let mut display_patches = FallibleVec::try_with_capacity(
+        displays.len().saturating_add(usize::from(themed && cluster_index.is_none())),
+    )?;
     display_patches.try_push(Value::Dict(&main_fields))?;
     for index in 1..displays.len() {
         display_patches.try_push(Value::Dict(if Some(index) == cluster_index {
@@ -319,11 +424,6 @@ pub fn overlay_with_profile(
 
     let existing_panels = array(doc.get("displayPanels"))?;
     let main_panel = existing_panels.first();
-    let mut panel_uid = FallibleVec::try_new()?;
-    panel_uid.try_extend_from_slice(main_id.as_bytes())?;
-    if !themed {
-        panel_uid.try_extend_from_slice(b"-panel")?;
-    }
     let streams = array(main_panel.and_then(|p| p.get("initialVideoStreams")))?;
     let new_stream = [
         ("uuid", Value::Ascii(main_id)),
@@ -347,8 +447,14 @@ pub fn overlay_with_profile(
         }
     }
     // 센터는 순정 displayPlugins를 그대로 둔다. 테마용 플러그인은 클러스터에만 선언한다.
-    let mut panel_fields = Fields::try_new()?;
-    if themed || main_panel.and_then(|p| p.get("uid")).is_none() {
+    let mut panel_uid;
+    let mut panel_fields = Fields::try_with_capacity(7)?;
+    if themed {
+        panel_fields.try_push(("uid", Value::Ascii(main_id)))?;
+    } else if main_panel.and_then(|p| p.get("uid")).is_none() {
+        panel_uid = FallibleVec::try_with_capacity(main_id.len().checked_add(6).ok_or(CodecErr::Size)?)?;
+        panel_uid.try_extend_from_slice(main_id.as_bytes())?;
+        panel_uid.try_extend_from_slice(b"-panel")?;
         panel_fields.try_push(("uid", Value::Ascii(as_str(&panel_uid)?)))?;
     }
     put_dimension(&mut panel_fields, "widthPixels", pixels.width)?;
@@ -377,15 +483,17 @@ pub fn overlay_with_profile(
     let plugins = [Value::Dict(&plugin)];
     let cluster_panel = [
         ("uid", Value::Ascii(CLUSTER)),
-        ("widthPixels", Value::Unsigned(1920)),
+        ("widthPixels", Value::Unsigned(cluster_px)),
         ("heightPixels", Value::Unsigned(720)),
-        ("widthPhysical", Value::Unsigned(292)),
+        ("widthPhysical", Value::Unsigned(cluster_mm)),
         ("heightPhysical", Value::Unsigned(110)),
         ("initialVideoStreams", Value::Array(&cluster_streams)),
         ("properties", Value::Array(&instruments)),
         ("displayPlugins", Value::Array(&plugins)),
     ];
-    let mut panels = FallibleVec::try_new()?;
+    let mut panels = FallibleVec::try_with_capacity(
+        existing_panels.len().max(1).saturating_add(usize::from(themed)),
+    )?;
     panels.try_push(Value::Dict(&panel_fields))?;
     let mut cluster_panel_present = false;
     for panel in existing_panels.iter().skip(1) {
@@ -408,7 +516,7 @@ pub fn overlay_with_profile(
         }
     }
     let ext = [Value::Ascii("enhancedRequestCarUI")];
-    let mut root = Fields::try_new()?;
+    let mut root = Fields::try_with_capacity(8)?;
     root.try_push(("displays", Value::Array(&display_patches)))?;
     root.try_push(("displayPanels", Value::Array(&panels)))?;
     if let Some(n) = night {
@@ -480,17 +588,7 @@ pub fn overlay_lightweight_s0_with_appearance(
     let doc = decode(stock_info)?;
     let displays = array(doc.get("displays"))?;
     let main = displays.first().ok_or(CodecErr::Unsupported)?;
-    let pixels = Pixels {
-        width: dimension(main, "widthPixels")?,
-        height: dimension(main, "heightPixels")?,
-    };
-    if pixels.width <= 0 || pixels.height <= 0 {
-        return Err(CodecErr::Range);
-    }
-    let stock_mm = Millimeters {
-        width: dimension(main, "widthPhysical")?,
-        height: dimension(main, "heightPhysical")?,
-    };
+    let (pixels, stock_mm) = stock_dimensions(main)?;
     let virtual_mm = if policy.scale_percent() != 100 {
         policy
             .display_physical(Mode::S0, true, pixels, maximum, stock_mm)
@@ -499,58 +597,20 @@ pub fn overlay_lightweight_s0_with_appearance(
         None
     };
 
-    let width = pixels.width as u64;
-    let height = pixels.height as u64;
-    let dock_edge = policy.dock().status_bar_edge();
+    let view = View::stock(main, pixels, maximum);
+    let dock_edge = policy.dock().status_bar_edge().filter(|_| !view.keep_list);
     let wire_setting = if let Some((_, setting)) = request { setting } else {
         published.map_or_else(|| policy.default_wire_setting(), |(_, s)| s)
     };
-    let safe = [
-        ("widthPixels", Value::Unsigned(width)),
-        ("heightPixels", Value::Unsigned(height)),
-        ("originXPixels", Value::Unsigned(0)),
-        ("originYPixels", Value::Unsigned(0)),
-        ("drawUIOutsideSafeArea", Value::Bool(true)),
-    ];
-    let full = [
-        ("widthPixels", Value::Unsigned(width)),
-        ("heightPixels", Value::Unsigned(height)),
-        ("originXPixels", Value::Unsigned(0)),
-        ("originYPixels", Value::Unsigned(0)),
-        ("viewAreaStatusBarEdge", Value::Unsigned(dock_edge.unwrap_or(1))),
-        ("viewAreaTransitionControl", Value::Bool(false)),
-        ("viewAreaSupportsFocusTransfer", Value::Bool(false)),
-        ("safeArea", Value::Dict(&safe)),
-    ];
+    let safe = view.safe.safe_fields(view.allow_outside);
+    let full = view.rect.view_fields(dock_edge, &safe);
     let areas = [Value::Dict(&full)];
 
     let mut main_fields = Fields::try_new()?;
     if let Some(night) = effective_night.filter(|_| !signal_only) {
         appearance(&mut main_fields, Some(main), Some(night), wire_setting, wire_setting)?;
     }
-    if let Some(size) = virtual_mm {
-        put_dimension(&mut main_fields, "widthPhysical", size.width)?;
-        put_dimension(&mut main_fields, "heightPhysical", size.height)?;
-    }
-    if dock_edge.is_some() {
-        main_fields.try_push(("viewAreas", Value::Array(&areas)))?;
-        main_fields.try_push((
-            "features",
-            Value::Unsigned(integer(main.get("features"))? | 2),
-        ))?;
-        if main.get("initialViewArea").is_none() {
-            main_fields.try_push(("initialViewArea", Value::Unsigned(0)))?;
-        }
-        if main.get("adjacentViewAreas").is_none() {
-            main_fields.try_push(("adjacentViewAreas", Value::Array(&[])))?;
-        }
-    }
-    if virtual_mm.is_some() || dock_edge.is_some() {
-        main_fields.try_push(("cornerMasks", Value::Bool(false)))?;
-    }
-    if policy.max_fps() == 30 {
-        main_fields.try_push(("maxFPS", Value::Unsigned(30)))?;
-    }
+    append_geometry(&mut main_fields, main, virtual_mm, dock_edge.map(|_| areas.as_slice()), true, policy.max_fps())?;
     if main_fields.is_empty() {
         return Ok(None);
     }
@@ -850,7 +910,8 @@ mod tests {
         p.car_night = -1;
         let displays = [Value::Dict(&main), Value::Dict(&existing)];
         for count in [1, 2] {
-            let source = encode(&Value::Dict(&[("displays", Value::Array(&displays[..count]))]))?;
+            let inputs = displays.get(..count).ok_or(CodecErr::Size)?;
+            let source = encode(&Value::Dict(&[("displays", Value::Array(inputs))]))?;
             let bytes = overlay(Mode::S2, &p, &source, px, 15)?.ok_or(CodecErr::Size)?;
             let patch = decode(&bytes)?;
             let screens = array(patch.get("displays"))?;
@@ -865,6 +926,58 @@ mod tests {
                 }
             }
             assert_eq!(p.appearance_active_mask(Mode::S2), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wide_split_does_not_advertise_a_full_width_virtual_cluster() -> Result<(), CodecErr> {
+        for (panel, active, expected, physical) in [
+            (1920, 1280, 1280, 195),
+            (1920, 1920, 1920, 292),
+            (1280, 1280, 1920, 292),
+            (1280, 1200, 1920, 292),
+        ] {
+            let max = Pixels { width: panel, height: 720 };
+            let source = stock(false, active)?;
+            for mode in [Mode::S0, Mode::S1, Mode::S2] {
+                for scale in 0..5 {
+                    let mut p = config();
+                    p.mode = mode;
+                    p.screen_width_px = panel as u16;
+                    p.flags = 6 | u16::from(panel == 1280) | (scale << 6);
+                    let overlay = overlay(mode, &p, &source, max, 15)?;
+                    if mode == Mode::S0 {
+                        assert!(overlay.is_none());
+                        continue;
+                    }
+                    let encoded = overlay.ok_or(CodecErr::Size)?;
+                    let doc = decode(&encoded)?;
+                    let screens = array(doc.get("displays"))?;
+                    let panels = array(doc.get("displayPanels"))?;
+                    let main = panels.first().ok_or(CodecErr::Size)?;
+                    assert_eq!(integer(main.get("widthPixels"))?, active);
+                    if mode == Mode::S1 {
+                        assert_eq!((screens.len(), panels.len()), (2, 1));
+                        continue;
+                    }
+                    assert_eq!((screens.len(), panels.len()), (3, 2));
+                    let screen = screens.get(2).ok_or(CodecErr::Size)?;
+                    let panel = panels.get(1).ok_or(CodecErr::Size)?;
+                    assert!(scalar_text_is(screen.get("uuid"), CLUSTER));
+                    assert!(scalar_text_is(panel.get("uid"), CLUSTER));
+                    for cluster in [screen, panel] {
+                        assert_eq!(integer(cluster.get("widthPixels"))?, expected);
+                        assert_eq!(integer(cluster.get("heightPixels"))?, 720);
+                        assert_eq!(integer(cluster.get("widthPhysical"))?, physical);
+                        assert_eq!(integer(cluster.get("heightPhysical"))?, 110);
+                    }
+                    let hid = array(doc.get("hidDevices"))?;
+                    let [center, other] = hid else { return Err(CodecErr::Size); };
+                    assert!(scalar_text_is(center.get("displayUUID"), CENTER));
+                    assert!(other.get("displayUUID").is_none());
+                }
+            }
         }
         Ok(())
     }
@@ -1095,6 +1208,74 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+
+    #[test]
+    fn wide_split_uses_current_area_without_replacing_stock_pixel_canvas() -> Result<(), CodecErr> {
+        let area = [
+            ("widthPixels", Value::Unsigned(1280)), ("heightPixels", Value::Unsigned(720)),
+            ("originXPixels", Value::Unsigned(640)), ("originYPixels", Value::Unsigned(0)),
+        ];
+        let main = [
+            ("uuid", Value::Ascii("OEM")), ("widthPixels", Value::Unsigned(1920)),
+            ("heightPixels", Value::Unsigned(720)), ("viewArea", Value::Dict(&area)),
+            ("widthPhysical", Value::Unsigned(292)), ("heightPhysical", Value::Unsigned(109)),
+        ];
+        let displays = [Value::Dict(&main)];
+        let info = encode(&Value::Dict(&[("displays", Value::Array(&displays))]))?;
+        let size = Pixels { width: 1920, height: 720 };
+        for mode in [Mode::S1, Mode::S2, Mode::S0] {
+            for dock in 0..=2 {
+                if mode == Mode::S0 && dock == 0 { continue; }
+                let mut p = config();
+                p.screen_width_px = 1920;
+                p.flags = 6 | (dock << 9);
+                p.mode = mode;
+                let bytes = if mode == Mode::S0 {
+                    overlay_lightweight_s0(&p, &info, size, None)?
+                } else {
+                    overlay(mode, &p, &info, size, p.themed_feature_mask(mode))?
+                }.ok_or(CodecErr::Size)?;
+                let patch = decode(&bytes)?;
+                let first = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+                assert!(first.get("widthPixels").is_none() && first.get("viewArea").is_none());
+                let active = array(first.get("viewAreas"))?.first().ok_or(CodecErr::Size)?;
+                assert_eq!(dimension(active, "widthPixels")?, 1280, "{mode:?}/{dock}");
+                assert_eq!(dimension(active, "originXPixels")?, 640);
+                let safe = active.get("safeArea").ok_or(CodecErr::Size)?;
+                assert_eq!(dimension(safe, "widthPixels")?, 1280);
+                assert_eq!(dimension(safe, "originXPixels")?, 0);
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn preserve_split_list_and_insets_reject_overflow() -> Result<(), CodecErr> {
+        let size = Pixels { width: 1920, height: 720 };
+        for (x, w, valid) in [(0, 1280, true), (640, 1280, true), (641, 1280, false),
+                             (0, 0, false), (u64::MAX, 1280, false), (1, u64::MAX, false)] {
+            let safe = [
+                ("originXPixels", Value::Unsigned(12)), ("widthPixels", Value::Unsigned(1250)),
+                ("heightPixels", Value::Unsigned(710)), ("drawUIOutsideSafeArea", Value::Bool(false)),
+            ];
+            let area = [
+                ("originXPixels", Value::Unsigned(x)), ("widthPixels", Value::Unsigned(w)),
+                ("heightPixels", Value::Unsigned(720)), ("safeArea", Value::Dict(&safe)),
+            ];
+            let areas = [Value::Dict(&area)];
+            let row = [("viewArea", Value::Dict(&area)), ("viewAreas", Value::Array(&areas))];
+            let bytes = encode(&Value::Dict(&row))?;
+            let decoded = decode(&bytes)?;
+            let v = View::stock(&decoded, size, size);
+            assert_eq!(v.keep_list, valid);
+            assert_eq!(v.rect.w, if valid { 1280 } else { 1920 });
+            if valid {
+                assert!(!v.allow_outside);
+                assert_eq!((v.safe.x, v.safe.w), (12, 1250));
             }
         }
         Ok(())

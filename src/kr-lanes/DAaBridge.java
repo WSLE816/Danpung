@@ -2,9 +2,6 @@
 package kr.danpung.dnative;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 
@@ -15,6 +12,13 @@ public final class DAaBridge {
     private static native int nativeAbiVersion();
     private static native int nativeBindAutoReceiver();
     private static native int nativeTurnCorrection(int icon, int direction, int circle);
+    private static native int[] nativeNavShape(int kind, byte[] body);
+
+    /** Count fields only. No loading, session changes or Android calls from a navigation callback. */
+    public static int[] navShape(int kind, byte[] body) {
+        try { return nativeNavShape(kind, body); }
+        catch (LinkageError unavailable) { return null; }
+    }
 
     // Receiver-side protobuf and typed DCC4 decisions. These methods have no access to Android services.
     private static native int nativeReadControl(int kind, byte[] packet, int from, int to, int[] words, int limit);
@@ -30,17 +34,24 @@ public final class DAaBridge {
     private static native int nativeControlLimit(int pair, int vent, int steps);
     private static native boolean nativeControlCatalog(int[] out);
     private static native int[] nativeControlLayout(byte[] source, int sizeOrPreset);
-    private static native int nativeControlFingerprint(int[] spec);
+    private static native int[] nativeControlSession(int[] layout, int[] seed, int seatC);
+    private static native int[] nativeControlInfo(int[] spec);
     private static native boolean nativeControlSet(byte[] packet, int[] spec, int vent, int steps, int[] out);
+
+    /** Discovery only. Empty samples keep unresolved seat controls disabled. */
+    public static int[] controlSession(int[] layout, int[] seed, int seatC) {
+        try { return nativeControlSession(layout, seed, seatC); }
+        catch (LinkageError missing) { return null; }
+    }
 
     public static int[] controlLayout(byte[] source, int sizeOrPreset) {
         try { return nativeControlLayout(source, sizeOrPreset); }
         catch (LinkageError missing) { return null; }
     }
 
-    public static int controlFingerprint(int[] spec) {
-        try { return nativeControlFingerprint(spec); }
-        catch (LinkageError missing) { return 0; }
+    public static int[] controlInfo(int[] spec) {
+        try { return spec == null ? null : nativeControlInfo(spec); }
+        catch (LinkageError missing) { return null; }
     }
 
     public static boolean controlSet(byte[] packet, int[] spec, int vent, int steps, int[] out) {
@@ -164,15 +175,13 @@ public final class DAaBridge {
     private static String ownGuard;
     private static Thread watcher;
 
-    static class Platform {
-        File control = new File("/data/nemesis/danpung-control");
-        File files = new File("/data/data/" + PKG + "/files");
-        File proc = new File("/proc");
+    static class Platform extends NativeFiles {
+        Platform() {
+            super("d_aa.");
+            files = new File("/data/data/" + PKG + "/files");
+        }
 
         boolean libraryPresent() { return new File("/system/lib/libDAA.so").isFile(); }
-        boolean isFile(File path) { return path.isFile(); }
-        boolean replace(File tmp, File dst) throws IOException { return tmp.renameTo(dst); }
-        long monoMs() { return System.nanoTime() / 1000000L; }
         int loadAbi() {
             System.load("/system/lib/libDAA.so");
             return nativeAbiVersion();
@@ -199,142 +208,38 @@ public final class DAaBridge {
         DAaBridge.class.notifyAll();
     }
 
-    private static String token(File path, int delimiter) throws IOException {
-        FileInputStream stream = new FileInputStream(path);
-        try {
-            byte[] buf = new byte[257];
-            int used = 0;
-            while (used < buf.length) {
-                int n = stream.read(buf, used, buf.length - used);
-                if (n == -1) return new String(buf, 0, used, "US-ASCII");
-                for (int i = used; i < used + n; i++) {
-                    if (buf[i] == delimiter) return new String(buf, 0, i, "US-ASCII");
-                }
-                used += n;
-            }
-            throw new IOException("long record");
-        } finally {
-            stream.close();
-        }
-    }
-
-    private static File receipt(String name) { return new File(platform.files, "d_aa." + name); }
-    private static String read(String name) throws IOException {
-        File f = receipt(name);
-        if (!platform.isFile(f)) return "";
-        try {
-            return token(f, '\n');
-        } catch (FileNotFoundException gone) {
-            if (!f.exists()) return "";
-            throw gone;
-        }
-    }
-    private static void write(String name, String value) throws IOException {
-        File tmp = receipt(name + ".tmp");
-        FileOutputStream out = new FileOutputStream(tmp);
-        try {
-            out.write((value + "\n").getBytes("US-ASCII"));
-        } finally {
-            out.close();
-        }
-        if (!platform.replace(tmp, receipt(name))) throw new IOException("rename " + name);
-    }
-    private static void clear(String name) throws IOException {
-        File f = receipt(name);
-        if (f.exists() && !f.delete() && f.exists()) throw new IOException("unlink " + name);
-    }
-    // 같은 패키지를 쓰는 Dalvik 프로세스 사이에서 표식·카운터를 한 트랜잭션으로 갱신한다.
-    private static RandomAccessFile lock() throws IOException {
-        RandomAccessFile f = new RandomAccessFile(receipt("lock"), "rw");
-        try {
-            f.getChannel().lock();
-            return f;
-        } catch (Throwable fail) {
-            f.close();
-            throw fail;
-        }
-    }
-    private static long[] record(String name) throws IOException {
-        String[] fields = read(name).split(" ");
-        if (!boot.equals(fields[0])) return new long[] {0, 0};
-        if (fields.length != 3) throw new IOException("invalid " + name);
-        long a = Long.parseLong(fields[1]), b = Long.parseLong(fields[2]);
-        if (a < 0 || b < 0) throw new IOException("negative " + name);
-        return new long[] {a, b};
-    }
-    private static long uptime() {
-        try {
-            double s = Double.parseDouble(token(new File(platform.proc, "uptime"), ' '));
-            if (s >= 0 && s < Long.MAX_VALUE / 1000L) return (long)(s * 1000);
-        } catch (Exception ignored) {}
-        return platform.monoMs();
-    }
     private static boolean fusedSession(long[] guard, boolean entering) throws IOException {
         if (guard[0] < 2) return false;
         if (guard[1] == 0) return true;
         if (!entering) return false; // 두 번째 세션에 5초 생존을 확인할 기회를 준다.
-        write("sess_guard", boot + " " + guard[0] + " 0");
+        platform.writeMarker("sess_guard", boot + " " + guard[0] + " 0");
         return true;
     }
-    private static boolean off(String name) { return platform.isFile(new File(platform.control, name)); }
-
-    private static String readCrashRecord(File fuse) throws IOException {
-        byte[] bytes = new byte[128];
-        FileInputStream in = new FileInputStream(fuse);
-        try {
-            int n = 0, count;
-            while (n < bytes.length && (count = in.read(bytes, n, bytes.length - n)) > 0) n += count;
-            if (n == bytes.length) throw new IOException("fuse record too long");
-            return new String(bytes, 0, n, "US-ASCII").trim();
-        } finally {
-            in.close();
-        }
-    }
-
-    private static boolean crashFused(String name) {
-        File fuse = new File(platform.control, name);
-        if (!fuse.exists()) return false;
-        if (!platform.isFile(fuse)) return fuse.exists();
-        String raw;
-        try {
-            raw = readCrashRecord(fuse);
-        } catch (FileNotFoundException gone) {
-            return fuse.exists();
-        } catch (Throwable malformed) {
-            return true;
-        }
-        if (raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) return true;
-        String[] fields = raw.split("[ \\t]+");
-        if (fields.length != 2) return true;
-        if (boot == null || boot.length() == 0) return true;
-        return boot.equals(fields[0]) && !"0".equals(fields[1]) && !"1".equals(fields[1]);
-    }
-
     /** DCore와 AA의 공조 퓨즈만 따른다. 전역 공조 레일은 DCore가 게시한다. */
     private static boolean climateDisabled() {
         if ("off".equals(platform.climateRail())) return true;
-        if (off("D.off") || off("D.off.safemode") || off("DCore.off")
-                || off("DClimate.off")) return true;
-        return crashFused("dcrash.climate") || crashFused("dcrash.aa");
+        if (platform.off("D.off") || platform.off("D.off.safemode") || platform.off("DCore.off")
+                || platform.off("DClimate.off")) return true;
+        return platform.fused("dcrash.climate", boot) || platform.fused("dcrash.aa", boot);
     }
 
     // 반드시 프로세스 잠금 안에서 수행한다. DEFERRED면 같은 적재 카운트로 다음 바인딩을 기다린다.
     private static boolean bind() throws IOException {
         String marker = "v=1 boot=" + boot;
-        if (marker.equals(read("loading")) || fusedSession(record("sess_guard"), !loaded)) return false;
-        long[] starts = record("starts");
+        if (marker.equals(platform.readMarker("loading")) || fusedSession(platform.counter("sess_guard", boot), !loaded)) return false;
+        long[] starts = platform.counter("starts", boot);
         if (starts[1] > 2) return false;
         if (bound) return true;
         if (!loaded) {
-            long now = uptime();
+            long now = platform.now();
             if (starts[1] == 0 || now < starts[0] || now - starts[0] >= WINDOW_MS) {
                 starts[0] = now;
                 starts[1] = 0;
             }
-            write("starts", boot + " " + starts[0] + " " + (++starts[1]));
+            platform.writeMarker("starts", boot + " " + starts[0] + " " + (++starts[1]));
             if (starts[1] > 2) return false;
         }
-        write("loading", marker);
+        platform.writeMarker("loading", marker);
         try {
             if (!loaded) {
                 if (platform.loadAbi() != 2) { broken = true; return false; }
@@ -348,39 +253,8 @@ public final class DAaBridge {
             broken = true;
             return false;
         } finally {
-            try { clear("loading"); } catch (IOException ignored) {}
+            try { platform.clearMarker("loading"); } catch (IOException ignored) {}
         }
-    }
-
-    /**
-     * KitKat(API 19)은 설치 때 /data/data/&lt;pkg&gt;만 만들고 files/는 첫 getFilesDir()까지 없다. 패키지 확인 뒤에만
-     * 부른다. 실제 디렉터리인 부모 아래에 files/ 한 단계만(mkdirs() 아님) 이 앱 UID의 0700으로 만든다.
-     * 링크인 files/·부모, 일반 파일, 부모 부재는 만들지도 통과시키지도 않는다(fail-closed).
-     */
-    private static boolean ownFilesDir(File dir) {
-        try {
-            File parent = dir.getAbsoluteFile().getParentFile();
-            if (parent == null || !parent.isDirectory() || !realEntry(parent)) return false;
-            if (!dir.exists() && dir.mkdir()) {
-                // 다른 프로세스가 먼저 만든 디렉터리는 건드리지 않는다. 권한 실패여도 아래 검증으로 판정한다.
-                dir.setReadable(false, false);
-                dir.setWritable(false, false);
-                dir.setExecutable(false, false);
-                dir.setReadable(true, true);
-                dir.setWritable(true, true);
-                dir.setExecutable(true, true);
-            }
-            return dir.isDirectory() && dir.canWrite() && realEntry(dir);
-        } catch (Throwable refused) {
-            return false;
-        }
-    }
-
-    /** 마지막 경로 성분이 심볼릭 링크가 아니다. 상위 경로 정규화와 무관하며 java.nio.file 없이 동작한다. */
-    private static boolean realEntry(File path) throws IOException {
-        File absolute = path.getAbsoluteFile();
-        File up = absolute.getParentFile();
-        return up != null && absolute.getCanonicalFile().equals(new File(up.getCanonicalFile(), absolute.getName()));
     }
 
     private static synchronized boolean enabled(boolean hotPath) {
@@ -390,17 +264,17 @@ public final class DAaBridge {
         checked = true;
         lastCheck = now;
         try {
-            if (off("D.off") || off("D.off.safemode") || off("DAA.off")) return active = false;
+            if (platform.off("D.off") || platform.off("D.off.safemode") || platform.off("DAA.off")) return active = false;
             if (boot == null) {
-                if (!platform.libraryPresent() || !PKG.equals(token(new File(platform.proc, "self/cmdline"), 0))
-                        || !ownFilesDir(platform.files)) return active = false;
-                String id = token(new File(platform.proc, "sys/kernel/random/boot_id"), '\n').trim();
-                if (!id.matches("[A-Za-z0-9-]+")) return active = false;
+                if (!platform.libraryPresent() || !PKG.equals(platform.processName())
+                        || !NativeFiles.ownFilesDir(platform.files)) return active = false;
+                String id = platform.bootId();
+                if (id == null) return active = false;
                 boot = id;
             }
             climateOff = climateDisabled();
             if (hotPath && bound && active) return true;
-            RandomAccessFile guard = lock();
+            RandomAccessFile guard = platform.guardLock();
             try { active = bind(); } finally { guard.close(); }
         } catch (Throwable unavailable) {
             if (!loaded) active = false;
@@ -443,12 +317,12 @@ public final class DAaBridge {
     public static synchronized void sessionStart(Object receiver) {
         if (receiver == null || session == receiver || !enabled(false)) return;
         try {
-            RandomAccessFile guard = lock();
+            RandomAccessFile guard = platform.guardLock();
             try {
-                long[] previous = record("sess_guard");
+                long[] previous = platform.counter("sess_guard", boot);
                 if (fusedSession(previous, true)) { active = false; return; }
-                String marker = boot + " " + (previous[0] + 1) + " " + Math.max(1L, uptime());
-                write("sess_guard", marker);
+                String marker = boot + " " + (previous[0] + 1) + " " + Math.max(1L, platform.now());
+                platform.writeMarker("sess_guard", marker);
                 session = receiver;
                 ownGuard = marker;
                 sessionStartMs = platform.monoMs();
@@ -466,9 +340,9 @@ public final class DAaBridge {
     }
     private static void clearOwnGuard() throws IOException {
         if (ownGuard == null) return;
-        RandomAccessFile guard = lock();
+        RandomAccessFile guard = platform.guardLock();
         try {
-            if (ownGuard.equals(read("sess_guard"))) clear("sess_guard");
+            if (ownGuard.equals(platform.readMarker("sess_guard"))) platform.clearMarker("sess_guard");
             ownGuard = null;
         } finally { guard.close(); }
     }

@@ -4,6 +4,9 @@ package kr.danpung;
 /** Identical elapsed-time, crossing and consecutive-stop rules for both output owners. */
 class DanpungApproach {
     static final long SHOW_MS = 3000, PAUSE_MS = 3000, LIMIT_MS = 15000, LATE_MS = 1500;
+    // A real 40 m handover can take 48 s at a 3 km/h crawl. Keep a
+    // separate hard stop because a cancellation can look like a route end.
+    private static final long CRAWL_MS = 60000L;
     // Counts are in km/h * ms. Keep the exact boundary even at 10.001 m.
     static final long NEAR_UNITS = 10L * 3600L;
     static final long SAMPLE_GRACE_MS = 500L;
@@ -11,7 +14,7 @@ class DanpungApproach {
     final int meters, display, initialSpeed;
     private final String source;
     private final boolean round;
-    private long sentAt;
+    private long sentAt, movedAt = -1;
     private int sentMeters;
     long last, progress, shown = -1;
     long paused = -1, stoppedAt = -1, stoppedMs;
@@ -61,7 +64,14 @@ class DanpungApproach {
     }
 
     final boolean approaching(long now) {
-        if (now < last || now - requested >= LIMIT_MS) return false;
+        if (now < last || now - requested > CRAWL_MS) return false;
+        // Include the last sample at 15 s. Beyond it require at least
+        // one metre of measured travel, a live callback chain and recent
+        // motion. Use the sample's time, never the time of a cached read.
+        // Leave room for a 3 s stop and two asynchronous poll boundaries.
+        if (now - requested > LIMIT_MS && (progress < 3600L || movedAt < 0
+                || now - last > SAMPLE_GRACE_MS
+                || now - movedAt > PAUSE_MS + 2 * SAMPLE_GRACE_MS)) return false;
         if (paused < 0 || now - paused < PAUSE_MS) return true;
         // Reserve the display for the final zero sample. Never extend a
         // missing-speed timeout or restart the clock on intermittent reads.
@@ -101,7 +111,10 @@ class DanpungApproach {
             if (now - paused < PAUSE_MS) paused = -1;
         } else if (now > last && now - last <= 500L) {
             int previousSpeed = painted ? observedSpeed : initialSpeed;
-            if (previousSpeed > 0) progress += (now - last) * Math.min(previousSpeed, kmh);
+            if (previousSpeed > 0) {
+                progress += (now - last) * Math.min(previousSpeed, kmh);
+                movedAt = sampled;
+            }
         }
         if (DanpungLog.developer() && painted && (kmh <= 0 || observedSpeed <= 0) && kmh != observedSpeed)
             DanpungLane.note(source, "arrival v=1 kmh=" + kmh + " elapsed=" + (now - requested)

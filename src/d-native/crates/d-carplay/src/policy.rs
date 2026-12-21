@@ -11,6 +11,42 @@ const THEME: u16 = 1 << 2;
 const STANDARD_GUARD: u16 = 1 << 3;
 const THEME_GUARD: u16 = 1 << 4;
 const SPLIT: u16 = 1 << 5;
+/// The OEM wide activity uses the split surface only after the LCD service
+/// selected its split physical width. Missing/contradictory samples stay stock.
+pub(crate) fn projection_width(panel: i32, current: i32, full: i32, split: i32) -> i32 {
+    if panel == 1920 && current == split && split > 0 && split < full {
+        1280
+    } else {
+        panel
+    }
+}
+
+/// Build only the non-session DCP2 bits. Android's read-only product paths
+/// may contain a bare name or a single /system/onebin/ component.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn display_flags(target: &[u8], onebin: &[u8], scale: &[u8], dock: &[u8], fps: &[u8], nav_db: &[u8]) -> u16 {
+    fn model(raw: &[u8]) -> &[u8] {
+        let mut path = raw.trim_ascii();
+        while let Some(shorter) = path.strip_suffix(b"/") {
+            path = shorter;
+        }
+        path.strip_prefix(b"/system/onebin/").unwrap_or(path)
+    }
+    let (left, right) = (model(target), model(onebin));
+    let ax1 = if left.is_empty() { right == b"ax1_kr" } else {
+        left == b"ax1_kr" && (right.is_empty() || left == right)
+    };
+    let scale = match scale.trim_ascii() {
+        b"85" => 1, b"92" => 2, b"108" => 3, b"115" => 4, _ => 0,
+    };
+    let dock = match dock.trim_ascii() { b"bottom" => 1, b"left" => 2, _ => 0 };
+    let fps = u16::from(fps.trim_ascii() == b"30");
+    let nav = match nav_db.trim_ascii() {
+        b"3" => 1, b"6" => 2, b"9" => 3, b"12" => 4, _ => 0,
+    };
+    u16::from(ax1) | (scale << 6) | (dock << 9) | (fps << 11) | (nav << 12)
+}
+
 pub const FLAG_SYNC_MAIN_MAP: u16 = 0x8000;
 pub const APPEARANCE_POLICY_MASK: u8 = 0x03;
 pub const BENCH_WIRE_SHIFT: u8 = 2;
@@ -89,10 +125,10 @@ const MAX_HEIGHT_PHYSICAL_MM: i32 = 400;
 pub(crate) use d_common::projection_vehicle as initial_tcp_vehicle;
 
 /// The initial transport decision must also work before DCP2 publication.
-/// Only an explicit opt-out restores the OEM beacon selection.
+/// Never select TCP on a wired session or an unconfirmed model.
 #[cfg(any(test, target_os = "android"))]
-pub(crate) fn initial_tcp(vehicle: bool, wireless: bool, stability: &[u8]) -> bool {
-    vehicle && wireless && stability != b"0"
+pub(crate) fn initial_tcp(vehicle: bool, wireless: bool) -> bool {
+    vehicle && wireless && d_common::CP_STABILITY
 }
 
 #[repr(u8)]
@@ -343,8 +379,24 @@ impl Policy {
         (night, setting)
     }
 
+    fn wide_receiver(&self) -> bool {
+        self.screen_width_px == 1920 && self.flags & (AX1 | SPLIT) == 0
+    }
+
+    /// /info can carry a smaller active area than the receiver advertised
+    /// before SETUP. Restrict this session without mutating the DCP2 mailbox.
+    #[cfg(any(test, target_os = "android"))]
+    pub(crate) fn for_display(mut self, full: bool) -> Self {
+        if !full || !self.wide_receiver() {
+            self.mode = Mode::S0;
+            self.caps_mask = -1;
+            self.flags &= !(CLIMATE | THEME);
+        }
+        self
+    }
+
     pub fn session_identity_requested(&self, wireless: bool) -> bool {
-        if !wireless || self.flags & (CLIMATE | STANDARD_GUARD) != CLIMATE {
+        if !wireless || !self.wide_receiver() || self.flags & (CLIMATE | STANDARD_GUARD) != CLIMATE {
             return false;
         }
         // S1(무자산 VSP)은 CarPlayStartSession(0x4301)을 보내지 않으므로 차량 식별도 요청하지 않는다.
@@ -353,6 +405,7 @@ impl Policy {
 
     pub fn admission(&self, wireless: bool, ready: bool) -> Mode {
         if !wireless
+            || !self.wide_receiver()
             || !ready
             || self.caps_mask < 0
             || self.flags & (CLIMATE | STANDARD_GUARD) != CLIMATE
@@ -962,17 +1015,17 @@ mod tests {
     #[test]
     fn active_tcp_must_work_without_climate_features() {
         // No session latch, policy, capability list or feature offer is required.
-        assert!(initial_tcp(true, true, b""));
-        assert!(!initial_tcp(false, true, b""));
-        assert!(!initial_tcp(true, false, b""));
+        for vehicle in [false, true] {
+            for wireless in [false, true] {
+                assert_eq!(initial_tcp(vehicle, wireless), vehicle && wireless);
+            }
+        }
     }
 
     #[test]
-    fn initial_tcp_requires_an_exact_saved_opt_out() {
-        assert!(!initial_tcp(true, true, b"0"));
-        for raw in [b"1".as_slice(), b"01", b"10", b"0 ", b"true", b"on"] {
-            assert!(initial_tcp(true, true, raw));
-        }
+    fn initial_tcp_has_no_saved_override() {
+        let source = include_str!("arm/link.rs");
+        assert!(!source.contains(d_common::contract_generated::settings::CP_STABILITY.property));
     }
 
     #[test]
@@ -1042,7 +1095,7 @@ mod tests {
 
     #[test]
     fn modes_require_wireless_ready_caps_and_guards_for_every_screen() {
-        for width in [800, 1280, 1920] {
+        for width in [0, 800, 960, 1200, 1280, 1920] {
             for (flags, mode) in [
                 (0, Mode::S0),
                 (THEME, Mode::S0),
@@ -1056,11 +1109,44 @@ mod tests {
                 p.flags = flags;
                 assert_eq!(p.admission(false, true), Mode::S0);
                 assert_eq!(p.admission(true, false), Mode::S0);
-                assert_eq!(p.admission(true, true), mode);
+                assert_eq!(p.admission(true, true), if width == 1920 { mode } else { Mode::S0 });
+                if width != 1920 {
+                    assert!(!p.session_identity_requested(true));
+                }
                 p.caps_mask = -1;
                 assert_eq!(p.admission(true, true), Mode::S0);
             }
         }
+    }
+
+    #[test]
+    fn split_or_compact_never_promotes_before_or_after_info() {
+        for flag in [AX1, SPLIT, AX1 | SPLIT] {
+            let full = policy();
+            let mut limited = full;
+            limited.flags |= flag;
+            assert!(!limited.session_identity_requested(true));
+            for setup_first in [false, true] {
+                let mut latch = SessionLatch::new();
+                if setup_first {
+                    assert_eq!(latch.on_setup(Some(&limited), true, Some(15)), None);
+                }
+                assert_eq!(latch.on_info(&limited, true, true), Mode::S0);
+                assert_eq!(latch.on_setup(Some(&limited), true, Some(15)), None);
+                assert!(latch.caps().is_none());
+                assert_eq!(latch.on_info(&full, true, true), Mode::S0);
+                assert_eq!(SessionLatch::new().on_info(&full, true, true), Mode::S2);
+            }
+        }
+        let p = policy();
+        let mut first = SessionLatch::new();
+        assert_eq!(first.on_setup(Some(&p), true, Some(15)), Some(15));
+        let restricted = p.for_display(false);
+        assert_eq!(first.on_info(&restricted, true, true), Mode::S0);
+        assert_eq!(first.features(), 0);
+        assert!(!restricted.session_identity_requested(true));
+        assert_eq!(first.on_setup(Some(&p), true, Some(15)), None);
+        assert_eq!(p.for_display(true), p);
     }
 
     #[test]
@@ -1759,5 +1845,48 @@ mod tests {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+
+    #[test]
+    fn original_metrics_decide_wide_split_only() {
+        for panel in [0, 800, 960, 1200, 1240, 1280, 1920, 2560] {
+            for (full, split) in [(292, 195), (295, 197), (310, 207)] {
+                assert_eq!(projection_width(panel, split, full, split), if panel == 1920 {1280} else {panel});
+                for current in [0, -1, 1, split-1, full, full+1, i32::MAX] {
+                    assert_eq!(projection_width(panel, current, full, split), panel);
+                }
+            }
+            for (now, max, small) in [(0,0,0), (0,292,0), (186,0,186), (195,195,195), (292,195,292)] {
+                assert_eq!(projection_width(panel, now, max, small), panel);
+            }
+        }
+    }
+
+    #[test]
+    fn settings_flags_match_legacy_dcp2_layout() {
+        for (model, backup, ax1) in [
+            ("ax1_kr", "/system/onebin/ax1_kr/", 1), ("", "ax1_kr", 1),
+            (" /system/onebin/ax1_kr// ", "", 1), ("neev_kr", "", 0),
+            ("nx4_kr", "", 0), ("ceev_kr", "", 0), ("cvev_kr", "", 0),
+            ("ax1_kr", "nx4_kr", 0), ("ax1_kr", "/vendor/ax1_kr", 0),
+            ("../ax1_kr", "", 0), ("car_region","ax1_kr",0), ("", "", 0),
+        ] {
+            for (s, sc) in [("",0), ("100",0), ("70",0), ("85",1), (" 92 ",2), ("108",3), ("115",4)] {
+                for (d, dc) in [("",0), ("auto",0), ("bottom",1), ("left",2), (" left ",2), ("right",0)] {
+                    for (f, fc) in [("",0), ("60",0), ("30",1), (" 30 ",1), ("120",0)] {
+                        for (n, nc) in [("",0), ("0",0), ("3",1), ("6",2), (" 6 ",2), ("9",3), ("12",4), ("15",0)] {
+                            let flags = display_flags(model.as_bytes(), backup.as_bytes(), s.as_bytes(), d.as_bytes(), f.as_bytes(), n.as_bytes());
+                            assert_eq!(flags, ax1 | (sc<<6) | (dc<<9) | (fc<<11) | (nc<<12));
+                            assert!(valid_flags(flags));
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -11,6 +11,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.lang.reflect.Method;
 import kr.danpung.dnative.DAaBridge;
+import kr.danpung.usbexisting.WirelessPolicy;
 
 public final class DanpungCarControl extends VendorExtensionBase implements Runnable {
     static final String KEY = "persist.danpung.aa.climate", PROP_DIAG = "sys.danpung.aaclimate",
@@ -67,7 +68,7 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
     private final GalReceiver receiver;
     private final Context context;
     private final String name;
-    private final int[] layoutSpec;
+    private final int[] layoutSpec, layoutInfo;
     private final int layout, declarationBytes, shownMask, ventMask, vent2StepMask, startSeatCaps, startAmbientHalfC, startThreshC, startVentSelection;
     private final DanpungCcGuard guard;
     private final long startedAt;
@@ -108,6 +109,7 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
     private long readAt, carWake = NEVER;
     private boolean wasFront, groupSent;
     private int enabledTold, readingTold = -1, lockStreak;
+    private final int firstEnabled, observedLayout;
     /** set requests not answered yet, oldest first; the oldest is the one being carried out */
     private final byte[][] setMessage = new byte[SETS][];
     private final int[][] setParsed = new int[SETS][];
@@ -126,28 +128,30 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
     /** jobs the worker finished; the PC tests wait on it */
     volatile int handled;
 
-    private DanpungCarControl(GalReceiver owner, String serviceName, int[] spec, int vMask, int v2Mask,
-            int sCaps, int sAmb, int threshC, int[] seed, DanpungCcGuard state, Context app) {
+    // The advertised group and subsequent changes use this same frozen session.
+    static final int SESSION_VENT = 0, SESSION_STEPS = 1, SESSION_ENABLED = 2, SESSION_SHOWN = 3;
+    private static final int SESSION_WORDS = 4;
+
+    private DanpungCarControl(GalReceiver owner, String serviceName, int[] spec, int[] info, int[] session,
+            int threshC, int[] seed, DanpungCcGuard state, Context app) {
         super(owner);
         receiver = owner;
         context = app;
         name = serviceName;
         layoutSpec = spec;
+        layoutInfo = info;
         layout = DanpungCcProto.layoutId(spec);
-        ventMask = vMask;
-        vent2StepMask = v2Mask;
-        startSeatCaps = sCaps;
-        startAmbientHalfC = sAmb;
+        ventMask = session[SESSION_VENT];
+        vent2StepMask = session[SESSION_STEPS];
+        startSeatCaps = seed == null ? -1 : seed[DanpungAaClimateClient.SEAT_CAPS];
+        startAmbientHalfC = seed == null ? DanpungAaClimateClient.AMBIENT_UNKNOWN : seed[DanpungAaClimateClient.AMBIENT_HALF_C];
         startThreshC = threshC;
-        startVentSelection = vMask >>> 4;
+        startVentSelection = ventMask >>> 4;
         guard = state;
         declarationBytes = (serviceName.length() - DanpungCcProto.MARK.length()) / 2;
-        int mask = 0;
-        int[] shown = DanpungCcProto.controls(spec);
-        for (int i = 0; i < shown.length; i++) mask |= 1 << shown[i];
-        int initEnabled = initialEnabled(seed, vMask);
-        shownMask = mask;
-        enabledTold = mask & initEnabled; // mirrors the initial enabled flags declared in SDP
+        shownMask = session[SESSION_SHOWN];
+        firstEnabled = enabledTold = shownMask & session[SESSION_ENABLED];
+        observedLayout = shownMask | ((ventMask & 255) << 18) | (seed == null ? 1 << 30 : 0);
         startedAt = clock();
         if (seed != null) {
             values = seed;
@@ -157,75 +161,8 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         lastLogGen = DanpungLog.on() ? DanpungLog.generation() : -1;
     }
 
-    private static final int SEED_REQUIRED_MASK = (1 << DanpungCcProto.PAIR_POWER) | (1 << DanpungCcProto.PAIR_AUTO)
-            | (1 << 1) | (1 << 7) | (1 << 12) | (1 << 13)
-            | (1 << 10) | (1 << 11) | (1 << 15) | (1 << 16)
-            | (1 << DanpungCcProto.PAIR_REAR_DEF) | (1 << DanpungCcProto.PAIR_STEER_HEAT);
-
-    static int initialEnabled(int[] seed, int ventMask) {
-        if (seed == null || seed.length != DanpungAaClimateClient.REPLY_WORDS)
-            return DanpungCcProto.ALL & ~SEED_REQUIRED_MASK;
-        return DanpungCcProto.allowed(seed[DanpungAaClimateClient.CAN_WRITE], ventMask, seed);
-    }
-
     static int clampSeatC(int c) {
         return c < SEAT_C_MIN ? SEAT_C_MIN : c > SEAT_C_MAX ? SEAT_C_MAX : c;
-    }
-
-    static int computeVentMask(int[] reply, int threshC) {
-        if (!DanpungCcProto.usable(reply)) return 0;
-        int caps = reply[DanpungAaClimateClient.SEAT_CAPS];
-        if (caps <= 0) return 0;
-        int ambientHalf = reply[DanpungAaClimateClient.AMBIENT_HALF_C];
-        int threshHalf = clampSeatC(threshC) * 2;
-        boolean warmEnough = ambientHalf != DanpungAaClimateClient.AMBIENT_UNKNOWN && ambientHalf >= threshHalf;
-        int mask = 0;
-        for (int idx = 0; idx < 4; idx++) {
-            if ((caps & (1 << idx)) == 0) continue;
-            int ventLv = reply[DanpungAaClimateClient.DRIVER_VENT + idx];
-            int heatLv = reply[DanpungAaClimateClient.DRIVER_HEAT + idx];
-            if (ventLv > 0) mask |= 1 << idx;
-            else if (heatLv > 0) continue;
-            else if (warmEnough) mask |= 1 << idx;
-        }
-        return mask;
-    }
-
-    /**
-     * Derives per-seat and steering step mask from 16-bit SEAT_CAPS and STEER_MAX:
-     * bits 0..3 mark 2-step vent; bits 4..7 mark explicit heat-step known; bits 8..11 mark 2-step heat;
-     * bit 12 marks 2-step steering wheel heater.
-     */
-    static int computeSeatStepMask(int[] reply) {
-        if (!DanpungCcProto.usable(reply)) return 0;
-        int caps = reply[DanpungAaClimateClient.SEAT_CAPS];
-        int mask = 0;
-        if (caps > 0) {
-            for (int idx = 0; idx < 4; idx++) {
-                if ((caps & (1 << idx)) != 0
-                        && (caps & (1 << (DanpungAaClimateClient.CAPS_VENT3_SHIFT + idx))) == 0) {
-                    mask |= 1 << (DanpungCcProto.STEP_VENT2_SHIFT + idx);
-                }
-                if ((caps & (1 << (DanpungAaClimateClient.CAPS_HEAT_SHIFT + idx))) != 0) {
-                    mask |= 1 << (DanpungCcProto.STEP_HEAT_KNOWN_SHIFT + idx);
-                    if ((caps & (1 << (DanpungAaClimateClient.CAPS_HEAT3_SHIFT + idx))) == 0)
-                        mask |= 1 << (DanpungCcProto.STEP_HEAT2_SHIFT + idx);
-                }
-            }
-        }
-        if (reply[DanpungAaClimateClient.STEER_MAX] == 2) mask |= 1 << DanpungCcProto.STEP_STEER2_SHIFT;
-        return mask;
-    }
-
-    /** AA freezes ranges at discovery. A late seat probe can enable a slot, but cannot shrink
-     * a 3-step slider. Reserve the common 2-step range only for unresolved axes. The actual
-     * capabilities, readings and permission to send still come from each live snapshot. */
-    static int sessionSteps(int[] seed) {
-        int caps = DanpungCcProto.usable(seed) ? Math.max(0, seed[DanpungAaClimateClient.SEAT_CAPS]) : 0;
-        int steps = computeSeatStepMask(seed);
-        int unresolvedHeat = ~(caps >>> DanpungAaClimateClient.CAPS_HEAT_SHIFT) & 3;
-        return steps | (~caps & 3) | (unresolvedHeat << DanpungCcProto.STEP_HEAT_KNOWN_SHIFT)
-                | (unresolvedHeat << DanpungCcProto.STEP_HEAT2_SHIFT);
     }
 
     static final String LAYOUT_FILE = "/data/nemesis/danpung-control/cc.layout";
@@ -271,16 +208,16 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         return DanpungCcProto.layoutId(layoutSpec());
     }
 
-    private static void setDiagSpec(int[] spec) {
-        if (spec == null || spec.length < DanpungCcProto.SPEC_HEAD) {
+    private static void setDiagSpec(int[] spec, int[] info) {
+        if (info == null || info.length < DanpungCcProto.INFO_HEAD) {
             clearDiagSpec();
             return;
         }
         diagLayout = DanpungCcProto.layoutId(spec);
-        diagLeftCount = DanpungCcProto.leftCount(spec);
-        diagRightCount = DanpungCcProto.rightCount(spec);
+        diagLeftCount = info[DanpungCcProto.INFO_LEFT];
+        diagRightCount = info[DanpungCcProto.INFO_RIGHT];
         diagCompact = DanpungCcProto.isCompactFan(spec) ? 1 : 0;
-        diagSpecFp = DanpungCcProto.specFingerprint(spec);
+        diagSpecFp = info[DanpungCcProto.INFO_FP];
     }
 
     private static void clearDiagSpec() {
@@ -351,14 +288,15 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         // A missing or disabled DAA cannot handle responses. Do not open an
         // endpoint or consume the startup guard in that case.
         int[] spec = DAaBridge.controlsReady(receiver) ? layoutSpec() : null;
-        if (spec == null) {
+        int[] info = DAaBridge.controlInfo(spec);
+        if (info == null || info.length < DanpungCcProto.INFO_HEAD) {
             if (guard == null || !guard.blocked()) publishDiag(DIAG_OFF, guard == null ? 0 : guard.count());
             note(2, WHY_NAME, 0, 0, 0);
             return;
         }
         if (DanpungCcProto.isEmptyLayout(spec)) {
             diagLOk = diagLRef = diagTx5 = diagRx1 = diagDipo = 0;
-            publishDiag(DIAG_OFF, guard == null ? 0 : guard.count(), spec);
+            publishDiag(DIAG_OFF, guard == null ? 0 : guard.count(), spec, info);
             return;
         }
         if (guard == null) {
@@ -379,31 +317,25 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         int threshC = SEAT_C_DEFAULT;
         try { threshC = clampSeatC(SystemProperties.getInt(KEY_SEAT_C, SEAT_C_DEFAULT)); } catch (Throwable ignored) { threshC = SEAT_C_DEFAULT; }
         int[] seed = null;
-        int vMask = 0, sCaps = -1, sAmb = DanpungAaClimateClient.AMBIENT_UNKNOWN;
-        if (DanpungCcProto.needsSeed(spec) || DanpungCcProto.hasPair(spec, 0)
-                || DanpungCcProto.hasPair(spec, 1) || DanpungCcProto.hasPair(spec, 7)) {
+        if (info[DanpungCcProto.INFO_SEED] != 0) {
             try {
                 seed = DanpungAaClimateClient.exchange(context, DanpungAaClimateClient.READ, -1, null, START_READ_TIMEOUT_MS);
             } catch (Throwable ignored) { seed = null; }
-            if (DanpungCcProto.usable(seed)) {
-                sCaps = seed[DanpungAaClimateClient.SEAT_CAPS];
-                sAmb = seed[DanpungAaClimateClient.AMBIENT_HALF_C];
-                vMask = DanpungCcProto.sessionSeatMask(spec, sCaps, computeVentMask(seed, threshC));
-            } else {
-                seed = null;
-            }
+            if (!DanpungCcProto.usable(seed)) seed = null;
         }
-        int v2Mask = sessionSteps(seed) | (temperatureProfile(seed) << 13);
-        int initEnabled = initialEnabled(seed, vMask);
-        if (temperatureProfile(seed) == 3) initEnabled &= ~3;
+        int[] session = DAaBridge.controlSession(spec, seed, threshC);
         String serviceName = null;
-        try { serviceName = DanpungCcProto.name(spec, vMask, v2Mask, initEnabled); } catch (Throwable unbuilt) { serviceName = null; }
+        if (session != null && session.length == SESSION_WORDS) {
+            try {
+                serviceName = DanpungCcProto.name(spec, session[SESSION_VENT], session[SESSION_STEPS], session[SESSION_ENABLED]);
+            } catch (Throwable unbuilt) { serviceName = null; }
+        }
         if (!DanpungCcProto.nameOk(serviceName)) {
             guard.release();
             note(2, WHY_NAME, 0, 0, 0);
             return;
         }
-        DanpungCarControl made = new DanpungCarControl(receiver, serviceName, spec, vMask, v2Mask, sCaps, sAmb, threshC, seed, guard, context);
+        DanpungCarControl made = new DanpungCarControl(receiver, serviceName, spec, info, session, threshC, seed, guard, context);
         boolean registered = false;
         try {
             registered = made.create(DanpungCcProto.SERVICE, handle);
@@ -534,7 +466,7 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
                 diagDipo = 0;
                 DanpungCarControl mine;
                 synchronized (GATE) { mine = current; }
-                if (mine != null && mine.seenDeclared) setDiagSpec(mine.layoutSpec);
+                if (mine != null && mine.seenDeclared) setDiagSpec(mine.layoutSpec, mine.layoutInfo);
                 else clearDiagSpec();
             }
         } catch (Throwable ignored) { /* diagnostics only */ }
@@ -545,13 +477,13 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
     }
 
     private static void publishDiag(int state, int fails) {
-        publishDiag(state, fails, null);
+        publishDiag(state, fails, null, null);
     }
 
-    private static void publishDiag(int state, int fails, int[] spec) {
+    private static void publishDiag(int state, int fails, int[] spec, int[] info) {
         try {
             checkDiagReset();
-            if (spec != null) setDiagSpec(spec);
+            if (spec != null) setDiagSpec(spec, info);
             int st = clampDiag(state, DIAG_GUARDED);
             int f = clampDiag(fails, DanpungCcGuard.LIMIT);
             int last = clampDiag(diagLastState, DIAG_ACTIVE);
@@ -831,6 +763,13 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         }
     }
 
+    private void observeLayout() {
+        synchronized (GATE) {
+            if (current != this || enabledTold < 0) return;
+            WirelessPolicy.buttons(13, observedLayout, firstEnabled, enabledTold);
+        }
+    }
+
     private void happened(int what, long value) {
         synchronized (lock) {
             if (destroyed) return;
@@ -841,8 +780,9 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
                 if (destroyed) return;
             }
             seenDeclared = true;
+            observeLayout();
             checkDiagReset();
-            setDiagSpec(layoutSpec);
+            setDiagSpec(layoutSpec, layoutInfo);
             diagLOk = 0;
             diagLRef = 0;
             diagTx5 = 0;
@@ -857,7 +797,7 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
             seenListenRef = 0;
             seenListenBytes = 0;
             syncLogGen();
-            note(1, DanpungCcProto.SERVICE, declarationBytes, DanpungCcProto.configs(layoutSpec, ventMask), layout);
+            note(1, DanpungCcProto.SERVICE, declarationBytes, layoutInfo[DanpungCcProto.INFO_CONFIGS], layout);
             noteSeatChoice();
         } else if (what == E_OPENED) {
             if (enabledTold < 0 || (shownMask & ~enabledTold) != 0) carWake = 0;
@@ -940,7 +880,7 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         readingTold = -1;
         lastRange = lastDirectionReason = -1;
         if (seenDeclared) {
-            note(1, DanpungCcProto.SERVICE, declarationBytes, DanpungCcProto.configs(layoutSpec, ventMask), layout);
+            note(1, DanpungCcProto.SERVICE, declarationBytes, layoutInfo[DanpungCcProto.INFO_CONFIGS], layout);
             noteSeatChoice();
         }
         if (seenOpen) note(3, DanpungCcProto.SERVICE, seenOpenMs, 0, 0);
@@ -1424,10 +1364,14 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         } else {
             lockStreak = 0;
         }
-        if (mask == enabledTold) return;
+        if (mask == enabledTold) {
+            observeLayout();
+            return;
+        }
         byte[] update = DanpungCcProto.groupUpdate(layoutSpec, mask, ventMask);
         if (send(update)) {
             enabledTold = mask;
+            observeLayout();
             groupSent = true;
             int mode = s[DanpungAaClimateClient.CAN_WRITE];
             note(11, mode < 0 || mode > 9 ? -1 : mode, mask, 0, 0);

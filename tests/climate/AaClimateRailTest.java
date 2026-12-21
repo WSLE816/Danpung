@@ -23,7 +23,7 @@ import kr.danpung.dnative.AaClimateBridgeFixture;
 
 /**
  * 공조 레일 호스트 회귀. 공조 판독·명령 변환은 DCore(dp-climate)가 소유하므로 여기서는 DiPO·GPM 쪽 계약만 본다:
- * DCL1 워드 ↔ CarPlay 값(DCoreCpMap), DCB1(DipoBinderPort·DipoOem·DipoListeners), CarPlay 카탈로그·VS 세션,
+ * DCL1 워드 ↔ CarPlay 값(DCoreCpMap), DCB1(DClimateProtocol·DClimateOem·DClimateListeners), CarPlay 카탈로그·VS 세션,
  * DCC4 번호의 양쪽 일치, GPM Car Control 표(DanpungCcProto), 그리고 레일 폐쇄 시 아무것도 보내지 않는 fail-closed.
  */
 public final class AaClimateRailTest {
@@ -88,6 +88,7 @@ public final class AaClimateRailTest {
     public static void main(String[] args) throws Exception {
         if (args.length == 1) System.load(args[0]);
         // The rail tests stand in for a bound libCarPlayCore (S1/S2 possible); the S0 case is checked explicitly.
+        DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.carplayOverride = 1;
         if (args.length == 2 && args[0].equals("authority")) {
             ClimateOwnerFixture.exercise(args[1]);
@@ -1261,6 +1262,7 @@ public final class AaClimateRailTest {
             DanpungClimate.activeClimateFlag = flagFile;
             DanpungClimate.activeThemeFlag = flagFile;
             android.os.SystemProperties.VALUES.put("persist.danpung.cp.theme", "0");
+            DanpungClimate.projectionWidthPx = 1920;
             DanpungClimate.carplayOverride = 1;
             check("S1: cp_climate=on with cp_theme=off admits CarPlay climate without the theme",
                 DanpungClimate.controlsOn() && !DanpungClimate.themeOn());
@@ -1268,6 +1270,7 @@ public final class AaClimateRailTest {
             check("S2: both settings admit controls and theme", DanpungClimate.controlsOn() && DanpungClimate.themeOn());
             DanpungClimate.carplayOverride = 0;
             check("S0: an unbound CarPlay rail admits neither", !DanpungClimate.controlsOn() && !DanpungClimate.themeOn());
+            DanpungClimate.projectionWidthPx = 1920;
             DanpungClimate.carplayOverride = 1;
             // 공조 레일이 닫히면(킬스위치·충돌 퓨즈·DSO 미결속) 설정과 무관하게 S1/S2 공조가 없다. 대체 엔진도 없다.
             DanpungClimate.rail = ClimateAuthority.OFF;
@@ -1278,6 +1281,7 @@ public final class AaClimateRailTest {
             DanpungClimate.rail = null;
         } finally {
             DanpungClimate.rail = null;
+            DanpungClimate.projectionWidthPx = 1920;
             DanpungClimate.carplayOverride = 1;
             DanpungClimate.activeClimateFlag = savedClimateFlag;
             DanpungClimate.activeThemeFlag = savedThemeFlag;
@@ -1395,6 +1399,7 @@ public final class AaClimateRailTest {
             check("service fixture flag", flag.createNewFile());
             SystemProperties.set(DanpungClimate.PROP_ON, "1");
             SystemProperties.set(DanpungClimate.PROP_THEME, "1");
+            DanpungClimate.projectionWidthPx = 1920;
             DanpungClimate.carplayOverride = 1;
             DanpungClimate.rail = ClimateAuthority.OFF;
             long t = System.currentTimeMillis() - 10000;

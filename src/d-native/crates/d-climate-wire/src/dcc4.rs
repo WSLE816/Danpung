@@ -4,6 +4,21 @@ pub use d_common::contract_generated::dcc4::{ops, MAGIC, OP_COUNT, REPLY_WORDS};
 pub const MOVING_OPS: u64 = 0x1_ffff_fffe_u64;
 pub const HVAC_KNOWN: i32 = 1 << 28;
 pub const HVAC_ON: i32 = 1 << 29;
+pub const AMBIENT_UNKNOWN: i32 = -9999;
+
+/// One policy for AA discovery and DCore's smart-seat command selection.
+/// An active physical setting takes priority over the ambient threshold.
+pub fn prefers_vent(s: &[i32; REPLY_WORDS], seat: usize, threshold_c: i32) -> bool {
+    if seat >= 4 || s[word::SEAT_CAPS] <= 0 || s[word::SEAT_CAPS] & (1 << seat) == 0 {
+        return false;
+    }
+    let Some(&vent) = s.get(word::DRIVER_VENT.saturating_add(seat)) else { return false };
+    let Some(&heat) = s.get(word::DRIVER_HEAT.saturating_add(seat)) else { return false };
+    vent > 0
+        || heat <= 0
+            && s[word::AMBIENT_HALF_C] != AMBIENT_UNKNOWN
+            && threshold_c.checked_mul(2).is_some_and(|v| s[word::AMBIENT_HALF_C] >= v)
+}
 
 /// OPERABLE bits 20..22 used to be reserved. A zero tag is an older peer,
 /// not a statement that a panel has the original temperature range.

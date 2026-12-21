@@ -100,16 +100,10 @@ final class ControlMessages {
             case "클러스터 패턴 시험 원상 복구 실패. 정차 상태에서 헤드유닛을 다시 시작하세요.": return "Cluster test recovery failed. Restart the head unit while parked.";
             case "안전 모드가 켜져 있어 전체 복구를 실행할 수 없습니다.": return "Leave Safe mode before restoring all modules.";
             case "D 모듈 설정을 변경할 수 없습니다.": return "Cannot change D module settings.";
-            case "CarPlay 공조·테마 스위치를 맞추지 못했습니다. 다시 적용해 주세요.": return "Could not sync CarPlay climate and theme switches. Apply again.";
-            case "무선 CarPlay 연결 안정화를 지원하는 차량인지 확인할 수 없습니다.": return "CarPlay stabilization support unknown.";
             case "허용되지 않은 설정입니다.": return "Setting not allowed.";
             case "기존 설정 파일을 읽을 수 없습니다.": return "Cannot read existing settings.";
-            case "Android Auto 공조는 버전 요청 6.1에서만 설정할 수 있습니다.": return "Android Auto climate requires version 6.1.";
             case "값을 적용하지 못했습니다.": return "Could not apply value.";
-            case "AA 버전 파일을 쓸 수 없습니다.": return "Cannot write AA version file.";
             case "설정 트랜잭션 정리를 마치지 못했습니다. 잠시 후 다시 시도하세요.": return "Settings cleanup incomplete. Retry shortly.";
-            case "주의: Android Auto 공조의 보호 기록을 지우지 못했습니다. Android Auto를 한 번 연결했다 끊은 뒤 다시 켜 주세요.": return "Warning: Could not clear AA climate protection. Connect and disconnect AA once, then re-enable.";
-            case "다음 무선 CarPlay 연결부터 적용됩니다.": return "Applies on the next wireless CarPlay connection.";
             case "기본값을 적용하지 못했습니다.": return "Could not restore defaults.";
             case "기본 설정은 저장했으나 Android Auto 공조 보호 기록을 지우지 못했습니다. 잠시 후 기본값 복원을 다시 실행하세요.": return "Defaults saved. AA climate protection remains. Retry Restore defaults shortly.";
             case "설정 복원 트랜잭션 정리를 마치지 못했습니다. 잠시 후 다시 시도하세요.": return "Restore cleanup incomplete. Retry shortly.";

@@ -17,7 +17,25 @@ public class View {
     private int width, height;
     private int screenX, screenY;
     private final List<OnLayoutChangeListener> layoutListeners = new ArrayList<OnLayoutChangeListener>();
+    private final List<Runnable> pending = new ArrayList<Runnable>();
     public int setLayoutParamsCalls;
+
+    public boolean post(Runnable action) {
+        pending.add(action);
+        return true;
+    }
+
+    public boolean removeCallbacks(Runnable action) {
+        while (pending.remove(action)) { }
+        return true;
+    }
+
+    public int drainPostedForTest() {
+        List<Runnable> batch = new ArrayList<Runnable>(pending);
+        pending.clear();
+        for (Runnable action : batch) action.run();
+        return batch.size();
+    }
 
     public ViewGroup.LayoutParams getLayoutParams() {
         return layoutParams;

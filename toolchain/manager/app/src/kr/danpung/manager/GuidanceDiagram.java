@@ -14,7 +14,7 @@ import android.view.View;
 
 /** Illustrations only. No network, map data, animation loop or live vehicle state. */
 final class GuidanceDiagram extends View {
-    static final int TUNNEL = 0, LANES = 1, TURN = 2, GAP = 3, FORK = 4, ARRIVAL = 5;
+    static final int TUNNEL = 0, LANES = 1, TURN = 2, GAP = 3, FORK = 4, ARRIVAL = 5, CRAWL = 6, SPLIT = 7;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -55,8 +55,13 @@ final class GuidanceDiagram extends View {
             return;
         }
         switch (scene) {
+            case CRAWL:
             case ARRIVAL: arrival(c); break;
             case TUNNEL: tunnel(c); break;
+            case SPLIT:
+                widePanel(c, width * .25f, "Android Auto", 1280);
+                widePanel(c, width * .75f, "CarPlay", 1280);
+                break;
             case LANES: lanes(c); break;
             case TURN: turn(c); break;
             case GAP: gap(c); break;
@@ -99,6 +104,27 @@ final class GuidanceDiagram extends View {
     private void chevron(Canvas c, float at, float y) {
         line(c, at - 3, y - 5, at + 2, y, GUIDE_SOFT, 2);
         line(c, at + 2, y, at - 3, y + 5, GUIDE_SOFT, 2);
+    }
+
+    // Both screens represent the same 1920 x 720 panel. AA's 40 pixels
+    // of horizontal padding are not usable space in the phone viewport.
+    private void widePanel(Canvas c, float center, String name, int phonePx) {
+        float w = Math.min(280, width * .5f - 22);
+        float h = w * 720 / 1920, l = center - w * .5f, r = l + w;
+        float top = 82 - h * .5f, bottom = top + h, split = l + w * phonePx / 1920;
+        float phone = (l + split) * .5f, widget = (split + r) * .5f;
+        float title = top - 8;
+        text(c, name, center, title, 16, w - 6, GUIDE_WHITE);
+        box(c, l, top, r, bottom, 8, ROAD_RULE);
+        box(c, l + 2, top + 2, split - 1, bottom - 2, 6, ROAD_PANEL);
+        box(c, split + 1, top + 2, r - 2, bottom - 2, 6, PARK_BG);
+        float left = split - l - 10, right = r - split - 9;
+        float paneTitle = top + .40f * h;
+        float paneWidth = top + .71f * h;
+        text(c, t("폰 화면", "Phone"), phone, paneTitle, 15, left, GUIDE_SOFT);
+        text(c, phonePx + " px", phone, paneWidth, 20, left, GUIDE);
+        text(c, t("순정", "Factory"), widget, paneTitle, 15, right, GUIDE_SOFT);
+        text(c, (1920 - phonePx) + " px", widget, paneWidth, 17, right, PARK);
     }
 
     private void car(Canvas c, float at, int color) {
@@ -168,16 +194,22 @@ final class GuidanceDiagram extends View {
 
     private void arrival(Canvas c) {
         boolean hold = preview.arrival != GuidancePreview.OFF;
+        boolean crawl = scene == CRAWL;
         float w = width / 3;
         for (int i = 0; i < 3; ++i) {
             float at = (i + .5f) * w;
-            text(c, i == 0 ? t("AA 안내 종료", "AA ends") : i == 1 ? t("3초 정차", "Stopped 3 s")
-                    : t("다시 3초 뒤", "3 s later"), at, 25, 15, w - 12, GUIDE_SOFT);
-            box(c, i * w + 12, 37, (i + 1) * w - 12, 107, 9, hold && i == 1 ? PARK_BG : ROAD_PANEL);
-            if (i == 0 && hold) {
-                bend(c, at - 34, 86, 29, 1, GUIDE, 4);
-                text(c, "8 m", at + 13, 82, 20, w * .42f, GUIDE_WHITE);
-            } else if (i == 1 && hold) {
+            String label = i == 0 ? t("AA 안내 종료", "AA ends")
+                    : crawl ? (i == 1 ? t("18초 뒤", "18 s later") : t("약 29초 뒤", "About 29 s"))
+                    : i == 1 ? t("3초 정차", "Stopped 3 s") : t("다시 3초 뒤", "3 s later");
+            boolean arrived = hold && i == (crawl ? 2 : 1);
+            text(c, label, at, 25, 15, w - 12, GUIDE_SOFT);
+            box(c, i * w + 12, 37, (i + 1) * w - 12, 107, 9, arrived ? PARK_BG : ROAD_PANEL);
+            if (hold && (i == 0 || (crawl && i == 1))) {
+                float margin = Math.min(34, w * .30f);
+                bend(c, at - margin, 86, margin * .84f, 1, GUIDE, 4);
+                String remaining = crawl ? (i == 0 ? "40 m" : "15 m") : "8 m";
+                text(c, remaining, at + margin * .38f, 82, 20, w * .42f, GUIDE_WHITE);
+            } else if (arrived) {
                 line(c, at - 16, 51, at - 16, 94, PARK, 3);
                 for (int j = 0; j < 12; ++j) {
                     float left = at - 14 + j % 4 * 8;
@@ -185,7 +217,7 @@ final class GuidanceDiagram extends View {
                     box(c, left, top, left + 8, top + 8, 0, (j + j / 4) % 2 == 0 ? PARK : ROAD);
                 }
             } else text(c, t("안내 해제", "Cleared"), at, 78, 17, w - 32, GUIDE_SOFT);
-            text(c, hold && i == 1 ? t("도착", "Arrival") : "0 km/h", at, 130, 14, w - 13, hold && i == 1 ? PARK : GUIDE_SOFT);
+            text(c, arrived ? t("도착", "Arrival") : crawl ? "5 km/h" : "0 km/h", at, 130, 14, w - 13, arrived ? PARK : GUIDE_SOFT);
         }
         chevron(c, w, 73); chevron(c, w * 2, 73);
     }

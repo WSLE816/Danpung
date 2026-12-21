@@ -1,6 +1,6 @@
 # 순정 Gen5W에서 단풍으로 — 기술 문서 가이드
 
-단풍 `1.0.1-r7`은 국내형 Gen5W V039·V040에서 [Native 범용 설치 ZIP 하나](native-dex-porter.md)를 사용합니다. 복원 검증 기준은 V039 네 차종(아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6)과 V040 다섯 차종([아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6](neev-v040.md)와 [기아 EV6](../../profiles/kia/cvev/kor/261103/profile.json))입니다. 미등록 차량도 [펌웨어·활성 모델과 순정 파일](profiles-package.md)에 따라 호환 후보로 검사합니다.
+단풍 `1.0.2-r7`은 국내형 Gen5W V039·V040에서 [Native 범용 설치 ZIP 하나](native-dex-porter.md)를 사용합니다. 복원 검증 기준은 V039 네 차종(아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6)과 V040 다섯 차종([아이오닉 5·캐스퍼·투싼 하이브리드·아이오닉 6](neev-v040.md)와 [기아 EV6](../../profiles/kia/cvev/kor/261103/profile.json))입니다. 미등록 차량도 [펌웨어·활성 모델과 순정 파일](profiles-package.md)에 따라 호환 후보로 검사합니다.
 
 순정 프레임워크는 회전·거리 콜백, 계기판·HUD 출력과 공조 서비스를 제공합니다. 단풍은 NEMESIS와 상위 프로젝트의 프로젝션 기반 위에서 한국형 계기판 안내·공조·연결을 구현합니다. [변경 근거 원장](modifications/README.md)에서 세 계층의 출처를 확인합니다.
 
@@ -30,7 +30,7 @@
 
 | 층 | 소속 주체 | 포함 구성요소 및 근거 | 라이선스 / 경계 |
 |---|---|---|---|
-| **1층 · 차량 순정** | 현대모비스 / OEM (`1.0.1-r7` 기준 `V039.001.260902` 4차종 · `V040.001.261103` 5차종, 공용 이미지의 경우 활성 모델 확인) | 22개 기준 파일(`HKMC_GPM`, `HKMC_DiPO`, `HKMC_Navi_ExSL`, `Iap2ServerApp`, `PhoneProjection`, `Bluetooth`, `HKMC_BtSettings` 각 APK·ODEX, 5개 `.so`, `com.broadcom.bt.jar`, `com.hkmc.software.wifi.module.xml`, `onebin/<model>/featurexml.cfg`) | 독점 OEM 자산. 저장소에는 파일 지문·계약만 수록하며 원본 바이너리·역어셈블 본문은 일절 포함하지 않음 |
+| **1층 · 차량 순정** | 현대모비스 / OEM (`1.0.2-r7` 기준 `V039.001.260902` 4차종 · `V040.001.261103` 5차종, 공용 이미지의 경우 활성 모델 확인) | 22개 기준 파일(`HKMC_GPM`, `HKMC_DiPO`, `HKMC_Navi_ExSL`, `Iap2ServerApp`, `PhoneProjection`, `Bluetooth`, `HKMC_BtSettings` 각 APK·ODEX, 5개 `.so`, `com.broadcom.bt.jar`, `com.hkmc.software.wifi.module.xml`, `onebin/<model>/featurexml.cfg`) | 독점 OEM 자산. 저장소에는 파일 지문·계약만 수록하며 원본 바이너리·역어셈블 본문은 일절 포함하지 않음 |
 | **2층 · 상류** | HMG Leafia Plus, NEMESIS, Open-HMG, LIVI, xcertplay·DiPlay, open-android-auto / aasdk | 무선 프로젝션·`EV_LANES=0x22` 콜백, 설치 엔진, CarPlay 차량 상태·테마, 표시 기하·plist·TLV, AA CarControl 정의 | `[patch.1]`의 Open-HMG 부분은 AGPL-3.0입니다. DiPlay·xcertplay 번역 코드와 LIVI 고지의 실제 파일 경계는 [출처 원장](../../THIRD_PARTY.md)을 따릅니다. |
 | **3층 · 단풍** | `src/d-native/`, `src/kr-*` | Rust 런타임, 한국형 차선·공조·소유권·미디어 정책, 무선 전환, 조립 포터와 관리 앱 | 독자 소스는 GPL-3.0-or-later입니다. `libDCarPlay.so`와 이를 포함한 설치 USB ZIP의 실효 배포 조건은 GPL-3.0-only입니다. [배포 고지](../../NOTICE.md) |
 

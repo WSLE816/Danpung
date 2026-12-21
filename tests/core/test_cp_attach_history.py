@@ -183,7 +183,7 @@ class AttachHistory(unittest.TestCase):
         sources.append(Path(__file__).resolve().parents[1] / "lanes/stubs/android/os/FileObserver.java")
         sources.extend(base.CPTHEME_JAVA/n for n in ("StartSession.java","DanpungTheme.java","CpLayoutDiag.java"))
         lanes=Path(__file__).resolve().parents[2]/"src/kr-lanes"
-        sources.extend([lanes/"DIap2Bridge.java",lanes/"DanpungThemeGate.java",lanes/"DanpungLog.java"])
+        sources.extend([lanes/"NativeFiles.java",lanes/"DIap2Bridge.java",lanes/"DanpungThemeGate.java",lanes/"DanpungLog.java"])
         sources.extend([base.CPTHEME_TEST,Path(__file__).with_name("AttachHistory.java")])
         subprocess.run(["javac","-encoding","UTF-8","-d",cls.out,*sources],check=True,timeout=120)
 

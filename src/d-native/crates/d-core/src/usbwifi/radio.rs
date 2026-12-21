@@ -242,10 +242,17 @@ fn unbound(root: &Path) -> Vec<Unbound> {
         {
             continue;
         }
-        if let Some(id @ (vid, pid)) = usb_id(&node.path()) {
-            if let Some(family) = family::by_id(id) {
-                hints.push(Unbound { vid, pid, family });
-            }
+        // A hub, phone and dongle can successively occupy the same USB port.
+        // Do not mix descriptors across hotplug, bind a driver, or claim a port.
+        let path = node.path();
+        let Ok(before) = fs::metadata(&path) else { continue };
+        let Some(id @ (vid, pid)) = usb_id(&path) else { continue };
+        let Some(family) = family::by_id(id) else { continue };
+        if fs::read_to_string(path.join("bDeviceClass")).is_ok_and(|s| s.trim() == "09") {
+            continue;
+        }
+        if fs::metadata(&path).is_ok_and(|m| (m.dev(), m.ino()) == (before.dev(), before.ino())) {
+            hints.push(Unbound { vid, pid, family });
         }
     }
     hints.sort_unstable();

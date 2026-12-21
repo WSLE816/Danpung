@@ -55,7 +55,7 @@ class WindowsNativeBuildTest(unittest.TestCase):
     def setUp(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        self.work = Path(td.name)
+        self.work = Path(td.name).resolve()
 
     def test_arm_elf32_static_audit_accepts_valid_and_rejects_bad(self):
         rebuild._audit_arm_elf32_static(_make_arm_elf32(e_type=2), "ok-exec", expected_type=2)
@@ -86,7 +86,7 @@ class WindowsNativeBuildTest(unittest.TestCase):
             self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
             self.assertEqual(env["PYTHONUTF8"], "1")
             self.assertTrue(env["PATH"].startswith(str(extra_bin) + os.pathsep))
-            self.assertTrue(env["PYTHONPATH"].startswith(str(fake_bsdiff)))
+            self.assertEqual(env["PYTHONPATH"].split(os.pathsep, 1)[0], str(fake_bsdiff.resolve()))
         finally:
             tools.close()
 
@@ -346,6 +346,24 @@ class WindowsNativeBuildTest(unittest.TestCase):
         empty040.mkdir()
         with self.assertRaises((FileNotFoundError, ValueError)):
             pna.verify_inputs(empty039, empty040, "hyundai/neev/kor/261103")
+
+    def test_smali_output_requires_real_case_separation(self):
+        # fsutil can report success even though a redirected output path
+        # still aliases case variants. Never let such a tree reach smali.
+        target = self.work / "case-probe"
+        target.mkdir()
+        with patch.object(chain_common, "os", _windows_build_env()), \
+             patch.object(chain_common, "_keeps_case_variants", side_effect=[False, False]) as probe, \
+             patch.object(chain_common.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "ok", "")):
+            with self.assertRaisesRegex(RuntimeError, "A.smali"):
+                chain_common.ensure_case_sensitive_dir(target)
+            self.assertEqual(probe.call_count, 2)
+        with patch.object(chain_common, "os", _windows_build_env()), \
+             patch.object(chain_common, "_keeps_case_variants", return_value=True), \
+             patch.object(chain_common.subprocess, "run") as change_flag:
+            self.assertEqual(chain_common.ensure_case_sensitive_dir(target), target)
+            change_flag.assert_not_called()
+        self.assertFalse(any(target.iterdir()))
 
     @unittest.skipUnless(os.name == "nt", "Windows-only SmaliTool case-collision & daemon test")
     def test_smali_tool_posix_order_case_collision_and_daemon_determinism(self):

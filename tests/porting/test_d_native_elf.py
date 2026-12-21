@@ -10,7 +10,9 @@ import unittest
 from unittest.mock import Mock
 
 from toolchain.chain.dalvik_verify import build_dpjni_table
-from tools.d_native.elf import ARM_DMB_ISH_BYTES, ArmElf, JNI_ROWS, LANES_JNI, THUMB2_DMB_ISH_BYTES
+from tools.d_native.elf import (
+    ARM_DMB_ISH_BYTES, ArmElf, JNI_ROWS, LANES_JNI, PRODUCT_SIZE_LIMITS, THUMB2_DMB_ISH_BYTES, check_product_size,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 NAME = "libDTest.so"
@@ -114,6 +116,21 @@ class ArmGate(unittest.TestCase):
         path.read_bytes.return_value = bytes(data)
         return ArmElf(path).verify(PROVIDERS, lanes=lanes)
 
+    def test_complete_product_budgets_and_boundaries(self):
+        expected = {"libDCarPlay.so": 256, "libDLanes.so": 64, "libDAA.so": 95,
+                    "libDWireless.so": 32, "bin/DCore": 1_536}
+        self.assertEqual(set(expected), set(JNI_ROWS) | {"bin/DCore"})
+        self.assertEqual(PRODUCT_SIZE_LIMITS, {k: n * 1024 for k, n in expected.items()})
+        for name, kib in expected.items():
+            with self.subTest(name=name):
+                limit = kib * 1024
+                check_product_size(name, limit)
+                for size in (0, limit + 1):
+                    with self.assertRaisesRegex(ValueError, f"{size:,} B"):
+                        check_product_size(name, size)
+        with self.assertRaisesRegex(ValueError, "미등록"):
+            check_product_size("libUnknown.so", 42)
+
     def test_valid_freestanding_and_import_types(self):
         self.assertEqual(self.verify(arm_image()), ([], []))
         for name, kind in [("memalign", 2), ("tzname", 1)]:
@@ -141,7 +158,7 @@ class ArmGate(unittest.TestCase):
             product(padding=65_536)
 
     def test_climate_jni_products_require_active_abi_and_enforce_size_limits(self):
-        for name, limit in (("libDCarPlay.so", 163_840), ("libDAA.so", 97_280), ("libDWireless.so", 32_768)):
+        for name, limit in (("libDCarPlay.so", 256 * 1024), ("libDAA.so", 95 * 1024), ("libDWireless.so", 32 * 1024)):
             with self.subTest(name=name):
                 table = build_dpjni_table(JNI_ROWS[name])
                 imports = (("__system_property_get", "clock_gettime", "close", "connect", "send", "socket")

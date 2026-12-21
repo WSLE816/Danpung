@@ -224,7 +224,9 @@ static struct {
     {"nativeControlCatalog", "([I)Z", 0},
     {"nativeControlSet", "([B[III[I)Z", 0},
     {"nativeControlLayout", "([BI)[I", 0},
-    {"nativeControlFingerprint", "([I)I", 0}
+    {"nativeControlInfo", "([I)[I", 0},
+    {"nativeNavShape", "(I[B)[I", 0},
+    {"nativeControlSession", "([I[II)[I", 0}
 };
 struct native_method { const char *name, *signature; void *fn; };
 static int token, variant, attempts, failures, frames, pushes, pops, total_refs, peak_refs;

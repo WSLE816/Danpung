@@ -10,16 +10,16 @@ extern int chdir(const char *);
 extern int rename(const char *,const char *);
 extern unsigned long strtoul(const char *,char **,int);
 
-static int display_policy(int mode,int caps,int appearance,int night,int compact,int dock) {
+static int display_policy(int mode,int caps,int appearance,int night,int geometry,int dock) {
     char dir[480];
     if(!getcwd(dir,sizeof dir)) return 0;
     unsigned length=strlen(dir);
     if(length>480) return 0;
     struct bytes p={24+(int)length,{'2','P','C','D',2,2,1,0,0,0,0,0,0,5,7,0}};
     p.data[5]=(unsigned char)mode;p.data[6]=(unsigned char)appearance;p.data[7]=(unsigned char)night;
-    unsigned width=compact?1280:1920;
+    unsigned width=geometry==1?1280:1920;
     p.data[12]=(unsigned char)width;p.data[13]=(unsigned char)(width>>8);
-    p.data[14]=(unsigned char)((mode?2:0)|(mode==2?4:0)|compact);
+    p.data[14]=(unsigned char)((mode?2:0)|(mode==2?4:0)|(geometry==1?1:geometry>=2?32:0));
     p.data[15]=(unsigned char)(dock<<1);
     unsigned bits=(unsigned)caps;
     for(unsigned i=0;i<4;++i) p.data[8+i]=(unsigned char)(bits>>(8*i));
@@ -30,7 +30,7 @@ static int display_policy(int mode,int caps,int appearance,int night,int compact
 }
 
 static int policy_input(int mode,int caps,int appearance,int night) {
-    return display_policy(mode,caps,appearance,night,1,0);
+    return display_policy(mode,caps,appearance,night,0,0);
 }
 
 static int policy(int mode,int caps) { return policy_input(mode,caps,1,0); }
@@ -241,12 +241,19 @@ static int split_geometry(const struct DCarPlayCtxV2 *ctx) {
         for(unsigned i=0;i<512;++i)session[i]=session;
         ctx->ops.info(ctx,info,session);
         Cf displays=value(ctx,&cf,info,"displays"),panels=value(ctx,&cf,info,"displayPanels");
-        if(!displays||!panels||cf.count(displays)<1||cf.count(panels)<1)return 136;
-        Cf main=cf.at(displays,0),panel=cf.at(panels,0),new_area=value(ctx,&cf,main,"viewArea");
+        /* A stale wide policy must not synthesize panels for a narrow /info. */
+        if(!displays||panels||cf.count(displays)!=1||value(ctx,&cf,info,"vehicleStateProtocolInfo"))return 136;
+        Cf main=cf.at(displays,0),new_area=value(ctx,&cf,main,"viewArea");
         if(!new_area||!cf.equal(area,new_area)||numeric(ctx,&cf,main,"widthPixels")!=960||
            numeric(ctx,&cf,main,"heightPixels")!=720)return 137;
-        if(numeric(ctx,&cf,main,"widthPhysical")!=160||numeric(ctx,&cf,main,"heightPhysical")!=120||
-           numeric(ctx,&cf,panel,"widthPhysical")!=160||numeric(ctx,&cf,panel,"heightPhysical")!=120)return 138;
+        if(numeric(ctx,&cf,main,"widthPhysical")!=213||numeric(ctx,&cf,main,"heightPhysical")!=119)return 138;
+        Cf offer=load_fixture(ctx,&cf,"guest-offer.bplist");
+        if(!offer||!policy(mode,0))return 139;
+        Cf reply=cf.copy(0,0,offer);
+        if(!reply)return 140;
+        ctx->ops.setup(ctx,offer,(void *)reply,session);
+        if(value(ctx,&cf,reply,"enabledFeatures"))return 141;
+        cf.release(offer);cf.release(reply);
         event(ctx,D_CP_LINK_TIMER_END,session,0);
         cf.release(area);cf.release(info);
     }
@@ -299,23 +306,29 @@ static int view_areas(const struct DCarPlayCtxV2 *ctx) {
     if(!cf.get||!cf.at||!cf.count||!cf.copy||!cf.release||!cf.equal||!cf.integer)return 192;
     Cf feature=key(ctx,"viewAreas");
     int mismatches=0;
-    for(int compact=0;compact<2;++compact)for(int mode=0;mode<=2;++mode)for(int dock=0;dock<=2;++dock) {
+    const char *fixture[] = {"guest-wide.bplist", "guest-compact.bplist", "guest-crop.bplist", "guest-narrow.bplist"};
+    for(int setup_first=0;setup_first<=1;++setup_first)
+    for(int geometry=0;geometry<4;++geometry)for(int mode=0;mode<=2;++mode)for(int dock=0;dock<=2;++dock) {
+        int compact=geometry==1, effective=geometry?0:mode;
         const void *session[512];
         for(unsigned i=0;i<512;++i)session[i]=session;
-        if(!display_policy(mode,0,0,0,compact,dock))return 193;
-        Cf info=load_fixture(ctx,&cf,compact?"guest-stock.bplist":"guest-wide.bplist");
+        if(!display_policy(mode,0,0,0,geometry,dock))return 193;
+        Cf info=load_fixture(ctx,&cf,fixture[geometry]);
         Cf offer=load_fixture(ctx,&cf,"guest-offer.bplist");
         if(!feature||!info||!offer)return 194;
         Cf reply=cf.copy(0,0,offer);
         if(!reply)return 195;
+        if(setup_first)ctx->ops.setup(ctx,offer,(void *)reply,session);
         ctx->ops.info(ctx,info,session);
-        ctx->ops.setup(ctx,offer,(void *)reply,session);
+        if(!setup_first)ctx->ops.setup(ctx,offer,(void *)reply,session);
         Cf displays=value(ctx,&cf,info,"displays"),enabled=value(ctx,&cf,reply,"enabledFeatures");
-        if(!displays||cf.count(displays)<1||(!enabled&&mode))return 196;
+        if(!displays||cf.count(displays)<1||(!enabled&&effective))return 196;
         Cf areas=value(ctx,&cf,cf.at(displays,0),"viewAreas");
         int approved=0;
         for(int i=0;enabled&&i<cf.count(enabled);++i)approved+=!!cf.equal(feature,cf.at(enabled,i));
-        int expected=(dock!=0 || (mode!=0 && !compact));
+        int expected=(dock!=0 || effective!=0);
+        if(!!value(ctx,&cf,info,"vehicleStateProtocolInfo")!=!!effective ||
+           (enabled?cf.count(enabled):0)!=(effective==2?4:effective==1?2:expected))return 208;
         if(approved!=expected || !!areas!=expected){
             char message[100];
             int (*format)(char *,unsigned,const char *,...)=dlsym(dlopen("libc.so",0),"snprintf");
@@ -327,6 +340,39 @@ static int view_areas(const struct DCarPlayCtxV2 *ctx) {
             ++mismatches;
         }
         if(areas && (cf.count(areas)!=1 || numeric(ctx,&cf,cf.at(areas,0),"viewAreaStatusBarEdge")!=(dock==2?2:1)))return 198;
+        Cf main=cf.at(displays,0);
+        if(numeric(ctx,&cf,main,"widthPixels")!=((compact||geometry==3)?1280:1920))return 201;
+        if(effective==2) {
+            Cf panels=value(ctx,&cf,info,"displayPanels");
+            if(!panels || cf.count(panels)!=2 || cf.count(displays)!=2)return 203;
+            Cf cluster=cf.at(displays,1),panel=cf.at(panels,1);
+            int width=1920,physical=292;
+            if(numeric(ctx,&cf,cluster,"widthPixels")!=width ||
+               numeric(ctx,&cf,panel,"widthPixels")!=width ||
+               numeric(ctx,&cf,cluster,"widthPhysical")!=physical ||
+               numeric(ctx,&cf,panel,"widthPhysical")!=physical ||
+               numeric(ctx,&cf,cluster,"heightPixels")!=720 ||
+               numeric(ctx,&cf,panel,"heightPixels")!=720)return 204;
+        } else if(cf.count(displays)!=1)return 207;
+        if(!effective) {
+            if(value(ctx,&cf,info,"displayPanels"))return 209;
+            if(geometry==3) {
+                Cf hid=value(ctx,&cf,info,"hidDevices"),id=value(ctx,&cf,main,"uuid");
+                if(!hid || !id || cf.count(hid)!=2 || !cf.equal(id,key(ctx,"Exam_Main")))return 205;
+                Cf touch=value(ctx,&cf,cf.at(hid,0),"displayUUID");
+                Cf other=value(ctx,&cf,cf.at(hid,1),"displayUUID");
+                if(!touch || !other || !cf.equal(touch,id) ||
+                   !cf.equal(other,key(ctx,"OtherScreen")))return 206;
+            }
+        }
+        if(areas && geometry>=2) {
+            Cf active=cf.at(areas,0),safe=value(ctx,&cf,active,"safeArea");
+            if(!safe || numeric(ctx,&cf,active,"widthPixels")!=1280 ||
+               numeric(ctx,&cf,active,"heightPixels")!=720 ||
+               numeric(ctx,&cf,active,"originXPixels")!=(geometry==2?640:0) ||
+               numeric(ctx,&cf,safe,"widthPixels")!=(geometry==2?1260:1280) ||
+               numeric(ctx,&cf,safe,"originXPixels")!=(geometry==2?10:0))return 202;
+        }
         event(ctx,D_CP_LINK_TIMER_END,session,0);
         cf.release(reply);cf.release(offer);cf.release(info);
     }

@@ -14,6 +14,12 @@ use std::{
 const PERIOD: Duration = Duration::from_millis(20);
 const LATE: Duration = Duration::from_millis(70);
 const WINDOW: Duration = Duration::from_secs(30);
+// Keep the original startup sampler and its ABI. Later samples are explicitly
+// coarse and cannot rule out a dropout between observations.
+const CRUISE: Duration = Duration::from_millis(200);
+const BUCKET: Duration = Duration::from_secs(5);
+const MIN_XRUN_NOTICE: Duration = Duration::from_secs(10);
+const BUCKET_LIMIT: usize = 720;
 
 pub(super) struct Sampler {
     stop: Arc<AtomicBool>,
@@ -40,7 +46,7 @@ pub(super) fn start(segment: &Path) -> io::Result<Sampler> {
         .name("DLogdPCM".into())
         .spawn(move || {
             let scheduling = schedule(&crate::path("/dev/cpuctl/apps/tasks"));
-            sample(&segment, &crate::path("/proc"), scheduling, start, &flag);
+            sample(&segment, &crate::path("/proc"), scheduling, start, &flag, false);
         })?;
     Ok(Sampler {
         stop,
@@ -196,15 +202,19 @@ struct Stats {
 
 impl Stats {
     fn tick(&mut self, gap: Duration, observed: Observation, delay: Option<u64>) {
+        self.observe(gap, observed, delay, LATE);
+    }
+
+    fn observe(&mut self, gap: Duration, observed: Observation, delay: Option<u64>, late: Duration) {
         self.interval_ms = gap.as_millis() as u64;
         self.max_interval_ms = self.max_interval_ms.max(self.interval_ms);
         self.ticks += 1;
         self.active += u32::from(observed.running || observed.xrun);
         self.xruns += u32::from(observed.xrun);
-        self.late += u32::from(gap >= LATE);
+        self.late += u32::from(gap >= late);
         self.unknown +=
-            u32::from(gap >= LATE || observed.lost || !(observed.running || observed.xrun));
-        if let Some(us) = delay.filter(|_| gap < LATE) {
+            u32::from(gap >= late || observed.lost || !(observed.running || observed.xrun));
+        if let Some(us) = delay.filter(|_| gap < late) {
             self.sum_us = self.sum_us.saturating_add(us);
             self.valid_ms += self.interval_ms;
         } else {
@@ -248,6 +258,7 @@ fn sample(
     scheduling: (&str, &str),
     start: Instant,
     stop: &AtomicBool,
+    startup_only: bool,
 ) {
     let output = segment.join("pcm.stats");
     let mut stats = Stats::default();
@@ -257,6 +268,7 @@ fn sample(
     let mut previous = start;
     let mut report = start;
     let mut scan = start;
+    let mut notice = XrunNotice::default();
     let mut deadline = start + PERIOD;
     while !stop.load(Ordering::Acquire) && previous.duration_since(start) < WINDOW {
         if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
@@ -273,6 +285,9 @@ fn sample(
         let current = delay_us(source.as_deref());
         let now = Instant::now();
         let delta = current.and_then(|n| n.checked_sub(old?));
+        if notice.edge(obs.xrun, now) {
+            crate::climate::alog("DanpungPCM", "xrun v=1 active=1");
+        }
         stats.tick(now.duration_since(previous), obs, delta);
         previous = now;
         old = current;
@@ -292,11 +307,108 @@ fn sample(
         }
     }
     let _ = stats.report(&output, scheduling);
+    if !startup_only && !stop.load(Ordering::Acquire) {
+        monitor(segment, proc, start, stop, notice);
+    }
+}
+
+#[derive(Default)]
+struct XrunNotice {
+    previous: bool,
+    last: Option<Instant>,
+}
+
+impl XrunNotice {
+    fn edge(&mut self, active: bool, now: Instant) -> bool {
+        let rising = active && !self.previous;
+        self.previous = active;
+        if rising && self.last.is_none_or(|t| now.saturating_duration_since(t) >= MIN_XRUN_NOTICE) {
+            self.last = Some(now);
+            return true;
+        }
+        false
+    }
+}
+
+fn row(start: Instant, now: Instant, s: &Stats) -> String {
+    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    format!("v=1 wall_ms={wall} elapsed_ms={} period_ms={} samples={} active={} late={} unknown={} xrun_samples={} max_gap_ms={} max_avail={} run_delay_us={} run_delay_unknown={}",
+        now.saturating_duration_since(start).as_millis(), CRUISE.as_millis(),
+        s.ticks, s.active, s.late, s.unknown, s.xruns, s.max_interval_ms,
+        s.max_avail.map_or(-1, |n| n as i64), s.sum_us, s.delay_unknown)
+}
+
+fn monitor(segment: &Path, proc: &Path, start: Instant, stop: &AtomicBool, mut notice: XrunNotice) {
+    let mut previous = Instant::now();
+    let mut window = previous;
+    let mut paths = status_files(proc);
+    let mut source = mixer(proc);
+    let mut old = delay_us(source.as_deref());
+    let mut count = 0;
+    let mut stats = Stats::default();
+    let mut buf = String::with_capacity(256);
+    while !stop.load(Ordering::Acquire) {
+        if let Some(wait) = (previous + CRUISE).checked_duration_since(Instant::now()) {
+            thread::park_timeout(wait);
+            continue;
+        }
+        let mut obs = Observation::default();
+        for path in &paths {
+            buf.clear();
+            let result = fs::File::open(path).and_then(|f| {
+                use std::io::Read;
+                f.take(4096).read_to_string(&mut buf)
+            });
+            if result.is_ok() { obs.status(&buf); } else { obs.lost = true; }
+        }
+        let delay = delay_us(source.as_deref());
+        let now = Instant::now();
+        if notice.edge(obs.xrun, now) {
+            crate::climate::alog("DanpungPCM", "xrun v=1 active=1");
+        }
+        let gap = now.duration_since(previous);
+        stats.observe(gap, obs, delay.and_then(|d| d.checked_sub(old?)), CRUISE + LATE);
+        old = delay;
+        previous = now;
+        if now.duration_since(window) >= BUCKET {
+            let _ = super::sample::append(segment, "pcm-long.stats", &row(start, now, &stats), &mut count, BUCKET_LIMIT);
+            window = now;
+            stats = Stats::default();
+            paths = status_files(proc);
+            if delay.is_none() {
+                source = mixer(proc);
+                old = delay_us(source.as_deref());
+            }
+        }
+    }
+    if stats.ticks > 0 {
+        let _ = super::sample::append(segment, "pcm-long.stats", &row(start, previous, &stats), &mut count, BUCKET_LIMIT);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_pcm_observation_keeps_cadence_and_limits_notices() {
+        let now = Instant::now();
+        let mut n = XrunNotice::default();
+        assert!(n.edge(true, now));
+        assert!(!n.edge(true, now + MIN_XRUN_NOTICE));
+        assert!(!n.edge(false, now + MIN_XRUN_NOTICE));
+        assert!(n.edge(true, now + MIN_XRUN_NOTICE));
+        assert!(!n.edge(false, now + MIN_XRUN_NOTICE));
+        assert!(!n.edge(true, now + MIN_XRUN_NOTICE + CRUISE));
+        let mut s = Stats::default();
+        s.observe(CRUISE, Observation { running: true, ..Default::default() }, Some(300), CRUISE + LATE);
+        s.observe(CRUISE + LATE, Observation { xrun: true, ..Default::default() }, Some(100), CRUISE + LATE);
+        assert_eq!((s.ticks, s.xruns, s.late, s.sum_us), (2, 1, 1, 300));
+        let line = row(now, now + WINDOW + BUCKET, &s);
+        assert!(line.contains("elapsed_ms=35000 period_ms=200 samples=2"));
+        assert!(line.contains("xrun_samples=1"));
+    }
 
     #[test]
     fn seventy_ms_gap_invalidates_both_measurements_even_while_running() {
@@ -377,6 +489,7 @@ mod tests {
                     sched,
                     Instant::now() - WINDOW,
                     &AtomicBool::new(false),
+                    true,
                 );
             });
         });

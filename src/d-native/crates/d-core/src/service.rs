@@ -251,7 +251,7 @@ fn supervise(name: &str, signals: &mut Signals) -> io::Result<()> {
         if enabled(&control, name) {
             crate::hub::start();
             if crate::ctl::restore_guidance().is_err() {
-                diagnostic!("DCore: guidance state unavailable");
+                diagnostic!("DCore: projection startup settings unavailable");
             }
         }
     }

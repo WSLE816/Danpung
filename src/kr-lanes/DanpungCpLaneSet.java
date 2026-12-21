@@ -8,7 +8,6 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.List;
 
 public final class DanpungCpLaneSet {
@@ -68,9 +67,8 @@ public final class DanpungCpLaneSet {
     // cp_lanes cache.
     private static long enabledAt;
     private static boolean enabledValid, enabledValue;
-    // Reflection caches: Method/Field objects only, never an OEM instance.
-    private static Class<?> groupClass, itemClass, ownerClass;
-    private static Method groupCount, groupItem, itemId, itemType, itemInts, itemBytes;
+    // Cache only the cluster field. Packet getters are shared with DanpungCpRoute.
+    private static Class<?> ownerClass;
     private static Field ownerCluster;
 
     private DanpungCpLaneSet() { }
@@ -139,58 +137,7 @@ public final class DanpungCpLaneSet {
         seen = false; dirty = false; displayed = 0; generation = 0; routeGen = 0; routeEpoch = 0;
         step = -1; stepAt = 0; stepDue = false;
         enabledValid = false;
-        groupClass = null; itemClass = null; ownerClass = null; ownerCluster = null;
-    }
-
-    private static int number(Object value) {
-        return ((Integer) value).intValue();
-    }
-
-    private static synchronized void bindGroup(Class<?> c) throws Exception {
-        if (groupClass == c) return;
-        groupCount = c.getMethod("getItemCnt");
-        groupItem = c.getMethod("getObjItem", int.class);
-        groupClass = c;
-    }
-
-    private static synchronized void bindItem(Class<?> c) throws Exception {
-        if (itemClass == c) return;
-        itemId = c.getMethod("getItemId");
-        itemType = c.getMethod("getItemParamType");
-        itemInts = c.getMethod("getItemIntArray");
-        itemBytes = c.getMethod("getItemByteArray");
-        itemClass = c;
-    }
-
-    private static int items(Object group) throws Exception {
-        bindGroup(group.getClass());
-        return number(groupCount.invoke(group));
-    }
-
-    private static Object item(Object group, int position) throws Exception {
-        bindGroup(group.getClass());
-        return groupItem.invoke(group, Integer.valueOf(position));
-    }
-
-    private static int id(Object item) throws Exception {
-        bindItem(item.getClass());
-        return number(itemId.invoke(item));
-    }
-
-    private static int type(Object item) throws Exception {
-        bindItem(item.getClass());
-        return number(itemType.invoke(item));
-    }
-
-    /** Only after type(item) == 11: the OEM getter logs an error for other types. */
-    private static byte[] bytes(Object item) throws Exception {
-        bindItem(item.getClass());
-        return (byte[]) itemBytes.invoke(item);
-    }
-
-    private static int[] ints(Object item) throws Exception {
-        bindItem(item.getClass());
-        return (int[]) itemInts.invoke(item);
+        ownerClass = null; ownerCluster = null;
     }
 
     /** u.Ak (private NavigationCluster) read from the instance handed to route(); the Field is cached, the value never is. */
@@ -280,12 +227,37 @@ public final class DanpungCpLaneSet {
         int[] row = na + nh == 0 ? null : DanpungLane.cpLane(new int[] {1, 0, 0, 0}, head(angles, na), head(highlights, nh), status);
         boolean valid = row != null && row.length >= 4 && (row[0] & DanpungLane.CP_INFO) != 0 && (row[0] & DanpungLane.CP_INVALID) == 0;
         
-        DanpungCpInput.laneRaw(lane, status, position, angles, na, highlights, nh, valid);
+        DanpungCpInput.laneRaw(lane, status, position, angles, 0, na, highlights, 0, nh, valid);
         if (na + nh == 0) return WHY_NOARROW;
         if (!valid) return WHY_INVALID;
         System.arraycopy(row, 0, data, 4 * lane, 4);
         DanpungCpInput.lane(lane, status, na, nh);
         return 0;
+    }
+
+    // Rust returns a full row, stage-11 values and per-blob observations.
+    // Only a completed row enters the private frame. A rejected message is
+    // never stored, even if an earlier lane was valid.
+    private static int readLane(byte[] blob, int[] data, int lane, int[] info, int[] scratch) {
+        if (scratch == null) return lane(blob, data, lane, info);
+        int why = DLanesBridge.cpLaneRecord(blob, scratch);
+        if (why < 0) return WHY_READ;
+        if (scratch[14] > 0) {
+            if (info[I_UNK] == 0) {
+                info[I_UID] = scratch[15];
+                info[I_ULEN] = scratch[16];
+            }
+            info[I_UNK] += scratch[14];
+        }
+        info[I_WID] |= scratch[17];
+        if (why == 0 || why == WHY_NOARROW || why == WHY_INVALID)
+            DanpungCpInput.laneRaw(lane, scratch[4], scratch[5], scratch, 8, scratch[6],
+                    scratch, 11, scratch[7], why == 0);
+        if (why == 0) {
+            System.arraycopy(scratch, 0, data, 4 * lane, 4);
+            DanpungCpInput.lane(lane, scratch[4], scratch[6], scratch[7]);
+        }
+        return why;
     }
 
     /**
@@ -296,20 +268,21 @@ public final class DanpungCpLaneSet {
     static int parse(Object group, int[] data, int[] info) {
         info[I_RECV] = RECV_NONE;
         try {
-            int n = items(group);
+            int n = DanpungCpRoute.number(group, "getItemCnt");
             info[I_ITEMS] = n;
             if (n < 0) return WHY_READ;
             if (n > MAX_ITEMS) return WHY_ITEMS;
             boolean indexed = false;
+            int[] scratch = null;
             int lanes = 0;
             for (int i = 0; i < n; i++) {
-                Object entry = item(group, i);
+                Object entry = DanpungCpRoute.item(group, i);
                 if (entry == null) return WHY_READ;
-                int top = id(entry);
+                int top = DanpungCpRoute.number(entry, "getItemId");
                 if (top == 0 || top == 3) continue;
                 if (top != 1 && top != 2) { unknown(info, top, -1); continue; }
-                boolean blobType = type(entry) == TYPE_BYTES;
-                byte[] blob = blobType ? bytes(entry) : null;
+                boolean blobType = DanpungCpRoute.number(entry, "getItemParamType") == TYPE_BYTES;
+                byte[] blob = blobType ? (byte[]) DanpungCpRoute.call(entry, "getItemByteArray") : null;
                 if (blob != null && blob.length > MAX_BLOB) return WHY_BLOB;
                 if (top == 1) {
                     if (indexed) return WHY_DUPLICATE;
@@ -322,7 +295,8 @@ public final class DanpungCpLaneSet {
                 if (!blobType) return WHY_TYPE;
                 if (blob == null) return WHY_READ;
                 if (lanes == MAX_LANES) return WHY_LANES;
-                int why = lane(blob, data, lanes, info);
+                if (lanes == 0) scratch = DLanesBridge.cpLaneBuffer();
+                int why = readLane(blob, data, lanes, info, scratch);
                 if (why != 0) return why;
                 lanes++;
             }
@@ -514,8 +488,8 @@ public final class DanpungCpLaneSet {
 
     private static int scalar(Object entry, int maximum) {
         try {
-            if (!integerType(type(entry))) return FAILED;
-            int[] values = ints(entry);
+            if (!integerType(DanpungCpRoute.number(entry, "getItemParamType"))) return FAILED;
+            int[] values = (int[]) DanpungCpRoute.call(entry, "getItemIntArray");
             if (values == null || values.length != 1 || values[0] < 0 || values[0] > maximum) return FAILED;
             return values[0];
         } catch (Throwable t) {
@@ -526,12 +500,12 @@ public final class DanpungCpLaneSet {
     // 순정 v.DV는 item 12 누락 시에도 0이므로 실제 수신을 독립 확인한다.
     static int maneuverLink(Object message) {
         try {
-            Object group = message.getClass().getMethod("getItemGroup").invoke(message);
-            int n = items(group), link = -1;
+            Object group = DanpungCpRoute.call(message, "getItemGroup");
+            int n = DanpungCpRoute.number(group, "getItemCnt"), link = -1;
             if (n < 1 || n > 256) return -1;
             for (int i = 0; i < n; i++) {
-                Object entry = item(group, i);
-                if (entry == null || id(entry) != 12) continue;
+                Object entry = DanpungCpRoute.item(group, i);
+                if (entry == null || DanpungCpRoute.number(entry, "getItemId") != 12) continue;
                 if (link >= 0) return -1;
                 link = scalar(entry, 65535);
                 if (link < 0) return -1;
@@ -542,8 +516,8 @@ public final class DanpungCpLaneSet {
 
     private static int listHead(Object entry, int maximum) {
         try {
-            if (!integerType(type(entry))) return FAILED;
-            int[] values = ints(entry);
+            if (!integerType(DanpungCpRoute.number(entry, "getItemParamType"))) return FAILED;
+            int[] values = (int[]) DanpungCpRoute.call(entry, "getItemIntArray");
             if (values == null || values.length == 0 || values.length > 256) return FAILED;
             for (int value : values) if (value < 0 || value > maximum) return FAILED;
             return values[0];
@@ -558,13 +532,13 @@ public final class DanpungCpLaneSet {
         boolean badState = false, badLane = false, badStep = false;
         try {
             if (message == null) return out;
-            Object group = message.getClass().getMethod("getItemGroup").invoke(message);
+            Object group = DanpungCpRoute.call(message, "getItemGroup");
             if (group == null) return out;
-            int n = Math.min(items(group), 256);
+            int n = Math.min(DanpungCpRoute.number(group, "getItemCnt"), 256);
             for (int i = 0; i < n; i++) {
-                Object entry = item(group, i);
+                Object entry = DanpungCpRoute.item(group, i);
                 if (entry == null) continue;
-                int field = id(entry);
+                int field = DanpungCpRoute.number(entry, "getItemId");
                 if (field == 1) {
                     int v = scalar(entry, 3);
                     if ((seen & 1) != 0 || v == FAILED) badState = true;

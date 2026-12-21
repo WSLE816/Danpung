@@ -256,6 +256,7 @@ fn clear_props() -> io::Result<()> {
         let dir = Dir::open(&disk)?;
         for name in settings::PUBLIC
             .iter()
+            .chain(settings::INTERNAL.iter())
             .map(|s| s.property)
             .chain(settings::retired::ALL)
             .chain([settings::CLEANUP_ALIAS, "persist.danpung.cp.skip_usb_reset"])
@@ -690,6 +691,7 @@ mod tests {
         }
         let names: Vec<_> = settings::PUBLIC
             .iter()
+            .chain(settings::INTERNAL.iter())
             .map(|s| s.property)
             .chain(settings::retired::ALL)
             .chain([settings::CLEANUP_ALIAS])

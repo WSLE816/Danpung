@@ -22,8 +22,8 @@ def host_results(archive):
         work = Path(tmp)
         probe = work / "replay"
         compile_host(HERE / "carplay_mode_probe.c", probe)
-        stock = {"uuid": "Original", "widthPixels": 960, "heightPixels": 720, "widthPhysical": 240,
-                 "heightPhysical": 135, "viewArea": {"widthPixels": 960, "heightPixels": 720}}
+        stock = {"uuid": "Original", "widthPixels": 1920, "heightPixels": 720, "widthPhysical": 292,
+                 "heightPhysical": 110, "viewArea": {"widthPixels": 1920, "heightPixels": 720}}
         (work / "stock.bplist").write_bytes(plistlib.dumps({"displays": [stock]}, fmt=plistlib.FMT_BINARY))
         subprocess.run([probe, work], cwd=work, check=True, timeout=30)
         read = lambda name, mode: plistlib.loads((work / f"{name}-{mode}.bplist").read_bytes())
@@ -45,11 +45,10 @@ def replay_modes(archive):
         if mode == 2 and (len(accessories), style["version"]) != (12, "1.1"):
             raise AssertionError("S2 액세서리 또는 스타일 버전 불일치")
         main, panel = patch["displays"][0], patch["displayPanels"][0]
-        for entry in (main, panel):
-            if (entry["widthPhysical"], entry["heightPhysical"]) != (273, 205):
-                raise AssertionError("AX1 높이 기준 치수 불일치")
-        if set(main) & {"widthPixels", "heightPixels", "viewArea", "viewAreas"}:
-            raise AssertionError("AX1 메인 화면 픽셀 또는 영역이 변경됨")
+        if (panel["widthPhysical"], panel["heightPhysical"]) != (292, 110):
+            raise AssertionError("wide panel dimensions changed")
+        if set(main) & {"widthPixels", "heightPixels", "viewArea"} or main["viewAreas"][0]["widthPixels"] != 1920:
+            raise AssertionError("wide main display dimensions changed")
     run_guest(archive, "cp34-modes")
     run_guest(archive, "arm-caps-revoked")
     run_guest(archive, "arm-ax1-geometry")
@@ -85,12 +84,12 @@ def replay_fallback(archive):
         for app, bridge, folder in cases:
             name = "Host" + bridge + "Test"
             api, harness = work / (app + "-api"), work / (app + "-fixture")
-            build.compile_java([folder / (bridge + ".java")], api, [sdk])
+            build.compile_java([folder / (bridge + ".java"), ROOT / "src/kr-lanes/NativeFiles.java"], api, [sdk])
             build.compile_java([ROOT / "tests/climate" / (name + ".java")], harness, [api, sdk])
             count = 0
             for count, (_, data) in enumerate(archive_dex(archive, members, app), 1):
                 jar = work / f"{app}-{count}.jar"
-                roots = None if app == "HKMC_DiPO" else ("kr/danpung/dnative/" + bridge,)
+                roots = None if app == "HKMC_DiPO" else ("kr/danpung/dnative/" + bridge, "kr/danpung/dnative/NativeFiles")
                 translate_rail(data, app, jar, roots=roots)
                 check.run_test([harness, jar, sdk], "kr.danpung.dnative." + name, directory=work)
             if not count:

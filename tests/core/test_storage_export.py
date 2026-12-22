@@ -931,6 +931,136 @@ esac""")
         self.assertNotIn("GalReceiver", meta)
         self.assertEqual((folder / "events.txt").read_text().count("aavideo v=1 ev=play"), 4)
 
+    def test_cp_demo_masks_survive_log_off_without_remote_strings(self):
+        vs = self.root / "data/data/com.daudio.app.dipo/files"
+        vs.mkdir(parents=True)
+        (self.props / "persist.danpung.log").write_text("0")
+        demo = "2 1 3 15 57 6 0 7 1 2048 1536 2"
+        (vs / "danpung-cpc.vs").write_text(demo + "\n")
+        (vs / "danpung-cpc.vs.prev").write_text("1 1 3 13 46 6 0 5 1\n")
+        self.run.mkdir(parents=True, exist_ok=True)
+        (self.run / "last-collect-trace.txt").write_text(
+            "PAYLOAD incidents=1 audio=1 unsafe=0\nWORKER worker_done=1 elapsed_ms=893 rc=1\n")
+        sysinfo = (self.collect(1) / "sysinfo.txt").read_text()
+        self.assertIn("cpvs=" + demo + "\n", sysinfo)
+        self.assertIn("cpvs.prev=1 1 3 13 46 6 0 5 1\n", sysinfo)
+        self.assertIn("last_collect_payload=incidents=1 audio=1 unsafe=0", sysinfo)
+        (vs / "danpung-cpc.vs").write_text(demo + " url=private\n")
+        (vs / "danpung-cpc.vs.prev").write_text(demo[:-1] + "4\n")
+        sysinfo = (self.collect(2) / "sysinfo.txt").read_text()
+        self.assertNotIn("cpvs=", sysinfo)
+        self.assertNotIn("cpvs.prev=", sysinfo)
+        self.assertNotIn("url=private", sysinfo)
+
+    def test_cp_view_incident_with_audio_exports_once_after_retry(self):
+        # A view transition alone is not a timeout. Use a separate, explicit
+        # timeout to exercise the incident path with a real media callback.
+        rows = [(50, "DanpungClimate", "cpvol v=1 ev=1 stream=14"),
+                (100, "DanpungClimate", "cpvehicle v=1 ev=8 lane=0 kind=6 flags=0"),
+                (110, "DanpungClimate", "cpvol v=1 ev=2 stream=14"),
+                (150, "DanpungClimate", "cpvol v=1 ev=1 stream=14 extra=8"),
+                (200, "CarPlay_", "[ DipoService ] onAudioStreamStart() MainHigh : Media : 44100"),
+                (300, "CarPlayService", "[ CarPlayService ] onScreenTimeout()")]
+        self.assertEqual(self.simulate_projection(rows), "")
+        slot = self.nemesis / "danpung-log/incidents/slot-0.cap"
+        original = slot.read_bytes()
+        mounts = self.mounts.read_bytes()
+        self.mounts.write_bytes(b"")
+        self.assertIn("collect done 1 ", self.collect_job())
+        self.assertEqual(slot.read_bytes(), original)
+        self.mounts.write_bytes(mounts)
+        arc = self.collect(1)
+        self.assertIn("cp_media_callback", (arc / "audio-timeline.txt").read_text())
+        meta = (arc / "incidents/i00000000000000000001/incident.meta").read_text()
+        self.assertIn("cause=cp_screen_timeout", meta)
+        self.assertIn("pre.cp_demo_open=1,", meta)
+        for name in ("events.txt", "detail.txt"):
+            rows = (arc / "incidents/i00000000000000000001" / name).read_text()
+            self.assertIn("cpvol v=1 ev=1 stream=14", rows)
+            self.assertIn("cpvol v=1 ev=2 stream=14", rows)
+            self.assertNotIn("extra=8", rows)
+        self.assertIn("INCIDENTS included=1", (arc / "REPORT.txt").read_text())
+        self.assertFalse(slot.exists())
+        self.assertFalse((self.collect(2) / "incidents").exists())
+
+    def test_power_down_ping_is_context_for_a_crash_not_a_separate_incident(self):
+        proc = self.root / "proc/232"
+        proc.mkdir()
+        (proc / "cmdline").write_bytes(b"com.google.android.projection.sink\0")
+        aa, gal = "AAProjection", "GalReceiver"
+        rows = [
+            (1000, aa, "GalReceiverService : onPowerStatusChanged: 2", 3),
+            (1250, aa, "GalReceiverService : mScreenReceiver = ACTION_SCREEN_OFF", 3),
+            (1800, gal, "[AudioSink]playbackStop"),
+            (5000, aa, "GalReceiverService : onPowerStatusChanged: 6", 3),
+            (5100, gal, "[VideoSink]playbackStop()"),
+            (25000, aa, "GalReceiver : AA ping timed out!! [3000]ms has been passed.\n"
+                        "mTimeoutChecker mLastPingSentTimeMs =3338613", 5),
+            (25250, "libc", "Fatal signal 11 (SIGSEGV) at 0x000000f0 code=1", 7),
+        ]
+        self.assertEqual(self.simulate_projection(rows), "")
+        folder = self.collect(1) / "incidents"
+        meta = [p.read_text() for p in folder.glob("*/incident.meta")]
+        self.assertEqual(len(meta), 1)
+        self.assertIn("cause=projection_native_crash\ncomponent=aa\nsignal=sigsegv", meta[0])
+        self.assertIn("pre.aa_ping_timeout=1,", meta[0])
+
+    def test_wireless_ping_frame_then_late_guidance_crash_and_recovery(self):
+        # One binary logger frame, split into two lines only on export.
+        proc = self.root / "proc/232"
+        proc.mkdir()
+        (proc / "cmdline").write_bytes(b"com.google.android.projection.sink\0")
+        aa = "AAProjection"
+        gal = "GalReceiver"
+        ap = "DanpungExistingAp"
+        ping = ("GalReceiver : AA ping timed out!! [3000]ms has been passed.\n"
+                "mTimeoutChecker mLastPingSentTimeMs =3338613")
+        rows = [
+            (15230, aa, "AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = RELEASE(4)", 3),
+            (18680, aa, ping, 5),
+            (18680, aa, "GalReceiverService : ==> pingTimeOut, session=Wireless", 3),
+            (19350, aa, "GalReceiverService : ==> onDisconnected retry=true errno=0 session=Wireless", 3),
+            (19360, aa, "d : isModemCalling = false"),
+            (19360, aa, "d : isCalling = false"),
+            (19360, ap, "aafocus v=1 ev=4 ms=4130"),
+            (19390, aa, "AudioFocusManager : ==> setPhoneFocusState (HU->MD), focusState = LOSS(3), unsolicited = false", 3),
+            (19410, gal, "[AudioPlayer]OnStart streamType=14"),
+            (19420, gal, "[PcmPlayThread]run - start StreamType=14,mShouldQuit=0"),
+            (19420, gal, "[AudioPlayer]OnStop streamType=14"),
+            (19460, aa, "GalReceiver : stop", 3),
+            (19590, gal, "[AudioPlayer]~AudioPlayer mAudioTrack "),
+            (19630, "libc", "Fatal signal 11 (SIGSEGV) at 0x000000f0 code=1", 7),
+            (19800, "ActivityManager", "Start proc com.google.android.projection.sink for service test"),
+            (24000, aa, "GalConnectionSession : Wireless << setGpmStatus: 6", 3),
+        ]
+        self.assertEqual(self.simulate_projection(rows), "")
+        folder = self.collect(1) / "incidents"
+        meta = [p.read_text() for p in sorted(folder.glob("*/incident.meta"), key=str)]
+        self.assertEqual(len(meta), 2)
+        for mark in ("cause=aa_ping_timeout", "pre.aa_focus_release=1,", "post.aa_ping_wireless=1,",
+                     "post.aa_disconnect_retry=1,", "post.aa_focus_call_slow=1,",
+                     "post_aa_focus_call_slow_max_ms=4130", "post.aa_focus_reply=1,",
+                     "post.nav_thread_start=1,", "post.aa_receiver_stop=1,",
+                     "post.aa_player_destroy=1,", "post.projection_native_crash=1,",
+                     "post.aa_process_start=1,", "post.aa_connected=1,"):
+            self.assertIn(mark, meta[0])
+        self.assertIn("cause=projection_native_crash\ncomponent=aa\nsignal=sigsegv", meta[1])
+        self.assertIn("pre.aa_ping_timeout=1,", meta[1])
+        self.assertNotIn("3338613", "".join(meta))
+
+    def test_xrun_uses_typed_device_and_owner_without_arbitrary_text(self):
+        marker = "xrun v=2 active=1 card=0 pcm=12 sub=1 owner=mediaserver"
+        rows = [(150, "DanpungPCM", marker + " secret"),
+                (200, "DanpungPCM", marker.replace("mediaserver", "private")),
+                (250, "DanpungPCM", marker)]
+        self.assertEqual(self.simulate_projection(rows), "")
+        folder = self.collect(1) / "incidents"
+        meta, = [p.read_text() for p in folder.glob("*/incident.meta")]
+        self.assertIn("cause=pcm_xrun", meta)
+        self.assertIn("pcm_card=0\npcm_device=12\npcm_sub=1\npcm_owner=mediaserver\n", meta)
+        self.assertNotIn("secret", meta)
+        self.assertNotIn("private", meta)
+
     def test_incident_xrun_does_not_consume_video_or_crash_slots(self):
         rows = [(100, "DanpungPCM", "xrun v=1 active=0"),
                 (150, "DanpungPCM", "xrun v=1 active=1 unrecognized"),
@@ -996,6 +1126,33 @@ esac""")
         self.assertEqual(len(slots), 1)
         self.assertIn(b"cause=cp_screen_timeout", slots[0].read_bytes())
         self.assertNotIn(b"seq=33333", slots[0].read_bytes())
+
+    def test_bluetooth_native_fault_adds_only_class_and_boot_time_to_metadata(self):
+        proc = self.root / "proc/232"
+        proc.mkdir()
+        (proc / "cmdline").write_bytes(b"com.android.bluetooth\x00private")
+        rows = [(16000, "ActivityManager", "Start proc com.android.bluetooth for service test"),
+                (21900, "BTCMService", "<> mbtcmReceiver::: ACTION_STATE_CHANGED 12"),
+                (21900, "BTCMService", "<> mbtcmReceiver::: ACTION_STATE_CHANGED 12", 3),
+                (22970, "BTCMService", "Bluetooth Connection Manager Service is ready", 3),
+                (23000, "libc", "Fatal signal 11 (SIGSEGV) at 0xdeadbeef code=1 in tid 232 (private)", 7),
+                (23200, "ActivityManager", "Start proc com.android.bluetooth.other for service test"),
+                (23800, "ActivityManager", "Start proc com.android.bluetooth for service test")]
+        self.assertEqual(self.simulate_projection(rows), "")
+        slot = self.nemesis / "danpung-log/incidents/slot-0.cap"
+        data = slot.read_bytes()
+        self.assertIn(b"cause=projection_native_crash\ncomponent=bt\nsignal=sigsegv\n", data)
+        self.assertIn(b"boot_ms=", data)
+        # The OEM emits the adapter marker at both INFO and DEBUG for one transition.
+        for field in (b"pre.bt_process_start=1,", b"pre.bt_adapter_on=2,", b"pre.bt_service_ready=1,",
+                      b"post.bt_process_start=1,"):
+            self.assertIn(field, data)
+        # The existing filtered events record retains the fault address for
+        # comparison. The new incident metadata has no address or thread ID.
+        meta_size = int.from_bytes(data[24:28], "little")
+        self.assertGreater(meta_size, 0)
+        self.assertNotIn(b"deadbeef", data[28:28 + meta_size])
+        self.assertNotIn(b"private", data)
 
     def test_incident_managed_crash_is_private_and_does_not_trip_an_unrelated_fuse(self):
         folder = self.nemesis / "danpung-log/incidents"

@@ -12,9 +12,9 @@ import tempfile
 import tomllib
 import zipfile
 
-VERSION = "1.0.2-r7"
+VERSION = "1.0.3-r4"
 
-PACKAGE_VERSION = "1.0.2.7"
+PACKAGE_VERSION = "1.0.3.4"
 
 LABEL = "danpung-" + VERSION
 WAVE = VERSION
@@ -1567,10 +1567,10 @@ def check_livepatch_scripts(
             checked.append(name)
     return checked
 
-PUBLIC_SETTING_COUNT = 24
+PUBLIC_SETTING_COUNT = 30
 INTERNAL_SETTING_COUNT = 6
-RETIRED_SETTING_COUNT = 22
-CLEANUP_PROPERTY_COUNT = 53
+RETIRED_SETTING_COUNT = 24
+CLEANUP_PROPERTY_COUNT = 61
 
 
 def settings_contract(

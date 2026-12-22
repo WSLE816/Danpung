@@ -319,7 +319,7 @@ class NeevAx1FastTest(unittest.TestCase):
                 )
 
         name = f"Danpung_{fmt.VERSION}_NEEV_AX1_Fast_Install.zip"
-        self.assertEqual(name, "Danpung_1.0.2-r7_NEEV_AX1_Fast_Install.zip")
+        self.assertEqual(name, "Danpung_1.0.3-r4_NEEV_AX1_Fast_Install.zip")
         self.assertEqual(set(files), {name})
         outer = fmt.read_zip(files[name])
         self.assertEqual(set(outer), fmt.OUTER_INSTALL_MEMBERS)
@@ -327,8 +327,8 @@ class NeevAx1FastTest(unittest.TestCase):
         receipt = json.loads(outer["BUILD_RECEIPT.json"])
         self.assertIs(receipt["test_build"], True)
         self.assertEqual(receipt["build_tier"], "fast-test")
-        self.assertEqual(receipt["version"], "1.0.2-r7")
-        self.assertEqual(receipt["wave"], "1.0.2-r7")
+        self.assertEqual(receipt["version"], "1.0.3-r4")
+        self.assertEqual(receipt["wave"], "1.0.3-r4")
         self.assertEqual(receipt["vehicles"], ["neev", "ax1"])
         self.assertEqual(receipt["fast_delta_count"], 28)
         self.assertEqual(receipt["outer_sources"], 0)
@@ -602,7 +602,7 @@ class Neev040FastTest(unittest.TestCase):
             )
 
         name = f"Danpung_{fmt.VERSION}_NEEV_V040_Fast_Install.zip"
-        self.assertEqual(name, "Danpung_1.0.2-r7_NEEV_V040_Fast_Install.zip")
+        self.assertEqual(name, "Danpung_1.0.3-r4_NEEV_V040_Fast_Install.zip")
         self.assertEqual(set(files), {name})
         self.assertNotIn(fmt.SAFEMODE_NAME, files)
         outer = fmt.read_zip(files[name])

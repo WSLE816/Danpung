@@ -278,7 +278,7 @@ def link_history(directory):
 
 
 def execute(work, qemu, mode):
-    side = mode in ("cp37-view-areas", "arm-layout-latch", "arm-stale-leaf", "arm-overlap", "arm-caps-revoked", "arm-ax1-geometry", "arm-queue-stale", "arm-queue-expiry", "arm-f08-numeric")
+    side = mode in ("arm-panel-events", "cp37-view-areas", "arm-layout-latch", "arm-stale-leaf", "arm-overlap", "arm-caps-revoked", "arm-ax1-geometry", "arm-queue-stale", "arm-queue-expiry", "arm-f08-numeric")
     with tempfile.TemporaryDirectory(prefix="session-", dir=work) as session:
         directory = Path(session)
         if mode in ("arm-queue-stale", "arm-queue-expiry", "arm-f08-numeric"):

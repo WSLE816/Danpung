@@ -24,7 +24,7 @@ struct anchor { unsigned long long magic; unsigned abi, flags; const void *ctx; 
 static const void *slots[229], **env = slots;
 static const void *vm_slots[7], **vm = vm_slots;
 static int frames, exception, failed, want_cp, want_iap2, cp_class, iap2_class;
-static void *fn_cp[16], *fn_iap2[3];
+static void *fn_cp[19], *fn_iap2[3];
 
 static int get_env(void *machine, void **e, int version) {
     if (machine != &vm || version != JNI_VERSION) return -1;
@@ -44,13 +44,16 @@ static void *find(void *e, const char *name) {
 }
 static int register_methods(void *e, void *cls, const struct method *m, int n) {
     if (e != &env || !frames || exception) return -1;
-    if (cls == &cp_class && n == 16) {
-        for (int i = 0; i < 16; ++i) fn_cp[i] = m[i].fn;
+    if (cls == &cp_class && n == 19) {
+        for (int i = 0; i < 19; ++i) fn_cp[i] = m[i].fn;
         return strcmp(m[5].name, "nativeBindCarPlayCore") || strcmp(m[8].proto, "(I[B)I")
             || strcmp(m[12].name, "nativeUiSyncStep") || strcmp(m[12].proto, "(I[BII[B)I")
             || strcmp(m[13].name, "nativePrimaryTbt") || strcmp(m[13].proto, "(IIIIIIIII)I")
             || strcmp(m[14].name, "nativeDisplayFlags") || strcmp(m[14].proto, "()I")
-            || strcmp(m[15].name, "nativeProjectionWidth") || strcmp(m[15].proto, "(IIII)I");
+            || strcmp(m[15].name, "nativeProjectionWidth") || strcmp(m[15].proto, "(IIII)I")
+            || strcmp(m[16].name, "nativePanelEvent") || strcmp(m[16].proto, "(II)I")
+            || strcmp(m[17].name, "nativeDemoArchive") || strcmp(m[17].proto, "(I[B)I")
+            || strcmp(m[18].name, "nativeClimateLayout") || strcmp(m[18].proto, "([BII)I");
     }
     if (cls == &iap2_class && n == 3) {
         for (int i = 0; i < 3; ++i) fn_iap2[i] = m[i].fn;

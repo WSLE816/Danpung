@@ -1,10 +1,10 @@
-# 단풍 1.0.2-r7 기능별 구현과 관련 문서
+# 단풍 1.0.3-r4 기능별 구현과 관련 문서
 
-[프로젝트 소개](../../README.md) · [호스트별 개발 절차](../BUILD_HOSTS_KO.md) · [기술 문서 지도](README.md) · [릴리스 상세 기록](../changelogs/1.0.2-r7_DETAILS_KO.md)
+[프로젝트 소개](../../README.md) · [호스트별 개발 절차](../BUILD_HOSTS_KO.md) · [기술 문서 지도](README.md) · [릴리스 변경 기록](../CHANGELOG_KO.md)
 
-단풍 `1.0.2-r7`은 국내형 Gen5W V039·V040에 [Native 범용 설치본](native-dex-porter.md) 하나를 배포합니다. 아이오닉 6 V040과 기아 EV6 V040을 포함해 9개 조합에서 순정 파일로 복원 결과를 대조합니다. `libDWireless.so`는 [무선 연결 정책](connection-establishment.md)과 [CarPlay 주 안내 판정](packet-analysis.md#개발판의-carplay-주-안내-판정)을 처리합니다.
+단풍 `1.0.3-r4`는 국내형 Gen5W V039·V040에 [Native 범용 설치본](native-dex-porter.md) 하나를 배포합니다. 아이오닉 6 V040과 기아 EV6 V040을 포함해 9개 조합에서 순정 파일로 복원 결과를 대조합니다. `libDWireless.so`는 [무선 연결 정책](connection-establishment.md)과 [CarPlay 주 안내 판정](packet-analysis.md#개발판의-carplay-주-안내-판정)을 처리합니다.
 
-[정식 설치본 조립](../BUILD_HOSTS_KO.md#d-정식-출고)에는 `--native-release`를 지정합니다. 새로 설치하면 CarPlay 공조·테마는 켜지고(S2) 개발 모드와 로그는 꺼집니다. 업데이트하면 기존 공조·테마 선택을 유지합니다. 개발 모드도 켜는 실차 시험용 S2에는 `--native-test`를 사용합니다. 옵션을 생략하면 기존 Fast와 Universal을 조립합니다. 두 방식은 [비교 시험용](profiles-package.md#universal-test)으로 유지합니다.
+[정식 설치본 조립](../BUILD_HOSTS_KO.md#d-정식-출고)에는 `--native-release`를 지정합니다. 새로 설치하면 [공통 공조](climate-103.md)는 켜지고 개발 모드와 로그는 꺼집니다. 무선 CarPlay의 와이드 전체 화면에서 S2를 요청합니다. 업데이트 시 저장한 공통 공조 선택을 보존합니다. 실차 시험용은 `--native-test`로 조립합니다. 옵션을 생략하면 기존 Fast와 Universal을 조립합니다. 두 방식은 [비교 시험용](profiles-package.md#universal-test)으로 유지합니다.
 
 ## 차종별 기준
 
@@ -20,16 +20,16 @@
 
 표의 순정 열은 V039 기반 비교입니다. 각 구현의 출처와 패치 대상은 [변경 근거 원장](modifications/README.md)에서 추적할 수 있습니다. 등록된 프로필별 검증 결과와 실차에서 확인할 항목은 [검증 범위](../VERIFICATION_KO.md)를 참고하세요.
 
-| 영역 | 국내형 순정 V039 | 상위 프로젝트의 기여 | 단풍 `1.0.2-r7` 변경 및 추가 구현 |
+| 영역 | 국내형 순정 V039 | 상위 프로젝트의 기여 | 단풍 `1.0.3-r4` 변경 및 추가 구현 |
 |---|---|---|---|
 | **1. 설치·복구·호환** | 읽기 전용 순정 시스템, 무선 권한 XML과 차종별 설정 | NEMESIS 1.17.2 LivePatch의 `engine=exec`와 순정 KitKat 최적화기 | `lp-dex-porter`가 세대별 편집 규칙 7개를 적용해 앱 7개를 변환하고 `lp-native-porter`가 라이브러리 5개를 복원합니다. [패키지 계약](profiles-package.md) |
 | **2. 무선 AP·USB Wi-Fi** | 내장 Wi-Fi 미탑재 트림은 유선 프로젝션 전용 | 내장 `wlan0` 또는 특정 외부 핫스팟 중심 | 칩셋·패키지 비종속 **3-Class 범용 USB Wi-Fi**(`builtin` / `usb-wlan0` / 외부 `hostapd`+`DCore netlink-ap` 커널 증명, ACS 채널 역산), [`ApLease`](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/ApLease.java) `3,000 ms` 연결 정보와 프로퍼티·소켓 분리, 콜드부트 `PENDING → READY/STOCK` 경합·서비스 교체 세대 격리·iAP2 100칸 큐 가득 참 유한 재시도·무선 AA 스테일 피어 fail-closed 유휴 확인(`DanpungExistingAp`), 외부 AP CarPlay 테마 확장 |
 | **3. 듀얼폰 전환·통화·오디오** | 무선 전환·백그라운드 간섭 미고려, 무선 CP 중 `resetUSB()` VBUS 전원 리셋 발생, `J.a` `status=2` 선송출 레이스, `e/d` `CallStateUpdate` 루프 중 조기 송출 | 기본 무선 세션 및 `libCarPlayAudio.so` AAC/Opus 코덱 제안, 상류 `#16`/`#38` 검토 | 대칭 `AA ↔ CP` 듀얼폰 BT/SPP/공유 AP 보호(`SwitchCore.CP_AFTER_AA_END_MS=20 ms`·`J.b → J.p(2)` `bt.spp-thread-before-status`·SPP 쓰기 1회 재시도), **신규 페어링(`BOND_BONDING → BOND_BONDED`) iPhone 1회(90초) AA → CarPlay 자동 전환(`SwitchCore.freshTakeover`, 역순 도착 포함)**, `Bridge.sSession` `comp=4` `re-attach` 5초 보호, `0x11` → `0x1c` 안전한 정지, 무선 `resetUSB()` 건너뜀, `comp=5` 통화·곡명 서비스 재무장 및 `e/d` 루프 종료 후 **UUID별 통화 상태 격리·종료 후 대기 통화 보호**, `MainAudio` 비토글 자동 재생, 무선 CarPlay 화면 이어읽기 유예(`1,500 ms`), 디코더 오류 코드 `1..3` 필터(상류 `#16`), 콜드부트 첫 영상 `10.2초` 재시도·차량 개입 즉시 취소(`AutoCarPlay`), CarPlay 안내음 자동 보정·`cp_nav_db` 감쇄 및 `101`번 PCM 계측(`navpcm`) · 등록된 9개 프로필에서 일반 모드와 개발 모드 모두 **무선 연결 안정화** 설정을 제공합니다. 기본값은 켜짐이며 공조·테마와 독립적으로 다음 연결부터 반영합니다. |
 | **4. 무선 AA 핸드셰이크·오디오** | `ro.protocol.version=14` 고정(Major/Minor 역전, 5 GHz 채널 미명시, PCM 전용) | 표준 GPM 수신 경로 (`jni/1.4.1` 네이티브) | `ro.protocol.version=14` 유지(V039 `onAuthenticationResult` 부재에 따른 BT 페어링 파괴 안전 회피) + `WirelessExplorer` 정방향/5 GHz 채널 교정 + 무선 전용 **`AAC-LC`**(`ch=20, 21`) 추가 광고 + 무선 미디어 오디오 버퍼 `[기본]`/`[크게]`(`24`/`36` 프레임) |
-| **5. 계기판·HUD TBT·차선·AR** | 순정 내비 중심, GPM 회전·거리 분리 콜백, 457 m 고정 근접 구간 | `projection_tbt` 네이티브 브리지(`0x22` 레거시 차선) 및 상류 `#101` 지연 회전 검토 | `0x8006/0x8007` 원문 전송([`transport.S`](../../src/kr-aanav/transport.S) 16 KiB/CRC32), [`DanpungMainOwner`](../../src/kr-lanes/DanpungMainOwner.java) 쓰기 영수증, `350 m` 고정/속도 연동 AR 창 + `10..90` 주 막대 · `0..100` 옆 트랩 막대(인덱스 11), **CarPlay `item 10` 생략 구간 파생 TBT(`rawLeg`+`rawTrip`)·`0x5201`/`0x5202` 봉투 시각 직접 게이트·CP 상세차선 거리 라벨 원천 차단·잔류 회전 정리 강화(`clearOwnedTurnOutputs`+`250 ms` 유계 재시도) 및 양자화 반올림 보류 직후 정밀 거리 통과 소거(`DanpungCpStandard.finePassage()`, `cp39`)**, 상류 `#101` 정차 중 지연 `0x5202` 즉시 반영, CarPlay 곡 전환 빈 제목 `""`·일시 포커스 이탈 팝업 보존 및 자동 곡 전환 OFF 오탐 차단(`DanpungMediaPopup`), `comp=5` RG 재구독 · [주 안내 판정과 근접 회전 방향 보정](packet-analysis.md#개발판의-carplay-주-안내-판정) |
-| **6. Android Auto 공조(`Hero`)** | `CarControl`(서비스 13) 미지원, `1920×720 @ 240` / 캐스퍼 `800×465` AA 선언 고정 | `open-android-auto` 프로토콜 정의 참고 | **`DCore climate` + 독립 `DClimateBinder`(`dp-manager/DClimateBinder.jar`, 비공개 `socketpair` `DCB1`, `HKMC_DiPO` 및 `DCarPlay.off` 퓨즈 독립 · `WrapperInit` 계보 인증 · `WrapperMonitor` 타임아웃 내성 · 콜드부트 `backend=none` 재탐색 · `climbridge v=1`)** + **`USM` 및 비-USM 차량용 `BCM+VR` 이중 시트 백엔드(`climprobe v=1`)** + 표준 `CarControl`(`PRIMARY` 그룹·`STEERING_WHEEL_HEAT=289408269`·`IGNITION_STATE`·섭씨 `48`) + 20-슬롯 `0x8003` 증분 병합 + 직접 제어(`ops 23..32`) + **외기 온도 시트 전환(`18 °C`)·프리셋 `1..7`·`v2:` 커스텀 배치** + 와이드(12.3"/10.25") `216` DPI 독립 분리 + **캐스퍼 `SurfaceView` `1200×720 → 1280×720 MATCH_PARENT` 확장 & `1920×1080` (`16:9`, `1.5×`, `realDensity=276`) 풀스크린 슈퍼샘플링·싱글존 `SYNC` 가드** · [공조 전원과 자동 풍량 상태 구분](../../src/kr-lanes/DanpungCcProto.java) |
-| **7. CarPlay 공조·테마·표시** | DATC·USM·BCM·VR 서비스, 순정 디스플레이 | LIVI 공조·차량 상태·테마, DiPlay/xcertplay 표시 자료 | 일반 모드에서는 단일 스위치로 공조·테마를 함께 꺼 S0, 함께 켜 준비된 무선 세션의 S2를 요청합니다. 개발 모드에서만 공조·테마를 분리해 S1을 선택할 수 있습니다. 공통 화면 테마와 차량의 주야간 상태를 읽고, S2에서는 센터와 클러스터의 초기 자동 외관을 요청합니다. [차량 조명과 자동 전환](climate-theme.md#차량-조명에-따른-테마-전환) |
-| **8. 관리 앱·진단·로그** | 헤드유닛 Android 속성·커널 로그 | NEMESIS Manager 서비스 관리 | 관리 앱 v75와 DCore `102r7`을 사용합니다. [화면 언어와 무선 진단](manager-operations.md)을 확인하세요. 기본값은 `log=off`입니다. USB 저장은 한 개의 ZIP으로 묶으며, 직접 기록할 때는 Android Auto 원본도 들어갈 수 있습니다. [자료별 제보 방법](../ISSUE_REPORT_KO.md) |
+| **5. 계기판·HUD TBT·차선·AR** | 순정 내비 중심, GPM 회전·거리 분리 콜백, 457 m 고정 근접 구간 | `projection_tbt` 네이티브 브리지(`0x22` 레거시 차선) 및 상류 `#101` 지연 회전 검토 | `0x8006/0x8007` 원문 전송([`transport.S`](../../src/kr-aanav/transport.S) 16 KiB/CRC32), [`DanpungMainOwner`](../../src/kr-lanes/DanpungMainOwner.java) 쓰기 영수증, `350 m` 고정/속도 연동 AR 창 + `10..90` 주 막대 · `0..100` 옆 트랩 막대(인덱스 11), **CarPlay `item 10` 생략 구간 파생 TBT(`rawLeg`+`rawTrip`)·`0x5201`/`0x5202` 봉투 시각 직접 게이트·CP 상세차선 거리 라벨 원천 차단·잔류 회전 정리 강화(`clearOwnedTurnOutputs`+`250 ms` 유계 재시도) 및 양자화 반올림 보류 직후 정밀 거리 통과 소거(`DanpungCpStandard.finePassage()`, `cp39`)**, 상류 `#101` 정차 중 지연 `0x5202` 즉시 반영, CarPlay 곡 전환 빈 제목 `""`·일시 포커스 이탈 팝업 보존 및 자동 곡 전환 OFF 오탐 차단(`DanpungMediaPopup`), `comp=5` RG 재구독 · [AA 순정 차선 상태와 변경분 출력](guidance-rendering.md) · [추천 추정 ±50m와 저속 보정](guidance-filters.md) · [주 안내 판정과 근접 회전 방향 보정](packet-analysis.md#개발판의-carplay-주-안내-판정) |
+| **6. Android Auto 공조(`Hero`)** | `CarControl`(서비스 13) 미지원, `1920×720 @ 240` / 캐스퍼 `800×465` AA 선언 고정 | `open-android-auto` 프로토콜 정의 참고 | **`DCore climate` + 독립 `DClimateBinder`(`dp-manager/DClimateBinder.jar`, 비공개 `socketpair` `DCB1`, `HKMC_DiPO` 및 `DCarPlay.off` 퓨즈 독립 · `WrapperInit` 계보 인증 · `WrapperMonitor` 타임아웃 내성 · 콜드부트 `backend=none` 재탐색 · `climbridge v=1`)** + **`USM` 및 비-USM 차량용 `BCM+VR` 이중 시트 백엔드(`climprobe v=1`)** + 표준 `CarControl`(`PRIMARY` 그룹·`STEERING_WHEEL_HEAT=289408269`·`IGNITION_STATE`·섭씨 `48`) + 20-슬롯 `0x8003` 증분 병합 + 직접 제어(`ops 23..32`) + **[스마트 시트·핸들(공통 기준 `18 °C`), AA 분할 공조와 자동 맞춤](climate-103.md)** + 와이드(12.3"/10.25") `216` DPI 독립 분리 + **캐스퍼 `SurfaceView` `1200×720 → 1280×720 MATCH_PARENT` 확장 & `1920×1080` (`16:9`, `1.5×`, `realDensity=276`) 풀스크린 슈퍼샘플링·싱글존 `SYNC` 가드** · [공조 전원과 자동 풍량 상태 구분](../../src/kr-lanes/DanpungCcProto.java) |
+| **7. CarPlay 공조·테마·표시** | DATC·USM·BCM·VR 서비스, 순정 디스플레이 | LIVI 공조·차량 상태·테마, DiPlay/xcertplay 표시 자료 | 일반·개발 모드 모두 [공통 공조](climate-103.md)를 끄면 S0, 켜면 지원되는 무선 와이드 전체 화면에서 S2와 좌측 독을 요청합니다. S1은 테마 보호 시 가능한 상태입니다. [차량 앱](carplay-vehicle-demo.md)과 [음악 음량 팝업](carplay-music-panel.md)은 세션별 조건을 확인합니다. [차량 조명과 자동 전환](climate-theme.md#차량-조명에-따른-테마-전환) |
+| **8. 관리 앱·진단·로그** | 헤드유닛 Android 속성·커널 로그 | NEMESIS Manager 서비스 관리 | 관리 앱 v80과 DCore `103r4`를 사용합니다. [화면 언어와 무선 진단](manager-operations.md), [설정 백업과 복원](manager-103.md#내-설정-백업)을 확인하세요. 기본값은 `log=off`입니다. USB 저장은 한 개의 ZIP으로 묶으며, 직접 기록할 때는 Android Auto 원본도 들어갈 수 있습니다. [자료별 제보 방법](../ISSUE_REPORT_KO.md) |
 
 ---
 
@@ -49,7 +49,7 @@ flowchart LR
         DIPO["HKMC_DiPO + Iap2ServerApp + libiap2session/CarPlayCore/Audio/Utils (CP 소유자 · 테마/공조 클라이언트)"]
         DCORE["DCore climate + DClimateBinder (독립 공조 단일 서버 · 비공개 DCB1 socketpair)"]
         NAVI["HKMC_Navi_ExSL (naviDataGate · DanpungTrapBar)"]
-        MGR["DanpungManager.apk + dp-logd + dp-native-health (설정 24키와 내부 6키 · 진단 · 링 로그 · 여유 공간)"]
+        MGR["DanpungManager.apk + dp-logd + dp-native-health (설정 30키와 내부 6키 · 진단 · 링 로그 · 여유 공간)"]
     end
 
     subgraph OEM["현대·기아 순정 차량 서비스 (OEM Binder · 자체 CAN 송신 없음)"]
@@ -103,7 +103,7 @@ flowchart LR
 | **길안내 · 계기판** | [AA·CP 패킷 분석과 실제 출력 바이트](packet-analysis.md) · [차선 프레임·회전 렌더링](guidance-rendering.md) · [상태 전이·잔여거리·소유권·AR 막대](system-lifecycle.md) |
 | **무선 연결 · 전환 · 오디오** | [3-Class 무선 AP 제공자](wireless-provider.md) · [증상별 무선 연결 수정 총괄](connection-fixes.md) · [최초 연결·협상·재접속](connection-establishment.md) · [양방향 기기 전환(`AA ↔ CP`)](connection-handover.md) · [화면·오디오 복구 및 `AAC-LC` 버퍼](connection-audio-recovery.md) · [프로젝션 런타임 정책](projection-runtime.md) |
 | **공조 · 테마** | [AA `Hero` 공조(`CarControl`) · CarPlay 공조 · 테마 인터페이스](climate-theme.md) |
-| **관리 앱 · 설정 · 운영** | [관리 앱 · DCore 브리지 · 진단 로그](manager-operations.md) · [설정 24키와 내부 6키 · 은퇴 22키 · 정리 대상 53개](settings-reference.md) · [내부 저장공간 조사·비교](storage-inventory.md) |
+| **관리 앱 · 설정 · 운영** | [관리 앱 · DCore 브리지 · 진단 로그](manager-operations.md) · [설정 30키와 내부 6키 · 은퇴 24키 · 정리 대상 61개](settings-reference.md) · [내부 저장공간 조사·비교](storage-inventory.md) |
 | **포팅 · 빌드 · 연동 · 검증** | [차종 프로필과 LivePatch 패키지 계약](profiles-package.md) · [네이티브 어셈블리 포터](native-assembly-porter.md) · [CarPlay 오디오 포터·코덱 감사](native-audio-porter.md) · [빌드 툴체인 · 바이너리 재현](build-toolchain.md) · [HMG-API · JMK 연동 경계](integration-interfaces.md) · [시험별 입력·기대값·검증 한계](verification.md) |
 
 ### 3. 툴체인 · 외부 연동 · 네이티브 변경 근거

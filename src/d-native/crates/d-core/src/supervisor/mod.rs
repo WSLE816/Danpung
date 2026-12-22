@@ -6,6 +6,7 @@ pub(crate) use sample::scenario_snap;
 pub(crate) use storage::free_mib;
 mod conn;
 mod pcm;
+pub(crate) use pcm::Xrun;
 mod sample;
 mod stream;
 mod tbt;

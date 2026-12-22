@@ -193,11 +193,11 @@
       "target": "/system/app/HKMC_GPM.odex",
       "stop": "com.google.android.projection.sink",
       "stock_md5": "857a0bc2100c89ae81db9f09b4ddad67",
-      "out_md5": "a973c693640a8ec83edb826122ef69f8",
+      "out_md5": "053192943f850c19e4459d94a624428e",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "ac1e4e23c1ab04762239dbb1890b83b28d41cf780879b3df7538d02f05226ab2"
+      "output_sha256": "5eb4d5d3848a4e777e90de7c78083939f8cbb5e036488afb08314c7c090548f0"
     },
     {
       "index": 6,
@@ -207,11 +207,11 @@
       "target": "/system/app/HKMC_DiPO.odex",
       "stop": "com.daudio.app.dipo",
       "stock_md5": "70ac09efa2ee0db4c31df79b23460463",
-      "out_md5": "54bd537b0ccde6e20630adb1b2398864",
+      "out_md5": "14f1d1638dbcabd3bf32f546ae533efe",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "3eb345705f67609258f5a9e1274d09de0ad2cbe800a0135ff0e2772616d1f9a2"
+      "output_sha256": "210ba985bd7d6cc2226a21d913d0168f6a17519188d5820e5e02b819cb42c91d"
     },
     {
       "index": 7,
@@ -221,11 +221,11 @@
       "target": "/system/app/HKMC_Navi_ExSL.odex",
       "stop": "com.mnsoft.navi",
       "stock_md5": "d744dd0c57446003179b43890b15cc0e",
-      "out_md5": "88ca074f8be8c71c1dc337143cdce692",
+      "out_md5": "e5821358561b2366ee63c1943e284175",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "c28b3504ef205602f8a3771428772e415642baee21f01940f05a390757bc941a"
+      "output_sha256": "115be1cdaa74c5e261b20941fe92d236c203857dfaa825207fc6713cee15de78"
     },
     {
       "index": 8,

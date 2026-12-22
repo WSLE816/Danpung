@@ -15,8 +15,11 @@ final class DanpungLaneEstimate {
     private static final long SIMULTANEOUS = 250;
     private static final int COUNTDOWN_DRIFT_M = 20, CLEARANCE_M = 10, BRIDGED = 8;
     private static final long STEP_REFRESH_MS = 2000, BRIDGE_MS = 3500, NEXT_TICK_MS = 500;
-    private static String used, retired;
+    private static String used, usedReceipt, retired;
     private static int previousFamily;
+    // Choice 1 is a white through arrow before the maneuver; 5 is a
+    // confirmed straight maneuver at this junction.
+    private static final int STRAIGHT_TURN = 5;
     private static Reversal pending;
     private static boolean published;
     // Navi only. Both display() and the corresponding trace hold DanpungLane.class.
@@ -27,6 +30,8 @@ final class DanpungLaneEstimate {
     private static long matchedAt;
     private static int matchedStock, matchedPhone, matchedChoice, peakKmh;
     private static boolean matchedStopped;
+    private static long countdownAt;
+    private static int countdownPeak;
 
     private DanpungLaneEstimate() { }
 
@@ -40,7 +45,7 @@ final class DanpungLaneEstimate {
 
     static void publish(long epoch, long step, int family, boolean through, int meters, long measured,
                         int min, int max, String rev) {
-        if (DanpungStockLanes.mode() != 2 || family < 2 || family > 4 || meters <= 0 || measured <= 0) {
+        if (DanpungStockLanes.mode() != 2 || family < 1 || family > 4 || meters <= 0 || measured <= 0) {
             withdraw();
             return;
         }
@@ -62,9 +67,11 @@ final class DanpungLaneEstimate {
     }
 
     static void endJunction() {
+        traced = null;
+        countdownAt = countdownPeak = 0;
         forgetMatch();
         if (used != null) retired = used;
-        used = null;
+        used = usedReceipt = null;
         previousFamily = 0;
     }
 
@@ -157,7 +164,28 @@ final class DanpungLaneEstimate {
         return matchedChoice;
     }
 
-    /** Direction bits (S/R/L/U = 1/2/4/8). Zero protects unknown or already marked lanes. */
+    private static byte[] traced;
+    // The position hint for protected symbols is diagnostic only. Neither
+    // an opaque symbol nor its inferred direction may authorize a turn.
+    static void traceGeometry(byte[] layout) {
+        if (layout == null || layout.length < 67 || Arrays.equals(traced, layout)) return;
+        int count = DanpungLane.lanes(layout);
+        if (count < 1 || count > 16) return;
+        traced = layout.clone();
+        for (int lane = 0; lane < count; lane++) {
+            int at = 19 + 3 * lane, state = layout[3 + lane] & 255;
+            int a = layout[at] & 255, b = layout[at + 1] & 255, c = layout[at + 2] & 255;
+            int reason = DLanesCodec.stockRowReason(state, a, b, c);
+            int directions = ((1 << DLanesCodec.family(a)) | (1 << DLanesCodec.family(b))
+                    | (1 << DLanesCodec.family(c))) >>> 1;
+            if (reason == 2 || reason == 3) directions = lane + 1 == count ? 3 : 1;
+            DanpungLane.metric("stocknavi", "stockrow v=1 i=" + (lane + 1) + " n=" + count
+                    + " state=" + state + " a=" + a + " b=" + b + " c=" + c
+                    + " why=" + reason + " dirs=" + directions);
+        }
+    }
+
+    /** Direction bits (S/R/L/U = 1/2/4/8) for usable ordinary arrows. */
     static int choices(byte[] f) {
         return DLanesBridge.stockDirections(f);
     }
@@ -173,9 +201,12 @@ final class DanpungLaneEstimate {
         if (directions == 0 || !DanpungLane.stockFrame(displayed) || layout[1] != displayed[1]) return 0;
         boolean changed = false, through = false;
         for (int i = 0; i < DanpungLane.lanes(displayed); i++) {
+            int at = 19 + i * 3;
+            if (DLanesCodec.stockRowReason(layout[3 + i] & 255, layout[at] & 255,
+                    layout[at + 1] & 255, layout[at + 2] & 255) != 0) continue;
             int colour = displayed[3 + i] & 3;
             int direction = DLanesCodec.family(displayed[19 + 3 * i] & 255);
-            if (colour == 2) return direction;
+            if (colour == 2) return direction == DanpungLane.FAM_S ? STRAIGHT_TURN : direction;
             if (colour == 1 && direction == DanpungLane.FAM_S) through = true;
             if (layout[3 + i] != displayed[3 + i]) changed = true;
         }
@@ -216,19 +247,35 @@ final class DanpungLaneEstimate {
         int family = Integer.parseInt(f[6]), phone = Integer.parseInt(f[7]);
         int min = Integer.parseInt(f[9]), max = Integer.parseInt(f[10]);
         long measured = Long.parseLong(f[8]);
-        if (family < 2 || family > 4 || phone < 1 || phone > 10000000
+        if (family < 1 || family > 4 || phone < 1 || phone > 10000000
                 || min < -250 || max > 250 || min > 0 || max < 0 || measured <= 0 || measured > now
                 || now - measured > DanpungStockLanes.HOLD_MS || now - stockAt > DanpungStockLanes.HOLD_MS) return 0;
         String id = f[1] + ":" + f[2] + ":" + f[4] + ":" + f[5];
         if (id.equals(retired) || Long.parseLong(f[4]) <= 0 || Long.parseLong(f[5]) <= 0) return 0;
+        int split = id.lastIndexOf(':');
+        if (used != null && (split != used.lastIndexOf(':') || !id.regionMatches(0, used, 0, split))) {
+            // A new destination can reuse the exact OEM strip. Retire the old
+            // recommendation only after the new writer/epoch owns the main.
+            if (!paired || owner.stamp < measured || token.equals(usedReceipt)
+                    || !used.startsWith(f[1] + ":")) return 0;
+            endJunction();
+            first = null;
+        }
         String route = f[1] + ":" + f[2] + ":" + f[4] + ":" + family + ":" + f[11] + ":" + f[12]
                 + ":" + min + ":" + max;
         int speed = DanpungStandard.speedNow(now);
-        int flags = (paired ? DLanesBridge.PAIRED : 0) | (matchedStopped ? DLanesBridge.STOPPED : 0);
-        if (through && family != DanpungLane.FAM_U && used == null && (available & 1) != 0)
+        // Same sample and same physical strip. A lower speed must not
+        // resurrect it after passage. The native codec checks the bound.
+        if (stockAt != countdownAt || speed == 0) countdownPeak = 0;
+        countdownAt = stockAt;
+        countdownPeak = Math.max(countdownPeak, speed);
+        int flags = (paired ? DLanesBridge.PAIRED : 0) | (matchedStopped ? DLanesBridge.STOPPED : 0)
+                | (countdownPeak << 8);
+        if (through && used == null && (available & 1) != 0)
             flags |= DLanesBridge.ALLOW_THROUGH;
         if ((available & (1 << (family - 1))) != 0) flags |= DLanesBridge.ALLOW_TURN;
-        if (matchedChoice == family) flags |= DLanesBridge.SAME_TURN;
+        int choice = family == DanpungLane.FAM_S ? STRAIGHT_TURN : family;
+        if (matchedChoice == choice) flags |= DLanesBridge.SAME_TURN;
         // Both ages were checked against HOLD_MS before narrowing to 32 bits.
         int decision = DLanesBridge.compareJunction(stock, phone, (int) (now - stockAt),
                 (int) (now - measured), speed, min, max, flags);
@@ -241,18 +288,17 @@ final class DanpungLaneEstimate {
         if (decision != DLanesBridge.TURN) return 0;
         if (used != null && family != previousFamily) {
             // Both pairs must pass the normal receipt, geometry, distance and
-            // freshness checks. A new writer or route needs its own junction.
-            int split = used.lastIndexOf(':');
+            // freshness checks within the same route.
             if (first != null && now - first.measured > BRIDGE_MS) first = null;
-            if (speed <= 0 || owner.stamp < measured || split != id.lastIndexOf(':')
-                    || !id.regionMatches(0, used, 0, split)
+            if (speed <= 0 || owner.stamp < measured
                     || Long.parseLong(f[5]) <= Long.parseLong(used.substring(split + 1))
                     || !reversal(first, route, id, layout, stock, stockAt, phone, measured, owner.serial))
                 return 0;
         }
         used = id;
+        usedReceipt = token;
         previousFamily = family;
-        return confirm(route, id, stock, phone, now, speed, family);
+        return confirm(route, id, stock, phone, now, speed, choice);
     }
 
     static byte[] display(byte[] layout, int stock, long stockAt, long now) {

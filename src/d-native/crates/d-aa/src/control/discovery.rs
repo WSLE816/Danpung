@@ -6,7 +6,7 @@ use super::{
     catalog::{
         Layout, Limits,
         Pair::{self, *},
-        ACTUATORS, GLOBAL, SEAT,
+        available, GLOBAL, SEAT,
     },
     encode::Writer,
 };
@@ -66,8 +66,7 @@ fn group(w: &mut Writer<'_>, layout: &Layout, enabled: i32) -> Option<()> {
 
 fn related(pair: Pair, mask: i32) -> impl DoubleEndedIterator<Item = Pair> {
     // Read-only companions are not actuator positions, but still describe one area.
-    ACTUATORS
-        .into_iter()
+    available()
         .filter(move |p| p.mask() & mask != 0)
         .chain((mask == 0).then_some(pair))
 }
@@ -119,7 +118,7 @@ fn listed(layout: &Layout, pair: Pair) -> bool {
 /// heating on the same seat share one property even on opposite rails.
 pub(super) fn config_count(layout: &Layout) -> i32 {
     let base = if layout.has(Direction) { 3i32 } else { 2i32 };
-    base.saturating_add(ACTUATORS.into_iter().filter(|&pair| listed(layout, pair)).count() as i32)
+    base.saturating_add(available().filter(|&pair| listed(layout, pair)).count() as i32)
 }
 
 fn descriptor(w: &mut Writer<'_>, layout: &Layout, session: Session) -> Option<()> {
@@ -133,7 +132,7 @@ fn descriptor(w: &mut Writer<'_>, layout: &Layout, session: Session) -> Option<(
         }
     }
     // Emit a property once at its lowest declared slot. Areas are still listed separately.
-    for p in ACTUATORS.into_iter().rev() {
+    for p in available().rev() {
         if listed(layout, p) {
             w.message(1, |w| config(w, layout, p, session))?;
         }

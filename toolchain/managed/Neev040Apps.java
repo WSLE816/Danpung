@@ -516,6 +516,7 @@ public final class Neev040Apps {
         if ("HKMC_DiPO".equals(app)) {
             stockNeed.add("com/daudio/app/dipo/service/DipoService.smali");
             stockNeed.add("com/daudio/app/dipo/service/w.smali");
+            stockNeed.add("com/daudio/app/dipo/service/t.smali");
         } else if ("Bluetooth".equals(app)) {
             stockNeed.add("com/broadcom/bt/service/btcmservice/t.smali");
         } else if ("HKMC_GPM".equals(app)) {

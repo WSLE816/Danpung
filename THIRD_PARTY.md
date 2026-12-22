@@ -1,6 +1,6 @@
 # 저작자와 이용허락
 
-단풍 0.9.7-r4는 한국형 Gen5W 순정 V039 및 아이오닉 5·캐스퍼·투싼 하이브리드 V040에 적용하는 패치다. 순정 펌웨어와 OEM 서비스의 권리는 원저작자에게 있다. 단풍은 Bryan C Lieberman(VysseCodes)의 HMG Leafia Plus를 기반으로 하며 각 파일의 SPDX 식별자와 저작권 고지를 따른다. [GPL 전문](LICENSE) · [HMG Leafia Plus](https://github.com/VysseCodes/HMG-Leafia-Plus)
+단풍은 국내형 Gen5W용 패치다. [지원과 복원 검증 범위](docs/PORTING_KO.md)는 버전별로 관리한다. 순정 펌웨어와 OEM 서비스의 권리는 원저작자에게 있다. 단풍은 Bryan C Lieberman(VysseCodes)의 HMG Leafia Plus를 기반으로 하며 각 파일의 SPDX 식별자와 저작권 고지를 따른다. [GPL 전문](LICENSE) · [HMG Leafia Plus](https://github.com/VysseCodes/HMG-Leafia-Plus)
 
 | 출처 | 단풍에서의 역할과 표기 |
 | --- | --- |
@@ -8,6 +8,7 @@
 | NEMESIS · xwtk | 헤드유닛의 패키지 관리자와 LivePatch 실행 환경(`1.17.2+`) 및 `engine=dex` 지문 패커(`toolchain/chain/porter/`, `v1.17.2`, 커밋 `96fb4fd`)이다. 커뮤니티 패키지 Enable Wireless Features와 Turn-by-Turn Guidance for Phone Projection에서 가져온 부분과 `porter` 소스에는 원래의 AGPL-3.0이 적용된다. [AGPL 전문](LICENSES/AGPL-3.0.txt) · [NEMESIS](https://github.com/xwtk/hmg_nemesis) |
 | CarPlay Ultra-Lite · cp-climate contributors | 단풍은 GPL-3.0-or-later로 제공된 공조·테마 구현을 한국형 헤드유닛에 맞게 수정했다. 원본에서 파생된 파일에는 출처와 변경 표시가 있다. |
 | Copyright (C) shilapi [xcertplay] · Copyright (C) shihabal3amri [DiPlay] 및 기여자 | xcertplay에서 유래해 DiPlay에서 수정된 표시 치수, 이진 plist, 표시 속성과 진단 TLV를 Rust로 번역했다. 번역 코드 `third_party/diplay-derived/`에는 GNU GPL 제3판(GPL-3.0-only)이 적용된다. 이를 정적 링크한 `libDCarPlay.so`와 이를 포함하는 단풍 설치 USB ZIP 전체의 실효 배포 조건은 GPL-3.0-only이다. `src/d-native/`의 단풍 고유 소스 파일에는 GPL-3.0-or-later가 적용된다. [번역 고지](third_party/diplay-derived/NOTICE.md) · [파일별 출처](third_party/diplay-derived/PROVENANCE.tsv) |
+| OpenX Assets · Dogan Ulus · andikapratamaw | CarPlay 차량 데모의 아이오닉 5 이미지는 [2022 Hyundai Ioniq 5 Long Range RWD](https://github.com/vevalabs/openx-assets/tree/20261015/src/vehicles/hyundai_ioniq_5_2022)의 [공개 GLB](https://github.com/vevalabs/openx-assets/releases/tag/20261015)를 각도별로 렌더링하고 축소·색상 양자화한 결과다. © 2026 Dogan Ulus, © 2022 [andikapratamaw](https://sketchfab.com/3d-models/hyundai-ioniq-5-lowpoly-675e78311e8440d88714bd212cb7a8fb). [MPL-2.0](https://www.mozilla.org/MPL/2.0/) AND [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). 관리 앱의 정차용 3D 보기는 공개 GLB 원본을 변경 없이 포함한다. [Blender 원본과 메타데이터](https://github.com/vevalabs/openx-assets/tree/20261015/src/vehicles/hyundai_ioniq_5_2022)에서 소스를 받을 수 있다. [그림과 기능 설명](docs/technical/carplay-vehicle-demo.md) |
 | LIVI · Lasse Heitgres | CarPlay 차량 상태, 공조 및 테마의 기반이다. Copyright (C) 2025–2026 Lasse Heitgres. GPL-3.0-or-later와 제7조 (b)의 저작자 표시 조건이 적용된다. [LIVI](https://github.com/f-io/LIVI) |
 | Isaac Wisdom · W-Floyd · seogaemo | Isaac Wisdom은 CarPlay 회전 안내 인덱스 처리 수정에 기여했고 W-Floyd는 원 프로젝트를 도왔으며, seogaemo 등 커뮤니티 공개 자료를 참고했다. [Isaac Wisdom](https://github.com/isaacwisdom) · [W-Floyd](https://github.com/W-Floyd) |
 | Open-HMG · HMG-API · gen5w-Evergreen · enhanced.projection | 공개 동작 설명은 무선 연결 전환, 차량 호환성, 패치 검사 설계의 참고자료다. [Open-HMG](https://github.com/Open-HMG) · [HMG-API](https://github.com/Open-HMG/HMG-API) · [gen5w-Evergreen](https://github.com/zpoon/gen5w-Evergreen) |

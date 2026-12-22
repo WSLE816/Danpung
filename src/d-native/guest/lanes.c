@@ -26,7 +26,7 @@ static int available, nonnative_available = -1, refuse_registration;
 static int class_token, nonnative_token, pending, error;
 static int fail_get_region, fail_set_region;
 static int frames, pushes, pops, lookups, clears, registrations, writes;
-enum { METHOD_COUNT = 11 };
+enum { METHOD_COUNT = 12 };
 static int cp_work[18];
 static void *registered[METHOD_COUNT];
 static const void *slots[229], **env = slots;
@@ -79,10 +79,10 @@ static int register_methods(void *e, void *cls, const struct method *methods, in
     static const char *const names[] = {
         "nativeAbiVersion", "nativeEncodeLane", "nativeRecolourFrame", "nativeAaStepHint",
         "nativeEncodeAaFrame", "nativeEncodeCpFrame",
-        "nativeStockDirections", "nativeRenderJunction", "nativeCompareJunction", "nativeCpExits", "nativeCpLane"
+        "nativeStockDirections", "nativeRenderJunction", "nativeCompareJunction", "nativeCpExits", "nativeCpLane", "nativeStockState"
     };
     static const char *const signatures[] = {
-        "()I", "([BIIII)Z", "([BIIZ[B)I", "(III)I", "([BII[B)Z", "([BJI)Z", "([B)I", "([BI)Z", "(IIIIIIII)I", "([I)I", "([B[I)I"
+        "()I", "([BIIII)Z", "([BIIZ[B)I", "(III)I", "([BII[B)Z", "([BJI)Z", "([B)I", "([BI)Z", "(IIIIIIII)I", "([I)I", "([B[I)I", "(I[BIJ)I"
     };
     void *candidate[METHOD_COUNT];
     for (int j = 0; j < METHOD_COUNT; ++j) candidate[j] = 0;
@@ -249,6 +249,12 @@ static int call_junction(void) {
         decision(&env, &class_token, 30, 500, 10, 10, 0, -120, 80, 13) != 1 ||
         decision(&env, &class_token, 30, 39, 10, 3000, 60, -120, 80, 13) != -1 ||
         writes != before || error || pending) return 134;
+    output.length = source.length;
+    memcpy(output.bytes, source.bytes, source.length);
+    if (!render(&env, &class_token, &output, 5) || writes != before + 1 ||
+        output.bytes[3] != 14 || output.bytes[4] != 14 || output.bytes[80] != 0xa5 ||
+        error || pending) return 140;
+    before = writes;
     source.length = 66;
     if (directions(&env, &class_token, &source) || render(&env, &class_token, &source, 2) ||
         writes != before || error || pending) return 135;
@@ -433,6 +439,23 @@ static int call_registered(void) {
     source.length--;
     if (parse(&env, &class_token, &source, cp_work) != 6 || cp_work[0] || cp_work[1] ||
         cp_work[2] || cp_work[3] || writes != prior_writes + 2 || error) return 174;
+    int (*cache)(void *, void *, int, struct byte_array *, int, long long) = registered[11];
+    source.length = output.length = 81;
+    source.bytes[0] = 0xf1;
+    source.bytes[1] = 3;
+    source.bytes[3] = 1;
+    source.bytes[80] = 19;
+    if (!cache || cache(&env, &class_token, 0, 0, -1, 0) != 1 ||
+        cache(&env, &class_token, 1, &source, -1, 101) != 1 ||
+        cache(&env, &class_token, 2, 0, 70, 102) != 1 ||
+        cache(&env, &class_token, 5, &source, -1, 103) != 1 ||
+        cache(&env, &class_token, 4, &source, -1, 2103) != 0 ||
+        cache(&env, &class_token, 6, 0, -1, 2200) != 1 ||
+        cache(&env, &class_token, 3, &output, 70, 2201) != 1 ||
+        memcmp(source.bytes, output.bytes, 81) ||
+        cache(&env, &class_token, 4, &source, -1, 2202) != 1 ||
+        cache(&env, &class_token, 0, 0, -1, 2203) != 1 ||
+        cache(&env, &class_token, 3, &output, 70, 2204) != 0) return 175;
     if (frames || pushes != pops || pushes <= 1) return 124;
     return 0;
 }

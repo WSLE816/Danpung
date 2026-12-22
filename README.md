@@ -2,22 +2,23 @@
 
 단풍은 국내형 현대·기아 Gen5W 내비게이션에서 **무선 Apple CarPlay와 Android Auto**를 사용할 수 있게 하는 오픈소스 패키지입니다. 지원 차량에서는 스마트폰의 길안내와 추천 차선을 계기판과 HUD에서 확인하고, 지도를 보면서 화면 양쪽의 공조 버튼으로 온도를 조절할 수 있습니다.
 
-**[설치 파일 선택](#설치-파일-선택)** · **[설치·업데이트](docs/INSTALL_AND_SAFEMODE_KO.md)** · [1.0.2-r7 사용법](docs/USER_GUIDE_KO.md) · [안전 모드·복구](docs/INSTALL_AND_SAFEMODE_KO.md#71-안전-모드-전환-순정-부팅-및-복귀) · [1.0.2-r7 변경 사항](docs/CHANGELOG_KO.md#release-102r7)
+**[설치 파일 선택](#설치-파일-선택)** · **[설치·업데이트](docs/INSTALL_AND_SAFEMODE_KO.md)** · [1.0.3-r4 사용법](docs/USER_GUIDE_KO.md) · [안전 모드·복구](docs/INSTALL_AND_SAFEMODE_KO.md#71-안전-모드-전환-순정-부팅-및-복귀) · [1.0.3-r4 변경 사항](docs/CHANGELOG_KO.md#release-103r4)
 
 **[Android Auto 공조 ADB 명령](docs/ADB_KO.md)** · [켜기](docs/ADB_KO.md#켜기) · [끄기와 복구](docs/ADB_KO.md#끄기와-복구)
 
 **[오류·차종 제보](docs/ISSUE_REPORT_KO.md)** · [이메일](mailto:interseb@naver.com) · [순정 파일 추출 도구](#stock-extractor) · [차종 포팅](docs/PORTING_KO.md) · [개발과 기여](#개발과-기여)
 
-**[1.0.2-r7 정식판](https://github.com/WSLE816/Danpung/releases/tag/v1.0.2-r7)** · 국내형 Gen5W용 [Native 설치 ZIP과 SHA-256](#설치-파일-선택)을 받으세요. [순정 파일 대조 목록](#지원-차량)에는 V039·V040 아홉 조합이 있습니다. 다른 국내형 빌드도 같은 설치 파일로 호환성을 검사합니다.
+**[1.0.3-r4 정식판](https://github.com/WSLE816/Danpung/releases/tag/v1.0.3-r4)** · 국내형 Gen5W용 [Native 설치 ZIP과 SHA-256](#설치-파일-선택)을 받으세요. [순정 파일 대조 목록](#지원-차량)에는 V039·V040 아홉 조합이 있습니다. 다른 국내형 빌드도 같은 설치 파일로 호환성을 검사합니다.
 
-### 1.0.1에서 1.0.2로 달라진 점
+### 1.0.2에서 1.0.3으로 달라진 점
 
-- **순정 분할 화면에서** Android Auto와 CarPlay는 1920px 화면의 왼쪽 1280px를 사용합니다. 분할 설정을 바꾸면 다시 연결하세요. [화면과 공조가 달라지는 조건](docs/USER_GUIDE_KO.md#factory-split)
-- **같은 휴대전화가 돌아오면** 무선 연결과 이전 화면 복귀를 시도합니다. 통화나 후방 카메라 때문에 기다리는 경우는 [진단 → 연결](docs/USER_GUIDE_KO.md#return-check)에서 확인할 수 있습니다.
-- **열선과 통풍 버튼이 작동하지 않으면** [진단 → 공조](docs/USER_GUIDE_KO.md#seat-check)에서 좌석을 누르세요. 장착 사양과 현재 단계, AA와 CarPlay의 제어 조건을 따로 보여 줍니다.
-- **설치 상태가 ‘점검 필요’라면** [진단 → 무결성](docs/USER_GUIDE_KO.md#file-check)에서 LivePatch 적용 수와 파일별 비교 결과를 확인하세요.
-- **저속 도착 안내**를 개선했습니다. [도착 안내 유지](docs/USER_GUIDE_KO.md#도착-안내-유지)를 켜면 휴대전화가 안내를 일찍 마쳤을 때 차량 속도로 남은 거리를 보완합니다. 처음에는 꺼져 있습니다.
-- **차종과 버전에 따른 설치 판정**을 개선했습니다. 단풍이 순정 앱 7개를 각각 확인해 호환 규칙을 고릅니다. [검증한 조합과 설치 조건](docs/INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)
+- **공조를 함께 켜고 끌 수 있습니다.** [공통 설정 → 공조](docs/USER_GUIDE_KO.md#shared-climate)에서 Android Auto(AA) 공조와 CarPlay 공조·테마를 한 번에 선택하세요. 배치와 내 프리셋은 서비스별로 따로 보관합니다.
+- **와이드 차량에서 AA 분할 공조를 요청할 수 있습니다.** [분할 화면 공조 강제 요청](docs/USER_GUIDE_KO.md#factory-split)을 켜고 다시 연결하세요. 분할 화면 전용 배치와 DPI도 따로 정할 수 있습니다.
+- **내 차에 맞게 공조 버튼을 배치합니다.** 차량이 알려 준 장비로 배치 초안을 만들고, [스마트 시트와 스마트 핸들](docs/USER_GUIDE_KO.md#shared-climate)을 추가할 수 있습니다. 외기 온도에 따라 핸들 열선과 MAX A/C 중 먼저 표시할 버튼을 고릅니다.
+- **AA 안내 중 현재 교차로와 다음 회전을 구분합니다.** [추천 추정](docs/USER_GUIDE_KO.md#계기판-차선)의 거리 오차 기준을 ±50m로 넓혔습니다. 같은 차선 그림의 반복 전송을 줄이고 [도로명 변경 시 안내 거리와 막대](docs/USER_GUIDE_KO.md#aa-길안내-필터)가 함께 유지되도록 했습니다.
+- **CarPlay 공조와 테마가 함께 켜지면** 하단 버튼이 겹치는 현상을 줄이기 위해 좌측 독을 요청합니다. [차량 앱에서 아이오닉 5 보기](docs/USER_GUIDE_KO.md#vehicle-demo)는 주차 중에 체험할 수 있습니다.
+- <strong>[길안내 집중 모드](docs/USER_GUIDE_KO.md#미디어와-화면-테마)</strong>를 켜면 회전 직전 자동으로 바뀐 곡의 팝업을 보류합니다. 직접 넘긴 곡은 평소처럼 표시합니다. [CarPlay S2](docs/technical/carplay-music-panel.md)에서 음악을 들을 때는 음량 표시가 두 겹으로 뜨지 않도록 차량 팝업을 조절합니다.
+- <strong>[설정을 USB에 백업](docs/USER_GUIDE_KO.md#settings-backup)</strong>하고 복원할 차이를 미리 확인할 수 있습니다. [진단 → 이번 연결의 적용 결과](docs/USER_GUIDE_KO.md#session-features)에서 영상 크기와 공조 상태를 확인하세요.
 
 [연결 설정과 업데이트 시 달라지는 점](docs/CHANGELOG_KO.md) · [화면 크기별 안내](docs/USER_GUIDE_KO.md#화면-크기별-보기) · [정식판과 시험본](docs/USER_GUIDE_KO.md#native-trial)
 
@@ -29,7 +30,7 @@
 
 운전석과 동승석 온도를 화면 양쪽에서 조절하고 왼쪽 도크에서 앱을 전환할 수 있습니다. 아이오닉 5 와이드 화면 예시이며 지도는 가렸습니다.
 
-**CarPlay 공조와 Ultra 테마**는 iOS 26 이상, 지원 차량, 무선 연결, 1920×720 전체 화면이 필요합니다. 유선·순정 분할·일반 화면에서는 순정 모드(S0)를 사용합니다. 전체 화면으로 다시 연결하면 저장한 배치를 사용할 수 있습니다. 무선 연결 안정화는 자동 적용되며 블루투스 연결은 차량이 관리합니다.
+**CarPlay 공조와 Ultra 테마**는 공통 공조 켜짐, iOS 26 이상, 지원 차량, 무선 연결, 1920×720 전체 화면이 필요합니다. 유선·순정 분할·일반 화면에서는 순정 모드(S0)를 사용합니다. 공통 공조를 켜고 무선 전체 화면으로 다시 연결하면 저장한 배치를 사용할 수 있습니다. 실제 화면은 iPhone이 결정합니다.
 
 [단풍 앱 → CarPlay](docs/USER_GUIDE_KO.md#carplay)에서 현재 모드와 화면 조건을 확인하세요. 화면 배율과 안내 음량을 조절하고 지원되는 화면에서는 공조 버튼을 편집할 수 있습니다.
 
@@ -39,11 +40,11 @@
 
 **시엘로 레이아웃 · 라이트 테마**에서 지도와 음악을 보며 양쪽 공조 버튼을 사용할 수 있습니다. 왼쪽 위 빨간 버튼과 흰 점 하나는 운전석 열선 1단을 뜻합니다. [기존 공조 레일 화면도 보기](docs/images/aa-climate-hero.png)
 
-차량 사양에 따라 온도, 시트 열선·통풍, 핸들 열선 등을 지도 옆에 배치할 수 있습니다. 단풍은 Android Auto에 6.1과 공조를 자동으로 요청합니다. **무선 연결만 사용할 때는 ADB 설정이 필요 없습니다.** 공조 레일을 표시하려면 [스마트폰 설정](docs/ADB_KO.md#켜기)을 확인하세요.
+차량 사양에 따라 온도, 시트 열선·통풍, 핸들 열선 등을 지도 옆에 배치할 수 있습니다. 단풍은 Android Auto 6.1을 요청하고 [공통 공조](docs/USER_GUIDE_KO.md#shared-climate)를 켜면 공조도 요청합니다. **무선 연결만 사용할 때는 ADB 설정이 필요 없습니다.** 공조 레일을 표시하려면 [스마트폰 설정](docs/ADB_KO.md#켜기)을 확인하세요.
 
 ### 단풍 앱 · Android Auto 설정
 
-![단풍 관리 앱의 주간 화면. Android Auto 오디오 버퍼와 화면 밀도, 순정 분할 폭, 추천 차선 추정 예시](docs/images/day-auto.png)
+![관리 앱의 주간 Android Auto 설정. 순정 분할 화면 공조와 분할 화면 밀도를 선택하는 화면](docs/images/day-auto.png)
 
 [Android Auto 설정](docs/USER_GUIDE_KO.md#android-auto)에서 화면 밀도와 오디오 버퍼를 조정하고 공조 버튼을 배치할 수 있습니다. **스마트 시트**는 바깥 기온에 따라 열선과 통풍 중 어느 버튼을 먼저 보여 줄지 정합니다. [같은 설정의 야간 화면](docs/images/auto.png)
 
@@ -56,12 +57,12 @@
 
 ## 설치 파일 선택
 
-[**1.0.2-r7 릴리스의 Assets**](https://github.com/WSLE816/Danpung/releases/tag/v1.0.2-r7)에서 아래 두 파일을 받으세요.
+[**1.0.3-r4 릴리스의 Assets**](https://github.com/WSLE816/Danpung/releases/tag/v1.0.3-r4)에서 아래 두 파일을 받으세요.
 
 | 다운로드 | 용도 |
 |---|---|
-| [`Danpung_1.0.2-r7_Native_Install.zip`](https://github.com/WSLE816/Danpung/releases/download/v1.0.2-r7/Danpung_1.0.2-r7_Native_Install.zip) | 모든 대상 차종에 공통으로 쓰는 설치·업데이트 파일 |
-| [`SHA256SUMS`](https://github.com/WSLE816/Danpung/releases/download/v1.0.2-r7/SHA256SUMS) | 설치 ZIP을 USB에 풀기 전 PC에서 확인할 SHA-256 |
+| [`Danpung_1.0.3-r4_Native_Install.zip`](https://github.com/WSLE816/Danpung/releases/download/v1.0.3-r4/Danpung_1.0.3-r4_Native_Install.zip) | 모든 대상 차종에 공통으로 쓰는 설치·업데이트 파일 |
+| [`SHA256SUMS`](https://github.com/WSLE816/Danpung/releases/download/v1.0.3-r4/SHA256SUMS) | 설치 ZIP을 USB에 풀기 전 PC에서 확인할 SHA-256 |
 
 이전에 Native, Fast, Universal 중 어느 방식을 사용했어도 **새 Native 설치 ZIP 한 개**로 업데이트하세요. 단풍이 각 앱의 구조를 두 세대의 규칙과 대조합니다. 파일명에 `_Test_`가 들어가면 시험본입니다.
 
@@ -85,11 +86,11 @@
 1. **현재 설치 상태를 확인합니다.** 구형 단풍 `0.8.0` 계열이나 구형 Leafia 사용자는 [순정 복원이 필요한 경로](docs/INSTALL_AND_SAFEMODE_KO.md#1-내-차-상태에-맞는-설치-경로-찾기)를 먼저 따르세요.
 2. **NEMESIS 1.17.2 이상**을 설치하거나 업데이트한 뒤 헤드유닛을 한 번 재부팅합니다. 내장 Wi-Fi가 없다면 [USB Wi-Fi 준비 사항](docs/INSTALL_AND_SAFEMODE_KO.md#24-무선-연결용-usb-wi-fi-준비-내장-wi-fi-미탑재-차량)을 확인하세요.
 3. **빈 FAT32 USB 최상위에 설치 ZIP 하나만** 압축 해제합니다. GitHub의 `Source code` 압축 파일과 관리 앱 APK는 설치 USB로 사용할 수 없습니다.
-4. 정차 상태에서 [설치 절차](docs/INSTALL_AND_SAFEMODE_KO.md)를 따릅니다. 설치가 끝날 때까지 전원을 끄거나 USB를 분리하지 마세요. 설치 후 NEMESIS에는 `1.0.2.7`로 표시됩니다.
+4. 정차 상태에서 [설치 절차](docs/INSTALL_AND_SAFEMODE_KO.md)를 따릅니다. 설치가 끝날 때까지 전원을 끄거나 USB를 분리하지 마세요. 설치 후 NEMESIS에는 `1.0.3.4`로 표시됩니다.
 
 ## 연결과 복구
 
-- **첫 연결과 설정** · [무선 연결 확인표](docs/CONNECTION_CHECK_KO.md)와 [관리 앱 사용법](docs/USER_GUIDE_KO.md)을 참고하세요. 이전 버전에서 공조를 껐거나 AA 1.6을 선택했어도 이번 버전의 공통 연결 설정을 사용합니다. [업데이트 후 유지되는 설정](docs/USER_GUIDE_KO.md#native-trial)
+- **첫 연결과 설정** · [무선 연결 확인표](docs/CONNECTION_CHECK_KO.md)와 [관리 앱 사용법](docs/USER_GUIDE_KO.md)을 참고하세요. 공통 공조는 기본으로 켜집니다. 와이드 분할 화면의 AA 공조는 별도로 켜야 합니다. [업데이트 후 유지되는 설정](docs/USER_GUIDE_KO.md#native-trial)
 - **진단 기록** — 관리 앱의 **기록 → USB 저장**을 사용하세요. 공개 이슈에는 원본 로그와 차량·기기 식별 정보를 올리지 마세요.
 
 ## 공용 안전 모드 USB
@@ -125,7 +126,7 @@
 
 ## 개발과 기여
 
-[Native 범용 설치본의 조립·검증](docs/technical/native-dex-porter.md) · [새 설치와 기본값 복원](docs/USER_GUIDE_KO.md#native-trial) · [변경 기록](docs/CHANGELOG_KO.md) · [검증 범위](docs/VERIFICATION_KO.md#r5-scope)
+[Native 범용 설치본의 조립·검증](docs/technical/native-dex-porter.md) · [새 설치와 기본값 복원](docs/USER_GUIDE_KO.md#native-trial) · [변경 기록](docs/CHANGELOG_KO.md) · [검증 범위](docs/VERIFICATION_KO.md)
 
 [기여 방법](CONTRIBUTING.md) · [작업 시작 순서](AGENTS.md#새-작업-시작) · [Windows · Linux · macOS 빌드](docs/BUILD_HOSTS_KO.md) · [구현과 아키텍처](docs/technical/PROJECT_GUIDE_KO.md) · [다른 차종 포팅](docs/PORTING_KO.md)
 
@@ -138,5 +139,7 @@ Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
 단풍은 Bryan C Lieberman(VysseCodes)의 **HMG Leafia Plus**를 기반으로 하며 xwtk의 **NEMESIS**, CarPlay Ultra-Lite/LIVI, open-android-auto/aasdk의 공개 자료를 사용하거나 참고했습니다. 차량 공조에는 순정 서비스를 사용하며 자체 CAN 프레임을 송신하지 않습니다.
 
 단풍 자체 코드는 `GPL-3.0-or-later`입니다. DiPlay와 상류 xcertplay 파생 코드를 정적으로 연결한 `libDCarPlay.so`와 이를 포함한 설치 USB ZIP에는 `GPL-3.0-only`가 적용됩니다. 전체 대응 소스는 같은 버전·커밋의 공개 저장소에서 제공합니다.
+
+차량 앱 데모에 사용한 아이오닉 5 모델과 각도별 이미지의 [제작자·라이선스 및 원본](THIRD_PARTY.md)을 확인할 수 있습니다.
 
 [저작자 및 라이선스 상세](THIRD_PARTY.md) · [출처 고지](NOTICE.md) · [GNU GPL v3 전문](LICENSE) · [GNU AGPL v3 전문](LICENSES/AGPL-3.0.txt)

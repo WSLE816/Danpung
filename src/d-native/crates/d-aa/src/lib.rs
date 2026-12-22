@@ -32,7 +32,11 @@ mod protobuf;
 mod receiver;
 #[cfg(any(target_os = "android", test))]
 mod tbt_tap;
+mod route;
+use route::{native_near_turn, native_route_delta};
 mod turn;
+mod sink;
+use sink::native_sink_counts;
 
 #[cfg(target_os = "android")]
 const BUILD: u64 = u64::from_le_bytes(*b"DAA097r3");
@@ -85,6 +89,7 @@ unsafe extern "system" fn native_climate_exchange(
 d_kitkat_rt::jni_registry! {
     "kr/danpung/dnative/DAaBridge", methods, METHOD_COUNT => [
         (native_abi_version, "nativeAbiVersion", "()I"),
+        (native_sink_counts, "nativeSinkCounts", "()J"),
         (native_bind_auto_receiver, "nativeBindAutoReceiver", "()I"),
         (native_climate_exchange, "nativeClimateExchange", "(III[I)Z"),
         (native_primary_tbt, "nativePrimaryTbt", "(IIIIIIIII)I"),
@@ -106,6 +111,8 @@ d_kitkat_rt::jni_registry! {
         (native_control_info, "nativeControlInfo", "([I)[I"),
         (native_nav_shape, "nativeNavShape", "(I[B)[I"),
         (native_control_session, "nativeControlSession", "([I[II)[I"),
+        (native_route_delta, "nativeRouteDelta", "(IIIIIIII)I"),
+        (native_near_turn, "nativeNearTurn", "(IIIIII)I"),
     ],
 }
 

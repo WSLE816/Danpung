@@ -390,7 +390,12 @@ impl Range {
 }
 
 impl Slot {
-    fn members(&self, index: usize, scratch: &mut [u8]) -> io::Result<Vec<Member>> {
+    fn members(
+        &self,
+        index: usize,
+        scratch: &mut [u8],
+        timeline: &mut super::audio::Timeline,
+    ) -> io::Result<Vec<Member>> {
         if self.seq == 0 || self.identity.2 > BUDGET {
             return Err(bad());
         }
@@ -414,7 +419,12 @@ impl Slot {
             remaining = remaining.checked_sub(len).ok_or_else(bad)?;
             let mut prefixes = Vec::with_capacity((len as usize).div_ceil(CHUNK));
             let legacy = self.header.starts_with(LEGACY);
+            let watch = super::audio::include(name);
+            let mut lines = super::audio::Lines::default();
             let (member_sha, crc) = scan(&self.file, offset, len, scratch, |bytes, hash| {
+                if watch {
+                    lines.feed(timeline, bytes);
+                }
                 if legacy {
                     sha.update(bytes);
                 }
@@ -566,7 +576,8 @@ pub(super) fn stage(base: &Path, exp: &mut Export) -> io::Result<()> {
     }
     let mut scratch = vec![0; CHUNK];
     for slot in slots {
-        let parts = match slot.members(exp.incidents.len(), &mut scratch) {
+        let mut observed = super::audio::Timeline::default();
+        let parts = match slot.members(exp.incidents.len(), &mut scratch, &mut observed) {
             Ok(p) if previous != Some(slot.seq) => p,
             Ok(_) => return Err(bad()),
             Err(e)
@@ -583,6 +594,8 @@ pub(super) fn stage(base: &Path, exp: &mut Export) -> io::Result<()> {
             Err(e) => return Err(e),
         };
         previous = Some(slot.seq);
+        // Do not publish observations from a corrupt or incomplete capsule.
+        exp.timeline.merge_incident(observed);
         exp.files.extend(parts);
         exp.incidents.push(slot);
     }
@@ -668,6 +681,27 @@ mod tests {
     }
 
     #[test]
+    fn audio_timeline_only_includes_verified_incidents() {
+        let base = Base::new();
+        let mut data = local_data(1);
+        data[4] = b"06-02 10:00:00.100 sess v=1 proto=cp ev=audio why=wait_status a=-6709 b=102 c=1 w=-\n".to_vec();
+        base.open().publish(&data).unwrap();
+        let mut exp = Export::new().unwrap();
+        stage(&base.0, &mut exp).unwrap();
+        assert!(exp.timeline.render().unwrap().contains("! cp_wait_6709"));
+        let slot = base.open().slot(0).unwrap().unwrap();
+        let mut content = fs::read(base.open().dir.join(name(0))).unwrap();
+        let last = content.last_mut().unwrap();
+        *last ^= 1;
+        drop(slot);
+        fs::write(base.open().dir.join(name(0)), content).unwrap();
+        let mut exp = Export::new().unwrap();
+        stage(&base.0, &mut exp).unwrap();
+        assert!(exp.timeline.render().is_none());
+        assert_eq!(exp.unsafe_files, 1);
+    }
+
+    #[test]
     fn ten_committed_slots_rotate_across_reopens_and_reject_incomplete_replacements() {
         let base = Base::new();
         for i in 1..=27 {
@@ -693,7 +727,9 @@ mod tests {
         assert!(!d.join(TEMP).exists());
         for s in base.open().list().unwrap() {
             let mut buf = vec![0; CHUNK];
-            let members = s.members(0, &mut buf).unwrap();
+            let members = s
+                .members(0, &mut buf, &mut super::super::audio::Timeline::default())
+                .unwrap();
             for (m, want) in members.iter().zip(local_data(s.seq as u32)) {
                 assert_eq!(
                     read_member(m, std::slice::from_ref(&s), &mut buf).unwrap(),

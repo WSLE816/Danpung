@@ -631,7 +631,7 @@ mod jni_contract {
         methods: *const NativeMethod,
         count: i32,
     ) -> i32 {
-        if PENDING.get() || FRAMES.get() != 1 || methods.is_null() || count != 11 {
+        if PENDING.get() || FRAMES.get() != 1 || methods.is_null() || count != 12 {
             fault("RegisterNatives contract");
             return -1;
         }

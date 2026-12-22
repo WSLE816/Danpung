@@ -481,20 +481,24 @@ impl Policy {
         self.lightweight_s0_active(wireless) && self.dock() != Dock::Auto
     }
 
-    /// S1/S2 `/info` `viewAreas`(상태바·공조 슬롯)와 기능 SETUP `VIEW_AREAS`(bit 2)가 함께 따르는 단일 판정.
-    /// 명시 독(개발 모드 Bottom/Left)은 그 가장자리, 자동 독은 와이드(1920×720)만 하단(1)이며 컴팩트(캐스퍼)는
-    /// 둘 다 생략한다. SETUP이 /info보다 먼저 올 수 있으므로 /info 픽셀이 아닌 DCP2 정책(ax1 표지·화면 폭)만 본다.
-    pub fn themed_view_area_edge(&self) -> Option<u64> {
-        match self.dock() {
+    /// 와이드 S2에서는 하단 공조와 독이 겹치지 않도록 독을 운전석 쪽으로 고정한다.
+    /// S2 요청이 S1으로 내려갈 수 있으므로 실제 모드로 판단하고 저장한 독 위치는 바꾸지 않는다.
+    pub(crate) fn session_dock(&self, mode: Mode) -> Dock {
+        if mode == Mode::S2 && self.wide_receiver() { Dock::Left } else { self.dock() }
+    }
+
+    /// S1/S2 `/info` `viewAreas`와 기능 SETUP `VIEW_AREAS`(bit 2)가 함께 따르는 판정.
+    pub fn themed_view_area_edge(&self, mode: Mode) -> Option<u64> {
+        match self.session_dock(mode) {
             Dock::Auto => (!self.is_ax1(Pixels { width: 0, height: 0 })).then_some(1),
             dock => dock.status_bar_edge(),
         }
     }
 
-    /// S1/S2 입구에서 승인할 기능 비트. `themed_view_area_edge()`가 없으면 `VIEW_AREAS`를 뺀다.
+    /// S1/S2 입구에서 승인할 기능 비트. `themed_view_area_edge(mode)`가 없으면 `VIEW_AREAS`를 뺀다.
     pub fn themed_feature_mask(&self, mode: Mode) -> u8 {
         let mask = mode.feature_mask();
-        if self.themed_view_area_edge().is_some() {
+        if self.themed_view_area_edge(mode).is_some() {
             mask
         } else {
             mask & !VIEW_AREAS
@@ -930,6 +934,12 @@ impl SessionLatch {
         Some(self.features)
     }
 
+    /// A requested S2 identity alone does not grant the optional vehicle page.
+    #[cfg(any(test, target_os = "android"))]
+    pub(crate) fn vehicle_demo_authorized(&self, requested: bool) -> bool {
+        requested && self.mode == Mode::S2 && self.accepts_port(7130) && self.accepts_port(7132)
+    }
+
     pub fn accepts_port(&self, port: u16) -> bool {
         if !self.negotiated {
             return false;
@@ -1209,7 +1219,10 @@ mod tests {
         assert_eq!((session.magic, session.version), (0x4450_4c34, 4));
         assert_eq!(session.on_info(&p, true, true), Mode::S2);
         assert!(!session.accepts_port(7130));
+        assert!(!session.vehicle_demo_authorized(true), "requested S2 before negotiation");
         assert_eq!(session.on_setup(Some(&p), true, Some(15)), Some(15));
+        assert!(!session.vehicle_demo_authorized(false));
+        assert!(session.vehicle_demo_authorized(true));
         assert_eq!(session.mode().active_mask(), 0x0d);
         for port in [7130, 7131, 7132, 7135] {
             assert!(session.accepts_port(port));
@@ -1221,6 +1234,7 @@ mod tests {
         assert_eq!(session.on_setup(Some(&p), true, Some(13)), Some(5));
         assert_eq!(session.mode().active_mask(), 1);
         assert!(session.accepts_port(7130) && session.accepts_port(7131));
+        assert!(!session.vehicle_demo_authorized(true), "S1 still has VS but lost ALT_SCREEN");
         assert!(!session.accepts_port(7132) && !session.accepts_port(7135));
         assert_eq!(session.on_info(&p, true, true), Mode::S1);
         assert_eq!(session.on_setup(Some(&p), true, Some(15)), Some(5));

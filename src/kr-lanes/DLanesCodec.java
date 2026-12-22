@@ -14,7 +14,16 @@ public final class DLanesCodec {
         {1, 3, 7, 0x2f, 0x31, 0x35}
     };
 
-    // Java fallback when the native module is off, absent or fused.
+    // Java fallback and diagnostic mirror of the native row classifier.
+    public static int stockRowReason(int state, int a, int b, int c) {
+        if ((state & 0xc0) != 0) return 3; // OEM symbol flags
+        if (a == 0 && b == 0 && c == 0) return 4;
+        if (!knownGroup(a, b, c)) return 2;
+        int white = c != 0 ? 21 : b != 0 ? 5 : 1;
+        if (state == white) return 0;
+        return (state & 3) != 0 && (state & ~(white * 3)) == 0 ? 1 : 5;
+    }
+
     static int stockDirections(byte[] f) {
         if (f == null || f.length < 67 || (f[0] & 255) != 0xf1) return 0;
         int count = f[1] & 255, pockets = f[2] & 255;
@@ -25,23 +34,35 @@ public final class DLanesCodec {
         for (int lane = 0; lane < count; lane++) {
             int at = 19 + lane * 3;
             int a = f[at] & 255, b = f[at + 1] & 255, c = f[at + 2] & 255;
-            if (f[3 + lane] != (c != 0 ? 21 : b != 0 ? 5 : 1) || !knownGroup(a, b, c)) return 0;
-            mask |= (1 << family(a)) | (1 << family(b)) | (1 << family(c));
+            int reason = stockRowReason(f[3 + lane] & 255, a, b, c);
+            if (reason == 1 || reason == 5) return 0;
+            if (reason == 0) mask |= (1 << family(a)) | (1 << family(b)) | (1 << family(c));
         }
         return mask >>> 1;
     }
 
     static boolean renderJunction(byte[] layout, int choice, byte[] out) {
-        if (choice < 1 || choice > 4 || (stockDirections(layout) & (1 << (choice - 1))) == 0
-                || recolourFrame(layout, choice, 2, choice != 1, out) <= 0) return false;
-        if (choice == 1) return true;
+        int target = choice == 5 ? 1 : choice;
+        if (target < 1 || target > 4 || out == null || layout == null || out.length != layout.length
+                || (stockDirections(layout) & (1 << (target - 1))) == 0) return false;
+        System.arraycopy(layout, 0, out, 0, layout.length);
         for (int lane = 0; lane < (out[1] & 255); lane++) {
-            int state = out[3 + lane] & 255;
-            if ((state & 3) != 1 || ((state >> 2) & 3) != 2 && ((state >> 4) & 3) != 2) continue;
             int at = 19 + 3 * lane;
-            out[3 + lane] = 2;
-            out[at] = (byte) (choice == 2 ? 3 : choice == 3 ? 7 : 5);
-            out[at + 1] = out[at + 2] = 0;
+            int a = layout[at] & 255, b = layout[at + 1] & 255, c = layout[at + 2] & 255;
+            if (stockRowReason(layout[3 + lane] & 255, a, b, c) != 0) continue;
+            if (family(a) != target && (family(b) == target || family(c) == target)) {
+                write(out, lane, 2, target == 2 ? 3 : target == 3 ? 7 : 5, 0, 0);
+            } else {
+                int state = 0;
+                for (int slot = 0; slot < 3; slot++) {
+                    int code = layout[at + slot] & 255;
+                    if (code != 0) {
+                        int colour = family(code) != target ? 3 : choice == 1 ? 1 : 2;
+                        state |= colour << (2 * slot);
+                    }
+                }
+                out[3 + lane] = (byte)state;
+            }
         }
         return true;
     }
@@ -50,8 +71,10 @@ public final class DLanesCodec {
                                int min, int max, int flags) {
         if (stock <= 0 || phone < 1 || phone > 10000000 || stockAge < 0 || stockAge > 600000
                 || phoneAge < 0 || phoneAge > 600000 || min < -250 || min > 0 || max > 250 || max < 0
-                || (flags & ~31) != 0) return DLanesBridge.UNRELIABLE;
-        boolean passed = kmh > 0 && ((long) phoneAge * kmh >= phone * 3600L || (long) stockAge * kmh >= stock * 3600L);
+                || (flags & ~0x1ff1f) != 0 || (flags >>> 8) == 511) return DLanesBridge.UNRELIABLE;
+        int stockSpeed = Math.max(kmh, flags >>> 8);
+        boolean passed = kmh > 0 && ((long) phoneAge * kmh >= phone * 3600L
+                || (long) stockAge * stockSpeed >= stock * 3600L);
         if (passed && (flags & DLanesBridge.STOPPED) == 0) return DLanesBridge.UNRELIABLE;
         if ((flags & DLanesBridge.PAIRED) == 0 || kmh != 0 && (phoneAge > 10000 || stockAge > 2500))
             return DLanesBridge.BRIDGE_AGE;
@@ -60,12 +83,12 @@ public final class DLanesCodec {
         long delta = ((long) phone - stock) * 3600L - skew * Math.max(kmh, 0);
         int coarse = (phone >= 1000 ? 100 : 0) + (stock >= 1000 ? 100 : 0);
         boolean delayed = kmh > 0 && phoneAge > 2500;
-        long margin = (35 + coarse) * 3600L + (delayed ? phoneAge * 144L : 0L);
+        long margin = (50 + coarse) * 3600L + (delayed ? phoneAge * 144L : 0L);
         if (delta > margin && (flags & DLanesBridge.ALLOW_THROUGH) != 0) return DLanesBridge.THROUGH;
         if (coarse != 0 || delta < min * 3600L || delta > max * 3600L) return DLanesBridge.NO_MATCH;
-        if (!delayed && (flags & DLanesBridge.ALLOW_TURN) != 0 && Math.abs(delta) <= 25 * 3600L)
+        if (!delayed && (flags & DLanesBridge.ALLOW_TURN) != 0 && Math.abs(delta) <= 50 * 3600L)
             return DLanesBridge.TURN;
-        if ((flags & DLanesBridge.SAME_TURN) != 0 && Math.abs(delta) <= 45 * 3600L) return DLanesBridge.BRIDGE_DRIFT;
+        if ((flags & DLanesBridge.SAME_TURN) != 0 && Math.abs(delta) <= 70 * 3600L) return DLanesBridge.BRIDGE_DRIFT;
         return DLanesBridge.NO_MATCH;
     }
 

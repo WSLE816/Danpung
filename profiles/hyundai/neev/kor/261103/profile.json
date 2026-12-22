@@ -193,11 +193,11 @@
       "target": "/system/app/HKMC_GPM.odex",
       "stop": "com.google.android.projection.sink",
       "stock_md5": "1e7d0da395b983d8c05a8c4df9f74898",
-      "out_md5": "af90d790053a181ede8dca6cef70d7ef",
+      "out_md5": "4d7ef14260b8dc939f25339841932367",
       "pkg_delta": "patches/HKMC_GPM.1e7d0da3.lpd",
-      "delta_sha256": "7be4ce259d33d15fc1383b2e75f3c563bbdc110cc425b9f55a18acb2d63c9aa3",
+      "delta_sha256": "7226c853ca435be0b733c441a240afa2c976836a6f153d81f4bc7218ab3221ef",
       "optional": false,
-      "output_sha256": "75e7d59f08fd3e27f7de6cd635db6c4f06cb988d7bc6eea6f8535741b4cbf7e0"
+      "output_sha256": "33c40b91162318dcc6e7a7fb713ea68a0883be20ecf42c23e37434bfc9bb1fb3"
     },
     {
       "index": 6,
@@ -207,11 +207,11 @@
       "target": "/system/app/HKMC_DiPO.odex",
       "stop": "com.daudio.app.dipo",
       "stock_md5": "68149781ee02dda1bb1fd3ee5d9f999a",
-      "out_md5": "c4b43dd2989506eac1643b1cc028cd35",
+      "out_md5": "e19344f024b2c86b5120340fec1ece03",
       "pkg_delta": "patches/HKMC_DiPO.68149781.lpd",
-      "delta_sha256": "d43a697261b05d898f882820bb283137b00621a2a005a2887a62d32bbd3889d5",
+      "delta_sha256": "c527058051f23b3440fd00f0673809496365751935f38149735cc1bb099cca3c",
       "optional": false,
-      "output_sha256": "32ccf96deac819348fc682839cc5b72fa7e4be83356010c6fcf82d7dd3f6a8ca"
+      "output_sha256": "90d7d19c5db138a6fc3946f22f56835bc8528e9ccfecad6b05f0d8b61766049c"
     },
     {
       "index": 7,
@@ -221,11 +221,11 @@
       "target": "/system/app/HKMC_Navi_ExSL.odex",
       "stop": "com.mnsoft.navi",
       "stock_md5": "a894e2e5f4e2c298ee5d528e1d7471fc",
-      "out_md5": "29c947e3893bc8946cda12cd45d88875",
+      "out_md5": "bd1757523c8d4fa391349470c9709377",
       "pkg_delta": "patches/HKMC_Navi_ExSL.a894e2e5.lpd",
-      "delta_sha256": "e71954dd864a52252407948417eee5c35913a1a3d0a327bd8241a9ef91155c31",
+      "delta_sha256": "670a7c03d397f021b4b28299802a864e2c47e58bf5a7b3ba008c88e25eb11c5d",
       "optional": false,
-      "output_sha256": "0ab250349be67c4c3e0a14e7913ed50e43924602bee660336733105ddb8e8b61"
+      "output_sha256": "7c62abfd832d7a0d2d6a8e2592a2c0d538b6879dd59c21fa64b36b29771ecef8"
     },
     {
       "index": 8,
@@ -313,5 +313,5 @@
     }
   ],
   "reference": false,
-  "package_version": "1.0.2.7"
+  "package_version": "1.0.3.4"
 }

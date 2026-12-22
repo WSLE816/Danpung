@@ -8,8 +8,8 @@ import static kr.danpung.manager.UiText.t;
  * snapshot. A selected or edited preset is deliberately not the applied one. */
 final class GuidancePreview {
     static final int UNKNOWN = -1, OFF = 0, FACTORY = 1, ESTIMATE = 2;
-    final int lanes, tunnel, arrival;
-    final boolean paired, longGap, diagonal, match;
+    final int lanes, tunnel, arrival, smart, focus, popup, splitClimate;
+    final boolean paired, longGap, diagonal, match, climate;
     final RoutePreset policy;
     private final boolean draft;
 
@@ -19,6 +19,11 @@ final class GuidancePreview {
         String selection = status.get("aa_stock_lanes", "");
         lanes = "estimate".equals(selection) ? ESTIMATE : "on".equals(selection) ? FACTORY
                 : "off".equals(selection) ? OFF : UNKNOWN;
+        smart = status.number("aa_seat_c", UNKNOWN);
+        focus = toggle(status,"nav_focus");
+        popup = toggle(status, "media_auto_popup");
+        climate = status.on("projection_climate");
+        splitClimate = climate ? toggle(status,"aa_split_cc") : OFF;
         tunnel = toggle(status, "tunnel_guide");
         arrival = toggle(status, "arrival_hold");
         int[] v = policy == null ? null : policy.values;
@@ -40,6 +45,8 @@ final class GuidancePreview {
 
     boolean ready(int scene) {
         switch (scene) {
+            case SMART: return !climate || (smart >= 0 && smart <= 35);
+            case FOCUS: return focus != UNKNOWN;
             case SPLIT: return true;
             case TUNNEL: return tunnel != UNKNOWN;
             case CRAWL:
@@ -59,10 +66,27 @@ final class GuidancePreview {
 
     String caption(int scene) {
         if (!ready(scene)) return t("설정을 확인한 뒤 예시가 표시됩니다.", "Waiting for confirmed settings.");
+        if (!climate && (scene == SMART || scene == SPLIT))
+            return t("공조 꺼짐 · 공통 설정에서 공조를 켜고 휴대전화를 다시 연결하면 저장한 설정이 적용됩니다.",
+                    "Climate off · Turn climate on in General and reconnect your phone to use the saved settings.");
         switch (scene) {
+            case SMART:
+                return t("스마트 핸들 배치 예시  ·  외기 ", "Smart wheel example  ·  Below ") + smart
+                        + t("°C 미만은 열선, 이상은 MAX A/C를 표시합니다. 스마트 시트도 같은 기준으로 열선과 통풍을 전환합니다.",
+                            "°C the button shows wheel heat, otherwise MAX A/C. Smart seats use the same threshold for heat or ventilation.");
+            case FOCUS:
+                // Focus mode only holds back automatic popups. They start off.
+                if (popup == OFF) return t("자동 곡 전환 팝업 꺼짐 · 공통 설정에서 팝업과 길안내 집중 모드를 함께 켜면 회전 직전과 경고 중에만 자동 팝업을 숨깁니다.",
+                    "Automatic track popups off · Turn on both popups and Navigation focus in General to hide them only near turns and during alerts.");
+                return focus == 1 ? t("길안내 집중 켜짐 · 회전 직전과 경고 중에는 자동 곡 전환 팝업을 숨깁니다. 직접 넘긴 곡은 표시합니다.",
+                    "Focus on · Automatic track popups are hidden near turns and during alerts. Manual skips still show.")
+                    : t("길안내 집중 꺼짐 · 회전 직전에도 자동 곡 전환 팝업을 표시합니다. 직접 넘긴 곡도 표시합니다.",
+                    "Focus off · Automatic track popups also appear near turns. Manual skips show too.");
             case SPLIT:
-                return t("1920×720 예시  ·  파란색은 휴대전화, 주황색은 순정 화면입니다. 분할 설정을 바꾸면 다시 연결하세요.",
-                        "1920×720 example  ·  Blue shows the phone, orange the car. Reconnect after changing split screen in the car.");
+                if (splitClimate == 1) return t("AA 분할 공조 켜짐 · 파란색 휴대전화 화면에 공조를 요청합니다. 휴대전화에 따라 보이지 않을 수 있습니다. CarPlay는 순정 모드입니다.",
+                    "AA split climate on · Controls are requested in the blue phone area. Some phones may hide them. CarPlay stays in stock mode.");
+                return t("AA 분할 공조 꺼짐 · Android Auto에서 분할 화면 공조를 켜고 다시 연결하면 파란색 휴대전화 화면에 공조를 요청합니다. CarPlay는 순정 모드입니다.",
+                        "AA split climate off · Turn on split-screen climate under Android Auto and reconnect to request controls in the blue phone area. CarPlay stays in stock mode.");
             case TUNNEL:
                 return tunnel == OFF
                         ? t("꺼짐 · 이 예시에서는 정차 중에도 휴대전화가 남은 거리를 줄입니다. 단풍은 그 값을 그대로 표시합니다.",

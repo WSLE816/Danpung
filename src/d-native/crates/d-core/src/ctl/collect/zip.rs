@@ -10,7 +10,8 @@ fn member_name(path: &Path) -> io::Result<&str> {
     let valid = match name.split('/').next().unwrap_or("") {
         "incidents" => incidents::safe_label(path),
         "seg" | "spool" | "nemesis" => name.contains('/'),
-        "sysinfo.txt" | "REPORT.txt" | "collect-trace.txt" | "storage-tree.tsv" => !name.contains('/'),
+        "sysinfo.txt" | "REPORT.txt" | "collect-trace.txt" | "storage-tree.tsv"
+        | "audio-timeline.txt" => !name.contains('/'),
         _ => false,
     };
     if !valid || name.len() > u16::MAX as usize || name.split('/').any(|part| {
@@ -496,7 +497,8 @@ mod tests {
         assert!(entries(&root.0).is_empty());
         assert_eq!(member_name(Path::new("storage-tree.tsv")).unwrap(), "storage-tree.tsv");
         assert!(member_name(Path::new("incidents/i00000000000000000001/events.txt")).is_ok());
-        for path in ["incidents/private", "incidents/i1/events.txt",
+        assert!(member_name(Path::new("audio-timeline.txt")).is_ok());
+        for path in ["audio-timeline.txt/other", "audio-timeline.txt.bak", "incidents/private", "incidents/i1/events.txt",
                      "incidents/i00000000000000000001/raw.bin", "seg/../REPORT.txt", "seg//event", "/seg/event", "seg/a\\b", "before/a", "sysinfo.txt/a", "storage-tree.tsv/a"] {
             assert!(member_name(Path::new(path)).is_err(), "{path}");
         }

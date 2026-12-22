@@ -121,27 +121,30 @@ unsafe fn main_area(c: &CoreCtx, display: Cf) -> Cf {
 }
 
 /// `info_first`: 0 기능 SETUP이 먼저 입구를 정한 세션(실차 순서), 1 /info가 먼저 정한 세션(ifst).
-pub unsafe fn info(c: &CoreCtx, info: Cf, mode: Mode, policy: &Policy, info_first: u32) {
+pub unsafe fn info(c: &CoreCtx, info: Cf, kind: Catalog, policy: &Policy, info_first: u32) -> bool {
     let (api, k) = (&c.api, &c.keys);
     // SAFETY: info is a live dictionary. Count and read only checked arrays.
     let (d, area, panels, display_count) = unsafe {
         let displays = (api.get)(info, k.displays);
         let d = first(c, displays);
-        if !api.is_dict(d) { return; }
+        if !api.is_dict(d) { return false; }
         let count = |a| if api.is_array(a) { (api.array_count)(a).max(0) as u32 } else { 0 };
         let area = main_area(c, d);
         (d, api.is_dict(area).then_some(area), count((api.get)(info, k.display_panels)), count(displays))
     };
     // SAFETY: number is only used for checked display or area dictionaries.
     let number = |o, key| unsafe { api.int(o, key).unwrap_or(0).clamp(0, 99_999_999) as u32 };
-    let theme = u32::from(mode == Mode::S2);
-    let bytes = if theme == 1 { Catalog::Ultra.bytes().len() } else { Catalog::Standard.bytes().len() };
+    let theme = u32::from(kind != Catalog::Standard);
+    let bytes = kind.bytes().len();
+    let width = number(d, k.width_pixels);
+    let height = number(d, k.height_pixels);
     record(b"danpung-cpc.info", b".danpung-cpc.info.tmp", &[
         2, bytes as u32, panels, u32::from(area.is_some()),
         area.map_or(9, |a| number(a, k.status_bar_edge)),
-        number(d, k.width_pixels), number(d, k.height_pixels), number(d, k.width_mm), number(d, k.height_mm),
+        width, height, number(d, k.width_mm), number(d, k.height_mm),
         display_count, u32::from(policy.mode == Mode::S2), theme, theme, 0, 2, theme, 0, info_first.min(1),
     ]);
+    crate::panel::wide_reply(theme == 1, width, height)
 }
 
 /// `danpung-cpc.diplay` v1: `1 <mode> <wpx> <hpx> <wmm> <hmm> <scale_pct> <edge> <fps> <nav_db>\n`.
@@ -265,7 +268,7 @@ fn request_counts() -> Option<[u32; 4]> {
     (sent <= seen && result <= 6).then_some([1, seen, sent, result])
 }
 
-pub fn setup(offer: Option<u8>, accepted: Option<u8>, mode: Mode) {
+pub fn setup(offer: Option<u8>, accepted: Option<u8>, mode: Mode) -> bool {
     let bits = u32::from(accepted.unwrap_or(0));
     let enabled = u32::from(mode != Mode::S0);
     let theme = u32::from(mode == Mode::S2);
@@ -277,6 +280,7 @@ pub fn setup(offer: Option<u8>, accepted: Option<u8>, mode: Mode) {
         if enabled == 0 { 2 } else { 3 }, theme, if theme == 1 { 1 } else if enabled == 0 { 2 } else { 4 },
         u32::from(persisted), u32::from(offer.is_some()), known, seen, sent, result,
     ]);
+    persisted
 }
 
 pub fn streams(values: &[u32; 10]) {

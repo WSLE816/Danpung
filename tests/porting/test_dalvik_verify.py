@@ -1371,7 +1371,7 @@ class JniBindingTest(unittest.TestCase):
                 (owner, "nativeEncodeAaFrame", "([BII[B)Z"), (owner, "nativeEncodeCpFrame", "([BJI)Z"),
                 (owner, "nativeStockDirections", "([B)I"), (owner, "nativeRenderJunction", "([BI)Z"),
                 (owner, "nativeCompareJunction", "(IIIIIIII)I"), (owner, "nativeCpExits", "([I)I"),
-                (owner, "nativeCpLane", "([B[I)I")]
+                (owner, "nativeCpLane", "([B[I)I"), (owner, "nativeStockState", "(I[BIJ)I")]
         flags = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_NATIVE
         carplay = "Lkr/danpung/dnative/DCarPlayBridge;"
         aa = "Lkr/danpung/dnative/DAaBridge;"
@@ -1434,10 +1434,15 @@ class JniBindingTest(unittest.TestCase):
         iap2 = "Lkr/danpung/dnative/DIap2Bridge;"
         from d_native.elf import JNI_ROWS
         rows = list(JNI_ROWS[dso])
-        split_at = 16
-        self.assertEqual(rows[split_at - 3], (carplay, "nativePrimaryTbt", "(IIIIIIIII)I"))
-        self.assertEqual(rows[split_at - 2:split_at], [(carplay, "nativeDisplayFlags", "()I"),
-                         (carplay, "nativeProjectionWidth", "(IIII)I")])
+        # The first iAP2 registration delimits the complete DiPO table.
+        # Check the precise tail below so declarations cannot silently migrate.
+        split_at = next(i for i, row in enumerate(rows) if row[0] == iap2)
+        self.assertEqual(rows[13], (carplay, "nativePrimaryTbt", "(IIIIIIIII)I"))
+        self.assertEqual(rows[14:split_at], [(carplay, "nativeDisplayFlags", "()I"),
+                         (carplay, "nativeProjectionWidth", "(IIII)I"),
+                         (carplay, "nativePanelEvent", "(II)I"),
+                         (carplay, "nativeDemoArchive", "(I[B)I"),
+                         (carplay, "nativeClimateLayout", "([BII)I")])
         self.assertEqual([row[0] for row in rows], [carplay] * split_at + [iap2] * 3)
         typo = ("Lkr/danpung/dnative/DIap2Brigde;", "nativeStop", "()V")
         flags = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_NATIVE

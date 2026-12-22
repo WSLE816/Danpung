@@ -28,10 +28,6 @@ extern "C" {
     fn lstat(path: *const c_char, buf: *mut Stat) -> c_int;
     fn fstat(fd: c_int, buf: *mut Stat) -> c_int;
     pub(super) fn __system_property_get(name: *const c_char, out: *mut c_char) -> c_int;
-    // Bionic KitKat ARM sem_t is a 32-bit count. Its lifetime is the receiver process.
-    fn sem_init(sem: *mut u32, shared: c_int, count: u32) -> c_int;
-    fn sem_wait(sem: *mut u32) -> c_int;
-    fn sem_post(sem: *mut u32) -> c_int;
 }
 
 fn boot_ms() -> u64 {
@@ -163,7 +159,7 @@ static LINK: Spin<State> = Spin::new(State {
     flags: 0,
 });
 static WORKER: AtomicU32 = AtomicU32::new(0);
-static PERMIT: AtomicU32 = AtomicU32::new(0);
+static PERMIT: sys::Permit = sys::Permit::new();
 const RUNNING: u32 = 0;
 const PARKED: u32 = 1;
 const CHANGED: u32 = 2;
@@ -173,8 +169,7 @@ static WAKE: AtomicU32 = AtomicU32::new(RUNNING);
 // Producers post outside LINK. The permit survives a race with sem_wait entry.
 fn wake_worker() {
     if WAKE.swap(CHANGED, Ordering::AcqRel) == PARKED {
-        // SAFETY: only the worker can publish PARKED, after successful sem_init.
-        unsafe { sem_post(PERMIT.as_ptr()); }
+        PERMIT.post();
     }
 }
 // ARMv7 포인터와 세대를 한 원자 값으로 읽어 회전 중 서로 다른 세대가 섞이지 않는다.
@@ -306,6 +301,36 @@ impl State {
     }
 }
 
+impl State {
+    /// A key for equality only. Never dereferenced, retained or exported to Java.
+    fn ready_screen(&self) -> usize {
+        if self.page != 0 && self.flags == (SCREEN_BOUND | SCREEN_FRAME)
+            && self.stream != 0 && self.now.screen != 0 && !self.now.closed
+            && self.now.session == self.offered
+        {
+            self.offered
+        } else {
+            0
+        }
+    }
+}
+
+pub(super) fn ready_screen() -> usize {
+    LINK.with(|t| t.ready_screen())
+}
+
+/// A changed mapping, receiver or stream can revoke a valid picture even
+/// without a matching END. Post only after committing and releasing LINK.
+fn update_screen<R>(update: impl FnOnce(&mut State) -> R) -> R {
+    let (result, changed) = LINK.with(|t| {
+        let before = t.ready_screen();
+        let result = update(t);
+        (result, before != t.ready_screen())
+    });
+    if changed { crate::panel::notify(crate::panel::CHANGE); }
+    result
+}
+
 fn offer(session: usize, wireless: bool) {
     if session == 0 {
         return;
@@ -318,13 +343,13 @@ fn offer(session: usize, wireless: bool) {
         // SAFETY: lstat borrows a live path and the writable stat buffer.
         .filter(|path| unsafe { lstat(path.as_ptr(), &mut stat) } == 0)
         .and_then(|_| stat.page_id());
-    if id.is_some() && LINK.with(|t| {
+    if id.is_some() && update_screen(|t| {
         if t.page_id != id { return false; }
         t.offered_session(session, wireless);
         true
     }) { return; }
     let mapped = id.and_then(|_| path.as_ref().and_then(open_page));
-    let old = LINK.with(|t| {
+    let old = update_screen(|t| {
         let old = t.page;
         if old != 0 && id.is_some() {
             t.publish(SCREEN_CLOSED);
@@ -348,7 +373,7 @@ unsafe fn begin(session: usize) {
     }
     let at = sys::now_ms();
     let start = boot_ms();
-    LINK.with(|t| {
+    update_screen(|t| {
         if t.owner(session).is_some() {
             return;
         }
@@ -392,7 +417,7 @@ unsafe fn begin(session: usize) {
 }
 
 fn bind(session: usize, screen: usize) {
-    LINK.with(|t| {
+    update_screen(|t| {
         if let Some(s) = t.owner(session) {
             s.screen = screen;
             if screen != 0 && session == t.offered {
@@ -486,7 +511,7 @@ fn low_power_selected(key: usize, offered: bool, prefer_tcp: bool) -> bool {
 fn end(key: usize, cause: EndCause, error: i32) {
     let at = sys::now_ms();
     let end_time = boot_ms();
-    let ending = LINK.with(|t| {
+    let ending = update_screen(|t| {
         let slot = if cause == EndCause::SessionDied {
             t.matching(|s| key != 0 && key == s.server && s.session != 0 && !s.closed)
         } else {
@@ -530,7 +555,7 @@ unsafe fn teardown_entry(session: usize) {
 
 unsafe fn teardown_done(context: usize, whole: bool) {
     let end_time = boot_ms();
-    let ending = LINK.with(|t| {
+    let ending = update_screen(|t| {
         let Some(s) = t.matching(|s| context != 0 && context == s.context && !s.closed) else { return 0 };
         let session = s.session;
         if let Some(d) = s.diag.as_mut() {
@@ -561,22 +586,37 @@ unsafe fn teardown_done(context: usize, whole: bool) {
     }
 }
 
+/// # Safety
+/// The OEM frame callback owns a live screen with the two header fields
+/// at offsets 56 and 60 for the duration of this synchronous call.
 unsafe fn delivered(screen: usize, status: i32) {
-    // OEM 완료 지점은 설정 패킷·복호 오류도 처리한다. 수용된 영상 본문만 인정한다.
-    if status != 0 || screen == 0 { return; }
-    // SAFETY: the active frame callback holds the screen through both
-    // metadata reads. Do not retain a pointer to any payload.
-    let video = unsafe { *(screen as *const u8).add(60) == 0 && word(screen, 56) != 0 };
-    if !video { return; }
-    LINK.try_with(|t| {
-        if t.offered != 0 && t.now.session == t.offered && t.now.screen == screen && t.flags == SCREEN_BOUND {
-            t.publish(SCREEN_BOUND | SCREEN_FRAME);
+    if screen == 0 { return; }
+    let at = sys::now_ms();
+    // Count every completion, including config and error callbacks. Borrow
+    // the link once so the sample and first picture refer to the same stream.
+    let first = LINK.try_with(|t| {
+        if let Some(s) = t.matching(|s| s.screen == screen && !s.closed) {
+            s.apply(LinkInput::Frame, at);
         }
+        if status != 0 || t.flags != SCREEN_BOUND || t.now.screen != screen
+            || t.now.session != t.offered || t.offered == 0 || t.now.closed
+        {
+            return false;
+        }
+        // Only while awaiting a first picture. No payload pointer survives
+        // the callback, and the normal frame path reads no OEM data here.
+        // SAFETY: the caller owns this screen through the two metadata reads.
+        if unsafe { *(screen as *const u8).add(60) != 0 || word(screen, 56) == 0 } {
+            return false;
+        }
+        t.publish(SCREEN_BOUND | SCREEN_FRAME);
+        t.ready_screen() != 0
     });
+    if first == Some(true) { crate::panel::notify(crate::panel::CHANGE); }
 }
 
 fn result(session: usize, status: i32) {
-    LINK.with(|t| {
+    update_screen(|t| {
         if t.offered != 0 && t.offered == session && t.stream != 0 && t.flags & (SCREEN_RETIRED | SCREEN_CLOSED) == 0 {
             let flags = t.flags | SCREEN_RETURN | if status == -6722 { SCREEN_TIMEOUT } else { 0 };
             t.publish(flags);
@@ -587,7 +627,7 @@ fn result(session: usize, status: i32) {
 fn finalize(session: usize) {
     session::appearance_end(session);
     let end_time = boot_ms();
-    LINK.with(|t| {
+    update_screen(|t| {
         t.finish(session);
         if let Some(s) = t.owner(session) {
             s.closed = true;
@@ -694,12 +734,6 @@ pub unsafe extern "C" fn event(ctx: *const DCarPlayCtxV2, e: *const DCarPlayLink
             }
         }
         D_CP_LINK_FRAME => {
-            let at = sys::now_ms();
-            LINK.try_with(|t| {
-                if let Some(t) = t.matching(|s| a0 != 0 && a0 == s.screen && !s.closed) {
-                    t.apply(LinkInput::Frame, at);
-                }
-            });
             // SAFETY: the frame completion callback still owns its screen.
             unsafe { delivered(a0, a1 as i32) };
         }
@@ -875,9 +909,7 @@ fn flush(context: &CoreCtx, run: &mut i32) {
 
 extern "C" fn worker(context: *mut c_void) -> *mut c_void {
     let mut run = 0;
-    // SAFETY: one worker initializes this aligned 32-bit Bionic semaphore.
-    // Other threads only post after acquiring the PARKED publication.
-    let mut can_park = unsafe { sem_init(PERMIT.as_ptr(), 0, 0) } == 0;
+    let mut can_park = PERMIT.init();
     let mut idle_retries = 0u32;
     loop {
         let (active, park) = LINK.with(|t| {
@@ -892,13 +924,9 @@ extern "C" fn worker(context: *mut c_void) -> *mut c_void {
         });
         if park {
             idle_retries = 0;
-            // SAFETY: this path is enabled only after sem_init succeeds.
-            while unsafe { sem_wait(PERMIT.as_ptr()) } != 0 {
-                if sys::last_errno() != 4 {
-                    WAKE.store(RUNNING, Ordering::Release);
-                    can_park = false;
-                    break;
-                }
+            if !PERMIT.wait() {
+                WAKE.store(RUNNING, Ordering::Release);
+                can_park = false;
             }
             continue;
         }

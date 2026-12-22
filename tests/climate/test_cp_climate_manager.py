@@ -10,6 +10,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 from build import compile_java, jdk
 
 STUBS = {
+    "android/content/DialogInterface.java": """package android.content;
+public interface DialogInterface {
+    interface OnClickListener { void onClick(DialogInterface dialog,int style); }
+}""",
     "android/view/View.java": """package android.view;
 public class View {
     public static final int VISIBLE=0, GONE=8;
@@ -61,6 +65,15 @@ final class MainActivity {
     LinearLayout sectionCard(LinearLayout p,String title){LinearLayout c=editorCard();p.addView(c);subHeading(c,title);return c;}
     Button plainButton(String label,View.OnClickListener handler){Button b=new Button();b.setText(label);b.handler=handler;return b;}
     void saveCarPlayLayout(int value){saved=value;}
+    static String[] climateDraftNames(){return new String[]{"Driver","Balanced","Family","Smart","Maximum"};}
+    static String smartClimateNote(StatusModel status){return "Threshold "+status.number("aa_seat_c",18);}
+    static class DraftDialog {
+        android.content.DialogInterface.OnClickListener items;
+        DraftDialog setItems(String[] names,android.content.DialogInterface.OnClickListener item){items=item;return this;}
+        DraftDialog setNegativeButton(String text,Object click){return this;}
+        void show(){items.onClick(null,2);}
+    }
+    DraftDialog titledDialog(String title){return new DraftDialog();}
     LinearLayout editorCard(){return new LinearLayout();}
     TextView text(String value,int sp){TextView t=new TextView();t.setText(value);return t;}
     void note(LinearLayout p,String value){p.addView(text(value,14));}
@@ -150,6 +163,26 @@ final class CpEditorHostTest {
             require(button(page,"✓ 내 프리셋 2 / 현재 편집과 일치").isEnabled(),"matched slot highlighted");
             button(page,"다음 연결에 적용").click();
             require(host.saved==17,"loaded slot applied explicitly");
+            StatusModel current=StatusModel.parse("cpcc_layout=v1:17\\ncpcc_winter=v1:0\\ncpcc_detected=262144\\naa_seat_c=20");
+            editor.update(current,true,true);
+            require(find(page,"겨울")==null && find(page,"여름")==null && find(page,"Threshold 20")!=null,"no seasonal selectors");
+            button(page,"내 차량에 맞게 구성").click();
+            require(host.saved==17,"draft only");
+            button(page,"다음 연결에 적용").click();
+            require((host.saved & (1<<18))!=0 && (host.saved & (1<<19))==0,"family uses known rear only");
+            button(page,"전체 기능").click();
+            button(page,"운전석 스마트 시트 / 열선 ↔ 통풍").click();
+            button(page,"동승석 스마트 시트 / 열선 ↔ 통풍").click();
+            button(page,"스마트 핸들 / 열선 ↔ MAX A/C").click();
+            button(page,"다음 연결에 적용").click();
+            int fixed=(1<<1)|(1<<17)|(1<<15)|(1<<16)|(1<<20)|(1<<21);
+            require(host.saved==((CpClimateLayout.FULL & ~fixed)|CpClimateLayout.SMART),"smart replaces fixed only");
+            button(page,"내 프리셋 1에 저장").click();
+            require(host.spec.equals("v2:"+host.saved),"new format for user slot");
+            button(page,"핸들 열선 / 미탐지").click();
+            button(page,"최대 A/C / 기본").click();
+            button(page,"다음 연결에 적용").click();
+            require((host.saved & (1<<24))==0 && (host.saved & 2)!=0 && (host.saved & (1<<17))!=0,"both fixed alternatives can coexist");
         }
     }
 }"""

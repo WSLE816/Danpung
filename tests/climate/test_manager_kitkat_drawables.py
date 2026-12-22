@@ -1168,7 +1168,7 @@ public final class KitKatDrawableHarnessTest {
         int[] code = {0};
         Bridge bridge = new Bridge(action -> {
             requests.add(action);
-            if ("ui-state".equals(action)) return response("build=danpung-1.0.2-r7\njob=none\ndev_mode=" + (dev ? 1 : 0));
+            if ("ui-state".equals(action)) return response("build=danpung-1.0.3-r4\njob=none\ndev_mode=" + (dev ? 1 : 0));
             if ("diag conn".equals(action)) return response("out=이전 연결 결과");
             if ("diag wifi".equals(action)) return response(reply[0], code[0]);
             throw new AssertionError(action);
@@ -1250,7 +1250,7 @@ public final class KitKatDrawableHarnessTest {
         check("AA temporary retry", next.aaClimateStateLine().contains("3분") && next.aaClimateStateLine().contains("반복")
                 && paused.on("aa_climate") && paused.aaDpi() == 160 && !paused.hasLiveAaClimateSession()
                 && paused.aaClimateStateLine().contains("이번 연결만") && paused.ccLayoutLiveLine(true).contains("다음 연결"));
-        StatusModel missing = StatusModel.parse("build=danpung-1.0.2-r7\njob=none\nwifi_notice=missing\n");
+        StatusModel missing = StatusModel.parse("build=danpung-1.0.3-r4\njob=none\nwifi_notice=missing\n");
         statusReply.invoke(act, "ui-state", 0, missing);
         statusReply.invoke(act, "ui-state", 0, missing);
         android.app.AlertDialog notice = android.app.AlertDialog.last;
@@ -1270,7 +1270,7 @@ public final class KitKatDrawableHarnessTest {
         notice.positive.onClick(null, 0);
         Handler.deliverReply();
         check("안내에서 최신 수신 정책 조회", output.getText().toString().contains("AA 예외 적용 · CP 기본 허용"));
-        statusReply.invoke(act, "ui-state", 0, StatusModel.parse("build=danpung-1.0.2-r7\njob=none\n"));
+        statusReply.invoke(act, "ui-state", 0, StatusModel.parse("build=danpung-1.0.3-r4\njob=none\n"));
         check("장치 복귀 후 알림 제거", notice.dismissed);
         act.onPause();
         statusReply.invoke(act, "ui-state", 0, missing);
@@ -1374,7 +1374,7 @@ public final class KitKatDrawableHarnessTest {
         check("Korean by locale", findTextContaining(a.rootView, "진단") != null);
         Method statusReply = MainActivity.class.getDeclaredMethod("handle", String.class, int.class, StatusModel.class);
         statusReply.setAccessible(true);
-        statusReply.invoke(a, "ui-state", 0, StatusModel.parse("build=danpung-1.0.2-r7\njob=none\n"
+        statusReply.invoke(a, "ui-state", 0, StatusModel.parse("build=danpung-1.0.3-r4\njob=none\n"
                 + "dev_mode=1\naa_version=6.1\naa_climate=on\naa_dpi=216\ncp_climate=on\ncp_theme=on\n"
                 + "cp_stability=on\naa_climate_state=active\ncpcc_detected=255\n"));
         Button ko = findButtonContaining(a.rootView, "KO");
@@ -1690,6 +1690,7 @@ public final class KitKatDrawableHarnessTest {
                     findTextContaining(act.rootView, "화면 UI 배율: 표준 100% (기본)") != null
                     && findTextContaining(act.rootView, "좌측 독 (세로 지도 확장 · 하단 온도 바 미표시)") != null
                     && findTextContaining(act.rootView, "하단 온도 바 미표시") != null
+                    && findTextContaining(act.rootView, "S2는 좌측 독으로 고정됩니다") != null
                     && findTextContaining(act.rootView, "최대 프레임레이트: 60 FPS") != null
                     && findTextContaining(act.rootView, "내비 안내음 볼륨 감쇄: -6 dB") != null
                     && findTextContaining(act.rootView, "차량 상태 연동: 켜짐") == null);
@@ -1752,7 +1753,7 @@ class ManagerKitKatDrawablesTest(unittest.TestCase):
         build = runpy.run_path(str(MANAGER_APP.parent / "build.py"))
         check = build["check_version"]
         release = build["RELEASE"]
-        self.assertEqual((release["versionCode"], release["versionName"]), (75, "1.0.2-r7"))
+        self.assertEqual((release["versionCode"], release["versionName"]), (80, "1.0.3-r4"))
         check(MANAGER_APP, release)
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory)
@@ -1801,11 +1802,11 @@ class ManagerKitKatDrawablesTest(unittest.TestCase):
         self.assertNotIn("onMeasure(", centered_block)
 
         manifest = (MANAGER_APP / "AndroidManifest.xml").read_text(encoding="utf-8")
-        self.assertIn('android:versionCode="75"', manifest)
+        self.assertIn('android:versionCode="80"', manifest)
         about = (MANAGER_SRC / "About.java").read_text(encoding="utf-8")
-        self.assertIn("VERSION_CODE = 75;", about)
-        self.assertIn('VERSION = "1.0.2-r7";', about)
-        self.assertIn('android:versionName="1.0.2-r7"', manifest)
+        self.assertIn("VERSION_CODE = 80;", about)
+        self.assertIn('VERSION = "1.0.3-r4";', about)
+        self.assertIn('android:versionName="1.0.3-r4"', manifest)
 
     def test_kitkat_drawable_contract_and_main_activity_walk(self) -> None:
         with tempfile.TemporaryDirectory(prefix="danpung-kitkat-drawables-") as td:

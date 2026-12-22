@@ -6,7 +6,7 @@ use super::{
     catalog::{
         Layout,
         Pair::{self, *},
-        ACTUATORS, GLOBAL, SEAT,
+        available, GLOBAL, SEAT,
     },
     encode::Writer,
     request::{self, MAX_LISTENERS},
@@ -21,7 +21,7 @@ impl Layout {
     fn actuator_mask(&self, id: i32, area: i32, bits: i32, write: bool) -> i32 {
         // Identify the whole property first. A single zone only accepts a subset
         // if there is no other zone for this property in this layout.
-        let Some(first) = ACTUATORS.into_iter().find(|p| p.id() == id) else {
+        let Some(first) = available().find(|p| p.id() == id) else {
             return 0;
         };
         if write && first == Power && !self.has(Fan) {
@@ -47,8 +47,7 @@ impl Layout {
         if area != first.area() {
             return 0;
         }
-        ACTUATORS
-            .into_iter()
+        available()
             .find(|p| candidates & p.mask() != 0 && p.bits() == bits)
             .map_or(0, Pair::mask)
     }

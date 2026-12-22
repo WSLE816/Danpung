@@ -26,6 +26,7 @@ const PROPS: &[&str] = &[
     "sys.danpung.ar.cp",
     "persist.danpung.aa.version",
     "persist.danpung.detail.log",
+    "persist.danpung.proj.climate",
     "persist.danpung.aa.climate",
     "persist.danpung.aa.seat_c",
     "persist.danpung.aa.dpi",
@@ -455,10 +456,11 @@ fn carplay_vs(raw: &str) -> Option<String> {
                 .iter()
                 .map(|s| canonical_u32(s, 99_999_999))
                 .collect::<Option<Vec<_>>>()?;
-            let [1, _gen, bound_lanes, _rx, _tx, _reg, _rd, _wr, _ctrl] = ns.as_slice() else {
-                return None;
+            return match ns.as_slice() {
+                [1, _, 0..=3, _, _, _, _, _, _] => Some(tokens.join(" ")),
+                [2, _, 0..=3, _, _, _, _, _, _, 0..=0xff_ffff, 0..=0xffff, 0..=3] => Some(tokens.join(" ")),
+                _ => None,
             };
-            return (*bound_lanes <= 3).then(|| tokens.join(" "));
         }
     }
     crate::logd::typed_kv_record(raw)
@@ -860,6 +862,7 @@ fn prop_valid(id: &str, val: &str) -> bool {
         | "persist.danpung.dist.round"
         | "persist.danpung.ar.speed"
         | "persist.danpung.detail.log"
+        | "persist.danpung.proj.climate"
         | "persist.danpung.aa.climate"
         | "persist.danpung.cp.climate"
         | "persist.danpung.cp.theme"
@@ -1228,6 +1231,7 @@ fn append_collect_tail(out: &mut String, bytes: &[u8], clipped: bool) {
                 "tail",
                 &["report_tail_ms", "reclaim_unlink_ms", "internal_sync_ms"],
             ),
+            Some("PAYLOAD") => ("payload", &["incidents", "audio", "unsafe"]),
             Some("WORKER") => ("worker", &["worker_done", "elapsed_ms", "rc"]),
             Some("RECLAIM") => ("reclaim", &["deleted", "pending"]),
             Some("REMAIN") => ("remain", &["unsaved", "app_text", "aa_raw", "seg", "spool", "before", "faults"]),
@@ -1786,6 +1790,11 @@ mod tests {
             Some("1 3 3 48 12 4 9 2 1")
         );
         assert!(carplay_vs("1 3 4 48 12 4 9 2 1\n").is_none());
+        let demo = "2 3 3 48 12 4 9 2 1 2048 256 2";
+        assert_eq!(carplay_vs(demo).as_deref(), Some(demo));
+        for suffix in ["1 1 4", "1 65536 0", "16777216 0 0", "1 1 0 raw", "1 1", "url 0 0"] {
+            assert!(carplay_vs(&format!("2 3 3 48 12 4 9 2 1 {suffix}")).is_none());
+        }
 
         let snap = concat!(
             "aaside v=2 seq=1 why=4 clim=1 dpi=252\n",

@@ -452,7 +452,49 @@ final class CpClimateCatalogTest {
         }
     }
 
+    private static void smartPresentation() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("cp-smart-layout-");
+        java.io.File flag = dir.resolve("cpclimate.on").toFile();
+        java.nio.file.Path layout = dir.resolve("cpcc.layout");
+        DCoreClimateClient saved = DanpungClimate.dcore;
+        DCoreClimateClient client = new DCoreClimateClient(new VehicleState[1]);
+        Object connection = new Object();
+        int[] state = words();
+        int caps = CpClimateCatalog.ALL | (37 << 22);
+        int packed = caps | (2 << 29);
+        try {
+            DanpungClimate.dcore = client;
+            java.nio.file.Files.write(layout, ("v2:" + ((7 << 22) | 8) + "\n").getBytes("US-ASCII"));
+            for (int choice = 0; choice < 8; choice++) {
+                state[AaClimateMap.OPERABLE] = (2 << 20) | (1 << 26) | (choice << 23);
+                snapshot(client, connection, state, caps);
+                int selected = CarPlayPolicy.selectedCaps(flag, packed);
+                check((selected >>> 22) == (packed >>> 22), "DCP2 temperature and step bits");
+                check(client.presentationFlags(caps) == 0, "reject stale caps/profile pair");
+                VehicleState vs = new VehicleState(QUIET, false, false, selected & CpClimateCatalog.ALL,
+                        selected >>> 22);
+                state[AaClimateMap.OPERABLE] ^= 7 << 23;
+                snapshot(client, connection, state, caps);
+                Set<Long> ids = iids(vs);
+                check(ids.contains(1026L) == ((choice & 1) == 0) && ids.contains(1042L) == ((choice & 1) != 0),
+                        "driver first signal frozen");
+                check(ids.contains(1030L) == ((choice & 2) == 0) && ids.contains(1046L) == ((choice & 2) != 0),
+                        "passenger first signal frozen");
+                check(ids.contains(571L) == ((choice & 4) == 0) && ids.contains(516L) == ((choice & 4) != 0),
+                        "wheel first signal frozen");
+                check(CarPlayPolicy.selectedCaps(flag, packed) != selected, "new session reads new snapshot");
+            }
+            client.detachService();
+            check(client.presentationFlags(packed) == 0, "no preference survives service detach");
+        } finally {
+            DanpungClimate.dcore = saved;
+            java.nio.file.Files.deleteIfExists(layout);
+            java.nio.file.Files.deleteIfExists(dir);
+        }
+    }
+
     static void run() throws Exception {
+        smartPresentation();
         temperatureRanges();
         powerWrites();
         cabinOff();

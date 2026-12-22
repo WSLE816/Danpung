@@ -2,17 +2,13 @@
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
 package kr.danpung.cpc;
 
+import android.content.Context;
+import android.media.AudioManager;
 import java.io.File;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Pure read-only OEM vehicle telemetry provider for CarPlay CAF VehicleState.
@@ -36,62 +32,37 @@ final class CpVehicleTelemetry {
     private static final int STREAM_MUSIC = 3;
 
     /** Telemetry characteristics removed from VehicleState.values whenever unmeasured. */
-    static final Set<Long> TELEMETRY_IIDS = Collections.unmodifiableSet(new LinkedHashSet<Long>(Arrays.asList(
+    private static final Long[] TELEMETRY_IIDS = {
             TELEMETRY_SUMMARY, FUEL_LEVEL, FUEL_RANGE_KM, FUEL_RANGE_MILES,
-            REMAINING_RANGE_KM, REMAINING_RANGE_MILES, SYSTEM_VOLUME, SYSTEM_MUTE, MEDIA_VOLUME)));
+            REMAINING_RANGE_KM, REMAINING_RANGE_MILES, SYSTEM_VOLUME, SYSTEM_MUTE, MEDIA_VOLUME };
 
     interface Source {
         Readings read();
     }
 
     static final class Readings {
-        static final Readings EMPTY = new Readings();
+        static final Readings EMPTY = new Readings(AaClimateMap.AMBIENT_UNKNOWN,
+                UNSET, UNSET, UNSET, UNSET, null);
 
-        final int ambientHalfC;
-        final int evSocPercent;
-        final int evRangeKm;
-        final int systemVolumePct;
-        final int mediaVolumePct;
+        final int ambientHalfC, evSocPercent, evRangeKm, systemVolumePct, mediaVolumePct;
         final Boolean systemMuted;
 
-        Readings() {
-            this.ambientHalfC = AaClimateMap.AMBIENT_UNKNOWN;
-            this.evSocPercent = UNSET;
-            this.evRangeKm = UNSET;
-            this.systemVolumePct = UNSET;
-            this.mediaVolumePct = UNSET;
-            this.systemMuted = null;
-        }
-
         Readings(int ambientHalfC, int evSocPercent, int evRangeKm,
-                 int systemVolumePct, int mediaVolumePct, boolean systemMuted) {
+                 int systemVolumePct, int mediaVolumePct, Boolean systemMuted) {
             this.ambientHalfC = ambientHalfC;
             this.evSocPercent = evSocPercent;
             this.evRangeKm = evRangeKm;
             this.systemVolumePct = systemVolumePct;
             this.mediaVolumePct = mediaVolumePct;
-            this.systemMuted = systemVolumePct >= 0 && systemVolumePct <= 100 ? Boolean.valueOf(systemMuted) : null;
+            this.systemMuted = systemVolumePct >= 0 && systemVolumePct <= 100 ? systemMuted : null;
         }
 
         static Readings of(Integer ambientHalfC, Integer evSocPercent, Integer evRangeKm,
                            Integer systemVolumePct, Integer mediaVolumePct, Boolean systemMuted) {
-            return new Readings(
-                    ambientHalfC == null ? AaClimateMap.AMBIENT_UNKNOWN : ambientHalfC.intValue(),
-                    evSocPercent == null ? UNSET : evSocPercent.intValue(),
-                    evRangeKm == null ? UNSET : evRangeKm.intValue(),
-                    systemVolumePct == null ? UNSET : systemVolumePct.intValue(),
-                    mediaVolumePct == null ? UNSET : mediaVolumePct.intValue(),
-                    systemMuted, true);
-        }
-
-        private Readings(int ambientHalfC, int evSocPercent, int evRangeKm,
-                         int systemVolumePct, int mediaVolumePct, Boolean systemMuted, boolean raw) {
-            this.ambientHalfC = ambientHalfC;
-            this.evSocPercent = evSocPercent;
-            this.evRangeKm = evRangeKm;
-            this.systemVolumePct = systemVolumePct;
-            this.mediaVolumePct = mediaVolumePct;
-            this.systemMuted = systemMuted;
+            return new Readings(ambientHalfC == null ? AaClimateMap.AMBIENT_UNKNOWN : ambientHalfC,
+                    evSocPercent == null ? UNSET : evSocPercent, evRangeKm == null ? UNSET : evRangeKm,
+                    systemVolumePct == null ? UNSET : systemVolumePct,
+                    mediaVolumePct == null ? UNSET : mediaVolumePct, systemMuted);
         }
     }
 
@@ -101,14 +72,9 @@ final class CpVehicleTelemetry {
     private static Class<?> cachedHscanClass;
     private static boolean hscanClassProbed;
     private static long lastHscanMonoMs;
-    private static boolean hasHscanSample;
-    private static int cachedSoc = UNSET;
-    private static int cachedRangeKm = UNSET;
-
-    private static volatile Field latestField;
-    private static volatile Field snapReceivedField;
-    private static volatile Field snapCapsField;
-    private static volatile Field snapWordsField;
+    // Neither array escapes this class or changes after publication.
+    private static final int[] NO_EV_DATA = { UNSET, UNSET };
+    private static int[] cachedEv;
 
     private CpVehicleTelemetry() { }
 
@@ -118,27 +84,26 @@ final class CpVehicleTelemetry {
             cachedHscanClass = null;
             hscanClassProbed = false;
             lastHscanMonoMs = 0L;
-            hasHscanSample = false;
-            cachedSoc = UNSET;
-            cachedRangeKm = UNSET;
+            cachedEv = null;
         }
     }
 
+    /** The caller owns the map, including the empty result after a read failure. */
     static Map<Long, Object> collect() {
         try {
-            if (!CarPlayPolicy.vehicleTelemetryOn()) return Collections.emptyMap();
             Source injected = testSource;
-            Readings r = injected != null ? injected.read() : readProduction();
-            if (r == null) return Collections.emptyMap();
-            return toValues(r);
-        } catch (Throwable ignored) {
-            return Collections.emptyMap();
+            if (CarPlayPolicy.vehicleTelemetryOn()) {
+                return toValues(injected != null ? injected.read() : readProduction());
+            }
+        } catch (Throwable unavailable) {
+            // An unmeasured value must also clear a previous valid reading.
         }
+        return new LinkedHashMap<Long, Object>(2);
     }
 
     static Map<Long, Object> toValues(Readings r) {
-        if (r == null) return Collections.emptyMap();
-        Map<Long, Object> out = new LinkedHashMap<Long, Object>();
+        Map<Long, Object> out = new LinkedHashMap<Long, Object>(16);
+        if (r == null) return out;
         boolean hasAmbient = r.ambientHalfC != AaClimateMap.AMBIENT_UNKNOWN
                 && r.ambientHalfC >= -100 && r.ambientHalfC <= 140;
         boolean hasSoc = r.evSocPercent >= 0 && r.evSocPercent <= 100;
@@ -150,12 +115,12 @@ final class CpVehicleTelemetry {
             out.put(FUEL_LEVEL, Long.valueOf(r.evSocPercent));
         }
         if (hasRange) {
-            long km = r.evRangeKm;
-            long miles = Math.round(km / KM_PER_MILE);
-            out.put(FUEL_RANGE_KM, Long.valueOf(km));
-            out.put(FUEL_RANGE_MILES, Long.valueOf(miles));
-            out.put(REMAINING_RANGE_KM, Long.valueOf(km));
-            out.put(REMAINING_RANGE_MILES, Long.valueOf(miles));
+            Long km = Long.valueOf(r.evRangeKm);
+            Long miles = Long.valueOf(Math.round(r.evRangeKm / KM_PER_MILE));
+            out.put(FUEL_RANGE_KM, km);
+            out.put(FUEL_RANGE_MILES, miles);
+            out.put(REMAINING_RANGE_KM, km);
+            out.put(REMAINING_RANGE_MILES, miles);
         }
         if (hasSysVol) {
             out.put(SYSTEM_VOLUME, Long.valueOf(r.systemVolumePct));
@@ -166,22 +131,20 @@ final class CpVehicleTelemetry {
             out.put(MEDIA_VOLUME, Long.valueOf(r.mediaVolumePct));
         }
 
-        List<String> summaryParts = new ArrayList<String>(3);
-        if (hasAmbient) summaryParts.add("\uc678\uae30 " + formatHalfC(r.ambientHalfC));
-        if (hasSoc) summaryParts.add(r.evSocPercent + "%");
-        if (hasRange) summaryParts.add(r.evRangeKm + "km");
-        if (summaryParts.isEmpty() && (hasMediaVol || hasSysVol)) {
-            int vol = hasMediaVol ? r.mediaVolumePct : r.systemVolumePct;
-            summaryParts.add("\uc74c\ub7c9 " + vol + "%");
+        StringBuilder summary = new StringBuilder(32);
+        if (hasAmbient) summary.append("\uc678\uae30 ").append(formatHalfC(r.ambientHalfC));
+        if (hasSoc) {
+            if (summary.length() > 0) summary.append(" \u00b7 ");
+            summary.append(r.evSocPercent).append('%');
         }
-        if (!summaryParts.isEmpty()) {
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < summaryParts.size(); i++) {
-                if (i > 0) sb.append(" \u00b7 ");
-                sb.append(summaryParts.get(i));
-            }
-            out.put(TELEMETRY_SUMMARY, sb.toString());
+        if (hasRange) {
+            if (summary.length() > 0) summary.append(" \u00b7 ");
+            summary.append(r.evRangeKm).append("km");
         }
+        if (summary.length() == 0 && (hasMediaVol || hasSysVol)) {
+            summary.append("\uc74c\ub7c9 ").append(hasMediaVol ? r.mediaVolumePct : r.systemVolumePct).append('%');
+        }
+        if (summary.length() > 0) out.put(TELEMETRY_SUMMARY, summary.toString());
         return out;
     }
 
@@ -191,41 +154,32 @@ final class CpVehicleTelemetry {
         return sign + (abs / 2) + "." + ((abs & 1) == 1 ? "5" : "0") + "\u00b0C";
     }
 
-    /** Synchronously updates session.values before readRequest / registerRequest without emitting extra Out frames. */
     static void sync(VehicleState session) {
-        if (session == null || session.themeOnly || (!session.live && testSource == null)) return;
-        Map<Long, Object> measured = collect();
-        synchronized (session) {
-            for (Long iid : TELEMETRY_IIDS) {
-                if (measured.containsKey(iid)) {
-                    session.values.put(iid, measured.get(iid));
-                } else {
-                    session.values.remove(iid);
-                }
-            }
-            Boolean rangeHidden = measured.containsKey(FUEL_RANGE_KM) ? Boolean.FALSE : Boolean.TRUE;
-            session.values.put(FUEL_RANGE_HIDDEN, rangeHidden);
-            session.values.put(REMAINING_RANGE_HIDDEN, rangeHidden);
-        }
+        update(session, false);
     }
 
-    /** Refreshes telemetry into session and returns any updateNotify frames for followed characteristics. */
     static List<VehicleState.Out> refresh(VehicleState session) {
-        if (session == null || session.themeOnly || (!session.live && testSource == null)) {
-            return new ArrayList<VehicleState.Out>();
-        }
+        return update(session, true);
+    }
+
+    /** A read/register request seeds the current values without notifying.
+     * Later samples go through the same missing-value rules before delivery. */
+    private static List<VehicleState.Out> update(VehicleState session, boolean notify) {
+        if (session == null || session.themeOnly || (!session.live && testSource == null))
+            return Collections.emptyList();
         Map<Long, Object> measured = collect();
+        Boolean hidden = !measured.containsKey(FUEL_RANGE_KM);
+        measured.put(FUEL_RANGE_HIDDEN, hidden);
+        measured.put(REMAINING_RANGE_HIDDEN, hidden);
         synchronized (session) {
             for (Long iid : TELEMETRY_IIDS) {
-                if (!measured.containsKey(iid)) {
-                    session.values.remove(iid);
-                }
+                if (measured.containsKey(iid)) continue;
+                session.values.remove(iid);
+                if (iid.longValue() == MEDIA_VOLUME) session.mediaDelivered(-1);
             }
-            Boolean rangeHidden = measured.containsKey(FUEL_RANGE_KM) ? Boolean.FALSE : Boolean.TRUE;
-            Map<Long, Object> updates = new LinkedHashMap<Long, Object>(measured);
-            updates.put(FUEL_RANGE_HIDDEN, rangeHidden);
-            updates.put(REMAINING_RANGE_HIDDEN, rangeHidden);
-            return session.fromCar(updates);
+            if (notify) return session.fromCar(measured);
+            session.values.putAll(measured);
+            return Collections.emptyList();
         }
     }
 
@@ -237,72 +191,27 @@ final class CpVehicleTelemetry {
     }
 
     private static int readAmbientHalfC() {
-        try {
-            DCoreClimateClient client = DanpungClimate.dcore;
-            if (client == null) {
-                VehicleState.Car c = VsChannel.car;
-                if (c instanceof DCoreClimateClient) client = (DCoreClimateClient) c;
-            }
-            if (client == null) return AaClimateMap.AMBIENT_UNKNOWN;
-            Field lf = latestField;
-            if (lf == null) {
-                lf = DCoreClimateClient.class.getDeclaredField("latest");
-                lf.setAccessible(true);
-                latestField = lf;
-            }
-            Object snap = lf.get(client);
-            if (snap == null) return AaClimateMap.AMBIENT_UNKNOWN;
-            Class<?> sc = snap.getClass();
-            Field rf = snapReceivedField;
-            if (rf == null) {
-                rf = sc.getDeclaredField("received");
-                rf.setAccessible(true);
-                snapReceivedField = rf;
-            }
-            Field cf = snapCapsField;
-            if (cf == null) {
-                cf = sc.getDeclaredField("caps");
-                cf.setAccessible(true);
-                snapCapsField = cf;
-            }
-            Field wf = snapWordsField;
-            if (wf == null) {
-                wf = sc.getDeclaredField("words");
-                wf.setAccessible(true);
-                snapWordsField = wf;
-            }
-            long received = rf.getLong(snap);
-            long age = System.nanoTime() / 1000000L - received;
-            if (age < 0L || age > DCORE_MAX_AGE_MS) return AaClimateMap.AMBIENT_UNKNOWN;
-            if (cf.getInt(snap) < 0) return AaClimateMap.AMBIENT_UNKNOWN;
-            int[] words = (int[]) wf.get(snap);
-            if (words == null || AaClimateMap.step(words) != AaClimateMap.ANSWERED) {
-                return AaClimateMap.AMBIENT_UNKNOWN;
-            }
-            int halfC = words[AaClimateMap.AMBIENT_HALF_C];
-            if (halfC != AaClimateMap.AMBIENT_UNKNOWN && halfC >= -100 && halfC <= 140) {
-                return halfC;
-            }
-        } catch (Throwable ignored) {
+        DCoreClimateClient client = DanpungClimate.dcore;
+        if (client == null) {
+            VehicleState.Car car = VsChannel.car;
+            if (car instanceof DCoreClimateClient) client = (DCoreClimateClient)car;
         }
-        return AaClimateMap.AMBIENT_UNKNOWN;
+        return client == null ? AaClimateMap.AMBIENT_UNKNOWN : client.ambientHalfC();
     }
 
     private static int[] readHscanCached() {
-        Object app = DanpungClimate.application;
-        if (app == null) return new int[] { UNSET, UNSET };
+        Context app = DanpungClimate.application;
+        if (app == null) return NO_EV_DATA;
         long now = System.nanoTime() / 1000000L;
         synchronized (HSCAN_LOCK) {
-            if (hasHscanSample && now >= lastHscanMonoMs && now - lastHscanMonoMs <= HSCAN_CACHE_MS) {
-                return new int[] { cachedSoc, cachedRangeKm };
-            }
+            if (cachedEv != null && now >= lastHscanMonoMs && now - lastHscanMonoMs <= HSCAN_CACHE_MS)
+                return cachedEv;
             int soc = UNSET;
             int range = UNSET;
             try {
                 Class<?> cls = resolveHscanClass(app);
                 if (cls != null) {
-                    Class<?> contextCls = Class.forName("android.content.Context");
-                    Object adapter = cls.getMethod("getDefaultAdapter", contextCls).invoke(null, app);
+                    Object adapter = cls.getMethod("getDefaultAdapter", Context.class).invoke(null, app);
                     if (adapter != null) {
                         try {
                             Object rawSoc = cls.getMethod("remainBatteryPercentage").invoke(adapter);
@@ -328,15 +237,13 @@ final class CpVehicleTelemetry {
                 }
             } catch (Throwable ignored) {
             }
-            cachedSoc = soc;
-            cachedRangeKm = range;
             lastHscanMonoMs = now;
-            hasHscanSample = true;
-            return new int[] { soc, range };
+            cachedEv = new int[] { soc, range };
+            return cachedEv;
         }
     }
 
-    private static Class<?> resolveHscanClass(Object app) {
+    private static Class<?> resolveHscanClass(Context app) {
         if (cachedHscanClass != null) return cachedHscanClass;
         if (hscanClassProbed) return null;
         hscanClassProbed = true;
@@ -348,7 +255,7 @@ final class CpVehicleTelemetry {
         try {
             File jar = new File(HSCAN_JAR);
             if (!jar.isFile()) return null;
-            ClassLoader parent = (ClassLoader) app.getClass().getMethod("getClassLoader").invoke(app);
+            ClassLoader parent = app.getClassLoader();
             ClassLoader loader = (ClassLoader) Class.forName("dalvik.system.PathClassLoader")
                     .getConstructor(String.class, ClassLoader.class)
                     .newInstance(jar.getPath(), parent);
@@ -360,46 +267,35 @@ final class CpVehicleTelemetry {
     }
 
     private static int[] readAudioVolumes() {
-        int sysPct = UNSET, mediaPct = UNSET, sysMuted = 0;
+        int[] levels = { UNSET, UNSET, 0 };
+        AudioManager audio;
         try {
-            Object app = DanpungClimate.application;
-            if (app == null) return new int[] { UNSET, UNSET, 0 };
-            Object audio = app.getClass().getMethod("getSystemService", String.class).invoke(app, "audio");
-            if (audio == null) return new int[] { UNSET, UNSET, 0 };
-            Class<?> ac = audio.getClass();
-            Method getVol = ac.getMethod("getStreamVolume", Integer.TYPE);
-            Method getMax = ac.getMethod("getStreamMaxVolume", Integer.TYPE);
-            for (int i = 0; i < SYSTEM_STREAMS.length; i++) {
-                int[] res = readStream(audio, getVol, getMax, SYSTEM_STREAMS[i]);
-                if (res != null) {
-                    sysPct = res[0];
-                    sysMuted = res[1] == 0 ? 1 : 0;
-                    break;
+            Context app = DanpungClimate.application;
+            if (app == null) return levels;
+            audio = (AudioManager)app.getSystemService(Context.AUDIO_SERVICE);
+        } catch (Throwable unavailable) {
+            return levels;
+        }
+        if (audio == null) return levels;
+        // The OEM system-volume fallback also ends at STREAM_MUSIC. Sample
+        // it only once, so both characteristics share that same measurement.
+        for (int stream : SYSTEM_STREAMS) {
+            if (levels[0] != UNSET && stream != STREAM_MUSIC) continue;
+            try {
+                int max = audio.getStreamMaxVolume(stream);
+                if (max <= 0) continue;
+                int volume = audio.getStreamVolume(stream);
+                if (volume < 0) continue;
+                int percent = Math.min(100, Math.round(volume * 100.0f / max));
+                if (stream == STREAM_MUSIC) levels[1] = percent;
+                if (levels[0] == UNSET) {
+                    levels[0] = percent;
+                    levels[2] = volume == 0 ? 1 : 0;
                 }
+            } catch (Throwable unavailable) {
+                // Optional streams may be missing. Keep measurements independent.
             }
-            int[] media = readStream(audio, getVol, getMax, STREAM_MUSIC);
-            if (media != null) {
-                mediaPct = media[0];
-            }
-        } catch (Throwable ignored) {
         }
-        return new int[] { sysPct, mediaPct, sysMuted };
-    }
-
-    private static int[] readStream(Object audio, Method getVol, Method getMax, int stream) {
-        try {
-            Object maxObj = getMax.invoke(audio, Integer.valueOf(stream));
-            Object volObj = getVol.invoke(audio, Integer.valueOf(stream));
-            if (!(maxObj instanceof Number) || !(volObj instanceof Number)) return null;
-            int max = ((Number) maxObj).intValue();
-            int vol = ((Number) volObj).intValue();
-            if (max <= 0 || vol < 0) return null;
-            int pct = Math.round(vol * 100.0f / max);
-            if (pct < 0) pct = 0;
-            else if (pct > 100) pct = 100;
-            return new int[] { pct, vol };
-        } catch (Throwable ignored) {
-            return null;
-        }
+        return levels;
     }
 }

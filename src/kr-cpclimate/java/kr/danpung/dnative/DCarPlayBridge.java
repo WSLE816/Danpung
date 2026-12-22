@@ -28,6 +28,9 @@ public final class DCarPlayBridge {
     private static native void nativeUnbindCarPlayCore();
     private static native int nativeProjectionWidth(int pixels, int activeMm, int fullMm, int splitMm);
     private static native int nativeDisplayFlags();
+    private static native int nativePanelEvent(int op, int generation);
+    private static native int nativeDemoArchive(int generation, byte[] bytes);
+    private static native int nativeClimateLayout(byte[] row, int packed, int hints);
     private static native int nativeSyncCarPlayPolicy(byte[] dcp2Frame);
     private static native int nativeTakeStreamKey(int lane, byte[] out64);
     private static native int nativeStreamCipherInit(int slot, byte[] keys64);
@@ -489,15 +492,49 @@ public final class DCarPlayBridge {
         return takeKey(4 + lane, out64);
     }
 
+    /** Pure layout choice. This must never load a module or acquire a session lock. */
+    public static int climateLayout(byte[] row, int packed, int hints) {
+        try { return nativeClimateLayout(row, packed, hints); }
+        catch (LinkageError unavailable) { return -1; }
+    }
+
+    /** No Base64 copy in the DEX or resident Java cache. */
+    public static boolean demoArchive(int generation, byte[] bytes) {
+        if (generation == 0 || bytes == null) return false;
+        try { return nativeDemoArchive(generation, bytes) == bytes.length; }
+        catch (LinkageError unavailable) { return false; }
+    }
+
+    // Signal must still be able to release the reader if an active rail was
+    // revoked. These calls never load native code or use the session monitor.
+    public static final int DRAIN = 0, WAIT = 1, SIGNAL = 2, MATCH = 3, QUIET = 4, PENDING = 5;
+    public static int panelEvent(int op, int generation) {
+        if (!loaded || ((op == MATCH || op == QUIET) && !displayBound())) return -1;
+        try { return nativePanelEvent(op, generation); }
+        catch (LinkageError unavailable) { return -1; }
+    }
+
+    /** VS only. The optional demo grant and connection number are independent. */
+    public static int takeVsSession(int lane, byte[] response) {
+        if (lane != 0 && lane != 1) return -1;
+        int size = response == null ? 0 : response.length;
+        if (size != KEY_BYTES + 4 && size != KEY_BYTES + 8) return -1;
+        return takeKey(4 + lane, response, size);
+    }
+
     private static int takeKey(int selector, byte[] out64) {
-        if (out64 == null || out64.length != KEY_BYTES) return -1;
+        return takeKey(selector, out64, KEY_BYTES);
+    }
+
+    private static int takeKey(int selector, byte[] response, int length) {
+        if (response == null || response.length != length) return -1;
         Platform p;
         synchronized (DCarPlayBridge.class) {
             if (!carplayEnabled(true)) return -1;
             p = platform;
         }
         try {
-            return p.take(selector, out64);
+            return p.take(selector, response);
         } catch (LinkageError unavailable) {
             markBroken();
             return -1;

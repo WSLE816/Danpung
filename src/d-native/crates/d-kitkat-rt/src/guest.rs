@@ -144,12 +144,11 @@ pub unsafe fn bind_check(
                 } else {
                     // SAFETY: lookup before closing this handle. The comparison uses
                     // only its numeric result and the module holds its own reference.
-                    let found = unsafe {
+                    unsafe {
                         let address = dlsym(handle, sym.as_ptr());
                         dlclose(handle);
                         address
-                    };
-                    found
+                    }
                 };
                 contract =
                     contract && !direct.is_null() && module.symbol(sym) == direct.cast_const();

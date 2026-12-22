@@ -181,14 +181,14 @@ public final class ManagerR2Test {
             }
         }
 
-        check("AA catalog has 18 widgets; legacy IDs 5 and 19 remain reserved",
-                ClimateLayoutSpec.CATALOG.length == 18 && ClimateLayoutSpec.info("AUTO") == null
+        check("AA catalog has 20 widgets; legacy IDs 5 and 19 remain reserved",
+                ClimateLayoutSpec.CATALOG.length == 20 && ClimateLayoutSpec.info("AUTO") == null
                 && ClimateLayoutSpec.info("POWER") == null);
         for (int i = 0; i < ClimateLayoutSpec.CATALOG.length; i++) {
             ClimateLayoutSpec.WidgetInfo widget = ClimateLayoutSpec.CATALOG[i];
             String wire = "v2:stepper:" + widget.id + ":-";
             check("stable token ID matches runtime for " + widget.id,
-                    widget.tokenIndex == (i < 5 ? i : i + 1)
+                    widget.tokenIndex == (i < 5 ? i : i < 18 ? i + 1 : i + 2)
                     && ClimateLayoutSpec.parseStrict(wire).specFingerprint()
                         == DanpungCcProto.specFingerprint(DanpungCcProto.parseLayout(wire)));
         }
@@ -747,6 +747,83 @@ public final class ManagerR2Test {
                 && p7.computeRail(true, 160, fbShort).usableDp == 560
                 && p7.recommendedDpi(216, (ClimateLayoutSpec.DisplayProfile) null) == p7.recommendedDpi(216, false));
 
+        check("split-only preference, retired automatic layouts",
+                Bridge.allowedAction("set aa_split_dpi auto") && Bridge.allowedAction("set aa_split_dpi 160")
+                && Bridge.allowedAction("set aa_split_cc on") && !Bridge.allowedAction("set cc_season on")
+                && !Bridge.allowedAction("set cc_smart off") && !Bridge.allowedAction("set aa_split_dpi 999")
+                && !Bridge.allowedAction("climate-layout cc_layout absent")
+                && !Bridge.allowedAction("climate-layout cpcc_split v1:12")
+                && !Bridge.allowedAction("climate-layout cpcc_winter v1:00")
+                && !Bridge.allowedAction("climate-layout cc_split ../cc.layout")
+                && !Bridge.allowedAction("climate-layout cc_split_summer absent")
+                && !Bridge.allowedAction("climate-layout cpcc_summer v1:0")
+                && Bridge.allowedAction("climate-layout cc_split absent"));
+        ClimateLayoutSpec pairedWheel = ClimateLayoutSpec.parseStrict("v2:compact:STEER_HEAT:MAX_AC");
+        check("two fixed choices survive, conflicting smart model rejected",
+                pairedWheel.isValid() && !pairedWheel.addToRail(true,"SMART_WHEEL")
+                && pairedWheel.replaceOnRail(false,"SMART_WHEEL")
+                && "v2:compact:-:SMART_WHEEL".equals(pairedWheel.toWireSpec())
+                && pairedWheel.replaceOnRail(true,"STEER_HEAT") && pairedWheel.addToRail(false,"MAX_AC")
+                && "v2:compact:STEER_HEAT:MAX_AC".equals(pairedWheel.toWireSpec())
+                && !Bridge.allowedAction("cc-layout v2:stepper:MAX_AC:SMART_WHEEL")
+                && !Bridge.allowedAction("cc-layout v2:stepper:SMART_WHEEL:STEER_HEAT"));
+        for (int i=0; i<8; i++) {
+            int mask = (i << 22) | 1;
+            String wire = (i==0 ? "v1:" : "v2:") + mask;
+            check("CP smart selection " + i, CpClimateLayout.parse(wire)==mask
+                    && CpClimateLayout.wire(mask).equals(wire)
+                    && Bridge.allowedAction("cpcc-layout "+wire)
+                    && Bridge.allowedAction("cpcc-preset-save 3 "+wire)
+                    && !Bridge.allowedAction("cpcc-layout "+(i==0?"v2:":"v1:")+mask));
+        }
+        for (int[] pair : new int[][]{{22,15},{22,20},{23,16},{23,21},{24,1},{24,17}}) {
+            int smart = 1<<pair[0], fixed = 1<<pair[1];
+            check("CP conflict " + fixed, !Bridge.allowedAction("cpcc-layout v2:"+(smart|fixed))
+                    && CpClimateLayout.toggle(smart,fixed)==fixed && CpClimateLayout.toggle(fixed,smart)==smart);
+        }
+        for (String bad : new String[]{"v2:33554432","v2:016777216","v2:0","v2:1234","v2:-1","v1:4194304"}) {
+            check("bad CP mask "+bad,!Bridge.allowedAction("cpcc-layout "+bad));
+        }
+        java.util.Set<String> pinned = new java.util.HashSet<String>();
+        for (int style = 0; style < 5; style++) {
+            for (int detected : new int[]{-1,0,1<<4,1<<17,1<<18,CpClimateLayout.EQUIPMENT}) {
+                for (int extra : new int[]{0,1<<16|1<<21}) {
+                    ClimateLayoutSpec a = ClimateLayoutSpec.suggested(style,detected | extra);
+                    int c = CpClimateLayout.suggested(style,detected | extra);
+                    check("verified equipment draft " + style + "/" + detected + "/" + extra,
+                            Bridge.allowedAction("climate-layout cc_split " + a.toWireSpec())
+                            && CpClimateLayout.undetectedIn(c, detected | extra) == 0 && CpClimateLayout.parse(CpClimateLayout.wire(c)) == c
+                            && (!a.left().contains("STEER_HEAT") || (detected >= 0 && (detected & (1 << 17)) != 0))
+                            && (!a.left().contains("HEAT_RL") || (detected >= 0 && (detected & (1 << 18)) != 0)));
+                    for (ClimateLayoutSpec.DisplayProfile panel : new ClimateLayoutSpec.DisplayProfile[]{wideFull,ax1Panel}) {
+                        for (int dpi : new int[]{160,180,200,216,240}) {
+                            String wire = a.toWireSpec();
+                            int fitDpi = a.fitDpi(dpi,panel,pinned);
+                            ClimateLayoutSpec fit = a.fit(fitDpi,panel,pinned);
+                            java.util.Set<String> ids = new java.util.HashSet<String>(a.left());
+                            ids.addAll(a.right());
+                            java.util.Set<String> result = new java.util.HashSet<String>(fit.left());
+                            result.addAll(fit.right());
+                            check("lossless optimized draft " + style + " at " + dpi,
+                                    wire.equals(a.toWireSpec()) && fitDpi <= dpi && ids.equals(result)
+                                    && a.totalCount() == fit.totalCount() && fit.isCompactFan() == a.isCompactFan()
+                                    && fit.overflowDp(fitDpi,panel) <= a.overflowDp(dpi,panel)
+                                    && ClimateLayoutSpec.isValidSpec(fit.toWireSpec()));
+                        }
+                    }
+                }
+            }
+        }
+        ClimateLayoutSpec crowded = ClimateLayoutSpec.parseStrict("v2:stepper:TEMP_DRV,AC,FAN_SPEED,RECIRC,FRONT_DEF,FAN_DIR,DUAL:-");
+        pinned.add("TEMP_DRV");
+        pinned.add("AC");
+        pinned.add("FAN_SPEED");
+        ClimateLayoutSpec fit = crowded.fit(160,wideFull,pinned);
+        check("preserve three adjacent pins while fitting",
+                fit.left().subList(0,3).equals(crowded.left().subList(0,3))
+                && fit.overflowDp(160,wideFull) < crowded.overflowDp(160,wideFull));
+        pinned.addAll(crowded.left());
+        check("pins take priority over fit", crowded.fit(240,wideFull,pinned).equals(crowded));
         ClimateLayoutSpec customStepper = ClimateLayoutSpec.parseStrict("v2:stepper:TEMP_DRV,AC:TEMP_PASS");
         check("compactSummary produces concise 1-line preset and custom labels",
                 "배치 1 (좌 6 / 우 7)".equals(ClimateLayoutSpec.preset(1).compactSummary())

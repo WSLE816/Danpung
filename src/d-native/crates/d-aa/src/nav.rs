@@ -145,13 +145,7 @@ pub extern "C" fn nav_result(kind: i32, original: i32, high: i32) -> i32 {
     }
 }
 
-pub extern "C" fn sink_result(kind: i32, high: i32) -> i32 {
-    if kind == 0x8015 || (kind == 0x8014 && high != 0) {
-        0
-    } else {
-        -253
-    }
-}
+pub(crate) use crate::sink::sink_result;
 
 #[cfg(test)]
 #[allow(

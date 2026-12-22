@@ -567,6 +567,34 @@ class StaticHelperTest(unittest.TestCase):
                 else:
                     self.assertIn((client, "pollOnce", "()V"), plan.pruned_methods)
 
+    def test_dipo_external_climate_and_start_session_descriptors(self):
+        # CP33/36 end a restored session. CP37 encodes a packet with a port.
+        # Only the exact production descriptors used by these callers survive.
+        app = "HKMC_DiPO"
+        roots = set(dc.JNI_ROOTS[app]) | set(dc.CONTRACT_ROOTS[app])
+        for cls, name, sig in (
+            ("Lkr/danpung/cpc/DanpungClimate;", "detach", "()V"),
+            ("Lkr/danpung/cpc/StartSession;", "encode",
+             "(Ljava/lang/String;Ljava/lang/String;ILjava/util/List;"
+             "Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)[B"),
+        ):
+            with self.subTest(cls=cls):
+                classes = [_entry([RET]), *(_cls(key) for key in sorted(roots - {cls}))]
+
+                def image(*protos):
+                    methods = [(name, proto, STATIC, [RET] if proto.endswith("V") else [0x12, 0x11])
+                               for proto in protos]
+                    return _build_synthetic_dex([*classes, self.helper(*methods, cls=cls)])
+
+                full = image(sig, "(I)V")
+                plan = _plan(full, app=app, extra_roots=(cls,))
+                self.assertNotIn((cls, name, sig), plan.pruned_methods)
+                self.assertIn((cls, name, "(I)V"), plan.pruned_methods)
+                dc.verify_closure_soundness(image(sig), full, plan)
+                empty = image()
+                with self.assertRaisesRegex(dc.ClosureError, name):
+                    dc.verify_closure_soundness(empty, empty, _plan(empty, app=app, extra_roots=(cls,)))
+
     def test_inline_only_preserves_methods_and_their_field_reads(self):
         from unittest.mock import patch
         literal = dv.ACC_PRIVATE | dv.ACC_FINAL | dv.ACC_STATIC

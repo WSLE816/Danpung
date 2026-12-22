@@ -19,6 +19,13 @@ pub(super) const OUT_OF_RANGE: i32 = -2;
 
 impl Limits {
     pub(super) fn target(self, pair: Pair, kind: i32, raw: i32) -> i32 {
+        if pair == MaxAc && self.steps & super::catalog::MAX_AC_SESSION != 0 {
+            return match (kind, raw) {
+                (3, 0 | 1) => raw,
+                (3, _) => OUT_OF_RANGE,
+                _ => WRONG_KIND,
+            };
+        }
         if (pair as usize) >= ACTUATORS.len() {
             return OUT_OF_RANGE;
         }

@@ -592,6 +592,36 @@ public final class CarPlayPolicyTest {
                 check(CarPlayPolicy.keyMask() == wanted, "VS selection row " + i);
                 check(CarPlayPolicy.selectedCaps(climate, -1) == -1, "unready selection row " + i);
             }
+            File dir = layout.getParentFile();
+            File season = new File(dir,"d_climate.season"), summer = new File(dir,"cpcc.summer");
+            try {
+                Files.write(layout.toPath(),"v1:1\n".getBytes("US-ASCII"));
+                Files.write(summer.toPath(),"v1:131072\n".getBytes("US-ASCII"));
+                Files.write(season.toPath(),new byte[]{'S',10});
+                prop("persist.danpung.cc.season","1");
+                prop("persist.danpung.cc.smart","1");
+                check(CarPlayPolicy.selectedCaps(climate,available)==1, "retired seasonal overrides ignored");
+                int smart = 7 << 22;
+                int wheel = 1 << 17, both = 3 << 15;
+                int saved = smart | 8;
+                Files.write(layout.toPath(), ("v2:" + saved + "\n").getBytes("US-ASCII"));
+                int packed = stepBits | available | (2 << 29);
+                int wanted = stepBits | (2 << 29) | 8 | both | wheel;
+                check(CarPlayPolicy.selectedCaps(climate, packed) == wanted, "v2 defaults keep temperature and step bits");
+                for (int invalid : new int[]{0, 1, 1<<25, smart|2, smart|wheel, smart|(1<<15),
+                        smart|(1<<16),smart|(1<<20),smart|(1<<21)}) {
+                    Files.write(layout.toPath(), ("v2:" + invalid + "\n").getBytes("US-ASCII"));
+                    check(CarPlayPolicy.selectedCaps(climate, available) == fallback, "reject bad smart row " + invalid);
+                }
+                int fixed = both | wheel | 2 | (3 << 20);
+                Files.write(layout.toPath(), ("v1:" + fixed + "\n").getBytes("US-ASCII"));
+                check(CarPlayPolicy.selectedCaps(climate,available) == fixed, "fixed controls coexist and stay fixed");
+            } finally {
+                prop("persist.danpung.cc.season","");
+                prop("persist.danpung.cc.smart","");
+                Files.deleteIfExists(season.toPath());
+                Files.deleteIfExists(summer.toPath());
+            }
         } finally {
             Files.deleteIfExists(layout.toPath());
             CarPlayPolicy.resetForTest();
@@ -723,7 +753,30 @@ public final class CarPlayPolicyTest {
         check(DanpungClimate.stdSessionEnded(1, 72000L, ""), "second real S1 failure still trips protection");
     }
 
+    static int select(int mask, int caps, int hints) throws Exception {
+        String version = mask > CpClimateCatalog.ALL ? "v2:" : "v1:";
+        byte[] row = (version + mask + "\n").getBytes("US-ASCII");
+        return kr.danpung.dnative.DCarPlayBridge.climateLayout(row, caps, hints);
+    }
+
     public static void main(String[] args) throws Exception {
+        System.load(args[args.length - 1]);
+        int wheel = 1 << 17, cool = 2, all = CpClimateCatalog.ALL, smart = 7 << 22;
+        for (int value = 0; value < 8; value++) {
+            int expected = (1 << ((value & 1) == 0 ? 15 : 20))
+                    | (1 << ((value & 2) == 0 ? 16 : 21)) | ((value & 4) == 0 ? wheel : cool);
+            int flags = (1 << 26) | (value << 23);
+            check(select(smart, all, flags) == expected, "DCore choice " + value);
+            check(select(0, all, flags) == 0, "empty stays empty");
+            check(select(wheel | cool, all, flags) == (wheel | cool), "two fixed controls");
+            check(select(smart, 0, flags) == cool, "no optional equipment: only base cooling");
+            check(select(smart, -1, flags) == -1, "missing capability row");
+            check(select(smart, cool | (1 << 15) | (1 << 21), flags)
+                    == (cool | (1 << 15) | (1 << 21)), "only supported equipment");
+        }
+        for (int absent : new int[]{0,-1,7 << 23}) {
+            check(select(smart, all, absent) == (wheel | (3 << 15)), "no valid signal");
+        }
         File root = Files.createTempDirectory("cp-policy").toFile();
         File climate = new File(root, "cpclimate.on"), theme = new File(root, "cptheme.on"), dir = new File(root, "files");
         check(climate.createNewFile() && theme.createNewFile() && dir.mkdir(), "flags");
@@ -731,12 +784,12 @@ public final class CarPlayPolicyTest {
         DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.screenWidthPx = 1920;
         try {
-            if (args.length == 1 && "--power-only".equals(args[0])) {
+            if (args.length == 2 && "--power-only".equals(args[0])) {
                 powerInterruptedGuard(climate, theme, dir);
                 System.out.println("S1 power transitions passed");
                 return;
             }
-            if (args.length == 1 && "--layout-only".equals(args[0])) {
+            if (args.length == 2 && "--layout-only".equals(args[0])) {
                 layoutRows(climate, theme, dir);
                 System.out.println("DCP2/VS layout rows: " + assertions + " checks");
                 return;

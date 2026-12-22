@@ -8,7 +8,7 @@ pub(super) const GLOBAL: i32 = 0;
 const WINDOW: i32 = 2;
 pub(super) const SEAT: i32 = 3;
 pub(super) use d_climate_wire::aa_layout::WORDS as SPEC_WORDS;
-use d_climate_wire::aa_layout::{COMPACT_FAN, MIGRATED_EMPTY};
+use d_climate_wire::aa_layout::{COMPACT_FAN, MIGRATED_EMPTY, SMART_WHEEL};
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +34,14 @@ pub(super) enum Pair {
     Units,
     Ignition,
     Directions,
+    MaxAc, // after the three read-only IDs, preserving every existing slot
+}
+
+/// Session-only resolution of SMART_WHEEL. Never persisted in a user layout.
+const MAX_AC_SELECTED: i32 = 8;
+pub(super) const MAX_AC_SESSION: i32 = 1 << 16;
+pub(super) fn available() -> impl DoubleEndedIterator<Item = Pair> {
+    ACTUATORS.into_iter().chain([MaxAc])
 }
 
 pub(super) const ACTUATORS: [Pair; 18] = [
@@ -63,6 +71,7 @@ impl Pair {
             18 => Some(Units),
             19 => Some(Ignition),
             20 => Some(Directions),
+            21 => Some(MaxAc),
             _ => ACTUATORS.get(slot as usize).copied(),
         }
     }
@@ -77,6 +86,7 @@ impl Pair {
             Fan => 356517120,
             Direction => 356517121,
             Ac => 354419973,
+            MaxAc => 354419974,
             Auto => 354419978,
             Recirculation => 354419976,
             Dual => 354419977,
@@ -130,7 +140,7 @@ impl Pair {
     pub(super) fn value_kind(self) -> i32 {
         match self {
             DriverTemp | PassengerTemp => 2,
-            Ac | Auto | Recirculation | Dual | FrontDefrost | RearDefrost | Power => 3,
+            Ac | MaxAc | Auto | Recirculation | Dual | FrontDefrost | RearDefrost | Power => 3,
             Directions => 6,
             _ => 1,
         }
@@ -238,6 +248,14 @@ pub(super) struct Layout {
     pub(super) declared: i32,
 }
 
+fn actuator(slot: i32) -> Option<Pair> {
+    if slot == MaxAc as i32 {
+        Some(MaxAc)
+    } else {
+        ACTUATORS.get(slot as usize).copied()
+    }
+}
+
 impl Layout {
     pub(super) fn new(spec: &[i32]) -> Option<Self> {
         let (&[_, driver, smart, flags], controls) = spec.split_first_chunk::<4>()?;
@@ -246,11 +264,17 @@ impl Layout {
         }
         let mut visible = 0;
         for &slot in controls {
-            let bit = ACTUATORS.get(slot as usize)?.mask();
+            let bit = actuator(slot)?.mask();
             if visible & bit != 0 {
                 return None;
             }
             visible |= bit;
+        }
+        let smart_wheel = flags & SMART_WHEEL != 0;
+        if (smart_wheel && (visible & SteeringHeat.mask() == 0 || visible & MaxAc.mask() != 0))
+            || (!smart_wheel && flags & MAX_AC_SELECTED != 0)
+        {
+            return None;
         }
         let mut result = Self {
             shown: [Fan; ACTUATORS.len()],
@@ -262,8 +286,9 @@ impl Layout {
             declared: 0,
         };
         for &slot in controls {
-            let raw = *ACTUATORS.get(slot as usize)?;
+            let raw = actuator(slot)?;
             let pair = match raw {
+                SteeringHeat if flags & MAX_AC_SELECTED != 0 => MaxAc,
                 DriverVent if visible & DriverHeat.mask() != 0 => DriverHeat,
                 PassengerVent if visible & PassengerHeat.mask() != 0 => PassengerHeat,
                 _ => raw,

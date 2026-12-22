@@ -66,6 +66,55 @@ esac
         service.chmod(0o755)
         (self.prop / "sys.danpung.accstop").write_text("0")
 
+    def test_parked_vehicle_session_guard(self):
+        self.park()
+        self.call("set cp_demo on")
+        fields = {
+            "sys.danpung.cpview": "wide", "sys.danpung.d.carplay": "1",
+            "sys.danpung.cptheme": "v1;25902;3;0;168976;36751;6",
+            "sys.danpung.cpsess": "v1;3;1;1;178880;3;0;1;1;1;1;7;1;1;4;0;1;1;1;4",
+            "sys.danpung.cplayout": "v1;3;1;1;17376;2;1;2;1920;720;292;110;2;1;1;1;0;1;15;15;1;1;15",
+        }
+        for key, value in fields.items():
+            (self.prop / key).write_text(value)
+        original = (self.f.conf / "settings.conf").read_bytes()
+        ok = "demo_guard=1\ndemo_session=3\n"
+        self.assertEqual(self.call("demo-guard"), ok)
+        for key, value in (
+            ("sys.danpung.cpview", "split"), ("sys.danpung.cpview", "compact"),
+            ("sys.danpung.d.carplay", "0"), ("sys.danpung.cptheme.guard", "1"),
+            ("sys.danpung.cpstd.guard", "1"), ("sys.danpung.accstop", "1"),
+            ("sys.danpung.cpsess", fields["sys.danpung.cpsess"].replace(";1;1;", ";1;0;", 1)),
+            ("sys.danpung.cpsess", fields["sys.danpung.cpsess"].replace(";3;1;", ";3;3;", 1)),
+            ("sys.danpung.cplayout", fields["sys.danpung.cplayout"].replace(";3;1;", ";2;1;", 1)),
+            ("sys.danpung.cplayout", fields["sys.danpung.cplayout"].replace("1920", "1280")),
+            ("sys.danpung.cplayout", fields["sys.danpung.cplayout"].replace(";15;15;1;1;", ";15;5;1;0;")),
+        ):
+            with self.subTest(key=key, value=value):
+                f = self.prop / key
+                saved = f.read_bytes() if f.exists() else None
+                f.write_text(value)
+                self.assertEqual(self.call("demo-guard", False), "demo_guard=0\n")
+                if saved is None:
+                    f.unlink()
+                else:
+                    f.write_bytes(saved)
+        self.assertEqual(self.call("demo-guard"), ok)
+        for invalid in ("demo-guard 1", "demo-guard on"):
+            self.call(invalid, False)
+        sensor = self.f.root / "system/bin/service"
+        original_sensor = sensor.read_text()
+        for before, after in [("00000000 00000000", "00000000 00000001"),
+                              ("00000000 00000001", "00000000 00000000")]:
+            sensor.write_text(original_sensor.replace(before, after))
+            self.assertEqual(self.call("demo-guard", False), "demo_guard=0\n")
+        sensor.unlink()
+        self.assertEqual(self.call("demo-guard", False), "demo_guard=0\n")
+        self.assertEqual((self.f.conf / "settings.conf").read_bytes(), original)
+        self.park()
+        self.call("set cp_demo off")
+        self.assertEqual(self.call("demo-guard", False), "demo_guard=0\n")
+
     def test_fields_and_release_identity(self):
         expected = {"nav_filter": "on", "nav_slot": "2", "nav_revision": "1", "boot_confirm": "off",
                     "boot_notice": "off", "build": self.label, "build_tier": "fast-test",
@@ -102,6 +151,174 @@ esac
         info = self.f.root / "proc/self/mountinfo"
         info.write_text("120 2 8:1 / /storage/usb0 rw - vfat /dev/usb rw\n")
         return folder, info
+
+    def test_projection_climate_controls_both_receivers_and_preserves_layout(self):
+        def check(enabled):
+            state = self.state()
+            value, digit = ("on", "1") if enabled else ("off", "0")
+            self.assertEqual(state["aa_version"], "6.1")
+            for key, suffix in (("projection_climate", "proj.climate"), ("aa_climate", "aa.climate"),
+                                ("cp_climate", "cp.climate"), ("cp_theme", "cp.theme")):
+                self.assertEqual(state[key], value, key)
+                for place in (self.f.live, self.f.disk):
+                    self.assertEqual((place / ("persist.danpung." + suffix)).read_text(), digit, suffix)
+            for gate in ("cpclimate.on", "cptheme.on"):
+                self.assertEqual((self.f.conf / gate).is_file(), enabled, gate)
+            saved = (self.f.conf / "settings.conf").read_text().splitlines()
+            self.assertEqual(saved.count("projection_climate=" + value), 1)
+            self.assertFalse(any(line.split("=")[0] in {"aa_climate", "cp_climate", "cp_theme"} for line in saved))
+            self.assertEqual([state[k] for k in ("cc_split", "cpcc_layout", "aa_split_cc", "aa_split_dpi")],
+                             ["3", "v2:16777217", "on", "180"])
+
+        self.call("set aa_split_cc on")
+        self.call("set aa_split_dpi 180")
+        self.call("climate-layout cc_split 3")
+        self.call("cpcc-layout v2:16777217")
+        check(True)
+        self.call("set projection_climate off")
+        self.call("set nav_focus on")
+        for wrong in ("auto", "1", "OFF"):
+            self.call("set projection_climate " + wrong, False)
+        check(False)
+        self.call("set projection_climate on")
+        check(True)
+
+    def test_projection_climate_preserves_three_independent_presets_per_app(self):
+        # Saving changes only the slot. Loading first copies it to the app's
+        # draft, which is sent as a layout only when the user presses Apply.
+        # CP uses v1 for ordinary buttons and v2 when a smart control is present.
+        self.call("cpcc-preset-save 1 v2:1", False)
+        presets = {"cc": ("1", "2", "5"), "cpcc": ("v1:1", "v1:2", "v2:16777217")}
+        before = self.state()
+        for prefix, layouts in presets.items():
+            for slot, value in enumerate(layouts, 1):
+                self.call(f"{prefix}-preset-save {slot} {value}")
+        for enabled in ("off", "on"):
+            self.call("set projection_climate " + enabled)
+            state = self.state()
+            for prefix, layouts in presets.items():
+                self.assertEqual(state[prefix + "_layout"], before[prefix + "_layout"])
+                for slot, value in enumerate(layouts, 1):
+                    self.assertEqual(state[f"{prefix}_preset_{slot}"], value)
+        for prefix, layouts in presets.items():
+            for slot, value in enumerate(layouts, 1):
+                self.call(f"{prefix}-layout " + state[f"{prefix}_preset_{slot}"])
+                self.assertEqual(self.state()[prefix + "_layout"], value)
+        self.call("cc-preset-save 2 4")
+        self.call("cpcc-preset-save 1 v1:4")
+        self.call("defaults")
+        state = self.state()
+        for prefix, expected in (("cc", ("1", "4", "5")), ("cpcc", ("v1:4", "v1:2", "v2:16777217"))):
+            self.assertEqual(tuple(state[f"{prefix}_preset_{i}"] for i in (1, 2, 3)), expected)
+
+    def test_backup_preview_restore_and_undo(self):
+        folder, mount = self.usb()
+        self.assertIn("park", self.call("backup-save ko", False))
+        self.park()
+        self.call("set nav_focus on")
+        self.call("set aa_split_cc on")
+        self.call("set aa_split_dpi 180")
+        self.call("set cp_demo on")
+        self.call("set music_resume on", False)
+        self.call("climate-layout cc_split 3")
+        self.call("cpcc-layout v2:16777217")
+        self.call("cc-preset-save 1 5")
+        self.call("set projection_climate off")
+        vector = self.call("nav-list").splitlines()[1].split()[-1]
+        fp = self.call("nav-save 0 0 54657374 " + vector).splitlines()[1].split()[3]
+        self.call("nav-set 3 " + fp)
+        self.assertIn("settings-01.dpb", self.call("backup-save ko"))
+        self.assertIn("settings-02.dpb", self.call("backup-save en"))
+        self.assertIn("slot 2\nslot 1", self.call("backup-list ko"))
+        backup=folder.parent/"BACKUP/settings-01.dpb"
+        original=backup.read_bytes()
+        self.assertNotIn(b"dev.mode",original)
+        self.assertNotIn(b"sys.danpung",original)
+        self.call("defaults")
+        self.call("cc-preset-clear 1")
+        def preview():
+            raw=self.call("backup-preview 1 en")
+            self.assertIn("change nav_focus off on",raw)
+            self.assertIn("change projection_climate on off",raw)
+            self.assertIn("change language en ko",raw)
+            return raw.splitlines()[1].split()[1]
+        token=preview()
+        self.call("set aa_buffer large")
+        self.assertIn("changed",self.call("backup-restore 1 "+token+" en",False))
+        token=preview()
+        mount.write_text(mount.read_text().replace("120 ","123 "))
+        self.assertIn("changed",self.call("backup-restore 1 "+token+" en",False))
+        token=preview()
+        self.assertIn("restored ko",self.call("backup-restore 1 "+token+" en"))
+        s=self.state()
+        for k,value in {"cc_split":"3","cpcc_layout":"v2:16777217","nav_slot":"3",
+                        "aa_split_cc":"on","aa_split_dpi":"180","projection_climate":"off",
+                        "cp_demo":"on","nav_focus":"on","music_resume":"off",
+                        "aa_buffer":"normal","cc_preset_1":"5"}.items():
+            self.assertEqual(s[k],value,k)
+        undo=self.call("backup-undo-preview ko").splitlines()[1].split()[1]
+        self.assertIn("restored en",self.call("backup-undo "+undo+" ko"))
+        s=self.state()
+        self.assertEqual((s["nav_slot"],s["aa_buffer"],s["nav_focus"]),("2","large","off"))
+        self.assertEqual(s["cc_preset_1"],"")
+        self.assertEqual(s["projection_climate"], "on")
+        self.assertEqual(s["cc_split"],"")
+        self.assertEqual(backup.read_bytes(),original)
+        backup.write_bytes(original[:-10])
+        self.assertIn("damaged",self.call("backup-preview 1 ko",False))
+        backup.unlink()
+        backup.symlink_to(self.f.conf/"settings.conf")
+        self.call("backup-preview 1 ko",False)
+        self.assertNotIn("slot 1",self.call("backup-list ko"))
+
+    def test_insufficient_space_keeps_settings_and_undo_intact(self):
+        self.usb()
+        self.park()
+        self.call("backup-save ko")
+        self.call("set nav_focus on")
+        proof=self.call("backup-preview 1 ko").splitlines()[1].split()[1]
+        self.f.shim("df", "echo '/data 200.0M 199.0M 1.0M 4096'")
+        self.assertIn("space",self.call("backup-restore 1 "+proof+" ko",False))
+        self.assertFalse((self.f.conf/"settings.restore").exists())
+        self.assertEqual(self.state()["nav_focus"],"on")
+
+    def test_reject_read_only_layout_before_journal(self):
+        self.usb()
+        self.park()
+        self.call("backup-save ko")
+        self.call("climate-layout cc_split 3")
+        preview=self.call("backup-preview 1 ko").splitlines()[1].split()[1]
+        (self.f.conf / "cc.split").chmod(0o444)
+        self.call("backup-restore 1 "+preview+" ko",False)
+        self.assertFalse((self.f.conf/"settings.restore").exists())
+        self.call("set aa_split_dpi 180")
+        self.call("defaults",False)
+        self.assertEqual(self.state()["aa_split_dpi"],"180")
+        self.call("set aa_split_dpi 200")
+        (self.f.conf / "cc.split").chmod(0o644)
+        self.call("defaults")
+        self.assertEqual(self.state()["aa_split_dpi"],"auto")
+        self.assertFalse((self.f.conf / "cc.split").exists())
+
+    def test_interrupted_restore_replays_before_ui(self):
+        folder,_=self.usb()
+        self.park()
+        self.call("set aa_split_dpi 160")
+        self.call("set nav_focus on")
+        self.call("backup-save en")
+        self.call("set aa_split_dpi 216")
+        self.call("set nav_focus off")
+        pending=self.f.conf/"settings.restore"
+        pending.write_bytes((folder.parent/"BACKUP/settings-01.dpb").read_bytes())
+        result=self.state()
+        self.assertFalse(pending.exists())
+        self.assertEqual(result["aa_split_dpi"],"160")
+        self.assertEqual(result["nav_focus"],"on")
+        for command in ("backup-save xx", "backup-preview 0 ko", "backup-preview ../a en",
+                        "backup-restore 1 invalid ko", "climate-layout ../cc.layout 3",
+                        "climate-layout cpcc_winter 1","set aa_split_dpi 400"):
+            self.call(command,False)
+        self.assertEqual(self.state()["nav_focus"],"on")
 
     def test_kitkat_usb_agreement_with_pc(self):
         self.park()

@@ -100,6 +100,8 @@ FIXED = {
 FIXED_PROPS = {f"persist.danpung.{prop}" for prop, _ in FIXED.values()}
 FIXED_ROWS = tuple(f"{key}=".encode() for key in FIXED)
 POST_R2_PREFIXES = tuple(f"{k}=".encode() for k in (
+    "cp_demo", "music_resume", "nav_focus", "aa_split_cc", "aa_split_dpi", "projection_climate",
+    "cc_split",
     "cp_scale", "cp_dock", "cp_fps", "cp_vehicle", "cp_nav_db", "cp_stability", "aa_stock_lanes", "aa_roundabout", "boot_confirm", "warn_guard", "arrival_hold", "tunnel_guide", "tunnel_max_s", "tunnel_exit_s", "always_lanes"))
 POST_R2_TXN_PREFIXES = tuple(f"prop={p}:".encode() for p in f11.POST_R2_PROPS)
 
@@ -236,7 +238,7 @@ class DCoreParity(unittest.TestCase):
 
     def fixed_inputs(self, f):
         conf = (f.conf / "settings.conf").read_text().splitlines()
-        self.assertEqual(len(conf), 24)
+        self.assertEqual(len(conf), 30)
         self.assertFalse(any(k.partition("=")[0] in {*FIXED, "cp_climate_theme"} for k in conf))
         for key, (prop, value) in FIXED.items():
             for folder in (f.live, f.disk):
@@ -297,14 +299,14 @@ class DCoreParity(unittest.TestCase):
         schema = ROOT / "src/d-native/schema/danpung_contract.toml"
         with schema.open("rb") as stream:
             settings = tomllib.load(stream)["settings"]
-        self.assertEqual((len(settings["public"]), len(settings["internal"]), len(settings["retired"])), (24, 6, 22))
+        self.assertEqual((len(settings["public"]), len(settings["internal"]), len(settings["retired"])), (30, 6, 24))
         cleanup = set(settings["public"].values()) | set(settings["retired"].values()) | {settings["cleanup_alias"]}
         cleanup.update(row["property"] for row in settings["internal"].values())
-        self.assertEqual(len(cleanup), 53)
+        self.assertEqual(len(cleanup), 61)
         self.assertEqual(settings["retired"]["cp_vehicle"], "persist.danpung.cp.vehicle")
         for route in ("install", "shell", "native"):
             with self.subTest(route=route), fixture() as f:
-                # 보관된 r1/F11 판정은 유지하고 네이티브는 53개, r2 셸 오라클은 38개 값을 스키마에서 읽는다.
+                # 보관된 r1/F11 판정은 유지하고 네이티브는 61개, r2 셸 오라클은 38개 값을 스키마에서 읽는다.
                 f.expected = dict(f11.PropNameWritesTest.expected if route == "native" else f.expected)
                 for key, prop in settings["public"].items():
                     if route != "native" and prop in f11.POST_R2_PROPS:
@@ -410,7 +412,7 @@ class DCoreParity(unittest.TestCase):
                     self.assertEqual(self.invoke(f, ["set", "cp_appearance", val], True).returncode, 0)
                     self.assertEqual((f.live / "persist.danpung.cp.appearance").read_text(), val)
                     self.fixed_inputs(f)
-                for key, val in (("cp_dock", "left"), ("cp_fps", "30")):
+                for key, val in (("cp_dock", "left"), ("cp_fps", "30"), ("music_resume", "on")):
                     self.assertEqual(self.invoke(f, ["set", key, val], True).returncode == 0, dev)
                 if dev:
                     (f.conf / "dev.mode").unlink()
@@ -418,6 +420,7 @@ class DCoreParity(unittest.TestCase):
                     conf = (f.conf / "settings.conf").read_text().splitlines()
                     self.assertIn("cp_dock=auto", conf)
                     self.assertIn("cp_fps=60", conf)
+                    self.assertIn("music_resume=off", conf)
                 self.fixed_inputs(f)
 
     def test_aa_lanes_persist_in_both_modes_and_idle_setting_is_retired(self):
@@ -911,7 +914,7 @@ class DCoreParity(unittest.TestCase):
             self.assertEqual(ctl("diag", "climate")["seat.driver.reason"], "disabled")
             self.assertNotEqual(self.invoke(f, ["diag", "climate", "on"], True).returncode, 0)
             target = f.manager.parent / "BUILD"
-            info = "danpung-1.0.2-r7 variant=native tier=fast-test native_test=1 wave=1.0.2-r7\n"
+            info = "danpung-1.0.3-r4 variant=native tier=fast-test native_test=1 wave=1.0.3-r4\n"
             revision = {k: c * 40 for k,c in zip(("commit","product_commit","test_commit"),"abc")}
             record = info + " ".join(f"{k}={v}" for k,v in revision.items()) + "\n"
             target.write_text(record)

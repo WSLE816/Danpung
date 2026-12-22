@@ -5,7 +5,9 @@ package kr.danpung.cpc;
 
 import kr.danpung.usbexisting.WirelessPolicy;
 
+import android.app.PendingIntent;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.Resources;
 import android.os.Process;
 import android.util.DisplayMetrics;
@@ -52,12 +54,11 @@ public final class DanpungClimate {
     // panel alone is not evidence of a full-width projection.
     static volatile int projectionWidthPx;
     static final String PROP_VIEW = "sys.danpung.cpview";
-    static final long LISTEN_WAIT_MS = 3000;
 
     static File dir;
     static volatile File activeClimateFlag = new File(FLAG);
     static volatile File activeThemeFlag = new File(THEME_FLAG);
-    static Context application;
+    static volatile Context application;
     static CrashGuard guard;
     private static WeakReference<Context> service;
     private static long serviceGeneration;
@@ -99,9 +100,19 @@ public final class DanpungClimate {
         }
     }
 
+    // Cache only the two framework entry points. Values can change during
+    // every session and are always read from the actual Android service.
+    private static java.lang.reflect.Method propertyMethod(String name, Class<?>... parameters) {
+        try { return Class.forName("android.os.SystemProperties").getMethod(name, parameters); }
+        catch (Throwable unavailable) { return null; }
+    }
+
+    private static final java.lang.reflect.Method GET = propertyMethod("get", String.class);
+    private static final java.lang.reflect.Method SET = propertyMethod("set", String.class, String.class);
+
     static String prop(String key) {
         try {
-            Object v = Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, key);
+            Object v = GET == null ? null : GET.invoke(null, key);
             return v == null ? "" : (String) v;
         } catch (Throwable t) {
             return "";
@@ -110,8 +121,7 @@ public final class DanpungClimate {
 
     static void setProp(String key, String value) {
         try {
-            Class.forName("android.os.SystemProperties").getMethod("set", String.class, String.class)
-                    .invoke(null, key, value == null ? "" : value);
+            if (SET != null) SET.invoke(null, key, value == null ? "" : value);
         } catch (Throwable t) {
             // host test without set() or unavailable
         }
@@ -119,7 +129,7 @@ public final class DanpungClimate {
 
     /** the owner deletes the marker before anything else; this does it again for a direct caller */
     public static void clearReady(File files) {
-        readyMarked = false;
+        ready(false);
         capsPublished = -1;
         try {
             new File(files, READY).delete();
@@ -169,10 +179,20 @@ public final class DanpungClimate {
         if (source != null && source == dcore && dir != null) clearReady(dir);
     }
 
+    private static void ready(boolean value) {
+        if (readyMarked == value) return;
+        readyMarked = value;
+        panelChanged();
+    }
+
+    public static void panelChanged() {
+        CpMusicPanel.changed();
+    }
+
     private static boolean publishReady(File files, int pid) {
         if (!publishInitialCaps(files, pid)) return false;
         if (new File(files, READY).isFile()) {
-            readyMarked = true;
+            ready(true);
             return true;
         }
         return writeReady(files, pid);
@@ -282,6 +302,7 @@ public final class DanpungClimate {
         synchronized (DanpungClimate.class) {
             if (!dcoreRail()) return;
             rail = ClimateAuthority.OFF;
+            CpMusicPanel.request(0);
             client = dcore;
             dcore = null;
             if (dir != null) clearReady(dir);
@@ -320,6 +341,7 @@ public final class DanpungClimate {
                     service = new WeakReference<Context>(context);
                     serviceGeneration++;
                     healthyTicket++;
+                    CpMusicPanel.request(0);
                     guard = new CrashGuard(new File(files, GUARD));
                     sessionActive = startedReady = endedReady = false;
                 }
@@ -351,19 +373,25 @@ public final class DanpungClimate {
                 && ls[0].server != null && ls[1].server != null;
     }
 
-    static synchronized void onLaneListening(VsChannel ch) {
+    static void onLaneListening(VsChannel ch) {
+        // Capability delivery can precede either listener. Do not wait for a
+        // second climate report and never publish policy under the lane lock.
+        if (listenerChanged(ch)) CarPlayPolicy.refresh();
+    }
+
+    private static synchronized boolean listenerChanged(VsChannel ch) {
         VsChannel[] cur = lanes;
-        if (cur == null || (cur[0] != ch && cur[1] != ch)) return;
-        if (!allListening(cur)) return;
-        boolean wasUp = up;
-        up = true;
-        File files = dir;
-        if (files == null) return;
-        if (controlsOn(activeClimateFlag) || themeOn(activeThemeFlag)) {
-            int pid = Process.myPid();
-            if (publishReady(files, pid) && !wasUp)
-                log("climate on (rear defroster " + (rearDefrost ? "on" : "off") + ")");
+        if (cur == null || (cur[0] != ch && cur[1] != ch)) return false;
+        boolean listening = allListening(cur);
+        if (up == listening) return false;
+        up = listening;
+        if (!listening) {
+            if (dir != null) clearReady(dir);
+            return true;
         }
+        if (dir == null || !publishReady(dir, Process.myPid())) return false;
+        log("climate on (rear defroster " + (rearDefrost ? "on" : "off") + ")");
+        return true;
     }
 
     /** Evaluates the start gate and deduplicates repeated climate-off logs (1 on entry, 1 on reason change, 1 on exit). */
@@ -431,7 +459,7 @@ public final class DanpungClimate {
         }
         if (lanes != null) {
             if ("1".equals(prop(PROP_GUARD))) setProp(PROP_GUARD, "0");
-            if (!up && allListening(lanes)) up = true;
+            up = allListening(lanes);
             startCar();
             if (up) {
                 int pid = Process.myPid();
@@ -451,47 +479,14 @@ public final class DanpungClimate {
             }
         };
         if (state == null) state = new VehicleState[1];
-        final VsChannel[] made = new VsChannel[2];
-        for (int lane = 0; lane < 2; lane++) {
-            final int idx = lane;
-            made[lane] = new VsChannel(lane, files, out, state, made, new Runnable() {
-                @Override
-                public void run() {
-                    onLaneListening(made[idx]);
-                }
-            });
-        }
+        VsChannel[] made = new VsChannel[2];
+        for (int lane = 0; lane < made.length; lane++)
+            made[lane] = new VsChannel(lane, files, out, state, made);
         lanes = made;
         for (VsChannel ch : made) ch.start();
         if (controlsOn(climateFlag)) startCar();
-        Thread wait = new Thread("danpung-cpc-ready") {
-            @Override
-            public void run() {
-                try {
-                    long end = VehicleState.monoMs() + LISTEN_WAIT_MS;
-                    while (!allListening(made) && VehicleState.monoMs() < end) Thread.sleep(50);
-                    synchronized (DanpungClimate.class) {
-                        if (lanes != made) return;
-                        if (!allListening(made)) {
-                            log("climate off: the vehicle state lanes did not open");
-                            return;
-                        }
-                        boolean wasUp = up;
-                        up = true;
-                        File curDir = dir;
-                        if (curDir != null && (controlsOn(climateFlag) || themeOn(themeFlag))) {
-                            int pid = Process.myPid();
-                            if (publishReady(curDir, pid) && !wasUp)
-                                log("climate on (rear defroster " + (rearDefrost ? "on" : "off") + ")");
-                        }
-                    }
-                } catch (Throwable t) {
-                    log("climate off: " + t.getClass().getName());
-                }
-            }
-        };
-        wait.setDaemon(true);
-        wait.start();
+        // Both listeners call onLaneListening after bind. If DCore connects
+        // last, publishCapabilities completes the same gate. No timer needed.
     }
 
     /** Silent off-state reconciliation: removes readiness marker and retained keys when both switches are off. */
@@ -582,6 +577,64 @@ public final class DanpungClimate {
         return climateRequested(climateFlag) && !isStdGuarded() && carplayRail() && !railOff();
     }
 
+    /** Called only by the one-shot worker for the acknowledged Vehicle button.
+     * No Binder, foreground, or launch call runs under a session/Vehicle monitor. */
+    static void openVehicleDemo(VsChannel sender, VehicleState session, long click) throws Exception {
+        final Context context;
+        synchronized (DanpungClimate.class) {
+            if (!sessionActive || lanes == null || lanes[sender.lane] != sender) return;
+            context = application;
+        }
+        if (context == null || !"com.daudio.app.dipo".equals(context.getPackageName())
+                || !liveView(sender, session, click)) return;
+        PendingIntent origin = PendingIntent.getBroadcast(context, 1356,
+                new Intent("kr.danpung.manager.DEMO_ORIGIN").setPackage(context.getPackageName()),
+                PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_ONE_SHOT);
+        if (origin == null) return;
+        try {
+            Intent view = new Intent("kr.danpung.manager.VEHICLE_DEMO")
+                    .setClassName("kr.danpung.manager", "kr.danpung.manager.VehicleDemoActivity")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY
+                            | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                    .putExtra("origin", origin);
+            if (!CpDemoPage.parked() || !liveView(sender, session, click)) return;
+            // ProjectionOwner is linked by a separate DiPO stage. Missing protection denies launch.
+            if (!Boolean.TRUE.equals(Class.forName("com.ev6.cpwl.DanpungProjectionOwner")
+                    .getMethod("allowDemoScreen").invoke(null)) || !liveView(sender, session, click)) return;
+            context.startActivity(view);
+            // This worker has no other work and never sends the origin token as a broadcast.
+            Thread.sleep(5000L);
+        } finally {
+            origin.cancel();
+        }
+    }
+
+    private static boolean liveView(VsChannel sender, VehicleState session, long click) {
+        long age = VehicleState.monoMs() - click;
+        return age >= 0 && age <= 750L && sender.demoPeer(session)
+                && session.demo != null && mode() == CarPlayPolicy.S2 && CpDemoPage.requested();
+    }
+
+    /** Only a delivered, measured media level can replace the OEM feedback.
+     * No socket, VehicleState or service query under the class monitor. */
+    static int mediaGeneration(int ticket) {
+        VehicleState[] ref;
+        VsChannel[] channels;
+        synchronized (DanpungClimate.class) {
+            if (ticket != healthyTicket || !sessionActive || !up || !readyMarked
+                    || state == null || lanes == null || !dcoreRail()) return 0;
+            ref = state;
+            channels = lanes;
+        }
+        VehicleState session;
+        synchronized (ref) { session = ref[0]; }
+        if (session == null || !session.mediaReady()) return 0;
+        int lane = session.mediaLane;
+        return lane >= 0 && lane < channels.length && channels[lane] != null
+                && channels[lane].mediaPeer(session) && mode() == CarPlayPolicy.S2
+                && ticket == healthyTicket ? session.nativeSession : 0;
+    }
+
     static boolean aaControlsOn() {
         return "1".equals(prop("persist.danpung.aa.climate"));
     }
@@ -640,7 +693,7 @@ public final class DanpungClimate {
                 w.close();
             }
             if (tmp.renameTo(new File(files, READY))) {
-                readyMarked = true;
+                ready(true);
                 return true;
             }
         } catch (Throwable t) {
@@ -675,6 +728,7 @@ public final class DanpungClimate {
             synchronized (DanpungClimate.class) {
                 ticket = ++healthyTicket;
                 g = guard;
+                CpMusicPanel.request(transport == 1 ? ticket : 0);
                 startedReady = !sessionActive && transport == 1 && up && readyMarked && allListening(lanes);
                 sessionActive = true;
                 endedReady = false;
@@ -793,6 +847,7 @@ public final class DanpungClimate {
                 log("CarPlay standard layout ended early twice: S0 (stock CarPlay) for this boot");
             synchronized (DanpungClimate.class) {
                 healthyTicket++;
+                CpMusicPanel.request(0);
                 endedReady = false;
                 VsChannel.endSession(state, lanes);
                 endedReady = sessionActive && startedReady && transport == 1;
@@ -817,6 +872,7 @@ public final class DanpungClimate {
             boolean clean = completed && context != null && endedReady && !sessionActive
                     && up && readyMarked && allListening(lanes) && guard != null;
             healthyTicket++;
+            CpMusicPanel.request(0);
             service = null;
             sessionActive = startedReady = endedReady = false;
             up = false;

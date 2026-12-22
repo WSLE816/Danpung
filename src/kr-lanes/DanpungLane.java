@@ -27,7 +27,7 @@ public final class DanpungLane {
     static final int FAM_L = 3;
     static final int FAM_U = 4;
     /** Session header label; keep in step with the release label. */
-    static final String BUILD = "danpung-1.0.2-r7 lanes-v35";
+    static final String BUILD = "danpung-1.0.3-r4 lanes-v35";
     static final int MAX_LANES = 8;
     static final int ARROW_HIGHLIGHT = 0x100;
 
@@ -171,6 +171,8 @@ public final class DanpungLane {
 
     /** Last 0x17ef bytes navi delivered had lanes (stock strip up as far as navi knows). */
     private static boolean naviShown;
+    // A timer rejoining AA can replace the idle strip without passing naviGate.
+    static void projectedStockShown() { naviShown = false; }
     private static boolean naviSession;
     private static java.lang.reflect.Method laneM;
     private static Class<?> laneClass;
@@ -200,7 +202,7 @@ public final class DanpungLane {
         try {
             int n = lanes(frame);
             if (!projection) {
-                DanpungStockLanes.reset();
+                DanpungStockLanes.frame(cluster, frame, false);
                 naviShown = n > 0;
                 endNaviSession();
             } else {
@@ -213,10 +215,10 @@ public final class DanpungLane {
                 DanpungGuide.Hint hint = DanpungGuide.phone();
                 if (hint != null) raw = hint.raw;
                 boolean phoneShows = hint != null && hint.n > 0;
-                if (DanpungStockLanes.frame(cluster, frame)) {
+                if (DanpungStockLanes.frame(cluster, frame, true)) {
                     out = DanpungStockLanes.present(frame);
+                    if (out == null) action = "block";
                     why = "aa-stock";
-                    naviShown = false;
                 } else {
                     why = "phone";
                     if (naviShown && !phoneShows) {

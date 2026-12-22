@@ -26,7 +26,9 @@ final class DCoreCpMap {
     }
 
     static Map<Long,Object> readings(int[] w, int caps) {
-        Map<Long,Object> values = new LinkedHashMap<Long,Object>();
+        // A full snapshot contains up to 34 characteristics. Size the map
+        // once for the default 0.75 load factor, preserving insertion order.
+        Map<Long,Object> values = new LinkedHashMap<Long,Object>(48);
         if (!valid(w[0], 2)) return values;
         int operable = w[AaClimateMap.OPERABLE];
         if (operable >= 0 && (operable & HVAC_KNOWN_BIT) != 0) {

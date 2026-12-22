@@ -144,16 +144,99 @@ fn delay_us(mixer: Option<&Path>) -> Option<u64> {
     Some(value.split_ascii_whitespace().nth(1)?.parse::<u64>().ok()? / 1000)
 }
 
+// ALSA reports the opener of a playback substream. This may be the shared
+// mediaserver, and does not identify the audio client or a physical speaker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Xrun {
+    #[default]
+    Unknown,
+    Multiple,
+    Stream([u8; 3], &'static str),
+}
+
+fn index(raw: &str) -> Option<u8> {
+    if raw.len() > 3 || !raw.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
+}
+
+fn device(status: &Path) -> Option<[u8; 3]> {
+    let mut dirs = status.ancestors().skip(1);
+    let sub = dirs.next()?.file_name()?.to_str()?.strip_prefix("sub")?;
+    let pcm = dirs.next()?.file_name()?.to_str()?.strip_prefix("pcm")?.strip_suffix('p')?;
+    let card = dirs.next()?.file_name()?.to_str()?.strip_prefix("card")?;
+    Some([index(card)?, index(pcm)?, index(sub)?])
+}
+
+fn owner(proc: &Path, pid: u32) -> Option<&'static str> {
+    use std::io::Read;
+    let mut cmd = Vec::new();
+    fs::File::open(proc.join(pid.to_string()).join("cmdline")).ok()?
+        .take(128).read_to_end(&mut cmd).ok()?;
+    let name = cmd.split(|&b| b == 0).next()?;
+    Some(match name {
+        b"" => return None,
+        b"/system/bin/mediaserver" | b"mediaserver" => "mediaserver",
+        b"com.google.android.projection.sink" => "aa",
+        b"com.daudio.app.dipo" => "carplay",
+        b"com.android.bluetooth" => "bt",
+        _ => "other",
+    })
+}
+
+impl Xrun {
+    fn marker(self) -> String {
+        match self {
+            Self::Unknown => "xrun v=1 active=1".into(),
+            Self::Multiple => "xrun v=2 active=1 device=multiple".into(),
+            Self::Stream([card, pcm, sub], owner) => {
+                format!("xrun v=2 active=1 card={card} pcm={pcm} sub={sub} owner={owner}")
+            }
+        }
+    }
+
+    pub(crate) fn parse(msg: &[u8]) -> Option<Self> {
+        match msg {
+            b"xrun v=1 active=1" => return Some(Self::Unknown),
+            b"xrun v=2 active=1 device=multiple" => return Some(Self::Multiple),
+            _ => (),
+        }
+        let mut words = std::str::from_utf8(msg.strip_prefix(b"xrun v=2 active=1 ")?).ok()?.split(' ');
+        let card = index(words.next()?.strip_prefix("card=")?)?;
+        let pcm = index(words.next()?.strip_prefix("pcm=")?)?;
+        let sub = index(words.next()?.strip_prefix("sub=")?)?;
+        let value = words.next()?.strip_prefix("owner=")?;
+        let owner = ["mediaserver", "aa", "carplay", "bt", "other", "unknown"]
+            .into_iter().find(|&s| value == s)?;
+        words.next().is_none().then_some(Self::Stream([card, pcm, sub], owner))
+    }
+
+    pub(crate) fn append(self, meta: &mut String) {
+        use std::fmt::Write;
+        match self {
+            Self::Stream([card, pcm, sub], owner) => {
+                let _ = writeln!(meta, "pcm_card={card}\npcm_device={pcm}\npcm_sub={sub}\npcm_owner={owner}");
+            }
+            Self::Multiple => meta.push_str("pcm_device=multiple\npcm_owner=unknown\n"),
+            Self::Unknown => meta.push_str("pcm_device=unknown\npcm_owner=unknown\n"),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Observation {
     running: bool,
     xrun: bool,
+    multiple: bool,
+    stream: Option<[u8; 3]>,
+    owner_pid: Option<u32>,
     lost: bool,
     avail: Option<u64>,
 }
 
 impl Observation {
-    fn status(&mut self, status: &str) {
+    fn status(&mut self, path: &Path, status: &str) {
         let mut state = "";
         for line in status.lines() {
             let mut words = line.split_ascii_whitespace();
@@ -175,11 +258,33 @@ impl Observation {
             }
         }
         match state {
-            "XRUN" => self.xrun = true,
+            "XRUN" => {
+                self.multiple = self.xrun;
+                self.xrun = true;
+                self.stream = device(path);
+                self.owner_pid = status.lines().find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    let value = value.trim_ascii();
+                    if key.trim_ascii() != "owner_pid" || !value.bytes().all(|c| c.is_ascii_digit()) {
+                        return None;
+                    }
+                    value.parse::<u32>().ok().filter(|&pid| (1..=4_194_304).contains(&pid))
+                });
+            }
             "RUNNING" => self.running = true,
             "closed" | "OPEN" | "SETUP" | "PREPARED" | "PAUSED" | "DRAINING" | "SUSPENDED"
             | "DISCONNECTED" => (),
             _ => self.lost = true,
+        }
+    }
+
+    fn source(&self, proc: &Path) -> Xrun {
+        if self.multiple {
+            return Xrun::Multiple;
+        }
+        match self.stream {
+            Some(id) => Xrun::Stream(id, self.owner_pid.and_then(|pid| owner(proc, pid)).unwrap_or("unknown")),
+            None => Xrun::Unknown,
         }
     }
 }
@@ -190,6 +295,7 @@ struct Stats {
     active: u32,
     late: u32,
     xruns: u32,
+    first_xrun: Option<Xrun>,
     unknown: u32,
     delay_unknown: u32,
     sum_us: u64,
@@ -201,6 +307,30 @@ struct Stats {
 }
 
 impl Stats {
+    // Resolve at the first XRUN in a bucket and on a notified edge only.
+    // Never search /proc on every tick of a persistent underrun.
+    fn capture(&mut self, obs: &Observation, notice: &mut XrunNotice, now: Instant, proc: &Path) {
+        let edge = notice.edge(obs.xrun, now);
+        if obs.xrun && (edge || self.first_xrun.is_none()) {
+            let source = obs.source(proc);
+            self.first_xrun.get_or_insert(source);
+            if edge {
+                crate::climate::alog("DanpungPCM", &source.marker());
+            }
+        }
+    }
+
+    fn source_fields(&self) -> String {
+        match self.first_xrun {
+            Some(Xrun::Stream([card, pcm, sub], owner)) => {
+                format!(" first_xrun_card={card} first_xrun_pcm={pcm} first_xrun_sub={sub} first_xrun_owner={owner}")
+            }
+            Some(Xrun::Multiple) => " first_xrun_pcm=multiple".into(),
+            Some(Xrun::Unknown) => " first_xrun_pcm=unknown".into(),
+            None => String::new(),
+        }
+    }
+
     fn tick(&mut self, gap: Duration, observed: Observation, delay: Option<u64>) {
         self.observe(gap, observed, delay, LATE);
     }
@@ -244,10 +374,10 @@ impl Stats {
             "period_ms=20 interval_ms={} max_interval_ms={} samples={} active_samples={} late_samples={} \
              xrun={xrun} xrun_samples={} xrun_indeterminate={} avail={} max_avail={} \
              run_delay_ms={} run_delay_valid_us={} run_delay_valid_ms_window={} run_delay_indeterminate={} \
-             sched_group={group} sched_nice={nice}\n",
+             sched_group={group} sched_nice={nice}{}\n",
             self.interval_ms, self.max_interval_ms, self.ticks, self.active, self.late,
             self.xruns, self.unknown, number(self.avail, "unknown"), number(self.max_avail, "unknown"),
-            number(delay, "indeterminate"), self.sum_us, self.valid_ms, self.delay_unknown);
+            number(delay, "indeterminate"), self.sum_us, self.valid_ms, self.delay_unknown, self.source_fields());
         super::atomic(output, result.as_bytes())
     }
 }
@@ -278,16 +408,14 @@ fn sample(
         let mut obs = Observation::default();
         for path in &paths {
             match fs::read_to_string(path) {
-                Ok(s) => obs.status(&s),
+                Ok(s) => obs.status(path, &s),
                 Err(_) => obs.lost = true,
             }
         }
         let current = delay_us(source.as_deref());
         let now = Instant::now();
         let delta = current.and_then(|n| n.checked_sub(old?));
-        if notice.edge(obs.xrun, now) {
-            crate::climate::alog("DanpungPCM", "xrun v=1 active=1");
-        }
+        stats.capture(&obs, &mut notice, now, proc);
         stats.tick(now.duration_since(previous), obs, delta);
         previous = now;
         old = current;
@@ -333,10 +461,10 @@ impl XrunNotice {
 fn row(start: Instant, now: Instant, s: &Stats) -> String {
     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    format!("v=1 wall_ms={wall} elapsed_ms={} period_ms={} samples={} active={} late={} unknown={} xrun_samples={} max_gap_ms={} max_avail={} run_delay_us={} run_delay_unknown={}",
+    format!("v=1 wall_ms={wall} elapsed_ms={} period_ms={} samples={} active={} late={} unknown={} xrun_samples={} max_gap_ms={} max_avail={} run_delay_us={} run_delay_unknown={}{}",
         now.saturating_duration_since(start).as_millis(), CRUISE.as_millis(),
         s.ticks, s.active, s.late, s.unknown, s.xruns, s.max_interval_ms,
-        s.max_avail.map_or(-1, |n| n as i64), s.sum_us, s.delay_unknown)
+        s.max_avail.map_or(-1, |n| n as i64), s.sum_us, s.delay_unknown, s.source_fields())
 }
 
 fn monitor(segment: &Path, proc: &Path, start: Instant, stop: &AtomicBool, mut notice: XrunNotice) {
@@ -360,13 +488,11 @@ fn monitor(segment: &Path, proc: &Path, start: Instant, stop: &AtomicBool, mut n
                 use std::io::Read;
                 f.take(4096).read_to_string(&mut buf)
             });
-            if result.is_ok() { obs.status(&buf); } else { obs.lost = true; }
+            if result.is_ok() { obs.status(path, &buf); } else { obs.lost = true; }
         }
         let delay = delay_us(source.as_deref());
         let now = Instant::now();
-        if notice.edge(obs.xrun, now) {
-            crate::climate::alog("DanpungPCM", "xrun v=1 active=1");
-        }
+        stats.capture(&obs, &mut notice, now, proc);
         let gap = now.duration_since(previous);
         stats.observe(gap, obs, delay.and_then(|d| d.checked_sub(old?)), CRUISE + LATE);
         old = delay;
@@ -392,6 +518,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_underrunning_substream_contributes_a_typed_owner() {
+        let root = std::env::temp_dir().join(format!("danpung-pcm-owner-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("27")).unwrap();
+        let cmd = root.join("27/cmdline");
+        fs::write(&cmd, b"/system/bin/mediaserver\0private").unwrap();
+        let xrun = Path::new("asound/card0/pcm12p/sub1/status");
+        let other = Path::new("asound/card1/pcm1p/sub0/status");
+        let mut obs = Observation::default();
+        obs.status(other, "state: RUNNING\nowner_pid: 99\n");
+        obs.status(xrun, "state: XRUN\nowner_pid   : 27\navail: 57\n");
+        obs.status(other, "state: PREPARED\nowner_pid: 99\n");
+        let expected = Xrun::Stream([0, 12, 1], "mediaserver");
+        assert_eq!(obs.source(&root), expected);
+        let now = Instant::now();
+        let mut notice = XrunNotice { previous: true, last: Some(now) };
+        let mut stats = Stats::default();
+        stats.capture(&obs, &mut notice, now, &root);
+        let exported = row(now, now, &stats);
+        assert!(exported.contains("first_xrun_card=0 first_xrun_pcm=12 first_xrun_sub=1 first_xrun_owner=mediaserver"));
+        assert!(!exported.contains("private"));
+        fs::write(&cmd, b"com.google.android.projection.sink.other\0").unwrap();
+        assert_eq!(obs.source(&root), Xrun::Stream([0, 12, 1], "other"));
+        fs::remove_dir_all(root.join("27")).unwrap();
+        assert_eq!(obs.source(&root), Xrun::Stream([0, 12, 1], "unknown"));
+        obs.status(other, "state: XRUN\nowner_pid: 14\n");
+        assert_eq!(obs.source(&root), Xrun::Multiple);
+        fs::remove_dir(root).unwrap();
+        for x in [expected, Xrun::Multiple, Xrun::Unknown] {
+            assert_eq!(Xrun::parse(x.marker().as_bytes()), Some(x));
+        }
+        for msg in [
+            "xrun v=2 active=1 card=999 pcm=2 sub=1 owner=unknown",
+            "xrun v=2 active=1 card=0 pcm=-2 sub=1 owner=aa",
+            "xrun v=2 active=1 card=0 pcm=2 sub=1 owner=private",
+            "xrun v=2 active=1 card=0 pcm=2 sub=1 owner=aa extra",
+            "xrun v=2 active=1 device=multiple\nextra",
+        ] {
+            assert_eq!(Xrun::parse(msg.as_bytes()), None);
+        }
+    }
+
+    #[test]
     fn long_pcm_observation_keeps_cadence_and_limits_notices() {
         let now = Instant::now();
         let mut n = XrunNotice::default();
@@ -414,7 +583,7 @@ mod tests {
     fn seventy_ms_gap_invalidates_both_measurements_even_while_running() {
         let running = || {
             let mut o = Observation::default();
-            o.status("state: RUNNING\navail: 32\n");
+            o.status(Path::new("status"), "state: RUNNING\navail: 32\n");
             o
         };
         let mut stats = Stats::default();
@@ -431,7 +600,7 @@ mod tests {
         assert_eq!(stats.valid_ms, 69);
         assert_eq!(stats.xrun(), "indeterminate");
         let mut observed_xrun = Observation::default();
-        observed_xrun.status("state: XRUN\n");
+        observed_xrun.status(Path::new("status"), "state: XRUN\n");
         stats.tick(PERIOD, observed_xrun, Some(10));
         assert_eq!(stats.xruns, 1);
         assert_eq!(stats.xrun(), "1");
@@ -441,12 +610,12 @@ mod tests {
     fn closed_missing_and_observed_xrun_are_distinct() {
         let mut stats = Stats::default();
         let mut obs = Observation::default();
-        obs.status("closed\n");
-        obs.status("state: XRUN\navail: 57\n");
+        obs.status(Path::new("status"), "closed\n");
+        obs.status(Path::new("status"), "state: XRUN\navail: 57\n");
         stats.tick(PERIOD, obs, None);
         let mut obs = Observation::default();
-        obs.status("state: RUNNING\navail: 31\n");
-        obs.status("unrecognizable");
+        obs.status(Path::new("status"), "state: RUNNING\navail: 31\n");
+        obs.status(Path::new("status"), "unrecognizable");
         stats.tick(PERIOD, obs, Some(1000));
         assert_eq!(
             (

@@ -23,6 +23,14 @@ RUNTIME = Path("packaging/runtime")
 AUTOENTER = "persist.danpung.switch.autoenter"
 SKIP_USB = "persist.danpung.cp.skip_usb_reset"
 POST_R2_PROPS = (
+    "persist.danpung.cp.demo",
+    "persist.danpung.music.resume",
+    "persist.danpung.nav.focus",
+    "persist.danpung.aa.split",
+    "persist.danpung.proj.climate",
+    "persist.danpung.split.dpi",
+    "persist.danpung.cc.season",
+    "persist.danpung.cc.smart",
     "persist.danpung.cp.scale",
     "persist.danpung.cp.dock",
     "persist.danpung.cp.fps",
@@ -143,7 +151,7 @@ fi
 printf 'write %s %s\n' "$1" "$2" >> "$F11_TRACE"
 printf '%s' "$2" > "$F11_LIVE/$1" || exit 1
 case "$1" in persist.*) printf '%s' "$2" > "$F11_DISK/$1" ;; esac""")
-        expected_count = 38 if (not self.native and self._testMethodName != "test_f11_r1_apply_oracle") else 53
+        expected_count = 38 if (not self.native and self._testMethodName != "test_f11_r1_apply_oracle") else 61
         self.assertEqual(len(self.expected), expected_count)
         self.seed_residues()
         if self.native:

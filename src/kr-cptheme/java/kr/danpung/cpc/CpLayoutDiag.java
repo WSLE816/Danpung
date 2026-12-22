@@ -45,8 +45,7 @@ final class CpLayoutDiag {
     static final int GE_NONE = -1, GE_STRIKE = 0, GE_NOT_THEMED = 1, GE_DURATION = 2,
         GE_OWNER_DISC = 3, GE_PP_SWITCH = 4, GE_TRIPPED = 5, GE_HEALTHY_RESET = 6,
         GE_UNKNOWN_INPUT = 7, GE_ALREADY_GUARDED = 8;
-    /** how long after a session start its records are read again; host tests make it long */
-    static volatile long recheckMs = 3000L;
+    private static ThemeChannels sessionChannels;
     /** the events of a cpsess and a cplayout line */
     static final int START = 1, RECHECK = 2, END = 3;
     /** the event of a cpreq line that no session event wrote: the theme worker's pass found the record changed */
@@ -102,7 +101,12 @@ final class CpLayoutDiag {
     private static int seenRx = -2, seenTx = -2, seenLast = -2;
     private static String frameSummary;
     private static boolean live;
-    private static long generation;
+
+    // Only lifecycle vetoes live here. Native S2 readiness comes from the
+    // completed callbacks for the media session, never from diagnostic files.
+    static synchronized boolean wirelessSession() {
+        return live && transport == 1 && !connectionError && !guardTripped;
+    }
 
     private CpLayoutDiag() {
     }
@@ -137,13 +141,30 @@ final class CpLayoutDiag {
         return record(file, count, 1);
     }
 
-    /**
-     * A record file of the patched library: count numbers on one line, the first the format version (a single number has
-     * no format). null when absent, longer than 200 bytes, wrong count/version, >8 digits, or out-of-contract v2 fields.
-     */
+    /** One complete unsigned line, with the declared version and field count. */
     static int[] record(File file, int count, int version) {
+        return readRecord(file, count, version, 0, false);
+    }
+
+    /** Read v2 and legacy v1 from the same snapshot. A numeric stream bitmask
+     * is the only legacy record without a version field. */
+    static int[] layoutRecord(File file, int count, int legacy) {
+        return readRecord(file, count, 2, legacy, false);
+    }
+
+    /** The first line of an admit/display log may contain signed fields.
+     * The format digit is always unsigned, and decimal spelling is canonical. */
+    static int[] firstLineRecord(File file, int count, int version) {
+        return readRecord(file, count, version, 0, true);
+    }
+
+    private static int[] readRecord(File file, int count, int version, int legacy, boolean firstLine) {
         try {
-            if (file == null || !file.isFile() || file.length() < 2 || file.length() > 200) return null;
+            if (file == null || !file.isFile() || (firstLine && !regularOrAbsentTarget(file))) return null;
+            long length = file.length();
+            if (length < 2 || length > (firstLine ? 4096 : 200)) return null;
+            // The first LF may be at byte offset 200. A complete record
+            // includes the LF in its 200-byte limit, with one overflow byte.
             byte[] b = new byte[201];
             int n = 0;
             FileInputStream in = new FileInputStream(file);
@@ -153,24 +174,34 @@ final class CpLayoutDiag {
             } finally {
                 in.close();
             }
-            if (n < 2 || n > 200 || b[n - 1] != '\n') return null;
+            int end = n - 1;
+            if (firstLine) {
+                end = 0;
+                while (end < n && b[end] != '\n') end++;
+            } else if (n > 200) return null;
+            if (end < 1 || end >= n || b[end] != '\n') return null;
             int[] out = new int[count];
-            int at = 0, digits = 0;
-            long v = 0;
-            for (int i = 0; i < n; i++) {
+            int at = 0, digits = 0, value = 0;
+            boolean negative = false;
+            for (int i = 0; i <= end; i++) {
                 int c = b[i];
                 if (c >= '0' && c <= '9') {
-                    if (++digits > 8) return null;
-                    v = v * 10 + (c - '0');
-                } else if ((c == ' ' && i < n - 1 || c == '\n' && i == n - 1) && digits > 0 && at < count) {
-                    out[at++] = (int) v;
-                    v = 0;
-                    digits = 0;
+                    if (digits == 8 || (firstLine && digits > 0 && value == 0)) return null;
+                    value = value * 10 + c - '0';
+                    digits++;
+                } else if (firstLine && c == '-' && at > 0 && digits == 0 && !negative) {
+                    negative = true;
                 } else {
-                    return null;
+                    if ((c != ' ' && i != end) || digits == 0 || at == count || (negative && value == 0)) return null;
+                    out[at++] = negative ? -value : value;
+                    value = digits = 0;
+                    negative = false;
                 }
             }
+            if (at == legacy && legacy != 0 && (legacy == 1 || out[0] == 1))
+                return java.util.Arrays.copyOf(out, legacy);
             if (at != count || (count > 1 && out[0] != version)) return null;
+            if (firstLine) return out;
             if (version == 2 && count == 18) {
                 if ((out[14] != 0 && out[14] != 2 && out[14] != 3) || out[15] > 1 || out[16] > 2 || out[17] > 1) return null;
             } else if (version == 2 && count == 14) {
@@ -185,64 +216,6 @@ final class CpLayoutDiag {
                     if (lv > 1 || ag > 3 || (ag == 0 && lv != 0)) return null;
                 }
             }
-            return out;
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    /**
-     * Parses the first LF-terminated line of a diagnostic record file (supporting multi-line files such as
-     * danpung-cpc.admit up to 4 KiB and signed fields 1..count-1 within 8 decimal digits).
-     */
-    static int[] firstLineRecord(File file, int count, int version) {
-        try {
-            if (file == null || !file.isFile() || !regularOrAbsentTarget(file)) return null;
-            long len = file.length();
-            if (len < 2 || len > 4096) return null;
-            byte[] b = new byte[256];
-            int n = 0;
-            FileInputStream in = new FileInputStream(file);
-            try {
-                int got;
-                while (n < b.length && (got = in.read(b, n, b.length - n)) > 0) n += got;
-            } finally {
-                in.close();
-            }
-            int end = -1;
-            for (int i = 0; i < n; i++) {
-                if (b[i] == '\n') {
-                    end = i;
-                    break;
-                }
-            }
-            if (end < 1 || end > 200) return null;
-            int[] out = new int[count];
-            int at = 0, digits = 0;
-            boolean neg = false;
-            boolean leadingZero = false;
-            long v = 0;
-            for (int i = 0; i <= end; i++) {
-                int c = b[i];
-                if (c == '-' && digits == 0 && !neg && at > 0) {
-                    neg = true;
-                } else if (c >= '0' && c <= '9') {
-                    if (digits == 0 && c == '0') leadingZero = true;
-                    else if (leadingZero) return null;
-                    if (++digits > 8) return null;
-                    v = v * 10 + (c - '0');
-                } else if ((c == ' ' && i < end || c == '\n' && i == end) && digits > 0 && at < count) {
-                    if (neg && v == 0) return null;
-                    out[at++] = neg ? -(int) v : (int) v;
-                    v = 0;
-                    digits = 0;
-                    neg = false;
-                    leadingZero = false;
-                } else {
-                    return null;
-                }
-            }
-            if (at != count || (count > 1 && out[0] != version)) return null;
             return out;
         } catch (Throwable t) {
             return null;
@@ -346,7 +319,7 @@ final class CpLayoutDiag {
         cleanSetupEnd = false;
         try {
             dir = files;
-            generation++;
+            sessionChannels = null;
             holdDepth = 0;
             previousSetupTx = sessionSetupTx = -1;
             guardTripped = alreadyGuarded;
@@ -376,6 +349,7 @@ final class CpLayoutDiag {
 
     static synchronized void markGuardTripped() {
         guardTripped = true;
+        DanpungClimate.panelChanged();
         if (guardStrikes < 2) guardStrikes = 2;
     }
 
@@ -520,46 +494,33 @@ final class CpLayoutDiag {
         }
     }
 
-    /** onSessionStarted. The patched library's records are read now and once more recheckMs later. */
+    /** Capture early records here. Rust signals the worker for any later reply. */
     static synchronized void sessionStarted(int kind, ThemeChannels channels) {
         cleanSetupEnd = false;
         try {
             rotatedForUpcoming = false;
             if (session < 9999) session++;
-            final long mineGeneration = ++generation;
             previousSetupTx = sessionSetupTx;
             sessionSetupTx = -1;
             transport = clamp(kind, -1, 9);
             if (createdUp < 0 || live) sessionPower = WirelessPolicy.powerCycle();
             startUp = uptime();
+            sessionChannels = channels;
             live = true;
             connectionError = false;
             sessionOut(START, channels, holdDepth, -1, -1, true);
-            final int mine = session;
-            final ThemeChannels held = channels;
-            Thread again = new Thread("danpung-cplayout") {
-                @Override
-                public void run() {
-                    try {
-                        Thread.sleep(recheckMs);
-                        synchronized (CpLayoutDiag.class) {
-                            if (mineGeneration == generation) recheck(mine, held);
-                        }
-                    } catch (Throwable t) {
-                        // diagnostics only
-                    }
-                }
-            };
-            again.setDaemon(true);
-            again.start();
         } catch (Throwable t) {
             // diagnostics only
+        } finally {
+            DanpungClimate.panelChanged();
         }
     }
 
-    static synchronized void recheck(int mine, ThemeChannels channels) {
+    /** Runs on the panel worker. A notification carries no reusable permission
+     * and always samples the current channel object, including on reconnect. */
+    static synchronized void recheck() {
         try {
-            if (live && mine == session) sessionOut(RECHECK, channels, holdDepth, -1, -1, true);
+            if (live) sessionOut(RECHECK, sessionChannels, holdDepth, -1, -1, true);
         } catch (Throwable t) {
             // diagnostics only
         }
@@ -582,13 +543,15 @@ final class CpLayoutDiag {
                 transport = clamp(kind, -1, 9);
                 startUp = -1;
             }
-            boolean trippedNow = sessionOut(END, channels, depthAtEnd, ownerDisconnect, switchChanged, wasLive);
-            live = false;
-            createdUp = -1;
-            rotatedForUpcoming = false;
-            return trippedNow;
+            return sessionOut(END, channels, depthAtEnd, ownerDisconnect, switchChanged, wasLive);
         } catch (Throwable t) {
             return false;
+        } finally {
+            live = false;
+            sessionChannels = null;
+            createdUp = -1;
+            rotatedForUpcoming = false;
+            DanpungClimate.panelChanged();
         }
     }
 
@@ -601,6 +564,7 @@ final class CpLayoutDiag {
     static synchronized void noteConnectionError() {
         cleanSetupEnd = false;
         connectionError = true;
+        DanpungClimate.panelChanged();
     }
 
     /**
@@ -645,12 +609,11 @@ final class CpLayoutDiag {
         boolean needFiles = props || lines() || ev == END;
         int[] info = null, setup = null, streams2 = null, streams1 = null;
         if (needFiles && dir != null) {
-            info = record(new File(dir, REC_INFO), 18, 2);
-            if (info == null) info = record(new File(dir, REC_INFO), 14);
-            setup = record(new File(dir, REC_SETUP), 14, 2);
-            if (setup == null) setup = record(new File(dir, REC_SETUP), 5);
-            streams2 = record(new File(dir, REC_STREAMS), 10, 2);
-            if (streams2 == null) streams1 = record(new File(dir, REC_STREAMS), 1);
+            info = layoutRecord(new File(dir, REC_INFO), 18, 14);
+            setup = layoutRecord(new File(dir, REC_SETUP), 14, 5);
+            int[] streams = layoutRecord(new File(dir, REC_STREAMS), 10, 1);
+            if (streams != null && streams.length == 1) streams1 = streams;
+            else streams2 = streams;
         }
         int lt = setup == null ? -1 : setup[0] == 2 ? clamp(setup[6], 0, 1) : clamp(setup[4], 0, 1);
         int setupTheme = setup == null ? -1 : clamp(setup[4], 0, 1);
@@ -946,14 +909,14 @@ final class CpLayoutDiag {
             s.prop(key, value);
             return;
         }
-        Class.forName("android.os.SystemProperties").getMethod("set", String.class, String.class).invoke(null, key, value);
+        DanpungClimate.setProp(key, value);
     }
 
     /** host tests: forget everything */
     static synchronized void reset() {
         cleanSetupEnd = false;
         dir = null;
-        generation++;
+        sessionChannels = null;
         holdDepth = 0;
         previousSetupTx = sessionSetupTx = -1;
         guardStrikes = 0;

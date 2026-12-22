@@ -159,10 +159,29 @@ class NativePackageTest(unittest.TestCase):
                 self.assertEqual(entry in methods["HKMC_GPM"], not scoped_ap)
             keep_bt = ("Lcom/daudio/app/dipo/f/c;", "g(Z)Z")
             self.assertEqual(keep_bt in methods["HKMC_DiPO"], not scoped_ap)
+            # Two r1 rule sets share a version. r2 keeps the immediate pause
+            # hook, moving resume, vehicle mode and VUI to shared event paths.
+            resume = ("Lcom/daudio/app/dipo/ui/DipoActivity;", "onResume()V")
+            panel = resume in methods["HKMC_DiPO"]
+            consolidated = version >= (1, 0, 3, 2)
+            listener = "bc" if key == "neev040" else "bb"
+            mode = ("Lcom/daudio/app/dipo/service/" + listener + ";", "onModeChanged(I)V")
+            if consolidated:
+                self.assertFalse(panel)
+                self.assertNotIn(mode, methods["HKMC_DiPO"])
+                self.assertIn(("Lcom/daudio/app/dipo/i/e;", "am(Z)V"), methods["HKMC_DiPO"])
+                self.assertIn((resume[0], "onPause()V"), methods["HKMC_DiPO"])
+                voice = "ak" if key == "neev040" else "aj"
+                for name in ("onVuiStart()V", "onVuiEnd()V"):
+                    self.assertNotIn(("Lcom/daudio/app/dipo/service/" + voice + ";", name), methods["HKMC_DiPO"])
+            elif panel:
+                self.assertGreaterEqual(version, (1, 0, 3, 1))
+                self.assertIn(mode, methods["HKMC_DiPO"])
             self.assertEqual({name: len(rows) for name, rows in methods.items()}, {
                 "Bluetooth": 7, "HKMC_BtSettings": 2,
-                "HKMC_DiPO": 80 if scoped_ap else (81 if split else 79),
-                "HKMC_GPM": 74 if scoped_ap else 76,
+                "HKMC_DiPO": 88 if consolidated else 91 if panel else 80 if scoped_ap else (81 if split else 79),
+                # The five new PCM/focus methods first appear in the r1 rules.
+                "HKMC_GPM": 79 if version >= (1, 0, 3, 1) else (74 if scoped_ap else 76),
                 "HKMC_Navi_ExSL": 11, "Iap2ServerApp": 11, "PhoneProjection": 24,
             })
         with tempfile.TemporaryDirectory() as folder:

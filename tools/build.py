@@ -28,9 +28,19 @@ SMALI_STAGES = {
 def host_library(package, name):
     """호스트에서 직접 빌드한 JNI 라이브러리의 절대 경로만 JVM에 넘긴다."""
     target = ROOT / "build" / "wireless-host"
+    env = None
+    if sys.platform == "linux" and not shutil.which("cargo"):
+        # WSL --exec can omit the interactive Cargo path. Only the subprocess
+        # running the host build should inherit the project's cached toolchain.
+        import runpy
+        tools = runpy.run_path(str(ROOT / "toolchain/chain/fetch_tools.py"))
+        binaries = tools["DEFAULT_CACHE"] / "bin"
+        if (binaries / "cargo").is_file() and (binaries / "rustc").is_file():
+            tools["check_rustc"](binaries / "rustc")
+            env = dict(os.environ, PATH=os.pathsep.join((str(binaries), os.environ.get("PATH", os.defpath))))
     subprocess.run(["cargo", "build", "--locked", "--offline", "--manifest-path",
                     SRC / "d-native/Cargo.toml", "-p", package, "--target-dir", target],
-                   cwd=ROOT, check=True)
+                   cwd=ROOT, env=env, check=True)
     filename = {"win32": name + ".dll", "darwin": "lib" + name + ".dylib"}.get(sys.platform, "lib" + name + ".so")
     return (target / "debug" / filename).resolve(strict=True)
 

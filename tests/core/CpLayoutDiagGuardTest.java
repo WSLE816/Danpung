@@ -46,6 +46,37 @@ public final class CpLayoutDiagGuardTest {
         if (!cond) throw new AssertionError("FAILED: " + msg);
     }
 
+    private static void checkRecords(File dir) throws Exception {
+        File file = new File(dir, "records");
+        for (String row : new String[] { "1 15 15 1 1\n", "2 15 15 1 1 3 1 1 1 1 1 1 1 1\n" }) {
+            Files.write(file.toPath(), row.getBytes(StandardCharsets.US_ASCII));
+            int[] setup = CpLayoutDiag.layoutRecord(file, 14, 5);
+            check(setup != null && setup.length == (row.startsWith("1") ? 5 : 14), "valid SETUP");
+        }
+        for (String bad : new String[] { "2 15 15 1 1\n", "1 15 15 1 1", "1 15 15 1 1\n0\n",
+                "1 15 -1 1 1\n", "1 0 0 0 000000000\n", "2 15 15 1 1 3 1 1 1 1 1 1 2 1\n" }) {
+            Files.write(file.toPath(), bad.getBytes(StandardCharsets.US_ASCII));
+            check(CpLayoutDiag.layoutRecord(file, 14, 5) == null, "refuse malformed SETUP");
+        }
+        Files.write(file.toPath(), "2\n".getBytes(StandardCharsets.US_ASCII));
+        int[] bits = CpLayoutDiag.layoutRecord(file, 10, 1);
+        check(bits != null && bits.length == 1 && bits[0] == 2, "legacy mask equals v2 tag");
+        String head = "1 -3 0\n";
+        Files.write(file.toPath(), (head + "1 0 2\n").getBytes(StandardCharsets.US_ASCII));
+        check(CpLayoutDiag.firstLineRecord(file, 3, 1)[1] == -3, "signed admit prefix");
+        check(CpLayoutDiag.record(file, 3) == null, "whole record cannot consume a prefix");
+        for (String bad : new String[] { "1 -0 2\n", "1 01 2\n", "-1 1 2\n", "1  2 3\n", "1 2 3" }) {
+            Files.write(file.toPath(), bad.getBytes(StandardCharsets.US_ASCII));
+            check(CpLayoutDiag.firstLineRecord(file, 3, 1) == null, "reject non-canonical prefix");
+        }
+        byte[] longFile = new byte[4097];
+        System.arraycopy(head.getBytes(StandardCharsets.US_ASCII), 0, longFile, 0, head.length());
+        Files.write(file.toPath(), longFile);
+        check(CpLayoutDiag.firstLineRecord(file, 3, 1) == null, "admit total size bound");
+        Files.write(file.toPath(), java.util.Arrays.copyOf(longFile, 4096));
+        check(CpLayoutDiag.firstLineRecord(file, 3, 1)[1] == -3, "4 KiB admit file");
+    }
+
     public static void main(String[] args) throws Exception {
         File dir = Files.createTempDirectory("cplayout-guard-").toFile();
         final List<String> lines = new ArrayList<String>();
@@ -55,11 +86,11 @@ public final class CpLayoutDiagGuardTest {
         };
 
         try {
+            checkRecords(dir);
             // 1. v2 en=7 (VSP + altScreen + viewAreas, NO uiSync): 0 false strikes on repeated short drops
             CpLayoutDiag.reset();
             CpLayoutDiag.sink = sink;
             CpLayoutDiag.testWanted = 1;
-            CpLayoutDiag.recheckMs = 60_000L;
             CpLayoutDiag.testNow = 1_000L;
             CpLayoutDiag.attached(dir, false);
             for (int k = 0; k < 3; k++) {
@@ -110,7 +141,6 @@ public final class CpLayoutDiagGuardTest {
             CpLayoutDiag.reset();
             CpLayoutDiag.sink = sink;
             CpLayoutDiag.testWanted = 1;
-            CpLayoutDiag.recheckMs = 60_000L;
             CpLayoutDiag.testNow = 1_000L;
             CpLayoutDiag.attached(dir, false);
             check(!runShortWireless(dir, "2 9 9 1 1 3 1 1 1 1 1 1 1 1", 0, 5_000L, lines), "en=9 #1 strike");
@@ -125,7 +155,6 @@ public final class CpLayoutDiagGuardTest {
             CpLayoutDiag.reset();
             CpLayoutDiag.sink = sink;
             CpLayoutDiag.testWanted = 1;
-            CpLayoutDiag.recheckMs = 60_000L;
             CpLayoutDiag.testNow = 1_000L;
             CpLayoutDiag.attached(dir, false);
             check(!runShortWireless(dir, "1 7 7 1 1", 0, 3_000L, lines), "v1 en=7 must not strike");

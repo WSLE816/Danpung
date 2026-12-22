@@ -178,8 +178,66 @@ public final class MediaPopupTest {
         verifyTouchAndRewindChain();
         verifyV3AndPostmortemRing();
         verifyLockFreeTouchAndRingRotation();
+        navigationFocus();
         System.out.println("physical, automatic, mid-track, duplicate, inactive, touch, v3, ring, lock-free touch,"
                 + " async ring and .prev rotation passed");
+    }
+
+    private static void navigationFocus() {
+        check(30, DanpungStandard.focusMeters(0));
+        check(80, DanpungStandard.focusMeters(-1));
+        check(112, DanpungStandard.focusMeters(50));
+        check(223, DanpungStandard.focusMeters(100));
+        android.os.SystemProperties.set("persist.danpung.media.autopopup", "1");
+        android.os.SystemProperties.set("persist.danpung.nav.focus", "1");
+        android.os.SystemClock.T = 99000;
+        DanpungStandard.resetWindow();
+        DanpungStandard.window(false);
+        DanpungStandard.sample(50, 99000);
+        DanpungMediaPopup.aaReset();
+        DanpungMediaPopup.aaStatus(2, "player", 5);
+        DanpungMediaPopup.aaTitle("baseline", 180, false, true);
+        DanpungStandard.shownDistance(100f, 0);
+        DanpungStandard.tbtAa(13, 0, 90f, 100f, 0, 0, 0, 20, 0);
+        checkTrue(DanpungMediaPopup.aaTitle("unconfirmed", 180, false, true), "no receipt, no focus");
+        DanpungMainOwner.sent(1);
+        DanpungStandard.barAa(13, 20);
+        checkTrue(!DanpungMediaPopup.aaTitle("automatic", 180, false, true), "near AA");
+        DanpungStandard.sample(0, 99000);
+        DanpungMainOwner.sent(1);
+        DanpungStandard.barAa(13, 20);
+        checkTrue(!DanpungMediaPopup.aaTitle("stopped", 180, false, true), "red light");
+        DanpungMediaPopup.aaKey(87, true, 0);
+        checkTrue(DanpungMediaPopup.aaTitle("manual", 180, false, true), "manual AA");
+        DanpungStandard.shownDistance(800f, 0);
+        DanpungStandard.tbtAa(13, 0, 90f, 800f, 0, 0, 0, 0, 0);
+        DanpungMainOwner.sent(1);
+        DanpungStandard.barAa(13, 0);
+        checkTrue(DanpungMediaPopup.aaTitle("beyond", 180, false, true), "new distant turn");
+        DanpungMediaPopup.cpReset();
+        DanpungMediaPopup.cpTitle("baseline", 2, false, true, 1);
+        DanpungStandard.shownDistance(25f, 0);
+        DanpungStandard.tbtCp(32, 0, 0f, 25f, 0, 0, 0, 20, 0);
+        DanpungMainOwner.sent(2);
+        DanpungStandard.barCp(32, 20);
+        checkTrue(!DanpungMediaPopup.cpTitle("automatic", 2, false, true, 1), "CP roundabout");
+        checkTrue(DanpungMediaPopup.cpTitle("direct", 2, true, true, 1), "manual CP");
+        checkTrue(!DanpungMediaPopup.cpTitle("automated 2", 2, false, true, 1), "CP hold after skip");
+        checkTrue(!DanpungMediaPopup.cpTitle("latest", 2, false, true, 1), "CP hold latest");
+        DanpungMainOwner.cleared(2);
+        checkTrue(DanpungMediaPopup.cpTitle("latest", 2, false, true, 1), "redelivery while fresh");
+        checkTrue(!DanpungMediaPopup.cpTitle("latest", 2, false, true, 1), "redelivery once only");
+        DanpungMainOwner.sent(2);
+        DanpungStandard.barCp(32, 20);
+        checkTrue(!DanpungMediaPopup.cpTitle("expired", 2, false, true, 1), "CP hold while near");
+        android.os.SystemClock.T += 4000L;
+        checkTrue(!DanpungMediaPopup.cpTitle("expired", 2, false, true, 1), "duplicate cannot extend hold");
+        android.os.SystemClock.T += 1001L;
+        DanpungMainOwner.cleared(2);
+        checkTrue(!DanpungMediaPopup.cpTitle("expired", 2, false, true, 1), "stale title dropped");
+        checkTrue(DanpungMediaPopup.cpTitle("finished", 2, false, true, 1), "CP clear");
+        android.os.SystemProperties.set("persist.danpung.media.autopopup", "0");
+        android.os.SystemProperties.set("persist.danpung.nav.focus", "0");
     }
 
     private static void delayedAndSparse() {

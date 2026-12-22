@@ -77,7 +77,7 @@ pub(super) fn facts(out: &mut String, state: &ClimateStateCore, aa: bool, cp: bo
 }
 
 fn mask_aa(bits: u32, vent: u32) -> u32 {
-    let mut out = 0;
+    let mut out = if bits & (1 << 21) != 0 { 1 << 1 } else { 0 };
     for (pair, slot) in AA.into_iter().enumerate() {
         if bits & (1 << pair) == 0 {
             continue;
@@ -130,11 +130,13 @@ impl View {
             ..Self::default()
         };
         if role == 3 {
-            row.saved = cp.strip_prefix("v1:")?.parse::<u32>().ok()? & ALL;
+            let spec = d_climate_wire::cp_layout::Spec::parse(cp.as_bytes())?;
+            row.smart = spec.smart_buttons();
+            row.saved = spec.fixed() | row.smart;
             return Some(("cp", row));
         }
         let layout = aa_layout::Spec::parse(aa)?;
-        let (&[_, _, smart, _], slots) = layout.words().split_first_chunk::<4>()?;
+        let (&[_, _, smart, options], slots) = layout.words().split_first_chunk::<4>()?;
         let bits = slots.iter().fold(0u32, |mask, &n| mask | (1 << n));
         row.saved = mask_aa(bits, 0);
         for i in 0..2 {
@@ -142,8 +144,12 @@ impl View {
                 row.smart |= (1 << (15 + i)) | (1 << (20 + i));
             }
         }
+        if options & aa_layout::SMART_WHEEL != 0 && bits & (1 << 17) != 0 {
+            row.smart |= (1 << 1) | (1 << 17);
+        }
+        row.saved |= row.smart;
         let vent = (flags >> 18) & 255;
-        row.shown = mask_aa(flags & 0x3ffff, vent);
+        row.shown = mask_aa((flags & 0x3ffff) | ((flags >> 5) & (1 << 21)), vent);
         row.first = mask_aa(row.first, vent);
         row.latest = mask_aa(row.latest, vent);
         row.no_seed = flags & (1 << 30) != 0;
@@ -170,7 +176,12 @@ impl Conditions<'_> {
     fn reason(&self, view: &View, slot: u8, role: &str) -> char {
         let bit = 1 << slot;
         if view.shown & bit == 0 {
-            let other = if slot >= 20 { bit >> 5 } else { bit << 5 };
+            let other = match slot {
+                1 => 1 << 17,
+                17 => 1 << 1,
+                20 | 21 => bit >> 5,
+                _ => bit << 5,
+            };
             if view.smart & bit != 0 && view.shown & other != 0 {
                 return 's';
             }
@@ -307,6 +318,25 @@ mod tests {
             let mut t = base.clone();
             explain(&mut t, input, "1", "v1:128");
             assert_eq!(t, base);
+        }
+    }
+
+    #[test]
+    fn max_ac_report_keeps_vent_bits_separate_from_steering_heat() {
+        let max = 1 << 21;
+        let aa = format!("2,{},{max},100", (1 << 26) | (17 << 18));
+        let (_, a) = View::parse(&aa, "v2:compact:SMART_WHEEL:-", "").unwrap();
+        let (_, c) = View::parse("3,2,2,100", "", "v2:16777216").unwrap();
+        for v in [a, c] {
+            assert_eq!((v.shown, v.latest, v.smart), (2, 2, 2 | (1 << 17)));
+        }
+        assert!(View::parse("2,0,2097152,100", "1", "").is_none());
+    }
+
+    #[test]
+    fn corrupt_carplay_layout_is_not_reported_as_equipment() {
+        for layout in ["v1:4194304", "v2:16777218", "v1:00", "v2:0", "v1:+1"] {
+            assert!(View::parse("3,2,2,100", "", layout).is_none());
         }
     }
 

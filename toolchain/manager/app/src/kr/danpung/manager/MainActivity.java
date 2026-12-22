@@ -231,6 +231,11 @@ public final class MainActivity extends Activity {
     private boolean ccEditorExpanded;
     private Button ccEditorToggleBtn;
     private LinearLayout ccEditorPanel;
+    private boolean ccSplitEdit;
+    private final java.util.Set<String> ccPinned = new java.util.HashSet<String>();
+    private final Button[] ccScreenButtons = new Button[2];
+    private Button ccSuggest, ccCopy, ccInherit;
+    private TextView ccProfileNote;
     private TextView ccStateDraftLine;
     private TextView ccStateSavedLine;
     private TextView ccStateLiveLine;
@@ -262,7 +267,9 @@ public final class MainActivity extends Activity {
     private CarPlayClimateEditor cpEditor;
     private LinearLayout cpEditorHost;
     private TextView cpClimateLine;
-    private Button cpThemeRetry;
+    private View resumeControl;
+    private boolean showConnectionReport;
+    private Button cpThemeRetry, vehicleDemo;
     private TextView cpThemeLine;
     private TextView cpAppearanceLine;
     private LinearLayout lightTestControls;
@@ -907,19 +914,31 @@ public final class MainActivity extends Activity {
     }
 
     private void commonPage(LinearLayout page) {
-        pageTitle(page, UiText.label(TABS[COMMON_TAB]), t("Android Auto · CarPlay 공통 미디어, 화면 테마 및 계기판 길안내 설정", "Media, display and cluster guidance for Android Auto and CarPlay"));
+        pageTitle(page, UiText.label(TABS[COMMON_TAB]), t("Android Auto · CarPlay 공조, 미디어, 테마와 길안내", "Climate, media, themes and guidance for Android Auto and CarPlay"));
+
+        LinearLayout climate = sectionCard(page, t("공조", "Climate"));
+        climate.addView(fromStatus(toggle(t("AA 공조 · CarPlay 공조 및 테마(S2)", "AA climate · CarPlay climate and themes (S2)"),
+                "set projection_climate ", "projection_climate")), weighted(44, true));
+        note(climate, t("기본 켜짐 · 끄면 AA 6.1은 유지되고 CarPlay는 순정 모드(S0)로 연결됩니다. 공조 배치와 설정은 보관됩니다. 변경 후 휴대전화를 다시 연결하세요.",
+                "On by default. Turning this off keeps AA 6.1 and uses stock CarPlay (S0). Your layouts and settings are saved. Reconnect your phone after changing this setting."));
 
         LinearLayout media = sectionCard(page, t("미디어 · 오디오", "Media and audio"));
         LinearLayout mediaCol1 = subtleBox();
         autoPlayToggle = fromStatus(toggle(t("연결 시 음악 자동 재생", "Play music on connection"), "set switch_autoplay ", "switch_autoplay"));
         mediaCol1.addView(autoPlayToggle, weighted(36, true));
-        note(mediaCol1, t("기본 켜짐 · 연결·전환 후 재생 중이 아닐 때만 자동 시작 (즉시 적용)", "On by default. Starts playback after connecting or switching if nothing is playing. Takes effect immediately."));
+        resumeControl = developerRow(fromStatus(toggle(t("복귀 시 이전 재생 상태 유지", "Respect playback state on return"), "set music_resume ", "music_resume")));
+        resumeControl.setContentDescription(t("개발 전용 · 동일한 무선 기기가 복귀하면 재생 중이던 음악만 다시 요청", "Developer only · Request playback only on return of the same previously playing wireless device"));
+        resumeControl.setVisibility(View.GONE);
+        mediaCol1.addView(resumeControl);
+        note(mediaCol1, t("자동 재생은 기본 켜짐입니다. 연결·전환 후 재생 중이 아닐 때만 시작합니다.", "Autoplay is on by default. It requests playback after connecting or switching if nothing is playing."));
 
         LinearLayout mediaCol2 = subtleBox();
         Button popupToggle = fromStatus(toggle(t("자동 곡 전환 시 계기판/HUD 팝업", "Show track changes on the cluster and HUD"),
                 "set media_auto_popup ", "media_auto_popup"));
         mediaCol2.addView(popupToggle, weighted(36, true));
-        note(mediaCol2, t("기본 꺼짐 · 곡 끝 자동 전환도 표시 (재생시간 미전송 앱은 항상 표시)", "Off by default. Includes automatic track changes. Apps without timing data always show the popup."));
+        mediaCol2.addView(fromStatus(toggle(t("길안내 집중 모드", "Navigation focus"), "set nav_focus ", "nav_focus")), weighted(36, true));
+        note(mediaCol2, t("회전·경고 중에는 자동 팝업만 쉬어갑니다. 직접 넘긴 곡은 표시합니다.", "During guidance and alerts, hide automatic popups. Manual skips still show."));
+        note(mediaCol2, t("자동 곡명 팝업은 기본 꺼짐입니다.", "Automatic track popups are off by default."));
 
         LinearLayout mediaRow = new LinearLayout(this);
         mediaRow.setBaselineAligned(false);
@@ -933,6 +952,8 @@ public final class MainActivity extends Activity {
             mediaRow.addView(mediaCol2, margins(new LinearLayout.LayoutParams(0, -1, 1), dp(4), 0, 0, 0));
         }
         media.addView(mediaRow, new LinearLayout.LayoutParams(-1, -2));
+
+        addSmartThreshold(page);
 
         // Keep the persisted key for existing installs. Both projections read this day/night preference.
         LinearLayout lighting = sectionCard(page, t("화면 테마", "Display theme"));
@@ -1521,6 +1542,13 @@ public final class MainActivity extends Activity {
         diagnosticCards.setOrientation(LinearLayout.VERTICAL);
         diagnosticCards.setVisibility(View.GONE);
         checks.addView(diagnosticCards, new LinearLayout.LayoutParams(-1, -2));
+        checks.addView(fromStatus(button(t("이번 연결의 적용 결과", "Current session features"), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (controlsLocked || !statusValid || !alive()) return;
+                showConnectionReport = true;
+                call("ui-state");
+            }
+        })), margins(new LinearLayout.LayoutParams(-1, dp(40)), 0, dp(6), 0, 0));
         wifiGuideButton = plainButton(t("USB Wi-Fi 드라이버 안내 · JMK QR", "USB Wi-Fi driver guide · JMK QR"),
                 new View.OnClickListener() {
                     @Override public void onClick(View view) { showWifiGuide(true); }
@@ -1810,7 +1838,7 @@ public final class MainActivity extends Activity {
         if (cpEditor == null) return;
         boolean available = status.cpWideAvailable();
         cpEditorHost.setVisibility(available ? View.VISIBLE : View.GONE);
-        cpEditor.update(status, statusValid, idle && available);
+        cpEditor.update(status, statusValid, idle && available && status.on("projection_climate"));
     }
 
     private void carplayPage(LinearLayout page) {
@@ -1852,9 +1880,12 @@ public final class MainActivity extends Activity {
                 t("CarPlay 연결을 종료한 뒤 눌러 주세요. 이번 시동의 테마 보호를 해제하고 다음 iPhone 연결에서 다시 시도합니다.", "Disconnect CarPlay first. This resets theme protection for this boot so the next iPhone connection can try again."), "cp-theme-retry")));
         cpThemeRetry.setVisibility(View.GONE);
         climate.addView(cpThemeRetry, weighted(34, true));
+        vehicleDemo = fromStatus(toggle(t("차량 앱 · 아이오닉 5 테크 데모", "Vehicle app · IONIQ 5 tech demo"), "set cp_demo ", "cp_demo"));
+        climate.addView(vehicleDemo, weighted(36, true));
+        note(climate, t("무선 전체 화면(S2)으로 다시 연결하세요. P단 정차 중 차량 앱에서 3D 보기를 누르면 단풍 화면으로 전환됩니다.", "Reconnect in wireless full screen (S2). Tap 3D View in Vehicle while parked to open the Danpung viewer."));
         if (wide) {
-            note(climate, t("유선 연결과 순정 분할 화면은 S0 순정 모드입니다. 공조·테마를 쓰려면 전체 화면에서 무선으로 다시 연결하세요. 저장한 배치는 유지됩니다. (iOS 26 이상)",
-                    "Wired and factory split-screen sessions use stock S0. Reconnect wirelessly in full screen for climate and themes on iOS 26 or later. Your layout is saved."));
+            note(climate, t("공통 설정에서 공조를 켜고 와이드 전체 화면에서 무선으로 다시 연결하세요(iOS 26 이상). 유선 연결과 순정 분할 화면은 순정 모드(S0)입니다.",
+                    "Turn on climate in General and reconnect wirelessly in wide full screen (iOS 26 or later). Wired and factory split-screen sessions use stock mode (S0)."));
         } else {
             note(climate, t("이 화면은 S0 순정 모드를 사용합니다. CarPlay 공조·테마는 1920×720 와이드 전체 화면에서만 지원합니다.",
                     "This display uses stock S0. CarPlay climate and themes require a full 1920×720 wide display."));
@@ -1894,11 +1925,11 @@ public final class MainActivity extends Activity {
         note(audio, t("기본값은 0 dB입니다. 안내음을 줄이려면 -3 dB에서 -12 dB 사이의 값을 선택하세요.", "Default is 0 dB. Choose −3 to −12 dB to lower guidance volume."));
         twoColumnRow(page, displayLayout, 56, audio, 44);
 
-        LinearLayout dock = createSectionCard(t("독 · 상태바 위치", "Dock and status bar"), true);
+        LinearLayout dock = createSectionCard(t("S0·S1 독 · 상태바 위치", "S0/S1 dock and status bar"), true);
         cpDockLine = cpStatusTile(t("독 · 상태바 위치: 확인 중", "Dock · Checking"));
         dock.addView(cpDockLine);
         dock.addView(choiceRow("cp_dock", UiText.labels(CP_DOCK_LABELS), CP_DOCK_VALUES, 3));
-        note(dock, t("자동은 차량과 iPhone의 기본 독 위치를 유지합니다. 아이오닉 5 와이드 화면은 자동 또는 좌측을 사용하세요.", "Auto keeps the default dock. Use Auto or Left on an IONIQ 5 widescreen."));
+        note(dock, t("S2는 좌측 독으로 고정됩니다. 하단 온도 바가 보이지 않을 수 있습니다. 위 선택은 S0·S1에만 적용됩니다.", "S2 uses the left dock and may hide the bottom temperature bar. The selection above applies only to S0 and S1."));
         LinearLayout fps = createSectionCard(t("최대 프레임레이트", "Frame rate limit"), true);
         cpFpsLine = cpStatusTile(t("최대 프레임레이트: 확인 중", "Frame rate · Checking"));
         fps.addView(cpFpsLine);
@@ -2042,6 +2073,20 @@ public final class MainActivity extends Activity {
         pageTitle(page, UiText.label(TABS[AUTO_TAB]), t("오디오, 화면 밀도, 길안내와 공조 버튼 배치", "Audio, display density, guidance and climate layout"));
         float d = density();
 
+        // The manager window may be narrower than the physical panel. Offer the saved
+        // split preference everywhere. Only GPM can confirm the stock split video tuple.
+        LinearLayout split = sectionCard(page, t("순정 분할 화면", "Factory split screen"));
+        Button request = fromStatus(toggle(t("분할 화면 공조 강제 요청", "Force split-screen climate request"),
+                "set aa_split_cc ", "aa_split_cc"));
+        split.addView(request, weighted(44, true));
+        note(split, t("공통 설정에서 공조를 켜야 사용할 수 있습니다. 와이드 차량의 순정 분할에서만 적용됩니다. 변경 후 AA를 다시 연결하세요. 휴대전화에 따라 버튼이 보이지 않을 수 있습니다.",
+                "Requires climate in General and factory split mode on a wide display. Reconnect AA after changing this setting. Some phones may hide climate controls."));
+        subHeading(split, t("분할 화면 밀도 (DPI)", "Split-screen density (DPI)"));
+        split.addView(choiceRow("aa_split_dpi", new String[]{t("자동", "Auto"), "240", "216", "200", "180", "160"},
+                new String[]{"auto", "240", "216", "200", "180", "160"}, compactLayout ? 3 : 6));
+        note(split, t("자동은 공조 요청 시 216 DPI, 그 외에는 차량 기본값을 사용합니다. 전체 화면 설정은 바뀌지 않습니다.",
+                "Auto uses 216 DPI when requesting climate and the factory DPI otherwise. Full-screen settings stay unchanged."));
+
         LinearLayout connAudio = createSectionCard(t("무선 오디오", "Wireless audio"));
         LinearLayout bufRow = new LinearLayout(this);
         bufRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -2055,7 +2100,7 @@ public final class MainActivity extends Activity {
         connAudio.addView(bufRow, new LinearLayout.LayoutParams(-1, -2));
         note(connAudio, t("무선 음끊김 시 [크게] 선택 (곡 전환 반응 소폭 지연 · 다음 연결 적용)", "Choose Large for wireless audio dropouts. Track changes may take longer. Reconnect to apply."));
 
-        LinearLayout display = createSectionCard(t("화면 밀도", "Display density"));
+        LinearLayout display = createSectionCard(t("전체 화면 밀도", "Full-screen density"));
         aaDpiLine = text(t("Android Auto 화면 밀도(DPI): 확인 중", "AA density · Checking"), compactLayout ? 12 : 13);
         aaDpiLine.setTypeface(Typeface.DEFAULT_BOLD);
         aaDpiLine.setPadding(dp(2), dp(1), dp(2), dp(3));
@@ -2075,7 +2120,6 @@ public final class MainActivity extends Activity {
         note(display, t("낮출수록 더 많은 항목이 보입니다. 기본 216, 캐스퍼 권장 160.", "Lower DPI shows more items. Default 216, recommended 160 for Casper."));
 
         twoColumnRow(page, connAudio, 52, display, 48);
-
         LinearLayout lanes = sectionCard(page, t("계기판·HUD 차선 안내", "Cluster and HUD lanes"));
         lanes.addView(choiceRow("aa_stock_lanes", new String[]{t("끔", "Off"), t("순정 차선", "Factory lanes"),
                 t("추천 추정", "Estimate lanes")}, new String[]{"off", "on", "estimate"}, 3));
@@ -2092,7 +2136,7 @@ public final class MainActivity extends Activity {
         note(circles, t("자동은 현재 AA 안내 방향을 따릅니다. 방향이 없으면 차량 지역 설정을 사용합니다.",
                 "Auto uses the current AA maneuver. If direction is missing, the vehicle region sets the default."));
 
-        LinearLayout climate = sectionCard(page, t("공조 · 스마트 시트", "Climate and smart seats"));
+        LinearLayout climate = sectionCard(page, t("공조 상태", "Climate status"));
         LinearLayout climateLeft = new LinearLayout(this);
         climateLeft.setOrientation(LinearLayout.VERTICAL);
         aaClimateLine = text(t("공조 채널 상태: 확인 중", "Climate channel · Checking"), compactLayout ? 11 : 12);
@@ -2104,22 +2148,37 @@ public final class MainActivity extends Activity {
         if (!compactLayout) climateLeft.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
         note(climateLeft, t("음성으로 공조를 조절하려면 핸들 음성 버튼을 짧게 누르세요.", "Press the steering wheel voice button briefly for climate controls."));
 
-        LinearLayout seatRight = new LinearLayout(this);
-        seatRight.setOrientation(LinearLayout.VERTICAL);
-        aaSeatTempLine = text(t("스마트 시트 외기 기준: 확인 중", "Seat threshold · Checking"), compactLayout ? 11 : 12);
+        climate.addView(climateLeft, new LinearLayout.LayoutParams(-1, -2));
+        buildClimateLayoutSection(page);
+    }
+
+    private void updateAaDpiReadout(int dpi) {
+        if (aaDpiReadoutLine == null) return;
+        boolean wide = displayProfile.mode == ClimateLayoutSpec.DisplayProfile.MODE_WIDE_HERO;
+        aaDpiReadoutLine.setText((wide ? t("전체 화면  ·  ", "Full screen  ·  ") : "") + displayProfile.resolutionBadge(dpi)
+                + t(" · 논리 ", " · Logical ") + displayProfile.screenWidthDp(dpi) + "×" + displayProfile.screenHeightDp(dpi) + "dp\n"
+                + t("공조 레일 가용: 좌 ", "Rail space · L ") + displayProfile.usableLeftDp(dpi) + t("dp · 우 ", "dp · R ")
+                + displayProfile.usableRightNoOverflowDp(dpi) + "dp"
+                + (wide ? t("\n순정 분할  ·  유효 폭 1280px  ·  기본값은 차량 DPI 사용",
+                        "\nFactory split  ·  1280 px usable  ·  Default uses vehicle DPI") : ""));
+    }
+
+    private void addSmartThreshold(LinearLayout page) {
+        LinearLayout seatRight = sectionCard(page, t("스마트 공조 · Android Auto / CarPlay", "Smart climate · Android Auto / CarPlay"));
+        aaSeatTempLine = text(t("외기 전환 기준  · 확인 중", "Outside temperature · Checking"), compactLayout ? 11 : 12);
         aaSeatTempLine.setTextSize(compactLayout ? 11.5f : 12.5f);
         aaSeatTempLine.setTypeface(Typeface.DEFAULT_BOLD);
         aaSeatTempLine.setTextColor(DanpungColors.AMBER);
         aaSeatTempLine.setSingleLine(true);
         aaSeatTempLine.setEllipsize(TextUtils.TruncateAt.END);
-        fullText(aaSeatTempLine, t("스마트 시트", "Smart seat"));
+        fullText(aaSeatTempLine, t("외기 전환 기준", "Outside temperature threshold"));
         aaSeatTempLine.setBackground(shape(DanpungColors.SELECTED, dp(6)));
         aaSeatTempLine.setPadding(dp(8), dp(4), dp(8), dp(4));
 
-        int seatActionH = compactLayout ? 28 : 30;
-        aaSeatDefaultBtn = plainButton(t("18° 기본", "18° reset"), new View.OnClickListener() {
+        int seatActionH = compactLayout ? 34 : 40;
+        aaSeatDefaultBtn = plainButton(t("기본 18°", "18° reset"), new View.OnClickListener() {
             @Override public void onClick(View view) {
-                if (!climateLayoutInteractive(!controlsLocked)) return;
+                if (controlsLocked || !statusValid) return;
                 setAaSeatDraft(18);
             }
         });
@@ -2142,7 +2201,7 @@ public final class MainActivity extends Activity {
         aaSeatCancelBtn.setMinHeight(dp(seatActionH));
         aaSeatCancelBtn.setMinimumHeight(dp(seatActionH));
 
-        aaSeatApplyBtn = plainButton(t("적용", "Apply"), new View.OnClickListener() {
+        aaSeatApplyBtn = plainButton(t("기준 적용", "Apply"), new View.OnClickListener() {
             @Override public void onClick(View view) { applyAaSeatDraft(); }
         });
         aaSeatApplyBtn.setSingleLine(true);
@@ -2174,26 +2233,26 @@ public final class MainActivity extends Activity {
             seatRight.addView(seatHeader, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(4)));
         }
 
-        aaSeatMinusBtn = iconOnlyButton(DanpungIcons.ICON_MINUS, 13, 28,
-                DanpungColors.TEXT, t("스마트 시트 외기 기준 1도 감소", "Lower seat threshold by 1 degree"), DanpungColors.CARD, DanpungColors.RULE, 6f,
+        aaSeatMinusBtn = iconOnlyButton(DanpungIcons.ICON_MINUS, 15, 38,
+                DanpungColors.TEXT, t("외기 전환 기준 1도 감소", "Lower outside temperature threshold by 1 degree"), DanpungColors.CARD, DanpungColors.RULE, 6f,
                 new View.OnClickListener() {
                     @Override public void onClick(View view) {
-                        if (!climateLayoutInteractive(!controlsLocked)) return;
+                        if (controlsLocked || !statusValid) return;
                         setAaSeatDraft(draftAaSeatC - 1);
                     }
                 });
         aaSeatSlider = new MapleSliderView(this, MapleSliderView.STYLE_THERMAL, 0, 35, 1, 18);
         aaSeatSlider.setOnValueChangeListener(new MapleSliderView.OnValueChangeListener() {
             @Override public void onValueChanged(int value, boolean fromUser) {
-                if (!fromUser || !climateLayoutInteractive(!controlsLocked)) return;
+                if (!fromUser || controlsLocked || !statusValid) return;
                 setAaSeatDraft(value);
             }
         });
-        aaSeatPlusBtn = iconOnlyButton(DanpungIcons.ICON_PLUS, 13, 28,
-                DanpungColors.TEXT, t("스마트 시트 외기 기준 1도 증가", "Raise seat threshold by 1 degree"), DanpungColors.CARD, DanpungColors.RULE, 6f,
+        aaSeatPlusBtn = iconOnlyButton(DanpungIcons.ICON_PLUS, 15, 38,
+                DanpungColors.TEXT, t("외기 전환 기준 1도 증가", "Raise outside temperature threshold by 1 degree"), DanpungColors.CARD, DanpungColors.RULE, 6f,
                 new View.OnClickListener() {
                     @Override public void onClick(View view) {
-                        if (!climateLayoutInteractive(!controlsLocked)) return;
+                        if (controlsLocked || !statusValid) return;
                         setAaSeatDraft(draftAaSeatC + 1);
                     }
                 });
@@ -2201,38 +2260,14 @@ public final class MainActivity extends Activity {
         thermalRow.setOrientation(LinearLayout.HORIZONTAL);
         thermalRow.setGravity(Gravity.CENTER_VERTICAL);
         thermalRow.setBaselineAligned(false);
-        thermalRow.addView(aaSeatMinusBtn, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        thermalRow.addView(aaSeatMinusBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
         thermalRow.addView(aaSeatSlider, margins(new LinearLayout.LayoutParams(0, -2, 1f), dp(4), 0, dp(4), 0));
-        thermalRow.addView(aaSeatPlusBtn, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        thermalRow.addView(aaSeatPlusBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
         seatRight.addView(thermalRow, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(1), 0, dp(2)));
-        if (!compactLayout) seatRight.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
-        note(seatRight, t("꺼진 좌석은 외기 ≥ 기준이면 통풍, 미만이면 열선 자동 선택 (다음 연결 적용)", "For an inactive seat, select cooling at or above this outside temperature and heat below it. Reconnect to apply."));
-
-        LinearLayout climateBody = new LinearLayout(this);
-        climateBody.setBaselineAligned(false);
-        if (compactLayout) {
-            climateBody.setOrientation(LinearLayout.VERTICAL);
-            climateBody.addView(climateLeft, margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(4)));
-            climateBody.addView(seatRight, new LinearLayout.LayoutParams(-1, -2));
-        } else {
-            climateBody.setOrientation(LinearLayout.HORIZONTAL);
-            climateBody.addView(climateLeft, margins(new LinearLayout.LayoutParams(0, -1, 44), 0, 0, dp(4), 0));
-            climateBody.addView(seatRight, margins(new LinearLayout.LayoutParams(0, -1, 56), dp(4), 0, 0, 0));
-        }
-        climate.addView(climateBody, new LinearLayout.LayoutParams(-1, -2));
-
-        buildClimateLayoutSection(page);
-    }
-
-    private void updateAaDpiReadout(int dpi) {
-        if (aaDpiReadoutLine == null) return;
-        boolean wide = displayProfile.mode == ClimateLayoutSpec.DisplayProfile.MODE_WIDE_HERO;
-        aaDpiReadoutLine.setText((wide ? t("전체 화면  ·  ", "Full screen  ·  ") : "") + displayProfile.resolutionBadge(dpi)
-                + t(" · 논리 ", " · Logical ") + displayProfile.screenWidthDp(dpi) + "×" + displayProfile.screenHeightDp(dpi) + "dp\n"
-                + t("공조 레일 가용: 좌 ", "Rail space · L ") + displayProfile.usableLeftDp(dpi) + t("dp · 우 ", "dp · R ")
-                + displayProfile.usableRightNoOverflowDp(dpi) + "dp"
-                + (wide ? t("\n순정 분할  ·  유효 폭 1280px  ·  기본값은 차량 DPI 사용",
-                        "\nFactory split  ·  1280 px usable  ·  Default uses vehicle DPI") : ""));
+        note(seatRight, t("공조 배치에서 스마트 버튼을 선택하세요. 기준 미만이면 시트·핸들 열선, 기준 이상이면 시트 통풍·MAX A/C를 표시합니다.",
+                "Select smart buttons in each climate layout. Below the threshold they show seat and wheel heat. At or above it they show seat cooling and MAX A/C."));
+        note(seatRight, t("다시 연결하면 적용됩니다. 고정 버튼은 그대로 유지하며 장비를 자동으로 켜지 않습니다.",
+                "Reconnect to apply. Fixed buttons stay as selected. Equipment is never activated automatically."));
     }
 
     private void setAaSeatDraft(int value) {
@@ -2240,11 +2275,11 @@ public final class MainActivity extends Activity {
         aaSeatDraftDirty = (draftAaSeatC != savedAaSeatC);
         renderAaSeatDraft();
         if (ccPreview != null) {
-            int savedDpi = statusValid ? status.aaDpi() : 216;
+            int savedDpi = editorDpi();
             int dpi = ccPreviewDpiOverride > 0 ? ccPreviewDpiOverride : savedDpi;
-            ccPreview.update(draftLayout, dpi, draftAaSeatC, displayProfile, compactLayout, viewportHeightDp);
+            ccPreview.update(draftLayout, dpi, draftAaSeatC, editorScreen(), compactLayout, viewportHeightDp);
         }
-        refreshAutoTabNote();
+        refreshCommonTabNote();
     }
 
     private void cancelAaSeatDraft() {
@@ -2252,11 +2287,11 @@ public final class MainActivity extends Activity {
         aaSeatDraftDirty = false;
         renderAaSeatDraft();
         renderClimateLayoutEditor();
-        refreshAutoTabNote();
+        refreshCommonTabNote();
     }
 
     private void applyAaSeatDraft() {
-        if (!climateLayoutInteractive(!controlsLocked) || !aaSeatDraftDirty) return;
+        if (controlsLocked || !statusValid || !aaSeatDraftDirty) return;
         final int target = draftAaSeatC;
         List<String> cmds = new ArrayList<String>(1);
         cmds.add("set aa_seat_c " + target);
@@ -2269,7 +2304,7 @@ public final class MainActivity extends Activity {
                 suppressUnreadJobBanner = true;
                 if (exitCode == 0) {
                     aaSeatDraftDirty = false;
-                    showResult(t("스마트 시트 외기 기준 ", "Seat threshold ") + target + t(" °C 적용 완료", " °C applied"), false);
+                    showResult(t("외기 전환 기준 ", "Outside temperature ") + target + t(" °C 적용 완료", " °C applied"), false);
                 } else {
                     String err = StatusModel.parse(output).outputText().trim();
                     if (err.length() == 0) err = output == null ? "" : output.trim();
@@ -2287,9 +2322,9 @@ public final class MainActivity extends Activity {
     private void renderAaSeatDraft() {
         if (aaSeatTempLine == null) return;
         if (!statusValid && !aaSeatDraftInit) {
-            aaSeatTempLine.setText(t("스마트 시트 외기 기준: 확인 중", "Seat threshold · Checking"));
+            aaSeatTempLine.setText(t("외기 전환 기준  · 확인 중", "Outside temperature · Checking"));
         } else {
-            aaSeatTempLine.setText(t("스마트 시트 외기 기준: ", "Seat threshold ") + draftAaSeatC + " °C"
+            aaSeatTempLine.setText(t("외기 전환 기준  · ", "Outside temperature ") + draftAaSeatC + " °C"
                     + (aaSeatDraftDirty ? t(" (미적용)", " (pending)") : ""));
         }
         GradientDrawable pillBg = shape(aaSeatDraftDirty ? DanpungColors.DIRTY_BG : DanpungColors.SELECTED, dp(6));
@@ -2302,7 +2337,7 @@ public final class MainActivity extends Activity {
     }
 
     private void applyAaSeatDraftEnabled(boolean on) {
-        boolean seatOk = on && statusValid && status.aaClimateRequested();
+        boolean seatOk = on && statusValid && status.on("projection_climate");
         if (aaSeatMinusBtn != null) aaSeatMinusBtn.setEnabled(seatOk && draftAaSeatC > 0);
         if (aaSeatPlusBtn != null) aaSeatPlusBtn.setEnabled(seatOk && draftAaSeatC < 35);
         if (aaSeatDefaultBtn != null) aaSeatDefaultBtn.setEnabled(seatOk);
@@ -2361,6 +2396,8 @@ public final class MainActivity extends Activity {
         ccEditorPanel.setVisibility(ccEditorExpanded ? View.VISIBLE : View.GONE);
         card.addView(ccEditorPanel, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(4), 0, 0));
 
+        addClimateProfiles(ccEditorPanel);
+
         // Block 1: Recommended Presets + User Preset Slots (3-column grid)
         subHeading(ccEditorPanel, t("추천 프리셋", "Presets"));
         List<Button> presetBtns = new ArrayList<Button>(ClimateLayoutSpec.UI_PRESETS.length);
@@ -2369,6 +2406,7 @@ public final class MainActivity extends Activity {
             Button btn = plainButton(UiText.label(ClimateLayoutSpec.UI_PRESETS[i].shortTitle), new View.OnClickListener() {
                 @Override public void onClick(View view) {
                     if (!climateLayoutInteractive(!controlsLocked)) return;
+                    ccPinned.clear();
                     draftLayout = ClimateLayoutSpec.preset(presetId);
                     updateDraftDirty();
                     renderClimateLayoutEditor();
@@ -2524,7 +2562,7 @@ public final class MainActivity extends Activity {
             ccEditorPanel.addView(editorRow, new LinearLayout.LayoutParams(-1, -2));
         }
 
-        String[] arrangeLabels = {t("자동 균형 배치", "Balance"), t("공용 항목 좌우 교환", "Swap shared"), t("전체 좌우 교환", "Swap all")};
+        String[] arrangeLabels = {t("자동 맞춤", "Auto fit"), t("공용 항목 좌우 교환", "Swap shared"), t("전체 좌우 교환", "Swap all")};
         for (int i = 0; i < arrangeLabels.length; i++) {
             final int mode = i;
             ccArrangeButtons[i] = plainButton(arrangeLabels[i], new View.OnClickListener() {
@@ -2554,6 +2592,7 @@ public final class MainActivity extends Activity {
         ccReloadButton = plainButton(t("적용값 되돌리기", "Revert"), new View.OnClickListener() {
             @Override public void onClick(View view) {
                 if (!climateLayoutInteractive(!controlsLocked)) return;
+                ccPinned.clear();
                 draftLayout = ClimateLayoutSpec.parseOrDefault(lastAppliedCcLayout);
                 draftDirty = false;
                 renderClimateLayoutEditor();
@@ -2562,7 +2601,8 @@ public final class MainActivity extends Activity {
         });
         actionBtns.add(ccReloadButton);
         ccEditorPanel.addView(adaptiveButtons(actionBtns, veryCompactLayout ? 1 : 2, compactLayout ? 32 : 34));
-        note(ccEditorPanel, t("스마트 시트는 같은 좌석 고정 열선·통풍과 동시 배치 불가 · 다음 연결부터 적용", "A smart seat cannot share a seat with fixed heat or cooling controls. Reconnect to apply."));
+        note(ccEditorPanel, t("스마트 시트는 열선과 통풍을, 스마트 핸들은 핸들 열선과 MAX A/C를 한 칸으로 묶습니다. 같은 기능의 고정 버튼과 스마트 버튼 중 나중에 추가한 쪽이 남습니다.",
+                "Smart seats combine heat and ventilation. Smart wheel combines wheel heat and MAX A/C. Adding a fixed or smart control replaces the other in this draft."));
     }
 
     private TextView microCaption(String label) {
@@ -2823,13 +2863,144 @@ public final class MainActivity extends Activity {
 
     int presetColumns() { return veryCompactLayout ? 1 : 3; }
 
+    static String[] climateDraftNames() {
+        return new String[]{t("운전자 중심", "Driver"), t("균형형", "Balanced"),
+                t("가족용", "Family"), t("스마트 공조", "Smart climate"), t("최대 표시", "Maximum")};
+    }
+
+    static String smartClimateNote(StatusModel status) {
+        int limit = StatusModel.clampSeatC(status.number("aa_seat_c", 18));
+        return t("스마트 버튼  ·  ", "Smart controls  ·  ") + limit
+                + t("°C 미만 열선, 이상 통풍 / MAX A/C  ·  공통 설정에서 변경",
+                    "°C  ·  Heat below, cooling / MAX A/C at or above. Change in General.");
+    }
+
     void saveCarPlayLayout(int mask) {
         call("cpcc-layout " + CpClimateLayout.wire(mask));
     }
 
+    void clearVariant(final String slot) {
+        titledDialog(t("기본 배치를 따를까요?", "Use the base layout?"))
+                .setMessage(t("이 칸에 따로 저장한 배치를 지웁니다. 다른 배치와 내 프리셋은 유지됩니다.",
+                        "Remove the saved override for this slot. Other layouts and your presets stay unchanged."))
+                .setPositiveButton(t("기본 배치 사용", "Use base"), new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) { call("climate-layout " + slot + " absent"); }
+                }).setNegativeButton(t("취소","Cancel"), null).show();
+    }
+
+    private String editorKey() {
+        return ccSplitEdit ? "cc_split" : "cc_layout";
+    }
+
+    private String selectedCcLayout() {
+        if (ccSplitEdit) {
+            String split = ClimateLayoutSpec.normalizeStoredSpec(status.get("cc_split", ""));
+            if (split != null) return split;
+        }
+        return status.savedCcLayoutSpec();
+    }
+
+    private ClimateLayoutSpec.DisplayProfile editorScreen() {
+        if (!ccSplitEdit) return displayProfile;
+        return new ClimateLayoutSpec.DisplayProfile(1280, 720, 1920, 1080,
+                ClimateLayoutSpec.DisplayProfile.MODE_COMPACT_HERO, true);
+    }
+
+    private int editorDpi() {
+        if (!statusValid) return 216;
+        return ccSplitEdit ? status.number("aa_split_dpi", 216) : status.aaDpi();
+    }
+
+    private void selectClimateProfile(boolean split) {
+        if (!climateLayoutInteractive(!controlsLocked)) return;
+        if (draftDirty) {
+            showResult(t("먼저 배치를 적용하거나 되돌리세요.", "Apply or revert this draft first."), true);
+            return;
+        }
+        ccSplitEdit = split;
+        ccPinned.clear();
+        ccPreviewDpiOverride = 0;
+        lastAppliedCcLayout = selectedCcLayout();
+        draftLayout = ClimateLayoutSpec.parseOrDefault(lastAppliedCcLayout);
+        renderClimateLayoutEditor();
+    }
+
+    private void addClimateProfiles(LinearLayout parent) {
+        subHeading(parent, t("편집할 배치", "Layout to edit"));
+        for (int i = 0; i < ccScreenButtons.length; i++) {
+            final boolean split = i == 1;
+            ccScreenButtons[i] = plainButton(split ? t("분할", "Split") : t("전체", "Full"), new View.OnClickListener() {
+                public void onClick(View v) { selectClimateProfile(split); }
+            });
+        }
+        parent.addView(segmentedTrack(Arrays.asList(ccScreenButtons), 2));
+        ccProfileNote = text("", 12);
+        parent.addView(ccProfileNote);
+        List<Button> actions = new ArrayList<Button>();
+        ccSuggest = plainButton(t("내 차량에 맞게 구성", "Match my car"), new View.OnClickListener() {
+            public void onClick(View v) {
+                titledDialog(t("차량 사양으로 초안 만들기", "Build a draft for your car")).setItems(climateDraftNames(),
+                        new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface dialog, int style) {
+                                if (!climateLayoutInteractive(!controlsLocked)) return;
+                                ClimateLayoutSpec candidate = ClimateLayoutSpec.suggested(style, status.cpClimateDetected());
+                                ccPinned.clear();
+                                ccPreviewDpiOverride = 0;
+                                useClimateDraft(candidate.fit(editorDpi(), editorScreen(), ccPinned));
+                                showResult(t("확인된 장비로 만든 초안입니다. 미확인 항목은 보관함에서 추가하고 적용하세요.",
+                                        "Draft based on confirmed equipment. Add unverified controls from the list before applying."));
+                            }
+                        }).setNegativeButton(t("취소","Cancel"),null).show();
+            }
+        });
+        actions.add(ccSuggest);
+        ccCopy = plainButton(t("다른 화면에서 복사", "Copy other layout"), new View.OnClickListener() {
+            public void onClick(View v) {
+                boolean split = ccSplitEdit;
+                ccSplitEdit = !split;
+                String source = selectedCcLayout();
+                ccSplitEdit = split;
+                ccPinned.clear();
+                useClimateDraft(ClimateLayoutSpec.parseOrDefault(source));
+            }
+        });
+        actions.add(ccCopy);
+        ccInherit = plainButton(t("기본 배치 따르기", "Use base"), new View.OnClickListener() {
+            public void onClick(View v) { clearVariant(editorKey()); }
+        });
+        actions.add(ccInherit);
+        parent.addView(adaptiveButtons(actions, veryCompactLayout ? 1 : 3, 48));
+        note(parent,t("자동 맞춤에서 위치를 유지하려면 편집 목록의 항목 이름을 누르세요. 고정은 이번 편집에만 적용됩니다.",
+                "Tap a control name in the rail editor to pin its position for this editing session."));
+    }
+
+    private void renderClimateProfile(boolean enabled) {
+        if (ccProfileNote == null) return;
+        for (int i = 0; i < ccScreenButtons.length; i++) if (ccScreenButtons[i] != null) {
+            styleSegmentButton(ccScreenButtons[i], ccSplitEdit == (i == 1));
+            ccScreenButtons[i].setEnabled(enabled);
+        }
+        boolean hasLayout = !status.get(editorKey(), "").isEmpty();
+        String note = smartClimateNote(status);
+        if (ccSplitEdit && !hasLayout) note += t("\n전체 화면 배치 사용 중", "\nUsing the full-screen layout");
+        if (statusValid && !status.on("projection_climate")) note += t("\n공통 설정에서 공조를 켜면 저장된 배치를 편집할 수 있습니다.",
+                "\nTurn on climate in General to edit the saved layout.");
+        else if (ccSplitEdit && !status.on("aa_split_cc")) note += t("\n분할 공조를 켜야 이 배치가 적용됩니다.",
+                "\nEnable split climate controls to use this layout.");
+        ccProfileNote.setText(note);
+        ccSuggest.setEnabled(enabled);
+        ccCopy.setEnabled(enabled);
+        ccInherit.setEnabled(enabled && ccSplitEdit && hasLayout && !draftDirty);
+    }
+
+    private String layoutCommand(ClimateLayoutSpec layout) {
+        String prefix = ccSplitEdit ? "climate-layout cc_split " : "cc-layout ";
+        return prefix + layout.toWireSpec();
+    }
+
     private void applyClimateDraft() {
-        if (!draftLayout.needsExpandPill(status.aaDpi(), displayProfile)) {
-            call("cc-layout " + draftLayout.toWireSpec());
+        if (!draftLayout.needsExpandPill(editorDpi(), editorScreen())) {
+            call(layoutCommand(draftLayout));
             return;
         }
         offerClimateBalance(true);
@@ -2849,35 +3020,69 @@ public final class MainActivity extends Activity {
 
     private void offerClimateBalance(final boolean save) {
         final ClimateLayoutSpec original = draftLayout.copy();
-        final int dpi = !save && ccPreviewDpiOverride > 0 ? ccPreviewDpiOverride : status.aaDpi();
-        ClimateLayoutSpec current = original.balance(dpi, displayProfile, save);
-        final boolean over = current.needsExpandPill(dpi, displayProfile);
-        final int lower = over ? original.recommendedDpi(dpi, displayProfile) : 0;
-        final ClimateLayoutSpec proposal = lower > 0 ? original.balance(lower, displayProfile, true) : current;
-        String message = t("운전석 항목은 왼쪽, 동승석 항목은 오른쪽에 둡니다.\n", "Driver controls stay on the left and passenger controls on the right.\n")
+        final ClimateLayoutSpec.DisplayProfile screen = editorScreen();
+        final int dpi = !save && ccPreviewDpiOverride > 0 ? ccPreviewDpiOverride : editorDpi();
+        final int selected = original.fitDpi(dpi, screen, ccPinned);
+        final ClimateLayoutSpec proposal = original.fit(selected, screen, ccPinned);
+        final int overflow = proposal.overflowDp(selected, screen);
+        String message = t("현재 ", "Current ") + dpi + " DPI   →   " + selected + " DPI\n"
+                + t("위치 고정 ", "Pinned ") + ccPinned.size() + t("개", "") + "\n"
                 + t("오른쪽 → 왼쪽   ", "Right → left   ") + movedItems(original.right(), proposal.left()) + "\n"
-                + t("왼쪽 → 오른쪽   ", "Left → right   ") + movedItems(original.left(), proposal.right());
-        if (lower > 0) message += t("\n현재 ", "\nAt ") + dpi + t(" DPI에서 공간이 부족합니다. 권장 ", " DPI there is not enough room. All controls should fit at ") + lower
-                + t(" DPI에서는 모두 들어갑니다. 미리보기 후 AA 화면 설정에서 DPI를 따로 저장하세요.", " DPI. Preview it, then save the DPI separately under AA display settings.");
-        else if (over) message += t("\n160 DPI까지 확인해도 전체 항목이 들어가지 않습니다. ", "\nEven at 160 DPI the controls do not all fit. ")
-                + t("항목을 유지한 채 초과가 가장 적은 배치를 미리봅니다.", "The preview keeps all controls and minimizes overflow.");
-        else message += "\n" + dpi + t(" DPI에서 양쪽 공간에 들어갈 것으로 예상됩니다.", " DPI should fit both rails.");
-        boolean saveFit = save && !over;
-        AlertDialog.Builder dialog = titledDialog(t("공조 레일 배치", "Climate layout"))
-                .setMessage(message).setPositiveButton(saveFit ? t("옮겨서 저장", "Move & save") : t("편집기에 미리보기", "Preview"),
-                        new DialogInterface.OnClickListener() {
-                            @Override public void onClick(DialogInterface dialog, int which) {
-                                if (lower > 0) ccPreviewDpiOverride = lower;
-                                useClimateDraft(proposal);
-                                if (save && !over) call("cc-layout " + proposal.toWireSpec());
-                            }
-                        }).setNegativeButton(t("취소", "Cancel"), null);
+                + t("왼쪽 → 오른쪽   ", "Left → right   ") + movedItems(original.left(), proposal.right()) + "\n"
+                + (overflow > 0 ? t("버튼을 모두 유지하면 ", "Keeping every button leaves ") + overflow
+                    + t("dp가 넘칩니다. 고정을 풀거나 항목을 줄여 보세요.", "dp of overflow. Unpin controls or remove items.")
+                    : t("모든 항목이 양쪽 레일에 들어갈 것으로 예상됩니다.", "All controls should fit on the two rails."));
+        if (selected != editorDpi()) message += t("\nDPI는 편집 중인 화면에만 적용됩니다.",
+                "\nDPI applies only to the selected display.");
+        AlertDialog.Builder dialog = titledDialog(t("공조 자동 맞춤", "Auto-fit controls"))
+                .setMessage(message)
+                .setPositiveButton(save ? t("맞춰서 적용", "Fit & apply") : t("미리보기", "Preview"),
+                    new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface dialog, int which) {
+                            if (!climateLayoutInteractive(!controlsLocked)) return;
+                            ccPreviewDpiOverride = selected == editorDpi() ? 0 : selected;
+                            useClimateDraft(proposal);
+                            if (save) saveFitted(proposal, selected);
+                        }
+                    }).setNegativeButton(t("취소", "Cancel"), null);
         if (save) dialog.setNeutralButton(t("원래대로 저장", "Save as is"), new DialogInterface.OnClickListener() {
-            @Override public void onClick(DialogInterface dialog, int which) {
-                call("cc-layout " + original.toWireSpec());
+            public void onClick(DialogInterface dialog, int which) {
+                if (climateLayoutInteractive(!controlsLocked)) call(layoutCommand(original));
+            }
+        });
+        else dialog.setNeutralButton(t("맞춰서 적용", "Fit & apply"), new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface dialog, int which) {
+                if (climateLayoutInteractive(!controlsLocked)) saveFitted(proposal, selected);
             }
         });
         dialog.show();
+    }
+
+    private void saveFitted(ClimateLayoutSpec proposal, int dpi) {
+        if (dpi == editorDpi()) {
+            call(layoutCommand(proposal));
+            return;
+        }
+        List<String> commands = new ArrayList<String>(2);
+        commands.add(layoutCommand(proposal));
+        commands.add("set " + (ccSplitEdit ? "aa_split_dpi " : "aa_dpi ") + dpi);
+        MAIN.removeCallbacks(retryState);
+        retryPending = false;
+        enable(false);
+        submitBatch(commands, new Bridge.BatchListener() {
+            public void finished(int count, int total, String failed, int code, String output) {
+                suppressUnreadJobBanner = true;
+                if (count > 0) draftDirty = false;
+                if (code == 0) {
+                    ccPreviewDpiOverride = 0;
+                    showResult(t("배치와 DPI를 저장했습니다. AA를 다시 연결하세요.", "Layout and DPI saved. Reconnect AA."), false);
+                } else showResult(count > 0
+                        ? t("배치만 저장됐습니다. 화면 밀도를 다시 적용하세요.", "Layout saved. Retry the DPI setting.")
+                        : t("저장하지 못했습니다. 배치를 확인하세요.", "Could not save. Check your layout."), true);
+                if (alive()) call("ui-state");
+                else enable(true);
+            }
+        });
     }
 
     private void updateDraftDirty() {
@@ -2891,6 +3096,7 @@ public final class MainActivity extends Activity {
 
     private void applyClimateLayoutEnabled(boolean bridgeIdle) {
         boolean ccOk = climateLayoutInteractive(bridgeIdle);
+        renderClimateProfile(ccOk);
         for (int i = 0; i < ccPresetButtons.length; i++) {
             if (ccPresetButtons[i] != null) ccPresetButtons[i].setEnabled(ccOk);
         }
@@ -2912,11 +3118,11 @@ public final class MainActivity extends Activity {
         if (ccPreview == null || ccLeftList == null || ccRightList == null || ccPoolList == null) return;
         ccDynamicButtons.clear();
         ccDynamicBaseEnabled.clear();
-        int savedDpi = statusValid ? status.aaDpi() : 216;
+        int savedDpi = editorDpi();
         int dpi = ccPreviewDpiOverride > 0 ? ccPreviewDpiOverride : savedDpi;
         int seatC = aaSeatDraftInit ? draftAaSeatC : (statusValid ? status.number("aa_seat_c", 18) : 18);
-        ClimateLayoutSpec.RailMetrics leftM = draftLayout.computeRail(true, dpi, displayProfile);
-        ClimateLayoutSpec.RailMetrics rightM = draftLayout.computeRail(false, dpi, displayProfile);
+        ClimateLayoutSpec.RailMetrics leftM = draftLayout.computeRail(true, dpi, editorScreen());
+        ClimateLayoutSpec.RailMetrics rightM = draftLayout.computeRail(false, dpi, editorScreen());
 
         // 3-State layout status: Draft (unsaved) / Saved (next AA reconnect) / Live AA session
         String draftText = status.ccLayoutDraftLine(draftLayout, draftDirty);
@@ -2926,12 +3132,22 @@ public final class MainActivity extends Activity {
         } else {
             ccStateDraftLine.setVisibility(View.GONE);
         }
-        ccStateSavedLine.setText(status.ccLayoutSavedLine(statusValid));
+        ccStateSavedLine.setText(ccSplitEdit || status.on("aa_split_cc")
+                ? t("편집 대상  ·  ", "Editing  ·  ") + (ccSplitEdit ? t("분할", "Split") : t("전체", "Full"))
+                    + "  ·  " + ClimateLayoutSpec.parseOrDefault(lastAppliedCcLayout).compactSummary()
+                : status.ccLayoutSavedLine(statusValid));
         boolean liveSession = statusValid && status.hasLiveAaClimateSession();
-        boolean liveMatches = liveSession && status.liveAaClimateMatchesSaved();
+        boolean multipleTargets = ccSplitEdit || status.on("aa_split_cc");
+        StatusModel.AaClimateDiag diag = status.parseAaClimateDiag();
+        ClimateLayoutSpec selected = ClimateLayoutSpec.parseOrDefault(lastAppliedCcLayout);
+        boolean liveMatches = liveSession && diag != null
+                && diag.matchesSpec(selected, StatusModel.expectedLayoutId(lastAppliedCcLayout, selected));
         ccStateSavedLine.setTextColor(!statusValid ? DanpungColors.TEXT_MUTED
                 : liveMatches ? DanpungColors.TEXT : DanpungColors.SKY);
-        ccStateLiveLine.setText(status.ccLayoutLiveLine(statusValid));
+        ccStateLiveLine.setText(liveSession && multipleTargets
+                ? liveMatches ? t("현재 AA 배치가 편집 대상과 같습니다.", "Current AA matches this saved layout.")
+                    : t("현재 AA는 다른 배치를 사용 중입니다.", "AA is using a different layout.")
+                : status.ccLayoutLiveLine(statusValid));
         ccStateLiveLine.setTextColor(!statusValid ? DanpungColors.TEXT_MUTED
                 : liveMatches ? DanpungColors.EMERALD
                 : liveSession ? DanpungColors.AMBER : DanpungColors.TEXT_MUTED);
@@ -2958,7 +3174,7 @@ public final class MainActivity extends Activity {
         boolean leftOverflow = leftM.overflowCount > 0;
         boolean overflow = leftOverflow || rightM.overflowCount > 0;
         StringBuilder meter = new StringBuilder();
-        meter.append(displayProfile.resolutionBadge(dpi));
+        meter.append(editorScreen().resolutionBadge(dpi));
         if (ccPreviewDpiOverride > 0 && ccPreviewDpiOverride != savedDpi) {
             meter.append(t(" [미리보기 · 저장 ", " [Preview · Saved ")).append(savedDpi).append("]");
         }
@@ -2984,7 +3200,7 @@ public final class MainActivity extends Activity {
         } else {
             ccLeftWarnLine.setVisibility(View.GONE);
         }
-        ccPreview.update(draftLayout, dpi, seatC, displayProfile, compactLayout, viewportHeightDp);
+        ccPreview.update(draftLayout, dpi, seatC, editorScreen(), compactLayout, viewportHeightDp);
 
         // Rail Headers
         ccLeftHeader.setText(t("왼쪽 운전석 · ", "Left · Driver · ") + railSpace(leftM));
@@ -3061,6 +3277,20 @@ public final class MainActivity extends Activity {
             sub.setEllipsize(TextUtils.TruncateAt.END);
             sub.setTextColor(item.fits ? DanpungColors.TEXT_MUTED : (driverLeft ? DanpungColors.CRIMSON : DanpungColors.AMBER));
             labels.addView(sub);
+            final String widget = item.id;
+            boolean pinned = ccPinned.contains(widget);
+            if (pinned) {
+                main.setText(t("고정 · ", "Pinned · ") + main.getText());
+                main.setTextColor(DanpungColors.SKY);
+            }
+            labels.setContentDescription(main.getText() + (pinned ? t(" 고정 해제", " Unpin") : t(" 위치 고정", " Pin")));
+            labels.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if (!climateLayoutInteractive(!controlsLocked)) return;
+                    if (!ccPinned.remove(widget)) ccPinned.add(widget);
+                    renderClimateLayoutEditor();
+                }
+            });
             row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
 
             row.addView(miniIconAction(DanpungIcons.ICON_ARROW_UP, t("위로 이동", "Move up"), i > 0, ccOk, false, new View.OnClickListener() {
@@ -3103,6 +3333,14 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void addClimateControl(boolean left, String id) {
+        if (!draftLayout.replaceOnRail(left, id)) return;
+        String[] replaced = ClimateLayoutSpec.conflicts(id);
+        if (replaced != null) for (String item : replaced) ccPinned.remove(item);
+        updateDraftDirty();
+        renderClimateLayoutEditor();
+    }
+
     private void populatePoolList(LinearLayout container, List<ClimateLayoutSpec.WidgetInfo> pool, boolean ccOk) {
         container.removeAllViews();
         if (pool.isEmpty()) {
@@ -3118,7 +3356,7 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < pool.size(); i++) {
             final ClimateLayoutSpec.WidgetInfo info = pool.get(i);
             String conflict = draftLayout.conflictReason(info.id);
-            boolean canAdd = conflict == null;
+            boolean canAdd = conflict == null || ClimateLayoutSpec.conflicts(info.id) != null;
             int itemDp = ClimateLayoutSpec.itemDp(info.id, draftLayout.isCompactFan());
 
             LinearLayout row = new LinearLayout(this);
@@ -3136,29 +3374,23 @@ public final class MainActivity extends Activity {
             main.setEllipsize(TextUtils.TruncateAt.END);
             main.setTextColor(canAdd ? DanpungColors.TEXT : DanpungColors.TEXT_DIM);
             labels.addView(main);
-            TextView sub = text(canAdd ? (UiText.label(info.areaLabel) + " · " + UiText.label(info.badge)) : conflict, 10);
+            TextView sub = text(conflict == null ? (UiText.label(info.areaLabel) + " · " + UiText.label(info.badge)) : conflict, 10);
             sub.setSingleLine(true);
             sub.setEllipsize(TextUtils.TruncateAt.END);
-            sub.setTextColor(canAdd ? DanpungColors.TEXT_MUTED : DanpungColors.AMBER);
+            sub.setTextColor(conflict == null ? DanpungColors.TEXT_MUTED : DanpungColors.AMBER);
             labels.addView(sub);
             row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
 
             row.addView(miniAction(t("+좌", "+L"), canAdd, ccOk, false, new View.OnClickListener() {
                 @Override public void onClick(View view) {
                     if (!climateLayoutInteractive(!controlsLocked)) return;
-                    if (draftLayout.addToRail(true, info.id)) {
-                        updateDraftDirty();
-                        renderClimateLayoutEditor();
-                    }
+                    addClimateControl(true, info.id);
                 }
             }));
             row.addView(miniAction(t("+우", "+R"), canAdd, ccOk, false, new View.OnClickListener() {
                 @Override public void onClick(View view) {
                     if (!climateLayoutInteractive(!controlsLocked)) return;
-                    if (draftLayout.addToRail(false, info.id)) {
-                        updateDraftDirty();
-                        renderClimateLayoutEditor();
-                    }
+                    addClimateControl(false, info.id);
                 }
             }));
             if (twoColPool) {
@@ -3219,6 +3451,38 @@ public final class MainActivity extends Activity {
         return b;
     }
 
+    private final SettingsBackup backups = new SettingsBackup(this);
+
+    void backupMessage(String message, boolean error) { showResult(message, error); }
+
+    void backupCommand(String command) {
+        if (!alive() || !visible || controlsLocked || !statusValid || jobActive()) return;
+        if (isTabDirty(AUTO_TAB) || isTabDirty(CARPLAY_TAB) || isTabDirty(COMMON_TAB)) {
+            showResult(t("먼저 편집 중인 설정을 적용하거나 되돌리세요.", "Apply or revert pending edits first."), true);
+            return;
+        }
+        call(command);
+    }
+
+    void backupApplied(String language) {
+        getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putString("language", language).apply();
+        if (!alive()) return;
+        if (cpEditor != null) cpEditor.defaultsApplied();
+        draftDirty = false;
+        arDraftDirty = aaSeatDraftDirty = false;
+        ccPreviewDpiOverride = 0;
+        if (syncLanguage(getResources().getConfiguration())) rebuildPage(true);
+        showResult(t("복원 완료 · 공조와 화면 변경은 다음 연결에 반영됩니다.", "Restored. Climate and display changes take effect on reconnect."), false);
+    }
+
+    private Button backupButton(String label, final String command) {
+        Button action = fromStatus(button(label, new View.OnClickListener() {
+            @Override public void onClick(View view) { backups.request(command); }
+        }));
+        jobActions.add(action);
+        return action;
+    }
+
     private void managePage(LinearLayout page) {
         pageTitle(page, UiText.label(TABS[MANAGE_TAB]), t("상시 기록, 기본값 복원, 미저장 삭제 및 개발 모드 전환", "Background recording, defaults, log cleanup and developer mode"));
         LinearLayout settings = createSectionCard(t("관리 상태", "Status"));
@@ -3245,6 +3509,15 @@ public final class MainActivity extends Activity {
         restore.addView(adaptiveButtons(Arrays.asList(defaultsBtn, manageErase), 2, btnH));
         note(restore, t("기본값 복원 시 내 프리셋(1~3)은 유지됩니다.", "Restoring defaults keeps your three presets."));
         twoColumnRow(page, settings, 46, restore, 54);
+
+        LinearLayout backup = sectionCard(page, t("내 설정 백업", "Settings backup"));
+        backup.addView(adaptiveButtons(Arrays.asList(
+                backupButton(t("USB에 백업", "Back up to USB"), "backup-save"),
+                backupButton(t("비교 및 복원", "Compare & restore"), "backup-list"),
+                backupButton(t("복원 되돌리기", "Undo restore"), "backup-undo-preview")),
+                veryCompactLayout ? 1 : 3, btnH));
+        note(backup, t("주차 중 USB 한 개를 연결하세요. 언어, 공조 배치와 프리셋, 길안내 필터와 일반 설정을 저장합니다. 상시 기록·시동 확인·개발 설정은 이 차에 유지됩니다.",
+                "Park and connect one USB drive. Includes language, climate layouts, presets, filters and normal settings. Logging, startup confirmation and developer settings stay local."));
 
         LinearLayout developer = developerCard(page, t("개발 모드", "Developer mode"));
         devEnable = button(t("USB에서 개발 모드 켜기", "Enable from USB"), confirm(t("USB 최상위의 DANPUNG-DEV.ini를 확인해 개발 모드를 켤까요? ", "Check for DANPUNG-DEV.ini at the root of the USB drive and enable developer mode? ")
@@ -3968,9 +4241,9 @@ public final class MainActivity extends Activity {
     }
 
     private boolean isTabDirty(int index) {
-        if (index == COMMON_TAB) return arDraftDirty;
+        if (index == COMMON_TAB) return arDraftDirty || aaSeatDraftDirty;
         if (index == CARPLAY_TAB) return cpEditor != null && cpEditor.isDirty();
-        if (index == AUTO_TAB) return aaSeatDraftDirty || draftDirty;
+        if (index == AUTO_TAB) return draftDirty;
         return false;
     }
 
@@ -4064,7 +4337,8 @@ public final class MainActivity extends Activity {
         if (statusValid) {
             String state = status.get("aa_climate_state", "");
             boolean paused = "paused".equals(state) || "guarded".equals(state);
-            navText(AUTO_TAB, paused ? t("공조 일시 중지", "Climate paused") : status.get("aa_dpi", "216") + " DPI");
+            navText(AUTO_TAB, !status.on("projection_climate") ? t("공조 꺼짐", "Climate off")
+                    : paused ? t("공조 일시 중지", "Climate paused") : status.get("aa_dpi", "216") + " DPI");
         } else {
             navText(AUTO_TAB, navNotes[AUTO_TAB]);
         }
@@ -4107,6 +4381,9 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < toggleRows.size(); i++) {
             Button row = toggleRows.get(i);
             String key = toggleKeys.get(i);
+            // Preserve the saved preference on the switch while its parent is off.
+            if ("aa_split_cc".equals(key) || "cp_demo".equals(key))
+                row.setEnabled(statusValid && !controlsLocked && status.on("projection_climate"));
             boolean on = status.on(key);
             int state = statusValid ? (on ? SwitchDrawable.ON : SwitchDrawable.OFF) : SwitchDrawable.UNKNOWN;
             toggleLooks.get(i).show(state, row.isEnabled());
@@ -4318,7 +4595,10 @@ public final class MainActivity extends Activity {
             if ("job-read".equals(next) && !"stop".equals(jobKind)) {
                 next = statusValid && status.jobRunning() ? "ui-state" : null;
             }
-            handle(action, exitCode, result);
+            if (action.startsWith("backup-")) {
+                if ((alive() && visible) || (exitCode == 0 && (action.startsWith("backup-restore ") || action.startsWith("backup-undo "))))
+                    backups.handle(action, exitCode, output);
+            } else handle(action, exitCode, result);
             if (jobActive()) {
                 // A pending status read can discover a job after the user presses a button.
                 for (int i = queue.size() - 1; i >= 0; i--) {
@@ -4358,10 +4638,17 @@ public final class MainActivity extends Activity {
         }
         if ("ui-state".equals(action)) {
             MAIN.removeCallbacks(noticeFallback);
+            boolean inspect = showConnectionReport && alive() && visible && shownPage == DIAG_TAB;
+            showConnectionReport = false;
             statusValid = result.validState(exitCode);
             if (statusValid) {
                 String previousChannel = WhatsNew.channel(status);
                 status = result;
+                if (inspect) {
+                    status.setCpWidePanel(wideCarPlayPanel());
+                    titledDialog(t("이번 연결의 적용 결과", "Current session features"))
+                            .setMessage(SessionReport.describe(status)).setPositiveButton(t("닫기","Close"),null).show();
+                }
                 if (!previousChannel.equals(WhatsNew.channel(status))) refreshAcknowledgement();
                 if (!status.jobRunning()) resetJobPoll();
                 render();
@@ -4483,7 +4770,9 @@ public final class MainActivity extends Activity {
                     if (sentSpec.equals(draftLayout.toWireSpec())) {
                         draftDirty = false;
                     }
-                } else if (action.startsWith("set aa_dpi ")) {
+                } else if (action.startsWith("climate-layout " + editorKey() + " ")) {
+                    draftDirty = false;
+                } else if (action.startsWith("set aa_dpi ") || action.startsWith("set aa_split_dpi ")) {
                     ccPreviewDpiOverride = 0;
                 }
             }
@@ -4752,7 +5041,8 @@ public final class MainActivity extends Activity {
                 DanpungColors.CARD_SUBTLE, DanpungColors.RULE, cpClimateClr, 7f));
         cpThemeLine.setBackground(DanpungIcons.leftAccentSurface(d,
                 DanpungColors.CARD_SUBTLE, DanpungColors.RULE, cpThemeClr, 7f));
-        cpThemeRetry.setVisibility(status.cpWideAvailable() && "guarded".equals(status.get("cp_theme_state", ""))
+        vehicleDemo.setVisibility(status.cpWideAvailable() ? View.VISIBLE : View.GONE);
+        cpThemeRetry.setVisibility(status.cpWideAvailable() && status.on("projection_climate") && "guarded".equals(status.get("cp_theme_state", ""))
                 ? View.VISIBLE : View.GONE);
         renderCpExtraSettings(d);
         int aaClimateClr = climateColor("aa_climate_state");
@@ -4764,7 +5054,7 @@ public final class MainActivity extends Activity {
         updateAaDpiReadout(status.aaDpi());
         aaBufferLine.setText(status.aaBufferLine());
         renderAaSeatDraft();
-        String appliedLayout = status.savedCcLayoutSpec();
+        String appliedLayout = selectedCcLayout();
         boolean appliedChanged = !appliedLayout.equals(lastAppliedCcLayout);
         lastAppliedCcLayout = appliedLayout;
         if (!draftDirty) {
@@ -4784,6 +5074,7 @@ public final class MainActivity extends Activity {
     }
 
     private void renderDeveloperMode(boolean dev) {
+        resumeControl.setVisibility(dev ? View.VISIBLE : View.GONE);
         for (View view : cpDeveloperViews) view.setVisibility(dev ? View.VISIBLE : View.GONE);
         String probe = dev ? status.cpProbeSummary() : "";
         cpProbeLine.setText(probe);

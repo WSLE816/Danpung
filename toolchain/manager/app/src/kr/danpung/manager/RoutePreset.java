@@ -164,7 +164,7 @@ final class RoutePreset {
         if (result.length() == 0) result.append(t("현재 안내와 같은 규칙입니다.\n", "The rules match the current guidance.\n"));
         if (values[0] == 0) result.append(t("이름 변경 보류 시간은 사용하지 않습니다.\n", "Name-change timing is inactive.\n"));
         if (values[7] == 0) result.append(t("미수신 유지 시간은 사용하지 않습니다.\n", "The gap time limit is inactive.\n"));
-        if (estimate) result.append(t("추천 추정에는 ±25m 안의 범위만 사용합니다.", "Turn offsets are limited to ±25 m."));
+        if (estimate) result.append(t("추천 추정에는 ±50m 안의 범위만 사용합니다.", "Turn offsets are limited to ±50 m."));
         else result.append(t("차선 범위는 추천 추정에서만 사용합니다.", "Lane offsets apply only in Estimate lanes mode."));
         return result.toString();
     }

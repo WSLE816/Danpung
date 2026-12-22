@@ -193,11 +193,11 @@
       "target": "/system/app/HKMC_GPM.odex",
       "stop": "com.google.android.projection.sink",
       "stock_md5": "c38a7fd61f90973625401501215375db",
-      "out_md5": "5414b697dc3affb66f312571e4db6738",
+      "out_md5": "f7c3d41253b0c8557072561841d61a22",
       "pkg_delta": "patches/HKMC_GPM.tbt.lpd",
-      "delta_sha256": "74455310367847ac8d8f6c05ae7f1eabf8e7814e7c657ea1ccd23cca728912ea",
+      "delta_sha256": "f0c2f781b2b3ecddb8bca1d42b2d6023d52bb73853f0fe50ea5168a420333076",
       "optional": false,
-      "output_sha256": "9c7d6da91b3a177d44422bc9eed3fd2b71cc96983484cf3ae12de499df30a7d1"
+      "output_sha256": "ddbb9bbaaa959b5744ee9f3fe7545ba985888fadc960741c41ce4ce9f47527a5"
     },
     {
       "index": 6,
@@ -207,11 +207,11 @@
       "target": "/system/app/HKMC_DiPO.odex",
       "stop": "com.daudio.app.dipo",
       "stock_md5": "3b26cdcbf3c43f75623311f2bdfc3471",
-      "out_md5": "9a958fe9afa6dbe474bf803e36265d69",
+      "out_md5": "ca547519efd939555d1062199017da30",
       "pkg_delta": "patches/HKMC_DiPO.bridge.lpd",
-      "delta_sha256": "f4642dbbb534f3e8100484e163b171b6d0a0ddd1264ef566bc4e88f5338a2a10",
+      "delta_sha256": "644708125f4c120f3c3b1b378a8239bcabb7f64d18a686a84a7a2df1465ff170",
       "optional": false,
-      "output_sha256": "08b73e8cc360bdd1a9ff283df2339280bd9754b649f373fc4386c1fed8b94d6f"
+      "output_sha256": "cbba23a798afe19bb57f8d0efc83694c69cbb7c23beb2ad5ecfc1d7b434b853d"
     },
     {
       "index": 7,
@@ -221,11 +221,11 @@
       "target": "/system/app/HKMC_Navi_ExSL.odex",
       "stop": "com.mnsoft.navi",
       "stock_md5": "8d6fa29fb222b1bb75f8fdbc3aab48eb",
-      "out_md5": "7663afd52ae7eb38b54c583a76f9b2d2",
+      "out_md5": "2c7258b540f73e63e0353a1b8711d475",
       "pkg_delta": "patches/HKMC_Navi_ExSL.tbt.lpd",
-      "delta_sha256": "a2a4d4e0c74c4a5963d4ff4fde36d23306f89aca0acf1ebdaeea39009b3a435e",
+      "delta_sha256": "7267eb9e546656237e308d97142dd91e8ee61dc0b52c4086fd680b9f88b0a91b",
       "optional": false,
-      "output_sha256": "a76071b3606371d82f5974e1089b8cae8341e7fa34a5b2e3ec59b6d5bee14177"
+      "output_sha256": "f68c68fba952bd413dde56be71ba7530c8bfdcd61fbb6963c410b0b5a54b91eb"
     },
     {
       "index": 8,

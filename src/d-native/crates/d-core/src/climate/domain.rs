@@ -776,6 +776,7 @@ impl ClimateStateCore {
                 s[w::OPERABLE] |= 1 << op;
             }
         }
+        s[w::OPERABLE] |= dcc4::smart_flags(&s, self.threshold);
         s
     }
 }

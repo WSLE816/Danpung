@@ -143,6 +143,15 @@ impl Record {
     }
 }
 
+/// A saved draft need not match the active snapshot. Validate each separately.
+pub(super) fn backup_record(slot: u8, data: &str) -> bool {
+    if slot==0 && data==OFF {return true}
+    if data.len()>LIMIT {return false}
+    let Ok(r)=Record::decode(data) else {return false};
+    if slot!=0 {return (3..=MAX_ID).contains(&slot) && r.id==slot}
+    r.id>=3 || Record::load(r.id).is_ok_and(|built_in| built_in.body==r.body && r.revision==1)
+}
+
 fn active() -> Result<Option<Record>> {
     let raw = read_app_record(&control(ACTIVE), LIMIT).ok_or("damaged")?;
     if raw == OFF {

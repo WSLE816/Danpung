@@ -15,7 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** DCarPlayBridge: 16개 JNI 선언, CarPlay/공조 레일 분리, <clinit> 바인딩 퓨즈, sys.danpung.d.carplay 게시, 키·정책·스트림·uiSync 경계. */
+/** DCarPlayBridge: 19개 JNI 선언, CarPlay/공조 레일 분리, <clinit> 바인딩 퓨즈, sys.danpung.d.carplay 게시, 키·정책·스트림·uiSync 경계. */
 public final class HostDCarPlayBridgeTest {
     private static int assertions;
 
@@ -94,7 +94,7 @@ public final class HostDCarPlayBridgeTest {
             takes++;
             if (lane == 4 || lane == 5) {
                 if (streamLayout < 0 || takeResult != 64) return streamLayout < 0 ? -1 : 0;
-                Arrays.fill(out64, (byte) (0x40 + lane - 4));
+                Arrays.fill(out64, 0, 64, (byte) (0x40 + lane - 4));
                 return streamLayout + 1;
             }
             Arrays.fill(out64, (byte) (0x40 + lane));
@@ -151,6 +151,8 @@ public final class HostDCarPlayBridgeTest {
         private final byte[][] liveSlots = new byte[4][];
         private final int[] takeCounts = new int[4];
         private final int packedLayout;
+        public volatile int demoGrant, nativeSession;
+        public volatile boolean legacyVs;
 
         KeyRingHandle(File root, int packedLayout) throws IOException {
             this.packedLayout = packedLayout;
@@ -167,6 +169,14 @@ public final class HostDCarPlayBridgeTest {
                         int lane = selector >= 4 ? selector - 4 : selector;
                         if (lane < 0 || lane >= 4 || liveSlots[lane] == null) {
                             return selector >= 4 ? 0 : -1;
+                        }
+                        if ((selector == 4 || selector == 5) && out64.length >= 68) {
+                            if (legacyVs) return -1;
+                            if (out64.length == 72) {
+                                for (int i = 0; i < 4; ++i) out64[68 + i] = (byte) (nativeSession >>> (24 - i * 8));
+                            }
+                            int stamp = demoGrant;
+                            for (int i = 0; i < 4; ++i) out64[64 + i] = (byte) (stamp >>> (24 - i * 8));
                         }
                         System.arraycopy(liveSlots[lane], 0, out64, 0, 64);
                         Arrays.fill(liveSlots[lane], (byte) 0);
@@ -215,6 +225,9 @@ public final class HostDCarPlayBridgeTest {
         want.put("nativeUnbindCarPlayCore", "()V");
         want.put("nativeDisplayFlags", "()I");
         want.put("nativeProjectionWidth", "(IIII)I");
+        want.put("nativePanelEvent", "(II)I");
+        want.put("nativeDemoArchive", "(I[B)I");
+        want.put("nativeClimateLayout", "([BII)I");
         want.put("nativeSyncCarPlayPolicy", "([B)I");
         want.put("nativeTakeStreamKey", "(I[B)I");
         want.put("nativeStreamCipherInit", "(I[B)I");
@@ -228,7 +241,7 @@ public final class HostDCarPlayBridgeTest {
             check(Modifier.isPrivate(m.getModifiers()) && Modifier.isStatic(m.getModifiers()), "private static " + m.getName());
             got.put(m.getName(), descriptor(m));
         }
-        check(got.size() == 16 && got.equals(want), "exactly the 16 DCarPlayBridge ACC_NATIVE rows: " + got);
+        check(got.size() == 19 && got.equals(want), "exactly the 19 DCarPlayBridge ACC_NATIVE rows: " + got);
         check(DCarPlayBridge.PROP_CARPLAY.length() == 21 && DCarPlayBridge.PROP_CARPLAY.length() <= 31,
                 "sys.danpung.d.carplay is 21 characters");
     }
@@ -586,7 +599,8 @@ public final class HostDCarPlayBridgeTest {
         byte[] legacy = (byte[]) read.invoke(lane0);
         int oldMask = (legacy[72] & 255) | (legacy[73] & 255) << 8
                 | (legacy[74] & 255) << 16 | (legacy[75] & 255) << 24;
-        check(d.takes == 4 && oldMask == 0x1FC1FFFF, "older DSO keeps the original 64-byte API");
+        // First reject the tagged and layout-aware forms, then consume the legacy slot once.
+        check(d.takes == 5 && legacy.length == 76 && oldMask == 0x1FC1FFFF, "older DSO keeps the original 64-byte API");
         Object lane3 = make.newInstance(3, d.files, null, null, null);
         d.takeResult = 0;
         check(read.invoke(lane3) == null, "an empty slot gives no key");
@@ -713,7 +727,7 @@ public final class HostDCarPlayBridgeTest {
             killSwitchesAndFuses();
             climateDisabledContract();
             cp36FilesDir();
-            System.out.println("DCarPlayBridge 16 JNI rows, rail split, <clinit> fuse, d.carplay publish, keys, stream AEAD, uiSync and frames: "
+            System.out.println("DCarPlayBridge 19 JNI rows, rail split, <clinit> fuse, d.carplay publish, keys, stream AEAD, uiSync and frames: "
                     + assertions + " checks");
         } finally {
             DCarPlayBridge.setHostStreamEngine(null);

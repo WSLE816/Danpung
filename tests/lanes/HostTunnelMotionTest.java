@@ -24,13 +24,17 @@ public final class HostTunnelMotionTest {
     }
 
     private static Manager begin(String policy, int d, int speed, boolean enabled) throws Exception {
+        return begin(policy, d, speed, enabled, 3000);
+    }
+
+    private static Manager begin(String policy, int d, int speed, boolean enabled, int total) throws Exception {
         resetEdge();
         Manager m = manager(policy);
         useSyntheticSpeed();
         DanpungStandard.sample(speed, START);
         SystemProperties.P.put(KEY, enabled ? 1 : 0);
         m.turn(8, 2, 4);
-        m.pos(d);
+        m.input(NavigationMessageTest.position(d, total), true, 0, 0, d);
         m.assertRight(d);
         return m;
     }
@@ -48,9 +52,11 @@ public final class HostTunnelMotionTest {
         return count;
     }
 
-    private static void tick(long t, int speed) {
+    private static void tick(long t, int speed) { tick(t, speed, -1); }
+
+    static void tick(long t, int speed, int gear) {
         SystemClock.T = START + t;
-        if (speed != -2) DanpungStandard.sample(speed, SystemClock.T);
+        if (speed != -2) DanpungStandard.sample(speed, SystemClock.T, gear);
         for (Runnable r : new ArrayList<Runnable>(Handler.Q)) {
             if (r instanceof DanpungTunnelDrive) {
                 Handler.Q.remove(r);
@@ -325,7 +331,48 @@ public final class HostTunnelMotionTest {
         require(queued() == 0, "disable immediately");
     }
 
+    private static void nearTurn() throws Exception {
+        for (String policy : new String[]{P1, P2}) {
+            for (int total : new int[]{23, 101, 3000}) {
+                Manager mid = begin(policy, 24, 16, true, total);
+                require(queued() == 0 && last(mid) == 24, "contradictory or distant total");
+            }
+            Manager m = begin(policy, 24, 16, false, 37);
+            for (int t = 250; t <= 1750; t += 250) tick(t, 16, 0);
+            require(last(m) == 24 && hud(m) == 24, "short normal phone interval");
+            tick(2000, 16, 0);
+            require(last(m) == 17 && hud(m) == 17, "first measured displacement");
+            for (int t = 2250; t <= 6000; t += 250) tick(t, 0, 0);
+            require(last(m) == 16 && hud(m) == 16, "queue does not advance");
+            m.pos(19);
+            require(last(m) == 16 && m.visible == 19 && m.hud == 19, "real position takes priority");
+
+            m = begin(policy, 24, 16, true, 37);
+            for (int t = 250; t <= 7000; t += 250) tick(t, 16, 0);
+            require(last(m) == 0 && hud(m) == 0 && queued() == 0, "passed ordinary turn clears both");
+            for (float[] row : m.mClusterService.tbt)
+                require(row[0] != 3, "ordinary turn never becomes arrival");
+
+            for (int gear : new int[]{-1, 1, 2}) {
+                m = begin(policy, 24, 16, true, 37);
+                for (int t = 250; t <= 5000; t += 250) tick(t, 16, gear);
+                require(m.mClusterService.tbt.isEmpty() && queued() == 0, "unknown, P and R stop estimates");
+            }
+            m = begin(policy, 24, 16, true, 37);
+            tick(250, 16, 0); tick(500, 16, 0);
+            edge(1, 1);
+            until(3000, 16);
+            require(last(m) < 24 && queued() == 1, "OEM tunnel takes over once");
+        }
+        Manager m = begin("", 24, 16, true, 37);
+        require(queued() == 0 && last(m) == 24, "disabled filter leaves near turn intact");
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            System.load(args[0]);
+            nearTurn();
+        }
         velocity();
         congestion();
         exits();

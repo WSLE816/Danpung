@@ -426,6 +426,8 @@ const FLAGS: &[&str] = &[
     "d.build",
     "d_climate.detected",
     "d_climate.detected.tmp",
+    "d_climate.season",
+    "d_climate.season.tmp",
     "d_climate.addr",
     "d_climate.addr.tmp",
     "d_climate.probe",
@@ -537,6 +539,15 @@ fn remove_runtime() -> io::Result<()> {
         for name in [
             "cc.layout",
             "cpcc.layout",
+            "settings.restore",
+            "settings.undo",
+            "cc.split",
+            "cc.winter",
+            "cc.summer",
+            "cc.split.winter",
+            "cc.split.summer",
+            "cpcc.winter",
+            "cpcc.summer",
             "cc.preset.1",
             "cc.preset.2",
             "cc.preset.3",
@@ -696,7 +707,7 @@ mod tests {
             .chain(settings::retired::ALL)
             .chain([settings::CLEANUP_ALIAS])
             .collect();
-        assert_eq!(names.len(), 53);
+        assert_eq!(names.len(), 61);
         for &name in &names {
             fs::write(disk.join(name), "1").unwrap();
             if name.len() <= 31 {

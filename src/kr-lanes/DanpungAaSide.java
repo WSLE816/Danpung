@@ -51,6 +51,8 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     // The OEM layout includes a 40px spacer next to the 640px widget.
     // Both USB and wireless register a 1280x720 touch surface for this codec.
     private static final int SPLIT_WIDE_W = 1240, SPLIT_VIDEO_W = 1280;
+    static final String KEY_SPLIT_CC = "persist.danpung.aa.split";
+    static final String KEY_SPLIT_DPI = "persist.danpung.split.dpi";
     private static final int WIDGET_W = FULL_WIDE_W - SPLIT_VIDEO_W;
     private static final int SPACER_W = SPLIT_VIDEO_W - SPLIT_WIDE_W;
     /**
@@ -109,6 +111,65 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     private static int compactFallbackReal;
     private static volatile boolean compactActive;
     private static volatile boolean splitSelected;
+    private static final String VIEW_KEY = "sys.danpung.aaview";
+    private static WeakReference<View> measured;
+    private static WeakReference<Object> owner;
+    private static String postedView = "";
+    private static int actualW, actualH, selectedDpi;
+
+    // Only call at connection, codec or layout boundaries. Do not publish
+    // guessed panel dimensions when the selected surface is not visible yet.
+    private static void publishViewLocked(View view, boolean clear) {
+        String value = "";
+        if (!clear && actualW > 0 && actualH > 0 && owner != null && owner.get() != null) {
+            int width = view == null ? 0 : view.getWidth();
+            int height = view == null ? 0 : view.getHeight();
+            value = "v1;" + actualW + ";" + actualH + ";" + selectedDpi + ";"
+                    + clampInt(width, 0, 9999) + ";" + clampInt(height, 0, 9999);
+        }
+        if (clear || !value.equals(postedView)) {
+            try {
+                SystemProperties.set(VIEW_KEY, value);
+                postedView = value;
+            } catch (Throwable denied) { /* diagnostics cannot interrupt negotiation */ }
+        }
+    }
+
+    static synchronized void bindReceiver(Object receiver) {
+        owner = receiver == null ? null : new WeakReference<Object>(receiver);
+    }
+
+    static synchronized void releaseReceiver(Object receiver) {
+        if (owner == null || owner.get() != receiver) return;
+        owner = null;
+        actualW = actualH = selectedDpi = 0;
+        publishViewLocked(null, true);
+    }
+
+    private static synchronized void watchSurface(View surface) {
+        View old = measured == null ? null : measured.get();
+        if (old != surface) {
+            measured = surface == null ? null : new WeakReference<View>(surface);
+        }
+        publishViewLocked(surface, false);
+    }
+
+    private static void videoObservedLocked(int w, int h, int density) {
+        actualW = clampInt(w, 0, 9999);
+        actualH = clampInt(h, 0, 9999);
+        selectedDpi = clampInt(density, 0, 999);
+        publishViewLocked(measured == null ? null : measured.get(), false);
+    }
+    private static boolean splitOpted, splitLayout, splitHero;
+    private static int splitDpi, splitFallbackReal;
+
+    public static synchronized boolean splitLayoutRequested() { return splitOpted; }
+    public static synchronized void selectSplitLayout(boolean split) {
+        if (armed) splitLayout = split && splitOpted;
+    }
+    static synchronized boolean splitLayout() { return splitLayout; }
+    /** initGalReceiver() asks after its first video entry: true when this split session requested 1920x1080. */
+    public static synchronized boolean splitTouch() { return splitHero; }
     private static volatile WeakReference<View> splitSurface;
     private static int compactUsableW, compactUsableH;
     /** Touchscreen size registered in the SDP by compactTouchWidth/Height (the phone's touch coordinate space). */
@@ -206,6 +267,12 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
 
             wideWidth = wideReal = 0;
             splitSelected = false;
+            splitOpted = splitLayout = splitHero = false;
+            splitFallbackReal = 0;
+            splitDpi = -1;
+            actualW = actualH = selectedDpi = 0;
+            owner = null;
+            publishViewLocked(null, true);
             tall = false;
             compactSuper = false;
             compactDense = false;
@@ -229,9 +296,14 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
                 // Pin the decision for this handshake only. Custom DPI follows the normal climate-off path.
                 climatePaused = climate && !guarded && takePause(SystemClock.elapsedRealtime());
                 if (climatePaused) climate = false;
+                splitOpted = climate && !guarded && SystemProperties.getInt(KEY_SPLIT_CC, 0) == 1;
+                String split = SystemProperties.get(KEY_SPLIT_DPI, "");
+                if ("auto".equals(split)) splitDpi = 0;
+                else if (split.length() != 0) splitDpi = allowed(SystemProperties.getInt(KEY_SPLIT_DPI, DPI_DEFAULT));
             } catch (Throwable unreadable) {
                 version16 = false;
                 climate = false;
+                splitOpted = false;
                 guarded = false;
                 dpi = FULL_WIDE_D;
             }
@@ -455,12 +527,21 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         if (widePrimary(w, h, d, real, fps, depth)) {
             wideWidth = w;
             wideReal = real;
-            // The settings service also writes 216 on a fresh install. Keep the
-            // stock split density for that default and for compatibility mode.
-            // Raising split height to 722 would switch it to the 1080p codec.
-            if (w == SPLIT_WIDE_W && (version16 || dpi == DPI_DEFAULT)) dpi = d;
+            if (w == SPLIT_WIDE_W) {
+                // Only the first known split tuple is eligible. A 1280x722
+                // request would crop a 1080p frame. Supersample both axes at
+                // the same ratio as Casper and leave the physical view alone.
+                splitHero = splitOpted && splitLayout && climate && !guarded;
+                if (splitHero) {
+                    dpi = compactHeroDpi(splitDpi > 0 ? splitDpi : DPI_DEFAULT);
+                    wideReal = real * 3 / 2;
+                } else if (version16 || splitDpi == 0 || guarded || climatePaused) {
+                    dpi = d;
+                } else if (splitDpi > 0) dpi = splitDpi;
+                else if (dpi == DPI_DEFAULT) dpi = d; // older settings
+            }
             tall = w == FULL_WIDE_W && climate && !guarded;
-            int why = tall ? WHY_PHONE_DRAWN : dpi != d ? WHY_DPI_ONLY : WHY_SETTING;
+            int why = tall || splitHero ? WHY_PHONE_DRAWN : dpi != d ? WHY_DPI_ONLY : WHY_SETTING;
             return prepareSideNoteLocked(why, dpi, false);
         }
         boolean compact = compactScreen(w, h, d, real, fps, depth);
@@ -493,7 +574,13 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     }
 
     private static int requestedWidth(int w) {
-        return w == SPLIT_WIDE_W ? SPLIT_VIDEO_W : w;
+        return w == SPLIT_WIDE_W ? (splitHero ? COMPACT_SUPER_W : SPLIT_VIDEO_W) : w;
+    }
+
+    private static boolean splitBackup(int w, int h, int d, int real, int fps, int depth) {
+        return splitHero && splitFallbackReal >= 0 && w == COMPACT_W && h == COMPACT_H_STOCK
+                && d == COMPACT_D_STOCK && fps == FULL_WIDE_FPS && depth == FULL_WIDE_DEPTH
+                && (real == 108 && wideReal == 250 || real == 129 && wideReal == 300);
     }
 
     /** Hook 2a. Recognize the first OEM tuple before changing its usable width. */
@@ -503,6 +590,10 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         synchronized (DanpungAaSide.class) {
             pending = decideIfArmedLocked(w, h, d, real, fps, depth);
             if (w == wideWidth && widePrimary(w, h, d, real, fps, depth)) out = requestedWidth(w);
+            else if (splitBackup(w, h, d, real, fps, depth)) {
+                splitFallbackReal = real;
+                out = SPLIT_VIDEO_W;
+            }
             else out = compactSuper && compactScreen(w, h, d, real, fps, depth) ? COMPACT_SUPER_W : w;
         }
         emitLines(pending);
@@ -519,6 +610,8 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         synchronized (DanpungAaSide.class) {
             pending = decideIfArmedLocked(w, h, d, real, fps, depth);
             if (tall && w == wideWidth && widePrimary(w, h, d, real, fps, depth)) out = FULL_WIDE_HEIGHT;
+            else if (splitHero && w == wideWidth && widePrimary(w, h, d, real, fps, depth)) out = COMPACT_SUPER_H;
+            else if (splitBackup(w, h, d, real, fps, depth)) out = FULL_WIDE_H;
             else if (compactSuper && compactScreen(w, h, d, real, fps, depth)) out = COMPACT_SUPER_H;
             else out = h;
         }
@@ -536,6 +629,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         synchronized (DanpungAaSide.class) {
             pending = decideIfArmedLocked(w, h, d, real, fps, depth);
             if (w == wideWidth && widePrimary(w, h, d, real, fps, depth)) out = dpi;
+            else if (splitBackup(w, h, d, real, fps, depth)) out = FULL_WIDE_D;
             else if ((compactSuper || compactDense) && compactScreen(w, h, d, real, fps, depth)) out = compactDpi;
             else out = d;
         }
@@ -549,7 +643,9 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         int out;
         synchronized (DanpungAaSide.class) {
             pending = decideIfArmedLocked(w, h, d, real, fps, depth);
-            out = compactSuper && compactScreen(w, h, d, real, fps, depth) ? COMPACT_SUPER_REAL : real;
+            if (splitHero && w == wideWidth && widePrimary(w, h, d, real, fps, depth)) out = wideReal;
+            else if (splitBackup(w, h, d, real, fps, depth)) out = real == 108 ? 167 : 200;
+            else out = compactSuper && compactScreen(w, h, d, real, fps, depth) ? COMPACT_SUPER_REAL : real;
         }
         emitLines(pending);
         return out;
@@ -568,6 +664,12 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             compactDense = false;
         }
         return real;
+    }
+
+    public static synchronized int consumeSplitFallbackReal() {
+        int real = splitFallbackReal;
+        splitFallbackReal = -1;
+        return Math.max(0, real);
     }
 
     // The same SurfaceView is reused when the widget switches between device
@@ -639,6 +741,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
      * the full 1280x720 panel, and registers OnLayoutChangeListener to confirm laid-out size & screen offset.
      */
     public static void fixCompactSurfaceLayout(View surfaceView, boolean isWide) {
+        try { watchSurface(surfaceView); } catch (RuntimeException ignore) { /* optional */ }
         if (isWide) {
             clearCompactSurface();
             try { bindWideSurface(surfaceView); } catch (RuntimeException ignored) { /* different OEM view tree */ }
@@ -693,6 +796,9 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
                                int oldLeft, int oldTop, int oldRight, int oldBottom) {
         try {
             if (v == null) return;
+            synchronized (DanpungAaSide.class) {
+                if (measured != null && measured.get() == v) publishViewLocked(v, false);
+            }
             WeakReference<View> split = splitSurface;
             if (split != null && split.get() == v) {
                 if (right - left == SPLIT_WIDE_W && bottom - top == FULL_WIDE_H) scheduleWideFit(v);
@@ -817,18 +923,18 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
                 holderW, holderH, pW, pH, false, fixState);
     }
 
-    /** Non-wide (!bO()) initGalReceiver(): touchscreen width matching primary video config; widescreen unchanged. */
+    /** initGalReceiver(): touchscreen width matching the primary video of a compact or 1080p split session. */
     public static synchronized int compactTouchWidth(int defaultW, boolean isWide) {
-        if (isWide) return defaultW;
+        if (isWide) return splitHero ? COMPACT_SUPER_W : defaultW;
         compactActive = true;
         int rw = compactUsableW > 0 ? compactUsableW : defaultW;
         compactRegTouchW = rw;
         return rw;
     }
 
-    /** Non-wide (!bO()) initGalReceiver(): touchscreen height matching primary video config; widescreen unchanged. */
+    /** initGalReceiver(): touchscreen height matching the primary video of a compact or 1080p split session. */
     public static synchronized int compactTouchHeight(int defaultH, boolean isWide) {
-        if (isWide) return defaultH;
+        if (isWide) return splitHero ? COMPACT_SUPER_H : defaultH;
         compactActive = true;
         int rh = compactUsableH > 0 ? compactUsableH : defaultH;
         compactRegTouchH = rh;
@@ -845,7 +951,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         String line = "aavcfg v=1 wide=1 clim=" + (climate && !guarded ? 1 : 0)
                 + " w=" + clampInt(w, 0, 9999) + " h=" + clampInt(h, 0, 9999)
                 + " wm=" + clampInt(wm, 0, 9999) + " hm=" + clampInt(hm, 0, 9999)
-                + " req_w=" + requestedWidth(wideWidth) + " req_h=" + (tall ? FULL_WIDE_HEIGHT : FULL_WIDE_H)
+                + " req_w=" + requestedWidth(wideWidth) + " req_h=" + (splitHero ? COMPACT_SUPER_H : tall ? FULL_WIDE_HEIGHT : FULL_WIDE_H)
                 + " req_dpi=" + dpi + " req_real=" + clampInt(wideReal, 0, 999);
         if (line.equals(lastWideVideo)) return null;
         lastWideVideo = line;
@@ -853,7 +959,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         return line;
     }
 
-    /** Record the negotiated video dimensions. Only compact panels use them for touch scaling. */
+    /** Record the negotiated video dimensions. Compact panels and the wide split use them for touch scaling. */
     public static void onCompactVideoConfig(int codecW, int codecH, int wMargin, int hMargin, boolean isWide) {
         if (isWide) {
             String pendingEndTouch = null;
@@ -862,8 +968,15 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
                 boolean logOn = DanpungLog.on();
                 pendingEndTouch = flushSessionTouchEndLocked(logOn);
                 compactActive = false;
-                splitSelected = wideWidth == SPLIT_WIDE_W && codecW == SPLIT_VIDEO_W
-                        && codecH == FULL_WIDE_H && wMargin == 0 && hMargin == 0;
+                splitSelected = wideWidth == SPLIT_WIDE_W && wMargin == 0 && hMargin == 0
+                        && (codecW == SPLIT_VIDEO_W && codecH == FULL_WIDE_H
+                        || splitHero && codecW == COMPACT_SUPER_W && codecH == COMPACT_SUPER_H);
+                int observedDpi = 0;
+                if (wideWidth == FULL_WIDE_W && codecW == FULL_WIDE_W
+                        || splitHero && codecW == COMPACT_SUPER_W) observedDpi = dpi;
+                else if (splitSelected) observedDpi = splitHero ? FULL_WIDE_D : dpi;
+                else if (codecW == COMPACT_W) observedDpi = COMPACT_D_STOCK;
+                videoObservedLocked(codecW, codecH, observedDpi);
                 selected = wideVideoLocked(codecW, codecH, wMargin, hMargin);
             }
             clearCompactSurface();
@@ -886,6 +999,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             boolean fallback800 = codecW == COMPACT_W && climActive && compactStockRealDpi > 0;
             int effDpi = fallback800 ? COMPACT_D_STOCK : compactDpi;
             int effReal = fallback800 ? compactStockRealDpi : compactRealDpi;
+            videoObservedLocked(codecW, codecH, effDpi);
             String vcfg = "aavcfg v=1 wide=0 clim=" + (climActive ? 1 : 0)
                     + " w=" + clampInt(codecW, 0, 9999)
                     + " h=" + clampInt(codecH, 0, 9999)
@@ -1030,13 +1144,19 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     public static MotionEvent scaleCompactMotion(MotionEvent ev, int viewW, int viewH, boolean isWide, boolean shouldRelease) {
         if (isWide || ev == null) return null;
         if (splitSelected) {
-            WeakReference<View> ref = splitSurface;
-            View split = ref == null ? null : ref.get();
-            if (split == null || split.getWidth() != SPLIT_VIDEO_W || split.getHeight() != FULL_WIDE_H) return null;
-            // The original transform clamps all x >= 1240 to a single column.
-            // This is already a 1:1 coordinate space, including the last 40px.
-            return mapMotion(ev, shouldRelease, SPLIT_VIDEO_W, FULL_WIDE_H,
-                    SPLIT_VIDEO_W, FULL_WIDE_H, null);
+            View split;
+            int videoW, videoH;
+            synchronized (DanpungAaSide.class) {
+                split = measured == null ? null : measured.get();
+                videoW = actualW;
+                videoH = actualH;
+            }
+            int splitW = split == null ? 0 : split.getWidth(), splitH = split == null ? 0 : split.getHeight();
+            if (splitW <= 0 || splitH <= 0 || videoW <= 0 || videoH <= 0) return null;
+            // The phone reads a touch as a pixel of the selected video. The stock factors 0.64 and 0.667 do the same,
+            // but the stock split branch knows no 1080p video and clamps every x >= 1240 to a single column.
+            // A 1280x720 video on the widened surface stays 1:1, including the last 40px.
+            return mapMotion(ev, shouldRelease, videoW, videoH, splitW, splitH, null);
         }
         if (!compactActive) return null;
         if (viewW > 0 && viewH > 0 && (compactPanelW <= 0 || compactPanelH <= 0)) {

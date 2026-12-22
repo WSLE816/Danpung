@@ -31,6 +31,8 @@ impl Pair {
 
 #[derive(Default)]
 pub(super) struct Monitor {
+    shutdown: crate::incident::AaShutdown,
+    shutdown_pings: i32,
     pid: i32,
     dispatch: i32,
     cadence: Pair,
@@ -41,9 +43,22 @@ pub(super) struct Monitor {
     play_config: Pair,
     surface_play: Pair,
     tcp: Pair,
+    focus_tid: i32,
+    first_modem: Pair,
+    first_call: Pair,
+    focus_gain: Pair,
+    focus_release: Pair,
 }
 
 impl Monitor {
+    fn reset_focus(&mut self) {
+        self.focus_tid = 0;
+        self.first_modem.start = None;
+        self.first_call.start = None;
+        self.focus_gain.start = None;
+        self.focus_release.start = None;
+    }
+
     fn reset_pending(&mut self) {
         self.cadence.start = None;
         self.media.start = None;
@@ -51,6 +66,7 @@ impl Monitor {
         self.nav_stop.start = None;
         self.reset_video();
         self.tcp.start = None;
+        self.reset_focus();
     }
 
     fn reset_video(&mut self) {
@@ -60,13 +76,23 @@ impl Monitor {
     }
 
     pub(super) fn observe(&mut self, line: &Ln) {
-        if !matches!(line.tag.as_slice(), b"GalReceiver" | b"AAProjection") {
+        if !matches!(line.tag, b"GalReceiver" | b"AAProjection") {
             return;
         }
-        let Some(mark) = crate::incident::signal(&line.tag, &line.msg) else {
+        if self.shutdown.observe(line.tag, num(line.pid), line.msg, millis(line.stamp) as u32) {
+            self.shutdown_pings = self.shutdown_pings.saturating_add(1);
+        }
+        // Even an unrecognized request supersedes an older one. A malformed
+        // request must not donate the next reply to its predecessor.
+        if line.tag == b"AAProjection"
+            && line.msg.starts_with(b"AudioFocusManager : ==> onAudioFocusRequest ")
+        {
+            self.reset_focus();
+        }
+        let Some(mark) = crate::incident::signal(line.tag, line.msg) else {
             return;
         };
-        let pid = num(&line.pid);
+        let pid = num(line.pid);
         if pid <= 0 {
             return;
         }
@@ -74,8 +100,42 @@ impl Monitor {
             self.reset_pending();
             self.pid = pid;
         }
-        let now = millis(&line.stamp);
+        let now = millis(line.stamp);
         match mark {
+            // Request and solicited reply are on the GalReader. A timeout
+            // and disconnect on another thread may precede the late reply.
+            "aa_focus_gain" | "aa_focus_release" => {
+                self.focus_tid = num(line.tid);
+                self.first_modem.start = Some(now);
+                self.first_call.start = Some(now);
+                if mark == "aa_focus_release" {
+                    self.focus_release.start = Some(now);
+                } else {
+                    self.focus_gain.start = Some(now);
+                }
+            }
+            "aa_modem_checked" | "aa_call_checked" | "aa_focus_reply"
+                if self.focus_tid > 0 && self.focus_tid == num(line.tid) =>
+            {
+                match mark {
+                    "aa_modem_checked" => self.first_modem.end(now),
+                    "aa_call_checked" => {
+                        // The modem check can be short-circuited. Never
+                        // attribute a later high-priority query to it.
+                        self.first_modem.start = None;
+                        self.first_call.end(now);
+                    }
+                    _ => {
+                        // Both request paths must pass the first call check.
+                        // Omit incomplete traces, including dropped OEM rows.
+                        if self.first_call.start.is_none() {
+                            self.focus_gain.end(now);
+                            self.focus_release.end(now);
+                        }
+                        self.reset_focus();
+                    }
+                }
+            }
             "dispatch32789" if line.level == b"E" => {
                 self.dispatch = self.dispatch.saturating_add(1);
                 self.cadence.end(now);
@@ -109,14 +169,23 @@ impl Monitor {
                 }
             }
             "video_stop" | "video_shutdown" => self.reset_video(),
-            "tcp_accept" => self.tcp.start = Some(now),
-            "aa_connected" => self.tcp.end(now),
-            "wifi_down" => self.reset_pending(),
+            "tcp_accept" => {
+                self.reset_focus();
+                self.tcp.start = Some(now);
+            }
+            "aa_connected" => {
+                self.reset_focus();
+                self.tcp.end(now);
+            }
+            "wifi_up" | "wifi_down" => self.reset_pending(),
             _ => {}
         }
     }
 
     pub(super) fn append(&self, out: &mut B) {
+        if self.shutdown_pings > 0 {
+            kvn(out, "aa_ping_after_poweroff", self.shutdown_pings);
+        }
         if self.dispatch > 0 {
             kvn(out, "aa_dispatch32789", self.dispatch);
             self.cadence
@@ -148,12 +217,80 @@ impl Monitor {
         );
         self.tcp
             .write(out, "aa_accept_active_pairs", "aa_accept_active_max_ms");
+        self.first_modem.write(out, "aa_focus_to_modem_pairs", "aa_focus_to_modem_max_ms");
+        self.first_call.write(out, "aa_focus_to_call_pairs", "aa_focus_to_call_max_ms");
+        self.focus_gain.write(out, "aa_focus_gain_pairs", "aa_focus_gain_max_ms");
+        self.focus_release.write(out, "aa_focus_release_pairs", "aa_focus_release_max_ms");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::logd::{BasicFilter, Filter, Start};
+
+    #[test]
+    fn distinguish_standby_ping_in_segment_counters() {
+        let mut monitor = super::Monitor::default();
+        let mut stats = Vec::new();
+        for (sec, tag, msg) in [
+            (0, "AAProjection", "GalReceiverService : onPowerStatusChanged: 2"),
+            (1, "AAProjection", "GalReceiverService : mScreenReceiver = ACTION_SCREEN_OFF"),
+            (2, "GalReceiver", "[AudioSink]playbackStop"),
+            (4, "AAProjection", "GalReceiverService : onPowerStatusChanged: 6"),
+            (5, "GalReceiver", "[VideoSink]playbackStop()"),
+            (20, "AAProjection", "GalReceiver : AA ping timed out!! [3000]ms has been passed."),
+            (23, "GalReceiver", "[VideoSink]playbackStart()"),
+            (24, "AAProjection", "GalReceiver : AA ping timed out!! [3000]ms has been passed."),
+        ] {
+            monitor.observe(&super::Ln {
+                stamp: format!("12-22 16:00:{sec:02}.000").as_bytes(),
+                pid: b"11", tid: b"11", tag: tag.as_bytes(), msg: msg.as_bytes(),
+                ..Default::default()
+            });
+        }
+        monitor.append(&mut stats);
+        assert!(stats.split(|b| *b == b'\n').any(|row| row == b"aa_ping_after_poweroff=1"));
+    }
+
+    #[test]
+    fn late_release_reply_after_ping_is_paired_only_on_its_reader() {
+        let mut monitor = super::Monitor::default();
+        let request = "AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = RELEASE(4)";
+        let reply = "AudioFocusManager : ==> setPhoneFocusState (HU->MD), focusState = LOSS(3), unsolicited = false";
+        let modem = "d : isModemCalling = false";
+        let calling = "d : isCalling = false";
+        for (time, tid, msg) in [
+            ("15.230", "12", request),
+            ("16.230", "13", modem),
+            ("17.230", "13", reply),
+            ("18.680", "11", "GalReceiver : AA ping timed out!! [3000]ms has been passed."),
+            ("19.350", "11", "GalReceiverService : ==> onDisconnected retry=true errno=0 session=Wireless"),
+            ("19.360", "12", modem),
+            ("19.360", "12", calling),
+            ("19.380", "12", modem),
+            ("19.390", "12", reply),
+            ("20.000", "12", request),
+            ("20.010", "12", "d : isCalling = true"),
+            ("20.020", "12", modem),
+            ("20.030", "11", "GalConnectionSession : Wireless << setGpmStatus: 6"),
+            ("20.040", "12", reply),
+            ("21.000", "12", request),
+            ("21.010", "12", reply),
+            ("21.020", "12", request),
+            ("21.030", "12", "AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = RELEASE(3)"),
+            ("21.040", "12", calling),
+            ("21.050", "12", reply),
+        ] {
+            monitor.observe(&super::Ln {
+                stamp: format!("12-19 17:22:{time}").as_bytes(),
+                pid: b"11", tid: tid.as_bytes(), tag: b"AAProjection", msg: msg.as_bytes(),
+                ..Default::default()
+            });
+        }
+        assert_eq!((monitor.first_modem.count, monitor.first_modem.max_ms), (1, 4130));
+        assert_eq!((monitor.first_call.count, monitor.first_call.max_ms), (2, 4130));
+        assert_eq!((monitor.focus_release.count, monitor.focus_release.max_ms), (1, 4160));
+    }
 
     #[test]
     fn only_matching_streams_same_pid_and_monotonic_pairs_are_reported() {

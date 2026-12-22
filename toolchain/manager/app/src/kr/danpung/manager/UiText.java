@@ -44,6 +44,7 @@ final class UiText {
             case "풍량 조절": return "Fan speed";
             case "풍량": return "Fan";
             case "1열": return "Front";
+            case "공통": return "Shared";
             case "송풍 방향 (풍향)": return "Air direction";
             case "풍향": return "Airflow";
             case "1칸 순환": return "Cycle · 1 slot";
@@ -79,6 +80,11 @@ final class UiText {
             case "2열 우": return "Rear R";
             case "핸들 열선 (스티어링 휠)": return "Heated steering wheel";
             case "핸들열선": return "Wheel";
+            case "스마트 핸들 열선 / MAX A/C": return "Smart wheel heat / MAX A/C";
+            case "스마트 핸들": return "Smart wheel";
+            case "열선 ↔ MAX A/C": return "Wheel heat ↔ MAX A/C";
+            case "운전석 스마트 시트": return "Driver smart seat";
+            case "동승석 스마트 시트": return "Passenger smart seat";
             case "1칸 사양별": return "1 slot · varies";
             case "1. 기본 (좌 온도/우 풍량)": return "1. Default (temp L, fan R)";
             case "기본 · 좌 온도/우 풍량": return "Default · temp L, fan R";

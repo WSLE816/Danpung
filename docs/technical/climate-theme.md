@@ -1,12 +1,12 @@
 # 차량 공조·테마 통합 아키텍처 — Android Auto `CarControl`, 외기 연동 시트 자동 선택, `216` DPI, CarPlay 공조·테마
 
-## 1.0.2-r7의 CarPlay 화면별 적용
+## 1.0.3-r4의 CarPlay 화면별 적용
 
-CarPlay 공조와 Ultra 테마를 사용하려면 와이드 차량에서 순정 분할을 끄고 iPhone을 무선으로 다시 연결한다. 지원되는 전체 화면을 다시 선택하면 저장해 둔 공조 배치를 사용한다. Android Auto의 공조 설정과 순정 위젯의 터치 영역은 그대로다.
+[공통 공조](climate-103.md)를 켜고 와이드 차량의 순정 분할을 끈 뒤 iPhone을 무선으로 다시 연결한다. 지원되는 전체 화면으로 돌아오면 저장해 둔 공조 배치를 사용한다. S2에서는 하단 공조와 독의 겹침을 줄이기 위해 [좌측 독](climate-103.md#carplay-하단-공조와-독)을 요청한다. 차에서 요청한 위치와 iPhone이 그린 결과는 별도로 확인한다.
 
 | 연결 또는 화면 | 공조와 Ultra 테마 | 관리 앱 |
 |---|---|---|
-| 무선, 전체 화면 1920×720 | 준비 상태와 보호 조건이 허용하면 S2 요청 | 저장한 공조 배치 편집 가능 |
+| 무선, 전체 화면 1920×720 | 공통 공조가 켜지고 준비 상태와 보호 조건이 허용하면 S2와 좌측 독 요청 | 공조 배치와 [차량 앱 데모](carplay-vehicle-demo.md) 선택 가능 |
 | 무선, 순정 분할 | 이 연결은 S0. 공조·테마 응답과 가상 계기판을 추가하지 않음 | 배치와 사용자 프리셋을 보존하고 편집은 숨김 |
 | 1280·800 등 비와이드 패널 | S0 | 공조 배치와 테마 재시도는 숨김 |
 | 유선 CarPlay | 기존 S0 유지 | 와이드에서는 다음 무선 연결에 쓸 배치 편집 가능 |
@@ -15,20 +15,22 @@ CarPlay 공조와 Ultra 테마를 사용하려면 와이드 차량에서 순정 
 
 기록의 `sys.danpung.cpview`와 관리 앱 응답의 `cp_view`는 화면 선택이며 값은 `pending`, `wide`, `split`, `compact` 중 하나다. `cp_mode_live`는 차량이 관측한 협상 결과로 따로 기록한다. 화면만으로 폰이 실제 렌더링한 결과를 확정할 수 없다.
 
-## 1.0.2-r2의 공통 내부 플래그
+<a id="102-r2의-공통-내부-플래그"></a>
 
-설치 티어와 관리 앱의 일반·개발 모드 모두 [같은 내부 플래그](../../src/d-native/schema/danpung_contract.toml)를 사용한다. 아래 키는 `settings.conf`와 관리 앱의 변경 명령에서 빠졌다. 업데이트 시 이전 선택이 남아 있어도 고정값을 적용한다.
+## 1.0.3-r4의 공통 공조 설정과 내부 플래그
+
+설치 등급과 관리 앱의 일반·개발 모드에 관계없이 [같은 내부 플래그](../../src/d-native/schema/danpung_contract.toml)를 사용한다. `1.0.2-r7`에서 고정했던 `aa_climate`·`cp_climate`·`cp_theme`는 `projection_climate` 값을 함께 따른다. 관리 앱에서 세 값은 개별 선택할 수 없다. 기존 공조 배치와 별도로 공통 공조를 저장하고 재연결할 때 적용한다.
 
 | 플랫폼 | 내부 요청 | 실제 세션에서 확인할 점 |
 |---|---|---|
-| Android Auto | `aa_version=6.1`, `aa_climate=on` | 6.1 협상을 요청한다. 공조 버튼 표시 여부는 채널 13의 선언·활성 여부, 배치, 순정 분할과 보호 상태에 따라 달라진다. |
-| 무선 CarPlay | `cp_climate=on`, `cp_theme=on` | r7부터 와이드 전체 화면일 때 S2를 요청한다. 실제로 선택된 모드와 테마·공조 보호 상태는 따로 표시한다. 유선은 S0을 유지한다. |
+| Android Auto | `aa_version=6.1`, `aa_climate`는 공통 공조 따름 | 공조를 꺼도 6.1을 요청한다. 표시는 채널 13과 배치, [순정 분할 공조](climate-103.md#순정-분할), 보호 상태에 따라 결정된다. |
+| 무선 CarPlay | `cp_climate`와 `cp_theme`는 공통 공조 따름 | 꺼짐은 S0, 켜짐은 무선 와이드 전체 화면에서 S2를 요청한다. 테마 보호에 따라 S1이 될 수 있다. 유선·분할·비와이드는 S0이다. |
 | CarPlay 블루투스 | `cp_keepbt=off` | 블루투스를 강제로 유지하는 훅을 조립하지 않는다. 연결 해제 여부를 차량이 결정한다. |
 | 무선 CarPlay 연결 안정화 | `cp_stability=on` | [확인된 차량과 무선 세션](../../src/d-native/crates/d-carplay/src/policy.rs)에서만 초기 TCP 정책을 적용한다. 이전 속성이 0이어도 같은 정책을 적용한다. |
 
-[설정 처리](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)는 설치와 기본값 복원 때 내부값을 게시한다. 시동 시 DCore의 상태 감시 서비스가 속성과 파일을 한 번 확인하고 어긋난 값이 있을 때만 복구한다. 상태 복구로 현재 시동의 오류 보호를 해제하지 않는다. 사용자 설정 24개와 내부 플래그 6개, 은퇴한 22개, 정리 별칭 하나를 합쳐 제거 시 정리 범위는 53개 속성이다.
+[설정 처리](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)는 설치와 기본값 복원 때 내부값을 게시한다. 시동 시 DCore의 상태 감시 서비스가 속성과 파일을 한 번 확인하고 어긋난 값이 있을 때만 복구한다. 상태 복구로 현재 시동의 오류 보호를 해제하지 않는다. 사용자 설정 30개와 내부 플래그 6개, 은퇴한 24개, 정리 별칭 하나를 합쳐 제거 시 정리 범위는 61개 속성이다.
 
-공통 화면 테마의 자동·라이트·다크, AA 화면 밀도와 시트 기준 온도, CarPlay 배율과 안내음, 양쪽 공조 배치는 계속 수정할 수 있다. 개발 모드를 끄면 독 위치와 프레임 상한만 일반 모드 값으로 돌아간다.
+공통 화면 테마의 자동·라이트·다크, AA 화면 밀도와 CarPlay 배율·안내음, 양쪽 공조 배치는 별도로 저장한다. [스마트 시트와 스마트 핸들](climate-103.md)은 두 플랫폼에서 같은 외기 온도 기준을 사용한다. 고정 버튼과 스마트 버튼은 각각 배치할 수 있다. 일반 모드에서는 독 설정을 `auto`로 표시해도 S2의 좌측 독 요청을 유지한다.
 
 진단 → 연결 → 진단 원문 보기와 USB 기록의 `sysinfo.txt`에서 `projection.*`는 내부 통신 속성의 관측값이다. `?`는 확인할 수 없는 값이다. `projection.gates=6.1,1,1`은 차례로 AA 버전 파일, CarPlay 공조 및 테마 허용 파일을 뜻한다. `cp_stability_next`는 차량 확인을 거친 연결 정책이다. 휴대전화가 실제로 협상을 수락했는지는 앱의 현재 연결 모드와 채널 상태에서 확인한다.
 
@@ -73,15 +75,15 @@ AA와 CarPlay는 공통 공조 서버에서 순정 전체 응답과 단위, 온�
 
 - `climrange v=1`의 `range`는 판정 대기 0, 신형 1, 구형 2, 히터 미지원 3, 확장형 4입니다. `unit`, `all`, `type`, `new`, `ext`, `evhi`로 판정 근거를 확인합니다.
 - AA의 `aactl v=1 ev=19`는 연결 때 공지한 범위와 현재 범위를 비교합니다. 여기서는 구버전 호환이 0, 미확인이 5입니다. `ev=18`은 풍향 제어 상태를 나타냅니다. `a`는 활성 0, 쓰기 모드 불가 1, 제상 2, 풍향 미상 3, 자동 모드 미상 4, 직접 제어 권한 없음 5, 응답 없음 6입니다.
-- 관리 앱은 [차량 시스템 UI의 주야간 모드](manager-operations.md)를 따릅니다. 지도 테마는 공통 설정에서 별도로 지정합니다. [단풍 새 기능 · 1.0.1 → 1.0.2](../USER_GUIDE_KO.md#첫-실행과-새-기능)에서 달라진 기능을 확인하세요.
+- 관리 앱은 [차량 시스템 UI의 주야간 모드](manager-operations.md)를 따릅니다. 지도 테마는 공통 설정에서 별도로 지정합니다. [단풍 새 기능 · 1.0.2 → 1.0.3](../USER_GUIDE_KO.md#첫-실행과-새-기능)에서 달라진 기능을 확인하세요.
 
 ## 정식판 공조 구조
 
-`1.0.2-r7`은 Android Auto와 CarPlay의 공조 요청을 `[service.3]`의 `DCore climate` 단일 서버에 모으고(`0.9.7-r3`에서 구 `LEGACY_JAVA`·`DCC4` 폴백 완전 제거), **OEM Binder 중계를 독립 프로세스 `DClimateBinder`(`src/dp-climate-binder` → `dp-manager/DClimateBinder.jar`)로 분리**한 **Fail-Closed** 단일 경로로 고정합니다. GPM(`DAaBridge`, CarPlay 퓨즈 `DCarPlay.off` 독립)·DiPO(`DCoreClimateClient`)의 클라이언트는 `DCL1`을 사용하고(`WrapperInit` 계보 인증 포함), `DCore climate`는 `dp-manager/DClimateBinder.jar`의 루트 소유권·권한을 검증한 뒤 비공개 `socketpair`(`DCB1`, 24 B `HELLO` `abi_ok_mask: u64`, 46개 `MethodId`)로 `DClimateBinder`를 직접 기동·감독합니다(OEM Binder 호출과 리스너 등록은 이 프로세스 한 곳에서 담당). `WrapperMonitor` 일시 타임아웃 내성·콜드부트 `backend=none` 디바운스 재탐색·`climbridge v=1` 진단을 지원하며, 킬스위치·안전 모드 감지 시 `DClimateBinder`를 퇴역시키고 `sys.danpung.d.climate=off`로 닫습니다. 시트 열선·통풍은 기존 **`USM`**(`IUSMService` 사양 `1..=6`, 아이오닉 5/6·투싼)에 더해 캐스퍼(`ax1_kr`)용 B-CAN **`BCM+VR`**(1열 `IVRService` 쓰기 + 되읽기 미달 시 `IBCMService` 4좌석 1회 폴백, 2열 `IBCMService`, 원시 진단 `climprobe v=1`) 이중 시트 백엔드를 자동 판별합니다. [공조 서버](../../src/d-native/crates/d-core/src/climate/server.rs) · [공조 도메인](../../src/d-native/crates/d-core/src/climate/domain.rs) · [이중 시트 백엔드](../../src/d-native/crates/d-core/src/climate/domain/seats.rs) · [독립 OEM 브리지](../../src/dp-climate-binder/kr/danpung/dclimate/DClimateBinderMain.java) · [권한 판정](../../src/kr-cpclimate/java/kr/danpung/cpc/ClimateAuthority.java) · [호스트 호환 포트](../../src/dp-climate-binder/kr/danpung/dclimate/DClimateBinderMain.java)
+`1.0.3-r4`는 Android Auto와 CarPlay의 공조 요청을 `[service.3]`의 `DCore climate` 단일 서버에 모으고(`0.9.7-r3`에서 구 `LEGACY_JAVA`·`DCC4` 폴백 완전 제거), **OEM Binder 중계를 독립 프로세스 `DClimateBinder`(`src/dp-climate-binder` → `dp-manager/DClimateBinder.jar`)로 분리**한 **Fail-Closed** 단일 경로로 고정합니다. GPM(`DAaBridge`, CarPlay 퓨즈 `DCarPlay.off` 독립)·DiPO(`DCoreClimateClient`)의 클라이언트는 `DCL1`을 사용하고(`WrapperInit` 계보 인증 포함), `DCore climate`는 `dp-manager/DClimateBinder.jar`의 루트 소유권·권한을 검증한 뒤 비공개 `socketpair`(`DCB1`, 24 B `HELLO` `abi_ok_mask: u64`, 46개 `MethodId`)로 `DClimateBinder`를 직접 기동·감독합니다(OEM Binder 호출과 리스너 등록은 이 프로세스 한 곳에서 담당). `WrapperMonitor` 일시 타임아웃 내성·콜드부트 `backend=none` 디바운스 재탐색·`climbridge v=1` 진단을 지원하며, 킬스위치·안전 모드 감지 시 `DClimateBinder`를 퇴역시키고 `sys.danpung.d.climate=off`로 닫습니다. 시트 열선·통풍은 기존 **`USM`**(`IUSMService` 사양 `1..=6`, 아이오닉 5/6·투싼)에 더해 캐스퍼(`ax1_kr`)용 B-CAN **`BCM+VR`**(1열 `IVRService` 쓰기 + 되읽기 미달 시 `IBCMService` 4좌석 1회 폴백, 2열 `IBCMService`, 원시 진단 `climprobe v=1`) 이중 시트 백엔드를 자동 판별합니다. [공조 서버](../../src/d-native/crates/d-core/src/climate/server.rs) · [공조 도메인](../../src/d-native/crates/d-core/src/climate/domain.rs) · [이중 시트 백엔드](../../src/d-native/crates/d-core/src/climate/domain/seats.rs) · [독립 OEM 브리지](../../src/dp-climate-binder/kr/danpung/dclimate/DClimateBinderMain.java) · [권한 판정](../../src/kr-cpclimate/java/kr/danpung/cpc/ClimateAuthority.java) · [호스트 호환 포트](../../src/dp-climate-binder/kr/danpung/dclimate/DClimateBinderMain.java)
 
 `DrivingSafetyGate`는 OEM 쓰기 직전에 후방 화면·후진·기어·속도·주행 규제와 오디오 서비스·모드·SCO를 동기 판정합니다. AA에는 공조 활성과 프로젝션 전경 여부까지 10개 입력을 적용합니다. 재연결 전의 P단 표본으로 현재 쓰기를 승인할 수 없습니다. 장착 사양, 실제 관측값, 허용된 쓰기와 쓰기 후 확인값은 별도로 기록합니다. [공조 포트 시험](../../tests/climate/DipoBinderPortTest.java)
 
-[설정 계약](settings-reference.md)은 공개 24개와 내부 6개, 은퇴 22개와 호환 별칭 1개를 구분합니다. AA 6.1·공조와 CarPlay 공조·테마·안정화는 내부에서 요청하고 블루투스 유지는 끕니다. 실제 적용 상태는 화면과 연결 조건, 차량 사양을 따릅니다. [분할 화면 안내](../USER_GUIDE_KO.md#factory-split)
+[설정 계약](settings-reference.md)은 공개 30개와 내부 6개, 은퇴 24개와 호환 별칭 1개를 구분합니다. AA 6.1과 무선 CarPlay 연결 안정화는 내부에서 요청하고 블루투스 유지는 끕니다. 같은 공조 설정이라도 [화면과 연결 조건](../USER_GUIDE_KO.md#factory-split), 차량 사양에 따라 적용 결과가 다를 수 있습니다.
 
 **공통 설정 → 화면 테마**(`cp_appearance`)는 Android Auto와 CarPlay에 함께 적용합니다. `auto`는 차량의 주야간 상태를 따르고 `light`·`dark`는 주간·야간으로 고정합니다. Android Auto는 화면 복귀 또는 재연결 때 반영합니다. S2는 연결 초기에 센터 화면과 클러스터의 자동 외관을 선언합니다. 연결 후 주야간 전환은 센터 지도에 적용합니다. 휴대전화의 지도 다크 모드 고정 여부도 확인하세요. [Android Auto 처리](../../src/kr-lanes/DanpungAaNight.java) · [CarPlay 초기 선언](../../src/d-native/crates/d-carplay/src/display.rs) · [센터 신호](../../src/d-native/crates/d-carplay/src/ddp.rs)
 
@@ -90,10 +92,10 @@ AA와 CarPlay는 공통 공조 서버에서 순정 전체 응답과 단위, 온�
 | CarPlay 실효 모드 | 선택 조건 | 표시 동작 |
 |---|---|---|
 | S0 | 유선 연결, 미바인딩, `cp_climate=off`, 미준비 또는 표준 가드 | 순정 화면과 물리 치수 유지 |
-| S1 | 승인된 무선 세션에서 `cp_climate=on`, `cp_theme=off`(개발 모드의 공조 단독 선택) 또는 테마 가드 | 표준 외관·배경화면과 공조 카탈로그 |
+| S1 | 공통 공조를 켠 무선 세션에서 테마 보호 등으로 공조만 승인 | 표준 외관·배경화면과 공조 카탈로그 |
 | S2 | 표준·테마 보호를 통과한 무선 세션에서 공조와 테마 모두 켬 | 전체 VSPI 테마와 공조 카탈로그 |
 
-캐스퍼 `ax1_kr`의 무선 S1/S2에서는 광고할 기준 물리 치수를 `100..400 mm`에서 `5 mm` 단위로 정규화합니다. 높이가 그대로인 분할 화면은 `Basis::Height`를 사용하고 순정 픽셀 수와 `viewArea`를 보존합니다. `1920×720` 와이드 패널의 현재 폭만 `1280×720`으로 줄어든 경우도 전체 패널 폭을 함께 확인합니다. 또한 `0.9.7-r3`에서는 단풍 내부 크레이트 `src/d-native/crates/d-danpung-cp`와 [`third_party/diplay-derived`](../../third_party/diplay-derived/NOTICE.md)(`dcp-geometry`, `dcp-bplist`, `dcp-info`, `dcp-diag`)를 결합해 CarPlay 5대 신규 설정(`cp_scale` `85~115%` 짝수 픽셀 배율, `cp_dock` `auto|bottom|left`, `cp_fps` `60|30`, `cp_nav_db` `0~12 dB` 안내음 감쇄, `cp_vehicle` 실시간 차량 상태·CarPlay Ultra 연동 — 이후 `0.9.7-r4`에서 `cp_vehicle`은 은퇴해 S1/S2 활성 시 실시간 차량 상태를 자동 연동하고 나머지 4종을 유지)을 도입했으며, `SETUP(offer) → /info`와 `/info → SETUP` 양방향 승인 순서(`danpung-cpc.admit`)를 모두 복원했습니다. 캐스퍼의 AA 경로는 `MainActivity.az()V`에서 `SurfaceView`를 `1200×720 → 1280×720 MATCH_PARENT` 풀스크린으로 확장하고 `1920×1080 (16:9)` `1.5×` 무크롭 슈퍼샘플링을 적용합니다. [모드·기하 조건](../../src/d-native/crates/d-carplay/src/policy.rs) · [양방향 승인](../../src/d-native/crates/d-carplay/src/admit.rs) · [화면 사전 병합](../../src/d-native/crates/d-carplay/src/display.rs)
+이전 버전의 캐스퍼 `ax1_kr` 무선 S1/S2 기하 계산에서는 광고할 기준 물리 치수를 `100..400 mm`에서 `5 mm` 단위로 정규화합니다. 높이가 그대로인 분할 화면은 `Basis::Height`를 사용하고 순정 픽셀 수와 `viewArea`를 보존합니다. `1920×720` 와이드 패널의 현재 폭만 `1280×720`으로 줄어든 경우도 전체 패널 폭을 함께 확인합니다. 현행 비와이드 CarPlay는 S0이며 이 계산으로 S2를 요청하지 않습니다. `0.9.7-r3`에서는 단풍 내부 크레이트 `src/d-native/crates/d-danpung-cp`와 [`third_party/diplay-derived`](../../third_party/diplay-derived/NOTICE.md)(`dcp-geometry`, `dcp-bplist`, `dcp-info`, `dcp-diag`)를 결합해 CarPlay 5대 신규 설정(`cp_scale` `85~115%` 짝수 픽셀 배율, `cp_dock` `auto|bottom|left`, `cp_fps` `60|30`, `cp_nav_db` `0~12 dB` 안내음 감쇄, `cp_vehicle` 실시간 차량 상태·CarPlay Ultra 연동 — 이후 `0.9.7-r4`에서 `cp_vehicle`은 은퇴해 S1/S2 활성 시 실시간 차량 상태를 자동 연동하고 나머지 4종을 유지)을 도입했으며, `SETUP(offer) → /info`와 `/info → SETUP` 양방향 승인 순서(`danpung-cpc.admit`)를 모두 복원했습니다. 캐스퍼의 AA 경로는 `MainActivity.az()V`에서 `SurfaceView`를 `1200×720 → 1280×720 MATCH_PARENT` 풀스크린으로 확장하고 `1920×1080 (16:9)` `1.5×` 무크롭 슈퍼샘플링을 적용합니다. [모드·기하 조건](../../src/d-native/crates/d-carplay/src/policy.rs) · [양방향 승인](../../src/d-native/crates/d-carplay/src/admit.rs) · [화면 사전 병합](../../src/d-native/crates/d-carplay/src/display.rs)
 
 ### KitKat 앱 디렉터리와 iAP2 테마 진단
 
@@ -263,7 +265,7 @@ Android Auto의 각 서비스 채널은 독립된 메시지 타입 네임스페�
 
 한 수신기 세션에서 표시 항목이 세 개 이상이고 전체 항목의 구독을 10초 이내에 네 번 수락하면, [화면 협상](../../src/kr-lanes/DanpungAaSide.java)에서 다음 한 번의 연결만 공조 없이 시작할 수 있도록 예약한다. 기존 연결은 유지한다. 예약은 3분 뒤 만료되고, 사용자가 공조 설정을 바꾸거나 기본값을 복원하면 취소된다. 새 연결에서 예약을 소비할 때 공조 서비스와 공조용 화면 확장을 함께 생략한다. 다음 연결에서는 저장한 공조 설정과 배치를 다시 사용한다. 화면 밀도와 CarPlay 설정은 그대로다. 단일 속성 요청, 로그 기록을 켤 때 남기는 구독 내역, 주행 시간만으로 예약하지 않는다.
 
-관리 앱의 **Android Auto → 공조 · 스마트 시트**에서 현재 연결 상태와 보호에 의한 일시 중지를 확인한다. 별도 활성화 스위치는 없다. 시작 오류를 감시하는 `DanpungCcGuard`가 독립적으로 동작한다.
+**공통 → 공조**에서 공조 요청을 제어한다. 스마트 버튼은 두 플랫폼의 공조 배치에서 각각 선택한다. **진단 → 이번 연결의 적용 결과**에서 현재 협상 상태를 확인한다. 시작 오류를 감시하는 `DanpungCcGuard`가 독립적으로 동작한다.
 
 | 기록 | 해석 |
 |---|---|
@@ -509,7 +511,7 @@ AA의 스마트 시트는 연결할 때 좌석별로 열선 또는 통풍을 고
 
 ## 5. Android Auto 화면 밀도와 공조
 
-`1.0.2-r7`은 연결 시 6.1과 공조를 요청한다. 아래 표의 1.6은 이전 빌드와 호환 입력 시험을 위한 조건이다. 현재 관리 앱에는 버전과 공조를 바꾸는 스위치가 없다. 와이드 분할 조건은 [화면 크기와 영상 처리](modifications/gpm-and-dipo-hooks.md)를 참고한다.
+`1.0.3-r4`는 AA 6.1을 요청한다. 공통 공조를 끄면 AA 공조를 요청하지 않는다. 아래 표의 1.6은 이전 빌드와 호환 입력 시험을 위한 조건이다. 와이드 분할 공조를 켠 경우의 [영상·밀도·터치 조건](climate-103.md#순정-분할)을 함께 참고한다.
 
 ### 5.1 `DanpungAaSide` 판정 모델, 10.25" `realDensity=200` 호환, 캐스퍼 `MainActivity.az()V` 풀스크린 확장 · `1920×1080 (16:9)` 슈퍼샘플링 및 `216` DPI 마이그레이션
 
@@ -582,7 +584,7 @@ adb shell "am broadcast -a com.google.android.gms.phenotype.CLEAR_FLAG_OVERRIDES
 adb shell am force-stop com.google.android.projection.gearhead
 ```
 
-단풍은 화면 양쪽 공조를 자동으로 요청합니다. 무선 AA 연결만 사용한다면 휴대전화의 추가 공조 설정은 필요하지 않습니다. 공조 레일 표시와 원복은 [스마트폰 공조 설정](../ADB_KO.md)에서 확인하세요.
+공통 공조를 켜 두면 단풍이 화면 양쪽에 공조를 요청합니다. 순정 와이드 분할은 분할 공조 요청도 켜야 합니다. 무선 AA 연결만 사용한다면 휴대전화의 추가 공조 설정은 필요하지 않습니다. 공조 레일 표시와 원복은 [스마트폰 공조 설정](../ADB_KO.md)에서 확인하세요.
 
 ### 6.3 음성 공조 제어 경계 (Google Gemini vs 현대 순정 음성인식)
 

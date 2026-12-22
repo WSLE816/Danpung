@@ -29,6 +29,9 @@ def frame(ultra):
 
 
 def run_matrix(work, qemu):
+    from tools.d_native.guest import guest_environment
+
+    env = guest_environment()
     data = work / "fixture-data"
     files = data / "data/com.daudio.app.dipo/files"
     flags = data / "nemesis/danpung-control"
@@ -64,7 +67,7 @@ def run_matrix(work, qemu):
         (files / "danpung-theme.reply").write_bytes(reply)
         req = files / "danpung-theme.req"
         req.unlink(missing_ok=True)
-        subprocess.run([*prefix, "CarPlayCore-iap2-" + expected], check=True, timeout=20)
+        subprocess.run([*prefix, "CarPlayCore-iap2-" + expected], env=env, check=True, timeout=20)
         if theme and climate:
             assert req.read_bytes() == (b"1 1 1 1\n" if expected == "ultra" else b"1 1 0 3\n")
         else:

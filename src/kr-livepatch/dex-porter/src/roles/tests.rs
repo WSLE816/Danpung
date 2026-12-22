@@ -560,3 +560,61 @@ fn spec_level_requires_the_same_threshold_boolean_and_destination() {
         assert_eq!(identify(&wrong), None);
     }
 }
+
+// A short name alone cannot distinguish this setter from an unrelated
+// boolean property. Follow the OEM reader and both independent call paths.
+#[test]
+fn voice_state_needs_one_writer_and_all_three_transitions() {
+    let mut p = Pool::default();
+    let mut state = class(&mut p, "Lcom/daudio/app/dipo/i/e;");
+    let mut service = class(&mut p, MEDIA);
+    let mut listener = class(&mut p, "Lexample/Micom;");
+    listener.parent = p.sid(b"Lcom/hkmc/media/MicomAudioStateChangeListener;");
+    let z = p.sid(b"Z");
+    let voice = property(&mut p, state.ty, z, "vo");
+    let other = property(&mut p, state.ty, z, "zz");
+    let reader = method_ref(&mut p, state.ty, "it", &[], "Z");
+    let writer = method_ref(&mut p, state.ty, "renamed", &["Z"], "V");
+    let decoy = method_ref(&mut p, state.ty, "am", &["Z"], "V");
+    let start = method_ref(&mut p, listener.ty, "onVuiStart", &[], "V");
+    let end = method_ref(&mut p, listener.ty, "onVuiEnd", &[], "V");
+    let extra = method_ref(&mut p, service.ty, "y", &["I"], "V");
+    let setter = |id, field| instance(id, 3, 2, vec![0x125c, field, 0xe]);
+    state
+        .methods
+        .push(instance(reader, 2, 1, vec![0x1055, voice, 0xf]));
+    state.methods.push(setter(writer, voice));
+    state.methods.push(setter(decoy, other));
+    let notify = |id, value| instance(id, 3, 1, vec![value, 0x206e, writer, 0x10, 0xe]);
+    listener.methods.push(notify(start, 0x1112));
+    listener.methods.push(notify(end, 0x0112));
+    service.methods.push(instance(
+        extra,
+        4,
+        2,
+        vec![0x0112, 0x206e, writer, 0x10, 0xe],
+    ));
+    let original = [state, listener, service];
+    let identify = |classes: &[Class]| {
+        let mut table = Catalog::default();
+        media::vui(&p, classes, &mut table)?;
+        Ok::<_, String>(table.labels)
+    };
+    assert_eq!(
+        identify(&original).unwrap(),
+        HashMap::from([(writer, Role::VoiceState)])
+    );
+    for (index, method, word, replacement) in [
+        (0, 0, 1, other),  // read a different flag
+        (0, 0, 2, 0x10f),  // return a different register
+        (0, 1, 0, 0x105c), // store a local instead of the boolean argument
+        (0, 2, 1, voice),  // two candidate setters
+        (1, 0, 2, decoy),  // voice start and stop no longer agree
+        (1, 1, 2, decoy),
+        (2, 0, 2, decoy), // alternate end not covered
+    ] {
+        let mut bad = original.clone();
+        bad[index].methods[method].code.as_mut().unwrap().units[word] = replacement;
+        assert!(identify(&bad).is_err());
+    }
+}

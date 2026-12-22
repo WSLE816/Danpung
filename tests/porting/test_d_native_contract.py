@@ -75,8 +75,13 @@ class NativeContract(unittest.TestCase):
             None, None, (ROOT / "packaging/runtime/files/settings-default.conf").read_bytes())
         self.assertEqual(shipped["public_defaults"], settings["defaults"])
         self.assertEqual(shipped["retired_properties"], settings["retired"])
-        self.assertEqual((len(settings["public"]), len(settings["retired"])), (24, 22))
-        self.assertEqual(shipped["cleanup_property_count"], 53)
+        self.assertEqual((len(settings["public"]), len(settings["retired"])), (30, 24))
+        self.assertEqual(shipped["cleanup_property_count"], 61)
+        for field, value in (("defaults", "off"), ("public", "persist.danpung.proj.x")):
+            broken = copy.deepcopy(settings)
+            broken[field]["projection_climate"] = value
+            with self.assertRaisesRegex(ValueError, "공통 프로젝션 공조"):
+                contract.validate_settings(broken)
         for obsolete in ("tunnel_max_s", "tunnel_exit_s"):
             self.assertNotIn(obsolete, settings["public"])
             self.assertIn(obsolete, settings["retired"])
@@ -98,19 +103,19 @@ class NativeContract(unittest.TestCase):
         self.assertEqual(settings["retired"]["cp_vehicle"], "persist.danpung.cp.vehicle")
         bad_missing = copy.deepcopy(doc_r3)
         bad_missing["settings"]["retired"].pop("detail_log")
-        with self.assertRaisesRegex(ValueError, "24/6/22"):
+        with self.assertRaisesRegex(ValueError, "30/6/24"):
             contract.validate_settings(bad_missing["settings"])
         bad_unretired = copy.deepcopy(doc_r3)
         bad_unretired["settings"]["public"]["cp_vehicle"] = bad_unretired["settings"]["retired"].pop("cp_vehicle")
         bad_unretired["settings"]["defaults"]["cp_vehicle"] = "on"
-        with self.assertRaisesRegex(ValueError, "24/6/22"):
+        with self.assertRaisesRegex(ValueError, "30/6/24"):
             contract.validate_settings(bad_unretired["settings"])
         bad_wrong_key = copy.deepcopy(doc_r3)
         bad_wrong_key["settings"]["public"]["detail_log"] = bad_wrong_key["settings"]["retired"].pop("detail_log")
         bad_wrong_key["settings"]["defaults"]["detail_log"] = "off"
         bad_wrong_key["settings"]["retired"]["log"] = bad_wrong_key["settings"]["public"].pop("log")
         bad_wrong_key["settings"]["defaults"].pop("log")
-        with self.assertRaisesRegex(ValueError, "24/6/22"):
+        with self.assertRaisesRegex(ValueError, "30/6/24"):
             contract.validate_settings(bad_wrong_key["settings"])
 
     def test_contract_rejects_existing_client_op_drift(self):
@@ -597,14 +602,14 @@ class DCoreBuildLabel(unittest.TestCase):
         finally:
             sys.path.remove(str(ROOT / "toolchain/chain"))
         self.assertEqual(d_build.PRODUCT_NAMES, ("libDLanes.so", "libDCarPlay.so", "libDAA.so", "libDWireless.so", "bin/DCore"))
-        self.assertEqual(d_build.DEFAULT_WAVE, "102r7")
-        self.assertEqual(d_build.BUILD_VERSION, "1.0.2-r7")
+        self.assertEqual(d_build.DEFAULT_WAVE, "103r4")
+        self.assertEqual(d_build.BUILD_VERSION, "1.0.3-r4")
         self.assertEqual(d_build.BUILD_VERSION, contract.BUILD_VERSION)
-        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_102r7")
-        # 정식 검증 명령의 릴리스 식별자(--wave danpung-1.0.2-r7)는 같은 DCore 배지로 접힌다.
-        self.assertEqual(d_build.wave_label("danpung-1.0.2-r7"), "102r7")
-        self.assertEqual(d_build.dcore_metadata("danpung-1.0.2-r7"), d_build.dcore_metadata())
-        self.assertEqual(d_build.wave_label("102r7"), "102r7")
+        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_103r4")
+        # 정식 검증 명령의 릴리스 식별자(--wave danpung-1.0.3-r4)는 같은 DCore 배지로 접힌다.
+        self.assertEqual(d_build.wave_label("danpung-1.0.3-r4"), "103r4")
+        self.assertEqual(d_build.dcore_metadata("danpung-1.0.3-r4"), d_build.dcore_metadata())
+        self.assertEqual(d_build.wave_label("103r4"), "103r4")
         self.assertEqual(d_build.wave_label("danpung-0.9.9-r5"), "099r5")
         with self.assertRaises(ValueError):
             d_build.dcore_metadata("danpung-0.9.7")

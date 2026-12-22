@@ -63,9 +63,9 @@ pub(crate) fn listen_failure(msg: &[u8]) -> bool {
 }
 
 fn event(line: &Ln) -> Option<Event> {
-    let m = line.msg.as_slice();
-    match line.tag.as_slice() {
-        b"GalReceiver" if matches!(line.level.as_slice(), b"I" | b"W" | b"E") => {
+    let m = line.msg;
+    match line.tag {
+        b"GalReceiver" if matches!(line.level, b"I" | b"W" | b"E") => {
             if line.level != b"I" {
                 return native_error(m);
             }
@@ -77,7 +77,7 @@ fn event(line: &Ln) -> Option<Event> {
             }
             native_error(m)
         }
-        b"AAProjection" if matches!(line.level.as_slice(), b"V" | b"D" | b"I" | b"W" | b"E") => {
+        b"AAProjection" if matches!(line.level, b"V" | b"D" | b"I" | b"W" | b"E") => {
             if let Some(status) = m.strip_prefix(b"GalConnectionSession : Wireless << setGpmStatus: ") {
                 return ranged(status, 0, 6).then(|| Event::Gpm(num(status)));
             }
@@ -102,8 +102,8 @@ fn event(line: &Ln) -> Option<Event> {
 impl Monitor {
     pub(super) fn observe(&mut self, line: &Ln, live: bool) -> Option<B> {
         let ev = event(line)?;
-        let now = millis(&line.stamp);
-        let pid = num(&line.pid);
+        let now = millis(line.stamp);
+        let pid = num(line.pid);
         if pid <= 0 {
             return None;
         }

@@ -178,10 +178,15 @@ final class DanpungAaRoute implements Runnable {
 
     void publishLane(int event, int side, long now) {
         DanpungNav.Snapshot s = confirmed;
-        if (s == null || s.steps.isEmpty() || s.position == null || s.position.distance == null
+        int type = s == null || s.steps.isEmpty() ? 0 : s.steps.get(0).type();
+        // The exit angle belongs to the turn icon. Before entering the
+        // roundabout the relevant approach is straight. Exit-only, unknown
+        // and arrival events do not supply an approach direction.
+        boolean straight = type == 36 || type >= 32 && type <= 35 || type == 43 || type == 45;
+        if (s == null || s.position == null || s.position.distance == null
                 || !s.position.distance.hasRawMeters || s.currentDistance <= 0 || s.routeEpoch <= 0
-                || !DanpungNavBridge.nativeMatches(s.steps.get(0).type(), event, side)
-                || !(event >= 3 && event <= 9) || (side != 1 && side != 2)
+                || !DanpungNavBridge.nativeMatches(type, event, side)
+                || (!straight && (event < 3 || event > 9 || (side != 1 && side != 2)))
                 || now < filter.distanceAt() || now - filter.distanceAt() > DanpungNav.HOLD_MS) {
             DanpungLaneEstimate.withdraw();
             return;
@@ -191,10 +196,10 @@ final class DanpungAaRoute implements Runnable {
             DanpungLaneEstimate.withdraw();
             return;
         }
-        int direction = event == 6 ? DanpungLane.FAM_U : side == 2 ? DanpungLane.FAM_R : DanpungLane.FAM_L;
-        // Only a normal or sharp turn can justify going straight through an earlier
-        // junction. A keep, ramp, split or U-turn can require early lane selection.
-        boolean through = event == 4 || event == 5;
+        int direction = straight ? DanpungLane.FAM_S : event == 6 ? DanpungLane.FAM_U
+                : side == 2 ? DanpungLane.FAM_R : DanpungLane.FAM_L;
+        // Keep, ramp and fork instructions may require early lane selection.
+        boolean through = straight || type >= 5 && type <= 12;
         DanpungLaneEstimate.publish(s.routeEpoch, s.stepGeneration, direction, through, s.currentDistance,
                 filter.distanceAt(), policy.minDelta, policy.maxDelta, policy.revision);
     }

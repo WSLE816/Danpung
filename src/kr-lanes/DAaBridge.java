@@ -11,6 +11,10 @@ public final class DAaBridge {
 
     private static native int nativeAbiVersion();
     private static native int nativeBindAutoReceiver();
+    public static native long nativeSinkCounts();
+    public static native int nativeRouteDelta(int last, int current, int elapsed, int speed,
+            int base, int longFrom, int extra, int margin);
+    public static native int nativeNearTurn(int original, int moved, int quiet, int speed, int gear, int limit);
     private static native int nativeTurnCorrection(int icon, int direction, int circle);
     private static native int[] nativeNavShape(int kind, byte[] body);
 

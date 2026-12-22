@@ -1,6 +1,6 @@
 # 네이티브 ELF · 시스템 설정 · 권한 · 패키징 · 런타임 스크립트 1:1 변경 근거
 
-`1.0.2-r7`(`package-version=1.0.2.7`) 정식판은 [Native 범용 설치본](../native-dex-porter.md) 한 개입니다. 국내형 V039 네 차종과 [아이오닉 6](../../../profiles/hyundai/ceev/kor/261103/profile.json)·[기아 EV6](../../../profiles/kia/cvev/kor/261103/profile.json)를 포함한 V040 다섯 차종에서 복원을 확인합니다. 각 프로필은 순정 파일 22개와 `[patch.1..13]` 대상 지문을 기록합니다. [패키지 계약](../profiles-package.md)에서 등록 조합과 미등록 호환 후보를 구분하세요. 아래 순정 파일·오프셋 표는 아이오닉 5 V039가 기준이며 과거 실험 수치는 당시 버전의 결과입니다. [직전 공개판 기술 기록](../../changelogs/1.0.0-r4_DETAILS_KO.md) · [현재 변경 기록](../../CHANGELOG_KO.md)
+`1.0.3-r4`(`package-version=1.0.3.4`) 정식판은 [Native 범용 설치본](../native-dex-porter.md) 한 개입니다. 국내형 V039 네 차종과 [아이오닉 6](../../../profiles/hyundai/ceev/kor/261103/profile.json)·[기아 EV6](../../../profiles/kia/cvev/kor/261103/profile.json)를 포함한 V040 다섯 차종에서 복원을 확인합니다. 각 프로필은 순정 파일 22개와 `[patch.1..13]` 대상 지문을 기록합니다. [패키지 계약](../profiles-package.md)에서 등록 조합과 미등록 호환 후보를 구분하세요. 아래 순정 파일·오프셋 표는 아이오닉 5 V039가 기준이며 과거 실험 수치는 당시 버전의 결과입니다. [직전 공개판 기술 기록](../../changelogs/1.0.2-r7_DETAILS_KO.md) · [현재 변경 기록](../../CHANGELOG_KO.md)
 
 > **3계층 귀속 및 저작권 경계**
 > - **1층(차량 순정 V039):** OEM 순정 바이너리 지문과 계약만 참조하며 원본 바이트·역컴파일 본문은 일절 수록하지 않습니다. HDA 및 OEM 과속단속 카메라 안내음(`AudioType=3` vs `69`, 경로 안내 활성 중 `SOUND_OFF` vs 자유주행 중첩)과 계기판 하단 트랙 변경 팝업(`All_HU_CLU_PE_06`/`UHUD_202`/`UCLU_44/45`)은 차량 순정 V039 동작이며 `0.9.7-r3`도 이 순정 동작을 유지합니다.
@@ -10,13 +10,13 @@
 
 ---
 
-## 1.0.2-r7의 공통 설정
+## 1.0.3-r4의 공통 설정
 
-[설정 정의](../../../src/d-native/schema/danpung_contract.toml)와 [업데이트 처리](../../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)는 공개 24키와 내부 6키, 은퇴 22키, 호환 별칭을 포함한 정리 53키를 관리합니다. [터널 안내](../guidance-filters.md#aacarplay-터널-안내)에서 AA와 CarPlay가 읽는 설정은 `tunnel_guide`에 대응하는 `persist.danpung.tunnel` 하나입니다. 두 시간 설정과 속성은 정리하며, 공통 스위치가 없던 이전 적용본에서 사용 여부만 가져옵니다.
+[설정 정의](../../../src/d-native/schema/danpung_contract.toml)와 [업데이트 처리](../../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)는 공개 30키와 내부 6키, 은퇴 24키, 호환 별칭을 포함한 정리 61키를 관리합니다. [터널 안내](../guidance-filters.md#aacarplay-터널-안내)에서 AA와 CarPlay가 읽는 설정은 `tunnel_guide`에 대응하는 `persist.danpung.tunnel` 하나입니다. 두 시간 설정과 속성은 정리하며, 공통 스위치가 없던 이전 적용본에서 사용 여부만 가져옵니다.
 
 ## CarPlay 네이티브 경계
 
-Stage 13의 `danpung.cp_carplay_micro_abi_v2`와 Stage 14의 `danpung.iap2_micro_abi_v2`는 각각 Core와 iAP2에 32바이트 앵커를 둔다. 각 프로세스는 자기 서비스 라이브러리 적재 후 트램펄린의 `-32 B` 위치에서 `DTrampolineFooter`를 확인하고 `32 B` `DAnchorV2`를 바인딩한다. ARM 공개 순서는 `dmb ish`로 보장한다. `1.0.2-r7`의 [`libDCarPlay.so` 등록표](../../../tools/d_native/elf.py)는 DiPO의 JNI 메서드 14개와 Iap2ServerApp의 3개를 포함한다. [Core 세션 구현](../../../src/d-native/crates/d-carplay/src/arm/session.rs) · [iAP2 구현](../../../src/d-native/crates/d-carplay/src/arm/iap2.rs)
+Stage 13의 `danpung.cp_carplay_micro_abi_v2`와 Stage 14의 `danpung.iap2_micro_abi_v2`는 각각 Core와 iAP2에 32바이트 앵커를 둔다. 각 프로세스는 자기 서비스 라이브러리 적재 후 트램펄린의 `-32 B` 위치에서 `DTrampolineFooter`를 확인하고 `32 B` `DAnchorV2`를 바인딩한다. ARM 공개 순서는 `dmb ish`로 보장한다. `1.0.3-r4`의 [`libDCarPlay.so` 등록표](../../../tools/d_native/elf.py)는 DiPO의 JNI 메서드 19개와 Iap2ServerApp의 3개를 포함한다. [Core 세션 구현](../../../src/d-native/crates/d-carplay/src/arm/session.rs) · [iAP2 구현](../../../src/d-native/crates/d-carplay/src/arm/iap2.rs)
 
 `cpcc.layout`의 사용자 선택과 차량 장비 마스크를 결합해 세션이 승인될 때 고정한다. 두 VS 채널은 `VsKeySlot[2]`에 64바이트 키와 해당 세션의 마스크를 보관하며 세대가 끝나면 키를 지운다. 이미 승인한 세션에서 SETUP을 반복해도 마스크는 유지되며 다음 세션에는 바뀐 선택이 적용된다. [Java 정책](../../../src/kr-cpclimate/java/kr/danpung/cpc/CarPlayPolicy.java) · [키 슬롯](../../../src/d-native/crates/d-carplay/src/stream_keys.rs)
 
@@ -329,7 +329,7 @@ Rust의 `cfg()`는 앞뒤 공백·탭과 끝의 `\r`을 제외한 내용이 아�
 | `[prop.4]` | `persist.wifi.state` | `3` | `PhoneProjection` (`wireless/a/f`), `HKMC_DiPO`, OEM Wi-Fi 상태 확인 경로 | 내장 Wi-Fi 설정 UI가 없는 국내형 헤드유닛에서 기본값(`0`/미설정)을 "Wi-Fi 꺼짐"으로 해석해 무선 프로젝션 상태기계가 AP 준비 단계를 즉시 포기함(`3` = 활성화 완료 상태) |
 
 > **런타임 설정 · 상태 · 진단 속성 1:1 사전 및 iAP2 평문 유출 금지 경계:**
-> 위 LivePatch `[prop.1..4]` 외에 `bin/DCore`(`ctl settings` · `hook preun` · `supervisor`)가 단일 관리하는 **53개 `persist.danpung.*` 영속 속성**(공개 30·은퇴 22·별칭 1), **31개 `sys.danpung.*` 휘발성 상태 속성(`SYSTEM_PROPS`, `sys.danpung.cc.pause`·`sys.danpung.hub` 및 `sys.danpung.themegate` 포함)** + `DCore hook post`가 기록하는 **`sys.danpung.native.gen`**, 구형 진단 잔여 파일 정리 대상 **`persist.danpung.cp.skip_usb_reset`**(`0.9.7-r2` 런타임 읽기 제거, 제거 정리만 유지), 그리고 기록 활성(`log=on`) 시 상시 `t`로 전환되는 **4개 `LL_IAP2_PROPS`**(`persist.iap2.debug.dbg`, `persist.iap2.debug.data`, `persist.iap2.dbg.control`, `persist.iap2.data.control`; `0.9.7-r3`에서 `detail_log` 은퇴)의 1:1 상세 사전은 [`settings-reference.md`](../settings-reference.md)를 참조하세요.
+> 위 LivePatch `[prop.1..4]` 외에 `bin/DCore`(`ctl settings` · `hook preun` · `supervisor`)가 단일 관리하는 **61개 `persist.danpung.*` 영속 속성**(공개 30·내부 6·은퇴 24·별칭 1), **36개 `sys.danpung.*` 휘발성 상태 속성(`SYSTEM_PROPS`, `sys.danpung.cc.pause`·`sys.danpung.hub` 및 `sys.danpung.themegate` 포함)** + `DCore hook post`가 기록하는 **`sys.danpung.native.gen`**, 구형 진단 잔여 파일 정리 대상 **`persist.danpung.cp.skip_usb_reset`**(`0.9.7-r2` 런타임 읽기 제거, 제거 정리만 유지), 그리고 기록 활성(`log=on`) 시 상시 `t`로 전환되는 **4개 `LL_IAP2_PROPS`**(`persist.iap2.debug.dbg`, `persist.iap2.debug.data`, `persist.iap2.dbg.control`, `persist.iap2.data.control`; `0.9.7-r3`에서 `detail_log` 은퇴)의 1:1 상세 사전은 [`settings-reference.md`](../settings-reference.md)를 참조하세요.
 > 특히 [`uninstall.rs`](../../../src/d-native/crates/d-core/src/hooks/uninstall.rs) 및 [`supervisor/mod.rs`](../../../src/d-native/crates/d-core/src/supervisor/mod.rs)는 **`persist.iap2.debug.log`**와 **`persist.iap2.dump.*`**를 **의도적으로 절대 활성화하지 않습니다**: 이 두 OEM 속성은 iAP2 링크의 모든 원문 바이트(Wi-Fi 암호 PSK 및 링크 암호화 키 포함)를 평문으로 `logcat`에 쏟아내므로 보안·프라이버시 원칙상 영구 금지합니다.
 
 ---
@@ -359,14 +359,14 @@ LIVI의 카탈로그·`DiPlay` 파생 번역과 해당 고지는 D 런타임 소
 
 체인의 패키지 단계는 Linux 또는 WSL의 `tools/build-d-native.py --verify`의 출력을 사용합니다. 이미 빌드한 산출물은 체인에서 `DANPUNG_D_NATIVE_DIR`, 패키저에서 `--d-native-dir`로 지정할 수 있습니다. 패키저는 `bin/DCore`와 활성 라이브러리를 합친 뒤 `packaging/binary-pins.json`의 제품 핀으로 바이트를 검증합니다. 저장소 파일을 그대로 복사하는 `packaging/files.json`의 23개 항목(및 `bin/DCore`로 흡수되어 은퇴한 구 `mksh` 스크립트 5종)은 `4.2에서 설명합니다.
 
-관리 앱 v75는 `Bridge.java`에서 `bin/DCore ctl`을 직접 `exec`하여 `ui-state`의 `d_off`, `d_fused`, `job`, `job_kind`를 읽습니다. 앞의 두 값은 `none` 또는 쉼표로 구분한 정식 모듈명입니다. `d-set`과 `d-reset`은 `settings.lock`으로 직렬화하며 전체 복구는 삭제할 경로의 형식을 먼저 확인합니다. `d_state`는 `DLanes,DClimate,DCarPlay,DAA` 네 모듈의 상태를 순서대로 표시합니다.
+관리 앱 v80은 `Bridge.java`에서 `bin/DCore ctl`을 직접 `exec`하여 `ui-state`의 `d_off`, `d_fused`, `job`, `job_kind`를 읽습니다. 앞의 두 값은 `none` 또는 쉼표로 구분한 정식 모듈명입니다. `d-set`과 `d-reset`은 `settings.lock`으로 직렬화하며 전체 복구는 삭제할 경로의 형식을 먼저 확인합니다. `d_state`는 `DLanes,DClimate,DCarPlay,DAA` 네 모듈의 상태를 순서대로 표시합니다.
 
 설치 후 사용하는 8개 셸 스크립트는 [일반 디렉터리와 NEMESIS 1.17.4의 공식 저장소 이전](../native-dex-porter.md)을 구분해 `$BIN`을 결정합니다. `control.sh`는 외부 진입용 `exec "$BIN" ctl "$@"` 트램펄린으로 동작하며 셸 폴백 본문을 두지 않습니다. `DCore ctl`이 시그널로 종료하면 부분 응답을 버리고 현재 부팅의 `dcrash.ctl`에 기록합니다. 이미 기록했을 수 있는 `mark`와 `pattern-note`는 같은 요청을 반복하면 진단 기록이 중복되므로 완료 여부를 알 수 없다는 메시지와 종료 코드를 반환합니다. Git 체크아웃에서 빌드한 후보의 `BUILD_RECEIPT.json`에는 `label`, `wave`, `commit`이 들어갑니다. 체인과 누적 회귀 영수증의 `commit`으로 같은 소스에서 수행했는지 확인할 수 있습니다.
 
 | 동적 멤버 / 섹션 | 생성·검증 주체 | 1:1 공학 근거 |
 |---|---|---|
 | `NEMESIS.data` | `tools/package_usb.py` / `tools/package_format.py:validate_nemesis_meta()` | Native에서 V039 명시값 14개, 와일드카드 패턴 `*.KOR.*.V039.*`와 `*.KOR.*.V040.*`를 선언합니다. 모델·패치·권한 파일·속성·서비스·설치 훅을 같은 파일에 기록합니다. 파일 크기는 8,192 B 미만이어야 합니다. |
-| `BUILD` | `tools/package_usb.py` | 첫 단어 `danpung-1.0.2-r7`, `wave=1.0.2-r7`을 외부 `BUILD_RECEIPT.json`과 대조합니다. `bin/DCore` Rust 컴파일 메타데이터는 `danpung_dcore_102r7`입니다. |
+| `BUILD` | `tools/package_usb.py` | 첫 단어 `danpung-1.0.3-r4`, `wave=1.0.3-r4`를 외부 `BUILD_RECEIPT.json`과 대조합니다. `bin/DCore` Rust 컴파일 메타데이터는 `danpung_dcore_103r4`입니다. |
 | `bin/DCore` | `tools/build-d-native.py` | 모든 설치 ZIP에 모드 `0755`로 담는 정적 musl Thumb-2 멀티콜 실행 파일입니다. `--gc-sections`와 `--icf=safe`로 링크합니다. 패키저가 `d-native/bin/DCore` 핀을 검사하고 메타데이터 검증기가 패치의 `tool=` 참조를 거부합니다. |
 | `files/lib/<build8>/libDLanes.so` | `tools/package_usb.py` | Native 설치본은 `d-native/libDLanes.so` 핀을 검사하고 모드 `0644`로 싣습니다. 빌드 라벨과 라이브러리 바이트로 생성한 경로를 `[file.5]`의 소스로 선언하고, `/system/lib/libDLanes.so`를 대상으로 `farmed` 행에 MD5를 기록합니다. `DLanesBridge`가 등록하는 JNI 메서드 4개는 ELF의 `DPJNI01` 표와 대조합니다. |
 | `bin/lp-danpung` | `tools/build-lp-danpung.py` | 정적 ARMv7 실행기로 `[patch.12]`의 `featurexml.cfg` 변환과 `audit-audio`·`storage-tree` 진단을 수행합니다. 4 KiB `DANPUNG_LP_MANIFEST_V2` 슬롯에 빌드와 역할, 외부 표의 경로와 SHA-256을 기록합니다. |
@@ -419,17 +419,17 @@ LIVI의 카탈로그·`DiPlay` 파생 번역과 해당 고지는 D 런타임 소
 | 14 | `files/permissions/com.hkmc.software.connectivity.androidauto_wireless.xml` | `packaging/runtime/files/permissions/com.hkmc.software.connectivity.androidauto_wireless.xml` | `[file.3]` HKMC 무선 Android Auto 기능 선언 XML 원본 (3.2절 참조) |
 | 15 | `files/permissions/com.hkmc.software.connectivity.carplay_wireless.xml` | `packaging/runtime/files/permissions/com.hkmc.software.connectivity.carplay_wireless.xml` | `[file.4]` HKMC 무선 CarPlay 기능 선언 XML 원본 (3.2절 참조) |
 | 16 | `files/permissions/com.hkmc.software.wifihotspot.xml` | `packaging/runtime/files/permissions/com.hkmc.software.wifihotspot.xml` | `[file.2]` HKMC Wi-Fi 핫스팟 기능 선언 XML 원본 (3.2절 참조) |
-| 17 | `files/settings-default.conf` | `packaging/runtime/files/settings-default.conf` | 최초 설치 기본값. [설정 스키마](../../../src/d-native/schema/danpung_contract.toml)의 공개 24키와 내부 6키와 일치해야 합니다. |
+| 17 | `files/settings-default.conf` | `packaging/runtime/files/settings-default.conf` | 최초 설치 기본값. [설정 스키마](../../../src/d-native/schema/danpung_contract.toml)의 공개 30키와 내부 6키와 일치해야 합니다. |
 | 18 | `scripts/post.sh` | `packaging/runtime/scripts/post.sh` | 설치 후 훅 트램펄린(`exec "$BIN" hook post "$@"`) — [`hooks/install.rs`](../../../src/d-native/crates/d-core/src/hooks/install.rs)가 보전된 설정 복원·`settings apply`·`cc.layout` 보존·TCP ADB `192.168.0.123` `/24` 충돌 보정(`adb.saved`)·구형 디렉터리 정리·`sys.danpung.native.gen` 세대 기록을 수행합니다. |
 | 19 | `scripts/postun.sh` | `packaging/runtime/scripts/postun.sh` | 제거 후 훅 트램펄린(`exec "$BIN" hook postun "$@"`) — 실제 제거(`--update` 제외) 후 `/data/local/tmp/danpung-*` 임시 파일, `provider.jar` `dalvik-cache`, 구형 PID 파일을 정리합니다. |
 | 20 | `scripts/pre.sh` | `packaging/runtime/scripts/pre.sh` | 설치 전 훅 트램펄린(`exec ./bin/DCore hook pre "$@"`) — [`hooks/pre.rs`](../../../src/d-native/crates/d-core/src/hooks/pre.rs)가 `nemesis >= 1.17.2`·`wrapper=1`, 국내형 `(펌웨어, 활성 모델)` 엄격 허용 쌍(`ambiguous` 거부), `automotive.{odex,jar}` 계기판 심볼 11개, `lp-danpung audit-audio` 정적 오디오 공급자·구형 백업 부재를 검증하고 7개 앱 `dalvik-cache`를 정리합니다. |
-| 21 | `scripts/preun.sh` | `packaging/runtime/scripts/preun.sh` | 제거/업데이트 전 훅 트램펄린(`exec "$BIN" hook preun "$@"`) — [`hooks/uninstall.rs`](../../../src/d-native/crates/d-core/src/hooks/uninstall.rs)가 `--update`와 실제 제거를 구분해 데몬·패턴 도구를 안전 정지하고, 실제 제거 시 `adb.saved` 원복, **53개 `persist.danpung.*`**(+`persist.danpung.cp.skip_usb_reset`·`persist.leafia.*`) `/data/property/*` 삭제, 31개 `sys.danpung.*` 초기화, 4개 `LL_IAP2_PROPS` 복원(`f`), 런타임 마커 정리를 수행합니다. |
+| 21 | `scripts/preun.sh` | `packaging/runtime/scripts/preun.sh` | 제거/업데이트 전 훅 트램펄린(`exec "$BIN" hook preun "$@"`) — [`hooks/uninstall.rs`](../../../src/d-native/crates/d-core/src/hooks/uninstall.rs)가 `--update`와 실제 제거를 구분해 데몬·패턴 도구를 안전 정지하고, 실제 제거 시 `adb.saved` 원복, **61개 `persist.danpung.*`**(+`persist.danpung.cp.skip_usb_reset`·`persist.leafia.*`) `/data/property/*` 삭제, 36개 `sys.danpung.*` 초기화, 4개 `LL_IAP2_PROPS` 복원(`f`), 런타임 마커 정리를 수행합니다. |
 | 22 | `dp-manager/DClimateBinder.jar` | `packaging/runtime/dp-manager/DClimateBinder.jar` | `DCore climate`가 감독하는 전용 OEM 바인더 브리지입니다. 누락 시 공조 명령을 허용하지 않습니다. |
 | 23 | `dp-manager/DTbtBinder.jar` | `packaging/runtime/dp-manager/DTbtBinder.jar` | 확인된 프로필에서 AA·CP 주 안내를 전송하며, 수동 기록의 검증 전용 경로와 분리합니다. |
 
 > **`0.9.7-r3`에서 `bin/DCore`로 완전 흡수되어 `packaging/files.json`에서 은퇴한 구 `mksh` 스크립트 5종 및 단독 도우미 ELF 1종:**
 > - `dp-manager/common.sh` → [`supervisor/mod.rs`](../../../src/d-native/crates/d-core/src/supervisor/mod.rs) · [`ctl/platform.rs`](../../../src/d-native/crates/d-core/src/ctl/platform.rs) (잠금·경로·심볼릭 링크 거부·플랫폼 판정)
-> - `dp-manager/settings.sh` → [`ctl/settings.rs`](../../../src/d-native/crates/d-core/src/ctl/settings.rs) · [`ctl/settings/transaction.rs`](../../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs) (공개 30·은퇴 22·제거 53개 원자적 트랜잭션)
+> - `dp-manager/settings.sh` → [`ctl/settings.rs`](../../../src/d-native/crates/d-core/src/ctl/settings.rs) · [`ctl/settings/transaction.rs`](../../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs) (공개 30·내부 6·은퇴 24·제거 61개 원자적 트랜잭션)
 > - `dp-manager/logfilter.sh` → [`logd/basic.rs`](../../../src/d-native/crates/d-core/src/logd/basic.rs) (기본 이벤트·내비 정형 필터 및 마스킹)
 > - `dp-manager/detailfilter.sh` → [`logd/detail.rs`](../../../src/d-native/crates/d-core/src/logd/detail.rs) (기록 중 상시 활성 마스킹 상세 진단 스트림)
 > - `dp-manager/pattern.sh` → [`ctl/pattern.rs`](../../../src/d-native/crates/d-core/src/ctl/pattern.rs) (`pattern.jar` 정차 게이트·PID 수명 제어)
@@ -461,7 +461,7 @@ LIVI의 카탈로그·`DiPlay` 파생 번역과 해당 고지는 D 런타임 소
 | 7 | `kr-cluster-pattern-r2` | Java (`stubs 1개 + 본체 3개`: `Main.java`, `Cases.java`, `Gate.java`) | `dp-manager/pattern.jar` | 스마트폰·내비 앱의 패킷 송신 여부와 무관하게 차량 계기판 자체가 어떤 회전·차선·근접 막대 프레임을 그릴 수 있는지 정차 상태에서 독립 검증 | [guidance-rendering.md](../guidance-rendering.md) |
 | 8 | `kr-cpclimate` | Java + ARM ASM (`seg.S`, `cpc.h`, `link_seg.inc`) + `vspi.bplist` | `libCarPlayCore.so` (`[patch.3]`) + `HKMC_DiPO.odex` (`[patch.6]`) | CarPlay `iOS 26+` `vehicleStateProtocol` 공조 연동(LIVI 기반, `CpClimateCatalog` 요소 편집·앞좌석 통풍 실측 단계·101번 안내음 자동 보정·무선 화면 1.5초 이어읽기 유예·`cp.link.*` 진단), 한국형 V039 `DATC`/`USM`/`BCM`(`IBCMListener` `0x25`/`0x27` 안전 응답)/`VR` 독립 OEM 바인더(`DClimateBinder`), 단일 `DCore` 공조 브리지(`ClimateAuthority`/`DCoreClimateClient`, `LEGACY_JAVA` 제거 Fail-Closed) | 본 문서 2.2절 · [gpm-and-dipo-hooks.md](gpm-and-dipo-hooks.md) |
 | 9 | `kr-cptheme` | Java + Rust + ARM ASM (`theme.h`, `item_span.rs`, `item_span.h`, `seg.S`) + `vspi-theme.bplist` | `libCarPlayCore.so` (`[patch.3]`) + `libiap2session.so` (`[patch.2]`) + `HKMC_DiPO.odex` (`[patch.6]`) | CarPlay 테마 세션(`0x4300`/`0x4301`, 외부 AP 폴백, 20초 `DanpungThemeGate`, `0x5204` 생산자 TLV 경계 검사, `ThemeChannels` 7132/7135, `CpLayoutDiag` 10초×2회 건강 가드) | 본 문서 2.2절 · 2.4절 · [gpm-and-dipo-hooks.md](gpm-and-dipo-hooks.md) |
-| 10 | `kr-lanes` | Java (`stubs 3개 + 본체 27개`) + 111 `.smali.inc` | `HKMC_GPM`, `HKMC_DiPO`, `HKMC_Navi_ExSL`, `Iap2ServerApp` | AA `0x8006`/`0x8007` 파서(`DanpungNav`), 레거시 보수 정책(`DanpungLegacyLanes`), CP 거리·회전·차선 소비자(`DanpungCpStandard`/`DanpungCpTurn`/`DanpungCpRoute`/`DanpungCpLaneSet`, CP 세부 차선 거리 숫자 차단 `laneMeters(CP)=-1`), 주 안내 소유권(`DanpungMainOwner`), 근접 AR·트랩 막대(`DanpungStandard`/`DanpungTrapBar`), AA/CP 미디어 계기판 팝업(`DanpungMediaPopup`), AA `CarControl` Hero(`STEER_HEAT=289408269`)·`216` DPI·캐스퍼 `MainActivity.az()V` `1280×720` 풀스크린 확장 및 `1920×1080 (16:9)` 슈퍼샘플링(`SurfaceView` `1280×720` 기준 `1.5×` 터치)·무선 `AAC-LC` 버퍼(`DanpungCarControl`/`DanpungAaSide`/`DanpungAutoProjection`, `lanes-v35`; 구 `gpm-sendLanes.smali.inc` 1건은 `0.9.7-r2` 은퇴) | [gpm-and-dipo-hooks.md](gpm-and-dipo-hooks.md) · [navi-iap2-pp-bt-hooks.md](navi-iap2-pp-bt-hooks.md) |
+| 10 | `kr-lanes` | Java (`stubs 4개 + 본체 52개`) + 114 `.smali.inc` | `HKMC_GPM`, `HKMC_DiPO`, `HKMC_Navi_ExSL`, `Iap2ServerApp` | AA `0x8006`/`0x8007` 파서(`DanpungNav`), 레거시 보수 정책(`DanpungLegacyLanes`), CP 거리·회전·차선 소비자(`DanpungCpStandard`/`DanpungCpTurn`/`DanpungCpRoute`/`DanpungCpLaneSet`, CP 세부 차선 거리 숫자 차단 `laneMeters(CP)=-1`), 주 안내 소유권(`DanpungMainOwner`), 근접 AR·트랩 막대(`DanpungStandard`/`DanpungTrapBar`), AA/CP 미디어 계기판 팝업(`DanpungMediaPopup`), AA `CarControl` Hero(`STEER_HEAT=289408269`)·`216` DPI·캐스퍼 `MainActivity.az()V` `1280×720` 풀스크린 확장 및 `1920×1080 (16:9)` 슈퍼샘플링(`SurfaceView` `1280×720` 기준 `1.5×` 터치)·무선 `AAC-LC` 버퍼(`DanpungCarControl`/`DanpungAaSide`/`DanpungAutoProjection`, `lanes-v35`; 구 `gpm-sendLanes.smali.inc` 1건은 `0.9.7-r2` 은퇴) | [gpm-and-dipo-hooks.md](gpm-and-dipo-hooks.md) · [navi-iap2-pp-bt-hooks.md](navi-iap2-pp-bt-hooks.md) |
 | 11 | `kr-livepatch` | Rust와 ARMv7 실행기 | `bin/lp-danpung`, `bin/lp-native-porter`, `bin/lp-dex-porter` | 각각 `featurexml.cfg`·오디오 의존성 검사·저장공간 조사, 라이브러리 5종 조립, 시스템 앱 7개 변환을 담당합니다. 앞의 두 실행기는 읽기 전용 4 KiB 슬롯에 명세를 고정합니다. | [패키지 구조](../profiles-package.md) |
 | 12 | `kr-pr95` | `LeafiaRgRestart.smali` + 2 `.smali.inc` + `NOTICE.txt` | `HKMC_DiPO.odex` (`[patch.6]`) | HMG Leafia Plus PR #95 기반 프로젝션 소스 전환 확인(`leafiaSourceCheck`) 및 CarPlay `comp=5` 경로 안내 재구독(`leafiaRestartRouteGuidance`) | [gpm-and-dipo-hooks.md](gpm-and-dipo-hooks.md) |
 | 13 | `kr-projection-delete` | Java (`DanpungProjectionDelete.java`) + smali | `HKMC_BtSettings.odex` (`[patch.11]`) | 블루투스 설정에서 현재 프로젝션 중인 페어링 기기를 삭제할 때 활성 세션을 먼저 정상 정리해 유령 연결·상태 교착을 방지 | [navi-iap2-pp-bt-hooks.md](navi-iap2-pp-bt-hooks.md) |
@@ -571,7 +571,7 @@ NEEV V039·V040의 순정 CarPlay Core(MD5 `ef49c09b7ab5eb72298f9973443b66b3`)�
 
 ### 공조 서비스와 JNI 라이브러리
 
-`DanpungManager.apk`는 `versionName=1.0.2-r7`, `versionCode=75`이고, `d-native/bin/DCore`와 관리 앱 SHA-256은 [바이너리 핀](../../../packaging/binary-pins.json)에 기록합니다.
+`DanpungManager.apk`는 `versionName=1.0.3-r4`, `versionCode=80`이고, `d-native/bin/DCore`와 관리 앱 SHA-256은 [바이너리 핀](../../../packaging/binary-pins.json)에 기록합니다.
 
 `[service.3]`의 `dp-climate`는 `dp-manager/climate.sh` 트램펄린에서 `bin/DCore climate supervise`를 시작한다. 같은 부팅에서 워커가 두 차례 실패하면 `dcrash.climate` 및 `sys.danpung.d.climate=off`가 남아 구 Java(`LEGACY_JAVA`) 폴백 없이 **Fail-Closed**로 공조 레일을 안전 차단하고 순정 세션을 보호한다. 정상 경로에서는 `DCore`가 `DCL1`·`DCB1` 요청과 응답을 중재하고, 독립 `DClimateBinder`가 OEM Binder 읽기·쓰기(`USM` 및 `BCM+VR` 이중 시트 백엔드 포함)를 담당한다. 공식 패키지는 `farmed_file_bindings`가 1부터 할당한 네 권한 XML 다음에 네 DSO를 배치한다.
 
@@ -580,7 +580,7 @@ NEEV V039·V040의 순정 CarPlay Core(MD5 `ef49c09b7ab5eb72298f9973443b66b3`)�
 | `[file.5]` | `files/lib/<build8>/libDLanes.so` | 차선 처리를 맡은 앱의 JNI 메서드를 등록합니다. iAP2 수신 앱은 전용 세션 JNI를 사용합니다. |
 | `[file.6]` | `files/lib/<build8>/libDCarPlay.so` | DiPO에 JNI 14개, iAP2에 3개를 등록하며 `DCL1`·`DCB1`과 각 프로세스의 CarPlay Micro-ABI v2를 연결합니다. |
 | `[file.7]` | `files/lib/<build8>/libDAA.so` | GPM에서 JNI 메서드 다섯 개를 등록한다. 순정 AA 수신기의 적재를 확인한 뒤 Micro-ABI v2 트램펄린에 결속한다. |
-| `[file.8]` | `files/lib/<build8>/libDWireless.so` | `1.0.2-r7`의 PP·GPM·DiPO·iAP2가 각각 무선 정책용 JNI 메서드 한 개를 등록한다. [Rust 무선 정책](../../../src/d-native/crates/d-wireless/src/lib.rs) |
+| `[file.8]` | `files/lib/<build8>/libDWireless.so` | `1.0.3-r4`의 PP·GPM·DiPO·iAP2가 각각 무선 정책용 JNI 메서드 한 개를 등록한다. [Rust 무선 정책](../../../src/d-native/crates/d-wireless/src/lib.rs) |
 | `[file.9]` | `libev6aac.so` | 별도 EV6 코덱 어댑터를 선택한 패키지에 추가한다. |
 
 AA 수신기 포터는 V039 공통형·CEEV·V040의 앵커를 식별해 `DPTRMP02`와 상대 오프셋을 구성한다. 기존 32바이트 UTF-8 접두부의 원본 바이트를 유지한다. 검증 게스트는 V039 순정 링커와 Bionic으로 후보 DSO를 적재하고, JavaVM 모의 표로 등록 함수와 JNI 호출을 실행한다. AA 수신기 결속은 같은 ARM ABI의 합성 수신기에서 재생한다. [게스트 검사](../../../tools/d_native/guest.py) · [펌웨어별 구조 검사](../../../tests/porting/test_structural_aa.py)

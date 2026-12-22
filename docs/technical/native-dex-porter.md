@@ -2,18 +2,18 @@
 
 > **검증 기준** · [아이오닉 6 V040](neev-v040.md)을 포함해 V039 4종과 V040 5종을 확인한다. 각 조합에서 앱 7개의 결과를 비교하므로 설치 영수증과 결속한 체인의 `dex_comparison.java_matches`는 63이어야 한다.
 
-정식판 `1.0.2-r7`은 국내형 Gen5W에서 **Native 설치 ZIP 한 개**를 사용한다. [차량 포터](../../src/kr-livepatch/dex-porter/src/main.rs)는 NEMESIS 1.17.2 이상의 `engine=exec` 규약으로 순정 앱 7개를 각각 변환한다. [Fast와 Universal](profiles-package.md)은 재현과 비교에 사용할 수 있다.
+정식판 `1.0.3-r4`는 국내형 Gen5W에서 **Native 설치 ZIP 한 개**를 사용한다. [차량 포터](../../src/kr-livepatch/dex-porter/src/main.rs)는 NEMESIS 1.17.2 이상의 `engine=exec` 규약으로 순정 앱 7개를 각각 변환한다. [Fast와 Universal](profiles-package.md)은 재현과 비교에 사용할 수 있다.
 
 | 구분 | 조립 옵션 | 설치 ZIP | `BUILD_RECEIPT.json`의 설정 |
 |---|---|---|---|
-| 정식판, 신규 `dev=off` | `--native-release` | `Danpung_1.0.2-r7_Native_Install.zip` | `build_tier=official-release`, 시험 표식 없음 |
-| 시험판, `dev=on` | `--native-test` | `Danpung_1.0.2-r7_Native_Test_Install.zip` | `build_tier=fast-test`, `test_build=true`, `native_test=true` |
+| 정식판, 신규 `dev=off` | `--native-release` | `Danpung_1.0.3-r4_Native_Install.zip` | `build_tier=official-release`, 시험 표식 없음 |
+| 시험판, `dev=on` | `--native-test` | `Danpung_1.0.3-r4_Native_Test_Install.zip` | `build_tier=fast-test`, `test_build=true`, `native_test=true` |
 
-[새 설치와 업데이트](../USER_GUIDE_KO.md#native-trial)에서 AA 6.1과 공조, 무선 CarPlay 연결 안정화는 공통 정책이다. CarPlay 공조·테마는 지원되는 와이드 전체 화면과 무선 연결일 때만 요청한다. [기본값](../../packaging/runtime/files/settings-default.conf)과 [내부 값](../../src/d-native/schema/danpung_contract.toml)을 구분한다.
+[새 설치와 업데이트](../USER_GUIDE_KO.md#native-trial)에서 AA 6.1과 무선 CarPlay 연결 안정화는 공통 정책이다. [공통 공조](climate-103.md)를 켜면 AA 공조와 무선 CarPlay의 공조·테마를 요청한다. CarPlay는 지원되는 와이드 전체 화면에서만 S2를 요청한다. [기본값](../../packaging/runtime/files/settings-default.conf)과 [내부 값](../../src/d-native/schema/danpung_contract.toml)을 구분한다.
 
 | 항목 | 두 Native 구성의 공통 사항 |
 |---|---|
-| 버전 | `package-version=1.0.2.7`, 관리 앱 75, DCore `102r7` |
+| 버전 | `package-version=1.0.3.4`, 관리 앱 80, DCore `103r4` |
 | 설치 영수증 | `package_variant=native`, `dex_engine=exec`, `fast_delta_count=0`, `native_rule_count=14` |
 | 순정 입력 | 앱별 ODEX036 안의 DEX035와 해당 기기의 부팅 의존 파일 16개 |
 | 설치 입력 | 정적 ARMv7 실행 파일, `files/dex-native/SHA256SUMS`, `V039`와 `V040` 아래 앱별 `.dnp` 한 개씩 |
@@ -50,7 +50,7 @@ Native는 일반 Fast의 `patches/*.lpd`·별칭과 Universal의 `files/porter*`
 3. [클래스 계층](../../src/kr-livepatch/dex-porter/src/hierarchy.rs)과 [레지스터 자료 흐름](../../src/kr-livepatch/dex-porter/src/deodex.rs)으로 Dalvik 최적화 명령의 원래 필드와 메서드를 복원한다. [이름 대조](../../src/kr-livepatch/dex-porter/src/link.rs)는 같은 소유 클래스와 호출 서명에서 명령·상수·예외 처리 위치를 대조한다. 짧은 지역 식별자의 차이는 명령 위치별 일대일 대응이 성립할 때만 허용한다.
 4. 대상 차량에서 읽은 명령을 비워 둔 구간에 넣고 [DEX 작성기](../../src/kr-livepatch/dex-porter/src/writer.rs)가 색인·오프셋·주석·디버그 정보와 헤더를 다시 쓴다. 순정 `dexopt` 실행 후 최적화 결과를 검사하고 재독출이 일치한 임시 파일을 출력 위치에 게시한다.
 
-직전 정식판 `1.0.1-r7`과 `1.0.2-r5`까지는 Universal과 같은 제품명 선택자를 사용했다. 여러 패키지가 같은 앱을 연이어 수정하는 구성은 검증 범위에서 제외한다.
+정식판 `1.0.1-r7`과 `1.0.2-r5`까지는 Universal과 같은 제품명 선택자를 사용했다. 여러 패키지가 같은 앱을 연이어 수정하는 구성은 검증 범위에서 제외한다.
 
 ### 1.0.2-r6 Native의 다른 펌웨어 시도
 
@@ -187,9 +187,17 @@ Android가 정해진 이름으로 호출하는 `handleMessage`와 `onCreate`는 
 
 역할 판정은 주어진 순정 입력과 편집 규칙에 대한 호환성 검사다. 전체 레지스터 재배치, 동작 변경, 외부 호출 규약 변경이나 미등록 세대의 호환성을 보장하지 않는다. 포터가 하나의 안전한 편집을 확정할 수 없으면 해당 변환을 중단한다.
 
+### 1.0.3의 순정 음성인식 상태 판정
+
+CarPlay 음악 표시를 제어할 때 순정 음성인식의 시작·종료를 같은 상태 저장 지점에서 관찰한다. DiPO에는 같은 명령 배열로 서로 다른 참·거짓 값을 저장하는 메서드가 여러 개 있다. [역할 판정](../../src/kr-livepatch/dex-porter/src/roles/media.rs)은 단풍이 호출하는 순정 조회 함수 `it()Z`가 실제로 읽어 반환하는 필드를 먼저 확인한다. 그 필드에 자신의 인자를 저장하는 메서드가 한 개여야 한다. 같은 순정 오디오 리스너의 시작·종료 콜백과 서비스의 별도 정수 이벤트 처리 경로 모두 해당 함수를 호출해야 한다.
+
+검증한 두 세대에서 서비스의 별도 호출은 Kakao i 종료 처리다. 조회 API나 호출 관계가 바뀌고 근거가 부족해지면 설치 포터가 해당 규칙을 거부한다. [회귀 시험](../../src/kr-livepatch/dex-porter/src/roles/tests.rs)은 저장 함수가 이름을 바꾼 경우와 이전 이름을 가진 다른 함수, 중복 저장자, 다른 필드와 레지스터, 시작·종료·별도 경로 중 하나가 다른 함수를 부르는 경우를 구분한다.
+
 ### 일곱 앱의 패치 지점 대조
 
-한 조합의 편집 지점은 PhoneProjection 24개와 나머지 여섯 앱 185개다. 여섯 앱의 9개 조합에서 총 1,665건 중 영문자 1~3자 이름이 붙은 521건을 따로 검사한다. 이 숫자는 같은 함수가 여러 순정 조합에 나타나는 경우를 포함한다. r2에서 구분이 어려웠던 23건은 DiPO 시간 신호 두 개씩 9조합과 iAP2 거부 알림 한 개씩 V040 5조합이다.
+정식 `1.0.3-r4`의 두 세대 규칙은 각각 **222개** 순정 메서드를 편집한다. 세대별로 GPM 79개, DiPO 88개, 내비 11개, iAP2 11개, PhoneProjection 24개, Bluetooth 7개, BtSettings 2개다. 두 세대 합계 444건에는 같은 역할의 메서드가 세대마다 한 번씩 포함된다. 신규 클래스는 세대별로 427개다. [관리 훅 명세](modifications/README.md)의 조각 수와 [신규 클래스 수](../CHANGELOG_KO.md#앱별-포터-신규-클래스-수)는 별도 지표다.
+
+`1.0.2-r5`에서 역할 판정을 점검한 기록은 PhoneProjection 24개와 나머지 여섯 앱 185개를 기준으로 한다. 여섯 앱의 9개 조합에서 총 1,665건 중 영문자 1~3자 이름이 붙은 521건을 따로 검사했다. `1.0.2-r2`에서 구분이 어려웠던 23건은 DiPO 시간 신호 두 개씩 9조합과 iAP2 거부 알림 한 개씩 V040 5조합이다.
 
 `tools` 기능으로 만든 호스트 포터는 [접근 기록](../../src/kr-livepatch/dex-porter/src/audit.rs)을 출력한다. `$stock`은 한 차량에서 함께 확보한 `system` 디렉터리, `$rules`는 같은 세대의 `files/dex-native/V039` 또는 `V040` 디렉터리, `$work`는 빈 작업 폴더로 지정한다.
 
@@ -215,7 +223,7 @@ done
 
 [이름 변경 시험](../../src/kr-livepatch/dex-porter/src/replay.rs)은 정규화한 DEX를 메모리에서 읽고, 각 함수의 이름과 직접 호출부를 함께 바꿔 전체 편집 지점의 선택을 대조한다. 한 앱의 이름을 한꺼번에 바꾼 뒤에는 DEX를 다시 만들고 읽어서 이전 참조가 남았거나 대상 함수가 빠졌는지도 검사한다. 각 `rename` 행에는 원래 함수, 시험용 이름, 직접 호출 수가 들어간다. 마지막 `verified` 행은 전체 편집 수, 변경 수, 호출 수, 일괄 변경 결과의 SHA-256 순서다. 원본 파일은 그대로 두며, 시험용 DEX는 디스크에 기록하지 않는다.
 
-[본문 변경 시험](../../src/kr-livepatch/dex-porter/src/replay/drift.rs)은 명령 형식 정보가 있고 짧은 이름을 쓰는 편집 함수에 같은 이름 변경을 적용하고, 명령 형식 변경·진입 로그 추가·두 변형을 합친 경우를 각각 확인한다. 로그 인수를 잘못 연결한 반례가 통과하면 실패한다. 한 앱에서 대상 함수를 모두 바꾼 뒤에는 출력 DEX를 다시 읽어 삽입했던 로그가 남았는지 확인한다. 각 `drift` 행에는 역할 번호, 원래 함수, 새 이름, 명령 변경 종류와 호출 수가 들어간다. 마지막 `verified` 행은 함수 수, 정상 통과 수, 잘못된 로그 거부 수 순서다. 9개 조합에서 이 명령으로 검사하는 짧은 이름의 편집 함수는 여섯 앱 521건과 PhoneProjection 27건이다. 긴 이름과 편집하지 않는 조회 함수, 필드 자체의 이름 변경은 이 수에 들어가지 않는다. V039의 iAP2는 대상 함수 이름이 길어 이 명령에서는 0건이다.
+[본문 변경 시험](../../src/kr-livepatch/dex-porter/src/replay/drift.rs)은 명령 형식 정보가 있고 짧은 이름을 쓰는 편집 함수에 같은 이름 변경을 적용하고, 명령 형식 변경·진입 로그 추가·두 변형을 합친 경우를 각각 확인한다. 로그 인수를 잘못 연결한 반례가 통과하면 실패한다. 한 앱에서 대상 함수를 모두 바꾼 뒤에는 출력 DEX를 다시 읽어 삽입했던 로그가 남았는지 확인한다. 각 `drift` 행에는 역할 번호, 원래 함수, 새 이름, 명령 변경 종류와 호출 수가 들어간다. 마지막 `verified` 행은 함수 수, 정상 통과 수, 잘못된 로그 거부 수 순서다. `1.0.2-r5` 당시 9개 조합에서 이 명령으로 검사한 짧은 이름의 편집 함수는 여섯 앱 521건과 PhoneProjection 27건이다. 긴 이름과 편집하지 않는 조회 함수, 필드 자체의 이름 변경은 이 수에 들어가지 않는다. V039의 iAP2는 대상 함수 이름이 길어 이 명령에서는 0건이다.
 
 [PC 검사](../../tools/port_neev040_reflection.py)는 네 조회 함수의 반환 경로를 독립적으로 추적한다. [Rust 시험](../../src/kr-livepatch/dex-porter/src/phone/tests.rs)에는 이름 교환, 중복 후보, 비정상 반환과 참조 혼선이 포함된다. 원본 기기의 [검증·호환·미확인 판정](profiles-package.md)은 별도로 확인한다. 이 호스트 명령들은 차량에 설치하는 실행 파일에서 제외된다.
 

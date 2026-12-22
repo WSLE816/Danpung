@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import time
 
+from tools.d_native.guest import guest_environment
+
 from .carplay_guest_fixture import digest, stage
 
 
@@ -32,8 +34,9 @@ def check_rejected_packet(archive, reply):
                   "--proc", "/proc", "--dev-bind", "/dev", "/dev", "--bind", root / "data", "/data",
                   "--bind", output, output, "--chdir", output, "--", "bash", "-ec", setup, "iap2",
                   qemu, "-L", work / "root"]
+        env = guest_environment()
         runner = work / "packet-test/host"
-        subprocess.run([*prefix, runner, "locate"], check=True, timeout=25)
+        subprocess.run([*prefix, runner, "locate"], env=env, check=True, timeout=25)
         symbols = (output / "observer.bin").read_bytes()
         addresses = [address & ~1 for address in struct.unpack("<5I", symbols)]
         if len(set(addresses)) != len(addresses):
@@ -41,7 +44,7 @@ def check_rejected_packet(archive, reply):
         (files / "danpung-theme.gate").write_text(f"1 1 0 {int(time.monotonic())} 1\n", encoding="ascii")
         ranges = ",".join(f"{address:#x}+2" for address in addresses)
         subprocess.run([*prefix, "-d", "exec,nochain", "-dfilter", ranges, "-D", "events",
-                        runner, "refuse"], check=True, timeout=25)
+                        runner, "refuse"], env=env, check=True, timeout=25)
         if symbols != (output / "observer.bin").read_bytes():
             raise AssertionError("심벌 위치 확인과 실제 재생의 적재 배치가 다름")
         if (files / "danpung-theme.req").read_bytes() != b"1 1 0 6\n":

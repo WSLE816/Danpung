@@ -877,7 +877,9 @@ public final class VehicleStateTest {
 
             // 5. Session records (danpung-cpc.{admit,info,setup,streams,diplay,vs}) preservation & .prev rotation!
             CpLayoutDiag.sessionStarted(1, null);
+            check(CpLayoutDiag.wirelessSession(), "active wireless lifecycle");
             CpLayoutDiag.sessionEnded(1, null, 0L, 1, 0);
+            check(!CpLayoutDiag.wirelessSession(), "stale S2 cannot hide the next panel");
             VsChannel.endSession(sharedState, lanes);
 
             String[] recordNames = {
@@ -987,6 +989,330 @@ public final class VehicleStateTest {
         return (Map<Object, Object>) OpackCodec.decode((byte[]) outer.get("pluginData"));
     }
 
+    /** Real OPACK requests against the opt-in page, using the same vehicle fixture as periodic telemetry. */
+    static void testDemoPage(File tempRoot) throws Exception {
+        final String property = "persist.danpung.cp.demo";
+        String saved = android.os.SystemProperties.get(property);
+        String variant = VehicleState.variant;
+        int width = DanpungClimate.projectionWidthPx;
+        try {
+            VehicleState.variant = "DBX";
+            android.os.SystemProperties.set(property, "1");
+            check(new VehicleState(QUIET, true, false, CpClimateCatalog.DEFAULT, 127, 73).demo == null, "S1 has no demo");
+            android.os.SystemProperties.set(DanpungClimate.PROP_THEME, "1");
+            check(new VehicleState(QUIET, true, true, CpClimateCatalog.DEFAULT, 127, 73).demo == null, "theme-only omits demo");
+            DanpungClimate.projectionWidthPx = 1280;
+            check(new VehicleState(QUIET, true, false, CpClimateCatalog.DEFAULT, 127, 73).demo == null, "split never has demo");
+            DanpungClimate.projectionWidthPx = 1920;
+            android.os.SystemProperties.set(property, "0");
+            VehicleState old = new VehicleState(QUIET, true, false, CpClimateCatalog.DEFAULT, 127, 73);
+            check(old.demo == null && !old.values.containsKey(777L), "default disabled");
+            android.os.SystemProperties.set(property, "bad");
+            check(new VehicleState(QUIET, true, false, CpClimateCatalog.DEFAULT, 127, 73).demo == null, "malformed property stays off");
+            android.os.SystemProperties.set(property, "1");
+            check(VehicleState.map(sendOp(old, "controlRequest", VehicleState.dict(778L, null))
+                    .get("errors")).containsKey(778L), "a prior regular session never serves demo data");
+            check(new VehicleState(QUIET, true, false).demo == null,
+                    "requested DBX with no negotiated S2 grant must never publish the demo");
+            testDemoAdmission(tempRoot);
+            final List<String> trace = new ArrayList<String>();
+            final VehicleState s = new VehicleState(new VsChannel.Log() {
+                public void log(String m) {
+                    if (m.startsWith("cpvehicle ")) trace.add(m);
+                }
+            }, true, false, CpClimateCatalog.DEFAULT, 127, 73);
+            check(s.demo != null && "테크데모입니다.".equals(s.values.get(1292L)), "S2 enabled");
+            check("IONIQ 5".equals(s.values.get(1283L)) && "2022 · Long Range".equals(s.values.get(1284L)),
+                    "the real model and trim are displayed on first access");
+            check(old.demo == null, "the old session stays unchanged");
+            Map<Long, Map<Object, Object>> chars = collectCharacteristics(configAccessories(s));
+            check(chars.containsKey(777L) && chars.containsKey(1324L) && chars.containsKey(1332L), "demo schema");
+            check("DBX".equals(chars.get(770L).get("initialValue")), "keep the approved theme variant");
+            check("car.fill".equals(s.values.get(1286L)), "safe prefetch symbol");
+            s.car = new VehicleState.Car() {
+                public void phoneWrote(VehicleState v, Map<Long, Object> sent, Map<Long, Object> now) {
+                    throw new AssertionError("demo command reached a physical control");
+                }
+            };
+            check("3D 보기 · 3D View".equals(s.values.get(1355L)) && chars.containsKey(CpDemoPage.VIEW),
+                    "3D View is a dedicated Vehicle button");
+            testViewButton(s, trace);
+            sendOp(s,"registerRequest", Arrays.asList(1284L, 1286L, 1316L, 1324L, 1332L));
+            sendOp(s, "writeRequest", VehicleState.dict(1316L, 1L));
+            check(s.demo.advance(true).isEmpty(), "cannot animate without resources");
+            check(s.demo.summary().endsWith(" 1") && String.valueOf(s.values.get(1284L)).contains("3D View"),
+                    "separate missing archive from a missing subscription");
+            check(VehicleState.map(sendOp(s, "controlRequest", VehicleState.dict(778L, 1L))
+                    .get("errors")).containsKey(778L), "image request has no parameters");
+            Map<Object, Object> answer = sendOp(s, "controlRequest", VehicleState.dict(778L, null));
+            byte[] data = (byte[]) VehicleState.map(VehicleState.map(answer.get("values")).get(778L)).get("imageArchive");
+            check(data.length < 32768 && data.length > 16384 && data[0] == 'P' && data[1] == 'K',
+                    "archive within limit across multiple VS frames");
+            check(Arrays.equals(data, expectedImages), "archive survives OPACK roundtrip");
+            check(trace.contains("cpvehicle v=1 ev=1 lane=0 kind=1 flags=0"), "configuration request");
+            check(trace.contains("cpvehicle v=1 ev=2 lane=0 kind=2 flags=0"), "symbol subscription");
+            check(trace.contains("cpvehicle v=1 ev=3 lane=0 kind=5 flags=0"), "image reply ready");
+            check(trace.contains("cpvehicle v=1 ev=4 lane=0 kind=1 flags=0"), "button request");
+            int beforeHints = trace.size();
+            Map<Object, Object> input = VehicleState.dict("command", "requestUI", "values",
+                    VehicleState.dict("url", "https://example.invalid/punchThroughUI"));
+            byte[] wire = VehicleState.wrap(input);
+            for (int n = 0; n < 10; n++)
+                check(s.handle(VehicleState.HIGH, wire).isEmpty(), "observation never handles a UI command");
+            check(trace.size() == beforeHints + 1
+                    && trace.contains("cpvehicle v=1 ev=6 lane=1 kind=0 flags=72"),
+                    "no value scanning and no repeated records");
+            check(s.handle(VehicleState.HIGH, VehicleState.wrap(VehicleState.dict("command", "unknown",
+                    "values", Arrays.asList(VehicleState.dict("punchThroughUI",
+                    VehicleState.dict("punchThroughIdentifier", "secret")))))).isEmpty(), "named hint is read only");
+            check(trace.contains("cpvehicle v=1 ev=5 lane=1 kind=0 flags=6"),
+                    "unknown presentation metadata is not an accepted action");
+            String[] masks = s.demo.summary().trim().split(" ");
+            check(masks.length == 3 && (Integer.parseInt(masks[0]) & (1 << 11)) != 0
+                    && (Integer.parseInt(masks[0]) & (1 << 16)) != 0
+                    && Integer.parseInt(masks[1]) == ((72 | 6) << 8)
+                    && "1".equals(masks[2]), "session records local 3D and named hints on separate lanes");
+            for (String line : trace) check(line.matches("cpvehicle v=1 ev=[1-8] lane=[01] kind=[0-7] flags=[0-9]{1,3}"),
+                    "never log remote content");
+            check(VehicleState.map(sendOp(s, "controlRequest", VehicleState.dict(778L, null))
+                    .get("errors")).containsKey(778L), "bounded fetch retries");
+            for (Object v : new Object[]{Boolean.TRUE, "1", -1L, 0L, 2L}) {
+                Map<Object, Object> bad = sendOp(s, "writeRequest", VehicleState.dict(1316L, v));
+                check(Long.valueOf(VehicleState.NO_VALUE).equals(VehicleState.map(bad.get("errors")).get(1316L)),
+                        "only PerformAction accepted");
+            }
+            check(s.demo.advance(true).isEmpty(), "no queued invalid controls");
+            sendOp(s, "writeRequest", VehicleState.dict(1316L, 1L));
+            s.demo.advance(false);
+            check(s.demo.advance(true).isEmpty() && (CpDemoData.SYMBOL + "0").equals(s.values.get(1286L)),
+                    "no delayed start after moving");
+            sendOp(s, "writeRequest", VehicleState.dict(1316L, 1L));
+            for (int i = 1; i <= CpDemoData.VIEWS; ++i) {
+                List<VehicleState.Out> tick = s.demo.advance(true);
+                check(tick.size() == 1 && tick.get(0).message.length < 256, "one URI update per frame");
+                check((CpDemoData.SYMBOL + i % CpDemoData.VIEWS).equals(s.values.get(1286L)), "turn sequence");
+            }
+            check(s.demo.advance(true).isEmpty(), "one revolution only");
+            sendOp(s, "writeRequest", VehicleState.dict(1316L, 1L));
+            sendOp(s, "writeRequest", VehicleState.dict(1316L, 1L));
+            check(s.demo.advance(true).isEmpty(), "repeat press cancels a turn");
+            sendOp(s, "writeRequest", VehicleState.dict(1324L, 1L));
+            check(!s.demo.advance(true).isEmpty() && s.demo.advance(true).isEmpty(), "single step");
+            sendOp(s, "writeRequest", VehicleState.dict(1332L, 1L));
+            check(!s.demo.advance(true).isEmpty() && (CpDemoData.SYMBOL + "0").equals(s.values.get(1286L)),
+                    "reset to front three quarters");
+            sendOp(s, "writeRequest", VehicleState.dict(1316L, 1L));
+            s.demo.advance(true);
+            s.demo.advance(false);
+            check(s.demo.advance(true).isEmpty(), "leaving P cancels remaining samples");
+            check(Long.valueOf(0L).equals(s.values.get(1316L)), "button rearms");
+            check(!new VehicleState(QUIET, true, false, CpClimateCatalog.DEFAULT, 127, 73).demo.hasArchive(), "no previous phone archive");
+            android.os.SystemProperties.set(property, "0");
+            check(Long.valueOf(VehicleState.NO_VALUE).equals(VehicleState.map(sendOp(s,"writeRequest",
+                    VehicleState.dict(1316L, 1L)).get("errors")).get(1316L)), "disabled mid-session");
+            check(s.demo.advance(true).isEmpty(), "disabled action not queued");
+            VehicleState regular = new VehicleState(QUIET, true, false, CpClimateCatalog.DEFAULT, 127, 73);
+            check(regular.demo == null && !regular.values.containsKey(CpDemoPage.IMAGE)
+                    && !regular.values.containsKey(CpDemoPage.NEXT), "regular session still intact");
+            check(VehicleState.same(configAccessories(old), configAccessories(regular)),
+                    "regular description is unchanged after demo requests");
+        } finally {
+            VehicleState.variant = variant;
+            DanpungClimate.projectionWidthPx = width;
+            android.os.SystemProperties.set(property, saved);
+            android.os.SystemProperties.set(DanpungClimate.PROP_THEME, "0");
+        }
+    }
+
+    static void testViewButton(VehicleState session, List<String> trace) {
+        long view = CpDemoPage.VIEW;
+        Map<Object, Object> values = VehicleState.dict(view, 1L);
+        int previous = session.sessionGen;
+        try {
+            session.sessionGen = VsChannel.sessionGen;
+            for (String kind : Arrays.asList("configRequest", "registerRequest", "readRequest", "controlRequest")) {
+                List<VehicleState.Out> replies = session.handle(0, VehicleState.wrap(VehicleState.dict(
+                        "command", kind, "values", values, "transactionID", 33L)));
+                for (VehicleState.Out reply : replies) check(reply.viewClick < 0, "no implicit action: " + kind);
+            }
+            for (Object bad : new Object[]{Boolean.TRUE, 0L, 2L, -1L, "1", null}) {
+                VehicleState.Out reply = session.handle(0, VehicleState.wrap(VehicleState.dict(
+                        "command", "writeRequest", "transactionID", 34L,
+                        "values", VehicleState.dict(view, bad)))).get(0);
+                check(reply.viewClick < 0, "only integer press opens the viewer");
+            }
+            check(session.handle(0, VehicleState.wrap(VehicleState.dict("command", "writeRequest",
+                    "values", values))).get(0).viewClick < 0, "no transaction, no action");
+            check(session.handle(0, VehicleState.wrap(VehicleState.dict("command", "writeRequest",
+                    "transactionID", 35L, "values", VehicleState.dict(view, 1L, 548L, 1L))))
+                    .get(0).viewClick < 0, "reject whole mixed transaction");
+            byte[] write = VehicleState.wrap(VehicleState.dict("command", "writeRequest",
+                    "transactionID", 36L, "values", values));
+            session.sessionGen--;
+            check(session.handle(0, write).get(0).viewClick < 0, "stale generation");
+            session.sessionGen++;
+            List<VehicleState.Out> replies = session.handle(0, write);
+            check(replies.get(0).viewClick >= 0, "explicit action bound to its response without image subscription");
+            for (int i = 1; i < replies.size(); i++) check(replies.get(i).viewClick < 0, "notify is inert");
+            session.demo.viewSent(null, replies.get(0), false);
+            check(replies.get(0).viewClick < 0, "failed delivery consumes the action");
+            check(session.handle(0, write).get(0).viewClick < 0, "no retry after a lost response");
+            check(session.handle(1, VehicleState.wrap(VehicleState.dict("command", "writeRequest",
+                    "transactionID", 37L, "values", values))).get(0).viewClick < 0, "debounce across lanes");
+            check(trace.contains("cpvehicle v=1 ev=4 lane=0 kind=4 flags=0"), "3D button observed separately");
+            check(session.demo.advance(true).isEmpty(), "viewer never rotates phone symbols");
+        } finally {
+            session.sessionGen = previous;
+        }
+    }
+
+    static void testDemoAdmission(File tempRoot) throws Exception {
+        final int layout = Integer.MAX_VALUE;
+        final int grant = 0x81234567;
+        try (HostDCarPlayBridgeTest.KeyRingHandle slots =
+                HostDCarPlayBridgeTest.installKeyRingForTest(new File(tempRoot, "demo-session"), layout)) {
+            VehicleState[] shared = new VehicleState[1];
+            VsChannel[] lanes = new VsChannel[2];
+            for (int i = 0; i < 2; ++i) lanes[i] = new VsChannel(i, tempRoot, QUIET, shared, lanes);
+            slots.nativeSession = grant;
+            slots.demoGrant = grant;
+            slots.legacyVs = true;
+            byte[] legacy = lanes[0].readKeys();
+            check(legacy.length == 76 && slots.takes(0) == 1, "old bridge consumes once, grants no demo");
+            slots.legacyVs = false;
+            VehicleState first = null;
+            for (int i = 0; i < 2; ++i) {
+                slots.rearmLane(i);
+                byte[] record = lanes[i].readKeys();
+                check(record.length == 84 && VsChannel.be32(record, 76) == grant
+                        && VsChannel.be32(record, 80) == grant, "native generation preserved");
+                check(Arrays.equals(Arrays.copyOfRange(record, 8, 72), slots.laneKey(i)),
+                        "the optional grant leaves VS key bytes intact");
+                check(record[72] == -1 && record[73] == -1 && record[74] == -1 && record[75] == 127,
+                        "all layout bits and unsigned layout+1 preserved");
+                VehicleState current = lanes[i].openSession(null, layout, VsChannel.be32(record, 76), VsChannel.be32(record, 80));
+                check(current.demo != null && (i == 0 || current == first), "same session shares the demo");
+                first = current;
+            }
+            VehicleState next = lanes[0].openSession(null, layout, grant + 1);
+            check(first != next && next.demo != null, "next phone receives independent demo");
+            slots.demoGrant = 0;
+            slots.rearmLane(1);
+            byte[] regular = lanes[1].readKeys();
+            check(regular.length == 84 && VsChannel.be32(regular, 76) == 0 && VsChannel.be32(regular, 80) == grant,
+                    "no demo grant still identifies the volume session");
+            VehicleState downgraded = lanes[1].openSession(null, layout, 0, grant);
+            check(downgraded != next && downgraded.demo == null,
+                    "an unapproved lane never joins an older demo even with identical layout");
+            VehicleState foreign = lanes[0].openSession(null, layout, 0, grant + 2);
+            check(foreign != downgraded && foreign.nativeSession == grant + 2, "fixed layout never joins another phone");
+            slots.demoGrant = grant + 1;
+            slots.rearmLane(0);
+            byte[] wrong = lanes[0].readKeys();
+            check(VsChannel.be32(wrong, 76) == 0 && VsChannel.be32(wrong, 80) == grant, "mixed session rejected");
+            VsChannel.endSession(shared, lanes);
+        }
+    }
+
+    private static List<VehicleState.Out> volumeRequest(VehicleState session, String command, Long... ids) {
+        return session.handle(VehicleState.NORMAL, VehicleState.wrap(VehicleState.dict(
+                "command", command, "transactionID", 71L, "values", Arrays.asList(ids))));
+    }
+
+    /** Use the two live loopback peers. Registering an iid is distinct from sending its current value. */
+    private static void testMediaReadiness(VehicleState session, VsChannel[] lanes, PhoneStream normal,
+            PhoneStream high, CpVehicleTelemetry.Readings[] readings) throws IOException {
+        final long media = CpVehicleTelemetry.MEDIA_VOLUME;
+        CpVehicleTelemetry.Readings initial = readings[0];
+        check(session.mediaLane == -1 && !session.mediaReady(), "no volume before subscription");
+        List<VehicleState.Out> system = volumeRequest(session, "registerRequest", 2306L, 2309L);
+        check(system.size() == 1 && !system.get(0).mediaVolume, "system and mute cannot stand in for media");
+        lanes[0].deliver(session, system);
+        Map<Object,Object> reply = decodeAsyncPluginBody(normal.readPackage());
+        check(VehicleState.map(reply.get("values")).containsKey(2306L) && !session.mediaReady(),
+                "only system volume delivered");
+        List<VehicleState.Out> read = volumeRequest(session, "readRequest", media);
+        check(!read.get(0).mediaVolume, "readResponse cannot grant a volume subscription");
+        lanes[0].deliver(session, read);
+        reply = decodeAsyncPluginBody(normal.readPackage());
+        check(VehicleState.map(reply.get("values")).containsKey(media) && session.mediaLane == -1
+                && !session.mediaReady(), "media value alone cannot replace registration");
+
+        readings[0] = new CpVehicleTelemetry.Readings(38, 80, 400, 45, -1, false);
+        List<VehicleState.Out> noValue = volumeRequest(session, "registerRequest", media);
+        check(!noValue.get(0).mediaVolume, "NO_VALUE has no media payload");
+        lanes[0].deliver(session, noValue);
+        reply = decodeAsyncPluginBody(normal.readPackage());
+        check(Long.valueOf(VehicleState.NO_VALUE).equals(VehicleState.map(reply.get("errors")).get(media))
+                && session.mediaLane == -1 && !session.mediaReady(), "NO_VALUE keeps stock indication");
+        readings[0] = initial;
+        List<VehicleState.Out> recovered = CpVehicleTelemetry.refresh(session);
+        check(recovered.size() == 1 && recovered.get(0).mediaVolume && !session.mediaReady(),
+                "measured after NO_VALUE, still waiting for delivery");
+        lanes[0].deliver(session, recovered);
+        reply = decodeAsyncPluginBody(high.readPackage());
+        check("updateNotify".equals(reply.get("command"))
+                && Long.valueOf(70).equals(VehicleState.map(reply.get("values")).get(media))
+                && session.mediaLane == 1 && session.mediaReady() && lanes[1].mediaPeer(session),
+                "high lane delivered recovered media volume");
+        List<VehicleState.Out> registration = volumeRequest(session, "registerRequest", media);
+        check(registration.size() == 1 && registration.get(0).mediaVolume, "media in registerResponse");
+        lanes[0].deliver(session, registration);
+        reply = decodeAsyncPluginBody(normal.readPackage());
+        check("registerResponse".equals(reply.get("command"))
+                && Long.valueOf(70).equals(VehicleState.map(reply.get("values")).get(media))
+                && session.mediaLane == 0 && session.mediaReady() && lanes[0].mediaPeer(session),
+                "normal lane delivered registration");
+        VehicleState stale = new VehicleState(QUIET, true, false);
+        stale.sessionGen = session.sessionGen;
+        List<VehicleState.Out> foreign = volumeRequest(stale, "registerRequest", media);
+        lanes[0].deliver(stale, foreign);
+        check(stale.mediaLane == -1 && !stale.mediaReady() && !lanes[0].mediaPeer(stale),
+                "same generation counter on another object cannot use a current socket");
+        check(session.mediaReady() && session.mediaLane == 0, "stale write cannot change live subscription");
+        readings[0] = CpVehicleTelemetry.Readings.of(38, 80, 400, 45, null, false);
+        lanes[0].deliver(session, volumeRequest(session, "readRequest", media));
+        reply = decodeAsyncPluginBody(normal.readPackage());
+        check(Long.valueOf(VehicleState.NO_VALUE).equals(VehicleState.map(reply.get("errors")).get(media))
+                && session.mediaLane == -1 && !session.mediaReady(), "read-time sample loss clears delivery");
+        readings[0] = initial;
+        lanes[0].deliver(session, volumeRequest(session, "readRequest", media));
+        reply = decodeAsyncPluginBody(normal.readPackage());
+        check(Long.valueOf(70).equals(VehicleState.map(reply.get("values")).get(media))
+                && !session.mediaReady(), "a read after loss never revives a previous registration");
+    }
+
+    private static void testMediaDisconnect(VehicleState session, VehicleState[] shared, VsChannel[] lanes,
+            PhoneStream normal, PhoneStream high, CpVehicleTelemetry.Readings[] readings) throws Exception {
+        check(session.mediaLane == 1 && session.mediaReady() && lanes[1].mediaPeer(session),
+                "the most recent successful media update used HIGH");
+        high.close();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (lanes[1].isOpen() && System.nanoTime() < deadline) Thread.sleep(5);
+        check(!lanes[1].mediaPeer(session) && lanes[0].mediaPeer(session),
+                "losing the acknowledged socket does not implicitly transfer delivery");
+        readings[0] = new CpVehicleTelemetry.Readings(28, 73, 355, 50, 67, false);
+        lanes[1].deliver(session, CpVehicleTelemetry.refresh(session));
+        Map<Object,Object> reply = decodeAsyncPluginBody(normal.readPackage());
+        check(Long.valueOf(67).equals(VehicleState.map(reply.get("values")).get(2317L))
+                && session.mediaLane == 0 && session.mediaReady() && lanes[0].mediaPeer(session),
+                "only a successful fallback delivery transfers readiness");
+        readings[0] = CpVehicleTelemetry.Readings.EMPTY;
+        CpVehicleTelemetry.refresh(session);
+        check(!session.mediaReady(), "an unavailable measurement revokes readiness");
+        readings[0] = new CpVehicleTelemetry.Readings(28, 73, 355, 50, 65, false);
+        List<VehicleState.Out> restored = CpVehicleTelemetry.refresh(session);
+        check(!session.mediaReady(), "a new reading cannot reuse the old successful delivery");
+        lanes[0].deliver(session, restored);
+        decodeAsyncPluginBody(normal.readPackage());
+        check(session.mediaReady() && lanes[0].mediaPeer(session), "new delivered value restores readiness");
+        VsChannel.endSession(shared, lanes);
+        check(shared[0] == null && !lanes[0].mediaPeer(session) && !lanes[1].mediaPeer(session),
+                "teardown revokes both sockets");
+        VehicleState next = new VehicleState(QUIET, true, false);
+        check(next.mediaLane == -1 && !next.mediaReady(), "a new session inherits no media state");
+    }
+
     @SuppressWarnings("unchecked")
     static void testPeriodicTelemetryViaDCoreDeliver() throws Exception {
         File tempRoot = Files.createTempDirectory("vs-periodic-telem-").toFile();
@@ -1058,6 +1384,8 @@ public final class VehicleStateTest {
             android.os.SystemProperties.set(DanpungClimate.PROP_THEME, "0");
             android.os.SystemProperties.set("persist.danpung.cp.vehicle", "1");
 
+            testDemoPage(tempRoot);
+            sourceReads[0] = 0;
             int packedLayout = (127 << 22) | CpClimateCatalog.ALL;
             keyRing = HostDCarPlayBridgeTest.installKeyRingForTest(new File(tempRoot, "bridge"), packedLayout);
 
@@ -1089,6 +1417,7 @@ public final class VehicleStateTest {
                 lane1.sendPackage(VsChannel.SYNC, 0, 0x20L, new byte[0]);
                 check(VsChannel.be32(lane1.readPackage(), 4) == VsChannel.REPLY, "lane1 SYNC/REPLY");
                 check(sharedState[0] != null && sharedState[0].car == client, "session bound to DCoreClimateClient");
+                testMediaReadiness(sharedState[0], lanes, lane0, lane1, current);
 
                 List<Long> followed = Arrays.asList(
                         1308L, 1538L, 1541L, 1542L, 1543L, 1794L, 1795L, 1796L, 2306L, 2309L, 2317L);
@@ -1200,6 +1529,7 @@ public final class VehicleStateTest {
                 check(Long.valueOf(73L).equals(OpackCodec.asLong(valsReset.get(1538L)))
                         && Long.valueOf(355L).equals(OpackCodec.asLong(valsReset.get(1541L))),
                         "deliver after run() finally pushed refreshed telemetry");
+                testMediaDisconnect(sharedState[0], sharedState, lanes, lane0, lane1, current);
             }
         } finally {
             VsChannel.endSession(sharedState, lanes);
@@ -1368,7 +1698,80 @@ public final class VehicleStateTest {
         }
     }
 
+    private static void audioTelemetry() {
+        android.content.Context previous = DanpungClimate.application;
+        CpVehicleTelemetry.Source previousSource = CpVehicleTelemetry.testSource;
+        try {
+            CpVehicleTelemetry.testSource = null;
+            final class Volume extends android.media.AudioManager {
+                int[] calls = new int[12], maxima = new int[12], values = new int[12];
+                public int getStreamMaxVolume(int stream) {
+                    calls[stream]++;
+                    if (maxima[stream] < 0) throw new UnsupportedOperationException();
+                    return maxima[stream];
+                }
+                public int getStreamVolume(int stream) { return values[stream]; }
+            }
+            final Volume audio = new Volume();
+            DanpungClimate.application = new android.content.Context() {
+                public Object getSystemService(String name) { return "audio".equals(name) ? audio : null; }
+            };
+            audio.maxima[1] = -1;
+            audio.maxima[3] = 30;
+            audio.values[3] = 8;
+            Map<Long, Object> sample = CpVehicleTelemetry.collect();
+            check(Long.valueOf(27).equals(sample.get(2317L)) && sample.get(2317L).equals(sample.get(2306L))
+                    && Boolean.FALSE.equals(sample.get(2309L)), "one measurement backs both volume characteristics");
+            check(audio.calls[1] == 1 && audio.calls[11] == 1 && audio.calls[3] == 1, "no duplicate STREAM_MUSIC read");
+            audio.maxima[11] = 20;
+            audio.values[11] = 0;
+            audio.values[3] = 31;
+            sample = CpVehicleTelemetry.collect();
+            check(Long.valueOf(100).equals(sample.get(2317L)) && Long.valueOf(0).equals(sample.get(2306L))
+                    && Boolean.TRUE.equals(sample.get(2309L)), "separate stream and system mute");
+            audio.maxima[1] = 1000;
+            audio.values[1] = 1;
+            audio.values[3] = -1;
+            sample = CpVehicleTelemetry.collect();
+            check(!sample.containsKey(2317L) && Long.valueOf(0).equals(sample.get(2306L))
+                    && Boolean.FALSE.equals(sample.get(2309L)), "rounded zero does not imply mute, media unknown");
+            check(audio.calls[11] == 2 && audio.calls[3] == 3, "first valid system source wins");
+            audio.maxima[1] = audio.maxima[11] = audio.maxima[3] = 0;
+            sample = CpVehicleTelemetry.collect();
+            check(!sample.containsKey(2306L) && !sample.containsKey(2309L) && !sample.containsKey(2317L),
+                    "a missing source never fabricates a zero volume");
+        } finally {
+            DanpungClimate.application = previous;
+            CpVehicleTelemetry.resetForTest();
+            CpVehicleTelemetry.testSource = previousSource;
+        }
+    }
+
+    private static byte[] expectedImages;
+
     public static void main(String[] args) throws Exception {
+        System.load(args[0]);
+        expectedImages = Files.readAllBytes(new File(args[1]).toPath());
+        check(CpDemoData.archive(0) == null, "no session cannot request images");
+        check(!kr.danpung.dnative.DCarPlayBridge.demoArchive(1, new byte[3]), "short archive output");
+        check(!kr.danpung.dnative.DCarPlayBridge.demoArchive(1, new byte[32768]), "oversized archive output");
+        // Native table tests cover every feature mask and both arrival orders.
+        // The Java lifecycle is a veto, independent of log availability.
+        CpLayoutDiag.reset();
+        check(!CpLayoutDiag.wirelessSession(), "no session");
+        CpLayoutDiag.sessionStarted(2, null);
+        check(!CpLayoutDiag.wirelessSession(), "wired");
+        CpLayoutDiag.sessionEnded(2, null);
+        CpLayoutDiag.sessionStarted(1, null);
+        check(CpLayoutDiag.wirelessSession(), "wireless without diagnostic files");
+        CpLayoutDiag.noteConnectionError();
+        check(!CpLayoutDiag.wirelessSession(), "connection failure");
+        CpLayoutDiag.sessionEnded(1, null);
+        CpLayoutDiag.sessionStarted(1, null);
+        CpLayoutDiag.markGuardTripped();
+        check(!CpLayoutDiag.wirelessSession(), "startup fuse");
+        CpLayoutDiag.reset();
+        audioTelemetry();
         testVsTemperatureLayoutKeys();
         testLegsDiagnostics();
         testBrandingAndSchema();

@@ -33,6 +33,8 @@ pub mod link_worker;
 #[cfg(target_os = "android")]
 mod arm;
 pub mod nav_audio;
+#[cfg(any(target_os = "android", test))]
+mod panel;
 pub mod policy;
 pub mod policy_mailbox;
 #[cfg(any(target_os = "android", test))]
@@ -438,7 +440,12 @@ unsafe extern "system" fn native_take_stream_key(
     let Ok((_frame, array)) = (unsafe { JniLocalFrameGuard::with_bytes(&env, out) }) else {
         return -1;
     };
-    if array.length() != stream_keys::KEY_BYTES as i32 {
+    // VS selectors may add the optional demo grant and, independently, the
+    // session number for the panel. The original layout + 1 stays unchanged.
+    let with_generation = array.length() == (stream_keys::KEY_BYTES + 8) as i32;
+    let extended = matches!(lane, 4 | 5)
+        && (with_generation || array.length() == (stream_keys::KEY_BYTES + 4) as i32);
+    if !extended && array.length() != stream_keys::KEY_BYTES as i32 {
         return -1;
     }
     let mut key = [0u8; stream_keys::KEY_BYTES];
@@ -456,10 +463,94 @@ unsafe extern "system" fn native_take_stream_key(
             result
         })
     } else {
-        take().0
+        let (result, generation) = take();
+        if extended && result != 0 && result != -1 {
+            #[cfg(target_os = "android")]
+            let grant = arm::demo_tag(generation);
+            #[cfg(not(target_os = "android"))]
+            let grant = 0u32;
+            let at = stream_keys::KEY_BYTES as i32;
+            let written = if with_generation {
+                let pair = (u64::from(grant) << 32) | u64::from(generation);
+                array.write(at, &pair.to_be_bytes())
+            } else {
+                array.write(at, &grant.to_be_bytes())
+            };
+            if written.is_ok() {
+                result
+            } else {
+                0
+            }
+        } else {
+            result
+        }
     };
     volatile_zero_bytes(&mut key);
     result
+}
+
+/// Pure selection on a bounded record, shared with DCore's backup and
+/// diagnostic readers. Null means the default layout. A JNI failure cannot
+/// supply a capability row. Never use a previous session's selection.
+unsafe extern "system" fn native_climate_layout(
+    env: JniEnv,
+    _: *mut c_void,
+    row: *mut c_void,
+    packed: i32,
+    hints: i32,
+) -> i32 {
+    use d_climate_wire::cp_layout::{Spec, MAX_RECORD_BYTES};
+
+    if packed < 0 {
+        return -1;
+    }
+    if row.is_null() {
+        return Spec::DEFAULT.selected_caps(packed, 0);
+    }
+    // SAFETY: row is the current byte[] argument. Only this JNI frame
+    // accesses it, and the local copy is bounded by the storage format.
+    let Ok((_frame, array)) = (unsafe { JniLocalFrameGuard::with_bytes(&env, row) }) else {
+        return -1;
+    };
+    let mut buf = [MaybeUninit::uninit(); MAX_RECORD_BYTES];
+    let Some(dst) = usize::try_from(array.length()).ok().and_then(|n| buf.get_mut(..n)) else {
+        return -1;
+    };
+    let Ok(bytes) = array.read(0, dst) else { return -1 };
+    Spec::record(bytes).unwrap_or(Spec::DEFAULT).selected_caps(packed, hints)
+}
+
+/// The existing 16 IONIQ 5 views, ordered and licensed by
+/// toolchain/native-features/cp_demo.py. Copy once into the exact response
+/// buffer only upon a phone request. No expansion, allocation or file I/O.
+unsafe extern "system" fn native_demo_archive(
+    env: JniEnv, _: *mut c_void, generation: i32, out: *mut c_void,
+) -> i32 {
+    static ARCHIVE: &[u8] = include_bytes!("vehicle-images.zip");
+    if generation == 0 {
+        return -1;
+    }
+    #[cfg(target_os = "android")]
+    if arm::demo_tag(generation as u32) == 0 {
+        return -1;
+    }
+    // SAFETY: out is the current JNI byte[] argument, used only on this thread.
+    let Ok((_frame, array)) = (unsafe { JniLocalFrameGuard::with_bytes(&env, out) }) else {
+        return -1;
+    };
+    if array.length() == ARCHIVE.len() as i32 && array.write(0, ARCHIVE).is_ok() {
+        array.length()
+    } else {
+        -1
+    }
+}
+
+/// The consumer runs on a Java daemon. OEM callbacks never call into the VM.
+extern "system" fn native_panel_event(_: JniEnv, _: *mut c_void, op: i32, generation: i32) -> i32 {
+    #[cfg(target_os = "android")]
+    { panel::event(op, generation as u32) }
+    #[cfg(not(target_os = "android"))]
+    { let _ = (op, generation); -1 }
 }
 
 const STREAM_MAX_PAYLOAD: usize = d_danpung_cp::chacha_poly::MAX_PAYLOAD;
@@ -897,6 +988,9 @@ d_kitkat_rt::jni_registry! {
         (native_primary_tbt, "nativePrimaryTbt", "(IIIIIIIII)I"),
         (native_display_flags, "nativeDisplayFlags", "()I"),
         (native_projection_width, "nativeProjectionWidth", "(IIII)I"),
+        (native_panel_event, "nativePanelEvent", "(II)I"),
+        (native_demo_archive, "nativeDemoArchive", "(I[B)I"),
+        (native_climate_layout, "nativeClimateLayout", "([BII)I"),
     ],
     "kr/danpung/dnative/DIap2Bridge", iap2_methods, IAP2_ROWS => [
         (native_iap2_abi_version, "nativeAbiVersion", "()I"),
@@ -904,7 +998,7 @@ d_kitkat_rt::jni_registry! {
         (native_unbind_iap2_session, "nativeUnbindIap2Session", "()V"),
     ],
 }
-const _: () = assert!(CP_ROWS == 16 && IAP2_ROWS == 3);
+const _: () = assert!(CP_ROWS == 19 && IAP2_ROWS == 3);
 
 /// # Safety
 /// Dalvik이 호출하며 vm은 이 스레드의 JavaVM이어야 한다.

@@ -478,6 +478,12 @@ class CpLifecycleHistory(unittest.TestCase):
         cls.out.mkdir()
         source_dir = Path(tmp.name) / "src"
         stubs = dict(owner.STUBS)
+        # These isolated media tests do not install a navigation writer.
+        # MediaPopupTest exercises the real AA and CP receipt path.
+        stubs["kr/danpung/DanpungStandard.java"] = (
+            "package kr.danpung; final class DanpungStandard {"
+            " static boolean mediaFocus(int role,long now){return false;} }"
+        )
         stubs["com/ev6/cpwl/OwnerRegressionSuite.java"] = owner.TEST_MAIN_JAVA
         stubs["android/content/Context.java"] = stubs["android/content/Context.java"].replace(
             "public void startActivity(Intent intent) { }", """public final List<Intent> openedApps=new ArrayList<Intent>();

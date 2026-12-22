@@ -50,6 +50,7 @@ def replay_modes(archive):
         if set(main) & {"widthPixels", "heightPixels", "viewArea"} or main["viewAreas"][0]["widthPixels"] != 1920:
             raise AssertionError("wide main display dimensions changed")
     run_guest(archive, "cp34-modes")
+    run_guest(archive, "arm-panel-events")
     run_guest(archive, "arm-caps-revoked")
     run_guest(archive, "arm-ax1-geometry")
     run_guest(archive, "arm-layout-latch")

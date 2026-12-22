@@ -307,8 +307,11 @@ def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
         (stub_pkg / "DanpungClimate.java").write_text(
             "package kr.danpung.cpc;\n"
             "final class DanpungClimate {\n"
+            "    static void panelChanged() {}\n"
+            "    static void onLaneListening(VsChannel lane) {}\n"
             "    static boolean controlsOn() { return true; }\n"
             "    static boolean themeOn() { return true; }\n"
+            "    static String prop(String key) { return \"\"; }\n"
             "}\n",
             encoding="utf-8",
         )
@@ -334,6 +337,8 @@ def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
         sources = [
             *lane_host_sources(stubs_only=True),
             ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/SeatSnapshot.java",
+            ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/CpDemoData.java",
+            ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/CpDemoPage.java",
             ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/VehicleState.java",
             ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/VsChannel.java",
             *sorted(stub_pkg.glob("*.java")),
@@ -911,15 +916,16 @@ class R3FieldDiagnosticsAndPiiTest(unittest.TestCase):
                         )
         self.assertGreaterEqual(scanned_files, 7)
 
-    def test_cp_theme_off_preserves_airplay_identity_and_detail_log_keeps_target1_and_pref(self):
+    def test_cp_theme_gate_migration_preserves_airplay_identity_and_detail_log_keeps_target1_and_pref(self):
         fixture = self.make_world()
         dipo = fixture.root / "data/data/com.daudio.app.dipo/files"
         dipo.mkdir(parents=True, exist_ok=True)
-        # Developer mode exercises the S2 -> S1 transition while climate stays enabled.
-        self.assertEqual(fixture.action("set", "cp_climate_theme", "on").returncode, 0)
-        build = "danpung-0.9.7-r4"
-        (fixture.app / "BUILD").write_text(build + "\n")
-        (fixture.nemesis / "danpung-control/dev.mode").write_text("v=1 build=" + build + "\n")
+        # Both switches are internal since 1.0.2. Exercise the shipping
+        # transition from an old climate-only install to the current defaults.
+        control = fixture.nemesis / "danpung-control"
+        control.mkdir(exist_ok=True)
+        (control / "cpclimate.on").write_text("on\n")
+        self.assertFalse((control / "cptheme.on").exists())
         kept = ("cpc-airplay", "cpc-airplay.tmp", "cpc-airplay.keep")
         removed = (
             "danpung-theme.ready",
@@ -929,11 +935,18 @@ class R3FieldDiagnosticsAndPiiTest(unittest.TestCase):
         )
         for name in kept + removed:
             (dipo / name).write_text("cached\n", encoding="utf-8")
-        self.assertEqual(fixture.action("set", "cp_theme", "off").returncode, 0)
+        for key, value in (("cp_climate_theme", "on"), ("cp_theme", "off")):
+            self.assertNotEqual(fixture.action("set", key, value).returncode, 0)
+        for name in kept + removed:
+            self.assertEqual((dipo / name).read_text(), "cached\n")
+        reset = fixture.action("defaults")
+        self.assertEqual(reset.returncode, 0, reset.stdout + reset.stderr)
+        for gate in ("cpclimate.on", "cptheme.on"):
+            self.assertEqual((control / gate).read_text(), "on\n")
         for name in kept:
-            self.assertTrue((dipo / name).is_file(), f"cp_theme=off must preserve {name}")
+            self.assertEqual((dipo / name).read_text(), "cached\n")
         for name in removed:
-            self.assertFalse((dipo / name).exists(), f"cp_theme=off must remove {name}")
+            self.assertFalse((dipo / name).exists(), f"theme gate migration must remove {name}")
 
         # Verify ARM QEMU DCore logd detail/basic accept target=1 and cpuisync pref=0|1|2.
         for kind, filename in (("detail", "detail.txt"), ("basic", "events.txt")):

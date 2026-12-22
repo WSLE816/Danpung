@@ -89,6 +89,7 @@ enum Role {
     EncodeFeatures = 76,
     NotifyParcel = 77,
     RouteComponent = 78,
+    VoiceState = 79,
 }
 
 pub(crate) enum Roles {
@@ -212,6 +213,7 @@ pub(crate) fn discover(
     services::require(marker, &app)?;
     if marker == MEDIA {
         app.name_from_connection = Some(behavior::connection_input(p, classes)?);
+        media::vui(p, classes, &mut app)?;
     }
     for c in selected.clone() {
         behavior::inspect(marker, p, c, &mut app)?;

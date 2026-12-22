@@ -199,18 +199,22 @@ class ClimateDetectedShellTest(unittest.TestCase):
             '"ECOHMC" => Some(&["neev_kr"][..])',
             '"ECOHMCSE" => Some(&["ceev_kr"][..])',
             '"HYUNDAI" => Some(&["ax1_kr", "nx4_kr"][..])',
-            'matches!(*head, "CVEV" | "ECOKMC") && m == "cvev_kr"',
+            'matches!(head, "CVEV" | "ECOKMC") && m == "cvev_kr"',
             'd_common::projection_vehicle(product.as_bytes(), m.as_bytes(), b"")',
-            '*version == "V040" && *sub == "001" && *date == "261103" && matches!(*var, "0000" | "S5W_M")',
+            'let Some([head, var, version, sub, date]) = d_common::firmware::domestic(product) else {',
+            'version == "V040" && sub == "001" && date == "261103" && matches!(var, "0000" | "S5W_M")',
             'if !native.is_empty() {',
             '"ambiguous".into()',
             '"unreadable".into()',
             '!m.ends_with("_kr")',
         ):
             self.assertIn(needle, platform_rs, f"Missing platform tier contract token: {needle}")
-        v040 = platform_rs.split('if *version == "V040" && *sub == "001"', 1)[1].split('let verified', 1)[0]
-        self.assertIn('d_common::projection_vehicle(product.as_bytes(), m.as_bytes(), b"")', v040)
-        self.assertIn('return "unsupported"', v040)
+        v040 = platform_rs.split('if version == "V040" && sub == "001"', 1)[1].split('let verified', 1)[0]
+        self.assertIn(
+            'if d_common::projection_vehicle(product.as_bytes(), m.as_bytes(), b"") { return "verified"; } '
+            'if !native.is_empty() { return "unsupported"; }',
+            " ".join(v040.split()),
+        )
 
         # 4. danpung-cpc.detected preserved on --update (update_cmdline) and removed on full uninstall
         self.assertIn("fn update_cmdline(bytes: &[u8]) -> io::Result<bool>", uninstall_rs)

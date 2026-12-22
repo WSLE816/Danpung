@@ -66,6 +66,13 @@ public final class HostStockLanesTest {
     static void distance(Cluster c, int d, int u, int dec, int tg) {
         DanpungStockJunction.keep(c, 0x17e6, new int[]{d,u,dec,tg});
     }
+    // A non-null result is delivered by the original OEM call site, not by the timer.
+    static byte[] gate(Cluster c, byte[] frame, boolean parser) {
+        byte[] out = parser ? DanpungLane.naviParserGate(c, frame, true)
+                : DanpungLane.naviDataGate(c, frame, true);
+        if (out != null) c.updateLaneInfo(out);
+        return out;
+    }
     static void tick(long delta) {
         SystemClock.T += delta;
         synchronized (DanpungLane.class) { DanpungStockLanes.tick(); }
@@ -78,7 +85,7 @@ public final class HostStockLanesTest {
         Cluster c = reset(true);
         SystemProperties.set(AA, "1");
         byte[] f = lane(4);
-        check(DanpungLane.naviParserGate(c, f, true) == null, "wait for AA role");
+        check(gate(c, f, true) == null, "wait for AA role");
         distance(c, 1, 1, 2, 0);
         phone(DanpungGuide.KEY_AA, 0, 0);
         tick(350);
@@ -107,7 +114,7 @@ public final class HostStockLanesTest {
         distance(c, 15, 0, 0, 0);
         tick(2300);
         check(c.lanes == writes && c.labels == labels, "CP takeover leaves both channels alone");
-        check(DanpungLane.naviParserGate(c, f, true) == null, "no CP stock substitution");
+        check(gate(c, f, true) == null, "no CP stock substitution");
         check(c.mainWrites == 0, "no primary TBT writes");
     }
     static void bounds() {
@@ -117,7 +124,7 @@ public final class HostStockLanesTest {
         byte[] f = lane(3);
         distance(c, 300, 0, 0, 0);
         tick(1600);
-        DanpungLane.naviParserGate(c, f, true);
+        gate(c, f, true);
         check(c.labels == 0, "unpaired older countdown discarded");
         distance(c, 10, 0, 0, 0);
         SystemClock.T += 10;
@@ -128,7 +135,7 @@ public final class HostStockLanesTest {
         distance(c, 190, 0, 0, 0);
         check(Arrays.equals(c.distance, DanpungGuide.OFF) && c.frame[1]==0, "junction changed without OFF");
         SystemClock.T += 40;
-        DanpungLane.naviDataGate(c, lane(5), true);
+        gate(c, lane(5), false);
         check(c.distance[0] == 190, "new layout takes next junction");
         distance(c, 65535, 15, 15, 0);
         check(c.frame[1]==0 && Arrays.equals(c.distance, DanpungGuide.OFF), "OEM OFF releases pair");
@@ -138,7 +145,7 @@ public final class HostStockLanesTest {
         phone(DanpungGuide.KEY_AA, 0, 0);
         distance(c, 140, 0, 0, 1);
         int labels = c.labels;
-        DanpungLane.naviDataGate(c, f, true);
+        gate(c, f, false);
         check(labels == c.labels, "no toll graphics");
         distance(c, 99, 0, 0, 0);
         SystemProperties.set(AA, "0");
@@ -149,7 +156,7 @@ public final class HostStockLanesTest {
         tick(2000);
         check(writes == c.lanes, "setting on cannot revive previous snapshot");
         for (byte[] bad : new byte[][] {null,new byte[10],new byte[81],lane(0),lane(17)}) {
-            check(DanpungLane.naviDataGate(c, bad, true)==null, "invalid stock frame blocked");
+            check(gate(c, bad, false)==null, "invalid stock frame blocked");
         }
         for (int[] bad : new int[][] {null,new int[3],{123,2,1,0},{70,0,0,1},{10,1,10,0},
                 {65535,15,15,0},{-1,0,0,0}}) {
@@ -160,14 +167,14 @@ public final class HostStockLanesTest {
         phone(DanpungGuide.KEY_AA,0,0);
         distance(c, 56, 0, 0, 0);
         Cluster changed = new Cluster();
-        DanpungLane.naviDataGate(changed, lane(2), true);
+        gate(changed, lane(2), false);
         check(changed.labels==0,"no distance across cluster replacement");
         tick(16000);
-        check(changed.lanes==0,"stale AA ownership never grants replay");
+        check(changed.lanes==1,"stale AA ownership never grants replay");
         tick(1600);
         phone(DanpungGuide.KEY_AA,0,0);
         tick(500);
-        check(changed.lanes==0,"late heartbeat does not resurrect old stock");
+        check(changed.lanes==1,"late heartbeat does not resurrect old stock");
     }
     static void compass() {
         Cluster c = reset(false);
@@ -204,7 +211,7 @@ public final class HostStockLanesTest {
         SystemProperties.set(AA, "1");
         phone(DanpungGuide.KEY_AA, 0, 0);
         distance(c, 90, 0, 0, 0);
-        DanpungLane.naviDataGate(c, lane(5), true);
+        gate(c, lane(5), false);
         beat(500, -1);
         check(DanpungStandard.samplerRunning(), "speed sampler active even with fixed AR window");
         beat(500, 0);
@@ -219,7 +226,7 @@ public final class HostStockLanesTest {
         SystemProperties.set(AA, "1");
         phone(DanpungGuide.KEY_AA, 0, 0);
         distance(c, 290, 0, 0, 0);
-        DanpungLane.naviDataGate(c, lane(5), true);
+        gate(c, lane(5), false);
         for (int i = 0; i < 4; i++) beat(5000, 15);
         beat(1034, 5);
         distance(c, 90, 0, 0, 0);
@@ -239,7 +246,7 @@ public final class HostStockLanesTest {
         distance(c, 170, 0, 0, 0);
         check(c.frame[1] == 0 && Arrays.equals(c.distance, DanpungGuide.OFF), "replacement distance clears previous pair");
         SystemClock.T += 10;
-        check(DanpungLane.naviDataGate(c, lane(4), true)[1] == 4 && c.distance[0] == 170, "new layout after stop");
+        check(gate(c, lane(4), false)[1] == 4 && c.distance[0] == 170, "new layout after stop");
         check(c.mainWrites == 0, "hold never changes main");
     }
 
@@ -311,9 +318,122 @@ public final class HostStockLanesTest {
         beat(1, 0);
         check(c.frame[1] == 0 && Arrays.equals(c.distance, DanpungGuide.OFF), "absolute lifetime despite zero speed");
         c = stopped((int) (DanpungStockLanes.HOLD_MS / 1000));
-        DanpungLane.naviDataGate(c, lane(5), true);
+        gate(c, lane(5), false);
         beat(1, 0);
         check(c.frame[1] == 5 && Arrays.equals(c.distance, DanpungGuide.OFF), "fresh F1 cannot renew stale distance");
+    }
+
+    static void retainedJunction(HostLaneLibrary library) throws Exception {
+        Cluster c = reset(true);
+        SystemProperties.set(AA, "1");
+        phone(DanpungGuide.KEY_AA, 0, 0);
+        byte[] raw = lane(3);
+        raw[2] = 1;
+        distance(c, 50, 0, 0, 0);
+        check(gate(c, raw, false) == raw, "stock pass");
+        raw[2] = 0;
+        check(gate(c, c.frame, true) == null, "same picture from parser suppressed");
+        beat(1216, 0);
+        for (int i = 1; i < 39; i++) beat(2008, 0);
+        distance(c, 50, 0, 0, 0);
+        check(c.lanes == 1 && c.labels == 1 && c.frame[2] == 1,
+                "39 stationary repeats and duplicate OEM label cause no extra writes");
+        distance(c, 40, 0, 0, 0);
+        check(c.lanes == 1 && c.labels == 2 && c.distance[0] == 40, "only distance changed");
+        check(gate(c, lane(4), false) != null && c.lanes == 2 && c.labels == 2, "only geometry changed");
+        check(gate(c, lane(0), false) == null && c.lanes == 3 && c.labels == 3
+                && c.frame[1] == 0 && Arrays.equals(c.distance, DanpungGuide.OFF), "explicit no lanes");
+        distance(c, 30, 0, 0, 0);
+        beat(500, 0);
+        check(c.lanes == 3 && c.labels == 3, "no ghost after no-lane state");
+
+        // Navigation stops at 120 m. The same OEM F1 continues counting
+        // down independently while AA is between routes, then stops at 70 m.
+        c = reset(true);
+        SystemProperties.set(AA, "1");
+        phone(DanpungGuide.KEY_AA, 0, 0);
+        distance(c, 120, 0, 0, 0);
+        byte[] original = lane(2);
+        gate(c, original, false);
+        original[3] = 2; // The caller reuses its mutable array.
+        DanpungLane.projForTest = Boolean.FALSE;
+        SystemProperties.set(DanpungGuide.KEY_AA, "");
+        tick(236);
+        if (library != null) library.enable(false);
+        for (int i = 0; i < 3; ++i) {
+            tick(i == 0 ? 1796 : 1345);
+            distance(c, 100 - i * 10, 0, 0, 0);
+        }
+        if (library != null) library.enable(true);
+        check(c.lanes == 1 && c.labels == 1, "passive updates never write into stock guidance");
+        DanpungLane.projForTest = Boolean.TRUE;
+        SystemClock.T += 2450;
+        phone(DanpungGuide.KEY_AA, 0, 0);
+        distance(c, 70, 0, 0, 0);
+        tick(0);
+        check(c.lanes == 2 && c.labels == 2 && Arrays.equals(c.frame, lane(2)) && c.distance[0] == 70,
+                "new route obtains original geometry and latest distance without second F1");
+        for (int i = 0; i < 120; i++) beat(1000, 0);
+        check(c.lanes == 2 && c.labels == 2, "no redraw at second stationary junction");
+        distance(c, 60, 0, 0, 0);
+        check(c.labels == 3 && c.distance[0] == 60, "recovered distance continues decreasing");
+        distance(c, 5, 0, 0, 0);
+        distance(c, 170, 0, 0, 0);
+        beat(50, 12);
+        check(c.frame[1] == 0 && Arrays.equals(c.distance, DanpungGuide.OFF), "new distance retires old shape");
+        gate(c, lane(2), false);
+        check(c.frame[1] == 2 && c.distance[0] == 170 && c.mainWrites == 0, "next independent OEM junction");
+    }
+
+    static void betweenCallbacks() {
+        Cluster c = reset(true);
+        SystemProperties.set(AA, "1");
+        phone(DanpungGuide.KEY_AA, 0, 0);
+        distance(c, 340, 0, 0, 0);
+        gate(c, lane(3), false);
+        long displayAt = ++SystemClock.T;
+        for (int i = 0; i < 3; ++i) {
+            SystemProperties.set(DanpungGuide.KEY_AA, "1;" + SystemClock.T + ";1;0;" + displayAt
+                    + ";13;310;1;7;310;0;1");
+            distance(c, 340, 0, 0, 0);
+            tick(500);
+        }
+        check(c.lanes == 2 && c.labels == 2, "one resync after a short AA lane takeover");
+        for (int i = 1; i <= 15; i++) {
+            SystemProperties.set(DanpungGuide.KEY_AA, "1;" + SystemClock.T + ";1;0;" + displayAt
+                    + ";13;310;1;7;310;0;1");
+            DanpungStandard.sample(8, SystemClock.T);
+            tick(5000);
+            distance(c, 340 - i * 10, 0, 0, 0);
+        }
+        check(c.distance[0] == 190 && c.lanes == 2 && c.labels == 17,
+                "a continuous slow countdown keeps a single F1 and only updates the label");
+    }
+
+    static void inactiveBoundaries() {
+        for (int issue = 0; issue < 6; ++issue) {
+            Cluster c = reset(true);
+            SystemProperties.set(AA, "1");
+            phone(DanpungGuide.KEY_AA, 0, 0);
+            distance(c, 120, 0, 0, 0);
+            gate(c, lane(3), true);
+            DanpungLane.projForTest = Boolean.FALSE;
+            SystemProperties.set(DanpungGuide.KEY_AA, "");
+            tick(500);
+            if (issue != 0) distance(c, 110, 0, 0, 0);
+            switch (issue) {
+                case 1: distance(c, 65535, 15, 15, 0); break;
+                case 2: tick(DanpungStockLanes.LABEL_MS + 1); break;
+                case 3: SystemProperties.set("sys.danpung.accgen", "4"); break;
+                case 4: phone(DanpungGuide.KEY_CP, 0, 0); tick(1);
+                    SystemProperties.set(DanpungGuide.KEY_CP, ""); break;
+                case 5: DanpungLane.naviParserGate(c, lane(0), false); break;
+                default: break;
+            }
+            DanpungLane.projForTest = Boolean.TRUE;
+            beat(500, 0);
+            check(c.lanes == 1 && c.labels == 1, "stale route cannot reclaim " + issue);
+        }
     }
 
     private static final class LaneContext extends Context {
@@ -345,8 +465,7 @@ public final class HostStockLanesTest {
             phone(DanpungGuide.KEY_AA, 0, 0);
             distance(c, 80, 0, 0, 0);
             byte[] stock = lane(4);
-            check(DanpungLane.naviDataGate(c, stock, true) == stock, "allow OEM lane payload");
-            c.updateLaneInfo(stock);
+            check(gate(c, stock, false) == stock, "allow OEM lane payload");
         }
 
         void deliver(int index) {
@@ -440,7 +559,7 @@ public final class HostStockLanesTest {
         o.deliver(1);
         check(!o.yields(), "same-ms withdrawal beats the first offer");
         distance(o.c, 200, 0, 0, 0);
-        DanpungLane.naviDataGate(o.c, lane(3), true);
+        gate(o.c, lane(3), false);
         o.deliver(2);
         o.deliver(1);
         check(o.yields(), "same-ms replacement beats the delayed withdrawal");
@@ -463,7 +582,7 @@ public final class HostStockLanesTest {
     static void estimate() {
         for (String p : new String[]{"", HostRouteFilterTest.P1, HostRouteFilterTest.P2}) {
             for (int mode = 0; mode <= 2; mode++) {
-                for (int delta : new int[]{-121,-120,-43,-26,-25,-1,0,10,24,25,26,30,35,36,80,81,110,300,301}) {
+                for (int delta : new int[]{-121,-120,-51,-50,-49,-25,-1,0,10,24,25,26,30,35,36,49,50,51,80,81,110,300,301}) {
                     Cluster c = reset(true);
                     HostRouteFilterTest.Manager m = HostRouteFilterTest.manager(p);
                     SystemProperties.set(AA, Integer.toString(mode));
@@ -475,10 +594,10 @@ public final class HostStockLanesTest {
                     f[28] = 3;
                     byte[] raw = f.clone();
                     distance(c, 310 - delta, 0, 0, 0);
-                    byte[] out = DanpungLane.naviDataGate(c, f, true);
+                    byte[] out = gate(c, f, false);
                     String id = "mode " + mode + " delta " + delta;
-                    boolean turn = mode == 2 && delta >= -25 && delta <= 25;
-                    boolean through = mode == 2 && delta > 35;
+                    boolean turn = mode == 2 && delta >= -50 && delta <= 50;
+                    boolean through = mode == 2 && delta > 50;
                     check(Arrays.equals(raw, f), "input untouched " + id);
                     if (mode == 0) {
                         check(out == null, "no supplement " + id);
@@ -523,7 +642,9 @@ public final class HostStockLanesTest {
             if (issue == 9) f[3] = 3;
             if (issue == 10) SystemProperties.set(DanpungLaneEstimate.KEY, "1;old");
             if (issue != 7) distance(c, 300, 0, 0, 0);
-            check(Arrays.equals(f, DanpungLane.naviParserGate(c, f, true)), "uncertainty keeps original " + issue);
+            byte[] expected = f.clone();
+            if (issue == 4) { expected[4] = 3; expected[5] = 2; } // isolate an opaque slot
+            check(Arrays.equals(expected, gate(c, f, true)), "uncertainty protects original " + issue);
         }
         Cluster c = reset(true);
         HostRouteFilterTest.Manager m = HostRouteFilterTest.manager("");
@@ -534,13 +655,13 @@ public final class HostStockLanesTest {
         byte[] compound = lane(3);
         compound[3] = 5; compound[19] = 0x0e; compound[20] = 0x0a;
         compound[4] = 21; compound[22] = 0x2f; compound[23] = 0x31; compound[24] = 0x35;
-        byte[] result = DanpungLane.naviParserGate(c, compound, true);
+        byte[] result = gate(c, compound, true);
         check(result[3] == 14 && result[4] == 2 && result[22] == 7 && result[23] == 0 && result[24] == 0,
                 "left and U-turn retain distinct families, three-way left hides the neutral straight");
         tick(800);
         distance(c, 65535, 15, 15, 0);
         distance(c, 300, 0, 0, 0);
-        check(Arrays.equals(compound, DanpungLane.naviParserGate(c, compound, true)), "new junction does not inherit");
+        check(Arrays.equals(compound, gate(c, compound, true)), "new junction does not inherit");
     }
 
     static byte[] estimated(byte[] raw, int type, int side, int event, int aa, int stock,
@@ -554,10 +675,51 @@ public final class HostStockLanesTest {
         DanpungStandard.sample(36, SystemClock.T);
         distance(c, stock, 0, 0, 0);
         byte[] saved = raw.clone();
-        byte[] out = DanpungLane.naviDataGate(c, raw, true);
+        byte[] out = gate(c, raw, false);
         check(out != null && Arrays.equals(saved, raw) && c.distance[0] == stock && m.meters == aa,
                 "display copy only, no distance rewrite " + type + "/" + aa + "/" + stock);
         return out;
+    }
+
+    static void mixedJunctions() {
+        // The first three approaches have distance/slot evidence only. Use
+        // synthetic opaque markers, never assign an OEM code to a BUS sign.
+        for (int[] row : new int[][]{{5,1500,190}, {4,326,50}}) {
+            byte[] f = lane(row[0]);
+            int protectedLane = row[0] - 2;
+            f[19 + 3 * protectedLane] = (byte)0xfa;
+            f[19 + 3 * (row[0] - 1)] = 3;
+            byte[] expected = f.clone();
+            expected[3] = expected[3 + row[0] - 1] = 3;
+            check(Arrays.equals(expected, estimated(f, 7, 1, 4, row[1], row[2], 0, "")),
+                    "pass earlier ordinary lanes around a protected symbol " + row[0]);
+        }
+        byte[] six = lane(6);
+        six[2] = 0x11;
+        six[3] = 5; six[19] = 14; six[20] = 10;
+        six[22] = 7; six[7] = (byte)0x80; six[31] = (byte)0xfa; six[34] = 3;
+        byte[] expected = six.clone();
+        expected[3] = 14; expected[4] = 2; expected[5] = expected[6] = expected[8] = 3;
+        check(Arrays.equals(expected, estimated(six, 7, 1, 4, 254, 240, 0, "")),
+                "both ordinary left lanes, mixed protected symbol unchanged");
+        six[8] = (byte)0x81;
+        check(Arrays.equals(six, estimated(six, 8, 2, 4, 254, 240, 0, "")),
+                "far right protected slot cannot authorize a right turn");
+
+        byte[] circle = lane(3);
+        circle[2] = 1; circle[3] = 5; circle[19] = 14; circle[20] = 10; circle[25] = 3;
+        for (int[] turn : new int[][]{{35,1,13},{32,2,13},{43,3,13},{45,3,13},{36,3,14}}) {
+            byte[] far = estimated(circle, turn[0], turn[1], turn[2], 2800, 50, 0, "");
+            check(far[2] == 1 && far[3] == 15 && far[4] == 1 && far[5] == 3
+                    && DanpungLaneEstimate.selected(circle, far) == 1, "early approach " + turn[0]);
+            byte[] near = estimated(circle, turn[0], turn[1], turn[2], 100, 50, 0, "");
+            check(near[2] == 1 && near[3] == 15 && near[4] == 2 && near[5] == 3
+                    && DanpungLaneEstimate.selected(circle, near) == 5, "straight approach " + turn[0]);
+        }
+        for (int[] turn : new int[][]{{44,2,13},{46,2,13},{2,3,2}}) {
+            check(Arrays.equals(circle, estimated(circle, turn[0], turn[1], turn[2], 70, 50, 0, "")),
+                    "exit or rename supplies no entry " + turn[0]);
+        }
     }
 
     static void earlierJunctions() {
@@ -571,7 +733,7 @@ public final class HostStockLanesTest {
         for (int step : new int[]{500, 350, 170}) {
             m.pos(step);
             distance(c, 160, 0, 0, 0);
-            byte[] out = DanpungLane.naviParserGate(c, f, true);
+            byte[] out = gate(c, f, true);
             if (step > 170) {
                 check(out[3] == 3 && out[4] == 1 && out[5] == 3 && out[6] == 13 && out[28] == 0x10,
                         "straight through earlier junction " + step);
@@ -586,9 +748,9 @@ public final class HostStockLanesTest {
             SystemClock.T += 100;
         }
 
-        // Align two asynchronous distances at 36 km/h. A raw +45 m can
-        // represent just +25 m two seconds later.
-        byte[] aligned = estimated(f, 8, 2, 4, 145, 100, 2000, "");
+        // Align two asynchronous distances at 36 km/h. A raw +70 m can
+        // represent just +50 m two seconds later.
+        byte[] aligned = estimated(f, 8, 2, 4, 170, 100, 2000, "");
         check(aligned[4] == 3 && aligned[5] == 2, "time-aligned turn");
         String narrow = HostRouteFilterTest.P2.replace("-120,80", "-5,8");
         check(Arrays.equals(f, estimated(f, 8, 2, 4, 109, 100, 0, narrow)), "narrow user window");
@@ -596,16 +758,20 @@ public final class HostStockLanesTest {
         check(Arrays.equals(f, estimated(f, 8, 2, 4, 1000, 920, 0, "")), "coarse kilometre");
         check(estimated(f, 8, 2, 4, 1000, 290, 0, "")[6] == 13, "distant kilometre");
         // At 36 km/h the delayed through threshold after 4 s is
-        // 40 m travelled + 160 m uncertainty + 35 m separation.
-        check(Arrays.equals(f, estimated(f, 8, 2, 4, 335, 100, 4000, "")), "delayed boundary");
-        check(estimated(f, 8, 2, 4, 336, 100, 4000, "")[6] == 13, "distant warning gap");
+        // 40 m travelled + 160 m uncertainty + 50 m separation.
+        check(Arrays.equals(f, estimated(f, 8, 2, 4, 350, 100, 4000, "")), "delayed boundary");
+        check(estimated(f, 8, 2, 4, 351, 100, 4000, "")[6] == 13, "distant warning gap");
         check(estimated(f, 8, 2, 4, 1300, 270, 7000, "")[6] == 13, "repeated rounded distance");
         check(estimated(f, 8, 2, 4, 1300, 270, 10000, "")[6] == 13, "upper time bound");
         check(Arrays.equals(f, estimated(f, 8, 2, 4, 1300, 270, 10001, "")), "expired distant step");
         check(Arrays.equals(f, estimated(f, 8, 2, 4, 140, 100, 4000, "")), "no stale aligned turn");
 
-        // No assumption about a through lane for a keep, ramp, split or U-turn.
-        for (int[] input : new int[][]{{3,1,3},{6,2,3},{11,1,6},{15,1,7},{24,2,8},{26,2,9}}) {
+        for (int[] input : new int[][]{{6,2,3},{11,1,6}}) {
+            check(estimated(f, input[0], input[1], input[2], 500, 160, 0, "")[6] == 13,
+                    "before a slight turn or U-turn " + input[0]);
+        }
+        // A keep, ramp or split may require lane selection before the maneuver.
+        for (int[] input : new int[][]{{3,1,3},{15,1,7},{24,2,8},{26,2,9}}) {
             check(Arrays.equals(f, estimated(f, input[0], input[1], input[2], 500, 160, 0, "")),
                     "no inferred through route " + input[0]);
         }
@@ -646,7 +812,7 @@ public final class HostStockLanesTest {
                 DanpungStandard.sample(0, SystemClock.T);
                 distance(c, stock, 0, 0, 0);
                 byte[] original = f.clone();
-                byte[] out = DanpungLane.naviDataGate(c, f, true);
+                byte[] out = gate(c, f, false);
                 byte[] expected = f.clone();
                 expected[3] = (byte)(near ? 2 : 15);
                 if (near) expected[4] = expected[5] = 3;
@@ -722,7 +888,7 @@ public final class HostStockLanesTest {
             f[25] = 3;
             byte[] expected = f.clone();
             distance(c, 40, 0, 0, 0);
-            byte[] out = DanpungLane.naviDataGate(c, f, true);
+            byte[] out = gate(c, f, false);
             check(out[5] == (issue == 1 ? 3 : 2), "first estimate " + issue);
             for (int i = 0; i < 12; i++) {
                 phone(DanpungGuide.KEY_AA, 0, 0);
@@ -730,6 +896,7 @@ public final class HostStockLanesTest {
                 tick(1000);
             }
             check(Arrays.equals(out, c.frame), "queue keeps recommendation " + issue);
+            int sent = c.lanes;
             DanpungStandard.sample(9, SystemClock.T);
             switch (issue) {
                 case 2: m.turn(7, 1, 4); m.pos(55); break;
@@ -754,6 +921,9 @@ public final class HostStockLanesTest {
                 check(Arrays.equals(f, c.frame), "no renewal by a repeat");
             } else if (issue == 3 || issue == 4 || issue == 10) {
                 check(c.frame[1] == 0, "clear on OFF or new junction " + issue);
+            } else if (issue == 9) {
+                check(Arrays.equals(out, c.frame) && c.lanes == sent,
+                        "never transmit a previous ACC generation into the new one");
             } else {
                 check(Arrays.equals(f, c.frame), "stale colour rejected " + issue);
             }
@@ -766,12 +936,12 @@ public final class HostStockLanesTest {
             HostRouteFilterTest.Manager m = HostRouteFilterTest.manager("");
             SystemProperties.set(AA, "2");
             m.turn(7, 1, 4);
-            m.pos(305);
+            m.pos(330);
             DanpungStandard.sample(54, SystemClock.T);
             byte[] f = lane(3);
             distance(c, 280, 0, 0, 0);
-            byte[] out = DanpungLane.naviDataGate(c, f, true);
-            check(out[3] == 2, "initial 305/280 " + issue);
+            byte[] out = gate(c, f, false);
+            check(out[3] == 2, "initial 330/280 " + issue);
             long stamp = SystemClock.T;
             String key = "sys.danpung.aaroute";
             String[] value = SystemProperties.get(key, "").split(";", -1);
@@ -779,12 +949,12 @@ public final class HostStockLanesTest {
             switch (issue) {
                 case 0: stock = 260; value[5] = "100"; break; // refreshed step, identical distance
                 case 1: stock = 259; break;
-                case 2: stock = 260; value[7] = "304"; value[5] = "100"; break;
+                case 2: stock = 260; value[7] = "329"; value[5] = "100"; break;
                 case 3: value[4] = "100"; stock = 260; break;
                 case 4: DanpungMainOwner.sent(1); break;
                 case 5: DanpungMainOwner.sent(1); SystemClock.T++; break;
                 case 6: stock = 260; value[10] = "25"; break;
-                case 7: stock = 260; value[7] = "306"; break;
+                case 7: stock = 260; value[7] = "331"; break;
                 case 8: stock = 260; value[6] = "2"; break;
                 case 9: stock = 260; DanpungLaneEstimate.endJunction(); break;
                 default: break;
@@ -908,7 +1078,10 @@ public final class HostStockLanesTest {
             SystemClock.T = at + dt;
             publishTurn(route, step, 2, phone, measured == 0 ? SystemClock.T : measured);
             int result = recommendation(f, stock, stock == 50 ? at : SystemClock.T, speed);
-            check(result == (issue <= 2 ? 2 : 0), "direction conflict " + issue + " got " + result);
+            // A fully paired new destination (8) starts an independent
+            // comparison, even if the OEM has not repeated the same strip.
+            check(result == (issue <= 2 || issue == 8 ? 2 : 0),
+                    "direction conflict " + issue + " got " + result);
         }
         DanpungLaneEstimate.endJunction();
     }
@@ -980,7 +1153,7 @@ public final class HostStockLanesTest {
         Path folder = Files.createTempDirectory("danpung-stock-estimate-");
         try {
             DanpungLane.root = folder.toString() + java.io.File.separator;
-            for (int[] input : new int[][]{{500,1}, {160,2}, {190,0}}) {
+            for (int[] input : new int[][]{{500,1}, {160,2}, {190,2}, {109,0}}) {
                 Cluster c = reset(true);
                 HostRouteFilterTest.Manager m = HostRouteFilterTest.manager("");
                 SystemProperties.set(AA, "2");
@@ -994,17 +1167,35 @@ public final class HostStockLanesTest {
                 byte[] f = lane(3);
                 f[2] = 0x11;
                 f[25] = 3;
-                DanpungLane.naviDataGate(c, f, true);
+                gate(c, f, false);
                 tick(500);
-                int pass = 0, repeat = 0;
+                int pass = 0, repeat = 0, rows = 0;
                 for (String row : Log.LINES) {
+                    if (row.contains(" stockrow v=1 ")) {
+                        int a = rows == 0 ? 7 : rows == 1 ? 1 : 3;
+                        int mask = rows == 0 ? 4 : rows == 1 ? 1 : 2;
+                        check(row.endsWith(" src=stocknavi stockrow v=1 i=" + (++rows)
+                                + " n=3 state=1 a=" + a + " b=0 c=0 why=0 dirs=" + mask),
+                                "numeric stock row before highlighting " + row);
+                    }
                     if (!row.contains(" stocklanes v=1 ")) continue;
                     check(row.endsWith(" pockets=17 match=" + (input[1] == 0 ? 6 : 0)
                             + " choices=7 estimate=" + input[1]), "stock diagnostic " + row);
                     if (row.contains(" action=pass ")) pass++;
                     if (row.contains(" action=repeat ")) repeat++;
                 }
-                check(pass == 1 && repeat == 1, "stock diagnostics for first frame and repeat");
+                check(pass == 1 && repeat == 0 && rows == 3, "no redundant follow-up after stock pass");
+                Log.LINES.clear();
+                f[4] = (byte)128;
+                f[25] = (byte)250;
+                DanpungLaneEstimate.traceGeometry(f);
+                DanpungLaneEstimate.traceGeometry(f.clone());
+                int flags = 0, opaque = 0;
+                for (String row : Log.LINES) {
+                    if (row.endsWith(" i=2 n=3 state=128 a=1 b=0 c=0 why=3 dirs=1")) flags++;
+                    if (row.endsWith(" i=3 n=3 state=1 a=250 b=0 c=0 why=2 dirs=3")) opaque++;
+                }
+                check(flags == 1 && opaque == 1, "position hint is separate from OEM symbols");
             }
         } finally {
             SystemProperties.P.clear();
@@ -1023,22 +1214,26 @@ public final class HostStockLanesTest {
         Cluster c = reset(true);
         phone(DanpungGuide.KEY_AA, 0, 0);
         byte[] f = lane(3);
-        check(DanpungLane.naviDataGate(c, f, true) == null, "disabled by default");
+        check(gate(c, f, false) == null, "disabled by default");
         SystemProperties.set(AA, "1");
         distance(c, 280, 0, 0, 0);
         SystemClock.T += 20;
-        check(Arrays.equals(f, DanpungLane.naviDataGate(c, f, true)), "AA missing lanes: preserve OEM frame");
+        check(Arrays.equals(f, gate(c, f, false)), "AA missing lanes: preserve OEM frame");
         check(Arrays.equals(new int[]{280,0,0,0}, c.distance), "OEM 280 m, not AA 310 m");
         transitions();
         bounds();
         compass();
         fieldStop();
         holdBounds();
+        retainedJunction(library);
+        inactiveBoundaries();
+        betweenCallbacks();
         laneOfferRelay();
         laneOfferBounds();
         laneOfferRecovery();
         estimate();
         earlierJunctions();
+        mixedJunctions();
         pocketJunctions();
         turnFamilies();
         estimateContinuity();

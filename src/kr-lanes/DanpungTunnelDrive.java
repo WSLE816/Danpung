@@ -18,7 +18,7 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
     private String owner;
     private int cycle, raw, published, lastMode = -1, uncertainMeters = -1;
     private long measured, source, lastRun, lastPaint, lastTrace;
-    private boolean scheduled, running, preparing, spent;
+    private boolean scheduled, running, preparing, spent, approach;
     int pending = -1;
     int error;
 
@@ -31,6 +31,11 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
     abstract void passage(Object receiver, Object cluster) throws Exception;
     abstract void forget();
     void hudPainted(Object cluster) { }
+
+    // AA alone can reuse this output path for the final ordinary turn.
+    // This never sets a tunnel pulse, holds a lease or extends parser age.
+    boolean allowApproach(int meters, long now) { return false; }
+    int nearTarget(int meters, int moved, int elapsed, int speed, int gear) { return -2; }
 
     static boolean enabled() {
         try { return SystemProperties.getInt("persist.danpung.tunnel", 0) == 1; }
@@ -53,7 +58,7 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
     }
 
     final boolean holding(long now) {
-        return motion.inside() && live(now);
+        return !approach && motion.inside() && live(now);
     }
 
     private boolean live(long now) {
@@ -64,11 +69,12 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
     /** The formatter can override a distance, but the timer stays disarmed
      * until the following real main write succeeds. */
     final int preview(Object receiver, boolean same, int meters, long at, int code, long now) throws Exception {
-        if (meters <= 0 || meters > 1000000 || at <= 0 || at > now || !enabled()) {
+        if (meters <= 0 || meters > 1000000 || at <= 0 || at > now || (!enabled() && role != 1)) {
             cancel();
             return -1;
         }
-        if (preparing || !same || !matches(receiver) || !valid(receiver, service.get(), now)) cancel();
+        // An actual position always supersedes the short-turn projection.
+        if (approach || preparing || !same || !matches(receiver) || !valid(receiver, service.get(), now)) cancel();
         preparing = true;
         error = code;
         pending = -1;
@@ -87,7 +93,7 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
     /** The bridge records the real receipt and geometry before calling this. */
     final void sent(Object receiver, Object cluster, int meters, long at, long now) throws Exception {
         if (!preparing || receiver == null || cluster == null || meters <= 0 || meters > 1000000
-                || at <= 0 || at > now || !enabled()) { cancel(); return; }
+                || at <= 0 || at > now || !enabled() && !allowApproach(meters, now)) { cancel(); return; }
         preparing = false;
         cycle = DanpungMapTheme.generation();
         owner = DanpungMainOwner.activeToken(role);
@@ -115,6 +121,14 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
             try {
                 if (manager == null || preparing) return;
                 long now = DanpungGuide.now();
+                if (approach) {
+                    if (DanpungTunnel.state(now) != 1) return;
+                    // Real OEM entry takes precedence. Preserve the wheel
+                    // integral when the last phone update is already old.
+                    if (!enabled()) { cancel(); return; }
+                    approach = false;
+                    source = DanpungTunnel.sourceEpoch();
+                }
                 if (!running) { arm(now); return; }
                 Object receiver = manager.get(), cluster = service.get();
                 if (!enabled() || !valid(receiver, cluster, now)) { cancel(); return; }
@@ -127,10 +141,11 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
     private void arm(long now) throws Exception {
         if (spent || now < measured || now - measured > DanpungTunnelDistance.SEED_MS) return;
         synchronized (DanpungTunnel.class) {
-            if (DanpungTunnel.state(now) != 1) return;
+            approach = DanpungTunnel.state(now) != 1;
             source = DanpungTunnel.sourceEpoch();
         }
-        if (!enabled() || !valid(manager.get(), service.get(), now)) { cancel(); return; }
+        if (approach && !allowApproach(raw, now)) { approach = false; return; }
+        if (!approach && !enabled() || !valid(manager.get(), service.get(), now)) { cancel(); return; }
         motion.start(raw, measured);
         running = true;
         lastMode = -1;
@@ -140,7 +155,25 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
         pulse(now);
     }
 
+    private int advanceApproach(long now) {
+        long elapsed = now - measured;
+        int gear = DanpungStandard.nearSamples(motion, measured, now);
+        // Allow the normal background sampler to acquire its first sample.
+        if (elapsed >= 0 && elapsed < DanpungTunnelDistance.SPEED_MS && motion.kmh() < 0)
+            return DanpungTunnelDistance.PHONE;
+        int target = elapsed < 0 || elapsed > 600000L || !allowApproach(raw, now)
+                || motion.mode(now) == DanpungTunnelDistance.MISSING ? -2
+                : nearTarget(raw, motion.moved(), (int)elapsed, motion.kmh(), gear);
+        if (target == -1) return DanpungTunnelDistance.PHONE;
+        if (target > 0 && target == motion.left())
+            return motion.kmh() == 0 ? DanpungTunnelDistance.STOP : DanpungTunnelDistance.DRIVE;
+        int why = target == 0 ? DanpungTunnelDistance.PASSAGE : DanpungTunnelDistance.CANCEL;
+        finish(why, now);
+        return why;
+    }
+
     private int advance(long now) {
+        if (approach) return advanceApproach(now);
         long exit;
         synchronized (DanpungTunnel.class) {
             int status = DanpungTunnel.state(now);
@@ -160,7 +193,7 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
 
     private void pulse(long now) {
         lastRun = now;
-        if (motion.inside()) DanpungTunnel.pulse(role, now);
+        if (!approach && motion.inside()) DanpungTunnel.pulse(role, now);
         if (!scheduled) scheduled = DanpungGuide.post(this, 250L);
         if (!scheduled) cancel();
     }
@@ -173,7 +206,7 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
                 if (!running || preparing || manager == null) { cancel(); return; }
                 long now = DanpungGuide.now();
                 Object receiver = manager.get(), cluster = service.get();
-                if (!enabled() || !valid(receiver, cluster, now)) { cancel(); return; }
+                if (!approach && !enabled() || !valid(receiver, cluster, now)) { cancel(); return; }
                 int mode = advance(now);
                 if (!running) { completed(receiver, cluster, mode, now); return; }
                 trace(mode, now);
@@ -256,9 +289,10 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
         lastTrace = now;
         try {
             if (DanpungLog.metrics())
-                android.util.Log.i("DanpungTheme", "tunnelmotion v=1 role=" + role + " mode=" + mode
+                android.util.Log.i("DanpungTheme", (approach ? "nearturn v=1 role=" : "tunnelmotion v=1 role=")
+                        + role + " mode=" + mode
                         + " kmh=" + motion.kmh() + " raw=" + motion.raw() + " left=" + Math.max(0, motion.left())
-                        + " travel=" + motion.moved() + " inside=" + (motion.inside() ? 1 : 0)
+                        + " travel=" + motion.moved() + " inside=" + (!approach && motion.inside() ? 1 : 0)
                         + " unconfirmed=" + uncertainMeters);
         } catch (Throwable ignored) { }
     }
@@ -273,7 +307,8 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
         }
         DanpungTunnel.pulse(role, 0);
         running = false;
-        spent = true;
+        spent = !approach;
+        approach = false;
         pending = -1;
     }
 

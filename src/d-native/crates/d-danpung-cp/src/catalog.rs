@@ -9,6 +9,8 @@ use super::{version, STANDARD_VSPI, ULTRA_VSPI};
 pub enum Catalog {
     Standard,
     Ultra,
+    /// Explicit S2 opt-in only. All artwork travels on demand over Vehicle State.
+    UltraDemo,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,6 +44,7 @@ impl Catalog {
         match self {
             Self::Standard => STANDARD_VSPI,
             Self::Ultra => ULTRA_VSPI,
+            Self::UltraDemo => include_bytes!("vspi-demo.bplist"),
         }
     }
 
@@ -658,7 +661,7 @@ mod tests {
 
     #[test]
     fn temperature_range_updates_both_targets_and_only_the_hvac_version() {
-        for kind in [Catalog::Standard, Catalog::Ultra] {
+        for kind in [Catalog::Standard, Catalog::Ultra, Catalog::UltraDemo] {
             let mut out = std::vec![0u8; kind.bytes().len()];
             for (tag, min, max, ver) in [
                 (1, 16.5, 27.5, "2.42418"),
@@ -698,7 +701,7 @@ mod tests {
 
     #[test]
     fn embedded_standard_and_ultra_catalogs_filter_all_22_groups_and_steps() {
-        for kind in [Catalog::Standard, Catalog::Ultra] {
+        for kind in [Catalog::Standard, Catalog::Ultra, Catalog::UltraDemo] {
             let original = kind.bytes();
             let mut bytes = std::vec![0u8; original.len()];
             assert_eq!(kind.write_filtered(-1, &mut bytes), Err(CatalogError::Unready));

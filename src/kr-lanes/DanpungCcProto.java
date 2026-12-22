@@ -19,7 +19,10 @@ public final class DanpungCcProto {
     public static final int UNIT_CELSIUS = 48, UNIT_FAHRENHEIT = 49;
     public static final int IGNITION_UNDEFINED = 0, IGNITION_ON = 4, IGNITION_START = 5;
     public static final int PAIR_FAN = 2, PAIR_AUTO = 5, PAIR_POWER = 14, PAIR_UNITS = 18, PAIR_IGNITION = 19;
-    static final int PAIR_DIRECTION = 3, PAIR_DIRECTIONS = 20, LISTENER_SLOTS = PAIR_DIRECTIONS + 1;
+    static final int PAIR_DIRECTION = 3, PAIR_DIRECTIONS = 20, PAIR_MAX_AC = 21, LISTENER_SLOTS = PAIR_MAX_AC + 1;
+    static final int FLAG_SMART_WHEEL = 4; // SMART_WHEEL in a user layout
+    private static final int FLAG_USE_MAX_AC = 8; // only on the session's private copy
+    private static final int SMART_MAX_AC = 1 << 25, SMART_VALID = 1 << 26;
     static final int PAIR_REAR_DEF = 9, PAIR_STEER_HEAT = 17;
     // Work queue levels are nonnegative; 4..6 represent cooling 1..3. At the wire boundary those are -1..-3.
     private static final int MAX_SEAT_LEVEL = 3;
@@ -89,6 +92,16 @@ public final class DanpungCcProto {
 
     public static int smartSeatMask(int[] spec) {
         return spec != null && spec.length >= SPEC_HEAD ? spec[SPEC_SMART_SEAT_MASK] : 0xf;
+    }
+
+    /** Called once after the declaration seed. Fixed MAX A/C and steering controls are never replaced. */
+    static boolean selectSmartWheel(int[] spec, int[] seed) {
+        if (spec == null || spec.length < SPEC_HEAD || (spec[SPEC_FLAGS] & FLAG_SMART_WHEEL) == 0
+                || seed == null || seed.length <= DanpungAaClimateClient.OPERABLE || seed[0] != 0) return false;
+        int bits = seed[DanpungAaClimateClient.OPERABLE];
+        if (bits < 0 || (bits & (SMART_VALID | SMART_MAX_AC)) != (SMART_VALID | SMART_MAX_AC)) return false;
+        spec[SPEC_FLAGS] |= FLAG_USE_MAX_AC;
+        return true;
     }
 
     public static boolean isCompactFan(int[] spec) {
@@ -171,7 +184,7 @@ public final class DanpungCcProto {
         int mask = info(spec, INFO_DECLARED);
         int[] out = new int[Integer.bitCount(mask)];
         int n = 0;
-        for (int pair = 0; pair < PAIR_UNITS; pair++) {
+        for (int pair = 0; pair < LISTENER_SLOTS; pair++) {
             if ((mask & (1 << pair)) != 0) out[n++] = pair;
         }
         return out;
@@ -448,7 +461,7 @@ public final class DanpungCcProto {
 
     /** Signed seat cooling or raw IEEE temperature in a CarPropertyValue. */
     public static int raw(int pair, int level) {
-        if (pair < 0 || pair > PAIR_IGNITION) return 0;
+        if (pair < 0 || pair > PAIR_IGNITION && pair != PAIR_MAX_AC) return 0;
         if (seatPair(pair) && level > MAX_SEAT_LEVEL) return MAX_SEAT_LEVEL - level;
         return pair <= 1 ? Float.floatToIntBits(level / 2f) : level;
     }

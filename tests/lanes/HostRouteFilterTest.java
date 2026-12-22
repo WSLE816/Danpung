@@ -106,6 +106,60 @@ public final class HostRouteFilterTest {
         return m;
     }
 
+    private static byte[] destination(int type, String address) {
+        return new Wire().raw(state(step(type, "step" + type)))
+                .message(2, new Wire().text(1, address).bytes()).bytes();
+    }
+
+    static void fartherNames(String p) {
+        Manager m = right(p, 390);
+        int expected = 1, at = 0;
+        for (int[] packet : new int[][]{
+                {390,675,658,340,325}, {309,594,578,263,251}, {234,519,504,189,159}, {145,430,-1,118,107}}) {
+            if (at != 0) { time(at); m.pos(packet[0]); expected++; }
+            m.assertRight(packet[0]);
+            due(at += 1000); m.turn(2, 3, 2); m.pos(packet[1]);
+            if (packet[2] >= 0) { due(at += 1000); m.turn(2, 3, 2); m.pos(packet[2]); }
+            due(at += 1000); m.pos(packet[3]);
+            m.assertRight(packet[0]);
+            check(m.sent == expected && !DanpungNavBridge.allowMain(m), "gauge and turn stay on the same receipt");
+            due(at += 1000); m.turn(8, 2, 4); m.pos(packet[4]);
+            m.assertRight(packet[4]);
+            check(m.sent == ++expected, "single return from farther NAME_CHANGE");
+            at += 1000;
+        }
+        due(at + 13000);
+        check(m.sent == expected, "stale candidate cannot reappear");
+
+        // A sustained name change may be genuine. At the first deadline
+        // restore the withheld turn too, or a later POSITION blanks the slot.
+        m = right(p, 390);
+        time(1000); m.turn(2, 3, 2); m.pos(675);
+        time(4000); m.turn(2, 3, 2); m.pos(620);
+        due(12999); m.assertRight(390);
+        due(13000);
+        check(m.event == 2 && m.meters == 620 && m.sent == 2, "bounded farther name change");
+        time(13001); m.pos(440);
+        check(m.meters == 440 && m.sent == 3 && m.mClusterService.tbt.isEmpty(), "no blank after timeout");
+
+        m = manager(p);
+        m.input(destination(8, "one"), false, 2, 4, -1); m.pos(390);
+        long first = DanpungNav.snapshot(m, SystemClock.T).routeEpoch;
+        time(1000); m.input(destination(2, "one"), false, 3, 2, -1); m.pos(675);
+        m.assertRight(390);
+        time(2000); m.input(destination(2, "two"), false, 3, 2, -1); m.pos(812);
+        check(DanpungNav.snapshot(m, SystemClock.T).routeEpoch != first && m.event == 2
+                && m.meters == 812, "changed destination bypasses old hold");
+        due(14000); check(m.sent == 2, "no old callback across destinations");
+
+        m = right(p, 390);
+        time(1000); m.turn(2, 3, 2); m.pos(675);
+        time(1500); DanpungNavBridge.navStatus(3);
+        check(DanpungNav.snapshot(m, SystemClock.T) == null, "reroute drops old position identity");
+        time(1600); m.turn(7, 1, 4); m.pos(700);
+        due(14000); check(m.side == 1 && m.meters == 700 && m.sent == 2, "new route owns distance");
+    }
+
     static void sequence(String p) {
         Manager m = right(p, 677);
         time(1000); m.turn(2, 3, 2);
@@ -1025,6 +1079,7 @@ public final class HostRouteFilterTest {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length > 0) System.load(args[0]);
         useSyntheticSpeed();
         Manager off = right("", 677);
         time(1000); off.turn(2, 3, 2); off.pos(348);
@@ -1033,6 +1088,10 @@ public final class HostRouteFilterTest {
                 P1.replace("12000", "2499"), P1.replace(",80,", ",251,"), P1.replace(",-120,", ",+1,")})
             check(DanpungRoutePolicy.decode(bad) == DanpungRoutePolicy.OFF, "malformed policy");
         sequence(P1); sequence(P2);
+        fartherNames(P1); fartherNames(P2);
+        Manager raw = right("", 390);
+        time(1000); raw.turn(2, 3, 2); raw.pos(675);
+        check(raw.event == 2 && raw.meters == 675, "farther name without filter");
         forksAndCircles();
         repeatedPosition();
         receiptAndRefresh();

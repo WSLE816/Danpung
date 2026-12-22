@@ -239,7 +239,7 @@ unset DANPUNG_KEYPASS
 
 - [OS별 환경 및 실행 명령](BUILD_HOSTS_KO.md)에서 도구 캐시와 현재 입력의 지문을 확인합니다. [전체 체인](../toolchain/chain/README.md)의 `--out`은 양쪽 저장소 바깥의 새 경로를 지정합니다.
 - Windows 정적 검증과 ARM 실행 결과를 구분합니다. ARM QEMU, `mksh -n`, 엄격 회귀, D-native 새 컴파일 및 정식 전체 체인은 Linux x86-64 또는 WSL2에서 확인합니다. 신규 차종은 [외부 포팅 프로필 승인](PORTING_KO.md#축-5-네이티브-5종-승인과-usb-패키지-조립)을 먼저 진행합니다.
-- `1.0.2-r7` [정식 출고](BUILD_HOSTS_KO.md#d-정식-출고)는 `--native-release`로 **Native 설치 ZIP 하나**를 조립합니다. `--native-test`는 실차 시험 설정(S2)입니다. 설치 방식 옵션을 생략하면 기존 Fast·Universal이 조립됩니다. [전체 프로필 시험](BUILD_HOSTS_KO.md)과 정식 출고는 체인에서 설치 ZIP마다 엄격 회귀를 실행합니다. 일부 차종만 조립하는 Fast 시험본은 [엄격 회귀](CONNECTION_CHECK_KO.md)를 별도로 실행합니다. 안전 모드와 순정 추출용 USB는 각각 `--safemode-only`, `--stock-extract-only`로 별도 생성합니다.
+- `1.0.3-r4` [정식 출고](BUILD_HOSTS_KO.md#d-정식-출고)는 `--native-release`로 **Native 설치 ZIP 하나**를 조립합니다. `--native-test`는 실차 시험 설정(S2)입니다. 설치 방식 옵션을 생략하면 기존 Fast·Universal이 조립됩니다. [전체 프로필 시험](BUILD_HOSTS_KO.md)과 정식 출고는 체인에서 설치 ZIP마다 엄격 회귀를 실행합니다. 일부 차종만 조립하는 Fast 시험본은 [엄격 회귀](CONNECTION_CHECK_KO.md)를 별도로 실행합니다. 안전 모드와 순정 추출용 USB는 각각 `--safemode-only`, `--stock-extract-only`로 별도 생성합니다.
 
 ### 4.3 WSL2 네이티브 `ext4` 고속 스테이징 (반복 빌드·감사 가속)
 

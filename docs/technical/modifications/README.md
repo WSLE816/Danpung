@@ -1,8 +1,10 @@
 # 단풍 변경 항목과 공학 근거 원장
 
-[정식 `1.0.2-r7`의 변경 기록](../../CHANGELOG_KO.md)과 [Native 설치 방식](../native-dex-porter.md)을 함께 확인합니다. `0.9.9-r0` 개발판은 네 앱의 무선 정책을 공통 Rust 라이브러리로 옮기고 PhoneProjection에서 관측 전용 훅 두 개를 제거했습니다. 아래 표의 무선 훅 수는 현재 소스 기준입니다. 각 원장의 과거 버전별 클래스 수와 검증 결과는 당시 기준을 따릅니다.
+[정식 `1.0.3-r4`의 변경 기록](../../CHANGELOG_KO.md)과 [Native 설치 방식](../native-dex-porter.md)을 함께 확인합니다. `0.9.9-r0` 개발판은 네 앱의 무선 정책을 공통 Rust 라이브러리로 옮기고 PhoneProjection에서 관측 전용 훅 두 개를 제거했습니다. 아래 표의 무선 훅 수는 현재 소스 기준입니다. 각 원장의 과거 버전별 클래스 수와 검증 결과는 당시 기준을 따릅니다.
 
-[NEEV V040 포팅 절차](../neev-v040.md)에서 세대별 입력과 시험 빌드 범위를 확인합니다. 새 개발판의 정차·주행 결과는 실제 차량에서 별도로 확인합니다.
+[NEEV V040 포팅 절차](../neev-v040.md)에서 세대별 입력과 시험 빌드 범위를 확인합니다. 차량별 정차·주행 결과는 호스트 시험과 구분합니다.
+
+[1.0.3-r4 Native 편집 대상](../native-dex-porter.md#일곱-앱의-패치-지점-대조)은 세대별로 222개 메서드입니다. 아래 조립 명세는 조각별로 세므로 최종 메서드 수와 다릅니다. 기존 콜백에서 차선 상태와 마지막 회전을 처리하는 JNI 메서드가 추가되었습니다. [JNI 등록표](../../../tools/d_native/elf.py)는 `libDLanes.so` 12개, `libDAA.so` 25개, `libDCarPlay.so` 22개(DiPO 19개와 iAP2 3개), `libDWireless.so` 1개로 구성됩니다.
 
 - 시스템 전체 조감도와 순정 4중 차단 구조 요약은 상위 문서 [../stock-changes-evidence.md](../stock-changes-evidence.md)와 [../README.md](../README.md)를 먼저 참조하세요.
 - 원장의 모든 항목은 저장소 실측 데이터(`profile.json`, `managed-methods.json`, `hooks.json`, `native-interfaces/*.json`, `packaging/files.json`, `src/**/*.smali.inc`)와 1:1 대조되며, 누락 시 자동 테스트가 실패하도록 고정되어 있습니다.

@@ -33,12 +33,12 @@ LANES_JNI = [(LANES_BRIDGE, method, proto) for method, proto in (
     ("nativeEncodeAaFrame", "([BII[B)Z"), ("nativeEncodeCpFrame", "([BJI)Z"),
     ("nativeStockDirections", "([B)I"), ("nativeRenderJunction", "([BI)Z"),
     ("nativeCompareJunction", "(IIIIIIII)I"), ("nativeCpExits", "([I)I"),
-    ("nativeCpLane", "([B[I)I"),
+    ("nativeCpLane", "([B[I)I"), ("nativeStockState", "(I[BIJ)I"),
 )]
 JNI_ROWS = {
     "libDLanes.so": LANES_JNI,
     "libDWireless.so": [("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I")],
-    # HKMC_DiPO(DCarPlayBridge 16행)와 Iap2ServerApp(DIap2Bridge 3행)이 한 표를 공유한다.
+    # HKMC_DiPO(DCarPlayBridge 19행)와 Iap2ServerApp(DIap2Bridge 3행)이 한 표를 공유한다.
     "libDCarPlay.so": [("Lkr/danpung/dnative/DCarPlayBridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeOpen", "(I)I"), ("nativeSend", "(II[BI)I"),
         ("nativeRecv", "(II[BI)I"), ("nativeClose", "(I)V"), ("nativeBindCarPlayCore", "()I"),
@@ -50,11 +50,13 @@ JNI_ROWS = {
         ("nativeUiSyncStep", "(I[BII[B)I"),
         ("nativePrimaryTbt", "(IIIIIIIII)I"),
         ("nativeDisplayFlags", "()I"), ("nativeProjectionWidth", "(IIII)I"),
+        ("nativePanelEvent", "(II)I"), ("nativeDemoArchive", "(I[B)I"),
+        ("nativeClimateLayout", "([BII)I"),
     )] + [("Lkr/danpung/dnative/DIap2Bridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeBindIap2Session", "()I"), ("nativeUnbindIap2Session", "()V"),
     )],
     "libDAA.so": [("Lkr/danpung/dnative/DAaBridge;", method, proto) for method, proto in (
-        ("nativeAbiVersion", "()I"), ("nativeBindAutoReceiver", "()I"),
+        ("nativeAbiVersion", "()I"), ("nativeSinkCounts", "()J"), ("nativeBindAutoReceiver", "()I"),
         ("nativeClimateExchange", "(III[I)Z"),
         ("nativePrimaryTbt", "(IIIIIIIII)I"),
         ("nativeTurnCorrection", "(III)I"),
@@ -75,6 +77,7 @@ JNI_ROWS = {
         ("nativeControlInfo", "([I)[I"),
         ("nativeNavShape", "(I[B)[I"),
         ("nativeControlSession", "([I[II)[I"),
+        ("nativeRouteDelta", "(IIIIIIII)I"), ("nativeNearTurn", "(IIIIII)I"),
     )],
 }
 

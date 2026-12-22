@@ -9,12 +9,12 @@ use std::collections::BTreeSet;
 
 #[test]
 fn settings_surface_is_writable_and_unique() {
-    assert_eq!(settings::PUBLIC.len(), 24);
+    assert_eq!(settings::PUBLIC.len(), 30);
     assert_eq!(settings::AA_ROUNDABOUT.default, "auto");
     assert_eq!(settings::WARN_GUARD.default, "on");
     assert_eq!(settings::BOOT_CONFIRM.default, "off");
     assert_eq!(settings::AA_STOCK_LANES.default, "off");
-    assert_eq!(settings::retired::ALL.len(), 22);
+    assert_eq!(settings::retired::ALL.len(), 24);
     assert_eq!(settings::retired::ALWAYS_LANES, "persist.danpung.lanes.always");
     assert!(settings::PUBLIC.iter().all(|s| s.key != "cp_vehicle"));
     assert_eq!(settings::retired::CP_VEHICLE, "persist.danpung.cp.vehicle");
@@ -39,7 +39,7 @@ fn settings_surface_is_writable_and_unique() {
         assert!(all.insert(property), "{property}");
     }
     assert!(all.insert(settings::CLEANUP_ALIAS));
-    assert_eq!(all.len(), 53);
+    assert_eq!(all.len(), 61);
     let oversized: Vec<_> = all
         .iter()
         .filter(|p| p.len() > settings::MAX_WRITABLE_PROPERTY_BYTES)

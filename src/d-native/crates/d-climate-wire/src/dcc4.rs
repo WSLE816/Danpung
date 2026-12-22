@@ -20,6 +20,35 @@ pub fn prefers_vent(s: &[i32; REPLY_WORDS], seat: usize, threshold_c: i32) -> bo
             && threshold_c.checked_mul(2).is_some_and(|v| s[word::AMBIENT_HALF_C] >= v)
 }
 
+/// Session presentation only. OPERABLE bits 23..26 are not operation permissions.
+/// Bit 27 remains SET_VENT_MODE. Bits 20..22 hold the temperature profile.
+pub const SMART_DRIVER_VENT: i32 = 1 << 23;
+pub const SMART_PASSENGER_VENT: i32 = 1 << 24;
+pub const SMART_MAX_AC: i32 = 1 << 25;
+pub const SMART_VALID: i32 = 1 << 26;
+
+/// DCore supplies the choice in the same snapshot as the controls. AA and CP
+/// freeze it when advertising a session. Physical settings win over weather.
+pub fn smart_flags(s: &[i32; REPLY_WORDS], threshold_c: i32) -> i32 {
+    if s[word::STATUS] != ANSWERED || !(0..=35).contains(&threshold_c) {
+        return 0;
+    }
+    let caps = s[word::SEAT_CAPS].max(0);
+    let mut flags = SMART_VALID;
+    for (seat, flag) in [SMART_DRIVER_VENT, SMART_PASSENGER_VENT].into_iter().enumerate() {
+        let bit = 1 << seat;
+        if caps & bit != 0 && (caps & (bit << 8) == 0 || prefers_vent(s, seat, threshold_c)) {
+            flags |= flag;
+        }
+    }
+    let warm = s[word::AMBIENT_HALF_C] != AMBIENT_UNKNOWN
+        && threshold_c.checked_mul(2).is_some_and(|v| s[word::AMBIENT_HALF_C] >= v);
+    if s[word::STEER_MAX] == 0 || (s[word::STEER_HEAT] <= 0 && warm) {
+        flags |= SMART_MAX_AC;
+    }
+    flags
+}
+
 /// OPERABLE bits 20..22 used to be reserved. A zero tag is an older peer,
 /// not a statement that a panel has the original temperature range.
 pub mod temperature {

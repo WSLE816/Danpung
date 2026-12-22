@@ -30,7 +30,8 @@ BT_AIDL = "Lcom/mnsoft/navi/b;"
 # 포터 기준 좌표의 V040 본문 지문과 삽입 분량. 순정 본문은 저장하지 않는다.
 JOBS = [
     ("HKMC_DiPO", "DipoService", "66df9143e4bcbcb4", [1]),
-    ("HKMC_DiPO", "w", "5fa4cddba759fe81", [3]),
+    ("HKMC_DiPO", "w", "5fa4cddba759fe81", [1, 1, 1, 3]),
+    ("HKMC_DiPO", "t", "abe366aa1606e8b0", [1]),
     ("Bluetooth", "t", "5c3955076cfb9a47", [37, 60]),
     ("HKMC_GPM", "GalReceiverService", "18f60d7cd111f4ec", [1]),
 ]
@@ -174,7 +175,31 @@ def splice(work):
             add = pat[c:d]
             if add == ["nop"]:
                 continue
-            if cls == "w":
+            if app == "HKMC_DiPO" and cls == "t":
+                # Keep the complete OEM callback for this generation. Only
+                # the no-argument wake immediately before its sole exit moves.
+                check(key == "onAudioFocusChange(I)V" and old.count("return-void") == body.count("return-void") == 1, key)
+                check(old[a] == "return-void" and
+                      add == ["invoke-static {}, Lcom/ev6/cpwl/DanpungProjectionOwner;->panelChanged()V"], key)
+                i = body.index("return-void")
+            elif cls == "w" and len(changes) < 3:
+                # V040 changed the registers used by equals(), but the
+                # same service methods still handle all three actions.
+                action, args, method, extra = (
+                    ("mobis.intent.action.SCREEN_ON", "v0", "as", ""),
+                    ("mobis.intent.action.SCREEN_OFF", "v0", "bI", ""),
+                    ("hkmc.intent.action.MODE_CHANGED", "v0, p2", "a", "Landroid/content/Intent;"),
+                )[len(changes)]
+                check(add == ["invoke-static {}, Lcom/ev6/cpwl/DanpungProjectionOwner;->panelChanged()V"], key)
+                marker = '"com.' + action + '"'
+                start, = [j for j, line in enumerate(old) if marker in line]
+                target, = [j for j, line in enumerate(body) if marker in line]
+                service = "Lcom/daudio/app/dipo/service/DipoService;"
+                expected_call = f"invoke-static {{{args}}}, {service}->{method}({service}{extra})V"
+                check(a == start + 6 and old[a - 1] == expected_call, action)
+                i = target + 6
+                check(body[i - 1] == old[a - 1] and body[i].startswith("goto"), action)
+            elif cls == "w":
                 i, = [j for j, line in enumerate(body) if '"com.daudio.app.dipo.ui.DipoActivity"' in line]
                 check(old[a-3:a] == body[i-3:i] and body[i].startswith("const-string v2,"), key)
                 check(old[a+3] == body[i+3] and body[body.index(":cond_10")+2] == "return-void", key)

@@ -307,45 +307,43 @@ public final class CarPlayPolicy {
         }
     }
 
-    /** 관리 앱이 원자 교체한 v1:십진수 LF 레코드. 유효한 0은 모두 숨김이다. */
-    private static int layoutSelection(File climateFlag) {
-        if (climateFlag == null || climateFlag.getParentFile() == null) return CpClimateCatalog.DEFAULT;
-        File file = new File(climateFlag.getParentFile(), "cpcc.layout");
+    // Cache only the immutable path. A replacement can have the same size
+    // and timestamp, so open the current regular file on every policy read.
+    private static final File LAYOUT = new File(new File(DanpungClimate.FLAG).getParent(), "cpcc.layout");
+
+    private static byte[] readLayout(File climateFlag) {
+        if (climateFlag == null) return null;
+        File file = LAYOUT;
+        if (!DanpungClimate.FLAG.equals(climateFlag.getPath())) {
+            File parent = climateFlag.getParentFile();
+            if (parent == null) return null;
+            file = new File(parent, "cpcc.layout");
+        }
         try {
             long size = file.length();
-            if (size < 5 || size > 11 || !file.isFile()
-                    || !file.getCanonicalFile().equals(file.getAbsoluteFile())) return CpClimateCatalog.DEFAULT;
-            byte[] row = new byte[(int) size];
+            if (size < 5 || size > 12 || !file.isFile()
+                    || !file.getCanonicalPath().equals(file.getAbsolutePath())) return null;
+            byte[] row = new byte[(int)size];
             DataInputStream in = new DataInputStream(new FileInputStream(file));
             try {
                 in.readFully(row);
-                if (in.read() != -1) return CpClimateCatalog.DEFAULT;
+                return in.read() == -1 ? row : null;
             } finally {
                 in.close();
             }
-            if (row[0] != 'v' || row[1] != '1' || row[2] != ':' || row[row.length - 1] != '\n'
-                    || (row[3] == '0' && row.length != 5)) return CpClimateCatalog.DEFAULT;
-            int mask = 0;
-            for (int i = 3; i < row.length - 1; i++) {
-                if (row[i] < '0' || row[i] > '9') return CpClimateCatalog.DEFAULT;
-                mask = 10 * mask + row[i] - '0';
-            }
-            return mask <= CpClimateCatalog.ALL ? mask : CpClimateCatalog.DEFAULT;
         } catch (IOException unavailable) {
-            return CpClimateCatalog.DEFAULT;
+            return null;
         } catch (SecurityException unavailable) {
-            return CpClimateCatalog.DEFAULT;
+            return null;
         }
     }
 
     static int selectedCaps(File climateFlag, int packed) {
         if (packed < 0) return -1;
-        int available = CpClimateCatalog.BASE | (packed & CpClimateCatalog.EQUIPMENT);
-        int steps = packed & (CpClimateCatalog.STEPS_MASK << 22);
-        int selected = layoutSelection(climateFlag) & available;
-        int range = (selected & CpClimateCatalog.TEMPERATURE_GROUPS) == 0
-                ? 0 : packed & CpClimateCatalog.TEMPERATURE_MASK;
-        return steps | selected | range;
+        DCoreClimateClient source = DanpungClimate.dcore;
+        byte[] row = readLayout(climateFlag);
+        int hints = source == null || row == null || row[1] != '2' ? 0 : source.presentationFlags(packed);
+        return DCarPlayBridge.climateLayout(row, packed, hints);
     }
 
     /**

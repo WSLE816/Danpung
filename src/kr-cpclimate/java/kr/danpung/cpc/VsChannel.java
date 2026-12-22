@@ -220,6 +220,16 @@ final class VsChannel extends Thread {
         return writer != null;
     }
 
+    synchronized boolean demoPeer(VehicleState session) {
+        return session != null && session.demoGeneration != 0 && mediaPeer(session);
+    }
+
+    synchronized boolean mediaPeer(VehicleState session) {
+        return session != null && session.sessionGen == sessionGen
+                && !stopped && writer != null && writer.session == session
+                && current != null && current == writer.sock && !current.isClosed();
+    }
+
     /** sends one message to the phone on this lane; false if the lane has no connection */
     boolean send(VehicleState session, byte[] message) {
         Writer w;
@@ -244,6 +254,11 @@ final class VsChannel extends Thread {
             int sentLane = -1;
             if (to != null && to.send(session, a.message)) sentLane = to.lane;
             else if (other != null && other.send(session, a.message)) sentLane = other.lane;
+            if (a.mediaVolume) session.mediaDelivered(sentLane);
+            if (a.viewClick >= 0 && session.demo != null) {
+                // No fallback lane, failed response or later unrelated notification can launch an Activity.
+                session.demo.viewSent(this, a, sentLane == lane && a.lane == lane);
+            }
             if (sentLane < 0) {
                 out.log("VS no stream left to answer on");
                 if (a.seatPairs != 0) session.retrySeatReports(a.seatPairs);
@@ -267,10 +282,14 @@ final class VsChannel extends Thread {
     }
 
     VehicleState openSession(Socket sock) {
-        return openSession(sock, CpClimateCatalog.DEFAULT | (127 << 22));
+        return openSession(sock, CpClimateCatalog.DEFAULT | (127 << 22), 0);
     }
 
-    private VehicleState openSession(Socket sock, int packedLayout) {
+    VehicleState openSession(Socket sock, int packedLayout, int demoGeneration) {
+        return openSession(sock, packedLayout, demoGeneration, 0);
+    }
+
+    VehicleState openSession(Socket sock, int packedLayout, int demoGeneration, int nativeSession) {
         int mask = packedLayout & CpClimateCatalog.ALL, steps = packedLayout >>> 22;
         long now = VehicleState.monoMs();
         int bit = 1 << lane;
@@ -279,7 +298,8 @@ final class VsChannel extends Thread {
         synchronized (state) {
             if (sock != null && (current != sock || sock.isClosed())) return null;
             VehicleState cur = state[0];
-            if (cur != null && cur.sessionGen == sessionGen && (cur.boundLanes & bit) == 0) {
+            if (cur != null && cur.sessionGen == sessionGen && (cur.boundLanes & bit) == 0
+                    && cur.demoGeneration == demoGeneration && cur.nativeSession == nativeSession) {
                 if (cur.climateMask != mask || cur.climateSteps != steps) return null;
                 cur.boundLanes |= bit;
                 out.log("VS" + lane + " joins the session's vehicle state");
@@ -288,7 +308,7 @@ final class VsChannel extends Thread {
             } else {
                 int nextGen = ++sessionGen;
                 clearSessionPeer();
-                VehicleState vs = new VehicleState(out, true, DanpungClimate.themeOn() && !DanpungClimate.controlsOn(), mask, steps);
+                VehicleState vs = new VehicleState(out, true, DanpungClimate.themeOn() && !DanpungClimate.controlsOn(), mask, steps, demoGeneration, nativeSession);
                 vs.car = car;
                 vs.sessionGen = nextGen;
                 vs.boundLanes = bit;
@@ -301,6 +321,7 @@ final class VsChannel extends Thread {
                 rotateSummary = true;
             }
         }
+        if (rotateSummary) DanpungClimate.panelChanged();
         writeVsSummary(dir, target, rotateSummary);
         return target;
     }
@@ -346,6 +367,7 @@ final class VsChannel extends Thread {
                 }
             }
         }
+        DanpungClimate.panelChanged();
         if (ending != null && endingDir != null) {
             writeVsSummaryIfEndedGen(endingDir, ending, endedGen);
         }
@@ -395,12 +417,11 @@ final class VsChannel extends Thread {
                 s.bind(new InetSocketAddress(PORT + lane));
                 server = s;
             }
-            if (onListening != null) {
-                try {
-                    onListening.run();
-                } catch (Throwable ignored) {
-                    // readiness notification must never abort listener thread
-                }
+            try {
+                if (onListening != null) onListening.run();
+                else DanpungClimate.onLaneListening(this);
+            } catch (Throwable ignored) {
+                // readiness notification must never abort listener thread
             }
             out.log("VS" + lane + " listening on port " + (PORT + lane));
             while (!stopped) {
@@ -421,7 +442,10 @@ final class VsChannel extends Thread {
                     old = current;
                     current = sock;
                 }
-                if (old != null) close(old);
+                if (old != null) {
+                    close(old);
+                    DanpungClimate.panelChanged();
+                }
                 Thread conn = new Thread("cp-climate-vs" + lane + "-conn") {
                     @Override
                     public void run() {
@@ -436,6 +460,7 @@ final class VsChannel extends Thread {
         } finally {
             stopListener();
             if (s != null) try { s.close(); } catch (Exception ignored) { }
+            if (onListening == null) DanpungClimate.onLaneListening(this);
         }
     }
 
@@ -464,6 +489,8 @@ final class VsChannel extends Thread {
             }
             byte[] key64 = new byte[DCarPlayBridge.KEY_BYTES];
             int mask;
+            int demoGeneration = keys.length >= 80 ? be32(keys, 76) : 0;
+            int nativeSession = keys.length == 84 ? be32(keys, 80) : 0;
             int initRc;
             try {
                 System.arraycopy(keys, 8, key64, 0, DCarPlayBridge.KEY_BYTES);
@@ -494,7 +521,7 @@ final class VsChannel extends Thread {
             if (!validLayout(mask)) return;
             InputStream in = sock.getInputStream();
             OutputStream os = sock.getOutputStream();
-            sessionVs = openSession(sock, mask);
+            sessionVs = openSession(sock, mask, demoGeneration, nativeSession);
             if (sessionVs == null) return;
             Writer w = new Writer(sock, os, lane, sessionVs, this, cipherLock, null, myGen);
             synchronized (this) {
@@ -560,7 +587,10 @@ final class VsChannel extends Thread {
                         active = state[0];
                     }
                     if (active != sessionVs) return;
-                    if (kind != REPLY) deliver(sessionVs, sessionVs.handle(lane, body));
+                    if (kind != REPLY) {
+                        deliver(sessionVs, sessionVs.handle(lane, body));
+                        if (sessionVs.demo != null) sessionVs.demo.dispatch(this);
+                    }
                     if (shouldCheckpointSummary(sessionVs, type)) {
                         writeLiveSessionSummary(sessionVs, myGen);
                     }
@@ -578,11 +608,14 @@ final class VsChannel extends Thread {
         } catch (Throwable t) {
             out.log("VS" + lane + " connection ended: " + t.getClass().getSimpleName());
         } finally {
-            if (sessionVs != null) {
-                writeLiveSessionSummary(sessionVs, myGen);
-            }
+            boolean removed;
             synchronized (this) {
-                if (writer != null && writer.sock == sock) writer = null;
+                removed = writer != null && writer.sock == sock;
+                if (removed) writer = null;
+            }
+            if (sessionVs != null) {
+                if (removed) sessionVs.mediaClosed(lane);
+                writeLiveSessionSummary(sessionVs, myGen);
             }
             if (myGen != 0L) {
                 synchronized (cipherLock) {
@@ -649,6 +682,7 @@ final class VsChannel extends Thread {
     /**
      * Atomically writes danpung-cpc.vs (.danpung-cpc.vs.tmp -> danpung-cpc.vs):
      * "1 <sessionGen> <boundLanes> <rxMsgs> <txMsgs> <regCount> <readCount> <writeCount> <ctrlCount>\n".
+     * Version 2 adds per-lane event and hint masks and missing image prerequisites for S2 demo sessions.
      * Rotates existing danpung-cpc.vs -> danpung-cpc.vs.prev only when opening a new VehicleState session generation.
      */
     static void writeVsSummary(File directory, VehicleState vs, boolean rotatePrev) {
@@ -663,6 +697,7 @@ final class VsChannel extends Thread {
                                               VehicleState[] liveStateRef, int expectedEndedGen) {
         if (directory == null || vs == null) return;
         int gen, bound, rx, tx, reg, rd, wr, ctrl;
+        String demo;
         synchronized (vs) {
             gen = clampDiag(vs.sessionGen);
             bound = vs.boundLanes & 3;
@@ -672,9 +707,10 @@ final class VsChannel extends Thread {
             rd = clampDiag(vs.readCount);
             wr = clampDiag(vs.writeCount);
             ctrl = clampDiag(vs.ctrlCount);
+            demo = vs.demo == null ? "" : vs.demo.summary();
         }
-        String line = "1 " + gen + " " + bound + " " + rx + " " + tx + " "
-                + reg + " " + rd + " " + wr + " " + ctrl + "\n";
+        String line = (demo.length() == 0 ? "1 " : "2 ") + gen + " " + bound + " " + rx + " " + tx + " "
+                + reg + " " + rd + " " + wr + " " + ctrl + demo + "\n";
         if (line.length() > 120) return;
         synchronized (VS_FILE_LOCK) {
             if (expectedEndedGen > 0) {
@@ -863,12 +899,29 @@ final class VsChannel extends Thread {
     /**
      * The lane's 76-byte record in the r1 file layout: seed (unused), the key to read the phone with, the key to write
      * with and the layout mask. libDCarPlay.so hands over the 64 key bytes once and wipes its slot; the copy here is
-     * wiped right after use. The native slot also supplies the mask fixed when its session was admitted.
+     * wiped right after use. Native-only trailer (bytes 76..79) binds the optional demo to an admitted
+     * S2 session with a published catalogue. Bytes 80..83 identify that exact native
+     * connection even with the demo off. Legacy files never grant either feature.
      */
     byte[] readKeys() {
         byte[] taken = new byte[DCarPlayBridge.KEY_BYTES];
         try {
-            int result = DCarPlayBridge.takeVsKey(lane, taken);
+            int result;
+            int demoGeneration = 0, nativeSession = 0;
+            byte[] tagged = new byte[DCarPlayBridge.KEY_BYTES + 8];
+            try {
+                result = DCarPlayBridge.takeVsSession(lane, tagged);
+                if (result > 0 || result == Integer.MIN_VALUE) {
+                    System.arraycopy(tagged, 0, taken, 0, DCarPlayBridge.KEY_BYTES);
+                    if (CpDemoPage.requested()) demoGeneration = be32(tagged, DCarPlayBridge.KEY_BYTES);
+                    nativeSession = be32(tagged, DCarPlayBridge.KEY_BYTES + 4);
+                    if (nativeSession != 0 && demoGeneration != nativeSession) demoGeneration = 0;
+                }
+            } finally {
+                Arrays.fill(tagged, (byte) 0);
+            }
+            // Older DSOs reject the extended buffer before consuming the VS slot.
+            if (result == -1) result = DCarPlayBridge.takeVsKey(lane, taken);
             int mask = -1;
             // Native metadata is the unsigned 31-bit layout plus one.
             // 0 means empty, -1 requests legacy handling. Only 0x80000000
@@ -882,7 +935,9 @@ final class VsChannel extends Thread {
                 mask = CarPlayPolicy.keyMask();
             }
             if (validLayout(mask)) {
-                byte[] record = new byte[76];
+                byte[] record = new byte[nativeSession != 0 ? 84 : demoGeneration != 0 ? 80 : 76];
+                if (nativeSession != 0) put32(record, 80, nativeSession);
+                if (demoGeneration != 0) put32(record, 76, demoGeneration);
                 System.arraycopy(taken, 0, record, 8, DCarPlayBridge.KEY_BYTES);
                 record[72] = (byte) mask;
                 record[73] = (byte) (mask >>> 8);

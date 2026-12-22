@@ -79,25 +79,31 @@ def climate_tests(temp, android_jar):
     test_inputs.append(ROOT / "tests/core/CarPlayViewportTest.java")
     compile_java(test_inputs, classes, [src_classes, *dependencies])
     test_cp = [classes, src_classes, *dependencies]
+    carplay = host_library("d-carplay", "DCarPlay")
     power = temp / "cp-power"
     power.mkdir()
     subprocess.run([jdk("java"), "-Xverify:all", "-cp", os.pathsep.join(map(str, test_cp)),
-                    "kr.danpung.cpc.CarPlayPolicyTest", "--power-only"], cwd=temp, check=True,
+                    "kr.danpung.cpc.CarPlayPolicyTest", "--power-only", str(carplay)], cwd=temp, check=True,
                    env=dict(os.environ, DANPUNG_HUB_HOST_MOCK=str(power)), timeout=30)
     control = host_library("d-aa", "DAA")
     for name in ("kr.danpung.AaControlLayoutTest", "kr.danpung.AaControlWireTest", "kr.danpung.AaControlStateTest",
-                 "kr.danpung.cpc.AaClimateRailTest", "kr.danpung.AaListenRefreshTest"):
+                 "kr.danpung.AaListenRefreshTest"):
         run_test(test_cp, name, [control], directory=temp, check_jni=True)
+    run_test(test_cp, "kr.danpung.cpc.AaClimateRailTest", [control, carplay], directory=temp, check_jni=True)
+    run_test(test_cp, "kr.danpung.cpc.CarPlayPolicyTest", [carplay], directory=temp, check_jni=True)
     # Only this JVM observes logcat. Keep the normal KitKat/API-18 class path intact.
     metrics = temp / "incident-logcat"
     compile_java([ROOT / "tests/lanes/stubs/android/util/Log.java", ROOT / "tests/core/HostIncidentSignals.java"],
                  metrics, test_cp)
     run_test([metrics, *test_cp], "kr.danpung.HostIncidentSignals", [control], directory=temp, check_jni=True)
     for name in ("kr.danpung.dnative.HostDCarPlayBridgeTest", "kr.danpung.dnative.HostDIap2BridgeTest",
-                 "kr.danpung.cpc.CarPlayPolicyTest", "kr.danpung.cpc.CarPlayViewportTest",
+                 "kr.danpung.cpc.CarPlayViewportTest",
                  "kr.danpung.cpc.BplistUiSyncTest",
-                 "kr.danpung.cpc.VehicleStateTest", "kr.danpung.cpc.DipoBinderPortTest"):
+                 "kr.danpung.cpc.DipoBinderPortTest"):
         run_test(test_cp, name, directory=temp)
+    run_test(test_cp, "kr.danpung.cpc.VehicleStateTest",
+             [carplay,
+              SRC / "d-native/crates/d-carplay/src/vehicle-images.zip"], directory=temp, check_jni=True)
     run_test([classes, src_classes, temp / "classes", android_jar], "kr.danpung.dnative.HostDAaTest",
              [ROOT, "--android-rail"], directory=temp)
 

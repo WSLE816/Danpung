@@ -109,6 +109,21 @@ def _mock_elf(data, name=NAME):
     return ArmElf(path)
 
 
+class GuestLoaderEnvironment(unittest.TestCase):
+    def test_host_jni_path_cannot_shadow_the_installed_arm_library(self):
+        import os
+        from unittest.mock import patch
+        from tools.d_native.guest import guest_environment
+
+        keys = ("LD_LIBRARY_PATH", "LD_PRELOAD", "ANDROID_PROPERTY_WORKSPACE", "QEMU_LD_PREFIX")
+        with patch.dict(os.environ, {**dict.fromkeys(keys, "host-jni"), "TMPDIR": "guest-fixture"}):
+            env = guest_environment()
+            self.assertEqual(env["TMPDIR"], "guest-fixture")
+            for key in keys:
+                self.assertNotIn(key, env)
+                self.assertEqual(os.environ[key], "host-jni")
+
+
 class ArmGate(unittest.TestCase):
     def verify(self, data, lanes=True):
         path = Mock(spec=Path)

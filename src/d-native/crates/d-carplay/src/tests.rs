@@ -218,13 +218,13 @@ mod jni_streams {
     }
 
     #[test]
-    fn dpjni01_table_has_nineteen_rows_matching_contract() {
+    fn dpjni01_table_matches_contract() {
         assert_eq!(&TABLE.magic, b"DPJNI01\0");
-        assert_eq!(TABLE.count, 19);
-        assert_eq!(CP_ROWS, 16);
+        assert_eq!(TABLE.count, 22);
+        assert_eq!(CP_ROWS, 19);
         assert_eq!(IAP2_ROWS, 3);
         let cp = carplay_methods();
-        let expected_cp: [(&[u8], &[u8]); 16] = [
+        let expected_cp: [(&[u8], &[u8]); 19] = [
             (b"nativeAbiVersion\0", b"()I\0"),
             (b"nativeOpen\0", b"(I)I\0"),
             (b"nativeSend\0", b"(II[BI)I\0"),
@@ -241,6 +241,9 @@ mod jni_streams {
             (b"nativePrimaryTbt\0", b"(IIIIIIIII)I\0"),
             (b"nativeDisplayFlags\0", b"()I\0"),
             (b"nativeProjectionWidth\0", b"(IIII)I\0"),
+            (b"nativePanelEvent\0", b"(II)I\0"),
+            (b"nativeDemoArchive\0", b"(I[B)I\0"),
+            (b"nativeClimateLayout\0", b"([BII)I\0"),
         ];
         for (row, (name, sig)) in cp.iter().zip(expected_cp) {
             let got_name =
@@ -251,6 +254,41 @@ mod jni_streams {
             assert_eq!(got_sig, sig);
             assert!(!row.function.is_null());
         }
+    }
+
+    #[test]
+    fn layout_reader_has_no_session_or_frame_side_effects() {
+        let slots = mock_table();
+        let mock = MockEnvState {
+            table_ptr: slots.as_ptr(),
+            exception: Cell::new(false),
+            frames: Cell::new(0),
+            before_write: Cell::new(None),
+        };
+        let env: JniEnv = core::ptr::from_ref(&mock).cast_mut().cast();
+        let select = |row: Option<&[u8]>, packed, hints| {
+            let mut storage = row.map(|r| MockArray { data: r.to_vec() });
+            let array = storage.as_mut().map_or(core::ptr::null_mut(), |s| {
+                core::ptr::from_mut(s).cast()
+            });
+            // SAFETY: the mock JNI table and optional byte[] outlive this synchronous call.
+            let value = unsafe {
+                native_climate_layout(env, core::ptr::null_mut(), array, packed, hints)
+            };
+            assert_eq!(mock.frames.get(), 0);
+            assert!(!mock.exception.get());
+            value
+        };
+        let all = (1 << 22) - 1;
+        let cool = 15 << 23;
+        let smart = Some(&b"v2:29360128\n"[..]);
+        assert_eq!(select(smart, all, cool), (3 << 20) | 2);
+        assert_eq!(select(smart, all, 0), (3 << 15) | (1 << 17));
+        assert_eq!(select(smart, -1, cool), -1);
+        assert_eq!(select(None, all, cool), 131071);
+        assert_eq!(select(Some(b"v1:0\n"), all, cool), 0);
+        assert_eq!(select(Some(b"v1:0\r\n"), all, cool), 131071);
+        assert_eq!(select(Some(b"v2:29360128\n "), all, cool), -1);
     }
 
     #[test]

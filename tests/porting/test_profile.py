@@ -229,20 +229,20 @@ class PortedPackageBuildTest(unittest.TestCase):
         import package_format as fmt
 
         receipt = json.loads(outer["BUILD_RECEIPT.json"])
-        self.assertEqual(receipt["wave"], "1.0.2-r7")
+        self.assertEqual(receipt["wave"], "1.0.3-r4")
         self.assertEqual(receipt["label"], fmt.LABEL)
         from cp_history_check import checkout_commit
         self.assertEqual(receipt["commit"], checkout_commit())
         if pins is None:
             pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
         manager = json.loads((ROOT / "toolchain/manager/release.json").read_bytes())
-        self.assertEqual((manager["versionCode"], manager["versionName"]), (75, "1.0.2-r7"))
+        self.assertEqual((manager["versionCode"], manager["versionName"]), (80, "1.0.3-r4"))
         with zipfile.ZipFile(io.BytesIO(outer["packages/danpung.zip"])) as inner:
             self.assertEqual(fmt.sha256(inner.read("dp-manager/DanpungManager.apk")), manager["apk_sha256"])
             build = inner.read("BUILD").decode("ascii")
             # post.sh는 첫 줄 첫 단어를 읽어 개발자 설정의 build=와 대조한다.
             self.assertEqual(build.splitlines()[0].split()[0], fmt.LABEL)
-            self.assertIn("wave=1.0.2-r7", build.split())
+            self.assertIn("wave=1.0.3-r4", build.split())
             if receipt["commit"]:
                 for key in ("commit", "product_commit", "test_commit"):
                     self.assertEqual(build.split().count(f"{key}={receipt[key]}"), 1)
@@ -335,7 +335,7 @@ class PortedPackageBuildTest(unittest.TestCase):
         defaults = (runtime / "files/settings-default.conf").read_bytes()
         contract = fmt.settings_contract(None, preun, defaults)
         self.assertEqual((len(contract["public_defaults"]), len(contract["retired_properties"]),
-                          len(contract["cleanup_properties"])), (24, 22, 53))
+                          len(contract["cleanup_properties"])), (30, 24, 61))
         self.assertIsNone(contract["parser_sha256"])
         flags = contract["internal_flags"]
         self.assertEqual(flags["cp_stability"]["property"], "persist.danpung.cp.stab")
@@ -416,7 +416,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                 inner["scripts/preun.sh"],
                 inner["files/settings-default.conf"],
             )
-            self.assertEqual(contract["cleanup_property_count"], 53)
+            self.assertEqual(contract["cleanup_property_count"], 61)
 
     def test_check_livepatch_scripts_hardened_patterns(self):
         import package_format as fmt
@@ -1081,9 +1081,9 @@ class PortedPackageBuildTest(unittest.TestCase):
         import package_format as fmt
         import package_usb
 
-        self.assertEqual(fmt.VERSION, "1.0.2-r7")
-        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.2.7")
-        self.assertEqual(fmt.LABEL, "danpung-1.0.2-r7")
+        self.assertEqual(fmt.VERSION, "1.0.3-r4")
+        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.3.4")
+        self.assertEqual(fmt.LABEL, "danpung-1.0.3-r4")
         self.assertEqual(len(fmt.NEEV_AX1_SELECTORS), 16)
         self.assertEqual(fmt.NEEV_AX1_MODELS, "neev_kr,ax1_kr")
         self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 32)

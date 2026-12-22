@@ -8,7 +8,7 @@ pub(super) fn observe(line: &Ln) -> Option<B> {
     if line.tag != b"GalReceiver" || line.level != b"I" {
         return None;
     }
-    let ev = milestone(&line.msg)?;
+    let ev = milestone(line.msg)?;
     Some(super::cat(&[b"aavideo v=1 ev=", ev]))
 }
 

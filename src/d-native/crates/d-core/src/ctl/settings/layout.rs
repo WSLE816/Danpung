@@ -4,6 +4,31 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 
 const AA_FILES: [&str; 4] = ["cc.layout", "cc.preset.1", "cc.preset.2", "cc.preset.3"];
+// Never derive a filesystem path directly from a command or an imported backup.
+pub(super) const VARIANTS: &[(&str, &str)] = &[
+    ("cc_split", "cc.split"),
+    ("cc_winter", "cc.winter"),
+    ("cc_summer", "cc.summer"),
+    ("cc_split_winter", "cc.split.winter"),
+    ("cc_split_summer", "cc.split.summer"),
+    ("cpcc_winter", "cpcc.winter"),
+    ("cpcc_summer", "cpcc.summer"),
+];
+
+pub(super) fn variant(slot: &str, value: &str) -> i32 {
+    // Older seasonal records are retained for backup compatibility only.
+    let Some(&(_, name)) = VARIANTS.iter().find(|&&(key, _)| key == slot && key == "cc_split") else {
+        return refuse("등록되지 않은 공조 배치입니다.");
+    };
+    if value != "absent" && !layout_valid(name, value) {
+        return refuse("공조 배치를 확인하세요.");
+    }
+    if layout_write(name, value).is_err() {
+        return refuse("공조 배치를 저장할 수 없습니다.");
+    }
+    replyln!("다음 연결에서 공조 배치를 적용합니다.");
+    0
+}
 const AA_FILE_SIZE: usize = MAX_AA_LAYOUT + 2;
 const RECEIPT_SIZE: usize = 1024;
 const RECEIPT: &str = "cc.layout.rollback";

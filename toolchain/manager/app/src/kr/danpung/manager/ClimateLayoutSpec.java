@@ -52,7 +52,7 @@ final class ClimateLayoutSpec {
 
     static final int KIND_TEMP = 1, KIND_FAN = 2, KIND_VENT_DIR = 3, KIND_BOOL = 4, KIND_RECIRC = 5,
             KIND_DEF_FRONT = 6, KIND_DEF_REAR = 7, KIND_SMART_SEAT = 8, KIND_HEAT = 9, KIND_VENT = 10,
-            KIND_STEER_HEAT = 11;
+            KIND_STEER_HEAT = 11, KIND_SMART_WHEEL = 12, KIND_MAX_AC = 13;
 
     static final class WidgetInfo {
         final String id;
@@ -300,7 +300,9 @@ final class ClimateLayoutSpec {
             new WidgetInfo("VENT_PASS", "조수석 통풍 시트 (고정)", "통풍(우)", "조수석", "1칸 3단", 15, KIND_VENT, ICON_DP, 3),
             new WidgetInfo("HEAT_RL", "2열 좌측 열선 시트", "2열(좌)", "2열 좌", "1칸 2단", 16, KIND_HEAT, ICON_DP, 2),
             new WidgetInfo("HEAT_RR", "2열 우측 열선 시트", "2열(우)", "2열 우", "1칸 2단", 17, KIND_HEAT, ICON_DP, 2),
-            new WidgetInfo("STEER_HEAT", "핸들 열선 (스티어링 휠)", "핸들열선", "운전석", "1칸 사양별", 18, KIND_STEER_HEAT, ICON_DP, 2)
+            new WidgetInfo("STEER_HEAT", "핸들 열선 (스티어링 휠)", "핸들열선", "운전석", "1칸 사양별", 18, KIND_STEER_HEAT, ICON_DP, 2),
+            new WidgetInfo("SMART_WHEEL", "스마트 핸들 열선 / MAX A/C", "스마트 핸들", "운전석", "열선 ↔ MAX A/C", 20, KIND_SMART_WHEEL, ICON_DP, 0),
+            new WidgetInfo("MAX_AC", "MAX A/C", "MAX A/C", "공통", "1칸 토글", 21, KIND_MAX_AC, ICON_DP, 0)
     };
 
     private static final Map<String, WidgetInfo> CATALOG_MAP = new HashMap<String, WidgetInfo>();
@@ -408,6 +410,7 @@ final class ClimateLayoutSpec {
         if (seen.size() > MAX_WIDGETS) return null;
         if (seen.contains("SMART_SEAT_DRV") && (seen.contains("HEAT_DRV") || seen.contains("VENT_DRV"))) return null;
         if (seen.contains("SMART_SEAT_PASS") && (seen.contains("HEAT_PASS") || seen.contains("VENT_PASS"))) return null;
+        if (seen.contains("SMART_WHEEL") && (seen.contains("STEER_HEAT") || seen.contains("MAX_AC"))) return null;
         boolean hasVisibleItems = !l.isEmpty() || !r.isEmpty();
         if ((emptyVersion && hasVisibleItems) || (!emptyVersion && seen.isEmpty())) return null;
         return new ClimateLayoutSpec(0, compact, !hasVisibleItems, l, r);
@@ -552,6 +555,12 @@ final class ClimateLayoutSpec {
         if (("HEAT_PASS".equals(id) || "VENT_PASS".equals(id)) && contains("SMART_SEAT_PASS")) {
             return t("스마트 시트(우)와 중복", "Conflicts with right smart seat");
         }
+        if ("SMART_WHEEL".equals(id) && (contains("STEER_HEAT") || contains("MAX_AC"))) {
+            return t("핸들 열선·MAX A/C와 교체", "Replaces wheel heat and MAX A/C");
+        }
+        if (("STEER_HEAT".equals(id) || "MAX_AC".equals(id)) && contains("SMART_WHEEL")) {
+            return t("스마트 핸들과 교체", "Replaces smart wheel");
+        }
         if (totalCount() >= CATALOG.length) return t("최대 개수 도달", "Limit reached");
         return null;
     }
@@ -568,6 +577,28 @@ final class ClimateLayoutSpec {
         if (conflictReason(id) != null) return false;
         (driverLeft ? left : right).add(id);
         return true;
+    }
+
+    /** Explicit editor action. File parsing still rejects mutually exclusive buttons. */
+    boolean replaceOnRail(boolean driverLeft, String id) {
+        if (contains(id) || info(id) == null) return false;
+        String[] group = conflicts(id);
+        if (group == null) return addToRail(driverLeft, id);
+        for (String item : group) {
+            left.remove(item);
+            right.remove(item);
+        }
+        return addToRail(driverLeft, id);
+    }
+
+    static String[] conflicts(String id) {
+        if ("SMART_WHEEL".equals(id)) return new String[]{"STEER_HEAT","MAX_AC"};
+        if ("MAX_AC".equals(id) || "STEER_HEAT".equals(id)) return new String[]{"SMART_WHEEL"};
+        if ("SMART_SEAT_DRV".equals(id)) return new String[]{"HEAT_DRV","VENT_DRV"};
+        if ("SMART_SEAT_PASS".equals(id)) return new String[]{"HEAT_PASS","VENT_PASS"};
+        if ("HEAT_DRV".equals(id) || "VENT_DRV".equals(id)) return new String[]{"SMART_SEAT_DRV"};
+        if ("HEAT_PASS".equals(id) || "VENT_PASS".equals(id)) return new String[]{"SMART_SEAT_PASS"};
+        return null;
     }
 
     boolean moveUp(boolean driverLeft, int index) {
@@ -735,6 +766,99 @@ final class ClimateLayoutSpec {
                 || totalRailDp(right, compactFan) > rightNoOvCap;
     }
 
+    /** Suggested drafts only include equipment already confirmed by the car.
+     * Unknown equipment remains available for manual placement. */
+    static ClimateLayoutSpec suggested(int style, int detected) {
+        int caps = Math.max(0, detected);
+        boolean driverOnly = style == 0, family = style == 2, smart = style == 3, all = style == 4;
+        List<String> l = new ArrayList<String>(), r = new ArrayList<String>();
+        if ((caps & ((1 << 15) | (1 << 20))) != 0) l.add("SMART_SEAT_DRV");
+        if ((caps & (1 << 17)) != 0) l.add(smart ? "SMART_WHEEL" : "STEER_HEAT");
+        l.add("TEMP_DRV");
+        (driverOnly ? l : r).add("FAN_SPEED");
+        if (!driverOnly && (caps & (1 << 4)) != 0) r.add("TEMP_PASS");
+        if (!driverOnly && (caps & ((1 << 16) | (1 << 21))) != 0) r.add("SMART_SEAT_PASS");
+        if (family || all) {
+            if ((caps & (1 << 18)) != 0) l.add("HEAT_RL");
+            if ((caps & (1 << 19)) != 0) r.add("HEAT_RR");
+        }
+        if (all || smart || driverOnly) l.add("FRONT_DEF");
+        if ((caps & (1 << 12)) != 0) r.add("REAR_DEF");
+        if (!driverOnly && (caps & (1 << 10)) != 0) r.add("DUAL");
+        l.add("AC");
+        if (all) r.add("MAX_AC");
+        r.add("RECIRC");
+        if (all || !driverOnly) l.add("FAN_DIR");
+        return new ClimateLayoutSpec(0, !driverOnly, false, l, r);
+    }
+
+    /** Keep each pin at its exact side and index, not just on the same rail.
+     * At most seven shared controls can switch sides. Each candidate keeps
+     * relative order on both sides and appends incoming controls in order. */
+    ClimateLayoutSpec fit(int dpi, DisplayProfile profile, Set<String> pins) {
+        List<String> movable = new ArrayList<String>();
+        for (String id : left) if ((shared(id) || "FAN_SPEED".equals(id)) && !pins.contains(id)) movable.add(id);
+        for (String id : right) if ((shared(id) || "FAN_SPEED".equals(id)) && !pins.contains(id)) movable.add(id);
+        ClimateLayoutSpec best = copy();
+        int bestOver = overflowDp(dpi, profile), bestMoves = 0;
+        if (bestOver == 0) return best;
+        Set<String> move = new HashSet<String>();
+        for (int bits = 1; bits < (1 << movable.size()); bits++) {
+            int moves = Integer.bitCount(bits);
+            if (bestOver == 0 && moves >= bestMoves) continue;
+            move.clear();
+            for (int i = 0; i < movable.size(); i++) if ((bits & (1 << i)) != 0) move.add(movable.get(i));
+            ClimateLayoutSpec candidate = redistribute(move, false);
+            if (!restorePins(candidate.left, left, pins) || !restorePins(candidate.right, right, pins)) continue;
+            int over = candidate.overflowDp(dpi, profile);
+            if (over < bestOver || (over == bestOver && moves < bestMoves)) {
+                best = candidate;
+                bestMoves = moves;
+                bestOver = over;
+            }
+        }
+        return best;
+    }
+
+    private static boolean restorePins(List<String> dst, List<String> original, Set<String> pins) {
+        if (pins.isEmpty()) return true;
+        int capacity = dst.size();
+        for (int i = 0; i < original.size(); i++) {
+            String id = original.get(i);
+            if (pins.contains(id) && (i >= capacity || !dst.remove(id))) return false;
+        }
+        for (int i = 0; i < original.size(); i++) {
+            String id = original.get(i);
+            if (pins.contains(id)) {
+                if (i > dst.size()) return false;
+                dst.add(i,id);
+            }
+        }
+        return true;
+    }
+
+    int overflowDp(int dpi, DisplayProfile profile) {
+        int l = totalRailDp(left, compactFan) - profile.usableLeftDp(dpi);
+        int r = totalRailDp(right, compactFan) - profile.usableRightNoOverflowDp(dpi);
+        return Math.max(l,0) + Math.max(0, r + (l > 0 || r > 0 ? RIGHT_EXPAND_PILL_DP : 0));
+    }
+
+    /** The compact fan joins AUTO to the fan stepper, but its measured
+     * height is unchanged. Do not silently trade fan mode for a fake fit. */
+    int fitDpi(int current, DisplayProfile profile, Set<String> pins) {
+        int best = current;
+        int least = fit(current, profile, pins).overflowDp(current, profile);
+        for (int dpi : new int[]{216, 200, 180, 160}) {
+            if (least == 0 || dpi >= current) continue;
+            int overflow = fit(dpi, profile, pins).overflowDp(dpi, profile);
+            if (overflow < least) {
+                best = dpi;
+                least = overflow;
+            }
+        }
+        return best;
+    }
+
     private static boolean shared(String id) {
         return "FRONT_DEF".equals(id) || "REAR_DEF".equals(id) || "RECIRC".equals(id)
                 || "DUAL".equals(id) || "AC".equals(id)
@@ -742,7 +866,7 @@ final class ClimateLayoutSpec {
     }
 
     private static boolean seatSide(String id, boolean wasLeft) {
-        if (id.endsWith("_DRV") || "STEER_HEAT".equals(id)) return true;
+        if (id.endsWith("_DRV") || "STEER_HEAT".equals(id) || "SMART_WHEEL".equals(id)) return true;
         if (id.endsWith("_PASS")) return false;
         return wasLeft;
     }

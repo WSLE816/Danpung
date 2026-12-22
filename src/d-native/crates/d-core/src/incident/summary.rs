@@ -15,7 +15,69 @@ pub(super) const FOLLOW_MS: u32 = 15_000;
 
 pub(super) const DISPATCH: &[u8] = b"Failed to dispatch message of type 32789 size=4";
 pub(super) const CODEC: &[u8] = b"[GalMediaCodec]GalMediaCodec() - create ERROR";
-pub(super) const XRUN: &[u8] = b"xrun v=1 active=1";
+
+fn unsigned(raw: &[u8], max: i64) -> bool {
+    !raw.is_empty() && raw.len() <= 19 && raw.iter().all(u8::is_ascii_digit)
+        && std::str::from_utf8(raw).ok().and_then(|s| s.parse::<i64>().ok())
+            .is_some_and(|n| n <= max)
+}
+
+// The caller removes one terminal line ending. V039/V040 append the last
+// transmission time inside the same logger_entry. A line-based reader may
+// instead deliver only the warning. Never collect the raw timestamp here.
+pub(super) fn aa_ping(msg: &[u8]) -> bool {
+    let Some(body) = msg.strip_prefix(b"GalReceiver : AA ping timed out!! [") else {
+        return false;
+    };
+    let mut lines = body.split(|&b| b == b'\n');
+    let first = lines.next().unwrap_or_default();
+    let first = first.strip_suffix(b"\r").unwrap_or(first);
+    let suffix = b"]ms has been passed.";
+    let Some(timeout) = first.strip_suffix(suffix).or_else(|| first.strip_suffix(b"]")) else {
+        return false;
+    };
+    if !unsigned(timeout, i64::from(i32::MAX)) {
+        return false;
+    }
+    let Some(second) = lines.next() else { return true };
+    first.ends_with(suffix) && lines.next().is_none()
+        && second.strip_prefix(b"mTimeoutChecker mLastPingSentTimeMs =")
+            .is_some_and(|ms| unsigned(ms, i64::MAX))
+}
+
+pub(super) type Sample = (&'static str, Option<u32>);
+
+pub(super) fn sample(tag: &[u8], msg: &[u8]) -> Option<Sample> {
+    if tag != b"DanpungExistingAp" {
+        return signal(tag, msg).map(|label| (label, None));
+    }
+    let msg = msg.strip_suffix(b"\n").unwrap_or(msg);
+    let msg = msg.strip_suffix(b"\r").unwrap_or(msg);
+    let (event, ms) = std::str::from_utf8(msg).ok()?.split_once(" ms=")?;
+    if ms.len() > 5 || !ms.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let ms = ms.parse::<u32>().ok()?;
+    let label = match event {
+        "aapcm v=1 ev=1" => "aa_pcm_joined",
+        "aapcm v=1 ev=2" => "aa_pcm_wait_expired",
+        "aapcm v=1 ev=3" => "aa_pcm_interrupted",
+        "aapcm v=1 ev=4" => "aa_pcm_replaced",
+        _ if ms >= 100 => {
+            let (name, code) = event.split_once(" v=1 ev=")?;
+            if !matches!(code, "1" | "2" | "3" | "4") {
+                return None;
+            }
+            match name {
+                "aafocus" => "aa_focus_call_slow",
+                "aapriority" if code != "4" => "aa_focus_priority_slow",
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some((label, Some(ms)))
+}
 
 pub(super) fn cp_retry(msg: &[u8]) -> bool {
     let msg = msg.strip_prefix(b" ").unwrap_or(msg);
@@ -35,7 +97,17 @@ pub(crate) fn signal(tag: &[u8], msg: &[u8]) -> Option<&'static str> {
     let msg = msg.strip_suffix(b"\n").unwrap_or(msg);
     let msg = msg.strip_suffix(b"\r").unwrap_or(msg);
     Some(match tag {
-        b"DanpungPCM" if msg == XRUN => "pcm_xrun",
+        b"DanpungPCM" if crate::supervisor::Xrun::parse(msg).is_some() => "pcm_xrun",
+        b"ActivityManager" => match msg.strip_prefix(b"Start proc ")? {
+            s if s.starts_with(b"com.google.android.projection.sink for ") => "aa_process_start",
+            s if s.starts_with(b"com.android.bluetooth for ") => "bt_process_start",
+            _ => return None,
+        },
+        b"BTCMService" => match msg {
+            b"<> mbtcmReceiver::: ACTION_STATE_CHANGED 12" => "bt_adapter_on",
+            b"Bluetooth Connection Manager Service is ready" => "bt_service_ready",
+            _ => return None,
+        },
         b"GalReceiver" => match msg {
             DISPATCH => "dispatch32789",
             CODEC => "codec_create_error",
@@ -50,6 +122,7 @@ pub(crate) fn signal(tag: &[u8], msg: &[u8]) -> Option<&'static str> {
             b"[PcmPlayThread]run - start StreamType=14,mShouldQuit=0" => "nav_thread_start",
             b"[PcmPlayThread]run - stop , StreamType=14" => "nav_thread_stop",
             b"[AudioPlayer]OnStop streamType=14" => "nav_audio_stop",
+            b"[AudioPlayer]~AudioPlayer mAudioTrack " | b"[AudioPlayer]~AudioPlayer mAudioTrack" => "aa_player_destroy",
             _ if msg
                 .strip_prefix(b"initServer() - listen server socket ok - ")
                 .is_some_and(|rc| rc.trim_ascii_start() == b"0") =>
@@ -78,6 +151,33 @@ pub(crate) fn signal(tag: &[u8], msg: &[u8]) -> Option<&'static str> {
             },
         },
         b"AAProjection" => match msg {
+            _ if aa_ping(msg) => "aa_ping_timeout",
+            b"GalReceiverService : ==> pingTimeOut, session=Wireless" => "aa_ping_wireless",
+            b"GalReceiverService : ==> pingTimeOut, session=USB" => "aa_ping_usb",
+            b"GalReceiver : stop" => "aa_receiver_stop",
+            s if s.starts_with(b"GalReceiverService : ==> onDisconnected retry=") => {
+                let body = std::str::from_utf8(s).ok()?.strip_suffix(" session=Wireless")?;
+                let (retry, errno) = body.rsplit_once(" errno=")?;
+                if !unsigned(errno.strip_prefix('-').unwrap_or(errno).as_bytes(), i64::from(i32::MAX)) {
+                    return None;
+                }
+                match retry.strip_prefix("GalReceiverService : ==> onDisconnected retry=")? {
+                    "true" => "aa_disconnect_retry",
+                    "false" => "aa_disconnect_no_retry",
+                    _ => return None,
+                }
+            }
+            b"AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = RELEASE(4)" => "aa_focus_release",
+            b"AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = GAIN(1)"
+            | b"AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = GAIN_TRANSIENT(2)"
+            | b"AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = GAIN_TRANSIENT_MAY_DUCK(3)" => "aa_focus_gain",
+            b"d : isModemCalling = true" | b"d : isModemCalling = false" => "aa_modem_checked",
+            b"d : isCalling = true" | b"d : isCalling = false" => "aa_call_checked",
+            s if s.strip_prefix(b"AudioFocusManager : ==> setPhoneFocusState (HU->MD), focusState = ")
+                .and_then(|s| s.strip_suffix(b", unsolicited = false"))
+                .is_some_and(|s| matches!(s, b"GAIN(1)" | b"GAIN_TRANSIENT(2)" | b"LOSS(3)"
+                    | b"LOSS_TRANSIENT_CAN_DUCK(4)" | b"LOSS_TRANSIENT(5)" | b"GAIN_MEDIA_ONLY(6)"
+                    | b"GAIN_TRANSIENT_GUIDANCE_ONLY(7)")) => "aa_focus_reply",
             b"GalConnectionSession : guidanceStreamCallback = true" => "guidance_start",
             b"GalConnectionSession : guidanceStreamCallback = false" => "guidance_stop",
             b"AudioFocusManager : ==> startAudio, AANAVI(18)" => "nav_focus_start",
@@ -103,7 +203,16 @@ pub(crate) fn signal(tag: &[u8], msg: &[u8]) -> Option<&'static str> {
         },
         b"TccCarPlay" if cp_retry(msg) => "cp_pcm_retry",
         b"DanpungClimate" => {
-            if msg.starts_with(b"climbridge v=1 side=dcore stage=hello rc=0 n=") {
+            if matches!(msg, b"cpvehicle v=1 ev=4 lane=0 kind=4 flags=0" | b"cpvehicle v=1 ev=4 lane=1 kind=4 flags=0") {
+                "cp_demo_requested"
+            } else if msg == b"cpvehicle v=1 ev=8 lane=0 kind=6 flags=0" {
+                "cp_demo_open"
+            } else if msg == b"cpvehicle v=1 ev=8 lane=0 kind=5 flags=0" {
+                "cp_demo_drawn"
+            } else if msg.strip_prefix(b"cpvehicle v=1 ev=8 lane=0 kind=7 flags=")
+                .is_some_and(|s| matches!(s, [b'0'..=b'7'])) {
+                "cp_demo_close"
+            } else if msg.starts_with(b"climbridge v=1 side=dcore stage=hello rc=0 n=") {
                 "climate_ready"
             } else if msg.starts_with(b"climbridge v=1 side=dcore stage=retry rc=-1 n=") {
                 "climate_retry"
@@ -122,6 +231,7 @@ struct Count {
     first: u32,
     last: u32,
     gap: u32,
+    max_ms: Option<u32>,
 }
 
 // Keys can only come from the two static dictionaries (signal, Cause).
@@ -130,11 +240,12 @@ struct Count {
 pub(super) struct Samples(Vec<Count>);
 
 impl Samples {
-    pub(super) fn add(&mut self, label: &'static str, offset: u32) {
+    pub(super) fn add(&mut self, (label, ms): Sample, offset: u32) {
         if let Some(row) = self.0.iter_mut().find(|r| r.label == label) {
             row.n = row.n.saturating_add(1);
             row.gap = row.gap.max(offset.abs_diff(row.last));
             row.last = offset;
+            row.max_ms = row.max_ms.max(ms);
         } else {
             self.0.push(Count {
                 label,
@@ -142,6 +253,7 @@ impl Samples {
                 first: offset,
                 last: offset,
                 gap: 0,
+                max_ms: ms,
             });
         }
     }
@@ -155,6 +267,11 @@ impl Samples {
                 "{phase}.{}={},{},{},{}",
                 row.label, row.n, row.first, row.last, row.gap
             );
+            // Duration measured by the reporting thread, separate from the
+            // four timestamps/counts derived from the logger observations.
+            if let Some(ms) = row.max_ms {
+                let _ = writeln!(text, "{phase}_{}_max_ms={ms}", row.label);
+            }
         }
     }
 }
@@ -186,7 +303,7 @@ impl Follow {
         self.stop_ms.store(self.elapsed(), Ordering::Release);
     }
 
-    pub(super) fn observe(&self, now: u32, signal: Option<&'static str>, cause: Option<Cause>) {
+    pub(super) fn observe(&self, now: u32, signal: Option<Sample>, cause: Option<Cause>) {
         let offset = now.wrapping_sub(self.origin);
         if offset >= FOLLOW_MS || (signal.is_none() && cause.is_none()) {
             return;
@@ -199,9 +316,9 @@ impl Follow {
             }
             if let Some(name) = cause
                 .map(|c| c.labels().0)
-                .filter(|&name| Some(name) != signal)
+                .filter(|&name| Some(name) != signal.map(|s| s.0))
             {
-                samples.add(name, offset);
+                samples.add((name, None), offset);
             }
         }
     }
@@ -231,14 +348,14 @@ mod tests {
     fn followup_stops_at_deadline_without_wrapping_or_untrusted_output() {
         let start = u32::MAX - 4;
         let f = Follow::new(start);
-        f.observe(start.wrapping_sub(1), Some("stale"), None);
-        f.observe(start, Some("video_play"), Some(Cause::AaVideo("play")));
-        f.observe(start.wrapping_add(20), Some("video_play"), None);
-        f.observe(start.wrapping_add(14_999), Some("video_play"), None);
-        f.observe(start.wrapping_add(15_000), Some("late"), None);
+        f.observe(start.wrapping_sub(1), Some(("stale", None)), None);
+        f.observe(start, Some(("video_play", None)), Some(Cause::AaVideo("play")));
+        f.observe(start.wrapping_add(20), Some(("video_play", None)), None);
+        f.observe(start.wrapping_add(14_999), Some(("video_play", None)), None);
+        f.observe(start.wrapping_add(15_000), Some(("late", None)), None);
         f.observe(
             start.wrapping_add(530),
-            Some("cp_screen_timeout"),
+            Some(("cp_screen_timeout", None)),
             Some(Cause::CpTimeout),
         );
         let s = f.finish().unwrap();
@@ -270,8 +387,8 @@ mod tests {
             );
         }
         assert_eq!(
-            d.observe(b"DanpungPCM", 4, 12, XRUN, 124),
-            Some(Cause::PcmXrun)
+            d.observe(b"DanpungPCM", 4, 12, b"xrun v=1 active=1", 124),
+            Some(Cause::PcmXrun(crate::supervisor::Xrun::Unknown))
         );
         assert_eq!(
             d.observe(b"GalReceiver", 6, 12, CODEC, 125),

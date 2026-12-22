@@ -16,6 +16,9 @@ public final class HostAutoProjectionTest {
     }
 
     static final class Service {
+        final Service mModeManager = this;
+        int source = 116;
+        public int getCurrentMode() { return source; }
         int mode = 2;
         int duringRead;
         String peer;
@@ -42,6 +45,7 @@ public final class HostAutoProjectionTest {
         Object entered, played;
         int enters, plays, requests, cancels, handoffs, posts, reads, blocked;
         boolean playing, denied, foreground, noPlay, noEnter, rejectFocus, rejectWake, rejectEntry, startsOnFocus, held;
+        boolean developer, resume;
         String interrupt;
         String blockAt;
         int blockReason;
@@ -63,6 +67,8 @@ public final class HostAutoProjectionTest {
             reads++;
             if (DanpungAutoProjection.PROP_AUTOPLAY.equals(key)) return noPlay ? "0" : "1";
             if (DanpungAutoProjection.PROP_AUTOENTER.equals(key)) return noEnter ? "0" : "1";
+            if ("sys.danpung.diag".equals(key)) return developer ? "1" : "0";
+            if ("persist.danpung.music.resume".equals(key)) return resume ? "1" : "0";
             return "0";
         }
         public boolean postDelayed(Runnable r, long ms) {
@@ -144,6 +150,7 @@ public final class HostAutoProjectionTest {
         Fake f = new Fake();
         DanpungAutoProjection.onGpmStatus(f.a, 6);
         check(facts() == 17, "wireless status 6 only");
+        check("wireless".equals(android.os.SystemProperties.get("sys.danpung.aatr","")), "wireless diagnostics");
         DanpungAutoProjection.onVideoFocusMode(f.a, 1);
         check(facts() == 19, "projected");
         f.fire(800);
@@ -154,16 +161,19 @@ public final class HostAutoProjectionTest {
         DanpungAutoProjection.onGpmStatus(f.b, 6);
         DanpungAutoProjection.onServiceDestroy(f.a);
         check(facts() == 33, "new wired owner");
+        check("usb".equals(android.os.SystemProperties.get("sys.danpung.aatr","")), "wired diagnostics after retiring previous owner");
         f.playing = true;
         f.fire(1600);
         check(facts() == 41, "already playing without request");
         DanpungAutoProjection.onGpmStatus(f.b, 1);
         check(facts() == 0, "disconnected");
+        check("unknown".equals(android.os.SystemProperties.get("sys.danpung.aatr","")), "idle diagnostics");
         f.b.mode = 0;
         f.noPlay = true;
         DanpungAutoProjection.onGpmStatus(f.b, 6);
         DanpungAutoProjection.onVideoFocusMode(f.b, 1);
         check(facts() == 3 && f.tasks.size() == 1, "unknown transport, autoplay disabled");
+        check("unknown".equals(android.os.SystemProperties.get("sys.danpung.aatr","")), "unconfirmed transport");
         DanpungAutoProjection.onServiceDestroy(f.b);
         check(facts() == 0, "destroyed");
         f = new Fake();
@@ -444,6 +454,31 @@ public final class HostAutoProjectionTest {
         }
     }
 
+    static void musicResume() {
+        for (int variant=0; variant<8; variant++) {
+            Fake f=new Fake();
+            f.resume=true;
+            f.developer=variant!=7;
+            f.a.peer="12:34:56:78:9A:BC";
+            DanpungAutoProjection.onGpmStatus(f.a,6);
+            f.fire(1600);
+            check(f.plays==(f.developer?0:1),"unknown startup policy");
+            int starts=f.plays;
+            f.playing=variant!=1; f.held=variant!=2;
+            DanpungAutoProjection.beforeWirelessLeave(f.a, true);
+            f.playing=f.held=false;
+            DanpungAutoProjection.onGpmStatus(f.a,1);
+            if (variant==3) f.a.peer="12:34:56:78:9A:BD";
+            if (variant==4) f.a.source=2;
+            if (variant==5) f.a.mode=1;
+            android.os.SystemClock.T += variant==6?1000000:5000;
+            DanpungAutoProjection.onGpmStatus(f.a,6);
+            f.fire(1600);
+            check(f.plays-starts==((variant==0||variant==7)?1:0),"resume variant "+variant);
+            if (variant>0 && variant<7) check(f.requests==0,"unexpected focus "+variant);
+        }
+    }
+
     public static void main(String[] args) {
         for (String point : new String[]{"cancel", "request", "gain"}) {
             for (int reason : new int[]{2, 3, 4, 5, 6, 8}) {
@@ -473,6 +508,7 @@ public final class HostAutoProjectionTest {
         if (!errors.isEmpty()) throw new AssertionError(errors);
         observed();
         shortAbsence();
+        musicResume();
         DanpungAutoProjection.useRuntime(null);
         System.out.println("HostAutoProjectionTest passed " + checks);
     }

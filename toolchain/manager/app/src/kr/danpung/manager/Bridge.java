@@ -80,7 +80,7 @@ final class Bridge {
             + "|nav-import " + ID + " " + FP + " " + TARGET + " " + NAME
             + "|nav-save " + TARGET + " " + NAME + " (?:-?[0-9]{1,5},){12}-?[0-9]{1,5}");
     private static final Pattern CONTROL_ACTION = Pattern.compile(
-            "ui-state|start|stop|collect|defaults|job-status|job-read|erase-unsaved|pattern-stop|scenario-arm|dev-from-usb|dev-off"
+            "ui-state|demo-guard|start|stop|collect|defaults|job-status|job-read|erase-unsaved|pattern-stop|scenario-arm|dev-from-usb|dev-off"
             + "|(?:cc|cpcc)-preset-clear [1-3]"
             + "|livepatch-status|livepatch-safe (?:on|off)|livepatch-repair|cp-theme-retry"
             + "|light-test (?:on|off)"
@@ -88,9 +88,10 @@ final class Bridge {
             + "|diag (?:lanes|conn|wifi|climate|health|integrity)|pattern (?:[a-l]|all|check)"
             + "|memory (?:arm|status|clear)"
             + "|mark [1-5]" + AGE + "|scenario (?:[1-9]|[1-3][0-9]|40) (?:[1-9]|1[0-2]) [0-3]" + AGE
-            + "|set (?:ar_speed|log|dist_round|warn_guard|arrival_hold|tunnel_guide|boot_confirm|switch_autoplay|media_auto_popup) (?:on|off)"
+            + "|set (?:ar_speed|log|dist_round|warn_guard|arrival_hold|tunnel_guide|boot_confirm|switch_autoplay|media_auto_popup|cp_demo|music_resume|nav_focus|aa_split_cc|projection_climate) (?:on|off)"
             + "|set (?:ar_dist_m|ar_low_m|ar_high_m) (?:[5-9]0|[1-9][0-9]0|1000)"
             + "|set (?:ar_low_kmh|ar_high_kmh) (?:0|5|[1-9][05]|1[0-9][05]|200)"
+            + "|set aa_split_dpi (?:auto|240|216|200|180|160)"
             + "|set aa_seat_c (?:[0-9]|[12][0-9]|3[0-5])|set aa_dpi (?:240|216|200|180|160)|set aa_buffer (?:normal|large)"
             + "|set aa_stock_lanes (?:off|on|estimate)|set aa_roundabout (?:auto|cw|ccw)"
             + "|set cp_appearance (?:auto|light|dark)"
@@ -98,6 +99,14 @@ final class Bridge {
 
     static boolean allowedAction(String action) {
         if (action == null) return false;
+        if (action.startsWith("backup-")) {
+            return action.length() <= 100 && action.matches("backup-(?:list|undo-preview|save|preview [1-9][0-9]?|undo " + FP + "|restore [1-9][0-9]? " + FP + ") (?:ko|en|auto)");
+        }
+        if (action.startsWith("climate-layout ")) {
+            String[] parts = action.split(" ", -1);
+            return parts.length == 3 && "cc_split".equals(parts[1])
+                    && ("absent".equals(parts[2]) || ClimateLayoutSpec.isValidSpec(parts[2]));
+        }
         if (action.startsWith("nav-")) return action.length() <= 540 && ROUTE.matcher(action).matches();
         if (action.startsWith("cc-preset-save ") || action.startsWith("cpcc-preset-save ")) {
             String[] args = action.split(" ", -1);
@@ -120,12 +129,16 @@ final class Bridge {
     private boolean busy;
 
     Bridge() {
+        this(TIMEOUT_MS);
+    }
+
+    Bridge(long deadline) {
         this(new ProcessStarter() {
             @Override public Process start(String action) throws IOException {
                 return new ProcessBuilder("/system/xbin/nemesis", "root", "-c", "exec " + CONTROL + action)
                         .redirectErrorStream(true).start();
             }
-        }, TIMEOUT_MS);
+        }, deadline);
     }
 
     Bridge(ProcessStarter starter, long timeoutMs) {

@@ -10,13 +10,14 @@ use std::{
 };
 
 mod layout;
+mod backup;
 mod lock;
 mod modules;
 mod nav;
 pub(super) use nav::summary as guidance_summary;
 mod state;
 mod transaction;
-pub(super) use state::{aa_pause_next, climate_summary, ui};
+pub(super) use state::{aa_pause_next, climate_summary, demo_guard, ui};
 pub(super) const RECONCILE: i32 = 76;
 pub(super) const CP_VIEW: &str = "sys.danpung.cpview";
 
@@ -35,9 +36,9 @@ const NO_DIR: &str = "설정 폴더에 쓸 수 없습니다. /data 상태를 확
 const RECOVER: &str = "이전 설정 복구를 마치지 못했습니다. 잠시 후 다시 시도하세요.";
 const WRITE: &str = "설정 파일을 쓸 수 없습니다.";
 const DEV_ONLY_REFUSED: &str = "개발 모드에서만 쓸 수 있습니다.";
-/// Only dock position and frame rate remain developer preferences.
+/// Dock, frame rate and playback restoration require development mode.
 /// Appearance still follows the common day/night selector.
-const DEV_ONLY: [&str; 2] = ["cp_dock", "cp_fps"];
+const DEV_ONLY: [&str; 3] = ["cp_dock", "cp_fps", "music_resume"];
 
 fn control(name: &str) -> PathBuf {
     let dir = path(super::CONF);
@@ -122,6 +123,7 @@ fn valid(k: &str, v: &str) -> bool {
         }
         "ar_low_kmh" | "ar_high_kmh" => number(v, 200).is_some_and(|n| n % 5 == 0),
         "aa_seat_c" => number(v, 35).is_some(),
+        "aa_split_dpi" => v == "auto" || valid("aa_dpi", v),
         "aa_dpi" => matches!(v, "240" | "216" | "200" | "180" | "160"),
         "aa_buffer" => matches!(v, "normal" | "large"),
         "cp_appearance" => matches!(v, "auto" | "light" | "dark"),
@@ -132,6 +134,7 @@ fn valid(k: &str, v: &str) -> bool {
         "aa_stock_lanes" => matches!(v, "off" | "on" | "estimate"),
         "aa_roundabout" => matches!(v, "auto" | "cw" | "ccw"),
         "ar_speed" | "dist_round" | "warn_guard" | "arrival_hold" | "boot_confirm" | "tunnel_guide"
+        | "cp_demo" | "music_resume" | "nav_focus" | "aa_split_cc" | "projection_climate"
         | "log" | "switch_autoplay" | "media_auto_popup" => matches!(v, "on" | "off"),
         _ => false,
     }
@@ -188,8 +191,8 @@ fn load() -> io::Result<(Config, bool)> {
             continue;
         };
         let key = key.trim().to_ascii_lowercase();
-        // Ignore the old user switches even if repeated or mixed with
-        // obsolete values. Their replacement never comes from settings.conf.
+        // Only the common climate preference can control these three requests.
+        // Ignore stale per-channel switches, regardless of their file order.
         if schema::INTERNAL.iter().any(|flag| flag.key == key) || key == "cp_climate_theme" {
             legacy = true;
             continue;
@@ -245,10 +248,7 @@ fn conf_bytes(conf: &Config) -> String {
 }
 fn layout_valid(name: &str, value: &str) -> bool {
     if name.starts_with("cpcc.") {
-        return value
-            .strip_prefix("v1:")
-            .and_then(|s| number(s, 4194303))
-            .is_some();
+        return d_climate_wire::cp_layout::Spec::parse(value.as_bytes()).is_some();
     }
     normalize_aa_layout(value).is_some_and(|v| v == value)
 }
@@ -292,13 +292,16 @@ pub(super) fn layout_read(name: &str) -> String {
         String::new()
     }
 }
-fn layout_write(name: &str, v: &str) -> io::Result<()> {
-    let p = control(name);
+fn check_layout_target(name: &str) -> io::Result<()> {
     if name.starts_with("cc.") {
-        layout::safe_aa_target(name)?;
+        layout::safe_aa_target(name)
     } else {
-        safe_target(&p)?;
+        safe_target(&control(name))
     }
+}
+fn layout_write(name: &str, v: &str) -> io::Result<()> {
+    check_layout_target(name)?;
+    let p = control(name);
     if v == "absent" || (name == "cc.layout" && v == "1") {
         return unlink(&p);
     }
@@ -351,7 +354,7 @@ pub(super) fn app_guard_clean(args: &[String]) -> i32 {
     modules::app_guard_clean(args)
 }
 pub(super) fn recover_ui() {
-    if regular(&control(journal::JOURNAL)) || nav::pending() {
+    if regular(&control(journal::JOURNAL)) || nav::pending() || backup::pending() {
         if let Ok(_guard) = lock::SettingsLock::take(0) {
             let _ = transaction::recover();
         }
@@ -362,11 +365,11 @@ pub(super) fn precheck(a: &[&str]) -> Option<i32> {
         ["set", key, _] if retired_property(key).is_some() => None,
         ["set", k, v] if !valid(k, v) => Some(refuse("허용되지 않은 설정입니다.")),
         ["cc-layout", v] if !layout_valid("cc.layout", v) => Some(refuse("알 수 없는 배치입니다.")),
-        ["cpcc-layout", v] if !v.starts_with("v1:") => Some(1),
+        ["cpcc-layout", v] if !v.starts_with("v1:") && !v.starts_with("v2:") => Some(1),
         [cmd, slot, ..] if cmd.contains("-preset-") && !matches!(*slot, "1" | "2" | "3") => Some(1),
         [cmd, _, v] if matches!(*cmd, "cc-preset-save" | "cpcc-preset-save") => {
             let prefix_ok = if *cmd == "cpcc-preset-save" {
-                v.starts_with("v1:")
+                v.starts_with("v1:") || v.starts_with("v2:")
             } else {
                 v.starts_with("v2:")
                     || v.starts_with("v3:")
@@ -448,6 +451,8 @@ pub(super) fn run(args: &[String]) -> i32 {
             }
             Err(reason) => refuse(reason),
         },
+        ["climate-layout", slot, value] => layout::variant(slot, value),
+        [cmd, ..] if cmd.starts_with("backup-") => backup::run(&a),
         ["cc-layout", v] => {
             if layout_write("cc.layout", v).is_err() {
                 return refuse("차량 제어 배치 파일을 쓸 수 없습니다.");
@@ -483,6 +488,7 @@ pub(super) fn run(args: &[String]) -> i32 {
 
 pub(crate) fn restore_guidance() -> io::Result<()> {
     let _guard = lock::SettingsLock::take(2).map_err(io::Error::other)?;
+    backup::recover()?;
     let flags = transaction::restore_flags();
     nav::restore_runtime()?;
     let diag = if super::dev_on() { "1" } else { "0" };
@@ -598,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn active_retired_and_alias_cover_53_distinct_properties() {
+    fn active_retired_and_alias_cover_61_distinct_properties() {
         let active: Vec<_> = public().chain(schema::INTERNAL.iter()).collect();
         let retired_section = include_str!("../../../../schema/danpung_contract.toml")
             .split_once("[settings.retired]")
@@ -609,8 +615,8 @@ mod tests {
             .take_while(|l| !l.starts_with('['))
             .filter_map(|l| l.split_once(" = ").map(|p| p.0))
             .collect::<Vec<_>>();
-        assert_eq!(active.len(), 30);
-        assert_eq!(retired.len(), 22);
+        assert_eq!(active.len(), 36);
+        assert_eq!(retired.len(), 24);
         assert!(configured("detail_log").is_none());
         assert!(configured("cp_vehicle").is_none());
         assert_eq!(
@@ -627,7 +633,7 @@ mod tests {
             .chain(retired.into_iter().map(|s| retired_property(s).unwrap()))
             .chain([schema::CLEANUP_ALIAS])
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(all.len(), 53);
+        assert_eq!(all.len(), 61);
     }
 
     #[test]
@@ -671,7 +677,7 @@ mod tests {
     #[test]
     fn internal_flags_cannot_be_set_or_serialized() {
         let mut c = defaults();
-        assert_eq!(c.len(),24);
+        assert_eq!(c.len(),30);
         for key in schema::INTERNAL.iter().map(|flag|flag.key).chain(["cp_climate_theme", "cp_vehicle"]) {
             assert!(configured(key).is_none());
             assert!(!c.contains_key(key));
@@ -687,10 +693,11 @@ mod tests {
     }
 
     #[test]
-    fn nondev_folds_only_dock_and_frame_rate() {
+    fn nondev_folds_experimental_settings() {
         let mut conf=defaults();
         conf.insert("cp_appearance", "dark".into());
         conf.insert("cp_dock", "left".into());
+        conf.insert("music_resume", "on".into());
         conf.insert("cp_fps", "30".into());
         assert!(!nondev(&mut conf,true));
         assert_eq!(conf["cp_dock"], "left");
@@ -698,6 +705,7 @@ mod tests {
         assert!(nondev(&mut conf,false));
         assert_eq!(conf["cp_appearance"], "dark");
         assert_eq!(conf["cp_dock"], "auto");
+        assert_eq!(conf["music_resume"], "off");
         assert_eq!(conf["cp_fps"], "60");
         assert!(!nondev(&mut conf,false));
     }

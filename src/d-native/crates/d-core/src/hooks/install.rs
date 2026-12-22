@@ -476,7 +476,9 @@ mod tests {
         let settings = control.join("settings.conf");
         let check_fixed = || {
             let conf=fs::read_to_string(&settings).unwrap();
-            assert_eq!(conf.lines().count(),24);
+            assert_eq!(conf.lines().count(),30);
+            assert!(conf.lines().any(|line| line == "projection_climate=on"));
+            assert_eq!(prop::get("persist.danpung.proj.climate").unwrap(), "1");
             for flag in d_common::contract_generated::settings::INTERNAL {
                 assert!(!conf.lines().any(|l|l.split_once('=').is_some_and(|(k,_)|k==flag.key)));
                 let expected = match flag.key {
@@ -541,6 +543,7 @@ mod tests {
             ] {
                 assert_eq!(value(key), expected, "{key}");
             }
+            assert_eq!(prop::get("persist.danpung.cp.dock").unwrap(), "left");
             assert_eq!(prop::get("persist.danpung.cp.climate").unwrap(), "1");
             assert_eq!(prop::get("persist.danpung.cp.theme").unwrap(), "1");
             assert!(control.join("cpclimate.on").is_file());
@@ -552,11 +555,22 @@ mod tests {
             check_boot();
             assert!(!crate::ctl::dev_on());
             assert_eq!(value("cp_dock"), "auto");
+            assert_eq!(prop::get("persist.danpung.cp.dock").unwrap(), "auto");
             assert_eq!(value("arrival_hold"), "off");
             assert_eq!(prop::get("persist.danpung.arrival").unwrap(), "0");
             check_retired();
             assert_eq!(value("aa_stock_lanes"), "off");
             assert_eq!(value("log"), "off");
+            // An update outside development mode must publish auto even if
+            // a previous installation saved a manual dock or left stale properties.
+            for prior in ["auto", "bottom", "left"] {
+                fs::write(&settings, format!("cp_dock={prior}\ncp_scale=92\n")).unwrap();
+                prop::set("persist.danpung.cp.dock", "bottom").unwrap();
+                apply(line);
+                assert_eq!(value("cp_dock"), "auto");
+                assert_eq!(prop::get("persist.danpung.cp.dock").unwrap(), "auto");
+                assert_eq!(value("cp_scale"), "92");
+            }
             fs::write(&settings, b"cp_climate=off\ncp_theme=off\ncp_stability=off\ncp_rear_defrost=on\n").unwrap();
             apply(line);
             apply(line);
@@ -595,6 +609,7 @@ mod tests {
             crate::ctl::install_settings().unwrap();
             check_fixed();
             assert_eq!(value("cp_dock"), "bottom");
+            assert_eq!(prop::get("persist.danpung.cp.dock").unwrap(), "bottom");
             assert_eq!(value("cp_appearance"), "dark");
             assert_eq!(value("cp_fps"), "30");
             assert!(crate::ctl::dev_on());

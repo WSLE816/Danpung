@@ -471,7 +471,7 @@ pub(crate) fn structured_tag_line(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
 // and typed values are checked before either stream grants the budget exemption.
 pub(super) const LOSSLESS_V1: &[&[u8]] = &[
     b"cpdim", b"cpnight_tx", b"cptheme_neg", b"climbridge", b"projlight", b"maptheme", b"laneoffer",
-    b"climrange", b"tunnel", b"tunnelhold", b"tunnelmotion",
+    b"climrange", b"tunnel", b"tunnelhold", b"tunnelmotion", b"nearturn", b"stockrow", b"cpvehicle", b"cpvol",
 ];
 pub(super) const LOSSLESS_V2: &[&[u8]] = &[b"cpinfo_appear", b"cpappear", b"cpuisync"];
 
@@ -566,11 +566,32 @@ fn lossless_fields(name: &[u8], version: &str, text: &str) -> bool {
                 && metric(&mut w, "state", -1, 1) && metric(&mut w, "age", -1, i64::MAX)
                 && metric(&mut w, "rc", 0, 5)
         }
-        b"tunnelmotion" => {
-            metric(&mut w, "role", 1, 2) && metric(&mut w, "mode", 0, 9)
+        b"stockrow" => {
+            let index = field(&mut w, "i").filter(|s| number(s, 1, 16)).and_then(|s| s.parse::<i64>().ok());
+            index.is_some_and(|i| metric(&mut w, "n", i, 16))
+                && metric(&mut w, "state", 0, 255)
+                && metric(&mut w, "a", 0, 255) && metric(&mut w, "b", 0, 255)
+                && metric(&mut w, "c", 0, 255) && metric(&mut w, "why", 0, 5)
+                && metric(&mut w, "dirs", 0, 15)
+        }
+        b"tunnelmotion" | b"nearturn" => {
+            metric(&mut w, "role", 1, if name == b"nearturn" { 1 } else { 2 }) && metric(&mut w, "mode", 0, 9)
                 && metric(&mut w, "kmh", -1, 510) && metric(&mut w, "raw", 1, 1000000)
                 && metric(&mut w, "left", 0, 1000000) && metric(&mut w, "travel", 0, 1000000)
-                && metric(&mut w, "used", 0, 601000)
+                && if name == b"tunnelmotion" && w.clone().next().is_some_and(|s| s.starts_with("used=")) {
+                    metric(&mut w, "used", 0, 601000)
+                } else {
+                    metric(&mut w, "inside", 0, i64::from(name == b"tunnelmotion"))
+                        && metric(&mut w, "unconfirmed", -1, 1000000)
+                }
+        }
+        // Only the observed signal classes. No app identifiers, URLs or command payloads.
+        b"cpvol" => metric(&mut w, "ev", 0, 8) && field(&mut w, "stream") == Some("14"),
+        b"cpvehicle" => {
+            metric(&mut w, "ev", 1, 8)
+                && metric(&mut w, "lane", 0, 1)
+                && metric(&mut w, "kind", 0, 7)
+                && metric(&mut w, "flags", 0, 255)
         }
         b"tunnelhold" => {
             metric(&mut w, "act", 0, 5) && metric(&mut w, "age", 0, 600000)
@@ -938,6 +959,18 @@ mod tests {
     }
 
     #[test]
+    fn stock_rows_keep_only_the_numeric_payload_across_log_modes() {
+        let row = "stockrow v=1 i=4 n=5 state=32 a=1 b=0 c=0 why=3 dirs=1";
+        for prefix in ["2026-12-22 09:32:53.733 t=1234 up=192567", "dp"] {
+            let line = format!("{prefix} src=stocknavi {row}");
+            let kept = |s: &str| verified_probe_body(b"DanpungLane", s.as_bytes());
+            assert_eq!(kept(&line).as_deref(), Some(row.as_bytes()));
+            assert!(kept(&line.replace("i=4", "i=6")).is_none());
+            assert!(kept(&format!("{line} extra=CANARY")).is_none());
+        }
+    }
+
+    #[test]
     fn lane_offer_limits_the_event_and_rejects_unknown_fields() {
         let valid = |s: &str| {
             let line = format!("2026-12-17 09:32:53.733 t=1234 up=192567 src=aa {s}");
@@ -960,6 +993,10 @@ mod tests {
         for (tag, line, bad) in [
             ("DanpungTheme", "tunnel v=1 ev=relay side=1 gen=1 seq=2 state=1 age=0 rc=0", "state=2"),
             ("DanpungTheme", "tunnelmotion v=1 role=2 mode=3 kmh=0 raw=640 left=460 travel=180 used=8100", "mode=10"),
+            ("DanpungTheme", "tunnelmotion v=1 role=1 mode=3 kmh=0 raw=640 left=460 travel=180 inside=1 unconfirmed=-1", "inside=2"),
+            ("DanpungTheme", "nearturn v=1 role=1 mode=1 kmh=7 raw=24 left=20 travel=4 inside=0 unconfirmed=-1", "inside=1"),
+            ("DanpungTheme", "nearturn v=1 role=1 mode=3 kmh=7 raw=24 left=20 travel=4 inside=0 unconfirmed=-1", "role=2"),
+            ("DanpungTheme", "stockrow v=1 i=4 n=5 state=32 a=1 b=0 c=0 why=3 dirs=1", "i=6"),
             ("DanpungTheme", "tunnelhold v=1 act=2 age=35000 kmh=60 dist=650 travel=583", "act=6"),
             ("DanpungClimate", "climrange v=1 unit=1 all=1 type=1 new=1 ext=-1 evhi=-1 range=1", "range=5"),
         ] {

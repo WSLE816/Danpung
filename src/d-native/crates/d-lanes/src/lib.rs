@@ -13,6 +13,7 @@ use core::{ffi::c_void, mem::MaybeUninit};
 use d_kitkat_rt::jni::{ByteArray, IntArray, JavaVm, JniEnv, JniLocalFrameGuard};
 
 mod lanes;
+mod stock;
 #[cfg(test)]
 mod tests;
 
@@ -276,6 +277,37 @@ unsafe extern "system" fn native_cp_lane(
     }
 }
 
+// Marshalling is deliberately outside the native stock slot lock. Only
+// REJOIN writes to a private destination, never to an OEM callback array.
+unsafe extern "system" fn native_stock_state(
+    env: JniEnv,
+    _: *mut c_void,
+    op: i32,
+    frame: *mut c_void,
+    meters: i32,
+    now: i64,
+) -> i32 {
+    if frame.is_null() {
+        return stock::update(op, &mut [], meters, now);
+    }
+    // SAFETY: the registered signature provides a byte[] on the current JNI thread.
+    let Ok(array) = (unsafe { ByteArray::open(&env, frame) }) else {
+        return -1;
+    };
+    let mut buf = [MaybeUninit::uninit(); stock::MAX];
+    let Some(region) = buf.get_mut(..array.length() as usize) else {
+        return -1;
+    };
+    let Ok(bytes) = array.read(0, region) else {
+        return -1;
+    };
+    let result = stock::update(op, bytes, meters, now);
+    if op == stock::REJOIN && result == 1 && array.write(0, bytes).is_err() {
+        return -1;
+    }
+    result
+}
+
 d_kitkat_rt::jni_registry! {
     "kr/danpung/dnative/DLanesBridge", methods, METHOD_COUNT => [
         (native_abi_version, "nativeAbiVersion", "()I"),
@@ -289,6 +321,7 @@ d_kitkat_rt::jni_registry! {
         (native_compare_junction, "nativeCompareJunction", "(IIIIIIII)I"),
         (native_cp_exits, "nativeCpExits", "([I)I"),
         (native_cp_lane, "nativeCpLane", "([B[I)I"),
+        (native_stock_state, "nativeStockState", "(I[BIJ)I"),
     ],
 }
 

@@ -13,6 +13,7 @@ import kr.danpung.usbexisting.WirelessPolicy;
 public final class DanpungAutoProjection {
     public static final String PROP_AUTOENTER = "persist.danpung.switch.autoenter";
     public static final String PROP_AUTOPLAY = "persist.danpung.switch.autoplay";
+    private static final String PROP_RESUME = "persist.danpung.music.resume";
     public static final String PROP_AA_BUFFER = "persist.danpung.aa.buffer";
 
     public static final int AUDIO_CH_AAC_MEDIA = 20;
@@ -355,6 +356,9 @@ public final class DanpungAutoProjection {
     private static int sessionFacts;
     private static int sessionPower;
     private static long wirelessPeer, leftAt;
+    // Ephemeral, one handoff only. Never store a phone identifier or a media
+    // title outside this process. Screen return and audio remain independent.
+    private static boolean departedPlaying, resumePlaying;
     private static boolean dismissed;
     private static final int ACTIVE = 1, VIDEO = 2, FOCUS = 4, PLAYING = 8, WIRELESS = 16, WIRED = 32, REQUESTED = 64;
     private static WeakReference<Object> active, disconnected;
@@ -372,6 +376,7 @@ public final class DanpungAutoProjection {
             aaSessionGen++;
             active = disconnected = null;
             wirelessPeer = leftAt = 0L;
+            departedPlaying = resumePlaying = false;
             dismissed = false;
             sessionFacts = 0;
             retired.clear();
@@ -385,6 +390,10 @@ public final class DanpungAutoProjection {
 
     private static int enabled(Runtime rt, String key) {
         return "0".equals(rt.prop(key)) ? 0 : 1;
+    }
+
+    private static boolean resumeOnly(Runtime rt) {
+        return "1".equals(rt.prop(PROP_RESUME)) && "1".equals(rt.prop("sys.danpung.diag"));
     }
 
     private static void cancelAll(Runtime rt, Task a, Task b, Task c) {
@@ -432,6 +441,15 @@ public final class DanpungAutoProjection {
 
     private static void publishLocked(int facts) {
         boolean changed = observedGeneration != aaSessionGen || sessionFacts != facts;
+        int transportMask = ACTIVE | WIRELESS | WIRED;
+        if (observedGeneration != aaSessionGen || (sessionFacts & transportMask) != (facts & transportMask)) {
+            // Diagnostics must never infer a cable just because the AP went away.
+            String transport = "unknown";
+            if ((facts & transportMask) == (ACTIVE | WIRELESS)) transport = "wireless";
+            if ((facts & transportMask) == (ACTIVE | WIRED)) transport = "usb";
+            try { SystemProperties.set("sys.danpung.aatr", transport); }
+            catch (Throwable ignored) { }
+        }
         observedGeneration = aaSessionGen;
         sessionFacts = facts;
         try {
@@ -546,15 +564,19 @@ public final class DanpungAutoProjection {
                 gen = aaSessionGen;
                 if (service == null || !live(service, gen) || (sessionFacts & WIRELESS) == 0) return;
                 wirelessPeer = leftAt = 0L;
+                departedPlaying = resumePlaying = false;
                 rt = runtime;
             }
             dismissReturn(rt, gen);
             if (!wasForeground) return;
             long previous = peer(service);
+            boolean playing = previous != 0L && resumeOnly(rt) && enabled(rt, PROP_AUTOPLAY) == 1
+                    && rt.isMediaPlaying(service) && rt.hasAudioFocus(service) && aaAudioSource(service);
             synchronized (DanpungAutoProjection.class) {
                 if (previous != 0L && live(service, gen)) {
                     wirelessPeer = previous;
                     leftAt = SystemClock.elapsedRealtime();
+                    departedPlaying = playing;
                 }
             }
         } catch (Throwable ignored) { }
@@ -586,6 +608,8 @@ public final class DanpungAutoProjection {
                                 && sessionPower == cycle) previous = wirelessPeer;
                     }
                     sessionPower = cycle;
+                    resumePlaying = previous != 0L && departedPlaying;
+                    departedPlaying = false;
                     wirelessPeer = leftAt = 0L;
                     dismissed = false;
                     if (disconnected != null && disconnected.get() != service) retired.add(disconnected);
@@ -610,6 +634,7 @@ public final class DanpungAutoProjection {
             synchronized (DanpungAutoProjection.class) {
                 if (!live(service, gen)) return;
                 if (current == previous && !dismissed) wirelessPeer = current;
+                else resumePlaying = false;
                 publishLocked(sessionFacts | mode);
             }
             int enter = WirelessPolicy.decide(13, STAGE_ENTER, enabled(rt, PROP_AUTOENTER), 0, 0, 0L, 0L);
@@ -736,6 +761,14 @@ public final class DanpungAutoProjection {
         if (!screen) observe(s, task.gen, PLAYING, activeNow ? PLAYING : 0);
         int stage = task.stage == STAGE_RETURN_LAST ? STAGE_RETURN : task.stage;
         int setting = enabled(rt, screen ? PROP_AUTOENTER : PROP_AUTOPLAY);
+        if (!screen && resumeOnly(rt)) {
+            // Unknown, wired, replacement, lost peer or a user leaving the
+            // screen cannot inherit the old play command. No focus request.
+            synchronized (DanpungAutoProjection.class) {
+                if (!resumePlaying) return 0;
+            }
+            if (!sameReturn(task) || !aaAudioSource(s)) return 0;
+        }
         if (screen) WirelessPolicy.trace(11, task.gen, 128 | facts | (activeNow ? 256 : 0) | (setting == 1 ? 512 : 0));
         return WirelessPolicy.decide(12, stage, facts, activeNow ? 1 : 0, setting, 0L, 0L);
     }
@@ -747,6 +780,14 @@ public final class DanpungAutoProjection {
             return !dismissed && current != 0L && current == wirelessPeer
                     && autoAllowed(task.service, task.gen);
         }
+    }
+
+    // Use the vehicle's current source, not the most recently visible screen.
+    private static boolean aaAudioSource(Object service) {
+        try {
+            Object manager = ReflectRuntime.field(service, "mModeManager");
+            return Integer.valueOf(116).equals(manager.getClass().getMethod("getCurrentMode").invoke(manager));
+        } catch (Throwable unavailable) { return false; }
     }
 
     // A guard query can itself dispatch a session change. Recheck both sides

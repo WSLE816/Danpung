@@ -134,9 +134,20 @@ def cp_message_helper(desc: str) -> bool:
 
 
 _NETWORK = frozenset((_AP, "Lkr/danpung/usbexisting/ApLease;", "Lkr/danpung/usbexisting/ExistingApClient;"))
+# These final helpers are internal to their assigned app. Android listener
+# instances and native declarations stay intact. Exact references, including
+# reflection strings and externally replayed methods, are retained below.
+_CP_INTERNAL = frozenset(f"Lkr/danpung/cpc/{name};" for name in (
+    "CarPlayPolicy", "CpAppearance", "CpDemoPage", "CpLayoutDiag", "CpVehicleTelemetry",
+    "CpVehicleTelemetry$Readings", "DanpungClimate", "DanpungTheme", "StartSession",
+    "ThemeChannels", "VehicleState", "VsChannel",
+))
+_AA_INTERNAL = frozenset(f"Lkr/danpung/Danpung{name};" for name in (
+    "AaClimateClient", "AaSide", "AutoProjection", "CarControl", "CcProto", "Nav", "NavBridge",
+))
 STATIC_HELPERS = {
-    "HKMC_GPM": _SHARED | _NETWORK | {"Lkr/danpung/DanpungCcProto;"},
-    "HKMC_DiPO": _SHARED | _CP | _NETWORK,
+    "HKMC_GPM": _SHARED | _NETWORK | _AA_INTERNAL,
+    "HKMC_DiPO": _SHARED | _CP | _NETWORK | _CP_INTERNAL,
     "HKMC_Navi_ExSL": _SHARED,
     "PhoneProjection": _NETWORK,
     "Iap2ServerApp": _CP | _NETWORK | {"Lkr/danpung/DanpungLog;"},
@@ -145,11 +156,12 @@ STATIC_HELPERS = {
 # 호출자와 펌웨어가 찾는 메서드는 모두 보존한다. 이 목록에만 있는 클래스는 필드만 검토한다.
 # 이름을 동적으로 합성해 조회하는 코드와 JNI 브리지는 포함하지 않는다.
 INLINE_ONLY = {
-    "HKMC_GPM": frozenset(("Lkr/danpung/DanpungAaSide;", "Lkr/danpung/DanpungAutoProjection;",
-                           "Lkr/danpung/DanpungCarControl;", "Lkr/danpung/DanpungNavBridge;")),
+    "HKMC_GPM": frozenset(("Lkr/danpung/DanpungAaAudio;", "Lkr/danpung/DanpungNav$Diagnostics;",
+                           "Lkr/danpung/DanpungTunnelDistance;", "Lkr/danpung/DanpungTrapBar$Warning;")),
     "HKMC_DiPO": frozenset(("Lkr/danpung/DanpungCpLaneSet;", "Lkr/danpung/DanpungCpStandard;",
-                            "Lkr/danpung/DanpungCpTurn;", "Lkr/danpung/cpc/DCoreClimateClient;")),
-    "HKMC_Navi_ExSL": frozenset(("Lkr/danpung/DanpungStockJunction;",)),
+                            "Lkr/danpung/DanpungCpTurn;", "Lkr/danpung/cpc/DCoreClimateClient;",
+                            "Lkr/danpung/DanpungTunnelDistance;", "Lkr/danpung/DanpungTrapBar$Warning;")),
+    "HKMC_Navi_ExSL": frozenset(("Lkr/danpung/DanpungStockJunction;", "Lkr/danpung/DanpungTrapBar$Warning;")),
     "Iap2ServerApp": frozenset(("Lkr/danpung/DanpungThemeGate;",)),
 }
 
@@ -196,7 +208,18 @@ _JAVA_WRAPPERS = {
 # CP38 replays the restored app from outside its DEX. Keep only the descriptor
 # its caller uses. The worker itself reaches pollOnce(long) with a session token.
 _POLL: MethodKey = ("Lkr/danpung/usbexisting/ExistingApClient;", "pollOnce", "()V")
-_EXTERNAL_CALLS = {"HKMC_DiPO": (_POLL,), "Iap2ServerApp": (_POLL,)}
+# These calls originate in the external restored-app probes, so a scan of
+# production callers alone cannot see them. Do not retain unrelated overloads.
+_DETACH: MethodKey = ("Lkr/danpung/cpc/DanpungClimate;", "detach", "()V")
+_START_WITH_PORT: MethodKey = (
+    "Lkr/danpung/cpc/StartSession;", "encode",
+    "(Ljava/lang/String;Ljava/lang/String;ILjava/util/List;"
+    "Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)[B",
+)
+_EXTERNAL_CALLS = {
+    "HKMC_DiPO": (_POLL, _DETACH, _START_WITH_PORT),
+    "Iap2ServerApp": (_POLL,),
+}
 
 
 # 감사된 리플렉션 예외: (참조 클래스, 대상 클래스) -> (근거, 대상 부재를 허용하는 앱). 대상은 이름 문자열로만 찾고

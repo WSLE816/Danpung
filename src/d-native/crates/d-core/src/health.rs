@@ -455,7 +455,16 @@ fn process_owner(pid: i32) -> Option<Component> {
 
 fn fatal(e: logger::Entry<'_>) -> Option<Cause> {
     if e.tag == b"libc" && e.priority == 7 && e.message.starts_with(b"Fatal signal ") {
-        process_owner(e.pid).map(Cause::NativeCrash)
+        // Keep only the signal class. Android's payload also includes
+        // addresses, thread names and IDs, none of which are needed here.
+        let signal = match e.message.split(|c| *c == b' ').nth(2) {
+            Some(b"11") => "sigsegv",
+            Some(b"6") => "sigabrt",
+            Some(b"7") => "sigbus",
+            Some(b"4") => "sigill",
+            _ => "fatal_signal",
+        };
+        process_owner(e.pid).map(|owner| Cause::NativeCrash(owner, signal))
     } else {
         None
     }

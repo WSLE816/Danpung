@@ -68,12 +68,16 @@ impl Medium {
     }
 
     fn folder(&self, create: bool) -> io::Result<Option<File>> {
+        self.subfolder("FILTERS", create)
+    }
+
+    fn subfolder(&self, child: &str, create: bool) -> io::Result<Option<File>> {
         self.usb.check()?;
         let root = self.usb.root();
         let Some(parent) = directory(&root, "DANPUNG", create)? else {
             return Ok(None);
         };
-        let leaf = directory(&fd_path(&parent), "FILTERS", create)?;
+        let leaf = directory(&fd_path(&parent), child, create)?;
         let root_dev = fs::metadata(&root)?.dev();
         if parent.metadata()?.dev() != root_dev
             || leaf
@@ -87,7 +91,11 @@ impl Medium {
     }
 
     fn check(&self, held: &File) -> io::Result<()> {
-        let current = self.folder(false)?.ok_or_else(bad)?;
+        self.check_folder("FILTERS", held)
+    }
+
+    fn check_folder(&self, child: &str, held: &File) -> io::Result<()> {
+        let current = self.subfolder(child, false)?.ok_or_else(bad)?;
         if !zip::same_inode(&held.metadata()?, &current.metadata()?)
             || pick_usb(None)? != self.usb.name
         {
@@ -147,8 +155,12 @@ impl Medium {
     }
 
     fn read(&self, p: &Path) -> io::Result<(Vec<u8>, fs::Metadata)> {
+        self.read_limited(p, MAX_BYTES)
+    }
+
+    fn read_limited(&self, p: &Path, max_bytes: u64) -> io::Result<(Vec<u8>, fs::Metadata)> {
         let named = fs::symlink_metadata(p)?;
-        if !named.is_file() || named.len() > MAX_BYTES || named.nlink() != 1 {
+        if !named.is_file() || named.len() > max_bytes || named.nlink() != 1 {
             return Err(bad());
         }
         let file = OpenOptions::new()
@@ -163,9 +175,9 @@ impl Medium {
             return Err(bad());
         }
         let mut bytes = Vec::new();
-        (&file).take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        (&file).take(max_bytes + 1).read_to_end(&mut bytes)?;
         let after = fs::symlink_metadata(p)?;
-        if bytes.len() as u64 > MAX_BYTES
+        if bytes.len() as u64 > max_bytes
             || !zip::same_inode(&before, &after)
             || before.len() != bytes.len() as u64
             || super::stamp_for(&before) != super::stamp_for(&after)
@@ -179,10 +191,61 @@ impl Medium {
         if data.len() as u64 > MAX_BYTES || self.entries()?.len() >= MAX_FILES {
             return Err(bad());
         }
-        let dir = self.folder(true)?.ok_or_else(bad)?;
-        self.check(&dir)?;
+        self.write_new("FILTERS", data, MAX_BYTES, |n| {
+            format!("route-{id:02}-{n:02}.toml")
+        })
+    }
+
+    // Numbered slots only. Never accept an arbitrary filename from the manager or a USB file.
+    pub fn backups(&self) -> io::Result<Vec<u8>> {
+        let Some(dir) = self.subfolder("BACKUP", false)? else {
+            return Ok(Vec::new());
+        };
+        let mut ids = Vec::new();
+        for id in 1..=99 {
+            let path = fd_path(&dir).join(format!("settings-{id:02}.dpb"));
+            match fs::symlink_metadata(path) {
+                Ok(m) if m.is_file() && m.nlink() == 1 => ids.push(id),
+                Ok(_) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+        self.check_folder("BACKUP", &dir)?;
+        Ok(ids)
+    }
+
+    pub fn backup(&self, id: u8, limit: usize) -> io::Result<String> {
+        if !(1..=99).contains(&id) {
+            return Err(bad());
+        }
+        let dir = self.subfolder("BACKUP", false)?.ok_or_else(bad)?;
+        let file = fd_path(&dir).join(format!("settings-{id:02}.dpb"));
+        let (bytes, _) = self.read_limited(&file, limit as u64)?;
+        self.check_folder("BACKUP", &dir)?;
+        String::from_utf8(bytes).map_err(|_| bad())
+    }
+
+    pub fn save_backup(&self, data: &str, limit: usize) -> io::Result<String> {
+        self.write_new("BACKUP", data, limit as u64, |n| {
+            format!("settings-{n:02}.dpb")
+        })
+    }
+
+    fn write_new(
+        &self,
+        child: &str,
+        data: &str,
+        limit: u64,
+        name_for: impl Fn(u8) -> String,
+    ) -> io::Result<String> {
+        if data.len() as u64 > limit {
+            return Err(bad());
+        }
+        let dir = self.subfolder(child, true)?.ok_or_else(bad)?;
+        self.check_folder(child, &dir)?;
         for suffix in 1..=99 {
-            let name = format!("route-{id:02}-{suffix:02}.toml");
+            let name = name_for(suffix);
             let path = fd_path(&dir).join(&name);
             let mut file = match OpenOptions::new()
                 .write(true)
@@ -198,11 +261,11 @@ impl Medium {
                 file.write_all(data.as_bytes())?;
                 file.sync_all()?;
                 zip::parent_barrier(&dir)?;
-                let (bytes, named) = self.read(&path)?;
+                let (bytes, named) = self.read_limited(&path, limit)?;
                 if bytes != data.as_bytes() || !zip::same_inode(&named, &file.metadata()?) {
                     return Err(bad());
                 }
-                self.check(&dir)
+                self.check_folder(child, &dir)
             })();
             if result.is_err() {
                 if let (Ok(named), Ok(held)) = (fs::symlink_metadata(&path), file.metadata()) {

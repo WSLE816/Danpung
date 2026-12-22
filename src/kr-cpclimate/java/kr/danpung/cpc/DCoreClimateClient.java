@@ -3,6 +3,8 @@
 package kr.danpung.cpc;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -22,7 +24,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
     private static final long TELEMETRY_REFRESH_MS = 2000L;
     private static final int WORD_BYTES = 4 * AaClimateMap.REPLY_WORDS;
     // SHA-256(ASCII 버전 || danpung_contract.toml 원문)의 상위 64비트를 HELLO에 LE로 전송한다.
-    private static final long BUILD_HASH = 0x41a69fcacb52ae50L;
+    private static final long BUILD_HASH = 0xaedb5d02056b525cL;
     static class Wire {
         int open() { return DCarPlayBridge.open(CHANNEL); }
         int send(int fd, byte[] frame, int timeoutMs) { return DCarPlayBridge.send(CHANNEL, fd, frame, timeoutMs); }
@@ -37,6 +39,24 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
         final int caps;
         final int[] words;
         final long received;
+        private volatile Map<Long,Object> decoded;
+
+        // Reuse only the pure conversion. Every delivery still checks this
+        // snapshot's age and processes pending writes and notifications.
+        void reuse(Snapshot prior) {
+            if (prior != null && connection == prior.connection && caps == prior.caps
+                    && prior.decoded != null && Arrays.equals(words, prior.words)) decoded = prior.decoded;
+        }
+
+        Map<Long,Object> readings() {
+            Map<Long,Object> ready = decoded;
+            if (ready == null) {
+                ready = Collections.unmodifiableMap(DCoreCpMap.readings(words, caps));
+                decoded = ready;
+            }
+            return ready;
+        }
+
         Snapshot(Object connection, int caps, byte[] frame, int start) {
             this.connection = connection;
             this.received = mono();
@@ -79,10 +99,8 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
     private int previousCaps = -1;
     private boolean receivedEvent;
     private int lastSequence;
-    private VehicleState lastTelemetrySession;
+    private WeakReference<VehicleState> lastTelemetrySession;
     private long lastTelemetryAtMs;
-    private boolean hasLastTelemetryAt;
-    private boolean lastTelemetryOn;
 
     DCoreClimateClient(VehicleState[] state) { this(state, new Wire()); }
     DCoreClimateClient(VehicleState[] state, Wire wire) {
@@ -98,6 +116,17 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
         long age = mono() - s.received;
         return age >= 0 && age <= SNAPSHOT_TTL_MS ? s : null;
     }
+    // Read-only telemetry has its own age bound. It never extends the
+    // shorter window for a command or exposes the mutable snapshot array.
+    int ambientHalfC() {
+        Snapshot s = latest;
+        if (s == null || s.caps < 0 || !current() || parked()) return AaClimateMap.AMBIENT_UNKNOWN;
+        long age = mono() - s.received;
+        if (age < 0 || age > CpVehicleTelemetry.DCORE_MAX_AGE_MS) return AaClimateMap.AMBIENT_UNKNOWN;
+        int value = s.words[AaClimateMap.AMBIENT_HALF_C];
+        return value >= -100 && value <= 140 ? value : AaClimateMap.AMBIENT_UNKNOWN;
+    }
+
     boolean stateFresh() {
         Snapshot s = fresh();
         return s != null && AaClimateMap.step(s.words) == AaClimateMap.ANSWERED;
@@ -111,6 +140,13 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
     int connectedCaps() {
         Snapshot s = latest;
         return s != null && current() && !parked() ? s.caps : -1;
+    }
+    // Use only a choice bound to this DCL1 connection and the exact published capability row.
+    // This is a layout hint, never permission to send a command.
+    int presentationFlags(int caps) {
+        Snapshot s = latest;
+        return s != null && caps >= 0 && s.caps == caps && current() && !parked()
+                ? s.words[AaClimateMap.OPERABLE] : 0;
     }
     private boolean current() {
         Object owner = attached;
@@ -159,7 +195,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
 
     void seed(VehicleState session) {
         Snapshot s = fresh();
-        session.fromDcore(s == null ? Collections.<Long,Object>emptyMap() : DCoreCpMap.readings(s.words, s.caps));
+        session.fromDcore(s == null ? Collections.<Long,Object>emptyMap() : s.readings());
     }
 
     @Override public void phoneWrote(VehicleState session, Map<Long,Object> written, Map<Long,Object> now) {
@@ -226,6 +262,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
             DanpungClimate.capabilitiesLost(this);
             return;
         }
+        s.reuse(latest);
         latest = s;
         if (s.caps >= 0) {
             previousCaps = DanpungClimate.publishCapabilities(this, s.caps, previousCaps) ? s.caps : -1;
@@ -245,7 +282,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
             return;
         }
         Snapshot s = fresh();
-        Map<Long,Object> read = s == null ? Collections.<Long,Object>emptyMap() : DCoreCpMap.readings(s.words, s.caps);
+        Map<Long,Object> read = s == null ? Collections.<Long,Object>emptyMap() : s.readings();
         channels[1].deliver(session, session.fromDcore(read));
         if (shouldRefreshTelemetry(session)) {
             List<VehicleState.Out> telemOut = CpVehicleTelemetry.refresh(session);
@@ -254,63 +291,27 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
             }
         }
     }
+    // A new VS session needs its first sample immediately. Do not retain
+    // a previous phone's vehicle or subscriptions just to track the interval.
     private boolean shouldRefreshTelemetry(VehicleState session) {
         if (session.themeOnly) return false;
-        boolean on = CarPlayPolicy.vehicleTelemetryOn();
         long now = VehicleState.monoMs();
-        boolean checkStaleSeed = false;
         synchronized (writes) {
-            if (session != lastTelemetrySession) {
-                lastTelemetrySession = session;
-                if (on) {
-                    lastTelemetryAtMs = now;
-                    hasLastTelemetryAt = true;
-                    lastTelemetryOn = true;
-                    return true;
-                }
-                hasLastTelemetryAt = false;
-                lastTelemetryOn = false;
-                checkStaleSeed = true;
-            } else if (!on) {
-                if (lastTelemetryOn) {
-                    lastTelemetryOn = false;
-                    hasLastTelemetryAt = false;
-                    return true;
-                }
-                return false;
+            if (lastTelemetrySession == null || lastTelemetrySession.get() != session) {
+                lastTelemetrySession = new WeakReference<VehicleState>(session);
             } else {
                 long elapsed = now - lastTelemetryAtMs;
-                if (!lastTelemetryOn || !hasLastTelemetryAt || elapsed < 0L || elapsed >= TELEMETRY_REFRESH_MS) {
-                    lastTelemetryAtMs = now;
-                    hasLastTelemetryAt = true;
-                    lastTelemetryOn = true;
-                    return true;
-                }
-                return false;
+                if (elapsed >= 0 && elapsed < TELEMETRY_REFRESH_MS) return false;
             }
-        }
-        return checkStaleSeed && hasCachedTelemetry(session);
-    }
-    private static boolean hasCachedTelemetry(VehicleState session) {
-        synchronized (session) {
-            if (!Boolean.TRUE.equals(session.values.get(CpVehicleTelemetry.FUEL_RANGE_HIDDEN))
-                    || !Boolean.TRUE.equals(session.values.get(CpVehicleTelemetry.REMAINING_RANGE_HIDDEN))) {
-                return true;
-            }
-            for (Long iid : CpVehicleTelemetry.TELEMETRY_IIDS) {
-                if (session.values.containsKey(iid)) return true;
-            }
-            return false;
+            lastTelemetryAtMs = now;
+            return true;
         }
     }
+
     private void resetTelemetryState() {
-        synchronized (writes) {
-            lastTelemetrySession = null;
-            lastTelemetryAtMs = 0L;
-            hasLastTelemetryAt = false;
-            lastTelemetryOn = false;
-        }
+        synchronized (writes) { lastTelemetrySession = null; }
     }
+
     private void withCapabilities(Object connection) {
         // S0의 u64 중 hooks.c가 소비하는 22비트 장비 마스크와 7비트 단계만 게시한다.
         int caps = get32(incoming, 12) & (CpClimateCatalog.ALL | (CpClimateCatalog.STEPS_MASK << 22));

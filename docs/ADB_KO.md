@@ -23,11 +23,11 @@ adb shell "am broadcast -a com.google.android.gms.phenotype.FLAG_OVERRIDE --es p
 adb shell am force-stop com.google.android.projection.gearhead
 ```
 
-단풍은 **6.1과 공조를 자동으로 요청**합니다. Android Auto를 다시 연결해 화면 양쪽의 공조 레일을 확인하세요. 레일은 보이지만 버튼만 사용할 수 없으면 정차 후 [단풍 → 진단 → 공조](USER_GUIDE_KO.md#seat-check)를 확인하세요.
+차량의 단풍 앱에서 <strong>공통 설정 → 공조 → AA 공조 · CarPlay 공조 및 테마(S2)</strong>가 켜져 있는지 확인하세요. 기본값은 켜짐입니다. [와이드 순정 분할](USER_GUIDE_KO.md#factory-split)에서는 **Android Auto → 분할 화면 공조 강제 요청**도 켭니다. 휴대전화를 다시 연결한 뒤 화면 양쪽의 레일을 확인하세요. 특정 버튼만 사용할 수 없으면 정차 후 [진단 → 공조](USER_GUIDE_KO.md#seat-check)에서 해당 항목을 확인합니다.
 
 ## 끄기와 복구
 
-화면에서 레일만 숨기려면 관리 앱 **Android Auto → Android Auto 공조 → 끔**을 선택하고 다시 연결합니다. PC가 필요하지 않습니다.
+차량에서 <strong>[공통 설정 → 공조](USER_GUIDE_KO.md#shared-climate)</strong>를 끄고 다시 연결하면 AA 6.1은 유지하고 AA 공조 레일과 CarPlay 공조·테마를 함께 끕니다. 저장한 배치는 남습니다. AA 순정 분할에서만 레일을 숨기려면 **분할 화면 공조 강제 요청**만 끄세요. 차량 설정을 변경할 때는 PC가 필요 없습니다.
 
 **스마트폰의 강제 설정까지 해제**하려면 아래 세 줄을 순서대로 실행합니다. `CLEAR_FLAG_OVERRIDES`는 Android Auto 패키지 단위이므로 같은 패키지에 별도로 설정한 다른 실험값도 지워질 수 있습니다.
 
@@ -41,6 +41,6 @@ adb shell am force-stop com.google.android.projection.gearhead
 
 ## 공조 레일이 보이지 않을 때
 
-먼저 **단풍 → Android Auto → 공조 · 스마트 시트**에서 공조 채널 상태를 확인하세요. **공조 일시 중지**가 표시되면 해당 연결에서만 공조를 쉬고 다음 연결에서 복원됩니다. 정차한 상태에서 한 번 더 연결해 보세요. 스마트폰 ADB 명령을 반복할 필요는 없습니다.
+**단풍 → 진단 → 이번 연결의 적용 결과**에서 영상 크기와 공조 채널 상태를 확인하세요. 와이드 분할 중 휴대전화가 낮은 해상도를 선택하면 공조 요청을 켜도 레일이 보이지 않을 수 있습니다. **Android Auto → 공조 상태**에서 현재 연결을 확인하세요. 왼쪽 메뉴에 **공조 꺼짐**이 표시되면 공통 공조 설정을 확인하고, **공조 일시 중지**가 표시되면 보호 상태와 안내 문구를 확인하세요. 정차한 상태에서 다시 연결해 보세요. 스마트폰 ADB 명령을 반복할 필요는 없습니다.
 
-[설치 조건](../README.md#지원-차량)과 [앱의 Android Auto 설정](USER_GUIDE_KO.md#android-auto)을 다시 확인하세요. 연결 자체가 안 되는 경우와 연결 후 공조 레일만 보이지 않는 경우를 구분해 [문제 제보 안내](ISSUE_REPORT_KO.md)를 따라 주세요. 휴대전화 기종, Android·Android Auto 버전, 차량의 펌웨어, 단풍 버전과 설치 파일명(예시 `Danpung_1.0.2-r7_Native_Install.zip`), Android Auto 공조 설정을 적으면 도움이 됩니다. [문제가 발생한 구간의 로그](ISSUE_REPORT_KO.md#logs)를 함께 보내 주세요. `adb devices`에 나온 기기 식별자 등은 가려 주세요.
+[설치 조건](../README.md#지원-차량)과 [앱의 Android Auto 설정](USER_GUIDE_KO.md#android-auto)을 다시 확인하세요. 연결 자체가 안 되는 경우와 연결 후 공조 레일만 보이지 않는 경우를 구분해 [문제 제보 안내](ISSUE_REPORT_KO.md)를 따라 주세요. 휴대전화 기종, Android·Android Auto 버전, 차량의 펌웨어, 단풍 버전과 설치 파일명(예시 `Danpung_1.0.3-r4_Native_Install.zip`), Android Auto 공조 설정을 적으면 도움이 됩니다. [문제가 발생한 구간의 로그](ISSUE_REPORT_KO.md#logs)를 함께 보내 주세요. `adb devices`에 나온 기기 식별자 등은 가려 주세요.

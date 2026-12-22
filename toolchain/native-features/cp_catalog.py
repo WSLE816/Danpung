@@ -1,6 +1,5 @@
 """Rebuild CarPlay's VSPI and OPACK catalog from one accessory tree (Python standard library)."""
 import argparse
-import base64
 import copy
 from pathlib import Path
 import plistlib
@@ -506,14 +505,15 @@ def characteristic_name(svc, ch):
 
 
 def format_catalog(raw):
-    """Generate one bounded constant for KitKat, independent of Android resource IDs."""
+    """Emit a DEX fill-array-data payload for a fixed size-prefixed zlib stream."""
     if not 0 < len(raw) <= 32768:
         raise ValueError("OPACK catalog size outside the expected range")
     blob = struct.pack(">H", len(raw)) + zlib.compress(raw, 9)
-    encoded = base64.b64encode(blob).decode("ascii")
-    if len(encoded) > 16000:
-        raise ValueError("compressed OPACK catalog no longer fits in one constant")
-    return encoded
+    if len(blob) > 12000:
+        raise ValueError("compressed OPACK catalog exceeds the table budget")
+    signed = [str(b if b < 128 else b - 256) for b in blob]
+    rows = [", ".join(signed[i:i+20]) for i in range(0, len(signed), 20)]
+    return "{\n        " + ",\n        ".join(rows) + "\n    }"
 
 
 def format_int_array(values):
@@ -567,8 +567,8 @@ def render_vsdata(text, items):
     for label, payload in (("ACCESSORIES", opack(items)), ("VALUES", opack(sorted_values))):
         encoded = format_catalog(payload)
         text = replace_field(
-            text, rf'(static final String {label} = )"[^"]*";',
-            lambda m: m[1] + '"' + encoded + '";', label,
+            text, rf'(private static final byte\[\] {label} = )\{{[^}}]*\}};',
+            lambda m: m[1] + encoded + ';', label,
         )
     for field, arr in (
         ("WRITABLE", format_int_array(writable)),

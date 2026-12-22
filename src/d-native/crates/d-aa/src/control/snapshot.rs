@@ -72,6 +72,9 @@ pub(crate) unsafe extern "system" fn native_control_snapshot(
                 *value = s.published(pair, previous_driver);
             }
             target.write(0, &values).ok()?;
+            if target.length() > Pair::MaxAc as i32 {
+                target.write(Pair::MaxAc as i32, &[s.level(Pair::MaxAc)]).ok()?;
+            }
         }
         Some(s.allowed(mode))
     };
@@ -183,7 +186,12 @@ pub(crate) unsafe extern "system" fn native_control_catalog(
             let pair = Pair::from_slot(slot as i32)?;
             *row = [pair.id(), pair.bits(), pair.value_kind()];
         }
-        target.write(0, &table).ok()
+        target.write(0, &table).ok()?;
+        if target.length() >= (table.len() as i32).saturating_add(3) {
+            let pair = Pair::MaxAc;
+            target.write(table.len() as i32, &[pair.id(), pair.bits(), pair.value_kind()]).ok()?;
+        }
+        Some(())
     };
     u8::from(fill().is_some())
 }

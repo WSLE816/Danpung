@@ -108,39 +108,101 @@ fn clear_guards() -> io::Result<()> {
         Err(invalid())
     }
 }
-const CP_GATES: [(schema::Setting, &str); 2] = [
-    (schema::CP_CLIMATE, "cpclimate.on"),
-    (schema::CP_THEME, "cptheme.on"),
+const CP_GATES: [&str; 2] = ["cpclimate.on", "cptheme.on"];
+
+pub(super) fn check_gate_targets() -> io::Result<()> {
+    for gate in CP_GATES {
+        safe_target(&control(gate))?;
+    }
+    Ok(())
+}
+
+fn climate_enabled(c: &Config) -> bool {
+    c[schema::PROJECTION_CLIMATE.key] == "on"
+}
+
+fn gate_drift(enabled: bool) -> bool {
+    CP_GATES.iter().any(|gate| {
+        let file = control(gate);
+        if enabled { !regular(&file) } else { exists(&file) }
+    })
+}
+
+type Flag = (&'static str, &'static str);
+const CLIMATE_PROPERTIES: [&str; 3] = [
+    schema::AA_CLIMATE.property,
+    schema::CP_CLIMATE.property,
+    schema::CP_THEME.property,
 ];
 
-fn gate_drift() -> bool {
-    CP_GATES.iter().any(|(flag, gate)| regular(&control(gate)) != (flag.default == "on"))
+// Publish the theme first on enable and climate first on disable. Otherwise
+// a reader between writes could mistake a partial S2 request for S1.
+fn climate_flags(enabled: bool) -> [Flag; 3] {
+    let value = if enabled { "1" } else { "0" };
+    let mut flags = CLIMATE_PROPERTIES;
+    if enabled {
+        flags.swap(1, 2);
+    }
+    flags.map(|property| (property, value))
+}
+
+fn fixed_flags() -> impl Iterator<Item = Flag> {
+    schema::INTERNAL.iter()
+        .filter(|s| !CLIMATE_PROPERTIES.contains(&s.property))
+        .map(|s| (s.property, stored(s.default)))
 }
 
 struct FlagDrift {
-    changed: Vec<schema::Setting>,
+    changed: Vec<Flag>,
     aa: bool,
     cp: bool,
+    enabled: bool,
 }
 
 impl FlagDrift {
-    fn read() -> io::Result<Self> {
-        let mut changed = Vec::new();
-        for flag in schema::INTERNAL {
-            if prop::get(flag.property)? != stored(flag.default) {
-                changed.push(flag);
-            }
+    fn check(&mut self, (property, value): Flag) -> io::Result<()> {
+        if prop::get(property)? != value {
+            self.changed.push((property, value));
         }
-        Ok(Self {
-            changed,
-            aa: aa_version() != schema::AA_VERSION.default,
-            cp: gate_drift(),
-        })
+        Ok(())
+    }
+
+    fn climate(c: &Config) -> io::Result<Self> {
+        let enabled = climate_enabled(c);
+        let mut drift = Self { changed: Vec::new(), aa: false, cp: gate_drift(enabled), enabled };
+        for flag in climate_flags(enabled) {
+            drift.check(flag)?;
+        }
+        Ok(drift)
+    }
+
+    fn read(c: &Config) -> io::Result<Self> {
+        let mut drift = Self::climate(c)?;
+        drift.aa = aa_version() != schema::AA_VERSION.default;
+        for flag in fixed_flags() {
+            drift.check(flag)?;
+        }
+        Ok(drift)
     }
 
     fn apply(&self) -> io::Result<()> {
-        apply_flags(&self.changed, self.aa, self.cp)
+        for &(property, value) in &self.changed {
+            prop::set(property, value)?;
+        }
+        if self.aa {
+            aa_write(schema::AA_VERSION.default)?;
+        }
+        if self.cp {
+            apply_gates(self.enabled)?;
+        }
+        Ok(())
     }
+}
+
+// Backup restore and undo use their own recovery record. Only touch the
+// derived inputs, so a portable backup cannot change AA version or BT policy.
+pub(super) fn restore_climate(c: &Config) -> io::Result<()> {
+    FlagDrift::climate(c)?.apply()
 }
 
 // Called once when the health supervisor starts. Never select a user
@@ -152,12 +214,13 @@ pub(super) fn restore_flags() -> io::Result<()> {
     if !exists(&control(CONF)) {
         return Ok(());
     }
-    let drift = FlagDrift::read()?;
+    let (c, _) = load()?;
+    let mut drift = FlagDrift::read(&c)?;
+    drift.check((schema::PROJECTION_CLIMATE.property, if drift.enabled { "1" } else { "0" }))?;
     if !drift.aa && !drift.cp && drift.changed.is_empty() {
         return Ok(());
     }
-    let (c, _) = load()?;
-    let props: Vec<_> = drift.changed.iter().map(|f| f.property).collect();
+    let props: Vec<_> = drift.changed.iter().map(|f| f.0).collect();
     begin(&c, "set", drift.aa, drift.cp, false, &props, &[])?;
     if let Err(e) = drift.apply().and_then(|_| commit()) {
         if exists(&control(journal::STAGED)) {
@@ -168,17 +231,13 @@ pub(super) fn restore_flags() -> io::Result<()> {
     close("set")
 }
 
-fn apply_flags(flags: &[schema::Setting], aa: bool, cp: bool) -> io::Result<()> {
-    for flag in flags {
-        prop::set(flag.property, stored(flag.default))?;
+fn apply_gates(enabled: bool) -> io::Result<()> {
+    let mut order = CP_GATES;
+    if enabled {
+        order.reverse();
     }
-    if aa {
-        aa_write(schema::AA_VERSION.default)?;
-    }
-    if cp {
-        for (flag, gate) in CP_GATES {
-            gates(gate, flag.default == "on")?;
-        }
+    for gate in order {
+        gates(gate, enabled)?;
     }
     Ok(())
 }
@@ -186,7 +245,12 @@ fn apply_flags(flags: &[schema::Setting], aa: bool, cp: bool) -> io::Result<()> 
 fn apply(c: &Config, op: &str) -> io::Result<()> {
     // Both tiers publish the same flags. The guard files and the actual
     // negotiated session remain independent of these requested values.
-    apply_flags(&schema::INTERNAL, true, true)?;
+    let enabled = climate_enabled(c);
+    for (property, value) in fixed_flags().chain(climate_flags(enabled)) {
+        prop::set(property, value)?;
+    }
+    aa_write(schema::AA_VERSION.default)?;
+    apply_gates(enabled)?;
     for setting in public().filter(|s| s.key != schema::LOG.key) {
         prop::set(setting.property, stored(&c[setting.key]))?;
     }
@@ -220,9 +284,7 @@ fn begin(
         safe_target(&control("aa_version"))?;
     }
     if cp {
-        for (_, gate) in CP_GATES {
-            safe_target(&control(gate))?;
-        }
+        check_gate_targets()?;
     }
     let backup = control(journal::BACKUP);
     let staged = control(journal::STAGED);
@@ -306,6 +368,9 @@ fn clear_theme_guards() -> io::Result<()> {
 fn close(op: &str) -> io::Result<()> {
     if op == "defaults" {
         clear_theme_guards()?;
+        for &(_, file) in layout::VARIANTS {
+            layout_write(file, "absent")?;
+        }
         nav::install(true)?;
         clear_if_present(retired::CP_NAV_AUDIO)?;
         let enabled = prop::get(schema::CLEANUP_ALIAS)? == "1" || path(SESSION).is_file();
@@ -411,6 +476,7 @@ fn rollback(log: &str) -> io::Result<()> {
 }
 pub(super) fn recover() -> io::Result<()> {
     nav::recover()?;
+    backup::recover()?;
     let ledger = control(journal::JOURNAL);
     let staged = control(journal::STAGED);
     if !exists(&ledger) {
@@ -480,14 +546,14 @@ pub(super) fn set(k: &str, v: &str) -> Result<i32, &'static str> {
     c.insert(s.key, v.to_string());
     // Journal only the changed flags. Ordinary user settings must not
     // restart the projection or clear a climate guard.
-    let drift = FlagDrift::read().map_err(|_| WRITE)?;
+    let drift = FlagDrift::read(&c).map_err(|_| WRITE)?;
     let property = if k == "log" {
         schema::CLEANUP_ALIAS
     } else {
         s.property
     };
     let mut props = vec![property];
-    props.extend(drift.changed.iter().map(|f| f.property));
+    props.extend(drift.changed.iter().map(|f| f.0));
     // 개발 모드 밖에서 load()가 접은 실험 키는 속성도 같은 트랜잭션에서 기본값으로 맞춘다.
     let folded: Vec<_> = if dev {
         Vec::new()
@@ -524,6 +590,14 @@ pub(super) fn set(k: &str, v: &str) -> Result<i32, &'static str> {
     Ok(if k == "log" { RECONCILE } else { 0 })
 }
 pub(super) fn reset() -> Result<bool, &'static str> {
+    // Variants are cleared after commit. Check every destination before
+    // opening the journal so a protected variant cannot strand a reset.
+    for name in ["cc.layout", "cpcc.layout"]
+        .into_iter()
+        .chain(layout::VARIANTS.iter().map(|&(_, name)| name))
+    {
+        check_layout_target(name).map_err(|_| WRITE)?;
+    }
     let c = defaults();
     let old = prop::get(schema::CLEANUP_ALIAS).unwrap_or_default();
     begin(&c, "defaults", true, true, true, &writable(), &[]).map_err(|_| WRITE)?;
@@ -607,7 +681,7 @@ pub(super) fn install(mode: InstallMode) -> io::Result<()> {
         }
     }
     // 동일한 설정을 재적용할 때 기존 CarPlay 보호 상태를 지우지 않는다.
-    let touch_cp = gate_drift();
+    let touch_cp = gate_drift(climate_enabled(&c));
     let aa_layouts = layout::pending_migrations();
     begin(&c, "set", true, touch_cp, false, &writable(), &aa_layouts)?;
     let active = regular(&path(SESSION)) || (c["log"] == "on"

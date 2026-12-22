@@ -13,6 +13,7 @@ import zipfile
 from tests.core.candidate_artifacts import verified_image
 from . import test_cp_bootstrap_guard as b
 from .test_cp_attach_history import verify_frame
+from .test_cp_carplay_modes import check_fresh_settings
 from .cp_packaged_history import profile_labels, profile_dex, expected_delta_count, scoped_fast_test
 
 HERE=Path(__file__).resolve().parent
@@ -177,10 +178,9 @@ class PackageSessions(unittest.TestCase):
             post = subprocess.run([*h.command,"hook","post"], env=h.env, text=True,
                                   capture_output=True, timeout=40)
             self.assertEqual(post.returncode, 0, (post.stdout, post.stderr))
-            settings = dict(line.split("=", 1) for line in (h.conf/"settings.conf").read_text().splitlines()
-                            if "=" in line and not line.startswith("#"))
             trial = receipt.get("test_build") is True
-            self.assertEqual(len(settings), 24)
+            lines = (h.conf/"settings.conf").read_text(encoding="utf-8").splitlines()
+            settings = check_fresh_settings(self, lines, trial_install=trial)
             self.assertEqual(settings["log"], "off")
             self.assertNotIn("cp_climate_theme", settings)
             for key, prop, value in (

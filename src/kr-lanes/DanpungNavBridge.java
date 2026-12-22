@@ -163,14 +163,13 @@ public final class DanpungNavBridge {
                     }
                 }
             }
-            if (status == 2) {
-                DLanesBridge.sessionEnd();
-                // Route end (NAVIGATION_STATUS_INACTIVE): clear remembered AA turn/distance/AR hold,
-                
-                // even when diagnostic logging is off. Preserve Output.mainOwned for clearMain()/stopped().
+            if (status == 2 || status == 3) {
+                if (status == 2) DLanesBridge.sessionEnd();
+                // Both an end and a reroute end the old authority over AA positions.
+                // Keep the stock lane feed and main receipt through a reroute.
                 synchronized (DanpungLane.class) {
                     DanpungLaneEstimate.withdraw();
-                    DanpungTurn.reset("navstatus-2");
+                    DanpungTurn.reset(status == 2 ? "navstatus-2" : "navstatus-3");
                     DanpungResend.session(DanpungGuide.AA);
                     DanpungNav.endAll();
                     for (Output out : OUTPUTS.values()) {
@@ -409,6 +408,12 @@ public final class DanpungNavBridge {
         DanpungArrival.cancel();
         Output out = OUTPUTS.get(receiver);
         if (out != null) {
+            if (out.epoch != 0 && out.epoch != snapshot.routeEpoch) {
+                out.route.reset();
+                DanpungLaneEstimate.withdraw();
+                DanpungStandard.releaseHold();
+                DanpungResend.blank(DanpungGuide.AA);
+            }
             boolean changed = out.route.change();
             if (!changed && mayKeep(receiver, out) && DanpungMainOwner.ownsActive(1)
                     && out.route.defer(receiver, snapshot, status, now)) {
@@ -1103,6 +1108,28 @@ public final class DanpungNavBridge {
         AaTunnel() { super(1, DanpungLane.class); }
         void forget() { output = null; }
 
+        boolean allowApproach(int meters, long now) {
+            if (output == null || event < 3 || event > 5 || meters <= 0 || meters > 50) return false;
+            DanpungAaRoute route = output.route;
+            DanpungNav.Snapshot step = route.confirmed;
+            // AA commonly sends a single step throughout the route. Require
+            // an independent total before treating it as the last approach.
+            if (step == null || step.steps.size() != 1 || step.destinations.size() > 1
+                    || step.position == null || step.position.destinationEstimates.size() != 1) return false;
+            DanpungNav.Distance total = step.position.destinationEstimates.get(0).distance;
+            int speed = DanpungStandard.speedNow(now);
+            return total != null && total.hasRawMeters && total.meters >= meters && total.meters <= 100
+                    && speed >= 0 && speed <= 30 && route.policy.gap != DanpungRoutePolicy.ORIGINAL
+                    && route.policy == DanpungRoutePolicy.current() && !route.pending();
+        }
+
+        int nearTarget(int meters, int moved, int elapsed, int speed, int gear) {
+            try {
+                return DAaBridge.nativeNearTurn(meters, moved, elapsed, speed, gear,
+                        output.route.policy.gapSeconds * 1000);
+            } catch (LinkageError unavailable) { return -2; }
+        }
+
         boolean owns(Object receiver, Object service) throws Exception {
             return output != null && output == OUTPUTS.get(receiver) && output.semanticSlot
                     && output.semanticReady && !output.mainBlocked && output.mainOwned
@@ -1182,7 +1209,8 @@ public final class DanpungNavBridge {
         synchronized (DanpungLane.class) {
             try {
                 DanpungTurn.tunnelMeters = -1;
-                if (DanpungTunnelDrive.enabled()) {
+                if (DanpungTunnelDrive.enabled()
+                        || DanpungRoutePolicy.current().gap != DanpungRoutePolicy.ORIGINAL) {
                     DanpungTurn.tunnelMeters = TUNNEL.open(receiver, icon, degrees, unit, error);
                     return DanpungTurn.tunnelMeters;
                 }

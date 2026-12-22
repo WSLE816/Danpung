@@ -226,7 +226,10 @@ static struct {
     {"nativeControlLayout", "([BI)[I", 0},
     {"nativeControlInfo", "([I)[I", 0},
     {"nativeNavShape", "(I[B)[I", 0},
-    {"nativeControlSession", "([I[II)[I", 0}
+    {"nativeControlSession", "([I[II)[I", 0},
+    {"nativeSinkCounts", "()J", 0},
+    {"nativeRouteDelta", "(IIIIIIII)I", 0},
+    {"nativeNearTurn", "(IIIIII)I", 0}
 };
 struct native_method { const char *name, *signature; void *fn; };
 static int token, variant, attempts, failures, frames, pushes, pops, total_refs, peak_refs;
@@ -414,10 +417,14 @@ static int exercise(const struct DAnchorV2 *a, int real_host) {
         if (ctx->nav(ctx, &p) != 17 || step != 6 || error ||
             total_refs || frames || pushes != pops) return 33;
     }
+    long long (*sink_counts)(void *, void *) = methods[22].fn;
+    if (!sink_counts || sink_counts(&env, &token) != 0) return 63;
     if (calls != 10000 || received != 50000 || peak_refs != 2 ||
         !detached || attaches != 1 || detaches != 1 ||
         ctx->sink(0x8015, 0) != 0 || ctx->sink(0x8014, 0) != -253 ||
         ctx->sink(0x8014, 1) != 0 || ctx->sink(0x8008, 1) != -253) return 34;
+    /* Unbound fallback and other message types never count as Rust decisions. */
+    if (sink_counts(&env, &token) != (1LL << 32)) return 64;
     detached = 0;
     p.kind = 0x8008;
     if (session_high || ctx->nav(ctx, &p) != 0 || !session_high || error ||
@@ -545,6 +552,14 @@ int run_aa(const char *mode) {
         || turn(&env, &token, 0xc9, 270, (32 << 3) | (91 << 9)) != 0
         || turn(&env, &token, 0xc3, 90, (34 << 3) | (91 << 9) | 4) != ((91 << 16) | 0x63)
         || turn(&env, &token, 0xad, 0, 0) != 0) return 58;
+    int (*delta)(void *, void *, int, int, int, int, int, int, int, int) = methods[23].fn;
+    int (*near_turn)(void *, void *, int, int, int, int, int, int) = methods[24].fn;
+    if (!delta || !near_turn || delta(&env, &token, 390, 675, 1000, 60, 40, 1000, 100, 8) != 1
+        || delta(&env, &token, 390, 348, 1000, 60, 40, 1000, 100, 8) != 0
+        || near_turn(&env, &token, 2, 1, 2000, 8, 0, 30000) != -1
+        || near_turn(&env, &token, 2, 2, 2000, 8, 0, 30000) != 0
+        || near_turn(&env, &token, 24, 8, 2000, 16, 0, 30000) != 16
+        || near_turn(&env, &token, 24, 8, 2000, 16, 1, 30000) != -2) return 59;
     if (!strcmp(mode, "tbt") || !strcmp(mode, "tbt-off")) {
         int rc = run_tbt(slots, &env, &token, methods[3].fn, &pending, !strcmp(mode, "tbt-off"));
         return rc ? rc : pending || frames || total_refs || error || pushes != pops;

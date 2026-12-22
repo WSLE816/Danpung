@@ -3,7 +3,7 @@
 //! DCC4 reply. Frozen presentation ranges never authorize a vehicle command.
 
 use super::{
-    catalog::{Layout, Limits, Pair::*},
+    catalog::{Layout, Limits, Pair::*, MAX_AC_SESSION},
     state::{Sample, Words},
 };
 use d_climate_wire::dcc4::{self, temperature, word as w};
@@ -23,16 +23,19 @@ fn seat_mode(layout: &Layout, words: &Words, caps: i32, threshold_c: i32) -> i32
         return 0;
     }
     let heating = (caps >> 8) & ALL_SEATS;
+    let flags = words[w::OPERABLE];
     let mut selected = 0;
     for (seat, pair) in [DriverHeat, PassengerHeat, LeftRearHeat, RightRearHeat]
         .into_iter()
         .enumerate()
     {
         let bit = 1 << seat;
-        if cooling & bit != 0
-            && layout.smart(pair)
-            && (heating & bit == 0 || dcc4::prefers_vent(words, seat, threshold_c))
-        {
+        let prefer_vent = if seat < 2 && flags >= 0 && flags & dcc4::SMART_VALID != 0 {
+            flags & (dcc4::SMART_DRIVER_VENT << seat) != 0
+        } else {
+            dcc4::prefers_vent(words, seat, threshold_c)
+        };
+        if cooling & bit != 0 && layout.smart(pair) && (heating & bit == 0 || prefer_vent) {
             selected |= bit;
         }
     }
@@ -65,10 +68,11 @@ pub(super) fn configure(
         .controls()?
         .iter()
         .fold(0, |bits, pair| bits | pair.mask());
+    let max_ac = if layout.has(MaxAc) { MAX_AC_SESSION } else { 0 };
     let Some(words) = seed else {
         return Some([
             0,
-            step_mask(0, 0) | (temperature::PENDING << 13),
+            step_mask(0, 0) | (temperature::PENDING << 13) | max_ac,
             DEFAULT_ENABLED,
             shown,
         ]);
@@ -85,7 +89,7 @@ pub(super) fn configure(
     };
     let caps = words[w::SEAT_CAPS].max(0);
     let vent = seat_mode(layout, words, caps, threshold_c);
-    let steps = step_mask(caps, words[w::STEER_MAX]) | (profile << 13);
+    let steps = step_mask(caps, words[w::STEER_MAX]) | (profile << 13) | max_ac;
     // Keep this identical to the first live controlSnapshot. In particular,
     // a panel without temperature control must not set either temperature bit.
     let sample = Sample {

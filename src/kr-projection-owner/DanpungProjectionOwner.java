@@ -1,5 +1,7 @@
 package com.ev6.cpwl;
 
+import android.app.Activity;
+import android.app.Application;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
@@ -7,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.dipo.DiPOManager;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.ServiceManager;
@@ -550,6 +553,11 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 clearInitialNightMode();
                 value=new DanpungProjectionOwner(cp);
                 value.screenChannel=ScreenChannel.create(cp);
+                try {
+                    PanelLifecycle listener=new PanelLifecycle();
+                    cp.getApplication().registerActivityLifecycleCallbacks(listener);
+                    value.panelLifecycle=listener;
+                } catch(Throwable unavailable) { log("panel lifecycle unavailable"); }
                 current=value;
             }
             value.post(4,null);
@@ -4692,6 +4700,13 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         } catch(Exception error) { log("operation unavailable; no synthetic completion"); }
     }
     void stop() {
+        PanelLifecycle listener=panelLifecycle;
+        if(listener!=null) {
+            panelLifecycle=null;
+            listener.cancel();
+            try { service.getApplication().unregisterActivityLifecycleCallbacks(listener); }
+            catch(Throwable unavailable) { log("panel lifecycle removal unavailable"); }
+        }
         if(current==this)stopAppearanceWatch(null);
         resetCallStateCache();
         synchronized(this) {
@@ -4699,6 +4714,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             cancelRouteLocked();
             cancelScreenLocked();
             closing=true;generation++;clearFreshBondLocked();
+            panelChanged();
             if(pendingAttempt!=null)pendingAttempt.state=ATTEMPT_REVOKED;
             if(activeAttempt!=null)activeAttempt.state=ATTEMPT_REVOKED;
             if(deferredAttempt!=null)deferredAttempt.state=ATTEMPT_REVOKED;
@@ -4866,13 +4882,19 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             return true;
         }
     }
-    public static void cpAutoActivated(Object dipoService,int transport) { AutoCarPlay.onActivated(dipoService,transport); }
+    public static void cpAutoActivated(Object dipoService,int transport) {
+        AutoCarPlay.onActivated(dipoService,transport);
+        panelChanged();
+    }
     public static void cpAutoFinalized(Object dipoService) {
         if(dipoService==null)return;
         stopAppearanceWatch(dipoService);
         AutoCarPlay.dipoFinalizing(dipoService);
     }
-    public static void cpAutoScreenEnabled(Object dipoService) { AutoCarPlay.onScreenEnabled(dipoService); }
+    public static void cpAutoScreenEnabled(Object dipoService) {
+        AutoCarPlay.onScreenEnabled(dipoService);
+        panelChanged();
+    }
 
     static final String PROP_APPEARANCE="persist.danpung.cp.appearance";
     static final String PROP_APPEARANCE_SET="sys.danpung.cpappear.set";
@@ -5942,6 +5964,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         lastScreenOffer=sample.offer;
         if(sample.flags==ScreenSample.CLOSED)return;
         screenOffer=sample.offer;screenGeneration=generation;
+        panelChanged();
     }
     boolean screenLiveLocked(long gen) {
         return current==this && gen==generation && screenGeneration==gen && screenOffer>0 &&
@@ -5949,6 +5972,107 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 !disconnectRequested && !endPosted && stopPeer==null && cancelTarget==null &&
                 aaSuppressedGen!=gen;
     }
+    /** Admission only, immediately before an explicit Vehicle button launch. Never takes the screen. */
+    public static boolean allowDemoScreen() {
+        return liveVehicleScreen(false);
+    }
+    private volatile PanelLifecycle panelLifecycle;
+
+    // KitKat dispatches this inside super.onResume(). Finish the OEM method
+    // before rechecking, without retaining an Activity or watching the queue.
+    // All lifecycle calls, including service attach/stop, run on the main looper.
+    static final class PanelLifecycle implements Application.ActivityLifecycleCallbacks, Runnable {
+        final Handler main=new Handler(android.os.Looper.getMainLooper());
+        volatile boolean paused;
+        boolean pending;
+        long generation, session;
+
+        void cancel() {
+            pending=false;
+            main.removeCallbacks(this);
+        }
+        public void onActivityResumed(Activity activity) {
+            DanpungProjectionOwner owner=current;
+            if(owner==null || owner.panelLifecycle!=this || !DIPO_ACTIVITY.equals(activity.getClass().getName()))return;
+            cancel();
+            generation=owner.generation;
+            synchronized(AutoCarPlay.class) { session=AutoCarPlay.cpSessionGen; }
+            pending=main.post(this);
+        }
+        public void run() {
+            if(!pending)return;
+            pending=false;
+            DanpungProjectionOwner owner=current;
+            if(owner==null || owner.panelLifecycle!=this || generation!=owner.generation)return;
+            synchronized(AutoCarPlay.class) {
+                if(session!=AutoCarPlay.cpSessionGen)return;
+                paused=false;
+            }
+            panelChanged();
+        }
+        public void onActivityCreated(Activity activity,Bundle state) { }
+        public void onActivityStarted(Activity activity) { }
+        public void onActivityPaused(Activity activity) { } // Immediate OEM hook below.
+        public void onActivityStopped(Activity activity) { }
+        public void onActivitySaveInstanceState(Activity activity,Bundle state) { }
+        public void onActivityDestroyed(Activity activity) { }
+    }
+
+    /** Only invalidate here. Stock listeners may hold the audio or activity lock. */
+    public static void panelChanged() {
+        try { kr.danpung.cpc.DanpungClimate.panelChanged(); }
+        catch (Throwable unavailable) { }
+    }
+
+    // getRunningTasks may still see the old top while onPause is executing.
+    public static void screenPaused() {
+        DanpungProjectionOwner owner=current;
+        PanelLifecycle listener=owner==null?null:owner.panelLifecycle;
+        if(listener!=null) {
+            listener.paused=true;
+            listener.cancel();
+        }
+        panelChanged();
+        screenInterrupted();
+    }
+    /** Read-only, sampled off the display and audio callbacks. */
+    public static boolean allowMusicPanel() {
+        DanpungProjectionOwner owner=current;
+        PanelLifecycle listener=owner==null?null:owner.panelLifecycle;
+        return listener!=null && !listener.paused && liveVehicleScreen(true)
+                && current==owner && owner.panelLifecycle==listener && !listener.paused;
+    }
+    private static boolean liveVehicleScreen(boolean music) {
+        try {
+            DanpungProjectionOwner owner=current;
+            AutoCarPlayOps auto=AutoCarPlay.ops;
+            if(owner==null || !(auto instanceof ScreenOps))return false;
+            long gen=owner.generation, session;
+            Object svc;
+            synchronized(AutoCarPlay.class) {
+                session=AutoCarPlay.cpSessionGen;
+                svc=AutoCarPlay.liveService;
+                if(svc==null || AutoCarPlay.liveTransport!=1 ||
+                        !AutoCarPlay.currentSessionLocked(svc,session))return false;
+            }
+            synchronized(owner) { if(!owner.screenLiveLocked(gen))return false; }
+            ScreenOps video=(ScreenOps)auto;
+            if(!auto.isActivated(svc) || auto.getScreen(svc)!=1 || isAaProjectionActive() ||
+                    !AutoCarPlay.safeGuards(auto,svc,music) || !video.videoSafe(svc,false) ||
+                    !DIPO_ACTIVITY.equals(auto.foregroundActivity(svc)))return false;
+            if(music && (auto.getMainAudio(svc)!=1 || auto.vehicleAudioMode(svc)!=115))return false;
+            ScreenSample sample=video.video(gen);
+            if(sample==null || sample.stream<=0 || sample.flags!=ScreenSample.READY)return false;
+            synchronized(AutoCarPlay.class) {
+                if(AutoCarPlay.ops!=auto || AutoCarPlay.liveTransport!=1 ||
+                        !AutoCarPlay.currentSessionLocked(svc,session))return false;
+            }
+            synchronized(owner) {
+                return owner.screenLiveLocked(gen) && owner.screenOffer==sample.offer;
+            }
+        } catch(Throwable unavailable) {return false;}
+    }
+
     public static void screenInterrupted() {
         DanpungProjectionOwner owner=current;
         if(owner!=null)synchronized(owner){owner.cancelScreenLocked();}
@@ -6014,6 +6138,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         } catch (Throwable ignored) { }
     }
     static void screenCallback(Object listener,int event) {
+        panelChanged();
         try {
             DanpungProjectionOwner o=current;
             if(o!=null)o.screenEvent(read(listener.getClass(),"R",listener),event);
@@ -6170,8 +6295,10 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         final String peer;
         final boolean cpScreen, playing;
         final int powerCycle;
+        final long captured;
         ResumeIntent(String peer,boolean screen,boolean playing,int powerCycle) {
             this.peer=peer;this.cpScreen=screen;this.playing=playing;this.powerCycle=powerCycle;
+            captured=android.os.SystemClock.uptimeMillis();
         }
         boolean matches(String other) { return peer!=null&&peer.equals(other); }
     }
@@ -6335,7 +6462,20 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 cancelTasksLocked();
             }
         }
+        static boolean resumeOnly() {
+            return "1".equals(sysProp("persist.danpung.music.resume"))&&"1".equals(sysProp("sys.danpung.diag"));
+        }
+        // Only the last verified wireless owner can restore media. Wired,
+        // unknown, explicitly stopped or replaced sessions start silently.
+        static boolean resumeAllowed(ResumeIntent intent) {
+            if(intent==null||!intent.playing||!intent.matches(currentPeer()))return false;
+            long elapsed=android.os.SystemClock.uptimeMillis()-intent.captured;
+            return elapsed>=0&&elapsed<=960000L&&intent.powerCycle>=0
+                    &&WirelessPolicy.powerCycle()==intent.powerCycle
+                    &&WirelessPolicy.permitsAuto(1,intent.powerCycle);
+        }
         static boolean hold(ResumeIntent intent,Object svc,boolean screen) {
+            if(!screen&&resumeOnly()&&!resumeAllowed(intent))return true;
             if(intent==null)return false;
             AutoCarPlayOps o=ops;
             // A lost wireless session leaves DiPO for Home, the map or another
@@ -6346,6 +6486,12 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             return !intent.playing||o.vehicleAudioMode(svc)!=115;
         }
         static boolean holdInitial(Object svc,boolean screen) {
+            if(!screen&&resumeOnly()) {
+                ResumeIntent audio;
+                synchronized(AutoCarPlay.class) { audio=liveService==svc?activeResume:pendingResume; }
+                return Bridge.sUsb||userSelected()||!propOn(ops,PROP_AUTOPLAY)
+                        ||!resumeAllowed(audio)||ops.vehicleAudioMode(svc)!=115;
+            }
             if(Bridge.sUsb||userSelected())return false;
             String peer=currentPeer();
             ResumeIntent intent;
@@ -6374,6 +6520,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             return initialTop.equals(o.foregroundActivity(svc))&&!hold(intent,svc,true);
         }
         static void cancelTasksLocked() {
+            panelChanged();
             cpSessionGen++;playDone=true;playAttempted=true;initialWindowClosed=true;screenPlayArmed=false;
             publishLocked(0);
             foregroundAtActivation=null;
@@ -6819,7 +6966,8 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 }
                 if(hold(intent,svc,false)) {
                     synchronized(AutoCarPlay.class) { if(gen==cpSessionGen) { playDone=true;initialWindowClosed=true; } }
-                    o.log(intent.playing?"cp recovery hold vehicle audio mode="+modeCode(o.vehicleAudioMode(svc)):"cp recovery hold paused");
+                    o.log(intent==null?"cp recovery hold unknown":intent.playing?
+                            "cp recovery hold vehicle audio mode="+modeCode(o.vehicleAudioMode(svc)):"cp recovery hold paused");
                     return;
                 }
                 if(!isRetry) {

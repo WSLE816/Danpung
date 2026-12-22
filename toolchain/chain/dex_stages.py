@@ -381,8 +381,43 @@ def run_owner(
     for original, observer in (("onScreenTimeout", "screenTimeout"), ("onScreenStopped", "screenStopped")):
         edit(callback, original+"()V", lambda b, fn=observer: screen_callback(b,fn))
     edit(cp, "onNotifyDecodeFailure(I)V", lambda b: _entry_hook(b, invoke("{p0, p1}", f"screenDecodeFailure({service}I)V")))
-    edit("com/daudio/app/dipo/ui/DipoActivity.smali", "onPause()V",
-         lambda b: _entry_hook(b, invoke("{}", "screenInterrupted()V")))
+    activity = "com/daudio/app/dipo/ui/DipoActivity.smali"
+    edit(activity, "onPause()V", lambda b: _entry_hook(b, invoke("{}", "screenPaused()V")))
+
+    def panel_exit(body: str) -> str:
+        # OEM state and all early returns converge here. No register, argument
+        # or callback data is captured. Only wake the existing DiPO worker.
+        return _replace_once(body, "    return-void\n",
+                             invoke("{}", "panelChanged()V") + "    return-void\n")
+
+    def panel_call(body: str) -> str:
+        # The V040 reference porter interprets every 0x7f...... literal as
+        # an APK resource. Spell this exact signed upper bound as ~INT_MIN
+        # (same three code units) and keep the original comparison and branch.
+        body = _replace_once(body, "    const v0, 0x7fffffff\n\n    if-le p1, v0, ",
+                             "    const/high16 v0, -0x80000000\n\n    not-int v0, v0\n\n    if-le p1, v0, ")
+        field = "    iput p1, p0, Lcom/daudio/app/dipo/service/i;->mCallStatus:I\n"
+        return _replace_once(body, field, field + "\n" + invoke("{}", "panelChanged()V"))
+
+    edit("com/daudio/app/dipo/service/i.smali", "setCallStatus(I)V", panel_call)
+    # am(true) sets the first VUI guard and am(false) clears the last one,
+    # including the separate Kakao i exit. Do not notify on a skipped store.
+    voice = "com/daudio/app/dipo/i/e.smali"
+    flag = "Lcom/daudio/app/dipo/i/e;->pM:Z"
+    getter = parse_methods((new_dir / voice).read_text(encoding="utf-8"))["it()Z"]
+    require(f"    iget-boolean v0, p0, {flag}\n\n    return v0\n" in getter,
+            "owner: unknown VUI read")
+    store = f"    iput-boolean p1, p0, {flag}\n"
+    edit(voice, "am(Z)V", lambda b: _replace_once(b, store, store + "\n" + invoke("{}", "panelChanged()V")))
+    for listener, events in (
+        ("q", ("onScreenStarted()V",)),                       # timeout flag cleared
+        ("al", ("onCallStateChanged(ILjava/lang/String;)V",)), # other BT call
+        ("t", ("onAudioFocusChange(I)V",)),                   # music / sound settings
+        ("ax", ("onPowerStatusChanged(I)V",)),
+        ("ba", ("onRearViewStatusChanged(Z)V", "onCamOffViewChanged(Z)V")),
+    ):
+        for signature in events:
+            edit("com/daudio/app/dipo/service/" + listener + ".smali", signature, panel_exit)
     edit("com/daudio/app/dipo/ui/a.smali", "a(Z)V",
          lambda b: _entry_hook(b,invoke("{p0, p1}","holdScreenEcho(Ljava/lang/Object;Z)Z") +
              "    move-result v0\n\n    if-eqz v0, :danpung_external_screen\n\n"
@@ -1133,6 +1168,21 @@ _GPM_SENSOR = "com/google/android/projection/protocol/SensorSource"
 _GPM_NIGHT = (_GPM_SENSOR + ".smali", "reportNightModeData(Z)V",
               "f81ad38b8525dc0a5d36b4da0ededeaa88cd63df9d0b426209430c9b08ea655f")
 _GPM_RECEIVER = "com/google/android/projection/protocol/GalReceiver"
+_GPM_AUDIO = "Lkr/danpung/DanpungAaAudio;"
+_GPM_SINK = "com/google/android/projection/protocol/AudioSink"
+_GPM_PCM_LOAD = f"    iget-object v0, p0, L{_GPM_RECEIVER};->mAudioSinks:[L{_GPM_SINK};\n\n"
+_GPM_SINK_LISTENER = f"    iget-object v0, p0, L{_GPM_SINK};->mAudioListener:L{_GPM_SINK}$AudioListener;\n"
+_GPM_FOCUS = "com/google/android/projection/sink/audio/AudioFocusManager"
+_GPM_REQUEST = (_GPM_FOCUS + ".smali", "handleAudioFocusRequest(I)V",
+                "42f6bbf267bd046101e2feb184a28f0abcb8e335f7cd9fe63be81b9f56136f40")
+_GPM_FIRST_CALL = ("    :cond_29\n"
+                   f"    iget-object v0, p0, L{_GPM_FOCUS};->mUtils:Lcom/google/android/projection/sink/d/d;\n\n")
+_GPM_CALL_RESULT = (_GPM_FIRST_CALL
+                    + "    invoke-virtual {v0}, Lcom/google/android/projection/sink/d/d;->isCalling()Z\n\n"
+                      "    move-result v0\n\n")
+_GPM_PRIORITY_CALL = (f"    invoke-direct {{p0}}, L{_GPM_FOCUS};->isCarPlayingHighPrioritySound()Z\n\n"
+                      "    move-result v0\n\n")
+_GPM_CLOCK = "    invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J\n\n    move-result-wide v1\n\n"
 _GPM_TBT = "Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;"
 _GPM_HUD_LIST = (_GPM_TBT[1:-1] + ".smali", "sendHudList()V",
                  "0d54f818b4b8cddaa1f9bb6c65287fd7eaa4c0e253c97f3c293b9c48e75a0457")
@@ -1153,6 +1203,22 @@ _GPM_NIGHT_UI = (_GRS[1:] + ".smali", "onConfigurationChanged(Landroid/content/r
 # Inline fragments of the Track 2 hooks. The src/**/*.smali.inc inventory is a pinned contract, so these
 # insert-only snippets live here and are applied by name exactly like a hooks/ file.
 STOCK_RESTORE_FRAGMENTS: dict[str, str] = {
+    # V039 and V040 own separate PCM and AAC arrays. Only expose the PCM pair.
+    "gpm-pcm-start": _GPM_PCM_LOAD + f"    invoke-static {{v0}}, {_GPM_AUDIO}->starting([Ljava/lang/Object;)V\n\n",
+    "gpm-pcm-ping": (_GPM_PCM_LOAD
+                     + f"    iget v1, p0, L{_GPM_RECEIVER};->mGpmStartMode:I\n\n"
+                       f"    invoke-static {{v0, v1}}, {_GPM_AUDIO}->pingExpired([Ljava/lang/Object;I)V\n\n"),
+    "gpm-pcm-stop": _GPM_PCM_LOAD + f"    invoke-static {{v0}}, {_GPM_AUDIO}->beforeStop([Ljava/lang/Object;)V\n\n",
+    "gpm-pcm-play": f"    invoke-static {{p0, p1}}, {_GPM_AUDIO}->playbackStarted(Ljava/lang/Object;I)V\n\n",
+    "gpm-pcm-joined": f"    invoke-static {{p0, p1}}, {_GPM_AUDIO}->playbackStopped(Ljava/lang/Object;I)V\n\n",
+    # v1:v2 are dead across this first synchronous OEM call-status read.
+    "gpm-focus-clock": _GPM_CLOCK,
+    "gpm-focus-return": f"    invoke-static {{p1, v1, v2}}, {_GPM_AUDIO}->callChecked(IJ)V\n\n",
+    # Stock sends RELEASE to :cond_77 for BOTH results of the second,
+    # read-only high-priority query. Reuse dead v1:v2 only after the bypass.
+    "gpm-focus-release": (f"    sget v0, L{_GPM_RECEIVER};->AUDIO_FOCUS_RELEASE:I\n\n"
+                          "    if-eq p1, v0, :cond_77\n\n" + _GPM_CLOCK),
+    "gpm-focus-priority": f"    invoke-static {{p1, v1, v2}}, {_GPM_AUDIO}->priorityChecked(IJ)V\n\n",
     # v2..v4 are dead before the list's initial type check. Only v1 feeds
     # both the current-icon byte and mHudType. Never write back mDisplayType.
     "gpm-hud-icon": (
@@ -1262,6 +1328,31 @@ STOCK_RESTORE_HOOKS: dict[str, tuple[dict, ...]] = {
                     _NAVI_WARN_CALL, _NAVI_WARN_CALL),
     ),
     "HKMC_GPM": (
+        _stock_hook("lanes.gpm-pcm-start", (_GPM_RECEIVER + ".smali", "start()V",
+                    "8424bd04f20cacf09365be6343021ba003574c3726f9f60393f89741c2869893"),
+                    "gpm-pcm-start", "    .registers 4\n\n    const/4 v1, 0x0\n", "    .registers 4\n\n"),
+        _stock_hook("lanes.gpm-pcm-ping", (_GPM_RECEIVER + ".smali", "pingTimeOutCallback()V",
+                    "4fea02c5e81e85c2d50bb82508d65a9ff0cb13e9bcb321a43da47a6c559caba4"),
+                    "gpm-pcm-ping", "    if-eqz v0, :cond_10\n\n"
+                    f"    iget-object v0, p0, L{_GPM_RECEIVER};->mByeByeHandler:L{_GPM_RECEIVER}$ByeByeHandler;\n",
+                    "    if-eqz v0, :cond_10\n\n"),
+        _stock_hook("lanes.gpm-pcm-stop", (_GPM_RECEIVER + ".smali", "stop(Z)V",
+                    "61b74f4232abe11bb642ad9ee8fdf500dfbbea7cc80bc7894bc486ca2b05e1ca"),
+                    "gpm-pcm-stop", f"    invoke-direct {{p0, p1}}, L{_GPM_RECEIVER};->doStop(Z)V\n", ""),
+        _stock_hook("lanes.gpm-pcm-play", (_GPM_SINK + ".smali", "playbackStartCallback(I)V",
+                    "a0d0462495d3ddf48fb8764998c6e844a1a16de0744de85b1645240c358e9234"),
+                    "gpm-pcm-play", _GPM_SINK_LISTENER, ""),
+        _stock_hook("lanes.gpm-pcm-joined", (_GPM_SINK + ".smali", "playbackStopCallback(I)V",
+                    "c6f9d08433a19671255bf12b8a9c07764cfeddc34336812d4e70f83d936ff988"),
+                    "gpm-pcm-joined", _GPM_SINK_LISTENER, ""),
+        _stock_hook("lanes.gpm-focus-clock", _GPM_REQUEST, "gpm-focus-clock", _GPM_CALL_RESULT, _GPM_FIRST_CALL),
+        _stock_hook("lanes.gpm-focus-return", _GPM_REQUEST, "gpm-focus-return", _GPM_CALL_RESULT, _GPM_CALL_RESULT),
+        _stock_hook("lanes.gpm-focus-release", _GPM_REQUEST, "gpm-focus-release",
+                    "    :goto_46\n" + _GPM_PRIORITY_CALL + "    if-eqz v0, :cond_77\n\n"
+                    f"    sget v0, L{_GPM_RECEIVER};->AUDIO_FOCUS_RELEASE:I\n\n"
+                    "    if-eq p1, v0, :cond_77\n", "    :goto_46\n"),
+        _stock_hook("lanes.gpm-focus-priority", _GPM_REQUEST, "gpm-focus-priority",
+                    _GPM_PRIORITY_CALL + "    if-eqz v0, :cond_77\n", _GPM_PRIORITY_CALL),
         _stock_hook("lanes.gpm-hud-icon", _GPM_HUD_LIST, "gpm-hud-icon",
                     _GPM_HUD_LOAD + "\n    const/16 v0, 0x40\n", _GPM_HUD_LOAD),
         _stock_hook("lanes.gpm-night-start", _GPM_NIGHT_START, "gpm-night-start",
@@ -1325,6 +1416,7 @@ def _apply_iap2_clinit(old_dir: Path, new_dir: Path, edits: dict) -> None:
 
 
 GPM_ONLY_HELPER_FILES = (
+    "kr/danpung/DanpungAaAudio.smali",
     "kr/danpung/DanpungAaNight.smali",
     "kr/danpung/DanpungAaClimateClient.smali",
     "kr/danpung/DanpungCarControl.smali",

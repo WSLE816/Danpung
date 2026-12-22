@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import android.os.SystemProperties;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Random;
@@ -80,8 +84,53 @@ public final class AaControlLayoutTest {
         if (!s.equals("1926 3565 9601ff7f4873c355f084a7048a14babeccd2e2d1eee6f52ac06f836cea00b98c")) throw new AssertionError(s);
     }
 
+    private static void profileRows() throws Exception {
+        File saved = DanpungCarControl.layoutFile;
+        Path dir = Files.createTempDirectory("aa-profile");
+        String[] keys = {DanpungAaSide.KEY_CLIMATE,DanpungAaSide.KEY_SPLIT_CC,
+                "persist.danpung.cc.season","persist.danpung.cc.smart"};
+        String[] names = {"cc.layout","cc.split","cc.winter","cc.split.winter","cc.split.summer","d_climate.season"};
+        String[] values = {"1\n","2\n","3\n","4\n","v2:compact:STEER_HEAT:AC\n","W\n"};
+        try {
+            for (int i=0; i<names.length; ++i) Files.write(dir.resolve(names[i]),values[i].getBytes("US-ASCII"));
+            DanpungCarControl.layoutFile = dir.resolve(names[0]).toFile();
+            for (String key : keys) SystemProperties.set(key,"1");
+            DanpungAaSide.begin();
+            if (DanpungCarControl.layout()!=1) throw new AssertionError("retired full seasonal file must be inert");
+            DanpungAaSide.selectSplitLayout(true);
+            if (DanpungCarControl.layout()!=2) throw new AssertionError("retired split seasonal file must be inert");
+            Files.write(dir.resolve(names[5]),new byte[]{'S',10});
+            if (DanpungCarControl.layout()!=2) throw new AssertionError("weather must not replace a split layout");
+            Files.write(dir.resolve(names[1]), "v2:compact:SMART_WHEEL:AC\n".getBytes("US-ASCII"));
+            int[] smart = DanpungCarControl.layoutSpec();
+            if ((smart[SPEC_FLAGS] & FLAG_SMART_WHEEL)==0 || !hasPair(smart, PAIR_STEER_HEAT))
+                throw new AssertionError("explicit smart slot");
+            int[] first = new int[26];
+            first[17] = 1 << 25;
+            if (selectSmartWheel(smart, first) || selectSmartWheel(smart, null))
+                throw new AssertionError("untagged snapshots never select MAX");
+            first[17] |= 1 << 26;
+            if (!selectSmartWheel(smart, first) || side(smart, PAIR_MAX_AC) != SIDE_DRIVER)
+                throw new AssertionError("MAX inherits smart slot side");
+            int[] fixed = parseLayout("v2:stepper:STEER_HEAT:MAX_AC");
+            if (fixed == null || selectSmartWheel(fixed, first)
+                    || side(fixed, PAIR_STEER_HEAT) != SIDE_DRIVER || side(fixed, PAIR_MAX_AC) != SIDE_PASSENGER)
+                throw new AssertionError("fixed choices stay on separate rails");
+            for (String bad : new String[]{"STEER_HEAT:SMART_WHEEL", "SMART_WHEEL:MAX_AC", "SMART_WHEEL:SMART_WHEEL"})
+                if (parseLayout("v2:compact:" + bad) != null) throw new AssertionError("conflicting selection " + bad);
+            Files.delete(dir.resolve(names[1]));
+            if (DanpungCarControl.layout()!=1) throw new AssertionError("inherit full");
+        } finally {
+            for (String key : keys) SystemProperties.set(key,"");
+            DanpungCarControl.layoutFile = saved;
+            for (String file : names) Files.deleteIfExists(dir.resolve(file));
+            Files.delete(dir);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 1) System.load(args[0]);
         new AaControlLayoutTest().check();
+        profileRows();
     }
 }

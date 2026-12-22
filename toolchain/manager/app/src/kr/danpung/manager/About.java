@@ -10,8 +10,8 @@ final class About {
 
     final String TITLE = t("단풍 (Danpung)", "Danpung");
 
-    static final String VERSION = "1.0.2-r7";
-    static final int VERSION_CODE = 75;
+    static final String VERSION = "1.0.3-r4";
+    static final int VERSION_CODE = 80;
     final String LICENCE = t("단풍 ", "Danpung ") + VERSION + t("는 자유 소프트웨어입니다. GNU 일반 공중 사용 허가서(GNU General Public License) 3판에 따라 ", " is free software. You can redistribute and modify it under ")
         + t("다시 배포하거나 고칠 수 있습니다. src/d-native/의 단풍 고유 소스 파일에는 GPL-3.0-or-later가 적용됩니다. ", "version 3 of the GNU General Public License. Original Danpung sources in src/d-native/ use GPL-3.0-or-later. ")
         + t("third_party/diplay-derived/의 번역 코드를 정적 링크한 libDCarPlay.so와 이를 포함하는 단풍 설치 USB ZIP 전체의 실효 배포 조건은 GPL-3.0-only입니다. ", "The translated code in third_party/diplay-derived/ is linked into libDCarPlay.so. Both the library and the complete USB installer ZIP are distributed under GPL-3.0-only. ")
@@ -26,6 +26,10 @@ final class About {
         "HMG Leafia Plus: VysseCodes (Bryan C Lieberman), GPL-3.0. https://github.com/VysseCodes/HMG-Leafia-Plus",
         t("NEMESIS: xwtk, AGPL-3.0. 단풍은 NEMESIS로 설치되며, NEMESIS 커뮤니티 패키지 Enable Wireless Features와 ", "NEMESIS by xwtk, AGPL-3.0. Danpung installs through NEMESIS and uses scripts from the community packages Enable Wireless Features and ")
             + t("Turn-by-Turn Guidance for Phone Projection의 스크립트를 씁니다. https://github.com/xwtk/hmg_nemesis", "Turn-by-Turn Guidance for Phone Projection. https://github.com/xwtk/hmg_nemesis"),
+        t("차량 앱 그림과 3D 보기에 OpenX Assets의 2022 아이오닉 5 모델을 사용했습니다. ", "Vehicle app images and 3D View use the 2022 IONIQ 5 model from OpenX Assets. ")
+            + "© 2026 Dogan Ulus · © 2022 andikapratamaw. MPL-2.0 AND CC-BY-4.0. "
+            + "https://github.com/vevalabs/openx-assets/tree/20261015/src/vehicles/hyundai_ioniq_5_2022 "
+            + "https://creativecommons.org/licenses/by/4.0/ https://mozilla.org/MPL/2.0/",
         t("HMG-API의 차종별 훅 맵을 포팅 실습에 사용했습니다. AA 수신기의 TBT 구간은 NEMESIS에서 유래한 Open-HMG 모듈을 따르며 ", "We used HMG-API model hook maps for porting exercises. The AA receiver's TBT section follows the NEMESIS-derived Open-HMG module ")
             + t("이 구간에는 AGPL-3.0이 적용됩니다. https://github.com/Open-HMG/HMG-API", "and is licensed under AGPL-3.0. https://github.com/Open-HMG/HMG-API"),
         t("gen5w-Evergreen: zpoon, GPL-3.0. lpatch 결함 검토와 패치 방식 비교에 참고했습니다. Evergreen에만 있는 코드는 들어 있지 않습니다. ", "gen5w-Evergreen by zpoon, GPL-3.0. We consulted it to review lpatch issues and compare patch methods. No Evergreen-specific code is included. ")

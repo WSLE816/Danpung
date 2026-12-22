@@ -87,10 +87,10 @@ static int register_methods(void *e, void *cls, const struct method *m, int n) {
     const char *names[] = {"nativeAbiVersion", "nativeOpen", "nativeSend", "nativeRecv", "nativeClose",
                            "nativeBindCarPlayCore", "nativeUnbindCarPlayCore", "nativeSyncCarPlayPolicy",
                            "nativeTakeStreamKey", "nativeStreamCipherInit", "nativeStreamSeal",
-                           "nativeStreamOpen", "nativeUiSyncStep", "nativePrimaryTbt", "nativeDisplayFlags", "nativeProjectionWidth"};
+                           "nativeStreamOpen", "nativeUiSyncStep", "nativePrimaryTbt", "nativeDisplayFlags", "nativeProjectionWidth", "nativePanelEvent", "nativeDemoArchive", "nativeClimateLayout"};
     const char *types[] = {"()I", "(I)I", "(II[BI)I", "(II[BI)I", "(I)V", "()I", "()V", "([B)I", "(I[B)I",
-                           "(I[B)I", "(I[BII[BI)I", "(I[BII[BI)I", "(I[BII[B)I", "(IIIIIIIII)I", "()I", "(IIII)I"};
-    if (e != &env || cls != &available || !frames || exception || n != 16 || !m) return -1;
+                           "(I[B)I", "(I[BII[BI)I", "(I[BII[BI)I", "(I[BII[B)I", "(IIIIIIIII)I", "()I", "(IIII)I", "(II)I", "(I[B)I", "([BII)I"};
+    if (e != &env || cls != &available || !frames || exception || n != 19 || !m) return -1;
     if (reject_first && lookup == 1) { exception = 1; return -1; }
     for (int i = 0; i < n; ++i)
         if (strcmp(m[i].name, names[i]) || strcmp(m[i].proto, types[i]) || !m[i].fn) return -1;

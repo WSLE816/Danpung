@@ -44,9 +44,9 @@ class CarPlayDisplayModes(unittest.TestCase):
                     self.assertFalse(patch["nightMode"])
                     main = patch["displays"][0]
                     self.assertEqual((main["mapAppearanceMode"], main["mapAppearanceSetting"]), (0, 1))
-                    # 0.9.7-r4: wide Dock::Auto S1/S2 pairs SETUP VIEW_AREAS (approved 15/5) with a bottom
-                    # status-bar viewArea (edge=1), restoring the 0.9.7-r1 contract (field -6753 regression).
-                    self.assertEqual([a["viewAreaStatusBarEdge"] for a in main["viewAreas"]], [1])
+                    # Both modes pair /info with SETUP VIEW_AREAS. Ultra always requests the driver's side.
+                    edge = 2 if mode == 2 else 1
+                    self.assertEqual([a["viewAreaStatusBarEdge"] for a in main["viewAreas"]], [edge])
                     self.assertEqual(main["features"] & 2, 2)
                     # S1 no longer adds the assetless Cluster_Display-panel; only S2 adds the themed cluster panel.
                     self.assertEqual(len(patch["displayPanels"]), 2 if mode == 2 else 1)
@@ -123,7 +123,8 @@ class CarPlayDisplayModes(unittest.TestCase):
                         self.assertEqual(len(patch["displays"]), mode)
                         for display in patch["displays"]:
                             self.assertTrue(keys.isdisjoint(display))
-                        self.assertEqual(patch["displays"][0]["viewAreas"][0]["viewAreaStatusBarEdge"], 1)
+                        self.assertEqual(patch["displays"][0]["viewAreas"][0]["viewAreaStatusBarEdge"],
+                                         2 if mode == 2 else 1)
                         self.assertNotIn("displayPlugins", patch["displayPanels"][0])
                         if mode == 2:
                             self.assertIn("uiSyncInfo", patch)

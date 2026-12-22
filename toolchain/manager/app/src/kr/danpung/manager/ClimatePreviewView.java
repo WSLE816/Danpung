@@ -394,8 +394,8 @@ final class ClimatePreviewView extends View {
             text.setTypeface(Typeface.DEFAULT);
             text.setColor(0xffd6d3d1);
             String modeNote = tightMedia
-                    ? (t("외기 ", "Outside ") + seatThresholdC + "°C")
-                    : (modeLabel + t(" · 외기 ", " · Outside ") + seatThresholdC + "°C");
+                    ? (t("전환 ", "Threshold ") + seatThresholdC + "°C")
+                    : (modeLabel + t(" · 전환 ", " · Threshold ") + seatThresholdC + "°C");
             float noteSz = fitTextSize(modeNote, mW - dp(10), dp(tightMedia ? 7.2f : 8.2f), dp(6f));
             canvas.drawText(drawSafe(modeNote, mW - dp(10)), mL + dp(5),
                     cardTop + mH * 0.48f + noteSz + dp(3), text);
@@ -581,8 +581,25 @@ final class ClimatePreviewView extends View {
                 }
                 break;
             }
-            case ClimateLayoutSpec.KIND_STEER_HEAT: {
+            case ClimateLayoutSpec.KIND_STEER_HEAT:
+            case ClimateLayoutSpec.KIND_SMART_WHEEL:
+            case ClimateLayoutSpec.KIND_MAX_AC: {
                 text.setTypeface(Typeface.DEFAULT_BOLD);
+                if (info.kind == ClimateLayoutSpec.KIND_SMART_WHEEL) {
+                    text.setColor(SKY);
+                    String smart = t("스마트", "Smart");
+                    float rowSize = fitTextSize(smart, w - dp(2), Math.min(dp(7.2f), h * 0.36f), dp(5f));
+                    canvas.drawText(smart, cx, midY - rowSize * 0.1f, text);
+                    canvas.drawText(t("핸들", "Wheel"), cx, midY + rowSize * 0.9f, text);
+                    break;
+                }
+                if (info.kind == ClimateLayoutSpec.KIND_MAX_AC) {
+                    text.setColor(SKY);
+                    float maxSize = fitTextSize("MAX", w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
+                    canvas.drawText("MAX", cx, midY - maxSize * 0.1f, text);
+                    canvas.drawText("A/C", cx, midY + maxSize * 0.9f, text);
+                    break;
+                }
                 text.setColor(AMBER);
                 float sz = fitTextSize(t("핸들", "Wheel"), w - dp(2), Math.min(dp(7.6f), h * 0.38f), dp(5.2f));
                 canvas.drawText(t("핸들", "Wheel"), cx, midY + sz * 0.32f, text);

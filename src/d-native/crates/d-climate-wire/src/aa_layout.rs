@@ -8,10 +8,11 @@ pub const MAX_CONTROLS: usize = 20;
 pub const WORDS: usize = HEADER + MAX_CONTROLS;
 pub const COMPACT_FAN: i32 = 1;
 pub const MIGRATED_EMPTY: i32 = 2;
+pub const SMART_WHEEL: i32 = 4;
 
 const AUTO: usize = 5;
 const POWER: usize = 19;
-const TOKENS: [&str; 20] = [
+const TOKENS: [&str; 22] = [
     "TEMP_DRV",
     "TEMP_PASS",
     "FAN_SPEED",
@@ -32,11 +33,13 @@ const TOKENS: [&str; 20] = [
     "HEAT_RR",
     "STEER_HEAT",
     "POWER",
+    "SMART_WHEEL",
+    "MAX_AC",
 ];
 // Stable token IDs are also used for the manager layout fingerprint. Smart and
 // fixed front heaters share a slot. A fixed heater and ventilator may coexist.
-const SLOTS: [i32; 20] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 10, 11, 15, 16, 12, 13, 17, 14,
+const SLOTS: [i32; 22] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 10, 11, 15, 16, 12, 13, 17, 14, 17, 21,
 ];
 
 // (number on driver rail, smart-seat mask, controls in rail order).
@@ -141,6 +144,9 @@ impl Spec {
                     spec.legacy = true;
                     continue;
                 }
+                if id == 20 {
+                    spec.words[3] |= SMART_WHEEL;
+                }
                 if matches!(id, 10 | 11) {
                     spec.words[2] |= 1 << id.wrapping_sub(10);
                 }
@@ -150,8 +156,10 @@ impl Spec {
         if fields.next().is_some() || (!v3 && seen == 0) {
             return None;
         }
-        // Smart and fixed controls for the same seat cannot share a widget.
-        if (seen >> 10) & ((seen >> 12) | (seen >> 14)) & 3 != 0 {
+        // A smart slot is exclusive with either fixed control it can show.
+        if (seen >> 10) & ((seen >> 12) | (seen >> 14)) & 3 != 0
+            || (seen & (1 << 20) != 0 && seen & ((1 << 18) | (1 << 21)) != 0)
+        {
             return None;
         }
         if spec.len == HEADER {
@@ -182,7 +190,7 @@ impl Spec {
                 if !empty {
                     out.write_char(',')?;
                 }
-                let index = token(slot, self.words[2]).ok_or(core::fmt::Error)?;
+                let index = token(slot, self.words[2], self.words[3]).ok_or(core::fmt::Error)?;
                 out.write_str(TOKENS.get(index).ok_or(core::fmt::Error)?)?;
                 empty = false;
             }
@@ -194,7 +202,7 @@ impl Spec {
     }
 }
 
-fn token(slot: i32, smart: i32) -> Option<usize> {
+fn token(slot: i32, smart: i32, flags: i32) -> Option<usize> {
     match slot {
         0..=4 | 6..=9 => Some(slot as usize),
         10 => Some(if smart & 1 != 0 { 10 } else { 12 }),
@@ -203,7 +211,8 @@ fn token(slot: i32, smart: i32) -> Option<usize> {
         13 => Some(17),
         15 => Some(14),
         16 => Some(15),
-        17 => Some(18),
+        17 => Some(if flags & SMART_WHEEL != 0 { 20 } else { 18 }),
+        21 => Some(21),
         _ => None,
     }
 }
@@ -226,7 +235,7 @@ pub fn fingerprint(words: &[i32]) -> Option<i32> {
             if (left & 1i32.checked_shl(slot as u32)? != 0) != driver {
                 continue;
             }
-            if let Some(id) = token(slot, smart) {
+            if let Some(id) = token(slot, smart, flags) {
                 h = h.wrapping_mul(31).wrapping_add(id as i32).wrapping_add(1) % 1_000_000;
             }
         }
@@ -282,8 +291,8 @@ mod tests {
                 }
             }
         }
-        // 20 x 19 distinct tokens, minus two seats x two fixed conflicts x two orders, in two modes.
-        assert_eq!(checked, 744);
+        // 22 x 21 distinct tokens, minus three smart controls x two conflicts x two orders.
+        assert_eq!(checked, 900);
     }
 
     #[test]
@@ -300,6 +309,10 @@ mod tests {
             "v2:stepper:POWER:POWER",
             "v2:stepper:SMART_SEAT_DRV:VENT_DRV",
             "v2:compact:HEAT_PASS:SMART_SEAT_PASS",
+            "v2:compact:SMART_WHEEL:MAX_AC",
+            "v2:compact:STEER_HEAT:SMART_WHEEL",
+            "v2:stepper:SMART_WHEEL,MAX_AC:-",
+            "v2:stepper:SMART_WHEEL:SMART_WHEEL",
             "v2:compact:AC,:-",
             "v2:stepper:TEMP_PASS:-\r",
             "v2:stepper:AC:-:",

@@ -492,6 +492,10 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
         return out;
     }
 
+    static boolean warningActive(int role) {
+        return MIRROR.read(role) > 0;
+    }
+
     /** Navi may lack write access to shared properties. Receive only its
      * package-targeted, permission-checked samples in the projection app.
      * Registration runs off the synchronous main-TBT output path. */

@@ -115,7 +115,23 @@ def cp_position(body):
     return substitute(body, anchor, anchor + "\n" + tail.replace("DIPO", DIPO))
 
 
+PANEL_CHANGED = "    invoke-static {}, Lcom/ev6/cpwl/DanpungProjectionOwner;->panelChanged()V\n\n"
+
+
+def cp_panel_receiver(body):
+    # Signal only after the OEM handled SCREEN_ON, SCREEN_OFF or MODE_CHANGED.
+    # The worker reads the current mode, never the broadcast's extras.
+    for registers, method, extra in (("v0", "as", ""), ("v0", "bI", ""),
+                                     ("v0, p2", "a", "Landroid/content/Intent;")):
+        anchor = f"    invoke-static {{{registers}}}, {DIPO}->{method}({DIPO}{extra})V\n"
+        body = substitute(body, anchor, anchor + "\n" + PANEL_CHANGED)
+    return body
+
+
 def cp_nav_mode(body):
+    # DiPOMode has been stored and screen, MainAudio and speech processed
+    # before this final dispatch, even when there is no navigation change.
+    body = entry(body, PANEL_CHANGED)
     # Both OEM entry points read the same enum before handling ENABLE, DISABLE or SAME.
     anchor = "    invoke-virtual {v1}, Ljava/lang/Enum;->ordinal()I"
     return substitute(body, anchor,
@@ -198,6 +214,8 @@ def apply_media(app, stock, target, edits):
         path = DIPO[1:-1] + ".smali"
         edit(path, f"o({DIPO}I)V", cp_position)
         edit(path, f"p({DIPO}I)V", lambda b: entry(b, call("p1", "cpDuration(I)V")))
+        edit("com/daudio/app/dipo/service/w.smali",
+             "onReceive(Landroid/content/Context;Landroid/content/Intent;)V", cp_panel_receiver)
         for signature in ("cn()V", f"cs({DIPO})V"):
             edit(path, signature, cp_nav_mode)
         state_change = f"    iput p1, p0, {DIPO}->ih:I\n"

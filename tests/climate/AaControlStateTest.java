@@ -131,6 +131,46 @@ public final class AaControlStateTest {
             throw new AssertionError("short plan");
         if (DAaBridge.controlSnapshot(1, valid, 0, 0, -1, shortPlan) >= 0 || shortPlan[0] != 99 || shortPlan[1] != 99)
             throw new AssertionError("short snapshot");
+        int[] layout = parseLayout("v2:compact:SMART_WHEEL:AC");
+        int[] live = new int[26];
+        live[2] = 3;
+        live[7] = 1;
+        live[17] = (1 << 14) | (1 << 25) | (1 << 26);
+        if (!selectSmartWheel(layout, live)) throw new AssertionError("DCore MAX choice");
+        int[] session = DAaBridge.controlSession(layout, live, 18);
+        int max = 1 << PAIR_MAX_AC;
+        for (int vent = 0; vent < 256; vent++) {
+            int packed = DanpungCarControl.observedLayout(max | (1 << 17), vent, false);
+            if (packed != ((1 << 26) | (1 << 17) | (vent << 18))
+                    || DanpungCarControl.observedLayout(0, vent, true) != ((1 << 30) | (vent << 18)))
+                throw new AssertionError("MAX A/C and ventilation diagnostics overlap");
+        }
+        int[] levels = new int[LISTENER_SLOTS];
+        if (propertyId(PAIR_MAX_AC, 0) != 354419974 || kind(PAIR_MAX_AC) != VALUE_BOOL
+                || session == null || (session[3] & max) == 0 || (session[2] & max) == 0
+                || (session[3] & (1 << PAIR_STEER_HEAT)) != 0
+                || target(PAIR_MAX_AC, VALUE_BOOL, 1, 0, session[1]) != 1
+                || target(PAIR_MAX_AC, VALUE_BOOL, 2, 0, session[1]) >= 0
+                || target(PAIR_MAX_AC, VALUE_BOOL, 1, 0, 0) >= 0)
+            throw new AssertionError("selected smart MAX A/C session");
+        if (DanpungCarControl.nextMaxState(3, 56) != 35
+                || DanpungCarControl.nextMaxState(35,56) != 51
+                || DanpungCarControl.nextMaxState(51,56) != 56)
+            throw new AssertionError("one operation per sample");
+        live[2] = 8;
+        live[9] = live[12] = 1;
+        if ((DAaBridge.controlSnapshot(1,live,0,session[1],-1,levels) & max) == 0
+                || levels[PAIR_MAX_AC] != 1 || DanpungCarControl.maxState(live) != 56)
+            throw new AssertionError("confirmed MAX A/C");
+        for (int field : new int[]{11, 9, 12, 2}) {
+            int saved = live[field]; live[field] = -1;
+            if (DanpungCarControl.maxState(live) != -1
+                    || (allowed(1,0,live,session[1]) & max) != 0) throw new AssertionError("missing state "+field);
+            live[field] = saved;
+        }
+        live[11]=1;
+        if (DanpungCarControl.maxState(live) != -1 || (allowed(1,0,live,session[1]) & max) != 0)
+            throw new AssertionError("front defrost in use");
         AaControlStateTest t = new AaControlStateTest();
         t.run();
         t.compare("18432 f865651375eced7a3362b29bad5c315efacaf1d477aa18766f1364e1c764566d");

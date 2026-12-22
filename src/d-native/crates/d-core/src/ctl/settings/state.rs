@@ -58,8 +58,10 @@ pub(in crate::ctl) fn aa_pause_next() -> bool {
         return false;
     }
     let now = uptime();
-    now > 0 && raw.parse::<i64>()
-        .is_ok_and(|deadline| deadline > now && deadline <= now.saturating_add(180))
+    now > 0
+        && raw
+            .parse::<i64>()
+            .is_ok_and(|deadline| deadline > now && deadline <= now.saturating_add(180))
 }
 
 fn aa_state(enabled: bool) -> String {
@@ -143,17 +145,42 @@ pub(super) fn theme_state(enabled: bool) -> &'static str {
         "wait_first"
     }
 }
-// CpLayoutDiag가 같은 세션에 기록한 시작/재확인 및 SETUP 승인 비트를 읽는다.
-fn mode_live() -> &'static str {
-    fn fields(raw: &str, count: usize) -> Option<Vec<&str>> {
-        let values: Vec<_> = raw.strip_prefix("v1;")?.split(';').collect();
-        (raw.len() <= 91
-            && values.len() == count
-            && values.iter().all(|s| *s == "-1" || digits(s, 8)))
+fn numeric_row(raw: &str, count: usize) -> Option<Vec<&str>> {
+    let values: Vec<_> = raw.strip_prefix("v1;")?.split(';').collect();
+    (raw.len() <= 91 && values.len() == count && values.iter().all(|s| *s == "-1" || digits(s, 8)))
         .then_some(values)
+}
+// The CP /info record carries the dimensions offered by the receiver.
+fn cp_observation(session: &str, info: &str) -> Option<(&'static str, u32, u32)> {
+    let s = numeric_row(session, 19)?;
+    if !matches!(s[1], "1" | "2") || number(s[0], 9999)? == 0 {
+        return None;
     }
-    let raw = p("sys.danpung.cpsess");
-    let Some(session) = fields(&raw, 19) else {
+    let tr = match s[2] {
+        "0" => "usb",
+        "1" => "wireless",
+        _ => return None,
+    };
+    if let Some(row) = numeric_row(info, 22) {
+        if row[..2] == s[..2] && row[2] == "1" {
+            return Some((
+                tr,
+                number(row[7], 4096).unwrap_or_default(),
+                number(row[8], 4096).unwrap_or_default(),
+            ));
+        }
+    }
+    Some((tr, 0, 0))
+}
+
+// CpLayoutDiag가 같은 세션에 기록한 시작/재확인 및 SETUP 승인 비트를 읽는다.
+fn mode_live(session_row: &str, layout_row: &str) -> &'static str {
+    let guarded = p("sys.danpung.d.carplay") == "0" || p("sys.danpung.cpstd.guard") == "1";
+    session_mode(session_row, layout_row, guarded)
+}
+
+fn session_mode(session_row: &str, layout_row: &str, guarded: bool) -> &'static str {
+    let Some(session) = numeric_row(session_row, 19) else {
         return "unknown";
     };
     if !matches!(session[1], "1" | "2") || !digits(session[0], 4) || session[0].starts_with('0') {
@@ -164,11 +191,10 @@ fn mode_live() -> &'static str {
         "1" => (),
         _ => return "unknown",
     }
-    if p("sys.danpung.d.carplay") == "0" || p("sys.danpung.cpstd.guard") == "1" {
+    if guarded {
         return "S0";
     }
-    let raw = p("sys.danpung.cplayout");
-    let Some(layout) = fields(&raw, 22) else {
+    let Some(layout) = numeric_row(layout_row, 22) else {
         return "unknown";
     };
     if layout[..2] != session[..2] || layout[16] != "1" {
@@ -187,6 +213,61 @@ fn mode_live() -> &'static str {
         _ => "unknown",
     }
 }
+
+// Session IDs can be reused after a DiPO service restart. Keep the raw pair
+// (including start time and recheck event) until the P/speed reads complete.
+#[derive(PartialEq)]
+struct DemoSession {
+    id: u32,
+    session: String,
+    layout: String,
+    cycle: String,
+}
+
+fn demo_snapshot(read: impl Fn(&str) -> Option<String>) -> Option<DemoSession> {
+    let session = read("sys.danpung.cpsess")?;
+    let layout = read("sys.danpung.cplayout")?;
+    if read("sys.boot_completed")? != "1"
+        || read(schema::CP_DEMO.property)? != "1"
+        || read(CP_VIEW)? != "wide"
+        || read("sys.danpung.d.carplay")? != "1"
+        || !matches!(read("sys.danpung.cpc.guard")?.as_str(), "" | "0")
+        || !matches!(read("sys.danpung.cptheme.guard")?.as_str(), "" | "0")
+        || !matches!(read("sys.danpung.cpstd.guard")?.as_str(), "" | "0")
+        || session_mode(&session, &layout, false) != "S2"
+        || cp_observation(&session, &layout) != Some(("wireless", 1920, 720))
+    {
+        return None;
+    }
+    let cycle = read("sys.danpung.accgen")?;
+    let fields = numeric_row(&session, 19)?;
+    let id = number(fields[0], 9999)?;
+    let started = number(fields[3], 99_999_999)?;
+    let theme = read("sys.danpung.cptheme")?;
+    if !theme.is_empty() {
+        let attached = number(numeric_row(&theme, 6)?[0], 99_999_999)?;
+        if started < attached {
+            return None;
+        }
+    }
+    if read("sys.danpung.cplayout")? != layout || read("sys.danpung.cpsess")? != session {
+        return None;
+    }
+    Some(DemoSession { id, session, layout, cycle })
+}
+
+fn parked_session(
+    mut snapshot: impl FnMut() -> Option<DemoSession>,
+    parked: impl FnOnce() -> bool,
+) -> Option<u32> {
+    let before = snapshot()?;
+    (parked() && snapshot()? == before).then_some(before.id)
+}
+
+pub(in crate::ctl) fn demo_guard() -> Option<u32> {
+    parked_session(|| demo_snapshot(|key| prop::get(key).ok()), crate::startup::parked)
+}
+
 fn dipo(pid: &str, limit: usize, subprocess: bool) -> bool {
     if !digits(pid, limit) || pid.starts_with('0') {
         return false;
@@ -332,6 +413,8 @@ pub(in crate::ctl) fn ui() {
         "switch_autoplay={}",
         on(p(schema::SWITCH_AUTOPLAY.property) != "0")
     );
+    // Report the saved request separately from per-channel and live diagnostics.
+    replyln!("projection_climate={}", on(p(schema::PROJECTION_CLIMATE.property) != "0"));
     let aa_on = aa == "6.1" && p(schema::AA_CLIMATE.property) == "1";
     if aa_on && aa_pause_next() {
         replyln!("aa_pause_next=1");
@@ -365,6 +448,11 @@ pub(in crate::ctl) fn ui() {
     );
     let cp = toggle(schema::CP_CLIMATE);
     toggle(schema::MEDIA_AUTO_POPUP);
+    toggle(schema::CP_DEMO);
+    toggle(schema::MUSIC_RESUME);
+    toggle(schema::NAV_FOCUS);
+    toggle(schema::AA_SPLIT_CC);
+    field(schema::AA_SPLIT_DPI);
     // The legacy mirror is visible in diag conn. The installed DEX
     // carries no Bluetooth-retention override when this flag is off.
     replyln!("cp_keepbt={}", schema::CP_KEEPBT.default);
@@ -372,7 +460,33 @@ pub(in crate::ctl) fn ui() {
         replyln!("cp_stability={}", on(enabled));
     }
     let theme = toggle(schema::CP_THEME);
-    replyln!("cp_mode_live={}", mode_live());
+    let session = p("sys.danpung.cpsess");
+    let info = p("sys.danpung.cplayout");
+    // During a restart the two properties can refer to different connections.
+    // Do not project a stale mode, screen or transport onto the new session.
+    if session == p("sys.danpung.cpsess") {
+        replyln!("cp_mode_live={}", mode_live(&session, &info));
+        if let Some((link, w, h)) = cp_observation(&session, &info) {
+            replyln!("cp_transport={link}");
+            if w != 0 && h != 0 {
+                replyln!("cp_pixels={w}x{h}");
+            }
+        }
+    } else {
+        replyln!("cp_mode_live=unknown");
+    }
+    let video = p("sys.danpung.aaview");
+    let tr = p("sys.danpung.aatr");
+    if video == p("sys.danpung.aaview") {
+        if let Some(info) = numeric_row(&video, 5) {
+            if info.iter().all(|n| number(n, 4096).is_some()) {
+                replyln!("aa_view={video}");
+                if matches!(tr.as_str(), "usb" | "wireless") {
+                    replyln!("aa_transport={tr}");
+                }
+            }
+        }
+    }
     let view = p(CP_VIEW);
     if valid_cp_view(&view) {
         replyln!("cp_view={view}");
@@ -409,7 +523,11 @@ pub(in crate::ctl) fn ui() {
         }
     );
     let dev = dev_on();
-    if dev && p(super::super::actions::LIGHT_TEST).parse::<i64>().is_ok_and(|t| t > 0) {
+    if dev
+        && p(super::super::actions::LIGHT_TEST)
+            .parse::<i64>()
+            .is_ok_and(|t| t > 0)
+    {
         replyln!("light_test=on");
     }
     replyln!(
@@ -419,6 +537,7 @@ pub(in crate::ctl) fn ui() {
     );
     let climate_ready = modules::print_status();
     replyln!("cc_layout={}", layout_read("cc.layout"));
+    replyln!("cc_split={}", layout_read("cc.split"));
     {
         replyln!("cpcc_layout={}", layout_read("cpcc.layout"));
         for k in ["cc", "cpcc"] {
@@ -440,6 +559,96 @@ pub(in crate::ctl) fn ui() {
 pub(in crate::ctl) fn climate_summary() -> (String, String) {
     (
         aa_state(aa_version() == "6.1" && p(schema::AA_CLIMATE.property) == "1"),
-        view_state(&p(CP_VIEW), climate_state(p(schema::CP_CLIMATE.property) == "1")).into(),
+        view_state(
+            &p(CP_VIEW),
+            climate_state(p(schema::CP_CLIMATE.property) == "1"),
+        )
+        .into(),
     )
+}
+
+#[cfg(test)]
+mod observed_display_tests {
+    use super::*;
+
+    const SESSION: &str = "v1;3;1;1;9;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0";
+    const LAYOUT: &str = "v1;3;1;1;0;0;0;0;1920;720;1;1;1;0;0;0;0;1;3;3;1;1;1";
+
+    fn sample(changes: &[(&str, &str)]) -> Option<DemoSession> {
+        demo_snapshot(|key| {
+            let value = changes.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+            Some(value.unwrap_or(match key {
+                "sys.danpung.cpsess" => SESSION,
+                "sys.danpung.cplayout" => LAYOUT,
+                "sys.boot_completed" | "persist.danpung.cp.demo" | "sys.danpung.d.carplay" => "1",
+                "sys.danpung.cptheme" => "v1;7;3;0;8;8;1",
+                "sys.danpung.cpview" => "wide",
+                _ => "",
+            }).to_owned())
+        })
+    }
+
+    #[test]
+    fn demo_needs_an_active_full_wireless_s2_and_explicit_consent() {
+        assert_eq!(parked_session(|| sample(&[]), || true), Some(3));
+        assert_eq!(parked_session(|| sample(&[]), || false), None);
+        assert!(demo_snapshot(|_| None).is_none());
+        for (key, value) in [
+            ("sys.boot_completed", "0"), ("persist.danpung.cp.demo", "0"),
+            ("persist.danpung.cp.demo", ""), ("sys.danpung.d.carplay", "0"),
+            (CP_VIEW, "pending"), (CP_VIEW, "split"), (CP_VIEW, "compact"),
+            ("sys.danpung.cpc.guard", "1"), ("sys.danpung.cpstd.guard", "1"),
+            ("sys.danpung.cptheme.guard", "1"),
+            ("sys.danpung.cptheme", "v1;10;-1;0;-1;-1;0"),
+        ] {
+            assert!(sample(&[(key, value)]).is_none(), "{key}={value}");
+        }
+        for row in ["0;1;1", "10000;1;1", "03;1;1", "3;1;0", "3;3;1", "3;2;1"] {
+            assert!(sample(&[("sys.danpung.cpsess", &SESSION.replacen("3;1;1", row, 1))]).is_none());
+        }
+        for layout in [
+            LAYOUT.replace("1920", "1280"), LAYOUT.replace("720", "480"),
+            LAYOUT.replace(";3;3;1;1;", ";3;1;1;0;"), LAYOUT.replace(";3;3;1;1;", ";3;0;0;0;"),
+            LAYOUT.replacen("v1;3;1", "v1;2;1", 1),
+        ] {
+            assert!(sample(&[("sys.danpung.cplayout", &layout)]).is_none());
+        }
+    }
+
+    #[test]
+    fn demo_rechecks_session_and_power_after_park_query() {
+        for change in [
+            ("sys.danpung.accgen", "1".to_owned()),
+            ("sys.danpung.cpsess", SESSION.replace(";9;", ";12;")),
+            ("sys.danpung.cplayout", LAYOUT.replace("1920", "1280")),
+            ("persist.danpung.cp.demo", "0".to_owned()),
+        ] {
+            let mut states = [sample(&[]), sample(&[(change.0, &change.1)])].into_iter();
+            assert_eq!(parked_session(|| states.next().flatten(), || true), None);
+        }
+    }
+
+    #[test]
+    fn only_current_cp_records_contribute_pixels() {
+        let session = "v1;3;1;1;9;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0";
+        let info = "v1;3;1;1;0;0;0;0;1280;720;1;1;1;0;0;0;0;1;3;0;1;0;1";
+        assert_eq!(cp_observation(session, info), Some(("wireless", 1280, 720)));
+        assert_eq!(mode_live(session, info), "S0");
+        for stale in [
+            info.replacen("3;1;", "2;1;", 1),
+            info.replacen("3;1;", "3;2;", 1),
+        ] {
+            assert_eq!(cp_observation(session, &stale), Some(("wireless", 0, 0)));
+            assert_eq!(mode_live(session, &stale), "unknown");
+        }
+        assert_eq!(
+            cp_observation(&session.replacen("3;1;1", "3;3;1", 1), info),
+            None
+        );
+        assert_eq!(
+            cp_observation(&session.replacen("3;1;1", "3;1;0", 1), info),
+            Some(("usb", 1280, 720))
+        );
+        assert_eq!(cp_observation("v1;1;1", info), None);
+    }
 }

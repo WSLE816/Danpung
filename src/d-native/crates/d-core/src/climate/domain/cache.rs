@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! DiPO와 호환되는 장착 기능 캐시. 차량·사양·펌웨어 범위가 일치하는 값만 읽는다.
 
-pub(super) const ALL: u32 = (1 << 22) - 1;
-pub(super) const EQUIPMENT: u32 = (1 << 4) | (1 << 6) | (1 << 10) | (1 << 12) | (127 << 15);
+pub(super) use d_climate_wire::cp_layout::{ALL, EQUIPMENT};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectedCache {

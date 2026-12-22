@@ -101,6 +101,8 @@ final class GuidanceExamples extends LinearLayout {
             case GuidanceDiagram.TUNNEL: return t("터널 정체", "In traffic");
             case GuidanceDiagram.ARRIVAL: return t("도착 안내", "Arrival");
             case GuidanceDiagram.CRAWL: return t("저속 도착", "Slow approach");
+            case GuidanceDiagram.SMART: return t("스마트 버튼", "Smart control");
+            case GuidanceDiagram.FOCUS: return t("길안내 집중", "Focus");
             case GuidanceDiagram.SPLIT: return t("순정 분할", "Split screen");
             case GuidanceDiagram.LANES: return t("추천 차선", "Lanes");
             case GuidanceDiagram.GAP: return t("수신 중단", "Signal gap");

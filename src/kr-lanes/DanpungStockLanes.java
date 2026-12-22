@@ -3,6 +3,7 @@ package kr.danpung;
 
 import android.os.SystemProperties;
 import java.util.Arrays;
+import kr.danpung.dnative.DLanesBridge;
 
 /**
  * The OEM sends the lane layout (0x17ef) on change and its own countdown
@@ -15,21 +16,31 @@ import java.util.Arrays;
 final class DanpungStockLanes {
     private static final String AA_KEY = "persist.danpung.aa.lanes";
     static final long PAIR_MS = 1500, LABEL_MS = 10000, LAYOUT_MS = 60000;
-    private static final long TICK_MS = 500, REPEAT_MS = 2000;
+    private static final long TICK_MS = 500;
     // Neither side of the pair can renew the other indefinitely if speed is stuck at zero.
     static final long HOLD_MS = 600000, DEPART_MS = 3000;
-    private static final int NONE = 0, AA = 1, WAIT_AA = 3;
+    private static final int NONE = 0, AA = 1, PASSIVE = 2, WAIT_AA = 3;
+    // Protocol shared with d-lanes/stock.rs. A passive OEM strip has no output rights.
+    private static final int CLEAR = 0, FRAME = 1, DISTANCE = 2, REJOIN = 3,
+            CHANGED = 4, SENT = 5, RELEASE = 6;
+    private static int generation = -1;
+    private static boolean pairedSinceRelease, rejoining;
+    // A live fuse switch may leave the DSO with an older input or output.
+    // Re-enable each operation only after capturing its next complete value.
+    private static boolean nativeInput, nativeOutput;
+    private static int[] deliveredLabel;
 
     private static int scope;
     private static Object cluster;
     private static byte[] layout;
     private static int[] distance;
-    private static long layoutAt, confirmedAt, distanceAt, lastSend, checkedAt;
+    private static long layoutAt, confirmedAt, distanceAt, checkedAt;
+    private static long deliveredPhoneAt;
     private static long movingAt = -1, measuredAt;
     private static byte[] displayed;
     private static DanpungGuide.Hint lastAa, lastCp;
     private static int lastMeters = -1;
-    private static boolean shown, labelled, scheduled, refresh, holding;
+    private static boolean shown, labelled, scheduled, holding;
 
     private DanpungStockLanes() { }
 
@@ -77,9 +88,9 @@ final class DanpungStockLanes {
 
     /** No cached 200 ms read across a phone takeover. Missing ownership never authorizes a projection write. */
     private static int source(boolean projection, long now) {
-        if (!projection || !enabled()) return NONE;
         try {
             if (readHint(true, now) != null) return NONE;
+            if (!projection || !enabled()) return PASSIVE;
             DanpungGuide.Hint aa = readHint(false, now);
             if (aa == null) return WAIT_AA;
             if (aa.n < 0 || aa.n > 16 || aa.sp < 0 || aa.sp > 1) return NONE;
@@ -99,6 +110,7 @@ final class DanpungStockLanes {
         if (!DanpungLog.metrics()) return;
         String detail = "";
         if (("pass".equals(action) || "repeat".equals(action)) && DanpungLog.developer() && mode() == 2) {
+            DanpungLaneEstimate.traceGeometry(layout);
             int directions = DanpungLaneEstimate.choices(layout);
             detail = " pockets=" + (layout[2] & 255) + " match=" + DanpungLaneEstimate.matchStage()
                     + " choices=" + directions
@@ -126,6 +138,9 @@ final class DanpungStockLanes {
         }
         shown = labelled = false;
         displayed = null;
+        deliveredLabel = null;
+        if (nativeOutput) DLanesBridge.stockState(RELEASE, null, -1, 0);
+        nativeOutput = false;
         stopHold();
     }
 
@@ -140,22 +155,74 @@ final class DanpungStockLanes {
         lastMeters = -1;
         cluster = null;
         scope = NONE;
-        refresh = false;
-        checkedAt = layoutAt = confirmedAt = distanceAt = measuredAt = lastSend = 0;
+        generation = -1;
+        rejoining = pairedSinceRelease = false;
+        checkedAt = layoutAt = confirmedAt = distanceAt = measuredAt = 0;
+        nativeInput = false;
+        DLanesBridge.stockState(CLEAR, null, -1, 0);
+    }
+
+    // AA owns the recommendation only. A route change can leave the same
+    // junction counting down for minutes without another shape callback.
+    private static void changeOwner(int next, boolean projection) {
+        // A phone lane can take and release the slot between two callbacks.
+        // lt changes on a real phone lane write, up is just a heartbeat.
+        if (shown && next == AA && lastAa != null && lastAa.lt != deliveredPhoneAt
+                && lastAa.lt >= 0 && lastAa.lt <= lastAa.up) {
+            deliveredPhoneAt = lastAa.lt;
+            displayed = null;
+            deliveredLabel = null;
+            nativeOutput = false;
+        }
+        if (scope == AA && next != AA) {
+            if (shown || labelled) trace("end");
+            release(projection && !enabled());
+            DanpungLaneEstimate.endJunction();
+            DanpungLaneOffer.publish(false);
+            pairedSinceRelease = false;
+            rejoining = layout != null;
+        }
+        if (next == PASSIVE || next == WAIT_AA && rejoining) {
+            scope = PASSIVE;
+        } else {
+            scope = next;
+        }
     }
 
     private static boolean bind(Object target, boolean projection, long now) {
+        int gen = DanpungMapTheme.generation();
         int next = source(projection, now);
-        boolean confirmed = scope == WAIT_AA && next == AA;
-        if (scope == AA && !recent(now, checkedAt, DanpungGuide.STALE_MS)) drop(false);
-        if (target == null || target != cluster || next != scope && !confirmed
-                || scope == WAIT_AA && !recent(now, layout == null ? distanceAt : layoutAt, PAIR_MS)) {
-            drop(projection && target == cluster);
+        if (scope != NONE && (target != cluster || gen != generation || next == NONE
+                || !recent(now, checkedAt, DanpungGuide.STALE_MS)
+                || scope == WAIT_AA && !recent(now, layout == null ? distanceAt : layoutAt, PAIR_MS))) {
+            drop(false);
         }
-        if (next == NONE || target == null) return false;
-        scope = next;
+        if (gen < 0 || target == null || next == NONE) return false;
+        generation = gen;
         cluster = target;
         checkedAt = now;
+        changeOwner(next, projection);
+        return true;
+    }
+
+    // A dormant shape is reusable only with a new positive OEM countdown.
+    // The timing/equipment guards still apply even when JNI is unavailable.
+    private static boolean rejoin(long now) {
+        if (!rejoining) return true;
+        if (!pairedSinceRelease || distance == null || lastMeters <= 0
+                || !recent(now, distanceAt, LABEL_MS)) return false;
+        if (!nativeInput) {
+            rejoining = false;
+            return true;
+        }
+        byte[] recovered = new byte[layout.length];
+        int result = DLanesBridge.stockState(REJOIN, recovered, lastMeters, now);
+        if (result == 0) return false;
+        if (result == 1) {
+            if (!Arrays.equals(layout, recovered)) return false;
+            layout = recovered;
+        }
+        rejoining = false;
         return true;
     }
 
@@ -192,7 +259,7 @@ final class DanpungStockLanes {
     }
 
     private static void schedule() {
-        if (scheduled || scope == NONE) return;
+        if (scheduled || scope == NONE || scope == PASSIVE && !enabled()) return;
         scheduled = DanpungGuide.post(new Runnable() {
             public void run() {
                 synchronized (DanpungLane.class) {
@@ -203,20 +270,38 @@ final class DanpungStockLanes {
         }, TICK_MS);
     }
 
-    private static void label(boolean repeat) {
-        if (distance != null && (repeat || !labelled)) {
-            labelled = DanpungGuide.call(cluster, distance.clone(), "stocknavi");
-        } else if (distance == null && labelled) {
-            if (DanpungGuide.call(cluster, DanpungGuide.OFF, "stocknavi")) labelled = false;
+    // Geometry and distance are independent OEM messages. The caller
+    // retries a failed write without forcing a second write of its sibling.
+    private static void label() {
+        if (Arrays.equals(distance, deliveredLabel)) return;
+        int[] value = distance;
+        if (DanpungGuide.call(cluster, value == null ? DanpungGuide.OFF : value.clone(), "stocknavi")) {
+            deliveredLabel = value;
+            labelled = value != null;
         }
     }
 
+    private static boolean changed(byte[] picture) {
+        if (!shown || displayed == null) return true;
+        int change = nativeOutput ? DLanesBridge.stockState(CHANGED, picture, -1, 0) : -1;
+        return change < 0 ? !Arrays.equals(displayed, picture) : change != 0;
+    }
+
+    private static void issued(byte[] picture, String action) {
+        shown = true;
+        DanpungLane.projectedStockShown();
+        deliveredPhoneAt = lastAa == null ? 0 : lastAa.lt;
+        displayed = picture.clone();
+        nativeOutput = DLanesBridge.stockState(SENT, displayed, -1, 0) == 1;
+        trace(action);
+    }
+
     /** True only when this genuine stock frame may pass the projection gate. */
-    static boolean frame(Object target, byte[] frame) {
+    static boolean frame(Object target, byte[] frame, boolean projection) {
         long now = DanpungGuide.now();
-        if (!bind(target, true, now)) return false;
+        if (!bind(target, projection, now)) return false;
         if (!DanpungLane.stockFrame(frame) || frame.length > 81) {
-            drop(true);
+            drop(projection);
             return false;
         }
         boolean changed = !Arrays.equals(layout, frame);
@@ -229,19 +314,21 @@ final class DanpungStockLanes {
             lastMeters = -1;
         }
         // A fresh F1 renews its own display slot, never the measurement or estimate.
-        if (changed) layout = frame.clone();
+        if (changed) {
+            layout = frame.clone();
+            if (scope == PASSIVE) pairedSinceRelease = false;
+        }
         layoutAt = confirmedAt = now;
+        nativeInput = DLanesBridge.stockState(FRAME, layout, meters(distance), now) == 1;
         schedule();
-        if (scope == WAIT_AA) return false;
+        rejoining = scope == PASSIVE;
+        if (scope != AA) return false;
         DanpungLaneOffer.publish(true);
         if (!slotFree(now)) {
             release(false);
             return false;
         }
-        refresh = !shown;
-        shown = true;
-        lastSend = now;
-        label(changed);
+        label();
         return true;
     }
 
@@ -251,15 +338,16 @@ final class DanpungStockLanes {
 
     static byte[] present(byte[] frame) {
         byte[] out = picture(frame, DanpungGuide.now());
-        displayed = out.clone();
-        trace("pass");
+        if (!changed(out)) return null;
+        // The stock hook returns before the original method delivers the
+        // frame. Do not immediately follow that pass with a second send.
+        issued(out, "pass");
         return out;
     }
 
     static void remain(Object target, int[] values) {
         synchronized (DanpungLane.class) {
             try {
-                if (scope == NONE && !enabled()) return;
                 boolean projection = DanpungStandard.projection();
                 long now = DanpungGuide.now();
                 if (!bind(target, projection, now)) return;
@@ -277,22 +365,30 @@ final class DanpungStockLanes {
                         || !validLayout(now, held))) {
                     drop(projection);
                     if (!bind(target, projection, now)) return;
-                } else if (held && next < lastMeters) {
+                } else if (layout != null && next < lastMeters
+                        && (held || recent(now, distanceAt, LABEL_MS))) {
                     // A lower OEM distance confirms continuity. Keep the original F1 clock
                     // for both the absolute cap and the new-junction arrival order.
                     confirmedAt = now;
-                    stopHold();
-                    trace("resume");
+                    if (held) {
+                        stopHold();
+                        trace("resume");
+                    }
                 }
                 if (next != lastMeters || distance == null) measuredAt = now;
-                distance = Arrays.copyOf(values, 4);
+                if (distance == null || next != lastMeters || distance[1] != values[1])
+                    distance = Arrays.copyOf(values, 4);
                 lastMeters = next;
                 distanceAt = now;
+                // Fresh OEM data can be observed with the option off, but
+                // no old disabled pair may come back just by toggling it.
+                pairedSinceRelease = next > 0 && enabled();
+                if (DLanesBridge.stockState(DISTANCE, null, next, now) != 1) nativeInput = false;
                 schedule();
                 if (scope != AA || layout == null) return;
                 if (!free) { release(false); return; }
                 if (shown) {
-                    label(true);
+                    label();
                     trace("distance");
                 }
             } catch (Throwable ignored) { drop(false); }
@@ -311,36 +407,34 @@ final class DanpungStockLanes {
             long now = DanpungGuide.now();
             boolean projection = DanpungStandard.projection();
             int next = source(projection, now);
-            if (!recent(now, checkedAt, DanpungGuide.STALE_MS)) { drop(false); return; }
+            if (!recent(now, checkedAt, DanpungGuide.STALE_MS)
+                    || generation != DanpungMapTheme.generation() || next == NONE) {
+                drop(false);
+                return;
+            }
             checkedAt = now;
             if (scope == WAIT_AA) {
                 if (!recent(now, layout == null ? distanceAt : layoutAt, PAIR_MS)) { drop(false); return; }
                 if (next == scope) { schedule(); return; }
-                if (next == AA) scope = next;
             }
-            boolean free = next == AA && slotFree(now);
+            changeOwner(next, projection);
+            boolean free = scope == AA && slotFree(now);
             boolean held = hold(now, free);
-            if (next != scope || (layout == null
-                    ? !recent(now, distanceAt, PAIR_MS) : !validLayout(now, held))) {
+            if (layout == null ? !recent(now, distanceAt, PAIR_MS) : !validLayout(now, held)) {
                 drop(projection);
                 return;
             }
             if (!held && distance != null && !recent(now, distanceAt, LABEL_MS)) distance = null;
-            if (layout != null) {
-                DanpungLaneOffer.publish(projection);
-                if (!free) release(false);
-                else {
+            if (layout != null && scope == AA && rejoin(now)) {
+                DanpungLaneOffer.publish(true);
+                if (!free) {
+                    if (shown || labelled) release(false);
+                } else {
                     byte[] out = picture(layout, now);
-                    if (refresh || !shown || !Arrays.equals(displayed, out) || !recent(now, lastSend, REPEAT_MS-1)) {
-                        if (slotFree(now) && DanpungLane.sendLane(cluster, out.clone(), false)) {
-                            displayed = out;
-                            shown = true;
-                            refresh = false;
-                            lastSend = now;
-                            label(true);
-                            trace("repeat");
-                        }
-                    } else if (labelled && distance == null) label(false);
+                    if (changed(out) && slotFree(now) && DanpungLane.sendLane(cluster, out.clone(), false)) {
+                        issued(out, "repeat");
+                    }
+                    if (shown && slotFree(now)) label();
                 }
             }
             schedule();

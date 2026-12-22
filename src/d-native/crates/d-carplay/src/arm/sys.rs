@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! KitKat Bionic 호출. kitkat19_symbols.json 허용 집합만 쓴다.
 use core::ffi::{c_char, c_int, c_long, c_void};
+use core::sync::atomic::AtomicU32;
 use d_projection_ipc::local::Fd;
+
+use crate::cell::Once;
 
 #[repr(C)]
 pub struct Timespec {
@@ -27,6 +30,9 @@ extern "C" {
         arg: *mut c_void,
     ) -> c_int;
     pub fn pthread_detach(thread: c_long) -> c_int;
+    fn sem_init(sem: *mut u32, shared: c_int, count: u32) -> c_int;
+    fn sem_wait(sem: *mut u32) -> c_int;
+    fn sem_post(sem: *mut u32) -> c_int;
     pub fn pthread_cond_signal(cond: *mut c_void) -> c_int;
     pub fn pthread_cond_wait(cond: *mut c_void, mutex: *mut c_void) -> c_int;
     pub fn memcpy(dst: *mut c_void, src: *const c_void, len: usize) -> *mut c_void;
@@ -40,6 +46,55 @@ const O_EXCL: c_int = 0o200;
 const O_NONBLOCK: c_int = 0o4000;
 const O_NOFOLLOW: c_int = 0o100000;
 const O_CLOEXEC: c_int = 0o2000000;
+
+/// Process-lifetime permit for one reader. KitKat ARM Bionic sem_t has
+/// size and alignment 4. The semaphore never moves after initialization.
+pub struct Permit {
+    word: AtomicU32,
+    initialized: Once<bool>,
+}
+
+impl Permit {
+    pub const fn new() -> Self {
+        Self { word: AtomicU32::new(0), initialized: Once::new() }
+    }
+
+    pub fn init(&'static self) -> bool {
+        if let Some(done) = self.initialized.get() {
+            return *done;
+        }
+        self.initialized.init(|| {
+            // SAFETY: Once serializes the only write to this aligned word
+            // before the initialized state can be observed by post or wait.
+            unsafe { sem_init(self.word.as_ptr(), 0, 0) == 0 }
+        });
+        self.initialized.get() == Some(&true)
+    }
+
+    /// Only the first signal to an armed reader needs to post.
+    pub fn post(&self) {
+        if self.initialized.get() == Some(&true) {
+            // SAFETY: initialized, process-local, never destroyed. The
+            // caller's atomic handshake limits capacity to one permit.
+            unsafe { sem_post(self.word.as_ptr()); }
+        }
+    }
+
+    /// Always wait outside application locks. Interrupted waits keep their
+    /// original arming, including a permit arriving during the signal.
+    pub fn wait(&self) -> bool {
+        if self.initialized.get() != Some(&true) {
+            return false;
+        }
+        // SAFETY: word is initialized and its storage lives for this process.
+        while unsafe { sem_wait(self.word.as_ptr()) } != 0 {
+            if last_errno() != 4 {
+                return false;
+            }
+        }
+        true
+    }
+}
 
 pub fn pid() -> u32 {
     // SAFETY: no arguments. Bionic returns the current process ID.

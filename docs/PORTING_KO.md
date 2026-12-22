@@ -4,7 +4,7 @@
 
 [Native 정식 설치본](technical/native-dex-porter.md)은 등록된 차종과 미등록 호환 후보에 같은 ZIP을 사용합니다. `compat`로 판정돼도 순정 라이브러리나 앱의 변환 조건이 맞지 않으면 설치가 중단됩니다. 아래 표에는 순정 파일로 복원을 대조한 조합을 모았습니다. [설치 전 판정](../src/d-native/crates/d-core/src/hooks/pre.rs) · [포터 검사](../src/d-native/crates/d-core/src/hooks/porter.rs)
 
-| 펌웨어 | 1.0.2-r7 Native 정식판의 복원 검증 기준 |
+| 펌웨어 | 1.0.3-r4 Native 정식판의 복원 검증 기준 |
 |---|---|
 | V039 `260902` | [아이오닉 5](../profiles/hyundai/neev/kor/260902/profile.json) · [캐스퍼](../profiles/hyundai/ax1/kor/260902/profile.json) · [투싼 하이브리드](../profiles/hyundai/nx4/kor/260902/profile.json) · [아이오닉 6](../profiles/hyundai/ceev/kor/260902/profile.json) |
 | V040 `261103` | [아이오닉 5](../profiles/hyundai/neev/kor/261103/profile.json) · [캐스퍼](../profiles/hyundai/ax1/kor/261103/profile.json) · [투싼 하이브리드](../profiles/hyundai/nx4/kor/261103/profile.json) · [아이오닉 6](../profiles/hyundai/ceev/kor/261103/profile.json) · [기아 EV6](../profiles/kia/cvev/kor/261103/profile.json) |
@@ -156,7 +156,7 @@ python3 -I -B tools/vehicle_port.py check \
 | **`libCarPlayAudio.so`** | 새 순정 파일에서 `qualify-native`로 네 함수의 구현·호출·재배치 및 CarPlay 안내음 자동 보정·`101`번 PCM 계측/공급 여유(`out_md5=4ad0faab`)를 확인한 뒤 출력 지문을 고정합니다. 설치 시 Utils의 변환기·AAC 및 별도 Opus 공급 파일도 함께 확인합니다. [오디오 레시피와 설치 코드표](technical/native-audio-porter.md) |
 | **`libiap2session.so`** | `[patch.2]` 포터 조각과 `libDCarPlay.so` iAP2 바인딩을 해당 순정 ELF에 재적용합니다. 잘린 상위·하위 TLV, 이웃 항목 경계, 바인딩 보류·재시도를 확인합니다. [네이티브 변경 근거](technical/modifications/native-config-and-runtime.md) |
 
-> **네이티브 포터 입력 상한 및 출력 재검증:** `1.0.2-r7` Native 설치 패키지는 네이티브 `.lpd` 없이 네이티브 5종을 모두 `bin/lp-native-porter`가 처리하며, 입력 파일 상한은 `8 MiB`(`MAX_FILE`)이고 출력 파일을 교체하기 전에 임시 파일을 다시 읽어 생성한 바이트와 대조합니다([조립 포터](../src/kr-livepatch/native-porter/src/main.rs)). `bin/lp-danpung`의 LPD1 크기 상한(입력 `8 MiB`, LPD `6 MiB`, 복원 결과 `12 MiB`)은 `Fast` 패키지의 `.odex` 델타 복원 및 구버전 호환 경로에 사용됩니다([델타 복원](../src/kr-livepatch/rust/src/delta.rs) · [파일 읽기 및 출력 검증](../src/kr-livepatch/rust/src/main.rs)).
+> **네이티브 포터 입력 상한 및 출력 재검증:** `1.0.3-r4` Native 설치 패키지는 네이티브 `.lpd` 없이 네이티브 5종을 모두 `bin/lp-native-porter`가 처리하며, 입력 파일 상한은 `8 MiB`(`MAX_FILE`)이고 출력 파일을 교체하기 전에 임시 파일을 다시 읽어 생성한 바이트와 대조합니다([조립 포터](../src/kr-livepatch/native-porter/src/main.rs)). `bin/lp-danpung`의 LPD1 크기 상한(입력 `8 MiB`, LPD `6 MiB`, 복원 결과 `12 MiB`)은 `Fast` 패키지의 `.odex` 델타 복원 및 구버전 호환 경로에 사용됩니다([델타 복원](../src/kr-livepatch/rust/src/delta.rs) · [파일 읽기 및 출력 검증](../src/kr-livepatch/rust/src/main.rs)).
 
 ### 축 3. OEM Binder · 공조 · 좌석 · 계기판 능력 검증 (부트루프 방지 핵심!)
 
@@ -177,7 +177,7 @@ python3 -I -B tools/vehicle_port.py check \
 
 ### 4.1 한국형 Gen5W 차종군별 우선 점검 차이표 (포팅 조사 가이드)
 
-아래 표는 정식판 `1.0.2-r7`의 등록 프로필 9개와 그 밖의 국내형 Gen5W를 비교할 때 먼저 확인할 항목입니다. Native는 V039 명시값 14개와 국내형 V039·V040 패턴 2개를 사용합니다. [세부 버전과 활성 모델](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내) 및 순정 지문을 대조하세요. [복원 검증](VERIFICATION_KO.md)은 해당 순정 입력에 한정됩니다.
+아래 표는 정식판 `1.0.3-r4`의 등록 프로필 9개와 그 밖의 국내형 Gen5W를 비교할 때 먼저 확인할 항목입니다. Native는 V039 명시값 14개와 국내형 V039·V040 패턴 2개를 사용합니다. [세부 버전과 활성 모델](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내) 및 순정 지문을 대조하세요. [복원 검증](VERIFICATION_KO.md)은 해당 순정 입력에 한정됩니다.
 
 | 차종군 예시 (`onebin/<model>`) | 순정 바이너리 · 공유 이미지 점검 | `libCarPlayUtils.so` 코덱 점검 | 공조 · 좌석 · 디스플레이 · Wi-Fi 중점 점검 |
 |---|---|---|---|

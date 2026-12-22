@@ -19,6 +19,7 @@ public final class DLanesBridge {
 
     private static native int nativeCpExits(int[] set);
     private static native int nativeCpLane(byte[] blob, int[] scratch);
+    private static native int nativeStockState(int op, byte[] frame, int meters, long now);
     private static native int nativeStockDirections(byte[] frame);
     private static native boolean nativeRenderJunction(byte[] frame, int choice);
     private static native int nativeCompareJunction(int stock, int phone, int stockAge, int phoneAge,
@@ -256,6 +257,16 @@ public final class DLanesBridge {
         return -1;
     }
 
+    /** Only Navi invokes this under its lane lock. A failed operation selects
+     * the in-process fallback until a fresh pair is available. */
+    public static int stockState(int op, byte[] frame, int meters, long now) {
+        if (enabled(true)) {
+            try { return nativeStockState(op, frame, meters, now); }
+            catch (Throwable failure) { nativeFailed(); }
+        }
+        return -1;
+    }
+
     public static int stockDirections(byte[] frame) {
         if (frame == null || frame.length < 67) return 0;
         if (enabled(true)) {
@@ -276,7 +287,7 @@ public final class DLanesBridge {
 
     /** Only a private clone is writable. Keep all bytes after the OEM arrow table. */
     public static byte[] renderJunction(byte[] layout, int choice) {
-        if (layout == null || layout.length < 67 || choice < 1 || choice > 4) return null;
+        if (layout == null || layout.length < 67 || choice < 1 || choice > 5) return null;
         byte[] out = layout.clone();
         if (enabled(true)) {
             try { return nativeRenderJunction(out, choice) ? out : null; }

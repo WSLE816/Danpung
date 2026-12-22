@@ -8,6 +8,7 @@ mod messages;
 mod oem;
 pub mod dcc4;
 pub mod aa_layout;
+pub mod cp_layout;
 
 pub use codec::{Header, Protocol, DCB1_ADDRESS, DCL1_ADDRESS, HEADER_BYTES, MAX_PAYLOAD, VERSION};
 pub use d_common::contract_generated::climate_wire::{dcb1, dcl1, BUILD_HASH};

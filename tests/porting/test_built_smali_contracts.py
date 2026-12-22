@@ -29,7 +29,7 @@ class BuiltSmaliContractsTest(unittest.TestCase):
                                        "nativeEncodeAaFrame([BII[B)Z", "nativeEncodeCpFrame([BJI)Z",
                                        "nativeStockDirections([B)I", "nativeRenderJunction([BI)Z",
                                        "nativeCompareJunction(IIIIIIII)I", "nativeCpExits([I)I",
-                                       "nativeCpLane([B[I)I"])
+                                       "nativeCpLane([B[I)I", "nativeStockState(I[BIJ)I"])
         self.assertTrue((lanes / "dnative/DLanesCodec.smali").is_file())
         helper = "kr/danpung/dnative/NativeFiles.smali"
         lane_code = (built_smali_dir("kr-lanes") / helper).read_bytes()

@@ -84,6 +84,9 @@ public final class ManagerBridgeTest {
 
     private static void allowlist() {
         check(Bridge.allowedAction("diag wifi"), "USB 동글 조회");
+        check(Bridge.allowedAction("demo-guard"), "fixed vehicle demo interlock");
+        for (String invalid : Arrays.asList("demo-guard 1", "demo-guard\n", "demo-guard;stop", "demo-guard on"))
+            check(!Bridge.allowedAction(invalid), "deny additional demo arguments");
         check(Bridge.allowedAction("diag climate"), "read-only seat diagnostics");
         for (String invalid : Arrays.asList("diag climate on", "diag climate\n", "diag climate;dev-off",
                 "diag  climate", "diag CLIMATE", "diag climate && set cp_climate on")) {
@@ -97,7 +100,7 @@ public final class ManagerBridgeTest {
                 + "\n\n권장 사양 충족 · AC1200급 이상\nRTL8812BU 계열 · wlan1\nUSB 0BDA:B812 · 드라이버 88x2bu";
         String payload = "out=" + devices.replace("\n", "\nout=") + "\n";
         check(StatusModel.parse(payload).text().equals(devices + "\n"), "동글별 줄바꿈과 구분 보존");
-        // The combined action is a command, independent of the two stored preferences.
+        // Only the shared switch may change the AA and CarPlay climate requests.
         for (String key : Arrays.asList("cp_climate", "cp_theme", "cp_climate_theme", "cp_keepbt",
                 "cp_stability", "aa_climate", "aa_version")) {
             for (String value : Arrays.asList("on", "off", "1.6", "6.1", "default"))
@@ -111,14 +114,21 @@ public final class ManagerBridgeTest {
             "switch_autoplay on", "aa_seat_c 18", "aa_dpi 216", "aa_buffer normal",
             "aa_stock_lanes off", "aa_roundabout auto", "warn_guard on", "arrival_hold off",
             "tunnel_guide off", "boot_confirm off", "cp_appearance auto", "media_auto_popup off",
-            "cp_scale 100", "cp_dock auto", "cp_fps 60", "cp_nav_db 0"
+            "cp_scale 100", "cp_dock auto", "cp_fps 60", "cp_nav_db 0",
+            "music_resume off", "nav_focus off", "aa_split_cc off", "aa_split_dpi auto",
+            "cp_demo off", "projection_climate on"
         };
         Set<String> keys = new HashSet<>();
         for (String setting : publicDefaults) {
             check(Bridge.allowedAction("set " + setting), "공개 설정 명령 " + setting);
             keys.add(setting.substring(0, setting.indexOf(' ')));
         }
-        check(keys.size() == 24, "set 명령으로 바꾸는 공개 키 24개");
+        check(keys.size() == 30, "set 명령으로 바꾸는 공개 키 30개");
+        check(Bridge.allowedAction("set projection_climate off"), "공통 공조 끄기");
+        for (String value : Arrays.asList("1", "true", "auto", "S2", "on extra", "off\n"))
+            check(!Bridge.allowedAction("set projection_climate " + value), "공통 공조 입력 거부 " + value);
+        check(!Bridge.allowedAction("set cc_season off") && !Bridge.allowedAction("set cc_smart on"),
+                "retired seasonal switches");
         check(Bridge.allowedAction("set aa_stock_lanes on"), "순정 차선 활성화");
         String sha = new String(new char[64]).replace('\0', 'a');
         String draft = "nav-save 0 0 6470 1,8,40,1000,100,1500,12000,1,30,1,-120,80,0";

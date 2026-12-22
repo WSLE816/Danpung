@@ -451,6 +451,16 @@ public final class DanpungNav {
         }
     }
 
+    // Only a changed explicit final address proves a different destination.
+    // Missing labels, charging status and intermediate stops may vary in place.
+    private static boolean replacedDestination(StateData before, StateData after) {
+        if (before.destinations.isEmpty() || after.destinations.isEmpty()) return false;
+        String a = before.destinations.get(before.destinations.size() - 1).address;
+        String b = after.destinations.get(after.destinations.size() - 1).address;
+        return a != null && b != null && !a.equals(b) && a.trim().length() > 0
+                && b.trim().length() > 0 && !a.trim().equals(b.trim());
+    }
+
     private static int apply(Stream s, int wireKind, byte[] bytes, long now, boolean inTunnel) throws BadFrame {
         // Only the bridge which owns this exact, still displayed manoeuvre
         // may accept a position after a prolonged tunnel stop.
@@ -458,7 +468,7 @@ public final class DanpungNav {
         if (wireKind == STATE_KIND) {
             StateData next = state(new Reader(bytes), bytes);
             s.held = false;
-            if (s.state == null || !ageOk(now, s.lastAt, maxAge)) {
+            if (s.state == null || !ageOk(now, s.lastAt, maxAge) || replacedDestination(s.state, next)) {
                 s.epoch = nextEpoch++;
                 s.generation = 1; s.stepGeneration = 1; s.position = null; s.positionAt = 0;
             } else if (!s.state.semanticKey.equals(next.semanticKey)) {

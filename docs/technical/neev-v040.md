@@ -56,4 +56,4 @@ python3 -I -B toolchain/chain/rebuild.py --private-dir "$DANPUNG_PRIVATE" --neev
 python3 -I -B toolchain/chain/rebuild.py --private-dir "$DANPUNG_PRIVATE" --neev-ax1-fast-test --out "$WORK/neev-ax1-fast"
 ```
 
-출고 전에는 Fast·Universal 각각의 [필수 CarPlay 회귀 목록](../../tests/core/cp_history_required.txt)과 누적 회귀 결과를 `--verify-receipt`로 확인하고 [사전·사후 검사](../../tools/workflow_preflight.py)를 실행합니다. 정차 시험에서는 신규 페어링과 재접속, 무선 연결 안정화의 다음 연결 적용, S0·S2 전환, 개발 모드 S1, 센터 지도의 주야간 전환과 핫스팟 유지 여부를 확인합니다. 주행·물리 버튼과 계기판·HUD, 장시간 로그 비교는 별도 시험입니다.
+출고 전에는 Fast·Universal 각각의 [필수 CarPlay 회귀 목록](../../tests/core/cp_history_required.txt)과 누적 회귀 결과를 `--verify-receipt`로 확인하고 [사전·사후 검사](../../tools/workflow_preflight.py)를 실행합니다. 정차 시험에서는 신규 페어링과 재접속, 무선 연결 안정화의 다음 연결 적용, S0·S2 전환, 테마 보호 시 S1, 센터 지도의 주야간 전환과 핫스팟 유지 여부를 확인합니다. 주행·물리 버튼과 계기판·HUD, 장시간 로그 비교는 별도 시험입니다.

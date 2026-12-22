@@ -80,7 +80,7 @@ pub(super) struct Monitor {
 
 impl Monitor {
     pub(super) fn observe(&mut self, line: &Ln, classified: bool) -> Option<B> {
-        let msg = line.msg.as_slice();
+        let msg = line.msg;
         if line.tag == b"dnsmasq" && line.level == b"I" {
             // A CarPlay bootstrap ACK already has its own cpnet stage 7 record.
             return if classified { None } else { dhcp(msg) };
@@ -90,7 +90,7 @@ impl Monitor {
         }
         // Existing systemevent records keep connectPP, session init, RFCOMM
         // and transport starts. Only add direction and wireless-specific decisions.
-        let event: &[u8] = match (line.level.as_slice(), msg) {
+        let event: &[u8] = match (line.level, msg) {
             (b"D", b"WirelessExplorer : [MD >> HU] Received start request") => b"phone_request",
             (b"D", b"WirelessExplorer : [HU >> MD] Sent start request") => b"car_request",
             (b"D", b"WirelessExplorer : [HU >> MD] Sent WifiStartResponse [STATUS_SUCCESS]") => b"car_ok",
@@ -99,7 +99,7 @@ impl Monitor {
                 if text != b"GalReceiverService : ==> isStartConnection, mode: 2" {
                     return None;
                 }
-                self.check = Some((num(&line.pid), num(&line.tid), millis(&line.stamp)));
+                self.check = Some((num(line.pid), num(line.tid), millis(line.stamp)));
                 b"check"
             }
             (b"E", b"GalConnectionManager : WirelessSession isn't initialized") => self.decision(line, b"uninitialized", false)?,
@@ -116,10 +116,10 @@ impl Monitor {
 
     fn decision(&mut self, line: &Ln, ev: &'static [u8], finished: bool) -> Option<&'static [u8]> {
         let (pid, tid, at) = self.check?;
-        if pid != num(&line.pid) || tid != num(&line.tid) {
+        if pid != num(line.pid) || tid != num(line.tid) {
             return None;
         }
-        let elapsed = millis(&line.stamp) - at;
+        let elapsed = millis(line.stamp) - at;
         if finished || !(0..=1000).contains(&elapsed) {
             self.check = None;
         }

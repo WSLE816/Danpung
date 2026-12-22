@@ -122,12 +122,15 @@ def compile_harness(work, sdk):
     android.extend(ROOT / "tests/lanes/stubs/android" / p for p in ("os/Process.java", "util/Log.java"))
     stubs, api, harness = (work / name for name in ("android", "compile-api", "fixtures"))
     build.compile_java(android, stubs, [sdk])
-    signature_sources = list((ROOT / "src/kr-cpclimate/java").rglob("*.java"))
+    signature_sources = [p for module in ("kr-cpclimate", "kr-cptheme")
+                         for p in (ROOT / "src" / module / "java").rglob("*.java")]
     signature_sources.extend(p for p in build.domain_sources() if p.parent == lanes or p.name == "WirelessPolicy.java")
     signature_sources.extend(lanes / f"{name}.java"
                              for name in ("NativeFiles", "DAaBridge", "DIap2Bridge", "DanpungAaClimateClient"))
     signature_sources.extend((ROOT / "src/dp-climate-binder/kr").rglob("*.java"))
-    build.compile_java(signature_sources, api, [stubs, sdk])
+    # Compile production declarations against the SDK. The runtime fixtures
+    # implement only the services exercised below and intentionally shadow it.
+    build.compile_java(signature_sources, api, [sdk, stubs])
     build.compile_java([climate / "ClimateOwnerFixture.java", climate / "DipoBinderPortTest.java",
                         *sorted((climate / "dcb").glob("*.java")),
                         climate / "CarPlayPolicyTest.java",
@@ -265,11 +268,12 @@ class ClimateRailHistory(unittest.TestCase):
                 ({"dipo": a, "gpm": b}, [harness, stubs, dipo[a], gpm[b], Path(sdk).resolve()])
                 for a, b in pairs
             ], legacy="0")
+            carplay = build.host_library("d-carplay", "DCarPlay")
             for a, b in pairs:
                 with self.subTest(dipo=a, gpm=b):
                     # 같은 펌웨어에 복원되는 두 앱만 결합한다. 각 프로세스는 자신의 공통 클래스가 앞선다.
                     paths = [harness, stubs, dipo[a], gpm[b], Path(sdk).resolve()]
-                    run_test(paths, "kr.danpung.cpc.CarPlayPolicyTest", ["--layout-only"], work)
+                    run_test(paths, "kr.danpung.cpc.CarPlayPolicyTest", ["--layout-only", carplay], work, check_jni=True)
                     run_test([*paths, shipped_binder], "kr.danpung.cpc.DipoBinderPortTest", directory=work)
                     run_test([harness, stubs, gpm[b], dipo[a], Path(sdk).resolve()],
                              "kr.danpung.dnative.HostDAaTest", ["--climate-only"], work)

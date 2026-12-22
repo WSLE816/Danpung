@@ -135,11 +135,17 @@ def prepare_guest(scratch, fixture, imports, assembler, lld):
     return work, system_lib, ld, run, compile_c, env
 
 
-def run_mode(work, qemu, mode, expected=0, diagnostic=None, *, loopback=False):
-    root = work / "root"
+def guest_environment():
+    """Do not let a same-named host JNI library shadow an ARM guest library."""
     guest_env = dict(os.environ)
     for key in ("LD_LIBRARY_PATH", "LD_PRELOAD", "ANDROID_PROPERTY_WORKSPACE", "QEMU_LD_PREFIX"):
         guest_env.pop(key, None)
+    return guest_env
+
+
+def run_mode(work, qemu, mode, expected=0, diagnostic=None, *, loopback=False):
+    root = work / "root"
+    guest_env = guest_environment()
 
     # KitKat 링커의 실행 파일 이름 길이 제한에 작업 폴더의 길이가 들어가지 않게 한다.
     command = [str(qemu), "-L", str(root), "./host", mode]

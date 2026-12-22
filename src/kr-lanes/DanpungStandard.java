@@ -25,7 +25,8 @@ public final class DanpungStandard implements Runnable {
     static final long SAMPLE_MS = 2000L, STALE_MS = 5000L, IDLE_MS = 30000L;
     static final int MODE_FIXED = 0, MODE_SPEED = 1, MODE_STALE = 2;
     static final String PUBLISH_PREFIX = "sys.danpung.ar.";
-    private static volatile boolean cfgSpeed, cfgRound;
+    private static volatile boolean cfgSpeed, cfgRound, cfgMediaFocus;
+    static final String MEDIA_FOCUS = "persist.danpung.nav.focus";
     private static volatile int cfgFixed = AR_DEFAULT, cfgLowKmh = LOW_KMH, cfgLowM = LOW_M, cfgHighKmh = HIGH_KMH, cfgHighM = HIGH_M;
     private static volatile int speedKmh = -1;
     private static volatile long speedAt;
@@ -37,6 +38,10 @@ public final class DanpungStandard implements Runnable {
     // Six recent samples cover a slow render tick without retaining a trip.
     private static final long[] readings = new long[6];
     private static final int[] speeds = new int[6];
+    private static final int[] gears = new int[6];
+    private static volatile long gearUntil;
+    private static Object reverseService;
+    private static Method gearPMethod, reverseMethod;
     private static int nextRead;
     private static final long ARRIVAL_SAMPLE_MS = 250L;
     private static long rapidUntil;
@@ -72,7 +77,7 @@ public final class DanpungStandard implements Runnable {
     }
 
     static synchronized boolean keepSampling(long now) {
-        if (cfgSpeed && now - lastUse <= IDLE_MS) return true;
+        if ((cfgSpeed || cfgMediaFocus) && now - lastUse <= IDLE_MS) return true;
         if (now >= holdUse && now - holdUse <= IDLE_MS) return true;
         samplerRunning = false;
         return false;
@@ -95,7 +100,10 @@ public final class DanpungStandard implements Runnable {
                     released = true;
                     return;
                 }
-                sample(readSpeed(), SystemClock.elapsedRealtime());
+                int speed = readSpeed();
+                long taken = SystemClock.elapsedRealtime();
+                int gear = taken < gearUntil && speed >= 0 && speed <= 30 ? readGear() : -1;
+                sample(speed, taken, gear);
                 long now = SystemClock.elapsedRealtime();
                 // Rapid sampling feeds local distance only. Manager IPC and
                 // diagnostics retain their ordinary publication cadence.
@@ -135,6 +143,28 @@ public final class DanpungStandard implements Runnable {
             SystemProperties.set(PUBLISH_PREFIX + source, "v1;" + (now / 1000L) + ";" + pick[0] + ";" + pick[2] + ";" + pick[1]);
         } catch (Throwable ignored) {
             // the app then shows no current value
+        }
+    }
+
+    // Only requested by an AA short-turn candidate. Binder calls stay on the
+    // existing speed worker, never under the output or sample lock.
+    private static int readGear() {
+        try {
+            if (gearPMethod == null) gearPMethod = Class.forName("com.hkmc.micom.ISystemService")
+                    .getMethod("getGearPStatus");
+            if (!Integer.valueOf(0).equals(gearPMethod.invoke(speedService))) return 1;
+            if (reverseService == null) {
+                Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class)
+                        .invoke(null, "com.hkmc.micom.pgs");
+                if (binder == null) return -1;
+                reverseMethod = Class.forName("com.hkmc.pgs.IPgsService").getMethod("isReverseStatus");
+                reverseService = Class.forName("com.hkmc.pgs.IPgsService$Stub")
+                        .getMethod("asInterface", Class.forName("android.os.IBinder")).invoke(null, binder);
+            }
+            return Boolean.FALSE.equals(reverseMethod.invoke(reverseService)) ? 0 : 2;
+        } catch (Throwable unavailable) {
+            reverseService = null;
+            return -1;
         }
     }
 
@@ -191,7 +221,7 @@ public final class DanpungStandard implements Runnable {
         try {
             long now = SystemClock.elapsedRealtime();
             refresh(now);
-            if (active && cfgSpeed) {
+            if (active && (cfgSpeed || cfgMediaFocus)) {
                 lastUse = now;
                 if (!samplerRunning) startSampler();
             }
@@ -221,6 +251,8 @@ public final class DanpungStandard implements Runnable {
 
     private static void loadConfig() {
         cfgRound = SystemProperties.getInt(ROUND_KEY, 0) == 1;
+        cfgMediaFocus = SystemProperties.getInt(MEDIA_FOCUS, 0) == 1
+                && SystemProperties.getInt("persist.danpung.media.autopopup", 0) == 1;
         int fixed = parseWindow(SystemProperties.getInt(AR_KEY, AR_DEFAULT));
         boolean speed = SystemProperties.getInt(SPEED_KEY, 0) == 1;
         int lowKmh = LOW_KMH, lowM = LOW_M, highKmh = HIGH_KMH, highM = HIGH_M;
@@ -272,7 +304,10 @@ public final class DanpungStandard implements Runnable {
     }
 
     /** One speed reading. A missing one keeps the older sample, which turns stale after 5 s but still sets the window. */
-    static synchronized void sample(int kmh, long now) {
+    static void sample(int kmh, long now) { sample(kmh, now, -1); }
+
+    static synchronized void sample(int kmh, long now, int gear) {
+        gears[nextRead] = gear;
         readings[nextRead] = now;
         speeds[nextRead] = kmh;
         if (++nextRead == readings.length) nextRead = 0;
@@ -302,6 +337,25 @@ public final class DanpungStandard implements Runnable {
             if (readings[at] > 0 && readings[at] <= now) distance.sample(readings[at], speeds[at]);
             if (++at == readings.length) at = 0;
         }
+    }
+
+    // A failed gear/speed observation breaks the short-turn estimate. Do
+    // not integrate a sample captured before the P/R probe was requested.
+    static synchronized int nearSamples(DanpungTunnelDistance motion, long start, long now) {
+        gearUntil = now + 750L;
+        rapid(now);
+        int gear = -1;
+        int at = nextRead;
+        for (int i = 0; i < readings.length; i++) {
+            long timestamp = readings[at];
+            if (timestamp > start && timestamp <= now) {
+                gear = gears[at];
+                if (gear != 0 || speeds[at] < 0 || speeds[at] > 30) return -1;
+                motion.sample(timestamp, speeds[at]);
+            }
+            if (++at == readings.length) at = 0;
+        }
+        return gear;
     }
 
     private static void rapid(long now) {
@@ -351,7 +405,7 @@ public final class DanpungStandard implements Runnable {
         speedKmh = -1;
         speedAt = 0L;
         lastUse = 0L;
-        holdUse = rapidUntil = 0L;
+        holdUse = rapidUntil = gearUntil = 0L;
         zeroSince = -1L;
         samplerRunning = false;
     }
@@ -693,23 +747,73 @@ public final class DanpungStandard implements Runnable {
         target.invoke(cluster, 0, 0, 0f, 0f, -1, 0, 0, 0, -1);
     }
 
+    // A single primary writer per projection process. Only a confirmed write
+    // can publish the cue to another thread. Issuing a formatter call, parsing
+    // a later turn or receiving a rejected output never changes popup policy.
+    private static volatile String focusedReceipt;
+    private static float proposedDirection;
+    private static int focusedType;
+    private static float focusedDirection, focusedDistance;
+
+    static int focusMeters(int kmh) {
+        if (kmh < 0 || kmh >= KMH_INVALID) return 80;
+        return Math.min(500, Math.max(30, (kmh * 20 + 8) / 9)); // ceil(8 seconds)
+    }
+
+    private static void confirmFocus(int role, int type) {
+        if (!cfgMediaFocus) { focusedReceipt = null; return; }
+        try {
+            long now = SystemClock.elapsedRealtime();
+            float m = rawDistance == 0f && (rawUnit == UNIT_M || rawUnit == UNIT_KM)
+                    ? 0f : meters(rawDistance, rawUnit);
+            // Type 13 with a zero bearing is straight; AR icons for forks,
+            // U turns and roundabouts retain their own type codes.
+            boolean arrival = type == 3 || (type >= 112 && type <= 114 && m >= 0 && m <= 60);
+            boolean turning = (DanpungTrapBar.arType(type) && (type != 13 || proposedDirection != 0f))
+                    || type == 66 || type == 71 || type == 173 || type == 174;
+            int speed = speedNow(now);
+            boolean stopped = speed == 0 && focusedReceipt != null && type == focusedType
+                    && proposedDirection == focusedDirection && m <= focusedDistance + 10;
+            boolean near = arrival || (turning && m >= 0 && (m <= focusMeters(speed) || stopped));
+            focusedType = type;
+            focusedDirection = proposedDirection;
+            focusedDistance = m;
+            focusedReceipt = near ? DanpungMainOwner.activeToken(role) : null;
+        } catch (Throwable unavailable) { focusedReceipt = null; }
+    }
+
+    static boolean mediaFocus(int role, long now) {
+        try {
+            if (DanpungMainOwner.arrivalFocus(role, now) || DanpungTrapBar.warningActive(role)) return true;
+            String token = focusedReceipt;
+            DanpungMainOwner.Receipt current = DanpungMainOwner.currentReceipt(role, token, now);
+            return current != null && now - current.stamp <= HOLD_MAX_MS;
+        } catch (Throwable unavailable) { return false; }
+    }
+
     /** Called by the two successful primary paths only. A formatter or failed Binder call has no lease. */
     public static void barAa(int type, int bar) {
+        confirmFocus(DanpungTrapBar.PATH_AA, type);
         DanpungTrapBar.ours(DanpungTrapBar.PATH_AA, type, trapFor(type, bar));
     }
 
     public static void barCp(int type, int bar) {
+        confirmFocus(DanpungTrapBar.PATH_CP, type);
         DanpungTrapBar.ours(DanpungTrapBar.PATH_CP, type, trapFor(type, bar));
     }
 
     public static void tbtAa(int type, int side, float direction, float distance, int a5, int a6,
                              int unit, int bar, int error) {
+        proposedDirection = direction;
+        if (a5 == -1) focusedReceipt = null;
         if (a5 == -1) DanpungTrapBar.ours(DanpungTrapBar.PATH_AA, 0, 0);
         tbt("aa", PATH_AA, type, side, direction, distance, a5, a6, unit, bar, error);
     }
 
     public static void tbtCp(int type, int side, float direction, float distance, int a5, int a6,
                              int unit, int bar, int error) {
+        proposedDirection = direction;
+        if (a5 == -1) focusedReceipt = null;
         if (a5 == -1) DanpungTrapBar.ours(DanpungTrapBar.PATH_CP, 0, 0);
         tbt("cp", PATH_CP, type, side, direction, distance, a5, a6, unit, bar, error);
     }

@@ -9,6 +9,7 @@ mod iap2;
 pub(crate) mod link;
 mod screen;
 mod session;
+pub(super) use session::{demo_tag, panel_ready};
 pub(crate) mod sys;
 
 pub use crate::{mailbox, Spin, KEYS};

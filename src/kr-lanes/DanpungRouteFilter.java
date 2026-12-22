@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import kr.danpung.dnative.DAaBridge;
+
 /**
  * Optional display decisions, independent of the wire parser and Android UI.
  * Only AA supplies inputs. The base step/position pair is never rewritten.
  * Call confirm only after the owner actually sent a matching main.
  */
 final class DanpungRouteFilter {
-    static final int PASS = 0, NAME = 1, LOW = 2, PAIR = 3, RISE = 4;
+    static final int PASS = 0, NAME = 1, LOW = 2, PAIR = 3, RISE = 4, FAR_NAME = 5;
     static final int OTHER = 0, TURN = 1, RENAME = 2, DESTINATION = 3;
     static final long CONFIRM_MS = 2000L;
 
@@ -87,13 +89,19 @@ final class DanpungRouteFilter {
         return decision;
     }
 
-    private boolean far(Input i, DanpungRoutePolicy p, boolean increasing) {
-        // Unknown speed: allow 40 m/s before the margin. All comparisons use
-        // integer units to keep exact boundary behavior on ARM and the host.
-        int kmh = i.speed >= 0 && i.speed < 511 ? i.speed : 144;
-        long allowance = p.base + (meters >= p.longFrom ? p.extra : 0);
-        long delta = increasing ? (long) i.meters - meters : (long) meters - i.meters;
-        return (delta - allowance) * 3600L > (i.at - measured) * (kmh * 1000L + 3600L * p.margin) / 1000L;
+    private int delta(Input i, DanpungRoutePolicy p) {
+        try {
+            return DAaBridge.nativeRouteDelta(meters, i.meters, (int)(i.at - measured),
+                    i.speed, p.base, p.longFrom, p.extra, p.margin);
+        } catch (LinkageError unavailable) {
+            // Preserve the display filter on an older receiver without this entry point.
+            int kmh = i.speed >= 0 && i.speed < 511 ? i.speed : 144;
+            long allowance = p.base + (meters >= p.longFrom ? p.extra : 0);
+            long delta = (long)i.meters - meters;
+            return (Math.abs(delta) - allowance) * 3600L >
+                    (i.at - measured) * (kmh * 1000L + 3600L * p.margin) / 1000L
+                    ? Long.signum(delta) : 0;
+        }
     }
 
     /** A held NAME_CHANGE keeps the entire previous display until a real step or the first deadline. */
@@ -112,9 +120,15 @@ final class DanpungRouteFilter {
         }
         if (i.kind == RENAME && p.paired) {
             if (waiting == RISE) cancel();
+            // Some senders alternate a farther NAME_CHANGE and the real turn.
+            // All packets of that excursion belong to the same candidate, even
+            // a position which returns to the right range before the turn does.
+            if (waiting == FAR_NAME) return waitFor(FAR_NAME, i, p.holdMs);
             if (waiting == PAIR || waiting == LOW) return waitFor(PAIR, i, p.holdMs);
             if (!i.position || i.meters < 0) return waitFor(NAME, i, p.pairMs);
-            if (far(i, p, false)) return waitFor(PAIR, i, p.holdMs);
+            int change = delta(i, p);
+            if (change < 0) return waitFor(PAIR, i, p.holdMs);
+            if (change > 0 && p.confirm) return waitFor(FAR_NAME, i, p.holdMs);
             cancel();
             return PASS;
         }
@@ -123,11 +137,12 @@ final class DanpungRouteFilter {
             return PASS;
         }
         if (!i.position || i.meters < 0) return waiting;
-        if (p.paired && far(i, p, false)) {
+        int change = delta(i, p);
+        if (p.paired && change < 0) {
             if (waiting != LOW) cancel();
             return waitFor(LOW, i, p.pairMs);
         }
-        if (p.confirm && far(i, p, true)) {
+        if (p.confirm && change > 0) {
             boolean second = waiting == RISE && Math.abs((long) candidate - i.meters) <= 100;
             if (!second) {
                 if (waiting != RISE) cancel();

@@ -18,10 +18,10 @@ pub(crate) enum Cause {
     CpFailed,
     CpTransport,
     CpAudio,
-    PcmXrun,
+    PcmXrun(crate::supervisor::Xrun),
     NativeLoad(&'static str, &'static str),
     JavaCrash(&'static str),
-    NativeCrash(&'static str),
+    NativeCrash(&'static str, &'static str),
     NotResponding(&'static str),
 }
 
@@ -42,10 +42,10 @@ impl Cause {
             Self::CpFailed => ("cp_session_failed", "carplay", "session"),
             Self::CpTransport => ("cp_transport_failed", "carplay", "transport"),
             Self::CpAudio => ("cp_pcm_write_failures", "carplay", "pcm_retry"),
-            Self::PcmXrun => ("pcm_xrun", "audio", "active_xrun"),
+            Self::PcmXrun(_) => ("pcm_xrun", "audio", "active_xrun"),
             Self::NativeLoad(component, kind) => ("native_module_failed", component, kind),
             Self::JavaCrash(component) => ("projection_java_crash", component, "fatal_exception"),
-            Self::NativeCrash(component) => ("projection_native_crash", component, "fatal_signal"),
+            Self::NativeCrash(component, signal) => ("projection_native_crash", component, signal),
             Self::NotResponding(component) => ("projection_not_responding", component, "anr"),
         }
     }
@@ -78,6 +78,7 @@ impl Burst {
 
 #[derive(Default)]
 pub(super) struct Detector {
+    shutdown: super::AaShutdown,
     play: Burst,
     decoder: Burst,
     surface: Burst,
@@ -104,12 +105,23 @@ impl Detector {
     ) -> Option<Cause> {
         let msg = msg.strip_suffix(b"\n").unwrap_or(msg);
         let msg = msg.strip_suffix(b"\r").unwrap_or(msg);
-        if pid <= 0 || msg.contains(&b'\n') {
+        if pid <= 0 {
+            return None;
+        }
+        if self.shutdown.observe(tag, pid, msg, ms) {
+            return None;
+        }
+        // A stock ping warning can be one kernel record with two lines.
+        // No other detector is allowed to consume multiline messages.
+        if tag == b"AAProjection" && super::summary::aa_ping(msg) {
+            return Some(Cause::AaPing);
+        }
+        if msg.contains(&b'\n') {
             return None;
         }
         match tag {
-            b"DanpungPCM" if (4..=6).contains(&level) && msg == super::summary::XRUN => {
-                Some(Cause::PcmXrun)
+            b"DanpungPCM" if (4..=6).contains(&level) => {
+                crate::supervisor::Xrun::parse(msg).map(Cause::PcmXrun)
             }
             b"GalReceiver" if (4..=6).contains(&level) => {
                 if level >= 5 && msg == super::summary::CODEC {
@@ -129,9 +141,6 @@ impl Detector {
                     _ => return None,
                 };
                 series.repeated(pid, ms).then_some(Cause::AaVideo(kind))
-            }
-            b"AAProjection" if msg.starts_with(b"GalReceiver : AA ping timed out!! [") => {
-                Some(Cause::AaPing)
             }
             b"DanpungLane" if level == 4 => logd::control_failure(msg).map(|event| {
                 if event == 13 {
@@ -194,6 +203,31 @@ mod tests {
     const PLAY: &[u8] = b"[VideoSink]playbackStart()";
     const CP: &[u8] = b"[ CarPlayService ] onScreenStarted()";
     const CONTROL: &[u8] = b"dp src=aa aactl v=1 seq=25 ev=13 a=6 b=4 c=4731 d=3801";
+    #[test]
+    fn only_the_stock_numeric_continuation_can_extend_a_ping_frame() {
+        let head = "GalReceiver : AA ping timed out!! [3000]ms has been passed.";
+        let tail = "mTimeoutChecker mLastPingSentTimeMs =3338613";
+        let full = format!("{head}\n{tail}");
+        let mut detector = Detector::default();
+        let mut check = |tag: &str, pid, msg: &str| {
+            detector.observe(tag.as_bytes(), 5, pid, msg.as_bytes(), 100)
+        };
+        for frame in [head.to_owned(), full.clone(), format!("{head}\r\n{tail}\r\n")] {
+            assert_eq!(check("AAProjection", 8, &frame), Some(Cause::AaPing));
+        }
+        for frame in [
+            format!("{full} secret"), format!("{head}\n{tail}\n{tail}"),
+            format!("{head}\nunrelated"), full.replace("3338613", "-1"),
+            full.replace("3000", "3x"), full.replace("3000", ""),
+            full.replace("3338613", "99999999999999999999"),
+            format!("other\n{head}"), format!("{head} extra"),
+        ] {
+            assert_eq!(check("AAProjection", 8, &frame), None);
+        }
+        assert_eq!(check("AAProjection", 0, &full), None);
+        assert_eq!(check("GalReceiver", 8, &full), None);
+    }
+
     #[test]
     fn reported_cadence_works_without_any_climate_messages_or_touch() {
         for (tag, row, issue) in [

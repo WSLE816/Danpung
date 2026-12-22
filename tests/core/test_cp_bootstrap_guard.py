@@ -225,6 +225,7 @@ public final class DanpungClimate {
     static void clearIfAllOff(File cFlag, File tFlag) { clearIfAllOffCalls++; }
     static boolean crashGuardTripped(File dir) { return false; }
     static void detach(Context context, boolean completed) { }
+    static void panelChanged() {}
     static void started(int transport) { startedCalls++; }
     static void reset() {
         themeGuarded = false;
@@ -761,7 +762,6 @@ public final class BootstrapGuardTestRunner {
             }
         };
         CpLayoutDiag.testWanted = 1;
-        CpLayoutDiag.recheckMs = 60000L;
         CpLayoutDiag.testNow = 10000L;
         CpLayoutDiag.attached(dir, false);
 
@@ -1867,7 +1867,7 @@ class CpBootstrapGuardTests(unittest.TestCase):
                 ["wsl.exe", "--cd", str(REPO), "--exec", "env", "PYTHONDONTWRITEBYTECODE=1",
                  "python3", "-I", "-B", "tests/core/test_cp_bootstrap_guard.py",
                  "CpBootstrapGuardTests.test_java_start_session_and_pre_setup_guard", "-v"],
-                capture_output=True, text=True, timeout=180,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
             )
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertNotIn("skipped", run.stderr)

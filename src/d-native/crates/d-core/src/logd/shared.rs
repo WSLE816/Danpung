@@ -122,6 +122,17 @@ pub(super) fn tokens(s: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
     s.split(|&c| matches!(c, b' ' | b'\t' | b'\n')).filter(|w| !w.is_empty())
 }
 
+/// Fixed-width headers never need a heap allocation, even if an invalid
+/// input contains thousands of extra tokens. Preserve the shell's IFS.
+pub(super) fn exact_words<const N: usize>(s: &[u8]) -> Option<[&[u8]; N]> {
+    let mut fields = [b"".as_slice(); N];
+    let mut it = tokens(s);
+    for word in &mut fields {
+        *word = it.next()?;
+    }
+    it.next().is_none().then_some(fields)
+}
+
 pub(crate) fn words(s: &[u8]) -> Vec<&[u8]> {
     tokens(s).collect()
 }
@@ -1813,27 +1824,41 @@ pub(crate) fn phone_match_len(s: &[u8], i: usize) -> usize {
     phone_inner_len(s, i)
 }
 
-pub(crate) fn has_phone(s: &[u8]) -> bool {
-    (0..s.len()).any(|i| phone_match_len(s, i) > 0)
+/// A phone match can start only at a digit, an opening parenthesis or a
+/// plus sign. The full validator still sees both neighbouring bytes.
+fn phone_starts(s: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    s.iter().enumerate().filter_map(|(i, &b)| matches!(b, b'0'..=b'9' | b'(' | b'+').then_some(i))
 }
 
-/// Scrubs all detected phone numbers (including parenthesized area/country code patterns) to `<PHONE>`.
+pub(crate) fn has_phone(s: &[u8]) -> bool {
+    phone_starts(s).any(|i| phone_match_len(s, i) > 0)
+}
+
 pub(crate) fn mask_phones(s: &[u8]) -> (B, bool) {
-    let mut out = B::with_capacity(s.len());
-    let mut changed = false;
-    let mut i = 0;
-    while i < s.len() {
+    let masked = mask_phone_spans(s);
+    let changed = matches!(masked, std::borrow::Cow::Owned(_));
+    (masked.into_owned(), changed)
+}
+
+/// Skip already masked ranges, and do not allocate for ordinary log lines.
+pub(super) fn mask_phone_spans(s: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let mut out = B::new();
+    let mut start = 0;
+    for i in phone_starts(s) {
+        if i < start { continue; }
         let len = phone_match_len(s, i);
-        if len > 0 {
+        if len != 0 {
+            if start == 0 { out.reserve(s.len()); }
+            out.extend_from_slice(&s[start..i]);
             out.extend_from_slice(b"<PHONE>");
-            changed = true;
-            i += len;
-        } else {
-            out.push(s[i]);
-            i += 1;
+            start = i.saturating_add(len).min(s.len());
         }
     }
-    (out, changed)
+    if start == 0 {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    out.extend_from_slice(&s[start..]);
+    std::borrow::Cow::Owned(out)
 }
 
 /// 기존 로거 `ll_private_detail_identity`. 도중에 자르지 않은 원래 대소문자의 식별자를 검사한다.
@@ -1939,10 +1964,10 @@ pub(crate) fn private_network_text(s: &[u8]) -> bool {
         b"ssid", b"psk", b"passphrase", b"password", b"passwd", b"presharedkey", b"pre_shared_key", b"pre-shared", b"wep_key", b"sae_",
     ];
     static NETWORK: super::literals::Literals = super::literals::Literals::new(&KEYS);
-    if NETWORK.occurs_in(s) || s.contains(&b'w') && gm(s, b"*wlx[0-9a-f][0-9a-f]*") {
+    if NETWORK.occurs_in(s) || has(s, b"wlx") && gm(s, b"*wlx[0-9a-f][0-9a-f]*") {
         return true;
     }
-    if s.contains(&b'.') && gm(s, b"*.*.*.*") && gm(s, b"*+([0-9]).+([0-9]).+([0-9]).+([0-9])*") {
+    if s.iter().filter(|&&c| c == b'.').nth(2).is_some() && gm(s, b"*+([0-9]).+([0-9]).+([0-9]).+([0-9])*") {
         return true;
     }
     if !s.contains(&b':') {
@@ -1957,7 +1982,7 @@ pub(crate) fn private_network_text(s: &[u8]) -> bool {
             return true;
         }
     }
-    gm(s, b"*:*:*:*:*:*:*:*")
+    s.iter().filter(|&&c| c == b':').nth(6).is_some()
         && gm(s, b"*+([0-9a-f]):+([0-9a-f]):+([0-9a-f]):+([0-9a-f]):+([0-9a-f]):+([0-9a-f]):+([0-9a-f]):+([0-9a-f])*")
 }
 
@@ -2197,6 +2222,37 @@ mod tests {
         assert!(!private_network_text(b"std::string"));
         assert!(private_network_text(b"ssid=foo"));
         assert_eq!(private_detail_numbers(b"x: distance=12, turn:3 status 9"), b" distance=12 turn=3 status=9");
+    }
+
+    #[test]
+    fn exact_word_count_uses_shell_whitespace() {
+        for s in [b"".as_slice(), b"  \n\t  a\t \nb \tc  ", b"x y", b"x y z a b c d"] {
+            assert_eq!(exact_words::<3>(s), words(s).try_into().ok());
+        }
+    }
+
+    #[test]
+    fn candidate_positions_preserve_phone_redaction() {
+        for prefix in 0u8..=255 {
+            for sample in [b"(202) 555-0100".as_slice(), b"+1-202-555-0110", b"2 10-00", b"010-0000-0000", b"123.45.67.89"] {
+                let s = cat(&[&[prefix], sample, b" / ", sample, &[prefix]]);
+                let mut expected = Vec::new();
+                let mut at = 0;
+                while at < s.len() {
+                    let count = phone_match_len(&s, at);
+                    if count > 0 {
+                        expected.extend_from_slice(b"<PHONE>");
+                        at += count;
+                    } else {
+                        expected.push(s[at]);
+                        at += 1;
+                    }
+                }
+                let hit = expected != s;
+                assert_eq!(has_phone(&s), hit);
+                assert_eq!(mask_phones(&s), (expected, hit));
+            }
+        }
     }
 
     #[test]

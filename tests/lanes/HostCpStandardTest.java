@@ -1117,6 +1117,19 @@ public final class HostCpStandardTest {
         public Object getHolder() { return holder; }
     }
 
+    /** Send one finger through the split path and compare the coordinates delivered to the phone. */
+    static boolean splitTouch(float x, float y, float wantX, float wantY) {
+        android.view.MotionEvent.PointerProperties[] id = {new android.view.MotionEvent.PointerProperties()};
+        android.view.MotionEvent.PointerCoords[] at = {new android.view.MotionEvent.PointerCoords()};
+        at[0].x = x;
+        at[0].y = y;
+        android.view.MotionEvent out = DanpungAaSide.scaleCompactMotion(android.view.MotionEvent.obtain(1, 2, 0, 1, id, at,
+                0, 0, 1f, 1f, 4, 0, 4098, 0), 1920, 720, false, false);
+        if (out == null) return false;
+        out.getPointerCoords(0, at[0]);
+        return Math.abs(at[0].x - wantX) < 0.01f && Math.abs(at[0].y - wantY) < 0.01f;
+    }
+
     static void wideSplitLayoutAndTouch() {
         android.view.ViewGroup row = new android.view.ViewGroup();
         android.view.ViewGroup slot = new android.view.ViewGroup();
@@ -1174,6 +1187,74 @@ public final class HostCpStandardTest {
             check("split-edge-touch", points[0].x == 1239f && points[1].x == 1279f
                     && points[1].y == 719f && ids[1].id == 2);
         }
+        android.os.SystemProperties.P.put(DanpungAaSide.KEY_CLIMATE, 1);
+        android.os.SystemProperties.P.put(DanpungAaSide.KEY_SPLIT_CC, 1);
+        android.os.SystemProperties.P.put(DanpungAaSide.KEY_SPLIT_DPI, 200);
+        Object receiver = new Object();
+        for (int real : new int[]{167,200}) {
+            DanpungAaSide.begin();
+            DanpungAaSide.bindReceiver(receiver);
+            DanpungAaSide.selectSplitLayout(true);
+            check("split-hero-" + real, DanpungAaSide.splitLayout()
+                    && DanpungAaSide.width(1240,720,240,real,60,3) == 1920
+                    && DanpungAaSide.height(1240,720,240,real,60,3) == 1080
+                    && DanpungAaSide.density(1240,720,240,real,60,3) == 281
+                    && DanpungAaSide.realDensity(1240,720,240,real,60,3) == real * 3 / 2);
+            int fb = real == 167 ? 108 : 129;
+            check("split-720-alternative-" + real,
+                    DanpungAaSide.width(800,465,160,fb,60,3) == 1280
+                    && DanpungAaSide.height(800,465,160,fb,60,3) == 720
+                    && DanpungAaSide.density(800,465,160,fb,60,3) == 240
+                    && DanpungAaSide.realDensity(800,465,160,fb,60,3) == real
+                    && DanpungAaSide.consumeSplitFallbackReal() == fb
+                    && DanpungAaSide.width(800,465,160,fb,60,3) == 800
+                    && DanpungAaSide.consumeSplitFallbackReal() == 0);
+            DanpungAaSide.onCompactVideoConfig(1920,1080,0,0,true);
+            check("split-observed-" + real, "v1;1920;1080;281;1280;720".equals(android.os.SystemProperties.get("sys.danpung.aaview","")));
+            check("split-hero-registration-" + real, DanpungAaSide.splitTouch()
+                    && DanpungAaSide.compactTouchWidth(1280, true) == 1920
+                    && DanpungAaSide.compactTouchHeight(720, true) == 1080 && !DanpungAaSide.isCompactActive());
+            // The phone reads a touch as a pixel of the selected video. These are the edges of a 1280x720 surface.
+            check("split-hero-touch-" + real, splitTouch(1279f, 719f, 1918.5f, 1078.5f)
+                    && splitTouch(0f, 0f, 0f, 0f) && splitTouch(1239f, 360f, 1858.5f, 540f));
+            // 1.0.3-r3 drive: a left rail button answered at x 119..129 only, two thirds of its drawn position.
+            check("split-hero-rail-" + real, splitTouch(80f, 180f, 120f, 270f) && splitTouch(1230f, 572f, 1845f, 858f));
+            output = DanpungAaSide.scaleCompactMotion(input, 1920, 720, false, true);
+            if (output != null) {
+                output.getPointerCoords(0, points[0]);
+                output.getPointerCoords(1, points[1]);
+                output.getPointerProperties(1, ids[1]);
+            }
+            check("split-hero-fingers-" + real, output != null && output.getPointerCount() == 2 && output.getAction() == 1
+                    && points[0].x == 1858.5f && points[0].y == 0f && points[1].x == 1918.5f && points[1].y == 1078.5f
+                    && ids[1].id == 2);
+            // Before the slot is widened, or on another view tree, the same video fills 1240 px.
+            screen.setLayoutParams(new android.view.ViewGroup.LayoutParams(1240, 720));
+            screen.setSizeForTest(1240, 720);
+            check("split-hero-narrow-" + real, splitTouch(620f, 360f, 960f, 540f) && splitTouch(1240f, 720f, 1920f, 1080f));
+            screen.drainPostedForTest();
+            screen.setSizeForTest(0, 0);
+            check("split-hero-unmeasured-" + real, DanpungAaSide.scaleCompactMotion(input, 1920, 720, false, true) == null);
+            screen.setSizeForTest(1280, 720);
+            // The phone may pick either lower entry. 720p is 1:1 and 480p keeps the stock factor.
+            DanpungAaSide.onCompactVideoConfig(1280, 720, 0, 0, true);
+            check("split-hero-720-" + real, splitTouch(1279f, 719f, 1279f, 719f) && splitTouch(80f, 180f, 80f, 180f));
+            DanpungAaSide.onCompactVideoConfig(800, 480, 0, 15, true);
+            check("split-hero-480-" + real, !DanpungAaSide.needsTouchMapping());
+            DanpungAaSide.onCompactVideoConfig(1920, 1080, 0, 0, true);
+            DanpungAaSide.releaseReceiver(receiver);
+            check("split-cleared-" + real, "".equals(android.os.SystemProperties.get("sys.danpung.aaview","")));
+        }
+        android.os.SystemProperties.P.put(DanpungAaSide.KEY_GUARD, 1);
+        DanpungAaSide.begin();
+        DanpungAaSide.selectSplitLayout(true);
+        check("split-guard-safe", !DanpungAaSide.splitLayout()
+                && DanpungAaSide.width(1240,720,240,167,60,3) == 1280
+                && DanpungAaSide.density(1240,720,240,167,60,3) == 240 && !DanpungAaSide.splitTouch()
+                && DanpungAaSide.compactTouchWidth(1280, true) == 1280 && DanpungAaSide.compactTouchHeight(720, true) == 720);
+        android.os.SystemProperties.P.remove(DanpungAaSide.KEY_GUARD);
+        android.os.SystemProperties.P.remove(DanpungAaSide.KEY_SPLIT_CC);
+        android.os.SystemProperties.P.remove(DanpungAaSide.KEY_SPLIT_DPI);
         DanpungAaSide.onCompactVideoConfig(800, 480, 0, 15, true);
         check("split-fallback", !DanpungAaSide.needsTouchMapping());
         DanpungAaSide.onCompactVideoConfig(1280, 720, 40, 0, true);
@@ -1187,7 +1268,9 @@ public final class HostCpStandardTest {
         check("split-full-before-post", screen.drainPostedForTest() == 1 && screen.getLayoutParams().width == 1920);
         DanpungAaSide.width(1920, 720, 240, 167, 60, 3);
         DanpungAaSide.onCompactVideoConfig(1920, 1080, 0, 358, true);
-        check("split-to-full", screen.getLayoutParams().width == 1920 && !DanpungAaSide.needsTouchMapping());
+        check("split-to-full", screen.getLayoutParams().width == 1920 && !DanpungAaSide.needsTouchMapping()
+                && !DanpungAaSide.splitTouch() && DanpungAaSide.compactTouchWidth(1920, true) == 1920
+                && DanpungAaSide.compactTouchHeight(720, true) == 720);
         screen.setLayoutParams(new android.view.ViewGroup.LayoutParams(1240, 720));
         screen.setSizeForTest(1240, 720);
         DanpungAaSide.fixCompactSurfaceLayout(null, true);
@@ -1265,7 +1348,7 @@ public final class HostCpStandardTest {
 
     static void aaSideCasperAndWideTests() {
         try {
-            check("build-label-102r7-v35", "danpung-1.0.2-r7 lanes-v35".equals(DanpungLane.BUILD));
+            check("build-label-103r4-v35", "danpung-1.0.3-r4 lanes-v35".equals(DanpungLane.BUILD));
 
             for (boolean compact : new boolean[]{false, true}) {
                 int w = compact ? 800 : 1920, h = compact ? 465 : 720, dpi = compact ? 160 : 240;

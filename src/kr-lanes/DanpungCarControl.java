@@ -89,7 +89,10 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
     private int heardCount;
     // Each successful exchange returns a new immutable array. Cache only the pure
     // display decision, never the foreground, permission or hardware read itself.
-    private final int[] displayed = new int[DanpungCcProto.PAIR_UNITS];
+    private final int[] displayed = new int[SLOTS];
+    // Immutable snapshots are compared again between every command, even on
+    // the return path. Do not undo an intervening change made on the panel.
+    private int maxBefore = -1, maxExpected = -1, maxPair = -1;
     private int[] lastSnapshot;
     private int lastEnabled, snapshotDriver, previousDriver = -1;
     private int lastRange = -1, lastDirectionReason = -1;
@@ -151,7 +154,7 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         declarationBytes = (serviceName.length() - DanpungCcProto.MARK.length()) / 2;
         shownMask = session[SESSION_SHOWN];
         firstEnabled = enabledTold = shownMask & session[SESSION_ENABLED];
-        observedLayout = shownMask | ((ventMask & 255) << 18) | (seed == null ? 1 << 30 : 0);
+        observedLayout = observedLayout(shownMask, ventMask, seed == null);
         startedAt = clock();
         if (seed != null) {
             values = seed;
@@ -159,6 +162,14 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         }
         deadline = startedAt + DanpungCcGuard.SETTLE_MS;
         lastLogGen = DanpungLog.on() ? DanpungLog.generation() : -1;
+    }
+
+    // The 8-bit seat selection already owns 18..25. Report MAX A/C separately
+    // at bit 26 here only. firstEnabled and enabledTold keep the actual pair ID.
+    static int observedLayout(int shown, int vent, boolean noSeed) {
+        return (shown & DanpungCcProto.ALL) | ((vent & 255) << 18)
+                | ((shown & (1 << DanpungCcProto.PAIR_MAX_AC)) != 0 ? 1 << 26 : 0)
+                | (noSeed ? 1 << 30 : 0);
     }
 
     static int clampSeatC(int c) {
@@ -174,12 +185,20 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
      * A single trailing LF/CRLF is optional. A missing, oversized or invalid file falls back to Preset 1.
      */
     static int[] layoutSpec() {
+        File primary = layoutFile;
+        if (primary == null || primary.getParentFile() == null) return DanpungCcProto.presetSpec(1);
+        File dir = primary.getParentFile();
+        int[] chosen = DanpungAaSide.splitLayout() ? layoutSpec(new File(dir, "cc.split")) : null;
+        if (chosen == null) chosen = layoutSpec(primary);
+        return chosen == null ? DanpungCcProto.presetSpec(1) : chosen;
+    }
+
+    private static int[] layoutSpec(File file) {
         FileInputStream in = null;
         try {
-            File file = layoutFile;
-            if (file == null || !file.isFile()) return DanpungCcProto.presetSpec(1);
+            if (file == null || !file.isFile() || !file.getCanonicalFile().equals(file.getAbsoluteFile())) return null;
             long length = file.length();
-            if (length < 1 || length > 256) return DanpungCcProto.presetSpec(1);
+            if (length < 1 || length > 256) return null;
             byte[] raw = new byte[257];
             in = new FileInputStream(file);
             int total = 0;
@@ -188,16 +207,16 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
                 if (r <= 0) break;
                 total += r;
             }
-            if (total < 1 || total > 256) return DanpungCcProto.presetSpec(1);
+            if (total < 1 || total > 256) return null;
             if (raw[total - 1] == 10) {
                 total--;
                 if (total > 0 && raw[total - 1] == 13) total--;
             }
-            if (total < 1 || total > DanpungCcProto.MAX_SPEC_LENGTH) return DanpungCcProto.presetSpec(1);
+            if (total < 1 || total > DanpungCcProto.MAX_SPEC_LENGTH) return null;
             int[] parsed = DAaBridge.controlLayout(raw, total);
-            return parsed != null ? parsed : DanpungCcProto.presetSpec(1);
+            return parsed;
         } catch (Throwable unreadable) {
-            return DanpungCcProto.presetSpec(1);
+            return null;
         } finally {
             try { if (in != null) in.close(); } catch (Throwable ignored) { /* nothing to do */ }
         }
@@ -242,6 +261,7 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
     /** End of GalReceiver.init(...): handle is its mNativeGalReceiver, context its mContext. */
     public static void start(GalReceiver receiver, long handle, Context context) {
         try {
+            DanpungAaSide.bindReceiver(receiver);
             begin(receiver, handle, context);
         } catch (Throwable broken) {
             note(2, WHY_THREW, 0, 0, 0);
@@ -259,7 +279,12 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
             // Its stop hook never ran: never touch its native side again.
             try { old.end(false); } catch (Throwable ignored) { /* it is out of the way already or never will be */ }
         }
-        try { if (handle != 0L) DAaBridge.sessionStart(receiver); } catch (Throwable ignored) {}
+        try {
+            if (handle != 0L) {
+                DAaBridge.sessionStart(receiver);
+                sinkSummary(receiver, 1);
+            }
+        } catch (Throwable ignored) {}
         checkDiagReset();
         boolean on = SystemProperties.getInt(KEY, 0) == 1
                 && !"1.6".equals(SystemProperties.get(KEY_VERSION, "6.1"));
@@ -323,6 +348,16 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
             } catch (Throwable ignored) { seed = null; }
             if (!DanpungCcProto.usable(seed)) seed = null;
         }
+        // Resolve a selected smart wheel once. The group, subscriptions and commands
+        // must keep using the same compiled spec even when the ambient value changes.
+        if (DanpungCcProto.selectSmartWheel(spec, seed)) {
+            info = DAaBridge.controlInfo(spec);
+            if (info == null || info.length < DanpungCcProto.INFO_HEAD) {
+                guard.release();
+                note(2, WHY_NAME, 0, 0, 0);
+                return;
+            }
+        }
         int[] session = DAaBridge.controlSession(spec, seed, threshC);
         String serviceName = null;
         if (session != null && session.length == SESSION_WORDS) {
@@ -356,8 +391,21 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         worker.start();
     }
 
+    // Process totals are sampled at existing receiver boundaries. Compare
+    // rows in the same PID only. A missing bridge does not imply zero errors.
+    private static void sinkSummary(GalReceiver receiver, int event) {
+        try {
+            if (!DAaBridge.controlsReady(receiver)) return;
+            long counts = DAaBridge.nativeSinkCounts();
+            DanpungLane.metric("aa", "aasink v=1 ev=" + event + " kind=32789 ok="
+                    + (counts >>> 32) + " fail=" + (counts & 0xffffffffL));
+        } catch (Throwable unavailable) { /* diagnostic only */ }
+    }
+
     /** GalReceiver.doStop, right after nativePrepareShutdown. */
     public static void stop(GalReceiver receiver) {
+        DanpungAaSide.releaseReceiver(receiver);
+        sinkSummary(receiver, 2);
         try { DAaBridge.sessionEnd(receiver); } catch (Throwable ignored) {}
         try {
             DanpungCarControl mine;
@@ -1348,6 +1396,7 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
     /** 0x8005 changes precede a possible 0x8007 group update. */
     private void tell(int[] s) {
         refreshIfDue(clock());
+        if (maxBefore >= 0 && !hasPendingSet(DanpungCcProto.PAIR_MAX_AC) && maxState(s) != MAX_ON) maxBefore = -1;
         int allowed = prepareDisplay(s);
         if (allowed < 0 || !publishReadings(true, false)) return;
         explainControls(s, allowed);
@@ -1389,6 +1438,23 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         publishReadings(false, expired);
     }
 
+    // MAX A/C is a single AA button backed by the same three controls as CP.
+    // State bits 5/4/0..3 represent compressor, recirculation and fan speed.
+    private static final int MAX_ON = 0x38;
+    static int maxState(int[] s) {
+        if (!DanpungCcProto.usable(s) || s[DanpungAaClimateClient.FRONT_DEFROST] != 0) return -1;
+        int ac = s[DanpungAaClimateClient.AC], intake = s[DanpungAaClimateClient.RECIRCULATION], fan = s[DanpungAaClimateClient.FAN];
+        if ((ac & ~1) != 0 || (intake & ~1) != 0 || fan < 1 || fan > 8) return -1;
+        return ac << 5 | intake << 4 | fan;
+    }
+
+    // The worker must confirm the entire resulting sample before advancing.
+    static int nextMaxState(int from, int to) {
+        if (from < 0 || to < 0) return -1;
+        int mask = ((from ^ to) & 32) != 0 ? 32 : ((from ^ to) & 16) != 0 ? 16 : 15;
+        return (from & ~mask) | (to & mask);
+    }
+
     private int planFor(int pair, int target, int[] reply, int[] out) {
         out[CURRENT] = -1;
         out[LIMIT] = 0;
@@ -1402,19 +1468,20 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
      */
     private long work(long now) {
         int pair = setPair[setHead], target = setTarget[setHead];
+        boolean max = pair == DanpungCcProto.PAIR_MAX_AC;
         int[] reply = null;
         int level = -1;
         boolean freshSnap = false;
         if (phase == CONFIRM) {
             reply = read();
-            int seen = reply == null ? -2 : DanpungCcProto.level(pair, reply, ventMask, vent2StepMask);
+            int seen = reply == null ? -2 : DanpungCcProto.level(max ? maxPair : pair, reply, ventMask, vent2StepMask);
             if (seen == expectLevel) {
                 phase = PLAN;
                 confirmPoll = 0;
             } else if (reply != null && seen != oldLevel) return done(DanpungCcProto.SET_FAILED, R_OTHER, now);
             else if (now >= confirmUntil) return done(DanpungCcProto.SET_FAILED, R_UNCONFIRMED, now);
             else return nextConfirmPoll(now);
-        } else if (!readFailed && values != null && now - valuesAt <= READ_MS) {
+        } else if (!max && !readFailed && values != null && now - valuesAt <= READ_MS) {
             if (planFor(pair, target, values, plan) == 0 && plan[CURRENT] != target) {
                 reply = values;
                 level = plan[CURRENT];
@@ -1425,6 +1492,28 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
             if (!freshSnap) {
                 if (reply == null) reply = read();
                 if (reply == null) return done(DanpungCcProto.SET_FAILED, R_READ, now);
+                if (max) {
+                    int state = maxState(reply);
+                    int enabled = DanpungCcProto.allowed(reply[DanpungAaClimateClient.CAN_WRITE], ventMask, reply, vent2StepMask);
+                    if (state < 0 || (enabled & (1 << DanpungCcProto.PAIR_MAX_AC)) == 0) {
+                        return done(DanpungCcProto.SET_FAILED, DanpungCcProto.NO_POLICY, now);
+                    }
+                    if (operations > 0 && state != maxExpected) return done(DanpungCcProto.SET_FAILED, R_OTHER, now);
+                    if (operations == 0) {
+                        if ((target == 1) == (state == MAX_ON)) return done(DanpungCcProto.OK, R_DONE, now);
+                        if (target == 1) maxBefore = state;
+                    }
+                    int goal = target == 1 ? MAX_ON : maxBefore;
+                    if (goal < 0) return done(DanpungCcProto.SET_FAILED, R_OTHER, now);
+                    if (state == goal) return done(DanpungCcProto.OK, R_DONE, now);
+                    if (lastOperationAt >= 0 && now - lastOperationAt < DanpungCcProto.WRITE_GAP_MS) {
+                        return lastOperationAt + DanpungCcProto.WRITE_GAP_MS;
+                    }
+                    maxExpected = nextMaxState(state, goal);
+                    int change = state ^ maxExpected;
+                    maxPair = pair = (change & 32) != 0 ? 4 : (change & 16) != 0 ? 6 : DanpungCcProto.PAIR_FAN;
+                    target = pair == 4 ? goal >> 5 : pair == 6 ? (goal >> 4) & 1 : goal & 15;
+                }
                 int why = planFor(pair, target, reply, plan);
                 level = plan[CURRENT];
                 if (level == target) return done(DanpungCcProto.OK, R_DONE, now);
@@ -1510,6 +1599,10 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         byte[] msg = setMessage[at];
         int[] parsed = setParsed[at];
         int pair = setPair[at], number = setNumber[at], ops = operations;
+        if (pair == DanpungCcProto.PAIR_MAX_AC) {
+            if (status != DanpungCcProto.OK || setTarget[at] == 0) maxBefore = -1;
+            maxExpected = maxPair = -1;
+        }
         setMessage[at] = null;
         setParsed[at] = null;
         setHead = (setHead + 1) % SETS;

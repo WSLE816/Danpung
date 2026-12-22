@@ -7,7 +7,7 @@ from pathlib import Path
 
 NATIVE = Path(__file__).resolve().parents[2] / "src/d-native"
 SCHEMA = NATIVE / "schema/danpung_contract.toml"
-BUILD_VERSION = "1.0.2-r7"
+BUILD_VERSION = "1.0.3-r4"
 HEADER = NATIVE / "include/d_micro_abi_v2.h"
 RUST = NATIVE / "crates/d-kitkat-rt/src/abi_generated.rs"
 CONTRACT_RUST = NATIVE / "crates/d-common/src/contract_generated.rs"
@@ -79,10 +79,13 @@ def rs_uint(value, bits):
 
 def validate_settings(settings):
     public, internal, retired = (settings[name] for name in ("public", "internal", "retired"))
-    if len(public) != 24 or len(retired) != 22 or "detail_log" not in retired:
-        raise ValueError("설정 표면 24/6/22 불일치")
+    if len(public) != 30 or len(retired) != 24 or "detail_log" not in retired:
+        raise ValueError("설정 표면 30/6/24 불일치")
     if set(public) != set(settings["defaults"]):
         raise ValueError("공개 설정 기본값 누락")
+    if (public.get("projection_climate") != "persist.danpung.proj.climate"
+            or settings["defaults"].get("projection_climate") != "on"):
+        raise ValueError("공통 프로젝션 공조 설정 불일치")
     required = {
         "aa_version": ("aa.version", "6.1"),
         "aa_climate": ("aa.climate", "on"),
@@ -93,12 +96,12 @@ def validate_settings(settings):
     }
     if internal != {k: {"property": "persist.danpung." + prop, "value": value}
                     for k, (prop, value) in required.items()}:
-        raise ValueError("고정 프로젝션 플래그 불일치")
+        raise ValueError("내부 프로젝션 플래그 불일치")
     if not (public.keys().isdisjoint(internal) and (public.keys() | internal.keys()).isdisjoint(retired)):
         raise ValueError("내부·공개·은퇴 키 중복")
     active = [*public.values(), *(row["property"] for row in internal.values())]
     cleanup = [*active, *retired.values(), settings["cleanup_alias"]]
-    if len(set(cleanup)) != 53:
+    if len(set(cleanup)) != 61:
         raise ValueError("설정 속성 중복")
     oversized = {k for k in cleanup if len(k.encode()) > settings["max_writable_property_bytes"]}
     if oversized != set(settings["file_cleanup_only"]) or oversized.intersection(active):

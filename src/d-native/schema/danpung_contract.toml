@@ -7,6 +7,7 @@ cleanup_alias = "persist.danpung.lane.log"
 file_cleanup_only = ["persist.danpung.switch.autoenter"]
 
 [settings.public]
+cp_demo = "persist.danpung.cp.demo"
 ar_dist_m = "persist.danpung.ar.dist"
 ar_speed = "persist.danpung.ar.speed"
 ar_low_kmh = "persist.danpung.ar.low.kmh"
@@ -31,8 +32,14 @@ cp_scale = "persist.danpung.cp.scale"
 cp_dock = "persist.danpung.cp.dock"
 cp_fps = "persist.danpung.cp.fps"
 cp_nav_db = "persist.danpung.cp.nav.db"
+music_resume = "persist.danpung.music.resume"
+nav_focus = "persist.danpung.nav.focus"
+aa_split_cc = "persist.danpung.aa.split"
+aa_split_dpi = "persist.danpung.split.dpi"
+projection_climate = "persist.danpung.proj.climate"
 
 [settings.defaults]
+cp_demo = "off"
 ar_dist_m = "350"
 ar_speed = "off"
 ar_low_kmh = "30"
@@ -57,9 +64,14 @@ cp_scale = "100"
 cp_dock = "auto"
 cp_fps = "60"
 cp_nav_db = "0"
+music_resume = "off"
+nav_focus = "off"
+aa_split_cc = "off"
+aa_split_dpi = "auto"
+projection_climate = "on"
 
-# 관리 앱이나 settings.conf에서 바꾸지 않는 런타임 전달값.
-# 정식·시험·일반·개발 모드에 같은 값을 적용한다.
+# 내부 속성은 개별 설정으로 노출하지 않는다. 공조 3개는 projection_climate에 따른다.
+# value는 기본값이다. 정식·시험·일반·개발 모드에 같은 정책을 적용한다.
 [settings.internal]
 aa_version = { property = "persist.danpung.aa.version", value = "6.1" }
 aa_climate = { property = "persist.danpung.aa.climate", value = "on" }
@@ -69,6 +81,8 @@ cp_keepbt = { property = "persist.danpung.cp.keepbt", value = "off" }
 cp_stability = { property = "persist.danpung.cp.stab", value = "on" }
 
 [settings.retired]
+cc_season = "persist.danpung.cc.season"
+cc_smart = "persist.danpung.cc.smart"
 detail_log = "persist.danpung.detail.log"
 lane_source = "persist.danpung.lane.src"
 lane_highlight = "persist.danpung.lane.hl"

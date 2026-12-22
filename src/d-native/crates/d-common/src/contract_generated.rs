@@ -12,6 +12,12 @@ pub mod settings {
     pub const MAX_WRITABLE_PROPERTY_BYTES: usize = 31;
     pub const CLEANUP_ALIAS: &str = "persist.danpung.lane.log";
     pub const FILE_CLEANUP_ONLY: [&str; 1] = ["persist.danpung.switch.autoenter"];
+    pub const CP_DEMO: Setting = Setting {
+        key: "cp_demo",
+        property: "persist.danpung.cp.demo",
+        default: "off",
+    };
+    const _: () = assert!(CP_DEMO.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
     pub const AR_DIST_M: Setting = Setting {
         key: "ar_dist_m",
         property: "persist.danpung.ar.dist",
@@ -156,6 +162,36 @@ pub mod settings {
         default: "0",
     };
     const _: () = assert!(CP_NAV_DB.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const MUSIC_RESUME: Setting = Setting {
+        key: "music_resume",
+        property: "persist.danpung.music.resume",
+        default: "off",
+    };
+    const _: () = assert!(MUSIC_RESUME.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const NAV_FOCUS: Setting = Setting {
+        key: "nav_focus",
+        property: "persist.danpung.nav.focus",
+        default: "off",
+    };
+    const _: () = assert!(NAV_FOCUS.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const AA_SPLIT_CC: Setting = Setting {
+        key: "aa_split_cc",
+        property: "persist.danpung.aa.split",
+        default: "off",
+    };
+    const _: () = assert!(AA_SPLIT_CC.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const AA_SPLIT_DPI: Setting = Setting {
+        key: "aa_split_dpi",
+        property: "persist.danpung.split.dpi",
+        default: "auto",
+    };
+    const _: () = assert!(AA_SPLIT_DPI.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const PROJECTION_CLIMATE: Setting = Setting {
+        key: "projection_climate",
+        property: "persist.danpung.proj.climate",
+        default: "on",
+    };
+    const _: () = assert!(PROJECTION_CLIMATE.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
     pub const AA_VERSION: Setting = Setting {
         key: "aa_version",
         property: "persist.danpung.aa.version",
@@ -192,7 +228,8 @@ pub mod settings {
         default: "on",
     };
     const _: () = assert!(CP_STABILITY.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
-    pub const PUBLIC: [Setting; 24] = [
+    pub const PUBLIC: [Setting; 30] = [
+        CP_DEMO,
         AR_DIST_M,
         AR_SPEED,
         AR_LOW_KMH,
@@ -217,6 +254,11 @@ pub mod settings {
         CP_DOCK,
         CP_FPS,
         CP_NAV_DB,
+        MUSIC_RESUME,
+        NAV_FOCUS,
+        AA_SPLIT_CC,
+        AA_SPLIT_DPI,
+        PROJECTION_CLIMATE,
     ];
     pub const INTERNAL: [Setting; 6] = [
         AA_VERSION,
@@ -228,7 +270,9 @@ pub mod settings {
     ];
 
     pub mod retired {
-        pub const BY_KEY: [(&str, &str); 22] = [
+        pub const BY_KEY: [(&str, &str); 24] = [
+            ("cc_season", CC_SEASON),
+            ("cc_smart", CC_SMART),
             ("detail_log", DETAIL_LOG),
             ("lane_source", LANE_SOURCE),
             ("lane_highlight", LANE_HIGHLIGHT),
@@ -252,6 +296,8 @@ pub mod settings {
             ("tunnel_max_s", TUNNEL_MAX_S),
             ("tunnel_exit_s", TUNNEL_EXIT_S),
         ];
+        pub const CC_SEASON: &str = "persist.danpung.cc.season";
+        pub const CC_SMART: &str = "persist.danpung.cc.smart";
         pub const DETAIL_LOG: &str = "persist.danpung.detail.log";
         pub const LANE_SOURCE: &str = "persist.danpung.lane.src";
         pub const LANE_HIGHLIGHT: &str = "persist.danpung.lane.hl";
@@ -274,7 +320,9 @@ pub mod settings {
         pub const ALWAYS_LANES: &str = "persist.danpung.lanes.always";
         pub const TUNNEL_MAX_S: &str = "persist.danpung.tunnel.max";
         pub const TUNNEL_EXIT_S: &str = "persist.danpung.tunnel.exit";
-        pub const ALL: [&str; 22] = [
+        pub const ALL: [&str; 24] = [
+            CC_SEASON,
+            CC_SMART,
             DETAIL_LOG,
             LANE_SOURCE,
             LANE_HIGHLIGHT,
@@ -360,7 +408,7 @@ pub mod dcc4 {
 }
 
 pub mod climate_wire {
-    pub const BUILD_HASH: u64 = 0x41a69fcacb52ae50;
+    pub const BUILD_HASH: u64 = 0xaedb5d02056b525c;
     pub const VERSION: u32 = 2;
     pub const BYTE_ORDER: &str = "little";
     pub const HEADER_BYTES: usize = 8;

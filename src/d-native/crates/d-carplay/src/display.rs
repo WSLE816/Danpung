@@ -320,13 +320,12 @@ pub fn overlay_with_profile(
     let (night, wire_setting) = request.map_or((night, wire_setting), |(n, s)| (Some(n), s));
     let center_map = if themed { profile.center_map_setting().unwrap_or(wire_setting) } else { wire_setting };
     let view = View::stock(main, pixels, maximum);
-    // SETUP의 VIEW_AREAS 승인(래치 기능 비트)과 같은 판정만 viewAreas를 싣는다. 와이드 자동 독은 순정에
-    // 표시 영역이 없을 때만 하단(1)을 더하고(0.9.7-r1 실차 계약), 컴팩트 자동 독은 양쪽 모두 생략한다.
+    // 화면 영역 기능을 협상한 세션에서만 독을 지정한다. 순정 분할 목록은 유지한다.
     let inject_edge = policy
-        .themed_view_area_edge()
+        .themed_view_area_edge(mode)
         .filter(|_| approved & VIEW_AREAS != 0 && !view.keep_list)
         // 순정 단수 viewArea는 현재 영역이다. 다중 영역 협상에 필요한 viewAreas를 대체하지 않는다.
-        .filter(|_| policy.dock() != Dock::Auto || main.get("viewAreas").is_none() || view.rect.w < pixels.width);
+        .filter(|_| policy.session_dock(mode) != Dock::Auto || main.get("viewAreas").is_none() || view.rect.w < pixels.width);
     let safe = view.safe.safe_fields(view.allow_outside);
     let full = view.rect.view_fields(inject_edge, &safe);
     let areas = [Value::Dict(&full)];
@@ -1179,7 +1178,8 @@ mod tests {
                                     let main = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
                                     if let Some(area) = array(main.get("viewAreas")).ok().and_then(|a| a.first()) {
                                         let edge = integer(area.get("viewAreaStatusBarEdge"))?;
-                                        assert_eq!(edge, if dock == 0 { 1 } else { u64::from(dock) });
+                                        let expected = if mode == Mode::S2 { 2 } else { dock.max(1) };
+                                        assert_eq!(edge, u64::from(expected));
                                     }
                                     main.get("viewAreas").is_some()
                                 }
@@ -1282,6 +1282,43 @@ mod tests {
     }
 
     #[test]
+    fn wide_ultra_uses_the_driver_dock_without_changing_saved_preferences() -> Result<(), CodecErr> {
+        use crate::policy::{display_flags, SessionLatch};
+        use d_common::contract_generated::settings::CP_DOCK;
+        let size = Pixels { width: 1920, height: 720 };
+        let stock = encode(&Value::Dict(&[("displays", Value::Array(&[Value::Dict(&[
+            ("uuid", Value::Ascii("OEM")),
+            ("widthPixels", Value::Unsigned(1920)), ("heightPixels", Value::Unsigned(720)),
+            ("widthPhysical", Value::Unsigned(292)), ("heightPhysical", Value::Unsigned(110)),
+        ])]))]))?;
+        let reply = |dock: &str| -> Result<_, CodecErr> {
+            let mut p = config();
+            p.screen_width_px = 1920;
+            p.flags = 6 | display_flags(b"neev_kr", b"", b"100", dock.as_bytes(), b"60", b"0");
+            let mut latch = SessionLatch::new();
+            assert_eq!(latch.on_setup(Some(&p), true, Some(15)), Some(15));
+            assert_eq!(latch.on_info(&p, true, true), Mode::S2);
+            let selected = latch.display_policy(p);
+            let overlay = overlay(latch.mode(), &selected, &stock, size, latch.features())?
+                .ok_or(CodecErr::Size)?;
+            assert_eq!(selected.dock(), p.dock());
+            Ok(overlay)
+        };
+        let driver = reply("left")?;
+        assert_eq!(CP_DOCK.default, "auto");
+        for dock in [CP_DOCK.default, "", "bottom"] {
+            assert!(reply(dock)?.as_slice() == driver.as_slice(), "dock={dock}");
+        }
+        let patch = decode(&driver)?;
+        let main = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+        let area = array(main.get("viewAreas"))?.first().ok_or(CodecErr::Size)?;
+        assert_eq!(integer(area.get("viewAreaStatusBarEdge"))?, 2);
+        let safe = area.get("safeArea").ok_or(CodecErr::Size)?;
+        assert_eq!((dimension(safe, "widthPixels")?, dimension(safe, "heightPixels")?), (1920, 720));
+        Ok(())
+    }
+
+    #[test]
     fn dock_selection_and_wide_auto_edge_in_all_modes() -> Result<(), CodecErr> {
         for width in [1280u16, 1920] {
             let size = Pixels { width: i32::from(width), height: 720 };
@@ -1300,13 +1337,15 @@ mod tests {
                         }.ok_or(CodecErr::Size)?;
                         let patch = decode(&bytes)?;
                         let main = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
-                        let wide_auto = dock == 0 && width == 1920 && mode != Mode::S0 && !existing;
-                        if dock == 0 && !wide_auto {
+                        let wide_ultra = width == 1920 && mode == Mode::S2;
+                        let wide_standard = width == 1920 && mode == Mode::S1 && !existing;
+                        if dock == 0 && !wide_ultra && !wide_standard {
                             assert!(main.get("viewAreas").is_none() && main.get("viewArea").is_none());
                             assert!(main.get("features").is_none());
                         } else {
                             let area = array(main.get("viewAreas"))?.first().ok_or(CodecErr::Size)?;
-                            assert_eq!(integer(area.get("viewAreaStatusBarEdge"))?, u64::from(dock.max(1)));
+                            let expected = if wide_ultra { 2 } else { dock.max(1) };
+                            assert_eq!(integer(area.get("viewAreaStatusBarEdge"))?, u64::from(expected));
                             assert_eq!(integer(area.get("safeArea").and_then(|d| d.get("widthPixels")))?, u64::from(width));
                             assert_eq!(integer(main.get("features"))?, 8 | 2);
                         }
@@ -1408,9 +1447,9 @@ mod tests {
         assert_eq!(integer(panel.get("heightPhysical"))?, 102);
         assert_eq!(integer(main.get("maxFPS"))?, 30);
         assert!(matches!(main.get("cornerMasks"), Some(Decoded::Bool(false))));
-        // 와이드 자동 독 S2는 SETUP VIEW_AREAS 승인과 짝지어 하단 상태바(edge=1) viewAreas를 싣는다.
+        // 배율과 프레임 설정을 바꿔도 와이드 S2 독은 운전석 쪽을 요청한다.
         let wide_area = array(main.get("viewAreas"))?.first().ok_or(CodecErr::Size)?;
-        assert_eq!(integer(wide_area.get("viewAreaStatusBarEdge"))?, 1);
+        assert_eq!(integer(wide_area.get("viewAreaStatusBarEdge"))?, 2);
         assert_eq!(integer(main.get("features"))?, 8 | 2);
 
         // Explicit Dock::Left (2 << 9 -> edge 2) on AX1 with existing stock viewAreas overrides edge to 2.

@@ -14,7 +14,7 @@ import android.view.View;
 
 /** Illustrations only. No network, map data, animation loop or live vehicle state. */
 final class GuidanceDiagram extends View {
-    static final int TUNNEL = 0, LANES = 1, TURN = 2, GAP = 3, FORK = 4, ARRIVAL = 5, CRAWL = 6, SPLIT = 7;
+    static final int TUNNEL = 0, LANES = 1, TURN = 2, GAP = 3, FORK = 4, ARRIVAL = 5, CRAWL = 6, SPLIT = 7, SMART = 8, FOCUS = 9;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -55,6 +55,20 @@ final class GuidanceDiagram extends View {
             return;
         }
         switch (scene) {
+            case SMART:
+                if (!preview.climate) {
+                    text(c, t("공조 꺼짐", "Climate off"), width / 2, 78, 18, width - 24, GUIDE_SOFT);
+                    break;
+                }
+                pair(c, "< " + preview.smart + " °C", "≥ " + preview.smart + " °C",
+                    t("핸들 열선", "Wheel heat"), "MAX A/C");
+                break;
+            case FOCUS:
+                pair(c, t("자동 곡 전환", "Auto change"), t("직접 넘김", "Manual skip"),
+                    preview.popup == GuidancePreview.OFF ? t("팝업 꺼짐", "No popup")
+                            : preview.focus == 1 ? t("길안내 유지", "Guidance") : t("곡명 표시", "Track"),
+                    t("곡명 표시", "Track"));
+                break;
             case CRAWL:
             case ARRIVAL: arrival(c); break;
             case TUNNEL: tunnel(c); break;
@@ -125,6 +139,18 @@ final class GuidanceDiagram extends View {
         text(c, phonePx + " px", phone, paneWidth, 20, left, GUIDE);
         text(c, t("순정", "Factory"), widget, paneTitle, 15, right, GUIDE_SOFT);
         text(c, (1920 - phonePx) + " px", widget, paneWidth, 17, right, PARK);
+    }
+
+    private void pair(Canvas c, String a, String b, String first, String second) {
+        float w = width * .5f;
+        for (int i = 0; i < 2; i++) {
+            float at = (i + .5f) * w;
+            box(c, at - w * .46f, 17, at + w * .46f, 127, 9, i == 0 ? ROAD_PANEL : PARK_BG);
+            line(c, at - w * .31f, 67, at + w * .31f, 67, ROAD_RULE, 1.5f);
+            dot(c, at, 67, 3, i == 0 ? GUIDE : PARK);
+            text(c, i == 0 ? a : b, at, 54, 18, w * .85f, GUIDE_WHITE);
+            text(c, i == 0 ? first : second, at, 96, 24, w * .85f, i == 0 ? GUIDE : PARK);
+        }
     }
 
     private void car(Canvas c, float at, int color) {

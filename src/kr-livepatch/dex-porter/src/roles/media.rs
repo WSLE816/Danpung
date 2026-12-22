@@ -141,3 +141,97 @@ pub(super) fn discover(p: &Pool, c: &Class, app: &mut Catalog) -> Result<()> {
     }
     Ok(())
 }
+
+// DiPO has several indistinguishable boolean setters. The service observer
+// reads it() directly, so bind only the field returned by that exact API.
+// An unedited Micom listener must call the same writer at both transitions.
+fn vui_writer(p: &Pool, state: &Class) -> Result<Id> {
+    let reader = state
+        .methods
+        .iter()
+        .find(|m| {
+            p.text(p.methods[m.id].name) == "it" && signature(p, m, "()Z") && m.flags & STATIC == 0
+        })
+        .and_then(|m| m.code.as_deref())
+        .ok_or("missing VUI reader")?;
+    let [load, field, ret] = *reader.units.as_slice() else {
+        return Err("unexpected VUI reader".into());
+    };
+    if load as u8 != 0x55
+        || ret as u8 != 0x0f
+        || (load >> 12) + 1 != u32::from(reader.regs)
+        || (load >> 8) & 15 != ret >> 8
+        || p.fields[field].owner != state.ty
+        || p.text(p.fields[field].sig) != "Z"
+    {
+        return Err("VUI reader does not return its own boolean".into());
+    }
+    let mut result = None;
+    for m in &state.methods {
+        if m.flags & STATIC != 0 || !signature(p, m, "(Z)V") {
+            continue;
+        }
+        let Some(code) = m.code.as_deref() else {
+            continue;
+        };
+        let mut stored = false;
+        walk(code, |_, ins| {
+            if ins[0] as u8 == 0x5c
+                && ins[1] == field
+                && (ins[0] >> 12) + 2 == u32::from(code.regs)
+                && ((ins[0] >> 8) & 15) + 1 == u32::from(code.regs)
+            {
+                stored = true;
+            }
+        })?;
+        if stored && result.replace(m.id).is_some() {
+            return Err("ambiguous VUI writer".into());
+        }
+    }
+    result.ok_or_else(|| "missing VUI writer".into())
+}
+
+pub(super) fn vui(p: &Pool, classes: &[Class], app: &mut Catalog) -> Result<()> {
+    let state = classes
+        .iter()
+        .find(|c| p.text(c.ty) == "Lcom/daudio/app/dipo/i/e;")
+        .ok_or("missing DiPO VUI state")?;
+    let writer = vui_writer(p, state)?;
+    let mut listener = None;
+    let mut kakao = false;
+    for c in classes {
+        let service = p.text(c.ty) == MEDIA;
+        if !service
+            && (c.parent == NONE
+                || p.text(c.parent) != "Lcom/hkmc/media/MicomAudioStateChangeListener;")
+        {
+            continue;
+        }
+        let mut seen = 0;
+        for m in &c.methods {
+            let event = match p.text(p.methods[m.id].name) {
+                _ if service && signature(p, m, "(I)V") => 4,
+                "onVuiStart" if !service && signature(p, m, "()V") => 1,
+                "onVuiEnd" if !service && signature(p, m, "()V") => 2,
+                _ => continue,
+            };
+            let Some(code) = m.code.as_deref() else {
+                continue;
+            };
+            walk(code, |_, ins| {
+                if matches!(ins[0] as u8, 0x6e | 0x74) && ins[1] == writer {
+                    seen |= event;
+                }
+            })?;
+        }
+        if service {
+            kakao = seen == 4;
+        } else if seen == 3 && listener.replace(c.ty).is_some() {
+            return Err("ambiguous VUI listener".into());
+        }
+    }
+    if listener.is_none() || !kakao {
+        return Err("incomplete VUI state transitions".into());
+    }
+    app.label(writer, Role::VoiceState)
+}

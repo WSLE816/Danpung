@@ -8,6 +8,7 @@ use crate::{
     admit::{presession_identity, Admit, Hook, Stage},
     appearance::{Appearance, BenchState, CarNightTracker, Published, WireSource},
     display,
+    panel::{self, Negotiation, Part},
     session_order::SessionOrder,
     policy::{DiagProfile, Mode, Policy, SessionLatch, ORDER_SETUP_FIRST},
     policy_mailbox::{session_policy, ReadError},
@@ -31,6 +32,8 @@ struct Session {
     key: usize,
     generation: u32,
     latch: SessionLatch,
+    panel: Negotiation,
+    vehicle_demo: Option<bool>,
     wireless: bool,
     policy: Option<Policy>,
     appearance: Appearance,
@@ -55,6 +58,8 @@ const EMPTY: Session = Session {
     key: 0,
     generation: 0,
     latch: SessionLatch::new(),
+    panel: Negotiation::EMPTY,
+    vehicle_demo: None,
     wireless: false,
     policy: None,
     appearance: Appearance::new(),
@@ -105,28 +110,52 @@ impl Table {
     fn slot(&mut self, key: usize) -> &mut Session {
         self.order.select(&mut self.slots, key, |s| s.key)
     }
-    fn enter(&mut self, key: usize) -> (&mut Session, [usize; 2]) {
+    fn enter(&mut self, key: usize) -> (&mut Session, Retired) {
         let slot = self.slot(key);
-        let evicted = if slot.key == key { [0; 2] } else { slot.reset(key) };
+        let evicted = if slot.key == key { Retired::default() } else { slot.reset(key) };
         (slot, evicted)
     }
-    fn fresh(&mut self, key: usize) -> [usize; 2] {
+    fn fresh(&mut self, key: usize) -> Retired {
         self.slot(key).reset(key)
     }
-    fn clear(&mut self, key: usize) -> [usize; 2] {
-        self.find(key).map_or([0; 2], |s| s.reset(0))
+    fn clear(&mut self, key: usize) -> Retired {
+        self.find(key).map(|s| s.reset(0)).unwrap_or_default()
     }
 }
 
+/// A policy update can only downgrade a live S2 session. Publish an edge
+/// after releasing SESSIONS, never while a policy update owns its spin lock.
+fn update_policy<R>(update: impl FnOnce(&mut Table, &mut bool) -> R) -> R {
+    let mut revoked = false;
+    let value = SESSIONS.with(|t| update(t, &mut revoked));
+    if revoked { panel::notify(panel::CHANGE); }
+    value
+}
+
+#[derive(Default)]
+struct Retired {
+    refs: [usize; 2],
+    panel: bool,
+}
+
 impl Session {
-    fn reset(&mut self, key: usize) -> [usize; 2] {
+    fn restrict(&mut self) -> bool {
+        let was_s2 = self.latch.mode() == Mode::S2;
+        self.latch.restrict(self.policy.as_ref());
+        was_s2 && self.latch.mode() != Mode::S2 && self.panel.ready()
+    }
+
+    fn reset(&mut self, key: usize) -> Retired {
         if self.generation != 0 {
             KEYS.clear_session(self.generation);
             // 끝난 세션의 센터 DDP 목표·프로필과 7135 재시도를 즉시 취소한다. 세대 번호는 게시소에 남아 이 세션의
             // 늦은 게시를 막고, 새 세대만 다시 게시한다.
             crate::ddp::BOARD.publish(self.generation, None, None);
         }
-        let refs = [self.held, self.main_uuid];
+        let refs = Retired {
+            refs: [self.held, self.main_uuid],
+            panel: self.panel.ready() && self.latch.mode() == Mode::S2,
+        };
         let appearance = self.appearance.next_session();
         // DCP2 벤치 오버라이드가 켜져 있던 사실은 다음 세션에도 넘겨, 해제 직후 처음 읽는 벤치 행을 격리한다.
         let wire_source = self.wire_source.next_session();
@@ -154,8 +183,9 @@ unsafe fn release_held(held: usize) {
     }
 }
 
-unsafe fn release_refs(refs: [usize; 2]) {
-    for r in refs {
+unsafe fn release_refs(retired: Retired) {
+    if retired.panel { panel::notify(panel::CHANGE); }
+    for r in retired.refs {
         // SAFETY: reset removed both owned references before leaving the lock.
         unsafe { release_held(r) };
     }
@@ -188,15 +218,15 @@ fn update_appearance(s: &mut Session, bench_released: bool) -> (i8, u8) {
 }
 
 /// DiPO가 새 DCP2를 게시했다(강제 라이트·다크 등): S2 세션의 외관을 즉시 다시 해석해 센터 DDP 목표를 갱신한다.
-/// 메모리 상태만 바꾸며(CF·시스템 호출 없음) 티켓 송신 예약은 RECORD 타이머가 그대로 맡는다.
+/// 잠금을 푼 뒤 필요한 경우 볼륨 표시 권한 철회만 알린다. 티켓 송신은 RECORD 타이머가 맡는다.
 pub(super) fn policy_published() {
     let published = cached_appearance(false);
-    SESSIONS.with(|t| {
+    update_policy(|t, revoked| {
         let latest = t.policy_snapshot();
         let bench_released = t.bench.released();
         for s in t.slots.iter_mut().filter(|s| s.key != 0 && s.latch.mode() == Mode::S2) {
             s.policy = session_policy(latest, s.policy);
-            s.latch.restrict(s.policy.as_ref());
+            *revoked |= s.restrict();
             s.published = published;
             update_appearance(s, bench_released);
         }
@@ -341,8 +371,7 @@ unsafe fn merge(c: &CoreCtx, src: Cf, dst: Cf, patch: Cf) -> bool {
     walk.ok
 }
 
-fn catalog<'a>(c: &'a CoreCtx, mode: Mode, policy: &Policy) -> Result<super::cf::Owned<'a>, Stage> {
-    let catalog = if mode == Mode::S2 { Catalog::Ultra } else { Catalog::Standard };
+fn catalog<'a>(c: &'a CoreCtx, catalog: Catalog, policy: &Policy) -> Result<super::cf::Owned<'a>, Stage> {
     let mut vspi = FallibleVec::<u8>::try_with_capacity(catalog.bytes().len()).map_err(|_| Stage::VspiCf)?;
     vspi.try_extend_from_slice(catalog.bytes()).map_err(|_| Stage::VspiCf)?;
     let n = catalog.write_filtered(policy.caps_mask, vspi.as_mut_slice()).map_err(|_| Stage::VspiCf)?;
@@ -353,7 +382,7 @@ fn catalog<'a>(c: &'a CoreCtx, mode: Mode, policy: &Policy) -> Result<super::cf:
 unsafe fn publish_info(
     c: &CoreCtx,
     info: Cf,
-    mode: Mode,
+    accessory: Option<Catalog>,
     policy: &Policy,
     features: u8,
     published: (i8, u8),
@@ -362,7 +391,12 @@ unsafe fn publish_info(
     let api = &c.api;
     // SAFETY: info is a live dictionary borrowed for this callback.
     let maximum = unsafe { pixels(c, info, policy) }?;
-    let vspi = if mode == Mode::S0 { None } else { Some(catalog(c, mode, policy)?) };
+    let mode = match accessory {
+        None => Mode::S0,
+        Some(Catalog::Standard) => Mode::S1,
+        Some(Catalog::Ultra | Catalog::UltraDemo) => Mode::S2,
+    };
+    let vspi = accessory.map(|kind| catalog(c, kind, policy)).transpose()?;
     // SAFETY: the encoder reads the borrowed source before any edits.
     let stock = unsafe { api.encode(info) }.ok_or(Stage::PlistCreate)?;
     let overlay = if mode == Mode::S0 {
@@ -385,6 +419,50 @@ unsafe fn publish_info(
         api.copy_into(staged.raw(), info);
     }
     Ok(())
+}
+
+fn wants_demo() -> bool {
+    super::value(c"persist.danpung.cp.demo", &mut [0; 92]) == Some(&b"1"[..])
+}
+
+/// Match the live video, the two completed replies and the VS delivery.
+pub(crate) fn panel_ready(generation: u32) -> bool {
+    let screen = super::link::ready_screen();
+    screen != 0 && SESSIONS.with(|t| t.find(screen).is_some_and(|s| {
+        s.generation == generation && s.wireless && s.panel.ready()
+            && s.published_center && s.latch.mode() == Mode::S2
+            && s.latch.approved().is_some_and(|bits| bits & (VSP | ALT_SCREEN) == (VSP | ALT_SCREEN))
+    }))
+}
+
+fn complete(key: usize, generation: u32, part: Part, ticket: u32, committed: bool) {
+    let event = SESSIONS.with(|t| {
+        let s = t.find(key).filter(|s| s.generation == generation)?;
+        let before = s.panel.ready();
+        if !s.panel.complete(part, ticket, committed) {
+            return None;
+        }
+        // A repeated offer can update diagnostics without changing authority.
+        Some(if before == s.panel.ready() { panel::LAYOUT } else { panel::LAYOUT | panel::CHANGE })
+    });
+    if let Some(bits) = event { panel::notify(bits); }
+}
+
+/// Match the generation consumed from the VS slot, never a process-wide "latest" flag.
+pub(crate) fn demo_tag(generation: u32) -> u32 {
+    if generation == 0 {
+        return 0;
+    }
+    SESSIONS.with(|t| {
+        if t.slots.iter().any(|s| {
+            s.key != 0 && s.generation == generation && s.wireless && s.published_center
+                && s.latch.vehicle_demo_authorized(s.vehicle_demo == Some(true))
+        }) {
+            generation
+        } else {
+            0
+        }
+    })
 }
 
 pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, session: *const c_void) {
@@ -416,7 +494,10 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
     // SAFETY: main_display borrows the live dictionary and retains only its identifier.
     let (uuid, full) = unsafe { super::diag::main_display(c, info) };
     let published = cached_appearance(true);
-    let (generation, policy, mode, features, caps, evicted, replaced, appearance, row, profile) = SESSIONS.with(|t| {
+    // Never read system properties under the session spin lock. Repeated /info
+    // requests must see the same resources until the next connection.
+    let requested = wants_demo();
+    let (generation, ticket, policy, mode, features, caps, evicted, replaced, appearance, row, profile, demo) = SESSIONS.with(|t| {
         let latest = t.policy_snapshot();
         let bench_released = t.bench.released();
         let (s, evicted) = t.enter(key);
@@ -439,8 +520,11 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
         let replaced = core::mem::replace(&mut s.main_uuid, uuid as usize);
         let row = Admit::new(Hook::Info, Some(&s.latch), &latest, policy.as_ref(), Some(wireless));
         let policy = policy.map(|p| s.latch.display_policy(p));
-        (generation, policy, s.latch.mode(), s.latch.features(), s.latch.caps(), evicted, replaced, appearance,
-         (row, u32::from(s.latch.order() != ORDER_SETUP_FIRST)), s.latch.diag_profile())
+        // A first /info without an approved SETUP keeps the standard catalogue for this connection.
+        let demo = s.latch.vehicle_demo_authorized(*s.vehicle_demo.get_or_insert(requested));
+        s.vehicle_demo = Some(demo);
+        (generation, s.panel.begin(Part::Info), policy, s.latch.mode(), s.latch.features(), s.latch.caps(), evicted, replaced, appearance,
+         (row, u32::from(s.latch.order() != ORDER_SETUP_FIRST)), s.latch.diag_profile(), demo)
     });
     let (row, info_first) = row;
     // SAFETY: the evicted generation no longer holds the two references.
@@ -454,13 +538,16 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
     }
     let Some(mut p) = policy else {
         super::diag::admit(c, generation, &row);
+        complete(key, generation, Part::Info, ticket, false);
         return;
     };
     // SAFETY: read the live OEM dictionary before editing it.
     let stock = unsafe { super::diag::stock_appearance(c, info) };
     let Some(caps) = caps else {
         SESSIONS.with(|t| {
-            if let Some(s) = t.find(key).filter(|s| s.generation == generation) {
+            if let Some(s) = t.find(key).filter(|s| {
+                s.generation == generation && s.panel.pending(Part::Info, ticket)
+            }) {
                 s.published_center = false;
             }
         });
@@ -469,7 +556,7 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
         }
         let result = if p.lightweight_s0_active(wireless) {
             // SAFETY: the OEM lends exclusive access to the live info dictionary.
-            Some(unsafe { publish_info(c, info, Mode::S0, &p, 0, appearance, profile) })
+            Some(unsafe { publish_info(c, info, None, &p, 0, appearance, profile) })
         } else {
             None
         };
@@ -485,31 +572,44 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
             None => row,
         };
         super::diag::admit(c, generation, &row);
+        complete(key, generation, Part::Info, ticket, false);
         return;
     };
     p.caps_mask = caps;
-    // SAFETY: the current callback holds the mutable OEM dictionary.
-    match unsafe { publish_info(c, info, mode, &p, features, appearance, profile) } {
+    let selected = match mode {
+        Mode::S2 if demo => Catalog::UltraDemo,
+        Mode::S2 => Catalog::Ultra,
+        Mode::S1 => Catalog::Standard,
+        Mode::S0 => return,
+    };
+    // SAFETY: the OEM lends exclusive access to the live info dictionary.
+    match unsafe { publish_info(c, info, Some(selected), &p, features, appearance, profile) } {
         Ok(()) => {
             SESSIONS.with(|t| {
-                if let Some(s) = t.find(key).filter(|s| s.generation == generation) {
+                if let Some(s) = t.find(key).filter(|s| {
+                    s.generation == generation && s.panel.pending(Part::Info, ticket)
+                }) {
                     s.published_center = mode == Mode::S2;
                 }
             });
             // SAFETY: the callback still owns the newly published info.
-            unsafe {
-                super::diag::info(c, info, mode, &p, info_first);
+            let wide = unsafe {
+                let wide = super::diag::info(c, info, selected, &p, info_first);
                 super::diag::diplay(c, info, mode, &p);
                 super::diag::log_info_appear_v2(c, info, generation, mode, stock, 1, profile);
-            }
+                wide
+            };
             super::diag::log_info(c, appearance, stock);
             super::diag::admit(c, generation, &row.with_stage(Stage::Published));
+            complete(key, generation, Part::Info, ticket, full && wide && mode == Mode::S2);
         }
         Err(stage) => {
             // 표시 병합을 할 수 없으면 이 세션은 순정(S0)으로 남는다.
             SESSIONS.with(|t| {
                 let bench_released = t.bench.released();
-                if let Some(s) = t.find(key).filter(|s| s.generation == generation) {
+                if let Some(s) = t.find(key).filter(|s| {
+                    s.generation == generation && s.panel.pending(Part::Info, ticket)
+                }) {
                     s.published_center = false;
                     s.latch.revoke();
                     update_appearance(s, bench_released);
@@ -518,6 +618,7 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
             // SAFETY: the callback still owns the live info dictionary.
             unsafe { super::diag::diplay(c, info, Mode::S0, &p) };
             super::diag::admit(c, generation, &row.with_stage(stage));
+            complete(key, generation, Part::Info, ticket, false);
         }
     }
 }
@@ -562,7 +663,8 @@ pub unsafe extern "C" fn setup(
     let wireless = unsafe { session_wireless(key) };
     DISPATCH_CTX.store(ptr::from_ref(c).cast_mut(), Ordering::Release);
     let published = cached_appearance(true);
-    let (generation, approved, mode, prev_mode, prior_approved, evicted, row) = SESSIONS.with(|t| {
+    let requested = offer.map(|_| wants_demo());
+    let (generation, ticket, approved, mode, prev_mode, prior_approved, evicted, row) = SESSIONS.with(|t| {
         let latest = t.policy_snapshot();
         let bench_released = t.bench.released();
         let (s, evicted) = t.enter(key);
@@ -574,9 +676,16 @@ pub unsafe extern "C" fn setup(
         s.policy = session_policy(latest, s.policy);
         // 최신 정책을 래치 안에서 반영한다. /info보다 먼저 온 기능 SETUP은 여기서 입구 승인한다.
         let approved = s.latch.on_setup(s.policy.as_ref(), wireless, offer);
+        if let Some(enabled) = requested {
+            s.vehicle_demo.get_or_insert(enabled);
+        }
         update_appearance(s, bench_released);
         let row = Admit::new(Hook::Setup, Some(&s.latch), &latest, s.policy.as_ref(), Some(wireless));
-        (generation, approved, s.latch.mode(), prev_mode, prior_approved, evicted, row)
+        // A subsequent stream SETUP without an offer preserves the completed reply.
+        let ticket = if offer.is_some() || prev_mode != s.latch.mode() {
+            s.panel.begin(Part::Setup)
+        } else { 0 };
+        (generation, ticket, approved, s.latch.mode(), prev_mode, prior_approved, evicted, row)
     });
     // SAFETY: the evicted generation no longer holds the two references.
     unsafe { release_refs(evicted) };
@@ -592,15 +701,22 @@ pub unsafe extern "C" fn setup(
         if offer.is_some() {
             super::diag::admit(c, generation, &row);
         }
+        if ticket != 0 { complete(key, generation, Part::Setup, ticket, false); }
         return;
     };
     let Some(features) = api.array() else {
         SESSIONS.with(|t| {
             let bench_released = t.bench.released();
-            if let Some(s) = t.find(key).filter(|s| s.generation == generation) { s.latch.revoke(); update_appearance(s, bench_released); }
+            if let Some(s) = t.find(key).filter(|s| {
+                s.generation == generation && s.panel.pending(Part::Setup, ticket)
+            }) {
+                s.latch.revoke();
+                update_appearance(s, bench_released);
+            }
         });
         super::diag::setup(offer, None, Mode::S0);
         super::diag::admit(c, generation, &row.with_stage(Stage::ReplyAlloc));
+        complete(key, generation, Part::Setup, ticket, false);
         return;
     };
     for (bit, name) in [(VSP, k.vsp), (ALT_SCREEN, k.alt_screen), (VIEW_AREAS, k.view_areas), (UI_SYNC, k.ui_sync)] {
@@ -611,8 +727,10 @@ pub unsafe extern "C" fn setup(
     }
     // SAFETY: the callback owns mutable reply. set retains the array.
     unsafe { (api.set)(reply, k.enabled_features, features.raw()) };
-    super::diag::setup(offer, Some(approved), mode);
+    let persisted = super::diag::setup(offer, Some(approved), mode);
     super::diag::admit(c, generation, &row.with_stage(Stage::Reply));
+    let committed = mode == Mode::S2 && panel::approved_reply(offer, approved, persisted);
+    complete(key, generation, Part::Setup, ticket, committed);
 }
 
 // ------------------------------------------------------------------ streams
@@ -742,6 +860,7 @@ fn stream_record(key: usize, generation: u32, lane: i32, bit: u32) {
     if let Some((generation, row)) = row {
         super::diag::begin_session(generation);
         super::diag::streams(&row);
+        panel::notify(panel::LAYOUT);
     }
 }
 
@@ -765,7 +884,11 @@ pub fn appearance_end(session: usize) {
 }
 
 pub(super) fn unbind_keys() {
-    SESSIONS.with(|_| KEYS.clear());
+    SESSIONS.with(|t| {
+        KEYS.clear();
+        for s in &mut t.slots { s.panel.invalidate(); }
+    });
+    panel::notify(panel::CHANGE);
 }
 
 pub unsafe extern "C" fn appearance_changed(ctx: *const DCarPlayCtxV2, session: *const c_void, night: i32) {
@@ -848,7 +971,7 @@ unsafe extern "C" fn dispatch(context: *mut c_void) {
     let Some(c) = (unsafe { DISPATCH_CTX.load(Ordering::Acquire).as_ref() }) else { return };
     let id = context as u32;
     let published = cached_appearance(true);
-    let found = SESSIONS.with(|t| {
+    let found = update_policy(|t, revoked| {
         let latest = t.policy_snapshot();
         let bench_released = t.bench.released();
         let (slot, s) = t.slots.iter_mut().enumerate().find(|(_, s)| id != 0 && s.job == id && s.held != 0)?;
@@ -858,7 +981,7 @@ unsafe extern "C" fn dispatch(context: *mut c_void) {
         let held = core::mem::take(&mut s.held);
         s.policy = session_policy(latest, s.policy);
         if s.latch.mode() != Mode::S0 {
-            s.latch.restrict(s.policy.as_ref());
+            *revoked |= s.restrict();
         }
         s.published = published;
         update_appearance(s, bench_released);
@@ -916,7 +1039,7 @@ pub unsafe extern "C" fn appearance_tick(ctx: *const DCarPlayCtxV2, session: *co
     DISPATCH_CTX.store(ptr::from_ref(c).cast_mut(), Ordering::Release);
     // SAFETY: the OEM timer callback holds the current session.
     let active = unsafe { main_active(key) };
-    let (id, expired) = SESSIONS.with(|t| {
+    let (id, expired) = update_policy(|t, revoked| {
         let latest = t.policy_snapshot();
         let bench_released = t.bench.released();
         t.serial = t.serial.wrapping_add(1).max(1);
@@ -939,7 +1062,7 @@ pub unsafe extern "C" fn appearance_tick(ctx: *const DCarPlayCtxV2, session: *co
         // 설정이 바뀌어도 직전 정책에서 보낼 티켓이 없으면 dispatch는 호출되지 않는다.
         s.policy = session_policy(latest, s.policy);
         if s.latch.mode() != Mode::S0 {
-            s.latch.restrict(s.policy.as_ref());
+            *revoked |= s.restrict();
         }
         let uses_center = s.published_center || s.latch.mode() == Mode::S2;
         if !uses_center && s.main_uuid == 0 {

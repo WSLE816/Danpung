@@ -478,9 +478,9 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         manifest = ET.parse(ROOT / "toolchain/manager/app/AndroidManifest.xml").getroot()
         self.assertEqual(fmt.VERSION, manifest.get("{http://schemas.android.com/apk/res/android}versionName"))
         release = _load_json(ROOT / "toolchain" / "manager" / "release.json")
-        self.assertEqual((release["versionCode"], release["versionName"]), (75, "1.0.2-r7"))
+        self.assertEqual((release["versionCode"], release["versionName"]), (80, "1.0.3-r4"))
         self.assertEqual(fmt.VERSION, release["versionName"])
-        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.2.7")
+        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.3.4")
         # The climate revision keeps the r3 display name and installs new DEX
         # packs. Never reuse the original r3 cache key for either generation.
         original = fmt.VERSION.replace("-r", ".")
@@ -506,6 +506,17 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
             "260902": "e8542002f14b34ac4ca41ab0c9795cc6425db14a7e0ac2476df57400bb19ed6e",
             "261103": "6336980d1d6cc0c737eed490ea11532dafe7ce8d88a0002c5028922b01db0453",
         }
+        # During development the published pin set stays intact. Only that
+        # precise set may still use the previous version. Candidate packs must
+        # match the current source version and preserve the previous locks.
+        published = hashlib.sha256((ROOT / "packaging/binary-pins.json").read_bytes()).hexdigest() == (
+            "39269acd1cfad1bd66d495e3df059c7717247ecfb3cc32c416f107908d5d5e1d"
+        )
+        r7_packs = {
+            "260902": "24e40aa972c75a6d439daab4ede746d09d7e3eb5e7286b62fab814c7bca47e2b",
+            "261103": "f6d27f9c3512f434332ca9457e69edbf461b8a08e468ddc4ba23b3602f42533e",
+        }
+        expected_version = "1.0.2.7" if published else fmt.PACKAGE_VERSION
         for folder in (PROFILE_DIR, PROFILE_DIR.parent / "261103"):
             path = folder / "porter-pins.json"
             self.assertEqual(approved[path.relative_to(ROOT).as_posix()],
@@ -514,10 +525,11 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
             locks = pack["locked_package_versions"]
             self.assertEqual(locks["0.9.9.3"], r3_packs[folder.name])
             self.assertEqual(locks["0.9.9.3.1"], r3_climate_packs[folder.name])
-            self.assertEqual(pack["package_version"], fmt.PACKAGE_VERSION)
-            self.assertEqual(locks[fmt.PACKAGE_VERSION], pack["pack_sha256"])
+            self.assertEqual(locks["1.0.2.7"], r7_packs[folder.name])
+            self.assertEqual(pack["package_version"], expected_version)
+            self.assertEqual(locks[expected_version], pack["pack_sha256"])
             self.assertEqual(locks["0.9.9.5"], r5_packs[folder.name])
-            self.assertNotEqual(locks[fmt.PACKAGE_VERSION], locks["0.9.9.5"])
+            self.assertNotEqual(locks[expected_version], locks["0.9.9.5"])
             self.assertEqual(locks["0.9.9.4"], r4_packs[folder.name])
             self.assertEqual(locks["0.9.9.4.1"], video_packs[folder.name])
             self.assertNotIn(locks["0.9.9.5"], (locks["0.9.9.3"], locks["0.9.9.3.1"],

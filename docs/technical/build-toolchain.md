@@ -116,7 +116,7 @@ flowchart LR
 
 | 고정 항목 (`packaging/binary-pins.json`) | 빌드 출처 및 재현 검증 방법 |
 |---|---|
-| `dp-manager/DanpungManager.apk` | [관리 앱 빌더](../../toolchain/manager/build.py)의 `verify`로 [릴리스 메타데이터](../../toolchain/manager/release.json)와 APK 지문·공개 인증서·본문 7개를 대조 |
+| `dp-manager/DanpungManager.apk` | [관리 앱 빌더](../../toolchain/manager/build.py)의 `verify`로 [릴리스 메타데이터](../../toolchain/manager/release.json)와 APK 지문·공개 인증서·본문 8개를 대조 |
 | `dp-manager/pattern.jar` | `pattern` 구성요소. 컴파일용 스텁은 DEX에 포함하지 않음 |
 | `dp-usbwifi/provider.jar` | `provider` 구성요소. `kr/danpung/grt/` 네임스페이스 확인 |
 | `dp-manager/DClimateBinder.jar` | `climate-binder` 구성요소. [도우미 검증 명령](../../toolchain/README.md)으로 세 JAR의 SHA-256 대조 |

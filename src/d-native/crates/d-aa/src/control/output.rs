@@ -366,7 +366,7 @@ pub(super) fn layout_info<'a>(
         driver = (driver & !pair.mask()) | if layout.driver(pair) { pair.mask() } else { 0 };
         seed |= match pair {
             RearDefrost | DriverHeat | PassengerHeat | LeftRearHeat | RightRearHeat
-            | DriverVent | PassengerVent | SteeringHeat => 1,
+            | DriverVent | PassengerVent | SteeringHeat | MaxAc => 1,
             DriverTemp | PassengerTemp | Dual => 2,
             _ => 0,
         };

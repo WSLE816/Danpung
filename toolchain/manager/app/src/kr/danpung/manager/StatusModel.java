@@ -55,6 +55,8 @@ final class StatusModel {
 
     boolean on(String key) {
         String value = values.get(key);
+        // Older snapshots predate the shared switch and requested climate by default.
+        if (value == null && "projection_climate".equals(key)) return true;
         return "1".equals(value) || "on".equals(value);
     }
 
@@ -276,6 +278,8 @@ final class StatusModel {
 
     void setCpWidePanel(boolean wide) { widePanel = wide; }
 
+    boolean widePanel() { return widePanel; }
+
     boolean cpWideAvailable() {
         String view = get("cp_view", "");
         return widePanel && !"compact".equals(view) && !"split".equals(view);
@@ -291,15 +295,15 @@ final class StatusModel {
     }
 
     // Diagnostics retain actual runtime values even for older service versions.
-    private String cpRequestedMode() {
-        if (!cpWideAvailable()) return "S0";
+    String cpRequestedMode() {
+        if (!cpWideAvailable() || !on("projection_climate")) return "S0";
         if ("off".equals(get("cp_climate", ""))) return "S0";
         if (!on("cp_climate")) return "";
         return on("cp_theme") ? "S2" : "off".equals(get("cp_theme", "")) ? "S1" : "";
     }
 
     boolean aaClimateRequested() {
-        return "6.1".equals(get("aa_version", "6.1")) && on("aa_climate");
+        return on("projection_climate") && "6.1".equals(get("aa_version", "6.1")) && on("aa_climate");
     }
 
     private static String cpModeName(String mode) {
@@ -570,6 +574,7 @@ final class StatusModel {
     String ccLayoutSavedLine(boolean statusValid) {
         if (!statusValid) return t("저장됨(다음 AA 재연결부터 적용): 확인 중", "Saved for next AA connection · Checking");
         ClimateLayoutSpec saved = ClimateLayoutSpec.parseOrDefault(savedCcLayoutSpec());
+        if (!on("projection_climate")) return t("저장된 배치 · ", "Saved layout · ") + saved.summaryLabel();
         AaClimateDiag diag = saved.isEmpty() ? parseAaClimateDiag() : null;
         if (liveAaClimateMatchesSaved() || (diag != null && diag.matchesSpec(saved, 0))) {
             return t("저장됨: ", "Saved · ") + saved.summaryLabel();
@@ -582,7 +587,7 @@ final class StatusModel {
         if (!statusValid) return t("현재 AA 연결 적용됨: 확인 중", "Current AA layout · Checking");
         if ("1.6".equals(get("aa_version", "6.1"))) return t("현재 AA 연결 적용됨: 꺼짐 (버전 요청 1.6)", "Current AA · Off (1.6 requested)");
         String s = get("aa_climate_state", "");
-        if (!on("aa_climate") || "off".equals(s)) return t("현재 AA 연결 적용됨: 꺼짐", "Current AA · Off");
+        if (!aaClimateRequested() || "off".equals(s)) return t("현재 AA 연결 적용됨: 꺼짐", "Current AA · Off");
         if ("paused".equals(s)) return t("이번 연결은 공조를 쉬고 다음 연결부터 저장한 배치를 사용합니다.", "Climate is paused for this connection. The saved layout returns on the next connection.");
         AaClimateDiag d = parseAaClimateDiag();
         if ("guarded".equals(s) || (d != null && d.state == 4)) return t("현재 AA 연결 적용됨: 이번 시동 보호 중지", "Current AA · Suspended until reboot");

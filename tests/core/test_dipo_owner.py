@@ -269,6 +269,35 @@ public abstract class BroadcastReceiver {
     public abstract void onReceive(Context context, Intent intent);
 }
 """,
+    "android/os/Bundle.java": "package android.os; public class Bundle {}",
+    "android/app/Activity.java": "package android.app; public class Activity extends android.content.Context {}",
+    "com/daudio/app/dipo/ui/DipoActivity.java":
+        "package com.daudio.app.dipo.ui; public final class DipoActivity extends android.app.Activity {}",
+    "android/app/Application.java": """\
+package android.app;
+import android.os.Bundle;
+public class Application extends android.content.Context {
+    public interface ActivityLifecycleCallbacks {
+        void onActivityCreated(Activity activity, Bundle state);
+        void onActivityStarted(Activity activity);
+        void onActivityResumed(Activity activity);
+        void onActivityPaused(Activity activity);
+        void onActivityStopped(Activity activity);
+        void onActivitySaveInstanceState(Activity activity, Bundle state);
+        void onActivityDestroyed(Activity activity);
+    }
+    public ActivityLifecycleCallbacks listener;
+    public int registrations, removals;
+    public void registerActivityLifecycleCallbacks(ActivityLifecycleCallbacks value) {
+        registrations++;
+        listener = value;
+    }
+    public void unregisterActivityLifecycleCallbacks(ActivityLifecycleCallbacks value) {
+        removals++;
+        if (listener == value) listener = null;
+    }
+}
+""",
     "android/app/ActivityManager.java": """\
 package android.app;
 public class ActivityManager {
@@ -496,6 +525,8 @@ package com.daudio.app.dipo.telechips;
 import android.content.Context;
 import java.util.ArrayDeque;
 public class CarPlayService extends Context {
+    public final android.app.Application app = new android.app.Application();
+    public android.app.Application getApplication() { return app; }
     public int connects, disconnects, reregisters;
     public String lastConnectId;
     public CarPlayReturn connectResult = CarPlayReturn.OK;
@@ -601,6 +632,7 @@ package kr.danpung.cpc;
 public final class DanpungClimate {
     public static int finalizedCalls;
     public static int publishScreenWidth(Object cp) { return 0; }
+    public static void panelChanged() {}
     public static void attach(Object cp) { }
     public static void finalized(int tr) { finalizedCalls++; }
     public static void reset() { finalizedCalls = 0; }
@@ -1645,6 +1677,107 @@ public final class OwnerRegressionSuite {
         public void log(String m) { }
     }
 
+    static void resumeDipoActivity() {
+        cp.app.listener.onActivityResumed(new com.daudio.app.dipo.ui.DipoActivity());
+        ((DanpungProjectionOwner.PanelLifecycle)cp.app.listener).main.drainDue();
+    }
+
+    static void testMusicPanelOwnership() {
+        reset(false);
+        Bridge.sCpWireless=true;
+        publishSession(A, IDA);
+        FakeAutoOps ops=new FakeAutoOps();
+        DanpungProjectionOwner.AutoCarPlay.useOps(ops);
+        Object svc=new Object();
+        ops.mainAudio=1;
+        ops.musicPlaying=true;
+        ops.sample=new DanpungProjectionOwner.ScreenSample(1,1,3);
+        owner().bindScreenLocked(ops.sample);
+        DanpungProjectionOwner.cpAutoActivated(svc,1);
+        check(DanpungProjectionOwner.allowMusicPanel(),"live DiPO music");
+        for(String reason : new String[]{"background","screen","no-frame","old-offer","audio","radio","power","off",
+                "camera","call","status","siri","voice","settings","teardown","aa","paused"}) {
+            ops.foreground=!"background".equals(reason);
+            ops.screen="screen".equals(reason)?2:1;
+            ops.sample=new DanpungProjectionOwner.ScreenSample("old-offer".equals(reason)?2:1,1,
+                    "no-frame".equals(reason)?1:3);
+            ops.mainAudio="audio".equals(reason)?2:1;
+            ops.vehicleMode="radio".equals(reason)?2:115;
+            ops.powerOff="power".equals(reason);
+            ops.screenOn=!"off".equals(reason);
+            ops.rearView="camera".equals(reason);
+            ops.phoneCall="call".equals(reason)?1:0;
+            ops.callStatus="status".equals(reason)?1:0;
+            ops.siri="siri".equals(reason);
+            ops.vui="voice".equals(reason);
+            ops.soundSettings="settings".equals(reason);
+            ops.tearingDown="teardown".equals(reason);
+            DanpungProjectionOwner.aaStatusOverride="aa".equals(reason)?6:0;
+            if("paused".equals(reason))DanpungProjectionOwner.screenPaused();
+            check(!DanpungProjectionOwner.allowMusicPanel(),"OEM panel needed for "+reason);
+        }
+        resumeDipoActivity();
+        check(DanpungProjectionOwner.allowMusicPanel(),"resume after pause, same foreground before callback");
+        for(int mode:new int[]{115,115,2,2,115}) {
+            ops.vehicleMode=mode;
+            DanpungProjectionOwner.panelChanged();
+            check(DanpungProjectionOwner.allowMusicPanel()==(mode==115),"re-read HU mode "+mode);
+        }
+        for(boolean active:new boolean[]{true,true,false,false}) {
+            ops.vui=active;
+            DanpungProjectionOwner.panelChanged();
+            check(DanpungProjectionOwner.allowMusicPanel()!=active,"VUI guard "+active);
+        }
+        DanpungProjectionOwner.attach(cp);
+        check(cp.app.registrations==1,"service has one lifecycle observer");
+        DanpungProjectionOwner.PanelLifecycle listener=(DanpungProjectionOwner.PanelLifecycle)cp.app.listener;
+        android.app.Activity activity=new com.daudio.app.dipo.ui.DipoActivity();
+        DanpungProjectionOwner.screenPaused();
+        listener.onActivityResumed(new android.app.Activity());
+        check(listener.main.queue.isEmpty() && !DanpungProjectionOwner.allowMusicPanel(),"ignore another Activity");
+        listener.main.rejectPost=true;
+        listener.onActivityResumed(activity);
+        check(!DanpungProjectionOwner.allowMusicPanel(),"rejected callback preserves pause");
+        listener.main.rejectPost=false;
+        listener.onActivityResumed(activity);
+        listener.onActivityResumed(activity);
+        check(listener.main.queue.size()==1 && !DanpungProjectionOwner.allowMusicPanel(),
+                "wait until OEM resume completes, coalescing repeated callbacks");
+        DanpungProjectionOwner.screenPaused();
+        check(listener.main.queue.isEmpty(),"pause cancels queued resume");
+        listener.run();
+        check(!DanpungProjectionOwner.allowMusicPanel(),"pause wins over a late resume");
+        listener.onActivityResumed(activity);
+        owner().generation++;
+        listener.main.drainDue();
+        check(listener.paused,"native generation changed");
+        owner().generation--;
+        listener.onActivityResumed(activity);
+        DanpungProjectionOwner.cpAutoFinalized(svc);
+        DanpungProjectionOwner.cpAutoActivated(svc,1);
+        listener.main.drainDue();
+        check(!DanpungProjectionOwner.allowMusicPanel(),"old callback cannot authorize a new DiPO session");
+        resumeDipoActivity();
+        check(DanpungProjectionOwner.allowMusicPanel(),"fresh callback after session change");
+        check(ops.playCalls==0 && ops.enterCalls==0 && ops.focusCalls==0 && ops.mainAudioCalls==0,
+                "checking the panel must never start playback, request focus or launch an Activity");
+        DanpungProjectionOwner.cpAutoFinalized(svc);
+        check(!DanpungProjectionOwner.allowMusicPanel(),"finalized session releases panel");
+        DanpungProjectionOwner.cpAutoActivated(svc,2);
+        check(!DanpungProjectionOwner.allowMusicPanel(),"wired has no S2 volume UI");
+        DanpungProjectionOwner.screenPaused();
+        listener.onActivityResumed(activity);
+        DanpungProjectionOwner.attach(new CarPlayService());
+        check(cp.app.removals==1 && cp.app.listener==null && listener.main.queue.isEmpty(),"old service released");
+        listener.onActivityResumed(activity);
+        check(listener.main.queue.isEmpty(),"old observer is inert after replacement");
+        CarPlayService replacement=owner().service;
+        DanpungProjectionOwner.destroyed(replacement);
+        DanpungProjectionOwner.destroyed(replacement);
+        check(replacement.app.removals==1 && replacement.app.listener==null,"destroy removes observer exactly once");
+        System.out.println("PASS testMusicPanelOwnership");
+    }
+
     static void test06_carplayInitialAutoplayWindow() {
         reset(false);
         // 6a. Not ready at +600ms -> yields without consuming playAttempted -> plays 1x at +1500ms
@@ -1769,6 +1902,35 @@ public final class OwnerRegressionSuite {
         check(DanpungProjectionOwner.cpHoldReconnectScreen(svc),"a fresh same-user handshake recognizes the recovery before details");
         check(!new DanpungProjectionOwner.ResumeIntent(null,false,false,0).matches(null),
                 "unattributed session has no reusable screen/audio choice");
+
+        // Developer resume is stricter than the default activation policy.
+        reset(false);
+        ops = new FakeAutoOps();
+        DanpungProjectionOwner.AutoCarPlay.useOps(ops);
+        SystemProperties.set("persist.danpung.music.resume","1");
+        SystemProperties.set("sys.danpung.diag","1");
+        publishSession(A, IDA);
+        check(!DanpungProjectionOwner.cpAllowAutoPlayInit(svc),"no previous source on a cold connection");
+        DanpungProjectionOwner.cpAutoActivated(svc,1); ops.clock.advance(4500);
+        check(ops.playCalls==0 && ops.focusCalls==0,"cold connection with no music history");
+        ops.mainAudio=1;ops.musicPlaying=true;
+        DanpungProjectionOwner.AutoCarPlay.nativeEnded(1,0);
+        ops.mainAudio=2;ops.musicPlaying=false;
+        DanpungProjectionOwner.cpAutoActivated(svc,1); ops.clock.advance(4500);
+        check(ops.playCalls==1,"resume same CP owner with playing audio");
+        ops.musicPlaying=false;
+        DanpungProjectionOwner.AutoCarPlay.nativeEnded(1,0);
+        DanpungProjectionOwner.cpAutoActivated(svc,1); ops.clock.advance(4500);
+        check(ops.playCalls==1 && ops.focusCalls==1,"pause before departure remains silent");
+        ops.musicPlaying=true;
+        DanpungProjectionOwner.AutoCarPlay.nativeEnded(1,1);
+        ops.musicPlaying=false;
+        DanpungProjectionOwner.cpAutoActivated(svc,1); ops.clock.advance(4500);
+        check(ops.playCalls==1,"explicit disconnect retires the resume");
+        SystemProperties.set("sys.danpung.diag","0");
+        DanpungProjectionOwner.AutoCarPlay.nativeEnded(1,1);
+        DanpungProjectionOwner.cpAutoActivated(svc,1); ops.clock.advance(4500);
+        check(ops.playCalls==2,"non-developer ignores stale setting");
 
         // V039 screen ownership 1 can coexist with a different foreground Activity and CP music.
         reset(false);
@@ -5033,6 +5195,7 @@ public final class OwnerRegressionSuite {
         test01_handoverGenerations();
         test02_binderBindingOwnerAndDelete();
         test05_attemptLifecycleAndEarlySpp();
+        testMusicPanelOwnership();
         test06_carplayInitialAutoplayWindow();
         test39_stopRetryFallback();
         test40_deferredConnect();

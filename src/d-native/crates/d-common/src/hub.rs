@@ -115,7 +115,9 @@ pub fn phone_layout(flags: u32) -> bool {
 /// Only fixed masks. The receiver never treats an observation as control authority.
 pub fn climate_report(source: u32, flags: u32, packed: u64) -> bool {
     let allowed = match source {
-        13 if flags & !0x43ff_ffff == 0 => flags & 0x3_ffff,
+        // AA packs the vent selector into bits 18..25. MAX A/C is pair 21
+        // in the two reports, but uses bit 26 in the declaration.
+        13 if flags & !0x47ff_ffff == 0 => (flags & 0x3_ffff) | ((flags >> 5) & (1 << 21)),
         14 if flags < (1 << 22) => flags,
         _ => return false,
     };

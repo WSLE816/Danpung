@@ -17,7 +17,7 @@ public final class HostJunctionTest {
         byte[] original = layout.clone();
         int mask = DLanesCodec.stockDirections(layout);
         if (DLanesBridge.stockDirections(layout) != mask) throw new AssertionError("mask " + geometries);
-        if (render) for (int choice = 1; choice <= 4; choice++) {
+        if (render) for (int choice = 1; choice <= 5; choice++) {
             byte[] expected = new byte[layout.length];
             if (!DLanesCodec.renderJunction(layout, choice, expected)) expected = null;
             byte[] out = DLanesBridge.renderJunction(layout, choice);
@@ -46,7 +46,7 @@ public final class HostJunctionTest {
                 checkFrame(frame, (pocket & 15) == 0);
             }
             frame[2] = 0;
-            // A single foreign slot or an OEM highlight invalidates the whole strip.
+            // Opaque slots are protected separately. A known pre-coloured row owns the whole strip.
             for (int index : new int[]{0, 1, 3, 19, 20, 21}) {
                 byte saved = frame[index];
                 for (int value = 0; value < 256; value++) {
@@ -77,14 +77,15 @@ public final class HostJunctionTest {
         for (int flags = 0; flags < 32; flags++)
             for (int age : new int[]{0,249,250,251,2499,2500,2501,9999,10000,10001,600000})
                 for (int kmh : new int[]{-1,0,1,36,144,255})
-                    for (int d : new int[]{-46,-45,-26,-25,0,9,25,26,35,36,45,46,100,999,1000}) {
+                    for (int d : new int[]{-71,-70,-51,-50,-49,0,9,49,50,51,70,71,100,999,1000}) {
                         compare(120, 120 + d, 0, age, kmh, -120, 80, flags);
                         compare(120, 120 + d, age, 0, kmh, -15, 25, flags);
                     }
         for (int i = 0; i < 100000; i++) {
             int stock = 1 + rng.nextInt(2500);
             compare(stock, stock - 150 + rng.nextInt(500), rng.nextInt(3000), rng.nextInt(11000),
-                    rng.nextInt(205) - 1, -rng.nextInt(251), rng.nextInt(251), rng.nextInt(32));
+                    rng.nextInt(205) - 1, -rng.nextInt(251), rng.nextInt(251),
+                    rng.nextInt(32) | (rng.nextInt(512) << 8));
         }
         for (int odd : new int[]{Integer.MIN_VALUE, -1, 0, 1, 10000001, Integer.MAX_VALUE}) {
             compare(odd, 40, 1, 0, 0, -250, 250, 31);

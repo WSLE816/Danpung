@@ -3,6 +3,8 @@
 //! tags, copies bounded binary rows into RAM and looks for specific failures.
 //! Only an incident starts the deferred filter and storage worker.
 mod detect;
+mod power;
+pub(crate) use power::AaShutdown;
 mod ring;
 mod summary;
 use crate::{
@@ -127,7 +129,7 @@ impl Cooldown {
         // Coalesce evidence from the same episode, not a later failure
         // after a switch to another projection or a native crash.
         let last = match cause {
-            Cause::PcmXrun => &mut self.audio,
+            Cause::PcmXrun(_) => &mut self.audio,
             Cause::AaVideo(_)
             | Cause::AaCodec
             | Cause::AaGuard
@@ -141,7 +143,7 @@ impl Cooldown {
             | Cause::CpAudio => &mut self.cp,
             Cause::ClimateBridge
             | Cause::NativeLoad(..)
-            | Cause::NativeCrash(_)
+            | Cause::NativeCrash(..)
             | Cause::JavaCrash(_)
             | Cause::NotResponding(_) => &mut self.crash,
         };
@@ -178,7 +180,7 @@ impl Job {
             frames = frames.saturating_add(1);
             match row {
                 Record::Kernel(e) => {
-                    if let Some(mark) = summary::signal(e.tag, e.message) {
+                    if let Some(mark) = summary::sample(e.tag, e.message) {
                         signals.add(mark, age);
                     }
                     let mut result = Ok(());
@@ -192,7 +194,7 @@ impl Job {
                 }
                 Record::Threadtime(line) => {
                     if let Some((route, tag, msg)) = crate::health::text_route(line) {
-                        if let Some(mark) = summary::signal(tag, msg) {
+                        if let Some(mark) = summary::sample(tag, msg) {
                             signals.add(mark, age);
                         }
                         replay.feed(route, line)?;
@@ -213,6 +215,9 @@ impl Job {
              summary_fields=count,first_ms,last_ms,max_gap_ms\n",
             rows.dropped, rows.rate_dropped, self.skipped,
         );
+        if let Cause::PcmXrun(source) = self.reason {
+            source.append(&mut meta);
+        }
         signals.append(&mut meta, "pre");
         if !enabled() {
             return Ok(None);
@@ -442,12 +447,12 @@ impl Recorder {
         if !admitted || !live {
             return;
         }
-        // DLogd only emits a fixed marker for a measured PCM transition.
+        // DLogd emits a bounded, typed marker for a measured PCM transition.
         // Do not widen the collector's logcat tag list or admit arbitrary rows.
         let candidate = Route::candidate(entry)
             || (entry.tag == b"DanpungPCM"
                 && (4..=6).contains(&entry.priority)
-                && entry.message.trim_ascii_end() == summary::XRUN);
+                && crate::supervisor::Xrun::parse(entry.message.trim_ascii_end()).is_some());
         if !candidate && fault.is_none() {
             return;
         }
@@ -483,7 +488,7 @@ impl Recorder {
         if !self.following.is_empty() {
             self.following
                 .retain(|f| now.wrapping_sub(f.origin) < FOLLOW_MS);
-            let signal = summary::signal(entry.tag, entry.message);
+            let signal = summary::sample(entry.tag, entry.message);
             for follow in &self.following {
                 follow.observe(now, signal, issue);
             }

@@ -84,7 +84,28 @@ public final class SmartSeatSessionTest {
         return plan(spec, state)[DanpungCarControl.SESSION_VENT];
     }
 
+    private static void smartPresentation() {
+        for (int choice = 0; choice < 8; choice++) {
+            int[] spec = DanpungCcProto.parseLayout("v2:compact:SMART_SEAT_DRV,SMART_WHEEL:SMART_SEAT_PASS");
+            int[] seed = new int[DanpungAaClimateClient.REPLY_WORDS];
+            seed[DanpungAaClimateClient.SEAT_CAPS] = 0x3333;
+            seed[DanpungAaClimateClient.STEER_MAX] = 2;
+            seed[DanpungAaClimateClient.OPERABLE] = (1 << 26) | (choice << 23);
+            seed[DanpungAaClimateClient.AMBIENT_HALF_C] = (choice & 1) == 0 ? 50 : 4;
+            int[] coldSpec = spec.clone();
+            boolean max = (choice & 4) != 0;
+            require(DanpungCcProto.selectSmartWheel(spec, seed) == max, "DCore chooses wheel");
+            int[] session = plan(spec, seed);
+            require(session[DanpungCarControl.SESSION_VENT] == (choice & 3) * 17, "DCore chooses front seats");
+            require(((session[DanpungCarControl.SESSION_SHOWN] & (1 << 21)) != 0) == max
+                    && ((session[DanpungCarControl.SESSION_SHOWN] & (1 << 17)) != 0) != max, "exclusive wheel axes");
+            require(kr.danpung.dnative.DAaBridge.controlInfo(coldSpec)[0]
+                    == kr.danpung.dnative.DAaBridge.controlInfo(spec)[0], "layout fingerprint survives resolution");
+        }
+    }
+
     public static void run(final int[] seed) throws Exception {
+        smartPresentation();
         require(seed[DanpungAaClimateClient.AMBIENT_HALF_C] == 42 && seed[DanpungAaClimateClient.DRIVER_VENT] == 2,
                 "21 C, driver ventilation level 2");
         int[] spec = DanpungCcProto.parseLayout(LAYOUT);

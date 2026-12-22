@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! USB 복사가 끝날 때까지 닫힌 원본 파일과 USB 디렉터리의 신원을 유지한다.
+mod audio;
 mod gzip;
 mod info;
 pub(crate) mod incidents;
@@ -343,9 +344,15 @@ fn measured_gzip_encode(input: impl Read, out: &mut (impl Write + ?Sized)) -> io
     result
 }
 
-fn render_reader(mut f: impl Read, name: &str, format: Format, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+fn render_reader(f: impl Read, name: &str, format: Format, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+    render_tapped(f, name, format, out, None)
+}
+
+fn render_tapped(mut f: impl Read, name: &str, format: Format, out: &mut (impl Write + ?Sized),
+                 timeline: Option<&mut audio::Timeline>) -> io::Result<()> {
     interrupted()?;
     if format == Format::Bytes {
+        let mut out = audio::Tap::new(out, timeline);
         let mut block = vec![0u8; COPY_BLOCK];
         loop {
             interrupted()?;
@@ -366,7 +373,7 @@ fn render_reader(mut f: impl Read, name: &str, format: Format, out: &mut (impl W
             RENDER_STATS.with_borrow_mut(|s| s.gzip_decode += decode.elapsed());
             match decoded {
                 Ok(()) => {
-                    let mut writer = BufWriter::with_capacity(COPY_BLOCK, &mut scrubbed);
+                    let mut writer = BufWriter::with_capacity(COPY_BLOCK, audio::Tap::new(&mut scrubbed, timeline));
                     scrub_reader_lines(
                         BufReader::with_capacity(COPY_BLOCK, plain.reader()?),
                         name,
@@ -392,7 +399,7 @@ fn render_reader(mut f: impl Read, name: &str, format: Format, out: &mut (impl W
         }
         return measured_gzip_encode(scrubbed.reader()?, out);
     }
-    scrub_reader_lines(BufReader::with_capacity(COPY_BLOCK, f), name, format, out)
+    scrub_reader_lines(BufReader::with_capacity(COPY_BLOCK, f), name, format, &mut audio::Tap::new(out, timeline))
 }
 
 pub(crate) fn render_closed_detail(input: impl Read, name: &str, out: &mut impl Write) -> io::Result<()> {
@@ -808,6 +815,7 @@ impl Write for StageWriter<'_> {
 
 struct Export {
     stage: File,
+    timeline: audio::Timeline,
     files: Vec<Member>,
     incidents: Vec<incidents::Slot>,
     failed_times: Vec<(PathBuf, FileTime)>,
@@ -819,6 +827,7 @@ impl Export {
     fn new() -> io::Result<Self> {
         Ok(Self {
             stage: Prepared::spill_file()?,
+            timeline: audio::Timeline::default(),
             files: Vec::new(),
             incidents: Vec::new(),
             failed_times: Vec::new(),
@@ -886,17 +895,18 @@ impl Export {
                 });
             }
             let start_cache = cache.as_ref().map(|c| (c.output_len, c.output_sha, c.output_crc));
+            let timeline = audio::include(name).then_some(&mut self.timeline);
             let member = Member::prepare(&mut self.stage, relative.clone(), Some((src.clone(), identity)), &mut time, |out, time| {
                 if let Some(c) = cache {
                     time.input = c.input_len;
-                    io::copy(&mut c.file.take(c.output_len), out)?;
+                    io::copy(&mut c.file.take(c.output_len), &mut audio::Tap::new(out, timeline))?;
                     Ok(())
                 } else if let Some(len) = raw_len {
                     // Exact binary bytes, bounded even if the slot is extended.
                     // A changed identity fails the whole snapshot in check_source.
                     render_reader(TimedReader(time, file).take(len), name, fmt, out)
                 } else {
-                    render_reader(TimedReader(time, file), name, fmt, out)
+                    render_tapped(TimedReader(time, file), name, fmt, out, timeline)
                 }
             })?;
             if raw_len.is_some_and(|len| member.len != len) { return Err(bad()); }
@@ -1157,7 +1167,7 @@ fn usb_log(src: &Path, name: &str) -> io::Result<(Vec<u8>, FileTime)> {
 // Only names from the collector's vocabulary may appear in diagnostics. Spools
 // and old segments can contain arbitrary filenames; give those an opaque ordinal.
 fn trace_name(relative: &Path, index: usize) -> String {
-    if incidents::safe_label(relative) {
+    if relative == Path::new("audio-timeline.txt") || incidents::safe_label(relative) {
         return relative.to_string_lossy().into_owned();
     }
     let digits = |v: &str, min, max| (min..=max).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit());
@@ -1248,6 +1258,9 @@ fn write_payload(exp: &mut Export, base: &Path, upper: Option<u64>, trace: &mut 
     }
     incidents::stage(base, exp)?;
     let log_files = exp.files.len();
+    if let Some(text) = exp.timeline.render() {
+        exp.generated("audio-timeline.txt", text.as_bytes())?;
+    }
     let mut usb_logs = 0;
     for (src, name) in [
         (
@@ -1452,6 +1465,10 @@ fn archive(usb: &Usb, block_io: Option<&BlockIo>, always: bool, session: bool, s
     }
     exp.generated("collect-trace.txt", trace.as_bytes())?;
     exp.generated("REPORT.txt", report.as_bytes())?;
+    // Preserve a numeric breadcrumb for a later sysinfo-only retry as well.
+    let audio = exp.files.iter().any(|m| m.relative == Path::new("audio-timeline.txt"));
+    trace.push_str(&format!("PAYLOAD incidents={} audio={} unsafe={}\n",
+        exp.incidents.len(), u8::from(audio), exp.unsafe_files));
     let published = usb.publish(&mut exp, started, trace)?;
     let hash = hex_sha(&published.sha);
     let reverify = if published.cold { "cold" } else { "cached" };

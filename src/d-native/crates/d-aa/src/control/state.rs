@@ -123,6 +123,18 @@ impl Sample<'_> {
                 _ => UNKNOWN,
             },
             Ac => measured(s[w::AC], 0, 1),
+            MaxAc => {
+                let (ac, intake, fan) = (s[w::AC], s[w::RECIRCULATION], s[w::FAN]);
+                if self.limits.steps & super::catalog::MAX_AC_SESSION == 0
+                    || !matches!(ac, 0 | 1)
+                    || !matches!(intake, 0 | 1)
+                    || !(0..=8).contains(&fan)
+                {
+                    UNKNOWN
+                } else {
+                    i32::from((ac, intake, fan) == (1, 1, 8))
+                }
+            }
             Auto => measured(s[w::AUTO], 0, 1),
             Recirculation => measured(s[w::RECIRCULATION], 0, 1),
             Dual => measured(s[w::SYNC], 0, 1),
@@ -250,6 +262,14 @@ impl Sample<'_> {
             if missing_cooling || self.level(pair) < 0 {
                 mask &= !pair.mask();
             }
+        }
+        // The optional MAX A/C button composes three existing writes. Never
+        // enable it when any input or the state of front defrost is unknown.
+        if self.level(MaxAc) >= 0 && s[w::FRONT_DEFROST] == 0 && s[w::FAN] > 0
+            && self.permitted(ops::AC_TOGGLE) && self.permitted(ops::SET_FAN)
+            && self.permitted(ops::RECIRCULATION_TOGGLE)
+        {
+            mask |= MaxAc.mask();
         }
         mask
     }

@@ -1,16 +1,17 @@
 {
-  "versionCode": 75,
-  "versionName": "1.0.2-r7",
-  "apk_sha256": "20171f000db8688d6bde4bdc94ed16022cb7db711f4cd978e65e2d6bf7fb8a8e",
+  "versionCode": 80,
+  "versionName": "1.0.3-r4",
+  "apk_sha256": "3fedf153d665f59b4d3d3812fc524f728fedaed6e36544f6abd88037a3e9ada8",
   "cert_sha256": "1a2109b399ae89337f581b4f887481a093d1eb5ad8045334d4b05ffae73e4792",
   "compared_members_sha256": {
-    "AndroidManifest.xml": "d039714de3d2928aea5c703f78f7805f382bdcb1189d29edf593b8064c3ed671",
+    "AndroidManifest.xml": "8d462cdbac6e92636815fff9e3c8814deb939d3ba48332f24c73576107f0aca3",
     "res/drawable-mdpi-v4/ic_launcher.png": "fcdfb70b44d132a825ad6185f06ed8c5de057267ef8c099eeb4c28b6289d05ac",
     "res/drawable-hdpi-v4/ic_launcher.png": "f7f9bf4e44c8dd040ca82c41642d78bd6e49ef5124c5e1ac28fdad34ce82bbb6",
     "res/drawable-xhdpi-v4/ic_launcher.png": "69852a0f0070369864d87014a0112aae5f2950510bff080fb9776aa68b128bb3",
     "res/drawable-xxhdpi-v4/ic_launcher.png": "cf885e328ad6c26e84377d21e06d801df62440ed0f256ce4b7c631099a18fc7b",
-    "resources.arsc": "8908a45493211a96dc9e5cc11729d74b0eede68b9b9b58faf17664725e6b142c",
-    "classes.dex": "f6563af37c1c2562cd2fc2d818af7bebe9a0be4e4afc631f94e5af6ba9270912"
+    "res/raw/ioniq5.glb": "ac137a4687945b5bdd48217f66d3c88ffd423a980679690f9fdd7589522cbc8a",
+    "resources.arsc": "1ff3d172779fb6a75b1840fdf56dc15a777827f80f7ea900e565c383a1838fa0",
+    "classes.dex": "0ca61fc59639276f1ac3fa5b7d551b1befc2f84d84c3ba2adffa306c5b7e4544"
   },
   "tools_sha256": {
     "android_api18_jar": "81b6071e701c383c6cc886d2a1d7502752ccf9c7cd60beae76820df758ce0316",

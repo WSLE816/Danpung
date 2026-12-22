@@ -32,7 +32,7 @@ fn accessories<'a, 'b>(doc: &'b Decoded<'a>) -> Option<&'b [Decoded<'a>]> {
 
 #[test]
 fn standard_and_ultra_keep_full_catalog_bytes_and_style() -> Result<(), CodecErr> {
-    for kind in [Catalog::Standard, Catalog::Ultra] {
+    for kind in [Catalog::Standard, Catalog::Ultra, Catalog::UltraDemo] {
         let original = kind.bytes();
         let mut bytes = vec![0u8; original.len()];
         assert_eq!(
@@ -67,9 +67,20 @@ fn standard_and_ultra_keep_full_catalog_bytes_and_style() -> Result<(), CodecErr
                     Some(Decoded::Ascii("5Seater"))
                 ));
             }
-            Catalog::Ultra => {
-                assert_eq!(original.len(), 14_480);
-                assert!(matches!(style.get("version"), Some(Decoded::Ascii("1.1"))));
+            Catalog::Ultra | Catalog::UltraDemo => {
+                let demo = kind == Catalog::UltraDemo;
+                let resources = entry(children(style, "services"), 776);
+                assert_eq!(resources.is_some(), demo);
+                let page = entry(items, 1280).ok_or(CodecErr::Unsupported)?;
+                assert_eq!(entry(children(page, "services"), 1313).is_some(), demo);
+                if demo {
+                    let images = resources.ok_or(CodecErr::Unsupported)?;
+                    assert!(entry(children(images, "controls"), 778).is_some());
+                    assert!(matches!(style.get("version"), Some(Decoded::Ascii("1.2"))));
+                } else {
+                    assert_eq!(original.len(), 14_480);
+                    assert!(matches!(style.get("version"), Some(Decoded::Ascii("1.1"))));
+                }
                 for id in 770..=772 {
                     assert!(matches!(
                         entry(chars, id)
@@ -91,7 +102,7 @@ fn trim_filters_each_group_and_changes_only_its_steps() -> Result<(), CodecErr> 
         515, 516, 517, 518, 532, 563, 566, 523, 527, 529, 537, 540, 544, 548, 558, 1025, 1029, 570,
         1033, 1037, 1041, 1045,
     ];
-    for kind in [Catalog::Standard, Catalog::Ultra] {
+    for kind in [Catalog::Standard, Catalog::Ultra, Catalog::UltraDemo] {
         let mut bytes = vec![0u8; kind.bytes().len()];
         for (bit, id) in groups.iter().copied().enumerate() {
             for high_step in [false, true] {

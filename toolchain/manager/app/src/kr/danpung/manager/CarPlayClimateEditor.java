@@ -29,6 +29,8 @@ final class CarPlayClimateEditor {
     private final Button apply, reload;
     private int saved = CpClimateLayout.DEFAULT, draft = saved, detected = -1;
     private boolean dirty, ready;
+    private final Button suggest;
+    private final TextView threshold;
 
     CarPlayClimateEditor(final MainActivity host, LinearLayout page, boolean compact) {
         this.host = host;
@@ -46,6 +48,22 @@ final class CarPlayClimateEditor {
         host.note(presetsCard, t("표시할 공조 기능을 선택하세요. 위치는 iPhone이 정하며, 미탐지 항목도 선택할 수 있고 정상 작동이 확인되면 탐지됨으로 기록됩니다.", "Select climate controls. The iPhone sets their positions. You can select unverified controls. They are marked as detected once they work."));
         state = host.text("", compact ? 13 : 14);
         presetsCard.addView(state);
+        threshold = host.text("", 12);
+        presetsCard.addView(threshold);
+        host.note(presetsCard, t("스마트 시트는 열선과 통풍을, 스마트 핸들은 핸들 열선과 MAX A/C를 한 칸으로 묶습니다. 스마트와 고정 중 나중에 선택한 쪽으로 교체됩니다.",
+                "Smart seats combine heat and ventilation. Smart wheel combines wheel heat and MAX A/C. Choosing a fixed or smart option replaces the other in your draft."));
+        suggest = host.plainButton(t("내 차량에 맞게 구성", "Match my car"), new View.OnClickListener() {
+            public void onClick(View v) {
+                if (!ready) return;
+                host.titledDialog(t("확인된 장비로 초안 만들기", "Draft from confirmed equipment"))
+                        .setItems(MainActivity.climateDraftNames(), new android.content.DialogInterface.OnClickListener() {
+                            public void onClick(android.content.DialogInterface dialog, int style) {
+                                if (ready) change(CpClimateLayout.suggested(style, detected));
+                            }
+                        }).setNegativeButton(t("취소", "Cancel"), null).show();
+            }
+        });
+        presetsCard.addView(suggest, host.weighted(48, true));
         host.subHeading(presetsCard, t("추천 프리셋", "Presets"));
         for (int i = 0; i < MASKS.length; i++) presets.add(preset(NAMES[i], MASKS[i]));
         presetsCard.addView(host.adaptiveButtons(presets, host.presetColumns(), 48));
@@ -68,7 +86,7 @@ final class CarPlayClimateEditor {
                 if (CpClimateLayout.group(i) != group) continue;
                 final int bit = 1 << i;
                 choices[i] = host.plainButton("", new View.OnClickListener() {
-                    public void onClick(View v) { if (ready) change(draft ^ bit); }
+                    public void onClick(View v) { if (ready) change(CpClimateLayout.toggle(draft, bit)); }
                 });
                 options.add(choices[i]);
             }
@@ -138,6 +156,7 @@ final class CarPlayClimateEditor {
 
     void restoreDraft(CarPlayClimateEditor old) {
         if (old == null) return;
+        status = old.status;
         draft = old.draft;
         saved = old.saved;
         dirty = old.dirty;
@@ -155,6 +174,8 @@ final class CarPlayClimateEditor {
     }
 
     private void render() {
+        threshold.setText(MainActivity.smartClimateNote(status));
+        suggest.setEnabled(ready);
         updateOpenLabel();
         int detEquip = CpClimateLayout.detectedIn(draft, detected);
         int undetEquip = CpClimateLayout.undetectedIn(draft, detected);
@@ -166,6 +187,8 @@ final class CarPlayClimateEditor {
             boolean equippedOption = (CpClimateLayout.EQUIPMENT & bit) != 0;
             boolean isDetected = equippedOption && detected >= 0 && (detected & bit) != 0;
             String hint = !equippedOption ? t("기본", "Default") : (isDetected ? t("탐지됨", "Detected") : t("미탐지", "Unverified"));
+            if ((bit & CpClimateLayout.SMART) != 0) hint = bit == CpClimateLayout.SMART_WHEEL
+                    ? t("열선 ↔ MAX A/C", "Heat ↔ MAX A/C") : t("열선 ↔ 통풍", "Heat ↔ Cool");
             String label = UiText.label(CpClimateLayout.LABELS[i]);
             choices[i].setEnabled(ready);
             host.chipLabel(choices[i], label, hint, selected);

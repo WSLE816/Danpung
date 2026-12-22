@@ -151,6 +151,14 @@ public final class DanpungMainOwner {
         } catch (Throwable unavailable) { return false; }
     }
 
+    static boolean arrivalFocus(int role, long now) {
+        if (role == AA && aaFinishing()) return true;
+        String token = SystemProperties.get(ARRIVAL, "");
+        Receipt owner = parse(token, now);
+        return owner != null && owner.role == role && arrivalOwner(role, token, now)
+                && now - owner.stamp <= DanpungApproach.LIMIT_MS + DanpungApproach.SHOW_MS + 500L;
+    }
+
     static void cancelArrival(String token) {
         try {
             if (token != null && token.equals(SystemProperties.get(ARRIVAL, "")))

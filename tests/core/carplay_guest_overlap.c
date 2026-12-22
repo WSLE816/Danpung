@@ -191,6 +191,92 @@ static int overlap(void *core,const struct DCarPlayCtxV2 *ctx,int stale) {
     return 0;
 }
 
+/* The real Bionic semaphore and the candidate's registered JNI entry point. */
+static int panel(int op,int generation) {
+    int (*signal)(void*,void*,int,int)=fn_cp[16];
+    return signal(&env,&cp_class,op,generation);
+}
+static void *panel_wait(void *unused) {
+    (void)unused;
+    return (void *)(unsigned)panel(1,0);
+}
+
+static int panel_events(const struct DCarPlayCtxV2 *ctx) {
+    void *util=dlopen("libCarPlayCoreUtils.so",0), *libc=dlopen("libc.so",0);
+    if(!util||!libc||!write_page("danpung-screen.state",7)) return 201;
+    int (*spawn)(unsigned*,const void*,void*(*)(void*),void*)=dlsym(libc,"pthread_create");
+    int (*join)(unsigned,void**)=dlsym(libc,"pthread_join");
+    struct guest_cf cf={0};
+    cf.get=dlsym(util,"CFDictionaryGetValue");cf.copy=dlsym(util,"CFDictionaryCreateMutableCopy");
+    cf.release=dlsym(util,"CFRelease");
+    if(!spawn||!join||!cf.get||!cf.copy||!cf.release)return 202;
+    unsigned thread;
+    void *woke=0;
+    if(panel(0,0)!=0||spawn(&thread,0,panel_wait,0))return 203;
+    /* QUIET becomes false when the reader arms, before a permit exists. */
+    for(int i=0;i<500 && panel(4,0);++i)usleep(1000);
+    if(panel(4,0)||panel(2,0)||join(thread,&woke)||(unsigned)woke!=1)return 204;
+    for(int i=0;i<300;++i) if(panel(2,0))return 205;
+    if(panel(5,0)!=1||panel(1,0)!=1||panel(0,0)!=0||panel(4,0)!=1||panel(5,0))return 206;
+    /* Both completion orders, then revoked, split, S1 and wired. No actual
+       phone or private frame contents are required for this transport fixture. */
+    for(int run=0;run<6;++run) {
+        int gen=run+1;
+        unsigned session[512]={0},screen[20]={0};
+        session[128/4]=2;
+        session[0x3e4/4]=run==5 ? 0 : 1;
+        screen[56/4]=4;
+        if(!policy(run==4 ? 1 : 2,0)) return 207;
+        event(ctx,D_CP_LINK_BEGIN,session,0);
+        event(ctx,D_CP_LINK_OFFER,session,0);
+        event(ctx,D_CP_LINK_BIND,session,(int)screen);
+        Cf info=load_fixture(ctx,&cf,run==3 ? "guest-compact.bplist" : "guest-stock.bplist");
+        Cf offer=load_fixture(ctx,&cf,"guest-offer.bplist");
+        if(!info||!offer)return 208;
+        Cf reply=cf.copy(0,0,offer);
+        if(!reply)return 209;
+        panel(0,0);
+        if(run==0)ctx->ops.info(ctx,info,session);
+        else ctx->ops.setup(ctx,offer,(void*)reply,session);
+        if(panel(3,gen)!=0 || panel(0,0)!=2) return 210;
+        /* No grant exists after SETUP alone. A policy downgrade then has
+           nothing to restore and must not schedule an owner query. */
+        if(run==2 && (!policy(2,-1)||panel(0,0)!=0))return 211;
+        if(run==0)ctx->ops.setup(ctx,offer,(void*)reply,session);
+        else ctx->ops.info(ctx,info,session);
+        if(panel(3,gen)!=0 || panel(0,0)!=(run<2 ? 3 : 2)) return 212;
+        event(ctx,D_CP_LINK_FRAME,screen,-1);
+        /* Decoder setup, empty and unrelated frames are not a first picture. */
+        screen[60/4]=1;
+        event(ctx,D_CP_LINK_FRAME,screen,0);
+        screen[60/4]=0;
+        screen[56/4]=0;
+        event(ctx,D_CP_LINK_FRAME,screen,0);
+        screen[56/4]=4;
+        unsigned other_display[20]={0};
+        other_display[56/4]=4;
+        event(ctx,D_CP_LINK_FRAME,other_display,0);
+        if(panel(0,0)!=0 || panel(3,gen))return 213;
+        for(int i=0;i<128;++i)event(ctx,D_CP_LINK_FRAME,screen,0);
+        if(panel(0,0)!=1 || panel(3,gen)!=(run<2) || panel(3,gen-1) || panel(3,gen+1))return 214+run;
+        for(int i=0;i<256;++i)event(ctx,D_CP_LINK_FRAME,screen,0);
+        if(panel(0,0)!=0)return 220;
+        if(run==0 && (!policy(2,-1)||!panel(0,0)||panel(3,gen)))return 221;
+        if(run==1) {
+            ctx->ops.setup(ctx,offer,(void*)reply,session);
+            if(panel(0,0)!=2 || !panel(3,gen))return 224;
+            if(rename("danpung-screen.state","retired.page"))return 225;
+            event(ctx,D_CP_LINK_OFFER,session,0);
+            if(!write_page("danpung-screen.state",8))return 226;
+        } else event(ctx,D_CP_LINK_RESULT,session,-6722);
+        if(panel(0,0)!=1||panel(3,gen))return 222;
+        event(ctx,D_CP_LINK_FINAL,session,0);
+        if(panel(3,gen))return 223;
+        cf.release(reply);cf.release(info);cf.release(offer);
+    }
+    return 0;
+}
+
 static int revoked(const struct DCarPlayCtxV2 *ctx) {
     void *util=dlopen("libCarPlayCoreUtils.so",0);
     if(!util) return 120;
@@ -339,7 +425,8 @@ static int view_areas(const struct DCarPlayCtxV2 *ctx) {
             }
             ++mismatches;
         }
-        if(areas && (cf.count(areas)!=1 || numeric(ctx,&cf,cf.at(areas,0),"viewAreaStatusBarEdge")!=(dock==2?2:1)))return 198;
+        int edge=(effective==2 || dock==2)?2:1;
+        if(areas && (cf.count(areas)!=1 || numeric(ctx,&cf,cf.at(areas,0),"viewAreaStatusBarEdge")!=edge))return 198;
         Cf main=cf.at(displays,0);
         if(numeric(ctx,&cf,main,"widthPixels")!=((compact||geometry==3)?1280:1920))return 201;
         if(effective==2) {
@@ -395,6 +482,7 @@ int guest_main(int argc,const char **argv) {
     if(!strcmp(argv[1],"arm-queue-expiry"))return queue_case(a->ctx,1);
     if(!strcmp(argv[1],"arm-f08-numeric"))return numeric_history(core,a->ctx);
     if(!strcmp(argv[1],"arm-layout-latch"))return session_layout(a->ctx);
+    if(!strcmp(argv[1],"arm-panel-events"))return panel_events(a->ctx);
     if(!strcmp(argv[1],"arm-overlap"))return overlap(core,a->ctx,0);
     if(!strcmp(argv[1],"arm-stale-leaf"))return overlap(core,a->ctx,1);
     if(!strcmp(argv[1],"arm-caps-revoked"))return revoked(a->ctx);

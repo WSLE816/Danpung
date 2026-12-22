@@ -183,6 +183,20 @@ pub(crate) fn app_guard_clean(args: &[String]) -> i32 {
 pub fn run(args: &[String]) -> i32 {
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
+        // Read-only even on failure. Never initialize log folders, recover settings
+        // or enter the job dispatcher for a parked vehicle-app preview.
+        ["demo-guard", rest @ ..] => {
+            let allowed = rest.is_empty()
+                && crate::sys::process::uid() == 0
+                && !boot().is_empty()
+                && tier() != "unsupported";
+            if let Some(session) = allowed.then(settings::demo_guard).flatten() {
+                replyln!("demo_guard=1\ndemo_session={session}");
+                return 0;
+            }
+            replyln!("demo_guard=0");
+            return 1;
+        }
         ["job", rest @ ..]
             if matches!(
                 *rest,
@@ -213,7 +227,10 @@ pub fn run(args: &[String]) -> i32 {
                 return refuse("알 수 없는 표시입니다.");
             }
         }
-        ["nav-list" | "nav-scan" | "nav-off" | "nav-edit"]
+        ["backup-list" | "backup-save" | "backup-undo-preview", _]
+        | ["backup-preview" | "backup-undo" | "climate-layout", _, _]
+        | ["backup-restore", _, _, _]
+        | ["nav-list" | "nav-scan" | "nav-off" | "nav-edit"]
         | ["nav-set", _, _]
         | ["nav-export" | "nav-delete", _, _, _]
         | ["nav-save", _, _, _, _]
@@ -260,7 +277,7 @@ pub fn run(args: &[String]) -> i32 {
     if action == "pattern" && !matches!(params, [case] if pattern::valid(case)) {
         return 1;
     }
-    let needs_lock = explicit_job
+    let needs_lock = action.starts_with("backup-") || explicit_job
         || matches!(
             action,
             "start"

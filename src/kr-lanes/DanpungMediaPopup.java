@@ -52,6 +52,7 @@ public final class DanpungMediaPopup implements Runnable {
     private String title, lastNonEmptyTitle, deferredKeyTitle, player;
     private long duration, pendingDuration, pendingAt, position, stamp, endResetAt;
     private long preResetPlayed, preResetAt, rewindKeyAt;
+    private long deferredAutoAt;
     /** Last screen/pad release, stored lock-free by the touch entry points. */
     private volatile long touchAt;
     /** touchAt value already consumed or expired under the monitor (monitor-only). */
@@ -71,6 +72,7 @@ public final class DanpungMediaPopup implements Runnable {
         title = lastNonEmptyTitle = deferredKeyTitle = player = null;
         duration = pendingDuration = pendingAt = endResetAt = -1;
         preResetPlayed = preResetAt = rewindKeyAt = -1;
+        deferredAutoAt = -1;
         touchAt = -1;
         touchUsed = -1;
         position = stamp = 0;
@@ -601,7 +603,21 @@ public final class DanpungMediaPopup implements Runnable {
         long rstMs = resetAge(now);
         int tlen = next == null ? 0 : Math.min(512, next.length());
         int kind = change(next, length, manual, active, now);
+        // Reconsider only the newest title, on a fresh OEM delivery while
+        // the same source is active. Never start a thread, issue a cluster
+        // write or reuse a queued title after a manual action or source loss.
+        if (changed || !active || manual || !auto || kind == KEY || count > 0
+                || now < deferredAutoAt || now - deferredAutoAt > KEY_MS) deferredAutoAt = -1;
+        boolean pending = deferredAutoAt >= 0 && kind == 0 && next != null && next.length() != 0;
+        if (pending) kind = AUTO;
         boolean input = enabled(kind, auto);
+        if (input && kind != KEY && !manual && option("persist.danpung.nav.focus")
+                && DanpungStandard.mediaFocus(src, now)) {
+            if (!pending) deferredAutoAt = now;
+            input = false;
+        } else if (input) {
+            deferredAutoAt = -1;
+        }
         trace(src, raw, HOOK_DECIDE, changed, active, state, flags, keyMs, touchMs,
                 posMs, durMs, remMs, rstMs, tlen, kind, rule, why, input, auto, changed || kind != 0);
         return input;
@@ -609,6 +625,7 @@ public final class DanpungMediaPopup implements Runnable {
 
     private synchronized void observeKey(int src, boolean prev) {
         long now = SystemClock.elapsedRealtime();
+        deferredAutoAt = -1;
         key(prev, now);
         long posMs = snapshotPos(now);
         long durMs = snapshotDur();

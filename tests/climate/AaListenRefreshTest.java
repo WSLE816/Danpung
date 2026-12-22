@@ -24,13 +24,17 @@ public final class AaListenRefreshTest {
     private static final Class<DanpungCarControl> CC = DanpungCarControl.class;
     private static final class Car implements AaClimateBridgeFixture.Daemon {
         final int[] state = {0,45,3,1,0,0,0,1,47,0,0,0,0,1,1,0,0,0xfe000,0,-1,-1,0,12,0x3f19,0,1};
-        boolean down;
+        boolean down, smart;
         int reads, writes;
         public int[] reply(int op, int expected) {
             if (op != 0) {
                 writes++;
-                if (op != 27 || down || (expected >>> 8) != state[13]) return null;
-                state[13] = expected & 255;
+                if (down) return null;
+                if (op == 27 && (expected >>> 8) == state[13]) state[13] = expected & 255;
+                else if (smart && op == 11 && expected == state[9]) state[9] ^= 1;
+                else if (smart && op == 14 && expected == state[12]) state[12] ^= 1;
+                else if (smart && op == 22 && (expected >>> 8) == state[2]) state[2] = expected & 255;
+                else return null;
                 int[] reply = state.clone();
                 reply[0] = 1;
                 return reply;
@@ -58,8 +62,10 @@ public final class AaListenRefreshTest {
     }
 
     private static DanpungCarControl session(Car car, Activity activity) throws Exception {
-        int[] spec = DanpungCcProto.parseLayout(SPEC);
+        int[] spec = DanpungCcProto.parseLayout(car.smart ? SPEC.replace("STEER_HEAT", "SMART_WHEEL") : SPEC);
         int[] seed = car.state.clone();
+        if (car.smart) seed[17] |= (1 << 25) | (1 << 26);
+        check(DanpungCcProto.selectSmartWheel(spec, seed) == car.smart, "initial preference");
         int[] session = kr.danpung.dnative.DAaBridge.controlSession(spec, seed, 18);
         check(session != null && session.length == 4, "discovery session");
         String name = DanpungCcProto.name(spec, session[DanpungCarControl.SESSION_VENT],
@@ -258,6 +264,54 @@ public final class AaListenRefreshTest {
         field("current").set(null, null);
     }
 
+    private static byte[] maxAc(int value) {
+        byte[] data = request(DanpungCcProto.PAIR_MAX_AC);
+        byte[] message = Arrays.copyOf(data,data.length + 4);
+        message[1] = 1;
+        message[data.length] = 18;
+        message[data.length + 1] = 2;
+        message[data.length + 2] = 24;
+        message[data.length + 3] = (byte)value;
+        return message;
+    }
+
+    private static void pump(DanpungCarControl c,int n) throws Exception {
+        for (int i=0;i<n;i++) {
+            SystemClock.testElapsed += 150;
+            invoke(c,"car",null);
+        }
+    }
+
+    private static void smart(Car car, Activity activity) throws Exception {
+        car.smart = true;
+        car.state[2] = 3;
+        car.state[9] = car.state[12] = 0;
+        car.state[17] |= 1 << 14;
+        int start = car.writes;
+        DanpungCarControl c = session(car,activity);
+        listen(c,DanpungCcProto.PAIR_MAX_AC);
+        c.sent.clear();
+        invoke(c,"message",maxAc(1));
+        pump(c,5);
+        check(car.writes==start+3 && DanpungCarControl.maxState(car.state)==56 && count(c,2)==1,
+                "smart MAX A/C on confirms each of three writes");
+        invoke(c,"message",maxAc(0));
+        pump(c,5);
+        check(car.writes==start+6 && DanpungCarControl.maxState(car.state)==3 && count(c,2)==2,
+                "smart MAX A/C off restores prior values");
+        invoke(c,"message",maxAc(1));
+        pump(c,1);
+        car.state[2]=4;
+        pump(c,5);
+        check(car.writes==start+7 && car.state[2]==4 && car.state[12]==0,
+                "a physical fan operation stops the remaining steps");
+        car.state[DanpungAaClimateClient.FRONT_DEFROST]=1;
+        invoke(c,"message",maxAc(1));
+        pump(c,5);
+        check(car.writes==start+7,"no smart operations while front defrost active");
+        field("current").set(null,null);
+    }
+
     private static void negotiation(Car car, Activity activity) throws Exception {
         SystemClock.testElapsed += 1000;
         SmartSeatSessionTest.installWindowsRename();
@@ -337,6 +391,7 @@ public final class AaListenRefreshTest {
             safety(car, activity);
             negotiation(car, activity);
             directions(car, activity);
+            smart(car, activity);
             System.out.println("AA refresh, bounded retries, read failure, one-connection pause and directions passed");
         } finally {
             SystemProperties.set(DanpungCarControl.KEY, active);

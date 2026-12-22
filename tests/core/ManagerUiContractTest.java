@@ -75,6 +75,7 @@ public final class ManagerUiContractTest {
         final List<String> requests = new ArrayList<>();
         String climate = "off", theme = "off", job = "none", kind = "collect";
         String stability = "on";
+        boolean projectionClimate = true;
         String cpProbe;
         String release = "build=0.9.7-r4";
         String seatData = "", integrityData = "", connectionData = "", cpLive = "unknown", cpView = "";
@@ -94,13 +95,15 @@ public final class ManagerUiContractTest {
                 requests.add(action);
                 if ("ui-state".equals(action)) return response(release + "\njob=" + job
                         + "\njob_kind=" + kind + "\nunsaved=1\npattern_tools=1\nd_off=none\nd_fused=none"
-                        + "\naa_climate=on\naa_seat_c=" + seatC + (lightTest[0] ? "\nlight_test=on" : "")
+                        + "\nprojection_climate=" + (projectionClimate ? "on" : "off")
+                        + "\naa_climate=" + (projectionClimate ? "on" : "off") + "\naa_seat_c=" + seatC + (lightTest[0] ? "\nlight_test=on" : "")
                         + "\ndev_mode=" + (dev ? "1" : "0") + "\ncp_climate=" + climate + "\ncp_theme=" + theme
                         + (stability == null ? "" : "\ncp_stability=" + stability)
                         + "\ncp_mode_live=" + cpLive + "\ncp_view=" + cpView
                         + (cpProbe == null ? "" : "\ncp_probe=" + cpProbe)
                         + "\ncp_theme_state=" + (guarded ? "guarded" : "ready")
                         + "\ncp_climate_state=" + (guarded ? "guarded" : "idle"));
+                if (action.startsWith("set projection_climate ")) projectionClimate = action.endsWith(" on");
                 if (action.startsWith("set aa_seat_c ")) seatC = Integer.parseInt(action.substring("set aa_seat_c ".length()));
                 if (action.startsWith("set ")) return response("");
                 if (action.startsWith("light-test ")) {
@@ -184,11 +187,46 @@ public final class ManagerUiContractTest {
         f.tab("CarPlay");
     }
 
+    private static void projectionClimate(int width, boolean dev) throws Exception {
+        String master = "AA 공조 · CarPlay 공조 및 테마(S2)";
+        String split = "분할 화면 공조 강제 요청";
+        String demo = "차량 앱 · 아이오닉 5 테크 데모";
+        try (Fixture f = new Fixture(width, dev, "none")) {
+            f.tab("공통 설정");
+            one(f.root(), master + " 켜짐");
+            f.expectCommand(master, "set projection_climate off");
+            one(f.root(), master + " 꺼짐");
+            check(!one(f.root(), "외기 전환 기준 1도 증가").isEnabled(), "disabled threshold");
+            f.tab("Android Auto");
+            check(!one(f.root(), split).isEnabled() && matching(f.root(), master).isEmpty(), "split respects General");
+            f.tab("CarPlay");
+            check(matching(f.root(), master).isEmpty(), "no duplicate master");
+            if (width == 1920) check(!one(f.root(), demo).isEnabled(), "disabled S2 demo");
+            f.tab("공통 설정");
+            f.expectCommand(master, "set projection_climate on");
+            check(one(f.root(), "외기 전환 기준 1도 증가").isEnabled(), "restored threshold");
+            f.tab("Android Auto");
+            check(one(f.root(), split).isEnabled(), "restored split switch");
+            f.tab("CarPlay");
+            if (width == 1920) check(one(f.root(), demo).isEnabled(), "restored S2 demo");
+        }
+    }
+
     private static void modeControls(int width) throws Exception {
-        String[] devOnly = {"독 · 상태바 위치", "최대 프레임레이트"};
+        String[] devOnly = {"S0·S1 독 · 상태바 위치", "최대 프레임레이트"};
         try (Fixture f = new Fixture(width, false, "none")) {
             f.tab("공통 설정");
             one(f.root(), "화면 테마");
+            check(matching(f.root(), "복귀 시 이전 재생 상태 유지").isEmpty(), "developer music setting visible outside dev");
+            f.expectCommand("길안내 집중 모드","set nav_focus on");
+            check(!containsText(f.root(), "계절별 공조") && !containsText(f.root(), "외기 온도에 따른 공조 배치"),
+                    "retired seasonal layouts");
+            one(f.root(), "외기 전환 기준 1도 증가");
+            f.tab("Android Auto");
+            check(!containsText(f.root(), "외기 전환 기준"), "threshold must only be edited in General");
+            f.expectCommand("분할 화면 공조 강제 요청", "set aa_split_cc on");
+            one(f.root(), "분할 화면 밀도 (DPI)");
+            f.tab("공통 설정");
             check(matching(f.root(), "10초마다 주간·야간 전환").isEmpty(), "light test visible outside development mode");
             f.expectCommand("라이트", "set cp_appearance light");
             f.expectCommand("다크", "set cp_appearance dark");
@@ -272,6 +310,7 @@ public final class ManagerUiContractTest {
             check(matching(f.root(), "개발용").size() >= 2, "missing diagnostic badges");
             f.tab("공통 설정");
             one(f.root(), "화면 테마");
+            f.expectCommand("복귀 시 이전 재생 상태 유지", "set music_resume on");
             f.expectCommand("10초마다 주간·야간 전환", "light-test on");
             f.tab("CarPlay");
             f.tab("공통 설정");
@@ -559,12 +598,12 @@ public final class ManagerUiContractTest {
             check(f.requests.equals(Arrays.asList("ui-state", "ui-state")), "queued recording start ran");
             check(!one(f.root(), "시작").isEnabled(), "conflicting control after discovery");
 
-            f.tab("Android Auto");
+            f.tab("공통 설정");
             Handler.delayed.remove(0).task.run();
-            TextView step = one(f.root(), "스마트 시트 외기 기준 1도 증가");
+            TextView step = one(f.root(), "외기 전환 기준 1도 증가");
             check(step.isEnabled(), "draft edit during job-status");
             step.performClick();
-            TextView apply = one(f.root(), "적용");
+            TextView apply = one(f.root(), "기준 적용");
             check(apply.isEnabled(), "draft Apply during job-status");
             apply.performClick();
             check(!apply.isEnabled(), "duplicate Apply while waiting");
@@ -573,7 +612,7 @@ public final class ManagerUiContractTest {
             Handler.deliverReply();
             check(f.requests.equals(Arrays.asList("ui-state", "ui-state", "job-status", "set aa_seat_c 19", "ui-state")),
                     "overlapping read/write request order " + f.requests);
-            one(f.root(), "스마트 시트 외기 기준: 19 °C");
+            one(f.root(), "외기 전환 기준  · 19 °C");
             check(step.isEnabled() && !apply.isEnabled(), "saved draft state");
             check(Handler.delayed.size() == 1, "lost polling after Apply");
         }
@@ -667,7 +706,7 @@ public final class ManagerUiContractTest {
         }
     }
 
-    private static final String PREVIEW = "\naa_stock_lanes=estimate\narrival_hold=on\nnav_filter=on\nnav_slot=2"
+    private static final String PREVIEW = "\nnav_focus=on\naa_split_cc=off\naa_stock_lanes=estimate\narrival_hold=on\nnav_filter=on\nnav_slot=2"
             + "\nnav_preview=1,8,40,1000,100,1500,12000,1,30,1,-120,80,0";
 
     private static GuidanceDiagram illustration(View root) {
@@ -730,22 +769,22 @@ public final class ManagerUiContractTest {
             check(!DanpungColors.light, "unknown boot mode must keep the old night palette");
             android.app.AlertDialog first = android.app.AlertDialog.last;
             check(first != null && first.isShowing(), "notice at launch");
-            one(first.content, "터널 정체").performClick();
+            one(first.content, "길안내 집중").performClick();
             GuidanceDiagram waiting = illustration(first.content);
             check(waiting.getContentDescription().toString().contains("설정을 확인"), "no made-up setting before read");
             f.release += PREVIEW + "\ntunnel_guide=on\ncp_appearance=dark";
             f.refresh();
-            diagram(first.content, "350 m");
+            diagram(first.content, "길안내 유지");
             int before = f.requests.size();
             theme(f, android.content.res.Configuration.UI_MODE_NIGHT_NO | 3);
             android.app.AlertDialog light = android.app.AlertDialog.last;
             check(DanpungColors.light && DanpungColors.BG != dark && !first.isShowing()
                     && light != first && light.isShowing(), "daytime rebuilds visible notice");
             check(f.activity.selectedTheme == android.R.style.Theme_Holo_Light_NoActionBar_Fullscreen, "day theme");
-            diagram(light.content, "0 km/h");
-            diagram(light.content, "350 m");
-            one(light.content, "저속 도착").performClick();
-            diagram(light.content, "도착");
+            diagram(light.content, "직접 넘김");
+            diagram(light.content, "길안내 유지");
+            one(light.content, "스마트 버튼").performClick();
+            diagram(light.content, "MAX A/C");
             theme(f, 0);
             check(DanpungColors.light && light.isShowing(), "undefined uiMode keeps current appearance");
             postpone(light);
@@ -821,25 +860,38 @@ public final class ManagerUiContractTest {
             String label = v.getText().toString();
             check(!label.contains("이전 업데이트") && !label.contains("Previous update")
                     && !label.matches("(?s).*1\\.0\\.[0-9]+-r[0-9].*"), "no trial history in a release comparison");
-            if (label.equals(UiText.t("목적지까지 천천히 이동할 때", "Approaching your destination slowly"))) notes = true;
+            if (label.equals(UiText.t("AA와 CarPlay 공조 통합", "Shared climate switch"))) notes = true;
             if (notes && !(v instanceof Button)) copy.add(label);
         }
-        check(copy.size() == 18, "nine release changes and their explanations");
-        for (String feature : new String[] {UiText.t("진단 → 연결", "Diagnostics → Link"),
-                UiText.t("버튼별 상태 보기", "button details"),
-                UiText.t("순정 파일 대조 보기", "original file matches")}) {
-            check(copy.toString().contains(feature), "missing diagnostic entry point " + feature);
+        check(copy.size() == 22, "eleven release changes and their explanations");
+        one(root, UiText.t("AA 추천 차선", "AA lane suggestions"));
+        one(root, UiText.t("AA 안내 거리", "AA guidance distance"));
+        check(copy.toString().contains(UiText.t("50m 이내", "within 50 m")), "junction tolerance");
+        one(root, UiText.t("내 차에 맞는 공조 배치", "Climate for your car"));
+        // Every note names the control as the settings page labels it.
+        for (String feature : new String[] {UiText.t("공통 설정 → 공조", "General → Climate"),
+                UiText.t("분할 화면 공조 강제 요청", "Force split-screen climate request"),
+                UiText.t("내 차량에 맞게 구성", "Match my car"), UiText.t("자동 맞춤", "Auto fit"),
+                UiText.t("계기판·HUD 차선 안내", "Cluster and HUD lanes"), UiText.t("추천 추정", "Estimate lanes"),
+                UiText.t("안내 보정", "Guidance adjustments"), UiText.t("미디어 · 오디오", "Media and audio"),
+                UiText.t("설정 관리 → 내 설정 백업", "Settings → Settings backup"),
+                UiText.t("테크 데모", "tech demo")}) {
+            check(copy.toString().contains(feature), "missing entry point " + feature);
         }
-        one(root, UiText.t("단풍 새 기능", "What’s new in Danpung") + "  ·  1.0.1 → 1.0.2");
-        one(root, UiText.t("터널 출구 신호 재확인", "Checking the tunnel exit again"));
+        // Diagnostics and developer-only options belong in the change log.
+        for (String internal : new String[] {UiText.t("개발", "eveloper"), UiText.t("진단", "iagnostic"),
+                "audio-timeline"}) {
+            check(!copy.toString().contains(internal), "internal topic in the owner's notes " + internal);
+        }
+        one(root, UiText.t("단풍 새 기능", "What’s new in Danpung") + "  ·  1.0.2 → 1.0.3");
+        one(root, UiText.t("AA 분할 화면 공조", "AA split-screen climate"));
         one(root, UiText.t("순정 분할", "Split screen"));
-        one(root, UiText.t("와이드 화면에서 순정 분할 사용", "Factory split screen on wide displays"));
-        one(root, UiText.t("간소해진 연결 설정", "Simpler connection settings"));
-        one(root, UiText.t("같은 휴대전화로 돌아올 때", "Returning with the same phone"));
-        one(root, UiText.t("열선·통풍 버튼이 비활성일 때", "When a seat control is unavailable"));
-        one(root, UiText.t("적용을 확인하지 못한 파일", "When a patch is unconfirmed"));
-        one(root, UiText.t("오류 발생 후의 변화", "What happened after an error"));
-        one(root, UiText.t("설치한 버전과 현재 모드", "Installed build and current mode"));
+        one(root, UiText.t("스마트 공조 버튼", "Smart climate controls"));
+        one(root, UiText.t("길안내 집중 모드", "Navigation focus"));
+        one(root, UiText.t("CarPlay 독과 음량 표시", "CarPlay dock and volume"));
+        one(root, UiText.t("무선 연결 보강", "Wireless connection"));
+        one(root, UiText.t("USB로 설정 옮기기", "Transfer your settings"));
+        one(root, UiText.t("CarPlay 차량 앱 데모", "CarPlay Vehicle app demo"));
         return copy;
     }
 
@@ -872,25 +924,33 @@ public final class ManagerUiContractTest {
             android.app.AlertDialog trial = android.app.AlertDialog.last;
             check(trial != null && trial.isShowing() && !trial.outside, "first trial notice");
             List<String> complete = releaseComparison(trial.content);
-            diagram(trial.content, "5 km/h");
-            diagram(trial.content, "15 m");
+            diagram(trial.content, "핸들 열선");
+            diagram(trial.content, "MAX A/C");
             int calls = f.requests.size();
             one(trial.content, "순정 분할").performClick();
             for (String text : new String[]{"Android Auto", "CarPlay", "1280 px", "640 px"})
                 diagram(trial.content, text);
-            one(trial.content, "터널 정체").performClick();
-            diagram(trial.content, "0 km/h");
-            one(trial.content, "저속 도착").performClick();
-            diagram(trial.content, "40 m");
+            one(trial.content, "길안내 집중").performClick();
+            diagram(trial.content, "길안내 유지");
+            f.release = version + "\nbuild_tier=fast-test\nmedia_auto_popup=off";
+            f.refresh();
+            diagram(trial.content, "팝업 꺼짐");
+            f.release = version + "\nbuild_tier=fast-test";
+            f.refresh();
+            calls = f.requests.size();
+            one(trial.content, "스마트 버튼").performClick();
+            diagram(trial.content, "MAX A/C");
             check(f.requests.size() == calls, "preview sends no commands");
             check(complete.equals(releaseComparison(trial.content)), "examples do not change the comparison");
             check(matching(trial.content, "교차로 추천 차선").isEmpty(), "no stale release notes");
-            f.release = f.release.replace("arrival_hold=on", "arrival_hold=off");
+            f.seatC = 26;
             f.refresh();
-            diagram(trial.content, "안내 해제");
-            f.release = f.release.replace("arrival_hold=off", "arrival_hold=on");
+            diagram(trial.content, "< 26 °C");
+            diagram(trial.content, "≥ 26 °C");
+            f.seatC = 18;
             f.refresh();
-            diagram(trial.content, "15 m");
+            diagram(trial.content, "≥ 18 °C");
+            diagram(trial.content, "MAX A/C");
             postpone(trial);
             check(f.activity.prefs.getString("ack/test", "").isEmpty()
                     && f.activity.prefs.getString("ack/app", "").isEmpty(), "postponement cannot confirm");
@@ -916,7 +976,7 @@ public final class ManagerUiContractTest {
             f.activity.onNewIntent(null);
             f.refresh();
             check(android.app.AlertDialog.last == trial, "trial acknowledgement persisted");
-            f.activity.prefs.edit().putString("ack/test", "1.0.2-r10/78").commit();
+            f.activity.prefs.edit().putString("ack/test", "1.0.3-r10/86").commit();
             f.activity.onNewIntent(null);
             f.refresh();
             check(!trial.isShowing() && android.app.AlertDialog.last == trial, "older test build stays acknowledged");
@@ -925,10 +985,10 @@ public final class ManagerUiContractTest {
             f.activity.onNewIntent(null);
             f.refresh();
             trial = android.app.AlertDialog.last;
-            check(trial.isShowing() && matching(trial.content, "터널 출구 신호 재확인").size() == 1,
-                    "r6 acknowledged must still include all updates since 1.0.1");
+            check(trial.isShowing() && matching(trial.content, "AA 분할 화면 공조").size() == 1,
+                    "r6 acknowledged must still include all updates since 1.0.2");
             check(complete.equals(releaseComparison(trial.content)), "full comparison after r6");
-            diagram(trial.content, "15 m");
+            diagram(trial.content, "MAX A/C");
             postpone(trial);
             check(f.activity.prefs.getString("ack/test", "").equals("1.0.1-r6/66"),
                     "previous version must survive postponement");
@@ -1299,7 +1359,66 @@ public final class ManagerUiContractTest {
                 "report aggregate in both views");
     }
 
+    private static void release103() {
+        String proof = new String(new char[64]).replace('\0','e');
+        for (String req : Arrays.asList("backup-save ko", "backup-list auto", "backup-preview 99 en",
+                "backup-restore 1 "+proof+" ko","backup-undo "+proof+" en","backup-undo-preview auto",
+                "set nav_focus on","set music_resume on","set cp_demo off","set aa_seat_c 0","set aa_seat_c 35",
+                "set aa_split_dpi 200","set aa_split_cc on","climate-layout cc_split 1",
+                "cpcc-layout v2:16777216","climate-layout cc_split v2:compact:SMART_WHEEL:AC")) {
+            check(Bridge.allowedAction(req), "new command rejected " + req);
+        }
+        for (String req : Arrays.asList("backup-preview 0 ko", "backup-save en extra", "backup-list",
+                "backup-restore 1 x ko", "backup-undo "+proof+" ../", "backup-undo "+proof+" ko\n",
+                "climate-layout ../cc.layout 1","climate-layout cpcc_winter 2","set aa_split_dpi 600",
+                "set cc_season off","set cc_smart on","climate-layout cpcc_summer v1:3","climate-layout cc_winter absent",
+                "cpcc-layout v2:16777218","climate-layout cc_split v2:compact:SMART_WHEEL:MAX_AC",
+                "set aa_split_cc true","set cp_demo 1")) {
+            check(!Bridge.allowedAction(req), "unsafe command " + req);
+        }
+        for (String lang : new String[]{"ko","en"}) {
+            UiText.select(lang,null);
+            String raw = "aa_view=v1;1920;1080;324;1280;720\naa_transport=wireless\naa_version=6.1\naa_climate=on\naa_split_cc=on\naa_climate_state=active";
+            StatusModel view = StatusModel.parse(raw);
+            String aa = SessionReport.describe(view);
+            String split = UiText.t("분할 공조 설정", "Split climate preference");
+            view.setCpWidePanel(false);
+            check(aa.contains(split) && !SessionReport.describe(view).contains(split), "1280 alone is not split");
+            check(aa.contains("1920×1080") && aa.contains("1280×720") && aa.contains("324 DPI")
+                    && aa.contains(UiText.t("미확인","unconfirmed")) && !aa.contains("CarPlay"),"AA observations");
+            String cp = SessionReport.describe(StatusModel.parse("cp_transport=usb\ncp_mode_live=S0\ncp_theme=on\ncp_climate=on\ncp_pixels=1280x720"));
+            check(cp.contains("USB") && cp.contains("1280×720") && cp.contains("S0") && !cp.contains("S2"),"USB CP observations");
+            String stale = SessionReport.describe(StatusModel.parse("cp_transport=wireless\ncp_mode_live=S2\naa_view=v1;1234;BAD;8;6;9"));
+            check(!stale.contains("1234") && stale.contains("S2"),"invalid frame omitted");
+            StatusModel disabled = StatusModel.parse(raw + "\nprojection_climate=off\ncp_climate=on\ncp_theme=on\ncp_mode_live=S2\naa_seat_c=16");
+            GuidancePreview preview = new GuidancePreview(disabled, null);
+            check(!disabled.aaClimateRequested() && "S0".equals(disabled.cpRequestedMode())
+                    && disabled.cpModeLine().contains("S2"), "stored request and live mode remain separate");
+            check(disabled.on("aa_split_cc") && preview.splitClimate == GuidancePreview.OFF
+                    && preview.caption(GuidanceDiagram.SPLIT).contains(UiText.t("공통 설정", "General"))
+                    && preview.caption(GuidanceDiagram.SMART).contains(UiText.t("공통 설정", "General")),
+                    "remember saved split request while the common switch is off");
+            String[] focusStates = {"media_auto_popup=off\nnav_focus=on", "media_auto_popup=on\nnav_focus=on",
+                    "media_auto_popup=on\nnav_focus=off"};
+            String[] focusText = {UiText.t("팝업 꺼짐", "popups off"), UiText.t("집중 켜짐", "Focus on"),
+                    UiText.t("집중 꺼짐", "Focus off")};
+            for (int i = 0; i < focusStates.length; ++i)
+                check(new GuidancePreview(StatusModel.parse(focusStates[i]), null)
+                        .caption(GuidanceDiagram.FOCUS).contains(focusText[i]), "focus example " + i);
+            for (String saved : new String[]{"off", "on"})
+                check(new GuidancePreview(StatusModel.parse("projection_climate=on\naa_split_cc=" + saved), null)
+                        .caption(GuidanceDiagram.SPLIT).contains(UiText.t("AA 분할 공조 ", "AA split climate ")
+                        + ("on".equals(saved) ? UiText.t("켜짐", "on") : UiText.t("꺼짐", "off"))), "split example " + saved);
+            String diff=SettingsBackup.changes("change aa_dpi 216 180\nchange projection_climate on off\nfile cc.split add\nfile nav.03.toml remove\n");
+            check(diff.contains("216 → 180") && diff.contains(UiText.t("AA 분할","AA split"))
+                  && diff.contains("on → off") && !diff.contains("projection_climate")
+                  && diff.contains(UiText.t("삭제","Remove")), "backup comparison");
+        }
+        UiText.select("ko",null);
+    }
+
     public static void main(String[] args) throws Exception {
+        release103();
         patchCounts();
         check(args.length == 0 || (args.length == 1 && Arrays.asList("polling", "modes").contains(args[0])),
                 "expected polling or modes");
@@ -1322,6 +1441,8 @@ public final class ManagerUiContractTest {
                 delayedNotice(width);
                 tunnelControls(width);
                 appearanceAndExamples(width);
+                projectionClimate(width, false);
+                projectionClimate(width, true);
                 modeControls(width);
                 climateAndBuild(width);
                 patchCard(width);

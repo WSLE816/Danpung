@@ -86,7 +86,10 @@ public final class AaClimateRailTest {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 1) System.load(args[0]);
+        if (args.length == 2 && !"authority".equals(args[0])) {
+            System.load(args[0]);
+            System.load(args[1]);
+        }
         // The rail tests stand in for a bound libCarPlayCore (S1/S2 possible); the S0 case is checked explicitly.
         DanpungClimate.projectionWidthPx = 1920;
         DanpungClimate.carplayOverride = 1;
@@ -132,6 +135,8 @@ public final class AaClimateRailTest {
         }
         failClosed();
         dipoRail();
+        cpAmbientSnapshot();
+        cpDecodedSnapshot();
         cpAutoExpiredSnapshot();
         stepAndParity();
         ccProto();
@@ -1138,6 +1143,78 @@ public final class AaClimateRailTest {
         execute.invoke(client, 1, connection, batch);
         check("Expired CP AUTO: refreshed=" + refreshedAuto + " companion=" + companionIid
                 + " requests=" + wire.requests, wire.requests.equals(Arrays.asList(expectedRequests)));
+    }
+
+    private static void cpAmbientSnapshot() throws Exception {
+        DCoreClimateClient client = new DCoreClimateClient(new VehicleState[1]);
+        Field latest = DCoreClimateClient.class.getDeclaredField("latest");
+        latest.setAccessible(true);
+        Constructor<?> make = latest.getType().getDeclaredConstructor(Object.class, int.class, byte[].class, int.class);
+        make.setAccessible(true);
+        Field received = latest.getType().getDeclaredField("received");
+        received.setAccessible(true);
+        Object conn = new Object();
+        for (int halfC : new int[] {-101, -100, -1, 0, 40, 140, 141, U}) {
+            ByteBuffer wire = ByteBuffer.allocate(4 * BASE.length).order(ByteOrder.LITTLE_ENDIAN);
+            for (int word : with(BASE, AaClimateMap.AMBIENT_HALF_C, halfC)) wire.putInt(word);
+            Object value = make.newInstance(conn, 0, wire.array(), 0);
+            latest.set(client, value);
+            int expected = halfC >= -100 && halfC <= 140 ? halfC : U;
+            check("ambient raw " + halfC, client.ambientHalfC() == expected);
+            received.setLong(value, System.nanoTime()/1000000L - 2500);
+            check("read-only window", client.ambientHalfC() == expected && !client.stateFresh());
+            received.setLong(value, System.nanoTime()/1000000L - 6000);
+            check("stale reading", client.ambientHalfC() == U);
+            received.setLong(value, System.nanoTime()/1000000L + 2000);
+            check("future reading", client.ambientHalfC() == U);
+            latest.set(client, make.newInstance(conn, -1, wire.array(), 0));
+            check("caps revoked", client.ambientHalfC() == U);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void cpDecodedSnapshot() throws Exception {
+        Class<?> type = DCoreClimateClient.class.getDeclaredField("latest").getType();
+        Constructor<?> make = type.getDeclaredConstructor(Object.class, int.class, byte[].class, int.class);
+        Method reuse = type.getDeclaredMethod("reuse", type);
+        Method readings = type.getDeclaredMethod("readings");
+        make.setAccessible(true); reuse.setAccessible(true); readings.setAccessible(true);
+        Object connection = new Object();
+        ByteBuffer wire = ByteBuffer.allocate(4 * BASE.length).order(ByteOrder.LITTLE_ENDIAN);
+        for (int word : BASE) wire.putInt(word);
+        // Two zones outside the narrower first-generation session interval.
+        wire.putInt(4, 64);
+        wire.putInt(32, 60);
+        Object first = make.newInstance(connection, 0, wire.array(), 0);
+        Map<Long,Object> data = (Map<Long,Object>)readings.invoke(first);
+        Object fresh = make.newInstance(connection, 0, wire.array(), 0);
+        reuse.invoke(fresh, first);
+        check("identical incoming state reuses only decoded values", readings.invoke(fresh) == data);
+        try {
+            data.clear();
+            throw new AssertionError("mutable snapshot");
+        } catch (UnsupportedOperationException expected) { }
+        VehicleState narrow = new VehicleState(msg -> {}, true, false, CpClimateCatalog.ALL, 127 | (1 << 7));
+        VehicleState wide = new VehicleState(msg -> {}, true, false, CpClimateCatalog.ALL, 127 | (2 << 7));
+        narrow.fromDcore(data);
+        wide.fromDcore(data);
+        check("session clamp cannot modify another session",
+                Double.valueOf(27.5).equals(narrow.values.get(ClimateMap.DRIVER_TARGET))
+                && Double.valueOf(27.5).equals(narrow.values.get(ClimateMap.PASSENGER_TARGET))
+                && Double.valueOf(32).equals(wide.values.get(ClimateMap.DRIVER_TARGET))
+                && Double.valueOf(30).equals(wide.values.get(ClimateMap.PASSENGER_TARGET)));
+        Object changedCaps = make.newInstance(connection, 1, wire.array(), 0);
+        Object reconnect = make.newInstance(new Object(), 0, wire.array(), 0);
+        wire.putInt(4, 43);
+        Object changedWords = make.newInstance(connection, 0, wire.array(), 0);
+        for (Object other : new Object[]{changedCaps, reconnect, changedWords}) {
+            reuse.invoke(other, first);
+            check("connection, capabilities and every state word belong to the snapshot",
+                    readings.invoke(other) != data);
+        }
+        check("updated temperature visible without mutating earlier values",
+                Double.valueOf(21.5).equals(((Map<?,?>)readings.invoke(changedWords)).get(ClimateMap.DRIVER_TARGET))
+                && Double.valueOf(32).equals(data.get(ClimateMap.DRIVER_TARGET)));
     }
 
     private static void cpAutoExpiredSnapshot() throws Exception {

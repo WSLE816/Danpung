@@ -18,8 +18,8 @@ JAVA="""package kr.danpung.cpc;
 import java.util.*;
 public class CatalogDump {
  public static void main(String[] args){
-  Map<?,?> initial=(Map<?,?>)OpackCodec.decode(VsData.bytes(VsData.VALUES));
-  byte[] data=CpClimateCatalog.filter(VsData.bytes(VsData.ACCESSORIES),Integer.parseInt(args[0]),Integer.parseInt(args[1]),
+  Map<?,?> initial=(Map<?,?>)OpackCodec.decode(VsData.values());
+  byte[] data=CpClimateCatalog.filter(VsData.accessories(),Integer.parseInt(args[0]),Integer.parseInt(args[1]),
     new HashSet<Long>(),new HashMap<Long,Object>(),new HashSet<Long>(),new HashSet<Long>(),new HashMap<Long,String>());
   for(Object a:(List<?>)OpackCodec.decode(data)){
    Map<?,?> ac=(Map<?,?>)a;
@@ -60,16 +60,15 @@ class CarPlayCatalogTest(unittest.TestCase):
 import java.io.FileOutputStream;
 public class ReadCatalog {
     public static void main(String[] args) throws Exception {
-        String[] inputs = { VsData.ACCESSORIES, VsData.VALUES };
-        for (int i = 0; i < inputs.length; ++i) {
-            byte[] sample = VsData.bytes(inputs[i]);
+        for (int i = 0; i < 2; ++i) {
+            byte[] sample = i == 0 ? VsData.accessories() : VsData.values();
             sample[0] = 0;
             FileOutputStream output = new FileOutputStream(args[i]);
-            try { output.write(VsData.bytes(inputs[i])); }
+            try { output.write(i == 0 ? VsData.accessories() : VsData.values()); }
             finally { output.close(); }
         }
         for (int i = 2; i < args.length; ++i) {
-            try { VsData.bytes(args[i]); throw new AssertionError("accepted invalid entry " + i); }
+            try { VsData.bytes(java.util.Base64.getDecoder().decode(args[i])); throw new AssertionError("accepted invalid entry " + i); }
             catch (IllegalArgumentException expected) { }
         }
     }

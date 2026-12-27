@@ -65,12 +65,42 @@ public final class HostNavShapeTest {
                 "envelope success cannot authorize a position");
     }
 
+    private static void withoutShapeCounter(byte[] bytes, int expected) {
+        DanpungNav.endAll();
+        Object receiver = new Object();
+        int crc = NavigationMessageTest.crc(bytes);
+        StringBuilder hex = new StringBuilder();
+        for (byte b : bytes) hex.append(Character.forDigit((b >>> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+        expect(DanpungNav.accept(receiver, "", STATE, DanpungNav.BEGIN, bytes.length, crc, 100) == DanpungNav.CONTROL,
+                "transport loaded");
+        expect(DanpungNav.accept(receiver, hex.toString(), STATE, DanpungNav.CHUNK, 0, crc, 101) == DanpungNav.CONTROL,
+                "chunk accepted without shape counter");
+        expect(DanpungNav.accept(receiver, "", STATE, DanpungNav.COMMIT, bytes.length, crc, 102) == expected,
+                "semantic result is independent of the optional counter");
+        DanpungNav.Diagnostics d = DanpungNav.diagnostics(receiver);
+        expect(d != null && d.kind == STATE && d.length == bytes.length && d.sequence > last
+                && d.parseStatus == expected && d.scanStatus == DanpungNav.DIAG_UNAVAILABLE,
+                "complete transport retains message identity without a shape counter");
+        last = d.sequence;
+    }
+
     public static void main(String[] args) {
         byte[] state = NavigationMessageTest.state(NavigationMessageTest.step(8, "fixture"));
-        DanpungNav.Diagnostics without = deliver(STATE, state);
-        expect(without.parseStatus == DanpungNav.STATE && without.scanStatus == DanpungNav.DIAG_UNAVAILABLE,
-                "absent library cannot suppress a valid maneuver");
+        // The mandatory transport now handles BEGIN itself. No message has been committed yet.
+        Object receiver = new Object();
+        expect(DanpungNav.accept(receiver, "", STATE, DanpungNav.BEGIN, state.length,
+                NavigationMessageTest.crc(state), 100) == DanpungNav.REJECTED, "missing transport rejects BEGIN");
+        expect(NavigationMessageTest.deliver(receiver, STATE, state) == DanpungNav.REJECTED
+                && DanpungNav.diagnostics(receiver) == null && DanpungNav.snapshot(receiver, 101) == null,
+                "no fabricated diagnostic or guidance without the native receiver");
+        expect(DAaBridge.navShape(STATE, state) == null, "no counters before load");
         System.load(args[0]);
+        withoutShapeCounter(state, DanpungNav.STATE);
+        withoutShapeCounter(new byte[]{10, 4, 0}, DanpungNav.REJECTED);
+        expect(DAaBridge.nativeNavigation(123, state) == null
+                && DAaBridge.nativeNavigation(STATE, null) == null
+                && DAaBridge.nativeNavigation(STATE, new byte[16385]) == null,
+                "semantic bounds");
         expect(DAaBridge.navShape(123, state) == null, "bad kind");
         expect(DAaBridge.navShape(STATE, null) == null, "null");
         expect(DAaBridge.navShape(STATE, new byte[16385]) == null, "too large");

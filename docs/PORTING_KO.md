@@ -4,7 +4,7 @@
 
 [Native 정식 설치본](technical/native-dex-porter.md)은 등록된 차종과 미등록 호환 후보에 같은 ZIP을 사용합니다. `compat`로 판정돼도 순정 라이브러리나 앱의 변환 조건이 맞지 않으면 설치가 중단됩니다. 아래 표에는 순정 파일로 복원을 대조한 조합을 모았습니다. [설치 전 판정](../src/d-native/crates/d-core/src/hooks/pre.rs) · [포터 검사](../src/d-native/crates/d-core/src/hooks/porter.rs)
 
-| 펌웨어 | 1.0.3-r4 Native 정식판의 복원 검증 기준 |
+| 펌웨어 | 1.0.4-r6 Native 정식판의 복원 검증 기준 |
 |---|---|
 | V039 `260902` | [아이오닉 5](../profiles/hyundai/neev/kor/260902/profile.json) · [캐스퍼](../profiles/hyundai/ax1/kor/260902/profile.json) · [투싼 하이브리드](../profiles/hyundai/nx4/kor/260902/profile.json) · [아이오닉 6](../profiles/hyundai/ceev/kor/260902/profile.json) |
 | V040 `261103` | [아이오닉 5](../profiles/hyundai/neev/kor/261103/profile.json) · [캐스퍼](../profiles/hyundai/ax1/kor/261103/profile.json) · [투싼 하이브리드](../profiles/hyundai/nx4/kor/261103/profile.json) · [아이오닉 6](../profiles/hyundai/ceev/kor/261103/profile.json) · [기아 EV6](../profiles/kia/cvev/kor/261103/profile.json) |
@@ -73,7 +73,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -B toolchain/managed/example.py \
 ### 2.1 공용 이미지 활성 모델 판별 규칙 (`HYUNDAI.KOR.*` · `ECOHMCSE.KOR.*`)
 
 - **공용 `HYUNDAI.KOR.*` 이미지**에서 `DCore`는 `ro.mobis.targetdir`를 먼저 읽고 비어 있으면 `ro.mobis.onebindir`를 확인합니다. [등록된 세부 버전](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내)에서 활성 모델이 `ax1_kr` 또는 `nx4_kr`이면 `verified`로 판정합니다. 그 밖의 국내형 모델은 `compat` 후보가 될 수 있지만, 공용 이미지에서 활성 모델을 특정할 수 없으면 설치를 거부합니다. 투싼 하이브리드([NX4 V039 프로필](../profiles/hyundai/nx4/kor/260902/profile.json))는 공식 업데이트 순정 22개(`--nx4-stock-dir` 입력)를 기준으로 하며 `nx4hev_kr`는 설정 패치 비교 대상으로 보관합니다. V036은 설치 대상에서 제외합니다.
-- **공용 `ECOHMCSE.KOR.*` 이미지**를 쓰는 2023 국내형 아이오닉 6([CEEV V039 프로필](../profiles/hyundai/ceev/kor/260902/profile.json))는 차량 추출본과 독립 체크섬 대조를 기준으로 합니다. 등록된 V039에서 전용 `CEEV.KOR.*`는 활성 모델이 비어 있거나 `ceev_kr`이면, 공용 `ECOHMCSE.KOR.*`는 활성 모델이 `ceev_kr`이면 `verified`입니다. V040의 `CEEV`는 Native와 Universal의 호환성 검사 대상입니다. [판정 코드](../src/d-native/crates/d-core/src/ctl/platform.rs) · [실차 검증 범위](VERIFICATION_KO.md)
+- **공용 `ECOHMCSE.KOR.*` 이미지**를 쓰는 2023 국내형 아이오닉 6([CEEV V039 프로필](../profiles/hyundai/ceev/kor/260902/profile.json))는 차량 추출본과 독립 체크섬 대조를 기준으로 합니다. 등록된 V039에서 전용 `CEEV.KOR.*`는 활성 모델이 비어 있거나 `ceev_kr`이면, 공용 `ECOHMCSE.KOR.*`는 활성 모델이 `ceev_kr`이면 `verified`입니다. V040의 `CEEV`는 Native의 호환성 검사 대상입니다. [판정 코드](../src/d-native/crates/d-core/src/ctl/platform.rs) · [실차 검증 범위](VERIFICATION_KO.md)
 - **기아 EV6**는 `CVEV` 또는 `ECOKMC` 제품명에 활성 모델 `cvev_kr`가 일치하고 `V040.001.261103` 및 [등록된 세부 형식](../profiles/kia/cvev/kor/261103/profile.json)을 만족할 때 `verified`입니다. V039는 미등록입니다. 제품명만으로 활성 모델을 추정하지 않습니다. [설치 판정](../src/d-native/crates/d-core/src/ctl/platform.rs) · [무선 안정화의 별도 판정](../src/d-native/crates/d-common/src/lib.rs)
 
 ---
@@ -130,11 +130,11 @@ python3 -I -B tools/vehicle_port.py check \
 
 #### 축 1. 관리 코드(7개 Pure-Odexed `.odex`) — `NEMESIS 1.17.2+` `engine=dex` 지문 팩 · `overrides/` 포팅
 
-기존 Universal 방식은 설치 전 훅이 펌웨어에 맞는 지문 팩 28파일을 선택하고 NEMESIS `engine=dex`로 적용합니다. Fast 방식은 미리 계산한 ODEX 델타를 사용합니다. 두 방식의 입력은 비교용으로 유지합니다. 아래 Java 포터의 지문 팩·`overrides/` 점검과 함께 Native 규칙과 순정 최적화 출력도 검증하세요.
+PC의 Java 포터가 만드는 지문 팩은 Native 결과를 대조하는 기준입니다. 등록하지 않은 프로필은 이 팩을 `engine=dex`로 담은 [검증용 ZIP](#축-5-네이티브-5종-승인과-usb-패키지-조립)으로 먼저 대조할 수 있습니다. Native 설치본에는 지문 팩과 ODEX 델타를 넣지 않습니다. 아래 Java 포터의 지문 팩·`overrides/` 점검과 함께 Native 규칙과 순정 최적화 출력도 검증하세요.
 
 1. **사전 훅 맵·기능표·`porter serve` 대조:**
    - [integrations/jmk-style](../integrations/jmk-style/README.md)에 새 펌웨어 행을 빈 배열 `[]`로 등록해 확인된 기능만 단계적으로 추가합니다.
-   - [integrations/hmg-api/HOOK_MAP_KO.md](../integrations/hmg-api/HOOK_MAP_KO.md) 방식으로 의미 지점(예: `gpm.navigation_status.status`)을 확인하고, 17단계 체인의 `porter-fp`(`porter.Main serve`)를 대상 차종 순정 `system/`에 대해 실행해 7개 앱 자동 매칭·리소스 재작성·`dalvik_verify` 통과 여부를 먼저 판별합니다.
+   - [integrations/hmg-api/HOOK_MAP_KO.md](../integrations/hmg-api/HOOK_MAP_KO.md) 방식으로 의미 지점(예: `gpm.navigation_status.status`)을 확인하고, 대상 차종의 순정 `system/`에서 규칙 팩을 다시 실행해(`porter.Main serve`) 7개 앱 자동 매칭·리소스 재작성·`dalvik_verify` 통과 여부를 먼저 판별합니다. `rebuild.py --stages porter-fp`는 NEEV 순정으로 팩만 만듭니다. 등록된 9개 조합의 재실행은 `--refresh-pins`와 시험 단계(`qualify.py`)가 맡습니다. 등록하지 않은 차종을 재실행하는 체인 명령은 없으므로 [`verify_porter_serve()`](../toolchain/chain/porter_stage.py)를 직접 호출합니다.
 2. **메서드 본문이 달라 자동 매칭되지 않는 앱의 `overrides/<App>/*.smali` 보완:**
    - **`HKMC_GPM`:** `GpmNaviTBTManager` vs `GalConnectionSession$4`의 동명 `onNextTurn`/`onNextTurnDistance` 혼동 금지. `WirelessExplorer.sendVersionRequestMessage`의 프로토콜 14/15 분기, `AudioSink.init` 시그니처, `ro.protocol.version` 및 `BluetoothEndpoint` JNI 지원 여부, 화면 크기별 프로파일(12.3"/10.25" 와이드 `1920×720` vs 8인치 `1280×720` 캐스퍼 `MainActivity.az()V` `SurfaceView` 확장 및 AA 풀스크린 `1920×1080`) 확인([connection-establishment.md](technical/connection-establishment.md)).
    - **`HKMC_DiPO`:** `e/c`, `e/v`, `e/u`, `e/e` 난독화 이름 대조, `DipoService`의 `resetUSB()` 호출처(`bP`/`cv`/`cw` 대응) 및 `HANDLER_MESSAGE_STOP_DIPO`(`0x1c`)·`bQ()`·`TccCarPlay_Stop()` 경로 확인.
@@ -156,7 +156,7 @@ python3 -I -B tools/vehicle_port.py check \
 | **`libCarPlayAudio.so`** | 새 순정 파일에서 `qualify-native`로 네 함수의 구현·호출·재배치 및 CarPlay 안내음 자동 보정·`101`번 PCM 계측/공급 여유(`out_md5=4ad0faab`)를 확인한 뒤 출력 지문을 고정합니다. 설치 시 Utils의 변환기·AAC 및 별도 Opus 공급 파일도 함께 확인합니다. [오디오 레시피와 설치 코드표](technical/native-audio-porter.md) |
 | **`libiap2session.so`** | `[patch.2]` 포터 조각과 `libDCarPlay.so` iAP2 바인딩을 해당 순정 ELF에 재적용합니다. 잘린 상위·하위 TLV, 이웃 항목 경계, 바인딩 보류·재시도를 확인합니다. [네이티브 변경 근거](technical/modifications/native-config-and-runtime.md) |
 
-> **네이티브 포터 입력 상한 및 출력 재검증:** `1.0.3-r4` Native 설치 패키지는 네이티브 `.lpd` 없이 네이티브 5종을 모두 `bin/lp-native-porter`가 처리하며, 입력 파일 상한은 `8 MiB`(`MAX_FILE`)이고 출력 파일을 교체하기 전에 임시 파일을 다시 읽어 생성한 바이트와 대조합니다([조립 포터](../src/kr-livepatch/native-porter/src/main.rs)). `bin/lp-danpung`의 LPD1 크기 상한(입력 `8 MiB`, LPD `6 MiB`, 복원 결과 `12 MiB`)은 `Fast` 패키지의 `.odex` 델타 복원 및 구버전 호환 경로에 사용됩니다([델타 복원](../src/kr-livepatch/rust/src/delta.rs) · [파일 읽기 및 출력 검증](../src/kr-livepatch/rust/src/main.rs)).
+> **네이티브 포터 입력 상한 및 출력 재검증:** `1.0.4-r6` Native 설치 패키지는 네이티브 `.lpd` 없이 네이티브 5종을 모두 `bin/lp-native-porter`가 처리하며, 입력 파일 상한은 `8 MiB`(`MAX_FILE`)이고 출력 파일을 교체하기 전에 임시 파일을 다시 읽어 생성한 바이트와 대조합니다([조립 포터](../src/kr-livepatch/native-porter/src/main.rs)). `bin/lp-danpung`의 LPD1 크기 상한(입력 `8 MiB`, LPD `6 MiB`, 복원 결과 `12 MiB`)은 이전 버전의 `.odex` 델타를 복원하는 호환 경로에 적용됩니다([델타 복원](../src/kr-livepatch/rust/src/delta.rs) · [파일 읽기 및 출력 검증](../src/kr-livepatch/rust/src/main.rs)).
 
 ### 축 3. OEM Binder · 공조 · 좌석 · 계기판 능력 검증 (부트루프 방지 핵심!)
 
@@ -177,7 +177,7 @@ python3 -I -B tools/vehicle_port.py check \
 
 ### 4.1 한국형 Gen5W 차종군별 우선 점검 차이표 (포팅 조사 가이드)
 
-아래 표는 정식판 `1.0.3-r4`의 등록 프로필 9개와 그 밖의 국내형 Gen5W를 비교할 때 먼저 확인할 항목입니다. Native는 V039 명시값 14개와 국내형 V039·V040 패턴 2개를 사용합니다. [세부 버전과 활성 모델](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내) 및 순정 지문을 대조하세요. [복원 검증](VERIFICATION_KO.md)은 해당 순정 입력에 한정됩니다.
+아래 표는 정식판 `1.0.4-r6`의 등록 프로필 9개와 그 밖의 국내형 Gen5W를 비교할 때 먼저 확인할 항목입니다. Native는 V039 명시값 14개와 국내형 패턴 1개를 사용합니다. [세부 버전과 활성 모델](INSTALL_AND_SAFEMODE_KO.md#23-지원-차량-안내) 및 순정 지문을 대조하세요. [복원 검증](VERIFICATION_KO.md)은 해당 순정 입력에 한정됩니다.
 
 | 차종군 예시 (`onebin/<model>`) | 순정 바이너리 · 공유 이미지 점검 | `libCarPlayUtils.so` 코덱 점검 | 공조 · 좌석 · 디스플레이 · Wi-Fi 중점 점검 |
 |---|---|---|---|
@@ -190,7 +190,7 @@ python3 -I -B tools/vehicle_port.py check \
 
 ### 축 5. 네이티브 5종 승인과 USB 패키지 조립
 
-이 단계는 Linux x86-64 또는 WSL2에서 진행합니다. `qualify-native`는 외부 포팅 프로필을 갱신하므로 원본 지문과 대조한 작업 사본을 사용합니다. [소스 조립과 승인 조건](technical/native-assembly-porter.md)에 맞춰 `DANPUNG_NATIVE_PLANS`를 지정하고, 7개 앱의 DEX 지문 팩을 준비합니다. 아래 셸은 Phase 2의 `PORT_ID`·`STOCK_ROOT`를 사용합니다. 외부 프로필을 검사하는 예시이며, [정식 Native 포장기](../tools/package_usb.py)는 등록된 기준 프로필만 받습니다.
+이 단계는 Linux x86-64 또는 WSL2에서 진행합니다. `qualify-native`는 외부 포팅 프로필을 갱신하므로 원본 지문과 대조한 작업 사본을 사용합니다. [소스 조립과 승인 조건](technical/native-assembly-porter.md)에 맞춰 `DANPUNG_NATIVE_PLANS`를 지정하고, 7개 앱의 DEX 지문 팩을 준비합니다. 아래 셸은 Phase 2의 `PORT_ID`·`STOCK_ROOT`를 사용합니다. 외부 프로필을 검사하는 예시입니다. [포장기](../tools/package_usb.py)의 `--mode external`은 `--verification-only`가 필요하고 등록된 프로필을 거절합니다. `--mode native`는 등록된 기준 프로필만 받습니다.
 
 ```bash
 (
@@ -201,7 +201,7 @@ python3 -I -B tools/vehicle_port.py qualify-native \
 
 python3 -I -B tools/package_usb.py --safemode-only --output "build/ports/$PORT_ID/safemode-usb"
 
-python3 -I -B tools/package_usb.py --verification-only \
+python3 -I -B tools/package_usb.py --mode external --verification-only \
   --profile "build/ports/$PORT_ID/profile.json" \
   --stock "$STOCK_ROOT" \
   --porter-dir "build/ports/$PORT_ID/porter-pack" \
@@ -209,17 +209,17 @@ python3 -I -B tools/package_usb.py --verification-only \
 )
 ```
 
-`_Verification.zip`은 외부 프로필의 중간 대조용입니다. 새 대상의 규칙과 지문, 활성 모델 판정, 7개 앱의 ARM·Java 대조와 순정 최적화를 검증한 뒤 출고 범위를 정합니다. 기존 정식판을 재현할 때는 [전체 체인](BUILD_HOSTS_KO.md#d-정식-출고)의 `--native-release`를 사용합니다. 설치본의 `package_variant=native`, `build_tier=official-release`, `native_rule_count=14`, `fast_delta_count=0`과 시험 표식 부재를 확인하세요. 등록되지 않은 입력을 기존 프로필에 덮어쓰지 않습니다.
+이 `_Verification.zip`은 외부 프로필의 중간 대조용이며 설치하거나 배포하지 않습니다. 새 대상의 규칙과 지문, 활성 모델 판정, 7개 앱의 ARM·Java 대조와 순정 최적화를 검증한 뒤 출고 범위를 정합니다. 기존 정식판을 재현할 때는 [전체 체인](BUILD_HOSTS_KO.md#d-정식-출고)의 `--native-release`를 사용합니다. 재현할 정식판의 커밋에 있는 안내를 따릅니다. 현재 개발 소스에서는 시험 단계까지 마쳐야 설치 ZIP이 생깁니다. 설치본의 `package_variant=native`, `build_tier=official-release`, `native_rule_count=14`, `fast_delta_count=0`과 시험 표식 부재를 확인하세요. 등록되지 않은 입력을 기존 프로필에 덮어쓰지 않습니다.
 
 ---
 
 ## 5. Phase 5: 단계별 정차(P단) 실차 인수 기준표
 
-새 차종을 차량에 적용할 때는 **반드시 비상용 `Danpung_SafeMode_On_USB.zip`을 별도 FAT32 USB에 미리 준비**하고, **순정 `/system`을 수정하는 구형 패키지가 없는 `NEMESIS 1.17.2+` (`wrapper=1`) 환경**에서 정차(P단) 상태로 검증합니다.
+새 차종을 차량에 적용할 때는 **반드시 비상용 `Danpung_SafeMode_On_USB.zip`을 별도 FAT32 USB에 미리 준비**하고, **순정 `/system`을 수정하는 구형 패키지가 없는 `NEMESIS 1.17.4+` (`wrapper=1`) 환경**에서 정차(P단) 상태로 검증합니다.
 
 | 검증 단계 | 합격 기준 | 참조 문서 |
 |---|---|---|
-| **1. PC 구조 · `dalvik-verify` · `porter-fp` · 호스트 시험** | 22개 순정 지문 일치, `.so` 5종의 실제 ARM 설치 결과 일치, 7-DEX `dalvik-verify` (`violations=0`), `porter serve` 7/7 통과와 순정 옵코드 0바이트 감사, Native ARM·PC Java 결과 대조 및 순정 최적화 확인, `package_format` C-구조체·설정(`24/19/44` 공개/은퇴/정리 대상, 별칭 `lane_log`, 속성명 31자 이내)/9개 트램펄린 `mksh -n`/금지명령 감사 통과, `tools/check.py` 100% 통과 | [build-toolchain.md](technical/build-toolchain.md) · [verification.md](technical/verification.md) |
+| **1. PC 구조 · `dalvik-verify` · `porter-fp` · 호스트 시험** | 22개 순정 지문 일치, `.so` 5종의 실제 ARM 설치 결과 일치, 7-DEX `dalvik-verify` (`violations=0`), `porter serve` 7/7 통과와 순정 옵코드 0바이트 감사, Native ARM·PC Java 결과 대조 및 순정 최적화 확인, `package_format` C-구조체·설정(`30/24/61` 공개/은퇴/정리 대상, 별칭 `lane_log`, 속성명 31자 이내)/9개 트램펄린 `mksh -n`/금지명령 감사 통과, `tools/check.py` 100% 통과 | [build-toolchain.md](technical/build-toolchain.md) · [verification.md](technical/verification.md) |
 | **2. 설치 · 무결성 · 안전 모드 왕복** | Native 포터의 변환과 순정 최적화 완료 후 재부팅. **진단 → LivePatch**에서 `마운트 13/13 · 팜 8/8`(기본 구성 21/21)을 확인합니다. 다른 버전이나 별도 어댑터를 사용한 경우 해당 `livepatch-targets.txt`를 기준으로 대조합니다. 안전 모드 전환, 순정 부팅, 복귀 및 제거 후 순정 동작도 확인합니다. | [설치와 복구](INSTALL_AND_SAFEMODE_KO.md) · [패키지 계약](technical/profiles-package.md) |
 | **3. 무선 연결 · 전환 · 오디오 · 장기 주행** | 최초 BT 페어링(30초 타임아웃 없음), 무선 AA(5 GHz·`AAC-LC`) & 무선 CP(`resetUSB` 미차단), 양방향 `AA ↔ CP` 단일 패스 전환, 자동 화면 진입 & `MainAudio` 비토글 자동 재생, 15분 이상 연속 유지 시 `EMFILE`/`FATAL` 0건 | [CONNECTION_CHECK_KO.md](CONNECTION_CHECK_KO.md) · [connection-fixes.md](technical/connection-fixes.md) |
 | **4. 연결과 공조** | 유선·무선, AA 6.1과 공조, 순정 분할과 전체 복귀, 터치와 공조 배치를 확인합니다. | CarPlay 공조·테마는 무선 와이드 전체 화면에서만 확인합니다. 유선·분할·비와이드에서 S0을 확인하고 열선과 통풍은 정차 중 실제 차량 상태와 대조합니다. |
@@ -229,13 +229,13 @@ python3 -I -B tools/package_usb.py --verification-only \
 | 발생 단계 · 증상 | 가장 유력한 원인 | 즉시 확인할 위치 |
 |---|---|---|
 | 설치 시작 `<0.5초` 만에 중단 (`incompatible stock binary`) | 네이티브 명세와 차종의 ABI·코드 배치 또는 코덱 공급자 조건 불일치 | `vehicle_port.py check --stock`으로 22개 지문 중 상이한 파일 식별 |
-| `pre.sh` 거부 (`wrapper=1` 또는 `automotive` 11심볼 누락) | `NEMESIS 1.17.2+` 업그레이드 후 1회 재부팅 미수행, 또는 계기판 프레임워크 API 상이 | `nemesis livepatch status` 첫 줄 및 `/system/framework/automotive.{odex,jar}` |
+| `pre.sh` 거부 (`wrapper=1` 또는 `automotive` 11심볼 누락) | `NEMESIS 1.17.4+` 업그레이드 후 1회 재부팅 미수행, 또는 계기판 프레임워크 API 상이 | `nemesis livepatch status` 첫 줄 및 `/system/framework/automotive.{odex,jar}` |
 | Native 앱 변환 중단 | 펌웨어 세대, 부팅 의존 파일, 앱별 규칙 지문과 편집 대상의 유일성, 순정 최적화 출력 확인 | [Native 포터 검증](technical/native-dex-porter.md#재현과-검증) · [차종 제보](ISSUE_REPORT_KO.md) |
-| Universal `engine=dex` `porter` 또는 `dexopt` 단계 실패 / 런타임 `IllegalAccessError` | 메서드 본문 상이(`overrides/` 필요), KitKat `DEX035` 위반, `private` 접근 위반(`dexopt`는 `rc=0` 통과 후 런타임 `0xed`!), `wide` 레지스터 쌍 오염 | `/data/nemesis/logs/livepatch-danpung.log` 마지막 줄 + `toolchain/chain/dalvik_verify.py` + [build-toolchain.md](technical/build-toolchain.md#4-kitkat-dalvik-dex035-바이트코드-및-smali-훅-함정-개발자-필독) |
+| 지문 팩 대조나 외부 프로필 검증 ZIP의 `engine=dex` `porter`·`dexopt` 단계 실패 / 런타임 `IllegalAccessError` | 메서드 본문 상이(`overrides/` 필요), KitKat `DEX035` 위반, `private` 접근 위반(`dexopt`는 `rc=0` 통과 후 런타임 `0xed`!), `wide` 레지스터 쌍 오염 | `/data/nemesis/logs/livepatch-danpung.log` 마지막 줄 + `toolchain/chain/dalvik_verify.py` + [build-toolchain.md](technical/build-toolchain.md#4-kitkat-dalvik-dex035-바이트코드-및-smali-훅-함정-개발자-필독) |
 | 부팅 직후 `system_server` 재시작 반복 (`tries > 2` 자동 안전 모드 진입) | `IBCMListener` `0x25`/`0x27` `out byte[]` ABI 불일치 또는 `CarApi` 트랜잭션 코드 어긋남 | 안전 모드 순정 부팅 후 `logcat`의 `bad array lengths` / `CarApi.fingerprint()` 점검 |
 | 무선 CarPlay 연결 직후 6초 뒤 USB 동글 끊김 또는 신규 AA 페어링 30초 타임아웃 | `DipoService.resetUSB()` 훅 누락 또는 `BluetoothEndpoint >= 15` 오개방 | `skipWirelessUsbReset()` 호출처 및 `ro.protocol.version=14` 유지 여부 확인 |
 
 > **필수 안전 경고:**
-> - **화면이 뜨지 않는 차는 단풍으로 되돌릴 수 없습니다.** 안전 모드 USB도 부팅·화면 표시가 살아 있는 상태를 전제하므로, 특히 `IBCMListener`처럼 `system_server`에 직접 붙는 ABI 변경을 처음 시험할 때는 부팅 실패 카운터(`tries > 2`)가 정상 작동하는 `NEMESIS 1.17.2+` 환경에서 단계적으로 검증하세요.
+> - **화면이 뜨지 않는 차는 단풍으로 되돌릴 수 없습니다.** 안전 모드 USB도 부팅·화면 표시가 살아 있는 상태를 전제하므로, 특히 `IBCMListener`처럼 `system_server`에 직접 붙는 ABI 변경을 처음 시험할 때는 부팅 실패 카운터(`tries > 2`)가 정상 작동하는 `NEMESIS 1.17.4+` 환경에서 단계적으로 검증하세요.
 > - **절대 `NEMESIS Manager → Settings → Wipe NEMESIS`를 테스트 초기화 수단으로 쓰지 마세요.** `usb-handler`까지 영구 삭제되어 최신 OTA 펌웨어 차량에서 NEMESIS 재설치가 영구 차단될 수 있습니다. 패키지 초기화는 반드시 `My Packages → Uninstall`만 사용하세요.
 > - 실차에서 직접 확인한 기능만 [VERIFICATION_KO.md](VERIFICATION_KO.md)와 해당 차종 기능표에 기록하고, 미확인 기능(예: HUD 미장착 트림, 통풍 미장착 좌석, 특정 내비 앱의 차선 송신율)은 명확히 구분해 표기합니다.

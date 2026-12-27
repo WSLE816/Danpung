@@ -102,6 +102,9 @@ final class Bridge {
         if (action.startsWith("backup-")) {
             return action.length() <= 100 && action.matches("backup-(?:list|undo-preview|save|preview [1-9][0-9]?|undo " + FP + "|restore [1-9][0-9]? " + FP + ") (?:ko|en|auto)");
         }
+        if (action.startsWith("update ")) {
+            return action.matches("update [0-9]{1,3}(?:\\.[0-9]{1,3}){3} [0-9a-f]{64}");
+        }
         if (action.startsWith("climate-layout ")) {
             String[] parts = action.split(" ", -1);
             return parts.length == 3 && "cc_split".equals(parts[1])

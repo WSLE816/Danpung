@@ -1,12 +1,70 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CarPlay 0x5201 display facts for the current turn only.
-//! The app validates item identity, type and decimal syntax. Carry the count
+//! Validate decimal syntax before interpreting the unit. Carry the count
 //! of decimal places separately: "0.1" and "0.10" imply different precision.
 
 const CONSISTENT: i32 = 1;
 const COARSE: i32 = 2;
 const ROUNDED: i32 = 4;
 const OVER: i32 = 8;
+
+const PLACES: u32 = 54;
+const DIGITS: i64 = (1i64 << PLACES) - 1;
+
+fn decimal(text: &[i32]) -> i64 {
+    if text.is_empty() || text.len() > 16 {
+        return -1;
+    }
+    let mut dot = None;
+    let mut digits = 0i64;
+    for (index, &ch) in text.iter().enumerate() {
+        match ch {
+            48..=57 => digits = digits.wrapping_mul(10).wrapping_add(i64::from(ch.wrapping_sub(48))),
+            46 if dot.is_none() && text.len() != 1 => dot = Some(index),
+            _ => return -1,
+        }
+    }
+    let places = dot.map_or(0, |i| text.len().saturating_sub(i.wrapping_add(1)));
+    digits | ((places as i64) << PLACES)
+}
+
+fn scale(unit: i32) -> f64 {
+    match unit {
+        0 => 1000.0,
+        1 => 1609.344,
+        2 => 1.0,
+        3 => 0.9144,
+        4 => 0.3048,
+        _ => -1.0,
+    }
+}
+
+fn denominator(decimals: i32) -> f64 {
+    let mut d = 1.0;
+    for _ in 0..decimals {
+        d *= 10.0;
+    }
+    d
+}
+
+pub(super) fn evaluate(op: i32, a: i32, b: i32, data: &[i32], packed: i64) -> i64 {
+    let places = (packed >> PLACES) as i32;
+    let digits = packed & DIGITS;
+    match op {
+        1 => decimal(data),
+        2 | 3 if (0..=15).contains(&places) && digits < 10_000_000_000_000_000 => {
+            let raw = digits as f64 / denominator(places);
+            let value = if op == 2 { raw } else { raw * scale(a) };
+            if op == 3 && (!(0..=4).contains(&a) || value > 99_999_999.0) {
+                return -1;
+            }
+            value.to_bits() as i64
+        }
+        4 => scale(a).to_bits() as i64,
+        5 => i64::from(facts(a, b, places, digits)),
+        _ => -1,
+    }
+}
 
 /// Op 94. Negative means invalid input, never a set of approved facts.
 /// The digit limit includes the decimal point, if any. Thus every fractional
@@ -18,18 +76,11 @@ pub(crate) fn facts(exact: i32, unit: i32, decimals: i32, mantissa: i64) -> i32 
     {
         return -1;
     }
-    let scale = match unit {
-        0 => 1000.0,   // km
-        1 => 1609.344, // mi
-        2 => 1.0,      // m
-        3 => 0.9144,   // yd
-        4 => 0.3048,   // ft
-        _ => return -1,
-    };
-    let mut denominator: f64 = 1.0;
-    for _ in 0..decimals {
-        denominator *= 10.0;
+    let scale = scale(unit);
+    if scale <= 0.0 {
+        return -1;
     }
+    let denominator = denominator(decimals);
     let meters = (mantissa as f64 / denominator) * scale;
     if meters > 99_999_999.0 {
         return -1;
@@ -68,6 +119,22 @@ pub(crate) fn facts(exact: i32, unit: i32, decimals: i32, mantissa: i64) -> i32 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_decimal_input_and_boundary_bits() {
+        assert_eq!(decimal(&[48, 46, 49, 48]), (2 << PLACES) | 10);
+        assert_eq!(decimal(&[49, 46]), 1);
+        assert_eq!(decimal(&[46]), -1);
+        assert_eq!(decimal(&[48, 46, 49, 46]), -1);
+        assert_eq!(decimal(&[57; 16]), 9_999_999_999_999_999);
+        assert_eq!(decimal(&[57; 17]), -1);
+        assert_eq!(evaluate(3, -1, 0, &[], 0), -1);
+        assert_eq!(evaluate(3, 0, 0, &[], 100000), -1);
+        assert_eq!(
+            evaluate(3, 1, 0, &[], (2 << PLACES) | 25),
+            402.336f64.to_bits() as i64
+        );
+    }
 
     #[test]
     fn precision_and_quarters_are_preserved() {

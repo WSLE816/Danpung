@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from tools import test_kit
 from tools.build import (SMALI_STAGES, built_smali_dir, compile_smali, publish_smali,
                          published_smali_tree, smali_sources)
 
@@ -26,10 +27,14 @@ class BuiltSmaliContractsTest(unittest.TestCase):
         native = re.findall(r"^\.method private static native (\S+)$", bridge, re.M)
         self.assertCountEqual(native, ["nativeAbiVersion()I", "nativeEncodeLane([BIIII)Z",
                                        "nativeRecolourFrame([BIIZ[B)I", "nativeAaStepHint(III)I",
-                                       "nativeEncodeAaFrame([BII[B)Z", "nativeEncodeCpFrame([BJI)Z",
+                                       "nativeEncodeAaFrame([BII[B)Z", "nativeEncodeCpFrame([B[I[I[I[I)I",
                                        "nativeStockDirections([B)I", "nativeRenderJunction([BI)Z",
                                        "nativeCompareJunction(IIIIIIII)I", "nativeCpExits([I)I",
-                                       "nativeCpLane([B[I)I", "nativeStockState(I[BIJ)I"])
+                                       "nativeCpLane([B[I)I", "nativeStockState(I[BIJ)I",
+                                       "nativeLaneEstimate(I[B[IJJ)I", "nativeCpJunction([I[I)I",
+                                       "nativeTunnelMotion([IIIJJ)I", "nativeLaneInfo([B[B[I)I",
+                                       "nativeLaneData(II[B[B)I", "nativeCpAngles(II[I[I[I)Z",
+                                       "nativeGuidance(I[IJJ)I"])
         self.assertTrue((lanes / "dnative/DLanesCodec.smali").is_file())
         helper = "kr/danpung/dnative/NativeFiles.smali"
         lane_code = (built_smali_dir("kr-lanes") / helper).read_bytes()
@@ -47,6 +52,29 @@ class BuiltSmaliContractsTest(unittest.TestCase):
         bt = json.loads((ROOT / "src/kr-bluetooth/hooks.json").read_bytes())["hooks"]
         self.assertFalse({"bt.relisten-spp-connect", "bt.relisten-spp-disconnect"} & {h["id"] for h in bt})
         self.assertIn("bt.relisten-ended-listener", {h["id"] for h in bt})
+
+    def test_carplay_junction_name_fields_match_both_porter_generations(self):
+        for generation, kind, desc in (("260902", "DM", "DL"), ("261103", "DP", "DO")):
+            delta = ROOT / f"profiles/hyundai/neev/kor/{generation}/porter/delta/HKMC_DiPO.delta"
+            text = delta.read_text(encoding="utf-8")
+            name = "Lcom/daudio/app/dipo/e/v;"
+            changes = text.split("\nC " + name + "\n", 1)[1].split("\nC ", 1)[0]
+            hook = "Lkr/danpung/DanpungCpTurn;->junctionName(Ljava/lang/Object;ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;"
+            self.assertEqual(changes.count(hook), 1, generation)
+            self.assertIn(name + "->" + kind + ":I", changes, generation)
+            self.assertIn(name + "->" + desc + ":Ljava/lang/String;", changes, generation)
+            self.assertNotIn("iput", changes.split(hook, 1)[0].rsplit("\nM ", 1)[-1])
+
+    def test_reflected_hud_cache_is_in_both_gpm_rules(self):
+        # 순정 GPM에는 없는 필드다. 단풍 규칙이 두 세대에 같은 이름으로 추가하고 Java 코드는 이름으로 찾는다.
+        java = (ROOT / "src/kr-lanes/DanpungNavBridge.java").read_text(encoding="utf-8")
+        name, = re.findall(r'getDeclaredField\("(mHud\w+)"\)', java)
+        for generation in ("260902", "261103"):
+            rule = ROOT / f"profiles/hyundai/neev/kor/{generation}/porter/delta/HKMC_GPM.delta"
+            text = rule.read_text(encoding="utf-8")
+            self.assertEqual(text.count(f"\nF {name}:I 1\n.field private {name}:I\n"), 1, generation)
+            hook = text.split("\n.method private sendHudList()V\n", 1)[1].split("\n.end method", 1)[0]
+            self.assertIn(f";->{name}:I", hook, generation)
 
     def test_source_update_and_republish_after_corruption(self):
         # 작은 합성 영수증으로 캐시/재시도 경로를 재현한다. 실제 DEX·smali 동치는 아래에서 검사한다.
@@ -73,6 +101,7 @@ class BuiltSmaliContractsTest(unittest.TestCase):
                     receipts[mod] = receipt
                 return publish_smali(work, receipts, repo)
 
+        (ROOT / "build").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / "build") as temp:
             repo = Path(temp)
             (repo / "build/generated-smali").mkdir(parents=True)
@@ -133,7 +162,7 @@ class BuiltSmaliContractsTest(unittest.TestCase):
         base.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=base) as tmp:
             second = Path(tmp)
-            compile_smali(second, None)
+            test_kit.second_smali(second)
             for mod, directory in first.items():
                 with self.subTest(module=mod):
                     rebuilt = built_smali_dir(mod, chain_out=second)
@@ -147,8 +176,9 @@ class BuiltSmaliContractsTest(unittest.TestCase):
     def test_class_inventory_and_porter_resource_range(self):
         from toolchain.chain.common import dex_classes
 
-        forbidden = re.compile(r"(?im)^\s*(?:const(?:/\w+)?\s+\w+,\s*0x7f[0-9a-f]{6}|"
-                               r"const/high16\s+\w+,\s*0x7f[0-9a-f]{2,6})\b")
+        # The first form is the resource token of the porter (Names.TOK in toolchain/chain/porter), wherever it stands.
+        forbidden = re.compile(r"(?im)(?<![a-z0-9_])0x7f[0-9a-f]{6}(?![a-z0-9_])|"
+                               r"^\s*const/high16\s+\w+,\s*0x7f[0-9a-f]{2,6}\b")
         declaration = re.compile(r"^(?:(?:public|final|abstract)\s+)*(?:class|interface|enum)\s+(\w+)", re.M)
         for mod in SMALI_STAGES:
             with self.subTest(module=mod):

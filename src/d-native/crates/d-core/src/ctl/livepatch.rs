@@ -262,9 +262,10 @@ pub(super) fn print_status(prefix: &str) {
     replyln!("{prefix}wrapper={wrapper}\n{prefix}safe={safe}\n{prefix}mounted_ok={}\n{prefix}mounted_total={}\n{prefix}farmed_ok={}\n{prefix}farmed_total={}\n{prefix}unmounted={}",
              c.mounted, c.mounts, c.farmed, c.farms, c.missing);
 }
-fn queue(summary: &mut String) {
-    use std::fmt::Write;
-    let d = path("/data/nemesis/queue");
+const QUEUE: &str = "/data/nemesis/queue";
+
+pub(super) fn job_files() -> Vec<PathBuf> {
+    let d = path(QUEUE);
     let mut jobs = if d.is_symlink() || path("/data/nemesis").is_symlink() {
         vec![]
     } else {
@@ -277,6 +278,53 @@ fn queue(summary: &mut String) {
                 s.len() == 8 && s.as_encoded_bytes().iter().all(u8::is_ascii_digit)
             })
     });
+    jobs
+}
+
+/// 끝나지 않은 첫 NEMESIS 작업의 번호. `ours`이면 단풍 설치만 찾는다. 대기열을 확인하지 못하면 Err이다.
+/// 처음 보는 상태는 진행 중으로 본다. 내용이 없는 파일은 NEMESIS도 작업으로 세지 않는다.
+pub(super) fn waiting_job(ours: bool) -> Result<Option<u32>, ()> {
+    let dir = path(QUEUE);
+    if fs::symlink_metadata(&dir).is_ok() && !crate::hooks::checked_dir(&dir) {
+        return Err(());
+    }
+    for job in job_files() {
+        let text = match fs::read(&job) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(()),
+        };
+        let text = String::from_utf8_lossy(&text);
+        let has = |row: &str| text.lines().any(|line| line == row);
+        if text.is_empty()
+            || has("state=failed")
+            || has("state=interrupted")
+            || ours && !(has("id=danpung") && has("action=install"))
+        {
+            continue;
+        }
+        return Ok(Some(job.file_stem().and_then(|s| s.to_str()?.parse().ok()).ok_or(())?));
+    }
+    Ok(None)
+}
+
+/// NEMESIS가 지금 설치, 제거, 초기화나 자체 업데이트를 하고 있다. NEMESIS Manager의 NEMESIS 업데이트와
+/// 셸의 설치는 대기열을 거치지 않지만 끝날 때까지 같은 잠금을 쥔다. 확인하지 못하면 하고 있다고 본다.
+pub(super) fn working() -> bool {
+    match crate::hooks::open_app_file(&path(QUEUE).join("job.lock")) {
+        Ok(lock) => lock.try_lock_shared().is_err(),
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+/// 다른 패키지가 요청한 재시작을 NEMESIS가 아직 처리하지 않았다.
+pub(super) fn restart_requested() -> bool {
+    fs::symlink_metadata(path(QUEUE).join("reboot.req")).is_ok()
+}
+
+fn queue(summary: &mut String) {
+    use std::fmt::Write;
+    let jobs = job_files();
     let jobs = &jobs[jobs.len().saturating_sub(8)..];
     for p in jobs {
         let Some(seq) = p.file_stem().and_then(|name| name.to_str()) else { continue };

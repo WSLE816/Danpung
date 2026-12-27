@@ -2,6 +2,7 @@ package kr.danpung;
 
 import android.os.SystemClock;
 import kr.danpung.dnative.DCarPlayBridge;
+import kr.danpung.dnative.DLanesBridge;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -277,6 +278,49 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
     private static final java.util.WeakHashMap<Object, Integer> laneLinks = new java.util.WeakHashMap<Object, Integer>();
     private static Object linksScope;
 
+    // A stock e/v instance survives partial 0x5202 updates. Bind the string
+    // and type observed together on an approved message to that instance.
+    private static final class Junction {
+        final Object scope = guidanceScope;
+        final String instruction, shown;
+        final int kind;
+        Junction(int kind, String text, int slice) {
+            this.kind = kind;
+            instruction = text;
+            shown = text.substring(slice >>> 8, slice & 255);
+        }
+    }
+    private static final java.util.WeakHashMap<Object, Junction> junctions =
+            new java.util.WeakHashMap<Object, Junction>();
+
+    private static Junction junction(int type, String text) {
+        if (type < 0) return null;
+        try {
+            int[] units = DLanesBridge.property(text, 0);
+            int slice = units == null ? 0 : DLanesBridge.guidance(64, units, 0, type);
+            return slice > 0 ? new Junction(type, text, slice) : null;
+        } catch (Throwable unavailable) { return null; }
+    }
+
+    private static void bindJunction(Object maneuver, Junction name) {
+        if (maneuver == null) return;
+        synchronized (junctions) {
+            if (name == null) junctions.remove(maneuver);
+            else {
+                if (junctions.size() >= 256) junctions.clear();
+                junctions.put(maneuver, name);
+            }
+        }
+    }
+
+    public static String junctionName(Object maneuver, int type, String text, String road) {
+        synchronized (junctions) {
+            Junction name = junctions.get(maneuver);
+            return name != null && name.scope == guidanceScope && name.kind == type
+                    && name.instruction.equals(text) ? name.shown : road;
+        }
+    }
+
     private static void noteLaneLink(Object maneuver, int link) {
         if (maneuver == null) return;
         if (linksScope != guidanceScope || laneLinks.size() >= 256) laneLinks.clear();
@@ -479,6 +523,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
             if (!guidanceDisabled) {
                 Destination d = current != null && current.scope == guidanceScope ? current.destination : null;
                 guidanceScope = new Object();
+                DanpungMainOwner.newCpSession();
                 if (d != null) {
                     d.disabledScope = guidanceScope;
                     d.disabledAt = nowMs();
@@ -503,6 +548,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
     public static synchronized void sessionCreated() {
         TUNNEL.cancel();
         DanpungTunnel.attachProjection(2);
+        DanpungMainOwner.newCpSession();
         DanpungMainOwner.cancelCp();
         if (current != null) current.destination = null;
         clearRouteMessageToken(null, null);
@@ -1357,10 +1403,26 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
 
         @Override void hudPainted(Object service) { distanceSent(service); }
 
-        void passage(Object receiver, Object service) throws Exception {
+        @Override long[] phone(Object receiver, long now) {
+            RouteDistanceStamp s = output == null ? null : LAST_DIST.get(Integer.valueOf(output.component));
+            return s == null ? super.phone(receiver, now) : new long[]{s.verifiedMeters, s.atMs};
+        }
+
+        void passage(Object receiver, Object service, int[] done) throws Exception {
             if (!owns(receiver, service)) return;
-            output.passedTurn = output.trip;
-            clearOwnedTurnOutputs(receiver, output.component, null);
+            State s = output;
+            boolean list = s.hud, distance = s.hudDistance;
+            int before = retired;
+            s.passedTurn = s.trip;
+            clearOwnedTurnOutputs(receiver, s.component, null);
+            if (before != retired) return; // another owner took over half-way: claim nothing
+            done[0] = cleared(list, s.hud, s.hudFailures);
+            done[1] = cleared(distance, s.hudDistance, s.hudDistFailures);
+            done[2] = s.mainGiveUp ? -1 : cleared(true, s.main, s.mainFailures);
+        }
+
+        private int cleared(boolean shown, boolean still, int failures) {
+            return !shown ? 0 : failures > 0 ? -1 : still ? 0 : 1;
         }
     }
 
@@ -1429,6 +1491,7 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         if (component instanceof Integer) WAITING.remove((Integer) component);
         DanpungMainOwner.cancelCp();
         boolean sameMain=DanpungMainOwner.ownsActive(DanpungMainOwner.CP);
+        if (sameMain && (!sameOwner(value) || current == null || current.resetSeen)) DanpungMainOwner.newCpSession();
         DanpungMainOwner.sent(DanpungMainOwner.CP);
         try {
             if (value == null) return;
@@ -1847,7 +1910,10 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
         } catch (Throwable ignored) { return true; }
     }
 
+    private static int retired; // outputs given up without a clear, for the tunnelhud record only
+
     private static void retire(Object value) {
+        retired++;
         if (TUNNEL.matches(value)) TUNNEL.cancel();
         if (sameOwner(value) && current != null) {
             current.reusable = false;
@@ -2348,7 +2414,11 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
     }
 
     private static void guardRejectedDetail(Object group, int index) {
-        if (group instanceof Map) DanpungCpStandard.guardRejectedManeuver(((Map<?, ?>) group).get(Integer.valueOf(index)));
+        if (group instanceof Map) {
+            Object detail = ((Map<?, ?>) group).get(Integer.valueOf(index));
+            bindJunction(detail, null);
+            DanpungCpStandard.guardRejectedManeuver(detail);
+        }
     }
 
     /** Before u.d(msg) on 0x5202: pre-seed Am[compId] when item 0 is omitted and a waiting route expects idx[0]. */
@@ -2423,13 +2493,18 @@ public final class DanpungCpTurn implements DanpungTrapBar.CpRenewal {
                     }
                 }
 
-                int linked = DanpungCpLaneSet.maneuverLink(msg);
+                String[] instruction = new String[1];
+                int items = DanpungCpRoute.maneuverItems(msg, instruction);
+                // 0 is an absent field. The low 17 bits carry item 12 plus one.
+                int linked = items < 0 ? -1 : (items & 0x1ffff) - 1;
+                Junction name = junction((items >> 17) - 1, instruction[0]);
                 Object stamp = captureManeuverDispatchStamp();
                 long now = nowMs();
                 for (int i = 0; i < candidates.size(); i++) {
                     Integer compId = candidates.get(i);
                     Object group = am.get(compId);
                     Object parsed = group instanceof Map ? ((Map<?, ?>) group).get(Integer.valueOf(msgIndex)) : null;
+                    bindJunction(parsed, name);
                     noteLaneLink(parsed, linked);
                     if (stamp != null) DanpungCpStandard.recordManeuverStamp(parsed, stamp);
                     PendingManeuver p = WAITING.get(compId);

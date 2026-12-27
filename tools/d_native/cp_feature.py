@@ -64,8 +64,8 @@ def symbols(image):
     return sections, out
 
 
-def build(out):
-    zig, binutils = tools()
+def build(out, programs=None):
+    zig, binutils = programs or tools()
     spec = json.loads(SPEC.read_bytes())
     result = {}
     with tempfile.TemporaryDirectory(prefix="cp-feature-") as temp:

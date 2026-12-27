@@ -106,6 +106,8 @@ fn public_peer(name: &std::ffi::OsStr) -> &'static str {
         "jmk-ambient-sound", "hmgapi", "hmgapi.wireless-carplay-aa", "hmgapi.wireless-carplay-aa-neev-kor",
         "korea.projection", "danpung.manager", "wireless.projection", "enhanced.projection",
         "wireless.carplay.aa", "wireless.cp.aa.neev.kor", "carplay.session", "carplay.ultra.lite",
+        "projection.carplay-aa", "projection.turn-by-turn", "projection.wifi-recovery",
+        "projection.ev-routing", "projection.carplay-ultra",
         "projection.tbt", "wireless.carplay.bt", "carplay.wifi.audio", "carplay.debuglog",
         "projection.cardata", "leafia.kr.capture", "leafia.ioniq5.kr.combined.tbt",
         "leafia.ioniq5.kr.wired.tbt", "usbwifi.hotspot", "usb-handler",
@@ -130,10 +132,61 @@ struct Owners {
 // and 128 rows of 900 bytes for package status.
 const REPORT_LIMIT: usize = 256 * 1024;
 
-fn owners(targets: &str) -> (BTreeMap<&str, Owners>, bool) {
+// NEMESIS 1.18 no longer writes per-package status. entries records membership,
+// not success. Both the live mount and the bound output are checked below.
+fn registered(data: &str, id: &std::ffi::OsStr, index: &mut BTreeMap<&str, Owners>) -> bool {
+    let Some(name) = id.to_str() else { return false };
+    let mut rows = data.lines();
+    if rows.next() != Some("[livepatch]")
+        || rows.next().and_then(|l| l.strip_prefix("id=")) != Some(name)
+        || !data.ends_with('\n')
+    {
+        return false;
+    }
+    let mut step = false;
+    for row in rows {
+        if row.starts_with('[') {
+            if step {
+                return false;
+            }
+            if let Some(n) = row.strip_prefix("[file.").or_else(|| row.strip_prefix("[patch.")) {
+                let Some(number) = n.strip_suffix(']') else { return false };
+                if number.is_empty() || number.len() > 2 || number.starts_with('0')
+                    || !number.bytes().all(|c| c.is_ascii_digit())
+                {
+                    return false;
+                }
+                step = true;
+            }
+        } else if let Some(pattern) = row.strip_prefix("target=") {
+            if !step || !pattern.starts_with("/system/") || pattern.contains(['[', '\\']) {
+                return false;
+            }
+            step = false;
+            if name == "danpung" {
+                let Some(owner) = index.get_mut(pattern) else { return false };
+                if owner.danpung {
+                    return false;
+                }
+                owner.danpung = true;
+            } else {
+                // The only wildcard in Danpung is the feature group. Peers
+                // matching a tracked path preclude a single-owner claim.
+                for (&target, owner) in index.iter_mut() {
+                    if crate::hooks::glob(pattern, target) {
+                        owner.peers.insert(public_peer(id));
+                    }
+                }
+            }
+        }
+    }
+    !step
+}
+
+fn owners(targets: &str, modern: bool) -> (BTreeMap<&str, Owners>, bool) {
     let mut index: BTreeMap<_, _> = target_rows(targets)
         .filter_map(|row| target_fields(row).map(|(_, target, _)| target))
-        .filter(|target| tracks_owners(target))
+        .filter(|target| modern || tracks_owners(target))
         .map(|target| (target, Owners::default()))
         .collect();
     let root = path("/data/nemesis/livepatch/pkg");
@@ -155,6 +208,15 @@ fn owners(targets: &str) -> (BTreeMap<&str, Owners>, bool) {
             continue;
         }
         if !p.is_dir() {
+            continue;
+        }
+        if modern {
+            if p.join("removing").symlink_metadata().is_ok()
+                || !read_app_record(&p.join("entries"), REPORT_LIMIT)
+                    .is_some_and(|s| registered(&s, &dir.file_name(), &mut index))
+            {
+                complete = false;
+            }
             continue;
         }
         let status = p.join("status");
@@ -341,13 +403,25 @@ fn inspect(
     if let Some(report) = details.as_deref_mut() {
         report.stock_inputs(&table);
     }
-    let pkg = checked_contents(path("/data/nemesis/livepatch/pkg/danpung/status"));
-    let pkg_status = package_state(&pkg);
+    let version = crate::hooks::nemesis_version();
+    let modern = version.is_some_and(|v| v >= (1, 18, 0));
+    let (owners, complete) = owners(&targets, modern);
+    let pkg_status = if modern {
+        if complete && !owners.is_empty() && owners.values().all(|owner| owner.danpung) {
+            "ok"
+        } else {
+            "unavailable"
+        }
+    } else if version.is_none() && path("/data/nemesis/livepatch/pkg/danpung/entries").exists() {
+        // An unreadable version cannot establish whether an old status is still authoritative.
+        "unavailable"
+    } else {
+        package_state(&checked_contents(path("/data/nemesis/livepatch/pkg/danpung/status")))
+    };
     let mut bad = pkg_status == "bad";
     let mut missing = table.is_empty() || pkg_status != "ok";
     let (mut total, mut out_ok, mut out_chain, mut sys_bad, mut shared, mut chain) = (0, 0, 0, 0, 0, 0);
     let (mut mt, mut mo, mut ft, mut fo) = (0u32, 0u32, 0u32, 0u32);
-    let (owners, complete) = owners(&targets);
     let mut peers = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for row in target_rows(&targets) {
@@ -566,10 +640,12 @@ mod tests {
     }
     #[test]
     fn export_only_documented_public_package_ids() {
-        for name in ["jmk-autoplay-hud", "korea.projection", "hmgapi.wireless-carplay-aa"] {
+        for name in ["jmk-autoplay-hud", "korea.projection", "hmgapi.wireless-carplay-aa",
+                     "projection.carplay-aa", "projection.turn-by-turn", "projection.wifi-recovery",
+                     "projection.ev-routing", "projection.carplay-ultra"] {
             assert_eq!(public_peer(name.as_ref()), name);
         }
-        for name in ["jmk-autoplay-hud\n", "owner@example.com", "private-user", "aabbccddeeff"] {
+        for name in ["jmk-autoplay-hud\n", "owner@example.com", "private-user", "aabbccddeeff", "projection.private"] {
             assert_eq!(public_peer(name.as_ref()), "unknown");
         }
     }

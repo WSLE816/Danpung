@@ -1,5 +1,11 @@
 # 무선 프로젝션 Wi-Fi 접속점 선정과 3계층 외부 AP 소비 구조
 
+## 외부 어댑터의 tether 이름
+
+국내 V039와 V040에서 순정 `libCarPlayCoreUtils.so`의 `SocketGetInterfaceInfo`는 `wlan0`과 `tether`를 Wi-Fi로 분류합니다. [상류 어댑터 연동 규약](https://github.com/xwtk/projection.carplay-aa/blob/af206c3c08ccc7fbf3aa7fa3b58a3c396d1026d2/README.md#L15-L53)에 맞춰 외부 어댑터가 이미 만든 `tether`라는 정확한 이름을 허용합니다. 단풍은 네트워크 장치의 이름을 바꾸거나 외부 패키지의 설정을 작성하지 않습니다.
+
+제공자가 실제 USB 무선 하드웨어, 인터페이스 번호, AP 모드와 운영 중인 hostapd의 소유·보안·설정을 검증합니다. 순정 내장 AP가 우선이며 이름만 같은 일반 테더링 장치에는 권한을 주지 않습니다. Rust 소비자가 임대 시각과 세대, 채널·주파수, BSSID 및 IPv4 호스트를 검사합니다. [DCore](../../src/d-native/crates/d-core/src/usbwifi/access.rs)는 확인한 AP와 로컬 주소에 한해 임시 접근을 관리합니다. IPv4는 해당 서브넷, IPv6는 링크 로컬 범위를 유지합니다. 어댑터가 임의 이름으로 동작할 때 순정 CarPlay의 무선 전송 분류까지 보장하지는 않습니다.
+
 ## NEMESIS 1.17.4의 앱 저장소 이전
 
 단풍의 무선 감시기와 커널 AP 조회기는 [같은 경로 검사](../../src/dp-usbwifi/kr/danpung/grt/NemesisApps.java)를 거쳐 DCore를 실행합니다. 이전 전에는 `/data/nemesis/apps`를 사용합니다. 이전 후에는 링크 원문이 `/data/nemesis/storage/apps`와 정확히 일치하고 그 아래의 실제 파일도 지정한 위치에 있을 때만 이전된 경로로 실행합니다. 상대 링크와 중첩 링크는 거부합니다. DCore와 감시기가 확인하는 환경 변수 값은 기존 경로를 유지합니다.
@@ -130,7 +136,7 @@
 
 ## 1. 칩셋·패키지 비의존 3계층(3-Tier) Wi-Fi 분류 체계
 
-`0.9.1` 이전에는 특정 드라이버 베이스명이나 특정 외부 패키지 경로에 의존하는 휴리스틱이 남아 있었다. `0.9.2`부터 `SystemProbe.builtin()`과 `resolveBuiltinClass()`는 장치 이름(`wlan0`)이나 특정 칩셋·패키지 ID에 의존하지 않고, **물리 버스 경로(`/sys/class/net/wlan0/device`)**, **순정 `IWifiManager` Binder 응답**, 그리고 **`/proc`의 독립 `hostapd` 실존 여부**만으로 전체 Wi-Fi 구성을 세 계층으로 엄격히 분류한다. [3계층 판별 로직](../../src/dp-usbwifi/kr/danpung/grt/SystemProbe.java#L59-L160)
+`0.9.1` 이전에는 특정 드라이버 베이스명이나 특정 외부 패키지 경로에 의존하는 휴리스틱이 남아 있었다. `0.9.2`부터 `SystemProbe.builtin()`과 `resolveBuiltinClass()`는 장치 이름(`wlan0`)이나 특정 칩셋·패키지 ID에 의존하지 않고, **물리 버스 경로(`/sys/class/net/wlan0/device`)**, **순정 `IWifiManager` Binder 응답**, 그리고 **`/proc`의 독립 `hostapd` 실존 여부**만으로 전체 Wi-Fi 구성을 세 계층으로 엄격히 분류한다. [3계층 판별 로직](../../src/dp-usbwifi/kr/danpung/grt/SystemProbe.java)
 
 ```mermaid
 flowchart TD
@@ -160,13 +166,13 @@ flowchart TD
 
 1. **가상 인터페이스 및 깨진 심볼릭 링크 차단**: `classifyWlan0()`은 `/sys/class/net/wlan0/device`의 정준 경로(`getCanonicalPath()`)에 `/sys/class/net/` 또는 `/devices/virtual/`이 포함되면 물리 장치로 인정하지 않고 `WLAN0_NONE`으로 내려 보낸다. `device` 심볼릭 링크가 없는 경우에도 인터페이스 자체의 정준 경로가 `/sys/class/net/` 밖의 실제 버스 장치인지 이중 확인한다.
 2. **순정 `hostapd`와 외부 `hostapd` 분리**: `findExternalHostapds()`는 먼저 `/proc/<pid>/comm`이 `hostapd`로 시작하는 프로세스만 사전 필터링해 CPU 부하를 최소화하고(`MAX_EXTERNAL_HOSTAPDS = 8`), `hostapd_cli`/`hostapd-cli`는 제외한다. 그다음 `isStockHostapd()`가 부모 프로세스(`/proc/<ppid>/cmdline`)가 `/system/bin/netd`이거나 정준 설정 경로가 `/data/misc/wifi/hostapd.conf`이면 순정 관리 프로세스로 분류해 제외한다.
-3. **공존 패키지 정책(`NEMESIS.data`)**: 단풍 LivePatch 패키지는 `usbwifi.hotspot`(GRT)이나 `jmk-wifi`를 필수 의존성으로 요구하지 않으며, 두 패키지 모두와 공존할 수 있다(차량당 둘 중 하나만 설치). 경쟁 프로젝션·TBT 패키지만 `DEPENDS` 총 21개(`usb-handler@>=1.17.2` 1개 + `!conflict` 20개: `!wireless.projection`, `!jmk-autoplay`, `!jmk-autoplay-hud` 등)로 차단하고, 내장/순정 타일 호환을 위해 공유 안전 속성 `persist.wifi.state=3`을 설정한다. [`package_format.py`](../../tools/package_format.py#L73-L95)
+3. **공존 패키지 정책(`NEMESIS.data`)**: 단풍 LivePatch 패키지는 `usbwifi.hotspot`(GRT)이나 `jmk-wifi`를 필수 의존성으로 요구하지 않으며, 두 패키지 모두와 공존할 수 있다(차량당 둘 중 하나만 설치). 경쟁 프로젝션·TBT 패키지만 `DEPENDS` 총 23개(`usb-handler@>=1.17.4` 1개 + `!conflict` 22개: `!wireless.projection`, `!jmk-autoplay`, `!jmk-autoplay-hud` 등)로 차단하고, 내장/순정 타일 호환을 위해 공유 안전 속성 `persist.wifi.state=3`을 설정한다. [`package_format.py`](../../tools/package_format.py)
 
 ---
 
 ## 2. `BuiltinGate`와 제공자 상태 머신
 
-콜드 부팅 직후에는 내장 Wi-Fi 드라이버 초기화가 아직 끝나지 않아 `wlan0`이나 `IWifiManager`가 일시적으로 부재로 보일 수 있다. `ProviderCore.BuiltinGate`는 단 한 번의 부재 관찰로 외부 경로를 열지 않도록 **시간과 표본 수 이중 장벽**을 강제한다. [BuiltinGate 구현](../../src/dp-usbwifi/kr/danpung/grt/ProviderCore.java#L69-L82)
+콜드 부팅 직후에는 내장 Wi-Fi 드라이버 초기화가 아직 끝나지 않아 `wlan0`이나 `IWifiManager`가 일시적으로 부재로 보일 수 있다. `ProviderCore.BuiltinGate`는 단 한 번의 부재 관찰로 외부 경로를 열지 않도록 **시간과 표본 수 이중 장벽**을 강제한다. [BuiltinGate 구현](../../src/dp-usbwifi/kr/danpung/grt/ProviderCore.java)
 
 - **외부 탐색 허용 조건**: `raw == BUILTIN_NO`가 **서로 다른 시각(`last != now`)에서 3표본 이상** 누적되고, 첫 부재 표본 이후 경과 시간이 **`>= 5,000 ms (5초)`**에 도달해야 비로소 `READY` 게이트를 연다.
 - **내장 우선 즉시 승리(Positive Wins Immediately)**: 누적 도중이든 `READY` 이후든 단 한 번이라도 `BUILTIN_YES`가 관찰되면 즉시 카운터를 0으로 초기화하고 `BUILTIN_PRESENT`를 반환하며 모든 외부 후보와 대기 상태를 폐기한다.
@@ -296,7 +302,7 @@ sequenceDiagram
 | `3` | `1000` (system) | `com.tcc.iap2server` (`Iap2ServerApp`) | CarPlay iAP2 `WiFiAccessoryConfigInformation` |
 | `4` | `1000` (system) | `com.daudio.app.dipo` (`HKMC_DiPO`) | DiPO 외부 AP 소유권 및 CarPlay 테마 `StartSession` |
 
-- **클라이언트 측 방어 (`ExistingApClient`)**: 연결 대상 서버의 `SO_PEERCRED` UID가 `0`(root)인지 확인하고, Android 4.4.2 KitKat에서 `connect()` 전 `setSoTimeout()`이 `IOException("socket not created")`를 던지고 `connect(addr, timeout)`이 미지원인 제약을 피하기 위해 **750 ms 워치독 타이머**로 `connect()`를 감싼 뒤 연결 직후 `setSoTimeout(600)`을 설정한다(`0.9.1` 수정). 또한 `ProviderMain.closeAccepted()`와 `ExistingApClient.closeSocket()` 모두 KitKat `LocalSocket` FD 누수 정리 경로를 포함한다. [클라이언트 런타임](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/ExistingApClient.java#L269-L335)
+- **클라이언트 측 방어 (`ExistingApClient`)**: 연결 대상 서버의 `SO_PEERCRED` UID가 `0`(root)인지 확인하고, Android 4.4.2 KitKat에서 `connect()` 전 `setSoTimeout()`이 `IOException("socket not created")`를 던지고 `connect(addr, timeout)`이 미지원인 제약을 피하기 위해 **750 ms 워치독 타이머**로 `connect()`를 감싼 뒤 연결 직후 `setSoTimeout(600)`을 설정한다(`0.9.1` 수정). 또한 `ProviderMain.closeAccepted()`와 `ExistingApClient.closeSocket()` 모두 KitKat `LocalSocket` FD 누수 정리 경로를 포함한다. [클라이언트 런타임](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/ExistingApClient.java)
 
 ### 4.3 전체 상태 코드 (`0..10`)와 진단 매핑
 
@@ -329,7 +335,7 @@ sequenceDiagram
 |---|---:|---|---|
 | **Android Auto (`HKMC_GPM`)** | `1` | `aaWifiData()`가 `WifiData`(`ssid`, `psk`, `bssid`, `ipv4`, 포트 `40515`, `WPA2_PERSONAL`, `[freq]`), `aaCredentials()`가 `CarWifiCredentials`를 채운다. **`aaVersion()`**은 `WirelessExplorer.sendVersionRequestMessage`의 채널 목록을 비우고 실측 대역(`freq < 3000` → `CHANNELS_24GHZ_ONLY`, 그 외 `CHANNELS_5GHZ_ONLY`)과 단일 주파수로 교체한다. | `ThreadLocal<ApLease> MESSAGE_LEASE`로 작성 시점 임대를 묶고, 블루투스 `sendMessage` 직전 `aaMessageAllowed()`가 `ExistingApClient.current(used)`로 세대·만료를 재검증한다. AP 준비 중(`pendingHint`)에는 최대 8건·10초 `AA_PENDING`에 보류한 뒤 동일 peer·연결·세대 확인 후 원래 요청 메서드에서 재계산한다. |
 | **CarPlay iAP2 (`Iap2ServerApp`)** | `3` | `iap2Send()`가 `OnSendWifiInformation`을 대체해 `Iap2NotiMsg`(`1=ssid`, `2=psk`, `3=WPA2(2)`, `4=channel`)를 `Parcel`로 직렬화하고 `Iap2WiFiAccessoryConfigInformation(handle, parcel)`을 직접 호출한다(순정 경로의 SSID 로그 출력 우회). | `getmLock()` 안에서 `handle != 0`과 `ExistingApClient.current(s)`를 직렬화 전후 두 번 확인한다. AP가 `transition` 중이면 `pendingIap`를 10초 기한으로 보류했다가 `ready` 전이 시 `mMsgQueue`에 `what=12`를 재투입한다. |
-| **CarPlay 테마 (`HKMC_DiPO`)** | `4` | `0.9.2`부터 `StartSession.build()`가 리플렉션(`NEMESIS 1.17.2+` `engine=dex` 개명 `<name>$nms<pos>`에 대비한 `renameOk()` 규율 유지)으로 `ExistingApClient.current()`를 우선 조회해 활성 임대의 `ssid`/`psk`/`channel`·`iface` IPv6 링크로컬/IPv4로 `0x4301` 프레임을 생성한다. [테마 세션 빌더](../../src/kr-cptheme/java/kr/danpung/cpc/StartSession.java#L133-L198) | 임대가 없더라도 `DanpungExistingAp.dipoOwn()`이 참(외부 AP 준비 중·취소 상태)이면 순정 `WifiManager.getWifiApConfiguration()` 폴백 대신 `WHY_AP (24)`로 보류해 잘못된 내장 AP 정보 광고를 막는다. |
+| **CarPlay 테마 (`HKMC_DiPO`)** | `4` | `0.9.2`부터 `StartSession.build()`가 리플렉션(`NEMESIS 1.17.2+` `engine=dex` 개명 `<name>$nms<pos>`에 대비한 `renameOk()` 규율 유지)으로 `ExistingApClient.current()`를 우선 조회해 활성 임대의 `ssid`/`psk`/`channel`·`iface` IPv6 링크로컬/IPv4로 `0x4301` 프레임을 생성한다. [테마 세션 빌더](../../src/kr-cptheme/java/kr/danpung/cpc/StartSession.java) | 임대가 없더라도 `DanpungExistingAp.dipoOwn()`이 참(외부 AP 준비 중·취소 상태)이면 순정 `WifiManager.getWifiApConfiguration()` 폴백 대신 `WHY_AP (24)`로 보류해 잘못된 내장 AP 정보 광고를 막는다. |
 
 **합성 종단 추적 예 (ACS `channel=0` → 채널 44 → AP 도중 교체):**
 1. 외부 `hostapd.conf`에 `channel=0`이 설정되어 있고, `danpung-netlink-ap`가 커널 `NL80211_CMD_GET_INTERFACE`로 `iftype=3 (AP)`, `freq=5220 MHz`, 활성 SSID·BSSID를 반환한다.

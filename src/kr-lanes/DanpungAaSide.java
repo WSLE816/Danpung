@@ -5,6 +5,7 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.DisplayMetrics;
 import android.view.MotionEvent;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -13,7 +14,8 @@ import java.io.File;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.concurrent.TimeUnit;
+import kr.danpung.dnative.DAaBridge;
+import kr.danpung.dnative.DLanesBridge;
 
 public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnable {
     static final String KEY_CLIMATE = "persist.danpung.aa.climate", KEY_DPI = "persist.danpung.aa.dpi",
@@ -21,12 +23,29 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     // A faulty redraw loop can outlive an otherwise successful startup. No persistent setting or
     // failure count is involved. Only the GPM init hook calls begin().
     static final String PROP_PAUSE = "sys.danpung.cc.pause";
-    static final long PAUSE_TTL_S = 180L;
+    private static final int BEGIN = 30, PAUSE = 31, SELECT = 32, WIDTH = 33, HEIGHT = 34,
+            DENSITY = 35, REAL = 36, BACKUP_COMPACT = 37, BACKUP_SPLIT = 38, TOUCH_WIDTH = 39,
+            TOUCH_HEIGHT = 40, VIDEO = 41, VALID_DPI = 42, SCALED = 43, HERO = 44, MAP = 45,
+            ARM_PAUSE = 46, TAKE_PAUSE = 47, ROW = 48, PARAMS = 49, BUFFER = 51;
+    private static final int CLIMATE = 1, ENABLED = 2, OPTED = 4, LAYOUT = 8, SPLIT_HERO = 16,
+            READ_GUARD = 32, COMPACT = 64, PAUSED = 128, SELECTED = 256;
+
+    // Protected by DanpungAaSide.class. Request arguments occupy the first eight words.
+    // libDAA returns the negotiated view in 8..19 and keeps its own state in the tail.
+    private static final int[] PANEL = new int[48];
+
+    private static boolean flag(int mask) { return (PANEL[8] & mask) != 0; }
+
+    private static boolean panel(int op, int... args) {
+        System.arraycopy(args, 0, PANEL, 0, args.length);
+        return DAaBridge.projection(op, PANEL, null, 0, 0) == 1;
+    }
 
     static synchronized boolean requestPause(long now) {
-        if (now < 0) return false;
         try {
-            String deadline = Long.toString(TimeUnit.MILLISECONDS.toSeconds(now) + PAUSE_TTL_S);
+            int[] t = new int[2];
+            if (DAaBridge.projection(ARM_PAUSE, t, null, now, 0) != 1) return false;
+            String deadline = Long.toString(((long) t[1] << 32) | (t[0] & 0xffffffffL));
             SystemProperties.set(PROP_PAUSE, deadline);
             return deadline.equals(SystemProperties.get(PROP_PAUSE, ""));
         } catch (Throwable denied) { return false; }
@@ -39,46 +58,29 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             if (raw == null || raw.length() == 0) return false;
             SystemProperties.set(PROP_PAUSE, "");
             if (SystemProperties.get(PROP_PAUSE, "").length() != 0) return false;
-            long deadline = Long.parseLong(raw);
-            long sec = TimeUnit.MILLISECONDS.toSeconds(now);
-            return now >= 0 && raw.equals(Long.toString(deadline)) && deadline > sec && deadline <= sec + PAUSE_TTL_S;
+            int[] t = DLanesBridge.property(raw, 0);
+            return t != null && DAaBridge.projection(TAKE_PAUSE, t, null, now, 0) == 1;
         } catch (Throwable denied) { return false; }
     }
 
-    static final int DPI_DEFAULT = 216, FULL_WIDE_HEIGHT = 722;
-    /** stock's plain full-wide first call: width, height, density, fps, decoder depth (real > 0 accepts 12.3" 167 and 10.25" 200) */
-    private static final int FULL_WIDE_W = 1920, FULL_WIDE_H = 720, FULL_WIDE_D = 240, FULL_WIDE_FPS = 60, FULL_WIDE_DEPTH = 3;
-    // The OEM layout includes a 40px spacer next to the 640px widget.
-    // Both USB and wireless register a 1280x720 touch surface for this codec.
-    private static final int SPLIT_WIDE_W = 1240, SPLIT_VIDEO_W = 1280;
     static final String KEY_SPLIT_CC = "persist.danpung.aa.split";
     static final String KEY_SPLIT_DPI = "persist.danpung.split.dpi";
-    private static final int WIDGET_W = FULL_WIDE_W - SPLIT_VIDEO_W;
-    private static final int SPACER_W = SPLIT_VIDEO_W - SPLIT_WIDE_W;
     /**
      * Compact non-wide head unit (!bO(), Casper ax1_kr: 1280x720 panel @240dpi, GPM SurfaceView 1200x720 stock,
      * expanded to 1280x720 MATCH_PARENT in MainActivity.az()): stock declares (800, 465, 160, real, 30, 3).
      * With aa_climate=on it is supersampled 1.5x to 1920x1080 (wMargin=0, hMargin=0) across the full 16:9 SurfaceView.
      */
-    static final int COMPACT_W = 800, COMPACT_H_STOCK = 465, COMPACT_H_FULL = 480, COMPACT_D_STOCK = 160, COMPACT_DEPTH = 3;
-    static final int COMPACT_SUPER_W = 1920, COMPACT_SUPER_H = 1080, COMPACT_SUPER_REAL = 276;
-    /** Logical Hero viewport kept at 768 dp-equivalent height: the declared density scales with 1080/768. */
-    static final int COMPACT_LOGICAL_H = 768;
-    // The "aaside" line's why: 1 the setting is off (or guarded) with stock density, 2 the session's first video
-    // configuration is neither a known wide viewport nor compact 800x480, 3 custom aa_dpi without climate Hero height,
-    // 4 climate is active and both Hero height (722 wide / 1080 compact) and the chosen density are declared.
-    static final int WHY_SETTING = 1, WHY_SCREEN = 2, WHY_DPI_ONLY = 3, WHY_PHONE_DRAWN = 4;
+    private static final int DEFAULT_DPI = 216;
 
     static final String SNAP_FILE = "danpung-aa.snap";
     static final String SNAP_PREV = "danpung-aa.snap.prev";
     static final String SNAP_TMP = ".danpung-aa.snap.tmp";
-    static final long TOUCH_IDLE_MS = 5000L;
 
     private static final int DISP_LOG_CAP = 16;
     private static final int COMPACT_LOG_CAP = 16;
-    private static final int TOUCH_SAMPLE_CAP = 5;
-    private static final int TOUCH_SUMMARY_EVERY = 30;
-    private static final int TOUCH_SUMMARY_CAP = 64;
+    private static final int TOUCH_RESET = 80, TOUCH_GENERATION = 81, TOUCH_REPLAY = 82,
+            TOUCH_FLUSH = 83, TOUCH_EVENT = 84;
+    private static final int PRIOR = 1, SNAP = 2, SAMPLE = 4, SUMMARY = 8, SAVE = 16;
     private static final int SNAP_BIT_SIDE = 1;
     private static final int SNAP_BIT_VCFG = 2;
     private static final int SNAP_BIT_COMPACT = 4;
@@ -86,7 +88,6 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     private static final int SNAP_BIT_DISP2 = 16;
     private static final int SNAP_BIT_TOUCH = 32;
     private static final DanpungAaSide LAYOUT_LISTENER = new DanpungAaSide();
-    private static final DanpungAaSide SPLIT_REFIT = new DanpungAaSide();
     /** Runnable identity of the single "Danpung-AaSnap" daemon writer thread (never posted to a View). */
     private static final DanpungAaSide SNAP_WRITER = new DanpungAaSide();
     private static final String SNAP_WRITER_NAME = "Danpung-AaSnap";
@@ -95,20 +96,12 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     /** Serializes snapshot file I/O and the writer-only state below; never taken by UI/touch callers. */
     private static final Object SNAP_IO = new Object();
 
-    private static boolean armed, climate, guarded, version16;
     private static volatile boolean climatePaused;
 
     static boolean climatePaused() { return climatePaused; }
     /** Bind any wide override to the first stock configuration, never its fallbacks. */
-    private static int wideWidth, wideReal, wideLogged;
+    private static int wideLogged;
     private static String lastWideVideo;
-    private static boolean tall;
-    /** compact session: supersampled 1920x1080 (aa_climate=on) or proportional DPI on 800x465 (aa_climate=off) */
-    private static boolean compactSuper, compactDense;
-    private static int compactDpi = COMPACT_D_STOCK;
-    private static int compactRealDpi;
-    private static int compactStockRealDpi;
-    private static int compactFallbackReal;
     private static volatile boolean compactActive;
     private static volatile boolean splitSelected;
     private static final String VIEW_KEY = "sys.danpung.aaview";
@@ -143,6 +136,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         if (owner == null || owner.get() != receiver) return;
         owner = null;
         actualW = actualH = selectedDpi = 0;
+        scheduleBuffer();
         publishViewLocked(null, true);
     }
 
@@ -158,45 +152,98 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         actualW = clampInt(w, 0, 9999);
         actualH = clampInt(h, 0, 9999);
         selectedDpi = clampInt(density, 0, 999);
+        scheduleBuffer();
         publishViewLocked(measured == null ? null : measured.get(), false);
     }
-    private static boolean splitOpted, splitLayout, splitHero;
-    private static int splitDpi, splitFallbackReal;
 
-    public static synchronized boolean splitLayoutRequested() { return splitOpted; }
-    public static synchronized void selectSplitLayout(boolean split) {
-        if (armed) splitLayout = split && splitOpted;
+    // Only the UI thread can resize a SurfaceHolder. Read the current video
+    // and view at execution, since reconnect can overtake a queued callback.
+    // A detached view may reappear before the queued restore runs. Keep
+    // one request per view so an old callback observes its latest owner.
+    private static final java.util.WeakHashMap<SurfaceView, BufferRequest> BUFFERS =
+            new java.util.WeakHashMap<SurfaceView, BufferRequest>();
+    private static BufferRequest buffer;
+    private static final class BufferRequest implements Runnable {
+        final WeakReference<SurfaceView> ref;
+        boolean fixed;
+        BufferRequest(SurfaceView v) { ref = new WeakReference<SurfaceView>(v); }
+        void post() {
+            SurfaceView v = ref.get();
+            if (v == null) return;
+            try {
+                v.removeCallbacks(this);
+                v.post(this);
+            } catch (RuntimeException detached) { /* the next layout can retry */ }
+        }
+        @Override public void run() {
+            SurfaceView v = ref.get();
+            if (v == null) return;
+            try {
+                synchronized (DanpungAaSide.class) {
+                    int[] data = null;
+                    if (this == buffer && v == surfaceView()) {
+                        DisplayMetrics dm = v.getResources().getDisplayMetrics();
+                        int[] xy = new int[2];
+                        v.getLocationOnScreen(xy);
+                        data = DLanesBridge.property(SystemProperties.get("ro.mobis.targetdir", "") + '\0'
+                                + SystemProperties.get("ro.mobis.onebindir", "") + '\0'
+                                + SystemProperties.get("ro.build.product", ""), 9);
+                        if (data != null) {
+                            data[0] = PANEL[8]; data[1] = actualW; data[2] = actualH;
+                            data[3] = v.getWidth(); data[4] = v.getHeight();
+                            data[5] = dm.widthPixels; data[6] = dm.heightPixels;
+                            data[7] = xy[0]; data[8] = xy[1];
+                        }
+                    }
+                    boolean fit = data != null && DAaBridge.projection(BUFFER, data, null, 0, 0) == 1;
+                    if (fit == fixed) return;
+                    if (fit) v.getHolder().setFixedSize(data[0], data[1]);
+                    else v.getHolder().setSizeFromLayout();
+                    fixed = fit;
+                }
+            } catch (RuntimeException detached) { /* retry only on a new measurement or video */ }
+        }
     }
-    static synchronized boolean splitLayout() { return splitLayout; }
-    /** initGalReceiver() asks after its first video entry: true when this split session requested 1920x1080. */
-    public static synchronized boolean splitTouch() { return splitHero; }
+
+    private static synchronized void bindBuffer(View view) {
+        if (buffer != null && buffer.ref.get() != view) {
+            BufferRequest old = buffer;
+            buffer = null;
+            old.post();
+        }
+        if (buffer == null && view instanceof SurfaceView) {
+            SurfaceView surface = (SurfaceView) view;
+            buffer = BUFFERS.get(surface);
+            if (buffer == null) {
+                buffer = new BufferRequest(surface);
+                BUFFERS.put(surface, buffer);
+            }
+        }
+        scheduleBuffer();
+    }
+
+    private static synchronized void scheduleBuffer() {
+        if (buffer != null) buffer.post();
+    }
+    public static synchronized boolean splitLayoutRequested() { return flag(OPTED); }
+    public static synchronized void selectSplitLayout(boolean split) { panel(SELECT, split ? 1 : 0); }
+    static synchronized boolean splitLayout() { return flag(LAYOUT); }
+    public static synchronized boolean splitTouch() { return flag(SPLIT_HERO); }
     private static volatile WeakReference<View> splitSurface;
-    private static int compactUsableW, compactUsableH;
-    /** Touchscreen size registered in the SDP by compactTouchWidth/Height (the phone's touch coordinate space). */
-    private static int compactRegTouchW, compactRegTouchH;
-    /**
-     * The GPM SurfaceView (iS) seen by fixCompactSurfaceLayout(). MainActivity.onCreate -> az() runs once before the
-     * session's initGalReceiver() -> begin(), so begin() keeps it; only a widescreen call drops it.
-     */
+    // Only Android views and measurements remain on the Java side.
     private static volatile WeakReference<View> compactSurface;
     private static volatile int compactSurfW, compactSurfH;
     private static volatile int compactSurfOffX, compactSurfOffY;
     private static volatile int compactParentW, compactParentH;
     private static volatile int compactPanelW, compactPanelH, compactPanelDpi;
-    private static int dpi = DPI_DEFAULT;
-    private static int seq, dispSeq, compactSeq, touchSeq;
+    private static int seq, dispSeq, compactSeq;
     private static int diagLogGen = -1;
     private static int dispLogged, compactLogged;
     private static String lastDispBody, lastDispV2Body;
-    private static int touchEvents, touchSamples, touchSummaries, touchClamps, touchRailHits;
-    private static int touchFlushedEvents;
-    private static boolean touchFirstUpSaved;
-    private static long lastTouchMs;
-    private static int touchRawMinX, touchRawMaxX, touchRawMinY, touchRawMaxY;
-    private static int touchOutMinX, touchOutMaxX, touchOutMinY, touchOutMaxY;
+    // Protected by DanpungAaSide.class. Rust owns the counters and timestamps.
+    private static final int[] TOUCH = new int[48];
 
     private static String snapSide, snapVcfg, snapCompact, snapDispV1, snapDispV2, snapTouchSum;
-    private static int snapTouchEvents;
     private static int snapDirtyMask;
     private static boolean snapSessionWritten;
     private static boolean snapHasNegotiatedSession;
@@ -219,6 +266,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
 
     /** Test helper: simulates a head-unit process restart while preserving on-disk danpung-aa.snap files. */
     static synchronized void simulateProcessRestartForTest() {
+        bindBuffer(null);
         flushSnapForTest();
         synchronized (SNAP_IO) {
             ioRoot = null;
@@ -233,7 +281,6 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         splitSelected = false;
         compactActive = false;
         snapSide = snapVcfg = snapCompact = snapDispV1 = snapDispV2 = snapTouchSum = null;
-        snapTouchEvents = 0;
         snapDirtyMask = 0;
         snapSessionWritten = false;
         snapHasNegotiatedSession = false;
@@ -262,50 +309,28 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             snapVcfg = null;
             snapCompact = null;
             snapTouchSum = null;
-            snapTouchEvents = 0;
             snapDirtyMask &= (SNAP_BIT_DISP1 | SNAP_BIT_DISP2);
 
-            wideWidth = wideReal = 0;
+            java.util.Arrays.fill(PANEL, 0);
+            scheduleBuffer();
             splitSelected = false;
-            splitOpted = splitLayout = splitHero = false;
-            splitFallbackReal = 0;
-            splitDpi = -1;
             actualW = actualH = selectedDpi = 0;
             owner = null;
             publishViewLocked(null, true);
-            tall = false;
-            compactSuper = false;
-            compactDense = false;
-            compactDpi = COMPACT_D_STOCK;
-            compactRealDpi = 0;
-            compactStockRealDpi = 0;
-            compactFallbackReal = 0;
             compactActive = false;
-            compactUsableW = 0;
-            compactUsableH = 0;
-            compactRegTouchW = 0;
-            compactRegTouchH = 0;
             resetSessionDiagLocked();
-            armed = true;
             climatePaused = false;
             try {
-                version16 = "1.6".equals(SystemProperties.get(KEY_VERSION, "6.1"));
-                climate = SystemProperties.getInt(KEY_CLIMATE, 0) == 1 && !version16;
-                guarded = SystemProperties.getInt(KEY_GUARD, 0) == 1;
-                dpi = allowed(SystemProperties.getInt(KEY_DPI, DPI_DEFAULT));
-                // Pin the decision for this handshake only. Custom DPI follows the normal climate-off path.
-                climatePaused = climate && !guarded && takePause(SystemClock.elapsedRealtime());
-                if (climatePaused) climate = false;
-                splitOpted = climate && !guarded && SystemProperties.getInt(KEY_SPLIT_CC, 0) == 1;
                 String split = SystemProperties.get(KEY_SPLIT_DPI, "");
-                if ("auto".equals(split)) splitDpi = 0;
-                else if (split.length() != 0) splitDpi = allowed(SystemProperties.getInt(KEY_SPLIT_DPI, DPI_DEFAULT));
+                panel(BEGIN, "1.6".equals(SystemProperties.get(KEY_VERSION, "6.1")) ? 1 : 0,
+                        SystemProperties.getInt(KEY_CLIMATE, 0), SystemProperties.getInt(KEY_GUARD, 0),
+                        SystemProperties.getInt(KEY_DPI, DEFAULT_DPI), SystemProperties.getInt(KEY_SPLIT_CC, 0),
+                        split.length() == 0 ? 0 : "auto".equals(split) ? 1 : 2,
+                        SystemProperties.getInt(KEY_SPLIT_DPI, DEFAULT_DPI), 1);
+                if (flag(ENABLED) && takePause(SystemClock.elapsedRealtime())) panel(PAUSE);
+                climatePaused = flag(PAUSED);
             } catch (Throwable unreadable) {
-                version16 = false;
-                climate = false;
-                splitOpted = false;
-                guarded = false;
-                dpi = FULL_WIDE_D;
+                panel(BEGIN, 0, 0, 0, 0, 0, 0, 0, 0);
             }
         }
         cancelIdleCallback(surfaceView());
@@ -320,16 +345,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         lastWideVideo = null;
         lastDispBody = null;
         lastDispV2Body = null;
-        touchEvents = 0;
-        touchSamples = 0;
-        touchSummaries = 0;
-        touchClamps = 0;
-        touchRailHits = 0;
-        touchFlushedEvents = 0;
-        touchFirstUpSaved = false;
-        lastTouchMs = 0L;
-        touchRawMinX = touchRawMaxX = touchRawMinY = touchRawMaxY = 0;
-        touchOutMinX = touchOutMaxX = touchOutMinY = touchOutMaxY = 0;
+        if (DAaBridge.projection(TOUCH_RESET, TOUCH, null, 0, 0) < 0) java.util.Arrays.fill(TOUCH, 0);
     }
 
     private static void syncLogGenerationLocked() {
@@ -342,8 +358,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             lastWideVideo = null;
             lastDispBody = null;
             lastDispV2Body = null;
-            touchSamples = 0;
-            touchSummaries = 0;
+            DAaBridge.projection(TOUCH_GENERATION, TOUCH, null, 0, 0);
         }
     }
 
@@ -352,9 +367,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         if (snapDirtyMask == 0) return null;
         int mask = snapDirtyMask;
         snapDirtyMask = 0;
-        if ((mask & SNAP_BIT_TOUCH) != 0 && snapTouchEvents > touchFlushedEvents) {
-            touchFlushedEvents = snapTouchEvents;
-        }
+        if ((mask & SNAP_BIT_TOUCH) != 0) DAaBridge.projection(TOUCH_REPLAY, TOUCH, null, 0, 0);
         return new String[] {
             (mask & SNAP_BIT_SIDE) != 0 ? snapSide : null,
             (mask & SNAP_BIT_DISP1) != 0 ? snapDispV1 : null,
@@ -373,41 +386,27 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     }
 
     private static String flushSessionTouchEndLocked(boolean logOn) {
-        if (!compactActive || touchEvents <= touchFlushedEvents) return null;
-        touchFlushedEvents = touchEvents;
-        String sum = buildIdleTouchSumLocked();
-        snapTouchSum = sum;
-        snapTouchEvents = touchEvents;
+        if (!compactActive || DAaBridge.projection(TOUCH_FLUSH, TOUCH, null, 0, 1) != 1) return null;
+        snapTouchSum = idleSummary(0);
         persistSnapLocked();
-        if (logOn) return sum;
+        if (logOn) return snapTouchSum;
         snapDirtyMask |= SNAP_BIT_TOUCH;
         return null;
     }
 
-    /** Idle/session-end cumulative summary; seq= is the second token and shares the per-touch seq counter. */
-    private static String buildIdleTouchSumLocked() {
-        if (touchSeq >= 99999999) touchSeq = 0;
-        return "aatouch v=1 seq=" + (++touchSeq)
-                + " kind=sum count=" + clampInt(touchEvents, 0, 99999999)
-                + " min_x=" + clampInt(touchOutMinX, -9999, 9999)
-                + " max_x=" + clampInt(touchOutMaxX, -9999, 9999)
-                + " min_y=" + clampInt(touchOutMinY, -9999, 9999)
-                + " max_y=" + clampInt(touchOutMaxY, -9999, 9999)
-                + " rail_hits=" + clampInt(touchRailHits, 0, 99999999);
+    private static String idleSummary(int at) {
+        return "aatouch v=1 seq=" + TOUCH[at] + " kind=sum count=" + TOUCH[at + 1]
+                + " min_x=" + clampInt(TOUCH[at + 2], -9999, 9999)
+                + " max_x=" + clampInt(TOUCH[at + 3], -9999, 9999)
+                + " min_y=" + clampInt(TOUCH[at + 4], -9999, 9999)
+                + " max_y=" + clampInt(TOUCH[at + 5], -9999, 9999)
+                + " rail_hits=" + TOUCH[at + 6];
     }
 
     @Override
     public void run() {
         if (this == SNAP_WRITER) {
             snapWriterLoop();
-            return;
-        }
-        if (this == SPLIT_REFIT) {
-            WeakReference<View> ref = splitSurface;
-            View target = ref == null ? null : ref.get();
-            if (target != null) {
-                try { fitWideSurface(target); } catch (RuntimeException ignored) { /* activity changed */ }
-            }
             return;
         }
         flushIdleTouchIfDue();
@@ -423,18 +422,14 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
                 boolean logOn = DanpungLog.on();
                 if (logOn) replay = takeReplayLocked();
                 long now = SystemClock.elapsedRealtime();
-                if (compactActive && touchEvents > touchFlushedEvents && lastTouchMs > 0) {
-                    if (now < lastTouchMs || now - lastTouchMs >= TOUCH_IDLE_MS) {
-                        touchFlushedEvents = touchEvents;
-                        String sum = buildIdleTouchSumLocked();
-                        snapTouchSum = sum;
-                        snapTouchEvents = touchEvents;
+                if (compactActive) {
+                    int action = DAaBridge.projection(TOUCH_FLUSH, TOUCH, null, now, 0);
+                    if (action == 1) {
+                        snapTouchSum = idleSummary(0);
                         persistSnapLocked();
-                        if (logOn) summary = sum;
+                        if (logOn) summary = snapTouchSum;
                         else snapDirtyMask |= SNAP_BIT_TOUCH;
-                    } else {
-                        rescheduleDelay = TOUCH_IDLE_MS - (now - lastTouchMs);
-                    }
+                    } else if (action == 2) rescheduleDelay = TOUCH[26];
                 }
             }
             if (rescheduleDelay > 0L) {
@@ -446,8 +441,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     }
 
     private static void scheduleIdleCallback(View sv, long delayMs) {
-        if (sv == null) return;
-        long d = delayMs > 0L ? delayMs : TOUCH_IDLE_MS;
+        if (sv == null || delayMs <= 0L) return;
         try {
             cancelIdleCallback(sv);
             Method post;
@@ -457,7 +451,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
                 post = sv.getClass().getMethod("postDelayed", Runnable.class, Long.TYPE);
                 post.setAccessible(true);
             }
-            post.invoke(sv, LAYOUT_LISTENER, Long.valueOf(d));
+            post.invoke(sv, LAYOUT_LISTENER, Long.valueOf(delayMs));
         } catch (Throwable ignored) { /* host stub View has no postDelayed */ }
     }
 
@@ -476,6 +470,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     }
 
     private static void clearCompactSurface() {
+        bindBuffer(null);
         cancelIdleCallback(surfaceView());
         compactSurface = null;
         compactSurfW = 0;
@@ -491,215 +486,81 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         }
     }
 
-    static int allowed(int value) {
-        return value == 240 || value == 216 || value == 200 || value == 180 || value == 160 ? value : DPI_DEFAULT;
-    }
+    static int allowed(int value) { return DAaBridge.projection(VALID_DPI, new int[1], null, 0, value); }
+    static int compactScaledDpi(int value) { return DAaBridge.projection(SCALED, new int[1], null, 0, value); }
+    static int compactHeroDpi(int value) { return DAaBridge.projection(HERO, new int[1], null, 0, value); }
 
-    static int compactScaledDpi(int wideDpi) {
-        return Math.max(120, Math.round(wideDpi * 160f / 240f));
-    }
-
-    /**
-     * Density declared on the 1920x1080 compact Hero so the phone keeps the 768 dp-equivalent logical Hero height
-     * chosen by aa_dpi: 240->338, 216->304, 200->281, 180->253, 160->225.
-     */
-    static int compactHeroDpi(int dpi) {
-        return Math.round(dpi * (float) COMPACT_SUPER_H / (float) COMPACT_LOGICAL_H);
-    }
-
-    private static boolean widePrimary(int w, int h, int d, int real, int fps, int depth) {
-        return h == FULL_WIDE_H && d == FULL_WIDE_D && fps == FULL_WIDE_FPS && depth == FULL_WIDE_DEPTH
-                && (w == FULL_WIDE_W && real > 0 || w == SPLIT_WIDE_W && (real == 167 || real == 200));
-    }
-
-    private static boolean compactScreen(int w, int h, int d, int real, int fps, int depth) {
-        return w == COMPACT_W && (h == COMPACT_H_STOCK || h == COMPACT_H_FULL)
-                && d == COMPACT_D_STOCK && real > 0 && depth == COMPACT_DEPTH;
-    }
-
-    /** Caller holds DanpungAaSide.class; returns lines to emit outside the monitor (or null). */
-    private static String[] decideIfArmedLocked(int w, int h, int d, int real, int fps, int depth) {
-        if (!armed) return null;
-        armed = false;
-        if (!guarded) {
-            try { guarded = SystemProperties.getInt(KEY_GUARD, 0) == 1; } catch (Throwable unreadable) { /* keep */ }
-        }
-        if (widePrimary(w, h, d, real, fps, depth)) {
-            wideWidth = w;
-            wideReal = real;
-            if (w == SPLIT_WIDE_W) {
-                // Only the first known split tuple is eligible. A 1280x722
-                // request would crop a 1080p frame. Supersample both axes at
-                // the same ratio as Casper and leave the physical view alone.
-                splitHero = splitOpted && splitLayout && climate && !guarded;
-                if (splitHero) {
-                    dpi = compactHeroDpi(splitDpi > 0 ? splitDpi : DPI_DEFAULT);
-                    wideReal = real * 3 / 2;
-                } else if (version16 || splitDpi == 0 || guarded || climatePaused) {
-                    dpi = d;
-                } else if (splitDpi > 0) dpi = splitDpi;
-                else if (dpi == DPI_DEFAULT) dpi = d; // older settings
+    private static int configure(int field, int w, int h, int d, int real, int fps, int depth) {
+        String[] pending = null;
+        int out;
+        synchronized (DanpungAaSide.class) {
+            int guard = 0;
+            if (flag(READ_GUARD)) {
+                try { guard = SystemProperties.getInt(KEY_GUARD, 0); }
+                catch (Throwable denied) { /* use session value */ }
             }
-            tall = w == FULL_WIDE_W && climate && !guarded;
-            int why = tall || splitHero ? WHY_PHONE_DRAWN : dpi != d ? WHY_DPI_ONLY : WHY_SETTING;
-            return prepareSideNoteLocked(why, dpi, false);
-        }
-        boolean compact = compactScreen(w, h, d, real, fps, depth);
-        if (compact) {
-            compactActive = true;
-            snapHasNegotiatedSession = true;
-            compactStockRealDpi = real;
-            boolean climActive = climate && !guarded;
-            if (climActive) {
-                compactSuper = true;
-                compactDense = false;
-                compactDpi = compactHeroDpi(dpi);
-                compactRealDpi = COMPACT_SUPER_REAL;
-                compactFallbackReal = real;
-                compactUsableW = COMPACT_SUPER_W;
-                compactUsableH = COMPACT_SUPER_H;
-                return prepareSideNoteLocked(WHY_PHONE_DRAWN, compactDpi, true);
-            } else {
-                compactSuper = false;
-                compactFallbackReal = 0;
-                compactUsableW = w;
-                compactUsableH = h;
-                compactDpi = version16 ? d : compactScaledDpi(dpi);
-                compactRealDpi = real;
-                compactDense = compactDpi != d;
-                return prepareSideNoteLocked(compactDense ? WHY_DPI_ONLY : WHY_SETTING, compactDpi, true);
+            if (panel(field, w, h, d, real, fps, depth, guard) && PANEL[17] != 0) {
+                if (flag(COMPACT)) compactActive = snapHasNegotiatedSession = true;
+                pending = prepareSideNoteLocked(PANEL[17], PANEL[18], flag(COMPACT));
             }
+            out = PANEL[field - WIDTH];
         }
-        return prepareSideNoteLocked(WHY_SCREEN, d, false);
+        emitLines(pending);
+        return out;
     }
 
-    private static int requestedWidth(int w) {
-        return w == SPLIT_WIDE_W ? (splitHero ? COMPACT_SUPER_W : SPLIT_VIDEO_W) : w;
-    }
-
-    private static boolean splitBackup(int w, int h, int d, int real, int fps, int depth) {
-        return splitHero && splitFallbackReal >= 0 && w == COMPACT_W && h == COMPACT_H_STOCK
-                && d == COMPACT_D_STOCK && fps == FULL_WIDE_FPS && depth == FULL_WIDE_DEPTH
-                && (real == 108 && wideReal == 250 || real == 129 && wideReal == 300);
-    }
-
-    /** Hook 2a. Recognize the first OEM tuple before changing its usable width. */
     public static int width(int w, int h, int d, int real, int fps, int depth) {
-        String[] pending;
-        int out;
-        synchronized (DanpungAaSide.class) {
-            pending = decideIfArmedLocked(w, h, d, real, fps, depth);
-            if (w == wideWidth && widePrimary(w, h, d, real, fps, depth)) out = requestedWidth(w);
-            else if (splitBackup(w, h, d, real, fps, depth)) {
-                splitFallbackReal = real;
-                out = SPLIT_VIDEO_W;
-            }
-            else out = compactSuper && compactScreen(w, h, d, real, fps, depth) ? COMPACT_SUPER_W : w;
-        }
-        emitLines(pending);
-        return out;
+        return configure(WIDTH, w, h, d, real, fps, depth);
     }
 
-    /**
-     * Hook 2b, head of VideoSink.nearestVideoConfiguration(IIIIII)V: the usable height to declare
-     * (722 wide / 1080 compact whenever phone-drawn climate is active, else stock).
-     */
     public static int height(int w, int h, int d, int real, int fps, int depth) {
-        String[] pending;
-        int out;
-        synchronized (DanpungAaSide.class) {
-            pending = decideIfArmedLocked(w, h, d, real, fps, depth);
-            if (tall && w == wideWidth && widePrimary(w, h, d, real, fps, depth)) out = FULL_WIDE_HEIGHT;
-            else if (splitHero && w == wideWidth && widePrimary(w, h, d, real, fps, depth)) out = COMPACT_SUPER_H;
-            else if (splitBackup(w, h, d, real, fps, depth)) out = FULL_WIDE_H;
-            else if (compactSuper && compactScreen(w, h, d, real, fps, depth)) out = COMPACT_SUPER_H;
-            else out = h;
-        }
-        emitLines(pending);
-        return out;
+        return configure(HEIGHT, w, h, d, real, fps, depth);
     }
 
-    /**
-     * Hook 2c, head of VideoSink.nearestVideoConfiguration(IIIIII)V: the density to declare.
-     * The first call after begin() decides for the session and writes the session line; later calls only follow it.
-     */
     public static int density(int w, int h, int d, int real, int fps, int depth) {
-        String[] pending;
-        int out;
-        synchronized (DanpungAaSide.class) {
-            pending = decideIfArmedLocked(w, h, d, real, fps, depth);
-            if (w == wideWidth && widePrimary(w, h, d, real, fps, depth)) out = dpi;
-            else if (splitBackup(w, h, d, real, fps, depth)) out = FULL_WIDE_D;
-            else if ((compactSuper || compactDense) && compactScreen(w, h, d, real, fps, depth)) out = compactDpi;
-            else out = d;
-        }
-        emitLines(pending);
-        return out;
+        return configure(DENSITY, w, h, d, real, fps, depth);
     }
 
-    /** Hook 2d, head of VideoSink.nearestVideoConfiguration(IIIIII)V: realDensity (276 on compact 1920x1080, else stock). */
     public static int realDensity(int w, int h, int d, int real, int fps, int depth) {
-        String[] pending;
-        int out;
-        synchronized (DanpungAaSide.class) {
-            pending = decideIfArmedLocked(w, h, d, real, fps, depth);
-            if (splitHero && w == wideWidth && widePrimary(w, h, d, real, fps, depth)) out = wideReal;
-            else if (splitBackup(w, h, d, real, fps, depth)) out = real == 108 ? 167 : 200;
-            else out = compactSuper && compactScreen(w, h, d, real, fps, depth) ? COMPACT_SUPER_REAL : real;
-        }
-        emitLines(pending);
-        return out;
+        return configure(REAL, w, h, d, real, fps, depth);
     }
 
-    /**
-     * Called once after Config 0 addSupportedConfiguration() in initGalReceiver().
-     * When compact 1920x1080 supersampling was added as Config 0, returns stock realDensity (> 0) and disables compact
-     * rewriting so the caller's fallback nearestVideoConfiguration(800, 465, 160, real, 30, 3) passes through untouched.
-     */
     public static synchronized int consumeCompactFallbackReal() {
-        int real = compactFallbackReal;
-        if (real > 0) {
-            compactFallbackReal = 0;
-            compactSuper = false;
-            compactDense = false;
-        }
-        return real;
+        return panel(BACKUP_COMPACT) ? PANEL[0] : 0;
     }
 
     public static synchronized int consumeSplitFallbackReal() {
-        int real = splitFallbackReal;
-        splitFallbackReal = -1;
-        return Math.max(0, real);
+        return panel(BACKUP_SPLIT) ? PANEL[0] : 0;
     }
 
     // The same SurfaceView is reused when the widget switches between device
-    // information and a separate OEM overlay. Both paths replace its parameters.
+    // information and a separate OEM overlay. Both paths build new parameters,
+    // which fitSplitParams() corrects before the view receives them.
     private static void bindWideSurface(View surface) {
         WeakReference<View> old = splitSurface;
         View previous = old == null ? null : old.get();
-        if (previous == surface && surface != null) {
-            scheduleWideFit(surface);
-            return;
-        }
+        if (previous == surface && surface != null) return;
         splitSurface = null;
-        if (previous != null) {
-            previous.removeCallbacks(SPLIT_REFIT);
-            previous.removeOnLayoutChangeListener(LAYOUT_LISTENER);
-        }
+        if (previous != null) previous.removeOnLayoutChangeListener(LAYOUT_LISTENER);
         if (surface == null || !(surface.getParent() instanceof ViewGroup)) return;
         ViewGroup slot = (ViewGroup) surface.getParent();
         ViewGroup.LayoutParams size = slot.getLayoutParams();
-        if (size == null || size.width != SPLIT_WIDE_W || !(slot.getParent() instanceof ViewGroup)) return;
+        if (size == null || !(slot.getParent() instanceof ViewGroup)) return;
         ViewGroup row = (ViewGroup) slot.getParent();
         // Verify the entire row first. Never resize a different screen or a
         // sidebar that happens to use a similar margin.
         if (row.getChildCount() != 3 || row.getChildAt(1) != slot) return;
-        for (int i = 0; i <= 2; i += 2) {
+        int[] data = {size.width, 0, 0, 0, 0, 0, 0};
+        for (int i = 0, pos = 1; i <= 2; i += 2) {
             ViewGroup.LayoutParams lp = row.getChildAt(i).getLayoutParams();
-            if (!(lp instanceof ViewGroup.MarginLayoutParams) || lp.width != WIDGET_W) return;
+            if (!(lp instanceof ViewGroup.MarginLayoutParams)) return;
             ViewGroup.MarginLayoutParams margin = (ViewGroup.MarginLayoutParams) lp;
-            if (margin.leftMargin != SPACER_W && margin.getMarginStart() != SPACER_W) return;
+            data[pos++] = margin.width;
+            data[pos++] = margin.leftMargin;
+            data[pos++] = margin.getMarginStart();
         }
+        int width = DAaBridge.projection(ROW, data, null, 0, 0);
+        if (width <= 0) return;
         for (int i = 0; i <= 2; i += 2) {
             View widget = row.getChildAt(i);
             ViewGroup.MarginLayoutParams margin = (ViewGroup.MarginLayoutParams) widget.getLayoutParams();
@@ -707,31 +568,25 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             margin.setMarginStart(0);
             widget.setLayoutParams(margin);
         }
-        size.width = SPLIT_VIDEO_W;
+        size.width = width;
         slot.setLayoutParams(size);
         splitSurface = new WeakReference<View>(surface);
         surface.addOnLayoutChangeListener(LAYOUT_LISTENER);
-        // The OEM replaces the layout parameters immediately after az().
-        scheduleWideFit(surface);
     }
 
-    // Updating LayoutParams during layout can leave the measured surface
-    // at 1240 even though its requested width reads 1280. Let the UI thread
-    // finish this traversal, then check the current parameters once.
-    private static void scheduleWideFit(View v) {
-        v.removeCallbacks(SPLIT_REFIT);
-        v.post(SPLIT_REFIT);
-    }
-
-    private static void fitWideSurface(View v) {
-        ViewGroup.LayoutParams lp = v.getLayoutParams();
-        if (lp == null || lp.width != SPLIT_WIDE_W || lp.height != FULL_WIDE_H) return;
-        if (lp instanceof ViewGroup.MarginLayoutParams) {
-            ViewGroup.MarginLayoutParams margin = (ViewGroup.MarginLayoutParams) lp;
-            if (margin.rightMargin == WIDGET_W + SPACER_W) margin.rightMargin = WIDGET_W;
-        }
-        lp.width = SPLIT_VIDEO_W;
-        v.setLayoutParams(lp);
+    /**
+     * MainActivity.aF()/aG(), right before setLayoutParams(). Each call builds a new 1240x720, while the row checked in
+     * az() holds 1280. Correcting it any later draws one narrow frame first. An unchecked row keeps the stock size.
+     */
+    public static void fitSplitParams(View surface, ViewGroup.LayoutParams lp) {
+        WeakReference<View> split = splitSurface;
+        if (surface == null || split == null || split.get() != surface || lp == null) return;
+        ViewGroup.MarginLayoutParams margin = lp instanceof ViewGroup.MarginLayoutParams
+                ? (ViewGroup.MarginLayoutParams) lp : null;
+        int[] row = {lp.width, lp.height, margin == null ? 0 : margin.rightMargin};
+        if (DAaBridge.projection(PARAMS, row, null, 0, 0) != 1) return;
+        lp.width = row[0];
+        if (margin != null) margin.rightMargin = row[2];
     }
 
     /**
@@ -749,7 +604,9 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         }
         splitSelected = false;
         if (splitSurface != null) bindWideSurface(null);
+        bindBuffer(surfaceView);
         if (surfaceView == null) {
+            clearCompactSurface();
             int[] missingParents = {-1, -1, -1, -1};
             noteDisp(compactPanelW, compactPanelH, compactPanelDpi, -1, -1, 0, 0, 0, 0, 0, 0,
                     -1, -1, missingParents, missingParents, false, "null");
@@ -799,11 +656,6 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             synchronized (DanpungAaSide.class) {
                 if (measured != null && measured.get() == v) publishViewLocked(v, false);
             }
-            WeakReference<View> split = splitSurface;
-            if (split != null && split.get() == v) {
-                if (right - left == SPLIT_WIDE_W && bottom - top == FULL_WIDE_H) scheduleWideFit(v);
-                return;
-            }
             if (v != surfaceView()) return;
             int w = right - left;
             int h = bottom - top;
@@ -813,6 +665,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             }
             if (w <= 0 || h <= 0) return;
             captureGeometry(v, w, h, "0");
+            scheduleBuffer();
         } catch (Throwable ignored) { /* diagnostics and layout capture only */ }
     }
 
@@ -925,34 +778,27 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
 
     /** initGalReceiver(): touchscreen width matching the primary video of a compact or 1080p split session. */
     public static synchronized int compactTouchWidth(int defaultW, boolean isWide) {
-        if (isWide) return splitHero ? COMPACT_SUPER_W : defaultW;
-        compactActive = true;
-        int rw = compactUsableW > 0 ? compactUsableW : defaultW;
-        compactRegTouchW = rw;
-        return rw;
+        if (!isWide) compactActive = true;
+        return panel(TOUCH_WIDTH, defaultW, isWide ? 1 : 0) ? PANEL[0] : defaultW;
     }
 
-    /** initGalReceiver(): touchscreen height matching the primary video of a compact or 1080p split session. */
     public static synchronized int compactTouchHeight(int defaultH, boolean isWide) {
-        if (isWide) return splitHero ? COMPACT_SUPER_H : defaultH;
-        compactActive = true;
-        int rh = compactUsableH > 0 ? compactUsableH : defaultH;
-        compactRegTouchH = rh;
-        return rh;
+        if (!isWide) compactActive = true;
+        return panel(TOUCH_HEIGHT, defaultH, isWide ? 1 : 0) ? PANEL[0] : defaultH;
     }
 
     // The callback supplies the selected codec and total margins. It can
     // select a different entry from the primary one advertised at startup.
     // Only the primary's density is known here. Avoid inferring fallback DPI.
     private static String wideVideoLocked(int w, int h, int wm, int hm) {
-        if (wideWidth == 0 || !DanpungLog.metrics()) return null;
+        if (PANEL[9] == 0 || !DanpungLog.metrics()) return null;
         syncLogGenerationLocked();
         if (wideLogged >= DISP_LOG_CAP) return null;
-        String line = "aavcfg v=1 wide=1 clim=" + (climate && !guarded ? 1 : 0)
+        String line = "aavcfg v=1 wide=1 clim=" + (flag(ENABLED) ? 1 : 0)
                 + " w=" + clampInt(w, 0, 9999) + " h=" + clampInt(h, 0, 9999)
                 + " wm=" + clampInt(wm, 0, 9999) + " hm=" + clampInt(hm, 0, 9999)
-                + " req_w=" + requestedWidth(wideWidth) + " req_h=" + (splitHero ? COMPACT_SUPER_H : tall ? FULL_WIDE_HEIGHT : FULL_WIDE_H)
-                + " req_dpi=" + dpi + " req_real=" + clampInt(wideReal, 0, 999);
+                + " req_w=" + PANEL[9] + " req_h=" + PANEL[10]
+                + " req_dpi=" + PANEL[11] + " req_real=" + clampInt(PANEL[12], 0, 999);
         if (line.equals(lastWideVideo)) return null;
         lastWideVideo = line;
         wideLogged++;
@@ -968,15 +814,9 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
                 boolean logOn = DanpungLog.on();
                 pendingEndTouch = flushSessionTouchEndLocked(logOn);
                 compactActive = false;
-                splitSelected = wideWidth == SPLIT_WIDE_W && wMargin == 0 && hMargin == 0
-                        && (codecW == SPLIT_VIDEO_W && codecH == FULL_WIDE_H
-                        || splitHero && codecW == COMPACT_SUPER_W && codecH == COMPACT_SUPER_H);
-                int observedDpi = 0;
-                if (wideWidth == FULL_WIDE_W && codecW == FULL_WIDE_W
-                        || splitHero && codecW == COMPACT_SUPER_W) observedDpi = dpi;
-                else if (splitSelected) observedDpi = splitHero ? FULL_WIDE_D : dpi;
-                else if (codecW == COMPACT_W) observedDpi = COMPACT_D_STOCK;
-                videoObservedLocked(codecW, codecH, observedDpi);
+                boolean valid = panel(VIDEO, codecW, codecH, wMargin, hMargin, 1);
+                splitSelected = valid && flag(SELECTED);
+                videoObservedLocked(codecW, codecH, valid ? PANEL[6] : 0);
                 selected = wideVideoLocked(codecW, codecH, wMargin, hMargin);
             }
             clearCompactSurface();
@@ -984,8 +824,6 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             if (selected != null) DanpungLane.metric("aa", selected);
             return;
         }
-        int wm = wMargin > 0 ? wMargin : 0;
-        int hm = hMargin > 0 ? hMargin : 0;
         String[] replay = null;
         String vcfgLine = null;
         String compactLine = null;
@@ -995,10 +833,10 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             snapHasNegotiatedSession = true;
             boolean logOn = DanpungLog.on();
             if (logOn) replay = takeReplayLocked();
-            boolean climActive = climate && !guarded;
-            boolean fallback800 = codecW == COMPACT_W && climActive && compactStockRealDpi > 0;
-            int effDpi = fallback800 ? COMPACT_D_STOCK : compactDpi;
-            int effReal = fallback800 ? compactStockRealDpi : compactRealDpi;
+            if (!panel(VIDEO, codecW, codecH, wMargin, hMargin, 0)) return;
+            boolean climActive = flag(ENABLED);
+            int wm = PANEL[2], hm = PANEL[3], uw = PANEL[4], uh = PANEL[5];
+            int effDpi = PANEL[6], effReal = PANEL[7];
             videoObservedLocked(codecW, codecH, effDpi);
             String vcfg = "aavcfg v=1 wide=0 clim=" + (climActive ? 1 : 0)
                     + " w=" + clampInt(codecW, 0, 9999)
@@ -1010,11 +848,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
             snapVcfg = vcfg;
             if (!logOn) snapDirtyMask |= SNAP_BIT_VCFG;
             if (logOn || DanpungLog.metrics()) vcfgLine = vcfg;
-            int uw = codecW - wm;
-            int uh = codecH - hm;
             if (uw > 0 && uh > 0) {
-                compactUsableW = uw;
-                compactUsableH = uh;
                 compactLine = prepareCompactLineLocked(uw, uh, wm, hm, effDpi, effReal, logOn);
             }
             persistSnapLocked();
@@ -1106,7 +940,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         String line = "aacompact v=2 seq=" + (++compactSeq)
                 + " vid=" + clampInt(uw, 0, 9999) + "x" + clampInt(uh, 0, 9999)
                 + " margin=" + clampInt(wm, 0, 9999) + "x" + clampInt(hm, 0, 9999)
-                + " reg=" + clampInt(compactRegTouchW, 0, 9999) + "x" + clampInt(compactRegTouchH, 0, 9999)
+                + " reg=" + clampInt(PANEL[13], 0, 9999) + "x" + clampInt(PANEL[14], 0, 9999)
                 + " surf=" + clampInt(surfW, 0, 9999) + "x" + clampInt(surfH, 0, 9999)
                 + " den=" + clampInt(surfW, 0, 9999) + "x" + clampInt(surfH, 0, 9999)
                 + " dpi=" + clampInt(effDpi, 0, 999)
@@ -1165,13 +999,8 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
         }
         int uw, uh;
         synchronized (DanpungAaSide.class) {
-            if (compactRegTouchW > 0 && compactRegTouchH > 0) {
-                uw = compactRegTouchW;
-                uh = compactRegTouchH;
-            } else {
-                uw = compactUsableW;
-                uh = compactUsableH;
-            }
+            uw = PANEL[15];
+            uh = PANEL[16];
         }
         if (uw <= 0 || uh <= 0) return null;
         int denomW = 0, denomH = 0;
@@ -1199,64 +1028,28 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     private static MotionEvent mapMotion(MotionEvent ev, boolean shouldRelease,
             int uw, int uh, int denomW, int denomH, View sv) {
         int count = ev.getPointerCount();
-        if (count <= 0) return null;
+        // The native frame has space for 72 coordinate pairs.
+        if (count <= 0 || count > 72) return null;
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[count];
         MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
-        float maxX = (float) uw;
-        float maxY = (float) uh;
-        float scaleX = maxX / (float) denomW;
-        float scaleY = maxY / (float) denomH;
-        boolean clamped = false;
-        int raw0x = 0, raw0y = 0, out0x = 0, out0y = 0;
-        int evRawMinX = 0, evRawMaxX = 0, evRawMinY = 0, evRawMaxY = 0;
-        int evOutMinX = 0, evOutMaxX = 0, evOutMinY = 0, evOutMaxY = 0;
-        int railThreshold = (uw * 7) / 8;
-        boolean hitRail = false;
+        int[] v = new int[16 + 2 * count];
+        v[0] = uw; v[1] = uh; v[2] = denomW; v[3] = denomH;
         for (int i = 0; i < count; i++) {
-            MotionEvent.PointerProperties pp = new MotionEvent.PointerProperties();
-            ev.getPointerProperties(i, pp);
-            props[i] = pp;
-            MotionEvent.PointerCoords pc = new MotionEvent.PointerCoords();
-            ev.getPointerCoords(i, pc);
-            float rxF = pc.x, ryF = pc.y;
-            float sx = rxF * scaleX;
-            float sy = ryF * scaleY;
-            float cx = clampCoord(sx, maxX);
-            float cy = clampCoord(sy, maxY);
-            if (cx != sx || cy != sy) clamped = true;
-            int rx = clampInt(Math.round(rxF), -9999, 9999);
-            int ry = clampInt(Math.round(ryF), -9999, 9999);
-            int ox = clampInt(Math.round(cx), 0, 9999);
-            int oy = clampInt(Math.round(cy), 0, 9999);
-            if (ox >= railThreshold) hitRail = true;
-            pc.x = cx;
-            pc.y = cy;
-            if (i == 0) {
-                raw0x = rx;
-                raw0y = ry;
-                out0x = ox;
-                out0y = oy;
-                evRawMinX = evRawMaxX = rx;
-                evRawMinY = evRawMaxY = ry;
-                evOutMinX = evOutMaxX = ox;
-                evOutMinY = evOutMaxY = oy;
-            } else {
-                if (rx < evRawMinX) evRawMinX = rx;
-                if (rx > evRawMaxX) evRawMaxX = rx;
-                if (ry < evRawMinY) evRawMinY = ry;
-                if (ry > evRawMaxY) evRawMaxY = ry;
-                if (ox < evOutMinX) evOutMinX = ox;
-                if (ox > evOutMaxX) evOutMaxX = ox;
-                if (oy < evOutMinY) evOutMinY = oy;
-                if (oy > evOutMaxY) evOutMaxY = oy;
-            }
-            coords[i] = pc;
+            props[i] = new MotionEvent.PointerProperties();
+            ev.getPointerProperties(i, props[i]);
+            coords[i] = new MotionEvent.PointerCoords();
+            ev.getPointerCoords(i, coords[i]);
+            v[16 + 2 * i] = Float.floatToRawIntBits(coords[i].x);
+            v[17 + 2 * i] = Float.floatToRawIntBits(coords[i].y);
+        }
+        int flags = DAaBridge.projection(MAP, v, null, 0, 0);
+        if (flags < 0) return null;
+        for (int i = 0; i < count; i++) {
+            coords[i].x = Float.intBitsToFloat(v[16 + 2 * i]);
+            coords[i].y = Float.intBitsToFloat(v[17 + 2 * i]);
         }
         int action = shouldRelease ? MotionEvent.ACTION_UP : ev.getAction();
-        if (sv != null) recordTouchDiag(action & 0xff, raw0x, raw0y, out0x, out0y,
-                evRawMinX, evRawMaxX, evRawMinY, evRawMaxY,
-                evOutMinX, evOutMaxX, evOutMinY, evOutMaxY,
-                denomW, denomH, clamped, hitRail, sv);
+        if (sv != null) recordTouchDiag(action & 0xff, v, flags, sv);
         return MotionEvent.obtain(
                 ev.getDownTime(), ev.getEventTime(), action, count, props, coords,
                 ev.getMetaState(), ev.getButtonState(), ev.getXPrecision(), ev.getYPrecision(),
@@ -1270,115 +1063,50 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
      * - 5s-idle and session-end cumulative summary (kind=sum count=... min_x=... max_x=... min_y=... max_y=... rail_hits=...),
      * - Updates danpung-aa.snap even when log=off (never on ACTION_MOVE frames).
      */
-    private static void recordTouchDiag(int actionMasked, int rx, int ry, int ox, int oy,
-                                        int evRawMinX, int evRawMaxX, int evRawMinY, int evRawMaxY,
-                                        int evOutMinX, int evOutMaxX, int evOutMinY, int evOutMaxY,
-                                        int denomW, int denomH, boolean clamped, boolean hitRail, View sv) {
+    private static void recordTouchDiag(int action, int[] frame, int flags, View sv) {
         try {
-            boolean isDownOrUp = actionMasked == MotionEvent.ACTION_DOWN || actionMasked == MotionEvent.ACTION_UP;
-            boolean isPointerDownOrUp = isDownOrUp || actionMasked == 5 || actionMasked == 6;
-            boolean scheduleIdle = isPointerDownOrUp || actionMasked == 3;
-            String[] replay = null;
-            String priorIdleSum = null;
-            String sampleLine = null;
-            String summaryLine = null;
+            String[] replay;
+            String prior = null, sample = null, summary = null;
+            int delay;
             synchronized (DanpungAaSide.class) {
                 snapHasNegotiatedSession = true;
                 boolean logOn = DanpungLog.on();
-                if (logOn) replay = takeReplayLocked();
                 syncLogGenerationLocked();
-                long now = SystemClock.elapsedRealtime();
-                boolean idleFlushed = false;
-                if (touchEvents > touchFlushedEvents && lastTouchMs > 0
-                        && (now < lastTouchMs || now - lastTouchMs >= TOUCH_IDLE_MS)) {
-                    touchFlushedEvents = touchEvents;
-                    String idleSum = buildIdleTouchSumLocked();
-                    snapTouchSum = idleSum;
-                    snapTouchEvents = touchEvents;
-                    idleFlushed = true;
-                    if (logOn) priorIdleSum = idleSum;
-                    else snapDirtyMask |= SNAP_BIT_TOUCH;
+                replay = logOn ? takeReplayLocked() : null;
+                TOUCH[0] = action;
+                TOUCH[1] = flags;
+                TOUCH[2] = logOn ? 1 : 0;
+                System.arraycopy(frame, 8, TOUCH, 3, 8);
+                int plan = DAaBridge.projection(TOUCH_EVENT, TOUCH, null, SystemClock.elapsedRealtime(), 0);
+                if (plan < 0) return;
+                if ((plan & PRIOR) != 0) {
+                    snapTouchSum = idleSummary(0);
+                    if (logOn) prior = snapTouchSum;
                 }
-                lastTouchMs = now > 0 ? now : 1L;
-
-                if (touchEvents == 0) {
-                    touchRawMinX = evRawMinX;
-                    touchRawMaxX = evRawMaxX;
-                    touchRawMinY = evRawMinY;
-                    touchRawMaxY = evRawMaxY;
-                    touchOutMinX = evOutMinX;
-                    touchOutMaxX = evOutMaxX;
-                    touchOutMinY = evOutMinY;
-                    touchOutMaxY = evOutMaxY;
-                } else {
-                    if (evRawMinX < touchRawMinX) touchRawMinX = evRawMinX;
-                    if (evRawMaxX > touchRawMaxX) touchRawMaxX = evRawMaxX;
-                    if (evRawMinY < touchRawMinY) touchRawMinY = evRawMinY;
-                    if (evRawMaxY > touchRawMaxY) touchRawMaxY = evRawMaxY;
-                    if (evOutMinX < touchOutMinX) touchOutMinX = evOutMinX;
-                    if (evOutMaxX > touchOutMaxX) touchOutMaxX = evOutMaxX;
-                    if (evOutMinY < touchOutMinY) touchOutMinY = evOutMinY;
-                    if (evOutMaxY > touchOutMaxY) touchOutMaxY = evOutMaxY;
+                if ((plan & SNAP) != 0) snapTouchSum = idleSummary(7);
+                if (!logOn && (plan & (PRIOR | SNAP)) != 0) snapDirtyMask |= SNAP_BIT_TOUCH;
+                if ((plan & SAVE) != 0) persistSnapLocked();
+                delay = (plan & SNAP) == 0 ? 0 : TOUCH[26];
+                if ((plan & SAMPLE) != 0) {
+                    sample = "aatouch v=1 seq=" + TOUCH[14] + " kind=ev act=" + action
+                            + " raw=" + frame[4] + "," + frame[5] + " out=" + frame[6] + "," + frame[7]
+                            + " den=" + clampInt(frame[2], 0, 9999) + "x" + clampInt(frame[3], 0, 9999)
+                            + " off=" + clampInt(compactSurfOffX, -9999, 9999) + "," + clampInt(compactSurfOffY, -9999, 9999);
                 }
-                touchEvents++;
-                if (clamped) touchClamps++;
-                if (hitRail && isPointerDownOrUp) touchRailHits++;
-
-                // Never on ACTION_MOVE: only DOWN/UP/POINTER_DOWN/POINTER_UP/CANCEL may queue a snapshot write.
-                boolean saveSnapNow = false;
-                boolean periodic = touchEvents % TOUCH_SUMMARY_EVERY == 0;
-                if (scheduleIdle) {
-                    snapTouchSum = buildIdleTouchSumLocked();
-                    snapTouchEvents = touchEvents;
-                    if (!logOn) snapDirtyMask |= SNAP_BIT_TOUCH;
-                    if (periodic) saveSnapNow = true;
-                    if ((actionMasked == MotionEvent.ACTION_UP || actionMasked == 6) && !touchFirstUpSaved) {
-                        touchFirstUpSaved = true;
-                        saveSnapNow = true;
-                    }
-                    if (isDownOrUp && logOn && touchSamples < TOUCH_SAMPLE_CAP) {
-                        touchSamples++;
-                        if (touchSeq >= 99999999) touchSeq = 0;
-                        sampleLine = "aatouch v=1 seq=" + (++touchSeq)
-                                + " kind=ev act=" + actionMasked
-                                + " raw=" + rx + "," + ry
-                                + " out=" + ox + "," + oy
-                                + " den=" + clampInt(denomW, 0, 9999) + "x" + clampInt(denomH, 0, 9999)
-                                + " off=" + clampInt(compactSurfOffX, -9999, 9999) + "," + clampInt(compactSurfOffY, -9999, 9999);
-                    }
-                }
-                if (periodic) {
-                    // A MOVE-only periodic point leaves the snapshot to the 5 s idle / session-end flush.
-                    if (logOn && touchSummaries < TOUCH_SUMMARY_CAP) {
-                        touchSummaries++;
-                        if (touchSeq >= 99999999) touchSeq = 0;
-                        summaryLine = "aatouch v=1 seq=" + (++touchSeq)
-                                + " kind=sum n=" + clampInt(touchEvents, 0, 99999999)
-                                + " raw_min=" + touchRawMinX + "," + touchRawMinY
-                                + " raw_max=" + touchRawMaxX + "," + touchRawMaxY
-                                + " out_min=" + touchOutMinX + "," + touchOutMinY
-                                + " out_max=" + touchOutMaxX + "," + touchOutMaxY
-                                + " den=" + clampInt(denomW, 0, 9999) + "x" + clampInt(denomH, 0, 9999)
-                                + " clamp=" + clampInt(touchClamps, 0, 99999999);
-                    }
-                }
-                if (scheduleIdle && (saveSnapNow || idleFlushed)) {
-                    persistSnapLocked();
+                if ((plan & SUMMARY) != 0) {
+                    summary = "aatouch v=1 seq=" + TOUCH[15] + " kind=sum n=" + TOUCH[16]
+                            + " raw_min=" + TOUCH[17] + "," + TOUCH[19] + " raw_max=" + TOUCH[18] + "," + TOUCH[20]
+                            + " out_min=" + TOUCH[21] + "," + TOUCH[23] + " out_max=" + TOUCH[22] + "," + TOUCH[24]
+                            + " den=" + clampInt(frame[2], 0, 9999) + "x" + clampInt(frame[3], 0, 9999)
+                            + " clamp=" + TOUCH[25];
                 }
             }
-            if (scheduleIdle) {
-                scheduleIdleCallback(sv, TOUCH_IDLE_MS);
-            }
+            if (delay > 0) scheduleIdleCallback(sv, delay);
             emitLines(replay);
-            if (priorIdleSum != null) DanpungLane.note("aa", priorIdleSum);
-            if (sampleLine != null) DanpungLane.note("aa", sampleLine);
-            if (summaryLine != null) DanpungLane.note("aa", summaryLine);
+            if (prior != null) DanpungLane.note("aa", prior);
+            if (sample != null) DanpungLane.note("aa", sample);
+            if (summary != null) DanpungLane.note("aa", summary);
         } catch (Throwable diagnosticsOnly) { /* never into touch dispatch */ }
-    }
-
-    private static float clampCoord(float value, float max) {
-        if (!(value >= 0f)) return 0f;
-        return value > max ? max : value;
     }
 
     private static int clampInt(int value, int min, int max) {
@@ -1392,7 +1120,7 @@ public final class DanpungAaSide implements View.OnLayoutChangeListener, Runnabl
     private static String[] prepareSideNoteLocked(int why, int declared, boolean isCompact) {
         try {
             if (seq >= 99999999) seq = 0;
-            String line = "aaside v=2 seq=" + (++seq) + " why=" + why + " clim=" + (climate ? 1 : 0)
+            String line = "aaside v=2 seq=" + (++seq) + " why=" + why + " clim=" + (flag(CLIMATE) ? 1 : 0)
                     + " dpi=" + (declared < 0 ? 0 : declared > 999 ? 999 : declared);
             boolean logOn = DanpungLog.on();
             String[] replay = isCompact && logOn ? takeReplayLocked() : null;

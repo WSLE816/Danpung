@@ -51,7 +51,7 @@ impl Receiver {
         let mut encoded = [0u8; CHUNK_BYTES * 2];
         for chunk in body.chunks(CHUNK_BYTES) {
             for (pair, byte) in encoded.as_chunks_mut::<2>().0.iter_mut().zip(chunk) {
-                *pair = [digit(byte >> 4), digit(byte & 15)];
+                *pair = crate::hex_byte(*byte);
             }
             let size = chunk.len().saturating_mul(2);
             let Some(hex) = encoded.get(..size) else {
@@ -63,14 +63,6 @@ impl Receiver {
             offset = offset.saturating_add(chunk.len() as i32);
         }
         self.send(COMMIT, length, crc, &[])
-    }
-}
-
-fn digit(n: u8) -> u8 {
-    if n < 10 {
-        b'0'.wrapping_add(n)
-    } else {
-        (b'a' - 10).wrapping_add(n)
     }
 }
 

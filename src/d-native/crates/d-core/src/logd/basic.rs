@@ -87,6 +87,7 @@ const PPSTATE: &[u8] = b"v:1:1 src:1:99999999 seq:1:2147483647 lost:0:2147483647
 const CONNTABLE: &[u8] = b"v:1:1 seq:1:99999999 op:1:5 type:-1:2 status:-1:15 live:-1:1 mask:-1:15 oem:-1:15 gpm:-1:255 why:0:16 match:-1:1";
 const SWITCHOTHER: &[u8] = b"v:1:1 seq:1:99999999 sw:0:99999999 op:1:5 type:-1:2 mask:-1:15 why:0:15";
 const CPSTOP: &[u8] = b"v:1:1 seq:1:99999999 op:1:8 gen:0:99999999 sgen:0:99999999 try:0:3 ret:-1:20 ctl:-1:15 cev:0:3 cage:-1:999999 comp:0:9 live:0:1 age:-1:99999999 stop:-1:999999";
+const CPSTOP2: &[u8] = b"v:2:2 seq:1:99999999 op:1:8 gen:0:99999999 sgen:0:99999999 try:0:3 ret:-1:20 ctl:-1:15 cev:0:3 cage:-1:999999 comp:0:9 live:0:1 age:-1:99999999 stop:-1:999999 why:1:8";
 const CALLSUB: &[u8] = b"v:1:1 seq:1:99999999 op:1:6 gen:0:99999999 try:0:3 cs:-1:3 cu:-1:3";
 const CALLKEY: &[u8] = b"v:2:2 seq:1:99999999 down:0:1 wl:0:1 stat:-1:99 scr:-1:99 call:-1:99 cpc:-1:1 speech:-1:99 bt:-1:1 lp:-1:1 rv:-1:1 open:0:3";
 const CALLSTOCK: &[u8] = b"v:1:1 seq:1:99999999 act:-1:99 lng:0:1 can:0:1 wl:0:1 stat:-1:99 scr:-1:99 cpc:-1:1 bt:-1:1 lp:-1:1 rv:-1:1 tmu:-1:1 br:0:9";
@@ -95,6 +96,7 @@ const AACLIM: &[u8] = b"v:1:1 seq:1:99999999 kind:1:2 code:0:15 a:-1:99 b:-1:99 
 const AASIDE: &[u8] = b"v:2:2 seq:1:99999999 why:1:4 clim:0:1 dpi:0:999";
 const AACTL: &[u8] = b"v:1:1 seq:1:99999999 ev:1:19 a:-1:2147483647 b:-255:2147483647 c:-9999:2147483647 d:-255:2147483647";
 const AAAUDIO: &[u8] = b"v:1:1 seq:1:99999999 ch:0:99 mode:0:9 frames:1:99 aac:0:1 buf:0:1";
+const AAPLAY: &[u8] = b"v:1:1 gen:0:16777215 try:1:2 res:0:10 step:0:4 ms:0:999999 wl:0:2 guard:-1:255 focus:-1:9 held:-1:1 play:-1:1";
 const CPTHEME: &[u8] = b"v:1:1 seq:1:99999999 ev:1:2 up:0:99999999 st:-1:3 why:0:99 att:-1:99999999 first:-1:99999999 n:0:9999";
 const CPTHEME2: &[u8] = b"v:2:2 seq:1:99999999 ev:1:3 up:0:99999999 st:-1:5 why:0:99 att:-1:99999999 first:-1:99999999 n:0:9999 wk:0:3";
 const CPSESS: &[u8] = b"v:1:1 seq:1:99999999 ev:1:3 n:1:9999 tr:-1:9 up:-1:99999999 st:-1:3 why:0:99 id:0:1 cr:0:1 trd:0:1 rp:0:1 dur:-1:99999 c32:-1:99 c35:-1:99 k32:-1:999999 k35:-1:999999 sk:-1:1 sr:-1:99 sy:-1:1 sm:-1:9999";
@@ -1973,6 +1975,60 @@ impl BasicFilter {
         if let Some(i) = T.iter().position(|t| *t == m) {
             return self.owner_event(if i < 20 { i as i32 + 1 } else { i as i32 + 69 });
         }
+        // 95번부터. 저장된 기록의 뜻이 바뀌지 않도록 순서를 지키고 끝에만 추가한다.
+        const MORE: &[u8] = b"cp blocked peer reconnected unsolicited; ending native session|\
+              cp unsolicited wireless details skipped while aa active|\
+              cp unsolicited wireless start aborted while aa active|\
+              wired cp disconnect requested for switch|\
+              details silent 13|\
+              publish silent 24|\
+              cp explicit finalize detaches active bt attach|\
+              cp explicit disconnect detaches active bt attach|\
+              r4 detach not confirmed by iAP2; bridge attach flag released|\
+              r4 explicit paired-peer bootstrap after detach|\
+              r4 explicit peer supersedes another phone's BT attach; detach sent|\
+              r4 newer explicit connect supersedes one with no native session|\
+              r4 previous session end carried across explicit connect|\
+              r4 previous session end carried into new native epoch|\
+              cp connect deferred while unposted session in flight|\
+              cp early spp buffered while selection verifying|\
+              cp early queued spp buffered while selection verifying|\
+              cp fresh bond armed|\
+              cp restored sSession on iap2 comp4 connected|\
+              cp return SPP unavailable|\
+              cp skip wireless resetUSB|\
+              r4 bridge address follows explicit learned peer|\
+              r4 bridge address kept: another phone's BT attach is live|\
+              r4 bridge gate off; explicit peer waits for the other phone's BT attach|\
+              r4 CarPlay-channel handover uses owner peer, not stale bridge address|\
+              r4 CP record deleted between sessions; registering again like stock|\
+              r4 owed end already cleared on remote|\
+              r4 owed end exhausted retries; unconfirmed|\
+              wireless connected confirmed from remote state|\
+              wireless end confirmed cleared on remote|\
+              wireless end unavailable; retry scheduled|\
+              automatic peer unavailable|\
+              queued peer unavailable|\
+              connect request unavailable|\
+              climate marker not cleared|\
+              climate unavailable|\
+              theme marker not cleared|\
+              theme unavailable|\
+              screen width unavailable|\
+              panel lifecycle unavailable|\
+              panel lifecycle removal unavailable|\
+              cp auto arm skipped teardown|\
+              cp recovery hold unknown|\
+              cp auto screen_en gen=|\
+              cp auto enter unsafe_video gen=|\
+              cp auto enter screen_err gen=|\
+              cp auto play deferred_screen gen=";
+        // 세대 번호가 붙는 문장은 '='까지만 비교하고 번호만 남긴다.
+        let value = after_last(m, b"=");
+        let named = if digits(value) { chop_end(m, value) } else { m };
+        if let Some(i) = list_pos(MORE, b'|', named) {
+            return self.owner_event(95 + i as i32);
+        }
         if gm(m, b"cp video command=[0-4] submitted=[01]") {
             self.out = cat(&[b"cpvideo v=1 cmd=", before(chop(m, b"cp video command="), b" "), b" ok=", after_last(m, b"=")]);
             return true;
@@ -2054,6 +2110,9 @@ impl BasicFilter {
     /// `owner_cpstop_line` · `owner_call_line` · `owner_aaclim_line`.
     fn owner_family(&mut self, l: &Ln) -> bool {
         let m = l.msg;
+        if sw(m, b"cpstop v=2 ") {
+            return self.fixed_line(b"cpstop", CPSTOP2, chop(m, b"cpstop "), b"");
+        }
         const T: [(&[u8], &[u8]); 6] = [
             (b"cpstop", CPSTOP),
             (b"callsub", CALLSUB),
@@ -2337,6 +2396,9 @@ impl BasicFilter {
             if src(b"aa", k) {
                 return self.fixed_line(k, t, &body(k), b"src=aa ");
             }
+        }
+        if has(m, b"aaplay") {
+            return src(b"aa", b"aaplay") && self.fixed_line(b"aaplay", AAPLAY, &body(b"aaplay"), b"src=aa ");
         }
         const LIB: [(&[u8], &[u8]); 4] = [(b"aaversion", AAVERSION), (b"aaraw", AARAW), (b"aakind", AAKIND), (b"aasdp", AASDP)];
         for (k, t) in LIB {
@@ -4267,6 +4329,7 @@ impl BasicFilter {
             b"src=aa navinit ",
             b"src=aa navstart ",
             b"src=aa aaaudio ",
+            b"src=aa aaplay ",
         ]
         .iter()
         .any(|p| sw(o, p))
@@ -4713,6 +4776,38 @@ mod tests {
             assert!(s.contains(needle), "{needle} in {s}");
         }
         assert!(!s.contains("event=46 a=91") && !s.contains("ok=15") && !s.contains("private"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn autoplay_outcome_is_an_event_with_exact_numbers_only() {
+        use crate::logd::{BasicFilter, Filter, Start};
+        let dir = std::env::temp_dir().join(format!("dcore-aaplay-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut filter = BasicFilter::open(&dir, &Start::default()).unwrap();
+        let good = "aaplay v=1 gen=3 try=1 res=1 step=4 ms=1604 wl=0 guard=65 focus=1 held=1 play=0";
+        let edge = "aaplay v=1 gen=16777215 try=2 res=10 step=2 ms=999999 wl=2 guard=-1 focus=-1 held=-1 play=-1";
+        let mut rows = vec![format!("dp src=aa {good}"),
+                            format!("2026-12-20 21:57:24.420 t=1796045714747 up=104235 src=aa {edge}")];
+        for bad in [good.replace("res=1 ", "res=11 "), good.replace("wl=0", "wl=3"), good.replace("ms=1604", "ms=1000000"),
+                    good.replace(" held=1", ""), good.replace("gen=3 try=1", "try=1 gen=3"), format!("{good} name=private"),
+                    good.replace("v=1", "v=2")] {
+            rows.push(format!("dp src=aa {bad}"));
+        }
+        rows.push(format!("dp src=cp {good}"));
+        for row in &rows {
+            filter.feed_line(format!("12-20 21:57:24.420 1042 101 I DanpungLane: {row}").as_bytes()).unwrap();
+        }
+        assert_eq!(filter.finish(None), 0);
+        let events = std::fs::read_to_string(dir.join("events.txt")).unwrap();
+        let kept: Vec<_> = events.lines().filter(|line| line.contains("aaplay")).collect();
+        assert_eq!(kept.len(), 2, "{events}");
+        for (line, body) in kept.iter().zip([good, edge]) {
+            assert!(line.ends_with(&format!(" I DanpungLane: src=aa {body}")), "{line}");
+            assert_eq!(crate::logd::export_line("events.txt", line.as_bytes()), line.as_bytes());
+        }
+        let nav = std::fs::read_to_string(dir.join("navlog.txt")).unwrap_or_default();
+        assert!(!nav.contains("aaplay") && !nav.contains("held=") && !events.contains("private"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -31,6 +31,8 @@ TOOLS = {
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "danpung" / "android"
 PACKAGE = "kr.danpung.manager"
 ACTIVITY = PACKAGE + ".MainActivity"
+# 관리 앱이 쓸 수 있는 Android 권한은 GitHub 업데이트에 필요한 이 둘뿐이다.
+PERMISSIONS = ("android.permission.ACCESS_NETWORK_STATE", "android.permission.INTERNET")
 LEGACY_V1_SECURITY = "jdk.jar.disabledAlgorithms=MD2, MD5, RSA keySize < 1024\n"
 
 
@@ -142,8 +144,15 @@ def build(args, work):
     return apk, aapt
 
 
+def check_permissions(badging):
+    """요청하는 권한이 PERMISSIONS와 정확히 같은지 확인한다. 빠지거나 더 있거나 다른 방식으로 적은 권한을 모두 거절한다."""
+    found = sorted(line for line in badging.splitlines() if "permission" in line.split(":", 1)[0])
+    if found != [f"uses-permission: name='{name}'" for name in PERMISSIONS]:
+        raise ValueError("관리 앱에 허용한 Android 권한과 다릅니다: " + ", ".join(found))
+
+
 def inspect_signed(apk, aapt, java, work):
-    """API 17 호환 v1 서명, 배징, 무권한, 인증서 지문을 검사한다."""
+    """API 17 호환 v1 서명, 배징, 허용 권한, 인증서 지문을 검사한다."""
     security = work / "legacy-v1.security"
     security.write_text(LEGACY_V1_SECURITY, encoding="ascii")
     with zipfile.ZipFile(apk) as z:
@@ -169,8 +178,7 @@ def inspect_signed(apk, aapt, java, work):
     ):
         if needle not in badging:
             raise ValueError("APK badging 누락: " + needle)
-    if "uses-permission:" in badging:
-        raise ValueError("관리 앱은 Android 권한을 요청할 수 없습니다")
+    check_permissions(badging)
     java_fast = ["-XX:TieredStopAtLevel=1", "-XX:+UseParallelGC", "-XX:ActiveProcessorCount=8"] if os.name == "nt" else []
     verified = run([
         java, *java_fast, "-Djava.security.properties=" + str(security),

@@ -71,22 +71,30 @@ def replay_latch(archive):
     run_guest(archive, "arm-stale-leaf")
 
 
+BRIDGES = (("HKMC_DiPO", "DCarPlayBridge", ROOT / "src/kr-cpclimate/java/kr/danpung/dnative"),
+           ("Iap2ServerApp", "DIap2Bridge", ROOT / "src/kr-lanes"))
+
+
+def compile_bridges(work, sdk):
+    from tools import build
+    for app, bridge, folder in BRIDGES:
+        api = work / (app + "-api")
+        build.compile_java([folder / (bridge + ".java"), ROOT / "src/kr-lanes/NativeFiles.java"], api, [sdk])
+        build.compile_java([ROOT / "tests/climate" / f"Host{bridge}Test.java"], work / (app + "-fixture"), [api, sdk])
+
+
 def replay_fallback(archive):
     from tests.core.carplay_guest_fixture import run_guest
     from tests.core.test_cp33_dclimate_rail import archive_dex, translate_rail
-    from tools import build, check
+    from tools import check
     sdk = Path(os.environ["DANPUNG_ANDROID_JAR"]).resolve(strict=True)
     with zipfile.ZipFile(archive) as outer, zipfile.ZipFile(io.BytesIO(outer.read("packages/danpung.zip"))) as pkg:
         members = {n: pkg.read(n) for n in pkg.namelist()}
-    cases = (("HKMC_DiPO", "DCarPlayBridge", ROOT / "src/kr-cpclimate/java/kr/danpung/dnative"),
-             ("Iap2ServerApp", "DIap2Bridge", ROOT / "src/kr-lanes"))
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        for app, bridge, folder in cases:
-            name = "Host" + bridge + "Test"
-            api, harness = work / (app + "-api"), work / (app + "-fixture")
-            build.compile_java([folder / (bridge + ".java"), ROOT / "src/kr-lanes/NativeFiles.java"], api, [sdk])
-            build.compile_java([ROOT / "tests/climate" / (name + ".java")], harness, [api, sdk])
+        compile_bridges(work, sdk)
+        for app, bridge, _ in BRIDGES:
+            name, harness = "Host" + bridge + "Test", work / (app + "-fixture")
             count = 0
             for count, (_, data) in enumerate(archive_dex(archive, members, app), 1):
                 jar = work / f"{app}-{count}.jar"

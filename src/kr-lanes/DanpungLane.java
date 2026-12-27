@@ -26,17 +26,12 @@ public final class DanpungLane {
     static final int FAM_R = 2;
     static final int FAM_L = 3;
     static final int FAM_U = 4;
-    /** Session header label; keep in step with the release label. */
-    static final String BUILD = "danpung-1.0.3-r4 lanes-v35";
     static final int MAX_LANES = 8;
     static final int ARROW_HIGHLIGHT = 0x100;
 
     static final int CP_INFO = 0x10000;
 
     static final int CP_INVALID = 0x20000;
-    private static final int CP_REASON_SHIFT = 18;
-    /** Bounded work for each already-decoded CP angle list; not a wire-size claim. */
-    static final int CP_MAX_ANGLES = 64;
     static final long GENERATION_BYTES = 512L * 1024L;
     private static final long ROTATION_FALLBACK_BYTES = 2 * GENERATION_BYTES;
     static final int REPEAT_FLUSH = 200;
@@ -318,26 +313,9 @@ public final class DanpungLane {
         laneBrokenCluster = null;
     }
 
-    static int fam(int a) {
-        return DLanesCodec.family(a);
-    }
-
     static int cpFam(byte[] f) {
-        if (f == null || f.length < 19 || (f[0] & 255) != 0xf1) return 0;
-        int n = f[1] & 255;
-        if (n > 16 || f.length < 19 + n * 3) return 0;
-        int m = 0;
-        for (int k = 0; k < n; k++) {
-            int st = f[3 + k] & 255;
-            for (int j = 0; j < 3; j++) {
-                int code = f[19 + k * 3 + j] & 255;
-                if (code == 0) continue;
-                int color = (st >>> (2 * j)) & 3;
-                int fm = color == 2 ? fam(code) : 0;
-                if (fm != 0) m |= 1 << fm;
-            }
-        }
-        return m;
+        int facts = DLanesCodec.summary(f);
+        return facts < 0 ? 0 : facts & 255;
     }
 
     static int colour(byte[] f, int m, int dim, boolean hl, byte[] w) {
@@ -431,44 +409,7 @@ public final class DanpungLane {
      * CP_INVALID, so no truncated lane is presented as a complete phone lane.
      */
     public static int[] cpLane(int[] result, int[] angles, int[] highlights, int status) {
-        try {
-            if (result == null || result.length < 4) {
-                return result;
-            }
-            int[] lane = new int[4];
-            int raw = status >= 0 && status <= 254 ? status + 1 : 0;
-            lane[0] = (result[0] & 0xff) | CP_INFO | (raw << 8);
-            if ((angles != null && angles.length > CP_MAX_ANGLES)
-                    || (highlights != null && highlights.length > CP_MAX_ANGLES)) {
-                return cpInvalid(lane[0], 4);
-            }
-            int size = 0;
-            for (int pass = 0; pass < 2; pass++) {
-                int[] values = pass == 0 ? angles : highlights;
-                if (values == null) continue;
-                for (int i = 0; i < values.length; i++) {
-                    int angle = values[i];
-                    // Apple lane angles use -180..180. Keep the existing adapter's
-                    // common 0..360 wrapped form as a bounded compatibility input.
-                    if (angle < -180 || angle > 360) return cpInvalid(lane[0], 1);
-                    int code = icon(angle);
-                    int at = 1;
-                    while (at <= size && (lane[at] & 0xff) != code) at++;
-                    if (at > size) {
-                        if (size == 3) return cpInvalid(lane[0], 2);
-                        lane[++size] = code;
-                    }
-                    if (pass == 1) lane[at] |= ARROW_HIGHLIGHT;
-                }
-            }
-            return size == 0 ? cpInvalid(lane[0], 3) : lane;
-        } catch (Throwable t) {
-            return result;
-        }
-    }
-
-    private static int[] cpInvalid(int status, int reason) {
-        return new int[] {status | CP_INVALID | (reason << CP_REASON_SHIFT), 0, 0, 0};
+        return DLanesBridge.cpAngles(result, status, angles, highlights);
     }
 
     /** CarPlay: u.applyLanes, frame complete, before updateLaneInfo. */
@@ -491,56 +432,23 @@ public final class DanpungLane {
 
     static byte[] encodeCp(byte[] frame, int[] status, int[] arrow0, int[] arrow1, int[] arrow2) {
         if (frame == null || frame.length < 43 || (frame[0] & 255) != 0xf1) return null;
-        int n = frame[1] & 255;
-        if (n < 1 || n > MAX_LANES) return null;
-        long metadata = 0L;
-        for (int k = 0; k < n; k++) {
-            int item = status != null && k < status.length ? status[k] : 0;
-            if ((item & (CP_INFO | CP_INVALID)) == (CP_INFO | CP_INVALID)) {
-                int reason = (item >>> CP_REASON_SHIFT) & 7;
-                try {
-                    DanpungLog.cpStop(8, reason >= 1 && reason <= 4 ? reason : 8);
-                } catch (Throwable ignored) { } // A diagnostic failure must not prevent clearing.
-                return clearFrame(frame);
-            }
-            // 하위 바이트부터 한 차선씩. 원래 슬롯이 비어 있으면 해당 강조는 인코더에서 버린다.
-            int raw = (item & CP_INFO) == 0 ? 0 : (item >>> 8) & 255;
-            int marks = mark(arrow0, k, 1) | mark(arrow1, k, 2) | mark(arrow2, k, 4);
-            int info = marks | (raw <= 3 ? raw << 3 : 0);
-            metadata |= (long) info << (8 * k);
+        byte[] out = frame.clone();
+        int reason = DLanesBridge.cpFrame(out, status, arrow0, arrow1, arrow2);
+        if (reason < 0) return null;
+        if (reason > 0) {
+            try { if (reason != 9) DanpungLog.cpStop(8, reason); }
+            catch (Throwable ignored) { }
+            return clearFrame(frame);
         }
-        int hint = status == null || status.length == 0 ? 0 : (status[0] >>> CP_HINT_SHIFT) & 15;
-        byte[] out = DLanesBridge.cpFrame(frame, metadata, hint);
-        if (out == null) return clearFrame(frame);
         return java.util.Arrays.equals(frame, out) ? null : out;
     }
 
-    private static int mark(int[] arrow, int k, int bit) {
-        return arrow != null && k < arrow.length && (arrow[k] & ARROW_HIGHLIGHT) != 0 ? bit : 0;
-    }
+    static int icon(int angle) { return DLanesCodec.icon(angle); }
 
-    static int icon(int angle) {
-        if (angle > 180) {
-            angle -= 360;
-        } else if (angle < -180) {
-            angle += 360;
-        }
-        if (angle >= 0) {
-            if (angle <= 22) return 1;
-            if (angle <= 67) return 2;
-            if (angle <= 112) return 3;
-            if (angle <= 157) return 4;
-            return 5;
-        }
-        angle = -angle;
-        if (angle <= 22) return 1;
-        if (angle <= 67) return 8;
-        if (angle <= 112) return 7;
-        if (angle <= 157) return 6;
-        return 5;
-    }
-
-    /** Hex-logs a frame to logcat and the rolling file. Identical frames are counted, not repeated. */
+    /**
+     * Logs a decoded frame to logcat and the rolling file. Identical frames are counted, not repeated. The raw bytes
+     * only serve that comparison: USB export withholds any row with a run of 40 letters or digits.
+     */
     public static void capture(String source, String caller, int mode, byte[] frame) {
         capture(source, caller, mode, frame, null, "");
     }
@@ -574,10 +482,8 @@ public final class DanpungLane {
             LAST.put(key, value);
             StringBuilder line = new StringBuilder();
             line.append(stamp()).append(" src=").append(source).append(" caller=").append(caller)
-                    .append(" mode=").append(mode).append(' ').append(decode(frame)).append(" hex=").append(hex);
-            if (after != null) {
-                line.append(" after=").append(hex(after)).append(' ').append(decodeOut(after));
-            }
+                    .append(" mode=").append(mode).append(' ').append(decode(frame));
+            if (after != null) line.append(' ').append(decodeOut(after));
             if (extra != null) {
                 line.append(extra);
             }
@@ -634,7 +540,8 @@ public final class DanpungLane {
         out.append(" b0=").append(Integer.toHexString(f[0] & 0xff));
         int n = f[1] & 0xff;
         out.append(" n=").append(n);
-        int lanes = Math.min(n, MAX_LANES);
+        // A shorter frame has no complete lane table. All its bytes go to other=.
+        int lanes = f.length < 43 ? 0 : Math.min(n, MAX_LANES);
         if (f.length >= 43) {
             out.append(" st=");
             for (int k = 0; k < lanes; k++) {
@@ -711,7 +618,11 @@ public final class DanpungLane {
         HEADER_WRITTEN.clear();
     }
 
-    /** Short boot id: wall time can be wrong after boot, so it ties a file to one boot. Empty if unreadable. */
+    /**
+     * Short boot id: wall time can be wrong after boot, so it ties a file to one boot. Empty if unreadable.
+     * boot_id= in seg.meta starts with the same digits, and build= there names the release. No release label
+     * belongs in this class: it would change every porter rule file of three apps with each version.
+     */
     private static String bootField() {
         FileInputStream in = null;
         try {
@@ -734,7 +645,7 @@ public final class DanpungLane {
 
     private static byte[] sessionHeader(String source) throws java.io.IOException {
         return (stamp() + " session pid=" + Process.myPid() + " uid=" + Process.myUid()
-                + " src=" + source + " build=" + BUILD + bootField() + "\n").getBytes("UTF-8");
+                + " src=" + source + bootField() + "\n").getBytes("UTF-8");
     }
 
     private static synchronized void write(String source, String line) {

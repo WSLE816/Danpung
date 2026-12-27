@@ -32,21 +32,54 @@ impl List {
     }
 
     fn append(&self, arrows: &mut [i32; 3], mark: i32) -> Result<(), i32> {
-        for &angle in self.values.iter().take(self.len) {
-            let icon = direction(angle).ok_or(INVALID)?;
-            // First occurrence wins the slot, later highlights merge into
-            // it. A fourth distinct direction rejects the entire row.
-            let slot = arrows
-                .iter_mut()
-                .find(|v| **v == 0 || **v & 0xff == icon)
-                .ok_or(INVALID)?;
-            *slot |= icon | mark;
-        }
-        Ok(())
+        append_angles(self.values.get(..self.len).ok_or(ANGLES)?, arrows, mark).map_err(|_| INVALID)
     }
 }
 
-fn direction(angle: i32) -> Option<i32> {
+fn append_angles(values: &[i32], arrows: &mut [i32; 3], mark: i32) -> Result<(), i32> {
+    for &angle in values {
+        let icon = direction(angle).ok_or(1)?;
+        // Preserve the order of the first occurrences. Merge a highlight
+        // even if that branch was absent from the ordinary list.
+        let slot = arrows
+            .iter_mut()
+            .find(|v| **v == 0 || **v & 0xff == icon)
+            .ok_or(2)?;
+        *slot |= icon | mark;
+    }
+    Ok(())
+}
+
+pub(crate) const MAX_ANGLES: usize = 64;
+
+/// The OEM callback supplies two optional integer arrays. Its reason
+/// numbers differ from those in the raw item-2 decoder.
+pub(crate) fn from_callback(old: i32, status: i32, ordinary: &[i32], marked: &[i32]) -> [i32; 4] {
+    let raw = if (0..=254).contains(&status) {
+        status.wrapping_add(1)
+    } else {
+        0
+    };
+    let head = (old & 255) | INFO | (raw << 8);
+    let reject = |reason: i32| [head | 0x20000 | (reason << 18), 0, 0, 0];
+    if ordinary.len() > MAX_ANGLES || marked.len() > MAX_ANGLES {
+        return reject(4);
+    }
+    let mut arrows = [0; 3];
+    if let Err(reason) = append_angles(ordinary, &mut arrows, 0)
+        .and_then(|()| append_angles(marked, &mut arrows, HIGHLIGHT))
+    {
+        return reject(reason);
+    }
+    let [a, b, c] = arrows;
+    if a == 0 {
+        reject(3)
+    } else {
+        [head, a, b, c]
+    }
+}
+
+pub(crate) fn direction(angle: i32) -> Option<i32> {
     if !(-180..=360).contains(&angle) {
         return None;
     }

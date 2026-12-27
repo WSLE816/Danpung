@@ -1,4 +1,4 @@
-"""실제 r5 USB의 다섯 NEMESIS 명령을 해당 프로필 순정 입력에 재생한다."""
+"""Native 설치 ZIP의 규칙 구성을 확인하고 네이티브 5종의 NEMESIS 명령을 해당 프로필 순정 입력에 재생한다."""
 import argparse
 import hashlib
 from io import BytesIO
@@ -17,9 +17,9 @@ if __name__ == "__main__" and sys.flags.isolated:
 import ev6_codec
 import outer_sources
 import package_format as fmt
-from cp_history_check import backend_digest, checkout_commit, verify_package_revision
+from cp_history_check import backend_digest, check_universal_build, checkout_commit, verify_package_revision
 from package_usb import template_engine
-from vehicle_port import check_stock, delta_result, dump, read_json, relative_file
+from vehicle_port import check_stock, dump, read_json, relative_file
 
 
 def expect(condition, message):
@@ -91,6 +91,7 @@ def verify(usb_path, profile, stock, qemu):
         builder = json.loads(usb.read("BUILD_RECEIPT.json"))
         expect(fmt.sha256(inner) == builder["package_sha256"], "inner checksum")
         expect(builder.get("outer_sources") == 0, "receipt outer_sources mismatch")
+        expect(fmt.native_receipt(builder), "Native 설치 ZIP의 영수증이 아닙니다")
     with ZipFile(BytesIO(inner)) as pack:
         expect(pack.testzip() is None, "inner CRC")
         members = {n: pack.read(n) for n in pack.namelist()}
@@ -99,42 +100,23 @@ def verify(usb_path, profile, stock, qemu):
         expect(adapter == (ev6_codec.HELPER in members), "EV6 adapter: profile and inner libev6aac.so disagree")
         checkout_files = verify_checkout(builder, members["BUILD"], adapter)
         expect({n: fmt.sha256(b) for n, b in members.items()} == builder["members"], "member checksums")
+        check_universal_build(builder, members["BUILD"])
+        expect(builder.get("payload_sha256") == fmt.payload_sha256(members), "payload checksum")
         meta_info = fmt.validate_nemesis_meta(members["NEMESIS.data"], members)
         expect(not [n for n in members if n.startswith("files/native-porter/")
                     and n.rsplit("/", 1)[-1] not in fmt.NATIVE_RUNTIME_NAMES],
                "inner package still carries native corresponding sources")
-        dex_engine = meta_info["dex_engine"]
-        expect(builder.get("dex_engine") in (None, dex_engine), "receipt dex_engine mismatch")
-        # DANPUNG_LP_MANIFEST_V2 binds every Fast LPD and both official Universal packs.
-        dex_rows = fmt.lp_table_rows(members, "danpung")
-        expect(pack.getinfo("bin/lp-danpung").external_attr >> 16 & 0o111, "lp-danpung mode")
-        if dex_engine == "dex":
-            expect(not any(n.lower().endswith(".lpd") for n in members) and not dex_rows,
-                   "unexpected LPD member or Universal odex row")
-        else:
-            if builder.get("test_build"):
-                want_rows = {("neev040",): 7, ("neev",): 14, ("neev", "ax1"): 28}.get(tuple(builder.get("vehicles", ())))
-            else:
-                want_rows = fmt.OFFICIAL_FAST_DELTA_COUNT
-            expect(meta_info["fast_delta_count"] == want_rows == len(dex_rows)
-                   and builder.get("fast_delta_count") in (None, want_rows)
-                   and not any(n.startswith(("files/porter/", "files/porter-")) for n in members),
-                   "fast package odex delta contract")
-            stamped = {}
-            for line in dex_rows:
-                kind, app_key, s_md5, o_md5, p_rel, _d_sha = line.split("|")
-                expect(kind == "odex", "unexpected non-odex manifest row")
-                stamped[(app_key, s_md5)] = (o_md5, p_rel)
-            for row in profile["patches"]:
-                if row["kind"] != "odex":
-                    continue
-                stock_odex = relative_file(stock, row["stock_rel"]).read_bytes()
-                s_md5 = hashlib.md5(stock_odex).hexdigest()
-                expect((row["key"], s_md5) in stamped, f"fast manifest missing {row['key']} ({s_md5})")
-                o_md5, p_rel = stamped[(row["key"], s_md5)]
-                restored = delta_result(stock_odex, fmt.read_fast_delta(members, p_rel))
-                expect(restored.startswith(b"dex\n035\x00") and hashlib.md5(restored).hexdigest() == o_md5,
-                       f"fast LPD1 restore mismatch for {row['key']}")
+        # validate_nemesis_meta가 두 세대의 규칙 14개, 목록 지문과 포터 실행기를 대조했다. 여기서는 섞인 DEX 입력을 막는다.
+        rules = {n for n in members if n.startswith("files/dex-native/")} - {fmt.DEX_NATIVE_INDEX}
+        expect(meta_info["dex_engine"] == builder.get("dex_engine") == "exec"
+               and rules == set(fmt.DEX_NATIVE_RULES) and len(rules) == 14
+               and fmt.native_dex_index(members) == members[fmt.DEX_NATIVE_INDEX]
+               and meta_info["fast_delta_count"] == builder.get("fast_delta_count") == 0
+               and not fmt.lp_table_rows(members, "danpung")
+               and not any(n.endswith(".lpd") or n.startswith("files/porter") for n in members),
+               "Native DEX 규칙 구성이 아닙니다")
+        for tool in ("bin/lp-danpung", fmt.DEX_NATIVE_TOOL):
+            expect(pack.getinfo(tool).external_attr >> 16 & 0o111, tool + " mode")
         meta, _ = fmt.parse_ini_strict(members["NEMESIS.data"].decode("utf-8"))
         expect(meta["nemesis"]["package-version"] == fmt.PACKAGE_VERSION, "package version")
         expect(pack.getinfo("bin/lp-native-porter").external_attr >> 16 & 0o111, "porter mode")
@@ -197,8 +179,8 @@ def verify(usb_path, profile, stock, qemu):
                             "damaged_fingerprint_preserves_output": True,
                             "damaged_table_preserves_output": True})
     return {"profile": profile["id"], "zip_sha256": fmt.sha256(raw), "zip_bytes": len(raw),
-            "dex_engine": dex_engine, "fast_delta_count": meta_info["fast_delta_count"],
-            "native_lpd_members": 0, "members": len(members), "features": results,
+            "dex_engine": meta_info["dex_engine"], "native_rules": len(rules),
+            "members": len(members), "features": results,
             "outer_sources": 0, "source_commit": builder["commit"], "checkout_files": checkout_files,
             "lp_tables": {role: fmt.sha256(members[table]) for role, (_, table) in fmt.LP_ROLES.items()}}
 

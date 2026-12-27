@@ -70,7 +70,8 @@ final class SettingsBackup {
 
     void handle(String action, int code, String output) {
         if (code != 0 || !output.startsWith("backup=1\n") || !output.trim().endsWith("end=ok")) {
-            app.backupMessage(error(StatusModel.parse(output).get("backup_error","")),true);
+            String key = StatusModel.parse(output).get("backup_error","");
+            app.backupMessage("park".equals(key) ? app.previewStatus().parkRefusal(error(key)) : error(key),true);
             return;
         }
         String[] rows = output.split("\n");

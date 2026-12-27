@@ -11,6 +11,7 @@ import unittest
 import zlib
 
 from tests.core.carplay_host_fixture import compile_host
+from tools.build import host_library
 
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -18,6 +19,7 @@ JAVA="""package kr.danpung.cpc;
 import java.util.*;
 public class CatalogDump {
  public static void main(String[] args){
+  System.load(args[2]);
   Map<?,?> initial=(Map<?,?>)OpackCodec.decode(VsData.values());
   byte[] data=CpClimateCatalog.filter(VsData.accessories(),Integer.parseInt(args[0]),Integer.parseInt(args[1]),
     new HashSet<Long>(),new HashMap<Long,Object>(),new HashSet<Long>(),new HashSet<Long>(),new HashMap<Long,String>());
@@ -206,7 +208,9 @@ public class ReadCatalog {
             harness=wd/"CatalogDump.java";harness.write_text(JAVA,encoding="utf-8")
             src=area/"java/kr/danpung/cpc"
             subprocess.run([java,"com.sun.tools.javac.Main","--release","8","-Xlint:-options","-d",str(wd),
-                            *(str(src/(name+".java")) for name in ("VsData","ClimateMap","AaClimateMap","CpClimateCatalog","OpackCodec")),str(harness)],check=True)
+                            ROOT / "src/kr-lanes/NativeFiles.java", src.parent / "dnative/DCarPlayBridge.java",
+                            *(str(src/(name+".java")) for name in ("VsData","ClimateMap","AaClimateMap","DCoreCpMap","CpClimateCatalog","OpackCodec")),str(harness)],check=True)
+            native = host_library("d-carplay", "DCarPlay")
             full=(1<<22)-1
             cases=[(0,0),(131071,127),(130975,0),(4194207,127),(full,127),(full,0)]+[(1<<n,85) for n in range(22)]
             for mask,steps in cases:
@@ -217,6 +221,6 @@ public class ReadCatalog {
                     info="".join(f"{a['iid']} {s['iid']} {c['iid']} {int(c.get('maximumValue',-1))} {c['format']} "
                                  f"{c['initialValue'] if c['type']==0x36000065 else '-'}\n"
                                  for a in items for s in a["services"] for c in s["characteristics"]).encode()
-                    config=subprocess.check_output([java,"-cp",str(wd),"kr.danpung.cpc.CatalogDump",*args],cwd=wd)
+                    config=subprocess.check_output([java,"-Xcheck:jni","-cp",str(wd),"kr.danpung.cpc.CatalogDump",*args,native],cwd=wd)
                     self.assertEqual(info,config)
                     self.assertIn(b"768 769 770 ",info)

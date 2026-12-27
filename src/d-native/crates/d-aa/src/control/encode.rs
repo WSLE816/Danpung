@@ -90,7 +90,7 @@ impl<'a> Writer<'a> {
                 self.byte(0x15)
             }
             3 => self.number(3, i32::from(raw != 0)),
-            DIR_LIST => self.message(6, |w| w.bytes(1, &[1, 2, 3])),
+            DIR_LIST => self.message(6, |w| w.bytes(1, super::catalog::FAN_DIRECTIONS)),
             _ => None,
         }
     }

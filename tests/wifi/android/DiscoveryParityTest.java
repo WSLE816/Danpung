@@ -97,7 +97,8 @@ public final class DiscoveryParityTest {
         for (int prefix : new int[]{0, 31, 32}) reply(false, ip, prefix, "wlan0", "test", mac);
         reply(true, "010.000.001.003", 24, "rtwlan012", "한글", mac);
         reply(true, "192.168.43.1", 24, "dl3ap0", "test", mac);
-        for (String iface : new String[]{"dl3ap", "dl3ap1", "dl3ap00", "dl3ap0+", "kpp0"})
+        reply(true, "192.168.43.1", 24, "tether", "test", mac);
+        for (String iface : new String[]{"tether0", "tether+", "tether ", "rndis0", "Tether", "dl3ap", "dl3ap1", "dl3ap00", "dl3ap0+", "kpp0"})
             reply(false, ip, 24, iface, "test", mac);
         reply(true, "169.255.1.2", 24, "ap1", "12345678901234567890123456789한", mac);
         reply(false, ip, 24, "ap1", "123456789012345678901234567890한", mac);

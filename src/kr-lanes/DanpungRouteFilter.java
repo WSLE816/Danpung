@@ -9,147 +9,140 @@ import kr.danpung.dnative.DAaBridge;
  * Call confirm only after the owner actually sent a matching main.
  */
 final class DanpungRouteFilter {
-    static final int PASS = 0, NAME = 1, LOW = 2, PAIR = 3, RISE = 4, FAR_NAME = 5;
+    static final int PASS = 0, NAME = 1, LOW = 2, PAIR = 3, RISE = 4, FAR_NAME = 5, KEEP = 6;
     static final int OTHER = 0, TURN = 1, RENAME = 2, DESTINATION = 3;
-    static final long CONFIRM_MS = 2000L;
 
     static final class Input {
-        final long at, epoch, step;
+        /** seconds: the time to go to the step, or -1. */
+        final long at, epoch, step, seconds;
         final int kind, type, meters, speed;
-        final boolean position;
+        /** bare: the step has no road list. */
+        final boolean position, bare;
+        /** The phone's complete state. Compared only, never logged. */
+        final DanpungNav.Snapshot state;
 
-        Input(long now, long route, long generation, int family, int code, int distance, int kmh, boolean sample) {
+        Input(long now, long route, long generation, int family, int code, int distance, int kmh, boolean sample,
+                long time, boolean noRoads, DanpungNav.Snapshot complete) {
             at = now; epoch = route; step = generation; kind = family; type = code;
             meters = distance; speed = kmh; position = sample;
+            seconds = time; bare = noRoads; state = complete;
         }
     }
 
-    private long epoch, step, measured = -1, previous = -1, travel;
-    private int kind, type, meters = -1, candidate = -1;
-    private long first;
+    // Operation, sample, flags and policy occupy the first 32 words. DAA owns
+    // the opaque tail. Each receiver has its own frame under DanpungLane.class.
+    private static final int DECIDE = 1, CONFIRM = 2, PASSED = 3, BRIDGE = 4,
+            EXPIRED = 5, CANCEL = 6, RESET = 7, FORGET = 8;
+    private final int[] frame = new int[160];
+    private final DanpungNav.Snapshot[] states = new DanpungNav.Snapshot[9];
     int waiting;
     long deadline;
-    private boolean crossed;
+    boolean late;
+    private long measured = -1;
+    private int meters = -1, type = -1;
 
-    void reset() {
-        cancel();
-        measured = previous = -1;
-        travel = 0;
-        meters = -1;
-        crossed = false;
+    // Match the complete phone state, without sending text or a lossy hash.
+    // Seven live slots at most, plus one incoming state. Zero means absent.
+    private int intern(DanpungNav.Snapshot state) {
+        int free = 0;
+        for (int i = 1; i < states.length; ++i) {
+            if (states[i] == null) free = i;
+            else if (state.sameState(states[i])) return i;
+        }
+        if (free != 0) states[free] = state;
+        return free;
     }
 
-    void cancel() {
-        waiting = PASS;
-        first = deadline = 0;
-        candidate = -1;
+    private void put(int index, long value) {
+        frame[index] = (int) value;
+        frame[index + 1] = (int) (value >>> 32);
     }
 
-    void confirm(Input input) {
-        if (!input.position || input.meters < 0) return;
-        // Repainting or repeating a rounded distance is not evidence of fresh movement.
-        if (measured >= 0 && input.at >= measured && epoch == input.epoch && step == input.step
-                && type == input.type && meters == input.meters) return;
-        epoch = input.epoch; step = input.step; type = input.type; kind = input.kind;
-        meters = input.meters;
-        measured = previous = input.at;
-        travel = 0;
-        crossed = false;
+    private long get(int index) {
+        return ((long) frame[index + 1] << 32) | (frame[index] & 0xffffffffL);
     }
 
-    // Integral in km/h * ms, bounded to a single heartbeat per trusted reading.
-    // Never synthesize a displayed distance or extrapolate during missing readings.
-    private void advance(long now, int speed) {
-        if (previous < 0) return;
-        if (now < previous) return;
-        if (speed > 0 && speed < 511) travel += Math.min(5000L, now - previous) * speed;
-        previous = now;
-        if (meters > 0 && travel >= (long) meters * 3600L) crossed = true;
+    private int call(int op, Input i, DanpungRoutePolicy policy, long now, int speed, long generation, int flags) {
+        frame[0] = op;
+        put(1, now);
+        frame[3] = speed;
+        put(6, generation);
+        if (i != null) {
+            put(4, i.epoch);
+            put(8, i.seconds);
+            frame[10] = i.kind;
+            frame[11] = i.type;
+            frame[12] = i.meters;
+            frame[13] = intern(i.state);
+            frame[14] = i.position ? 1 : 0;
+            frame[15] = i.bare ? 1 : 0;
+        }
+        frame[16] = flags;
+        if (policy != null) {
+            frame[17] = policy.paired ? 1 : 0;
+            frame[18] = policy.confirm ? 1 : 0;
+            frame[19] = policy.margin;
+            frame[20] = policy.base;
+            frame[21] = policy.longFrom;
+            frame[22] = policy.extra;
+            frame[23] = policy.pairMs;
+            frame[24] = policy.holdMs;
+            frame[25] = policy.gap;
+            frame[26] = policy.gapSeconds;
+            frame[27] = policy != DanpungRoutePolicy.OFF ? 1 : 0;
+        }
+        int result;
+        try { result = DAaBridge.nativeRouteFilter(frame); }
+        catch (LinkageError unavailable) { result = -1; }
+        if (result < 0) {
+            // Do not retain a wait or an estimated distance on a broken native link.
+            java.util.Arrays.fill(frame, 0);
+            java.util.Arrays.fill(states, null);
+            waiting = PASS;
+            deadline = 0;
+            late = false;
+            measured = meters = type = -1;
+            return op == PASSED ? 1 : PASS;
+        }
+        waiting = frame[0];
+        deadline = get(1);
+        late = frame[3] != 0;
+        measured = get(4);
+        meters = frame[6];
+        type = frame[7];
+        for (int slot = 1; slot < states.length; ++slot)
+            if ((frame[8] & (1 << slot)) == 0) states[slot] = null;
+        return result;
+    }
+
+    void expired(long step) { call(EXPIRED, null, null, 0, 0, step, 0); }
+    void cancel() { call(CANCEL, null, null, 0, 0, 0, 0); }
+    void reset() { call(RESET, null, null, 0, 0, 0, 0); }
+    void forget() { call(FORGET, null, null, 0, 0, 0, 0); }
+    boolean replaces() { return waiting == RISE && late; }
+    long distanceAt() { return measured; }
+    int distance() { return meters; }
+    int maneuver() { return type; }
+
+    boolean confirm(Input i, DanpungRoutePolicy p, int total, boolean sameStamp) {
+        frame[31] = total;
+        return call(CONFIRM, i, p, i.at, i.speed, i.step, sameStamp ? 16 : 0) != 0;
+    }
+
+    int decide(Input i, DanpungRoutePolicy p, boolean tunnel, boolean shown, boolean matchingRoad,
+            boolean kept, int total, DanpungNav.Snapshot queued) {
+        put(28, queued == null ? 0 : queued.timeForStep(0));
+        frame[30] = queued == null ? OTHER : DanpungAaRoute.family(queued.steps.get(0).type());
+        frame[31] = total;
+        return call(DECIDE, i, p, i.at, i.speed, i.step,
+                (tunnel ? 1 : 0) | (shown ? 2 : 0) | (matchingRoad ? 4 : 0) | (kept ? 8 : 0));
     }
 
     boolean passed(long now, int speed) {
-        advance(now, speed);
-        return crossed || measured < 0 || now < measured;
+        return call(PASSED, null, null, now, speed, 0, 0) != 0;
     }
 
     boolean mayBridge(DanpungRoutePolicy p, long now, int speed) {
-        return p.gap != DanpungRoutePolicy.ORIGINAL && speed >= 0 && kind == TURN && meters > 0
-                && !passed(now, speed) && now - measured <= 1000L * p.gapSeconds;
-    }
-
-    long distanceAt() { return measured; }
-    int distance() { return meters; }
-    int maneuver() { return measured < 0 ? -1 : type; }
-
-    private int waitFor(int decision, Input i, int ms) {
-        if (waiting == PASS) first = i.at;
-        waiting = decision;
-        candidate = i.meters;
-        deadline = first + ms;
-        return decision;
-    }
-
-    private int delta(Input i, DanpungRoutePolicy p) {
-        try {
-            return DAaBridge.nativeRouteDelta(meters, i.meters, (int)(i.at - measured),
-                    i.speed, p.base, p.longFrom, p.extra, p.margin);
-        } catch (LinkageError unavailable) {
-            // Preserve the display filter on an older receiver without this entry point.
-            int kmh = i.speed >= 0 && i.speed < 511 ? i.speed : 144;
-            long allowance = p.base + (meters >= p.longFrom ? p.extra : 0);
-            long delta = (long)i.meters - meters;
-            return (Math.abs(delta) - allowance) * 3600L >
-                    (i.at - measured) * (kmh * 1000L + 3600L * p.margin) / 1000L
-                    ? Long.signum(delta) : 0;
-        }
-    }
-
-    /** A held NAME_CHANGE keeps the entire previous display until a real step or the first deadline. */
-    int decide(Input i, DanpungRoutePolicy p) {
-        if (p == DanpungRoutePolicy.OFF || i.epoch != epoch || measured < 0 || i.at < measured
-                || i.at - measured > 600000L || kind != TURN || meters <= 0 || passed(i.at, i.speed)) {
-            cancel();
-            return PASS;
-        }
-        if (waiting != PASS && (i.at < first || i.at >= deadline)) {
-            // A timed-out increase is discarded. A new sample must pass the
-            // same test whether it ran before or after the delayed callback.
-            boolean retry = waiting == RISE && i.at >= deadline;
-            cancel();
-            if (!retry) return PASS;
-        }
-        if (i.kind == RENAME && p.paired) {
-            if (waiting == RISE) cancel();
-            // Some senders alternate a farther NAME_CHANGE and the real turn.
-            // All packets of that excursion belong to the same candidate, even
-            // a position which returns to the right range before the turn does.
-            if (waiting == FAR_NAME) return waitFor(FAR_NAME, i, p.holdMs);
-            if (waiting == PAIR || waiting == LOW) return waitFor(PAIR, i, p.holdMs);
-            if (!i.position || i.meters < 0) return waitFor(NAME, i, p.pairMs);
-            int change = delta(i, p);
-            if (change < 0) return waitFor(PAIR, i, p.holdMs);
-            if (change > 0 && p.confirm) return waitFor(FAR_NAME, i, p.holdMs);
-            cancel();
-            return PASS;
-        }
-        if (i.step != step || i.type != type || i.kind != TURN) {
-            cancel();
-            return PASS;
-        }
-        if (!i.position || i.meters < 0) return waiting;
-        int change = delta(i, p);
-        if (p.paired && change < 0) {
-            if (waiting != LOW) cancel();
-            return waitFor(LOW, i, p.pairMs);
-        }
-        if (p.confirm && change > 0) {
-            boolean second = waiting == RISE && Math.abs((long) candidate - i.meters) <= 100;
-            if (!second) {
-                if (waiting != RISE) cancel();
-                return waitFor(RISE, i, (int) CONFIRM_MS);
-            }
-        }
-        cancel();
-        return PASS;
+        return call(BRIDGE, null, p, now, speed, 0, 0) != 0;
     }
 }

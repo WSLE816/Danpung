@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::super::{dev_on, uptime};
+use super::super::{dev_on, state::last_link, uptime};
 use super::*;
 fn p(k: &str) -> String {
     prop::get(k).unwrap_or_default()
@@ -173,6 +173,39 @@ fn cp_observation(session: &str, info: &str) -> Option<(&'static str, u32, u32)>
     Some((tr, 0, 0))
 }
 
+/// DiPO 서비스가 시작한 시각(cptheme). 속성은 DiPO가 다시 시작해도 남으므로 이보다 앞선 연결은 끝난 것이다.
+fn attached(theme: &str) -> Option<i64> {
+    if theme.is_empty() {
+        return Some(0);
+    }
+    number(numeric_row(theme, 6)?[0], 99_999_999).map(i64::from)
+}
+
+/// cpsess 행이 지금 이어지는 연결의 것인지 본다. 재부팅하면 속성은 사라지고 파일은 남는다.
+/// 공조와 테마를 모두 끄면 뒤의 행을 쓰지 않으므로 네이티브의 마지막 무선 연결과 시각을 견준다.
+/// 네이티브는 DiPO보다 먼저 시작을 적는다. 연결 번호는 유선도 세는 DiPO와 달라 쓰지 않는다.
+fn session_live(session: &str, theme: &str, link: impl FnOnce() -> Option<(i64, i64)>) -> bool {
+    let Some(s) = numeric_row(session, 19) else {
+        return false;
+    };
+    let (Some(1..), "1" | "2", Some(start)) = (number(s[0], 9999), s[1], number(s[3], 99_999_999)) else {
+        return false;
+    };
+    let start = i64::from(start);
+    attached(theme).is_some_and(|service| service <= start)
+        && !(s[2] == "1"
+            && link().is_some_and(|(begin, end)| begin.min(99_999_999) > start || end >= start))
+}
+
+fn live_session() -> String {
+    let session = p("sys.danpung.cpsess");
+    if session_live(&session, &p("sys.danpung.cptheme"), || last_link(&path(THEME))) {
+        session
+    } else {
+        String::new()
+    }
+}
+
 // CpLayoutDiag가 같은 세션에 기록한 시작/재확인 및 SETUP 승인 비트를 읽는다.
 fn mode_live(session_row: &str, layout_row: &str) -> &'static str {
     let guarded = p("sys.danpung.d.carplay") == "0" || p("sys.danpung.cpstd.guard") == "1";
@@ -282,7 +315,16 @@ fn dipo(pid: &str, limit: usize, subprocess: bool) -> bool {
         .unwrap_or_default();
     name == b"com.daudio.app.dipo" || (subprocess && name.starts_with(b"com.daudio.app.dipo:"))
 }
-fn climate_state(enabled: bool) -> &'static str {
+/// 파일을 이번 부팅에 썼는지 본다. 벽시계가 바뀌면 틀릴 수 있어 활성 판정에는 쓰지 않는다.
+fn this_boot(file: &Path) -> bool {
+    fs::symlink_metadata(file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+        .is_some_and(|age| i64::try_from(age.as_secs()).is_ok_and(|s| s <= uptime()))
+}
+
+fn climate_state(enabled: bool, live: bool) -> &'static str {
     if !enabled || !regular(&control("cpclimate.on")) {
         return "off";
     }
@@ -296,7 +338,25 @@ fn climate_state(enabled: bool) -> &'static str {
     {
         return "not_ready";
     }
-    let setup = first(&dir.join("danpung-cpc.setup"));
+    let setup = dir.join("danpung-cpc.setup");
+    setup_state(
+        &first(&setup),
+        &first(&dir.join("danpung-cpc.streams")),
+        live,
+        || {
+            this_boot(&setup)
+                && match last_link(&dir) {
+                    Some((begin, end)) => {
+                        end < 0 && attached(&p("sys.danpung.cptheme")).is_some_and(|service| service <= begin)
+                    }
+                    None => p("sys.danpung.cpsess").is_empty(),
+                }
+        },
+    )
+}
+
+// 두 파일에는 부팅이나 연결 번호가 없다. 지금 이어지는 연결일 때만 협상 결과로 쓴다.
+fn setup_state(setup: &str, streams: &str, live: bool, open: impl FnOnce() -> bool) -> &'static str {
     let parts: Vec<_> = setup.split_ascii_whitespace().collect();
     let ["2", off, en, ..] = parts.as_slice() else {
         return "idle";
@@ -304,7 +364,12 @@ fn climate_state(enabled: bool) -> &'static str {
     if !digits(off, 8) || !digits(en, 8) {
         return "idle";
     }
-    if parts.get(5) == Some(&"2") {
+    let stock = parts.get(5) == Some(&"2");
+    if !live {
+        // 공조와 테마를 끈 채 연결하면 새 cpsess 행이 없다. 그 연결이 이어지는 동안 켜면 다음 연결부터 적용된다.
+        return if stock && open() { "not_ready" } else { "idle" };
+    }
+    if stock {
         return "not_ready";
     }
     if off.parse::<u32>().unwrap_or(0) & 1 == 0 {
@@ -313,7 +378,6 @@ fn climate_state(enabled: bool) -> &'static str {
     if en.parse::<u32>().unwrap_or(0) & 1 == 0 {
         return "not_ready";
     }
-    let streams = first(&dir.join("danpung-cpc.streams"));
     let v: Vec<_> = streams.split_ascii_whitespace().collect();
     let bits = match v.as_slice() {
         ["2", bits, ..] | [bits] if digits(bits, 8) => bits.parse::<u32>().unwrap_or(0),
@@ -324,6 +388,26 @@ fn climate_state(enabled: bool) -> &'static str {
     } else {
         "setup_only"
     }
+}
+/// 상태 판정에 쓴 두 파일의 숫자만 남긴다. old=1이면 이번 부팅에 쓴 파일이 아니다.
+pub(in crate::ctl) fn climate_source() -> Option<String> {
+    let dir = path(THEME);
+    let file = dir.join("danpung-cpc.setup");
+    let setup = first(&file);
+    let v: Vec<_> = setup.split_ascii_whitespace().collect();
+    let ["2", offer, en, enabled, theme, ..] = v.as_slice() else {
+        return None;
+    };
+    let mode = number(enabled, 1)? + number(theme, 1)?;
+    let streams = first(&dir.join("danpung-cpc.streams"));
+    let bits = streams.strip_prefix("2 ").and_then(|s| number(s.split(' ').next()?, 255));
+    Some(format!(
+        "v1 offer={} en={} mode={mode} streams={} old={}",
+        number(offer, 255)?,
+        number(en, 255)?,
+        bits.map_or(-1, i64::from),
+        !this_boot(&file) as u8
+    ))
 }
 fn caps() -> String {
     if let Some(line) = single(&path(THEME).join("danpung-cpc.caps")) {
@@ -460,7 +544,7 @@ pub(in crate::ctl) fn ui() {
         replyln!("cp_stability={}", on(enabled));
     }
     let theme = toggle(schema::CP_THEME);
-    let session = p("sys.danpung.cpsess");
+    let session = live_session();
     let info = p("sys.danpung.cplayout");
     // During a restart the two properties can refer to different connections.
     // Do not project a stale mode, screen or transport onto the new session.
@@ -499,7 +583,7 @@ pub(in crate::ctl) fn ui() {
     replyln!(
         "cp_climate_gate={}\ncp_climate_state={}",
         on(regular(&control("cpclimate.on"))),
-        view_state(&view, climate_state(cp))
+        view_state(&view, climate_state(cp, !session.is_empty()))
     );
     field(schema::CP_APPEARANCE);
     field(schema::CP_SCALE);
@@ -561,7 +645,7 @@ pub(in crate::ctl) fn climate_summary() -> (String, String) {
         aa_state(aa_version() == "6.1" && p(schema::AA_CLIMATE.property) == "1"),
         view_state(
             &p(CP_VIEW),
-            climate_state(p(schema::CP_CLIMATE.property) == "1"),
+            climate_state(p(schema::CP_CLIMATE.property) == "1", !live_session().is_empty()),
         )
         .into(),
     )
@@ -626,6 +710,56 @@ mod observed_display_tests {
             let mut states = [sample(&[]), sample(&[(change.0, &change.1)])].into_iter();
             assert_eq!(parked_session(|| states.next().flatten(), || true), None);
         }
+    }
+
+    // 실제 로그의 행. 순서는 번호, 단계(1 시작, 2 재확인, 3 종료), 전송, 시작 시각이다.
+    const LIVE: &str = "v1;1;2;1;42503;3;0;1;1;1;1;-1;1;0;5;0;-1;0;0;0";
+    const ENDED: &str = "v1;1;3;1;44394;3;0;1;1;1;1;9;1;1;17;0;1;1;1;4";
+    const THEME_ROW: &str = "v1;38826;3;0;45362;41371;5";
+    const S2_SETUP: &str = "2 15 15 1 1 3 1 1 1 1 1 4 3 1";
+    const S0_SETUP: &str = "2 15 0 0 0 2 0 2 1 1 0 0 0 0";
+
+    #[test]
+    fn ended_or_earlier_connections_are_not_current() {
+        let live = |session: &str, theme: &str, link| session_live(session, theme, || link);
+        assert!(live(LIVE, THEME_ROW, None));
+        assert!(live(&LIVE.replacen("1;2;1", "1;1;1", 1), "", None));
+        assert!(live(LIVE, THEME_ROW, Some((42275, -1))));
+        assert!(!live("", THEME_ROW, None));
+        assert!(!live(ENDED, THEME_ROW, Some((44212, 53618))));
+        // DiPO가 다시 시작한 뒤 남은 행.
+        assert!(!live(LIVE, "v1;60000;3;0;60100;60100;1", None));
+        assert!(!live(LIVE, "v1;broken;3;0;1;1;1", None));
+        // 연결 중에 둘 다 꺼서 종료 행이 없는 경우와, 그 뒤 새 연결이 시작된 경우.
+        assert!(!live(LIVE, THEME_ROW, Some((42275, 90021))));
+        assert!(!live(LIVE, THEME_ROW, Some((105101, -1))));
+        // 지난 연결의 종료만 남아 있으면 이번 연결의 이력이 아직 쓰이지 않은 것이다.
+        assert!(live(LIVE, THEME_ROW, Some((39000, 41000))));
+        // cpsess의 시각은 약 27시간에서 멈춘다.
+        let late = LIVE.replacen(";42503;", ";99999999;", 1);
+        assert!(live(&late, THEME_ROW, Some((120_000_000, -1))));
+        assert!(!live(&late, THEME_ROW, Some((120_000_000, 130_000_000))));
+        // 유선 연결은 무선 기록과 비교하지 않는다.
+        assert!(live(&LIVE.replacen("1;2;1", "1;2;0", 1), THEME_ROW, Some((44212, 53618))));
+        for bad in ["v1;1;2;1", "v1;0;2;1;42503;3;0;1;1;1;1;-1;1;0;5;0;-1;0;0;0"] {
+            assert!(!live(bad, THEME_ROW, None), "{bad}");
+        }
+    }
+
+    #[test]
+    fn setup_files_count_only_for_the_current_connection() {
+        let state = |setup, streams, live, open: bool| setup_state(setup, streams, live, || open);
+        let active = "2 3 1 1 0 0 0 0 0 0";
+        assert_eq!(state(S2_SETUP, active, true, false), "active");
+        assert_eq!(state(S2_SETUP, "2 0 0 0 0 0 0 0 0 0", true, false), "setup_only");
+        assert_eq!(state(S0_SETUP, "", true, false), "not_ready");
+        assert_eq!(state("2 0 0 1 0 3 0 4 1 1 0 0 0 0", "", true, false), "no_offer");
+        for open in [false, true] {
+            assert_eq!(state(S2_SETUP, active, false, open), "idle");
+        }
+        assert_eq!(state(S0_SETUP, "", false, true), "not_ready");
+        assert_eq!(state(S0_SETUP, "", false, false), "idle");
+        assert_eq!(state("", "", true, true), "idle");
     }
 
     #[test]

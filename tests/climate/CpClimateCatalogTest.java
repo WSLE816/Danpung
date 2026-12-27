@@ -316,11 +316,9 @@ final class CpClimateCatalogTest {
         java.lang.reflect.Field f = DCoreClimateClient.class.getDeclaredField("latest");
         f.setAccessible(true);
         java.lang.reflect.Constructor<?> ctor = f.getType().getDeclaredConstructor(
-                Object.class, int.class, byte[].class, int.class);
+                Object.class, int.class, int[].class);
         ctor.setAccessible(true);
-        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(words.length * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        for (int w : words) b.putInt(w);
-        f.set(client, ctor.newInstance(connection, caps, b.array(), 0));
+        f.set(client, ctor.newInstance(connection, caps, words.clone()));
     }
 
     private static void exchange(int[] words, int[] refresh, Map<Long,Object> written, long result,

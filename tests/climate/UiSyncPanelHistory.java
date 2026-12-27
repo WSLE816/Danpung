@@ -73,6 +73,7 @@ public final class UiSyncPanelHistory {
     }
 
     public static void main(String[] args) throws Exception {
+        System.load(System.getProperty("test.dcarplay"));
         check(CpAppearance.settingForPolicy(CpAppearance.POLICY_AUTO,null) == CpAppearance.SETTING_USER);
         check(CpAppearance.settingForPolicy(CpAppearance.POLICY_LIGHT,null) == CpAppearance.SETTING_USER);
         check(CpAppearance.settingForPolicy(CpAppearance.POLICY_DARK,null) == CpAppearance.SETTING_USER);

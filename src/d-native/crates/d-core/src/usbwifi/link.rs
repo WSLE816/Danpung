@@ -9,17 +9,7 @@ use std::{
 };
 
 pub(crate) fn wireless(name: &str) -> bool {
-    // The independent DL3 AP uses one fixed name. Do not match its secondary port.
-    if name == "dl3ap0" {
-        return true;
-    }
-    ["wlan", "rtwlan", "ap", "uap", "softap", "ra", "ath"]
-        .iter()
-        .any(|prefix| {
-            name.strip_prefix(prefix).is_some_and(|suffix| {
-                (1..=3).contains(&suffix.len()) && suffix.bytes().all(|b| b.is_ascii_digit())
-            })
-        })
+    d_common::wireless_iface(name.as_bytes())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -202,11 +192,16 @@ mod tests {
             "kpp0",
             "wlan0+",
             "wlx0123456789ab",
+            "tether0",
+            "tether+",
+            "rndis0",
+            "ncm0",
+            "Tether",
         ] {
             assert!(!wireless(iface));
         }
         for iface in [
-            "wlan0", "rtwlan1", "wlan12", "ap0", "softap2", "uap4", "ath0", "ra0", "dl3ap0",
+            "wlan0", "rtwlan1", "wlan12", "ap0", "softap2", "uap4", "ath0", "ra0", "dl3ap0", "tether",
         ] {
             assert!(wireless(iface));
         }

@@ -82,10 +82,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
     build = runpy.run_path(str(ROOT / "tools/build-d-native.py"))
     import guest
+    import test_kit
 
     fixture = (args.fixtures or build["fixtures_default"]()) / "kitkat19-neev-v039"
     build["verify_fixture"](fixture)
-    _, _, lld = build["rust_tools"]()
+    from build import linker
+    lld = linker()
     cache = Path.home() / ".cache/danpung"
     bundle = Path.home() / "leafia-dev/toolchain"
     program = build["program"]
@@ -97,7 +99,7 @@ if __name__ == "__main__":
         os.environ["LD_LIBRARY_PATH"] = str(libdir)
     with tempfile.TemporaryDirectory(prefix="dp-iap2-") as scratch:
         work, system, ld, run, _, env = guest.prepare_guest(Path(scratch), fixture, fixture / "system/lib", assembler, lld)
-        patched = guest.patched_carplay(work, fixture, assembler, run, env) / "libiap2session.so"
+        patched = guest.patched_carplay(work, fixture, test_kit.take) / "libiap2session.so"
         shutil.copyfile(patched, system / patched.name)
         guest.iap2_stub_providers(fixture, patched, system, work, assembler, ld, run)
         for lib in (fixture / "system/lib").glob("*.so"):

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
-/** No Android or test stubs. The same test class can be run against a
- * restored app on a KitKat VM, without starting a projection session. */
+import java.util.Arrays;
+import kr.danpung.dnative.DLanesBridge;
+
+/** No Android stubs. The same test can run against a restored app with
+ * DLanes enabled, without DAA or an active projection session. */
 public final class HostTunnelDistanceTest {
     private static int checks;
     private static void check(boolean ok) {
@@ -93,7 +96,43 @@ public final class HostTunnelDistanceTest {
         check(d.fix(600, 123001, 123001) == -1 && d.left() == 600 && d.terminal());
     }
 
+    private static void frames() {
+        for (int n : new int[]{0, 23, 25, 512}) {
+            int[] bad = new int[n];
+            Arrays.fill(bad, 713);
+            int[] original = bad.clone();
+            check(DLanesBridge.tunnelMotion(bad, 0, 180, 100, 100) == -2 && Arrays.equals(bad, original));
+        }
+        check(DLanesBridge.tunnelMotion(null, 0, 180, 100, 100) == -2);
+        int[] frame = new int[24];
+        check(DLanesBridge.tunnelMotion(frame, 3, 0, 100, 100) == -2);
+        check(DLanesBridge.tunnelMotion(frame, 0, 180, 100, 100) == 0);
+        int[] saved = frame.clone();
+        check(DLanesBridge.tunnelMotion(frame, -1, 0, 0, 0) == -2 && Arrays.equals(frame, saved));
+        check(DLanesBridge.tunnelMotion(frame, 0, 1000001, 0, 0) == -2 && Arrays.equals(frame, saved));
+
+        // The old owner crosses a low-word rollover while another one is stationary.
+        DanpungTunnelDistance a = new DanpungTunnelDistance(), b = new DanpungTunnelDistance();
+        long t = (1L << 32) - 250;
+        a.start(15, t);
+        b.start(75, t);
+        a.sample(t, 72);
+        b.sample(t, 0);
+        b.edge(t);
+        a.sample(t + 500, 72);
+        b.sample(t + 500, 0);
+        check(a.left() == 5 && a.moved() == 10 && a.inside());
+        check(b.left() == 75 && b.moved() == 0 && !b.inside());
+        a.sample(t + 750, 72);
+        check(a.mode(t + 750) == DanpungTunnelDistance.PASSAGE && b.mode(t + 750) == DanpungTunnelDistance.EXIT);
+        a.start(0, t);
+        check(a.terminal() && a.mode(t) == DanpungTunnelDistance.CANCEL);
+        a.start(55, t);
+        check(!a.terminal() && a.left() == 55 && a.moved() == 0);
+    }
+
     public static void main(String[] args) {
+        frames();
         irregular();
         failure();
         queued();

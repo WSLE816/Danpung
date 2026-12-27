@@ -187,6 +187,7 @@ fn label(row: &[u8]) -> Option<&'static str> {
             | b"CarPlay_"
             | b"TccCarPlay"
             | b"DanpungPCM"
+            | b"DanpungLane"
     ) {
         return None;
     }
@@ -205,6 +206,21 @@ fn label(row: &[u8]) -> Option<&'static str> {
             },
         );
     }
+    // DanpungAutoProjection.notePlay(). One row for each way an automatic play attempt ends.
+    if tag == b"DanpungLane" {
+        let row = msg.strip_prefix(b"src=aa aaplay v=1 ")?;
+        return Some(match number(row, b"res=")? {
+            1 => "aa_play_sent",
+            2 => "aa_play_already",
+            3 => "aa_play_off",
+            4 => "aa_play_not_resumed",
+            5 | 6 => "aa_play_cancelled",
+            7 | 9 => "aa_play_retry",
+            8 => "aa_play_blocked",
+            10 => "aa_play_refused",
+            _ => "aa_play_failed",
+        });
+    }
     if tag == b"CarPlay_" {
         return Some(
             if msg.starts_with(b"[ DipoService ] onAudioStreamStart() MainHigh : Media : ") {
@@ -222,6 +238,7 @@ fn label(row: &[u8]) -> Option<&'static str> {
         | "nav_audio_start" | "nav_audio_stop" | "nav_focus_start" | "nav_focus_stop"
         | "guidance_start" | "guidance_stop" | "phone_play_allowed" | "phone_play_blocked"
         | "tcp_listen" | "tcp_accept" | "wifi_up" | "wifi_down" | "aa_connected" | "pcm_xrun"
+        | "aa_focus_gain" | "aa_focus_release"
         | "cp_audio_start" | "cp_audio_stop" | "cp_pcm_retry" => Some(code),
         _ => None,
     }
@@ -490,6 +507,24 @@ mod tests {
         assert_eq!(t.marks.len(), CONTEXT);
         assert_eq!(t.alerts.len(), 1);
         assert_eq!(t.dropped, 25);
+    }
+    #[test]
+    fn autoplay_outcome_sits_between_connection_and_focus_requests() {
+        let mut t = Timeline::default();
+        let mut lines = Lines::default();
+        for (ms, row) in [
+            ("100", "AAProjection: GalConnectionSession : Wireless << setGpmStatus: 6"),
+            ("700", "DanpungLane: src=aa aaplay v=1 gen=3 try=1 res=1 step=4 ms=1604 wl=0 guard=65 focus=1 held=1 play=0"),
+            ("710", "AAProjection: AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = GAIN(1)"),
+            ("900", "AAProjection: AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = RELEASE(4)"),
+            ("950", "DanpungLane: src=aa aaplay v=1 gen=4 try=1 res= step=0"),
+            ("960", "DanpungLane: src=aa navstop v=1 live=1 release=1 res=1"),
+        ] {
+            lines.feed(&mut t, format!("06-02 10:00:01.{ms} 844 4073 I {row}\n").as_bytes());
+        }
+        let text = t.render().unwrap();
+        let marks: Vec<_> = text.lines().filter(|l| l.starts_with("06-02")).map(|l| l.rsplit(' ').next().unwrap()).collect();
+        assert_eq!(marks, ["aa_connected", "aa_play_sent", "aa_focus_gain", "aa_focus_release"], "{text}");
     }
     #[test]
     fn normal_and_compressed_detail_keep_the_same_evidence_and_payload() {

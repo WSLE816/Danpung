@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="kr.danpung.manager" android:versionCode="80" android:versionName="1.0.3-r4">
+    package="kr.danpung.manager" android:versionCode="87" android:versionName="1.0.4-r6">
     <uses-sdk android:minSdkVersion="17" android:targetSdkVersion="18" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="@string/app_name" android:icon="@drawable/ic_launcher" android:allowBackup="false"
         android:theme="@android:style/Theme.Holo.NoActionBar.Fullscreen">
         <activity android:name=".MainActivity" android:launchMode="singleTask"

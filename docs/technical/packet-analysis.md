@@ -4,7 +4,7 @@
 
 ## 1.0.2-r0 개발판의 AA 수신 진단
 
-수신한 `0x8006` 경로와 `0x8007` 위치 메시지의 길이와 CRC가 맞으면 [경로 해석기](../../src/kr-lanes/DanpungNav.java)가 먼저 안내 상태를 판단한다. 이후 [Rust 필드 검사기](../../src/d-native/crates/d-aa/src/nav_shape.rs)는 별도 커서로 구조만 센다. 진단이 실패하거나 한도를 넘어도 잘못된 경로를 승인하거나 유효한 회전을 지우지 않는다.
+수신한 `0x8006` 경로와 `0x8007` 위치 메시지의 길이와 CRC가 맞으면 [Rust 경로 해석기](../../src/d-native/crates/d-aa/src/nav_shadow.rs)가 주 안내와 차선을 판단한다. 이후 [Rust 필드 검사기](../../src/d-native/crates/d-aa/src/nav_shape.rs)는 별도 커서로 구조만 센다. 진단이 실패하거나 한도를 넘어도 잘못된 경로를 승인하거나 유효한 회전을 지우지 않는다.
 
 | 확인할 값 | 의미 |
 | --- | --- |
@@ -18,6 +18,7 @@
 - 최대 16 KiB의 본문에서 4,096개 필드, 64개 단계, 단계당 16개 차선, 차선당 16개 방향까지만 진단한다. 반환값은 헤더 12개와 단계별 개수, 미등록 필드별 숫자 네 개를 합친 최대 204개의 정수다. 원문·경로명·주소·내용 지문은 반환하지 않는다. 기존 안내 해석기의 필드 한도와 구분한다.
 - 127바이트 이하의 위치 메시지에서 알려진 세 가지 최상위 필드만 있고 길이가 모두 한 바이트라면 Java에서 바로 개수만 센다. 더 긴 입력, 미등록 필드, 불완전한 길이는 Rust로 보낸다.
 - [차량 수신 브리지](../../src/kr-lanes/DanpungNavBridge.java)는 메시지마다 같은 검사기를 전달한다. 독립 JAR의 기본 호출에서는 Android 라이브러리를 불러오지 않으며, 별도 검사기가 필요한 경우 `scan=4`로 남긴다. [JNI 검사](../../tests/lanes/HostNavShapeTest.java)에서 라이브러리 부재, 잘못된 경계와 집계 한도를 재생한다.
+- GPM에 들어온 회전은 `turn ts=` 줄에 남긴다. `ev`·`side`·`ang`·`num`은 받은 회전 값이고 `act=drop`은 단풍이 버린 회전이다. 이 줄에는 숫자와 정해진 글자만 있고 도로 정보는 없다. 1.0.4-r1까지는 `road=` 항목이 있어 개인정보 검사가 줄 전체를 지웠다. [저장과 USB 확인 시험](../../tests/core/test_roundtrip_turn_row.py)
 
 ## 1.0.2-r0 개발판의 차선과 CarPlay 거리 해석
 
@@ -38,7 +39,7 @@
 ## 이전 수신 경로
 
 `0.9.7-r3`(`lanes-v34`)에서 `libDAA.so`는 `0x70..0x74`와 `0x8008`·`0x8014`·`0x8015` 수신 경로를 연결하고 `JniLocalFrameGuard`로 호출별 JNI 지역 참조를 회수하며, CarPlay 차선 경로는 세부 차선 거리 숫자 라벨을 상시 차단(`laneMeters(CP) = -1`)한다. 차선 프레임 인코더 `libDLanes.so`는 `lane_count==1`을 포함한 345,600개 입력을 호스트에서 전수 대조했다. `0x22`는 상류 `projection_tbt`의 콜백이다. [AA 수신기](../../src/d-native/crates/d-aa/src/receiver.rs) · [차선 시험](../../src/d-native/crates/d-lanes/src/tests.rs)
-이 문서의 기준은 `NEEV.KOR V039.001.260902`와 단풍 `0.9.5-r5`다. 본문에 제시한 16진수 합성 예제는 저장소의 실제 Java 파서·인코더와 호스트 대역을 컴파일해 그대로 재현할 수 있다. JDK와 Python 3.10 이상만 있으면 되며 차량 연결이나 Android 서비스 실행은 필요하지 않다. [실습 소스](examples/PacketWalkthrough.java) · [실행기](examples/run.py)
+이 문서의 기준은 `NEEV.KOR V039.001.260902`와 단풍 `0.9.5-r5`다. 본문의 16진수 합성 예제는 현재 저장소의 Java 브리지와 Rust 라이브러리를 호스트에서 컴파일해 재현할 수 있다. JDK와 Python 3.10 이상, Rust와 Cargo가 필요하다. 차량 연결이나 Android 서비스 실행은 필요하지 않다. [실습 소스](examples/PacketWalkthrough.java) · [실행기](examples/run.py)
 
 ```sh
 python -B docs/technical/examples/run.py
@@ -77,8 +78,8 @@ flowchart LR
 |---|---|---|---|
 | 순정 `GpmNaviTBTManager` 회전·거리 | 차량 순정 (`V039`) | 회전 종류, 방향, 각도, 거리 콜백 | 여러 콜백이 동일 회전 소속인지, 차로 내 어느 방향이 추천인지 표현하지 못한다. |
 | 기존 `EV_LANES=0x22` 헥스 문자열 | 상위 `upstream.projection_tbt` | 차로 수, 차로 단위 선호 상태(`1`/`2`), 남은 화살표 1~3개 | 네이티브가 방향별 추천을 차로 플래그로 합친 뒤 미지원·4번째 방향을 탈락시킨다. 단풍은 남은 화살표를 중립으로만 표시한다. |
-| 단풍 AA 의미 본문 전달 | 단풍 (`transport.S` + `DanpungNav`) | `0x8006` 전체 스텝·차로·방향·방향별 추천, `0x8007` 현재 스텝 거리·시간 | 최대 16 KiB 원시 Protobuf를 CRC32 검증 후 Java에서 직접 해석한다. 본문에 없는 필드는 추측하지 않고 미확인으로 둔다. |
-| CarPlay Java 소비자 | 단풍 (`DanpungCpLaneSet` + `DanpungLane`) | `0x5201` 경로 인덱스·표시 상태, `0x5202` 회전, `0x5204` 차로 TLV | `Angles(2)`와 `HighlightedAngles(3)` 합집합 및 부호 있는 16비트 각도를 복원해 계기판 형식으로 변환한다. 앞단 네이티브 생산자(`libiap2session.so`, `danpung.iap2_theme_climate_pair_r5`, `out_md5=a2a52f9d`, `output_sha256=a404ab6e…`, `item_span.c`)는 `0.9.4-r5`에서 도입되어 후속 `0.9.5-r5`에서도 공식 V039 프로필 4종(`neev`·`ax1`·`nx4`·`ceev`) 모두에 `bin/lp-native-porter`(`iap2-session`, `.lpd` 미포함)로 동일하게 적용된다. 직전 `0.9.4-r5` 국내형 아이오닉 5(`NEEV`) 정차·주행 실차에서 무선 CarPlay 2세션 연결·테마/공조 승인·크래시 0건이 확인되었으며, 후속 `0.9.5-r5`는 `NEEV` 정차 설치·무결성·진단 확인까지 완료했다(주행 시험, `0x5204` 차선 Parcel 왕복 단독 검증 및 `AX1`·`NX4`·`CEEV` 등 타 차종 실차 테스트는 대기). |
+| 단풍 AA 의미 본문 전달 | 단풍 (`transport.S` + `DanpungNav`) | `0x8006` 전체 스텝·차로·방향·방향별 추천, `0x8007` 현재 스텝 거리·시간 | 최대 16 KiB 원시 Protobuf를 CRC32 검증 후 `libDAA.so`에서 해석한다. 본문에 없는 필드는 추측하지 않고 미확인으로 둔다. |
+| CarPlay 차선 소비자 | 단풍 (`DanpungCpLaneSet` + `libDLanes.so` + `DanpungLane`) | `0x5201` 경로 인덱스·표시 상태, `0x5202` 회전, `0x5204` 차로 TLV | `Angles(2)`와 `HighlightedAngles(3)` 합집합 및 부호 있는 16비트 각도를 복원해 계기판 형식으로 변환한다. 앞단 네이티브 생산자(`libiap2session.so`, `danpung.iap2_theme_climate_pair_r5`, `out_md5=a2a52f9d`, `output_sha256=a404ab6e…`, `item_span.c`)는 `0.9.4-r5`에서 도입되어 후속 `0.9.5-r5`에서도 공식 V039 프로필 4종(`neev`·`ax1`·`nx4`·`ceev`) 모두에 `bin/lp-native-porter`(`iap2-session`, `.lpd` 미포함)로 동일하게 적용된다. 직전 `0.9.4-r5` 국내형 아이오닉 5(`NEEV`) 정차·주행 실차에서 무선 CarPlay 2세션 연결·테마/공조 승인·크래시 0건이 확인되었으며, 후속 `0.9.5-r5`는 `NEEV` 정차 설치·무결성·진단 확인까지 완료했다(주행 시험, `0x5204` 차선 Parcel 왕복 단독 검증 및 `AX1`·`NX4`·`CEEV` 등 타 차종 실차 테스트는 대기). |
 
 ---
 
@@ -107,7 +108,7 @@ flowchart LR
 | `MAX_RECEIVERS` | `8` 개 | `WeakHashMap<Object, Stream>` 수신기 수 상한으로 교차 세션 누수 방지 |
 | `ASSEMBLY_MS` | `2,000` ms | `BEGIN` 이후 2초 내 `COMMIT` 미완료 시 부분 조립 즉시 폐기 |
 | `SCOPE_MS` | `2,000` ms | `COMMIT` 후 `END`가 유실돼도 최대 2초 뒤 레거시 억제를 자동 해제 |
-| `FRESH_MS` / `HOLD_MS` | `15,000` ms / `600,000` ms | 일반 스냅숏 신선도 15초; 정차 침묵 유지 상한 10분 |
+| `FRESH_MS` / `HOLD_MS` | `15,000` ms / `600,000` ms | 일반 스냅숏 신선도 15초; 침묵 유지 상한 10분(차가 서 있던 시간 제외) |
 | `CRC32` 다항식 | `0xEDB88320` | ARM 루프(`danpung_crc32`)와 Java `java.util.zip.CRC32`가 동일한 표준 IEEE 802.3 CRC32 사용 |
 | STLport 문자열 초기화 | `danpung_original_string_init` | `danpung_emit`은 스택 위 32바이트 STLport 문자열 2개를 순정 초기화기로 초기화하고 콜백 직후 순정 소멸자로 해제한다(`.03-r8.2`에서 `0xa6c38` 널 포인터 쓰기 크래시를 교정한 핵심 ABI 계약). |
 | 유선 텍스트 96B 경계 | `danpung_utf8_prefix` | 유선 AA 도로명·안내 문자열을 최대 96바이트로 자를 때 `0x80` 연속 바이트(`(b & 0xC0) == 0x80`)를 역추적해 한글 UTF-8 멀티바이트 문자가 중간에서 깨지지 않게 보호한다. [UTF-8 경계 어셈블리](../../src/kr-wired/utf8_prefix.S) |
@@ -145,7 +146,9 @@ sequenceDiagram
 
 ## 3. AA `0x8006` · `0x8007` Protobuf 와이어 해부 및 거리 귀속
 
-`DanpungNav.Reader`는 Wire Type `0`(Varint), `1`(64-bit), `2`(Length-delimited), `5`(32-bit)만 허용하고 구식 그룹(`3`/`4`)과 미정의 타입(`6`/`7`), 10바이트 초과 Varint, 필드 번호 `0`, 전체 필드 예산 `MAX_FIELDS = 8,192` 초과, 잘못된 UTF-8 시퀀스를 모두 `BadFrame`으로 거부한다. 특히 `Step.lanes`(필드 3)는 `MAX_LANES=16` 또는 차로당 `MAX_DIRECTIONS=16`을 넘겨도 메시지 전체를 버리지 않고 `laneOverflow=true`로 표기해 주 회전(`Maneuver`)과 `STATE` 세대를 보존하면서 차선 출력만 보류한다. [Protobuf 디코더](../../src/kr-lanes/DanpungNav.java)
+[Rust 입력 판독기](../../src/d-native/crates/d-aa/src/protobuf.rs)는 Wire Type `0`(Varint), `1`(64-bit), `2`(Length-delimited), `5`(32-bit)만 허용하고 구식 그룹(`3`/`4`)과 미정의 타입(`6`/`7`), 10바이트 초과 Varint, 필드 번호 `0`, 전체 필드 예산 `MAX_FIELDS = 8,192` 초과, 잘못된 UTF-8 시퀀스를 모두 거부한다. 특히 `Step.lanes`(필드 3)는 `MAX_LANES=16` 또는 차로당 `MAX_DIRECTIONS=16`을 넘겨도 메시지 전체를 버리지 않고 `laneOverflow=true`로 표기해 주 회전(`Maneuver`)과 `STATE` 세대를 보존하면서 차선 출력만 보류한다. [화면 데이터 어댑터](../../src/kr-lanes/DanpungNav.java)
+
+개발판에서는 진단용 TBT 요약과 GPM이 같은 의미 해석 규칙을 사용한다. [JNI 변환](../../src/d-native/crates/d-aa/src/nav_shadow/detail.rs)은 확인한 숫자와 원문 내 문자열의 위치·길이를 넘긴다. 도로명, 차선, 회전, 목적지 목록은 해당 GPM 수신기의 Java 객체로 만든다. 요약에는 도로명이나 주소가 들어가지 않는다. 구조 검사는 별도 예산으로 실행하며, 의미 판독기와 출력의 동등성은 이전 구현과 대조한다.
 
 ### 3.1 `0x8006` (`NavigationState`) 와이어 스키마
 
@@ -154,9 +157,9 @@ sequenceDiagram
 | Root (`0x8006`) | 1 | `0a` | 2 (len) | `Step` 반복 목록 (`MAX_STEPS = 64`). 빈 페이로드(`0 B`)는 기존 스텝을 명시적으로 지우는 빈 상태로 허용 |
 | Root (`0x8006`) | 2 | `12` | 2 (len) | `Destination` 반복 목록 (`MAX_DESTINATIONS = 16`, 주소 `1=string`, 충전 정보 `2=Charging`) |
 | `Step` | 1 | `0a` | 2 (len) | `Maneuver` (단일, 중복 거부): `1=type(varint >=0)`, `2=exitNumber(int32)`, `3=angle(int32)` |
-| `Step` | 2 | `12` | 2 (len) | `Instruction` (단일): `1=text(UTF-8 string, <= 4096B)` |
+| `Step` | 2 | `12` | 2 (len) | `Instruction` (단일): `1=text(UTF-8 string, <= 4096B)`. 도로명 변경(`type=2`)은 도로 이름이 이 필드에만 있을 수 있음 |
 | `Step` | 3 | `1a` | 2 (len) | `Lane` 반복 (`MAX_LANES = 16`, 초과 시 `laneOverflow=true`로 차선만 비우고 `STATE` 유지) |
-| `Step` | 4 | `22` | 2 (len) | `Roads` (단일): `1=roadName` 반복 (`MAX_ROAD_NAMES = 16`) |
+| `Step` | 4 | `22` | 2 (len) | `Roads` (단일): `1=roadName` 반복 (`MAX_ROAD_NAMES = 16`). 도로 이름 대신 "우회전" 같은 안내 문구가 올 수 있어 이 글자만으로 같은 회전이라고 판단하지 않음 |
 | `Lane` | 1 | `0a` | 2 (len) | `Direction` 반복 (`MAX_DIRECTIONS = 16`, 초과 시 해당 스텝 `laneOverflow=true`) |
 | `Direction` | 1 | `08` | 0 (varint) | `shape` (단일, `0..9` 기지 값; `hasShape` 존재 플래그 별도 보관) |
 | `Direction` | 2 | `10` | 0 (varint) | `is_recommended` (단일, `0` 또는 `1`만 허용; **`hasRecommendation` 존재 플래그와 `recommended` 불리언 값을 분리 보관**) |
@@ -220,7 +223,9 @@ CarPlay의 [iAP2 항목 길이 검사](../../src/kr-cptheme/native/item_span.rs)
 
 ## 4. 81바이트 Gen5W 계기판 차선 프레임(`0xF1`) 명세
 
-`NavigationCluster.updateLaneInfo(byte[])`는 81바이트 배열을 수정 없이 `ClusterService`(메시지 `0x52`, `LANEINFOTP`) → `TP_TxHandleCon_H_UCLU_193` → MICOM으로 그대로 전달한다. Java 프레임워크 계층은 내부 바이트를 해석하지 않으므로 모든 바이트의 시각 의미는 계기판 ECU 계약으로 고정된다. [공유 프레임 인코더](../../src/kr-lanes/DanpungPhoneFrame.java) · [차선 인코딩 및 캡처](../../src/kr-lanes/DanpungLane.java)
+`NavigationCluster.updateLaneInfo(byte[])`는 81바이트 배열을 수정 없이 `ClusterService`(메시지 `0x52`, `LANEINFOTP`) → `TP_TxHandleCon_H_UCLU_193` → MICOM으로 그대로 전달한다. Java 프레임워크 계층은 내부 바이트를 해석하지 않으므로 모든 바이트의 시각 의미는 계기판 ECU 계약으로 고정된다. [공유 프레임 인코더](../../src/d-native/crates/d-lanes/src/lanes/phone.rs) · [차선 훅 및 캡처](../../src/kr-lanes/DanpungLane.java)
+
+개발판의 `libDLanes.so`는 [AA 구형 콜백](../../src/d-native/crates/d-lanes/src/lanes/legacy.rs)과 [CarPlay 각도 합집합](../../src/d-native/crates/d-lanes/src/lanes/cp_blob.rs)을 처리한다. Java는 원본과 분리한 배열로 완성된 출력만 반영한다. 필수 모듈을 사용할 수 없으면 새 추천을 만들지 않는다. 이전 구현은 [호스트 비교용](../../tests/lanes/LaneReference.java)으로만 보관한다.
 
 ### 4.1 81바이트 프레임 메모리 레이아웃
 
@@ -257,6 +262,32 @@ CarPlay의 [iAP2 항목 길이 검사](../../src/kr-cptheme/native/item_span.rs)
 | AA `0x8006`: 직진 추천 필드 생략, 좌회전 `rec=true` | `01` | `06` | `07 01 00` | 추천 좌회전(`7`)이 슬롯 0(`2`), 미확인 직진(`1`)이 슬롯 1(`1`) → `2 \| (1 << 2) = 6 (0x06)` |
 | AA `EV_LANES`: `"0102010000"` (차로 선호 2, 직진 1) | `01` | `01` | `01 00 00` | 탈락된 방향의 추천 가능성 때문에 직진을 승격하지 않음 → 중립 `1 (0x01)` |
 | CP `0x5204`: `status=2`, 일반 `0°`, 강조 `-90°` | `01` | `0e` | `07 01 00` | 회색 주 슬롯이 추천을 가리지 않도록 기본 방향에서 추천 좌회전을 먼저 두고 직진을 회색으로 표시한다. |
+
+### 4.4 기록에 남은 프레임 읽기
+
+일반 기록 중에는 순정 내비와 CarPlay의 차선 프레임이 바뀔 때마다 `navlog.txt`와 `detail.txt`에 `src=stocknavi` 또는 `src=cp` 줄이 남는다. AA는 길안내 표시를 모두 지울 때만 빈 프레임을 `src=aa` 줄로 남긴다. AA가 보낸 차선은 `navdiag`와 `rich lanes=` 줄로 확인한다.
+
+| 필드 | 뜻 |
+|---|---|
+| `len`, `b0`, `n` | 프레임 길이, `[0]`, `[1]` |
+| `st`, `ar` | 앞 8개 차로의 `[3+k]`와 `[19+3k .. 21+3k]`. 16진수다. |
+| `other` | 위에 들어가지 않은 0이 아닌 바이트. `위치:값` 형식이며 위치는 10진수, 값은 16진수다. 9번째 이후 차로도 여기에 남는다. |
+| `out.st`, `out.b2`, `out.ar` | 단풍이 바꿔 보낸 프레임의 차로 상태, `[2]`, 화살표. `out.st`가 비어 있으면 차선을 지운 프레임이다. 앞 8개 차로만 남는다. |
+| `gate=block` | 단풍이 막아서 계기판에 보내지 않은 순정 내비 프레임이다. 이 줄의 `st`와 `ar`를 화면에 나온 차선으로 읽지 않는다. |
+
+1.0.3-r4까지는 같은 줄 끝에 프레임 전체를 16진수로 이어 쓴 `hex=`와 `after=`가 있었다. 이 길이가 인증 문자열을 막는 가림 조건과 같아 USB 파일에서는 줄 전체가 `<WITHHELD>`로 바뀌었다. 1.0.4부터 두 필드를 쓰지 않는다. 남은 필드로 원래 프레임을 다시 만들 수 있다. 이전 버전이 저장한 줄은 새 버전으로 내보내도 계속 가려진다. [왕복 시험](../../tests/core/test_roundtrip_lane_frame.py)
+
+---
+
+### 4.5 AA 차선 추정과 순정 복합 화살표
+
+차선 추정 모드에서 휴대폰이 차선을 표시하지 않을 때, [GPM의 Rust 판정기](../../src/d-native/crates/d-aa/src/route_filter/lane.rs)는 전송에 성공한 주 안내의 방향과 원래 거리 측정 시각을 함께 넘긴다. [공유 규격](../../src/d-native/crates/d-common/src/lane_signal.rs)은 `sys.danpung.aaroute` 형식 3의 한 자리 값으로 도착과 방향 미확인, 완만한 회전과 급회전을 구별한다. 순정 내비가 보내는 거리와 차로 수, 주머니 차로, 화살표 배치는 순정 내비 소유다.
+
+1. [교차로 판정기](../../src/d-native/crates/d-lanes/src/estimate.rs)는 주 안내 발신자, 세션, 측정 시각과 거리 차이를 확인한다. 일반 화살표에서 직진·좌·우·유턴 방향이 맞으면 그 결과를 우선한다.
+2. 일반 화살표에서 해당 방향을 찾지 못한 경우 [복합 화살표 판독기](../../src/d-native/crates/d-lanes/src/lanes/junction.rs)가 주 안내의 표준 각도와 대조한다. `0e 0b 00`은 순서대로 270°와 225°, `15 12 00`은 45°와 90°다. 흰색 상태 `05`에서 정확히 한 가지가 맞을 때만 해당 가지를 강조한다. 두 번째 가지를 강조할 때에는 줄기를 흰색으로 남긴다. 보호 표시, 미확인 기호, 차로 위치, 회전교차로 출구 각도로는 추천을 만들지 않는다.
+3. 도착 안내는 회전 방향을 주지 않는다. 목적지가 순정 교차로보다 50m 넘게 더 멀면 중간 직진은 흰색으로 두고 옆 방향을 흐리게 한다. km 단위로 반올림한 거리는 각각 100m의 여유를 더한다. 이미 판정한 같은 교차로에서만 20m의 변동을 허용한다. 거리 상승으로 다음 교차로가 시작되거나 정책이 바뀌면 다시 판정한다.
+
+[호스트 회귀시험](../../tests/lanes/HostStockLanesTest.java)은 입력과 출력의 바이트, 정차 유지, 다음 교차로, 도착 전후 경계를 검사한다. 실제 계기판의 색과 가독성은 차량 확인 대상이다.
 
 ---
 

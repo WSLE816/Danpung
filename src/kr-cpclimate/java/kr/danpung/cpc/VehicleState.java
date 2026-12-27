@@ -3,6 +3,8 @@
 // modified 2026-11-11 for Danpung (package kr.danpung.cpc; climate only). Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
 package kr.danpung.cpc;
 
+import static kr.danpung.dnative.DCarPlayBridge.vehicle;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -49,6 +51,8 @@ final class VehicleState {
         // Authenticated local click attached only to its own writeResponse, never encoded on the wire.
         long viewClick = -1;
         boolean mediaVolume;
+        // The 2317 percentage in this message, -1 without one.
+        long mediaLevel = -1;
         final String seatValues;
         final int seatPairs;
         final int[] seatNumbers;
@@ -131,6 +135,11 @@ final class VehicleState {
     // NO_VALUE, a system volume (2306) or a read is not a delivered value.
     private static final long MEDIA_LEVEL = 2317L;
     volatile int mediaLane = -1;
+    // What the phone was last told. A read request can replace the stored
+    // value without a notification, so values alone cannot show a gap.
+    volatile long toldLevel = -1;
+    private int levelsOpen;
+    private boolean levelsCrossed;
     final int nativeSession;
 
     // Same lane and another measured volume value need no owner or Binder query.
@@ -149,9 +158,107 @@ final class VehicleState {
         return value instanceof Long && (Long) value >= 0 && (Long) value <= 100;
     }
 
+    private static long levelIn(Map<?, ?> values) {
+        return mediaLevel(values) ? (Long) values.get(MEDIA_LEVEL) : -1;
+    }
+
+    /** TD-069: the car's current music level, for a phone that shows its gauge.
+     * Both volume items and mute come from one level, as in the regular sample. */
+    synchronized List<Out> musicLevel(int percent) {
+        if (percent == toldLevel || !mediaReady()) return Collections.emptyList();
+        Map<Long, Object> level = new LinkedHashMap<Long, Object>(8);
+        level.put(VOLUME, Long.valueOf(percent));
+        level.put(MUTE, percent == 0);
+        level.put(MEDIA_LEVEL, Long.valueOf(percent));
+        List<Out> news = fromCar(level);
+        // Already stored: a read request got there first. Held: the phone's own value still wins.
+        if (!news.isEmpty() || !same(values.get(MEDIA_LEVEL), level.get(MEDIA_LEVEL))) return news;
+        Map<Object, Object> again = new LinkedHashMap<Object, Object>(level);
+        again.keySet().retainAll(followed);
+        return Collections.singletonList(updateNotify(again));
+    }
+
+    /** A reading of the car that started at this volumeTurn. The phone's own value wins while it is on its way. */
+    synchronized List<Out> musicLevel(int percent, int turn) {
+        return volumeBusy() || turn != volumeTurn ? Collections.<Out>emptyList() : musicLevel(percent);
+    }
+
+    /** After a regular sample: tell the level again if the phone may hold another one, whatever screen is in front. */
+    synchronized List<Out> levelAgain() {
+        if (!live || themeOnly || volumeBusy() || heldSince.containsKey(MEDIA_LEVEL) || !followed.contains(MEDIA_LEVEL)
+                || !mediaLevel(values) || (mediaLane >= 0 && toldLevel == levelIn(values))) return Collections.emptyList();
+        Map<Object, Object> level = new LinkedHashMap<Object, Object>(8);
+        for (Long iid : new Long[] { VOLUME, MUTE, MEDIA_LEVEL })
+            if (followed.contains(iid) && values.containsKey(iid)) level.put(iid, values.get(iid));
+        return Collections.singletonList(updateNotify(level));
+    }
+
+    /** Called before a level is sent, and levelSent after it. Two threads can send at the same time. */
+    synchronized void levelSending() { levelsCrossed = levelsOpen++ > 0; }
+
+    /** Nobody knows which of the sends that overlapped arrived last. When the last of them ends, tell the level again. */
+    synchronized void levelSent(long level, boolean sent) {
+        if (--levelsOpen == 0 && levelsCrossed) toldLevel = -1;
+        else if (sent) toldLevel = level;
+    }
+
     synchronized boolean mediaReady() {
         return live && !themeOnly && mediaLane >= 0 && mediaLane <= 1
                 && followed.contains(MEDIA_LEVEL) && mediaLevel(values);
+    }
+
+    // TD-067. The phone's music slider. CpVolumeLink sets the car on its own thread and reports back here.
+    /** Changes with every value from the phone and when the car has answered the last one. */
+    volatile int volumeTurn;
+    private boolean volumePending, volumeRefused;
+    private long volumeAt, volumeRefusedAt, volumeStoodAt;
+
+    /** A value from the phone waits for the car. Ends with the hold, so a stock call that hangs cannot freeze the gauge. */
+    synchronized boolean volumeBusy() { return volumePending && monoMs() - volumeAt < HOLD_MS; }
+
+    /** True: the value is stored, told to the phone's other volume item and on its way to the car. */
+    private boolean setMusic(Long iid, Object v, boolean allowed, Map<Object, Object> changed) {
+        if (allowed && CpVolumeLink.slider(iid) && v instanceof Long && (Long) v >= 0 && (Long) v <= 100
+                && car instanceof DCoreClimateClient && mediaReady()
+                && CpVolumeLink.offer(this, iid, ((Long) v).intValue(), volumeTurn + 1)) {
+            volumeTurn++;
+            volumePending = true;
+            volumeAt = monoMs();
+            // The car just refused. This value is still tried, but finger and car do not alternate on the screen.
+            if (volumeRefused && volumeAt - volumeRefusedAt < 1000) return false;
+            carSets(VOLUME, v, changed);
+            carSets(MUTE, (Long) v == 0, changed);
+            carSets(MEDIA_LEVEL, v, changed);
+            toldLevel = (Long) v;
+            return true;
+        }
+        // The car keeps its value. Tell the phone at once, at most once a second. The next sample repeats the level.
+        if (CpVolumeLink.slider(iid) || iid == MUTE) toldLevel = -1;
+        long now = monoMs();
+        if (now - volumeStoodAt >= 1000) {
+            volumeStoodAt = now;
+            out.log("VS phone may not write value " + iid);
+            if (followed.contains(iid) && values.containsKey(iid)) changed.put(iid, values.get(iid));
+        }
+        return false;
+    }
+
+    /** The car has answered the value of this turn. percent: what the car has now, -1 if that is unknown. */
+    synchronized List<Out> volumeSettled(int turn, int percent, boolean refused) {
+        volumeRefused = refused;
+        if (refused) volumeRefusedAt = monoMs();
+        if (turn != volumeTurn) return Collections.emptyList(); // A newer value gets its own answer.
+        volumeTurn++;
+        volumePending = false;
+        if (percent < 0) toldLevel = -1;
+        return percent < 0 ? Collections.<Out>emptyList() : musicLevel(percent);
+    }
+
+    /** The finger is up. again: the phone may have ignored a correction. */
+    synchronized List<Out> volumeEnd(int percent, boolean again) {
+        if (volumePending) return Collections.emptyList();
+        if (again) toldLevel = -1;
+        return percent < 0 ? Collections.<Out>emptyList() : musicLevel(percent);
     }
     private final Map<Long, Object> resume = new HashMap<Long, Object>();
     private List<Object[]> beforeMaxAc;
@@ -298,33 +405,17 @@ final class VehicleState {
         accessories = new OpackCodec.Raw(acc);
     }
 
-    static int accessoryVersionCode(int iid, int packedMaskAndSteps) {
-        int effective;
-        if (iid == 512) {
-            effective = packedMaskAndSteps & 0x01027fff;
-            if (packedMaskAndSteps >= 0 && (packedMaskAndSteps & CpClimateCatalog.TEMPERATURE_GROUPS) != 0)
-                effective |= packedMaskAndSteps & CpClimateCatalog.TEMPERATURE_MASK;
-        } else if (iid == 1024) {
-            effective = packedMaskAndSteps & 0x1efd8000;
-        } else {
-            effective = packedMaskAndSteps & 0x1fffffff;
-        }
-        int h = 0x811c9dc5;
-        h = (h ^ (iid & 0xff)) * 0x01000193;
-        h = (h ^ ((iid >>> 8) & 0xff)) * 0x01000193;
-        h = (h ^ (effective & 0xff)) * 0x01000193;
-        h = (h ^ ((effective >>> 8) & 0xff)) * 0x01000193;
-        h = (h ^ ((effective >>> 16) & 0xff)) * 0x01000193;
-        h = (h ^ ((effective >>> 24) & 0xff)) * 0x01000193;
-        int folded = ((h >>> 16) ^ h) & 0xffff;
-        return folded == 0 ? 1 : folded;
+    private static int revision(int iid, int caps) {
+        int v = kr.danpung.dnative.DCarPlayBridge.vehicle(8, iid, caps, 0, null, 0, 0);
+        if (v < 0) throw new IllegalStateException("climate catalog revision");
+        return v;
     }
 
-    static String accessoryVersion(int iid, int packedMaskAndSteps) {
-        // Match the native /info revision for shared AUTO and upper/lower vents.
-        int sharedFront = (1 << 9) | (1 << 13) | (1 << 14);
-        String revision = iid == 512 && (packedMaskAndSteps & sharedFront) != 0 ? "2." : "1.";
-        return revision + accessoryVersionCode(iid, packedMaskAndSteps);
+    static int accessoryVersionCode(int iid, int caps) { return revision(iid, caps) & 65535; }
+
+    static String accessoryVersion(int iid, int caps) {
+        int v = revision(iid, caps);
+        return (v >>> 16) + "." + (v & 65535);
     }
 
     @SuppressWarnings("unchecked")
@@ -426,6 +517,7 @@ final class VehicleState {
             Map<Object, Object> registration = follow(lane, iids, transaction, stats);
             Out reply = new Out(lane, wrap(registration));
             reply.mediaVolume = mediaLevel(map(registration.get("values")));
+            reply.mediaLevel = levelIn(map(registration.get("values")));
             answers.add(reply);
             if (demo != null && followed.contains(CpDemoPage.SYMBOL) && hasIid(iids, CpDemoPage.SYMBOL))
                 demo.note(lane, 2, 2, 0);
@@ -441,7 +533,9 @@ final class VehicleState {
             if ((live || CpVehicleTelemetry.testSource != null) && !themeOnly) CpVehicleTelemetry.sync(this);
             List<Object> iids = list(given);
             int[] stats = new int[2];
-            Out reply = new Out(lane, wrap(read(iids, transaction, stats)));
+            Map<Object, Object> held = read(iids, transaction, stats);
+            Out reply = new Out(lane, wrap(held));
+            reply.mediaLevel = levelIn(map(held.get("values")));
             answers.add(reply);
             VsChannel.logCpDispStage4(lane, 3, iids.size(), stats[0], stats[1], reply.message.length);
         } else if ("writeRequest".equals(command)) {
@@ -523,6 +617,8 @@ final class VehicleState {
         if (themeOnly || reported.isEmpty()) return Collections.emptyList();
         Map<Object, Object> changed = new LinkedHashMap<Object, Object>();
         long now = monoMs();
+        // TD-070. 이어 누른 값을 다 보내기 전에 우연히 맞는 중간 값은 확인이 아니다. 보류를 끝내지 않는다.
+        boolean commanding = car instanceof DCoreClimateClient && ((DCoreClimateClient)car).commanding();
         boolean seats = false;
         for (Map.Entry<Long, Object> e : reported.entrySet()) {
             if (live && seatPair(e.getKey()) >= 0) {
@@ -531,8 +627,8 @@ final class VehicleState {
             }
             Long since = heldSince.get(e.getKey());
             if (since != null) {
-                long elapsed = now - since;
-                if (elapsed >= 0 && elapsed < HOLD_MS && !same(values.get(e.getKey()), e.getValue())) continue;
+                if (vehicle(50, commanding ? 1 : 0, same(values.get(e.getKey()), e.getValue()) ? 1 : 0,
+                        0, null, now - since, 0) != 1) continue;
                 heldSince.remove(e.getKey());
             }
             carSets(e.getKey(), e.getValue(), changed);
@@ -541,17 +637,16 @@ final class VehicleState {
             for (int i = 0; i < LEVELLED.length - 1; i++) {
                 Long level = LEVELLED[i][0], on = LEVELLED[i][1];
                 Object n = reported.get(level), active = reported.get(on);
-                if (hiddenClimate.contains(level) || !(n instanceof Long) || !(active instanceof Boolean)
-                        || (Long)n < 0 || (Long)n > CpClimateCatalog.levelMaximum(climateSteps,level)
-                        || ((Long)n > 0) != ((Boolean)active).booleanValue()) continue;
-                Object requested = requestedSeat[i];
-                // A poll can race the command sender or the seat ECU. An old OFF
-                // sample must not complete a pending ON write before it can take effect.
-                if (requested != null && now < seatDeadline[i]
-                        && !same(requested, requested instanceof Boolean ? active : n)) continue;
-                requestedSeat[i] = null;
-                if ((pendingSeatReports & (1 << i)) == 0 && same(values.get(level),n)
-                        && (hiddenClimate.contains(on) || same(values.get(on),active))) continue;
+                if (hiddenClimate.contains(level) || !(n instanceof Long) || !(active instanceof Boolean)) continue;
+                Object request = requestedSeat[i];
+                int facts = ((Boolean)active ? 1 : 0)
+                        | (request != null && !same(request, request instanceof Boolean ? active : n) ? 2 : 0)
+                        | (commanding ? 4 : 0) | ((pendingSeatReports & (1 << i)) != 0 ? 8 : 0)
+                        | (same(values.get(level), n) && (hiddenClimate.contains(on) || same(values.get(on), active)) ? 16 : 0);
+                int next = vehicle(49, climateSteps, level.intValue(), facts, null, (Long)n, seatDeadline[i] - now);
+                if (next <= 0) continue;
+                if ((next & 1) != 0) requestedSeat[i] = null;
+                if ((next & 2) == 0) continue;
                 pendingSeatReports &= ~(1 << i);
                 carSets(level, n, changed);
                 carSets(on, active, changed);
@@ -684,7 +779,7 @@ final class VehicleState {
         Map<Object, Object> results = new LinkedHashMap<Object, Object>();
         Map<Object, Object> changed = new LinkedHashMap<Object, Object>();
         Map<Object, Object> permitted = new LinkedHashMap<Object, Object>();
-        boolean enabled = !live || DanpungClimate.controlsOn();
+        boolean enabled = !live || DanpungClimate.controlsOn(), volume = enabled;
         Car c = car;
         if (c instanceof DCoreClimateClient && !((DCoreClimateClient)c).stateFresh()) enabled = false;
         int actions = 0;
@@ -717,14 +812,16 @@ final class VehicleState {
                 if (ok) actions++;
                 continue;
             }
+            if (live && CpVolumeLink.item(iid)) {
+                // Only the music slider is connected. A stale climate connection says nothing about the volume.
+                boolean ok = setMusic(iid, v, volume, changed);
+                results.put(iid, ok ? WRITTEN : NO_VALUE);
+                if (ok) actions++;
+                continue;
+            }
             if (seatSnapshot != null && SeatSnapshot.index(iid) >= 0) seatSnapshot.write(iid,v);
-            int max=CpClimateCatalog.levelMaximum(climateSteps,iid);
-            if (!writable.contains(iid) || !enabled
-                    || (CpClimateCatalog.temperature(iid)
-                        && !CpClimateCatalog.inRange((climateSteps >>> 7) & 3, v))
-                    || (live && c instanceof DCoreClimateClient && !((DCoreClimateClient)c).canWrite(iid, v))
-                    || (max>=0 && (!(v instanceof Long) || (Long)v<0 || (Long)v>max))
-                    || (ClimateMap.seatSwitch(iid) && !(v instanceof Boolean))) {
+            if (!writable.contains(iid) || !enabled || !DCoreCpMap.acceptable(climateSteps, iid, v)
+                    || (live && c instanceof DCoreClimateClient && !((DCoreClimateClient)c).canWrite(iid, v))) {
                 out.log("VS phone may not write value " + iid);
                 results.put(iid, NO_VALUE);
                 continue;
@@ -938,7 +1035,9 @@ final class VehicleState {
         if (hiddenClimate.contains(iid)) return;
         Object prior = values.get(iid);
         if ((prior != null || values.containsKey(iid)) && same(prior, v)) return;
-        if (names.containsKey(iid)) out.log("VS car set " + names.get(iid) + " to " + shown(v));
+        // Volumes can change ten times a second. cpvoltx records when they were sent, not the level.
+        if (names.containsKey(iid) && iid != VOLUME && iid != MUTE && iid != MEDIA_LEVEL)
+            out.log("VS car set " + names.get(iid) + " to " + shown(v));
         values.put(iid, v);
         if (followed.contains(iid)) changed.put(iid, v);
         Long notifier = notifiers.get(iid);
@@ -953,10 +1052,7 @@ final class VehicleState {
     // ---- LIVI wire.rs ----
 
     private static int seatPair(long iid) {
-        // The last pair is the main cabin blower and uses independent timing.
-        for (int i = 0; i < LEVELLED.length - 1; i++)
-            if (iid == LEVELLED[i][0] || iid == LEVELLED[i][1]) return i;
-        return -1;
+        return vehicle(51, 0, 0, 0, null, iid, 0);
     }
 
     private static boolean seatDiagnostic(long iid) {
@@ -982,6 +1078,7 @@ final class VehicleState {
         Out reply = new Out(HIGH, wrap(dict("command", "updateNotify", "values", changed)), join(seats), pairs,
                 seats.isEmpty() ? null : SeatSnapshot.sentValues(changed));
         reply.mediaVolume = mediaLevel(changed);
+        reply.mediaLevel = levelIn(changed);
         return reply;
     }
 
@@ -993,7 +1090,7 @@ final class VehicleState {
         if (v instanceof byte[]) return ((byte[]) v).length + " B";
         if (v instanceof List && ((List<?>) v).size() > 4) return ((List<?>) v).size() + " items";
         if (v == null) return "null";
-        if (v instanceof Map || v instanceof List) return Opack.show(OpackCodec.encode(v));
+        if (v instanceof Map || v instanceof List) return Opack.show(v);
         return String.valueOf(v);
     }
 

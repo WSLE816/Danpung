@@ -170,7 +170,7 @@ class PreinstallTest(unittest.TestCase):
                 path.chmod(0o755)
 
             command(root / "system/xbin/nemesis",
-                    'case "$*" in version) echo 1.17.2;; "livepatch status") '
+                    'case "$*" in version) echo 1.17.4;; "livepatch status") '
                     'echo wrapper=1 safe=0;; *) exit 1;; esac')
             props = root / "properties"
             props.mkdir()

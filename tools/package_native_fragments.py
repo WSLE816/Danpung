@@ -44,7 +44,7 @@ def build(feature_ids, profile_path=None, version=None):
     lines = ["[nemesis]", "version=1.3", f"id={package_id}", "name=Danpung Native Fragments",
              f"package-version={version}", "type=application",
              "short-desc=단풍 프로젝션용 네이티브 어셈블리 조각",
-             f"os={','.join(products)}", f"models={models}", "depends=usb-handler@>=1.17.2"]
+             f"os={','.join(products)}", f"models={models}", f"depends={fmt.USB_HANDLER}"]
     targets = set()
     for index, fid in enumerate(ids, 1):
         entry = definitions[fid]

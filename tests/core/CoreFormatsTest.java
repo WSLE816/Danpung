@@ -11,6 +11,7 @@ public final class CoreFormatsTest {
     }
 
     public static void main(String[] args) {
+        System.load(args[0]);
         Map<String, Object> value = new LinkedHashMap<String, Object>();
         value.put("표시", Arrays.asList("왼쪽", "오른쪽"));
         value.put("켜짐", Boolean.TRUE);

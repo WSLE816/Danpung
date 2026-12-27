@@ -1,11 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![no_std]
-#![cfg_attr(not(test), deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(
+    not(test),
+    deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)
+)]
 /// danpung_contract.toml에서 생성한 설정·공조 통신·CarPlay 계약 상수.
 pub mod contract_generated;
 pub mod firmware;
-pub mod hub;
 mod hash;
+pub mod hub;
+pub mod iap2_gate;
+pub mod lane_signal;
+
+/// Exact names from the AP discovery contract. Hardware and hostapd
+/// ownership are checked separately. Only explicitly listed prefixes
+/// accept a suffix of one to three ASCII digits.
+pub fn wireless_iface(name: &[u8]) -> bool {
+    // Match bytes in place. Neither Android text codecs nor libc are
+    // needed when the same predicate runs in the no_std wireless DSO.
+    let tail = match name {
+        [b't', b'e', b't', b'h', b'e', b'r'] | [b'd', b'l', b'3', b'a', b'p', b'0'] => return true,
+        [b'w', b'l', b'a', b'n', rest @ ..]
+        | [b'r', b't', b'w', b'l', b'a', b'n', rest @ ..]
+        | [b'a', b'p', rest @ ..]
+        | [b'u', b'a', b'p', rest @ ..]
+        | [b's', b'o', b'f', b't', b'a', b'p', rest @ ..]
+        | [b'r', b'a', rest @ ..]
+        | [b'a', b't', b'h', rest @ ..] => rest,
+        _ => return false,
+    };
+    (1..=3).contains(&tail.len()) && tail.iter().all(u8::is_ascii_digit)
+}
+
 pub use hash::{crc32, sha256, Sha256Blocks};
 
 /// Developer recording only. One numeric AA observation per short-lived local connection.
@@ -23,43 +49,63 @@ pub const TBT_SUPERSEDED: u8 = 4;
 
 /// One build flag for the initial wireless transport and its diagnostic.
 /// The mirrored legacy property is never a fallback source of policy.
-pub const CP_STABILITY: bool =
-    matches!(contract_generated::settings::CP_STABILITY.default.as_bytes(), b"on");
+pub const CP_STABILITY: bool = matches!(
+    contract_generated::settings::CP_STABILITY
+        .default
+        .as_bytes(),
+    b"on"
+);
 
 /// Immutable, explicitly confirmed model/firmware pairs. Used by the wireless
 /// CarPlay transport and developer controls. A generic install match is not
 /// evidence that a particular vehicle is the current projection owner.
 pub fn projection_vehicle(product: &[u8], target: &[u8], onebin: &[u8]) -> bool {
-    let (prefix, v040) = if let Some(s) = product.strip_suffix(b".V039.001.260902") {
+    // DLanes also uses this table. Slice equality on the ARM freestanding
+    // target can introduce an external libc memcmp import.
+    fn same(a: &[u8], b: &[u8]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
+    }
+    fn without_suffix<'a>(s: &'a [u8], suffix: &[u8]) -> Option<&'a [u8]> {
+        let (prefix, end) = s.split_at_checked(s.len().checked_sub(suffix.len())?)?;
+        same(end, suffix).then_some(prefix)
+    }
+    let (prefix, v040) = if let Some(s) = without_suffix(product, b".V039.001.260902") {
         (s, false)
-    } else if let Some(s) = product.strip_suffix(b".V040.001.261103") {
+    } else if let Some(s) = without_suffix(product, b".V040.001.261103") {
         (s, true)
     } else {
         return false;
     };
-    let Some(head) = prefix.strip_suffix(b".KOR.0000").or_else(|| prefix.strip_suffix(b".KOR.S5W_M"))
+    let Some(head) =
+        without_suffix(prefix, b".KOR.0000").or_else(|| without_suffix(prefix, b".KOR.S5W_M"))
     else {
         return false;
     };
     fn model(value: &[u8]) -> &[u8] {
-        if let Some(path) = value.strip_prefix(b"/system/onebin/") {
-            path.strip_suffix(b"/").unwrap_or(path)
-        } else {
-            value
+        const ROOT: &[u8] = b"/system/onebin/";
+        if let Some((root, path)) = value.split_at_checked(ROOT.len()) {
+            if same(root, ROOT) {
+                return path.strip_suffix(b"/").unwrap_or(path);
+            }
         }
+        value
     }
     let active = model(if target.is_empty() { onebin } else { target });
-    if !onebin.is_empty() && model(onebin) != active {
+    if !onebin.is_empty() && !same(model(onebin), active) {
         return false;
     }
-    match head {
-        b"NEEV" | b"ECOHMC" => active == b"neev_kr",
-        b"CEEV" | b"ECOHMCSE" => active == b"ceev_kr",
-        b"CVEV" | b"ECOKMC" => v040 && active == b"cvev_kr",
-        b"AX1" => active == b"ax1_kr",
-        b"NX4" => active == b"nx4_kr",
-        b"HYUNDAI" => matches!(active, b"ax1_kr" | b"nx4_kr"),
-        _ => false,
+    if same(head, b"NEEV") || same(head, b"ECOHMC") {
+        same(active, b"neev_kr")
+    } else if same(head, b"CEEV") || same(head, b"ECOHMCSE") {
+        same(active, b"ceev_kr")
+    } else if same(head, b"CVEV") || same(head, b"ECOKMC") {
+        v040 && same(active, b"cvev_kr")
+    } else if same(head, b"AX1") {
+        same(active, b"ax1_kr")
+    } else if same(head, b"NX4") {
+        same(active, b"nx4_kr")
+    } else {
+        same(head, b"HYUNDAI") && (same(active, b"ax1_kr") || same(active, b"nx4_kr"))
     }
 }
 

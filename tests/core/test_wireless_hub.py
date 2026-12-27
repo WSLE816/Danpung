@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tools.build import ensure_wireless_host, jdk
+from tools.build import ensure_wireless_host, javac, jdk
 
 PROBE = """import java.io.*;
 import kr.danpung.usbexisting.WirelessPolicy;
@@ -34,6 +34,12 @@ class HubClient {
         }
     }
 }"""
+
+
+def compile_client(work):
+    source = work / "HubClient.java"
+    source.write_text(PROBE, encoding="utf-8", newline="\n")
+    javac(["-d", work, source, ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java"], cwd=work, check=True)
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux abstract AF_UNIX")
@@ -58,11 +64,7 @@ class HubContract(unittest.TestCase):
         env = dict(os.environ, DANPUNG_ROOT=str(base), DANPUNG_PROC_ROOT=str(base),
                    DANPUNG_PACKAGES_LIST=str(packages), DANPUNG_ZYGOTE_PID="1111",
                    DANPUNG_PROP_MOCK_DIR=str(props), DANPUNG_HUB_HOST_MOCK=str(props))
-        java = base / "HubClient.java"
-        java.write_text(PROBE)
-        subprocess.run([jdk("javac"), "-d", str(base), str(java),
-                        str(ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java")],
-                       cwd=base, check=True)
+        compile_client(base)
 
         def stop(p):
             if p.poll() is None:
@@ -117,12 +119,14 @@ class HubContract(unittest.TestCase):
                 time.sleep(0.01)
             self.fail((wanted, result))
 
-        # An unread, root-private slot is a notification condition. Only a
+        # Twenty unread, root-private slots are the notification condition. Only a
         # genuine accepted projection start may cause the OEM toast broadcast.
-        pending = base / "data/nemesis/danpung-log/incidents/slot-0.cap"
-        pending.parent.mkdir(parents=True, mode=0o700)
-        pending.write_bytes(b"unread")
-        pending.chmod(0o600)
+        folder = base / "data/nemesis/danpung-log/incidents"
+        folder.mkdir(parents=True, mode=0o700)
+        slots = [folder / f"slot-{n}.cap" for n in range(20)]
+        for slot in slots:
+            slot.write_bytes(b"unread")
+            slot.chmod(0o600)
         overlay = base / "system/bin/app_process"
         overlay.parent.mkdir(parents=True)
         notices = base / "notices"
@@ -146,10 +150,10 @@ class HubContract(unittest.TestCase):
         status("target=1 ", "s1=1,1,17,")
         self.assertEqual(send(aa), "C-")
         send(aa, "2 1 17")
-        self.assertIn("단풍 오류 기록", check_notices(1))
+        self.assertIn("단풍 오류 기록이 가득 찼어요", check_notices(1))
         (props / "persist.sys.language").write_text("en")
         send(cp, "3 1 17")
-        self.assertIn("Danpung error log", check_notices(2))
+        self.assertIn("Danpung error log is full", check_notices(2))
         send(iap, "6 1 3")
         send(pp, "5 1 1")
         send(aa, "4 1 3")
@@ -174,15 +178,26 @@ class HubContract(unittest.TestCase):
         # DiPO restarts its tasks on REPEATED_WIRED. No intervening END
         # occurred. Keep validating new ownership but do not re-prompt.
         send(cp, "3 2 0")
+        # Only a record of a lost AA link has a text of its own.
+        meta = b"incident_version=1\ncause=aa_ping_timeout\ncomponent=aa\n"
+        link = b"DPINC02\n" + bytes(16) + len(meta).to_bytes(4, "little") + meta
+        for slot in slots:
+            slot.write_bytes(link)
+        (props / "persist.sys.language").write_text("ko")
         send(cp, "3 3 33")
-        self.assertIn("Danpung error log", check_notices(3))
+        notice = check_notices(3)
+        self.assertIn("Android Auto 연결이 끊긴 기록이 가득 찼어요", notice)
+        self.assertNotIn("단풍 오류", notice)
         send(cp, "3 3 35")
         send(cp, "3 4 33")
         status("s3=4,5,33,")
         send(cp, "3 5 0")
+        # Any other pending record keeps the error text for all of them.
+        other = slots[-1]
+        other.write_bytes(link.replace(b"DPINC02", b"DPINC01"))
         send(cp, "3 6 33")
-        self.assertIn("Danpung error log", check_notices(4))
-        pending.unlink()
+        self.assertIn("단풍 오류 기록이 가득 찼어요", check_notices(4))
+        other.unlink()  # nineteen are left: every later start must stay silent
         (props / "sys.danpung.accstop").write_text("1")
         send(pp2, "8 100 1")
         self.assertNotIn("s2=", status("off=1 ", "selection=0 "))
@@ -264,7 +279,8 @@ class HubContract(unittest.TestCase):
             time.sleep(.01)
         self.assertEqual(prop.read_text().split(";")[5], "0", "an idle publisher cannot repair a lost release")
         self.assertEqual(send(cp), "CA")
-        check_notices(4)  # no notification after verified export or explicit deletion
+        time.sleep(.5)  # a notice has a thread of its own
+        check_notices(4)  # nineteen unsaved records never notify
 
         def request(command, wanted):
             deadline = time.monotonic() + 5

@@ -36,12 +36,14 @@ class TbtPrimaryTest(unittest.TestCase):
     def test_java_and_rust_build_must_agree_before_assembly(self):
         java = (ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/DCoreClimateClient.java").read_text(encoding="utf8")
         rust = contract.CONTRACT_RUST.read_text(encoding="utf8")
-        version, schema = contract.BUILD_VERSION, contract.SCHEMA.read_bytes()
-        _check_climate_hello(java, rust, version, schema)
-        for bad in [(java, rust, version + "-old", schema),
-                    (java, rust, version, schema + b"\n"),
-                    (java.replace("BUILD_HASH =", "OLD_TAG ="), rust, version, schema),
-                    (java, rust.replace("BUILD_HASH:", "OLD_TAG:"), version, schema)]:
+        digest = contract.climate_hash()
+        _check_climate_hello(java, rust, digest)
+        other = f"{int(digest, 16) ^ 1:016x}"
+        for bad in [(java, rust, other),
+                    (java.replace(digest, other), rust, digest),
+                    (java, rust.replace(digest, other), digest),
+                    (java.replace("BUILD_HASH =", "OLD_TAG ="), rust, digest),
+                    (java, rust.replace("BUILD_HASH:", "OLD_TAG:"), digest)]:
             with self.assertRaisesRegex(RuntimeError, "climate HELLO"):
                 _check_climate_hello(*bad)
 

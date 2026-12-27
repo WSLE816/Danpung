@@ -11,13 +11,13 @@
 
 ### 1.1 `.04` 차량 시험의 `11 m` / `951 m` 잔류 사건 분석
 
-2026-11-06 `.04` 차량 주행 자료(2회차, 사진 5장 + 로그)에서는 AA 데이터 수신이 끊기지 않고 계속 들어오는 중에도 계기판의 큰 회전 화살표와 거리가 수 분간 옛 숫자에 얼어붙는 현상이 관측됐다.
+`.04`에서는 AA가 거리 패킷을 계속 보내는 동안에도 계기판이 이전 회전과 거리를 수 분간 유지했다. 화면이 멈춘 두 유형과 같은 경로에서 갱신된 대조 구간을 구분했다.
 
-| 회차 / 시각 | 계기판 사진 | AA 센터 화면 | 자체 로그 대조 결과 |
+| 안내 구간 | 계기판 표시 | AA 센터 화면 | 수신 기록과 대조 |
 |---|---|---|---|
-| 1st · `11:22:49` | 입체 좌회전 **`11 m`** 고정 | 주 터널 안내 `1.2 km`, 하단 좌회전 `1.2 km`, 작은 차선 거리 `33 m` | `11:21:42` `dist m=11 act=pass` 직후, `11:21:44~11:24:11` 사이 rich 기록 **147건 연속 `primary=-1`**. `primary=0` 복귀 직후 `1,100 m` 갱신. |
-| 2nd · `12:23:48` ~ `12:25:00` | 큰 우회전 **`951 m`** 2분 이상 고정 | 터널 진입 `1.7 km → 1.2 km`, 다음 우회전 `1.4 km` | `12:22:54` `dist m=951 act=pass` 직후, `12:22:56~12:27:13` 사이 rich 기록 **260건 연속 `primary=-1`**. `primary=0` 복귀 직후 `1,400 m` 갱신. |
-| 2nd · `12:28:06` (대조) | 큰 우회전 `555 m` 정상 | 큰 우회전 `555 m` | `primary=0` 정상 구간. 직전 `12:28:01` 전달값 `555 m`와 일치. |
+| 좌회전 후 터널 | 좌회전 `11 m` 고정 | 터널 안내와 다음 좌회전 `1.2 km`, 차선 `33 m` | `dist m=11 act=pass` 이후 `primary=-1` 147건이 이어진다. `primary=0`으로 돌아오면 `1,100 m`로 바뀐다. |
+| 우회전 거리 전환 | 우회전 `951 m`가 2분 넘게 고정 | 터널 진입 `1.7 km → 1.2 km`, 다음 우회전 `1.4 km` | `dist m=951 act=pass` 이후 `primary=-1` 260건이 이어진다. `primary=0`으로 돌아오면 `1,400 m`로 바뀐다. |
+| 정상 갱신 | 우회전 `555 m` | 우회전 `555 m` | `primary=0`에서 직전에 보낸 거리와 일치한다. |
 
 **근본 원인 두 가지:**
 1. **비주력 구간(`primary=-1`)의 무정리 차단**: `.04`의 브리지는 차선이 0인 빈 프레임에도 `render()` 성공 뒤 스코프 억제를 활성화했고, `primaryIndex() != 0`이면 주 회전·거리 콜백을 차단(`return false`)하면서도 **이미 계기판에 남아 있던 직전 주 표시(`11 m` / `951 m`)를 지우지 않았다**. 이 경로는 별도 호스트 모델 시험(`23/23` 확인)으로 재현됐다.
@@ -39,10 +39,10 @@ stateDiagram-v2
     AWAIT_DIST --> ACTIVE_OWNED : 0x8007 거리 통과 (distance()==true) -> updateTBTInfo -> mainSent()
     AWAIT_DIST --> ACTIVE_OWNED : 200ms 경과 (allowMain 허용)
 
-    ACTIVE_OWNED --> HOLDING : 15s 침묵 & mayKeep()==true -> DanpungNav.hold() (최대 600s)
+    ACTIVE_OWNED --> HOLDING : 15s 침묵 & mayKeep()==true -> DanpungNav.hold() (최대 600s, 정차 시간 제외)
     HOLDING --> ACTIVE_OWNED : 새 STATE 또는 POSITION 수신 (holding=false)
     HOLDING --> BLOCKED : 주행 감지 (>=10km/h, 2비트 연속, >5s 침묵) -> takeDown()
-    HOLDING --> BLOCKED : 600s (HOLD_MS) 만료 -> invalidate()
+    HOLDING --> BLOCKED : 정차 시간을 뺀 600s (HOLD_MS) 만료 -> invalidate()
 
     ACTIVE_OWNED --> IDLE : navStatus(2) · stopped() · clear()
     BLOCKED --> PENDING_MAIN : 새 유효 0x8006 STATE (mainIndex==0)
@@ -54,7 +54,8 @@ stateDiagram-v2
 | `mainIndex(snapshot)` 판정 | `primaryIndex()` 우선. 없을 때만 단일 스텝의 `type 1(DEPART)` / `type 2(NAME_CHANGE)`에 한해 스텝 `0` 허용. 그 외 `-1` 시 즉시 `blockMain()` | `.04`의 `primary=-1` 구간에서 `11 m` / `951 m` 구 표시가 수 분간 방치되는 현상 제거. |
 | `turnPassed()` 직후 `AWAIT_MS (200 ms)` | 회전 콜백 통과 후 200 ms 동안 `allowMain()`이 거리 없는 조기 화면 갱신을 보류하고, `distance()` 통과 시 즉시 `awaitAt = 0` 해제 | 회전 화살표만 먼저 바뀌고 옛 거리가 한 프레임 깜박이는 현상 방지. |
 | `END` 시점 미확인(`pendingMain && !semanticReady`) | `blockMain()` 호출해 예약된 OEM 갱신 차단 및 자신의 주 표시만 정리 | `0x8006` 직후 네이티브 회전 콜백이 일치하지 않았을 때 옛 슬롯 노출 차단. |
-| 침묵 유지 vs 주행 회수(`beat()`) | 정차 신호 대기 등에서는 `HOLD_MS(600 s)`까지 유지하되, 침묵 `QUIET_MS(5 s)` 초과 + 차량 속도 `MOVE_KMH(10 km/h)` 이상이 `MOVE_BEATS(2)`회 연속 관측되고 조립 중이 아니면 `takeDown()`으로 회수 | 긴 빨간불에서 안내가 꺼지는 불편을 막으면서도, 폰 앱 종료 후 주행 중에 멈춘 안내가 영구히 남는 현상 차단. |
+| 출력 직전의 확인 `mayDraw()` | GPM은 안내 종료(`navStatus(2)`)나 재탐색(`navStatus(3)`) 뒤에 새 회전을 받아야 주 안내, HUD 화살표 목록·거리와 대기열의 도로명을 보낸다. `STATE`가 없는 구형 휴대전화는 거리만 와도 새 안내로 본다. 수신기가 바뀌면 이전 수신기의 늦은 상태·거리·회전 입력은 새 수신기의 그리기 권한을 바꾸지 못한다. 새 AA 입력 뒤에 CarPlay가 주 안내를 새로 맡으면 AA 대기열은 양보한다. 다만 AA 입력 당시 이미 표시 중이던 같은 CarPlay 안내의 연속 갱신은 AA의 첫 출력을 막지 않는다. | 대기열의 `updateTPCrossroadName`과 `updateTPFlexibleDestinationName(String)`은 모두 `mRoad`를 사용한다. 별도로 `onNextTurn`의 이벤트 `0x20`은 `mDestName`과 `sendDestName()`을 통해 첫 회전 전에도 목적지를 직접 보낸다. [GPM DEX 확인](../../tests/porting/test_gpm_name_guard.py) · [입력 순서 시험](../../tests/lanes/HostDestinationHudTest.java) |
+| 침묵 유지 vs 주행 회수(`beat()`) | 마지막 안내에서 `HOLD_MS(600 s)`까지 유지한다. 차가 서 있던 시간(`DanpungStandard.stood`)은 여기서 뺀다. 5초 하트비트가 두 번 연속 유효한 0 km/h를 읽은 사이만 정차로 센다. 화면의 회전이 휴대전화의 현재 단계일 때만 뺀다. 재탐색이나 종료로 버린 회전, 새 회전의 거리가 오지 않아 남아 있는 이전 회전은 서 있어도 10분에 지운다. 차속을 모르는 동안은 정차로 세지 않고, 그 전까지 뺀 시간은 그대로 둔다. 뺀 시간은 시동이 꺼지거나 새 안내가 올 때만 지운다. 그래서 정차로 확인하지 못한 시간은 모두 합쳐 10분을 넘지 않는다. 휴대전화가 안내를 끝내거나 연결이 끊기면 바로 지운다. 침묵 `QUIET_MS(5 s)` 초과 + 차량 속도 `MOVE_KMH(10 km/h)` 이상이 `MOVE_BEATS(2)`회 연속 관측되고 조립 중이 아니면 `takeDown()`으로 회수 | 긴 빨간불이나 10분 넘는 정차에서 안내가 꺼지는 불편을 막으면서도, 폰 앱 종료 후 주행 중에 멈춘 안내가 영구히 남는 현상 차단. |
 | **`0.9.3` `navStatus(2)` (`INACTIVE`)** | 상세 기록 스위치 꺼짐 여부와 무관하게 `DanpungLane.class` 락 아래에서 `DanpungTurn.reset("navstatus-2")`, `DanpungResend.session(AA)`, `DanpungNav.endAll()`, 모든 `Output`의 보류·대기·유지 상태 초기화 및 `AA.richHeld=false` 실행(**`Output.mainOwned`는 보존**) | 경로 종료 직후 재시작이나 다음 안내 때 이전 회전·거리·AR 유지·F2 재전송이 되살아나는 잔류 차단; `mainOwned`를 남겨 두어 뒤따르는 `clearMain()`/`stopped()`가 소유권 게이트를 통해 정상 지우기를 완료할 수 있게 보장. |
 
 ---
@@ -73,7 +74,7 @@ stateDiagram-v2
   ```
   - `role`: `1` = AA(`HKMC_GPM`), `2` = CP(`HKMC_DiPO`)
   - `pid`: `Process.myPid()` (동일 앱 재시작 프로세스 구별)
-  - `serial`: 프로세스 내 단조 증가 일련번호 (`1..Long.MAX_VALUE`)
+  - `serial`: 프로세스 내 단조 증가 일련번호 (`1..Long.MAX_VALUE`). CP는 같은 주 안내를 연속해서 쓸 때 하위 32비트를 증가시킨다. 안내가 끝나거나 세션·수신기·소유자가 바뀌면 다음 쓰기부터 상위 구간을 바꾼다. AA가 입력을 받고 첫 출력을 기다리는 동안에만 CP의 PID와 일련번호 상위 구간이 같은 연속 갱신을 허용한다. 지우기와 갱신의 권한 검사는 계속 전체 토큰을 비교한다.
   - `elapsedRealtime_ms`: 단조 시계 타임스탬프(`<= now` 검증)
   - `active`: `1` = `sent()` (주 안내 쓰기 성공), `0` = `cleared()` (승인된 지우기 완료)
 - **호출 시점 불변식**: 오직 순정 `updateTBTInfo`가 예외 없이 반환한 **직후**에만 `sent()`를 호출한다. 포맷 계산, 차선 수신, 5초 하트비트, 연결 통지만으로는 소유권이 생기지 않는다.
@@ -113,7 +114,7 @@ sequenceDiagram
 
 - **교차 프로세스 차선 상태 게시(`DanpungGuide`)**: GPM과 DiPO는 각각 `sys.danpung.aa`와 `sys.danpung.cp`에 12필드 문자열 `"1;<up>;<live>;<n>;<lt>;<bt>;<bd>;<ls>;<lc>;<ld>;<sp>;<seq>"`를 게시한다(`THROTTLE_MS=250 ms`, `HEART_MS=5 s`, `STALE_MS=15 s`, `LOST_MS=60 s`). `phoneSuperseded()`/`clearSuperseded()`는 5초 하트비트 시각 `up`이 아니라 **실제 비어 있지 않은 차선 프레임 송신 시각 `lt`**를 기준(`ownedLt`, `claimAt`, `peerLtAtClaim`)으로 삼아, 하트비트만으로는 다른 프로세스의 차선 소유권을 빼앗지 못하게 막는다. [안내 게시·대조](../../src/kr-lanes/DanpungGuide.java)
 - **`HKMC_Navi_ExSL` 이중 게이트**: 순정 내비게이션은 `e.a.sendClusterData/0x17ef`(`naviDataGate`)와 `NativeCall.sendClusterParser/0x17ef`(`naviParserGate`) 두 경로로 차선 프레임을 보낸다. 단풍의 런타임 출처 정책은 `SRC_PHONE`으로 고정되어 있어 프로젝션 경로 활성(`com.mnsoft.navi.b.i.projectionRoute() == true`) 중 순정 내비의 `0x17ef` 차선 프레임은 차단되며, 이전에 떠 있던 순정 띠가 있고 폰 차선이 아직 없을 때만 1회 빈 프레임을 내보내 정리한다. [내비 게이트 구현](../../src/kr-lanes/DanpungLane.java) · [내비 훅 1](../../src/kr-lanes/hooks/navi-sendClusterData.smali.inc) · [내비 훅 2](../../src/kr-lanes/hooks/navi-sendClusterParser.smali.inc)
-- **정체 구간 2초 재전송과 유령 방지(`DanpungResend`)**: 계기판이 정체 구간에서 일정 시간 갱신이 없는 턴리스트(`0xF2`), 차선(`0xF1`), 거리 라벨(`updateRemainDis`)을 스스로 숨기지 않도록 `DanpungResend`가 `TICK_MS=1 s` 주기로 검사해 `RESEND_MS=2 s`마다 재전송한다. 단, `veto()`가 `WHY_END(2)`, `WHY_SILENT(3, 60 s)`, `WHY_PEER(4)`, `WHY_OWNER(5)`, `WHY_CLUSTER(6)`, `WHY_OFF(8)`, `WHY_SESSION(9)` 등 9종 중단 사유를 매 틱 검사해 소유권을 잃은 프로세스가 과거 화면을 다시 띄우는 유령 재전송을 원천 차단한다. [재전송 관리자](../../src/kr-lanes/DanpungResend.java)
+- **정체 구간 2초 재전송과 유령 방지(`DanpungResend`)**: 계기판이 정체 구간에서 일정 시간 갱신이 없는 턴리스트(`0xF2`), 차선(`0xF1`), 거리 라벨(`updateRemainDis`)을 스스로 숨기지 않도록 `DanpungResend`가 `TICK_MS=1 s` 주기로 검사해 `RESEND_MS=2 s`마다 재전송한다. 단, `veto()`가 `WHY_END(2)`, `WHY_SILENT(3, 60 s)`, `WHY_PEER(4)`, `WHY_OWNER(5)`, `WHY_CLUSTER(6)`, `WHY_OFF(8)`, `WHY_SESSION(9)` 등 9종 중단 사유를 매 틱 검사해 소유권을 잃은 프로세스가 과거 화면을 다시 띄우는 유령 재전송을 원천 차단한다. [재전송 관리자](../../src/kr-lanes/DanpungResend.java) 1.0.4부터 AA가 **같은 회전의 상태 메시지를 처리하는 도중**(회전 콜백이 오기 전)에 1초 주기 확인이 끼면 그 회에는 보내지 않고 턴리스트를 보관한다. 1.0.3-r4까지는 이 순간에 `why=6`으로 목록을 버려 정체 중 HUD 화살표가 다음 갱신까지 사라질 수 있었다. 새 회전, 안내 종료, 재탐색, 바뀐 계기판 서비스 객체, 회전 콜백 없이 끝난 상태 메시지에는 지금처럼 바로 버린다. GPM은 화살표와 도로 이름이 그대로면 턴리스트를 다시 보내지 않는다. 그래서 보관한 목록을 버린 뒤 화살표가 그대로면 재전송도 멈춘다. 1.0.4-r3부터는 보관한 목록이 없으면 다음 주 안내를 보낸 직후에 GPM의 `mHudType`을 `-1`로 되돌려 목록을 한 번 다시 받고 재전송을 잇는다. 휴대전화가 안내 문구만 바꿔 단계 번호가 올라간 때, 주 안내의 응답을 확인하지 못한 때, 계기판 서비스 객체나 필터가 바뀐 때, 휴대전화가 오래 조용했던 때가 해당한다. 1.0.4-r2는 [같은 회전을 유지](guidance-filters.md)한 경우에만 되돌렸다. 새로 받은 목록은 바로 보관하므로 메시지마다 되풀이하지 않으며, 그 사이에 빈 목록을 보내지 않는다. 다른 휴대전화가 표시를 맡으면 되돌리지 않는다. 안내가 끝났거나 재탐색으로 버린 회전도 마찬가지다. GPM이 그 회전을 한 번 더 그려도 새 회전이 올 때까지 턴리스트를 보내지 않는다. 확인 수준은 ①(PC 시험)이다. [HUD 목록 시험](../../tests/lanes/HostDestinationHudTest.java)
 
 ---
 
@@ -162,7 +163,7 @@ sequenceDiagram
 - **정수 선형 보간 (`interpolate`)**: 기본 2점 **`(30 km/h, 300 m) .. (80 km/h, 1,000 m)`** 사이를 정수 연산으로 선형 보간한 뒤 `10 m` 단위로 반올림한다. 예를 들어 `30 km/h` 이하 `300 m`, `55 km/h`는 `650 m`, `80 km/h` 이상 `1,000 m`다. 속도 샘플이 5초 이상 오래되면(`MODE_STALE`) 직전 유효 속도의 창을 유지하고, 한 번도 읽지 못했으면 저속 창(`300 m`)을 쓴다.
 - **회전별 진입 창 래치(`heldSpeedWindow`)와 히스테리시스 유지(`HOLD_RISE_M = 50 m`)**:
   고속도로에서 `80 km/h`로 달리다 `900 m` 전방에서 AR 화면에 진입했는데, 직후 정체로 `30 km/h`까지 감속하면 현재 속도 기준 창 `win`이 `1,000 m → 300 m`로 급축소된다. 이때 현재 `win`을 그대로 쓰면 AR 화면이 갑자기 원거리 화면으로 튕겨 나가거나 세로 막대가 50%에서 100%로 다시 치솟는 현상(bar jumpiness)이 생긴다.
-  `DanpungStandard.hold()`는 같은 회전(`step`, `type`, `direction`, `icon`, `meters <= heldMin + 50 m`, `HOLD_MAX_MS = 600 s`) 안에서 AR에 한 번 진입하면 **진입 당시의 창 `heldSpeedWindow`를 그 회전이 끝날 때까지 래치**한다. 덕분에 감속·정차 중에도 AR 모드가 풀리지 않고, 세로 막대와 주 막대 모두 진입 시점의 단일 척도 위에서 부드럽게 줄어든다.
+  `DanpungStandard.hold()`는 같은 회전(`step`, `type`, `direction`, `icon`, `meters <= heldMin + 50 m`, 정차 시간을 뺀 `HOLD_MAX_MS = 600 s`) 안에서 AR에 한 번 진입하면 **진입 당시의 창 `heldSpeedWindow`를 그 회전이 끝날 때까지 래치**한다. 덕분에 감속·정차 중에도 AR 모드가 풀리지 않고, 세로 막대와 주 막대 모두 진입 시점의 단일 척도 위에서 부드럽게 줄어든다.
 
 ### 3.4 순정 단속 경고 즉시 양보와 3.5초 임대 만료 복원 (`DanpungTrapBar.java`)
 
@@ -174,7 +175,15 @@ sequenceDiagram
 | 단속·경고 레코드 | `updateTBTTrapInfoNew` | `0x01`의 8번 바이트에 `barGraphLevel`. 순정 정수 배열 19번 또는 패킷 `0x4b`의 8번 바이트에 해당 |
 | 카메라 경고 거리 등 | `updateNaviWarnDist2` | `0x17e9`의 정수 10개를 순정 서비스가 `0x15`의 8바이트에 인코딩 |
 
-단풍은 `0x17e9`의 원본 호출을 한 번 유지한다. 반환 뒤 `DanpungTrapBar.warningDistance`로 거리를 전달하고 필요할 때 진단 로그를 남긴다. 거리 0m, 미수신 시간 또는 거리 해제 값 65535만으로 경고가 끝났다고 판단하지 않는다. 다른 경고가 이어질 수 있으므로 최신 순정 경고 레코드를 기준으로 양보한다. 3.5초는 휴대전화의 회전 막대에만 적용한다. 카메라보다 먼저 들어온 거리는 최대 1.2초 동안 한 번만 연결한다. 15초간 새 거리나 정차 증거가 없으면 계산한 막대를 숨긴다. 같은 카메라가 계속 활성 상태이고 유효한 소유자와 시동이 유지된 경우, 더 작은 거리 표본으로만 갱신을 재개한다.
+단풍은 `0x17e9`의 원본 호출을 한 번 유지한다. 반환 뒤 `DanpungTrapBar.warningDistance`로 거리를 전달하고 필요할 때 진단 로그를 남긴다. 거리 0m나 거리 해제 값 65535를 받으면 그 거리는 끝난 것으로 본다. 경고 레코드가 남아 있어도 거리가 없으면 회전 막대를 비우지 않는다. 새 값이 오지 않았다는 이유만으로는 거리가 끝났다고 판단하지 않는다. 3.5초는 휴대전화의 회전 막대에만 적용한다. 카메라보다 먼저 들어온 거리는 최대 1.2초 동안 한 번만 연결한다. 연결한 거리는 그 카메라의 첫 거리로 본다. 그래서 두 정보가 어느 순서로 와도 눈금이 같다. 15초간 새 거리나 정차 증거가 없으면 계산한 막대를 숨긴다. 순정은 1km에서 300m까지 100m마다 거리를 보내므로, 시속 24km보다 느리게 움직이면 막대가 다음 거리까지 빌 수 있다. 같은 카메라가 계속 활성 상태이고 유효한 소유자와 시동이 유지된 경우, 더 작은 거리 표본으로만 갱신을 재개한다.
+
+카메라 막대는 다음 규칙으로 계산한다. 종류 코드(`cameraSafetyAlert`)와 제한속도는 가리지 않는다.
+
+- **대상:** `overSpeedAlarm`이 0 또는 1이고 단위가 km/h이며 종류 코드가 있고 순정 막대가 빈 레코드다. 속도 표지와 카메라가 없는 보호구역은 `overSpeedAlarm`이 3이라서 계산하지 않는다.
+- **시작:** 카메라 레코드가 순정의 최신 레코드인 동안 1km 이하의 첫 거리가 오면 시작한다. 레코드가 온 뒤 얼마나 지났는지는 보지 않는다. 주행 기록에서 코드 2는 거리 없이 먼저 오고, 순정은 136초 뒤에 200m부터 셌다. 같은 레코드에서 순정이 1km보다 먼 거리를 세다가 1km에 들어오거나, 거리를 끝낸 뒤 다시 세거나, 30m 이하에서 앞 카메라를 지난 뒤 다음 거리를 보내도 시작한다. 구간 단속의 끝이 첫 번째 경우다. 순정은 1000m를 1.0km로 보낸다. 휴대전화의 주 안내가 없을 때 온 거리로는 막대를 만들지 않는다. 그 카메라의 막대가 아직 나온 적이 없으면 주 안내가 들어온 뒤의 첫 거리부터 시작한다. 이미 나왔던 막대는 다음 카메라 레코드를 기다린다.
+- **눈금:** 첫 거리와 200m 중 큰 값이 막대 전체다. 접근 중에 종류 코드, 제한속도, 과속 상태가 바뀌어도 그대로 둔다.
+- **잠깐 사라짐:** 30m보다 먼 곳에서 카메라 레코드나 거리가 사라지면 눈금을 1.5초 동안 보관한다. 이때 카메라 막대와 회전 막대를 모두 비운다. 카메라가 돌아왔을 때 주 안내를 쓴 프로세스와 시동 주기가 같고 거리가 전보다 멀지 않으면 이전 눈금을 이어 간다. 그 외에는 새 카메라의 첫 거리로 눈금을 다시 정한다. 거리와 카메라 레코드가 어느 순서로 돌아오든 같은 규칙을 적용한다. 주행 기록에서 카메라는 530~1,100ms 뒤에 돌아왔다.
+- **끝:** 30m 이하에서 레코드나 거리가 끝나면 바로 끝낸다. 새 레코드 없이 중간에 거리가 늘면 막대를 비우고 다음 카메라 레코드를 기다린다. 접근 중에 휴대전화의 주 안내가 끝나면 막대도 1초 안에 끝낸다. 순정 지도는 길안내를 넘겨받을 때 이 막대를 다시 그리지 않는다. 그래서 단풍이 최신 순정 레코드를 한 번 되돌려 보낸다.
 
 `DanpungTrapBar`는 GPM/DiPO(송신자)와 `HKMC_Navi_ExSL`(수신자) 사이에 **단기 임대(lease) 프로토콜**을 두어, 순정 내비게이션이 관리하는 22-int 단속·경고 레코드(`NaviTbtTrapInfo`)의 인덱스 11(`barGraphLevel`)을 안전하게 빌려 쓴다. [세로 막대 임대 엔진](../../src/kr-lanes/DanpungTrapBar.java)
 
@@ -195,10 +204,10 @@ sequenceDiagram
         N->>C: updateTBTTrapInfoNew(latest 복사본, [11]=70)
     end
 
-    S->>N: 순정 단속 카메라 레코드 도착 (cameraSafetyAlert=3, [11]=0)
-    N->>N: stock(): yields(copy)==true -> EV_YIELD(3), applied=false
-    N->>C: 거리 수신 전에는 순정 카메라 레코드 통과
+    S->>N: 순정 단속 카메라 레코드 도착 (overSpeedAlarm=0, [11]=0)
+    N->>C: 거리 수신 전에는 카메라 레코드에도 [11]=70 유지
     S->>C: 별도 경고 거리 updateNaviWarnDist2(300m 등)
+    N->>N: yields(latest)==true, applied=false
     N->>C: 확인된 카메라에 한해 경고 레코드의 빈 막대를 계산해 전송
     N->>P: 권한을 확인한 수신기로 막대 단계 전달
     P->>P: 원거리 회전의 빈 막대에만 반영
@@ -216,8 +225,8 @@ sequenceDiagram
 |---|---|---|
 | 권한·대상 한정 브로드캐스트 | `ACTION="kr.danpung.action.TRAPBAR"`, `setPackage("com.mnsoft.navi")`, `PERMISSION="android.permission.WRITE_SECURE_SETTINGS"`, `FLAG_RECEIVER_REGISTERED_ONLY` | `android.uid.system`인 GPM·DiPO만 송신 가능하며 외부 일반 앱이 계기판 경고 레코드를 조작할 수 없다. |
 | AR 회전 유형 한정 | `arType`: `13, 17, 18, 25, 31, 32, 33` 및 `0 < bar <= 100` | 원거리 아이콘·도착·미지원 타입에서는 세로 막대 임대를 열지 않는다. |
-| 송신 측 1초 생존·동일 회전 검증 | `RENEW_MS=1,000 ms`, `SETTLE_MS=250 ms`, `KEEP_MAX_MS=600,000 ms`, `renewal()` | 250 ms 안정화 이후 매 1초 갱신마다 `Pub.live`, `DanpungMainOwner.canClear()`, 회전 정체성(`runKey`: AA `holdIdentity` / CP `DanpungCpTurn.renewal`)을 재검증해 안내가 끊기거나 소유자가 바뀌면 즉시 `bar=0` 종료를 송신한다. |
-| 순정 경고 즉시 양보(`yields()`) | `ZONE` 13개 필드(`fixedSpeed`, `mobileSpeed`, `redlineSpeed`, `nonSpeed`, `warningZone`, `curveWarning`, `mergeWarning`, `tollGate`, `displayTG`, `busSpeed`, `warningZone2`, `warningZone3`, `cameraSafetyAlert`) 또는 `warningZone4(∉{0,-1,255})` 활성 및 `warn_guard=on` | 기존 막대는 보존한다. 막대가 비어 있고 카메라와 거리가 확인되면 단풍이 막대를 계산한다. 다른 경고에는 회전 막대를 덮어쓰지 않는다. 옵션을 끄면 유효한 근접 회전 값이 있을 때만 막대 필드를 사용한다. |
+| 송신 측 1초 생존·동일 회전 검증 | `RENEW_MS=1,000 ms`, `SETTLE_MS=250 ms`, `renewal()` | 250 ms 안정화 이후 매 1초 갱신마다 `Pub.live`, `DanpungMainOwner.canClear()`, 회전 정체성(`runKey`: AA `holdIdentity` / CP `DanpungCpTurn.renewal`)을 재검증해 안내가 끊기거나 소유자가 바뀌면 즉시 `bar=0` 종료를 송신한다. 오래 유지했다는 이유로 막대를 끝내지 않는다. 차가 10분 넘게 서 있어도 주 안내가 유지되면 회전 막대와 카메라 막대도 유지한다. |
+| 거리가 있는 순정 경고에 양보(`yields()`) | `warn_guard=on`이고 다음 중 하나일 때 양보한다. ① 활성 경고 레코드에 순정 막대가 있다. ② 활성 경고 레코드의 거리가 1km 이하로 표시되고 있다. ③ 카메라가 1.5초 안에 돌아올 수 있다. 활성 경고는 `ZONE` 13개 필드(`fixedSpeed`, `mobileSpeed`, `redlineSpeed`, `nonSpeed`, `warningZone`, `curveWarning`, `mergeWarning`, `tollGate`, `displayTG`, `busSpeed`, `warningZone2`, `warningZone3`, `cameraSafetyAlert`) 또는 `warningZone4(∉{0,-1,255})`로 판정한다. | 기존 막대는 보존한다. 막대가 비어 있고 카메라와 거리가 확인되면 단풍이 막대를 계산한다. 카메라가 아닌 경고(코드 53 등)가 거리를 세면 막대를 비운다. 그 자리에 회전 막대를 넣으면 경고까지의 거리로 읽히기 때문이다. 1.0.1-r2가 고친 오류가 이것이다. 거리가 없는 경고(보호구역, 구간 단속 예고)와 1km보다 먼 구간 단속은 회전 막대를 비우지 않는다. 카메라가 다른 경고로 바뀌면 앞 카메라의 거리를 새 경고의 거리로 보지 않는다. 바뀌기 전 1.2초 안에 30m보다 먼 곳에서 새로 세기 시작한 거리는 새 경고의 거리로 본다. 방금 나타난 카메라가 바뀔 때도 같다. 첫 거리, 앞의 값보다 먼 거리, 한 번에 100m보다 많이 줄어든 거리에서 새로 세기 시작한다. 그 뒤에 조금씩 줄거나 같은 값이 와도 시작한 시각은 바뀌지 않는다. 경고가 유휴 레코드로 끝날 때도 1.2초 기준을 쓴다. 그 안에 시작한 거리는 유휴 레코드가 얼마나 이어지든 다음 경고의 것이다. 카메라가 아닌 경고가 세던 거리는 카메라가 사이에 끼어 이어서 세더라도 그 경고의 것이다. 다음 세 경우에만 그 경고의 것이 아니다. 순정이 거리를 새로 세기 시작한 경우, 경고가 유휴 레코드로 1.5초 이상 사라진 경우, 그 카메라가 2초 넘게 직접 센 뒤 30m에 이른 경우다. 마지막 경우에는 카메라를 지나간 것으로 본다. 유휴 레코드 뒤에 카메라가 끼어들면 카메라가 떠 있는 시간은 1.5초에 넣지 않는다. 카메라가 사라졌다가 1.5초 안에 돌아오면 자기 거리를 되찾는다. 다만 30m 이하에서 사라진 카메라는 지나간 것으로 본다. 순정이 막대를 직접 그린 카메라가 다른 경고로 바뀌면 순정이 거리를 끝낼 때까지 막대를 비운다. 카메라가 아닌 경고의 거리가 시작되거나 끝나면 1초 이내의 다음 갱신에서 바꾼다. 옵션을 끄면 유효한 근접 회전 값이 있을 때만 막대 필드를 사용한다. |
 | 3.5초 임대 만료 및 원상 복원 | `LEASE_MS=3,500 ms` (타이머 `3,550 ms`), `expire()`, `end()` | GPM/DiPO가 크래시하거나 갱신이 끊겨도 3.5초 안에 자동 만료되며, 단풍이 실제로 막대를 적용했던(`applied==true`) 경우에만 기억해 둔 최신 순정 레코드(`latest`, 없으면 중립 레코드 `overSpeedAlarm=3, bar=0`)를 복원한다. |
 | 바인더 호출 중 경합 보정 | `stockCount != decidedCount` 시 최대 3회 `correction()` 재전송 | `DanpungTrapBar`의 비동기 `updateTBTTrapInfoNew` 바인더 호출 도중 순정 내비가 새 경고 레코드를 보냈다면, 최신 `latest` 상태를 기준으로 즉시 재보정해 순정 카메라 경고가 덮어쓰이는 경합을 제거한다. |
 
@@ -265,7 +274,7 @@ CarPlay 종료·경로 해제·연결 전환 시 `dipo-r1-release.smali.inc`가 
 |---|---|---|
 | `navmain v=1` | `DanpungNavBridge.traceMain` (`aa`) | `decision`: `1`=주 회전 통과, `2`=불일치 차단, `3`=소유 주 표시 `clearMain` 성공, `4`=지우기 실패, `5`=거리 통과, `6`=거리 차단, `7`=`allowMain` 차단, `8`=침묵 `HOLD` 시작, `9`=`HOLD` 해제(재개), `10`=`stopped()` 정리, `11`=주행 중 `takeDown`, `12`=`AWAIT_MS(200 ms)` 조기 갱신 보류 |
 | `navhold v=1` | `DanpungNavBridge.traceHold` (`aa`) | `act=1` 침묵 유지 진입, `act=2` 주행 감지 회수(`kmh` 마지막 속도, `quiet` 침묵 초) |
-| `trapbar v=1` | `DanpungTrapBar` (`aa`/`cp`/`stocknavi`) | `ev`: `1`=`EV_ON` 임대 개시, `2`=`EV_BAR` 막대 변경, `3`=`EV_YIELD` 순정 경고 양보, `4`=`EV_STOCK` 순정 레코드 제자리 주입, `5`=`EV_END` 종료 복원, `6`=`EV_EXPIRE` 3.5초 만료 복원, `13`=`EV_NOPROJ` 프로젝션 해제, `14..17`=송신자 중단(`GUIDE/MAIN/STEP/MAX`), `18`=`EV_HELD` 양보 당시 순정 경고 15필드, `19`=`EV_ZONE` 경고 우선이 꺼진 상태에서 회전 막대를 적용한 기록 |
+| `trapbar v=1` | `DanpungTrapBar` (`aa`/`cp`/`stocknavi`) | `ev`: `1`=`EV_ON` 임대 개시, `2`=`EV_BAR` 막대 변경, `3`=`EV_YIELD` 순정 경고 양보, `4`=`EV_STOCK` 순정 레코드 제자리 주입, `5`=`EV_END` 종료 복원, `6`=`EV_EXPIRE` 3.5초 만료 복원, `13`=`EV_NOPROJ` 프로젝션 해제, `14..16`=송신자 중단(`GUIDE/MAIN/STEP`). `17`은 1.0.4-r2까지 있던 10분 제한, `18`=`EV_HELD` 양보 당시 순정 경고 15필드, `19`=`EV_ZONE` 막대가 빈 순정 경고 레코드에 회전 막대를 적용한 기록 |
 | `arwin v=1` | `DanpungStandard` (`aa`/`cp`) | `mode`: `0`=고정 창(`MODE_FIXED`), `1`=속도 연동(`MODE_SPEED`), `2`=속도 만료 유지(`MODE_STALE`); `kmh` 현재 속도, `win` 적용 창(m) |
 | `refresh v=1` | `DanpungResend` (`aa`/`cp`) | `k`: `1`=F2 턴리스트, `2`=0xF1 차선, `3`=RemainDis 라벨; `ev`: `1`=시작, `2`=중단, `3`=실패; `why`: `1`=지우기, `2`=비활성, `3`=60초 무갱신, `4`=타 폰 교체, `5`=주 소유권 상실, `6`=클러스터 변경, `7`=호출 실패, `8`=CP 차선 끔, `9`=AA 세션 종료 |
 

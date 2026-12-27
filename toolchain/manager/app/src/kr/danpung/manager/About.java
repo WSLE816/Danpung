@@ -10,8 +10,8 @@ final class About {
 
     final String TITLE = t("단풍 (Danpung)", "Danpung");
 
-    static final String VERSION = "1.0.3-r4";
-    static final int VERSION_CODE = 80;
+    static final String VERSION = "1.0.4-r6";
+    static final int VERSION_CODE = 87;
     final String LICENCE = t("단풍 ", "Danpung ") + VERSION + t("는 자유 소프트웨어입니다. GNU 일반 공중 사용 허가서(GNU General Public License) 3판에 따라 ", " is free software. You can redistribute and modify it under ")
         + t("다시 배포하거나 고칠 수 있습니다. src/d-native/의 단풍 고유 소스 파일에는 GPL-3.0-or-later가 적용됩니다. ", "version 3 of the GNU General Public License. Original Danpung sources in src/d-native/ use GPL-3.0-or-later. ")
         + t("third_party/diplay-derived/의 번역 코드를 정적 링크한 libDCarPlay.so와 이를 포함하는 단풍 설치 USB ZIP 전체의 실효 배포 조건은 GPL-3.0-only입니다. ", "The translated code in third_party/diplay-derived/ is linked into libDCarPlay.so. Both the library and the complete USB installer ZIP are distributed under GPL-3.0-only. ")
@@ -46,7 +46,7 @@ final class About {
             + "Copyright (C) 2018 f1x.studio (Michal Szwaj). GPL-3.0-or-later.",
     };
 
-    final String INSTALL_GUIDE = t("설치·업데이트·제거는 NEMESIS Manager에서 진행합니다. ", "Use NEMESIS Manager to install, update or remove Danpung. ")
+    final String INSTALL_GUIDE = t("새 버전은 위의 ‘업데이트’에서 받아 설치합니다. 처음 설치와 제거, USB 설치는 NEMESIS Manager에서 진행합니다. ", "Use Update above to download and install a new version. Use NEMESIS Manager for the first install, USB installs and removal. ")
         + t("문제가 생기면 [진단]에서 안전 모드(순정 부팅)로 전환하거나 패치 다시 빌드를 실행할 수 있습니다. ", "In Diagnostics you can start Safe mode (stock boot) or rebuild the patches. ")
         + t("화면이 뜨지 않는 차는 단풍으로 되돌릴 수 없습니다.", "If the screen stays blank, this app cannot restore the system.");
 

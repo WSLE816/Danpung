@@ -42,6 +42,9 @@ from build import compile_java, jdk  # noqa: E402
 KITKAT_STUBS: dict[str, str] = {
     "android/R.java": """package android;
 public final class R {
+    public static final class id {
+        public static final int message = 16908299, content = 16908290;
+    }
     public static final class style {
         public static final int Theme_Holo_Light_NoActionBar_Fullscreen = 1;
         public static final int Theme_Holo_NoActionBar_Fullscreen = 2;
@@ -73,8 +76,16 @@ public class Configuration {
 }
 """,
     "android/content/res/ColorStateList.java": """package android.content.res;
+import android.graphics.drawable.StateListDrawable;
 public class ColorStateList {
-    public ColorStateList(int[][] states, int[] colors) {}
+    private final int[][] states;
+    private final int[] colors;
+    public ColorStateList(int[][] states, int[] colors) { this.states = states; this.colors = colors; }
+    public static ColorStateList valueOf(int color) { return new ColorStateList(new int[][] {{}}, new int[] {color}); }
+    public int getColorForState(int[] state, int fallback) {
+        for (int i = 0; i < states.length; i++) if (StateListDrawable.stateSetMatches(states[i], state)) return colors[i];
+        return fallback;
+    }
 }
 """,
     "android/content/res/Resources.java": """package android.content.res;
@@ -94,6 +105,7 @@ public class Intent {}
 """,
     "android/content/DialogInterface.java": """package android.content;
 public interface DialogInterface {
+    int BUTTON_POSITIVE = -1, BUTTON_NEGATIVE = -2, BUTTON_NEUTRAL = -3;
     interface OnDismissListener { void onDismiss(DialogInterface dialog); }
     interface OnClickListener {
         void onClick(DialogInterface dialog, int which);
@@ -113,11 +125,53 @@ public class SharedPreferences {
     }
 }
 """,
+    "android/content/pm/PackageInfo.java": """package android.content.pm;
+public class PackageInfo {
+    public String versionName;
+}
+""",
+    "android/content/pm/PackageManager.java": """package android.content.pm;
+public class PackageManager {
+    public static class NameNotFoundException extends Exception {}
+    public final java.util.Map<String, String> versions = new java.util.HashMap<>();
+    public PackageInfo getPackageInfo(String name, int flags) throws NameNotFoundException {
+        if (!versions.containsKey(name)) throw new NameNotFoundException();
+        PackageInfo info = new PackageInfo();
+        info.versionName = versions.get(name);
+        return info;
+    }
+}
+""",
+    "android/net/NetworkInfo.java": """package android.net;
+public class NetworkInfo {
+    private final int type;
+    private final boolean connected;
+    public NetworkInfo(int type, boolean connected) { this.type = type; this.connected = connected; }
+    public int getType() { return type; }
+    public boolean isConnected() { return connected; }
+}
+""",
+    "android/net/ConnectivityManager.java": """package android.net;
+public class ConnectivityManager {
+    // 시험 화면은 따로 정하지 않으면 연결이 없는 차량이다.
+    public volatile NetworkInfo active;
+    public NetworkInfo getActiveNetworkInfo() { return active; }
+}
+""",
     "android/content/Context.java": """package android.content;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Resources;
+import android.net.ConnectivityManager;
 public class Context {
     public static final int MODE_PRIVATE = 0;
+    public static final String CONNECTIVITY_SERVICE = "connectivity";
+    public final ConnectivityManager testNetwork = new ConnectivityManager();
+    public final PackageManager testPackages = new PackageManager();
+    public java.io.File testFiles = new java.io.File("no-app-files");
+    public Object getSystemService(String name) { return CONNECTIVITY_SERVICE.equals(name) ? testNetwork : null; }
+    public PackageManager getPackageManager() { return testPackages; }
+    public java.io.File getFilesDir() { return testFiles; }
     public SharedPreferences prefs = new SharedPreferences();
     public SharedPreferences getSharedPreferences(String name, int mode) { return prefs; }
     public final Resources testResources = new Resources();
@@ -142,6 +196,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 public class Handler {
     private static final LinkedBlockingQueue<Runnable> ready = new LinkedBlockingQueue<>();
+    public static int patience = 4;
     public static final class Scheduled {
         public final Runnable task;
         public final long delay;
@@ -155,7 +210,7 @@ public class Handler {
     }
     public void removeCallbacks(Runnable r) { delayed.removeIf(entry -> entry.task == r); }
     public static void deliverReply() throws Exception {
-        Runnable next = ready.poll(4, TimeUnit.SECONDS);
+        Runnable next = ready.poll(patience, TimeUnit.SECONDS);
         if (next == null) throw new AssertionError("Bridge 응답 대기 시간 초과");
         next.run();
     }
@@ -237,19 +292,22 @@ public class Paint {
     public enum Align { LEFT, CENTER, RIGHT }
     private float textSize = 12f;
     public int lastColor;
+    Style style = Style.FILL;
+    Align align = Align.LEFT;
+    Shader shader;
     public Paint() {}
     public Paint(int flags) {}
-    public void setStyle(Style s) {}
+    public void setStyle(Style s) { style = s; }
     public void setStrokeCap(Cap c) {}
     public void setStrokeJoin(Join j) {}
     public void setStrokeWidth(float w) {}
     public void setColor(int c) { lastColor = c; }
     public void setColorFilter(ColorFilter cf) {}
-    public Shader setShader(Shader s) { return s; }
+    public Shader setShader(Shader s) { return shader = s; }
     public void setTypeface(Typeface tf) {}
     public void setTextSize(float sz) { textSize = sz; }
     public float getTextSize() { return textSize; }
-    public void setTextAlign(Align a) {}
+    public void setTextAlign(Align a) { align = a; }
     public float measureText(String s) { return s == null ? 0f : s.length() * textSize * 0.6f; }
     public float measureText(String s, int start, int end) { return Math.max(0, end - start) * textSize * 0.6f; }
     public float measureText(CharSequence s, int start, int end) { return Math.max(0, end - start) * textSize * 0.6f; }
@@ -261,16 +319,57 @@ public class Canvas {
     public int saveCount;
     public float lastTranslateX;
     public final java.util.List<String> labels = new java.util.ArrayList<String>();
-    public int save() { return ++saveCount; }
-    public void translate(float dx, float dy) { lastTranslateX = dx; }
-    public void restore() { if (saveCount > 0) saveCount--; }
+    /** 그리기 전의 바탕색. 0이면 바탕을 묻지 않는다. */
+    public int under;
+    /** labels와 같은 차례의 {글자색, 그 자리의 바탕색}. */
+    public final java.util.List<int[]> inks = new java.util.ArrayList<int[]>();
+    private final java.util.List<float[]> faces = new java.util.ArrayList<float[]>();
+    private final java.util.List<Integer> colors = new java.util.ArrayList<Integer>();
+    private final java.util.List<float[]> origins = new java.util.ArrayList<float[]>();
+    private float dx, dy;
+    /** 먼저 칠한 면부터 겹친 색. */
+    public int colorAt(float x, float y) {
+        int color = under;
+        for (int i = 0; i < faces.size(); i++) {
+            float[] f = faces.get(i);
+            if (x >= f[0] && x <= f[2] && y >= f[1] && y <= f[3]) color = over(colors.get(i), color);
+        }
+        return color;
+    }
+    public static int over(int top, int below) {
+        int a = top >>> 24, mixed = 0xff000000;
+        for (int bits = 0; bits < 24; bits += 8)
+            mixed |= (((top >> bits & 255) * a + (below >> bits & 255) * (255 - a) + 127) / 255) << bits;
+        return mixed;
+    }
+    public void face(float l, float t, float r, float b, int color) {
+        faces.add(new float[] {l + dx, t + dy, r + dx, b + dy});
+        colors.add(color);
+    }
+    private void face(float l, float t, float r, float b, Paint p) {
+        drawOps++;
+        if (p.style != Paint.Style.STROKE && p.shader == null) face(l, t, r, b, p.lastColor);
+    }
+    public int save() { origins.add(new float[] {dx, dy}); return ++saveCount; }
+    public void translate(float dx, float dy) { lastTranslateX = dx; this.dx += dx; this.dy += dy; }
+    public void restore() {
+        if (saveCount == 0) return;
+        float[] origin = origins.remove(--saveCount);
+        dx = origin[0];
+        dy = origin[1];
+    }
     public void drawLine(float x0, float y0, float x1, float y1, Paint p) { drawOps++; }
-    public void drawCircle(float cx, float cy, float r, Paint p) { drawOps++; }
-    public void drawRect(float l, float t, float r, float b, Paint p) { drawOps++; }
-    public void drawRoundRect(RectF rect, float rx, float ry, Paint p) { drawOps++; }
+    public void drawCircle(float cx, float cy, float r, Paint p) { face(cx - r, cy - r, cx + r, cy + r, p); }
+    public void drawRect(float l, float t, float r, float b, Paint p) { face(l, t, r, b, p); }
+    public void drawRoundRect(RectF rect, float rx, float ry, Paint p) { face(rect.left, rect.top, rect.right, rect.bottom, p); }
     public void drawArc(RectF oval, float start, float sweep, boolean useCenter, Paint p) { drawOps++; }
     public void drawPath(Path path, Paint p) { drawOps++; }
-    public void drawText(String text, float x, float y, Paint p) { drawOps++; labels.add(text); }
+    public void drawText(String text, float x, float y, Paint p) {
+        drawOps++;
+        labels.add(text);
+        int face = colorAt(x + dx + (p.align == Paint.Align.LEFT ? 1 : p.align == Paint.Align.RIGHT ? -1 : 0), y + dy - p.getTextSize() * 0.35f);
+        inks.add(new int[] {over(p.lastColor, face), face});
+    }
 }
 """,
     "android/graphics/drawable/Drawable.java": """package android.graphics.drawable;
@@ -313,15 +412,21 @@ public class GradientDrawable extends Drawable {
     public static final int OVAL = 1;
     public enum Orientation { LEFT_RIGHT, TOP_BOTTOM }
     private final State state = new State();
+    private int right;
     public GradientDrawable() {}
-    public GradientDrawable(Orientation orientation, int[] colors) {}
+    public GradientDrawable(Orientation orientation, int[] colors) { fillColor = colors[0]; right = colors[colors.length - 1]; }
     public void setShape(int shape) {}
     public int fillColor;
     public void setColor(int argb) { fillColor = argb; }
     public void setCornerRadius(float radius) {}
     public void setStroke(int width, int color) {}
     public void setSize(int width, int height) {}
-    @Override public void draw(Canvas canvas) { canvas.drawOps++; }
+    @Override public void draw(Canvas canvas) {
+        canvas.drawOps++;
+        Rect at = getBounds();
+        canvas.face(at.left, at.top, at.right, at.bottom, fillColor);
+        if (right != 0) canvas.face((at.left + at.right) / 2f, at.top, at.right, at.bottom, right);
+    }
     @Override public void setAlpha(int alpha) {}
     @Override public void setColorFilter(ColorFilter cf) {}
     @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
@@ -331,6 +436,11 @@ public class GradientDrawable extends Drawable {
         @Override public Drawable newDrawable(Resources res) { return new GradientDrawable(); }
         @Override public int getChangingConfigurations() { return 0; }
     }
+}
+""",
+    "android/graphics/drawable/ColorDrawable.java": """package android.graphics.drawable;
+public class ColorDrawable extends GradientDrawable {
+    public ColorDrawable(int color) { setColor(color); }
 }
 """,
     "android/graphics/drawable/LayerDrawable.java": """package android.graphics.drawable;
@@ -439,7 +549,7 @@ public class StateListDrawable extends Drawable {
         }
         return -1;
     }
-    private static boolean stateSetMatches(int[] spec, int[] stateSet) {
+    public static boolean stateSetMatches(int[] spec, int[] stateSet) {
         if (spec == null || spec.length == 0) return true;
         for (int i = 0; i < spec.length; i++) {
             int req = spec[i];
@@ -510,10 +620,11 @@ public interface TextWatcher {
     "android/text/SpannableStringBuilder.java": """package android.text;
 public class SpannableStringBuilder implements Spanned, Editable {
     private final StringBuilder sb = new StringBuilder();
+    public final java.util.List<Object> spans = new java.util.ArrayList<Object>();
     public SpannableStringBuilder() {}
     public SpannableStringBuilder(CharSequence text) { if (text != null) sb.append(text); }
     public SpannableStringBuilder append(CharSequence text) { if (text != null) sb.append(text); return this; }
-    public void setSpan(Object what, int start, int end, int flags) {}
+    public void setSpan(Object what, int start, int end, int flags) { spans.add(what); }
     @Override public int length() { return sb.length(); }
     @Override public char charAt(int index) { return sb.charAt(index); }
     @Override public CharSequence subSequence(int start, int end) { return sb.subSequence(start, end); }
@@ -636,7 +747,7 @@ public class View {
     public Context getContext() { return context; }
     public void setBackground(Drawable bg) { this.background = bg; }
     public Drawable getBackground() { return background; }
-    public void setBackgroundColor(int color) {}
+    public void setBackgroundColor(int color) { setBackground(new android.graphics.drawable.ColorDrawable(color)); }
     public void setVisibility(int v) { this.visibility = v; }
     public int getVisibility() { return visibility; }
     public void setEnabled(boolean e) { this.enabled = e; }
@@ -737,7 +848,7 @@ public class ViewGroup extends View implements ViewParent {
     }
     public void removeAllViews() { children.clear(); }
     public int getChildCount() { return children.size(); }
-    public View getChildAt(int idx) { return children.get(idx); }
+    public View getChildAt(int idx) { return idx < 0 || idx >= children.size() ? null : children.get(idx); }
     public boolean requestChildRectangleOnScreen(View child, Rect rectangle, boolean immediate) { return false; }
     @Override public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {}
 }
@@ -818,8 +929,15 @@ public class TextView extends View {
     public CharSequence getText() { return text; }
     public void setTextSize(float size) { setTextSize(2, size); }
     public void setTextSize(int unit, float size) { paint.setTextSize(size); }
-    public void setTextColor(int color) {}
-    public void setTextColor(ColorStateList colors) {}
+    /** 앱이 정하지 않은 글자색. 차량의 프레임워크가 정하므로 어떤 색인지 알 수 없다. */
+    public static final int UNSET = 0xff808080;
+    private ColorStateList colors = ColorStateList.valueOf(UNSET);
+    public void setTextColor(int color) { colors = ColorStateList.valueOf(color); }
+    public void setTextColor(ColorStateList colors) { this.colors = colors; }
+    public ColorStateList getTextColors() { return colors; }
+    public int getCurrentTextColor() {
+        return colors.getColorForState(isEnabled() ? new int[] {android.R.attr.state_enabled} : new int[0], 0);
+    }
     public void setTypeface(Typeface tf) {}
     public void setTypeface(Typeface tf, int style) {}
     public void setGravity(int gravity) {}
@@ -858,9 +976,62 @@ public class Button extends TextView {
     public Button(Context context) { super(context); }
 }
 """,
+    "android/widget/ListAdapter.java": """package android.widget;
+import android.view.View;
+import android.view.ViewGroup;
+public interface ListAdapter {
+    int getCount();
+    Object getItem(int position);
+    View getView(int position, View used, ViewGroup list);
+}
+""",
+    "android/widget/ArrayAdapter.java": """package android.widget;
+import android.content.Context;
+import android.view.View;
+import android.view.ViewGroup;
+public class ArrayAdapter<T> implements ListAdapter {
+    private final Context context;
+    private final T[] items;
+    public ArrayAdapter(Context context, int resource, T[] items) { this.context = context; this.items = items; }
+    @Override public int getCount() { return items.length; }
+    @Override public T getItem(int position) { return items[position]; }
+    @Override public View getView(int position, View used, ViewGroup list) {
+        TextView row = new TextView(context);
+        row.setText(String.valueOf(items[position]));
+        return row;
+    }
+}
+""",
+    "android/widget/ListView.java": """package android.widget;
+import android.content.Context;
+import android.graphics.drawable.Drawable;
+import android.view.View;
+import android.view.ViewGroup;
+public class ListView extends ViewGroup {
+    private ListAdapter adapter;
+    public Drawable selector, divider;
+    public ListView(Context context) { super(context); }
+    public void setAdapter(ListAdapter adapter) { this.adapter = adapter; invalidateViews(); }
+    public void setSelector(Drawable selector) { this.selector = selector; }
+    public void setDivider(Drawable divider) { this.divider = divider; }
+    public void setDividerHeight(int height) {}
+    /** 보이는 줄을 같은 뷰로 다시 채운다. */
+    public void invalidateViews() {
+        View[] used = new View[adapter.getCount()];
+        for (int i = 0; i < getChildCount(); i++) used[i] = getChildAt(i);
+        removeAllViews();
+        for (int i = 0; i < used.length; i++) addView(adapter.getView(i, used[i], this));
+    }
+}
+""",
     "android/app/AlertDialog.java": """package android.app;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.graphics.drawable.ColorDrawable;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ListView;
 public class AlertDialog {
     public static final int THEME_HOLO_LIGHT = 3, THEME_HOLO_DARK = 2;
     public int theme;
@@ -872,7 +1043,58 @@ public class AlertDialog {
     public CharSequence[] items;
     public DialogInterface.OnClickListener select;
     public CharSequence title, message;
-    public DialogInterface.OnClickListener positive;
+    public DialogInterface.OnClickListener neutral, positive, negative;
+    public CharSequence positiveText, negativeText, neutralText;
+    public void setMessage(CharSequence value) { message = value; body.setText(value); }
+    public android.widget.TextView body;
+    public LinearLayout frame;
+    public ListView list;
+    private Button yes, no, other;
+    /** 구성이 다른 창. 쓰지 않는 버튼은 null이고 내용 뷰는 outer가 바꾼다. KitKat은 쓰지 않는 버튼도 숨긴 채 돌려준다. */
+    public static boolean fewer;
+    public static java.util.function.UnaryOperator<View> outer = frame -> frame;
+    // KitKat은 내용이 없는 창에서 이 뷰를 뺀다.
+    public View findViewById(int id) {
+        return id == android.R.id.content ? outer.apply(frame) : id == android.R.id.message && message != null ? body : null;
+    }
+    public ListView getListView() { return list; }
+    public Button getButton(int which) {
+        Button button = which == DialogInterface.BUTTON_POSITIVE ? yes : which == DialogInterface.BUTTON_NEGATIVE ? no : other;
+        return fewer && button.getVisibility() == View.GONE ? null : button;
+    }
+    /** KitKat의 alert_dialog_holo. 창은 투명하고 이름 없는 판이 저마다 배경을 가진다. */
+    private void build(Context ctx, View heading, android.widget.ListAdapter rows) {
+        LinearLayout panels = new LinearLayout(ctx);
+        frame = new LinearLayout(ctx);
+        frame.addView(panels);
+        if (heading != null) panel(panels, ctx).addView(heading);
+        if (rows != null) {
+            list = new ListView(ctx);
+            list.setAdapter(rows);
+            panel(panels, ctx).addView(list);
+        } else if (message != null) {
+            body.setText(message);
+            panel(panels, ctx).addView(body);
+        }
+        if (content != null) panel(panels, ctx).addView(content);
+        LinearLayout foot = panel(panels, ctx);
+        no = button(foot, ctx, negativeText);
+        other = button(foot, ctx, neutralText);
+        yes = button(foot, ctx, positiveText);
+    }
+    private LinearLayout panel(LinearLayout panels, Context ctx) {
+        LinearLayout panel = new LinearLayout(ctx);
+        panel.setBackground(new ColorDrawable(theme == THEME_HOLO_LIGHT ? 0xfff3f3f3 : 0xff282828));
+        panels.addView(panel);
+        return panel;
+    }
+    private static Button button(LinearLayout foot, Context ctx, CharSequence label) {
+        Button button = new Button(ctx);
+        button.setText(label);
+        button.setVisibility(label == null ? View.GONE : View.VISIBLE);
+        foot.addView(button);
+        return button;
+    }
     private DialogInterface.OnDismissListener dismissListener;
     public boolean outside = true;
     public void setCanceledOnTouchOutside(boolean value) { outside = value; }
@@ -884,22 +1106,39 @@ public class AlertDialog {
     }
     public static class Builder {
         final AlertDialog dialog = new AlertDialog();
-        public Builder(Context ctx) {}
-        public Builder(Context ctx, int theme) { dialog.theme = theme; }
+        private final Context ctx;
+        private View heading;
+        private android.widget.ListAdapter rows;
+        public Builder(Context ctx) { this.ctx = ctx; dialog.body = new android.widget.TextView(ctx); }
+        public Builder(Context ctx, int theme) { this(ctx); dialog.theme = theme; }
         public Builder setTitle(CharSequence title) { dialog.title = title; return this; }
         public Builder setCustomTitle(android.view.View title) {
             dialog.title = ((android.widget.TextView) title).getText();
+            heading = title;
             return this;
         }
         public Builder setMessage(CharSequence msg) { dialog.message = msg; return this; }
         public Builder setItems(CharSequence[] items, DialogInterface.OnClickListener l) {
-            dialog.items = items; dialog.select = l; return this;
+            return setAdapter(new android.widget.ArrayAdapter<CharSequence>(ctx, 0, items), l);
+        }
+        public Builder setAdapter(android.widget.ListAdapter adapter, DialogInterface.OnClickListener l) {
+            dialog.items = new CharSequence[adapter.getCount()];
+            for (int i = 0; i < dialog.items.length; i++) dialog.items[i] = (CharSequence) adapter.getItem(i);
+            rows = adapter;
+            dialog.select = l;
+            return this;
         }
         public Builder setView(android.view.View v) { dialog.content = v; return this; }
-        public Builder setNegativeButton(CharSequence text, DialogInterface.OnClickListener l) { return this; }
-        public Builder setPositiveButton(CharSequence text, DialogInterface.OnClickListener l) { dialog.positive = l; return this; }
-        public Builder setNeutralButton(CharSequence text, DialogInterface.OnClickListener l) { return this; }
-        public AlertDialog show() { shown++; last = dialog; return dialog; }
+        public Builder setNegativeButton(CharSequence text, DialogInterface.OnClickListener l) {
+            dialog.negativeText = text; dialog.negative = l; return this;
+        }
+        public Builder setPositiveButton(CharSequence text, DialogInterface.OnClickListener l) {
+            dialog.positiveText = text; dialog.positive = l; return this;
+        }
+        public Builder setNeutralButton(CharSequence text, DialogInterface.OnClickListener l) {
+            dialog.neutralText = text; dialog.neutral = l; return this;
+        }
+        public AlertDialog show() { shown++; last = dialog; dialog.build(ctx, heading, rows); return dialog; }
     }
 }
 """,
@@ -1168,7 +1407,7 @@ public final class KitKatDrawableHarnessTest {
         int[] code = {0};
         Bridge bridge = new Bridge(action -> {
             requests.add(action);
-            if ("ui-state".equals(action)) return response("build=danpung-1.0.3-r4\njob=none\ndev_mode=" + (dev ? 1 : 0));
+            if ("ui-state".equals(action)) return response("build=danpung-1.0.4-r0\njob=none\ndev_mode=" + (dev ? 1 : 0));
             if ("diag conn".equals(action)) return response("out=이전 연결 결과");
             if ("diag wifi".equals(action)) return response(reply[0], code[0]);
             throw new AssertionError(action);
@@ -1250,7 +1489,7 @@ public final class KitKatDrawableHarnessTest {
         check("AA temporary retry", next.aaClimateStateLine().contains("3분") && next.aaClimateStateLine().contains("반복")
                 && paused.on("aa_climate") && paused.aaDpi() == 160 && !paused.hasLiveAaClimateSession()
                 && paused.aaClimateStateLine().contains("이번 연결만") && paused.ccLayoutLiveLine(true).contains("다음 연결"));
-        StatusModel missing = StatusModel.parse("build=danpung-1.0.3-r4\njob=none\nwifi_notice=missing\n");
+        StatusModel missing = StatusModel.parse("build=danpung-1.0.4-r0\njob=none\nwifi_notice=missing\n");
         statusReply.invoke(act, "ui-state", 0, missing);
         statusReply.invoke(act, "ui-state", 0, missing);
         android.app.AlertDialog notice = android.app.AlertDialog.last;
@@ -1270,7 +1509,7 @@ public final class KitKatDrawableHarnessTest {
         notice.positive.onClick(null, 0);
         Handler.deliverReply();
         check("안내에서 최신 수신 정책 조회", output.getText().toString().contains("AA 예외 적용 · CP 기본 허용"));
-        statusReply.invoke(act, "ui-state", 0, StatusModel.parse("build=danpung-1.0.3-r4\njob=none\n"));
+        statusReply.invoke(act, "ui-state", 0, StatusModel.parse("build=danpung-1.0.4-r0\njob=none\n"));
         check("장치 복귀 후 알림 제거", notice.dismissed);
         act.onPause();
         statusReply.invoke(act, "ui-state", 0, missing);
@@ -1374,7 +1613,7 @@ public final class KitKatDrawableHarnessTest {
         check("Korean by locale", findTextContaining(a.rootView, "진단") != null);
         Method statusReply = MainActivity.class.getDeclaredMethod("handle", String.class, int.class, StatusModel.class);
         statusReply.setAccessible(true);
-        statusReply.invoke(a, "ui-state", 0, StatusModel.parse("build=danpung-1.0.3-r4\njob=none\n"
+        statusReply.invoke(a, "ui-state", 0, StatusModel.parse("build=danpung-1.0.4-r0\njob=none\n"
                 + "dev_mode=1\naa_version=6.1\naa_climate=on\naa_dpi=216\ncp_climate=on\ncp_theme=on\n"
                 + "cp_stability=on\naa_climate_state=active\ncpcc_detected=255\n"));
         Button ko = findButtonContaining(a.rootView, "KO");
@@ -1753,7 +1992,6 @@ class ManagerKitKatDrawablesTest(unittest.TestCase):
         build = runpy.run_path(str(MANAGER_APP.parent / "build.py"))
         check = build["check_version"]
         release = build["RELEASE"]
-        self.assertEqual((release["versionCode"], release["versionName"]), (80, "1.0.3-r4"))
         check(MANAGER_APP, release)
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory)
@@ -1800,13 +2038,6 @@ class ManagerKitKatDrawablesTest(unittest.TestCase):
             "private Button centeredIconButton(", 1)[0]
         self.assertIn("private boolean initialized;", centered_block)
         self.assertNotIn("onMeasure(", centered_block)
-
-        manifest = (MANAGER_APP / "AndroidManifest.xml").read_text(encoding="utf-8")
-        self.assertIn('android:versionCode="80"', manifest)
-        about = (MANAGER_SRC / "About.java").read_text(encoding="utf-8")
-        self.assertIn("VERSION_CODE = 80;", about)
-        self.assertIn('VERSION = "1.0.3-r4";', about)
-        self.assertIn('android:versionName="1.0.3-r4"', manifest)
 
     def test_kitkat_drawable_contract_and_main_activity_walk(self) -> None:
         with tempfile.TemporaryDirectory(prefix="danpung-kitkat-drawables-") as td:

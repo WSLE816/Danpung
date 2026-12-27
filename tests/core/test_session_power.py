@@ -21,16 +21,38 @@ public class AutoPower {
             DanpungAutoProjection.onGpmStatus(f.a, 6);
             if (projected == 1) DanpungAutoProjection.onVideoFocusMode(f.a, 1);
             power(2);
+            HostAutoProjectionTest.logging = true;
+            HostAutoProjectionTest.ROWS.clear();
             DanpungAutoProjection.onGpmStatus(f.a, 6);
             for (long delay : new long[]{0, 350, 800, 1600}) if (f.tasks.containsKey(delay)) f.fire(delay);
             if (f.enters + f.requests + f.cancels + f.handoffs + f.plays != 0)
                 throw new AssertionError("stale AA entry=" + f.enters + " focus=" + f.requests + " play=" + f.plays);
+            if (HostAutoProjectionTest.ROWS.size() != 1 || !HostAutoProjectionTest.ROWS.get(0).contains(" res=6 step=0 "))
+                throw new AssertionError("no record of the ignition change " + HostAutoProjectionTest.ROWS);
+            HostAutoProjectionTest.logging = false;
             DanpungAutoProjection.onGpmStatus(f.a, 1);
             DanpungAutoProjection.onGpmStatus(f.a, 6);
             f.fire(350);
             f.fire(1600);
             if (f.enters != 1 || f.plays != 1) throw new AssertionError("fresh AA");
         }
+    }
+"""
+HUB = """package kr.danpung;
+import java.nio.file.*;
+public class AutoPower {
+    public static void main(String[] args) throws Exception {
+        power(7);
+        HostAutoProjectionTest.logging = true;
+        HostAutoProjectionTest.Fake f = new HostAutoProjectionTest.Fake();
+        DanpungAutoProjection.onGpmStatus(f.a, 6);
+        double up = Double.parseDouble(new String(Files.readAllBytes(Paths.get("/proc/uptime")), "US-ASCII").split(" ")[0]);
+        Files.write(Paths.get(System.getenv("DANPUNG_HUB_HOST_MOCK")).resolve("sys.danpung.hub"),
+                ("1;1;1;1;1;1;" + ((long) (up * 1000) + 9000)).getBytes("US-ASCII"));
+        f.fire(1600);
+        if (f.requests + f.cancels + f.handoffs + f.plays != 0) throw new AssertionError("AA played during a CarPlay handover");
+        if (HostAutoProjectionTest.ROWS.size() != 1 || !HostAutoProjectionTest.ROWS.get(0).contains(" res=6 step=0 "))
+            throw new AssertionError("no record of the handover " + HostAutoProjectionTest.ROWS);
     }
 """
 CP = """package com.ev6.cpwl;
@@ -79,10 +101,10 @@ def compile_case(base, role):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text, encoding="utf-8", newline="\n")
         return file
-    if role == "aa":
+    if role in ("aa", "hub"):
         files = build.lane_host_sources(stubs_only=True) + [
             build.SRC / "kr-lanes/DanpungAutoProjection.java", ROOT / "tests/core/HostAutoProjectionTest.java",
-            write("AutoPower.java", AA + POWER)]
+            write("AutoPower.java", (AA if role == "aa" else HUB) + POWER)]
         name = "kr.danpung.AutoPower"
     else:
         files = [cp.WIRELESS_SRC, cp.OWNER_SRC, cp.DELETE_SRC, write("OwnerRegressionSuite.java", cp.TEST_MAIN_JAVA),
@@ -96,7 +118,8 @@ def compile_case(base, role):
 class AutoSessionPower(unittest.TestCase):
     def test_wireless_work_must_not_cross_power_cycles(self):
         build.ensure_wireless_host()
-        for role in ("aa", "cp"):
+        # The host stand-in for the hub grant needs CLOCK_BOOTTIME.
+        for role in ("aa", "cp", "hub") if sys.platform.startswith("linux") else ("aa", "cp"):
             with self.subTest(role=role), tempfile.TemporaryDirectory() as temp:
                 name, classes = compile_case(Path(temp), role)
                 subprocess.run([build.jdk("java"), "-Xverify:all", "-cp", str(classes), name],

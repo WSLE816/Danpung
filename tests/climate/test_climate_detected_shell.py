@@ -165,10 +165,12 @@ class ClimateDetectedShellTest(unittest.TestCase):
         uninstall_rs = (DCORE_SRC / "hooks/uninstall.rs").read_text(encoding="utf-8")
 
         # 1. EQUIPMENT_MASK (4166736 / 0x3f9450), 512-byte upper bound, and v=1 vs v=2 masking
+        layout_rs = (ROOT / "src/d-native/crates/d-climate-wire/src/cp_layout.rs").read_text(encoding="utf-8")
         self.assertIn(
-            "const EQUIPMENT: u32 = (1 << 4) | (1 << 6) | (1 << 10) | (1 << 12) | (127 << 15);",
-            cache_rs,
+            "pub const EQUIPMENT: u32 = (1 << 4) | (1 << 6) | (1 << 10) | (1 << 12) | (127 << 15);",
+            layout_rs,
         )
+        self.assertIn("use d_climate_wire::cp_layout::{ALL, EQUIPMENT};", cache_rs)
         self.assertIn("text.len() > 512", cache_rs)
         self.assertIn('matches!(version, "1" | "2")', cache_rs)
         self.assertIn("& EQUIPMENT;", cache_rs)
@@ -222,8 +224,9 @@ class ClimateDetectedShellTest(unittest.TestCase):
         preun_match = re.search(r"pub\(super\) fn preun\(explicit_update: bool\) -> io::Result<\(\)> \{(.*?)\n\}", uninstall_rs, re.S)
         self.assertIsNotNone(preun_match, "preun() not found in hooks/uninstall.rs")
         preun_body = preun_match.group(1)
+        guard = preun_body.index("if explicit_update || updating()? {")
         self.assertLess(
-            preun_body.index("if update {"),
+            preun_body.index("return Ok(());", guard),
             preun_body.index("remove_runtime()?"),
             "preun() must return early on --update before calling remove_runtime()",
         )

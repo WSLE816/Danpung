@@ -156,6 +156,11 @@ final class MapleSliderView extends View {
         return v * density;
     }
 
+    /** A faded label is unreadable on the light track, so a disabled slider uses the disabled text colour by day. */
+    private static int cue(int color, int scale) {
+        return DanpungColors.light && scale < 0xff ? DanpungColors.TEXT_DIM : withScale(color, scale);
+    }
+
     private static int withScale(int color, int scale) {
         if (scale >= 0xff) return color;
         int a = (((color >>> 24) & 0xff) * scale) / 255;
@@ -440,11 +445,11 @@ final class MapleSliderView extends View {
                 heatIcon.draw(canvas);
             }
             text.setTextAlign(Paint.Align.LEFT);
-            text.setColor(withScale(DanpungColors.MAPLE, alphaScale));
+            text.setColor(cue(DanpungColors.MAPLE, alphaScale));
             canvas.drawText(t("열선", "Heat"), dp(15f), textBaseline, text);
 
             text.setTextAlign(Paint.Align.RIGHT);
-            text.setColor(withScale(DanpungColors.SKY, alphaScale));
+            text.setColor(cue(DanpungColors.SKY, alphaScale));
             canvas.drawText(t("통풍", "Cool"), w - dp(15f), textBaseline, text);
             if (coolIcon != null) {
                 int ix = Math.round(w - dp(1f) - iconSize);
@@ -454,9 +459,9 @@ final class MapleSliderView extends View {
             }
         } else {
             text.setTextAlign(Paint.Align.CENTER);
-            text.setColor(withScale(DanpungColors.MAPLE, alphaScale));
+            text.setColor(cue(DanpungColors.MAPLE, alphaScale));
             canvas.drawText(t("열선", "Heat"), (l - dp(4f)) * 0.5f, textBaseline, text);
-            text.setColor(withScale(DanpungColors.SKY, alphaScale));
+            text.setColor(cue(DanpungColors.SKY, alphaScale));
             canvas.drawText(t("통풍", "Cool"), r + dp(4f) + (w - r - dp(4f)) * 0.5f, textBaseline, text);
         }
     }

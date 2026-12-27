@@ -3,7 +3,6 @@
 슬롯·외부 표 판정 대칭을 양쪽에서 확인한다."""
 import hashlib
 import os
-import platform
 import re
 import shutil
 import subprocess
@@ -15,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import package_format as fmt  # noqa: E402
+import test_kit  # noqa: E402
 
 NATIVE = ROOT / "src/kr-livepatch/native"
 SOURCE = NATIVE / "lp_manifest.rs"
@@ -98,54 +98,19 @@ def rust_host_crate(directory, native=NATIVE):
     return root
 
 
-def find_zig():
-    """Linux 호스트에 시스템 cc가 없을 때 링크에 쓸 zig 실행 파일을 PATH 및 ~/.cache/danpung/zig에서 찾는다."""
-    found = shutil.which("zig")
-    if found:
-        return Path(found)
-    zig_root = Path.home() / ".cache" / "danpung" / "zig"
-    if zig_root.is_dir():
-        for path in sorted(zig_root.glob("*/zig"), reverse=True):
-            if path.is_file() and os.access(path, os.X_OK):
-                return path
-    return None
-
-
 def run_rust_tests(native=NATIVE):
-    """cargo test 결과 (returncode, 출력). cargo나 호스트 링커가 없으면 None."""
+    """Rust 시험의 (returncode, 출력). Windows에서 cargo나 링커가 없으면 None. Linux에서는 시험 묶음의 실행 파일을 쓴다."""
+    if test_kit.using():
+        proc = subprocess.run([test_kit.program("bin/lp_manifest"), "--test-threads=1"], capture_output=True, text=True,
+                              timeout=600)
+        return proc.returncode, proc.stdout + proc.stderr
     cargo = find_cargo()
     if cargo is None:
         return None
     with tempfile.TemporaryDirectory(prefix="dp-lp-manifest-") as directory:
         crate = rust_host_crate(directory, native)
-        path_entries = [str(cargo.parent)]
-        env = dict(
-            os.environ,
-            CARGO_TARGET_DIR=str(Path(tempfile.gettempdir()) / "dp-lp-manifest-host-target"),
-        )
-        if platform.system() == "Linux" and not shutil.which("cc"):
-            zig = find_zig()
-            if zig is not None:
-                host_bin = Path(directory) / "host-bin"
-                host_bin.mkdir()
-                linker = host_bin / "cc"
-                linker.write_text(
-                    '#!/bin/sh\nexec "$DANPUNG_HOST_ZIG" cc -target "$DANPUNG_HOST_TARGET" "$@"\n',
-                    encoding="ascii",
-                    newline="\n",
-                )
-                linker.chmod(0o755)
-                path_entries.append(str(host_bin))
-                env["DANPUNG_HOST_ZIG"] = str(zig)
-                env["DANPUNG_HOST_TARGET"] = platform.machine() + "-linux-gnu.2.31"
-                zig_global = Path.home() / ".cache" / "danpung" / "zig" / "global"
-                if zig_global.is_dir():
-                    env.setdefault("ZIG_GLOBAL_CACHE_DIR", str(zig_global))
-                env.setdefault("ZIG_LOCAL_CACHE_DIR", str(Path(directory) / "zig-local"))
-        old_path = os.environ.get("PATH", "")
-        if old_path:
-            path_entries.append(old_path)
-        env["PATH"] = os.pathsep.join(path_entries)
+        env = dict(os.environ, CARGO_TARGET_DIR=str(Path(tempfile.gettempdir()) / "dp-lp-manifest-host-target"),
+                   PATH=os.pathsep.join(filter(None, (str(cargo.parent), os.environ.get("PATH")))))
         rustc = cargo.with_name("rustc.exe" if os.name == "nt" else "rustc")
         if rustc.is_file() and os.access(rustc, os.X_OK):
             env.setdefault("RUSTC", str(rustc))

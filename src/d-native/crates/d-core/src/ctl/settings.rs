@@ -17,7 +17,7 @@ mod nav;
 pub(super) use nav::summary as guidance_summary;
 mod state;
 mod transaction;
-pub(super) use state::{aa_pause_next, climate_summary, demo_guard, ui};
+pub(super) use state::{aa_pause_next, climate_source, climate_summary, demo_guard, ui};
 pub(super) const RECONCILE: i32 = 76;
 pub(super) const CP_VIEW: &str = "sys.danpung.cpview";
 
@@ -359,6 +359,20 @@ pub(super) fn recover_ui() {
             let _ = transaction::recover();
         }
     }
+}
+/// 끝나지 않은 변경이나 복구가 남아 있다. 이전 버전은 이 기록을 이어서 처리하지 못한다.
+pub(super) fn unfinished() -> bool {
+    exists(&control(journal::JOURNAL)) || nav::pending() || backup::pending()
+}
+/// 이전 버전은 모르는 설정을 지우므로 바꾸기 전의 설정을 한 벌 남긴다. 관리 앱을 지워도 남는다.
+/// 이 이름은 1.0.0-r4부터 모든 버전의 제거 절차가 함께 지운다.
+pub(super) fn keep_before_downgrade() -> io::Result<()> {
+    let conf = control(CONF);
+    if !exists(&conf) {
+        return Ok(());
+    }
+    let text = super::read_app_record(&conf, 16384).ok_or_else(invalid)?;
+    atomic(&control("settings.txn.tmp.kept"), text.as_bytes(), 0o600)
 }
 pub(super) fn precheck(a: &[&str]) -> Option<i32> {
     match a {

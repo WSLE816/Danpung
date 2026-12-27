@@ -5,6 +5,7 @@ import android.os.SystemProperties;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import kr.danpung.dnative.DAaBridge;
+import kr.danpung.dnative.DLanesBridge;
 
 /** GPM only. Capture the last confirmed step before INACTIVE resets the route. */
 final class DanpungArrival {
@@ -25,18 +26,19 @@ final class DanpungArrival {
 
     // Only an actual final step can be continued. The total often trails the
     // step by a sample, so use the larger raw distance as the crossing target.
-    private static int distance(DanpungNav.Snapshot s, long now) {
-        if (s == null || !s.fresh || !s.positionFresh || s.position == null || s.steps.size() != 1
-                || s.destinations.size() > 1 || s.position.destinationEstimates.size() > 1
-                || s.position.distance == null || !s.position.distance.hasRawMeters
-                || now < s.positionAt || now - s.positionAt > 2500L
-                || s.currentDistance < 0 || s.currentDistance > 60
-                || DanpungAaRoute.family(s.steps.get(0).type()) != DanpungRouteFilter.DESTINATION) return -1;
-        if (s.position.destinationEstimates.isEmpty()) return s.currentDistance;
-        DanpungNav.Distance total = s.position.destinationEstimates.get(0).distance;
-        if (total == null) return s.currentDistance;
-        if (!total.hasRawMeters || total.meters < 0 || total.meters > 60) return -1;
-        return Math.max(s.currentDistance, total.meters);
+    private static int[] capture(DanpungAaRoute route, DanpungNav.Snapshot s, int side, long now) {
+        DanpungNav.Snapshot last = route.confirmed;
+        if (s == null || last == null || s.position == null || s.steps.isEmpty()) return null;
+        int n = s.position.destinationEstimates.size();
+        DanpungNav.Distance total = n == 0 ? null : s.position.destinationEstimates.get(0).distance;
+        int flags = (s.fresh ? 1 : 0) | (s.positionFresh ? 2 : 0)
+                | (s.position.distance != null && s.position.distance.hasRawMeters ? 4 : 0)
+                | (s.routeEpoch == last.routeEpoch ? 8 : 0) | (s.stepGeneration == last.stepGeneration ? 16 : 0)
+                | (route.readyAt == s.positionAt ? 32 : 0);
+        int[] input = {flags, s.steps.get(0).type(), s.steps.size(), s.destinations.size(), n,
+                s.currentDistance, total == null ? -1 : total.hasRawMeters && total.meters >= 0 ? total.meters : -2,
+                side, last.currentDistance, DanpungTurn.emittedMeters, (int)last.positionAt, (int)(last.positionAt >> 32)};
+        return DLanesBridge.guidance(46, input, now, s.positionAt) == 1 ? input : null;
     }
 
     static void state(int status) {
@@ -49,29 +51,17 @@ final class DanpungArrival {
     static void prepare(Object receiver, DanpungAaRoute route, DanpungNav.Snapshot current, int side, long now) {
         if (rerouting || owner != null || held != null || published || route == null || route.pending()) return;
         if (!enabled()) return;
-        int meters = distance(current, now);
-        DanpungNav.Snapshot last = route.confirmed;
-        if (meters < 0 || last == null
-                || current.routeEpoch != last.routeEpoch || current.stepGeneration != last.stepGeneration
-                || current.positionAt < last.positionAt) return;
-        // INACTIVE can beat the UI thread by one position callback. Retain
-        // only a recently confirmed destination, with a newer accepted raw
-        // distance on that same step. An uncertain Binder write resets last.
-        if (current.positionAt != last.positionAt || current.currentDistance != last.currentDistance) {
-            if (route.readyAt != current.positionAt || current.positionAt == last.positionAt
-                    || current.currentDistance != DanpungTurn.emittedMeters
-                    || last.currentDistance < current.currentDistance || last.currentDistance > 60
-                    || now - last.positionAt > 2500L) return;
-        }
+        int[] decision = capture(route, current, side, now);
+        if (decision == null) return;
         int gen = DanpungMapTheme.generation();
         String token = DanpungMainOwner.activeToken(1);
         if (gen < 0 || token == null) return;
         owner = new WeakReference<Object>(receiver);
         at = now;
         cycle = gen;
-        remaining = meters;
+        remaining = decision[5];
         displayed = current.currentDistance;
-        symbol = side == 2 ? 113 : side == 1 ? 114 : 112;
+        symbol = decision[7];
         speed = DanpungStandard.speedNow(now);
         receipt = token;
     }
@@ -171,8 +161,8 @@ final class DanpungArrival {
             try {
                 if (DanpungLog.developer()) DanpungLane.note("aa", "arrival v=2 stage=" + stage
                         + " elapsed=" + (DanpungGuide.now() - requested) + " target=" + meters
-                        + " travelled=" + progress / 3600L + " kmh=" + observedSpeed
-                        + " stop_ms=" + stoppedMs + " parked=" + (parked ? 1 : 0) + " hud=" + hud);
+                        + " travelled=" + travelled() + " kmh=" + observedSpeed()
+                        + " stop_ms=" + stoppedMs() + " parked=" + parked() + " hud=" + hud);
             } catch (Throwable ignored) { }
         }
 
@@ -216,7 +206,7 @@ final class DanpungArrival {
             if (!owns()) return false;
             boolean hud = hudDistance(cluster, raw);
             if (DanpungLog.developer()) DanpungLane.note("aa", "arrival v=2 stage=6 elapsed=" + (now - requested)
-                    + " target=" + meters + " travelled=" + progress / 3600L + " kmh=" + observedSpeed
+                    + " target=" + meters + " travelled=" + travelled() + " kmh=" + observedSpeed()
                     + " step=" + display + " left=" + raw + " main=" + distance + " hud=" + (hud ? 1 : 0));
             return true;
         }
@@ -244,9 +234,8 @@ final class DanpungArrival {
                             else if (!done && approaching(now) && DanpungGuide.post(this, 100L) && countdown(now)) return;
                         }
                         if (shown >= 0) {
-                            long elapsed = DanpungGuide.now() - shown;
-                            if (elapsed >= 0 && elapsed < SHOW_MS
-                                    && DanpungGuide.post(this, Math.min(100L, SHOW_MS - elapsed))) return;
+                            int delay = shownDelay(DanpungGuide.now());
+                            if (delay > 0 && DanpungGuide.post(this, delay)) return;
                         }
                     }
                 } catch (Throwable unavailable) { trace(4, 0); }

@@ -8,9 +8,10 @@ mod pattern;
 mod platform;
 mod settings;
 mod state;
+mod update;
 
 use crate::path;
-pub(crate) use actions::install_dev;
+pub(crate) use actions::{across_update, erase_after_update, install_dev};
 use d_common::contract_generated::d_modules::TOGGLEABLE;
 pub(crate) use jobs::{identity, live, owned};
 pub(crate) use platform::{boot, dev_on, tier, up_raw};
@@ -20,6 +21,7 @@ pub(crate) use settings::{
     restore_guidance, with_install_lock,
 };
 pub(crate) use state::segment_has_raw;
+pub(crate) use update::remove_left as remove_update_copy;
 pub(crate) fn install_vehicle(product: &str, native: bool) -> (String, &'static str) {
     let model = model();
     let tier = platform::tier_for(product, &model, native);
@@ -214,6 +216,7 @@ pub fn run(args: &[String]) -> i32 {
                 && number(result, 0, 3)
                 && (age.is_empty() || matches!(age, [seconds] if number(seconds, 0, 9999))) => (),
         ["d-set", m, "on" | "off"] if TOGGLEABLE.contains(m) => (),
+        ["update", version, sum] if update::valid(version, sum) => (),
         ["mark", n, age @ ..] if age.len() <= 1 => {
             if !number(n, 1, 5) || age.first().is_some_and(|s| !number(s, 0, 9999)) {
                 return refuse("알 수 없는 표시입니다.");
@@ -257,7 +260,8 @@ pub fn run(args: &[String]) -> i32 {
         return refuse("알 수 없는 동작입니다.");
     };
     if action != "stop-for-uninstall" {
-        if tier() == "unsupported" {
+        // update는 같은 거절을 앱이 읽는 낱말(compat)로 답한다.
+        if tier() == "unsupported" && action != "update" {
             return refuse("한국형(*.KOR.*) Gen5W 차량 전용입니다.");
         }
         if prop("sys.boot_completed") != "1" {
@@ -377,6 +381,7 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         ["start"] => jobs::start(),
+        ["update", version, sum] => update::run(version, sum),
         ["mark" | "pattern-note", ..] => state::mark(words),
         _ => {
             let rc = settings::run(args);

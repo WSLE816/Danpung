@@ -114,11 +114,10 @@ public final class PacketWalkthrough {
         check(s.currentDistance == -1, "new step must not inherit prior distance");
         System.out.printf("AA/changed-step  meters=%d%n",s.currentDistance);
 
-        // Android 객체 변환을 끝낸 정상적인 차선 항목 한 개를 Java 소비자에 전달한다.
-        // 네이티브 라이브러리, 차량 장치, 실사용자 데이터는 이 실습에 필요 없다.
+        // 차량 입력 대신 합성 항목을 DLanes에 전달한다. 결과의 앞 네 칸이 차선 한 줄이다.
         byte[] blob = bytes("000500010200060002000000060003ffa6");
-        int[] row = new int[4];
-        check(DanpungCpLaneSet.lane(blob, row, 0, new int[8]) == 0, "CP lane");
+        int[] row = new int[18];
+        check(kr.danpung.dnative.DLanesBridge.cpLaneRecord(blob, row) == 0, "CP lane");
         int[] status = {row[0]}, a = {row[1]}, b = {row[2]}, c = {row[3]};
         byte[] frame = DanpungCpLaneSet.frame(1, status, a, b, c);
         byte[] encoded = DanpungLane.encodeCp(frame, status, a, b, c);

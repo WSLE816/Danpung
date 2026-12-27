@@ -202,6 +202,9 @@ fn delay(event: i32, protocol: i32, age: i64) -> i32 {
 // No generation token is carried by a PP status. A displaced or reused identity
 // requires independent evidence. A ready callback cannot end a pending SPP on
 // the strength of a leftover database row. Status 5 here denotes ready only.
+// PP judges a report at the entry of the stock method, before slot and record
+// are stored. There (entry) the live session decides, and the caller has ruled
+// out another phone of this protocol. Elsewhere slot and record must agree too.
 fn corroborated(status: i32, facts: i32, record: i32, slot: i32) -> i32 {
     let active = |value| matches!(value, 2 | 3);
     let same = facts & 1 != 0;
@@ -210,9 +213,10 @@ fn corroborated(status: i32, facts: i32, record: i32, slot: i32) -> i32 {
     let ready = facts & 8 != 0;
     let requested = facts & 16 != 0;
     let spp = facts & 32 != 0;
+    let entry = facts & 64 != 0;
     i32::from(match status {
-        2 | 3 => same && active(slot) && active(record) && session && gpm,
-        0 | 1 | 4 => !session && (!same || !active(slot)) && matches!(record, 0 | 1 | 4),
+        2 | 3 => session && gpm && (entry || same && active(slot) && active(record)),
+        0 | 1 | 4 => !session,
         5 => ready && ((same && active(slot) && session && gpm) || (requested && spp)),
         _ => false,
     })
@@ -285,7 +289,7 @@ pub(crate) fn decide(op: i32, a: i32, b: i32, c: i32, d: i32, x: i64, y: i64) ->
                 a.saturating_add(1)
             }
         }
-        53 if (0..64).contains(&b) => corroborated(a, b, c, d),
+        53 if (0..128).contains(&b) => corroborated(a, b, c, d),
         // Selection history, owner SPP, and the live holder are all bounded.
         // a = peer in the current three taps, b = overlap, c = same SPP.
         54 if bit(a) && bit(b) && bit(c) && bit(d) => {
@@ -344,12 +348,21 @@ mod tests {
     }
     #[test]
     fn anonymous_callbacks_need_consistent_evidence() {
-        for bits in 0..64 {
-            assert_eq!(corroborated(3, bits, 3, 3), i32::from(bits & 7 == 7));
-            assert_eq!(corroborated(4, bits, 4, 0), i32::from(bits & 2 == 0));
-            assert_eq!(corroborated(4, bits, 3, 3), 0);
-            assert_eq!(corroborated(3, bits, 3, 0), 0);
+        for bits in 0..128 {
+            // Slot and record may still describe the state before this report.
+            for (record, slot) in [(0, 0), (4, 0), (3, 3)] {
+                assert_eq!(
+                    corroborated(4, bits, record, slot),
+                    i32::from(bits & 2 == 0)
+                );
+                let stored = bits & 1 != 0 && slot == 3 && record == 3;
+                assert_eq!(
+                    corroborated(3, bits, record, slot),
+                    i32::from(bits & 6 == 6 && (bits & 64 != 0 || stored))
+                );
+            }
         }
+        assert_eq!(decide(53, 3, 128, 3, 3, 0, 0), -1);
         assert_eq!(corroborated(5, 8, 0, 0), 0);
         assert_eq!(corroborated(5, 8 | 16 | 32, 0, 0), 1);
         assert_eq!(decide(59, 1, 0, 0, 0, 0, 0), 2);

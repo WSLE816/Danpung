@@ -19,9 +19,19 @@ pub(crate) struct Capture {
 /// Do not leave short-lived tools or Binder bridges behind after a forced stop.
 pub(crate) fn guard_parent(cmd: &mut Command) {
     let parent = std::process::id() as i32;
+    // climate/ 아래에 두면 빌드 번호가 바뀌어 다시 시작하기 전의 이전 앱을 거절하므로 여기서 확인한다.
+    let mixed = cmd.get_program().as_encoded_bytes().ends_with(b"/app_process")
+        && crate::service::replaced(cmd.get_args().any(|a| a == "--nice-name=DClimateBinder"));
     // SAFETY: the child only makes the two Linux calls needed to register
     // SIGKILL and recheck its parent. It never allocates, logs or takes locks.
-    unsafe { cmd.pre_exec(move || super::process::die_with_parent(parent)) };
+    unsafe {
+        cmd.pre_exec(move || {
+            if mixed {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            super::process::die_with_parent(parent)
+        })
+    };
 }
 
 pub(crate) fn capture(

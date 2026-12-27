@@ -229,12 +229,21 @@ static struct {
     {"nativeControlSession", "([I[II)[I", 0},
     {"nativeSinkCounts", "()J", 0},
     {"nativeRouteDelta", "(IIIIIIII)I", 0},
-    {"nativeNearTurn", "(IIIIII)I", 0}
+    {"nativeNearTurn", "(IIIIII)I", 0},
+    {"nativeControlChanges", "([I[IIIII[I)I", 0},
+    {"nativeControlRaw", "(II)I", 0},
+    {"nativeRouteFilter", "([I)I", 0},
+    {"nativeControlWork", "(IIIIIJJ[II[I)I", 0},
+    {"nativeControlRefresh", "(IIIIJ[I)I", 0},
+    {"nativeRouteLane", "([I)I", 0},
+    {"nativeNavigation", "(I[B)[I", 0},
+    {"nativeProjection", "(I[I[BJJ)I", 0}
 };
 struct native_method { const char *name, *signature; void *fn; };
 static int token, variant, attempts, failures, frames, pushes, pops, total_refs, peak_refs;
 static int pending, error, marks[4], rejects;
 static int detached, attaches, detaches;
+static int decoded[128], decoded_len;
 static const void *slots[229], **env = slots;
 static const void *vm_slots[7], **vm = vm_slots;
 
@@ -267,10 +276,10 @@ static int push(void *e, int cap) {
     return 0;
 }
 static void *pop(void *e, void *result) {
-    if (e != &env || !frames || result) { error = 1; return 0; }
+    if (e != &env || !frames || (result && result != decoded)) { error = 1; return 0; }
     total_refs = marks[--frames];
     ++pops;
-    return 0;
+    return result;
 }
 static void local_ref(void) {
     if (!frames || pending) error = 1;
@@ -513,6 +522,177 @@ static int verify_unbound_transport(void *oem) {
     return 0;
 }
 
+/* Actual libDAA.so, the same per-receiver frame as DanpungRouteFilter.
+ * Confirm the turn, then hold an intervening camera for 12 seconds. */
+/* Feed actual wire messages through the ARM semantic reader and verify
+ * both the decimal-free position and the primary (not lane) index. */
+static unsigned char packet_bytes[] = {10, 4, 10, 2, 8, 9};
+static int packet_length(void *e, void *array) {
+    if (e != &env || array != packet_bytes || frames != 1 || pending) error = 1;
+    return sizeof(packet_bytes);
+}
+static void packet_read(void *e, void *array, int start, int count, unsigned char *dst) {
+    if (start || count != packet_length(e, array) || !dst) { error = 1; return; }
+    for (int i = 0; i < count; ++i) dst[i] = packet_bytes[i];
+}
+static void packet_write(void *e, void *a, int offset, int count, const unsigned char *src) {
+    (void)e; (void)a; (void)offset; (void)count; (void)src; error = 1;
+}
+static void *packet_new(void *e, int count) {
+    if (e != &env || count < 1 || count > 128 || pending) { error = 1; return 0; }
+    local_ref();
+    decoded_len = count;
+    return decoded;
+}
+static void decoded_write(void *e, void *array, int start, int count, const int *values) {
+    if (e != &env || array != decoded || count != decoded_len || start || pending || !values) {
+        error = 1;
+        return;
+    }
+    for (int i = 0; i < count; ++i) decoded[i] = values[i];
+}
+static int run_nav_decode(void) {
+    void *(*read_packet)(void *, void *, int, void *) = methods[31].fn;
+    slots[171] = packet_length;
+    slots[179] = packet_new;
+    slots[200] = packet_read;
+    slots[208] = packet_write;
+    slots[211] = decoded_write;
+    if (!read_packet || read_packet(&env, &token, 0x8006, packet_bytes) != decoded ||
+        decoded_len != 89 || decoded[74] != 36 || decoded[86] != 0 || decoded[88] != 10 ||
+        decoded[0] || decoded[1] != -1 || decoded[2] != 1 ||
+        decoded[3] != 3 || decoded[4] != 9 || decoded[6] != -1) return 62;
+    packet_bytes[5] = 75;
+    if (read_packet(&env, &token, 0x8007, packet_bytes) != decoded ||
+        decoded_len != 8 || decoded[0] != 3 || decoded[1] != 75 || decoded[4] != 75) return 63;
+    packet_bytes[1] = 5;
+    if (read_packet(&env, &token, 0x8007, packet_bytes) || error || frames ||
+        pending || total_refs || pushes != pops) return 64;
+    return 0;
+}
+
+static int route_frame[160];
+static int wire_length, route_words = 160;
+static unsigned char wire_bytes[] = "313233343536373839";
+static void wire_read(void *e, void *array, int start, int n, unsigned char *dst) {
+    if (e != &env || array != wire_bytes || frames != 1 || pending || start || n != wire_length ||
+        n > 18 || !dst) { error = 1; return; }
+    for (int i = 0; i < n; ++i) dst[i] = wire_bytes[i];
+}
+static void wire_write(void *e, void *array, int start, int n, const unsigned char *src) {
+    if (e != &env || array != wire_bytes || frames != 1 || pending || start || n != 9 ||
+        !src) { error = 1; return; }
+    for (int i = 0; i < n; ++i) wire_bytes[i] = src[i];
+}
+static int route_length(void *e, void *array) {
+    if (e == &env && array == wire_bytes && frames == 1 && !pending) return wire_length;
+    if (e != &env || array != route_frame || frames != 1 || pending) error = 1;
+    return route_words;
+}
+static void route_read(void *e, void *array, int from, int count, int *to) {
+    if (from || count != route_length(e, array) || !to) { error = 1; return; }
+    for (int i = 0; i < count; ++i) to[i] = route_frame[i];
+}
+static void route_write(void *e, void *array, int from, int count, const int *source) {
+    if (from || count != route_length(e, array) || !source) { error = 1; return; }
+    for (int i = 0; i < count; ++i) route_frame[i] = source[i];
+}
+static int run_route_filter(void) {
+    int (*filter)(void *, void *, void *) = methods[27].fn;
+    static const int turn[28] = {2,1010,0,0,1,0,1,0,99,0,1,8,682,1,1,0,0,1,1,8,40,1000,100,1500,12000,1,30,1};
+    static const int camera[28] = {1,2010,0,0,1,0,2,0,99,0,2,2,341,2,1,1,0,1,1,8,40,1000,100,1500,12000,1,30,1};
+    slots[171] = route_length;
+    slots[203] = route_read;
+    slots[211] = route_write;
+    for (int i = 0; i < 28; ++i) route_frame[i] = turn[i];
+    if (!filter || filter(&env, &token, route_frame) != 0 || route_frame[6] != 682) return 60;
+    for (int i = 0; i < 28; ++i) route_frame[i] = camera[i];
+    if (filter(&env, &token, route_frame) != 3 || route_frame[0] != 3 ||
+            route_frame[1] != 14010 || route_frame[6] != 682 || route_frame[7] != 8 ||
+            frames || pending || error || pushes != pops) return 61;
+    int (*project)(void *, void *, int, void *, void *, long long, long long) = methods[32].fn;
+    for (int i = 0; i < 160; ++i) route_frame[i] = 0;
+    route_frame[0] = 5; route_frame[1] = 1;
+    if (!project || project(&env, &token, 60, route_frame, 0, 1000, 0) != 1 ||
+        route_frame[0] != 1 || route_frame[2] != 1) return 65;
+    route_frame[0] = 5; route_frame[1] = 1;
+    if (project(&env, &token, 65, route_frame, 0, 1000, 1) != 1) return 66;
+    route_frame[0] = 75; route_frame[1] = route_frame[2] = 0;
+    if (project(&env, &token, 61, route_frame, 0, 1200, 0) != 1 || route_frame[21] != 1 ||
+        project(&env, &token, 62, route_frame, 0, 1201, 0) != 1 ||
+        route_frame[0] != 1 || route_frame[1] != 6 || route_frame[2] != 75 ||
+        frames || pending || error || pushes != pops) return 67;
+    /* Compact-screen UP, one rail hit, one five-second idle flush. */
+    for (int i = 0; i < 160; ++i) route_frame[i] = 0;
+    route_words = 48;
+    route_frame[0] = 1; route_frame[1] = 2; route_frame[2] = 1;
+    route_frame[7] = route_frame[8] = 1899;
+    route_frame[9] = route_frame[10] = 1079;
+    if (project(&env, &token, 84, route_frame, 0, 0x100000001LL, 0) != 22 ||
+        route_frame[7] != 1 || route_frame[8] != 1 || route_frame[9] != 1899 ||
+        route_frame[11] != 1079 || route_frame[13] != 1 || route_frame[14] != 2 ||
+        project(&env, &token, 83, route_frame, 0, 0x100001388LL, 0) != 2 ||
+        route_frame[26] != 1 ||
+        project(&env, &token, 83, route_frame, 0, 0x100001389LL, 0) != 1 ||
+        route_frame[0] != 3 || route_frame[1] != 1 ||
+        project(&env, &token, 83, route_frame, 0, 0x10000138aLL, 1) != 0 ||
+        frames || pending || error || pushes != pops) return 81;
+    /* A CRC-valid envelope is still ineligible until semantic acceptance. */
+    slots[200] = wire_read;
+    slots[208] = wire_write;
+    for (int i = 0; i < 160; ++i) route_frame[i] = 0;
+    route_words = 31;
+    route_frame[0] = 0x8006;
+    route_frame[1] = 9;
+    route_frame[2] = (int)0xcbf43926U;
+    if (project(&env, &token, 0x70, route_frame, 0, 1000, 0) != 1) return 68;
+    route_frame[1] = 0;
+    wire_length = route_frame[3] = 18;
+    if (project(&env, &token, 0x71, route_frame, wire_bytes, 1200, 0) != 1 ||
+        route_frame[0] != 0 || route_frame[1] != 9) return 69;
+    for (int i = 0; i < 9; ++i) if (wire_bytes[i] != 49 + i) return 70;
+    wire_length = 9;
+    route_frame[0] = 0x8006;
+    route_frame[3] = 0;
+    if (project(&env, &token, 0x72, route_frame, wire_bytes, 3000, 0) != 1 ||
+        project(&env, &token, 0x75, route_frame, 0, 3000, 0) != 0 ||
+        project(&env, &token, 0x79, route_frame, 0, 3000, 17) != 1 ||
+        route_frame[15] != 17 || route_frame[19] != 1 || route_frame[21] != 3000) return 71;
+    route_frame[4] = 1;
+    if (project(&env, &token, 0x75, route_frame, 0, 3000, 0) != 1 ||
+        project(&env, &token, 0x76, route_frame, 0, 5000, 0) != 1 ||
+        project(&env, &token, 0x76, route_frame, 0, 5001, 0) != 0 ||
+        project(&env, &token, 0x73, route_frame, 0, 5001, 0) != 1) return 72;
+    route_words = 64;
+    if (project(&env, &token, 0x7a, route_frame, wire_bytes, 0, 0) != 1 ||
+        route_frame[0] != '1' || route_frame[1] != '5' || route_frame[2] != 'e' ||
+        route_frame[3] != '2' || frames || pending || error || pushes != pops) return 73;
+    /* A compact primary, its one-shot fallback and the selected video must
+       keep their own densities. Exercise the actual ARM float operations. */
+    for (int i = 0; i < 160; ++i) route_frame[i] = 0;
+    route_words = 48;
+    route_frame[1] = route_frame[7] = 1;
+    route_frame[3] = 240;
+    if (project(&env, &token, 30, route_frame, 0, 0, 0) != 1) return 74;
+    route_frame[0] = 800; route_frame[1] = 465; route_frame[2] = 160;
+    route_frame[3] = 129; route_frame[4] = 30; route_frame[5] = 3;
+    if (project(&env, &token, 33, route_frame, 0, 0, 0) != 1 ||
+        route_frame[0] != 1920 || route_frame[1] != 1080 ||
+        route_frame[2] != 338 || route_frame[3] != 276 ||
+        project(&env, &token, 37, route_frame, 0, 0, 0) != 1 || route_frame[0] != 129) return 75;
+    route_frame[0] = 1920; route_frame[1] = 1080;
+    route_frame[2] = route_frame[3] = route_frame[4] = 0;
+    if (project(&env, &token, 41, route_frame, 0, 0, 0) != 1 ||
+        route_frame[6] != 338 || route_frame[7] != 276) return 76;
+    route_words = 18;
+    route_frame[2] = 1280; route_frame[3] = 720;
+    route_frame[16] = 0x44200000; route_frame[17] = 0x43b40000; /* 640,360 */
+    if (project(&env, &token, 45, route_frame, 0, 0, 0) != 0 ||
+        route_frame[6] != 960 || route_frame[7] != 540 ||
+        frames || pending || error || pushes != pops) return 77;
+    return 0;
+}
+
 int run_aa(const char *mode) {
     if (!strcmp(mode, "nms1")) variant = 1;
     else if (!strcmp(mode, "nms8")) variant = 8;
@@ -538,6 +718,12 @@ int run_aa(const char *mode) {
     if (variant < 0 || rejects)
         return result == -1 && attempts == 9 && failures == (rejects ? 8 : 9) ? 0 : 13;
     if (result != JNI_1_6 || attempts != 1 + variant || failures != variant) return 14;
+    if (!strcmp(mode, "bound") || !strcmp(mode, "deferred")) {
+        int rc = run_nav_decode();
+        if (rc) return rc;
+        rc = run_route_filter();
+        if (rc) return rc;
+    }
     int (*abi)(void *, void *) = methods[0].fn;
     int (*bind)(void *, void *) = methods[1].fn;
     if (!abi || !bind || !methods[2].fn || !methods[3].fn || abi(&env, &token) != 2) return 15;

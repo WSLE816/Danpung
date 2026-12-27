@@ -14,16 +14,16 @@ import sys
 import tempfile
 import zipfile
 
+from tools import package_format as fmt
 from tools.d_native import guest
-from tools.d_native.build import rust_tools
+from tools.d_native.build import linker
 from tools.cp_history_check import resolve_installed_native_dir
 
 ROOT = Path(__file__).resolve().parents[2]
 SONAMES = ("libCarPlayCore.so", "libiap2session.so")
-NEEV_PROFILES = {
-    "neev": ("hyundai/neev/kor/260902", "v039"),
-    "neev040": ("hyundai/neev/kor/261103", "v040"),
-}
+PROFILE = fmt.OFFICIAL_PROFILES["neev"]
+# 비공개 볼트의 기기 시험 도구가 두 세대의 게스트를 만들 때 쓴다.
+NEEV_PROFILES = {"neev": (PROFILE, "v039"), "neev040": (fmt.OFFICIAL_PROFILES["neev040"], "v040")}
 
 
 def digest(data):
@@ -37,37 +37,30 @@ def executable(name, candidates):
     return next((p for p in candidates if p.is_file()), None)
 
 
-def native_profile(receipt):
-    label = "neev040" if receipt.get("neev040_fast_test") is True else "neev"
-    if label == "neev040" and (receipt.get("test_build") is not True
-                               or receipt.get("package_variant") != "fast"
-                               or receipt.get("vehicles") != [label]):
-        raise ValueError("후보 ZIP의 V040 NEEV 단독 Fast 식별자 불일치")
-    if receipt["profile"] != NEEV_PROFILES[label][0]:
-        raise ValueError("후보 ZIP의 NEEV 프로필 식별자 불일치")
-    return label
+def build_receipt(outer):
+    """Native ZIP의 영수증만 받는다. 판정 함수가 NEEV 프로필도 함께 확인한다."""
+    receipt = json.loads(outer.read("BUILD_RECEIPT.json"))
+    if not fmt.native_receipt(receipt):
+        raise ValueError("Native 설치 ZIP이 아님")
+    return receipt
 
 
 def restored_native_path(chain, archive, name):
     restored = resolve_installed_native_dir(chain, archive)
     if restored is None:
         raise ValueError("후보 ZIP의 체인 네이티브 복원본 누락")
-    label = "neev"
     if archive:
         with zipfile.ZipFile(archive) as outer:
-            label = native_profile(json.loads(outer.read("BUILD_RECEIPT.json")))
-    return restored / f"{label}-{name}"
+            build_receipt(outer)
+    return restored / f"neev-{name}"
 
 
 def native_output_pins(chain=None, archive=None):
-    profile_id = NEEV_PROFILES["neev"][0]
     expected = None
     if archive:
         with zipfile.ZipFile(archive) as outer:
-            receipt = json.loads(outer.read("BUILD_RECEIPT.json"))
-        profile_id = NEEV_PROFILES[native_profile(receipt)][0]
-        expected = receipt["profile_sha256"]
-    paths = [ROOT / "profiles" / profile_id / "profile.json"]
+            expected = build_receipt(outer)["profile_sha256"]
+    paths = [ROOT / "profiles" / PROFILE / "profile.json"]
     if archive and chain:
         paths.insert(0, Path(chain) / "package/assembled-profile/profile.json")
     for path in paths:
@@ -75,7 +68,7 @@ def native_output_pins(chain=None, archive=None):
             data = path.read_bytes()
             if expected is None or digest(data) == expected:
                 doc = json.loads(data)
-                if doc["id"] != profile_id:
+                if doc["id"] != PROFILE:
                     break
                 return {p["key"]: p["output_sha256"] for p in doc["patches"]
                         if p["key"] in (*SONAMES, "libCarPlayAudio.so")}
@@ -99,11 +92,9 @@ def stage(archive, archive_hash, chain):
     if digest(archive_bytes) != archive_hash:
         raise ValueError("시험 시작 뒤 후보 ZIP 변경")
     with zipfile.ZipFile(io.BytesIO(archive_bytes)) as outer:
-        receipt = json.loads(outer.read("BUILD_RECEIPT.json"))
+        receipt = build_receipt(outer)
         inner = outer.read("packages/danpung.zip")
-    label = native_profile(receipt)
-    _, version = NEEV_PROFILES[label]
-    fixture = Path(os.environ["DANPUNG_PRIVATE"]) / "runtime-fixtures" / f"kitkat19-neev-{version}"
+    fixture = Path(os.environ["DANPUNG_PRIVATE"]) / "runtime-fixtures/kitkat19-neev-v039"
     if digest(inner) != receipt["package_sha256"]:
         raise ValueError("내부 패키지 SHA-256 불일치")
     with zipfile.ZipFile(io.BytesIO(inner)) as pkg:
@@ -116,10 +107,10 @@ def stage(archive, archive_hash, chain):
             raise ValueError("후보 libDCarPlay.so SHA-256 불일치")
     all_pins = native_output_pins(chain, archive)
     pins = {name: all_pins[name] for name in SONAMES}
-    images = {name: pinned_native_bytes(restored / f"{label}-{name}", name, pins) for name in SONAMES}
+    images = {name: pinned_native_bytes(restored / f"neev-{name}", name, pins) for name in SONAMES}
     hashes = {"archive": archive_hash, "libDCarPlay.so": digest(product), **pins,
               "linker": digest((fixture / "system/bin/linker").read_bytes())}
-    handle, work, qemu = prepare(fixture, images, product, version=version)
+    handle, work, qemu = prepare(fixture, images, product, version="v039")
     print("CarPlay QEMU " + json.dumps(hashes, sort_keys=True), flush=True)
     return handle, work, qemu, hashes
 
@@ -162,7 +153,7 @@ def prepare(fixture, images, product, *, version):
     qemu = executable("qemu-arm-static", [d / "qemu-root/usr/bin/qemu-arm-static" for d in (cache, bundle)])
     if not assembler or not qemu:
         raise FileNotFoundError("ARM 어셈블러 또는 qemu-arm-static 누락")
-    _, _, lld = rust_tools()
+    lld = linker()
     tmp = tempfile.TemporaryDirectory(prefix="dcp-archive-guest-")
     try:
         scratch = Path(tmp.name)

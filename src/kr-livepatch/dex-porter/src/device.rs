@@ -18,16 +18,14 @@ const MANIFEST: &str = "files/lp/manifest-dex.txt";
 
 // LivePatch's exec cache includes the tool bytes. A change to an external
 // plan must change the ELF even if every Rust source file stays the same.
+// The digest alone does that. A release number here would only rebuild an
+// unchanged porter.
 fn check_stamp(index: &str, stamp: &str) -> Result<()> {
     let (tool, rows) = index.split_once('\n').ok_or("empty native index")?;
     if !tool.ends_with("  bin/lp-dex-porter") || rows.lines().count() != 14 {
         return Err("incomplete rule set".into());
     }
-    let expected = format!(
-        "DANPUNG-DNP1|{}|{}",
-        env!("CARGO_PKG_VERSION"),
-        binary::sha(rows.as_bytes())
-    );
+    let expected = format!("DANPUNG-DNP1|{}", binary::sha(rows.as_bytes()));
     if stamp != expected {
         return Err("native tool/rules mismatch".into());
     }
@@ -389,15 +387,16 @@ mod tests {
     #[test]
     fn index_cannot_be_replaced_along_with_its_manifest() {
         let rows = "digest  plan\n".repeat(14);
-        let stamp = format!(
-            "DANPUNG-DNP1|{}|{}",
-            env!("CARGO_PKG_VERSION"),
-            binary::sha(rows.as_bytes())
-        );
+        let digest = binary::sha(rows.as_bytes());
+        let stamp = format!("DANPUNG-DNP1|{digest}");
         let index = format!("tool  bin/lp-dex-porter\n{rows}");
         check_stamp(&index, &stamp).unwrap();
         assert!(check_stamp(&index.replacen("digest", "swapped", 1), &stamp).is_err());
-        assert!(check_stamp(&index, "").is_err());
+        let other = format!("DANPUNG-DNP1|{}", binary::sha(b"other rules"));
+        let old = format!("DANPUNG-DNP1|1.0.3-r4|{digest}");
+        for stamp in ["", other.as_str(), old.as_str()] {
+            assert!(check_stamp(&index, stamp).is_err());
+        }
     }
     #[test]
     fn probe_accepts_only_a_unique_result() {

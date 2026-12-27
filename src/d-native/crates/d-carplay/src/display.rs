@@ -565,6 +565,16 @@ pub fn overlay_lightweight_s0_with_appearance(
     maximum: Pixels,
     published: Option<(i8, u8)>,
 ) -> Result<Option<FallibleVec<u8>>, CodecErr> {
+    overlay_s0_features(policy, stock_info, maximum, published, VIEW_AREAS)
+}
+
+pub(crate) fn overlay_s0_features(
+    policy: &Policy,
+    stock_info: &[u8],
+    maximum: Pixels,
+    published: Option<(i8, u8)>,
+    features: u8,
+) -> Result<Option<FallibleVec<u8>>, CodecErr> {
     let effective_night = match policy.appearance_policy() {
         1 => Some(0u8),
         2 => Some(1u8),
@@ -597,7 +607,10 @@ pub fn overlay_lightweight_s0_with_appearance(
     };
 
     let view = View::stock(main, pixels, maximum);
-    let dock_edge = policy.dock().status_bar_edge().filter(|_| !view.keep_list);
+    let has_oem_views = array(main.get("viewAreas")).is_ok_and(|v| !v.is_empty());
+    let dock_edge = policy.lightweight_edge()
+        .filter(|_| features & VIEW_AREAS != 0 && !view.keep_list)
+        .filter(|_| policy.dock() != Dock::Auto || !has_oem_views);
     let wire_setting = if let Some((_, setting)) = request { setting } else {
         published.map_or_else(|| policy.default_wire_setting(), |(_, s)| s)
     };
@@ -1485,6 +1498,51 @@ mod tests {
         for display in displays {
             for key in ["uiAppearanceMode", "uiAppearanceSetting", "mapAppearanceMode", "mapAppearanceSetting"] {
                 assert!(display.get(key).is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn custom_scale_in_s0_pairs_the_screen_with_a_view() -> Result<(), CodecErr> {
+        use crate::policy::SessionLatch;
+        for width in [1280u16, 1920] {
+            let size = Pixels { width: i32::from(width), height: 720 };
+            for scale in 1..=4 {
+                let mut p = config();
+                p.mode = Mode::S0;
+                p.appearance_setting = 0;
+                p.screen_width_px = width;
+                p.flags = u16::from(width == 1280) | (scale << 6);
+                for setup_first in [true, false] {
+                    let mut latch = SessionLatch::new();
+                    if !setup_first { assert_eq!(latch.on_info(&p, true, true), Mode::S0); }
+                    assert_eq!(latch.on_setup(Some(&p), true, Some(15)), Some(VIEW_AREAS));
+                    assert_eq!(latch.on_info(&p, true, true), Mode::S0);
+                    assert_eq!(latch.features(), VIEW_AREAS);
+                    for port in [7130, 7131, 7132, 7135] { assert!(!latch.accepts_port(port)); }
+                }
+                let src = stock(false, u64::from(width))?;
+                let bytes = overlay_lightweight_s0(&p, &src, size, None)?.ok_or(CodecErr::Size)?;
+                let patch = decode(&bytes)?;
+                let main = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+                assert!(integer(main.get("widthPhysical"))? > 0);
+                let areas = array(main.get("viewAreas"))?;
+                assert_eq!(areas.len(), 1);
+                let view = areas.first().ok_or(CodecErr::Size)?;
+                assert_eq!(integer(view.get("viewAreaStatusBarEdge"))?, 2);
+                assert_eq!(integer(view.get("widthPixels"))?, u64::from(width));
+                assert_eq!(integer(view.get("heightPixels"))?, 720);
+                let denied = overlay_s0_features(&p, &src, size, None, 0)?.ok_or(CodecErr::Size)?;
+                let patch = decode(&denied)?;
+                let main = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+                assert!(main.get("viewAreas").is_none() && main.get("features").is_none());
+                // A pre-existing OEM view belongs to the receiver.
+                let src = stock(true, u64::from(width))?;
+                let bytes = overlay_lightweight_s0(&p, &src, size, None)?.ok_or(CodecErr::Size)?;
+                let patch = decode(&bytes)?;
+                let main = array(patch.get("displays"))?.first().ok_or(CodecErr::Size)?;
+                assert!(main.get("viewAreas").is_none());
             }
         }
         Ok(())

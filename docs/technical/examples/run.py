@@ -1,4 +1,4 @@
-"""합성 패킷 설명의 숫자를 저장소 소스에서 재현한다. Python 3.10 이상과 JDK가 필요하다."""
+"""합성 패킷을 제품 코드로 재현한다. Python 3.10 이상, JDK와 Rust·Cargo가 필요하다."""
 import argparse
 import base64
 import json
@@ -10,7 +10,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from build import compile_java, jdk, lane_host_sources
+from build import compile_java, jdk, lane_host_main, lane_host_sources
 
 
 def main():
@@ -22,7 +22,7 @@ def main():
     with tempfile.TemporaryDirectory() as temporary:
         out = Path(temporary) / "classes"
         compile_java(files, out)
-        java = [jdk("java"), "-cp", str(out), "kr.danpung.PacketWalkthrough"]
+        java = [jdk("java"), "-Xcheck:jni", "-cp", str(out), *lane_host_main("kr.danpung.PacketWalkthrough")]
         subprocess.run(java, cwd=temporary, check=True)
         if args.public_samples:
             for label, relative in (

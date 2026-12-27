@@ -1,5 +1,7 @@
 package kr.danpung;
 
+import kr.danpung.dnative.DLanesBridge;
+
 import android.content.Context;
 import android.content.Intent;
 import android.os.Process;
@@ -18,19 +20,25 @@ public final class DanpungMainOwner {
     static final String ARRIVAL = "sys.danpung.arrive";
     private static String cpArrival;
     private static long serial;
-    private static int z0;
+    // Keep the six-field receipt. Consecutive CP writes use the low 32 bits within one ownership interval.
+    private static final long CP_WRITES = 0xffffffffL;
     private static final String[] OWN = new String[3];
+    private static final long[] WRITTEN = new long[3];
     private static final String[] BEFORE = new String[3];
     private static final boolean[] UNPUBLISHED = new boolean[3];
     private static final boolean[] RETIRED = new boolean[3];
-    // Only the decoded numeric token is reusable. The property and time are checked on every call.
-    private static volatile Receipt decoded;
 
     private DanpungMainOwner() { }
 
     /** Call only after updateTBTInfo returned successfully, never on formatting. */
     public static synchronized void sent(int role) {
+        if (role == CP && !ownsActive(CP)) newCpSession();
         write(role, 1);
+    }
+
+    /** A session or receiver can change without a successful main clear. Only the next write publishes it. */
+    static synchronized void newCpSession() {
+        serial |= CP_WRITES;
     }
 
     /** Call only after an authorized main clear returned successfully. */
@@ -49,6 +57,7 @@ public final class DanpungMainOwner {
             // Six bounded decimal fields fit Android's 91-byte property value.
             if (token.length() > 90) return;
             OWN[role] = token;
+            WRITTEN[role] = now;
             RETIRED[role] = false;
             UNPUBLISHED[role] = true;
             BEFORE[role] = SystemProperties.get(KEY, "");
@@ -57,106 +66,106 @@ public final class DanpungMainOwner {
         } catch (Throwable ignored) { }
     }
 
-    /**
-     * This is an additional veto, not proof that the caller owns a display slot.
-     * The caller must separately remember its own successful main/trip write.
-     * Unknown/denied/malformed properties preserve the established fail-open
-     * behavior unless a well-formed newer peer already retired this local owner.
-     */
+    private static final int ACTIVE = 0, ARRIVAL_OWNER = 2, PEER = 3, CLEAR_VETO = 4,
+            FOCUS = 7, WRITER = 8;
+    private static final int RECEIPT = 51, CONTINUES = 52, FINISH = 53, PUBLISH = 54;
+
+    // The system service and string identities stay on this side. Rust
+    // returns PID, decimal width, serial, timestamp, writer end and role.
+    private static int[] query(int mode, int role, int flags, String token, long now) {
+        int[] data = DLanesBridge.property(token, 8);
+        if (data == null) return null;
+        data[0] = mode;
+        data[1] = role;
+        data[2] = flags;
+        return DLanesBridge.guidance(RECEIPT, data, now, 0) == 1 ? data : null;
+    }
+
+    private static int flags(int role, String token) {
+        return (RETIRED[role] ? 1 : 0) | (UNPUBLISHED[role] ? 2 : 0)
+                | (token.equals(OWN[role]) ? 4 : 0) | (token.equals(BEFORE[role]) ? 8 : 0);
+    }
+
+    /** Veto only. The caller tracks its own successful main write. */
     public static synchronized boolean canClear(int role) {
         if (role != AA && role != CP) return false;
-        if (RETIRED[role]) return false;
         try {
             String token = SystemProperties.get(KEY, "");
-            Receipt receipt = parse(token, SystemClock.elapsedRealtime());
-            if (receipt == null) return true;
-            if (token.equals(OWN[role])) return true;
-            // A denied set must not make an unchanged, already-observed older
-            // receipt look like an intervening peer write. A different valid
-            // token still vetoes cleanup, including one written in the same ms.
-            if (UNPUBLISHED[role] && token.equals(BEFORE[role])) return true;
-            // The single property names the last observed actual writer, including
-            // a successful clear. Equal clocks do not make different writes equal.
-            RETIRED[role] = true;
-            return false;
+            int[] data = DLanesBridge.property(token, 8);
+            if (data == null) return !RETIRED[role];
+            data[0] = CLEAR_VETO;
+            data[1] = role;
+            data[2] = flags(role, token);
+            int decision = DLanesBridge.guidance(RECEIPT, data, SystemClock.elapsedRealtime(), 0);
+            if (decision == 2) RETIRED[role] = true;
+            return decision == 1;
         } catch (Throwable ignored) { return !RETIRED[role]; }
     }
 
-    /** A delayed clear requires positive evidence of our last active write. */
-    static synchronized boolean ownsActive(int role) {
-        if ((role != AA && role != CP) || RETIRED[role] || UNPUBLISHED[role]) return false;
+    // Only local Binder writes manufacture OWN. Verify their write/readback
+    // identity without parsing a peer token or coupling GPM to Navi's lifetime.
+    private static String owned(int role, String suffix) {
+        if (role != AA && role != CP || RETIRED[role] || UNPUBLISHED[role]) return null;
         try {
             String token = OWN[role];
-            return token != null && token.endsWith(";1") && token.equals(SystemProperties.get(KEY, ""))
-                    && parse(token, SystemClock.elapsedRealtime()) != null;
-        } catch (Throwable ignored) { return false; }
-    }
-
-    static synchronized String activeToken(int role) {
-        return ownsActive(role) ? OWN[role] : null;
-    }
-
-    /** Peer processes can verify a receipt without claiming the writer's local ownership. */
-    static boolean current(int role, String token, long now) {
-        return currentReceipt(role, token, now) != null;
-    }
-
-    static Receipt currentReceipt(int role, String token, long now) {
-        try {
-            if (token == null || !token.equals(SystemProperties.get(KEY, ""))) return null;
-            Receipt receipt = parse(token, now);
-            return receipt != null && receipt.role == role && receipt.active ? receipt : null;
+            return token != null && token.endsWith(suffix) && token.equals(SystemProperties.get(KEY, ""))
+                    && SystemClock.elapsedRealtime() >= WRITTEN[role] ? token : null;
         } catch (Throwable ignored) { return null; }
     }
 
-    /** A distance-only HUD write may follow our own successful main clear.
-     * It cannot establish main ownership or override a newer peer. */
-    static synchronized boolean ownsClear(int role) {
-        if ((role != AA && role != CP) || RETIRED[role] || UNPUBLISHED[role]) return false;
+    static synchronized boolean ownsActive(int role) { return owned(role, ";1") != null; }
+    static synchronized String activeToken(int role) { return owned(role, ";1"); }
+    static synchronized boolean ownsClear(int role) { return owned(role, ";0") != null; }
+    static synchronized String clearedToken(int role) { return owned(role, ";0"); }
+
+    static String peer(int role) {
         try {
-            String token = OWN[role];
-            return token != null && token.endsWith(";0") && token.equals(SystemProperties.get(KEY, ""))
-                    && parse(token, SystemClock.elapsedRealtime()) != null;
-        } catch (Throwable ignored) { return false; }
+            String token = SystemProperties.get(KEY, "");
+            return query(PEER, role, 0, token, SystemClock.elapsedRealtime()) != null ? token : "";
+        } catch (Throwable ignored) { return ""; }
     }
 
-    static synchronized String clearedToken(int role) {
-        return ownsClear(role) ? OWN[role] : null;
+    static boolean continuedCp(String before, String after) {
+        long now = SystemClock.elapsedRealtime();
+        int[] a = query(ACTIVE, CP, 0, before, now), b = query(ACTIVE, CP, 0, after, now);
+        if (a == null || b == null) return false;
+        int[] pair = new int[12];
+        System.arraycopy(a, 0, pair, 0, 6);
+        System.arraycopy(b, 0, pair, 6, 6);
+        return DLanesBridge.guidance(CONTINUES, pair, now, 0) == 1;
     }
 
-    // AA hands over with its successful main receipt. DiPO clears its own
-    // main first, so only its specific successful clear can authorize Navi.
-    static boolean arrivalOwner(int role, String token, long now) {
-        if (role == AA) return current(AA, token, now);
-        if (role != CP || token == null) return false;
+    private static int[] current(int mode, int role, String token, long now) {
         try {
-            Receipt receipt = parse(token, now);
-            return receipt != null && receipt.role == CP && !receipt.active
-                    && token.equals(SystemProperties.get(KEY, ""));
-        } catch (Throwable ignored) { return false; }
+            return token != null && token.equals(SystemProperties.get(KEY, "")) ? query(mode, role, 0, token, now) : null;
+        } catch (Throwable ignored) { return null; }
     }
 
-    /** GPM retained the main, trip and HUD. Only block an idle compass, never a new route. */
+    static boolean current(int role, String token, long now) { return currentReceipt(role, token, now) != null; }
+    static int[] currentReceipt(int role, String token, long now) { return current(ACTIVE, role, token, now); }
+    static boolean arrivalOwner(int role, String token, long now) { return current(ARRIVAL_OWNER, role, token, now) != null; }
+
+    static String writer(long now) {
+        try {
+            String token = SystemProperties.get(KEY, "");
+            int[] fields = current(WRITER, 0, token, now);
+            return fields == null ? null : token.substring(0, fields[6]);
+        } catch (Throwable ignored) { return null; }
+    }
+
     static boolean aaFinishing() {
         try {
             String key = SystemProperties.get(ARRIVAL, "");
-            if (!key.startsWith("H")) return false;
-            int a = key.indexOf(';'), b = key.indexOf(';', a + 1);
-            if (a <= 1 || b <= a + 1) return false;
-            int gen = Integer.parseInt(key.substring(1, a));
-            long began = Long.parseLong(key.substring(a + 1, b)), now = SystemClock.elapsedRealtime();
-            return gen >= 0 && gen == DanpungMapTheme.generation() && began >= 0 && now >= began
-                    && now - began <= DanpungApproach.LIMIT_MS + DanpungApproach.SHOW_MS + 500L
-                    && current(AA, key.substring(b + 1), now);
+            int[] data = DLanesBridge.property(key, 0);
+            if (data == null || data.length == 0) return false;
+            int start = DLanesBridge.guidance(FINISH, data, SystemClock.elapsedRealtime(), DanpungMapTheme.generation());
+            return start > 0 && key.substring(start).equals(SystemProperties.get(KEY, ""));
         } catch (Throwable unavailable) { return false; }
     }
 
     static boolean arrivalFocus(int role, long now) {
         if (role == AA && aaFinishing()) return true;
-        String token = SystemProperties.get(ARRIVAL, "");
-        Receipt owner = parse(token, now);
-        return owner != null && owner.role == role && arrivalOwner(role, token, now)
-                && now - owner.stamp <= DanpungApproach.LIMIT_MS + DanpungApproach.SHOW_MS + 500L;
+        return current(FOCUS, role, SystemProperties.get(ARRIVAL, ""), now) != null;
     }
 
     static void cancelArrival(String token) {
@@ -170,8 +179,8 @@ public final class DanpungMainOwner {
                                   int speed, String token) {
         try {
             long now = SystemClock.elapsedRealtime();
-            if (display < 0 || display > meters || meters > 60 || symbol < 112 || symbol > 114
-                    || cycle < 0 || cycle != DanpungMapTheme.generation()
+            int[] values = {DanpungMapTheme.generation(), cycle, meters, display, symbol};
+            if (DLanesBridge.guidance(PUBLISH, values, now, 0) != 1
                     || !"1".equals(SystemProperties.get("persist.danpung.arrival", ""))
                     || !arrivalOwner(role, token, now)) return false;
             Context app = DanpungTrapBar.application();
@@ -202,69 +211,11 @@ public final class DanpungMainOwner {
         cpArrival = null;
     }
 
-    static final class Receipt {
-        final String token;
-        final int role, pidStart, pidEnd;
-        final long serial, stamp;
-        final boolean active;
-
-        Receipt(String token, int role, int pidStart, int pidEnd, long serial, long stamp, boolean active) {
-            this.token = token;
-            this.role = role;
-            this.pidStart = pidStart;
-            this.pidEnd = pidEnd;
-            this.serial = serial;
-            this.stamp = stamp;
-            this.active = active;
-        }
-
-        boolean sameWriter(String pid) {
-            return pid.length() == pidEnd - pidStart && token.regionMatches(pidStart, pid, 0, pid.length());
-        }
-    }
-
-    // Same unsigned decimal grammar as the writer. No substring arrays or division in Dalvik.
-    private static long decimal(String token, int start, int end) {
-        if (end <= start || end - start > 19) return -1;
-        long value = 0;
-        for (int p = start; p < end; p++) {
-            int digit = token.charAt(p) - '0';
-            if (digit < 0 || digit > 9 || value > 922337203685477580L
-                    || value == 922337203685477580L && digit > 7) return -1;
-            value = value * 10 + digit;
-        }
-        return value;
-    }
-
-    private static Receipt parse(String token, long now) {
-        if (token == null || token.length() == 0 || token.length() > 90 || now < 0) return null;
-        Receipt last = decoded;
-        if (last != null && token.equals(last.token)) return last.stamp <= now ? last : null;
-        int versionEnd = token.indexOf(';');
-        int roleEnd = token.indexOf(';', versionEnd + 1);
-        int pidEnd = token.indexOf(';', roleEnd + 1);
-        int serialEnd = token.indexOf(';', pidEnd + 1);
-        int stampEnd = token.indexOf(';', serialEnd + 1);
-        if (versionEnd < 1 || roleEnd < 0 || pidEnd < 0 || serialEnd < 0 || stampEnd < 0) return null;
-        if (decimal(token, 0, versionEnd) != 1) return null;
-        long role = decimal(token, versionEnd + 1, roleEnd);
-        long pid = decimal(token, roleEnd + 1, pidEnd);
-        long serial = decimal(token, pidEnd + 1, serialEnd);
-        long stamp = decimal(token, serialEnd + 1, stampEnd);
-        long active = decimal(token, stampEnd + 1, token.length());
-        if ((role != AA && role != CP) || pid <= 0 || pid > ((z0 - 1) >>> 1) || serial <= 0
-                || stamp < 0 || stamp > now || active < 0 || active > 1) return null;
-        Receipt result = new Receipt(token, (int) role, roleEnd + 1, pidEnd, serial, stamp, active == 1);
-        decoded = result;
-        return result;
-    }
-
     static synchronized void resetForTest() {
         serial = 0;
-        decoded = null;
         cpArrival = null;
         for (int role = AA; role <= CP; role++) {
-            OWN[role] = null; BEFORE[role] = null;
+            OWN[role] = null; BEFORE[role] = null; WRITTEN[role] = 0;
             RETIRED[role] = false; UNPUBLISHED[role] = false;
         }
     }

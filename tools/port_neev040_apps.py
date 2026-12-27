@@ -15,6 +15,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -372,32 +374,26 @@ def audit(work, pack, stock, jni_specs, *, skip_dalvik_subset: bool = False):
     return dict(dalvik=result, apps=reports)
 
 
-def ensure_neev040_classes(java_bin: Path | str, smali_cp: str, cache_dir: Path | None = None) -> Path:
-    """porter + Neev040Apps.java 바이트코드를 캐시에 1회 컴파일해 반환한다."""
-    import tempfile
+_CLASSES: dict[tuple[str, str], tempfile.TemporaryDirectory] = {}
+_CLASSES_LOCK = threading.Lock()
 
-    sources = sorted((ROOT / "toolchain/chain/porter/src/porter").glob("*.java"))
-    sources.append(ROOT / "toolchain/managed/Neev040Apps.java")
-    key = sha("".join(f"{p.name}:{sha(p.read_bytes())}\n" for p in sources).encode("utf-8"))[:16]
-    base = (cache_dir or chain_common.default_cache_dir()) / "neev040-apps-classes" / key
-    marker = base / ".compiled"
-    if marker.is_file() and (base / "porter/Neev040Apps.class").is_file():
-        return base
-    base.parent.mkdir(parents=True, exist_ok=True)
-    jars = [p for entry in smali_cp.split(os.pathsep) for p in sorted(glob.glob(entry))]
-    cp = os.pathsep.join(jars)
-    with tempfile.TemporaryDirectory(dir=base.parent, prefix="n040-cls-") as td:
-        stage = Path(td) / "classes"
-        stage.mkdir()
-        subprocess.run([str(java_bin), "com.sun.tools.javac.Main", "-encoding", "UTF-8",
-                        "-cp", cp, "-d", str(stage), *map(str, sources)], check=True)
-        (stage / ".compiled").write_bytes(b"ok\n")
-        try:
-            stage.rename(base)
-        except OSError:
-            if not (base / "porter/Neev040Apps.class").is_file():
-                raise
-    return base
+
+def compile_neev040_classes(java_bin: Path | str, smali_cp: str) -> Path:
+    """porter와 Neev040Apps.java를 이 프로세스에서 한 번 컴파일한 폴더. 프로세스가 끝나면 지운다.
+
+    규칙 재현이 검사할 메서드를 이 클래스가 고른다. 다른 실행이 남긴 클래스는 소스의 지문이 같아도 쓰지 않는다.
+    """
+    with _CLASSES_LOCK:
+        key = (str(java_bin), smali_cp)
+        if key not in _CLASSES:
+            sources = sorted((ROOT / "toolchain/chain/porter/src/porter").glob("*.java"))
+            sources.append(ROOT / "toolchain/managed/Neev040Apps.java")
+            cp = os.pathsep.join(p for entry in smali_cp.split(os.pathsep) for p in sorted(glob.glob(entry)))
+            folder = tempfile.TemporaryDirectory(prefix="danpung-n040-", ignore_cleanup_errors=True)
+            subprocess.run([str(java_bin), "com.sun.tools.javac.Main", "-encoding", "UTF-8",
+                            "-cp", cp, "-d", folder.name, *map(str, sources)], check=True)
+            _CLASSES[key] = folder
+        return Path(_CLASSES[key].name)
 
 
 def main():
@@ -408,6 +404,7 @@ def main():
     parser.add_argument("--java", type=Path, required=True)
     parser.add_argument("--pack", type=Path, default=PROFILES / "260902/porter")
     parser.add_argument("--smali-cp", required=True, help="smali/baksmali 2.5.2 JAR 클래스 경로")
+    parser.add_argument("--cache", type=Path, default=chain_common.default_cache_dir(), help="공개 도구 캐시")
     parser.add_argument("--out", type=Path, required=True, help="공개 저장소 밖의 새 작업 폴더")
     parser.add_argument("--jni-elf", type=Path, action="append", default=[],
                         help="V039에서 검증한 DSO. 여러 개 지정할 수 있다.")
@@ -419,12 +416,12 @@ def main():
     verify_inputs(args.stock039, args.stock040, args.profile_id)
     work.mkdir(parents=True)
     chain_common.ensure_case_sensitive_dir(work)
-    classes = ensure_neev040_classes(args.java, args.smali_cp)
+    classes = compile_neev040_classes(args.java, args.smali_cp)
     jars = [p for entry in args.smali_cp.split(os.pathsep) for p in sorted(glob.glob(entry))]
     cp = os.pathsep.join([str(classes), *jars])
     java_opts = chain_common.java_base_opts()
     session_env = dict(os.environ)
-    names_cache_dir = chain_common.default_cache_dir() / "porter-names"
+    names_cache_dir = args.cache.resolve() / "porter-names"
     names_cache_dir.mkdir(parents=True, exist_ok=True)
     session_env.setdefault("PORTER_CACHE", str(names_cache_dir))
 

@@ -7,6 +7,10 @@ use d_climate_wire::Dcl1;
 type Words = [i32; dcc4::REPLY_WORDS];
 // 기존 DCC4 WHY_OTHER(11) 다음 로컬 진단값. 음수 DCB1 상태와 구별한다.
 const WHY_UNAVAILABLE: i32 = 12;
+// READ의 expected 자리에만 쓰는 앱 내부 값이다. DCL1로 보내지 않으며, 이 값을 모르는
+// 이전 libDAA는 WHY_REQUEST로 거절한다.
+const WAIT_CHANGE: i32 = -2;
+const STOP_WAIT: i32 = -3;
 
 fn failure(why: i32) -> Words {
     let mut words = [0; dcc4::REPLY_WORDS];
@@ -41,7 +45,27 @@ fn reply(frame: Dcl1, id: u32) -> Option<Words> {
     }
 }
 
+/// 상태 0은 다시 읽을 때, WHY_TIMEOUT은 기한 안에 변화가 없었다는 뜻이다. 값은 싣지 않는다.
+fn notice(expected: i32, timeout_ms: i32, build_hash: u64) -> Words {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if expected == STOP_WAIT {
+        unix::stop_notices();
+    } else if let Some(changed) = unix::wait_notice(timeout_ms, build_hash) {
+        return if changed {
+            [0; dcc4::REPLY_WORDS]
+        } else {
+            failure(dcc4::WHY_TIMEOUT)
+        };
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = (expected, timeout_ms, build_hash);
+    failure(WHY_UNAVAILABLE)
+}
+
 pub(crate) fn exchange(op: i32, expected: i32, timeout_ms: i32, build_hash: u64) -> Words {
+    if op == i32::from(dcc4::ops::READ) && matches!(expected, WAIT_CHANGE | STOP_WAIT) {
+        return notice(expected, timeout_ms, build_hash);
+    }
     let Some(op) = request_op(op, expected) else {
         return failure(dcc4::WHY_REQUEST);
     };
@@ -60,13 +84,17 @@ pub(crate) mod unix {
     use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
     use d_climate_wire::{CallerRole, Dcl1, Protocol, HEADER_BYTES};
     use d_kitkat_rt::abi_generated::D_MICRO_ABI_VERSION;
-    use d_projection_ipc::local::{connect_climate, now_ms, Deadline, Fd};
+    use d_projection_ipc::local::{connect_climate, fill, now_ms, Deadline, Fd};
 
     const MAX_INITIAL_MS: i32 = 350;
     const MAX_REQUEST_MS: i32 = 600;
     const CLOSED: i32 = -1;
     const BORROWED: i32 = -2;
+    // DCL1 응답 중 가장 큰 HELLO_OK와 EVT의 크기다 (번호 + caps_mask + 26 words).
+    const FRAME: usize = HEADER_BYTES + 12 + 4 * d_climate_wire::dcc4::REPLY_WORDS;
     static SOCKET: AtomicI32 = AtomicI32::new(CLOSED);
+    // 알림 전용 연결. 요청 연결로 EVT가 오면 쓰기 응답 자리를 차지하므로 나눈다.
+    static NOTICES: AtomicI32 = AtomicI32::new(CLOSED);
     static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
     // The observer owns no persistent descriptor and never queues a retry.
@@ -85,24 +113,38 @@ pub(crate) mod unix {
     }
 
     trait Climate {
+        fn payload(&self, frame: &mut [u8; FRAME], until: Deadline) -> Option<Dcl1>;
         fn round_trip(&self, message: Dcl1, until: Deadline) -> Option<Dcl1>;
+        fn changed(&self, idle: Deadline) -> Option<bool>;
         fn hello(&self, hash: u64, until: Deadline) -> Option<()>;
         fn request(&self, op: u8, expected: i32, until: Deadline) -> Option<Words>;
     }
 
     impl Climate for Fd {
-        fn round_trip(&self, message: Dcl1, until: Deadline) -> Option<Dcl1> {
-            // HELLO_OK는 DCL1 고정 응답 중 가장 크다 (epoch + caps_mask + 26 words).
-            let mut frame = [0; HEADER_BYTES + 12 + 4 * d_climate_wire::dcc4::REPLY_WORDS];
-            let n = message.encode(&mut frame).ok()?;
-            self.write_all(frame.get(..n)?, until)?;
+        /// 이미 받은 헤더의 나머지를 읽는다.
+        fn payload(&self, frame: &mut [u8; FRAME], until: Deadline) -> Option<Dcl1> {
             let (header, payload) = frame.split_at_mut_checked(HEADER_BYTES)?;
-            self.read_exact(header, until)?;
             let len = usize::from(Protocol::Dcl1.decode_header(header).ok()?.len);
             self.read_exact(payload.get_mut(..len)?, until)?;
             let message = Dcl1::decode(frame.get(..HEADER_BYTES.saturating_add(len))?).ok()?;
             until.remaining()?;
             Some(message)
+        }
+        fn round_trip(&self, message: Dcl1, until: Deadline) -> Option<Dcl1> {
+            let mut frame = [0; FRAME];
+            let n = message.encode(&mut frame).ok()?;
+            self.write_all(frame.get(..n)?, until)?;
+            self.read_exact(frame.get_mut(..HEADER_BYTES)?, until)?;
+            self.payload(&mut frame, until)
+        }
+        /// 첫 바이트 전에 기한이 끝나면 연결은 그대로 쓸 수 있다. 잘린 프레임과 다른 메시지는 오류다.
+        fn changed(&self, idle: Deadline) -> Option<bool> {
+            let mut frame = [0; FRAME];
+            if !fill(self.raw(), frame.get_mut(..HEADER_BYTES)?, idle).ok()? {
+                return Some(false);
+            }
+            let message = self.payload(&mut frame, Deadline::after(MAX_INITIAL_MS)?)?;
+            matches!(message, Dcl1::Evt { .. }).then_some(true)
         }
         fn hello(&self, hash: u64, until: Deadline) -> Option<()> {
             let hello = Dcl1::Hello {
@@ -125,10 +167,16 @@ pub(crate) mod unix {
     }
 
     // 영구 소켓의 단일 소유자. 동시 호출은 내부 큐에서 UI를 대기시키지 않는다.
-    struct Lease;
+    struct Lease(&'static AtomicI32);
     impl Drop for Lease {
         fn drop(&mut self) {
-            SOCKET.store(CLOSED, Ordering::Release);
+            self.0.store(CLOSED, Ordering::Release);
+        }
+    }
+    impl Lease {
+        fn keep(self, fd: Fd) {
+            self.0.store(fd.into_raw(), Ordering::Release);
+            core::mem::forget(self);
         }
     }
     fn exchange_with<F>(
@@ -152,7 +200,7 @@ pub(crate) mod unix {
         if cached == BORROWED {
             return None;
         }
-        let lease = Lease;
+        let lease = Lease(&SOCKET);
         let (fd, words) = if cached == CLOSED {
             let handshake = Deadline(until.0.min(start.saturating_add(i64::from(MAX_INITIAL_MS))));
             let fd = open_socket(handshake)?;
@@ -180,13 +228,51 @@ pub(crate) mod unix {
                 (fd, words)
             }
         };
-        let raw = fd.into_raw();
-        core::mem::forget(lease);
-        SOCKET.store(raw, Ordering::Release);
+        lease.keep(fd);
         Some(words)
     }
     pub(super) fn exchange(op: u8, expected: i32, timeout: i32, hash: u64) -> Option<Words> {
         exchange_with(op, expected, timeout, hash, connect_server)
+    }
+
+    /// 연결한 직후에는 그 사이의 변화를 놓치지 않도록 바로 한 번 읽게 한다.
+    fn wait_with<F>(timeout: i32, hash: u64, open_socket: F) -> Option<bool>
+    where
+        F: FnOnce(Deadline) -> Option<Fd>,
+    {
+        let cached = NOTICES.swap(BORROWED, Ordering::Acquire);
+        if cached == BORROWED {
+            return None;
+        }
+        let lease = Lease(&NOTICES);
+        let (fd, changed) = if cached == CLOSED {
+            let until = Deadline::after(MAX_INITIAL_MS)?;
+            let fd = open_socket(until)?;
+            fd.hello(hash, until)?;
+            let mut frame = [0; FRAME];
+            let n = Dcl1::Sub { mask: u32::MAX }.encode(&mut frame).ok()?;
+            fd.write_all(frame.get(..n)?, until)?;
+            (fd, true)
+        } else {
+            // SAFETY: the swap above transferred the sole cached descriptor to this lease.
+            let fd = unsafe { Fd::from_raw(cached) };
+            let changed = fd.changed(Deadline::after(timeout.clamp(1, MAX_REQUEST_MS))?)?;
+            (fd, changed)
+        };
+        lease.keep(fd);
+        Some(changed)
+    }
+    pub(super) fn wait_notice(timeout: i32, hash: u64) -> Option<bool> {
+        wait_with(timeout, hash, connect_server)
+    }
+    /// 다른 스레드가 기다리는 중이면 그 연결은 건드리지 않는다.
+    pub(super) fn stop_notices() {
+        let cached = NOTICES.swap(BORROWED, Ordering::Acquire);
+        if cached != BORROWED {
+            let _lease = Lease(&NOTICES);
+            // SAFETY: the swap above transferred the sole cached descriptor, or CLOSED.
+            drop(unsafe { Fd::from_raw(cached) });
+        }
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -314,6 +400,109 @@ pub(crate) mod unix {
             assert!(now_ms().ok_or_else(invalid)? >= until.0);
             drop(fd);
             join(peer)?;
+            Ok(())
+        }
+
+        fn event(seq: u32) -> Dcl1 {
+            Dcl1::Evt {
+                seq,
+                caps_mask: 1,
+                words: [seq as i32; 26],
+            }
+        }
+
+        fn subscriber() -> io::Result<(Fd, UnixStream)> {
+            let (client, daemon) = UnixStream::pair()?;
+            client.set_nonblocking(true)?;
+            Ok((unsafe { Fd::from_raw(client.into_raw_fd()) }, daemon))
+        }
+
+        fn subscribed(daemon: &mut UnixStream) -> io::Result<()> {
+            assert!(matches!(
+                next_frame(daemon)?,
+                Dcl1::Hello {
+                    role: CallerRole::Aa,
+                    build_hash: 73,
+                    ..
+                }
+            ));
+            send_frame(
+                daemon,
+                Dcl1::HelloOk {
+                    epoch: 1,
+                    caps_mask: 1,
+                    words: [0; 26],
+                },
+            )?;
+            assert!(matches!(next_frame(daemon)?, Dcl1::Sub { mask } if mask != 0));
+            Ok(())
+        }
+
+        /// 시험은 동시에 돌므로 NOTICES를 쓰거나 닫는 확인은 모두 여기에 둔다.
+        /// 이미 온 프레임만 쓰므로 경과 시간에 기대지 않는다.
+        #[test]
+        fn notices_use_their_own_connection_and_survive_an_idle_wait() -> io::Result<()> {
+            let (fd, mut daemon) = subscriber()?;
+            let peer = thread::spawn(move || subscribed(&mut daemon).map(|()| daemon));
+            assert_eq!(
+                wait_with(600, 73, |_| Some(fd)),
+                Some(true),
+                "read once after connecting"
+            );
+            let mut daemon = peer.join().map_err(|_| invalid())??;
+            let again = |timeout| wait_with(timeout, 73, |_| None); // Some only on the kept connection
+            assert_eq!(again(1), Some(false));
+            for seq in 1..4 {
+                send_frame(&mut daemon, event(seq))?;
+            }
+            for _ in 1..4 {
+                assert_eq!(again(600), Some(true));
+            }
+            assert_eq!(again(1), Some(false), "each notice is taken once");
+            // 다른 스레드가 기다리는 중에는 두 번째 호출도, 닫기도 끼어들지 않는다.
+            let raw = NOTICES.swap(BORROWED, Ordering::AcqRel);
+            assert_eq!(again(600), None);
+            stop_notices();
+            assert_eq!(NOTICES.swap(raw, Ordering::AcqRel), BORROWED);
+
+            // 알림이 아닌 메시지와 잘린 프레임은 연결을 버린다. 다음 호출이 새로 연결한다.
+            send_frame(&mut daemon, Dcl1::Pong { nonce: 1 })?;
+            assert_eq!(again(600), None);
+            assert_eq!(NOTICES.load(Ordering::Acquire), CLOSED);
+            assert_eq!(daemon.read(&mut [0])?, 0);
+            assert_eq!(wait_with(600, 73, |_| None), None, "no daemon");
+            let (fd, mut daemon) = subscriber()?;
+            let peer = thread::spawn(move || subscribed(&mut daemon).map(|()| daemon));
+            assert_eq!(wait_with(600, 73, |_| Some(fd)), Some(true));
+            let mut daemon = peer.join().map_err(|_| invalid())??;
+            daemon.write_all(b"DCL1")?;
+            daemon.shutdown(std::net::Shutdown::Write)?;
+            let mut dialed = false;
+            assert_eq!(
+                wait_with(600, 73, |_| {
+                    dialed = true;
+                    None
+                }),
+                None
+            );
+            assert!(
+                !dialed,
+                "a broken connection is not replaced within the same call"
+            );
+            assert_eq!(NOTICES.load(Ordering::Acquire), CLOSED);
+
+            let (fd, mut daemon) = subscriber()?;
+            let peer = thread::spawn(move || subscribed(&mut daemon).map(|()| daemon));
+            assert_eq!(wait_with(600, 73, |_| Some(fd)), Some(true));
+            let mut daemon = peer.join().map_err(|_| invalid())??;
+            assert_eq!(
+                super::super::exchange(0, super::super::STOP_WAIT, 350, 1),
+                super::super::failure(super::super::WHY_UNAVAILABLE)
+            );
+            assert_eq!(
+                (daemon.read(&mut [0])?, NOTICES.load(Ordering::Acquire)),
+                (0, CLOSED)
+            );
             Ok(())
         }
 
@@ -461,6 +650,12 @@ mod tests {
         for op in [-1, 33, 256] {
             assert_eq!(exchange(op, 0, 350, 1), failure(dcc4::WHY_REQUEST));
         }
+        // 알림용 내부 값은 READ에서만 통한다. 쓰기의 비교값으로는 그대로 전달된다.
+        assert!([WAIT_CHANGE, STOP_WAIT]
+            .iter()
+            .all(|v| request_op(0, *v).is_none()));
+        assert_eq!(request_op(22, WAIT_CHANGE), Some(22));
+        assert_eq!(exchange(0, -4, 350, 1), failure(dcc4::WHY_REQUEST));
         let words = failure(WHY_UNAVAILABLE);
         assert_eq!((words.len(), words[0], words[1]), (26, 3, 12));
         assert!(words[2..].iter().all(|v| *v == 0));

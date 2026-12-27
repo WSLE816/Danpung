@@ -37,24 +37,6 @@ def resolve_arm_dcore():
     return qemu, str(Path(exe).resolve())
 
 
-def resolve_jdk_tool(name: str) -> str:
-    suffix = ".exe" if os.name == "nt" else ""
-    candidates = []
-    java_home = os.environ.get("JAVA_HOME")
-    if java_home:
-        candidates.append(Path(java_home) / "bin" / (name + suffix))
-    found = shutil.which(name)
-    if found:
-        candidates.append(Path(found))
-    candidates.append(Path.home() / "bin" / (name + suffix))
-    for folder in sorted((Path.home() / ".cache/danpung").glob("*java*")) if (Path.home() / ".cache/danpung").is_dir() else ():
-        candidates.extend(folder.rglob(name + suffix))
-    for cand in candidates:
-        if cand.is_file() and os.access(cand, os.X_OK):
-            return str(cand)
-    raise RuntimeError(f"JDK 도구({name})를 찾을 수 없습니다")
-
-
 REAL_PRODUCER_SEED_JAVA = """\
 package kr.danpung.cpc;
 
@@ -111,6 +93,7 @@ public final class RealProducerSeed {
     }
 
     public static void main(String[] args) throws Exception {
+        System.load(args[3]);
         String dataRoot = args[0];
         File dipoDir = new File(args[1]);
         File sinkDir = new File(args[2]);
@@ -287,8 +270,6 @@ public final class RealProducerSeed {
 
 
 def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
-    javac = resolve_jdk_tool("javac")
-    java = resolve_jdk_tool("java")
     with tempfile.TemporaryDirectory(prefix="dp-r3-producers-") as tmp:
         work = Path(tmp)
         stub_pkg = work / "src/kr/danpung/cpc"
@@ -297,6 +278,7 @@ def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
             "package kr.danpung.cpc;\n"
             "import java.util.Map;\n"
             "final class DCoreClimateClient implements VehicleState.Car {\n"
+            "    boolean commanding() { return false; }\n"
             "    public void phoneWrote(VehicleState s, Map<Long, Object> w, Map<Long, Object> n) {}\n"
             "    boolean stateFresh() { return true; }\n"
             "    boolean canWrite(long iid, Object value) { return true; }\n"
@@ -323,6 +305,15 @@ def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
             "}\n",
             encoding="utf-8",
         )
+        (stub_pkg / "CpVolumeLink.java").write_text(
+            "package kr.danpung.cpc;\n"
+            "final class CpVolumeLink {\n"
+            "    static boolean slider(long iid) { return false; }\n"
+            "    static boolean item(long iid) { return false; }\n"
+            "    static boolean offer(VehicleState s, long iid, int percent, int turn) { return false; }\n"
+            "}\n",
+            encoding="utf-8",
+        )
         (stub_pkg / "CarPlayPolicy.java").write_text(
             "package kr.danpung.cpc;\n"
             "final class CarPlayPolicy {\n"
@@ -333,9 +324,10 @@ def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
         )
         (stub_pkg / "RealProducerSeed.java").write_text(REAL_PRODUCER_SEED_JAVA, encoding="utf-8")
 
-        from tools.build import lane_host_sources
+        from tools.build import host_library, javac, jdk, lane_host_main, lane_host_sources
         sources = [
             *lane_host_sources(stubs_only=True),
+            ROOT / "tests/lanes/HostNativeRunner.java", ROOT / "tests/lanes/HostLaneLibrary.java",
             ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/SeatSnapshot.java",
             ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/CpDemoData.java",
             ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/CpDemoPage.java",
@@ -345,9 +337,8 @@ def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
         ]
         classes = work / "classes"
         classes.mkdir()
-        subprocess.run(
+        javac(
             [
-                javac,
                 "--release",
                 "8",
                 "-Xlint:-options",
@@ -365,15 +356,14 @@ def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
         )
         subprocess.run(
             [
-                java,
+                jdk("java"),
                 "-Dfile.encoding=UTF-8",
                 "-cp",
                 str(classes),
-                "kr.danpung.cpc.RealProducerSeed",
-                str(data_root),
-                str(dipo),
-                str(sink),
+                *lane_host_main("kr.danpung.cpc.RealProducerSeed", str(data_root), str(dipo), str(sink),
+                                host_library("d-carplay", "DCarPlay")),
             ],
+            cwd=work,
             check=True,
             capture_output=True,
             text=True,

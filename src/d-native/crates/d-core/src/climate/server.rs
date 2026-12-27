@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod input;
 mod panel;
+#[cfg(test)]
+mod react_tests;
 
-use super::domain::{Call, ClimateStateCore, Command};
+use super::domain::{self, Call, ClimateStateCore, Command};
 use super::identity::Identities;
 use super::platform::{self, Cred, PollFd, IN, OUT};
 use super::storage::{self, Bound, Cache, Probe, TxRing};
@@ -24,14 +26,30 @@ type Words = [i32; dcc4::REPLY_WORDS];
 type Snapshot = (u64, Words);
 // 호출자 600ms 마감에는 수신과 REP 송신 스케줄링도 포함된다.
 const CALL_TIME: Duration = Duration::from_millis(500);
+/// 쓰기 사이의 최소 간격. 확인이 더 빨라도 다음 쓰기는 이만큼 기다린다.
 const HOLD: Duration = Duration::from_millis(80);
 const EVT_RATE: Duration = Duration::from_millis(100);
 // AA reads every 1 s, CP every 400 ms. Neither an open UDS nor SUB is a keep-awake request.
 const DEMAND_TTL: Duration = Duration::from_millis(1500);
 const RESUME_LIMIT: Duration = Duration::from_millis(200);
 const CONFIRM_GAPS: [u64; 5] = [60, 60, 80, 120, 200];
+/// TD-070. 알림 뒤에 같은 값을 게터로 한 번 더 읽는 시각이자, 알림이 이어질 때 다시 읽는 최소 간격이다.
+/// 알림이 게터 캐시보다 먼저 올 수 있다.
+const RECHECK: Duration = Duration::from_millis(100);
 const WHY_LOCKED: i32 = dcc4::WHY_FOREGROUND;
 const WHY_UNAVAILABLE: i32 = dcc4::WHY_CAR;
+
+/// 공조 도우미와 끊은 이유. DCore가 직접 본 것만 구분하며 숫자는 `stage=exit`의 `why`다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lost {
+    Hello = 1,
+    Call = 2,
+    Data = 3,
+    Closed = 4,
+    Write = 5,
+    Exited = 6,
+    Off = 7,
+}
 
 struct Peer {
     socket: UnixStream,
@@ -88,10 +106,16 @@ const GATE_METHODS: [MethodId; 5] = [
     MethodId::GetStatus,
 ];
 const FRESH: Duration = Duration::from_secs(1);
+/// TD-099. 안전 값을 읽는 간격. 매번 읽는 값은 조회 하나가 `CALL_TIME`까지 늦어져도 `FRESH` 안에 새로 온다.
+const GATE_GAP: Duration = Duration::from_millis(450);
 struct DrivingSafetyGate {
     kr: bool,
     values: [Option<(i32, Instant)>; 5],
     denied: [Option<Instant>; 2],
+    /// 다섯 값을 모두 읽게 한 마지막 차례.
+    full: Option<Instant>,
+    /// AA만 쓰는 셋 가운데 하나를 읽는 일이 마지막으로 끝난 때. 오류로 끝난 조회도 시간을 썼으므로 센다.
+    ended: Option<Instant>,
 }
 impl DrivingSafetyGate {
     fn new() -> Self {
@@ -99,22 +123,43 @@ impl DrivingSafetyGate {
             kr: crate::prop::get("ro.product.locale.region").is_ok_and(|s| s.trim() == "KR"),
             values: [None; 5],
             denied: [None; 2],
+            full: None,
+            ended: None,
         }
     }
     fn clear(&mut self) {
         self.values = [None; 5];
         self.denied = [None; 2];
+        self.full = None;
     }
     fn update(&mut self, method: MethodId, value: Option<i32>, now: Instant) {
         if let Some(i) = GATE_METHODS.iter().position(|&m| m == method) {
             self.values[i] = value.map(|v| (v, now));
+            if i >= 2 {
+                self.ended = Some(now);
+            }
         }
     }
-    fn reads(role: CallerRole) -> impl Iterator<Item = Call> {
+    fn reads(role: CallerRole) -> impl DoubleEndedIterator<Item = Call> {
         GATE_METHODS
             .into_iter()
             .take(if role == CallerRole::Aa { 5 } else { 2 })
             .map(|m| Call::new(m, &[]))
+    }
+    /// `due`에 온 이번 차례에 다섯 값을 모두 읽는가. 카메라와 후진은 AA와 CP가 함께 쓰므로 매번 읽는다. 나머지 셋은
+    /// AA만 쓰므로 AA가 공조를 보지 않으면 한 차례 걸러 0.9초마다 읽는다. 다음 차례가 지난 한 벌에서 1초를 넘기면
+    /// 거르지 않는다. 거르면 그 전에 만료되어, 그사이 들어온 AA가 막힌 상태로 답을 받는다. 다음 차례는 `next`보다
+    /// 이르지 않고, 카메라나 후진이 늘 늦은 차에서는 지난 간격만큼 뒤에 온다.
+    fn round(&mut self, aa: bool, due: Instant, next: Instant) -> bool {
+        let full = aa || self.full.is_none_or(|t| next.max(due + (due - t)) > t + FRESH);
+        if full {
+            self.full = Some(due);
+        }
+        full
+    }
+    /// 공조를 보는 폰이 쓰는 안전 값 가운데 `age`만큼 묵은 것이 있다. 읽지 못한 값은 세지 않는다.
+    fn older(&self, aa: bool, age: Duration, now: Instant) -> bool {
+        self.values[..if aa { 5 } else { 2 }].iter().flatten().any(|(_, t)| now >= *t + age)
     }
     fn for_display(&self, mut reading: Snapshot, role: CallerRole, now: Instant) -> Snapshot {
         ClimateStateCore::set_write_mode(&mut reading.1, self.mode(role, now, true));
@@ -193,6 +238,13 @@ impl SeatWrite {
         fallback: false,
     };
 }
+/// 알림 때문에 다시 읽을 게터. `heard`면 마지막으로 읽은 뒤에 알림이 더 왔고, `carried`면 값이 알림에 실려 왔다.
+struct Reread {
+    call: Call,
+    due: Instant,
+    heard: bool,
+    carried: bool,
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Purpose {
     Probe,
@@ -220,6 +272,41 @@ struct WriteConfirmQueue {
     flight: Option<InFlight>,
     /// 현재 명령의 첫 쓰기 발송 시각.
     write_at: Option<Instant>,
+    /// 기록용. 그 명령을 받은 시각과 목표가 차량 값에 처음 보인 시각.
+    asked: Option<Instant>,
+    seen: Option<Instant>,
+}
+fn elapsed_ms(from: Instant, to: Instant) -> u32 {
+    let ms = to.saturating_duration_since(from).as_millis();
+    u32::try_from(ms).map_or(99_999, |ms| ms.min(99_999))
+}
+/// 폰에 알린 공조 값의 변화. 차량 알림에서 온 변화면 받은 때부터 보낼 때까지의 시간을 함께 남긴다.
+#[inline(never)]
+fn note_change(
+    seq: u32,
+    old: &Words,
+    new: &Words,
+    own: bool,
+    heard: &mut Option<(i32, Instant)>,
+    now: Instant,
+) {
+    // 온도, 풍량, 좌석, 전원류, 송풍 방향, 통풍과 핸들 열선. 권한과 외기 온도는 뺀다.
+    const SHOWN: u32 = 0x013d_ff7e;
+    let changed = |i: &usize| SHOWN >> *i & 1 != 0 && old.get(*i) != new.get(*i);
+    let Some(field) = (0..new.len()).find(changed) else { return };
+    let (kind, ms) = heard
+        .take()
+        .filter(|&(_, at)| now.saturating_duration_since(at) < FRESH)
+        .map_or((0, -1), |(kind, at)| (kind, elapsed_ms(at, now) as i32));
+    storage::alog(
+        "DanpungClimate",
+        &format!(
+            "ccbind v=1 evt={seq} ev={kind} ms={ms} word={field} val={} n={} own={}",
+            new.get(field).copied().unwrap_or(-1),
+            (0..new.len()).filter(changed).count(),
+            u8::from(own)
+        ),
+    );
 }
 struct Server {
     hub_epoch: u32,
@@ -227,6 +314,7 @@ struct Server {
     ids: Identities,
     bridge: Option<RawFd>,
     closing_socket: Option<UnixStream>,
+    lost: Option<Lost>,
     core: ClimateStateCore,
     panel: panel::Feedback,
     range_log: Option<[i32; 7]>,
@@ -235,8 +323,15 @@ struct Server {
     queue: WriteConfirmQueue,
     probes: VecDeque<Call>,
     refreshing_after_idle: bool,
+    /// 쉬었다가 처음 읽는 한 벌에서 아직 답이 없는 조회. 대기열에 넣기 전에는 None이다.
+    first_reads: Option<Vec<Call>>,
+    /// 그 한 벌을 다 읽은 뒤 만료된 안전 값을 한 번 더 읽었다. 늘 느린 차에서도 답이 끝내 나가도록 한 번만 읽는다.
+    renewed: bool,
     gate_due: Option<Instant>,
+    /// AA만 쓰는 셋을 앞에 세운 차례에 맨 뒤에서 기다리던 다른 조회와, 그 뒤로 다른 조회가 쓴 시간.
+    passed: Option<(Call, Duration)>,
     state_due: Option<Instant>,
+    rereads: Vec<Reread>,
     // (마감, DATC 옵션 판독이 미완료일 때만 실행)
     probe_times: VecDeque<(Instant, bool)>,
     listener_probe_due: Option<Instant>,
@@ -250,6 +345,8 @@ struct Server {
     probe: Probe,
     txring: TxRing,
     tx_seq: u32,
+    /// 기록용. 마지막 OEM 알림의 종류와 받은 시각.
+    heard: Option<(i32, Instant)>,
     /// HELLO·정기 사양 조회가 끝나면 수집기를 한 번 기록한다.
     probe_due: bool,
     last_write: Option<SeatWrite>,
@@ -267,6 +364,7 @@ impl Server {
             ids: Identities::new(),
             bridge: None,
             closing_socket: None,
+            lost: None,
             core,
             panel: panel::Feedback::default(),
             range_log: None,
@@ -275,8 +373,12 @@ impl Server {
             queue: WriteConfirmQueue::default(),
             probes: VecDeque::new(),
             refreshing_after_idle: false,
+            first_reads: None,
+            renewed: false,
             gate_due: None,
+            passed: None,
             state_due: None,
+            rereads: Vec::new(),
             probe_times: VecDeque::new(),
             listener_probe_due: None,
             listener_probe_after: None,
@@ -290,6 +392,7 @@ impl Server {
             probe,
             txring,
             tx_seq: 0,
+            heard: None,
             probe_due: false,
             last_write: None,
         }
@@ -310,7 +413,7 @@ impl Server {
         );
         self.probe.emit(&line);
     }
-    /// 시트·핸들 쓰기가 끝났다(확인·기한 초과·거부). 되읽기 값과 함께 수집기 및 8건 트랜잭션 링에 남긴다.
+    /// 쓰기가 끝났다(확인·기한 초과·거부). 되읽기 값과 함께 수집기에 남긴다. 8건 링에는 시트와 핸들만 넣는다.
     #[inline(never)]
     fn note_tx_write(
         &mut self,
@@ -323,25 +426,18 @@ impl Server {
     ) {
         // 비좌석 명령도 완료 시점에 시작 시각을 소비한다.
         let issued = self.queue.write_at.take();
+        let (asked, seen) = (self.queue.asked, self.queue.seen.take());
         let Some(cmd) = command else { return };
-        let tx_target = if let Some((seat, raw_goal)) = cmd.seat {
-            Some((seat as i32, raw_goal))
-        } else if cmd.field == word::STEER_HEAT {
-            Some((4, cmd.goal))
-        } else {
-            None
+        let (target, goal) = match cmd.seat {
+            Some((seat, raw_goal)) => (seat as i32, raw_goal),
+            None if cmd.field == word::STEER_HEAT => (4, cmd.goal),
+            None => (-1, cmd.goal),
         };
-        let Some((target, goal)) = tx_target else {
-            return;
-        };
-        let ms = issued.map_or(0, |t| {
-            u32::try_from(now.saturating_duration_since(t).as_millis())
-                .map_or(99_999, |ms| ms.min(99_999))
-        });
-        let rb = if target < 4 {
-            self.core.seat_raw(target as usize)
-        } else {
-            self.core.steer_raw()
+        let ms = issued.map_or(0, |t| elapsed_ms(t, now));
+        let rb = match target {
+            -1 => self.core.words(0).get(cmd.field).copied().unwrap_or(-1),
+            4 => self.core.steer_raw(),
+            seat => self.core.seat_raw(seat as usize),
         };
         self.tx_seq = if self.tx_seq >= 99_999_999 {
             1
@@ -349,7 +445,7 @@ impl Server {
             self.tx_seq + 1
         };
         let tx_line = format!(
-            "v=1 seq={} role={} op={} target={} goal={} m=0x{:04x} rc={} rb={} ms={} fb={}",
+            "v=1 seq={} role={} op={} target={} goal={} m=0x{:04x} rc={} rb={} ms={} fb={} pre={} car={}",
             self.tx_seq,
             role as u8,
             cmd.op,
@@ -359,8 +455,14 @@ impl Server {
             rc,
             rb,
             ms,
-            u8::from(fallback)
+            u8::from(fallback),
+            asked.zip(issued).map_or(0, |(from, to)| elapsed_ms(from, to)),
+            seen.zip(issued).map_or(-1, |(to, from)| elapsed_ms(from, to) as i32),
         );
+        if target < 0 {
+            storage::alog("DanpungClimate", &format!("ccbind {tx_line}"));
+            return;
+        }
         self.txring.record(&tx_line);
         if target < 4 {
             self.last_write = Some(SeatWrite {
@@ -397,19 +499,16 @@ impl Server {
             words[word::CAN_WRITE] = 0;
             return (0, words);
         }
+        // 쓴 목표를 차량이 보고한 값처럼 보여 주지 않는다. 폰의 보류가 거기서 끝나 옛 값으로 되튄다.
         self.panel.display(&mut words, now);
-        if let Some(c) = &self.queue.confirm {
-            if now < c.started + HOLD {
-                if let Some(field) = words.get_mut(c.command.field) {
-                    *field = c.command.goal;
-                }
-            }
-        }
         (self.core.caps(), words)
     }
     fn has_demand(&self, now: Instant) -> bool {
+        [CallerRole::Aa, CallerRole::Cp].into_iter().any(|role| self.demands(role, now))
+    }
+    fn demands(&self, role: CallerRole, now: Instant) -> bool {
         self.peers.values().any(|p| {
-            p.proto == Protocol::Dcl1 && p.auth.is_some()
+            p.proto == Protocol::Dcl1 && p.auth.is_some_and(|(r, _)| r == role)
                 && p.demand_until.is_some_and(|until| now < until)
         })
     }
@@ -418,14 +517,21 @@ impl Server {
     // probe round per elapsed deadline or receive the old dynamic state as fresh.
     fn renew_demand(&mut self, fd: RawFd, now: Instant) -> Option<bool> {
         let resume = !self.has_demand(now) && self.state_due.is_some_and(|t| t <= now);
+        // 공조 값은 새것이어도 막 들어온 폰이 쓰는 안전 값은 만료되었을 수 있다. 0.9초 묵었으면 한 차례 읽고 답한다.
+        let (role, _) = self.peers.get(&fd)?.auth?;
+        let old = !self.demands(role, now) && self.gate.older(role == CallerRole::Aa, 2 * GATE_GAP, now);
         self.peers.get_mut(&fd)?.demand_until = Some(now.checked_add(DEMAND_TTL)?);
         if resume {
             self.refreshing_after_idle = true;
+            self.first_reads = None;
+            self.renewed = false;
             self.gate.clear();
             self.gate_due = Some(now);
             self.state_due = Some(now);
+        } else if old {
+            self.gate_due = Some(now);
         }
-        Some(self.refreshing_after_idle)
+        Some(self.refreshing_after_idle || old)
     }
     fn reply(&mut self, fd: RawFd, id: u32, why: i32, status_word: i32, now: Instant) {
         let Some((role, _)) = self.peers.get(&fd).and_then(|p| p.auth) else {
@@ -447,11 +553,23 @@ impl Server {
     }
     fn finish(&mut self, why: i32, status_word: i32, now: Instant) {
         if let Some(r) = self.queue.request.take() {
+            // OEM 쓰기를 보냈지만 확인까지 가지 못했다. 답이 없던 쓰기도 rc에 거절 이유를 넣어 한 줄 남긴다.
+            if self.queue.write_at.is_some() {
+                if let Some(c) = self.queue.command.take() {
+                    self.note_tx_write(r.role, Some(&c), c.call.method, why, false, now);
+                }
+            }
             self.reply(r.fd, r.id, why, status_word, now);
         }
         self.queue.command = None;
         if self.queue.confirm.is_none() {
             self.queue.write_at = None;
+        }
+    }
+    /// 확인을 끝내지 못하고 그만둔다. 이미 보낸 쓰기이므로 그때까지의 값을 남긴다.
+    fn drop_confirm(&mut self, now: Instant) {
+        if let Some(c) = self.queue.confirm.take() {
+            self.note_tx_write(c.role, Some(&c.command), c.method, c.rc, c.fallback_sent, now);
         }
     }
     fn publish_clients(&mut self) {
@@ -464,6 +582,13 @@ impl Server {
         }
         self.hub_epoch = crate::hub::climate(flags, self.epoch);
     }
+    /// 도우미 연결은 처음 본 이유만 남긴다. 뒤에 보이는 것은 그 결과다.
+    fn disconnect(&mut self, fd: RawFd, why: Lost, now: Instant) {
+        if self.peers.get(&fd).is_some_and(|p| p.cred.is_none()) {
+            self.lost.get_or_insert(why);
+        }
+        self.remove(fd, now);
+    }
     fn remove(&mut self, fd: RawFd, now: Instant) {
         let notify = self.bridge == Some(fd) || self.peers.get(&fd).is_some_and(|p| p.proto == Protocol::Dcl1 && p.auth.is_some());
         if let Some(peer) = self.peers.remove(&fd) {
@@ -475,15 +600,19 @@ impl Server {
         }
         if self.bridge == Some(fd) {
             self.bridge = None;
+            self.drop_confirm(now);
             self.finish(WHY_UNAVAILABLE, 3, now);
             self.queue = WriteConfirmQueue::default();
             self.probes.clear();
             self.refreshing_after_idle = false;
+            self.first_reads = None;
             self.probe_times.clear();
             self.listener_probe_due = None;
             self.listener_probe_after = None;
             self.gate_due = None;
+            self.passed = None;
             self.state_due = None;
+            self.rereads.clear();
             self.gate.clear();
             self.core.bridge(0, 0);
             self.panel = panel::Feedback::default();
@@ -628,6 +757,7 @@ impl Server {
                                 .chain(self.core.preflight(dcc4_op))
                                 .collect();
                             self.queue.fence = crate::hub::Fence::capture(role);
+                            self.queue.asked = Some(now);
                             self.queue.request = Some(Request {
                                 fd,
                                 role,
@@ -702,6 +832,7 @@ impl Server {
                         if !self.core.service_available(svc) {
                             return false;
                         }
+                        self.heard = Some((i32::from(kind as u16), now));
                         if matches!(svc, OemService::Bcm | OemService::Datc) && self.probe_pending()
                         {
                             // 첫 알림은 바로, 3초 내 후속 알림은 한 번만 예약한다.
@@ -709,9 +840,20 @@ impl Server {
                                 .get_or_insert(self.listener_probe_after.unwrap_or(now).max(now));
                         }
                         self.panel.receive(&mut self.core, kind, vals, now);
+                        // 알림에 실려 온 값은 알림이 멈춘 뒤에만 대조한다. 바로 읽으면 옛 캐시가 새 값을 덮을 수 있다.
+                        // 나머지는 첫 알림에 바로 읽고, 알림이 이어지면 RECHECK마다 한 번만 읽는다.
                         for call in self.core.event_reads(kind) {
-                            if !self.probes.contains(&call) {
-                                self.probes.push_back(call);
+                            let carried = domain::carried(kind, &call);
+                            let due = now + RECHECK;
+                            match self.rereads.iter_mut().find(|r| r.call == call) {
+                                Some(r) if carried => r.due = due,
+                                Some(r) => r.heard = true,
+                                None => {
+                                    if !carried && !self.probes.contains(&call) {
+                                        self.probes.push_back(call.clone());
+                                    }
+                                    self.rereads.push(Reread { call, due, heard: false, carried });
+                                }
                             }
                         }
                         self.dirty(now);
@@ -744,11 +886,11 @@ impl Server {
         let Some(fd) = self.bridge else { return };
         // 마지막 500ms 감독 검사 뒤 킬 스위치가 생긴 경우 대체·후속 쓰기도 보내지 않는다.
         if call.method.is_write() && !platform::climate_switches_on() {
-            self.remove(fd, Instant::now());
+            self.disconnect(fd, Lost::Off, Instant::now());
             return;
         }
         if call.method.is_write() && !self.queue.fence.current(role) {
-            self.queue.confirm = None;
+            self.drop_confirm(Instant::now());
             self.finish(dcc4::WHY_EXPIRED, 3, Instant::now());
             return;
         }
@@ -798,8 +940,14 @@ impl Server {
         } else if status == status::OK && valc != u8::from(!write) {
             return false;
         }
+        // 값을 실은 알림 뒤 RECHECK 안에 끝난 게터는 옛 캐시일 수 있다. 쓰기 전 확인과 되읽기도 그 답으로
+        // 알림의 값을 덮지 않는다. 덮으면 알림을 보고 누른 다음 명령을 이미 이룬 상태로 잘못 본다.
+        let heard = status == status::OK
+            && self.rereads.iter().any(|r| r.carried && now < r.due && r.call == f.call);
         if status == status::OK && !write {
-            self.core.read(&f.call, value);
+            if !heard {
+                self.core.read(&f.call, value);
+            }
             self.gate.update(f.call.method, Some(value), now);
             self.dirty(now);
         } else if !write {
@@ -807,11 +955,31 @@ impl Server {
             self.gate.update(f.call.method, None, now);
             self.dirty(now);
         }
-        if f.call.method == MethodId::GetVrClimateStatus {
+        if f.call.method == MethodId::GetVrClimateStatus && !heard {
             self.panel.reconcile(&self.core, f.call.args[0], f.purpose == Purpose::Probe, now);
         }
+        if f.purpose == Purpose::Probe {
+            if let Some(first) = &mut self.first_reads {
+                first.retain(|c| *c != f.call);
+            }
+            // 차가 느려도 다른 조회가 차례를 얻는다. 보는 폰이 쓰지 않는 안전 값은 그 다른 조회에 들어 차례를 미루지 않는다.
+            // 쉬기 전에 보낸 조회의 답도 돌아온 폰의 첫 차례를 미루지 않는다.
+            let aa = self.demands(CallerRole::Aa, now);
+            if GATE_METHODS[..if aa { 5 } else { 2 }].contains(&f.call.method)
+                && (!self.refreshing_after_idle || self.first_reads.is_some())
+            {
+                self.gate_due = self.gate_due.max(Some(now + GATE_GAP / 2));
+            }
+            if let Some(p) = self.passed.as_mut().filter(|_| !GATE_METHODS.contains(&f.call.method)) {
+                p.1 += now.saturating_duration_since(f.due - CALL_TIME);
+            }
+        }
         if f.purpose == Purpose::Probe && f.call.method == MethodId::IsNewTempRange {
-            self.enqueue_reads(self.core.confirm_old_panel());
+            let more = self.core.confirm_old_panel();
+            if let Some(first) = &mut self.first_reads {
+                first.extend(more.iter().cloned());
+            }
+            self.enqueue_reads(more);
         }
         if matches!(f.call.method, MethodId::IsNewTempRange | MethodId::GetTemperatureUnit) {
             let sample = self.core.range_diagnostic();
@@ -953,7 +1121,7 @@ impl Server {
         if self.queue.flight.as_ref().is_some_and(|f| now >= f.due) {
             self.finish(dcc4::WHY_TIMEOUT, 3, now);
             // 응답이 늦은 쓰기를 재송신하지 않는다. 기한을 넘긴 브리지와 다음 세션의 호출 ID를 분리한다.
-            self.remove(bridge, now);
+            self.disconnect(bridge, Lost::Call, now);
             return;
         }
         if self
@@ -1041,6 +1209,9 @@ impl Server {
                 return;
             };
             let confirmed = actual == c.command.goal;
+            if confirmed {
+                self.queue.seen.get_or_insert(now);
+            }
             let limit = c.started + Duration::from_millis(2500);
             // B-CAN 앞좌석: VR 명령이 Binder에서 실패했거나 모든 되읽기 회차가 끝났는데 좌석 상태가
             // 목표에 닿지 않았으면 BCM 시트 요청(0x020b 우선, 미지원 시 0x020a)을 한 번만 보낸다.
@@ -1107,15 +1278,78 @@ impl Server {
                 }
             }
         }
-        if active && self.gate_due.is_none_or(|t| now >= t) {
-            self.enqueue_reads(DrivingSafetyGate::reads(CallerRole::Aa));
-            self.gate_due = Some(now + Duration::from_millis(900));
+        // 공조를 보는 폰이 없으면 확인용으로 한 번 더 읽지 않는다. 그 사이에 온 알림의 값만 읽는다.
+        let mut due = Vec::new();
+        self.rereads.retain_mut(|r| {
+            if now < r.due {
+                return true;
+            }
+            let more = std::mem::take(&mut r.heard);
+            if active || more {
+                due.push(r.call.clone());
+            }
+            r.due = now + RECHECK;
+            more
+        });
+        self.enqueue_reads(due);
+        // 쉬었다가 처음 읽는 한 벌은 안전 값이 만료되기 전까지 다음 차례보다 먼저 끝낸다.
+        let aa = self.demands(CallerRole::Aa, now);
+        let expired = self.gate.older(aa, FRESH, now);
+        let hold = self.first_reads.is_some() && !self.gate.older(aa, 2 * GATE_GAP, now);
+        if hold {
+            // 이렇게 미룬 차례는 늦은 것이 아니므로 한 벌이 끝난 때부터 센다.
+            self.gate_due = self.gate_due.max(Some(now));
+        }
+        let last = expired && !self.renewed && self.first_reads.as_ref().is_some_and(Vec::is_empty);
+        if active && (last || !hold && self.gate_due.is_none_or(|t| now >= t)) {
+            self.renewed |= last;
+            // CP만 볼 때 AA만 쓰는 조회가 이 차례를 늦췄어도 다음 차례는 제때 온다. 쌓이면 셋을 읽는 간격이 1초를 넘는다.
+            let due = self.gate_due.unwrap_or(now).min(now);
+            let late = !aa && self.gate.ended.is_some_and(|t| t > due);
+            let due = if late { due } else { now };
+            let next = (due + GATE_GAP).max(now + GATE_GAP / 2);
+            let full = self.gate.round(aa, due, next);
+            let role = if aa { CallerRole::Aa } else { CallerRole::Cp };
+            // 안전 값은 기다리는 다른 조회보다 먼저 읽는다. 차에 없는 서비스는 읽지도 기다리지도 않는다.
+            for call in DrivingSafetyGate::reads(role).filter(|c| self.core.supports(c.method)).rev() {
+                // 한 벌이 끝나기 전에 만료된 안전 값은 새로 읽고 나서 답한다.
+                if let Some(first) = &mut self.first_reads {
+                    if expired && !first.contains(&call) {
+                        first.push(call.clone());
+                    }
+                }
+                self.probes.retain(|c| *c != call);
+                self.probes.push_front(call);
+            }
+            // CP만 보면 AA만 쓰는 셋은 카메라와 후진 바로 뒤에 선다. 늦어져도 다음 차례의 카메라와 후진이 앞선다.
+            // 이 차례가 그 셋 때문에 늦었으면 다른 조회가 읽히지 못했다. 지난번에 앞에 세운 뒤로 그때 기다리던 조회가 아직
+            // 남았고 다른 조회가 0.11초도 쓰지 못했을 때도 같다. 그때는 맨 뒤에 세워 굶지 않게 한다.
+            if full && !aa {
+                let starved = self.passed.take().is_some_and(|p| p.1 < GATE_GAP / 4);
+                if !late && !starved {
+                    let last = self.probes.iter().rfind(|c| !GATE_METHODS.contains(&c.method));
+                    self.passed = last.map(|c| (c.clone(), Duration::ZERO));
+                    let at = self.probes.len().min(2);
+                    for call in DrivingSafetyGate::reads(CallerRole::Aa).rev().take(3) {
+                        if self.core.supports(call.method) && !self.probes.contains(&call) {
+                            self.probes.insert(at, call);
+                        }
+                    }
+                }
+                self.enqueue_reads(DrivingSafetyGate::reads(CallerRole::Aa));
+            }
+            self.gate_due = Some(next);
         }
         if active && self.state_due.is_none_or(|t| now >= t) {
             self.enqueue_reads(self.core.state_reads());
             self.state_due = Some(now + FRESH);
         }
+        if self.refreshing_after_idle && self.first_reads.is_none() {
+            let waiting = self.probes.iter().filter(|c| self.core.supports(c.method));
+            self.first_reads = Some(waiting.cloned().collect());
+        }
         while let Some(c) = self.probes.pop_front() {
+            self.passed.take_if(|p| p.0 == c);
             if self.core.supports(c.method) {
                 let role = if GATE_METHODS.contains(&c.method) {
                     CallerRole::Aa
@@ -1148,6 +1382,10 @@ impl Server {
                 caps_mask: snap.0,
                 words: snap.1,
             });
+            if let Some(old) = p.last.filter(|_| !sent) {
+                let own = self.queue.confirm.is_some();
+                note_change(self.seq, &old.1, &snap.1, own, &mut self.heard, now);
+            }
             p.last = Some(snap);
             sent = true;
         }
@@ -1165,23 +1403,28 @@ impl Server {
             .filter(|(&fd, p)| {
                 p.failed || self.bridge != Some(fd) && p.auth.is_none() && now >= p.hello_due
             })
-            .map(|(&fd, _)| fd)
+            .map(|(&fd, p)| (fd, if p.failed { Lost::Write } else { Lost::Hello }))
             .collect();
-        for fd in dead {
-            self.remove(fd, now);
+        for (fd, why) in dead {
+            self.disconnect(fd, why, now);
         }
         self.dispatch(now);
         // The normal write/confirmation path retains priority. Replies are
         // bound to the Peer itself; a reused fd cannot inherit a request.
-        let refreshed = self.probes.is_empty() && self.queue.flight.is_none()
-            && self.state_due.is_some_and(|t| t > now);
+        // Only the first set after the pause counts. Later rounds may keep the queue busy for ever.
+        let whole = self.refreshing_after_idle;
+        let refreshed = self.first_reads.as_ref().is_some_and(Vec::is_empty)
+            && (self.renewed || !self.gate.older(self.demands(CallerRole::Aa, now), FRESH, now));
         if refreshed || !self.has_demand(now) {
             self.refreshing_after_idle = false;
+            self.first_reads = None;
         }
         let mut resumed = Vec::new();
         for (&fd, p) in &mut self.peers {
-            if let Some((id, due)) = p.resume_read {
-                if refreshed || now >= due || self.bridge.is_none() {
+            if let (Some((id, due)), Some((role, _))) = (p.resume_read, p.auth) {
+                // 안전 값만 기다린 폰에는 그 한 차례가 끝나면 답한다.
+                let ready = if whole { refreshed } else { !self.gate.older(role == CallerRole::Aa, 2 * GATE_GAP, now) };
+                if ready || now >= due || self.bridge.is_none() {
                     p.resume_read = None;
                     resumed.push((fd, id));
                 }
@@ -1190,7 +1433,8 @@ impl Server {
         for (fd, id) in resumed {
             if self.bridge.is_none() {
                 self.reply(fd, id, WHY_UNAVAILABLE, 3, now);
-            } else if refreshed {
+            } else if refreshed || !whole {
+                // 안전 값만 늦었으면 거절하지 않는다. 공조 값은 새것이므로 조작만 막아 답한다.
                 self.reply(fd, id, dcc4::ANSWERED, 0, now);
             } else {
                 self.reply(fd, id, dcc4::WHY_TIMEOUT, 3, now);
@@ -1249,6 +1493,10 @@ impl Server {
             if let Some(c) = &self.queue.confirm {
                 wake(c.next);
             }
+            // 확인 중인 명령이 브리지를 쓰면 그 명령이 끝난 뒤 읽는다.
+            if let Some(t) = self.rereads.iter().map(|r| r.due).min().filter(|_| !reserved) {
+                wake(t);
+            }
             if !reserved && active {
                 if let Some(t) = self.gate_due {
                     wake(t);
@@ -1293,7 +1541,7 @@ impl Server {
                     Ok(frames) => {
                         for f in frames {
                             if !self.frame(fd, f, Instant::now()) {
-                                self.remove(fd, now);
+                                self.disconnect(fd, Lost::Data, now);
                                 return;
                             }
                         }
@@ -1303,8 +1551,9 @@ impl Server {
                             e.kind(),
                             io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                         ) => (),
-                    Err(_) => {
-                        self.remove(fd, now);
+                    Err(e) => {
+                        let invalid = e.kind() == io::ErrorKind::InvalidData;
+                        self.disconnect(fd, if invalid { Lost::Data } else { Lost::Closed }, now);
                         return;
                     }
                 }
@@ -1317,7 +1566,9 @@ impl Server {
             && (!self.queue.fence.current(f.role) || !platform::climate_switches_on())) {
             if let Some(p) = self.peers.get_mut(&fd) { p.output.clear(); }
             self.queue.flight = None;
-            self.queue.confirm = None;
+            self.drop_confirm(now);
+            // 이 쓰기는 차량에 보내지 않았으므로 기록하지 않는다.
+            self.queue.write_at = None;
             self.finish(dcc4::WHY_EXPIRED, 3, now);
         }
         if let Some(p) = self.peers.get_mut(&fd) {
@@ -1339,7 +1590,8 @@ impl Server {
                 }
             }
             if p.failed || poll.revents & !(IN | OUT) != 0 {
-                self.remove(fd, now);
+                let why = if p.failed { Lost::Write } else { Lost::Closed };
+                self.disconnect(fd, why, now);
             }
         }
     }
@@ -1351,19 +1603,23 @@ struct RetiringBinder {
     term_at: Instant,
     kill_at: Instant,
     term_sent: bool,
+    why: Lost,
+    life: Duration,
 }
 impl RetiringBinder {
-    fn reap(&mut self, now: Instant) -> bool {
-        if self.child.exited() {
-            return true;
+    fn reap(&mut self, now: Instant) -> Option<(i32, i32)> {
+        let end = self.child.status();
+        if end.is_some() {
+            return end;
         }
         if now >= self.kill_at {
             self.child.kill();
+            self.term_sent = true;
         } else if !self.term_sent && now >= self.term_at {
             self.child.terminate();
             self.term_sent = true;
         }
-        false
+        None
     }
 }
 
@@ -1383,6 +1639,8 @@ struct BinderRuntime {
     status_retry: Option<Instant>,
     stage: &'static str,
     launches: u32,
+    born: Instant,
+    exits: TxRing,
 }
 impl BinderRuntime {
     fn new(fixture: bool, now: Instant) -> Self {
@@ -1401,6 +1659,8 @@ impl BinderRuntime {
             status_retry: None,
             stage: "",
             launches: 0,
+            born: now,
+            exits: TxRing::exits(),
         }
     }
     fn publish(&mut self, enabled: bool) {
@@ -1417,12 +1677,15 @@ impl BinderRuntime {
     fn transition(&mut self, stage: &'static str, rc: i32) {
         let now = Instant::now();
         if self.stage != stage || self.status_retry.is_some_and(|t| now >= t) {
-            let saved = self.status.emit(&format!(
+            self.status.emit(&format!(
                 "v=1 side=dcore stage={stage} rc={rc} n={}",
                 self.launches
             ));
-            self.status_retry = (!saved).then_some(now + Duration::from_secs(1));
+            self.status_retry = None;
             self.stage = stage;
+        }
+        if self.status.failed() {
+            self.status_retry.get_or_insert(now + Duration::from_secs(1));
         }
     }
     fn retry(&mut self, now: Instant) {
@@ -1432,8 +1695,9 @@ impl BinderRuntime {
         self.failures = self.failures.saturating_add(1).min(DELAYS.len() - 1);
         self.transition("retry", -1);
     }
-    fn retire(&mut self, server: &mut Server, now: Instant) {
+    fn retire(&mut self, server: &mut Server, why: Lost, now: Instant) {
         if let Some((child, fd, _)) = self.child.take() {
+            let why = server.lost.take().unwrap_or(why);
             if server.peers.get(&fd).is_some_and(|p| p.cred.is_none()) {
                 server.remove(fd, now);
             }
@@ -1444,12 +1708,14 @@ impl BinderRuntime {
                 term_at: now + Duration::from_millis(350),
                 kill_at: now + Duration::from_millis(400),
                 term_sent: false,
+                why,
+                life: now.saturating_duration_since(self.born),
             });
         }
     }
     fn shutdown(&mut self, server: &mut Server) {
         let now = Instant::now();
-        self.retire(server, now);
+        self.retire(server, Lost::Off, now);
         self.publish(false);
         self.transition("off", 0);
         self.wrapper.cancel();
@@ -1457,7 +1723,7 @@ impl BinderRuntime {
         if let Some(mut child) = self.retiring.take() {
             child.term_at = child.term_at.min(now + Duration::from_millis(35));
             child.kill_at = child.kill_at.min(now + Duration::from_millis(55));
-            while !child.reap(Instant::now()) {
+            while child.reap(Instant::now()).is_none() {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
@@ -1481,7 +1747,15 @@ impl BinderRuntime {
             self.wrapper.step(now).min(self.check_at)
         };
         if let Some(retiring) = &mut self.retiring {
-            if retiring.reap(now) {
+            if let Some((code, sig)) = retiring.reap(now) {
+                self.exits.record(&format!(
+                    "v=1 side=dcore stage=exit why={} code={code} sig={sig} killed={} life={} up={} n={}",
+                    retiring.why as u8,
+                    retiring.term_sent as u8,
+                    retiring.life.as_millis() as u64,
+                    crate::hub::clock_ms().unwrap_or(0) / 1000,
+                    self.launches
+                ));
                 self.retiring = None;
             } else {
                 next_gate = next_gate.min(now + Duration::from_millis(20));
@@ -1506,7 +1780,7 @@ impl BinderRuntime {
                 }
             }
             if self.child.is_some() {
-                self.retire(server, now);
+                self.retire(server, Lost::Off, now);
                 next_gate = next_gate.min(now + Duration::from_millis(20));
             }
             self.publish(false);
@@ -1533,7 +1807,7 @@ impl BinderRuntime {
             // 같은 poll 회차에 회수된 FD 번호가 새 DCL1 앱에 재배정될 수 있다.
             let attached = server.peers.get(&fd).is_some_and(|p| p.cred.is_none());
             if !attached || (check && child.exited()) {
-                self.retire(server, now);
+                self.retire(server, Lost::Exited, now);
                 self.retry(now);
                 return next_gate.min(now + Duration::from_millis(20));
             } else {
@@ -1565,6 +1839,7 @@ impl BinderRuntime {
                     ),
                 );
                 self.child = Some((child, fd, server.epoch));
+                self.born = Instant::now();
                 self.launches = self.launches.saturating_add(1);
                 self.transition("spawn", 0);
                 return next_gate;
@@ -1658,6 +1933,7 @@ pub fn serve() -> io::Result<()> {
     let bound = Bound::new(fixture)?;
     let reports = diagnostic_listener().ok();
     let signal = platform::signal_fd()?;
+    storage::start();
     let mut binder = BinderRuntime::new(fixture, Instant::now());
     let mut server = Server::new();
     // The descriptors are rebuilt every turn. Reuse capacity, never revents.
@@ -1739,6 +2015,7 @@ pub fn serve() -> io::Result<()> {
         }
     };
     binder.shutdown(&mut server);
+    storage::flush();
     result
 }
 
@@ -1753,6 +2030,8 @@ mod tests {
             kr: false,
             values: [None; 5],
             denied: [None; 2],
+            full: None,
+            ended: None,
         };
         for (m, value) in GATE_METHODS.into_iter().zip([0, 0, 1, 0, 0]) {
             gate.update(m, Some(value), t);
@@ -1839,6 +2118,54 @@ mod seat_tests {
     fn status(s: &mut Server, flag: i32, v: f32) {
         s.core
             .read(&Call::new(MethodId::GetVrClimateStatus, &[flag]), v.to_bits() as i32);
+    }
+    #[test]
+    fn helper_loss_keeps_the_first_reason_and_ignores_app_clients() {
+        let dir = scratch("lost");
+        let mut s = server(&dir);
+        let mut batch = input::FrameBatch::new();
+        let start = Instant::now();
+        let overdue = start + Duration::from_secs(10);
+        for why in [Lost::Hello, Lost::Call, Lost::Data, Lost::Closed, Lost::Write] {
+            for app in [false, true] {
+                let (ours, mut theirs) = UnixStream::pair().unwrap();
+                ours.set_nonblocking(true).unwrap();
+                let fd = ours.as_raw_fd();
+                let cred = app.then_some(Cred { pid: 1, uid: 0, gid: 0 });
+                s.peers.insert(fd, Peer::new(ours, Protocol::Dcb1, cred, overdue));
+                let ready = PollFd { fd, events: IN, revents: IN };
+                match why {
+                    Lost::Hello => {
+                        s.tick(overdue - Duration::from_millis(1));
+                        assert!(s.peers.contains_key(&fd));
+                        s.tick(overdue);
+                    }
+                    Lost::Call => {
+                        s.bridge = Some(fd);
+                        s.issue(CallerRole::Cp, Call::new(MethodId::IsRearViewOn, &[]), Purpose::Probe, start);
+                        s.dispatch(start);
+                        // 뒤따르는 연결 끊김은 결과이므로 이유를 바꾸지 않는다.
+                        s.disconnect(fd, Lost::Closed, start);
+                    }
+                    Lost::Data => {
+                        theirs.write_all(b"not a DCB1 frame").unwrap();
+                        s.peer_ready(&ready, start, &mut batch);
+                    }
+                    Lost::Closed => {
+                        drop(theirs);
+                        s.peer_ready(&ready, start, &mut batch);
+                    }
+                    _ => {
+                        s.peers.get_mut(&fd).unwrap().failed = true;
+                        s.tick(start);
+                    }
+                }
+                assert!(!s.peers.contains_key(&fd), "{why:?}");
+                assert_eq!(s.lost.take(), (!app).then_some(why));
+                s.closing_socket = None;
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
     /// 캐스퍼형 차량: USM 시트 0, BCM 운전석 3단 열선·동승석 2단 열선, 상태는 모두 꺼짐.
     fn casper(s: &mut Server) {
@@ -1979,6 +2306,44 @@ mod seat_tests {
         );
         assert!(s.queue.write_at.is_none());
         assert!(!dir.join("d_climate.txring").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 답이 오지 않은 쓰기와 확인 중에 브리지가 끝난 쓰기도 한 줄씩 남는다. 쓰기 전에 거절되면 남지 않는다.
+    #[test]
+    fn a_write_the_car_never_answers_is_recorded_once() {
+        let dir = scratch("write-lost");
+        let mut s = server(&dir);
+        let (bridge, _b) = peer(&mut s, Protocol::Dcb1);
+        let (client, _c) = peer(&mut s, Protocol::Dcl1);
+        s.bridge = Some(bridge);
+        casper(&mut s);
+        let ring = || std::fs::read_to_string(dir.join("d_climate.txring")).unwrap_or_default();
+        let t = Instant::now();
+        begin(&mut s, client, t);
+        assert!(s.queue.flight.as_ref().unwrap().call.method.is_write());
+        s.dispatch(t + CALL_TIME);
+        assert!(s.bridge.is_none() && s.queue.request.is_none());
+        let line = ring();
+        assert!(line.starts_with("v=1 seq=1 role=2 ") && line.contains(" rc=5 ") && line.ends_with(" car=-1\n"), "{line}");
+        let (bridge, _b) = peer(&mut s, Protocol::Dcb1);
+        s.bridge = Some(bridge);
+        casper(&mut s);
+        begin(&mut s, client, t);
+        answer(&mut s, t, status::OK, 0);
+        assert!(s.queue.confirm.is_some());
+        s.remove(bridge, t + HOLD);
+        let lines = ring();
+        let last = lines.lines().last().unwrap();
+        assert!(last.starts_with("v=1 seq=2 ") && last.contains(" rc=0 ") && last.ends_with(" car=-1"), "{lines}");
+        let (bridge, _b) = peer(&mut s, Protocol::Dcb1);
+        s.bridge = Some(bridge);
+        casper(&mut s);
+        begin(&mut s, client, t);
+        s.queue.flight = None;
+        s.queue.write_at = None;
+        s.finish(dcc4::WHY_EXPIRED, 3, t);
+        assert_eq!(s.tx_seq, 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2171,6 +2536,7 @@ mod seat_tests {
         s.peer_ready(&event, now, &mut input::FrameBatch::new());
         assert!(s.peers[&bridge].output.is_empty());
         assert!(s.queue.flight.is_none() && s.queue.confirm.is_none() && s.queue.request.is_none());
+        assert_eq!(s.tx_seq, 0, "보내지 않은 쓰기는 기록하지 않는다");
         assert_eq!(s.bridge, Some(bridge));
         std::fs::remove_dir_all(dir).unwrap();
     }

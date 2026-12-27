@@ -31,23 +31,18 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
     // area; 2 the value is not of the declared type; 3 out of range; 4 four requests are unanswered already; 5 the AA
     // screen is not in front; 6 no usable read; 7 the car does not give that value now (DanpungCcProto.NO_VALUE);
     // 8 the write mode or the car's state does not permit the operation (NO_POLICY); 10 DiPO did not send the
-    // operation; 11 DiPO refused before it could send; 12 the car kept the old value for CONFIRM_MS; 13 the car showed
+    // operation; 11 DiPO refused before it could send; 12 the car kept the old value for 3 seconds; 13 the car showed
     // another value; 14 the operations of one request are used up; 15 this code threw while it carried the request
     // out; 16 superseded by a newer set request for the same pair before dispatch; 21..26 a gate of this side, 20 + the
     // number gate() gives (1 Activity gone, 2 no window focus, 3 video view not shown, 4 call, 5 camera view, 6 stock could not be asked)
-    static final int R_DONE = 0, R_UNDECLARED = 1, R_KIND = 2, R_RANGE = 3, R_FULL = 4, R_BACK = 5, R_READ = 6,
-            R_NOT_SENT = 10, R_REFUSED = 11, R_UNCONFIRMED = 12, R_OTHER = 13, R_LIMIT = 14, R_THREW = 15,
-            R_SUPERSEDED = 16, R_GATE = 20;
+    static final int R_DONE = 0, R_FULL = 4, R_BACK = 5,
+            R_NOT_SENT = 10, R_OTHER = 13, R_THREW = 15, R_SUPERSEDED = 16, R_GATE = 20;
     // "aactl ev=15" b, why no value could be read: 1 the AA screen is not in front, 10..14 DanpungAaClimateClient.FAIL_*,
     // 15 a reply of another length, 16 DiPO answered with status 3 (c: its reason word)
     static final int NO_FRONT = 1, NO_LENGTH = 15, NO_ANSWER = 16;
     static final int SETS = 4;
-    static final long READ_MS = 1000L, STALE_MS = 2500L, CONFIRM_MS = 3000L;
-    // An AA UI can subscribe again while the same channel and its subscriptions remain live.
-    private static final long REPEAT_GAP_MS = 4000L, QUIET_MS = 3000L, MAX_DEFER_MS = 8000L;
-    static final long[] CONFIRM_POLL_MS = {60L, 60L, 80L, 120L, 200L};
+    static final long READ_MS = 1000L, STALE_MS = 2500L;
     private static final long NEVER = Long.MAX_VALUE;
-    private static final int PLAN = 0, CONFIRM = 1;
     private static final String[] NO_PACKAGES = new String[0];
     private static final int E_DECLARED = 1, E_OPENED = 2, E_CLOSED = 3;
     /**
@@ -74,60 +69,70 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
     private final long startedAt;
     // ---- under lock ----
     private boolean destroyed, open, opened, subscribed;
+    // A synchronous DCore exchange can outlive a close and reopen on
+    // the same receiver. Only the worker can adopt a new channel.
+    private long channelGeneration, workerGeneration;
     private long declaredAt = -1, openedAt, deadline;
     private final byte[][] queue = new byte[QUEUE][];
     private int head, size, dropped, droppedKind;
     private final int[] events = new int[8];
     private final long[] eventAt = new long[8];
     private int eventCount;
+    /** the notice thread keeps its connection while following; changed is a notice the worker has not taken yet */
+    private boolean following, changed;
+    private long changedAt;
     // ---- worker thread only ----
     /** what the phone listens to: the declared pair and the property bytes as the phone wrote them */
     private static final int SLOTS = DanpungCcProto.LISTENER_SLOTS;
     private final int[] heardPair = new int[SLOTS];
     private final byte[][] heardAs = new byte[SLOTS][];
-    private final int[] subscriptions = new int[DanpungCcProto.LISTEN_HEADER + MAX_LISTENERS * DanpungCcProto.LISTEN_WORDS];
-    private int heardCount;
+    private final int[] subscriptions = new int[DanpungCcProto.LISTEN_BUFFER];
+    private int heardCount, heardMask;
     // Each successful exchange returns a new immutable array. Cache only the pure
     // display decision, never the foreground, permission or hardware read itself.
-    private final int[] displayed = new int[SLOTS];
-    // Immutable snapshots are compared again between every command, even on
-    // the return path. Do not undo an intervening change made on the panel.
-    private int maxBefore = -1, maxExpected = -1, maxPair = -1;
+    // The final two slots are the panel profile and vent decision of this same snapshot.
+    private final int[] displayed = new int[SLOTS + 5];
     private int[] lastSnapshot;
     private int lastEnabled, snapshotDriver, previousDriver = -1;
     private int lastRange = -1, lastDirectionReason = -1;
-    /** what the phone was last told about each of them: AVAILABLE with a level, or UNAVAILABLE */
-    private final int[] toldStatus = new int[SLOTS], toldLevel = new int[SLOTS];
+    /** Last delivery per slot. -2 is unseen, -1 unavailable, 0 and up are levels. */
+    private static final int UNSEEN = -2, CHANGE_WORDS = 5;
+    private final int[] toldLevel = new int[SLOTS], changes = new int[SLOTS * CHANGE_WORDS];
     private int ordinal;
     /** the last usable reply and when it was read; null while the phone is told "unavailable" */
     private int[] values;
     private long valuesAt;
     private boolean readFailed;
-    private int batchMask, batchCount, deferredMask, forceMask;
-    private long batchAt, refreshAt = NEVER, refreshLimit, lockedAt;
-    private final long[] fullListenAt = new long[4];
-    private int fullListenCount, fullListenNext;
-    private long lastPauseAt = -1L;
+    // d-aa/control/refresh.rs. Keep receiver-wide LISTEN history on channel reopen.
+    private static final int DEFERRED = 0, BATCH_COUNT = 1, GAP = 3, SPAN = 4, LOCK_AT = 5, CHANNEL_WORDS = 13;
+    private static final int DUE = 4, ENABLE_ONLY = 5, PERIODIC = 6, OBSERVE = -2;
+    private static final int DEFER = 1, FIRST_DEFER = 2, PAUSE = 4;
+    private final int[] timers = new int[21];
+    private int forceMask, sentMask;
     /** the next one-second read; when the car part wants the worker next (NEVER: only an event or the screen wakes it) */
     private long readAt, carWake = NEVER;
     private boolean wasFront, groupSent;
-    private int enabledTold, readingTold = -1, lockStreak;
+    private int enabledTold, readingTold = -1;
     private final int firstEnabled, observedLayout;
     /** set requests not answered yet, oldest first; the oldest is the one being carried out */
     private final byte[][] setMessage = new byte[SETS][];
     private final int[][] setParsed = new int[SETS][];
-    private final int[] setPair = new int[SETS], setTarget = new int[SETS], setNumber = new int[SETS];
+    private final int[] setPair = new int[SETS], setNumber = new int[SETS];
     private int setHead, setCount;
-    // Worker scratch. A refused plan never contains an operation to submit.
-    private static final int CURRENT = 3, LIMIT = 4;
-    private final int[] plan = new int[5], livePlan = new int[5];
-    private int phase, operations, confirmPoll, oldLevel, expectLevel, sessionPeak;
-    private long confirmUntil, lastOperationAt = -1, lastLogCheckAt = -1;
+    // d-aa/control/work.rs. The first eight words carry the compare-before-write plan.
+    private static final int PHASE = 8, OPERATIONS = 9, SAID = 11, DELAY = 12;
+    private static final int CACHE = 0, READ_BACK = 1, ANSWER = 2, OBSERVE_SET = 3, COMPLETE = 4, DISCONNECT = 5;
+    private static final int NEED_READ = -1, WRITE = -2, WAIT = -3;
+    private final int[] command = new int[22];
+    private int sessionPeak;
+    private long lastLogCheckAt = -1;
     private int lastLogGen;
     private volatile boolean seenDeclared;
     private boolean seenOpen, seenListen;
     private int seenOpenMs, seenListenN, seenListenOk, seenListenRef, seenListenBytes;
     private final int[] seenListenItems = new int[4 * MAX_LISTENERS];
+    /** set before both threads start; run() serves the two of them */
+    private Thread notices;
     /** jobs the worker finished; the PC tests wait on it */
     volatile int handled;
 
@@ -350,7 +355,8 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         }
         // Resolve a selected smart wheel once. The group, subscriptions and commands
         // must keep using the same compiled spec even when the ambient value changes.
-        if (DanpungCcProto.selectSmartWheel(spec, seed)) {
+        int[] session = DAaBridge.controlSession(spec, seed, threshC);
+        if ((spec[DanpungCcProto.SPEC_FLAGS] & DanpungCcProto.FLAG_USE_MAX_AC) != 0) {
             info = DAaBridge.controlInfo(spec);
             if (info == null || info.length < DanpungCcProto.INFO_HEAD) {
                 guard.release();
@@ -358,7 +364,6 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
                 return;
             }
         }
-        int[] session = DAaBridge.controlSession(spec, seed, threshC);
         String serviceName = null;
         if (session != null && session.length == SESSION_WORDS) {
             try {
@@ -388,7 +393,10 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         }
         Thread worker = new Thread(made, "danpung-cc");
         worker.setDaemon(true);
+        made.notices = new Thread(made, "danpung-cc-evt");
+        made.notices.setDaemon(true);
         worker.start();
+        made.notices.start();
     }
 
     // Process totals are sampled at existing receiver boundaries. Compare
@@ -680,9 +688,12 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
             synchronized (lock) {
                 if (destroyed || !open) return;
                 open = false;
+                channelGeneration++;
                 subscribed = false;
-                size = 0;
-                event(E_CLOSED, clock());
+                following = changed = false;
+                java.util.Arrays.fill(queue, null);
+                size = dropped = 0;
+                event(E_CLOSED, clock() - openedAt);
             }
         } catch (Throwable ignored) { /* never into the receive thread */ }
     }
@@ -691,7 +702,7 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
     protected int onMessage(byte[] message) {
         try {
             synchronized (lock) {
-                if (destroyed || message == null) return 0;
+                if (destroyed || !open || message == null) return 0;
                 if (message.length > MAX_MESSAGE || size == QUEUE) {
                     if (dropped++ == 0) droppedKind = kind(message);
                 } else {
@@ -716,10 +727,15 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         return message.length < 2 ? 0 : (message[0] & 255) << 8 | message[1] & 255;
     }
 
-    /** The one way out. False when the endpoint is gone or the channel is not open (stock would drop it silently). */
+    /** Under lock. Open alone can describe a different channel by the time a read returns. */
+    private boolean currentChannelLocked() {
+        return !destroyed && open && workerGeneration == channelGeneration;
+    }
+
+    /** The one way out, including SET responses and late changes from the previous channel. */
     private boolean send(byte[] message) {
         synchronized (lock) {
-            if (destroyed || !open || message == null) return false;
+            if (!currentChannelLocked() || message == null) return false;
             sendData(message);
             return true;
         }
@@ -727,7 +743,55 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
 
     // ---- worker -----------------------------------------------------------------------------------------------------
 
+    /**
+     * The second thread waits for DCore's change notice and wakes the worker, which alone reads, sends and writes. A
+     * notice that was not taken yet covers everything after it, so a turning knob cannot pile up work.
+     */
+    private void waitForChanges() {
+        boolean linked = false;
+        try {
+            while (true) {
+                boolean go;
+                synchronized (lock) {
+                    while (!destroyed && (following ? changed : !linked)) lock.wait();
+                    go = following && !destroyed;
+                }
+                if (!go) {
+                    if (!linked) return;
+                    linked = false;
+                    DanpungAaClimateClient.stopWaiting();
+                    continue;
+                }
+                linked = true;
+                int seen = DanpungAaClimateClient.waitChange();
+                if (seen == DanpungAaClimateClient.NO_NOTICES) return;
+                synchronized (lock) {
+                    if (seen == DanpungAaClimateClient.NO_LINK) following = false; // until the next good one-second read
+                    else if (seen == DanpungAaClimateClient.CHANGED && following) {
+                        changed = true;
+                        changedAt = clock();
+                        lock.notifyAll();
+                    }
+                }
+            }
+        } catch (Throwable ended) { /* the one-second read goes on */ }
+    }
+
+    private void follow(boolean on) {
+        synchronized (lock) {
+            if (on && !currentChannelLocked()) return;
+            if (following == on) return;
+            following = on;
+            changed = false;
+            lock.notifyAll();
+        }
+    }
+
     public void run() {
+        if (Thread.currentThread() == notices) {
+            waitForChanges();
+            return;
+        }
         try {
             int messagesSinceCar = 0;
             while (true) {
@@ -738,6 +802,13 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
                 synchronized (lock) {
                     while (true) {
                         if (destroyed) return;
+                        // Invalidate work independently of the bounded event log.
+                        // The callbacks have already removed old incoming packets.
+                        if (workerGeneration != channelGeneration) {
+                            closed();
+                            workerGeneration = channelGeneration;
+                            if (open && (enabledTold < 0 || (shownMask & ~enabledTold) != 0)) carWake = 0;
+                        }
                         if (eventCount > 0) {
                             what = events[0];
                             at = eventAt[0];
@@ -772,8 +843,8 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
                             everOpened = opened;
                             break;
                         }
-                        // The car part: its time has come, or the AA screen came to the front or left it.
-                        if (now >= carWake || front() != wasFront) {
+                        // The car part: its time has come, the car changed, or the AA screen came to the front or left it.
+                        if (now >= carWake || changed && wasFront || front() != wasFront) {
                             car = true;
                             break;
                         }
@@ -787,7 +858,6 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
                         else lock.wait(Math.max(1L, Math.min(until - now, 1000L)));
                     }
                     if (what == E_OPENED) at = declaredAt < 0 ? -1 : at - declaredAt;
-                    else if (what == E_CLOSED) at = at - openedAt;
                 }
                 try {
                     checkLogReplay();
@@ -866,7 +936,6 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
             seenListenBytes = 0;
             diagLOk = 0;
             diagLRef = 0;
-            closed();
             int st = activeDiagState();
             if (!guard.blocked() && st != DIAG_OFF) publishDiag(st, guard.count());
             note(4, DanpungCcProto.SERVICE, seconds(value), 0, 0);
@@ -941,19 +1010,17 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
 
     /** Worker-owned tables retain the last successful delivery across incremental subscriptions. */
     private boolean rememberProperty(int pair, byte[] source, int from, int to) {
-        int i = 0;
-        while (i < heardCount && heardPair[i] != pair) i++;
         int size = to - from;
-        if (i == heardCount) {
-            heardCount++;
-            heardPair[i] = pair;
-            toldStatus[i] = toldLevel[i] = 0;
-        } else if (heardAs[i].length == size) {
+        if (heardAs[pair] == null) {
+            heardPair[heardCount++] = pair;
+            heardMask |= 1 << pair;
+            toldLevel[pair] = UNSEEN;
+        } else if (heardAs[pair].length == size) {
             int j = 0;
-            while (j < size && heardAs[i][j] == source[from + j]) j++;
+            while (j < size && heardAs[pair][j] == source[from + j]) j++;
             if (j == size) return true;
         }
-        heardAs[i] = java.util.Arrays.copyOfRange(source, from, to);
+        heardAs[pair] = java.util.Arrays.copyOfRange(source, from, to);
         return false;
     }
 
@@ -976,49 +1043,35 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         if (status == DanpungCcProto.OK) seenListenOk++;
     }
 
-    /** Four complete, accepted control sets in ten seconds on the same receiver. Short individual
-     * subscriptions and the diagnostic replay never enter this counter. A channel reopen on its own
-     * still needs the whole current state. Never tear down an active projection from this worker. */
-    private void observeFullListen(int mask, long now) {
-        if (Integer.bitCount(shownMask) < 3 || (mask & shownMask) != shownMask) return;
-        fullListenAt[fullListenNext] = now;
-        fullListenNext = (fullListenNext + 1) % fullListenAt.length;
-        if (fullListenCount < fullListenAt.length) fullListenCount++;
-        if (fullListenCount < fullListenAt.length) return;
-        long span = now - fullListenAt[fullListenNext];
-        if (span < 0 || span > 10000L || (lastPauseAt >= 0 && now - lastPauseAt < 60000L)) return;
-        boolean armed;
-        synchronized (GATE) {
-            if (current != this) return;
-            lastPauseAt = now;
-            armed = DanpungAaSide.requestPause(now);
+    /** ACKs are immediate. Only a repeated batch on this channel may defer its values.
+     * A loop on this receiver may ask the next connection to pause climate once. */
+    private boolean deferBatch(int mask, boolean same, boolean accepted, long now) {
+        int kind = (same ? 1 : 0) | (accepted ? 2 : 0);
+        int action = DAaBridge.controlRefresh(kind, mask, shownMask, enabledTold, now, timers);
+        if (action < 0) return false;
+        if ((action & PAUSE) != 0) {
+            boolean active, armed;
+            synchronized (GATE) {
+                active = current == this;
+                armed = active && DanpungAaSide.requestPause(now);
+            }
+            if (active) note(13, armed ? 6 : 7, 4, timers[SPAN], seconds(now - startedAt));
         }
-        note(13, armed ? 6 : 7, fullListenCount, (int) span, seconds(now - startedAt));
-    }
-
-    /** Only repeated batches of the same controls on this open channel qualify. Never delay an ACK,
-     * a new listener, a changed value, a SET, or the first full reply after a channel reopen. */
-    private boolean deferBatch(int mask, boolean same, long now) {
-        if (Integer.bitCount(mask & shownMask) < 3) return false;
-        long gap = now - batchAt;
-        if (!same || mask != batchMask || gap < 0 || gap > REPEAT_GAP_MS) batchCount = 0;
-        batchMask = mask;
-        batchAt = now;
-        if (batchCount < 9999) batchCount++;
-        if (batchCount < 3) return false;
-        if (deferredMask == 0) refreshLimit = now + MAX_DEFER_MS;
-        deferredMask |= mask;
-        refreshAt = Math.min(now + QUIET_MS, refreshLimit);
-        if (batchCount == 3) note(13, 4, Integer.bitCount(mask), (int) gap, seconds(now - startedAt));
-        return true;
+        if ((action & FIRST_DEFER) != 0)
+            note(13, 4, Integer.bitCount(mask), timers[GAP], seconds(now - startedAt));
+        return (action & DEFER) != 0;
     }
 
     private void refreshIfDue(long now) {
-        if (deferredMask == 0 || now < refreshAt) return;
-        forceMask |= deferredMask;
-        note(13, 5, batchCount, Integer.bitCount(deferredMask), seconds(now - startedAt));
-        deferredMask = 0;
-        refreshAt = NEVER;
+        if (timers[DEFERRED] == 0) return;
+        int due = DAaBridge.controlRefresh(DUE, 0, shownMask, enabledTold, now, timers);
+        if (due <= 0) return;
+        forceMask |= due;
+        note(13, 5, timers[BATCH_COUNT], Integer.bitCount(due), seconds(now - startedAt));
+    }
+
+    private void resetLock() {
+        timers[LOCK_AT] = timers[LOCK_AT + 1] = 0;
     }
 
     /** 0x8003: every declared property and area (including bits==0 property-scoped subscriptions) is accepted and merged into active listeners. */
@@ -1029,7 +1082,7 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
             note(12, DanpungCcProto.LISTEN_REQUEST, m.length, n == -2 ? BAD_COUNT : BAD_BODY, 0);
             return;
         }
-        int accepted = subscriptions[1], canonicalSeen = 0;
+        int accepted = subscriptions[1], canonicalSeen = subscriptions[DanpungCcProto.LISTEN_PLAN];
         boolean same = true;
         seenListen = true;
         seenListenBytes = Math.min(99999999, seenListenBytes + (m.length - 2));
@@ -1042,24 +1095,19 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
             int status = mask == 0 ? DanpungCcProto.LISTENER_FAILED : DanpungCcProto.OK;
             rememberListener(property, area, bits(rawBits), status);
             note(6, property, area, bits(rawBits), status);
-            // Iterate only new zones, in declared slot order. The first occurrence wins.
-            for (int pending = mask & ~canonicalSeen; pending != 0; pending &= pending - 1) {
-                int pair = Integer.numberOfTrailingZeros(pending);
-                if (rawBits == 0 && DanpungCcProto.areaBits(pair) != 0) {
-                    byte[] canonical = DanpungCcProto.property(pair, ventMask);
-                    if (canonical == null) return;
-                    same &= rememberProperty(pair, canonical, 0, canonical.length);
-                } else {
-                    same &= rememberProperty(pair, m, subscriptions[row + 4], subscriptions[row + 5]);
-                }
-            }
-            canonicalSeen |= mask;
+        }
+        row = DanpungCcProto.LISTEN_PLAN + 1;
+        for (int left = Integer.bitCount(canonicalSeen); left > 0; left--, row += 3) {
+            int pair = subscriptions[row], from = subscriptions[row + 1];
+            byte[] source = from < 0 ? DanpungCcProto.property(pair, ventMask) : m;
+            if (source == null) return;
+            same &= rememberProperty(pair, source, Math.max(from, 0), from < 0 ? source.length : subscriptions[row + 2]);
         }
         seenListenRef = seenListenN - seenListenOk;
         boolean nowOpen;
         synchronized (lock) {
             if (destroyed) return;
-            nowOpen = open;
+            nowOpen = currentChannelLocked();
             if (nowOpen) subscribed = heardCount > 0;
         }
         if (nowOpen) {
@@ -1071,19 +1119,18 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         }
         if (!send(reply)) return;
         if (heardCount == 0) {
-            lockStreak = 0;
+            resetLock();
             if (setCount == 0) carWake = NEVER;
             return;
         }
         if (canonicalSeen == 0) return;
         long now = clock();
-        if (accepted == n) observeFullListen(canonicalSeen, now);
-        if (deferBatch(canonicalSeen, same, now)) return;
-        deferredMask &= ~canonicalSeen;
+        if (deferBatch(canonicalSeen, same, accepted == n, now)) return;
         forceMask |= canonicalSeen;
-        int[] snap = read();
+        int[] snap = read(true);
         long after = clock();
         if (snap == null) unavailable(values == null || after - valuesAt > STALE_MS);
+        else follow(wasFront);
         readAt = after + READ_MS;
         if (snap == null && values != null) readAt = Math.min(readAt, valuesAt + STALE_MS + 1L);
         carWake = setCount > 0 && carWake < readAt ? carWake : readAt;
@@ -1094,7 +1141,11 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
      * and is carried out by work().
      */
     private void set(byte[] m) {
-        int[] parsed = new int[DanpungCcProto.COMMAND_WORDS];
+        int[] parsed = new int[DanpungCcProto.QUEUED_WORDS];
+        parsed[DanpungCcProto.S_HEAD] = setHead;
+        parsed[DanpungCcProto.S_COUNT] = setCount;
+        parsed[DanpungCcProto.S_ACTIVE] = command[PHASE] == 0 && command[OPERATIONS] == 0 ? 0 : 1;
+        System.arraycopy(setPair, 0, parsed, DanpungCcProto.S_SLOTS, SETS);
         if (!DAaBridge.controlSet(m, layoutSpec, ventMask, vent2StepMask, parsed)) {
             note(12, DanpungCcProto.SET_REQUEST, m.length, BAD_BODY, 0);
             return;
@@ -1105,37 +1156,24 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         if (ordinal >= 99999999) ordinal = 0;
         int number = ++ordinal;
         note(8, id(parsed[DanpungCcProto.S_PROPERTY_ID]), bits(parsed[DanpungCcProto.S_BITS]),
-                shown(parsed[DanpungCcProto.S_KIND], parsed[DanpungCcProto.S_VALUE]), number);
-        int pair = parsed[DanpungCcProto.S_PAIR], target = parsed[DanpungCcProto.S_TARGET];
-        int why = pair < 0 ? R_UNDECLARED : target == DanpungCcProto.T_WRONG_KIND ? R_KIND : target < 0 ? R_RANGE
-                : !front() ? R_BACK : R_DONE;
+                parsed[DanpungCcProto.S_SHOWN], number);
+        int why = parsed[DanpungCcProto.S_REASON];
+        if ((why == R_DONE || why == R_FULL) && !front()) why = R_BACK;
         if (why != R_DONE) {
             if (send(DanpungCcProto.setResponse(m, parsed, DanpungCcProto.SET_FAILED))) note(9, number, DanpungCcProto.SET_FAILED, 0, why);
             return;
         }
-        for (int k = 0; k < setCount; k++) {
-            int slot = (setHead + k) % SETS;
-            if (setPair[slot] == pair && (k > 0 || (phase == PLAN && operations == 0))) {
-                if (send(DanpungCcProto.setResponse(setMessage[slot], setParsed[slot], DanpungCcProto.OK)))
-                    note(9, setNumber[slot], DanpungCcProto.OK, 0, R_SUPERSEDED);
-                setMessage[slot] = m;
-                setParsed[slot] = parsed;
-                setTarget[slot] = target;
-                setNumber[slot] = number;
-                return;
-            }
+        int at = parsed[DanpungCcProto.S_DEST];
+        if (parsed[DanpungCcProto.S_REPLACE] != 0) {
+            if (send(DanpungCcProto.setResponse(setMessage[at], setParsed[at], DanpungCcProto.OK)))
+                note(9, setNumber[at], DanpungCcProto.OK, 0, R_SUPERSEDED);
+        } else {
+            if (++setCount == 1) carWake = 0;
         }
-        if (setCount == SETS) {
-            if (send(DanpungCcProto.setResponse(m, parsed, DanpungCcProto.SET_FAILED))) note(9, number, DanpungCcProto.SET_FAILED, 0, R_FULL);
-            return;
-        }
-        int at = (setHead + setCount++) % SETS;
         setMessage[at] = m;
         setParsed[at] = parsed;
-        setPair[at] = pair;
-        setTarget[at] = target;
+        setPair[at] = parsed[DanpungCcProto.S_PAIR];
         setNumber[at] = number;
-        if (setCount == 1) carWake = 0;
     }
 
     /** One turn of the car part: what is due now, and when the worker should come back (carWake). */
@@ -1146,15 +1184,20 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         // Both reasons this turn was taken are settled first, so that a throw below cannot bring it straight back.
         wasFront = inFront;
         carWake = now + READ_MS;
+        long noticed;
         synchronized (lock) {
-            up = open && !destroyed;
+            up = currentChannelLocked();
+            noticed = changed && inFront ? changedAt : -1L;
+            changed = false;
+            lock.notifyAll();
         }
         if (!up) {
             closed();
             return;
         }
         if (!inFront) {
-            lockStreak = 0;
+            resetLock();
+            follow(false);
             while (setCount > 0) done(DanpungCcProto.SET_FAILED, R_BACK, now);
         }
         // A phone may wait for the first enabled group before subscribing when any shown control started disabled.
@@ -1164,15 +1207,20 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
             return;
         }
         if (cameBack) {
-            lockStreak = 0;
+            resetLock();
             readAt = now;
         }
-        if (inFront && setCount > 0) carWake = work(now);
-        else {
+        if (inFront && setCount > 0) {
+            if (noticed >= 0 && command[PHASE] == 0) read(false);
+            carWake = work(now);
+        } else {
+            sentMask = 0;
             if (now >= readAt) {
-                read();
+                if (read(true) != null) follow(inFront && heardCount > 0);
                 readAt = now + READ_MS;
-            }
+            } else if (noticed >= 0) read(false);
+            if (sentMask != 0)
+                note(15, 2, noticed < 0 ? -1 : (int) Math.min(99999L, clock() - noticed), sentMask, Integer.bitCount(sentMask));
             carWake = readAt;
         }
         if (values != null && clock() - valuesAt > STALE_MS) unavailable(true);
@@ -1187,17 +1235,15 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
             if (setCount > 0) done(DanpungCcProto.SET_FAILED, R_THREW, clockOr(0L));
         } catch (Throwable again) {
             setHead = setCount = 0;
-            phase = PLAN;
-            operations = 0;
-            confirmPoll = 0;
+            finishSet(COMPLETE, 0, 0, R_THREW, clockOr(0L));
         }
         carWake = heardCount == 0 && setCount == 0 ? NEVER : clockOr(0L) + READ_MS;
     }
 
     /** The channel is closed or the session over: nothing is owed to the phone any more. */
     private void closed() {
-        java.util.Arrays.fill(heardAs, 0, heardCount, null);
-        heardCount = 0;
+        java.util.Arrays.fill(heardAs, null);
+        heardCount = heardMask = 0;
         previousDriver = -1;
         lastSnapshot = null;
         for (int i = 0; i < SETS; i++) {
@@ -1205,38 +1251,43 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
             setParsed[i] = null;
         }
         setHead = setCount = 0;
-        phase = PLAN;
-        operations = 0;
-        confirmPoll = 0;
+        finishSet(DISCONNECT, 0, 0, 0, clockOr(0L));
         values = null;
         readFailed = false;
-        batchMask = batchCount = deferredMask = forceMask = 0;
-        refreshAt = NEVER;
+        java.util.Arrays.fill(timers, 0, CHANNEL_WORDS, 0);
+        forceMask = 0;
         readingTold = -1;
-        lockStreak = 0;
         // A phone that opens the channel again starts from the declaration or from the last group it was sent; if one
         // was sent, the next read sends the group again whatever it holds.
         if (groupSent) enabledTold = -1;
         carWake = NEVER;
+        follow(false);
     }
 
-    /** Operation 0. A usable reply is kept and told to the phone; anything else is one line and null. */
-    private int[] read() {
+    /**
+     * Operation 0. A usable reply is kept and told to the phone; anything else is one line and null. group false: a read
+     * between two one-second reads, which may only give buttons back.
+     */
+    private int[] read(boolean group) {
         int[] why = {DanpungAaClimateClient.FAIL_IO, -1};
         int[] reply = null;
         try {
             reply = DanpungAaClimateClient.exchange(context, DanpungAaClimateClient.READ, -1, why);
         } catch (RuntimeException gone) { reply = null; }
+        synchronized (lock) {
+            if (!currentChannelLocked()) return null;
+        }
         if (DanpungCcProto.usable(reply)) {
             readFailed = false;
             values = reply;
             valuesAt = clock();
             reading(1, 0, 0, why[1]);
-            tell(reply);
+            tell(reply, group);
             return reply;
         }
+        follow(false);
         readFailed = true;
-        lockStreak = 0;
+        resetLock();
         if (reply == null) reading(0, why[0] == DanpungAaClimateClient.FAIL_NONE ? DanpungAaClimateClient.FAIL_IO : why[0], 0, why[1]);
         else if (reply.length != DanpungAaClimateClient.REPLY_WORDS) reading(0, NO_LENGTH, 0, why[1]);
         else reading(0, NO_ANSWER, reply[DanpungAaClimateClient.STATUS] == 3 ? reason(reply) : 0, why[1]);
@@ -1249,7 +1300,11 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         return word < 0 || word > 15 ? 0 : word;
     }
 
-    /** "aactl ev=15", only when it changes: a 1 values are read, 0 they are not; b why not; c DiPO's reason; d the peer check. */
+    /**
+     * "aactl ev=15", only when it changes: a 1 values are read, 0 they are not; b why not; c DiPO's reason; d the peer
+     * check. car() adds a 2 for values that changed without a tap: b ms from the notice to the last send, -1 without a
+     * notice; c the controls (bit = pair); d their number.
+     */
     private void reading(int live, int why, int step, int peer) {
         int key = live << 16 | why << 8 | step;
         if (key == readingTold) return;
@@ -1266,35 +1321,11 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         note(15, live, why, step, peer < -1 || peer > 7 ? -1 : peer);
     }
 
-    private boolean hasPendingSet(int pair) {
+    private int pendingMask() {
+        int pending = 0;
         for (int k = 0; k < setCount; k++)
-            if (setPair[(setHead + k) % SETS] == pair) return true;
-        return false;
-    }
-
-    private long nextConfirmPoll(long now) {
-        int idx = confirmPoll < CONFIRM_POLL_MS.length ? confirmPoll++ : CONFIRM_POLL_MS.length - 1;
-        return now + CONFIRM_POLL_MS[idx];
-    }
-
-    private static boolean isFixed(int pair) {
-        return pair == DanpungCcProto.PAIR_UNITS || pair == DanpungCcProto.PAIR_IGNITION
-                || pair == DanpungCcProto.PAIR_DIRECTIONS;
-    }
-
-    /** Read-only capabilities do not depend on the live DCL1 snapshot. */
-    private boolean sendFixed(int i) {
-        int pair = heardPair[i];
-        boolean directions = pair == DanpungCcProto.PAIR_DIRECTIONS;
-        int val = directions ? DanpungCcProto.DIRECTION_COUNT : DanpungCcProto.level(pair, null);
-        byte[] event = directions ? DanpungCcProto.directionsEvent(heardAs[i])
-                : DanpungCcProto.changeEvent(heardAs[i], 0, heardAs[i].length,
-                        DanpungCcProto.VALUE_INT, val, DanpungCcProto.AVAILABLE);
-        if (!send(event)) return false;
-        toldStatus[i] = DanpungCcProto.AVAILABLE;
-        toldLevel[i] = val;
-        note(7, DanpungCcProto.propertyId(pair, ventMask), DanpungCcProto.areaBits(pair), val, DanpungCcProto.AVAILABLE);
-        return true;
+            pending |= 1 << setPair[(setHead + k) % SETS];
+        return pending;
     }
 
     /** One snapshot drives both the visible values and the enabled mask. Retrying or
@@ -1319,37 +1350,16 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         refreshDiag();
     }
 
-    // Session step bits 13..15 mirror DCore OPERABLE 20..22. With no early
-    // response use the common numeric interval for this connection.
-    static int temperatureProfile(int[] s) {
-        if (!DanpungCcProto.usable(s)) return 5;
-        int bits = s[DanpungAaClimateClient.OPERABLE];
-        int code = (bits >>> 20) & 7;
-        return bits < 0 || code > 5 ? 5 : code;
-    }
-
-    static int directionReason(int[] s, int enabled) {
-        if (s == null) return 6;
-        if ((enabled & (1 << DanpungCcProto.PAIR_DIRECTION)) != 0) return 0;
-        int mode = s[DanpungAaClimateClient.CAN_WRITE];
-        if (mode != 1 && mode != 2) return 1;
-        int vent = s[DanpungAaClimateClient.VENT_MODE];
-        if (vent == 4 || vent == 10) return 2;
-        if (vent < 1 || vent > 3) return 3;
-        int auto = s[DanpungAaClimateClient.AUTO];
-        return auto != 0 && auto != 1 ? 4 : 5;
-    }
-
-    private void explainControls(int[] s, int enabled) {
+    private void explainControls(int[] s) {
         if (!DanpungLog.metrics()) return;
-        int profile = temperatureProfile(s);
+        if (s == null && DAaBridge.controlSnapshot(0, null, ventMask, vent2StepMask, -1, displayed) < 0) return;
+        int profile = displayed[SLOTS];
         if (lastRange != profile) {
             lastRange = profile;
-            int session = (vent2StepMask >>> 13) & 7;
-            note(19, session, profile, session <= 1 ? 33 : 34, session <= 1 ? 55 : session == 2 ? 64 : 54);
+            note(19, displayed[SLOTS + 2], profile, displayed[SLOTS + 3], displayed[SLOTS + 4]);
         }
         if ((shownMask & (1 << DanpungCcProto.PAIR_DIRECTION)) == 0) return;
-        int reason = directionReason(s, enabled);
+        int reason = displayed[SLOTS + 1];
         if (reason == lastDirectionReason) return;
         lastDirectionReason = reason;
         note(18, reason, s == null ? -1 : s[DanpungAaClimateClient.VENT_MODE],
@@ -1357,66 +1367,50 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
                 s == null ? -1 : s[DanpungAaClimateClient.CAN_WRITE]);
     }
 
-    /** Changed readings and expired ones follow the same send/commit order. */
+    /** d-aa supplies kind, wire value, status, delivered level and log value per slot.
+     * Commit only the successful prefix, in the receiver's subscription order. */
     private boolean publishReadings(boolean live, boolean expired) {
+        if (heardMask == 0) return true;
+        int mask = DAaBridge.controlChanges(displayed, toldLevel, live ? 1 : expired ? 2 : 0,
+                heardMask, pendingMask(), forceMask, changes);
+        if (mask < 0) return false;
         int sent = 0;
         for (int i = 0; i < heardCount; i++) {
-            int pair = heardPair[i];
-            if (live && setCount > 0 && hasPendingSet(pair)) continue;
-            boolean fixed = isFixed(pair);
-            if (!live && !expired && !fixed && toldStatus[i] != 0) continue;
-            boolean force = (forceMask & (1 << pair)) != 0;
-            forceMask &= ~(1 << pair);
-            if (fixed) {
-                if (!force && toldStatus[i] == DanpungCcProto.AVAILABLE) continue;
-                if (!sendFixed(i)) { countSent(sent); return false; }
-                sent++;
-                continue;
-            }
-            int level = live ? displayed[pair] : -1;
-            int status = level < 0 ? DanpungCcProto.UNAVAILABLE : DanpungCcProto.AVAILABLE;
-            if (!force && status == toldStatus[i] && (level < 0 || level == toldLevel[i])) continue;
-            int kind = level < 0 ? DanpungCcProto.VALUE_NONE : DanpungCcProto.kind(pair);
-            int raw = level < 0 ? 0 : DanpungCcProto.raw(pair, level);
-            if (!send(DanpungCcProto.changeEvent(heardAs[i], 0, heardAs[i].length, kind, raw, status))) {
+            int pair = heardPair[i], bit = 1 << pair;
+            if ((mask & bit) == 0) continue;
+            byte[] property = heardAs[pair];
+            int row = pair * CHANGE_WORDS, status = changes[row + 2];
+            if (!send(DanpungCcProto.changeEvent(property, 0, property.length,
+                    changes[row], changes[row + 1], status))) {
                 countSent(sent);
                 return false;
             }
             sent++;
-            toldStatus[i] = status;
-            toldLevel[i] = Math.max(0, level);
-            if (pair == 0) previousDriver = level;
+            if ((forceMask & bit) == 0 && toldLevel[pair] != UNSEEN) sentMask |= bit;
+            forceMask &= ~bit;
+            toldLevel[pair] = changes[row + 3];
+            if (pair == 0) previousDriver = toldLevel[pair];
             note(7, DanpungCcProto.propertyId(pair, ventMask), DanpungCcProto.areaBits(pair),
-                    DanpungCcProto.seatPair(pair) ? raw : toldLevel[i], status);
+                    changes[row + 4], status);
         }
         countSent(sent);
         return true;
     }
 
     /** 0x8005 changes precede a possible 0x8007 group update. */
-    private void tell(int[] s) {
+    private void tell(int[] s, boolean group) {
         refreshIfDue(clock());
-        if (maxBefore >= 0 && !hasPendingSet(DanpungCcProto.PAIR_MAX_AC) && maxState(s) != MAX_ON) maxBefore = -1;
         int allowed = prepareDisplay(s);
+        DAaBridge.controlWork(OBSERVE_SET, 0, 0, ventMask, vent2StepMask, clock(), valuesAt,
+                allowed < 0 ? null : s, pendingMask(), command);
         if (allowed < 0 || !publishReadings(true, false)) return;
-        explainControls(s, allowed);
+        explainControls(s);
         // Never send 0x8007 while the AA Activity is not in front (wireless auto-connect / transient background).
-        if (!front()) { lockStreak = 0; return; }
-        int mask = allowed & shownMask;
-        // Debounce transient enabled->0 flips (MainActivity.onResume racing DiPO ActivityManager.getRunningTasks(1)):
-        // require 2 consecutive mask==0 polls before sending 0x8007 enabled=0, while re-enabling fires immediately.
-        if (mask == 0 && enabledTold != 0) {
-            // Several LISTEN or SET callbacks on the same sample are not independent polls.
-            long now = clock();
-            if (lockStreak == 0) { lockedAt = now; lockStreak = 1; }
-            if (now - lockedAt < READ_MS) return;
-        } else {
-            lockStreak = 0;
-        }
-        if (mask == enabledTold) {
-            observeLayout();
-            return;
-        }
+        if (!front()) { resetLock(); return; }
+        int mask = DAaBridge.controlRefresh(group ? PERIODIC : ENABLE_ONLY, allowed,
+                shownMask, enabledTold, clock(), timers);
+        if (mask == OBSERVE) observeLayout();
+        if (mask < 0) return;
         byte[] update = DanpungCcProto.groupUpdate(layoutSpec, mask, ventMask);
         if (send(update)) {
             enabledTold = mask;
@@ -1432,165 +1426,62 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
     private void unavailable(boolean expired) {
         if (expired) {
             values = lastSnapshot = null;
-            explainControls(null, 0);
+            explainControls(null);
         }
-        lockStreak = 0;
+        resetLock();
         publishReadings(false, expired);
     }
 
-    // MAX A/C is a single AA button backed by the same three controls as CP.
-    // State bits 5/4/0..3 represent compressor, recirculation and fan speed.
-    private static final int MAX_ON = 0x38;
-    static int maxState(int[] s) {
-        if (!DanpungCcProto.usable(s) || s[DanpungAaClimateClient.FRONT_DEFROST] != 0) return -1;
-        int ac = s[DanpungAaClimateClient.AC], intake = s[DanpungAaClimateClient.RECIRCULATION], fan = s[DanpungAaClimateClient.FAN];
-        if ((ac & ~1) != 0 || (intake & ~1) != 0 || fan < 1 || fan > 8) return -1;
-        return ac << 5 | intake << 4 | fan;
-    }
-
-    // The worker must confirm the entire resulting sample before advancing.
-    static int nextMaxState(int from, int to) {
-        if (from < 0 || to < 0) return -1;
-        int mask = ((from ^ to) & 32) != 0 ? 32 : ((from ^ to) & 16) != 0 ? 16 : 15;
-        return (from & ~mask) | (to & mask);
-    }
-
-    private int planFor(int pair, int target, int[] reply, int[] out) {
-        out[CURRENT] = -1;
-        out[LIMIT] = 0;
-        return DanpungCcProto.step(pair, target, reply, out, ventMask, vent2StepMask);
-    }
-
-    /**
-     * The oldest set request, one step further; the time to come back. In PLAN a fresh snapshot (<= READ_MS) with a
-     * steppable non-target level skips the redundant pre-write read and falls back once if DiPO returns a newer state.
-     * In CONFIRM the read must show the level that operation gives, polled with adaptive backoff CONFIRM_POLL_MS.
-     */
+    /** Rust chooses the next action from one immutable snapshot. Java owns the clock,
+     * actual reads and writes, and all foreground and channel checks. */
     private long work(long now) {
-        int pair = setPair[setHead], target = setTarget[setHead];
-        boolean max = pair == DanpungCcProto.PAIR_MAX_AC;
-        int[] reply = null;
-        int level = -1;
-        boolean freshSnap = false;
-        if (phase == CONFIRM) {
-            reply = read();
-            int seen = reply == null ? -2 : DanpungCcProto.level(max ? maxPair : pair, reply, ventMask, vent2StepMask);
-            if (seen == expectLevel) {
-                phase = PLAN;
-                confirmPoll = 0;
-            } else if (reply != null && seen != oldLevel) return done(DanpungCcProto.SET_FAILED, R_OTHER, now);
-            else if (now >= confirmUntil) return done(DanpungCcProto.SET_FAILED, R_UNCONFIRMED, now);
-            else return nextConfirmPoll(now);
-        } else if (!max && !readFailed && values != null && now - valuesAt <= READ_MS) {
-            if (planFor(pair, target, values, plan) == 0 && plan[CURRENT] != target) {
-                reply = values;
-                level = plan[CURRENT];
-                freshSnap = true;
+        int pair = setPair[setHead], target = setParsed[setHead][DanpungCcProto.S_TARGET];
+        int action = DAaBridge.controlWork(CACHE, pair, target, ventMask, vent2StepMask,
+                now, valuesAt, readFailed ? null : values, 0, command);
+        if (action == NEED_READ) {
+            int[] reply = read(true);
+            // A close during the read retires this request. It is not a
+            // failed SET on the next channel and has no response there.
+            synchronized (lock) {
+                if (!currentChannelLocked()) return NEVER;
             }
+            action = DAaBridge.controlWork(READ_BACK, pair, target, ventMask, vent2StepMask,
+                    now, valuesAt, reply, 0, command);
         }
-        for (int attempt = 0; attempt < 2; attempt++) {
-            if (!freshSnap) {
-                if (reply == null) reply = read();
-                if (reply == null) return done(DanpungCcProto.SET_FAILED, R_READ, now);
-                if (max) {
-                    int state = maxState(reply);
-                    int enabled = DanpungCcProto.allowed(reply[DanpungAaClimateClient.CAN_WRITE], ventMask, reply, vent2StepMask);
-                    if (state < 0 || (enabled & (1 << DanpungCcProto.PAIR_MAX_AC)) == 0) {
-                        return done(DanpungCcProto.SET_FAILED, DanpungCcProto.NO_POLICY, now);
-                    }
-                    if (operations > 0 && state != maxExpected) return done(DanpungCcProto.SET_FAILED, R_OTHER, now);
-                    if (operations == 0) {
-                        if ((target == 1) == (state == MAX_ON)) return done(DanpungCcProto.OK, R_DONE, now);
-                        if (target == 1) maxBefore = state;
-                    }
-                    int goal = target == 1 ? MAX_ON : maxBefore;
-                    if (goal < 0) return done(DanpungCcProto.SET_FAILED, R_OTHER, now);
-                    if (state == goal) return done(DanpungCcProto.OK, R_DONE, now);
-                    if (lastOperationAt >= 0 && now - lastOperationAt < DanpungCcProto.WRITE_GAP_MS) {
-                        return lastOperationAt + DanpungCcProto.WRITE_GAP_MS;
-                    }
-                    maxExpected = nextMaxState(state, goal);
-                    int change = state ^ maxExpected;
-                    maxPair = pair = (change & 32) != 0 ? 4 : (change & 16) != 0 ? 6 : DanpungCcProto.PAIR_FAN;
-                    target = pair == 4 ? goal >> 5 : pair == 6 ? (goal >> 4) & 1 : goal & 15;
-                }
-                int why = planFor(pair, target, reply, plan);
-                level = plan[CURRENT];
-                if (level == target) return done(DanpungCcProto.OK, R_DONE, now);
-                if (why != 0) return done(DanpungCcProto.SET_FAILED, why, now);
-            }
-            if (operations >= plan[LIMIT]) return done(DanpungCcProto.SET_FAILED, R_LIMIT, now);
-            // DiPO holds a second AA write back for 80 ms (CarClimate.AA_HOLD_MS) and answers "not sent"; WRITE_GAP_MS
-            // (100 ms) waits it out here, reading on as usual.
-            if (lastOperationAt >= 0 && now - lastOperationAt < DanpungCcProto.WRITE_GAP_MS)
-                return Math.min(lastOperationAt + DanpungCcProto.WRITE_GAP_MS, now + READ_MS);
+        // At most one retry after a status-2 correction of a stale cached plan.
+        for (int attempt = 0; action == WRITE && attempt < 2; attempt++) {
             int gate = gate();
             if (gate != 0) return done(DanpungCcProto.SET_FAILED, R_GATE + gate, now);
-            synchronized (lock) {
-                if (destroyed || !open) return NEVER; // the session ended while this was read: nothing leaves for the car
-            }
+            int op = command[DanpungCcProto.STEP_OP], expected = command[DanpungCcProto.STEP_EXPECTED];
             int[] failed = {DanpungAaClimateClient.FAIL_IO, -1};
-            int[] answer = null;
+            int[] answer;
+            // Authorize each dispatch, including the status-2 retry. Do not
+            // hold the callback lock during a blocking exchange.
+            synchronized (lock) {
+                if (!currentChannelLocked()) return NEVER;
+            }
             try {
-                answer = DanpungAaClimateClient.exchange(context, plan[DanpungCcProto.STEP_OP], plan[DanpungCcProto.STEP_EXPECTED], failed);
+                answer = DanpungAaClimateClient.exchange(context, op, expected, failed);
             } catch (RuntimeException gone) { answer = null; }
             now = clock();
-            int said;
-            boolean left; // DiPO sent it, or the answer leaves that open
-            if (answer == null) {
-                int fail = failed[0] == DanpungAaClimateClient.FAIL_NONE ? DanpungAaClimateClient.FAIL_IO : failed[0];
-                said = -fail;
-                left = fail == DanpungAaClimateClient.FAIL_IO || fail == DanpungAaClimateClient.FAIL_MAGIC; // the request may have been read
-            } else if (answer.length != DanpungAaClimateClient.REPLY_WORDS) {
-                said = -NO_LENGTH;
-                left = true;
-            } else if (answer[DanpungAaClimateClient.STATUS] == 1) {
-                said = 1;
-                left = true;
-            } else if (answer[DanpungAaClimateClient.STATUS] == 2) {
-                said = 2;
-                left = false;
-            } else {
-                int step = reason(answer);
-                said = 100 + step;
-                // DiPO's reasons that come before its send: busy, setting, not in front, expired, the car not readable.
-                // A timeout of its queue (5), an exception (10) and anything unknown leave open whether it sent.
-                left = !(answer[DanpungAaClimateClient.STATUS] == 3 && (step == 4 || step == 6 || step == 7 || step == 8 || step == 9));
+            command[SAID] = 0;
+            action = DAaBridge.controlWork(ANSWER, pair, target, ventMask, vent2StepMask,
+                    now, valuesAt, answer, failed[0], command);
+            if (command[SAID] != 0) note(16, setNumber[setHead], op, expected, command[SAID]);
+            if (command[SAID] == 2) {
+                readFailed = false;
+                values = answer;
+                valuesAt = now;
+                tell(answer, true);
             }
-            note(16, setNumber[setHead], plan[DanpungCcProto.STEP_OP], plan[DanpungCcProto.STEP_EXPECTED], said);
-            if (!left) {
-                if (said == 2 && DanpungCcProto.usable(answer)) {
-                    readFailed = false;
-                    values = answer;
-                    valuesAt = now;
-                    tell(answer);
-                    if (freshSnap && attempt == 0) {
-                        int why = planFor(pair, target, answer, livePlan);
-                        int liveLevel = livePlan[CURRENT];
-                        if (liveLevel == target) return done(DanpungCcProto.OK, R_DONE, now);
-                        boolean different = why == 0
-                                && (livePlan[DanpungCcProto.STEP_OP] != plan[DanpungCcProto.STEP_OP]
-                                || livePlan[DanpungCcProto.STEP_EXPECTED] != plan[DanpungCcProto.STEP_EXPECTED]);
-                        boolean stalePlan = liveLevel >= 0 && (liveLevel != level || different);
-                        if (stalePlan) {
-                            freshSnap = false;
-                            reply = answer;
-                            continue;
-                        }
-                    }
-                }
-                return done(DanpungCcProto.SET_FAILED, said == 2 ? R_NOT_SENT : R_REFUSED, now);
-            }
-            operations++;
-            lastOperationAt = now;
-            phase = CONFIRM;
-            confirmPoll = 0;
-            oldLevel = level;
-            expectLevel = plan[DanpungCcProto.STEP_NEXT];
-            confirmUntil = now + CONFIRM_MS;
-            return nextConfirmPoll(now);
         }
-        return done(DanpungCcProto.SET_FAILED, R_NOT_SENT, now);
+        if (action == WAIT) return now + command[DELAY];
+        if (action < 0) action = R_NOT_SENT;
+        return done(action == R_DONE ? DanpungCcProto.OK : DanpungCcProto.SET_FAILED, action, now);
+    }
+
+    private void finishSet(int stage, int pair, int target, int status, long now) {
+        DAaBridge.controlWork(stage, pair, target, ventMask, vent2StepMask, now, 0, null, status, command);
     }
 
     /** Answers the oldest set request and takes it off the queue; flushes 0x8005 before 0x8002 if no newer set is queued for pair. */
@@ -1598,35 +1489,17 @@ public final class DanpungCarControl extends VendorExtensionBase implements Runn
         int at = setHead;
         byte[] msg = setMessage[at];
         int[] parsed = setParsed[at];
-        int pair = setPair[at], number = setNumber[at], ops = operations;
-        if (pair == DanpungCcProto.PAIR_MAX_AC) {
-            if (status != DanpungCcProto.OK || setTarget[at] == 0) maxBefore = -1;
-            maxExpected = maxPair = -1;
-        }
+        int pair = setPair[at], number = setNumber[at], ops = command[OPERATIONS];
+        finishSet(COMPLETE, pair, parsed[DanpungCcProto.S_TARGET], status, now);
         setMessage[at] = null;
         setParsed[at] = null;
         setHead = (setHead + 1) % SETS;
         setCount--;
-        phase = PLAN;
-        operations = 0;
-        confirmPoll = 0;
-        if (!readFailed && values != null && !hasPendingSet(pair)) tell(values);
+        if (!readFailed && values != null && (pendingMask() & (1 << pair)) == 0) tell(values, true);
         if (send(DanpungCcProto.setResponse(msg, parsed, status))) note(9, number, status, ops, why);
         readAt = now + READ_MS;
         if (heardCount == 0) return setCount > 0 ? 0 : NEVER;
         return setCount > 0 ? 0 : readAt;
-    }
-
-    /** A value for a line: an int as it is, a float in half degrees, a bool as 0 or 1, anything else 0; -9999..9999. */
-    static int shown(int kind, int raw) {
-        long v = 0;
-        if (kind == DanpungCcProto.VALUE_INT) v = raw;
-        else if (kind == DanpungCcProto.VALUE_BOOL) v = raw != 0 ? 1 : 0;
-        else if (kind == DanpungCcProto.VALUE_FLOAT) {
-            float f = Float.intBitsToFloat(raw);
-            v = f != f ? 0 : f > 5000f ? 9999 : f < -5000f ? -9999 : Math.round(f * 2f);
-        }
-        return v < -9999 ? -9999 : v > 9999 ? 9999 : (int) v;
     }
 
     private static int id(int property) {

@@ -5,21 +5,23 @@ use crate::ctl::{
     collect::{render_closed_detail, update_crc, Sha256},
     NOFOLLOW,
 };
-use d_common::contract_generated::climate_wire::BUILD_HASH;
 use std::{
     fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions},
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        OnceLock,
+    },
     time::{Duration, Instant},
 };
 
 pub(crate) const DIR: &str = "detail-export-v1";
-// The magic binds the layout. The build hash invalidates sanitization across releases.
+// The magic binds the layout. The executable digest invalidates output sanitized by another DCore.
 const MAGIC: &[u8; 8] = b"DPDTXT01";
-const BUILD_HASH_OFFSET: usize = 112;
-const HEADER: usize = BUILD_HASH_OFFSET + size_of::<u64>();
+const EXE_ID_OFFSET: usize = 112;
+const HEADER: usize = EXE_ID_OFFSET + size_of::<u64>();
 const INPUT_MAX: u64 = 2 * 1024 * 1024;
 const OUTPUT_MAX: u64 = 4 * 1024 * 1024;
 const MAX_ENTRIES: usize = 3;
@@ -188,6 +190,21 @@ fn hash(file: &mut File, limit: u64, background: Option<u32>) -> io::Result<(u64
     Ok((input.len, input.sha.finish()))
 }
 
+/// The literal kernel path: an update in this boot must not change what a running process is.
+const EXE: &str = "/proc/self/exe";
+
+/// First 8 bytes of the SHA-256 of the running DCore. An unreadable executable
+/// gives None: such a process neither writes a cache nor accepts one.
+fn exe_id() -> Option<u64> {
+    static ID: OnceLock<Option<u64>> = OnceLock::new();
+    *ID.get_or_init(|| file_id(EXE))
+}
+
+fn file_id(path: &str) -> Option<u64> {
+    let (_, sha) = hash(&mut File::open(path).ok()?, u64::MAX, None).ok()?;
+    sha.first_chunk().map(|id| u64::from_le_bytes(*id))
+}
+
 fn hash_payload(file: &mut File, limit: u64) -> io::Result<(u64, [u8; 32], u32)> {
     let mut input = HashReader::new(file, limit);
     let mut crc = !0;
@@ -239,6 +256,7 @@ struct Seal {
     clean_len: u64,
     clean_sha: [u8; 32],
     clean_crc: u32,
+    exe_id: u64,
 }
 
 impl Seal {
@@ -253,14 +271,14 @@ impl Seal {
         out[68..76].copy_from_slice(&self.clean_len.to_le_bytes());
         out[76..108].copy_from_slice(&self.clean_sha);
         out[108..112].copy_from_slice(&self.clean_crc.to_le_bytes());
-        out[BUILD_HASH_OFFSET..].copy_from_slice(&BUILD_HASH.to_le_bytes());
+        out[EXE_ID_OFFSET..].copy_from_slice(&self.exe_id.to_le_bytes());
         out
     }
 
     fn read(file: &mut File) -> io::Result<Self> {
         let mut header = [0u8; HEADER];
         file.read_exact(&mut header)?;
-        if &header[..8] != MAGIC || header[BUILD_HASH_OFFSET..] != BUILD_HASH.to_le_bytes() {
+        if &header[..8] != MAGIC {
             return Err(invalid());
         }
         fn take<const N: usize>(data: &mut &[u8]) -> io::Result<[u8; N]> {
@@ -268,7 +286,7 @@ impl Seal {
             *data = rest;
             Ok(*field)
         }
-        let mut fields = &header[8..BUILD_HASH_OFFSET];
+        let mut fields = &header[8..];
         let seal = Self {
             generation: u32::from_le_bytes(take(&mut fields)?),
             dev: u64::from_le_bytes(take(&mut fields)?),
@@ -278,6 +296,7 @@ impl Seal {
             clean_len: u64::from_le_bytes(take(&mut fields)?),
             clean_sha: take(&mut fields)?,
             clean_crc: u32::from_le_bytes(take(&mut fields)?),
+            exe_id: u64::from_le_bytes(take(&mut fields)?),
         };
         if !fields.is_empty() { return Err(invalid()); }
         Ok(seal)
@@ -297,7 +316,7 @@ pub(crate) struct ClosedDetailCache {
 /// missing, stale or damaged cache always falls back to the original stream.
 pub(crate) fn closed_detail_cache(path: &Path, source: &mut File) -> Option<ClosedDetailCache> {
     let spec = Source::new(path)?;
-    let result = load(&spec, source);
+    let result = load(&spec, source, exe_id);
     // A late validation failure may have consumed the original FD. On failure
     // the caller also rewinds/reopens before attempting the ordinary renderer.
     if result.is_err() {
@@ -306,7 +325,7 @@ pub(crate) fn closed_detail_cache(path: &Path, source: &mut File) -> Option<Clos
     result.ok()
 }
 
-fn load(spec: &Source, source: &mut File) -> io::Result<ClosedDetailCache> {
+fn load(spec: &Source, source: &mut File, exe: fn() -> Option<u64>) -> io::Result<ClosedDetailCache> {
     let raw = source.metadata()?;
     if !raw.is_file() || raw.len() > INPUT_MAX || !spec.matches(&raw) {
         return Err(invalid());
@@ -322,6 +341,7 @@ fn load(spec: &Source, source: &mut File) -> io::Result<ClosedDetailCache> {
         != (spec.generation, raw.dev(), raw.ino(), raw.len())
         || seal.clean_len > OUTPUT_MAX
         || before.len() != HEADER as u64 + seal.clean_len
+        || exe() != Some(seal.exe_id)
     {
         return Err(invalid());
     }
@@ -402,8 +422,15 @@ impl Drop for PublicationLock {
     }
 }
 
-fn publish(spec: &Source, mut source: File, raw: &Metadata, cache_epoch: u32) -> io::Result<()> {
+fn publish(
+    spec: &Source,
+    mut source: File,
+    raw: &Metadata,
+    cache_epoch: u32,
+    exe: fn() -> Option<u64>,
+) -> io::Result<()> {
     check_epoch(cache_epoch)?;
+    let exe_id = exe().ok_or_else(invalid)?;
     let dir = cache_dir(&spec.root, true)?;
     let _lock = PublicationLock::take(&dir)?;
     let dest = dir.join(spec.key(raw));
@@ -456,6 +483,7 @@ fn publish(spec: &Source, mut source: File, raw: &Metadata, cache_epoch: u32) ->
             clean_len: output.len,
             clean_sha: output.sha.finish(),
             clean_crc: !output.crc,
+            exe_id,
         };
         output.file.seek(SeekFrom::Start(0))?;
         output.file.write_all(&seal.encode())?;
@@ -520,7 +548,7 @@ pub(super) fn enqueue(path: &Path) {
                     revoke_detail_cache(&spec.root);
                     return;
                 }
-                let _ = publish(&spec, source, &raw, cache_epoch);
+                let _ = publish(&spec, source, &raw, cache_epoch, exe_id);
             })?;
         Ok::<(), io::Error>(())
     })();
@@ -532,6 +560,25 @@ pub(super) fn enqueue(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const OWN: u64 = 0x1122_3344_5566_7788;
+
+    fn own() -> Option<u64> {
+        Some(OWN)
+    }
+
+    #[test]
+    fn the_cache_id_is_the_running_file() {
+        let running = fs::metadata(std::env::current_exe().unwrap()).unwrap();
+        let opened = File::open(EXE).unwrap().metadata().unwrap();
+        assert_eq!((opened.dev(), opened.ino()), (running.dev(), running.ino()));
+        let path = std::env::temp_dir().join(format!("dp-exe-id-{}", std::process::id()));
+        fs::write(&path, b"one build").unwrap();
+        let id = d_common::sha256(b"one build");
+        assert_eq!(file_id(path.to_str().unwrap()), Some(u64::from_le_bytes(id[..8].try_into().unwrap())));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(file_id(path.to_str().unwrap()), None);
+    }
 
     #[test]
     fn closed_cache_survives_rotation_and_rejects_policy_crc_and_source_changes() {
@@ -573,7 +620,11 @@ mod tests {
         drop(next);
 
         let old_epoch = CACHE_EPOCH.load(Ordering::Acquire);
-        publish(&spec, source, &meta, old_epoch).unwrap();
+        // An executable that cannot be read leaves no file behind.
+        let blind = open(&spec.path).unwrap();
+        assert!(publish(&spec, blind, &meta, old_epoch, || None).is_err());
+        assert_eq!(fs::read_dir(&cache_dir).unwrap().count(), 0);
+        publish(&spec, source, &meta, old_epoch, own).unwrap();
 
         // USB can read a previously completed cache during standby. A
         // renderer from before the boundary cannot publish into the new epoch.
@@ -585,17 +636,18 @@ mod tests {
                 .kind(),
             io::ErrorKind::WouldBlock
         );
-        assert!(load(&spec, &mut reader).is_ok());
+        assert!(load(&spec, &mut reader, own).is_ok());
         set_detail_cache_parked(false);
-        let old = publish(&spec, open(&spec.path).unwrap(), &meta, old_epoch);
+        let old = publish(&spec, open(&spec.path).unwrap(), &meta, old_epoch, own);
         assert_eq!(old.unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        assert!(load(&spec, &mut reader).is_ok());
+        assert!(load(&spec, &mut reader, own).is_ok());
         assert!(!spec.root.join(DIR).join(".pending").exists());
         publish(
             &spec,
             open(&spec.path).unwrap(),
             &meta,
             CACHE_EPOCH.load(Ordering::Acquire),
+            own,
         )
         .unwrap();
 
@@ -603,7 +655,7 @@ mod tests {
         spec.path.set_extension("2");
         fs::rename(&prev, &spec.path).unwrap();
         let mut source = open(&spec.path).unwrap();
-        let mut cache = load(&spec, &mut source).unwrap();
+        let mut cache = load(&spec, &mut source, own).unwrap();
         let mut actual = Vec::new();
         cache.file.read_to_end(&mut actual).unwrap();
         let mut expected = Vec::new();
@@ -624,31 +676,26 @@ mod tests {
             .write_all(&(cache.output_crc ^ 1).to_le_bytes())
             .unwrap();
         fs::set_permissions(&path, Permissions::from_mode(0o400)).unwrap();
-        assert!(load(&spec, &mut source).is_err());
+        assert!(load(&spec, &mut source, own).is_err());
         corrupt.seek(SeekFrom::Start(108)).unwrap();
         corrupt.write_all(&cache.output_crc.to_le_bytes()).unwrap();
-        assert!(load(&spec, &mut source).is_ok());
+        assert!(load(&spec, &mut source, own).is_ok());
 
-        corrupt
-            .seek(SeekFrom::Start(BUILD_HASH_OFFSET as u64))
-            .unwrap();
-        corrupt.write_all(&(BUILD_HASH ^ 1).to_le_bytes()).unwrap();
-        assert_eq!(
-            load(&spec, &mut source).err().unwrap().kind(),
-            io::ErrorKind::InvalidData
-        );
-        corrupt
-            .seek(SeekFrom::Start(BUILD_HASH_OFFSET as u64))
-            .unwrap();
-        corrupt.write_all(&BUILD_HASH.to_le_bytes()).unwrap();
-        assert!(load(&spec, &mut source).is_ok());
+        // The cache belongs to the bytes of the executable, not to a version constant.
+        for (written, ok) in [(OWN ^ 1, false), (OWN, true)] {
+            corrupt.seek(SeekFrom::Start(EXE_ID_OFFSET as u64)).unwrap();
+            corrupt.write_all(&written.to_le_bytes()).unwrap();
+            assert_eq!(load(&spec, &mut source, own).is_ok(), ok);
+        }
+        assert!(load(&spec, &mut source, || None).is_err());
+        assert!(load(&spec, &mut source, || Some(1)).is_err());
 
         corrupt.rewind().unwrap();
         corrupt.write_all(b"DPDTXT00").unwrap();
-        assert!(load(&spec, &mut source).is_err());
+        assert!(load(&spec, &mut source, own).is_err());
         corrupt.rewind().unwrap();
         corrupt.write_all(MAGIC).unwrap();
         fs::write(&spec.path, b"other").unwrap();
-        assert!(load(&spec, &mut source).is_err());
+        assert!(load(&spec, &mut source, own).is_err());
     }
 }

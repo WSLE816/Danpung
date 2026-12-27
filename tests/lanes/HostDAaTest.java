@@ -420,8 +420,11 @@ public final class HostDAaTest {
 
     // Java가 흉내 낸 JNI 카운터 대신 실제 Rust 디스패처에 모의 JNIEnv를 연결한 시험을 실행한다.
     private static void nativeNavigation(File root) throws Exception {
-        ProcessBuilder cargo = new ProcessBuilder("cargo", "test", "--manifest-path", "src/d-native/Cargo.toml",
-                "-p", "d-aa", "--offline", "--locked", "nav::tests::", "--", "--test-threads=1")
+        // 시험 단계는 시험 묶음에 든 같은 시험 프로그램을 실행만 한다.
+        String built = System.getenv("DANPUNG_DAA_TESTS");
+        ProcessBuilder cargo = (built != null ? new ProcessBuilder(built, "nav::tests::", "--test-threads=1")
+                : new ProcessBuilder("cargo", "test", "--manifest-path", "src/d-native/Cargo.toml",
+                "-p", "d-aa", "--offline", "--locked", "nav::tests::", "--", "--test-threads=1"))
                 .directory(root).redirectErrorStream(true);
         cargo.environment().putIfAbsent("CARGO_TARGET_DIR", new File(root, "build/host-aa-cargo").getAbsolutePath());
         Process child = cargo.start();

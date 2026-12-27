@@ -35,6 +35,7 @@ const PROPS: &[&str] = &[
     "persist.danpung.aa.circle",
     "persist.danpung.warn.guard",
     "persist.danpung.arrival",
+    "persist.danpung.tunnel",
     "persist.danpung.boot.confirm",
     "persist.danpung.cp.climate",
     "persist.danpung.cp.theme",
@@ -62,6 +63,10 @@ const SYS_PROPS: &[&str] = &[
     "sys.danpung.cpstd.guard",
     "sys.danpung.d.carplay",
     "sys.danpung.d.climate",
+    "sys.danpung.d.lanes.gpm",
+    "sys.danpung.d.lanes.dipo",
+    "sys.danpung.d.lanes.iap2",
+    "sys.danpung.d.lanes.navi",
     "sys.danpung.aaclimate",
     "sys.danpung.cc.guard",
     "sys.danpung.cpsess0",
@@ -538,6 +543,16 @@ fn diagnostic_files(out: &mut String) {
     if let Some(history) = state::link_history(&dip) {
         out.push_str(&history);
     }
+    if let Some(raw) = safe_text(&dip.join("danpung-cpc.starts"), 2048) {
+        for (i, row) in raw.lines().take(12).enumerate() {
+            if row.starts_with("1 ")
+                && (25..=32).contains(&row.split(' ').count())
+                && row.split(' ').all(|v| canonical_i32(v).is_some())
+            {
+                let _ = writeln!(out, "cp.start.{}={row}", i + 1);
+            }
+        }
+    }
     for name in ["link", "link.prev"] {
         let data = record(&dip.join(format!("danpung-cpc.{name}")), 768);
         let Some(payload) = data.strip_suffix('\n') else {
@@ -555,12 +570,23 @@ fn diagnostic_files(out: &mut String) {
             let _ = writeln!(out, "climprobe={value}");
         }
     }
+    if let Some(raw) = safe_text(&path(CONF).join("d_climate.exit"), 512) {
+        let rows: Vec<_> = raw.lines().collect();
+        if (1..=4).contains(&rows.len()) && rows.iter().all(|row| {
+            row.contains(" stage=exit ") && crate::logd::record_producer(b"climbridge", row.as_bytes()) == Some(true)
+        }) {
+            let _ = writeln!(out, "climbexit={}", rows.join(" ; "));
+        }
+    }
     if let Some(row) = safe_text(&path(CONF).join("d_climate.bridge"), 128)
         .as_deref()
         .and_then(|raw| raw.strip_suffix('\n'))
         .filter(|s| crate::logd::record_producer(b"climbridge", s.as_bytes()) == Some(true))
     {
         let _ = writeln!(out, "climbridge={row}");
+    }
+    if let Some(row) = super::super::settings::climate_source() {
+        let _ = writeln!(out, "cpclimsrc={row}");
     }
     if let Some(raw) = safe_text(&path(CONF).join("d_climate.txring"), 2048) {
         let mut rows = Vec::new();
@@ -847,7 +873,7 @@ fn prop_valid(id: &str, val: &str) -> bool {
         "persist.danpung.aa.buffer" => matches!(val, "0" | "1" | "normal" | "large"),
         "persist.danpung.aa.lanes" => matches!(val, "0" | "1" | "2"),
         "persist.danpung.aa.circle" => matches!(val, "auto" | "cw" | "ccw"),
-        "persist.danpung.arrival" | "persist.danpung.warn.guard" | "persist.danpung.boot.confirm" => matches!(val, "0" | "1"),
+        "persist.danpung.arrival" | "persist.danpung.tunnel" | "persist.danpung.warn.guard" | "persist.danpung.boot.confirm" => matches!(val, "0" | "1"),
         "persist.danpung.cp.appearance" => matches!(val, "auto" | "light" | "dark"),
         "persist.danpung.cp.scale" => matches!(val, "85" | "92" | "100" | "108" | "115"),
         "persist.danpung.cp.dock" => matches!(val, "auto" | "bottom" | "left"),
@@ -888,6 +914,9 @@ fn sys_prop_valid(id: &str, val: &str) -> bool {
     }
     match id {
         crate::ctl::settings::CP_VIEW => crate::ctl::settings::valid_cp_view(val),
+        "sys.danpung.d.lanes.gpm" | "sys.danpung.d.lanes.dipo"
+        | "sys.danpung.d.lanes.iap2" | "sys.danpung.d.lanes.navi" =>
+            matches!(val, "on" | "off" | "loading" | "absent" | "fused"),
         "sys.danpung.d.climate" => matches!(val, "dcore" | "off" | "legacy" | "0" | "1"),
         "sys.danpung.cptheme.guard"
         | "sys.danpung.cpc.guard"
@@ -1559,6 +1588,7 @@ pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
         dlogd_drops_summary(),
         cc_files()
     );
+    update::report(&mut out);
     out.push_str(&crate::climate::diagnostic());
     diagnostic_files(&mut out);
     let _ = writeln!(
@@ -1808,6 +1838,8 @@ mod tests {
         assert!(parsed.contains("aaside v=2 ") && parsed.contains(" ; aatouch v=1 "));
         assert!(aa_snap("aaside v=2 seq=1 why=4 clim=1 dpi=252 extra=010-1234-5678\n").is_none());
 
+        assert!(PROPS.contains(&"persist.danpung.tunnel"), "a missing tunnelhud line needs the switch state");
+        assert!(prop_valid("persist.danpung.tunnel", "1") && !prop_valid("persist.danpung.tunnel", "2"));
         for &id in PROPS {
             assert!(prop_valid(id, ""), "{id} must allow unset");
             assert!(!prop_valid(id, "010-5544-3322"), "{id} must reject phone");
@@ -1816,6 +1848,10 @@ mod tests {
         }
         assert!(prop_valid("persist.danpung.cp.scale", "108"));
         assert!(!prop_valid("persist.danpung.cp.scale", "999"));
+        for state in ["on", "off", "loading", "absent", "fused"] {
+            assert!(sys_prop_valid("sys.danpung.d.lanes.navi", state));
+        }
+        assert!(!sys_prop_valid("sys.danpung.d.lanes.navi", "on\nextra"));
         for &id in SYS_PROPS {
             assert!(sys_prop_valid(id, ""), "{id} must allow unset");
             assert!(!sys_prop_valid(id, "010-5544-3322"), "{id} must reject phone");

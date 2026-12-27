@@ -10,8 +10,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src/d-native/guest"
-sys.path[:0] = [str(ROOT / "toolchain/chain"), str(Path(__file__).resolve().parent)]
+sys.path[:0] = [str(ROOT / "toolchain/chain"), str(Path(__file__).resolve().parent), str(ROOT / "tools")]
 from kitkat_fixture import dependencies, table, verify_fixture
+
+GUEST_FILES = "guest-files"  # D-native를 빌드한 호스트가 제품 옆에 둔 시험 파일. 없으면 시험 묶음에서 꺼낸다
 
 
 def _dynsym(data):
@@ -35,28 +37,17 @@ def stock_root(fixture):
     return Path(override) if override else Path(fixture).resolve().parents[1] / "stock/hyundai/neev/kor/260902/system"
 
 
-def patched_carplay(work, fixture, assembler, run, env):
-    """트램펄린을 BUILD.json대로 빌드하고 포터의 펌웨어 시험으로 V039 순정에 적용한 뒤 독립 대조한다."""
-    from cp_feature import build as build_features
+def patched_carplay(work, fixture, take):
+    """트램펄린을 포터의 펌웨어 시험으로 V039 순정에 적용한 뒤 독립 대조한다. take는 이름을 받아 그 파일의 경로를 준다."""
     from cp_verify import verify as verify_patched, SONAMES
-    from build import rust_tools
-    stock = stock_root(fixture)
-    features = work / "cp-features"
-    build_features(features)
-    out = work / "cp-patched"
+    stock, features, out = stock_root(fixture), work / "cp-features", work / "cp-patched"
+    for name in (f"cp-features/{feature}/{part}" for feature in SONAMES for part in ("feature.bin", "symbols.json")):
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(take(name), work / name)
     out.mkdir()
-    _, cargo, _ = rust_tools()
-    tools = work / "host-cc"
-    tools.mkdir()
-    zig = Path.home() / ".cache/danpung/zig/zig-x86_64-linux-0.17.1/zig"
-    (tools / "cc").write_text(f'#!/bin/sh\nexec "{zig}" cc -target x86_64-linux-gnu "$@"\n', encoding="ascii")
-    (tools / "cc").chmod(0o755)
-    cargo_env = {k: v for k, v in env.items() if not k.startswith(("CARGO_", "RUSTFLAGS", "RUSTC"))}
-    cargo_env.update(PATH=os.pathsep.join((str(tools), str(cargo.parent), env["PATH"])),
-                     CARGO_TARGET_DIR=str(work / "porter-target"), DANPUNG_TEST_STOCK=str(stock),
-                     DANPUNG_NATIVE_PLANS=str(features), DANPUNG_TEST_OUT=str(out))
-    subprocess.run([cargo, "test", "--release", "--offline", "--locked", "cp_projection::tests::firmware"],
-                   cwd=ROOT / "src/kr-livepatch/native-porter", env=cargo_env, check=True, timeout=600)
+    subprocess.run([take("bin/firmware"), "cp_projection::tests::firmware"], cwd=work, check=True, timeout=600,
+                   env=dict(os.environ, DANPUNG_TEST_STOCK=str(stock), DANPUNG_NATIVE_PLANS=str(features),
+                            DANPUNG_TEST_OUT=str(out)))
     for feature, (soname, _, _) in SONAMES.items():
         recipe = json.loads((ROOT / "toolchain/native-recipes" / feature / "recipe.json").read_bytes())
         symbols = json.loads((features / feature / "symbols.json").read_bytes())
@@ -161,7 +152,8 @@ def run_mode(work, qemu, mode, expected=0, diagnostic=None, *, loopback=False):
     return result.returncode
 
 
-def verify(scratch, fixture, products, imports, assembler, lld, qemu):
+def verify(scratch, fixture, products, imports, assembler, lld, qemu, take=None):
+    """take는 시험 묶음에서 파일을 꺼내는 함수다. 없으면 제품 옆의 guest-files를 쓴다."""
     fixture, products = Path(fixture), Path(products)
     work, system_lib, ld, run, compile_c, env = prepare_guest(scratch, fixture, imports, assembler, lld)
     root = work / "root"
@@ -180,7 +172,8 @@ def verify(scratch, fixture, products, imports, assembler, lld, qemu):
                  "DLanesBridge-nonnative-then-nms1"):
         guest(mode, 0)
     # 포터가 만든 V039 CarPlay 2종(DPTRMP02/DAnchorV2)이 순정 사본보다 먼저 자리를 잡는다.
-    patched = patched_carplay(work, fixture, assembler, run, env)
+    given = products / GUEST_FILES
+    patched = patched_carplay(work, fixture, given.joinpath if given.is_dir() or take is None else take)
     for name in ("libCarPlayCore.so", "libiap2session.so"):
         shutil.copyfile(patched / name, system_lib / name)
     iap2_stub_providers(fixture, patched / "libiap2session.so", system_lib, work, assembler, ld, run)

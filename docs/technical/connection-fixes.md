@@ -30,7 +30,7 @@
 |---|---|---|
 | `sys.danpung.grt.ap` / `wifi.eth_clash` | `1;1;...` (내장/순정 USB) 또는 `1;0;...` (외부 AP 준비) 및 `clash=0` | `1;6;...`/`1;7;...` (외부 AP 미준비/모순) 또는 `clash=1` (`eth0` `/24` 충돌) |
 | `DanpungPPOwner` (`comp=4` 부착) | `cp ignored stale comp4 disconnect...` 또는 `cp restored sSession...` 후 세션 성립 | `WaitDetectTimeout` 반복, `sSession` false 고착 |
-| `DanpungPPOwner` (`cpstop v=1`) | `op=1 ret=0` → `op=5` (정상 종료), 또는 `op=1 ret=17` → `op=4 ret=0` → `op=5` (`0x11` 복구) | `op=1 ret=17` 후 `op=4` 부재(구버전), 또는 `op=6` (3초 시한 만료, 네이티브 종료 미도착) |
+| `DanpungPPOwner` ([`cpstop v=2`](connection-handover.md#끝낸-쪽과-이유)) | `op=1 ret=0` → `op=5` (정상 종료), 또는 `op=1 ret=17` → `op=4 ret=0` → `op=5` (`0x11` 복구) | `op=1 ret=17` 후 `op=4` 부재(구버전), 또는 `op=6` (3초 시한 만료, 네이티브 종료 미도착) |
 | `DanpungPPSwitch` (`switchdiag` / `connattach`) | `event=2 status=4` → `connattach op=1 (GO)` → `op=2 result=1 (ATTACHED)` | `result=4 (CP_BACK)`, `result=5 (NO_DISPATCH)`, `result=7 (OLD)` |
 | `DanpungBt` | `skip 2nd bt auto-connect during aa`, `skip cp 0x834 during wpp/android connect` | `CANCELED_DEVICE_BY_CARPLAY` 발생 또는 2차 기기 자동 탈취 |
 | `DanpungLane` (`aaaudio v=1`) | `ch=20 mode=2 frames=24/36 aac=1 buf=0/1` | `ch=4`만 등장(AAC 미협상) 또는 `mode=1` 오인식 |
@@ -87,7 +87,7 @@ sequenceDiagram
 
 ### 2.3 3중 외과적 수정, 경계 조건 진리표 및 부가 서비스·경로 재시도 (`DanpungProjectionOwner.java`)
 
-`HKMC_DiPO` 단독 최소 패치로 구현된 4개 지점은 각각 명확한 안전 불변식을 지킨다. [부착·종료·연결 구현](../../src/kr-projection-owner/DanpungProjectionOwner.java#L545-L628) · [부가 서비스·경로 재시도](../../src/kr-projection-owner/DanpungProjectionOwner.java#L1596-L1659)
+`HKMC_DiPO` 단독 최소 패치로 구현된 4개 지점은 각각 명확한 안전 불변식을 지킨다. [부착·종료·연결 구현](../../src/kr-projection-owner/DanpungProjectionOwner.java) · [부가 서비스·경로 재시도](../../src/kr-projection-owner/DanpungProjectionOwner.java)
 
 | 수정 지점 | 실행 조건 (불변식) | 수행 동작 | 배제/보호되는 기존 경로 |
 |---|---|---|---|
@@ -147,7 +147,7 @@ flowchart LR
 
 ### 3.3 전 프로세스 일괄 수정과 이중 닫기 0건 보장
 
-`0.9.1`에서는 `LocalSocket`을 다루는 4개 핵심 클래스 전부에 동일한 3단계 방어 패턴을 적용했으며, `0.9.7-r3`에서는 공조 경로의 Java `LocalSocket`(`LocalClimate`)을 제거하고 `DCore climate` 네이티브 `UnixStream` `DCL1` 레일로 완전 이관하면서 외부 AP 제공자·소비자(`ProviderMain`, `ExistingApClient`)에 해당 3단계 FD 회수 패턴을 유지하고 있다. [외부 AP 제공자 FD 회수](../../src/dp-usbwifi/kr/danpung/grt/ProviderMain.java#L104-L174) · [외부 AP 클라이언트](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/ExistingApClient.java#L269-L287) · [GPM 공조 클라이언트(`DCL1`)](../../src/kr-lanes/DanpungAaClimateClient.java) · [DCore 공조 서버](../../src/d-native/crates/d-core/src/climate/server.rs)
+`0.9.1`에서는 `LocalSocket`을 다루는 4개 핵심 클래스 전부에 동일한 3단계 방어 패턴을 적용했으며, `0.9.7-r3`에서는 공조 경로의 Java `LocalSocket`(`LocalClimate`)을 제거하고 `DCore climate` 네이티브 `UnixStream` `DCL1` 레일로 완전 이관하면서 외부 AP 제공자·소비자(`ProviderMain`, `ExistingApClient`)에 해당 3단계 FD 회수 패턴을 유지하고 있다. [외부 AP 제공자 FD 회수](../../src/dp-usbwifi/kr/danpung/grt/ProviderMain.java) · [외부 AP 클라이언트](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/ExistingApClient.java) · [GPM 공조 클라이언트(`DCL1`)](../../src/kr-lanes/DanpungAaClimateClient.java) · [DCore 공조 서버](../../src/d-native/crates/d-core/src/climate/server.rs)
 
 | 적용 파일 및 메서드 | 대상 소켓 | 정리 절차 및 추가 안전 조치 |
 |---|---|---|
@@ -197,7 +197,7 @@ python -B docs/technical/examples/connection_fd_check.py
 ### 5.2 전환 상태기계와 `250 ms × 3` 장벽 재현 (`connection_replay.py`)
 
 - **기본 실행(JDK + Python)**: 실제 [`SwitchCore.java`](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/SwitchCore.java)와 [`HolderTable.java`](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/HolderTable.java)로 `AA → CP`, `CP → AA`, `A → B → C` 세대 무효화, 제삼자 종료 거부, `10,000 ms` 유효 / `10,001 ms` 만료 경계를 검증한다. [입력·기대값](examples/connection/ConnectionReplay.java)
-- **Android API 18 실행**: 실제 어댑터 [`DanpungPendingSwitch.beforeMessage()`](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungPendingSwitch.java#L950-L1060)를 호출해 `cpStopping() == true` 동안 일반 연결 메시지가 `250 ms`씩 최대 3회 복사·유예되고 4회째에 fail-open으로 순정 처리에 넘어가는지와 원본 객체·인자 보존을 검증한다. [장벽 어댑터 시험](examples/connection/BarrierReplay.java) · [실행기](examples/connection_replay.py)
+- **Android API 18 실행**: 실제 어댑터 [`DanpungPendingSwitch.beforeMessage()`](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungPendingSwitch.java)를 호출해 `cpStopping() == true` 동안 일반 연결 메시지가 `250 ms`씩 최대 3회 복사·유예되고 4회째에 fail-open으로 순정 처리에 넘어가는지와 원본 객체·인자 보존을 검증한다. [장벽 어댑터 시험](examples/connection/BarrierReplay.java) · [실행기](examples/connection_replay.py)
 
 ```sh
 python -B docs/technical/examples/connection_replay.py

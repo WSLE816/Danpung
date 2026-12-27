@@ -40,9 +40,10 @@ final class DanpungColors {
         RULE = day ? 0xffdedbd2 : 0xff35271f;
         SELECTED = day ? 0xffffede2 : 0xff38231b;
         TEXT = day ? 0xff22241f : 0xfff8eee7;
-        TEXT_SOFT = day ? 0xff444640 : 0xffdccbbf;
-        TEXT_MUTED = day ? 0xff62615a : 0xffa48d7d;
-        TEXT_DIM = day ? 0xff77756f : 0xff6c5a4f;
+        // By day even TEXT_DIM keeps 4.5:1 on every surface: the sun washes out anything lighter.
+        TEXT_SOFT = day ? 0xff3c3e38 : 0xffdccbbf;
+        TEXT_MUTED = day ? 0xff504f49 : 0xffa48d7d;
+        TEXT_DIM = day ? 0xff696760 : 0xff6c5a4f;
         MAPLE = day ? 0xffbe411c : 0xffe2552d;
         MAPLE_DEEP = day ? 0xffa23516 : 0xffb93a1f;
         AMBER = day ? 0xff9c3c0b : 0xfff29b38;

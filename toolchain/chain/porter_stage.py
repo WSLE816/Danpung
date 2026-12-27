@@ -1,18 +1,19 @@
-"""NEMESIS 1.17.2 (version=1.3) engine=dex fingerprint pack stage (`porter pack --fp` & `porter serve`).
+"""NEMESIS 1.17.2 engine=dex rule packs for both firmware generations and their replay on every stock system.
 
-Compiles the vendored AGPL-3.0 `toolchain/chain/porter/` sources using ToolEnv's JDK 17 +
-smali/baksmali/dexlib2 2.5.2 classpath, normalizes stock & patched DEXes via API 17 round-trip,
-generates deterministic `files/porter/{fp,delta,ref}/*` packs (28 files for 7 apps), audits
-`fp/*.zip` for zero OEM opcode leaks, and verifies `porter serve` on NEEV V039 (`7/7 R ok
-identical`, `canon_smali_diff=0`) and Casper AX1 / Tucson NX4 V039 (`7/7 R ok`, `conflicts=0`).
+Compiles the vendored AGPL-3.0 `toolchain/chain/porter/` sources with ToolEnv's JDK 17 +
+smali/baksmali/dexlib2 2.5.2, builds the V039 and V040 `{fp,delta,ref}/*` packs in memory (28 files
+for 7 apps each), audits `fp/*.zip` for zero OEM opcode leaks, and replays `porter serve` on the nine
+registered stock systems. The Native package carries the ARM rules built from these packs, not the packs.
 
 GPL-3.0-or-later (invokes vendored AGPL-3.0 NEMESIS 1.17.2 porter).
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import ctypes
 import hashlib
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -28,7 +29,6 @@ if str(CHAIN_DIR) not in sys.path:
     sys.path.insert(0, str(CHAIN_DIR))
 
 from common import (  # noqa: E402
-    PROFILE_DIR,
     PROFILE_ID,
     ROOT,
     TOOLS_DIR,
@@ -42,7 +42,6 @@ from common import (  # noqa: E402
     run_cmd,
     sha256_bytes,
     sha256_file,
-    smali_a,
     write_json,
 )
 import dalvik_verify as dv  # noqa: E402
@@ -180,10 +179,6 @@ def _baksmali_d17(tools: ToolEnv, dex_path: Path, out_dir: Path, log_path: Path)
     baksmali_d(tools, dex_path, out_dir, log_path, api=17)
 
 
-def _smali_a17(tools: ToolEnv, smali_dir: Path, out_dex: Path, log_path: Path) -> None:
-    smali_a(tools, smali_dir, out_dex, log_path, api=17)
-
-
 def compile_porter(tools: ToolEnv, build_dir: Path) -> Path:
     """Compile vendored NEMESIS 1.17.2 porter Java sources and run `porter.Main selftest`."""
     require(tools.java is not None and tools.smali_cp is not None,
@@ -272,30 +267,6 @@ def wrap_dex_as_odex(dex_bytes: bytes, stock_odex_bytes: bytes) -> bytes:
         s_flags, checksum,
     )
     return header + dex_padded + tail
-
-
-def _canon_smali_text(text: str) -> str:
-    """Canonicalize smali text identically to NEMESIS porter Smali.canon() + CONST_NOTE stripping."""
-    cleaned = CONST_NOTE_RE.sub(r"\1", text)
-    out = []
-    for line in cleaned.splitlines():
-        s = line.strip()
-        if not s or s.startswith("#") or s.startswith(SMALI_DEBUG_PREFIXES):
-            continue
-        out.append(s)
-    return "\n".join(out)
-
-
-def _canon_smali_tree(tools: ToolEnv, dex_path: Path, out_dir: Path) -> dict[str, str]:
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    _baksmali_d17(tools, dex_path, out_dir, out_dir.parent / f"{out_dir.name}.log")
-    tree: dict[str, str] = {}
-    for p in sorted(out_dir.rglob("*.smali")):
-        rel = p.relative_to(out_dir).as_posix()
-        tree[rel] = _canon_smali_text(p.read_text(encoding="utf-8"))
-    shutil.rmtree(out_dir)
-    return tree
 
 
 def normalize_and_audit_fp_zip(zip_path: Path) -> dict:
@@ -454,6 +425,40 @@ def _expected_added_classes(delta_path: Path, renames: list[str]) -> set[str]:
     return added
 
 
+def _diff_trees(tools: ToolEnv, dex_map: dict[str, Path], expected: dict[str, Path], work_dir: Path) -> dict[str, list[str]]:
+    """기준 DEX가 있는 앱마다 정규화한 smali가 다른 클래스 파일을 모두 돌려준다. smali를 디스크에 쓰지 않는다."""
+    apps = [app for app in dex_map if app in expected]
+    if not apps:
+        return {}
+    import port_neev040_apps as pna
+
+    classes = pna.compile_neev040_classes(tools.java, tools.smali_cp)
+    out_json = work_dir / "diff/trees.json"
+    out_json.parent.mkdir(exist_ok=True)
+    run_cmd([
+        tools.java, *java_base_opts(), "-Xmx2048m", "-cp", os.pathsep.join([str(classes), tools.smali_cp]),
+        "porter.Neev040Apps", "diff-trees", out_json,
+        *(arg for app in apps for arg in (app, dex_map[app], expected[app])),
+    ], log_path=work_dir / "diff/trees.log")
+    trees = read_json(out_json)
+    require(list(trees) == apps, f"smali 비교 결과의 앱이 다릅니다: {sorted(trees)}")
+    return trees
+
+
+def _check_rebuilt(dex_map, stock_dir, jni_specs, edited, added) -> dict[str, tuple[dict, dict | None]]:
+    """다시 만든 DEX의 JNI 표를 순정과 대조하고, edited가 있으면 Dalvik 규칙도 검사한다."""
+    pool = dv.build_framework_pool(stock_dir / "framework") if edited is not None else None
+    checked = {}
+    for app, path in dex_map.items():
+        stock_odex = stock_dir / "app" / f"{app}.odex"
+        jni = dv.verify_jni_bindings(path.read_bytes(), jni_specs[app], stock_dex=stock_odex)
+        checked[app] = jni, None if pool is None else dv.verify_dex(
+            path, pool, stock_odex_path=stock_odex, edited_methods=edited[app],
+            added_classes=added[app], fail_on_error=True,
+        )
+    return checked
+
+
 def verify_porter_serve(
     tools: ToolEnv,
     porter_cls_dir: Path,
@@ -471,8 +476,12 @@ def verify_porter_serve(
     pos: int = 1,
     below_name: str = "-",
     below_dir: str = "-",
+    checks: ProcessPoolExecutor | None = None,
 ) -> dict:
-    """Run `porter.Main serve` exactly as NEMESIS 1.17.2 livepatch.c does and verify outputs."""
+    """Run `porter.Main serve` exactly as NEMESIS 1.17.2 livepatch.c does and verify outputs.
+
+    `checks` runs the Python DEX checks in another process, so vehicles do not share one interpreter lock.
+    """
     work_dir.mkdir(parents=True, exist_ok=True)
     ensure_case_sensitive_dir(work_dir)
     jni_specs = dv.REGISTER_NATIVES_BY_APP if jni_specs_by_app is None else jni_specs_by_app
@@ -561,19 +570,6 @@ def verify_porter_serve(
                     # V040의 일부 DEX는 일곱 앱이 모인 뒤 정적 검증한다.
                     missing = added_by_app[app] - dex_classes(rebuilt_dex)
                     require(not missing, f"{app}: porter omitted added classes: {sorted(missing)}")
-                jni = dv.verify_jni_bindings(rebuilt_dex, jni_specs.get(app, {}), stock_dex=stock_odex)
-
-                canon_diff = None
-                if expected_dex_map and app in expected_dex_map:
-                    got_tree = _canon_smali_tree(tools, rebuilt_path, work_dir / f"{app}-got-smali")
-                    exp_tree = _canon_smali_tree(tools, expected_dex_map[app], work_dir / f"{app}-exp-smali")
-                    diff_keys = sorted(
-                        (set(got_tree) ^ set(exp_tree))
-                        | {k for k in set(got_tree) & set(exp_tree) if got_tree[k] != exp_tree[k]}
-                    )
-                    canon_diff = len(diff_keys)
-                    require(canon_diff == 0, f"canon_smali_diff={canon_diff} for {app}: {diff_keys[:5]}")
-
                 results[app] = {
                     "reply": reply_line,
                     "conflicts": conflicts,
@@ -581,8 +577,6 @@ def verify_porter_serve(
                     "renames": renames,
                     "dz_sha256": sha256_file(dz_out),
                     "rebuilt_dex_sha256": sha256_bytes(rebuilt_dex),
-                    "jni_bindings": jni,
-                    **({"canon_smali_diff": canon_diff} if canon_diff is not None else {}),
                 }
         finally:
             if proc.stdin is not None:
@@ -593,46 +587,45 @@ def verify_porter_serve(
 
     require(proc.returncode == 0, f"porter serve exited with rc={proc.returncode} (see {stderr_log})")
 
-    dalvik_summary: dict[str, dict] | None = None
+    dex_map = {app: work_dir / f"{app}.rebuilt.dex" for app in apps}
+    names_files = {app: next(iter(sorted(names_cache_dir.glob(f"{app}.*.names"))), None) for app in apps}
+    mapped: dict[str, dict[str, set[str]]] = {}
+    edited: dict[str, dict[str, set[str]]] | None = None
     if verify_dalvik:
-        pool = dv.build_framework_pool(fw_dir)
-        dalvik_summary = {}
+        from build_neev040 import _diff_methods_in_memory
+
+        # 순정과 다시 만든 DEX의 메서드 차분을 모든 앱에 대해 JVM 하나의 메모리에서 구한다.
+        diff = _diff_methods_in_memory(tools, stock_dir, dex_map, work_dir)
+        edited = {}
         for app in apps:
-            rebuilt_path = work_dir / f"{app}.rebuilt.dex"
-            stock_odex = app_dir / f"{app}.odex"
-            cls_map: dict[str, str] = {}
-            mem_map: dict[tuple[str, str], str] = {}
-            names_files = sorted(names_cache_dir.glob(f"{app}.*.names"))
-            if names_files:
-                cls_map, mem_map = _parse_names_file(names_files[0])
-            mapped_edited = _map_edited_methods(
-                (ref_edited_methods_by_app or {}).get(app, {}), cls_map, mem_map
-            )
-            diff_edited = _diff_target_edited_methods(
-                tools, porter_cls_dir, stock_odex, fw_dir, app_dir, rebuilt_path, work_dir / f"{app}-diff"
-            )
-            union_edited: dict[str, set[str]] = {}
-            for src_map in (mapped_edited, diff_edited):
-                for cdesc, msigs in src_map.items():
-                    union_edited.setdefault(cdesc, set()).update(msigs)
+            cls_map, mem_map = _parse_names_file(names_files[app]) if names_files[app] else ({}, {})
+            mapped[app] = _map_edited_methods((ref_edited_methods_by_app or {}).get(app, {}), cls_map, mem_map)
+            edited[app] = {cls: mapped[app].get(cls, set()) | diff[app].get(cls, set())
+                           for cls in mapped[app].keys() | diff[app].keys()}
             require(
-                any(union_edited.values()) or added_by_app[app],
+                any(edited[app].values()) or added_by_app[app],
                 f"dalvik_verify: expected edited methods or added classes for {app}",
             )
-            dv_rep = dv.verify_dex(
-                rebuilt_path,
-                pool,
-                stock_odex_path=stock_odex,
-                edited_methods=union_edited,
-                added_classes=added_by_app[app],
-                fail_on_error=True,
-            )
+    call = (dex_map, stock_dir, {app: jni_specs.get(app, {}) for app in apps}, edited, added_by_app)
+    pending = checks.submit(_check_rebuilt, *call) if checks else None
+    trees = _diff_trees(tools, dex_map, expected_dex_map or {}, work_dir)
+    checked = pending.result() if pending else _check_rebuilt(*call)
+    shutil.rmtree(work_dir / "diff", ignore_errors=True)
+
+    dalvik_summary: dict[str, dict] | None = {} if verify_dalvik else None
+    for app in apps:
+        jni, dv_rep = checked[app]
+        results[app]["jni_bindings"] = jni
+        if app in trees:
+            require(not trees[app], f"canon_smali_diff={len(trees[app])} for {app}: {trees[app][:5]}")
+            results[app]["canon_smali_diff"] = 0
+        if dalvik_summary is not None:
             dalvik_summary[app] = {
                 "pass": dv_rep["pass"],
-                "names_cache_used": bool(names_files),
-                "mapped_edited_methods": sum(len(v) for v in mapped_edited.values()),
-                "diff_edited_methods": sum(len(v) for v in diff_edited.values()),
-                "edited_methods_checked": sum(len(v) for v in union_edited.values()),
+                "names_cache_used": names_files[app] is not None,
+                "mapped_edited_methods": sum(len(v) for v in mapped[app].values()),
+                "diff_edited_methods": sum(len(v) for v in diff[app].values()),
+                "edited_methods_checked": sum(len(v) for v in edited[app].values()),
                 "added_classes_verified": dv_rep["added_classes_verified"],
                 "patched_methods_verified": dv_rep["patched_methods_verified"],
                 "resolved_fields": dv_rep["resolved_fields"],
@@ -705,9 +698,8 @@ def build_porter_pins_doc(
     stock_dir: Path,
     dex_map: dict[str, Path],
     pack_files: dict[str, dict],
-    existing_pins_path: Path | None = None,
 ) -> dict:
-    """Build canonical `porter-pins.json` binding 28 pack files + 7 reference DEXes + PACKAGE_VERSION."""
+    """Build canonical `porter-pins.json` binding 28 pack files + 7 reference DEXes. No release version belongs here."""
     files_map = {
         rel: {"size": int(meta["bytes"]), "sha256": meta["sha256"]}
         for rel, meta in sorted(pack_files.items())
@@ -725,56 +717,16 @@ def build_porter_pins_doc(
             "out_md5": fmt.md5(dbytes),
             "output_sha256": sha256_bytes(dbytes),
         }
-    locked: dict[str, str] = {"0.9.4": "legacy-lpd-pre-porter-0.9.4"}
-    if existing_pins_path is not None and existing_pins_path.is_file():
-        old_locked = read_json(existing_pins_path).get("locked_package_versions", {})
-        if isinstance(old_locked, dict):
-            locked.update({str(k): str(v) for k, v in old_locked.items()})
-    locked[fmt.PACKAGE_VERSION] = pack_sha
     from cp_history_check import backend_digest
     return {
         "schema": 1,
         "profile_id": PROFILE_ID,
-        "package_version": fmt.PACKAGE_VERSION,
         "backend_sources_sha256": backend_digest(),
         "porter_sources_sha256": porter_sources_sha256(),
         "pack_sha256": pack_sha,
-        "locked_package_versions": locked,
         "reference_dex": ref_dex,
         "files": files_map,
     }
-
-
-def _can_reuse_committed_app(
-    app: str,
-    stock_odex: Path,
-    patched_dex: Path,
-    committed_pack: Path,
-    pins: dict,
-    *,
-    current_porter_sha: str | None = None,
-) -> bool:
-    """커밋된 porter 팩에서 해당 앱 4파일의 포터 소스·순정·패치 DEX·팩 SHA-256이 모두 일치하는지 검증한다."""
-    cur_porter = porter_sources_sha256() if current_porter_sha is None else current_porter_sha
-    pinned_porter = pins.get("porter_sources_sha256")
-    if not isinstance(pinned_porter, str) or pinned_porter != cur_porter:
-        return False
-    ref_row = pins.get("reference_dex", {}).get(app)
-    files_pins = pins.get("files", {})
-    if not isinstance(ref_row, dict) or not isinstance(files_pins, dict):
-        return False
-    if sha256_file(stock_odex) != ref_row.get("stock_sha256"):
-        return False
-    if sha256_file(patched_dex) != ref_row.get("output_sha256"):
-        return False
-    for rel in (f"fp/{app}.zip", f"fp/{app}.ids", f"delta/{app}.delta", f"ref/{app}.res"):
-        src = committed_pack / rel
-        meta = files_pins.get(rel)
-        if not src.is_file() or not isinstance(meta, dict):
-            return False
-        if sha256_file(src) != meta.get("sha256"):
-            return False
-    return True
 
 
 def build_reference_pack(
@@ -785,93 +737,30 @@ def build_reference_pack(
     edited_methods_by_app,
     *,
     firmware="260902",
-    allow_committed_reuse: bool = False,
 ):
     out_dir.mkdir(parents=True)
     ensure_case_sensitive_dir(out_dir)
 
     porter_cls = compile_porter(tools, out_dir / "porter-build")
-    cp = os.pathsep.join([str(porter_cls), tools.smali_cp])
-
-    u_dir = out_dir / "universal"
     pack_dir = out_dir / "pack"
-    fw_dir = stock_dir / "framework"
-    app_dir = stock_dir / "app"
-    (pack_dir / "fp").mkdir(parents=True, exist_ok=True)
-    (pack_dir / "delta").mkdir(parents=True, exist_ok=True)
-    (pack_dir / "ref").mkdir(parents=True, exist_ok=True)
+    for name in ("fp", "delta", "ref"):
+        (pack_dir / name).mkdir(parents=True, exist_ok=True)
 
-    reused_apps: set[str] = set()
-    if allow_committed_reuse and firmware == "260902":
-        committed_pins_path = PROFILE_DIR / "porter-pins.json"
-        committed_pack = PROFILE_DIR / "porter"
-        if committed_pins_path.is_file() and committed_pack.is_dir():
-            committed_pins = read_json(committed_pins_path)
-            cur_porter_sha = porter_sources_sha256()
-            for app in PORTER_APPS:
-                if _can_reuse_committed_app(
-                    app, app_dir / f"{app}.odex", dex_map[app], committed_pack, committed_pins,
-                    current_porter_sha=cur_porter_sha,
-                ):
-                    for rel in (f"fp/{app}.zip", f"fp/{app}.ids", f"delta/{app}.delta", f"ref/{app}.res"):
-                        shutil.copyfile(committed_pack / rel, pack_dir / rel)
-                    reused_apps.add(app)
+    # 메모리 내 Neev040Apps pack-fp로 .smali를 디스크에 쓰지 않고 지문 팩을 만든다.
+    import port_neev040_apps as pna
 
-    apps_to_build = [app for app in PORTER_APPS if app not in reused_apps]
-    if apps_to_build and allow_committed_reuse:
-        # fast-test 경로: 메모리 내 Neev040Apps pack-fp로 .smali 디스크 쓰기 없이 바이트 동치 지문 팩을 생성한다.
-        import port_neev040_apps as pna
+    n040_cls = pna.compile_neev040_classes(tools.java, tools.smali_cp)
+    n040_cp = os.pathsep.join([str(n040_cls), tools.smali_cp])
+    run_cmd([
+        tools.java, *java_base_opts(), "-Xmx3072m", "-cp", n040_cp,
+        "porter.Neev040Apps", "pack-fp", stock_dir, pack_dir,
+        *(f"{app}={dex_map[app]}" for app in PORTER_APPS),
+    ], log_path=out_dir / "pack-fp-inmem.log")
+    for app in PORTER_APPS:  # 커밋한 핀은 압축한 델타의 지문이다.
+        delta = pack_dir / "delta" / f"{app}.delta"
+        delta.write_bytes(compact_injected_smali(delta.read_bytes()))
 
-        n040_cls = pna.ensure_neev040_classes(tools.java, tools.smali_cp, tools.cache)
-        n040_cp = os.pathsep.join([str(n040_cls), tools.smali_cp])
-        run_cmd([
-            tools.java, *java_base_opts(), "-Xmx3072m", "-cp", n040_cp,
-            "porter.Neev040Apps", "pack-fp", stock_dir, pack_dir,
-            *(f"{app}={dex_map[app]}" for app in apps_to_build),
-        ], log_path=out_dir / "pack-fp-inmem.log")
-    elif apps_to_build:
-        (u_dir / "ref" / "stock").mkdir(parents=True, exist_ok=True)
-        (u_dir / "ref" / "patched").mkdir(parents=True, exist_ok=True)
-
-        def _build_one_app(app: str) -> None:
-            stock_odex = app_dir / f"{app}.odex"
-            stock_smali = u_dir / "ref" / "stock" / f"{app}_smali"
-            patched_smali = u_dir / "ref" / "patched" / f"{app}_smali"
-            norm_work = out_dir / "norm" / app
-            norm_work.mkdir(parents=True)
-
-            def _do_deodex() -> None:
-                run_cmd([
-                    tools.java, *java_base_opts(), "-Xmx2048m", "-cp", cp, "porter.Main", "deodex",
-                    stock_odex, stock_smali, fw_dir, app_dir,
-                ], log_path=norm_work / "deodex.log")
-
-            def _do_norm_patched() -> None:
-                p1 = norm_work / "p1"
-                p_dex17 = norm_work / f"{app}.api17.dex"
-                _baksmali_d17(tools, dex_map[app], p1, norm_work / "baksmali1.log")
-                _smali_a17(tools, p1, p_dex17, norm_work / "smali17.log")
-                _baksmali_d17(tools, p_dex17, patched_smali, norm_work / "baksmali2.log")
-                shutil.rmtree(p1)
-                p_dex17.unlink()
-
-            with ThreadPoolExecutor(max_workers=2) as sub:
-                f_deo = sub.submit(_do_deodex)
-                f_norm = sub.submit(_do_norm_patched)
-                f_deo.result()
-                f_norm.result()
-
-            run_cmd([
-                tools.java, *java_base_opts(), "-Xmx2048m", "-cp", cp, "porter.Main", "pack", "--fp",
-                u_dir, pack_dir, app_dir, app,
-            ], log_path=norm_work / "pack-fp.log")
-            delta = pack_dir / "delta" / f"{app}.delta"
-            delta.write_bytes(compact_injected_smali(delta.read_bytes()))
-
-        with ThreadPoolExecutor(max_workers=min(len(apps_to_build), os.cpu_count() or 1)) as pool:
-            list(pool.map(_build_one_app, apps_to_build))
-
-    # 4. Normalize fp/<App>.zip timestamps deterministically & audit zero OEM opcode leaks
+    # Normalize fp/<App>.zip timestamps deterministically & audit zero OEM opcode leaks
     pack_files: dict[str, dict] = {}
     fp_audit: dict[str, dict] = {}
     delta_classes = {}
@@ -890,21 +779,25 @@ def build_reference_pack(
 
     require(len(pack_files) == 28, f"expected 28 porter pack files, got {len(pack_files)}")
 
-    # Clean large intermediate smali trees now that pack is built
-    if u_dir.exists():
-        shutil.rmtree(u_dir)
-    if (out_dir / "norm").exists():
-        shutil.rmtree(out_dir / "norm")
-
     return porter_cls, pack_dir, pack_files, fp_audit, delta_classes
 
 
-def _resolve_vehicle_jobs(raw: str | None = None, *, cpu_count: int | None = None) -> int:
-    """Resolve DANPUNG_VEHICLE_JOBS ('auto' or integer 1..4)."""
-    value = (os.environ.get("DANPUNG_VEHICLE_JOBS", "1") if raw is None else str(raw)).strip().lower()
+def _free_memory_gb() -> int:
+    if os.name != "nt":
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") >> 30
+    status = (ctypes.c_uint64 * 8)()  # MEMORYSTATUSEX: 길이와 부하(4 B씩) 다음에 전체·남은 메모리
+    ctypes.cast(status, ctypes.POINTER(ctypes.c_uint32))[0] = ctypes.sizeof(status)
+    require(bool(ctypes.windll.kernel32.GlobalMemoryStatusEx(status)), "남은 메모리를 읽지 못했습니다")
+    return status[2] >> 30
+
+
+def _resolve_vehicle_jobs(raw: str | None = None, *, cpu_count: int | None = None, free_gb: int | None = None) -> int:
+    """Resolve DANPUNG_VEHICLE_JOBS ('auto' or integer 1..4). 'auto' wants 4 cores and 3 GB a vehicle, 8 at most."""
+    value = (os.environ.get("DANPUNG_VEHICLE_JOBS", "auto") if raw is None else str(raw)).strip().lower()
     if value == "auto":
         cpus = (os.cpu_count() or 1) if cpu_count is None else int(cpu_count)
-        return max(1, min(4, cpus))
+        memory = _free_memory_gb() if free_gb is None else free_gb
+        return max(1, min(8, cpus, max(2, cpus // 4), memory // 3))
     try:
         jobs = int(value)
     except ValueError as exc:
@@ -960,88 +853,64 @@ def _clone_verified_vehicle_outputs(
     return cloned
 
 
-def _verify_v040_pack(tools, stock039, targets, out_dir, jni_specs_by_app, jobs):
-    """Build the V040 pack once, then replay that exact pack through NEMESIS serve."""
-    from concurrent.futures import ThreadPoolExecutor
+def _build_v040_pack(tools, stock039, stock040, out_dir, jni_specs_by_app):
     from build_neev040 import run_port
-    from port_neev040_reflection import V040_PHONE_LAYOUT, verify_navi, verify_phone
 
     work = out_dir.parent / "neev040-port"
     elfs = {name: path for spec in (jni_specs_by_app or {}).values() for name, path in spec.items()}
-    built = run_port(tools, stock039, targets["neev040"], out_dir.parent, work,
+    built = run_port(tools, stock039, stock040, out_dir.parent, work,
                      jni_elfs=elfs or None, ref039_dir=out_dir)
-    pack_dir = work / "ref040/pack"
     pins_file = work / "porter-pins.json"
-    pins = read_json(pins_file)
-    dex_map = {app: work / "dex" / (app + ".dex") for app in PORTER_APPS}
-
-    unique_targets: list[tuple[str, Path, str]] = []
-    dedup_peers: list[tuple[str, str, str]] = []
-    seen_keys: dict[tuple[str, int, bool], str] = {}
-    for model, system in targets.items():
-        digest = _vehicle_input_digest(system)
-        layout = V040_PHONE_LAYOUT[model]
-        key = (digest, layout, model == "neev040")
-        if key in seen_keys:
-            dedup_peers.append((model, seen_keys[key], digest))
-        else:
-            seen_keys[key] = model
-            unique_targets.append((model, system, digest))
-
-    def check(item):
-        model, system, digest = item
-        dest = out_dir / ("verify-" + model)
-        report = verify_porter_serve(
-            tools, work / "ref040/porter-build/classes", pack_dir, system, PORTER_APPS, dest,
-            expected_dex_map=dex_map if model == "neev040" else None,
-            require_identical=model == "neev040", jni_specs_by_app=jni_specs_by_app,
-        )
-        verify_phone((dest / "PhoneProjection.rebuilt.dex").read_bytes(), layout=V040_PHONE_LAYOUT[model])
-        verify_navi((dest / "HKMC_Navi_ExSL.rebuilt.dex").read_bytes())
-        report["pack_sha256"] = pins["pack_sha256"]
-        report["input_digest"] = digest
-        return model, report
-
-    with ThreadPoolExecutor(max_workers=min(jobs, len(unique_targets))) as pool:
-        verified_by_model = dict(pool.map(check, unique_targets))
-    for peer, lead, digest in dedup_peers:
-        verified_by_model[peer] = _clone_verified_vehicle_outputs(
-            out_dir / ("verify-" + lead),
-            out_dir / ("verify-" + peer),
-            verified_by_model[lead],
-            lead_model=lead,
-            input_digest=digest,
-        )
-    verified = {"verify_" + model: verified_by_model[model] for model in targets}
     return {
-        **verified,
-        "v040_pack_dir": str(pack_dir), "v040_porter_pins_path": str(pins_file),
-        "v040_pack_sha256": pins["pack_sha256"], "v040_delta_classes": built["delta_classes"],
-        "file_count_by_firmware": {"v039": 28, "v040": len(pins["files"])},
-        "total_files": 28 + len(pins["files"]),
-        "v040_pack_files": {path: {"bytes": row["size"], "sha256": row["sha256"]}
-                             for path, row in pins["files"].items()},
+        "v040_pack_dir": str(work / "ref040/pack"), "v040_porter_pins_path": str(pins_file),
+        "v040_pack_sha256": read_json(pins_file)["pack_sha256"], "v040_delta_classes": built["delta_classes"],
     }
 
 
-def run_porter_fp(
+def _replay_targets(pool, out_dir, targets, layouts, reference, check):
+    """차종마다 재현을 시작하고 결과를 모으는 함수를 돌려준다. 입력이 모두 같은 차종은 한 번만 재현한다."""
+    futures, peers, leads = {}, [], {}
+    for model, system in targets.items():
+        digest = _vehicle_input_digest(system)
+        lead = leads.setdefault((digest, layouts[model], model == reference), model)
+        if lead == model:
+            futures[model] = digest, pool.submit(check, model, system)
+        else:
+            peers.append((model, lead, digest))
+
+    def collect() -> dict[str, dict]:
+        reports = {model: {**future.result(), "input_digest": digest} for model, (digest, future) in futures.items()}
+        for peer, lead, digest in peers:
+            reports[peer] = _clone_verified_vehicle_outputs(
+                out_dir / f"verify-{lead}", out_dir / f"verify-{peer}", reports[lead],
+                lead_model=lead, input_digest=digest,
+            )
+        return {f"verify_{model}": reports[model] for model in targets}
+
+    return collect
+
+
+def _v040_targets(additional_stock_dirs):
+    return {key: value for key, value in additional_stock_dirs.items()
+            if fmt.OFFICIAL_PROFILES[key].endswith("/261103")}
+
+
+def build_packs(
     tools: ToolEnv,
     stock_dir: Path,
     dex_map: dict[str, Path],
     out_dir: Path,
     *,
     additional_stock_dirs: dict[str, Path],
-    verify_dalvik: bool = True,
     edited_methods_by_app: dict[str, dict[str, set[str]]] | None = None,
     jni_specs_by_app: dict[str, dict] | None = None,
-    fast_only: bool = False,
 ) -> dict:
-    """Verify the same 28-file pack against every stock target used by this build."""
+    """Build the V039 and V040 packs. verify_packs replays them on the stock systems, possibly on another host."""
     tools.require_java_dex_tools()
     require(not out_dir.exists(), f"fresh porter-fp directory required: {out_dir}")
     require(set(dex_map) == set(PORTER_APPS), f"porter-fp requires all 7 apps, got {sorted(dex_map)}")
     from v040_inputs import check_v040_inputs
-    expected = {"ax1", "nx4", "ceev"} if fast_only else set(fmt.OFFICIAL_PROFILES) - {"neev"}
+    expected = set(fmt.OFFICIAL_PROFILES) - {"neev"}
     require(set(additional_stock_dirs) == expected, f"porter-fp requires stock targets {sorted(expected)}")
     for model, system in additional_stock_dirs.items():
         profile_id = fmt.OFFICIAL_PROFILES[model]
@@ -1051,66 +920,12 @@ def run_porter_fp(
 
     porter_cls, pack_dir, pack_files, fp_audit, delta_classes = build_reference_pack(
         tools, stock_dir, dex_map, out_dir, edited_methods_by_app)
-    # Each vehicle owns its own output. Keep the NEEV byte comparison and every
-    # foreign Dalvik check identical regardless of the number of workers.
-    from concurrent.futures import ThreadPoolExecutor
-
-    def check_vehicle(item):
-        model, system, digest = item
-        result = verify_porter_serve(
-            tools, porter_cls, pack_dir, system, PORTER_APPS, out_dir / f"verify-{model}",
-            expected_dex_map=dex_map if model == "neev" else None,
-            require_identical=model == "neev",
-            verify_dalvik=verify_dalvik,
-            ref_edited_methods_by_app=edited_methods_by_app,
-            jni_specs_by_app=jni_specs_by_app,
-        )
-        from port_neev040_reflection import verify_phone
-        verify_phone((out_dir / f"verify-{model}/PhoneProjection.rebuilt.dex").read_bytes(),
-                     layout=139 if model == "ceev" else 39)
-        result["input_digest"] = digest
-        return model, result
-
-    v040 = {key: value for key, value in additional_stock_dirs.items()
-            if fmt.OFFICIAL_PROFILES[key].endswith("/261103")}
-    targets = [("neev", stock_dir), *((key, value) for key, value in additional_stock_dirs.items() if key not in v040)]
-    unique_targets: list[tuple[str, Path, str]] = []
-    dedup_peers: list[tuple[str, str, str]] = []
-    seen_keys: dict[tuple[str, int, bool], str] = {}
-    for model, system in targets:
-        digest = _vehicle_input_digest(system)
-        layout = 139 if model == "ceev" else 39
-        key = (digest, layout, model == "neev")
-        if key in seen_keys:
-            dedup_peers.append((model, seen_keys[key], digest))
-        else:
-            seen_keys[key] = model
-            unique_targets.append((model, system, digest))
-
-    jobs = _resolve_vehicle_jobs()
-    with ThreadPoolExecutor(max_workers=min(jobs, len(unique_targets))) as pool:
-        results_by_model = dict(pool.map(check_vehicle, unique_targets))
-    for peer, lead, digest in dedup_peers:
-        results_by_model[peer] = _clone_verified_vehicle_outputs(
-            out_dir / f"verify-{lead}",
-            out_dir / f"verify-{peer}",
-            results_by_model[lead],
-            lead_model=lead,
-            input_digest=digest,
-        )
-    neev_verify = results_by_model["neev"]
-    foreign_results = {f"verify_{model}": results_by_model[model] for model, _ in targets[1:]}
-
-    porter_pins_doc = build_porter_pins_doc(
-        stock_dir, dex_map, pack_files, existing_pins_path=PROFILE_DIR / "porter-pins.json"
-    )
+    porter_pins_doc = build_porter_pins_doc(stock_dir, dex_map, pack_files)
     porter_pins_out = out_dir / "porter-pins.json"
     write_json(porter_pins_out, porter_pins_doc)
-    if v040:
-        foreign_results.update(_verify_v040_pack(tools, stock_dir, v040, out_dir, jni_specs_by_app, jobs))
-
-    receipt = {
+    return {
         "pass": True,
+        "vehicle_checks": "pending",
         "pack_dir": str(pack_dir),
         "porter_pins_path": str(porter_pins_out),
         "pack_sha256": porter_pins_doc["pack_sha256"],
@@ -1118,8 +933,87 @@ def run_porter_fp(
         "fp_audit": fp_audit,
         "delta_classes": delta_classes,
         "pack_files": pack_files,
-        "verify_neev": neev_verify,
-        **foreign_results,
+        **_build_v040_pack(tools, stock_dir, additional_stock_dirs["neev040"], out_dir, jni_specs_by_app),
+    }
+
+
+def verify_packs(
+    tools: ToolEnv,
+    stock_dir: Path,
+    dex_map: dict[str, Path],
+    out_dir: Path,
+    built: dict,
+    *,
+    additional_stock_dirs: dict[str, Path],
+    verify_dalvik: bool = True,
+    edited_methods_by_app: dict[str, dict[str, set[str]]] | None = None,
+    jni_specs_by_app: dict[str, dict] | None = None,
+) -> dict:
+    """Replay both packs on every stock system of their firmware, all vehicles side by side."""
+    from build_neev040 import checked_pack
+    import port_neev040_apps as pna
+    from port_neev040_reflection import V040_PHONE_LAYOUT, verify_navi, verify_phone
+
+    pins = read_json(out_dir / "porter-pins.json")
+    require(pins["pack_sha256"] == built["pack_sha256"], "V039 pack differs from its build receipt")
+    porter_cls, pack_dir = checked_pack(out_dir, pins)
+    work040 = out_dir.parent / "neev040-port"
+    pins040 = read_json(work040 / "porter-pins.json")
+    porter_cls040, pack_dir040 = checked_pack(work040 / "ref040", pins040)
+    require(pins040["pack_sha256"] == built["v040_pack_sha256"], "V040 pack differs from its build receipt")
+    dex_map040 = {app: work040 / "dex" / (app + ".dex") for app in PORTER_APPS}
+
+    v040 = _v040_targets(additional_stock_dirs)
+    v039 = {"neev": stock_dir, **{key: value for key, value in additional_stock_dirs.items() if key not in v040}}
+    layouts = {**{model: 139 if model == "ceev" else 39 for model in v039},
+               **{model: V040_PHONE_LAYOUT[model] for model in v040}}
+    pna.compile_neev040_classes(tools.java, tools.smali_cp)  # 차종들이 함께 쓰므로 먼저 한 번 컴파일한다.
+
+    # Each vehicle owns its own output. Keep the NEEV byte comparison and every
+    # foreign Dalvik check identical regardless of the number of workers.
+    def check039(model, system):
+        dest = out_dir / f"verify-{model}"
+        report = verify_porter_serve(
+            tools, porter_cls, pack_dir, system, PORTER_APPS, dest,
+            expected_dex_map=dex_map if model == "neev" else None,
+            require_identical=model == "neev",
+            verify_dalvik=verify_dalvik,
+            ref_edited_methods_by_app=edited_methods_by_app,
+            jni_specs_by_app=jni_specs_by_app,
+            checks=checks,
+        )
+        verify_phone((dest / "PhoneProjection.rebuilt.dex").read_bytes(), layout=layouts[model])
+        return report
+
+    def check040(model, system):
+        dest = out_dir / f"verify-{model}"
+        report = verify_porter_serve(
+            tools, porter_cls040, pack_dir040, system, PORTER_APPS, dest,
+            expected_dex_map=dex_map040 if model == "neev040" else None,
+            require_identical=model == "neev040", jni_specs_by_app=jni_specs_by_app,
+            checks=checks,
+        )
+        verify_phone((dest / "PhoneProjection.rebuilt.dex").read_bytes(), layout=layouts[model])
+        verify_navi((dest / "HKMC_Navi_ExSL.rebuilt.dex").read_bytes())
+        return {**report, "pack_sha256": pins040["pack_sha256"]}
+
+    jobs = _resolve_vehicle_jobs()
+    # 스레드가 도는 중에 fork하면 멈출 수 있으므로 모든 OS에서 새 프로세스를 띄운다.
+    with (ProcessPoolExecutor(max_workers=jobs, mp_context=multiprocessing.get_context("spawn")) as checks,
+          ThreadPoolExecutor(max_workers=jobs) as pool):
+        collect = [_replay_targets(pool, out_dir, v039, layouts, "neev", check039),
+                   _replay_targets(pool, out_dir, v040, layouts, "neev040", check040)]
+        verified = {name: report for reports in collect for name, report in reports().items()}
+
+    receipt = {
+        **{key: value for key, value in built.items()
+           if key not in ("vehicle_checks", "seconds") and not key.startswith("v040_")},
+        **verified,
+        **{key: value for key, value in built.items() if key.startswith("v040_")},
+        "file_count_by_firmware": {"v039": 28, "v040": len(pins040["files"])},
+        "total_files": 28 + len(pins040["files"]),
+        "v040_pack_files": {path: {"bytes": row["size"], "sha256": row["sha256"]}
+                             for path, row in pins040["files"].items()},
     }
     write_json(out_dir / "porter-receipt.json", receipt)
     return receipt

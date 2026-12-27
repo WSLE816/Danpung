@@ -42,6 +42,8 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     static final long ATTACH_YOUNG_NS=15000000000L;
      
     static final long BT_ATTACH_PENDING_NS=5000000000L;
+    /** A BT attach may look again this often, for at most this long, while the theme reply is about to be published. */
+    static final long ATTACH_HOLD_STEP_MS=100L, ATTACH_HOLD_NS=1000000000L;
     static volatile boolean btAttachPending;
     static volatile long btAttachPendingAt;
     static volatile DanpungProjectionOwner current;
@@ -117,6 +119,8 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     boolean closing, disconnectRequested;
     String handshake, pendingHandshake;
     Object queueToken=new Object();
+    // The queue token of the one BT attach that is postponed for the theme.
+    private Object heldAttach;
     // Only an involuntary end of a confirmed wireless session can arm this.
     // The next bootstrap/selection replaces queueToken even before created().
     private Object returnToken;
@@ -173,10 +177,16 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     static final long STOP_DEADLINE_MS=3000L;
     static final long STOP_TRIES=3L;
      
+    /** Who asked for a native end, as written in cpstop v=2. A session that ends without a cpstop row was ended by the
+     * phone, the link or stock. Theme recovery and leftover attaches detach Bluetooth only and keep their own events. */
+    static final int WHY_REQUESTED=1, WHY_UNPAIRED=2, WHY_REFUSED_SESSION=3, WHY_CANCELLED_LATE=4, WHY_BLOCKED_RETURNED=5,
+            WHY_AA_AT_DETAILS=6, WHY_AA_AT_START=7, WHY_WIRED_SWITCH=8;
     static final int RET_NOT_INITIALIZED=17;
     static final int STOP_DIPO_MSG=0x1c;
     Peer stopPeer;
     long stopGen, stopTry, stopAt;
+    // Kept after the retries end: their last line is written outside the monitor.
+    int stopWhy;
     boolean stopArmed, stopReregistered, stopFallbackSent;
     /** CarPlay controller ids from native onControllerAdded/Removed. Memory only, never logged. */
     final HashMap<String,Boolean> controllers=new HashMap<String,Boolean>();
@@ -863,7 +873,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         }
         if(carried)log("r4 previous session end carried into new native epoch");
         if(rescued)log("cp fallback session created");
-        if(cancelled!=null)value.post(3,cancelled);
+        if(cancelled!=null)value.postStop(3,cancelled,WHY_REFUSED_SESSION);
         else if(carried)value.post(0,null);
     }
     /** Keeps the owed end of the current published, natively finalized session
@@ -924,6 +934,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         try { originUser=value.user(); } catch(Exception ignored) { }
         synchronized(value) {
             value.attachAt=monoNs();value.attachCreated=false;value.attachEnded=false;value.detachSent=false;
+            value.heldAttach=null;
             if(value.closing||value.nativeStarted&&!value.nativeFinalized)return;
             value.queueToken=new Object();
             if(value.createdSeen&&!value.nativeFinalized&&!value.nativeWired&&!Bridge.sUsb) {
@@ -944,6 +955,9 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         DanpungProjectionOwner value=current;
         if(value==null)return token==null;
         synchronized(value) {
+            // A selection or a late end replaces the token of queued work. The postponed attach would already have
+            // been sent by then, so it is checked under the current token. Only a new bootstrap takes its place.
+            if(token!=null&&token==value.heldAttach)token=value.queueToken;
             if(value.closing||token!=null&&token!=value.queueToken)return false;
         }
         int user=-1;boolean paired=false;String normalized=normal(address);
@@ -986,6 +1000,38 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         if(buffered)log("cp early queued spp buffered while selection verifying");
         else if(skippedAa)log("cp queued attach skipped while aa active");
         return false;
+    }
+    /** Bridge$2 after allowQueued. True: do not send BT_ATTACHED in this run. The same runnable is posted again while
+     * the theme reply can still get ready, never a sleep, and goes through allowQueued each time. One second at most,
+     * counted from the phone's arrival in bootstrap(). An attach whose phone left, or whose place a wired or native
+     * session took during the wait, is dropped. Any doubt sends it at once. */
+    public static boolean holdAttach(Runnable attach,String address,Object token) {
+        DanpungProjectionOwner value=current;
+        if(value==null||token==null)return false;
+        boolean soon=false;
+        try { soon=kr.danpung.cpc.DanpungTheme.attachMayWait(); } catch(Throwable error) { log("theme unavailable"); }
+        boolean held,wait=false,drop=false,refused=false;long age;
+        synchronized(value) {
+            held=value.heldAttach==token;
+            age=monoNs()-value.attachAt;
+            boolean live=Bridge.sSession&&same(address,Bridge.sAddr);
+            if(held&&(!live||Bridge.sUsb||Bridge.sCpClient||Bridge.sCpWireless)) {
+                drop=true;
+                if(live) { Bridge.sSession=false;clearBtAttachPending(); }
+            } else wait=soon&&value.worker!=null&&age>=0L&&age<=ATTACH_HOLD_NS-ATTACH_HOLD_STEP_MS*1000000L;
+            value.heldAttach=wait?token:null;
+        }
+        if(wait) {
+            // In stock order the send itself starts the hotspot. The wait must not make that later.
+            if(!held)try { Context context=Bridge.context();if(context!=null)Bridge.ensureHotspot(context); }
+            catch(Throwable error) { /* the send itself tries again */ }
+            if(value.worker.postDelayed(attach,ATTACH_HOLD_STEP_MS))return true;
+            refused=true;
+            synchronized(value) { if(value.heldAttach==token)value.heldAttach=null; }
+        }
+        try { kr.danpung.cpc.DanpungTheme.attachHeld(age/1000000L,held,drop?3:refused?4:!held?0:soon?2:1); }
+        catch(Throwable error) { log("theme unavailable"); }
+        return drop;
     }
     public static void details(CarPlayService cp,String deviceId,String mac,String model,byte[] bytes) {
         DanpungProjectionOwner value=owner(cp);
@@ -1066,7 +1112,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             if(why!=null) { log(why);return; }
             if(ending!=null) {
                 log(blockedSession?"cp blocked peer reconnected unsolicited; ending native session":"r4 cancelled explicit target started late; ending its native session");
-                value.post(3,ending);return;
+                value.postStop(3,ending,blockedSession?WHY_BLOCKED_RETURNED:WHY_CANCELLED_LATE);return;
             }
             if(foreign) { log("r4 native identity belongs to another learned phone; session not attributed");return; }
             boolean checkAa=false;
@@ -1106,7 +1152,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             }
             if(why!=null) { log(why);return; }
             if(refused) { log("r4 native identity differs from learned peer; session not attributed");return; }
-            if(aaSkipped) { log("cp unsolicited wireless details skipped while aa active");value.post(18,null);return; }
+            if(aaSkipped) { log("cp unsolicited wireless details skipped while aa active");value.postStop(18,null,WHY_AA_AT_DETAILS);return; }
             if(freshAa)log(FRESH_BOND_AA_LINE);
             value.post(0,null);
         } catch(Exception error) { hold(input,"details unavailable"); }
@@ -1165,7 +1211,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             if(fresh)log(FRESH_BOND_AA_LINE);
             if(abort) {
                 log("cp unsolicited wireless start aborted while aa active");
-                value.post(18,null);return;
+                value.postStop(18,null,WHY_AA_AT_START);return;
             }
         }
         value.post(0,null);
@@ -1765,7 +1811,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 if(promoted!=null&&!value.postFor(promoted.generation,1,promoted))value.revokePendingByPeer(promoted);
             }
             // slot then finds the tries spent (STOP_TRIES) and returns.
-            if(wake!=null&&(value.worker==null||!value.worker.post(new Work(value,gen,11,wake))))log("worker rejected operation");
+            if(wake!=null&&(value.worker==null||!value.worker.post(new Work(value,gen,11,wake,0))))log("worker rejected operation");
         } catch(Throwable error) { }
     }
      
@@ -3434,8 +3480,14 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         long token;synchronized(this) { token=generation; }
         postFor(token,operation,peer);
     }
-    boolean postFor(long token,int operation,Peer peer) {
-        if(worker==null||!worker.post(new Work(this,token,operation,peer))) { log("worker rejected operation");return false; }
+    boolean postFor(long token,int operation,Peer peer) { return postFor(token,operation,peer,0); }
+    /** Work that asks for a native end carries its own reason, so two requests cannot swap theirs. */
+    void postStop(int operation,Peer peer,int why) {
+        long token;synchronized(this) { token=generation; }
+        postFor(token,operation,peer,why);
+    }
+    boolean postFor(long token,int operation,Peer peer,int why) {
+        if(worker==null||!worker.post(new Work(this,token,operation,peer,why))) { log("worker rejected operation");return false; }
         return true;
     }
     void postDelayed(int operation,Peer peer,long delay) {
@@ -3443,15 +3495,15 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         postDelayedFor(token,operation,peer,delay);
     }
     boolean postDelayedFor(long token,int operation,Peer peer,long delay) {
-        if(worker==null||!worker.postDelayed(new Work(this,token,operation,peer),delay)) { log("worker rejected delayed operation");return false; }
+        if(worker==null||!worker.postDelayed(new Work(this,token,operation,peer,0),delay)) { log("worker rejected delayed operation");return false; }
         return true;
     }
     static final class Work implements Runnable {
-        final DanpungProjectionOwner owner;final long generation;final int operation;final Peer peer;
-        Work(DanpungProjectionOwner owner,long generation,int operation,Peer peer) {
-            this.owner=owner;this.generation=generation;this.operation=operation;this.peer=peer;
+        final DanpungProjectionOwner owner;final long generation;final int operation;final Peer peer;final int why;
+        Work(DanpungProjectionOwner owner,long generation,int operation,Peer peer,int why) {
+            this.owner=owner;this.generation=generation;this.operation=operation;this.peer=peer;this.why=why;
         }
-        public void run() { owner.run(generation,operation,peer); }
+        public void run() { owner.run(generation,operation,peer,why); }
     }
     boolean validLocked(long token) { return current==this&&!closing&&generation==token; }
     boolean valid(long token) { synchronized(this) { return validLocked(token); } }
@@ -3496,7 +3548,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         if(type==1&&transfer==0&&(present(address)||present(serial))) {
             boolean wired=false;
             synchronized(this) { if(!closing&&(Bridge.sUsb||nativeWired||active==null)&&explicitConnect==null&&!nativeStarted)wired=true; }
-            if(wired)post(16,null);
+            if(wired)postStop(16,null,WHY_WIRED_SWITCH);
             return;
         }
         if(type!=1||transfer!=1)return;
@@ -3527,7 +3579,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             }
             if(activeMatch!=null)blocked.put(activeMatch.key(),Boolean.TRUE);
         }
-        if(activeMatch!=null)postFor(activeGen,3,activeMatch);
+        if(activeMatch!=null)postFor(activeGen,3,activeMatch,WHY_REQUESTED);
     }
     @Override public void connectPP(int type,String address,String serial,int transfer) {
         if(type!=1||transfer!=1||!BluetoothAdapter.checkBluetoothAddress(normal(address)))return;
@@ -4356,19 +4408,20 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         if(detachSent||!attachCreated||!Bridge.sSession||Bridge.sCpClient||Bridge.sUsb)return false;
         detachSent=true;return true;
     }
-    void endWired() throws Exception {
+    void endWired(int why) throws Exception {
         synchronized(this) { if(!alive()||(!Bridge.sUsb&&!nativeWired&&active!=null)||explicitConnect!=null||nativeStarted)return; }
         if(!activated())return;
         AutoCarPlay.onFinalized();
-        service.disconnectCarPlay();
+        CarPlayReturn result=service.disconnectCarPlay();
         log("wired cp disconnect requested for switch");
+        stopLine(1,code(result),why);
     }
     void detachExplicit() {
         if(!alive()||Bridge.sUsb)return;
         sendDetach();
         log("cp explicit finalize detaches active bt attach");
     }
-    void abortUnsolicitedAa(long token) throws Exception {
+    void abortUnsolicitedAa(long token,int why) throws Exception {
         synchronized(this) {
             if(!validLocked(token)||Bridge.sUsb||nativeWired||explicitConnect!=null||connectRequest!=null
                     ||connectedPosted||disconnectRequested||nativeFinalized||freshBondSessionLocked())return;
@@ -4382,14 +4435,16 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             synchronized(this) { if(validLocked(token))disconnectRequested=false; }
             throw error;
         }
+        int rc=code(result);
+        stopLine(1,rc,why);
         if(result!=CarPlayReturn.OK) {
             boolean keep=false;
-            if(code(result)==RET_NOT_INITIALIZED) {
+            if(rc==RET_NOT_INITIALIZED) {
                 boolean canStop;
                 synchronized(this) { canStop=validLocked(token)&&!Bridge.sUsb&&!nativeWired&&!nativeFinalized; }
                 if(canStop) {
                     int sret=stopDipoFallback();
-                    stopLine(4,sret);
+                    stopLine(4,sret,why);
                     if(sret==0)keep=true;
                 }
             }
@@ -4428,7 +4483,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         bootstrapPeer(peer);
         log(own?"cp fallback bootstrap requested":"r4 explicit paired-peer bootstrap after detach");
     }
-    void disconnect(long token,Peer peer) throws Exception {
+    void disconnect(long token,Peer peer,int why) throws Exception {
         if(peer==null)return;
         boolean released=false,dropped=false,repeat=false,detach=false,boundBlocked=false;
         synchronized(this) {
@@ -4437,7 +4492,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             if(disconnectRequested&&stopPeer==peer&&stopGen==token)repeat=true;
             else if(disconnectRequested)return;
         }
-        if(repeat) { stopLine(8,-1);return; }
+        if(repeat) { stopLine(8,-1,why);return; }
         synchronized(this) {
             if(!validLocked(token)||Bridge.sUsb||nativeWired||(active!=peer&&explicitConnect!=peer)
                     ||disconnectRequested||nativeFinalized)return;
@@ -4478,20 +4533,20 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 if(validLocked(token)) {
 
                     if(stopPeer==null&&active==peer&&nativeStarted&&!nativeFinalized&&!Bridge.sUsb&&!nativeWired&&result==CarPlayReturn.NOT_FOUND) {
-                        ladder=true;stopPeer=peer;stopGen=token;stopTry=1L;stopAt=System.nanoTime();
+                        ladder=true;stopPeer=peer;stopWhy=why;stopGen=token;stopTry=1L;stopAt=System.nanoTime();
                         stopArmed=true;stopReregistered=false;stopFallbackSent=false;
                     } else if(stopPeer==null&&active==peer&&nativeStarted&&!nativeFinalized&&!Bridge.sUsb&&!nativeWired&&rc==RET_NOT_INITIALIZED) {
-                        stopDipo=true;stopPeer=peer;stopGen=token;stopTry=1L;stopAt=System.nanoTime();
+                        stopDipo=true;stopPeer=peer;stopWhy=why;stopGen=token;stopTry=1L;stopAt=System.nanoTime();
                         stopArmed=false;stopReregistered=false;stopFallbackSent=true;
                     } else disconnectRequested=false;
                 }
             }
             log("native disconnect reported error; no end submitted");
         }
-        stopLine(1,rc);
+        stopLine(1,rc,why);
         if(stopDipo) {
             int sret=stopDipoFallback();
-            stopLine(4,sret);
+            stopLine(4,sret,why);
             if(sret==0) {
                 postDelayed(13,peer,STOP_DEADLINE_MS);
             } else {
@@ -4600,10 +4655,11 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     }
     static int clamp(long value,long low,long high) { return (int)(value<low?low:value>high?high:value); }
     static int ms(long now,long at,long high) { return at<=0L?-1:clamp((now-at)/1000000L,0L,high); }
-    /** cpstop v=1: numbers only, read under the monitor and formatted outside it, only while logging is on.
+    /** cpstop v=2: numbers only, read under the monitor and formatted outside it, only while logging is on.
      * op 1 native disconnect, 2 Bonjour re-register, 3 retry, 4 stock STOP_DIPO fallback on RET_NOT_INITIALIZED,
-     * 5 real finalize, 6 gave up, 7 dropped, 8 repeat. */
-    void stopLine(int op,int ret) {
+     * 5 real finalize, 6 gave up, 7 dropped, 8 repeat. why is one of WHY_*. */
+    void stopLine(int op,int ret) { stopLine(op,ret,stopWhy); }
+    void stopLine(int op,int ret,int why) {
         if(!logOn())return;
         try {
             long now=System.nanoTime();int seq,gen,sgen,tries,ctl,cev,cage,live,age,stop;
@@ -4617,8 +4673,8 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 seq=clamp(stopSequence,1L,99999999L);
             }
             int comp=(Bridge.sSession?4:0)+(Bridge.sCpClient||Bridge.sCpConnected?5:0);
-            Log.i(TAG,"cpstop v=1 seq="+seq+" op="+op+" gen="+gen+" sgen="+sgen+" try="+tries+" ret="+clamp(ret,-1L,20L)
-                    +" ctl="+ctl+" cev="+cev+" cage="+cage+" comp="+comp+" live="+live+" age="+age+" stop="+stop);
+            Log.i(TAG,"cpstop v=2 seq="+seq+" op="+op+" gen="+gen+" sgen="+sgen+" try="+tries+" ret="+clamp(ret,-1L,20L)
+                    +" ctl="+ctl+" cev="+cev+" cage="+cage+" comp="+comp+" live="+live+" age="+age+" stop="+stop+" why="+why);
         } catch(Throwable error) { }
     }
     /** Async notification from DanpungTheme when pre-SETUP 0x4301 fails or health guard trips.
@@ -4628,7 +4684,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         if(value==null)return;
         Handler h=value.worker;
         if(h==null)return;
-        h.post(new Work(value,0L,guardTripped?OP_THEME_GUARD_TRIPPED:OP_THEME_BOOTSTRAP_FAIL,null));
+        h.post(new Work(value,0L,guardTripped?OP_THEME_GUARD_TRIPPED:OP_THEME_BOOTSTRAP_FAIL,null,0));
     }
     void detachHalfOpenThemeBootstrap(boolean guardTripped) {
         boolean detach=false;
@@ -4650,7 +4706,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     :"cp theme bootstrap failed; detached half-open comp4 iap2");
         }
     }
-    void run(long token,int operation,Peer peer) {
+    void run(long token,int operation,Peer peer,int why) {
         try {
             if(operation==5) { unregister();return; }
             if(operation==4) { register();return; }
@@ -4683,19 +4739,19 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 return;
             }
             if(!valid(token))return;
-            if(operation==18) { abortUnsolicitedAa(token);return; }
+            if(operation==18) { abortUnsolicitedAa(token,why);return; }
             if(!register()) { quiet(token,"run silent register");return; }
             if(operation==0||operation==6) {
                 retryDetails();
                 publish(token,operation==6);
             }
-            else if(operation==2||operation==3)disconnect(token,peer);
+            else if(operation==2||operation==3)disconnect(token,peer,why);
             else if(operation==7)expire(token,peer);
             else if(operation>=8&&operation<=10)resume(token,peer,operation);
             else if(operation==11)stopRetry(token,peer);
             else if(operation==13)stopDeadline(token,peer);
             else if(operation==14)stopReregister(token,peer);
-            else if(operation==16)endWired();
+            else if(operation==16)endWired(why);
             else if(operation==17)detachExplicit();
         } catch(Exception error) { log("operation unavailable; no synthetic completion"); }
     }
@@ -4792,7 +4848,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
             if(armed)log("cp fresh bond armed");
             if(rebootstrap)try { Bridge.scheduleSppConnect(device.getAddress()); }
             catch(Throwable error) { log("automatic peer unavailable"); }
-            if(peer!=null)owner.post(2,peer);
+            if(peer!=null)owner.postStop(2,peer,WHY_UNPAIRED);
         }
     }
      
@@ -5052,97 +5108,26 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                     +" skip="+(skip!=0?1:0));
         } catch(Throwable ignored) { }
     }
-    private static int[] readSmallNumbers(java.io.File file,int maxCount) {
-        if(file==null||!file.isFile())return null;
-        java.io.FileInputStream in=null;
-        try {
-            long len=file.length();
-            if(len<=0L||len>256L)return null;
-            byte[] buf=new byte[(int)len];
-            in=new java.io.FileInputStream(file);
-            int off=0;
-            while(off<buf.length) {
-                int r=in.read(buf,off,buf.length-off);
-                if(r<0)break;
-                off=(int)((long)off+r);
-            }
-            String text=new String(buf,0,off,"US-ASCII").trim();
-            if(text.isEmpty())return null;
-            String[] parts=text.split(" ");
-            int n=parts.length<maxCount?parts.length:maxCount;
-            int[] out=new int[n];
-            for(int i=0;i<n;i++) {
-                String tok=parts[i];
-                if(tok.isEmpty()||tok.length()>10)return null;
-                long v=0L;
-                for(int j=0;j<tok.length();j++) {
-                    char c=tok.charAt(j);
-                    if(c<'0'||c>'9')return null;
-                    v=v*10L+(c-'0');
-                    if ((int) v != v) return null;
-                }
-                out[i]=(int)v;
-            }
-            return out;
-        } catch(Throwable ignored) {
-            return null;
-        } finally {
-            if(in!=null)try { in.close(); } catch(Throwable ignored) { }
-        }
-    }
-    /** Mirrors native iap2_gate.rs::ReplyMode::from_gate: exact [1, 1, 0, stamp, seq>0] within 20s window. */
-    static boolean validThemeGate(int[] g,long nowSec) {
-        if(g==null||g.length!=5)return false;
-        if(g[0]!=1||g[1]!=1||g[2]!=0||g[3]<0||g[4]<=0)return false;
-        return nowSec>=(long)g[3]&&(nowSec-(long)g[3])<=20L;
-    }
-    private static boolean validThemeTlvFields(byte[] buf,int off,int end,boolean topLevel) {
-        int seen=0;
-        while(off<end) {
-            if(end-off<4)return false;
-            int size=((buf[off]&0xff)<<8)|(buf[off+1]&0xff);
-            int id=((buf[off+2]&0xff)<<8)|(buf[off+3]&0xff);
-            if(size<4||off+size>end)return false;
-            if(topLevel) {
-                if(id<1||id>7)return false;
-                int bit=1<<id;
-                if((seen&bit)!=0)return false;
-                seen|=bit;
-                if(id==1||id==7) {
-                    if(!validThemeTlvFields(buf,off+4,off+size,false))return false;
-                } else if(id==6) {
-                    if(size-4!=5||buf[off+4]!='1'||buf[off+5]!='9'||buf[off+6]!='.'
-                            ||buf[off+7]!='0'||buf[off+8]!=0)return false;
-                }
-            }
-            off+=size;
-        }
-        return off==end&&(!topLevel||seen==0xfe);
-    }
-    /** Mirrors native iap2_gate.rs::ReplyMode::Ultra::accepts for 0x4301 asset reply validation. */
-    static boolean validThemeReplyAsset(java.io.File replyFile) {
-        if(replyFile==null||!replyFile.isFile())return false;
+    /** Snapshot one bounded record. Rust also validates the sender's actual reply. */
+    private static long themeRecord(java.io.File file,int op,long now) {
+        if(file==null||!file.isFile())return -1;
         java.io.FileInputStream in=null;
         byte[] buf=null;
         try {
-            long len=replyFile.length();
-            if(len<6L||len>512L)return false;
+            long len=file.length();
+            if(len<=0L||len>(op==40?512L:256L))return -1;
             buf=new byte[(int)len];
-            in=new java.io.FileInputStream(replyFile);
+            in=new java.io.FileInputStream(file);
             int off=0;
             while(off<buf.length) {
-                int r=in.read(buf,off,buf.length-off);
-                if(r<0)return false;
-                off=(int)((long)off+r);
+                int n=in.read(buf,off,buf.length-off);
+                if(n<=0)return -1;
+                off=(int)((long)off+n);
             }
-            if(in.read()!=-1)return false;
-            if((buf[0]&0xff)!=0x40||(buf[1]&0xff)!=0x40
-                    ||(buf[4]&0xff)!=0x43||(buf[5]&0xff)!=0x01)return false;
-            int declared=((buf[2]&0xff)<<8)|(buf[3]&0xff);
-            if(declared!=buf.length)return false;
-            return validThemeTlvFields(buf,6,buf.length,true);
+            if(in.read()!=-1)return -1;
+            return WirelessPolicy.themeRecord(op,buf,2,now);
         } catch(Throwable ignored) {
-            return false;
+            return -1;
         } finally {
             if(buf!=null)java.util.Arrays.fill(buf,(byte)0);
             if(in!=null)try { in.close(); } catch(Throwable ignored) { }
@@ -5165,29 +5150,27 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
                 java.io.File replyFile=new java.io.File(dir,"danpung-theme.reply");
                 if(replyFile.isFile()) {
                     reqTags|=2;
-                    replyValid=validThemeReplyAsset(replyFile);
+                    replyValid=themeRecord(replyFile,40,0)==1;
                 }
                 java.io.File gateFile=new java.io.File(dir,"danpung-theme.gate");
                 if(gateFile.isFile()) {
                     reqTags|=4;
-                    int[] g=readSmallNumbers(gateFile,6);
-                    long nowMs=-1L;
-                    try { nowMs=android.os.SystemClock.uptimeMillis(); } catch(Throwable ignored) { }
-                    if(nowMs>=0L&&validThemeGate(g,nowMs/1000L))gate=1;
+                    try {
+                        if(themeRecord(gateFile,41,android.os.SystemClock.uptimeMillis()/1000L)==1)gate=1;
+                    } catch(Throwable ignored) { }
                 }
-                int[] req=readSmallNumbers(new java.io.File(dir,"danpung-theme.req"),4);
-                if(req!=null&&req.length>=4&&req[0]==1) {
-                    reqTags|=8;
-                    rx4300=clampInt(req[1],0,999999);
-                    tx4301=clampInt(req[2],0,999999);
-                    reqTags|=((req[3]&7)<<8);
+                long req=themeRecord(new java.io.File(dir,"danpung-theme.req"),42,0);
+                if(req>=0) {
+                    reqTags|=8|((int)(req>>>32)<<8);
+                    rx4300=(int)(req&65535L);
+                    tx4301=(int)((req>>>16)&65535L);
                 }
                 if(tx4301>0&&replyValid)asset=1;
-                int[] setup=readSmallNumbers(new java.io.File(dir,"danpung-cpc.setup"),4);
-                if(setup!=null&&setup.length>=3&&setup[0]==2) {
+                int setup=(int)themeRecord(new java.io.File(dir,"danpung-cpc.setup"),43,0);
+                if(setup>=0) {
                     reqTags|=16;
-                    setupOf=setup[1]&15;
-                    setupEn=setup[2]&15;
+                    setupOf=setup&15;
+                    setupEn=setup>>>4;
                 }
                 if(new java.io.File(dir,"cpc-airplay").isFile())reqTags|=32;
                 if(new java.io.File(dir,"danpung-theme.appearance").isFile())reqTags|=64;
@@ -5974,7 +5957,7 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
     }
     /** Admission only, immediately before an explicit Vehicle button launch. Never takes the screen. */
     public static boolean allowDemoScreen() {
-        return liveVehicleScreen(false);
+        return screenBlock(false,false)==0;
     }
     private volatile PanelLifecycle panelLifecycle;
 
@@ -6036,41 +6019,54 @@ public final class DanpungProjectionOwner extends IPPActionListener.Stub {
         screenInterrupted();
     }
     /** Read-only, sampled off the display and audio callbacks. */
-    public static boolean allowMusicPanel() {
+    public static boolean allowMusicPanel() {return panelBlock(true)==0;}
+    /** As above, but also while the iPhone does not play or another source is on: its gauge is still on the screen.
+     * 0 open, 1 no live wireless session, 2 CarPlay not in front, 3 no picture, 4 call, 5 rear camera,
+     * 6 power or screen off, 7 Siri or voice, 8 closing or sound settings, 9 Bluetooth call, front camera or video stopped. */
+    public static int volumeGate() {return panelBlock(false);}
+    private static int panelBlock(boolean music) {
         DanpungProjectionOwner owner=current;
         PanelLifecycle listener=owner==null?null:owner.panelLifecycle;
-        return listener!=null && !listener.paused && liveVehicleScreen(true)
-                && current==owner && owner.panelLifecycle==listener && !listener.paused;
+        if(listener==null)return 1;
+        if(listener.paused)return 2;
+        int why=screenBlock(true,music);
+        if(why!=0)return why;
+        return current!=owner || owner.panelLifecycle!=listener?1:listener.paused?2:0;
     }
-    private static boolean liveVehicleScreen(boolean music) {
+    /** 0 or the first reason, numbered as in volumeGate(). 10: the iPhone does not own the car's music. */
+    private static int screenBlock(boolean settings,boolean music) {
         try {
             DanpungProjectionOwner owner=current;
             AutoCarPlayOps auto=AutoCarPlay.ops;
-            if(owner==null || !(auto instanceof ScreenOps))return false;
+            if(owner==null || !(auto instanceof ScreenOps))return 1;
             long gen=owner.generation, session;
             Object svc;
             synchronized(AutoCarPlay.class) {
                 session=AutoCarPlay.cpSessionGen;
                 svc=AutoCarPlay.liveService;
                 if(svc==null || AutoCarPlay.liveTransport!=1 ||
-                        !AutoCarPlay.currentSessionLocked(svc,session))return false;
+                        !AutoCarPlay.currentSessionLocked(svc,session))return 1;
             }
-            synchronized(owner) { if(!owner.screenLiveLocked(gen))return false; }
+            synchronized(owner) { if(!owner.screenLiveLocked(gen))return 1; }
             ScreenOps video=(ScreenOps)auto;
-            if(!auto.isActivated(svc) || auto.getScreen(svc)!=1 || isAaProjectionActive() ||
-                    !AutoCarPlay.safeGuards(auto,svc,music) || !video.videoSafe(svc,false) ||
-                    !DIPO_ACTIVITY.equals(auto.foregroundActivity(svc)))return false;
-            if(music && (auto.getMainAudio(svc)!=1 || auto.vehicleAudioMode(svc)!=115))return false;
+            if(!auto.isActivated(svc))return 1;
+            int guard=AutoCarPlay.blockedBy(auto,svc,settings);
+            if(guard!=0)return guard;
+            if(!video.videoSafe(svc,false))return 9;
+            if(auto.getScreen(svc)!=1 || isAaProjectionActive() ||
+                    !DIPO_ACTIVITY.equals(auto.foregroundActivity(svc)))return 2;
+            if(music && (auto.getMainAudio(svc)!=1 || auto.vehicleAudioMode(svc)!=115))return 10;
             ScreenSample sample=video.video(gen);
-            if(sample==null || sample.stream<=0 || sample.flags!=ScreenSample.READY)return false;
+            if(sample==null || sample.stream<=0 || sample.flags!=ScreenSample.READY)return 3;
             synchronized(AutoCarPlay.class) {
                 if(AutoCarPlay.ops!=auto || AutoCarPlay.liveTransport!=1 ||
-                        !AutoCarPlay.currentSessionLocked(svc,session))return false;
+                        !AutoCarPlay.currentSessionLocked(svc,session))return 1;
             }
             synchronized(owner) {
-                return owner.screenLiveLocked(gen) && owner.screenOffer==sample.offer;
+                if(!owner.screenLiveLocked(gen))return 1;
+                return owner.screenOffer==sample.offer?0:3;
             }
-        } catch(Throwable unavailable) {return false;}
+        } catch(Throwable unavailable) {return 1;}
     }
 
     public static void screenInterrupted() {

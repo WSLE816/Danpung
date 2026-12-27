@@ -47,7 +47,16 @@ fn description(
             },
         )?;
     }
-    frame.return_bytes(writer.finish()?).ok()
+    let entry = writer.finish()?;
+    if operation == discovery::ENDPOINT {
+        let mut hex = [0; MAX_ENTRY * 2];
+        let name = hex.get_mut(..entry.len().checked_mul(2)?)?;
+        for (dst, &byte) in name.as_chunks_mut::<2>().0.iter_mut().zip(entry) {
+            *dst = crate::hex_byte(byte);
+        }
+        return frame.return_bytes(name).ok();
+    }
+    frame.return_bytes(entry).ok()
 }
 
 pub(crate) unsafe extern "system" fn native_control_description(
@@ -264,6 +273,11 @@ fn subscriptions<const N: usize, const R: usize>(
     if words.first().is_some_and(|count| *count < 0) {
         return None;
     }
+    // Only the receiver requests the per-slot delivery order after the raw rows.
+    if output.length() as usize == selection::WORDS + selection::LISTENER_PLAN {
+        let plan = selection::listeners(words.get(..n)?)?;
+        output.write(selection::WORDS as i32, &plan).ok()?;
+    }
     frame.return_bytes(w.finish()?).ok()
 }
 
@@ -313,6 +327,12 @@ pub(crate) unsafe extern "system" fn native_control_set(
             .read(0, bytes.get_mut(..input.length() as usize)?)
             .ok()?;
         let result = selection::command(raw, &layout, Limits { vent, steps })?;
+        if target.length() == 17 {
+            let mut queue = [MaybeUninit::uninit(); 7];
+            let slots = target.read(10, &mut queue).ok()?.try_into().ok()?;
+            let admission = selection::admit(result, slots)?;
+            target.write(10, &admission).ok()?;
+        }
         target.write(0, &result).ok()
     };
     u8::from(decode().is_some())

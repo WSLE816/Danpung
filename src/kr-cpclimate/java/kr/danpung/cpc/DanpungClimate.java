@@ -53,6 +53,14 @@ public final class DanpungClimate {
     // DiPO creates a receiver before the phone negotiates features. A wide
     // panel alone is not evidence of a full-width projection.
     static volatile int projectionWidthPx;
+    /** 1920 while stock's own split setting promises a full-width receiver and none was created yet, else 0. */
+    static volatile int expectedWidthPx;
+    /**
+     * Why expectedWidth() last answered as it did: 0 full (setting and LCD size agree), 1 the real width is known,
+     * 2 panel width unread, 3 another panel, 4 stock's answer missing or unreadable, 5 split chosen after the LCD size
+     * was taken, 6 split, 7 full by the setting while the LCD size is still split. Only 2 and 4 can change by waiting.
+     */
+    static volatile int widthWhy;
     static final String PROP_VIEW = "sys.danpung.cpview";
 
     static File dir;
@@ -63,6 +71,10 @@ public final class DanpungClimate {
     private static WeakReference<Context> service;
     private static long serviceGeneration;
     private static boolean sessionActive, startedReady, endedReady;
+    // This start's own crash guard stamp. All under the class monitor.
+    private static long quietSince = -1L, stampAt;
+    private static int stampOut;            // 0 in the file, 1 out: ignition off, 2 out: calm
+    private static boolean stampParked;     // the ignition was already off when it was written
     /** the lanes and the car reader of this process */
     static VsChannel[] lanes;
     static VehicleState[] state;
@@ -233,8 +245,41 @@ public final class DanpungClimate {
         return width;
     }
 
+    /**
+     * DipoService fills its LCD size from the current user's split setting in onCreate, before CarPlayService exists.
+     * fx() compares the active width with the full width and fy() reads the setting again; both are public on V039 and
+     * V040. The setting alone decides: where the two disagree, our createDipo hook takes the LCD size again before the
+     * receiver exists. A missing or unreadable answer is 0: wait for the created receiver. Preparation only, the created
+     * receiver's own width always replaces this one.
+     */
+    static int expectedWidth() {
+        if (projectionWidthPx != 0) { widthWhy = 1; return 0; }
+        int panel = screenWidthPx;
+        if (panel != 1920) { widthWhy = panel == 0 ? 2 : 3; return 0; }
+        try {
+            Class<?> type = Class.forName("com.daudio.app.dipo.service.DipoService");
+            Object dipo = type.getMethod("bC").invoke(null);
+            if (dipo != null) {
+                Object full = type.getMethod("fx").invoke(dipo), split = type.getMethod("fy").invoke(dipo);
+                if (full instanceof Boolean && split instanceof Boolean) {
+                    boolean lcd = ((Boolean) full).booleanValue();
+                    if (((Boolean) split).booleanValue()) { widthWhy = lcd ? 5 : 6; return 0; }
+                    widthWhy = lcd ? 0 : 7;
+                    return 1920;
+                }
+            }
+        } catch (Exception unreadable) {
+            // below
+        } catch (LinkageError unreadable) {
+            // below
+        }
+        widthWhy = 4;
+        return 0;
+    }
+
     static String viewport() {
         int screen = screenWidthPx, video = projectionWidthPx;
+        if (video == 0 && screen == 1920) video = expectedWidthPx;
         if (screen > 0 && screen != 1920) return "compact";
         if (video == 1920) return "wide";
         if (video > 0 && screen == 1920) return "split";
@@ -274,6 +319,12 @@ public final class DanpungClimate {
 
     static boolean dcoreRail() {
         return ClimateAuthority.DCORE.equals(rail);
+    }
+
+    /** Diagnostics only: 0 rail off, else DCoreClimateClient.linkState(). */
+    static int climateLink() {
+        DCoreClimateClient client = dcore;
+        return !dcoreRail() ? 0 : client == null ? 1 : client.linkState();
     }
 
     static boolean railOff() {
@@ -344,6 +395,7 @@ public final class DanpungClimate {
                     CpMusicPanel.request(0);
                     guard = new CrashGuard(new File(files, GUARD));
                     sessionActive = startedReady = endedReady = false;
+                    forgetStamp();
                 }
                 if (activeControl == null && control != null) activeControl = control;
                 if (activeBootId == null && bootId != null) activeBootId = bootId;
@@ -354,6 +406,7 @@ public final class DanpungClimate {
                 clearReady(files);
                 clearKeys(files);
                 publishScreenWidth(context);
+                expectedWidthPx = expectedWidth();
             reportViewport();
                 if (dcoreRail() && dcoreStillAuthorized()) startDcore();
             }
@@ -469,9 +522,14 @@ public final class DanpungClimate {
             }
             return;
         }
-        if (evaluateGate(when, "1", true, files, System.currentTimeMillis()) != null) {
+        long wall = System.currentTimeMillis();
+        if (evaluateGate(when, "1", true, files, wall) != null) {
             return;
         }
+        stampAt = wall;
+        stampOut = 0;
+        stampParked = ignitionOff();
+        quietSince = VehicleState.monoMs();
         VsChannel.Log out = new VsChannel.Log() {
             @Override
             public void log(String m) {
@@ -548,6 +606,12 @@ public final class DanpungClimate {
      */
     static boolean pairRequested(File climateFlag, File themeFlag) {
         return climateRequested(climateFlag) && themeRequested(themeFlag) && !isStdGuarded() && carplayRail();
+    }
+
+    /** Everything that S2 and its climate need except the screen: could it be offered if the receiver turns out full? */
+    static boolean pairAllowed(File climateFlag, File themeFlag) {
+        return climateFlag != null && themeFlag != null && "1".equals(prop(PROP_ON)) && climateFlag.isFile()
+                && "1".equals(prop(PROP_THEME)) && themeFlag.isFile() && !isStdGuarded() && carplayRail() && !railOff();
     }
 
     /** S0, S1 or S2 for the active settings (wired sessions are S0 in the native layer regardless). */
@@ -703,8 +767,61 @@ public final class DanpungClimate {
         return false;
     }
 
+    private static boolean ignitionOff() {
+        return "1".equals(prop("sys.danpung.accstop"));
+    }
+
+    /** Diagnostics only: the starts that count against the guard, -1 unreadable. */
+    static int guardCount(long now) {
+        CrashGuard g = guard;
+        return g == null ? -1 : g.count(now);
+    }
+
+    private static void forgetStamp() {
+        quietSince = -1L;
+        stampOut = 0;
+        stampParked = false;
+    }
+
+    /**
+     * Theme worker tick. The stamp stands for a start that may crash CarPlay. It leaves the file when the ignition went
+     * off, or when this start ran for half the window without a receiver or a session. Any doubt leaves it in.
+     */
+    static synchronized void guardTick() {
+        if (guard == null || lanes == null) return;
+        boolean parked = ignitionOff();
+        if (!parked) stampParked = false;
+        if (stampOut != 0) {
+            if (!parked && (sessionActive || stampOut == 1)) guardBusy();
+            return;
+        }
+        if (quietSince < 0L) return;
+        int why = parked && !stampParked ? 1
+                : !sessionActive && VehicleState.monoMs() - quietSince >= CrashGuard.WINDOW_MS / 2 ? 2 : 0;
+        if (why == 0) return;
+        quietSince = -1L;
+        if (!guard.release(System.currentTimeMillis())) return;
+        stampOut = why;
+        if (sessionActive) guard.watch();
+        log("cpcguard v=1 gen=" + serviceGeneration + " ev=3 why=" + why);
+    }
+
+    /** CarPlay is about to be used: the same stamp, with its original time, counts again. */
+    static synchronized void guardBusy() {
+        if (guard == null || lanes == null) return;
+        if (stampOut != 0 && guard.admit(stampAt)) {
+            stampOut = 0;
+            stampParked = ignitionOff();
+            if (sessionActive) guard.watch();
+            log("cpcguard v=1 gen=" + serviceGeneration + " ev=4");
+        }
+        quietSince = VehicleState.monoMs();
+    }
+
     static synchronized boolean completeHealthySession(int ticket, CrashGuard g) {
         if (ticket != healthyTicket || g == null || g != guard || !g.clear()) return false;
+        stampOut = 0;
+        quietSince = -1L;
         setProp(PROP_GUARD, "0");
         if (lastOffWhy != null && lastOffWasCrashGuard) {
             int sup = suppressedOffLogs;
@@ -732,6 +849,7 @@ public final class DanpungClimate {
                 startedReady = !sessionActive && transport == 1 && up && readyMarked && allListening(lanes);
                 sessionActive = true;
                 endedReady = false;
+                guardBusy();
             }
             checkRail();
             // The session fuse covers the CarPlay hooks as well as the climate rail: armed whenever the DSO is loaded.
@@ -852,6 +970,7 @@ public final class DanpungClimate {
                 VsChannel.endSession(state, lanes);
                 endedReady = sessionActive && startedReady && transport == 1;
                 sessionActive = startedReady = false;
+                quietSince = VehicleState.monoMs();
             }
             File files = dir;
             if (files == null) return;
@@ -875,9 +994,10 @@ public final class DanpungClimate {
             CpMusicPanel.request(0);
             service = null;
             sessionActive = startedReady = endedReady = false;
+            forgetStamp();
             up = false;
             screenWidthPx = 0;
-            projectionWidthPx = 0;
+            projectionWidthPx = expectedWidthPx = 0;
             setProp(PROP_VIEW, "");
             lastOffWhy = null;
             suppressedOffLogs = 0;

@@ -17,19 +17,13 @@ import android.widget.TextView;
 
 /** The confirmation belongs to the installed APK. The notes compare product releases. */
 final class WhatsNew {
-    static final String RELEASE_RANGE = "1.0.2 → 1.0.3";
+    static final String RELEASE_RANGE = "1.0.3 → 1.0.4";
     private static final String BUILD = About.VERSION + "/" + About.VERSION_CODE;
     private final MainActivity app;
     private AlertDialog window;
     private ScrollView scroll;
-    private GuidanceExamples examples;
     int offset() { return scroll == null ? 0 : scroll.getScrollY(); }
     void restoreOffset(int value) { MainActivity.restoreScroll(scroll, value); }
-    void update(StatusModel status) {
-        if (showing() && examples != null) examples.update(status);
-    }
-    int selected() { return examples == null ? 0 : examples.selected(); }
-    void select(int scene) { if (examples != null) examples.select(scene); }
     private boolean pending = true;
     private boolean openedManually;
 
@@ -112,7 +106,6 @@ final class WhatsNew {
     void dismiss() {
         if (window != null) window.dismiss();
         window = null;
-        examples = null;
         scroll = null;
     }
 
@@ -143,10 +136,6 @@ final class WhatsNew {
         card.addView(header, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout body = new LinearLayout(app);
         body.setOrientation(LinearLayout.VERTICAL);
-        examples = new GuidanceExamples(app, null, height < 400 ? 110 : 138,
-                new int[]{GuidanceDiagram.SMART, GuidanceDiagram.FOCUS, GuidanceDiagram.SPLIT});
-        examples.update(status);
-        body.addView(examples);
         releaseNotes(body);
         scroll = new ScrollView(app);
         scroll.addView(body);
@@ -227,38 +216,29 @@ final class WhatsNew {
     // Each note names the menu and the starting state. Diagnostics and
     // developer-only options stay in the change log.
     private void releaseNotes(LinearLayout body) {
-        item(body, t("AA와 CarPlay 공조 통합", "Shared climate switch"),
-                t("공통 설정 → 공조에서 AA 공조와 CarPlay 공조·테마(S2)를 함께 켜거나 끕니다. 처음에는 켜져 있으며 배치는 그대로 유지됩니다. 바꾼 뒤 휴대전화를 다시 연결하세요.",
-                  "General → Climate turns AA climate and CarPlay climate and themes (S2) on or off together. It starts on and keeps your layouts. Reconnect your phone after a change."));
-        item(body, t("CarPlay 독과 음량 표시", "CarPlay dock and volume"),
-                t("무선 와이드 전체 화면에서 공조·테마를 쓰면 하단과 겹치지 않도록 독을 왼쪽에 둡니다. 하단 온도 바가 보이지 않을 수 있습니다. CarPlay 음악 음량을 조절할 때는 차량의 음악 음량 팝업을 숨깁니다. 통화·안내음 음량은 그대로 표시합니다.",
-                  "With climate and themes in wireless wide full screen, the dock moves to the left so it does not overlap the bottom controls. The bottom temperature bar may be hidden. The car’s music volume popup stays hidden while you adjust CarPlay music. Call and guidance volume still show."));
-        item(body, t("무선 연결 보강", "Wireless connection"),
-                t("무선 AA가 응답 없이 끊길 때 뒤늦게 시작된 소리를 먼저 정리해 AA 앱 오류 가능성을 줄였습니다. 무선 CarPlay 연결 안정화는 1.0.2와 같이 지원 차량에서 항상 켜져 있습니다. 따로 설정할 것은 없습니다.",
-                  "If wireless AA stops responding, audio that started late is closed first, which lowers the chance of an AA app error. Wireless CarPlay stabilization stays on in supported cars, as in 1.0.2. There is nothing to set up."));
-        item(body, t("AA 분할 화면 공조", "AA split-screen climate"),
-                t("와이드 화면을 분할해도 AA 공조 버튼을 쓸 수 있습니다. Android Auto → 분할 화면 공조 강제 요청을 켜고 다시 연결하세요. 처음에는 꺼져 있습니다. 분할 전용 배치와 DPI를 따로 저장하며, 휴대전화에 따라 버튼이 보이지 않을 수 있습니다.",
-                  "Use AA climate controls in split screen on wide displays. Turn on Android Auto → Force split-screen climate request and reconnect. It starts off. Split screen keeps its own layout and DPI, and some phones may hide the controls."));
-        item(body, t("스마트 공조 버튼", "Smart climate controls"),
-                t("AA와 CarPlay 배치에 스마트 시트와 스마트 핸들을 넣으면 외기 온도에 따라 열선 또는 통풍, 핸들 열선 또는 MAX A/C 버튼을 보여 줍니다. 전환 온도는 공통 설정에서 바꾸며 기본은 18°C입니다. 버튼을 눌러야 작동합니다.",
-                  "Add smart seats or the smart wheel to an AA or CarPlay layout. Outside temperature decides between seat heat and ventilation, or wheel heat and MAX A/C. Change the 18°C default in General. Nothing starts until you tap a button."));
-        item(body, t("내 차에 맞는 공조 배치", "Climate for your car"),
-                t("공조 편집기에서 ‘내 차량에 맞게 구성’을 누르면 확인된 장비로 배치 초안을 만듭니다. Android Auto에서는 ‘자동 맞춤’이 넘치는 버튼의 위치와 DPI도 제안합니다. 적용하기 전에는 지금 배치가 바뀌지 않습니다.",
-                  "In a climate editor, Match my car drafts a layout from detected equipment. For Android Auto, Auto fit also suggests positions and DPI when controls overflow. Your current layout stays until you apply the draft."));
-        item(body, t("AA 추천 차선", "AA lane suggestions"),
-                t("Android Auto → 계기판·HUD 차선 안내에서 추천 추정을 고르면 적용됩니다. 회전과 순정 차선의 거리 차이가 50m 이내이면 회전할 방향을 파란색으로, 회전이 더 멀면 앞 교차로의 직진 방향을 흰색으로 표시합니다. 처음에는 꺼져 있습니다.",
-                  "Choose Estimate lanes under Android Auto → Cluster and HUD lanes. When turn and factory lane distances are within 50 m, the turn direction appears in blue. For a later turn, straight lanes at the nearer junction appear in white. It starts off."));
-        item(body, t("AA 안내 거리", "AA guidance distance"),
-                t("공통 설정 → 안내 보정의 필터가 먼 도로명 변경을 거르는 동안 화살표, 거리 막대와 추천 차선이 같은 회전을 유지합니다. 목적지 바로 앞 마지막 회전에서 거리 갱신이 멈추면 저속 주행 중에만 차속으로 잠시 보완합니다.",
-                  "While a filter in General → Guidance adjustments holds back a distant road name change, the arrow, distance bar and lane suggestions stay on the same turn. If updates stop at the last turn before your destination, vehicle speed briefly fills the gap at low speed."));
-        item(body, t("길안내 집중 모드", "Navigation focus"),
-                t("자동 곡 전환 팝업을 켜 두었다면 공통 설정 → 미디어 · 오디오에서 함께 켜 보세요. 회전 직전과 경고 중에는 자동 팝업을 잠시 숨기고, 직접 넘긴 곡은 표시합니다. 두 설정 모두 처음에는 꺼져 있습니다.",
-                  "If you use automatic track popups, turn this on in General → Media and audio. It hides them just before turns and during alerts. Tracks you skip yourself still show. Both settings start off."));
-        item(body, t("USB로 설정 옮기기", "Transfer your settings"),
-                t("주차 중 USB를 연결하고 설정 관리 → 내 설정 백업에서 저장하세요. 복원하기 전에 바뀔 항목을 비교할 수 있고, 직전 복원은 한 번 되돌릴 수 있습니다.",
-                  "Park, connect a USB drive and use Settings → Settings backup. Compare changes before restoring. You can undo the last restore once."));
-        item(body, t("CarPlay 차량 앱 데모", "CarPlay Vehicle app demo"),
-                t("정차 중에 체험하는 아이오닉 5 테크 데모입니다. CarPlay에서 켜고 무선 와이드 전체 화면으로 다시 연결하세요. 처음에는 꺼져 있으며 iPhone에 따라 표시가 다를 수 있습니다.",
-                  "An IONIQ 5 tech demo to try while parked. Turn it on under CarPlay and reconnect in wireless wide full screen. It starts off, and rendering depends on the iPhone."));
+        item(body, t("앱에서 업데이트", "Update in the app"),
+                t("설치하면 차량에 남은 기록이 지워집니다. 기록 → USB 저장에서 필요한 기록을 먼저 USB에 저장하세요. USB와 앱 설치 모두 NEMESIS 1.17.4 이상이 필요합니다. 주차한 상태에서 Wi-Fi나 핫스팟을 연결한 뒤 정보 → 업데이트에서 버전을 고르세요. 설치가 끝나면 차량 화면이 다시 시작됩니다.",
+                  "Installation erases logs on the car. To keep them, save them to USB first under Logs → Save to USB. USB and in-app installation both require NEMESIS 1.17.4 or later. Please stay parked, connect to Wi-Fi or a hotspot and choose a version under About → Update. The head unit will restart."));
+        item(body, t("빨라진 공조 반응", "Faster climate response"),
+                t("CarPlay와 Android Auto의 공조 화면이 누른 결과와 차량에서 바뀐 값을 더 빨리 보여 줍니다. 따로 설정할 것은 없습니다.",
+                  "Climate on CarPlay and Android Auto shows the result of a tap and changes made in the car sooner. There is nothing to set up."));
+        item(body, t("CarPlay 음악 음량", "CarPlay music volume"),
+                t("무선 와이드 전체 화면에서 공조가 켜져 있으면, 차량에서 음량을 조절할 때 차량 팝업이 나오고 CarPlay의 음량 막대도 바로 따라옵니다. 막대를 움직이면 차량의 음악 음량이 바뀝니다. 막대를 끝까지 올리면 차량 음량의 40%이며, 더 크게 들으려면 차량에서 조절하세요. 후석 취침 모드와 후석 대화 모드에서는 막대로 바꿀 수 없습니다.",
+                  "In wireless wide full screen with climate on, turning the car’s volume knob shows the car’s popup, and the bar in CarPlay follows at once. Dragging the bar changes the car’s music volume. A full bar is 40% of the car’s range, so use the knob to go louder. The bar does not work in rear quiet or rear talk mode."));
+        item(body, t("CarPlay 첫 연결", "First CarPlay connection"),
+                t("무선 와이드 전체 화면에서 시동 후 첫 연결부터 공조와 테마가 나오도록 준비를 앞당겼습니다. 연결이 최대 1초 늦어질 수 있습니다.",
+                  "In wireless wide full screen, climate and themes are now prepared before the first connection after starting the car. A connection may take up to 1 second longer."));
+        item(body, t("회전 안내 거리", "Turn distance"),
+                t("Android Auto 길안내 필터를 쓸 때 지난 화살표에 다음 회전의 거리가 붙거나 단속 경보의 거리가 안내 거리로 나오는 일을 줄였습니다. 휴대전화의 이동식 단속 경보는 계기판과 HUD에 나오지 않으니 정차 후 휴대전화에서 확인하세요. 같은 방향 회전이 이어지면 다음 거리가 1초쯤 늦게 나올 수 있습니다.",
+                  "With an Android Auto guidance filter, the old arrow is less likely to show the next turn’s distance or the distance to a camera. The phone’s mobile camera alerts do not appear on the cluster or HUD, so check your phone when parked. With two turns in the same direction, the next distance may appear about 1 second later."));
+        item(body, t("추천 차선", "Recommended lane"),
+                t("계기판·HUD 차선 안내에서 추천 추정을 켜면 갈림길과 고속도로 진출입에서도 차선을 표시합니다. 교차로가 가깝거나 거리를 확인하기 어려우면 추천 색이 잠시 사라질 수 있습니다. 도로 표지와 노면 표시를 우선하세요.",
+                  "With Estimate lanes on, the cluster and HUD can highlight lanes at forks and motorway exits. At closely spaced junctions or when the distance is uncertain, the highlight may disappear briefly. Follow the road signs and lane markings."));
+        item(body, t("단속 카메라 막대", "Camera distance bar"),
+                t("순정 경고 막대 우선을 켜 두면 순정 지도의 단속 카메라가 1km 안에 들어올 때 카메라까지의 거리를 막대로 보여 줍니다. 구간 단속은 끝나기 1km 전부터 나옵니다.",
+                  "With the car’s warning bar given priority, a bar counts down to a camera from the car’s own map within 1 km. For average-speed zones it starts 1 km before the end."));
+        item(body, t("연결 끊김과 오류 알림", "Lost connection and error notices"),
+                t("저장하지 않은 기록이 20건 쌓였을 때만 알립니다. Android Auto 연결 끊김은 앱 오류와 나눠 알리고, 분할 화면을 여러 번 접었다 펴도 오류로 보지 않습니다.",
+                  "You are notified only when 20 unsaved records are there. A lost Android Auto connection is reported separately from an app error, and folding the split screen several times is not an error."));
     }
 }

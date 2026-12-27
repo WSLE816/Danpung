@@ -5,6 +5,7 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -422,6 +423,11 @@ impl BinderChild {
     }
     pub fn exited(&mut self) -> bool {
         self.0.try_wait().is_ok_and(|s| s.is_some())
+    }
+    /// 끝났으면 (종료 코드, 신호)다. 신호로 끝나면 코드는 -1이고 스스로 끝나면 신호는 0이다.
+    pub fn status(&mut self) -> Option<(i32, i32)> {
+        let end = self.0.try_wait().ok()??;
+        Some((end.code().unwrap_or(-1), end.signal().unwrap_or(0)))
     }
     pub fn terminate(&mut self) {
         // SAFETY: the Binder child is still owned and has not been reaped.

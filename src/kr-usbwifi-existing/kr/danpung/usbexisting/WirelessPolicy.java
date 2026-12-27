@@ -7,7 +7,7 @@ import java.io.File;
 public final class WirelessPolicy {
     private WirelessPolicy() {}
     private static final String CONTROL = "/data/nemesis/danpung-control/";
-    private static final int ABI = 0x445701;
+    private static final int ABI = 0x445702;
     private static volatile boolean ready;
     private static volatile long checkedAt;
     private static boolean loaded, broken;
@@ -90,6 +90,27 @@ public final class WirelessPolicy {
     }
 
     private static native int nativeDecide(int op, int a, int b, int c, int d, long x, long y);
+
+    private static native long nativeEvaluate(int op, int a, int b, int c, int[] words, long x, long y);
+
+    public static long evaluate(int op, int a, int b, int c, int[] words, long x, long y) {
+        return available() ? nativeEvaluate(op, a, b, c, words, x, y) : -1;
+    }
+
+    // 40: session reply, 41: gate, 42: counters, 43: setup, 44: publisher PID.
+    // Both processes pass a bounded snapshot. Rust validates the complete
+    // record using the same parser as the CarPlay sender.
+    public static long themeRecord(int op, byte[] bytes, int mode, long seconds) {
+        if (op < 40 || op > 44 || bytes == null || bytes.length == 0 || bytes.length > 512) return -1;
+        int[] words = new int[(bytes.length + 3) >>> 2];
+        try {
+            for (int i = 0; i < bytes.length; i++)
+                words[i >>> 2] |= (bytes[i] & 255) << ((i & 3) << 3);
+            return evaluate(op, bytes.length, mode, 0, words, seconds, 0);
+        } finally {
+            java.util.Arrays.fill(words, 0);
+        }
+    }
 
     private static synchronized boolean refresh(long now) {
         if (broken) return false;

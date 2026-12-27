@@ -1,10 +1,9 @@
 """WSL에서 ARM DCore를 실제 UDS 및 독립 자식/외부 주입 DCB1 픽스처에 연결한다."""
 import array
-import hashlib
 import json
-import re
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import signal
@@ -20,8 +19,10 @@ import time
 import unittest
 import uuid
 
-
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))  # DCore가 이 파일을 `python -I`로 띄워 브리지 대역으로 쓴다.
+from tools.d_native import contract  # noqa: E402
+
 CP, AA = "com.daudio.app.dipo", "com.google.android.projection.sink"
 BOOT = "cdcd0000-1234-5678-aaaa-0000ffff1234"
 DCB, DCL = b"DCB1", b"DCL1"
@@ -29,11 +30,10 @@ HEADER = struct.Struct("<4sBBH")
 REQ, REP = struct.Struct("<IBiH"), struct.Struct("<Ii26i")
 CALL, RET = struct.Struct("<IBBHBB8i"), struct.Struct("<IiB8i")
 HELLO_OK = struct.Struct("<IQ26i")
-# HELLO 해시는 DCore 계약 버전(tools/d_native/contract.py BUILD_VERSION)을 따른다.
-_version = re.search(r'^BUILD_VERSION = "([^"]+)"$', (ROOT / "tools/d_native/contract.py").read_text(encoding="utf-8"),
-                     re.M).group(1)
-_schema = (ROOT / "src/d-native/schema/danpung_contract.toml").read_bytes()
-BUILD_HASH = int.from_bytes(hashlib.sha256(_version.encode("ascii") + _schema).digest()[:8], "big")
+# HELLO 값은 공조 서버 쪽 소스의 지문이다. 제품 버전과 무관하다.
+BUILD_HASH = int(contract.climate_hash(), 16)
+# 시험 PC의 저장 장치가 밀리면 DCore의 파일 쓰기 하나가 1초를 넘는다. 끝낼 때도 마지막 상태를 쓰고 나서 끝난다.
+DISK_LIMIT = 10
 
 
 def frame(magic, op, body=b""):
@@ -206,6 +206,11 @@ def binder_child(args):
     bridge = Bridge(Stdio())
     bridge.stall_writes = (root / "stall-writes").exists()
     bridge.send(1, struct.pack("<QQ", bridge.methods, bridge.services))
+    leave = root / "exit-code"
+    if leave.exists():
+        code = int(leave.read_text())
+        leave.unlink()
+        raise SystemExit(code)
     bridge.serve()
     if bridge.error:
         raise bridge.error
@@ -250,11 +255,12 @@ class ClimateDaemonTest(unittest.TestCase):
                            "ro.build.version.incremental": "TEST"}.items():
             (self.props / key).write_text(value)
         self.fallback = False
+        self.stderr = None
         self.counter = 0
 
     def launch(self):
         self.started = time.monotonic()
-        self.daemon = subprocess.Popen([self.qemu, self.binary, "climate"], env=self.env)
+        self.daemon = subprocess.Popen([self.qemu, self.binary, "climate"], env=self.env, stderr=self.stderr)
         self.addCleanup(self.stop_daemon, self.daemon)
         while True:
             with socket.socket(socket.AF_UNIX) as sock:
@@ -265,11 +271,24 @@ class ClimateDaemonTest(unittest.TestCase):
             self.assertLess(time.monotonic() - self.started, 3)
             time.sleep(.005)
 
+    def wait_end(self, daemon):
+        """종료 신호를 받으면 1초 안에 끝나야 한다. 상태 파일을 쓰는 동안만 그 쓰기가 끝날 때까지 더 기다린다."""
+        begun = busy = time.monotonic()
+        while True:
+            try:
+                return daemon.wait(timeout=.05)
+            except subprocess.TimeoutExpired:
+                now = time.monotonic()
+                if any(self.ctrl.glob("*.tmp")):
+                    busy = now
+                if now - busy > 1 or now - begun > DISK_LIMIT:
+                    raise
+
     def stop_daemon(self, daemon):
         if daemon.poll() is None:
             daemon.terminate()
             try:
-                daemon.wait(timeout=1)
+                self.wait_end(daemon)
             except subprocess.TimeoutExpired:
                 daemon.kill()
                 daemon.wait()
@@ -357,6 +376,16 @@ class ClimateDaemonTest(unittest.TestCase):
             self.assertLess(time.monotonic(), end, getattr(check, "__name__", "timeout"))
             time.sleep(.015)
 
+    def saved(self, path, pattern):
+        """DCore는 답을 보낸 뒤 다른 스레드에서 상태 파일을 쓴다. 내용이 pattern과 맞을 때까지 기다린다."""
+        end = time.monotonic() + DISK_LIMIT
+        while True:
+            text = path.read_text() if path.is_file() else ""
+            if re.search(pattern, text) or time.monotonic() >= end:
+                self.assertRegex(text, pattern, path.name)
+                return text
+            time.sleep(.015)
+
     def private_runtime(self, status="wrapper=1 safe=0", manager=None, *, launch=True):
         policy = self.root / "wrapper-status"
         policy.write_text(status + "\n")
@@ -426,7 +455,7 @@ class ClimateDaemonTest(unittest.TestCase):
         launches = self.root / "child-launches"
         first = int(launches.read_text())
         status_file = self.ctrl / "d_climate.bridge"
-        self.until(lambda: "stage=hello" in status_file.read_text())
+        self.saved(status_file, "stage=hello")
         self.assertEqual(stat.S_IMODE(status_file.stat().st_mode), 0o600)
         self.assertEqual((self.props / "sys.danpung.d.climate").read_text().strip(), "dcore")
         with socket.socket(socket.AF_UNIX) as outsider:
@@ -516,6 +545,9 @@ class ClimateDaemonTest(unittest.TestCase):
         self.until(lambda: len(launches.read_text().splitlines()) == 2, timeout=14)
         self.assertFalse(Path(f"/proc/{first}").exists())
         self.state(aa, lambda w: w[23] & 0x100)
+        # HELLO를 10초 기다린 뒤 끊었고 자식이 스스로 끝나지 않아 SIGTERM을 보냈다.
+        self.saved(self.ctrl / "d_climate.exit",
+                   r"\Av=1 side=dcore stage=exit why=1 code=-1 sig=15 killed=1 life=(9\d{3}|1\d{4}) up=\d+ n=1\n\Z")
 
     def test_active_child_survives_status_timeout_until_explicit_safemode(self):
         policy = self.private_runtime(manager="""#!/bin/sh
@@ -681,7 +713,7 @@ echo "$status"
                 bridge, _ = self.bridge()
                 self.state(sock, lambda w: w[23] > 0)
                 self.daemon.send_signal(signal.SIGINT)
-                self.assertEqual(self.daemon.wait(timeout=1), 0)
+                self.assertEqual(self.wait_end(self.daemon), 0)
                 self.assertEqual(sock.recv(1), b"")
                 self.assertFalse(self.addrfile.exists())
         self.fallback = False
@@ -707,6 +739,20 @@ echo "$status"
                 sockets.append(flags)
         self.assertGreaterEqual(len(sockets), 3)
         self.assertTrue(all(f & os.O_NONBLOCK and f & os.O_CLOEXEC for f in sockets))
+
+    def test_a_slow_stop_is_accepted_only_while_a_state_file_is_written(self):
+        """차에서는 감독자가 종료 신호 75 ms 뒤에 강제로 끝낸다. 쓰기와 관계없이 늦게 끝나는 DCore를 놓치면 안 된다."""
+        def stop():
+            program = ("import signal, sys, time\n"
+                       "signal.signal(signal.SIGTERM, lambda *_: (time.sleep(2), sys.exit()))\n"
+                       "print(flush=True)\nsignal.pause()")
+            with subprocess.Popen([sys.executable, "-I", "-c", program], stdout=subprocess.PIPE) as slow:
+                slow.stdout.readline()
+                self.stop_daemon(slow)
+        with self.assertRaisesRegex(self.failureException, "SIGTERM 종료 시간 초과"):
+            stop()
+        (self.ctrl / "d_climate.txring.tmp").touch()
+        stop()
 
     def test_idle_peer_uses_no_periodic_oem_reads_and_resumes_fresh(self):
         self.launch()
@@ -946,20 +992,19 @@ echo "$status"
         bridge.lsn(0x102, float_word(19), 0xffff, float_word(66.2), 0xffff)
         self.assertEqual(select.select(clients, [], [], .13)[0], [])
 
-    def test_optimistic_hold_and_readback_without_second_write(self):
+    def test_reply_shows_the_car_and_readback_never_writes_twice(self):
         self.launch()
         bridge, _ = self.bridge()
         bridge.apply_writes = False
         sock = self.client()
         self.state(sock, lambda w: w[7] == 1 and w[3] == 0)
         why, words = self.req(sock, 23, 1)
-        self.assertEqual((why, words[0], words[3]), (0, 1, 1))
+        # 쓰기를 받아들였다는 답이다. 차량이 보고하지 않은 목표를 상태로 보여 주지 않는다.
+        self.assertEqual((why, words[0], words[3]), (0, 1, 0))
         issued = next(c[0] for c in bridge.calls if c[3])
-        self.assertEqual(self.req(sock)[1][3], 1)
-        self.state(sock, lambda w: w[3] == 0)
-        self.assertGreaterEqual(time.monotonic() - issued, .078)
         due = issued + .8
         while time.monotonic() < due:
+            self.assertEqual(self.req(sock)[1][3], 0)
             time.sleep(.01)
         times = [c[0] - issued for c in bridge.calls if c[0] > issued and c[2] == 0x301]
         # USM 쓰기를 수락했지만 상태가 바뀌지 않았다. 다섯 번 되읽고도
@@ -1016,28 +1061,20 @@ echo "$status"
         self.assertEqual(words[5:7], [-1, -1])
         probe = self.ctrl / "d_climate.probe"
         txring = self.ctrl / "d_climate.txring"
-        end = time.monotonic() + 2
-        while not probe.is_file():
-            self.assertLess(time.monotonic(), end)
-            time.sleep(.01)
+        self.saved(probe, r"^v=1 abi=0xffffffffffffffff backend=bcm_vr usm_opt=0,0,0,0 usm_st=0,2,2,2 "
+                          r"bcm_opt=2,0,0,0 bcm_st=2,2,0,0 vr_opt=0,1 caps=0x[0-9a-f]+ "
+                          r"last_wr=-1,-1,0x0000,0,-1,0 fb=0\n$")
         self.assertEqual(stat.S_IMODE(probe.stat().st_mode), 0o600)
-        line = probe.read_text()
-        self.assertRegex(line, r"^v=1 abi=0xffffffffffffffff backend=bcm_vr usm_opt=0,0,0,0 usm_st=0,2,2,2 "
-                               r"bcm_opt=2,0,0,0 bcm_st=2,2,0,0 vr_opt=0,1 caps=0x[0-9a-f]+ "
-                               r"last_wr=-1,-1,0x0000,0,-1,0 fb=0\n$")
         before = len(bridge.calls)
         why, words = self.req(sock, 23, (0 << 8) | 2)
         self.assertEqual((why, words[0]), (0, 1), words)
-        end = time.monotonic() + 3
-        while bridge.bcan.get(0x206) != 7 or "fb=1" not in probe.read_text():
-            self.assertLess(time.monotonic(), end, (bridge.calls[before:], probe.read_text()))
-            time.sleep(.02)
+        self.until(lambda: bridge.bcan.get(0x206) == 7, timeout=3)
+        self.saved(probe, r" bcm_st=7,2,0,0 .* last_wr=0,7,0x020b,0,7,\d+ fb=1\n$")
         writes = [(c[2], c[4]) for c in bridge.calls[before:] if c[3]]
         self.assertEqual(writes, [(0x803, (7,)), (0x20b, (3, 3, 3, 7, 15, 15, 15, 3))])
-        self.assertRegex(probe.read_text(), r" bcm_st=7,2,0,0 .* last_wr=0,7,0x020b,0,7,\d+ fb=1\n$")
-        self.assertTrue(txring.is_file())
+        self.saved(txring, r"^v=1 seq=1 role=2 op=23 target=0 goal=7 m=0x020b rc=0 rb=7 ms=\d+ fb=1"
+                           r" pre=\d+ car=\d+\n$")
         self.assertEqual(stat.S_IMODE(txring.stat().st_mode), 0o600)
-        self.assertRegex(txring.read_text(), r"^v=1 seq=1 role=2 op=23 target=0 goal=7 m=0x020b rc=0 rb=7 ms=\d+ fb=1\n$")
         self.state(sock, lambda w: w[3] == 2)
         # 반영되는 VR 명령에는 대체 요청을 보내지 않는다.
         bridge.apply_vr = True
@@ -1047,8 +1084,8 @@ echo "$status"
         self.state(sock, lambda w: w[4] == 3)
         time.sleep(.8)
         self.assertEqual([(c[2], c[4]) for c in bridge.calls[before:] if c[3]], [(0x804, (8,))])
-        self.assertRegex(probe.read_text(), r" last_wr=1,8,0x0804,0,8,\d+ fb=0\n$")
-        self.assertEqual(len(txring.read_text().splitlines()), 2)
+        self.saved(probe, r" last_wr=1,8,0x0804,0,8,\d+ fb=0\n$")
+        self.saved(txring, r"\A(.+\n){2}\Z")
 
     def test_power_cycle_during_command_preflight(self):
         # OFF and ON can both occur between supervisor polls, even before the
@@ -1164,8 +1201,9 @@ echo "$status"
         def stable_fds():
             # 사양 조회와 캐시 저장은 RPC와 비동기로 수행된다. 순간의 임시 파일이 아닌
             # 유휴 시점의 FD 번호와 대상 전체를 양쪽에서 같은 조건으로 비교한다.
+            # 임시 파일이 열려 있으면 저장 스레드가 아직 쓰는 중이다. 닫지 않고 새는 FD는 이 기한에 걸린다.
             previous = None
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + DISK_LIMIT
             stable_since = time.monotonic()
             while time.monotonic() < deadline:
                 try:
@@ -1173,7 +1211,7 @@ echo "$status"
                 except FileNotFoundError:
                     previous = None
                     continue
-                if current != previous:
+                if current != previous or any(".tmp" in target for target in current.values()):
                     previous, stable_since = current, time.monotonic()
                 elif time.monotonic() - stable_since >= .1:
                     return current
@@ -1195,6 +1233,105 @@ echo "$status"
               f"평균 {statistics.mean(samples):.1f} µs · p50 {statistics.median(samples):.1f} µs · "
               f"p99 {p99:.1f} µs", flush=True)
         self.assertEqual(after, before)
+
+    def slow_disk(self):
+        """돌려준 파일이 있는 동안 DCore가 부른 fdatasync는 끝나지 않는다."""
+        flag, wrapper = self.root / "slow-disk", self.root / "slow-qemu"
+        wrapper.write_text("#!/bin/sh\nexec " + shlex.join(
+            [sys.executable, "-I", "-B", str(ROOT / "tests/climate/slow_disk.py"), str(flag), self.qemu]) + ' "$@"\n')
+        wrapper.chmod(0o755)
+        self.qemu = str(wrapper)
+        return flag
+
+    def tap_seat(self, sock, shown, goal):
+        """화면 값이 shown일 때 운전석을 goal로 바꾼다. 앞 명령을 확인하는 동안의 BUSY와 아직 읽지 못한 값은 기다린다."""
+        def accepted():
+            why, words = self.req(sock, 23, shown << 8 | goal)
+            return (why, words[0]) == (0, 1)
+        self.until(accepted)
+
+    def test_a_stalled_disk_holds_neither_requests_nor_the_helper(self):
+        """좌석을 조작하면 기록 두 개를 디스크에 쓴다. 그 쓰기가 멈춰도 요청에 답하고 차량 도우미를 끊지 않는다."""
+        flag = self.slow_disk()
+        log = (self.root / "stderr").open("w+b")
+        self.addCleanup(log.close)
+        self.stderr = log
+        self.launch()
+        self.addCleanup(flag.unlink, missing_ok=True)
+        bridge, _ = self.bridge()
+        aa, cp = self.client(1), self.client(2)
+        self.state(cp, lambda w: w[23] & 0x100 and w[3] == 0)
+        txring, probe = self.ctrl / "d_climate.txring", self.ctrl / "d_climate.probe"
+        self.until(probe.is_file)
+        flag.touch()
+        for number, goal in enumerate((1, 2, 3), 1):
+            self.tap_seat(cp, goal - 1, goal)
+            self.state(aa, lambda w: w[3] == goal)
+            self.assertEqual(len([c for c in bridge.calls if c[3]]), number)
+        end = time.monotonic() + 1.2  # 도우미의 응답 기한 500 ms와 정기 조회 1초를 넘긴다.
+        while time.monotonic() < end:
+            self.assertEqual((self.req(aa)[0], self.req(cp)[0]), (0, 0))
+            time.sleep(.02)
+        self.assertFalse(txring.exists(), "쓰기가 정말 멈춰 있어야 한다")
+        flag.unlink()
+        # 밀린 동안의 마지막 상태가 남는다.
+        self.until(lambda: "last_wr=0," in probe.read_text() and txring.read_text().count("\n") == 3)
+        self.assertRegex(txring.read_text().splitlines()[-1], r"^v=1 seq=3 role=2 op=23 target=0 ")
+        self.assertEqual(self.req(cp)[0], 0)
+        log.seek(0)
+        stages = re.findall(rb"stage=(\w+)", log.read())
+        self.assertEqual(stages, [b"waiting", b"hello"], "도우미 연결이 한 번도 끊기지 않아야 한다")
+
+    def test_the_last_state_survives_a_stop_and_a_kill_during_a_stalled_write(self):
+        flag = self.slow_disk()
+        self.addCleanup(flag.unlink, missing_ok=True)
+        txring, status = self.ctrl / "d_climate.txring", self.ctrl / "d_climate.bridge"
+
+        def start():
+            self.launch()
+            bridge, _ = self.bridge()
+            cp = self.client(2)
+            self.state(cp, lambda w: w[23] & 0x100 and w[3] == 0)
+            return bridge, cp
+
+        def tap_and_stall(cp, shown, goal):
+            flag.touch()
+            self.tap_seat(cp, shown, goal)
+            # 확인이 끝나 기록을 맡길 때까지는 BUSY다. 화면 값이 다른 요청이라 차량에는 쓰지 않는다.
+            self.until(lambda: self.req(cp, 23, shown << 8 | goal)[0] != 4)
+            self.until(lambda: any(self.ctrl.glob("d_climate.*.tmp")))
+
+        _, cp = start()
+        self.tap_seat(cp, 0, 1)
+        self.until(lambda: txring.is_file() and self.cache.is_file() and "stage=hello" in status.read_text())
+        first = txring.read_bytes()
+        tap_and_stall(cp, 1, 2)
+        self.daemon.terminate()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.daemon.wait(timeout=.5)
+        self.assertEqual(txring.read_bytes(), first)
+        flag.unlink()
+        self.assertEqual(self.daemon.wait(timeout=DISK_LIMIT), 0)
+        self.assertEqual(txring.read_bytes().count(b"\n"), 2)
+        self.assertIn("stage=off", status.read_text())
+        # 쓰는 도중에 강제로 끝나면 앞 내용이 그대로 남고, 다시 시작하면 새 기록을 쓴다.
+        bridge, cp = start()
+        tap_and_stall(cp, 0, 2)
+        self.assertEqual(sum(c[3] for c in bridge.calls), 1)
+        # 쓰는 스레드가 멈춰 있으므로 이제 어떤 파일도 바뀌지 않는다.
+        before, saved = txring.read_bytes(), self.cache.read_bytes()
+        self.assertEqual(before.count(b"\n"), 2)
+        self.assertTrue(saved.startswith(b"v=2\n") and saved.endswith(b"\n"), saved)
+        tracer = self.daemon.pid
+        os.kill(int(Path(f"/proc/{tracer}/task/{tracer}/children").read_text()), signal.SIGKILL)
+        self.assertNotEqual(self.daemon.wait(timeout=DISK_LIMIT), 0)
+        self.daemon.returncode = 0  # 강제로 끝낸 것은 이 시험이다.
+        flag.unlink()
+        self.assertEqual((txring.read_bytes(), self.cache.read_bytes()), (before, saved))
+        _, cp = start()
+        self.tap_seat(cp, 0, 3)
+        self.until(lambda: txring.read_bytes().count(b"\n") == 1)
+        self.assertRegex(txring.read_text(), r"^v=1 seq=1 role=2 op=23 target=0 ")
 
     def test_auto_toggle_for_aa_fan_and_cp_confirms_against_word_10(self):
         self.launch()
@@ -1294,7 +1431,8 @@ echo "$status"
         # cp에 구독 중인 Evt를 비우기 위해 비구독 CP 세션을 사용한다.
         cp_cmd = self.client(2)
         why_cp, rep_cp = self.req(cp_cmd, 27, (4 << 8) | 2)
-        self.assertEqual((why_cp, rep_cp[0], rep_cp[13]), (0, 1, 2))
+        # 답의 값은 쓴 목표가 아니라 차량이 마지막으로 보고한 값이다.
+        self.assertEqual((why_cp, rep_cp[0], rep_cp[13]), (0, 1, 4))
         self.assertEqual([(c[2], c[4]) for c in bridge.calls[before:] if c[3]], [(0x0104, (6, 2, 0))])
         issued = next(c[0] for c in bridge.calls[before:] if c[3])
 
@@ -1305,7 +1443,7 @@ echo "$status"
         self.assertEqual(words[17] & ((1 << 15) | (1 << 27)), 1 << 27)
         before = len(bridge.calls)
         why_aa2, rep_aa2 = self.req(aa, 27, (2 << 8) | 3)
-        self.assertEqual((why_aa2, rep_aa2[0], rep_aa2[13]), (0, 1, 3))
+        self.assertEqual((why_aa2, rep_aa2[0], rep_aa2[13]), (0, 1, 2))
         self.assertEqual([(c[2], c[4]) for c in bridge.calls[before:] if c[3]], [(0x0104, (6, 3, 0))])
         issued = next(c[0] for c in bridge.calls[before:] if c[3])
         self.state(aa, lambda w: w[10] == 1 and w[13] == 3
@@ -1314,7 +1452,7 @@ echo "$status"
 
         before = len(bridge.calls)
         why_cp2, rep_cp2 = self.req(cp_cmd, 27, (3 << 8) | 2)
-        self.assertEqual((why_cp2, rep_cp2[0], rep_cp2[13]), (0, 1, 2))
+        self.assertEqual((why_cp2, rep_cp2[0], rep_cp2[13]), (0, 1, 3))
         self.assertEqual([(c[2], c[4]) for c in bridge.calls[before:] if c[3]], [(0x0104, (6, 2, 0))])
 
 

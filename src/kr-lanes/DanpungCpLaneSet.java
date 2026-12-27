@@ -16,7 +16,6 @@ public final class DanpungCpLaneSet {
     static final int MAX_LANES = 8, MAX_ANGLES = 3, MAX_BLOB = 4096, MAX_ITEMS = 64, MAX_SETS = 8;
     static final int TYPE_BYTES = 11;
      
-    static final long STEP_WAIT_MS = 1000L;
     /** Stage 10 act=. */
     static final int ACT_HOLD = 0, ACT_APPLY = 1, ACT_SEND = 2, ACT_CLEAR = 3, ACT_END = 4, ACT_SESSION = 5,
             ACT_REJECT = 6, ACT_OFF = 7, ACT_LATE = 8, ACT_SKIP = 9, ACT_NOCLUSTER = 10;
@@ -29,27 +28,18 @@ public final class DanpungCpLaneSet {
     /** recv= values besides an index: no id 1 item, or an id 1 item that is not a 1/2/4-byte unsigned value. */
     static final int RECV_NONE = -1, RECV_BAD = 65536;
     private static final int FAILED = Integer.MIN_VALUE;
-    private static int z0;
 
-    // Route state from 0x5201; -1 = not read since the last session start.
-    private static int state = -1, cur = -1, total = -1, shown = -1;
-    private static boolean seen, dirty;
-    
-    private static int step = -1;
-    private static long stepAt;
-    private static boolean stepDue;
-    // Stored sets. index >= 0 bound index, -1 waiting for the next 0x5201; temp = arrived without an index.
-    // dirty: route() must act on the next 0x5201 even when nothing in it changed (a set for cur, or a set to bind).
-    private static final boolean[] used = new boolean[MAX_SETS], temp = new boolean[MAX_SETS];
-    private static final int[] index = new int[MAX_SETS], gens = new int[MAX_SETS], count = new int[MAX_SETS];
-    
-    // 슬롯 세대의 첫 표시에서 한 번 결정한다. 0 역시 래치한 결과다.
-    private static final int[] hints = new int[MAX_SETS];
-    private static DanpungCpTurn.LaneHint currentHint;
-    private static final long[] active = new long[MAX_SETS];
+    // The first ten words carry one request and its result. Rust owns
+    // index binding, step deadlines and the eight sets' generations.
+    // Raw arrow rows and Android object identities remain under this lock.
+    private static final int STORE = 73, ROUTE = 74, SHOWN = 75, RECEIPT = 76, FINISH = 77, HINT = 78;
+    // The first state word is the initialization marker. An empty session
+    // must not trigger a native load just to inspect or discard nothing.
+    private static final int INITIALIZED = 10;
+    private static final int[] sets = new int[96];
     private static final int[][] rows = new int[MAX_SETS][4 * MAX_LANES];
-    // generation: last stored set; displayed: generation on the cluster (0 none); routeGen: generation at the last 0x5201.
-    private static int generation, displayed, routeGen, routeEpoch;
+    private static DanpungCpTurn.LaneHint currentHint;
+    private static int routeEpoch;
     // Pending physical blank frame (ACT_CLEAR / ACT_END) scoped to owner and routeEpoch until sendLane confirms delivery.
     private static int pendingBlankAct, pendingBlankBound = -1, pendingBlankGen;
     private static boolean pendingBlankLogicalCleared;
@@ -59,8 +49,6 @@ public final class DanpungCpLaneSet {
     private static WeakReference<Object> clusterHasLanesOwner;
     // Tracks whether DanpungGuide.CP logical lane state was already cleared while a physical blank remains owed.
     private static boolean guideLogicalCleared;
-    // Generation committed by ACT_APPLY so applyAborted() rolls back only an aborted apply.
-    private static int appliedGen;
     // Last observed route owner u so collect() can check u.Ak != null before taking ACT_APPLY.
     private static boolean hasOwner;
     private static WeakReference<Object> lastOwner;
@@ -126,16 +114,14 @@ public final class DanpungCpLaneSet {
 
     /** Host and DEX tests: forget everything. */
     static synchronized void resetForTest() {
-        clearStore();
+        java.util.Arrays.fill(sets, 0);
+        currentHint = null;
         clearPendingBlank();
         clearClusterLanes();
         guideLogicalCleared = false;
-        appliedGen = 0;
         hasOwner = false;
         lastOwner = null;
-        state = -1; cur = -1; total = -1; shown = -1;
-        seen = false; dirty = false; displayed = 0; generation = 0; routeGen = 0; routeEpoch = 0;
-        step = -1; stepAt = 0; stepDue = false;
+        routeEpoch = 0;
         enabledValid = false;
         ownerClass = null; ownerCluster = null;
     }
@@ -160,15 +146,12 @@ public final class DanpungCpLaneSet {
         }
     }
 
-    private static int u16(byte[] b, int at) {
-        return ((b[at] & 255) << 8) | (b[at + 1] & 255);
-    }
-
-    /** Big-endian value of width 1, 2 or 4; signed sign-extends by the width. */
-    static int value(byte[] b, int at, int width, boolean signed) {
-        if (width == 1) return signed ? b[at] : b[at] & 255;
-        if (width == 2) return signed ? (short) u16(b, at) : u16(b, at);
-        return ((b[at] & 255) << 24) | ((b[at + 1] & 255) << 16) | ((b[at + 2] & 255) << 8) | (b[at + 3] & 255);
+    // Top-level LaneGuidanceIndex. The inner TLV rows are decoded only by DLanes.
+    private static int guidanceIndex(byte[] bytes) {
+        if (bytes == null || bytes.length != 1 && bytes.length != 2 && bytes.length != 4) return RECV_BAD;
+        int value = 0;
+        for (byte b : bytes) value = (value << 8) | (b & 255);
+        return value >= 0 && value <= 65535 ? value : RECV_BAD;
     }
 
     private static void unknown(int[] info, int itemId, int length) {
@@ -178,68 +161,11 @@ public final class DanpungCpLaneSet {
         }
     }
 
-    private static int[] head(int[] values, int n) {
-        if (n == 0) return null;
-        int[] out = new int[n];
-        System.arraycopy(values, 0, out, 0, n);
-        return out;
-    }
-
-    /**
-     * One lane blob: inner big-endian TLVs (u16 length including the 4-byte header, u16 id). Ids 0 position
-     * (at most once, value unused), 1 status (unsigned, once), 2 angle and 3 highlight angle (signed by width,
-     * each at most three). Widths 1, 2, 4; unknown ids are counted, not read. Returns a WHY code or 0 and writes
-     * the four cpLane words at data[4 * lane].
-     */
-    static int lane(byte[] blob, int[] data, int lane, int[] info) {
-        int p = 0, status = -1, positions = 0, position = -1, na = 0, nh = 0;
-        int[] angles = new int[MAX_ANGLES], highlights = new int[MAX_ANGLES];
-        while (p < blob.length) {
-            if (blob.length - p < 4) return WHY_TRAILING;
-            int length = u16(blob, p), inner = u16(blob, p + 2);
-            if (length < 4) return WHY_SHORT;
-            if (length > blob.length - p) return WHY_OVERRUN;
-            int at = p + 4, width = length - 4;
-            p += length;
-            if (inner > 3) { unknown(info, inner, length); continue; }
-            if (width != 1 && width != 2 && width != 4) return WHY_WIDTH;
-            info[I_WID] |= width;
-            switch (inner) {
-                case 0:
-                    if (++positions > 1) return WHY_POSITION;
-                    position = value(blob, at, width, false); // stage 11 only, never a decision
-                    break;
-                case 1:
-                    if (status != -1) return WHY_DUPLICATE;
-                    status = value(blob, at, width, false);
-                    if (status < 0) status = ((z0 - 1) >>> 1);
-                    break;
-                case 2:
-                    if (na == MAX_ANGLES) return WHY_ANGLES;
-                    angles[na++] = value(blob, at, width, true);
-                    break;
-                default:
-                    if (nh == MAX_ANGLES) return WHY_ANGLES;
-                    highlights[nh++] = value(blob, at, width, true);
-                    break;
-            }
-        }
-        int[] row = na + nh == 0 ? null : DanpungLane.cpLane(new int[] {1, 0, 0, 0}, head(angles, na), head(highlights, nh), status);
-        boolean valid = row != null && row.length >= 4 && (row[0] & DanpungLane.CP_INFO) != 0 && (row[0] & DanpungLane.CP_INVALID) == 0;
-        
-        DanpungCpInput.laneRaw(lane, status, position, angles, 0, na, highlights, 0, nh, valid);
-        if (na + nh == 0) return WHY_NOARROW;
-        if (!valid) return WHY_INVALID;
-        System.arraycopy(row, 0, data, 4 * lane, 4);
-        DanpungCpInput.lane(lane, status, na, nh);
-        return 0;
-    }
-
     // Rust returns a full row, stage-11 values and per-blob observations.
     // Only a completed row enters the private frame. A rejected message is
     // never stored, even if an earlier lane was valid.
     private static int readLane(byte[] blob, int[] data, int lane, int[] info, int[] scratch) {
-        if (scratch == null) return lane(blob, data, lane, info);
+        if (scratch == null) return WHY_READ;
         int why = DLanesBridge.cpLaneRecord(blob, scratch);
         if (why < 0) return WHY_READ;
         if (scratch[14] > 0) {
@@ -287,9 +213,7 @@ public final class DanpungCpLaneSet {
                 if (top == 1) {
                     if (indexed) return WHY_DUPLICATE;
                     indexed = true;
-                    int w = blob == null ? 0 : blob.length;
-                    int v = w == 1 || w == 2 || w == 4 ? value(blob, 0, w, false) : -1;
-                    info[I_RECV] = v >= 0 && v <= 65535 ? v : RECV_BAD;
+                    info[I_RECV] = guidanceIndex(blob);
                     continue;
                 }
                 if (!blobType) return WHY_TYPE;
@@ -307,48 +231,33 @@ public final class DanpungCpLaneSet {
         }
     }
 
-    private static void clearStore() {
-        currentHint = null;
-        for (int k = 0; k < MAX_SETS; k++) {
-            used[k] = false; temp[k] = false; index[k] = -1; count[k] = 0; gens[k] = 0; active[k] = 0;
+    private static int exchange(int op, long now, int tag) {
+        if (sets[INITIALIZED] == 0 && op != STORE && op != ROUTE) return 0;
+        int action = DLanesBridge.guidance(op, sets, now, tag);
+        if (action < 0) {
+            // No stored layout may reappear on a later re-enable.
+            java.util.Arrays.fill(sets, 0);
+            currentHint = null;
         }
+        return action;
     }
 
-    private static void drop(int k) {
-        used[k] = false; temp[k] = false; index[k] = -1; count[k] = 0;
+    private static void writeHint(DanpungCpTurn.LaneHint candidate) {
+        boolean valid = candidate != null && candidate == currentHint;
+        sets[5] = valid ? candidate.linked : -1;
+        sets[6] = valid ? candidate.arrow : 0;
     }
 
-    private static int stored() {
-        int n = 0;
-        for (int k = 0; k < MAX_SETS; k++) if (used[k]) n++;
-        return n;
-    }
-
-    private static int slotFor(int wanted) {
-        for (int k = 0; k < MAX_SETS; k++) if (used[k] && index[k] == wanted) return k;
-        return -1;
-    }
-
-    private static int freeSlot() {
-        for (int k = 0; k < MAX_SETS; k++) if (!used[k]) return k;
-        return -1;
-    }
-
-    /** Numeric stage-10 line, log switch only. */
     private static void summary(int recv, int bound, int lanes, int act, int why, int[] info) {
         try {
             if (!DanpungLog.metrics()) return;
-            DanpungCpInput.emit(10, " recv=" + recv + " bound=" + bound + " cur=" + cur + " stored=" + stored()
+            DanpungCpInput.emit(10, " recv=" + recv + " bound=" + bound + " cur=" + sets[6] + " stored=" + sets[7]
                     + " lanes=" + lanes + " act=" + act + " why=" + why
                     + " unk=" + (info == null ? 0 : Math.min(info[I_UNK], 65535))
                     + " uid=" + (info == null ? -1 : info[I_UID])
                     + " ulen=" + (info == null ? -1 : info[I_ULEN])
                     + " wid=" + (info == null ? 0 : info[I_WID]));
         } catch (Throwable ignored) { }
-    }
-
-    private static boolean displayable() {
-        return seen && state != 0 && shown == 1 && cur >= 0;
     }
 
     /**
@@ -395,10 +304,7 @@ public final class DanpungCpLaneSet {
     public static void applyAborted() {
         Object owner = null;
         synchronized (DanpungCpLaneSet.class) {
-            if (appliedGen != 0 && displayed == appliedGen) {
-                displayed = 0;
-                dirty = true;
-                appliedGen = 0;
+            if (exchange(RECEIPT, ACT_APPLY, 0) == 1) {
                 clearClusterLanes();
                 owner = lastOwner == null ? null : lastOwner.get();
             }
@@ -410,76 +316,35 @@ public final class DanpungCpLaneSet {
 
     private static synchronized int store(int why, int[] data, int[] info, int[] status, int[] arrow0, int[] arrow1, int[] arrow2, boolean canApply, DanpungCpTurn.LaneHint hint) {
         int recv = info[I_RECV], lanes = info[I_LANES];
-        if (why != 0) {
-            summary(recv, -1, 0, ACT_REJECT, why, info);
-            
-            // index is stale now, whether it is shown (recv == cur) or prefetched (recv > cur): forget it. Only for
-            // the current index does the next 0x5201 clear the strip (decide: ACT_CLEAR); the shown set of another
-            // index stays (CP-7). Every unbound set is older than this reject and would bind to cur, so a reject
-            // for cur drops those too. A reject whose index was not read (recv -1 or 65536) changes nothing.
-            if (recv >= 0 && recv <= 65535) {
-                int slot = slotFor(recv);
-                if (slot >= 0) drop(slot);
-                if (recv == cur) {
-                    for (int k = 0; k < MAX_SETS; k++) if (used[k] && index[k] < 0) drop(k);
-                    dirty = true;
-                }
-            }
+        sets[0] = recv;
+        sets[1] = lanes;
+        sets[2] = why;
+        sets[3] = canApply && lanes > 0 && status != null && arrow0 != null && arrow1 != null && arrow2 != null
+                && status.length >= lanes && arrow0.length >= lanes && arrow1.length >= lanes && arrow2.length >= lanes ? 1 : 0;
+        writeHint(hint);
+        int action = exchange(STORE, SystemClock.elapsedRealtime(), 0);
+        if (action < 0) return -1;
+        if (action == ACT_REJECT || action == ACT_LATE) {
+            summary(recv, -1, why == 0 ? lanes : 0, action, sets[8], info);
             return -1;
         }
-        int bound = recv >= 0 && recv <= 65535 ? recv : -1;
-        // A set for an index the active route has passed is never stored (it could only be an old maneuver's).
-        if (bound >= 0 && seen && state != 0 && cur >= 0 && bound < cur) {
-            summary(recv, -1, lanes, ACT_LATE, 0, info);
-            return -1;
-        }
-        int slot = slotFor(bound);
-        if (slot < 0) slot = freeSlot();
-        if (slot < 0) {
-            summary(recv, -1, lanes, ACT_REJECT, WHY_FULL, info);
-            return -1;
-        }
-        used[slot] = true;
-        temp[slot] = bound < 0;
-        index[slot] = bound;
-        count[slot] = lanes;
-        active[slot] = SystemClock.elapsedRealtime();
-        System.arraycopy(data, 0, rows[slot], 0, 4 * MAX_LANES);
-        generation = generation >= 0x3fffffff ? 1 : generation + 1;
-        gens[slot] = generation;
-        hints[slot] = -1;
-        boolean current = bound >= 0 && bound == cur;
-        if (canApply && current && displayable() && lanes > 0 && status != null && arrow0 != null && arrow1 != null && arrow2 != null
-                && status.length >= lanes && arrow0.length >= lanes && arrow1.length >= lanes && arrow2.length >= lanes) {
+        System.arraycopy(data, 0, rows[sets[0]], 0, 4 * MAX_LANES);
+        if (action == ACT_APPLY) {
             for (int k = 0; k < lanes; k++) {
                 status[k] = data[4 * k]; arrow0[k] = data[4 * k + 1]; arrow1[k] = data[4 * k + 2]; arrow2[k] = data[4 * k + 3];
             }
-            status[0] |= latchHint(slot, hint) << DanpungLane.CP_HINT_SHIFT;
+            status[0] |= sets[4] << DanpungLane.CP_HINT_SHIFT;
             clearPendingBlank();
             markClusterLanes(lastOwner == null ? null : lastOwner.get());
             guideLogicalCleared = false;
-            displayed = generation;
-            appliedGen = generation;
-            dirty = false;
-            summary(recv, bound, lanes, ACT_APPLY, 0, info);
-            return lanes;
         }
-        // An unindexed set binds to the index of the very next 0x5201, also one that changes only the distance.
-        if (current || bound < 0) dirty = true;
-        summary(recv, bound, lanes, ACT_HOLD, 0, info);
-        return -1;
+        summary(recv, sets[1], lanes, action, 0, info);
+        return action == ACT_APPLY ? lanes : -1;
     }
 
     static int boundHint(int bound, int linked, boolean hasItem10, int arrow) {
-        return hasItem10 && bound >= 0 && bound == linked && arrow >= 1 && arrow <= 8 ? arrow : 0;
-    }
-
-    private static int latchHint(int slot, DanpungCpTurn.LaneHint hint) {
-        if (hints[slot] < 0) {
-            hints[slot] = hint == null || hint != currentHint ? 0
-                    : boundHint(index[slot], hint.linked, true, hint.arrow);
-        }
-        return hints[slot];
+        int result = DLanesBridge.guidance(HINT, new int[] {bound, linked, hasItem10 ? arrow : 0}, 0, 0);
+        return result > 0 ? result : 0;
     }
 
     private static boolean integerType(int t) {
@@ -495,23 +360,6 @@ public final class DanpungCpLaneSet {
         } catch (Throwable t) {
             return FAILED;
         }
-    }
-
-    // 순정 v.DV는 item 12 누락 시에도 0이므로 실제 수신을 독립 확인한다.
-    static int maneuverLink(Object message) {
-        try {
-            Object group = DanpungCpRoute.call(message, "getItemGroup");
-            int n = DanpungCpRoute.number(group, "getItemCnt"), link = -1;
-            if (n < 1 || n > 256) return -1;
-            for (int i = 0; i < n; i++) {
-                Object entry = DanpungCpRoute.item(group, i);
-                if (entry == null || DanpungCpRoute.number(entry, "getItemId") != 12) continue;
-                if (link >= 0) return -1;
-                link = scalar(entry, 65535);
-                if (link < 0) return -1;
-            }
-            return link;
-        } catch (Throwable ignored) { return -1; }
     }
 
     private static int listHead(Object entry, int maximum) {
@@ -586,15 +434,15 @@ public final class DanpungCpLaneSet {
     }
 
     static synchronized int[] shownSet() {
-        if (!enabled() || displayed == 0 || !displayable()) return null;
-        int slot = slotFor(cur);
-        if (slot < 0 || gens[slot] != displayed || count[slot] <= 0) return null;
-        if (stepDue && stepAt - active[slot] > STEP_WAIT_MS) return new int[] {-1, index[slot]};
-        int n = Math.min(count[slot], MAX_LANES);
+        if (!enabled()) return null;
+        int action = exchange(SHOWN, 0, 0);
+        if (action == 2) return new int[] {-1, sets[1]};
+        if (action != 1) return null;
+        int n = sets[2];
         int[] out = new int[2 + 4 * n];
         out[0] = n;
-        out[1] = index[slot];
-        System.arraycopy(rows[slot], 0, out, 2, 4 * n);
+        out[1] = sets[1];
+        System.arraycopy(rows[sets[0]], 0, out, 2, 4 * n);
         return out;
     }
 
@@ -630,113 +478,43 @@ public final class DanpungCpLaneSet {
         }
         if (pendingBlankAct != 0 && !pendingBlankMatches(owner)) clearPendingBlank();
         if (clusterHasLanes && !clusterHasLanesFor(owner)) clearClusterLanes();
-        int newState = fields[0] == FAILED ? state : fields[0];
-        int newCur = fields[1] == FAILED ? cur : fields[1];
-        int newTotal = fields[2] == FAILED ? total : fields[2];
-        int newShown = fields[3] == FAILED ? shown : fields[3];
-        int newStep = fields.length > 4 && fields[4] != FAILED ? fields[4] : step;
-        boolean changed = !seen || newState != state || newCur != cur || newTotal != total || newShown != shown;
-        
-        if (step >= 0 && newStep >= 0 && newStep != step) { stepAt = now; stepDue = true; }
-        step = newStep;
-        boolean due = stepDue && (now - stepAt >= STEP_WAIT_MS || now < stepAt);
-        int before = routeGen;
-        routeGen = generation;
-        if (!changed && !dirty && !due) {
-            return pendingBlankMatches(owner) ? blankPlan(pendingBlankAct, pendingBlankGen, pendingBlankBound) : null;
-        }
-        boolean moved = newCur != cur, shrunk = newTotal != total && newTotal >= 0;
-        boolean stepMoved = seen && moved;
-        // The index went back (reroute or new route): only a set received since the previous 0x5201 can belong to it.
-        boolean back = seen && state != 0 && cur >= 0 && newCur >= 0 && newCur < cur;
-        boolean restarted = seen && state == 0 && newState != 0;
-        seen = true; dirty = false;
-        state = newState; cur = newCur; total = newTotal; shown = newShown;
-        if (stepMoved || back || restarted || state == 0) {
-            DanpungGuide.cpDistanceInvalidate(owner == null ? null : cluster(owner));
-        }
-        if (state == 0) {
-            boolean had = displayed != 0 || pendingBlankMatches(owner) || clusterHasLanesFor(owner);
-            boolean wasCleared = (pendingBlankMatches(owner) && pendingBlankLogicalCleared) || guideLogicalCleared;
-            clearStore();
-            displayed = 0;
-            appliedGen = 0;
+        boolean pending = pendingBlankMatches(owner);
+        boolean occupied = clusterHasLanesFor(owner);
+        boolean wasCleared = (pending && pendingBlankLogicalCleared) || guideLogicalCleared;
+        System.arraycopy(fields, 0, sets, 0, 4);
+        sets[4] = fields.length > 4 ? fields[4] : FAILED;
+        writeHint(hint);
+        sets[7] = (pending ? 1 : 0) | (occupied ? 2 : 0);
+        int action = exchange(ROUTE, now, 0);
+        if (action < 0) return null;
+        if ((sets[9] & 1) != 0) DanpungGuide.cpDistanceInvalidate(owner == null ? null : cluster(owner));
+        if ((sets[9] & 2) != 0) {
             routeEpoch++;
             clearPendingBlank();
-            if (!had) return null;
-            armPendingBlank(owner, ACT_END, -1);
-            pendingBlankLogicalCleared = wasCleared;
-            return blankPlan(ACT_END, routeEpoch, -1);
-        }
-        if (restarted || back) {
-            // Downgrade any owed ACT_END to ACT_CLEAR so a newly started Route B never runs cpClearBegin/end(),
-            // and keep any owed blank re-armed across routeEpoch++ for newCur < cur reroutes.
-            boolean owedBlank = pendingBlankMatches(owner) || clusterHasLanesFor(owner);
-            boolean wasCleared = (pendingBlankMatches(owner) && pendingBlankLogicalCleared) || guideLogicalCleared;
-            routeEpoch++;
-            clearPendingBlank();
-            if (owedBlank) {
+            if ((sets[9] & 4) != 0) currentHint = null;
+            if (pending || occupied) {
                 armPendingBlank(owner, ACT_CLEAR, -1);
                 pendingBlankLogicalCleared = wasCleared;
             }
         }
-        for (int k = 0; k < MAX_SETS; k++) {
-            if (!used[k] || index[k] < 0) continue;
-            if ((moved && (index[k] < cur || temp[k])) || (shrunk && index[k] >= total) || (back && gens[k] <= before)) {
-                used[k] = false; temp[k] = false; index[k] = -1; count[k] = 0;
-            }
-        }
-        if (due) {
-            
-            stepDue = false;
-            for (int k = 0; k < MAX_SETS; k++) {
-                if (used[k] && (index[k] < 0 || index[k] == cur) && stepAt - active[k] > STEP_WAIT_MS) drop(k);
-            }
-        }
-        if (cur >= 0) {
-            for (int k = 0; k < MAX_SETS; k++) {
-                if (!used[k] || index[k] >= 0) continue;
-                // One set per index: the newer of the bound set and an indexed set for cur stays.
-                int other = slotFor(cur);
-                if (other >= 0 && gens[other] > gens[k]) { used[k] = false; temp[k] = false; count[k] = 0; continue; }
-                if (other >= 0) { used[other] = false; temp[other] = false; index[other] = -1; count[other] = 0; }
-                index[k] = cur;
-            }
-        }
-        int slot = displayable() ? slotFor(cur) : -1;
-        if (slot >= 0 && count[slot] > 0) {
-            if (gens[slot] == displayed) return null;
-            // pendingBlank stays armed until perform() confirms physical delivery of ACT_SEND.
-            displayed = gens[slot];
-            appliedGen = 0;
-            active[slot] = now;
+        if (action == ACT_SEND) {
             int[] plan = new int[4 + 4 * MAX_LANES];
-            plan[0] = ACT_SEND; plan[1] = gens[slot]; plan[2] = count[slot]; plan[3] = index[slot];
-            System.arraycopy(rows[slot], 0, plan, 4, 4 * MAX_LANES);
-            plan[4] |= latchHint(slot, hint) << DanpungLane.CP_HINT_SHIFT;
+            plan[0] = ACT_SEND; plan[1] = sets[3]; plan[2] = sets[2]; plan[3] = sets[1];
+            System.arraycopy(rows[sets[0]], 0, plan, 4, 4 * MAX_LANES);
+            plan[4] |= sets[4] << DanpungLane.CP_HINT_SHIFT;
             return plan;
         }
-        if (displayed == 0) {
-            if (pendingBlankMatches(owner)) {
-                return blankPlan(pendingBlankAct, pendingBlankGen, pendingBlankBound);
-            }
-            if (clusterHasLanesFor(owner)) {
-                int bound = slot >= 0 ? index[slot] : -1;
-                armPendingBlank(owner, ACT_CLEAR, bound);
-                pendingBlankLogicalCleared = guideLogicalCleared;
-                return blankPlan(ACT_CLEAR, routeEpoch, bound);
-            }
-            return null;
+        if (action == ACT_SKIP && pendingBlankMatches(owner))
+            return blankPlan(pendingBlankAct, pendingBlankGen, pendingBlankBound);
+        if (action == ACT_END || action == ACT_CLEAR) {
+            int bound = action == ACT_END ? -1 : sets[1];
+            armPendingBlank(owner, action, bound);
+            pendingBlankLogicalCleared = action == ACT_END ? wasCleared : guideLogicalCleared;
+            return blankPlan(action, routeEpoch, bound);
         }
-        displayed = 0;
-        appliedGen = 0;
-        int bound = slot >= 0 ? index[slot] : -1;
-        armPendingBlank(owner, ACT_CLEAR, bound);
-        pendingBlankLogicalCleared = guideLogicalCleared;
-        return blankPlan(ACT_CLEAR, routeEpoch, bound);
+        return null;
     }
 
-    /** The stock applyLanes frame layout: [0]=0xF1, [1]=n, [3+k]=status low byte, [19+3k+j]=arrow low byte. */
     static byte[] frame(int lanes, int[] status, int[] arrow0, int[] arrow1, int[] arrow2) {
         byte[] f = new byte[0x51];
         f[0] = (byte) 0xf1;
@@ -758,7 +536,7 @@ public final class DanpungCpLaneSet {
         if (cluster == null) {
             synchronized (DanpungCpLaneSet.class) {
                 // Not shown: the next 0x5201 tries again even when nothing in it changed.
-                if (act == ACT_SEND && displayed == tag) { displayed = 0; dirty = true; }
+                if (act == ACT_SEND) exchange(RECEIPT, ACT_SEND, tag);
                 if ((act == ACT_CLEAR || act == ACT_END) && pendingBlankAct == act && pendingBlankGen == tag) {
                     pendingBlankLogicalCleared = true;
                     guideLogicalCleared = true;
@@ -839,13 +617,9 @@ public final class DanpungCpLaneSet {
                     clearPendingBlank();
                     markClusterLanes(owner);
                     guideLogicalCleared = false;
-                    appliedGen = 0;
                 } else {
                     if (gated != null) guideLogicalCleared = true;
-                    if (displayed == tag) {
-                        displayed = 0;
-                        dirty = true;
-                    }
+                    exchange(RECEIPT, ACT_SEND, tag);
                 }
             }
         } else if (act == ACT_CLEAR) {
@@ -873,17 +647,14 @@ public final class DanpungCpLaneSet {
         DLanesBridge.sessionEnd();
         try {
             synchronized (DanpungCpLaneSet.class) {
-                boolean had = displayed != 0 || stored() > 0 || seen || pendingBlankAct != 0 || clusterHasLanes;
-                clearStore();
+                boolean had = exchange(FINISH, 0, 0) == 1 || pendingBlankAct != 0 || clusterHasLanes;
+                currentHint = null;
                 clearPendingBlank();
                 clearClusterLanes();
                 guideLogicalCleared = false;
-                appliedGen = 0;
                 hasOwner = false;
                 lastOwner = null;
-                state = -1; cur = -1; total = -1; shown = -1;
-                seen = false; dirty = false; displayed = 0; routeGen = generation; routeEpoch++;
-                step = -1; stepDue = false;
+                routeEpoch++;
                 if (had) summary(RECV_NONE, -1, 0, ACT_SESSION, 0, null);
             }
         } catch (Throwable ignored) { }

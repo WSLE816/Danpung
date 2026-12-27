@@ -17,8 +17,6 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.nio.ByteOrder;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -36,7 +34,6 @@ import kr.danpung.dnative.DCarPlayBridge;
  */
 final class VsChannel extends Thread {
     static final int PORT = 7130;
-    static final int AIRPLAY_PORT = 7000;
     static final int HEADER = 32;
     static final int MAX_PACKAGE = 4 * 1024 * 1024;
     static final int MAX_FRAME_PAYLOAD = 0x4000;
@@ -252,8 +249,10 @@ final class VsChannel extends Thread {
         for (VehicleState.Out a : answers) {
             VsChannel to = lanes[a.lane], other = lanes[1 - a.lane];
             int sentLane = -1;
+            if (a.mediaLevel >= 0) session.levelSending();
             if (to != null && to.send(session, a.message)) sentLane = to.lane;
             else if (other != null && other.send(session, a.message)) sentLane = other.lane;
+            if (a.mediaLevel >= 0) session.levelSent(a.mediaLevel, sentLane >= 0);
             if (a.mediaVolume) session.mediaDelivered(sentLane);
             if (a.viewClick >= 0 && session.demo != null) {
                 // No fallback lane, failed response or later unrelated notification can launch an Activity.
@@ -1022,9 +1021,7 @@ final class VsChannel extends Thread {
     }
 
     static void pinSessionPeer(int gen, InetAddress peer) {
-        if (peer == null) return;
-        byte[] norm = normalizeIpBytes(peer.getAddress());
-        if (norm == null || isUnspecifiedOrLoopback(norm) || !isPrivateOrLinkLocalNormalized(norm)) return;
+        if (addressKind(peer) != 2) return;
         synchronized (PEER_LOCK) {
             if (gen == sessionGen) {
                 sessionPeer = peer;
@@ -1049,203 +1046,71 @@ final class VsChannel extends Thread {
         return sock != null && acceptFrom(sock.getInetAddress());
     }
 
-    static boolean acceptFrom(InetAddress addr) {
-        if (addr == null) return false;
-        byte[] actual = normalizeIpBytes(addr.getAddress());
-        if (actual == null) return false;
-        if (isLoopbackNormalized(actual)) return true;
-        if (!isPrivateOrLinkLocalNormalized(actual)) return false;
+    /** Rust returns a classification or an address match. No peer table is retained. */
+    private static int bytes(InetAddress source, int[] dest, int offset) {
+        if (source == null) return 0;
+        byte[] raw = source.getAddress();
+        if (raw.length != 4 && raw.length != 16) return 0;
+        for (int i = 0; i < raw.length; i++) dest[offset + i] = raw[i] & 255;
+        return raw.length;
+    }
 
-        List<byte[]> expected = new ArrayList<byte[]>(4);
-        InetAddress pinned = pinnedAirPlayPeer;
-        if (pinned != null) {
-            addNormalizedIp(expected, pinned.getAddress());
+    private static int addressKind(InetAddress source) {
+        int[] io = new int[16];
+        return DCarPlayBridge.vehicle(30, bytes(source, io, 0), 0, 0, io, 0, 0);
+    }
+
+    static boolean acceptFrom(InetAddress addr) {
+        int[] io = new int[16 + 256];
+        int length = bytes(addr, io, 0);
+        int kind = DCarPlayBridge.vehicle(30, length, 0, 0, io, 0, 0);
+        if (kind != 2) return kind == 1;
+        int facts = expected(length, io, pinnedAirPlayPeer);
+        File proc = procNetDir;
+        if (proc != null) {
+            facts |= observations(new File(proc, "tcp"), 1, length, io);
+            facts |= observations(new File(proc, "tcp6"), 4, length, io);
         }
-        readProcAirPlayPeers(procNetDir, expected);
+        InetAddress owner;
         synchronized (PEER_LOCK) {
-            if (sessionPeer != null && sessionPeerGen == sessionGen) {
-                addNormalizedIp(expected, sessionPeer.getAddress());
-            }
+            owner = sessionPeerGen == sessionGen ? sessionPeer : null;
         }
-        if (expected.isEmpty()) return true;
-        for (int i = 0; i < expected.size(); i++) {
-            if (Arrays.equals(actual, expected.get(i))) return true;
-        }
-        return false;
+        facts |= expected(length, io, owner);
+        return DCarPlayBridge.vehicle(34, kind, facts, 0, null, 0, 0) == 1;
+    }
+
+    private static int expected(int length, int[] io, InetAddress address) {
+        if (address == null) return 0;
+        return DCarPlayBridge.vehicle(32, length, bytes(address, io, 16), 0, io, 0, 0);
     }
 
     static boolean sameIp(InetAddress a, InetAddress b) {
-        if (a == null || b == null) return false;
-        byte[] na = normalizeIpBytes(a.getAddress());
-        byte[] nb = normalizeIpBytes(b.getAddress());
-        return na != null && nb != null && Arrays.equals(na, nb);
+        int[] io = new int[32];
+        return DCarPlayBridge.vehicle(31, bytes(a, io, 0), bytes(b, io, 16), 0, io, 0, 0) == 1;
     }
 
-    static boolean localAddress(InetAddress a) {
-        if (a == null) return false;
-        byte[] norm = normalizeIpBytes(a.getAddress());
-        return isLoopbackNormalized(norm) || isPrivateOrLinkLocalNormalized(norm);
-    }
+    static boolean localAddress(InetAddress a) { return addressKind(a) > 0; }
 
-    private static byte[] normalizeIpBytes(byte[] raw) {
-        if (raw == null) return null;
-        if (raw.length == 4) return raw;
-        if (raw.length == 16) {
-            boolean v4Mapped = true;
-            for (int i = 0; i < 10; i++) {
-                if (raw[i] != 0) {
-                    v4Mapped = false;
-                    break;
-                }
-            }
-            if (v4Mapped && (raw[10] & 0xff) == 0xff && (raw[11] & 0xff) == 0xff) {
-                return new byte[] { raw[12], raw[13], raw[14], raw[15] };
-            }
-            return raw;
-        }
-        return null;
-    }
-
-    private static boolean isLoopbackNormalized(byte[] b) {
-        if (b == null) return false;
-        if (b.length == 4) {
-            return (b[0] & 0xff) == 127;
-        }
-        if (b.length == 16) {
-            for (int i = 0; i < 15; i++) {
-                if (b[i] != 0) return false;
-            }
-            return b[15] == 1;
-        }
-        return false;
-    }
-
-    private static boolean isPrivateOrLinkLocalNormalized(byte[] b) {
-        if (b == null) return false;
-        if (b.length == 4) {
-            int b0 = b[0] & 0xff;
-            int b1 = b[1] & 0xff;
-            return b0 == 10
-                    || (b0 == 172 && (b1 & 0xf0) == 16)
-                    || (b0 == 192 && b1 == 168)
-                    || (b0 == 169 && b1 == 254);
-        }
-        if (b.length == 16) {
-            int b0 = b[0] & 0xff;
-            int b1 = b[1] & 0xff;
-            return (b0 == 0xfe && (b1 & 0xc0) == 0x80)
-                    || (b0 & 0xfe) == 0xfc
-                    || (b0 == 0xfe && (b1 & 0xc0) == 0xc0);
-        }
-        return false;
-    }
-
-    private static boolean isUnspecifiedOrLoopback(byte[] ip) {
-        if (ip == null) return true;
-        if (isLoopbackNormalized(ip)) return true;
-        if (ip.length == 4) {
-            return ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] == 0;
-        }
-        if (ip.length == 16) {
-            for (int i = 0; i < 16; i++) {
-                if (ip[i] != 0) return false;
-            }
-            return true;
-        }
-        return false;
-    }
-
-    private static void addNormalizedIp(List<byte[]> list, byte[] raw) {
-        byte[] norm = normalizeIpBytes(raw);
-        if (norm == null || isUnspecifiedOrLoopback(norm)) return;
-        for (int i = 0; i < list.size(); i++) {
-            if (Arrays.equals(list.get(i), norm)) return;
-        }
-        list.add(norm);
-    }
-
-    static void readProcAirPlayPeers(File procNet, List<byte[]> out) {
-        if (procNet == null || out == null) return;
-        parseProcTcpFile(new File(procNet, "tcp"), 1, out);
-        parseProcTcpFile(new File(procNet, "tcp6"), 4, out);
-    }
-
-    private static void parseProcTcpFile(File file, int words, List<byte[]> out) {
+    private static int observations(File file, int words, int length, int[] io) {
+        int facts = 0;
         try {
-            if (!file.isFile() || !file.canRead()) return;
-            boolean le = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
-            int addrHexLen = words * 8;
+            if (!file.isFile() || !file.canRead()) return 0;
             BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), "US-ASCII"));
             try {
-                String line = reader.readLine(); // skip header
-                int lines = 0;
-                while ((line = reader.readLine()) != null && ++lines <= 4096) {
-                    String trimmed = line.trim();
-                    if (trimmed.length() == 0) continue;
-                    String[] cols = splitWhitespace(trimmed, 5);
-                    if (cols == null || !"01".equalsIgnoreCase(cols[3])) continue;
-                    int localColon = cols[1].indexOf(':');
-                    int remColon = cols[2].indexOf(':');
-                    if (localColon != addrHexLen || remColon != addrHexLen) continue;
-                    int localPort = parseHex16(cols[1], localColon + 1);
-                    if (localPort != AIRPLAY_PORT) continue;
-                    byte[] remBytes = decodeProcHexIp(cols[2], 0, words, le);
-                    if (remBytes != null) {
-                        addNormalizedIp(out, remBytes);
-                    }
+                reader.readLine(); // Header
+                for (int n = 0; n < 4096; n++) {
+                    String line = reader.readLine();
+                    if (line == null) break;
+                    // Only the leading columns are needed, even with tcp6 addresses.
+                    int count = Math.min(line.length(), io.length - 16);
+                    for (int i = 0; i < count; i++) io[16 + i] = line.charAt(i);
+                    facts |= DCarPlayBridge.vehicle(33, length, count, words, io, 0, 0);
                 }
             } finally {
                 reader.close();
             }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static String[] splitWhitespace(String s, int needed) {
-        String[] res = new String[needed];
-        int idx = 0, i = 0, n = s.length();
-        while (i < n && idx < needed) {
-            while (i < n && s.charAt(i) <= ' ') i++;
-            if (i >= n) break;
-            int start = i;
-            while (i < n && s.charAt(i) > ' ') i++;
-            res[idx++] = s.substring(start, i);
-        }
-        return idx == needed ? res : null;
-    }
-
-    private static int parseHex16(String s, int off) {
-        if (s.length() - off != 4) return -1;
-        int v = 0;
-        for (int i = 0; i < 4; i++) {
-            int d = hexDigit(s.charAt(off + i));
-            if (d < 0) return -1;
-            v = (v << 4) | d;
-        }
-        return v;
-    }
-
-    private static byte[] decodeProcHexIp(String s, int off, int words, boolean littleEndian) {
-        if (s.length() - off < words * 8) return null;
-        byte[] out = new byte[words * 4];
-        for (int w = 0; w < words; w++) {
-            int base = off + w * 8;
-            for (int b = 0; b < 4; b++) {
-                int charPos = littleEndian ? base + (3 - b) * 2 : base + b * 2;
-                int hi = hexDigit(s.charAt(charPos));
-                int lo = hexDigit(s.charAt(charPos + 1));
-                if (hi < 0 || lo < 0) return null;
-                out[w * 4 + b] = (byte) ((hi << 4) | lo);
-            }
-        }
-        return out;
-    }
-
-    private static int hexDigit(char c) {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        return -1;
+        } catch (Throwable ignored) { }
+        return facts;
     }
 
     static byte[] pack(int kind, int type, long token, byte[] body) {

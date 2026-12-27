@@ -9,6 +9,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
 import kr.danpung.dnative.DIap2Bridge;
+import kr.danpung.usbexisting.WirelessPolicy;
 
 /** The iAP2 capability is enabled only while DiPO has a reply for the requested mode. */
 public final class DanpungThemeGate {
@@ -246,12 +247,7 @@ public final class DanpungThemeGate {
     private static boolean supported(File flag, File ready, File reply, File proc, int mode) throws IOException {
         if (!regular(flag) || !regular(ready) || !regular(reply)) return false;
         byte[] owner = read(ready, 16);
-        int pid = 0;
-        if (owner.length < 2 || owner.length > 8 || owner[0] == '0' || owner[owner.length - 1] != '\n') return false;
-        for (int i = 0; i < owner.length - 1; i++) {
-            if (owner[i] < '0' || owner[i] > '9') return false;
-            pid = pid * 10 + owner[i] - '0';
-        }
+        int pid = (int) WirelessPolicy.themeRecord(44, owner, mode, 0);
         if (pid <= 0) return false;
         byte[] name = processName(new File(proc, pid + "/cmdline"));
         if (name == null) return false;
@@ -309,38 +305,6 @@ public final class DanpungThemeGate {
     }
 
     private static boolean validReply(byte[] bytes, int mode) {
-        if (bytes.length < 6 || bytes.length > 512 || bytes[0] != 0x40 || bytes[1] != 0x40
-                || u16(bytes, 2) != bytes.length || u16(bytes, 4) != 0x4301) return false;
-        int position = 6;
-        int fields = 0;
-        while (position < bytes.length) {
-            if (bytes.length - position < 4) return false;
-            int size = u16(bytes, position);
-            int id = u16(bytes, position + 2);
-            if (size < 4 || size > bytes.length - position || id < 1 || id > 7) return false;
-            int value = position + 4;
-            if ((id == 1 || id == 7) && !validNested(bytes, value, position + size)) return false;
-            if (id == 6 && (size != 9 || bytes[value] != '1' || bytes[value + 1] != '9'
-                    || bytes[value + 2] != '.' || bytes[value + 3] != '0' || bytes[value + 4] != 0)) return false;
-            int bit = 1 << id;
-            if ((fields & bit) != 0) return false;
-            fields |= bit;
-            position += size;
-        }
-        return mode == S2 && fields == 0xfe;
-    }
-
-    private static boolean validNested(byte[] bytes, int pos, int end) {
-        while (pos < end) {
-            if (end - pos < 4) return false;
-            int length = u16(bytes, pos);
-            if (length < 4 || length > end - pos) return false;
-            pos += length;
-        }
-        return true;
-    }
-
-    private static int u16(byte[] bytes, int offset) {
-        return ((bytes[offset] & 0xff) << 8) | (bytes[offset + 1] & 0xff);
+        return WirelessPolicy.themeRecord(40, bytes, mode, 0) == 1;
     }
 }

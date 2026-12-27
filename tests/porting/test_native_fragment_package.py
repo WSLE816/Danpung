@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,6 +18,7 @@ import native_asm
 import native_recipe_fingerprint
 import package_format as fmt
 import package_native_fragments as package
+import test_kit
 
 
 class NativeFragmentPackageTest(unittest.TestCase):
@@ -86,6 +88,10 @@ class NativeFragmentPackageTest(unittest.TestCase):
             assembler = native_asm.assembler_path()
         except ValueError as error:
             self.skipTest(str(error))
+        if test_kit.using():
+            matcher = mock.patch.object(native_asm, "host_matcher", lambda: (None, test_kit.program("bin/native_asm")))
+            matcher.start()
+            self.addCleanup(matcher.stop)
         base = ROOT / "toolchain/native-recipes"
         releases = json.loads((base / "release.json").read_bytes())
         stock = os.environ.get("DANPUNG_STOCK_DIR")
@@ -164,62 +170,49 @@ class AaReceiverV2Test(unittest.TestCase):
 
 
 class ManifestV2VariantMatrixTest(unittest.TestCase):
-    """C-06: Fast (47 rows), NEEV Fast (14 rows) and Universal (0 rows) all carry both role-split slots
-    plus both external tables, and every variant refuses missing/tampered/swapped/V1/version-drift tables."""
+    """C-06: both Native tiers carry both role-split slots plus both external tables, and each refuses
+    missing/tampered/swapped/V1/version-drift tables."""
 
     @classmethod
     def setUpClass(cls):
         import package_usb
-        import vehicle_port
-        sys.path.insert(0, str(ROOT / "tests/porting"))
-        import test_profile
+        from tests.porting.native_package import TIERS, native_package
 
-        cls.tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls.tmp.cleanup)
-        helper = test_profile.PortedPackageBuildTest("test_dual_package_format_fast_and_universal_contracts")
-        cls.helper = helper
-        fast_dir = Path(cls.tmp.name) / "fast-deltas"
-        helper._make_synthetic_fast_deltas(fast_dir)
-        pins_doc = json.loads((vehicle_port.REFERENCE.parent / "porter-pins.json").read_bytes())
-        if pins_doc.get("package_version") != fmt.PACKAGE_VERSION:
-            raise unittest.SkipTest(
-                f"porter-pins.json({pins_doc.get('package_version')})이 {fmt.PACKAGE_VERSION} 통합 리빌드 이후 갱신됩니다"
-            )
-        try:
-            built = package_usb.build(vehicle_port.REFERENCE, None, mode="both", fast_deltas_dir=fast_dir)
-        except FileNotFoundError:
-            raise unittest.SkipTest("비공개 네이티브 source_plan.json(DANPUNG_NATIVE_PLANS) 필요")
         cls.lp = package_usb.template_engine()
-        cls.outer = {v: fmt.read_zip(built[f"Danpung_{fmt.VERSION}_{v.capitalize()}_Install.zip"])
-                     for v in ("fast", "universal")}
-        cls.variants = {v: fmt.read_zip(o["packages/danpung.zip"]) for v, o in cls.outer.items()}
-        cls.variants["neev-fast"] = cls.neev_shape(cls.variants["fast"])
+        cls.packages = {tier: native_package(tier) for tier in TIERS}
 
-    @classmethod
-    def neev_shape(cls, fast):
-        """Re-stamp the Fast package into the NEEV 14-delta shape (2 stock inputs per app) as package_usb does."""
-        rows = fmt.lp_table_rows(fast, "danpung")
-        keep, per_app = [], {}
-        for row in rows:
-            app = row.split("|")[1]
-            if per_app.get(app, 0) < 2:
-                per_app[app] = per_app.get(app, 0) + 1
-                keep.append(row)
-        members = {k: v for k, v in fast.items() if not k.endswith(".lpd")}
-        members.update({row.split("|")[4]: fast[row.split("|")[4]] for row in keep})
-        members["bin/lp-danpung"], members["files/lp/manifest-dex.txt"] = cls.lp.stamp_role(
-            cls.lp.TEMPLATE_PATH.read_bytes(), cls.lp.ROLE_DEX, fmt.LABEL, fmt.PACKAGE_VERSION, keep)
-        return members
+    def test_exec_switch_declarations_are_complete_and_consistent(self):
+        for tier, package in self.packages.items():
+            with self.subTest(tier=tier):
+                original = package.members["NEMESIS.data"]
+                sections, _ = fmt.parse_ini_strict(original.decode())
+                patches = [s for key, s in sections.items() if key.startswith("patch.")]
+                self.assertEqual(len(patches), 13)
+                self.assertTrue(all(s["engine"] == "exec" and s["input"] == "" for s in patches))
+                depends = sections["nemesis"]["depends"].split(",")
+                self.assertIn("usb-handler@>=1.17.4", depends)
+                self.assertIn("!projection.carplay-aa", depends)
+                self.assertIn("!projection.turn-by-turn", depends)
+                for replacement in (b"", b"input=relative\n", b"input=/data/local/unknown\n"):
+                    broken = original.replace(b"input=\n", replacement, 1)
+                    with self.assertRaisesRegex(SystemExit, "input="):
+                        fmt.validate_nemesis_meta(broken, package.members)
+                older = original.replace(b"input=\n", b"")
+                version = tuple(map(int, sections["nemesis"]["package-version"].split(".")))
+                if version >= (1, 0, 4, 6):
+                    with self.assertRaisesRegex(SystemExit, "input="):
+                        fmt.validate_nemesis_meta(older, package.members)
+                else:
+                    fmt.validate_nemesis_meta(older, package.members)
 
     def test_positive_matrix(self):
-        self.assertEqual(fmt.OFFICIAL_FAST_DELTA_COUNT, 47)
-        for variant, rows in (("fast", fmt.OFFICIAL_FAST_DELTA_COUNT), ("neev-fast", 14), ("universal", 0)):
-            with self.subTest(variant=variant):
-                members = self.variants[variant]
+        for tier, package in self.packages.items():
+            with self.subTest(tier=tier):
+                members = package.members
                 meta = fmt.validate_nemesis_meta(members["NEMESIS.data"], members)
-                self.assertEqual(meta["fast_delta_count"], rows)
-                self.assertEqual(len(fmt.lp_table_rows(members, "danpung")), rows)
-                self.assertEqual(meta["lp_tables"]["danpung"]["row_count"], rows)
+                self.assertEqual(meta["fast_delta_count"], 0)
+                self.assertEqual(fmt.lp_table_rows(members, "danpung"), [])
+                self.assertEqual(meta["lp_tables"]["danpung"]["row_count"], 0)
                 self.assertEqual(meta["lp_tables"]["native-porter"]["row_count"], len(fmt.NATIVE_TARGETS))
                 sections, _ = fmt.parse_ini_strict(members["NEMESIS.data"].decode("utf-8"))
                 self.assertEqual(meta["d_libs"], [sections[f"file.{i}"]["source"] for i in (5, 6, 7, 8)])
@@ -233,51 +226,66 @@ class ManifestV2VariantMatrixTest(unittest.TestCase):
                     self.assertEqual((slot["table"], slot["version"]), (table, fmt.PACKAGE_VERSION))
                     self.assertEqual(slot["table_sha256"], fmt.sha256(members[table]))
                     self.assertLess(len(fmt.extract_lp_manifest(members[tool])), 256)
-        self.assertIsNotNone(fmt.lp_table(self.variants["universal"], "danpung")["porter_pack"])
-        self.assertIsNone(fmt.lp_table(self.variants["fast"], "danpung")["porter_pack"])
+                self.assertEqual(fmt.lp_table(members, "danpung")["porter_pack"],
+                                 fmt.sha256(members[fmt.DEX_NATIVE_INDEX]))
 
     def test_role_split_keeps_native_porter_bytes_across_dex_changes(self):
-        native = {v: (m["bin/lp-native-porter"], m["files/lp/manifest-native.txt"]) for v, m in self.variants.items()}
-        self.assertEqual(len(set(native.values())), 1)
-        self.assertEqual(len({m["bin/lp-danpung"] for m in self.variants.values()}), 3)
+        from tests.porting.native_package import PLAN, build_native, opened
+
+        before = self.packages["fast-test"].members
+        with tempfile.TemporaryDirectory() as td:
+            after = opened(*build_native(Path(td), plan=PLAN + b"x")).members
+        for role, same in (("native-porter", True), ("danpung", False)):
+            for name in fmt.LP_ROLES[role]:
+                self.assertIs(before[name] == after[name], same, name)
 
     def test_negative_matrix(self):
-        for variant, members in self.variants.items():
-            meta_bytes = members["NEMESIS.data"]
-            for label, change in self.helper._v2_negative_cases(members, self.lp):
-                with self.subTest(variant=variant, case=label), self.assertRaises(SystemExit):
-                    fmt.validate_nemesis_meta(meta_bytes, change)
-        universal = self.variants["universal"]
-        # Universal: a Fast odex row or a stale porter-pack header is refused.
-        fast_row = fmt.lp_table_rows(self.variants["fast"], "danpung")[:1]
-        info = fmt.lp_table(universal, "danpung")
-        for label, rows, pack in (("odex-row", fast_row, info["porter_pack"]), ("stale-pack", [], "0" * 64)):
+        from tests.porting.test_profile import PortedPackageBuildTest
+
+        for tier, package in self.packages.items():
+            for label, change in PortedPackageBuildTest._v2_negative_cases(package.members, self.lp):
+                with self.subTest(tier=tier, case=label), self.assertRaises(SystemExit):
+                    fmt.validate_nemesis_meta(package.members["NEMESIS.data"], change)
+        members = self.packages["official-release"].members
+        # Native: a delta row or a stale rule index header is refused.
+        reference = json.loads((ROOT / "profiles/hyundai/neev/kor/260902/profile.json").read_bytes())
+        row = next(r for r in reference["patches"] if r["kind"] == "odex")
+        delta = self.lp.dex_rows([dict(row, pkg_delta=f"patches/{row['key']}.{row['stock_md5'][:8]}.lpd",
+                                       delta_sha256="0" * 64)])
+        info = fmt.lp_table(members, "danpung")
+        for label, rows, pack in (("odex-row", delta, info["porter_pack"]), ("stale-pack", [], "0" * 64)):
             exe, table = self.lp.stamp_role(self.lp.TEMPLATE_PATH.read_bytes(), self.lp.ROLE_DEX, fmt.LABEL,
                                             fmt.PACKAGE_VERSION, rows, porter_pack=pack)
-            changed = dict(universal, **{"bin/lp-danpung": exe, "files/lp/manifest-dex.txt": table})
-            with self.subTest(universal=label), self.assertRaises(SystemExit):
-                fmt.validate_nemesis_meta(universal["NEMESIS.data"], changed)
+            changed = dict(members, **{"bin/lp-danpung": exe, "files/lp/manifest-dex.txt": table})
+            with self.subTest(table=label), self.assertRaises(SystemExit):
+                fmt.validate_nemesis_meta(members["NEMESIS.data"], changed)
         # The host validator splits on LF only, exactly like lp_manifest.rs: a self-consistent table that uses
         # form-feed/group separators (or a tab inside a row) is refused even with a matching table_sha256.
-        good = universal["files/lp/manifest-dex.txt"]
+        good = members["files/lp/manifest-dex.txt"]
         for label, table in (("form-feed", good.replace(b"\n", b"\x0c", 2)),
                              ("group-separator", good.replace(b"\nrows=", b"\x1drows=", 1))):
             slot = self.lp.format_slot(self.lp.ROLE_DEX, info["build"], info["version"], table)
             exe = self.lp.stamp_template(self.lp.TEMPLATE_PATH.read_bytes(), slot)
-            changed = dict(universal, **{"bin/lp-danpung": exe, "files/lp/manifest-dex.txt": table})
+            changed = dict(members, **{"bin/lp-danpung": exe, "files/lp/manifest-dex.txt": table})
             with self.subTest(parser=label), self.assertRaises(SystemExit):
-                fmt.validate_nemesis_meta(universal["NEMESIS.data"], changed)
+                fmt.validate_nemesis_meta(members["NEMESIS.data"], changed)
 
     def test_outer_usb_carries_no_source_tree(self):
-        for variant, outer in self.outer.items():
-            with self.subTest(variant=variant):
-                # 0.9.7-r3: 외부 USB ZIP에는 source/가 0개이며 내부 패키지에도 네이티브 대응 소스가 남지 않는다.
-                fmt.verify_no_outer_sources(outer)
-                self.assertEqual(set(outer), fmt.OUTER_INSTALL_MEMBERS)
-                self.assertEqual(json.loads(outer["BUILD_RECEIPT.json"])["outer_sources"], 0)
-                inner = self.variants[variant]
-                self.assertFalse([n for n in inner if n.startswith("files/native-porter/")
-                                  and n.rsplit("/", 1)[-1] not in fmt.NATIVE_RUNTIME_NAMES])
+        from tests.porting.native_package import build_native, opened
+
+        # 소스가 들어 있는 실제 조각으로 조립해야 대응 소스를 가려내는 단계를 확인할 수 있다.
+        with tempfile.TemporaryDirectory() as td:
+            try:
+                built = opened(*build_native(Path(td), real_plans=True))
+            except FileNotFoundError:
+                self.skipTest("비공개 네이티브 source_plan.json(DANPUNG_NATIVE_PLANS) 필요")
+        # 0.9.7-r3: 외부 USB ZIP에는 source/가 0개이며 내부 패키지에도 네이티브 대응 소스가 남지 않는다.
+        fmt.verify_no_outer_sources(built.outer)
+        self.assertEqual(set(built.outer), fmt.OUTER_INSTALL_MEMBERS)
+        self.assertEqual(built.receipt["outer_sources"], 0)
+        names = [n for n in built.members if n.startswith("files/native-porter/")]
+        self.assertGreater(len(names), len(fmt.NATIVE_TARGETS))
+        self.assertFalse([n for n in names if n.rsplit("/", 1)[-1] not in fmt.NATIVE_RUNTIME_NAMES])
 
 
 if __name__ == "__main__":

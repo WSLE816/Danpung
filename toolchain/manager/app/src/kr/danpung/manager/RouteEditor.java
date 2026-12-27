@@ -96,7 +96,8 @@ final class RouteEditor {
 
     private void error(String code) {
         String message;
-        if ("park".equals(code)) message = t("P단과 차속 0을 확인한 뒤 다시 시도하세요.", "Park the vehicle and try again at zero speed.");
+        if ("park".equals(code)) message = app.previewStatus().parkRefusal(
+                t("P단과 차속 0을 확인한 뒤 다시 시도하세요.", "Park the vehicle and try again at zero speed."));
         else if ("usb".equals(code)) message = t("USB 하나를 연결하고 DANPUNG/FILTERS 폴더를 확인하세요.", "Connect one USB drive and check DANPUNG/FILTERS.");
         else if ("changed".equals(code)) message = t("파일이나 USB가 변경됐습니다. 목록에서 다시 선택하세요.", "The file or drive changed. Select it again.");
         else if ("duplicate_name".equals(code)) message = t("같은 이름이 있습니다. 다른 이름으로 저장하세요.", "This name is in use. Choose another name.");

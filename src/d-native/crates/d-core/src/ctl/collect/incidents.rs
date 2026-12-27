@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Ten root-private slots. Each is an immutable, self-contained snapshot.
+//! Twenty root-private slots. Each is an immutable, self-contained snapshot.
 //! The sequence is assigned under a directory lock (wall time can go
 //! backwards). A single atomic rename replaces the oldest slot *after* the
 //! new file has been written and synced. There is no mutable index to repair.
@@ -8,7 +8,10 @@ use super::{
     bad, clean, interrupted, open_file, scrub_reader_lines, stamp, stamp_for, update_crc, Export,
     FileTime, Format, Member, Sha256, Stamp,
 };
-use crate::ctl::{private_dir, LOG, NOFOLLOW};
+use crate::{
+    ctl::{private_dir, LOG, NOFOLLOW},
+    incident::Cause,
+};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -17,7 +20,7 @@ use std::{
     time::Instant,
 };
 
-const LIMIT: usize = 10;
+pub(crate) const LIMIT: usize = 20;
 const BUDGET: u64 = 4 * 1024 * 1024;
 const LEGACY: &[u8; 8] = b"DPINC01\n";
 const MAGIC: &[u8; 8] = b"DPINC02\n";
@@ -47,17 +50,60 @@ fn absent(p: &Path) -> io::Result<bool> {
     }
 }
 
+fn occupied(dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    let usable = clean(dir) && dir.is_dir();
+    (0..LIMIT)
+        .filter(move |_| usable)
+        .map(|i| dir.join(name(i)))
+        .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.nlink() == 1))
+}
+
 // No locks, payload reads or directory creation on projection startup.
 pub(crate) fn pending() -> usize {
-    let dir = directory(&crate::path(LOG));
-    if !clean(&dir) || !dir.is_dir() {
-        return 0;
+    occupied(&directory(&crate::path(LOG))).count()
+}
+
+// The first two lines that incident::Job writes for a lost AA link.
+const LINK: &str = "incident_version=1\ncause=aa_ping_timeout\n";
+
+// None for any other record. Some(false) if the summary added after a lost link
+// also names an error. That error normally has a record of its own, but not if
+// 1.0.3-r4 merged the two or if its family was still within the 60 s.
+fn link(file: &File) -> Option<bool> {
+    let mut head = [0; 28];
+    file.read_exact_at(&mut head, 0).ok()?;
+    let size = u32::from_le_bytes(*head.last_chunk()?) as usize;
+    if !head.starts_with(MAGIC) || size > 32 * 1024 {
+        return None;
     }
-    (0..LIMIT)
-        .filter(|&i| {
-            fs::symlink_metadata(dir.join(name(i))).is_ok_and(|m| m.is_file() && m.nlink() == 1)
-        })
-        .count()
+    let mut meta = vec![0; size];
+    file.read_exact_at(&mut meta, 28).ok()?;
+    let rest = std::str::from_utf8(&meta).ok()?.strip_prefix(LINK)?;
+    let error = |line: &str| {
+        let name = line.strip_prefix("post.").and_then(|s| s.split_once('='));
+        name.is_some_and(|(name, _)| Cause::names_error(name))
+    };
+    Some(!rest.lines().any(error))
+}
+
+fn kinds(dir: &Path) -> (usize, usize) {
+    let (mut count, mut links, mut alone) = (0, 0, 0);
+    for p in occupied(dir) {
+        let link = open_file(&p).ok().and_then(|f| link(&f));
+        count += 1;
+        links += usize::from(link.is_some());
+        alone += usize::from(link == Some(true));
+    }
+    // Without any other record, the lost link holds the only trace of its error.
+    (count, if links == count { alone } else { links })
+}
+
+/// All pending incidents, and how many of them only report a lost AA link.
+/// An older format, another cause or an unreadable summary is an ordinary error.
+/// Reads the first member of every file, for the popup and the status only.
+/// The checksum is left to the USB export.
+pub(crate) fn pending_kinds() -> (usize, usize) {
+    kinds(&directory(&crate::path(LOG)))
 }
 
 struct Locked {
@@ -156,7 +202,12 @@ impl Locked {
             .ok_or_else(bad)?;
         let dest = (0..LIMIT)
             .find(|&index| slots.iter().all(|s| s.index != index))
-            .or_else(|| slots.first().map(|s| s.index))
+            .or_else(|| {
+                // A lost link makes room before any error, a damaged header before both.
+                let spare = |s: &&Slot| s.seq == 0 || link(&s.file) == Some(true);
+                let old = slots.iter().find(spare).or(slots.first());
+                old.map(|s| s.index)
+            })
             .ok_or_else(bad)?;
         let old = slots.iter().find(|s| s.index == dest).map(|s| &s.identity);
         let (identity, body) = self.replace(dest, old, |out| write_image(out, next, parts))?;
@@ -392,6 +443,7 @@ impl Range {
 impl Slot {
     fn members(
         &self,
+        id: u64,
         index: usize,
         scratch: &mut [u8],
         timeline: &mut super::audio::Timeline,
@@ -442,7 +494,7 @@ impl Slot {
                     offset,
                     prefixes,
                 }),
-                relative: format!("incidents/i{:020}/{name}", self.seq).into(),
+                relative: format!("incidents/i{id:020}/{name}").into(),
                 len,
                 sha: member_sha,
                 crc,
@@ -471,23 +523,15 @@ pub(crate) fn save(
     rows: crate::logd::Rows,
     revision: u32,
 ) -> io::Result<Option<Ticket>> {
-    // Keep the normal recorder's reserve even when all ten slots are full.
+    // Keep the normal recorder's reserve even when all slots are full.
     let free = crate::supervisor::free_mib();
     if (0..68).contains(&free) {
         return Err(io::ErrorKind::StorageFull.into());
     }
-    // An older incident may still be pending after a package update. Keep
-    // only the numeric release label and parsed tier and revision fields.
-    let current = crate::ctl::livepatch::build();
-    if let Some(version) = current.strip_prefix("danpung-").filter(|v| {
-        !v.is_empty()
-            && v.len() <= 24
-            && v.bytes().all(|b| b.is_ascii_digit() || b".-r".contains(&b))
-    }) {
-        meta.push_str("build=");
-        meta.push_str(version);
-        meta.push('\n');
-    }
+    // An older incident may still be pending after a package update, and the
+    // apps may still run the old version until the restart. Keep only numeric
+    // release labels and parsed tier and revision fields.
+    meta.push_str(&crate::hooks::release_receipt());
     meta.push_str(&crate::hooks::build_receipt());
     let parts = prepare(meta, rows)?;
     let guard = Locked::open(&crate::path(LOG), true)?.ok_or_else(bad)?;
@@ -570,16 +614,18 @@ pub(super) fn stage(base: &Path, exp: &mut Export) -> io::Result<()> {
     };
     let slots = guard.list()?;
     drop(guard);
-    let mut previous = None;
+    let mut last = 0u64;
     if slots.is_empty() {
         return Ok(());
     }
     let mut scratch = vec![0; CHUNK];
     for slot in slots {
         let mut observed = super::audio::Timeline::default();
-        let parts = match slot.members(exp.incidents.len(), &mut scratch, &mut observed) {
-            Ok(p) if previous != Some(slot.seq) => p,
-            Ok(_) => return Err(bad()),
+        // Up to 1.0.4-r0 only the first ten slots are known. After a downgrade
+        // that version numbers on from those and may repeat a sequence.
+        let id = slot.seq.max(last.saturating_add(1));
+        let parts = match slot.members(id, exp.incidents.len(), &mut scratch, &mut observed) {
+            Ok(p) => p,
             Err(e)
                 if matches!(
                     e.kind(),
@@ -593,7 +639,7 @@ pub(super) fn stage(base: &Path, exp: &mut Export) -> io::Result<()> {
             }
             Err(e) => return Err(e),
         };
-        previous = Some(slot.seq);
+        last = id;
         // Do not publish observations from a corrupt or incomplete capsule.
         exp.timeline.merge_incident(observed);
         exp.files.extend(parts);
@@ -702,33 +748,33 @@ mod tests {
     }
 
     #[test]
-    fn ten_committed_slots_rotate_across_reopens_and_reject_incomplete_replacements() {
+    fn twenty_committed_slots_rotate_across_reopens_and_reject_incomplete_replacements() {
         let base = Base::new();
-        for i in 1..=27 {
+        for i in 1..=47 {
             base.open().publish(&local_data(i)).unwrap();
             let list = base.seq();
             assert_eq!(
                 list,
-                ((i.saturating_sub(9).max(1) as u64)..=u64::from(i)).collect::<Vec<_>>()
+                ((i.saturating_sub(19).max(1) as u64)..=u64::from(i)).collect::<Vec<_>>()
             );
         }
         let d = directory(&base.0);
-        assert_eq!(fs::read_dir(&d).unwrap().count(), 10);
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 20);
         assert_eq!(fs::metadata(&d).unwrap().mode() & 0o777, 0o700);
         assert_eq!(fs::metadata(d.join(name(0))).unwrap().mode() & 0o777, 0o600);
-        let mut oversized = local_data(28);
+        let mut oversized = local_data(48);
         oversized[3] = vec![0; BUDGET as usize];
         assert!(base.open().publish(&oversized).is_err());
-        assert_eq!(base.seq(), (18..=27).collect::<Vec<_>>());
+        assert_eq!(base.seq(), (28..=47).collect::<Vec<_>>());
         assert!(!d.join(TEMP).exists());
         fs::write(d.join(TEMP), b"interrupted").unwrap();
-        base.open().publish(&local_data(28)).unwrap();
-        assert_eq!(base.seq(), (19..=28).collect::<Vec<_>>());
+        base.open().publish(&local_data(48)).unwrap();
+        assert_eq!(base.seq(), (29..=48).collect::<Vec<_>>());
         assert!(!d.join(TEMP).exists());
         for s in base.open().list().unwrap() {
             let mut buf = vec![0; CHUNK];
             let members = s
-                .members(0, &mut buf, &mut super::super::audio::Timeline::default())
+                .members(s.seq, 0, &mut buf, &mut super::super::audio::Timeline::default())
                 .unwrap();
             for (m, want) in members.iter().zip(local_data(s.seq as u32)) {
                 assert_eq!(
@@ -800,12 +846,12 @@ mod tests {
     #[test]
     fn immutable_export_reclaims_only_snapshotted_files_even_with_slot_reuse() {
         let base = Base::new();
-        for i in 1..=10 {
+        for i in 1..=20 {
             base.open().publish(&local_data(i)).unwrap();
         }
         let mut exp = Export::new().unwrap();
         stage(&base.0, &mut exp).unwrap();
-        assert_eq!(exp.files.len(), 50);
+        assert_eq!(exp.files.len(), 100);
         assert_eq!(exp.stage.metadata().unwrap().len(), 0);
         assert!(exp
             .files
@@ -817,8 +863,8 @@ mod tests {
         assert!(!safe_label(Path::new(
             "incidents/i00000000000000000004/../sessions.txt"
         )));
-        assert_eq!(base.seq(), (1..=10).collect::<Vec<_>>());
-        base.open().publish(&local_data(11)).unwrap();
+        assert_eq!(base.seq(), (1..=20).collect::<Vec<_>>());
+        base.open().publish(&local_data(21)).unwrap();
         let mut buf = vec![0; CHUNK];
         for (index, m) in exp.files.iter().enumerate() {
             let expected = local_data((index / NAMES.len()) as u32 + 1);
@@ -828,14 +874,34 @@ mod tests {
             );
         }
         // A failed USB write never calls reclaim. A retry sees the newer file.
-        assert_eq!(base.seq(), (2..=11).collect::<Vec<_>>());
+        assert_eq!(base.seq(), (2..=21).collect::<Vec<_>>());
         exp.check_sources().unwrap();
         assert_eq!(reclaim(&base.0, &exp.incidents), 1);
-        assert_eq!(base.seq(), [11]);
+        assert_eq!(base.seq(), [21]);
         let mut next = Export::new().unwrap();
         stage(&base.0, &mut next).unwrap();
         assert_eq!(next.incidents.len(), 1);
         assert_eq!(reclaim(&base.0, &next.incidents), 0);
+        assert!(base.seq().is_empty());
+    }
+
+    #[test]
+    fn a_downgrade_that_repeats_a_sequence_keeps_every_record_exportable() {
+        let base = Base::new();
+        for i in 1..=12 {
+            base.open().publish(&local_data(i)).unwrap();
+        }
+        // A version with ten slots replaces slot 0 and numbers on from slot 9.
+        let dir = directory(&base.0);
+        fs::copy(dir.join(name(10)), dir.join(name(0))).unwrap();
+        assert_eq!(base.seq(), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11, 12]);
+        let mut exp = Export::new().unwrap();
+        stage(&base.0, &mut exp).unwrap();
+        assert_eq!((exp.incidents.len(), exp.unsafe_files), (12, 0));
+        let names: Vec<_> = exp.files.iter().step_by(NAMES.len()).map(|m| m.relative.clone()).collect();
+        let want = |n| PathBuf::from(format!("incidents/i{n:020}/incident.meta"));
+        assert_eq!(names, (2..=13).map(want).collect::<Vec<_>>());
+        assert_eq!(reclaim(&base.0, &exp.incidents), 0);
         assert!(base.seq().is_empty());
     }
 
@@ -881,6 +947,78 @@ mod tests {
         assert_eq!(retry.unsafe_files, 1);
         assert_eq!(retry.incidents.len(), 1);
         assert_eq!(retry.incidents[0].seq, 8);
+    }
+
+    #[test]
+    fn only_an_intact_current_header_counts_as_a_lost_link() {
+        let base = Base::new();
+        let dir = directory(&base.0);
+        assert_eq!(kinds(&dir), (0, 0));
+        let mut link = local_data(1);
+        link[0] = [LINK, "component=aa\nsignal=ping\n"].concat().into_bytes();
+        base.open().publish(&link).unwrap();
+        assert_eq!(kinds(&dir), (1, 1));
+        let image = fs::read(dir.join(name(0))).unwrap();
+        // The summary added 15 s later does not change the kind.
+        let slot = base.open().publish(&link).unwrap();
+        slot.update(&base.open(), "post_complete=1\npost.wifi_peer_up=1,2771,2771,0\n").unwrap();
+        assert_eq!(kinds(&dir), (2, 2));
+        let put = |i: usize, data: &[u8]| fs::write(dir.join(name(i)), data).unwrap();
+        put(2, &[LEGACY.as_slice(), &image[8..]].concat());
+        put(3, &image[..60]);
+        put(4, b"");
+        let at = image.windows(4).position(|w| w == b"ping").unwrap();
+        put(5, &[&image[..at], b"pong", &image[at + 4..]].concat());
+        assert_eq!(kinds(&dir), (6, 2));
+        symlink(dir.join(name(0)), dir.join(name(6))).unwrap();
+        assert_eq!(kinds(&dir), (6, 2));
+    }
+
+    #[test]
+    fn a_lost_link_with_the_only_trace_of_an_error_is_an_error() {
+        let base = Base::new();
+        let dir = directory(&base.0);
+        let add = |meta: &[u8], tail: &str| {
+            let mut parts = local_data(1);
+            parts[0] = meta.to_vec();
+            let slot = base.open().publish(&parts).unwrap();
+            slot.update(&base.open(), tail).unwrap();
+        };
+        // 1.0.3-r4 kept a codec error inside the record of the lost link.
+        add(LINK.as_bytes(), "post_complete=1\npost.aa_ping_timeout=1,9,9,0\npost.aa_codec_failure=1,2000,2000,0\n");
+        assert_eq!(kinds(&dir), (1, 0));
+        // Ordinary signals, also those of an earlier minute, are no error.
+        add(LINK.as_bytes(), "pre.codec_stop=1,9,9,0\npost.codec_stop=1,9,9,0\npost.tcp_listen=1,9,9,0\n");
+        assert_eq!(kinds(&dir), (2, 1));
+        // With a record of its own, the error is not counted twice.
+        add(b"incident_version=1\ncause=aa_codec_failure\n", "post_complete=1\n");
+        assert_eq!(kinds(&dir), (3, 2));
+    }
+
+    #[test]
+    fn a_full_store_gives_up_a_lost_link_before_any_error() {
+        let base = Base::new();
+        let add = |link: bool| {
+            let mut parts = local_data(1);
+            if link {
+                parts[0] = LINK.into();
+            }
+            base.open().publish(&parts).unwrap();
+        };
+        for i in 1..=20 {
+            add(i == 2 || i == 3);
+        }
+        for (link, gone) in [(true, 2), (false, 3), (false, 21), (false, 1), (true, 4)] {
+            add(link);
+            assert!(!base.seq().contains(&gone), "{gone}");
+            assert_eq!(base.seq().len(), 20);
+        }
+        assert_eq!(base.seq(), (5..=20).chain(22..=25).collect::<Vec<_>>());
+        // A slot without a readable header still goes first.
+        let slot = base.open().list().unwrap().remove(4).index;
+        fs::write(directory(&base.0).join(name(slot)), b"cut").unwrap();
+        add(false);
+        assert_eq!(base.seq(), (5..=8).chain(10..=20).chain(22..=26).collect::<Vec<_>>());
     }
 
     #[test]

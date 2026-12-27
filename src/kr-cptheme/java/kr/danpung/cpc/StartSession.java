@@ -191,8 +191,7 @@ final class StartSession {
             // The working V039 CarPlayStartSession (0x4301) carries the channel field
             // even when the built-in AP uses automatic channel selection.
             int channel = configuredChannel(config, DanpungClimate.prop("wifi.info.channel"));
-            List<String> injectedAddrs = testBuiltInAddresses;
-            List<String> addresses = injectedAddrs != null ? new ArrayList<String>(injectedAddrs) : addresses();
+            List<String> addresses = builtInAddresses();
             why = ssid == null || psk == null ? WHY_KEY : addresses.isEmpty() ? WHY_ADDRESS : WHY_FRAME;
             byte[] frame = encode(ssid, psk, channel, addresses, identity[0], identity[1], identity[2],
                     DEFAULT_PORT, true, themed);
@@ -382,6 +381,22 @@ final class StartSession {
     private static String unquote(String value) {
         return value != null && value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")
             ? value.substring(1, value.length() - 1) : value;
+    }
+
+    /** Diagnostics only: 0 no address to offer, 1 built-in, 2 external lease, 3 external not ready, -1 unreadable. */
+    static int accessPointCode() {
+        try {
+            Object lease = externalLease();
+            if (lease != null) return mergeLeaseAddresses(addresses(field(lease, "iface")), field(lease, "ipv4")).isEmpty() ? 0 : 2;
+            return externalOwned() ? 3 : builtInAddresses().isEmpty() ? 0 : 1;
+        } catch (Throwable unreadable) {
+            return -1;
+        }
+    }
+
+    private static List<String> builtInAddresses() {
+        List<String> injected = testBuiltInAddresses;
+        return injected != null ? new ArrayList<String>(injected) : addresses();
     }
 
     static List<String> addresses() {

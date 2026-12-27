@@ -400,7 +400,7 @@ unsafe fn publish_info(
     // SAFETY: the encoder reads the borrowed source before any edits.
     let stock = unsafe { api.encode(info) }.ok_or(Stage::PlistCreate)?;
     let overlay = if mode == Mode::S0 {
-        display::overlay_lightweight_s0_with_appearance(policy, stock.bytes(), maximum, Some(published))
+        display::overlay_s0_features(policy, stock.bytes(), maximum, Some(published), features)
     } else {
         display::overlay_with_profile(mode, policy, stock.bytes(), maximum, features, Some(published), profile)
     };
@@ -523,7 +523,7 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
         // A first /info without an approved SETUP keeps the standard catalogue for this connection.
         let demo = s.latch.vehicle_demo_authorized(*s.vehicle_demo.get_or_insert(requested));
         s.vehicle_demo = Some(demo);
-        (generation, s.panel.begin(Part::Info), policy, s.latch.mode(), s.latch.features(), s.latch.caps(), evicted, replaced, appearance,
+        (generation, s.panel.begin(Part::Info), policy, s.latch.mode(), s.latch.info_features(), s.latch.caps(), evicted, replaced, appearance,
          (row, u32::from(s.latch.order() != ORDER_SETUP_FIRST)), s.latch.diag_profile(), demo)
     });
     let (row, info_first) = row;
@@ -556,7 +556,7 @@ pub unsafe extern "C" fn info(ctx: *const DCarPlayCtxV2, info: *const c_void, se
         }
         let result = if p.lightweight_s0_active(wireless) {
             // SAFETY: the OEM lends exclusive access to the live info dictionary.
-            Some(unsafe { publish_info(c, info, None, &p, 0, appearance, profile) })
+            Some(unsafe { publish_info(c, info, None, &p, features, appearance, profile) })
         } else {
             None
         };

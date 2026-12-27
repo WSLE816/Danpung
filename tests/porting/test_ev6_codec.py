@@ -138,7 +138,7 @@ class CodecPackageTest(unittest.TestCase):
             hook.chmod(0o755)
             nemesis = work / "system/xbin/nemesis"
             nemesis.write_text(
-                "#!/bin/sh\ncase \"$1\" in version) echo 1.17.2;; livepatch) echo 'wrapper=1 safe=0';; *) exit 1;; esac\n",
+                "#!/bin/sh\ncase \"$1\" in version) echo 1.17.4;; livepatch) echo 'wrapper=1 safe=0';; *) exit 1;; esac\n",
                 encoding="utf-8",
             )
             nemesis.chmod(0o755)
@@ -218,7 +218,7 @@ class CodecPackageTest(unittest.TestCase):
         from vehicle_port import REFERENCE
         released = REFERENCE.read_bytes()
         reference = json.loads(released)
-        current = fmt.verification_profile(json.loads(released), linux_verify=True, strict=False)
+        current = fmt.native_output_reference(json.loads(released))
         cli = [sys.executable, "-I", "-B", str(ROOT / "tools/vehicle_port.py")]
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "profile"

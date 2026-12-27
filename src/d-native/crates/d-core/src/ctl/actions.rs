@@ -121,6 +121,36 @@ pub(super) fn erase() -> i32 {
     0
 }
 
+/// 업데이트가 끝나면 이전 버전의 일반 기록과 오류 기록을 비운다. 실패해도 설치 결과는 바꾸지 않는다.
+/// USB 저장이 진행 중이면 그대로 둔다. 저장이 성공하면 그 작업이 저장한 기록을 직접 지운다.
+/// 결과는 0 비움, 1 다른 작업이 잠금을 쥠, 2 USB 저장 중, 3 기록기를 멈추지 못함, 4 비우지 못했거나 일부만 비움이다.
+pub(crate) fn erase_after_update() {
+    let mut rc = 1;
+    if let Ok(_lock) = jobs::Lock::take() {
+        rc = 2;
+        if owned("job").is_none() {
+            rc = 3;
+            across_update(&mut || {
+                if uninstall() == 0 {
+                    rc = if erase() == 0 { 0 } else { 4 };
+                }
+            });
+        }
+    }
+    update::note("update.erase", 0, rc);
+}
+
+/// 업데이트하느라 기록기를 멈춰도 사용자가 직접 시작한 기록은 끝내지 않는다.
+/// NEMESIS가 설치 끝에 기록 서비스를 다시 시작하면 이 표식을 보고 이어서 기록한다.
+pub(crate) fn across_update(stop: &mut dyn FnMut()) {
+    let session = path(LOG).join("session");
+    let kept = fs::read(&session);
+    stop();
+    if kept.is_ok_and(|kept| atomic(&session, &kept, 0o600).is_ok()) {
+        let _ = jobs::capture_requested(true);
+    }
+}
+
 pub(super) fn uninstall() -> i32 {
     if pattern::stop(true) != 0 {
         return 1;
@@ -230,8 +260,10 @@ pub(super) fn repair() -> (i32, Option<livepatch::RepairCheck>) {
         return (refuse("NEMESIS 실행 파일을 찾을 수 없습니다."), None);
     };
     let before = livepatch::before_repair();
+    // This is the user's full rebuild. Keep --all after the ID: 1.17.2
+    // reads only the ID and always rebuilds, 1.18 otherwise reuses outputs.
     let rc = Command::new(exe)
-        .args(["livepatch", "repair", "danpung"])
+        .args(["livepatch", "repair", "danpung", "--all"])
         .stdin(Stdio::null())
         .status()
         .ok()

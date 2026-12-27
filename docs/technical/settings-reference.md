@@ -208,7 +208,9 @@
 | `cpcc.layout` | `0644` | `DCore ctl cpcc-layout` | `libDCarPlay.so` / `CarPlayPolicy` (`HKMC_DiPO`, `v1:<decimal>`) | **보존** (재설치 시 사용자 CarPlay 공조 배치 유지; 심볼릭 링크만 제거) |
 | `cc.preset.[1-3]` / `cpcc.preset.[1-3]` | `0644` | `DCore ctl *-preset-*` | `MainActivity` / `DCore ctl` (AA·CarPlay 내 프리셋 `1..3`) | **보존** (재설치 및 `[기본값 복원]` 시 유지; 심볼릭 링크만 제거) |
 | `d_climate.probe` | `0600` | `DCore climate` (`climprobe v=1`) | `DCore ctl` (`diag health` / `sysinfo.txt`) | 삭제 |
+| `update.request` / `update.erase` | `0600` | `DCore ctl update` / `DCore hook post` | `DCore ctl collect`가 [번호만 `sysinfo.txt`로 옮김](manager-operations.md#update-results) | 삭제 |
 | `dev.mode` / `settings.txn*` | `0600` | `DCore ctl` / `DCore hook post` | 개발 모드 · 설정 트랜잭션 복구 | 삭제 |
+| `settings.txn.tmp.kept` | `0600` | `DCore ctl update` (이전 버전을 설치하기 직전) | 없음. 바꾸기 전 `settings.conf`의 사본 한 벌이며 [자동으로 되돌리지 않음](manager-operations.md#14-받아-둔-업데이트의-설치-요청-update) | 삭제 |
 | `adb.saved` | `0600` | `DCore hook post` (속성 변경 전 원자 기록) | `DCore hook preun` (`port` → `enable` 순 복원 확인 후 삭제) | 복원 확인 후 삭제 (실패 시 보존) |
 
 ---
@@ -221,7 +223,7 @@
 |---|---|---|---|
 | `sys.danpung.aa` | `HKMC_GPM` | `PhoneProjection` / 진단 | 현재 Android Auto 프로젝션 활성·상태 요약 |
 | `sys.danpung.cp` | `HKMC_DiPO` | `PhoneProjection` / 진단 | 현재 CarPlay 프로젝션 활성·상태 요약 |
-| `sys.danpung.cpvol` | `HKMC_DiPO` | [음악 음량 팝업](carplay-music-panel.md) | `v1-14`는 단풍이 변경한 음악 표시를 복원할 때만 사용합니다. 복원을 확인하면 비우며 제거 시 일괄 정리하는 속성과 별도로 관리합니다. |
+| `sys.danpung.cpvol` | `HKMC_DiPO` | [음악 음량 팝업](carplay-music-panel.md) | `v1-14`는 단풍이 변경한 음악 표시를 복원할 때만 사용합니다. 1.0.4-r0은 팝업을 숨기지 않으므로 새로 만들지 않고, 이전 버전이 남긴 표식만 복원합니다. 복원을 확인하면 비우며 제거 시 일괄 정리하는 속성과 별도로 관리합니다. |
 | `sys.danpung.main` | `HKMC_GPM` / `HKMC_DiPO` | 계기판 주 안내 소유자 게이트 | 현재 계기판 주 회전 안내(TBT) 소유 세션 표식 |
 | `sys.danpung.ar.aa` | `DanpungStandard` (`HKMC_GPM`) | `control.sh:ar_live()` | `v1;<uptime>;<mode 1\|2>;<kmh>;<win_m>` (최근 6초 이내 유효, 관리 앱에 실시간 속도·전환 거리 표시) |
 | `sys.danpung.ar.cp` | `DanpungStandard` (`HKMC_DiPO`) | `control.sh:ar_live()` | CarPlay 측 속도 연동 AR 상태(`sys.danpung.ar.aa`와 동일 형식) |
@@ -236,7 +238,7 @@
 | `sys.danpung.cptheme.guard` | `HKMC_DiPO` | `CarPlayPolicy` 및 관리 진단 | 테마를 보류해 준비된 무선 세션의 상한을 S1으로 낮춥니다. 별도 `sys.danpung.cpstd.guard`는 S0으로 낮춥니다. |
 | `sys.danpung.cpretry` | `control.sh:do_cp_theme_retry()` / `HKMC_DiPO` | `HKMC_DiPO` / `control.sh` | `q<uptime>` 요청 → `done` 완료 응답 (`cp-theme-retry`로 재부팅 없이 CarPlay 테마·공조 보호 가드 재시도 해제) |
 | `sys.danpung.themegate` | `HKMC_DiPO` | `write_sysinfo` / 진단 | CarPlay 테마 게이트 통과·거절 사유 스냅숏 |
-| `sys.danpung.cpsess` / `sys.danpung.cpsess0` | `HKMC_DiPO` | `write_sysinfo` / 진단 | 현재(및 직전 `0`) CarPlay 세션 생명주기·연결 지속 시간·가드 진단 요약 |
+| `sys.danpung.cpsess` / `sys.danpung.cpsess0` | `HKMC_DiPO` | `write_sysinfo` / 진단 / `cp_climate_state` | 현재(및 직전 `0`) CarPlay 세션 생명주기·연결 지속 시간·가드 진단 요약. [지금 이어지는 연결인지](climate-theme.md) 판정하는 근거 |
 | `sys.danpung.cplayout` / `sys.danpung.cplayout0` | `HKMC_DiPO` | `write_sysinfo` / 진단 | 현재(및 직전 `0`) CarPlay 테마 패널·화면 해상도·SETUP 오퍼·스트림 비트맵 진단 |
 | `sys.danpung.cpreq` / `sys.danpung.cpreq0` | `HKMC_DiPO` | `write_sysinfo` / 진단 | 현재(및 직전 `0`) CarPlay 공조 요청 송수신 카운터 요약 |
 | `sys.danpung.grt.ap` | `dp-usbwifi-provider` | `DanpungExistingAp` (`GPM`/`PhoneProjection`/`Iap2ServerApp`/`DiPO`), `control.sh:wifi_backend()` | `1;<status>;<epoch>;<generation>;<expires>` (최대 91자 외부 USB AP 발견·만료 표식; 채널·주파수·SSID·PSK·BSSID는 속성에 기록하지 않고 `kr.danpung.grt.usbwifi.v1` 로컬 소켓으로만 전달) |
@@ -251,7 +253,7 @@
 101번 안내음의 F4-1·F4-2는 Core가 스트림 조건에 따라 자동 적용합니다. 48 kHz 모노 Opus에서 초기 목표는 최소 180 ms이며 첫 예약 후 순정값으로 복구합니다. 연속 재생 직후 다음 패킷이 첫 누락 프레임에 대기하면 128프레임 전체 부족을 한 번 유예합니다. 세션 종료 시 `danpung-nav-audio v=3`의 `init_ms`, `full`, `grace`, `rebuf`로 동작을 확인합니다. [판정 조건과 ARM 검증](modifications/native-config-and-runtime.md)
 
 - **NEMESIS LivePatch `[prop.1..4]` 무선 활성화 속성 (4개):** `NEMESIS.data`가 직접 관리하며 제거 시 NEMESIS가 원복합니다 — `persist.ium.support=carplay`, `persist.sys.iap2.wifi=t`, `persist.iap2.iden.wireless=t`, `persist.wifi.state=3`.
-- **은퇴된 구형 진단 속성 정리 (`persist.danpung.cp.skip_usb_reset`, 1개):** 과거 [`DanpungProjectionOwner.skipWirelessUsbReset()`](../../src/kr-projection-owner/DanpungProjectionOwner.java#L279-L295)가 읽던 비공개 진단용 오버라이드였으나 **`0.9.7-r2`에서 런타임 읽기를 제거**해 무선 CarPlay 중 `DipoService.resetUSB()` VBUS 전원 차단 우회가 항상 활성됩니다(유선 `Bridge.sUsb == true`는 100% 순정 유지). 실제 `Uninstall` 시 `preun.sh`의 `/data/property/persist.danpung.cp.skip_usb_reset` 잔여 파일 정리와 구형 r1 저널 복구 정리만 유지합니다.
+- **은퇴된 구형 진단 속성 정리 (`persist.danpung.cp.skip_usb_reset`, 1개):** 과거 [`DanpungProjectionOwner.skipWirelessUsbReset()`](../../src/kr-projection-owner/DanpungProjectionOwner.java)가 읽던 비공개 진단용 오버라이드였으나 **`0.9.7-r2`에서 런타임 읽기를 제거**해 무선 CarPlay 중 `DipoService.resetUSB()` VBUS 전원 차단 우회가 항상 활성됩니다(유선 `Bridge.sUsb == true`는 100% 순정 유지). 실제 `Uninstall` 시 `preun.sh`의 `/data/property/persist.danpung.cp.skip_usb_reset` 잔여 파일 정리와 구형 r1 저널 복구 정리만 유지합니다.
 - **상세 진단 전용 iAP2 속성 (`LL_IAP2_PROPS`, 4개):** `persist.iap2.debug.dbg`, `persist.iap2.debug.data`, `persist.iap2.dbg.control`, `persist.iap2.data.control` (`0.9.7-r3`부터 `detail_log` 은퇴에 따라 로거가 기록 실행 중일 때 상시 `t`로 켜고, 기록 중단·제거 시 항상 `f`로 복원). 보안상 `persist.iap2.debug.log` 및 `persist.iap2.dump.*`는 평문 Wi-Fi 암호·링크 키를 `logcat`에 기록하므로 절대 설정하지 않습니다([`supervisor/mod.rs`](../../src/d-native/crates/d-core/src/supervisor/mod.rs)).
 
 ---

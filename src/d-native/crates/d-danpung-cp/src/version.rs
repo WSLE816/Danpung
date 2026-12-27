@@ -79,13 +79,15 @@ pub const fn accessory_version_code(iid: u16, caps_mask: u32) -> u16 {
 }
 
 /// 차량 위치 키가 바뀐 HVAC 항목만 기존 운전석 전용 스키마와 구분한다.
-pub fn format_accessory_version(iid: u16, caps_mask: u32, out: &mut [u8; 7]) -> usize {
+pub const fn accessory_revision(iid: u16, caps_mask: u32) -> u8 {
     const SHARED_FRONT: u32 = (1 << 9) | (1 << 13) | (1 << 14);
+    if iid == HVAC_IID && caps_mask & SHARED_FRONT != 0 { 2 } else { 1 }
+}
+
+pub fn format_accessory_version(iid: u16, caps_mask: u32, out: &mut [u8; 7]) -> usize {
     let code = accessory_version_code(iid, caps_mask);
     let len = format_code_into(code, out);
-    if iid == HVAC_IID && caps_mask & SHARED_FRONT != 0 {
-        out[0] = b'2';
-    }
+    out[0] = b'0'.wrapping_add(accessory_revision(iid, caps_mask));
     len
 }
 

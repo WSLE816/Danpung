@@ -10,7 +10,7 @@ use super::{
 use core::{ffi::c_void, mem::MaybeUninit};
 use d_kitkat_rt::jni::{IntArray, JniEnv, JniLocalFrameGuard};
 
-fn words(source: &IntArray<'_>) -> Option<Words> {
+pub(super) fn words(source: &IntArray<'_>) -> Option<Words> {
     if source.length() != d_climate_wire::dcc4::REPLY_WORDS as i32 {
         return None;
     }
@@ -29,17 +29,41 @@ pub(crate) unsafe extern "system" fn native_control_session(
         // SAFETY: the JNI entry borrows the current thread's layout int[].
         // No Java pointer or local reference escapes the local frame.
         let (frame, source) = unsafe { JniLocalFrameGuard::with_words(&env, spec) }.ok()?;
-        let layout = super::output::read_layout(&source)?;
         let seed = if input.is_null() {
             None
         } else {
             // SAFETY: the second non-null int[] is borrowed during this call.
             Some(words(&unsafe { IntArray::open(&env, input) }.ok()?)?)
         };
+        let mut slots = [MaybeUninit::uninit(); super::catalog::SPEC_WORDS];
+        let spec = source
+            .read(0, slots.get_mut(..source.length() as usize)?)
+            .ok()?;
+        let selected = super::session::resolve_wheel(spec, seed.as_ref());
+        let layout = super::catalog::Layout::new(spec)?;
         let result = super::session::configure(&layout, seed.as_ref(), threshold_c.clamp(0, 35))?;
+        if let Some(flags) = selected {
+            source.write(3, &[flags]).ok()?;
+        }
         frame.return_words(&result).ok()
     };
     configure().unwrap_or(core::ptr::null_mut())
+}
+
+const END: i32 = Pair::MaxAc as i32 + 1;
+
+fn diagnostics(target: &IntArray<'_>, limits: Limits, profile: i32, reason: i32) -> Option<()> {
+    if target.length() == END + 2 {
+        return target.write(END, &[profile, reason]).ok();
+    }
+    let session = limits.temperature_profile();
+    let [lo, hi, ..] = limits.temperature_config();
+    target
+        .write(
+            END,
+            &[profile, reason, session, (lo as i32) / 5, (hi as i32) / 5],
+        )
+        .ok()
 }
 
 pub(crate) unsafe extern "system" fn native_control_snapshot(
@@ -55,15 +79,33 @@ pub(crate) unsafe extern "system" fn native_control_snapshot(
     let evaluate = || -> Option<i32> {
         // SAFETY: this is the live JNI thread, including the no-snapshot call.
         let _guard = unsafe { JniLocalFrameGuard::push(env) }.ok()?;
-        if input.is_null() && levels.is_null() {
-            return Some(without_reading(mode));
+        let limits = Limits { vent, steps };
+        if input.is_null() {
+            if levels.is_null() {
+                return Some(without_reading(mode));
+            }
+            // Diagnostics without a reading must not grant a single write
+            // or replace last-known values with a synthetic reading.
+            // SAFETY: levels is the caller's output array on this JNI thread.
+            let target = unsafe { IntArray::open(&env, levels) }.ok()?;
+            if target.length() != END + 5 {
+                return None;
+            }
+            diagnostics(
+                &target,
+                limits,
+                d_climate_wire::dcc4::temperature::PENDING,
+                6,
+            )?;
+            return Some(0);
         }
         // SAFETY: input is the provided DCC4 int[], borrowed until this entry returns.
         let data = words(&unsafe { IntArray::open(&env, input) }.ok()?)?;
         let s = Sample {
             words: &data,
-            limits: Limits { vent, steps },
+            limits,
         };
+        let enabled = s.allowed(mode);
         if !levels.is_null() {
             // SAFETY: levels is the optional int[] supplied for the measured levels.
             let target = unsafe { IntArray::open(&env, levels) }.ok()?;
@@ -73,10 +115,21 @@ pub(crate) unsafe extern "system" fn native_control_snapshot(
             }
             target.write(0, &values).ok()?;
             if target.length() > Pair::MaxAc as i32 {
-                target.write(Pair::MaxAc as i32, &[s.level(Pair::MaxAc)]).ok()?;
+                target
+                    .write(Pair::MaxAc as i32, &[s.level(Pair::MaxAc)])
+                    .ok()?;
+            }
+            // Only the extended display buffer requests the diagnostic tail.
+            if target.length() == END + 5 || target.length() == END + 2 {
+                diagnostics(
+                    &target,
+                    limits,
+                    super::session::panel_range(&data),
+                    s.direction_reason(enabled),
+                )?;
             }
         }
-        Some(s.allowed(mode))
+        Some(enabled)
     };
     evaluate().unwrap_or(-1)
 }
@@ -93,6 +146,11 @@ pub(crate) unsafe extern "system" fn native_control_level(
 ) -> i32 {
     let read = || -> Option<i32> {
         let pair = Pair::from_slot(slot)?;
+        match pair {
+            Pair::Units => return Some(super::catalog::CELSIUS),
+            Pair::Ignition => return Some(super::catalog::IGNITION_ON),
+            _ => {}
+        }
         // SAFETY: input is the current DCC4 int[] argument.
         let (_guard, source) = unsafe { JniLocalFrameGuard::with_words(&env, input) }.ok()?;
         let data = words(&source)?;
@@ -130,6 +188,16 @@ pub(crate) unsafe extern "system" fn native_control_plan(
         };
         // SAFETY: the output command plan is a live int[] argument.
         let dst = unsafe { IntArray::open(&env, output) }.ok()?;
+        if pair == Pair::MaxAc && dst.length() == 8 {
+            let mut previous = [MaybeUninit::uninit(); 2];
+            let [before, expected]: [i32; 2] = dst.read(5, &mut previous).ok()?.try_into().ok()?;
+            let (reason, plan) = match s.max_ac_plan(target, before, expected) {
+                Ok(plan) => (0, plan),
+                Err(reason) => (reason, [0; 8]),
+            };
+            dst.write(0, &plan).ok()?;
+            return Some(reason);
+        }
         if dst.length() == 5 {
             let (reason, result) = s.inspection(pair, target);
             dst.write(0, &result).ok()?;
@@ -189,7 +257,12 @@ pub(crate) unsafe extern "system" fn native_control_catalog(
         target.write(0, &table).ok()?;
         if target.length() >= (table.len() as i32).saturating_add(3) {
             let pair = Pair::MaxAc;
-            target.write(table.len() as i32, &[pair.id(), pair.bits(), pair.value_kind()]).ok()?;
+            target
+                .write(
+                    table.len() as i32,
+                    &[pair.id(), pair.bits(), pair.value_kind()],
+                )
+                .ok()?;
         }
         Some(())
     };

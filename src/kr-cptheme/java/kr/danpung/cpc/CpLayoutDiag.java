@@ -12,6 +12,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** 화면 배치 및 테마의 선언값과 세션 결정을 숫자로 정리한다. 휴대전화가 최종 표시를 결정하며 이 함수의 오류가 DiPO로 전파되지 않도록 한다. */
 final class CpLayoutDiag {
@@ -28,6 +29,19 @@ final class CpLayoutDiag {
     /** written by the iAP2 process (theme.c): format 1, 0x4300 received, 0x4301 sent, result of the newest request */
     static final String REC_REQUEST = "danpung-theme.req";
     static final int MAX = 99999999, PROP_MAX = 91;
+    /**
+     * The last connections and what decided their screen, kept without any recording. One line of 25 numbers each, newest
+     * last; docs/technical/climate-theme.md names them. Never an address, a name or a key.
+     */
+    static final String REC_STARTS = "danpung-cpc.starts";
+    static final int STARTS_FIELDS = 25, STARTS_ROWS = 12, STARTS_BYTES = 2048;
+    /** handed from the Bluetooth thread, which must not wait, to the theme worker */
+    static final AtomicReference<int[]> SENT = new AtomicReference<int[]>();
+    /** the connection being collected; a row is written at most twice */
+    private static int[] startRow;
+    private static int startRows, startSeen = -1, startBoot = -2, startBuild = -2;
+    private static long startSince;
+    private static boolean startWritten;
     static volatile long holdDepth;
     private static int previousSetupTx = -1, sessionSetupTx = -1;
     private static int guardStrikes;
@@ -174,49 +188,10 @@ final class CpLayoutDiag {
             } finally {
                 in.close();
             }
-            int end = n - 1;
-            if (firstLine) {
-                end = 0;
-                while (end < n && b[end] != '\n') end++;
-            } else if (n > 200) return null;
-            if (end < 1 || end >= n || b[end] != '\n') return null;
-            int[] out = new int[count];
-            int at = 0, digits = 0, value = 0;
-            boolean negative = false;
-            for (int i = 0; i <= end; i++) {
-                int c = b[i];
-                if (c >= '0' && c <= '9') {
-                    if (digits == 8 || (firstLine && digits > 0 && value == 0)) return null;
-                    value = value * 10 + c - '0';
-                    digits++;
-                } else if (firstLine && c == '-' && at > 0 && digits == 0 && !negative) {
-                    negative = true;
-                } else {
-                    if ((c != ' ' && i != end) || digits == 0 || at == count || (negative && value == 0)) return null;
-                    out[at++] = negative ? -value : value;
-                    value = digits = 0;
-                    negative = false;
-                }
-            }
-            if (at == legacy && legacy != 0 && (legacy == 1 || out[0] == 1))
-                return java.util.Arrays.copyOf(out, legacy);
-            if (at != count || (count > 1 && out[0] != version)) return null;
-            if (firstLine) return out;
-            if (version == 2 && count == 18) {
-                if ((out[14] != 0 && out[14] != 2 && out[14] != 3) || out[15] > 1 || out[16] > 2 || out[17] > 1) return null;
-            } else if (version == 2 && count == 14) {
-                if (out[5] == 1 || out[5] > 4 || out[6] > 1 || out[7] > 7 || out[7] == 6 || out[8] > 3 || out[9] > 1
-                        || (out[5] == 0 && (out[6] != 0 || out[7] != 0 || out[8] != 0 || out[9] != 0))
-                        || out[10] > 1 || out[11] > 9999 || out[12] > out[11] || out[13] > 6
-                        || (out[10] == 0 && (out[11] != 0 || out[12] != 0 || out[13] != 0))) return null;
-            } else if (version == 2 && count == 10) {
-                if (out[1] > 127) return null;
-                for (int k = 0; k < 4; k++) {
-                    int lv = out[2 + 2 * k], ag = out[3 + 2 * k];
-                    if (lv > 1 || ag > 3 || (ag == 0 && lv != 0)) return null;
-                }
-            }
-            return out;
+            int[] io = new int[n];
+            for (int i = 0; i < n; i++) io[i] = b[i];
+            int size = (int) WirelessPolicy.evaluate(45, count, version, legacy, io, n, firstLine ? 1 : 0);
+            return size > 0 && size <= io.length ? java.util.Arrays.copyOf(io, size) : null;
         } catch (Throwable t) {
             return null;
         }
@@ -341,6 +316,7 @@ final class CpLayoutDiag {
             session = 0;
             startUp = createdUp = -1;
             live = false;
+            forgetStarts();
             themeOut(ATTACH, 0, true);
         } catch (Throwable t) {
             // diagnostics only
@@ -393,10 +369,9 @@ final class CpLayoutDiag {
             if (session < 9999) session++;
             transport = 1;
             int dur = startMs >= 0L && endMs >= startMs ? clamp((endMs - startMs) / 1000L, 0, 99999) : 0;
-            if (guardStrikes < 2) guardStrikes++;
-            int ge = guardStrikes >= 2 ? GE_TRIPPED : GE_STRIKE;
+            // The pre-session timer already established the failure window.
+            int ge = evaluateHealthGuard(0, 0, 1, 0, 0, false);
             boolean trippedNow = ge == GE_TRIPPED;
-            if (trippedNow) guardTripped = true;
             int gd = clamp(guardStrikes, 0, 2);
 
             boolean props = wanted();
@@ -578,22 +553,13 @@ final class CpLayoutDiag {
     }
 
     private static int evaluateHealthGuard(int dur, int sy, int guardThemed, int ow, int sw, boolean wasLive) {
-        if (transport != 1 || guardThemed != 1) return GE_NOT_THEMED;
-        if (guardTripped) return GE_ALREADY_GUARDED;
-        if (sy == 1 || (wasLive && dur >= 60)) {
-            guardStrikes = 0;
-            return GE_HEALTHY_RESET;
-        }
-        if (dur < 0 || dur > 10) return GE_DURATION;
-        if (ow == 1) return GE_OWNER_DISC;
-        if (sw == 1) return GE_PP_SWITCH;
-        if (ow < 0 || sw < 0) return GE_UNKNOWN_INPUT;
-        if (guardStrikes < 2) guardStrikes++;
-        if (guardStrikes >= 2) {
-            guardTripped = true;
-            return GE_TRIPPED;
-        }
-        return GE_STRIKE;
+        int[] io = {transport, ow, sw, wasLive ? 1 : 0, guardTripped ? 1 : 0, guardStrikes};
+        int decision = (int) WirelessPolicy.evaluate(48, dur, sy, guardThemed, io, 0, 0);
+        if (decision < 0) return GE_UNKNOWN_INPUT;
+        guardStrikes = decision >>> 8;
+        int event = decision & 255;
+        if (event == GE_TRIPPED) guardTripped = true;
+        return event;
     }
 
     private static boolean sessionOut(int ev, ThemeChannels channels, long depthShown, int ownerDisconnect, int switchChanged, boolean wasLive) {
@@ -615,20 +581,15 @@ final class CpLayoutDiag {
             if (streams != null && streams.length == 1) streams1 = streams;
             else streams2 = streams;
         }
-        int lt = setup == null ? -1 : setup[0] == 2 ? clamp(setup[6], 0, 1) : clamp(setup[4], 0, 1);
-        int setupTheme = setup == null ? -1 : clamp(setup[4], 0, 1);
-        boolean uiSyncEnabled = setup != null && (setup[2] & 8) != 0;
-        int guardThemed = setup == null ? -1
-                : setup[0] == 2 ? (lt == 1 && setupTheme == 1 && uiSyncEnabled ? 1 : 0)
-                : (setupTheme == 1 && uiSyncEnabled ? 1 : 0);
+        int flags = (wasLive ? 1 : 0) | (depthShown == 1 ? 2 : 0) | (ow == 1 ? 4 : 0) | (connectionError ? 8 : 0);
+        int result = (int) WirelessPolicy.evaluate(49, flags, transport, sy, setup, 0, 0);
+        int guardThemed = result < 0 ? -1 : result & 1;
         int ge = GE_NONE;
         boolean trippedNow = false;
         if (ev == END) {
             // Only an attributed owner disconnect after a confirmed S2 SETUP
             // and UI sync can retire a short startup at service destruction.
-            cleanSetupEnd = wasLive && depthShown == 1 && transport == 1 && ow == 1
-                    && !connectionError && sy == 1 && guardThemed == 1 && setup[0] == 2
-                    && setup[3] == 1 && setup[10] == 1 && setup[12] > 0 && setup[12] <= setup[11];
+            cleanSetupEnd = result >= 0 && (result & 2) != 0;
             // Keep the actual owner and selection values. A confirmed power
             // boundary contributes neither a strike nor healthy parked time.
             if (transport != 1 || guardThemed != 1 || refUp < 0 || !WirelessPolicy.powerInterrupted(sessionPower))
@@ -870,6 +831,11 @@ final class CpLayoutDiag {
     }
 
     private static void post(String key, String value) {
+        enqueue(new String[] { key, value });
+    }
+
+    /** two strings: a property; three: a row of the connection record, its folder and its name */
+    private static void enqueue(String[] entry) {
         synchronized (QUEUE) {
             if (writer == null || !writer.isAlive()) {
                 writer = new Thread("danpung-cpprops") {
@@ -879,7 +845,8 @@ final class CpLayoutDiag {
                             try {
                                 String[] next = QUEUE.take();
                                 try {
-                                    write(next[0], next[1]);
+                                    if (next.length == 3) writeStarts(next[0], new File(next[1]));
+                                    else write(next[0], next[1]);
                                 } finally {
                                     pending.decrementAndGet();
                                 }
@@ -894,7 +861,6 @@ final class CpLayoutDiag {
                 writer.setDaemon(true);
                 writer.start();
             }
-            String[] entry = { key, value };
             pending.incrementAndGet();
             while (!QUEUE.offer(entry)) {
                 if (QUEUE.poll() != null) pending.decrementAndGet();
@@ -933,5 +899,176 @@ final class CpLayoutDiag {
         live = false;
         okSessions = 0;
         connectionError = false;
+        forgetStarts();
+    }
+
+    private static void forgetStarts() {
+        startRow = null;
+        startRows = 0;
+        startSeen = -1;
+        startBoot = startBuild = -2;
+        startWritten = false;
+        SENT.set(null);
+    }
+
+    /** Theme worker: collect one row for each time the phone was offered or a wireless session started. */
+    static synchronized void startsTick() {
+        try {
+            if (dir == null) return;
+            if (startBoot == -2) {
+                // at the start of this service: an update installed later must not name a version that is not running
+                startBoot = bootCode(head(DanpungClimate.activeBootId));
+                File control = DanpungClimate.activeControl;
+                startBuild = control == null ? -1 : buildCode(head(new File(control, "d.build")));
+            }
+            long now = clock();
+            int[] sent = SENT.getAndSet(null);
+            if (sent != null) {
+                if (startRow != null && startRow[23] < 0 && !startWritten) {
+                    // the phone came again before any session: one row counts them
+                    sent[7] = clamp(startRow[7] + 1L, 0, 99);
+                    sent[1] = startRow[1];
+                } else {
+                    if (startRow != null && startRow[23] >= 0) writeStart();
+                    openStart(sent, now);
+                }
+                startRow = sent;
+            }
+            if (startUp >= 0 && startUp != startSeen) {
+                startSeen = startUp;
+                if (transport == 1) {
+                    if (startRow == null || startRow[6] > startUp) {
+                        int[] row = DanpungTheme.startNow();
+                        openStart(row, now);
+                        startRow = row;
+                    }
+                    startRow[23] = startUp;
+                }
+            }
+            if (startRow == null) return;
+            if (startRow[23] >= 0) {
+                // two seconds let the SETUP record appear
+                if (live && now - startRow[23] < 2000) return;
+                writeStart();
+                startRow = null;
+            } else if (!startWritten && now - startSince >= 12000) {
+                writeStart();
+                startWritten = true;
+            }
+        } catch (Throwable t) {
+            // diagnostics only
+        }
+    }
+
+    private static void openStart(int[] row, long now) {
+        if (startRows < 9999) startRows++;
+        row[1] = startRows;
+        startSince = now;
+        startWritten = false;
+    }
+
+    private static void writeStart() {
+        int[] row = startRow;
+        long wall = System.currentTimeMillis();
+        row[2] = startBoot;
+        row[3] = clamp(wall / 60000L, -1, MAX);
+        row[4] = startBuild;
+        row[5] = attachUp;
+        row[18] = DanpungClimate.guardCount(wall);
+        row[20] = row[21] = row[22] = -1;
+        gateAnswer(row);
+        int[] setup = row[23] < 0 ? null : layoutRecord(new File(dir, REC_SETUP), 14, 5);
+        row[24] = setup == null ? -1 : setup[1] * 100 + setup[2];
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < row.length; i++) {
+            if (i > 0) text.append(' ');
+            text.append(clamp(row[i], -1, MAX));
+        }
+        enqueue(new String[] { text.toString(), dir.getPath(), REC_STARTS });
+    }
+
+    /**
+     * The iAP2 process's own note (DanpungThemeGate): the first answer after this phone arrived. An older one is not ours,
+     * and without the arrival nobody can tell.
+     */
+    private static void gateAnswer(int[] row) {
+        int arrival = row[6];
+        if (arrival < 0) return;
+        String raw = DanpungClimate.prop("sys.danpung.themegate");
+        if (raw == null || raw.length() > 91) return;
+        int[] io = new int[raw.length()];
+        for (int i = 0; i < io.length; i++) io[i] = raw.charAt(i);
+        if (WirelessPolicy.evaluate(46, arrival, 0, 0, io, 0, 0) == 1) System.arraycopy(io, 0, row, 20, 3);
+    }
+
+    /** the first line of a small file, "" when unreadable */
+    private static String head(File file) {
+        if (file == null) return "";
+        try {
+            FileInputStream in = new FileInputStream(file);
+            try {
+                byte[] b = new byte[64];
+                int n = in.read(b), end = 0;
+                while (end < n && b[end] != '\n') end++;
+                return new String(b, 0, end, "US-ASCII");
+            } finally {
+                in.close();
+            }
+        } catch (Exception unreadable) {
+            return "";
+        }
+    }
+
+    static int bootCode(String id) {
+        return id.matches("[0-9a-f]{4}.*") ? Integer.parseInt(id.substring(0, 4), 16) : -1;
+    }
+
+    /** The first line of d.build as one number: major x 10000 + minor x 1000 + patch x 100 + r. */
+    static int buildCode(String id) {
+        if (!id.matches("danpung-[0-9]{1,2}[.][0-9]{1,2}[.][0-9]{1,2}-r[0-9]{1,2}([+].*)?")) return -1;
+        String[] n = id.substring(8).split("[.+]|-r");
+        return Integer.parseInt(n[0]) * 10000 + Integer.parseInt(n[1]) * 1000 + Integer.parseInt(n[2]) * 100
+                + Integer.parseInt(n[3]);
+    }
+
+    /** on the writer thread only */
+    static boolean writeStarts(String row, File folder) throws Exception {
+        Sink s = sink;
+        if (s != null) s.prop(REC_STARTS, row);
+        File file = new File(folder, REC_STARTS);
+        if (!regularOrAbsentTarget(file)) return false;
+        byte[] old = null;
+        try {
+            old = StartSession.readBounded(file, STARTS_BYTES);
+        } catch (Exception unreadable) {
+            // start anew
+        }
+        String text = startsText(old == null ? "" : new String(old, "US-ASCII"), row);
+        return DanpungTheme.publish(folder, REC_STARTS, text.getBytes("US-ASCII"));
+    }
+
+    /** the 25 numbers of one complete line, null for anything else */
+    private static String[] startFields(String line) {
+        String[] part = line.split(" ", -1);
+        if (part.length != STARTS_FIELDS || !"1".equals(part[0])) return null;
+        for (String v : part) if (!v.matches("-1|0|[1-9][0-9]{0,7}")) return null;
+        return part;
+    }
+
+    /** The last rows and the new one. The second write of a row replaces the first. */
+    static String startsText(String old, String row) {
+        java.util.ArrayList<String> rows = new java.util.ArrayList<String>();
+        for (String line : old.split("\n")) if (startFields(line) != null) rows.add(line);
+        int last = rows.size() - 1;
+        String[] made = startFields(row), before = last < 0 ? null : startFields(rows.get(last));
+        if (made != null && before != null && before[1].equals(made[1]) && before[2].equals(made[2])
+                && before[5].equals(made[5])) rows.remove(last);
+        rows.add(row);
+        while (true) {
+            StringBuilder out = new StringBuilder();
+            for (String line : rows) out.append(line).append('\n');
+            if (rows.size() == 1 || rows.size() <= STARTS_ROWS && out.length() <= STARTS_BYTES) return out.toString();
+            rows.remove(0);
+        }
     }
 }

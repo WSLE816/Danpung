@@ -60,7 +60,8 @@ class NativeIntegrityTest(unittest.TestCase):
                expect, shared=0, chain=0, out=0, full=False,
                reported="mounted", visible=None, detail=None, repeat_table=False,
                repeat_target=False, repeat_report=False, package_extra="", pkg_state=None,
-               output_name=None, table_tail="", hide_key=None):
+               output_name=None, table_tail="", hide_key=None, version="1.17.4",
+               entries=None, keep_status=True, removing=False, share_entry=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             target = "/system/lib/libCarPlayAudio.so"
@@ -111,7 +112,40 @@ class NativeIntegrityTest(unittest.TestCase):
             if package_extra:
                 with active.open("a") as fp:
                     fp.write(package_extra)
-            nemesis.write_text("#!/bin/sh\necho 'wrapper=1 safe=0'\n" +
+            if entries is not None:
+                names = [row.split()[1] for row in targets.read_text().splitlines()]
+                if entries == "incomplete":
+                    names.pop()
+                if entries == "duplicate":
+                    names += names[:1]
+                manifest = "[livepatch]\nid=danpung\nseq=1\nversion=1.0.4.6\nname=Danpung\n"
+                for i, name in enumerate(names):
+                    if i < 13:
+                        manifest += f"\n[patch.{i+1}]\ntarget={name}\nengine=exec\ninput=\ntool=tools/bin/lp-native-porter\n"
+                    else:
+                        manifest += f"\n[file.{i-12}]\ntarget={name}\nsource=files/data\n"
+                if entries == "broken":
+                    manifest += "\n[file.9]\nsource=files/extra\n"
+                if entries == "invalid_step":
+                    manifest = manifest.replace("[patch.1]", "[patch.0]")
+                if entries == "wrong_id":
+                    manifest = manifest.replace("id=danpung", "id=other")
+                entry = pkg / "entries"
+                entry.write_text(manifest)
+                if entries == "linked":
+                    entry.rename(pkg / "elsewhere")
+                    entry.symlink_to("elsewhere")
+            if share_entry:
+                other = pkg.parent / "audio-peer"
+                other.mkdir()
+                (other / "entries").write_text("[livepatch]\nid=audio-peer\nseq=2\nversion=1\nname=Other\n"
+                                               f"\n[patch.1]\ntarget={share_entry}\nengine=exec\ntool=tools/a\n")
+            if not keep_status:
+                active.unlink()
+            if removing:
+                (pkg / "removing").write_text("off\n")
+            nemesis.write_text(f'#!/bin/sh\nif [ "$1" = version ]; then echo "{version}"; exit; fi\n'
+                               "echo 'wrapper=1 safe=0'\n" +
                                "".join(f"echo '{row}'\n" for row in status_lines))
             nemesis.chmod(0o755)
             md5 = write("/commands/md5", b'#!/bin/sh\nexec md5sum "$1"\n')
@@ -184,6 +218,25 @@ class NativeIntegrityTest(unittest.TestCase):
         self.verify(own="failed",own_detail="ok",expect="mismatch",chain=1,pkg_state="bad")
         self.verify(own="ok",expect="unavailable",out=1,pkg_state="pending",
                     package_extra="/system/app/Other.odex\tpending restart\tfrom cache\n")
+
+    def test_livepatch_118_requires_the_active_entries_not_obsolete_status(self):
+        current = dict(version="1.18.0", entries="all", keep_status=False)
+        self.verify(**current, expect="ok", pkg_state="ok", out=1, full=True, table_tail=" " + "a3"*20)
+        self.verify(version="1.18.0", entries="all", own="failed", expect="ok", out=1)
+        self.verify(version="1.18.0", expect="unavailable", chain=1)
+        self.verify(version="1.17.4", entries="all", keep_status=False, expect="unavailable", chain=1)
+        self.verify(**current, contents=b"damaged", expect="mismatch")
+        self.verify(**current, reported="unmounted", expect="mismatch", out=1)
+        self.verify(**current, removing=True, expect="unavailable", chain=1)
+        for mode in ("incomplete", "duplicate", "broken", "wrong_id", "linked", "invalid_step"):
+            with self.subTest(mode):
+                self.verify(version="1.18.0", entries=mode, expect="unavailable", chain=1)
+        for target in ("/system/lib/libCarPlayAudio.so", "/system/lib/lib*.so"):
+            with self.subTest(target):
+                self.verify(**current, share_entry=target, expect="unavailable", chain=1, shared=1, hide_key="audio-peer")
+        self.verify(**current, share_entry="/system/lib/other.so", expect="ok", out=1)
+        self.verify(**current, share_entry="/system/*.so", expect="ok", out=1)
+        self.verify(version="unknown", entries="all", expect="unavailable", out=1)
 
     def test_mount_reporting_and_actual_file_are_independent(self):
         self.verify(expect="mismatch", out=1, reported="unmounted", detail="unmounted,verified,equal")

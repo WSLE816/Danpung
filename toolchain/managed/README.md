@@ -31,7 +31,7 @@ python3 -m venv --system-site-packages .venv
 
 1. 해당 표시기의 소스 트리에서 차량 API의 클래스 이름, 인자·반환형, 표시 단위를 확인한다. Java에서 이 API를 참조하는 경우 검토한 선언만으로 컴파일 JAR를 만든다.
 2. 대상의 smali 트리와 단풍에서 사용할 `.java` 파일을 지정한다. 같은 클래스 정의가 양쪽에 중복되면 D8가 빌드를 거절한다. Java 소스는 `--java-source`를, 컴파일 전용 JAR는 `--api-jar`를 파일마다 반복한다.
-3. 포트의 DEX를 기준 순정 파일과 대조해 기준 프로필용 `LPD1` 델타로 바인딩하거나, **`NEMESIS 1.17.2+` (`version=1.3` `engine=dex`) 배포용 지문 팩(`files/porter/{fp,delta,ref}/*`, 선택적 `overrides/<App>/*.smali`)**으로 패킹한다(`python -B toolchain/chain/rebuild.py --stages porter-fp` — `0.9.5-r5`에서는 `NEEV`·`AX1`·`NX4`·`CEEV` 4차종 `porter serve` 7/7 + `dalvik-verify` 게이트를 함께 수행한다). 대상의 런타임 의존성과 호출자까지 소스에서 확인한다. DEX의 조립 성공만으로 단위, 호출 시점, 런타임 API 호환성을 판정할 수는 없다.
+3. 포트의 DEX를 기준 순정 파일과 대조해 기준 프로필용 `LPD1` 델타로 바인딩하거나, **`NEMESIS 1.17.2+` (`version=1.3` `engine=dex`) 지문 팩(`files/porter/{fp,delta,ref}/*`, 선택적 `overrides/<App>/*.smali`)**으로 패킹한다(`python -B toolchain/chain/rebuild.py --stages porter-fp`는 `NEEV` 순정으로 팩만 만든다. 등록된 9개 조합의 재실행과 Dalvik 검증은 `--refresh-pins`와 `qualify.py`가 맡는다). 이 팩은 Native 결과를 대조하는 기준과 [외부 프로필 검증 ZIP](../../docs/PORTING_KO.md#축-5-네이티브-5종-승인과-usb-패키지-조립)에 쓰며 Native 설치본에는 들어가지 않는다. 대상의 런타임 의존성과 호출자까지 소스에서 확인한다. DEX의 조립 성공만으로 단위, 호출 시점, 런타임 API 호환성을 판정할 수는 없다.
 
 아래는 로컬에서 준비한 입력 경로를 변수로 받는다. `STOCK_FILE`은 차종 프로필의 패치 항목이 지정한 정확한 순정 파일이고 `STOCK_ROOT`는 그 입력 세트의 최상위 디렉터리다.
 

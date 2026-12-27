@@ -5,6 +5,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Random;
 import kr.danpung.dnative.HostLaneLibrary;
+import kr.danpung.dnative.LaneReference;
 import kr.danpung.NavigationMessageTest.Wire;
 
 /** 입력을 바꾸지 않고 r3의 출력 전체(거부, 유지, 지움, 여분 바이트 포함)를 재현해야 한다. */
@@ -16,7 +17,9 @@ public final class HostLaneFrameTest {
     private final MessageDigest digest;
     private int total;
 
-    private HostLaneFrameTest() throws Exception {
+    private final boolean reference;
+    private HostLaneFrameTest(boolean reference) throws Exception {
+        this.reference = reference;
         digest = MessageDigest.getInstance("SHA-256");
     }
 
@@ -30,9 +33,43 @@ public final class HostLaneFrameTest {
 
     private void cp(byte[] in, int[] state, int[] a, int[] b, int[] c) {
         byte[] before = in.clone();
-        byte[] out = DanpungLane.encodeCp(in, state, a, b, c);
+        byte[] out = reference ? savedCp(in, state, a, b, c) : DanpungLane.encodeCp(in, state, a, b, c);
         if (!Arrays.equals(in, before)) throw new AssertionError("mutated CP input " + total);
         record(out);
+    }
+
+    private static byte[] savedCp(byte[] in, int[] status, int[] a, int[] b, int[] c) {
+        long metadata = 0;
+        int[][] arrows = {a,b,c};
+        for (int k = 0; k < in[1]; k++) {
+            int item = status == null || k >= status.length ? 0 : status[k];
+            int raw = (item & 0x10000) == 0 ? 0 : (item >>> 8) & 255;
+            int info = raw > 3 ? 0 : raw << 3;
+            for (int j = 0; j < 3; j++) {
+                int[] marks = arrows[j];
+                if (marks != null && k < marks.length && (marks[k] & 0x100) != 0) info |= 1 << j;
+            }
+            metadata |= (long)info << (8 * k);
+        }
+        int hint = status == null || status.length == 0 ? 0 : (status[0] >>> 24) & 15;
+        byte[] out = in.clone();
+        if (!LaneReference.encodeCpFrame(out, metadata, hint)) return DanpungLane.clearFrame(in);
+        return Arrays.equals(in, out) ? null : out;
+    }
+
+    private static byte[] savedAa(DanpungNav.Step step) {
+        if (step.laneOverflow || step.lanes.size() > 16) return null;
+        byte[] out = DanpungLane.clearFrame(null);
+        if (step.lanes.isEmpty()) return out;
+        java.io.ByteArrayOutputStream rows = new java.io.ByteArrayOutputStream();
+        for (DanpungNav.Lane lane : step.lanes) {
+            rows.write(lane.directions.size());
+            for (DanpungNav.Direction d : lane.directions) {
+                if (!d.known()) return null;
+                rows.write((!d.hasRecommendation ? 0 : d.recommended ? 0x20 : 0x10) | d.shape);
+            }
+        }
+        return LaneReference.encodeAaFrame(rows.toByteArray(), step.type(), true, true, out) ? out : null;
     }
 
     private void carPlay() {
@@ -99,7 +136,7 @@ public final class HostLaneFrameTest {
                 lanes[j] = lane.bytes();
             }
             DanpungNav.Step step = NavigationMessageTest.laneStep(i % 55, lanes);
-            record(DanpungNavBridge.frame(step));
+            record(reference ? savedAa(step) : DanpungNavBridge.frame(step));
         }
     }
 
@@ -132,13 +169,18 @@ public final class HostLaneFrameTest {
     }
 
     public static void main(String[] args) throws Exception {
+        System.load(args[1]); // The unmodified AA STATE is decoded by libDAA.
         HostLaneLibrary library = new HostLaneLibrary(args[0]);
         library.enable(false);
-        String reference = new HostLaneFrameTest().run();
+        byte[] original = HostStockLanesTest.lane(1);
+        if (DanpungLane.encodeCp(original, new int[] {0x10300}, null, null, null) != null
+                || DanpungLegacyLanes.parse("0102010000").valid)
+            throw new AssertionError("missing module must not synthesize a frame");
+        String reference = new HostLaneFrameTest(true).run();
         library.expect(false);
         if (!EXPECTED.equals(reference)) throw new AssertionError("r3 reference " + reference);
         library.enable(true);
-        String nativeResult = new HostLaneFrameTest().run();
+        String nativeResult = new HostLaneFrameTest(false).run();
         library.expect(true);
         if (!reference.equals(nativeResult)) throw new AssertionError(reference + " != " + nativeResult);
         handoff();

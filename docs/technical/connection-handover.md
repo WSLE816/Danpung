@@ -27,7 +27,7 @@ DiPO는 같은 JNI 진입점에서 [CarPlay 주 안내의 회전과 거리](pack
 
 1. 각 앱은 바뀐 상태를 [32바이트 숫자 스냅샷](../../src/d-native/crates/d-common/src/hub.rs)으로 보낸다. [송신부](../../src/d-native/crates/d-wireless/src/hub.rs)는 비차단 로컬 소켓에서 한 번만 전송하고 닫는다. 발행자는 응답을 기다리지 않는다. 전화 주소, 일련번호, AP 인증 정보와 공조 제어값은 싣지 않는다.
 2. 조정기는 송신 프로세스와 역할을 대조한다. 같은 발행자의 역순·중복 순번, 교체된 프로세스와 2초를 넘긴 표본을 거절한다. 순번이 빠지면 누락 수를 더하고 그 출처의 최신 전체 상태를 사용한다. 허브 재기동과 전원 전환 때 세대를 바꾼다. 각 앱은 다음 유효한 사건에서 다시 발행한다. 구독이 끊긴 사이의 명령을 재생하지 않는다.
-3. PP가 전환을 확정해 대기하는 동안 다른 프로토콜의 무선 자동 진입·재생은 선택 세대 기준 최대 10초간 보류할 수 있다. 시간 만료와 대상 해제 후 기존 판정으로 돌아간다. 같은 프로토콜 내 기기 교체는 PP가 현행 사용자·슬롯·활성 증거와 실행 객체를 대조한다. 원래 토큰이 없는 통지를 주소만으로 특정 과거 시도에 매칭하지 않는다.
+3. PP가 전환을 확정해 대기하는 동안 다른 프로토콜의 무선 자동 진입·재생은 선택 세대 기준 최대 10초간 보류할 수 있다. 시간 만료와 대상 해제 후 기존 판정으로 돌아간다. 같은 프로토콜 내 기기 교체는 PP가 현행 사용자, GPM·DiPO의 활성 상태, 슬롯과 실행 객체를 대조한다. 원래 토큰이 없는 통지를 주소만으로 특정 과거 시도에 매칭하지 않는다.
 4. [공조 서버](../../src/d-native/crates/d-core/src/climate/server.rs)는 명령 접수 때 전원 세대를 저장한다. 조정기가 있으면 허브·기기 선택·호출 프로토콜의 세대도 저장한다. 최초 쓰기, 후속·대체 쓰기, 소켓 전송 대기 해제 때 다시 대조한다. 세대가 달라지면 아직 발송하지 않은 쓰기를 만료 처리한다. 일부라도 전송한 호출은 중간에 자르거나 다시 보내지 않는다. AP 교체와 화면·음원 상태 변화만으로 공조 세대를 바꾸지 않는다. 기존 주행 조건·지원 사양과 호출자 검증은 계속 적용한다.
 5. 조정기가 없으면 기존 소유자 판정이 유지된다. 이미 발행한 자동 동작 제한은 자체 기한까지만 유효하다. 조정기는 연결·종료·공조 명령을 새로 만들지 않는다. 전원 정지 때 관리 상태를 비우고, [로그 감독자](../../src/d-native/crates/d-core/src/supervisor/mod.rs)는 요청을 보존하며 필터와 수집을 정지한다. 전원 복귀, 수동 종료, 안전 모드, USB 저장 결과를 대조해 재개한다. 대기전류는 별도의 차량 측정이 필요하다.
 
@@ -82,6 +82,8 @@ PhoneProjection은 같은 프로세스에서 서비스가 교체돼도 수신기
 
 > **콜백 규칙의 엄격한 차이**: 일반 단일 슬롯 전환의 `SwitchCore.confirmScheduled()`는 반드시 **`status == 4`, 직전 전화(`previous`) 일치, 순정 요청 슬롯(`lQ`)의 목표 전화(`target`) 일치**를 모두 요구한다. 반면 `HolderTable.report()`와 이중 보유자 경로의 `DanpungPendingSwitch.status()`는 실제 보유자의 종료를 `0`, `1`, `4` 중 하나로 관찰한다.
 
+> **통지를 판정하는 시점**: `status()`는 순정 상태 메서드의 진입부에서, 종료 예약 훅은 같은 메서드의 중간에서 실행된다. 그때 기기 기록은 통지 전의 값이고 슬롯도 연결 통지에서는 이전 값이다. 두 번 이상 선택한 뒤의 통지는 GPM·DiPO의 현재 상태로 판정한다. 연결(`3`)은 그 프로토콜이 활성이고 순정 슬롯과 진행 중인 선택이 같은 프로토콜의 다른 전화를 가리키지 않을 때 받는다. 선택 처리가 끝나고 슬롯도 비어 있을 때 온 늦은 연결 통지는 가려낼 수 없으며, 새 전화의 연결 통지가 오면 보유 기록을 그 전화로 고친다. 종료(`0`, `1`, `4`)는 그 프로토콜이 활성이 아닐 때 받는다. AA의 연결 중(`2`)은 GPM 활성 전에 오므로 증명할 수 없어 받지 않는다. SPP 재시도는 이 메서드 밖에서 실행되므로 저장된 슬롯과 기록까지 대조한다. 근거는 실차 기록의 순서를 재생한 PC 시험이다.
+
 ### 1.2 `SwitchCore` 7단계(`phase 0..6`) 상태 전이도
 
 ```mermaid
@@ -116,7 +118,7 @@ stateDiagram-v2
 
 ## 2. `CP → AA` 종료 API의 두 실패(`NOT_FOUND` vs `0x11`)와 장벽 시퀀스
 
-`DanpungProjectionOwner.disconnect()`는 `service.disconnectCarPlay()` 호출 결과를 **세 개의 배타적 경로**로 분리한다. 두 오류(`NOT_FOUND=15`와 `NOT_INITIALIZED=17`)를 하나로 합치거나 재귀 호출하지 않는 것이 핵심 불변식이다. [종료 분기 구현](../../src/kr-projection-owner/DanpungProjectionOwner.java#L3065-L3189)
+`DanpungProjectionOwner.disconnect()`는 `service.disconnectCarPlay()` 호출 결과를 **세 개의 배타적 경로**로 분리한다. 두 오류(`NOT_FOUND=15`와 `NOT_INITIALIZED=17`)를 하나로 합치거나 재귀 호출하지 않는 것이 핵심 불변식이다. [종료 분기 구현](../../src/kr-projection-owner/DanpungProjectionOwner.java)
 
 ```mermaid
 sequenceDiagram
@@ -163,14 +165,37 @@ sequenceDiagram
 | **`NOT_INITIALIZED (17 / 0x11)`** | 위와 동일한 활성 무선 세션 조건 (`abortUnsolicitedAa()`에도 동일 적용) | **`stopDipoFallback()`**이 리플렉션으로 `DipoService.at.b(0x1c, 0L)` (`STOP_DIPO_MSG`)을 **정확히 1회** 요청(`cpstop op=4`). `stopArmed = false`이므로 Bonjour 재등록이나 `controllerAdded` 재시도를 예약하지 않음 | `sret == 0`이면 `3,000 ms` 시한(`op=13`)만 예약하고 실제 `onSessionFinalized(1)`을 대기. 서비스 부재/예외(`sret == -1`) 시 즉시 `disconnectRequested = false` + `stopClearLocked()`. 어느 경로에서도 가짜 `status=4`를 합성하지 않음 |
 | **기타 오류 / 유선 / 세대 불일치** | 활성 무선 조건 미충족 | 대체 정지 및 사다리 생략, `disconnectRequested = false` 복원 | 정상 콜백 또는 사용자의 다음 선택 대기 |
 
-### 2.2 `cpstop v=1` 및 `connattach v=1` 숫자 진단 스키마
+### 2.2 `cpstop v=2` 및 `connattach v=1` 숫자 진단 스키마
 
 실차 로그에서 `CP → AA` 전환 실패 지점을 추적할 때는 두 개의 숫자 전용 진단 줄을 함께 읽는다.
 
 | 진단 줄 | `op` / `result` 코드 정의 | 핵심 판독 필드 |
 |---|---|---|
-| **`cpstop v=1`** (`DanpungPPOwner`) | `op`: `1`=최초 `disconnectCarPlay()`, `2`=Bonjour 재등록, `3`=재시도, **`4`=`0x11` 전용 `STOP_DIPO` 호출**, `5`=실제 `finalized`, `6`=3초 시한 만료, `7`=세대 변경으로 폐기, `8`=중복 요청 무시 | `ret`(`0=OK`, `15=NOT_FOUND`, **`17=NOT_INITIALIZED`**), `ctl`(컨트롤러 수, `-1`이면 미등록), `cev`(`1` 추가/`2` 제거/`3` 비활성), `comp`(`4`=BT, `5`=Wi-Fi, `9`=둘 다), `live`, `age`, `stop` |
+| **`cpstop v=2`** (`DanpungPPOwner`) | `op`: `1`=최초 `disconnectCarPlay()`, `2`=Bonjour 재등록, `3`=재시도, **`4`=`0x11` 전용 `STOP_DIPO` 호출**, `5`=실제 `finalized`, `6`=3초 시한 만료, `7`=세대 변경으로 폐기, `8`=중복 요청 무시 | `ret`(`0=OK`, `15=NOT_FOUND`, **`17=NOT_INITIALIZED`**), `ctl`(컨트롤러 수, `-1`이면 미등록), `cev`(`1` 추가/`2` 제거/`3` 비활성), `comp`(`4`=BT, `5`=Wi-Fi, `9`=둘 다), `live`, `age`, `stop` |
 | **`connattach v=1`** (`DanpungPPSwitch` `AttachWatch`) | `op`: `1=GO`(순정 busy 통과 후 실제 연결 착수), `2=CLOSED` / `result`: `1=ATTACHED`(목표 `status=3`), `2=REMOVED`, `3=SUPERSEDED`, `4=CP_BACK`, `5=NO_DISPATCH`, `6=GONE`, `7=OLD`(130초 초과), `8=ENDED`(`status=2` 뒤 종료) | `ms`(탭 이후 총 경과), `end`(CP 실제 종료 시점), `go`(디스패치 시점), `spp`(SPP 요청 시점), `s2`(목표 `status=2` 시점) |
+
+#### 끝낸 쪽과 이유
+
+`cpstop v=2`의 마지막 값 `why`는 단풍이 네이티브 종료를 요청한 이유입니다. 재시도와 대체 정지, 실제 종료까지 같은 요청에 속한 행에는 처음 정한 값이 그대로 남습니다. 1.0.3까지의 `cpstop v=1`에는 `why`가 없으며 기록기는 두 형식을 모두 읽습니다.
+
+| `why` | 종료를 요청한 이유 |
+|---:|---|
+| 1 | PhoneProjection의 해제 요청. 사용자의 선택과 PhoneProjection의 자동 전환이 모두 여기에 속합니다. |
+| 2 | 블루투스 등록 삭제 |
+| 3 | 이미 해제했거나 등록을 삭제한 기기의 새 세션 |
+| 4 | 취소한 연결 대상이 늦게 시작한 세션 |
+| 5 | 해제한 기기가 선택 없이 다시 연결한 세션 |
+| 6 | 기기 정보가 도착했을 때 Android Auto가 사용 중 |
+| 7 | 세션이 시작될 때 Android Auto가 사용 중 |
+| 8 | 다른 기기로 전환하기 위한 유선 CarPlay 종료 |
+
+- `3`부터 `7`까지는 사용자가 고르지 않았거나 이미 취소한 연결을 단풍이 막은 경우입니다. 고른 연결이 실패한 경우와 구분할 수 있습니다.
+- 같은 연결에 종료 행(`cpsess`의 `ev=3`)만 있고 `cpstop`이 없으면 단풍이 요청한 종료가 아닙니다. 아이폰, 무선 링크, 순정 중 어느 쪽이 끝냈는지는 이 행만으로 정할 수 없습니다.
+- 연결 전에 블루투스 부착만 떼는 처리는 네이티브 종료가 아니므로 `cpstop`을 남기지 않습니다. `ppowner`의 사건 번호로 확인합니다.
+- `why=1`에서 PhoneProjection이 전환을 시작한 이유는 같은 시각의 `switchdiag`와 `conncancel`에서 찾습니다.
+- 연결할 때 협상한 공조·테마 기능은 `cptheme_neg`의 `setup_of`(제안)와 `setup_en`(승인)에서 확인합니다. 아이폰에 테마 지원을 알렸는지는 `themegate`의 `ok`와 `why`에 있습니다. `why0`은 시동 후 첫 판정입니다. 두 행은 기록 중인 연결에만 남으며 연결 이력에는 저장하지 않습니다.
+
+DiPO 소유자의 고정 문장은 `ppowner v=1 event=N`으로 저장합니다. 95번부터는 이전 버전에서 `<WITHHELD>`로 가려지던 문장입니다. 95는 해제한 기기의 재연결 차단, 96과 97은 Android Auto 사용 중의 차단, 98은 유선 종료 요청입니다. 99는 기기 정보 처리, 100은 연결 게시가 중단된 내부 분기입니다. 전체 순서는 [DCore 기본 필터](../../src/d-native/crates/d-core/src/logd/basic.rs)의 `owner_line`에 있습니다. 새 문장은 끝에만 추가합니다. 문장에 붙은 세대 번호는 저장하지 않습니다.
 
 > **두 타이머의 독립성 및 `0.9.5-r5` 무선 CarPlay 화면 유예 우선순위**: `PhoneProjection`의 `beforeMessage()` 유예(`CP_STOPPING_DEFER_MS = 250 ms × CP_STOPPING_MAX_DEFERS = 3회 = 최대 750 ms`)는 `sys.danpung.cp.stopping == "1"` 동안 일반·표시된 `what=0` AA 연결 메시지가 `TccCarPlay_Stop()`과 정면 충돌하지 않게 지연시키는 **fail-open 장벽**이며, DiPO의 `STOP_DEADLINE_MS = 3,000 ms` 종료 시한과는 완전히 독립적이다. 또한 `0.9.5-r5`에서 추가된 무선 CarPlay 화면 이어읽기 유예(`danpung.cp_screen_link_095r5`, 프레임 헤더·본문 합산 최대 `0.6초` 1회 유예) 도중에도 **사용자의 종료·전환 요청이 항상 우선**하여 순정 정리 경로로 즉시 반환하며, 화면 오류와 세션 종료 구분은 일반 로그 OFF 상태에서도 `cp.link.*` / `cp.link.prev.*`(`danpung-cpc.link{,.prev}`) 요약으로 남긴다([연결 장애 색인](connection-fixes.md)).
 
@@ -221,7 +246,10 @@ PC에서 `python -B tools/wireless_replay.py <로그.zip>`을 실행하면 [판�
 | **빈 슬롯 뒤 상대 프로토콜 보유 (`AA → CP`)** | `18` | `selectEmpty()` → `endOther()`가 **목표 CP의 순정 `ready == 1` 확인** 후에만 AA 종료 요청(준비 안 된 CP 때문에 멀쩡한 AA를 먼저 끊지 않음) | `OTHER_END_MS = 8,000 ms` (프로토콜별 쿨다운, 재탭 후에도 `HolderTable`에 유지) |
 | **빈 슬롯 뒤 CP 단독 보유 (`CP → AA`, `endFirst`)** | `20` | `selectEmpty()` + `endFirst = true` + `AttachWatch` 기동 → CP를 먼저 종료 요청(`endOther`, CP가 살아 있는 동안 AA는 `ready=0`일 수 있으므로 준비 조건 예외) → CP `END` 후 `+1,000 ms` AA 예약 + SPP 조기 재시도(`+3.5 s`, `+7.0 s`) | `AA_AFTER_CP_END_MS = 1,000 ms`, `SPP_RETRY_DELAY_MS = 3,500 ms` (`×2`), `SPP_WAIT_MS = 130,000 ms` |
 | **유선 CP → 무선 AA (`S5`)** | `24` | `mask == 1 && wiredCp == 1` 확인 → `selectWiredCp()` → `DanpungProjectionOwner.endWired()`로 유선 CP 종료 후 무선 AA 진입 | `AA_AFTER_CP_END_MS = 1,000 ms` |
+| **이미 연결된 iPhone 재탭** | `19` | `HolderTable`의 CP 보유자·순정 기록 `3`·`mask == 1` 검증 → 65초 타임아웃 제거 후 새 연결 대신 `showActiveCp()`로 기존 화면 복귀 | 즉시 복귀 |
 | **이미 활성인 단일 AA 재탭 / CP 종료 후 AA 복귀** | `21` / `resumeActiveAa()` | `HolderTable`의 AA `epoch`·`gpm == 6`·`mask == 2` 검증 → 65초 타임아웃 제거 후 새 연결 대신 `showActiveAa()`로 기존 화면 즉시 복귀 | 즉시 복귀 |
+
+> **재탭과 순정 요청 기록(`lQ`)**: `lQ`가 다른 전화를 가리키면 순정이 지금 세션을 끝내고 그 전화로 넘어가는 중일 수 있으므로 `19`와 `21`로 유지하지 않고 순정 전환을 따른다. 다만 순정은 그 전환이 실패해도 `lQ`를 지우지 않으며, 아무것도 연결되지 않은 상태의 선택은 `lQ`에 적지 않는다. 순정이 마지막 선택을 실행한 뒤에 시작된 세션은 그 선택 때문에 끝나는 세션이 아니므로 `lQ`와 관계없이 유지한다. 근거는 순정 코드의 순서를 재현한 PC 시험이다.
 
 ### 3.3 동일 프로토콜 전환 (`AA A → AA B`, `CP A → CP B`)과 재연결 차단 수명
 
@@ -230,7 +258,7 @@ PC에서 `python -B tools/wireless_replay.py <로그.zip>`을 실행하면 [판�
 - **세 가지 차단 상태의 역할 구분 (`DanpungProjectionOwner`)**:
   - `blocked` (영구 맵): 사용자가 명시적으로 해제한 상대(`user:address`). 사용자가 그 전화를 다시 명시 선택(`connect()`)하거나 재페어링(`BOND_BONDED`)할 때까지 자동 재연결을 차단한다.
   - `blockedEnded` & `cancelTarget` (**`CANCEL_TARGET_MS = 40,000 ms`** 시한): 직전에 종료·취소된 대상의 지연 `details()` 콜백을 잡아 즉시 네이티브 종료(`op=3`)시키기 위한 40초 한정 추적 표식이다. 이 40초를 전체 재연결 차단의 유효 시간으로 오해해서는 안 된다.
-- **회귀 대조 `CP-12`의 정확한 의미**: `sametype33`의 `31/33` 중 `CP-12`는 `CP A → CP B` 연결 실패가 아니다. CP A가 활성인 동안 설정 화면에서 **무관한 AA 기기를 삭제**하려 할 때 `PhoneProjection` Binder가 없어 소유권을 확인할 수 없으므로 `DanpungProjectionDelete`가 안전상 삭제를 보류하는 설계 경계 사례다. [기기 삭제 정책](../../src/kr-projection-delete/DanpungProjectionDelete.java#L126-L135)
+- **회귀 대조 `CP-12`의 정확한 의미**: `sametype33`의 `31/33` 중 `CP-12`는 `CP A → CP B` 연결 실패가 아니다. CP A가 활성인 동안 설정 화면에서 **무관한 AA 기기를 삭제**하려 할 때 `PhoneProjection` Binder가 없어 소유권을 확인할 수 없으므로 `DanpungProjectionDelete`가 안전상 삭제를 보류하는 설계 경계 사례다. [기기 삭제 정책](../../src/kr-projection-delete/DanpungProjectionDelete.java)
 
 #### 같은 휴대전화가 무선 범위로 돌아오는 경우
 
@@ -264,7 +292,7 @@ PC에서 `python -B tools/wireless_replay.py <로그.zip>`을 실행하면 [판�
 
 순정 `HKMC_DiPO`의 `DipoService.resetUSB()`(세 호출 지점 `bP`/`cv`/`cw`)는 유선 CarPlay 시작·오류 복구 때 USB 포트의 VBUS 전원을 강제로 껐다 켠다. 외장 USB Wi-Fi 동글로 무선 CarPlay를 쓰는 차량에서 이 함수가 호출되면 **시작 ~6초 뒤 동글 전원이 내려가며 무선 CarPlay 세션 자체가 끊어진다.**
 
-`DanpungProjectionOwner.skipWirelessUsbReset()`은 다음 순서로 유선 안전을 최우선 보존하며 무선 리셋만 정확히 건너뛴다. [USB 리셋 판정](../../src/kr-projection-owner/DanpungProjectionOwner.java#L279-L295)
+`DanpungProjectionOwner.skipWirelessUsbReset()`은 다음 순서로 유선 안전을 최우선 보존하며 무선 리셋만 정확히 건너뛴다. [USB 리셋 판정](../../src/kr-projection-owner/DanpungProjectionOwner.java)
 
 1. **`Bridge.sUsb == true`(유선 CarPlay)이면 즉시 `false`** (유선 USB 복구는 100% 순정 유지).
 2. `Bridge.sSession || Bridge.sCpClient || Bridge.sCpWireless || ownerWireless` (`!closing && !nativeWired && (active != null || explicitConnect != null || nativeStarted)`) 중 하나가 참이면 `true`를 반환해 `DipoService.resetUSB()`를 `return-void`로 생략한다.
@@ -272,16 +300,16 @@ PC에서 `python -B tools/wireless_replay.py <로그.zip>`을 실행하면 [판�
 
 *(참고: 구형 진단 오버라이드 `persist.danpung.cp.skip_usb_reset`의 런타임 읽기는 `0.9.7-r2`에서 제거되었으며, 실제 제거 시 `preun.sh`의 `/data/property/persist.danpung.cp.skip_usb_reset` 잔여 파일 정리만 유지한다.)*
 
-### 4.2 두 개의 서로 다른 "5초 창" 구분 (`keepWirelessBt` vs `keepSessionOnComp4Disconnect`)
+### 4.2 새 SPP 부착 직후 5초 보호
 
 | 보호 메커니즘 | 5초 상수 | 목적과 동작 지점 | 동작하지 않는 경우 |
 |---|---|---|---|
-| **무선 BT 유지 (`keepWirelessBt`)** | `KEEP_BT_TAIL_NS = 5,000 ms` | **`persist.danpung.cp.keepbt == "1"`이 명시적으로 켜진 경우에 한해**, 무선 CarPlay가 살아 있거나(`sCpWireless`) 비명시적 무선 종료 후 **5초 이내**에 순정 `f/c.g(true)`의 블루투스 비활성화 호출을 생략해 2차 전화 BT/SPP 링크를 보존한다(`0.9.4-r1` 기본값 `off`, 업그레이드 시 `keepbt0.migrated` 1회 강제 `off` 전환; 명시적 `ownerDisconnect == 1` 시 `wirelessEndNs = -1`로 5초 꼬리 생략). | 기본 상태(미설정·`"0"`·속성 판독 불가 시 순정 `f/c.g(true)` 실행하여 iPhone 통화 음성·마이크 보호), 유선 CP(`Bridge.sUsb`) |
+| **이전 무선 BT 유지 훅** | 은퇴 | `cp_keepbt`는 내부 정책으로 꺼져 있습니다. | `g(true)` 처리를 건너뛰는 예전 조건은 적용하지 않습니다. |
 | **새 SPP 부착 보호 (`keepSessionOnComp4Disconnect`)** | `BT_ATTACH_PENDING_NS = 5,000 ms` | `onSppUpAttached()` 직후 아직 CP 세션이 올라오지 않은 초기 **5초 미만** 구간에 도착한 이전 세션의 지연 `comp=4` `disconnected(4)`로부터 `Bridge.sSession`을 보호한다. | `sUsb`/`sCpClient`/`sCpWireless` 활성, `sAddr == null`, `sendDetach()`/`onIap2Connected(1/4/5)`/`created()` 후 |
 
 ### 4.3 무선 CarPlay 테마 건강 가드 (`CpLayoutDiag.evaluateHealthGuard`, `10초 × 2회`)
 
-통합 설정 `cp_climate=on`(기본값 `on`, CarPlay 공조·테마 동시 구동; 구 단독 `cp_theme`는 은퇴)이 켜진 차량에서 특정 iOS 버전이나 테마 자산 불일치로 무선 CarPlay가 반복적으로 즉시 끊기는 무한 루프를 방지하기 위해, `CpLayoutDiag.evaluateHealthGuard()`는 **세션 종료 시점(`ev=3`)마다** 부팅 단위 건강 상태를 평가한다(`SETUP`에서 `uiSync` 비트 `0x8`이 실제 활성화된 테마 세션에 한해 `sy != 1` 단명 스트라이크를 계수). [테마 건강 가드 구현](../../src/kr-cptheme/java/kr/danpung/cpc/CpLayoutDiag.java#L434-L451)
+통합 설정 `cp_climate=on`(기본값 `on`, CarPlay 공조·테마 동시 구동; 구 단독 `cp_theme`는 은퇴)이 켜진 차량에서 특정 iOS 버전이나 테마 자산 불일치로 무선 CarPlay가 반복적으로 즉시 끊기는 무한 루프를 방지하기 위해, `CpLayoutDiag.evaluateHealthGuard()`는 **세션 종료 시점(`ev=3`)마다** 부팅 단위 건강 상태를 평가한다(`SETUP`에서 `uiSync` 비트 `0x8`이 실제 활성화된 테마 세션에 한해 `sy != 1` 단명 스트라이크를 계수). [테마 건강 가드 구현](../../src/kr-cptheme/java/kr/danpung/cpc/CpLayoutDiag.java)
 
 ```mermaid
 stateDiagram-v2

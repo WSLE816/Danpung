@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import kr.danpung.dnative.DAaBridge;
+
 import android.app.Activity;
 import android.os.SystemClock;
 import android.view.View;
@@ -12,6 +14,8 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import kr.danpung.dnative.AaClimateBridgeFixture;
 
 /** Drive the production channel worker synchronously with the host monotonic clock. */
@@ -48,13 +52,13 @@ public final class AaListenRefreshTest {
         if (!yes) throw new AssertionError(reason);
     }
 
-    private static Field field(String name) throws Exception {
+    static Field field(String name) throws Exception {
         Field f = CC.getDeclaredField(name);
         f.setAccessible(true);
         return f;
     }
 
-    private static void invoke(DanpungCarControl c, String name, byte[] packet) throws Exception {
+    static void invoke(DanpungCarControl c, String name, byte[] packet) throws Exception {
         Method m = packet == null ? CC.getDeclaredMethod(name) : CC.getDeclaredMethod(name, byte[].class);
         m.setAccessible(true);
         if (packet == null) m.invoke(c);
@@ -62,11 +66,16 @@ public final class AaListenRefreshTest {
     }
 
     private static DanpungCarControl session(Car car, Activity activity) throws Exception {
-        int[] spec = DanpungCcProto.parseLayout(car.smart ? SPEC.replace("STEER_HEAT", "SMART_WHEEL") : SPEC);
         int[] seed = car.state.clone();
         if (car.smart) seed[17] |= (1 << 25) | (1 << 26);
-        check(DanpungCcProto.selectSmartWheel(spec, seed) == car.smart, "initial preference");
+        return session(seed, car.smart ? SPEC.replace("STEER_HEAT", "SMART_WHEEL") : SPEC, activity);
+    }
+
+    static DanpungCarControl session(int[] seed, String layout, Activity activity) throws Exception {
+        int[] spec = DanpungCcProto.parseLayout(layout);
         int[] session = kr.danpung.dnative.DAaBridge.controlSession(spec, seed, 18);
+        check(((spec[DanpungCcProto.SPEC_FLAGS] & DanpungCcProto.FLAG_USE_MAX_AC) != 0)
+                == layout.contains("SMART_WHEEL"), "initial preference");
         check(session != null && session.length == 4, "discovery session");
         String name = DanpungCcProto.name(spec, session[DanpungCarControl.SESSION_VENT],
                 session[DanpungCarControl.SESSION_STEPS], session[DanpungCarControl.SESSION_ENABLED]);
@@ -264,6 +273,72 @@ public final class AaListenRefreshTest {
         field("current").set(null, null);
     }
 
+    /** Reopen the same receiver while the real worker is inside a DCore call.
+     * A corrected status-2 comparison must not authorize a retry on the next channel. */
+    private static void reopen(Activity activity, int target, boolean inWrite) throws Exception {
+        SystemClock.testElapsed = HOUR + 200000L;
+        Car car = new Car();
+        car.state[10] = 1;
+        car.state[13] = 3;
+        car.state[17] = 1 << 27;
+        AaClimateBridgeFixture.daemon = car;
+        DanpungCarControl phone = session(car.state.clone(), "v2:compact:FAN_DIR:AC", activity);
+        listen(phone, 4);
+        phone.sent.clear();
+        car.state[9] = 1; // A/C changed after the old subscription.
+        if (!inWrite) SystemClock.testElapsed += 1200;
+        CountDownLatch entered = new CountDownLatch(1), resume = new CountDownLatch(1);
+        AaClimateBridgeFixture.daemon = (op, expected) -> {
+            if (entered.getCount() != 0 && (op != 0) == inWrite) {
+                entered.countDown();
+                if (!resume.await(5, TimeUnit.SECONDS)) return null;
+                if (inWrite) {
+                    car.state[13] = 1;
+                    int[] newer = car.state.clone();
+                    newer[0] = 2;
+                    return newer;
+                }
+            }
+            return car.reply(op, expected);
+        };
+        String direction = "0a0c08818a80aa01120412020104";
+        String set = "8001" + direction + "1202080";
+        phone.onMessage(SmartSeatSessionTest.hex(set + target));
+        Thread worker = new Thread(phone, "test-channel-reopen");
+        worker.start();
+        try {
+            check(entered.await(5, TimeUnit.SECONDS), "old SET reached DCore");
+            if (inWrite) for (int i = 0; i < 8; i++) phone.onChannelOpened(); // saturate diagnostic events
+            phone.onChannelClosed();
+            phone.onMessage(SmartSeatSessionTest.hex(set + 3)); // packet in the closed interval
+            phone.onChannelOpened();
+            phone.onMessage(request(3));
+            resume.countDown();
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (phone.sent.size() < 2 && System.nanoTime() < until) Thread.sleep(2);
+            String live = "8005" + direction + "1202080" + (inWrite ? 1 : 2) + "1801";
+            check(car.writes == 0 && phone.sent.size() == 2 && phone.sent.get(0)[1] == 4
+                    && Arrays.equals(phone.sent.get(1), SmartSeatSessionTest.hex(live)),
+                    "no old write, retry, ACK or A/C update after reopen " + target + "/" + inWrite);
+
+            phone.onMessage(SmartSeatSessionTest.hex(set + 3));
+            until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (count(phone, 2) == 0 && System.nanoTime() < until) {
+                SystemClock.testElapsed += 25;
+                Thread.sleep(10);
+            }
+            check(car.writes == 1 && car.state[13] == 2 && phone.sent.size() == 4
+                    && Arrays.equals(phone.sent.get(2), SmartSeatSessionTest.hex("8005" + direction + "120208031801"))
+                    && Arrays.equals(phone.sent.get(3), SmartSeatSessionTest.hex("8002" + direction + "1000")),
+                    "new channel writes once and confirms value before ACK");
+        } finally {
+            resume.countDown();
+            phone.destroy();
+            worker.join(3000);
+            check(!worker.isAlive(), "old worker exited");
+        }
+    }
+
     private static byte[] maxAc(int value) {
         byte[] data = request(DanpungCcProto.PAIR_MAX_AC);
         byte[] message = Arrays.copyOf(data,data.length + 4);
@@ -282,6 +357,109 @@ public final class AaListenRefreshTest {
         }
     }
 
+    public static final class RetryGuard extends SmartSeatSessionTest.Focus {
+        boolean camera, call;
+        @Override public boolean cy() { return camera; }
+        @Override public boolean isCalling() { return call; }
+    }
+
+    private static byte[] fan(int level) {
+        byte[] m = maxAc(level), id = request(DanpungCcProto.PAIR_FAN);
+        byte[] result = Arrays.copyOf(id, id.length + 4);
+        result[1] = 1;
+        System.arraycopy(m, m.length - 4, result, id.length, 4);
+        result[result.length - 2] = 8;
+        return result;
+    }
+
+    private static void retryGate(Activity activity, boolean camera) throws Exception {
+        RetryGuard focus = new RetryGuard();
+        DanpungCarControl.resumed(activity, focus, new View());
+        Car car = new Car();
+        car.smart = true;
+        car.state[17] |= 1 << 14;
+        AaClimateBridgeFixture.daemon = (op, expected) -> {
+            if (op == 0 || car.writes != 0) return car.reply(op, expected);
+            car.writes++;
+            focus.camera = camera;
+            focus.call = !camera;
+            car.state[2] = 5;
+            int[] correction = car.state.clone();
+            correction[0] = 2;
+            return correction;
+        };
+        int[] seed = car.state.clone();
+        seed[17] |= (1 << 25) | (1 << 26);
+        DanpungCarControl c = session(seed, "v2:compact:SMART_WHEEL,FAN_SPEED:AC,RECIRC", activity);
+        listen(c, DanpungCcProto.PAIR_FAN);
+        invoke(c, "message", fan(4));
+        invoke(c, "car", null);
+        check(car.writes == 1 && count(c, 2) == 1 && car.state[2] == 5,
+                "a new camera or call blocks a corrected retry");
+        field("current").set(null, null);
+        DanpungCarControl.resumed(activity, new SmartSeatSessionTest.Focus(), new View());
+    }
+
+    private static void interruptMax(Activity activity, int mode) throws Exception {
+        SystemClock.testElapsed += 20000;
+        Car car = new Car();
+        car.smart = true;
+        car.state[17] |= 1 << 14;
+        AaClimateBridgeFixture.daemon = car;
+        int[] seed = car.state.clone();
+        seed[17] |= (1 << 25) | (1 << 26);
+        DanpungCarControl c = session(seed, "v2:compact:SMART_WHEEL,FAN_SPEED:AC,RECIRC", activity);
+        int max = DanpungCcProto.PAIR_MAX_AC;
+        listen(c, max, DanpungCcProto.PAIR_FAN);
+        invoke(c, "message", fan(4));
+        invoke(c, "car", null);
+        check(car.state[2] == 4 && car.writes == 1, "first write");
+        // The next channel still owes the 100 ms physical write gap.
+        SystemClock.testElapsed += 20;
+        invoke(c, "closed", null);
+        c.onChannelOpened();
+        listen(c, max);
+        invoke(c, "message", maxAc(1));
+        invoke(c, "car", null);
+        check(car.writes == 1, "rate limit survives close");
+        car.state[2] = 8;
+        car.state[9] = car.state[12] = 1;
+        pump(c, 2);
+        check(car.writes == 1, "physical MAX reached during the wait");
+        if (mode == 4) {
+            car.state[11] = 1;
+            pump(c, 10);
+            car.state[11] = 0;
+            invoke(c, "message", maxAc(0));
+            pump(c, 5);
+            check(car.writes == 1, "defrost withdraws saved values");
+        } else {
+            invoke(c, "message", maxAc(0));
+            invoke(c, "car", null);
+            check(car.writes == 2 && car.state[9] == 0, "saved MAX settings were available");
+            invoke(c, "closed", null);
+            c.onChannelOpened();
+            if (mode == 1) car.state[2] = 6;
+            if (mode == 2) SystemClock.testElapsed += 3001;
+            if (mode == 3) car.state[11] = 1;
+            listen(c, max);
+            pump(c, 2);
+            check(car.writes == 2, "reopening cannot replay an old SET");
+            invoke(c, "message", maxAc(0));
+            pump(c, 6);
+            if (mode == 0) {
+                check(car.writes == 4 && car.state[9] == 0 && car.state[12] == 0 && car.state[2] == 4,
+                        "a new OFF with exact readback restores the original settings");
+                car.state[9] = car.state[12] = 1;
+                car.state[2] = 8;
+                invoke(c, "message", maxAc(0));
+                pump(c, 5);
+                check(car.writes == 4, "completed OFF consumed the saved values");
+            } else check(car.writes == 2, "panel change, timeout or defrost vetoes restore " + mode);
+        }
+        field("current").set(null, null);
+    }
+
     private static void smart(Car car, Activity activity) throws Exception {
         car.smart = true;
         car.state[2] = 3;
@@ -293,11 +471,13 @@ public final class AaListenRefreshTest {
         c.sent.clear();
         invoke(c,"message",maxAc(1));
         pump(c,5);
-        check(car.writes==start+3 && DanpungCarControl.maxState(car.state)==56 && count(c,2)==1,
+        check(car.writes==start+3 && DanpungCcProto.usable(car.state) && car.state[11]==0
+                        && car.state[9]==1 && car.state[12]==1 && car.state[2]==8 && count(c,2)==1,
                 "smart MAX A/C on confirms each of three writes");
         invoke(c,"message",maxAc(0));
         pump(c,5);
-        check(car.writes==start+6 && DanpungCarControl.maxState(car.state)==3 && count(c,2)==2,
+        check(car.writes==start+6 && DanpungCcProto.usable(car.state) && car.state[11]==0
+                        && car.state[9]==0 && car.state[12]==0 && car.state[2]==3 && count(c,2)==2,
                 "smart MAX A/C off restores prior values");
         invoke(c,"message",maxAc(1));
         pump(c,1);
@@ -347,25 +527,36 @@ public final class AaListenRefreshTest {
         }
     }
 
+    private static void panel(int[] sample, int profile, int reason) {
+        int[] levels = new int[DanpungCcProto.LISTENER_SLOTS + 5];
+        int mode = sample == null ? 0 : sample[DanpungAaClimateClient.CAN_WRITE];
+        int mask = DAaBridge.controlSnapshot(mode, sample, 0, 0, -1, levels);
+        if (sample == null) check(mask == 0, "no controls authorized without a reading");
+        check(mask >= 0 && levels[DanpungCcProto.LISTENER_SLOTS] == profile, "range tag");
+        check(levels[DanpungCcProto.LISTENER_SLOTS + 1] == reason, "vent reason " + reason);
+        check(((mask & (1 << DanpungCcProto.PAIR_DIRECTION)) != 0) == (reason == 0), "same enabled mask");
+    }
+
     public static void main(String[] args) throws Exception {
-        int[] probe = new Car().state;
-        check(DanpungCarControl.temperatureProfile(null) == 5, "unanswered panel");
-        for (int tag = 0; tag <= 5; tag++) {
-            probe[DanpungAaClimateClient.OPERABLE] = tag << 20;
-            check(DanpungCarControl.temperatureProfile(probe) == tag, "range tag");
-        }
-        check(DanpungCarControl.directionReason(null, 0) == 6, "no sample");
-        check(DanpungCarControl.directionReason(probe, 0) == 5, "vent not writable");
-        check(DanpungCarControl.directionReason(probe, 1 << DanpungCcProto.PAIR_DIRECTION) == 0, "vent enabled");
-        probe[DanpungAaClimateClient.AUTO] = -1;
-        check(DanpungCarControl.directionReason(probe, 0) == 4, "AUTO unknown");
-        probe[DanpungAaClimateClient.VENT_MODE] = 10;
-        check(DanpungCarControl.directionReason(probe, 0) == 2, "defrost");
-        probe[DanpungAaClimateClient.VENT_MODE] = -1;
-        check(DanpungCarControl.directionReason(probe, 0) == 3, "vent unknown");
-        probe[DanpungAaClimateClient.CAN_WRITE] = 0;
-        check(DanpungCarControl.directionReason(probe, 0) == 1, "mode denied");
         if (args.length == 1) System.load(args[0]);
+        panel(null, 5, 6); // unanswered temperature range and no vent sample
+        int[] probe = new Car().state;
+        int bits = DanpungAaClimateClient.OPERABLE;
+        for (int tag = 0; tag <= 7; tag++) {
+            probe[bits] = tag << 20;
+            panel(probe, Math.min(5, tag), 5);
+        }
+        probe[bits] = 1 << DanpungAaClimateClient.SET_VENT_MODE;
+        panel(probe, 0, 0);
+        probe[bits] = -1;
+        probe[DanpungAaClimateClient.AUTO] = -1;
+        panel(probe, 5, 4);
+        probe[DanpungAaClimateClient.VENT_MODE] = 10;
+        panel(probe, 5, 2);
+        probe[DanpungAaClimateClient.VENT_MODE] = -1;
+        panel(probe, 5, 3);
+        probe[DanpungAaClimateClient.CAN_WRITE] = 0;
+        panel(probe, 5, 1);
         Activity activity = new Activity();
         Car car = new Car();
         String active = SystemProperties.get(DanpungCarControl.KEY);
@@ -392,6 +583,13 @@ public final class AaListenRefreshTest {
             negotiation(car, activity);
             directions(car, activity);
             smart(car, activity);
+            retryGate(activity, true);
+            retryGate(activity, false);
+            for (int mode = 0; mode <= 4; mode++) interruptMax(activity, mode);
+            reopen(activity, 3, false);
+            reopen(activity, 2, false);
+            reopen(activity, 3, true);
+            AaClimateResponseTest.run(activity);
             System.out.println("AA refresh, bounded retries, read failure, one-connection pause and directions passed");
         } finally {
             SystemProperties.set(DanpungCarControl.KEY, active);

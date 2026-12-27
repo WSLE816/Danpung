@@ -45,6 +45,7 @@ LEGACY_HELPERS_COUNT = 34
 LEGACY_HELPERS_SHA256 = "9309e5b0984a27424e63f985fba56dbfeb3ef57ca4a0bee5b40038eb86054f7f"
 WIRELESS_SO = "libDWireless.so"
 WIRELESS_JNI = ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I")
+WIRELESS_ROWS = [WIRELESS_JNI, ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeEvaluate", "(IIII[IJJ)J")]
 
 
 def compiled_lanes_helpers(receipt):
@@ -77,8 +78,8 @@ def iap2_helpers(compilation, closure_receipt, donor_sha256, lanes_elf, carplay_
     extra = set()
     if wireless_elf:
         from toolchain.chain.dalvik_verify import read_dpjni_table
-        check(omitted == WAKE_OMITTED and read_dpjni_table(wireless_elf) == [WIRELESS_JNI]
-              and jni.get("matched_registrations", {}).get(WIRELESS_SO) == [list(WIRELESS_JNI)],
+        check(omitted == WAKE_OMITTED and read_dpjni_table(wireless_elf) == WIRELESS_ROWS
+              and jni.get("matched_registrations", {}).get(WIRELESS_SO) == [list(entry) for entry in WIRELESS_ROWS],
               "V039 iAP2 무선 정책 JNI 서명")
         hashes[WIRELESS_SO] = sha(wireless_elf)
         owners[WIRELESS_SO] = [WIRELESS_JNI[0]]
@@ -368,6 +369,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="공개 저장소 밖의 새 작업 디렉터리")
     parser.add_argument("--java", default="java")
     parser.add_argument("--cp", required=True, help="smali 및 baksmali 2.5.2 클래스 경로")
+    parser.add_argument("--cache", type=Path, help="공개 도구 캐시 (기본: DANPUNG_CACHE 또는 ~/.cache/danpung)")
     args = parser.parse_args()
     out = args.out.resolve()
     for deny in (ROOT, args.repo.resolve(), args.stock.resolve()):
@@ -396,7 +398,7 @@ def main():
     check(ipc == IPC_DEX, "iAP2 Binder 인터페이스")
     out.mkdir(exist_ok=False, parents=True)
     chain_common.ensure_case_sensitive_dir(out)
-    tools = chain_common.ToolEnv(chain_common.default_cache_dir(), java=str(args.java), smali_cp=args.cp)
+    tools = chain_common.ToolEnv(args.cache or chain_common.default_cache_dir(), java=str(args.java), smali_cp=args.cp)
     java_opts = chain_common.java_base_opts()
     b_jobs = str(chain_common.baksmali_jobs())
 

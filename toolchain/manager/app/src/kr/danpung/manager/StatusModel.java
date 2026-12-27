@@ -100,12 +100,57 @@ final class StatusModel {
         return "done".equals(job) || "lost".equals(job);
     }
 
+    /** Records of a lost Android Auto link. They are part of the incidents total. */
+    private int incidentLinks() {
+        int links = number("incident_links", 0);
+        return links > 0 && links <= number("incidents", 0) ? links : 0;
+    }
+
+    private boolean onlyLinks() {
+        return incidentLinks() > 0 && incidentLinks() == number("incidents", 0);
+    }
+
+    /** DCore keeps this many error records and then replaces the oldest one (LIMIT in incidents.rs). */
+    static final int SLOTS = 20;
+
     String unsavedLabel() {
-        int count = number("incidents", 0);
-        if (count >= 1 && count <= 10) {
+        int count = number("incidents", 0), links = incidentLinks(), errors = count - links;
+        if (count >= 1 && count <= SLOTS) {
+            if (errors == 0) return t("끊김 " + links + "건", links + (links == 1 ? " drop" : " drops"));
+            if (links > 0) return t("오류 " + errors + " · 끊김 " + links, errors + " err · " + links + (links == 1 ? " drop" : " drops"));
             return t("오류 " + count + "건", count + (count == 1 ? " error" : " errors"));
         }
         return on("unsaved") ? t("있음", "Yes") : t("없음", "None");
+    }
+
+    /** What an update deletes, for example "일반 기록 2개 · 오류 5건". Empty when nothing waits for a save. */
+    String unsavedRecords() {
+        if (!on("unsaved")) return "";
+        int logs = number("segments", 0), count = number("incidents", 0);
+        String errors = count > 0 ? unsavedLabel() : "";
+        if (logs <= 0) return count > 0 ? errors : t("일반 기록", "logs");
+        return t("일반 기록 " + logs + "개", logs + (logs == 1 ? " log" : " logs")) + (count > 0 ? " · " + errors : "");
+    }
+
+    /** The notice on the 기록 tab. A lost link has no known cause, so it is never called an error. */
+    String incidentNotice() {
+        boolean links = onlyLinks();
+        if (number("incidents", 0) == SLOTS) {
+            if (!links && incidentLinks() > 0) {
+                return t("기록 20건이 모두 찼습니다. 새 기록이 생기면 이전 기록 하나를 교체합니다. 정차 후 USB에 저장하세요.",
+                    "All 20 slots are full. The next record replaces an earlier one. Save to USB while parked.");
+            }
+            return links
+                    ? t("Android Auto 연결이 끊긴 기록 20건이 모두 찼습니다. 새 기록이 생기면 가장 오래된 기록을 교체합니다. 정차 후 USB에 저장하세요.",
+                        "All 20 slots hold Android Auto disconnections. The next record replaces the oldest one. Save to USB while parked.")
+                    : t("오류 기록 20건이 모두 찼습니다. 새 오류가 발생하면 가장 오래된 기록을 교체합니다. 정차 후 USB에 저장하세요.",
+                        "All 20 error slots are full. The next error replaces the oldest one. Save to USB while parked.");
+        }
+        return links
+                ? t("Android Auto 연결이 끊긴 기록이 있습니다. 자주 끊기면 정차 후 ‘USB 저장’을 누르고 저장된 파일을 개발자에게 보내 주세요.",
+                    "An Android Auto disconnection was logged. If it keeps happening, tap Save to USB while parked and send the file to the developer.")
+                : t("차량에 오류 기록이 있습니다. 정차 후 ‘USB 저장’을 누르면 일반 기록과 함께 저장됩니다.",
+                    "Error logs are stored in the car. While parked, tap Save to USB to include them with your logs.");
     }
 
     /** Guard shared by both 미저장 기록 삭제 buttons (recordPage and managePage) to match control.sh do_erase(). */
@@ -650,6 +695,18 @@ final class StatusModel {
         return savedEmpty && on("aa_climate") ? t("공조 채널 상태: 공조 항목 없음", "Climate channel · No controls") : t("공조 채널 상태: ?", "Climate channel unknown");
     }
 
+    /** DCore's park refusal. Outside the registered model and firmware pairs the power state is never reported, so a
+     *  retry cannot help. A registered pair can also lack it for a while after boot: only the confirmed tier decides.
+     *  In Safe mode the patched app that reports it does not run. */
+    String parkRefusal(String retry) {
+        return "compat".equals(get("compat_tier", ""))
+                ? t("등록되지 않은 차량 또는 소프트웨어 버전이라 차량 전원 상태를 확인할 수 없습니다. 이 기능은 쓸 수 없습니다.",
+                    "This vehicle or software version is not registered, so its power state cannot be checked. This feature is unavailable.")
+                : livepatchSafe() ? t("안전 모드에서는 주차 상태를 확인할 수 없습니다. 진단에서 안전 모드를 해제하고, 다시 시작한 뒤 시도하세요.",
+                    "The parked state cannot be checked in Safe mode. Leave Safe mode in Diagnostics, then try again after the restart.")
+                : retry;
+    }
+
     /** wireless Android Auto audio buffer setting label (numeric frame counts stay hidden). */
     String aaBufferLine() {
         String s = get("aa_buffer", "");
@@ -860,6 +917,7 @@ final class StatusModel {
         if (on("paused")) return t("상시 기록 쉬는 중 (다음 부팅까지)", "Auto recording paused until reboot");
         if ("low_space".equals(get("alert", ""))) return t("저장 공간 부족으로 멈춤", "Stopped · Low storage");
         if ("restart_limit".equals(get("alert", ""))) return t("기록기가 반복 종료되어 멈춤", "Stopped · Repeated recorder exits");
+        if (on("unsaved") && onlyLinks()) return t("연결 끊김 기록 보관 중", "Disconnection logs pending");
         if (on("unsaved") && number("incidents", 0) > 0) return t("오류 기록 보관 중", "Error logs pending");
         return on("unsaved") ? t("멈춤, 저장하지 않은 기록 있음", "Stopped · Unsaved logs") : t("기록 중 아님", "Idle");
     }

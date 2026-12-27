@@ -243,6 +243,225 @@ public final class SwitchStateTest {
         }
     }
 
+    /** Stock's disconnect reason: a pick asked for the END. Every status report resets it. */
+    private static boolean switching;
+
+    /** The stock status method in its real order: our hook at its entry, then the slot, the END hook in the
+     * middle, and the record of the phone last. A state fed after storage would hide a rule that waits for it.
+     * After an END for a pick stock empties the slot only. The request record keeps naming the picked phone.
+     * Returns the message that stock queues to connect the requested phone, else null. */
+    private static android.os.Message stock(FakeSwitchEnv e, SwitchCore.Peer peer, int status) {
+        android.os.Message go = null;
+        DanpungPendingSwitch.status(e.callback, peer, status);
+        if (status == 2 || status == 3) {
+            e.current = peer;
+            e.currentStatus = status;
+        } else if (switching) {
+            e.current = EMPTY;
+            e.currentStatus = 0;
+            go = android.os.Message.obtain();
+            go.what = 0;
+            go.obj = e.requested.messageText();
+            DanpungPendingSwitch.endScheduled(e.callback, peer, status, go);
+        } else if (peer.same(e.current)) {
+            e.current = e.requested = EMPTY;
+            e.currentStatus = 0;
+        }
+        switching = false;
+        e.records.put(peer.address, new int[]{status, 1});
+        return go;
+    }
+
+    /** Stock handles that message: it finds the slot empty and connects the requested phone. Our pick ends here. */
+    private static void dispatch(FakeSwitchEnv e, SwitchCore.Peer to, android.os.Message go) {
+        expect(DanpungPendingSwitch.beforeMessage(e.handler, go), "stock message passes");
+        DanpungPendingSwitch.idleDispatch(e.service, to.address, to.serial);
+        if (to.type == 2) DanpungPendingSwitch.sppRequest(e.service, to.address, 0);
+    }
+
+    /** A pick as the driver makes it. Stock stores the requested phone only when a session is active and we did not
+     * keep it. */
+    private static boolean pick(FakeSwitchEnv e, SwitchCore.Peer peer) {
+        DanpungPendingSwitch.selectionStart(e.service);
+        boolean kept = DanpungPendingSwitch.selected(e.service, peer, peer.address);
+        if (!kept && e.holdersMask != 0) {
+            e.requested = peer;
+            switching = true;
+        }
+        return kept;
+    }
+
+    private static void live(FakeSwitchEnv e, SwitchCore.Peer peer) {
+        e.holdersMask = peer == EMPTY ? 0 : peer.type;
+        e.gpmStatus = peer.type == 2 ? 6 : 1;
+    }
+
+    private static void up(FakeSwitchEnv e, SwitchCore.Peer peer) {
+        if (!e.records.containsKey(peer.address)) e.records.put(peer.address, new int[]{0, 1});
+        if (peer.type == 2) {
+            stock(e, peer, 2);
+            e.now += 1610;
+        }
+        live(e, peer);
+        stock(e, peer, 3);
+    }
+
+    private static android.os.Message down(FakeSwitchEnv e, SwitchCore.Peer peer) {
+        live(e, EMPTY);
+        return stock(e, peer, 4);
+    }
+
+    private static int held(Reader r, SwitchCore.Peer peer) { return peer.type == 1 ? r.last().cp : r.last().aa; }
+
+    /** Order and gaps of the 1.0.4-r1 car log: AA picked, connected, the iPhone picked 33 s later and picked again 4 s
+     * after it connected. Stock had handled its message, and our pick had ended, 2 s before the iPhone connected. With
+     * {@code busy} the pick is still under way then. In the same order 0.9.8-r5 kept the session. */
+    private static void reportsAtMethodEntry(boolean busy) {
+        SwitchCore.Peer[] phones = {AA1, CP1, AA2, CP2};
+        for (SwitchCore.Peer first : phones) for (SwitchCore.Peer second : phones) {
+            if (first == second) continue;
+            String at = first.address + ">" + second.address + (busy ? " busy " : " ");
+            FakeSwitchEnv e = new FakeSwitchEnv();
+            SwitchFixture.useRuntime(e);
+            SwitchFixture.useProbe(e);
+            Reader r = new Reader(e.service);
+            r.immediate = true;
+            r.start();
+            switching = false;
+            live(e, EMPTY);
+            expect(!pick(e, first), at + "first pick connects");
+            e.now += 30;
+            up(e, first);
+            e.now += 2590;
+            stock(e, first, 3); // GPM repeats status 3 when its RFCOMM link closes
+            int before = held(r, first);
+            expect(before > 0, at + "first phone holds");
+            e.now += 28370;
+            expect(!pick(e, second), at + "another phone still switches");
+            DanpungPendingSwitch.status(e.callback, first, 4);
+            expect(held(r, first) == before && !r.last().confirmed, at + "END while the session is active");
+            e.now += 70;
+            android.os.Message go = down(e, first);
+            expect(held(r, first) == 0 && r.last().confirmed, at + "true END at method entry");
+            e.now += 240;
+            if (!busy) dispatch(e, second, go);
+            expect((r.last().target == 0) == !busy, at + "pick state");
+            int waiting = e.queue.size();
+            // GPM: the new phone's SPP came up while it is not the connected device yet
+            e.records.put(second.address, new int[]{0, 1});
+            stock(e, second, 4);
+            expect(held(r, second) == 0 && e.queue.size() == waiting, at + "a reset of the wanted phone ends nothing");
+            if (first.type == second.type) { // the new phone is up, its own report has not come yet
+                live(e, second);
+                DanpungPendingSwitch.status(e.callback, first, 3);
+                // Without a pick under way nothing tells the two apart. The report of the new phone corrects it below.
+                expect((held(r, first) == 0) == busy, at + "late report of the replaced phone");
+                live(e, EMPTY);
+            }
+            e.now += 2180;
+            stock(e, first, 4); // a repeated END some seconds later
+            up(e, second);
+            int holder = held(r, second);
+            expect(holder > 0 && r.last().target == 0 && e.queue.isEmpty(), at + "true connection at method entry");
+            e.now += 1500;
+            DanpungPendingSwitch.status(e.callback, first, 3);
+            DanpungPendingSwitch.status(e.callback, first, 4);
+            DanpungPendingSwitch.status(e.callback, new SwitchCore.Peer(second.address, second.serial, second.type, 1, 10), 4);
+            DanpungPendingSwitch.status(e.callback, second, 4);
+            expect(held(r, second) == holder, at + "late and foreign reports");
+            e.now += 2790;
+            expect(pick(e, second) && e.endCalls == 0, at + "picking the connected phone keeps its session");
+            expect((second.type == 1 ? e.cpShows : e.aaShows) == 1, at + "and shows it");
+            e.now += 5000;
+            live(e, EMPTY);
+            expect(!pick(e, second), at + "a dead link reconnects");
+            down(e, second);
+            up(e, second);
+            e.now += 5000;
+            expect(!pick(e, first), at + "and the first phone still switches back");
+            down(e, second);
+            up(e, first);
+            e.now += 5000;
+            expect(pick(e, first), at + "its session is kept as well");
+            e.now += 5000;
+            expect(!pick(e, second), at + "a pick that will fail");
+            down(e, first);
+            e.now += 30000;
+            up(e, first);
+            expect(held(r, first) > 0, at + "the old phone came back by itself");
+            e.now += 5000;
+            expect(pick(e, first), at + "and picking it keeps its session");
+            DanpungPendingSwitch.destroyed(e.service);
+        }
+    }
+
+    /** Stock's request record outlives a switch that failed. It says something about a session only when that session
+     * was already there at the pick: only then has stock asked for its END. */
+    private static void outdatedRequest() {
+        SwitchCore.Peer[] phones = {AA1, CP1, AA2, CP2};
+        for (SwitchCore.Peer held : phones) for (SwitchCore.Peer other : phones) {
+            if (held == other) continue;
+            String at = held.address + ">" + other.address + " ";
+            for (int way = 0; way < 4; way++) {
+                FakeSwitchEnv e = new FakeSwitchEnv();
+                SwitchFixture.useRuntime(e);
+                SwitchFixture.useProbe(e);
+                switching = false;
+                live(e, EMPTY);
+                expect(!pick(e, held), at + "connects");
+                e.now += 3000;
+                up(e, held);
+                e.now += 20000;
+                if (way == 3) DanpungPendingSwitch.powerBoundary(1); // the screen stays on for a while after ACC off
+                expect(!pick(e, other), at + "the other phone is asked for");
+                if (way == 3) DanpungPendingSwitch.powerBoundary(0);
+                if (way < 2) {
+                    e.now += 70;
+                    dispatch(e, other, down(e, held)); // it never connects, and stock reports nothing
+                    e.now += way == 0 ? 90000 : 4000;
+                    if (way == 1) expect(!pick(e, held), at + "the driver goes back while nothing is connected");
+                    e.now += 3000;
+                    up(e, held);
+                    expect(e.requested == other && e.current == held, at + "outdated request record");
+                    e.now += 4290;
+                    for (int again = 0; again < 2; again++) {
+                        expect(pick(e, held) && e.endCalls == 0, at + "way " + way + " the connected phone keeps its session");
+                        e.now += 9000;
+                    }
+                    expect((held.type == 1 ? e.cpShows : e.aaShows) == 2, at + "and is shown");
+                    expect(!pick(e, other), at + "the other phone can still be picked");
+                } else {
+                    // Our pick is over, but stock's END may still come and connect the other phone.
+                    e.now += 11000;
+                    DanpungPendingSwitch.status(e.callback, held, 3);
+                    expect(!pick(e, held), at + "way " + way + " a session that stock is ending is not kept");
+                    expect(e.requested == held, at + "stock connects the wanted phone again");
+                }
+                DanpungPendingSwitch.destroyed(e.service);
+            }
+        }
+    }
+
+    /** The retry runs outside the stock method. An active AA of an unknown phone does not prove the target. */
+    private static void retryNeedsStoredState() {
+        FakeSwitchEnv e = new FakeSwitchEnv();
+        SwitchFixture.useRuntime(e);
+        SwitchFixture.useProbe(e);
+        e.current = CP1;
+        e.currentStatus = 3;
+        tap(e, AA2);
+        tap(e, AA1);
+        DanpungPendingSwitch.sppRequest(e.service, AA1.address, 0);
+        e.current = EMPTY;
+        e.currentStatus = 0;
+        e.holdersMask = 2;
+        e.records.put(AA1.address, new int[]{3, 1});
+        e.now += 3500;
+        DanpungPendingSwitch.beforeMessage(e.handler, e.popLast());
+        expect(e.sppCalls == 0 && e.queue.size() == 1 && e.delays.get(0) == 1000L, "the retry waits, it is not given up");
+        DanpungPendingSwitch.destroyed(e.service);
+    }
+
     static void snapshots() throws Exception {
         for (Field f : State.class.getDeclaredFields()) {
             expect(f.getType().isPrimitive() && Modifier.isFinal(f.getModifiers()), f.getName());
@@ -362,6 +581,10 @@ public final class SwitchStateTest {
         snapshots();
         lateReports();
         earlySppAndEnd();
+        reportsAtMethodEntry(false);
+        reportsAtMethodEntry(true);
+        outdatedRequest();
+        retryNeedsStoredState();
         powerCycle();
         List<String> baseline = runSwitchMatrix(null);
         for (int mode = 0; mode < 4; mode++) {
@@ -369,6 +592,6 @@ public final class SwitchStateTest {
             expect(baseline.equals(runSwitchMatrix(observed)) && observed.completed == 64, "parity " + mode);
             if (mode == 0) expect(observed.delegated == 48, "expected 48 delegations");
         }
-        System.out.println("SwitchStateTest 64 x 4 parity, lifecycle, bounded delivery, late AA/CP status and SPP passed");
+        System.out.println("SwitchStateTest 64 x 4 parity, lifecycle, bounded delivery, late AA/CP status and SPP, reports at method entry, outdated request record passed");
     }
 }

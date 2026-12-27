@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Stock lane geometry and AA distance alignment. Android owns the receipt,
-//! identity, clock and reversal history. No state crosses process boundaries.
+//! Stock lane geometry and AA distance alignment. Navi's estimate module
+//! owns route and reversal history. Android supplies receipts and clocks.
 
 use super::{family, known_shape, LEFT, RIGHT, STRAIGHT, U_TURN};
 
@@ -24,27 +24,78 @@ fn ordinary(state: u8, codes: [u8; 3]) -> Option<bool> {
     (state == white).then_some(true)
 }
 
-/// Eligible S/R/L/U in bits 0..3. Opaque symbols never authorize a turn.
-pub(crate) fn directions(frame: &[u8]) -> i32 {
+// These OEM pairs represent two branches on the SAME side. Classifying
+// both branches as just left or right loses the distinction on the cluster.
+// They have no generic meaning outside this exact ordered pair.
+fn bearings(codes: [u8; 3]) -> Option<(i32, i32)> {
+    match codes {
+        [0x0e, 0x0b, 0] => Some((270, 225)),
+        [0x15, 0x12, 0] => Some((45, 90)),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Geometry {
+    pub families: i32,
+    available: u8,
+    repeated: u8,
+}
+
+fn angle_bit(angle: i32) -> u8 {
+    match angle {
+        45 => 1,
+        90 => 2,
+        225 => 4,
+        270 => 8,
+        _ => 0,
+    }
+}
+
+impl Geometry {
+    pub fn has_arrows(&self) -> bool {
+        self.families != 0 || self.available != 0
+    }
+
+    pub fn unambiguous(&self, angle: i32) -> bool {
+        self.available & !self.repeated & angle_bit(angle) != 0
+    }
+}
+
+/// The entire strip is inspected before any write. An OEM recommendation
+/// owns the strip even when the recommended row is a same-side pair.
+pub(crate) fn geometry(frame: &[u8]) -> Geometry {
     let [0xf1, n @ 1..=16, pocket, rows @ ..] = frame else {
-        return 0;
+        return Geometry::default();
     };
     let left = u8::BITS.wrapping_sub((pocket >> 4).leading_zeros());
     let right = u8::BITS.wrapping_sub((pocket & 15).leading_zeros());
     if frame.len() < HEAD || left.wrapping_add(right) >= u32::from(*n) {
-        return 0;
+        return Geometry::default();
     }
     let Some((states, arrows)) = rows.split_at_checked(16) else {
-        return 0;
+        return Geometry::default();
     };
     let mut mask = 0i32;
+    let mut g = Geometry::default();
     for (&state, &codes) in states
         .iter()
         .zip(arrows.as_chunks::<3>().0)
         .take(usize::from(*n))
     {
+        if state & 0xc0 == 0 {
+            if let Some((main, branch)) = bearings(codes) {
+                if state != 5 {
+                    return Geometry::default();
+                }
+                let angles = angle_bit(main) | angle_bit(branch);
+                g.repeated |= g.available & angles;
+                g.available |= angles;
+                continue;
+            }
+        }
         match ordinary(state, codes) {
-            None => return 0,
+            None => return Geometry::default(),
             Some(false) => continue,
             Some(true) => {
                 for code in codes {
@@ -53,7 +104,148 @@ pub(crate) fn directions(frame: &[u8]) -> i32 {
             }
         }
     }
-    mask >> 1
+    g.families = mask >> 1;
+    g
+}
+
+/// Eligible S/R/L/U in bits 0..3. Opaque symbols never authorize a turn.
+pub(crate) fn directions(frame: &[u8]) -> i32 {
+    geometry(frame).families
+}
+
+// Developer diagnostics use the same decoder as the estimator. The position
+// hint for a protected symbol is never returned to the decision path.
+fn describe(state: u8, codes: [u8; 3], last: bool) -> i32 {
+    let [a, b, c] = codes;
+    let white = if c != 0 {
+        21
+    } else if b != 0 {
+        5
+    } else {
+        1
+    };
+    let reason = if state & 0xc0 != 0 {
+        3
+    } else if a | b | c == 0 {
+        4
+    } else if !known_shape(codes) && bearings(codes).is_none() {
+        2
+    } else if state == white {
+        0
+    } else if state & 3 != 0 && state & !white.wrapping_mul(3) == 0 {
+        1
+    } else {
+        5
+    };
+    let dirs = if matches!(reason, 2 | 3) {
+        if last {
+            3
+        } else {
+            1
+        }
+    } else if let Some((angle, _)) = bearings(codes) {
+        if angle < 180 {
+            2
+        } else {
+            4
+        }
+    } else {
+        ((1 << family(a)) | (1 << family(b)) | (1 << family(c))) >> 1
+    };
+    reason | (dirs << 8)
+}
+
+pub(crate) fn inspect(source: &[u8], output: &[u8], info: &mut [i32; 16]) -> Option<i32> {
+    let [0xf1, n @ 1..=16, _, src @ ..] = source else {
+        return None;
+    };
+    let [0xf1, shown, _, dst @ ..] = output else {
+        return None;
+    };
+    if n != shown || source.len() < HEAD || output.len() < HEAD {
+        return None;
+    }
+    let (before, glyphs) = src.split_at_checked(16)?;
+    let (after, arrows) = dst.split_at_checked(16)?;
+    let count = usize::from(*n);
+    let mut changed = false;
+    let mut through = false;
+    let mut selected = 0;
+    for (i, ((slot, (&old, &new)), (&codes, &[a, ..]))) in info
+        .iter_mut()
+        .zip(before.iter().zip(after))
+        .zip(
+            glyphs
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(arrows.as_chunks::<3>().0),
+        )
+        .take(count)
+        .enumerate()
+    {
+        *slot = describe(old, codes, i.wrapping_add(1) == count);
+        if *slot & 255 != 0 {
+            continue;
+        }
+        changed |= old != new;
+        if let Some((angle, _)) = bearings(codes) {
+            if matches!(new, 9 | 14) {
+                selected = if angle < 180 { 2 } else { 3 };
+            }
+        } else if new & 3 == 2 {
+            let direction = family(a);
+            selected = if direction == STRAIGHT {
+                CONFIRMED_STRAIGHT
+            } else {
+                i32::from(direction)
+            };
+        } else {
+            through |= new & 3 == 1 && family(a) == STRAIGHT;
+        }
+    }
+    Some(if selected > 0 {
+        selected
+    } else {
+        i32::from(through && changed)
+    })
+}
+
+/// Second pass only. Keep every glyph, extension and pocket byte. A white
+/// stem is needed for the secondary arrow to be visible on Gen5W.
+fn by_angle(frame: &mut [u8], angle: i32) -> bool {
+    let g = geometry(frame);
+    let primary = if angle < 180 { 2 } else { 4 };
+    if g.families & primary != 0 || !g.unambiguous(angle) {
+        return false;
+    }
+    let [_, n, _, rows @ ..] = frame else {
+        return false;
+    };
+    let Some((states, arrows)) = rows.split_at_mut_checked(16) else {
+        return false;
+    };
+    for (state, &codes) in states
+        .iter_mut()
+        .zip(arrows.as_chunks::<3>().0)
+        .take(usize::from(*n))
+    {
+        if *state & 0xc0 != 0 {
+            continue;
+        }
+        if let Some((main, branch)) = bearings(codes) {
+            *state = if angle == main {
+                2 | (3 << 2)
+            } else if angle == branch {
+                1 | (2 << 2)
+            } else {
+                3 | (3 << 2)
+            };
+        } else if ordinary(*state, codes) == Some(true) {
+            *state |= *state << 1;
+        }
+    }
+    true
 }
 
 /// A confirmed straight (5) is cyan, an intervening junction (1) stays
@@ -64,6 +256,7 @@ pub(crate) fn render(frame: &mut [u8], choice: i32) -> bool {
         2 => RIGHT,
         3 => LEFT,
         4 => U_TURN,
+        45 | 90 | 225 | 270 => return by_angle(frame, choice),
         _ => return false,
     };
     if directions(frame) & (1 << target.wrapping_sub(1)) == 0 {
@@ -117,11 +310,11 @@ pub(crate) fn render(frame: &mut [u8], choice: i32) -> bool {
 }
 
 // Bit positions and result codes are part of DLanesBridge's private JNI contract.
-const PAIRED: i32 = 1;
-const STOPPED: i32 = 2;
-const ALLOW_THROUGH: i32 = 4;
-const ALLOW_TURN: i32 = 8;
-const SAME_TURN: i32 = 16;
+pub(crate) const PAIRED: i32 = 1;
+pub(crate) const ALLOW_THROUGH: i32 = 4;
+pub(crate) const ALLOW_TURN: i32 = 8;
+// The phone gave this instruction from at least 100 m on, for this strip. It may end before the lane point.
+pub(crate) const EARLY: i32 = 32;
 // Bits 8..16 carry the peak observed speed since this OEM countdown sample.
 // Zero means unavailable. Never extrapolate a departure back through a stop.
 const STOCK_PEAK: i32 = 0x1ff00;
@@ -129,18 +322,18 @@ const MAX_SKEW: i32 = 2500;
 const LABEL_AGE: i32 = 10000;
 const SIMULTANEOUS: i32 = 250;
 const TURN_M: i64 = 50;
-const DRIFT_M: i64 = 20;
+const EARLY_M: i32 = -120;
+// Travel between two readings, in the same unit as km/h × ms.
+const READING_MS: i64 = 500;
 const TICKS_PER_METER: i64 = 3600;
 
 #[derive(Debug, Eq, PartialEq)]
 #[repr(i32)]
 pub(crate) enum Assessment {
-    BridgeAge = -2,
     Unreliable = -1,
     NoMatch = 0,
     Through = 1,
     Turn = 2,
-    BridgeDrift = 3,
 }
 
 pub(crate) struct Sample {
@@ -155,8 +348,7 @@ pub(crate) struct Sample {
 }
 
 impl Sample {
-    /// Compare km/h × ms against metres × 3600. A bridge request still needs
-    /// the caller's independently matched history and clearance checks.
+    /// Compare km/h × ms against metres × 3600.
     pub(crate) fn assess(&self) -> Assessment {
         use Assessment::*;
         let Self {
@@ -175,8 +367,7 @@ impl Sample {
             || !(0..=600_000).contains(&phone_age)
             || !(-250..=0).contains(&min_m)
             || !(0..=250).contains(&max_m)
-            || flags & !(PAIRED | STOPPED | ALLOW_THROUGH | ALLOW_TURN | SAME_TURN | STOCK_PEAK)
-                != 0
+            || flags & !(PAIRED | ALLOW_THROUGH | ALLOW_TURN | EARLY | STOCK_PEAK) != 0
             || flags & STOCK_PEAK == STOCK_PEAK
         {
             return Unreliable;
@@ -195,47 +386,48 @@ impl Sample {
         };
         let passed = i64::from(phone_age).wrapping_mul(speed) >= phone
             || i64::from(stock_age).wrapping_mul(stock_speed) >= stock;
-        if passed && flags & STOPPED == 0 {
+        if passed || flags & PAIRED == 0 || kmh != 0 && stock_age > MAX_SKEW {
             return Unreliable;
-        }
-        if flags & PAIRED == 0 || kmh != 0 && (phone_age > LABEL_AGE || stock_age > MAX_SKEW) {
-            return BridgeAge;
         }
         let skew = phone_age.wrapping_sub(stock_age);
-        if passed || kmh < 0 && (phone_age > MAX_SKEW || skew.unsigned_abs() > SIMULTANEOUS as u32)
-        {
-            return Unreliable;
-        }
+        let blind = kmh < 0 && (phone_age > MAX_SKEW || skew.unsigned_abs() > SIMULTANEOUS as u32);
         let delta = phone
             .wrapping_sub(stock)
             .wrapping_sub(i64::from(skew).wrapping_mul(speed));
         // Either source may round to 100 m. Each rounded value adds a full
         // quantum to the through margin and rules out a turn confirmation.
         let coarse = i64::from(phone_m >= 1000).wrapping_add(i64::from(stock_m >= 1000));
-        let delayed = kmh > 0 && phone_age > MAX_SKEW;
+        let delayed = blind || kmh > 0 && phone_age > MAX_SKEW;
         let mut margin = TURN_M
             .wrapping_add(coarse.wrapping_mul(100))
             .wrapping_mul(TICKS_PER_METER);
         if delayed {
-            // Allow another 40 m/s of separation while AA is quiet.
+            // Allow another 40 m/s of separation while AA is quiet or the speed is unknown.
             margin = margin.wrapping_add(i64::from(phone_age).wrapping_mul(144));
         }
+        // The distances alone decide this, however old the phone's metres are.
         if delta > margin && flags & ALLOW_THROUGH != 0 {
             return Through;
         }
-        if coarse != 0 || !(ticks(min_m)..=ticks(max_m)).contains(&delta) {
+        if blind || kmh != 0 && phone_age > LABEL_AGE {
+            return Unreliable;
+        }
+        let early = flags & EARLY != 0;
+        // A narrower limit of the user stays exact. The widest one gets half a second of travel.
+        let low = if early && min_m <= EARLY_M {
+            ticks(EARLY_M).wrapping_sub(speed.wrapping_mul(READING_MS))
+        } else {
+            ticks(min_m)
+        };
+        if coarse != 0 || !(low..=ticks(max_m)).contains(&delta) {
             return NoMatch;
         }
         if !delayed
             && flags & ALLOW_TURN != 0
-            && delta.unsigned_abs() <= (TURN_M * TICKS_PER_METER) as u64
+            && delta <= TURN_M * TICKS_PER_METER
+            && (early || delta >= -TURN_M * TICKS_PER_METER)
         {
             return Turn;
-        }
-        if flags & SAME_TURN != 0
-            && delta.unsigned_abs() <= ((TURN_M + DRIFT_M) * TICKS_PER_METER) as u64
-        {
-            return BridgeDrift;
         }
         NoMatch
     }
@@ -256,6 +448,50 @@ mod tests {
             min_m: -120,
             max_m: 80,
             flags: PAIRED | ALLOW_TURN | ALLOW_THROUGH,
+        }
+    }
+
+    #[test]
+    fn matching_a_bend_requires_one_neutral_exact_branch() {
+        let mut base = [0; 81];
+        base[..5].copy_from_slice(&[0xf1, 2, 16, 5, 5]);
+        base[19..25].copy_from_slice(&[14, 11, 0, 21, 18, 0]);
+        base[80] = 0xa5;
+        for (angle, colors, side) in [
+            (225, [9, 15], 3),
+            (270, [14, 15], 3),
+            (45, [15, 14], 2),
+            (90, [15, 9], 2),
+        ] {
+            let mut frame = base;
+            assert!(render(&mut frame, angle));
+            let mut expected = base;
+            expected[3..5].copy_from_slice(&colors);
+            assert_eq!(frame, expected);
+            let mut rows = [0; 16];
+            assert_eq!(inspect(&base, &frame, &mut rows), Some(side));
+            assert_eq!(&rows[..2], &[4 << 8, 2 << 8]);
+        }
+        for angle in [-1, 0, 44, 46, 135, 180, 224, 226, 315, 360] {
+            let mut frame = base;
+            assert!(!render(&mut frame, angle));
+            assert_eq!(frame, base);
+        }
+        for value in 0..=255 {
+            let mut frame = base;
+            frame[3] = value;
+            let before = frame;
+            assert_eq!(render(&mut frame, 225), value == 5);
+            if value != 5 {
+                assert_eq!(frame, before);
+            }
+        }
+        for idx in 0..=81 {
+            let mut frame = base;
+            assert_eq!(render(&mut frame[..idx], 225), idx >= HEAD);
+            if idx < HEAD {
+                assert_eq!(frame, base);
+            }
         }
     }
 
@@ -352,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn distance_rounding_and_bridge_are_distinct() {
+    fn distances_and_rounding() {
         assert_eq!(observed(100, 75).assess(), Turn);
         assert_eq!(observed(100, 125).assess(), Turn);
         assert_eq!(observed(100, 50).assess(), Turn);
@@ -366,13 +602,9 @@ mod tests {
         assert_eq!(observed(1000, 1000).assess(), NoMatch);
         assert_eq!(observed(1000, 1250).assess(), NoMatch);
         assert_eq!(observed(1000, 1251).assess(), Through);
-        let mut sample = observed(100, 30);
-        sample.flags |= SAME_TURN;
-        assert_eq!(sample.assess(), BridgeDrift);
-        sample.phone_m = 29;
-        assert_eq!(sample.assess(), NoMatch);
+        let mut sample = observed(100, 100);
         sample.flags &= !PAIRED;
-        assert_eq!(sample.assess(), BridgeAge);
+        assert_eq!(sample.assess(), Unreliable);
     }
 
     #[test]
@@ -384,11 +616,7 @@ mod tests {
         s.stock_age = 2000;
         assert_eq!(s.assess(), Through);
         s.stock_age = 2501;
-        assert_eq!(s.assess(), BridgeAge);
-        s.stock_age = 3000;
         assert_eq!(s.assess(), Unreliable);
-        s.flags |= STOPPED;
-        assert_eq!(s.assess(), BridgeAge);
         s.kmh = -1;
         s.stock_age = 749;
         assert_eq!(s.assess(), Unreliable);
@@ -399,5 +627,65 @@ mod tests {
         assert_eq!(s.assess(), NoMatch);
         s.phone_age = 600001;
         assert_eq!(s.assess(), Unreliable);
+    }
+
+    #[test]
+    fn a_clear_distance_needs_neither_a_speed_nor_a_young_number() {
+        // 36 km/h: 10 m, and 40 m of uncertainty, for each second.
+        let mut s = observed(270, 1300);
+        s.kmh = 36;
+        for (age, expected) in [
+            (10_001, Through),
+            (17_599, Through),
+            (17_600, Unreliable),
+            (60_000, Unreliable),
+        ] {
+            s.phone_age = age;
+            assert_eq!(s.assess(), expected);
+        }
+        // No speed yet: only the uncertainty of 40 m/s.
+        let mut s = observed(280, 355);
+        s.kmh = -1;
+        s.phone_age = 700;
+        assert_eq!(s.assess(), Unreliable);
+        s.phone_m = 359;
+        assert_eq!(s.assess(), Through);
+        s.flags &= !ALLOW_THROUGH;
+        assert_eq!(s.assess(), Unreliable);
+        s.kmh = 36;
+        s.phone_age = 36_000;
+        assert_eq!(s.assess(), Unreliable);
+    }
+
+    #[test]
+    fn an_early_instruction_may_end_120_m_and_half_a_second_before_the_lane_point() {
+        let mut s = observed(250, 130);
+        assert_eq!(s.assess(), NoMatch);
+        s.flags |= EARLY;
+        assert_eq!(s.assess(), Turn);
+        s.phone_m = 129;
+        assert_eq!(s.assess(), NoMatch);
+        // 108 km/h are 15 m in half a second.
+        s.kmh = 108;
+        s.phone_m = 115;
+        assert_eq!(s.assess(), Turn);
+        s.phone_m = 114;
+        assert_eq!(s.assess(), NoMatch);
+        s.phone_m = 115;
+        s.min_m = -250;
+        assert_eq!(s.assess(), Turn);
+        s.phone_m = 114;
+        assert_eq!(s.assess(), NoMatch);
+        // A narrower limit of the user is exact.
+        s.min_m = -119;
+        s.phone_m = 131;
+        assert_eq!(s.assess(), Turn);
+        s.phone_m = 130;
+        assert_eq!(s.assess(), NoMatch);
+        // It never extends the far side.
+        s.phone_m = 300;
+        assert_eq!(s.assess(), Turn);
+        s.phone_m = 301;
+        assert_eq!(s.assess(), Through);
     }
 }

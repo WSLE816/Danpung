@@ -17,8 +17,11 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
     private WeakReference<Object> manager, service;
     private String owner;
     private int cycle, raw, published, lastMode = -1, uncertainMeters = -1;
-    private long measured, source, lastRun, lastPaint, lastTrace;
-    private boolean scheduled, running, preparing, spent, approach;
+    private long measured, source, lastRun, lastPaint, lastTrace, lastHud, cleared;
+    /** The last tick at which the successor of the passed turn was still coming, or 0. ended: how its estimate ended. */
+    private long waited;
+    private int ended;
+    private boolean scheduled, running, preparing, spent, approach, clearedNear;
     int pending = -1;
     int error;
 
@@ -28,13 +31,18 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
     abstract boolean owns(Object receiver, Object cluster) throws Exception;
     abstract int[] format(int meters);
     abstract int submit(Object cluster, int[] turn, float distance, int unit, int error);
-    abstract void passage(Object receiver, Object cluster) throws Exception;
+    /** Clears the passed turn. done: HUD list, HUD distance, main; -1 failed or unconfirmed, 0 not sent, 1 sent. */
+    abstract void passage(Object receiver, Object cluster, int[] done) throws Exception;
     abstract void forget();
     void hudPainted(Object cluster) { }
+    /** {metres, arrival time} of the phone's newest distance, even when the display does not follow it. */
+    long[] phone(Object receiver, long now) { return new long[]{raw, measured}; }
 
     // AA alone can reuse this output path for the final ordinary turn.
     // This never sets a tunnel pulse, holds a lease or extends parser age.
     boolean allowApproach(int meters, long now) { return false; }
+    /** The phone's next distance waits and replaces the passed turn within two seconds. Do not blank it before. */
+    boolean replaced() { return false; }
     int nearTarget(int meters, int moved, int elapsed, int speed, int gear) { return -2; }
 
     static boolean enabled() {
@@ -73,6 +81,15 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
             cancel();
             return -1;
         }
+        // A queued redraw of the same AA fix carries the original timestamp.
+        // Keep the measured displacement and its timer, even past SEED_MS.
+        if (approach && same && meters == raw && at == measured && matches(receiver) && live(now)
+                && valid(receiver, service.get(), now) && allowApproach(meters, now)) {
+            preparing = true;
+            error = code;
+            pending = published;
+            return pending;
+        }
         // An actual position always supersedes the short-turn projection.
         if (approach || preparing || !same || !matches(receiver) || !valid(receiver, service.get(), now)) cancel();
         preparing = true;
@@ -104,10 +121,11 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
             measured = at;
             raw = meters;
             spent = false;
+            waited = 0;
         }
         uncertainMeters = -1;
         published = pending > 0 ? pending : meters;
-        lastPaint = now;
+        if (!approach || pending < 0) lastPaint = now;
         pending = -1;
         DanpungTunnel.listener = this;
         if (running) pulse(now);
@@ -129,7 +147,13 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
                     approach = false;
                     source = DanpungTunnel.sourceEpoch();
                 }
-                if (!running) { arm(now); return; }
+                if (!running) {
+                    arm(now);
+                    // No estimate from a passed turn: the next distance may still wait and will need the speed at once.
+                    if (!running && waited == 0 && manager != null && enabled() && DanpungTunnel.state(now) == 1)
+                        completed(manager.get(), service.get(), DanpungTunnelDistance.MISSING, now);
+                    return;
+                }
                 Object receiver = manager.get(), cluster = service.get();
                 if (!enabled() || !valid(receiver, cluster, now)) { cancel(); return; }
                 int mode = advance(now);
@@ -147,6 +171,7 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
         if (approach && !allowApproach(raw, now)) { approach = false; return; }
         if (!approach && !enabled() || !valid(manager.get(), service.get(), now)) { cancel(); return; }
         motion.start(raw, measured);
+        if (motion.terminal()) { cancel(); return; }
         running = true;
         lastMode = -1;
         int mode = advance(now);
@@ -156,20 +181,12 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
     }
 
     private int advanceApproach(long now) {
-        long elapsed = now - measured;
         int gear = DanpungStandard.nearSamples(motion, measured, now);
-        // Allow the normal background sampler to acquire its first sample.
-        if (elapsed >= 0 && elapsed < DanpungTunnelDistance.SPEED_MS && motion.kmh() < 0)
-            return DanpungTunnelDistance.PHONE;
-        int target = elapsed < 0 || elapsed > 600000L || !allowApproach(raw, now)
-                || motion.mode(now) == DanpungTunnelDistance.MISSING ? -2
-                : nearTarget(raw, motion.moved(), (int)elapsed, motion.kmh(), gear);
-        if (target == -1) return DanpungTunnelDistance.PHONE;
-        if (target > 0 && target == motion.left())
-            return motion.kmh() == 0 ? DanpungTunnelDistance.STOP : DanpungTunnelDistance.DRIVE;
-        int why = target == 0 ? DanpungTunnelDistance.PASSAGE : DanpungTunnelDistance.CANCEL;
-        finish(why, now);
-        return why;
+        int target = allowApproach(raw, now)
+                ? nearTarget(raw, motion.moved(), (int)(now - measured), motion.kmh(), gear) : -2;
+        int mode = motion.approach(target, measured, now);
+        if (mode >= DanpungTunnelDistance.MISSING) finish(mode, now);
+        return mode;
     }
 
     private int advance(long now) {
@@ -203,31 +220,92 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
             if (!scheduled) return;
             scheduled = false;
             try {
-                if (!running || preparing || manager == null) { cancel(); return; }
                 long now = DanpungGuide.now();
+                if (!running) {
+                    if (waited != 0 && enabled() && manager != null)
+                        completed(manager.get(), service.get(), ended, now);
+                    return;
+                }
+                if (preparing || manager == null) { cancel(); return; }
                 Object receiver = manager.get(), cluster = service.get();
                 if (!approach && !enabled() || !valid(receiver, cluster, now)) { cancel(); return; }
                 int mode = advance(now);
                 if (!running) { completed(receiver, cluster, mode, now); return; }
                 trace(mode, now);
-                // Keep a regular display cadence even when the phone owns a
-                // frame. Do not generate writes to advance that cadence.
-                if (mode == DanpungTunnelDistance.PHONE && now - lastPaint >= 500L) lastPaint = now;
-                int d = motion.left();
-                if ((mode == DanpungTunnelDistance.DRIVE || mode == DanpungTunnelDistance.STOP)
-                        && d > 0 && (now - lastPaint >= 500L || motion.kmh() == 0 && d != published)) {
-                    if (d != published && !paint(receiver, cluster, d, now)) { cancel(); return; }
-                    if (now - lastPaint >= 500L) lastPaint = now;
+                int action = motion.display(mode, published, lastPaint, now);
+                if (action < 0) { cancel(); return; }
+                if ((action & DanpungTunnelDistance.PAINT) != 0) {
+                    int d = motion.left();
+                    if (!paint(receiver, cluster, d, now)) { cancel(); return; }
                     if (uncertainMeters < 0) published = d;
                 }
+                if ((action & DanpungTunnelDistance.ADVANCE_CLOCK) != 0) lastPaint = now;
                 pulse(now);
             } catch (Throwable unavailable) { cancel(); }
         }
     }
 
     private void completed(Object receiver, Object cluster, int mode, long now) throws Exception {
-        if (mode == DanpungTunnelDistance.PASSAGE && valid(receiver, cluster, now))
-            passage(receiver, cluster);
+        if (!valid(receiver, cluster, now) || waits(mode, now) || mode != DanpungTunnelDistance.PASSAGE) return;
+        // finish() leaves only a tunnel estimate spent. The clear below forgets the phone's values: read them first.
+        boolean near = !spent;
+        String phone = phoneFields(receiver, measured, now);
+        int[] done = new int[3];
+        try { passage(receiver, cluster, done); }
+        finally {
+            cleared = done[0] == 1 ? now : 0;
+            clearedNear = near;
+            hudLine(2, near, 0, phone, done[0], done[1], done[2]);
+        }
+    }
+
+    /**
+     * The next distance may still not be shown, because the phone contradicts it or falls back to the old one. Then the
+     * passed turn has to go after all. Its successor's main can be on the way when the wait ends: allow it one more tick.
+     * Until then keep the quick speed readings, or no estimate could start from the next distance and it would stand still.
+     */
+    private boolean waits(int mode, long now) {
+        if (preparing || replaced()) waited = now;
+        else if (now - waited >= 500L) waited = 0;
+        if (waited == 0) return false;
+        ended = mode;
+        DanpungStandard.tunnelSamples(motion, now);
+        if (!scheduled) scheduled = DanpungGuide.post(this, 250L);
+        return scheduled;
+    }
+
+    /**
+     * The first main after a clear. same: still that turn. list: an arrow was sent since the clear. GPM sends it again
+     * with this main unless less than three seconds are left to the turn.
+     */
+    final void shownAgain(Object receiver, boolean same, boolean list, int d, long now) {
+        if (cleared == 0) return;
+        if (same) hudLine(3, clearedNear, d, phoneFields(receiver, cleared, now), list ? 1 : 0, 0, 1);
+        cleared = 0;
+    }
+
+    private static long bounded(long value, long max) { return Math.max(0L, Math.min(max, value)); }
+
+    private String phoneFields(Object receiver, long since, long now) {
+        try {
+            if (!DanpungLog.metrics()) return null;
+            long[] last = phone(receiver, now);
+            return " raw=" + bounded(last[0], 1000000L) + " age=" + bounded(now - since, 600000L)
+                    + " heard=" + bounded(now - last[1], 600000L);
+        } catch (Throwable ignored) { return null; }
+    }
+
+    /**
+     * ev 1: this estimate sent a HUD distance (d as the HUD got it), 2: the computed distance reached 0 and the turn was
+     * cleared, 3: its main came back, d is the HUD distance that follows. raw and heard: the phone's newest distance and
+     * its age. age: since the followed distance last changed, for ev 3 since the clear.
+     */
+    private void hudLine(int ev, boolean near, int d, String phone, int list, int dist, int main) {
+        if (phone == null) return;
+        try {
+            android.util.Log.i("DanpungTheme", "tunnelhud v=1 role=" + role + " ev=" + ev + " near=" + (near ? 1 : 0)
+                    + " d=" + bounded(d, 1000000L) + phone + " list=" + list + " dist=" + dist + " main=" + main);
+        } catch (Throwable ignored) { }
     }
 
     private boolean paint(Object receiver, Object cluster, int meters, long now) throws Exception {
@@ -268,8 +346,18 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
         if (!valid(receiver, cluster, DanpungGuide.now())) return false;
         int[] hud = hud(meters);
         Class<?> n = Integer.TYPE;
-        cluster.getClass().getMethod("updateTBTSubInfo2C", n, n, n, n, n, n, n, n, n)
-                .invoke(cluster, hud[0], hud[1], hud[2], 0, 0, 0, 0, 0, 0);
+        int sent = -1;
+        try {
+            cluster.getClass().getMethod("updateTBTSubInfo2C", n, n, n, n, n, n, n, n, n)
+                    .invoke(cluster, hud[0], hud[1], hud[2], 0, 0, 0, 0, 0, 0);
+            sent = 1;
+        } finally {
+            // Every failure, but at most one ordinary line per second.
+            if (sent < 0 || now < lastHud || now - lastHud >= 1000L) {
+                lastHud = now;
+                hudLine(1, approach, metres(hud), phoneFields(receiver, measured, now), 0, sent, 1);
+            }
+        }
         if (valid(receiver, cluster, DanpungGuide.now())) hudPainted(cluster);
         return true;
     }
@@ -277,6 +365,8 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
     final int override(long now) {
         return live(now) && published > 0 ? published : -1;
     }
+
+    static int metres(int[] hud) { return hud[0] == 0 ? hud[2] : hud[2] * 1000 + hud[1] * 100; }
 
     static int[] hud(int meters) {
         int[] value = DanpungStandard.hud(meters, 0);
@@ -317,6 +407,7 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
         finish(DanpungTunnelDistance.CANCEL, DanpungGuide.now());
         preparing = spent = false;
         raw = 0;
+        waited = 0;
         uncertainMeters = -1;
         measured = 0;
         manager = service = null;

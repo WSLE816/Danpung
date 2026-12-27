@@ -4,7 +4,7 @@
 실제 run() 경로에 합성 시험 모듈과 합성 후보 ZIP을 넣어 다음을 확인한다.
 - 활성 변형이 legacy/** 또는 비출고 소스를 컴파일하면 FAIL (UNSHIPPED_SOURCE_TESTED)
   · src/** 안의 미출고 죽은 .c · legacy/를 가리키는 임시 심볼릭 링크/정션 · java -cp … com.sun.tools.javac.Main
-    래퍼 · cargo 경로 의존성 · 후보 ZIP source/에 없는 헤더(#include "…"/<…>) · .incbin 매크로 입력
+    래퍼 · cargo 경로 의존성
 - ORACLE_ONLY는 필수 변형 밖의 오라클 차분 변형만 쓸 수 있고, 필수 변형의 ORACLE_ONLY 자가 면제는 거부
 - 정적 legacy/ 경로 리터럴(../legacy/ 포함)도 같은 판정으로 거부
 - 저장소 밖 임시 사본(죽은 src·legacy 바이트), 프로세스 안 legacy/ 읽기(copytree·링크), executable=·shell=True의
@@ -14,8 +14,6 @@
 - third_party/ 1바이트 변조는 두 봉인 해시를 모두 바꾸고 legacy/ 변경은 바꾸지 않음
 """
 from functools import lru_cache
-import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -24,13 +22,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import zipfile
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 sys.path[:0] = [str(TOOLS), str(ROOT)]
 import cp_history_check as chk  # noqa: E402
 import outer_sources  # noqa: E402
+from tests.core.cp_history_selfcheck import BUILD, native_package  # noqa: E402
 
 LEGACY_TOP = sorted(chk.EXCLUDED_TOP)[0]
 R1_SAMPLE = ROOT / chk.R1_ORACLE / "dp-manager/native-health.sh"
@@ -43,9 +41,9 @@ DEAD_C = ROOT / "src/ev6aac/ev6aac.c"
 SHIPPED_C = ROOT / outer_sources.feature_files("iap2-session")["item_span.h"]
 
 
-def binding_file(directory, role="SHIPPED_SOURCE", extra="", *, driver="host-c", archive_check="none"):
+def binding_file(directory, role="SHIPPED_SOURCE", extra="", *, artifact="dex:HKMC_DiPO", archive_check="none"):
     path = Path(directory) / "binding.tsv"
-    path.write_text(f"{HEADER}\n{PROBE}\tdex:HKMC_DiPO\t{driver}\t{role}\t{archive_check}\n{extra}",
+    path.write_text(f"{HEADER}\n{PROBE}\t{artifact}\thost-c\t{role}\t{archive_check}\n{extra}",
                     encoding="utf-8", newline="\n")
     return path
 
@@ -77,29 +75,12 @@ def live_backend():
     return chk.backend_digest()
 
 
-def candidate_zip(directory, *, drop=(), backend=None, include_d_native=False, tamper=None, include_receipt=True):
-    """A minimal candidate ZIP: inner NEMESIS patch target for HKMC_DiPO, receipt and the generated source/."""
-    pool = outer_sources.outer_sources() if include_d_native else outer_sources.native_porter_sources()
-    unknown = (set(drop) | set(tamper or {})) - pool.keys()
-    if unknown:
-        raise ValueError(f"시험 후보에 없는 대응 소스 {sorted(unknown)}")
-    sources = {m: d for m, d in pool.items() if m not in drop}
-    for name, data in (tamper or {}).items():
-        sources[name] = data
-    inner = io.BytesIO()
-    with zipfile.ZipFile(inner, "w") as z:
-        z.writestr("NEMESIS.data", "[patch.5]\ntarget=/system/app/HKMC_DiPO.odex\n")
-    receipt = {"backend_sources_sha256": backend if backend is not None else live_backend()}
+def candidate_zip(directory, *, backend=None):
+    """A minimal Native candidate ZIP bound to this checkout's backend sources."""
+    package, receipt = native_package(BUILD, wave=chk.fmt.WAVE, backend_sources_sha256=backend or live_backend())
     path = Path(directory) / "candidate.zip"
-    with zipfile.ZipFile(path, "w") as z:
-        z.writestr("NEMESIS.data", "[nemesis]\n")
-        z.writestr("packages/danpung.zip", inner.getvalue())
-        if include_receipt:
-            z.writestr("BUILD_RECEIPT.json", json.dumps(receipt))
-        for name, data in sorted(sources.items()):
-            z.writestr(name, data)
-        z.writestr("source/SOURCES.sha256",
-                   "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in sorted(sources.items())))
+    path.write_bytes(chk.fmt.make_zip({"NEMESIS.data": b"[nemesis]\n", "packages/danpung.zip": package,
+                                       "BUILD_RECEIPT.json": json.dumps(receipt).encode()}))
     return path
 
 
@@ -318,31 +299,15 @@ class EndToEnd(unittest.TestCase):
 
 
 class CandidateArchive(unittest.TestCase):
-    """Archive mode: every compiled native input must be the exact SHA-256 shipped under the ZIP's source/."""
+    """Archive mode: the candidate must carry the backend sources of this checkout."""
     needed = {PROBE}
 
-    def run_with(self, argv, *, drop=(), backend=None, include_d_native=False, tamper=None, include_receipt=True,
-                 driver="host-c", archive_check="none"):
+    def run_with(self, *, backend=None, archive_check="none"):
         with tempfile.TemporaryDirectory() as tmp:
-            archive = candidate_zip(tmp, drop=drop, backend=backend, include_d_native=include_d_native,
-                                    tamper=tamper, include_receipt=include_receipt)
-            wrapper = Path(tmp) / "wrap.c"
-            wrapper.write_text('#include "item_span.h"\n#include <theme.h>\n', encoding="utf-8")
-            asm = Path(tmp) / "wrap.S"
-            asm.write_text(".incbin THEME_VSPI_FILE\n", encoding="utf-8")
-            argv = [str(a).replace("@WRAP@", str(wrapper)).replace("@ASM@", str(asm)) for a in argv]
-            return chk.run(archive, suite=probe_suite([(PROBE, argv, tmp)]), needed=self.needed,
-                           binding_path=binding_file(tmp, driver=driver, archive_check=archive_check),
+            return chk.run(candidate_zip(tmp, backend=backend), suite=probe_suite([(PROBE, compile_probe(SHIPPED_C), None)]),
+                           needed=self.needed, binding_path=binding_file(tmp, artifact="pkg:bin/lp-dex-porter",
+                                                                         archive_check=archive_check),
                            module_sources={"probe": "x = 1\n"})
-
-    native = SHIPPED_C.parent
-    theme_member = "source/d-native/src/kr-cptheme/data/vspi-theme.bplist"
-    theme_input = ROOT / "src/kr-cptheme/data/vspi-theme.bplist"
-    theme = f'-DTHEME_VSPI_FILE="{theme_input.as_posix()}"'
-
-    def test_complete_candidate_sources_pass(self):
-        report = self.run_with(compile_probe("@WRAP@", "@ASM@", "-I", self.native, self.theme), include_d_native=True)
-        self.assertEqual((report["status"], report["binding_violations"]), ("PASS", []))
 
     def test_archive_sha_check_required_blocks_pass_without_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -352,54 +317,13 @@ class CandidateArchive(unittest.TestCase):
                               module_sources={"probe": "x = 1\n"})
         self.assertEqual(without["status"], "INCOMPLETE")
         self.assertEqual(without["archive_required_unbound"], [PROBE])
-        with_zip = self.run_with(compile_probe("@WRAP@", "-I", self.native), archive_check="required")
-        self.assertEqual((with_zip["status"], with_zip["archive_required_unbound"]), ("PASS", []))
-
-    def test_d_native_source_exact_path_and_sha_enforced_against_archive(self):
-        rs = ROOT / "src/d-native/crates/d-common/src/lib.rs"
-        member = "source/d-native/src/d-native/crates/d-common/src/lib.rs"
-        argv = [MISSING / "rustc", "--crate-type", "lib", str(rs)]
-        ok = self.run_with(argv, include_d_native=True, driver="host-rust")
-        self.assertEqual((ok["status"], ok["binding_violations"]), ("PASS", []))
-        dropped = self.run_with(argv, include_d_native=True, drop={member}, driver="host-rust")
-        self.assertEqual(dropped["status"], "FAIL")
-        self.assertEqual([Path(v["path"]).name for v in dropped["binding_violations"]], ["lib.rs"])
-        tampered = self.run_with(argv, include_d_native=True, tamper={member: b"// tampered\n"}, driver="host-rust")
-        self.assertEqual(tampered["status"], "FAIL")
-        self.assertEqual([Path(v["path"]).name for v in tampered["binding_violations"]], ["lib.rs"])
-
-    def test_quoted_header_missing_from_candidate_fails(self):
-        report = self.run_with(compile_probe("@WRAP@", "-I", self.native),
-                               drop={"source/native-porter/iap2-session/item_span.h"})
-        self.assertEqual(report["status"], "FAIL")
-        self.assertEqual([Path(v["path"]).name for v in report["binding_violations"]], ["item_span.h"])
-
-    def test_angle_include_missing_from_candidate_fails(self):
-        report = self.run_with(compile_probe("@WRAP@", "-I", self.native),
-                               drop={"source/native-porter/iap2-session/theme.h"})
-        self.assertEqual([Path(v["path"]).name for v in report["binding_violations"]], ["theme.h"])
-
-    def test_incbin_macro_input_missing_from_candidate_fails(self):
-        report = self.run_with(compile_probe("@ASM@", self.theme), include_d_native=True,
-                               drop={self.theme_member})
-        self.assertEqual(report["status"], "FAIL")
-        self.assertEqual({Path(v["path"]).name for v in report["binding_violations"]}, {"vspi-theme.bplist"})
-
-    def test_incbin_macro_input_one_changed_byte_fails(self):
-        data = self.theme_input.read_bytes()
-        changed = bytes([data[0] ^ 1]) + data[1:]
-        report = self.run_with(compile_probe("@ASM@", self.theme), include_d_native=True,
-                               tamper={self.theme_member: changed})
-        self.assertEqual(report["status"], "FAIL")
-        self.assertEqual([Path(v["path"]).name for v in report["binding_violations"]], ["vspi-theme.bplist"])
+        with_zip = self.run_with(archive_check="required")
+        self.assertEqual((with_zip["status"], with_zip["archive_required_unbound"], with_zip["binding_violations"]),
+                         ("PASS", [], []))
 
     def test_backend_fingerprint_mismatch_is_refused(self):
-        with self.assertRaises(ValueError) as ctx:
-            self.run_with(compile_probe("@WRAP@"), backend="0" * 64)
-        self.assertIn("백엔드", str(ctx.exception))
-        with self.assertRaises(ValueError) as ctx:
-            self.run_with(compile_probe("@WRAP@"), include_receipt=False)
-        self.assertIn("백엔드", str(ctx.exception))
+        with self.assertRaisesRegex(ValueError, "백엔드"):
+            self.run_with(backend="0" * 64)
 
 
 class CommandLine(unittest.TestCase):

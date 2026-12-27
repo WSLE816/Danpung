@@ -151,7 +151,10 @@ class LicenseBoundaries(unittest.TestCase):
                     self.assertIn("WITHOUT ANY WARRANTY", text)
                     self.assertIn("complete USB installer ZIP are distributed under GPL-3.0-only", text)
                 else:
-                    self.assertIn("0.9.7-r4", text)
+                    # 버전 번호를 적지 않고 받은 ZIP과 같은 버전·커밋을 가리켜야 새 버전마다 낡지 않는다.
+                    offer = next(line for line in text.splitlines() if "단풍 공개 저장소(동일 버전·커밋)" in line)
+                    self.assertRegex(offer, r"^설치 USB ZIP.+`source/` 트리를 동봉하지 않으며.+전체 대응 소스는 단풍 공개 저장소\(동일 버전·커밋\)에서 제공한다\.")
+                    self.assertNotRegex(offer, r"\d+\.\d+\.\d+-r\d")
                 self.assertNotIn("0.9.7-r2", text)
                 self.assertIn("단풍 공개 저장소(동일 버전·커밋)", text)
                 self.assertIn("전체 대응 소스", text)

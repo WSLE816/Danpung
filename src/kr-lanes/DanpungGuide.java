@@ -6,8 +6,10 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 
 import java.lang.reflect.Method;
+import kr.danpung.dnative.DLanesBridge;
 
 public final class DanpungGuide {
+    private static final int[] EMPTY = new int[0];
     static final String KEY_AA = "sys.danpung.aa";
     static final String KEY_CP = "sys.danpung.cp";
     static final long STALE_MS = 15000L;
@@ -204,7 +206,8 @@ public final class DanpungGuide {
         if (owner != null) {
             p.ls = owner[0]; p.lc = owner[1]; p.ld = owner[2];
         } else {
-            p.ls = typeSide(p.bt); p.lc = typeClass(p.bt); p.ld = p.bd;
+            int hint = Math.max(0, DLanesBridge.guidance(57, EMPTY, 0, p.bt));
+            p.ls = hint & 255; p.lc = hint >>> 8; p.ld = p.bd;
         }
     }
 
@@ -356,43 +359,7 @@ public final class DanpungGuide {
 
     /** Meters from the cluster display distance: unit 0 m, 1 km; other units (miles, feet) unknown. */
     static int meters(float dist, int unit) {
-        if (!(dist >= 0f) || dist > 1000000f) return -1;
-        if (unit == 0) return Math.round(dist);
-        if (unit == 1) return Math.round(dist * 1000f);
-        return -1;
-    }
-
-    /**
-     * Side of a cluster TBT displayType (GPM setTurnDisplayType codes, plus setRampDisplayType: off-ramp
-     * 0x51 right / 0x52 left, on-ramp and fork 0xad right / 0xae left): 1 left, 2 right, 0 straight/none.
-     */
-    static int typeSide(int type) {
-        if (type == 0x51 || type == 0xad) return 2;
-        if (type == 0x52 || type == 0xae) return 1;
-        if (type >= 0x42 && type <= 0x44) return 2;
-        if (type == 0x49) return 2;
-        if (type >= 0x45 && type <= 0x48) return 1;
-        return 0;
-    }
-
-    /** Lane arrow class of a displayType: 1 straight, 2..4 right, 5 U-turn, 6..8 left, 0 unknown. */
-    static int typeClass(int type) {
-        switch (type) {
-            case 0x41: return 1;
-            case 0x42: return 2;
-            case 0x43: return 3;
-            case 0x44: return 4;
-            case 0x45: return 6;
-            case 0x46: return 7;
-            case 0x47: return 8;
-            case 0x48:
-            case 0x49: return 5;
-            case 0x51:
-            case 0xad: return 2;
-            case 0x52:
-            case 0xae: return 8;
-            default: return 0;
-        }
+        return DLanesBridge.guidance(59, EMPTY, Float.floatToRawIntBits(dist), unit);
     }
 
     /** A phone lane frame was sent (n lanes; 0 = clear), with no highlight families (CP: label hidden). */
@@ -639,7 +606,7 @@ public final class DanpungGuide {
                 // main ends in beat() above; a main with no rich stream behind it is blanked here.
                 boolean main = p == AA && DanpungAaLink.mainKept();
                 boolean tunnel = (p == CP || main) && DanpungTunnel.tracking(p == CP ? 2 : 1, now());
-                if (p.live == 1 && !tunnel && (now() < p.lastTbt || now() - p.lastTbt > (main ? DanpungNav.HOLD_MS : LOST_MS))) {
+                if (p.live == 1 && !tunnel && (now() < p.lastTbt || now() - p.lastTbt > (main ? DanpungNav.HOLD_MS + DanpungStandard.stood : LOST_MS))) {
                     if (main) DanpungAaLink.dropMain();
                     DanpungLane.note(p.role, "guide lost: no TBT for 60 s");
                     end(p, null);
@@ -684,43 +651,22 @@ public final class DanpungGuide {
 
     /** Parses one value; null for anything not format 1, not live or older than 15 s. */
     static Hint parse(String s, long t) {
-        try {
-            if (s == null || s.length() == 0 || s.length() > 91) return null;
-            String[] v = s.split(";", -1);
-            if (v.length != 12 || !"1".equals(v[0])) return null;
-            Hint h = new Hint();
-            h.raw = s;
-            h.up = Long.parseLong(v[1]);
-            h.live = Integer.parseInt(v[2]);
-            h.n = Integer.parseInt(v[3]);
-            h.lt = Long.parseLong(v[4]);
-            h.bt = Integer.parseInt(v[5]);
-            h.bd = Integer.parseInt(v[6]);
-            h.ls = Integer.parseInt(v[7]);
-            h.lc = Integer.parseInt(v[8]);
-            h.ld = Integer.parseInt(v[9]);
-            h.sp = Integer.parseInt(v[10]);
-            Integer.parseInt(v[11]);
-            if (h.live != 1 || t < h.up || t - h.up > STALE_MS) return null;
-            return h;
-        } catch (Throwable e) {
-            return null;
-        }
+        if (s == null || s.isEmpty()) return null;
+        int[] v = DLanesBridge.property(s, 12);
+        if (v == null || DLanesBridge.guidance(56, v, t, 0) != 1) return null;
+        Hint h = new Hint();
+        h.raw = s;
+        h.up = ((long)v[0] << 32) | (v[1] & 0xffffffffL);
+        h.live = v[2];
+        h.n = v[3];
+        h.lt = ((long)v[4] << 32) | (v[5] & 0xffffffffL);
+        h.bt = v[6]; h.bd = v[7]; h.ls = v[8]; h.lc = v[9]; h.ld = v[10]; h.sp = v[11];
+        return h;
     }
 
-    // ------------------------------------------------------------------ RemainDis label
-
-    /** updateRemainDis arguments for a distance in meters, or null (no label). TG is always 0. */
     static int[] remain(int m) {
-        if (m < 0) return null;
-        if (m < 100) return new int[] {m, 0, 0, 0};
-        if (m < 1000) {
-            int r = (m + 5) / 10 * 10;
-            if (r < 1000) return new int[] {r, 0, 0, 0};
-            m = r;
-        }
-        if (m < 100000) return new int[] {m / 1000, 1, (m % 1000) / 100, 0};
-        return null;
+        int[] out = new int[4];
+        return DLanesBridge.guidance(58, out, 0, m) == 1 ? out : null;
     }
 
     static void label(Label l, Object cluster, int meters, String role) {

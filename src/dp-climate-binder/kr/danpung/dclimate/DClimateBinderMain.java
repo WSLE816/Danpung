@@ -17,6 +17,11 @@ import java.util.concurrent.TimeUnit;
 /** DCore owns the other end of the inherited socket. Only the serving thread writes frames. */
 public final class DClimateBinderMain {
     private static final byte[] EOF = new byte[0], INVALID = new byte[0];
+    /** TD-070: an OEM callback has stored a new event. Never a packet of its own. */
+    static final byte[] WAKE = new byte[0];
+    private static final int IDLE_MS = 100;
+    // A turning knob or a burst of callbacks reaches DCore at most once per gap.
+    static final int EVENT_GAP_MS = 40;
     private final DClimateOem oem;
     private final DClimateListeners.Slot[] slots;
     private final long started;
@@ -84,14 +89,19 @@ public final class DClimateBinderMain {
         return false;
     }
 
-    private void events(OutputStream output, byte[][][] sent) throws IOException {
+    private boolean events(OutputStream output, byte[][][] sent) throws IOException {
+        boolean wrote = false;
         for (int s = 0; s < slots.length; s++) {
             byte[][] latest = slots[s].snapshot();
             for (int i = 0; i < latest.length; i++) {
-                if (latest[i] != null && (sent[s] == null || latest[i] != sent[s][i])) output.write(latest[i]);
+                if (latest[i] != null && (sent[s] == null || latest[i] != sent[s][i])) {
+                    output.write(latest[i]);
+                    wrote = true;
+                }
             }
             sent[s] = latest;
         }
+        return wrote;
     }
 
     // A socketpair is a byte stream. EOF between frames is distinct from a truncated CALL.
@@ -108,7 +118,11 @@ public final class DClimateBinderMain {
         return packet;
     }
 
-    void serve(final InputStream input, OutputStream output) throws Exception {
+    void serve(InputStream input, OutputStream output) throws Exception {
+        serve(input, output, IDLE_MS);
+    }
+
+    void serve(final InputStream input, OutputStream output, int idleMs) throws Exception {
         refreshListeners();
         int listening = 0;
         for (DClimateListeners.Slot slot : slots) if (slot.listening()) listening++;
@@ -137,16 +151,22 @@ public final class DClimateBinderMain {
         };
         reader.setDaemon(true);
         reader.start();
+        for (DClimateListeners.Slot slot : slots) slot.wake = incoming;
         try {
             long refreshAt = SystemClock.elapsedRealtime() + 1000;
             boolean heatingDue = false;
             byte[][][] sent = new byte[slots.length][][];
+            long eventsAt = 0;
             while (true) {
-                events(output, sent);
-                byte[] packet = incoming.poll(100, TimeUnit.MILLISECONDS);
+                long wait = eventsAt - SystemClock.elapsedRealtime();
+                if (wait <= 0) {
+                    if (events(output, sent)) eventsAt = SystemClock.elapsedRealtime() + EVENT_GAP_MS;
+                    wait = idleMs;
+                }
+                byte[] packet = incoming.poll(wait, TimeUnit.MILLISECONDS);
                 if (packet == EOF) return;
                 if (packet == INVALID) throw new IOException("DCB1 stream");
-                if (packet != null) {
+                if (packet != null && packet != WAKE) {
                     DClimateProtocol.Call call = DClimateProtocol.call(packet, packet.length);
                     if (call == null) throw new IOException("DCB1 CALL");
                     output.write(oem.execute(call));

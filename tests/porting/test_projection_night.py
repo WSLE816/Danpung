@@ -8,7 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tools.build import compile_java, jdk
+from tools.build import compile_java, jdk, lane_host_main
 from toolchain.chain import dalvik_verify as dv
 
 
@@ -678,6 +678,10 @@ public class MapBootProbe {
                      ROOT / "src/kr-lanes/DanpungMapTheme.java",
                      ROOT / "src/kr-lanes/DanpungAaNight.java",
                      ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/CpAppearance.java"]
+            files.extend(ROOT / "src/kr-lanes" / (name + ".java") for name in
+                         ("DLanesBridge", "DAaBridge", "NativeFiles"))
+            files.extend(ROOT / "tests/lanes" / (name + ".java") for name in
+                         ("HostNativeRunner", "HostLaneLibrary"))
             files.extend(ROOT / "tests/lanes/stubs/android" / name for name in
                          ("os/SystemClock.java", "os/SystemProperties.java", "util/Log.java", "os/Handler.java",
                           "os/Looper.java", "content/BroadcastReceiver.java", "content/Intent.java", "content/IntentFilter.java"))
@@ -687,8 +691,9 @@ public class MapBootProbe {
                 path.write_text(f"package {package};\n{body}\n", encoding="utf-8", newline="\n")
                 files.append(path)
             compile_java(files, folder / "classes")
+            main = lane_host_main(probe, aa=False)
             for scenario in scenarios:
-                subprocess.run([jdk("java"), "-cp", folder / "classes", probe, scenario],
+                subprocess.run([jdk("java"), "-Xcheck:jni", "-cp", folder / "classes", *main, scenario],
                                check=True, cwd=folder, timeout=15)
 
     @unittest.skipUnless(os.environ.get("DANPUNG_HISTORY_CHAIN_OUT"), "실제 조립 체인 출력 필요")
@@ -703,7 +708,7 @@ public class MapBootProbe {
                 self.assertEqual(helper.methods["newCpSession", "()V"].access_flags & 9, 9)
                 self.assertIn("Lkr/danpung/DanpungProjectionNight$Reading;", img.classes)
                 self.assertIn("kr.danpung.DanpungProjectionNight", img.strings)
-                self.assertIn(("autoNight", "(III)I"), img.classes["Lkr/danpung/cpc/CpAppearance;"].methods)
+                self.assertIn(("autoNight", "(IIIZ)I"), img.classes["Lkr/danpung/cpc/CpAppearance;"].methods)
                 policy = img.classes["Lkr/danpung/cpc/CarPlayPolicy;"]
                 self.assertEqual(policy.methods["refreshAppearance", "()V"].access_flags & 9, 9)
                 self.assertIn("kr.danpung.cpc.CarPlayPolicy", img.strings)

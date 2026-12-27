@@ -2,18 +2,18 @@
 
 > **검증 기준** · [아이오닉 6 V040](neev-v040.md)을 포함해 V039 4종과 V040 5종을 확인한다. 각 조합에서 앱 7개의 결과를 비교하므로 설치 영수증과 결속한 체인의 `dex_comparison.java_matches`는 63이어야 한다.
 
-정식판 `1.0.3-r4`는 국내형 Gen5W에서 **Native 설치 ZIP 한 개**를 사용한다. [차량 포터](../../src/kr-livepatch/dex-porter/src/main.rs)는 NEMESIS 1.17.2 이상의 `engine=exec` 규약으로 순정 앱 7개를 각각 변환한다. [Fast와 Universal](profiles-package.md)은 재현과 비교에 사용할 수 있다.
+정식판 `1.0.4-r6`는 국내형 Gen5W에서 **Native 설치 ZIP 한 개**를 사용한다. [차량 포터](../../src/kr-livepatch/dex-porter/src/main.rs)는 NEMESIS 1.17.4 이상의 `engine=exec` 규약으로 순정 앱 7개를 각각 변환한다. 이전 [Fast와 Universal](profiles-package.md) 설치본은 더 이상 조립하지 않는다.
 
 | 구분 | 조립 옵션 | 설치 ZIP | `BUILD_RECEIPT.json`의 설정 |
 |---|---|---|---|
-| 정식판, 신규 `dev=off` | `--native-release` | `Danpung_1.0.3-r4_Native_Install.zip` | `build_tier=official-release`, 시험 표식 없음 |
-| 시험판, `dev=on` | `--native-test` | `Danpung_1.0.3-r4_Native_Test_Install.zip` | `build_tier=fast-test`, `test_build=true`, `native_test=true` |
+| 정식판, 신규 `dev=off` | `--native-release` | `Danpung_1.0.4-r6_Native_Install.zip` | `build_tier=official-release`, 시험 표식 없음 |
+| 시험판, `dev=on` | 생략 또는 `--native-test` | `Danpung_1.0.4-r6_Native_Test_Install.zip` | `build_tier=fast-test`, `test_build=true`, `native_test=true` |
 
 [새 설치와 업데이트](../USER_GUIDE_KO.md#native-trial)에서 AA 6.1과 무선 CarPlay 연결 안정화는 공통 정책이다. [공통 공조](climate-103.md)를 켜면 AA 공조와 무선 CarPlay의 공조·테마를 요청한다. CarPlay는 지원되는 와이드 전체 화면에서만 S2를 요청한다. [기본값](../../packaging/runtime/files/settings-default.conf)과 [내부 값](../../src/d-native/schema/danpung_contract.toml)을 구분한다.
 
 | 항목 | 두 Native 구성의 공통 사항 |
 |---|---|
-| 버전 | `package-version=1.0.3.4`, 관리 앱 80, DCore `103r4` |
+| 버전 | `package-version=1.0.4.6`, 관리 앱 87, DCore `104r6` |
 | 설치 영수증 | `package_variant=native`, `dex_engine=exec`, `fast_delta_count=0`, `native_rule_count=14` |
 | 순정 입력 | 앱별 ODEX036 안의 DEX035와 해당 기기의 부팅 의존 파일 16개 |
 | 설치 입력 | 정적 ARMv7 실행 파일, `files/dex-native/SHA256SUMS`, `V039`와 `V040` 아래 앱별 `.dnp` 한 개씩 |
@@ -39,9 +39,9 @@ Native는 일반 Fast의 `patches/*.lpd`·별칭과 Universal의 `files/porter*`
 1. [빌드 체인](../../toolchain/chain/rebuild.py)이 순정 입력과 단풍 소스를 검증한다. 세대별 기준은 NEEV V039·V040이다. [편집 규칙 컴파일러](../../toolchain/dex_porter/patch_source.py)는 두 기준 ODEX를 Rust로 최적화 해제하고, 기존 지문 팩의 텍스트 편집 명세(`N`·`F`·`A`·`K`·`H`)를 읽는다. 이 명세의 확장자는 `.delta`다. Fast의 이진 LPD1과 형식 및 용도가 다르다.
 2. 빌드 PC에서만 baksmali와 smali를 사용한다. 기존 명령의 출처 주소를 임시 행 정보로 기록해 새 클래스와 편집 메서드 조각을 조립한다. [Rust 컴파일러](../../src/kr-livepatch/dex-porter/src/rules.rs)가 보존할 기존 명령과 참조 피연산자를 비우고, 복사 구간과 레지스터·분기 위치 보정값, 메서드 문맥 SHA-256, 단풍 코드가 참조할 순정 선언을 기록한다. 임시 조립 파일은 배포하지 않는다.
 3. `DNP1` 파일은 형식 표시, 압축 전 길이, 본문 SHA-256, DEFLATE 본문으로 구성된다. 본문에는 편집 명세와 빈 구간이 있는 DEX 조각이 들어간다. 차량에서 순정 파일을 읽어야 완전한 앱을 만들 수 있다.
-4. [ARM 빌더](../../toolchain/dex_porter/native_dex.py)는 정렬된 규칙 14개의 지문 목록에서 SHA-256을 계산해 버전과 함께 실행 파일에 넣는다. NEMESIS의 [실행기 캐시 키](profiles-package.md#21-nemesis-livepatchc의-chain_key-캐시-함정과-4-kib-rodata-각인)에 외부 규칙 변경도 반영된다. 실행 파일까지 더한 15행의 지문 목록은 `files/lp/manifest-dex.txt`의 `porter-pack`과 대조한다.
+4. [ARM 빌더](../../toolchain/dex_porter/native_dex.py)는 정렬된 규칙 14개의 지문 목록에서 SHA-256을 계산해 실행 파일에 넣는다. 제품 버전은 넣지 않으므로 규칙과 Rust 소스가 같으면 버전을 올려도 실행 파일이 그대로다. NEMESIS의 [실행기 캐시 키](profiles-package.md#21-nemesis-livepatchc의-chain_key-캐시-함정과-4-kib-rodata-각인)에 외부 규칙 변경도 반영된다. 실행 파일까지 더한 15행의 지문 목록은 `files/lp/manifest-dex.txt`의 `porter-pack`과 대조한다.
 
-개발 저장소의 NEEV 기준 델타 검증과 Java 포터 비교는 기존 빌드 체인에 남아 있다. Native 규칙 컴파일러의 입력은 두 순정 시스템과 텍스트 편집 명세로 한정한다. Java가 차종별로 복원한 DEX는 대조할 때만 읽는다. Native 조립에서는 전체 Fast 델타 47개를 생성하지 않는다.
+NEEV 기준 델타 검증과 Java 포터 비교는 빌드 체인에 남아 있다. Native 규칙 컴파일러의 입력은 두 순정 시스템과 텍스트 편집 명세로 한정한다. Java가 차종별로 복원한 DEX는 대조할 때만 읽는다.
 
 ### 차량에서 원본을 읽어 ODEX 만들기
 
@@ -54,7 +54,7 @@ Native는 일반 Fast의 `patches/*.lpd`·별칭과 Universal의 `files/porter*`
 
 ### 1.0.2-r6 Native의 다른 펌웨어 시도
 
-국내형 Gen5W의 제품 문자열에 `V039`·`V040` 외의 세대가 있어도 Native 포터를 실행할 수 있다. [제품 형식 검사](../../src/d-native/crates/d-common/src/firmware.rs)는 지역 `KOR`, 세대 `V001`~`V999`, 세 자리 세부 버전, 여섯 자리 날짜를 확인한다. [DCore](../../src/d-native/crates/d-core/src/ctl/platform.rs)는 다른 세대에서 활성 모델이 식별되고 제품과 일치해야 호환 후보(`compat`)로 표시한다. 기존 순정 파일 대조를 마친 9개 조합은 그대로 유지한다. Fast와 Universal의 범위도 유지한다.
+국내형 Gen5W의 제품 문자열에 `V039`·`V040` 외의 세대가 있어도 Native 포터를 실행할 수 있다. [제품 형식 검사](../../src/d-native/crates/d-common/src/firmware.rs)는 지역 `KOR`, 세대 `V001`~`V999`, 세 자리 세부 버전, 여섯 자리 날짜를 확인한다. [DCore](../../src/d-native/crates/d-core/src/ctl/platform.rs)는 다른 세대에서 활성 모델이 식별되고 제품과 일치해야 호환 후보(`compat`)로 표시한다. 기존 순정 파일 대조를 마친 9개 조합은 그대로 유지한다.
 
 1. 설치 전에 [14개 편집 규칙과 실행 파일](../../src/d-native/crates/d-core/src/hooks/porter.rs)을 모두 검사한다. 한쪽 세대의 규칙이 훼손돼도 중단한다.
 2. r6의 [앱별 포터](../../src/kr-livepatch/dex-porter/src/device.rs)는 V039·V040에서 해당 세대의 규칙 하나를 선택했다. 다른 세대에서는 같은 순정 ODEX를 읽어 두 규칙을 독립적으로 대조했다. r7부터 아래의 공통 판정을 사용한다.
@@ -195,7 +195,7 @@ CarPlay 음악 표시를 제어할 때 순정 음성인식의 시작·종료를 
 
 ### 일곱 앱의 패치 지점 대조
 
-정식 `1.0.3-r4`의 두 세대 규칙은 각각 **222개** 순정 메서드를 편집한다. 세대별로 GPM 79개, DiPO 88개, 내비 11개, iAP2 11개, PhoneProjection 24개, Bluetooth 7개, BtSettings 2개다. 두 세대 합계 444건에는 같은 역할의 메서드가 세대마다 한 번씩 포함된다. 신규 클래스는 세대별로 427개다. [관리 훅 명세](modifications/README.md)의 조각 수와 [신규 클래스 수](../CHANGELOG_KO.md#앱별-포터-신규-클래스-수)는 별도 지표다.
+정식 `1.0.4-r6`의 두 세대 규칙은 각각 **227개** 순정 메서드를 편집한다. 세대별로 GPM 83개, DiPO 89개, 내비 11개, iAP2 11개, PhoneProjection 24개, Bluetooth 7개, BtSettings 2개다. 두 세대 합계 454건에는 같은 역할의 메서드가 세대마다 한 번씩 포함된다. 신규 클래스는 세대별로 416개다. [관리 훅 명세](modifications/README.md)의 조각 수와 [신규 클래스 수](../CHANGELOG_KO.md#앱별-포터-신규-클래스-수)는 별도 지표다.
 
 `1.0.2-r5`에서 역할 판정을 점검한 기록은 PhoneProjection 24개와 나머지 여섯 앱 185개를 기준으로 한다. 여섯 앱의 9개 조합에서 총 1,665건 중 영문자 1~3자 이름이 붙은 521건을 따로 검사했다. `1.0.2-r2`에서 구분이 어려웠던 23건은 DiPO 시간 신호 두 개씩 9조합과 iAP2 거부 알림 한 개씩 V040 5조합이다.
 
@@ -236,19 +236,20 @@ done
 
 ## 재현과 검증
 
-[호스트별 빌드 절차](../BUILD_HOSTS_KO.md)에 따라 JDK 17, Android API 18, Rust와 정적 ARMv7 musl 대상, QEMU, 두 세대의 순정 입력 9종과 CP 원장을 준비한다. 아래 명령은 저장소 루트에서 정식 설정의 Native 한 개를 조립한다. `$out`은 새 디렉터리, `$native`는 현재 소스로 검증한 D-native 산출물이다.
+[호스트별 빌드 절차](../BUILD_HOSTS_KO.md)에 따라 JDK 17, Android API 18, Rust와 정적 ARMv7 musl 대상, 두 세대의 순정 입력 9종을 준비한다. 시험 단계에는 QEMU와 CP 원장도 필요하다. 아래 명령은 저장소 루트에서 정식 설정의 Native 후보 한 개를 조립한다. Windows와 Linux에서 모두 실행할 수 있다. `$out`은 새 디렉터리다.
 
 ```sh
 cargo test --locked --offline --features tools --manifest-path src/kr-livepatch/dex-porter/Cargo.toml
-PYTHONDONTWRITEBYTECODE=1 python3 -I -B toolchain/chain/rebuild.py \
-  --native-release --private-dir "$vault" --d-native-dir "$native" --out "$out"
+python -B toolchain/chain/rebuild.py --native-release --assemble-only --private-dir "$vault" --out "$out"
 ```
 
-실차 시험 설정은 `--native-release`를 `--native-test`로 바꾸고 다른 출력 경로를 지정한다. 두 옵션 모두 전체 17단계를 실행한다. 정식 설정에서는 `chain-receipt.json`의 `native_release=true`를 확인하고, `package/usb/`의 설치 ZIP에서 `BUILD_RECEIPT.json`의 버전·커밋·설정·내용 지문을 확인한다.
+결과는 `package/candidate/`의 `_Verification.zip`이다. ARM 실행, 엄격 회귀와 설치 이름 확정은 Linux의 [시험 단계](../BUILD_HOSTS_KO.md#d-정식-출고)가 맡는다. 시험을 모두 통과해야 `package/usb/`에 `_Install.zip`이 생긴다. 이 절은 현재 개발 소스의 절차다. 공개한 `1.0.3-r4`는 Linux에서 조립과 시험을 한 번에 실행했다.
 
-Windows에서 편집·단위 검사를 할 때는 `py -3.13 -B -m unittest tests.porting.test_native_dex -v`로 규칙과 패키지 계약을 확인할 수 있다. 전체 조립과 ARM 실행은 Linux 또는 WSL에서 수행한다.
+실차 시험 설정은 `--native-release`를 빼거나 `--native-test`로 바꾸고 다른 출력 경로를 지정한다. 두 설정 모두 전체 17단계를 실행한다. 변환 결과가 커밋된 지문과 다르면 [지문 갱신](../BUILD_HOSTS_KO.md#소스를-고쳐-지문이-달라졌을-때)을 먼저 진행한다. 정식 설정에서는 `chain-receipt.json`의 `native_release=true`를 확인하고, 설치 ZIP에서 `BUILD_RECEIPT.json`의 버전·커밋·설정·내용 지문을 확인한다.
+
+Windows에서 편집·단위 검사를 할 때는 `py -3.13 -B -m unittest tests.porting.test_native_dex -v`로 규칙과 패키지 계약을 확인할 수 있다. ARM 실행은 Linux 또는 WSL에서 수행한다.
 
 - **호스트 검사**는 후보 모호성·편집 문맥·참조 선언·잘린 입력과 손상된 규칙을 포함한다.
-- **순정 복원 검사**는 NEEV·AX1·NX4·CEEV의 두 세대와 CVEV V040을 각각 확인한다. [비교기](../../toolchain/dex_porter/native_dex.py)는 후보 ZIP에서 꺼낸 실행 파일을 QEMU로 실행해 DEX 전 바이트를 Java `serve` 결과와 대조한다. `chain-receipt.json`의 `stages.package.dex_comparison`에서 63개 결과와 지문을 확인한다. CP 회귀에는 ARM이 출력한 DEX를 사용한다.
-- **엄격 CarPlay 회귀**는 각 설치 ZIP과 해당 ARM 복원 결과에 대해 실행한다. `stages.package.cp_history`가 `passed`인지 확인하고 [ZIP과 회귀 영수증](../BUILD_HOSTS_KO.md#6-실제-후보와-결과를-연결하기)의 지문을 대조한다.
+- **순정 복원 검사**는 시험 단계에서 NEEV·AX1·NX4·CEEV의 두 세대와 CVEV V040을 각각 확인한다. [비교기](../../toolchain/dex_porter/native_dex.py)는 후보 ZIP에서 꺼낸 실행 파일을 QEMU로 실행해 DEX 전 바이트를 Java `serve` 결과와 대조한다. `chain-receipt.json`의 `stages.package.dex_comparison`에서 63개 결과와 지문을 확인한다. CP 회귀에는 ARM이 출력한 DEX를 사용한다.
+- **엄격 CarPlay 회귀**는 각 ZIP과 해당 ARM 복원 결과에 대해 한 번 실행한다. `qualification.json`의 `status`가 `PASS`인지 확인하고 [ZIP과 회귀 영수증](../BUILD_HOSTS_KO.md#6-실제-후보와-결과를-연결하기)의 지문을 대조한다.
 - **실차 검사**에는 실제 헤드유닛에서의 설치·재시작·AA/CP 연결과 주행 확인이 필요하다. 호스트·ARM 에뮬레이션 결과는 이 항목에 포함하지 않는다.

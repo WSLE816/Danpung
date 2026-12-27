@@ -25,15 +25,15 @@
 기준 차량(`NEEV.KOR V039`)에서 무선 AA 네이버 지도 경로 안내를 시작한 2회 연속 시도 모두 `libautoreceiver_infobank.so`의 주입 RX 영역(호출자 `0x18b5`)에서 **주소 `0xa6c38` null 포인터 쓰기**로 GPM이 즉시 종료되었다.
 
 - **진짜 원인**: 한글 문자 자체의 인코딩 오류가 아니었다. AA 내비게이션 프로토부프(`0x8006`/`0x8007`, 최대 16 KiB, `CRC32` 검증, 256바이트 16진수 청크 스트리밍)를 Java 콜백으로 전달하는 `danpung_emit`가 스택의 32바이트 STLport `std::string` 객체 2개를 **0으로만 채운 뒤** 순정 문자열 범위 복사 함수에 넘겼다. STLport의 Short-String Optimization(SSO) 구현은 빈 문자열이라도 객체 내부의 인라인 버퍼 시작/끝 포인터가 유효한 자기 내부 주소를 가리키고 있어야 한다. 0으로 채워진 포인터에 빈 첫 `BEGIN (0x70)` 문자열을 쓰려 하자 즉시 null 역참조 크래시가 발생했다.
-- **수정 (`r8.2`, `src/kr-aanav/transport.S#L285-L348`)**:
+- **수정 (`r8.2`, `src/kr-aanav/transport.S · danpung_emit`)**:
   1. `danpung_emit`가 92바이트 스택 프레임 내 두 32바이트 객체(`sp+16`, `sp+48`) 각각에 대해 `danpung_init_string`(상대 주소 리터럴 Thumb 꼬리 호출)을 실행해 순정 브리지가 쓰는 것과 동일한 **원본 STLport 문자열 생성자(`danpung_original_string_init`)**로 인라인 버퍼 포인터를 올바르게 초기화한다.
   2. 범위 복사 헬퍼(`[r4, #24]`)로 `sp+16`에 텍스트(`text_ptr..text_ptr+len`), `sp+48`에 빈 문자열을 채운 뒤 Java 브리지 콜백(`[r4, #16]`)을 호출한다(`0x70 BEGIN`, `0x71 CHUNK`, `0x72 COMMIT`, `0x73 END`, `0x74 INVALID`).
   3. 콜백 반환 직후 두 객체 모두에 대해 **원본 STLport 소멸자(`[r4, #28]`)**를 역순(`sp+48` → `sp+16`)으로 호출해 힙 할당 문자열(512바이트 hex 청크 등)까지 누수 없이 해제한다.
-- **검증 지문 및 범위**: V039 순정 입력에 `0.9.4-r5`부터 도입된 어셈블리 포터(`aa-receiver`, 현행 `0.9.5-r5` 유지)를 적용한 기준 차량 `NEEV`(및 `AX1`·`NX4`)의 최종 `libautoreceiver_infobank.so` SHA-256은 **`381c1a0bab03df2c816d9ebe4ba931ccf6793656ecb06503c56bb731aaa7b51f`**이며(자체 재링크 순정을 쓰는 `CEEV`는 동일 구조 포터로 `7762895eba15…`, `out_md5=5a88dd95` 생성), 수정 당시 실제 ARM 명령 실행으로 기존 오류 재현 4건 + 문자열 경계 7건 + 전달·기존 동작 21건(**총 32건 ABI 시험**)과 별도 native 회귀 21건을 통과했다. [라이브러리 지문](../../profiles/hyundai/neev/kor/260902/native-interfaces/libautoreceiver_infobank.so.json) · [전송 어셈블리](../../src/kr-aanav/transport.S#L285-L344)
+- **검증 지문 및 범위**: V039 순정 입력에 `0.9.4-r5`부터 도입된 어셈블리 포터(`aa-receiver`, 현행 `0.9.5-r5` 유지)를 적용한 기준 차량 `NEEV`(및 `AX1`·`NX4`)의 최종 `libautoreceiver_infobank.so` SHA-256은 **`381c1a0bab03df2c816d9ebe4ba931ccf6793656ecb06503c56bb731aaa7b51f`**이며(자체 재링크 순정을 쓰는 `CEEV`는 동일 구조 포터로 `7762895eba15…`, `out_md5=5a88dd95` 생성), 수정 당시 실제 ARM 명령 실행으로 기존 오류 재현 4건 + 문자열 경계 7건 + 전달·기존 동작 21건(**총 32건 ABI 시험**)과 별도 native 회귀 21건을 통과했다. [라이브러리 지문](../../profiles/hyundai/neev/kor/260902/native-interfaces/libautoreceiver_infobank.so.json) · [전송 어셈블리](../../src/kr-aanav/transport.S)
 
 ### 2.2 `danpung_nav_transport` 프레임 전송 계약 (`0x70..0x74`) 및 상위 버전 메시지 통과
 
-`danpung_emit`를 호출하는 상위 진입점 `danpung_nav_transport`(`transport.S#L89-L280`)는 AA 내비게이션 채널의 원시 프로토부프 `0x8006`(STATE)과 `0x8007`(POSITION)을 Java로 무손실 전달하면서 순정 레거시 브리지도 그대로 호출한다.
+`danpung_emit`를 호출하는 상위 진입점 `danpung_nav_transport`(`transport.S`)는 AA 내비게이션 채널의 원시 프로토부프 `0x8006`(STATE)과 `0x8007`(POSITION)을 Java로 무손실 전달하면서 순정 레거시 브리지도 그대로 호출한다.
 
 | 이벤트 코드 (`r1`) | 의미 | 전달 인자 (`angle`/`number`/문자열) | 비고 |
 |---:|---|---|---|
@@ -167,10 +167,7 @@ sequenceDiagram
 
 | 로그 태그 및 메시지 | 의미 |
 |---|---|
-| `DanpungAutoAA`: `aa auto arm gen=N enter=1 play=1` | AA `status=6` 진입으로 자동 진입(`+350 ms`)과 자동 재생(`+1,600 ms`) 예약 |
-| `DanpungAutoAA`: `aa auto vfocus gen=N` | 영상 포커스 선행 도착으로 미시도 재생 작업을 `+800 ms`로 앞당김 |
-| `DanpungAutoAA`: `aa auto enter blocked` / `already_fg` / `started` | 안전 가드 8종 차단 / 이미 전면 생략 / `startMainActivity()` 실행 |
-| `DanpungAutoAA`: `aa auto play noop_playing` / `sent focus=1` / `focus_denied=0` | 이미 재생 중 NO-OP / 포커스 승인 후 명시적 Play 송신 / 포커스 거절로 재생 생략 |
+| `DanpungLane`: `src=aa aaplay v=1 …` | AA 자동 재생 시도 한 번이 끝난 이유. [필드와 결과 값](audio-focus-resume-103.md#aa-자동-재생-기록) |
 | `DanpungPPOwner`: `cp auto arm gen=N tr=1 enter=1 play=1` | CarPlay 활성화로 폴백 진입(`+1,200 ms`)·재생(`+1,500 ms`) 예약 (`cp auto arm skipped teardown`이면 종료 중 차단) |
 | `DanpungPPOwner`: `cp auto play noop_playing` / `sent ... main=1` / `main=0` | `isMusicPlaying && MainAudio==1` NO-OP / `MainAudio=2→1` 인계 후 Play 송신 / 이미 `MainAudio==1`에서 Play 송신 |
 
@@ -180,7 +177,7 @@ sequenceDiagram
 
 ### 5.1 미승인 프레임 크레딧 윈도우 (`DanpungAutoProjection.aaAudioFrames`)
 
-무선 Android Auto에서 전파 간섭이나 순간 지터로 패킷 도착 간격이 흔들릴 때 오디오 싱크가 미리 버퍼링할 수 있는 **미승인(unacked) 미디어 프레임 수 상한**이 부족하면 음악이 간헐적으로 뚝뚝 끊길 수 있다. `0.9.3-r2`는 `AudioSink.init(IJ)Z`에서 `nativeSetMaxUnackedFrames(int)`에 전달되는 값을 제어하는 `gpm-aa-audio-buffer.smali.inc` 훅과 `DanpungAutoProjection.selectAudioFrames()`를 추가했다. [오디오 버퍼 선택기](../../src/kr-lanes/DanpungAutoProjection.java#L647-L679) · [싱크 훅](../../src/kr-lanes/hooks/gpm-aa-audio-buffer.smali.inc)
+무선 Android Auto에서 전파 간섭이나 순간 지터로 패킷 도착 간격이 흔들릴 때 오디오 싱크가 미리 버퍼링할 수 있는 **미승인(unacked) 미디어 프레임 수 상한**이 부족하면 음악이 간헐적으로 뚝뚝 끊길 수 있다. `0.9.3-r2`는 `AudioSink.init(IJ)Z`에서 `nativeSetMaxUnackedFrames(int)`에 전달되는 값을 제어하는 `gpm-aa-audio-buffer.smali.inc` 훅과 `DanpungAutoProjection.selectAudioFrames()`를 추가했다. [오디오 버퍼 선택기](../../src/kr-lanes/DanpungAutoProjection.java) · [싱크 훅](../../src/kr-lanes/hooks/gpm-aa-audio-buffer.smali.inc)
 
 | 연결 모드 (`mGpmStartMode`) | 오디오 채널 (`serviceId`) | 코덱 | 순정 `stockFrames` (V039 `stepofspec=110`) | `aa_buffer=normal` (`0`) | `aa_buffer=large` (`1`) |
 |---|---|---|---:|---:|---:|

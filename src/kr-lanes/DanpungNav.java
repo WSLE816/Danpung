@@ -1,15 +1,12 @@
 package kr.danpung;
 
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
+import kr.danpung.dnative.DAaBridge;
 import java.nio.charset.Charset;
-import java.nio.charset.CodingErrorAction;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.WeakHashMap;
-import java.util.zip.CRC32;
+import java.util.Arrays;
 
 public final class DanpungNav {
     public static final int STATE_KIND = 0x8006;
@@ -21,11 +18,8 @@ public final class DanpungNav {
     public static final int MAX_DESTINATIONS = 16, MAX_ROAD_NAMES = 16, MAX_STRING_BYTES = 4096;
     public static final int MAX_FIELDS = 8192;
     public static final long ASSEMBLY_MS = 2000L, SCOPE_MS = 2000L, FRESH_MS = 15000L;
-    /** Longest silence a live session's valid main stays on the cluster. See DanpungNavBridge.expire. */
+    /** Longest silence a live session's valid main stays on the cluster, without DanpungStandard.stood. See DanpungNavBridge.expire. */
     public static final long HOLD_MS = 600000L;
-     
-    public static final int MOVE_KMH = 10, MOVE_BEATS = 2;
-    public static final long QUIET_MS = 5000L;
 
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final WeakHashMap<Object, Stream> STREAMS = new WeakHashMap<Object, Stream>();
@@ -80,10 +74,6 @@ public final class DanpungNav {
             type = t; exitNumber = e; angle = a;
             hasType = ht; hasExitNumber = he; hasAngle = ha;
         }
-        private void key(StringBuilder b) {
-            b.append(hasType).append(':').append(type).append(':').append(hasExitNumber).append(':')
-                    .append(exitNumber).append(':').append(hasAngle).append(':').append(angle).append(';');
-        }
     }
 
     /** Native AA shape: 0 unknown, 1 straight, 2/3 slight L/R, 4/5 L/R, 6/7 sharp L/R, 8/9 U L/R. */
@@ -94,10 +84,6 @@ public final class DanpungNav {
             shape = s; recommended = r; hasShape = hs; hasRecommendation = hr;
         }
         public boolean known() { return hasShape && shape >= 1 && shape <= 9; }
-        private void key(StringBuilder b) {
-            b.append(hasShape).append(':').append(shape).append(':').append(hasRecommendation).append(':')
-                    .append(recommended).append(';');
-        }
     }
 
     public static final class Lane {
@@ -105,12 +91,6 @@ public final class DanpungNav {
          
         public final boolean overflow;
         private Lane(List<Direction> d, boolean o) { directions = frozen(d); overflow = o; }
-        private void key(StringBuilder b) {
-            if (overflow) b.append('O');
-            b.append(directions.size()).append('[');
-            for (Direction d : directions) d.key(b);
-            b.append(']');
-        }
     }
 
     public static final class Step {
@@ -122,22 +102,23 @@ public final class DanpungNav {
         public final boolean laneOverflow;
         /** SHA-256 of known semantic fields, for provenance only; equality also checks full content. */
         public final String signature;
-        private final String semanticKey;
-        private Step(Maneuver m, String i, List<Lane> l, List<String> r, boolean overflow) {
+        private final java.nio.IntBuffer semanticKey;
+        final int marked, unsupported, shapes, directions, reason, hint;
+        private final byte[] rows;
+        byte[] rows() { return rows == null ? null : rows.clone(); }
+        private Step(Maneuver m, String i, List<Lane> l, List<String> r, boolean overflow,
+                     int[] words, int facts, byte[] tokens, int[] identity, int start, int length) {
+            marked = facts < 0 ? 0 : words[facts];
+            unsupported = facts < 0 ? 0 : words[facts + 1];
+            shapes = facts < 0 ? 0 : words[facts + 2];
+            directions = facts < 0 ? 0 : words[facts + 3];
+            reason = facts < 0 ? (overflow ? 5 : 0) : words[facts + 4];
+            hint = facts < 0 ? 0 : words[facts + 5];
+            rows = tokens;
             maneuver = m; instruction = i; roadNames = frozen(r); laneOverflow = overflow;
             lanes = overflow ? Collections.<Lane>emptyList() : frozen(l);
-            StringBuilder b = new StringBuilder();
-            b.append(m == null ? '0' : '1');
-            if (m != null) m.key(b);
-            stringKey(b, i);
-            if (overflow) b.append('O');
-            b.append(lanes.size()).append('[');
-            for (Lane lane : lanes) lane.key(b);
-            b.append(']').append(roadNames.size()).append('[');
-            for (String road : roadNames) stringKey(b, road);
-            b.append(']');
-            semanticKey = b.toString();
-            signature = digest(semanticKey.getBytes(UTF8));
+            signature = new String(identity, start, 64);
+            semanticKey = java.nio.IntBuffer.wrap(identity, start + 64, length - 64);
         }
         public int type() { return maneuver == null || !maneuver.hasType ? 0 : maneuver.type; }
         public boolean same(Step other) { return other != null && semanticKey.equals(other.semanticKey); }
@@ -146,18 +127,12 @@ public final class DanpungNav {
     public static final class Charging {
         public final int connectorCount, availableCount, maxPowerKw;
         private Charging(int c, int a, int p) { connectorCount = c; availableCount = a; maxPowerKw = p; }
-        private void key(StringBuilder b) { b.append(connectorCount).append(':').append(availableCount)
-                .append(':').append(maxPowerKw).append(';'); }
     }
 
     public static final class Destination {
         public final String address;
         public final Charging charging;
         private Destination(String a, Charging c) { address = a; charging = c; }
-        private void key(StringBuilder b) {
-            stringKey(b, address); b.append(charging == null ? '0' : '1');
-            if (charging != null) charging.key(b);
-        }
     }
 
     /** Raw meters take precedence over the rounded display string, independently of display unit. */
@@ -165,9 +140,8 @@ public final class DanpungNav {
         public final int rawMeters, unit, meters;
         public final boolean hasRawMeters, hasUnit, derivedFromDisplay;
         public final String displayText;
-        private Distance(int r, String d, int u, boolean hr, boolean hu) {
+        private Distance(int r, String d, int u, boolean hr, boolean hu, int decoded) {
             rawMeters = r; displayText = d; unit = u; hasRawMeters = hr; hasUnit = hu;
-            int decoded = hr ? (r >= 0 ? r : -1) : displayMeters(d, hu ? u : 0);
             meters = decoded;
             derivedFromDisplay = !hr && decoded >= 0;
         }
@@ -199,35 +173,23 @@ public final class DanpungNav {
         public final PositionData position;
         public final boolean fresh, positionFresh;
         public final int currentDistance;
+        final StateData state;
         private Snapshot(Stream s, long now) {
-            routeEpoch = s.epoch; stateGeneration = s.generation; stepGeneration = s.stepGeneration;
-            stateAt = s.stateAt; positionAt = s.positionAt; contentId = s.state.contentId;
-            steps = s.state.steps; destinations = s.state.destinations; position = s.position;
-            fresh = ageOk(now, s.lastAt, FRESH_MS);
-            positionFresh = fresh && position != null && ageOk(now, positionAt, FRESH_MS);
+            state = s.state;
+            routeEpoch = s.value(15); stateGeneration = s.value(17); stepGeneration = s.value(19);
+            stateAt = s.value(21); positionAt = s.value(23); contentId = state.contentId;
+            steps = state.steps; destinations = state.destinations; position = s.position;
+            int status = s.control(SNAPSHOT, now);
+            fresh = status > 0;
+            positionFresh = status == 3;
             currentDistance = positionFresh && !steps.isEmpty() && position.distance != null ? position.distance.meters : -1;
         }
+        /** The phone sent the same complete state for both. */
+        boolean sameState(Snapshot other) { return other != null && Arrays.equals(state.identity, other.state.identity); }
         public int currentIndex() { return fresh && !steps.isEmpty() ? 0 : -1; }
         /** Prefer a meaningful non-straight step; only use straight if no such step is present. */
-        public int primaryIndex() {
-            if (!fresh) return -1;
-            int straight = -1;
-            for (int i = 0; i < steps.size(); i++) {
-                int type = steps.get(i).type();
-                if (type == 36) { if (straight < 0) straight = i; }
-                else if (meaningful(type)) return i;
-            }
-            return straight;
-        }
-        /** Candidate only. The renderer must retain this index and may not borrow step 0's distance. */
-        public int laneIndex() {
-            if (!fresh) return -1;
-            for (int i = 0; i < steps.size(); i++) {
-                Step step = steps.get(i);
-                if (!step.lanes.isEmpty() || step.laneOverflow) return i;
-            }
-            return -1;
-        }
+        public int primaryIndex() { return fresh ? state.primary : -1; }
+        public int laneIndex() { return fresh ? state.lane : -1; }
         public int distanceForStep(int index) {
             return index == 0 && !steps.isEmpty() ? currentDistance : -1;
         }
@@ -239,40 +201,48 @@ public final class DanpungNav {
     private static final class StateData {
         final List<Step> steps;
         final List<Destination> destinations;
-        final String contentId, semanticKey;
-        StateData(List<Step> s, List<Destination> d, byte[] raw) {
+        final String contentId, endpoint;
+        final int[] identity;
+        final int primary, lane;
+        StateData(List<Step> s, List<Destination> d, byte[] raw, int[] words, int[] key) {
+            primary = words[0]; lane = words[1]; identity = key;
+            endpoint = text(raw, words[words.length - 2]);
             steps = frozen(s); destinations = frozen(d); contentId = digest(raw);
-            StringBuilder b = new StringBuilder();
-            b.append(s.size()).append('[');
-            for (Step step : s) stringKey(b, step.semanticKey);
-            b.append(']').append(d.size()).append('[');
-            for (Destination destination : d) destination.key(b);
-            semanticKey = b.append(']').toString();
         }
     }
 
-    private static final class Assembly {
-        final int kind, length, crc;
-        final long at;
-        final byte[] bytes;
-        int used;
-        Assembly(int k, int l, int c, long t) { kind = k; length = l; crc = c; at = t; bytes = new byte[l]; }
-    }
+    private static final int ARM = 0x75, SUPPRESS = 0x76, HOLD = 0x77, ASSEMBLING = 0x78,
+            APPLY = 0x79, DIGEST = 0x7a, SNAPSHOT = 0x7b, KEEP = 0x7c;
+    private static final int NEW_EPOCH = 1, NEXT_STEP = 2, SAME_STEP = 3, FIX = 4, LOST = 5;
+    private static final Charset ASCII = Charset.forName("US-ASCII");
 
     private static final class Stream {
-        Assembly assembly;
+        // The Java receiver owns the bytes and the references. The fixed
+        // envelope state is kept under the same monitor for each receiver.
+        final int[] wire = new int[31];
+        byte[] body;
         StateData state;
         PositionData position;
-        long epoch, generation, stepGeneration, stateAt, positionAt, lastAt;
-        int commitKind, commitLength, commitCrc;
-        long commitAt;
-        boolean committed, canArm, suppress;
-        boolean held;
+        StateData renamed;
+        long value(int i) { return (wire[i] & 0xffffffffL) | ((long)wire[i + 1] << 32); }
         Diagnostics diagnostics;
+
+        int control(int op, long now) {
+            wire[4] = state != null ? 1 : 0;
+            return DAaBridge.projection(op, wire, null, now, 0);
+        }
+
+        int update(long now, boolean kept, StateData next) {
+            wire[4] = (state != null ? 1 : 0) | (kept ? 2 : 0);
+            if (next != null && state != null) {
+                if (state.endpoint != null && next.endpoint != null && !state.endpoint.equals(next.endpoint)) wire[4] |= 4;
+                if (!Arrays.equals(state.identity, next.identity)) wire[4] |= 8;
+            }
+            return DAaBridge.projection(APPLY, wire, null, now, nextEpoch);
+        }
     }
 
-    // The standalone domain JAR has no Android loader. GPM supplies its
-    // stateless observer with the call, without changing global parser state.
+    /** Optional independent diagnostic counter. */
     interface ShapeCounter {
         int[] scan(int kind, byte[] bytes);
     }
@@ -289,7 +259,7 @@ public final class DanpungNav {
     }
 
     static synchronized int accept(Object receiver, String text, int side, int event,
-                                    int angle, int number, long now, boolean inTunnel, ShapeCounter counter) {
+                                    int angle, int number, long now, boolean kept, ShapeCounter counter) {
         if (!isEvent(event)) return NOT_EVENT;
         if (receiver == null || now < 0) return REJECTED;
         Stream s = STREAMS.get(receiver);
@@ -299,81 +269,41 @@ public final class DanpungNav {
             STREAMS.put(receiver, s);
         }
         try {
-            if (!kind(side)) return reject(s);
-            if (event == INVALID) return reject(s);
-            if (event == END) {
-                if (s.assembly != null) return reject(s);
-                // A mismatched END cannot leave any previous suppression scope open.
-                boolean match = s.committed && side == s.commitKind && angle == s.commitLength && number == s.commitCrc;
-                boolean invalidEnd = !s.committed && number == 0;
-                if (!match && !invalidEnd) return reject(s);
-                s.suppress = false; s.canArm = false; s.committed = false;
-                return CONTROL;
-            }
+            int[] wire = s.wire;
+            wire[0] = side;
+            wire[1] = angle;
+            wire[2] = number;
+            wire[3] = text == null ? 0 : text.length();
+            // Bound the allocation before encoding. Rust checks each ASCII
+            // digit and the whole byte range before returning a destination.
+            byte[] body = event == COMMIT ? s.body : event == CHUNK && text != null
+                    && text.length() <= CHUNK_BYTES * 2 ? text.getBytes(ASCII) : null;
+            if (DAaBridge.projection(event, wire, body, now, 0) != 1) return reject(s);
             if (event == BEGIN) {
                 s.diagnostics = null;
-                // hold() may have kept a message that then never finished; under a hold that is not an overlap.
-                if (s.held && s.assembly != null && !ageOk(now, s.assembly.at, ASSEMBLY_MS)) s.assembly = null;
-                if (s.assembly != null || s.committed) return reject(s); // overlapping or missing END
-                if (angle < 0 || angle > MAX_BYTES || !empty(text)) return reject(s);
-                s.assembly = new Assembly(side, angle, number, now);
-                s.suppress = false;
-                return CONTROL;
+                s.body = new byte[angle];
+            } else if (event == CHUNK) {
+                System.arraycopy(body, 0, s.body, wire[0], wire[1]);
+            } else if (event == COMMIT) {
+                int accepted;
+                try { accepted = apply(s, side, body, now, kept); }
+                catch (Throwable invalid) { accepted = reject(s); }
+                s.diagnostics = inspectSafely(side, body, accepted, counter);
+                s.body = null;
+                return accepted;
             }
-            Assembly a = s.assembly;
-            if (a == null || side != a.kind || number != a.crc || !ageOk(now, a.at, ASSEMBLY_MS)) return reject(s);
-            if (event == CHUNK) {
-                if (angle != a.used || text == null || text.length() == 0 || (text.length() & 1) != 0
-                        || text.length() > CHUNK_BYTES * 2 || text.length() / 2 > a.length - a.used) return reject(s);
-                for (int i = 0; i < text.length(); i += 2) {
-                    int high = unhex(text.charAt(i)), low = unhex(text.charAt(i + 1));
-                    if (high < 0 || low < 0) return reject(s);
-                    a.bytes[a.used++] = (byte) ((high << 4) | low);
-                }
-                return CONTROL;
-            }
-            if (event != COMMIT || angle != a.length || a.used != a.length || !empty(text)) return reject(s);
-            CRC32 crc = new CRC32();
-            crc.update(a.bytes);
-            if ((int) crc.getValue() != a.crc) return reject(s);
-            // The semantic verdict must not depend on availability or limits of the diagnostic scan.
-            int accepted;
-            try {
-                accepted = apply(s, a.kind, a.bytes, now, inTunnel);
-            } catch (Throwable invalid) {
-                reject(s);
-                s.diagnostics = inspectSafely(a.kind, a.bytes, REJECTED, counter);
-                return REJECTED;
-            }
-            s.diagnostics = inspectSafely(a.kind, a.bytes, accepted, counter);
-            s.assembly = null;
-            s.commitKind = a.kind; s.commitLength = a.length; s.commitCrc = a.crc; s.commitAt = now;
-            s.committed = true;
-            s.canArm = accepted > 0 && s.state != null;
-            s.suppress = false;
-            return accepted;
-        } catch (Throwable ignored) {
-            return reject(s);
-        }
+            return CONTROL;
+        } catch (Throwable ignored) { return reject(s); }
     }
 
-    /** Called only after the integration layer has handled this complete rich update successfully. */
     public static synchronized boolean armSuppression(Object receiver, long now) {
         Stream s = STREAMS.get(receiver);
-        if (s == null || !s.committed || !s.canArm || s.assembly != null || s.state == null
-                || !ageOk(now, s.commitAt, SCOPE_MS)) return false;
-        s.suppress = true;
-        return true;
+        return s != null && s.control(ARM, now) == 1;
     }
 
     public static synchronized boolean suppressLegacy(Object receiver, long now) {
         Stream s = STREAMS.get(receiver);
-        if (s == null || !s.suppress) return false;
-        if (!ageOk(now, s.commitAt, SCOPE_MS)) {
-            s.suppress = false; s.canArm = false;
-            return false;
-        }
-        return true;
+        return s != null && s.control(SUPPRESS, now) == 1;
     }
 
     public static synchronized Snapshot snapshot(Object receiver, long now) {
@@ -397,430 +327,147 @@ public final class DanpungNav {
     public static synchronized void hold(Object receiver, long now) {
         Stream s = STREAMS.get(receiver);
         if (s == null) return;
-        s.held = true;
-        if (s.assembly != null && ageOk(now, s.assembly.at, ASSEMBLY_MS)) return;
-        // EV_LANES and the heartbeat can both run between COMMIT and END.
-        // The matching END still needs the CRC and suppression scope.
-        if (s.committed && ageOk(now, s.commitAt, SCOPE_MS)) return;
-        s.assembly = null; s.suppress = false; s.canArm = false; s.committed = false;
+        if (s.control(HOLD, now) != 1) s.body = null;
     }
 
     public static synchronized boolean assembling(Object receiver, long now) {
         Stream s = STREAMS.get(receiver);
-        return s != null && s.assembly != null && ageOk(now, s.assembly.at, ASSEMBLY_MS);
+        return s != null && s.control(ASSEMBLING, now) == 1;
     }
 
     /** An explicit guidance end/disconnect is a hard boundary, even if the next route looks identical. */
     public static synchronized void end(Object receiver) { STREAMS.remove(receiver); }
     public static synchronized void endAll() { STREAMS.clear(); }
 
-    private static int reject(Stream s) {
-        s.assembly = null; s.state = null; s.position = null;
-        s.suppress = false; s.canArm = false; s.committed = false; s.held = false;
-        s.diagnostics = null;
-        return REJECTED;
+    /** Show the confirmed turn in place of the current NAME_CHANGE until the next message is examined. */
+    static synchronized boolean keepTurn(Object receiver, Snapshot turn) {
+        Stream s = STREAMS.get(receiver);
+        if (s == null || s.state == null ||
+                DAaBridge.projection(KEEP, s.wire, null, turn.stepGeneration, turn.routeEpoch) != 1) return false;
+        s.renamed = s.state;
+        s.state = turn.state;
+        return true;
     }
 
-    // The common position envelope has only length-delimited fields 1..3
-    // and fits in one short frame. Count these flat envelopes in place and
-    // avoid a JNI round trip. Every other input gets the full independent scan.
-    private static int[] shortPosition(byte[] body) {
-        if (body.length > 127) return null;
-        int fields = 0, destinations = 0, at = 0;
-        while (at + 1 < body.length) {
-            int tag = body[at], size = body[at + 1];
-            if (size < 0 || (tag != 10 && tag != 18 && tag != 26)) return null;
-            if (tag == 18) destinations++;
-            fields++;
-            at += 2 + size;
-        }
-        return at == body.length
-                ? new int[] {DIAG_COMPLETE, -1, fields, 0, 0, destinations, 0, 0, 0, 0, 0, 0}
-                : null;
+    private static int reject(Stream s) {
+        Arrays.fill(s.wire, 0);
+        s.body = null; s.state = null; s.position = null; s.renamed = null;
+        s.diagnostics = null;
+        return REJECTED;
     }
 
     private static Diagnostics inspectSafely(int kind, byte[] bytes, int parsed, ShapeCounter counter) {
         try {
             long sequence = nextDiagnosticSequence++;
             if (nextDiagnosticSequence <= 0) nextDiagnosticSequence = 1;
-            int[] counts = kind == POSITION_KIND ? shortPosition(bytes) : null;
-            if (counts == null && counter != null) counts = counter.scan(kind, bytes);
+            int[] counts = counter == null ? null : counter.scan(kind, bytes);
             return new Diagnostics(sequence, kind, bytes.length, parsed, counts);
         } catch (Throwable unavailable) {
             return null;
         }
     }
 
-    // Only a changed explicit final address proves a different destination.
-    // Missing labels, charging status and intermediate stops may vary in place.
-    private static boolean replacedDestination(StateData before, StateData after) {
-        if (before.destinations.isEmpty() || after.destinations.isEmpty()) return false;
-        String a = before.destinations.get(before.destinations.size() - 1).address;
-        String b = after.destinations.get(after.destinations.size() - 1).address;
-        return a != null && b != null && !a.equals(b) && a.trim().length() > 0
-                && b.trim().length() > 0 && !a.trim().equals(b.trim());
-    }
-
-    private static int apply(Stream s, int wireKind, byte[] bytes, long now, boolean inTunnel) throws BadFrame {
-        // Only the bridge which owns this exact, still displayed manoeuvre
-        // may accept a position after a prolonged tunnel stop.
-        long maxAge = !s.held ? FRESH_MS : inTunnel ? Long.MAX_VALUE : HOLD_MS;
+    private static int apply(Stream s, int wireKind, byte[] bytes, long now, boolean kept) {
+        int[] decoded = DAaBridge.nativeNavigation(wireKind, bytes);
+        if (decoded == null) throw new IllegalArgumentException();
         if (wireKind == STATE_KIND) {
-            StateData next = state(new Reader(bytes), bytes);
-            s.held = false;
-            if (s.state == null || !ageOk(now, s.lastAt, maxAge) || replacedDestination(s.state, next)) {
-                s.epoch = nextEpoch++;
-                s.generation = 1; s.stepGeneration = 1; s.position = null; s.positionAt = 0;
-            } else if (!s.state.semanticKey.equals(next.semanticKey)) {
-                s.generation++;
-                // There is no wire step ID. Even an unchanged first tuple can be the next of two
-                // identical steps after the list advances. Only an entire semantic S repeat proves
-                // that retaining the previous current-step estimate is unambiguous.
-                s.stepGeneration++;
-                s.position = null; s.positionAt = 0;
-            }
-            s.state = next; s.stateAt = now; s.lastAt = now;
+            StateData next = state(decoded, bytes);
+            int action = s.update(now, kept, next);
+            if (action == NEW_EPOCH) nextEpoch++;
+            else if (action != NEXT_STEP && action != SAME_STEP) return reject(s);
+            if (action != SAME_STEP) s.position = null;
+            s.state = next; s.renamed = null;
             return STATE;
         }
-        PositionData next = position(new Reader(bytes));
-        s.held = false;
-        if (s.state == null || !ageOk(now, s.lastAt, maxAge)) {
-            // A position has no step identity. Never apply it to an expired or future state.
-            s.state = null; s.position = null; s.positionAt = 0;
-            return POSITION;
+        PositionData next = position(decoded, bytes);
+        if (s.renamed != null) {
+            s.state = s.renamed; s.renamed = null;
         }
-        s.position = next; s.positionAt = now; s.lastAt = now;
+        int action = s.update(now, kept, null);
+        if (action == LOST) {
+            s.state = null; s.position = null;
+        } else if (action == FIX) {
+            s.position = next;
+        } else return reject(s);
         return POSITION;
     }
 
-    private static boolean kind(int value) { return value == STATE_KIND || value == POSITION_KIND; }
-    private static boolean empty(String value) { return value == null || value.length() == 0; }
-    private static boolean ageOk(long now, long at, long max) { return now >= at && now - at <= max; }
-    private static int unhex(char c) {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    }
-    private static boolean meaningful(int type) {
-        return (type >= 3 && type <= 29) || (type >= 32 && type <= 50 && type != 36);
-    }
     private static <T> List<T> frozen(List<T> values) {
         return Collections.unmodifiableList(new ArrayList<T>(values));
     }
-    private static void stringKey(StringBuilder b, String text) {
-        if (text == null) b.append("-1:");
-        else b.append(text.length()).append(':').append(text);
-        b.append(';');
-    }
     private static String digest(byte[] bytes) {
-        try {
-            byte[] hash = MessageDigest.getInstance("SHA-256").digest(bytes);
-            StringBuilder out = new StringBuilder(hash.length * 2);
-            for (byte value : hash) {
-                int v = value & 255;
-                out.append(Character.forDigit(v >>> 4, 16)).append(Character.forDigit(v & 15, 16));
-            }
-            return out.toString();
-        } catch (Exception impossible) {
-            throw new IllegalStateException("SHA-256 unavailable");
-        }
+        int[] codes = new int[64];
+        if (DAaBridge.projection(DIGEST, codes, bytes, 0, 0) != 1) throw new IllegalStateException();
+        return new String(codes, 0, codes.length);
     }
 
-    private static int displayMeters(String text, int unit) {
-        if (text == null || text.length() == 0 || text.length() > 24 || unit < 1 || unit > 7) return -1;
-        boolean dot = false, digit = false;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c >= '0' && c <= '9') digit = true;
-            else if (c == '.' && !dot) dot = true;
-            else return -1;
-        }
-        if (!digit) return -1;
-        try {
-            double value = Double.parseDouble(text);
-            double factor = unit == 2 || unit == 3 ? 1000.0 : unit == 4 || unit == 5 ? 1609.344
-                    : unit == 6 ? 0.3048 : unit == 7 ? 0.9144 : 1.0;
-            double meters = value * factor;
-            if (!(meters >= 0.0) || meters > Integer.MAX_VALUE) return -1;
-            return (int) Math.round(meters);
-        } catch (NumberFormatException ignored) { return -1; }
+    // libDAA has consumed the whole protobuf and checked each UTF-8 span.
+    // These adapters materialize the immutable objects still used by GPM.
+    private static String text(byte[] bytes, int span) {
+        return span < 0 ? null : new String(bytes, span >>> 16, span & 65535, UTF8);
     }
 
-    private static StateData state(Reader r, byte[] raw) throws BadFrame {
+    private static StateData state(int[] words, byte[] bytes) {
         List<Step> steps = new ArrayList<Step>();
         List<Destination> destinations = new ArrayList<Destination>();
-        boolean known = raw.length == 0; // an explicit empty state clears old steps
-        while (r.more()) {
-            int tag = r.tag();
-            switch (tag >>> 3) {
-                case 1: r.wire(tag, 2); limit(steps.size(), MAX_STEPS); steps.add(step(r.message())); known = true; break;
-                case 2: r.wire(tag, 2); limit(destinations.size(), MAX_DESTINATIONS);
-                    destinations.add(destination(r.message())); known = true; break;
-                default: r.skip(tag);
+        int end = words[words.length - 1], key = 0;
+        int[] identity = Arrays.copyOfRange(words, end, words.length - 2);
+        int at = 2;
+        while (at < end) {
+            if (words[at] == 2) {
+                Charging c = words[at + 2] == 0 ? null : new Charging(words[at + 3], words[at + 4], words[at + 5]);
+                destinations.add(new Destination(text(bytes, words[at + 1]), c));
+                at += 6;
+                continue;
             }
-        }
-        if (!known) throw new BadFrame();
-        return new StateData(steps, destinations, raw);
-    }
-
-    private static Step step(Reader r) throws BadFrame {
-        Maneuver maneuver = null; String instruction = null;
-        List<Lane> lanes = new ArrayList<Lane>(); List<String> roads = new ArrayList<String>();
-        int seen = 0;
-        boolean overflow = false;
-        while (r.more()) {
-            int tag = r.tag(), field = tag >>> 3;
-            if (field >= 1 && field <= 4 && field != 3) { seen = once(seen, field); r.wire(tag, 2); }
-            switch (field) {
-                case 1: maneuver = maneuver(r.message()); break;
-                case 2: instruction = text(r.message()); break;
-                case 3:
-                    r.wire(tag, 2);
-                    
-                    // lane fields are wire-checked and skipped, the maneuver and the STATE are kept.
-                    if (overflow || lanes.size() >= MAX_LANES) { overflow = true; r.skip(tag); break; }
-                    Lane lane = lane(r.message());
-                    if (lane.overflow) overflow = true;
-                    else lanes.add(lane);
-                    break;
-                case 4: roads = roads(r.message()); break;
-                default: r.skip(tag);
+            if (words[at] != 1) throw new IllegalArgumentException();
+            int flags = words[at + 1];
+            Maneuver move = flags == 0 ? null : new Maneuver(words[at + 2], words[at + 3], words[at + 4],
+                    (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0);
+            String label = text(bytes, words[at + 5]);
+            int count = words[at + 6], names = words[at + 7];
+            at += 8;
+            int facts = count > 0 ? at : -1, cursor = 0;
+            byte[] tokens = null;
+            if (count > 0) {
+                tokens = new byte[count + words[at + 3]];
+                at += 6;
             }
-        }
-        return new Step(maneuver, instruction, lanes, roads, overflow);
-    }
-
-    private static Maneuver maneuver(Reader r) throws BadFrame {
-        int type = 0, exit = -1, angle = -1, seen = 0;
-        while (r.more()) {
-            int tag = r.tag(), field = tag >>> 3;
-            if (field >= 1 && field <= 3) { seen = once(seen, field); r.wire(tag, 0); }
-            switch (field) {
-                case 1: type = r.nonnegativeInt(); break;
-                case 2: exit = r.int32(); break;
-                case 3: angle = r.int32(); break;
-                default: r.skip(tag);
+            List<Lane> lanes = new ArrayList<Lane>();
+            for (int i = 0; i < count; i++) {
+                List<Direction> dirs = new ArrayList<Direction>();
+                int size = words[at++];
+                tokens[cursor++] = (byte)size;
+                for (int j = 0; j < size; j++) {
+                    int shape = words[at++], seen = words[at++];
+                    tokens[cursor++] = (byte)(seen >>> 8);
+                    dirs.add(new Direction(shape, (seen & 1) != 0, (seen & 2) != 0, (seen & 4) != 0));
+                }
+                lanes.add(new Lane(dirs, false));
             }
+            List<String> roads = new ArrayList<String>();
+            for (int j = 0; j < names; j++) roads.add(text(bytes, words[at++]));
+            int length = 65 + (identity[key + 64] + 3) / 4;
+            steps.add(new Step(move, label, lanes, roads, count < 0, words, facts, tokens, identity, key, length));
+            key += length;
         }
-        return new Maneuver(type, exit, angle, (seen & 2) != 0, (seen & 4) != 0, (seen & 8) != 0);
+        return new StateData(steps, destinations, bytes, words, identity);
     }
 
-    private static String text(Reader r) throws BadFrame {
-        String value = null; int seen = 0;
-        while (r.more()) {
-            int tag = r.tag();
-            if ((tag >>> 3) == 1) { seen = once(seen, 1); r.wire(tag, 2); value = r.string(); }
-            else r.skip(tag);
-        }
-        return value;
+    private static Distance distance(int[] words, int at, byte[] bytes) {
+        int flags = words[at];
+        return flags == 0 ? null : new Distance(words[at + 1], text(bytes, words[at + 2]), words[at + 3],
+                (flags & 2) != 0, (flags & 4) != 0, words[at + 4]);
     }
 
-    private static List<String> roads(Reader r) throws BadFrame {
-        List<String> roads = new ArrayList<String>();
-        while (r.more()) {
-            int tag = r.tag();
-            if ((tag >>> 3) == 1) { r.wire(tag, 2); limit(roads.size(), MAX_ROAD_NAMES); roads.add(r.string()); }
-            else r.skip(tag);
-        }
-        return roads;
+    private static long seconds(int[] words, int at) {
+        return (words[at + 5] & 0xffffffffL) | ((long) words[at + 6] << 32);
     }
 
-    private static Lane lane(Reader r) throws BadFrame {
-        List<Direction> directions = new ArrayList<Direction>();
-        boolean overflow = false;
-        while (r.more()) {
-            int tag = r.tag();
-            if ((tag >>> 3) == 1) {
-                r.wire(tag, 2);
-                
-                if (overflow || directions.size() >= MAX_DIRECTIONS) { overflow = true; r.skip(tag); }
-                else directions.add(direction(r.message()));
-            }
-            else r.skip(tag);
-        }
-        if (overflow) directions.clear();
-        return new Lane(directions, overflow);
-    }
-
-    private static Direction direction(Reader r) throws BadFrame {
-        int shape = 0, seen = 0; boolean recommended = false;
-        while (r.more()) {
-            int tag = r.tag(), field = tag >>> 3;
-            if (field == 1 || field == 2) { seen = once(seen, field); r.wire(tag, 0); }
-            switch (field) {
-                case 1: shape = r.nonnegativeInt(); break;
-                case 2: int value = r.nonnegativeInt(); if (value > 1) throw new BadFrame(); recommended = value == 1; break;
-                default: r.skip(tag);
-            }
-        }
-        return new Direction(shape, recommended, (seen & 2) != 0, (seen & 4) != 0);
-    }
-
-    private static Destination destination(Reader r) throws BadFrame {
-        String address = null; Charging charging = null; int seen = 0;
-        while (r.more()) {
-            int tag = r.tag(), field = tag >>> 3;
-            if (field == 1 || field == 2) { seen = once(seen, field); r.wire(tag, 2); }
-            switch (field) {
-                case 1: address = r.string(); break;
-                case 2: charging = charging(r.message()); break;
-                default: r.skip(tag);
-            }
-        }
-        return new Destination(address, charging);
-    }
-
-    private static Charging charging(Reader r) throws BadFrame {
-        int connectors = -1, available = -1, power = -1, seen = 0;
-        while (r.more()) {
-            int tag = r.tag(), field = tag >>> 3;
-            if (field >= 1 && field <= 3) { seen = once(seen, field); r.wire(tag, 0); }
-            switch (field) {
-                case 1: connectors = r.nonnegativeInt(); break;
-                case 2: available = r.nonnegativeInt(); break;
-                case 3: power = r.nonnegativeInt(); break;
-                default: r.skip(tag);
-            }
-        }
-        return new Charging(connectors, available, power);
-    }
-
-    private static PositionData position(Reader r) throws BadFrame {
-        Distance distance = null; long seconds = -1; String road = null; int seen = 0;
+    private static PositionData position(int[] words, byte[] bytes) {
         List<DestinationEstimate> destinations = new ArrayList<DestinationEstimate>();
-        boolean known = false;
-        while (r.more()) {
-            int tag = r.tag(), field = tag >>> 3;
-            if (field == 1 || field == 3) { seen = once(seen, field); r.wire(tag, 2); }
-            switch (field) {
-                case 1:
-                    Reader sd = r.message(); int ds = 0;
-                    while (sd.more()) {
-                        int t = sd.tag(), f = t >>> 3;
-                        if (f == 1 || f == 2) ds = once(ds, f);
-                        if (f == 1) { sd.wire(t, 2); distance = distance(sd.message()); }
-                        else if (f == 2) { sd.wire(t, 0); seconds = sd.time(); }
-                        else sd.skip(t);
-                    }
-                    known = true; break;
-                case 2: r.wire(tag, 2); limit(destinations.size(), MAX_DESTINATIONS);
-                    destinations.add(destinationEstimate(r.message())); known = true; break;
-                case 3: road = text(r.message()); known = true; break;
-                default: r.skip(tag);
-            }
-        }
-        if (!known) throw new BadFrame();
-        return new PositionData(distance, seconds, destinations, road);
-    }
-
-    private static Distance distance(Reader r) throws BadFrame {
-        int meters = -1, unit = 0, seen = 0; String text = null;
-        while (r.more()) {
-            int tag = r.tag(), field = tag >>> 3;
-            if (field >= 1 && field <= 3) seen = once(seen, field);
-            switch (field) {
-                case 1: r.wire(tag, 0); meters = r.int32(); if (meters < -1) throw new BadFrame(); break;
-                case 2: r.wire(tag, 2); text = r.string(); break;
-                case 3: r.wire(tag, 0); unit = r.nonnegativeInt(); break;
-                default: r.skip(tag);
-            }
-        }
-        return new Distance(meters, text, unit, (seen & 2) != 0, (seen & 8) != 0);
-    }
-
-    private static DestinationEstimate destinationEstimate(Reader r) throws BadFrame {
-        Distance distance = null; String arrival = null; long seconds = -1; int seen = 0;
-        while (r.more()) {
-            int tag = r.tag(), field = tag >>> 3;
-            if (field >= 1 && field <= 3) seen = once(seen, field);
-            switch (field) {
-                case 1: r.wire(tag, 2); distance = distance(r.message()); break;
-                case 2: r.wire(tag, 2); arrival = r.string(); break;
-                case 3: r.wire(tag, 0); seconds = r.time(); break;
-                default: r.skip(tag);
-            }
-        }
-        return new DestinationEstimate(distance, arrival, seconds);
-    }
-
-    private static int once(int seen, int field) throws BadFrame {
-        int bit = 1 << field;
-        if ((seen & bit) != 0) throw new BadFrame();
-        return seen | bit;
-    }
-    private static void limit(int size, int max) throws BadFrame { if (size >= max) throw new BadFrame(); }
-    private static final class BadFrame extends Exception { private static final long serialVersionUID = 1L; }
-    private static final class Budget { int fields; }
-
-    /** Bounds-checked protobuf wire reader: types 0/1/2/5; groups and invalid tags fail. */
-    private static final class Reader {
-        final byte[] bytes;
-        final int end;
-        final Budget budget;
-        int at;
-        Reader(byte[] b) throws BadFrame {
-            if (b == null || b.length > MAX_BYTES) throw new BadFrame();
-            bytes = b; end = b.length; budget = new Budget();
-        }
-        Reader(byte[] b, int a, int e, Budget shared) { bytes = b; at = a; end = e; budget = shared; }
-        boolean more() { return at < end; }
-        long varint() throws BadFrame {
-            long value = 0;
-            for (int i = 0; i < 10; i++) {
-                if (at >= end) throw new BadFrame();
-                int b = bytes[at++] & 255;
-                if (i == 9 && b > 1) throw new BadFrame();
-                value |= (long) (b & 127) << (i * 7);
-                if ((b & 128) == 0) return value;
-            }
-            throw new BadFrame();
-        }
-        int tag() throws BadFrame {
-            if (++budget.fields > MAX_FIELDS) throw new BadFrame();
-            long v = varint();
-            if (v <= 0 || v > 0xffffffffL || (v >>> 3) == 0 || (v & 7) == 3 || (v & 7) == 4
-                    || (v & 7) == 6 || (v & 7) == 7) throw new BadFrame();
-            return (int) v;
-        }
-        void wire(int tag, int expected) throws BadFrame { if ((tag & 7) != expected) throw new BadFrame(); }
-        int int32() throws BadFrame {
-            long v = varint();
-            if ((v >= 0 && v <= 0xffffffffL) || v == (long) (int) v) return (int) v;
-            throw new BadFrame();
-        }
-        int nonnegativeInt() throws BadFrame { int v = int32(); if (v < 0) throw new BadFrame(); return v; }
-        long time() throws BadFrame { long v = varint(); if (v < -1) throw new BadFrame(); return v; }
-        int length() throws BadFrame {
-            long size = varint();
-            if (size < 0 || size > end - at) throw new BadFrame();
-            return (int) size;
-        }
-        Reader message() throws BadFrame {
-            int size = length(), begin = at;
-            at += size;
-            return new Reader(bytes, begin, at, budget);
-        }
-        String string() throws BadFrame {
-            int size = length();
-            if (size > MAX_STRING_BYTES) throw new BadFrame();
-            try {
-                String value = UTF8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                        .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes, at, size)).toString();
-                at += size;
-                return value;
-            } catch (CharacterCodingException invalid) { throw new BadFrame(); }
-        }
-        void skip(int tag) throws BadFrame {
-            int wire = tag & 7;
-            if (wire == 0) { varint(); return; }
-            int size;
-            if (wire == 1) size = 8;
-            else if (wire == 5) size = 4;
-            else if (wire == 2) size = length();
-            else throw new BadFrame();
-            if (size > end - at) throw new BadFrame();
-            at += size;
-        }
+        for (int at = 8; at < words.length; at += 8)
+            destinations.add(new DestinationEstimate(distance(words, at, bytes), text(bytes, words[at + 7]), seconds(words, at)));
+        return new PositionData(distance(words, 0, bytes), seconds(words, 0), destinations, text(bytes, words[7]));
     }
 }

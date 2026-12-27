@@ -11,8 +11,20 @@ class CpMusicPanel implements Runnable {
     private static final String CLAIM = "sys.danpung.cpvol";
     private static final String OWNER = "v1-14";
     private static final int STREAM = 14;
+    // TD-069: off until the car test compares both gauges. Turn on to hide the
+    // car's popup again. While off, only a marker that is still set is restored.
+    private static final boolean HIDE_POPUP = false;
     private static final Object LOCK = new Object();
     private static volatile int requested;
+    // Native session whose music gauge the phone shows now, 0 for none.
+    private static volatile int gauge;
+    // TD-069: a popup that closes is still the car's top task when CarPlay comes back, and no event tells when it is
+    // gone. So the question is repeated 0.2, 0.4 ... 12.8 s after the last event, then never. Android's idle limit is 10 s.
+    private static final int BEHIND = 12, REPEAT_MS = 200, REPEATS = 7;
+    private static volatile boolean behind, event;
+    // Volume reader only.
+    private static int repeats;
+    private static long since;
     private static volatile Thread worker;
 
     static boolean supported(String build) {
@@ -24,6 +36,7 @@ class CpMusicPanel implements Runnable {
 
     /** Non-blocking invalidation, also safe under the VehicleState monitor. */
     static void changed() {
+        event = true;
         int active = requested;
         if (active == 0 || panelEvent(SIGNAL, 0) < 0 || worker != null) return;
         // The session callback can precede a usable native bridge. Only a
@@ -36,6 +49,7 @@ class CpMusicPanel implements Runnable {
     /** May run inside a service callback. No Binder call or worker join here. */
     static void request(int ticket) {
         synchronized (LOCK) {
+            if (requested != ticket) gauge = 0;
             requested = ticket;
             if (worker != null) {
                 panelEvent(SIGNAL, 0);
@@ -49,6 +63,34 @@ class CpMusicPanel implements Runnable {
             } catch (Throwable unavailable) {
                 worker = null;
             }
+        }
+    }
+
+    /** The worker's latest verdict on screen and audio ownership. No lock,
+     * property or Binder call, so the volume reader may ask on every pass. */
+    static boolean gaugeShown(int nativeSession) {
+        return nativeSession != 0 && gauge == nativeSession;
+    }
+
+    /** The volume reader calls this on every pass. It only wakes the worker, with no lock, property or Binder call.
+     * With another app in front the worker's answer is the paused flag, again without a Binder call. */
+    static void again(long now) {
+        if (event || !behind) {
+            event = false;
+            repeats = 0;
+            since = now;
+        } else if (repeats < REPEATS && now - since >= (long)REPEAT_MS << repeats) {
+            repeats++;
+            panelEvent(SIGNAL, 0);
+        }
+    }
+
+    // A disconnect during the checks above has already cleared the verdict.
+    private void publish(int gate, int media) {
+        synchronized (LOCK) {
+            boolean live = requested == ticket;
+            gauge = live && gate == 0 ? media : 0;
+            behind = live && gate == BEHIND;
         }
     }
 
@@ -127,7 +169,7 @@ class CpMusicPanel implements Runnable {
 
     static final int IDLE = 0, HIDDEN = 1, RESTORED = 2, EXISTING = 3, FAILED = 4;
     private Port port;
-    private Method screen;
+    private static Class<?> owner;
     private static final int CHANGE = 1, LAYOUT = 2;
     private int ticket, generation;
     private boolean showingPhone;
@@ -135,11 +177,18 @@ class CpMusicPanel implements Runnable {
     // State changes only. 5 = waiting for media, 6 = S2 not confirmed,
     // 7 = no safe foreground/audio ownership, 8 = unverified stock build.
     private int waitReason;
+    // Why the volume reader may not follow the car now. 0 = it may, 5 and 6 as
+    // above, 10 = no answer, 10 + n = DanpungProjectionOwner.volumeGate().
+    private int lastGate = -1;
+    // Every condition holds but HIDE_POPUP is off. The recorder accepts only
+    // ev 0..8, so this state has a line of its own.
+    private static final int SHOWN = 9;
 
     private void note(int event) {
         if (event != lastEvent) {
             lastEvent = event;
-            DanpungClimate.log("cpvol v=1 ev=" + event + " stream=14");
+            DanpungClimate.log(event == SHOWN ? "cpvolshow v=1 hide=0 stream=14"
+                    : "cpvol v=1 ev=" + event + " stream=14");
         }
     }
 
@@ -155,19 +204,39 @@ class CpMusicPanel implements Runnable {
     }
 
     private boolean eligible(int delivery) {
+        return delivered(delivery) && Boolean.TRUE.equals(ask("allowMusicPanel"))
+                && requested == ticket && DanpungClimate.healthyTicket == ticket;
+    }
+
+    private boolean delivered(int delivery) {
         waitReason = 5;
         if (ticket == 0 || requested != ticket || delivery == 0 || delivery != generation) return false;
         waitReason = 6;
         if (!CpLayoutDiag.wirelessSession() || panelEvent(MATCH, generation) != 1) return false;
         waitReason = 7;
+        return true;
+    }
+
+    private static Object ask(String verdict) {
         try {
-            if (screen == null) screen = Class.forName("com.ev6.cpwl.DanpungProjectionOwner")
-                    .getMethod("allowMusicPanel");
-            return Boolean.TRUE.equals(screen.invoke(null)) && requested == ticket
-                    && DanpungClimate.healthyTicket == ticket;
+            if (owner == null) owner = Class.forName("com.ev6.cpwl.DanpungProjectionOwner");
+            return owner.getMethod(verdict).invoke(null);
         } catch (Throwable unavailable) {
-            return false;
+            return null;
         }
+    }
+
+    /** TD-069. The phone's gauge is on the screen, whoever plays the music. Only the popup needs the music as well. */
+    private int gate() {
+        if (waitReason != 7) return waitReason;
+        int why = askGate();
+        return requested != ticket || DanpungClimate.healthyTicket != ticket ? 5 : why;
+    }
+
+    /** 0, 10 without an answer or 10 + n. Asks the car's services, so never from a callback or under a lock. */
+    static int askGate() {
+        Object why = ask("volumeGate");
+        return !(why instanceof Integer) ? 10 : (Integer)why == 0 ? 0 : 10 + (Integer)why;
     }
 
     private int apply(boolean hide) {
@@ -195,13 +264,25 @@ class CpMusicPanel implements Runnable {
     private void reconcile(int next) {
         int media = next == 0 ? 0 : DanpungClimate.mediaGeneration(next);
         if (ticket != next || generation != media) {
-            if (!release()) return;
+            if (!release() && HIDE_POPUP) return;
             ticket = next;
             generation = media;
         }
-        if (!eligible(media)) {
+        boolean phone = eligible(media);
+        int gate = phone ? 0 : gate();
+        publish(gate, media);
+        if (gate != lastGate) {
+            lastGate = gate;
+            DanpungClimate.log("cpvolgate v=1 why=" + gate);
+        }
+        if (!phone) {
             if (next != 0) note(waitReason);
             release();
+            return;
+        }
+        if (!HIDE_POPUP) {
+            release();
+            note(SHOWN);
             return;
         }
         if (showingPhone || !current()) return;
@@ -241,6 +322,8 @@ class CpMusicPanel implements Runnable {
         } finally {
             synchronized (LOCK) {
                 worker = null;
+                gauge = 0;
+                behind = false;
                 // A signal may have seen this worker while the bridge was
                 // recovering. Leave any undelivered bits for its replacement.
                 if (requested != 0 && (requested != observed

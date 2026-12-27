@@ -27,13 +27,15 @@ SPEC_FEATURES = ("aa-receiver", "iap2-session", "carplay-core", "carplay-audio-f
 
 D_NATIVE_ROOTS = ("src/d-native", "third_party/diplay-derived")
 # Every file under these directories ships (a new tools/d_native/*.py from a later wave joins automatically).
-D_NATIVE_SUPPORT_DIRS = ("tools/d_native",)
+# contract.py hashes the climate binder source into BUILD_HASH.
+D_NATIVE_SUPPORT_DIRS = ("tools/d_native", "src/dp-climate-binder")
 # Required single files (build driver, toolchain fetch/fixture helpers, pins, contract Java, notices).
 D_NATIVE_SUPPORT_FILES = (
     "tools/build-d-native.py", "toolchain/native-source/build_d_native.py", "toolchain/chain/fetch_tools.py",
     "toolchain/chain/kitkat_fixture.py", "toolchain/chain/kitkat_metadata.py", "toolchain/chain/dalvik_verify.py",
     "packaging/binary-pins.json",
     "src/kr-lanes/DanpungAaClimateClient.java", "src/kr-cpclimate/java/kr/danpung/cpc/AaClimateMap.java",
+    "src/kr-cpclimate/java/kr/danpung/cpc/DCoreClimateClient.java",
     "src/kr-cpclimate/data/vspi.bplist", "src/kr-cpclimate/data/NOTICE", "src/kr-cpclimate/data/LIVI-COMMIT",
     "src/kr-cptheme/data/vspi-theme.bplist", "src/kr-cptheme/data/NOTICE",
     "LICENSE", "LICENSES/AGPL-3.0.txt", "NOTICE.md", "THIRD_PARTY.md",

@@ -38,16 +38,17 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     private static final class Progress {
         Progress() { }
 
-        int trip = -1, estimate = -1, component = -1, index = -1, type = -1, leg = -1;
-        long legSeq = -1L;
-        int initialTrip, initialMeters, lastTrip;
-        boolean entryObserved;
-        int entryTrip = -1;
+        // Per-route storage for d-wireless/tbt_progress. Only the derived
+        // distance, current identity and two overrun facts are read by DiPO.
+        final int[] progress = {0, -1, -1, -1, -1, -1, -1, 0, 0, 0, -1, -1, 0, -1, 0, 0};
+        static final int OVERRUN = 16, ROUNDED = 32;
+        boolean overrun() { return (progress[0] & OVERRUN) != 0; }
+        boolean rounded() { return (progress[0] & ROUNDED) != 0; }
+        int component() { return progress[1]; }
+        int index() { return progress[2]; }
+        int trip = -1, estimate = -1;
         boolean consistentDisplay = true;
         int stampOverrideMeters = -1;
-        boolean blocked, hasAnchor, seenUnanchored, tripOverrun;
-        /** The overrun began with a whole-km or 0.1-km rounding step; a later fine total past the leg clears it. */
-        boolean tripRounded;
         WeakReference<Object> ownerRef;
         Object scope;
         Object token;
@@ -182,7 +183,7 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
                                                                String savedBb, int savedBc) {
         Progress p = route == null ? null : PROGRESS.get(route);
         if (p == null) return false;
-        if (p.tripOverrun) return true;
+        if (p.overrun()) return true;
         if (p.trip < 0) return false;
         if (stampMeters >= 0) return stampMeters > p.trip;
         return savedBb != null && savedBc >= 0 && DanpungCpRoute.exceedsVerifiedUpperBound(p.trip, savedBb, savedBc);
@@ -194,7 +195,7 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
      */
     static synchronized boolean isDerivedTripOverrun(Object route, int component, int index) {
         Progress p = route == null ? null : PROGRESS.get(route);
-        return p != null && p.tripOverrun && p.tripRounded && p.component == component && p.index == index
+        return p != null && p.overrun() && p.rounded() && p.component() == component && p.index() == index
                 && index >= 0;
     }
 
@@ -202,7 +203,7 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     static synchronized boolean exceedsTripBound(Object route, long digits, int unit, boolean roundedOverrun) {
         Progress p = route == null ? null : PROGRESS.get(route);
         if (p == null) return false;
-        if (p.tripOverrun && !roundedOverrun) return true;
+        if (p.overrun() && !roundedOverrun) return true;
         return p.trip >= 0 && (DanpungCpRoute.displayFacts(p.trip, digits, unit) & DanpungCpRoute.OVER) != 0;
     }
 
@@ -273,7 +274,7 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
                     || p.scope != scope
                     || !sameToken(p.token, token);
         }
-        return p.component != -1;
+        return p.component() != -1;
     }
 
     /** Bind (owner, scope, token) and optional explicit item 13 index before anchoring on 0x5201. */
@@ -597,130 +598,25 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
                             || sameToken(leg.arrivalToken, p.token))
                         && (leg.boundScope == null
                             || (leg.boundScope == p.scope && sameToken(leg.boundToken, p.token))));
-            if (!legScopeOk) {
-                p.hasAnchor = false;
-                p.seenUnanchored = false;
-                p.blocked = true;
-                p.entryObserved = false;
-                p.entryTrip = -1;
+            int[] io = p.progress;
+            io[12] = p.trip;
+            io[13] = raw;
+            io[14] = (legScopeOk ? 1 : 0) | (p.scope == null || (p.listObserved && p.listIndex == index) ? 2 : 0);
+            io[15] = leg.meters;
+            long accepted = WirelessPolicy.evaluate(14, legScopeOk ? ((Integer) component).intValue() : -1,
+                    index, legScopeOk ? integer(maneuver, "DM") : -1, io, leg.seq, SystemClock.elapsedRealtime() - leg.at);
+            if (accepted < 0) {
+                PROGRESS.remove(route);
                 return display;
             }
-            int comp = ((Integer) component).intValue();
-            int kind = integer(maneuver, "DM");
-            // A leg estimate cannot establish arrival or a destination-side maneuver.
-            if (kind == 12 || kind == 24 || kind == 25) return display;
-            boolean listOk = p.scope == null || (p.listObserved && p.listIndex == index);
-            boolean stepChanged = p.component != comp || p.index != index;
-            if (stepChanged) {
-                p.tripOverrun = false;
-                if (!listOk) {
-                    p.hasAnchor = false;
-                    p.seenUnanchored = false;
-                    p.blocked = true;
-                    p.entryObserved = false;
-                    p.entryTrip = -1;
-                    return display;
-                }
-                boolean observedStart = policy(90, index, p.component == comp ? p.index : -1,
-                        p.trip, p.lastTrip, (p.hasAnchor ? 1 : 0) | (p.seenUnanchored ? 2 : 0), 0) == 1;
-                p.component = comp;
-                p.index = index;
-                p.type = kind;
-                p.leg = leg.meters;
-                p.legSeq = leg.seq;
-                p.entryObserved = observedStart;
-                p.entryTrip = p.trip;
-                p.lastTrip = p.trip;
-                long age = SystemClock.elapsedRealtime() - leg.at;
-                boolean freshLeg = policy(78, leg.meters, p.trip, 0, 0, age, 0) == 1;
-                p.blocked = !observedStart || !freshLeg;
-                p.hasAnchor = !p.blocked;
-                p.seenUnanchored = !p.hasAnchor && freshLeg;
-                p.initialMeters = leg.meters;
-                p.initialTrip = p.trip;
-            } else if (p.legSeq != leg.seq || p.type != kind || p.leg != leg.meters) {
-                if (!listOk) {
-                    p.hasAnchor = false;
-                    p.seenUnanchored = false;
-                    p.blocked = true;
-                    p.entryObserved = false;
-                    p.entryTrip = -1;
-                    return display;
-                }
-                int prevType = p.type;
-                int prevLeg = p.leg;
-                p.legSeq = leg.seq;
-                p.type = kind;
-                p.leg = leg.meters;
-                long age = SystemClock.elapsedRealtime() - leg.at;
-                boolean freshLeg = policy(92, 0, 0, 0, 0, age, 0) == 1;
-                if (p.hasAnchor && !p.blocked && leg.meters == prevLeg && kind == prevType) {
-                    // Duplicate 0x5202 mid-leg preserves initialTrip/initialMeters without jumping back.
-                } else if (p.hasAnchor && !p.blocked) {
-                    if (freshLeg && leg.meters <= p.trip) {
-                        p.tripOverrun = false;
-                        p.initialMeters = leg.meters;
-                        p.initialTrip = p.lastTrip = p.trip;
-                    } else {
-                        p.blocked = true;
-                        p.hasAnchor = false;
-                        p.entryObserved = false;
-                        p.entryTrip = -1;
-                    }
-                } else {
-                    if (p.entryObserved && policy(91, p.entryTrip, leg.meters, p.trip, p.lastTrip, age, 0) == 1) {
-                        p.initialTrip = p.entryTrip;
-                        p.tripOverrun = false;
-                        p.lastTrip = Math.min(p.lastTrip, p.trip);
-                        p.initialMeters = leg.meters;
-                        p.blocked = false;
-                        p.hasAnchor = true;
-                        p.seenUnanchored = false;
-                    } else if (!p.entryObserved) {
-                        p.seenUnanchored = freshLeg && leg.meters <= p.trip;
-                    }
-                }
-            }
+            if (accepted == 0) return display;
             if (p.scope != null && leg.boundScope == null) {
                 leg.boundScope = p.scope;
                 leg.boundToken = p.token;
                 leg.ownerRef = p.ownerRef;
             }
-            if (raw >= 0) {
-                p.tripOverrun = false;
-                p.initialTrip = p.lastTrip = p.trip;
-                p.initialMeters = raw;
-                p.blocked = raw == 0 || raw > p.trip;
-                p.hasAnchor = raw <= p.trip;
-                p.seenUnanchored = false;
-                p.entryObserved = false;
-                p.entryTrip = -1;
-                return display;
-            }
-            int prior = p.lastTrip;
-            int remaining = policy(77, p.initialTrip, p.initialMeters, prior, p.trip, 0, 0);
-            p.lastTrip = Math.min(prior, p.trip);
-            if (remaining < 0) {
-                p.blocked = true;
-                if (p.hasAnchor) {
-                    p.tripRounded = policy(93, p.initialTrip, p.initialMeters, prior, p.trip,
-                            p.tripOverrun ? 1 : 0, p.tripRounded ? 1 : 0) == 1;
-                    p.tripOverrun = true;
-                    p.entryObserved = false;
-                    p.entryTrip = -1;
-                }
-                if (remaining == -3 || remaining == -1) {
-                    p.hasAnchor = false;
-                    p.seenUnanchored = false;
-                    p.entryObserved = false;
-                    p.entryTrip = -1;
-                }
-            }
-            if (p.tripOverrun && p.tripRounded && finePassage(p.initialTrip, p.initialMeters, p.trip)) {
-                p.tripRounded = false;
-            }
-            if (!p.blocked) p.estimate = remaining;
-            return p.estimate;
+            p.estimate = io[11];
+            return raw >= 0 ? display : p.estimate;
         } catch (Exception ignored) { return display; }
     }
 
@@ -745,9 +641,8 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
             // Never revive an old leg estimate after an explicit arrival or a new raw value.
             Progress p = PROGRESS.get(route);
             if (p != null) {
-                p.tripOverrun = false;
-                p.blocked = true; p.estimate = -1; p.seenUnanchored = false;
-                p.entryObserved = false; p.entryTrip = -1;
+                p.estimate = -1;
+                if (WirelessPolicy.evaluate(15, 0, 0, 0, p.progress, 0, 0) < 0) PROGRESS.remove(route);
                 clearHandoff(p);
             }
             if (meters < 0) { DISTANCE.remove(route); return; }

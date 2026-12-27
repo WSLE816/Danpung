@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![no_std]
-#![cfg_attr(not(test), deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(
+    not(test),
+    deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)
+)]
 #![allow(non_snake_case)]
 
 #[cfg(not(target_os = "android"))]
@@ -15,28 +18,51 @@ use d_projection_ipc::tbt::aa as native_primary_tbt;
 
 mod climate;
 mod control;
+mod envelope;
+mod guidance;
 use control::{
-    native_control_catalog, native_control_description, native_control_event, native_control_info,
-    native_control_layout, native_control_level, native_control_limit, native_control_listen,
-    native_control_match, native_control_plan, native_control_reply, native_control_session,
-    native_control_set, native_control_snapshot, native_control_target, native_read_control,
+    native_control_catalog, native_control_changes, native_control_description,
+    native_control_event, native_control_info, native_control_layout, native_control_level,
+    native_control_limit, native_control_listen, native_control_match, native_control_plan,
+    native_control_raw, native_control_refresh, native_control_reply, native_control_session,
+    native_control_set, native_control_snapshot, native_control_target, native_control_work,
+    native_read_control,
 };
 #[cfg(any(target_os = "android", test))]
 mod nav;
-#[cfg(any(target_os = "android", test))]
 mod nav_shadow;
+use nav_shadow::native_navigation;
+mod nav_session;
 mod nav_shape;
+mod panel;
+mod touch;
 use nav_shape::native_nav_shape;
+mod projection;
+use projection::native_projection;
 mod protobuf;
 #[cfg(target_os = "android")]
 mod receiver;
+mod route;
+mod route_filter;
 #[cfg(any(target_os = "android", test))]
 mod tbt_tap;
-mod route;
 use route::{native_near_turn, native_route_delta};
-mod turn;
+use route_filter::{native_route_filter, native_route_lane};
 mod sink;
+mod turn;
+mod turn_history;
 use sink::native_sink_counts;
+
+fn hex_byte(value: u8) -> [u8; 2] {
+    let digit = |n: u8| {
+        if n < 10 {
+            b'0'.wrapping_add(n)
+        } else {
+            (b'a' - 10).wrapping_add(n)
+        }
+    };
+    [digit(value >> 4), digit(value & 15)]
+}
 
 #[cfg(target_os = "android")]
 const BUILD: u64 = u64::from_le_bytes(*b"DAA097r3");
@@ -113,6 +139,14 @@ d_kitkat_rt::jni_registry! {
         (native_control_session, "nativeControlSession", "([I[II)[I"),
         (native_route_delta, "nativeRouteDelta", "(IIIIIIII)I"),
         (native_near_turn, "nativeNearTurn", "(IIIIII)I"),
+        (native_control_changes, "nativeControlChanges", "([I[IIIII[I)I"),
+        (native_control_raw, "nativeControlRaw", "(II)I"),
+        (native_route_filter, "nativeRouteFilter", "([I)I"),
+        (native_control_work, "nativeControlWork", "(IIIIIJJ[II[I)I"),
+        (native_control_refresh, "nativeControlRefresh", "(IIIIJ[I)I"),
+        (native_route_lane, "nativeRouteLane", "([I)I"),
+        (native_navigation, "nativeNavigation", "(I[B)[I"),
+        (native_projection, "nativeProjection", "(I[I[BJJ)I"),
     ],
 }
 

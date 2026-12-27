@@ -9,9 +9,7 @@ import sys
 import unittest
 import zipfile
 
-from tests.core.candidate_artifacts import restore_delta, verified_image
-from tools.package_format import read_fast_delta
-from tests.core.test_cp_lifecycle_history import v039_delta
+from tests.core.candidate_artifacts import native_outputs, verified_image
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"toolchain/chain"))
@@ -178,30 +176,19 @@ class BtListenerHistory(unittest.TestCase):
         archive = os.getenv("DANPUNG_CP_TEST_ARCHIVE")
         chain = os.getenv("DANPUNG_HISTORY_CHAIN_OUT")
         if chain and archive and Path(archive).is_file():
-            from .cp_packaged_history import fmt, profile_dex, profile_labels
+            from .cp_packaged_history import profile_dex, profile_labels
             from .test_cp_lifecycle_history import _chain_matches_archive
             with zipfile.ZipFile(archive) as outer:
                 build = json.loads(outer.read("BUILD_RECEIPT.json"))
-            if build.get("wave") == fmt.WAVE:
-                out = Path(chain)
-                self.assertTrue(_chain_matches_archive(out, archive), "후보 ZIP과 체인 지문 불일치")
-                stages = json.loads((out / "chain-receipt.json").read_bytes())["stages"]
-                for label in profile_labels(build):
-                    image = verified_image(profile_dex(out, stages, build, label, "Bluetooth"))
-                    image.neev_v040 = label.endswith("040")
-                    yield image
-                return
+            out = Path(chain)
+            self.assertTrue(_chain_matches_archive(out, archive), "후보 ZIP과 체인 지문 불일치")
+            stages = json.loads((out / "chain-receipt.json").read_bytes())["stages"]
+            for label in profile_labels(build):
+                image = verified_image(profile_dex(out, stages, label, "Bluetooth"))
+                image.neev_v040 = label.endswith("040")
+                yield image
+            return
         yield self.image()
-        out = Path(os.environ["DANPUNG_HISTORY_CHAIN_OUT"])
-        stages = json.loads((out / "chain-receipt.json").read_bytes())["stages"]
-        if "neev040-port" in stages:
-            report = stages["neev040-port"]
-            raw = (out / "neev040-port/dex/Bluetooth.dex").read_bytes()
-            self.assertEqual(hashlib.sha256(raw).hexdigest(), report["dex_sha256"]["Bluetooth"])
-            self.assertTrue(report["dalvik_verify"]["Bluetooth"]["pass"])
-            image = verified_image(raw)
-            image.neev_v040 = True
-            yield image
 
     def test_cp04_dalvik_listener_restart_new_phone(self):
         for dex in self.images():
@@ -261,7 +248,7 @@ class BtListenerHistory(unittest.TestCase):
                 self.assertEqual(vm.events,["query"] if aa else ["query","open android"],label)
 
     def test_cp04_spp_connected_thread_before_status2_broadcast(self):
-        from .test_cp_lifecycle_history import _chain_matches_archive, _delta_method_block, _find_matching_stock_odex
+        from .test_cp_lifecycle_history import _chain_matches_archive
 
         def verify_bt_dex(dex, label):
             peer_addr="AA:BB:CC:DD:EE:11"
@@ -350,65 +337,11 @@ class BtListenerHistory(unittest.TestCase):
 
         if archive and Path(archive).is_file():
             with zipfile.ZipFile(archive) as outer:
-                build = json.loads(outer.read("BUILD_RECEIPT.json"))
                 inner_bytes=outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names=set(inner.namelist())
-                if "bin/lp-dex-porter" in names:
-                    from .candidate_artifacts import native_outputs
-                    for label, data in native_outputs(archive, inner, "Bluetooth"):
-                        verify_bt_dex(verified_image(data), label)
-                    verified = True
-                elif v039_delta(names, "Bluetooth") in names:
-                    delta_text=inner.read(v039_delta(names, "Bluetooth")).decode("utf-8")
-                    block=_delta_method_block(
-                        delta_text,
-                        J,
-                        "a(Landroid/bluetooth/BluetoothDevice;Landroid/bluetooth/BluetoothSocket;)Z",
-                    )
-                    self.assertIsNotNone(
-                        block,
-                        "Candidate Universal Bluetooth.delta missing patched J.a(BluetoothDevice,BluetoothSocket)Z "
-                        "(still calls J.p(device, 2) before J.b(socket))",
-                    )
-                    idx_b=block.find(f"{J}->b(Landroid/bluetooth/BluetoothSocket;)V")
-                    idx_p=block.find(f"{J}->p(Landroid/bluetooth/BluetoothDevice;I)V")
-                    self.assertGreaterEqual(idx_b,0,"Bluetooth.delta J.a missing J.b(BluetoothSocket)V")
-                    self.assertGreaterEqual(idx_p,0,"Bluetooth.delta J.a missing J.p(BluetoothDevice;I)V")
-                    self.assertLess(
-                        idx_b,idx_p,
-                        "Candidate Universal Bluetooth.delta J.a calls J.p(device, 2) BEFORE J.b(socket)",
-                    )
-                    verified=True
-                else:
-                    lpd_names=sorted(n for n in names if n.startswith("patches/Bluetooth.") and n.endswith(".lpd"))
-                    self.assertTrue(lpd_names,"Candidate Fast archive lacks Bluetooth LPD")
-                    if str(ROOT/"tools") not in sys.path:
-                        sys.path.insert(0,str(ROOT/"tools"))
-
-                    from .cp_packaged_history import fmt, profile_labels
-                    restored_inputs = []
-                    for lpd_name in lpd_names:
-                        delta = read_fast_delta(inner, lpd_name)
-                        stock = _find_matching_stock_odex("Bluetooth", delta[8:24])
-                        if stock is None:
-                            continue
-                        image = verified_image(restore_delta(stock, delta))
-                        verify_bt_dex(image, lpd_name)
-                        restored_inputs.append(hashlib.md5(stock).hexdigest())
-                    if build.get("wave") == fmt.WAVE and (build.get("test_build") or
-                            os.getenv("DANPUNG_CP_REQUIRE_ALL_STOCK") == "1"):
-                        expected_inputs = set()
-                        for label in profile_labels(build):
-                            profile = ROOT / "profiles" / fmt.OFFICIAL_PROFILES[label] / "profile.json"
-                            info = json.loads(profile.read_bytes())["stock"]["app/Bluetooth.odex"]
-                            expected_inputs.add(info["md5"])
-                        self.assertCountEqual(restored_inputs, expected_inputs)
-                    elif build.get("test_build"):
-                        self.assertEqual(len(restored_inputs), 2, "NEEV Bluetooth 두 입력의 복원 필요")
-                    if not restored_inputs:
-                        self.skipTest("INCOMPLETE Fast ZIP Bluetooth.lpd 복원용 순정 Bluetooth.odex 필요")
-                    verified=True
+                for label, data in native_outputs(archive, inner, "Bluetooth"):
+                    verify_bt_dex(verified_image(data), label)
+                verified = True
 
         if not verified:
             verify_bt_dex(self.image(),"chain:Bluetooth.dex")

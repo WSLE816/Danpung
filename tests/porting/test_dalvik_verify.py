@@ -1313,9 +1313,10 @@ class DalvikVerifyChainOutputIntegrationTest(unittest.TestCase):
     def _v040_edited_methods(stock: Path, dex_map: dict[str, Path], scratch: Path) -> dict:
         import common
         import porter_stage as ps
+        from tools import test_kit
 
         tools = common.ToolEnv(common.default_cache_dir())
-        cls = ps.compile_porter(tools, scratch / "porter-build")
+        cls = test_kit.porter_classes(tools, scratch / "porter-build")
         return {app: ps._diff_target_edited_methods(tools, cls, stock / "app" / f"{app}.odex",
                                                     stock / "framework", stock / "app", path,
                                                     scratch / "diff" / app)
@@ -1368,10 +1369,14 @@ class JniBindingTest(unittest.TestCase):
         owner = "Lkr/danpung/dnative/DLanesBridge;"
         rows = [(owner, "nativeAbiVersion", "()I"), (owner, "nativeEncodeLane", "([BIIII)Z"),
                 (owner, "nativeRecolourFrame", "([BIIZ[B)I"), (owner, "nativeAaStepHint", "(III)I"),
-                (owner, "nativeEncodeAaFrame", "([BII[B)Z"), (owner, "nativeEncodeCpFrame", "([BJI)Z"),
+                (owner, "nativeEncodeAaFrame", "([BII[B)Z"), (owner, "nativeEncodeCpFrame", "([B[I[I[I[I)I"),
                 (owner, "nativeStockDirections", "([B)I"), (owner, "nativeRenderJunction", "([BI)Z"),
                 (owner, "nativeCompareJunction", "(IIIIIIII)I"), (owner, "nativeCpExits", "([I)I"),
-                (owner, "nativeCpLane", "([B[I)I"), (owner, "nativeStockState", "(I[BIJ)I")]
+                (owner, "nativeCpLane", "([B[I)I"), (owner, "nativeStockState", "(I[BIJ)I"),
+                (owner, "nativeLaneEstimate", "(I[B[IJJ)I"), (owner, "nativeCpJunction", "([I[I)I"),
+                (owner, "nativeTunnelMotion", "([IIIJJ)I"), (owner, "nativeLaneInfo", "([B[B[I)I"),
+                (owner, "nativeLaneData", "(II[B[B)I"), (owner, "nativeCpAngles", "(II[I[I[I)Z"),
+                (owner, "nativeGuidance", "(I[IJJ)I")]
         flags = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_NATIVE
         carplay = "Lkr/danpung/dnative/DCarPlayBridge;"
         aa = "Lkr/danpung/dnative/DAaBridge;"
@@ -1442,7 +1447,11 @@ class JniBindingTest(unittest.TestCase):
                          (carplay, "nativeProjectionWidth", "(IIII)I"),
                          (carplay, "nativePanelEvent", "(II)I"),
                          (carplay, "nativeDemoArchive", "(I[B)I"),
-                         (carplay, "nativeClimateLayout", "([BII)I")])
+                         (carplay, "nativeClimateLayout", "([BII)I"),
+                         (carplay, "nativeOpackDecode", "([B)[I"),
+                         (carplay, "nativeOpackEncode", "([I[B)[B"),
+                         (carplay, "nativeVehicle", "(IIII[IJJ)I"),
+                         (carplay, "nativeClimateFrame", "(I[I[BJ)I")])
         self.assertEqual([row[0] for row in rows], [carplay] * split_at + [iap2] * 3)
         typo = ("Lkr/danpung/dnative/DIap2Brigde;", "nativeStop", "()V")
         flags = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_NATIVE
@@ -1608,7 +1617,6 @@ class JniBindingTest(unittest.TestCase):
         return {Path(name) for name in path.read_text(encoding="utf-8").splitlines()}
 
     def _shipped_iap2_inventory(self, generation):
-        """The frozen 1.0.1 profile and the r0 trial profile carry different bridge files."""
         import json
 
         folder = Path("profiles/hyundai/neev/kor") / generation
@@ -1628,28 +1636,23 @@ class JniBindingTest(unittest.TestCase):
                 self.assertTrue(path.endswith(".smali"))
                 self.assertEqual(descriptor, "L" + path[:-6] + ";")
                 added.append(Path(path))
-        # Choose the expected class set from the verified profile, never from the observed count.
-        version = tuple(int(i) for i in profile["package_version"].split("."))
-        self.assertEqual(len(version), 4)
-        shared = version >= (1, 0, 2, 0)
         self.assertEqual(len(added), len(set(added)))
-        self.assertEqual(len(added), 29 if shared else 28)
-        self.assertEqual(Path("kr/danpung/dnative/NativeFiles.smali") in added, shared)
-        return set(added), shared
+        self.assertEqual(len(added), 29)
+        self.assertIn(Path("kr/danpung/dnative/NativeFiles.smali"), added)
+        return set(added)
 
     def test_iap2_shipped_inventory_matches_wake_helpers(self):
         import port_neev040_iap2 as port
 
         for generation in ("260902", "261103"):
             with self.subTest(generation=generation):
-                added, shared = self._shipped_iap2_inventory(generation)
+                added = self._shipped_iap2_inventory(generation)
                 bridges = {Path("kr/danpung/dnative/DIap2Bridge" + suffix + ".smali")
                            for suffix in ("", "$1", "$Platform")}
                 bridges.update({Path("kr/danpung/usbexisting/WirelessPolicy.smali"),
-                                Path("kr/danpung/DanpungLog$FenceWatch.smali")})
-                if shared:
-                    bridges.add(Path("kr/danpung/dnative/NativeFiles.smali"))
-                port.check_helpers(added, bridges, port.WAKE_OMITTED, 29 if shared else 28)
+                                Path("kr/danpung/DanpungLog$FenceWatch.smali"),
+                                Path("kr/danpung/dnative/NativeFiles.smali")})
+                port.check_helpers(added, bridges, port.WAKE_OMITTED, 29)
 
     def test_iap2_v040_helper_inventory_preserves_exact_legacy_and_w2_classes(self):
         import json
@@ -1802,7 +1805,8 @@ class JniBindingTest(unittest.TestCase):
             # 현재 iAP2는 전용 브리지와 무선 정책을 모두 결속한 경우에만 추가 클래스를 받는다.
             wifi = Path(tmp) / "libDWireless.so"
             row = ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I")
-            wifi.write_bytes(_libd_elf(dv.build_dpjni_table([row])))
+            rows = [row, ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeEvaluate", "(IIII[IJJ)J")]
+            wifi.write_bytes(_libd_elf(dv.build_dpjni_table(rows)))
             current = deepcopy(stages)
             proof = current["usbwifi-existing"]["apps"][app]["closure"]
             proof["pruned_classes"] = ["L" + p.as_posix()[:-6] + ";" for p in port.WAKE_OMITTED] + [
@@ -1814,6 +1818,9 @@ class JniBindingTest(unittest.TestCase):
             bindings["elf_sha256"][wifi.name] = port.sha(wifi)
             bindings["matched_owners"][wifi.name] = [row[0]]
             bindings["matched_registrations"] = {wifi.name: [row]}
+            with self.assertRaisesRegex(ValueError, "무선 정책 JNI 서명"):
+                checked(current, wireless=wifi)
+            bindings["matched_registrations"] = {wifi.name: rows}
             required = checked(current, wireless=wifi)
             self.assertEqual({p.stem for p in required}, kept | {"WirelessPolicy"})
             # The observer is required only when the matching compilation and
@@ -1857,7 +1864,7 @@ class JniBindingTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 checked(removed_observer, compilation=full, wireless=wifi)
             for generation in ("260902", "261103"):
-                shipped, _ = self._shipped_iap2_inventory(generation)
+                shipped = self._shipped_iap2_inventory(generation)
                 # Exercise both compile closures even when the checkout pins only one of them.
                 current_paths = shipped - {common}
                 self.assertEqual(len(current_paths), 28)

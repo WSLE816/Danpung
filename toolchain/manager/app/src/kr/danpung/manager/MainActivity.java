@@ -43,8 +43,8 @@ import java.util.List;
 import java.util.Map;
 
 /** Sections 기록, 공통 설정, CarPlay, Android Auto, 진단, 시나리오, 설정 관리, 정보 over DCore ctl. Every value it sends is one of the
- *  fixed strings or strictly validated specs below. Danpung LivePatch: installation, update and removal happen in NEMESIS Manager;
- *  the app adapts cleanly to both ultrawide (1920x720) and 8"/4:3/compact (800x480, 1024x768) head-unit screens. */
+ *  fixed strings or strictly validated specs below. Danpung LivePatch: NEMESIS Manager installs and removes; the app can
+ *  download an update and hand it to NEMESIS. It adapts cleanly to both ultrawide (1920x720) and 8"/4:3/compact (800x480, 1024x768) head-unit screens. */
 public final class MainActivity extends Activity {
     private static final long[] JOB_POLL_MS = {150L, 300L, 500L, 1000L};
     private static final int COMPACT_BREAKPOINT_DP = 1120;
@@ -110,7 +110,7 @@ public final class MainActivity extends Activity {
     private ClimateLayoutSpec.DisplayProfile displayProfile =
             ClimateLayoutSpec.DisplayProfile.resolve(1920, 720, "");
     private TextView aboutBuild;
-    private TextView aboutIdentity;
+    private TextView aboutIdentity, updateLine;
     private TextView diagnosticBuild;
     /** Header: the build under the name, a recording pill and a mode pill. */
     private TextView headerBuild;
@@ -128,7 +128,10 @@ public final class MainActivity extends Activity {
     private boolean statusFailureShown;
     private final WhatsNew news = new WhatsNew(this);
     private final RouteEditor routes = new RouteEditor(this, new Bridge());
+    private final AppUpdate update = new AppUpdate(this, new Bridge());
     private TextView navSelection;
+    /** 떠 있는 창. 낮과 밤이 바뀌면 새 색으로 다시 칠한다. */
+    private final List<DanpungWindow> windows = new ArrayList<DanpungWindow>();
     private AlertDialog wifiNotice;
     private AlertDialog languageDialog;
     private boolean wifiNoticeShown;
@@ -336,20 +339,13 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    AlertDialog.Builder dialogBuilder() {
-        return new AlertDialog.Builder(this, DanpungColors.light
-                ? AlertDialog.THEME_HOLO_LIGHT : AlertDialog.THEME_HOLO_DARK);
-    }
+    AlertDialog.Builder dialogBuilder() { return new DanpungWindow(this, null); }
 
-    // The standard Holo dialog title uses a pale cyan on a light surface.
-    // Keep the platform controls but use the same readable heading as the app.
-    AlertDialog.Builder titledDialog(String value) {
-        TextView title = text(value, 18);
-        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        title.setTextColor(DanpungColors.AMBER);
-        title.setBackgroundColor(DanpungColors.PANE);
-        title.setPadding(dp(14), dp(12), dp(14), dp(5));
-        return dialogBuilder().setCustomTitle(title);
+    AlertDialog.Builder titledDialog(String value) { return new DanpungWindow(this, value); }
+
+    void opened(DanpungWindow window) {
+        for (int i = windows.size() - 1; i >= 0; i--) if (!windows.get(i).showing()) windows.remove(i);
+        windows.add(window);
     }
 
     private boolean syncLanguage(Configuration config) {
@@ -395,10 +391,13 @@ public final class MainActivity extends Activity {
         int contentY = pageScroll == null ? 0 : pageScroll.getScrollY();
         int navY = navScroll == null ? 0 : navScroll.getScrollY();
         int example = commonExamples == null ? 0 : commonExamples.selected();
-        int scene = news.selected(), offset = news.offset();
+        int offset = news.offset();
         boolean choose = languageDialog != null && languageDialog.isShowing();
         if (choose) languageDialog.dismiss();
-        if (languageChanged) routes.close();
+        if (languageChanged) {
+            routes.close();
+            update.close();
+        }
         boolean showNews = news.showing();
         boolean manualNews = news.manual();
         news.dismiss();
@@ -440,9 +439,9 @@ public final class MainActivity extends Activity {
         else if (showNews && visible) {
             news.launch();
             news.show(previewStatus(), manualNews, viewportHeightDp);
-            news.select(scene);
             news.restoreOffset(offset);
         } else if (choose && visible && !languageChanged) chooseLanguage();
+        for (DanpungWindow window : windows) window.repaint();
     }
 
     static void restoreScroll(final ScrollView scroll, final int value) {
@@ -596,6 +595,7 @@ public final class MainActivity extends Activity {
         news.launch();
         scheduleNotice();
         statusValid = false;
+        update.opened();
         refreshLaneExample(previewStatus());
         if (commonExamples != null) commonExamples.update(previewStatus());
         enable(!controlsLocked);
@@ -611,6 +611,7 @@ public final class MainActivity extends Activity {
         visible = false;
         MAIN.removeCallbacks(noticeFallback);
         routes.close();
+        update.close();
         news.dismiss();
         if (languageDialog != null) {
             languageDialog.dismiss();
@@ -628,6 +629,7 @@ public final class MainActivity extends Activity {
         destroyed = true;
         MAIN.removeCallbacks(noticeFallback);
         routes.close();
+        update.destroy();
         news.dismiss();
         dismissWifiNotice();
         resetJobPoll();
@@ -1607,7 +1609,7 @@ public final class MainActivity extends Activity {
         List<Button> lpBtns = Arrays.asList(livepatchSafeButton, livepatchRepairButton);
         jobActions.addAll(lpBtns);
         patch.addView(adaptiveButtons(lpBtns, veryCompactLayout ? 1 : 2, compactLayout ? 34 : 36));
-        note(patch, t("설치·업데이트·제거는 NEMESIS Manager에서 진행 (화면 미출력 시 복구 불가)", "Use NEMESIS Manager to install, update or remove. A blank display prevents in-app recovery."));
+        note(patch, t("업데이트는 정보에서, 제거는 NEMESIS Manager에서 진행 (화면 미출력 시 복구 불가)", "Update under About. Remove in NEMESIS Manager. A blank display prevents in-app recovery."));
 
         twoColumnRow(page, checks, 58, maintenance, 42);
 
@@ -3407,7 +3409,7 @@ public final class MainActivity extends Activity {
             }
         }
         if (twoColPool && pairRow != null && pool.size() % 2 == 1) {
-            pairRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+            pairRow.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 1));
         }
     }
 
@@ -3457,11 +3459,21 @@ public final class MainActivity extends Activity {
 
     void backupCommand(String command) {
         if (!alive() || !visible || controlsLocked || !statusValid || jobActive()) return;
-        if (isTabDirty(AUTO_TAB) || isTabDirty(CARPLAY_TAB) || isTabDirty(COMMON_TAB)) {
-            showResult(t("먼저 편집 중인 설정을 적용하거나 되돌리세요.", "Apply or revert pending edits first."), true);
-            return;
-        }
-        call(command);
+        if (!editsPending()) call(command);
+    }
+
+    /** The install window can save the records first. The 기록 tab shows the progress and the result. */
+    void saveRecords() {
+        if (!shown()) return;
+        show(RECORD_TAB);
+        if (!controlsLocked && statusValid && !jobActive()) call("collect");
+    }
+
+    /** Edits that were not applied would be lost. Says so and returns true. */
+    boolean editsPending() {
+        if (!isTabDirty(AUTO_TAB) && !isTabDirty(CARPLAY_TAB) && !isTabDirty(COMMON_TAB)) return false;
+        showResult(t("먼저 편집 중인 설정을 적용하거나 되돌리세요.", "Apply or revert pending edits first."), true);
+        return true;
     }
 
     void backupApplied(String language) {
@@ -3497,8 +3509,8 @@ public final class MainActivity extends Activity {
         settings.addView(logToggle, weighted(36, true));
         if (!compactLayout) settings.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
         note(settings, t("상시 기록을 켜면 주행 중 차선·연결 이벤트를 자동 저장합니다.", "Automatically log lane and connection events while driving."));
-        note(settings, t("상시 기록을 꺼도 오류가 감지되면 직전 1분을 최대 10건 보관합니다. 11번째부터 가장 오래된 기록을 교체합니다.",
-                "Even with background recording off, detected errors save the previous minute. The newest 10 reports are kept."));
+        note(settings, t("상시 기록을 꺼도 오류가 감지되면 직전 1분을 최대 20건 보관합니다. 21번째부터 이전 기록 하나를 교체합니다.",
+                "Even with background recording off, detected errors save the previous minute. Up to 20 are kept. After that, each new one replaces an earlier one."));
 
         LinearLayout restore = createSectionCard(t("기록 삭제 및 설정 복원", "Logs and defaults"));
         Button defaultsBtn = button(t("기본값 복원", "Restore defaults"), confirm(t("AA와 CarPlay의 적용 배치를 기본값으로 되돌릴까요? 내 프리셋은 모두 보존됩니다.", "Restore the default AA and CarPlay layouts? Your presets will be kept."), "defaults"));
@@ -3607,7 +3619,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** 정보: licence, fork notice and credits from About, plus the build DCore ctl reports. Sends nothing. */
+    /** 정보: licence, fork notice and credits from About, plus the build DCore ctl reports and the update. */
     private void aboutPage(LinearLayout page) {
         About info = new About();
         pageTitle(page, info.TITLE, t("빌드 정보, 이용허락(GPL-3.0) 및 오픈소스 크레디트", "Build, GPL-3.0 license and credits"));
@@ -3620,6 +3632,19 @@ public final class MainActivity extends Activity {
         aboutBuild.setPadding(dp(9), dp(5), dp(8), dp(5));
         buildCard.addView(aboutBuild, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(1), 0, dp(3)));
         note(buildCard, t("관리 앱 ", "Manager ") + About.VERSION + " (v" + About.VERSION_CODE + ")");
+        updateLine = text("", compactLayout ? 12 : 13);
+        updateLine.setPadding(dp(9), dp(5), dp(8), dp(5));
+        buildCard.addView(updateLine, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(1), 0, dp(4)));
+        buildCard.addView(adaptiveButtons(Arrays.asList(
+                button(t("업데이트", "Update"), new View.OnClickListener() {
+                    @Override public void onClick(View v) { update.press(); }
+                }),
+                button(t("새 기능 다시 보기", "What’s new"), new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (visible && alive() && !jobActive()) news.show(status, true, viewportHeightDp);
+                    }
+                })), 2, compactLayout ? 34 : 36));
+        update.render();
         aboutIdentity = text("", 12);
         aboutIdentity.setTextColor(DanpungColors.TEXT_SOFT);
         aboutIdentity.setTextIsSelectable(true);
@@ -3629,11 +3654,6 @@ public final class MainActivity extends Activity {
         releaseRead.setTextColor(DanpungColors.TEXT_SOFT);
         releaseRead.setPadding(0, dp(2), 0, dp(5));
         buildCard.addView(releaseRead);
-        buildCard.addView(button(t("새 기능 다시 보기", "What’s new"), new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (visible && alive() && !jobActive()) news.show(status, true, viewportHeightDp);
-            }
-        }));
         TextView guide = text(info.INSTALL_GUIDE, 12);
         guide.setTextSize(11.5f);
         guide.setTextIsSelectable(true);
@@ -3676,7 +3696,7 @@ public final class MainActivity extends Activity {
             }
         }
         if (!compactLayout && creditRow != null && info.CREDITS.length % 2 == 1) {
-            creditRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+            creditRow.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 1));
         }
 
         TextView runtime = text(info.RUNTIME, 12);
@@ -4147,7 +4167,7 @@ public final class MainActivity extends Activity {
         return states;
     }
 
-    private ColorStateList buttonText(int color) {
+    ColorStateList buttonText(int color) {
         return new ColorStateList(new int[][] {{-android.R.attr.state_enabled}, {}}, new int[] {DanpungColors.TEXT_DIM, color});
     }
 
@@ -4499,7 +4519,20 @@ public final class MainActivity extends Activity {
             navText(i, navNotes[i]);
         }
         applyDisplayedResult(tabResultText[index], tabResultFault[index], tabResultComplete[index]);
+        if (changed && updateVisible()) update.render();
     }
+
+    /** The update card, and the note under the tab name when a newer version is known. */
+    void updateState(String value, int color) {
+        updateLine.setText(value);
+        updateLine.setTextColor(color == DanpungColors.CRIMSON ? color : DanpungColors.TEXT_SOFT);
+        updateLine.setBackground(DanpungIcons.leftAccentSurface(density(), DanpungColors.CARD_SUBTLE, DanpungColors.RULE, color, 7f));
+        if (statusValid) navText(ABOUT_TAB, update.note(status.buildLabel()));
+    }
+
+    boolean updateVisible() { return shownPage == ABOUT_TAB && shown(); }
+
+    boolean shown() { return visible && alive(); }
 
     private boolean alive() {
         return !destroyed && !isFinishing();
@@ -4665,6 +4698,7 @@ public final class MainActivity extends Activity {
                 if (statusFailureShown) clearResult();
                 updateWifiNotice();
                 updateReleaseNotice();
+                update.daily(status);
             } else {
                 dismissWifiNotice();
                 stateFailed(result);
@@ -4896,7 +4930,6 @@ public final class MainActivity extends Activity {
         StatusModel confirmed = previewStatus();
         refreshLaneExample(confirmed);
         if (commonExamples != null) commonExamples.update(confirmed);
-        news.update(confirmed);
         int filterSlot = status.number("nav_slot", 0);
         String mode = status.get("nav_filter", "");
         navSelection.setText("damaged".equals(mode) ? t("필터 꺼짐 · 적용본 확인 필요", "Filter off · Check active file")
@@ -4918,13 +4951,9 @@ public final class MainActivity extends Activity {
         laneLine.setText(status.laneMetric());
         boolean hasUnsaved = status.on("unsaved");
         int errors = status.number("incidents", 0);
-        boolean pending = hasUnsaved && errors > 0 && errors <= 10;
+        boolean pending = hasUnsaved && errors > 0 && errors <= StatusModel.SLOTS;
         incidentNotice.setVisibility(pending ? View.VISIBLE : View.GONE);
-        if (pending) incidentNotice.setText(errors == 10
-                ? t("오류 기록 10건이 모두 찼습니다. 새 오류가 발생하면 가장 오래된 기록을 교체합니다. 정차 후 USB에 저장하세요.",
-                    "All 10 error slots are full. The next error replaces the oldest one. Save to USB while parked.")
-                : t("차량에 오류 기록이 있습니다. 정차 후 ‘USB 저장’을 누르면 일반 기록과 함께 저장됩니다.",
-                    "Error logs are stored in the car. While parked, tap Save to USB to include them with your logs."));
+        if (pending) incidentNotice.setText(status.incidentNotice());
         unsavedLine.setText(status.unsavedLabel());
         unsavedLine.setTextColor(hasUnsaved ? DanpungColors.AMBER : DanpungColors.TEXT_SOFT);
         if (unsavedTile != null) {
@@ -5069,7 +5098,7 @@ public final class MainActivity extends Activity {
         refreshAutoTabNote();
         navText(DIAG_TAB, status.livepatchNavNote());
         navText(MANAGE_TAB, t("상시 기록 ", "Always record ") + onOff(status.on("log")));
-        navText(ABOUT_TAB, status.buildLabel());
+        update.render();
         renderScenario();
     }
 

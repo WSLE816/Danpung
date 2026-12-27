@@ -243,15 +243,8 @@ impl<'a, 's> WalkState<'a, 's> {
                 self.charge(self.at.saturating_sub(start))?;
                 self.remember(start)
             }
-            0xa0..=0xc0 => {
-                let idx = usize::from(tag.wrapping_sub(0xa0));
-                let span_len = self.remembered_span_len(idx)?;
-                self.charge(span_len)
-            }
-            0xc1..=0xc4 => {
-                let width = usize::from(tag.wrapping_sub(0xc0));
-                let raw = read_le_unsigned(self.buf, &mut self.at, width)?;
-                let idx = usize::try_from(raw).map_err(|_| OpackError::InvalidBackRef)?;
+            0xa0..=0xc4 => {
+                let idx = back_reference(self.buf, &mut self.at, tag)?;
                 let span_len = self.remembered_span_len(idx)?;
                 self.charge(span_len)
             }
@@ -298,8 +291,22 @@ impl<'a, 's> WalkState<'a, 's> {
     }
 }
 
+/// Read the index after an OPACK back-reference tag. The caller resolves it
+/// against the leaf table of the current document only.
+pub fn back_reference(buf: &[u8], at: &mut usize, tag: u8) -> Result<usize, OpackError> {
+    match tag {
+        0xa0..=0xc0 => Ok(usize::from(tag.wrapping_sub(0xa0))),
+        0xc1..=0xc4 => {
+            let width = usize::from(tag.wrapping_sub(0xc0));
+            usize::try_from(read_le_unsigned(buf, at, width)?)
+                .map_err(|_| OpackError::InvalidBackRef)
+        }
+        _ => Err(OpackError::InvalidTag(tag)),
+    }
+}
+
 /// 기억 가능한 리프(`0x05, 0x06, 0x30..=0x33, 0x35, 0x36, 0x40..=0x64, 0x70..=0x94`)를 `start`에서 즉시 판독한다.
-fn decode_leaf_at(buf: &[u8], start: usize) -> Result<(OpackValue<'_>, usize), OpackError> {
+pub fn decode_leaf_at(buf: &[u8], start: usize) -> Result<(OpackValue<'_>, usize), OpackError> {
     let mut at = start;
     let tag = *buf.get(at).ok_or(OpackError::UnexpectedEof)?;
     at = at.checked_add(1).ok_or(OpackError::UnexpectedEof)?;
@@ -498,17 +505,9 @@ impl<'a, 's> OpackDocRef<'a, 's> {
             0x05 | 0x06 | 0x30..=0x33 | 0x35 | 0x36 | 0x40..=0x64 | 0x70..=0x94 => {
                 decode_leaf_at(self.buf, start)
             }
-            0xa0..=0xc0 => {
-                let idx = usize::from(tag.wrapping_sub(0xa0));
-                let target = self.resolve_seen_offset(idx)?;
-                let (val, _) = decode_leaf_at(self.buf, target)?;
-                Ok((val, next))
-            }
-            0xc1..=0xc4 => {
+            0xa0..=0xc4 => {
                 let mut at = next;
-                let width = usize::from(tag.wrapping_sub(0xc0));
-                let idx = usize::try_from(read_le_unsigned(self.buf, &mut at, width)?)
-                    .map_err(|_| OpackError::InvalidBackRef)?;
+                let idx = back_reference(self.buf, &mut at, tag)?;
                 let target = self.resolve_seen_offset(idx)?;
                 let (val, _) = decode_leaf_at(self.buf, target)?;
                 Ok((val, at))
@@ -647,22 +646,9 @@ impl<'a, 's> OpackDocRef<'a, 's> {
                 writer.write_raw(raw)?;
                 Ok(end)
             }
-            0xa0..=0xc0 => {
-                let idx = usize::from(tag.wrapping_sub(0xa0));
-                let target = self.resolve_seen_offset(idx)?;
-                let (_, t_end) = decode_leaf_at(self.buf, target)?;
-                let raw = self
-                    .buf
-                    .get(target..t_end)
-                    .ok_or(OpackError::InvalidBackRef)?;
-                writer.write_raw(raw)?;
-                Ok(next)
-            }
-            0xc1..=0xc4 => {
+            0xa0..=0xc4 => {
                 let mut at = next;
-                let width = usize::from(tag.wrapping_sub(0xc0));
-                let idx = usize::try_from(read_le_unsigned(self.buf, &mut at, width)?)
-                    .map_err(|_| OpackError::InvalidBackRef)?;
+                let idx = back_reference(self.buf, &mut at, tag)?;
                 let target = self.resolve_seen_offset(idx)?;
                 let (_, t_end) = decode_leaf_at(self.buf, target)?;
                 let raw = self

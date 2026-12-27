@@ -30,15 +30,24 @@ LANES_BRIDGE = "Lkr/danpung/dnative/DLanesBridge;"
 LANES_JNI = [(LANES_BRIDGE, method, proto) for method, proto in (
     ("nativeAbiVersion", "()I"), ("nativeEncodeLane", "([BIIII)Z"),
     ("nativeRecolourFrame", "([BIIZ[B)I"), ("nativeAaStepHint", "(III)I"),
-    ("nativeEncodeAaFrame", "([BII[B)Z"), ("nativeEncodeCpFrame", "([BJI)Z"),
+    ("nativeEncodeAaFrame", "([BII[B)Z"), ("nativeEncodeCpFrame", "([B[I[I[I[I)I"),
     ("nativeStockDirections", "([B)I"), ("nativeRenderJunction", "([BI)Z"),
     ("nativeCompareJunction", "(IIIIIIII)I"), ("nativeCpExits", "([I)I"),
     ("nativeCpLane", "([B[I)I"), ("nativeStockState", "(I[BIJ)I"),
+    ("nativeLaneEstimate", "(I[B[IJJ)I"),
+    ("nativeCpJunction", "([I[I)I"), ("nativeTunnelMotion", "([IIIJJ)I"),
+    ("nativeLaneInfo", "([B[B[I)I"),
+    ("nativeLaneData", "(II[B[B)I"),
+    ("nativeCpAngles", "(II[I[I[I)Z"),
+    ("nativeGuidance", "(I[IJJ)I"),
 )]
 JNI_ROWS = {
     "libDLanes.so": LANES_JNI,
-    "libDWireless.so": [("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I")],
-    # HKMC_DiPO(DCarPlayBridge 19행)와 Iap2ServerApp(DIap2Bridge 3행)이 한 표를 공유한다.
+    "libDWireless.so": [
+        ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I"),
+        ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeEvaluate", "(IIII[IJJ)J"),
+    ],
+    # HKMC_DiPO(DCarPlayBridge 23행)와 Iap2ServerApp(DIap2Bridge 3행)이 한 표를 공유한다.
     "libDCarPlay.so": [("Lkr/danpung/dnative/DCarPlayBridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeOpen", "(I)I"), ("nativeSend", "(II[BI)I"),
         ("nativeRecv", "(II[BI)I"), ("nativeClose", "(I)V"), ("nativeBindCarPlayCore", "()I"),
@@ -52,6 +61,10 @@ JNI_ROWS = {
         ("nativeDisplayFlags", "()I"), ("nativeProjectionWidth", "(IIII)I"),
         ("nativePanelEvent", "(II)I"), ("nativeDemoArchive", "(I[B)I"),
         ("nativeClimateLayout", "([BII)I"),
+        ("nativeOpackDecode", "([B)[I"),
+        ("nativeOpackEncode", "([I[B)[B"),
+        ("nativeVehicle", "(IIII[IJJ)I"),
+        ("nativeClimateFrame", "(I[I[BJ)I"),
     )] + [("Lkr/danpung/dnative/DIap2Bridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeBindIap2Session", "()I"), ("nativeUnbindIap2Session", "()V"),
     )],
@@ -78,6 +91,12 @@ JNI_ROWS = {
         ("nativeNavShape", "(I[B)[I"),
         ("nativeControlSession", "([I[II)[I"),
         ("nativeRouteDelta", "(IIIIIIII)I"), ("nativeNearTurn", "(IIIIII)I"),
+        ("nativeControlChanges", "([I[IIIII[I)I"), ("nativeControlRaw", "(II)I"),
+        ("nativeRouteFilter", "([I)I"),
+        ("nativeControlWork", "(IIIIIJJ[II[I)I"), ("nativeControlRefresh", "(IIIIJ[I)I"),
+        ("nativeRouteLane", "([I)I"),
+        ("nativeNavigation", "(I[B)[I"),
+        ("nativeProjection", "(I[I[BJJ)I"),
     )],
 }
 

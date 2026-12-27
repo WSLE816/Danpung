@@ -31,6 +31,8 @@
 | `live`, `unmounted` | 위 두 종류에서 적용 확인된 수와 확인되지 않은 수. 상태 행이 없을 때도 후자에 포함된다. |
 | `out`, `out_chain` | 생성 파일의 검증 결과. 차종 설정은 여러 파일을 한 항목으로 집계하고, 적용 여부도 검사한다. 공동 적용 주체가 있으면 단독 검증과 체인 검증을 구분한다. |
 
+[적용 여부 판정](../../src/d-native/crates/d-core/src/ctl/livepatch/integrity.rs)은 NEMESIS 실행 파일에서 버전을 읽는다. 1.17.4는 패키지별 `status`에서 해당 대상의 상태를 확인한다. [1.18.0](https://github.com/xwtk/hmg_nemesis/blob/v1.18.0/NEMESIS%20Source/native/livepatch.c#L587-L615)은 `entries`의 파일·패치 대상을 대조하며, 업그레이드 전에 쓰던 `status`는 판정에서 제외한다. 등록 목록에서 단풍 대상이 빠졌거나 읽기 어려우면 단독 적용 성공을 표시하지 않는다. 두 버전 모두 마운트 보고, LivePatch 표의 경로와 지문, 실제 생성 파일을 별도로 확인한다.
+
 가령 `mounted=5/13`, `farmed=8/8`이면 적용 확인은 13개, 미확인은 8개다. 손상 여부는 이 숫자만으로 알 수 없다. **진단 → 무결성** 또는 **기록 → USB 저장**을 실행하면 문제가 있는 구성품의 상태와 내용을 따로 확인할 수 있다. 상시 기록은 필요하지 않다.
 
 - [개별 확인](../../src/d-native/crates/d-core/src/ctl/livepatch/integrity/visibility.rs)에서 `same`은 두 경로가 같은 파일을 가리키고, `equal`은 비교한 내용이 같다는 뜻이다. `different`는 크기 또는 내용이 다름을 뜻한다. `unknown`과 `unreadable`은 판단 보류다. 현재 진단 프로세스가 볼 수 있는 파일만 확인하므로 이미 실행된 앱의 코드는 별도로 확인해야 한다.
@@ -49,26 +51,52 @@
 
 ### 설정 확인과 새 기능
 
-- **새 기능**에서 `1.0.2 → 1.0.3` 사이의 변경을 설명한다. [공통 공조, 와이드 분할, 추천 차선과 거리](manager-103.md)의 설정과 실제 연결 결과는 각각 관리 앱과 진단 화면에서 확인할 수 있다.
+- **새 기능**에서 `1.0.3 → 1.0.4` 사이의 변경을 설명한다. [공통 공조, 와이드 분할, 추천 차선과 거리](manager-103.md)의 설정과 실제 연결 결과는 각각 관리 앱과 진단 화면에서 확인할 수 있다.
 - **닫기**는 이번 창만 닫는다. **다시 열지 않기**를 눌러 저장한 경우에만 확인 버전이 바뀐다. 같은 버전·티어의 시험본을 다시 설치할 때에는 **정보**에서 직접 열어 볼 수 있다.
 - AA와 CarPlay의 배치가 바뀌면 적용 전이라는 사실을 탭에 표시한다. 화면에 보이는 편집 내용, 저장한 값, 현재 연결에 적용된 값은 서로 다를 수 있다. 마지막 적용이 확인되기 전에는 새 배치로 바뀌었다고 판단하지 않는다.
 
-[관리 앱 표시와 조작 시험](../../tests/core/ManagerUiContractTest.java) · [분리 작업 시험](../../tests/core/test_storage_export.py) · [적용 보고와 실제 파일 대조](../../tests/core/test_native_integrity.py) · [관리 앱 명령 전달 시험](../../tests/core/ManagerBridgeTest.java)
+### 앱 업데이트 화면
+
+**정보 → 업데이트**는 [AppUpdate](../../toolchain/manager/app/src/kr/danpung/manager/AppUpdate.java)가 맡는다. 확인, 받기, 설치 요청을 별도 Bridge와 작업 스레드에서 하나씩 실행한다.
+
+- 앱이 화면에 나온 뒤 처음 읽은 `ui-state`가 정상이고 24시간이 지났으면 최신 정식판의 태그만 조용히 읽는다. 상주 서비스, 알람, 부팅 수신기는 없다. 그 밖의 통신은 모두 버튼을 눌러야 시작한다.
+- 시험판(`build_tier=fast-test`)이 설치되어 있고 같은 번호의 정식판이 목록에 있으면 최신이거나 설치된 버전이라고 하지 않고, 정식판은 USB로 설치하라고 적는다. 앱은 같은 번호를 다시 설치하지 않는다.
+- 누른 작업마다 `ui-state`를 새로 읽는다. `net_modem=1`이 아니면 내장 모뎀을 쓰지 않는다. 켜져 있던 옵션은 새로 요청하기 전과 받는 동안에도 10초마다 다시 읽는다. 꺼졌거나 읽지 못하면 모뎀으로는 나머지를 받지 않고, 받은 데까지 남겨 다음에 이어 받는다. 옵션이 꺼진 때와 읽지 못한 때는 문장을 구분한다. [AppNetwork](../../toolchain/manager/app/src/kr/danpung/manager/AppNetwork.java)가 활성 연결을, [UpdateNetwork](../../toolchain/manager/app/src/kr/danpung/manager/UpdateNetwork.java)가 실제 경로와 장치를 확인한다.
+- 앱에서 설치하려면 `compat_tier=verified`와 NEMESIS 1.17.4 이상이 필요하다. NEMESIS만 올리면 설치할 수 있는 버전은 미리 받을 수 있고, 잃는 설정을 받기 전에도 보여 준다.
+- 설치된 버전보다 낮은 버전은 누를 때만 고를 수 있고 새 버전으로 알리지 않는다. 업데이트 기능이 있는 1.0.4부터의 정식판은 모두 열고 `설정은 유지하고, 이 버전이 모르는 것은 기본값이 됩니다`라고 적는다. 그보다 낮은 버전은 [대조한 네 버전](../../toolchain/manager/app/src/kr/danpung/manager/UpdateOffer.java)만 열고 잃는 것을 버전마다 적는다. 나머지는 이유를 적고 막는다. 첫 목록에는 이전 버전을 세 개까지 보이고 나머지는 **이전 버전 더 보기**에 넣는다. 더 보이면 800x480에서 목록이 창보다 길어진다.
+- 1.0.4부터 표 없이 여는 근거는 [`test_update_path.py`](../../tests/core/test_update_path.py)다. 그 소스의 DCore를 이전 버전으로 놓고, 더 새 버전이 모르는 키와 값, 새 형식의 안내 필터와 공조 배치를 남긴 상태에서 `preun`, `pre`, `post`를 실행하고, 다시 시작한 뒤의 두 서비스를 띄워 본 다음 다시 올린다. 읽을 수 있는 설정이 바뀌거나 후크와 서비스 시작이 실패하면 시험이 실패하므로, 정식판마다 이 시험을 통과해야 한다. 새 버전이 파일의 형식을 바꿀 때는 버전 번호도 바꿔야 이전 버전이 잘못 읽지 않는다.
+- API 조회 제한(IP마다 시간당 60회)에 걸리면 피드에서 태그를 읽는다. 피드는 시험판과 공개를 중단한 버전을 구분하지 않는다. 새 버전은 GitHub가 최신 정식판으로 알린 하나만 고르고, 설치된 버전보다 높고 최신보다 낮은 버전은 보이지 않는다. 이전 버전은 1.0.4부터 모두 보이되, 확인하지 못했다는 사실을 받기 창과 설치 창에 적는다. GitHub가 최신이라고 알린 버전은 확인된 것이므로 적지 않는다. 받을 때 `SHA256SUMS`가 없으면 `missing`, 시험본이면 [UpdatePackage](../../toolchain/manager/app/src/kr/danpung/manager/UpdatePackage.java)가 `package`로 막는다. 공개를 중단한 정식판을 Pre-release로만 바꾸면 이 경로에서 걸러지지 않으므로 그 릴리스의 `SHA256SUMS`도 지운다.
+- 받아 둔 파일은 그 버전의 공개를 중단한 뒤에도 고를 수 있다. 1.0.4 이후의 이전 버전은 **업데이트**를 누를 때 읽은 목록과 대조한다. API 목록에 없으면 공개를 중단했을 수 있다고, 피드로만 읽었거나 목록을 읽지 못했으면 확인하지 못했다고 설치 창에 적는다. API 목록은 최근 30개까지라 막지는 않는다. 이 말은 이전 버전이라는 줄을 대신하므로 800x480에서 P단 안내가 창 밖으로 밀리지 않는다.
+- `reboot_pending=1`이면 카드에 다시 시작해야 한다고 계속 적는다. 파일은 받을 수 있지만 설치는 묻지 않는다.
+- 진행 창을 숨기거나 앱을 나가도 작업은 이어진다. 그때는 끝나도 창을 열지 않고 결과를 카드에 적는다. 앱을 나간 동안 나온 결과는 돌아와서 한 번 보인 다음에 지운다. 확인을 취소하면 차량 상태의 답을 기다리지 않고 바로 멈춘다.
+- 저장하지 않은 기록이 있으면 설치 창에 `segments`와 `incidents`의 수를 적고 **USB에 저장** 버튼을 함께 보여 준다. 이 버튼은 설치하지 않고 **기록** 탭에서 `collect`를 시작한다. 수는 화면이 갖고 있던 상태가 아니라 **업데이트**를 누른 때와 받기를 마친 때 새로 읽은 상태로 센다. 창을 띄워 둔 동안 기록이 생기거나 수가 달라졌으면 설치를 요청하지 않고 새 수를 적어 다시 묻는다. 1.0.4-r1보다 낮은 버전은 설치할 때 기록을 비우지 않는다. 그 버전들은 오류 기록을 앞의 10건까지만 읽고 1.0.0-r4는 하나도 읽지 않으므로, 읽지 못할 기록이 있을 때만 이전 버전이라는 줄에 그 사실을 함께 적고 같은 버튼을 보여 준다. 줄을 늘리면 800x480에서 P단 안내가 창 밖으로 밀린다.
+- 설치할 때 받은 ZIP을 다시 확인하고 안쪽 패키지를 `files/update/danpung.zip`에 놓은 뒤 DCore에 `update <패키지 버전> <SHA-256>`을 보낸다. 답을 받으면 이 파일을 지운다. 답이 없으면 실패로 단정하지 않고 NEMESIS Manager에서 확인하도록 안내한다.
+- 설치가 시작되면 NEMESIS가 앱을 먼저 지운다. 대기열에 넣은 뒤 5분이 지나도 앱이 살아 있으면 다시 시작한다는 안내를 거두고 NEMESIS Manager를 확인하도록 적는다. 그 사이 목록을 다시 확인하거나 파일을 받아도 카드의 P단 대기 안내와 처음 맡긴 시각은 유지한다. 미저장 기록의 수가 바뀌어 설치를 다시 묻거나 준비 단계에서 멈춰도 같다. 새 설치 명령을 보낸 뒤에도 DCore가 대기열을 사용 중이라고 답하면(`queue`) 기존 타이머를 유지한다. 다른 결과를 받으면 기존 타이머를 취소하고 새로 대기열에 들어간 설치에만 5분을 다시 센다.
+- 받기 전에 설치까지 필요한 공간이 있는지 확인하고, DCore에 넘기기 전에 실제 패키지 크기로 다시 확인한다. 기준은 [DCore의 `space`](#14-받아-둔-업데이트의-설치-요청-update)와 같다. `/oem_data`로 옮기지 못한 차량인지는 DCore만 알 수 있어, 그때 더 필요한 공간은 설치를 요청할 때 확인한다. 모자라면 받다 만 다른 파일과 받아 둔 낮은 버전부터 지운다. 설치할 파일은 남긴다. 다 지워도 모자라면 아무것도 지우지 않고 알린다.
+- DCore가 거절한 이유는 아래 표의 낱말에 맞춰 카드에 문장으로 적는다. `missing`과 `damaged`는 사용자가 할 일이 같아 같은 문장을 쓴다. 낱말이 없는 거절은 `설치를 요청하지 못했습니다`로 적는다.
+- 자동 확인, 누른 확인, 받기, 설치 요청이 끝날 때마다 결과 번호 한 줄을 앱의 `files/update.check`, `update.get`, `update.install`에 남긴다. 확인할 때가 됐는데 쓸 수 있는 연결이 없어 요청을 보내지 않은 때도 남긴다. 화면의 말은 바뀌지 않는다. [번호와 형식](#update-results)
+- SHA-256 비교는 GitHub에 올린 파일과 같은지를 확인하며 만든 사람을 증명하지 않는다.
+- 앱 권한은 `INTERNET`과 `ACCESS_NETWORK_STATE`뿐이다. USB를 읽는 권한이 없어 USB 설치는 NEMESIS Manager가 맡는다.
+
+[업데이트 부품 시험](../../tests/core/test_manager_update.py) · [앱 버튼부터 NEMESIS 대기열까지의 시험](../../tests/core/test_update_path.py) · [관리 앱 표시와 조작 시험](../../tests/core/ManagerUiContractTest.java) · [분리 작업 시험](../../tests/core/test_storage_export.py) · [적용 보고와 실제 파일 대조](../../tests/core/test_native_integrity.py) · [관리 앱 명령 전달 시험](../../tests/core/ManagerBridgeTest.java)
 
 ## 1.0.3-r4 관리 앱
 
 [관리 앱 `1.0.3-r4`, `versionCode=80`](../../toolchain/manager/app/src/kr/danpung/manager/About.java)은 [일곱 메뉴](../USER_GUIDE_KO.md#메뉴-찾기)를 사용합니다. 상단의 정식판·시험판은 설치 등급이고 일반 모드·개발 모드는 앱 설정입니다. `BUILD_RECEIPT.json`의 `build_tier`로 설치 등급을 확인할 수 있습니다.
 
 - [새 기능 창](../../toolchain/manager/app/src/kr/danpung/manager/WhatsNew.java)은 앱 전용 `releases.xml`의 확인 버전과 APK의 버전 이름·코드를 비교한다. **다시 열지 않기**로 저장한 경우에만 같은 빌드에서 자동 표시를 멈춘다. **닫기**는 저장하지 않는다. 빌드를 내려도 확인 기록을 되돌리지 않는다.
-- **1.0.2 → 1.0.3** 변경 사항을 안내합니다. [공통 설정과 백업](manager-103.md), [새 음악·집중 모드](audio-focus-resume-103.md), [차량 데모](carplay-vehicle-demo.md)를 확인하세요. 직전 시험판 번호에 따라 일부 항목을 빼지 않습니다. **정보 → 새 기능 다시 보기**에서 같은 내용을 확인할 수 있습니다.
+- **1.0.3 → 1.0.4** 변경 사항을 안내합니다. [업데이트](../USER_GUIDE_KO.md#app-update), [CarPlay 음악 음량](carplay-music-panel.md), [추천 차선](../USER_GUIDE_KO.md#계기판-차선)을 확인하세요. 직전 시험판 번호에 따라 일부 항목을 빼지 않습니다. **정보 → 새 기능 다시 보기**에서 같은 내용을 확인할 수 있습니다.
 - [안내 예시](../../toolchain/manager/app/src/kr/danpung/manager/GuidancePreview.java)는 고정된 주행 상황에 실제 설정을 적용한다. 공통 설정, AA 차선과 새 기능 창은 확인된 설정을 따른다. [필터 상세 화면](../../toolchain/manager/app/src/kr/danpung/manager/RouteEditor.java)은 선택한 규칙이나 편집 중 검사를 통과한 값을 보여 준다. 적용 중인 파일과 속성이 일치해야 DCore가 `nav_preview`의 수치 13개를 전달한다. 이름이나 경로는 이 필드에 넣지 않는다.
+- 설정 백업 전체와 길안내 필터의 편집·저장·적용은 DCore의 [주차 확인](../../src/d-native/crates/d-core/src/startup.rs)을 통과해야 한다. 등록되지 않은 조합(`compat_tier=compat`)은 전원 신호를 읽지 않아 이 확인이 항상 거부된다. 등록 차종이라도 소프트웨어 버전이 다르면 여기에 든다. 필터 목록을 보거나 필터를 끄는 것은 된다. 관리 앱은 거부 코드가 `park`이고 `compat_tier=compat`일 때만 등록되지 않은 차량 또는 소프트웨어 버전이라고 알린다. 등록 조합도 시동 직후에는 전원 값이 없을 수 있어 다시 시도하라는 안내를 유지한다.
 - [화면 전환](../../toolchain/manager/app/src/kr/danpung/manager/MainActivity.java)은 Android의 `Configuration.uiMode`에서 야간 모드 비트만 읽는다. 주간은 밝게, 야간은 어둡게 표시한다. 처음 상태가 미정이면 기존 어두운 화면으로 열고, 사용 도중 미정으로 바뀌면 기존 색을 유지한다. 화면을 다시 그릴 때 편집 초안과 보고 있던 예시를 복원한다. AA와 CarPlay 지도 테마 설정과는 별개다.
+- 앱이 여는 창은 모두 [DanpungWindow](../../toolchain/manager/app/src/kr/danpung/manager/DanpungWindow.java)를 거친다. 배경, 제목, 본문, 목록, 버튼을 [DanpungColors](../../toolchain/manager/app/src/kr/danpung/manager/DanpungColors.java)로 칠하고 테마의 글자색에 맡기지 않는다. 제조사가 Holo 창 본문의 글자색을 연한 회색으로 바꿔 둔 펌웨어가 있어, 맡겨 두면 주간의 밝은 창에서 읽기 어렵다. 버튼이나 판이 없는 창에서는 있는 것만 칠한다. 창이 떠 있는 동안 주야간이 바뀌면 새 색으로 다시 칠한다. 배경을 칠할 수 없는 창은 글자도 연 때의 색으로 둔다. 목록을 스크롤해 새로 보이는 행도 그 창의 배경에 맞춘 글자색을 유지한다. 새 기능, Wi-Fi 안내와 길안내 필터처럼 내용을 앱이 직접 만든 창은 그 화면이 새로 연다. 필터에서 답을 기다리는 창, 오류를 알리는 창, USB 목록은 이전 색으로 읽을 수 있게 남고 다음 화면부터 새 색으로 연다.
+- 주간의 글자색은 꺼진 버튼과 작은 설명까지 실제로 놓이는 모든 배경에서 명암비가 4.5:1 이상이고, 창의 본문은 7:1 이상이다. [관리 앱 표시와 조작 시험](../../tests/core/ManagerUiContractTest.java)이 화면을 차례로 지나며 실제 뷰와 색으로 잰다. 차량 화면의 밝기와 반사는 재지 않는다.
 - **공통 설정 → 안내 보정 (알고리즘 기반)**에서 AA·CarPlay 도착 및 터널 설정을 고른다. [길안내 필터 편집기](../../toolchain/manager/app/src/kr/danpung/manager/RouteEditor.java)의 프리셋은 AA에만 적용한다. **계기판·HUD 차선 안내**와 **회전교차로 진행 방향**은 Android Auto 메뉴에 있다.
 - [설정 사전](settings-reference.md#101-r7의-안내-보정)에서 정식 설치와 기본값 복원, 업데이트 시 적용 범위를 확인한다.
 
 ## 자동 오류 기록
 
-[오류 기록과 USB 저장](incident-logs.md)에서 감지 조건, 메모리 한도, 오래된 기록 교체 순서와 ZIP 구조를 확인할 수 있다. 일반 기록을 꺼도 상태 감시기가 최근 1분의 진단 신호를 기억한다. 오류를 감지하면 최대 10건을 차량에 남기고 미저장 건이 있을 때 AA·CarPlay를 시작하면 정차 후 USB 저장을 안내한다.
+[오류 기록과 USB 저장](incident-logs.md)에서 감지 조건, 메모리 한도, 오래된 기록 교체 순서와 ZIP 구조를 확인할 수 있다. 일반 기록을 꺼도 상태 감시기가 최근 1분의 진단 신호를 기억한다. 오류를 감지하면 최대 20건을 차량에 남긴다. 저장하지 않은 기록이 20건 모두 찬 뒤 AA·CarPlay를 시작하면 정차 후 USB 저장을 안내한다. 1.0.3-r4까지는 최대 10건이었고 한 건만 있어도 안내했다. `ui-state`의 `incidents`는 1건부터 20건까지의 전체 건수이고 `incident_links`는 그중 AA 연결이 끊긴 기록의 건수다. 0이면 줄을 생략한다.
 
 <a id="100-r4-개발판의-표시-언어와-wi-fi-안내"></a>
 
@@ -158,6 +186,7 @@ flowchart LR
 |---|---|---|---|
 | `bridge` (주 브리지) | `ui-state`, `set`, `defaults`, `start`, `stop`, `collect`, `job-status`, `job-read`, `diag *`, `livepatch-*`, `erase-unsaved`, `pattern *`, `scenario-arm`, `dev-*`, `cc-layout`, `cpcc-layout`, `cc-preset-save`, `cpcc-preset-save`, `cc-preset-clear`, `cpcc-preset-clear`, `cp-theme-retry` | 한 번에 1건만 실행합니다. 실행 중 들어온 요청은 중복을 제거한 FIFO 대기열(`queue`)에 넣고, 완료 시 `StatusModel.nextCall()`로 이어 실행합니다. 실행 중에는 일반 액션 버튼을 비활성화합니다. | 읽기 전용 조회(`ui-state`, `job-status`, `job-read`, `diag`, `livepatch-status`)는 잠금 없음. 쓰기/상태 변경 작업은 디렉터리 잠금 획득 |
 | `markBridge` (증상·시나리오 전용) | `mark <1-5> [age_s]`, `scenario <n> <step> <result> [age_s]` | USB 저장이나 `ui-state` 조회가 진행 중이어도 대기하지 않고 즉시 실행됩니다. 동일 증상 연타는 `marks` 맵에서 1건으로 병합하며, 앞선 마크가 전송 중일 때 대기한 버튼은 누른 시각(`SystemClock.elapsedRealtime()`)과의 차이(`StatusModel.markAge()`, `0..9999`초)를 함께 전달해 타임스탬프 정확도를 보전합니다. | **잠금 없음** (`marks.txt` 한 줄 append 및 `toolbox log` 기록만 수행) |
+| `AppUpdate`의 브리지 (업데이트 전용) | `ui-state`, `update <패키지 버전> <SHA-256>` | 업데이트의 작업 스레드에서 한 번에 하나씩 실행합니다. 다른 버튼을 막지 않습니다. 단풍의 다른 작업과 겹치면 DCore가 `busy`로 거절합니다. | `ui-state`는 잠금 없음. `update`는 답할 때까지 획득 |
 | `stopBridge` (패턴 중단 전용) | `pattern-stop` | 주차 상태 계기판 패턴 시험 도중 사용자가 중단을 누르면 `job-status` 폴링이나 다른 설정 호출을 기다리지 않고 즉시 `pattern.sh` 자식 프로세스(`job.child`)에 `SIGTERM`을 전달합니다. `SIGTERM`을 받은 `pattern.sh`의 `finish()` 트랩이 계기판 프레임을 순정 상태로 복구합니다. | **잠금 없음** (`job.child` PID 소유권 검증 후 `kill -TERM`) |
 
 > **Gen5W KitKat `onBackPressed()` 특수 대응:** 기준 V039 펌웨어의 순정 `Activity.finish()` 경로는 `android.permission.GET_TASKS` 권한을 요구하며, 일반 앱인 `DanpungManager`가 기본 뒤로 가기로 `finish()`를 타면 예외로 종료됩니다. 따라서 `MainActivity.onBackPressed()`는 `relaunchResetTab = true`만 설정하고 `moveTaskToBack(true)`로 앱을 백그라운드로 보냅니다. 이후 사용자가 다시 아이콘으로 진입하면 첫 유효 `ui-state` 응답 시 기록·작업이 진행 중이 아닐 때 기본 탭(**기록**)으로 복귀하고, 후방 카메라·통화·프로젝션 화면이 잠시 덮었다가 돌아온 경우에는 기존 탭을 유지합니다.
@@ -185,6 +214,96 @@ flowchart LR
    - **공통 설정**과 **Android Auto** 탭에서는 고정 거리, 공통 공조, DPI, 버퍼의 현재 적용값을 단풍색 테두리로 표시해 선택 상태를 즉시 식별할 수 있습니다.
    - 공통 공조를 켠 상태에서 [AA·CarPlay 공조 요소 편집](climate-103.md#공조-요소-편집과-내-프리셋)에서 내 프리셋(`1..3`)을 불러온 뒤 적용하면 다음 연결부터 반영됩니다. 비어 있는 슬롯의 저장과 기존 슬롯의 덮어쓰기를 구분해 안내하며, 편집 중인 초안이 있을 때만 적용·되돌리기 버튼을 활성화합니다.
    - `0.9.6-r4`(`versionCode=24`)에서는 KitKat API 19 `StateListDrawable → LayerDrawable.mutate()` NPE를 `LayerDrawable` 완전 제거 및 6개 커스텀 `Drawable` `ConstantState` 구현으로 원천 차단하고, 전체화면·우상단 닫기 버튼, 2상태(`탐지됨`/`미탐지`) 공조 사양 표시, 그리고 `ClimateLayoutSpec.powerNotFirst()` 기반의 AA 공조 전원 첫 칸 이동 미리보기(`ccPowerFirst` 버튼·`ccLeftWarnLine` 경고)를 제공합니다. [MainActivity.java](../../toolchain/manager/app/src/kr/danpung/manager/MainActivity.java) · [ClimateLayoutSpec.java](../../toolchain/manager/app/src/kr/danpung/manager/ClimateLayoutSpec.java)
+
+### 1.4 받아 둔 업데이트의 설치 요청 (`update`)
+
+앱이 내려받은 단풍 패키지를 NEMESIS 설치 대기열에 넣는 동작입니다. 앱은 `update <패키지 버전> <SHA-256>`만 보냅니다. 파일 위치는 `/data/data/kr.danpung.manager/files/update/danpung.zip`으로 정해져 있습니다. [DCore의 update.rs](../../src/d-native/crates/d-core/src/ctl/update.rs)가 처리합니다.
+
+앱은 자기 폴더의 파일을 언제든 바꿀 수 있습니다. 그래서 DCore는 루트만 읽을 수 있는 사본(`danpung-log/run/update.zip`, 0600)을 만들면서 지문을 계산하고, 그 사본만 검사해 NEMESIS에 넘깁니다. NEMESIS 1.17.4의 `queue add`는 끝나기 전에 파일을 `/data/nemesis/queue-zips`로 복사합니다. 따라서 DCore의 사본은 결과와 관계없이 바로 지웁니다. 지우기 전에 전원이 끊기면 다음 부팅에서 [기록 서비스](../../src/d-native/crates/d-core/src/supervisor/mod.rs)가 시작할 때 지웁니다.
+
+성공하면 `update=queued`와 `seq=<작업 번호>`를 답하고 0으로 끝납니다. 거절하면 `update_error=<낱말>`을 답하고 1로 끝납니다. 아래 순서로 확인하며 처음 걸린 조건을 답합니다.
+
+| 낱말 | 거절하는 조건 |
+|---|---|
+| `compat` | 확인된 차종과 펌웨어가 아님 |
+| `busy` | 단풍의 다른 작업이나 같은 요청이 실행 중 |
+| `nemesis` | NEMESIS가 1.17.4보다 이전. `/system/xbin/nemesis version`의 답으로 확인 |
+| `queue` | NEMESIS에 대기 중이거나 실행 중인 작업이 있음. 대기열을 거치지 않은 설치·제거·초기화·업데이트도 `/data/nemesis/queue/job.lock`의 잠금으로 확인하며, 잠금 파일을 읽지 못한 때도 같음 |
+| `restart` | 설치 후 다시 시작하지 않았거나, 다른 패키지가 재시작을 요청했거나, 재시작 여부를 알 수 없음 |
+| `settings` | `settings.txn`, `settings.restore`, `nav.rollback` 가운데 하나가 남아 있음. 이전 버전으로 바꾸기 전에 설정을 보관하지 못한 때도 같음 |
+| `park` | P단과 속도 0을 확인하지 못함. 안전 모드에서는 이를 알리는 앱이 돌지 않아 항상 이 답이며, 앱이 안전 모드를 이유로 적는다 |
+| `missing` | 파일이 없거나 비었거나 16 MiB를 넘음. 링크, 다른 이름이 있는 파일, 일반 파일이 아닌 것도 받지 않음 |
+| `space` | `/data`의 여유가 패키지 크기의 네 배에 73 MiB를 더한 값보다 적음. DCore의 사본과 NEMESIS가 요구하는 세 배를 쓴 뒤에도 기록할 공간을 남김. NEMESIS가 `livepatch/out`을 `/oem_data`로 옮기지 못한 차량에서는 113 MiB를 더함. NEMESIS는 이때 `/data`에 100 MiB와 패치할 파일의 크기를 요구하는데 이전 버전을 내린 다음에야 확인하기 때문 |
+| `damaged` | 사본의 SHA-256이 요청과 다름 |
+| `depends` | 이 패키지가 요구하는 다른 패키지(지금은 `usb-handler`)가 없거나 버전이 낮음. `nemesis pkg-info`는 이때도 `compat=full`로 답하므로 `dep-missing`과 `dep-version` 줄로 확인 |
+| `package` | `nemesis pkg-info`로 읽은 ID나 버전이 요청과 다르거나, 패키지가 잠겼거나, 이 차량과 맞지 않음. 이 패키지에 의존하거나 충돌하는 다른 패키지가 있다고 답한 때도 같음 |
+| `refused` | NEMESIS가 대기열에 넣지 않음 |
+
+패키지를 확인한 다음 `queue`, `restart`, `park` 조건을 한 번 더 확인하고 대기열에 넣습니다. 위험을 감수하는 `--accept-risk`는 쓰지 않습니다. `queue add`가 45초 안에 답하지 않으면 대기열을 다시 읽어 작업이 들어갔는지 확인합니다. 복사하다 멈춰 내용 없는 작업만 새로 남았으면 `queue delete`로 그 작업과 복사하던 파일을 지웁니다. 루트 권한이 없거나 부팅이 끝나지 않은 때는 다른 동작과 같은 거부 문장을 답합니다.
+
+설치된 버전보다 이전 버전을 넣을 때는 `settings.conf`를 `danpung-control/settings.txn.tmp.kept`에 한 벌 남깁니다. 이전 버전이 모르는 설정을 지우고 모르는 값을 기본값으로 바꾸기 때문입니다. 읽지 못하는 새 형식의 안내 필터와 공조 배치 파일은 지우지 않으므로 다시 올리면 그대로 쓰입니다. 관리 앱을 지워도 남으며, 1.0.0-r4 이후의 단풍을 제거하면 함께 지워집니다. 자동으로 되돌리지는 않습니다.
+
+설치가 끝나면 [설치 훅](../../src/d-native/crates/d-core/src/hooks/mod.rs)이 이전 버전의 일반 기록과 오류 기록을 비웁니다. 앱, USB, NEMESIS Manager 가운데 무엇으로 설치해도 같은 훅을 지납니다. `pre`는 `d.build`가 있으면 이미 설치된 단풍을 바꾸는 설치로 보고 `hooks.last`에 `update=1`을 적습니다. `post`가 성공하고 바로 앞의 줄이 그 `pre`의 성공일 때만 **미저장 삭제**와 같은 [`erase()`](../../src/d-native/crates/d-core/src/ctl/actions.rs)를 실행합니다.
+
+- 처음 설치했거나 `pre`, 패치, `post` 가운데 하나라도 실패하면 기록을 그대로 둡니다. NEMESIS 1.17.4는 실패한 업데이트를 되돌릴 때 보관한 폴더(`apps/.danpung.old`)에서 이전 버전의 `pre`와 `post`를 다시 실행합니다. 그 폴더에서 실행한 `pre`는 `update=0`으로 적어 구분합니다.
+- 기록기가 아직 실행 중이면 먼저 멈춥니다. NEMESIS가 훅 다음에 새 버전의 서비스를 시작하므로 **Later**를 눌러 재시작을 미뤄도 상시 기록과 오류 기록은 바로 이어집니다.
+- 직접 시작한 기록은 이전 버전의 `preun`과 새 버전의 `post`가 표식 `session`을 되돌려 놓아 이어집니다. 1.0.4-r0까지의 `preun`은 이 표식을 지웠으므로 그 버전에서 올린 직후에는 직접 시작한 기록이 꺼져 있습니다.
+- USB 저장이 진행 중이면 비우지 않습니다. 저장이 성공하면 그 작업이 저장한 기록을 직접 지웁니다.
+- 설정, `hooks.last`, NEMESIS의 설치 기록과 `queue-zips`의 패키지는 지우지 않습니다. 비우지 못해도 설치는 성공으로 끝납니다. 결과는 [`update.erase`](#update-results)에 남습니다.
+- 설치한 뒤 다시 시작하기 전까지는 앱이 이전 버전으로 실행됩니다. 그동안 생긴 오류 기록에는 `reboot_pending=1`과 `boot_build`가 남습니다.
+
+[훅 시험](../../src/d-native/crates/d-core/src/hooks/update_tests.rs)은 처음 설치, 업데이트, 같은 버전의 재설치, 되돌리기, `post` 실패, USB 저장 중, 기록기 실행 중을 NEMESIS와 같은 순서로 실행합니다. [저장 시험](../../tests/core/test_storage_export.py)은 업데이트한 뒤와 차량을 다시 시작한 뒤에 실제 기록기와 오류 기록기가 다시 기록하는지 확인합니다.
+
+<a id="update-results"></a>
+
+#### 저장하는 로그에 남는 결과 번호
+
+USB에 저장한 `sysinfo.txt`에는 업데이트의 마지막 결과가 다섯 줄로 나옵니다. 각 줄은 `이름=v=1 at=<초> by=<누가> rc=<번호>`입니다. `at`은 차량 시계의 1970년부터 센 초이고, `by`는 자동이면 `0`, 버튼이면 `1`입니다. 결과가 없으면 `none`, 정해진 형식이 아니면 `invalid`입니다. DCore는 숫자 세 개가 정해진 범위에 있을 때만 옮기므로 네트워크 이름이나 다른 글은 저장본에 들어가지 않습니다.
+
+| 이름 | 쓰는 곳 | 내용 |
+|---|---|---|
+| `update.check` | 앱 | 마지막 확인. 자동 확인도 포함 |
+| `update.get` | 앱 | 마지막 받기 |
+| `update.install` | 앱 | 마지막 설치 요청에서 앱이 본 결과 |
+| `update.request` | DCore | 마지막 설치 요청에 DCore가 한 답 |
+| `update.erase` | DCore의 `post` 훅 | 업데이트한 뒤 이전 기록을 비운 결과 |
+
+앱이 쓰는 번호입니다. 이미 저장된 로그도 같은 번호로 읽으므로 순서를 바꾸지 않고 뒤에만 더합니다.
+
+| 번호 | 뜻 |
+|---|---|
+| 0 · 1 · 2 | 최신임 · 새 버전 있음 · 최신인지 확인하지 못함 |
+| **3 · 4 · 5** | **쓸 수 있는 연결이 없어 보내지 않음.** 차례로 연결이 없음 · 내장 모뎀뿐인데 옵션이 꺼짐 · 내장 모뎀뿐인데 옵션을 읽지 못함 |
+| 6 · 7 · 8 · 9 | 차량 시각이 틀림 · 연결 거절 · 응답 없음 · 연결 끊김 |
+| 10 · 11 · 12 | 인증서 확인 실패 · 다른 주소로 넘김 · GitHub 조회 제한 |
+| 13 · 14 · 15 | 파일 없음 · 이어 받을 위치가 틀림 · 그 밖의 HTTP 응답 |
+| 16 | 취소 |
+| 17 · 18 · 19 · 20 · 21 | 내용을 읽지 못함 · 너무 큼 · 손상됨 · 단풍 설치 파일이 아님 · GitHub의 지문과 다름 |
+| 22 · 23 · 24 | 공간 부족 · 쓰기 실패 · 차량 상태를 읽지 못함 |
+| 25 | 받기를 마침. `update.install`에서는 기록의 수가 달라져 다시 물음 |
+| 26 · 27 · 28 | 대기열에 넣음 · 답이 없음 · 5분이 지나도 설치되지 않음 |
+| 29 · 30 · 31 · 32 | 등록되지 않은 차량 · NEMESIS가 낮음 · 이미 설치된 버전 · 확인하지 않은 이전 버전 |
+| 98 · 99 | DCore가 거절함(이유는 `update.request`) · 여기 없는 이유 |
+
+- `update.request`는 `0` 대기열에 넣음, `1` `compat`, `2` `busy`, `3` `nemesis`, `4` `settings`, `5` `park`, `6` `missing`, `7` `damaged`, `8` `space`, `9` `package`, `10` `depends`, `11` `queue`, `12` `restart`, `13` `refused`, `99` 그 밖의 이유입니다. 낱말은 [위의 표](#14-받아-둔-업데이트의-설치-요청-update)와 같습니다.
+- `update.erase`는 `0` 비움, `1` 잠금을 얻지 못함(보통 USB 저장 중), `2` USB 저장 중, `3` 기록기를 멈추지 못함, `4` 비우지 못했거나 일부만 비움입니다.
+
+NEMESIS가 앱을 바꾸면 앱의 자료도 지워져 앱이 쓴 세 줄은 `none`이 됩니다. 업데이트가 실패해 이전 버전을 다시 설치한 때도 같으므로 **`none`은 성공했다는 뜻이 아닙니다.** `danpung-control`에 있는 `update.request`와 `update.erase`는 남고, 단풍을 제거하면 지웁니다. 1.0.4-r1에서 올린 직후에는 `update.request`가 `none`입니다.
+
+설치가 성공했는지는 `build`의 버전과 `update.erase`의 시각으로 봅니다.
+
+- 실패한 업데이트는 기록을 비우지 않으므로 `update.erase`는 앞선 업데이트의 시각 그대로입니다. 앱에서 요청한 설치라면 `update.erase`의 `at`이 `update.request`의 `at`보다 나중이어야 성공입니다. `rc`는 비운 결과일 뿐이라 0이 아니어도 설치는 성공입니다.
+- `hooks.last`로는 구분하지 못합니다. 이전 버전으로 되돌린 설치도 성공한 설치와 같은 줄을 남깁니다.
+- 1.0.4-r1과 그 이전 버전은 `update.erase`를 쓰지 않습니다. 그 버전으로 내렸다면 `build`로 봅니다.
+
+여기 적은 내용은 PC 시험으로 확인했습니다. [번호와 저장본 시험](../../tests/core/test_storage_export.py) · [거절 번호 시험](../../tests/core/test_dcore_update.py) · [앱이 남기는 번호 시험](../../tests/core/ManagerUiContractTest.java)
+
+`ui-state`에는 업데이트 화면이 쓰는 두 값이 있습니다.
+
+- `net_modem`은 NEMESIS의 내장 모뎀 사용 설정입니다. 켜져 있으면 `1`, 꺼져 있거나 설정한 적이 없으면 `0`, 확실히 읽지 못하면 `unknown`입니다.
+- `reboot_pending`은 단풍을 설치한 뒤 다시 시작하지 않았으면 `1`, 다시 시작했으면 `0`, 확인하지 못하면 `unknown`입니다.
+
+[DCore 동작 시험](../../tests/core/test_dcore_update.py)은 낱말마다 그 조건 하나만 깨뜨리고, 복사하는 동안 바뀐 파일과 링크, 두 번 누른 요청을 확인합니다. [이어진 시험](../../tests/core/test_update_path.py)은 앱의 버튼에서 시작해 받은 ZIP을 풀고, 차량과 같은 Bridge 명령으로 ARM DCore를 실행한 뒤 시험용 `nemesis`가 받은 인수와 파일, 앱에 보이는 한국어와 영어를 대조합니다. 모두 ① PC 검증이며 실제 NEMESIS의 설치와 차량 동작은 포함하지 않습니다.
 
 ---
 
@@ -251,7 +370,7 @@ can't create temporary file /tmp/shXXXXXX.tmp: Read-only file system
 
 [기록 감독자](../../src/d-native/crates/d-core/src/supervisor/mod.rs)는 정지 신호를 프레임마다 확인합니다. 파일로 남긴 정지 요청은 기존 50ms 주기와 깨우기 신호에 맞춰 확인합니다. 로그가 몰려도 프레임마다 같은 파일을 조회하지 않습니다.
 
-전원 정지를 확인하면 수집기를 세우고 기존 구간의 기본·상세 원본을 마감합니다. 이때 [USB 내보내기용 캐시](../../src/d-native/crates/d-core/src/logd/export_cache.rs)를 새로 만들지 않고 진행 중인 임시 작업도 취소합니다. 임시 파일 정리에는 최대 200ms를 기다립니다. 기존에 완료한 캐시는 유지합니다. USB 저장은 캐시가 없거나 원본과 다르면 원본을 읽어 같은 필터를 적용합니다. 전원 복귀 후 새 구간에서 캐시 생성을 다시 허용합니다.
+전원 정지를 확인하면 수집기를 세우고 기존 구간의 기본·상세 원본을 마감합니다. 이때 [USB 내보내기용 캐시](../../src/d-native/crates/d-core/src/logd/export_cache.rs)를 새로 만들지 않고 진행 중인 임시 작업도 취소합니다. 임시 파일 정리에는 최대 200ms를 기다립니다. 기존에 완료한 캐시는 유지합니다. 캐시에는 만든 DCore 실행 파일의 지문이 들어갑니다. USB 저장은 캐시가 없거나 원본과 다르거나 다른 DCore가 만든 캐시이면 원본을 읽어 같은 필터를 적용합니다. 전원 복귀 후 새 구간에서 캐시 생성을 다시 허용합니다.
 
 AA·CarPlay·순정 내비게이션의 [로그 작성자](../../src/kr-lanes/DanpungLog.java)는 `FileObserver`로 USB 저장 요청 파일의 게시를 감지합니다. Android 콜백은 기존 작업자만 깨웁니다. 이전 파일 쓰기가 끝나고 기록 세대가 바뀐 뒤에 작업자가 응답합니다. 같은 요청이 두 번 도착해도 한 번만 처리합니다.
 
@@ -349,7 +468,8 @@ Broadcom AP가 단말 해제 사유를 출력하면 **17은 무선 ACK 연속 �
 | `livepatch-status` | 없음 | `wrapper`, `safe`, `mounted_ok/total`, `farmed_ok/total`, `unmounted`, `build` 출력 |
 | `livepatch-safe on\|off` | 획득 | 패턴 시험 및 실행 중 분리 작업(`job.pid`) 없음을 확인한 뒤 `nemesis livepatch safe <on\|off>` → `sync` → 마크 기록 → 1초 후 `/system/bin/reboot` |
 | `livepatch-repair` | 분리 후 해제 | `do_detach`로 분리 실행. `NEMESIS 1.17.2+`의 7개 앱 `porter` 지문 패치 + 캐시 없는 `dexopt --preopt`와 `stop=` 재기동이 수 분~최대 15분 소요될 수 있으므로 `do_livepatch_repair()` 진입 직후 전역 `$LOCK`을 해제해 `ui-state`/`job-status`/`mark` 응답성을 유지(동시성 보호는 `job.pid` 담당) |
-| `reconcile` / `stop-for-uninstall` | 획득 | 앱 `Bridge`에는 노출되지 않는 설치·제거 수명 주기 전용 명령(`post.sh`/`preun.sh` 호출). `stop-for-uninstall`은 실행 중인 `pattern.sh`가 계기판 복구를 마칠 수 있도록 최대 50초 대기 후 로거를 종료하되 미저장 기록은 보존 |
+| `update <패키지 버전> <SHA-256>` | 획득 | 앱이 받아 둔 패키지를 검사해 NEMESIS 설치 대기열에 넣습니다. [조건과 답](#14-받아-둔-업데이트의-설치-요청-update) |
+| `reconcile` / `stop-for-uninstall` | 획득 | 앱 `Bridge`에는 노출되지 않는 설치·제거 수명 주기 전용 명령(`post.sh`/`preun.sh` 호출). `stop-for-uninstall`은 실행 중인 `pattern.sh`가 계기판 복구를 마칠 수 있도록 최대 50초 대기 후 로거를 종료하되 미저장 기록은 보존. 업데이트의 `preun`이 부른 때는 직접 시작한 기록의 표식 `session`을 되돌려 놓아 새 버전에서 이어지게 함 |
 
 ---
 

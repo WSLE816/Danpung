@@ -477,8 +477,17 @@ impl Policy {
         wireless && (self.flags & STANDARD_GUARD) == 0 && self.has_custom_display()
     }
 
+    // A physical size alone can leave the phone drawing at 100%. Supply
+    // one explicit side-dock view when a custom size was requested.
+    pub(crate) fn lightweight_edge(&self) -> Option<u64> {
+        match self.dock() {
+            Dock::Auto if self.scale_percent() != 100 => Dock::Left.status_bar_edge(),
+            dock => dock.status_bar_edge(),
+        }
+    }
+
     pub fn lightweight_s0_view_areas(&self, wireless: bool) -> bool {
-        self.lightweight_s0_active(wireless) && self.dock() != Dock::Auto
+        self.lightweight_s0_active(wireless) && self.lightweight_edge().is_some()
     }
 
     /// 와이드 S2에서는 하단 공조와 독이 겹치지 않도록 독을 운전석 쪽으로 고정한다.
@@ -832,6 +841,17 @@ impl SessionLatch {
 
     pub fn caps(&self) -> Option<i32> {
         (self.mode != Mode::S0 && self.caps_mask >= 0).then_some(self.caps_mask)
+    }
+
+    /// Before the first feature SETUP, /info can describe an optional view.
+    /// A missing bit in an actual offer or a revoked session must win.
+    #[cfg(any(test, target_os = "android"))]
+    pub(crate) fn info_features(&self) -> u8 {
+        if self.mode != Mode::S0 {
+            return self.features;
+        }
+        if self.revoked { return 0; }
+        self.offer.unwrap_or(VIEW_AREAS) & VIEW_AREAS
     }
 
     pub fn features(&self) -> u8 {
@@ -1562,7 +1582,7 @@ mod tests {
     }
 
     #[test]
-    fn lightweight_s0_negotiates_view_areas_only_for_wireless_explicit_dock() {
+    fn lightweight_s0_negotiates_view_areas_for_wireless_scale_or_dock() {
         let mut base = policy();
         base.mode = Mode::S0;
         base.caps_mask = -1;
@@ -1631,13 +1651,29 @@ mod tests {
             assert_eq!(revoked.on_setup(Some(&dp), true, Some(15)), None);
         }
 
-        // Scale/FPS only (Dock::Auto) in S0 must not negotiate SETUP viewAreas.
-        let mut scale_only = base;
-        scale_only.flags = (3 << 6) | (1 << 11);
-        assert!(scale_only.lightweight_s0_active(true));
-        assert!(!scale_only.lightweight_s0_view_areas(true));
-        let mut sl = SessionLatch::new();
-        assert_eq!(sl.on_setup(Some(&scale_only), true, Some(15)), None);
+        let mut fps = base;
+        fps.flags = 1 << 11;
+        assert!(fps.lightweight_s0_active(true));
+        assert!(!fps.lightweight_s0_view_areas(true));
+        for scale in 1..=4 {
+            let mut custom = fps;
+            custom.flags |= scale << 6;
+            assert_eq!(custom.dock(), Dock::Auto);
+            assert!(!custom.lightweight_s0_view_areas(false));
+            assert_eq!(custom.lightweight_edge(), Some(2));
+            for bits in 0u8..=15 {
+                let mut latch = SessionLatch::new();
+                assert_eq!(latch.on_setup(Some(&custom), true, Some(bits)),
+                    (bits & VIEW_AREAS != 0).then_some(VIEW_AREAS));
+                assert_eq!(latch.on_info(&custom, true, true), Mode::S0);
+                assert_eq!(latch.info_features(), bits & VIEW_AREAS);
+                latch.revoke();
+                assert_eq!(latch.info_features(), 0);
+                assert_eq!(latch.on_setup(Some(&custom), true, Some(15)), None);
+            }
+            custom.flags |= STANDARD_GUARD;
+            assert!(!custom.lightweight_s0_view_areas(true));
+        }
     }
 
     #[test]

@@ -4,14 +4,47 @@
 
 use super::{
     catalog::{
-        Layout, Limits,
+        available, Layout, Limits,
         Pair::{self, *},
-        available, GLOBAL, SEAT,
+        GLOBAL, SEAT,
     },
     encode::Writer,
 };
 
 pub(super) const MAX_ENTRY: usize = 4096;
+/// Local description operation. On the wire the service ID remains 13.
+pub(super) const ENDPOINT: i32 = 14;
+
+/// Check the TX tap's envelope independently of the declaration writer.
+/// The caller checks the mark and every digit, including those outside this prefix.
+pub(super) fn valid_header(hex: &[u8], digits: usize) -> bool {
+    if !(8..=60_000).contains(&digits) || digits & 1 != 0 || !hex.starts_with(b"0a") {
+        return false;
+    }
+    let mut length = 0usize;
+    let mut rest = hex.get(2..).unwrap_or_default();
+    for shift in [0, 7, 14] {
+        let [a, b, tail @ ..] = rest else {
+            return false;
+        };
+        let nibble = |c: u8| {
+            if c <= b'9' {
+                c.wrapping_sub(b'0')
+            } else {
+                c.wrapping_sub(b'a' - 10)
+            }
+        };
+        let byte = (nibble(*a) << 4) | nibble(*b);
+        length |= usize::from(byte & 127) << shift;
+        if byte < 128 {
+            let header = hex.len().saturating_sub(tail.len());
+            return tail.starts_with(b"080d")
+                && header.saturating_add(length.saturating_mul(2)) == digits;
+        }
+        rest = tail;
+    }
+    false
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Session {
@@ -149,7 +182,7 @@ pub(super) fn write(
     match operation {
         1 => group(w, layout, session.enabled),
         2 => descriptor(w, layout, session),
-        13 => w.message(1, |w| {
+        13 | ENDPOINT => w.message(1, |w| {
             w.message(15, |w| descriptor(w, layout, session))?;
             w.number(1, 13)
         }),

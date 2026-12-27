@@ -5,7 +5,7 @@
 use super::catalog::{
     Limits,
     Pair::{self, *},
-    ACTUATORS,
+    ACTUATORS, CELSIUS, IGNITION_ON,
 };
 use d_climate_wire::dcc4::{self, ops, word as w};
 
@@ -13,6 +13,7 @@ pub(super) type Words = [i32; dcc4::REPLY_WORDS];
 const NEW_TEMP_BIT: i32 = 1 << 30;
 pub(super) const UNKNOWN: i32 = -1;
 pub(super) const MAX_HEAT: i32 = 3;
+pub(super) const MAX_AC_ON: i32 = 0x38;
 
 pub(super) struct Sample<'a> {
     pub(super) words: &'a Words,
@@ -102,6 +103,28 @@ impl Sample<'_> {
         }
     }
 
+    /// Compressor, recirculation, fan. A stopped fan is readable but not restorable.
+    fn max_ac_bits(&self) -> Option<i32> {
+        let s = self.words;
+        let (ac, intake, fan) = (s[w::AC], s[w::RECIRCULATION], s[w::FAN]);
+        (self.limits.steps & super::catalog::MAX_AC_SESSION != 0
+            && matches!(ac, 0 | 1)
+            && matches!(intake, 0 | 1)
+            && (0..=8).contains(&fan))
+        .then_some((ac << 5) | (intake << 4) | fan)
+    }
+
+    /// Enabling MAX and planning a step require all three writes to be permitted.
+    pub(super) fn max_ac_state(&self) -> Option<i32> {
+        let state = self.max_ac_bits()?;
+        (self.words[w::FRONT_DEFROST] == 0
+            && self.words[w::FAN] > 0
+            && self.permitted(ops::AC_TOGGLE)
+            && self.permitted(ops::SET_FAN)
+            && self.permitted(ops::RECIRCULATION_TOGGLE))
+        .then_some(state)
+    }
+
     pub(super) fn level(&self, pair: Pair) -> i32 {
         let s = self.words;
         match pair {
@@ -123,18 +146,9 @@ impl Sample<'_> {
                 _ => UNKNOWN,
             },
             Ac => measured(s[w::AC], 0, 1),
-            MaxAc => {
-                let (ac, intake, fan) = (s[w::AC], s[w::RECIRCULATION], s[w::FAN]);
-                if self.limits.steps & super::catalog::MAX_AC_SESSION == 0
-                    || !matches!(ac, 0 | 1)
-                    || !matches!(intake, 0 | 1)
-                    || !(0..=8).contains(&fan)
-                {
-                    UNKNOWN
-                } else {
-                    i32::from((ac, intake, fan) == (1, 1, 8))
-                }
-            }
+            MaxAc => self
+                .max_ac_bits()
+                .map_or(UNKNOWN, |bits| i32::from(bits == MAX_AC_ON)),
             Auto => measured(s[w::AUTO], 0, 1),
             Recirculation => measured(s[w::RECIRCULATION], 0, 1),
             Dual => measured(s[w::SYNC], 0, 1),
@@ -149,8 +163,8 @@ impl Sample<'_> {
                 measured(s[w::STEER_HEAT], 0, s[w::STEER_MAX]).min(self.limits.steering_max())
             }
             SteeringHeat => UNKNOWN,
-            Units => 48,
-            Ignition => 4,
+            Units => CELSIUS,
+            Ignition => IGNITION_ON,
             _ => self.seat_level(pair).unwrap_or(UNKNOWN),
         }
     }
@@ -212,6 +226,23 @@ impl Sample<'_> {
         }
     }
 
+    /// Diagnostic code for the very same mask published to the phone.
+    pub(super) fn direction_reason(&self, enabled: i32) -> i32 {
+        let s = self.words;
+        if enabled & Direction.mask() != 0 {
+            return 0;
+        }
+        if !matches!(s[w::CAN_WRITE], 1 | 2) {
+            return 1;
+        }
+        match s[w::VENT_MODE] {
+            4 | 10 => 2,
+            1..=3 if !matches!(s[w::AUTO], 0 | 1) => 4,
+            1..=3 => 5,
+            _ => 3,
+        }
+    }
+
     pub(super) fn allowed(&self, mode: i32) -> i32 {
         let mut mask = mode_mask(mode);
         if mask == 0 {
@@ -265,10 +296,7 @@ impl Sample<'_> {
         }
         // The optional MAX A/C button composes three existing writes. Never
         // enable it when any input or the state of front defrost is unknown.
-        if self.level(MaxAc) >= 0 && s[w::FRONT_DEFROST] == 0 && s[w::FAN] > 0
-            && self.permitted(ops::AC_TOGGLE) && self.permitted(ops::SET_FAN)
-            && self.permitted(ops::RECIRCULATION_TOGGLE)
-        {
+        if self.max_ac_state().is_some() {
             mask |= MaxAc.mask();
         }
         mask

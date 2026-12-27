@@ -413,6 +413,33 @@ public final class Neev040Apps {
         Py.writeBytes(outJson, sb.toString().getBytes(StandardCharsets.UTF_8));
     }
 
+    /** 두 DEX의 정규화한 smali를 클래스 파일마다 비교해, 한쪽에만 있거나 내용이 다른 경로를 앱별로 적는다. */
+    private static void runDiffTrees(String[] args) throws Exception {
+        if (args.length < 5 || args.length % 3 != 2) {
+            throw new IllegalArgumentException("usage: Neev040Apps diff-trees <out_json> (<app> <got.dex> <expected.dex>)...");
+        }
+        StringBuilder sb = new StringBuilder("{");
+        for (int i = 2; i < args.length; i += 3) {
+            Map<String, String> got = Dex.disassemble(Py.readBytes(new File(args[i + 1])), 17);
+            Map<String, String> expected = Dex.disassemble(Py.readBytes(new File(args[i + 2])), 17);
+            Set<String> paths = new TreeSet<>(got.keySet());
+            paths.addAll(expected.keySet());
+            List<String> differing = new ArrayList<>();
+            for (String path : paths) {
+                String a = got.get(path), b = expected.get(path);
+                if (a == null || b == null || !(a.equals(b) || canonLines(a).equals(canonLines(b)))) differing.add(path);
+            }
+            if (i > 2) sb.append(",");
+            sb.append("\n  ").append(jsonEscape(args[i])).append(": ");
+            appendJsonStringArray(sb, differing);
+        }
+        Py.writeText(new File(args[1]), sb.append("\n}\n").toString());
+    }
+
+    private static List<String> canonLines(String text) {
+        return Smali.canon(Arrays.asList(Main.CONST_NOTE.matcher(text).replaceAll("$1").split("\n", -1)));
+    }
+
     private static Map<String, String> filterPaths(Map<String, String> files, Set<String> exact, String... prefixes) {
         Map<String, String> out = new LinkedHashMap<>();
         for (Map.Entry<String, String> e : files.entrySet()) {
@@ -665,6 +692,10 @@ public final class Neev040Apps {
         String mode = args[0];
         if ("diff-methods".equals(mode)) {
             runDiffMethods(args);
+            return;
+        }
+        if ("diff-trees".equals(mode)) {
+            runDiffTrees(args);
             return;
         }
         if ("pack-fp".equals(mode)) {

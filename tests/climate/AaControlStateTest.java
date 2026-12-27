@@ -35,6 +35,14 @@ public final class AaControlStateTest {
         if (!s.equals(expected)) throw new AssertionError("state expected " + expected);
     }
 
+    private static void maxStep(int[] live, int steps, int target, int before, int expected, int reason, int... command) {
+        int[] plan = {99, 99, 99, 0, 0, before, expected, -1};
+        int result = step(PAIR_MAX_AC, target, live, plan, 0, steps);
+        if (command.length == 0) command = new int[8];
+        if (result != reason || !Arrays.equals(command, plan))
+            throw new AssertionError("MAX plan " + result + " " + Arrays.toString(plan) + " expected " + reason + " " + Arrays.toString(command));
+    }
+
     private void run() {
         Random r = new Random(20261219);
         int[] s = new int[26], plan = new int[3], full = new int[5], levels = new int[18];
@@ -105,6 +113,63 @@ public final class AaControlStateTest {
         }
     }
 
+    private static void delivery() {
+        int[] levels = new int[LISTENER_SLOTS + 2], last = new int[LISTENER_SLOTS];
+        int[] plan = new int[LISTENER_SLOTS * 5];
+        Arrays.fill(last, -2);
+        int fixed = (1 << PAIR_UNITS) | (1 << PAIR_IGNITION) | (1 << PAIR_DIRECTIONS);
+        int pending = 1 << 10, heard = 3 | fixed | pending;
+        levels[0] = 45;
+        levels[1] = -1;
+        levels[10] = 6;
+        if (DAaBridge.controlChanges(levels, last, 1, heard, pending, heard, plan) != (heard & ~pending)
+                || !Arrays.equals(Arrays.copyOf(plan, 10), new int[]{
+                    VALUE_FLOAT, Float.floatToIntBits(22.5f), AVAILABLE, 45, 45,
+                    VALUE_NONE, 0, UNAVAILABLE, -1, 0})
+                || !Arrays.equals(Arrays.copyOfRange(plan, 90, 105), new int[]{
+                    VALUE_INT, 48, AVAILABLE, 48, 48, VALUE_INT, 4, AVAILABLE, 4, 4,
+                    6, 0, AVAILABLE, 3, 3}))
+            throw new AssertionError("live event values or pending SET");
+        for (int i : new int[]{0, 1, 18, 19, 20}) last[i] = plan[5 * i + 3];
+        if (DAaBridge.controlChanges(levels, last, 0, heard, 0, 1, plan) != pending
+                || plan[52] != UNAVAILABLE
+                || DAaBridge.controlChanges(levels, last, 2, heard, 0, fixed, plan) != (heard & ~2)
+                || plan[2] != UNAVAILABLE
+                || DAaBridge.controlChanges(levels, last, 1, heard, 0, 2, plan) != (pending | 2)
+                || !Arrays.equals(Arrays.copyOfRange(plan, 50, 55), new int[]{VALUE_INT, -3, AVAILABLE, 6, -3}))
+            throw new AssertionError("transient failure, expiration or forced resend");
+        Arrays.fill(plan, 73);
+        int[] sentinel = plan.clone();
+        if (DAaBridge.controlChanges(null, last, 1, heard, 0, 0, plan) != -1
+                || DAaBridge.controlChanges(levels, new int[21], 1, heard, 0, 0, plan) != -1
+                || DAaBridge.controlChanges(levels, last, 3, heard, 0, 0, plan) != -1
+                || DAaBridge.controlChanges(levels, last, 1, heard, -1, 0, plan) != -1
+                || DAaBridge.controlChanges(levels, last, 1, heard, 0, 0, new int[109]) != -1
+                || !Arrays.equals(plan, sentinel))
+            throw new AssertionError("invalid batch must not publish");
+    }
+
+    private static void workContract() {
+        long now = (1L << 33) - 25;
+        int[] sample = {0,45,3,1,0,0,0,1,47,0,0,0,0,1,1,0,0,0xfe000,0,-1,-1,0,12,0x3f19,0,1};
+        int[] state = new int[22];
+        if (DAaBridge.controlWork(0, PAIR_FAN, 4, 0, 0, now, now - 1001, sample, 0, state) != -1
+                || DAaBridge.controlWork(0, PAIR_FAN, 4, 0, 0, now, now - 1000, sample, 0, state) != -2
+                || state[0] != 22 || state[1] != 0x304)
+            throw new AssertionError("cached SET age or expected word");
+        if (DAaBridge.controlWork(2, PAIR_FAN, 4, 0, 0, now, now, null, 13, state) != -3
+                || state[9] != 1 || state[11] != -13 || state[12] != 62
+                || DAaBridge.controlWork(1, PAIR_FAN, 4, 0, 0, now + 29, now, sample, 0, state) != -3
+                || state[12] != 33
+                || DAaBridge.controlWork(1, PAIR_FAN, 4, 0, 0, now + 3000, now, null, 13, state) != 12)
+            throw new AssertionError("uncertain send must wait for a fresh reading");
+        int[] shortState = new int[21], shortTimer = new int[20];
+        if (DAaBridge.controlWork(0, PAIR_FAN, 4, 0, 0, now, now, sample, 0, shortState) != NO_POLICY
+                || DAaBridge.controlRefresh(2, 7, 7, 7, now, shortTimer) != -1
+                || !Arrays.equals(shortState, new int[21]) || !Arrays.equals(shortTimer, new int[20]))
+            throw new AssertionError("invalid state must not authorize a write or change a timer");
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 1) {
             System.load(args[0]);
@@ -124,6 +189,8 @@ public final class AaControlStateTest {
                 }
             }
         }
+        delivery();
+        workContract();
         int[] shortPlan = {99, 99};
         int[] valid = new int[26];
         valid[7] = 1;
@@ -136,8 +203,8 @@ public final class AaControlStateTest {
         live[2] = 3;
         live[7] = 1;
         live[17] = (1 << 14) | (1 << 25) | (1 << 26);
-        if (!selectSmartWheel(layout, live)) throw new AssertionError("DCore MAX choice");
         int[] session = DAaBridge.controlSession(layout, live, 18);
+        if ((layout[SPEC_FLAGS] & FLAG_USE_MAX_AC) == 0) throw new AssertionError("DCore MAX choice");
         int max = 1 << PAIR_MAX_AC;
         for (int vent = 0; vent < 256; vent++) {
             int packed = DanpungCarControl.observedLayout(max | (1 << 17), vent, false);
@@ -153,23 +220,46 @@ public final class AaControlStateTest {
                 || target(PAIR_MAX_AC, VALUE_BOOL, 2, 0, session[1]) >= 0
                 || target(PAIR_MAX_AC, VALUE_BOOL, 1, 0, 0) >= 0)
             throw new AssertionError("selected smart MAX A/C session");
-        if (DanpungCarControl.nextMaxState(3, 56) != 35
-                || DanpungCarControl.nextMaxState(35,56) != 51
-                || DanpungCarControl.nextMaxState(51,56) != 56)
-            throw new AssertionError("one operation per sample");
+        int steps = session[1];
+        int[] legacy = {99, 99, 99}, inspection = {99, 99, 99, 99, 99};
+        if (step(PAIR_MAX_AC, 1, live, legacy, 0, steps) != NO_POLICY || !Arrays.equals(legacy, new int[]{99, 99, 99})
+                || step(PAIR_MAX_AC, 1, live, inspection, 0, steps) != NO_POLICY || !Arrays.equals(inspection, new int[5])
+                || step(PAIR_FAN, 8, live, new int[8], 0, steps) != NO_POLICY)
+            throw new AssertionError("only the extended MAX plan can request a composite step");
+        maxStep(live, steps, 1, -1, -1, 0, 11, 0, 1, 0, 3, 3, 35, 4);
+        maxStep(live, steps, 0, -1, -1, 0);
+        maxStep(live, 0, 1, -1, -1, NO_POLICY);
+        maxStep(live, steps, 2, -1, -1, NO_POLICY);
+        for (int field : new int[]{0, 7, 17, 2}) {
+            int saved = live[field];
+            live[field] = field == 0 ? 3 : 0;
+            maxStep(live, steps, 1, -1, -1, NO_POLICY);
+            live[field] = saved;
+        }
+        live[9] = 1;
+        maxStep(live, steps, 1, 3, 35, 0, 14, 0, 1, 0, 3, 3, 51, 6);
+        live[2] = 4;
+        maxStep(live, steps, 1, 3, 35, DanpungCarControl.R_OTHER);
+        live[2] = 3;
+        live[12] = 1;
+        maxStep(live, steps, 1, 3, 51, 0, 22, 0x308, 8, 3, 3, 3, 56, PAIR_FAN);
         live[2] = 8;
-        live[9] = live[12] = 1;
         if ((DAaBridge.controlSnapshot(1,live,0,session[1],-1,levels) & max) == 0
-                || levels[PAIR_MAX_AC] != 1 || DanpungCarControl.maxState(live) != 56)
+                || levels[PAIR_MAX_AC] != 1)
             throw new AssertionError("confirmed MAX A/C");
+        maxStep(live, steps, 1, 3, 56, 0);
+        maxStep(live, steps, 0, -1, -1, DanpungCarControl.R_OTHER);
+        for (int bad : new int[]{0, 9, 56, 67}) maxStep(live, steps, 0, bad, -1, NO_POLICY);
+        maxStep(live, steps, 0, 3, -1, 0, 11, 1, 0, 1, 3, 3, 24, 4);
         for (int field : new int[]{11, 9, 12, 2}) {
             int saved = live[field]; live[field] = -1;
-            if (DanpungCarControl.maxState(live) != -1
-                    || (allowed(1,0,live,session[1]) & max) != 0) throw new AssertionError("missing state "+field);
+            maxStep(live, steps, 0, 3, -1, NO_POLICY);
+            if ((allowed(1,0,live,steps) & max) != 0) throw new AssertionError("missing state "+field);
             live[field] = saved;
         }
         live[11]=1;
-        if (DanpungCarControl.maxState(live) != -1 || (allowed(1,0,live,session[1]) & max) != 0)
+        maxStep(live, steps, 0, 3, -1, NO_POLICY);
+        if ((allowed(1,0,live,steps) & max) != 0)
             throw new AssertionError("front defrost in use");
         AaControlStateTest t = new AaControlStateTest();
         t.run();

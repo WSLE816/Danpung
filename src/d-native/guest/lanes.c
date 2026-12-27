@@ -26,8 +26,21 @@ static int available, nonnative_available = -1, refuse_registration;
 static int class_token, nonnative_token, pending, error;
 static int fail_get_region, fail_set_region;
 static int frames, pushes, pops, lookups, clears, registrations, writes;
-enum { METHOD_COUNT = 12 };
+enum { METHOD_COUNT = 19 };
 static int cp_work[18];
+static int cp_item[8] = {0x7010100, 0, 0, 0, 0, 0, 0, 0x10300};
+static int cp_marks[8] = {0, 0, 0, 0, 0, 0, 0, 0x100};
+static int cp_lane[4];
+static int panel[128], panel_length;
+static void panel_reset(int length) {
+    for (int i = 0; i < 128; ++i) panel[i] = 0;
+    panel_length = length;
+}
+static int standard[23] = {5, 1, 71, 225, 75, 9, 350, 0, 1};
+static int cp_request[23] = {1, 23, 0, -1, 0, 1, 9, -1, -1, 7, 150, 500};
+static int tunnel[24];
+static int estimate[26] = {30, 0, 7, 7, 1, 0, 4, 0, 8, 0, 2, 2, 39, 0, 1000,
+                           -120, 80, 3, 0, 0, 0, 1, 0, 4, 0, 1000};
 static void *registered[METHOD_COUNT];
 static const void *slots[229], **env = slots;
 static const void *vm_slots[7], **vm = vm_slots;
@@ -79,10 +92,16 @@ static int register_methods(void *e, void *cls, const struct method *methods, in
     static const char *const names[] = {
         "nativeAbiVersion", "nativeEncodeLane", "nativeRecolourFrame", "nativeAaStepHint",
         "nativeEncodeAaFrame", "nativeEncodeCpFrame",
-        "nativeStockDirections", "nativeRenderJunction", "nativeCompareJunction", "nativeCpExits", "nativeCpLane", "nativeStockState"
+        "nativeStockDirections", "nativeRenderJunction", "nativeCompareJunction", "nativeCpExits", "nativeCpLane", "nativeStockState",
+        "nativeLaneEstimate", "nativeCpJunction", "nativeTunnelMotion", "nativeLaneInfo",
+        "nativeLaneData", "nativeCpAngles",
+        "nativeGuidance"
     };
     static const char *const signatures[] = {
-        "()I", "([BIIII)Z", "([BIIZ[B)I", "(III)I", "([BII[B)Z", "([BJI)Z", "([B)I", "([BI)Z", "(IIIIIIII)I", "([I)I", "([B[I)I", "(I[BIJ)I"
+        "()I", "([BIIII)Z", "([BIIZ[B)I", "(III)I", "([BII[B)Z", "([B[I[I[I[I)I", "([B)I", "([BI)Z", "(IIIIIIII)I", "([I)I", "([B[I)I", "(I[BIJ)I",
+        "(I[B[IJJ)I", "([I[I)I", "([IIIJJ)I", "([B[B[I)I",
+        "(II[B[B)I", "(II[I[I[I)Z",
+        "(I[IJJ)I"
     };
     void *candidate[METHOD_COUNT];
     for (int j = 0; j < METHOD_COUNT; ++j) candidate[j] = 0;
@@ -107,6 +126,13 @@ static int register_methods(void *e, void *cls, const struct method *methods, in
 }
 
 static int array_length(void *e, const struct byte_array *a) {
+    if (e == &env && !pending && (const void *)a == panel) return panel_length;
+    if (e == &env && !pending && (const void *)a == standard) return 23;
+    if (e == &env && !pending && ((const void *)a == cp_item || (const void *)a == cp_marks)) return 8;
+    if (e == &env && !pending && (const void *)a == cp_lane) return 4;
+    if (e == &env && !pending && (const void *)a == cp_request) return 23;
+    if (e == &env && !pending && (const void *)a == tunnel) return 24;
+    if (e == &env && !pending && (const void *)a == estimate) return 26;
     if (e == &env && !pending && (const void *)a == cp_work)
         return (int)(sizeof(cp_work) / sizeof(*cp_work));
     if (e == &env && !pending && (const void *)a == cp_rows)
@@ -130,14 +156,24 @@ static int valid_region(void *e, const struct byte_array *a, int start, int size
 }
 
 static void get_words(void *e, const int *a, int start, int count, int *dest) {
-    if (a != cp_rows || e != &env || pending || start || count != 10) { error = 1; return; }
-    memcpy(dest, cp_rows, sizeof(cp_rows));
+    int valid = (a == panel && count == panel_length && count <= 128)
+            || (a == cp_rows && count == 10) || (a == cp_request && count == 23)
+            || (a == standard && count == 23) || (a == cp_lane && count == 4)
+            || ((a == cp_item || a == cp_marks) && count == 8)
+            || (a == tunnel && count == 24) || (a == estimate && count == 26);
+    if (!valid || e != &env || pending || start) { error = 1; return; }
+    memcpy(dest, a, count * sizeof(*dest));
 }
 
 static void put_words(void *e, int *a, int start, int count, const int *src) {
-    if (a != cp_work || e != &env || pending || start || count != 18) { error = 1; return; }
+    int valid = (a == panel && count == panel_length && count <= 128)
+            || (a == cp_work && count == 18) || (a == cp_request && count == 10)
+            || (a == standard && count == 23)
+            || (a == cp_lane && count == 4)
+            || (a == tunnel && count == 24);
+    if (!valid || e != &env || pending || start) { error = 1; return; }
     if (fail_set_region) { fail_set_region = 0; pending = 1; return; }
-    memcpy(cp_work, src, sizeof(cp_work));
+    memcpy(a, src, count * sizeof(*src));
     ++writes;
 }
 
@@ -175,7 +211,7 @@ static void set_region(void *e, struct byte_array *a, int start, int size, const
 
 static int call_phone_frames(void) {
     unsigned char (*aa)(void *, void *, struct byte_array *, int, int, struct byte_array *) = registered[4];
-    unsigned char (*cp)(void *, void *, struct byte_array *, long long, int) = registered[5];
+    int (*cp)(void *, void *, struct byte_array *, int *, int *, int *, int *) = registered[5];
     if (!aa || !cp) return 125;
     const unsigned char rows[] = {2, 0x11, 0x24, 1, 0x11};
     source.length = sizeof(rows);
@@ -199,8 +235,7 @@ static int call_phone_frames(void) {
     if (aa(&env, &class_token, &source, 5, 3, &output) || writes != before ||
         fail_set_region || pending || error) return 129;
 
-    /* ARM EABI의 64비트 인수와 마지막 차선의 3번 슬롯까지 전송되는지 검사한다. */
-    const long long info = 0x1c00000000000008LL;
+    /* 순정 상태와 세 강조 배열을 따로 넘겨 마지막 차선의 3번 슬롯까지 검사한다. */
     for (int i = 0; i < 81; i++) source.bytes[i] = 0;
     source.length = 81;
     source.bytes[0] = 0xf1;
@@ -208,16 +243,16 @@ static int call_phone_frames(void) {
     source.bytes[2] = source.bytes[43] = 0x5a;
     for (int i = 0; i < 8; i++) source.bytes[19 + 3 * i] = 1;
     source.bytes[42] = 9;
-    if (cp(&env, &class_token, &source, info, 7) || writes != before ||
+    if (cp(&env, &class_token, &source, cp_item, 0, 0, cp_marks) != 9 || writes != before ||
         source.bytes[2] != 0x5a || source.bytes[3] != 0) return 130;
     source.bytes[42] = 7;
     pending = 1;
-    if (cp(&env, &class_token, &source, info, 7) || !pending || writes != before || error) return 131;
+    if (cp(&env, &class_token, &source, cp_item, 0, 0, cp_marks) != -1 || !pending || writes != before || error) return 131;
     pending = 0;
     fail_get_region = 1;
-    if (cp(&env, &class_token, &source, info, 7) || writes != before ||
+    if (cp(&env, &class_token, &source, cp_item, 0, 0, cp_marks) != -1 || writes != before ||
         fail_get_region || pending || error) return 132;
-    if (!cp(&env, &class_token, &source, info, 7) || writes != before + 1 ||
+    if (cp(&env, &class_token, &source, cp_item, 0, 0, cp_marks) != 0 || writes != before + 1 ||
         source.bytes[2] != 0 || source.bytes[3] != 3 || source.bytes[4] != 1 ||
         source.bytes[10] != 9 || source.bytes[40] != 0x09 || source.bytes[41] != 0x0c ||
         source.bytes[42] != 0 || source.bytes[43] != 0x5a || error || pending) return 133;
@@ -456,6 +491,174 @@ static int call_registered(void) {
         cache(&env, &class_token, 4, &source, -1, 2202) != 1 ||
         cache(&env, &class_token, 0, 0, -1, 2203) != 1 ||
         cache(&env, &class_token, 3, &output, 70, 2204) != 0) return 175;
+    /* Exercise the ARM ABI for the new batch operations, including both 64-bit clocks. */
+    int (*choose)(void *, void *, int, struct byte_array *, int *, long long, long long) = registered[12];
+    int (*junction)(void *, void *, int *, int *) = registered[13];
+    int (*motion)(void *, void *, int *, int, int, long long, long long) = registered[14];
+    prior_writes = writes;
+    output.length = 81;
+    for (int i = 0; i < 81; ++i) output.bytes[i] = 0;
+    output.bytes[0] = 0xf1; output.bytes[1] = 2;
+    output.bytes[3] = output.bytes[4] = output.bytes[19] = 1;
+    output.bytes[22] = 3; output.bytes[80] = 0xa5;
+    if (!choose || choose(&env, &class_token, 261, &output, estimate, 1000, 1000) != 0 ||
+        output.bytes[3] != 3 || output.bytes[4] != 2 || output.bytes[80] != 0xa5 ||
+        writes != prior_writes + 1 || error || pending) return 176;
+    if (!junction || junction(&env, &class_token, cp_request, cp_rows) != 1 ||
+        cp_request[0] != 10046 || cp_request[1] != 10047 || cp_request[7] != 1 ||
+        writes != prior_writes + 2 || error || pending) return 177;
+    if (!motion || motion(&env, &class_token, tunnel, 0, 100, 1000, 1000) != 0 ||
+        motion(&env, &class_token, tunnel, 1, 36, 1000, 1000) != 0 ||
+        motion(&env, &class_token, tunnel, 1, 36, 2000, 2000) != 0 ||
+        motion(&env, &class_token, tunnel, 3, 0, 2000, 2000) != 0 ||
+        tunnel[0] != 90 || tunnel[1] != 36 || tunnel[2] != 100 || tunnel[3] != 10 ||
+        motion(&env, &class_token, tunnel, 1, 36, 2500, 2500) != 0 ||
+        motion(&env, &class_token, tunnel, 3, 0, 2500, 2500) != 1 ||
+        tunnel[0] != 85 || tunnel[1] != 36 || tunnel[2] != 100 || tunnel[3] != 15 ||
+        writes != prior_writes + 8 || error || pending) return 178;
+    /* The recorded route replay reuses the cache's F1 frame. The JNI stub only
+       accepts source and output, so preserve the frame across the codec probes. */
+    unsigned char cache_frame[81];
+    if (source.length != (int)sizeof(cache_frame) || source.bytes[0] != 0xf1) return 192;
+    memcpy(cache_frame, source.bytes, sizeof(cache_frame));
+    int (*inspect)(void *, void *, struct byte_array *, struct byte_array *, int *) = registered[15];
+    output.bytes[2] = 16; output.bytes[3] = output.bytes[4] = 5;
+    output.bytes[19] = 14; output.bytes[20] = 11; output.bytes[22] = 21; output.bytes[23] = 18;
+    memcpy(&source, &output, sizeof(output));
+    estimate[0] = 60; estimate[11] = 9; estimate[12] = 75;
+    if (!inspect || choose(&env, &class_token, 261, &output, estimate, 1000, 1000) != 0 ||
+        output.bytes[3] != 9 || output.bytes[4] != 15 || memcmp(source.bytes + 5, output.bytes + 5, 76) ||
+        inspect(&env, &class_token, &source, &output, 0) != 3 || error || pending) return 179;
+    output.bytes[3] = output.bytes[4] = 1;
+    output.bytes[19] = 7; output.bytes[20] = 0; output.bytes[22] = 1; output.bytes[23] = 0;
+    estimate[0] = 290; estimate[11] = 5; estimate[12] = 1700; estimate[17] = 0;
+    if (choose(&env, &class_token, 261, &output, estimate, 1000, 1000) != 0 ||
+        output.bytes[3] != 3 || output.bytes[4] != 1 || output.bytes[80] != 0xa5 ||
+        writes != prior_writes + 10 || error || pending) return 180;
+    int (*data)(void *, void *, int, int, struct byte_array *, struct byte_array *) = registered[16];
+    unsigned char (*angles)(void *, void *, int, int, int *, int *, int *) = registered[17];
+    source.length = 10;
+    memcpy(source.bytes, "0102010700", 10);
+    if (!data || data(&env, &class_token, 4, 0, &source, &output) != 258 ||
+        output.bytes[1] != 1 || output.bytes[3] != 5 || output.bytes[19] != 9 || output.bytes[20] != 12 ||
+        data(&env, &class_token, 3, 0, &output, 0) != 512 || error || pending) return 181;
+    if (!angles || !angles(&env, &class_token, 1, 2, 0, cp_marks, cp_lane) ||
+        cp_lane[0] != 0x10301 || cp_lane[1] != 0x101 || cp_lane[2] != 0x107 ||
+        cp_lane[3] || error || pending) return 193;
+    memcpy(source.bytes, cache_frame, sizeof(cache_frame));
+    source.length = sizeof(cache_frame);
+    int (*guide)(void *, void *, int, int *, long long, long long) = registered[18];
+    if (!guide || guide(&env, &class_token, 1, standard, 0x100000007LL, 0) != 1 ||
+        standard[0] != 13 || standard[1] != 225 || standard[2] != 20 || standard[3] != 0 ||
+        standard[9] != 1 || standard[16] != 7 || standard[17] != 1) return 194;
+    cp_lane[0] = 0x44b40000; /* 1440.0 m */
+    cp_lane[1] = 0;
+    cp_lane[2] = 1;
+    if (guide(&env, &class_token, 6, cp_lane, 0, 0) != 1 ||
+        cp_lane[1] != 1 || cp_lane[2] != 14 || cp_lane[3] != 14 || error || pending) return 195;
+    /* An unindexed 0x5204 binds on the next 0x5201, even after a
+       32-bit clock wrap. Replacing the step waits one full second. */
+    panel_reset(96);
+    panel[0] = -1; panel[1] = 3;
+    if (guide(&env, &class_token, 73, panel, 0x100000001LL, 0) != 0 ||
+        panel[7] != 1 || panel[10] != 1) return 220;
+    panel[0] = 1; panel[1] = 2; panel[2] = 4; panel[3] = 1; panel[4] = 7;
+    panel[5] = 2; panel[6] = 4; panel[7] = 0;
+    if (guide(&env, &class_token, 74, panel, 0x100000002LL, 0) != 2 ||
+        panel[0] != 0 || panel[1] != 2 || panel[2] != 3 || panel[3] != 1 || panel[4] != 4) return 221;
+    for (int i = 0; i < 2; ++i) {
+        panel[0] = 1; panel[1] = 2; panel[2] = 4; panel[3] = 1; panel[4] = 8;
+        panel[5] = panel[6] = panel[7] = 0;
+        if (guide(&env, &class_token, 74, panel, 0x1000007d2LL + i * 1000, 0) != (i ? 3 : 0))
+            return 222;
+    }
+    if (guide(&env, &class_token, 75, panel, 0, 0) != 0 || pending || error) return 223;
+    /* The passive table is strictly separate from a compact AA surface.
+       Check the registered entry points, including time beyond 32 bits. */
+    const char fw[] = "AX1.KOR.0000.V040.001.261103";
+    panel_reset(2 + (int)sizeof(fw) - 1);
+    panel[0] = (int)sizeof(fw) - 1;
+    for (int i = 0; fw[i]; ++i) panel[i + 2] = fw[i];
+    if (guide(&env, &class_token, 80, panel, 0, 0) != 2) return 224;
+    panel[2] = 'X';
+    if (guide(&env, &class_token, 80, panel, 0, 0) != 0) return 225;
+    panel_reset(8);
+    panel[0] = panel[5] = panel[6] = 1;
+    panel[3] = 16; panel[4] = 2; panel[7] = 295;
+    if (guide(&env, &class_token, 82, panel, 0, 0) != 0) return 226;
+    panel[7]++;
+    if (guide(&env, &class_token, 82, panel, 0, 0) != 1) return 227;
+    const char map_row[] = "v1;7;1;1;1;10;0;0;16";
+    panel_reset(10 + (int)sizeof(map_row) - 1);
+    panel[0] = 7; panel[3] = 16; panel[4] = panel[5] = 1; panel[9] = -1;
+    for (int i = 0; map_row[i]; ++i) panel[i + 10] = map_row[i];
+    if (guide(&env, &class_token, 84, panel, 0x100000020LL, 7) != 8 ||
+        panel[6] != 1 || panel[7] != 22 || panel[8] != 1 || panel[9] != -1 || pending || error) return 228;
+    /* Exercise writer validation, exact clocks, the late lease and the
+       real arrival and warning records through the registered ARM JNI. */
+    const char receipt[] = "1;1;21;4294967297;1000;1";
+    panel_reset(4);
+    panel[0] = 0x3000; panel[1] = '2'; panel[2] = 0xd638; panel[3] = ' ';
+    if (guide(&env, &class_token, 64, panel, 0, 0x16) != 0x103 ||
+        guide(&env, &class_token, 64, panel, 0, 5) != 0) return 218;
+    panel_reset(8 + (int)sizeof(receipt) - 1);
+    panel[1] = 1;
+    for (int i = 0; receipt[i]; ++i) panel[8 + i] = receipt[i];
+    if (guide(&env, &class_token, 51, panel, 1000, 0) != 1 ||
+        panel[0] != 21 || panel[1] != 2 || panel[2] != 1 || panel[3] != 1 ||
+        panel[5] != 1000 || pending || error) return 185;
+    panel_reset(34);
+    panel[12] = panel[13] = 10;
+    panel[14] = 36;
+    if (guide(&env, &class_token, 40, panel, 1000, 0) != 1) return 186;
+    panel[0] = 37;
+    panel[1] = 1500;
+    panel[3] = panel[4] = -1;
+    if (guide(&env, &class_token, 41, panel, 1500, 0) != 0 || panel[6] != 5 ||
+        guide(&env, &class_token, 43, panel, 1500, 0) != 6) return 187;
+    panel[1] = 2000;
+    panel[5] = 1;
+    if (guide(&env, &class_token, 41, panel, 2000, 0) != 1 || panel[6] != 10) return 188;
+    panel_reset(20);
+    panel[0] = 1; panel[1] = 60; panel[2] = 6;
+    if (guide(&env, &class_token, 31, panel, 5000, 5000) != 1 ||
+        panel[4] != 1 || panel[5] != 60 || panel[8] != 1 ||
+        guide(&env, &class_token, 32, panel, 8499, 0) != 1 || panel[4] ||
+        guide(&env, &class_token, 32, panel, 8500, 0) != 1 || panel[4] != 6 ||
+        panel[8] || !(panel[9] & 2)) return 189;
+    panel_reset(86);
+    panel[0] = 1; panel[1] = 22; panel[2] = 7; panel[3] = 30; panel[5] = 22;
+    panel[32 + 15] = panel[32 + 21] = 1;
+    if (guide(&env, &class_token, 20, panel, 10000, 0) != 1) return 190;
+    const int range_sample[10] = {290, 0, 0, 15, 15, 15, 0, 65535, 15, 15};
+    memcpy(panel + 10, panel + 32, 22 * sizeof(int));
+    memcpy(panel + 32, range_sample, sizeof(range_sample));
+    panel[2] |= 16;
+    panel[5] = 10;
+    if (guide(&env, &class_token, 21, panel, 10000, 0) != 1 || !(panel[8] & 1) ||
+        guide(&env, &class_token, 22, panel, 24999, 0) != 1 || panel[9] != 100 ||
+        guide(&env, &class_token, 22, panel, 25000, 0) != 1 || panel[9] ||
+        pending || error) return 191;
+    if (source.length != (int)sizeof(cache_frame) ||
+        memcmp(source.bytes, cache_frame, sizeof(cache_frame))) return 196;
+    /* The production Navi event with two separate physical writes.
+     * The countdown predates the F1 by 20 ms, after the u32 rollover. */
+    panel_reset(13);
+    panel[1] = 7; panel[2] = panel[3] = panel[5] = 1; panel[9] = 280;
+    if (choose(&env, &class_token, 256 | 17, 0, panel, 4294967353LL, 0) != 3 ||
+        panel[1] != 280 || panel[2] != 57 || panel[3] != 1) return 197;
+    panel_reset(13);
+    panel[0] = panel[2] = panel[3] = panel[5] = 1; panel[1] = 7;
+    output.length = 81;
+    output.bytes[0] = 0xf1; output.bytes[1] = 2;
+    int action = choose(&env, &class_token, 16, &output, panel, 4294967373LL, 0);
+    if (action < 0 || (action & (64 | 256)) != (64 | 256) || panel[4] != 280 ||
+        cache(&env, &class_token, 5, &output, 0, 0) != 1 ||
+        cache(&env, &class_token, 7, 0, 0, 0) != 1) return 198;
+    panel_reset(13);
+    panel[0] = panel[2] = panel[3] = panel[5] = 1; panel[1] = 7; panel[9] = 65535;
+    action = choose(&env, &class_token, 17, 0, panel, 4294967383LL, 0);
+    if (action < 0 || (action & (16 | 32 | 1)) != (16 | 32) || pending || error) return 199;
     if (frames || pushes != pops || pushes <= 1) return 124;
     return 0;
 }

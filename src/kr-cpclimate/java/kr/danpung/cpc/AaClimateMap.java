@@ -25,11 +25,9 @@ final class AaClimateMap {
             SET_DRIVER_VENT=28, SET_PASS_VENT=29, SET_REAR_LEFT_VENT=30, SET_REAR_RIGHT_VENT=31,
             SET_STEER_HEAT=32;
     static final int NEW_TEMP_BIT=1<<30;
-    static final int[] FIELD={-1,1,1,2,2,3,4,5,6,8,8,9,10,
-            FRONT_DEFROST,RECIRCULATION,VENT_MODE,SYNC,DRIVER_ONLY,REAR_DEFROST,2,1,8,2,
-            3,4,5,6,VENT_MODE,
-            DRIVER_VENT,PASSENGER_VENT,REAR_LEFT_VENT,REAR_RIGHT_VENT,
-            STEER_HEAT};
+    static int field(int op) {
+        return kr.danpung.dnative.DCarPlayBridge.vehicle(53,op,0,0,null,0,0);
+    }
 
     static final long MOVING_OPS=0x1fffffffeL;
 
@@ -39,8 +37,7 @@ final class AaClimateMap {
             WHY_SETTING_LATE=6, WHY_FOREGROUND=7, WHY_EXPIRED=8, WHY_CAR=9, WHY_CAR_THREW=10, WHY_OTHER=11;
     /** the step a result stands for: 0 for a status 0..2 answer, else the reason word (WHY_OTHER when it has none) */
     static int step(int[] result) {
-        if (result==null || result.length!=REPLY_WORDS) return WHY_OTHER;
-        if (result[0]>=0 && result[0]<=2) return ANSWERED;
-        return result[WHY]>=WHY_SETTING && result[WHY]<=WHY_OTHER ? result[WHY] : WHY_OTHER;
+        int code = kr.danpung.dnative.DCarPlayBridge.vehicle(52,0,0,0,result,0,0);
+        return code < 0 ? WHY_OTHER : code;
     }
 }

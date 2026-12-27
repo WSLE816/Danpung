@@ -11,6 +11,11 @@ use std::{
         unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Component, Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+    },
+    thread,
 };
 
 const CONTROL: &str = "/data/nemesis/danpung-control";
@@ -19,6 +24,9 @@ const TXRING: &str = "d_climate.txring";
 const SEED: &str = "/data/data/com.daudio.app.dipo/files/danpung-cpc.detected";
 
 pub fn atomic(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    replace(path, bytes, mode, true)
+}
+fn replace(path: &Path, bytes: &[u8], mode: u32, sync: bool) -> io::Result<()> {
     let tmp = path.with_extension(format!(
         "{}.tmp",
         path.extension().unwrap_or_default().to_string_lossy()
@@ -36,13 +44,111 @@ pub fn atomic(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let result = (|| {
         f.set_permissions(fs::Permissions::from_mode(mode))?;
         f.write_all(bytes)?;
-        f.sync_data()?;
+        if sync {
+            f.sync_data()?;
+        }
         fs::rename(&tmp, path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(tmp);
     }
     result
+}
+
+/// 원자 교체로 남기는 파일 하나.
+struct Target {
+    path: PathBuf,
+    sync: bool,
+    /// 마지막으로 맡긴 내용을 쓰지 못했다.
+    failed: AtomicBool,
+}
+impl Target {
+    fn new(path: PathBuf, sync: bool) -> Arc<Self> {
+        Arc::new(Self { path, sync, failed: AtomicBool::new(false) })
+    }
+    fn write(&self, bytes: &[u8]) {
+        let result = replace(&self.path, bytes, 0o600, self.sync);
+        self.failed.store(result.is_err(), Ordering::Relaxed);
+    }
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+}
+
+/// 상태와 기록 파일을 쓰는 스레드의 일감. fdatasync 한 번이 저장 장치 부하에 따라 1초를 넘기도 한다.
+/// 앱 요청에 답하고 도우미의 응답 기한을 재는 스레드가 그동안 멈추지 않게 쓰기만 떼어 냈다.
+/// 파일마다 아직 쓰지 않은 가장 새 내용 하나만 둔다. 한 스레드가 차례로 쓰므로 옛 내용이 새 내용을 덮지 않는다.
+struct Disk {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+}
+struct Queue {
+    jobs: VecDeque<(Arc<Target>, Vec<u8>)>,
+    writer: bool,
+    busy: bool,
+}
+static DISK: Disk = Disk::new();
+impl Disk {
+    const fn new() -> Self {
+        Self {
+            queue: Mutex::new(Queue { jobs: VecDeque::new(), writer: false, busy: false }),
+            wake: Condvar::new(),
+        }
+    }
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn wait<'a>(&self, queue: MutexGuard<'a, Queue>) -> MutexGuard<'a, Queue> {
+        self.wake.wait(queue).unwrap_or_else(PoisonError::into_inner)
+    }
+    fn put(&self, target: &Arc<Target>, bytes: Vec<u8>) {
+        let mut queue = self.lock();
+        if !queue.writer {
+            // 스레드를 만들지 못했으면 그 자리에서 쓴다.
+            drop(queue);
+            target.write(&bytes);
+            return;
+        }
+        target.failed.store(false, Ordering::Relaxed);
+        match queue.jobs.iter_mut().find(|(t, _)| Arc::ptr_eq(t, target)) {
+            Some((_, waiting)) => *waiting = bytes,
+            None => queue.jobs.push_back((target.clone(), bytes)),
+        }
+        self.wake.notify_all();
+    }
+    fn run(&self) {
+        let mut queue = self.lock();
+        loop {
+            if let Some((target, bytes)) = queue.jobs.pop_front() {
+                queue.busy = true;
+                drop(queue);
+                target.write(&bytes);
+                queue = self.lock();
+                queue.busy = false;
+                self.wake.notify_all();
+            } else {
+                queue = self.wait(queue);
+            }
+        }
+    }
+    fn flush(&self) {
+        let mut queue = self.lock();
+        while queue.busy || !queue.jobs.is_empty() {
+            queue = self.wait(queue);
+        }
+    }
+}
+/// 서버가 요청을 받기 전에 한 번 부른다.
+pub fn start() {
+    let mut queue = DISK.lock();
+    queue.writer = thread::Builder::new()
+        .name("climate-disk".into())
+        .spawn(|| DISK.run())
+        .is_ok();
+}
+/// 맡긴 내용을 모두 쓸 때까지 기다린다. 끝낼 때만 부른다. 그 전에 강제로 끝나도 파일은 앞 내용 그대로다.
+pub fn flush() {
+    DISK.flush();
 }
 
 pub struct Bound {
@@ -147,7 +253,7 @@ fn read_cache(path: &Path) -> Option<String> {
 }
 
 pub struct Cache {
-    path: PathBuf,
+    file: Arc<Target>,
     scope: String,
     last: Option<DetectedCache>,
 }
@@ -155,7 +261,7 @@ impl Cache {
     #[cfg(test)]
     pub fn at(path: PathBuf) -> Self {
         Self {
-            path,
+            file: Target::new(path, true),
             scope: "neev|neev_kr|V039".to_owned(),
             last: None,
         }
@@ -170,12 +276,11 @@ impl Cache {
                 read_cache(&crate::path(SEED)).and_then(|s| DetectedCache::parse(&s, &scope))
             })
             .unwrap_or_default();
-        (Self { path, scope, last }, ClimateStateCore::new(seed))
+        (Self { file: Target::new(path, true), scope, last }, ClimateStateCore::new(seed))
     }
     pub fn save(&mut self, current: &DetectedCache) {
-        if self.last.as_ref() != Some(current)
-            && atomic(&self.path, current.serialize(&self.scope).as_bytes(), 0o600).is_ok()
-        {
+        if self.last.as_ref() != Some(current) || self.file.failed() {
+            DISK.put(&self.file, current.serialize(&self.scope).into_bytes());
             self.last = Some(current.clone());
         }
     }
@@ -203,7 +308,7 @@ pub fn properties(core: &mut ClimateStateCore) {
 /// 같은 한 줄을 DanpungClimate 로그(상세 기록 events/detail 수집 대상)에 남긴다.
 /// 숫자와 식별 토큰만 담으며 개인정보는 없다.
 pub struct Probe {
-    path: PathBuf,
+    file: Arc<Target>,
     last: Option<String>,
     prefix: &'static str,
     last_logged: Option<String>,
@@ -214,7 +319,7 @@ impl Probe {
     }
     pub fn at(path: PathBuf) -> Self {
         Self {
-            path,
+            file: Target::new(path, true),
             last: None,
             prefix: "climprobe",
             last_logged: None,
@@ -222,31 +327,31 @@ impl Probe {
     }
     pub fn bridge() -> Self {
         Self {
-            path: crate::path(CONTROL).join("d_climate.bridge"),
-            last: None,
             prefix: "climbridge",
-            last_logged: None,
+            ..Self::at(crate::path(CONTROL).join("d_climate.bridge"))
         }
     }
-    pub fn emit(&mut self, line: &str) -> bool {
+    /// 마지막 줄을 쓰지 못했다. 다시 emit하면 그 줄을 또 쓴다.
+    pub fn failed(&self) -> bool {
+        self.file.failed()
+    }
+    pub fn emit(&mut self, line: &str) {
         if self.last_logged.as_deref() != Some(line) {
             alog("DanpungClimate", &format!("{} {line}", self.prefix));
             self.last_logged = Some(line.to_owned());
         }
-        if self.last.as_deref() == Some(line) {
-            return true;
-        }
-        let written = atomic(&self.path, format!("{line}\n").as_bytes(), 0o600).is_ok();
-        if written {
+        if self.last.as_deref() != Some(line) || self.failed() {
+            DISK.put(&self.file, format!("{line}\n").into_bytes());
             self.last = Some(line.to_owned());
         }
-        written
     }
 }
 
 /// 최근 8건 시트·핸들 쓰기 트랜잭션 링(`d_climate.txring`, 0600 원자 교체 + `ccbind v=1` 로그).
 pub struct TxRing {
-    path: PathBuf,
+    limit: usize,
+    prefix: &'static str,
+    file: Arc<Target>,
     rows: VecDeque<String>,
 }
 impl TxRing {
@@ -255,12 +360,21 @@ impl TxRing {
     }
     pub fn at(path: PathBuf) -> Self {
         Self {
-            path,
+            limit: 8,
+            prefix: "ccbind",
+            file: Target::new(path, true),
             rows: VecDeque::with_capacity(8),
         }
     }
+    /// 공조 도우미가 끝난 이유 최근 4건. 앞선 실행의 파일은 지워 이번 실행의 값만 남긴다.
+    /// 새 도우미를 띄우기 전에 쓰므로 디스크에 내려쓰기를 기다리지 않는다.
+    pub fn exits() -> Self {
+        let path = crate::path(CONTROL).join("d_climate.exit");
+        let _ = fs::remove_file(&path);
+        Self { limit: 4, prefix: "climbridge", file: Target::new(path, false), rows: VecDeque::new() }
+    }
     pub fn record(&mut self, line: &str) {
-        if self.rows.len() >= 8 {
+        if self.rows.len() >= self.limit {
             self.rows.pop_front();
         }
         self.rows.push_back(line.to_owned());
@@ -269,8 +383,8 @@ impl TxRing {
             payload.push_str(row);
             payload.push('\n');
         }
-        let _ = atomic(&self.path, payload.as_bytes(), 0o600);
-        alog("DanpungClimate", &format!("ccbind {line}"));
+        DISK.put(&self.file, payload.into_bytes());
+        alog("DanpungClimate", &format!("{} {line}", self.prefix));
     }
 }
 
@@ -320,16 +434,49 @@ mod tests {
         let mut probe = Probe::at(probe_path.clone());
         let line = "v=1 abi=0x1 backend=none usm_opt=-9,-9,-9,-9 usm_st=-9,-9,-9,-9 bcm_opt=-9,-9,-9,-9 bcm_st=-9,-9,-9,-9 vr_opt=-9 caps=0x0 last_wr=-1,-1,0x0000,0,0,0 fb=0";
         probe.emit(line);
-        assert!(probe.last.is_none());
+        assert!(probe.failed());
         assert!(!probe_path.exists());
 
         fs::create_dir_all(probe_path.parent().unwrap()).unwrap();
         probe.emit(line);
-        assert_eq!(probe.last.as_deref(), Some(line));
+        assert!(!probe.failed());
         assert_eq!(
             fs::read_to_string(&probe_path).unwrap(),
             format!("{line}\n")
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_waiting_disk_gets_only_the_newest_state_of_each_file() {
+        let dir = env::temp_dir().join(format!("dcore-climate-disk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let disk: &'static Disk = Box::leak(Box::new(Disk::new()));
+        let [a, b, lost] = ["a", "b", "missing/c"].map(|name| Target::new(dir.join(name), true));
+        let text = |target: &Target| fs::read_to_string(&target.path).ok();
+        // 쓰는 스레드가 없으면 전처럼 그 자리에서 쓴다.
+        disk.put(&a, b"first".to_vec());
+        assert_eq!(text(&a).as_deref(), Some("first"));
+        // 쓰기가 밀린 동안 맡긴 내용은 기다리지 않고 받는다.
+        disk.lock().writer = true;
+        for n in 0..50 {
+            disk.put(&b, format!("b{n}").into_bytes());
+            disk.put(&a, format!("a{n}").into_bytes());
+            disk.put(&lost, b"x".to_vec());
+        }
+        assert_eq!((text(&a).as_deref(), text(&b)), (Some("first"), None));
+        assert_eq!(disk.lock().jobs.len(), 3);
+        thread::spawn(|| disk.run());
+        disk.flush();
+        assert_eq!((text(&a).as_deref(), text(&b).as_deref()), (Some("a49"), Some("b49")));
+        assert_eq!(fs::metadata(&a.path).unwrap().permissions().mode() & 0o777, 0o600);
+        // 쓰지 못한 것을 알 수 있고 다시 맡기면 쓴다.
+        assert!(lost.failed() && !a.failed() && !b.failed());
+        fs::create_dir(dir.join("missing")).unwrap();
+        disk.put(&lost, b"y".to_vec());
+        disk.flush();
+        assert_eq!((lost.failed(), text(&lost).as_deref()), (false, Some("y")));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -3,6 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import hashlib
+import importlib.util
 import json
 import struct
 import subprocess
@@ -14,14 +15,41 @@ ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "toolchain/manager/app"
 JAVA = APP / "src/vehicle/kr/danpung/manager"
 sys.path.insert(0, str(ROOT / "tools"))
-from build import jdk  # noqa: E402
+from build import javac, jdk  # noqa: E402
+
+
+PERMISSIONS = ["android.permission.ACCESS_NETWORK_STATE", "android.permission.INTERNET"]
 
 
 class VehicleViewerTest(unittest.TestCase):
+    def test_exact_permissions(self):
+        """업데이트에 필요한 두 권한만 요청한다. 매니페스트와 서명 직전 APK 검사가 같은 목록을 쓴다."""
+        attr = "{http://schemas.android.com/apk/res/android}"
+        manifest = ET.parse(APP / "AndroidManifest.xml").getroot()
+        declared = [(node.tag, dict(node.attrib)) for node in manifest.iter() if "permission" in node.tag]
+        self.assertEqual(sorted(declared, key=str), [("uses-permission", {attr + "name": name}) for name in PERMISSIONS])
+        self.assertFalse([node.tag for node in manifest.iter() if attr + "permission" in node.attrib])
+
+        spec = importlib.util.spec_from_file_location("manager_build", ROOT / "toolchain/manager/build.py")
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        rows = [f"uses-permission: name='{name}'" for name in PERMISSIONS]
+        rest = ["package: name='kr.danpung.manager'", "sdkVersion:'17'", "uses-implied-feature: name='android.hardware.wifi'"]
+        build.check_permissions("\n".join([*rest, *reversed(rows)]))
+        extra = "android.permission.READ_EXTERNAL_STORAGE"
+        for bad in ([], rows[:1], rows[1:], [*rows, rows[0]], [*rows, f"uses-permission: name='{extra}'"],
+                    [*rows, f"uses-permission-sdk-23: name='{extra}'"], [*rows, f"uses-implied-permission: name='{extra}' reason='x'"],
+                    [*rows, f"optional-permission: name='{extra}'"], [*rows, "permission: name='kr.danpung.x'"],
+                    [rows[0], rows[1] + " maxSdkVersion='18'"], [rows[0], "uses-permission: name='android.permission.INTERNETS'"]):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                build.check_permissions("\n".join([*rest, *bad]))
+        source = (ROOT / "toolchain/manager/build.py").read_text(encoding="utf-8")
+        signed = source[source.index("def inspect_signed("):source.index("def sign_apk(")]
+        self.assertEqual(signed.count("    check_permissions(badging)\n"), 1)
+
     def test_local_assets(self):
         manifest = ET.parse(APP / "AndroidManifest.xml")
         attr = "{http://schemas.android.com/apk/res/android}"
-        self.assertFalse(manifest.findall("uses-permission"))
         activity, = [node for node in manifest.findall("application/activity")
                      if node.get(attr + "name") == ".VehicleDemoActivity"]
         for name in ("noHistory", "excludeFromRecents"):
@@ -113,7 +141,7 @@ public class ExitTest extends Activity {
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "ExitTest.java"
             path.write_text(driver, encoding="utf-8")
-            subprocess.run([jdk("javac"), "-encoding", "UTF-8", "-d", tmp, path], check=True)
+            javac(["-encoding", "UTF-8", "-d", tmp, path], check=True)
             subprocess.run([jdk("java"), "-cp", tmp, "ExitTest"], check=True)
 
     def test_origin_session_and_late_replies(self):
@@ -154,6 +182,6 @@ public final class DemoPermitTest {
     }
 }
 ''', encoding="utf-8")
-            subprocess.run([jdk("javac"), "-encoding", "UTF-8", "-d", tmp, str(JAVA / "DemoPermit.java"),
+            javac(["-encoding", "UTF-8", "-d", tmp, str(JAVA / "DemoPermit.java"),
                             str(driver)], check=True)
             subprocess.run([jdk("java"), "-cp", tmp, "kr.danpung.manager.DemoPermitTest"], check=True)

@@ -2,7 +2,6 @@
 import hashlib
 import os
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
@@ -16,16 +15,6 @@ from tools.private_vault import find_private_vault
 
 ROOT = Path(__file__).resolve().parents[2]
 STOCK_CORE_SHA256 = "3924bfb709e7c84a72b196a17b470edc3e5920de5e41cd699a8a289952af1585"
-
-
-def _compiler():
-    cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
-    if cc:
-        return [cc]
-    cached = Path.home() / ".cache/danpung/zig/zig-x86_64-linux-0.17.1/zig"
-    if cached.is_file():
-        return [str(cached), "cc"]
-    return []
 
 
 def _parse_kv_rows(text):
@@ -210,6 +199,7 @@ class CandidatePinTest(unittest.TestCase):
         from unittest.mock import patch
         import zipfile
         from tests.core.carplay_guest_fixture import native_output_pins, pinned_native_bytes
+        from tools import package_format as fmt
 
         with tempfile.TemporaryDirectory() as tmp:
             chain = Path(tmp)
@@ -224,17 +214,21 @@ class CandidatePinTest(unittest.TestCase):
             data = json.dumps(profile).encode()
             (profiles / "profile.json").write_bytes(data)
             archive = chain / "candidate.zip"
+            host = {"native_test": True, "host_os": "linux", "qemu_arm_verified": True}
             with zipfile.ZipFile(archive, "w") as outer:
                 outer.writestr("BUILD_RECEIPT.json", json.dumps({
                     "profile": profile["id"], "profile_sha256": hashlib.sha256(data).hexdigest(),
-                    "package_variant": "fast",
+                    "package_variant": "native", "build_tier": "fast-test", "test_build": True, "dex_engine": "exec",
+                    "native_rule_count": len(fmt.DEX_NATIVE_RULES), "fast_delta_count": 0, **host,
                 }))
-            native = package / "installed-native-fast"
+            native = package / "installed-native-native"
             native.mkdir()
             for name, data in images.items():
                 (native / ("neev-" + name)).write_bytes(data)
-            stage = {"install_zips": {"fast": {"sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}}}
-            (chain / "chain-receipt.json").write_text(json.dumps({"stages": {"package": stage}}))
+            sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+            stage = {"mode": "verified-candidate", "install_zips": {"native": {"sha256": sha}}, "install_zip_sha256": sha,
+                     "dex_comparison": {"java_matches": len(fmt.OFFICIAL_PROFILES) * len(fmt.PORTER_APPS)}}
+            (chain / "chain-receipt.json").write_text(json.dumps({**host, "stages": {"package": stage}}))
             direct = chain / "override.so"
             direct.write_bytes(images["libCarPlayCore.so"])
             with patch.dict(os.environ, {"DANPUNG_HISTORY_CHAIN_OUT": str(chain),
@@ -255,8 +249,6 @@ class CandidatePinTest(unittest.TestCase):
 
 class ScreenDeadlineMatrix(unittest.TestCase):
     def test_f01_grace_caps_and_cancel(self):
-        cc = _compiler()
-        self.assertTrue(cc, "C compiler required for frame deadline comparisons")
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / ("matrix.exe" if os.name == "nt" else "matrix")
             for ms in (600, 1200, 1500, 10000):
@@ -270,8 +262,6 @@ class ScreenDeadlineMatrix(unittest.TestCase):
         if archive := os.getenv("DANPUNG_CP_TEST_ARCHIVE"):
             from tests.core.carplay_guest_fixture import run_guest
             run_guest(archive,"screen-replay")
-        cc = _compiler()
-        self.assertTrue(cc, "C compiler required for fair #38 vs shipped frame reader comparison")
         matrix = {}
         with tempfile.TemporaryDirectory() as tmp:
             bin600 = Path(tmp) / ("matrix600.exe" if os.name == "nt" else "matrix600")

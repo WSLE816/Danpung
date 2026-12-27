@@ -49,7 +49,7 @@ flowchart TB
 | **블루투스·SPP (`Bluetooth`)** | 비동기 SPP 요청과 `BTCM` `0x834` 타이머가 Android HFP와 경합하며, AA 활성 중 2차 iPhone의 자동 HFP/A2DP·CP SPP가 끼어듦 | `hooks.json` 기반 **11개 정밀 훅**(Stage 10 `dalvik-verify` 가시성 검증 통과)으로 AA 활성 중 자동 연결·ACL SPP 차단, `0x834` 가드, Android HFP 순환 및 `0xb8a` `500 ms × 8` 재시도 적용. [블루투스 훅 계약](../../src/kr-bluetooth/hooks.json) |
 | **전환 조정자 (`PhoneProjection`)** | 단일 슬롯(`lP`/`lQ`)만 관리해 양립(`mask=3`)·빈 슬롯 뒤 실보유자·CP 정지 중 경쟁 AA 메시지를 구분하지 못함 | `HolderTable` + `SwitchCore` + `DanpungPendingSwitch`로 세대·실제 보유자·`250 ms × 3` 종료 장벽·`+3.5 s/+7.0 s` SPP 조기 재시도 관리. [전환 어댑터](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungPendingSwitch.java) |
 | **Android Auto (`HKMC_GPM`)** | `ro.protocol.version=14`에서 버전 요청 Major/Minor 반전·비압축 PCM 고정·무선 ACK 창 `24` 고정·USB `0xE0` 오인식·STLport 미초기화 크래시 | 전역 `14` 보존(BT 페어링 보호) + 버전 요청·무선 `AAC-LC` 7개 지점 선택 백포트 + `aa_buffer` `24/36` + USB `0xE0` 필터 + `DanpungAutoProjection` + `DanpungPhoneKey` + `transport.S` STLport 생성자·소멸자. [관리 메서드](../../profiles/hyundai/neev/kor/260902/managed-methods.json) |
-| **CarPlay (`HKMC_DiPO` · `Iap2ServerApp`)** | `comp=4` 지연 종료로 `sSession` 영구 소거, AirPlay `:7000` 선행 직결 시 `0x11` 종료 불가, 무선 중 `resetUSB()` VBUS 차단, `MainAudio=2` 고착 무음 | `DanpungProjectionOwner`에서 5초 부착 보호·`onIap2Connected(4)` 복구·`0x11` `stopDipoFallback()`·`skipWirelessUsbReset()`·`keepWirelessBt()`·`AutoCarPlay` `MainAudio` 선점·통화/NowPlaying 구독 및 경로 구독 실패 1회 재시도(`routeRequest`/`routeReply`)·테마 건강 가드 통합. [DiPO 소유자](../../src/kr-projection-owner/DanpungProjectionOwner.java) |
+| **CarPlay (`HKMC_DiPO` · `Iap2ServerApp`)** | `comp=4` 지연 종료로 `sSession` 영구 소거, AirPlay `:7000` 선행 직결 시 `0x11` 종료 불가, 무선 중 `resetUSB()` VBUS 차단, `MainAudio=2` 고착 무음 | `DanpungProjectionOwner`에서 5초 부착 보호·`onIap2Connected(4)` 복구·`0x11` `stopDipoFallback()`·`skipWirelessUsbReset()`·`AutoCarPlay` `MainAudio` 선점·통화/NowPlaying 구독 및 경로 구독 실패 1회 재시도(`routeRequest`/`routeReply`)·테마 건강 가드 통합. [DiPO 소유자](../../src/kr-projection-owner/DanpungProjectionOwner.java) |
 | **외부 USB AP (`dp-usbwifi`)** | 내장 Wi-Fi 없는 차량에서 독립 `hostapd` AP의 자격정보·ACS 실측 주파수가 프로젝션 앱에 전달되지 않음 | 3계층 판별(`SystemProbe`) + `BuiltinGate`(3표본·5초) + `ap_probe.c` `nl80211` + 2표본 안정화 3초 `ApLease` 무유출 IPC. [외부 AP 설계](wireless-provider.md) |
 
 ---
@@ -80,13 +80,13 @@ flowchart TB
 | `finalized(cp, tr)` | 네이티브 세션 종료 | `DanpungTheme.finishCurrent` 우선 판정 → `nativeFinalized=true` → `stopClearLocked()` → 실제 `status=4` 게시 |
 | `sessionFailed(cp)` | `CarPlayService.onSessionFailed` | `onSessionCreated()` 이후 `onSessionFinalized` 없이 실패한 세대 정리, `Bridge.onCpSessionFinalized(2)` 호출, 미게시 `explicitConnect` 해제 및 퇴역 슬롯 소진 후 `deferredAttempt` 승격 |
 
-또한 무선 CarPlay가 성립한 뒤 계기판·미디어·통화 상태 동기화가 빠지지 않도록 `armPhoneServices()`와 `routeRequest()`/`routeReply()`가 세대별로 3개 iAP2 부가 구독을 독립 관리한다. [부가 구독·경로 재시도 구현](../../src/kr-projection-owner/DanpungProjectionOwner.java#L1596-L1792)
+또한 무선 CarPlay가 성립한 뒤 계기판·미디어·통화 상태 동기화가 빠지지 않도록 `armPhoneServices()`와 `routeRequest()`/`routeReply()`가 세대별로 3개 iAP2 부가 구독을 독립 관리한다. [부가 구독·경로 재시도 구현](../../src/kr-projection-owner/DanpungProjectionOwner.java)
 
 | 부가 구독 | 트리거 지점 | 호출 메서드 / 지연·재시도 | 진단 줄 |
 |---|---|---|---|
 | **통화 상태 구독** (`callGen`) | `callIdentified(0)` (comp=5) 또는 `publish()` 완료(comp=4 유지 세션) | `Iap2SvcTelephonyStartCallState` + `Iap2SvcTelephonyStartUpdates`, `500 ms` 간격 최대 3회 | `callsub v=1` (`op`, `cs`, `cu`) |
 | **재생 정보 구독** (`nowGen`) | 위와 동일 (`DipoService.jo` 완료 플래그 0 확인) | `Iap2SvcNowPlayingStart`, `nowTitleGen` 미도착 확인 후 Binder 성공(`np=1`) 시 `+5.0 s`, `+12.0 s` 최대 2회 추가 시작(`NOW_TRIES=3`); Binder 미준비 실패 시 comp=5 `500 ms`, comp=4 `+2.5 s` / `+9.0 s` 백오프 | `nowsub v=1` (`op`, `np`, `fin`) |
-| **경로 안내 재시도** (`routeRetryGeneration`) | OEM `Iap2SvcStartRouteGuidanceUpdate`가 `false`를 반환한 경우에 한정 | `routeRequest()` / `routeReply()`가 동일 세대당 1회에 한해 재시도(화면 타임아웃이 활성 안내를 끊지 않으며, 앱 소스 전환 시 재구독은 `LeafiaRgRestart`가 별도 처리; [`DanpungProjectionOwner.java`](../../src/kr-projection-owner/DanpungProjectionOwner.java#L1618-L1659)) | `routesub v=1` (`gen`, `op`, `ok`) |
+| **경로 안내 재시도** (`routeRetryGeneration`) | OEM `Iap2SvcStartRouteGuidanceUpdate`가 `false`를 반환한 경우에 한정 | `routeRequest()` / `routeReply()`가 동일 세대당 1회에 한해 재시도(화면 타임아웃이 활성 안내를 끊지 않으며, 앱 소스 전환 시 재구독은 `LeafiaRgRestart`가 별도 처리; [`DanpungProjectionOwner.java`](../../src/kr-projection-owner/DanpungProjectionOwner.java)) | `routesub v=1` (`gen`, `op`, `ok`) |
 
 ### 2.3 활성 무선 기기 삭제 직렬화 (`DanpungProjectionDelete.java`)
 

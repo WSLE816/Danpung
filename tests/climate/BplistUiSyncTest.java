@@ -536,6 +536,7 @@ public final class BplistUiSyncTest {
     }
 
     public static void main(String[] args) throws Exception {
+        System.load(args[0]);
         wideIntegers();
         depthBounds();
         sharedDataBudget();

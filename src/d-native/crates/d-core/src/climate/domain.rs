@@ -271,6 +271,11 @@ pub struct ClimateStateCore {
     option4: Option<i8>,
 }
 
+/// 값이 알림에 이미 실려 온 게터다. 앞유리 제상만 알림에 없다.
+pub(super) fn carried(kind: E, call: &Call) -> bool {
+    matches!(kind, E::DatcFan | E::DatcMode | E::DatcClimate) && *call != Call::status(DEFROST)
+}
+
 impl ClimateStateCore {
     pub fn new(cache: DetectedCache) -> Self {
         Self {

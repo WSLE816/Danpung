@@ -1,7 +1,8 @@
-"""순수 Windows 네이티브 빌드(fast-test)·SmaliTool 결정론·Tier 3 Fail-Closed·D-native 프리빌트 재사용 회귀."""
+"""Windows의 Native 조립·SmaliTool 결정론·D-native 빌드와 프리빌트 재사용 회귀."""
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -17,9 +18,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "toolchain/chain"), str(ROOT / "tools")]
 
 import common as chain_common  # noqa: E402
+import dex_stages  # noqa: E402
+import fetch_tools  # noqa: E402
 import package_format as fmt  # noqa: E402
 import package_usb  # noqa: E402
 import rebuild  # noqa: E402
+import rust_cross  # noqa: E402
+import rust_toolchain  # noqa: E402
 
 
 def _load_build_d_native():
@@ -90,58 +95,52 @@ class WindowsNativeBuildTest(unittest.TestCase):
         finally:
             tools.close()
 
-    def test_tier3_official_release_fails_closed_on_windows_rebuild(self):
-        fake_priv = self.work / "priv"
-        (fake_priv / "stock/hyundai/neev/kor/260902/system").mkdir(parents=True)
-        out_dir = self.work / "out"
-        with patch.object(rebuild.sys, "platform", "win32"):
-            for argv in (
-                ["--private-dir", str(fake_priv), "--out", str(out_dir)],
-                ["--official-fast-only", "--private-dir", str(fake_priv), "--out", str(out_dir)],
-                ["--neev040-fast-test", "--linux-verify", "--private-dir", str(fake_priv), "--out", str(out_dir)],
-            ):
-                with patch.object(rebuild.sys, "argv", ["rebuild.py", *argv]):
-                    with self.assertRaisesRegex(RuntimeError, r"Linux/WSL|official-release|--linux-verify"):
-                        rebuild.main()
-
-    def test_tier3_official_release_and_linux_verify_fail_closed_on_windows_package_usb(self):
-        fake_ledger = self.work / "ledger.json"
-        fake_ledger.write_text("{}\n", encoding="utf-8")
-        fake_deltas = self.work / "deltas"
-        fake_deltas.mkdir()
-        out_dir = self.work / "usb-out"
-        with patch.object(package_usb.sys, "platform", "win32"):
-            # Official release (no fast-test flag) MUST fail closed even with a ledger present.
-            with (
-                patch.object(package_usb, "build", return_value={f"Danpung_{fmt.VERSION}_Fast_Install.zip": b"fixture"}),
-                patch.object(package_usb.sys, "argv", [
-                    "package_usb.py", "--mode", "fast", "--fast-deltas-dir", str(fake_deltas),
-                    "--cp-history-ledger", str(fake_ledger), "--output", str(out_dir),
-                ]),
-            ):
-                with self.assertRaisesRegex(ValueError, r"정식 출고 빌드|Linux/WSL"):
-                    package_usb.main()
-            # --linux-verify on Windows MUST fail closed inside package_usb.build() even for fast-test.
-            with patch.object(package_usb.sys, "argv", [
-                "package_usb.py", "--neev040-fast-test", "--linux-verify", "--mode", "fast",
-                "--fast-deltas-dir", str(fake_deltas), "--output", str(out_dir),
-            ]):
-                with self.assertRaisesRegex(ValueError, r"--linux-verify|Linux/WSL"):
-                    package_usb.main()
-
-    def test_build_d_native_windows_fail_closed_when_no_wsl_and_sources_dirty(self):
+    def test_build_d_native_windows_rebuilds_without_wsl_when_sources_dirty(self):
         mod = _load_build_d_native()
         out_dir = self.work / "d-native-out"
         with (
             patch.object(mod, "os", _windows_build_env()),
             patch.object(mod, "d_native_sources_clean", return_value=False),
+            patch.object(mod, "publish", side_effect=AssertionError("프리빌트를 재사용하면 안 된다")),
+            patch.object(mod, "windows_build") as rebuilt,
             patch.object(mod, "reexec_in_wsl", side_effect=AssertionError("wsl.exe must not be invoked")),
-            patch.object(mod.sys, "argv", ["build-d-native.py", "--verify", "--fast", "--output", str(out_dir)]),
         ):
-            with self.assertRaises(SystemExit) as ctx:
+            with patch.object(mod.sys, "argv", ["build-d-native.py", "--verify", "--fast", "--output", str(out_dir)]):
                 mod.main()
-            self.assertNotEqual(ctx.exception.code, 0)
+            rebuilt.assert_called_once()
+            with patch.object(mod.sys, "argv", ["build-d-native.py", "--verify", "--fast", "--force-wsl"]), \
+                    self.assertRaises(SystemExit) as ctx:
+                mod.main()
             self.assertIn("DANPUNG_NO_WSL=1", str(ctx.exception.code))
+            rebuilt.assert_called_once()
+
+    def test_build_d_native_windows_receipt_never_claims_qemu_tests(self):
+        """WSL에 시험을 맡겼는지와 무관하게 Windows 영수증에는 이 호스트가 실행한 시험만 적는다."""
+        mod = _load_build_d_native()
+
+        def fake_build(products, *_a, **_kw):
+            (products / "bin").mkdir(parents=True)
+            for name in mod.PRODUCT_NAMES:
+                (products / name).write_bytes(name.encode("ascii"))
+
+        for no_wsl in ("1", "0"):
+            with self.subTest(no_wsl=no_wsl), patch.object(mod, "os", _windows_build_env()) as fake_os, \
+                    patch.object(mod, "check_sources"), patch.object(mod, "d_native_source_digest", return_value="a" * 64), \
+                    patch.object(mod, "rust_tools", return_value=(None, None, None)), \
+                    patch.object(mod, "program", return_value=None), patch.object(mod, "build_imports", return_value=None), \
+                    patch.object(mod, "build", side_effect=fake_build), patch.object(mod, "verify_static_products") as static, \
+                    patch.object(mod, "check_pins") as pins, patch.object(mod, "reexec_in_wsl") as wsl, \
+                    patch.object(mod, "add_guest_files") as guest_files:
+                fake_os.environ["DANPUNG_NO_WSL"] = no_wsl
+                out_dir = self.work / f"receipt-{no_wsl}"
+                mod.windows_build(SimpleNamespace(fast=False, report_pins=False, wave=mod.DEFAULT_WAVE, output=out_dir), None)
+                receipt = json.loads(next(out_dir.glob("*/" + mod.BUILD_RECEIPT_NAME)).read_text(encoding="utf-8"))
+                self.assertEqual(receipt["host_os"], "windows-native")
+                self.assertEqual(receipt["qemu_tests"], {"g_elf5": False, "dcore_selftest": False})
+                self.assertEqual(wsl.called, no_wsl == "0")
+                self.assertEqual(guest_files.called, no_wsl == "0")  # WSL은 이 PC가 만든 시험 파일만 실행한다.
+                static.assert_called_once()
+                pins.assert_called_once()
 
     def test_build_d_native_windows_reuses_pinned_prebuilt_without_wsl(self):
         mod = _load_build_d_native()
@@ -193,7 +192,7 @@ class WindowsNativeBuildTest(unittest.TestCase):
         self.assertEqual(receipt["wave"], mod.DEFAULT_WAVE)
 
     def test_build_d_native_rejects_stale_prebuilt_when_committed_source_changed(self):
-        """[P0] git status가 clean(커밋 완료)이더라도 D-native 소스 해시가 핀/영수증과 다르면 Fail-Closed rc=1."""
+        """[P0] git status가 clean(커밋 완료)이더라도 D-native 소스 해시가 핀/영수증과 다르면 프리빌트를 버리고 다시 빌드한다."""
         mod = _load_build_d_native()
         prebuilt = self.work / "stale-prebuilt"
         (prebuilt / "bin").mkdir(parents=True)
@@ -209,7 +208,7 @@ class WindowsNativeBuildTest(unittest.TestCase):
         )
         orig_read_bytes = Path.read_bytes
 
-        # 1) pins has old source hash while current committed source tree has new_src -> MUST fail closed.
+        # 1) pins has old source hash while current committed source tree has new_src -> MUST NOT be reused.
         for label, pins_payload in (
             ("mismatched-pin", stale_pins),
             ("missing-src-pin", {k: v for k, v in stale_pins.items() if k != "d_native_source_sha256"}),
@@ -231,50 +230,193 @@ class WindowsNativeBuildTest(unittest.TestCase):
                     patch.object(mod, "d_native_source_digest", return_value=new_src),
                     patch.object(mod, "verify_static_products"),
                     patch.object(Path, "read_bytes", fake_read_bytes),
+                    patch.object(mod, "publish", side_effect=AssertionError("낡은 프리빌트를 재사용하면 안 된다")),
+                    patch.object(mod, "windows_build") as rebuilt,
                     patch.object(mod, "reexec_in_wsl", side_effect=AssertionError("wsl.exe must not be invoked")),
                     patch.object(mod.sys, "argv", ["build-d-native.py", "--verify", "--fast", "--output", str(out_dir)]),
                 ):
-                    with self.assertRaises(SystemExit) as ctx:
-                        mod.main()
-                    self.assertNotEqual(ctx.exception.code, 0)
-                    self.assertIn("DANPUNG_NO_WSL=1", str(ctx.exception.code))
+                    mod.main()
+                    rebuilt.assert_called_once()
+                    self.assertFalse(out_dir.exists())
 
-    def test_porter_stage_invalidates_committed_pack_when_porter_sources_change(self):
-        """[P1] toolchain/chain/porter/src/** 해시 불일치·누락 시 커밋된 지문 팩 재사용을 거부한다."""
-        import porter_stage as ps
+    def test_d_native_pins_refuse_a_product_or_source_that_differs(self):
+        """[P0] 다시 빌드해도 출고 검증에서는 제품과 소스 지문이 모두 핀과 같아야 한다."""
+        mod = _load_build_d_native()
+        pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
+        with patch.object(mod, "sha", side_effect=lambda path: pins["d-native/" + path.relative_to(self.work).as_posix()]):
+            mod.check_pins(self.work, pins["d_native_source_sha256"])
+            with self.assertRaisesRegex(ValueError, "소스 지문"):
+                mod.check_pins(self.work, "0" * 64)
+        with patch.object(mod, "sha", return_value="0" * 64), self.assertRaisesRegex(ValueError, "배포 지문"):
+            mod.check_pins(self.work, pins["d_native_source_sha256"])
 
-        app = "Bluetooth"
-        stock = self.work / "Bluetooth.odex"
-        patched = self.work / "Bluetooth.dex"
-        stock.write_bytes(b"stock-odex-bytes")
-        patched.write_bytes(b"patched-dex-bytes")
-        pack = self.work / "pack"
-        files_pins: dict[str, dict] = {}
-        for rel in (f"fp/{app}.zip", f"fp/{app}.ids", f"delta/{app}.delta", f"ref/{app}.res"):
-            dst = pack / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            data = f"pack-{rel}".encode("ascii")
-            dst.write_bytes(data)
-            files_pins[rel] = {"size": len(data), "sha256": chain_common.sha256_bytes(data)}
+    def test_report_pins_keeps_every_check_and_only_reports_the_differences(self):
+        """새 지문을 만드는 빌드는 핀이 달라도 멈추지 않을 뿐이며 --fast처럼 검사를 빼지 않는다."""
+        mod = _load_build_d_native()
 
-        cur_porter_sha = ps.porter_sources_sha256()
-        self.assertEqual(len(cur_porter_sha), 64)
-        pins = {
-            "porter_sources_sha256": cur_porter_sha,
-            "reference_dex": {
-                app: {
-                    "stock_sha256": chain_common.sha256_file(stock),
-                    "output_sha256": chain_common.sha256_file(patched),
-                }
-            },
-            "files": files_pins,
-        }
-        self.assertTrue(ps._can_reuse_committed_app(app, stock, patched, pack, pins, current_porter_sha=cur_porter_sha))
-        # Fp.java 등 포터 생성기 소스가 바뀌면 재사용 False.
-        self.assertFalse(ps._can_reuse_committed_app(app, stock, patched, pack, pins, current_porter_sha="f" * 64))
-        # 구형 porter-pins.json(porter_sources_sha256 누락)도 Fail-Closed False.
-        legacy_pins = {k: v for k, v in pins.items() if k != "porter_sources_sha256"}
-        self.assertFalse(ps._can_reuse_committed_app(app, stock, patched, pack, legacy_pins, current_porter_sha=cur_porter_sha))
+        def fake_build(products, *_a, **_kw):
+            (products / "bin").mkdir(parents=True)
+            for name in mod.PRODUCT_NAMES:
+                (products / name).write_bytes(b"changed")
+
+        out_dir = self.work / "report"
+        argv = ["build-d-native.py", "--verify", "--fixtures", str(self.work), "--output", str(out_dir)]
+        with patch.object(mod, "os", _windows_build_env()), patch.object(mod, "try_windows_pinned_reuse", return_value=False), \
+                patch.object(mod, "check_sources"), patch.object(mod, "d_native_source_digest", return_value="a" * 64), \
+                patch.object(mod, "rust_tools", return_value=(None, None, None)), patch.object(mod, "program"), \
+                patch.object(mod, "build_imports"), patch.object(mod, "build", side_effect=fake_build) as build, \
+                patch.object(mod, "verify_static_products") as static, patch.object(sys, "stdout", io.StringIO()) as printed, \
+                patch.object(sys, "stderr", io.StringIO()):
+            with patch.object(sys, "argv", argv), self.assertRaisesRegex(ValueError, "배포 지문"):
+                mod.main()
+            self.assertFalse(out_dir.exists())
+            with patch.object(sys, "argv", [*argv, "--report-pins"]):
+                mod.main()
+            for call in build.call_args_list:
+                self.assertEqual({k: call.kwargs[k] for k in ("lint", "guest", "probe")}, dict(lint=True, guest=True, probe=True))
+            self.assertTrue(all(call.kwargs == {"include_guest": True} for call in static.call_args_list))
+            with patch.object(sys, "argv", [*argv, "--fast", "--report-pins"]), self.assertRaises(SystemExit) as refused:
+                mod.main()
+            self.assertEqual(refused.exception.code, 2)
+        self.assertIn("배포 지문과 다름: " + ", ".join(mod.PRODUCT_NAMES), printed.getvalue())
+        self.assertEqual(len(list(out_dir.glob("*/" + mod.BUILD_RECEIPT_NAME))), 1)
+        given = SimpleNamespace(wsl_distro=None, wave="x", output=out_dir, verify=True, fast=False, report_pins=True)
+        with patch.object(mod.subprocess, "call", return_value=0) as call, patch.object(mod, "to_wsl_path", str), \
+                self.assertRaises(SystemExit):
+            mod.reexec_in_wsl(given, None)
+        self.assertIn("--report-pins", call.call_args.args[0])
+
+    def test_repeat_assembly_reports_identical_only_after_comparing(self):
+        dex = self.work / "app.dex"
+        dex.write_bytes(b"first")
+        for second, same in ((b"first", True), (b"other", False)):
+            with self.subTest(second=second), patch.object(
+                    dex_stages, "smali_a", side_effect=lambda _t, _d, out, _log, data=second: out.write_bytes(data)) as run:
+                if same:
+                    dex_stages._repeat_assembly(None, self.work, dex, self.work)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "non-deterministic"):
+                        dex_stages._repeat_assembly(None, self.work, dex, self.work)
+                run.assert_called_once()
+
+    def test_package_stops_before_the_rules_when_a_committed_pin_differs(self):
+        """규칙 팩과 커밋된 핀이 어긋나면 ARM 포터를 빌드하기 전에 --refresh-pins를 안내한다."""
+        ids = {rebuild.PROFILE_ID: "porter-fp/porter-pins.json", package_usb.V040_ID: "neev040-port/porter-pins.json"}
+        backend, fields = "b" * 64, ("stock_md5", "pkg_delta", "delta_sha256", "out_md5", "output_sha256")
+        chain, root = self.work / "chain", self.work / "repo"
+        rows = {row["key"]: {field: row[field] for field in fields}
+                for row in package_usb.v040_profile()["patches"] if row["kind"] == "odex"}
+        docs = {profile_id: json.loads((ROOT / "profiles" / profile_id / "porter-pins.json").read_bytes()) for profile_id in ids}
+
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+
+        def check(trial=True, committed=backend, profile_id=None, change=None, row=None):
+            for key, name in ids.items():
+                chain_common.write_json(root / "profiles" / key / "porter-pins.json", dict(docs[key], backend_sources_sha256=committed))
+                chain_common.write_json(chain / name, {**docs[key], "backend_sources_sha256": backend,
+                                                       **(change or {} if key == profile_id else {})})
+            chain_common.write_json(chain / "neev040-port/fast-reference-rows.json", {**rows, **(row or {})})
+            with patch.object(rebuild, "ROOT", root), patch("cp_history_check.backend_digest", return_value=backend):
+                return rebuild.check_committed_pins(chain, trial=trial)
+
+        self.assertEqual(check(), package_usb.v040_profile())
+        self.assertEqual(check(trial=False), package_usb.v040_profile())
+        check(committed="0" * 64)  # 시험본은 소스 지문만 다를 수 있다.
+        refused = [dict(trial=False, committed="0" * 64)]
+        for profile_id in ids:
+            refused += [dict(profile_id=profile_id, change={name: "0" * 64}) for name in (
+                "pack_sha256", "porter_sources_sha256", "backend_sources_sha256")]
+        app, good = "Bluetooth", rows["Bluetooth"]
+        refused += [dict(row={app: {**good, field: "0"}}) for field in fields]
+        for options in refused:
+            with self.subTest(options), self.assertRaisesRegex(RuntimeError, "--refresh-pins"):
+                check(**options)
+        for field in fields:
+            with self.subTest(missing=field), self.assertRaises(KeyError):
+                check(row={app: {name: value for name, value in good.items() if name != field}})
+
+    def test_windows_native_package_is_only_a_candidate(self):
+        """Windows에서는 Native 설치 이름이 생기지 않고, QEMU 대조는 Linux 재조립에만 남는다."""
+        native = dict(mode="native", porter_dir=self.work, v040_porter_dir=self.work, native_release_dir=self.work)
+        profile = package_usb.REFERENCE
+        for platform, static in (("win32", True), ("linux", False)):
+            with self.subTest(platform=platform), patch.object(
+                    package_usb, "sys", SimpleNamespace(**{**vars(sys), "platform": platform})), \
+                    patch.object(package_usb, "check_stock"), \
+                    patch.object(package_usb, "checked_rows", side_effect=InterruptedError) as rows:
+                with self.assertRaises(InterruptedError):
+                    package_usb.build(profile, self.work, verification_only=True, **native)
+                self.assertIs(rows.call_args.kwargs["allow_static_native_verify"], static)
+        name = f"Danpung_{fmt.VERSION}_Native_Install.zip"
+        with patch.object(package_usb, "sys", SimpleNamespace(**{**vars(sys), "platform": "win32"})):
+            for key in ("native_release_dir", "native_test_dir"):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "qualify.py"):
+                    package_usb.build(profile, self.work, mode="native", porter_dir=self.work,
+                                      v040_porter_dir=self.work, **{key: self.work})
+            argv = ["package_usb.py", "--mode", "native", "--native-release-dir", str(self.work), "--output", str(self.work / "usb")]
+            with patch.object(package_usb, "build", return_value={name: b"zip"}):
+                with patch.object(sys, "argv", argv), patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                    package_usb.main()
+                self.assertFalse((self.work / "usb").exists())
+                with patch.object(sys, "argv", [*argv, "--verification-only"]):
+                    package_usb.main()
+        self.assertEqual({p.name for p in (self.work / "usb").iterdir()},
+                         {name.replace("_Install", "_Verification"), "SHA256SUMS"})
+
+    def test_pinned_rust_replaces_the_environment_but_keeps_the_build_settings(self):
+        keep = {"JAVA_HOME": "jdk", "ANDROID_HOME": "sdk", "DANPUNG_PRIVATE": "vault", "DANPUNG_NATIVE_PLANS": "plans",
+                "DANPUNG_NO_WSL": "1", "SYSTEMROOT": "windows", "TEMP": "temp", "GIT_CONFIG_VALUE_0": ""}
+        tools = SimpleNamespace(cache=self.work / "cache")
+        rust = SimpleNamespace(rustc=self.work / "pinned/rustc")
+        with patch.dict(os.environ, {**keep, "PATH": "other", "RUSTFLAGS": "x", "RUSTUP_TOOLCHAIN": "nightly"}, clear=True), \
+                patch.object(fetch_tools, "verify_rust", return_value=rust) as verify, \
+                patch.object(rust_toolchain, "require_inputs") as inputs:
+            # On Windows putenv(key, "") deletes an inherited empty value
+            # from the OS environment even though os.environ still lists it.
+            with patch.object(os, "putenv", wraps=os.putenv) as put, patch.object(os, "unsetenv", wraps=os.unsetenv) as drop:
+                rebuild.use_pinned_rust(tools, {"neev": self.work})
+            self.assertNotIn("GIT_CONFIG_VALUE_0", [os.fsdecode(call.args[0]) for call in put.call_args_list + drop.call_args_list])
+            inputs.assert_called_once_with(tools, {"neev": self.work})
+            verify.assert_called_once_with(tools.cache / "rust-1.98.1")
+            self.assertEqual(dict(os.environ), {**keep, "DANPUNG_CACHE": str(tools.cache), "RUSTC": str(rust.rustc),
+                                                "PATH": os.pathsep.join((str(rust.rustc.parent), "other"))})
+            # 일부 단계만 실행할 때는 입력 전체를 요구하지 않고, 고정 Rust가 없으면 환경을 그대로 둔다.
+            before = dict(os.environ)
+            verify.side_effect = FileNotFoundError
+            rebuild.use_pinned_rust(tools, None)
+            self.assertEqual(dict(os.environ), before)
+            with self.assertRaises(FileNotFoundError):
+                rebuild.use_pinned_rust(tools, {})
+            self.assertEqual(inputs.call_count, 2)
+
+    def test_sources_outside_the_porter_crate_keep_their_linux_names(self):
+        """변환기는 다른 폴더의 소스도 #[path]로 읽는다. 빠뜨리면 그 파일에 패닉이 생긴 버전을 Windows에서 빌드하지 못한다."""
+        crate = rebuild.native_dex.MANIFEST.parent
+        names = ["src/../../../d-native/crates/d-common/src/firmware.rs", "src/../../../d-native/crates/d-common/src/hash.rs",
+                 "src/../../rust/src/odex.rs"]
+        self.assertEqual([p.as_posix() for p in rust_cross.outside_sources(crate)], names)
+        with patch.object(rust_cross, "os", SimpleNamespace(name="nt", environ=os.environ)):
+            flags = rust_cross.path_flags(crate, ())
+        for name in (*names, "src/main.rs"):
+            self.assertIn(f"--remap-path-prefix={Path(name)}={name}", flags)
+        with patch.object(rust_cross, "os", SimpleNamespace(name="posix", environ=os.environ)):
+            self.assertEqual(rust_cross.path_flags(crate, ()), [])
+
+    def test_v040_ports_follow_the_given_cache(self):
+        import port_neev040_apps as pna
+
+        argv = ["port_neev040_apps.py", "--stock039", "a", "--stock040", "b", "--java", "java", "--smali-cp", "cp",
+                "--cache", str(self.work / "cache"), "--out", str(self.work / "apps")]
+        with patch.object(sys, "argv", argv), patch.object(pna, "verify_inputs"), \
+                patch.object(pna.chain_common, "ensure_case_sensitive_dir"), \
+                patch.object(pna, "compile_neev040_classes", return_value=self.work / "classes"), \
+                patch.object(pna.subprocess, "Popen", side_effect=InterruptedError) as session, \
+                patch.dict(os.environ), self.assertRaises(InterruptedError):
+            os.environ.pop("PORTER_CACHE", None)
+            pna.main()
+        self.assertEqual(Path(session.call_args.kwargs["env"]["PORTER_CACHE"]), (self.work / "cache/porter-names").resolve())
+        driver = (ROOT / "tools/build_neev040.py").read_text(encoding="utf-8")
+        self.assertEqual(driver.count('"--cache", tools.cache'), driver.count('script("port_neev040_'))
 
     def test_cp_history_strict_all_engines_fails_closed_immediately_on_windows_no_wsl(self):
         """[P1] 순수 Windows(DANPUNG_NO_WSL=1) --strict-all-engines 호출 시 1초 이내 rc=1 Fail-Closed."""
@@ -402,48 +544,6 @@ class WindowsNativeBuildTest(unittest.TestCase):
             self.assertEqual(dex3.read_bytes(), raw1)
         finally:
             tools.close()
-
-    def test_windows_native_host_receipt_metadata_in_fast_test_package(self):
-        # Verify BUILD_RECEIPT.json records host_os and qemu_arm_verified transparently.
-        from tests.porting.test_neev_fast_test import _make_synthetic_deltas, _stage_d_native_if_missing
-
-        profile040 = package_usb.v040_profile()
-        stock040 = self.work / "261103/system"
-        deltas = _make_synthetic_deltas(self.work, [(profile040, stock040, "neev040")], ["neev040"])
-        profile_path = self.work / "profile040.json"
-        profile_path.write_bytes(json.dumps(profile040, indent=2).encode("utf-8"))
-        d_native_dir, patched_read_json = _stage_d_native_if_missing(self.work)
-        fingerprints = {
-            f"files/native-porter/{feature}/fragment.fp": b"synthetic\n"
-            for _, feature in fmt.NATIVE_TARGETS.values()
-        }
-        frag_rows = "".join(
-            f"asmfrag|{name}|{feature}|{fmt.sha256(b'synthetic' + bytes([10]))}\n"
-            for name, feature in fmt.NATIVE_TARGETS.values()
-        ).encode("ascii")
-        base_read_json = patched_read_json or package_usb.read_json
-        with (
-            patch.object(package_usb, "v040_profile", return_value=profile040),
-            patch.object(package_usb, "check_stock"),
-            patch.object(package_usb, "check_v040_inputs"),
-            patch.object(package_usb, "checked_rows", side_effect=lambda *a, **kw: ({}, None)),
-            patch.object(package_usb.asm_package_rows, "portable_bundle", return_value=(fingerprints, frag_rows, {})),
-            patch.object(package_usb, "read_json", side_effect=base_read_json),
-            # Only simulate the packager's platform. shutil.which still uses
-            # the real host when verifying scripts with mksh on Linux.
-            patch.object(package_usb, "sys", SimpleNamespace(**{**vars(sys), "platform": "win32"})),
-        ):
-            files = package_usb.build(
-                profile_path, stock040, mode="fast", fast_deltas_dir=deltas,
-                neev040_fast_test=True, d_native_dir=d_native_dir,
-                linux_verify=False,
-            )
-        name = f"Danpung_{fmt.VERSION}_NEEV_V040_Fast_Install.zip"
-        outer = fmt.read_zip(files[name])
-        receipt = json.loads(outer["BUILD_RECEIPT.json"])
-        self.assertEqual(receipt["build_tier"], "fast-test")
-        self.assertEqual(receipt["host_os"], "windows-native")
-        self.assertIs(receipt["qemu_arm_verified"], False)
 
     def test_p1_4_receipt_missing_and_stale_d_native_dir_fail_closed(self):
         """[P1-4] _receipt_matches()는 영수증 부재 시 False, verify_d_native_dir/package_usb/rebuild는 구버전(r5)을 거부한다."""

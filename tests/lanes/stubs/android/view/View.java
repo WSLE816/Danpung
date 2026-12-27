@@ -30,6 +30,8 @@ public class View {
         return true;
     }
 
+    public Runnable takePostedForTest() { return pending.remove(0); }
+
     public int drainPostedForTest() {
         List<Runnable> batch = new ArrayList<Runnable>(pending);
         pending.clear();

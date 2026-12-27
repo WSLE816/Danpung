@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! CarPlay junction geometry, independent of the current HUD picture or route.
+//! CarPlay exit geometry and HUD picture selection for DiPO.
 //! Each row is an iAP2 status plus three angle slots from DanpungCpLaneSet.
 
 const MAX_LANES: usize = 8;
@@ -119,6 +119,211 @@ pub(crate) fn scores(words: &[i32]) -> i32 {
     let [left, past_left] = edge(active, Direction::Left);
     let [right, past_right] = edge(active, Direction::Right);
     i32::from_le_bytes([left, past_left, right, past_right])
+}
+
+// See DanpungJunction. The VM retains object identity, the delivered
+// picture and its lane snapshot. One call compares a private observation
+// with that snapshot and decides the complete clear / keep / send plan.
+pub(crate) const REQUEST: usize = 23;
+const LEFT: i32 = 1;
+const RIGHT: i32 = 2;
+const EXIT: i32 = 1;
+const PAST: i32 = 2;
+const W_TYPE: i32 = 10;
+const W_DISTANCE: i32 = 11;
+const W_NOLANES: i32 = 12;
+const W_LINK: i32 = 13;
+const W_SHAPE: i32 = 14;
+const W_TEMPLATE: i32 = 16;
+const W_BOTH: i32 = 17;
+const MIN_START_M: i32 = 30;
+
+#[derive(Clone, Copy)]
+struct Picture {
+    a: i32,
+    b: i32,
+    side: i32,
+    mode: i32,
+    exits: i32,
+    why: i32,
+}
+
+impl Picture {
+    fn none(why: i32) -> Self {
+        Self {
+            a: -1,
+            b: -1,
+            side: 0,
+            mode: 0,
+            exits: 0,
+            why,
+        }
+    }
+
+    fn plan(self, next_right: bool, act: i32, clear: i32, log: i32) -> [i32; 10] {
+        [
+            self.a,
+            self.b,
+            self.side,
+            self.mode,
+            self.exits,
+            self.why,
+            i32::from(next_right),
+            act,
+            clear,
+            log,
+        ]
+    }
+}
+
+fn attempt(n: i32, side: i32, mode: i32, score: u8, next_right: bool) -> Picture {
+    let exits = i32::from(score as i8);
+    let mut choice = Picture {
+        side,
+        mode,
+        exits: exits.max(0),
+        ..Picture::none(exits.wrapping_neg())
+    };
+    if exits <= 0 {
+        return choice;
+    }
+    let pair = match (mode, side, exits, n) {
+        (EXIT, RIGHT, 1, 2) => (10046, 10047),
+        (EXIT, RIGHT, 1, _) if next_right => (10168, 10170),
+        (EXIT, RIGHT, 1, _) => (10193, 10194),
+        (EXIT, RIGHT, 2, 4..) => (10320, 10322),
+        (EXIT, LEFT, 1, 3..) => (10016, 10018),
+        (PAST, RIGHT, 1, 2) => (10046, 10048),
+        (PAST, RIGHT, 1, _) => (10193, 10195),
+        (PAST, RIGHT, 2, 4..) => (10320, 10323),
+        (PAST, LEFT, 1, 2) => (10001, 10002),
+        (PAST, LEFT, 1, _) => (10016, 10017),
+        _ => {
+            choice.why = W_TEMPLATE;
+            return choice;
+        }
+    };
+    choice.a = pair.0;
+    choice.b = pair.1;
+    choice.why = 0;
+    choice
+}
+
+fn junction_type(kind: i32) -> bool {
+    matches!(kind, 8 | 13 | 14 | 22 | 23 | 51 | 52 | 53)
+}
+
+fn select(kind: i32, sign: i32, next_right: bool, rows: &[i32]) -> Picture {
+    if !junction_type(kind) {
+        return Picture::none(W_TYPE);
+    }
+    if sign == 2 {
+        return Picture::none(W_SHAPE);
+    }
+    let scores = scores(rows);
+    if scores == 0 {
+        return Picture::none(W_NOLANES);
+    }
+    let n = rows.first().copied().unwrap_or(0);
+    let [left, past_left, right, past_right] = scores.to_le_bytes();
+    let take_left = || attempt(n, LEFT, EXIT, left, next_right);
+    let take_right = || attempt(n, RIGHT, EXIT, right, next_right);
+    match kind {
+        22 | 52 if sign == 1 => Picture::none(W_SHAPE),
+        23 | 53 if sign == -1 => Picture::none(W_SHAPE),
+        22 | 52 => take_left(),
+        23 | 53 => take_right(),
+        13 => {
+            let primary = take_left();
+            if primary.a >= 0 {
+                primary
+            } else {
+                attempt(n, RIGHT, PAST, past_right, next_right)
+            }
+        }
+        14 => {
+            let primary = take_right();
+            if primary.a >= 0 {
+                primary
+            } else {
+                attempt(n, LEFT, PAST, past_left, next_right)
+            }
+        }
+        _ if sign == 1 => take_right(),
+        _ if sign == -1 => take_left(),
+        _ => {
+            let l = take_left();
+            let r = take_right();
+            if l.a >= 0 && r.a >= 0 {
+                Picture {
+                    mode: EXIT,
+                    ..Picture::none(W_BOTH)
+                }
+            } else if r.why <= l.why {
+                r
+            } else {
+                l
+            }
+        }
+    }
+}
+
+pub(crate) fn junction(args: &[i32], set: Option<&[i32]>) -> Option<[i32; 10]> {
+    let &[op, kind, angle, next, after, state, key, direction, junction, link, meters, window, shown, a, b, old_key, old_type, old_angle, old_dir, old_junction, old_link, old_right, same_set] =
+        args
+    else {
+        return None;
+    };
+    let rows = set.unwrap_or_default();
+    let right = (matches!(next, 23 | 53) && !matches!(after, -1 | 2)) || (next == 8 && after == 1);
+    if op == 0 {
+        return Some(select(kind, angle, right, rows).plan(right, 0, 0, 0));
+    }
+    if op != 1 {
+        return None;
+    }
+    let wait = Picture::none(0).plan(right, 0, 0, 0);
+    if state != 1 || key == 0 {
+        let clear = if state != 1 { 2 } else { 7 };
+        return Some(if shown == 0 {
+            wait
+        } else {
+            Picture::none(0).plan(right, 3, clear, 0)
+        });
+    }
+    // A closer-than-30m or unlinked follow-up must not displace a latched
+    // exit while the current maneuver still has the same meaning.
+    let near = meters < MIN_START_M;
+    let changed = !near && rows.first().is_some_and(|&n| n > 0) && same_set == 0;
+    let same = key == old_key
+        && kind == old_type
+        && angle == old_angle
+        && direction == old_dir
+        && junction == old_junction
+        && link == old_link;
+    if shown != 0 && (meters < 0 || same && !changed && (near || right == (old_right != 0)))
+        || rows.first().is_some_and(|&n| n < 0)
+    {
+        return Some(wait);
+    }
+    let picture = if near || meters > window {
+        Picture::none(W_DISTANCE)
+    } else if link > 0 && rows.get(1) != Some(&link) {
+        Picture::none(if set.is_none() { W_NOLANES } else { W_LINK })
+    } else {
+        select(kind, angle, right, rows)
+    };
+    if shown != 0 && picture.a == a && picture.b == b {
+        return Some(picture.plan(right, 2, 0, 0));
+    }
+    if picture.a >= 0 {
+        return Some(picture.plan(right, 1, if shown != 0 { 6 } else { 0 }, 0));
+    }
+    if shown != 0 {
+        return Some(picture.plan(right, 3, 1, 0));
+    }
+    let quiet = picture.why == W_TYPE || picture.why == W_DISTANCE && !junction_type(kind);
+    Some(picture.plan(right, 4, 0, if quiet { 0 } else { picture.why }))
 }
 
 #[cfg(test)]

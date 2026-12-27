@@ -145,6 +145,23 @@ public final class VsChannelSecurityTest {
             check(VsChannel.acceptFrom(socketWithPeer(v4Peer)),
                     "pinned ::ffff:192.168.43.1 accepts 4-byte IPv4 192.168.43.1");
 
+            // A proc snapshot is deterministic and isolated from the host's own sockets.
+            VsChannel.setExpectedPeerForTest(null);
+            if (java.nio.ByteOrder.nativeOrder() == java.nio.ByteOrder.LITTLE_ENDIAN) {
+                File tcp = new File(emptyProcNet, "tcp");
+                File tcp6 = new File(emptyProcNet, "tcp6");
+                String v4 = " 0: 00000000:1B58 012BA8C0:2020 01 0000:0000\n";
+                String v6 = " 1: 00000000000000000000000000000000:1b58 0000000000000000FFFF0000012BA8C0:2020 01 0\n";
+                Files.write(tcp.toPath(), ("header\n" + v4).getBytes(StandardCharsets.US_ASCII));
+                check(VsChannel.acceptFrom(mappedPrivate) && !VsChannel.acceptFrom(mappedOtherPrivate), "established tcp peer");
+                Files.write(tcp.toPath(), ("header\n" + v4.replace("01 0000", "06 0000")
+                        + v4.replace(":1B58", ":1B59")).getBytes(StandardCharsets.US_ASCII));
+                check(VsChannel.acceptFrom(mappedOtherPrivate), "ignore wrong state and port");
+                Files.write(tcp6.toPath(), ("header\n" + v6).getBytes(StandardCharsets.US_ASCII));
+                check(VsChannel.acceptFrom(v4Peer) && !VsChannel.acceptFrom(mappedOtherPrivate), "established tcp6 mapped peer");
+                Files.delete(tcp6.toPath());
+            }
+
             // Loopback ::ffff:127.0.0.1 must never be pinned as sessionPeer.
             VsChannel.setExpectedPeerForTest(null);
             VsChannel.sessionGen = 77;
@@ -555,6 +572,7 @@ public final class VsChannelSecurityTest {
     }
 
     public static void main(String[] args) throws Exception {
+        System.load(args[0]);
         testIpv4MappedIpv6Normalization();
         testVsChannelAndThemeChannelsReconnectRaces();
         System.out.println("VsChannel IPv4-mapped IPv6 normalization and VsChannel/ThemeChannels reconnect AEAD/summary race defense: "

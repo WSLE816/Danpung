@@ -172,7 +172,7 @@ def generate_stubs(
     emit(
         desc,
         "public final class Bridge",
-        named(desc, ["handler", "scheduleSppConnect", "onSppUp"]),
+        named(desc, ["handler", "scheduleSppConnect", "onSppUp", "context", "ensureHotspot"]),
         "\n".join("static volatile " + _java_type(f["type"]) + " " + f["name"] + ";" for f in bridge_fields),
     )
     selected[desc]["field_names"] = [f["name"] for f in bridge_fields]

@@ -69,6 +69,12 @@ class BinderJvmTest(unittest.TestCase):
     def test_oem_guards_stream_framing_and_listener_lifecycle(self):
         subprocess.run([*self.java, "kr.danpung.dclimate.DClimateBinderFixture"], check=True, timeout=30)
 
+    def test_callback_leaves_without_waiting_for_the_idle_poll(self):
+        subprocess.run(["javac", "-encoding", "UTF-8", "-d", self.classes, "-classpath",
+                        os.pathsep.join(map(str, (self.classes, self.android))),
+                        ROOT / "tests/climate/BinderWakeTest.java"], check=True)
+        subprocess.run([*self.java, "kr.danpung.dclimate.BinderWakeTest"], check=True, timeout=120)
+
     def test_temperature_reply_preserves_v2_size_and_legacy_method_slot(self):
         fixture = self.classes / "RangeReply.java"
         fixture.write_text(

@@ -73,8 +73,9 @@ public final class NavigationMessageTest {
     private static byte[] distance(int meters) {
         return new Wire().integer(1, meters).text(2, Integer.toString(meters)).integer(3, 1).bytes();
     }
+    /** The time to go moves with the distance, as on a phone. A speed camera alert is the exception. */
     static byte[] position(int meters, int destinationMeters) {
-        return new Wire().message(1, new Wire().message(1, distance(meters)).integer(2, 12).bytes())
+        return new Wire().message(1, new Wire().message(1, distance(meters)).integer(2, 10 + meters).bytes())
                 .message(2, new Wire().message(1, distance(destinationMeters)).text(2, "12:34")
                         .integer(3, 345).bytes())
                 .message(3, new Wire().text(1, "fixture-current-road").bytes()).bytes();
@@ -317,6 +318,7 @@ public final class NavigationMessageTest {
 
     static void resetLive() {
         DanpungNavBridge.endAll();
+        DanpungNavBridge.resetLegacyForTest();
         DanpungTurn.resetForTest();
         DanpungGuide.resetForTest();
         DanpungMainOwner.resetForTest();
@@ -334,15 +336,16 @@ public final class NavigationMessageTest {
                     Object r = new ClusterReceiver();
                     long base = android.os.SystemClock.T = 10000;
                     String id = "position resume " + phase + "/" + gap;
+                    int kmh = gap <= 600000 ? 0 : 5; // time in which the car stands is not part of the cap
                     check(id + " setup", showMain(r, state(step(8, "turn")), 2, 4, 650));
                     int before = clears(fake(r));
                     for (int t = phase; t < gap; t += 5000) {
                         android.os.SystemClock.T = base + t;
-                        DanpungStandard.sample(0, base + t);
+                        DanpungStandard.sample(kmh, base + t);
                         DanpungNavBridge.beat(base + t);
                     }
                     android.os.SystemClock.T = base + gap;
-                    DanpungStandard.sample(0, base + gap);
+                    DanpungStandard.sample(kmh, base + gap);
                     byte[] msg = position(646, 2996);
                     bridgeCommit(r, DanpungNav.POSITION_KIND, msg);
                     boolean sent = DanpungNavBridge.distance(r)
@@ -464,7 +467,7 @@ public final class NavigationMessageTest {
         eq("future-lane-distance-not-borrowed", -1, v.distanceForStep(v.laneIndex()));
         eq("future-primary-distance-not-borrowed", -1, v.distanceForStep(v.primaryIndex()));
         eq("destination-distance-kept-separate", 1500, v.position.destinationEstimates.get(0).distance.meters);
-        eq("step-time-kept", 12, v.timeForStep(0));
+        eq("step-time-kept", 64, v.timeForStep(0));
         eq("destination-time-kept", 345, v.position.destinationEstimates.get(0).seconds);
         eq("future-step-time-unknown", -1, v.timeForStep(1));
         eq("out-of-range-distance-unknown", -1, v.distanceForStep(99));

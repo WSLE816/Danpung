@@ -47,7 +47,27 @@ pub(super) fn aa_ping(msg: &[u8]) -> bool {
 
 pub(super) type Sample = (&'static str, Option<u32>);
 
+// The access point's own view of its clients, for every phone and not only the
+// one running AA. The address in the row is never read. WifiMonitor repeats
+// the same transitions and must not be counted again.
+fn access_point(msg: &[u8]) -> Option<&'static str> {
+    let msg = msg.trim_ascii_end();
+    Some(match crate::logd::cp_link_event(b"hostapd", msg) {
+        Some((13, _)) => "wifi_peer_down",
+        Some((14, _)) => "wifi_peer_up",
+        Some((15, _)) => "wifi_ap_down",
+        Some((17, _)) => "wifi_missing_acks",
+        Some((18, _)) => "wifi_inactive",
+        _ if msg.ends_with(b" IEEE 802.11: disassociated") => "wifi_disassociated",
+        _ if msg.ends_with(b": Deauthenticate all stations") => "wifi_deauth_all",
+        _ => return None,
+    })
+}
+
 pub(super) fn sample(tag: &[u8], msg: &[u8]) -> Option<Sample> {
+    if tag == b"hostapd" {
+        return access_point(msg).map(|label| (label, None));
+    }
     if tag != b"DanpungExistingAp" {
         return signal(tag, msg).map(|label| (label, None));
     }
@@ -364,6 +384,30 @@ mod tests {
         assert!(s.contains("post.cp_screen_timeout=1,530,530,0\n"));
         assert!(!s.contains("stale") && !s.contains("post.late"));
         assert!(f.finish().is_none());
+    }
+
+    // WifiMonitor repeats hostapd's disconnect event.
+    #[test]
+    fn wifi_clients_are_counted_once_and_without_an_address() {
+        let sta = "13:24:59:A4:B3:C2";
+        for (tag, msg, label) in [
+            ("hostapd", format!("nl80211: Delete station {sta}"), None),
+            ("hostapd", "wlan0: Event DISASSOC (1) received".into(), None),
+            ("hostapd", format!("wlan0: STA {sta} IEEE 802.11: disassociated"), Some("wifi_disassociated")),
+            ("hostapd", format!("wlan0: AP-STA-DISCONNECTED {sta} peer=LEGACY\n"), Some("wifi_peer_down")),
+            ("WifiMonitor", format!("handleHostApEvents AP-STA-DISCONNECTED {sta} peer=LEGACY"), None),
+            ("hostapd", format!("wlan1: AP-STA-CONNECTED {sta} peer=LEGACY\r\n"), Some("wifi_peer_up")),
+            ("hostapd", "wlan0: AP-DISABLED ".into(), Some("wifi_ap_down")),
+            ("hostapd", "wlan0: Deauthenticate all stations".into(), Some("wifi_deauth_all")),
+            ("hostapd", format!("wlan0: STA {sta} IEEE 802.11: disassociated due to inactivity"), Some("wifi_inactive")),
+            ("hostapd", format!("wlan0: STA {sta} IEEE 802.11: disconnected due to excessive missing ACKs"),
+                Some("wifi_missing_acks")),
+        ] {
+            let (tag, msg) = (tag.as_bytes(), msg.as_bytes());
+            assert_eq!(sample(tag, msg), label.map(|l| (l, None)), "{}", String::from_utf8_lossy(msg));
+            // The ordinary recorder's AA timing must not change with this.
+            assert_eq!(signal(tag, msg), None);
+        }
     }
 
     #[test]

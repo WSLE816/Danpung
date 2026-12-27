@@ -46,11 +46,11 @@ flowchart TD
 `WirelessExplorer.sendVersionRequestMessage(String, boolean)`의 버전 분기 지점에 `const/16 v0, 0xf`를 주입하면([버전 요청 훅](../../src/kr-lanes/hooks/gpm-wireless-version-req.smali.inc)), 순정 `14` 경로의 Major/Minor 뒤바뀜 결함을 건너뛰고 `>= 15` 경로가 실행된다.
 
 - **내장 / 순정 통합 Wi-Fi (Class 1 / Class 2)**: 빌더가 정방향 Major/Minor, `CHANNELS_5GHZ_ONLY`, 지원 주파수 `[5745, 5180]`(149ch / 36ch)을 광고한다. 이는 무선 협상 시 전화가 시도할 5 GHz 채널 후보의 광고이며, AP의 실제 송출 채널을 변경하는 명령이 아니다.
-- **독립 외부 USB AP (Class 3)**: 동일한 메서드의 후속 지점에 `kr-usbwifi-existing` 훅(`DanpungExistingAp.aaVersion(builder)`)이 유지되어 있다. 유효한 `ApLease`가 있으면 `aaVersion()`이 위 `[5745, 5180]` 후보 목록을 `clearSupportedWifiChannels()`로 지운 뒤, 커널 `nl80211`/제어 소켓에서 실측한 **단일 주파수(`s.frequency`)**와 해당 대역(`CHANNELS_24GHZ_ONLY` 또는 `CHANNELS_5GHZ_ONLY`)으로 교체한다. 또한 실제 송신 직전의 `aaMessageAllowed()`가 준비 당시 임대 세대가 여전히 유효한지 재검사한다. [외부 AP 훅 핀](../../src/kr-usbwifi-existing/hooks.json) · [버전·송신 가드](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java#L377-L398)
+- **독립 외부 USB AP (Class 3)**: 동일한 메서드의 후속 지점에 `kr-usbwifi-existing` 훅(`DanpungExistingAp.aaVersion(builder)`)이 유지되어 있다. 유효한 `ApLease`가 있으면 `aaVersion()`이 위 `[5745, 5180]` 후보 목록을 `clearSupportedWifiChannels()`로 지운 뒤, 커널 `nl80211`/제어 소켓에서 실측한 **단일 주파수(`s.frequency`)**와 해당 대역(`CHANNELS_24GHZ_ONLY` 또는 `CHANNELS_5GHZ_ONLY`)으로 교체한다. 또한 실제 송신 직전의 `aaMessageAllowed()`가 준비 당시 임대 세대가 여전히 유효한지 재검사한다. [외부 AP 훅 핀](../../src/kr-usbwifi-existing/hooks.json) · [버전·송신 가드](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java)
 
 ### 1.4 영역 2 상세: 무선 전용 `AAC-LC` (`serviceId=20, 21`) 7개 라이프사이클 훅
 
-오디오 싱크는 생성 지점 하나만 열어서는 세션 종료 시 자원 누수나 안내 채널 불일치가 발생한다. 단풍은 `GalReceiver`와 `GalConnectionSession`의 `mAudioSinks_AAC` 배열이 참조되는 **전체 7개 게이트**를 빠짐없이 `0xf` 비교로 일치시켰다. [관리 메서드 목록](../../profiles/hyundai/neev/kor/260902/managed-methods.json#L242-L289)
+오디오 싱크는 생성 지점 하나만 열어서는 세션 종료 시 자원 누수나 안내 채널 불일치가 발생한다. 단풍은 `GalReceiver`와 `GalConnectionSession`의 `mAudioSinks_AAC` 배열이 참조되는 **전체 7개 게이트**를 빠짐없이 `0xf` 비교로 일치시켰다. [관리 메서드 목록](../../profiles/hyundai/neev/kor/260902/managed-methods.json)
 
 | # | 훅 ID | 대상 클래스·메서드 | 담당 라이프사이클 단계 | 채널·형식 사양 |
 |---:|---|---|---|---|
@@ -206,7 +206,7 @@ AA 세션 중 헤드유닛 핸들의 물리 `CALL` 키는 누름(`action=0`)과 
 | **통화 중(`!idle`) 또는 HFP 프록시 부재(`gy == null`)** | 통화 상태를 안전하게 확인할 수 없거나 통화 진행 중 | **0회** |
 | **도중 세션 종료 (`GalConnectionManager.disconnectSession`)** | `DanpungPhoneKey.clear()`로 대기 중인 `pressedBy` 즉시 폐기 | **0회** |
 
-(CarPlay 측의 물리 `CALL` 키 역시 `DanpungProjectionOwner.openIdlePhone()`에서 동일하게 `500 ms` 미만 쌍 게이트와 `DiPOMode` 통화·음성·TMU 통화·후방 카메라·BT 통화 비활성 조건을 대조한다.) [CarPlay 유휴 통화 키](../../src/kr-projection-owner/DanpungProjectionOwner.java#L1920-L1951)
+(CarPlay 측의 물리 `CALL` 키 역시 `DanpungProjectionOwner.openIdlePhone()`에서 동일하게 `500 ms` 미만 쌍 게이트와 `DiPOMode` 통화·음성·TMU 통화·후방 카메라·BT 통화 비활성 조건을 대조한다.) [CarPlay 유휴 통화 키](../../src/kr-projection-owner/DanpungProjectionOwner.java)
 
 ### 4.2 단독 Bluetooth 음악(A2DP) 증상과의 경계
 

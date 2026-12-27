@@ -224,16 +224,24 @@ pub(super) fn ui() {
     } else {
         "none"
     };
-    let incidents = collect::incidents::pending();
+    let (incidents, links) = collect::incidents::pending_kinds();
     replyln!("recording={}\nsession={}\nmode={}\npaused={}\nunsaved={}\nsegments={}\nfree_mib={}\nalert={alert}",
         recording as u8,session as u8,if auto{"on"}else{"off"},(auto && first(&runfile("paused"))==boot()) as u8,(incidents!=0 || ordinary_unsaved(false)) as u8,segments.len(),free_mib());
     if incidents != 0 {
         replyln!("incidents={incidents}");
     }
+    if links != 0 {
+        replyln!("incident_links={links}");
+    }
     livepatch::print_status("lp_");
     if crate::usbwifi::watch::Status::current().is_some_and(|s| s.missing()) {
         replyln!("wifi_notice=missing");
     }
+    replyln!(
+        "net_modem={}\nreboot_pending={}",
+        update::net_modem(),
+        crate::hooks::reboot_pending()
+    );
     let j = jobs::job();
     replyln!(
         "job={}\njob_kind={}\njob_rc={}\njob_unread={}",
@@ -385,6 +393,13 @@ pub(super) fn link_history(dir: &Path) -> Option<String> {
         output.push_str(&format!("cp.link.history.{}={line}\n", i + 1));
     }
     Some(output)
+}
+/// 네이티브가 이력에 남긴 마지막 무선 연결의 시작과 종료(부팅 후 ms). 이어지는 동안 종료는 -1이다.
+/// 설정과 관계없이 연결을 시작할 때 바로 쓰는 기록이다.
+pub(super) fn last_link(dir: &Path) -> Option<(i64, i64)> {
+    let rows = link_history(dir)?;
+    let mut row = rows.lines().next_back()?.split(' ').skip(2);
+    Some((row.next()?.parse().ok()?, row.next()?.parse().ok()?))
 }
 fn link_snapshot() {
     let dir = path("/data/data/com.daudio.app.dipo/files");

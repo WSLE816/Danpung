@@ -8,6 +8,7 @@ import android.content.IntentFilter;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.Log;
+import kr.danpung.dnative.DLanesBridge;
 
 /** Use the mode reported to the stock map engine. The broadcast can also
  * arrive with no visible map window. VideoSetup covers missing observations. */
@@ -27,7 +28,8 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
     private int openingMode = -1;
     private boolean listening;
     private static volatile int cpGeneration;
-    private int palette = -1, paletteDim = -1, paletteLight, paletteUi;
+    // Native palette history and the current observation belong to this receiver.
+    private final int[] palette = {-1,-1,0,0,0,0,0,0,-1};
     private Runnable aaRefresh;
     private static long loggedAt;
     private static String lastRow;
@@ -39,7 +41,7 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
     static void resetAa(Runnable refresh) {
         synchronized (AA) {
             AA.applied = ++AA.issued;
-            AA.palette = -1;
+            AA.palette[0] = -1;
             AA.scope = null;
             AA.opening = null;
             AA.aaRefresh = refresh;
@@ -52,7 +54,7 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
             int next = cpGeneration + 1;
             cpGeneration = next > 0 ? next : 1;
             CP.applied = ++CP.issued;
-            CP.palette = -1;
+            CP.palette[0] = -1;
             CP.scope = null;
             CP.opening = null;
             CP.cached = null;
@@ -103,9 +105,9 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
                     return;
                 }
                 if (!key.equals(scope)) return;
-                if (palette == value) return;
-                palette = value;
-                paletteDim = -1;
+                if (palette[0] == value) return;
+                palette[0] = value;
+                palette[1] = -1;
                 refresh = aaRefresh;
             }
             // DiPO already watches for changes. AA may receive no further
@@ -125,79 +127,34 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
 
     private int accept(long order,long now,String key,int ui,int dim,int illum,int why,
                        DanpungMapTheme.Initial initial) {
-        if (order > applied) {
+        int update = order > applied ? (changed(now,key) ? 2 : 1) : 0;
+        if (update != 0) {
             applied = order;
-            if (changed(now,key)) {
-                palette = initial == null ? -1 : initial.mode;
-                paletteDim = -1;
-            }
             scope = key;
             lastAt = now;
-            // A map observation describes one set of inputs. If a later edge
-            // occurs with navigation hidden, the earlier palette cannot latch.
-            if (dim == 1 || dim == 2 || (paletteDim >= 0 &&
-                    (paletteDim != dim || paletteLight != illum || paletteUi != ui))) palette = -1;
-            if (palette >= 0 && (dim == 0 || dim == 3)) {
-                paletteDim = dim;
-                paletteLight = illum;
-                paletteUi = ui;
-            }
         }
-        if (why < 3 && palette >= 0 && (dim == 0 || dim == 3) && key != null && key.equals(scope))
-            return palette == 1 ? MAP_NIGHT : MAP_DAY;
-        return why;
+        palette[4] = dim;
+        palette[5] = illum;
+        palette[6] = ui;
+        palette[7] = why;
+        palette[8] = initial == null ? -1 : initial.mode;
+        return DLanesBridge.guidance(83,palette,update,key != null && key.equals(scope) ? 1 : 0);
     }
 
-    // Match the exact domestic builds admitted by DCore. A direct product can
-    // retain its passive display policy when model properties are absent. Shared
-    // images and developer actions always need an explicit active model.
-    private static int model(String dir) {
-        if (dir.isEmpty()) return 0;
-        if (dir.startsWith("/system/onebin/")) {
-            int end = dir.length() - (dir.endsWith("/") ? 1 : 0);
-            if (end <= "/system/onebin/".length()) return -1;
-            dir = dir.substring("/system/onebin/".length(), end);
-        }
-        if ("neev_kr".equals(dir)) return 1;
-        if ("ax1_kr".equals(dir)) return 2;
-        if ("nx4_kr".equals(dir)) return 3;
-        if ("ceev_kr".equals(dir)) return 4;
-        if ("cvev_kr".equals(dir)) return 5;
-        return -1;
-    }
+    public static boolean enabled() { return display() > 0; }
+    static boolean registeredAx1() { return display() == 2; }
 
-    public static boolean enabled() {
-        return registered(false);
-    }
-
-    static boolean registeredAx1() {
-        return registered(true);
-    }
-
-    private static boolean registered(boolean ax1Only) {
+    private static int display() {
         try {
-            String fw = SystemProperties.get("ro.build.product", "");
-            int dot = fw.indexOf('.');
-            if (dot <= 0) return false;
-            String build = fw.substring(dot);
-            boolean v039 = ".KOR.0000.V039.001.260902".equals(build) || ".KOR.S5W_M.V039.001.260902".equals(build);
-            if (!v039 && !".KOR.0000.V040.001.261103".equals(build)
-                    && !".KOR.S5W_M.V040.001.261103".equals(build)) return false;
-            int a = model(SystemProperties.get("ro.mobis.targetdir", ""));
-            int b = model(SystemProperties.get("ro.mobis.onebindir", ""));
-            if (a < 0 || b < 0 || (a != 0 && b != 0 && a != b)) return false;
-            int active = a != 0 ? a : b;
-            String product = fw.substring(0, dot);
-            if ("AX1".equals(product)) return active == 0 || active == 2;
-            if ("HYUNDAI".equals(product)) return active == 2 || (!ax1Only && active == 3);
-            if (ax1Only) return false;
-            if ("NEEV".equals(product)) return active == 0 || active == 1;
-            if ("NX4".equals(product)) return active == 0 || active == 3;
-            if ("CEEV".equals(product)) return active == 4 || (v039 && active == 0);
-            if ("CVEV".equals(product) || "ECOKMC".equals(product)) return !v039 && active == 5;
-            if ("ECOHMC".equals(product)) return active == 1;
-            return "ECOHMCSE".equals(product) && active == 4;
-        } catch (Throwable unavailable) { return false; }
+            String fw = SystemProperties.get("ro.build.product","");
+            String target = SystemProperties.get("ro.mobis.targetdir","");
+            String onebin = SystemProperties.get("ro.mobis.onebindir","");
+            int[] v = DLanesBridge.property(fw + target + onebin,2);
+            if (v == null) return 0;
+            v[0] = fw.length();
+            v[1] = target.length();
+            return DLanesBridge.guidance(80,v,0,0);
+        } catch (Throwable unavailable) { return 0; }
     }
 
     /** Preserve UI_MODE_NIGHT_UNDEFINED. A false isNightMode() alone is ambiguous. */
@@ -258,25 +215,13 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
         return dim == 0 || dim == 3 ? read(video,VIDEO,"getIlluminateStatus",1) : -1;
     }
 
-    // VideoSetup reports true for day. Mode 3 adjusts brightness manually
-    // but still follows vehicle illumination for the map palette.
     static int mapVideo(int dim,int light) {
-        if (dim == 1 || dim == 2) return dim - 1;
-        if ((dim == 0 || dim == 3) && (light == 0 || light == 1)) return 1 - light;
-        return -1;
+        return DLanesBridge.guidance(81,new int[]{dim,light},0,0);
     }
 
-    /** 0 keeps OEM. 1 uses the confirmed day UI + bright sensor, 2 the vehicle's
-     * scheduled day UI when there is no sensor reading. Neither phone light nor wall time
-     * by itself selects day. The two OEM sensor types have different thresholds. */
-    static int reason(int raw, int dim, int illum, int ui, int theme, int clock, int freshType, int sensor) {
-        if (raw != 1 || dim != 0 || illum != 0 || ui != DAY || theme < 0 || theme > 3 || theme == 1) return 0;
-        if (freshType == 1 && sensor >= 0) {
-            // Require the higher of the OEM day thresholds (46, 296). Never accept the sentinel.
-            return sensor >= 296 && sensor < 65535 ? 1 : 0;
-        }
-        if (sensor < 0 && clock == 1 && (theme == 2 || theme == 3)) return 2;
-        return 0;
+    static int reason(int raw,int dim,int illum,int ui,int theme,int clock,int freshType,int sensor) {
+        int[] v = {raw,dim,illum,ui,theme,clock,freshType,sensor};
+        return DLanesBridge.guidance(82,v,0,0);
     }
 
     private static final class Reading {
@@ -383,6 +328,7 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
             if (!key.equals(scope(side))) return selected >= 0 ? selected : raw;
             int why = selection >= 2 ? 4 : selected >= 0 ? 3
                     : reason(source,r.dim,r.illum,r.ui,r.theme,r.clock,r.newSensor,r.sensor);
+            if (why < 0) return raw;
             DanpungMapTheme.Initial initial = null;
             synchronized (state) {
                 if (order > state.applied && state.changed(now,key)) {
@@ -399,6 +345,7 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
                 if (side == 2 && order > state.applied) state.cached = r;
                 why = state.accept(order,now,key,r.ui,r.dim,r.illum,why,initial);
             }
+            if (why < 0) return raw;
             int out = selected >= 0 ? selected : why == 0 ? source : why == MAP_NIGHT ? 1 : 0;
             if (initial != null && key.equals(scope(side))) initial.record(side,out,now);
             String row = "projlight v=1 side=" + side + " dim=" + r.dim + " illum=" + r.illum

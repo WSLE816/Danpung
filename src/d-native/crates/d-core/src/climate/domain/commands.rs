@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
 use super::*;
+use d_climate_wire::dcc4::{command_field as field, seat_index};
 use d_climate_wire::CallerRole;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,46 +27,6 @@ fn fan(level: i32) -> Call {
 fn front(key: i32, value: i32) -> Call {
     Call::new(M::SetFrontClimateControl, &[key, value])
 }
-fn seat_index(op: u8) -> Option<usize> {
-    match op {
-        ops::DRIVER_HEAT_NEXT..=ops::REAR_RIGHT_HEAT_NEXT => {
-            Some((op - ops::DRIVER_HEAT_NEXT) as usize)
-        }
-        ops::SET_DRIVER_HEAT..=ops::SET_REAR_RIGHT_HEAT => {
-            Some((op - ops::SET_DRIVER_HEAT) as usize)
-        }
-        ops::SET_DRIVER_VENT..=ops::SET_REAR_RIGHT_VENT => {
-            Some((op - ops::SET_DRIVER_VENT) as usize)
-        }
-        _ => None,
-    }
-}
-fn field(op: u8) -> Option<usize> {
-    Some(match op {
-        ops::TEMP_DOWN | ops::TEMP_UP | ops::SET_DRIVER_TEMP => w::TEMP_HALF_C,
-        ops::PASS_TEMP_DOWN | ops::PASS_TEMP_UP | ops::SET_PASS_TEMP => w::PASSENGER_TEMP_HALF_C,
-        ops::FAN_DOWN | ops::FAN_UP | ops::SET_FAN | ops::POWER_TOGGLE => w::FAN,
-        ops::AC_TOGGLE => w::AC,
-        ops::AUTO_TOGGLE => w::AUTO,
-        ops::FRONT_DEFROST_TOGGLE => w::FRONT_DEFROST,
-        ops::RECIRCULATION_TOGGLE => w::RECIRCULATION,
-        ops::VENT_NEXT | ops::SET_VENT_MODE => w::VENT_MODE,
-        ops::SYNC_TOGGLE => w::SYNC,
-        ops::DRIVER_ONLY_TOGGLE => w::DRIVER_ONLY,
-        ops::REAR_DEFROST_TOGGLE => w::REAR_DEFROST,
-        ops::SET_STEER_HEAT => w::STEER_HEAT,
-        _ => {
-            return seat_index(op).map(|i| {
-                if op >= ops::SET_DRIVER_VENT {
-                    w::DRIVER_VENT + i
-                } else {
-                    w::DRIVER_HEAT + i
-                }
-            })
-        }
-    })
-}
-
 impl ClimateStateCore {
     /// USM/BCM 재조회 중 사양이나 시트 백엔드가 바뀐 좌석에는 이전 표시값으로 쓰지 않는다.
     pub fn step_option(&self, op: u8) -> Option<i32> {

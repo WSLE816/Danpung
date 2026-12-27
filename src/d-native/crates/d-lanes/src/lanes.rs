@@ -5,8 +5,11 @@ type Encoded = (u8, [u8; 3]);
 pub(crate) mod cp_blob;
 pub(crate) mod cp_exits;
 pub(crate) mod junction;
+pub(crate) mod legacy;
 mod phone;
-pub(crate) use phone::{aa_frame, cp_frame, AA_INPUT_BYTES, CP_FRAME_BYTES};
+#[cfg(test)]
+pub(crate) use phone::cp_frame;
+pub(crate) use phone::{aa_arrow, aa_frame, compose, summary, AA_INPUT_BYTES, CP_FRAME_BYTES};
 
 const STRAIGHT: u8 = 1;
 const RIGHT: u8 = 2;
@@ -101,6 +104,10 @@ macro_rules! shapes {
 
         fn known_shape(codes: [u8; 3]) -> bool {
             matches!(codes, [1..=8, 0, 0] $(| [$i, $j, $k])+)
+        }
+
+        fn phone_symbol(code: u8) -> bool {
+            code != 0 && ((1..=8).contains(&code) $(|| code == $i || code == $j || code == $k)+)
         }
     };
 }

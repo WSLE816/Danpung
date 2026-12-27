@@ -17,10 +17,12 @@ import java.lang.reflect.Method;
 final class DanpungAaLink {
     /** The bridge's methods the shared classes use, implemented by DanpungNavBridge.link(). */
     interface Port {
+        int turn(int op, int[] state, long now, long aux);
         void beat(long now);
         boolean mainKept();
         void dropMain();
         Object liveMainCluster();
+        Object pendingMainCluster();
         Object liveLaneCluster();
         void endAll();
         void turnPassed(Object receiver, int side, int event);
@@ -150,6 +152,17 @@ final class DanpungAaLink {
         }
     }
 
+    static Object pendingMainCluster() {
+        Port p = port();
+        if (p == null) return null;
+        try {
+            return p.pendingMainCluster();
+        } catch (Throwable broken) {
+            latchBroken(p, broken);
+            return null;
+        }
+    }
+
     static Object liveLaneCluster() {
         Port p = port();
         if (p == null) return null;
@@ -176,6 +189,11 @@ final class DanpungAaLink {
         synchronized (DanpungLane.class) {
             try { DanpungResend.session(DanpungGuide.AA); } catch (Throwable ignored) { }
         }
+    }
+
+    static int turn(int op, int[] state, long now, long aux) {
+        Port p = port();
+        return p == null ? -1 : p.turn(op, state, now, aux);
     }
 
     static void turnPassed(Object receiver, int side, int event) {

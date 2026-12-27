@@ -460,6 +460,8 @@ public final class BinderCompatibilityTest {
         Path binder = root.resolve("Binder.java"), parcel = root.resolve("Parcel.java");
         try {
             Files.write(binder, ("package android.os; public abstract class Binder implements IBinder {"
+                    + "private String d; public void attachInterface(IInterface o,String name){d=name;}"
+                    + "public String getInterfaceDescriptor(){return d;}"
                     + "protected boolean onTransact(int code,Parcel data,Parcel reply,int flags){return false;}}")
                     .getBytes("UTF-8"));
             Files.write(parcel, ("package android.os; public final class Parcel {"
@@ -467,6 +469,7 @@ public final class BinderCompatibilityTest {
                     + "public static Parcel obtain(){return new Parcel();} public void recycle(){}"
                     + "public void setDataPosition(int n){if(n!=0)throw new AssertionError();cursor=0;}"
                     + "public int dataAvail(){return (words.size()-cursor)*4;}"
+                    + "public void writeString(String s){words.add(s);} public String readString(){return (String)words.get(cursor++);}"
                     + "public void writeInterfaceToken(String s){words.add(s);}"
                     + "public void enforceInterface(String s){if(!s.equals(words.get(cursor++)))throw new SecurityException();}"
                     + "public void writeInt(int i){words.add(i);} public int readInt(){return (Integer)words.get(cursor++);}"
@@ -497,6 +500,19 @@ public final class BinderCompatibilityTest {
         DClimateListeners.Slot slot = new DClimateListeners.Slot(2);
         Peer peer = new Peer();
         DClimateListeners.Callback callback = new DClimateListeners.Callback(slot, peer.binder);
+        for (int service = 1; service <= 2; service++) {
+            DClimateListeners.Callback local = service == 2 ? callback
+                    : new DClimateListeners.Callback(new DClimateListeners.Slot(1), peer.binder);
+            String descriptor = service == 2 ? DClimateCarApi.BCM_LISTENER : DClimateCarApi.DATC_LISTENER;
+            require(descriptor.equals(local.getInterfaceDescriptor()), "KitKat 로컬 Binder 식별자");
+            Parcel reply = Parcel.obtain();
+            try {
+                require(local.onTransact(IBinder.INTERFACE_TRANSACTION, null, reply, 0), "원격 식별자 요청");
+                reply.setDataPosition(0);
+                require(descriptor.equals(reply.readString()) && reply.dataAvail() == 0, "원격 식별자 응답");
+                require(local.onTransact(IBinder.INTERFACE_TRANSACTION, null, null, 0), "빈 응답 처리");
+            } finally { reply.recycle(); }
+        }
         for (int code : new int[] {0x25, 0x27}) {
             for (int n : new int[] {0, 1, 32, 1024, DClimateListeners.MAX_OUT_BYTES}) {
                 Parcel data = Parcel.obtain(), reply = Parcel.obtain();

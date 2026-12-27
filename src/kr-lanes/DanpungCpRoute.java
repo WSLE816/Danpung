@@ -102,7 +102,7 @@ public final class DanpungCpRoute {
     }
 
     private static boolean integerType(int type) {
-        return type == 0 || type == 1 || type == 2 || type == 4 || type == 5 || type == 6 || type == 8 || type == 9;
+        return WirelessPolicy.decide(95, 0, type, 2, 0, 0, 0) == 1;
     }
 
     /** The first value of an integer item, or FAILED. Checks the type first: the wrong getter logs in the OEM class. */
@@ -119,12 +119,7 @@ public final class DanpungCpRoute {
 
     /** Stock V039 e/c.smali integer parameter type contract per 0x5201 item ID. */
     static boolean validParamTypeForId(int id, int type) {
-        if (id == 0) return type == 5;
-        if (id == 7 || id == 10) return type == 2 || type == 6;
-        if (id == 13 || id == 14) return type == 1 || type == 5;
-        if (id == 15 || id == 20) return type == 9;
-        if (id == 1 || id == 2 || id == 9 || id == 12) return type == 8;
-        return integerType(type);
+        return WirelessPolicy.decide(95, id, type, 0, 0, 0, 0) == 1;
     }
 
     /** True if any item in getItemGroup() carries targetId (even if malformed). Never throws. */
@@ -158,10 +153,7 @@ public final class DanpungCpRoute {
                 if (entry == null) continue;
                 if (number(entry, "getItemId") != targetId) continue;
                 int paramType = number(entry, "getItemParamType");
-                boolean typeOk = targetId == 1
-                        ? (paramType == 1 || paramType == 5 || paramType == 8)
-                        : validParamTypeForId(targetId, paramType);
-                if (!typeOk) return null;
+                if (WirelessPolicy.decide(95, targetId, paramType, 1, 0, 0, 0) != 1) return null;
                 int[] arr = (int[]) call(entry, "getItemIntArray");
                 return (arr != null && arr.length > 0 && arr.length <= MAX_ITEMS) ? arr : null;
             }
@@ -213,55 +205,27 @@ public final class DanpungCpRoute {
         }
     }
 
-    // Plain decimal, 16 trimmed characters at most. Keep the decimal
-    // places even when trailing digits are zero. No copies or float parser.
-    private static final int PLACES = 54;
-    private static final long DIGITS = (1L << PLACES) - 1;
     static final int CONSISTENT = 1, COARSE = 2, ROUNDED = 4, OVER = 8, INVALID = 16;
 
     static long decimal(String raw) {
         if (raw == null) return -1;
-        int begin = 0, end = raw.length();
-        while (begin < end && raw.charAt(begin) <= ' ') begin++;
-        while (begin < end && raw.charAt(end - 1) <= ' ') end--;
-        if (end <= begin || end - begin > 16) return -1;
-        long digits = 0;
-        int dot = -1;
-        for (int i = begin; i < end; i++) {
-            char ch = raw.charAt(i);
-            if (ch >= '0' && ch <= '9') digits = digits * 10 + (ch - '0');
-            else if (ch == '.' && dot < 0) dot = i;
-            else return -1;
-        }
-        if (dot < 0) return digits;
-        if (end - begin == 1) return -1;
-        return digits | ((long) (end - dot - 1) << PLACES);
+        String text = raw.trim();
+        if (text.length() > 16) return -1;
+        int[] units = new int[text.length()];
+        for (int i = 0; i < units.length; i++) units[i] = text.charAt(i);
+        return WirelessPolicy.evaluate(1, 0, 0, 0, units, 0, 0);
     }
 
-    // Raw unrounded values are needed for the per-route minimum. For a
-    // fractional input both operands have <= 15 digits and are exact.
-    static double displayValue(long packed) {
-        if (packed < 0) return -1.0;
-        double divisor = 1.0;
-        for (int n = (int) (packed >>> PLACES); n > 0; n--) divisor *= 10.0;
-        return (packed & DIGITS) / divisor;
+    private static double numberBits(int op, long packed, int unit) {
+        long bits = WirelessPolicy.evaluate(op, unit, 0, 0, null, packed, 0);
+        return bits < 0 ? -1.0 : Double.longBitsToDouble(bits);
     }
 
-    static double parseNonNegativeDouble(String raw) {
-        return displayValue(decimal(raw));
-    }
+    static double displayValue(long packed) { return numberBits(2, packed, 0); }
 
-    /** Stock V039 e/u.a display unit conversion factor to metres, or -1.0 when unit is out of 0..4. */
-    static double unitScale(int unit) {
-        switch (unit) {
-            case 0: return 1000.0;
-            case 1: return 1609.344;
-            case 2: return 1.0;
-            case 3: return 0.9144;
-            case 4: return 0.3048;
-            default: return -1.0;
-        }
-    }
+    static double parseNonNegativeDouble(String raw) { return displayValue(decimal(raw)); }
+
+    static double unitScale(int unit) { return numberBits(4, 0, unit); }
 
     static String displayText(Object entry) {
         try {
@@ -315,17 +279,13 @@ public final class DanpungCpRoute {
     }
 
     static double displayMeters(long packed, int unit) {
-        double scale = unitScale(unit);
-        if (packed < 0 || scale <= 0.0) return -1.0;
-        double meters = displayValue(packed) * scale;
-        return meters <= MAX_COUNT ? meters : -1.0;
+        return numberBits(3, packed, unit);
     }
 
     // A malformed pair or unavailable policy must not authorize an
     // override. Return veto bits only, never bits from a negative status.
     static int displayFacts(int exact, long packed, int unit) {
-        if (packed < 0) return OVER | INVALID;
-        int facts = WirelessPolicy.decide(94, exact, unit, (int) (packed >>> PLACES), 0, packed & DIGITS, 0);
+        int facts = (int) WirelessPolicy.evaluate(5, exact, unit, 0, null, packed, 0);
         return facts >= 0 && facts <= 15 ? facts : OVER | INVALID;
     }
 
@@ -358,115 +318,60 @@ public final class DanpungCpRoute {
         return uniqueItemInt(message, 1, 2) == 2;
     }
 
-    private static int[] boundedValues(Object entry, int max) throws Exception {
-        int[] values = (int[]) call(entry, "getItemIntArray");
-        if (values == null || values.length > MAX_ITEMS) return null;
-        for (int value : values) if (value < 0 || value > max) return null;
-        return values;
+    // 0x5201 route and lane claims, 0x5202 link and optional instruction.
+    // Query the tag before touching any OEM getter. A wrong getter logs on
+    // the device even if its result is discarded.
+    private static final int ROUTE = 10, LANES = 11, DETAIL = 12;
+    private static int scan(Object message, int mode, int component, boolean allow, String[] name) {
+        try {
+            Object group = call(message, "getItemGroup");
+            int n = number(group, "getItemCnt");
+            if (n <= 0 || n > MAX_ITEMS) return -1;
+            long state = 0;
+            for (int i = 0; i < n; i++) {
+                Object e = item(group, i);
+                if (mode == DETAIL && e == null) continue;
+                int id = number(e, "getItemId"), type = number(e, "getItemParamType");
+                int getter = WirelessPolicy.decide(96, mode, id, type, 0, 0, 0);
+                if (getter < 0) return -1;
+                if (getter == 0) continue;
+                int[] ints = null;
+                int count = -1;
+                if (getter == 1 || getter == 4) {
+                    try { ints = (int[]) call(e, "getItemIntArray"); }
+                    catch (Exception invalid) { if (getter == 1 && mode != DETAIL) return -1; }
+                    if (ints != null) count = ints.length;
+                } else if (getter == 2) {
+                    String[] texts = (String[]) call(e, "getItemStringArray");
+                    if (texts != null && texts.length != 0 && texts[0] != null) {
+                        count = texts.length;
+                        if (name != null) name[0] = texts[0];
+                    }
+                } else if (getter == 3) {
+                    long[] values = (long[]) call(e, "getItemLongArray");
+                    if (values != null) count = values.length;
+                }
+                state = WirelessPolicy.evaluate(mode, id, type, component, ints, state, count);
+                if (state < 0) return -1;
+            }
+            return (int) WirelessPolicy.evaluate(13, mode, allow ? 1 : 0, 0, null, state, 0);
+        } catch (Throwable unavailable) { return -1; }
     }
 
-    // -1 for a malformed address, 0 for a different component, 1 for a match.
-    private static int addressMatch(Object entry, int type, int component) throws Exception {
-        if (type != 5) return -1;
-        int[] ids = boundedValues(entry, 65535);
-        if (ids == null || ids.length == 0) return -1;
-        for (int id : ids) if (component < 0 || component == id) return 1;
-        return 0;
+    static int maneuverItems(Object message, String[] instruction) {
+        return scan(message, DETAIL, -1, false, instruction);
     }
 
     public static boolean isLaneOnlyUpdate(Object message, int component, boolean allowUnaddressed) {
-        if (message == null) return false;
-        try {
-            Object group = call(message, "getItemGroup");
-            if (group == null) return false;
-            int count = number(group, "getItemCnt");
-            if (count <= 0 || count > MAX_ITEMS) return false;
-            boolean address = false;
-            int seenLaneMask = 0;
-            for (int i = 0; i < count; i++) {
-                Object entry = item(group, i);
-                if (entry == null) return false;
-                int id = number(entry, "getItemId"), type = number(entry, "getItemParamType");
-                switch (id) {
-                    case 0:
-                        if (address || type != 5) return false;
-                        int[] ids = boundedValues(entry, 65535);
-                        if (ids == null || ids.length == 0) return false;
-                        for (int k = 0; k < ids.length; k++) {
-                            if (component >= 0 && ids[k] != component) return false;
-                            for (int j = 0; j < k; j++) if (ids[j] == ids[k]) return false;
-                        }
-                        address = true;
-                        break;
-                    case 16: case 17: case 18:
-                        int bit = 1 << (id - 16);
-                        if ((seenLaneMask & bit) != 0 || !integerType(type)) return false;
-                        int[] values = boundedValues(entry, id == 18 ? 1 : 65535);
-                        if (values == null || values.length != 1) return false;
-                        seenLaneMask |= bit;
-                        break;
-                    default:
-                        return false;
-                }
-            }
-            return seenLaneMask != 0 && (address || allowUnaddressed);
-        } catch (Exception invalid) { return false; }
+        return scan(message, LANES, component, allowUnaddressed, null) == 1;
     }
 
-    /** 0x5201 only. V039 u.g reads component IDs (type 5) and c.ac dispatches
-     * state (type 8). Lane-only updates, ACKs and unknown/invalid fields are
-     * never proof of a living subscription. The parser runs with logging off. */
     public static int routeSignal(Object message, int component) {
         return routeSignal(message, component, false);
     }
 
     public static int routeSignal(Object message, int component, boolean allowUnaddressed) {
-        try {
-            Object group = call(message, "getItemGroup");
-            int count = number(group, "getItemCnt");
-            if (count <= 0 || count > MAX_ITEMS) return -1;
-            boolean matched = false, address = false, update = false;
-            int active = -1;
-            for (int i = 0; i < count; i++) {
-                Object e = item(group, i);
-                int id = number(e, "getItemId"), type = number(e, "getItemParamType");
-                if (id == 0) {
-                    if (address) return -1;
-                    int match = addressMatch(e, type, component);
-                    if (match < 0) return -1;
-                    address = true;
-                    matched = match == 1;
-                } else if (id == 1) {
-                    if (active >= 0 || type != 8) return -1;
-                    int[] states = (int[]) call(e, "getItemIntArray");
-                    if (states == null || states.length != 1 || states[0] < 0 || states[0] > 3) return -1;
-                    active = states[0];
-                } else if (id == 13 || id == 14) {
-                    if (type != 1 && type != 5) return -1;
-                    int[] values = boundedValues(e, 65535);
-                    if (values == null) return -1;
-                    update |= values.length > 0;
-                } else if ((id == 7 || id == 10) && (type == 2 || type == 6)
-                        || (id == 2 || id == 9 || id == 12) && type == 8) {
-                    int limit = (id == 7 || id == 10) ? MAX_COUNT : 255;
-                    update |= value(e, limit) != FAILED;
-                } else if ((id == 3 || id == 4 || id == 8 || id == 11 || id == 19) && type == 10) {
-                    String[] values = (String[]) call(e, "getItemStringArray");
-                    update |= values != null && values.length > 0 && values[0] != null;
-                } else if ((id == 5 || id == 6) && (type == 3 || type == 7)) {
-                    long[] values = (long[]) call(e, "getItemLongArray");
-                    if (values == null || values.length > MAX_ITEMS) return -1;
-                    update |= values.length > 0;
-                } else if ((id == 15 || id == 20) && type == 9) {
-                    int[] values = boundedValues(e, 1);
-                    if (values == null) return -1;
-                    update |= values.length > 0;
-                }
-            }
-            if (!address && allowUnaddressed && (active >= 0 || update)) matched = true;
-            if (!matched) return -1;
-            return active == 0 ? 0 : active > 0 ? 2 : update ? 1 : -1;
-        } catch (Throwable invalid) { return -1; }
+        return scan(message, ROUTE, component, allowUnaddressed, null);
     }
 
     private static int bounded(int value, int maximum) {

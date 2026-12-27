@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -20,11 +21,14 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
     private static final int HELLO = 0x01, HELLO_OK = 0x02, REQ = 0x10, REP = 0x11;
     private static final int SUB = 0x20, EVT = 0x21, PING = 0x30, PONG = 0x31;
     private static final int INITIAL_MS = 350, REQUEST_MS = 600;
+    private static final int WAKE_MS = 20;
+    private static final int OBSERVE = 54, PLAN = 55, RESULT = 56, WAKE = 57;
     private static final int SNAPSHOT_TTL_MS = 1000;
     private static final long TELEMETRY_REFRESH_MS = 2000L;
-    private static final int WORD_BYTES = 4 * AaClimateMap.REPLY_WORDS;
-    // SHA-256(ASCII 버전 || danpung_contract.toml 원문)의 상위 64비트를 HELLO에 LE로 전송한다.
-    private static final long BUILD_HASH = 0xaedb5d02056b525cL;
+    // TD-069: just under one 100 ms socket wait, so every idle pass reads the level once.
+    private static final long VOLUME_READ_MS = 90L;
+    // 공조 서버 쪽 소스 지문의 상위 64비트. tools/d_native/contract.py가 다시 쓴다. HELLO에 LE로 전송한다.
+    private static final long BUILD_HASH = 0x4562743d4c2ba049L;
     static class Wire {
         int open() { return DCarPlayBridge.open(CHANNEL); }
         int send(int fd, byte[] frame, int timeoutMs) { return DCarPlayBridge.send(CHANNEL, fd, frame, timeoutMs); }
@@ -57,14 +61,12 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
             return ready;
         }
 
-        Snapshot(Object connection, int caps, byte[] frame, int start) {
+        Snapshot(Object connection, int caps, int[] values) {
             this.connection = connection;
             this.received = mono();
-            words = new int[AaClimateMap.REPLY_WORDS];
-            for (int i = 0; i < words.length; i++) words[i] = get32(frame, start + 4 * i);
+            words = values;
             this.caps = AaClimateMap.step(words) == AaClimateMap.ANSWERED && caps >= 0
-                    ? (caps & ~CpClimateCatalog.TEMPERATURE_MASK)
-                      | (CpClimateCatalog.range(CpClimateCatalog.profile(words)) << 29) : -1;
+                    ? DCarPlayBridge.vehicle(47, caps, 0, 0, words, 0, 0) : -1;
         }
     }
 
@@ -85,8 +87,18 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
 
     private final VehicleState[] state;
     private final Wire wire;
-    private final ArrayBlockingQueue<Batch> writes = new ArrayBlockingQueue<Batch>(8);
+    private final ArrayBlockingQueue<Batch> writes = new ArrayBlockingQueue<Batch>(32);
+    // TD-070. 워커가 알림만 기다리는 동안의 소켓. VS 스레드는 이때만 PING으로 워커를 깨운다.
+    // writes를 잠그고 바꾸므로 두 스레드가 한 소켓에 동시에 쓰거나 닫힌 번호에 쓰지 않는다.
+    private int idleFd = -1;
+    private volatile boolean working;
+    // Worker-local pending observation, goal retry state and current vehicle words.
+    private final int[] commands = new int[10 + AaClimateMap.REPLY_WORDS];
+    // 기록용. 공조 값을 휴대폰에 마지막으로 넘긴 시각. 음량 같은 다른 알림은 세지 않는다. 워커만 쓴다.
+    private long climateToldAt = -1;
     private final byte[] incoming = new byte[8 + 2048];
+    // The worker alone uses this decode slot. Only a copy enters a snapshot.
+    private final int[] reply = new int[2 + AaClimateMap.REPLY_WORDS];
     private volatile Snapshot latest;
     private volatile boolean stopped;
     // The DiPO service can be destroyed and created again in the same process.
@@ -101,6 +113,8 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
     private int lastSequence;
     private WeakReference<VehicleState> lastTelemetrySession;
     private long lastTelemetryAtMs;
+    private boolean volumeOpen;
+    private long volumeReadAt;
 
     DCoreClimateClient(VehicleState[] state) { this(state, new Wire()); }
     DCoreClimateClient(VehicleState[] state, Wire wire) {
@@ -122,24 +136,28 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
         Snapshot s = latest;
         if (s == null || s.caps < 0 || !current() || parked()) return AaClimateMap.AMBIENT_UNKNOWN;
         long age = mono() - s.received;
-        if (age < 0 || age > CpVehicleTelemetry.DCORE_MAX_AGE_MS) return AaClimateMap.AMBIENT_UNKNOWN;
         int value = s.words[AaClimateMap.AMBIENT_HALF_C];
-        return value >= -100 && value <= 140 ? value : AaClimateMap.AMBIENT_UNKNOWN;
+        return DCarPlayBridge.vehicle(41, 1, value, 0, null, age, 0) == 1 ? value : AaClimateMap.AMBIENT_UNKNOWN;
     }
 
     boolean stateFresh() {
         Snapshot s = fresh();
-        return s != null && AaClimateMap.step(s.words) == AaClimateMap.ANSWERED;
+        return s != null;
     }
     int capabilities() {
         Snapshot s = fresh();
-        return s != null && AaClimateMap.step(s.words) == AaClimateMap.ANSWERED ? s.caps : -1;
+        return s != null ? s.caps : -1;
     }
     // A live subscription tracks hardware capability independently of the 1 s state TTL.
     // This mask is for session admission only. Never infer write permission from it.
     int connectedCaps() {
         Snapshot s = latest;
         return s != null && current() && !parked() ? s.caps : -1;
+    }
+    /** Diagnostics only: 1 no connection to DCore, 2 connected without the car's abilities, 3 abilities known. */
+    int linkState() {
+        Snapshot s = latest;
+        return s == null || !current() ? 1 : s.caps < 0 ? 2 : 3;
     }
     // Use only a choice bound to this DCL1 connection and the exact published capability row.
     // This is a layout hint, never permission to send a command.
@@ -189,8 +207,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
                 && iid != ClimateMap.PASSENGER_ON && iid != ClimateMap.PASSENGER_ZONE_ON
                 && iid != ClimateMap.ZONES_SYNCED) return true;
         Snapshot s = fresh();
-        return s != null && AaClimateMap.step(s.words) == AaClimateMap.ANSWERED
-                && DCoreCpMap.canWrite(s.words, s.caps, iid, value);
+        return s != null && DCoreCpMap.canWrite(s.words, s.caps, iid, value);
     }
 
     void seed(VehicleState session) {
@@ -200,49 +217,75 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
 
     @Override public void phoneWrote(VehicleState session, Map<Long,Object> written, Map<Long,Object> now) {
         Snapshot s = fresh();
-        if (session == null || s == null || stopped || AaClimateMap.step(s.words) != AaClimateMap.ANSWERED) return;
+        if (session == null || s == null || stopped) return;
         List<DCoreCpMap.Goal> goals = DCoreCpMap.goals(written, now, session.climateSteps, s.words);
-        if (!goals.isEmpty()) writes.offer(new Batch(session, s.connection, goals));
+        if (goals.isEmpty()) return;
+        synchronized (writes) {
+            // 아직 보내지 않은 같은 항목은 마지막 값만 남긴다. 보낸 명령은 건드리지 않는다.
+            for (Iterator<Batch> waiting = writes.iterator(); waiting.hasNext();) {
+                Batch older = waiting.next();
+                for (Iterator<DCoreCpMap.Goal> g = older.goals.iterator(); g.hasNext();)
+                    if (replaces(goals, g.next())) g.remove();
+                if (older.goals.isEmpty()) waiting.remove();
+            }
+            writes.offer(new Batch(session, s.connection, goals));
+            if (idleFd >= 0) {
+                byte[] ping = packet(PING,0);
+                if (ping != null) wire.send(idleFd, ping, WAKE_MS);
+            }
+            idleFd = -1;
+        }
     }
+    /** 구역 전원은 앞선 값에 따라 뜻이 달라지므로 합치지 않는다. */
+    private static boolean replaces(List<DCoreCpMap.Goal> newer, DCoreCpMap.Goal older) {
+        for (DCoreCpMap.Goal g : newer) if (g.op == older.op && g.zone == 0 && older.zone == 0) return true;
+        return false;
+    }
+    private boolean superseded(DCoreCpMap.Goal g) {
+        synchronized (writes) {
+            for (Batch newer : writes) if (replaces(newer.goals, g)) return true;
+            return false;
+        }
+    }
+    /** 다음 명령을 꺼낸다. 없으면 이 소켓에서 기다리는 중임을 알린다. */
+    private Batch take(int fd) {
+        synchronized (writes) {
+            Batch next = writes.poll();
+            working = next != null;
+            idleFd = next == null ? fd : -1;
+            return next;
+        }
+    }
+    /** 휴대폰이 누른 값이 아직 차량으로 다 가지 않았다. 잠그지 않으므로 VS 잠금 안에서 불러도 된다. */
+    boolean commanding() { return working || !writes.isEmpty(); }
 
     void shutdown() { stopped = true; interrupt(); }
-    private static long mono() { return System.nanoTime() / 1000000L; }
+    private static long mono() { return VehicleState.monoMs(); }
     private static int remaining(long deadline) throws IOException {
         long left = deadline - mono();
         if (left <= 0) throw new IOException("DCL1 deadline");
         return (int)Math.min(REQUEST_MS, left);
     }
 
-    private static byte[] frame(int op, int length) {
-        byte[] f = new byte[8 + length];
-        f[0] = 'D'; f[1] = 'C'; f[2] = 'L'; f[3] = '1';
-        f[4] = 2; f[5] = (byte)op;
-        f[6] = (byte)length; f[7] = (byte)(length >>> 8);
-        return f;
+    private static byte[] packet(int op, int... values) {
+        byte[] frame = new byte[op == REQ ? 19 : 12];
+        return DCarPlayBridge.climateFrame(op,values,frame,0L) == frame.length
+                ? frame : null;
     }
-    private static int get32(byte[] f, int p) {
-        return (f[p] & 255) | ((f[p + 1] & 255) << 8) | ((f[p + 2] & 255) << 16) | (f[p + 3] << 24);
-    }
-    private static void put32(byte[] f, int p, int n) {
-        for (int i = 0; i < 4; i++) f[p + i] = (byte)(n >>> (8 * i));
-    }
-    private static byte[] wordFrame(int op, int value) {
-        byte[] f = frame(op, 4);
-        put32(f, 8, value);
-        return f;
+    private Snapshot snapshot(Object connection, int caps) {
+        return new Snapshot(connection, caps, Arrays.copyOfRange(reply,2,reply.length));
     }
     private void send(int fd, byte[] f, long deadline) throws IOException {
-        if (stopped || !current() || wire.send(fd, f, remaining(deadline)) != f.length)
+        synchronized (writes) { idleFd = -1; }
+        if (f == null || stopped || !current() || wire.send(fd, f, remaining(deadline)) != f.length)
             throw new IOException("DCL1 send");
     }
     private int receive(int fd, int timeout) throws IOException {
         int n = wire.recv(fd, incoming, timeout);
         if (n == 0) return 0;
-        if (n < 8 || n > incoming.length || incoming[0] != 'D' || incoming[1] != 'C'
-                || incoming[2] != 'L' || incoming[3] != '1' || incoming[4] != 2
-                || n != 8 + (incoming[6] & 255) + ((incoming[7] & 255) << 8))
-            throw new IOException("DCL1 frame");
-        return n;
+        int kind = DCarPlayBridge.climateFrame(0,reply,incoming,n);
+        if (kind <= 0) throw new IOException("DCL1 frame");
+        return kind;
     }
 
     /** 레일이 닫혔으면(킬스위치·퓨즈) 멈추고 DanpungClimate가 준비 표식을 철회한다. */
@@ -264,6 +307,7 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
         }
         s.reuse(latest);
         latest = s;
+        if (commands[0] != 0) worker(OBSERVE,0,0,0,s,0);
         if (s.caps >= 0) {
             previousCaps = DanpungClimate.publishCapabilities(this, s.caps, previousCaps) ? s.caps : -1;
         } else {
@@ -283,12 +327,19 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
         }
         Snapshot s = fresh();
         Map<Long,Object> read = s == null ? Collections.<Long,Object>emptyMap() : s.readings();
-        channels[1].deliver(session, session.fromDcore(read));
+        List<VehicleState.Out> climate = session.fromDcore(read);
+        channels[1].deliver(session, climate);
+        if (!climate.isEmpty()) climateToldAt = mono();
         if (shouldRefreshTelemetry(session)) {
             List<VehicleState.Out> telemOut = CpVehicleTelemetry.refresh(session);
             if (!telemOut.isEmpty()) {
                 channels[1].deliver(session, telemOut);
             }
+            // The level moved, but the fast reads are off. Ask again in case a screen event was lost.
+            for (VehicleState.Out sent : telemOut)
+                if (sent.mediaLevel >= 0 && !gaugeShown(session)) DanpungClimate.panelChanged();
+            if (channels[1].mediaPeer(session) || (channels[0] != null && channels[0].mediaPeer(session)))
+                channels[1].deliver(session, session.levelAgain());
         }
     }
     // A new VS session needs its first sample immediately. Do not retain
@@ -308,51 +359,98 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
         }
     }
 
+    private boolean gaugeShown(VehicleState session) {
+        if (session == null || session.car != this || !CpMusicPanel.gaugeShown(session.nativeSession)
+                || !session.mediaReady()) return false;
+        synchronized (state) { return state[0] == session; }
+    }
+
+    /** TD-069: while the phone shows its music gauge, follow the level between the regular samples.
+     * One short read per pass and only the newest level, so a quick turn leaves nothing queued.
+     * This worker also sends the regular sample, which keeps both in order. */
+    private void followVolume() {
+        CpMusicPanel.again(VehicleState.monoMs());
+        VsChannel[] channels = lanes;
+        VehicleState session;
+        synchronized (state) { session = state[0]; }
+        if (channels == null || channels.length < 2 || channels[1] == null || !gaugeShown(session)) {
+            volumeOpen = false;
+            return;
+        }
+        long start = VehicleState.monoMs();
+        long gap = volumeOpen ? start - volumeReadAt : -1;
+        if (gap >= 0 && gap < VOLUME_READ_MS) return;
+        int turn = session.volumeTurn, percent = CpVehicleTelemetry.musicPercent();
+        volumeOpen = true;
+        volumeReadAt = start;
+        long read = VehicleState.monoMs();
+        // The call may have outlasted the session or the screen.
+        if (percent < 0 || percent == session.toldLevel || !current() || !gaugeShown(session)) return;
+        List<VehicleState.Out> news = session.musicLevel(percent, turn);
+        if (news.isEmpty()) return;
+        channels[1].deliver(session, news);
+        // Milliseconds only. The change happened at most gap before this read.
+        DanpungClimate.log("cpvoltx v=1 gap=" + gap + " read=" + (read - start)
+                + " tx=" + (VehicleState.monoMs() - read) + " lane=" + session.mediaLane);
+    }
+
+    /** TD-067: this phone is still connected and may control the car. */
+    boolean serves(VehicleState session) {
+        synchronized (state) { if (state[0] != session) return false; }
+        return session.car == this && current() && !parked() && DanpungClimate.controlsOn();
+    }
+
+    void tell(VehicleState session, List<VehicleState.Out> news) {
+        VsChannel[] channels = lanes;
+        if (channels != null && channels.length > 1 && channels[1] != null) channels[1].deliver(session, news);
+    }
+
     private void resetTelemetryState() {
         synchronized (writes) { lastTelemetrySession = null; }
     }
 
     private void withCapabilities(Object connection) {
-        // S0의 u64 중 hooks.c가 소비하는 22비트 장비 마스크와 7비트 단계만 게시한다.
-        int caps = get32(incoming, 12) & (CpClimateCatalog.ALL | (CpClimateCatalog.STEPS_MASK << 22));
-        announce(new Snapshot(connection, caps, incoming, 20));
+        announce(snapshot(connection,reply[1]));
     }
-    private boolean unsolicited(int fd, Object connection, int n, long deadline) throws IOException {
-        if (n == 8 + 12 + WORD_BYTES && incoming[5] == EVT) {
-            int seq = get32(incoming, 8);
+    private boolean unsolicited(int fd, Object connection, int kind, long deadline) throws IOException {
+        if (kind == EVT) {
+            int seq = reply[0];
             if (!receivedEvent || seq - lastSequence > 0) {
                 receivedEvent = true;
                 lastSequence = seq;
+                long at = mono();
+                climateToldAt = -1;
                 withCapabilities(connection);
+                if (climateToldAt >= 0)
+                    DanpungClimate.log("ccbind v=1 role=2 evt=" + seq + " tx=" + (climateToldAt - at));
             }
             return true;
         }
-        if (n == 12 && incoming[5] == PING) {
-            send(fd, wordFrame(PONG, get32(incoming, 8)), deadline);
+        if (kind == PING) {
+            send(fd, packet(PONG,reply[0]), deadline);
             return true;
         }
-        return false;
+        return kind == PONG;
+    }
+    /** 알림 하나를 기다린다. 오면 바로 돌아온다. */
+    private boolean await(int fd, Object connection, int timeout) throws IOException {
+        int kind = receive(fd, timeout);
+        if (kind > 0 && !unsolicited(fd, connection, kind, mono() + REQUEST_MS)) throw new IOException("DCL1 event");
+        return kind > 0;
     }
     private int request(int fd, Object connection, int op, int expected, long deadline) throws IOException {
         int id = ++nextId;
-        byte[] f = frame(REQ, 11);
-        put32(f, 8, id);
-        f[12] = (byte)op;
-        put32(f, 13, expected);
-        int budget = remaining(deadline);
-        f[17] = (byte)budget;
-        f[18] = (byte)(budget >>> 8);
-        send(fd, f, deadline);
+        send(fd, packet(REQ,id,op,expected,remaining(deadline)), deadline);
         while (!stopped) {
-            int n = receive(fd, remaining(deadline));
-            if (n == 0) throw new IOException("DCL1 reply timeout");
-            if (unsolicited(fd, connection, n, deadline)) continue;
-            if (n != 8 + 8 + WORD_BYTES || incoming[5] != REP || get32(incoming, 8) != id)
+            int kind = receive(fd, remaining(deadline));
+            if (kind == 0) throw new IOException("DCL1 reply timeout");
+            if (unsolicited(fd, connection, kind, deadline)) continue;
+            if (kind != REP || reply[0] != id)
                 throw new IOException("DCL1 reply");
-            int why = get32(incoming, 12);
+            int why = reply[1];
             Snapshot prev = latest;
             // REP에는 caps_mask가 없다. 미준비 HelloOk 뒤라면 첫 유효 Evt가 장비를 알려 줄 때까지 기다린다.
-            Snapshot s = new Snapshot(connection, prev == null ? -1 : prev.caps, incoming, 16);
+            Snapshot s = snapshot(connection, prev == null ? -1 : prev.caps);
             if (op == 0 || (why == AaClimateMap.ANSWERED && AaClimateMap.step(s.words) == AaClimateMap.ANSWERED))
                 announce(s);
             if (why != AaClimateMap.ANSWERED) return why;
@@ -361,59 +459,60 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
         return AaClimateMap.WHY_EXPIRED;
     }
 
+    private int worker(int op, int a, int b, int c, Snapshot s, long arg) {
+        if (s != null) System.arraycopy(s.words,0,commands,10,s.words.length);
+        return DCarPlayBridge.vehicle(op,a,b,c,commands,mono(),arg);
+    }
+
+    private boolean live(Object connection, Batch batch) {
+        if (stopped || !current() || parked() || batch.connection != connection || mono() >= batch.deadline
+                || batch.ticket != DanpungClimate.healthyTicket || !DanpungClimate.controlsOn()) return false;
+        synchronized (state) { return state[0] == batch.session; }
+    }
+
     private void execute(int fd, Object connection, Batch batch) throws IOException {
+        commands[6] = -1;
         int index = 0;
-        while (index < batch.goals.size()) {
-            if (stopped || !current() || parked() || batch.connection != connection || mono() >= batch.deadline
-                    || batch.ticket != DanpungClimate.healthyTicket || !DanpungClimate.controlsOn()) return;
-            synchronized (state) { if (state[0] != batch.session) return; }
+        while (index < batch.goals.size() && live(connection,batch)) {
             DCoreCpMap.Goal g = batch.goals.get(index);
+            if (superseded(g)) { index++; continue; }
             Snapshot s = fresh();
-            if (s == null) {
-                if (request(fd, connection, 0, -1, Math.min(batch.deadline, mono() + REQUEST_MS))
-                        != AaClimateMap.ANSWERED) return;
-                continue;
+            if (s != null) {
+                commands[8] = (int)g.zone;
+                commands[9] = g.mayStart ? 1 : 0;
+                int action = worker(PLAN,g.op,g.value,s.caps,s,index);
+                if (action < 0) return;
+                if (action == 0) { index++; continue; }
+                if (action > 1) { await(fd,connection,action); continue; }
+                // A new foreground task, service, phone session or goal can displace this one.
+                if (!live(connection,batch)) return;
+                if (superseded(g)) { index++; continue; }
+                int why = request(fd,connection,g.op,commands[7],Math.min(batch.deadline,mono() + REQUEST_MS));
+                if (why != AaClimateMap.WHY_BUSY)
+                    DanpungClimate.log("ccbind v=1 role=2 op=" + g.op + " goal=" + g.value + " why=" + why
+                            + " wait=" + (mono() - batch.deadline + VehicleState.HOLD_MS));
+                s = latest;
+                int next = worker(RESULT,why,g.op,g.value,s,s == null ? 0 : 1);
+                if (next < 0) return;
+                if (next == 0) { index++; continue; }
+                if (next > 1 && await(fd,connection,next)) worker(WAKE,0,0,0,null,0);
             }
-            if (AaClimateMap.step(s.words) != AaClimateMap.ANSWERED) return;
-            if (!g.allowed(s.words, s.caps)) {
-                index++;
-                continue;
-            }
-            int current = s.words[AaClimateMap.FIELD[g.op]];
-            if (current == g.value) {
-                index++;
-                continue;
-            }
-            int expected = g.expected(current);
-            if (expected < 0) return;
-            int why = request(fd, connection, g.op, expected, Math.min(batch.deadline, mono() + REQUEST_MS));
-            if (why == AaClimateMap.ANSWERED) {
-                index++;
-            } else if (why == AaClimateMap.WHY_BUSY) {
-                // 앞선 요청의 확인 창. BUSY는 OEM 호출 전의 명시적 거부다. 다음 시도는 새 관측값을 쓴다.
-                try { Thread.sleep(80); } catch (InterruptedException stop) { return; }
-                if (stopped || mono() >= batch.deadline || request(fd, connection, 0, -1,
-                        Math.min(batch.deadline, mono() + REQUEST_MS)) != AaClimateMap.ANSWERED) return;
-            } else {
-                return;
-            }
+            if (!live(connection,batch) || request(fd,connection,0,-1,Math.min(batch.deadline,mono()+REQUEST_MS))
+                    != AaClimateMap.ANSWERED) return;
         }
     }
 
     private void serve(int fd, long startupDeadline) throws IOException {
-        byte[] hello = frame(HELLO, 13);
-        hello[8] = 2; // CallerRole::Cp
-        put32(hello, 9, 2);
-        // Keep BUILD_HASH as a 64-bit const-wide so javac never emits a 32-bit 0x7fXXXXXX Android resource literal.
-        long buildHash = hello[8] != 0 ? BUILD_HASH : 0L;
-        put32(hello, 13, (int)buildHash);
-        put32(hello, 17, (int)(buildHash >>> 32));
+        byte[] hello = new byte[21];
+        if (DCarPlayBridge.climateFrame(HELLO,new int[0],hello,BUILD_HASH) != hello.length)
+            throw new IOException("DCL1 client build");
         send(fd, hello, startupDeadline);
-        int n = receive(fd, remaining(startupDeadline));
-        if (n != 8 + 12 + WORD_BYTES || incoming[5] != HELLO_OK) throw new IOException("DCL1 handshake");
+        int kind = receive(fd, remaining(startupDeadline));
+        if (kind != HELLO_OK) throw new IOException("DCL1 handshake");
+        Arrays.fill(commands,0);
         Object connection = new Object(); // 같은 epoch/FD 번호를 재사용하는 데몬도 새 연결이다.
         receivedEvent = false;
-        send(fd, wordFrame(SUB, -1), startupDeadline);
+        send(fd, packet(SUB, -1), startupDeadline);
         withCapabilities(connection);
         // A single bootstrap READ can recover an unready Hello. Subsequent hardware
         // changes arrive via SUB. Periodic READ is reserved for a live VS session.
@@ -438,13 +537,13 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
                 }
                 // The broker also withdraws its Binder. Keep draining immutable
                 // capability notifications; a new handshake is forced on wake.
-                n = receive(fd, 500);
-                if (n > 0 && !unsolicited(fd, connection, n, mono() + REQUEST_MS))
+                kind = receive(fd, 500);
+                if (kind > 0 && !unsolicited(fd, connection, kind, mono() + REQUEST_MS))
                     throw new IOException("DCL1 parked event");
                 continue;
             }
             if (sleeping) return;
-            Batch batch = writes.poll();
+            Batch batch = take(fd);
             if (batch != null) {
                 if (closed()) return;
                 execute(fd, connection, batch);
@@ -459,8 +558,9 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
                 pollAt = mono() + SNAPSHOT_TTL_MS - REQUEST_MS;
                 continue;
             }
-            n = receive(fd, 100);
-            if (n > 0 && !unsolicited(fd, connection, n, mono() + REQUEST_MS))
+            followVolume();
+            kind = receive(fd, 100);
+            if (kind > 0 && !unsolicited(fd, connection, kind, mono() + REQUEST_MS))
                 throw new IOException("DCL1 event");
         }
     }
@@ -481,7 +581,11 @@ final class DCoreClimateClient extends Thread implements VehicleState.Car {
                 if (wasConnected) retry = 100;
                 latest = null;
                 previousCaps = -1;
-                writes.clear();
+                synchronized (writes) {
+                    idleFd = -1;
+                    working = false;
+                    writes.clear();
+                }
                 if (fd >= 0) wire.close(fd);
                 if (wasConnected) {
                     DanpungClimate.capabilitiesLost(this);

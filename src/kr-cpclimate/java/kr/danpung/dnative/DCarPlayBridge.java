@@ -31,6 +31,23 @@ public final class DCarPlayBridge {
     private static native int nativePanelEvent(int op, int generation);
     private static native int nativeDemoArchive(int generation, byte[] bytes);
     private static native int nativeClimateLayout(byte[] row, int packed, int hints);
+    private static native int[] nativeOpackDecode(byte[] packet);
+    private static native byte[] nativeOpackEncode(int[] nodes, byte[] pool);
+    private static native int nativeVehicle(int op, int a, int b, int c, int[] words, long x, long y);
+
+    /** Only primitive climate readings and typed values, no Binder references. */
+    public static int vehicle(int op, int a, int b, int c, int[] words, long x, long y) {
+        try { return nativeVehicle(op, a, b, c, words, x, y); }
+        catch (LinkageError unavailable) { return -1; }
+    }
+    private static native int nativeClimateFrame(int op, int[] fields, byte[] packet, long arg);
+
+    /** Decode a received DCL1 record (op=0) or serialize the given request. */
+    public static int climateFrame(int op, int[] fields, byte[] packet, long arg) {
+        try { return nativeClimateFrame(op, fields, packet, arg); }
+        catch (LinkageError unavailable) { return -1; }
+    }
+
     private static native int nativeSyncCarPlayPolicy(byte[] dcp2Frame);
     private static native int nativeTakeStreamKey(int lane, byte[] out64);
     private static native int nativeStreamCipherInit(int slot, byte[] keys64);
@@ -39,6 +56,17 @@ public final class DCarPlayBridge {
     private static native int nativeUiSyncStep(int op, byte[] in, int inOff, int inLen, byte[] out);
     private static native int nativePrimaryTbt(int type, int side, int directionBits, int distanceBits,
                                                int a5, int a6, int unit, int bar, int error);
+
+    /** Pure wire conversion. Never start a CarPlay session or call OEM services here. */
+    public static int[] opackDecode(byte[] packet) {
+        try { return nativeOpackDecode(packet); }
+        catch (LinkageError inactive) { throw new IllegalStateException("CarPlay codec unavailable", inactive); }
+    }
+
+    public static byte[] opackEncode(int[] nodes, byte[] pool) {
+        try { return nativeOpackEncode(nodes, pool); }
+        catch (LinkageError inactive) { throw new IllegalStateException("CarPlay codec unavailable", inactive); }
+    }
 
     // Called from JNI after DTR1, before the first request byte. Never bind, wait
     // for a session monitor or change a climate switch on the projection owner path.

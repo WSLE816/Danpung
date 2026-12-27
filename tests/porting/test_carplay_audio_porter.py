@@ -16,8 +16,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT)]
 from private_vault import find_private_vault
+from tests.porting.native_package import EXTERNAL_MODE
 PROFILE = ROOT / "profiles/hyundai/neev/kor/260902"
 KEY = "libCarPlayAudio.so"
 U32 = struct.Struct("<I")
@@ -365,7 +366,7 @@ class CarPlayAudioPackagingTest(unittest.TestCase):
             self.assertIsNone(audio["delta_sha256"])
             self.assertIsNone(audio["pkg_delta"])
             out = work / "usb"
-            cli("package_usb.py", "--verification-only", "--profile", manifest, "--stock", stock, "--output", out)
+            cli("package_usb.py", "--mode", EXTERNAL_MODE, "--verification-only", "--profile", manifest, "--stock", stock, "--output", out)
             install, = out.glob("*_Verification.zip")
             with zipfile.ZipFile(install) as outer, zipfile.ZipFile(io.BytesIO(outer.read("packages/danpung.zip"))) as inner:
                 receipt = json.loads(outer.read("BUILD_RECEIPT.json"))
@@ -412,7 +413,7 @@ class CarPlayAudioPackagingTest(unittest.TestCase):
             select_audio(incorrect)["output_sha256"] = "0" * 64
             manifest.write_text(json.dumps(incorrect), encoding="utf-8")
             refused = work / "refused"
-            cli("package_usb.py", "--verification-only", "--profile", manifest, "--stock", stock, "--output", refused, success=False)
+            cli("package_usb.py", "--mode", EXTERNAL_MODE, "--verification-only", "--profile", manifest, "--stock", stock, "--output", refused, success=False)
             self.assertFalse(list(refused.glob("*.zip")))
 
 

@@ -13,6 +13,7 @@ import dalvik_verify as dv
 import dex_closure
 from common import (
     PROFILE_DIR,
+    REFRESH_HINT,
     ROOT,
     SPECS_DIR,
     ToolEnv,
@@ -46,12 +47,20 @@ def _desc(path_rel: str) -> str:
     return "L" + path_rel.removesuffix(".smali") + ";"
 
 
+def _repeat_assembly(tools: ToolEnv, smali_dir: Path, dex_path: Path, work: Path) -> None:
+    """같은 smali를 한 번 더 조립해 바이트가 다르면 멈춘다. 그래서 끝난 단계의 repeat_assembly는 항상 "identical"이다."""
+    repeat = dex_path.with_suffix(".repeat.dex")
+    smali_a(tools, smali_dir, repeat, work / "assemble-repeat.log")
+    require(dex_path.read_bytes() == repeat.read_bytes(), f"non-deterministic smali assembly for {dex_path.stem}")
+    repeat.unlink()
+
+
 def _close_final_dex(tools: ToolEnv, app: str, new_dir: Path, dex_path: Path, work: Path, baseline, *,
-                     edits, added, extra_roots=(), skip_repeat_check: bool = False) -> dict:
+                     edits, added, extra_roots=()) -> dict:
     """앱의 마지막 DEX 조립 단계에서만 호출한다: 전체 후보 조립 -> 바이트코드 폐포 -> 가지치기 -> 재조립·건전성 증명.
 
     baseline은 단풍 파이프라인 입력에 있던 클래스 디스크립터 전체(100% 보존). 가지칠 것이 없으면 전체 후보가 곧
-    최종 DEX이므로 바이트가 폐포 도입 전과 같다.
+    최종 DEX이므로 바이트가 폐포 도입 전과 같다. 폐포 요약을 돌려준다.
     """
     full = work / f"{app}.closure-full.dex"
     smali_a(tools, new_dir, full, work / "assemble-full.log")
@@ -70,14 +79,10 @@ def _close_final_dex(tools: ToolEnv, app: str, new_dir: Path, dex_path: Path, wo
     applied = dex_closure.apply_plan_to_smali(plan, new_dir)
     if plan.pruned or plan.stale_members or plan.pruned_methods or plan.pruned_fields:
         smali_a(tools, new_dir, dex_path, work / "assemble.log")
-        if not skip_repeat_check:
-            repeat = work / f"{app}.closure-repeat.dex"
-            smali_a(tools, new_dir, repeat, work / "assemble-repeat.log")
-            require(dex_path.read_bytes() == repeat.read_bytes(), f"closure: non-deterministic smali assembly for {app}")
-            repeat.unlink()
         full.unlink()
     else:
         full.replace(dex_path)
+    _repeat_assembly(tools, new_dir, dex_path, work)
     proof = dex_closure.verify_closure_soundness(dex_path.read_bytes(), full_bytes, plan)
     return {**plan.summary(), "removed_smali": len(applied["removed_smali"]), "soundness": proof}
 
@@ -85,7 +90,7 @@ def _close_final_dex(tools: ToolEnv, app: str, new_dir: Path, dex_path: Path, wo
 # lanes.iap2-* 진단 전용 앵커. 기본 릴리스 빌드는 모두 넣는다(cp29_rejected_subscription 등 누적 회귀가 요구).
 # DANPUNG_DEV_OMIT_IAP2_CPDIAG=1(또는 run_lanes(omit_iap2_cpdiag=True))은 개발용으로만 세 앵커를 빼서 Iap2ServerApp
 # 훅을 8개(lanes 5 + usbwifi 3)에서 5개로 줄인다. V040 이식(tools/port_neev040_iap2.py)은 세 앵커를 언제나 다시
-# 넣으므로 --neev-fast-test·정식 출고에서는 켜지 않는다.
+# 넣으므로 배포할 ZIP을 만들 때는 켜지 않는다.
 IAP2_CPDIAG_HOOKS = ("lanes.iap2-cpdiag-receive", "lanes.iap2-cpdiag-submit", "lanes.iap2-cp-rejected")
 DEV_OMIT_IAP2_CPDIAG_ENV = "DANPUNG_DEV_OMIT_IAP2_CPDIAG"
 
@@ -108,12 +113,12 @@ def select_managed_hooks(app: str, entries: list[dict], *, omit_iap2_cpdiag: boo
 
 
 # --------------------------------------------------------------------------- Stage 2: java-owner
-def _check_climate_hello(java_source: str, rust_source: str, version: str, schema: bytes) -> None:
+def _check_climate_hello(java_source: str, rust_source: str, digest: str) -> None:
     # A successful Java build alone cannot guarantee a matching DCL hello.
-    digest = hashlib.sha256(version.encode("ascii") + schema).hexdigest()[:16]
     client = re.findall(r"(?m)^\s*private static final long BUILD_HASH = 0x([0-9a-f]{16})L;$", java_source)
     server = re.findall(r"(?m)^\s*pub const BUILD_HASH: u64 = 0x([0-9a-f]{16});$", rust_source)
-    require(client == server == [digest], f"climate HELLO: mismatched Java/Rust build for {version}")
+    require(client == server == [digest], f"climate HELLO: Java {client} and Rust {server} differ from the sources {digest}. "
+            "Run tools/d_native/contract.py")
 
 
 def _retain_bluetooth() -> bool:
@@ -131,7 +136,7 @@ def _retain_bluetooth() -> bool:
 
 def run_java_owner(tools: ToolEnv, stubs_dir: Path, out_dir: Path) -> dict:
     """DanpungProjectionOwner + kr-cpclimate + kr-cptheme Java -> smali."""
-    from package_format import VERSION
+    from d_native import contract
     prov = read_json(stubs_dir / "oem-signatures-provenance.json")
     sources = [ROOT / "src/kr-projection-owner/DanpungProjectionOwner.java",
                ROOT / "src/kr-lanes/NativeFiles.java"]
@@ -144,7 +149,7 @@ def run_java_owner(tools: ToolEnv, stubs_dir: Path, out_dir: Path) -> dict:
     _check_climate_hello(
         client.read_text(encoding="utf-8"),
         (ROOT / "src/d-native/crates/d-common/src/contract_generated.rs").read_text(encoding="utf-8"),
-        VERSION, (ROOT / "src/d-native/schema/danpung_contract.toml").read_bytes())
+        contract.climate_hash())
     return compile_java_to_smali(
         tools,
         sources,
@@ -232,7 +237,6 @@ def run_owner(
     out_dir: Path,
     *,
     propagate: bool = False,
-    skip_intermediate_lpd: bool = False,
 ) -> dict:
     """HKMC_DiPO.r2.dex + java-owner smali -> owner/HKMC_DiPO.dex + intermediate delta."""
     tools.require_java_dex_tools()
@@ -825,6 +829,14 @@ def run_owner(
             + "    move-result v0\n\n    if-nez v0, :danpung_auto_allowed\n\n    return-void\n\n    :danpung_auto_allowed\n",
         ))
 
+    # The BT attach may be posted again for up to one second while DiPO finishes the CarPlay theme reply.
+    edit("com/ev6/cpwl/Bridge$2.smali", "run()V", lambda body: _replace_once(
+        body, "    :danpung_auto_allowed\n",
+        "    :danpung_auto_allowed\n    iget-object v0, p0, Lcom/ev6/cpwl/Bridge$2;->val$addr:Ljava/lang/String;\n\n"
+        "    iget-object v1, p0, Lcom/ev6/cpwl/Bridge$2;->danpungQueueToken:Ljava/lang/Object;\n\n"
+        + invoke("{p0, v0, v1}", "holdAttach(Ljava/lang/Runnable;Ljava/lang/String;Ljava/lang/Object;)Z")
+        + "    move-result v0\n\n    if-eqz v0, :danpung_attach_now\n\n    return-void\n\n    :danpung_attach_now\n"))
+
     # The queued HFP check already validated its token and saw a live
     # SPP. If no SPP_UP arrived, the upstream branch would only log it.
     def return_spp(body: str) -> str:
@@ -867,18 +879,14 @@ def run_owner(
     smali_a(tools, new_dir, dex_path, out_dir / "assemble.log")
     _check_assembled_classes(dex_path, edits, added)
     dex_sha = sha256_file(dex_path)
-    delta_sha = None
-    if not skip_intermediate_lpd or not propagate:
-        odex_bytes = (stock_dir / "app/HKMC_DiPO.odex").read_bytes()
-        delta = create_lpd(odex_bytes, dex_path.read_bytes(), tools.bsdiff_path)
-        delta_path = out_dir / "HKMC_DiPO.bridge.lpd"
-        delta_path.write_bytes(delta)
-        delta_sha = sha256_bytes(delta)
+    delta = create_lpd((stock_dir / "app/HKMC_DiPO.odex").read_bytes(), dex_path.read_bytes(), tools.bsdiff_path)
+    (out_dir / "HKMC_DiPO.bridge.lpd").write_bytes(delta)
+    delta_sha = sha256_bytes(delta)
     if not propagate:
         require(dex_sha == spec["expected_dex_sha256"],
-                f"owner HKMC_DiPO.dex SHA-256 mismatch: got {dex_sha}, want {spec['expected_dex_sha256']}")
+                f"owner HKMC_DiPO.dex SHA-256 mismatch: got {dex_sha}, want {spec['expected_dex_sha256']}. {REFRESH_HINT}")
         require(delta_sha == spec["expected_delta_sha256"],
-                f"owner HKMC_DiPO.bridge.lpd SHA-256 mismatch: got {delta_sha}, want {spec['expected_delta_sha256']}")
+                f"owner HKMC_DiPO.bridge.lpd SHA-256 mismatch: got {delta_sha}, want {spec['expected_delta_sha256']}. {REFRESH_HINT}")
 
     shutil.rmtree(old_dir)
     shutil.rmtree(new_dir)
@@ -886,7 +894,7 @@ def run_owner(
         "pass": True,
         "dex_sha256": dex_sha,
         "dex_md5": md5_file(dex_path),
-        **({"delta_sha256": delta_sha} if delta_sha is not None else {}),
+        "delta_sha256": delta_sha,
         "existing_classes": len(baseline),
         "added_classes": len(added),
         # DiPO의 마지막 DEX 단계(usbwifi-existing) 폐포가 순정·상위 기반 클래스와 구별할 단풍 주입 목록.
@@ -937,9 +945,6 @@ def run_delete(
     helper_smali_dir: Path,
     out_dir: Path,
     patches_dir: Path,
-    *,
-    skip_repeat_check: bool = False,
-    skip_intermediate_lpd: bool = False,
 ) -> dict:
     """HKMC_BtSettings.menu.dex + java-delete smali -> HKMC_BtSettings.menu.dc56bcfe.lpd."""
     tools.require_java_dex_tools()
@@ -989,18 +994,13 @@ def run_delete(
 
     dex_path = out_dir / "HKMC_BtSettings.dex"
     closure = _close_final_dex(tools, "HKMC_BtSettings", new_dir, dex_path, out_dir,
-                               {_desc(n) for n in old_files}, edits=[cls_rel], added=added,
-                               skip_repeat_check=skip_repeat_check)
+                               {_desc(n) for n in old_files}, edits=[cls_rel], added=added)
     kept = {n: h for n, h in added.items() if _desc(n) not in set(closure["pruned_classes"])}
     _check_assembled_classes(dex_path, [cls_rel], kept)
-    delta_extra: dict = {}
-    if not skip_intermediate_lpd:
-        odex_bytes = (stock_dir / "app/HKMC_BtSettings.odex").read_bytes()
-        delta = create_lpd(odex_bytes, dex_path.read_bytes(), tools.bsdiff_path)
-        patches_dir.mkdir(parents=True, exist_ok=True)
-        delta_path = patches_dir / "HKMC_BtSettings.menu.dc56bcfe.lpd"
-        delta_path.write_bytes(delta)
-        delta_extra = {"delta_sha256": sha256_bytes(delta), "delta_path": str(delta_path)}
+    delta = create_lpd((stock_dir / "app/HKMC_BtSettings.odex").read_bytes(), dex_path.read_bytes(), tools.bsdiff_path)
+    patches_dir.mkdir(parents=True, exist_ok=True)
+    delta_path = patches_dir / "HKMC_BtSettings.menu.dc56bcfe.lpd"
+    delta_path.write_bytes(delta)
 
     shutil.rmtree(old_dir)
     shutil.rmtree(new_dir)
@@ -1008,10 +1008,12 @@ def run_delete(
         "pass": True,
         "dex_sha256": sha256_file(dex_path),
         "dex_md5": md5_file(dex_path),
-        **delta_extra,
+        "delta_sha256": sha256_bytes(delta),
+        "delta_path": str(delta_path),
         "added_classes": sorted(added),
         "edited_methods": {cls_rel: [method_name]},
         "closure": closure,
+        "repeat_assembly": "identical",
     }
     write_json(out_dir / "delete-receipt.json", receipt)
     return receipt
@@ -1198,6 +1200,10 @@ _GPM_NIGHT_OVERRIDE = (_GPM_SENSOR + ".smali", "overrideNightModeData(Ljava/lang
                        "fd0a94589cd6243de72668743f059cd0fba3ce677a4b14207824811528810006")
 _GPM_NIGHT_UI = (_GRS[1:] + ".smali", "onConfigurationChanged(Landroid/content/res/Configuration;)V",
                  "3d5e531a7ab6f8da54d69db173c53ba735b5e8766276ccebc3164385f0b0f681")
+_GPM_ACTIVITY = "com/google/android/projection/sink/ui/MainActivity"
+_GPM_SURFACE = f"    iget-object v1, p0, L{_GPM_ACTIVITY};->iS:Landroid/view/SurfaceView;\n\n"
+_GPM_SURFACE_APPLY = (_GPM_SURFACE + "    invoke-virtual {v1, v0}, Landroid/view/View;"
+                      "->setLayoutParams(Landroid/view/ViewGroup$LayoutParams;)V\n")
 
 
 # Inline fragments of the Track 2 hooks. The src/**/*.smali.inc inventory is a pinned contract, so these
@@ -1280,6 +1286,9 @@ STOCK_RESTORE_FRAGMENTS: dict[str, str] = {
         "    iget v1, v0, Landroid/content/res/Configuration;->uiMode:I\n\n"
         "    invoke-static {v1}, Lkr/danpung/DanpungAaNight;->changed(I)V\n\n"
     ),
+    # Both stock split paths build a new 1240px v0 for the SurfaceView in v1.
+    "gpm-aa-split-width": ("    invoke-static {v1, v0}, Lkr/danpung/DanpungAaSide;"
+                           "->fitSplitParams(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V\n\n"),
 }
 
 
@@ -1386,6 +1395,12 @@ STOCK_RESTORE_HOOKS: dict[str, tuple[dict, ...]] = {
                     f"    iget-object v3, p0, {_GRS}$ConnectionHandler;->this$0:{_GRS};\n\n"
                     f"    invoke-virtual {{v3, v1}}, {_GRS};->setOemNaviSound(Z)V\n",
                     f"    iget-object v3, p0, {_GRS}$ConnectionHandler;->this$0:{_GRS};\n\n"),
+        _stock_hook("lanes.gpm-aa-split-overlay", (_GPM_ACTIVITY + ".smali", "aF()V",
+                    "8c9627bc65e83e949f04022a63c8bcbd2cbd6ba96f8ce232b57328fb1c3b862d"),
+                    "gpm-aa-split-width", _GPM_SURFACE_APPLY, _GPM_SURFACE),
+        _stock_hook("lanes.gpm-aa-split-device", (_GPM_ACTIVITY + ".smali", "aG()V",
+                    "4804d1f658fcb5b3770e4f65849aa857a6602c1a4f68d6f76acfb129cab56d9e"),
+                    "gpm-aa-split-width", _GPM_SURFACE_APPLY, _GPM_SURFACE),
     ),
 }
 
@@ -1526,6 +1541,29 @@ def _route_primary_tbt(body: str, role: str) -> str:
         return body.replace(receipt, receipt + confirm + "\n    :danpung_tbt_done\n" + restore, 1)
     return (head + branch + "    if-lez v5, :danpung_tbt_done\n\n" + restore + call +
             "\n    :danpung_tbt_done\n" + restore + tail)
+
+
+def _apply_cp_junction_name(old_dir: Path, new_dir: Path, edits: dict) -> None:
+    # All three OEM readers use this accessor. Never mutate the cached e/v
+    # object. V040 code is generated through the checked field map.
+    path = "com/daudio/app/dipo/e/v.smali"
+    sig = "e(Lcom/daudio/app/dipo/e/v;)Ljava/lang/String;"
+    before = parse_methods((old_dir / path).read_text(encoding="utf-8"))[sig]
+    pin = "d0cfb9b5970d5feaf3c0bed599a83b4abc31e4a75c543b9fcf457bc8a4a9d1a5"
+    target = new_dir / path
+    original = target.read_text(encoding="utf-8")
+    require(sha256_bytes(before.encode()) == pin and original.count(before) == 1,
+            "DiPO: unexpected junction name accessor")
+    after = before.replace(".registers 2", ".registers 4").replace(
+        "    return-object v0",
+        "    iget v1, p0, Lcom/daudio/app/dipo/e/v;->DM:I\n\n"
+        "    iget-object v2, p0, Lcom/daudio/app/dipo/e/v;->DL:Ljava/lang/String;\n\n"
+        "    invoke-static {p0, v1, v2, v0}, Lkr/danpung/DanpungCpTurn;->junctionName"
+        "(Ljava/lang/Object;ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;\n\n"
+        "    move-result-object v0\n\n    return-object v0")
+    target.write_bytes(original.replace(before, after).encode())
+    edits.setdefault(path, []).append({"method": sig, "before_sha256": pin,
+                                        "after_sha256": sha256_bytes(after.encode())})
 
 
 def _apply_cp_r1_supplement(old_dir: Path, new_dir: Path, edits: dict, spec: dict) -> None:
@@ -1831,6 +1869,24 @@ def _apply_gpm_main_guard(old_dir: Path, new_dir: Path, edits: dict, spec: dict)
     invoke-static {p0}, Lkr/danpung/DanpungNavBridge;->destroying(Ljava/lang/Object;)V
 """)
     after = after.replace(destroy, guarded_destroy, 1)
+    # GPM's queue sends the name of the road or the destination right before the main, outside the gate of the main.
+    names = []
+    for name in ("updateTPCrossroadName(Ljava/lang/String;)V", "updateTPFlexibleDestinationName(Ljava/lang/String;)V"):
+        writer = table[name]
+        require(writer == old_table[name] and before.count(f"{_GPM_TBT}->{name}") == 1,
+                "GPM: unexpected name writer or callers")
+        guarded_name = _replace_once(writer, "    .registers 4\n", """    .registers 4
+
+    invoke-static {p0}, Lkr/danpung/DanpungNavBridge;->mayDraw(Ljava/lang/Object;)Z
+    move-result v0
+    if-nez v0, :danpung_name
+    return-void
+
+    :danpung_name
+""")
+        after = after.replace(writer, guarded_name, 1)
+        names.append({"method": name, "before_sha256": sha256_bytes(writer.encode()),
+                      "after_sha256": sha256_bytes(guarded_name.encode())})
     blank = f"    invoke-direct {{p0}}, {_GPM_TBT}->sendHudBlank()V\n"
     clear = _replace_once(clear, blank, blank +
                           "\n    invoke-static {p0}, Lkr/danpung/DanpungNavBridge;->released(Ljava/lang/Object;)V\n")
@@ -1869,6 +1925,7 @@ def _apply_gpm_main_guard(old_dir: Path, new_dir: Path, edits: dict, spec: dict)
     rows = edits[path_rel]
     rows.append({"method": "destroy()V", "before_sha256": sha256_bytes(destroy.encode()),
                  "after_sha256": sha256_bytes(guarded_destroy.encode())})
+    rows.extend(names)
     hud_row = next(r for r in rows if r["method"] == "sendHudList()V")
     hud_row["after_sha256"] = sha256_bytes(sent.encode())
     rows.append({"method": "aheadType(II)I", "before_sha256": sha256_bytes(ahead.encode()),
@@ -1889,8 +1946,6 @@ def run_lanes(
     patches_dir: Path,
     *,
     omit_iap2_cpdiag: bool | None = None,
-    skip_repeat_check: bool = False,
-    skip_intermediate_lpd: bool = False,
 ) -> dict:
     """HKMC_GPM, HKMC_Navi_ExSL, Iap2ServerApp, HKMC_DiPO lanes 변환 및 Navi 최종 .lpd 생성.
 
@@ -1918,7 +1973,8 @@ def run_lanes(
     )))
     for rel in all_helper_files:
         text = (helper_smali_dir / rel).read_text(encoding="utf-8")
-        if DAA_HELPER.fullmatch(rel) or "Lcom/google/android/projection/" in text:
+        if (dex_closure.helper_process(_desc(rel)) == "HKMC_GPM"
+                or DAA_HELPER.fullmatch(rel) or "Lcom/google/android/projection/" in text):
             gpm_only_set.add(rel)
     gpm_only_refs = ["Lcom/google/android/projection/"] + ["L" + n.removesuffix(".smali") + ";" for n in sorted(gpm_only_set)]
 
@@ -2036,6 +2092,7 @@ def run_lanes(
 
         if app == "HKMC_DiPO":
             _apply_cp_r1_supplement(old_dir, new_dir, edits, anchors_doc["cp_r1_supplement"])
+            _apply_cp_junction_name(old_dir, new_dir, edits)
         if app == "Iap2ServerApp":
             _apply_iap2_clinit(old_dir, new_dir, edits)
         if app == "HKMC_GPM":
@@ -2081,6 +2138,9 @@ def run_lanes(
                 ("HKMC_GPM", "kr/danpung/DanpungAutoProjection.smali"),
                 ("HKMC_GPM", "kr/danpung/DanpungAutoProjection$Task.smali"),
                 ("HKMC_GPM", "kr/danpung/DanpungCarControl.smali"),
+                ("HKMC_GPM", "kr/danpung/DanpungMediaPopup.smali"),
+                ("HKMC_DiPO", "kr/danpung/DanpungMediaPopup.smali"),
+                ("Iap2ServerApp", "kr/danpung/DanpungThemeGate.smali"),
                 ("HKMC_DiPO", "kr/danpung/DanpungCpStandard.smali"),
                 ("HKMC_DiPO", "kr/danpung/DanpungCpRoute.smali"),
                 ("Iap2ServerApp", "kr/danpung/DanpungCpRoute.smali"),
@@ -2109,18 +2169,13 @@ def run_lanes(
         closure = None
         if app == "HKMC_Navi_ExSL":
             closure = _close_final_dex(tools, app, new_dir, dex_path, work,
-                                       {_desc(n) for n in baseline} - prior_injected, edits=edits, added=added,
-                                       skip_repeat_check=skip_repeat_check)
+                                       {_desc(n) for n in baseline} - prior_injected, edits=edits, added=added)
             kept = {n: h for n, h in added.items() if _desc(n) not in set(closure["pruned_classes"])}
             _check_assembled_classes(dex_path, edits, kept)
         else:
             smali_a(tools, new_dir, dex_path, work / "assemble.log")
             _check_assembled_classes(dex_path, edits, added)
-            if not skip_repeat_check:
-                repeat_dex = ported_dir / f"{app}.repeat.dex"
-                smali_a(tools, new_dir, repeat_dex, work / "assemble-repeat.log")
-                require(dex_path.read_bytes() == repeat_dex.read_bytes(), f"lanes: non-deterministic smali assembly for {app}")
-                repeat_dex.unlink()
+            _repeat_assembly(tools, new_dir, dex_path, work)
 
         if app == "HKMC_GPM":
             image = dv.DexImage(dex_path.read_bytes(), verify_header=True)
@@ -2140,14 +2195,10 @@ def run_lanes(
             missing = [c for c in chain_spec["final_dipo_classes"] if c not in defined]
             require(not missing, f"lanes: final DiPO DEX missing classes: {missing}")
 
-        delta_extra: dict = {}
-        if not skip_intermediate_lpd:
-            odex_bytes = (stock_dir / "app" / f"{app}.odex").read_bytes()
-            delta = create_lpd(odex_bytes, dex_path.read_bytes(), tools.bsdiff_path)
-            (work / delta_names[app]).write_bytes(delta)
-            if app == "HKMC_Navi_ExSL":
-                (patches_dir / delta_names[app]).write_bytes(delta)
-            delta_extra = {"delta_sha256": sha256_bytes(delta)}
+        delta = create_lpd((stock_dir / "app" / f"{app}.odex").read_bytes(), dex_path.read_bytes(), tools.bsdiff_path)
+        (work / delta_names[app]).write_bytes(delta)
+        if app == "HKMC_Navi_ExSL":
+            (patches_dir / delta_names[app]).write_bytes(delta)
 
         shutil.rmtree(old_dir)
         shutil.rmtree(new_dir)
@@ -2155,7 +2206,7 @@ def run_lanes(
             "baseline_dex_sha256": sha256_file(in_dex),
             "dex_sha256": sha256_file(dex_path),
             "dex_md5": md5_file(dex_path),
-            **delta_extra,
+            "delta_sha256": sha256_bytes(delta),
             "added_classes": len(added),
             "edited_classes": sorted(edits),
             "edited_methods": {p: sorted(r["method"] for r in rs) for p, rs in sorted(edits.items())},
@@ -2165,10 +2216,9 @@ def run_lanes(
         }
 
     with ThreadPoolExecutor(max_workers=min(len(lane_apps), os.cpu_count() or 1)) as pool:
-        results = dict(pool.map(_lane_one, lane_apps))
-    report: dict[str, dict] = {app: results[app] for app in lane_apps}
+        report: dict[str, dict] = dict(pool.map(_lane_one, lane_apps))
 
-    receipt = {"pass": True, "apps": report}
+    receipt = {"pass": True, "apps": report, "repeat_assembly": "identical"}
     write_json(out_dir / "lanes-receipt.json", receipt)
     return receipt
 
@@ -2182,8 +2232,6 @@ def run_usbwifi_existing(
     patches_dir: Path,
     *,
     propagate: bool = False,
-    skip_repeat_check: bool = False,
-    skip_intermediate_lpd: bool = False,
 ) -> dict:
     """src/kr-usbwifi-existing -> HKMC_GPM, HKMC_DiPO, Iap2ServerApp, PhoneProjection 최종 .lpd."""
     tools.require_java_dex_tools()
@@ -2242,7 +2290,7 @@ def run_usbwifi_existing(
                 shutil.copyfile(lanes_ported_dir / f"{app}.dex", old_dex)
                 if not propagate:
                     require(sha256_file(old_dex) == contract["input_dex_sha256"][app],
-                            f"usbwifi: {app} lanes DEX pin mismatch: {sha256_file(old_dex)}")
+                            f"usbwifi: {app} lanes DEX pin mismatch: {sha256_file(old_dex)}. {REFRESH_HINT}")
             prior_injected: set[str] = set()
             if app != "PhoneProjection":
                 lanes_app = lanes_receipt["apps"][app]
@@ -2321,16 +2369,12 @@ def run_usbwifi_existing(
                 tools, app, new_dir, dex_path, work, {_desc(n) for n in baseline} - prior_injected,
                 edits=edits, added=added,
                 extra_roots=chain_spec["final_dipo_classes"] if app == "HKMC_DiPO" else (),
-                skip_repeat_check=skip_repeat_check,
             )
             kept = {n: h for n, h in added.items() if _desc(n) not in set(closure["pruned_classes"])}
             _check_assembled_classes(dex_path, edits, kept)
-            delta_extra: dict = {}
-            if not skip_intermediate_lpd:
-                delta = create_lpd(odex_path.read_bytes(), dex_path.read_bytes(), tools.bsdiff_path)
-                delta_path = patches_dir / delta_names[app]
-                delta_path.write_bytes(delta)
-                delta_extra = {"delta_sha256": sha256_bytes(delta), "delta_path": str(delta_path)}
+            delta = create_lpd(odex_path.read_bytes(), dex_path.read_bytes(), tools.bsdiff_path)
+            delta_path = patches_dir / delta_names[app]
+            delta_path.write_bytes(delta)
 
             shutil.rmtree(old_dir)
             shutil.rmtree(new_dir)
@@ -2338,7 +2382,8 @@ def run_usbwifi_existing(
             return app, {
                 "dex_sha256": sha256_file(dex_path),
                 "dex_md5": md5_file(dex_path),
-                **delta_extra,
+                "delta_sha256": sha256_bytes(delta),
+                "delta_path": str(delta_path),
                 "added_classes": len(added),
                 "edited_classes": sorted(edits),
                 "edited_methods": {p: sorted(r["method"] for r in rs) for p, rs in sorted(edits.items())},
@@ -2347,10 +2392,10 @@ def run_usbwifi_existing(
 
         app_futs = [pool.submit(_usbwifi_one, app) for app in usbwifi_apps]
         compile_res = compile_fut.result()
-        usbwifi_results = dict(f.result() for f in app_futs)
-    report: dict[str, dict] = {app: usbwifi_results[app] for app in usbwifi_apps}
+        report: dict[str, dict] = dict(f.result() for f in app_futs)
 
-    receipt = {"pass": True, "compile_classes": compile_res["program_class_count"], "apps": report}
+    receipt = {"pass": True, "compile_classes": compile_res["program_class_count"], "apps": report,
+               "repeat_assembly": "identical"}
     write_json(out_dir / "usbwifi-receipt.json", receipt)
     return receipt
 
@@ -2367,7 +2412,6 @@ def run_bluetooth(
     patches_dir: Path,
     *,
     propagate: bool = False,
-    skip_intermediate_lpd: bool = False,
 ) -> dict:
     """stock Bluetooth.odex + src/kr-bluetooth -> Bluetooth.bridge.lpd."""
     tools.require_java_dex_tools()
@@ -2468,13 +2512,10 @@ def run_bluetooth(
 
     dex_path = out_dir / "Bluetooth.dex"
     smali_a(tools, new_dir, dex_path, out_dir / "assemble.log")
-    delta_extra: dict = {}
-    if not skip_intermediate_lpd:
-        delta = create_lpd(odex_path.read_bytes(), dex_path.read_bytes(), tools.bsdiff_path)
-        patches_dir.mkdir(parents=True, exist_ok=True)
-        delta_path = patches_dir / "Bluetooth.bridge.lpd"
-        delta_path.write_bytes(delta)
-        delta_extra = {"delta_sha256": sha256_bytes(delta), "delta_path": str(delta_path)}
+    delta = create_lpd(odex_path.read_bytes(), dex_path.read_bytes(), tools.bsdiff_path)
+    patches_dir.mkdir(parents=True, exist_ok=True)
+    delta_path = patches_dir / "Bluetooth.bridge.lpd"
+    delta_path.write_bytes(delta)
 
     shutil.rmtree(old_dir)
     shutil.rmtree(new_dir)
@@ -2483,7 +2524,8 @@ def run_bluetooth(
         "pass": True,
         "dex_sha256": sha256_file(dex_path),
         "dex_md5": md5_file(dex_path),
-        **delta_extra,
+        "delta_sha256": sha256_bytes(delta),
+        "delta_path": str(delta_path),
         "edited_classes": sorted(edits),
         "edited_methods": {p: sorted(ms) for p, ms in sorted(edits.items())},
     }

@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Queue;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** Binder 스레드는 고정 개수의 최신 이벤트만 교체한다. 소켓은 DCB1 작업자만 소유한다. */
@@ -92,6 +93,8 @@ final class DClimateListeners {
         private int[] heating;
         private int heatingAttempt;
         private Slot pendingDetach;
+        /** The serving thread's queue. Set once, before it starts waiting. */
+        volatile Queue<byte[]> wake;
 
         Slot(int service) {
             this.service = service;
@@ -137,6 +140,10 @@ final class DClimateListeners {
                 heating = values;
                 if (wheelKnown(values[0]) && rearKnown(values[1])) heatingAttempt = HEATING_REPLAY_MS.length;
             }
+            // The OEM service waits for this Binder thread. A full queue already holds a CALL,
+            // and the serving thread looks at the events after it.
+            Queue<byte[]> serving = wake;
+            if (serving != null) serving.offer(DClimateBinderMain.WAKE);
         }
 
         private static boolean wheelKnown(int v) { return v >= 0 && v <= 2; }
@@ -313,6 +320,9 @@ final class DClimateListeners {
             this.slot = slot;
             this.source = source;
             iface = slot.service == 1 ? DClimateCarApi.DATC_LISTENER : DClimateCarApi.BCM_LISTENER;
+            // Keep Binder's local descriptor in sync with INTERFACE_TRANSACTION.
+            // No local IInterface implementation is exposed to callers.
+            attachInterface(null, iface);
         }
 
         @Override protected boolean onTransact(int code, Parcel data, final Parcel reply, int flags) {

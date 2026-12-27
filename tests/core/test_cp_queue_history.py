@@ -14,7 +14,7 @@ from tests.core.candidate_artifacts import profile_jobs
 
 from tests.core.test_route_silence import compile_fixture
 from tests.core.test_cp_lifecycle_history import screen_service
-from tools.build import jdk
+from tools.build import jdk, lane_host_main
 
 HERE=Path(__file__).resolve().parent
 
@@ -27,6 +27,10 @@ class CpQueueHistory(unittest.TestCase):
         chain=os.getenv("DANPUNG_HISTORY_CHAIN_OUT")
         if not archive or not chain:
             raise unittest.SkipTest("INCOMPLETE 실제 후보 ZIP 및 복원 체인 필요")
+        tmp=tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.work=Path(tmp.name)
+        cls.classes=compile_fixture(cls.work,[HERE/"CpScreenRecovery.java",HERE/"CpQueuePeer.java"],screen_service)
         archive=Path(archive).resolve()
         chain=Path(chain).resolve()
         audio_name="libCarPlayAudio.so"
@@ -39,11 +43,7 @@ class CpQueueHistory(unittest.TestCase):
             sys.path.insert(0,path)
         from tests.core import cp_audio_transition_arm
         cls.pcm=cp_audio_transition_arm
-        tmp=tempfile.TemporaryDirectory()
-        cls.addClassCleanup(tmp.cleanup)
-        cls.work=Path(tmp.name)
         cls.exe=cls.work/"frame"
-        cls.classes=compile_fixture(cls.work,[HERE/"CpScreenRecovery.java",HERE/"CpQueuePeer.java"],screen_service)
         compile_host(HERE/"cp_queue_frame.c",cls.exe,screen=True)
         cls.appearance=cls.work/"appearance"
         compile_host(HERE.parent/"climate/cp_appearance_native.c",cls.appearance)
@@ -78,7 +78,10 @@ class CpQueueHistory(unittest.TestCase):
         self.assertEqual(dispatch,expected)
         page=work/"dps1"
         page.write_bytes(pages["start"])
-        peer=subprocess.Popen([jdk("java"),"-cp",self.classes,"com.ev6.cpwl.CpQueuePeer",page],
+        # Run the actual DiPO ownership veto on the final clear as well.
+        # The two processes still exchange the same unmodified DPS1 pages.
+        main = lane_host_main("com.ev6.cpwl.CpQueuePeer", str(page), aa=False)
+        peer=subprocess.Popen([jdk("java"),"-Xcheck:jni","-cp",self.classes,*main],
                               stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,cwd=work)
         def answer():
             self.assertTrue(select.select([peer.stdout],[],[],10)[0],"JVM 응답 기한 초과")

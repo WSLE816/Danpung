@@ -17,6 +17,14 @@ public final class AaClimateBridgeFixture extends DAaBridge.Platform {
         int[] reply(int op, int expected) throws Exception;
     }
 
+    /** libDAA의 알림 연결 대역. 없으면 알림을 모르는 이전 libDAA처럼 WHY_REQUEST로 거절한다. */
+    public interface Notices {
+        /** 1 다시 읽을 때, 0 변화 없음, -1 연결 없음 */
+        int await(int timeoutMs) throws Exception;
+        void stop();
+    }
+
+    public static volatile Notices notices;
     public static volatile Daemon daemon;
     public static volatile String rail = "dcore";
     public static volatile int calls;
@@ -57,6 +65,7 @@ public final class AaClimateBridgeFixture extends DAaBridge.Platform {
         AaClimateBridgeFixture f = installed;
         installed = null;
         daemon = null;
+        notices = null;
         DAaBridge.resetForTest(new DAaBridge.Platform());
         if (f != null) delete(f.root);
     }
@@ -77,7 +86,22 @@ public final class AaClimateBridgeFixture extends DAaBridge.Platform {
     @Override int bind() { return 1; }
     @Override String climateRail() { return rail; }
 
+    private static void notice(int expected, int timeoutMs, int[] reply) {
+        Notices n = notices;
+        int seen = -1;
+        if (n != null && expected == -3) n.stop();
+        else if (n != null) {
+            try { seen = n.await(timeoutMs); } catch (Exception closed) { seen = -1; }
+        }
+        reply[0] = seen > 0 ? 0 : 3;
+        reply[1] = n == null ? 3 : seen > 0 ? 0 : seen == 0 ? 5 : 12;
+    }
+
     @Override boolean exchange(int op, int expected, int timeoutMs, int[] reply) {
+        if (op == 0 && (expected == -2 || expected == -3)) {
+            notice(expected, timeoutMs, reply);
+            return true;
+        }
         calls++;
         Daemon d = daemon;
         int[] words;

@@ -37,8 +37,13 @@ pub(super) enum Pair {
     MaxAc, // after the three read-only IDs, preserving every existing slot
 }
 
+pub(super) const SLOTS: usize = MaxAc as usize + 1;
+pub(super) const CELSIUS: i32 = 48;
+pub(super) const IGNITION_ON: i32 = 4;
+pub(super) const FAN_DIRECTIONS: &[u8] = &[1, 2, 3];
+
 /// Session-only resolution of SMART_WHEEL. Never persisted in a user layout.
-const MAX_AC_SELECTED: i32 = 8;
+pub(super) const MAX_AC_SELECTED: i32 = 8;
 pub(super) const MAX_AC_SESSION: i32 = 1 << 16;
 pub(super) fn available() -> impl DoubleEndedIterator<Item = Pair> {
     ACTUATORS.into_iter().chain([MaxAc])
@@ -205,7 +210,7 @@ impl Limits {
             }),
             Fan => Some((0, 8)),
             SteeringHeat => Some((0, self.steering_max())),
-            Units => Some((48, 49)),
+            Units => Some((CELSIUS, 49)),
             Ignition => Some((0, 5)),
             _ => {
                 let seat = pair.seat()?;

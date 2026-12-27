@@ -4,7 +4,7 @@ NEEV V039·V040 시험본은 두 AA 수신기의 입력 지문을 구별하고 �
 
 ## 1. 현행 `0.9.7-r3` 통합 설치본과 5종 네이티브 구조 포터
 
-`0.9.4-r5`에서 도입되어 `0.9.5-r3/r4` 구조 매칭을 거쳐 현행 `0.9.7-r3`(`package-version=0.9.7.3`)에 통합된 설치본은 다섯 시스템 라이브러리에 각각 `engine=exec`, `tool=bin/lp-native-porter`, `args=fragment <기능>`를 적용한다. USB 안의 `packages/danpung.zip`을 열면 `files/native-porter/<기능>/`에 소스·설치 지문·조립 산출물이 들어 있으며, 별도 네이티브 `.lpd`를 준비하지 않는다. 관리 앱 7개는 Universal에서 `engine=dex` 지문 포터로, Fast 후보에서 `engine=exec` 델타로 적용한다.
+`0.9.4-r5`에서 도입되어 `0.9.5-r3/r4` 구조 매칭을 거쳐 현행 `0.9.7-r3`(`package-version=0.9.7.3`)에 통합된 설치본은 다섯 시스템 라이브러리에 각각 `engine=exec`, `tool=bin/lp-native-porter`, `args=fragment <기능>`를 적용한다. USB 안의 `packages/danpung.zip`을 열면 `files/native-porter/<기능>/`에 소스·설치 지문·조립 산출물이 들어 있으며, 별도 네이티브 `.lpd`를 준비하지 않는다. 관리 앱 7개를 당시에는 Universal의 `engine=dex` 지문 포터나 Fast의 `engine=exec` 델타로 적용했다. 현재는 [Native 앱 포터](native-dex-porter.md)가 맡는다.
 
 | 대상 | 기능 ID | `0.9.5-r5` 구조 매칭 및 입력 인정 조건 |
 |---|---|---|
@@ -26,7 +26,7 @@ NEEV V039·V040 시험본은 두 AA 수신기의 입력 지문을 구별하고 �
 
 AA의 상위 5,546 B TBT 코드는 고정된 Open-HMG 독립 컴파일 구성요소를 사용한다. 이 구성요소에 단풍의 `utf8_prefix.S`와 `transport.S`를 결합하며, 새로운 단풍 전체를 이전 LPD에서 추출하지 않는다. [상위 소스 및 고정 리비전](https://github.com/Open-HMG/hmgapi-wireless-cp-aa/tree/23c564fb09d9951d2c81e1fe599bf1cd058918fb) · [AA 전송 어셈블리](../../src/kr-aanav/transport.S) · [원본 소스 재빌드](../../toolchain/chain/native_stages.py)
 
-세 완성 기능(`aa-receiver`·`iap2-session`·`carplay-core`)의 링크 산출물은 비공개 볼트 `withheld/r5-native-source-plans/`에 둔다. 링크 산출물이 있는 디렉터리를 `DANPUNG_NATIVE_PLANS`로 지정할 수 있다. 공개 저장소의 허용 지문과 맞아야 조립할 수 있다. 새 차종에서는 실제 순정 폴더로 `tools/vehicle_port.py qualify-native --profile "$PROFILE" --stock "$STOCK"`를 실행하고, 다섯 개가 전부 통과했을 때 해당 차종의 출력 지문 및 조건부 AAC 선택을 기록한다. [전체 ZIP ARM 검증](../../tools/verify_native_assembly_package.py) · [CarPlay 오디오 어셈블리](../../src/kr-livepatch/audio-formats/formats.S)
+세 완성 기능(`aa-receiver`·`iap2-session`·`carplay-core`)의 링크 산출물은 비공개 볼트 `withheld/096r1-native-source-plans/`에 둔다. 링크 산출물이 있는 디렉터리를 `DANPUNG_NATIVE_PLANS`로 지정할 수 있다. 공개 저장소의 허용 지문과 맞아야 조립할 수 있다. 새 차종에서는 실제 순정 폴더로 `tools/vehicle_port.py qualify-native --profile "$PROFILE" --stock "$STOCK"`를 실행하고, 다섯 개가 전부 통과했을 때 해당 차종의 출력 지문 및 조건부 AAC 선택을 기록한다. [전체 ZIP ARM 검증](../../tools/verify_native_assembly_package.py) · [CarPlay 오디오 어셈블리](../../src/kr-livepatch/audio-formats/formats.S)
 
 순정 `system`과 승인된 상위 원본 레시피에서 세 완성 기능을 다시 조립하려면 빈 비공개 출력 경로를 지정한다. 다음 두 번째 명령은 오디오 `formats.S`와 `pcm_write.S`를 각각 조립하여 설치용 두 조각과 대조한다. [원본 소스 빌더](../../tools/build_native_release_sources.py) · [오디오 재조립](../../tools/native_audio_formats.py)
 
@@ -123,7 +123,6 @@ Linux에서 다음 명령을 실행한다. `STOCK`은 해당 차량에서 추출
 ```sh
 python3 -B tools/package_native_asm.py audit --stock "$STOCK"
 python3 -B tools/package_native_asm.py check --stock "$STOCK"
-python3 -B tools/package_native_asm.py verify-package --stock "$STOCK" --package "$INSTALL_ZIP"
 ```
 
 호스트 쪽 Python은 명세·어셈블러 호출·승인 지문·패키지를 관리한다. 차량용 `bin/lp-danpung`(`0.9.4-r4` 호환 경로 및 현행 `cfg featurexml`·`audit-audio`·수동 `storage-tree` 담당)과 현행 네이티브 5종 어셈블리 포터 `bin/lp-native-porter`(ELF 구조 매칭 및 조각 적용 담당) 모두 전체를 Rust로 작성한 정적 ARMv7 Linux musl 실행기이며, `0.9.4-r5` 이후 두 실행기의 역할이 명확히 분리되어 있다. ELF 조각 매처에는 `unsafe`를 금지했다. 디렉터리 파일 기술자·파일시스템 용량 등 운영체제 API를 사용하는 저장공간 모듈에는 범위를 한정한 libc 호출이 있다. [Rust 실행 진입점](../../src/kr-livepatch/rust/src/main.rs) · [잠긴 빌드 의존성](../../src/kr-livepatch/rust/Cargo.lock) · [조립 및 검증 도구](../../tools/package_native_asm.py) · [실행기 빌더](../../tools/build-lp-danpung.py) · [Rust 안전성 회귀](../../tests/porting/assembly_safety.rs)

@@ -40,6 +40,11 @@ pub mod policy_mailbox;
 #[cfg(any(target_os = "android", test))]
 mod session_order;
 pub mod stream_keys;
+mod climate_frame;
+use climate_frame::native_climate_frame;
+mod vehicle;
+mod vehicle_codec;
+use vehicle_codec::{native_opack_decode, native_opack_encode};
 
 use core::{
     ffi::c_void,
@@ -970,6 +975,26 @@ extern "system" fn native_unbind_iap2_session(_: JniEnv, _: *mut c_void) {
 }
 
 
+// The reply and request share one invocation-local int[]; Java never
+// receives partially serialized commands. Every non-record op is read-only.
+unsafe extern "system" fn native_vehicle(
+    env: JniEnv, _: *mut c_void, op: i32, a: i32, b: i32, c: i32,
+    words: *mut c_void, x: i64, y: i64,
+) -> i32 {
+    if words.is_null() {
+        return vehicle::dispatch(op, a, b, c, &mut [], x, y).unwrap_or(-1);
+    }
+    // SAFETY: words is the registered int[] argument for this JNI frame.
+    let Ok(array) = (unsafe { d_kitkat_rt::jni::IntArray::open(&env, words) }) else {
+        return -1;
+    };
+    let mut scratch = [MaybeUninit::uninit(); vehicle::MAX_WORDS];
+    let Ok(data) = array.read_all(&mut scratch) else { return -1 };
+    let Some(result) = vehicle::dispatch(op, a, b, c, data, x, y) else { return -1 };
+    if vehicle::writes(op) && array.write(0, data).is_err() { return -1; }
+    result
+}
+
 d_kitkat_rt::jni_registry! {
     "kr/danpung/dnative/DCarPlayBridge", carplay_methods, CP_ROWS => [
         (native_abi_version, "nativeAbiVersion", "()I"),
@@ -991,6 +1016,10 @@ d_kitkat_rt::jni_registry! {
         (native_panel_event, "nativePanelEvent", "(II)I"),
         (native_demo_archive, "nativeDemoArchive", "(I[B)I"),
         (native_climate_layout, "nativeClimateLayout", "([BII)I"),
+        (native_opack_decode, "nativeOpackDecode", "([B)[I"),
+        (native_opack_encode, "nativeOpackEncode", "([I[B)[B"),
+        (native_vehicle, "nativeVehicle", "(IIII[IJJ)I"),
+        (native_climate_frame, "nativeClimateFrame", "(I[I[BJ)I"),
     ],
     "kr/danpung/dnative/DIap2Bridge", iap2_methods, IAP2_ROWS => [
         (native_iap2_abi_version, "nativeAbiVersion", "()I"),
@@ -998,7 +1027,7 @@ d_kitkat_rt::jni_registry! {
         (native_unbind_iap2_session, "nativeUnbindIap2Session", "()V"),
     ],
 }
-const _: () = assert!(CP_ROWS == 19 && IAP2_ROWS == 3);
+const _: () = assert!(CP_ROWS == 23 && IAP2_ROWS == 3);
 
 /// # Safety
 /// Dalvik이 호출하며 vm은 이 스레드의 JavaVM이어야 한다.

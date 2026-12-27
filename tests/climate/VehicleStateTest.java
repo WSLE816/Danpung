@@ -44,6 +44,7 @@ public final class VehicleStateTest {
             "^cpdisp v=1 seq=[1-9][0-9]* stage=[1-5]( [a-z][a-z0-9_]*=-?[0-9x,/]+)+$");
 
     private static int assertions;
+    private static boolean lanRefusal;
 
     private static void check(boolean ok, String label) {
         if (!ok) throw new AssertionError(label);
@@ -423,6 +424,30 @@ public final class VehicleStateTest {
     }
 
     static void testOpackBackReferenceBombDefense() {
+        List<?> alias = (List<?>) OpackCodec.decode(new byte[]{
+                (byte) 0xd3, 0x71, 7, (byte) 0xa0, (byte) 0xc1, 0});
+        check(alias.get(0) == alias.get(1) && alias.get(0) == alias.get(2),
+                "short and extended references use the original data object");
+        check("[opacktrue, <2 bytes fa0b>]".equals(Opack.show(Arrays.asList(new byte[]{1}, new byte[]{-6, 11}))),
+                "embedded OPACK and opaque data have distinct diagnostics");
+        for (byte[] malformed : new byte[][] {
+                {(byte) 0xe1, 4}, {0x41, (byte) 0xff}, {(byte) 0xc1, 0}, {4, 1}}) {
+            try {
+                OpackCodec.decode(malformed);
+                throw new AssertionError("malformed OPACK was materialized");
+            } catch (IllegalArgumentException expected) {
+                check(true, "invalid structure or UTF-8, foreign reference or trailing bytes");
+            }
+        }
+        List<Object> cycle = new ArrayList<Object>();
+        cycle.add(cycle);
+        try {
+            OpackCodec.encode(cycle);
+            throw new AssertionError("cyclic list must be rejected before serialization");
+        } catch (IllegalArgumentException expected) {
+            check("deep".equals(expected.getMessage()), "encoding has a traversal limit");
+        }
+
         // 1. Output byte budget bomb (> 2 MiB from ~2.5 KB packet using 0xA0 back-references)
         ByteArrayOutputStream byteBomb = new ByteArrayOutputStream();
         byteBomb.write(0xDF); // open array
@@ -726,6 +751,7 @@ public final class VehicleStateTest {
                     // Server immediately closes rogue socket before calling serve()/readKeys()
                     int b = rogue.getInputStream().read();
                     check(b == -1, "rogue site-local socket immediately closed by VsChannel");
+                    lanRefusal = true;
                 } finally {
                     try { rogue.close(); } catch (IOException ignored) { }
                 }
@@ -1782,7 +1808,9 @@ public final class VehicleStateTest {
         testOpackBackReferenceBombDefense();
         testVsChannelThemeChannelsAndProactiveDiagnostics();
         testPeriodicTelemetryViaDCoreDeliver();
+        VolumeFollowTest.main(new String[0]);
+        VolumeLinkTest.main(new String[0]);
         System.out.println("VehicleState 0.9.7-r4 catalog, FNV-1a versions, NO_VALUE, telemetry, OPACK budget, VsChannel/ThemeChannels & cpdisp: "
-                + assertions + " checks");
+                + assertions + " checks" + (lanRefusal ? "" : ", LAN refusal not exercised"));
     }
 }

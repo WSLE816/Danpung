@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! NEMESIS 설치 수명주기. pre는 아직 설치되지 않은 새 패키지의 작업 디렉터리에서 실행한다.
 mod install;
-pub(crate) use install::{build_receipt, installed_native, release_tier};
+pub(crate) use install::{build_receipt, installed_native, reboot_pending, release_receipt, release_tier};
 mod porter;
 mod pre;
+pub(crate) use pre::{glob, nemesis_supported, nemesis_version};
 mod uninstall;
 #[cfg(test)]
 mod storage_tests;
+#[cfg(test)]
+mod update_tests;
 
 use crate::{path, prop};
 use std::{
@@ -197,6 +200,19 @@ impl Dir {
         result
     }
 }
+/// 앱이 소유한 파일을 연다. 상위 폴더까지 링크를 따르지 않으며, 다른 이름이 없는 일반 파일만 받는다.
+pub(crate) fn open_app_file(p: &Path) -> io::Result<File> {
+    let dir = Dir::open(p.parent().ok_or_else(invalid)?)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(crate::ctl::NOFOLLOW | 0x800) // O_NONBLOCK: FIFO에서 멈추지 않는다.
+        .open(dir.base().join(p.file_name().ok_or_else(invalid)?))?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(invalid());
+    }
+    Ok(file)
+}
 fn unlink(p: &Path) -> io::Result<()> {
     match fs::remove_file(p) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -259,8 +275,13 @@ fn dalvik_clean(apps: bool, legacy_jar: bool, current_jar: bool) {
                         .iter()
                         .any(|a| entry.starts_with(&format!("system@app@{a}"))))
                     || (legacy_jar
-                        && entry
-                            == "data@nemesis@apps@danpung@kr-grt-usbwifi@provider.jar@classes.dex")
+                        && matches!(
+                            entry,
+                            // 업데이트한 뒤에도 이전 안내 도우미가 매핑하고 있을 수 있다. KitKat은 낡은 캐시를
+                            // 그 자리에서 다시 쓰므로 이름을 먼저 지워 새 파일에 쓰게 한다.
+                            "data@nemesis@apps@danpung@kr-grt-usbwifi@provider.jar@classes.dex"
+                                | "data@nemesis@apps@danpung@dp-manager@DTbtBinder.jar@classes.dex"
+                        ))
                     || (current_jar
                         && matches!(
                             entry,
@@ -301,15 +322,31 @@ pub(crate) fn run(args: &[String]) -> i32 {
     if crate::sys::process::uid() != 0 {
         return 77;
     }
+    hook(kind, update)
+}
+
+const REPLACING: &str = "v=1 hook=pre update=1 rc=0 err=-\n";
+
+/// 이미 설치된 단풍을 바꾸는 설치의 pre인지 답한다. NEMESIS는 실패한 업데이트를 되돌릴 때도
+/// 보관해 둔 폴더에서 이전 버전의 pre와 post를 실행한다. 그 설치는 업데이트로 보지 않는다.
+fn replacing() -> bool {
+    regular(&path(CONTROL).join("d.build"))
+        && std::env::current_dir().is_ok_and(|dir| !dir.ends_with(".danpung.old"))
+}
+
+fn hook(kind: &str, update: bool) -> i32 {
+    let update = update || kind == "pre" && replacing();
+    let updated = kind == "post"
+        && read_text(&path(CONTROL).join("hooks.last"), 64).is_ok_and(|last| last == REPLACING);
     crate::sys::process::private_files();
-    let result = match kind.as_str() {
+    let result = match kind {
         "pre" => pre::run(),
         "post" => install::run(),
         "preun" => uninstall::preun(update),
         "postun" => uninstall::postun(update),
         _ => return 64,
     };
-    let should_record = matches!(kind.as_str(), "pre" | "post") || update || result.is_err();
+    let should_record = matches!(kind, "pre" | "post") || update || result.is_err();
     if should_record {
         if let Ok(control) = Dir::open(&path(CONTROL)) {
             let (rc, err) = match &result {
@@ -336,6 +373,9 @@ pub(crate) fn run(args: &[String]) -> i32 {
             );
             let _ = control.atomic("hooks.last", line.as_bytes(), 0o600);
         }
+    }
+    if updated && result.is_ok() {
+        crate::ctl::erase_after_update();
     }
     match result {
         Ok(()) => 0,

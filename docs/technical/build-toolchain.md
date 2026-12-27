@@ -46,7 +46,7 @@ python -B tools/native_sizes.py previous.zip current.zip --table native-sizes.md
 
 ## 이전 빌드 체인
 
-단풍 `0.9.7-r3`(`package-version=0.9.7.3`)의 빌드 시스템은 **차량 순정 파일 없이 PC에서 독립 검증되는 계층**과 **차종별 로컬 순정 입력 및 비공개 네이티브 소스 플랜을 결합하는 포트·패키징 계층**을 엄격히 분리합니다. 특히 [`tools/package_usb.py`](../../tools/package_usb.py)는 소스를 직접 컴파일하지 않고, 사전 검증·지문 고정된 산출물([`packaging/binary-pins.json`](../../packaging/binary-pins.json)), `files/native-porter/` 네이티브 5종 조각 지문(네이티브 `.lpd` 0개), `files/porter/` 7앱 지문 팩, 정적 ARM 실행기 2종(`lp-native-porter.tpl`·`lp-danpung.tpl`), 차종 프로필(`profile.json`)을 읽어 **`NEMESIS 1.17.2+` (`version=1.3`) 하이브리드 LivePatch** 패키지를 외부 `source/` 트리 없이 3멤버(`NEMESIS.data`, `packages/danpung.zip`, `BUILD_RECEIPT.json`)로 결정적으로 조립합니다(대응 소스는 동일 버전·커밋의 공개 저장소에서 제공). 모든 명령의 작업 디렉터리는 저장소 최상위입니다.
+단풍 `0.9.7-r3`(`package-version=0.9.7.3`)의 빌드 시스템은 **차량 순정 파일 없이 PC에서 독립 검증되는 계층**과 **차종별 로컬 순정 입력 및 비공개 네이티브 소스 플랜을 결합하는 포트·패키징 계층**을 엄격히 분리합니다. 특히 [`tools/package_usb.py`](../../tools/package_usb.py)는 소스를 직접 컴파일하지 않고, 사전 검증·지문 고정된 산출물([`packaging/binary-pins.json`](../../packaging/binary-pins.json)), `files/native-porter/` 네이티브 5종 조각 지문(네이티브 `.lpd` 0개), `files/porter/` 7앱 지문 팩, 정적 ARM 실행기 2종(`lp-native-porter.tpl`·`lp-danpung.tpl`), 차종 프로필(`profile.json`)을 읽어 **`NEMESIS 1.17.4+` (`version=1.3`) 하이브리드 LivePatch** 패키지를 외부 `source/` 트리 없이 3멤버(`NEMESIS.data`, `packages/danpung.zip`, `BUILD_RECEIPT.json`)로 결정적으로 조립합니다(대응 소스는 동일 버전·커밋의 공개 저장소에서 제공). 모든 명령의 작업 디렉터리는 저장소 최상위입니다.
 
 ---
 
@@ -64,7 +64,7 @@ flowchart LR
     end
 
     subgraph VehiclePort["차종별 로컬 순정 입력 결합"]
-        Chain["stock (NEEV+AX1+NX4+CEEV) + base-deltas + r5-native-source-plans -> toolchain/chain/rebuild.py (17단계: Stage 10 dalvik-verify + Stage 11 porter-fp 포함)"]
+        Chain["stock (V039 4종 + V040 5종) + base-deltas + 승인된 네이티브 소스 플랜 -> toolchain/chain/rebuild.py (17단계: Stage 10 dalvik-verify + Stage 11 porter-fp 포함)"]
         Managed["단풍 Java + 검토한 smali + API JAR -> toolchain/managed/build.py -> DEX035"]
         Delta["stock + DEX035/ELF32 -> tools/mkdelta.py (호스트 참고) / vehicle_port.py qualify-native"]
         UsbPkg["profile.json + files/porter/ + files/native-porter/ + binary-pins + lp-{danpung,native-porter}.tpl -> tools/package_usb.py -> Install.zip (.lpd 0개)"]
@@ -82,14 +82,14 @@ flowchart LR
 | 빌드 대상 | 빌더 스크립트 | 핵심 입력 및 도구 | 산출물 및 검증 계약 |
 |---|---|---|---|
 | **1. PC 핵심 정책 JAR** | [`tools/build.py`](../../tools/build.py) | 순수 Java 18개 (`kr-lanes` 4, `kr-cpclimate` 7 [`CpClimateCatalog` 포함], `kr-cptheme` 1, `kr-usbwifi-existing` 4, `dp-usbwifi` 2), JDK (`--release 8 -g:none`) | `danpung-core.jar` (정렬·고정 시각 `1980-01-01`). [`tools/check.py`](../../tools/check.py) 호스트 시험의 기반 |
-| **2. 단풍 관리 앱 APK** | [`toolchain/manager/build.py`](../../toolchain/manager/build.py) | `kr.danpung.manager` Java·리소스·매니페스트, JDK 17, API 18 `android.jar`, R8/D8 `8.3.37` (`--min-api 17`), Linux AAPT2 `8.3.2-10880808` | 서명 전/후 APK (`minSdk 17`, `targetSdk 18`, `versionCode=34`, `versionName=0.9.7-r3`). `verify` 7-멤버 일치, `sign` API 17 v1 `SHA1withRSA`/`SHA1` 서명·배징·무권한 검사 |
+| **2. 단풍 관리 앱 APK** | [`toolchain/manager/build.py`](../../toolchain/manager/build.py) | `kr.danpung.manager` Java·리소스·매니페스트, JDK 17, API 18 `android.jar`, R8/D8 `8.3.37` (`--min-api 17`), Linux AAPT2 `8.3.2-10880808` | 서명 전/후 APK (`minSdk 17`, `targetSdk 18`, `versionCode=34`, `versionName=0.9.7-r3`). `verify` 7-멤버 일치, `sign` API 17 v1 `SHA1withRSA`/`SHA1` 서명·배징·허용 권한 검사 |
 | **3. USB Wi-Fi 제공자 JAR** | [`toolchain/components/build.py`](../../toolchain/components/build.py) (`provider`) | `src/dp-usbwifi/kr/**` (`kr.danpung.grt.*`), JDK 17 (`-source 7 -target 7 -g:none`), D8 `--min-api 18 --no-desugaring` | `dp-usbwifi/provider.jar` (고정 시각 `2026-11-05`, `binary-pins.json` SHA-256 `86117a44…`) |
 | **4. 주차 클러스터 패턴 JAR** | [`toolchain/components/build.py`](../../toolchain/components/build.py) (`pattern`) | `src/kr-cluster-pattern-r2/kr` + 컴파일 전용 `stubs` (`--classpath` 전용, DEX 미포함), JDK 17, D8 `--min-api 18` | `dp-manager/pattern.jar` (고정 시각 `2026-11-07`, `binary-pins.json` SHA-256 `0fe98625…`) |
 | **5. 공조 바인더 JAR** | [구성요소 빌더](../../toolchain/components/build.py) (`climate-binder`) | [독립 공조 브리지](../../src/dp-climate-binder) · JDK 17 · Android API 18 · D8 | `dp-manager/DClimateBinder.jar`. AP 확인은 [DCore netlink-ap](../../src/d-native/crates/d-core/src/usbwifi/netlink_ap.rs)가 담당합니다. |
 | **6. 차종별 관리 DEX035** | [`toolchain/managed/build.py`](../../toolchain/managed/build.py) + [`feature.py`](../../toolchain/managed/feature.py) | 선택 Java (`lanes`/`carplay`/`peer-removal`/`wifi-client`), 검토한 smali 트리, 컴파일 전용 `--api-jar`, `smali 2.5.2 --api 18`, JDK 17, D8 `--min-api 18 --no-desugaring` | 단일 `DEX035`(`dex\n035\0`). 중복 클래스·멀티덱스·비-DEX035 시 빌드 즉시 거절 |
 | **7. ARM 공조·테마 독립 ELF** | [`toolchain/native-features/build.py`](../../toolchain/native-features/build.py) | `kr-cpclimate/native/seg.S`, `kr-cptheme/native/{seg.S,item_span.rs}`, Rust `1.98.1` · `armv7a-none-eabi`, Zig `0.17.1` (`-target thumb-freestanding-eabi -mcpu=cortex_a8 -Os -fPIC`) | `climate.elf` (`.feature` `2,168 B`, `98cb3b21…`), `theme.elf` (`680 B`, `19e5ce33…`), [`reference.json`](../../toolchain/native-features/reference.json) (`0x10000` 고정 링크 비교 좌표, 직접 설치 불가) |
-| **8. LivePatch 실행기 2종 & USB** | [어셈블리 포터 빌더](../../tools/build-native-porter.py) · [설정 실행기 빌더](../../tools/build-lp-danpung.py) · [USB 패키저](../../tools/package_usb.py) | [네이티브 포터 크레이트](../../src/kr-livepatch/native-porter/Cargo.toml), [설정·감사 크레이트](../../src/kr-livepatch/rust/Cargo.toml), Rust 1.98.1 및 `Cargo.lock`, armv7/i686 Linux musl, QEMU ARM | `bin/lp-native-porter`(`lp-native-porter.tpl`, `565,236 B`)는 `files/lp/manifest-native.txt`로 네이티브 5종의 조각을 검증합니다. `bin/lp-danpung`(`lp-danpung.tpl`, `530,864 B`)은 `files/lp/manifest-dex.txt`로 Fast DEX 델타를 확인하고 `cfg featurexml`·`audit-audio`·`storage-tree`를 처리합니다. |
-| **9. 종단 간 클린룸 체인** | [체인 실행기](../../toolchain/chain/rebuild.py) | V039 4종·V040 3종 중 대상별 순정 입력, 관리 코드 기준 델타, 승인 네이티브 플랜, 빌드 도구와 소스 | 스텁 → 관리 DEX·[클래스 폐포](../../toolchain/chain/dex_closure.py) → Dalvik·JNI → 대상별 포터 → 네이티브 5종 → 구성요소와 관리 앱 → 패키징. [정식 17단계 및 시험 옵션](../../toolchain/chain/README.md)에서 대상별 차이를 확인합니다. |
+| **8. LivePatch 실행기 2종 & USB** | [어셈블리 포터 빌더](../../tools/build-native-porter.py) · [설정 실행기 빌더](../../tools/build-lp-danpung.py) · [USB 패키저](../../tools/package_usb.py) | [네이티브 포터 크레이트](../../src/kr-livepatch/native-porter/Cargo.toml), [설정·감사 크레이트](../../src/kr-livepatch/rust/Cargo.toml), Rust 1.98.1 및 `Cargo.lock`, armv7/i686 Linux musl, QEMU ARM | `bin/lp-native-porter`(`lp-native-porter.tpl`, `565,236 B`)는 `files/lp/manifest-native.txt`로 네이티브 5종의 조각을 검증합니다. `bin/lp-danpung`(`lp-danpung.tpl`, `530,864 B`)은 `files/lp/manifest-dex.txt`를 확인하고 `cfg featurexml`·`audit-audio`·`storage-tree`를 처리합니다. |
+| **9. 종단 간 클린룸 체인** | [체인 실행기](../../toolchain/chain/rebuild.py) | V039 4종·V040 5종의 순정 입력, 관리 코드 기준 델타, 승인 네이티브 플랜, 빌드 도구와 소스 | 스텁 → 관리 DEX·[클래스 폐포](../../toolchain/chain/dex_closure.py) → Dalvik·JNI → 대상별 포터 → 네이티브 5종 → 구성요소와 관리 앱 → 패키징. [17단계와 옵션](../../toolchain/chain/README.md)에서 단계별 입력을 확인합니다. |
 
 ---
 
@@ -112,7 +112,7 @@ flowchart LR
 
 ### 2.1 패키지 고정 지문과 관리 앱 검증
 
-[현행 핀](../../packaging/binary-pins.json)은 관리 앱과 Java 도우미 3종, `DCore`와 DSO 3종, D-native 소스, 실행기 템플릿 2종과 두 세대 포터 지문표를 관리합니다. [D-native 빌더](../../tools/build-d-native.py)는 Windows에서 승인된 사전 빌드를 재사용할 수 있습니다. 새 컴파일은 Linux/WSL에서 수행합니다. 상세 실행 명령은 [OS별 절차](../BUILD_HOSTS_KO.md)에서 확인합니다.
+[현행 핀](../../packaging/binary-pins.json)은 관리 앱과 Java 도우미 3종, `DCore`와 DSO 3종, D-native 소스, 실행기 템플릿 2종과 두 세대 포터 지문표를 관리합니다. [D-native 빌더](../../tools/build-d-native.py)는 Windows에서 승인된 사전 빌드를 재사용하거나 고정한 Rust 1.98.1로 새로 컴파일합니다. QEMU 시험은 Linux에서 실행합니다. 상세 실행 명령은 [OS별 절차](../BUILD_HOSTS_KO.md)에서 확인합니다.
 
 | 고정 항목 (`packaging/binary-pins.json`) | 빌드 출처 및 재현 검증 방법 |
 |---|---|
@@ -199,7 +199,7 @@ boolean safeIsTearingDown(boolean stopping, boolean finalized) {
 
 1. **원인 (`CodeVerify.cpp`):** Android 4.4.2 KitKat `CodeVerify.cpp`에서 `dexopt --preopt`(`gDvm.optimizing == true`)는 `iget`/`iput`/`sget`/`sput` 및 `invoke-direct`·`invoke-virtual`의 접근성 오류를 발견해도 디스크에 `0xed`를 기록하거나 실패하지 않고 단순히 `CLASS_ISPREVERIFIED`를 건너뛴 채 **`rc=0`으로 성공 종료**합니다. 그 결과 설치·부팅에는 전혀 이상이 없다가 실제 기기 런타임 검증(`gDvm.optimizing == false`) 시 메모리에서 해당 옵코드가 **`0xed` (`OP_THROW_VERIFICATION_ERROR`)**로 치환되어 블루투스/프로젝션 분기가 실행되는 즉시 `IllegalAccessError`로 크래시합니다.
 2. **예방 게이트 (`toolchain/chain/dalvik_verify.py`, Stage 10 `dalvik-verify`):** 7개 패치 DEX의 모든 `iget`/`iput`/`sget`/`sput`/`invoke-*` 명령을 전수 스캔해 `private` / package-private / `protected` 가시성 규칙 위반(호출자 != 소유자 클래스의 `private` 접근, `invoke-direct`의 타 클래스 호출 등)이 1건이라도 발견되면 빌드를 즉시 실패시킵니다([`tests/porting/test_dalvik_verify.py`](../../tests/porting/test_dalvik_verify.py)).
-3. **`NEMESIS 1.17.2` `engine=dex` (`porter`) 상수 매핑 규칙:** `porter`의 정적 지문 패칭(`files/porter/`)은 순정 메서드 내부의 참조·리소스 ID를 시그니처와 주변 명령 문맥으로 매칭합니다. 특히 `porter`는 `0x7f[0-9a-f]{6}` 형태의 32비트 상수를 Android 리소스 ID로 취급해 재매핑하므로 단풍 추가 코드에 우연한 `0x7f......` 비리소스 매직 상수를 혼입해서는 안 되며, 이 규칙과 `renameOk()`(신규 클래스 충돌 시 `<name>$nms<pos>` 자동 개명, 특히 리플렉션 대상인 `StartSession` 보호)를 Stage 11 `porter-fp`에서 공식 4개 프로필(`NEEV`·`AX1`·`NX4`·`CEEV`) 순정 DEX 세트에 대해 실제 호스트 `porter`로 매 빌드마다 교차 검증합니다.
+3. **`NEMESIS 1.17.2` `engine=dex` (`porter`) 상수 매핑 규칙:** `porter`의 정적 지문 패칭(`files/porter/`)은 순정 메서드 내부의 참조·리소스 ID를 시그니처와 주변 명령 문맥으로 매칭합니다. 특히 `porter`는 `0x7f[0-9a-f]{6}` 형태의 32비트 상수를 Android 리소스 ID로 취급해 재매핑하므로 단풍 추가 코드에 우연한 `0x7f......` 비리소스 매직 상수를 혼입해서는 안 되며, 이 규칙과 `renameOk()`(신규 클래스 충돌 시 `<name>$nms<pos>` 자동 개명, 특히 리플렉션 대상인 `StartSession` 보호)는 등록된 순정 9개 조합에서 실제 호스트 `porter`로 규칙 팩을 다시 실행해 검증합니다. 이 검증은 `rebuild.py --refresh-pins`와 시험 단계(`qualify.py`)가 맡습니다. Stage 11 `porter-fp`는 NEEV 순정으로 두 세대의 팩만 만듭니다.
 
 ---
 
@@ -210,7 +210,7 @@ boolean safeIsTearingDown(boolean stopping, boolean finalized) {
 | 공개 체크아웃의 첫 호스트 시험 | [OS별 JAR·합성 입력 절차](../BUILD_HOSTS_KO.md#2-공개-체크아웃-첫-실행) · [API 18과 스텁](../../tools/호스트검사.md) |
 | APK 및 Java 도우미 3종 | [개발 도구와 바이너리 재현](../../toolchain/README.md) · [관리 앱 빌더](../../toolchain/manager/build.py) |
 | DEX·네이티브 기능 재현 | [관리 코드 예제](../../toolchain/managed/README.md) · [네이티브 기능](../../toolchain/native-features/README.md) |
-| Windows 패스트 조립 및 Linux 검증 | [호스트 간 전달과 영수증](../BUILD_HOSTS_KO.md#5-linux에서-실행할-단계-선택) · [체인 단계](../../toolchain/chain/README.md) |
+| Windows 조립 및 Linux 검증 | [호스트 간 전달과 영수증](../BUILD_HOSTS_KO.md#5-linux에서-실행할-단계-선택) · [체인 단계](../../toolchain/chain/README.md) |
 | 기능별 회귀 및 실차 확인 | [검증 경계](verification.md) · [연결 확인표](../CONNECTION_CHECK_KO.md) |
 
-> **당시 `0.9.5-r5` 네이티브 5종 조립 및 실차 검증 경계:** `0.9.5-r5` 설치 패키지는 `.lpd` `0`개 원칙으로 네이티브 5종을 모두 `bin/lp-native-porter`가 처리하며, `[patch.2]` `libiap2session.so`(`iap2-session` / `danpung.iap2_theme_climate_pair_r5`)와 `[patch.3]` `libCarPlayCore.so`(`carplay-core` / `danpung.cp_screen_link_095r5`, `out_md5=c5872401`) 등을 조각 지문으로 조립합니다. 당시 `0.9.5-r5`는 국내형 아이오닉 5(`NEEV`) 정차 상태에서 설치·무결성·진단 확인을 완료했으며 주행 시험이 대기 중입니다. 직전 기준 기록인 2026-12-01 국내형 아이오닉 5(`NEEV`) `0.9.4-r5` 실차 로그에서는 LivePatch 마운트 13/13, 무선 CarPlay 2세션 테마·공조 승인, 우회전 근접 막대 출력 및 계기판 서비스 읽기가 확인되었습니다(후속 추적: 상세 로그 AP명 마스킹 보강, 일시적 `0 m` 출력 후 복귀, 물리 HUD 매 프레임·통화 음질 단독 판정 불가 및 수준 ④ 추가 확인 필요). 반면 현대 캐스퍼(`AX1`)·투싼 하이브리드(`NX4`)·아이오닉 6(`CEEV`)·구형 EV6 및 그 외 모든 차종은 수준 ①·②(호스트·순정 복원 검증)만 완료되어 실차 테스트가 필요합니다. [네이티브 변경 근거](modifications/native-config-and-runtime.md) · [조각과 패키지 검증](native-assembly-porter.md)
+> **당시 `0.9.5-r5` 네이티브 5종 조립 및 실차 검증 경계:** `0.9.5-r5` 설치 패키지는 `.lpd` `0`개 원칙으로 네이티브 5종을 모두 `bin/lp-native-porter`가 처리하며, `[patch.2]` `libiap2session.so`(`iap2-session` / `danpung.iap2_theme_climate_pair_r5`)와 `[patch.3]` `libCarPlayCore.so`(`carplay-core` / `danpung.cp_screen_link_095r5`, `out_md5=c5872401`) 등을 조각 지문으로 조립합니다. 당시 `0.9.5-r5`는 국내형 아이오닉 5(`NEEV`) 정차 상태에서 설치·무결성·진단 확인을 완료했으며 주행 시험이 대기 중입니다. 직전 기준 기록인 국내형 아이오닉 5(`NEEV`) `0.9.4-r5` 실차 로그에서는 LivePatch 마운트 13/13, 무선 CarPlay 2세션 테마·공조 승인, 우회전 근접 막대 출력 및 계기판 서비스 읽기가 확인되었습니다(후속 추적: 상세 로그 AP명 마스킹 보강, 일시적 `0 m` 출력 후 복귀, 물리 HUD 매 프레임·통화 음질 단독 판정 불가 및 수준 ④ 추가 확인 필요). 반면 현대 캐스퍼(`AX1`)·투싼 하이브리드(`NX4`)·아이오닉 6(`CEEV`)·구형 EV6 및 그 외 모든 차종은 수준 ①·②(호스트·순정 복원 검증)만 완료되어 실차 테스트가 필요합니다. [네이티브 변경 근거](modifications/native-config-and-runtime.md) · [조각과 패키지 검증](native-assembly-porter.md)

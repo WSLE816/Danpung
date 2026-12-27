@@ -1,7 +1,6 @@
 """테마와 화면 전환의 호스트 경계. 각 시험은 실제 C 또는 Java 구현을 호출한다."""
 import hashlib
 import io
-import json
 import os
 import plistlib
 from pathlib import Path
@@ -13,9 +12,9 @@ import tempfile
 import unittest
 
 from tests.core.candidate_artifacts import verified_image
-from tools.package_format import read_fast_delta
 from tests.core.carplay_host_fixture import compile_host
 from tests.core.logd_archive_fixture import logd_members, qemu_arm
+from tools.build import host_library, javac, jdk
 
 import zipfile
 
@@ -25,13 +24,6 @@ CLIMATE=ROOT/"tests/climate"
 
 class DisplayHistory(unittest.TestCase):
     def c_run(self, source, inputs=((),)):
-        if not sys.platform.startswith("linux"):
-            self.skipTest("INCOMPLETE Linux의 파일 잠금·경과시계 시험")
-        cc=os.getenv("CC") or shutil.which("cc")
-        cached=Path.home()/".cache/danpung/zig/zig-x86_64-linux-0.17.1/zig"
-        cmd=[cc] if cc else [str(cached),"cc"] if cached.is_file() else []
-        if not cmd:
-            self.skipTest("INCOMPLETE 허용된 호스트 C 컴파일러 필요")
         with tempfile.TemporaryDirectory() as name:
             work=Path(name);exe=work/"replay"
             compile_host(source, exe)
@@ -92,32 +84,25 @@ class DisplayHistory(unittest.TestCase):
                         self.assertIs(overlay["nightMode"],bool(desired))
 
     def compile_ui_sync(self, tmp):
-        home=os.getenv("JAVA_HOME")
-        j=Path(home)/"bin" if home else None
-        ext=".exe" if os.name=="nt" else ""
-        java=(j/("java"+ext) if j and (j/("java"+ext)).is_file() else shutil.which("java"))
-        javac=(j/("javac"+ext) if j and (j/("javac"+ext)).is_file() else shutil.which("javac"))
-        if not java or not javac:
-            self.skipTest("INCOMPLETE UiSync 패널 JVM 시험에 JDK 필요")
         cp=ROOT/"src/kr-cpclimate/java/kr/danpung/cpc"
         dnative=ROOT/"src/kr-cpclimate/java/kr/danpung/dnative"
-        subprocess.run([javac,"-encoding","UTF-8","-d",tmp,cp/"OpackCodec.java",
+        javac(["-encoding","UTF-8","-d",tmp,cp/"OpackCodec.java",
                         ROOT/"src/kr-lanes/NativeFiles.java",
                         cp/"CpAppearance.java",dnative/"DCarPlayBridge.java",
                         CLIMATE/"CpStreamBridgeFixture.java",
                         CLIMATE/"UiSyncPanelHistory.java"], check=True,timeout=45)
-        return java, javac
+        return [jdk("java"), "-Xcheck:jni", "-Dtest.dcarplay=" + str(host_library("d-carplay", "DCarPlay"))]
 
     def test_f08_ui_sync_plugin_display_only(self):
         with tempfile.TemporaryDirectory() as tmp:
-            java, _ = self.compile_ui_sync(tmp)
-            subprocess.run([java,"-cp",tmp,"kr.danpung.cpc.UiSyncPanelHistory"],check=True,timeout=15)
+            java = self.compile_ui_sync(tmp)
+            subprocess.run([*java,"-cp",tmp,"kr.danpung.cpc.UiSyncPanelHistory"],check=True,timeout=15)
 
     def test_f08_phone_appearance_notification_ack_and_numeric_log(self):
         with tempfile.TemporaryDirectory() as tmp:
-            java, javac = self.compile_ui_sync(tmp)
+            java = self.compile_ui_sync(tmp)
             def replay(log_value, *args):
-                result = subprocess.run([java, f"-Dpersist.danpung.log={log_value}", "-cp", tmp,
+                result = subprocess.run([*java, f"-Dpersist.danpung.log={log_value}", "-cp", tmp,
                                          "kr.danpung.cpc.UiSyncPanelHistory", *args],
                                         capture_output=True, text=True, check=True, timeout=15)
                 return [line for line in result.stdout.splitlines() if line.startswith("DanpungTheme ")]
@@ -137,7 +122,7 @@ public class Log {
                 path = Path(tmp) / (name + ".java")
                 path.write_text(code, encoding="utf-8", newline="\n")
                 sources.append(path)
-            subprocess.run([javac, "-d", tmp, *sources], check=True, timeout=45)
+            javac(["-encoding", "UTF-8", "-d", tmp, *sources], check=True, timeout=45)
             self.assertEqual(replay(0), [])
             codes = [(0,1), (9,-1), (99,99), (-1,-1), (99,99), (1,0)]
             for args, sequence in (((), range(1, 7)), (("wrap-seq",), (2147483647, 1, 2, 3, 4, 5))):
@@ -199,13 +184,6 @@ public class Log {
                           "mksh=qemu-arm", flush=True)
 
     def test_f08_post_uisync_appearance_resync_and_initial_day_mode(self):
-        if not sys.platform.startswith("linux"):
-            self.skipTest("INCOMPLETE Linux C 컴파일러 및 POSIX 파일 잠금 시험 필요")
-        cc=os.getenv("CC") or shutil.which("cc")
-        cached=Path.home()/".cache/danpung/zig/zig-x86_64-linux-0.17.1/zig"
-        cmd=[cc] if cc else [str(cached),"cc"] if cached.is_file() else []
-        if not cmd:
-            self.skipTest("INCOMPLETE 허용된 호스트 C 컴파일러 필요")
         if str(ROOT/"toolchain/chain") not in sys.path:
             sys.path.insert(0,str(ROOT/"toolchain/chain"))
         import dalvik_verify as dv
@@ -213,7 +191,6 @@ public class Log {
         from .test_cp_bt_listener_history import Listener, Ref
         from .test_cp_lifecycle_history import _chain_matches_archive
         from .test_cp33_dclimate_rail import archive_dex
-        from tools.build import jdk
 
         archive=os.getenv("DANPUNG_CP_TEST_ARCHIVE")
         chain_env=os.getenv("DANPUNG_HISTORY_CHAIN_OUT")
@@ -269,7 +246,7 @@ public final class InitialNightModeTest {
                 p.parent.mkdir(parents=True,exist_ok=True)
                 p.write_text(data,encoding="utf-8",newline="\n")
                 paths.append(p)
-            subprocess.run([jdk("javac"),"-encoding","UTF-8","-Xlint:none","-d",str(jwork),*map(str,paths)],
+            javac(["-encoding","UTF-8","-Xlint:none","-d",str(jwork),*map(str,paths)],
                            check=True,timeout=120)
             proc=subprocess.run([jdk("java"),"-cp",str(jwork),"com.ev6.cpwl.InitialNightModeTest"],
                                 cwd=jwork,capture_output=True,text=True,timeout=30)
@@ -389,19 +366,9 @@ public final class InitialNightModeTest {
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
                 members = {name: inner.read(name) for name in inner.namelist()}
-            # Fast identifies stock by its full ODEX MD5. Universal uses the profile
-            # labels and rebuilt DEX digests recorded by the porter for this ZIP.
-            v040_inputs = {
-                json.loads(profile.read_bytes())["stock"]["app/HKMC_DiPO.odex"]["md5"]
-                for profile in (ROOT / "profiles").glob("*/*/kor/261103/profile.json")
-            }
             count = 0
             for label, data in archive_dex(archive, members, "HKMC_DiPO"):
-                if label in members:
-                    v040 = read_fast_delta(members, label)[8:24].hex() in v040_inputs
-                else:
-                    v040 = label in {"neev040", "ax1040", "nx4040", "cvev040", "ceev040"}
-                verify_dipo_dex(data, label, v040=v040)
+                verify_dipo_dex(data, label, v040=label.endswith("040"))
                 count += 1
             self.assertGreater(count, 0, "후보 HKMC_DiPO 복원 누락")
             verified_dipo = True

@@ -16,7 +16,7 @@ flowchart TD
     Start["새 문서 · 로그 · 분석 · 영수증 작성"] --> Sec{"비밀번호 · 서명 패스프레이즈 ·\n실제 계정 토큰 포함 여부?"}
     Sec -->|"예"| Never["절대 기록 금지\n(비공개 보관소 포함 모든 MD/JSON/로그 금지)"]
     Sec -->|"아니오"| Bin{"OEM 순정 바이너리 · 서명 키스토어 ·\n구형 미수리 결함 델타 인가?"}
-    Bin -->|"예"| VaultBin["비공개 바이너리 금고 보관\n$DANPUNG_PRIVATE/{stock,keys,withheld}/\n(r5-native-source-plans 포함 · MANIFEST.json 추적 · .gitignore 차단)"]
+    Bin -->|"예"| VaultBin["비공개 바이너리 금고 보관\n$DANPUNG_PRIVATE/{stock,keys,withheld}/\n(네이티브 소스 플랜 포함 · MANIFEST.json 추적 · .gitignore 차단)"]
     Bin -->|"아니오"| Priv{"세션 일지 · 미배포 내부 반복 ·\n실차 원시 로그/증상 · 개발자 모드 명세 ·\n로컬 빌드/시험 영수증인가?"}
     Priv -->|"예"| VaultHist["비공개 작업 이력 보관\n$DANPUNG_PRIVATE/history/\n(sessions / chronicle / reviews-and-diagnosis)"]
     Priv -->|"아니오"| Clean{"3계층 귀속 · 4단계 검증 분리 ·\n익명화 · 클린룸 기준 충족?"}
@@ -35,7 +35,7 @@ flowchart TD
 | 카테고리 | 대상 경로 | 포함 기준 | 제외 기준 |
 |---|---|---|---|
 | **클린룸 아키텍처 · 프로토콜 명세** | [`docs/ARCHITECTURE_KO.md`](ARCHITECTURE_KO.md), [`docs/technical/`](technical/README.md) | Gen5W LivePatch 토폴로지, IPC 스키마(`DCC4`, `ApLease`, 프로퍼티), AA/CP 와이어 프로토콜, 재현 예제(`docs/technical/examples/`) | OEM 전체 역컴파일 소스, 특정 소유자 차량의 타임라인·원시 캡처 덤프 |
-| **순정 대비 1:1 시스템 변경 근거** | [`docs/technical/modifications/`](technical/modifications/README.md), [`docs/technical/stock-changes-evidence.md`](technical/stock-changes-evidence.md) | 22개 순정 지문, `[patch.1..13]`(네이티브 5종 `bin/lp-native-porter` + `files/native-porter/` 조각 포터 · 앱 7종 `engine=dex` `files/porter/` 지문 팩[순정 옵코드 0바이트 포함] · `[patch.12]` `featurexml.cfg`)·`[file.1..7]`(선택형 `[file.8]` `libev6aac.so`)·`[prop.1..4]`·`[service.0..3]`(`dp-native-health`·`dp-climate` 포함), 네이티브 5종(`libautoreceiver_infobank.so`·`libiap2session.so`·`libCarPlayCore.so`·`libCarPlayAudio.so`·`libCarPlayUtils.so`)·스말리 훅·패키징 파일별 1:1 공학 근거(설치 ZIP `.lpd` 0개 원칙 포함) | OEM 원본 바이너리 및 구형 미수리 결함 델타(`HELD_DELTA = a3e880b0…`) |
+| **순정 대비 1:1 시스템 변경 근거** | [`docs/technical/modifications/`](technical/modifications/README.md), [`docs/technical/stock-changes-evidence.md`](technical/stock-changes-evidence.md) | 22개 순정 지문, `[patch.1..13]`(네이티브 5종 `bin/lp-native-porter` + `files/native-porter/` 조각 포터 · 앱 7종 `bin/lp-dex-porter` 규칙과 대조용 `files/porter/` 지문 팩[순정 옵코드 0바이트 포함] · `[patch.12]` `featurexml.cfg`)·`[file.1..7]`(선택형 `[file.8]` `libev6aac.so`)·`[prop.1..4]`·`[service.0..3]`(`dp-native-health`·`dp-climate` 포함), 네이티브 5종(`libautoreceiver_infobank.so`·`libiap2session.so`·`libCarPlayCore.so`·`libCarPlayAudio.so`·`libCarPlayUtils.so`)·스말리 훅·패키징 파일별 1:1 공학 근거(설치 ZIP `.lpd` 0개 원칙 포함) | OEM 원본 바이너리 및 구형 미수리 결함 델타(`HELD_DELTA = a3e880b0…`) |
 | **일반화된 플랫폼 불변식 · 기각 가설** | [`docs/RESEARCH_KO.md`](RESEARCH_KO.md), [`docs/research/EVOLUTION_AND_INSIGHTS_KO.md`](research/EVOLUTION_AND_INSIGHTS_KO.md) | 익명화된 정량 실험표, 반복 재발을 막는 플랫폼 함정과 기각된 가설의 공학적 결론 | 개별 주행 날짜의 원시 로그 발췌, 차량·휴대전화 식별자, 미정제 디버깅 메모 |
 | **공식 배포 사용자 문서 · 안전 모드 · 변경 기록** | [`docs/USER_GUIDE_KO.md`](USER_GUIDE_KO.md), [`docs/INSTALL_AND_SAFEMODE_KO.md`](INSTALL_AND_SAFEMODE_KO.md), [`docs/CHANGELOG_KO.md`](CHANGELOG_KO.md), [`docs/changelogs/`](changelogs/README.md) | `docs/CHANGELOG_KO.md`(직전 릴리스 또는 차량 시험판 → 현행 릴리스 변경 기록) 및 `docs/changelogs/`(이전 릴리스·차량 시험판 구간별 변경 기록 누적 보관), 일반 사용자용 7개 탭 안내, 안전 모드 절차, **메타데이터(EXIF) 제거 및 마스킹이 완료된 스크린샷** | 미배포 내부 스크래치 빌드(`-r1..r7` 중간판) 변경 기록, `DANPUNG-DEV.ini` 개발자 모드 잠금 해제 절차, `dev-*.png` 내부 화면 |
 | **서드파티 차종 포팅 · 비공개 보관소 구성 · 클린룸 툴체인 안내** | [`docs/PORTING_KO.md`](PORTING_KO.md), [`docs/PRIVATE_VAULT_SETUP_KO.md`](PRIVATE_VAULT_SETUP_KO.md), [`BUILD_HOSTS_KO.md`](BUILD_HOSTS_KO.md), [`toolchain/README.md`](../toolchain/README.md), [`toolchain/chain/README.md`](../toolchain/chain/README.md), [`docs/VERIFICATION_KO.md`](VERIFICATION_KO.md), [`docs/CONNECTION_CHECK_KO.md`](CONNECTION_CHECK_KO.md) | 새 Gen5W 차종 순정 추출 USB(`packaging/stock-extract/`, `--stock-extract-only`), `$DANPUNG_PRIVATE` 구조·서명 키 발급 가이드, `NEMESIS 1.17.2+` `engine=dex` 지문 팩(`files/porter/`)·17단계 리빌드·호스트 검증·정차/주행 확인표 | 로컬 개발자 머신의 절대 경로, 구형 비공개 워크스페이스 명령, 실제 OEM 바이너리·비밀번호 원문 |
@@ -49,14 +49,14 @@ flowchart TD
 | **내부 개발자 모드 · 진단 줄 · 로그 v2 명세** | `$DANPUNG_PRIVATE/history/chronicle/internal-specs/` | `DANPUNG-DEV.ini`, `DIAG_LINES_KO.md`, `LOG_V2_SPEC.md`, `FAST_TRACK_KO.md`, `DEV_ENV_KO.md`, `FILE_OWNERSHIP_KO.md`, `IPHONE_SESSION_BLOCK_KO.md`, `STATE_KO.md`, 비공개 Stock Extractor 명세(일반 사용자 보고서 수집은 `DanpungManager` `[기록] → [USB 저장]` 사용) | 일반화된 로그 보안·아키텍처 원리만 `docs/technical/manager-operations.md`에 요약 |
 | **실차·벤치 증상 보고 · 원시 로그 부검 · Pi 4 랩 인계** | `$DANPUNG_PRIVATE/history/reviews-and-diagnosis/` | 소유자 차량 주행 증상 메모, 원시 로그 부검 보고서, 62건 통합 런타임 리뷰 원문, Pi 4 순정 홈 실험 인계 | 근본 원인과 재발 방지 불변식만 익명화해 `docs/technical/`·`docs/research/` 승격 |
 | **로컬 빌드·릴리스 영수증** | `$DANPUNG_PRIVATE/history/sessions/` (및 `templates/RELEASE_RECEIPT_TEMPLATE_KO.md` 기반 영수증) | 로컬 17단계 클린룸 체인 실행 결과, 설치 ZIP과 비공개 도구의 SHA-256 및 검수 영수증 | 설치 파일의 지문은 주석 태그 본문과 릴리스 첨부 `SHA256SUMS`에, 공용 안전 모드 ON·OFF 지문은 [공용 목록](../artifacts/usb/SHA256SUMS)에 반영 |
-| **비공개 바이너리 · 서명키 · 소스 플랜** | `$DANPUNG_PRIVATE/{stock,keys,withheld}/` | V039 4종과 V040 5종의 순정 `/system` 입력(수량은 프로필·볼트 인벤토리 기준), `control-ui.jks`, `signing-password.txt`, `withheld/r5-native-source-plans/`(네이티브 3종 `aa-receiver`·`carplay-core`·`iap2-session` 소스 플랜·`feature.bin` 및 `upstream/tbt-v039.thumb` — `MANIFEST.json` 추적; 구축·추출 방법은 [`PRIVATE_VAULT_SETUP_KO.md`](PRIVATE_VAULT_SETUP_KO.md)) | 순정 바이너리·서명키·비공개 소스 플랜은 영구 비공개 |
+| **비공개 바이너리 · 서명키 · 소스 플랜** | `$DANPUNG_PRIVATE/{stock,keys,withheld}/` | V039 4종과 V040 5종의 순정 `/system` 입력(수량은 프로필·볼트 인벤토리 기준), `control-ui.jks`, `signing-password.txt`, `withheld/096r1-native-source-plans/`(네이티브 3종 `aa-receiver`·`carplay-core`·`iap2-session` 소스 플랜·`feature.bin` 및 `upstream/tbt-v039.thumb` — `MANIFEST.json` 추적; 구축·추출 방법은 [`PRIVATE_VAULT_SETUP_KO.md`](PRIVATE_VAULT_SETUP_KO.md)) | 순정 바이너리·서명키·비공개 소스 플랜은 영구 비공개 |
 | **공식·테스트 릴리스 번들 (`dist/`)** | `$DANPUNG_PRIVATE/dist/` | 내부 빌드 출력, 시험본, 선택적 오프라인 문서, 비공개 자료를 공개 첨부 파일과 분리 보관 | [GitHub 릴리스](PUBLIC_RELEASE_KO.md)에는 Native 설치 ZIP 하나와 이 파일의 `SHA256SUMS`만 첨부 |
 
 ---
 
 ### 2.3 GitHub 배포 범위
 
-- `1.0.3-r4`에는 Native 설치 ZIP 한 개와 `SHA256SUMS`를 첨부합니다. 기존 Native 배포본과 그보다 앞선 Fast·Universal 배포본 및 각 지문 목록은 해당 버전에 보존합니다. 주석 태그 본문의 설치본 지문 목록과 릴리스의 `SHA256SUMS`는 파일명과 지문이 모두 일치해야 합니다.
+- `1.0.4-r6`에는 Native 설치 ZIP 한 개와 `SHA256SUMS`를 첨부합니다. 기존 Native 배포본과 그보다 앞선 Fast·Universal 배포본 및 각 지문 목록은 해당 버전에 보존합니다. 주석 태그 본문의 설치본 지문 목록과 릴리스의 `SHA256SUMS`는 파일명과 지문이 모두 일치해야 합니다.
 - [README의 공용 안전 모드 USB](../README.md#공용-안전-모드-usb)는 매 릴리스에 첨부하지 않습니다. 빌드가 생성한 안전 모드 ON ZIP과 설치 영수증의 지문은 내부 검증용으로 보존합니다.
 - 설치·복구·관리 앱 안내와 변경 기록은 태그별 Markdown 문서를 사용합니다. 오프라인 PDF는 별도로 보관합니다. [순정 파일 전용 Stock Extractor](../README.md#stock-extractor)는 공용 안전 모드 USB와 함께 저장소와 공용 체크섬에서 제공합니다. 비공개 도구와 차량에서 추출한 자료는 공개 배포에서 제외합니다.
 

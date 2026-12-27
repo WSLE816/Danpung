@@ -38,6 +38,11 @@ public final class HostMainReceiptTest {
             for (long now : new long[]{Long.MAX_VALUE, -1, 999, 1000, 1001}) {
                 if (DanpungMainOwner.current(role, token, now) != reference(role, token, now))
                     throw new AssertionError("receipt " + i + "/" + now);
+                android.os.SystemClock.T = now;
+                String peer = DanpungMainOwner.peer(3 - role);
+                if (!peer.equals(reference(role, token, now) ? token : "")) throw new AssertionError("peer " + i + "/" + now);
+                if (DanpungMainOwner.peer(role).equals(token) && reference(role, token, now))
+                    throw new AssertionError("own main " + i);
                 checked++;
             }
             SystemProperties.set(DanpungMainOwner.KEY, "");

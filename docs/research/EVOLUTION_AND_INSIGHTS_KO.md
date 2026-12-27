@@ -92,7 +92,7 @@ flowchart TD
 - **`0.9.4-r5` (`package-version=0.9.4.5`, `DanpungManager` `versionCode=13`) — 네이티브 5종 0-LPD 포터 완성 · CarPlay 공조·테마 동시 승인 · 구간 거리 복원:**
   - 네이티브 5종(`[patch.1..4, 13]` — AA 수신기·iAP2·CarPlay Core·CarPlay Audio·CarPlay Utils)을 모두 정적 ARMv7 Rust 실행기 **`bin/lp-native-porter`** + `files/native-porter/<feature>/fragment.fp`로 통합해 설치 ZIP 내 네이티브 `.lpd`를 **0개**로 전환했습니다. `[patch.13]` `libCarPlayUtils.so`는 국내 V039 내장 변환기를 보존하되, `qualify-native`로 검증된 구형 EV6 스텁 프로필에서는 선택형 `[file.5]` `libev6aac.so`를 자동 구성합니다.
   - CarPlay 공조·테마를 동일 세션에서 함께 승인·보류(`approved & 3 == 3`)하도록 정합해 가드 발동·한쪽 비활성·8인치(`<1280`, 캐스퍼 `AX1` 등) 화면에서는 두 기능을 함께 보류하고 기본 CarPlay 레이아웃으로 연결합니다(AA 공조는 독립 동작). 또한 내장 AP 무선 CarPlay `0x4301` 응답의 자동 채널 필드 복원, CarPlay 직접 거리 누락 시 동일 세션·회전 구간 거리 기반 제한 복원(`DanpungCpStandard`), 관리 앱 AA 공조 배치 넘침 시 왼쪽 끝 자동 이동 제안과 `cp-theme-retry` 가드 해제를 추가했습니다.
-  - 2026-12-01 국내형 아이오닉 5(`NEEV`) `0.9.4-r5` 실차 로그에서 LivePatch `status=ok`, 마운트 13/13, 권한 팜 4/4, 코덱 검사 Utils/Opus 0/0, 프로세스 크래시·FD 소진 0건, 무선 CarPlay 2세션 테마·공조 승인, 우회전 근접 막대 출력 및 계기판 서비스 읽기가 확인되었습니다(후속 추적: 상세 로그 AP명 마스킹 보강, 일시적 `0 m` 출력 후 복귀 현상, 물리 HUD 매 프레임·통화 음질 단독 판정 불가 및 수준 ④ 추가 확인 필요; 캐스퍼 `AX1`·구형 EV6 및 그 외 모든 차종은 수준 ①·② 완료 및 실차 테스트 필요).
+  - 국내형 아이오닉 5(`NEEV`) `0.9.4-r5` 실차 로그에서 LivePatch `status=ok`, 마운트 13/13, 권한 팜 4/4, 코덱 검사 Utils/Opus 0/0, 프로세스 크래시·FD 소진 0건, 무선 CarPlay 2세션 테마·공조 승인, 우회전 근접 막대 출력 및 계기판 서비스 읽기가 확인되었습니다(후속 추적: 상세 로그 AP명 마스킹 보강, 일시적 `0 m` 출력 후 복귀 현상, 물리 HUD 매 프레임·통화 음질 단독 판정 불가 및 수준 ④ 추가 확인 필요; 캐스퍼 `AX1`·구형 EV6 및 그 외 모든 차종은 수준 ①·② 완료 및 실차 테스트 필요).
 
 ---
 
@@ -128,7 +128,7 @@ flowchart TD
 ### 6. `NEMESIS 1.17.2+` LivePatch `engine=exec` vs `engine=dex`의 `chain_key()` 캐시 무효화
 - **현상:** 새 버전에서 네이티브 조각(`fragment.fp`)·델타 파일이나 지문 팩만 바뀌고 `engine=exec` 실행기나 `package-version`이 같으면 NEMESIS가 구형 빌드 캐시를 재사용할 위험.
 - **근본 원인:** `NEMESIS` `livepatch.c`의 `chain_key()`는 `engine=exec`에서는 `id@package-version`과 `md5(tool)`만 해시하고(`args`·입력 파일 내용 미해시), `engine=dex`에서는 `id@package-version`을 기준으로 캐시를 식별합니다.
-- **채택 해법:** 당시 C 실행기는 4 KiB 읽기 전용 슬롯에 빌드 라벨과 입력 지문을 각인했습니다. `0.9.4-r5`(설치 ZIP 내 `.lpd` 0개)의 두 Rust 실행기에도 이 원칙을 적용합니다: `bin/lp-native-porter`는 4 KiB 슬롯에 네이티브 5종 조각 지문(`asmfrag|...|fragment.fp` 해시)을 각인하고, `bin/lp-danpung` 역시 빌드 라벨과 `files/porter/` 7앱 지문을 자체 4 KiB 슬롯에 유지해 `md5(tool)` 기반 `chain_key()` 캐시 무효화를 보장합니다. `engine=dex` 지문 팩을 동일 버전에서 다시 적용할 때는 `nemesis livepatch repair`가 필요합니다. [설정 실행기](../../src/kr-livepatch/rust/src/main.rs#L22) · [어셈블리 포터](../../src/kr-livepatch/native-porter/src/main.rs#L21)
+- **채택 해법:** 당시 C 실행기는 4 KiB 읽기 전용 슬롯에 빌드 라벨과 입력 지문을 각인했습니다. `0.9.4-r5`(설치 ZIP 내 `.lpd` 0개)의 두 Rust 실행기에도 이 원칙을 적용합니다: `bin/lp-native-porter`는 4 KiB 슬롯에 네이티브 5종 조각 지문(`asmfrag|...|fragment.fp` 해시)을 각인하고, `bin/lp-danpung` 역시 빌드 라벨과 `files/porter/` 7앱 지문을 자체 4 KiB 슬롯에 유지해 `md5(tool)` 기반 `chain_key()` 캐시 무효화를 보장합니다. `engine=dex` 지문 팩을 동일 버전에서 다시 적용할 때는 `nemesis livepatch repair`가 필요합니다. [설정 실행기](../../src/kr-livepatch/rust/src/main.rs) · [어셈블리 포터](../../src/kr-livepatch/native-porter/src/main.rs)
 
 ### 7. `NEMESIS` `[file.N]`의 `optional=1` 함정 및 파일 삭제(whiteout) 부재
 - **현상:** 신규 권한 XML에 안전을 위해 `optional=1`을 붙이면 파일이 설치되지 않고, `.apk`만 교체하면 구형 순정 `.odex`가 그대로 실행됨.
@@ -198,7 +198,7 @@ flowchart TD
 ### 20. `libiap2session.so` 네이티브 CarPlay 차선 생산자 경계 검사 (NEEV `r5` 실차 확인 · 타 차종 실차 필요)
 - **현상:** Java 쪽 [`DanpungCpLaneSet.java`](../../src/kr-lanes/DanpungCpLaneSet.java)가 차선 항목을 엄격히 검증하더라도, 네이티브 `[patch.2]`(`libiap2session.so`) 생산자 단계에서 상위 TLV 항목 경계를 선제 검증해야 했던 이유.
 - **근본 원인:** 초기 구형 델타(`HELD_DELTA = a3e880b0…`)에서는 `libiap2session.so` 네이티브 생산자가 상위 TLV 항목의 길이와 남은 버퍼 범위를 끝까지 확인하기 전에 항목 내용을 읽어 Android 객체·Parcel로 넘길 수 있어, 후단 Java 검증만으로는 선행 네이티브 버퍼 경계 초과를 막을 수 없었습니다.
-- **채택 해법 및 `0.9.4-r5` 검증 현황:** [`tools/vehicle_port.py`](../../tools/vehicle_port.py)의 `HELD_DELTAS`에서 구형 미수정 결함 델타(`a3e880b0…`)의 유통을 영구 차단하는 한편, `0.9.4-r5`에서는 `bin/lp-native-porter` 기반 `iap2-session` (`danpung.iap2_theme_climate_pair_r5`, `out_md5=a2a52f9d…`, `pkg_delta=null`, 설치 ZIP `.lpd` 0개)에 상위/하위 TLV 경계 검사(`item_span.{c,h}`, `len <= 0` 거절 포함)를 통합해 C99 ASan/UBSan + ARM ELF32 ABI 검증(수준 ①·②)을 마쳤습니다. 2026-12-01 국내형 아이오닉 5(`NEEV`) `0.9.4-r5` 실차 로그에서 LivePatch 마운트 13/13, 무선 CarPlay 2세션 테마·공조 승인, 우회전 근접 막대 출력 및 계기판 서비스 읽기가 확인되었으나, 상세 로그 AP명 마스킹 보강·일시적 `0 m` 출력 후 복귀·물리 HUD 매 프레임 및 통화 음질 단독 판정 불가(수준 ④ 추가 확인 필요)가 후속 추적 항목으로 남아 있습니다. 캐스퍼(`AX1`)·구형 EV6 및 그 외 모든 차종은 수준 ①·②만 완료되어 별도 실차 테스트가 필요합니다([네이티브 변경 근거](../technical/modifications/native-config-and-runtime.md) · [공개본 검증 결과](../VERIFICATION_KO.md)).
+- **채택 해법 및 `0.9.4-r5` 검증 현황:** [`tools/vehicle_port.py`](../../tools/vehicle_port.py)의 `HELD_DELTAS`에서 구형 미수정 결함 델타(`a3e880b0…`)의 유통을 영구 차단하는 한편, `0.9.4-r5`에서는 `bin/lp-native-porter` 기반 `iap2-session` (`danpung.iap2_theme_climate_pair_r5`, `out_md5=a2a52f9d…`, `pkg_delta=null`, 설치 ZIP `.lpd` 0개)에 상위/하위 TLV 경계 검사(`item_span.{c,h}`, `len <= 0` 거절 포함)를 통합해 C99 ASan/UBSan + ARM ELF32 ABI 검증(수준 ①·②)을 마쳤습니다. 국내형 아이오닉 5(`NEEV`) `0.9.4-r5` 실차 로그에서 LivePatch 마운트 13/13, 무선 CarPlay 2세션 테마·공조 승인, 우회전 근접 막대 출력 및 계기판 서비스 읽기가 확인되었으나, 상세 로그 AP명 마스킹 보강·일시적 `0 m` 출력 후 복귀·물리 HUD 매 프레임 및 통화 음질 단독 판정 불가(수준 ④ 추가 확인 필요)가 후속 추적 항목으로 남아 있습니다. 캐스퍼(`AX1`)·구형 EV6 및 그 외 모든 차종은 수준 ①·②만 완료되어 별도 실차 테스트가 필요합니다([네이티브 변경 근거](../technical/modifications/native-config-and-runtime.md) · [공개본 검증 결과](../VERIFICATION_KO.md)).
 
 ---
 

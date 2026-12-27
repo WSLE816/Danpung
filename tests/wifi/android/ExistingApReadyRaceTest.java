@@ -693,6 +693,8 @@ public final class ExistingApReadyRaceTest {
         final Thread caller = Thread.currentThread();
         final CountDownLatch sampled = new CountDownLatch(1), release = new CountDownLatch(1);
         final CountDownLatch fetched = new CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicReference<Thread> fetcher =
+                new java.util.concurrent.atomic.AtomicReference<Thread>();
         final ExistingApClient.Runtime rt = new ExistingApClient.Runtime() {
             public long now() { return 10000L; }
             public String discovery() {
@@ -705,7 +707,9 @@ public final class ExistingApReadyRaceTest {
                 return sampled.getCount() == 0 ? "1;0;3;2;12000" : "1;6;3;1;0";
             }
             public ApLease fetch(int who) {
-                if (who == role && Thread.currentThread() != caller) fetched.countDown();
+                if (who == role && fetcher.compareAndSet(null, Thread.currentThread())) {
+                    fetched.countDown();
+                }
                 return null;
             }
             public void cancel() { }
@@ -716,9 +720,14 @@ public final class ExistingApReadyRaceTest {
         ExistingApClient.stop();
         java.lang.reflect.Field manual = ExistingApClient.class.getDeclaredField("manual");
         manual.setAccessible(true);
+        java.lang.reflect.Field worker = ExistingApClient.class.getDeclaredField("worker");
+        worker.setAccessible(true);
+        Thread owner = null;
         manual.setBoolean(null, false);
         try {
             ExistingApClient.start(role);
+            owner = (Thread) worker.get(null);
+            check("one dedicated AP worker", owner != null && owner != caller);
             check("initial worker sample", sampled.await(4, TimeUnit.SECONDS));
             for (int n=0; n<16; n++)
                 check("hint alone cannot supply credentials",
@@ -726,11 +735,18 @@ public final class ExistingApReadyRaceTest {
             check("fetch stays on existing worker", fetched.getCount() == 1);
             release.countDown();
             check("missed READY before next 1s poll role=" + role, fetched.await(700, TimeUnit.MILLISECONDS));
+            check("READY fetched by the original worker", fetcher.get() == owner);
             check("provider refused", ExistingApClient.peekLease() == null);
         } finally {
             release.countDown();
             ExistingApClient.stop();
             manual.setBoolean(null, true);
+            // stop() interrupts the poll. A returning fetch can still read discovery
+            // before the revision check. Keep this fixture installed until it exits.
+            if (owner != null) {
+                owner.join(4000L);
+                check("AP worker stopped before replacing the fixture", !owner.isAlive());
+            }
         }
     }
 

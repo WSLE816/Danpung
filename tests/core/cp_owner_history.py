@@ -30,7 +30,7 @@ SCENARIOS = {
 class OwnerHistory(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from tools.build import ensure_wireless_host
+        from tools.build import ensure_wireless_host, javac
         ensure_wireless_host()
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
@@ -50,7 +50,7 @@ public class RunCase {
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(data, encoding="utf-8")
             paths.append(path)
-        subprocess.run(["javac", "-encoding", "UTF-8", "-Xlint:none", "-d", cls.root, *paths],
+        javac(["-encoding", "UTF-8", "-Xlint:none", "-d", cls.root, *paths],
                        check=True, timeout=120)
 
 

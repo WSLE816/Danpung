@@ -15,6 +15,7 @@ use super::{
 pub(super) const HEADER: usize = 2;
 pub(super) const ROW: usize = 6;
 pub(super) const WORDS: usize = HEADER + MAX_LISTENERS * ROW;
+pub(super) const LISTENER_PLAN: usize = 1 + 3 * super::catalog::SLOTS;
 const REFUSED: i32 = -27;
 
 impl Layout {
@@ -127,6 +128,27 @@ pub(super) fn subscribe(
     HEADER.checked_add(ROW.checked_mul(count as usize)?)
 }
 
+/// The first occurrence of each slot determines its echo bytes. For a
+/// property-scoped request the event needs a canonical per-zone property
+/// (start = -1). The ACK still echoes every request, including duplicates.
+pub(super) fn listeners(words: &[i32]) -> Option<[i32; LISTENER_PLAN]> {
+    let mut plan = [0; LISTENER_PLAN];
+    let (seen, slots) = plan.split_first_mut()?;
+    let mut next = slots.as_chunks_mut::<3>().0.iter_mut();
+    for &[_, _, bits, mask, from, to] in words.get(HEADER..)?.as_chunks::<ROW>().0 {
+        let mut fresh = mask & !*seen;
+        while fresh != 0 {
+            let slot = fresh.trailing_zeros() as i32;
+            let pair = Pair::from_slot(slot)?;
+            let canonical = bits == 0 && pair.bits() != 0;
+            *next.next()? = [slot, if canonical { -1 } else { from }, to];
+            fresh &= !pair.mask();
+        }
+        *seen |= mask;
+    }
+    Some(plan)
+}
+
 /// Decode SET exactly once. The first six words stay compatible with the echo
 /// builder. An invalid property is still acknowledged as failed, but has no pair.
 pub(super) fn command(
@@ -152,4 +174,53 @@ pub(super) fn command(
         }
     }
     Some(out)
+}
+
+// ev=8 shows Celsius in half-degrees, including malformed values. Match
+// Math.round's ties toward +infinity without rounding twice near a half.
+fn shown(kind: i32, raw: i32) -> i32 {
+    match kind {
+        1 => raw.clamp(-9999, 9999),
+        2 => {
+            let f = (f32::from_bits(raw as u32) * 2.0).clamp(-9999.0, 9999.0);
+            let n = f as i32;
+            let delta = f - n as f32;
+            n.wrapping_add(i32::from(delta >= 0.5)).wrapping_sub(i32::from(delta < -0.5))
+        }
+        3 => i32::from(raw != 0),
+        _ => 0,
+    }
+}
+
+/// Worker-only SET extension. Queue input is head, count, head in flight,
+/// and four slot IDs. Return log value, refusal reason, destination and
+/// whether a displaced request must be acknowledged. No queue mutation.
+pub(super) fn admit(command: [i32; 10], queue: [i32; 7]) -> Option<[i32; 4]> {
+    let [_, _, kind, raw, _, _, _, _, pair, target] = command;
+    let [head, count, active, a, b, c, d] = queue;
+    if !(0..4).contains(&head) || !(0..=4).contains(&count) || !matches!(active, 0 | 1) {
+        return None;
+    }
+    let value = shown(kind, raw);
+    let reason = match (pair, target) {
+        (-1, _) => 1,
+        (_, super::plan::WRONG_KIND) => 2,
+        (_, t) if t < 0 => 3,
+        _ => 0,
+    };
+    if reason != 0 {
+        return Some([value, reason, -1, 0]);
+    }
+    let queued = [a, b, c, d];
+    for offset in active..count {
+        let slot = head.wrapping_add(offset) & 3;
+        if *queued.get(slot as usize)? == pair {
+            return Some([value, 0, slot, 1]);
+        }
+    }
+    Some(if count == 4 {
+        [value, 4, -1, 0]
+    } else {
+        [value, 0, head.wrapping_add(count) & 3, 0]
+    })
 }

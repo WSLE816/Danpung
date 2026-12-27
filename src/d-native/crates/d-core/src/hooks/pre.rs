@@ -1,23 +1,46 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
-fn version_ok(text: &str) -> bool {
-    let version = text.split(['-', '+', ' ']).next().unwrap_or("");
-    let mut nums = version.split('.');
-    let parse = |s: &str| {
-        (!s.is_empty() && s.len() <= 6 && s.bytes().all(|c| c.is_ascii_digit()))
-            .then(|| s.parse::<u32>().ok())
-            .flatten()
+// USB 의존성 선언과 관리 앱의 설치 요청은 모두 이 하한을 사용한다.
+const NEMESIS_MIN: &str = include_str!("../../../../schema/nemesis-min.txt");
+
+fn version(text: &str) -> Option<(u16, u16, u16)> {
+    let parse = |part: &str| {
+        if (1..=4).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_digit()) {
+            part.parse().ok()
+        } else {
+            None
+        }
     };
-    let Some(major) = nums.next().and_then(parse) else {
-        return false;
-    };
-    let Some(minor) = nums.next().and_then(parse) else {
-        return false;
-    };
-    nums.next()
-        .map_or(Some(0), parse)
-        .is_some_and(|patch| (major, minor, patch) >= (1, 17, 2))
+    let mut parts = text.split('.');
+    let major = parse(parts.next()?)?;
+    let minor = parse(parts.next()?)?;
+    let patch = parse(parts.next().unwrap_or("0"))?;
+    parts.next().is_none().then_some((major, minor, patch))
+}
+
+fn version_ok(installed: Option<(u16, u16, u16)>) -> bool {
+    installed
+        .zip(version(NEMESIS_MIN.trim_end()))
+        .is_some_and(|(installed, required)| installed >= required)
+}
+
+/// USB 사전 훅과 앱 설치 큐 모두 /system의 실제 실행 파일을 확인한다.
+pub(crate) fn nemesis_supported() -> bool {
+    version_ok(nemesis_version())
+}
+
+pub(crate) fn nemesis_version() -> Option<(u16, u16, u16)> {
+    quiet(&path(NEMESIS))
+        .arg("version")
+        .stdout(Stdio::piped())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            version(text.trim_end_matches(['\r', '\n']))
+        })
 }
 
 fn refuse(msg: &str) -> io::Error {
@@ -37,7 +60,8 @@ fn refuse(msg: &str) -> io::Error {
     io::Error::other(msg.to_owned())
 }
 
-fn glob(pattern: &str, text: &str) -> bool {
+/// NEMESIS selectors and LivePatch targets. A wildcard never spans a slash.
+pub(crate) fn glob(pattern: &str, text: &str) -> bool {
     let (p, t) = (pattern.as_bytes(), text.as_bytes());
     let (mut i, mut j, mut star, mut restart) = (0, 0, None, 0);
     while j < t.len() {
@@ -47,12 +71,15 @@ fn glob(pattern: &str, text: &str) -> bool {
                 restart = j;
                 i += 1;
             }
-            Some(c) if *c == b'?' || *c == t[j] => {
+            Some(c) if *c == t[j] || *c == b'?' && t[j] != b'/' => {
                 i += 1;
                 j += 1;
             }
             _ => {
                 if let Some(s) = star {
+                    if t[restart] == b'/' {
+                        return false;
+                    }
                     restart += 1;
                     j = restart;
                     i = s + 1;
@@ -184,7 +211,7 @@ fn vehicle(pkg: &Path, product: &str) -> Option<porter::Layout> {
     admits(product, &model, tier, os, models, restriction.as_deref())
         .then_some(layout)
 }
-const SYMBOLS: &[&[u8]] = &[
+pub(super) const SYMBOLS: &[&[u8]] = &[
     b"updateTBTInfo",
     b"updateTBTSubInfo",
     b"updateTBTSubInfo2C",
@@ -320,23 +347,11 @@ fn utils(exe: &Path, pkg: &Path) -> i32 {
     }
 }
 pub(super) fn run() -> io::Result<()> {
-    let version = quiet(&path(NEMESIS))
-        .arg("version")
-        .stdout(Stdio::piped())
-        .output();
-    if !version
-        .ok()
-        .filter(|o| o.status.success())
-        .is_some_and(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .next()
-                .is_some_and(version_ok)
-        })
-    {
-        return Err(refuse(
-            "단풍 LivePatch 설치에는 NEMESIS 1.17.2 이상과 업데이트 후 재부팅이 필요합니다.",
-        ));
+    if !nemesis_supported() {
+        return Err(refuse(&format!(
+            "단풍 설치에는 NEMESIS {} 이상이 필요합니다. NEMESIS를 업데이트하고 재부팅하세요.",
+            NEMESIS_MIN.trim_end()
+        )));
     }
     let status = nemesis_status().unwrap_or_default();
     let header = status.lines().next().unwrap_or("");
@@ -508,9 +523,19 @@ mod tests {
         let hdr = "[nemesis]\nid=danpung\nos=A,B\nmodels=x_kr\n[service.0]\nmodels=invalid";
         assert_eq!(selectors(hdr), Some(("A,B", "x_kr")));
         assert!(selectors(&format!("{hdr}\n[nemesis]")).is_none());
-        assert!(version_ok("1.17.2+release"));
-        assert!(!version_ok("1.17.1"));
-        assert!(!version_ok("1.17.invalid"));
+        assert!(glob("/system/lib/*.so", "/system/lib/abc.so"));
+        assert!(!glob("/system/*.so", "/system/lib/abc.so"));
+        assert!(!glob("/system?lib/*.so", "/system/lib/abc.so"));
+        assert_eq!(NEMESIS_MIN.trim_end(), "1.17.4");
+        for rejected in [
+            "1.17", "1.17.1", "1.17.2", "1.17.3", "1.17.invalid", "1.17.4-beta", "1.17.4.0",
+            "1.18.", "2", "1.17.10000", "1.18.0\n1.17.2", "unknown", "",
+        ] {
+            assert!(!version_ok(version(rejected)), "{rejected}");
+        }
+        for newer in ["1.17.4", "1.17.10", "1.18", "1.18.0", "2.0.0"] {
+            assert!(version_ok(version(newer)), "{newer}");
+        }
     }
 
     #[test]
@@ -620,7 +645,7 @@ mod tests {
             fs::write(&file, source).unwrap();
             fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
         };
-        exe(ram("/system/xbin/nemesis"),b"#!/bin/sh\ncase \"$1\" in version) echo 1.17.2;; livepatch) echo 'wrapper=1 safe=0';; *) exit 1;; esac\n");
+        exe(ram("/system/xbin/nemesis"),b"#!/bin/sh\ncase \"$1\" in version) echo 1.17.4;; livepatch) echo 'wrapper=1 safe=0';; *) exit 1;; esac\n");
         exe(
             pkg.join("bin/lp-danpung"),
             b"#!/bin/sh\n[ \"$1\" = audit-audio ] && [ -f \"$3\" ]\n",

@@ -12,13 +12,12 @@ from unittest.mock import patch
 import zipfile
 
 from toolchain.chain.dalvik_verify import DexImage
-from tools.vehicle_port import delta_result
+from tools.vehicle_port import delta_result as restore_delta  # noqa: F401  비공개 볼트의 기기 시험 도구가 이 이름으로 불러온다.
 
 
 @dataclass
 class _Artifacts:
     profile_jobs: int = 1
-    deltas: dict = field(default_factory=dict)
     images: dict = field(default_factory=dict)
     translations: dict = field(default_factory=dict)
 
@@ -51,14 +50,16 @@ def native_outputs(archive, inner, app, *, chain_receipt=None):
     def digest(data):
         return sha256(data).hexdigest()
 
+    with zipfile.ZipFile(archive) as outer:
+        build = json.loads(outer.read("BUILD_RECEIPT.json"))
+    if not fmt.native_receipt(build):
+        raise AssertionError("Native 설치 ZIP이 아님")
     receipt = Path(chain_receipt if chain_receipt is not None else os.environ["DANPUNG_CP_CHAIN_RECEIPT"])
     chain = json.loads(receipt.read_bytes())
     stages = chain["stages"]
     package = stages["package"]
     parity = package["dex_comparison"]
-    with zipfile.ZipFile(archive) as outer:
-        build = json.loads(outer.read("BUILD_RECEIPT.json"))
-    if (not fmt.native_receipt(build) or native_chain_tier(chain) != build["build_tier"]
+    if (native_chain_tier(chain, receipt.parent) != build["build_tier"]
             or app not in fmt.PORTER_APPS or set(package["install_zips"]) != {"native"}
             or digest(Path(archive).read_bytes()) != package["install_zips"]["native"]["sha256"]
             or digest(member(fmt.DEX_NATIVE_TOOL)) != parity["arm_sha256"]
@@ -80,16 +81,6 @@ def native_outputs(archive, inner, app, *, chain_receipt=None):
                 or result["dex_sha256"] != java["rebuilt_dex_sha256"]):
             raise AssertionError(f"{model}/{app}: ARM 복원본과 순정·규칙·Java 지문 불일치")
         yield model, data
-
-
-def restore_delta(stock, delta):
-    cache = _active.get()
-    if cache is None:
-        return delta_result(stock, delta)
-    key = (sha256(stock).digest(), sha256(delta).digest())
-    if key not in cache.deltas:
-        cache.deltas[key] = delta_result(stock, delta)
-    return cache.deltas[key]
 
 
 def verified_image(data):

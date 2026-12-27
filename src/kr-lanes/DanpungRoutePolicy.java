@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import kr.danpung.dnative.DLanesBridge;
+import kr.danpung.dnative.DAaBridge;
+
 import android.os.SystemProperties;
 
 /**
@@ -11,8 +14,6 @@ import android.os.SystemProperties;
 final class DanpungRoutePolicy {
     static final String KEY = "sys.danpung.nav";
     static final int ORIGINAL = 0, BOUNDED = 1, UNTIL_PASSED = 2;
-    private static final int[] MIN = {0,0,0,500,0,100,100,0,1,0,-250,0,0};
-    private static final int[] MAX = {1,20,200,5000,300,3000,15000,2,600,1,0,250,1};
     static final DanpungRoutePolicy OFF = new DanpungRoutePolicy("", new int[]{
         0,8,40,1000,100,1500,12000,0,30,0,-120,80,0
     });
@@ -37,30 +38,23 @@ final class DanpungRoutePolicy {
         try { value = SystemProperties.get(KEY, ""); }
         catch (Throwable denied) { value = ""; }
         if (!last.equals(value)) {
-            policy = decode(value);
-            last = value;
+            int[] data = DLanesBridge.property(value, 0);
+            int status = parse(data);
+            policy = status == 1 ? new DanpungRoutePolicy(value.substring(2, 18), data) : OFF;
+            // A callback can precede the first receiver bind. Do not cache
+            // an unavailable native policy across that transition.
+            last = status < 0 ? "" : value;
         }
         return policy;
     }
 
+    private static int parse(int[] data) {
+        return data == null || data.length == 0 ? 0 : DAaBridge.projection(50, data, null, 0, 0);
+    }
+
     static DanpungRoutePolicy decode(String value) {
-        try {
-            if (value == null || value.length() > 91 || !value.startsWith("1.") || value.length() <= 19
-                    || value.charAt(18) != '.') return OFF;
-            for (int i = 2; i < 18; i++) {
-                char c = value.charAt(i);
-                if ((c < '0' || c > '9') && (c < 'a' || c > 'f')) return OFF;
-            }
-            String[] fields = value.substring(19).split(",", -1);
-            if (fields.length != MIN.length) return OFF;
-            int[] v = new int[fields.length];
-            for (int i = 0; i < v.length; i++) {
-                v[i] = Integer.parseInt(fields[i]);
-                if (v[i] < MIN[i] || v[i] > MAX[i] || !Integer.toString(v[i]).equals(fields[i])) return OFF;
-            }
-            if (v[5] > v[6] || v[7] == BOUNDED && v[8] > 60)
-                return OFF;
-            return new DanpungRoutePolicy(value.substring(2, 18), v);
-        } catch (NumberFormatException malformed) { return OFF; }
+        int[] data = DLanesBridge.property(value, 0);
+        return parse(data) == 1
+                ? new DanpungRoutePolicy(value.substring(2, 18), data) : OFF;
     }
 }

@@ -1,7 +1,10 @@
-"""Universal 수신기 포터. N 행의 공백만 변경하고 순정·조합·참조 데이터는 불변이다."""
+"""규칙 팩의 델타 압축. N 행의 공백만 변경하고 순정·조합·참조 데이터는 불변이다."""
 from pathlib import Path
 import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 for directory in (ROOT, ROOT / "tools", ROOT / "toolchain/chain"):
@@ -31,6 +34,31 @@ class PorterCompactionTest(unittest.TestCase):
         expected = new_class(top + [s[4:] for s in code] + [b".end method"])
         self.assertEqual(ps.compact_injected_smali(inp), expected)
         self.assertEqual(ps.compact_injected_smali(expected), expected)
+
+    def test_reference_pack_carries_compacted_deltas(self):
+        import port_neev040_apps as pna
+
+        raw = new_class([b".class public Lpkg/Extra;", b".method public static run()V", b"    .registers 1",
+                         b"", b"    return-void", b".end method"])
+        compact = ps.compact_injected_smali(raw)
+        self.assertNotEqual(raw, compact)
+
+        def write_pack(command, **_):
+            pack = next(Path(c) for c in command if Path(c).name == "pack")
+            for app in ps.PORTER_APPS:
+                for name in (f"fp/{app}.zip", f"fp/{app}.ids", f"delta/{app}.delta", f"ref/{app}.res"):
+                    (pack / name).write_bytes(raw if name.startswith("delta/") else b"x")
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(ps, "run_cmd", side_effect=write_pack), \
+                mock.patch.object(ps, "compile_porter"), mock.patch.object(ps, "normalize_and_audit_fp_zip"), \
+                mock.patch.object(ps, "_audit_delta_classes"), mock.patch.object(pna, "compile_neev040_classes"):
+            tools = SimpleNamespace(java="java", smali_cp="cp", cache=None)
+            out = Path(td) / "out"
+            _, _, files, _, _ = ps.build_reference_pack(tools, Path(td), dict.fromkeys(ps.PORTER_APPS, "dex"), out, {},
+                                                        firmware="261103")
+            for app in ps.PORTER_APPS:
+                self.assertEqual((out / f"pack/delta/{app}.delta").read_bytes(), compact)
+                self.assertEqual(files[f"delta/{app}.delta"]["bytes"], len(compact))
 
     def test_edits_hash_reference_and_annotation_boundaries(self):
         # A/F/G and H counts refer to unmodified input blocks, including blank lines.

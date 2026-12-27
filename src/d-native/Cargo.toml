@@ -37,6 +37,14 @@ strip = "symbols"
 [profile.release.package.d-danpung-cp]
 opt-level = "s"
 
-# 위치·힌트를 포함한 345,600개 차선 입력을 기본 cargo test에서도 전수 검사한다.
+# JVM 시험은 cargo build로 JNI를 만든다. Rust와 JVM의 345,600건 전수 검사에
+# 같은 최적화를 적용하고 개발 빌드의 디버그 단언과 오버플로 검사는 유지한다.
+[profile.dev.package.d-lanes]
+opt-level = 2
+
+# 배열 접근과 로컬 프레임 처리는 JNI 호출마다 d-kitkat-rt를 거친다.
+[profile.dev.package.d-kitkat-rt]
+opt-level = 2
+
 [profile.test.package.d-lanes]
 opt-level = 2

@@ -17,10 +17,11 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT)]
 import package_format as fmt
 import package_usb
 import vehicle_port
+from tests.porting.native_package import build_external, native_package
 
 REFUSAL = "펌웨어 버전을 확인해주세요"
 EXPECTED_TOAST = [
@@ -191,6 +192,17 @@ def _build_selection_matrix() -> tuple[list[dict], int, dict]:
     ):
         raw_cases.append((bad_prod, "", "other_kr", "other_kr", "unsupported", False))
 
+    # Only the Native package may try another generation, and only with an identified matching vehicle.
+    native_only = {
+        (prod.replace("V039.001.260902", "V036.001.251027"), "nx4_kr"),
+        (prod.replace("260902", "250601"), "nx4_kr"),
+        ("NEEV.KOR.S5W_M.V039.001.250601", "neev_kr"),
+        ("HYUNDAI.KOR.S5W_M.V041.001.270601", "ax1_kr"),
+        ("HYUNDAI.KOR.S5W_M.V041.001.270601", "nx4_kr"),
+        (shared.replace("V039.001.260902", "V036.001.251027"), "nx4_kr"),
+        *((f"{head}.KOR.0000.V{generation}.001.290101", model) for generation in ("041", "049", "050", "100", "999")
+          for head, model in (("CVEV", "cvev_kr"), ("GN7", "gn7_kr"), ("NEEV", "neev_kr"))),
+    }
     official_models = {"neev_kr", "ax1_kr", "nx4_kr", "ceev_kr", "cvev_kr"}
     shared_heads = {"HYUNDAI", "ECOHMC", "ECOHMCSE"}
     cases = []
@@ -207,6 +219,7 @@ def _build_selection_matrix() -> tuple[list[dict], int, dict]:
                 "expected_model": expected_model,
                 "expected_tier": expected_tier,
                 "universal_allowed": universal_allowed,
+                "native_allowed": universal_allowed or (product, expected_model) in native_only,
                 "scoped_allowed": scoped_allowed,
             }
         )
@@ -257,11 +270,13 @@ def _init_sandbox(
     sandbox: Path,
     dcore_bin: Path,
     pre_sh_bytes: bytes,
+    native_members: dict[str, bytes],
     onebin_dirs: tuple[str, ...] = (),
     onebin_mode: int = 0o755,
 ) -> dict[str, Path]:
     root = sandbox / "root"
     stage = sandbox / "stage"
+    native = sandbox / "native"
     props = sandbox / "props"
     for rel in (
         "proc/sys/kernel/random",
@@ -290,7 +305,7 @@ def _init_sandbox(
 
     nemesis = root / "system/xbin/nemesis"
     nemesis.write_text(
-        '#!/bin/sh\ncase "$*" in version) echo 1.17.2;; "livepatch status") echo "wrapper=1 safe=0";; *) exit 1;; esac\n',
+        '#!/bin/sh\ncase "$*" in version) echo 1.17.4;; "livepatch status") echo "wrapper=1 safe=0";; *) exit 1;; esac\n',
         encoding="utf-8",
         newline="\n",
     )
@@ -308,21 +323,25 @@ def _init_sandbox(
     for lib_name in ("libCarPlayUtils.so", "libopus.so"):
         (root / "system/lib" / lib_name).write_bytes(b"")
 
-    for dst in (stage / "bin/DCore", root / "data/nemesis/apps/danpung/bin/DCore"):
+    # The assembled Native package needs its own descriptor, DEX porter and rules. Only the ARM tools are replaced.
+    for name, data in native_members.items():
+        (native / name).parent.mkdir(parents=True, exist_ok=True)
+        if name != "bin/DCore":
+            (native / name).write_bytes(data)
+    (stage / "scripts/pre.sh").write_bytes(pre_sh_bytes)
+
+    for dst in (stage / "bin/DCore", native / "bin/DCore", root / "data/nemesis/apps/danpung/bin/DCore"):
         if not dst.exists():
             os.symlink(dcore_bin, dst)
-
-    lp_tool = stage / "bin/lp-danpung"
-    lp_tool.write_text(
-        '#!/bin/sh\n[ "$1" = audit-audio ] && [ -f "$3" ]\n',
-        encoding="utf-8",
-        newline="\n",
-    )
-    lp_tool.chmod(0o755)
-
-    pre_script = stage / "scripts/pre.sh"
-    pre_script.write_bytes(pre_sh_bytes)
-    pre_script.chmod(0o755)
+    for package in (stage, native):
+        lp_tool = package / "bin/lp-danpung"
+        lp_tool.write_text(
+            '#!/bin/sh\n[ "$1" = audit-audio ] && [ -f "$3" ]\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+        lp_tool.chmod(0o755)
+        (package / "scripts/pre.sh").chmod(0o755)
 
     if onebin_mode != 0o755:
         os.chmod(root / "system/onebin", onebin_mode)
@@ -330,6 +349,7 @@ def _init_sandbox(
     return {
         "root": root,
         "stage": stage,
+        "native": native,
         "props": props,
         "toast": sandbox / "toast.txt",
         "receipt": root / "data/nemesis/danpung-native/install",
@@ -351,8 +371,7 @@ def _probe_case(
     product: str,
     targetdir: str,
     onebindir: str,
-    universal_desc: str,
-    scoped_desc: str,
+    descriptors: dict[str, str],
 ) -> dict:
     props = paths["props"]
     _set_prop(props, "sys.boot_completed", "1")
@@ -385,15 +404,17 @@ def _probe_case(
             kv[k] = v
 
     hook_results = {}
-    for variant, desc in (("universal", universal_desc), ("scoped", scoped_desc)):
+    for variant in (*descriptors, "native"):
         if paths["toast"].exists():
             paths["toast"].unlink()
         if paths["receipt"].exists():
             paths["receipt"].unlink()
-        (paths["stage"] / "NEMESIS.data").write_text(desc, encoding="utf-8", newline="\n")
+        package = paths["native" if variant == "native" else "stage"]
+        if variant != "native":
+            (package / "NEMESIS.data").write_text(descriptors[variant], encoding="utf-8", newline="\n")
         pre_proc = subprocess.run(
             ["/bin/sh", "./scripts/pre.sh"],
-            cwd=paths["stage"],
+            cwd=package,
             env=env,
             capture_output=True,
             text=True,
@@ -425,26 +446,23 @@ def _probe_case(
         "ui_stderr": ui_proc.stderr,
         "ui_tier": kv.get("compat_tier"),
         "ui_model": kv.get("onebin_model"),
-        "universal": hook_results["universal"],
-        "scoped": hook_results["scoped"],
+        **hook_results,
     }
 
 
 def _execute_linux_batch() -> dict:
     cases, selector_count, nx4 = _build_selection_matrix()
     pre_sh_bytes = (ROOT / "packaging/runtime/scripts/pre.sh").read_bytes()
-    universal_desc = (
-        "[nemesis]\n"
-        "id=danpung\n"
-        f"os={','.join(fmt.UNIVERSAL_SELECTORS)}\n"
-        f"models={fmt.UNIVERSAL_MODELS}\n"
-    )
-    scoped_desc = (
-        "[nemesis]\n"
-        "id=danpung\n"
-        f"os={','.join(nx4['selectors'])}\n"
-        f"models={nx4['model']}\n"
-    )
+    # 이미 설치된 이전 형식의 패키지도 같은 DCore가 판정하므로 그 선택자를 그대로 적는다.
+    descriptors = {
+        name: f"[nemesis]\nid=danpung\nos={','.join(selectors)}\nmodels={models}\n"
+        for name, selectors, models in (
+            ("universal", (*fmt.V039_SELECTORS, "*.KOR.*.V039.*", "*.KOR.*.V040.*"),
+             "neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr,*_kr"),
+            ("scoped", nx4["selectors"], nx4["model"]),
+        )
+    }
+    native_members = native_package("official-release").members
 
     cargo, rustc = _find_linux_rust_toolchain()
     tmp_root = Path(tempfile.mkdtemp(prefix="dp-vsel-dcore-", dir="/tmp"))
@@ -508,7 +526,7 @@ def _execute_linux_batch() -> dict:
         workers = min(16, max(4, os.cpu_count() or 4))
         sandbox_pool: queue.Queue[dict[str, Path]] = queue.Queue()
         for idx in range(workers):
-            sandbox_pool.put(_init_sandbox(tmp_root / f"w{idx}", dcore_bin, pre_sh_bytes))
+            sandbox_pool.put(_init_sandbox(tmp_root / f"w{idx}", dcore_bin, pre_sh_bytes, native_members))
 
         def run_matrix_item(item: tuple[int, dict]) -> tuple[int, dict]:
             idx, row = item
@@ -521,8 +539,7 @@ def _execute_linux_batch() -> dict:
                     row["product"],
                     row["targetdir"],
                     row["onebindir"],
-                    universal_desc,
-                    scoped_desc,
+                    descriptors,
                 )
                 return idx, res
             finally:
@@ -538,6 +555,7 @@ def _execute_linux_batch() -> dict:
             tmp_root / "ambig",
             dcore_bin,
             pre_sh_bytes,
+            native_members,
             onebin_dirs=("nx4_kr", "nx4hev_kr"),
         )
         ambiguous_products = [
@@ -547,7 +565,7 @@ def _execute_linux_batch() -> dict:
             "CV.KOR.S5W_M.V039.001.260902",
         ]
         ambiguous_results = {
-            prod_id: _probe_case(ambig_sb, dcore_bin, run_env, prod_id, "", "", universal_desc, scoped_desc)
+            prod_id: _probe_case(ambig_sb, dcore_bin, run_env, prod_id, "", "", descriptors)
             for prod_id in ambiguous_products
         }
 
@@ -560,8 +578,7 @@ def _execute_linux_batch() -> dict:
                 "HYUNDAI.KOR.S5W_M.V039.001.260902",
                 "/system/onebin/other_kr",
                 "nx4_kr",
-                universal_desc,
-                scoped_desc,
+                descriptors,
             ),
             "conflict_dedicated": _probe_case(
                 ambig_sb,
@@ -570,8 +587,7 @@ def _execute_linux_batch() -> dict:
                 "NX4.KOR.S5W_M.V039.001.260902",
                 "/system/onebin/nx4_kr",
                 "ceev_kr",
-                universal_desc,
-                scoped_desc,
+                descriptors,
             ),
             "agree_shared": _probe_case(
                 ambig_sb,
@@ -580,8 +596,7 @@ def _execute_linux_batch() -> dict:
                 "HYUNDAI.KOR.S5W_M.V039.001.260902",
                 "/system/onebin/nx4_kr",
                 "nx4_kr",
-                universal_desc,
-                scoped_desc,
+                descriptors,
             ),
             "bad_targetdir_dedicated": _probe_case(
                 ambig_sb,
@@ -590,8 +605,7 @@ def _execute_linux_batch() -> dict:
                 "NX4.KOR.S5W_M.V039.001.260902",
                 "/bad/nx4_kr",
                 "nx4_kr",
-                universal_desc,
-                scoped_desc,
+                descriptors,
             ),
         }
 
@@ -603,6 +617,7 @@ def _execute_linux_batch() -> dict:
                 tmp_root / "unreadable",
                 dcore_bin,
                 pre_sh_bytes,
+                native_members,
                 onebin_dirs=(),
                 onebin_mode=0o000,
             )
@@ -614,7 +629,7 @@ def _execute_linux_batch() -> dict:
                 "CV.KOR.S5W_M.V039.001.260902",
             ):
                 unreadable_results[prod_id] = _probe_case(
-                    unread_sb, dcore_bin, run_env, prod_id, "", "", universal_desc, scoped_desc
+                    unread_sb, dcore_bin, run_env, prod_id, "", "", descriptors
                 )
 
         return {
@@ -765,7 +780,7 @@ class VehicleSelectionTest(unittest.TestCase):
                 mock.patch.object(package_usb, "audit_binaries", return_value=None),
             ):
                 with self.assertRaisesRegex(ValueError, "설치 전 훅은 패키지의 DCore hook pre로 위임해야 합니다"):
-                    package_usb.build(profile_file, stock_dir, mode="universal")
+                    build_external(profile_file, stock_dir)
 
     def test_shared_images_and_profile_scoped_packages(self) -> None:
         cases, selector_count, _ = _build_selection_matrix()
@@ -791,6 +806,7 @@ class VehicleSelectionTest(unittest.TestCase):
                 self._assert_ui_outcome(actual, expected["expected_tier"], expected["expected_model"], label)
                 self._assert_hook_outcome(actual["universal"], expected["universal_allowed"], label + " [universal]")
                 self._assert_hook_outcome(actual["scoped"], expected["scoped_allowed"], label + " [scoped=nx4_kr]")
+                self._assert_hook_outcome(actual["native"], expected["native_allowed"], label + " [native]")
 
     def test_ambiguous_multi_dir_and_unreadable_onebin(self) -> None:
         data = self._batch()
@@ -800,6 +816,7 @@ class VehicleSelectionTest(unittest.TestCase):
                 self._assert_ui_outcome(actual, "unsupported", "ambiguous", f"ambiguous {product}")
                 self._assert_hook_outcome(actual["universal"], False, f"ambiguous {product} [universal]")
                 self._assert_hook_outcome(actual["scoped"], False, f"ambiguous {product} [scoped]")
+                self._assert_hook_outcome(actual["native"], False, f"ambiguous {product} [native]")
 
         conflicts = data["conflicts"]
         for key, expected_model in (
@@ -811,11 +828,13 @@ class VehicleSelectionTest(unittest.TestCase):
                 self._assert_ui_outcome(conflicts[key], "unsupported", expected_model, key)
                 self._assert_hook_outcome(conflicts[key]["universal"], False, key + " [universal]")
                 self._assert_hook_outcome(conflicts[key]["scoped"], False, key + " [scoped]")
+                self._assert_hook_outcome(conflicts[key]["native"], False, key + " [native]")
 
         agree = conflicts["agree_shared"]
         self._assert_ui_outcome(agree, "verified", "nx4_kr", "agree_shared")
         self._assert_hook_outcome(agree["universal"], True, "agree_shared [universal]")
         self._assert_hook_outcome(agree["scoped"], True, "agree_shared [scoped]")
+        self._assert_hook_outcome(agree["native"], True, "agree_shared [native]")
 
         self.assertTrue(data["unreadable_tested"], "chmod 000 unreadable onebin test must run as non-root")
         for product, actual in data["unreadable"].items():
@@ -823,6 +842,7 @@ class VehicleSelectionTest(unittest.TestCase):
                 self._assert_ui_outcome(actual, "unsupported", "unreadable", f"unreadable {product}")
                 self._assert_hook_outcome(actual["universal"], False, f"unreadable {product} [universal]")
                 self._assert_hook_outcome(actual["scoped"], False, f"unreadable {product} [scoped]")
+                self._assert_hook_outcome(actual["native"], False, f"unreadable {product} [native]")
 
 
 if __name__ == "__main__":

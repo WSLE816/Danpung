@@ -70,8 +70,9 @@ impl Segment {
         } else {
             "off"
         };
-        let meta = format!("start_wall={}\naa_version={version}\nstart_uptime={}\nboot_id={}\nmode={mode}\nsession={}\nskip_before={}\nring_gap={}\n",
-            rt.now(),crate::ctl::up_raw(),rt.boot,u8::from(super::regular(&rt.root.join("session"))),self.floor,u8::from(gap));
+        let meta = format!("start_wall={}\naa_version={version}\nstart_uptime={}\nboot_id={}\nmode={mode}\nsession={}\nskip_before={}\nring_gap={}\n{}",
+            rt.now(),crate::ctl::up_raw(),rt.boot,u8::from(super::regular(&rt.root.join("session"))),self.floor,u8::from(gap),
+            crate::hooks::release_receipt());
         atomic(&self.dir.join("seg.meta"), meta.as_bytes())
     }
 

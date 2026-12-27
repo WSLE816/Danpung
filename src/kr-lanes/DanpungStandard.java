@@ -1,5 +1,6 @@
 package kr.danpung;
 
+import kr.danpung.dnative.DLanesBridge;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.Log;
@@ -27,32 +28,21 @@ public final class DanpungStandard implements Runnable {
     static final String PUBLISH_PREFIX = "sys.danpung.ar.";
     private static volatile boolean cfgSpeed, cfgRound, cfgMediaFocus;
     static final String MEDIA_FOCUS = "persist.danpung.nav.focus";
-    private static volatile int cfgFixed = AR_DEFAULT, cfgLowKmh = LOW_KMH, cfgLowM = LOW_M, cfgHighKmh = HIGH_KMH, cfgHighM = HIGH_M;
-    private static volatile int speedKmh = -1;
-    private static volatile long speedAt;
-    private static volatile boolean speedValid;
+    private static volatile int[] config = new int[9];
     private static volatile long lastUse;
      
     private static volatile long holdUse;
-    // The arrival handover and an active tunnel share this one sampler.
-    // Six recent samples cover a slow render tick without retaining a trip.
-    private static final long[] readings = new long[6];
-    private static final int[] speeds = new int[6];
-    private static final int[] gears = new int[6];
     private static volatile long gearUntil;
     private static Object reverseService;
     private static Method gearPMethod, reverseMethod;
-    private static int nextRead;
     private static final long ARRIVAL_SAMPLE_MS = 250L;
     private static long rapidUntil;
-    private static long zeroSince = -1L;
     private static volatile boolean samplerRunning;
     /** Sampler thread only: the cached binder proxy and its getter. */
     private static Object speedService;
     private static Method speedMethod;
     static final int PATH_AA = 1, PATH_CP = 2, PATH_STOCK_CLUSTER = 3, PATH_STOCK_MESSAGE = 4, PATH_STOCK_RESET = 5;
     private static final int MAX_SEQUENCE = 99999999;
-    private static int z0;
     private static long windowAt;
     private static boolean windowValid;
     private static final int[][] LAST_TBT = new int[6][];
@@ -250,111 +240,83 @@ public final class DanpungStandard implements Runnable {
     }
 
     private static void loadConfig() {
-        cfgRound = SystemProperties.getInt(ROUND_KEY, 0) == 1;
-        cfgMediaFocus = SystemProperties.getInt(MEDIA_FOCUS, 0) == 1
-                && SystemProperties.getInt("persist.danpung.media.autopopup", 0) == 1;
-        int fixed = parseWindow(SystemProperties.getInt(AR_KEY, AR_DEFAULT));
-        boolean speed = SystemProperties.getInt(SPEED_KEY, 0) == 1;
-        int lowKmh = LOW_KMH, lowM = LOW_M, highKmh = HIGH_KMH, highM = HIGH_M;
-        if (speed) {
-            lowKmh = parseKmh(SystemProperties.getInt(LOW_KMH_KEY, LOW_KMH), LOW_KMH);
-            lowM = parseMeters(SystemProperties.getInt(LOW_M_KEY, LOW_M), LOW_M);
-            highKmh = parseKmh(SystemProperties.getInt(HIGH_KMH_KEY, HIGH_KMH), HIGH_KMH);
-            highM = parseMeters(SystemProperties.getInt(HIGH_M_KEY, HIGH_M), HIGH_M);
-        }
-        cfgFixed = fixed;
-        cfgLowKmh = lowKmh;
-        cfgLowM = lowM;
-        cfgHighKmh = highKmh;
-        cfgHighM = highM;
-        // An empty speed band cannot be interpolated: the fixed window applies.
-        cfgSpeed = speed && lowKmh < highKmh;
+        int[] values = { SystemProperties.getInt(SPEED_KEY, 0), SystemProperties.getInt(AR_KEY, AR_DEFAULT),
+                SystemProperties.getInt(LOW_KMH_KEY, LOW_KMH), SystemProperties.getInt(LOW_M_KEY, LOW_M),
+                SystemProperties.getInt(HIGH_KMH_KEY, HIGH_KMH), SystemProperties.getInt(HIGH_M_KEY, HIGH_M),
+                SystemProperties.getInt(ROUND_KEY, 0), SystemProperties.getInt(MEDIA_FOCUS, 0),
+                SystemProperties.getInt("persist.danpung.media.autopopup", 0) };
+        if (DLanesBridge.guidance(CONFIG, values, 0, 0) != 1) values = new int[9];
+        cfgSpeed = values[0] == 1;
+        cfgRound = values[6] == 1;
+        cfgMediaFocus = values[7] == 1;
+        config = values;
     }
 
-    static int parseWindow(int value) {
-        return parseMeters(value, AR_DEFAULT);
-    }
-
-    static int parseMeters(int value, int fallback) {
-        return value >= AR_MIN && value <= AR_MAX && value % AR_STEP == 0 ? value : fallback;
-    }
-
-    static int parseKmh(int value, int fallback) {
-        return value >= 0 && value <= KMH_MAX && value % KMH_STEP == 0 ? value : fallback;
+    // Six OEM samples and a separate replay area. Only Rust advances the
+    // stop and motion history. The sampler is the sole writer.
+    private static final int SAMPLE = 10, SPEED = 11, ADVANCE = 41,
+            TUNNEL = 14, APPROACH = 15, STAND = 16;
+    private static final int[] samples = new int[50], stationary = new int[9];
+    private static long value(int[] state, int index) {
+        return ((long)state[index + 1] << 32) | (state[index] & 0xffffffffL);
     }
 
     static int[] pick(long now) {
-        if (!cfgSpeed) return new int[] {MODE_FIXED, cfgFixed, -1};
-        long at = speedAt;
-        int kmh = speedKmh;
-        boolean valid = speedValid;
-        int win = valid ? interpolate(kmh, cfgLowKmh, cfgLowM, cfgHighKmh, cfgHighM) : cfgLowM;
-        if (!valid || now < at || now - at > STALE_MS) return new int[] {MODE_STALE, win, -1};
-        return new int[] {MODE_SPEED, win, kmh};
+        int[] state = Arrays.copyOf(config, 7);
+        long at;
+        synchronized (samples) {
+            at = value(samples, 3);
+            state[6] = samples[2] - 1;
+        }
+        return DLanesBridge.guidance(PICK, state, now, at) == 1
+                ? Arrays.copyOf(state, 3) : new int[] {MODE_FIXED, AR_DEFAULT, -1};
     }
 
-    /** Low point at and below lowKmh, high point at and above highKmh, linear between, rounded to 10 m. Integers only. */
-    static int interpolate(int kmh, int lowKmh, int lowM, int highKmh, int highM) {
-        if (kmh <= lowKmh) return lowM;
-        if (kmh >= highKmh) return highM;
-        int span = highKmh - lowKmh;
-        int total = lowM * span + (highM - lowM) * (kmh - lowKmh); // meters x span, always >= 50 x span
-        int win = (total * 2 + span * AR_STEP) / (span * AR_STEP * 2) * AR_STEP;
-        return clamp(win, AR_MIN, AR_MAX);
-    }
-
-    /** One speed reading. A missing one keeps the older sample, which turns stale after 5 s but still sets the window. */
     static void sample(int kmh, long now) { sample(kmh, now, -1); }
-
     static synchronized void sample(int kmh, long now, int gear) {
-        gears[nextRead] = gear;
-        readings[nextRead] = now;
-        speeds[nextRead] = kmh;
-        if (++nextRead == readings.length) nextRead = 0;
-        // Only actual, uninterrupted MICOM observations can prove a stop.
-        // Keep AR's last usable speed on a failed read, but drop the proof.
-        if (kmh != 0 || now < 0) zeroSince = -1L;
-        else if (zeroSince < 0 || !speedValid || now < speedAt || now - speedAt > 2 * ARRIVAL_SAMPLE_MS)
-            zeroSince = now;
-        if (kmh < 0 || kmh >= KMH_INVALID) return;
-        speedKmh = kmh;
-        speedAt = now;
-        speedValid = true;
+        synchronized (samples) {
+            samples[0] = kmh;
+            samples[1] = gear;
+            if (DLanesBridge.guidance(SAMPLE, samples, now, 0) != 1) Arrays.fill(samples, 0);
+        }
     }
 
-    // Don't reuse an earlier positive AR sample to move a stopped vehicle.
-    // A failed read during arrival expires in two polls, not five seconds.
-    static synchronized int arrivalSpeed(long now, long requested) {
-        rapid(now);
-        return speedValid && speedAt >= requested && speedAt <= now && now - speedAt <= 2 * ARRIVAL_SAMPLE_MS
-                ? speedKmh : -1;
+    private static int measured(int query, long now, long requested) {
+        synchronized (samples) {
+            return Math.max(0, DLanesBridge.guidance(query, samples, now, requested)) - 1;
+        }
+    }
+    // Same lock spans the sample copy and the accepted start of the zero interval.
+    static synchronized int advanceArrival(int[] state, long now, boolean observe) {
+        if (observe) rapid(now);
+        synchronized (samples) {
+            System.arraycopy(samples, 2, state, 0, 5);
+            int result = DLanesBridge.guidance(ADVANCE, state, now, 0);
+            if (result >= 0) System.arraycopy(state, 3, samples, 5, 2);
+            return result;
+        }
     }
 
     static synchronized void tunnelSamples(DanpungTunnelDistance distance, long now) {
         rapid(now);
-        int at = nextRead;
-        for (int i = 0; i < readings.length; i++) {
-            if (readings[at] > 0 && readings[at] <= now) distance.sample(readings[at], speeds[at]);
-            if (++at == readings.length) at = 0;
-        }
+        replay(TUNNEL, distance, 0, now);
     }
-
-    // A failed gear/speed observation breaks the short-turn estimate. Do
-    // not integrate a sample captured before the P/R probe was requested.
     static synchronized int nearSamples(DanpungTunnelDistance motion, long start, long now) {
         gearUntil = now + 750L;
         rapid(now);
-        int gear = -1;
-        int at = nextRead;
-        for (int i = 0; i < readings.length; i++) {
-            long timestamp = readings[at];
-            if (timestamp > start && timestamp <= now) {
-                gear = gears[at];
-                if (gear != 0 || speeds[at] < 0 || speeds[at] > 30) return -1;
-                motion.sample(timestamp, speeds[at]);
-            }
-            if (++at == readings.length) at = 0;
+        return replay(APPROACH, motion, start, now);
+    }
+    private static int replay(int op, DanpungTunnelDistance motion, long start, long now) {
+        // The class monitor excludes sampling while this batch is delivered.
+        // The other readers never touch the output area.
+        int n, gear;
+        synchronized (samples) {
+            if (DLanesBridge.guidance(op, samples, now, start) != 1) return -1;
+            n = samples[0];
+            gear = samples[1];
         }
+        for (int i = 0, slot = 32; i < n; i++, slot += 3)
+            motion.sample(value(samples, slot), samples[slot + 2]);
         return gear;
     }
 
@@ -366,30 +328,22 @@ public final class DanpungStandard implements Runnable {
         else if (wake) DanpungStandard.class.notifyAll();
     }
 
-    // Called with the sampler monitor held. A handler tick is not a sample.
-    static long arrivalZeroStart(long now, long requested) {
-        if (zeroSince < 0 || !speedValid || speedKmh != 0 || speedAt < requested
-                || speedAt > now || now - speedAt > 2 * ARRIVAL_SAMPLE_MS) return -1L;
-        // Even if the car was already at rest before the phone ended
-        // guidance, start the proof at the first post-handover sample.
-        if (zeroSince < requested) zeroSince = speedAt;
-        return zeroSince;
-    }
-
-    static long arrivalSampleTime() { return speedAt; }
-
     static int holdSpeed(long now) {
         holdUse = now;
         if (!samplerRunning) startSampler();
         return speedNow(now);
     }
+    static int speedNow(long now) { return measured(SPEED, now, 0); }
 
-    /** The newest valid reading in km/h, or -1 when none is younger than STALE_MS. */
-    static int speedNow(long now) {
-        long at = speedAt;
-        int kmh = speedKmh;
-        if (!speedValid || now < at || now - at > STALE_MS) return -1;
-        return kmh;
+    static volatile long stood;
+    static void stand(long guidance, long now) {
+        int cycle = DanpungMapTheme.generation(), kmh = cycle < 0 ? -1 : holdSpeed(now);
+        synchronized (stationary) {
+            stationary[0] = cycle; stationary[1] = kmh;
+            long old = stood;
+            stationary[7] = (int)old; stationary[8] = (int)(old >>> 32);
+            stood = DLanesBridge.guidance(STAND, stationary, now, guidance) == 1 ? value(stationary, 7) : 0;
+        }
     }
 
     /** Test hook: forget the cached window. */
@@ -399,14 +353,9 @@ public final class DanpungStandard implements Runnable {
 
     /** Test hook: forget the speed sample and the sampler state. */
     static synchronized void resetSpeed() {
-        java.util.Arrays.fill(readings, 0L);
-        nextRead = 0;
-        speedValid = false;
-        speedKmh = -1;
-        speedAt = 0L;
+        synchronized (samples) { Arrays.fill(samples, 0); }
         lastUse = 0L;
         holdUse = rapidUntil = gearUntil = 0L;
-        zeroSince = -1L;
         samplerRunning = false;
     }
 
@@ -414,266 +363,97 @@ public final class DanpungStandard implements Runnable {
         return samplerRunning;
     }
 
-    /** {display type, direction degrees, distance bar, side-street bits}; androidx type unknown (0). */
-    static int[] format(int event, int side, int icon, int iconDirection, int meters) {
-        return format(event, side, icon, iconDirection, meters, 0);
-    }
-
-    /**
-     * As above with the androidx maneuver type of the validated current AA step, 0 when unknown
-     * (legacy callbacks, CP, no rich scope). Only event 14 reads it: the native parser sends both
-     * depart (1) and straight (36) as event 14, side 3.
-     */
-    static int[] format(int event, int side, int icon, int iconDirection, int meters, int type) {
-        int win = window();
-        return format(event, side, icon, iconDirection, meters, type, win, win);
-    }
-
-    private static int[] format(int event, int side, int icon, int iconDirection, int meters, int type, int win,
-                                int scale) {
-        if (event == 19) {
-            return stock(side == 2 ? 113 : side == 1 ? 114 : 112, 0, icon, iconDirection, meters, win, scale);
-        }
-        if (meters < 0 || meters > win) return result(icon, iconDirection, 0);
-        int bar = bar(meters, scale);
-        boolean right = side == 2;
-        boolean left = side == 1;
-        switch (event) {
-            case 14: // straight (androidx depart 1 and straight 36 both arrive as 14)
-
-                // 0 m for 2 min 35 s while moving), 1 m and more is AR. Unknown (-1) is far above.
-                if (type == 1 || meters == 0) return result(icon, iconDirection, 0);
-                return stock(13, 0, icon, iconDirection, meters, win, scale);
-            case 10: 
-                return stock(13, 0, icon, iconDirection, meters, win, scale);
-            case 2: // visual TBT compatibility only; never a lane recommendation
-                return stock(13, right ? 90 : left ? 270 : 0, icon, iconDirection, meters, win, scale);
-            case 3:
-                if (right || left) return stock(13, right ? 45 : 315, icon, iconDirection, meters, win, scale);
-                break;
-            case 4:
-                if (right || left) return stock(13, right ? 90 : 270, icon, iconDirection, meters, win, scale);
-                break;
-            case 5:
-                if (right || left) return stock(13, right ? 135 : 225, icon, iconDirection, meters, win, scale);
-                break;
-            case 6:
-                return stock(31, right ? 90 : 270, icon, iconDirection, meters, win, scale);
-            case 7: // ON_RAMP: slight turn into highway ramp (straight when side unspecified)
-                return stock(13, right ? 45 : left ? 315 : 0, icon, iconDirection, meters, win, scale);
-            case 9:
-                if (right || left) return stock(25, right ? 90 : 270, icon, iconDirection, meters, win, scale);
-                break;
-            case 8:
-                if (right || left) return stock(right ? 17 : 18, right ? 90 : 270, icon, iconDirection, meters, win, scale);
-                break;
-            case 12: case 13: {
-                // The AR roundabout type follows the big-arrow icon, never the legacy side.
-                // The native parser reports a right-hand-traffic CCW roundabout (androidx
-                // 34/35) as TurnSide LEFT, and the KR GPM draws event 13 with the side-blind
-                // 0x60..0x6a family (CCW). 32 = 'EXIT ROUNABOUT Trs RIGHT' (CCW),
-                // 33 = 'EXIT ROUNDABOUT Trs LEFT' (CW); event 12 keeps GPM's own 0x20/0x21.
-                boolean leftTraffic = icon == 33 || (icon >= 0xc0 && icon <= 0xca);
-                return stock(leftTraffic ? 33 : 32, iconDirection, icon, iconDirection, meters, win, scale);
-            }
-            default:
-                break;
-        }
-        return result(icon, iconDirection, bar);
-    }
-
-    static int[] stock(int standardType, int directionDegrees, int projectionIcon,
-                       int projectionDegrees, int exactMeters) {
-        int win = window();
-        return stock(standardType, directionDegrees, projectionIcon, projectionDegrees, exactMeters, win, win);
-    }
-
-    private static int[] stock(int standardType, int directionDegrees, int projectionIcon,
-                               int projectionDegrees, int exactMeters, int win, int scale) {
-        if (standardType == 3) return result(3, 0, 0); // explicit arrived state
-        if (standardType >= 112 && standardType <= 114) {
-            if (exactMeters >= 0 && exactMeters < 20) return result(3, 0, 0);
-            return result(standardType, 0, 0);
-        }
-        if (exactMeters < 0 || exactMeters > win) return result(projectionIcon, projectionDegrees, 0);
-        int angle = ((directionDegrees % 360) + 360) % 360;
-        return result(standardType, angle, bar(exactMeters, scale));
-    }
-
-    /** The gauge for an output that keeps its icon outside the AR window: 0 there, never a pinned bar. */
-    static int gauge(int exactMeters) {
-        int win = window();
-        return gauge(exactMeters, win, win);
-    }
-
-    private static int gauge(int exactMeters, int win, int scale) {
-        return exactMeters < 0 || exactMeters > win ? 0 : bar(exactMeters, scale);
-    }
-
-    static final int HOLD_RISE_M = 50;
+    // Nine input words followed by fourteen words of per-process hold history.
+    // The returned array is always a copy. Binder and sampler calls stay outside this lock.
+    private static final int AA = 1, CP = 2, GAUGE = 3, CONSUME = 4, PICK = 5,
+            DISTANCE = 6, LEVEL = 7, FOCUS = 8, CONFIG = 9;
+    private static final int HISTORY = 9;
+    private static final int[] display = new int[23];
     static final long HOLD_MAX_MS = 600000L;
-    private static final Object HOLD = new Object(); // leaf lock, never held around another lock
-    private static boolean held;
-    private static long heldAt;
-    private static int heldStep, heldType, heldDirection, heldIcon, heldMin;
-    private static int heldSpeedWindow;
-    /** Test and diagnostics: outputs kept by the hold outside the window since the last test reset. */
-    static int holdKept;
 
-    static int[] formatHeld(int event, int side, int icon, int iconDirection, int meters, int type) {
-        if (event == 19 && DanpungTurn.arrivalOnEnd) {
-            releaseHold();
-            return result(side == 2 ? 113 : side == 1 ? 114 : 112, 0, 0);
+    private static int[] render(int mode, int step, int kind, int side, int icon, int degrees,
+                                int meters, int detail, boolean hold) {
+        // The final phone symbol owns no AR bar. Leave the new owner's
+        // configuration cache and speed sampler untouched at this handover.
+        boolean ending = hold && mode == AA && kind == 19 && DanpungTurn.arrivalOnEnd;
+        int win = ending ? 0 : window();
+        long now = SystemClock.elapsedRealtime();
+        int flags = (hold ? 1 : 0) | (cfgSpeed ? 2 : 0)
+                | (ending ? 4 : 0);
+        int[] out;
+        int status;
+        synchronized (display) {
+            display[0] = kind; display[1] = side; display[2] = icon; display[3] = degrees;
+            display[4] = meters; display[5] = detail; display[6] = win;
+            display[7] = step; display[8] = flags;
+            status = DLanesBridge.guidance(mode, display, now, stood);
+            if (status < 1) {
+                Arrays.fill(display, 0);
+                return null;
+            }
+            out = Arrays.copyOf(display, 4);
         }
-        int win = window(); // every output keeps the sampler and the arwin trace alive, also while held
-        int[] normal = format(event, side, icon, iconDirection, meters, type, win, win);
-        int[] out = hold(0, icon, normal, format(event, side, icon, iconDirection, meters, type, ((z0 - 1) >>> 1), win),
-                format(event, side, icon, iconDirection, meters, type, -1, win), meters, win);
-        return DanpungTrapBar.pairWarning(DanpungTrapBar.PATH_AA, out, meters);
+        if (!hold || status == 2) return out;
+        return DanpungTrapBar.pairWarning(mode == AA ? DanpungTrapBar.PATH_AA : DanpungTrapBar.PATH_CP, out, meters);
     }
 
-    static int[] stockHeld(int step, int standardType, int directionDegrees, int projectionIcon,
-                           int projectionDegrees, int exactMeters) {
-        int win = window();
-        int[] normal = stock(standardType, directionDegrees, projectionIcon, projectionDegrees, exactMeters, win, win);
-        int[] out = hold(step, projectionIcon, normal,
-                stock(standardType, directionDegrees, projectionIcon, projectionDegrees, exactMeters, ((z0 - 1) >>> 1), win),
-                stock(standardType, directionDegrees, projectionIcon, projectionDegrees, exactMeters, -1, win),
-                exactMeters, win);
-        return DanpungTrapBar.pairWarning(DanpungTrapBar.PATH_CP, out, exactMeters);
+    static int[] format(int event, int side, int icon, int direction, int meters) {
+        return format(event, side, icon, direction, meters, 0);
+    }
+    static int[] format(int event, int side, int icon, int direction, int meters, int type) {
+        return render(AA, 0, event, side, icon, direction, meters, type, false);
+    }
+    static int[] formatHeld(int event, int side, int icon, int direction, int meters, int type) {
+        return render(AA, 0, event, side, icon, direction, meters, type, true);
+    }
+    static int[] stock(int type, int angle, int projection, int degrees, int meters) {
+        return render(CP, 0, type, angle, projection, degrees, meters, 0, false);
+    }
+    static int[] stockHeld(int step, int type, int angle, int projection, int degrees, int meters) {
+        return render(CP, step, type, angle, projection, degrees, meters, 0, true);
+    }
+    static int[] gaugeHeld(int step, int shape, int direction, int projection, int side, int meters) {
+        return render(GAUGE, step, shape, direction, projection, 0, meters, side, true);
+    }
+    static int gauge(int meters) {
+        int[] out = render(GAUGE, 0, 0, 0, 0, 0, meters, 0, false);
+        return out == null ? 0 : out[2];
     }
 
-    static int[] gaugeHeld(int step, int shape, int direction, int projection, int side, int exactMeters) {
-        int win = window();
-        int[] out = hold(step, projection, new int[] {shape, direction, gauge(exactMeters, win, win), side},
-                new int[] {shape, direction, gauge(exactMeters, ((z0 - 1) >>> 1), win), side},
-                new int[] {shape, direction, 0, side}, exactMeters, win);
-        return DanpungTrapBar.pairWarning(DanpungTrapBar.PATH_CP, out, exactMeters);
-    }
-
-    /** A CP step key from the RouteGuidance component and the current maneuver index; never 0. */
     static int cpStep(int component, int index) {
         return 1 + (((component & 0x7fff) << 16) | (index & 0xffff));
     }
 
-    /** normal = against the window, wide = the same step inside any window, outside = outside every window. */
-    private static int[] hold(int step, int icon, int[] normal, int[] wide, int[] outside, int meters, int win) {
-        synchronized (HOLD) {
-            if (meters < 0 || sameOutput(wide, outside)) { // no window decision for this output
-                held = false;
-                return noted(normal, meters, win);
-            }
-            long now = SystemClock.elapsedRealtime();
-            boolean same = held && step == heldStep && wide[0] == heldType && wide[1] == heldDirection
-                    && icon == heldIcon && meters <= heldMin + HOLD_RISE_M && now >= heldAt && now - heldAt <= HOLD_MAX_MS;
-            if (!same && meters > win) {
-                held = false;
-                return noted(normal, meters, win);
-            }
-            if (!same) {
-                heldStep = step;
-                heldType = wide[0];
-                heldDirection = wide[1];
-                heldIcon = icon;
-                heldMin = meters;
-                held = true;
-            } else if (meters < heldMin) heldMin = meters;
-            heldAt = now;
-            // Speed selects AR entry. Once in AR the distance scale belongs to this maneuver:
-            
-            if (!cfgSpeed) heldSpeedWindow = 0;
-            else if (!same || heldSpeedWindow == 0) heldSpeedWindow = win;
-            int[] out = meters <= win ? normal : wide;
-            if (heldSpeedWindow > 0 && out[2] > 0) out[2] = bar(meters, heldSpeedWindow);
-            if (meters > win) {
-                holdKept = holdKept >= MAX_SEQUENCE ? 1 : holdKept + 1;
-            }
-            
-            return noted(out, meters, heldSpeedWindow > 0 ? heldSpeedWindow : win);
-        }
-    }
-
-    private static boolean noteSet;
-    private static int noteType, noteTbt, noteTrap;
-
-    /** Under HOLD: out is what the formatter returns; scale is the window its TBT bar was computed over. */
-    private static int[] noted(int[] out, int meters, int scale) {
-        noteType = out[0];
-        noteTbt = out[2];
-        noteTrap = out[2] > 0 ? trapBar(meters, scale) : 0;
-        noteSet = true;
-        return out;
-    }
-
     static int trapFor(int type, int bar) {
         if (bar <= 0) return bar;
-        synchronized (HOLD) {
-            if (!noteSet) return bar;
-            noteSet = false;
-            return type == noteType && bar == noteTbt ? noteTrap : bar;
+        synchronized (display) {
+            display[0] = type; display[1] = bar;
+            return DLanesBridge.guidance(CONSUME, display, 0, 0) == 1 ? display[1] : bar;
         }
-    }
-
-    /** Four-int outputs; a plain loop (no library call in the hold path). */
-    private static boolean sameOutput(int[] a, int[] b) {
-        if (a.length != b.length) return false;
-        for (int i = 0; i < a.length; i++) if (a[i] != b[i]) return false;
-        return true;
     }
 
     public static void releaseHold() {
-        synchronized (HOLD) {
-            held = false;
-        }
+        synchronized (display) { display[HISTORY] = 0; }
     }
-
-    /** Test hook: no hold and a zero counter. */
     static void resetHold() {
-        synchronized (HOLD) {
-            held = false;
-            heldAt = 0L;
-            heldStep = 0;
-            heldType = 0;
-            heldDirection = 0;
-            heldIcon = 0;
-            heldMin = 0;
-            holdKept = 0;
-            noteSet = false;
-            noteType = noteTbt = noteTrap = 0;
-        }
+        synchronized (display) { Arrays.fill(display, 0); }
     }
-
     static boolean holding() {
-        synchronized (HOLD) {
-            return held;
-        }
+        synchronized (display) { return display[HISTORY] != 0; }
     }
-
     static void holdIdentity(int[] key) {
-        synchronized (HOLD) {
-            key[0] = held ? 1 : 0;
-            key[1] = held ? heldStep : 0;
-            key[2] = held ? heldType : 0;
-            key[3] = held ? heldDirection : 0;
-            key[4] = held ? heldIcon : 0;
+        synchronized (display) {
+            if (display[HISTORY] == 0) Arrays.fill(key, 0, 5, 0);
+            else System.arraycopy(display, HISTORY, key, 0, 5);
         }
     }
 
-    /** The bar against the current window (tests and callers outside the formatter). */
-    static int bar(int exactMeters) {
-        return bar(exactMeters, window(false));
+    static int bar(int meters) { return bar(meters, window(false)); }
+    static int bar(int meters, int scale) {
+        return Math.max(0, DLanesBridge.guidance(LEVEL, new int[]{meters, scale, 0}, 0, 0));
     }
-
-    static int bar(int exactMeters, int win) {
-        if (exactMeters < 0 || win <= 0) return 0;
-        int level = exactMeters >= win ? 9 : exactMeters * 10 / win; // here 0 <= d < W <= 1000, no overflow
-        return 10 * (level < 1 ? 1 : level > 9 ? 9 : level);
-    }
-
-    static int trapBar(int exactMeters, int win) {
-        if (exactMeters <= 0 || win <= 0) return 0;
-        int level = exactMeters >= win ? 9 : exactMeters * 10 / win; // here 0 < d < W <= 1000, no overflow
-        return 10 * ((level > 9 ? 9 : level) + 1);
+    static int trapBar(int meters, int scale) {
+        return Math.max(0, DLanesBridge.guidance(LEVEL, new int[]{meters, scale, 1}, 0, 0));
     }
 
     public static float shownDistance(float distance, int unit) {
@@ -722,9 +502,7 @@ public final class DanpungStandard implements Runnable {
 
     /**
      * {unit, value} with dist_round on: unit 0 with whole meters, unit 1 with tenths of a km; null keeps the input.
-     * The rules (and the 1,000 m km switch that ignores dist_round) live in shown(distance, unit, round) and the
-     * HUD split in hud(distance, unit), both at the end of this class so the line anchors above stay put.
-     * Float and int arithmetic only (no long, double or library call, no lookup table, no static initializer).
+     * Standard and HUD outputs use the same binary32 input in d-lanes/src/standard.rs.
      */
     static int[] shown(float distance, int unit) {
         return shown(distance, unit, true);
@@ -756,8 +534,7 @@ public final class DanpungStandard implements Runnable {
     private static float focusedDirection, focusedDistance;
 
     static int focusMeters(int kmh) {
-        if (kmh < 0 || kmh >= KMH_INVALID) return 80;
-        return Math.min(500, Math.max(30, (kmh * 20 + 8) / 9)); // ceil(8 seconds)
+        return Math.max(0, DLanesBridge.guidance(LEVEL, new int[]{kmh}, 0, 0));
     }
 
     private static void confirmFocus(int role, int type) {
@@ -768,13 +545,11 @@ public final class DanpungStandard implements Runnable {
                     ? 0f : meters(rawDistance, rawUnit);
             // Type 13 with a zero bearing is straight; AR icons for forks,
             // U turns and roundabouts retain their own type codes.
-            boolean arrival = type == 3 || (type >= 112 && type <= 114 && m >= 0 && m <= 60);
-            boolean turning = (DanpungTrapBar.arType(type) && (type != 13 || proposedDirection != 0f))
-                    || type == 66 || type == 71 || type == 173 || type == 174;
-            int speed = speedNow(now);
-            boolean stopped = speed == 0 && focusedReceipt != null && type == focusedType
-                    && proposedDirection == focusedDirection && m <= focusedDistance + 10;
-            boolean near = arrival || (turning && m >= 0 && (m <= focusMeters(speed) || stopped));
+            int[] sample = {type, Float.floatToRawIntBits(proposedDirection), Float.floatToRawIntBits(m),
+                    speedNow(now), focusedReceipt == null ? 0 : 1, focusedType,
+                    Float.floatToRawIntBits(focusedDirection), Float.floatToRawIntBits(focusedDistance),
+                    DanpungTurn.emittedEvent, DanpungTurn.emittedType};
+            boolean near = DLanesBridge.guidance(FOCUS, sample, 0, 0) == 1;
             focusedType = type;
             focusedDirection = proposedDirection;
             focusedDistance = m;
@@ -786,8 +561,10 @@ public final class DanpungStandard implements Runnable {
         try {
             if (DanpungMainOwner.arrivalFocus(role, now) || DanpungTrapBar.warningActive(role)) return true;
             String token = focusedReceipt;
-            DanpungMainOwner.Receipt current = DanpungMainOwner.currentReceipt(role, token, now);
-            return current != null && now - current.stamp <= HOLD_MAX_MS;
+            int[] current = DanpungMainOwner.currentReceipt(role, token, now);
+            if (current == null) return false;
+            long stamp = ((long)current[4] << 32) | (current[5] & 0xffffffffL);
+            return now - stamp <= HOLD_MAX_MS + stood;
         } catch (Throwable unavailable) { return false; }
     }
 
@@ -904,9 +681,6 @@ public final class DanpungStandard implements Runnable {
         return value < minimum ? minimum : value > maximum ? maximum : value;
     }
 
-    private static int[] result(int type, int direction, int bar) {
-        return new int[] {type, direction, bar, type < 64 ? 0 : 65535};
-    }
 
     // a trap-bar lease the stock trap hooks hand the record to DanpungTrapBar, which may put our bar into it). Lines go to logcat
     // only (tag DanpungLane, the filter's nav stream with its per-minute hud quota), never to the app's own 512 KiB
@@ -1229,62 +1003,20 @@ public final class DanpungStandard implements Runnable {
         }
     }
 
-    /** Largest tenths of a km the main TBT carries: its whole part is a signed 16-bit field (32,767.9 km). */
-    static final int MAX_TENTHS = 327679;
-    /** Largest whole km of the HUD SubInfo2C distance: a 12-bit field the OEM saturates at 4,095. */
-    static final int HUD_MAX_WHOLE = 4095;
-
-    /**
-     * Metres of a finite positive metric distance (unit m or km) whose nearest tenth of a km fits the main TBT,
-     * else -1: imperial or unknown units, zero, negative, NaN, infinity and out-of-range values keep the input.
-     */
+    /** Transfer the exact binary32 value from the OEM distance callback. */
     static float meters(float distance, int unit) {
-        if (unit != UNIT_M && unit != UNIT_KM) return -1f;
-        if (!(distance > 0f)) return -1f; // also NaN
-        float meters = unit == UNIT_KM ? distance * 1000f : distance;
-        if (!(meters < 32767950f)) return -1f; // also infinity; tenths(meters) <= MAX_TENTHS
-        return meters;
+        int[] v = {Float.floatToRawIntBits(distance), unit, 0, -1};
+        return DLanesBridge.guidance(DISTANCE, v, 0, 0) < 0 ? -1f : Float.intBitsToFloat(v[0]);
     }
 
-    /** The nearest tenth of a km, the single rounding the main TBT and the HUD share (1,049 m 10, 1,050 m 11). */
-    static int tenths(float meters) {
-        return (int) (meters / 100f + 0.5f);
-    }
-
-    /**
-     * {unit, value}: unit 0 with whole meters, unit 1 with tenths of a km; null keeps the input. From 1,000 m on
-     * the cluster always gets the nearest 0.1 km (unit km) whatever dist_round says; below, dist_round off keeps
-     * the phone's metres (999.x m capped to 999 so unit m never shows 1000) and dist_round on applies the stock
-     * steps (10 m, 100 m, and 950 m and up as km). Float and int arithmetic only (no long, double or library call,
-     * no lookup table, no static initializer).
-     */
     static int[] shown(float distance, int unit, boolean round) {
-        float meters = meters(distance, unit);
-        if (!(meters > 0f)) return null;
-        if (meters >= 1000f) {
-            int t = tenths(meters);
-            return t > MAX_TENTHS ? null : new int[] {UNIT_KM, t};
-        }
-        if (!round) return unit == UNIT_M && distance > 999f ? new int[] {UNIT_M, 999} : null;
-        int dm = (int) (meters * 10f + 0.5f); // decimetres, nearest
-        if (dm <= 0) return null;
-        if (dm >= 9500) return new int[] {UNIT_KM, (dm + 500) / 1000}; // 950..999.9 m: 1.0 km
-        if (dm >= 3000) return new int[] {UNIT_M, (dm + 500) / 1000 * 100};
-        return new int[] {UNIT_M, (dm + 50) / 100 * 10};
+        int[] v = {Float.floatToRawIntBits(distance), unit, round ? 1 : 0, -1};
+        return DLanesBridge.guidance(DISTANCE, v, 0, 0) == 1 ? new int[]{v[1], v[2]} : null;
     }
 
-    /**
-     * HUD SubInfo2C distance {unit, decimal, whole} for the phone's (distance, unit), or null to keep the OEM's
-     * own split: from 1,000 m on always unit km with the main TBT's nearest tenth (4,900 m {1, 9, 4}), taken from
-     * that integer and not re-extracted from a float (1.4f would give decimal 3). Applied before the OEM's 12-bit
-     * clamp, so 4,900 m and 5,900 m no longer reach the HUD as 4,095 m. Below 1,000 m the HUD keeps the phone's
-     * metres (dist_round never rounds the HUD). Beyond 4,095.9 km it saturates there, like the OEM.
-     */
     public static int[] hud(float distance, int unit) {
-        float meters = meters(distance, unit);
-        if (!(meters >= 1000f)) return null;
-        int t = tenths(meters);
-        if (t > HUD_MAX_WHOLE * 10 + 9) t = HUD_MAX_WHOLE * 10 + 9;
-        return new int[] {UNIT_KM, t % 10, t / 10};
+        int[] v = {Float.floatToRawIntBits(distance), unit, 0, -1};
+        if (DLanesBridge.guidance(DISTANCE, v, 0, 0) < 0 || v[3] < 0) return null;
+        return new int[]{UNIT_KM, v[3] % 10, v[3] / 10};
     }
 }

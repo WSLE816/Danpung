@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.SystemProperties;
+import kr.danpung.dnative.DLanesBridge;
 
 /** Navi publishes availability only. GPM never receives OEM geometry or a distance here.
  * Both paths carry the original elapsed time, including on withdrawal. The order within
@@ -16,34 +17,16 @@ final class DanpungLaneOffer extends BroadcastReceiver {
     private static final String KEY = "sys.danpung.lane.stock";
     private static final String ACTION = "kr.danpung.action.LANE_OFFER";
     private static final String GPM = "com.google.android.projection.sink";
-    private static final long TTL = 2500;
+    private static final int RECEIVE = 60, SELECT = 61, PREPARE = 62, WRITTEN = 63;
     private static final int DIRECT = 1, RELAY = 2;
 
     private static Context navi;
     private static DanpungLaneOffer receiver;
-    private static long lastWrite, retryAt;
-    private static int cycle = -1, order;
-    private static boolean advertised, relayed;
-    private static Signal received;
+    // Rust tracks the two paths independently. These arrays carry only a
+    // generation, timestamp, sequence, presence bit and publication clocks.
+    private static final int[] publication = new int[9], received = new int[11];
     private static final int[] events = new int[5];
     private static int logGeneration, logCycle = -1;
-
-    private static final class Signal {
-        final int gen, seq, on;
-        final long time;
-        Signal(int gen, long time, int seq, int on) {
-            this.gen = gen; this.time = time; this.seq = seq; this.on = on;
-        }
-        String encode() { return "1;" + gen + ";" + time + ";" + seq + ";" + on; }
-        boolean valid(int current, long now) {
-            return gen >= 0 && gen == current && time > 0 && time <= now
-                    && seq > 0 && (on == 0 || on == 1);
-        }
-        boolean newer(Signal previous) {
-            return previous == null || gen != previous.gen || time > previous.time
-                    || time == previous.time && seq > previous.seq;
-        }
-    }
 
     static void attachNavi(Context app) {
         synchronized (DanpungLane.class) { navi = app; }
@@ -64,51 +47,33 @@ final class DanpungLaneOffer extends BroadcastReceiver {
         }
     }
 
-    /** Avoid hammering init on a restricted application UID. Reprobe on ACC or after 30 s. */
     static void publish(boolean available) {
-        if (!available && !advertised) return;
-        // Binding a new cluster may just have published a withdrawal. Stamp after that step.
         long now = DanpungGuide.now();
-        int gen = DanpungMapTheme.generation();
-        if (gen < 0 || now <= 0) return;
-        if (gen != cycle || now < lastWrite) {
-            advertised = relayed = false;
-            retryAt = lastWrite = 0;
-            cycle = gen;
-        }
-        if (available && advertised && now - lastWrite < 1000) return;
-        if (now != lastWrite) order = 0;
-        Signal s = new Signal(gen, now, ++order, available ? 1 : 0);
-        lastWrite = now;
-        advertised = available;
-        boolean direct = false;
-        if (now >= retryAt) {
-            int failure = 1;
+        int gen = DanpungMapTheme.generation(), on = available ? 1 : 0;
+        publication[8] = on;
+        int action = DLanesBridge.guidance(PREPARE, publication, now, gen);
+        if (action <= 0) return;
+        int seq = publication[3], rc = 1;
+        if (action == 1) {
             try {
-                String value = s.encode();
+                String value = "1;" + gen + ";" + now + ";" + seq + ";" + on;
                 SystemProperties.set(KEY, value);
-                direct = value.equals(SystemProperties.get(KEY, ""));
-            } catch (Throwable denied) { failure = 2; }
-            if (direct) {
-                retryAt = 0;
-                event(1, "write", 0, gen, s.on, DIRECT, 0, 0);
-            } else {
-                retryAt = now + 30000;
-                event(1, "write", 0, gen, s.on, DIRECT, 0, failure);
-            }
+                // Keep the read-back as an integer comparison. D8 otherwise emits
+                // xor-int/2addr for the inverted boolean in this API 18 helper.
+                if (value.compareTo(SystemProperties.get(KEY, "")) == 0) rc = 0;
+            } catch (Throwable denied) { rc = 2; }
+            event(1, "write", 0, gen, on, DIRECT, 0, rc);
         }
-        // A successful clear on the direct path must also retire a prior memory offer.
-        if (!direct || relayed && !available) {
-            int rc = 0;
-            try {
-                Intent value = new Intent(ACTION).setPackage(GPM).addFlags(0x40000000);
-                value.putExtra("v", 1).putExtra("gen", gen).putExtra("seq", s.seq).putExtra("on", s.on);
-                value.putExtra("hi", (int)(now >>> 32)).putExtra("lo", (int)now);
-                navi.sendBroadcast(value);
-            } catch (Throwable unavailable) { rc = 1; }
-            event(2, "relay", 0, gen, s.on, RELAY, 0, rc);
-        }
-        relayed = !direct && available;
+        publication[8] = rc == 0 ? 1 : 0;
+        if (DLanesBridge.guidance(WRITTEN, publication, now, gen) != 1) return;
+        try {
+            Intent value = new Intent(ACTION).setPackage(GPM).addFlags(0x40000000);
+            value.putExtra("v", 1).putExtra("gen", gen).putExtra("seq", seq).putExtra("on", on);
+            value.putExtra("hi", (int)(now >>> 32)).putExtra("lo", (int)now);
+            navi.sendBroadcast(value);
+            rc = 0;
+        } catch (Throwable unavailable) { rc = 1; }
+        event(2, "relay", 0, gen, on, RELAY, 0, rc);
     }
 
     @Override public void onReceive(Context context, Intent value) {
@@ -120,19 +85,17 @@ final class DanpungLaneOffer extends BroadcastReceiver {
                 if (!ACTION.equals(value.getAction())) return;
                 int lo = value.getIntExtra("lo", 0);
                 if (value.getIntExtra("v", 0) == 1 && lo == value.getIntExtra("lo", 1)) {
-                    long stamp = ((long)value.getIntExtra("hi", -1) << 32) | (lo & 0xffffffffL);
-                    Signal s = new Signal(value.getIntExtra("gen", -1), stamp,
-                            value.getIntExtra("seq", 0), value.getIntExtra("on", -1));
+                    received[5] = value.getIntExtra("gen", -1);
+                    received[6] = value.getIntExtra("hi", -1);
+                    received[7] = lo;
+                    received[8] = value.getIntExtra("seq", 0);
+                    received[9] = value.getIntExtra("on", -1);
+                    received[10] = gen;
                     long now = DanpungGuide.now();
-                    if (s.valid(gen, now)) {
-                        age = now - stamp;
-                        on = s.on;
-                        if (age > TTL) rc = 4;
-                        else if (!s.newer(received)) rc = 5;
-                        else {
-                            received = s;
-                            rc = 0;
-                        }
+                    rc = DLanesBridge.guidance(RECEIVE, received, now, 0);
+                    if (rc >= 0 && rc != 3) {
+                        age = now - (((long)received[6] << 32) | (lo & 0xffffffffL));
+                        on = received[9];
                     }
                 }
             } catch (Throwable malformed) { rc = 3; }
@@ -140,42 +103,22 @@ final class DanpungLaneOffer extends BroadcastReceiver {
         }
     }
 
-    private static Signal read(int gen, long now) {
-        try {
-            String raw = SystemProperties.get(KEY, "");
-            if (raw.isEmpty() || raw.length() > 91) return null;
-            String[] f = raw.split(";", -1);
-            if (f.length != 5) return null;
-            Signal s = new Signal(Integer.parseInt(f[1]), Long.parseLong(f[2]),
-                    Integer.parseInt(f[3]), Integer.parseInt(f[4]));
-            if (s.valid(gen, now) && raw.equals(s.encode())) return s;
-        } catch (Throwable unavailable) { /* the in-memory path remains usable */ }
-        return null;
-    }
-
     static boolean yieldSlot(boolean recommended) {
         long now = DanpungGuide.now();
         int gen = DanpungMapTheme.generation();
-        Signal s = read(gen, now);
-        int via = s == null ? 0 : DIRECT;
-        if (received != null && received.valid(gen, now) && received.newer(s)) {
-            s = received;
-            via = RELAY;
-        }
-        long age = s == null ? -1 : now - s.time;
-        int rc;
-        if (recommended) rc = 6;
-        else if (s == null) rc = 1;
-        else if (s.on == 0) rc = 2;
-        else if (age > TTL) rc = 4;
-        else if (s.time < DanpungGuide.AA.claimAt) rc = 7;
-        else {
-            try {
-                String peer = SystemProperties.get(DanpungGuide.KEY_CP, "");
-                rc = DanpungGuide.parse(peer, now) == null ? 0 : 8;
-            } catch (Throwable unavailable) { rc = 9; }
-        }
-        event(4, "gate", 1, gen, s == null ? 0 : s.on, via, age, rc);
+        String raw = "";
+        try { raw = SystemProperties.get(KEY, ""); } catch (Throwable unavailable) { }
+        int[] io = DLanesBridge.property(raw, 9);
+        if (io == null) io = new int[9];
+        System.arraycopy(received, 0, io, 0, 5);
+        io[5] = gen;
+        io[6] = recommended ? 1 : 0;
+        try {
+            io[7] = DanpungGuide.parse(SystemProperties.get(DanpungGuide.KEY_CP, ""), now) == null ? 0 : 1;
+        } catch (Throwable unavailable) { io[7] = -1; }
+        int rc = DLanesBridge.guidance(SELECT, io, now, DanpungGuide.AA.claimAt);
+        if (rc < 0) return false;
+        event(4, "gate", 1, gen, io[6], io[5], ((long)io[7] << 32) | (io[8] & 0xffffffffL), rc);
         return rc == 0;
     }
 
@@ -198,10 +141,9 @@ final class DanpungLaneOffer extends BroadcastReceiver {
     }
 
     static void resetForTest() {
-        navi = null; receiver = null; received = null;
-        lastWrite = retryAt = 0;
-        cycle = -1; order = 0;
-        advertised = relayed = false;
+        navi = null; receiver = null;
+        java.util.Arrays.fill(publication, 0);
+        java.util.Arrays.fill(received, 0);
         java.util.Arrays.fill(events, 0);
     }
 }

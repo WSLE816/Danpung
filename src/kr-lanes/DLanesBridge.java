@@ -15,7 +15,9 @@ public final class DLanesBridge {
                                                   boolean highlight, byte[] outFrame);
     private static native int nativeAaStepHint(int maneuverType, int turnSide, int roundaboutAngle);
     private static native boolean nativeEncodeAaFrame(byte[] rows, int type, int options, byte[] output);
-    private static native boolean nativeEncodeCpFrame(byte[] frame, long metadata, int hint);
+    private static native int nativeEncodeCpFrame(byte[] frame, int[] status, int[] a, int[] b, int[] c);
+    private static native int nativeLaneData(int op, int value, byte[] src, byte[] dst);
+    private static native boolean nativeCpAngles(int old, int status, int[] normal, int[] marks, int[] row);
 
     private static native int nativeCpExits(int[] set);
     private static native int nativeCpLane(byte[] blob, int[] scratch);
@@ -24,11 +26,15 @@ public final class DLanesBridge {
     private static native boolean nativeRenderJunction(byte[] frame, int choice);
     private static native int nativeCompareJunction(int stock, int phone, int stockAge, int phoneAge,
                                                      int kmh, int min, int max, int flags);
+    private static native int nativeLaneEstimate(int op, byte[] frame, int[] sample, long now, long stockAt);
+    private static native int nativeCpJunction(int[] request, int[] set);
+    private static native int nativeTunnelMotion(int[] frame, int op, int value, long at, long now);
+    private static native int nativeGuidance(int operation, int[] state, long now, long aux);
+    private static native int nativeLaneInfo(byte[] layout, byte[] shown, int[] rows);
 
-    // Private contract with d-lanes/lanes/junction.rs. The caller alone owns
-    // the session, the main write receipt and the last matched intersection.
-    public static final int PAIRED = 1, STOPPED = 2, ALLOW_THROUGH = 4, ALLOW_TURN = 8, SAME_TURN = 16;
-    public static final int BRIDGE_AGE = -2, UNRELIABLE = -1, NO_MATCH = 0, THROUGH = 1, TURN = 2, BRIDGE_DRIFT = 3;
+    // Private contract with d-lanes/lanes/junction.rs.
+    public static final int PAIRED = 1, ALLOW_THROUGH = 4, ALLOW_TURN = 8, EARLY = 32;
+    public static final int UNRELIABLE = -1, NO_MATCH = 0, THROUGH = 1, TURN = 2;
 
     private static final long WINDOW_MS = 600000L;
     private static final long HEALTHY_MS = 5000L;
@@ -40,6 +46,7 @@ public final class DLanesBridge {
     private static String state = "new";
     private static boolean loaded;
     private static boolean broken;
+    private static boolean resetEstimate = true;
     private static boolean checked;
     private static long lastCheckMs;
     private static boolean session;
@@ -52,6 +59,11 @@ public final class DLanesBridge {
         File data = new File("/data/data");
 
         Platform() { super("d_lanes."); }
+
+        void report(String key, String value) throws Exception {
+            Class.forName("android.os.SystemProperties").getMethod("set", String.class, String.class)
+                    .invoke(null, key, value);
+        }
 
         boolean libraryPresent() {
             return new File("/system/lib/libDLanes.so").isFile();
@@ -70,6 +82,7 @@ public final class DLanesBridge {
         state = "new";
         loaded = false;
         broken = false;
+        resetEstimate = true;
         checked = false;
         lastCheckMs = 0L;
         session = false;
@@ -78,12 +91,32 @@ public final class DLanesBridge {
         DLanesBridge.class.notifyAll();
     }
 
-    private static boolean appDirectory() throws IOException {
+    private static String role(String pkg) {
+        if ("com.google.android.projection.sink".equals(pkg)) return "gpm";
+        if ("com.daudio.app.dipo".equals(pkg)) return "dipo";
+        if ("com.tcc.iap2server".equals(pkg)) return "iap2";
+        return "com.mnsoft.navi".equals(pkg) ? "navi" : null;
+    }
+
+    private static String packageName() throws IOException {
         String pkg = platform.processName();
         int colon = pkg.indexOf(':');
-        if (colon >= 0) pkg = pkg.substring(0, colon);
-        if (!"com.google.android.projection.sink".equals(pkg) && !"com.daudio.app.dipo".equals(pkg)
-                && !"com.tcc.iap2server".equals(pkg) && !"com.mnsoft.navi".equals(pkg)) return false;
+        return colon >= 0 ? pkg.substring(0, colon) : pkg;
+    }
+
+    // Last observed state for this boot. Never use the diagnostic to admit a load.
+    private static void changeState(String next) {
+        if (state.equals(next)) return;
+        state = next;
+        try {
+            String id = role(packageName());
+            if (id != null) platform.report("sys.danpung.d.lanes." + id, next);
+        } catch (Throwable ignored) { /* diagnostics must not affect the fuse */ }
+    }
+
+    private static boolean appDirectory() throws IOException {
+        String pkg = packageName();
+        if (role(pkg) == null) return false;
         File dir = new File(new File(platform.data, pkg), "files");
         if (!NativeFiles.ownFilesDir(dir)) return false;
         String id = platform.bootId();
@@ -111,13 +144,13 @@ public final class DLanesBridge {
     private static boolean latchUnclean(long[] guard) throws IOException {
         if (guard[0] < 2) return false;
         if (guard[1] != 0) platform.writeMarker("sess_guard", boot + " " + guard[0] + " 0");
-        state = "fused";
+        changeState("fused");
         return true;
     }
 
     private static void initialize() throws IOException {
         if (!platform.libraryPresent() || !appDirectory()) {
-            state = "absent";
+            changeState("absent");
             return;
         }
         synchronized (FILE_LOCK) {
@@ -128,7 +161,7 @@ public final class DLanesBridge {
                 long[] starts = platform.counter("starts", boot);
                 if (marker.equals(platform.readMarker("loading")) || latchUnclean(platform.counter("sess_guard", boot))
                         || starts[1] > 2) {
-                    state = "fused";
+                    changeState("fused");
                     return;
                 }
                 if (starts[1] == 0 || now < starts[0] || now - starts[0] >= WINDOW_MS) {
@@ -138,28 +171,29 @@ public final class DLanesBridge {
                 long count = starts[1] + 1;
                 platform.writeMarker("starts", boot + " " + starts[0] + " " + count);
                 if (count > 2) {
-                    state = "fused";
+                    changeState("fused");
                     return;
                 }
                 platform.writeMarker("loading", marker);
+            changeState("loading");
                 int abi;
                 try {
                     abi = platform.loadAbi();
                 } catch (Throwable failure) {
                     try { platform.clearMarker("loading"); } catch (IOException ignored) {}
                     broken = true;
-                    state = "absent";
+                    changeState("absent");
                     return;
                 }
                 if (abi != 2) {
                     try { platform.clearMarker("loading"); } catch (IOException ignored) {}
                     broken = true;
-                    state = "absent";
+                    changeState("absent");
                     return;
                 }
                 try { platform.clearMarker("loading"); } catch (IOException ignored) {}
                 loaded = true;
-                state = "on";
+                changeState("on");
             } finally {
                 guard.close();
             }
@@ -176,18 +210,18 @@ public final class DLanesBridge {
         checked = true;
         if (hotPath && loaded && "on".equals(state)) {
             if (disabled()) {
-                state = "off";
+                changeState("off");
                 return false;
             }
             return true;
         }
         if (disabled()) {
-            state = "off";
+            changeState("off");
             return false;
         }
         if (loaded) {
             try {
-                state = diskFused() ? "fused" : "on";
+                changeState(diskFused() ? "fused" : "on");
             } catch (Throwable ignored) {
                 // 일시적 파일 경합/I/O 오류는 이미 적재된 브리지를 absent로 강등하지 않는다.
             }
@@ -196,7 +230,7 @@ public final class DLanesBridge {
         try {
             initialize();
         } catch (Throwable failure) {
-            state = "absent";
+            changeState("absent");
         }
         return "on".equals(state);
     }
@@ -212,7 +246,7 @@ public final class DLanesBridge {
 
     private static synchronized void nativeFailed() {
         broken = true;
-        state = "absent";
+        changeState("absent");
     }
 
     public static boolean encodeLane(byte[] frame, int laneIndex, int laneCount,
@@ -222,7 +256,7 @@ public final class DLanesBridge {
                 return nativeEncodeLane(frame, laneIndex, laneCount, packedArrowsColors, maneuverHint);
             } catch (Throwable failure) { nativeFailed(); }
         }
-        return DLanesCodec.encodeLane(frame, laneIndex, laneCount, packedArrowsColors, maneuverHint);
+        return false;
     }
 
     public static int recolourFrame(byte[] src, int family, int dim, boolean highlight, byte[] out) {
@@ -231,10 +265,27 @@ public final class DLanesBridge {
                 return nativeRecolourFrame(src, family, dim, highlight, out);
             } catch (Throwable failure) { nativeFailed(); }
         }
-        return DLanesCodec.recolourFrame(src, family, dim, highlight, out);
+        return -1;
     }
 
-    /** Zero delegates to the old in-process geometry checks when the module is unavailable. */
+    public static int tunnelMotion(int[] frame, int op, int value, long at, long now) {
+        if (enabled(true)) {
+            try { return nativeTunnelMotion(frame, op, value, at, now); }
+            catch (Throwable failure) { nativeFailed(); }
+        }
+        return -2;
+    }
+
+    /** Only the private request receives a decision. The displayed lane set remains immutable. */
+    public static boolean cpJunction(int[] request, int[] set) {
+        if (request != null && request != set && enabled(true)) {
+            try { return nativeCpJunction(request, set) == 1; }
+            catch (Throwable failure) { nativeFailed(); }
+        }
+        return false;
+    }
+
+    /** Zero indicates unavailable or incomplete geometry. */
     public static int cpExitScores(int[] set) {
         if (set != null && enabled(true)) {
             try { return nativeCpExits(set); }
@@ -257,11 +308,47 @@ public final class DLanesBridge {
         return -1;
     }
 
-    /** Only Navi invokes this under its lane lock. A failed operation selects
-     * the in-process fallback until a fresh pair is available. */
+    /** Native frame and delivery operations. Unavailable state never grants a projected write. */
     public static int stockState(int op, byte[] frame, int meters, long now) {
         if (enabled(true)) {
             try { return nativeStockState(op, frame, meters, now); }
+            catch (Throwable failure) { nativeFailed(); }
+        }
+        return -1;
+    }
+
+    /** One event under Navi's lane lock. Never carry a recommendation over a missing event. */
+    public static synchronized int laneEstimate(int op, byte[] frame, int[] sample, long now, long stockAt) {
+        if (enabled(true)) {
+            try {
+                int result = nativeLaneEstimate(op | (resetEstimate ? 256 : 0), frame, sample, now, stockAt);
+                resetEstimate = result < 0;
+                return result;
+            } catch (Throwable failure) { nativeFailed(); }
+        }
+        resetEstimate = true;
+        return -1;
+    }
+
+    /** Header plus bounded UTF-16 code units, no charset substitution. */
+    public static int[] property(String value, int prefix) {
+        if (value == null || value.length() > 91 || prefix < 0 || prefix > 128 - value.length()) return null;
+        int[] data = new int[prefix + value.length()];
+        for (int i = 0; i < value.length(); i++) data[prefix + i] = value.charAt(i);
+        return data;
+    }
+
+    public static int guidance(int op, int[] words, long now, long aux) {
+        if (enabled(true)) {
+            try { return nativeGuidance(op, words, now, aux); }
+            catch (Throwable failure) { nativeFailed(); }
+        }
+        return -1;
+    }
+
+    public static int laneInfo(byte[] layout, byte[] shown, int[] rows) {
+        if (layout != null && shown != null && enabled(true)) {
+            try { return nativeLaneInfo(layout, shown, rows); }
             catch (Throwable failure) { nativeFailed(); }
         }
         return -1;
@@ -273,7 +360,7 @@ public final class DLanesBridge {
             try { return nativeStockDirections(frame); }
             catch (Throwable failure) { nativeFailed(); }
         }
-        return DLanesCodec.stockDirections(frame);
+        return 0;
     }
 
     public static int compareJunction(int stock, int phone, int stockAge, int phoneAge, int kmh,
@@ -282,21 +369,18 @@ public final class DLanesBridge {
             try { return nativeCompareJunction(stock, phone, stockAge, phoneAge, kmh, min, max, flags); }
             catch (Throwable failure) { nativeFailed(); }
         }
-        return DLanesCodec.compareJunction(stock, phone, stockAge, phoneAge, kmh, min, max, flags);
+        return UNRELIABLE;
     }
 
     /** Only a private clone is writable. Keep all bytes after the OEM arrow table. */
     public static byte[] renderJunction(byte[] layout, int choice) {
         if (layout == null || layout.length < 67 || choice < 1 || choice > 5) return null;
-        byte[] out = layout.clone();
         if (enabled(true)) {
+            byte[] out = layout.clone();
             try { return nativeRenderJunction(out, choice) ? out : null; }
-            catch (Throwable failure) {
-                nativeFailed();
-                System.arraycopy(layout, 0, out, 0, layout.length);
-            }
+            catch (Throwable failure) { nativeFailed(); }
         }
-        return DLanesCodec.renderJunction(layout, choice, out) ? out : null;
+        return null;
     }
 
     public static int aaStepHint(int type, int side, int angle) {
@@ -305,7 +389,7 @@ public final class DLanesBridge {
                 return nativeAaStepHint(type, side, angle);
             } catch (Throwable failure) { nativeFailed(); }
         }
-        return DLanesCodec.aaStepHint(type, side, angle);
+        return 0;
     }
 
     /** 한 화면 안에서 엔진을 바꾸지 않는다. 실패한 화면의 일부를 호출자에게 내보내지 않는다. */
@@ -317,20 +401,32 @@ public final class DLanesBridge {
                 return nativeEncodeAaFrame(rows, type, options, result) ? result : null;
             } catch (Throwable failure) { nativeFailed(); }
         }
-        return DLanesCodec.encodeAaFrame(rows, type, dim, highlight, result) ? result : null;
+        return null;
     }
 
-    public static byte[] cpFrame(byte[] source, long metadata, int hint) {
-        byte[] result = source.clone();
+    static int laneData(int op, int value, byte[] src, byte[] dst) {
         if (enabled(true)) {
-            try {
-                return nativeEncodeCpFrame(result, metadata, hint) ? result : null;
-            } catch (Throwable failure) {
-                nativeFailed();
-                System.arraycopy(source, 0, result, 0, source.length);
-            }
+            try { return nativeLaneData(op, value, src, dst); }
+            catch (Throwable failure) { nativeFailed(); }
         }
-        return DLanesCodec.encodeCpFrame(result, metadata, hint) ? result : null;
+        return -9;
+    }
+
+    public static int[] cpAngles(int[] source, int status, int[] normal, int[] marks) {
+        if (source != null && source.length >= 4 && enabled(true)) {
+            int[] result = new int[4];
+            try { if (nativeCpAngles(source[0], status, normal, marks, result)) return result; }
+            catch (Throwable failure) { nativeFailed(); }
+        }
+        return source;
+    }
+
+    public static int cpFrame(byte[] copy, int[] status, int[] a, int[] b, int[] c) {
+        if (enabled(true)) {
+            try { return nativeEncodeCpFrame(copy, status, a, b, c); }
+            catch (Throwable failure) { nativeFailed(); }
+        }
+        return -1;
     }
 
     public static synchronized void sessionStart() {

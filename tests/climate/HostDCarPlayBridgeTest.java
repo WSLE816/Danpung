@@ -15,7 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** DCarPlayBridge: 19개 JNI 선언, CarPlay/공조 레일 분리, <clinit> 바인딩 퓨즈, sys.danpung.d.carplay 게시, 키·정책·스트림·uiSync 경계. */
+/** DCarPlayBridge: 23개 JNI 선언, CarPlay/공조 레일 분리, <clinit> 바인딩 퓨즈, sys.danpung.d.carplay 게시, 키·정책·스트림·uiSync 경계. */
 public final class HostDCarPlayBridgeTest {
     private static int assertions;
 
@@ -228,6 +228,10 @@ public final class HostDCarPlayBridgeTest {
         want.put("nativePanelEvent", "(II)I");
         want.put("nativeDemoArchive", "(I[B)I");
         want.put("nativeClimateLayout", "([BII)I");
+        want.put("nativeOpackDecode", "([B)[I");
+        want.put("nativeOpackEncode", "([I[B)[B");
+        want.put("nativeVehicle", "(IIII[IJJ)I");
+        want.put("nativeClimateFrame", "(I[I[BJ)I");
         want.put("nativeSyncCarPlayPolicy", "([B)I");
         want.put("nativeTakeStreamKey", "(I[B)I");
         want.put("nativeStreamCipherInit", "(I[B)I");
@@ -241,7 +245,7 @@ public final class HostDCarPlayBridgeTest {
             check(Modifier.isPrivate(m.getModifiers()) && Modifier.isStatic(m.getModifiers()), "private static " + m.getName());
             got.put(m.getName(), descriptor(m));
         }
-        check(got.size() == 19 && got.equals(want), "exactly the 19 DCarPlayBridge ACC_NATIVE rows: " + got);
+        check(got.size() == 23 && got.equals(want), "exactly the 23 DCarPlayBridge ACC_NATIVE rows: " + got);
         check(DCarPlayBridge.PROP_CARPLAY.length() == 21 && DCarPlayBridge.PROP_CARPLAY.length() <= 31,
                 "sys.danpung.d.carplay is 21 characters");
     }
@@ -254,9 +258,11 @@ public final class HostDCarPlayBridgeTest {
 
     static String type(Class<?> c) {
         if (c == int.class) return "I";
+        if (c == long.class) return "J";
         if (c == void.class) return "V";
         if (c == boolean.class) return "Z";
         if (c == byte[].class) return "[B";
+        if (c == int[].class) return "[I";
         throw new AssertionError("unexpected JNI type " + c);
     }
 
@@ -727,7 +733,7 @@ public final class HostDCarPlayBridgeTest {
             killSwitchesAndFuses();
             climateDisabledContract();
             cp36FilesDir();
-            System.out.println("DCarPlayBridge 19 JNI rows, rail split, <clinit> fuse, d.carplay publish, keys, stream AEAD, uiSync and frames: "
+            System.out.println("DCarPlayBridge 23 JNI rows, rail split, <clinit> fuse, d.carplay publish, keys, stream AEAD, uiSync and frames: "
                     + assertions + " checks");
         } finally {
             DCarPlayBridge.setHostStreamEngine(null);

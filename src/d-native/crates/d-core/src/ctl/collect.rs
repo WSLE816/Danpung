@@ -1346,7 +1346,7 @@ fn lock_snapshot(file: &File, budget: Duration) -> io::Result<()> {
     }
 }
 
-fn hex_sha(sha: &[u8; 32]) -> String {
+pub(super) fn hex_sha(sha: &[u8; 32]) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(64);
     for b in sha { let _ = write!(out, "{b:02x}"); }
@@ -1455,7 +1455,7 @@ fn archive(usb: &Usb, block_io: Option<&BlockIo>, always: bool, session: bool, s
         sysinfo_time.as_millis(), started.elapsed().as_millis(),
     );
     if !exp.incidents.is_empty() {
-        report.push_str(&format!("INCIDENTS included={} window_ms=60000 limit=10\n", exp.incidents.len()));
+        report.push_str(&format!("INCIDENTS included={} window_ms=60000 limit={}\n", exp.incidents.len(), incidents::LIMIT));
     }
     report.push_str(&render_stats);
     use std::fmt::Write as _;

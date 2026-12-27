@@ -189,11 +189,11 @@ public final class ProviderCoreTest {
         check("duplicate-config-cannot-hide-two-values", rejected(rendered() + "ssid=other\n", status(), active()));
         check("status-aliases-backward-compatible", ProviderCore.EXTERNAL_ABSENT == ProviderCore.GRT_ABSENT
                 && ProviderCore.EXTERNAL_STOPPED == ProviderCore.GRT_STOPPED);
-        for (String okIf : new String[] {"rtwlan0", "rtwlan12", "wlan0", "wlan1", "ap0", "uap0", "softap0", "ra0", "ath0"}) {
+        for (String okIf : new String[] {"rtwlan0", "rtwlan12", "wlan0", "wlan1", "ap0", "uap0", "softap0", "ra0", "ath0", "tether"}) {
             check("generic-wireless-iface-accepted-" + okIf, ProviderCore.validWirelessIface(okIf)
                     && ProviderCore.valid(ProviderCore.fromLive(rendered().replace("rtwlan0", okIf), status(), active(), MAC, "192.168.43.1", 24, "ext/9:1/5")));
         }
-        for (String badIf : new String[] {"eth0", "lo", "rmnet0", "rndis0", "bnep0", "tun0", "p2p0", "wlx021122334455", "rtwlan", "wlan1000", ""}) {
+        for (String badIf : new String[] {"eth0", "lo", "rmnet0", "rndis0", "bnep0", "tun0", "p2p0", "wlx021122334455", "rtwlan", "wlan1000", "tether0", "tether1", "tether+", "TETHER", ""}) {
             check("non-wireless-or-mac-iface-rejected-" + badIf, !ProviderCore.validWirelessIface(badIf)
                     && rejected(rendered().replace("rtwlan0", badIf), status(), active()));
         }

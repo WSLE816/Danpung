@@ -41,9 +41,7 @@ public final class DanpungStockArrival extends DanpungApproach implements Runnab
         if (target == null || msg == null || !ACTION.equals(msg.getAction()) || msg.getIntExtra("v", 0) != 3) return;
         DanpungStockArrival next = new DanpungStockArrival(msg, target);
         long now = DanpungGuide.now();
-        if (next.display < 0 || next.meters < next.display || next.meters > 60
-                || next.icon < 112 || next.icon > 114 || next.initialSpeed < -1 || next.initialSpeed >= 511
-                || next.requested < 0 || next.requested <= stockAt || now - next.requested > LATE_MS
+        if (!next.acceptStock(now, stockAt, next.icon)
                 || !next.valid(now) || next.token.equals(previous)) return;
         cancel();
         previous = next.token;
@@ -61,7 +59,7 @@ public final class DanpungStockArrival extends DanpungApproach implements Runnab
     static synchronized boolean hold() {
         long now = DanpungGuide.now();
         return active != null && active.valid(now) && (active.shown < 0
-                ? active.approaching(now) : now >= active.shown && now - active.shown < SHOW_MS);
+                ? active.approaching(now) : active.shownDelay(now) > 0);
     }
 
     public static synchronized boolean allow(int type) {
@@ -99,9 +97,9 @@ public final class DanpungStockArrival extends DanpungApproach implements Runnab
             if (DanpungLog.developer()) {
                 DanpungLane.note("stocknavi", "arrival v=1 type=" + type + " step=" + display
                         + " target=" + meters + " elapsed=" + (now - requested)
-                        + " travelled=" + (progress / 3600L) + " kmh=" + observedSpeed
-                        + " initial=" + initialSpeed + " pause_ms=" + (paused < 0 ? 0L : now - paused)
-                        + " role=" + role + " stop_ms=" + stoppedMs + " parked=" + (parked ? 1 : 0)
+                        + " travelled=" + (travelled()) + " kmh=" + observedSpeed()
+                        + " initial=" + initialSpeed + " pause_ms=" + pauseMs()
+                        + " role=" + role + " stop_ms=" + stoppedMs() + " parked=" + parked()
                         + " left=" + raw + " main=" + distance + " hud=" + (hud ? 1 : 0));
             }
             return true;
@@ -112,18 +110,20 @@ public final class DanpungStockArrival extends DanpungApproach implements Runnab
         synchronized (DanpungStockArrival.class) {
             if (active != this) return;
             long now = DanpungGuide.now();
-            if (!owns(now) || now < last) { cancel(); return; }
+            if (!owns(now)) { cancel(); return; }
             boolean projecting;
             try { projecting = DanpungStandard.projection(); }
             catch (Throwable unknown) { cancel(); return; }
+            int action = schedule(now, projecting);
+            if (action < 0 || action == 3) { cancel(); return; }
             if (projecting) {
-                if (!painted && valid(now) && now - requested < LATE_MS
+                if (action == 2 && valid(now)
                         && DanpungTrapBar.postNavi(this, 100L)) return;
                 cancel();
                 return;
             }
             if (valid(now)) {
-                if (shown < 0 && approaching(now) && (painted || now - requested <= LATE_MS)) {
+                if (shown < 0 && action == 1) {
                     boolean done = advance(now);
                     // Reserve the next callback before painting anything. A lost
                     // handler must never leave an arrow without a cleanup path.
@@ -137,8 +137,10 @@ public final class DanpungStockArrival extends DanpungApproach implements Runnab
                             return;
                         }
                     }
-                } else if (shown >= 0 && now >= shown && now - shown < SHOW_MS
-                        && DanpungTrapBar.postNavi(this, Math.min(100L, SHOW_MS - (now - shown)))) return;
+                } else if (shown >= 0) {
+                    int delay = shownDelay(now);
+                    if (delay > 0 && DanpungTrapBar.postNavi(this, delay)) return;
+                }
             }
             if (painted) write(0);
             cancel();

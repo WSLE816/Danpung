@@ -33,6 +33,14 @@ public final class HostDLanesFuseTest {
         int watchTick = -1;
         CountDownLatch initialWait, earlyWake;
         int loads, abi = 2;
+        String reportedKey, reportedState;
+        int reports;
+        boolean denyReport;
+        void report(String key, String value) {
+            if (denyReport) throw new SecurityException("diagnostic disabled");
+            reportedKey = key; reportedState = value;
+            reports++;
+        }
         int libChecks, vfsChecks;
         boolean libPresent = true;
         boolean fail, crashLoad, pauseLoad, failReplace;
@@ -120,14 +128,30 @@ public final class HostDLanesFuseTest {
             }
             f.state("on");
             expect(!f.marker("loading").exists() && f.loads == 1, "ABI returned");
+            String role = pkg.equals(PKG) ? "navi" : pkg.endsWith("sink") ? "gpm"
+                    : pkg.endsWith("dipo") ? "dipo" : "iap2";
+            expect(("sys.danpung.d.lanes." + role).equals(f.reportedKey) && "on".equals(f.reportedState)
+                    && f.reports == 3, "exact process, no repeated reports for an unchanged state");
             File live = new File(f.control, "DLanes.off");
             put(live, "");
             f.state("off");
+            expect("off".equals(f.reportedState), "disabled is visible");
             expect(live.delete(), "live on");
             f.state("on");
             expect(f.loads == 1 && get(f.marker("starts")).equals("boot-a 100 1\n"), "no reload");
         }
         Fixture f = new Fixture(PKG);
+        Fixture disabled = new Fixture(PKG);
+        disabled.denyReport = true;
+        disabled.state("on");
+        Fixture missing = new Fixture(PKG);
+        missing.fail = true;
+        missing.state("absent");
+        expect("absent".equals(missing.reportedState), "load failure is visible");
+        Fixture blocked = new Fixture(PKG);
+        put(blocked.marker("starts"), BOOT + " 1 3\n");
+        blocked.state("fused");
+        expect("fused".equals(blocked.reportedState), "blocked startup is visible");
         for (String process : new String[] {PKG + ".fake", " " + PKG, "bogus\0" + PKG, "../" + PKG}) {
             put(f.cmd, process);
             f.restart();
@@ -247,7 +271,7 @@ public final class HostDLanesFuseTest {
         f.fail = true;
         f.state("absent");
         expect(!f.marker("loading").exists(), "load Throwable clears loading");
-        expect(DLanesBridge.aaStepHint(7, 1, 0) == DLanesCodec.aaStepHint(7, 1, 0), "load Throwable");
+        expect(DLanesBridge.aaStepHint(7, 1, 0) == 0, "load Throwable");
         f = new Fixture(PKG);
         f.abi = 1;
         f.state("absent");
@@ -262,17 +286,17 @@ public final class HostDLanesFuseTest {
         expect(f.loads == 0, "fused after native crash");
 
         f = new Fixture(PKG);
-        // 모의 ABI 조회만 성공한다. 실제 JNI 엔트리 미등록 시 첫 호출도 폴백해야 한다.
-        expect(DLanesBridge.aaStepHint(7, 1, 0) == DLanesCodec.aaStepHint(7, 1, 0), "native Throwable");
+        // 모의 ABI 조회만 성공한다. JNI가 없으면 새 힌트를 발행할 수 없다.
+        expect(DLanesBridge.aaStepHint(7, 1, 0) == 0, "native Throwable");
         f.state("absent");
         f = new Fixture(PKG);
         byte[] src = new byte[81], out = new byte[81];
         src[0] = (byte) 0xf1;
         src[1] = 1;
-        expect(DLanesBridge.encodeLane(src, 0, 1, 0x111, 0) && src[19] == 1, "encode Throwable");
+        expect(!DLanesBridge.encodeLane(src, 0, 1, 0x111, 0) && src[19] == 0, "encode Throwable");
         f.state("absent");
         f = new Fixture(PKG);
-        expect(DLanesBridge.recolourFrame(src, 1, 0, true, out) == 1 && out[3] == 2, "colour Throwable");
+        expect(DLanesBridge.recolourFrame(src, 1, 0, true, out) == -1 && out[3] == 0, "colour Throwable");
         f.state("absent");
     }
 
@@ -344,7 +368,7 @@ public final class HostDLanesFuseTest {
         expect(f.dir.list().length == 0 && f.loads == 0 && f.libChecks == 1, "absent writes nothing");
         f.clearCounts();
         f.mono += 999L;
-        expect(DLanesBridge.aaStepHint(7, 1, 0) == DLanesCodec.aaStepHint(7, 1, 0), "absent hot fallback");
+        expect(DLanesBridge.aaStepHint(7, 1, 0) == 0, "absent hot path");
         expect(f.vfsChecks == 0 && f.libChecks == 0 && f.loads == 0, "absent hot path 0 VFS < 1000 ms");
         f.libPresent = true;
         // 1000 ms 이전 핫패스는 여전히 0 VFS 스로틀 유지.

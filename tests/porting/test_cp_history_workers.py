@@ -83,7 +83,7 @@ class HistoryWorkersTest(unittest.TestCase):
         requested = list(check.names(load()))
         with tempfile.TemporaryDirectory() as name:
             directory = Path(name)
-            request = {"tests": requested, "binding": {}, "sources": None}
+            request = {"tests": requested, "binding": {}}
             (directory / "tests.json").write_text(json.dumps(request), encoding="utf-8")
             with patch.object(unittest.defaultTestLoader, "loadTestsFromModule", return_value=load()), \
                     contextlib.redirect_stderr(io.StringIO()):
@@ -112,11 +112,25 @@ class HistoryWorkersTest(unittest.TestCase):
             discovered = list(check.names(real_suite))
             for ids in ([discovered[0], discovered[0]], ["missing.test_id"]):
                 with self.subTest(ids=ids):
-                    request = {"tests": ids, "binding": {}, "sources": None}
+                    request = {"tests": ids, "binding": {}}
                     (directory / "tests.json").write_text(json.dumps(request), encoding="utf-8")
                     with patch.object(unittest.defaultTestLoader, "loadTestsFromModule", return_value=real_suite):
                         with self.assertRaisesRegex(ValueError, "collection"):
                             workers.worker(directory)
+
+    def test_long_modules_are_split_without_losing_or_repeating_a_test(self):
+        discovered = list(check.names(unittest.defaultTestLoader.loadTestsFromModule(history)))
+        rows = workers.split(discovered)
+        self.assertCountEqual([name for _, _, ids in rows for name in ids], discovered)
+        self.assertEqual([row[0] for row in rows], sorted((row[0] for row in rows), reverse=True))
+        order = {name: i for i, name in enumerate(discovered)}
+        for seconds, module, ids in rows:
+            with self.subTest(module=module):
+                self.assertEqual(ids, sorted(ids, key=order.get))  # 작업자가 모은 순서와 같아야 받는다
+                self.assertEqual({name.rsplit(".", 2)[0] for name in ids}, {module})
+                self.assertTrue(len(ids) == 1 or seconds <= 2 * workers.SHARE)
+        with patch.object(workers, "SLOW", {}):  # 표가 낡아도 시험은 그대로다
+            self.assertCountEqual([name for _, _, ids in workers.split(discovered) for name in ids], discovered)
 
     def test_merge_preserves_input_order_global_counts_and_worker_failures(self):
         modules = [history.__name__, "tests.core.test_cp_queue_history"]
@@ -128,7 +142,6 @@ class HistoryWorkersTest(unittest.TestCase):
             self.assertEqual(env["TMPDIR"], str(directory))
             request = json.loads((directory / "tests.json").read_bytes())
             self.assertEqual(request["binding"], binding)
-            self.assertIsNone(request["sources"])
             test_id, = request["tests"]
             summary = {"passed": [test_id], "test_wall_seconds": {test_id: 0.1}, "skipped": [],
                        "failed": [], "expected_failures": [], "skip_reasons": {}, "failure_reasons": {}}
@@ -138,7 +151,7 @@ class HistoryWorkersTest(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0)
 
         with patch.object(workers.subprocess, "run", side_effect=child):
-            summary, violations, kinds, errors = workers.run_parallel(ids, 2, binding, None)
+            summary, violations, kinds, errors = workers.run_parallel(ids, 2, binding)
         self.assertEqual(summary["passed"], ids)
         self.assertEqual(set(summary["test_wall_seconds"]), set(ids))
         self.assertEqual(kinds, {"c": 2})
@@ -146,4 +159,4 @@ class HistoryWorkersTest(unittest.TestCase):
         self.assertCountEqual([item["test"] for item in violations], ids)
         with patch.object(workers.subprocess, "run", return_value=subprocess.CompletedProcess([], 7)):
             with self.assertRaisesRegex(ValueError, "rc=7"):
-                workers.run_parallel(ids, 2, binding, None)
+                workers.run_parallel(ids, 2, binding)

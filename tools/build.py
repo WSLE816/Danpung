@@ -14,6 +14,12 @@ import tempfile
 from uuid import uuid4
 import zipfile
 
+if __package__:
+    from . import test_kit
+    from .test_kit import javac, jdk
+else:
+    import test_kit
+    from test_kit import javac, jdk
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -26,21 +32,12 @@ SMALI_STAGES = {
 
 @functools.lru_cache(maxsize=None)
 def host_library(package, name):
-    """호스트에서 직접 빌드한 JNI 라이브러리의 절대 경로만 JVM에 넘긴다."""
+    """호스트용 JNI 라이브러리의 절대 경로. Linux에서는 Windows가 만든 시험 묶음의 것을 쓴다."""
+    if test_kit.using():
+        return test_kit.program(f"lib/lib{name}.so")
     target = ROOT / "build" / "wireless-host"
-    env = None
-    if sys.platform == "linux" and not shutil.which("cargo"):
-        # WSL --exec can omit the interactive Cargo path. Only the subprocess
-        # running the host build should inherit the project's cached toolchain.
-        import runpy
-        tools = runpy.run_path(str(ROOT / "toolchain/chain/fetch_tools.py"))
-        binaries = tools["DEFAULT_CACHE"] / "bin"
-        if (binaries / "cargo").is_file() and (binaries / "rustc").is_file():
-            tools["check_rustc"](binaries / "rustc")
-            env = dict(os.environ, PATH=os.pathsep.join((str(binaries), os.environ.get("PATH", os.defpath))))
     subprocess.run(["cargo", "build", "--locked", "--offline", "--manifest-path",
-                    SRC / "d-native/Cargo.toml", "-p", package, "--target-dir", target],
-                   cwd=ROOT, env=env, check=True)
+                    SRC / "d-native/Cargo.toml", "-p", package, "--target-dir", target], cwd=ROOT, check=True)
     filename = {"win32": name + ".dll", "darwin": "lib" + name + ".dylib"}.get(sys.platform, "lib" + name + ".so")
     return (target / "debug" / filename).resolve(strict=True)
 
@@ -206,38 +203,30 @@ def build_smali(stubs_dir=None):
     print(f"API 18 생성 smali 완료  {sum(r['program_class_count'] for r in receipts.values())}개  {generation}")
 
 
-def jdk(name):
-    suffix = ".exe" if os.name == "nt" else ""
-    if os.name == "nt":
-        cache_jdk = Path(os.environ.get("DANPUNG_CACHE") or (Path.home() / ".cache/danpung")) / "jdk-17"
-        if cache_jdk.is_dir():
-            for cand in sorted(cache_jdk.glob(f"*/bin/{name}{suffix}")):
-                if cand.is_file():
-                    return str(cand.resolve())
-    home = os.environ.get("JAVA_HOME")
-    if home:
-        binary = Path(home) / "bin" / (name + suffix)
-        if binary.is_file():
-            return str(binary)
-    executable = shutil.which(name)
-    if executable:
-        return executable
-    raise SystemExit(f"{name} 실행 파일이 필요합니다. JDK를 설치하고 JAVA_HOME을 지정하세요.")
-
-
-def domain_sources():
+def domain_sources(*, framework_stub=True):
     components = {
         "kr-lanes": (
             "DanpungNav", "DanpungPhoneKey", "DanpungPhoneFrame", "DanpungLegacyLanes",
-            "DLanesBridge", "DLanesCodec", "NativeFiles",
+            "DLanesBridge", "DLanesCodec", "NativeFiles", "DAaBridge",
         ),
+        "kr-cpclimate/java/kr/danpung/dnative": ("DCarPlayBridge",),
         "kr-cpclimate/java/kr/danpung/cpc": (
-            "ClimateMap", "CpClimateCatalog", "AaClimateMap", "Opack", "OpackCodec", "VsData",
+            "ClimateMap", "CpClimateCatalog", "DCoreCpMap", "AaClimateMap", "Opack", "OpackCodec", "VsData",
         ),
         "kr-usbwifi-existing/kr/danpung/usbexisting": ("WirelessPolicy", "SwitchCore", "HolderTable", "ApLease"),
         "dp-usbwifi/kr/danpung/grt": ("ProviderCore", "KernelApProbe", "NemesisApps"),
     }
-    return [SRC / folder / (name + ".java") for folder, names in components.items() for name in names]
+    inputs = [SRC / folder / (name + ".java") for folder, names in components.items() for name in names]
+    if framework_stub:
+        inputs.append(SRC / "kr-lanes/stubs/android/os/SystemProperties.java")
+    return inputs
+
+
+def lane_host_main(name, *args, aa=True):
+    """실제 AA·차선 JNI를 쓸 호스트 시험의 진입점과 인자. 라이브러리 부재 시험은 별도 JVM에서 돌린다."""
+    return ["kr.danpung.HostNativeRunner", host_library("d-aa", "DAA") if aa else "--cp",
+            host_library("d-lanes", "DLanes"),
+            name, *args]
 
 
 def lane_host_sources(*, stubs_only=False):
@@ -247,32 +236,34 @@ def lane_host_sources(*, stubs_only=False):
     fixtures = ROOT / "tests/lanes"
     if stubs_only:
         fixtures = fixtures / "stubs"
-    inputs = domain_sources()
+    inputs = domain_sources(framework_stub=False)
     inputs.extend(p for p in (SRC / "kr-lanes").glob("*.java") if p.stem not in android_only)
-    inputs.append(SRC / "kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java")
     inputs.extend(fixtures.rglob("*.java"))
     return sorted(set(inputs))
 
 
+def java_options(output, classpath=None):
+    paths = ["-classpath", os.pathsep.join(str(path) for path in classpath)] if classpath else []
+    return ["--release", "8", "-Xlint:-options", "-encoding", "UTF-8", "-g:none", "-d", str(output), *paths]
+
+
 def compile_java(files, output, classpath=None):
     output.mkdir(parents=True, exist_ok=True)
-    command = [jdk("javac"), "--release", "8", "-Xlint:-options", "-encoding", "UTF-8", "-g:none", "-d", str(output)]
-    if classpath:
-        command.extend(["-classpath", os.pathsep.join(str(path) for path in classpath)])
-    subprocess.run([*command, *(str(file) for file in sorted(set(files)))], check=True)
+    javac([*java_options(output, classpath), *sorted(set(files))], check=True)
 
 
 def build(destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
         classes = Path(temp) / "classes"
-        compile_java(domain_sources(), classes)
+        subprocess.run([jdk("javac"), *java_options(classes), *map(str, domain_sources())], check=True)
         # 같은 컴파일러의 출력은 실행 날짜와 파일 시스템의 순회 순서에 의존하지 않는다.
         with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as intermediate:
             temporary = Path(intermediate.name)
         try:
             with zipfile.ZipFile(temporary, "w") as jar:
-                entries = {path.relative_to(classes).as_posix(): path for path in classes.rglob("*.class")}
+                # Only product classes. The Android property API is a compile-only declaration.
+                entries = {path.relative_to(classes).as_posix(): path for path in (classes / "kr").rglob("*.class")}
                 entries["META-INF/LICENSE"] = SRC / "kr-cpclimate/LICENSE"
                 entries["META-INF/NOTICE"] = SRC / "kr-cpclimate/data/NOTICE"
                 for name, path in sorted(entries.items()):

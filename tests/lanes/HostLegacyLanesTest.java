@@ -1,6 +1,6 @@
 package kr.danpung;
 
-/** Pure AA callback decoder checks. No old suite, Android, native or vehicle execution. */
+/** The actual AA callback decoder via libDLanes on the host JVM. */
 public final class HostLegacyLanesTest {
     static int checks, failures;
     static void check(String id, boolean okay) {

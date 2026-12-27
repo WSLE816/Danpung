@@ -7,6 +7,18 @@ use super::{
 };
 
 #[test]
+fn endpoint_envelope_ends_at_the_declared_length() {
+    for (prefix, size) in [(b"0a02080d".as_slice(), 8), (b"0a8001080d", 262), (b"0aacea01080d", 60_000)] {
+        assert!(discovery::valid_header(prefix, size));
+        assert!(!discovery::valid_header(prefix, size + 2));
+        assert!(!discovery::valid_header(prefix, size - 2));
+    }
+    for invalid in ["0a", "0a80", "0a8000", "0a02080e", "0b02080d", "0a82808000080d"] {
+        assert!(!discovery::valid_header(invalid.as_bytes(), invalid.len()));
+    }
+}
+
+#[test]
 #[allow(clippy::expect_used, clippy::indexing_slicing)]
 fn layout_slots_and_combined_seats() {
     for (i, pair) in ACTUATORS.into_iter().enumerate() {

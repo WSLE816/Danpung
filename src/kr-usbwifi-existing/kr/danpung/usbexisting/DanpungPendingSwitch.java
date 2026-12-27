@@ -571,8 +571,14 @@ public final class DanpungPendingSwitch {
         observe(service,1);
     }
      
+    /** Stock carries this pick out: it may store the phone as requested and end the live session. */
+    private static void handed(Object service) {
+        long at=Long.MAX_VALUE; // unreadable clock: no session counts as newer
+        try { at=rt().now(); } catch(Throwable ignored) { }
+        synchronized (DanpungPendingSwitch.class) { if(owns(service))core.handedAt=at; }
+    }
     public static boolean selected(Object service,Object device,String address) {
-        if(powerStopped)return false;
+        if(powerStopped) { handed(service);return false; }
         Ticket t=null;boolean skip=false,committed=false;
         try {
             t=snapshot(service);if(t==null)return false;
@@ -659,8 +665,9 @@ public final class DanpungPendingSwitch {
             }
             if(users&&reason==13&&(target.type==1||target.type==2)&&status==3) {
 
-                self=live(service,r,target.type,user);boolean superseded;int lq=-1;
+                self=live(service,r,target.type,user);boolean superseded,later;int lq=-1;
                 synchronized (DanpungPendingSwitch.class) {
+                    later=same(t)&&self.entry!=null&&core.outdatedRequest(self.entry.since);
                     HolderTable h=tableFor(service,false);
                     if(target.type==1) {
                         superseded=supersededCp!=0&&supersededCp==t.generation;
@@ -669,8 +676,9 @@ public final class DanpungPendingSwitch {
                     }
                 }
                 // Stock lQ (the phone stock connects after the next END) must be empty or this phone: an earlier tap, tracked
-                // or not, may have asked stock for another phone and ended this session already.
-                try { SwitchCore.Peer q=r.requested(service);lq=q==null?-1:"".equals(q.address)&&"".equals(q.serial)||q.same(target)?0:1; } catch(Throwable ignored) { lq=-1; }
+                // or not, may have asked stock for another phone and ended this session already. A session that began after
+                // that tap was not ended for it: the switch failed and stock left its lQ behind.
+                try { SwitchCore.Peer q=r.requested(service);lq=q==null?-1:"".equals(q.address)&&"".equals(q.serial)||q.same(target)||later?0:1; } catch(Throwable ignored) { lq=-1; }
                 if(target.type==1) {
                     selfWhy=selfWhy(self,target,superseded,lq,address);
                 } else {
@@ -758,7 +766,7 @@ public final class DanpungPendingSwitch {
         } catch(Throwable ignored) {
             noteSwitchActivity(-1L,false);
             if(!committed) { skip=false;connSelect(null,16,null,null,-1);if(t!=null)failed(t); }
-        } finally { observe(service,2); }
+        } finally { if(!skip)handed(service);observe(service,2); }
         return skip;
     }
      
@@ -898,8 +906,9 @@ public final class DanpungPendingSwitch {
     }
      
     /** Status callbacks have no tap token. Validate only ambiguous reports using independent OEM
-     * state, without holding the PP monitor over a Binder, Bluetooth or property read. */
-    private static boolean corroborate(Runtime r,Object service,SwitchCore.Peer peer,int status) {
+     * state, without holding the PP monitor over a Binder, Bluetooth or property read.
+     * {@code entry}: asked inside the stock status method, which has not stored slot and record yet. */
+    private static boolean corroborate(Runtime r,Object service,SwitchCore.Peer peer,int status,boolean entry) {
         try {
             if(peer==null||!peer.wirelessPhone()||r.user(service)!=peer.user)return false;
             SwitchCore.Peer slot=r.current(service);
@@ -912,7 +921,8 @@ public final class DanpungPendingSwitch {
             boolean requested=status==5&&peer.same(r.requested(service));
             boolean spp=requested&&probe().btcmSppAction(service,peer.address)==2;
             int facts=(peer.same(slot)?1:0)|((mask&peer.type)!=0?2:0)|(gpm?4:0)|(row[1]==1?8:0)
-                    |(requested?16:0)|(spp?32:0);
+                    |(requested?16:0)|(spp?32:0)
+                    |(entry&&(slot.type!=peer.type||slotStatus!=2&&slotStatus!=3||peer.same(slot))?64:0);
             return WirelessPolicy.decide(53,status,facts,row[0],slotStatus,0,0)==1;
         } catch(Throwable unavailable) { return false; }
     }
@@ -924,7 +934,7 @@ public final class DanpungPendingSwitch {
             if(!same(t)||ended==null)return false;
             need=core.requireEvidence(ended,false,now);
         }
-        return !need||corroborate(t.runtime,t.service,ended,4);
+        return !need||corroborate(t.runtime,t.service,ended,4,true);
     }
 
     private static boolean sppMatches(Object service,SwitchCore.Peer peer) {
@@ -942,7 +952,7 @@ public final class DanpungPendingSwitch {
                 epoch=selectionEpoch;gen=sppGeneration;armed=sppArmedTarget;retry=sppRetryTarget;
             }
             SwitchCore.Peer peer=r.device(device);
-            if(peer==null||!corroborate(r,service,peer,5))return;
+            if(peer==null||!corroborate(r,service,peer,5,false))return;
             Object token;
             synchronized (DanpungPendingSwitch.class) {
                 if(epoch!=selectionEpoch||gen!=sppGeneration||armed!=sppArmedTarget||retry!=sppRetryTarget
@@ -967,15 +977,16 @@ public final class DanpungPendingSwitch {
             if(peer==null)return;
             connEnd(service,line,peer,status);
             long now=r.now();
-            HolderTable h;HolderTable.Entry entry;boolean need,spp;int sppGen;
+            HolderTable h;HolderTable.Entry entry;boolean need,spp,entered;int sppGen;
             synchronized (DanpungPendingSwitch.class) {
                 if(epoch!=selectionEpoch||core!=state||state!=null&&state.generation!=gen||retired(service))return;
                 h=tableFor(service,false);entry=h==null?null:h.get(peer.type);
                 spp=sppMatches(service,peer);sppGen=sppGeneration;
                 if(owns(service)&&core.target!=null&&peer.wirelessPhone()&&peer.user!=core.target.user)return;
                 need=peer.wirelessPhone()&&(owns(service)?core.requireEvidence(peer,spp,now):spp);
+                entered=!owns(service)||!core.replaced(peer,now);
             }
-            if(need&&!corroborate(r,service,peer,status))return;
+            if(need&&!corroborate(r,service,peer,status,entered))return;
             Object sppToken=null;int op;
             synchronized (DanpungPendingSwitch.class) {
                 if(epoch!=selectionEpoch||core!=state||state!=null&&state.generation!=gen||retired(service)
@@ -1767,7 +1778,7 @@ public final class DanpungPendingSwitch {
             int action=-1;
             try { action=probe().btcmSppAction(service,target.address); } catch(Throwable ignored) { action=-1; }
             if(action<0) { deferSppRetry(service,r,target,gen,deferrals,started,false);return; }
-            boolean connected=action==2||row&&(mask&target.type)!=0&&corroborate(r,service,target,3);
+            boolean connected=action==2||row&&(mask&target.type)!=0&&corroborate(r,service,target,3,false);
             int ownership=WirelessPolicy.decide(59,row?1:0,connected?1:0,(mask&3)!=0?1:0,0,0,0);
             if(ownership==2) { deferSppRetry(service,r,target,gen,deferrals,started,false);return; }
             if(ownership!=1) { cancelSppRetryIfSame(service,target,gen);return; }

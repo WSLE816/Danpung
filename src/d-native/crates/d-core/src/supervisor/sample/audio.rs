@@ -29,6 +29,7 @@ fn focus(package: &str) -> i32 {
         _ => 7,
     }
 }
+// USB export withholds any row that contains `vin=`. A field name must not end in it.
 fn fields(micom: &str, android: &str) -> (String, Vec<String>, bool) {
     let mut ctrl = [-1; 5];
     let mut stack = [[-1; 3]; 2];
@@ -120,7 +121,7 @@ fn fields(micom: &str, android: &str) -> (String, Vec<String>, bool) {
     }
     let pairs = streams.map(|[n, m]| format!("{n}/{m}"));
     let [vol, mute, navimode, gvls, naviadj] = ctrl;
-    let [[stackn, stackfirst, stacklast], [navin, navifirst, navilast]] = stack;
+    let [[stackn, stackfirst, stacklast], [navcount, navifirst, navilast]] = stack;
     let [music, dipo, dipoalt, navi, gvlstts] = pairs;
     let observed = ctrl
         .iter()
@@ -128,7 +129,7 @@ fn fields(micom: &str, android: &str) -> (String, Vec<String>, bool) {
         .chain(streams.iter().flatten())
         .any(|&n| n >= 0)
         || focusn >= 0;
-    (format!("vol={vol} mute={mute} navimode={navimode} gvls={gvls} naviadj={naviadj} stackn={stackn} stackfirst={stackfirst} stacklast={stacklast} navin={navin} navifirst={navifirst} navilast={navilast} music={music} dipo={dipo} dipoalt={dipoalt} navi={navi} gvlstts={gvlstts} focusn={focusn} focustop={top}"),groups,observed)
+    (format!("vol={vol} mute={mute} navimode={navimode} gvls={gvls} naviadj={naviadj} stackn={stackn} stackfirst={stackfirst} stacklast={stacklast} navcount={navcount} navifirst={navifirst} navilast={navilast} music={music} dipo={dipo} dipoalt={dipoalt} navi={navi} gvlstts={gvlstts} focusn={focusn} focustop={top}"),groups,observed)
 }
 fn underruns(dump: &str) -> i64 {
     let mut on = false;
@@ -333,7 +334,7 @@ pub(super) fn run(dir: &Path, stop: &AtomicBool) {
             let _ = append(
                 dir,
                 "audio.txt",
-                &format!("up={up} audiodump v=1 why={why} {v} under={under}"),
+                &format!("up={up} audiodump v=2 why={why} {v} under={under}"),
                 &mut alines,
                 1024,
             );
@@ -353,5 +354,17 @@ pub(super) fn run(dir: &Path, stop: &AtomicBool) {
         if !stop.load(Ordering::Acquire) {
             thread::park_timeout(Duration::from_secs(1));
         }
+    }
+}
+
+#[test]
+fn every_field_name_passes_the_usb_privacy_filter() {
+    let (fields, _, _) = fields("[NaviAudioStack]\n[Navi stack] : i[0] , AudioType : 45, x", "");
+    let row = format!("up=1.00 audiodump v=2 why=1 {fields} under=-1");
+    assert!(row.contains(" navcount=1 navifirst=45 "));
+    for name in ["audio.txt", "audio.txt.1"] {
+        assert_eq!(crate::logd::export_line(name, row.as_bytes()), row.as_bytes());
+        let private = row.replace("navcount=1", "vin=KMHTEST00AB123456");
+        assert_eq!(&*crate::logd::export_line(name, private.as_bytes()), b"<WITHHELD>");
     }
 }

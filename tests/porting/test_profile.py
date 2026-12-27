@@ -229,20 +229,20 @@ class PortedPackageBuildTest(unittest.TestCase):
         import package_format as fmt
 
         receipt = json.loads(outer["BUILD_RECEIPT.json"])
-        self.assertEqual(receipt["wave"], "1.0.3-r4")
+        self.assertEqual(receipt["wave"], fmt.VERSION)
         self.assertEqual(receipt["label"], fmt.LABEL)
         from cp_history_check import checkout_commit
         self.assertEqual(receipt["commit"], checkout_commit())
         if pins is None:
             pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
         manager = json.loads((ROOT / "toolchain/manager/release.json").read_bytes())
-        self.assertEqual((manager["versionCode"], manager["versionName"]), (80, "1.0.3-r4"))
+        self.assertEqual(manager["versionName"], fmt.VERSION)
         with zipfile.ZipFile(io.BytesIO(outer["packages/danpung.zip"])) as inner:
             self.assertEqual(fmt.sha256(inner.read("dp-manager/DanpungManager.apk")), manager["apk_sha256"])
             build = inner.read("BUILD").decode("ascii")
             # post.sh는 첫 줄 첫 단어를 읽어 개발자 설정의 build=와 대조한다.
             self.assertEqual(build.splitlines()[0].split()[0], fmt.LABEL)
-            self.assertIn("wave=1.0.3-r4", build.split())
+            self.assertIn("wave=" + fmt.VERSION, build.split())
             if receipt["commit"]:
                 for key in ("commit", "product_commit", "test_commit"):
                     self.assertEqual(build.split().count(f"{key}={receipt[key]}"), 1)
@@ -273,7 +273,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                 self.assertEqual(section, {"source": source, "target": target})
                 self.assertEqual(farm_rows.count(f"farmed {target} {fmt.md5(data)}"), 1)
 
-    def assert_base_patch_contract(self, members, *, dex_engine="dex"):
+    def assert_base_patch_contract(self, members, *, native_dex=False):
         import package_format as fmt
 
         sections, _ = fmt.parse_ini_strict(members["NEMESIS.data"].decode("utf-8"))
@@ -296,28 +296,21 @@ class PortedPackageBuildTest(unittest.TestCase):
             self.assertFalse([name for name in members if name.startswith(prefix)
                               and name.rsplit("/", 1)[-1] not in fmt.NATIVE_RUNTIME_NAMES],
                              f"{feature} 대응 소스가 내부 패키지에 남아 있음")
-        if dex_engine == "exec":
-            for index, app in enumerate(fmt.PORTER_APPS, 5):
-                self.assertEqual(sections[f"patch.{index}"]["engine"], "exec")
-                self.assertEqual(sections[f"patch.{index}"]["tool"], "bin/lp-danpung")
-                self.assertEqual(sections[f"patch.{index}"]["args"], f"odex {app}")
-            self.assertEqual(sum(k.startswith("files/porter/") for k in members), 0)
-            lpds = sorted(k for k in members if k.endswith(".lpd"))
-            self.assertEqual(len(lpds), 47)
-            self.assertTrue(all(k.startswith("patches/") and any(k.startswith(f"patches/{app}.") for app in fmt.PORTER_APPS) for k in lpds))
-        else:
-            for index, app in enumerate(fmt.PORTER_APPS, 5):
-                self.assertEqual(sections[f"patch.{index}"]["engine"], "dex")
-                self.assertEqual(sections[f"patch.{index}"]["app"], app)
-                self.assertEqual(sections[f"patch.{index}"]["pack"], "files/porter")
-            self.assertEqual([k for k in members if k.endswith(".lpd")], [])
-            if fmt.PORTER_PACK_INDEX in members:
-                self.assertEqual(members[fmt.PORTER_PACK_INDEX], fmt.porter_pack_index(members))
-                for folder in fmt.PORTER_PACK_DIRS:
-                    self.assertEqual(sum(k.startswith(folder + "/") for k in members), 28)
-                self.assertFalse(any(k.startswith("files/porter/") for k in members))
+        self.assertEqual([k for k in members if k.endswith(".lpd")], [])
+        packs = [k for k in members if k.startswith("files/porter")]
+        for index, app in enumerate(fmt.PORTER_APPS, 5):
+            row = sections[f"patch.{index}"]
+            self.assertEqual(row["target"], f"/system/app/{app}.odex")
+            if native_dex:
+                self.assertEqual((row["engine"], row["tool"], row["args"]), ("exec", fmt.DEX_NATIVE_TOOL, f"odex {app}"))
             else:
-                self.assertEqual(sum(k.startswith("files/porter/") for k in members), 28)
+                self.assertEqual((row["engine"], row["app"], row["pack"]), ("dex", app, "files/porter"))
+        if native_dex:
+            self.assertEqual(packs, [])
+            self.assertEqual(members[fmt.DEX_NATIVE_INDEX], fmt.native_dex_index(members))
+        else:
+            self.assertEqual(sum(k.startswith("files/porter/") for k in packs), 28)
+            self.assertEqual(len(packs), 28)
         self.assertEqual(sections["patch.12"]["tool"], "bin/lp-danpung")
         self.assertTrue(sections["patch.12"]["args"].startswith("cfg "))
         self.assertEqual(sorted(k for k in sections if k.startswith("file.")),
@@ -362,12 +355,11 @@ class PortedPackageBuildTest(unittest.TestCase):
         import package_format as fmt
         import package_usb
         import vehicle_port
-        from tests.porting.test_neev_fast_test import _stage_d_native_if_missing
+        from tests.porting.native_package import _stage_d_native_if_missing, build_external
 
         # This test assembles the current recipe against verified stock in a temporary port.
         # Keep release files unchanged and carry the reviewed development pin into the fixture.
-        base = fmt.verification_profile(json.loads(vehicle_port.REFERENCE.read_bytes()),
-                                        linux_verify=True, strict=False)
+        base = fmt.native_output_reference(json.loads(vehicle_port.REFERENCE.read_bytes()))
         model = base["model"]
         selectors = [base["stock_product"], base["target_product"]]
         with tempfile.TemporaryDirectory() as td:
@@ -382,14 +374,14 @@ class PortedPackageBuildTest(unittest.TestCase):
             if patched_read_json is not None:
                 from unittest.mock import patch
                 with patch.object(package_usb, "read_json", side_effect=patched_read_json):
-                    built = package_usb.build(profile_path, self.genuine_stock(), d_native_dir=d_native_dir)
+                    built = build_external(profile_path, self.genuine_stock(), d_native_dir=d_native_dir)
             else:
-                built = package_usb.build(profile_path, self.genuine_stock())
+                built = build_external(profile_path, self.genuine_stock())
             outer = fmt.read_zip(built[f"Danpung_{fmt.VERSION}_Install.zip"])
             inner = fmt.read_zip(outer["packages/danpung.zip"])
             self.assert_base_patch_contract(inner)
             self.assertIn(b"version=1.3\n", inner["NEMESIS.data"])
-            self.assertIn(b"usb-handler@>=1.17.2", inner["NEMESIS.data"])
+            self.assertIn(b"usb-handler@>=1.17.4", inner["NEMESIS.data"])
             lp_bin = inner["bin/lp-danpung"]
             self.assertIn(f"build={fmt.LABEL}\n".encode("ascii"), lp_bin)
             # V2: the slot only names the table; the 7 per-app porter digests fold into one porter-pack header.
@@ -445,11 +437,11 @@ class PortedPackageBuildTest(unittest.TestCase):
     def test_held_delta_policy_and_external_profile_override(self):
         from unittest import mock
         import package_format as fmt
-        import package_usb
         import vehicle_port
+        from tests.porting.native_package import build_external
 
         with self.assertRaisesRegex(ValueError, "공개 저장소 밖"):
-            package_usb.build(vehicle_port.REFERENCE, None, allow_held_delta=True)
+            build_external(vehicle_port.REFERENCE, None, allow_held_delta=True)
 
         # 구형 미수리 결함 iAP2 해시만 HELD_DELTAS에서 차단하고, 수리 완료된 eb6b3ad4...는 허용해야 한다.
         old_buggy_hash = "a3e880b064627b9b31656a9a0daa8829c80e3be04880103ce8adc50bf60eb5b3"
@@ -466,35 +458,35 @@ class PortedPackageBuildTest(unittest.TestCase):
         with mock.patch.object(vehicle_port.hashlib, "sha256", return_value=fake_ok):
             self.assertEqual(vehicle_port.require_reviewed_delta(b"dummy"), repaired_hash)
 
-        pins_doc = json.loads((vehicle_port.REFERENCE.parent / "porter-pins.json").read_bytes())
-        if pins_doc.get("package_version") != fmt.PACKAGE_VERSION:
-            self.skipTest(f"porter-pins.json({pins_doc.get('package_version')})이 {fmt.PACKAGE_VERSION} 통합 리빌드 이후 갱신됩니다")
-
+        if shutil.which("qemu-arm-static") is None and os.name == "nt":
+            self.skipTest("Windows 호스트에는 qemu-arm-static이 없어 package_usb 네이티브 검증은 WSL에서 실행합니다")
         # 과거 델타 허용 스위치도 r5 조각을 구형 델타로 대체할 수 없다.
         with tempfile.TemporaryDirectory() as td:
             profile_path = Path(td) / "profile.json"
-            profile_path.write_bytes(vehicle_port.REFERENCE.read_bytes())
+            profile_path.write_bytes(vehicle_port.dump(
+                dict(json.loads(vehicle_port.REFERENCE.read_bytes()), id="test/neev/kor/260902", reference=False)))
             obsolete = profile_path.parent / "patches/libiap2session.tbt.lpd"
             put(obsolete, b"unreviewed native delta")
             for option in (False, True):
-                built = package_usb.build(profile_path, self.genuine_stock(), allow_held_delta=option)
-                outer = fmt.read_zip(built[f"Danpung_{fmt.VERSION}_Universal_Install.zip"])
+                built = build_external(profile_path, self.genuine_stock(), allow_held_delta=option)
+                outer = fmt.read_zip(built[f"Danpung_{fmt.VERSION}_Install.zip"])
                 self.assert_base_patch_contract(fmt.read_zip(outer["packages/danpung.zip"]))
 
     def test_external_reference_requires_real_stock_and_qualifies_all_five_outputs(self):
         import package_format as fmt
-        import package_usb
         import vehicle_port
+        from tests.porting.native_package import build_external
 
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
             profile_path = work / "profile.json"
-            profile_path.write_bytes(vehicle_port.REFERENCE.read_bytes())
+            profile_path.write_bytes(vehicle_port.dump(
+                dict(json.loads(vehicle_port.REFERENCE.read_bytes()), id="test/neev/kor/260902")))
             with self.assertRaisesRegex(ValueError, "--stock"):
-                package_usb.build(profile_path, None)
+                build_external(profile_path, None)
+            profile_path.write_bytes(vehicle_port.REFERENCE.read_bytes())
             stock = self.genuine_stock()
-            baseline = fmt.verification_profile(json.loads(profile_path.read_bytes()),
-                                                linux_verify=True, strict=False)
+            baseline = fmt.native_output_reference(json.loads(profile_path.read_bytes()))
             pending = json.loads(profile_path.read_bytes())
             pending["reference"] = False
             for row in pending["patches"]:
@@ -524,7 +516,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                     self.assertIsNone(after["pkg_delta"])
                     self.assertIsNone(after["delta_sha256"])
             # 같은 OEM 상품명을 서술해도 합성 ELF나 앞서 승인된 파일의 지문에 의존할 수 없다.
-            forged = json.loads(profile_path.read_bytes())
+            forged = dict(json.loads(profile_path.read_bytes()), id="test/neev/kor/260902")
             forged_stock = work / "forged"
             for rel in forged["stock"]:
                 data = (stock / rel).read_bytes()
@@ -537,39 +529,31 @@ class PortedPackageBuildTest(unittest.TestCase):
                 put(forged_stock / rel, data)
             profile_path.write_bytes(vehicle_port.dump(forged))
             with self.assertRaises(ValueError):
-                package_usb.build(profile_path, forged_stock)
+                build_external(profile_path, forged_stock)
 
     def test_external_reference_preserves_bundled_selectors(self):
+        """실제 순정과 승인된 소스 플랜으로 조립한 Native 시험본이 등록 9개 조합을 모두 유지한다."""
         import package_format as fmt
-        import package_usb
-        import vehicle_port
+        from tests.porting.native_package import build_native, opened
 
         stock = self.genuine_stock()
         with tempfile.TemporaryDirectory() as td:
-            profile_path = Path(td) / "profile.json"
-            profile = fmt.verification_profile(json.loads(vehicle_port.REFERENCE.read_bytes()),
-                                               linux_verify=True, strict=False)
-            profile_path.write_bytes(vehicle_port.dump(dict(profile, reference=False)))
-            pins_doc = json.loads((vehicle_port.REFERENCE.parent / "porter-pins.json").read_bytes())
-            if pins_doc.get("package_version") != fmt.PACKAGE_VERSION:
-                self.skipTest(f"porter-pins.json({pins_doc.get('package_version')})이 {fmt.PACKAGE_VERSION} 통합 리빌드 이후 갱신됩니다")
-            inner_zip = package_usb.build(profile_path, stock)[f"Danpung_{fmt.VERSION}_Universal_Install.zip"]
-            members = fmt.read_zip(fmt.read_zip(inner_zip)["packages/danpung.zip"])
-            self.assertEqual(members["scripts/pre.sh"], (ROOT / "packaging/runtime/scripts/pre.sh").read_bytes())
-            desc = members["NEMESIS.data"].decode("utf-8")
-            self.assertIn(f"models={fmt.UNIVERSAL_MODELS}\n", desc)
-            for selector in fmt.UNIVERSAL_SELECTORS:
-                self.assertIn(selector, desc)
-            targets = members["dp-manager/livepatch-targets.txt"].decode().splitlines()
-            prefix = "mounted /system/lib/libautoreceiver_infobank.so assembly:"
-            line = next(row for row in targets if row.startswith(prefix))
-            pairs = line[len(prefix):].split(",")
-            self.assertEqual(len(pairs), 4)
-            for pid in fmt.MULTI_VEHICLE_PROFILE_IDS:
-                known = json.loads((ROOT / "profiles" / pid / "profile.json").read_bytes())
-                aa = next(row for row in known["patches"] if row["native_recipe"] == "aa-receiver")
-                self.assertIn(aa["stock_md5"] + ":" + aa["out_md5"], pairs)
-            self.assert_base_patch_contract(members)
+            members = opened(*build_native(Path(td), stock=stock, real_plans=True)).members
+        self.assertEqual(members["scripts/pre.sh"], (ROOT / "packaging/runtime/scripts/pre.sh").read_bytes())
+        desc = members["NEMESIS.data"].decode("utf-8")
+        self.assertIn(f"models={fmt.UNIVERSAL_MODELS}\n", desc)
+        for selector in fmt.NATIVE_SELECTORS:
+            self.assertIn(selector, desc)
+        targets = members["dp-manager/livepatch-targets.txt"].decode().splitlines()
+        prefix = "mounted /system/lib/libautoreceiver_infobank.so assembly:"
+        line = next(row for row in targets if row.startswith(prefix))
+        pairs = line[len(prefix):].split(",")
+        self.assertEqual(len(pairs), 4)
+        for pid in fmt.MULTI_VEHICLE_PROFILE_IDS:
+            known = json.loads((ROOT / "profiles" / pid / "profile.json").read_bytes())
+            aa = next(row for row in known["patches"] if row["native_recipe"] == "aa-receiver")
+            self.assertIn(aa["stock_md5"] + ":" + aa["out_md5"], pairs)
+        self.assert_base_patch_contract(members, native_dex=True)
 
     def test_porter_fp_zip_rejects_oem_opcodes_and_binaries(self):
         import package_format as fmt
@@ -670,10 +654,9 @@ class PortedPackageBuildTest(unittest.TestCase):
                 self.assertRegex(row["out_md5"], r"^[0-9a-f]{32}$")
                 self.assertEqual(row["out_md5"], ref_row["out_md5"])
                 if row["key"] == "libiap2session.so":
-                    version = json.loads((ROOT / "profiles/hyundai/neev/kor/260902/porter-pins.json").read_bytes())
-                    # 공개 프로필과 개발 조립본의 해당 버전별 출력 한 개만 허용한다.
+                    # 승인한 출력 한 개만 허용한다.
                     expected = json.loads((ROOT / "tests/fixtures/iap2_outputs.json").read_bytes())
-                    self.assertEqual(row["output_sha256"], expected[version["package_version"]]["sha256"])
+                    self.assertEqual(row["output_sha256"], expected["sha256"])
                     self.assertEqual(row["output_sha256"], ref_row["output_sha256"])
             elif row["kind"] == "odex":
                 self.assertIsNone(row["pkg_delta"])
@@ -691,17 +674,22 @@ class PortedPackageBuildTest(unittest.TestCase):
                 break
 
     def test_ax1_stock_build_admits_all_five_features(self):
-        import package_format as fmt
         import package_usb
-        import vehicle_port
 
-        pins_doc = json.loads((vehicle_port.REFERENCE.parent / "porter-pins.json").read_bytes())
-        if pins_doc.get("package_version") != fmt.PACKAGE_VERSION:
-            self.skipTest(f"porter-pins.json({pins_doc.get('package_version')})이 {fmt.PACKAGE_VERSION} 통합 리빌드 이후 갱신됩니다")
-        profile = ROOT / "profiles/hyundai/ax1/kor/260902/profile.json"
-        install = package_usb.build(profile, self.genuine_stock("ax1"))[f"Danpung_{fmt.VERSION}_Universal_Install.zip"]
-        members = fmt.read_zip(fmt.read_zip(install)["packages/danpung.zip"])
-        self.assert_base_patch_contract(members)
+        if shutil.which("qemu-arm-static") is None and os.name == "nt":
+            self.skipTest("Windows 호스트에는 qemu-arm-static이 없어 네이티브 출력 재현은 WSL에서 실행합니다")
+        path = ROOT / "profiles/hyundai/ax1/kor/260902/profile.json"
+        profile = json.loads(path.read_bytes())
+        self.assertEqual([row["native_recipe"] for row in profile["patches"] if row["kind"] == "so"],
+                         ["aa-receiver", "iap2-session", "carplay-core", "carplay-audio-formats", "carplay-utils-converter"])
+        # 등록된 순정에서 다섯 출력을 다시 만들어 프로필의 지문과 비교한다. 다르면 거부한다.
+        stock = self.genuine_stock("ax1")
+        porter = package_usb.REFERENCE.parent / "porter"
+        _, hashes = package_usb.checked_rows(profile, path.parent, stock, porter_dir=porter)
+        self.assertEqual(set(hashes), set(package_usb.fmt.PORTER_APPS))
+        next(row for row in profile["patches"] if row["kind"] == "so")["output_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "출력 지문 불일치"):
+            package_usb.checked_rows(profile, path.parent, stock, porter_dir=porter)
 
     def test_porter_multi_package_bidirectional_chaining(self):
         chain_dir = str(ROOT / "toolchain/chain")
@@ -711,6 +699,7 @@ class PortedPackageBuildTest(unittest.TestCase):
         import dalvik_verify as dv
         import package_format as fmt
         import porter_stage as ps
+        from tools import test_kit
 
         tools = ToolEnv(default_cache_dir())
         if not tools.java or not tools.smali_cp:
@@ -733,7 +722,7 @@ class PortedPackageBuildTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            porter_cls = ps.compile_porter(tools, tmp / "porter-build")
+            porter_cls = test_kit.porter_classes(tools, tmp / "porter-build")
             cp = os.pathsep.join((str(porter_cls), tools.smali_cp))
 
             stock_smali = tmp / "stock-smali"
@@ -829,18 +818,17 @@ class PortedPackageBuildTest(unittest.TestCase):
                     self.assertEqual(dv_rep["new_unresolved"], 0)
                     self.assertEqual(dv_rep["violations"], [])
 
-    def test_porter_pins_provenance_and_package_version_lock(self):
-        """[P2-4 & P2-5] Verify valid repack, stale pack, 1-byte tamper, and same-PACKAGE_VERSION mutation rejection."""
+    def test_porter_pins_provenance(self):
+        """[P2-4 & P2-5] Verify valid repack, stale pack, 1-byte tamper and a pack digest that is not the files' own."""
         import package_format as fmt
-        import package_usb
         import vehicle_port
+        from tests.porting.native_package import build_external
 
         # In-repo profile must reject --porter-pins bypass
         with self.assertRaisesRegex(ValueError, "공개 저장소 밖"):
-            package_usb.build(vehicle_port.REFERENCE, None, porter_pins_path=ROOT / "profiles/hyundai/neev/kor/260902/porter-pins.json")
+            build_external(vehicle_port.REFERENCE, None, porter_pins_path=ROOT / "profiles/hyundai/neev/kor/260902/porter-pins.json")
 
         base = json.loads((ROOT / "profiles/hyundai/neev/kor/260902/profile.json").read_text(encoding="utf-8"))
-        # The bundled pack retains its official package version during fast tests.
         committed_pins_path = ROOT / "profiles/hyundai/neev/kor/260902/porter-pins.json"
         bpins = json.loads((ROOT / "packaging/binary-pins.json").read_text(encoding="utf-8"))
         self.assertEqual(
@@ -848,68 +836,56 @@ class PortedPackageBuildTest(unittest.TestCase):
             fmt.sha256(committed_pins_path.read_bytes()),
         )
         cpins = json.loads(committed_pins_path.read_text(encoding="utf-8"))
-        pin_ver = cpins["package_version"]
         self.assertEqual(len(cpins["files"]), 28)
         self.assertEqual(cpins["pack_sha256"], fmt.compute_porter_pack_sha256(cpins["files"]))
-        self.assertEqual(cpins["locked_package_versions"].get(pin_ver), cpins["pack_sha256"])
 
         members = {"files/porter/" + rel: (committed_pins_path.parent / "porter" / rel).read_bytes()
                    for rel in cpins["files"]}
-        self.assertEqual(fmt.validate_porter_pins(members, cpins, base, pin_ver), cpins["pack_sha256"])
-        prefix, _, revision = pin_ver.rpartition(".")
-        with self.assertRaisesRegex(ValueError, "package_version 불일치"):
-            fmt.validate_porter_pins(members, cpins, base, f"{prefix}.{int(revision) + 1}")
+        self.assertEqual(fmt.validate_porter_pins(members, cpins, base), cpins["pack_sha256"])
         stale = dict(members)
         stale["files/porter/fp/HKMC_GPM.ids"] = b"com/example/OldStale.smali fedcba9876543210\n"
-        with self.assertRaisesRegex(ValueError, "porter|PACKAGE_VERSION"):
-            fmt.validate_porter_pins(stale, cpins, base, pin_ver)
+        with self.assertRaisesRegex(ValueError, "porter"):
+            fmt.validate_porter_pins(stale, cpins, base)
         altered = dict(members)
         key = "files/porter/delta/Bluetooth.delta"
         altered[key] = bytes([members[key][0] ^ 1]) + members[key][1:]
-        with self.assertRaisesRegex(ValueError, "porter|PACKAGE_VERSION"):
-            fmt.validate_porter_pins(altered, cpins, base, pin_ver)
+        with self.assertRaisesRegex(ValueError, "porter"):
+            fmt.validate_porter_pins(altered, cpins, base)
         rel = key.removeprefix("files/porter/")
         repinned = dict(cpins, files=dict(cpins["files"]))
         repinned["files"][rel] = {"size": len(altered[key]), "sha256": fmt.sha256(altered[key])}
-        repinned["pack_sha256"] = fmt.compute_porter_pack_sha256(repinned["files"])
-        with self.assertRaisesRegex(ValueError, "PACKAGE_VERSION"):
-            fmt.validate_porter_pins(altered, repinned, base, pin_ver)
+        with self.assertRaisesRegex(ValueError, "pack_sha256 불일치"):
+            fmt.validate_porter_pins(altered, repinned, base)
 
     def test_reference_package_requires_approved_native_plans(self):
         from unittest import mock
-        import package_usb
-        import vehicle_port
+        from tests.porting.native_package import build_native
 
-        with tempfile.TemporaryDirectory() as empty:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as empty:
             with mock.patch.object(os, "environ", dict(os.environ, DANPUNG_NATIVE_PLANS=empty)), \
-                 mock.patch.object(package_usb.fmt, "validate_porter_pins"):
-                with self.assertRaises(FileNotFoundError) as missing:
-                    package_usb.build(vehicle_port.REFERENCE, None)
-                path = Path(missing.exception.filename)
-                self.assertTrue(path.is_relative_to(empty))
-                self.assertEqual(path.name, "source_plan.json")
+                 self.assertRaises(FileNotFoundError) as missing:
+                build_native(Path(td), "official-release", real_plans=True)
+            path = Path(missing.exception.filename)
+            self.assertTrue(path.is_relative_to(empty))
+            self.assertEqual(path.name, "source_plan.json")
 
     def test_reference_package_reproducibly_includes_five_fragments_and_dex_pack(self):
-        """공개 프로필과 비공개 승인 조각을 사용해 동일 바이트의 Universal ZIP을 반복 조립한다."""
+        """커밋된 지문 팩 핀과 비공개 승인 조각을 그대로 사용해 같은 바이트의 Native ZIP을 반복 조립한다."""
         import package_format as fmt
-        import package_usb
         import vehicle_port
+        from tests.porting.native_package import build_native, opened
 
-        pins_doc = json.loads((vehicle_port.REFERENCE.parent / "porter-pins.json").read_bytes())
-        if pins_doc.get("package_version") != fmt.PACKAGE_VERSION:
-            self.skipTest(f"porter-pins.json({pins_doc.get('package_version')})이 {fmt.PACKAGE_VERSION} 통합 리빌드 이후 갱신됩니다")
-        built_a = package_usb.build(vehicle_port.REFERENCE, None)
-        built_b = package_usb.build(vehicle_port.REFERENCE, None)
-        install_name = f"Danpung_{fmt.VERSION}_Universal_Install.zip"
-        self.assertEqual(built_a[install_name], built_b[install_name])
-        self.assertEqual(built_a[fmt.SAFEMODE_NAME], built_b[fmt.SAFEMODE_NAME])
+        tier, built = "official-release", []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as td:
+                built.append(build_native(Path(td), tier, real_plans=True, committed_pins=True))
+        self.assertEqual(*(files for files, _ in built))
+        self.assertEqual(set(built[0][0]), {f"Danpung_{fmt.VERSION}_Native_Install.zip", fmt.SAFEMODE_NAME})
 
-        outer = fmt.read_zip(built_a[install_name])
-        self.assert_d_runtime(outer)
-        receipt = json.loads(outer["BUILD_RECEIPT.json"].decode("utf-8"))
-        self.assertEqual(receipt["package_variant"], "universal")
-        self.assertEqual(receipt["dex_engine"], "dex")
-        inner = fmt.read_zip(outer["packages/danpung.zip"])
+        package = opened(*built[0], tier)
+        self.assert_d_runtime(package.outer, pins=package.pins)
+        self.assertEqual((package.receipt["package_variant"], package.receipt["dex_engine"]), ("native", "exec"))
+        inner = package.members
         self.assertEqual(
             inner["dp-manager/native-health.sh"],
             (vehicle_port.ROOT / "packaging/runtime/dp-manager/native-health.sh").read_bytes(),
@@ -917,152 +893,39 @@ class PortedPackageBuildTest(unittest.TestCase):
         meta_bytes = inner["NEMESIS.data"]
         self.assertIn(b"mode=restart", meta_bytes.partition(b"[service.2]\n")[2].split(b"\n[", 1)[0])
         self.assertIn(f"models={fmt.UNIVERSAL_MODELS}\n".encode("ascii"), meta_bytes)
-        self.assertIn(b"*.KOR.*.V039.*", meta_bytes)
-        self.assertIn(b"variant=universal", inner["BUILD"])
+        self.assertIn(b"*.KOR.*.V???.???.??????", meta_bytes)
+        self.assertIn(b"variant=native", inner["BUILD"])
         with self.assertRaisesRegex(SystemExit, "observer requires mode=restart"):
             fmt.validate_nemesis_meta(meta_bytes.replace(b"mode=restart", b"mode=background"), inner)
-        self.assert_base_patch_contract(inner, dex_engine="dex")
-        self.assert_outer_sources(outer)
-        meta = fmt.validate_nemesis_meta(inner["NEMESIS.data"], inner)
-        self.assertEqual(meta["dex_engine"], "dex")
-        self.assertEqual(meta["fast_delta_count"], 0)
+        self.assert_base_patch_contract(inner, native_dex=True)
+        self.assert_outer_sources(package.outer)
+        meta = fmt.validate_nemesis_meta(meta_bytes, inner)
+        self.assertEqual((meta["dex_engine"], meta["fast_delta_count"]), ("exec", 0))
         fmt.check_livepatch_scripts(inner, meta["hooks"])
 
-    def _make_synthetic_fast_deltas(self, dest: Path, *, neev_stocks=None):
-        """등록 9프로필 47델타 또는 NEEV V039/V040 합성 순정 입력 14델타를 만든다."""
-        import package_format as fmt
-        import vehicle_port
-
-        ids = sorted(fmt.MULTI_VEHICLE_PROFILE_IDS) if neev_stocks is None else [
-            "hyundai/neev/kor/260902", "hyundai/neev/kor/261103",
-        ]
-        profiles = [
-            json.loads((ROOT / "profiles" / pid / "profile.json").read_bytes())
-            for pid in ids
-        ]
-        by_pair: dict[tuple[str, str], list[str]] = {}
-        sizes = {}
-        for i, veh in enumerate(profiles):
-            vshort = veh["model"].removesuffix("_kr")
-            for row in veh["patches"]:
-                if row["kind"] == "odex":
-                    if neev_stocks is not None:
-                        data = f"{ids[i]} {row['key']}".encode("ascii")
-                        put(neev_stocks[i] / row["stock_rel"], data)
-                        row["stock_md5"] = fmt.md5(data)
-                        veh["stock"][row["stock_rel"]].update(identity(data))
-                        sizes[row["stock_md5"]] = len(data)
-                    by_pair.setdefault((row["key"], row["stock_md5"]), []).append(vshort)
-        self.assertEqual(len(by_pair), 47 if neev_stocks is None else 14)
-
-        rows = []
-        (dest / "patches").mkdir(parents=True, exist_ok=True)
-        for app in fmt.PORTER_APPS:
-            matching = sorted(s_md5 for a, s_md5 in by_pair if a == app)
-            for s_md5 in matching:
-                out_dex = synthetic_dex(f"{app}-{s_md5[:8]}".encode("ascii"))
-                out_md5 = hashlib.md5(out_dex).hexdigest()
-                body = struct.pack("<IiiiII", 1, 0, len(out_dex), 0, 0, len(out_dex)) + out_dex
-                delta = (
-                    b"LPD1"
-                    + struct.pack("<I", sizes.get(s_md5, 4096))
-                    + bytes.fromhex(s_md5)
-                    + struct.pack("<I", len(out_dex))
-                    + bytes.fromhex(out_md5)
-                    + struct.pack("<II", 0, len(body))
-                    + body
-                )
-                rel = f"patches/{app}.{s_md5[:8]}.lpd"
-                (dest / rel).write_bytes(delta)
-                rows.append({
-                    "kind": "odex",
-                    "key": app,
-                    "stock_md5": s_md5,
-                    "out_md5": out_md5,
-                    "output_sha256": fmt.sha256(out_dex),
-                    "pkg_delta": rel,
-                    "delta_sha256": fmt.sha256(delta),
-                    "vehicles": sorted(by_pair[(app, s_md5)]),
-                })
-        import cp_history_check
-        manifest = {
-            "schema": 1,
-            "kind": "danpung-fast-odex-deltas",
-            "package_version": fmt.PACKAGE_VERSION,
-            "backend_sources_sha256": cp_history_check.backend_digest(),
-            "vehicles": list(fmt.OFFICIAL_PROFILES) if neev_stocks is None else ["neev", "neev040"],
-            "rows": rows,
-        }
-        (dest / "fast-deltas-manifest.json").write_bytes(vehicle_port.dump(manifest))
-        return profiles, rows
-
     def test_neev_lanes_audit_and_runtime_only_repack(self):
-        from unittest.mock import patch
         import package_format as fmt
-        import package_usb
+        from tests.porting.native_package import build_native, native_package, repacked
 
+        package = native_package()
+        self.assert_d_runtime(package.outer, pins=package.pins)
+        inner = package.members
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
-            stock, stock040 = work / "260902/system", work / "261103/system"
-            delta_dir = work / "deltas"
-            profiles, _ = self._make_synthetic_fast_deltas(delta_dir, neev_stocks=(stock, stock040))
-            profile = work / "profile.json"
-            profile.write_text(json.dumps(profiles[0]), encoding="utf-8")
-            # 순정 ODEX 14개는 합성 입력이다. OEM .so 복원만 대체하고 ZIP 조립과 핀 감사는 실행한다.
-            fp = b"test fragment\n"
-            fragments = {f"files/native-porter/{feature}/fragment.fp": fp
-                         for _, feature in fmt.NATIVE_TARGETS.values()}
-            table = "".join(f"asmfrag|{name}|{feature}|{fmt.sha256(fp)}\n"
-                            for name, feature in fmt.NATIVE_TARGETS.values()).encode("ascii")
-
-            from tests.porting.test_neev_fast_test import _stage_d_native_if_missing
-            d_native_dir, patched_read_json = _stage_d_native_if_missing(work)
-
-            def build(**options):
-                ctx = [
-                    patch.object(package_usb, "check_stock"),
-                    patch.object(package_usb, "check_v040_inputs"),
-                    patch.object(package_usb, "v040_profile", return_value=profiles[1]),
-                    patch.object(package_usb, "checked_rows", return_value=({}, None)),
-                    patch.object(package_usb, "native_bundle_for", return_value=(fragments, table, {})),
-                ]
-                if "d_native_dir" not in options and d_native_dir is not None:
-                    options["d_native_dir"] = d_native_dir
-                if patched_read_json is not None:
-                    with ctx[0], ctx[1], ctx[2], ctx[3], ctx[4], \
-                         patch.object(package_usb, "read_json", side_effect=patched_read_json):
-                        files = package_usb.build(profile, stock, mode="fast", fast_deltas_dir=delta_dir,
-                                                  neev_fast_test=True, **options)
-                else:
-                    with ctx[0], ctx[1], ctx[2], ctx[3], ctx[4]:
-                        files = package_usb.build(profile, stock, mode="fast", fast_deltas_dir=delta_dir,
-                                                  neev_fast_test=True, **options)
-                return files[f"Danpung_{fmt.VERSION}_NEEV_Fast_Install.zip"]
-
-            candidate = build()
-            outer = fmt.read_zip(candidate)
-            fixture_pins = patched_read_json(ROOT / "packaging/binary-pins.json") if patched_read_json else None
-            self.assert_d_runtime(outer, pins=fixture_pins)
-            inner = fmt.read_zip(outer["packages/danpung.zip"])
-            old = inner.copy()
-            for name in ("dp-manager/DanpungManager.apk", "bin/DCore"):
-                old[name] += b"previous build"
             previous = work / "previous.zip"
 
-            def write_reference():
-                package = fmt.make_zip(old)
-                receipt = json.loads(outer["BUILD_RECEIPT.json"])
-                receipt.update(package_sha256=fmt.sha256(package),
-                               members={name: fmt.sha256(data) for name, data in old.items()})
-                previous.write_bytes(fmt.make_zip({"BUILD_RECEIPT.json": json.dumps(receipt).encode("utf-8"),
-                                                   "packages/danpung.zip": package}))
+            def rebuild(**options):
+                return build_native(work / "again", **options)[0][package.name]
 
-            write_reference()
-            self.assertEqual(build(expected_patch_tools=[previous]), candidate)
-            old["bin/lp-danpung"] += b"!"
-            write_reference()
-            with self.assertRaisesRegex(ValueError, r"expect-same-patch-tools.*bin/lp-danpung"):
-                build(expected_patch_tools=[previous])
+            old = {**inner, **{name: inner[name] + b"previous build"
+                               for name in ("dp-manager/DanpungManager.apk", "bin/DCore")}}
+            previous.write_bytes(repacked(package, old))
+            self.assertEqual(rebuild(expected_patch_tools=[previous]), package.data)
+            for name in ("bin/lp-danpung", fmt.DEX_NATIVE_TOOL):
+                previous.write_bytes(repacked(package, {**old, name: old[name] + b"!"}))
+                with self.subTest(changed=name), \
+                     self.assertRaisesRegex(ValueError, f"expect-same-patch-tools.*{name}"):
+                    rebuild(expected_patch_tools=[previous])
 
             products = work / "products"
             put(products / "bin/DCore", inner["bin/DCore"])
@@ -1074,26 +937,21 @@ class PortedPackageBuildTest(unittest.TestCase):
             # 영수증 없는 산출물은 verify_d_native_dir가 바이너리 핀 대조(libDLanes.so 변조) 단계에서
             # audit_binaries보다 먼저 Fail-Closed로 거부한다.
             with self.assertRaisesRegex(ValueError, r"일치하는 산출물이 없습니다: .*products \(products: build-receipt\.json 부재"):
-                build(d_native_dir=products)
+                rebuild(d_native_dir=products)
 
-    def test_dual_package_format_fast_and_universal_contracts(self):
-        """Dual packaging byte budgets, 47-delta deduplication, validate_nemesis_meta, and Fast pre.sh guard."""
+    def test_native_package_format_contracts(self):
+        """Selector and size budgets, validate_nemesis_meta refusals and both executor tables of the Native package."""
         import package_format as fmt
         import package_usb
+        from tests.porting.native_package import native_package
 
-        self.assertEqual(fmt.VERSION, "1.0.3-r4")
-        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.3.4")
-        self.assertEqual(fmt.LABEL, "danpung-1.0.3-r4")
-        self.assertEqual(len(fmt.NEEV_AX1_SELECTORS), 16)
-        self.assertEqual(fmt.NEEV_AX1_MODELS, "neev_kr,ax1_kr")
+        self.assertEqual(fmt.LABEL, "danpung-" + fmt.VERSION)
         self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 32)
         self.assertEqual(len(",".join(fmt.MULTI_VEHICLE_SELECTORS).encode("utf-8")), 1007)
-        self.assertEqual(len(fmt.UNIVERSAL_SELECTORS), 16)
-        self.assertEqual(fmt.UNIVERSAL_SELECTORS[:14], fmt.V039_SELECTORS)
-        self.assertEqual(fmt.UNIVERSAL_SELECTORS[14], "*.KOR.*.V039.*")
-        self.assertEqual(fmt.UNIVERSAL_SELECTORS[-1], "*.KOR.*.V040.*")
-        os_field = ",".join(fmt.UNIVERSAL_SELECTORS)
-        self.assertEqual(len(os_field.encode("utf-8")), 470)
+        self.assertEqual(fmt.NATIVE_SELECTORS, fmt.V039_SELECTORS + ("*.KOR.*.V???.???.??????",))
+        self.assertEqual(len(fmt.NATIVE_SELECTORS), 15)
+        os_field = ",".join(fmt.NATIVE_SELECTORS)
+        self.assertEqual(len(os_field.encode("utf-8")), 464)
         self.assertLessEqual(len(os_field.encode("utf-8")), fmt.META_OS_MAX)
         self.assertNotIn("[", os_field)
         self.assertNotIn("]", os_field)
@@ -1102,120 +960,75 @@ class PortedPackageBuildTest(unittest.TestCase):
         globs = [
             re.compile(re.escape(selector).replace(r"\*", ".*").replace(r"\?", "."),
                        re.ASCII | re.IGNORECASE | re.DOTALL)
-            for selector in fmt.UNIVERSAL_SELECTORS
+            for selector in fmt.NATIVE_SELECTORS
         ]
 
         def os_matches(product):
             return any(glob.fullmatch(product) for glob in globs)
 
+        # NEMESIS admits every three-character generation. DCore then checks the digits and the model.
         for version in range(1000):
             product = f"CV.KOR.S5W_M.V{version:03d}.001.270101"
-            self.assertEqual(os_matches(product), version in (39, 40), product)
-        self.assertFalse(os_matches("CV.KOR.S5W_M.V0390.001.270101"))
-        self.assertFalse(os_matches("CV.EUR.S5W_M.V040.001.270101"))
+            self.assertTrue(os_matches(product), product)
         self.assertTrue(os_matches("cv.kor.s5w_m.v040.001.270101"))
-        self.assertFalse(os_matches("CV.KOR.S5W_M.V04X.001.270101"))
+        for product in ("CV.KOR.S5W_M.V0390.001.270101", "CV.EUR.S5W_M.V040.001.270101", "CV.KOR.S5W_M.V40.001.270101"):
+            self.assertFalse(os_matches(product), product)
         self.assertEqual(fmt.MULTI_VEHICLE_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr")
         self.assertEqual(fmt.UNIVERSAL_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr,*_kr")
         self.assertEqual(len(fmt.UNIVERSAL_MODELS.encode("utf-8")), 42)
 
-        with tempfile.TemporaryDirectory() as td:
-            work = Path(td)
-            fast_dir = work / "fast-deltas"
-            profiles, expected_rows = self._make_synthetic_fast_deltas(fast_dir)
-            lpd_members, loaded_rows = package_usb._load_fast_deltas(fast_dir, profiles, None)
-            self.assertEqual(len(lpd_members), 47)
-            self.assertEqual(len(loaded_rows), 47)
+        members = native_package().members
+        descriptor = members["NEMESIS.data"]
+        # DANPUNG_LP_MANIFEST_V2: the Native DEX table names the rule index and has no ODEX rows; the slot is tiny.
+        slot = fmt.extract_lp_manifest(members["bin/lp-danpung"])
+        self.assertLess(len(slot), 256)
+        self.assertEqual(slot.splitlines()[2:4], ["role=danpung", "table=files/lp/manifest-dex.txt"])
+        table = fmt.lp_table(members, "danpung")
+        self.assertEqual((table["rows"], table["porter_pack"]), ([], fmt.sha256(members[fmt.DEX_NATIVE_INDEX])))
+        self.assertNotIn("dp-manager/common.sh", members)
+        self.assertEqual(
+            members["scripts/pre.sh"].splitlines(),
+            [b"#!/system/bin/sh", b"chmod 0755 ./bin/DCore 2>/dev/null", b'exec ./bin/DCore hook pre "$@"'],
+        )
+        self.assertNotIn(b"/system/app/", members["scripts/pre.sh"])
+        meta = fmt.validate_nemesis_meta(descriptor, members)
+        self.assertEqual((meta["dex_engine"], meta["fast_delta_count"]), ("exec", 0))
+        self.assertLess(meta["bytes"], fmt.META_USB_MAX_BYTES)
+        fmt.check_livepatch_scripts(members, meta["hooks"])
 
-            lp = package_usb.template_engine()
-            # DANPUNG_LP_MANIFEST_V2: the 47 odex rows live in files/lp/manifest-dex.txt; the slot is tiny.
-            stamped_lp, dex_table = lp.stamp_role(lp.TEMPLATE_PATH.read_bytes(), lp.ROLE_DEX, fmt.LABEL,
-                                                  fmt.PACKAGE_VERSION, lp.dex_rows(loaded_rows))
-            slot = fmt.extract_lp_manifest(stamped_lp)
-            self.assertLess(len(slot), 256)
-            self.assertEqual(slot.splitlines()[2:4], ["role=danpung", "table=files/lp/manifest-dex.txt"])
-            self.assertEqual(len(dex_table.splitlines()), 5 + 47)
+        # W3 이후 모든 후보에 필수 JNI 라이브러리가 있어야 한다.
+        without_libs = {k: v for k, v in members.items() if not k.startswith("files/lib/")}
+        for wave in ("r2-w3", "r2-w4a", "r2-w4b", "0.9.7-r2", "0.9.7-r3", "0.9.7-r4"):
+            build = members["BUILD"].replace(f"wave={fmt.WAVE}".encode(), f"wave={wave}".encode())
+            with self.subTest(wave=wave), self.assertRaisesRegex(SystemExit, "libDLanes"):
+                fmt.validate_nemesis_meta(descriptor, dict(without_libs, BUILD=build))
 
-            # Assemble minimal valid Fast inner package members to test validate_nemesis_meta rigorously.
-            ref = json.loads((ROOT / "profiles/hyundai/neev/kor/260902/profile.json").read_bytes())
-            members = {}
-            for member, src in json.loads((ROOT / "packaging/files.json").read_bytes()).items():
-                members[member] = (ROOT / src).read_bytes()
-            members.update(lpd_members)
-            members["bin/lp-danpung"] = stamped_lp
-            members["files/lp/manifest-dex.txt"] = dex_table
-            frag_rows = []
-            for name, feature in fmt.NATIVE_TARGETS.values():
-                fp = b"2:4:0:" + b"0" * 64 + b":" + b"1" * 64 + b":0000\n"
-                members[f"files/native-porter/{feature}/fragment.fp"] = fp
-                frag_rows.append(f"asmfrag|{name}|{feature}|{fmt.sha256(fp)}")
-            native_tpl = (ROOT / "src/kr-livepatch/prebuilt/native-porter/lp-native-porter.tpl").read_bytes()
-            members["bin/lp-native-porter"], members["files/lp/manifest-native.txt"] = lp.stamp_role(
-                native_tpl, lp.ROLE_NATIVE, "danpung-native-porter-" + fmt.VERSION, fmt.PACKAGE_VERSION, frag_rows)
-            perms = [
-                {"index": i, "source": "files/permissions/" + name, "target": "/system/etc/permissions/" + name, "md5": md5_hex}
-                for i, name, md5_hex in fmt.PERMISSION_SPECS
-            ]
-            rows = [dict(r, kind="fragment", feature=fmt.NATIVE_TARGETS[r["index"]][1])
-                    if r["index"] in fmt.NATIVE_TARGETS else r for r in ref["patches"]]
-            members["dp-manager/livepatch-targets.txt"] = fmt.render_livepatch_targets(rows, perms)
-            members["NEMESIS.data"] = fmt.render_inner_descriptor(
-                fmt.PACKAGE_VERSION, rows, perms,
-                list(fmt.MULTI_VEHICLE_SELECTORS), fmt.MULTI_VEHICLE_MODELS,
-                "Fast 검증용 패키지 설명", dex_engine="exec",
-            )
-            self.assertNotIn("dp-manager/common.sh", members)
-            self.assertEqual(
-                members["scripts/pre.sh"].splitlines(),
-                [b"#!/system/bin/sh", b"chmod 0755 ./bin/DCore 2>/dev/null", b'exec ./bin/DCore hook pre "$@"'],
-            )
-            self.assertNotIn(b"/system/app/", members["scripts/pre.sh"])
-
-            meta = fmt.validate_nemesis_meta(members["NEMESIS.data"], members)
-            self.assertEqual(meta["dex_engine"], "exec")
-            self.assertEqual(meta["fast_delta_count"], 47)
-            self.assertLess(meta["bytes"], fmt.META_USB_MAX_BYTES)
-            fmt.check_livepatch_scripts(members, meta["hooks"])
-            # W3 이후 모든 후보에 필수 JNI 라이브러리가 있어야 한다.
-            for wave in (b"wave=r2-w3", b"wave=r2-w4a", b"wave=r2-w4b", b"wave=0.9.7-r2", b"wave=0.9.7-r3", b"wave=0.9.7-r4"):
-                with self.subTest(wave=wave), self.assertRaisesRegex(SystemExit, "libDLanes"):
-                    fmt.validate_nemesis_meta(members["NEMESIS.data"], dict(members, BUILD=wave))
-
-            # Negative 1: mixed engine=dex and engine=exec across [patch.5..11]
-            mixed = members["NEMESIS.data"].replace(
-                b"[patch.5]\ntarget=/system/app/HKMC_GPM.odex\nengine=exec\ntool=bin/lp-danpung\nargs=odex HKMC_GPM",
-                b"[patch.5]\ntarget=/system/app/HKMC_GPM.odex\nengine=dex\npack=files/porter\napp=HKMC_GPM",
-                1,
-            )
-            with self.assertRaises(SystemExit):
-                fmt.validate_nemesis_meta(mixed, members)
-
-            # Negative 2: Fast package containing any files/porter/* member
-            with_porter = dict(members, **{"files/porter/ref/HKMC_GPM.res": b"x\n"})
-            with self.assertRaises(SystemExit):
-                fmt.validate_nemesis_meta(members["NEMESIS.data"], with_porter)
-
-            # Negative 3: Fast package containing an unreferenced/native .so .lpd
-            with_native_lpd = dict(members, **{"patches/libCarPlayCore.so.lpd": b"LPD1" + b"\x00" * 48})
-            with self.assertRaises(SystemExit):
-                fmt.validate_nemesis_meta(members["NEMESIS.data"], with_native_lpd)
-
-            # Negative 4: Fast package with 1-byte tampered LPD
-            first_lpd = next(iter(lpd_members))
-            tampered_lpd = dict(members)
-            tampered_lpd[first_lpd] = members[first_lpd][:-1] + bytes([members[first_lpd][-1] ^ 1])
-            with self.assertRaises(SystemExit):
-                fmt.validate_nemesis_meta(members["NEMESIS.data"], tampered_lpd)
-
-            # Negative 5: duplicate stock_md5 in the dex table rows
-            with self.assertRaises(SystemExit):
-                lp.dex_rows([loaded_rows[0], loaded_rows[0]])
-
-            # Negative 6..11: V2 slot/table contract for the Fast variant (the native table too).
-            meta_bytes = members["NEMESIS.data"]
-            for label, change in self._v2_negative_cases(members, lp):
-                with self.subTest(v2=label), self.assertRaises(SystemExit):
-                    fmt.validate_nemesis_meta(meta_bytes, change)
+        # NEMESIS 1.18 uses this declaration to decide whether repair can be incremental.
+        # A missing key is distinct from an explicit, empty set of external switches.
+        self.assertEqual(descriptor.count(b"\nengine=exec\ninput=\n"), 13)
+        self.assertEqual(descriptor.count(b"\ninput="), 13)
+        executor = b"engine=exec\ninput=\ntool=bin/lp-dex-porter\nargs=odex HKMC_GPM"
+        native = b"[patch.5]\ntarget=/system/app/HKMC_GPM.odex\n" + executor
+        self.assertEqual(descriptor.count(native), 1)
+        rule = fmt.DEX_NATIVE_RULES[0]
+        for label, meta_bytes, change in (
+            ("java engine", descriptor.replace(native, native.replace(
+                executor, b"engine=dex\npack=files/porter\napp=HKMC_GPM")), {}),
+            ("all undeclared", descriptor.replace(b"\ninput=\n", b"\n"), {}),
+            ("partial declaration", descriptor.replace(b"\ninput=\n", b"\n", 1), {}),
+            ("unexpected switch", descriptor.replace(b"\ninput=\n", b"\ninput=/data/fixture\n", 1), {}),
+            ("delta tool", descriptor.replace(native, native.replace(b"lp-dex-porter", b"lp-danpung")), {}),
+            ("java pack", descriptor, {"files/porter/ref/HKMC_GPM.res": b"x\n"}),
+            ("library delta", descriptor, {"patches/libCarPlayCore.so.lpd": b"LPD1" + bytes(48)}),
+            ("app delta", descriptor, {"patches/HKMC_GPM.12345678.lpd": b"LPD1" + bytes(48)}),
+            ("changed rule", descriptor, {rule: members[rule][:-1] + b"\x01"}),
+            ("changed porter", descriptor, {fmt.DEX_NATIVE_TOOL: members[fmt.DEX_NATIVE_TOOL] + b"x"}),
+        ):
+            with self.subTest(label), self.assertRaises(SystemExit):
+                fmt.validate_nemesis_meta(meta_bytes, members | change)
+        for label, change in self._v2_negative_cases(members, package_usb.template_engine()):
+            with self.subTest(v2=label), self.assertRaises(SystemExit):
+                fmt.validate_nemesis_meta(descriptor, change)
 
     @staticmethod
     def _v2_negative_cases(members, lp):
@@ -1336,6 +1149,8 @@ class PortedPackageBuildTest(unittest.TestCase):
                 "toolchain/chain/kitkat_metadata.py", "toolchain/chain/dalvik_verify.py", "packaging/binary-pins.json",
                 "src/kr-lanes/DanpungAaClimateClient.java",
                 "src/kr-cpclimate/java/kr/danpung/cpc/AaClimateMap.java",
+                "src/kr-cpclimate/java/kr/danpung/cpc/DCoreClimateClient.java",
+                "src/dp-climate-binder/kr/danpung/dclimate/DClimateOem.java",
                 "src/kr-cpclimate/data/vspi.bplist", "src/kr-cpclimate/data/NOTICE", "src/kr-cpclimate/data/LIVI-COMMIT",
                 "src/kr-cptheme/data/vspi-theme.bplist", "src/kr-cptheme/data/NOTICE",
                 "LICENSE", "LICENSES/AGPL-3.0.txt", "NOTICE.md", "THIRD_PARTY.md",
@@ -1378,7 +1193,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                    "files/lp/manifest-dex.txt": b"d", "files/lp/manifest-native.txt": b"n",
                    "files/native-porter/x/fragment.fp": b"f", "patches/A.12345678.lpd": b"l",
                    "dp-manager/DanpungManager.apk": b"apk1", "bin/DCore": b"core1"}
-        receipt = {"package_variant": "fast", "test_build": True}
+        receipt = {"package_variant": "native", "test_build": True}
         with tempfile.TemporaryDirectory() as td:
             previous = Path(td) / "previous.zip"
             previous.write_bytes(fmt.make_zip({"BUILD_RECEIPT.json": json.dumps(receipt).encode(),
@@ -1391,49 +1206,9 @@ class PortedPackageBuildTest(unittest.TestCase):
                 with self.subTest(changed=key), self.assertRaisesRegex(ValueError, "expect-same-patch-tools"):
                     package_usb.check_same_patch_tools(dict(members, **{key: value}), receipt, [previous])
             with self.assertRaisesRegex(ValueError, "기준 설치 ZIP"):
-                package_usb.check_same_patch_tools(members, {"package_variant": "universal"}, [previous])
+                package_usb.check_same_patch_tools(members, {"package_variant": "native"}, [previous])
 
-    def test_fast_mode_package_usb_build_reproducible(self):
-        """package_usb.build(mode='fast') produces deterministic 47-delta Fast ZIP with 0 files/porter/* and 0 native LPDs."""
-        import package_format as fmt
-        import package_usb
-        import vehicle_port
-
-        pins_doc = json.loads((vehicle_port.REFERENCE.parent / "porter-pins.json").read_bytes())
-        if pins_doc.get("package_version") != fmt.PACKAGE_VERSION:
-            self.skipTest(f"4차종 Fast 패키지는 {fmt.PACKAGE_VERSION} 4차종 전파(--propagate) 이후 검증합니다")
-        with tempfile.TemporaryDirectory() as td:
-            fast_dir = Path(td) / "fast-deltas"
-            self._make_synthetic_fast_deltas(fast_dir)
-            try:
-                built_a = package_usb.build(vehicle_port.REFERENCE, None, mode="fast", fast_deltas_dir=fast_dir)
-                built_b = package_usb.build(vehicle_port.REFERENCE, None, mode="fast", fast_deltas_dir=fast_dir)
-            except FileNotFoundError:
-                self.skipTest("비공개 네이티브 source_plan.json 필요")
-            fast_name = f"Danpung_{fmt.VERSION}_Fast_Install.zip"
-            self.assertIn(fast_name, built_a)
-            self.assertNotIn(f"Danpung_{fmt.VERSION}_Universal_Install.zip", built_a)
-            self.assertEqual(built_a[fast_name], built_b[fast_name])
-            outer = fmt.read_zip(built_a[fast_name])
-            self.assert_d_runtime(outer)
-            receipt = json.loads(outer["BUILD_RECEIPT.json"].decode("utf-8"))
-            self.assertEqual(receipt["package_variant"], "fast")
-            self.assertEqual(receipt["dex_engine"], "exec")
-            self.assertEqual(receipt["fast_delta_count"], 47)
-            inner = fmt.read_zip(outer["packages/danpung.zip"])
-            self.assert_base_patch_contract(inner, dex_engine="exec")
-            self.assert_outer_sources(outer)
-            self.assertEqual(len(fmt.lp_table_rows(inner, "danpung")), 47)
-            self.assertIn(b"variant=fast", inner["BUILD"])
-            self.assertIn(f"models={fmt.MULTI_VEHICLE_MODELS}\n".encode("ascii"), inner["NEMESIS.data"])
-            self.assertNotIn(b"*.KOR.*.V039.*", inner["NEMESIS.data"])
-            self.assertEqual(inner["scripts/pre.sh"], (ROOT / "packaging/runtime/scripts/pre.sh").read_bytes())
-            meta = fmt.validate_nemesis_meta(inner["NEMESIS.data"], inner)
-            self.assertEqual(meta["dex_engine"], "exec")
-            self.assertEqual(meta["fast_delta_count"], 47)
-            fmt.check_livepatch_scripts(inner, meta["hooks"])
-
-    def test_product_tier_matrix_and_pre_sh_fast_vs_universal_acceptance(self):
+    def test_product_runtime_files_and_pre_sh_trampoline(self):
         """DCore pre-hook trampoline and packaging/files.json 23-member runtime contract."""
         import package_format as fmt
 
@@ -1453,103 +1228,59 @@ class PortedPackageBuildTest(unittest.TestCase):
             self.assertNotIn(f"dp-manager/{retired}.sh", pkg_files)
 
     def test_cp_history_resolve_installed_native_dir_and_lock(self):
-        """resolve_installed_native_dir binds BUILD_RECEIPT package_variant + chain-receipt SHA-256 and _loopback_port_lock serializes."""
+        """The restored ARM folder belongs to one Native ZIP and chain. _loopback_port_lock serializes processes."""
         import package_format as fmt
         import cp_history_check
 
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
             chain_out = work / "chain-out"
-            fast_dir = chain_out / "package/installed-native-fast"
-            uni_dir = chain_out / "package/installed-native-universal"
-            fast_dir.mkdir(parents=True)
-            uni_dir.mkdir(parents=True)
-
-            fast_zip = work / "Danpung_Fast_Install.zip"
-            uni_zip = work / "Danpung_Universal_Install.zip"
-            bad_variant_zip = work / "Danpung_BadVariant.zip"
-            legacy_zip = work / "Danpung_Legacy.zip"
-
-            fast_bytes = fmt.make_zip({"BUILD_RECEIPT.json": json.dumps({"package_variant": "fast"}).encode("utf-8")})
-            uni_bytes = fmt.make_zip({"BUILD_RECEIPT.json": json.dumps({"package_variant": "universal"}).encode("utf-8")})
-            bad_bytes = fmt.make_zip({"BUILD_RECEIPT.json": json.dumps({"package_variant": "unknown"}).encode("utf-8")})
-            legacy_bytes = fmt.make_zip({"README.txt": b"legacy\n"})
-            fast_zip.write_bytes(fast_bytes)
-            uni_zip.write_bytes(uni_bytes)
-            bad_variant_zip.write_bytes(bad_bytes)
-            legacy_zip.write_bytes(legacy_bytes)
-
-            dual_receipt = {
-                "stages": {
-                    "package": {
-                        "install_zips": {
-                            "fast": {"path": str(fast_zip), "sha256": fmt.sha256(fast_bytes)},
-                            "universal": {"path": str(uni_zip), "sha256": fmt.sha256(uni_bytes)},
-                        },
-                        "install_zip": str(uni_zip),
-                        "install_zip_sha256": fmt.sha256(uni_bytes),
-                    }
-                }
+            native_dir = chain_out / "package/installed-native-native"
+            native_dir.mkdir(parents=True)
+            receipt = {
+                "package_variant": "native", "build_tier": "fast-test", "test_build": True, "native_test": True,
+                "profile": fmt.OFFICIAL_PROFILES["neev"], "dex_engine": "exec", "native_rule_count": 14,
+                "fast_delta_count": 0, "host_os": "linux", "qemu_arm_verified": True,
             }
-            (chain_out / "chain-receipt.json").write_text(json.dumps(dual_receipt), encoding="utf-8", newline="\n")
 
-            self.assertEqual(cp_history_check.resolve_installed_native_dir(chain_out, fast_zip), fast_dir)
-            self.assertEqual(cp_history_check.resolve_installed_native_dir(chain_out, uni_zip), uni_dir)
-            self.assertEqual(cp_history_check.resolve_installed_native_dir(chain_out, ""), uni_dir)
+            def archive(name, content):
+                path = work / name
+                path.write_bytes(fmt.make_zip({"BUILD_RECEIPT.json": json.dumps(content).encode("utf-8")}))
+                return path
 
-            # Reject unknown/missing package_variant on dual chain output
-            with self.assertRaises(ValueError):
-                cp_history_check.resolve_installed_native_dir(chain_out, bad_variant_zip)
-            with self.assertRaises(ValueError):
-                cp_history_check.resolve_installed_native_dir(chain_out, legacy_zip)
+            native_zip = archive("native.zip", receipt)
+            sha = fmt.sha256(native_zip.read_bytes())
+            package = {
+                "mode": "native-test-install-zip", "install_zips": {"native": {"sha256": sha}},
+                "install_zip_sha256": sha,
+                "dex_comparison": {"java_matches": len(fmt.OFFICIAL_PROFILES) * len(fmt.PORTER_APPS)},
+            }
 
-            # Reject SHA-256 mismatch
-            tampered = work / "Danpung_Fast_Tampered.zip"
-            tampered.write_bytes(fmt.make_zip({
-                "BUILD_RECEIPT.json": json.dumps({"package_variant": "fast", "extra": 1}).encode("utf-8")
-            }))
-            with self.assertRaises(ValueError):
-                cp_history_check.resolve_installed_native_dir(chain_out, tampered)
+            def resolve(candidate, stage=package, **chain):
+                (chain_out / "chain-receipt.json").write_text(json.dumps({
+                    "host_os": "linux", "qemu_arm_verified": True, "native_test": True,
+                    "stages": {"package": stage}, **chain}), encoding="utf-8", newline="\n")
+                return cp_history_check.resolve_installed_native_dir(chain_out, candidate)
 
-            # Reject missing installed-native-fast folder
-            fast_dir.rmdir()
+            self.assertEqual(resolve(native_zip), native_dir)
+            self.assertEqual(resolve(""), native_dir)
+            for label, candidate, options in (
+                ("unknown variant", archive("unknown.zip", {"package_variant": "unknown"}), {}),
+                ("no receipt fields", archive("empty.zip", {}), {}),
+                ("fast", archive("fast.zip", {"package_variant": "fast"}), {}),
+                ("other digest", archive("tampered.zip", dict(receipt, extra=1)), {}),
+                ("other tier", archive("release.zip", {k: v for k, v in receipt.items()
+                                                       if k not in ("native_test", "test_build")}
+                                       | {"build_tier": "official-release"}), {}),
+                ("unfinished comparison", native_zip, {"stage": dict(package, dex_comparison={"java_matches": 62})}),
+                ("second archive", native_zip, {"stage": dict(package, install_zips={
+                    "native": {"sha256": sha}, "fast": {"sha256": "0" * 64}})}),
+            ):
+                with self.subTest(label), self.assertRaises(ValueError):
+                    resolve(candidate, **options)
+            native_dir.rmdir()
             with self.assertRaises(ValueError):
-                cp_history_check.resolve_installed_native_dir(chain_out, fast_zip)
-
-            # Legacy single-variant chain-receipt fallback
-            legacy_out = work / "legacy-out"
-            legacy_native = legacy_out / "package/installed-native"
-            legacy_native.mkdir(parents=True)
-            (legacy_out / "chain-receipt.json").write_text(
-                json.dumps({"stages": {"package": {"install_zip_sha256": fmt.sha256(legacy_bytes)}}}),
-                encoding="utf-8", newline="\n",
-            )
-            self.assertEqual(cp_history_check.resolve_installed_native_dir(legacy_out, legacy_zip), legacy_native)
-            with self.assertRaises(ValueError):
-                cp_history_check.resolve_installed_native_dir(legacy_out, fast_zip)
-
-            neev_bytes = fmt.make_zip({"BUILD_RECEIPT.json": json.dumps({
-                "package_variant": "fast", "test_build": True, "vehicles": ["neev"],
-            }).encode("utf-8")})
-            neev_zip = work / "Danpung_NEEV_Fast_Install.zip"
-            neev_zip.write_bytes(neev_bytes)
-            neev_out = work / "neev-out"
-            neev_native = neev_out / "package/installed-native-neev-fast"
-            neev_native.mkdir(parents=True)
-            (neev_out / "chain-receipt.json").write_text(
-                json.dumps({"stages": {"package": {"neev_fast_test": True,
-                                                    "install_zip_sha256": fmt.sha256(neev_bytes)}}}),
-                encoding="utf-8", newline="\n",
-            )
-            self.assertEqual(cp_history_check.resolve_installed_native_dir(neev_out, neev_zip), neev_native)
-            self.assertEqual(cp_history_check.resolve_installed_native_dir(neev_out, ""), neev_native)
-            with self.assertRaises(ValueError):
-                cp_history_check.resolve_installed_native_dir(chain_out, neev_zip)
-            with self.assertRaises(ValueError):
-                cp_history_check.resolve_installed_native_dir(neev_out, fast_zip)
-            neev_native.rmdir()
-            with self.assertRaises(ValueError):
-                cp_history_check.resolve_installed_native_dir(neev_out, neev_zip)
+                resolve(native_zip)
 
             # Lock context manager acquires and releases cleanly across sequential entries and blocks other processes.
             with cp_history_check._loopback_port_lock():
@@ -1565,11 +1296,10 @@ class PortedPackageBuildTest(unittest.TestCase):
             with cp_history_check._loopback_port_lock():
                 pass
 
-    def test_stale_backend_digest_rejected_for_porter_pins_and_fast_deltas(self):
-        """Stale or missing backend_sources_sha256 in porter-pins.json or fast-deltas-manifest.json must fail."""
+    def test_stale_backend_digest_rejected_for_porter_pins(self):
+        """Stale or missing backend_sources_sha256 in porter-pins.json must fail."""
         import cp_history_check
         import package_format as fmt
-        import package_usb
         import vehicle_port
 
         ref_profile = json.loads(vehicle_port.REFERENCE.read_bytes())
@@ -1579,45 +1309,23 @@ class PortedPackageBuildTest(unittest.TestCase):
             for rel in (f"fp/{app}.zip", f"fp/{app}.ids", f"delta/{app}.delta", f"ref/{app}.res"):
                 porter_members[f"files/porter/{rel}"] = (porter_dir / rel).read_bytes()
         pins = json.loads((vehicle_port.REFERENCE.parent / "porter-pins.json").read_bytes())
-        pins["package_version"] = fmt.PACKAGE_VERSION
-        pins["locked_package_versions"] = dict(pins["locked_package_versions"], **{fmt.PACKAGE_VERSION: pins["pack_sha256"]})
         live_sha = cp_history_check.backend_digest()
 
         # Missing or mismatched backend_sources_sha256 must fail when enforced
         missing_pins = {k: v for k, v in pins.items() if k != "backend_sources_sha256"}
         with self.assertRaisesRegex(ValueError, "backend_sources_sha256"):
-            fmt.validate_porter_pins(porter_members, missing_pins, ref_profile, fmt.PACKAGE_VERSION,
+            fmt.validate_porter_pins(porter_members, missing_pins, ref_profile,
                                      backend_sources_sha256=live_sha)
         stale_pins = dict(pins, backend_sources_sha256="0" * 64)
         with self.assertRaisesRegex(ValueError, "backend_sources_sha256"):
-            fmt.validate_porter_pins(porter_members, stale_pins, ref_profile, fmt.PACKAGE_VERSION,
+            fmt.validate_porter_pins(porter_members, stale_pins, ref_profile,
                                      backend_sources_sha256=live_sha)
         fresh_pins = dict(pins, backend_sources_sha256=live_sha)
         self.assertEqual(
-            fmt.validate_porter_pins(porter_members, fresh_pins, ref_profile, fmt.PACKAGE_VERSION,
+            fmt.validate_porter_pins(porter_members, fresh_pins, ref_profile,
                                      backend_sources_sha256=live_sha),
             pins["pack_sha256"],
         )
-
-        # Fast-deltas manifest missing or mismatched backend_sources_sha256 must also fail
-        with tempfile.TemporaryDirectory() as td:
-            fast_dir = Path(td) / "fast-deltas"
-            profiles, _ = self._make_synthetic_fast_deltas(fast_dir)
-            lpd_members, rows = package_usb._load_fast_deltas(
-                fast_dir, profiles, None, backend_sources_sha256=live_sha,
-            )
-            self.assertEqual(len(lpd_members), 47)
-            self.assertEqual(len(rows), 47)
-
-            manifest_path = fast_dir / "fast-deltas-manifest.json"
-            doc = json.loads(manifest_path.read_bytes())
-            manifest_path.write_bytes(vehicle_port.dump(dict(doc, backend_sources_sha256="1" * 64)))
-            with self.assertRaisesRegex(ValueError, "backend_sources_sha256"):
-                package_usb._load_fast_deltas(fast_dir, profiles, None, backend_sources_sha256=live_sha)
-            doc.pop("backend_sources_sha256", None)
-            manifest_path.write_bytes(vehicle_port.dump(doc))
-            with self.assertRaisesRegex(ValueError, "backend_sources_sha256"):
-                package_usb._load_fast_deltas(fast_dir, profiles, None, backend_sources_sha256=live_sha)
 
 
 class ManagerCarPlayModeTest(unittest.TestCase):
@@ -1626,7 +1334,8 @@ class ManagerCarPlayModeTest(unittest.TestCase):
         manager = ROOT / "toolchain/manager"
         src = manager / "app/src/kr/danpung/manager"
         with tempfile.TemporaryDirectory() as classes:
-            subprocess.run(["java", "com.sun.tools.javac.Main", "-encoding", "UTF-8", "-d", classes,
+            from tools.build import javac
+            javac(["-encoding", "UTF-8", "-d", classes,
                             *(src / (name + ".java") for name in
                               ("StatusModel", "Scenarios", "ClimateLayoutSpec", "CpClimateLayout",
                                "UiText", "ControlMessages")),

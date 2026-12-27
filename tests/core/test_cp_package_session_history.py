@@ -11,14 +11,40 @@ import tempfile
 import unittest
 import zipfile
 from tests.core.candidate_artifacts import verified_image
+from tools.build import javac
 from . import test_cp_bootstrap_guard as b
 from .test_cp_attach_history import verify_frame
 from .test_cp_carplay_modes import check_fresh_settings
-from .cp_packaged_history import profile_labels, profile_dex, expected_delta_count, scoped_fast_test
+from .cp_packaged_history import profile_labels, profile_dex
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 sys.path.insert(0,str(ROOT/"toolchain/chain"))
+
+
+def compile_sessions(work,sdk):
+    """제품 소비자·제공자와 시작 응답을 SDK로 컴파일하고 실행 클래스 경로를 돌려준다."""
+    out=work/"classes";out.mkdir()
+    # Compile the real consumer/provider against the SDK. Their runtime calls
+    # will use injected RF/clock/socket transport only in the host process.
+    wifi=list((ROOT/"src/kr-usbwifi-existing").rglob("*.java"))
+    wifi+=list((ROOT/"src/dp-usbwifi").rglob("*.java"))+[ROOT/"tests/wifi/android/ApFixture.java",HERE/"PackageApRuntime.java"]
+    javac(["-encoding","UTF-8","-cp",sdk,"-d",out,*wifi],check=True,timeout=90)
+    stubs=dict(b.STUBS)
+    del stubs["kr/danpung/cpc/AaDiag.java"]
+    stubs["android/util/Log.java"]=stubs["android/util/Log.java"].replace(
+        "public static int i(String tag, String msg) { return 0; }",
+        'public static boolean sawSession; public static int i(String tag,String msg){if(msg.startsWith("cpsess "))sawSession=true;return 0;}')
+    stubs["kr/danpung/cpc/BootstrapGuardTestRunner.java"]=b.HARNESS_JAVA
+    src=work/"src";sources=[]
+    for f,content in stubs.items():
+        path=src/f;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(content,encoding="utf-8");sources.append(path)
+    sources += [b.CPTHEME_JAVA/n for n in ("StartSession.java","DanpungTheme.java","CpLayoutDiag.java")]
+    sources += [ROOT/"src/kr-cpclimate/java/kr/danpung/cpc"/n for n in ("AaDiag.java","CrashGuard.java")]
+    sources += [b.CPTHEME_TEST,HERE/"AttachHistory.java",HERE/"PackageSession.java"]
+    cp=os.pathsep.join([str(out),str(sdk)])
+    javac(["-encoding","UTF-8","-cp",cp,"-d",out,*sources],check=True,timeout=90)
+    return cp
 
 
 class PackageSessions(unittest.TestCase):
@@ -32,12 +58,8 @@ class PackageSessions(unittest.TestCase):
         chain=Path(chain);data=Path(archive).read_bytes();stages=json.loads((chain/"chain-receipt.json").read_bytes())["stages"]
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             pack=z.read("packages/danpung.zip");receipt=json.loads(z.read("BUILD_RECEIPT.json"))
-        variant=receipt.get("package_variant")
-        install_zips=stages["package"].get("install_zips")
-        if isinstance(install_zips,dict) and variant in install_zips:
-            self.assertEqual(install_zips[variant]["sha256"],sha(data))
-        else:
-            self.assertEqual(stages["package"]["install_zip_sha256"],sha(data))
+        labels=profile_labels(receipt)
+        self.assertEqual(stages["package"]["install_zips"]["native"]["sha256"],sha(data))
         self.assertEqual(sha(pack),receipt["package_sha256"])
         if str(ROOT/"tools") not in sys.path:
             sys.path.insert(0,str(ROOT/"tools"))
@@ -45,100 +67,46 @@ class PackageSessions(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(pack)) as z,tempfile.TemporaryDirectory() as tmp:
             tmp=Path(tmp);members={n:z.read(n) for n in ("BUILD","bin/DCore","dp-manager/control.sh","files/settings-default.conf")}
             for k,v in members.items():self.assertEqual(sha(v),receipt["members"][k])
-            dex_engine=receipt.get("dex_engine","dex")
-            stamped_dipo_outs=set()
-            native = fmt.native_receipt(receipt)
-            if native:
-                self.assertEqual(dex_engine, "exec")
-                self.assertFalse(any(n.endswith(".lpd") or n.startswith("files/porter") for n in z.namelist()))
-                for gen in ("V039", "V040"):
-                    path = f"files/dex-native/{gen}/HKMC_DiPO.dnp"
-                    self.assertEqual(sha(z.read(path)), receipt["members"][path])
-            elif dex_engine=="exec":
-                self.assertEqual(variant,"fast")
-                self.assertEqual(receipt.get("fast_delta_count"),expected_delta_count(receipt))
-                self.assertFalse(any(n.startswith(("files/porter/", "files/porter-")) for n in z.namelist()))
-                inner_members={n:z.read(n) for n in z.namelist() if not n.endswith("/")}
-                for line in fmt.lp_table_rows(inner_members,"danpung"):
-                    parts=line.split("|")
-                    if parts[0]=="odex" and parts[1]=="HKMC_DiPO":
-                        self.assertIn(parts[4],z.namelist())
-                        stamped_dipo_outs.add(parts[3])
-            else:
-                for generation in ("v039", "v040"):
-                    self.assertIn(f"files/porter-{generation}/delta/HKMC_DiPO.delta", z.namelist())
-                self.assertFalse(any(n.endswith(".lpd") for n in z.namelist()))
+            self.assertEqual(receipt["dex_engine"], "exec")
+            self.assertFalse(any(n.endswith(".lpd") or n.startswith("files/porter") for n in z.namelist()))
+            for gen in ("V039", "V040"):
+                path = f"files/dex-native/{gen}/HKMC_DiPO.dnp"
+                self.assertEqual(sha(z.read(path)), receipt["members"][path])
             provider=next(n for n in z.namelist() if n.endswith("/provider.jar"))
             jar=z.read(provider);self.assertEqual(sha(jar),receipt["members"][provider])
             with zipfile.ZipFile(io.BytesIO(jar)) as j:
                 provider_dex=verified_image(j.read("classes.dex"))
                 self.assertIn("Lkr/danpung/grt/ProviderCore;",provider_dex.classes)
-            out=tmp/"classes";out.mkdir()
-            # Compile the real consumer/provider against the SDK. Their runtime calls
-            # will use injected RF/clock/socket transport only in the host process.
-            wifi=list((ROOT/"src/kr-usbwifi-existing").rglob("*.java"))
-            wifi+=list((ROOT/"src/dp-usbwifi").rglob("*.java"))+[ROOT/"tests/wifi/android/ApFixture.java",HERE/"PackageApRuntime.java"]
-            subprocess.run(["javac","-encoding","UTF-8","-cp",sdk,"-d",out,*wifi],check=True,timeout=90)
-            stubs=dict(b.STUBS)
-            del stubs["kr/danpung/cpc/AaDiag.java"]
-            stubs["android/util/Log.java"]=stubs["android/util/Log.java"].replace(
-                "public static int i(String tag, String msg) { return 0; }",
-                'public static boolean sawSession; public static int i(String tag,String msg){if(msg.startsWith("cpsess "))sawSession=true;return 0;}')
-            stubs["kr/danpung/cpc/BootstrapGuardTestRunner.java"]=b.HARNESS_JAVA
-            src=tmp/"src";sources=[]
-            for f,content in stubs.items():
-                path=src/f;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(content);sources.append(path)
-            sources += [b.CPTHEME_JAVA/n for n in ("StartSession.java","DanpungTheme.java","CpLayoutDiag.java")]
-            sources += [ROOT/"src/kr-cpclimate/java/kr/danpung/cpc"/n for n in ("AaDiag.java","CrashGuard.java")]
-            sources += [b.CPTHEME_TEST,HERE/"AttachHistory.java",HERE/"PackageSession.java"]
-            cp=os.pathsep.join([str(out),str(sdk)])
-            subprocess.run(["javac","-encoding","UTF-8","-cp",cp,"-d",out,*sources],check=True,timeout=90)
+            cp=compile_sessions(tmp,sdk)
             # Check that the declared package firmware and rebuilt DEX actually
             # contain the same tested functional entry points for each admitted model.
-            desc=z.read("NEMESIS.data").decode()
-            nemesis = fmt.parse_ini_strict(desc)[0]["nemesis"]
-            if scoped_fast_test(receipt):
-                models = ",".join(v.removesuffix("040") + "_kr" for v in receipt["vehicles"])
-                self.assertEqual(nemesis["models"], models)
-            elif variant=="fast":
-                self.assertIn(f"models={fmt.MULTI_VEHICLE_MODELS}\n",desc)
-                self.assertNotIn("*.KOR.*.V039.*",desc)
-            elif variant in ("universal", "native"):
-                self.assertEqual(nemesis["models"], fmt.UNIVERSAL_MODELS)
-                expected = fmt.NATIVE_SELECTORS if variant == "native" else fmt.UNIVERSAL_SELECTORS
-                self.assertEqual(nemesis["os"], ",".join(expected))
+            nemesis = fmt.parse_ini_strict(z.read("NEMESIS.data").decode())[0]["nemesis"]
+            self.assertEqual(nemesis["models"], fmt.UNIVERSAL_MODELS)
+            self.assertEqual(nemesis["os"], ",".join(fmt.NATIVE_SELECTORS))
             from .test_f12_dlogd_ctl_lifecycle import ProcessLifecycle
             ProcessLifecycle.setUpClass()
             self.addCleanup(ProcessLifecycle.doClassCleanups)
             import fnmatch
             selectors = nemesis["os"].split(",")
-            if variant in ("universal", "native"):
-                # Exercise the actual ZIP, including unregistered domestic
-                # products. A descriptor match still requires DCore admission.
-                for generation in ("V038", "V039", "V040", "V041"):
-                    product = f"OTHER.KOR.0000.{generation}.001.261103"
-                    allowed = variant == "native" or generation in ("V039", "V040")
-                    self.assertEqual(any(fnmatch.fnmatchcase(product, pat) for pat in selectors),
-                                     allowed, product)
-                    foreign = product.replace(".KOR.", ".EUR.")
-                    self.assertFalse(any(fnmatch.fnmatchcase(foreign, pat) for pat in selectors), foreign)
-            for label in profile_labels(receipt):
+            # Exercise the actual ZIP, including unregistered domestic
+            # products. A descriptor match still requires DCore admission.
+            for generation in ("V038", "V039", "V040", "V041"):
+                product = f"OTHER.KOR.0000.{generation}.001.261103"
+                self.assertTrue(any(fnmatch.fnmatchcase(product, pat) for pat in selectors), product)
+                foreign = product.replace(".KOR.", ".EUR.")
+                self.assertFalse(any(fnmatch.fnmatchcase(foreign, pat) for pat in selectors), foreign)
+            for label in labels:
                 model = label.removesuffix("040")
                 firmware = model.upper() + ".KOR.0000." + ("V040.001.261103" if label.endswith("040") else "V039.001.260902")
                 self.assertTrue(any(fnmatch.fnmatchcase(firmware, pat) for pat in selectors), label)
                 app = "HKMC_DiPO"
-                raw = profile_dex(chain, stages, receipt, label, app)
-                if not scoped_fast_test(receipt):
-                    row = stages["porter-fp"]["verify_"+label]["apps"][app]
-                    self.assertIn(row["reply"], ("ok identical", "ok learned"))
-                    self.assertEqual((row["conflicts"], row["refs_differ"], row["renames"]), (0, 0, []))
-                    check = stages["porter-fp"]["verify_"+label]["dalvik_verify"][app]
-                    self.assertTrue(check["pass"])
-                    self.assertEqual(check["violations"], 0)
-                if native:
-                    self.assertEqual(sha(raw), stages["package"]["dex_comparison"]["profiles"][label][app]["dex_sha256"])
-                elif dex_engine=="exec":
-                    self.assertIn(hashlib.md5(raw).hexdigest(),stamped_dipo_outs)
+                raw = profile_dex(chain, stages, label, app)
+                row = stages["porter-fp"]["verify_"+label]["apps"][app]
+                self.assertIn(row["reply"], ("ok identical", "ok learned"))
+                self.assertEqual((row["conflicts"], row["refs_differ"], row["renames"]), (0, 0, []))
+                check = stages["porter-fp"]["verify_"+label]["dalvik_verify"][app]
+                self.assertTrue(check["pass"])
+                self.assertEqual(check["violations"], 0)
                 image=verified_image(raw)
                 # C-25: the classes exercised below must be inside the DEX this candidate ships for every
                 # dex:<App> the binding ledger assigns to this variant (not a fixed class-name guess).

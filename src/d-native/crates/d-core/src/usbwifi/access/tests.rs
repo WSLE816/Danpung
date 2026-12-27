@@ -102,7 +102,7 @@ fn per_protocol_counters_are_observations_only() {
 
 #[test]
 fn lifetimes_with_stock_grt_and_external_interfaces() {
-    for (iface, subnet) in [("wlan0", 0), ("rtwlan0", 50), ("wlan1", 43), ("dl3ap0", 43)] {
+    for (iface, subnet) in [("wlan0", 0), ("rtwlan0", 50), ("wlan1", 43), ("dl3ap0", 43), ("tether", 87)] {
         let mut io = Mock::new();
         let base = io.listing.clone();
         let plan = Access::new(iface, address(subnet, false));

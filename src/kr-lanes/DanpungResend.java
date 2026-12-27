@@ -131,6 +131,11 @@ public final class DanpungResend implements Runnable {
         } catch (Throwable ignored) { }
     }
 
+    /** An AA HUD list was sent to the cluster of the current guidance and not blanked since. */
+    static boolean hasList() {
+        synchronized (DanpungLane.class) { return F2[AA] != null && F2_CLUSTER[AA] == DanpungGuide.AA.cluster; }
+    }
+
     static void poke() {
         try {
             synchronized (DanpungLane.class) {
@@ -188,7 +193,7 @@ public final class DanpungResend implements Runnable {
         DanpungGuide.Pub p = pub(r);
         if (p.ended || p.live != 1) return WHY_END;
         long limit = r == AA && p.richHeld && DanpungAaLink.mainKept()
-                ? DanpungNav.HOLD_MS : DanpungGuide.LOST_MS;
+                ? DanpungNav.HOLD_MS + DanpungStandard.stood : DanpungGuide.LOST_MS;
         if (now < p.lastTbt || now - p.lastTbt > limit) return WHY_SILENT;
         if (DanpungGuide.phoneSuperseded(p)) return WHY_PEER;
         return 0;
@@ -206,6 +211,9 @@ public final class DanpungResend implements Runnable {
         if (why == 0) {
             Object live = r == CP ? DanpungGuide.CP.cluster : DanpungAaLink.liveMainCluster();
             if (live == null || live != F2_CLUSTER[r]) {
+                // Half-way through a STATE of the displayed step nothing is confirmed: send nothing, keep the list.
+                Object pending = live == null && r == AA ? DanpungAaLink.pendingMainCluster() : null;
+                if (pending != null && pending == F2_CLUSTER[r]) return true;
                 dropF2(r, WHY_CLUSTER, now);
                 return false;
             }

@@ -14,13 +14,11 @@ import package_format as fmt
 import porter_stage as ps
 import rebuild
 from common import read_json, require, sha256_file, write_json
-from port_neev040_reflection import V040_PHONE_LAYOUT, verify_navi, verify_phone
+from port_neev040_reflection import verify_navi, verify_phone
 from v040_inputs import NEEV_ID, check_v040_inputs
 
 
-def run_port(tools, stock039, stock040, chain, work, *, jni_elfs=None,
-             profile_id=NEEV_ID, ref039_dir=None, ref040_dir=None,
-             skip_ref040_pack: bool = False):
+def run_port(tools, stock039, stock040, chain, work, *, jni_elfs=None, ref039_dir=None):
     donor = rebuild._final_dex_map(chain)
     stages = read_json(chain / "chain-receipt.json")["stages"]
     require(stages["dalvik-verify"]["pass"], "V039 Dalvik 검증 필요")
@@ -37,18 +35,13 @@ def run_port(tools, stock039, stock040, chain, work, *, jni_elfs=None,
         require(sha256_file(path) == stages["dalvik-verify"]["apps"][app]["dex_sha256"],
                 f"V039 검증 후 DEX 변경 {app}")
     edited039 = rebuild._collect_edited_methods(stages)
-    check_v040_inputs(stock040, profile_id)
+    check_v040_inputs(stock040, NEEV_ID)
     work.mkdir(parents=True)
     common.ensure_case_sensitive_dir(work)
     final = work / "dex"
     final.mkdir()
     donor_hashes = {app: sha256_file(path) for app, path in donor.items()}
-    if profile_id != NEEV_ID:
-        require(ref040_dir is not None, "다른 차종 이식에는 같은 빌드의 NEEV V040 기준 팩이 필요합니다")
-        require(read_json(ref040_dir / "donor-dex.json") == donor_hashes,
-                "NEEV V040 기준 팩의 V039 입력 DEX가 다릅니다")
-        return port_from_v040(tools, stock040, work, ref040_dir, specs, profile_id,
-                              skip_ref040_pack=skip_ref040_pack)
+
     def script(name, *args):
         common.run_cmd([sys.executable, "-X", "utf8", "-I", "-B", ROOT / "tools" / name, *args],
                        log_path=work / (name + ".log"), env=tools.env_with_libs())
@@ -64,8 +57,8 @@ def run_port(tools, stock039, stock040, chain, work, *, jni_elfs=None,
             receipt.extend(["--carplay-elf", assigned["libDCarPlay.so"]])
         if "libDWireless.so" in assigned:
             receipt.extend(["--wireless-elf", assigned["libDWireless.so"]])
-        script("port_neev040_iap2.py", "--stock", stock040, "--profile-id", profile_id, "--java", tools.java,
-               "--cp", tools.smali_cp, "--donor", donor["Iap2ServerApp"],
+        script("port_neev040_iap2.py", "--stock", stock040, "--profile-id", NEEV_ID, "--java", tools.java,
+               "--cp", tools.smali_cp, "--cache", tools.cache, "--donor", donor["Iap2ServerApp"],
                "--donor-sha256", stages["usbwifi-existing"]["apps"]["Iap2ServerApp"]["dex_sha256"],
                *receipt, "--out", work / "iap")
         shutil.copyfile(work / "iap/Iap2ServerApp.dex", final / "Iap2ServerApp.dex")
@@ -76,7 +69,6 @@ def run_port(tools, stock039, stock040, chain, work, *, jni_elfs=None,
         if ref039_dir is None:
             cls, pack, _, _, _ = ps.build_reference_pack(
                 tools, stock039, donor, work / "ref039", edited039,
-                allow_committed_reuse=skip_ref040_pack,
             )
         else:
             pins = read_json(ref039_dir / "porter-pins.json")
@@ -85,8 +77,9 @@ def run_port(tools, stock039, stock040, chain, work, *, jni_elfs=None,
             cls, pack = checked_pack(ref039_dir, pins)
 
         def apps():
-            script("port_neev040_apps.py", "--stock039", stock039, "--stock040", stock040, "--profile-id", profile_id,
-                   "--pack", pack, "--java", tools.java, "--smali-cp", tools.smali_cp, "--out", work / "apps",
+            script("port_neev040_apps.py", "--stock039", stock039, "--stock040", stock040, "--profile-id", NEEV_ID,
+                   "--pack", pack, "--java", tools.java, "--smali-cp", tools.smali_cp, "--cache", tools.cache,
+                   "--out", work / "apps",
                    "--skip-dalvik-subset",
                    *(arg for elf in jni_elfs.values() for arg in ("--jni-elf", elf)))
             for app in ("Bluetooth", "HKMC_DiPO", "HKMC_GPM"):
@@ -114,8 +107,7 @@ def run_port(tools, stock039, stock040, chain, work, *, jni_elfs=None,
         futures = [f_iap, pool.submit(apps), pool.submit(remaining)]
         for job in futures:
             job.result()
-    report = verify_port(tools, stock040, work, cls, specs, profile_id,
-                         skip_ref040_pack=skip_ref040_pack)
+    report = verify_port(tools, stock040, work, cls, specs)
     write_json(work / "donor-dex.json", donor_hashes)
     return report
 
@@ -129,27 +121,8 @@ def checked_pack(directory, pins):
     return directory / "porter-build/classes", pack
 
 
-def port_from_v040(tools, stock040, work, ref040_dir, specs, profile_id, *,
-                   skip_ref040_pack: bool = False):
-    pins = read_json(ref040_dir / "porter-pins.json")
-    require(pins["profile_id"] == NEEV_ID and pins["package_version"] == fmt.PACKAGE_VERSION,
-            "NEEV V040 기준 팩 식별자 또는 버전 불일치")
-    cls, pack = checked_pack(ref040_dir / "ref040", pins)
-    served = ps.verify_porter_serve(tools, cls, pack, stock040, fmt.PORTER_APPS, work / "serve",
-                                    verify_dalvik=False, jni_specs_by_app=specs)
-    for app in fmt.PORTER_APPS:
-        shutil.copyfile(work / "serve" / (app + ".rebuilt.dex"), work / "dex" / (app + ".dex"))
-    model, = (k for k, pid in fmt.OFFICIAL_PROFILES.items() if pid == profile_id)
-    verify_phone((work / "dex/PhoneProjection.dex").read_bytes(), layout=V040_PHONE_LAYOUT[model])
-    verify_navi((work / "dex/HKMC_Navi_ExSL.dex").read_bytes())
-    report = verify_port(tools, stock040, work, cls, specs, profile_id,
-                         skip_ref040_pack=skip_ref040_pack)
-    report["v040_reference_serve"] = served
-    return report
-
-
 def fast_reference_rows(tools, stock040, work, pins):
-    """Pin test Fast deltas to the NEEV reference DEX bytes before porter normalization."""
+    """Pin the V040 profile's deltas to the NEEV reference DEX bytes before porter normalization."""
     rows = {}
     for app, ref in pins["reference_dex"].items():
         stock = (stock040 / ref["stock_rel"]).read_bytes()
@@ -171,7 +144,7 @@ def _diff_methods_in_memory(tools, stock040: Path, dex_map: dict[str, Path], wor
     """Neev040Apps diff-methods로 7개 앱의 API 17 메서드 차분을 단일 JVM 메모리에서 일괄 계산한다(디스크 .smali 0건)."""
     import port_neev040_apps as pna
 
-    cls_dir = pna.ensure_neev040_classes(tools.java, tools.smali_cp, tools.cache)
+    cls_dir = pna.compile_neev040_classes(tools.java, tools.smali_cp)
     cp = os.pathsep.join([str(cls_dir), tools.smali_cp])
     diff_dir = work / "diff"
     diff_dir.mkdir(parents=True, exist_ok=True)
@@ -185,8 +158,7 @@ def _diff_methods_in_memory(tools, stock040: Path, dex_map: dict[str, Path], wor
     return {app: {c: set(ms) for c, ms in raw[app].items()} for app in fmt.PORTER_APPS}
 
 
-def verify_port(tools, stock040, work, cls, jni_specs_by_app, profile_id=NEEV_ID, *,
-                skip_ref040_pack: bool = False):
+def verify_port(tools, stock040, work, cls, jni_specs_by_app):
     dex = {app: work / "dex" / (app + ".dex") for app in fmt.PORTER_APPS}
     if tools is not None and ps._diff_target_edited_methods is _ORIG_DIFF_TARGET_EDITED_METHODS:
         edited = _diff_methods_in_memory(tools, stock040, dex, work)
@@ -202,20 +174,14 @@ def verify_port(tools, stock040, work, cls, jni_specs_by_app, profile_id=NEEV_ID
     write_json(work / "dalvik-verify.json", report)
     require(report["pass"] and all(not r["unresolved_fields"] and not r["unresolved_methods"]
                                    for r in report["apps"].values()), "V040 Dalvik 검증 실패")
-    classes = None
-    if not skip_ref040_pack:
-        _, _, files, _, classes = ps.build_reference_pack(tools, stock040, dex, work / "ref040",
-                                                          edited, firmware="261103")
-        pins = ps.build_porter_pins_doc(stock040, dex, files,
-                                        existing_pins_path=ROOT / "profiles" / profile_id / "porter-pins.json")
-        pins["profile_id"] = profile_id
-        write_json(work / "porter-pins.json", pins)
-        if profile_id == NEEV_ID:
-            write_json(work / "fast-reference-rows.json", fast_reference_rows(tools, stock040, work, pins))
+    _, _, files, _, classes = ps.build_reference_pack(tools, stock040, dex, work / "ref040", edited, firmware="261103")
+    pins = ps.build_porter_pins_doc(stock040, dex, files)
+    pins["profile_id"] = NEEV_ID
+    write_json(work / "porter-pins.json", pins)
+    write_json(work / "fast-reference-rows.json", fast_reference_rows(tools, stock040, work, pins))
     return {
         "pass": True,
-        **({"delta_classes": classes} if classes is not None else {}),
-        "ref040_pack_skipped": bool(skip_ref040_pack),
+        "delta_classes": classes,
         "dalvik_verify": report["apps"],
         "dex_sha256": {app: sha256_file(path) for app, path in dex.items()},
     }
@@ -225,16 +191,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("stock039", "stock040", "chain039", "out"):
         parser.add_argument("--" + key, type=lambda p: Path(p).resolve(), required=True)
-    parser.add_argument("--profile-id", default=NEEV_ID)
     parser.add_argument("--ref039-dir", type=Path)
-    parser.add_argument("--ref040-dir", type=Path)
-    parser.add_argument("--skip-ref040-pack", action="store_true",
-                        help="Dalvik 7/7·JNI·reflection 검증은 유지하고 미사용 V040 Universal 포터 레퍼런스 팩 생성만 생략")
     args = parser.parse_args()
     require(not args.out.exists() and not any(args.out.is_relative_to(p) for p in
             (ROOT, args.stock039, args.stock040, args.chain039)), "새 외부 출력 경로 필요")
     result = run_port(common.ToolEnv(common.default_cache_dir()), args.stock039, args.stock040,
-                      args.chain039, args.out, profile_id=args.profile_id,
-                      ref039_dir=args.ref039_dir, ref040_dir=args.ref040_dir,
-                      skip_ref040_pack=args.skip_ref040_pack)
+                      args.chain039, args.out, ref039_dir=args.ref039_dir)
     write_json(args.out / "receipt.json", result)

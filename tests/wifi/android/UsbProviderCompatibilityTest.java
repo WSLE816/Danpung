@@ -116,7 +116,7 @@ public final class UsbProviderCompatibilityTest {
         String dl3 = config("dl3ap0", "ctrl_interface=/data/misc/wifi/hostapd\nchannel=36\n"
                 + "hw_mode=a\ncountry_code=KR\nieee80211d=1\nieee80211n=1\nmax_num_sta=5\n"
                 + "ignore_broadcast_ssid=0\nwpa_key_mgmt=WPA-PSK\n");
-        for (String text : new String[]{grt, ev6, staged, dl3}) {
+        for (String text : new String[]{grt, ev6, staged, dl3, dl3.replace("dl3ap0", "tether")}) {
             Map<String,String> h=ProviderCore.parse(text,16384);
             String name=h.get("interface");
             int freq=ProviderCore.frequency(Integer.parseInt(h.get("channel")));
@@ -138,7 +138,7 @@ public final class UsbProviderCompatibilityTest {
             reject(text.replace("CCMP","TKIP"),freq,3,NETWORK,7);
             reject(text.replace(name,"eth0"),freq,3,NETWORK,7);
         }
-        for (String name : new String[]{"dl3ap","dl3ap00","dl3ap1","dl3ap0+","kpp0","wlx001122334455"}) {
+        for (String name : new String[]{"dl3ap","dl3ap00","dl3ap1","dl3ap0+","kpp0","wlx001122334455","tether0","tether+","tether/","rndis0","TETHER"}) {
             reject(dl3.replace("dl3ap0",name),5180,3,NETWORK,7);
         }
         System.out.println("USB Wi-Fi AP profiles, stale leases, ownership and STA isolation: " + checks);

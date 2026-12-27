@@ -7,13 +7,16 @@ use std::{
     os::{
         fd::AsRawFd,
         unix::{
-            fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
             net::UnixStream,
         },
     },
     path::Path,
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicBool, AtomicI32, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicI32, Ordering},
+        OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -84,6 +87,26 @@ pub(crate) fn stopped() -> bool {
     STOP.load(Ordering::Relaxed)
 }
 
+/// 공조 서버가 시작할 때의 설치. 업데이트는 실행 중인 서버를 두고 파일만 바꾼다.
+static PACKAGE: OnceLock<Option<(u64, u64)>> = OnceLock::new();
+fn package() -> Option<(u64, u64)> {
+    let core = fs::metadata(path("/data/nemesis/apps/danpung/bin/DCore")).ok()?;
+    Some((core.dev(), core.ino()))
+}
+pub(crate) fn remember_package() {
+    let _ = PACKAGE.set(package());
+}
+/// 서버가 시작한 뒤에 파일이 바뀌었는지 답한다. 이전 서버와 새 도우미는 서로 다른 버전이라 함께 쓰지 않는다.
+/// 공조 도우미를 다시 띄워야 하는 때라면 이 서버를 끝낸다. 감독자가 새 버전의 서버를 시작한다.
+pub(crate) fn replaced(climate: bool) -> bool {
+    let replaced = PACKAGE.get().is_some_and(|first| *first != package());
+    if replaced && climate {
+        // SAFETY: the signal goes to this process, whose handler only wakes its loop.
+        unsafe { kill(std::process::id() as i32, 15) };
+    }
+    replaced
+}
+
 struct Worker(Child);
 impl Worker {
     fn start(cmd: &mut Command) -> io::Result<Self> {
@@ -127,7 +150,8 @@ fn count(text: &str, boot: &str) -> Option<u8> {
     };
     fields.next().is_none().then_some(count)
 }
-fn read_count(file: &Path, boot: &str) -> Option<u8> {
+/// 이번 부팅에 충돌한 횟수. 퓨즈를 다 썼거나 읽을 수 없으면 `None`이고 감독자는 서버를 시작하지 않는다.
+pub(crate) fn read_count(file: &Path, boot: &str) -> Option<u8> {
     match hooks::read_file(file, 256) {
         Ok(data) => std::str::from_utf8(&data).ok().and_then(|s| count(s, boot)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Some(0),
@@ -262,6 +286,7 @@ fn supervise(name: &str, signals: &mut Signals) -> io::Result<()> {
     }
     let fuse = control.join(format!("dcrash.{name}"));
     while !stopped() && enabled(&control, name) && read_count(&fuse, boot).is_some() {
+        let started = package();
         let mut child = Worker::start(Command::new(&core).arg(name).stdin(Stdio::null()));
         let rc = match child.as_mut() {
             Ok(worker) => loop {
@@ -281,6 +306,14 @@ fn supervise(name: &str, signals: &mut Signals) -> io::Result<()> {
         }
         if rc == 0 && name == "health" {
             return Ok(());
+        }
+        // 업데이트 중에 끝난 이전 서버는 충돌로 세지 않는다. NEMESIS가 보관한 이전 폴더를 치우면 복사가 끝난 것이다.
+        if name == "climate" && (package().is_none() || package() != started) {
+            let kept = path("/data/nemesis/apps/.danpung.old");
+            while !stopped() && (package().is_none() || hooks::exists(&kept)) {
+                thread::sleep(Duration::from_millis(500));
+            }
+            continue;
         }
         if rc == 0 || rc == 75 {
             break;
@@ -328,7 +361,6 @@ pub(crate) fn run(name: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
     #[test]
     fn validates_fuse_against_this_boot() {
         assert_eq!(count("A 1\n", "A"), Some(1));
@@ -411,5 +443,96 @@ mod tests {
         }
         assert!(supervisor.0.wait().unwrap().success());
         assert!(!fuse.exists());
+
+        // 업데이트가 파일을 바꾼 뒤에 끝난 이전 서버. NEMESIS의 순서대로 이전 폴더를 옮기고 새 파일을 복사한 다음
+        // 옮겨 둔 폴더를 치운다. 그때 새 버전으로 시작하고 충돌로 세지 않는다.
+        let ready = root.join("ready");
+        let kept = root.join("data/nemesis/apps/.danpung.old");
+        let script = |p: &Path, text: &str, mode: u32| {
+            fs::write(p, text).unwrap();
+            fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let old = |end: &str| {
+            script(&worker, &format!("#!/bin/sh\necho old > \"$DANPUNG_ROOT/ready\"\nwhile [ ! -f \"$DANPUNG_ROOT/end\" ]; do sleep 0.05; done\n{end}\n"), 0o755);
+        };
+        // 두 번 확인하는 동안 새로 시작한 것도 충돌 기록도 없어야 한다.
+        let waits = |why: &str| {
+            thread::sleep(Duration::from_millis(1200));
+            assert!(!fuse.exists() && !ready.exists(), "{why}");
+        };
+        for (end, finish) in [("exit 0", true), ("exit 3", true), ("exit 3", false)] {
+            old(end);
+            let mut supervisor = start();
+            await_file(&ready, "old\n");
+            fs::create_dir(&kept).unwrap();
+            fs::rename(&worker, kept.join("DCore")).unwrap();
+            fs::remove_file(&ready).unwrap();
+            fs::write(root.join("end"), "").unwrap();
+            waits("the package is gone");
+            let new = "#!/bin/sh\necho new > \"$DANPUNG_ROOT/ready\"\nexec sleep 30\n";
+            script(&worker, new, 0o644);
+            waits("NEMESIS still copies");
+            fs::set_permissions(&worker, fs::Permissions::from_mode(0o755)).unwrap();
+            waits("the installation is not finished");
+            if finish {
+                fs::rename(&kept, root.join("kept")).unwrap();
+                await_file(&ready, "new\n");
+            }
+            let asked = Instant::now();
+            unsafe {
+                kill(supervisor.0.id() as i32, 15);
+            }
+            assert!(supervisor.0.wait().unwrap().success());
+            assert!(asked.elapsed() < Duration::from_secs(1) && !fuse.exists());
+            fs::remove_dir_all(if finish { root.join("kept") } else { kept.clone() }).unwrap();
+            fs::remove_file(root.join("end")).unwrap();
+            let _ = fs::remove_file(&ready);
+        }
+
+        // 전원이 끊겨 남은 폴더는 바뀌지 않은 설치의 시작을 늦추지 않고, 두 번 충돌하면 그대로 멈춘다.
+        fs::create_dir(&kept).unwrap();
+        script(&worker, "#!/bin/sh\necho x >> \"$DANPUNG_ROOT/ready\"\nexit 3\n", 0o755);
+        let mut supervisor = start();
+        await_file(&fuse, &format!("{boot} 2\n"));
+        assert_eq!(fs::read_to_string(&ready).unwrap(), "x\nx\n");
+        assert!(supervisor.status().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_replaced_package_starts_no_helper_and_ends_the_old_server() {
+        const ROLE: &str = "DANPUNG_FIXTURE_REPLACED_PACKAGE";
+        if std::env::var_os(ROLE).is_some() {
+            let core = path("/data/nemesis/apps/danpung/bin/DCore");
+            let helper = |name: &str, nice: &str| {
+                let mut cmd = Command::new(path(name));
+                cmd.arg(nice);
+                crate::sys::child::guard_parent(&mut cmd);
+                cmd.status().is_ok_and(|s| s.success())
+            };
+            let _signals = Signals::install().unwrap();
+            let (vm, climate) = ("/system/bin/app_process", "--nice-name=DClimateBinder");
+            remember_package();
+            assert!(helper(vm, climate) && !stopped());
+            fs::rename(&core, core.with_extension("old")).unwrap();
+            fs::copy(core.with_extension("old"), &core).unwrap();
+            assert!(helper("/system/xbin/nemesis", "") && !stopped(), "only helpers come from the package");
+            assert!(!helper(vm, "--nice-name=DTbtPrimary") && !stopped(), "guidance alone does not end climate");
+            assert!(!helper(vm, climate) && stopped());
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("dp-climate-package-{}", std::process::id()));
+        for name in ["data/nemesis/apps/danpung/bin/DCore", "system/bin/app_process", "system/xbin/nemesis"] {
+            let file = root.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let ok = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "service::tests::a_replaced_package_starts_no_helper_and_ends_the_old_server", "--nocapture"])
+            .env(ROLE, "1")
+            .env("DANPUNG_ROOT", &root)
+            .status();
+        let _ = fs::remove_dir_all(&root);
+        assert!(ok.unwrap().success());
     }
 }

@@ -52,7 +52,7 @@ class Candidate:
             elif app == "HKMC_GPM":
                 roots += ["dnative/DAaBridge", "DanpungNav", "DanpungAaClimateClient"]
             elif app == "Iap2ServerApp":
-                roots += ["dnative/DIap2Bridge", "DanpungThemeGate", "DanpungLog"]
+                roots += ["dnative/DIap2Bridge", "DanpungThemeGate", "DanpungLog", "usbexisting/WirelessPolicy"]
             jars = {}
             for i, (label, data) in enumerate(rail.archive_dex(self.archive, self.members, app)):
                 jar = self.work / f"{app}-{i}.jar"
@@ -74,11 +74,6 @@ def setUpModule():
 def tearDownModule():
     global candidate
     candidate = None
-
-
-def need_jdk():
-    if not shutil.which("javac") and not os.environ.get("JAVA_HOME"):
-        raise unittest.SkipTest("INCOMPLETE JDK 필요")
 
 
 def android_jar():
@@ -113,7 +108,6 @@ class Cp36BridgeFiles(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        need_jdk()
         tmp = tempfile.TemporaryDirectory(prefix="cp36-bridges-")
         cls.addClassCleanup(tmp.cleanup)
         cls.work = Path(tmp.name)
@@ -125,12 +119,11 @@ class Cp36BridgeFiles(unittest.TestCase):
         build.compile_java([SRC / "kr-lanes/NativeFiles.java",
                             SRC / "kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java",
                             TESTS / "climate/HostDCarPlayBridgeTest.java"], cls.carplay)
-        if candidate:
-            # 실행 경로에서는 제품 소스로 컴파일한 API 디렉터리를 모두 뺀다.
-            cls.fixtures = cls.work / "fixtures"
-            build.compile_java([TESTS / "lanes/HostDAaTest.java", TESTS / "lanes/HostDLanesFuseTest.java",
-                                TESTS / "climate/HostDIap2BridgeTest.java", TESTS / "climate/HostDCarPlayBridgeTest.java"],
-                               cls.fixtures, [cls.lanes, cls.iap2, cls.carplay])
+        # 후보를 시험하는 실행 경로에서는 제품 소스로 컴파일한 API 디렉터리를 모두 뺀다.
+        cls.fixtures = cls.work / "fixtures"
+        build.compile_java([TESTS / "lanes/HostDAaTest.java", TESTS / "lanes/HostDLanesFuseTest.java",
+                            TESTS / "climate/HostDIap2BridgeTest.java", TESTS / "climate/HostDCarPlayBridgeTest.java"],
+                           cls.fixtures, [cls.lanes, cls.iap2, cls.carplay])
 
     def replay(self, classpath, name, expected, apps):
         cases = ((f"{app}/{label}", [self.fixtures, jar])
@@ -322,7 +315,7 @@ public final class Cp36ThemeGate {
 
 class Cp36ThemeGate(unittest.TestCase):
     def test_cp36_unbound_refusal_is_visible_when_cp_theme_on(self):
-        need_jdk()
+        build.ensure_wireless_host()
         with tempfile.TemporaryDirectory(prefix="cp36-theme-") as tmp:
             root = Path(tmp)
             sources = [TESTS / "lanes/stubs/android/os/FileObserver.java"]
@@ -335,10 +328,11 @@ class Cp36ThemeGate(unittest.TestCase):
             classes = root / "fixtures"
             build.compile_java([*sources, SRC / "kr-lanes/NativeFiles.java",
                                 SRC / "kr-lanes/DanpungThemeGate.java", SRC / "kr-lanes/DIap2Bridge.java",
+                                SRC / "kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java",
                                 SRC / "kr-lanes/DanpungLog.java"], api)
+            build.compile_java(sources, classes, [api])
             cases = {"host": [api]}
             if candidate:
-                build.compile_java(sources, classes, [api])
                 cases = {label: [classes, jar] for label, jar in candidate.restored("Iap2ServerApp").items()}
             for label, paths in cases.items():
                 with self.subTest(restored=label), tempfile.TemporaryDirectory(dir=root) as work:
@@ -351,7 +345,6 @@ class Cp36ClimateDemotion(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        need_jdk()
         jar = android_jar()
         if jar is None:
             raise unittest.SkipTest("INCOMPLETE Android API 18 android.jar 필요(DANPUNG_ANDROID_JAR)")
@@ -644,8 +637,12 @@ class Cp36Sysinfo(unittest.TestCase):
         self.task(206, "sh", "/system/bin/sh", f"{app}/dp-manager/logd.sh")
         self.task(207, "com.daudio.app.dipo", "com.daudio.app.dipo")
         self.prop("sys.danpung.d.climate", "dcore")
+        for role, value in (("navi", "fused"), ("gpm", "on"), ("dipo", "absent"), ("iap2", "PRIVATEBOOTTOKEN")):
+            self.prop("sys.danpung.d.lanes." + role, value)
 
         info = self.info(1)
+        for role, expected in (("navi", "fused"), ("gpm", "on"), ("dipo", "absent"), ("iap2", "invalid")):
+            self.assertEqual(self.row(info, "sys.danpung.d.lanes." + role), expected)
         self.assertEqual(self.row(info, "sys.danpung.d.climate"), "dcore")
         self.assertEqual(self.row(info, "iap2files"),
                          "dir=1 d_carplay.loading=0 d_carplay.starts=1 d_carplay.sess_guard=0 "

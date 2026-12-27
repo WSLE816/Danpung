@@ -409,7 +409,7 @@ public final class ThemeCleanupRace {
         boolean recheck = "recheck".equals(args[1]);
         if (recheck) owner.ambiguousFinalizeGen = genA;
         Thread end = new Thread(recheck
-                ? new DanpungProjectionOwner.Work(owner, genA, DanpungProjectionOwner.OP_RECHECK_FINALIZE, null)
+                ? new DanpungProjectionOwner.Work(owner, genA, DanpungProjectionOwner.OP_RECHECK_FINALIZE, null, 0)
                 : () -> {
                     if (failed) DanpungProjectionOwner.sessionFailed(service);
                     else DanpungProjectionOwner.finalized(service, 1);

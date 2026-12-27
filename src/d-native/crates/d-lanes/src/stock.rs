@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The single OEM lane strip belongs to the Navi process, not an AA route.
 //! No Java reference survives a call. Only unmodified F1 is eligible for reuse.
+pub(super) mod screen;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,8 +19,10 @@ pub(super) const REJOIN: i32 = 3;
 const CHANGED: i32 = 4;
 const SENT: i32 = 5;
 const RELEASE: i32 = 6;
+const LABEL_SENT: i32 = 7;
+const PHONE: i32 = 8;
 
-struct Strip {
+pub(super) struct Strip {
     len: usize,
     raw: [u8; MAX],
 }
@@ -30,7 +33,7 @@ impl Strip {
         raw: [0; MAX],
     };
 
-    fn changed(&self, bytes: &[u8]) -> bool {
+    pub(super) fn changed(&self, bytes: &[u8]) -> bool {
         // Keep the KitKat DSO independent of libc memcmp. All 81 bytes,
         // including OEM extensions, are part of the delivered frame.
         self.len == 0
@@ -43,7 +46,7 @@ impl Strip {
                 != 0
     }
 
-    fn copy(bytes: &[u8]) -> Option<Self> {
+    pub(super) fn copy(bytes: &[u8]) -> Option<Self> {
         if !(F1_BYTES..=MAX).contains(&bytes.len()) || !matches!(bytes, [0xf1, 1..=16, ..]) {
             return None;
         }
@@ -57,6 +60,7 @@ impl Strip {
 }
 
 struct Stock {
+    screen: screen::Screen,
     input: Strip,
     input_at: i64,
     meters: i32,
@@ -66,6 +70,7 @@ struct Stock {
 
 impl Stock {
     const EMPTY: Self = Self {
+        screen: screen::Screen::EMPTY,
         input: Strip::EMPTY,
         input_at: 0,
         meters: -1,
@@ -118,7 +123,9 @@ impl Stock {
                     return -1;
                 };
                 self.delivered = next;
+                self.screen.accepted(now);
             }
+            LABEL_SENT => self.screen.labelled(),
             RELEASE => self.delivered = Strip::EMPTY,
             _ => return -1,
         }
@@ -143,11 +150,18 @@ static SLOT: Slot = Slot {
 };
 
 pub(super) fn update(op: i32, data: &mut [u8], meters: i32, now: i64) -> i32 {
+    if op == PHONE {
+        return screen::recommended(data);
+    }
+    locked(|store| store.update(op, data, meters, now))
+}
+
+fn locked(f: impl FnOnce(&mut Stock) -> i32) -> i32 {
     if SLOT.busy.swap(true, Ordering::Acquire) {
         return -1;
     }
     // SAFETY: this thread acquired the sole writer slot. No references escape.
-    let result = unsafe { &mut *SLOT.state.get() }.update(op, data, meters, now);
+    let result = f(unsafe { &mut *SLOT.state.get() });
     SLOT.busy.store(false, Ordering::Release);
     result
 }

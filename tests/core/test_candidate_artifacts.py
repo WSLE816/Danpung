@@ -1,13 +1,15 @@
-"""후보 바이트 교체와 독립 실행이 DEX 캐시 경계를 통과하는지 검사한다."""
+"""후보 바이트 교체와 독립 실행이 DEX 캐시 경계를 통과하는지, Native가 아닌 ZIP을 거부하는지 검사한다."""
+import inspect
+import json
 from pathlib import Path
 import subprocess
 import tempfile
 from unittest import TestCase, TestResult
 from unittest.mock import patch
+import zipfile
 
 from tests.core import candidate_artifacts as artifacts
 from tests.porting.test_dalvik_verify import _build_synthetic_dex
-from tests.porting.test_rust_exec import lpd
 
 
 class CandidateArtifactsTest(TestCase):
@@ -42,21 +44,33 @@ class CandidateArtifactsTest(TestCase):
         self.assertCountEqual([name for name, _ in calls], ["bad1", "good", "bad2"])
         self.assertEqual(len({cwd for _, cwd in calls}), 3)
 
-    def test_delta_key_checks_both_inputs_and_resets_after_each_session(self):
-        stock = b"stock odex"
-        delta = lpd(stock, b"restored", compressed=False)
-        with patch.object(artifacts, "delta_result", wraps=artifacts.delta_result) as restore:
-            with artifacts.artifact_session():
-                self.assertEqual(artifacts.restore_delta(stock, delta), b"restored")
-                self.assertEqual(artifacts.restore_delta(stock, delta), b"restored")
-                self.assertEqual(restore.call_count, 1)
-                for before, patch_bytes in ((stock[:-1] + b"!", delta), (stock, delta[:-1] + b"!")):
-                    with self.assertRaises(ValueError):
-                        artifacts.restore_delta(before, patch_bytes)
-                self.assertEqual(restore.call_count, 3)
-            with artifacts.artifact_session():
-                artifacts.restore_delta(stock, delta)
-                self.assertEqual(restore.call_count, 4)
+    def test_names_used_by_the_private_device_tests_stay_available(self):
+        """비공개 볼트의 기기 시험 도구는 저장소 검색에 나오지 않는다. 지우면 전체 시험의 끝에서야 드러난다."""
+        from tests.core import carplay_guest_fixture as guest
+        from tools import package_format as fmt
+        from tools.vehicle_port import delta_result
+
+        self.assertIs(artifacts.restore_delta, delta_result)
+        self.assertEqual(guest.NEEV_PROFILES, {"neev": (fmt.OFFICIAL_PROFILES["neev"], "v039"),
+                                               "neev040": (fmt.OFFICIAL_PROFILES["neev040"], "v040")})
+        self.assertEqual(inspect.signature(guest.prepare).parameters["version"].kind, inspect.Parameter.KEYWORD_ONLY)
+
+    def test_non_native_zip_is_an_error_in_every_reader(self):
+        from tests.core import carplay_guest_fixture as guest, cp_packaged_history as history
+
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "candidate.zip"
+            for variant in ("fast", "universal", None):
+                receipt = {"profile": guest.PROFILE, "build_tier": "official-release", "package_variant": variant}
+                with zipfile.ZipFile(archive, "w") as outer:
+                    outer.writestr("BUILD_RECEIPT.json", json.dumps(receipt))
+                with self.subTest(variant=variant):
+                    with self.assertRaisesRegex(AssertionError, "Native"):
+                        list(artifacts.native_outputs(archive, {}, "HKMC_DiPO", chain_receipt=Path(directory) / "none"))
+                    with self.assertRaisesRegex(AssertionError, "Native"):
+                        history.profile_labels(receipt)
+                    with self.assertRaisesRegex(ValueError, "Native"):
+                        guest.native_output_pins(archive=archive)
 
     def test_verified_image_isolated_from_consumers_and_changed_input(self):
         descriptor = "Lp/C;"

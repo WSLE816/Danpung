@@ -35,6 +35,7 @@ if str(ROOT / "tools") not in sys.path:
     sys.path.append(str(ROOT / "tools"))
 import outer_sources  # noqa: E402  (single repo-path -> outer source/ mapping table)
 import package_format as fmt  # noqa: E402
+import test_kit  # noqa: E402
 
 CONTRACT = ROOT / "tests/core/cp_history_required.txt"
 BINDING = ROOT / "tests/core/cp_history_binding.tsv"
@@ -52,7 +53,7 @@ SOURCE_ROOTS = ("src", "tools", "toolchain", "tests", "profiles", "packaging",
 BACKEND_ROOTS = ("src", "toolchain/chain", "toolchain/dex_porter", "toolchain/native-features", "toolchain/native-recipes",
                  "toolchain/native-source", "tools/outer_sources.py", "packaging/runtime", "tools/asm_package_rows.py", "tools/build_cp_fingerprints.py",
                  "tools/build_aa_fingerprints.py", "tools/native_audio_formats.py", "tools/package_format.py",
-                 "tools/build_neev040.py", "tools/v040_inputs.py",
+                 "tools/build_neev040.py", "tools/v040_inputs.py", "tools/rust_cross.py",
                  "toolchain/managed/Neev040Apps.java", *D_NATIVE_INPUTS)
 # Harness code that may be compiled freely (it is the test, not the product).
 HARNESS_ROOTS = ("tests", "docs/technical/examples")
@@ -391,80 +392,29 @@ def load_binding(path=BINDING, needed=None):
 SCOPED_FAST_FLAGS = ("neev040_fast_test", "neev_fast_test", "neev_ax1_fast_test")
 
 
-def universal_test_receipt(receipt):
-    """Universal 실차 시험본은 전체 프로필과 두 세대 DEX 팩을 사용한다."""
-    if "universal_test" not in receipt and not (
-            receipt.get("package_variant") == "universal" and
-            (receipt.get("test_build") or receipt.get("build_tier") == "fast-test")):
-        return False
-    if (receipt.get("universal_test") is not True or receipt.get("test_build") is not True
-            or receipt.get("package_variant") != "universal" or receipt.get("build_tier") != "fast-test"
-            or receipt.get("dex_engine") != "dex" or receipt.get("profile") != fmt.OFFICIAL_PROFILES["neev"]
-            or any(key in receipt for key in (*SCOPED_FAST_FLAGS, "vehicles", "fast_delta_count"))):
-        raise ValueError("Universal 실차 시험 ZIP의 빌드 영수증 불일치")
-    return True
-
-
 def check_universal_build(receipt, build):
-    # DCore는 첫 줄만 읽고 payload_sha256은 커밋이 들어가는 BUILD를 제외한다.
-    trial = universal_test_receipt(receipt)
-    words = build.split()
-    if fmt.native_receipt(receipt):
-        if build.partition(b"\n")[0].split()[:1] != [fmt.LABEL.encode("ascii")]:
-            raise ValueError("Native 후보 ZIP의 BUILD 제품명 불일치")
-        fmt.validate_native_build(build, receipt["build_tier"])
-        return
-    if any(w == b"variant=native" or w.partition(b"=")[0] in (b"native_test", b"native_release") for w in words):
-        raise ValueError("다른 후보에 Native 표시가 있습니다")
-    if fmt.all_fast_test_receipt(receipt):
-        first = build.partition(b"\n")[0].split()
-        expected = [b"tier=fast-test", b"variant=fast"]
-        for row in (first, words):
-            if (row[:1] != [fmt.LABEL.encode("ascii")] or
-                    sorted(w for w in row if w.partition(b"=")[0] in
-                           (b"tier", b"variant", b"build_tier", b"test_build", b"universal_test")) != expected):
-                raise ValueError("전체 Fast 시험본의 BUILD 표시 불일치")
-        return
-    if not (trial or receipt.get("package_variant") == "universal" or b"variant=universal" in words
-            or any(w.partition(b"=")[0] == b"universal_test" for w in words)):
-        return
-    if not trial and "build_tier" not in receipt and "universal_test" not in receipt and not any(
-            w.partition(b"=")[0] in (b"tier", b"universal_test") for w in words):
-        return  # 빌드 티어 도입 이전의 보관본
-    first = build.partition(b"\n")[0].split()
-    expected = [b"variant=universal", b"tier=fast-test", b"universal_test=1"] if trial else [
-        b"variant=universal", b"tier=official-release"]
-    def tokens(line):
-        return sorted(w for w in line if w.partition(b"=")[0] in (
-            b"variant", b"tier", b"universal_test", b"test_build", b"build_tier"))
-    if (receipt.get("package_variant") != "universal"
-            or receipt.get("build_tier") != ("fast-test" if trial else "official-release")
-            or tokens(words) != sorted(expected) or tokens(first[1:]) != sorted(expected)
-            or (trial and first[:1] != [fmt.LABEL.encode("ascii")])):
-        raise ValueError("Universal 후보 ZIP의 BUILD 식별자와 빌드 영수증 불일치")
+    """Native가 아닌 영수증을 거절하고 BUILD의 첫 줄이 같은 티어인지 확인한다. payload_sha256은 BUILD를 제외한다."""
+    if not fmt.native_receipt(receipt):
+        raise ValueError(f"Native 후보 ZIP이 아닙니다: {receipt.get('package_variant')!r}")
+    if build.partition(b"\n")[0].split()[:1] != [fmt.LABEL.encode("ascii")]:
+        raise ValueError("Native 후보 ZIP의 BUILD 제품명 불일치")
+    fmt.validate_native_build(build, receipt["build_tier"])
 
 
 def archive_inventory(archive):
-    """Inner members, NEMESIS patch targets and (when present in legacy ZIPs) verified outer source/ members.
-
-    0.9.7-r3 install ZIPs omit the outer source/ tree (corresponding sources live in the public repository at
-    the same version/commit); in that case `sources` is None so binding/source checks validate against the
-    repository checkout verified by `backend_sources_sha256`.
-    """
+    """Native 후보의 외부 3멤버와 지문, 빌드 티어, 앱 편집 규칙을 확인하고 내부 구성을 돌려준다."""
     with zipfile.ZipFile(archive) as outer:
-        ordered = outer.namelist()
-        names = set(ordered)
-        if len(names) != len(ordered):
+        names = outer.namelist()
+        if len(set(names)) != len(names):
             raise ValueError("후보 ZIP에 중복된 외부 멤버가 있습니다")
-        payload = outer.read("packages/danpung.zip")
-        sources = {info.filename: outer.read(info) for info in outer.infolist()
-                   if info.filename.startswith("source/") and not info.is_dir()}
-        receipt = json.loads(outer.read("BUILD_RECEIPT.json")) if "BUILD_RECEIPT.json" in names else {}
-    if receipt.get("outer_sources") == 0 or receipt.get("wave") == fmt.WAVE:
-        if receipt.get("outer_sources") != 0 or names != fmt.OUTER_INSTALL_MEMBERS:
+        if set(names) != fmt.OUTER_INSTALL_MEMBERS:
             raise ValueError("후보 ZIP의 외부 3멤버·outer_sources=0 계약 불일치")
-        if hashlib.sha256(payload).hexdigest() != receipt.get("package_sha256"):
-            raise ValueError("내부 패키지 SHA-256이 출고 영수증과 다릅니다")
+        payload = outer.read("packages/danpung.zip")
+        receipt = json.loads(outer.read("BUILD_RECEIPT.json"))
+    if receipt.get("outer_sources") != 0:
+        raise ValueError("후보 ZIP의 외부 3멤버·outer_sources=0 계약 불일치")
+    if hashlib.sha256(payload).hexdigest() != receipt.get("package_sha256"):
+        raise ValueError("내부 패키지 SHA-256이 출고 영수증과 다릅니다")
     from io import BytesIO
     with zipfile.ZipFile(BytesIO(payload)) as inner:
         inner_entries = inner.infolist()
@@ -472,60 +422,39 @@ def archive_inventory(archive):
         if len(members) != len(inner_entries):
             raise ValueError("후보 내부 패키지에 중복된 멤버가 있습니다")
         inner_bytes = {info.filename: inner.read(info) for info in inner_entries if not info.is_dir()}
-        nemesis = inner_bytes["NEMESIS.data"].decode("utf-8")
-        build = inner_bytes.get("BUILD", b"")
-    computed_payload_sha = fmt.payload_sha256(inner_bytes)
-    if receipt.get("payload_sha256") is not None and receipt.get("payload_sha256") != computed_payload_sha:
-        raise ValueError("후보 ZIP의 payload_sha256이 출고 영수증과 다릅니다")
-    build_tier = receipt.get("build_tier")
-    if build_tier is not None:
-        if build_tier not in fmt.BUILD_TIERS:
-            raise ValueError(f"후보 ZIP의 build_tier 값이 올바르지 않습니다: {build_tier!r}")
-        tier_tokens = [w[5:].decode("ascii", "replace") for w in build.split() if w.startswith(b"tier=")]
-        if tier_tokens and (len(tier_tokens) != 1 or tier_tokens[0] != build_tier):
-            raise ValueError(f"후보 ZIP의 BUILD tier={tier_tokens!r}과 build_tier={build_tier!r}가 다릅니다")
+    build = inner_bytes.get("BUILD", b"")
     check_universal_build(receipt, build)
-    if fmt.native_receipt(receipt):
-        if (fmt.native_dex_index(inner_bytes) != inner_bytes.get(fmt.DEX_NATIVE_INDEX)
-                or any(n.endswith(".lpd") or n.startswith("files/porter") for n in members)):
-            raise ValueError("Native 후보 ZIP의 포터, 규칙 또는 델타 구성 불일치")
-    elif fmt.DEX_NATIVE_TOOL in members or any(n.startswith("files/dex-native/") or n.endswith(".dnp") for n in members):
-        raise ValueError("다른 후보에 Native DEX 포터 또는 규칙이 있습니다")
-    shipped = None
-    if sources:
-        listed = sources.pop("source/SOURCES.sha256", b"").decode("ascii")
-        want = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in sorted(sources.items()))
-        if listed != want:
-            raise ValueError("후보 ZIP source/SOURCES.sha256 불일치")
-        shipped = {n: hashlib.sha256(d).hexdigest() for n, d in sources.items()}
+    payload_sha256 = fmt.payload_sha256(inner_bytes)
+    if receipt.get("payload_sha256") != payload_sha256:
+        raise ValueError("후보 ZIP의 payload_sha256이 출고 영수증과 다릅니다")
+    if (fmt.native_dex_index(inner_bytes) != inner_bytes.get(fmt.DEX_NATIVE_INDEX)
+            or any(n.endswith(".lpd") or n.startswith("files/porter") for n in members)):
+        raise ValueError("Native 후보 ZIP의 포터, 규칙 또는 델타 구성 불일치")
     return {
-        "members": members, "nemesis": nemesis, "sources": shipped,
-        "receipt": receipt, "build": build, "payload_sha256": computed_payload_sha,
+        "members": members, "nemesis": inner_bytes["NEMESIS.data"].decode("utf-8"),
+        "receipt": receipt, "build": build, "payload_sha256": payload_sha256,
     }
 
 
 def check_binding_artifacts(binding, inventory):
     """Every bound artifact must exist in the candidate ZIP (members, patch sections) or repository source table.
 
-    When an install ZIP omits the outer source/ tree (0.9.7-r3+) or when no candidate ZIP is supplied,
-    `source:` tokens are verified against the repository's single corresponding-source table (`outer_sources`).
+    Install ZIPs carry no source/ tree, so `source:` tokens are always checked against the repository's
+    corresponding-source table (`outer_sources`).
     """
     problems = []
-    has_outer_sources = inventory is not None and inventory["sources"] is not None
-    generated = None if has_outer_sources else set(outer_sources.outer_source_map())
+    generated = set(outer_sources.outer_source_map())
     for variant, row in sorted(binding.items()):
         for token in row["shipped_artifact"].split(";"):
             kind, _, value = token.partition(":")
             if inventory is None:
                 ok = kind != "source" or "source/" + value in generated
             else:
-                source_ok = ("source/" + value in inventory["sources"] if has_outer_sources
-                             else "source/" + value in generated)
                 ok = (token == "none"
                       or kind == "dex" and f"target=/system/app/{value}.odex\n" in inventory["nemesis"]
                       or kind == "native" and f"args=fragment {value}\n" in inventory["nemesis"]
                       or kind == "pkg" and value in inventory["members"]
-                      or kind == "source" and source_ok
+                      or kind == "source" and "source/" + value in generated
                       or kind == "dlib" and any((m := fmt.D_LIB_MEMBER_RE.fullmatch(n)) and m.group(2) == value
                                                 for n in inventory["members"])
                       or kind == "dcore" and "bin/" + value in inventory["members"])
@@ -591,7 +520,8 @@ def _text_of(path):
 _TLS = threading.local()
 _TRACE_STACK = []
 _AUDIT_INSTALLED = []
-SPAWN_EVENTS = frozenset({"subprocess.Popen", "os.system", "os.posix_spawn", "os.spawn", "os.exec"})
+# A test-kit event names the compilation that Windows already did for the running test. It is judged like a real one.
+SPAWN_EVENTS = frozenset({"subprocess.Popen", "os.system", "os.posix_spawn", "os.spawn", "os.exec", test_kit.EVENT})
 READ_EVENTS = frozenset({"open", "os.listdir", "os.scandir"})
 
 
@@ -738,6 +668,9 @@ class SubprocessTrace:
             executable, argv, cwd, env = args
             argv = _split_command_line(_decode(argv)) if isinstance(argv, (str, bytes)) else [_decode(a) for a in argv]
             _TLS.last_spawn = tuple(argv)
+        elif event == test_kit.EVENT:
+            executable, argv, cwd, env = args
+            argv = [_decode(a) for a in argv]
         elif event == "os.posix_spawn":
             executable, argv, env = args
             argv = [_decode(a) for a in argv]
@@ -1700,9 +1633,62 @@ def driver_problems(binding, needed, passed, kinds):
     return problems
 
 
-def native_chain_tier(chain):
+TEST_STAGE_LOCK = "test-stage.lock"
+
+
+def _test_stage_running(root):
+    """시험 단계(qualify.py)는 이 잠금을 쥔 채 회귀를 부른다. 공유 잠금을 얻으면 돌고 있지 않은 것이다."""
+    if sys.platform != "linux":
+        return False
+    try:
+        with (root / TEST_STAGE_LOCK).open("rb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def check_test_stage(chain, root):
+    """조립과 시험을 나눈 체인은 시험 단계가 회귀 앞의 시험을 마치고 도는 중이거나 통과 기록이 모두 맞을 때만 읽는다.
+
+    회귀와 뒤 시험은 함께 돈다. 시험 단계는 이들을 시작하기 전에 체인 영수증의 지문을 적고 그 뒤에는 고치지 않는다.
+    회귀가 실패하면 뒤 시험도 이 체인을 더 읽지 못한다. 통과할 수 없는 진단 실행(--diagnose)만 끝까지 읽는다.
+    """
+    problem = "조립과 시험을 나눈 체인은 시험 단계(toolchain/chain/qualify.py)에서만 사용할 수 있습니다"
+    package = chain["stages"]["package"]
+    try:
+        raw = (root / "chain-receipt.json").read_bytes()
+        report = json.loads((root / fmt.QUALIFICATION_NAME).read_bytes())
+        ok = (json.loads(raw) == chain and chain["test_state"] == fmt.TEST_STAGE
+              and report["archive_sha256"] == package["install_zip_sha256"])
+        ok = ok and report["evidence"].get("chain-receipt.json") == hashlib.sha256(raw).hexdigest()
+        if report["status"] == "PASS":
+            archive = root / "package/usb" / PurePosixPath(package["install_zip"]).name
+            fmt.check_qualification(report, archive.read_bytes())
+        else:
+            states = {name: row["status"] for name, row in report["tests"].items()}
+            for name in fmt.AFTER_HISTORY:
+                states.pop(name)
+            history = states.pop(fmt.CP_HISTORY)
+            ok = (ok and report["status"] == "RUNNING" and report["self_sha256"] == fmt.qualification_digest(report)
+                  and set(states) == set(fmt.CHAIN_TESTS) - {fmt.CP_HISTORY, *fmt.AFTER_HISTORY}
+                  and set(states.values()) == {"PASS"} and (history in ("NOT_RUN", "RUNNING", "PASS") or "diagnosis" in report)
+                  and _test_stage_running(root))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"{problem}: {exc}") from exc
+    if not ok:
+        raise ValueError(problem)
+
+
+def native_chain_tier(chain, root=None):
     """The chain records the installation policy even before CP qualification completes."""
     package = chain.get("stages", {}).get("package", {})
+    if "test_state" in chain:
+        root = (root or os.environ.get("DANPUNG_HISTORY_CHAIN_OUT")
+                or Path(os.environ.get("DANPUNG_CP_CHAIN_RECEIPT", "")).parent)
+        check_test_stage(chain, Path(root))
     installs = package.get("install_zips")
     flags = [key for key in ("native_test", "native_release") if key in chain]
     if not flags and not (isinstance(installs, dict) and "native" in installs):
@@ -1710,7 +1696,9 @@ def native_chain_tier(chain):
     trial = flags == ["native_test"]
     mode = "native-test-install-zip" if trial else "native-release-install-zip"
     if (len(flags) != 1 or chain[flags[0]] is not True
-            or chain.get("host_os") != "linux" or chain.get("qemu_arm_verified") is not True
+            # Windows에서 조립한 체인은 위에서 시험 단계를 확인한 경우에만 받는다. 이전 체인의 조건은 그대로다.
+            or chain.get("host_os") not in ("linux", *(("windows-native",) if "test_state" in chain else ()))
+            or chain.get("qemu_arm_verified") is not True
             or chain.get("official_fast_only") or chain.get("propagate")
             or any(k in chain or k in package for k in (*SCOPED_FAST_FLAGS, "universal_test", "with_fast_test"))
             or package.get("mode") not in ("verified-candidate", mode)
@@ -1730,93 +1718,29 @@ def resolve_installed_native_dir(chain_out, archive=None):
     if not chain_out:
         return None
     root = Path(chain_out)
-    pkg_dir = root / "package"
-    receipt_path = root / "chain-receipt.json"
-    chain = json.loads(receipt_path.read_bytes()) if receipt_path.is_file() else {}
-    stages = chain.get("stages")
-    pkg_stage = stages.get("package", {}) if isinstance(stages, dict) else {}
-    install_zips = pkg_stage.get("install_zips") if isinstance(pkg_stage, dict) else None
-    neev040_test = pkg_stage.get("neev040_fast_test") is True
-    neev_test = pkg_stage.get("neev_fast_test") is True
-    neev_ax1_test = pkg_stage.get("neev_ax1_fast_test") is True
-    if sum((neev040_test, neev_test, neev_ax1_test)) > 1:
-        raise ValueError("체인 영수증에 복수의 실차 테스트 Fast 플래그가 설정됨")
-    is_fast_test = neev040_test or neev_test or neev_ax1_test
-    universal_test = chain.get("universal_test") is True
-    native_tier = native_chain_tier(chain)
-    paired = chain.get("with_fast_test") is True
-    if "with_fast_test" in chain and (not paired or not universal_test):
-        raise ValueError("전체 Fast 시험본은 Universal 시험본과 함께 검증해야 합니다")
-    variants = {"universal", "fast"} if paired else {"universal"}
-    if universal_test and (is_fast_test or any(chain.get(k) for k in SCOPED_FAST_FLAGS)
-                           or not isinstance(install_zips, dict) or set(install_zips) != variants):
-        raise ValueError("Universal 실차 시험 체인의 ZIP 구성 불일치")
-    if paired and (pkg_stage.get("install_zip_sha256") != install_zips["universal"].get("sha256")
-                   or not install_zips["fast"].get("sha256")
-                   or install_zips["fast"]["sha256"] == pkg_stage.get("install_zip_sha256")):
-        raise ValueError("전체 시험본은 서로 다른 Universal·Fast 지문이 필요합니다")
-    if neev040_test:
-        fast_test_dir = pkg_dir / "installed-native-neev040-fast"
-        expected_vehicles = ["neev040"]
-    elif neev_ax1_test:
-        fast_test_dir = pkg_dir / "installed-native-neev-ax1-fast"
-        expected_vehicles = ["neev", "ax1"]
-    else:
-        fast_test_dir = pkg_dir / "installed-native-neev-fast"
-        expected_vehicles = ["neev"]
-
+    chain = json.loads((root / "chain-receipt.json").read_bytes())
+    tier = native_chain_tier(chain, root)
+    if tier is None:
+        raise ValueError(f"체인 영수증이 Native ZIP을 만든 기록이 아닙니다: {root / 'chain-receipt.json'}")
     if archive is None:
         archive = os.getenv("DANPUNG_CP_TEST_ARCHIVE")
     if archive:
         archive_path = Path(archive)
         if not archive_path.is_file():
             raise ValueError(f"후보 ZIP을 찾을 수 없습니다: {archive_path}")
-        archive_sha = hashlib.sha256(archive_path.read_bytes()).hexdigest()
         with zipfile.ZipFile(archive_path) as zf:
-            build_receipt = json.loads(zf.read("BUILD_RECEIPT.json")) if "BUILD_RECEIPT.json" in zf.namelist() else {}
-        variant = build_receipt.get("package_variant")
-        full_fast = fmt.all_fast_test_receipt(build_receipt)
-        if (build_receipt["build_tier"] if fmt.native_receipt(build_receipt) else None) != native_tier:
+            receipt = json.loads(zf.read("BUILD_RECEIPT.json"))
+        if not fmt.native_receipt(receipt) or receipt["build_tier"] != tier:
             raise ValueError("Native ZIP과 체인 영수증의 티어 불일치")
-        if (full_fast != (paired and variant == "fast")
-                or universal_test_receipt(build_receipt) != (universal_test and not full_fast)):
-            raise ValueError("Universal 실차 시험 ZIP과 체인 영수증 불일치")
-        if universal_test or native_tier:
-            if not full_fast and pkg_stage.get("install_zip_sha256") != archive_sha:
-                raise ValueError("전체 후보 ZIP과 체인 SHA-256 불일치")
-        elif is_fast_test or build_receipt.get("test_build") is True:
-            if (not is_fast_test or build_receipt.get("test_build") is not True or variant != "fast"
-                    or neev040_test != (build_receipt.get("neev040_fast_test") is True)
-                    or build_receipt.get("vehicles") != expected_vehicles or install_zips is not None
-                    or pkg_stage.get("install_zip_sha256") != archive_sha):
-                raise ValueError("실차 테스트 Fast ZIP과 체인 영수증 불일치")
-            if not fast_test_dir.is_dir():
-                raise ValueError(f"실차 테스트 Fast 네이티브 출력 폴더가 없습니다: {fast_test_dir}")
-            return fast_test_dir
-        if isinstance(install_zips, dict):
-            if variant not in ("fast", "universal", "native") or variant not in install_zips:
-                raise ValueError(f"chain-receipt.json에 변형 {variant!r} 항목이 없습니다")
-            if install_zips[variant].get("sha256") != archive_sha:
-                raise ValueError(f"후보 ZIP({variant}) SHA-256과 chain-receipt.json이 다름")
-            target = pkg_dir / f"installed-native-{variant}"
-            if not target.is_dir():
-                raise ValueError(f"변형 네이티브 출력 폴더가 없습니다: {target}")
-            return target
-        if pkg_stage.get("install_zip_sha256") and pkg_stage["install_zip_sha256"] != archive_sha:
+        if fmt.separate_tests(receipt) != ("test_state" in chain):
+            raise ValueError("시험을 나눈 ZIP과 체인 영수증의 형식 불일치")
+        # native_chain_tier가 install_zips의 유일한 Native 항목도 같은 지문인지 확인했다.
+        if chain["stages"]["package"]["install_zip_sha256"] != hashlib.sha256(archive_path.read_bytes()).hexdigest():
             raise ValueError("후보 ZIP SHA-256과 chain-receipt.json이 다름")
-        legacy = pkg_dir / "installed-native"
-        return legacy if legacy.is_dir() else None
-
-    if is_fast_test:
-        return fast_test_dir if fast_test_dir.is_dir() else None
-    if universal_test or native_tier:
-        target = pkg_dir / ("installed-native-native" if native_tier else "installed-native-universal")
-        return target if target.is_dir() else None
-    for cand in ("installed-native", "installed-native-universal", "installed-native-fast"):
-        d = pkg_dir / cand
-        if d.is_dir():
-            return d
-    return None
+    target = root / "package/installed-native-native"
+    if not target.is_dir():
+        raise ValueError(f"체인의 네이티브 출력 폴더가 없습니다: {target}")
+    return target
 
 
 _THREAD_LOCK = threading.Lock()
@@ -2016,14 +1940,11 @@ def run(archive=None, ledger=None, *, strict=False, suite=None, needed=None, bin
         before = source_digest()
         zip_hash = hashlib.sha256(archive.read_bytes()).hexdigest() if archive else None
         started = time.monotonic()
-        fixture_env = {"DANPUNG_CP_REQUIRE_ALL_STOCK": "1" if strict else "0"}
-        if archive:
-            fixture_env["DANPUNG_CP_TEST_ARCHIVE"] = str(archive.resolve())
+        fixture_env = {"DANPUNG_CP_TEST_ARCHIVE": str(archive.resolve())} if archive else {}
         from tests.core.candidate_artifacts import artifact_session
-        sources = inventory["sources"] if inventory else None
         with patch.dict(os.environ, fixture_env):
             if jobs > 1:
-                summary, violations, kinds, trace_errors = run_parallel(discovered, jobs, binding, sources)
+                summary, violations, kinds, trace_errors = run_parallel(discovered, jobs, binding)
             else:
                 with artifact_session(), SubprocessTrace() as trace, _fixture_attribution(trace):
                     Result.trace = trace
@@ -2032,7 +1953,7 @@ def run(archive=None, ledger=None, *, strict=False, suite=None, needed=None, bin
                     finally:
                         Result.trace = None
                 summary = summarize(result)
-                violations = binding_violations(trace.events, binding, shipped_sources=sources, reads=trace.reads)
+                violations = binding_violations(trace.events, binding, reads=trace.reads)
                 kinds = compile_event_kinds(trace.events)
                 trace_errors = trace.errors
         passed = summary["passed"]
@@ -2044,7 +1965,7 @@ def run(archive=None, ledger=None, *, strict=False, suite=None, needed=None, bin
                 or (archive and zip_hash != hashlib.sha256(archive.read_bytes()).hexdigest())):
             raise ValueError("시험 중 소스 또는 후보 ZIP이 변경됨")
         elapsed = round(time.monotonic()-started, 3)
-    violations.extend(binding_violations([], binding, shipped_sources=sources, static_refs=static_refs))
+    violations.extend(binding_violations([], binding, static_refs=static_refs))
     drivers = driver_problems(binding, needed, passed, kinds)
     if head != checkout_commit():
         raise ValueError("시험 중 체크아웃의 HEAD가 변경됨")
@@ -2209,13 +2130,12 @@ def verify_receipt(receipt_path, *, archive, ledger=None, strict=False, binding_
     }
 
 
-def replay_events(events, *, prefix=None, renames=(), archive=None, needed=None, binding_path=BINDING,
-                  module_sources=None):
+def replay_events(events, *, prefix=None, renames=(), needed=None, binding_path=BINDING, module_sources=None):
     """Re-judge recorded compiler events (cp_history_check event dump) with the current rules.
 
     prefix: the path that stood for this repository root when the events were recorded; renames: repo-relative
-    OLD=NEW moves applied to the replayed argv. Without a candidate ZIP the shipped source/ set is the tree the
-    packager generates now (tools/outer_sources.py), i.e. the source/ layout the next candidate will carry.
+    OLD=NEW moves applied to the replayed argv. The shipped set is this tree's corresponding-source table
+    (tools/outer_sources.py).
     """
     root = ROOT.as_posix()
     if str(ROOT) not in sys.path:
@@ -2235,9 +2155,7 @@ def replay_events(events, *, prefix=None, renames=(), archive=None, needed=None,
     if needed is None:
         needed = required(CONTRACT.read_text(encoding="utf-8"))
     binding = load_binding(binding_path, needed)
-    shipped = archive_inventory(archive)["sources"] if archive is not None else None
-    if shipped is None:
-        shipped = {m: hashlib.sha256(d).hexdigest() for m, d in outer_sources.outer_sources().items()}
+    shipped = {m: hashlib.sha256(d).hexdigest() for m, d in outer_sources.outer_sources().items()}
     static_refs = {}
     for text in (module_sources if module_sources is not None else history_module_sources()).values():
         for key, values in static_legacy_refs(text).items():
@@ -2268,11 +2186,13 @@ def main(argv=None):
         p.error("--replay-events와 --strict-all-engines는 함께 사용할 수 없습니다")
     if args.replay_events is not None and args.verify_receipt is not None:
         p.error("--replay-events와 --verify-receipt는 함께 사용할 수 없습니다")
+    if args.replay_events is not None and args.archive is not None:
+        p.error("--replay-events는 ZIP을 읽지 않으므로 --archive와 함께 사용할 수 없습니다")
     if args.replay_events is not None:
         data = json.loads(args.replay_events.read_text(encoding="utf-8"))
         renames = [tuple(r.split("=", 1)) for r in args.replay_rename]
         report = replay_events(data["events"] if isinstance(data, dict) else data, prefix=args.replay_prefix,
-                               renames=renames, archive=args.archive)
+                               renames=renames)
         print(json.dumps({k: v for k, v in report.items() if k != "binding_violations"}, ensure_ascii=False))
         for item in report["binding_violations"][:40]:
             print(f"  {UNSHIPPED}: {item['test']} -> {item['path']} ({item['kind']})")

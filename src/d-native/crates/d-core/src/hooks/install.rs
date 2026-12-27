@@ -92,6 +92,78 @@ pub(crate) fn build_receipt() -> String {
     receipt(installed_build().as_deref().unwrap_or_default())
 }
 
+const BOOT_BUILD: &str = "d.build.boot";
+
+fn version(v: &str) -> bool {
+    v.len() <= 24
+        && v.starts_with(|c: char| c.is_ascii_digit())
+        && v.bytes().all(|b| b.is_ascii_digit() || b".-r".contains(&b))
+}
+
+fn started<'a>(record: &'a str, boot: &str) -> Option<&'a str> {
+    let mut fields = record.split_ascii_whitespace();
+    match (fields.next(), fields.next(), fields.next(), fields.next()) {
+        (Some("v1"), Some(id), Some(build), None) if id == boot => Some(build),
+        _ => None,
+    }
+}
+
+// Apps keep running the code they loaded at boot. Only the first install of a
+// boot still sees that version in d.build. "-" means none was installed.
+fn remember_boot_build(control: &Dir) {
+    let boot = crate::ctl::boot();
+    let text = |name| read_text(&control.child(name), 4096).unwrap_or_default();
+    if boot.is_empty() || started(&text(BOOT_BUILD), &boot).is_some() {
+        return;
+    }
+    let old = text("d.build"); // danpung-<version>+<wave>
+    let old = old.trim_end().strip_prefix("danpung-").and_then(|s| s.split('+').next());
+    let old = old.filter(|v| version(v)).unwrap_or("-");
+    // Diagnostic only. A failed write must never fail the installation.
+    let _ = control.atomic(BOOT_BUILD, format!("v1 {boot} {old}\n").as_bytes(), 0o600);
+}
+
+/// The installed version, and whether the car has been restarted since.
+pub(crate) fn release_receipt() -> String {
+    let text = |dir, name| read_text(&path(dir).join(name), 256).unwrap_or_default();
+    release(
+        installed_build().as_deref().unwrap_or_default(),
+        &crate::ctl::boot(),
+        &text(NATIVE, "generation"),
+        &text(CONTROL, BOOT_BUILD),
+    )
+}
+
+fn release(build: &str, boot: &str, generation: &str, record: &str) -> String {
+    let mut out = String::new();
+    let label = build.split_ascii_whitespace().next().unwrap_or_default();
+    if let Some(v) = label.strip_prefix("danpung-").filter(|v| version(v)) {
+        out = format!("build={v}\n");
+    }
+    let pending = pending(generation, boot);
+    out.push_str(&format!("reboot_pending={pending}\n"));
+    if let Some(v) = started(record, boot).filter(|v| pending == "1" && version(v)) {
+        out.push_str(&format!("boot_build={v}\n"));
+    }
+    out
+}
+
+fn pending(generation: &str, boot: &str) -> &'static str {
+    let mut fields = generation.split_ascii_whitespace();
+    match (fields.next(), fields.nth(1), fields.next()) {
+        (Some("v2"), Some(id), None) if !boot.is_empty() && id.len() == 36 => {
+            if id == boot { "1" } else { "0" }
+        }
+        _ => "unknown",
+    }
+}
+
+/// 설치한 뒤 아직 다시 시작하지 않았는지 `1`, `0`, `unknown`으로 답한다.
+pub(crate) fn reboot_pending() -> &'static str {
+    let generation = read_text(&path(NATIVE).join("generation"), 256).unwrap_or_default();
+    pending(&generation, &crate::ctl::boot())
+}
+
 fn receipt(text: &str) -> String {
     let tier = channel(text);
     let mut out = format!("build_tier={tier}\n");
@@ -147,6 +219,11 @@ fn restore_build_flags(control: &Dir, id: &str) -> io::Result<()> {
     if crate::ctl::app_guard_clean(&args) != 0 {
         return Err(io::Error::other("d_flags"));
     }
+    // 두 번 충돌한 공조 감독자는 서버 없이 기다리기만 하고 퓨즈를 다시 읽지 않는다. 업데이트하는 동안 띄워 둔 감독자가
+    // 그런 상태면 퓨즈를 지울 때 함께 끝낸다. 설치 끝에 새 버전으로 시작한다.
+    if crate::service::read_count(&control.child("dcrash.climate"), &crate::ctl::boot()).is_none() {
+        let _ = quiet(&path(NEMESIS)).args(["service", "stop", "danpung/dp-climate"]).status();
+    }
     let mut cleared = false;
     for entry in fs::read_dir(control.base())? {
         let entry = entry?;
@@ -178,6 +255,7 @@ fn update_build(control: &Dir, line: &str) -> io::Result<()> {
         if exists(&marker) && !regular(&marker) {
             return Err(invalid());
         }
+        remember_boot_build(control);
         restore_build_flags(control, &id)
     })
 }
@@ -349,16 +427,19 @@ pub(super) fn run() -> io::Result<()> {
     stale_pids();
     install_epoch()?;
     sync();
-    if ["D.off", "D.off.safemode", "DCore.off", "DClimate.off"]
-        .iter()
-        .all(|f| !exists(&control.child(f)))
-        && safe_state() == Some(false)
-    {
-        let _ = quiet(&path(NEMESIS))
-            .args(["service", "start", "danpung/dp-climate"])
-            .spawn();
-    }
+    start_climate();
     Ok(())
+}
+/// 킬스위치와 안전 모드가 없을 때만 공조 서비스의 시작을 맡긴다. NEMESIS는 이미 실행 중인 서비스를 그대로 둔다.
+pub(super) fn start_climate() -> bool {
+    ["D.off", "D.off.safemode", "DCore.off", "DClimate.off"]
+        .iter()
+        .all(|f| !exists(&path(CONTROL).join(f)))
+        && safe_state() == Some(false)
+        && quiet(&path(NEMESIS))
+            .args(["service", "start", "danpung/dp-climate"])
+            .status()
+            .is_ok_and(|s| s.success())
 }
 #[cfg(test)]
 mod tests {
@@ -371,6 +452,33 @@ mod tests {
         );
         assert!(build_id("a wave=r3 wave=r4").is_err());
         assert!(build_id("a wave=../x").is_err());
+    }
+
+    #[test]
+    fn restart_state_uses_only_this_boot_and_numeric_versions() {
+        let (now, old) = ("2".repeat(36), "1".repeat(36));
+        let line = "danpung-1.0.4-r0 variant=native wave=1.0.4-r0\n";
+        let gen = |boot: &str| format!("v2 {} {boot}\n", "3".repeat(36));
+        let mark = |boot: &str, v: &str| format!("v1 {boot} {v}\n");
+        let show = |generation: &str, record: &str| release(line, &now, generation, record);
+        let pending = "build=1.0.4-r0\nreboot_pending=1\n";
+        assert_eq!(show(&gen(&now), &mark(&now, "1.0.3-r4")), format!("{pending}boot_build=1.0.3-r4\n"));
+        // A reinstall of the same version, a first install, or a record of another boot.
+        for record in ["", &mark(&now, "-"), &mark(&old, "1.0.3-r4"), &mark(&now, "1.0.3-r4 x"),
+                       &mark(&now, "1.0.3-r4/private"), &mark(&now, &"1".repeat(25)), "v1"] {
+            assert_eq!(show(&gen(&now), record), pending, "{record}");
+        }
+        // The restarted car ignores what the previous boot was running.
+        for record in [mark(&old, "1.0.3-r4"), mark(&now, "1.0.3-r4")] {
+            assert_eq!(show(&gen(&old), &record), "build=1.0.4-r0\nreboot_pending=0\n");
+        }
+        for generation in ["", "v2", "v1 3 2", "v2 3 short", &format!("{} x", gen(&now).trim_end())] {
+            assert_eq!(show(generation, &mark(&now, "1.0.3-r4")), "build=1.0.4-r0\nreboot_pending=unknown\n");
+        }
+        assert_eq!(release(line, "", &gen(&now), ""), "build=1.0.4-r0\nreboot_pending=unknown\n");
+        for build in ["", "danpung-", "danpung-r4", "danpung-private", "1.0.4-r0"] {
+            assert_eq!(release(build, &now, &gen(&old), ""), "reboot_pending=0\n", "{build}");
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@
 | **L1. 순수 호스트 JVM 검사** | Windows / Linux / macOS 핵심 JAR (Python 3.11+, JDK 17; Android SDK 불필요) | 내비 패킷 파싱, 전화 키 정책, 레거시/CP 차선·TBT 변환, 외부 Wi-Fi 상태 머신, Bplist/OPACK/암호화, 기기 전환 세대 경쟁, DiPO `0x11` smali 구조, KitKat `LocalSocket` OS FD 회수 | Android API 18 IPC, Dalvik 검증기, 실제 헤드유닛 하드웨어 |
 | **L2. Android API 18 검사** | 호스트 + Android SDK API 18 `android.jar` | `AaClimateRailTest`(공조 IPC·외기 온도 좌석 선택·2/3단 제한), `BarrierReplay`(PhoneProjection CP 종료 250 ms × 3 장벽) | 실제 DATC/USM 차량 액추에이터 및 물리 버튼 반응 |
 | **L3. 포팅·연동 계약 검사** | Python 3.11+ (일부 사례에 별도 입력 필요) | `test_profile.py`(합성 펌웨어 프로필 생성·불일치 거절·델타 바인딩), HMG-API 훅 맵(6건), JMK 기능표(4건), 프로젝션 이벤트 관찰기(선택적 공식 SDK + API 35 컴파일) | 미확인 타 차종 펌웨어의 실제 메서드 서명·장비 유무 |
-| **L4. 관리 DEX·포터** | Windows 패스트 조립 또는 Linux x86-64 · API 18 · D8 · smali | 7개 앱의 Dalvik·JNI 검사. [Native 정식 체인](native-dex-porter.md)에서 9개 순정 조합의 ARM 결과와 PC Java 기준 DEX 63개를 대조 | 실제 차량 `dexopt`와 화면 |
+| **L4. 관리 DEX·포터** | Windows 조립 또는 Linux x86-64 · API 18 · D8 · smali | 7개 앱의 Dalvik·JNI 검사. [Native 정식 체인](native-dex-porter.md)에서 9개 순정 조합의 ARM 결과와 PC Java 기준 DEX 63개를 대조 | 실제 차량 `dexopt`와 화면 |
 | **L5. ARM·APK·JAR** | Windows 로컬 빌드와 정적 검사, Linux ARM 실행 | 관리 앱 본문 8개, 도우미 JAR 4개, ELF·포터, 대상별 네이티브 5종 QEMU 결과 | 순정 프로세스 동적 심볼 바인딩과 실차 동작 |
 | **L6. 패키징·트램펄린** | Python 및 `mksh` | 설치 ZIP 외부 3멤버, [설정 스키마](../../src/d-native/schema/danpung_contract.toml), 트램펄린 9개, 대상별 내부 멤버와 영수증 | 물리 설치 결과 |
 | **L7. 정차·주행 실차 시험** | 대상 차량 헤드유닛 + 스마트폰 A(AA) / B(CP) | LivePatch `21/21` 적용(마운트 13개, 팜 8개), 코덱 검사 Utils/Opus `0/0`, 실제 무선 페어링·양방향 전환·오디오 출력, 계기판/HUD 렌더링, 물리 공조·시트 동기화, 안전 모드 복귀 | [정식 설정의 실차 검증](../VERIFICATION_KO.md)은 ③ 정차·④ 주행 모두 대기 |
@@ -53,7 +53,7 @@
 
 ## 3. L4 · L5 · L6: 바이너리 재현성, 정적 ARM/C 감사 및 패키징 결정론
 
-Windows에서는 [관리 앱·도우미](../../toolchain/README.md)와 [패스트 조립](../BUILD_HOSTS_KO.md#4-windows-우선-패스트-빌드)을 먼저 수행합니다. [네이티브 5종 QEMU 재생](../BUILD_HOSTS_KO.md#5-linux에서-실행할-단계-선택), 새 D-native 컴파일과 실제 복원본이 필요한 회귀는 Linux x86-64에서 진행합니다. 정식 출고는 [전체 체인](../../toolchain/chain/README.md)의 두 설치 ZIP별 결과를 확인합니다. 다음 표의 구버전 수치는 당시 영수증의 비교 기준이며 현재 지문은 [바이너리 핀](../../packaging/binary-pins.json)을 참조합니다.
+Windows에서는 [관리 앱·도우미](../../toolchain/README.md)와 [시험본 조립](../BUILD_HOSTS_KO.md#4-windows에서-시험본-조립)을 먼저 수행합니다. [네이티브 5종 QEMU 재생](../BUILD_HOSTS_KO.md#5-linux에서-실행할-단계-선택), 실제 복원본이 필요한 회귀는 Linux x86-64에서 진행합니다. 현재 개발 소스의 Native 정식 출고는 [시험 단계](../BUILD_HOSTS_KO.md#d-정식-출고)의 `qualification.json`으로 판정합니다. 다음 표의 구버전 수치는 당시 영수증의 비교 기준이며 현재 지문은 [바이너리 핀](../../packaging/binary-pins.json)을 참조합니다.
 
 ### 3.1 산출물별 바이트 비교 범위와 정적 감사 규칙
 
@@ -89,7 +89,7 @@ Windows에서는 [관리 앱·도우미](../../toolchain/README.md)와 [패스�
 2. **차종별 실차 확인 범위 분리 및 네이티브 잔여 추적 항목:**
    - 구형 미수정 결함 CarPlay 차선 네이티브 델타(SHA-256 `a3e880b064627b9b31656a9a0daa8829c80e3be04880103ce8adc50bf60eb5b3`)는 `tools/vehicle_port.py:require_reviewed_delta()`가 재바인딩을 코드 차원에서 영구 차단합니다.
    - 당시 `0.9.5-r5`에서 `[patch.2]` `libiap2session.so`는 `danpung.iap2_theme_climate_pair_r5`(`out_md5=a2a52f9d`, `pkg_delta=null`, `native_recipe="iap2-session"`, 상위/하위 TLV 경계 검증 `dp_validate_lane_guidance` 및 테마·공조 쌍 승인 통합)를 유지하고, `[patch.3]` `libCarPlayCore.so`는 **`danpung.cp_screen_link_095r5`**(`out_md5=c5872401`, 무선 CarPlay 화면 이어읽기 유예 `0.6초`·`cp.link.*` 진단·안내음 보정·CarPlay 공조 요소 편집 통합)로 갱신되어 `bin/lp-native-porter`로 배포됩니다. 당시 설치본의 검증 이력은 [변경 기록 보관함](../changelogs/README.md)에 있습니다.
-   - **국내형 아이오닉 5(`NEEV`) 실차 현황 — `0.9.5-r5` 정차 확인·주행 대기 및 `2026-12-01` `0.9.4-r5` 기준 기록:** 당시 **`0.9.5-r5`**는 국내형 아이오닉 5(`NEEV`) 정차 상태에서 설치·무결성·진단 확인을 완료했으며 주행 시험(무선 CarPlay 화면 이어읽기 유예·`cp.link.*`·안내음 자동 보정·`media_auto_popup` 포함)이 대기 중입니다. 직전 기준 기록인 **2026-12-01 국내형 아이오닉 5(`NEEV`) `0.9.4-r5`** 정차·주행 실차에서는 LivePatch `status=ok`, `13/13` 마운트, 권한 팜 `4/4`, 코덱 검사 Utils/Opus `0/0`, 프로세스 크래시·FD 소진 `0`건, 무선 CarPlay 2세션 연결·테마/공조 승인, 우회전 근접 막대 출력 및 계기판 서비스 읽기가 확인되었습니다(후속 추적 항목: 상세 로그 AP명 마스킹 보강, 일시적 `0 m` 출력 후 복귀, 물리 HUD 매 프레임·통화 음질 단독 판정, `0x5204` 차선 Parcel 왕복 단독 검증 및 수준 ④ 추가 확인).
+   - **국내형 아이오닉 5(`NEEV`) 실차 현황 — `0.9.5-r5` 정차 확인·주행 대기 및 `0.9.4-r5` 기준 기록:** 당시 **`0.9.5-r5`**는 국내형 아이오닉 5(`NEEV`) 정차 상태에서 설치·무결성·진단 확인을 완료했으며 주행 시험(무선 CarPlay 화면 이어읽기 유예·`cp.link.*`·안내음 자동 보정·`media_auto_popup` 포함)이 대기 중입니다. 직전 기준 기록인 **국내형 아이오닉 5(`NEEV`) `0.9.4-r5`** 정차·주행 실차에서는 LivePatch `status=ok`, `13/13` 마운트, 권한 팜 `4/4`, 코덱 검사 Utils/Opus `0/0`, 프로세스 크래시·FD 소진 `0`건, 무선 CarPlay 2세션 연결·테마/공조 승인, 우회전 근접 막대 출력 및 계기판 서비스 읽기가 확인되었습니다(후속 추적 항목: 상세 로그 AP명 마스킹 보강, 일시적 `0 m` 출력 후 복귀, 물리 HUD 매 프레임·통화 음질 단독 판정, `0x5204` 차선 Parcel 왕복 단독 검증 및 수준 ④ 추가 확인).
    - **그 외 모든 차종 실차 미검증(수준 ①·② 완료, ③·④ 대기):** 실차 테스트(수준 ③·④)는 국내형 아이오닉 5(`NEEV`)만 수행했으며, 현대 캐스퍼(`AX1`), 투싼 하이브리드(`NX4`), 아이오닉 6(`CEEV`), 구형 EV6 스텁 타깃 및 그 외 모든 차종은 설치 지원(호스트·순정 복원 검증, 수준 ①·②) 단계이며 실차 테스트가 필요합니다([네이티브 변경 근거](modifications/native-config-and-runtime.md)).
 
 ---

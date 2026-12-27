@@ -33,7 +33,7 @@
 
 ### 1.1 `featurexml.cfg`에서 정확히 주석 처리되는 3개 제외 행
 
-Rust 실행기의 `cfg()`는 행 앞뒤의 공백·탭과 끝의 `\r`을 제외하고 아래 3개 문자열을 대조합니다. 일치하는 행의 원래 공백과 줄바꿈을 보존하며 맨 앞에 `#`을 붙입니다. [설정 변환 구현](../../src/kr-livepatch/rust/src/main.rs#L204)
+Rust 실행기의 `cfg()`는 행 앞뒤의 공백·탭과 끝의 `\r`을 제외하고 아래 3개 문자열을 대조합니다. 일치하는 행의 원래 공백과 줄바꿈을 보존하며 맨 앞에 `#`을 붙입니다. [설정 변환 구현](../../src/kr-livepatch/rust/src/main.rs)
 
 ```text
 -/system/etc/permissions/com.hkmc.software.wifihotspot.xml
@@ -64,20 +64,20 @@ Rust 실행기의 `cfg()`는 행 앞뒤의 공백·탭과 끝의 `\r`을 제외�
 |---|---|---|
 | **차량 순정 (`stock`)** | [`profile.json`](../../profiles/hyundai/neev/kor/260902/profile.json)의 22개 파일(`size`, `md5`, `sha256`) | pure-odexed `.odex`는 `dey\n036\0` 40바이트 헤더 + 내부 `DEX035` + 의존성 표 컨테이너이므로 **`.odex` 전체 해시와 내부 `DEX035` 해시는 서로 다름** |
 | **중간 단계 (`upstream` / `after lanes`)** | Leafia 계열 `projection_tbt` 등 상위 기반 출력, 혹은 차선(`kr-lanes`) 처리 직후 DEX 입력 | 예: [`src/kr-usbwifi-existing/hooks.json`](../../src/kr-usbwifi-existing/hooks.json)은 `base_stage = "after lanes"` 입력 DEX 지문을 고정함. 내부 DEX SHA-256 앞 12자리는 GPM `866996a39e02`(순정) → `bf788950ddab`(after lanes), DiPO `743f515df78d` → `09a35a40b951`, Iap2 `884e8e622998` → `066abea73e7a`, PhoneProjection `c82c2eec6d09` → `d7305bc05c2a`이며, 최종 `0.9.5-r5` `.odex` 출력 SHA-256(`porter-pins.json`)은 각각 `09ab733310af`, `8cb0fe6fa82f`, `5df84409c846`, `da9555417e0e`임. `Bluetooth`는 `framework/com.broadcom.bt.jar`(`989a1d37c63d…`) 클래스패스 지문을 추가 고정함 |
-| **단풍 최종 출력 (`lp-native-porter` · `engine=dex` `porter`)** | `[patch.1..4, 13]` 네이티브 `.so` 5종은 `bin/lp-native-porter`(`engine=exec`, `args=fragment <feature>`, `.lpd` `0`개), `[patch.12]`는 `bin/lp-danpung`(`cfg featurexml`), `[patch.5..11]` 7개 앱은 `NEMESIS 1.17.2` `engine=dex` 지문 팩(`files/porter/`)으로 적용되며 기준 `NEEV` 프로필의 `.odex` 참고 `.lpd` 7종도 `out_md5` 클린룸 결정론 영수증으로 함께 유지 | 아래 표의 클래스 수·크기 차이는 순정 대비 **전체 누적 차이**이며, 특정 작성자의 기여량이나 기능 수를 뜻하지 않음 |
+| **단풍 최종 출력 (`lp-native-porter` · `engine=dex` `porter`)** | `[patch.1..4, 13]` 네이티브 `.so` 5종은 `bin/lp-native-porter`(`engine=exec`, `args=fragment <feature>`, `.lpd` `0`개), `[patch.12]`는 `bin/lp-danpung`(`cfg featurexml`), `[patch.5..11]` 7개 앱은 현재 Native에서 [`bin/lp-dex-porter`](native-dex-porter.md)로 적용됩니다. 이 문서의 `engine=dex` 지문 팩(`files/porter/`)은 이전 Universal의 전달 방식이자 현재 결과의 대조 기준이며, 기준 `NEEV` 프로필의 `.odex` 참고 `.lpd` 7종도 `out_md5` 클린룸 결정론 영수증으로 함께 유지 | 아래 표의 클래스 수·크기 차이는 순정 대비 **전체 누적 차이**이며, 특정 작성자의 기여량이나 기능 수를 뜻하지 않음 |
 
 ---
 
 ## 3. V039 LivePatch 13개 대상 마스터 대조표
 
-[`profiles/hyundai/neev/kor/260902/profile.json`](../../profiles/hyundai/neev/kor/260902/profile.json)에 고정된 `[patch.1..13]` 순서 그대로 정리합니다. `[patch.1..4]`(네이티브 `.so`, `bin/lp-native-porter`)를 `[patch.5..11]`(`.odex`, `NEMESIS 1.17.2` `engine=dex` `files/porter/`)보다 앞에 배치해 비호환 펌웨어에서 느린 `porter`+`dexopt` 없이 `<0.5초` 만에 중단(Fail-Fast)하도록 설계했습니다(당시 `0.9.5-r5`에서는 `[patch.1..4, 13]` 5종 모두 `bin/lp-native-porter` `fragment` 방식이며 설치 패키지에 `.lpd` 파일이 `0`개).
+[`profiles/hyundai/neev/kor/260902/profile.json`](../../profiles/hyundai/neev/kor/260902/profile.json)에 고정된 `[patch.1..13]` 순서 그대로 정리합니다. `[patch.1..4]`(네이티브 `.so`, `bin/lp-native-porter`)를 `[patch.5..11]`(`.odex`, 현재 Native는 `engine=exec` `bin/lp-dex-porter`, 이전 Universal은 `engine=dex` `files/porter/`)보다 앞에 배치해 비호환 펌웨어에서 느린 DEX 변환과 `dexopt` 없이 `<0.5초` 만에 중단(Fail-Fast)하도록 설계했습니다(당시 `0.9.5-r5`에서는 `[patch.1..4, 13]` 5종 모두 `bin/lp-native-porter` `fragment` 방식이며 설치 패키지에 `.lpd` 파일이 `0`개).
 
 아래 표는 `0.9.5-r5` 실차 기준본의 슬롯·지문을 보존합니다. `0.9.7-r2`의 `libCarPlayCore.so`는 동일한 128,952 B 순정 입력에서 Micro-ABI v2 트램펄린을 포함한 137,312 B로 복원되며, 출력 MD5는 `d6c3be0f5d57a9842b157d57f17a2990`입니다. [네이티브 단계별 변경 근거](modifications/native-config-and-runtime.md)
 
 | 패치 슬롯 | 엔진 / 종류 | 대상 경로 (`target`) | 정지 프로세스 (`stop`, `repair` 전용) | 순정 크기 / MD5 (앞 8자리) | 단풍 출력 MD5 (앞 8자리) | 정적 구조 변화 (순정 → 최종) |
 |---|---|---|---|---|---|---|
 | `[patch.1]` | `exec` / `fragment aa-receiver` | `/system/lib/libautoreceiver_infobank.so` | `com.google.android.projection.sink,com.daudio.app.dipo` | `1,837,108 B` / `48ee793a` | `86b3c2e1` | `1,837,108 → 1,861,908 B` (`+24,800 B`), `PT_LOAD 2 → 3` (`NEEV`/`AX1`/`NX4`; `CEEV` 재링크 순정 `dbfe7bd2 → 5a88dd95`) |
-| `[patch.2]` | `exec` / `fragment iap2-session` | `/system/lib/libiap2session.so` | `com.tcc.iap2server,com.daudio.app.dipo` | `214,252 B` / `fc7cb675` | `a2a52f9d` | `214,252 → 223,792 B` (`+9,540 B`), `PT_LOAD 2 → 3` (`danpung.iap2_theme_climate_pair_r5`, `bin/lp-native-porter` 배포; 2026-12-01 NEEV `0.9.4-r5` 실차 13/13 마운트·무선 CarPlay 2세션 테마/공조 승인·크래시 0건 확인 및 당시 `0.9.5-r5` NEEV 정차 확인, `0x5204` 차선 Parcel 단독 검증 및 타 차종 실차 대기; [modifications/native-config-and-runtime.md](modifications/native-config-and-runtime.md)) |
+| `[patch.2]` | `exec` / `fragment iap2-session` | `/system/lib/libiap2session.so` | `com.tcc.iap2server,com.daudio.app.dipo` | `214,252 B` / `fc7cb675` | `a2a52f9d` | `214,252 → 223,792 B` (`+9,540 B`), `PT_LOAD 2 → 3` (`danpung.iap2_theme_climate_pair_r5`, `bin/lp-native-porter` 배포; NEEV `0.9.4-r5` 실차 13/13 마운트·무선 CarPlay 2세션 테마/공조 승인·크래시 0건 확인 및 당시 `0.9.5-r5` NEEV 정차 확인, `0x5204` 차선 Parcel 단독 검증 및 타 차종 실차 대기; [modifications/native-config-and-runtime.md](modifications/native-config-and-runtime.md)) |
 | `[patch.3]` | `exec` / `fragment carplay-core` | `/system/lib/libCarPlayCore.so` | `com.daudio.app.dipo` | `128,952 B` / `ef49c09b` | `c5872401` | `128,952 → 176,056 B` (`+47,104 B`), `PT_LOAD 2 → 3` (`danpung.cp_screen_link_095r5`, `output_sha256` `01419341d9e0…`, CarPlay 공조·테마 쌍 승인·요소 편집·앞좌석 통풍·안내음 보정·무선 화면 이어읽기 유예 `0.6초`·`cp.link.*` 진단 포함) |
 | `[patch.4]` | `exec` / `fragment carplay-audio-formats` | `/system/lib/libCarPlayAudio.so` | `com.daudio.app.dipo` | `38,312 B` / `2b748bf8` | `7e71ad01` | `38,312 → 38,312 B` (`0 B`), `PT_LOAD 2 → 2`, 상이 바이트 위치 `178`개 (`danpung.cp_nav_audio_auto_095r5`) |
 | `[patch.5]` | `dex` / `odex` | `/system/app/HKMC_GPM.odex` | `com.google.android.projection.sink` | `1,851,472 B` / `c38a7fd6` | `66d8386d` | DEX 클래스 `792 → 910` (`+118`) |
@@ -153,7 +153,7 @@ Rust 실행기의 `cfg()`는 행 앞뒤의 공백·탭과 끝의 `\r`을 제외�
 총 **19개 관리 훅(`managed-methods.json`)**이 순정 내비와 프로젝션 안내 간 계기판·HUD 소유권 경계를 담당합니다.
 
 - **`com/mnsoft/navi/e/a.sendClusterData(I[I[D[Ljava/lang/String;[B)V`** *(동명 `NativeCall.sendClusterData`에는 미삽입)*: `hudTurnStock`, `naviDataGate`, `hudPe03Stock`, `hudPe12Stock` 4개 게이트를 직접 호출해 프로젝션이 소유한 차선 띠나 HUD 출력을 늦은 순정 내비 갱신/종료가 덮어쓰지 못하게 차단합니다([navi-sendClusterData.smali.inc](../../src/kr-lanes/hooks/navi-sendClusterData.smali.inc)).
-- **`NativeCall.sendClusterParser` · `e/a.{c,d}` · `message/a.{b,e,i}` · `NaviSpecialReceiver.onReceive` · `NAVIGATION.onCreate`**: 순정 TBT/단속 경고 상태 추적 및 `kr.danpung.action.TRAPBAR` 수신기 부착(`navi-trapbar-attach`). 순정 단속 경고(`bar != 0`)가 활성화되면 즉시 옆 거리 막대를 양보하고, 비활성 시 `NaviTbtTrapInfo` 인덱스 11에 프로젝션 근접 막대(`10..100`)를 합성합니다.
+- **`NativeCall.sendClusterParser` · `e/a.{c,d}` · `message/a.{b,e,i}` · `NaviSpecialReceiver.onReceive` · `NAVIGATION.onCreate`**: 순정 TBT/단속 경고 상태 추적 및 `kr.danpung.action.TRAPBAR` 수신기 부착(`navi-trapbar-attach`). 순정 경고에 자체 막대(`bar != 0`)나 1km 이하의 거리가 있으면 옆 거리 막대를 양보하고, 그 밖에는 `NaviTbtTrapInfo` 인덱스 11에 프로젝션 근접 막대(`10..100`)를 합성합니다.
 
 ### 4.4 `Iap2ServerApp` (`com.tcc.iap2server`, `137 → 184` 클래스)
 
@@ -228,7 +228,7 @@ r5의 배포 오디오는 상류 `upstream.carplay_audio_formats`와 같은 `7e7
 
 ### 5.4 `libiap2session.so` (`214,252 → 223,792 B`, `PT_LOAD 2 → 3` — `iap2-session` · NEEV 확인 · `0x5204` 단독 검증 대기)
 
-[`native-interfaces/libiap2session.so.json`](../../profiles/hyundai/neev/kor/260902/native-interfaces/libiap2session.so.json)의 3단계 계보(`stock` `214,252 B` → `danpung.iap2_theme_lane_span` `223,728 B` → 현행 `danpung.iap2_theme_climate_pair_r5` `223,792 B`) 기준 순정 지문(`md5: fc7cb675b46a44bd893a1edc054c5e71`, `sha256: 910d59d4c1e892f0955e6033bbb45f6caf1ea24aa404d2371ef4178d5c1617e2`)과 최종 출력 지문(`out_md5: a2a52f9d9a7cb5bc360e12564b8ccf3a`, `output_sha256: a404ab6ef048d145c590afdfda01cfad363b42279257021f2576a12801802402`, `pkg_delta: null`, `native_recipe: "iap2-session"`)이 4개 공식 차종 `profile.json`에 등록되어 있으며, `0.9.4-r5` 이후(당시 `0.9.5-r5` 포함) 설치 패키지에서는 `.lpd` 대신 `bin/lp-native-porter` (`files/native-porter/iap2-session/`)로 배포됩니다(구형 미수정 결함 델타 `HELD_DELTAS` `a3e880b0…`는 `vehicle_port.py`가 영구 차단). 현행 `danpung.iap2_theme_climate_pair_r5`는 상위/하위 TLV 경계 검사(`dp_validate_lane_guidance`)와 테마·공조 쌍 승인을 통합해 C99 ASan/UBSan + ARM 대조(수준 ①·②)를 마쳤으며, 당시 `0.9.5-r5`는 국내형 아이오닉 5(`NEEV`) 정차 설치·무결성·진단 확인을 완료했습니다(주행 시험 대기). 직전 기준 기록인 2026-12-01 국내형 아이오닉 5(`NEEV`) `0.9.4-r5` 정차·주행 실차에서는 13/13 마운트와 무선 CarPlay 2세션 연결·테마/공조 승인·크래시 0건이 확인되었습니다(`0x5204` 차선 Parcel 왕복 단독 검증 및 `AX1`·`NX4`·`CEEV`·구형 EV6 등 그 외 모든 차종의 실차 테스트는 별도 대기). 상세 근거는 [modifications/native-config-and-runtime.md](modifications/native-config-and-runtime.md) 및 [verification.md](verification.md)에 정리되어 있습니다.
+[`native-interfaces/libiap2session.so.json`](../../profiles/hyundai/neev/kor/260902/native-interfaces/libiap2session.so.json)의 3단계 계보(`stock` `214,252 B` → `danpung.iap2_theme_lane_span` `223,728 B` → 현행 `danpung.iap2_theme_climate_pair_r5` `223,792 B`) 기준 순정 지문(`md5: fc7cb675b46a44bd893a1edc054c5e71`, `sha256: 910d59d4c1e892f0955e6033bbb45f6caf1ea24aa404d2371ef4178d5c1617e2`)과 최종 출력 지문(`out_md5: a2a52f9d9a7cb5bc360e12564b8ccf3a`, `output_sha256: a404ab6ef048d145c590afdfda01cfad363b42279257021f2576a12801802402`, `pkg_delta: null`, `native_recipe: "iap2-session"`)이 4개 공식 차종 `profile.json`에 등록되어 있으며, `0.9.4-r5` 이후(당시 `0.9.5-r5` 포함) 설치 패키지에서는 `.lpd` 대신 `bin/lp-native-porter` (`files/native-porter/iap2-session/`)로 배포됩니다(구형 미수정 결함 델타 `HELD_DELTAS` `a3e880b0…`는 `vehicle_port.py`가 영구 차단). 현행 `danpung.iap2_theme_climate_pair_r5`는 상위/하위 TLV 경계 검사(`dp_validate_lane_guidance`)와 테마·공조 쌍 승인을 통합해 C99 ASan/UBSan + ARM 대조(수준 ①·②)를 마쳤으며, 당시 `0.9.5-r5`는 국내형 아이오닉 5(`NEEV`) 정차 설치·무결성·진단 확인을 완료했습니다(주행 시험 대기). 직전 기준 기록인 국내형 아이오닉 5(`NEEV`) `0.9.4-r5` 정차·주행 실차에서는 13/13 마운트와 무선 CarPlay 2세션 연결·테마/공조 승인·크래시 0건이 확인되었습니다(`0x5204` 차선 Parcel 왕복 단독 검증 및 `AX1`·`NX4`·`CEEV`·구형 EV6 등 그 외 모든 차종의 실차 테스트는 별도 대기). 상세 근거는 [modifications/native-config-and-runtime.md](modifications/native-config-and-runtime.md) 및 [verification.md](verification.md)에 정리되어 있습니다.
 
 ### 5.5 `libCarPlayUtils.so` 내장 코덱과 EV6 변환기 선택
 

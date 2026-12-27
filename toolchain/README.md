@@ -6,8 +6,8 @@
 |---|---|---|---|
 | 관리 앱 APK 검증·빌드 | Windows용 AAPT2 사용 | Linux용 AAPT2 사용 | [빌더](manager/build.py)가 지원하는 두 호스트 중 하나로 위임 |
 | Java 도우미 JAR 3종 | JDK 17 + D8 | JDK 17 + D8 | 동일한 JDK와 해시가 맞는 SDK·R8 JAR로 개별 확인 가능. macOS 재현 결과는 미확인 |
-| DEX·네이티브 조립 및 시험용 Fast ZIP | Windows에서 우선 반복. 승인된 D-native 재사용, 정적 검증 | QEMU를 포함한 시험 체인 | Linux x86-64 환경에서 실행 |
-| 새 D-native 빌드, ARM 실행, 엄격 CP 회귀, 정식 패키징 | Linux가 필요한 단계만 WSL2 또는 별도 Linux 호스트에서 실행 | 전체 검증 지원 | Linux x86-64 환경에서 실행 |
+| D-native·DEX·네이티브 조립, Native `_Verification.zip`, 지문 갱신 | Windows에서 우선 반복. 정적 검증 | 조립 가능 | Linux x86-64 환경에서 실행 |
+| ARM 실행, 엄격 CP 회귀, Native 시험 단계 | WSL2 또는 별도 Linux 호스트에서 실행 | 전체 검증 지원 | Linux x86-64 환경에서 실행 |
 
 ## Android 환경 준비
 
@@ -94,7 +94,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -B toolchain/components/build.py all \
 | 도구 | 기준 입력과 용도 |
 | --- | --- |
 | Zig 0.17.1 | 네이티브 공조/테마 세그먼트 컴파일러. Linux x86-64 아카이브의 SHA-256은 `3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a`이다. [Zig 다운로드](https://ziglang.org/download/) |
-| Rust 1.98.1 | `lp-danpung`(`src/kr-livepatch/rust/`)과 네이티브 5종 전담 실행기 `lp-native-porter`(`src/kr-livepatch/native-porter/`) 두 제품 크레이트를 `armv7-unknown-linux-musleabi`와 `i686-unknown-linux-musl`로 빌드한다. Rust 배포판의 musl CRT와 LLD로 정적 링크하며 ELF의 ARM EABI5·인터프리터 부재·스택 속성과 실행 결과를 확인한다. |
+| Rust 1.98.1 | `lp-danpung`(`src/kr-livepatch/rust/`)과 네이티브 5종 전담 실행기 `lp-native-porter`(`src/kr-livepatch/native-porter/`) 두 제품 크레이트를 `armv7-unknown-linux-musleabi`와 `i686-unknown-linux-musl`로 빌드한다. Rust 배포판의 musl CRT와 LLD로 정적 링크하며 ELF의 ARM EABI5·인터프리터 부재·스택 속성과 실행 결과를 확인한다. D-native와 `lp-dex-porter`도 같은 버전으로 빌드한다. Windows용 사본은 `rebuild.py fetch-tools`가 [고정한 지문](chain/fetch_tools.py)으로 설치한다. |
 | GNU binutils 2.42 · QEMU user 8.2.2 | ARM 바이너리를 조립·링크하고 사용자 모드에서 동작을 검사한다. |
 | smali, baksmali, dexlib2 2.5.2 | 대상 Android DEX 명령과 클래스 구조를 대조할 때 사용한다. 기준 Ubuntu 패키지명은 `libsmali-java`이다. |
 | `NEMESIS 1.17.2` `porter` (`toolchain/chain/porter/`) | `version=1.3` `engine=dex` 지문 팩(`fp/*.{zip,ids}`, `delta/*.delta`, `ref/*.res`) 생성·검증기(`antlr3`/`stringtemplate`/dexlib2 기반, AGPL-3.0). |
@@ -117,14 +117,14 @@ python3 -I -B tools/build-native-porter.py --rustc "$(rustup which --toolchain 1
 
 ## 종단 간 클린룸 체인 리빌드 (`toolchain/chain/`)
 
-[체인 안내](chain/README.md)에서 입력, 단계별 산출물, 실행 명령, Windows ZIP의 Linux 검증 범위를 확인합니다. 현재 소스의 버전은 [패키지 정의](../tools/package_format.py)와 [관리 앱 메타데이터](manager/release.json)에서 읽습니다. [정식 변경 기록](../docs/CHANGELOG_KO.md)의 버전은 개발 HEAD와 다를 수 있습니다.
+[체인 안내](chain/README.md)에서 입력, 단계별 산출물, 실행 명령, Windows ZIP의 Linux 검증 범위를 확인합니다. 현재 소스의 버전은 [release.json](../packaging/release.json)과 [관리 앱 메타데이터](manager/release.json)에서 읽습니다. [정식 변경 기록](../docs/CHANGELOG_KO.md)의 버전은 개발 HEAD와 다를 수 있습니다.
 
-- **시험용 Fast**는 `--neev040-fast-test`, `--neev-fast-test`, `--neev-ax1-fast-test` 중 하나를 선택합니다. 조립 후 해당 ZIP에 대한 엄격 CarPlay 회귀가 별도로 필요합니다.
-- **정식 Fast·Universal**은 7개 프로필을 검증하고 두 설치 ZIP의 회귀를 각각 실행합니다. 요구하는 시험 ID는 [필수 목록](../tests/core/cp_history_required.txt)에서 확인하고, 실제 통과 수는 ZIP별 영수증에서 읽습니다.
+- **실차 시험본**은 `rebuild.py`의 기본값이며 `--native-test`를 지정한 것과 같습니다. **정식판**은 `--native-release`를 지정해야 합니다. 둘 다 조립한 뒤 [`qualify.py`](chain/qualify.py)로 시험합니다. 설치 ZIP은 시험을 통과한 뒤 생깁니다. [조립과 시험 절차](../docs/BUILD_HOSTS_KO.md#d-정식-출고)
+- **소스 변경으로 기준 지문이 달라지면** `rebuild.py --refresh-pins`로 새 지문을 만들고 `refresh_pins.py apply`로 적용합니다. [갱신 순서](../docs/BUILD_HOSTS_KO.md#소스를-고쳐-지문이-달라졌을-때)
+- 시험 단계가 요구하는 회귀 시험 ID는 [필수 목록](../tests/core/cp_history_required.txt)에서 확인하고, 실제 통과 수는 ZIP의 영수증에서 읽습니다.
 
 ### Linux·WSL에서 검증 시간 줄이기
 
-- `DANPUNG_VEHICLE_JOBS=auto`는 차종별 작업을 최대 4개까지 병렬 실행합니다. [porter_stage.py](chain/porter_stage.py)가 7개 앱과 프레임워크 입력 전체의 지문이 같은 차종의 결과를 재사용합니다.
+- 차종별 재현은 CPU 4개와 남은 메모리 3 GB마다 한 대씩, 최대 8대를 함께 실행합니다(`DANPUNG_VEHICLE_JOBS=auto`, 기본값). `1`~`4`를 지정하면 그 수만 실행합니다. [porter_stage.py](chain/porter_stage.py)가 7개 앱과 프레임워크 입력 전체의 지문이 같은 차종의 결과를 재사용합니다.
 - `DANPUNG_LPD_CACHE=1`은 동일한 순정 바이트와 LPD1 델타의 복원을 프로세스 안에서 재사용합니다. 한 항목은 입력·출력 합계 8 MiB 이하이고 최대 32개를 보관합니다.
 - `DANPUNG_CP_JOBS=auto` 또는 회귀 명령의 `--jobs auto`는 Linux에서 ZIP당 최대 6개 워커를 사용합니다. 병렬 실행에는 사용자·네트워크 네임스페이스와 `unshare`, `ip`, `setpriv`가 필요합니다. 사용할 수 없는 환경은 `1`로 직렬 실행합니다.
-- [패키저](../tools/package_usb.py)는 Linux에서 `DANPUNG_CP_JOBS`가 2 이상이거나 다중 CPU에서 `auto`이면 정식 두 ZIP을 동시에 검증합니다. 각 ZIP의 임시 디렉터리와 Cargo 출력을 분리합니다. 두 영수증이 해당 ZIP의 SHA-256과 일치하는지 확인합니다.

@@ -113,7 +113,7 @@ final class ClimateLayoutSpec {
 
     static final class DisplayProfile {
         static final int MODE_WIDE_HERO = 0;     // 1920x720 -> AA 1920x722
-        static final int MODE_COMPACT_HERO = 1;  // ax1_kr 1280x720 / 800x480 -> AA 1920x1080 (16:9 supersampled)
+        static final int MODE_COMPACT_HERO = 1;  // AX1 / QX23 compact receivers, AA 1920x1080
         static final int MODE_HOST_FALLBACK = 2; // Non-standard WxH -> AA WxH exact host ratio
 
         final int physicalW;
@@ -135,7 +135,7 @@ final class ClimateLayoutSpec {
         /** Normalizes landscape (w = max, h = min; fallback 1920x720 if <=0):
          *  1) Wide Gen5W: w == 1920 && h >= 580 && h <= 760 -> (1920, 720, 1920, 722, MODE_WIDE_HERO, false)
          *  2) Compact WVGA: w >= 798 && w <= 802 && h >= 380 && h <= 500 -> (800, 480, 1920, 1080, MODE_COMPACT_HERO, true)
-         *  3) Casper: "ax1_kr".equals(model) && w <= 1280 (its real 1280x720 panel included)
+         *  3) Casper: ax1_kr up to 1280 wide. Venue: qx23_kr on the measured 1280x720 panel.
          *     -> (800, 480 when w <= 802, else 1280, 720, 1920, 1080, MODE_COMPACT_HERO, true)
          *  4) Fallback: (w, h, w, h, MODE_HOST_FALLBACK, isCompactHeroDisplay(w)) */
         static DisplayProfile resolve(int rawWidthPx, int rawHeightPx, String onebinModel) {
@@ -156,7 +156,8 @@ final class ClimateLayoutSpec {
                 return new DisplayProfile(800, 480, COMPACT_HERO_WIDTH_PX, COMPACT_HERO_HEIGHT_PX,
                         MODE_COMPACT_HERO, true);
             }
-            if ("ax1_kr".equals(model) && w <= COMPACT_DISPLAY_WIDTH_PX) {
+            if (("ax1_kr".equals(model) && w <= COMPACT_DISPLAY_WIDTH_PX)
+                    || ("qx23_kr".equals(model) && w == COMPACT_DISPLAY_WIDTH_PX && h == 720)) {
                 boolean wvga = w <= 802;
                 return new DisplayProfile(wvga ? 800 : COMPACT_DISPLAY_WIDTH_PX, wvga ? 480 : 720,
                         COMPACT_HERO_WIDTH_PX, COMPACT_HERO_HEIGHT_PX, MODE_COMPACT_HERO, true);

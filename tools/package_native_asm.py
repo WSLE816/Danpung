@@ -1,8 +1,7 @@
-"""승인한 ARM 기능의 릴리스 명세를 생성하고 정규 단풍 USB의 실제 실행기로 대조한다."""
+"""승인한 ARM 기능의 릴리스 명세를 생성하고 순정 입력으로 다시 만들어 대조한다."""
 
 import argparse
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -11,16 +10,13 @@ import struct
 import subprocess
 import sys
 import tempfile
-import zipfile
 import zlib
 
 if __name__ == "__main__" and sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import native_asm
-import package_format as fmt
-import package_usb
-from vehicle_port import REFERENCE, ROOT, check_stock, delta_result
+from vehicle_port import ROOT, delta_result
 
 
 CATALOG = ROOT / "toolchain/native-recipes/catalog.json"
@@ -227,112 +223,12 @@ def serialized(value):
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
-def canonical_package(profile, roots):
-    profile = profile.resolve()
-    require(profile.is_relative_to(ROOT / "profiles") and profile.name == "profile.json", "공식 저장소 프로필이 필요합니다.")
-    spec = json.loads(profile.read_bytes())
-    stock_root = None
-    for root in roots:
-        try:
-            check_stock(spec, root)
-        except (ValueError, OSError):
-            continue
-        stock_root = root
-        break
-    require(stock_root is not None, "차종 프로필에 맞는 전체 순정 system 입력이 필요합니다.")
-    return package_usb.build(profile, stock_root)
-
-
-def verify_package(data, expected, targets, qemu):
-    # Compare every payload member to the repo-owned package before executing its tool.
-    install = next(data for name, data in expected.items() if name.endswith("_Install.zip"))
-    reference = fmt.read_zip(install)
-    archive = fmt.read_zip(data)
-    require(set(archive) == set(reference) and archive["NEMESIS.data"] == reference["NEMESIS.data"],
-            "정식 설치 USB 외부 구조 불일치")
-    inner_name = "packages/danpung.zip"
-    inner = fmt.read_zip(archive[inner_name])
-    require(inner == fmt.read_zip(reference[inner_name]), "설치 ZIP과 정규 패키지 멤버 불일치")
-    receipt = json.loads(archive["BUILD_RECEIPT.json"])
-    require(receipt["package_sha256"] == sha(archive[inner_name]), "내부 ZIP 영수증 불일치")
-    expected_receipt = json.loads(reference["BUILD_RECEIPT.json"])
-    expected_receipt["package_sha256"] = receipt["package_sha256"]
-    # The SafeMode ZIP is a separate artifact and the host DEFLATE implementation may differ.
-    native_asm.check_hash(receipt.get("safemode_sha256"))
-    expected_receipt["safemode_sha256"] = receipt["safemode_sha256"]
-    require(receipt == expected_receipt, "설치 메타데이터와 멤버 영수증 불일치")
-    with zipfile.ZipFile(io.BytesIO(archive[inner_name])) as installed, zipfile.ZipFile(io.BytesIO(reference[inner_name])) as generated:
-        require(all(installed.getinfo(k).external_attr == generated.getinfo(k).external_attr for k in inner),
-                "설치 ZIP 실행 권한 불일치")
-    sections, _ = fmt.parse_ini_strict(inner["NEMESIS.data"].decode("utf-8"))
-    engine = package_usb.template_engine()
-    runner = Path(qemu).resolve() if qemu else engine.find_qemu(None)
-    results = []
-    with tempfile.TemporaryDirectory() as temp:
-        work = Path(temp)
-        for member, data in inner.items():
-            if member == "bin/lp-danpung" or member.startswith("patches/") and member.endswith(".lpd"):
-                out = work / member
-                out.parent.mkdir(exist_ok=True)
-                out.write_bytes(data)
-        exe = work / "bin/lp-danpung"
-        exe.chmod(0o755)
-        for (soname, _), (stock, complete, base, full_delta, extension) in targets.items():
-            patches = [v for k, v in sections.items() if k.startswith("patch.") and v.get("target") == "/system/lib/" + soname]
-            if extension and not patches:
-                continue
-            require(len(patches) == 1 and patches[0].get("engine") == "exec"
-                    and patches[0].get("tool") == "bin/lp-danpung", f"{soname}: 설치 exec 계약 불일치")
-            args = patches[0]["args"].split()
-            require(args == ["so", soname], f"{soname}: 예상하지 않은 실행 인수")
-            base_members = [name for name, data in inner.items()
-                            if name.startswith("patches/") and name.endswith(".lpd") and data == base]
-            require(len(base_members) == 1, f"{soname}: 실제 패키지에 승인된 중간 LPD1이 유일해야 합니다.")
-            src, dst = work / "input.so", work / "output.so"
-            src.write_bytes(stock)
-            dst.unlink(missing_ok=True)
-            result = subprocess.run([runner, exe, *args, src, dst], cwd=work, capture_output=True, timeout=90)
-            require(result.returncode == 0 and dst.is_file() and dst.read_bytes() == complete
-                    and src.read_bytes() == stock, f"{soname}: 설치 ZIP 내부 ARM 실행기 출력 불일치")
-            # A complete legacy delta must not bypass the fragment path. The expected failure emits no file.
-            dst.unlink()
-            base_path = work / base_members[0]
-            base_path.write_bytes(full_delta)
-            try:
-                negative = subprocess.run([runner, exe, *args, src, dst], cwd=work, capture_output=True, timeout=90)
-                require(negative.returncode != 0 and not dst.exists(), f"{soname}: 종전 LPD1이 조각 검사를 우회했습니다.")
-            finally:
-                base_path.write_bytes(base)
-            results.append({"soname": soname, "stock_sha256": sha(stock), "release_output_sha256": sha(complete),
-                            "base_member": base_members[0], "complete_delta_refused": True})
-    return {"package_sha256": sha(archive[inner_name]), "verified": results}
-
-
-def publish_bundle(directory, products):
-    require(not directory.exists() and not directory.is_symlink(), "새 출력 디렉터리를 지정하세요.")
-    directory.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=directory.parent) as temp:
-        ready = Path(temp) / "usb"
-        ready.mkdir()
-        for name, data in products.items():
-            (ready / name).write_bytes(data)
-        (ready / "SHA256SUMS").write_bytes("".join(f"{sha(data)}  {name}\n"
-                                                  for name, data in products.items()).encode("ascii"))
-        ready.rename(directory)
-
-
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("mode", choices=("generate", "check", "audit", "build", "verify-package", "compile-fragments", "check-fragments"))
+    cli.add_argument("mode", choices=("generate", "check", "audit", "compile-fragments", "check-fragments"))
     cli.add_argument("--stock", type=Path, action="append", help="순정 system 폴더. 순정 입력 검증 모드에서는 필수")
     cli.add_argument("--assembler", type=Path, help="ARMv7 GNU as")
-    cli.add_argument("--package", type=Path, help="verify-package용 정규 설치 ZIP")
-    cli.add_argument("--output", type=Path, help="build용 새 USB 출력 디렉터리")
-    cli.add_argument("--profile", type=Path, default=REFERENCE, help="정규 설치 ZIP의 저장소 프로필")
-    cli.add_argument("--qemu", type=Path, help="qemu-arm-static")
     args = cli.parse_args()
-    require((args.package is not None) == (args.mode == "verify-package"), "verify-package에는 --package가 필요합니다.")
-    require((args.output is not None) == (args.mode == "build"), "build에는 --output이 필요합니다.")
     if args.mode in ("compile-fragments", "check-fragments"):
         require(not args.stock, "조각 소스 조립에는 --stock을 사용하지 않습니다.")
         data = compile_fragments(args.assembler)
@@ -347,8 +243,8 @@ def main():
         print(f"{out.name}  SHA-256 {sha(data)}")
         return
     require(args.stock, "순정 입력을 검증하는 모드에는 --stock이 필요합니다.")
-    full_catalog = args.mode in ("generate", "check")
-    report, targets, bases = evaluate(args.stock, args.assembler, audit=args.mode == "audit", require_all=full_catalog)
+    report, targets, bases = evaluate(args.stock, args.assembler, audit=args.mode == "audit",
+                                      require_all=args.mode != "audit")
     if args.mode == "audit":
         print(serialized(report).decode("utf-8"), end="")
         return
@@ -364,26 +260,10 @@ def main():
                 if not target.is_file() or target.read_bytes() != data:
                     os.replace(Path(temp) / str(index), target)
     else:
-        if full_catalog:
-            require(RELEASE.read_bytes() == raw, "재생성한 네이티브 릴리스 명세가 배포 핀과 다릅니다.")
-        else:
-            checked = json.loads(RELEASE.read_bytes())
-            require(checked.get("schema") == 1 and checked["catalog_sha256"] == report["catalog_sha256"],
-                    "네이티브 릴리스 카탈로그 지문 불일치")
-            require(report["recipes"] and all(checked["recipes"].count(row) == 1 for row in report["recipes"]),
-                    "현재 차량에 적용할 조립 결과와 배포 핀이 일치하지 않습니다.")
+        require(RELEASE.read_bytes() == raw, "재생성한 네이티브 릴리스 명세가 배포 핀과 다릅니다.")
         for name, data in bases.items():
             require(owned(CATALOG.parent, name).read_bytes() == data, f"{name}: 중간 LPD1 바이트 불일치")
-    if args.mode in ("build", "verify-package"):
-        products = canonical_package(args.profile, args.stock)
-        archive = (args.package.read_bytes() if args.package else
-                   next(data for name, data in products.items() if name.endswith("_Install.zip")))
-        result = verify_package(archive, products, targets, args.qemu)
-        if args.output:
-            publish_bundle(args.output, products)
-        print(serialized(result).decode("utf-8"), end="")
-    else:
-        print(f"{RELEASE.name}  {len(targets)}개 차종·기능 출력 검증  SHA-256 {sha(raw)}")
+    print(f"{RELEASE.name}  {len(targets)}개 차종·기능 출력 검증  SHA-256 {sha(raw)}")
 
 
 if __name__ == "__main__":

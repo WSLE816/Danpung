@@ -4,7 +4,7 @@
 
 `0.9.8-r11`의 Fast·Universal은 현대 V039 4개와 [V040 3개 프로필](technical/neev-v040.md)을 검증합니다. `0.9.9-r5`의 [Native 정식 빌드](technical/native-dex-porter.md)에는 [기아 EV6 V040](../profiles/kia/cvev/kor/261103/profile.json)을 더해 8개 조합을 사용했습니다. `1.0.0-r4`부터 [아이오닉 6 V040](../profiles/hyundai/ceev/kor/261103/profile.json)을 추가한 9개 조합을 검증합니다. 해당 순정 입력은 `stock/hyundai/ceev/kor/261103/system`에 두거나 `--ceev040-stock-dir`로 지정합니다. EV6 순정 입력은 `stock/kia/cvev/kor/261103/system`에 둡니다. 다른 위치를 쓰면 `rebuild.py --cvev040-stock-dir`에 해당 `system` 경로를 지정합니다. `CVEV`·`ECOKMC`는 활성 모델 `cvev_kr`를 함께 대조합니다. EV6 V039는 등록되지 않았습니다.
 
-설치 ZIP의 대상과 체인 빌드에 필요한 입력을 구분하세요. 예를 들어 NEEV V040 단독 시험 체인도 V039 기준 입력을 사용합니다.
+설치 ZIP의 대상과 체인 빌드에 필요한 입력을 구분하세요. 시험본과 정식판을 조립하거나 기준 지문을 갱신하려면 9개 조합의 순정 입력이 모두 필요합니다.
 
 ---
 
@@ -94,7 +94,7 @@ $DANPUNG_PRIVATE/                                # 공개 저장소(Danpung) 바
 |---|---|---|---|
 | `stock/<profile_id>/system/` | Native 정식판 9개 프로필의 순정 입력 | 각 프로필의 순정 22파일, V040 전체 빌드 입력은 NEEV 66개·AX1 66개·NX4 67개·[CEEV 67개](../profiles/hyundai/ceev/kor/261103/inputs.json)·[CVEV 66개](../profiles/kia/cvev/kor/261103/inputs.json)이며 각각 순정 22파일을 포함합니다. NX4에는 `onebin/nx4hev_kr/featurexml.cfg`가 필요합니다. | [프로필 검사](../tools/vehicle_port.py), [클린룸 체인](../toolchain/chain/README.md) |
 | `withheld/096r1-native-source-plans/` | 네이티브 단계 및 패키징 | **7개** (`aa-receiver`·`carplay-core`·`iap2-session` 각 `source_plan.json` + `feature.bin` 6개, `upstream/tbt-v039.thumb` 1개; `DANPUNG_NATIVE_PLANS`로 경로 지정 가능) | [`tools/projection_source_plans.py`](../tools/projection_source_plans.py), [`tools/package_usb.py`](../tools/package_usb.py), [`toolchain/chain/native_stages.py`](../toolchain/chain/native_stages.py), [`toolchain/chain/rebuild.py`](../toolchain/chain/README.md) |
-| `keys/danpung-control/` | **조건부 필수** | 2개 (`control-ui.jks`, `signing-password.txt`) | [`toolchain/manager/build.py`](../toolchain/manager/build.py) (`sign`), `rebuild.py --propagate` (관리 앱 소스를 수정하지 않으면 공개 `artifacts/DanpungManager.apk`를 자동 검증하므로 없어도 통과) |
+| `keys/danpung-control/` | **조건부 필수** | 2개 (`control-ui.jks`, `signing-password.txt`) | [`toolchain/manager/build.py`](../toolchain/manager/build.py) (`sign`), `rebuild.py --refresh-pins` (관리 앱 소스를 수정하지 않으면 공개 `artifacts/DanpungManager.apk`를 자동 검증하므로 없어도 통과) |
 | `history/` | 세션 기록 및 엄격 회귀 | 비공개 사건 원장과 필수 변형 목록의 연결을 확인합니다. 위치는 `DANPUNG_CP_HISTORY_LEDGER`로 지정합니다. | [검사기](../tools/cp_history_check.py), [운영 점검](../tools/workflow_preflight.py), [문서 분류 정책](DOCUMENTATION_POLICY_KO.md) |
 
 경로가 존재해도 현재 소스에 승인된 파일인지 확인해야 합니다. 기본 플랜과 [승인된 명세 지문](../tools/projection_source_plans.py)이 다르면 승인본을 `DANPUNG_NATIVE_PLANS`로 지정합니다. 임의로 지문을 바꾸거나 캐시의 과거 사본을 덮어쓰지 않습니다. 정식·시험 설치 ZIP의 엄격 회귀에는 [비공개 원장과 대조 자료](CONNECTION_CHECK_KO.md)가 필요합니다. [운영 점검](../tools/workflow_preflight.py)의 보관소 위생 검사에는 `MANIFEST.json`과 `.gitignore`가 필요합니다. `history/`가 있으면 `history/sop/ORCHESTRATION_SOP_KO.md`도 검사합니다.
@@ -224,7 +224,7 @@ unset DANPUNG_KEYPASS
 )
 ```
 
-- `toolchain/manager/build.py sign`은 이 JKS 키로 `-sigalg SHA1withRSA -digestalg SHA1` v1 서명을 수행하고 `aapt2 dump badging`·무권한·`jarsigner -verify`·인증서 SHA-256 지문까지 자동 검증합니다.
+- `toolchain/manager/build.py sign`은 이 JKS 키로 `-sigalg SHA1withRSA -digestalg SHA1` v1 서명을 수행하고 `aapt2 dump badging`·허용한 권한 2개·`jarsigner -verify`·인증서 SHA-256 지문까지 자동 검증합니다.
 - **차량 업그레이드 시 서명 키 주의:** 기존에 다른 서명 키로 설치된 `kr.danpung.manager`가 차량에 남아 있는 상태에서 새 키로 서명한 APK를 바로 덮어쓰면 Android 서명 불일치 오류가 발생합니다. 새 키로 전환할 때는 차량에서 기존 단풍 패키지를 먼저 `My Packages → Uninstall`로 제거한 뒤 새 빌드를 설치하세요.
 
 ---
@@ -233,13 +233,13 @@ unset DANPUNG_KEYPASS
 
 ### 4.1 호스트 선택
 
-기본 개발 경로는 Windows입니다. 해당 PC에서 소스 편집·JAR·DEX 빌드, 패스트 시험 조립과 가능한 호스트 검사를 진행합니다. Windows `rebuild.py`는 `--wsl`을 지정해야 WSL로 위임합니다. Linux x86-64에서는 처음부터 같은 호스트에서 진행할 수 있습니다. macOS에서는 공개 소스 및 프로필 검사 후 Linux가 필요한 단계를 인계합니다.
+기본 개발 경로는 Windows입니다. 해당 PC에서 소스 편집, D-native·JAR·DEX 빌드, Native 조립, [지문 갱신](BUILD_HOSTS_KO.md#소스를-고쳐-지문이-달라졌을-때), 가능한 호스트 검사를 진행합니다. Windows `rebuild.py`는 `--wsl`을 지정해야 WSL로 위임합니다. Linux x86-64에서는 처음부터 같은 호스트에서 진행할 수 있습니다. macOS에서는 공개 소스 및 프로필 검사 후 Linux가 필요한 단계를 인계합니다.
 
 ### 4.2 시험과 정식 출고
 
 - [OS별 환경 및 실행 명령](BUILD_HOSTS_KO.md)에서 도구 캐시와 현재 입력의 지문을 확인합니다. [전체 체인](../toolchain/chain/README.md)의 `--out`은 양쪽 저장소 바깥의 새 경로를 지정합니다.
-- Windows 정적 검증과 ARM 실행 결과를 구분합니다. ARM QEMU, `mksh -n`, 엄격 회귀, D-native 새 컴파일 및 정식 전체 체인은 Linux x86-64 또는 WSL2에서 확인합니다. 신규 차종은 [외부 포팅 프로필 승인](PORTING_KO.md#축-5-네이티브-5종-승인과-usb-패키지-조립)을 먼저 진행합니다.
-- `1.0.3-r4` [정식 출고](BUILD_HOSTS_KO.md#d-정식-출고)는 `--native-release`로 **Native 설치 ZIP 하나**를 조립합니다. `--native-test`는 실차 시험 설정(S2)입니다. 설치 방식 옵션을 생략하면 기존 Fast·Universal이 조립됩니다. [전체 프로필 시험](BUILD_HOSTS_KO.md)과 정식 출고는 체인에서 설치 ZIP마다 엄격 회귀를 실행합니다. 일부 차종만 조립하는 Fast 시험본은 [엄격 회귀](CONNECTION_CHECK_KO.md)를 별도로 실행합니다. 안전 모드와 순정 추출용 USB는 각각 `--safemode-only`, `--stock-extract-only`로 별도 생성합니다.
+- Windows 정적 검증과 ARM 실행 결과를 구분합니다. ARM QEMU, `mksh -n`, 엄격 회귀와 Native의 시험 단계는 Linux x86-64 또는 WSL2에서 실행합니다. 신규 차종은 [외부 포팅 프로필 승인](PORTING_KO.md#축-5-네이티브-5종-승인과-usb-패키지-조립)을 먼저 진행합니다.
+- [정식 출고](BUILD_HOSTS_KO.md#d-정식-출고)는 `--native-release`로 **Native 설치 ZIP 하나**를 만듭니다. Windows에서 조립한 ZIP은 Linux의 시험 단계를 통과해야 설치 이름을 얻습니다. 시험 단계에는 보관소의 순정 9개 조합, CP 원장, 기기 시험 도구와 `runtime-fixtures/`가 필요합니다. 옵션을 생략하거나 `--native-test`를 지정하면 실차 시험 설정(S2)의 시험본을 만듭니다. 시험본과 정식판 모두 시험 단계가 설치 ZIP마다 [엄격 회귀](CONNECTION_CHECK_KO.md)를 한 번 실행합니다. 안전 모드와 순정 추출용 USB는 각각 `--safemode-only`, `--stock-extract-only`로 별도 생성합니다.
 
 ### 4.3 WSL2 네이티브 `ext4` 고속 스테이징 (반복 빌드·감사 가속)
 

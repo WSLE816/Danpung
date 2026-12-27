@@ -19,7 +19,7 @@
 
 ### Wi-Fi 드라이버가 필요한 경우
 
-[JMK의 동글 준비 안내](https://jmk-labs.github.io/jmk-gen5w/start/)에서 칩셋을 확인하고 [JMK GitHub 저장소](https://github.com/JMK-labs/jmk-gen5w)와 [설치 및 충돌 안내](https://jmk-labs.github.io/jmk-gen5w/install/)를 참조하세요. 필요한 구성은 **Wi-Fi Driver**(`jmk-wifi`)와 해당 버전이 요구하는 런처입니다. 예를 들어 2.2.1의 메타데이터에는 `jmk-map-menu@>=3.7.3`과 `usb-handler@>=1.17.1`이 지정되어 있습니다. 단풍의 NEMESIS 최소 버전은 1.17.2입니다.
+[JMK의 동글 준비 안내](https://jmk-labs.github.io/jmk-gen5w/start/)에서 칩셋을 확인하고 [JMK GitHub 저장소](https://github.com/JMK-labs/jmk-gen5w)와 [설치 및 충돌 안내](https://jmk-labs.github.io/jmk-gen5w/install/)를 참조하세요. 필요한 구성은 **Wi-Fi Driver**(`jmk-wifi`)와 해당 버전이 요구하는 런처입니다. 예를 들어 2.2.1의 메타데이터에는 `jmk-map-menu@>=3.7.3`과 `usb-handler@>=1.17.1`이 지정되어 있습니다. 단풍의 NEMESIS 최소 버전은 1.17.4입니다.
 
 JMK 일괄 설치에는 다른 앱도 들어 있습니다. JMK 안내에 따르면 단풍이 설치된 경우 Wireless AutoPlay와 HUD를 건너뜁니다. 다른 USB Wi-Fi 패키지가 있으면 드라이버도 건너뛸 수 있습니다. 설치 로그에서 Wi-Fi Driver의 결과를 확인하세요. 같은 동글을 제어하는 드라이버 두 개나 무선 프로젝션 구현 두 개를 동시에 설치하지 마세요. 단풍은 이들 패키지를 자동으로 내려받거나 교체하지 않습니다.
 

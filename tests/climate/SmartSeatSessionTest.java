@@ -94,8 +94,9 @@ public final class SmartSeatSessionTest {
             seed[DanpungAaClimateClient.AMBIENT_HALF_C] = (choice & 1) == 0 ? 50 : 4;
             int[] coldSpec = spec.clone();
             boolean max = (choice & 4) != 0;
-            require(DanpungCcProto.selectSmartWheel(spec, seed) == max, "DCore chooses wheel");
             int[] session = plan(spec, seed);
+            require(((spec[DanpungCcProto.SPEC_FLAGS] & DanpungCcProto.FLAG_USE_MAX_AC) != 0) == max,
+                    "DCore chooses wheel");
             require(session[DanpungCarControl.SESSION_VENT] == (choice & 3) * 17, "DCore chooses front seats");
             require(((session[DanpungCarControl.SESSION_SHOWN] & (1 << 21)) != 0) == max
                     && ((session[DanpungCarControl.SESSION_SHOWN] & (1 << 17)) != 0) != max, "exclusive wheel axes");

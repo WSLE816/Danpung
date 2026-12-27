@@ -3,10 +3,12 @@ import contextlib
 import hashlib
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import socket
 import stat
+import statistics
 import struct
 import subprocess
 import sys
@@ -115,6 +117,7 @@ def comparable_rows(data):
         b"nav_filter=on\nnav_slot=2\nnav_revision=1\n"
         b"nav_preview=1,8,40,1000,100,1500,12000,1,30,1,-120,80,0\n",
         b"build_tier=unknown\nboot_notice=off\n",
+        b"net_modem=0\nreboot_pending=unknown\n",
     ):
         data = data.replace(extra, b"", 1)
     return b"".join(
@@ -1103,17 +1106,51 @@ class DCoreParity(unittest.TestCase):
         self.compare(["ui-state"], mounted)
 
     def test_ui_state_latency(self):
-        # 호출자에서 QEMU를 기동한 시점부터 표준 출력 파이프 EOF까지 잰다.
+        """이전 정식 버전과 번갈아 재서 비교한다.
+
+        벽시계 한계는 PC가 바쁘면 넘고, 사용률로는 보정되지 않는다. WSL에서는 Windows의 부하가 보이지 않고 100%에 닿은 뒤에도
+        시간은 더 늘기 때문이다. 붙여서 잰 두 프로그램은 같은 부하를 받는다. 시스템 호출 수는 부하와 관계없이 한두 번
+        차이로 같다.
+        """
+        previous = os.getenv("DANPUNG_PREVIOUS_DCORE")
+        if not previous:
+            self.skipTest("비교할 이전 정식 버전의 DCore가 필요합니다. 시험 단계(qualify.py)가 지정합니다")
+        qemu, current = self.arm
         with fixture() as f:
-            durations = []
-            for _ in range(9):
-                start = time.monotonic_ns()
-                result = self.invoke(f, ["ui-state"], True)
-                durations.append((time.monotonic_ns() - start) / 1e6)
-                self.assertEqual(result.returncode, 0)
+            f.checked_native = True
+            isolate = [] if os.geteuid() == 0 else ["unshare", "-Ur"]
+
+            def run(program, *options):
+                result = subprocess.run([*isolate, qemu, *options, program, "ctl", "ui-state"], env=f.env,
+                                        capture_output=True, timeout=25)
+                self.assertEqual(result.returncode, 0, result)
                 self.assertIn(b"free_mib=100\n", result.stdout)
                 self.assertIn(b"uptime_s=123\n", result.stdout)
-            self.assertLessEqual(max(durations), 60, f"ARM QEMU ui-state {durations!r} ms")
+                return result.stderr
+
+            def calls(program):
+                return len(re.findall(rb"^\d+ \w+\(", run(program, "-strace"), re.M))
+
+            def wall(program):
+                start = time.monotonic_ns()  # QEMU를 기동한 시점부터 표준 출력 파이프 EOF까지
+                errors = run(program)
+                elapsed = (time.monotonic_ns() - start) / 1e6
+                self.assertEqual(errors, b"")
+                return elapsed
+
+            before, after = calls(previous), calls(current)
+            pairs = []
+            for index in range(41):
+                order = (previous, current) if index % 2 else (current, previous)
+                times = {program: wall(program) for program in order}
+                pairs.append((times[previous], times[current]))
+        old, new = (statistics.median(column) for column in zip(*pairs))
+        ratio = statistics.median(b / a for a, b in pairs)
+        shown = f"ui-state 이전 {old:.1f} ms, 현재 {new:.1f} ms, 비율 {ratio:.2f}, 시스템 호출 {before} -> {after}"
+        print(shown, flush=True)
+        self.assertGreater(before, 100, shown)
+        self.assertLessEqual(after, before * 1.10, shown)
+        self.assertLessEqual(ratio, 1.25, shown)
 
     def test_killswitch_with_log_lock(self):
         with fixture() as f:
@@ -1170,6 +1207,104 @@ class DCoreParity(unittest.TestCase):
                         self.assertIn(("cp_mode_live=" + expected).encode(), result.stdout.splitlines())
                         self.assertNotIn(b"USER_SECRET", result.stdout)
 
+    def test_carplay_climate_state_belongs_to_the_current_connection(self):
+        """실제 기록 순서대로 이번 연결, 연결 종료, 재부팅, DiPO 재시작, 설정 변경을 재생한다."""
+        s2, s0 = "2 15 15 1 1 3 1 1 1 1 1 4 3 1\n", "2 15 0 0 0 2 0 2 1 1 0 0 0 0\n"
+        fields = ("v gen ka_prof ka_err lp_neg first_end end_err scr_phase scr_exp scr_got scr_err grace_try "
+                  "grace_ok grace_fail grace_cancel dt_scr_end_ms dt_rtsp_ms dt_aud_ms dt_scr_ms real_end "
+                  "real_end_err bg_td_cnt last_scr_phase last_scr_exp last_scr_got last_scr_err dt_http_ms "
+                  "dt_ka3_ms").split()
+
+        def link(gen, end):
+            values = [2, gen, 1, 0, 0, 4, 0, 1, 0, 0, -6753, 0, 0, 0, 0, 1, 1, 1, 1, end, 0, 1, 1, 0, 0, 0, 1, -1]
+            return "".join(f"{k}={v}\n" for k, v in zip(fields, values))
+
+        def history(*rows, run=7):
+            """네이티브 연결 이력. 시작할 때 바로 쓰며 이어지는 동안 종료 시각은 -1이다. 값은 번호, 시작, 종료."""
+            body = "3 0 1 2 -1 0 0 0 0 0 0 0 0 -1 782 -1 -1"
+            return "".join(f"1 {run} {begin} {end} {int(end > 0)} 2 1 12 2 {gen} {body} {int(end > 0)} -1 0 0 0 0 0 "
+                           "782 30144 0 0 0\n" for gen, begin, end in rows)
+
+        def session(event, start=94074, number=1, transport=1):
+            return f"v1;{number};{event};{transport};{start};3;0;1;1;1;1;-1;1;1;0;0;1;1;1;4"
+
+        layout = "v1;1;2;1" + ";0" * 13 + ";1;15;15;1;1;0"
+        boot, restart = "v1;26484;3;0;30598;30598;3", "v1;95000;3;0;95100;95100;1"
+        # 실차 기록의 시각. 네이티브 연결은 DiPO 시작 행보다 0.1~0.7초 먼저 시작한다.
+        first, ended = (1, 93367, -1), (1, 93367, 170000)
+        # 이름, 세션 속성, 테마 속성, SETUP 파일, 연결 기록, 연결 이력, 이번 부팅 여부, 공조 상태, 관측 모드
+        cases = (
+            ("connected", session(2), boot, s2, None, history(first), True, "active", "S2"),
+            ("ended", session(3), boot, s2, link(1, 1), history(ended), True, "idle", "unknown"),
+            ("rebooted", "", boot, s2, link(2, 1), history((2, 105101, 117647)), False, "idle", "unknown"),
+            ("rebooted_s0", "", boot, s0, link(2, 2), history((2, 105101, 117647)), False, "idle", "unknown"),
+            ("power_cut_during_s0", "", boot, s0, None, history((2, 105101, -1)), False, "idle", "unknown"),
+            ("dipo_restarted", session(2), restart, s2, None, history(first), True, "idle", "unknown"),
+            ("dipo_restarted_during_s0", "", restart, s0, None, history(first), True, "idle", "unknown"),
+            ("settings_off_then_disconnected", session(2), boot, s2, link(1, 1), history(ended), True, "idle", "unknown"),
+            ("settings_on_during_connection", "", boot, s0, None, history(first), True, "not_ready", "unknown"),
+            # 연결 1은 켠 채 끝났고, 끈 채 연결 2를 시작한 뒤 다시 켰다(0.9.8-r7 실차 기록과 같은 순서).
+            ("settings_on_during_second_connection", session(3), boot, s0, None,
+             history(ended, (2, 193204, -1)), True, "not_ready", "unknown"),
+            ("second_connection_ended", session(3), boot, s0, link(2, 1),
+             history(ended, (2, 193204, 220000)), True, "idle", "unknown"),
+            # 연결 1 도중에 꺼서 시작 행이 남았다(0.9.8-r4 실차 기록과 같은 순서). 그 행은 연결 2의 것이 아니다.
+            ("start_row_of_an_earlier_connection", session(2), boot, s0, None,
+             history(ended, (2, 193204, -1)), True, "not_ready", "unknown"),
+            # DiPO는 유선도 세고 네이티브는 무선만 세어 번호가 다르다.
+            ("wireless_after_wired", session(2, number=2), boot, s2, None, history(first), True, "active", "S2"),
+            ("wireless_after_wired_ended", session(2, number=2), boot, s2, link(1, 1), history(ended), True,
+             "idle", "unknown"),
+            ("wired", session(2, transport=0), boot, s0, link(3, 1), history((3, 60000, 70000)), True, "not_ready", "S0"),
+            ("wired_ended", session(3, transport=0), boot, s0, None, "", True, "idle", "unknown"),
+        )
+        with fixture() as f:
+            dipo = f.root / "data/data/com.daudio.app.dipo/files"
+            dipo.mkdir(parents=True)
+            peer = f.root / "proc/4321"
+            peer.mkdir()
+            (peer / "cmdline").write_bytes(b"com.daudio.app.dipo\0")
+            (dipo / "danpung-cpc.ready").write_text("4321\n")
+            (dipo / "danpung-cpc.streams").write_text("2 3 1 1 0 0 0 0 0 0\n")
+            (f.conf / "cpclimate.on").touch()
+            for key, value in (("persist.danpung.cp.climate", "1"), ("sys.danpung.cpview", "wide"),
+                               ("sys.danpung.cplayout", layout)):
+                (f.live / key).write_text(value)
+            for name, sess, theme, setup, record, log, current, state, mode in cases:
+                with self.subTest(name=name):
+                    (f.live / "sys.danpung.cpsess").write_text(sess)
+                    (f.live / "sys.danpung.cptheme").write_text(theme)
+                    number = sess.split(";")[1] if sess else "1"
+                    (f.live / "sys.danpung.cplayout").write_text(layout.replace("v1;1;", f"v1;{number};", 1))
+                    path = dipo / "danpung-cpc.setup"
+                    path.write_text(setup)
+                    # The fixture booted 123 s ago. A previous subcase may
+                    # have backdated this same inode. Set each timestamp
+                    # explicitly, away from both the boot and wall clock.
+                    written = time.time() - (10 if current else 3600)
+                    os.utime(path, (written, written))
+                    for leaf, text in (("danpung-cpc.link", record), ("danpung-cpc.link.history", log)):
+                        (dipo / leaf).unlink(missing_ok=True)
+                        if text:
+                            (dipo / leaf).write_text(text)
+                    result = self.invoke(f, ["ui-state"], True)
+                    self.assertEqual(result.returncode, 0)
+                    rows = dict(r.split("=", 1) for r in result.stdout.decode().splitlines() if "=" in r)
+                    self.assertEqual((rows["cp_climate_state"], rows["cp_mode_live"]), (state, mode))
+                    result = self.invoke(f, ["sysinfo"], True)
+                    self.assertEqual(result.returncode, 0)
+                    rows = result.stdout.decode().splitlines()
+                    self.assertEqual(sum(r.startswith("cp.link.history.") for r in rows), log.count("\n"))
+                    self.assertIn("cp_climate_state=" + state, rows)
+                    bits = "en=15 mode=2" if setup == s2 else "en=0 mode=0"
+                    self.assertIn(f"cpclimsrc=v1 offer=15 {bits} streams=3 old={int(not current)}", rows)
+            for bad in ("2 15 15 1 1 USER_SECRET\n", "2 999 15 1 1 3\n", "2 15 15 7 1 3\n", ""):
+                (dipo / "danpung-cpc.setup").write_text(bad)
+                output = self.invoke(f, ["sysinfo"], True).stdout
+                self.assertNotIn(b"USER_SECRET", output)
+                if "USER_SECRET" not in bad:
+                    self.assertNotIn(b"cpclimsrc=", output)
+
     def test_cp_view_is_validated_and_separate_from_negotiated_mode(self):
         with fixture() as f:
             for view in ("compact", "split", "wide", "pending", "", "secret", "split;wide"):
@@ -1212,14 +1347,20 @@ class DCoreParity(unittest.TestCase):
                 (iap2 / name).touch()
             guard = dipo / "cpstd.guard"
             guard.touch()
+            starts = [dipo / name for name in ("danpung-cpc.starts", "danpung-cpc.starts.tmp")]
+            stock = dipo / "danpung-cpc.starts.stock"
+            for path in (*starts, stock):
+                path.write_text("1 2\n")
             for name in ("sys.danpung.d.carplay", "sys.danpung.cpstd.guard"):
                 (f.live / name).write_text("1")
             update = self.invoke(f,["preun","--update"],True,applet="hook")
             self.assertEqual(update.returncode, 0)
             self.assertTrue(guard.exists())
+            self.assertTrue(starts[0].exists())  # the last connections survive an update
             self.assertTrue((iap2 / "d_carplay.starts.new").exists())
             self.assertEqual(self.invoke(f,["preun"],True,applet="hook").returncode,0)
             self.assertFalse(guard.exists())
+            self.assertEqual([path.exists() for path in (*starts, stock)], [False, False, True])
             self.assertEqual(marker.read_text(), "v=1\n")
             self.assertEqual({p.name for p in iap2.iterdir()}, {"other"})
             for name in ("sys.danpung.d.carplay", "sys.danpung.cpstd.guard"):
@@ -2049,7 +2190,7 @@ class DCoreParity(unittest.TestCase):
         exe = h.root / "system/xbin/nemesis"
         exe.parent.mkdir(parents=True)
         target = "/system/app/HKMC_DiPO.odex"
-        h.executable(exe, f'case "$1" in version) echo 1.17.2;; livepatch) '
+        h.executable(exe, f'case "$1" in version) echo 1.17.4;; livepatch) '
                      f'echo "wrapper=1 safe=0"; echo "{target} farmed";; esac')
         patch_dir = h.nemesis / "livepatch"
         odex = b"dey\n035\0fixture"

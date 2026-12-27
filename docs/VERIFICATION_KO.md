@@ -2,7 +2,7 @@
 
 ## 출고본과 개발 체크아웃 구분
 
-[단풍 1.0.3-r4](CHANGELOG_KO.md)의 정식 설치 파일은 **`Danpung_1.0.3-r4_Native_Install.zip` 한 개**입니다. NEMESIS 표시 버전은 `1.0.3.4`, 관리 앱 `versionCode`는 `80`, DCore는 `103r4`, 런타임은 `danpung-1.0.3-r4 lanes-v35`입니다. 실차 시험본과 버전이 같으므로 [설치 ZIP의 지문](PUBLIC_RELEASE_KO.md)과 영수증까지 대조합니다.
+[단풍 1.0.4-r6](CHANGELOG_KO.md)의 정식 설치 파일은 **`Danpung_1.0.4-r6_Native_Install.zip` 한 개**입니다. NEMESIS 표시는 `1.0.4.6`, 관리 앱 `versionCode`는 `87`, DCore 표기는 `104r6`입니다. 차선 기록의 머리줄에는 부팅 식별자가 들어갑니다. 같은 버전의 시험본과 정식판은 [설치 ZIP의 지문](PUBLIC_RELEASE_KO.md), `build_tier`, 제품 커밋으로 구분합니다.
 
 | 수준 | 확인할 수 있는 내용 | 판정할 때 필요한 정보 |
 |---|---|---|
@@ -11,11 +11,11 @@
 | ③ 정차 | 차량에서 실제 설치·부팅·연결·기기 전환·공조가 동작하는지 | 설치한 ZIP, 차종, 펌웨어, 휴대전화·앱, 연결 방식과 관찰 결과 |
 | ④ 주행 | 실제 길안내와 계기판·HUD 표시, 장시간 연결 안정성 | 시험본, 사용 환경, 주행 시간과 관찰하지 못한 항목 |
 
-[설치 파일 복원과 실차 시험 결과](#r5-scope)를 구분하세요. 정식 Native 설치본의 실차 설치·재부팅·주행은 해당 ZIP의 지문을 확인한 차량에서 각각 기록합니다. [문제 제보](ISSUE_REPORT_KO.md) 시 휴대전화와 지도 앱의 버전, 차량 중앙 화면과 계기판·HUD에 각각 나타난 증상을 알려 주세요.
+[설치 파일 복원과 실차 시험 결과](#r6-scope)를 구분하세요. 정식 Native 설치본의 실차 설치·재부팅·주행은 해당 ZIP의 지문을 확인한 차량에서 각각 기록합니다. [문제 제보](ISSUE_REPORT_KO.md) 시 휴대전화와 지도 앱의 버전, 차량 중앙 화면과 계기판·HUD에 각각 나타난 증상을 알려 주세요.
 
-작업 시작 시 `git rev-parse HEAD`와 [패키지 버전](../tools/package_format.py), [관리 앱 영수증](../toolchain/manager/release.json), [바이너리 핀](../packaging/binary-pins.json)을 확인합니다. 패스트 시험본은 [정식 프로필 참조](../packaging/reference.sha256)와 [포터 핀](../profiles/hyundai/neev/kor/260902/porter-pins.json)을 유지한 채 개발 버전이 앞설 수 있습니다. 새 후보의 회귀 범위는 [현재 필수 목록](../tests/core/cp_history_required.txt)과 해당 ZIP의 새 실행 결과로 판정합니다.
+작업 시작 시 `git rev-parse HEAD`와 [패키지 버전](../packaging/release.json), [관리 앱 영수증](../toolchain/manager/release.json), [바이너리 핀](../packaging/binary-pins.json)을 확인합니다. 시험본과 정식판의 앱 변환 결과는 커밋된 [프로필 참조](../packaging/reference.sha256)와 [포터 핀](../profiles/hyundai/neev/kor/260902/porter-pins.json)에 맞아야 합니다. 소스 변경으로 달라지면 [지문을 갱신](BUILD_HOSTS_KO.md#소스를-고쳐-지문이-달라졌을-때)한 뒤 후보를 조립합니다. 새 후보의 회귀 범위는 [현재 필수 목록](../tests/core/cp_history_required.txt)과 해당 ZIP의 새 실행 결과로 판정합니다.
 
-[OS별 실행 절차](BUILD_HOSTS_KO.md)에 따라 Windows에서는 JAR·DEX·패스트 조립부터 진행합니다. Windows 정적 검사에서 `qemu_arm_verified=false`이면 ARM 실행 결과가 없습니다. Linux x86-64 또는 WSL2에서 QEMU, `mksh -n`, 엄격 회귀와 정식 체인을 확인합니다. macOS에서 로컬로 실행한 검사는 호스트·아키텍처를 명시하고, Linux가 필요한 항목은 인계합니다.
+[OS별 실행 절차](BUILD_HOSTS_KO.md)에 따라 Windows에서는 D-native부터 Native `_Verification.zip`까지 조립합니다. 체인 영수증이 `test_state=pending`이면 ARM 실행 결과가 없습니다. Linux x86-64 또는 WSL2에서 QEMU, `mksh -n`, 엄격 회귀와 [Native 시험 단계](BUILD_HOSTS_KO.md#d-정식-출고)를 실행합니다. Native의 합격은 `qualification.json`으로 판정합니다. macOS에서 로컬로 실행한 검사는 호스트·아키텍처를 명시하고, Linux가 필요한 항목은 인계합니다.
 
 **검증 결과는 따로 기록합니다.** [운영 점검](../tools/workflow_preflight.py)의 `PASS`와 `SKIP` 수, 변경 영역별 시험, 설치 ZIP별 엄격 회귀 및 실제 차량 확인은 각각 별도입니다. `--verify-receipt`는 저장된 영수증과 현재 입력의 일치를 검사합니다. 회귀를 새로 실행한 횟수에 포함하지 않습니다. 아래 개별 Android 도구 예시는 셸에서 `DANPUNG_ANDROID_JAR`를 API 18 JAR로, `work`를 쓰기 가능한 임시 작업 디렉터리로 지정한 상태를 가정합니다.
 
@@ -28,6 +28,19 @@
 ## 1. 수준 ①·② 호스트와 펌웨어 복원 검증 기준
 
 <a id="r3-scope"></a>
+<a id="r6-scope"></a>
+
+### 1.0.4-r6 Native 설치본의 확인 범위
+
+| 구분 | 확인 대상 | 판정의 한계 |
+|---|---|---|
+| ① 호스트·ARM | Windows에서 관리 앱, Java·DEX와 ARM 산출물을 조립합니다. Linux x86-64의 JVM과 Rust, QEMU에서 실행하고 각 ZIP의 `qualification.json` 및 하위 영수증을 대조합니다. | 가상 시계, 모의 차량 서비스, 순정 라이브러리 실행은 서로 다른 근거입니다. |
+| ② 복원 | V039 4개와 V040 5개에서 앱 7개씩 총 63개 DEX와 네이티브 5개씩 총 45개 파일을 대조합니다. NEMESIS 1.17.4와 1.18.0의 LivePatch 코드로 패키지 정보와 대상 21개를 확인합니다. 1.17.2·1.17.3에서는 USB와 앱 설치 거절을 확인합니다. | 베뉴용 순정 프로필과 실제 차량의 설치·부팅은 이 수에 포함되지 않습니다. |
+| ③ 정차 | 첫 연결, AA와 CarPlay 재연결, 소형 화면 네 모서리 표시·터치, MAX A/C 해제 뒤 상태, 후석 모드와 음량을 확인합니다. | r6의 정차 결과는 설치 파일을 확인한 차량에서 따로 기록해야 합니다. |
+| ④ 주행 | 기존 AA 원문 재생과 가까운 교차로·급감속 모의 입력을 구분합니다. | r6 장거리 연결, 계기판·HUD의 실제 색과 표시 시간은 주행 확인이 필요합니다. |
+
+시험용 파일의 이름에는 `_Test_`가 들어갑니다. 검사 결과는 해당 ZIP의 SHA-256, `payload_sha256`, 커밋, 시험 환경을 함께 확인합니다. 엄격 CarPlay 회귀는 두 종류의 ZIP마다 독립적으로 실행합니다. 실패·누락·건너뜀·결속 위반과 트레이스 오류가 모두 0이어야 합니다. [기능별 검증 조건](changelogs/1.0.4-r6_DETAILS_KO.md)
+
 <a id="r4-scope"></a>
 <a id="r7-scope"></a>
 <a id="r5-scope"></a>
@@ -45,13 +58,13 @@
 | ③ 실제 헤드유닛 | 아이오닉 5 V040에서 1.0.3-r4 시험본의 설치와 AA 분할 터치를 정차 상태로 확인했습니다. 정식 ZIP의 정차 시험은 남아 있습니다. | 순정 복원이나 설치 후크의 가상 실행만으로 차량에서의 설치·연결·공조 동작을 보장하지 않습니다. |
 | ④ 주행·표시 | 정식판의 주행 결과는 확인이 남았습니다. | 차량 중앙 화면과 계기판·HUD의 차선과 거리, 지도 모드, 장시간 연결을 각각 확인합니다. |
 
-[정식 설정 조립](technical/native-dex-porter.md#재현과-검증)에는 `--native-release`를 사용합니다. 실차 시험본은 `--native-test`로 따로 조립합니다. 각 ZIP에서 ARM·PC Java DEX 63쌍을 비교하고 엄격한 CarPlay 회귀를 수행합니다.
+[정식 설정 조립](technical/native-dex-porter.md#재현과-검증)에는 `--native-release`를 사용합니다. 실차 시험본은 `--native-test`로 따로 조립합니다. 각 ZIP에서 ARM·PC Java DEX 63쌍을 비교하고 엄격한 CarPlay 회귀를 수행합니다. `1.0.3-r4` 이후의 개발 소스에서는 두 검사를 [Linux 시험 단계](BUILD_HOSTS_KO.md#d-정식-출고)가 맡고, 모두 통과해야 `_Install.zip`이 생깁니다.
 
 **1.0.3-r4 Native 시험본**에서 CarPlay 회귀 271건(필수 변형 148개 포함), 순정 앱 63개와 클래스 34,008개의 로드·참조를 확인했습니다. 가상 환경의 일부 보조 파일은 같은 세대에서 공유합니다. 정식 ZIP은 별도로 조립하고 확인합니다.
 
 1.0.2-r7 아이오닉 5 V040 시험본의 정차 기록에서 AA 분할 표시 영역이 초기 1240px에서 1280px로 바뀌었습니다. 무선 CarPlay는 분할 S0에서 1280×720, 전체 S2에서 1920×720을 선택했습니다. 로그로 확인한 것은 차량 수신기의 상태입니다. 모든 iPhone의 실제 영상, 터치 정밀도나 다른 차량의 주행 결과까지 보장하지 않습니다.
 
-1.0.3-r4는 앞선 1.0.3 시험판의 아이오닉 5 V040 기록에서 확인한 분할 터치 어긋남을 수정했습니다. 1920×1080 영상을 1280×720 영역에 표시하는 조건에서 좌표 변환과 등록 크기를 호스트 시험으로 확인했고, 9개 순정 조합에서 같은 코드가 만들어지는지 대조했습니다. 같은 차량의 1.0.3-r4 시험본 정차 기록에서 핸들 열선, 동승석 열선과 나가기가 누른 위치대로 반응했고 공조 명령 6번이 모두 성공했습니다. 네 모서리, 팝업을 닫은 뒤의 터치와 주행 중 조작, 다른 와이드 차량은 확인이 남았습니다.
+1.0.3-r4는 앞선 1.0.3 시험판의 아이오닉 5 V040 기록에서 확인한 분할 터치 어긋남을 수정했습니다. 1920×1080 영상을 1280×720 영역에 표시하는 조건에서 좌표 변환과 등록 크기를 호스트 시험으로 확인했고, 9개 순정 조합에서 같은 코드가 만들어지는지 대조했습니다. 같은 차량의 1.0.3-r4 시험본 정차 기록에서 핸들 열선, 동승석 열선과 나가기가 누른 위치대로 반응했고 공조 명령 6번이 모두 성공했습니다. 이 기록의 분할 터치는 모두 순정 분할 패널을 접은 상태에서 이루어졌습니다. 패널을 펼친 상태, 네 모서리, 팝업을 닫은 뒤의 터치와 주행 중 조작, 다른 와이드 차량은 확인이 남았습니다.
 
 길안내 시험에서는 아이오닉 5 V040에서 수집한 1.0.3 시험판의 AA 회전·거리 원문과 차선 수신 시각을 재생했습니다. 동일 차선 반복 전송과 도로명 변경 시의 거리 급증을 확인하고 수정했습니다. 사진만 남은 구간의 차선 도형과 입력이 끊긴 뒤의 차속·기어는 모의 값입니다. HUD의 실제 표시와 주차장 진입은 차량에서 다시 확인해야 합니다.
 
@@ -80,7 +93,7 @@
 | Native | [제품명과 패키지](../tools/package_format.py), [설치 전 검사](../src/d-native/crates/d-core/src/hooks/pre.rs), [두 규칙 비교](../src/kr-livepatch/dex-porter/src/device.rs) | 앱 7개에서 각각 두 규칙을 확인하고 하나의 유효한 결과만 사용합니다. 두 규칙이 같으면 한 번 변환합니다. | 실제 ODEX, 부팅 의존성, 모델과 네이티브 파일이 맞아야 합니다. 버전 표기만 바꾼 시험은 해당 버전의 실차 검증에 포함하지 않습니다. |
 | 관리 앱 | `PYTHONDONTWRITEBYTECODE=1 python3 -I -B toolchain/manager/build.py verify --android-jar "$DANPUNG_ANDROID_JAR"` | [관리 앱 영수증](../toolchain/manager/release.json)과 [바이너리 핀](../packaging/binary-pins.json), APK 본문·Dalvik 검사 결과 | 앱 실행·조작은 정차 시험에서 확인 |
 | **런타임 DEX 도우미 4종** | `PYTHONDONTWRITEBYTECODE=1 python3 -I -B toolchain/components/build.py all --android-jar "$DANPUNG_ANDROID_JAR" --output "$work/components-check" --check-release` (새 출력 경로) | `dp-manager/DClimateBinder.jar`, `dp-manager/DTbtBinder.jar`, `dp-usbwifi/provider.jar`, `dp-manager/pattern.jar`와 [바이너리 핀](../packaging/binary-pins.json) 대조 | 독립 빌드 바이트 재현 (무선·공조·계기판 실차 동작 별도) |
-| D-네이티브 | Linux x86-64 또는 WSL2에서 `PYTHONDONTWRITEBYTECODE=1 python3 -I -B tools/build-d-native.py --verify`와 ARM QEMU 실행 | [빌드 계약](../tools/d_native/contract.py)과 `DCore selftest` 결과를 대조 | Windows의 기존 산출물 재사용과 구분 |
+| D-네이티브 | Windows 또는 Linux에서 `tools/build-d-native.py --verify`로 빌드하고 Linux x86-64 또는 WSL2에서 ARM QEMU 실행 | [빌드 계약](../tools/d_native/contract.py)과 `DCore selftest` 결과를 대조 | 기존 산출물 재사용, 새 컴파일과 QEMU 실행을 구분 |
 | DEX와 JNI | 복원한 관리 DEX와 네이티브 라이브러리 | `RegisterNatives` 선언과 앱 클래스·메서드의 대응 확인 | 복원 코드와 ABI |
 | **정적 ARM 실행기** | [설정·감사 실행기](../src/kr-livepatch/prebuilt/lp-danpung-manifest.json) · [네이티브 포터](../src/kr-livepatch/prebuilt/native-porter/manifest.json) · [DEX 포터](../src/kr-livepatch/dex-porter) | 앞의 두 실행기에는 `DANPUNG_LP_MANIFEST_V2`를 대조하고 DEX 포터는 [실행 파일과 세대별 규칙](technical/native-dex-porter.md)을 확인 | 실행기와 조립 입력 |
 | 설치 USB | `NEMESIS.data`, `packages/danpung.zip`, `BUILD_RECEIPT.json` | 위 세 파일만 포함하는지, 티어와 [정식 설정 기본값](../packaging/runtime/files/settings-default.conf)이 일치하는지 확인 | 공용 안전 모드와 순정 추출 USB는 [별도 지문](../artifacts/usb/SHA256SUMS)으로 검증 |

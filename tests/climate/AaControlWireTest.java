@@ -173,12 +173,15 @@ public final class AaControlWireTest {
         int[] output = new int[LISTEN_HEADER + MAX_LISTENERS * LISTEN_WORDS];
         Arrays.fill(output, -101);
         byte[] result = subscribe(request, spec, output);
+        int[] plan = new int[LISTEN_BUFFER];
+        if (!Arrays.equals(result, subscribe(request, spec, plan)))
+            throw new AssertionError("delivery plan changed the ACK");
         int[] spans = new int[MAX_LISTENERS * 2];
         int count = listeners(request, spans, MAX_LISTENERS);
         if (output[0] != count || (count < 0) != (result == null)) throw new AssertionError("count");
         if (count < 0) return;
         int[] status = new int[count], fields = new int[7];
-        int accepted = 0;
+        int accepted = 0, seen = 0, next = LISTEN_PLAN + 1;
         for (int i = 0; i < count; i++) {
             int row = LISTEN_HEADER + i * LISTEN_WORDS;
             boolean valid = property(request, spans[2 * i], spans[2 * i + 1], fields);
@@ -194,7 +197,15 @@ public final class AaControlWireTest {
             }
             if (mask != 0) accepted++;
             else status[i] = LISTENER_FAILED;
+            for (int slot = 0; slot < LISTENER_SLOTS; slot++) {
+                if ((mask & ~seen & (1 << slot)) == 0) continue;
+                int from = fields[2] == 0 && areaBits(slot) != 0 ? -1 : fields[5];
+                if (plan[next++] != slot || plan[next++] != from || plan[next++] != fields[6])
+                    throw new AssertionError("first property or zone order " + slot);
+            }
+            seen |= mask;
         }
+        if (plan[LISTEN_PLAN] != seen) throw new AssertionError("expanded subscription mask");
         if (output[1] != accepted || !Arrays.equals(result, listenersResponse(request, spans, count, status))) {
             throw new AssertionError("subscription response");
         }
@@ -231,6 +242,30 @@ public final class AaControlWireTest {
         if (DAaBridge.controlSet(packet(LISTEN_REQUEST, property(PAIR_FAN)), spec, 0, 0, full)
                 || DAaBridge.controlSet(new byte[]{(byte)128, 1, 10, -1}, spec, 0, 0, full))
             throw new AssertionError("wrong channel operation or bad length");
+        byte[] fan = packet(SET_REQUEST, property(PAIR_FAN), value(VALUE_INT, 5));
+        int[] queue = new int[QUEUED_WORDS];
+        // A wrapped, full queue. The active head cannot be superseded, the next
+        // waiting request can. A replacement must keep its original queue slot.
+        for (int pending : new int[]{-1, 0, 1, 2}) {
+            Arrays.fill(queue, -1);
+            queue[S_HEAD] = 3;
+            queue[S_COUNT] = 4;
+            queue[S_ACTIVE] = 1;
+            queue[S_SLOTS + 3] = PAIR_FAN;
+            if (pending >= 0) queue[S_SLOTS + pending] = PAIR_FAN;
+            if (!DAaBridge.controlSet(fan, spec, 0, 0, queue) || queue[S_SHOWN] != 5
+                    || queue[S_REASON] != (pending < 0 ? 4 : 0) || queue[S_DEST] != pending
+                    || queue[S_REPLACE] != (pending < 0 ? 0 : 1))
+                throw new AssertionError("wrapped SET queue " + pending);
+        }
+        for (float f : new float[]{-0.25f, 0.25f, 0.24999999f, -1.75f, 22.25f, Float.NaN,
+                Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY}) {
+            int[] request = new int[QUEUED_WORDS];
+            byte[] temp = packet(SET_REQUEST, property(0), value(VALUE_FLOAT, Float.floatToRawIntBits(f)));
+            if (!DAaBridge.controlSet(temp, spec, 0, 0, request)
+                    || request[S_SHOWN] != Math.max(-9999, Math.min(9999, Math.round(f * 2f))))
+                throw new AssertionError("ev=8 half degree " + f);
+        }
     }
 
     private static void subscriptions() {

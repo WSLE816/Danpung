@@ -177,6 +177,7 @@ fn main() -> ExitCode {
         #[cfg(target_os = "linux")]
         "climate" => {
             foreground_climate();
+            service::remember_package();
             climate::run(&args)
         }
         #[cfg(target_os = "linux")]

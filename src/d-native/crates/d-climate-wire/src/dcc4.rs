@@ -105,6 +105,59 @@ pub mod word {
     pub const STEER_MAX: usize = 25;
 }
 
+/// Source: DCore climate command mapping, based on LIVI (Lasse Heitgres).
+/// Both ends of DCL1 must observe the same seat and the same state word.
+pub fn seat_index(op: u8) -> Option<usize> {
+    match op {
+        ops::DRIVER_HEAT_NEXT..=ops::REAR_RIGHT_HEAT_NEXT => {
+            Some(op.wrapping_sub(ops::DRIVER_HEAT_NEXT) as usize)
+        }
+        ops::SET_DRIVER_HEAT..=ops::SET_REAR_RIGHT_HEAT => {
+            Some(op.wrapping_sub(ops::SET_DRIVER_HEAT) as usize)
+        }
+        ops::SET_DRIVER_VENT..=ops::SET_REAR_RIGHT_VENT => {
+            Some(op.wrapping_sub(ops::SET_DRIVER_VENT) as usize)
+        }
+        _ => None,
+    }
+}
+/// DCC4 state word affected by a request, before any OEM fan/seat adaptation.
+pub fn command_field(op: u8) -> Option<usize> {
+    use word as w;
+    Some(match op {
+        ops::TEMP_DOWN | ops::TEMP_UP | ops::SET_DRIVER_TEMP => w::TEMP_HALF_C,
+        ops::PASS_TEMP_DOWN | ops::PASS_TEMP_UP | ops::SET_PASS_TEMP => w::PASSENGER_TEMP_HALF_C,
+        ops::FAN_DOWN | ops::FAN_UP | ops::SET_FAN | ops::POWER_TOGGLE => w::FAN,
+        ops::AC_TOGGLE => w::AC,
+        ops::AUTO_TOGGLE => w::AUTO,
+        ops::FRONT_DEFROST_TOGGLE => w::FRONT_DEFROST,
+        ops::RECIRCULATION_TOGGLE => w::RECIRCULATION,
+        ops::VENT_NEXT | ops::SET_VENT_MODE => w::VENT_MODE,
+        ops::SYNC_TOGGLE => w::SYNC,
+        ops::DRIVER_ONLY_TOGGLE => w::DRIVER_ONLY,
+        ops::REAR_DEFROST_TOGGLE => w::REAR_DEFROST,
+        ops::SET_STEER_HEAT => w::STEER_HEAT,
+        _ => {
+            return seat_index(op).map(|i| {
+                if op >= ops::SET_DRIVER_VENT {
+                    w::DRIVER_VENT.wrapping_add(i)
+                } else {
+                    w::DRIVER_HEAT.wrapping_add(i)
+                }
+            })
+        }
+    })
+}
+
+/// Client-visible result. A failure cannot be mistaken for an observation.
+pub fn reply_status(words: &[i32]) -> i32 {
+    match words {
+        [0..=2, ..] if words.len() == REPLY_WORDS => ANSWERED,
+        [3, why @ WHY_SETTING..=WHY_OTHER, ..] if words.len() == REPLY_WORDS => *why,
+        _ => WHY_OTHER,
+    }
+}
+
 pub const ANSWERED: i32 = 0;
 pub const WHY_SETTING: i32 = 1;
 pub const WHY_PEER: i32 = 2;

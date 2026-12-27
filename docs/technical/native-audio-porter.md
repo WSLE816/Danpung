@@ -58,7 +58,7 @@ python3 -B tools/package_usb.py --profile "$PROFILE" --stock "$STOCK" --output "
 
 ## 4. 다른 패키지와 같은 네이티브 대상을 변경하는 경우
 
-`diag integrity`의 `out`은 목표 파일의 단풍 지문 검증 수다. NEMESIS 1.17.2의 `livepatch/table`에는 전체 체인의 입력·최종 출력 지문이 들어간다. 관리 도구는 `pkg/<id>/status`에서 같은 경로의 성공 행을 패키지별로 확인한다. 두 패키지가 같은 라이브러리를 변경하면 `shared`가 증가한다. 이때 실제 출력과 표의 최종 지문이 같으면 `chain_only`가 증가하고 단풍 단독 판정은 `unavailable`이 된다. 두 지문이 다르면 `mismatch`다. 단독이어도 프로필이 승인하지 않은 오디오 출력은 `out`에 더하지 않는다. 서로 다른 경로에 적용된 패키지는 각각의 승인 지문으로 확인한다. [무결성 구현](../../packaging/runtime/dp-manager/control.sh) · [공동 적용 회귀](../../tests/core/test_native_integrity.py)
+`diag integrity`의 `out`은 목표 파일의 단풍 지문 검증 수다. `livepatch/table`에는 전체 체인의 입력·최종 출력 지문이 들어간다. 1.17.4에서는 `pkg/<id>/status`의 성공 행을, 1.18.0에서는 `pkg/<id>/entries`에 등록한 대상을 대조한다. 등록되어 있어도 실제 마운트나 지문이 다르면 성공으로 표시하지 않는다. 두 패키지가 같은 라이브러리를 변경하면 `shared`가 증가한다. 이때 실제 출력과 표의 최종 지문이 같으면 `chain_only`가 증가하고 단풍 단독 판정은 `unavailable`이 된다. 두 지문이 다르면 `mismatch`다. 단독이어도 프로필이 승인하지 않은 오디오 출력은 `out`에 더하지 않는다. 서로 다른 경로에 적용된 패키지는 각각의 승인 지문으로 확인한다. [무결성 구현](../../src/d-native/crates/d-core/src/ctl/livepatch/integrity.rs) · [공동 적용 회귀](../../tests/core/test_native_integrity.py)
 
 ## 5. 설치 결과와 일반 로그 OFF에서 확인할 수 있는 장애
 

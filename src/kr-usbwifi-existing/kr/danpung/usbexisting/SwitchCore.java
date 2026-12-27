@@ -161,6 +161,14 @@ final class SwitchCore {
                 target!=null?1:0, now-lastTapAt, 0) != 0;
     }
 
+    /** A pick still under way named another phone of this protocol: a connected report of {@code peer} may be a late one. */
+    boolean replaced(Peer peer, long now) { return alive(now) && target.type == peer.type && !target.same(peer); }
+
+    /** When stock last carried a pick out, -1 unknown. Its request record (lQ) keeps naming that phone even after the
+     * switch failed. A session that began later was not ended for it. */
+    long handedAt = -1L;
+    boolean outdatedRequest(long sessionBegan) { return handedAt >= 0 && sessionBegan > handedAt; }
+
     static int nextEpoch(int value) {
         return Math.max(0, WirelessPolicy.decide(48, value, 0, 0, 0, 0, 0));
     }

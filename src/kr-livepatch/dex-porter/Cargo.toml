@@ -1,6 +1,7 @@
 [package]
 name = "lp-dex-porter"
-version = "1.0.3-r4"
+# 제품 버전과 무관한 고정값이다. 버전을 올릴 때 바꾸지 않는다.
+version = "1.0.0"
 edition = "2021"
 publish = false
 license = "GPL-3.0-or-later"

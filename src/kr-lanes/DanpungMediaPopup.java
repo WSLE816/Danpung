@@ -3,6 +3,7 @@ package kr.danpung;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.Log;
+import kr.danpung.usbexisting.WirelessPolicy;
 
 import java.io.File;
 import java.util.HashSet;
@@ -18,10 +19,9 @@ public final class DanpungMediaPopup implements Runnable {
     private static final DanpungMediaPopup AA = new DanpungMediaPopup(1);
     /** Runnable identity of the ring writer thread; never records media state. */
     private static final DanpungMediaPopup WRITER = new DanpungMediaPopup(0);
-    private static final int KEY = 1, AUTO = 2, MID_TRACK = 3, UNKNOWN_TIMING = 4;
-    private static final int KEY_MS = 5000, END_MS = 1500;
-    static final long TOUCH_MS = 3500L, REWIND_CHAIN_MS = 2000L, END_EARLY_MS = 4000L,
-            END_LATCH_MS = 6000L, PENDING_DUR_MS = 10000L;
+    private static final int SNAPSHOT = 20, KEY = 21, LENGTH = 22, CLOCK = 23, REWIND = 24,
+            CLASSIFY = 25, DECIDE = 26, DELIVERED = 27;
+    private static final int BLANK = 16, SAME = 32, MANUAL = 64, ACTIVE = 128, AUTO = 256;
     private static final int HOOK_DECIDE = 1, HOOK_KEY = 2, HOOK_INGRESS = 3, HOOK_GATE = 4;
     private static final int RING_SLOTS = 16;
     private static final String OPTION = "persist.danpung.media.autopopup";
@@ -38,8 +38,8 @@ public final class DanpungMediaPopup implements Runnable {
     static String dataRoot = "/data/data/";
 
     private final int defaultSrc;
-    private final long[] keys = new long[8];
-    private final boolean[] previous = new boolean[8];
+    // JNI record. Only the 12-word I/O header is visible to the hooks.
+    private final int[] mediaState = new int[56];
     private final String[] ring = new String[RING_SLOTS];
     private int ringHead, ringCount, lastLogGen = -1;
     /** Written under the monitor; read lock-free so callbacks enter maybeReplay() only when a replay is due. */
@@ -48,16 +48,10 @@ public final class DanpungMediaPopup implements Runnable {
     private volatile String[] pendingRing;
     /** dataRoot#src keys whose pre-existing ring was already rotated to .prev in this process (RING_IO only). */
     private final HashSet<String> rotatedRoots = new HashSet<String>();
-    private int head, count, keyCount, titleCount, phoneTitleCount, direction, why, rule;
-    private String title, lastNonEmptyTitle, deferredKeyTitle, player;
-    private long duration, pendingDuration, pendingAt, position, stamp, endResetAt;
-    private long preResetPlayed, preResetAt, rewindKeyAt;
-    private long deferredAutoAt;
-    /** Last screen/pad release, stored lock-free by the touch entry points. */
+    private int keyCount, titleCount, phoneTitleCount, direction;
+    private String title, lastNonEmptyTitle, player;
     private volatile long touchAt;
-    /** touchAt value already consumed or expired under the monitor (monitor-only). */
-    private long touchUsed;
-    private boolean playing, paused, hasPosition, rewound;
+    private boolean playing, paused;
 
     DanpungMediaPopup() {
         this(2);
@@ -69,15 +63,11 @@ public final class DanpungMediaPopup implements Runnable {
     }
 
     synchronized void clear() {
-        title = lastNonEmptyTitle = deferredKeyTitle = player = null;
-        duration = pendingDuration = pendingAt = endResetAt = -1;
-        preResetPlayed = preResetAt = rewindKeyAt = -1;
-        deferredAutoAt = -1;
+        title = lastNonEmptyTitle = player = null;
         touchAt = -1;
-        touchUsed = -1;
-        position = stamp = 0;
-        head = count = keyCount = titleCount = phoneTitleCount = direction = why = rule = 0;
-        hasPosition = playing = paused = rewound = false;
+        keyCount = titleCount = phoneTitleCount = direction = 0;
+        playing = paused = false;
+        java.util.Arrays.fill(mediaState, 0);
     }
 
     synchronized void clearRingForTest() {
@@ -86,278 +76,53 @@ public final class DanpungMediaPopup implements Runnable {
         lastLogGen = -1;
     }
 
-    private void pop() {
-        head = (head + 1) % keys.length;
-        count--;
-        rewound = false;
-    }
-
-    private boolean rewindChainFresh(long now) {
-        return rewindKeyAt >= 0 && now >= rewindKeyAt && now - rewindKeyAt <= REWIND_CHAIN_MS;
-    }
-
-    /** The unconsumed touch stamp, or -1. Reads touchAt once; a concurrent newer touch stays unconsumed. */
-    private long liveTouch() {
-        long t = touchAt;
-        return t >= 0 && t != touchUsed ? t : -1L;
-    }
-
-    private void consumeTouch(long t) {
-        if (t >= 0) touchUsed = t;
-    }
-
-    private boolean touchFresh(long now) {
-        long t = liveTouch();
-        return t >= 0 && now >= t && now - t <= TOUCH_MS;
-    }
-
-    private boolean expire(long now) {
-        boolean expired = false;
-        while (count > 0 && (keys[head] > now || now - keys[head] > KEY_MS)) {
-            pop();
-            expired = true;
-        }
-        if (rewindKeyAt >= 0 && (now < rewindKeyAt || now - rewindKeyAt > REWIND_CHAIN_MS)) {
-            rewindKeyAt = -1;
-        }
-        long t = liveTouch();
-        // A touch stamped just after this caller read the clock is not stale; only a window-old one expires.
-        if (t >= 0 && (now - t > TOUCH_MS || t - now > TOUCH_MS)) {
-            consumeTouch(t);
-        }
-        if (count == 0 && !rewindChainFresh(now) && !touchFresh(now)) {
-            deferredKeyTitle = null;
-        }
-        return expired;
+    private int step(int event, int flags, long now, long value) {
+        long touch = touchAt;
+        mediaState[0] = (int)(touch >>> 32);
+        mediaState[1] = (int)touch;
+        int status = (int) WirelessPolicy.evaluate(event, flags | bit(playing) | (paused ? 2 : 0)
+                | (title != null ? 4 : 0), 0, 0, mediaState, now, value);
+        if (status < 0) clear();
+        return status;
     }
 
     synchronized void key(boolean prev, long now) {
-        expire(now);
-        if (count == keys.length) pop();
-        int slot = (head + count) % keys.length;
-        keys[slot] = now;
-        previous[slot] = prev;
+        if (step(KEY, prev ? 8 : 0, now, 0) < 0) return;
         direction = prev ? 2 : 1;
-        count++;
-        deferredKeyTitle = null;
         if (keyCount < 999999) keyCount++;
     }
 
-    /** Lock-free: only publishes the volatile stamp (touch entry points never take the CP/AA monitor). */
-    void touch(long now) {
-        touchAt = now;
-    }
+    void touch(long now) { touchAt = now; }
 
-    synchronized void length(long millis, long now) {
-        if (millis <= 0) return;
-        if (duration <= 0) {
-            duration = millis;
-            pendingDuration = -1;
-            pendingAt = -1;
-        } else {
-            // Even an equal duration can be the first field of a new song.
-            pendingDuration = millis;
-            pendingAt = now;
-        }
-    }
-
-    private static long endThreshold(long dur) {
-        return dur > END_EARLY_MS ? dur - END_EARLY_MS : Math.max(1L, dur - END_MS);
-    }
-
-    private long predicted(long now) {
-        return position + (playing && now >= stamp ? now - stamp : 0);
-    }
-
-    private boolean preResetFresh(long now) {
-        return preResetAt >= 0 && now >= preResetAt && now - preResetAt <= END_LATCH_MS;
-    }
-
-    private boolean endResetFresh(long now) {
-        return endResetAt >= 0 && now >= endResetAt && now - endResetAt <= END_LATCH_MS;
-    }
+    synchronized void length(long millis, long now) { step(LENGTH, 0, now, millis); }
 
     synchronized void clock(long millis, boolean running, long now) {
-        if (preResetAt >= 0 && (now < preResetAt || now - preResetAt > END_LATCH_MS)) {
-            preResetAt = -1;
-            preResetPlayed = -1;
-        }
-        if (endResetAt >= 0 && (now < endResetAt || now - endResetAt > END_LATCH_MS)) {
-            endResetAt = -1;
-        }
-        if (title != null && hasPosition && playing) {
-            long old = predicted(now);
-            boolean restarted = millis >= 0 && millis <= 2000 && old - millis > END_MS;
-            if (count > 0 && previous[head] && restarted) rewound = true;
-            if (restarted) {
-                if (preResetAt < 0 || old > preResetPlayed) {
-                    preResetPlayed = old;
-                }
-                preResetAt = now;
-            } else if (millis > END_LATCH_MS && (duration <= 0 || millis < endThreshold(duration))) {
-                preResetAt = -1;
-                preResetPlayed = -1;
-            }
-            if (duration > 0) {
-                if (old >= endThreshold(duration) && (restarted || !running)) {
-                    endResetAt = now;
-                } else if (millis > END_LATCH_MS && millis < endThreshold(duration)) {
-                    endResetAt = -1;
-                }
-            }
-        }
-        if (millis >= 0) { position = millis; hasPosition = true; }
-        else if (hasPosition) position = predicted(now);
-        stamp = now;
-        playing = running;
+        if (step(CLOCK, running ? 8 : 0, now, millis) >= 0) playing = running;
     }
 
     private boolean isSameTitle(String next) {
         return next.equals(title) || (title != null && title.length() == 0 && next.equals(lastNonEmptyTitle));
     }
 
-    private int naturalEndRule(long now) {
-        if (endResetFresh(now)) return 6;
-        if (preResetFresh(now) && duration > 0 && preResetPlayed >= endThreshold(duration)) return 7;
-        if (playing && hasPosition && duration > 0 && predicted(now) >= endThreshold(duration)) return 8;
-        return 0;
+    private int flags(String next, boolean confirmed, boolean active) {
+        int text = next == null || next.length() == 0 ? BLANK : isSameTitle(next) ? SAME : 0;
+        return text | (confirmed ? MANUAL : 0) | (active ? ACTIVE : 0);
+    }
+
+    private int onTitle(int op, String next, int flags, long length, long now) {
+        int result = step(op, flags, now, length);
+        if (result < 0) return 0;
+        if ((flags & BLANK) == 0) title = lastNonEmptyTitle = next;
+        else if (title != null) title = "";
+        return result;
     }
 
     synchronized int change(String next, long newLength, boolean confirmed, boolean active, long now) {
-        boolean expired = expire(now);
-        why = 0;
-        rule = 0;
-        if (next == null || next.length() == 0) {
-            // Preserve prior track baseline, unexpired manual-skip keys, and bounded end-of-track
-            // timing across transient empty titles so auto-advance is not misclassified as UNKNOWN_TIMING.
-            if (title != null && title.length() > 0) lastNonEmptyTitle = title;
-            if (title != null) title = "";
-            rewound = false;
-            why = 1;
-            return 0;
-        }
-        if (isSameTitle(next)) {
-            title = next;
-            lastNonEmptyTitle = next;
-            if (newLength > 0) {
-                duration = newLength;
-                pendingDuration = -1;
-                pendingAt = -1;
-            } else if (duration <= 0 && pendingDuration > 0 && pendingAt >= 0
-                    && now >= pendingAt && now - pendingAt <= PENDING_DUR_MS) {
-                duration = pendingDuration;
-                pendingDuration = -1;
-                pendingAt = -1;
-            }
-            if (active) {
-                if (deferredKeyTitle != null && next.equals(deferredKeyTitle)
-                        && (count > 0 || rewindChainFresh(now) || touchFresh(now))) {
-                    if (count > 0) pop();
-                    rewindKeyAt = -1;
-                    consumeTouch(liveTouch());
-                    deferredKeyTitle = null;
-                    rule = 2;
-                    return KEY;
-                }
-                if (count > 0 && previous[head] && (confirmed || rewound)) {
-                    pop();
-                    deferredKeyTitle = null;
-                    rule = 3;
-                    return KEY;
-                }
-            }
-            why = 3;
-            return 0;
-        }
-        boolean transition = title != null;
-        int endRule = transition ? naturalEndRule(now) : 0;
-        int kind = 0;
-        if (!active) {
-            why = transition ? 4 : 2;
-            boolean manualPending = count > 0 || rewindChainFresh(now)
-                    || (transition && endRule == 0 && touchFresh(now));
-            deferredKeyTitle = manualPending ? next : null;
-        } else if (count > 0) {
-            pop();
-            rewindKeyAt = -1;
-            deferredKeyTitle = null;
-            rule = 1;
-            kind = KEY;
-        } else if (!transition) {
-            deferredKeyTitle = null;
-            why = 2;
-        } else if (confirmed) {
-            rewindKeyAt = -1;
-            deferredKeyTitle = null;
-            rule = 4;
-            kind = KEY;
-        } else if (rewindChainFresh(now)) {
-            rewindKeyAt = -1;
-            deferredKeyTitle = null;
-            rule = 5;
-            kind = KEY;
-        } else if (endRule != 0) {
-            // Natural completion wins over an incidental screen/map touch near track end.
-            deferredKeyTitle = null;
-            rule = endRule;
-            kind = AUTO;
-        } else if (touchFresh(now)) {
-            consumeTouch(liveTouch());
-            deferredKeyTitle = null;
-            rule = 9;
-            kind = KEY;
-        } else if (playing || paused) {
-            deferredKeyTitle = null;
-            if (!hasPosition || duration <= 0) {
-                why = hasPosition ? 8 : 7;
-                rule = 12;
-                kind = UNKNOWN_TIMING;
-            } else {
-                rule = playing ? 10 : 11;
-                kind = MID_TRACK;
-            }
-        } else {
-            deferredKeyTitle = null;
-            why = 5;
-        }
-        if (expired && why == 0 && kind != KEY) why = 6;
-
-        boolean freshPending = pendingDuration > 0 && pendingAt >= 0
-                && now >= pendingAt && now - pendingAt <= PENDING_DUR_MS;
-        boolean keepEarlyNewPos = transition && preResetFresh(now) && hasPosition && position >= 0 && position <= END_LATCH_MS;
-        long nextPos = keepEarlyNewPos ? predicted(now) : 0L;
-
-        title = next;
-        lastNonEmptyTitle = next;
-        if (newLength > 0) {
-            duration = newLength;
-        } else if (transition) {
-            duration = freshPending ? pendingDuration : -1;
-        } else if (duration <= 0 && freshPending) {
-            duration = pendingDuration;
-        }
-        pendingDuration = -1;
-        pendingAt = -1;
-        endResetAt = -1;
-        preResetAt = -1;
-        preResetPlayed = -1;
-        if (transition) {
-            position = nextPos;
-            stamp = now;
-            hasPosition = true;
-        } else if (hasPosition) {
-            position = predicted(now);
-            stamp = now;
-        } else {
-            position = 0;
-            stamp = now;
-        }
-        rewound = false;
-        return kind;
+        return onTitle(CLASSIFY, next, flags(next, confirmed, active), newLength, now);
     }
 
     static boolean enabled(int kind, boolean auto) {
-        return kind == KEY || (auto && (kind == AUTO || kind == MID_TRACK || kind == UNKNOWN_TIMING));
+        return WirelessPolicy.decide(97, kind, bit(auto), 0, 0, 0, 0) == 1;
     }
 
     private static boolean option(String name) {
@@ -374,37 +139,6 @@ public final class DanpungMediaPopup implements Runnable {
     private static long clampLong(long value, long min, long max) {
         return value < min ? min : (value > max ? max : value);
     }
-
-    private long age(long now) {
-        return count == 0 || now < keys[head] ? -1 : Math.min(99999L, now - keys[head]);
-    }
-
-    private long touchAge(long now) {
-        long t = liveTouch();
-        return t < 0 || now < t ? -1 : Math.min(99999L, now - t);
-    }
-
-    private long resetAge(long now) {
-        long ts = preResetAt >= 0 ? preResetAt : endResetAt;
-        return ts < 0 || now < ts ? -1 : clampLong(now - ts, 0L, 999999L);
-    }
-
-    private long snapshotPos(long now) {
-        if (!hasPosition) return -1L;
-        long raw = preResetFresh(now) && preResetPlayed >= 0 ? preResetPlayed : predicted(now);
-        return clampLong(raw, 0L, 86400000L);
-    }
-
-    private long snapshotDur() {
-        return duration > 0 ? clampLong(duration, 1L, 86400000L) : -1L;
-    }
-
-    private static long snapshotRem(long posMs, long durMs) {
-        if (posMs < 0 || durMs <= 0) return -1L;
-        return clampLong(durMs - posMs, -999999L, 86400000L);
-    }
-
-    private int evidence() { return bit(hasPosition) + (duration > 0 ? 2 : 0); }
 
     private String formatV3(int src, int hook, boolean changed, boolean active, int state,
                             int kind, int ruleCode, int reason, boolean input, boolean auto,
@@ -589,60 +323,35 @@ public final class DanpungMediaPopup implements Runnable {
         } catch (RuntimeException unavailable) { /* Diagnostics never affect cluster output. */ }
     }
 
+    private void report(int src, int raw, int hook, String text, boolean changed, boolean active,
+                        int state, int kind, int rule, int why, boolean input, boolean auto) {
+        int[] m = mediaState;
+        trace(src, raw, hook, changed, active, state, m[2], hook == HOOK_KEY ? 0L : m[3], m[4],
+                m[5], m[6], m[7], m[8], text == null ? 0 : text.length(), kind, rule, why, input, auto,
+                hook == HOOK_DECIDE && (changed || kind != 0));
+    }
+
     private synchronized boolean decide(int src, int raw, String next, long length, boolean manual,
                                         boolean active, int state, long now) {
-        boolean changed = next != null && next.length() != 0 && !isSameTitle(next);
         boolean auto = option(OPTION);
-        int flags = evidence();
-        long keyMs = age(now);
-        long touchMs = touchAge(now);
-        long posMs = snapshotPos(now);
-        long durMs = duration > 0 ? clampLong(duration, 1L, 86400000L)
-                : (title == null && length > 0 ? clampLong(length, 1L, 86400000L) : -1L);
-        long remMs = snapshotRem(posMs, durMs);
-        long rstMs = resetAge(now);
-        int tlen = next == null ? 0 : Math.min(512, next.length());
-        int kind = change(next, length, manual, active, now);
-        // Reconsider only the newest title, on a fresh OEM delivery while
-        // the same source is active. Never start a thread, issue a cluster
-        // write or reuse a queued title after a manual action or source loss.
-        if (changed || !active || manual || !auto || kind == KEY || count > 0
-                || now < deferredAutoAt || now - deferredAutoAt > KEY_MS) deferredAutoAt = -1;
-        boolean pending = deferredAutoAt >= 0 && kind == 0 && next != null && next.length() != 0;
-        if (pending) kind = AUTO;
-        boolean input = enabled(kind, auto);
-        if (input && kind != KEY && !manual && option("persist.danpung.nav.focus")
-                && DanpungStandard.mediaFocus(src, now)) {
-            if (!pending) deferredAutoAt = now;
-            input = false;
-        } else if (input) {
-            deferredAutoAt = -1;
-        }
-        trace(src, raw, HOOK_DECIDE, changed, active, state, flags, keyMs, touchMs,
-                posMs, durMs, remMs, rstMs, tlen, kind, rule, why, input, auto, changed || kind != 0);
+        int flags = flags(next, manual, active) | (auto ? AUTO : 0);
+        int action = onTitle(DECIDE, next, flags, length, now);
+        boolean input = (action & 256) != 0;
+        // Check the OEM focus owner only when requested by the native gate.
+        if ((action & 512) != 0 && !(option("persist.danpung.nav.focus") && DanpungStandard.mediaFocus(src, now)))
+            input = step(DELIVERED, 0, now, 0) == 1;
+        report(src, raw, HOOK_DECIDE, next, (flags & (BLANK | SAME)) == 0, active, state,
+                action & 255, mediaState[9], mediaState[10], input, auto);
         return input;
     }
 
     private synchronized void observeKey(int src, boolean prev) {
-        long now = SystemClock.elapsedRealtime();
-        deferredAutoAt = -1;
-        key(prev, now);
-        long posMs = snapshotPos(now);
-        long durMs = snapshotDur();
-        int tlen = title == null ? 0 : Math.min(512, title.length());
-        trace(src, src, HOOK_KEY, false, true, -1, evidence(), 0L, touchAge(now),
-                posMs, durMs, snapshotRem(posMs, durMs), resetAge(now), tlen,
-                0, 0, 10, false, option(OPTION), false);
+        key(prev, SystemClock.elapsedRealtime());
+        report(src, src, HOOK_KEY, title, false, true, -1, 0, 0, 10, false, option(OPTION));
     }
 
     synchronized boolean positionRewind(long millis, long now) {
-        expire(now);
-        clock(millis, playing, now);
-        if (!playing || title == null || count != 1 || !previous[head] || !rewound)
-            return false;
-        pop();
-        rewindKeyAt = now;
-        return true;
+        return step(REWIND, 0, now, millis) == 1;
     }
 
     public static void cpReset() { CP.clear(); }
@@ -653,12 +362,9 @@ public final class DanpungMediaPopup implements Runnable {
             long now = SystemClock.elapsedRealtime();
             if (raw == 2 && CP.phoneTitleCount < 999999) CP.phoneTitleCount++;
             if (CP.titleCount < 999999) CP.titleCount++;
-            long posMs = CP.snapshotPos(now);
-            long durMs = CP.snapshotDur();
-            int tlen = CP.title == null ? 0 : Math.min(512, CP.title.length());
-            CP.trace(2, raw >= 0 && raw <= 2 ? raw : -1, HOOK_INGRESS, false, false, -1, CP.evidence(),
-                    CP.age(now), CP.touchAge(now), posMs, durMs, snapshotRem(posMs, durMs),
-                    CP.resetAge(now), tlen, 0, 0, raw == 2 ? 11 : 12, false, option(OPTION), false);
+            CP.step(SNAPSHOT, 0, now, 0);
+            CP.report(2, raw >= 0 && raw <= 2 ? raw : -1, HOOK_INGRESS, CP.title, false, false,
+                    -1, 0, 0, raw == 2 ? 11 : 12, false, option(OPTION));
         }
     }
 
@@ -677,12 +383,8 @@ public final class DanpungMediaPopup implements Runnable {
     public static void cpGate(int reason) {
         synchronized (CP) {
             long now = SystemClock.elapsedRealtime();
-            long posMs = CP.snapshotPos(now);
-            long durMs = CP.snapshotDur();
-            int tlen = CP.title == null ? 0 : Math.min(512, CP.title.length());
-            CP.trace(2, -1, HOOK_GATE, false, false, -1, CP.evidence(), CP.age(now), CP.touchAge(now),
-                    posMs, durMs, snapshotRem(posMs, durMs), CP.resetAge(now), tlen,
-                    0, 0, reason, false, option(OPTION), false);
+            CP.step(SNAPSHOT, 0, now, 0);
+            CP.report(2, -1, HOOK_GATE, CP.title, false, false, -1, 0, 0, reason, false, option(OPTION));
         }
     }
 

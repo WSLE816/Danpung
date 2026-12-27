@@ -21,16 +21,12 @@ public final class DanpungCcProto {
     public static final int PAIR_FAN = 2, PAIR_AUTO = 5, PAIR_POWER = 14, PAIR_UNITS = 18, PAIR_IGNITION = 19;
     static final int PAIR_DIRECTION = 3, PAIR_DIRECTIONS = 20, PAIR_MAX_AC = 21, LISTENER_SLOTS = PAIR_MAX_AC + 1;
     static final int FLAG_SMART_WHEEL = 4; // SMART_WHEEL in a user layout
-    private static final int FLAG_USE_MAX_AC = 8; // only on the session's private copy
-    private static final int SMART_MAX_AC = 1 << 25, SMART_VALID = 1 << 26;
+    static final int FLAG_USE_MAX_AC = 8; // only on the session's private copy
     static final int PAIR_REAR_DEF = 9, PAIR_STEER_HEAT = 17;
-    // Work queue levels are nonnegative; 4..6 represent cooling 1..3. At the wire boundary those are -1..-3.
-    private static final int MAX_SEAT_LEVEL = 3;
     public static final int AREA_GLOBAL = 0, AREA_WINDOW = 2, AREA_SEAT = 3;
     public static final int TYPE_BOOL = 1, TYPE_INT = 2, TYPE_FLOAT = 4;
     public static final int ACCESS_NONE = 0, ACCESS_READ = 1, ACCESS_WRITE = 2, ACCESS_READ_WRITE = 3;
     public static final int WIRE_TYPE_INT = 1, WIRE_TYPE_BOOL = 2, WIRE_TYPE_FLOAT = 3;
-    static final int DIRECTION_COUNT = 3;
     public static final int SIDE_DRIVER = 2, SIDE_PASSENGER = 1;
     /** kinds of a decoded or encoded value: the field number of the one-of in CarPropertyValue (0 none) */
     public static final int VALUE_NONE = 0, VALUE_INT = 1, VALUE_FLOAT = 2, VALUE_BOOL = 3;
@@ -57,7 +53,8 @@ public final class DanpungCcProto {
     // Old AUTO/POWER-only layouts stay empty even after both hidden properties are restored.
     private static final int FLAG_MIGRATED_EMPTY = 2;
     public static final int MAX_SPEC_LENGTH = 200, MAX_LAYOUT_CONTROLS = 20;
-    private static final char[] HEX = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+    private static final int ENDPOINT = 14; // Local codec selector, never a wire service ID
+    private static final java.nio.charset.Charset ASCII = java.nio.charset.Charset.forName("US-ASCII");
 
     private DanpungCcProto() {
     }
@@ -92,16 +89,6 @@ public final class DanpungCcProto {
 
     public static int smartSeatMask(int[] spec) {
         return spec != null && spec.length >= SPEC_HEAD ? spec[SPEC_SMART_SEAT_MASK] : 0xf;
-    }
-
-    /** Called once after the declaration seed. Fixed MAX A/C and steering controls are never replaced. */
-    static boolean selectSmartWheel(int[] spec, int[] seed) {
-        if (spec == null || spec.length < SPEC_HEAD || (spec[SPEC_FLAGS] & FLAG_SMART_WHEEL) == 0
-                || seed == null || seed.length <= DanpungAaClimateClient.OPERABLE || seed[0] != 0) return false;
-        int bits = seed[DanpungAaClimateClient.OPERABLE];
-        if (bits < 0 || (bits & (SMART_VALID | SMART_MAX_AC)) != (SMART_VALID | SMART_MAX_AC)) return false;
-        spec[SPEC_FLAGS] |= FLAG_USE_MAX_AC;
-        return true;
     }
 
     public static boolean isCompactFan(int[] spec) {
@@ -156,10 +143,6 @@ public final class DanpungCcProto {
 
     /** Bitmask layout for seatStepMask: bits 0..3 = 2-step vent; bits 4..7 = explicit heat-step known; bits 8..11 = 2-step heat; bit 12 = 2-step steering heat. */
     public static final int STEP_VENT2_SHIFT = 0, STEP_HEAT_KNOWN_SHIFT = 4, STEP_HEAT2_SHIFT = 8, STEP_STEER2_SHIFT = 12;
-
-    static boolean seatPair(int pair) {
-        return (pair >= 10 && pair <= 13) || pair == 15 || pair == 16;
-    }
 
     public static int propertyId(int pair, int ventMask) { return field(pair, 0); }
     static int areaBits(int pair) { return field(pair, 1); }
@@ -266,37 +249,16 @@ public final class DanpungCcProto {
     }
 
     public static String name(int[] spec, int ventMask, int vent2StepMask, int initialEnabled) {
-        byte[] entry = entry(spec, ventMask, vent2StepMask, initialEnabled);
-        if (entry == null) return null;
-        StringBuilder out = new StringBuilder(MARK.length() + 2 * entry.length);
-        out.append(MARK);
-        for (int i = 0; i < entry.length; i++) out.append(HEX[entry[i] >> 4 & 15]).append(HEX[entry[i] & 15]);
-        return out.toString();
+        if (spec == null || spec.length < SPEC_HEAD) spec = presetSpec(1);
+        byte[] hex = DAaBridge.controlDescription(ENDPOINT, spec, initialEnabled, ventMask, vent2StepMask);
+        return hex == null ? null : MARK + new String(hex, ASCII);
     }
 
-    /**
-     * The conditions the TX tap puts on the name, checked before an endpoint is registered: the mark, a non-empty even
-     * run of lower-case hex, and decoded bytes that are exactly one entry, 0a with a length that ends at the end, which
-     * starts with 08 and this service id. A name that fails here would only make the tap drop the entry.
-     */
+    /** The TX hook accepts exactly one complete lower-case hex service entry. */
     public static boolean nameOk(String name) {
-        if (name == null || !name.startsWith(MARK)) return false;
-        int start = MARK.length(), digits = name.length() - start;
-        if (digits < 8 || (digits & 1) != 0 || digits > 60000 || !name.startsWith("0a", start)) return false;
-        // Independent envelope check at the TX boundary. 30,000 bytes need at most three length bytes.
-        int length = 0, shift = 0, octet = 0, payload = -1;
-        for (int i = start + 2; i < name.length(); i++) {
-            char c = name.charAt(i);
-            int nibble = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-            if (nibble < 0) return false;
-            if (payload >= 0) continue;
-            if (((i - start) & 1) == 0) { octet = nibble << 4; continue; }
-            octet |= nibble;
-            length |= (octet & 127) << shift;
-            if (octet < 128) payload = i + 1;
-            else if ((shift += 7) > 14) return false;
-        }
-        return payload >= 0 && length * 2 == name.length() - payload && name.startsWith("080d", payload);
+        if (name == null || !name.startsWith(MARK) || name.length() > MARK.length() + 60000) return false;
+        byte[] hex = name.substring(MARK.length()).getBytes(ASCII);
+        return DAaBridge.readControl(ENDPOINT, hex, 0, hex.length, null, 0) == 1;
     }
 
     /**
@@ -379,6 +341,9 @@ public final class DanpungCcProto {
 
     // Header [count, accepted], followed by [property, area, bits, mask, echoFrom, echoTo].
     static final int LISTEN_HEADER = 2, LISTEN_WORDS = 6, MAX_LISTENERS = 64;
+    // Extended LISTEN buffer ends with the accepted mask and ordered [slot, from, to] rows.
+    static final int LISTEN_PLAN = LISTEN_HEADER + MAX_LISTENERS * LISTEN_WORDS;
+    static final int LISTEN_BUFFER = LISTEN_PLAN + 1 + 3 * LISTENER_SLOTS;
 
     static byte[] subscribe(byte[] packet, int[] spec, int[] out) {
         if (out == null || out.length < LISTEN_HEADER) return null;
@@ -396,6 +361,9 @@ public final class DanpungCcProto {
 
     public static final int S_PROPERTY = 0, S_PROPERTY_END = 1, S_KIND = 2, S_VALUE = 3, S_ID = 4, S_ID_END = 5, S_WORDS = 6;
     static final int S_PROPERTY_ID = 6, S_BITS = 7, S_PAIR = 8, S_TARGET = 9, COMMAND_WORDS = 10;
+    // The worker appends its queue snapshot. d-aa replaces it with the admission decision.
+    static final int S_HEAD = 10, S_COUNT = 11, S_ACTIVE = 12, S_SLOTS = 13, QUEUED_WORDS = 17;
+    static final int S_SHOWN = 10, S_REASON = 11, S_DEST = 12, S_REPLACE = 13;
 
     /**
      * 0x8001, the whole message: out[S_PROPERTY..] the span of the property, out[S_KIND] which member of the value is
@@ -441,8 +409,6 @@ public final class DanpungCcProto {
     public static int level(int pair, int[] s) { return level(pair, s, 0, 0); }
 
     public static int level(int pair, int[] s, int ventMask, int steps) {
-        if (pair == PAIR_UNITS) return UNIT_CELSIUS;
-        if (pair == PAIR_IGNITION) return IGNITION_ON;
         return DAaBridge.controlLevel(pair, s, -1, ventMask, steps, false);
     }
 
@@ -451,7 +417,6 @@ public final class DanpungCcProto {
     }
 
     public static int displayLevel(int pair, int[] s, int previous, int ventMask, int steps) {
-        if (pair == PAIR_UNITS || pair == PAIR_IGNITION) return level(pair, s);
         return DAaBridge.controlLevel(pair, s, previous, ventMask, steps, true);
     }
 
@@ -461,9 +426,7 @@ public final class DanpungCcProto {
 
     /** Signed seat cooling or raw IEEE temperature in a CarPropertyValue. */
     public static int raw(int pair, int level) {
-        if (pair < 0 || pair > PAIR_IGNITION && pair != PAIR_MAX_AC) return 0;
-        if (seatPair(pair) && level > MAX_SEAT_LEVEL) return MAX_SEAT_LEVEL - level;
-        return pair <= 1 ? Float.floatToIntBits(level / 2f) : level;
+        return DAaBridge.controlRaw(pair, level);
     }
 
     public static int target(int pair, int kind, int raw) {
@@ -495,7 +458,8 @@ public final class DanpungCcProto {
     }
 
     /** Three words receive a valid command only. Five also receive the measured level and retry
-     * limit on refusal, with an empty command. The worker must always check the reason code. */
+     * limit on refusal, with an empty command. MAX A/C uses eight words, including the original
+     * and expected composite settings and the actuator to poll. Always check the reason code. */
     public static int step(int pair, int target, int[] s, int[] out, int ventMask, int steps) {
         return DAaBridge.controlPlan(pair, target, s, ventMask, steps, out);
     }

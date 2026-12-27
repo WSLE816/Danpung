@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! AA·CarPlay의 차선 한 묶음을 모두 검증한 뒤에만 JNI로 내보낸다.
-use super::{aa_step_hint, encode, only_arrow, Directions};
+use super::{aa_step_hint, encode, family, only_arrow, phone_symbol, Directions};
 
 const MAX_LANES: usize = 16;
 const MAX_DIRECTIONS: usize = 16;
@@ -13,21 +13,79 @@ const FRAME_BYTES: usize = ARROWS_START + 3 * MAX_LANES;
 const DIM: i32 = 1;
 const HIGHLIGHT: i32 = 2;
 
+/// One pass over the actual phone output. Preserve the recommendation
+/// mask on OEM extensions but keep unrecognized shapes out of diagnostics.
+pub(crate) fn summary(bytes: &[u8]) -> Option<i32> {
+    let [0xf1, n @ 0..=16, _, rest @ ..] = bytes else {
+        return None;
+    };
+    let (states, codes) = rest.split_at_checked(16)?;
+    let rows = codes.as_chunks::<3>().0.get(..usize::from(*n))?;
+    let mut facts = 0i32;
+    for (&state, row) in states.iter().zip(rows) {
+        for (index, &code) in row.iter().enumerate() {
+            if code == 0 {
+                continue;
+            }
+            if !phone_symbol(code) {
+                facts |= 1 << 24;
+            }
+            facts = facts.wrapping_add(1 << 8);
+            if (state >> (index << 1)) & 3 == 2 {
+                facts = facts.wrapping_add(1 << 16);
+                let f = family(code);
+                if f != 0 {
+                    facts |= 1 << f;
+                }
+            }
+        }
+    }
+    Some(facts)
+}
+
+/// Consume the low status byte and explicit highlights separately from
+/// the OEM encoder. A rejected callback invalidates the complete strip.
+pub(crate) fn compose(frame: &mut [u8], status: &[i32], rows: [&[i32]; 3]) -> i32 {
+    let [0xf1, n @ 1..=8, ..] = frame else {
+        return -1;
+    };
+    let mut metadata = 0u64;
+    for k in 0..usize::from(*n) {
+        let item = status.get(k).copied().unwrap_or(0);
+        if item & 0x30000 == 0x30000 {
+            return match (item >> 18) & 7 {
+                reason @ 1..=4 => reason,
+                _ => 8,
+            };
+        }
+        let raw = (item >> 8) & 255;
+        let mut info = if item & 0x10000 != 0 && raw <= 3 {
+            raw << 3
+        } else {
+            0
+        };
+        for (slot, row) in rows.iter().enumerate() {
+            if row.get(k).is_some_and(|v| v & 0x100 != 0) {
+                info |= 1 << slot;
+            }
+        }
+        metadata |= (info as u64) << (k << 3);
+    }
+    let hint = status.first().map_or(0, |v| (v >> 24) & 15);
+    if cp_frame(frame, metadata, hint).is_some() {
+        0
+    } else {
+        9
+    }
+}
+
+pub(crate) use d_common::lane_signal::aa_arrow;
+
 fn aa_row(row: &[u8]) -> Option<Directions> {
     let mut dirs = Directions::default();
     for &value in row {
         // AA 원래 모양과 추천 필드의 미전송/명시적 거부/명시적 추천을 구분한다.
-        let arrow = match value & 15 {
-            1 => 1,
-            2 => 8,
-            3 => 2,
-            4 => 7,
-            5 => 3,
-            6 => 6,
-            7 => 4,
-            8 | 9 => 5,
-            _ => return None,
-        };
+        let arrow = aa_arrow(i32::from(value & 15));
         let colour = match value >> 4 {
             0 => 1,
             1 => 3,

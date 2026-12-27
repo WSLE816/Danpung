@@ -73,26 +73,8 @@ fn flag(name: &[u8]) -> bool {
     path(CONTROL, name).is_some_and(|p| p.open_read().is_ok())
 }
 
-fn number(bytes: &[u8], digits: usize) -> Option<u32> {
-    if bytes.is_empty() || bytes.len() > digits {
-        return None;
-    }
-    bytes.iter().try_fold(0u32, |acc, b| {
-        b.is_ascii_digit().then(|| {
-            acc.wrapping_mul(10)
-                .wrapping_add(u32::from(b.wrapping_sub(b'0')))
-        })
-    })
-}
-
-pub(super) fn numbers<const N: usize>(row: &[u8], digits: usize) -> Option<[u32; N]> {
-    let mut cols = row.strip_suffix(b"\n")?.split(|&b| b == b' ');
-    let mut out = [0; N];
-    for value in &mut out {
-        *value = number(cols.next()?, digits)?;
-    }
-    cols.next().is_none().then_some(out)
-}
+pub(super) use d_common::iap2_gate::numbers;
+use d_common::iap2_gate::number;
 
 fn monotonic_secs() -> u32 {
     let mut t = sys::Timespec { sec: 0, nsec: 0 };

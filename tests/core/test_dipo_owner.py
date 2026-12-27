@@ -8,7 +8,6 @@ the real production Java sources in a temporary directory.
 from __future__ import annotations
 
 import pathlib
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -608,6 +607,8 @@ public final class Bridge {
         if (DanpungProjectionOwner.allowAuto(addr)) sppAttachedCount++;
     }
     public static void scheduleSppConnect(String addr) { scheduled.add(addr); }
+    static android.content.Context context() { return null; }
+    static void ensureHotspot(android.content.Context context) { }
     public static void onCpSessionFinalized(int transport) {
         cpFinalizedCalls++;
         sCpWireless = false;
@@ -660,6 +661,8 @@ public final class DanpungTheme {
     public static void detach(Object cp) { }
     public static void cancelPreSession() { cancelPreSessionCalls++; }
     public static void noteWirelessBootstrap() { noteWirelessBootstrapCalls++; }
+    public static boolean attachMayWait() { return false; }
+    public static void attachHeld(long ageMs, boolean held, int end) { }
     public static long openSessions() {
         return createdCount > finalizedCount ? createdCount - finalizedCount : 0L;
     }
@@ -1640,11 +1643,11 @@ public final class OwnerRegressionSuite {
     static class FakeAutoOps implements DanpungProjectionOwner.AutoCarPlayOps, DanpungProjectionOwner.ScreenOps {
         DanpungProjectionOwner.ScreenSample sample;
         public DanpungProjectionOwner.ScreenSample video(long gen) {return sample;}
-        public boolean videoSafe(Object svc,boolean stopped) {return !rearView;}
+        public boolean videoSafe(Object svc,boolean stopped) {return !rearView && !videoStopped;}
         public Handler commandHandler(CarPlayService cp) {return clock;}
         public boolean videoCommand(DanpungProjectionOwner.ScreenTask task,int command) {return false;}
         final Handler clock = new Handler();
-        boolean activated = true, tearingDown, powerOff, screenOn = true, rearView;
+        boolean activated = true, tearingDown, powerOff, screenOn = true, rearView, videoStopped;
         int phoneCall, callStatus, screen = 1, mainAudio = 2;
         int vehicleMode = 115, focusCalls;
         boolean foreground = true;
@@ -1695,6 +1698,11 @@ public final class OwnerRegressionSuite {
         owner().bindScreenLocked(ops.sample);
         DanpungProjectionOwner.cpAutoActivated(svc,1);
         check(DanpungProjectionOwner.allowMusicPanel(),"live DiPO music");
+        check(DanpungProjectionOwner.volumeGate()==0,"gauge on the screen");
+        java.util.Map<String,Integer> gates=new java.util.HashMap<String,Integer>();
+        for(String s : ("background=2 screen=2 no-frame=3 old-offer=3 audio=0 radio=0 power=6 off=6 camera=5 call=4 status=4 "
+                +"siri=7 voice=7 settings=8 teardown=8 aa=2 paused=2").split(" "))
+            gates.put(s.split("=")[0],Integer.valueOf(s.split("=")[1]));
         for(String reason : new String[]{"background","screen","no-frame","old-offer","audio","radio","power","off",
                 "camera","call","status","siri","voice","settings","teardown","aa","paused"}) {
             ops.foreground=!"background".equals(reason);
@@ -1715,13 +1723,19 @@ public final class OwnerRegressionSuite {
             DanpungProjectionOwner.aaStatusOverride="aa".equals(reason)?6:0;
             if("paused".equals(reason))DanpungProjectionOwner.screenPaused();
             check(!DanpungProjectionOwner.allowMusicPanel(),"OEM panel needed for "+reason);
+            check(DanpungProjectionOwner.volumeGate()==gates.get(reason),"gauge verdict for "+reason);
         }
+        check(gates.size()==17,"every reason has a number");
         resumeDipoActivity();
+        ops.videoStopped=true;
+        check(DanpungProjectionOwner.volumeGate()==9 && !DanpungProjectionOwner.allowMusicPanel(),"front camera or Bluetooth call");
+        ops.videoStopped=false;
         check(DanpungProjectionOwner.allowMusicPanel(),"resume after pause, same foreground before callback");
         for(int mode:new int[]{115,115,2,2,115}) {
             ops.vehicleMode=mode;
             DanpungProjectionOwner.panelChanged();
             check(DanpungProjectionOwner.allowMusicPanel()==(mode==115),"re-read HU mode "+mode);
+            check(DanpungProjectionOwner.volumeGate()==0,"the gauge does not depend on HU mode "+mode);
         }
         for(boolean active:new boolean[]{true,true,false,false}) {
             ops.vui=active;
@@ -1763,8 +1777,10 @@ public final class OwnerRegressionSuite {
                 "checking the panel must never start playback, request focus or launch an Activity");
         DanpungProjectionOwner.cpAutoFinalized(svc);
         check(!DanpungProjectionOwner.allowMusicPanel(),"finalized session releases panel");
+        check(DanpungProjectionOwner.volumeGate()==1,"no session");
         DanpungProjectionOwner.cpAutoActivated(svc,2);
         check(!DanpungProjectionOwner.allowMusicPanel(),"wired has no S2 volume UI");
+        check(DanpungProjectionOwner.volumeGate()==1,"wired");
         DanpungProjectionOwner.screenPaused();
         listener.onActivityResumed(activity);
         DanpungProjectionOwner.attach(new CarPlayService());
@@ -3824,7 +3840,7 @@ public final class OwnerRegressionSuite {
         ow.generation = 1L;
         ow.explicitConnect = peer;
         ow.createdSeen = false;
-        ow.disconnect(1L, peer);
+        ow.disconnect(1L, peer, DanpungProjectionOwner.WHY_REQUESTED);
         check(DanpungTheme.cancelPreSessionCalls == 1, "uncreated explicit disconnect calls cancelPreSession");
 
         // 3. Explicit connect watchdog expire() notifies theme worker promptly
@@ -5068,7 +5084,8 @@ public final class OwnerRegressionSuite {
             check(sawUnsent, "P1-8: tx4301=0 reports asset=0 even when reply exists: " + android.util.Log.lines);
 
             // 3d. Expired gate (21s old) and legacy v2 gate MUST report gate=0.
-            for (String badGate : new String[]{"1 1 0 29 7\\n", "2 1 0 45 7\\n", "1 1 0 51 7\\n", "1 1 0 45 0\\n"}) {
+            for (String badGate : new String[]{"1 1 0 29 7\\n", "2 1 0 45 7\\n", "1 1 0 51 7\\n", "1 1 0 45 0\\n",
+                    "1 1 0 45 7", "1 1 0 45 7 \\n", "1 1 0 45 12345678\\n"}) {
                 android.util.Log.lines.clear();
                 java.nio.file.Files.write(new java.io.File(tmpDir, "danpung-theme.gate").toPath(), badGate.getBytes("US-ASCII"));
                 DanpungProjectionOwner.emitThemeNeg(svc, 10L);
@@ -5550,29 +5567,35 @@ public final class UnclassifiedTurnTest {
 """
 
 
+# 대역의 getFilesDir는 java.io.tmpdir다. 함께 도는 다른 묶음의 같은 시험과 화면 상태 파일을 나누지 않게 따로 준다.
+PRIVATE = "-Djava.io.tmpdir="
+
+
 class DipoOwnerRegressionTest(unittest.TestCase):
     def test_unclassified_turn_owner_dispatch(self) -> None:
         from tests.core.test_route_silence import compile_fixture
-        from tools.build import jdk
+        from tools.build import jdk, lane_host_main
 
         with tempfile.TemporaryDirectory() as tmp:
             work = pathlib.Path(tmp)
             driver = work / "UnclassifiedTurnTest.java"
             driver.write_text(UNCLASSIFIED_TURN_TEST, encoding="utf-8", newline="\n")
             classes = compile_fixture(work, extra=[driver])
-            run = subprocess.run([jdk("java"), "-Xverify:all", "-cp", str(classes),
-                                  "com.ev6.cpwl.UnclassifiedTurnTest"], capture_output=True, text=True, timeout=30)
+            run = subprocess.run([jdk("java"), PRIVATE + tmp, "-Xverify:all", "-Xcheck:jni", "-cp", str(classes),
+                                  *lane_host_main("com.ev6.cpwl.UnclassifiedTurnTest", aa=False)],
+                                 cwd=work, capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("unclassified-turn-dispatch=ok", run.stdout)
 
     def test_timed_day_night_uses_oem_sender_in_all_modes(self) -> None:
         from tests.core.test_route_silence import compile_fixture
-        from tools.build import jdk
+        from tools.build import jdk, lane_host_main
 
         with tempfile.TemporaryDirectory() as tmp:
             classes = compile_fixture(pathlib.Path(tmp))
-            run = subprocess.run([jdk("java"), "-cp", str(classes), "com.ev6.cpwl.OwnerRegressionSuite",
-                                  "timed-night"], capture_output=True, text=True, timeout=30)
+            main = lane_host_main("com.ev6.cpwl.OwnerRegressionSuite", "timed-night", aa=False)
+            run = subprocess.run([jdk("java"), PRIVATE + tmp, "-cp", str(classes), *main],
+                                 cwd=tmp, capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("timed-night-signal=ok", run.stdout)
             self.assertIn("video-setup-watch=ok", run.stdout)
@@ -5586,7 +5609,7 @@ class DipoOwnerRegressionTest(unittest.TestCase):
             for scenario in ("light", "dark", "retry", "auto", "auto-known",
                              "override-unknown", "override-known", "override-foreign"):
                 with self.subTest(scenario=scenario):
-                    run = subprocess.run([jdk("java"), "-cp", str(classes), "com.ev6.cpwl.OwnerRegressionSuite",
+                    run = subprocess.run([jdk("java"), PRIVATE + tmp, "-cp", str(classes), "com.ev6.cpwl.OwnerRegressionSuite",
                                           "presaved-appearance", scenario], capture_output=True, text=True, timeout=30)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
@@ -5596,23 +5619,25 @@ class DipoOwnerRegressionTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             classes = compile_fixture(pathlib.Path(tmp))
-            run = subprocess.run([jdk("java"), "-cp", str(classes), "com.ev6.cpwl.OwnerRegressionSuite",
+            run = subprocess.run([jdk("java"), PRIVATE + tmp, "-cp", str(classes), "com.ev6.cpwl.OwnerRegressionSuite",
                                   "appearance-before-car"], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn("pinned-appearance-before-car=ok", run.stdout)
 
     def test_lane_dispatch_lifecycle_and_display_bound(self) -> None:
         from tests.core.test_route_silence import compile_fixture
-        from tools.build import jdk
+        from tools.build import jdk, lane_host_main
 
         with tempfile.TemporaryDirectory() as tmp:
             work = pathlib.Path(tmp)
             driver = work / "LaneDispatchTest.java"
             driver.write_text(LANE_DISPATCH_TEST, encoding="utf-8", newline="\n")
             classes = compile_fixture(work, extra=[driver])
-            run = subprocess.run([jdk("java"), "-cp", str(classes), "com.ev6.cpwl.LaneDispatchTest"],
-                                 capture_output=True, text=True, timeout=30)
+            run = subprocess.run([jdk("java"), PRIVATE + tmp, "-Xcheck:jni", "-cp", str(classes),
+                                  *lane_host_main("com.ev6.cpwl.LaneDispatchTest", aa=False)],
+                                 cwd=work, capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertNotIn("WARNING in native method", run.stdout + run.stderr)
             self.assertIn("lane-dispatch-and-display-bound=ok", run.stdout)
 
     def test_smali_forbidden_opcodes(self) -> None:
@@ -5645,13 +5670,10 @@ class DipoOwnerRegressionTest(unittest.TestCase):
         self.assertEqual(violations, [], "Forbidden Dalvik API 19 opcodes found:\n" + "\n".join(violations))
 
     def test_all_owner_and_delete_regressions(self) -> None:
-        from tools.build import ensure_wireless_host
+        from tools.build import ensure_wireless_host, javac, jdk
 
         ensure_wireless_host()
-        javac = shutil.which("javac")
-        java = shutil.which("java")
-        if not javac or not java:
-            self.fail("javac and java are required on PATH to run DiPO owner regression tests")
+        java = jdk("java")
 
         with tempfile.TemporaryDirectory(prefix="dp-dipo-owner-test-") as tmp:
             tmp_path = pathlib.Path(tmp)
@@ -5693,8 +5715,8 @@ public final class DanpungCpTurn {
             java_files.append(str(WIRELESS_SRC))
             java_files.append(str(DELETE_SRC))
 
-            comp = subprocess.run(
-                [javac, "-encoding", "UTF-8", "-Xlint:none", "-d", str(cls_dir), *java_files],
+            comp = javac(
+                ["-encoding", "UTF-8", "-Xlint:none", "-d", str(cls_dir), *java_files],
                 capture_output=True,
                 text=True,
             )
@@ -5705,7 +5727,7 @@ public final class DanpungCpTurn {
             )
 
             run = subprocess.run(
-                [java, "-cp", str(cls_dir), "com.ev6.cpwl.OwnerRegressionSuite"],
+                [java, PRIVATE + str(cls_dir), "-cp", str(cls_dir), "com.ev6.cpwl.OwnerRegressionSuite"],
                 capture_output=True,
                 text=True,
             )
@@ -5721,7 +5743,7 @@ public final class DanpungCpTurn {
                          "PASS fresh3_aa_existing_iphone_blocked", "PASS fresh4_aa_non_cp_bond_keeps_aa",
                          "PASS fresh5_early_btcm_rebootstraps_once"):
                 self.assertIn(line, run.stdout)
-            retry = subprocess.run([java, "-cp", str(cls_dir), "com.ev6.cpwl.ClearRetryTest"],
+            retry = subprocess.run([java, PRIVATE + str(cls_dir), "-cp", str(cls_dir), "com.ev6.cpwl.ClearRetryTest"],
                                    capture_output=True, text=True)
             self.assertEqual(retry.returncode, 0, retry.stderr)
             self.assertIn("clear-retry=ok", retry.stdout)

@@ -2,7 +2,7 @@
 //! USB export also accepts segments written by older builds. Revalidate
 //! their headers, run privacy checks, and reuse bounded scratch storage.
 use super::{
-    cat, folded, has, has2, has_identifier, ifs, possible_name_cut, private_label,
+    cat, dig_le, folded, has, has2, has_identifier, ifs, possible_name_cut, private_label,
     scan::scan_export, scrub_probe_prefix, secret_payload, sh, sub, typed_probe_header_clean,
     typed_probe_line, wc, wn, Masker, B, NAMEK_INDEX, PRIV_INDEX,
 };
@@ -230,6 +230,30 @@ fn typed_export(raw: &[u8], separator: Option<usize>, stamped: bool) -> Option<C
     None
 }
 
+/// The recorder writes `MM-DD HH:MM:SS.mmm PID TID L TAG: `. A clock that ends
+/// in `.0xx` in front of two four-digit ids looks like a phone number. Leave
+/// out the clock alone and only for that exact start. PID, TID, tag and
+/// message are still checked, and so is the whole of any other line.
+fn past_recorder_clock(line: &[u8]) -> Option<&[u8]> {
+    let (clock, rest) = line.split_at_checked(19)?;
+    let mut words = rest.splitn(4, |c| *c == b' ');
+    let mut id = || {
+        words
+            .next()
+            .is_some_and(|w| dig_le(w, 7) && !w.starts_with(b"0"))
+    };
+    (clock.last() == Some(&b' ')
+        && sh::stamp_shape(sub(clock, 0, 18))
+        && id()
+        && id()
+        && matches!(
+            words.next(),
+            Some([b'V' | b'D' | b'I' | b'W' | b'E' | b'F'])
+        )
+        && words.next().is_some())
+    .then_some(rest)
+}
+
 fn export_line_sanitized<'a>(
     name: &str,
     raw: &'a [u8],
@@ -269,7 +293,7 @@ fn export_line_sanitized<'a>(
     }
     let mut line = sh::mask_phone_spans(raw);
     let phone_changed = matches!(line, Cow::Owned(_));
-    if sh::private_detail_identity(&line) {
+    if sh::private_detail_identity(past_recorder_clock(&line).unwrap_or(&line)) {
         return (Cow::Owned(withheld()), ExportReason::Identity);
     }
     let mut masker = Masker::default();

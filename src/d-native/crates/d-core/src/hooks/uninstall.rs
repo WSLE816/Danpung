@@ -101,7 +101,7 @@ fn stop_legacy_pidfile(name: &str, kind: &str) {
         }
     }
 }
-fn stop_services() {
+fn stop_services(keep_climate: bool) {
     let exe = path(APP).join("bin/DCore");
     let owned = exe.parent().is_some_and(checked_dir) && regular(&exe);
     if owned {
@@ -117,6 +117,9 @@ fn stop_services() {
             "grt-usbwifi-provider",
             "logd",
         ] {
+            if keep_climate && service == "dp-climate" {
+                continue;
+            }
             let _ = quiet(&nem)
                 .args(["service", "stop", &format!("danpung/{service}")])
                 .status();
@@ -308,6 +311,8 @@ const DIPO_DATA: &[&str] = &[
     ".danpung-cpc.caps.tmp",
     "danpung-cpc.guard",
     "danpung-cpc.guard.lock",
+    "danpung-cpc.starts",
+    "danpung-cpc.starts.tmp",
     "danpung-cpc.screen",
     "danpung-cpc.screen.tmp",
     ".danpung-cpc.screen.tmp",
@@ -424,6 +429,7 @@ const FLAGS: &[&str] = &[
     "cg.mode",
     "cg.nice",
     "d.build",
+    "d.build.boot",
     "d_climate.detected",
     "d_climate.detected.tmp",
     "d_climate.season",
@@ -433,12 +439,15 @@ const FLAGS: &[&str] = &[
     "d_climate.probe",
     "d_climate.probe.tmp",
     "d_climate.bridge",
+    "d_climate.exit",
     "d_tbt.primary",
     "d_tbt.primary.tmp",
     "d_climate.txring",
     "d_climate.txring.tmp",
     "hooks.last",
     "hooks.last.tmp",
+    "update.request",
+    "update.erase",
     "D.off.safemode",
     "settings.txn",
     "settings.txn.old",
@@ -581,7 +590,7 @@ fn finalize() -> io::Result<()> {
         run.remove_matching(
             |name| {
                 matches!(name, "last-collect-trace.txt" | "last-collect-commit.txt" | "collect.pin"
-                    | "collect.request" | "collect.ack" | "drain.ack")
+                    | "collect.request" | "collect.ack" | "drain.ack" | "update.zip")
                     || name.strip_prefix("last-collect-commit.txt.tmp.").is_some_and(digits)
                     || name.strip_prefix("last-collect-trace.txt.tmp.").is_some_and(digits)
                     || ["collect.request.tmp.", "collect.ack.tmp.", "drain.ack.tmp."].into_iter()
@@ -641,11 +650,17 @@ fn finalize() -> io::Result<()> {
     Ok(())
 }
 pub(super) fn preun(explicit_update: bool) -> io::Result<()> {
-    let update = explicit_update || updating()?;
-    stop_services();
-    if update {
+    if explicit_update || updating()? {
+        // NEMESIS는 이 훅보다 먼저 모든 서비스를 멈춘다. 앱은 다시 시작할 때까지 이전 버전이므로 이전 공조 서버를
+        // 다시 띄운다. NEMESIS는 설치 끝에 이 프로세스를 보고 새로 시작하지 않는다. Android가 켜지기 전이거나
+        // 작업 밖의 설치면 NEMESIS가 앱을 바로 새 버전으로 바꾸므로 제외한다.
+        let climate = std::env::var_os("NEMESIS_JOB").is_some()
+            && prop::get("sys.boot_completed").is_ok_and(|v| v == "1")
+            && super::install::start_climate();
+        crate::ctl::across_update(&mut || stop_services(climate));
         return Ok(());
     }
+    stop_services(false);
     remove_app_guards()?;
     // 복원이 확인되지 않으면 다음 제거 시도에 사용할 원래 표식을 보존한다.
     for p in [path(CONTROL).join("adb.saved"), path(ADB_LEGACY)] {
@@ -749,12 +764,15 @@ mod tests {
             log_run.join("collect.ack.tmp.42"),
             log_run.join("drain.ack"),
             log_run.join("last-collect-commit.txt"),
+            log_run.join("update.zip"),
+            control.join("settings.txn.tmp.kept"),
         ];
         for path in &collect_files {
             fs::write(path, "fixture").unwrap();
         }
         let bridge = control.join("d_climate.bridge");
         let bridge_tmp = control.join("d_climate.bridge.tmp");
+        let exit = control.join("d_climate.exit");
         let spill = log_run.join(".collect-42-0");
         let other = log_run.join(".collect-not-a-spill");
         let dex_cache = file("/data/dalvik-cache");
@@ -762,7 +780,7 @@ mod tests {
         let dex = dex_cache.join("data@nemesis@apps@danpung@dp-manager@DClimateBinder.jar@classes.dex");
         let tbt = dex_cache.join("data@nemesis@apps@danpung@dp-manager@DTbtBinder.jar@classes.dex");
         let unrelated = dex_cache.join("data@nemesis@apps@other@dp-manager@DTbtBinder.jar@classes.dex");
-        for path in [&bridge, &bridge_tmp, &spill, &other, &dex, &tbt, &unrelated] {
+        for path in [&bridge, &bridge_tmp, &exit, &spill, &other, &dex, &tbt, &unrelated] {
             fs::write(path, "fixture").unwrap();
         }
         let run = |cmd: &[u8]| {
@@ -787,13 +805,13 @@ mod tests {
         assert!(record.exists() && scratch.exists() && control.join("DCore.off").exists());
         assert!(trace.is_file() && trace_tmp.is_symlink());
         assert!(collect_files.iter().all(|path| path.is_file()));
-        assert!([&bridge, &bridge_tmp, &spill, &dex, &tbt].iter().all(|p| p.is_file()));
+        assert!([&bridge, &bridge_tmp, &exit, &spill, &dex, &tbt].iter().all(|p| p.is_file()));
         run(b"nemesis\0uninstall\0danpung\0");
         assert!(names.iter().all(|n| !disk.join(n).exists()));
         assert!(!record.exists() && !scratch.exists() && !control.join("DCore.off").exists());
         assert!(!trace.exists() && !trace_tmp.is_symlink());
         assert!(collect_files.iter().all(|path| !path.exists()));
-        assert!([&bridge, &bridge_tmp, &spill, &dex, &tbt].iter().all(|p| !p.exists()));
+        assert!([&bridge, &bridge_tmp, &exit, &spill, &dex, &tbt].iter().all(|p| !p.exists()));
         assert!(unrelated.is_file());
         assert!(other.is_file());
         assert_eq!(fs::read_to_string(&outside).unwrap(), "sentinel");

@@ -14,9 +14,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT)]
 import package_format as fmt
-import package_usb
 import workflow_preflight as wp
-from vehicle_port import dump
+from tests.porting.native_package import native_package, repacked
+from tests.porting.test_qualify import evidence_files, qualification
 
 
 def _git(repo: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -281,6 +281,9 @@ class WorkflowPreflightTest(unittest.TestCase):
             "profiles/hyundai/neev/kor/260902/profile.json",
             *wp.REPO_PIN_TARGETS.values(),
             "toolchain/manager/release.json",
+            "toolchain/manager/app/AndroidManifest.xml",
+            "toolchain/manager/app/res/values/strings.xml",
+            "toolchain/manager/app/src/kr/danpung/manager/About.java",
         ):
             dst = fake / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -291,6 +294,10 @@ class WorkflowPreflightTest(unittest.TestCase):
             encoding="utf-8", newline="\n",
         )
         self.assertEqual(wp.check_pins_consistency(fake, tier="fast-test")["status"], "PASS")
+        for tier in ("fast-test", "official-release"):
+            with self.subTest(tier=tier), patch.object(wp.fmt, "VERSION", "9.8.7-r6"):  # release.json만 올린 체크아웃
+                raised = wp.check_pins_consistency(fake, tier=tier)
+                self.assertEqual((raised["status"], sum("9.8.7-r6" in e for e in raised["errors"])), ("FAIL", 4))
         for jar in ("DClimateBinder.jar", "DTbtBinder.jar"):
             with self.subTest(jar=jar):
                 binder = fake / "packaging/runtime/dp-manager" / jar
@@ -321,51 +328,38 @@ class WorkflowPreflightTest(unittest.TestCase):
         self.assertEqual(wp.check_archive_contract(None, require_archive=False)["status"], "SKIP")
         self.assertEqual(wp.check_archive_contract(None, require_archive=True)["status"], "FAIL")
 
-        # Build a genuine NEEV V040 fast-test archive using the synthetic helper from test_neev_fast_test
-        from tests.porting.test_neev_fast_test import _make_synthetic_deltas, _stage_d_native_if_missing
+        # 실제로 조립한 Native 시험본 옆에 시험 단계가 남기는 영수증을 둔다.
+        package = native_package()
+        candidate = package.receipt | dict.fromkeys(("commit", "product_commit", "test_commit"), "a" * 40)
+        archive = self.work / package.name
 
-        profile040 = package_usb.v040_profile()
-        stock040 = self.work / "stock/hyundai/neev/kor/261103/system"
-        deltas = _make_synthetic_deltas(self.work, [(profile040, stock040, "neev040")], ["neev040"])
-        profile_path = self.work / "profile040.json"
-        profile_path.write_bytes(dump(profile040))
-        d_native_dir, patched_read_json = _stage_d_native_if_missing(self.work)
-        fingerprints = {f"files/native-porter/{feature}/fragment.fp": b"synthetic\n"
-                        for _, feature in fmt.NATIVE_TARGETS.values()}
-        frag_rows = "".join(f"asmfrag|{name}|{feature}|{fmt.sha256(b'synthetic' + bytes([10]))}\n"
-                            for name, feature in fmt.NATIVE_TARGETS.values()).encode("ascii")
-        base_read_json = patched_read_json or package_usb.read_json
-        with (
-            patch.object(package_usb, "v040_profile", return_value=profile040),
-            patch.object(package_usb, "check_stock"),
-            patch.object(package_usb, "check_v040_inputs"),
-            patch.object(package_usb, "checked_rows", side_effect=lambda *a, **kw: ({}, None)),
-            patch.object(package_usb.asm_package_rows, "portable_bundle", return_value=(fingerprints, frag_rows, {})),
-            patch.object(package_usb, "read_json", side_effect=base_read_json),
-        ):
-            files = package_usb.build(
-                profile_path, None, mode="fast", fast_deltas_dir=deltas,
-                neev040_fast_test=True, neev040_stock_dir=stock040, d_native_dir=d_native_dir,
-            )
+        def check(receipt=candidate, tier="fast-test", without=()):
+            for path in self.work.glob("*"):
+                path.unlink()
+            data = repacked(package, **receipt)
+            archive.write_bytes(data)
+            (self.work / fmt.SAFEMODE_NAME).write_bytes(package.files[fmt.SAFEMODE_NAME])
+            files = evidence_files(data)
+            for name, content in {**files, fmt.QUALIFICATION_NAME: json.dumps(qualification(data, files)).encode()}.items():
+                if name not in without:
+                    (self.work / name).write_bytes(content)
+            return wp.check_archive_contract(archive, tier=tier, require_archive=True)
 
-        zip_name = f"Danpung_{fmt.VERSION}_NEEV_V040_Fast_Install.zip"
-        archive_path = self.work / zip_name
-        archive_path.write_bytes(files[zip_name])
-
-        ok = wp.check_archive_contract(archive_path, tier="fast-test", require_archive=True)
+        ok = check()
         self.assertEqual(ok["status"], "PASS", ok["errors"])
-
-        # Wrong tier fails closed
-        wrong_tier = wp.check_archive_contract(archive_path, tier="official-release", require_archive=True)
-        self.assertEqual(wrong_tier["status"], "FAIL")
-
-        # Tampered payload_sha256 fails closed
-        outer = fmt.read_zip(files[zip_name])
-        rec = json.loads(outer["BUILD_RECEIPT.json"])
-        rec["payload_sha256"] = "0" * 64
-        bad_zip = self.work / "tampered.zip"
-        bad_zip.write_bytes(fmt.make_zip({**outer, "BUILD_RECEIPT.json": dump(rec)}))
-        self.assertEqual(wp.check_archive_contract(bad_zip, tier="fast-test")["status"], "FAIL")
+        for label, options, error in (
+            ("wrong tier", {"tier": "official-release"}, "build_tier"),
+            ("payload", {"receipt": dict(candidate, payload_sha256="0" * 64)}, "payload_sha256"),
+            ("members", {"receipt": dict(candidate, members={})}, "members"),
+            ("outer sources", {"receipt": dict(candidate, outer_sources=1)}, "outer_sources"),
+            ("version", {"receipt": dict(candidate, version="1.0.0-r1")}, "version"),
+            ("no qualification", {"without": (fmt.QUALIFICATION_NAME,)}, "시험 영수증"),
+            ("no evidence", {"without": (fmt.EVIDENCE[0],)}, "시험 영수증"),
+        ):
+            with self.subTest(label):
+                refused = check(**options)
+                self.assertEqual(refused["status"], "FAIL")
+                self.assertTrue(any(error in e for e in refused["errors"]), refused["errors"])
 
     def test_8_private_vault_hygiene_positive_and_negative(self):
         vault = self.work / "vault"

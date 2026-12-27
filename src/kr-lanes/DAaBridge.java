@@ -15,6 +15,16 @@ public final class DAaBridge {
     public static native int nativeRouteDelta(int last, int current, int elapsed, int speed,
             int base, int longFrom, int extra, int margin);
     public static native int nativeNearTurn(int original, int moved, int quiet, int speed, int gear, int limit);
+    public static native int nativeRouteFilter(int[] frame);
+    public static native int nativeRouteLane(int[] frame);
+    public static native int[] nativeNavigation(int kind, byte[] body);
+    private static native int nativeProjection(int op, int[] state, byte[] bytes, long now, long aux);
+
+    public static int projection(int op, int[] state, byte[] bytes, long now, long aux) {
+        try { return nativeProjection(op, state, bytes, now, aux); }
+        catch (LinkageError missing) { return -1; }
+    }
+
     private static native int nativeTurnCorrection(int icon, int direction, int circle);
     private static native int[] nativeNavShape(int kind, byte[] body);
 
@@ -41,8 +51,37 @@ public final class DAaBridge {
     private static native int[] nativeControlSession(int[] layout, int[] seed, int seatC);
     private static native int[] nativeControlInfo(int[] spec);
     private static native boolean nativeControlSet(byte[] packet, int[] spec, int vent, int steps, int[] out);
+    private static native int nativeControlChanges(int[] levels, int[] last, int mode, int heard,
+            int pending, int force, int[] out);
+    private static native int nativeControlRaw(int pair, int level);
+    private static native int nativeControlWork(int stage, int pair, int target, int vent, int steps,
+            long now, long sampled, int[] reply, int failure, int[] state);
+    private static native int nativeControlRefresh(int kind, int mask, int shown, int enabled,
+            long now, int[] state);
 
-    /** Discovery only. Empty samples keep unresolved seat controls disabled. */
+    public static int controlWork(int stage, int pair, int target, int vent, int steps,
+            long now, long sampled, int[] reply, int failure, int[] state) {
+        try { return nativeControlWork(stage, pair, target, vent, steps, now, sampled, reply, failure, state); }
+        catch (LinkageError missing) { return 8; } // NO_POLICY
+    }
+
+    public static int controlRefresh(int kind, int mask, int shown, int enabled, long now, int[] state) {
+        try { return nativeControlRefresh(kind, mask, shown, enabled, now, state); }
+        catch (LinkageError missing) { return -1; }
+    }
+
+    public static int controlChanges(int[] levels, int[] last, int mode, int heard, int pending,
+            int force, int[] out) {
+        try { return nativeControlChanges(levels, last, mode, heard, pending, force, out); }
+        catch (LinkageError missing) { return -1; }
+    }
+
+    public static int controlRaw(int pair, int level) {
+        try { return nativeControlRaw(pair, level); }
+        catch (LinkageError missing) { return 0; }
+    }
+
+    /** Discovery only. Pass a private layout. The session freezes its smart control selection in slot 3. */
     public static int[] controlSession(int[] layout, int[] seed, int seatC) {
         try { return nativeControlSession(layout, seed, seatC); }
         catch (LinkageError missing) { return null; }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Scalar decisions for a single CP maneuver. DiPO holds object references and
-//! the anchor for each route. Never infer travel from a change in precision.
+//! Per-route CP maneuver state. DiPO supplies object identity and a storage
+//! slot per route. Never infer travel from a change in precision.
 const JOIN_MS: i64 = 5_000;
 const JITTER: i64 = 2;
 
@@ -65,9 +65,207 @@ pub(crate) fn decide(op: i32, a: i32, b: i32, c: i32, d: i32, x: i64, y: i64) ->
     }
 }
 
+// The route owns one array. No process-global map, no object handle across JNI.
+// Layout 0..11: flags, component, index, type, leg, sequence (lo,hi),
+// initial trip/leg, last trip, entry trip and result. 12..15 are inputs.
+const BLOCKED: i32 = 1;
+const ANCHOR: i32 = 2;
+const UNANCHORED: i32 = 4;
+const ENTRY: i32 = 8;
+const OVERRUN: i32 = 16;
+const ROUNDED: i32 = 32;
+
+fn forget_entry(state: &mut [i32; 16]) {
+    state[0] &= !ENTRY;
+    state[10] = -1;
+}
+
+fn invalidate(state: &mut [i32; 16]) {
+    state[0] = (state[0] | BLOCKED) & !(ANCHOR | UNANCHORED);
+    forget_entry(state);
+}
+
+fn anchor(state: &mut [i32; 16], trip: i32, leg: i32) {
+    state[0] = (state[0] | ANCHOR) & !(OVERRUN | BLOCKED | UNANCHORED);
+    state[7] = trip;
+    state[8] = leg;
+}
+
+// Return 1 when the Android side may bind this detail to the route.
+// A returned 1 alone never certifies an estimate. Slot 11 must be positive.
+pub(super) fn update(
+    op: i32,
+    component: i32,
+    index: i32,
+    kind: i32,
+    data: &mut [i32],
+    seq: i64,
+    age: i64,
+) -> Option<i64> {
+    let s: &mut [i32; 16] = data.try_into().ok()?;
+    if s[0] & !63 != 0 {
+        return None;
+    }
+    s[11] = -1;
+    if op == 15 {
+        // The parser actually stored a new exact distance (including zero).
+        s[0] = (s[0] | BLOCKED) & !(OVERRUN | UNANCHORED);
+        forget_entry(s);
+        return Some(0);
+    }
+    let (trip, raw, facts, leg) = (s[12], s[13], s[14], s[15]);
+    if op != 14 || index < 0 || trip <= 0 || leg <= 0 || facts & !3 != 0 {
+        return None;
+    }
+    if facts & 1 == 0 {
+        invalidate(s);
+        return Some(0);
+    }
+    if matches!(kind, 12 | 24 | 25) {
+        return Some(0);
+    }
+    let step = s[1] != component || s[2] != index;
+    let seq_lo = seq as i32;
+    let seq_hi = (seq >> 32) as i32;
+    let changed = kind != s[3] || leg != s[4];
+    if step {
+        s[0] &= !OVERRUN;
+    }
+    if step || changed || s[5] != seq_lo || s[6] != seq_hi {
+        if facts & 2 == 0 {
+            invalidate(s);
+            return Some(0);
+        }
+        if step {
+            let previous = if s[1] == component { s[2] } else { -1 };
+            let seen = i64::from((s[0] >> 1) & 3);
+            let start = decide(90, index, previous, trip, s[9], seen, 0) == 1;
+            let fresh = decide(78, leg, trip, 0, 0, age, 0) == 1;
+            s[1] = component;
+            s[2] = index;
+            s[7] = trip;
+            s[8] = leg;
+            s[9] = trip;
+            s[10] = trip;
+            s[0] = if start { ENTRY } else { 0 };
+            s[0] |= if start && fresh { ANCHOR } else { BLOCKED };
+            if !start && fresh {
+                s[0] |= UNANCHORED;
+            }
+        } else if s[0] & (ANCHOR | BLOCKED) == ANCHOR {
+            // A repeat of the same detail must not restart the countdown.
+            if changed {
+                if (0..=JOIN_MS).contains(&age) && leg <= trip {
+                    anchor(s, trip, leg);
+                    s[9] = trip;
+                } else {
+                    invalidate(s);
+                }
+            }
+        } else if s[0] & ENTRY != 0 {
+            if decide(91, s[10], leg, trip, s[9], age, 0) == 1 {
+                anchor(s, s[10], leg);
+                s[9] = s[9].min(trip);
+            }
+        } else if (0..=JOIN_MS).contains(&age) && leg <= trip {
+            s[0] |= UNANCHORED;
+        } else {
+            s[0] &= !UNANCHORED;
+        }
+        s[3] = kind;
+        s[4] = leg;
+        s[5] = seq_lo;
+        s[6] = seq_hi;
+    }
+    if raw >= 0 {
+        anchor(s, trip, raw);
+        s[9] = trip;
+        if raw == 0 || raw > trip {
+            s[0] |= BLOCKED;
+        }
+        if raw > trip {
+            s[0] &= !ANCHOR;
+        }
+        forget_entry(s);
+        return Some(1);
+    }
+    let prior = s[9];
+    let left = remaining(s[7], s[8], prior, trip);
+    s[9] = prior.min(trip);
+    if left < 0 {
+        s[0] |= BLOCKED;
+        if s[0] & ANCHOR != 0 {
+            let rounded = decide(
+                93,
+                s[7],
+                s[8],
+                prior,
+                trip,
+                i64::from(s[0] & OVERRUN),
+                i64::from(s[0] & ROUNDED),
+            ) == 1;
+            s[0] = (s[0] & !ROUNDED) | OVERRUN | if rounded { ROUNDED } else { 0 };
+            forget_entry(s);
+        }
+        if matches!(left, -3 | -1) {
+            invalidate(s);
+        }
+    }
+    if s[0] & (OVERRUN | ROUNDED) == (OVERRUN | ROUNDED) && passed(s[7], s[8], trip) {
+        s[0] &= !ROUNDED;
+    }
+    if s[0] & BLOCKED == 0 {
+        s[11] = left;
+    }
+    Some(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_leg_sequence_controls_the_floor_and_rounded_hold() {
+        let mut s = [0, -1, -1, -1, -1, -1, -1, 0, 0, 0, -1, -1, 3241, -1, 3, 7];
+        for (seq, trip, expected) in [(1, 3241, 7), (2, 3238, 4), (2, 3240, 4), (2, 3200, -1)] {
+            s[12] = trip;
+            assert_eq!(update(14, 1, 0, 1, &mut s, seq, 5), Some(1));
+            assert_eq!(s[11], expected);
+        }
+        assert_eq!(s[0] & (OVERRUN | ROUNDED), OVERRUN | ROUNDED);
+        s[12] = 3199;
+        assert_eq!(update(14, 1, 0, 1, &mut s, 2, 5001), Some(1));
+        assert_eq!(s[0] & (OVERRUN | ROUNDED), OVERRUN);
+        assert_eq!(s[11], -1);
+        assert_eq!(update(15, 0, 0, 0, &mut s, 0, 0), Some(0));
+        assert_eq!(s[0] & (OVERRUN | ENTRY | BLOCKED), BLOCKED);
+    }
+
+    #[test]
+    fn route_binding_and_explicit_distance_win() {
+        let mut s = [0, -1, -1, -1, -1, -1, -1, 0, 0, 0, -1, -1, 3200, -1, 3, 55];
+        assert_eq!(update(14, 1, 0, 1, &mut s, 1, 5001), Some(1));
+        assert_eq!(s[11], -1);
+        s[12] = 3190;
+        assert_eq!(update(14, 1, 0, 1, &mut s, 0x1_0000_0001, 0), Some(1));
+        assert_eq!(s[11], 45);
+        s[13] = 0;
+        assert_eq!(update(14, 1, 0, 1, &mut s, 2, 0), Some(1));
+        assert_eq!(s[11], -1);
+        s[13] = -1;
+        assert_eq!(update(14, 1, 0, 1, &mut s, 2, 1), Some(1));
+        assert_eq!(s[11], -1);
+        s[14] = 1;
+        assert_eq!(update(14, 1, 1, 1, &mut s, 3, 0), Some(0));
+        s[14] = 2;
+        assert_eq!(update(14, 1, 1, 1, &mut s, 3, 0), Some(0));
+        assert_eq!(s[0] & ANCHOR, 0);
+        s[14] = 3;
+        for kind in [12, 24, 25] {
+            assert_eq!(update(14, 1, 1, kind, &mut s, 4, 0), Some(0));
+        }
+        assert_eq!(update(14, 1, 1, 1, &mut [], 4, 0), None);
+    }
 
     #[test]
     fn quantization_is_not_travel() {

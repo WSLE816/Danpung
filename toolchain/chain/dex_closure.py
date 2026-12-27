@@ -85,10 +85,12 @@ _V040_HELPERS = tuple(f"Lkr/danpung/{n};" for n in (
 # Select the entire compiler-generated family, never a similarly prefixed helper.
 _PROCESS = {
     **{d.partition("$")[0].removesuffix(";") + ";": "HKMC_DiPO" for d in _V040_HELPERS},
+    "Lkr/danpung/DanpungNav;": "HKMC_GPM",
     "Lkr/danpung/DanpungNavBridge;": "HKMC_GPM",
     "Lkr/danpung/DanpungRoutePolicy;": "HKMC_GPM",
     "Lkr/danpung/DanpungRouteFilter;": "HKMC_GPM",
     "Lkr/danpung/DanpungAaRoute;": "HKMC_GPM",
+    "Lkr/danpung/DanpungAaSide;": "HKMC_GPM",
     "Lkr/danpung/DanpungArrival;": "HKMC_GPM",
     "Lkr/danpung/dnative/DAaBridge;": "HKMC_GPM",
     "Lkr/danpung/dnative/DCarPlayBridge;": "HKMC_DiPO",

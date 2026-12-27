@@ -30,7 +30,7 @@ use summary::{Follow, Samples, FOLLOW_MS};
 
 const ACTIVE: &str = "sys.danpung.recent";
 const CLEARED: &str = "sys.danpung.errclear";
-const FAMILIES: usize = 4;
+const FAMILIES: usize = 5;
 
 pub(crate) fn running() -> bool {
     crate::prop::mapped(ACTIVE).is_ok_and(|v| v.as_deref() == Some("1"))
@@ -50,13 +50,31 @@ pub(crate) fn invalidate() -> io::Result<()> {
     crate::prop::set(CLEARED, &next.to_string())
 }
 
+/// All texts of the car's own popup. A lost link has no known culprit, so it
+/// is only named when nothing else is pending. Never blame Wi-Fi or a phone.
+fn notice(ko: bool, count: usize, links: usize) -> Option<&'static str> {
+    // Only when full: the next record replaces one that was never saved.
+    if count < incidents::LIMIT {
+        return None;
+    }
+    Some(match (ko, links == count) {
+        (true, true) => "Android Auto 연결이 끊긴 기록이 가득 찼어요. 정차 후 USB에 저장해 주세요.",
+        (false, true) => "Android Auto disconnection log is full. When parked, export it to USB.",
+        (true, false) => "단풍 오류 기록이 가득 찼어요. 정차 후 USB에 저장해 개발자에게 보내 주세요.",
+        (false, false) => {
+            "Danpung error log is full. When parked, export to USB and send it to the developer."
+        }
+    })
+}
+
 /// The manager stores its own UI preference. The OEM overlay follows the
 /// head unit language, which also works before the manager is first opened.
 pub(crate) fn remind() {
     crate::sys::toast_when(|| {
-        if !enabled() || incidents::pending() == 0 || crate::hub::power_state() == Some(true) {
+        if !enabled() || crate::hub::power_state() == Some(true) {
             return None;
         }
+        let (count, links) = incidents::pending_kinds();
         let lang = ["persist.sys.language", "ro.product.locale.language"]
             .into_iter()
             .filter_map(|name| crate::prop::get(name).ok())
@@ -64,14 +82,7 @@ pub(crate) fn remind() {
         let ko = lang
             .as_ref()
             .is_none_or(|s| s.trim().eq_ignore_ascii_case("ko"));
-        Some(
-            if ko {
-                "단풍 오류 기록이 있어요. 정차 후 USB에 저장해 개발자에게 보내 주세요."
-            } else {
-                "Danpung error log saved. When parked, export to USB and send it to the developer."
-            }
-            .to_owned(),
-        )
+        notice(ko, count, links).map(str::to_owned)
     });
 }
 
@@ -119,6 +130,7 @@ impl Admission {
 #[derive(Default)]
 struct Cooldown {
     aa: Option<u32>,
+    link: Option<u32>,
     cp: Option<u32>,
     crash: Option<u32>,
     audio: Option<u32>,
@@ -128,12 +140,16 @@ impl Cooldown {
     fn accept(&mut self, at: u32, cause: Cause) -> bool {
         // Coalesce evidence from the same episode, not a later failure
         // after a switch to another projection or a native crash.
+        let open = |last: Option<u32>| last.is_some_and(|ms| at.wrapping_sub(ms) < WINDOW_MS);
         let last = match cause {
             Cause::PcmXrun(_) => &mut self.audio,
+            // A lost link joins an AA error that came first. The error behind
+            // a lost link is never hidden in the record with the softer text.
+            Cause::AaPing if open(self.aa) => return false,
+            Cause::AaPing => &mut self.link,
             Cause::AaVideo(_)
             | Cause::AaCodec
             | Cause::AaGuard
-            | Cause::AaPing
             | Cause::AaListen
             | Cause::AaController => &mut self.aa,
             Cause::CpVideo
@@ -147,7 +163,7 @@ impl Cooldown {
             | Cause::JavaCrash(_)
             | Cause::NotResponding(_) => &mut self.crash,
         };
-        if last.is_some_and(|ms| at.wrapping_sub(ms) < WINDOW_MS) {
+        if open(*last) {
             return false;
         }
         *last = Some(at);
@@ -481,6 +497,11 @@ impl Recorder {
         if issue.is_some() && self.refresh_revision() {
             issue = detect(&mut self.detector);
         }
+        if issue.is_some_and(|cause| self.detector.after_power_off(cause, entry.pid, entry.message, at))
+            && power::vehicle_off()
+        {
+            issue = None;
+        }
         if candidate {
             self.ring
                 .push(now, text.map_or(Record::Kernel(entry), Record::Threadtime));
@@ -583,6 +604,22 @@ mod tests {
         assert!(state.live(sys, "test"));
     }
     #[test]
+    fn only_a_full_store_is_announced_and_only_lost_links_get_their_own_text() {
+        for count in 0..20 {
+            assert_eq!(notice(true, count, 0), None, "{count}");
+            assert_eq!(notice(true, count, count), None, "{count}");
+        }
+        for (ko, links, text) in [
+            (true, 0, "단풍 오류 기록이 가득 찼어요. 정차 후 USB에 저장해 개발자에게 보내 주세요."),
+            (true, 19, "단풍 오류 기록이 가득 찼어요. 정차 후 USB에 저장해 개발자에게 보내 주세요."),
+            (true, 20, "Android Auto 연결이 끊긴 기록이 가득 찼어요. 정차 후 USB에 저장해 주세요."),
+            (false, 19, "Danpung error log is full. When parked, export to USB and send it to the developer."),
+            (false, 20, "Android Auto disconnection log is full. When parked, export it to USB."),
+        ] {
+            assert_eq!(notice(ko, 20, links), Some(text));
+        }
+    }
+    #[test]
     fn one_episode_per_family_without_losing_a_cross_switch_failure() {
         let mut cd = Cooldown::default();
         assert!(cd.accept(10, Cause::AaGuard));
@@ -591,5 +628,23 @@ mod tests {
         assert!(cd.accept(50, Cause::JavaCrash("aa")));
         assert!(!cd.accept(60009, Cause::AaListen));
         assert!(cd.accept(60010, Cause::AaListen));
+    }
+    #[test]
+    fn a_lost_link_never_hides_the_aa_error_behind_it() {
+        let mut cd = Cooldown::default();
+        assert!(cd.accept(0, Cause::AaPing));
+        assert!(!cd.accept(5_000, Cause::AaPing));
+        assert!(cd.accept(10_000, Cause::AaCodec));
+        assert!(!cd.accept(20_000, Cause::AaVideo("play")));
+        // The codec record is still open, although the first ping is not.
+        assert!(!cd.accept(69_999, Cause::AaPing));
+        assert!(cd.accept(70_000, Cause::AaPing));
+        // The other order keeps one record for the whole episode.
+        let mut cd = Cooldown::default();
+        assert!(cd.accept(0, Cause::AaVideo("play")));
+        assert!(!cd.accept(220, Cause::AaPing));
+        assert!(!cd.accept(59_999, Cause::AaListen));
+        assert!(cd.accept(60_000, Cause::AaPing));
+        assert!(cd.accept(60_001, Cause::AaListen));
     }
 }

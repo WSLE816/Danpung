@@ -128,8 +128,36 @@ public final class AaControlLayoutTest {
         }
     }
 
+    private static boolean selectSmartWheel(int[] spec, int[] seed) {
+        int[] session = kr.danpung.dnative.DAaBridge.controlSession(spec, seed, 18);
+        if (session == null) throw new AssertionError("discovery");
+        return (spec[SPEC_FLAGS] & FLAG_USE_MAX_AC) != 0;
+    }
+
+    private static void endpoint() {
+        for (int id = 1; id <= 7; id++) {
+            byte[] entry = entry(id);
+            StringBuilder expected = new StringBuilder("dpcc1:");
+            for (byte b : entry) expected.append(Integer.toHexString(256 | (b & 255)).substring(1));
+            String actual = name(id);
+            if (!expected.toString().equals(actual) || !nameOk(actual)) throw new AssertionError("endpoint " + id);
+        }
+        for (String bad : new String[]{null, "", "dpcc1:0a02080D", "dpcc1:0a02080e",
+                "dpcc1:0a02080d0", "dpcc1:0a03080d", "dpcc1:0a02080d00", "dpcc1:0a82808000080d",
+                "dpcc1:0a03080d0x", "dpcc1:0a03080d0\u00e3", "dpcc2:0a02080d"}) {
+            if (nameOk(bad)) throw new AssertionError("invalid endpoint");
+        }
+        char[] tail = new char[2 * (30000 - 4 - 2)];
+        Arrays.fill(tail, '0');
+        String longest = "dpcc1:0aacea01080d" + new String(tail);
+        if (!nameOk("dpcc1:0a02080d") || !nameOk(longest) || nameOk(longest + "00")
+                || nameOk(longest.substring(0, longest.length() - 1) + "x"))
+            throw new AssertionError("endpoint envelope bounds");
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 1) System.load(args[0]);
+        endpoint();
         new AaControlLayoutTest().check();
         profileRows();
     }

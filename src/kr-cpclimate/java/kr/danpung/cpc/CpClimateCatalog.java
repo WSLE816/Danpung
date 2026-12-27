@@ -3,6 +3,7 @@
 package kr.danpung.cpc;
 
 import java.io.File;
+import static kr.danpung.dnative.DCarPlayBridge.vehicle;
 import java.io.FileOutputStream;
 import java.util.Iterator;
 import java.util.List;
@@ -23,27 +24,12 @@ final class CpClimateCatalog {
     // temperature range. Do not persist those bits as seat capabilities.
     static final int TEMPERATURE_MASK = 3 << 29;
     static final int TEMPERATURE_GROUPS = (1 << 3) | (1 << 4);
-    static int profile(int[] words) {
-        int op = words[AaClimateMap.OPERABLE];
-        return op < 0 ? 5 : (op >>> 20) & 7;
-    }
-    static int range(int profile) {
-        return profile <= 2 ? profile : 3;
-    }
-    static int minHalf(int range) { return range == 1 ? 33 : 34; }
-    static int maxHalf(int range) { return range == 1 ? 55 : range == 2 ? 64 : 54; }
-    static boolean temperature(long iid) {
-        return iid == ClimateMap.DRIVER_TARGET || iid == ClimateMap.PASSENGER_TARGET;
-    }
+    static int minHalf(int range) { return vehicle(46, range, 0, 0, null, 0, 0) & 255; }
+    static int maxHalf(int range) { return vehicle(46, range, 0, 0, null, 0, 0) >> 8; }
     static boolean inRange(int range, Object value) {
-        if (range == 0) return true;
-        if (!(value instanceof Double)) return false;
-        double half = ((Double)value).doubleValue() * 2.0;
-        return half >= minHalf(range) && half <= maxHalf(range) && half == Math.rint(half);
+        return DCoreCpMap.inRange(range, value);
     }
     static final String CAPS = "danpung-cpc.caps";
-    private static final int[] GROUPS = {515,516,517,518,532,563,566,523,527,529,537,540,544,548,558,
-            1025,1029,570,1033,1037,1041,1045};
     private CpClimateCatalog() { }
 
     // Windows 호스트 시험에서 Android rename(2)의 원자적 교체 동작을 제공한다.
@@ -63,18 +49,10 @@ final class CpClimateCatalog {
         return false;
     }
 
-    private static boolean selected(int mask, long iid) {
-        for (int i=0;i<GROUPS.length;i++) if (iid==GROUPS[i]) return (mask & (1<<i))!=0;
-        return true;
-    }
-
     private static long iid(Map<?,?> node) { return ((Number)node.get("iid")).longValue(); }
 
     static int levelMaximum(int steps, long iid) {
-        for(int bit=15;bit<GROUPS.length;bit++) {
-            if (iid==GROUPS[bit]+1) return (bit==17 ? 1 : 2)+((steps>>(bit-15))&1);
-        }
-        return -1;
+        return iid == (int)iid ? kr.danpung.dnative.DCarPlayBridge.vehicle(9, steps, (int)iid, 0, null, 0, 0) : -1;
     }
 
     @SuppressWarnings("unchecked")
@@ -96,18 +74,21 @@ final class CpClimateCatalog {
                 while (cit.hasNext()) {
                     Map<Object,Object> ch=(Map<Object,Object>)cit.next();
                     long cid=iid(ch);
-                    if (!selected(mask,sid) || (sid==513 && !selected(mask,cid))) {
+                    if (sid != (int)sid || cid != (int)cid) throw new IllegalArgumentException("invalid IID");
+                    int rule = vehicle(45, mask, (int)sid, (int)cid, null, 0, 0);
+                    if (rule < 0) throw new IllegalStateException("climate catalogue");
+                    if ((rule & 1) == 0) {
                         hidden.add(cid);
                         cit.remove();
                     } else {
                         int max=levelMaximum(steps,cid);
                         if(max>=0) ch.put("maximumValue",Long.valueOf(max));
                         int tempRange = (steps >>> 7) & 3;
-                        if (tempRange != 0 && temperature(cid)) {
+                        if (tempRange != 0 && (rule & 4) != 0) {
                             ch.put("minimumValue", Double.valueOf(minHalf(tempRange) / 2.0));
                             ch.put("maximumValue", Double.valueOf(maxHalf(tempRange) / 2.0));
                         }
-                        if (sid==570 || sid>=1033) {
+                        if ((rule & 2) != 0) {
                             values.put(cid,ch.get("initialValue"));
                             names.put(cid,"climate "+cid);
                             if(Boolean.TRUE.equals(ch.get("writable"))) {

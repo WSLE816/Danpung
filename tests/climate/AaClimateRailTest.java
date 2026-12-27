@@ -20,6 +20,7 @@ import kr.danpung.DanpungCarControl;
 import kr.danpung.DanpungCcProto;
 import kr.danpung.SmartSeatSessionTest;
 import kr.danpung.dnative.AaClimateBridgeFixture;
+import kr.danpung.dnative.DCarPlayBridge;
 
 /**
  * 공조 레일 호스트 회귀. 공조 판독·명령 변환은 DCore(dp-climate)가 소유하므로 여기서는 DiPO·GPM 쪽 계약만 본다:
@@ -89,6 +90,7 @@ public final class AaClimateRailTest {
         if (args.length == 2 && !"authority".equals(args[0])) {
             System.load(args[0]);
             System.load(args[1]);
+            System.setProperty("test.dcarplay", args[1]);
         }
         // The rail tests stand in for a bound libCarPlayCore (S1/S2 possible); the S0 case is checked explicitly.
         DanpungClimate.projectionWidthPx = 1920;
@@ -99,6 +101,11 @@ public final class AaClimateRailTest {
         }
         ClimateOwnerFixture.run();
         DipoBinderPortTest.main(new String[0]);
+        int[] expectedFields = {-1,1,1,2,2,3,4,5,6,8,8,9,10,11,12,13,14,15,16,2,1,8,2,
+                3,4,5,6,13,18,19,20,21,24};
+        for (int op=0; op<expectedFields.length; op++)
+            check("DCore and CarPlay response word " + op, AaClimateMap.field(op)==expectedFields[op]);
+        cpClientFrames();
         cpMapVectors();
         CpClimateCatalogTest.run();
         final boolean[] published = new boolean[1];
@@ -155,6 +162,9 @@ public final class AaClimateRailTest {
         kr.danpung.PowerRailSessionTest.run(IDLE);
         check("no code path opened a local climate socket", android.net.LocalSocket.connects == 0);
         serviceReleaseGuard();
+        startLoops();
+        startStampRules();
+        startStampDoubts();
     }
 
     /**
@@ -292,7 +302,7 @@ public final class AaClimateRailTest {
         check("the two sides (owner DEX and lanes DEX) carry the same numbers: reply length, last operation, drive policy bits, words 11..25, ops 13..32",
             AaClimateMap.REPLY_WORDS==DanpungAaClimateClient.REPLY_WORDS && AaClimateMap.LAST_OP==DanpungAaClimateClient.LAST_OP
             && AaClimateMap.MOVING_OPS==DanpungAaClimateClient.MOVING_OPS && AaClimateMap.OPERABLE==DanpungAaClimateClient.OPERABLE
-            && AaClimateMap.FIELD.length==DanpungAaClimateClient.LAST_OP+1
+            && AaClimateMap.field(0)==-1 && AaClimateMap.field(DanpungAaClimateClient.LAST_OP+1)==-1
             && AaClimateMap.FRONT_DEFROST==DanpungAaClimateClient.FRONT_DEFROST && AaClimateMap.RECIRCULATION==DanpungAaClimateClient.RECIRCULATION
             && AaClimateMap.VENT_MODE==DanpungAaClimateClient.VENT_MODE && AaClimateMap.SYNC==DanpungAaClimateClient.SYNC
             && AaClimateMap.DRIVER_ONLY==DanpungAaClimateClient.DRIVER_ONLY && AaClimateMap.REAR_DEFROST==DanpungAaClimateClient.REAR_DEFROST
@@ -316,15 +326,15 @@ public final class AaClimateRailTest {
             && AaClimateMap.SET_REAR_LEFT_VENT==DanpungAaClimateClient.SET_REAR_LEFT_VENT
             && AaClimateMap.SET_REAR_RIGHT_VENT==DanpungAaClimateClient.SET_REAR_RIGHT_VENT
             && AaClimateMap.SET_STEER_HEAT==DanpungAaClimateClient.SET_STEER_HEAT
-            && AaClimateMap.FIELD[DanpungAaClimateClient.AUTO_TOGGLE]==DanpungAaClimateClient.AUTO
-            && AaClimateMap.FIELD[DanpungAaClimateClient.REAR_DEFROST_TOGGLE]==DanpungAaClimateClient.REAR_DEFROST
-            && AaClimateMap.FIELD[DanpungAaClimateClient.SET_DRIVER_HEAT]==DanpungAaClimateClient.DRIVER_HEAT
-            && AaClimateMap.FIELD[DanpungAaClimateClient.SET_VENT_MODE]==DanpungAaClimateClient.VENT_MODE
-            && AaClimateMap.FIELD[DanpungAaClimateClient.SET_DRIVER_VENT]==DanpungAaClimateClient.DRIVER_VENT
-            && AaClimateMap.FIELD[DanpungAaClimateClient.SET_PASS_VENT]==DanpungAaClimateClient.PASSENGER_VENT
-            && AaClimateMap.FIELD[DanpungAaClimateClient.SET_REAR_LEFT_VENT]==DanpungAaClimateClient.REAR_LEFT_VENT
-            && AaClimateMap.FIELD[DanpungAaClimateClient.SET_REAR_RIGHT_VENT]==DanpungAaClimateClient.REAR_RIGHT_VENT
-            && AaClimateMap.FIELD[DanpungAaClimateClient.SET_STEER_HEAT]==DanpungAaClimateClient.STEER_HEAT);
+            && AaClimateMap.field(DanpungAaClimateClient.AUTO_TOGGLE)==DanpungAaClimateClient.AUTO
+            && AaClimateMap.field(DanpungAaClimateClient.REAR_DEFROST_TOGGLE)==DanpungAaClimateClient.REAR_DEFROST
+            && AaClimateMap.field(DanpungAaClimateClient.SET_DRIVER_HEAT)==DanpungAaClimateClient.DRIVER_HEAT
+            && AaClimateMap.field(DanpungAaClimateClient.SET_VENT_MODE)==DanpungAaClimateClient.VENT_MODE
+            && AaClimateMap.field(DanpungAaClimateClient.SET_DRIVER_VENT)==DanpungAaClimateClient.DRIVER_VENT
+            && AaClimateMap.field(DanpungAaClimateClient.SET_PASS_VENT)==DanpungAaClimateClient.PASSENGER_VENT
+            && AaClimateMap.field(DanpungAaClimateClient.SET_REAR_LEFT_VENT)==DanpungAaClimateClient.REAR_LEFT_VENT
+            && AaClimateMap.field(DanpungAaClimateClient.SET_REAR_RIGHT_VENT)==DanpungAaClimateClient.REAR_RIGHT_VENT
+            && AaClimateMap.field(DanpungAaClimateClient.SET_STEER_HEAT)==DanpungAaClimateClient.STEER_HEAT);
     }
 
     /** GPM Car Control 표: DCC4 워드에서 단계·직접 연산을 고르는 쪽(DCore가 같은 연산을 OEM 명령으로 바꾼다). */
@@ -1083,7 +1093,7 @@ public final class AaClimateRailTest {
         final int[] words;
         byte[] reply;
 
-        CpAutoWire(int auto) { words = with(BASE, AaClimateMap.FIELD[DCoreCpMap.AUTO_OP], auto, 1, 46); }
+        CpAutoWire(int auto) { words = with(BASE, AaClimateMap.field(DCoreCpMap.AUTO_OP), auto, 1, 46); }
 
         @Override int send(int fd, byte[] frame, int timeoutMs) {
             ByteBuffer request = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN);
@@ -1091,8 +1101,8 @@ public final class AaClimateRailTest {
             int expected = request.getInt(13);
             requests.add(op + ":" + expected);
             words[0] = op == 0 ? 0 : 1;
-            if (op == DCoreCpMap.AUTO_OP) words[AaClimateMap.FIELD[op]] = 1 - expected;
-            if (op >= AaClimateMap.SET_DRIVER_TEMP) words[AaClimateMap.FIELD[op]] = expected & 255;
+            if (op == DCoreCpMap.AUTO_OP) words[AaClimateMap.field(op)] = 1 - expected;
+            if (op >= AaClimateMap.SET_DRIVER_TEMP) words[AaClimateMap.field(op)] = expected & 255;
             ByteBuffer response = ByteBuffer.allocate(16 + 4 * words.length).order(ByteOrder.LITTLE_ENDIAN);
             response.put(new byte[]{'D', 'C', 'L', '1', 2, 0x11});
             response.putShort((short)(response.capacity() - 8));
@@ -1117,13 +1127,10 @@ public final class AaClimateRailTest {
         Field latest = DCoreClimateClient.class.getDeclaredField("latest");
         latest.setAccessible(true);
         Class<?> snapshotType = latest.getType();
-        Constructor<?> seed = snapshotType.getDeclaredConstructor(Object.class, int.class, byte[].class, int.class);
+        Constructor<?> seed = snapshotType.getDeclaredConstructor(Object.class, int.class, int[].class);
         seed.setAccessible(true);
-        ByteBuffer old = ByteBuffer.allocate(4 * BASE.length).order(ByteOrder.LITTLE_ENDIAN);
-        for (int word : with(BASE, AaClimateMap.FIELD[DCoreCpMap.AUTO_OP], refreshedAuto == 0 ? 1 : 0)) {
-            old.putInt(word);
-        }
-        Object snapshot = seed.newInstance(connection, 0, old.array(), 0);
+        int[] old = with(BASE, AaClimateMap.field(DCoreCpMap.AUTO_OP), refreshedAuto == 0 ? 1 : 0);
+        Object snapshot = seed.newInstance(connection, 0, old);
         latest.set(client, snapshot);
         Map<Long,Object> write = new LinkedHashMap<Long,Object>();
         write.put(ClimateMap.AUTO_CLIMATE, true);
@@ -1145,19 +1152,65 @@ public final class AaClimateRailTest {
                 + " requests=" + wire.requests, wire.requests.equals(Arrays.asList(expectedRequests)));
     }
 
+    private static void cpClientFrames() throws Exception {
+        Field hash = DCoreClimateClient.class.getDeclaredField("BUILD_HASH");
+        hash.setAccessible(true);
+        long id = hash.getLong(null);
+        byte[] hello = new byte[21];
+        byte[] expected = ByteBuffer.allocate(21).order(ByteOrder.LITTLE_ENDIAN)
+                .put(new byte[]{'D','C','L','1',2,1,13,0,2}).putInt(2).putLong(id).array();
+        check("CP DCL1 HELLO independent wire bytes",
+                DCarPlayBridge.climateFrame(1,new int[0],hello,id) == 21 && Arrays.equals(hello,expected));
+        Arrays.fill(hello,(byte)0);
+        check("CP DCL1 mismatched Java build rejected before transmit",
+                DCarPlayBridge.climateFrame(1,new int[0],hello,id ^ 1) < 0 && Arrays.equals(hello,new byte[21]));
+        byte[] req = new byte[19];
+        int[] args = {Integer.MIN_VALUE,32,0x102,600};
+        check("CP DCL1 request limit and full id",
+                DCarPlayBridge.climateFrame(16,args,req,0)==19 && Arrays.equals(req,
+                    ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN).put(new byte[]{'D','C','L','1',2,16,11,0})
+                    .putInt(args[0]).put((byte)32).putInt(0x102).putShort((short)600).array()));
+        for (int op : new int[]{-1,33,256}) {
+            args[1]=op;
+            check("invalid CP operation " + op,DCarPlayBridge.climateFrame(16,args,req,0)<0);
+        }
+        args[1]=0;
+        for (int limit : new int[]{-1,0,601,65537}) {
+            args[3]=limit;
+            check("invalid CP deadline " + limit,DCarPlayBridge.climateFrame(16,args,req,0)<0);
+        }
+        ByteBuffer event = ByteBuffer.allocate(2056).order(ByteOrder.LITTLE_ENDIAN);
+        event.put(new byte[]{'D','C','L','1',2,0x21,116,0}).putInt(-1).putLong(-1L);
+        for (int w : BASE) event.putInt(w);
+        int[] fields = new int[2 + BASE.length];
+        int length = event.position();
+        check("CP DCL1 sequence and capability mask", DCarPlayBridge.climateFrame(0,fields,event.array(),length)==33
+                && fields[0]==-1 && fields[1]==0x1fffffff
+                && Arrays.equals(BASE,Arrays.copyOfRange(fields,2,fields.length)));
+        Arrays.fill(fields,-27);
+        int[] untouched=fields.clone();
+        for(int n=0;n<length;n++) {
+            if (DCarPlayBridge.climateFrame(0,fields,event.array(),n)>=0 || !Arrays.equals(fields,untouched))
+                throw new AssertionError("truncated CP frame published at " + n);
+        }
+        check("CP DCL1 trailing byte, wrong size and wrong direction rejected",
+                DCarPlayBridge.climateFrame(0,fields,event.array(),length+1)<0
+                && DCarPlayBridge.climateFrame(0,new int[27],event.array(),length)<0
+                && DCarPlayBridge.climateFrame(0,fields,req,req.length)<0 && Arrays.equals(fields,untouched));
+    }
+
     private static void cpAmbientSnapshot() throws Exception {
         DCoreClimateClient client = new DCoreClimateClient(new VehicleState[1]);
         Field latest = DCoreClimateClient.class.getDeclaredField("latest");
         latest.setAccessible(true);
-        Constructor<?> make = latest.getType().getDeclaredConstructor(Object.class, int.class, byte[].class, int.class);
+        Constructor<?> make = latest.getType().getDeclaredConstructor(Object.class, int.class, int[].class);
         make.setAccessible(true);
         Field received = latest.getType().getDeclaredField("received");
         received.setAccessible(true);
         Object conn = new Object();
         for (int halfC : new int[] {-101, -100, -1, 0, 40, 140, 141, U}) {
-            ByteBuffer wire = ByteBuffer.allocate(4 * BASE.length).order(ByteOrder.LITTLE_ENDIAN);
-            for (int word : with(BASE, AaClimateMap.AMBIENT_HALF_C, halfC)) wire.putInt(word);
-            Object value = make.newInstance(conn, 0, wire.array(), 0);
+            int[] wire = with(BASE, AaClimateMap.AMBIENT_HALF_C, halfC);
+            Object value = make.newInstance(conn, 0, wire.clone());
             latest.set(client, value);
             int expected = halfC >= -100 && halfC <= 140 ? halfC : U;
             check("ambient raw " + halfC, client.ambientHalfC() == expected);
@@ -1167,7 +1220,7 @@ public final class AaClimateRailTest {
             check("stale reading", client.ambientHalfC() == U);
             received.setLong(value, System.nanoTime()/1000000L + 2000);
             check("future reading", client.ambientHalfC() == U);
-            latest.set(client, make.newInstance(conn, -1, wire.array(), 0));
+            latest.set(client, make.newInstance(conn, -1, wire.clone()));
             check("caps revoked", client.ambientHalfC() == U);
         }
     }
@@ -1175,19 +1228,18 @@ public final class AaClimateRailTest {
     @SuppressWarnings("unchecked")
     private static void cpDecodedSnapshot() throws Exception {
         Class<?> type = DCoreClimateClient.class.getDeclaredField("latest").getType();
-        Constructor<?> make = type.getDeclaredConstructor(Object.class, int.class, byte[].class, int.class);
+        Constructor<?> make = type.getDeclaredConstructor(Object.class, int.class, int[].class);
         Method reuse = type.getDeclaredMethod("reuse", type);
         Method readings = type.getDeclaredMethod("readings");
         make.setAccessible(true); reuse.setAccessible(true); readings.setAccessible(true);
         Object connection = new Object();
-        ByteBuffer wire = ByteBuffer.allocate(4 * BASE.length).order(ByteOrder.LITTLE_ENDIAN);
-        for (int word : BASE) wire.putInt(word);
+        int[] wire = BASE.clone();
         // Two zones outside the narrower first-generation session interval.
-        wire.putInt(4, 64);
-        wire.putInt(32, 60);
-        Object first = make.newInstance(connection, 0, wire.array(), 0);
+        wire[1] = 64;
+        wire[8] = 60;
+        Object first = make.newInstance(connection, 0, wire.clone());
         Map<Long,Object> data = (Map<Long,Object>)readings.invoke(first);
-        Object fresh = make.newInstance(connection, 0, wire.array(), 0);
+        Object fresh = make.newInstance(connection, 0, wire.clone());
         reuse.invoke(fresh, first);
         check("identical incoming state reuses only decoded values", readings.invoke(fresh) == data);
         try {
@@ -1203,10 +1255,10 @@ public final class AaClimateRailTest {
                 && Double.valueOf(27.5).equals(narrow.values.get(ClimateMap.PASSENGER_TARGET))
                 && Double.valueOf(32).equals(wide.values.get(ClimateMap.DRIVER_TARGET))
                 && Double.valueOf(30).equals(wide.values.get(ClimateMap.PASSENGER_TARGET)));
-        Object changedCaps = make.newInstance(connection, 1, wire.array(), 0);
-        Object reconnect = make.newInstance(new Object(), 0, wire.array(), 0);
-        wire.putInt(4, 43);
-        Object changedWords = make.newInstance(connection, 0, wire.array(), 0);
+        Object changedCaps = make.newInstance(connection, 1, wire.clone());
+        Object reconnect = make.newInstance(new Object(), 0, wire.clone());
+        wire[1] = 43;
+        Object changedWords = make.newInstance(connection, 0, wire.clone());
         for (Object other : new Object[]{changedCaps, reconnect, changedWords}) {
             reuse.invoke(other, first);
             check("connection, capabilities and every state word belong to the snapshot",
@@ -1538,6 +1590,282 @@ public final class AaClimateRailTest {
             CpLayoutDiag.reset();
             for (File f : dir.listFiles()) f.delete();
             dir.delete();
+        }
+    }
+
+    /**
+     * One DiPO service at a time on the real start gate, lanes, session callbacks and guard file. The monotonic clock is
+     * the test's own. The wall clock cannot be moved, so time between two processes passes by ageing the stamps instead.
+     */
+    private static final class Starts implements Closeable {
+        final File dir = Files.createTempDirectory("dp-cpc-stamp-").toFile();
+        final File flag = new File(dir, "enabled"), stamps = new File(dir, DanpungClimate.GUARD);
+        final List<String> events = new ArrayList<String>();
+        final DanpungClimate.LogSink priorLog = DanpungClimate.testLog;
+        final VehicleState.Clock priorClock = VehicleState.clock;
+        long mono = 40_000;
+
+        Starts() throws Exception {
+            VehicleState.clock = () -> mono;
+            DanpungClimate.testLog = m -> { if (m.startsWith("cpcguard ")) events.add(m.replaceAll(" gen=[0-9]+", "")); };
+            DanpungClimate.projectionWidthPx = 1920;
+            DanpungClimate.carplayOverride = 1;
+            SystemProperties.set(DanpungClimate.PROP_ON, "1");
+            SystemProperties.set(DanpungClimate.PROP_THEME, "1");
+            ignition("0");
+            check("stamp fixture flag", flag.createNewFile());
+        }
+        static void ignition(String stop) { SystemProperties.set("sys.danpung.accstop", stop); }
+        String file() throws IOException {
+            return stamps.exists() ? new String(Files.readAllBytes(stamps.toPath()), StandardCharsets.US_ASCII) : "";
+        }
+        int counted() { return new CrashGuard(stamps).count(System.currentTimeMillis()); }
+        /** false: the gate refused this start */
+        boolean start() {
+            DanpungClimate.rail = ClimateAuthority.OFF;
+            DanpungClimate.attach(new android.content.Context() {
+                public File getFilesDir() { return dir; }
+            }, dir, null);
+            DanpungClimate.rail = null;
+            DanpungClimate.projectionWidthPx = 1920;
+            DanpungClimate.evaluate("attach", flag, flag);
+            return DanpungClimate.lanes != null;
+        }
+        /** The worker looks once a second. */
+        void run(long ms) {
+            for (long end = mono + ms; mono < end; ) {
+                mono = Math.min(end, mono + 1000);
+                DanpungClimate.guardTick();
+            }
+        }
+        void session(long ms) {
+            DanpungTheme.projectionSelected(1920);
+            DanpungClimate.started(1);
+            run(ms);
+            DanpungClimate.finalized(1, flag, flag);
+        }
+        /** The process is gone without a clean end. What it left in the file is all the next start sees. */
+        void crash(long ranMs) throws IOException {
+            DanpungClimate.detach();
+            String old = file();
+            StringBuilder aged = new StringBuilder();
+            for (String line : old.split("\n")) if (line.length() > 0) aged.append(Long.parseLong(line) - ranMs).append("\n");
+            Files.write(stamps.toPath(), aged.toString().getBytes(StandardCharsets.US_ASCII));
+        }
+        @Override public void close() {
+            DanpungClimate.detach();
+            DanpungTheme.reset();
+            CpLayoutDiag.reset();
+            VehicleState.clock = priorClock;
+            DanpungClimate.testLog = priorLog;
+            DanpungClimate.rail = null;
+            DanpungClimate.activeControl = DanpungClimate.activeBootId = null;
+            DanpungClimate.projectionWidthPx = 1920;
+            ignition("");
+            for (File f : dir.listFiles()) f.delete();
+            dir.delete();
+        }
+    }
+
+    /** The number of the first refused start, 0 when every start was admitted. Each entry is how long one start runs. */
+    private static int firstRefused(long sessionMs, long... periods) throws Exception {
+        try (Starts s = new Starts()) {
+            for (int i = 0; i < periods.length; i++) {
+                if (!s.start()) return i + 1;
+                long before = Math.min(1000, periods[i]);
+                s.run(before);
+                if (sessionMs > 0) s.session(Math.min(sessionMs, periods[i] - before));
+                s.run(periods[i] - before - (sessionMs > 0 ? Math.min(sessionMs, periods[i] - before) : 0));
+                s.crash(periods[i]);
+            }
+            return 0;
+        }
+    }
+
+    private static void startLoops() throws Exception {
+        for (long period : new long[] {5_000, 61_000, 120_000, 299_000})
+            for (long session : new long[] {0, 20_000})
+                check("restart every " + period / 1000 + " s, session " + session / 1000 + " s: the third start stays off",
+                        firstRefused(session, period, period, period, period) == 3);
+        check("restart every 5 minutes or slower never trips", firstRefused(0, 300_000, 300_000, 300_000, 300_000) == 0
+                && firstRefused(20_000, 660_000, 660_000, 660_000, 660_000) == 0);
+        check("a calm start inside a fast loop delays the refusal by one start",
+                firstRefused(0, 360_000, 5_000, 5_000, 5_000) == 4 && firstRefused(0, 5_000, 360_000, 5_000, 5_000) == 4
+                && firstRefused(20_000, 5_000, 5_000, 360_000) == 3);
+        check("a start that ran 8 calm minutes is not counted when the car is started again",
+                firstRefused(25_000, 504_000, 33_000, 60_000) == 0);
+    }
+
+    private static void startStampRules() throws Exception {
+        try (Starts s = new Starts()) {
+            check("first start", s.start() && s.counted() == 1);
+            s.run(299_999);
+            check("one stamp until five calm minutes are over", s.counted() == 1 && s.events.equals(Arrays.asList("cpcguard v=1 ev=1")));
+            s.run(1);
+            s.run(60_000);
+            check("the stamp leaves once", s.counted() == 0 && s.events.equals(Arrays.asList("cpcguard v=1 ev=1", "cpcguard v=1 ev=3 why=2")));
+        }
+        try (Starts s = new Starts()) {
+            check("an older start crashed", s.start());
+            s.crash(100_000);
+            check("this start", s.start() && s.counted() == 2);
+            String both = s.file();
+            s.run(300_000);
+            check("only this start's stamp leaves", s.counted() == 1 && both.startsWith(s.file()));
+            DanpungTheme.projectionSelected(1920);
+            check("a new receiver puts it back byte for byte", s.file().equals(both)
+                    && s.events.get(s.events.size() - 1).equals("cpcguard v=1 ev=4"));
+            s.crash(1_000);
+            check("a crash with a receiver counts", !s.start());
+        }
+        try (Starts s = new Starts()) {
+            check("start, phone after six minutes", s.start());
+            s.run(360_000);
+            check("out while nobody uses CarPlay", s.counted() == 0);
+            s.session(20_000);
+            check("the session put it back", s.counted() == 1);
+            s.run(70_000);
+            s.crash(450_000);
+            check("second start after 7.5 minutes counts the first", s.start() && s.counted() == 2);
+            s.crash(210_000);
+            check("third start after 11 minutes counts only the second", s.start() && s.counted() == 2);
+        }
+        try (Starts s = new Starts()) {
+            check("start before a long drive", s.start());
+            s.run(360_000);
+            DanpungClimate.started(1);
+            check("a session alone also puts it back", s.counted() == 1);
+            s.run(360_000);
+            check("a session with the ignition on keeps it", s.counted() == 1);
+            check("and sixty healthy seconds still remove it",
+                    DanpungClimate.completeHealthySession(DanpungClimate.healthyTicket, DanpungClimate.guard)
+                    && s.counted() == 0);
+            int seen = s.events.size();
+            DanpungClimate.finalized(1, s.flag, s.flag);
+            s.run(400_000);
+            s.session(20_000);
+            check("nothing is left to move after a healthy session", s.counted() == 0 && s.events.size() == seen);
+        }
+        try (Starts s = new Starts()) {
+            check("start, then the ignition goes off", s.start());
+            String stamp = s.file();
+            s.run(10_000);
+            Starts.ignition("1");
+            s.run(1_000);
+            check("the next look takes it out", s.counted() == 0 && s.events.get(1).equals("cpcguard v=1 ev=3 why=1"));
+            s.run(60_000);
+            Starts.ignition("0");
+            s.run(1_000);
+            check("ignition on again puts it back", s.file().equals(stamp) && s.events.get(2).equals("cpcguard v=1 ev=4"));
+        }
+        try (Starts s = new Starts()) {
+            Starts.ignition("1");
+            check("started with the ignition off", s.start());
+            s.run(10_000);
+            check("that is no end of this start", s.counted() == 1);
+            Starts.ignition("0");
+            s.run(1_000);
+            Starts.ignition("1");
+            s.run(1_000);
+            check("only an ignition that was on can go off", s.counted() == 0);
+        }
+        try (Starts s = new Starts()) {
+            check("start with a long session", s.start());
+            DanpungTheme.projectionSelected(1920);
+            DanpungClimate.started(1);
+            s.run(20_000);
+            Starts.ignition("1");
+            s.run(1_000);
+            check("out in the middle of the session", s.counted() == 0);
+            Starts.ignition("0");
+            s.run(1_000);
+            check("back in the same session", s.counted() == 1);
+            check("the healthy check still knows the file",
+                    DanpungClimate.completeHealthySession(DanpungClimate.healthyTicket, DanpungClimate.guard)
+                    && s.counted() == 0);
+        }
+        try (Starts s = new Starts()) {
+            check("start for the worker", s.start());
+            s.mono += 300_000;
+            DanpungTheme.Worker w = new DanpungTheme.Worker(new android.content.Context() {
+                public File getFilesDir() { return s.dir; }
+            }, s.dir, s.flag, s.flag);
+            w.start();
+            for (int i = 0; i < 100 && s.counted() != 0; i++) Thread.sleep(50);
+            w.close();
+            w.join(3000);
+            check("the theme worker looks by itself", s.counted() == 0);
+        }
+    }
+
+    /** Every doubt leaves the stamp in the file. */
+    private static void startStampDoubts() throws Exception {
+        try (Starts s = new Starts()) {
+            check("start for the lock", s.start());
+            s.run(299_000);
+            String stamp = s.file();
+            try (RandomAccessFile lock = new RandomAccessFile(new File(s.stamps.getPath() + ".lock"), "rw");
+                 java.nio.channels.FileLock held = lock.getChannel().lock()) {
+                s.run(5_000);
+                check("a held lock keeps it", held.isValid() && s.file().equals(stamp));
+            }
+            s.run(400_000);
+            check("and it is not tried again", s.file().equals(stamp) && s.events.size() == 1);
+        }
+        try (Starts s = new Starts()) {
+            check("start for a late return", s.start());
+            String stamp = s.file();
+            s.run(300_000);
+            try (RandomAccessFile lock = new RandomAccessFile(new File(s.stamps.getPath() + ".lock"), "rw");
+                 java.nio.channels.FileLock held = lock.getChannel().lock()) {
+                DanpungTheme.projectionSelected(1920);
+                DanpungClimate.started(1);
+                check("not back while the lock is held", held.isValid() && s.counted() == 0);
+            }
+            s.run(1_000);
+            check("back at the next look", s.file().equals(stamp));
+            check("and the healthy check follows it",
+                    DanpungClimate.completeHealthySession(DanpungClimate.healthyTicket, DanpungClimate.guard)
+                    && s.counted() == 0);
+        }
+        try (Starts s = new Starts()) {
+            check("start for a damaged file", s.start());
+            Files.write(s.stamps.toPath(), "bad-stamp\n".getBytes(StandardCharsets.US_ASCII));
+            s.run(400_000);
+            check("a damaged file is not touched", s.file().equals("bad-stamp\n") && s.events.size() == 1);
+        }
+        try (Starts s = new Starts()) {
+            check("start for the wall clock", s.start());
+            Field admitted = CrashGuard.class.getDeclaredField("admittedAt");
+            admitted.setAccessible(true);
+            admitted.setLong(DanpungClimate.guard, System.currentTimeMillis() + 3_600_000);
+            s.run(400_000);
+            check("a wall clock that went back keeps it", s.counted() == 1 && s.events.size() == 1);
+        }
+        try (Starts s = new Starts()) {
+            for (int i = 0; i < 2; i++) {
+                check("start " + i, s.start());
+                s.crash(5_000);
+            }
+            String two = s.file();
+            check("the third is refused", !s.start());
+            s.events.clear();
+            s.run(400_000);
+            DanpungTheme.projectionSelected(1920);
+            Starts.ignition("1");
+            s.run(5_000);
+            check("a refused start moves nothing", s.file().equals(two) && s.events.isEmpty());
+        }
+        try (Starts s = new Starts()) {
+            check("start before a new service", s.start());
+            s.run(300_000);
+            check("its stamp is out", s.counted() == 0);
+            DanpungClimate.detach();
+            check("the next service of the same process", s.start() && s.counted() == 1);
+            s.run(299_000);
+            check("counts from its own start", s.counted() == 1);
+            s.run(1_000);
+            check("and leaves after its own five minutes", s.counted() == 0);
         }
     }
 

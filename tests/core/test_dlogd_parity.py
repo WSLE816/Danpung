@@ -1578,7 +1578,7 @@ def owner_vectors():
         ("details unavailable", 43), ("cp explicit session ended unpublished; explicit lock released", 44),
         ("cp fallback waits for live attach", 45), ("cp fallback detaches ended attach", 46), ("cp key popup kept", 49),
         ("publish silent 1", 51), ("publish silent 23", 73), ("connect silent 1", 80), ("connect silent 6", 85))]
-    v += [V(o, "details silent 13"), V(o, "publish silent 24"), V(o, "connect silent 7"),
+    v += [V(o, "details silent 14"), V(o, "publish silent 25"), V(o, "connect silent 7"),
           V(o, "cp video command=3 submitted=1", "cpvideo v=1 cmd=3 ok=1"), V(o, "cp video command=5 submitted=1")]
     v += [V(o, msg, f"cpauto v=1 op={op} why={why}") for msg, op, why in (
         ("cp auto arm gen=5", 0, 1), ("cp recovery hold screen", 1, 1), ("cp auto enter fallback Z(0) gen=2", 1, 2),

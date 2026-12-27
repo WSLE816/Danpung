@@ -3,7 +3,7 @@
 //! DCC4 reply. Frozen presentation ranges never authorize a vehicle command.
 
 use super::{
-    catalog::{Layout, Limits, Pair::*, MAX_AC_SESSION},
+    catalog::{Layout, Limits, Pair::*, MAX_AC_SELECTED, MAX_AC_SESSION},
     state::{Sample, Words},
 };
 use d_climate_wire::dcc4::{self, temperature, word as w};
@@ -58,6 +58,34 @@ fn step_mask(caps: i32, wheel: i32) -> i32 {
     vent_two | (heat_known << 4) | (heat_two << 8) | (i32::from(wheel == 2) << 12)
 }
 
+/// Freeze the preference on this session's private layout only. A fixed
+/// steering heater or a missing, refused or untagged seed cannot switch it.
+pub(super) fn resolve_wheel(spec: &mut [i32], seed: Option<&Words>) -> Option<i32> {
+    let flags = spec.get_mut(3)?;
+    let words = seed?;
+    let bits = words[w::OPERABLE];
+    let mask = dcc4::SMART_MAX_AC | dcc4::SMART_VALID;
+    if *flags & d_climate_wire::aa_layout::SMART_WHEEL == 0
+        || words[w::STATUS] != 0
+        || bits < 0
+        || bits & mask != mask
+    {
+        return None;
+    }
+    *flags |= MAX_AC_SELECTED;
+    Some(*flags)
+}
+
+pub(super) fn panel_range(words: &Words) -> i32 {
+    let flags = words[w::OPERABLE];
+    let tag = temperature::tag(flags);
+    if flags < 0 || tag > temperature::PENDING || !(0..=2).contains(&words[w::STATUS]) {
+        temperature::PENDING
+    } else {
+        tag
+    }
+}
+
 /// [vent selection, frozen bounds, enabled at discovery, visible actuators].
 pub(super) fn configure(
     layout: &Layout,
@@ -80,13 +108,7 @@ pub(super) fn configure(
     if !(0..=2).contains(&words[w::STATUS]) {
         return None;
     }
-    let flags = words[w::OPERABLE];
-    let tag = temperature::tag(flags);
-    let profile = if flags < 0 || tag > temperature::PENDING {
-        temperature::PENDING
-    } else {
-        tag
-    };
+    let profile = panel_range(words);
     let caps = words[w::SEAT_CAPS].max(0);
     let vent = seat_mode(layout, words, caps, threshold_c);
     let steps = step_mask(caps, words[w::STEER_MAX]) | (profile << 13) | max_ac;

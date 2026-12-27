@@ -6,13 +6,18 @@ import re
 from pathlib import Path
 
 NATIVE = Path(__file__).resolve().parents[2] / "src/d-native"
+REPO = NATIVE.parents[1]
 SCHEMA = NATIVE / "schema/danpung_contract.toml"
-BUILD_VERSION = "1.0.3-r4"
 HEADER = NATIVE / "include/d_micro_abi_v2.h"
 RUST = NATIVE / "crates/d-kitkat-rt/src/abi_generated.rs"
 CONTRACT_RUST = NATIVE / "crates/d-common/src/contract_generated.rs"
-# 대응 소스 묶음(D_NATIVE_ROOTS)에 포함되는 입력만 읽는다.
-GEOMETRY = NATIVE.parents[1] / "third_party/diplay-derived/crates/dcp-geometry/src/lib.rs"
+CLIENT = REPO / "src/kr-cpclimate/java/kr/danpung/cpc/DCoreClimateClient.java"
+# 앱과 공조 서버가 HELLO에서 비교하는 값은 이 소스들의 지문이다. 서버 쪽 코드가 한 글자라도 다르면 서로 거절한다.
+# 파일을 골라 적지 않고 폴더 전체를 넣는다. 고친 뒤에는 이 파일을 실행해 두 생성물을 다시 쓴다.
+CLIMATE_SOURCES = ("src/d-native/schema/danpung_contract.toml", "src/d-native/crates/d-climate-wire/src",
+                   "src/d-native/crates/d-core/src/climate", "src/dp-climate-binder")
+# 대응 소스 묶음(outer_sources.d_native_map)에 포함되는 입력만 읽는다.
+GEOMETRY = REPO / "third_party/diplay-derived/crates/dcp-geometry/src/lib.rs"
 
 TYPES = {
     "u64": ("__UINT64_TYPE__", "u64"), "u32": ("__UINT32_TYPE__", "u32"),
@@ -188,6 +193,32 @@ def validate_d_modules(doc):
         raise ValueError("d_modules.toggleable 정규 순서 불일치")
 
 
+def climate_hash(root=REPO):
+    """공조 서버 쪽 소스 전체의 SHA-256 앞 16자리(BUILD_HASH). 제품 버전과 앱 쪽 소스는 들어가지 않는다."""
+    root, files = Path(root), {}
+    for source in CLIMATE_SOURCES:
+        path = root / source
+        for item in [path] if path.is_file() else path.rglob("*"):
+            name = item.relative_to(root).as_posix()
+            if item.is_file() and "__pycache__" not in name.split("/") and not name.endswith(".pyc"):
+                files[name] = item.read_bytes()
+        if not any(name == source or name.startswith(source + "/") for name in files):
+            raise ValueError(f"공조 소스가 없습니다: {source}")
+    digest = hashlib.sha256()
+    for name, data in sorted(files.items()):
+        digest.update(f"{name}\0{len(data)}\0".encode("utf-8") + data + b"\0")
+    return digest.hexdigest()[:16]
+
+
+def render_client(build_hash):
+    """Java 클라이언트에서 BUILD_HASH 한 줄의 값만 바꾼다."""
+    text, count = re.subn(r"(?m)^(    private static final long BUILD_HASH = 0x)[0-9a-f]{16}(L;)$",
+                          rf"\g<1>{build_hash}\g<2>", CLIENT.read_bytes().decode("utf-8"))
+    if count != 1:
+        raise ValueError(f"BUILD_HASH 줄이 하나가 아닙니다: {CLIENT.name}")
+    return text
+
+
 def render_contract(doc):
     """[settings]·[settings_txn]·[dcc4]·[climate_wire]·DCL1/DCB1·[carplay]·[d_modules]의 Rust 상수 모듈."""
     settings, txn, dcc4, wire, carplay, d_modules = (
@@ -245,9 +276,8 @@ def render_contract(doc):
     out += [f"        pub const {ident(op.lower())}: u8 = {rs_uint(v, 8)};" for op, v in dcc4["ops"].items()]
     if wire["byte_order"] != "little":
         raise ValueError("climate_wire byte_order")
-    build_hash = hashlib.sha256(BUILD_VERSION.encode("ascii") + SCHEMA.read_bytes()).hexdigest()[:16]
     out += ["    }", "}", "", "pub mod climate_wire {",
-            f"    pub const BUILD_HASH: u64 = 0x{build_hash};",
+            f"    pub const BUILD_HASH: u64 = 0x{climate_hash()};",
             f"    pub const VERSION: u32 = {rs_uint(wire['version'], 32)};",
             f"    pub const BYTE_ORDER: &str = {rs_str(wire['byte_order'])};",
             f"    pub const HEADER_BYTES: usize = {rs_uint(wire['header_bytes'], 16)};",
@@ -442,7 +472,7 @@ def render():
                  f"const _: [(); {align}] = [(); core::mem::align_of::<{name}>()];"]
     render_carplay_abi(abi, header, rust)
     return {HEADER: "\n".join(header + ["", "#endif", ""]), RUST: "\n".join(rust + [""]),
-            CONTRACT_RUST: render_contract(doc)}
+            CONTRACT_RUST: render_contract(doc), CLIENT: render_client(climate_hash())}
 
 
 def generate(check=True):
@@ -450,7 +480,7 @@ def generate(check=True):
         expected = content.encode("utf-8")
         if check:
             if not path.is_file() or path.read_bytes() != expected:
-                raise ValueError(f"생성물 불일치: {path.name}")
+                raise ValueError(f"생성물 불일치: {path.name}. python -B tools/d_native/contract.py로 다시 만드세요")
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(expected)

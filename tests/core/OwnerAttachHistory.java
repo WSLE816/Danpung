@@ -150,7 +150,7 @@ public final class OwnerAttachHistory {
         DanpungProjectionOwner.actions.disconnectPP(1,"","danpung-wired-cp",0);drain();
         check(cp.disconnects==1,"wired stop callback count");
     }
-    static void newProfile(String classes,String work)throws Exception {
+    static void newProfile(String classes,String work,final String wireless)throws Exception {
         reset(true);DanpungProjectionOwner.aaStatusOverride=6;
         DanpungProjectionOwner.actions.connectPP(1,A,IDA,1);
         Object old=DanpungProjectionOwner.queueToken();
@@ -175,7 +175,17 @@ public final class OwnerAttachHistory {
               "wrong profile/peer published");
         // Keep the whole sequence in one JVM. Isolate the real Theme classes from
         // the owner's Android-service fixture, as they are isolated in the host tests.
-        try(URLClassLoader backend=new URLClassLoader(new URL[]{new File(classes).toURI().toURL()},null)){
+        // DiPO and iAP2 run in different processes. HotSpot cannot register one
+        // absolute library path with two class loaders. Each needs its own copy.
+        check(kr.danpung.usbexisting.WirelessPolicy.available(),"DiPO wireless JNI");
+        try(URLClassLoader backend=new URLClassLoader(new URL[]{new File(classes).toURI().toURL()},null){
+            @Override protected String findLibrary(String name) {
+                return "DWireless".equals(name) ? wireless : super.findLibrary(name);
+            }
+        }){
+            Class<?> policy=Class.forName("kr.danpung.usbexisting.WirelessPolicy",true,backend);
+            check(policy.getClassLoader()==backend && Boolean.TRUE.equals(policy.getMethod("available").invoke(null)),
+                  "iAP2 wireless JNI");
             Class.forName("kr.danpung.cpc.AttachHistory",true,backend).getMethod("main",String[].class)
                 .invoke(null,(Object)new String[]{"start",work});
         }
@@ -186,7 +196,7 @@ public final class OwnerAttachHistory {
         else if(args[0].equals("handoff"))handoff();
         else if(args[0].equals("usb"))usb();
         else if(args[0].equals("cross-acl"))acl();
-        else if(args[0].equals("profile"))newProfile(args[1],args[2]);
+        else if(args[0].equals("profile"))newProfile(args[1],args[2],args[3]);
         else throw new AssertionError();
     }
 }

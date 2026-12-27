@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! AA 0x8006/0x8007의 독립 비교용 요약. DanpungNav의 입력 한도와 스텝 순서를 따른다.
-//! 문자열은 검증한 뒤 버린다. 위치와 경로를 합치거나 기존 발신자의 표시를 변경하지 않는다.
+//! AA 0x8006/0x8007 semantic reader. The independent shape counter keeps
+//! its own field budget. The observer emits no text or addresses, while
+//! the application receives a short-lived list of validated byte spans.
+mod detail;
+mod identity;
+pub(crate) use detail::native_navigation;
+use detail::Fields;
 
 const MAX_BYTES: usize = 16_384;
 const MAX_FIELDS: usize = 8192;
@@ -31,6 +36,7 @@ impl Summary {
         lanes: [0; 16],
     };
 
+    #[cfg(any(target_os = "android", test))]
     pub(crate) fn encode(&self, kind: i32) -> [u8; 96] {
         let header = [
             kind,
@@ -72,73 +78,138 @@ impl<'a> Wire<'a> {
     fn unsigned(self) -> Option<i32> {
         self.int().filter(|n| *n >= 0)
     }
-    fn time(self) -> Option<()> {
+    fn time(self) -> Option<i64> {
         let Self::Var(v) = self else {
             return None;
         };
-        (v as i64 >= -1).then_some(())
+        (v as i64 >= -1).then_some(v as i64)
     }
 }
 
-fn text_list(mut r: Reader<'_, '_>, max: usize) -> Option<()> {
-    let mut left = max;
+fn text_list(mut r: Reader<'_, '_>, slots: &mut [i32], fields: &Fields) -> Option<usize> {
+    let mut count = 0;
     while !r.buf.is_empty() {
         let (id, val) = r.next(0)?;
         if id == 1 {
-            left = left.checked_sub(1)?;
-            val.text()?;
+            *slots.get_mut(count)? = fields.span(val.text()?)?;
+            count = count.checked_add(1)?;
         }
     }
-    Some(())
+    Some(count)
 }
 
-fn destination(mut r: Reader<'_, '_>) -> Option<()> {
+// A STATE begins with its two indices. Tag 2 records one destination in
+// exactly six words. A present, empty charging message is still present.
+fn destination(mut r: Reader<'_, '_>, fields: &mut Fields) -> Option<()> {
+    let (mut address, mut present, mut ports, mut free, mut kw) = (-1, 0, -1, -1, -1);
     while !r.buf.is_empty() {
         let (id, val) = r.next(0b110)?;
         match id {
-            1 => {
-                val.text()?;
-            }
+            1 => address = fields.span(val.text()?)?,
             2 => {
+                present = 1;
                 let mut charging = r.message(val)?;
                 while !charging.buf.is_empty() {
                     let (n, v) = charging.next(0b1110)?;
-                    if n <= 3 {
-                        v.unsigned()?;
+                    match n {
+                        1 => ports = v.unsigned()?,
+                        2 => free = v.unsigned()?,
+                        3 => kw = v.unsigned()?,
+                        _ => {}
                     }
                 }
             }
             _ => {}
         }
     }
-    Some(())
+    fields.push(&[2, address, present, ports, free, kw])
 }
 
-fn maneuver(mut r: Reader<'_, '_>) -> Option<i32> {
-    let mut kind = 0;
+fn maneuver(mut r: Reader<'_, '_>) -> Option<[i32; 4]> {
+    let (mut seen, mut kind, mut exit, mut angle) = (1, 0, -1, -1);
     while !r.buf.is_empty() {
         let (id, val) = r.next(0b1110)?;
         match id {
             1 => kind = val.unsigned()?,
-            2 | 3 => {
-                val.int()?;
-            }
-            _ => {}
+            2 => exit = val.int()?,
+            3 => angle = val.int()?,
+            _ => continue,
         }
+        seen |= 1 << id;
     }
-    Some(kind)
+    Some([seen, kind, exit, angle])
 }
 
-fn direction(mut r: Reader<'_, '_>) -> Option<u32> {
-    let (mut shape, mut recommended) = (0, false);
+#[derive(Default)]
+struct LaneFacts {
+    // Parsed counts, preserving the difference between a missing and an
+    // explicit "not recommended" field. The wire counter remains independent.
+    recommended: i32,
+    unsupported: i32,
+    shapes: i32,
+    directions: i32,
+    hints: u32,
+    reason: i32,
+    current: u32,
+}
+
+impl LaneFacts {
+    fn record(&mut self, shape: i32, seen: i32, recommended: bool) -> i32 {
+        self.directions = self.directions.saturating_add(1);
+        self.shapes |= 1 << shape.min(10);
+        let arrow = d_common::lane_signal::aa_arrow(shape);
+        if arrow == 0 {
+            self.reason = self.reason.max(1);
+            if recommended {
+                self.unsupported = self.unsupported.saturating_add(1);
+            }
+            return 0;
+        }
+        let bit = 1 << arrow;
+        self.current |= bit;
+        if recommended {
+            self.recommended = self.recommended.saturating_add(1);
+            self.hints |= bit;
+        }
+        shape
+            | if recommended {
+                0x20
+            } else if seen & 4 != 0 {
+                0x10
+            } else {
+                0
+            }
+    }
+    fn words(&self) -> [i32; 6] {
+        let hint = if self.hints.is_power_of_two() {
+            self.hints.trailing_zeros() as i32
+        } else {
+            0
+        };
+        [
+            self.recommended,
+            self.unsupported,
+            self.shapes,
+            self.directions,
+            self.reason,
+            hint,
+        ]
+    }
+}
+
+fn direction(mut r: Reader<'_, '_>, fields: &mut Fields, facts: &mut LaneFacts) -> Option<u32> {
+    let (mut shape, mut recommended, mut seen) = (0, false, 0);
     while !r.buf.is_empty() {
         let (id, val) = r.next(0b110)?;
         match id {
             1 => shape = val.unsigned()?,
             2 => recommended = val.unsigned().filter(|v| *v <= 1)? == 1,
-            _ => {}
+            _ => continue,
         }
+        seen |= 1 << id;
     }
+    let token = facts.record(shape, seen, recommended);
+    fields.push(&[shape, seen | i32::from(recommended) | (token << 8)])?;
     if !(1..=9).contains(&shape) {
         return Some(0);
     }
@@ -150,48 +221,82 @@ fn direction(mut r: Reader<'_, '_>) -> Option<u32> {
     })
 }
 
-fn lane(mut r: Reader<'_, '_>) -> Option<Option<u32>> {
-    let mut bits = 0;
-    let mut count = 0usize;
+fn lane(mut r: Reader<'_, '_>, fields: &mut Fields, facts: &mut LaneFacts) -> Option<Option<u32>> {
+    facts.current = 0;
+    let at = fields.mark();
+    fields.push(&[0])?;
+    let (mut bits, mut count) = (0, 0i32);
     while !r.buf.is_empty() {
         let (id, val) = r.next(0)?;
         if id == 1 {
             let child = r.message(val)?;
             if count < 16 {
-                bits |= direction(child)?;
+                bits |= direction(child, fields, facts)?;
             }
             count = count.saturating_add(1);
         }
     }
+    if count == 0 {
+        facts.reason = facts.reason.max(3);
+    }
+    if facts.current.count_ones() > 3 {
+        facts.reason = facts.reason.max(2);
+    }
+    fields.fill(at, &[count])?;
     Some((count <= 16).then_some(bits))
 }
 
-fn step(mut r: Reader<'_, '_>, out: &mut Summary) -> Option<()> {
+// Tag 1 has eight fixed words. Non-empty lane groups have six summary words
+// and one count followed by pairs of direction words per lane. Roads come last.
+fn step(mut r: Reader<'_, '_>, out: &mut Summary, fields: &mut Fields) -> Option<()> {
+    let header = fields.mark();
+    fields.push(&[0; 8])?;
+    let first_lane = fields.mark();
+    let mut facts = LaneFacts::default();
     let mut count = 0i32;
     let mut lanes = [0u32; 16];
-    let mut kind = 0;
+    let mut turn = [0, 0, -1, -1];
+    let mut label = [-1];
+    let mut roads = [-1; 16];
+    let mut names = 0;
     while !r.buf.is_empty() {
         let (id, val) = r.next(0b1_0110)?;
         match id {
-            1 => kind = maneuver(r.message(val)?)?,
-            2 => text_list(r.message(val)?, 1)?,
+            1 => turn = maneuver(r.message(val)?)?,
+            2 => {
+                text_list(r.message(val)?, &mut label, fields)?;
+            }
             3 => {
-                // On overflow keep the maneuver, drop the entire lane group,
-                // and continue checking the outer wire of any remaining lanes.
+                // Exhausted lane or direction capacity drops every lane
+                // for this step. Remaining envelopes still need checking.
                 let child = r.message(val)?;
                 if let Some(slot) = lanes.get_mut(count as usize) {
-                    if let Some(bits) = lane(child)? {
+                    if count == 0 {
+                        fields.push(&[0; 6])?;
+                    }
+                    if let Some(bits) = lane(child, fields, &mut facts)? {
                         *slot = bits;
                         count = count.saturating_add(1);
                         continue;
                     }
                 }
+                fields.rewind(first_lane);
                 count = UNKNOWN;
             }
-            4 => text_list(r.message(val)?, 16)?,
+            4 => names = text_list(r.message(val)?, &mut roads, fields)?,
             _ => {}
         }
     }
+    let [seen, kind, exit, angle] = turn;
+    let [instruction] = label;
+    fields.fill(
+        header,
+        &[1, seen, kind, exit, angle, instruction, count, names as i32],
+    )?;
+    if count > 0 {
+        fields.fill(first_lane, &facts.words())?;
+    }
+    fields.push(roads.get(..names)?)?;
     if out.lane_index == UNKNOWN && count != 0 {
         out.lane_index = out.step_count;
         out.lane_count = count;
@@ -199,7 +304,6 @@ fn step(mut r: Reader<'_, '_>, out: &mut Summary) -> Option<()> {
             out.lanes = lanes;
         }
     }
-    // The first meaningful turn supersedes a straight-ahead fallback.
     if matches!(kind, 3..=29 | 32..=50)
         && (out.primary_index == UNKNOWN || (out.turn_type == 36 && kind != 36))
     {
@@ -210,14 +314,15 @@ fn step(mut r: Reader<'_, '_>, out: &mut Summary) -> Option<()> {
     Some(())
 }
 
-fn state(mut r: Reader<'_, '_>) -> Option<Summary> {
+fn state(mut r: Reader<'_, '_>, fields: &mut Fields) -> Option<Summary> {
     let mut out = Summary {
         step_count: 0,
         lane_count: 0,
         ..Summary::EMPTY
     };
-    let mut known = r.buf.is_empty(); // Empty STATE explicitly clears guidance.
+    let mut known = r.buf.is_empty();
     let mut dest_left = 16u8;
+    fields.push(&[0, 0])?;
     while !r.buf.is_empty() {
         let (id, val) = r.next(0)?;
         match id {
@@ -225,16 +330,17 @@ fn state(mut r: Reader<'_, '_>) -> Option<Summary> {
                 if out.step_count >= 64 {
                     return None;
                 }
-                step(r.message(val)?, &mut out)?;
+                step(r.message(val)?, &mut out, fields)?;
             }
             2 => {
                 dest_left = dest_left.checked_sub(1)?;
-                destination(r.message(val)?)?;
+                destination(r.message(val)?, fields)?;
             }
             _ => continue,
         }
         known = true;
     }
+    fields.fill(0, &[out.primary_index, out.lane_index])?;
     known.then_some(out)
 }
 
@@ -311,76 +417,113 @@ fn display_meters(b: &[u8], unit: i32) -> Option<i32> {
     Some(whole.wrapping_add((meters - f64::from(whole) >= 0.5) as i32))
 }
 
-fn distance(mut r: Reader<'_, '_>) -> Option<(i32, i32)> {
-    let (mut raw, mut display, mut unit) = (None, None, UNKNOWN);
+// Each POSITION record has eight words. The first describes the current
+// step; all later records belong to destinations. Preserve raw -1, missing
+// raw metres and rounded display metres separately.
+const NO_DISTANCE: [i32; 5] = [0, -1, -1, 0, -1];
+
+fn distance(mut r: Reader<'_, '_>, fields: &Fields) -> Option<[i32; 5]> {
+    let (mut raw, mut display, mut unit) = (None, None, None);
     while !r.buf.is_empty() {
         let (id, val) = r.next(0b1110)?;
         match id {
             1 => raw = Some(val.int().filter(|v| *v >= UNKNOWN)?),
             2 => display = Some(val.text()?),
-            3 => unit = val.unsigned()?,
+            3 => unit = Some(val.unsigned()?),
             _ => {}
         }
     }
-    // Explicit raw -1 means unknown even if a display string is present.
-    Some((
-        raw.or_else(|| display_meters(display?, unit))
-            .unwrap_or(UNKNOWN),
-        unit,
-    ))
+    let flags = 1 | (i32::from(raw.is_some()) << 1) | (i32::from(unit.is_some()) << 2);
+    let span = if let Some(text) = display {
+        fields.span(text)?
+    } else {
+        -1
+    };
+    let meters = raw
+        .or_else(|| display_meters(display?, unit?))
+        .unwrap_or(UNKNOWN);
+    Some([flags, raw.unwrap_or(-1), span, unit.unwrap_or(0), meters])
 }
 
-fn estimate(mut r: Reader<'_, '_>, current: bool, out: &mut Summary) -> Option<()> {
+fn estimate(
+    mut r: Reader<'_, '_>,
+    current: bool,
+    out: &mut Summary,
+    fields: &Fields,
+) -> Option<[i32; 8]> {
+    let mut dist = NO_DISTANCE;
+    let mut seconds = -1i64;
+    let mut arrival = -1;
     while !r.buf.is_empty() {
         let (id, val) = r.next(if current { 0b110 } else { 0b1110 })?;
         match (id, current) {
-            (1, _) => {
-                let pair = distance(r.message(val)?)?;
-                if current {
-                    (out.meters, out.unit) = pair;
-                }
-            }
-            (2, false) => {
-                val.text()?;
-            }
-            (2, true) | (3, false) => val.time()?,
+            (1, _) => dist = distance(r.message(val)?, fields)?,
+            (2, false) => arrival = fields.span(val.text()?)?,
+            (2, true) | (3, false) => seconds = val.time()?,
             _ => {}
         }
     }
-    Some(())
+    let [flags, raw, span, unit, meters] = dist;
+    if current {
+        out.meters = meters;
+        out.unit = if flags & 4 == 0 { UNKNOWN } else { unit };
+    }
+    Some([
+        flags,
+        raw,
+        span,
+        unit,
+        meters,
+        seconds as i32,
+        (seconds >> 32) as i32,
+        arrival,
+    ])
 }
 
-fn position(mut r: Reader<'_, '_>) -> Option<Summary> {
+fn position(mut r: Reader<'_, '_>, fields: &mut Fields) -> Option<Summary> {
     let mut out = Summary::EMPTY;
     let mut known = false;
     let mut dest_left = 16u8;
+    let mut name = [-1];
+    let mut here = [0, -1, -1, 0, -1, -1, -1, -1];
+    fields.push(&here)?;
     while !r.buf.is_empty() {
         let (id, val) = r.next(0b1010)?;
         match id {
-            1 => estimate(r.message(val)?, true, &mut out)?,
+            1 => here = estimate(r.message(val)?, true, &mut out, fields)?,
             2 => {
                 dest_left = dest_left.checked_sub(1)?;
-                estimate(r.message(val)?, false, &mut out)?;
+                let dst = estimate(r.message(val)?, false, &mut out, fields)?;
+                fields.push(&dst)?;
             }
-            3 => text_list(r.message(val)?, 1)?,
+            3 => {
+                text_list(r.message(val)?, &mut name, fields)?;
+            }
             _ => continue,
         }
         known = true;
     }
+    fields.fill(0, &here)?;
+    fields.fill(7, &name)?;
     known.then_some(out)
 }
 
-pub(crate) fn parse(kind: i32, body: &[u8]) -> Option<Summary> {
+fn decode(kind: i32, body: &[u8], fields: &mut Fields) -> Option<Summary> {
     if body.len() > MAX_BYTES {
         return None;
     }
     let mut budget = MAX_FIELDS;
     let r = Reader::new(body, &mut budget);
     match kind {
-        0x8006 => state(r),
-        0x8007 => position(r),
+        0x8006 => state(r, fields),
+        0x8007 => position(r, fields),
         _ => None,
     }
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn parse(kind: i32, body: &[u8]) -> Option<Summary> {
+    decode(kind, body, &mut Fields::summary())
 }
 
 #[cfg(test)]
@@ -515,6 +658,52 @@ mod tests {
         let s = parse(0x8006, &msg(1, &max)).unwrap();
         assert_eq!(s.lanes, [2 | (2 << 9); 16]);
         assert_eq!(s.lane_count, 16);
+    }
+
+    #[test]
+    fn detailed_state_keeps_field_presence_and_rolls_back_incomplete_lane_groups() {
+        let left = msg(1, &[8, 9]);
+        let arrow = msg(3, &msg(1, &[8, 8, 16, 1]));
+        let pair = msg(
+            1,
+            &[arrow.clone(), msg(3, &msg(1, &[8, 9, 16, 0])), left.clone()].concat(),
+        );
+        let words = detail::parse_words(0x8006, &pair).unwrap();
+        assert_eq!(
+            words.as_slice(),
+            &[0, 0, 1, 3, 9, -1, -1, -1, 2, 0, 1, 0, 768, 2, 0, 5, 1, 8, 0x2807, 1, 9, 0x1906,]
+        );
+        let state = msg(1, &[left, arrow.repeat(17)].concat());
+        assert_eq!(
+            detail::parse_words(0x8006, &state).unwrap().as_slice(),
+            &[0, 0, 1, 3, 9, -1, -1, -1, -1, 0]
+        );
+        let state = msg(
+            1,
+            &[msg(1, &[]), msg(3, &msg(1, &[])), msg(4, &msg(1, b""))].concat(),
+        );
+        let words = detail::parse_words(0x8006, &state).unwrap();
+        assert_eq!(
+            words.as_slice().last().copied(),
+            Some((state.len() as i32) << 16)
+        );
+        assert_eq!(words.as_slice()[3], 1);
+        assert_eq!(words.as_slice()[14], 1);
+    }
+
+    #[test]
+    fn current_distance_has_a_fixed_slot_even_after_estimates() {
+        let arrive = msg(2, &msg(1, &num(1, 813)));
+        let raw_unknown = msg(1, &[num(1, u64::MAX), msg(2, b"1.2"), num(3, 2)].concat());
+        let seconds = 0x1_8000_0000;
+        let packet = [arrive, msg(1, &[num(2, seconds), raw_unknown].concat())].concat();
+        let words = detail::parse_words(0x8007, &packet).unwrap();
+        let w = words.as_slice();
+        assert_eq!(w.len(), 16);
+        assert_eq!(w[0], 7);
+        assert_eq!(&w[3..8], &[2, -1, i32::MIN, 1, -1]);
+        assert_eq!(w[12], 813);
+        assert!(detail::parse_words(0x8007, &msg(1, &num(2, u64::MAX - 1))).is_none());
     }
 
     #[test]

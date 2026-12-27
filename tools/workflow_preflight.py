@@ -8,7 +8,8 @@
   4. commit_attribution   - 각 커밋의 작성자·커미터 이름과 이메일 형식 확인
   5. tier_scope_guard     - fast-test vs official-release 수정 경계·금지 자산 차단
   6. pins_consistency     - binary-pins / reference.sha256 / files.json / manager / settings 계약 일치
-  7. archive_contract     - 설치 ZIP 외부 3멤버 · outer_sources=0 · build_tier · payload_sha256 · BUILD 1행 검증
+  7. archive_contract     - Native 설치 ZIP의 외부 3멤버 · outer_sources=0 · build_tier · payload_sha256 · BUILD 1행 ·
+                            영수증 형식과 시험 영수증 · 옆에 둔 SafeMode ZIP의 지문 검증
   8. private_vault_hygiene- 비공개 볼트 .gitignore · 원격 0개 · 루트 위생 · 비밀 미노출 · SOP 존재 · MD LF/UTF-8
 """
 from __future__ import annotations
@@ -29,6 +30,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import package_format as fmt  # noqa: E402
+import run_tests  # noqa: E402
 from private_vault import find_private_vault  # noqa: E402
 
 ALL_CHECKS = (
@@ -442,10 +444,7 @@ def check_pins_consistency(
             return _result("pins_consistency", "FAIL", errors, tier=tier)
         if mgr.get("apk_sha256") != pins.get("dp-manager/DanpungManager.apk"):
             errors.append("toolchain/manager/release.json apk_sha256과 binary-pins.json 불일치")
-        if tier == "official-release" and mgr.get("versionName") != fmt.VERSION:
-            errors.append(
-                f"official-release versionName 불일치: release.json={mgr.get('versionName')!r} != {fmt.VERSION!r}"
-            )
+        errors.extend(fmt.version_problems(repo))
 
     preun = repo / "packaging/runtime/scripts/preun.sh"
     conf = repo / "packaging/runtime/files/settings-default.conf"
@@ -471,45 +470,57 @@ def check_pins_consistency(
             elif _sha256_file(p) != pins.get(pin_key):
                 errors.append(f"D-native 핀 불일치 ({pin_key})")
 
-    if tier == "official-release":
-        contract_py = repo / "tools/d_native/contract.py"
-        if contract_py.is_file():
-            m = re.search(r'^BUILD_VERSION\s*=\s*"([^"]+)"', contract_py.read_text(encoding="utf-8"), re.M)
-            if not m or m.group(1) != fmt.VERSION:
-                errors.append(
-                    f"official-release BUILD_VERSION 불일치: contract.py={m.group(1) if m else None!r} != {fmt.VERSION!r}"
-                )
-        for p_rel in (
-            "profiles/hyundai/neev/kor/260902/porter-pins.json",
-            "profiles/hyundai/neev/kor/261103/porter-pins.json",
-            "profiles/hyundai/neev/kor/261103/profile.json",
-            "profiles/hyundai/ax1/kor/261103/profile.json",
-            "profiles/hyundai/nx4/kor/261103/profile.json",
-            "profiles/kia/cvev/kor/261103/profile.json",
-            "profiles/hyundai/ceev/kor/261103/profile.json",
-        ):
-            pp = repo / p_rel
-            if pp.is_file():
-                doc = json.loads(pp.read_text(encoding="utf-8"))
-                if doc.get("package_version") != fmt.PACKAGE_VERSION:
-                    errors.append(
-                        f"official-release package_version 불일치 ({p_rel}): "
-                        f"{doc.get('package_version')!r} != {fmt.PACKAGE_VERSION!r}"
-                    )
-
     status = "FAIL" if errors else "PASS"
     return _result("pins_consistency", status, errors, tier=tier)
+
+
+def check_qualification_file(archive: Path, qualification: Path | None) -> list[str]:
+    """형식 2의 Native ZIP은 통과한 시험 영수증과 그 근거가 모두 ZIP 옆에 있어야 출고할 수 있다."""
+    path = Path(qualification) if qualification is not None else archive.with_name(fmt.QUALIFICATION_NAME)
+    if not path.is_file():
+        return [f"시험 영수증이 없습니다(--qualification): {path}"]
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+        fmt.check_qualification(report, archive.read_bytes())
+        near = {name: archive.with_name(name) for name in fmt.EVIDENCE}
+        fmt.check_evidence(report, {name: p.read_bytes() for name, p in near.items() if p.is_file()},
+                           run_tests.DEVICE_TOOL_SHA256)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return [f"시험 영수증 거절: {exc}"]
+    if report["build_tier"] == "official-release" and archive.name.endswith("_Verification.zip"):
+        return [f"시험을 통과한 정식판에 아직 후보 이름이 붙어 있습니다: {archive.name}"]
+    return []
+
+
+def check_receipt_format(archive: Path, receipt: dict, qualification: Path | None) -> list[str]:
+    """형식 2는 시험 영수증과 SafeMode ZIP을 옆에 두어야 한다. 형식 1은 이미 공개한 파일 하나만 받는다."""
+    safe = archive.with_name(fmt.SAFEMODE_NAME)
+    errors = []
+    if safe.is_file() and _sha256_file(safe) != receipt.get("safemode_sha256"):
+        errors.append(f"SafeMode ZIP이 빌드 영수증의 safemode_sha256과 다릅니다: {safe}")
+    if fmt.separate_tests(receipt):
+        if not safe.is_file():
+            errors.append(f"함께 배포할 SafeMode ZIP이 없습니다: {safe}")
+        return errors + check_qualification_file(archive, qualification)
+    if qualification is not None:
+        errors.append("이전 형식의 ZIP에는 시험 영수증을 사용하지 않습니다")
+    if _sha256_file(archive) != fmt.PUBLISHED_FORMAT_1:
+        errors.append("형식 2가 아닌 Native ZIP은 공개한 1.0.3-r4 설치본만 받습니다")
+    return errors
 
 
 def check_archive_contract(
     archive: Path | None,
     *,
+    qualification: Path | None = None,
     tier: str | None = None,
     require_archive: bool = False,
 ) -> dict:
     if tier is not None and tier not in fmt.BUILD_TIERS:
         return _result("archive_contract", "FAIL", [f"알 수 없는 빌드 티어: {tier!r}"])
     if archive is None:
+        if qualification is not None:
+            return _result("archive_contract", "FAIL", ["시험 영수증(--qualification)에는 설치 ZIP(--archive)이 필요합니다"])
         if require_archive:
             return _result("archive_contract", "FAIL", ["검사할 설치 ZIP(--archive)이 지정되지 않았습니다"])
         return _result("archive_contract", "SKIP", archive=None)
@@ -579,46 +590,15 @@ def check_archive_contract(
     if f"wave={fmt.WAVE}" not in line1_words:
         errors.append(f"BUILD 1행에 wave={fmt.WAVE} 누락")
 
-    universal_test = build_tier == "fast-test" and variant == "universal"
     try:
-        native = fmt.native_receipt(receipt)
-        if native != (fmt.DEX_NATIVE_TOOL in members):
+        if not fmt.native_receipt(receipt):
+            raise ValueError(f"Native 설치 ZIP이 아닙니다: package_variant={variant!r}")
+        if fmt.DEX_NATIVE_TOOL not in members:
             errors.append("Native 영수증과 ARM DEX 포터 구성 불일치")
-        if native:
-            fmt.validate_native_build(members.get("BUILD", b""), build_tier)
+        fmt.validate_native_build(members.get("BUILD", b""), build_tier)
+        errors.extend(check_receipt_format(apath, receipt, qualification))
     except ValueError as exc:
         errors.append(str(exc))
-        native = False
-    try:
-        full_fast = fmt.all_fast_test_receipt(receipt)
-    except ValueError as exc:
-        errors.append(str(exc))
-        full_fast = False
-    if not universal_test and ("universal_test" in receipt or "universal_test=1" in line1_words):
-        errors.append("Universal 시험 전용 표시가 다른 아카이브에 있습니다")
-    if build_tier == "fast-test":
-        if receipt.get("test_build") is not True or variant not in ("fast", "universal", "native"):
-            errors.append("fast-test 아카이브에는 test_build=True 및 Fast·Universal·Native 구분이 필요합니다")
-        if universal_test:
-            if (receipt.get("universal_test") is not True or "universal_test=1" not in line1_words
-                    or receipt.get("dex_engine") != "dex" or receipt.get("host_os") != "linux"
-                    or receipt.get("qemu_arm_verified") is not True
-                    or any(k in receipt for k in ("vehicles", "fast_delta_count", "neev040_fast_test",
-                                                  "neev_fast_test", "neev_ax1_fast_test"))):
-                errors.append("Universal 시험 표시·엔진·ARM 검증 또는 전체 차종 범위 불일치")
-        elif full_fast:
-            fields = [s for s in line1_words if s.partition("=")[0] in ("tier", "variant", "build_tier", "test_build")]
-            if sorted(fields) != ["tier=fast-test", "variant=fast"]:
-                errors.append("전체 Fast 시험본의 BUILD 표시 불일치")
-        elif not native and receipt.get("fast_delta_count") not in (7, 14, 28):
-            errors.append(f"fast-test fast_delta_count 범위 오류: {receipt.get('fast_delta_count')!r}")
-    elif build_tier == "official-release":
-        if variant not in ("fast", "universal", "native"):
-            errors.append("official-release 아카이브의 설치 방식이 올바르지 않습니다")
-        if receipt.get("test_build"):
-            errors.append("official-release 아카이브에 test_build=True가 설정되었습니다")
-        if variant == "fast" and receipt.get("fast_delta_count") != fmt.OFFICIAL_FAST_DELTA_COUNT:
-            errors.append(f"official-release Fast 델타 수 오류: {receipt.get('fast_delta_count')!r} != {fmt.OFFICIAL_FAST_DELTA_COUNT}")
 
     try:
         meta = fmt.validate_nemesis_meta(members["NEMESIS.data"], members)
@@ -753,6 +733,7 @@ def run_all(
     allow_untracked: bool = False,
     require_archive: bool = False,
     require_vault: bool = False,
+    qualification: Path | None = None,
 ) -> dict:
     selected = list(ALL_CHECKS) if not checks else list(checks)
     unknown = sorted(set(selected) - set(ALL_CHECKS))
@@ -775,7 +756,8 @@ def run_all(
             res = check_pins_consistency(repo, tier=tier, d_native_dir=d_native_dir)
         elif name == "archive_contract":
             res = check_archive_contract(
-                archive, tier=tier, require_archive=require_archive or (phase == "postflight" and archive is not None),
+                archive, qualification=qualification, tier=tier,
+                require_archive=require_archive or (phase == "postflight" and archive is not None),
             )
         elif name == "private_vault_hygiene":
             res = check_private_vault_hygiene(private_dir, require_vault=require_vault)
@@ -805,6 +787,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", type=Path, default=ROOT)
     parser.add_argument("--private-dir", type=Path, default=None)
     parser.add_argument("--archive", type=Path, default=None)
+    parser.add_argument("--qualification", type=Path, default=None,
+                        help="형식 2 Native ZIP의 시험 영수증 (기본값은 ZIP 옆의 qualification.json)")
     parser.add_argument("--d-native-dir", type=Path, default=None)
     parser.add_argument("--checks", default="all", help="all 또는 쉼표 구분 점검명: " + ",".join(ALL_CHECKS))
     parser.add_argument("--commit-range", default=None, help="작성자·커미터를 검사할 Git 범위 (예: main..HEAD, 빈 결과는 실패)")
@@ -824,6 +808,7 @@ def main(argv: list[str] | None = None) -> int:
             tier=args.tier,
             private_dir=args.private_dir,
             archive=args.archive,
+            qualification=args.qualification,
             d_native_dir=args.d_native_dir,
             checks=selected,
             commit_range=args.commit_range,

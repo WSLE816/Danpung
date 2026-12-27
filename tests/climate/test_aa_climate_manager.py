@@ -660,6 +660,13 @@ public final class ManagerR2Test {
         ClimateLayoutSpec.DisplayProfile ax1Surface = ClimateLayoutSpec.DisplayProfile.resolve(1200, 720, "ax1_kr");
         ClimateLayoutSpec.DisplayProfile ax1Wvga = ClimateLayoutSpec.DisplayProfile.resolve(800, 480, "ax1_kr");
         ClimateLayoutSpec.DisplayProfile panelNoModel = ClimateLayoutSpec.DisplayProfile.resolve(1280, 720, "");
+        check("Venue QX23 with the measured 8-inch profile matches compact AA, not the wide or unknown panel",
+                ax1Panel.equals(ClimateLayoutSpec.DisplayProfile.resolve(1280, 720, "qx23_kr"))
+                && ax1Panel.equals(ClimateLayoutSpec.DisplayProfile.resolve(720, 1280, " qx23_kr "))
+                && ClimateLayoutSpec.DisplayProfile.resolve(1920, 720, "qx23_kr").mode
+                    == ClimateLayoutSpec.DisplayProfile.MODE_WIDE_HERO
+                && ClimateLayoutSpec.DisplayProfile.resolve(1280, 800, "qx23_kr").mode
+                    == ClimateLayoutSpec.DisplayProfile.MODE_HOST_FALLBACK);
         check("DisplayProfile.resolve maps 800x480, 800x425 and ax1_kr (<=1280, its 1280x720 panel included) to MODE_COMPACT_HERO 1920x1080",
                 ax1Full.physicalW == 800 && ax1Full.physicalH == 480
                 && ax1Full.aaW == 1920 && ax1Full.aaH == 1080

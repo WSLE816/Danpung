@@ -79,10 +79,10 @@ public final class FreshBondReplay {
 """
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--android-jar", type=Path, help="실제 PhoneProjection 어댑터까지 컴파일할 Android API 18 android.jar")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     android = args.android_jar.resolve() if args.android_jar else None
     if android and not android.is_file():
         parser.error("지정한 android.jar 파일을 찾을 수 없습니다.")

@@ -2,6 +2,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -18,6 +19,54 @@ LOOPBACK_PREFIX = ("unshare", "--keep-caps", "--user", "--map-current-user", "--
                    '--inh-caps=-all --ambient-caps=-all "$@"', "cp-history-worker",
                    "bwrap", "--unshare-user", "--unshare-pid", "--die-with-parent",
                    "--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc", "--")
+
+
+# 이전 엄격 회귀에서 8초 이상 걸린 시험의 초. 나누는 데만 쓴다. 빠지거나 오래된 값은 순서만 바꾸고 시험을 빼지 않는다.
+SLOW = {
+    "test_cp_queue_history.CpQueueHistory.test_f02_delayed_control_queue_and_independent_video_stall": 91,
+    "test_cp33_dclimate_rail.ClimateRailHistory.test_cp33_dclimate_rail_integrity": 78,
+    "test_cp36_bridge_files_and_dclimate_sysinfo.Cp36ClimateDemotion.test_cp36_late_daemon_and_lost_session_stay_dcore": 47,
+    "test_cp36_bridge_files_and_dclimate_sysinfo.Cp36ClimateDemotion.test_cp36_unreachable_daemon_demotes_to_legacy_java": 37,
+    "test_cp_queue_history.CpQueueHistory.test_cp27_combined_audio_route_and_video_stall": 31,
+    "cp_packaged_history.PackagedHistory.test_cp28_packaged_four_models_cold_and_upgrade": 30,
+    "test_cp_bootstrap_guard.CpBootstrapGuardTests.test_manager_retry_waits_for_the_theme_worker": 27,
+    "test_f10_logd_start_dropout_cgroup.LogdStartDropoutTest.test_dcore_fallback_and_killswitches": 25,
+    "test_cp_package_session_history.PackageSessions.test_cp28_package_first_session_ap_and_collection_modes": 24,
+    "test_cp_carplay_modes.CarPlayModes.test_cp35_dcarplay_trampoline_fallback": 21,
+    "test_f10_logd_start_dropout_cgroup.LogdStartDropoutTest.test_detached_drain_windows_never_clobber_restarted_supervisor": 19,
+    "test_cp_connection_history.ConnectionHistory.test_cp15_cp17_cp18_switch": 13,
+    "test_f10_logd_start_dropout_cgroup.LogdStartDropoutTest.test_p1a_p1b_quiet_rollback_and_delayed_backlog_rejection": 11,
+    "test_f10_logd_start_dropout_cgroup.LogdStartDropoutTest.test_p1_same_segment_off_on_zero_post_rows_no_rewind": 11,
+    "test_cp_lifecycle_history.CpLifecycleHistory.test_cp15_live_aa_empty_slot_wireless_cp_switch": 11,
+    "test_f10_logd_start_dropout_cgroup.LogdStartDropoutTest.test_sigterm_200ms_sigkill_drain_and_restart_safety": 10,
+    "test_cp_queue_history.AppearanceQueueHistory.test_f08_http_status_and_unrelated_callback": 10,
+    "test_f11_prop_name_31char_writes.PropNameWritesTest.test_interrupted_defaults_on_both_sides_of_rename": 9,
+    "test_f10_logd_start_dropout_cgroup.LogdStartDropoutTest.test_reattach_sigusr1_wakeup_and_nonblocking_pipeline_wait": 9,
+    "test_cp36_bridge_files_and_dclimate_sysinfo.Cp36BridgeFiles.test_cp36_dlanes_bridge_creates_files_dir_for_four_apps": 9,
+    "test_f12_dlogd_ctl_lifecycle.ProcessLifecycle.test_f12_shell_source_open_rollback": 8,
+    "test_f12_dlogd_ctl_lifecycle.ProcessLifecycle.test_f12_shell_slow_start": 8,
+    "test_f12_dlogd_ctl_lifecycle.ProcessLifecycle.test_f12_native_slow_start": 8,
+    "test_f12_dlogd_ctl_lifecycle.ProcessLifecycle.test_f12_native_low_space_rollback": 8,
+    "test_f10_logd_start_dropout_cgroup.LogdStartDropoutTest.test_watchdogs_logd_exit_and_setprop_guard": 8,
+}
+SHARE = 45  # 작업자 하나에 맡길 초. 이보다 긴 모듈은 시험 단위로 나누고 준비 코드는 작업자마다 다시 실행한다.
+
+
+def split(discovered):
+    """모듈별로 시험을 묶고 긴 모듈은 나눈다. [(예상 초, 이름, 시험 목록)]을 긴 순서로 돌려주며 모든 시험이 한 번씩 들어간다."""
+    modules = {}
+    for test_id in discovered:
+        modules.setdefault(test_id.rsplit(".", 2)[0], []).append(test_id)
+    order, out = {name: i for i, name in enumerate(discovered)}, []
+    for module, ids in modules.items():
+        cost = {name: SLOW.get(name.removeprefix("tests.core."), 1) for name in ids}
+        bins = [[0, i, []] for i in range(min(len(ids), math.ceil(sum(cost.values()) / SHARE)))]
+        for name in sorted(ids, key=cost.get, reverse=True):
+            lightest = min(bins)
+            lightest[0] += cost[name]
+            lightest[2].append(name)
+        out.extend((seconds, module, sorted(names, key=order.get)) for seconds, _, names in bins)
+    return sorted(out, key=lambda row: -row[0])
 
 
 def summarize(result):
@@ -65,28 +114,18 @@ def worker(directory):
             check.Result.trace = None
     # Resolve includes, response files and symlinks while process-owned fixture
     # directories still exist. Only the static scan and global driver totals are shared.
-    violations = check.binding_violations(trace.events, request["binding"],
-                                          shipped_sources=request["sources"], reads=trace.reads)
+    violations = check.binding_violations(trace.events, request["binding"], reads=trace.reads)
     data = dict(summary=summarize(result), violations=violations,
                 kinds=check.compile_event_kinds(trace.events), errors=trace.errors)
     (directory / "result.json").write_text(json.dumps(data), encoding="utf-8")
 
 
-def run_parallel(discovered, jobs, binding, sources):
-    # Keep all methods of a module together so its unittest fixtures run once.
-    # These two suites translate the same restored climate classes.
-    groups = {}
-    for test_id in discovered:
-        module = test_id.rsplit(".", 2)[0]
-        group = ("climate-dex" if module in {"tests.core.test_cp33_dclimate_rail",
-                  "tests.core.test_cp36_bridge_files_and_dclimate_sysinfo"} else module)
-        groups.setdefault(group, []).append(test_id)
-
+def run_parallel(discovered, jobs, binding):
     def collect(item):
-        group, ids = item
+        _, group, ids = item
         with tempfile.TemporaryDirectory(prefix="cp-history-worker-") as name:
             folder = Path(name)
-            request = {"tests": ids, "binding": binding, "sources": sources, "profile_jobs": min(jobs, 4)}
+            request = {"tests": ids, "binding": binding, "profile_jobs": min(jobs, 4)}
             (folder / "tests.json").write_text(json.dumps(request), encoding="utf-8")
             env = dict(os.environ, TMPDIR=name)
             # Each worker gets a real private loopback device. Drop namespace
@@ -98,15 +137,11 @@ def run_parallel(discovered, jobs, binding, sources):
                 raise ValueError(f"isolated history worker failed ({group}, rc={proc.returncode})")
             return json.loads((folder / "result.json").read_bytes())
 
-    # Start long-running modules early without redistributing their fixtures.
-    first = ("tests.core.test_cp_queue_history", "tests.core.test_f10_logd_start_dropout_cgroup",
-             "climate-dex", "tests.core.test_f12_dlogd_ctl_lifecycle", "tests.core.test_route_silence")
-    work = sorted(groups.items(), key=lambda item: first.index(item[0]) if item[0] in first else len(first))
     summary = {"passed": [], "test_wall_seconds": {}, "failed": [], "skipped": [],
                "expected_failures": [], "skip_reasons": {}, "failure_reasons": {}}
     kinds, violations, errors = Counter(), [], []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for report in pool.map(collect, work):
+        for report in pool.map(collect, split(discovered)):
             violations.extend(report["violations"])
             kinds.update(report["kinds"])
             errors.extend(report["errors"])

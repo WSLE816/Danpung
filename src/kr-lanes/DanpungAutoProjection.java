@@ -25,6 +25,10 @@ public final class DanpungAutoProjection {
     private static final int STAGE_RETURN = 4;
     private static final int STAGE_RETURN_LAST = 5;
     private static final int STAGE_CHECK_FRONT = 6;
+    // aaplay results. Records only, nothing reads them back. 0 means the play call or the attempt itself failed.
+    // VETOED is a live session without permission: a new or stopped ignition cycle, or a handover to CarPlay.
+    private static final int SENT = 1, ALREADY = 2, OFF = 3, NOT_RESUMED = 4, SWITCHED = 5, VETOED = 6,
+            BLOCKED_RETRY = 7, BLOCKED = 8, REFUSED_RETRY = 9, REFUSED = 10;
     // Fifteen minutes away, plus up to a minute for the wireless handshake.
     private static final long RETURN_WINDOW_MS = 960000L;
 
@@ -49,7 +53,8 @@ public final class DanpungAutoProjection {
         int requestAudioFocus(Object service);
         boolean hasAudioFocus(Object service);
         void setPhoneFocusState(Object service, int state, boolean unsolicited);
-        void onStartMusicPlay(Object service);
+        /** false when the vehicle call threw or does not exist. Only the aaplay record uses it. */
+        boolean onStartMusicPlay(Object service);
         int audioStartMode(Object audioSink);
         boolean laneLogOn();
         void noteAudio(String line);
@@ -237,14 +242,15 @@ public final class DanpungAutoProjection {
             }
         }
 
+        // -1 is a call that failed. The policy treats it like any other refusal.
         public int requestAudioFocus(Object service) {
             try {
                 Object afm = field(service, "mAudioFocusManager");
-                if (afm == null) return 0;
+                if (afm == null) return -1;
                 Object r = afm.getClass().getMethod("requestAudioFocus").invoke(afm);
-                return (r instanceof Integer) ? ((Integer) r).intValue() : 0;
+                return (r instanceof Integer) ? ((Integer) r).intValue() : -1;
             } catch (Throwable ignored) {
-                return 0;
+                return -1;
             }
         }
 
@@ -267,11 +273,13 @@ public final class DanpungAutoProjection {
             }
         }
 
-        public void onStartMusicPlay(Object service) {
-            if (service == null) return;
+        public boolean onStartMusicPlay(Object service) {
+            if (service == null) return false;
             try {
                 service.getClass().getMethod("onStartMusicPlay").invoke(service);
+                return true;
             } catch (Throwable ignored) {
+                return false;
             }
         }
 
@@ -309,6 +317,10 @@ public final class DanpungAutoProjection {
         final int delay;
         final long due;
         Task wakeup;
+        // For the aaplay record. step is the last vehicle call made: 1 cancel, 2 request, 3 phone focus, 4 play.
+        final long since = connectedAt;
+        final int link = (sessionFacts & WIRELESS) != 0 ? 1 : (sessionFacts & WIRED) != 0 ? 2 : 0;
+        int result, step, guard = -1, focus = -1, held = -1, playing = -1;
 
         Task(int stage, Object service, long gen, int delay) {
             this.stage = stage;
@@ -343,7 +355,8 @@ public final class DanpungAutoProjection {
                     }
                 }
                 if (other != null) rt.removeCallbacks(other);
-                execute(rt, this);
+                try { execute(rt, this); }
+                finally { if (stage == STAGE_PLAY || stage == STAGE_PLAY_RETRY) notePlay(rt, this); }
             } catch (Throwable ignored) { }
         }
     }
@@ -355,7 +368,7 @@ public final class DanpungAutoProjection {
     private static int audioSeq;
     private static int sessionFacts;
     private static int sessionPower;
-    private static long wirelessPeer, leftAt;
+    private static long wirelessPeer, leftAt, connectedAt;
     // Ephemeral, one handoff only. Never store a phone identifier or a media
     // title outside this process. Screen return and audio remain independent.
     private static boolean departedPlaying, resumePlaying;
@@ -465,6 +478,32 @@ public final class DanpungAutoProjection {
     private static synchronized boolean autoAllowed(Object service, long gen) {
         if (!live(service, gen)) return false;
         return (sessionFacts & WIRELESS) == 0 || WirelessPolicy.permitsAuto(2, sessionPower);
+    }
+
+    /** autoAllowed() for a play attempt. It also keeps why the attempt ended. */
+    private static boolean allowed(Task task) {
+        boolean ok = autoAllowed(task.service, task.gen);
+        if (!ok) task.result = live(task.service, task.gen) ? VETOED : SWITCHED;
+        return ok;
+    }
+
+    // One numeric row for each way a play attempt ends, at most two in a connection. Never changes the attempt.
+    private static void notePlay(Runtime rt, Task task) {
+        try {
+            if (!rt.laneLogOn()) return;
+            long ms = SystemClock.uptimeMillis() - task.since;
+            rt.noteAudio("aaplay v=1 gen=" + (task.gen & 0xffffffL) + " try=" + (task.stage == STAGE_PLAY ? 1 : 2)
+                    + " res=" + task.result + " step=" + task.step
+                    + " ms=" + (ms < 0L ? 0L : ms > 999999L ? 999999L : ms) + " wl=" + task.link
+                    + " guard=" + task.guard + " focus=" + task.focus + " held=" + task.held + " play=" + task.playing);
+        } catch (Throwable ignored) { }
+    }
+
+    private static void noteSwitched(Runtime rt, Task play, Task earlier) {
+        Task task = play != null ? play : earlier;
+        if (task == null) return;
+        task.result = SWITCHED;
+        notePlay(rt, task);
     }
 
     // Locked. A Handler may still dispatch a removed message it already dequeued.
@@ -589,7 +628,7 @@ public final class DanpungAutoProjection {
             Runtime rt;
             long gen;
             long previous = 0L;
-            Task a, b, c;
+            Task a, b, c, off = null;
             int action;
             synchronized (DanpungAutoProjection.class) {
                 int relation = owner(service);
@@ -608,6 +647,7 @@ public final class DanpungAutoProjection {
                                 && sessionPower == cycle) previous = wirelessPeer;
                     }
                     sessionPower = cycle;
+                    connectedAt = SystemClock.uptimeMillis();
                     resumePlaying = previous != 0L && departedPlaying;
                     departedPlaying = false;
                     wirelessPeer = leftAt = 0L;
@@ -627,6 +667,7 @@ public final class DanpungAutoProjection {
                 enterTask = playTask = earlierTask = null;
             }
             cancelAll(rt, a, b, c);
+            noteSwitched(rt, b, c);
             if (action != 2) return;
             // OEM calls may re-enter with a video or terminal event before the mode is known.
             int mode = transport(service);
@@ -647,6 +688,11 @@ public final class DanpungAutoProjection {
                 a = enterTask = enter > 0 && (stage != STAGE_RETURN || !dismissed)
                         ? new Task(stage, service, gen, enter) : null;
                 b = playTask = play > 0 ? new Task(STAGE_PLAY, service, gen, play) : null;
+                if (play == 0) off = new Task(STAGE_PLAY, service, gen, 0);
+            }
+            if (off != null) {
+                off.result = OFF;
+                notePlay(rt, off);
             }
             post(rt, a);
             post(rt, b);
@@ -727,6 +773,7 @@ public final class DanpungAutoProjection {
                 enterTask = playTask = earlierTask = null;
             }
             cancelAll(rt, a, b, c);
+            noteSwitched(rt, b, c);
         } catch (Throwable ignored) { }
     }
 
@@ -761,6 +808,10 @@ public final class DanpungAutoProjection {
         if (!screen) observe(s, task.gen, PLAYING, activeNow ? PLAYING : 0);
         int stage = task.stage == STAGE_RETURN_LAST ? STAGE_RETURN : task.stage;
         int setting = enabled(rt, screen ? PROP_AUTOENTER : PROP_AUTOPLAY);
+        int ended = activeNow ? ALREADY : setting == 0 ? OFF : 0;
+        task.guard = facts;
+        task.playing = activeNow ? 1 : 0;
+        task.result = ended != 0 ? ended : NOT_RESUMED;
         if (!screen && resumeOnly(rt)) {
             // Unknown, wired, replacement, lost peer or a user leaving the
             // screen cannot inherit the old play command. No focus request.
@@ -770,7 +821,9 @@ public final class DanpungAutoProjection {
             if (!sameReturn(task) || !aaAudioSource(s)) return 0;
         }
         if (screen) WirelessPolicy.trace(11, task.gen, 128 | facts | (activeNow ? 256 : 0) | (setting == 1 ? 512 : 0));
-        return WirelessPolicy.decide(12, stage, facts, activeNow ? 1 : 0, setting, 0L, 0L);
+        int action = WirelessPolicy.decide(12, stage, facts, activeNow ? 1 : 0, setting, 0L, 0L);
+        task.result = ended != 0 || action == 1 ? ended : action > 1 ? BLOCKED_RETRY : BLOCKED;
+        return action;
     }
 
     private static boolean sameReturn(Task task) {
@@ -793,16 +846,19 @@ public final class DanpungAutoProjection {
     // A guard query can itself dispatch a session change. Recheck both sides
     // of the call without holding the service monitor across an OEM request.
     private static boolean playAllowed(Runtime rt, Task task) {
-        return autoAllowed(task.service, task.gen) && readiness(rt, task) == 1
-                && autoAllowed(task.service, task.gen);
+        if (!allowed(task)) return false;
+        boolean ready = readiness(rt, task) == 1;
+        // No second attempt is posted from here.
+        if (task.result == BLOCKED_RETRY) task.result = BLOCKED;
+        return ready && allowed(task);
     }
 
     private static void execute(Runtime rt, Task task) {
         Object service = task.service;
         long gen = task.gen;
-        if (!autoAllowed(service, gen)) return;
+        if (!allowed(task)) return;
         int action = readiness(rt, task);
-        if (!autoAllowed(service, gen)) return;
+        if (!allowed(task)) return;
         if (task.stage >= STAGE_RETURN) {
             if (action <= 0 || !sameReturn(task)) return;
             if (action == 1) {
@@ -824,27 +880,42 @@ public final class DanpungAutoProjection {
         }
         if (action == 1) {
             rt.cancelTryGetAudioFocus(service);
+            task.step = 1;
             if (!playAllowed(rt, task)) return;
             int focus = rt.requestAudioFocus(service);
-            if (!live(service, gen)) return;
+            task.step = 2;
+            task.focus = focus < 0 ? -1 : focus > 9 ? 9 : focus;
+            if (!live(service, gen)) {
+                task.result = SWITCHED;
+                return;
+            }
             boolean held = rt.hasAudioFocus(service), playing = rt.isMediaPlaying(service);
+            task.held = held ? 1 : 0;
+            task.playing = playing ? 1 : 0;
             observe(service, gen, FOCUS | PLAYING, (held || focus == 1 ? FOCUS : 0) | (playing ? PLAYING : 0));
             action = WirelessPolicy.decide(14, task.stage, focus, held ? 1 : 0, playing ? 1 : 0, 0L, 0L);
             if (action == 1) {
                 int gain = rt.audioFocusStateGain();
                 if (!playAllowed(rt, task)) return;
                 rt.setPhoneFocusState(service, gain, true);
+                task.step = 3;
                 if (playAllowed(rt, task)) {
-                    rt.onStartMusicPlay(service);
+                    boolean sent = rt.onStartMusicPlay(service);
+                    task.step = 4;
+                    task.result = sent ? SENT : 0;
                     observe(service, gen, REQUESTED, REQUESTED);
                 }
                 return;
             }
+            task.result = playing ? ALREADY : action > 1 ? REFUSED_RETRY : REFUSED;
         }
         if (action > 1) {
             Task retry;
             synchronized (DanpungAutoProjection.class) {
-                if (!live(service, gen)) return;
+                if (!live(service, gen)) {
+                    task.result = SWITCHED;
+                    return;
+                }
                 retry = playTask = new Task(STAGE_PLAY_RETRY, service, gen, action);
             }
             post(rt, retry);

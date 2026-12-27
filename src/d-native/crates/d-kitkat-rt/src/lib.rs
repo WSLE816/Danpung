@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![no_std]
-#![cfg_attr(not(test), deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(
+    not(test),
+    deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)
+)]
 
 #[cfg(test)]
 extern crate std;
@@ -10,10 +13,12 @@ pub mod abi_generated;
 #[cfg(any(target_os = "android", test))]
 pub mod binding;
 pub mod containers;
+pub mod digits;
 #[cfg(feature = "guest-check")]
 pub mod guest;
 pub mod jni;
 pub mod sync;
+pub mod words;
 
 pub use containers::{AllocErr, FallibleBox, FallibleVec, FixedVec};
 pub use sync::{DiagRing, MultiChannelRing, MultiReader, SeqLock, SeqValue, SpscRing};

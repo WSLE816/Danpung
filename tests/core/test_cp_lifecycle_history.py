@@ -12,88 +12,16 @@ import sys
 import tempfile
 import unittest
 
-from tests.core.candidate_artifacts import native_outputs, restore_delta, verified_image
-from tools.package_format import read_fast_delta
+from tests.core.candidate_artifacts import native_outputs, verified_image
 from tests.core.carplay_host_fixture import compile_host
-from tools.private_vault import find_private_vault
 
 import zipfile
 
 from . import test_dipo_owner as owner
-from tools.build import jdk
+from tools.build import javac, jdk
 
 HERE = Path(__file__).resolve().parent
 ROOT = owner.ROOT
-
-
-def _c_compiler():
-    cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
-    if cc:
-        return [cc]
-    zig = Path.home() / ".cache/danpung/zig/zig-x86_64-linux-0.17.1/zig"
-    if zig.is_file():
-        return [str(zig), "cc"]
-    return []
-
-
-def exec_outputs(archive, inner, app, *, require_supplied=False):
-    """Replay each exec variant against its own restored DEX inputs."""
-    names = set(inner.namelist())
-    if "bin/lp-dex-porter" in names:
-        yield from native_outputs(archive, inner, app)
-        return
-    patches = sorted(n for n in names if n.startswith(f"patches/{app}.") and n.endswith(".lpd"))
-    if not patches:
-        raise AssertionError(f"Candidate archive lacks {app} LPD or Native DEX")
-    count = 0
-    for name in patches:
-        delta = read_fast_delta(inner, name)
-        stock = _find_matching_stock_odex(app, delta[8:24])
-        if stock is not None:
-            yield name, restore_delta(stock, delta)
-            count += 1
-    if not count:
-        message = f"INCOMPLETE Fast ZIP {app}.lpd 복원용 순정 {app}.odex 필요"
-        if require_supplied or os.environ.get("DANPUNG_CP_REQUIRE_ALL_STOCK") == "1":
-            raise AssertionError(message)
-        raise unittest.SkipTest(message)
-
-
-def v039_delta(names, app):
-    """V039 OEM 메서드에 걸린 훅을 그 펌웨어용 팩에서 읽는다."""
-    modern = f"files/porter-v039/delta/{app}.delta"
-    return modern if modern in names else f"files/porter/delta/{app}.delta"
-
-
-def _stock_odex_paths(app_name):
-    name = f"{app_name}.odex"
-    stock_env = os.getenv("DANPUNG_STOCK_DIR")
-    if stock_env:
-        yield Path(stock_env) / "app" / name
-    if stock40 := os.getenv("DANPUNG_NEEV040_STOCK_DIR"):
-        yield Path(stock40) / "app" / name
-    if stock_env:
-        yield Path(stock_env).parent.parent / "261103/system/app" / name
-    vault = find_private_vault(test=True)
-    if vault is not None:
-        yield vault / "stock/kia/cvev/kor/261103/system/app" / name
-        private_stock = vault / "stock/hyundai"
-        for model in ("neev", "ax1", "nx4"):
-            yield private_stock / model / "kor/261103/system/app" / name
-        for model in ("neev", "ax1", "nx4", "ceev"):
-            yield private_stock / model / "kor/260902/system/app" / name
-            yield private_stock / model / "kor/260902/app" / name
-
-
-def _find_matching_stock_odex(app_name, expected_md5):
-    for p in _stock_odex_paths(app_name):
-        if p.is_file():
-            raw = p.read_bytes()
-            if hashlib.md5(raw).digest() == expected_md5:
-                return raw
-    if os.getenv("DANPUNG_CP_REQUIRE_ALL_STOCK") == "1":
-        raise AssertionError(f"{app_name}: 후보 LPD1이 지정한 순정 ODEX 누락 {expected_md5.hex()}")
-    return None
 
 
 def _delta_method_block(delta_text, class_desc, method_sig):
@@ -500,11 +428,8 @@ class CpLifecycleHistory(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body, encoding="utf-8")
             paths.append(path)
-        subprocess.run([jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", "-d", cls.out, *paths],
+        javac(["-encoding", "UTF-8", "-Xlint:none", "-d", cls.out, *paths],
                        check=True, timeout=90)
-        cls.cc = _c_compiler()
-        if not cls.cc:
-            raise unittest.SkipTest("INCOMPLETE C 컴파일러 없음")
 
     def java(self, *args):
         return subprocess.check_output([jdk("java"), "-cp", self.out, "com.ev6.cpwl.CpLifecycleHistory",
@@ -565,30 +490,9 @@ class CpLifecycleHistory(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    block = _delta_method_block(
-                        delta_text,
-                        "Lcom/daudio/app/dipo/telechips/CarPlayService;",
-                        "onNotifyDecodeFailure(I)V",
-                    )
-                    self.assertIsNotNone(block, "Missing CarPlayService.onNotifyDecodeFailure(I)V in HKMC_DiPO.delta")
-                    self.assertIn(
-                        "invoke-static {p0, p1}, Lcom/ev6/cpwl/DanpungProjectionOwner;->screenDecodeFailure("
-                        "Lcom/daudio/app/dipo/telechips/CarPlayService;I)V",
-                        block,
-                        "Candidate HKMC_DiPO.delta must pass {p0, p1} to 2-arg screenDecodeFailure",
-                    )
-                    self.assertNotIn(
-                        "screenDecodeFailure(Lcom/daudio/app/dipo/telechips/CarPlayService;)V",
-                        block,
-                    )
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        _verify_decode_failure_hook_in_dex(self, dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    _verify_decode_failure_hook_in_dex(self, dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -623,36 +527,9 @@ class CpLifecycleHistory(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    sc_cls = _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner$ScreenChannel;")
-                    ac_cls = _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner$AutoCarPlay;")
-                    self.assertIsNotNone(sc_cls, "Missing ScreenChannel in HKMC_DiPO.delta")
-                    self.assertIsNotNone(ac_cls, "Missing AutoCarPlay in HKMC_DiPO.delta")
-                    read_m = _smali_method_block(sc_cls, "read()Lcom/ev6/cpwl/DanpungProjectionOwner$ScreenSample;")
-                    act_m = _smali_method_block(ac_cls, "onActivated(Ljava/lang/Object;I)V")
-                    run_m = _smali_method_block(ac_cls, "runEnter(Ljava/lang/Object;J)V")
-                    retry_m = _smali_method_block(ac_cls, "runFirstFrameRetry(Ljava/lang/Object;J)V")
-                    self.assertIsNotNone(read_m)
-                    self.assertIsNotNone(act_m)
-                    self.assertIsNotNone(run_m)
-                    self.assertIsNotNone(retry_m)
-                    self.assertIn("Ljava/lang/Thread;->yield()V", read_m)
-                    self.assertIn("0x24", act_m)
-                    self.assertGreaterEqual(
-                        run_m.count("Lcom/ev6/cpwl/DanpungProjectionOwner$AutoCarPlay;->firstFrameChecks:I"),
-                        4,
-                    )
-                    self.assertGreaterEqual(
-                        retry_m.count("Lcom/ev6/cpwl/DanpungProjectionOwner$AutoCarPlay;->firstFrameChecks:I"),
-                        4,
-                    )
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        _verify_cold_boot_first_frame_in_dex(self, dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    _verify_cold_boot_first_frame_in_dex(self, dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -698,18 +575,9 @@ class CpLifecycleHistory(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    ac_cls = _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner$AutoCarPlay;")
-                    self.assertIsNotNone(ac_cls)
-                    self.assertIsNotNone(_smali_method_block(ac_cls, "runFirstFrameRetry(Ljava/lang/Object;J)V"))
-                    self.assertIsNotNone(_smali_method_block(ac_cls, "onScreenInterrupted()V"))
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_dex(dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -778,8 +646,8 @@ class CpLifecycleHistory(unittest.TestCase):
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text(body, encoding="utf-8", newline="\n")
                     sources.append(p)
-            subprocess.run(
-                [jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
+            javac(
+                ["-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
                 check=True,
                 timeout=90,
             )
@@ -799,41 +667,10 @@ class CpLifecycleHistory(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "PhoneProjection") in names:
-                    for app_name in ("PhoneProjection", "Iap2ServerApp", "HKMC_DiPO"):
-                        delta_name = v039_delta(names, app_name)
-                        self.assertIn(delta_name, names)
-                        delta_text = inner.read(delta_name).decode("utf-8")
-                        ap_cls = _delta_new_class_block(delta_text, "Lkr/danpung/usbexisting/DanpungExistingAp;")
-                        self.assertIsNotNone(ap_cls, f"{app_name}: missing DanpungExistingAp in delta")
-                        for m_sig, min_state, min_sig in (
-                            ("ppTurnOn()Z", 2, 1),
-                            ("iap2Send(Ljava/lang/Object;)Z", 2, 1),
-                            ("dipoOwn()Z", 2, 1),
-                        ):
-                            m_blk = _smali_method_block(ap_cls, m_sig)
-                            if m_blk is None and m_sig.split("(")[0] != _AP_TARGET[app_name][0]:
-                                self.assertNotIn("Lkr/danpung/usbexisting/DanpungExistingAp;->" + m_sig,
-                                                 delta_text)
-                                continue
-                            self.assertIsNotNone(m_blk, f"{app_name}: missing {m_sig}")
-                            self.assertGreaterEqual(
-                                m_blk.count("Lkr/danpung/usbexisting/ExistingApClient;->state()I"),
-                                min_state,
-                                f"{app_name}: {m_sig} must re-check ExistingApClient.state() inside lock",
-                            )
-                            self.assertGreaterEqual(
-                                m_blk.count("Lkr/danpung/usbexisting/DanpungExistingAp;->signalPending()V"),
-                                min_sig,
-                                f"{app_name}: {m_sig} must signalPending() on concurrent READY/STOCK",
-                            )
-                    verified_candidate = True
-                else:
-                    for app_name in ("PhoneProjection", "Iap2ServerApp", "HKMC_DiPO"):
-                        for _, dex_bytes in exec_outputs(archive, inner, app_name):
-                            _verify_existing_ap_race_in_dex(self, dex_bytes, app_name)
-                    verified_candidate = True
+                for app_name in ("PhoneProjection", "Iap2ServerApp", "HKMC_DiPO"):
+                    for _, dex_bytes in native_outputs(archive, inner, app_name):
+                        _verify_existing_ap_race_in_dex(self, dex_bytes, app_name)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -902,8 +739,8 @@ class CpLifecycleHistory(unittest.TestCase):
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text(body, encoding="utf-8", newline="\n")
                     sources.append(p)
-            subprocess.run(
-                [jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
+            javac(
+                ["-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
                 check=True,
                 timeout=90,
             )
@@ -937,19 +774,10 @@ class CpLifecycleHistory(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "PhoneProjection") in names:
-                    for app_name in ("PhoneProjection", "Iap2ServerApp", "HKMC_DiPO"):
-                        delta_text = inner.read(v039_delta(names, app_name)).decode("utf-8")
-                        ap_cls = _delta_new_class_block(delta_text, "Lkr/danpung/usbexisting/DanpungExistingAp;")
-                        self.assertIsNotNone(ap_cls, f"{app_name}: missing DanpungExistingAp")
-                        self.assertIn("snapshotBinding(", ap_cls, f"{app_name}: missing snapshotBinding")
-                    verified_candidate = True
-                else:
-                    for app_name in ("PhoneProjection", "Iap2ServerApp", "HKMC_DiPO"):
-                        for _, dex_bytes in exec_outputs(archive, inner, app_name):
-                            verify_swap_dex(dex_bytes, app_name)
-                    verified_candidate = True
+                for app_name in ("PhoneProjection", "Iap2ServerApp", "HKMC_DiPO"):
+                    for _, dex_bytes in native_outputs(archive, inner, app_name):
+                        verify_swap_dex(dex_bytes, app_name)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1073,8 +901,8 @@ public final class U1CallStateTest {
             src = work / "com/ev6/cpwl/U1CallStateTest.java"
             src.parent.mkdir(parents=True, exist_ok=True)
             src.write_text(driver, encoding="utf-8", newline="\n")
-            subprocess.run(
-                [jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", "-cp", str(self.out), "-d", str(work), str(src)],
+            javac(
+                ["-encoding", "UTF-8", "-Xlint:none", "-cp", str(self.out), "-d", str(work), str(src)],
                 check=True,
                 timeout=60,
             )
@@ -1117,19 +945,9 @@ public final class U1CallStateTest {
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    block = _delta_method_block(delta_text, "Lcom/daudio/app/dipo/e/d;", "a(ILcom/tcc/iap2/Iap2NotiMsg;)V")
-                    self.assertIsNotNone(block, "Missing e/d.a in HKMC_DiPO.delta")
-                    self.assertIn("DanpungProjectionOwner;->onCpCallStateNoti(", block)
-                    self.assertNotIn("Lcom/daudio/app/dipo/e/q;->s(I)V", block)
-                    self.assertNotIn("0x7fffffff", block)
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_u1_dex(dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_u1_dex(dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1235,9 +1053,9 @@ public final class U2MediaSkipTest {
             src = work / "com/ev6/cpwl/U2MediaSkipTest.java"
             src.parent.mkdir(parents=True, exist_ok=True)
             src.write_text(driver, encoding="utf-8", newline="\n")
-            subprocess.run(
+            javac(
                 [
-                    jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", "-cp", str(self.out),
+                    "-encoding", "UTF-8", "-Xlint:none", "-cp", str(self.out),
                     "-d", str(work),
                     str(sp),
                     str(ROOT / "tests/lanes/stubs/android/os/FileObserver.java"),
@@ -1272,17 +1090,9 @@ public final class U2MediaSkipTest {
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    mp_cls = _delta_new_class_block(delta_text, "Lkr/danpung/DanpungMediaPopup;")
-                    self.assertIsNotNone(mp_cls, "Missing DanpungMediaPopup in HKMC_DiPO.delta")
-                    self.assertIn("lastNonEmptyTitle:Ljava/lang/String;", mp_cls)
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_u2_dex(dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_u2_dex(dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1412,8 +1222,8 @@ public final class CallCrossIsolationTest {
             src = work / "com/ev6/cpwl/CallCrossIsolationTest.java"
             src.parent.mkdir(parents=True, exist_ok=True)
             src.write_text(driver, encoding="utf-8", newline="\n")
-            subprocess.run(
-                [jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", "-cp", str(self.out), "-d", str(work), str(src)],
+            javac(
+                ["-encoding", "UTF-8", "-Xlint:none", "-cp", str(self.out), "-d", str(work), str(src)],
                 check=True,
                 timeout=60,
             )
@@ -1440,20 +1250,9 @@ public final class CallCrossIsolationTest {
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    self.assertIsNotNone(
-                        _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner$CallEntry;")
-                    )
-                    owner_cls = _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner;")
-                    self.assertIsNotNone(owner_cls)
-                    self.assertIsNotNone(_smali_method_block(owner_cls, "resetCallStateCache()V"))
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_dex(dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1538,9 +1337,9 @@ public final class P21MediaPopupGuardTest {
             src = work / "com/ev6/cpwl/P21MediaPopupGuardTest.java"
             src.parent.mkdir(parents=True, exist_ok=True)
             src.write_text(driver, encoding="utf-8", newline="\n")
-            subprocess.run(
+            javac(
                 [
-                    jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", "-cp", str(self.out),
+                    "-encoding", "UTF-8", "-Xlint:none", "-cp", str(self.out),
                     "-d", str(work),
                     str(sp),
                     str(ROOT / "tests/lanes/stubs/android/os/FileObserver.java"),
@@ -1568,23 +1367,18 @@ public final class P21MediaPopupGuardTest {
             dex = verified_image(dex_bytes)
             mp_cls = "Lkr/danpung/DanpungMediaPopup;"
             self.assertIn(mp_cls, dex.classes)
-            self.assertIn(("deferredKeyTitle", "Ljava/lang/String;"), dex.classes[mp_cls].fields)
+            self.assertIn(("mediaState", "[I"), dex.classes[mp_cls].fields)
+            self.assertIn(("step", "(IIJJ)I"), dex.classes[mp_cls].methods)
+            policy = "Lkr/danpung/usbexisting/WirelessPolicy;"
+            self.assertIn(("nativeEvaluate", "(IIII[IJJ)J"), dex.classes[policy].methods)
 
         if archive and Path(archive).is_file():
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    mp_cls = _delta_new_class_block(delta_text, "Lkr/danpung/DanpungMediaPopup;")
-                    self.assertIsNotNone(mp_cls)
-                    self.assertIn("deferredKeyTitle:Ljava/lang/String;", mp_cls)
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_dex(dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1599,7 +1393,8 @@ public final class P21MediaPopupGuardTest {
 
         if not verified_candidate:
             mp_src = (ROOT / "src/kr-lanes/DanpungMediaPopup.java").read_text(encoding="utf-8")
-            self.assertIn("deferredKeyTitle", mp_src)
+            self.assertIn("WirelessPolicy.evaluate(", mp_src)
+            self.assertIn("mediaState", mp_src)
 
         check_hud_detail_filter(self)
 
@@ -1632,19 +1427,9 @@ public final class P21MediaPopupGuardTest {
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    ac_cls = _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner$AutoCarPlay;")
-                    self.assertIsNotNone(ac_cls)
-                    run_m = _smali_method_block(ac_cls, "runEnter(Ljava/lang/Object;J)V")
-                    self.assertIsNotNone(run_m)
-                    self.assertGreaterEqual(run_m.count("DanpungProjectionOwner$AutoCarPlay;->ownerGeneration()J"), 2)
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_dex(dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1710,8 +1495,8 @@ public final class P21MediaPopupGuardTest {
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text(body, encoding="utf-8", newline="\n")
                     sources.append(p)
-            subprocess.run(
-                [jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
+            javac(
+                ["-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
                 check=True,
                 timeout=60,
             )
@@ -1740,18 +1525,9 @@ public final class P21MediaPopupGuardTest {
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "Iap2ServerApp") in names:
-                    delta_text = inner.read(v039_delta(names, "Iap2ServerApp")).decode("utf-8")
-                    ap_cls = _delta_new_class_block(delta_text, "Lkr/danpung/usbexisting/DanpungExistingAp;")
-                    self.assertIsNotNone(ap_cls)
-                    self.assertIsNotNone(_smali_method_block(ap_cls, "scheduleIapRetryLocked(Ljava/lang/Object;JJI)V"))
-                    self.assertIsNotNone(_smali_method_block(ap_cls, "tryOfferIap12(Ljava/lang/Object;)Z"))
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "Iap2ServerApp"):
-                        verify_dex(dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "Iap2ServerApp"):
+                    verify_dex(dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -2011,8 +1787,8 @@ public final class LiveAaEmptySlotCpSwitchTest {
                 ROOT / "tests/wifi/android/SwitchFixture.java",
                 drv,
             ]
-            subprocess.run(
-                [jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", "-cp", str(android_jar),
+            javac(
+                ["-encoding", "UTF-8", "-Xlint:none", "-cp", str(android_jar),
                  "-d", str(classes), *map(str, sources)],
                 check=True,
                 timeout=90,
@@ -2120,29 +1896,9 @@ public final class LiveAaEmptySlotCpSwitchTest {
                 pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
                 if len(libs) != 1 or hashlib.sha256(inner.read(libs[0])).hexdigest() != pins["d-native/libDWireless.so"]:
                     failures.append("CP15 wireless native policy differs from the tested build")
-                if v039_delta(names, "PhoneProjection") in names:
-                    delta_text = inner.read(v039_delta(names, "PhoneProjection")).decode("utf-8")
-                    dps_blk = _delta_new_class_block(delta_text, "Lkr/danpung/usbexisting/DanpungPendingSwitch;")
-                    sc_blk = _delta_new_class_block(delta_text, "Lkr/danpung/usbexisting/SwitchCore;")
-                    if not sc_blk or "SwitchCore;->delay(IIJ)I" not in sc_blk or "WirelessPolicy;->decide(IIIIIJJ)I" not in sc_blk:
-                        failures.append("PhoneProjection.delta: SwitchCore missing native delay policy")
-                    if not dps_blk:
-                        failures.append("PhoneProjection.delta: missing DanpungPendingSwitch")
-                    else:
-                        end_blk = _smali_method_block(dps_blk, "endOther(Lkr/danpung/usbexisting/DanpungPendingSwitch$Ticket;)V")
-                        bm_blk = _smali_method_block(dps_blk, "beforeMessage(Ljava/lang/Object;Landroid/os/Message;)Z")
-                        hold_blk = _smali_method_block(dps_blk, "hold(Lkr/danpung/usbexisting/DanpungPendingSwitch$Ticket;Ljava/lang/Object;)V")
-                        if not end_blk or "Runtime;->paired(" not in end_blk or "Runtime;->lookup(" not in end_blk:
-                            failures.append("PhoneProjection.delta: endOther missing aaFirst paired/lookup guard")
-                        if not bm_blk or "DanpungPendingSwitch$Ticket;->other:" not in bm_blk:
-                            failures.append("PhoneProjection.delta: beforeMessage missing Ticket.other symmetry check")
-                        if not hold_blk or "SwitchCore;->handover(I)I" not in hold_blk:
-                            failures.append("PhoneProjection.delta: hold missing SwitchCore.handover")
-                    verified_candidate = True
-                else:
-                    for label, dex_bytes in exec_outputs(archive, inner, "PhoneProjection"):
-                        verify_pp_dex(dex_bytes, label)
-                    verified_candidate = True
+                for label, dex_bytes in native_outputs(archive, inner, "PhoneProjection"):
+                    verify_pp_dex(dex_bytes, label)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -2439,8 +2195,8 @@ public final class AaVersionSppWriteRetryTest {
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text(body, encoding="utf-8", newline="\n")
                     sources.append(p)
-            subprocess.run(
-                [jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
+            javac(
+                ["-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
                 check=True,
                 timeout=90,
             )
@@ -2508,26 +2264,9 @@ public final class AaVersionSppWriteRetryTest {
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_GPM") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_GPM")).decode("utf-8")
-                    ea_blk = _delta_method_block(delta_text, "Lcom/google/android/projection/sink/e/a;", "a(Ljava/lang/String;[B)V")
-                    if not ea_blk or "DanpungExistingAp;->aaSppWriteResult(Ljava/lang/String;Z)V" not in ea_blk:
-                        failures.append("HKMC_GPM.delta: sink/e/a.a missing aaSppWriteResult hook")
-                    gal_blk = _delta_method_block(delta_text, "Lcom/google/android/projection/service/GalReceiverService;", "writeSPPOutPutStream(Ljava/lang/String;[B)V")
-                    if not gal_blk or "DanpungExistingAp;->aaSppWriteAttempt(Ljava/lang/String;)V" not in gal_blk:
-                        failures.append("HKMC_GPM.delta: GalReceiverService.writeSPPOutPutStream missing aaSppWriteAttempt hook")
-                    ver_blk = _delta_method_block(delta_text, "Lcom/google/android/projection/protocol/WirelessExplorer;", "sendVersionRequestMessage(Ljava/lang/String;Z)V")
-                    if not ver_blk or "DanpungExistingAp;->aaVersionBegin(Ljava/lang/Object;Ljava/lang/String;Z)V" not in ver_blk:
-                        failures.append("HKMC_GPM.delta: WirelessExplorer.sendVersionRequestMessage missing aaVersionBegin hook")
-                    ans_blk = _delta_method_block(delta_text, "Lcom/google/android/projection/protocol/WirelessExplorer;", "handleVersionResponse(Landroid/bluetooth/BluetoothDevice;Ljava/nio/ByteBuffer;)V")
-                    if not ans_blk or "DanpungExistingAp;->aaVersionAnswered(" not in ans_blk:
-                        failures.append("HKMC_GPM.delta: WirelessExplorer.handleVersionResponse missing aaVersionAnswered hook")
-                    verified_candidate = True
-                else:
-                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_GPM"):
-                        verify_gpm_dex(dex_bytes, label)
-                    verified_candidate = True
+                for label, dex_bytes in native_outputs(archive, inner, "HKMC_GPM"):
+                    verify_gpm_dex(dex_bytes, label)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -2804,8 +2543,8 @@ public final class AaVersionStaleSelectedPeerTest {
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text(body, encoding="utf-8", newline="\n")
                     sources.append(p)
-            subprocess.run(
-                [jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
+            javac(
+                ["-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
                 check=True,
                 timeout=90,
             )
@@ -2834,15 +2573,9 @@ public final class AaVersionStaleSelectedPeerTest {
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_GPM") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_GPM")).decode("utf-8")
-                    _verify_gpm_stale_bypass_in_delta(delta_text, "HKMC_GPM.delta", failures, require_aaver=True)
-                    verified_candidate = True
-                else:
-                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_GPM"):
-                        verify_gpm_r4_dex(dex_bytes, label)
-                    verified_candidate = True
+                for label, dex_bytes in native_outputs(archive, inner, "HKMC_GPM"):
+                    verify_gpm_r4_dex(dex_bytes, label)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -3210,8 +2943,8 @@ public final class AaVersionReselectionAndDelayedCleanupTest {
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text(body, encoding="utf-8", newline="\n")
                     sources.append(p)
-            subprocess.run(
-                [jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
+            javac(
+                ["-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
                 check=True,
                 timeout=90,
             )
@@ -3246,21 +2979,9 @@ public final class AaVersionReselectionAndDelayedCleanupTest {
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_GPM") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_GPM")).decode("utf-8")
-                    ap_blk = _delta_new_class_block(delta_text, "Lkr/danpung/usbexisting/DanpungExistingAp;")
-                    if not ap_blk:
-                        failures.append("HKMC_GPM.delta: missing DanpungExistingAp")
-                    else:
-                        for req in ("isConfirmedIdleForStaleBypass", "canCleanupFailedVersionLocked"):
-                            if not re.search(rf"^\.method\b.*\b{req}\(", ap_blk, re.M):
-                                failures.append(f"HKMC_GPM.delta: DanpungExistingAp missing {req}")
-                    verified_candidate = True
-                else:
-                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_GPM"):
-                        verify_gpm_r2_dex(dex_bytes, label)
-                    verified_candidate = True
+                for label, dex_bytes in native_outputs(archive, inner, "HKMC_GPM"):
+                    verify_gpm_r2_dex(dex_bytes, label)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -3529,8 +3250,8 @@ public final class DipoNegativeAndNullManagerFailClosedTest {
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text(body, encoding="utf-8", newline="\n")
                     sources.append(p)
-            subprocess.run(
-                [jdk("javac"), "-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
+            javac(
+                ["-encoding", "UTF-8", "-Xlint:none", *cp, "-d", str(classes), *map(str, sources)],
                 check=True,
                 timeout=90,
             )
@@ -3553,15 +3274,9 @@ public final class DipoNegativeAndNullManagerFailClosedTest {
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_GPM") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_GPM")).decode("utf-8")
-                    _verify_gpm_stale_bypass_in_delta(delta_text, "HKMC_GPM.delta", failures)
-                    verified_candidate = True
-                else:
-                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_GPM"):
-                        _verify_gpm_stale_bypass_in_dex(dex_bytes, label, failures)
-                    verified_candidate = True
+                for label, dex_bytes in native_outputs(archive, inner, "HKMC_GPM"):
+                    _verify_gpm_stale_bypass_in_dex(dex_bytes, label, failures)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)

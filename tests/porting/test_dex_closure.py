@@ -748,15 +748,15 @@ class StaticHelperTest(unittest.TestCase):
 
     def test_projection_helper_families_are_closed_before_assembly(self):
         for app, names in {
-            "HKMC_GPM": ("DanpungNavBridge", "dnative/DAaBridge"),
+            "HKMC_GPM": ("DanpungNav", "DanpungNavBridge", "DanpungAaSide", "dnative/DAaBridge"),
             "HKMC_DiPO": ("DanpungCpTurn", "DanpungCpStandard", "DanpungCpLaneSet", "DanpungJunction",
                           "dnative/DCarPlayBridge"),
             "Iap2ServerApp": ("dnative/DIap2Bridge",),
         }.items():
             for parent in names:
-                for suffix in ("", "$1", "$2$3"):
+                for suffix in ("", "$1", "$2$3", "$Stream"):
                     self.assertEqual(dc.helper_process("Lkr/danpung/" + parent + suffix + ";"), app)
-        for shared in ("DanpungAaLink", "DanpungJunctionLog", "DanpungCpRoute", "DanpungGuide"):
+        for shared in ("DanpungAaLink", "DanpungJunctionLog", "DanpungCpRoute", "DanpungGuide", "DanpungNavExtra"):
             self.assertIsNone(dc.helper_process("Lkr/danpung/" + shared + ";"))
 
     def test_cp_message_readers_have_two_consumers(self):
@@ -887,8 +887,16 @@ class DecouplingContractTest(unittest.TestCase):
         self.assertIn("catch (ClassNotFoundException absent)", link_text)
         bridge = (ROOT / "src/kr-lanes/DanpungNavBridge.java").read_text(encoding="utf-8")
         port = re.search(r"interface Port \{(.*?)\n    \}", link_text, re.S)[1]
+        link = bridge.split("class Link implements DanpungAaLink.Port {", 1)[1]
         for method in re.findall(r"\b(\w+)\(", port):
-            self.assertIn(f"DanpungNavBridge.{method}(", bridge, method)
+            impl = re.search(rf"@Override public \w+ {method}\([^)]*\)\s*\{{([^}}]*)\}}", link)
+            self.assertIsNotNone(impl, method)
+            if method == "turn":
+                # Turn history is a receiver-local Rust operation. Only the GPM
+                # port may delegate it to DAaBridge. Shared bytecode stays isolated.
+                self.assertEqual(impl[1].strip(), "return DAaBridge.projection(op, state, null, now, aux);")
+            else:
+                self.assertIn(f"DanpungNavBridge.{method}(", impl[1], method)
 
     def test_compiled_shared_lane_smali_has_no_aa_parser_edge(self):
         try:
@@ -925,10 +933,12 @@ class DecouplingContractTest(unittest.TestCase):
             dotted = target[1:-1].replace("/", ".")
             self.assertIn('"' + dotted + '"', sources[owner].read_text(encoding="utf-8"))
 
-    def test_build_label(self):
-        from tools.package_format import LABEL
-        self.assertIn(f'BUILD = "{LABEL} lanes-v35"',
-                      (ROOT / "src/kr-lanes/DanpungLane.java").read_text(encoding="utf-8"))
+    def test_app_sources_carry_no_release_label(self):
+        # 앱에 들어가는 코드에 제품 버전이 있으면 버전만 올려도 규칙 파일이 모두 바뀐다.
+        found = [path.relative_to(ROOT).as_posix() for folder in (ROOT / "src").glob("kr-*")
+                 for path in folder.rglob("*") if path.suffix in (".java", ".smali", ".inc")
+                 and re.search(r"danpung-\d+\.\d+\.\d+-r\d", path.read_text(encoding="utf-8"))]
+        self.assertEqual(found, [])
 
     def test_isolated_classloader_latches_absent_and_broken_bridges_once(self):
         from tools.build import compile_java, jdk
@@ -1083,6 +1093,7 @@ public final class IsolatedBridgeMaskingTest {
         Method mainKeptM = link.getDeclaredMethod("mainKept");
         Method dropMainM = link.getDeclaredMethod("dropMain");
         Method liveMainM = link.getDeclaredMethod("liveMainCluster");
+        Method pendingMainM = link.getDeclaredMethod("pendingMainCluster");
         Method liveLaneM = link.getDeclaredMethod("liveLaneCluster");
         Method endAllM = link.getDeclaredMethod("endAll");
         Method turnPassedM = link.getDeclaredMethod("turnPassed", Object.class, Integer.TYPE, Integer.TYPE);
@@ -1090,7 +1101,7 @@ public final class IsolatedBridgeMaskingTest {
         Method curMainM = link.getDeclaredMethod("currentMain", Object.class, Integer.TYPE, Integer.TYPE);
         Method curDistM = link.getDeclaredMethod("currentDistance", Object.class);
         Method distPassedM = link.getDeclaredMethod("distancePassed", Object.class, Integer.TYPE);
-        for (Method m : new Method[]{portM, beatM, mainKeptM, dropMainM, liveMainM, liveLaneM,
+        for (Method m : new Method[]{portM, beatM, mainKeptM, dropMainM, liveMainM, pendingMainM, liveLaneM,
                 endAllM, turnPassedM, turnTypeM, curMainM, curDistM, distPassedM}) {
             m.setAccessible(true);
         }
@@ -1125,6 +1136,7 @@ public final class IsolatedBridgeMaskingTest {
             assert !((Boolean) mainKeptM.invoke(null)).booleanValue();
             dropMainM.invoke(null);
             assert liveMainM.invoke(null) == null;
+            assert pendingMainM.invoke(null) == null;
             assert liveLaneM.invoke(null) == null;
             turnPassedM.invoke(null, owner, 1, 3);
             assert ((Integer) turnTypeM.invoke(null, owner, 3, 1)).intValue() == 0;
@@ -1302,6 +1314,7 @@ public class ClosureProbe {
         assert !DanpungAaLink.mainKept();
         DanpungAaLink.dropMain();
         assert DanpungAaLink.liveMainCluster() == null;
+        assert DanpungAaLink.pendingMainCluster() == null;
         assert DanpungAaLink.liveLaneCluster() == null;
         assert DanpungAaLink.turnType(owner, 3, 1) == 0;
         assert !DanpungAaLink.currentMain(owner, 3, 1);
@@ -1606,8 +1619,15 @@ class ChainOutputTest(unittest.TestCase):
                 route = img.classes["Lkr/danpung/DanpungCpRoute;"]
                 facts = route.methods["displayFacts", "(IJI)I"]
                 calls = [target for _, _, target in dv._iter_method_ops(img, facts.code_off)[1]]
-                self.assertIn((dc.WIRELESS, "decide", "(IIIIIJJ)I"), calls)
-                self.assertIn(dc.WIRELESS, img.classes)
+                # The packed decimal and its precision cross the full-width JNI path.
+                proto = "(IIII[IJJ)J"
+                self.assertEqual([call for call in calls if call[0] == dc.WIRELESS],
+                                 [(dc.WIRELESS, "evaluate", proto)], app)
+                policy = img.classes[dc.WIRELESS]
+                dispatch = policy.methods["evaluate", proto]
+                via = [target for _, _, target in dv._iter_method_ops(img, dispatch.code_off)[1]]
+                self.assertIn((dc.WIRELESS, "nativeEvaluate", proto), via, app)
+                self.assertIn(("nativeEvaluate", proto), policy.methods, app)
                 self.assertTrue({"hasConsistentDisplay", "hasFreshDisplayDistance"}
                                 <= {name for name, _ in route.methods})
             self.assertNotIn("Lkr/danpung/DanpungTbtClient;", img.types)

@@ -120,7 +120,8 @@ def splice(method, edit, label):
 
 def assemble(source, original, temp, java, classpath):
     """Assemble new classes and edited method skeletons. Nothing else is exported."""
-    raw, asm = temp / "ref", temp / "asm"
+    from common import ensure_case_sensitive_dir
+    raw, asm = ensure_case_sensitive_dir(temp / "ref"), temp / "asm"
     asm.mkdir()
     ref = {}
     names = sorted(k for k, v in source.items() if "K" in v)

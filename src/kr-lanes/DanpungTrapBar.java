@@ -1,5 +1,6 @@
 package kr.danpung;
 
+import kr.danpung.dnative.DLanesBridge;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -18,22 +19,22 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
     static final String PERMISSION = "android.permission.WRITE_SECURE_SETTINGS";
     static final int FLAG_RECEIVER_REGISTERED_ONLY = 0x40000000;
      
-    static final long LEASE_MS = 3500L, RENEW_MS = 1000L, KEEP_MAX_MS = 600000L;
-     
-    static final long SETTLE_MS = 250L;
-    static final int BAR_INDEX = 11, FIELDS = 22, OVER_SPEED_ALARM = 2, WARNING_ZONE4 = 19;
+    private static final int OUTPUT = 27, STEP = 28, DUE = 29, CHECK = 30, LEASE = 31,
+            EXPIRE = 32, STOCK = 33, CORRECT = 34, LIVE = 35, DELAY = 36,
+            MIRROR_RECORD = 37, MIRROR_READ = 38, PAIR = 39;
+    static final int BAR_INDEX = 11, FIELDS = 22, OVER_SPEED_ALARM = 2;
     static final int PATH_AA = 1, PATH_CP = 2;
      
     static final int EV_ON = 1, EV_BAR = 2, EV_YIELD = 3, EV_STOCK = 4, EV_END = 5, EV_EXPIRE = 6, EV_FAIL = 7,
             EV_ATTACH = 8, EV_ATTACH_FAIL = 9, EV_SEND = 10, EV_SEND_END = 11, EV_SEND_FAIL = 12, EV_NOPROJ = 13,
-            EV_SEND_GUIDE = 14, EV_SEND_MAIN = 15, EV_SEND_STEP = 16, EV_SEND_MAX = 17;
+            EV_SEND_GUIDE = 14, EV_SEND_MAIN = 15, EV_SEND_STEP = 16; // 17 was a ten-minute limit up to 1.0.4-r2
      
     static final int EV_HELD = 18;
      
     static final int EV_ZONE = 19;
     /** The record indices an ev 19 line carries, in line order: HELD_FIELDS and overSpeedAlarm (2). */
     static final int[] ZONE_FIELDS = {0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 13, 17, 18, 19, 21};
-    /** The record indices an ev 18 line carries, in line order: ZONE, warningZone4 (19) and the bar (11). */
+    /** The record indices an ev 18 line carries, in line order: warning fields, warningZone4 (19) and the bar (11). */
     static final int[] HELD_FIELDS = {0, 1, 3, 4, 5, 6, 7, 9, 10, 11, 13, 17, 18, 19, 21};
      
     static final int KEY = 5;
@@ -42,31 +43,28 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
     }
     static volatile CpRenewal cpRenewal;
      
-    static final int[] ZONE = {0, 1, 3, 4, 5, 6, 7, 9, 10, 13, 17, 18, 21};
     private static final int MAX_SEQUENCE = 99999999;
 
     // ---- sender state (DiPO, GPM), leaf lock SEND
     private static final Object SEND = new Object();
-    private static int sendPath, wantBar, sentBar;
+    // Phone sender, keyed by SEND. First nine words form the transaction.
+    private static final int[] outbound = new int[24];
     private static String sendToken;
-    private static boolean newReceipt;
-    private static long sentAt, lastOutputAt;
     private static boolean senderStarted;
     private static Object application;
      
     private static int outputs;
-    private static int[] runKey;
-    private static long outputAt;
 
     // ---- navigation state, leaf lock LOCK
     private static final Object LOCK = new Object();
     private static int[] latest;
-    private static long leaseUntil, lastStamp;
+    private static final int BIND = 1, RESTORE = 2, HELD = 4, ZONE = 8, CLOSE = 16, SKIP = 32;
+    // Navi policy (trap.rs), keyed by LOCK. [0..3] input, [4..9] decision.
+    private static final int EVENT = 4, RESULT_BAR = 5, OWNER_PATH = 6, OWNER_BAR = 7, APPLIED = 8, ACTIONS = 9;
+    private static final int[] navi = new int[20];
     private static String leaseToken;
     private static int resultSequence;
     private static String lastResult;
-    private static int leasePath, leaseBar, appliedBar;
-    private static boolean applied, yielded;
     /** Stock trap records seen, and the count when the last own send was decided (single receiver thread). */
     private static int stockCount, decidedCount;
     private static DanpungTrapBar receiver;
@@ -108,40 +106,26 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
         return SystemClock.elapsedRealtime();
     }
 
-    static boolean arType(int type) {
-        return type == 13 || type == 17 || type == 18 || type == 25 || type == 31 || type == 32 || type == 33;
-    }
-
-    // ================================================================ sender (DiPO, GPM)
-
-    /** DanpungStandard tbtCp/tbtAa: the final updateTBTInfo type and bar of our own output. Never throws, never blocks. */
     public static void ours(int path, int type, int bar) {
         try {
             if (type == 0) MIRROR.reset();
             else MIRROR.listen();
-            int want = arType(type) && bar > 0 && bar <= 100 ? bar : 0;
             long now = now();
-            String receipt = want > 0 ? DanpungMainOwner.activeToken(path) : null;
-            if (receipt == null) want = 0;
-            boolean start = false;
+            String receipt = bar > 0 ? DanpungMainOwner.activeToken(path) : null;
+            boolean start;
             synchronized (SEND) {
-                if (want > 0) {
-                    newReceipt = !receipt.equals(sendToken);
-                    sendToken = receipt;
-                } else newReceipt = false; // use the previous receipt for its own end
-                sendPath = path;
+                outbound[0] = path;
+                outbound[1] = type;
+                outbound[2] = bar;
+                outbound[3] = (receipt != null ? 1 : 0) | (receipt != null && receipt.equals(sendToken) ? 2 : 0)
+                        | (senderStarted ? 4 : 0);
+                int flags = DLanesBridge.guidance(OUTPUT, outbound, now, 0);
+                if (flags < 0) return;
                 outputs = outputs >= MAX_SEQUENCE ? 1 : outputs + 1;
-                runKey = null; // a new output: the next settled renewal tick takes the key of its maneuver
-                outputAt = now;
-                if (want > 0) lastOutputAt = now;
-                boolean changed = want != wantBar;
-                wantBar = want;
-                if (!senderStarted && want > 0) { // also retried on a repeat after a failed start
-                    senderStarted = true;
-                    start = true;
-                }
-                if (!changed && !start && !newReceipt) return;
-                SEND.notifyAll();
+                if ((flags & 4) != 0) sendToken = receipt;
+                start = (flags & 2) != 0;
+                if (start) senderStarted = true;
+                if ((flags & 1) != 0) SEND.notifyAll();
             }
             if (start) {
                 try {
@@ -163,58 +147,27 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
 
     /**
      * One sender step: {path, bar, ev} to broadcast now, or null. A change goes out at once (ev 10, or 11 for 0). A wanted
-     * bar is repeated every RENEW_MS (ev 0, no line) while the state read before (why 0, key) still holds; the first
-     * settled renewal of a run keeps its key, a later one with another key ends (ev 16). Within SETTLE_MS of an output
-     * the renewal goes out without the checks. A failed state (why 14 or 15) ends the run at that tick, and so does
-     * KEEP_MAX_MS after the last AR output (ev 17, backstop). An end sends 0 and waits for the next output.
+     * bar is repeated every second (ev 0, no line) while the state read before (why 0, key) still holds; the first
+     * settled renewal of a run keeps its key, a later one with another key ends (ev 16). Within 250 ms of an output
+     * the renewal goes out without the checks. A failed state (why 14 or 15) ends the run at that tick. There is no
+     * limit of time: the bar lasts as long as the main guidance. An end sends 0 and waits for the next output.
      */
     static int[] senderStep(long now, int why, int[] key) {
         synchronized (SEND) {
-            if (newReceipt || wantBar != sentBar) {
-                newReceipt = false;
-                sentBar = wantBar;
-                sentAt = now;
-                runKey = null;
-                return new int[] {sendPath, sentBar, sentBar > 0 ? EV_SEND : EV_SEND_END};
-            }
-            if (sentBar > 0 && (now < sentAt || now - sentAt >= RENEW_MS)) {
-                sentAt = now;
-                int end = 0;
-                if (now < outputAt || now - outputAt >= SETTLE_MS) { // settled: the checks count
-                    if (why != 0) end = why;
-                    else if (key == null || key.length != KEY) end = EV_SEND_MAIN;
-                    else if (runKey == null) runKey = key.clone();
-                    else if (!same(runKey, key)) end = EV_SEND_STEP;
-                }
-                if (end == 0 && now >= lastOutputAt && now - lastOutputAt >= KEEP_MAX_MS) end = EV_SEND_MAX;
-                if (end != 0) {
-                    wantBar = 0;
-                    sentBar = 0;
-                    runKey = null;
-                    return new int[] {sendPath, 0, end};
-                }
-                return new int[] {sendPath, sentBar, 0};
-            }
-            return null;
+            outbound[1] = why;
+            outbound[2] = key != null && key.length == KEY ? 1 : 0;
+            if (outbound[2] == 1) System.arraycopy(key, 0, outbound, 4, KEY);
+            return DLanesBridge.guidance(STEP, outbound, now, 0) == 1
+                    ? java.util.Arrays.copyOf(outbound, 3) : null;
         }
     }
 
-    private static boolean same(int[] a, int[] b) {
-        if (a.length != b.length) return false;
-        for (int i = 0; i < a.length; i++) if (a[i] != b[i]) return false;
-        return true;
-    }
-
-    /** Under SEND: 0 when a step is due now, -1 to wait for an output, else the milliseconds to the next renewal. */
     private static long dueIn(long now) {
-        if (newReceipt || wantBar != sentBar) return 0L;
-        if (sentBar <= 0) return -1L;
-        if (now < sentAt || now - sentAt >= RENEW_MS) return 0L;
-        return RENEW_MS - (now - sentAt);
+        return DLanesBridge.guidance(DUE, outbound, now, 0) - 1L;
     }
 
     private void sender() {
-        // Successful AA and CP reads fill all five slots. senderStep keeps a clone.
+        // Successful AA and CP reads fill all five slots. Rust takes a copy when settled.
         int[] key = new int[KEY];
         while (true) {
             int path, seen;
@@ -230,7 +183,7 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
                     senderStarted = false;
                     return;
                 }
-                path = sendPath;
+                path = outbound[0];
                 seen = outputs;
             }
             // Lock order: ours() runs under the DanpungLane monitor (GPM) or the DanpungCpTurn lock (DiPO clearSlots) and
@@ -351,7 +304,7 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
             if (h != null && bar > 0) {
                 h.removeCallbacks(this);
                 long delay;
-                synchronized (LOCK) { delay = leaseUntil - now(); }
+                synchronized (LOCK) { delay = DLanesBridge.guidance(DELAY, navi, now(), 0); }
                 h.postDelayed(this, Math.max(0L, delay) + 50L);
             }
         } catch (Throwable ignored) {
@@ -368,7 +321,7 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
         try {
             int path;
             synchronized (LOCK) {
-                path = leasePath;
+                path = navi[OWNER_PATH];
             }
             perform(path, expire(now()));
         } catch (Throwable ignored) {
@@ -378,74 +331,41 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
 
     /**
      * A lease message: {ev} or {ev, 22 record values} to send. Bar 0 ends the lease of that path. A renewal with the
-     * bar already applied sends nothing; a zone record with a bar of its own yields (ev 3 once) and sends nothing.
+     * bar already applied sends nothing; a record that yields() (ev 3 once) sends nothing.
      */
     static int[] lease(int path, int bar, long now, boolean projecting, String receipt, long stamp) {
         synchronized (LOCK) {
-            // Tokens are generated only by successful primary writes, and checked again in
-            // the stock process. Never extend a lease by time spent in a broadcast queue.
-            if (receipt == null || stamp < 0L || now < stamp || now - stamp >= LEASE_MS
-                    || (receipt.equals(leaseToken) && (stamp < lastStamp
-                    || (leaseUntil == 0 && stamp == lastStamp)))) return null;
-            if (bar == 0) {
-                if (path != leasePath || !receipt.equals(leaseToken)) return null;
-                lastStamp = stamp;
-                decidedCount = stockCount;
-                return end(path, EV_END);
-            }
-            if (bar < 1 || bar > 100 || !DanpungMainOwner.current(path, receipt, now)) return null;
-            decidedCount = stockCount;
-            if (!projecting) return leaseUntil != 0 ? end(leasePath, EV_NOPROJ) : new int[] {EV_NOPROJ};
-            boolean active = leaseUntil != 0 && now < leaseUntil;
-            leaseUntil = stamp + LEASE_MS;
-            lastStamp = stamp;
-            leaseToken = receipt;
-            leasePath = path;
-            leaseBar = bar;
-            if (WARNING.level(now) > 0) {
-                // Keep the newest phone lease for the end of the warning, never its entry value.
-                applied = false;
-                return new int[] {0};
-            }
-            if (yields(latest)) {
-                boolean restore = applied;
-                applied = false;
-                zoneOn = false;
-                int ev = yielded ? 0 : EV_YIELD;
-                yielded = true;
-                heldPending = heldNote(ev != 0, path, bar, latest); // the ev 18 line, written by perform()
-                return restore ? withEvent(ev, latest) : new int[] {ev};
-            }
-            yielded = false;
-            if (active && applied && appliedBar == bar) return new int[] {0}; // a renewal: no call of ours, also in a zone
-            int[] record = latest != null ? latest.clone() : neutral();
-            record[BAR_INDEX] = bar; // G2: in a zone with stock bar 0 too; every other field stays stock's
-            applied = true;
-            appliedBar = bar;
-            zonePending = zoneNote(false, path, bar, 1, latest); // the ev 19 line, written by perform()
-            return withEvent(active ? EV_BAR : EV_ON, record);
+            if (receipt == null) return null;
+            navi[0] = path;
+            navi[1] = bar;
+            navi[2] = (receipt.equals(leaseToken) ? 1 : 0)
+                    | (bar != 0 && DanpungMainOwner.current(path, receipt, now) ? 2 : 0)
+                    | (projecting ? 4 : 0);
+            // Do not advance a camera timer for a rejected or delayed broadcast.
+            if (DLanesBridge.guidance(CHECK, navi, now, stamp) != 1) return null;
+            navi[3] = projecting && bar > 0 ? WARNING.level(now) : 0;
+            if (projecting && bar > 0 && navi[3] == 0 && yields(latest, now)) navi[2] |= 8;
+            if (DLanesBridge.guidance(LEASE, navi, now, stamp) != 1) return null;
+            if ((navi[ACTIONS] & BIND) != 0) leaseToken = receipt;
+            return action();
         }
     }
 
-    /** The lease ran out (no renewal for LEASE_MS): restore. Nothing while it is still renewed. */
     static int[] expire(long now) {
         synchronized (LOCK) {
-            decidedCount = stockCount;
-            if (leaseUntil == 0 || (now >= lastStamp && now < leaseUntil)) return new int[] {0};
-            return end(leasePath, EV_EXPIRE);
+            return DLanesBridge.guidance(EXPIRE, navi, now, 0) == 1 ? action() : null;
         }
     }
 
-    /** Under LOCK. Ends the lease; the newest stock record goes out unchanged when our bar was the last one sent. */
-    private static int[] end(int path, int ev) {
-        if (leaseUntil == 0 || (ev == EV_END && path != leasePath)) return new int[] {0};
-        leaseUntil = 0;
-        yielded = false;
-        zoneOn = false;
-        if (!applied) return new int[] {ev};
-        applied = false;
+    private static int[] action() {
+        decidedCount = stockCount;
+        int ev = navi[EVENT], bar = navi[RESULT_BAR], flags = navi[ACTIONS];
+        if ((flags & CLOSE) != 0) zoneOn = false;
+        if ((flags & HELD) != 0) heldPending = heldNote(ev != 0, navi[OWNER_PATH], navi[OWNER_BAR], latest);
+        if ((flags & ZONE) != 0) zonePending = zoneNote(false, navi[OWNER_PATH], navi[OWNER_BAR], 1, latest);
+        if (bar < 0 && (flags & RESTORE) == 0) return new int[] {ev};
         int[] record = latest != null ? latest.clone() : neutral();
-        if (latest == null) record[BAR_INDEX] = 0;
+        if (bar >= 0) record[BAR_INDEX] = bar;
         return withEvent(ev, record);
     }
 
@@ -462,15 +382,9 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
         return record;
     }
 
-    /** True when the record reports an active camera, trap, warning zone or toll (see ZONE). Null: false. */
+    /** True when the record reports an active camera, trap, warning zone or toll. Null: false. */
     static boolean zone(int[] v) {
-        if (v == null) return false;
-        for (int i = 0; i < ZONE.length; i++) {
-            int x = ZONE[i] < v.length ? v[ZONE[i]] : 0;
-            if (x != 0 && x != -1) return true;
-        }
-        int z4 = WARNING_ZONE4 < v.length ? v[WARNING_ZONE4] : 0;
-        return z4 != 0 && z4 != -1 && z4 != 255;
+        return v != null && DLanesBridge.guidance(25, v, 0, 0) == 1;
     }
 
     private static boolean guard() {
@@ -478,15 +392,17 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
         catch (Throwable ignored) { return true; }
     }
 
-    static boolean yields(int[] v) {
-        return zone(v) && guard();
+    /**
+     * Under LOCK. A turn bar beside a warning distance would be read as its bar. So our turn bar gives way to a bar of
+     * stock's own and to a warning while a distance of 1 km or less stands on the display, but not to a warning without
+     * one: the distance that a warning before it left behind does not count.
+     */
+    private static boolean yields(int[] v, long now) {
+        return WARNING.yields(v, now);
     }
 
-    /** A non-AR arrow has no phone gauge. Pair its empty level with the
-     * current camera level, without changing the turn type, distance, angle,
-     * or the AR entry window. Never issue an independent main TBT write. */
     static int[] pairWarning(int role, int[] out, int meters) {
-        if (out != null && out.length >= 3 && meters > 0 && out[2] == 0 && out[0] >= 64 && (out[0] < 112 || out[0] > 114)) {
+        if (out != null && DLanesBridge.guidance(PAIR, out, 0, meters) == 1) {
             out[2] = MIRROR.read(role);
         }
         return out;
@@ -501,8 +417,9 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
      * Registration runs off the synchronous main-TBT output path. */
     private static final class WarnBar extends BroadcastReceiver implements Runnable {
         private volatile boolean listening;
-        private long retry, stamp;
-        private int cycle, path, level;
+        private long retry;
+        // Request 0..4 enters JNI, 5..9 carries the accepted path, bar, cycle and stamp.
+        private final int[] packet = new int[10];
 
         synchronized void listen() {
             if (listening) return;
@@ -523,8 +440,8 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
         }
 
         synchronized void reset() {
-            level = 0;
-            stamp = now();
+            packet[0] = 0;
+            DLanesBridge.guidance(MIRROR_READ, packet, now(), 0);
         }
 
         @Override public synchronized void onReceive(Context app, Intent value) {
@@ -534,23 +451,22 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
                 int gen = value.getIntExtra("gen", -1), p = value.getIntExtra("path", 0);
                 int bar = value.getIntExtra("bar", -1);
                 long at = value.getLongExtra("at", -1L), t = now();
-                if ((p != PATH_AA && p != PATH_CP) || gen < 0 || gen != DanpungMapTheme.generation()
-                        || bar < 0 || bar > 100 || bar % 10 != 0
-                        || at <= 0 || at < stamp || at > t || t - at >= 2500L) return;
                 String receipt = value.getStringExtra("receipt");
-                if (bar > 0 && (receipt == null || !receipt.equals(DanpungMainOwner.activeToken(p)))) return;
-                stamp = at;
-                cycle = gen;
-                path = p;
-                level = bar;
+                packet[0] = p;
+                packet[1] = bar;
+                packet[2] = gen;
+                packet[3] = DanpungMapTheme.generation();
+                packet[4] = receipt != null && receipt.equals(DanpungMainOwner.activeToken(p)) ? 1 : 0;
+                DLanesBridge.guidance(MIRROR_RECORD, packet, t, at);
             } catch (Throwable malformed) { /* never apply unconfirmed samples */ }
         }
 
         synchronized int read(int role) {
-            if (level == 0 || path != role) return 0;
-            long t = now();
-            if (t < stamp || t - stamp >= 2500L || cycle != DanpungMapTheme.generation()
-                    || !guard() || DanpungMainOwner.activeToken(role) == null) level = 0;
+            if (packet[6] == 0 || packet[5] != role) return 0;
+            packet[0] = role;
+            packet[3] = DanpungMapTheme.generation();
+            packet[4] = guard() && DanpungMainOwner.activeToken(role) != null ? 1 : 0;
+            int level = Math.max(0, DLanesBridge.guidance(MIRROR_READ, packet, now(), 0));
             return level;
         }
     }
@@ -561,89 +477,17 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
      * All state below belongs to Navi's LOCK. No phone distance is used.
      */
     private static final class Warning implements Runnable {
-        // One 50 km/h recording paused for 7 s between adjacent distances.
-        // A positive stop sample extends this watchdog, never the owner lifetime.
-        private static final long RANGE_MS = 15000L, EARLY_MS = 1200L;
-        private long pendingAt;
-        private int pendingMeters, pendingCycle;
-        private String pendingOwner;
+        private static final int RECORD = 20, RANGE = 21, READ = 22, YIELD = 23,
+                CANCEL = 24, RETAIN = 26;
+        private static final int BIND = 1, QUEUE = 2, WAKE = 4, SCHEDULE = 8,
+                RECHECK = 16, ACTIVE = 32, SUSPENDED = 64;
+        // The broadcast and Handler transaction stays on the Navi thread.
+        // warning.rs owns the countdown, scale and warning lifetimes.
+        private final int[] state = new int[86];
         private Context context;
-        private int published;
-        private long publishedAt;
-        private long stockAt = -1L, measured, lastStop;
-        private int meters, window, shown, path, cycle;
-        private boolean suspended;
-        private String owner;
-        private String retryToken;
-        private long retryAt;
-
-        // Only the observed metric speed-camera layouts. Exclude speed signs,
-        // school zones without a camera, and all records with their own bar.
-        private int camera(int[] v) {
-            if (v == null || v[BAR_INDEX] != 0 || v[12] <= 0 || v[12] > 150 || v[15] != 1
-                    || (v[OVER_SPEED_ALARM] != 0 && v[OVER_SPEED_ALARM] != 1)) return 0;
-            if ((v[16] == 1 && (v[21] == 1 || v[21] == 5)) || (v[16] == 5 && v[21] == 3))
-                return 256 * v[16] + v[12];
-            return 0;
-        }
-
-        private void clear() {
-            meters = 0;
-            suspended = false;
-            owner = null;
-            lastStop = -1L;
-        }
-
-        void record(int[] v, boolean projection, long now) {
-            retryToken = null; // a newer OEM call already owns the output
-            int key = projection ? camera(v) : 0;
-            if (key == 0 || key != camera(latest)) {
-                clear();
-                if (published != 0) post(0L);
-            }
-            stockAt = key != 0 ? now : -1L;
-            // Some maps report the range up to 600 ms before the camera type.
-            // Pair it once, only across an idle -> camera transition.
-            if (pendingMeters != 0) {
-                if (key != 0 && now >= pendingAt && now - pendingAt <= EARLY_MS && guard()
-                        && pendingCycle == DanpungMapTheme.generation() && pendingOwner != null
-                        && pendingOwner.equals(source(now))) {
-                    start(pendingMeters, pendingAt, pendingOwner, pendingCycle);
-                    if (!post(0L)) clear();
-                }
-                pendingMeters = 0;
-                pendingOwner = null;
-            }
-            shown = 0; // this original stock call will replace the last overlay
-        }
-
-        private String source(long now) {
-            try {
-                String token = SystemProperties.get(DanpungMainOwner.KEY, "");
-                int p = token.startsWith("1;1;") ? PATH_AA : PATH_CP;
-                if (!DanpungMainOwner.current(p, token, now)) return null;
-                return token.substring(0, token.indexOf(';', 4) + 1); // path and writer PID, not per-write serial
-            } catch (Throwable unknown) { return null; }
-        }
-
-        private boolean current(long now) {
-            return owner != null && cycle == DanpungMapTheme.generation() && owner.equals(source(now))
-                    && now >= measured && now - measured < KEEP_MAX_MS && guard();
-        }
-
-        int level(long now) {
-            if (meters <= 0 || suspended || !current(now)) return 0;
-            if (DanpungStandard.speedNow(now) == 0) lastStop = now;
-            // Give a departing car time to receive the next OEM range. Repeated
-            // distances never advance measured or the absolute ten-minute cap.
-            if (now - Math.max(measured, lastStop) >= RANGE_MS) {
-                // An unknown speed must not leave a stale distance displayed.
-                // Retain only the comparison point for a later falling sample.
-                suspended = true;
-                return 0;
-            }
-            return DanpungStandard.trapBar(meters, window);
-        }
+        private int published, shown, path, cycle;
+        private long publishedAt, retryAt;
+        private String owner, pendingOwner, retryToken;
 
         private boolean post(long delay) {
             if (handler == null) return false;
@@ -651,49 +495,53 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
             return handler.postDelayed(this, delay);
         }
 
-        private void start(int value, long at, String from, int gen) {
-            owner = from;
-            cycle = gen;
-            path = from.startsWith("1;1;") ? PATH_AA : PATH_CP;
-            measured = at;
-            meters = value;
-            window = Math.max(200, value);
+        private boolean active() { return (state[8] & ACTIVE) != 0; }
+        private boolean suspended() { return (state[8] & SUSPENDED) != 0; }
+
+        // Caller holds LOCK. Only comparison results for the owner and
+        // pending writer are passed across JNI. No receipt leaves the JVM.
+        private int event(int op, int[] input, boolean projection, long now) {
+            boolean enabled = op != CANCEL && guard();
+            String writer = enabled && (op == RANGE || owner != null || pendingOwner != null) ? DanpungMainOwner.writer(now) : null;
+            state[0] = writer == null ? 0 : writer.startsWith("1;1;") ? PATH_AA : PATH_CP;
+            state[1] = writer == null ? -1 : DanpungMapTheme.generation();
+            state[2] = (enabled ? 1 : 0) | (projection ? 2 : 0)
+                    | (writer != null && writer.equals(owner) ? 4 : 0)
+                    | (writer != null && writer.equals(pendingOwner) ? 8 : 0)
+                    | (latest == null ? 0 : 16) | (published == 0 ? 0 : 32);
+            state[3] = op == READ ? DanpungStandard.speedNow(now) : -1;
+            state[4] = shown;
+            state[5] = input == null ? 0 : Math.min(input.length, FIELDS);
+            if (latest != null) System.arraycopy(latest, 0, state, 10, FIELDS);
+            if (input != null) System.arraycopy(input, 0, state, 32, state[5]);
+            if (DLanesBridge.guidance(op, state, now, 0) != 1) {
+                java.util.Arrays.fill(state, 0);
+                owner = pendingOwner = null;
+                return op == YIELD ? 1 : 0;
+            }
+            path = state[6];
+            cycle = state[7];
+            int actions = state[8], result = state[9];
+            if (!active()) owner = null;
+            else if ((actions & BIND) != 0) owner = writer;
+            if (op == RECORD || op == RANGE) pendingOwner = (actions & QUEUE) != 0 ? writer : null;
+            if ((actions & RECHECK) != 0) stockCount++;
+            if ((actions & (SCHEDULE | WAKE)) != 0 && !post(0L) && (actions & SCHEDULE) != 0) clear();
+            return result;
+        }
+
+        private void clear() { event(CANCEL, null, false, 0); }
+        boolean yields(int[] v, long now) { return event(YIELD, v, false, now) == 1; }
+        int level(long now) { return active() && !suspended() ? event(READ, null, false, now) : 0; }
+
+        void record(int[] v, boolean projection, long now) {
+            retryToken = null;
+            event(RECORD, v, projection, now);
+            shown = 0;
         }
 
         void range(int[] v, long now) {
-            // Only an unambiguous metric sample. Do not interpret popup, unit or invalid values.
-            boolean valid = v != null && v.length == 10 && v[0] > 0 && v[0] <= 1000
-                    && v[1] == 0 && v[2] == 0 && v[3] == 15 && v[4] == 15 && v[5] == 15
-                    && v[6] == 0 && v[7] == 65535 && v[8] == 15 && v[9] == 15;
-            pendingMeters = 0;
-            pendingOwner = null;
-            String from = valid && guard() && projecting() ? source(now) : null;
-            int gen = from == null ? -1 : DanpungMapTheme.generation();
-            if (from == null || gen < 0) {
-                clear();
-            } else if (camera(latest) == 0) {
-                clear();
-                if (!zone(latest) && (latest == null || latest[BAR_INDEX] == 0)) {
-                    pendingMeters = v[0];
-                    pendingAt = now;
-                    pendingOwner = from;
-                    pendingCycle = gen;
-                }
-            } else if (meters > 0) {
-                if (!current(now) || v[0] > meters) clear();
-                else if (v[0] != meters) {
-                    meters = v[0];
-                    measured = now;
-                    suspended = false;
-                }
-            } else if (stockAt >= 0 && now >= stockAt && now - stockAt <= 2000L) {
-                start(v[0], now, from, gen);
-            }
-            if (meters == 0) stockAt = -1L;
-            if (meters > 0 || shown > 0 || published > 0) {
-                stockCount++; // an in-flight turn must recheck against the new distance
-                if (!post(0L)) clear();
-            }
+            event(RANGE, v, projecting(), now);
         }
 
         @Override public void run() {
@@ -710,20 +558,20 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
                     if (retry != null) {
                         // One bounded attempt. Recompute the current bar in act(), never replay
                         // an earlier lease value or a record from before a phone takeover.
-                        if (applied || (meters != 0 && !suspended) || now < retryAt || now - retryAt >= 1000L
+                        if (navi[APPLIED] != 0 || (active() && !suspended()) || now < retryAt || now - retryAt >= 1000L
                                 || !DanpungMainOwner.current(path, retry, now)) return;
-                    } else if (meters == 0 && shown == 0) return;
-                    if (!projecting() || cycle != DanpungMapTheme.generation()) {
+                    } else if (!active() && shown == 0) return;
+                    boolean phone = projecting();
+                    if (cycle != DanpungMapTheme.generation() || !phone && shown == 0) {
                         clear();
                         shown = 0;
-                        return; // never replay an old trap record over the next navigation owner
+                        return;
                     }
+                    // Stock takes the route back without painting the strip. Give it its own newest record once.
+                    if (!phone) clear();
                     int next = level(now);
                     if (next > 0 && !post(1000L)) next = 0;
-                    if (next == 0 && !(suspended && current(now))) {
-                        clear();
-                        stockAt = -1L;
-                    }
+                    if (next == 0 && event(RETAIN, null, false, now) == 0) clear();
                     if (latest == null || retry == null && shown == next) return;
                     role = path;
                     if (next == 0 && retry == null) release = SystemProperties.get(DanpungMainOwner.KEY, "");
@@ -780,14 +628,20 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
     }
 
     private static boolean live(long now) {
-        return leaseUntil != 0 && now >= lastStamp && now < leaseUntil
-                && DanpungMainOwner.current(leasePath, leaseToken, now);
+        return DLanesBridge.guidance(LIVE, navi, now, 0) == 1 && DanpungMainOwner.current(navi[OWNER_PATH], leaseToken, now);
     }
 
-    /**
-     * A stock trap record about to go out: remembered as the newest stock record; the bar to put into it, or -1 to
-     * leave it. reset = the stock clear on media unmount, which always passes unchanged.
-     */
+    private static boolean display(int op, boolean projection, long now) {
+        int camera = projection ? WARNING.level(now) : 0;
+        navi[2] = (projection ? 4 : 0) | (projection && live(now) ? 2 : 0)
+                | (projection && camera == 0 && yields(latest, now) ? 8 : 0);
+        navi[3] = camera;
+        if (DLanesBridge.guidance(op, navi, now, 0) != 1) return false;
+        WARNING.shown = camera;
+        if ((navi[ACTIONS] & CLOSE) != 0) zoneOn = false;
+        return true;
+    }
+
     static int stock(int[] values, boolean reset, long now) {
         if (values == null) return -1;
         int[] copy = new int[FIELDS];
@@ -799,35 +653,12 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
             WARNING.record(copy, projecting, now);
             latest = copy;
             stockCount++;
-            boolean active = projecting && live(now);
-            path = leasePath;
-            int cameraBar = WARNING.level(now);
-            if (cameraBar > 0) {
-                WARNING.shown = cameraBar;
-                applied = false;
-                ev = 0;
-                path = WARNING.path;
-                bar = cameraBar;
-            } else if (reset || !active) {
-                if (reset || !projecting) leaseUntil = 0L;
-                applied = false;
-                zoneOn = false;
-                return -1;
-            } else if (yields(copy)) {
-                applied = false;
-                zoneOn = false;
-                ev = yielded ? 0 : EV_YIELD;
-                yielded = true;
-                bar = -1;
-                note = heldNote(ev != 0, path, leaseBar, copy);
-            } else {
-                yielded = false;
-                applied = true;
-                appliedBar = leaseBar;
-                ev = EV_STOCK;
-                bar = leaseBar;
-                zoneNote = zoneNote(true, path, leaseBar, 0, copy);
-            }
+            if (!display(STOCK, projecting, now) || (navi[ACTIONS] & SKIP) != 0) return -1;
+            path = WARNING.shown > 0 ? WARNING.path : navi[OWNER_PATH];
+            ev = navi[EVENT];
+            bar = navi[RESULT_BAR];
+            if ((navi[ACTIONS] & HELD) != 0) note = heldNote(ev != 0, path, navi[OWNER_BAR], copy);
+            if ((navi[ACTIONS] & ZONE) != 0) zoneNote = zoneNote(true, path, navi[OWNER_BAR], 0, copy);
         }
         if (ev != 0) line("stocknavi", ev, path, bar < 0 ? copy[BAR_INDEX] : bar, 1, bar < 0 ? 1 : 0);
         decision(path, copy[BAR_INDEX], bar < 0 ? copy[BAR_INDEX] : bar,
@@ -958,8 +789,8 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
             before = latest == null ? -1 : latest[BAR_INDEX];
             if (action[0] == WARN_RELEASE && stockCount != decidedCount) return false;
             if (action[0] == EV_ON || action[0] == EV_BAR) {
-                if (path != leasePath || !live(now()) || !projecting() || yields(latest) || WARNING.level(now()) > 0) {
-                    applied = false;
+                if (path != navi[OWNER_PATH] || !live(now()) || !projecting() || yields(latest, now()) || WARNING.level(now()) > 0) {
+                    navi[APPLIED] = 0;
                     return false;
                 }
             }
@@ -988,7 +819,7 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
             return true;
         }
         synchronized (LOCK) {
-            applied = false; // try again on the next renewal
+            navi[APPLIED] = 0; // try again on the next renewal
             if (warning) WARNING.shown = 0;
         }
         line("stocknavi", EV_FAIL, path, record[BAR_INDEX], latest() == null ? 0 : 1, 0);
@@ -999,19 +830,7 @@ public final class DanpungTrapBar extends BroadcastReceiver implements Runnable 
     private static int[] correction() {
         if (latest == null) return null;
         int[] record = latest.clone();
-        long now = now();
-        boolean projection = projecting();
-        WARNING.shown = projection ? WARNING.level(now) : 0;
-        if (WARNING.shown > 0) {
-            record[BAR_INDEX] = WARNING.shown;
-            applied = false;
-        } else if (projection && live(now) && !yields(latest)) {
-            record[BAR_INDEX] = leaseBar;
-            applied = true;
-            appliedBar = leaseBar;
-        } else {
-            applied = false;
-        }
+        if (display(CORRECT, projecting(), now()) && navi[RESULT_BAR] >= 0) record[BAR_INDEX] = navi[RESULT_BAR];
         return record;
     }
 

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import os
-import platform
 import re
 import shutil
 import socket
@@ -19,6 +18,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
+from tools import test_kit  # noqa: E402
 WIRELESS_JAVA = REPO / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java"
 CPTHEME_JAVA = REPO / "src" / "kr-cptheme" / "java" / "kr" / "danpung" / "cpc"
 # Host-only regression harness (not a DEX chain input): lives with the other tests/core Java harnesses.
@@ -199,7 +199,8 @@ public final class DanpungClimate {
     static final int COMPACT_WIDTH_MAX = 1280;
     static volatile boolean themeGuarded;
     static volatile boolean up = true;
-    static volatile int screenWidthPx = 1920, projectionWidthPx = 1920;
+    static volatile int screenWidthPx = 1920, projectionWidthPx = 1920, expectedWidthPx, widthWhy = 1;
+    static int expectedWidth() { return 0; }
     static String viewport() {
         if (screenWidthPx > 0 && screenWidthPx != 1920) return "compact";
         if (projectionWidthPx == 1920) return "wide";
@@ -216,9 +217,17 @@ public final class DanpungClimate {
         return themeGuarded || "1".equals(prop("sys.danpung.cptheme.guard"));
     }
     static boolean controlsOn(File flag) { return "wide".equals(viewport()) && !isThemeGuarded() && flag != null && flag.isFile() && "1".equals(prop(PROP_ON)); }
-    static boolean pairRequested(File climate, File theme) {
-        return "wide".equals(viewport()) && "1".equals(prop(PROP_ON)) && "1".equals(prop(DanpungTheme.PROP)) && climate.isFile() && theme.isFile();
+    static File activeControl, activeBootId;
+    static final String PROP_GUARD = "sys.danpung.cpc.guard";
+    static int climateLink() { return 0; }
+    static int guardCount(long now) { return 0; }
+    static boolean isStdGuarded() { return false; }
+    static void guardTick() { }
+    static void guardBusy() { }
+    static boolean pairAllowed(File climate, File theme) {
+        return "1".equals(prop(PROP_ON)) && "1".equals(prop(DanpungTheme.PROP)) && climate.isFile() && theme.isFile();
     }
+    static boolean pairRequested(File climate, File theme) { return "wide".equals(viewport()) && pairAllowed(climate, theme); }
     static boolean isCompactScreen(Context ctx) { return compact; }
     static int publishScreenWidth(Context ctx) { return screenWidthPx; }
     static void evaluate(String why, File cFlag, File tFlag) { evaluateCalls++; }
@@ -231,6 +240,7 @@ public final class DanpungClimate {
         themeGuarded = false;
         up = true;
         screenWidthPx = projectionWidthPx = 1920;
+        expectedWidthPx = 0;
         compact = false;
         evaluateCalls = 0;
         clearIfAllOffCalls = 0;
@@ -1397,51 +1407,6 @@ def _find_mksh() -> str | None:
     return None
 
 
-def _find_cargo() -> Path | None:
-    if env_cargo := os.environ.get("CARGO"):
-        cand = Path(env_cargo)
-        if cand.is_file():
-            return cand
-    cache_root = _cache_root()
-    pinned = cache_root / "rust-1.98.1" / "bin" / "cargo"
-    if pinned.is_file():
-        return pinned
-    if found := shutil.which("cargo"):
-        return Path(found)
-    for cand in (
-        *sorted(cache_root.glob("rust-*/bin/cargo"), reverse=True),
-        Path.home() / ".cargo" / "bin" / "cargo",
-    ):
-        if cand.is_file():
-            return cand
-    return None
-
-
-def _find_zig() -> Path | None:
-    if found := shutil.which("zig"):
-        return Path(found)
-    for cand in sorted((_cache_root() / "zig").glob("*/zig"), reverse=True):
-        if cand.is_file():
-            return cand
-    return None
-
-
-def _find_java_tools() -> tuple[str | None, str | None]:
-    javac = shutil.which("javac")
-    java = shutil.which("java")
-    if javac and java:
-        return javac, java
-    if os.name == "posix":
-        local = Path.home() / "bin"
-        if all((local / name).is_file() for name in ("javac", "java")):
-            return str(local / "javac"), str(local / "java")
-        for cand_javac in sorted(_cache_root().glob("*/host-jdk/bin/javac"), reverse=True):
-            cand_java = cand_javac.with_name("java")
-            if cand_javac.is_file() and cand_java.is_file():
-                return str(cand_javac), str(cand_java)
-    return None, None
-
-
 def _root_prefix() -> list[str]:
     if os.name == "posix" and os.geteuid() != 0:
         unshare = shutil.which("unshare")
@@ -1451,148 +1416,22 @@ def _root_prefix() -> list[str]:
     return []
 
 
-def _build_linux_dcore(scratch: Path) -> Path:
-    if supplied := os.environ.get("DANPUNG_DCORE_BIN"):
-        supplied_path = Path(supplied)
-        if supplied_path.is_file():
-            return supplied_path
-    cargo = _find_cargo()
-    if cargo is None:
-        raise RuntimeError("Linux DCore 빌드를 위한 cargo를 찾을 수 없습니다.")
-    target_dir = scratch / "target"
-    env = dict(os.environ)
-    for key in tuple(env):
-        if key.startswith(("CARGO_", "RUSTFLAGS", "RUSTC_", "CLIPPY_")):
-            del env[key]
-    path_entries = [str(cargo.parent)]
-    if env.get("PATH"):
-        path_entries.append(env["PATH"])
-    rustc = cargo.parent / "rustc"
-    if rustc.is_file():
-        env["RUSTC"] = str(rustc)
-    joined_path = os.pathsep.join(path_entries)
-    if shutil.which("cc", path=joined_path) is None:
-        zig = _find_zig()
-        if zig is not None:
-            cc_dir = scratch / "cc-wrap"
-            cc_dir.mkdir(parents=True, exist_ok=True)
-            wrapper = cc_dir / "cc"
-            wrapper.write_text(
-                '#!/bin/sh\nexec "$DANPUNG_HOST_ZIG" cc -target "$DANPUNG_HOST_TARGET" "$@"\n',
-                encoding="ascii",
-                newline="\n",
-            )
-            wrapper.chmod(0o755)
-            env["DANPUNG_HOST_ZIG"] = str(zig)
-            env["DANPUNG_HOST_TARGET"] = f"{platform.machine()}-linux-gnu.2.31"
-            path_entries.insert(0, str(cc_dir))
-    env.update(
-        CARGO_TARGET_DIR=str(target_dir),
-        CARGO_INCREMENTAL="0",
-        CARGO_NET_OFFLINE="true",
-        PATH=os.pathsep.join(path_entries),
-        PYTHONDONTWRITEBYTECODE="1",
-    )
-    subprocess.run(
-        [
-            str(cargo),
-            "build",
-            "--offline",
-            "--locked",
-            "--manifest-path",
-            str(REPO / "src" / "d-native" / "Cargo.toml"),
-            "-p",
-            "d-core",
-        ],
-        env=env,
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
-    dcore = target_dir / "debug" / "DCore"
-    if not dcore.is_file():
-        raise RuntimeError(f"빌드된 DCore 실행 파일이 없습니다: {dcore}")
-    return dcore
+def _linux_dcore() -> Path:
+    supplied = Path(os.environ.get("DANPUNG_DCORE_BIN", ""))
+    return supplied if supplied.is_file() else test_kit.program("bin/DCore")
 
 
 class CpBootstrapGuardTests(unittest.TestCase):
-    _linux_dcore: Path | None = None
-    _wsl_dcore_bin: str | None = None
-
-    @classmethod
-    def _dcore(cls) -> Path:
-        if cls._linux_dcore is None:
-            tmp = tempfile.TemporaryDirectory(prefix="dp-cp-dcore-")
-            cls.addClassCleanup(tmp.cleanup)
-            cls._linux_dcore = _build_linux_dcore(Path(tmp.name))
-        return cls._linux_dcore
-
-    @classmethod
-    def _ensure_wsl_dcore(cls) -> str:
-        if cls._wsl_dcore_bin is not None:
-            return cls._wsl_dcore_bin
-        wsl_tmp = subprocess.check_output(
-            ["wsl.exe", "--exec", "mktemp", "-d", "/tmp/dp-cp-dcore.XXXXXXXX"],
-            text=True,
-            timeout=30,
-        ).strip()
-        if not wsl_tmp.startswith("/tmp/"):
-            raise RuntimeError(f"예상치 못한 WSL 임시 경로: {wsl_tmp!r}")
-        cls.addClassCleanup(
-            lambda: subprocess.run(
-                ["wsl.exe", "--exec", "rm", "-rf", wsl_tmp],
-                check=False,
-                timeout=30,
-            )
-        )
-        build_script = (
-            'set -eu; '
-            'CARGO_BIN="${CARGO:-$HOME/.cache/danpung/rust-1.98.1/bin/cargo}"; '
-            'if [ ! -x "$CARGO_BIN" ]; then CARGO_BIN="$(command -v cargo)"; fi; '
-            'RUSTC_BIN="$(dirname "$CARGO_BIN")/rustc"; '
-            'export CARGO_TARGET_DIR="$1/target" CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=true; '
-            'if [ -x "$RUSTC_BIN" ]; then export RUSTC="$RUSTC_BIN"; fi; '
-            '"$CARGO_BIN" build --offline --locked --manifest-path src/d-native/Cargo.toml -p d-core >&2; '
-            'printf "%s\\n" "$1/target/debug/DCore"'
-        )
-        proc = subprocess.run(
-            ["wsl.exe", "--cd", str(REPO), "--exec", "sh", "-c", build_script, "build-dcore", wsl_tmp],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=300,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"WSL DCore 빌드 실패:\n{proc.stdout}\n{proc.stderr}")
-        cls._wsl_dcore_bin = proc.stdout.strip().splitlines()[-1]
-        return cls._wsl_dcore_bin
-
     def _delegate_if_windows(self, method_name: str) -> bool:
         if os.name != "nt":
             return False
-        wsl_dcore = self._ensure_wsl_dcore()
+        # WSL은 컴파일하지 않는다. DANPUNG_HISTORY_CHAIN_OUT의 시험 묶음을 넘겨받는다.
         proc = subprocess.run(
-            [
-                "wsl.exe",
-                "--cd",
-                str(REPO),
-                "--exec",
-                "env",
-                "PYTHONDONTWRITEBYTECODE=1",
-                f"DANPUNG_DCORE_BIN={wsl_dcore}",
-                "python3",
-                "-I",
-                "-B",
-                "tests/core/" + Path(__file__).name,
-                f"CpBootstrapGuardTests.{method_name}",
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=180,
+            ["wsl.exe", "--cd", str(REPO), "--exec", "python3", "-I", "-B", "tests/core/" + Path(__file__).name,
+             f"CpBootstrapGuardTests.{method_name}"],
+            env=dict(os.environ, WSLENV="DANPUNG_HISTORY_CHAIN_OUT/p:DANPUNG_DCORE_BIN/p:PYTHONDONTWRITEBYTECODE",
+                     PYTHONDONTWRITEBYTECODE="1"),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
         )
         self.assertEqual(
             proc.returncode,
@@ -1604,7 +1443,7 @@ class CpBootstrapGuardTests(unittest.TestCase):
     def test_manager_retry_waits_for_the_theme_worker(self) -> None:
         if self._delegate_if_windows("test_manager_retry_waits_for_the_theme_worker"):
             return
-        dcore = self._dcore()
+        dcore = _linux_dcore()
         prefix = _root_prefix()
         boot_id = "00000000-0000-4000-8000-000000000001"
         retry_property = "sys.danpung.cpretry"
@@ -1715,14 +1554,8 @@ class CpBootstrapGuardTests(unittest.TestCase):
     def test_native_climate_theme_pair(self) -> None:
         if self._delegate_if_windows("test_native_climate_theme_pair"):
             return
-        if sys.platform != "linux":
-            self.skipTest("Linux 파일 및 세션 잠금 회귀")
         from tests.core.carplay_host_fixture import compile_host
 
-        zig = _find_zig()
-        cc = shutil.which("cc")
-        if not cc and zig is None:
-            self.skipTest("호스트 C 컴파일러 또는 Zig 필요")
         with tempfile.TemporaryDirectory(prefix="cp-pair-") as td:
             for name in ("cp_pair_native", "cp_appearance_native"):
                 work = Path(td) / name
@@ -1734,7 +1567,7 @@ class CpBootstrapGuardTests(unittest.TestCase):
     def test_receiver_dhcp_and_timeout_form_one_redacted_event_window(self) -> None:
         if self._delegate_if_windows("test_receiver_dhcp_and_timeout_form_one_redacted_event_window"):
             return
-        dcore = self._dcore()
+        dcore = _linux_dcore()
         mod_src = LOGD_MOD_RS.read_text(encoding="utf-8")
         spec_block = mod_src.split("pub const BASIC_TAG_SPEC:", 1)[1].split("];", 1)[0]
         basic_tags = dict(re.findall(r'\("([^"]+)",\s*(\d+)\)', spec_block))
@@ -1775,7 +1608,7 @@ class CpBootstrapGuardTests(unittest.TestCase):
     def test_midnight_handshake_and_dhcp_burst(self) -> None:
         if self._delegate_if_windows("test_midnight_handshake_and_dhcp_burst"):
             return
-        dcore = self._dcore()
+        dcore = _linux_dcore()
         start = "CarPlay_: [ DipoService ] startCarPlaySession() : isCpPhoneBtAudioPlaying = false"
         bonjour = "TccCarPlay: [AirPlay] Registering Bonjour _airplay._tcp. port 7000"
         dhcp = "dnsmasq: DHCPACK(wlan0) 192.0.2.56 SYNTHETIC-PEER"
@@ -1805,7 +1638,7 @@ class CpBootstrapGuardTests(unittest.TestCase):
     def test_two_local_attempts_and_unattributed_fallback(self) -> None:
         if self._delegate_if_windows("test_two_local_attempts_and_unattributed_fallback"):
             return
-        dcore = self._dcore()
+        dcore = _linux_dcore()
         start = "I CarPlay_: [ DipoService ] startCarPlaySession() : isCpPhoneBtAudioPlaying = false"
         timeout = "I CarPlay_: [ DipoService ] displayConnectionError() mConnectionErrorCnt:1"
         def request(tx, ev=0):
@@ -1840,7 +1673,7 @@ class CpBootstrapGuardTests(unittest.TestCase):
             [],
             mksh=Path(mksh) if mksh else None,
         )
-        dcore = self._dcore()
+        dcore = _linux_dcore()
         messages = [
             "get wifiMacAddress [02 00 00 00 00 56]",
             "callback [02 00 00 00 00 56]",
@@ -1861,21 +1694,9 @@ class CpBootstrapGuardTests(unittest.TestCase):
             self.assertNotIn(secret, detail)
 
     def test_java_start_session_and_pre_setup_guard(self) -> None:
-        if os.name == "nt":
-            # The worker creates owner-only files and replaces them by POSIX rename.
-            run = subprocess.run(
-                ["wsl.exe", "--cd", str(REPO), "--exec", "env", "PYTHONDONTWRITEBYTECODE=1",
-                 "python3", "-I", "-B", "tests/core/test_cp_bootstrap_guard.py",
-                 "CpBootstrapGuardTests.test_java_start_session_and_pre_setup_guard", "-v"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
-            )
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertNotIn("skipped", run.stderr)
+        # The worker creates owner-only files and replaces them by POSIX rename.
+        if not test_kit.recording() and self._delegate_if_windows("test_java_start_session_and_pre_setup_guard"):
             return
-        javac, java = _find_java_tools()
-        if not javac or not java:
-            self.skipTest("javac/java not available on PATH")
-
         with tempfile.TemporaryDirectory(prefix="dp-cp-guard-") as td:
             root = Path(td)
             src_dir = root / "src"
@@ -1897,12 +1718,13 @@ class CpBootstrapGuardTests(unittest.TestCase):
             for name in ("StartSession.java", "DanpungTheme.java", "CpLayoutDiag.java"):
                 sources.append(str(CPTHEME_JAVA / name))
             sources.append(str(CPTHEME_TEST))
-            from tools.build import ensure_wireless_host
+            from tools.build import ensure_wireless_host, javac, jdk
             ensure_wireless_host()
             sources.append(str(WIRELESS_JAVA))
 
-            cp = subprocess.run(
-                [javac, "-encoding", "UTF-8", "-d", str(cls_dir), *sources],
+            java = jdk("java")
+            cp = javac(
+                ["-encoding", "UTF-8", "-d", str(cls_dir), *sources],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -1975,7 +1797,7 @@ class CpBootstrapGuardTests(unittest.TestCase):
         self.assertIn("HfDeviceBTCMSppApi", detail_rs, "HfDeviceBTCMSppApi drop rule missing in detail.rs")
         self.assertIn("Valid byte:", detail_rs, "SPP Valid byte drop rule missing in detail.rs")
 
-        dcore = self._dcore()
+        dcore = _linux_dcore()
         with tempfile.TemporaryDirectory(prefix="dp-detailfilter-") as td:
             out_dir = Path(td)
             feed_lines: list[str] = []

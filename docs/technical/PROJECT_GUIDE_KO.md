@@ -1,10 +1,10 @@
-# 단풍 1.0.3-r4 기능별 구현과 관련 문서
+# 단풍 1.0.4-r6 기능별 구현과 관련 문서
 
 [프로젝트 소개](../../README.md) · [호스트별 개발 절차](../BUILD_HOSTS_KO.md) · [기술 문서 지도](README.md) · [릴리스 변경 기록](../CHANGELOG_KO.md)
 
-단풍 `1.0.3-r4`는 국내형 Gen5W V039·V040에 [Native 범용 설치본](native-dex-porter.md) 하나를 배포합니다. 아이오닉 6 V040과 기아 EV6 V040을 포함해 9개 조합에서 순정 파일로 복원 결과를 대조합니다. `libDWireless.so`는 [무선 연결 정책](connection-establishment.md)과 [CarPlay 주 안내 판정](packet-analysis.md#개발판의-carplay-주-안내-판정)을 처리합니다.
+단풍 `1.0.4-r6`는 국내형 Gen5W V039·V040에 [Native 범용 설치본](native-dex-porter.md) 하나를 배포합니다. 아이오닉 6 V040과 기아 EV6 V040을 포함해 9개 조합에서 순정 파일로 복원 결과를 대조합니다. `libDWireless.so`는 [무선 연결 정책](connection-establishment.md)과 [CarPlay 주 안내 판정](packet-analysis.md#개발판의-carplay-주-안내-판정)을 처리합니다.
 
-[정식 설치본 조립](../BUILD_HOSTS_KO.md#d-정식-출고)에는 `--native-release`를 지정합니다. 새로 설치하면 [공통 공조](climate-103.md)는 켜지고 개발 모드와 로그는 꺼집니다. 무선 CarPlay의 와이드 전체 화면에서 S2를 요청합니다. 업데이트 시 저장한 공통 공조 선택을 보존합니다. 실차 시험용은 `--native-test`로 조립합니다. 옵션을 생략하면 기존 Fast와 Universal을 조립합니다. 두 방식은 [비교 시험용](profiles-package.md#universal-test)으로 유지합니다.
+[정식 설치본 조립](../BUILD_HOSTS_KO.md#d-정식-출고)에는 `--native-release`를 지정합니다. 현재 개발 소스에서는 Windows에서 조립하고 Linux에서 시험하며, 시험을 통과한 뒤 설치 ZIP이 생깁니다. 새로 설치하면 [공통 공조](climate-103.md)는 켜지고 개발 모드와 로그는 꺼집니다. 무선 CarPlay의 와이드 전체 화면에서 S2를 요청합니다. 업데이트 시 저장한 공통 공조 선택을 보존합니다. 이 옵션을 생략하거나 `--native-test`를 지정하면 [실차 시험본](profiles-package.md#native-정식판과-시험본)을 조립합니다.
 
 ## 차종별 기준
 
@@ -20,9 +20,9 @@
 
 표의 순정 열은 V039 기반 비교입니다. 각 구현의 출처와 패치 대상은 [변경 근거 원장](modifications/README.md)에서 추적할 수 있습니다. 등록된 프로필별 검증 결과와 실차에서 확인할 항목은 [검증 범위](../VERIFICATION_KO.md)를 참고하세요.
 
-| 영역 | 국내형 순정 V039 | 상위 프로젝트의 기여 | 단풍 `1.0.3-r4` 변경 및 추가 구현 |
+| 영역 | 국내형 순정 V039 | 상위 프로젝트의 기여 | 단풍 `1.0.4-r6` 변경 및 추가 구현 |
 |---|---|---|---|
-| **1. 설치·복구·호환** | 읽기 전용 순정 시스템, 무선 권한 XML과 차종별 설정 | NEMESIS 1.17.2 LivePatch의 `engine=exec`와 순정 KitKat 최적화기 | `lp-dex-porter`가 세대별 편집 규칙 7개를 적용해 앱 7개를 변환하고 `lp-native-porter`가 라이브러리 5개를 복원합니다. [패키지 계약](profiles-package.md) |
+| **1. 설치·복구·호환** | 읽기 전용 순정 시스템, 무선 권한 XML과 차종별 설정 | NEMESIS 1.17.4 LivePatch의 `engine=exec`와 순정 KitKat 최적화기 | `lp-dex-porter`가 세대별 편집 규칙 7개를 적용해 앱 7개를 변환하고 `lp-native-porter`가 라이브러리 5개를 복원합니다. [패키지 계약](profiles-package.md) |
 | **2. 무선 AP·USB Wi-Fi** | 내장 Wi-Fi 미탑재 트림은 유선 프로젝션 전용 | 내장 `wlan0` 또는 특정 외부 핫스팟 중심 | 칩셋·패키지 비종속 **3-Class 범용 USB Wi-Fi**(`builtin` / `usb-wlan0` / 외부 `hostapd`+`DCore netlink-ap` 커널 증명, ACS 채널 역산), [`ApLease`](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/ApLease.java) `3,000 ms` 연결 정보와 프로퍼티·소켓 분리, 콜드부트 `PENDING → READY/STOCK` 경합·서비스 교체 세대 격리·iAP2 100칸 큐 가득 참 유한 재시도·무선 AA 스테일 피어 fail-closed 유휴 확인(`DanpungExistingAp`), 외부 AP CarPlay 테마 확장 |
 | **3. 듀얼폰 전환·통화·오디오** | 무선 전환·백그라운드 간섭 미고려, 무선 CP 중 `resetUSB()` VBUS 전원 리셋 발생, `J.a` `status=2` 선송출 레이스, `e/d` `CallStateUpdate` 루프 중 조기 송출 | 기본 무선 세션 및 `libCarPlayAudio.so` AAC/Opus 코덱 제안, 상류 `#16`/`#38` 검토 | 대칭 `AA ↔ CP` 듀얼폰 BT/SPP/공유 AP 보호(`SwitchCore.CP_AFTER_AA_END_MS=20 ms`·`J.b → J.p(2)` `bt.spp-thread-before-status`·SPP 쓰기 1회 재시도), **신규 페어링(`BOND_BONDING → BOND_BONDED`) iPhone 1회(90초) AA → CarPlay 자동 전환(`SwitchCore.freshTakeover`, 역순 도착 포함)**, `Bridge.sSession` `comp=4` `re-attach` 5초 보호, `0x11` → `0x1c` 안전한 정지, 무선 `resetUSB()` 건너뜀, `comp=5` 통화·곡명 서비스 재무장 및 `e/d` 루프 종료 후 **UUID별 통화 상태 격리·종료 후 대기 통화 보호**, `MainAudio` 비토글 자동 재생, 무선 CarPlay 화면 이어읽기 유예(`1,500 ms`), 디코더 오류 코드 `1..3` 필터(상류 `#16`), 콜드부트 첫 영상 `10.2초` 재시도·차량 개입 즉시 취소(`AutoCarPlay`), CarPlay 안내음 자동 보정·`cp_nav_db` 감쇄 및 `101`번 PCM 계측(`navpcm`) · 등록된 9개 프로필에서 일반 모드와 개발 모드 모두 **무선 연결 안정화** 설정을 제공합니다. 기본값은 켜짐이며 공조·테마와 독립적으로 다음 연결부터 반영합니다. |
 | **4. 무선 AA 핸드셰이크·오디오** | `ro.protocol.version=14` 고정(Major/Minor 역전, 5 GHz 채널 미명시, PCM 전용) | 표준 GPM 수신 경로 (`jni/1.4.1` 네이티브) | `ro.protocol.version=14` 유지(V039 `onAuthenticationResult` 부재에 따른 BT 페어링 파괴 안전 회피) + `WirelessExplorer` 정방향/5 GHz 채널 교정 + 무선 전용 **`AAC-LC`**(`ch=20, 21`) 추가 광고 + 무선 미디어 오디오 버퍼 `[기본]`/`[크게]`(`24`/`36` 프레임) |
@@ -41,7 +41,7 @@
 flowchart LR
     Phone["스마트폰 (Android Auto / CarPlay)"]
 
-    subgraph HU["Gen5W 헤드유닛 (Android 4.4.2 KitKat · NEMESIS 1.17.2+ 하이브리드 LivePatch RO 오버레이)"]
+    subgraph HU["Gen5W 헤드유닛 (Android 4.4.2 KitKat · NEMESIS 1.17.4+ 하이브리드 LivePatch RO 오버레이)"]
         direction TB
         BT["Bluetooth / HKMC_BtSettings / PhoneProjection"]
         AP["dp-usbwifi-provider (3-Class AP 판별 · ApLease)"]
@@ -89,7 +89,7 @@ flowchart LR
 | [다른 차종 포팅 실습](../PORTING_KO.md) | 새 Gen5W 차종의 순정 지문 추출, `NEMESIS 1.17.2+` `engine=dex` 지문 팩·`overrides/` 및 네이티브 5종 어셈블리 포팅 절차, V039 기준 4개 프로필([아이오닉 5](../../profiles/hyundai/neev/kor/260902/profile.json) · [캐스퍼 `AX1`](../../profiles/hyundai/ax1/kor/260902/profile.json) · [투싼 하이브리드 `NX4`](../../profiles/hyundai/nx4/kor/260902/profile.json) · [아이오닉 6 `CEEV`](../../profiles/hyundai/ceev/kor/260902/profile.json)) |
 | [비공개 보관소 구성 및 순정 `/system` 추출](../PRIVATE_VAULT_SETUP_KO.md) | 비공개 입력 구조, 읽기 전용 추출 USB(`--stock-extract-only`), API 17 v1 서명 키 발급, 클린룸 검증과 설치 ZIP 조립 |
 | [단풍 앱 사용 안내](../USER_GUIDE_KO.md) | `Danpung Manager` 7개 탭 전체 기능, 설정 설명, 와이드/캐스퍼 `1280×720` DPI·공조 비교표, 외기 온도 시트 전환, 스크린샷 안내 |
-| [설치 · 업데이트 · 안전 모드 · Hero UI 안내](../INSTALL_AND_SAFEMODE_KO.md) | `NEMESIS 1.17.2+` 하이브리드 LivePatch 원리, 기존 `/system` 패키지 제거 경로(`jmk-autoplay-hud` 선복원 포함), `Wipe NEMESIS` 경고, 비상 안전 모드 USB, AA `Hero` UI 활성화·원복 |
+| [설치 · 업데이트 · 안전 모드 · Hero UI 안내](../INSTALL_AND_SAFEMODE_KO.md) | `NEMESIS 1.17.4+` 하이브리드 LivePatch 원리, 기존 `/system` 패키지 제거 경로(`jmk-autoplay-hud` 선복원 포함), `Wipe NEMESIS` 경고, 비상 안전 모드 USB, AA `Hero` UI 활성화·원복 |
 | [정식 릴리스 변경 기록](../CHANGELOG_KO.md) · [이전 변경 기록](../changelogs/README.md) | `1.0.0-r4`에서 `1.0.1-r7`까지의 변경 사항, Native 설치 ZIP 구성과 검증 범위 |
 | [공개본 검증 결과](../VERIFICATION_KO.md) · [차량 연결 확인표](../CONNECTION_CHECK_KO.md) | 호스트/빌드/실차 검증 범위 분리, 정차·주행 차량 연결 체크리스트 |
 | [문서·작업 이력 분류 정책](../DOCUMENTATION_POLICY_KO.md) | 공개 저장소(`docs/`)와 비공개 작업 이력(볼트 `history/`) 경계, 승격 절차, 절대 금지선 |

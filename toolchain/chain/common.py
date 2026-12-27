@@ -43,6 +43,7 @@ ZIG_ARCHIVE_SHA256 = json.loads(
 ZIG_URL = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
 ZIG_WIN_URL = "https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip"
 
+REFRESH_HINT = "소스를 바꾼 결과라면 --refresh-pins로 새 지문을 만들어 검토한 뒤 커밋하세요."
 METHOD_RE = re.compile(r"^\.method [^\n]*\n.*?^\.end method$", re.M | re.S)
 _CASE_SENSITIVE_LOCK = threading.Lock()
 
@@ -95,7 +96,7 @@ def ensure_case_sensitive_dir(path: Path) -> Path:
         fsutil = shutil.which("fsutil.exe") or shutil.which("fsutil") or "fsutil.exe"
         res = subprocess.run(
             [fsutil, "file", "setCaseSensitiveInfo", str(target), "enable"],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, errors="replace", timeout=30,
         )
         if res.returncode != 0 or not _keeps_case_variants(target):
             detail = (res.stdout + "\n" + res.stderr).strip()
@@ -194,7 +195,7 @@ def reexec_in_wsl(script_path: Path, argv: list[str], distro: str = "Ubuntu") ->
     path_flags = {
         "--private-dir", "--out", "--cache", "--java", "--android-jar",
         "--r8", "--aapt2", "--zig", "--cc1", "--mksh", "--bsdiff-path",
-        "--export-profile", "--stock-dir", "--ax1-stock-dir", "--key-dir",
+        "--refresh-pins", "--stock-dir", "--ax1-stock-dir", "--key-dir",
     }
     converted: list[str] = []
     i = 0
@@ -869,23 +870,23 @@ def baksmali_x(
     require(not (res.stdout + res.stderr).strip(), f"baksmali x diagnostics: {log_path}")
 
 
-def smali_a(tools: ToolEnv, smali_dir: Path, out_dex: Path, log_path: Path, *, api: int = 18) -> None:
+def smali_a(tools: ToolEnv, smali_dir: Path, out_dex: Path, log_path: Path) -> None:
     out_dex.parent.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
         if tools.use_smali_daemon():
-            diag = tools.run_smali_daemon("assemble", api, out_dex, smali_dir, log_path=log_path)
+            diag = tools.run_smali_daemon("assemble", 18, out_dex, smali_dir, log_path=log_path)
             require(not diag.strip(), f"smali a diagnostics: {log_path}")
             return
         tool_dir = tools.ensure_smali_tool()
         cp = os.pathsep.join([str(tool_dir), tools.smali_cp])
         res = run_cmd([
             tools.java, *java_base_opts(), "-Xmx1536m", "-cp", cp,
-            "SmaliTool", "assemble", str(api), out_dex, smali_dir,
+            "SmaliTool", "assemble", "18", out_dex, smali_dir,
         ], log_path=log_path)
     else:
         res = run_cmd([
             tools.java, "-Xmx1536m", "-cp", tools.smali_cp,
-            "org.jf.smali.Main", "a", "-a", str(api), "-j", "1", "-o", out_dex, smali_dir,
+            "org.jf.smali.Main", "a", "-a", "18", "-j", "1", "-o", out_dex, smali_dir,
         ], log_path=log_path)
     require(not (res.stdout + res.stderr).strip(), f"smali a diagnostics: {log_path}")
 

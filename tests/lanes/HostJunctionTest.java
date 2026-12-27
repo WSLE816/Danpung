@@ -4,7 +4,7 @@ package kr.danpung.dnative;
 import java.util.Arrays;
 import java.util.Random;
 
-/** Exercise the real library and the module-off codec on exactly the same samples. */
+/** Exercise the real library and a host-only reference codec on exactly the same samples. */
 public final class HostJunctionTest {
     private static int geometries, samples;
     private static final int[][] SHAPES = {
@@ -13,13 +13,84 @@ public final class HostJunctionTest {
         {42,44,45}, {37,39,56}, {47,49,53},
     };
 
+    private static int stockDirections(byte[] f) {
+        if (f == null || f.length < 67 || (f[0] & 255) != 0xf1) return 0;
+        int count = f[1] & 255, pockets = f[2] & 255;
+        int left = 32 - Integer.numberOfLeadingZeros(pockets >>> 4);
+        int right = 32 - Integer.numberOfLeadingZeros(pockets & 15);
+        if (count > 16 || left + right >= count) return 0;
+        int mask = 0;
+        for (int lane = 0; lane < count; lane++) {
+            int at = 19 + lane * 3;
+            int a = f[at] & 255, b = f[at + 1] & 255, c = f[at + 2] & 255;
+            int reason = LaneReference.stockRowReason(f[3 + lane] & 255, a, b, c);
+            if (reason == 1 || reason == 5) return 0;
+            if (reason == 0) mask |= (1 << LaneReference.family(a)) | (1 << LaneReference.family(b)) | (1 << LaneReference.family(c));
+        }
+        return mask >>> 1;
+    }
+
+    private static boolean renderJunction(byte[] layout, int choice, byte[] out) {
+        int target = choice == 5 ? 1 : choice;
+        if (target < 1 || target > 4 || out == null || layout == null || out.length != layout.length
+                || (stockDirections(layout) & (1 << (target - 1))) == 0) return false;
+        System.arraycopy(layout, 0, out, 0, layout.length);
+        for (int lane = 0; lane < (out[1] & 255); lane++) {
+            int at = 19 + 3 * lane;
+            int a = layout[at] & 255, b = layout[at + 1] & 255, c = layout[at + 2] & 255;
+            if (LaneReference.stockRowReason(layout[3 + lane] & 255, a, b, c) != 0) continue;
+            if (LaneReference.family(a) != target && (LaneReference.family(b) == target || LaneReference.family(c) == target)) {
+                out[3 + lane] = 2;
+                out[at] = (byte) (target == 2 ? 3 : target == 3 ? 7 : 5);
+                out[at + 1] = out[at + 2] = 0;
+            } else {
+                int state = 0;
+                for (int slot = 0; slot < 3; slot++) {
+                    int code = layout[at + slot] & 255;
+                    if (code != 0) {
+                        int colour = LaneReference.family(code) != target ? 3 : choice == 1 ? 1 : 2;
+                        state |= colour << (2 * slot);
+                    }
+                }
+                out[3 + lane] = (byte)state;
+            }
+        }
+        return true;
+    }
+
+    private static int compareJunction(int stock, int phone, int stockAge, int phoneAge, int kmh,
+                               int min, int max, int flags) {
+        if (stock <= 0 || phone < 1 || phone > 10000000 || stockAge < 0 || stockAge > 600000
+                || phoneAge < 0 || phoneAge > 600000 || min < -250 || min > 0 || max > 250 || max < 0
+                || (flags & ~0x1ff2d) != 0 || (flags >>> 8) == 511) return DLanesBridge.UNRELIABLE;
+        int stockSpeed = Math.max(kmh, flags >>> 8);
+        boolean passed = kmh > 0 && ((long) phoneAge * kmh >= phone * 3600L
+                || (long) stockAge * stockSpeed >= stock * 3600L);
+        if (passed || (flags & DLanesBridge.PAIRED) == 0 || kmh != 0 && stockAge > 2500) return DLanesBridge.UNRELIABLE;
+        long skew = phoneAge - stockAge;
+        boolean blind = kmh < 0 && (phoneAge > 2500 || Math.abs(skew) > 250);
+        long delta = ((long) phone - stock) * 3600L - skew * Math.max(kmh, 0);
+        int coarse = (phone >= 1000 ? 100 : 0) + (stock >= 1000 ? 100 : 0);
+        boolean delayed = blind || kmh > 0 && phoneAge > 2500;
+        long margin = (50 + coarse) * 3600L + (delayed ? phoneAge * 144L : 0L);
+        if (delta > margin && (flags & DLanesBridge.ALLOW_THROUGH) != 0) return DLanesBridge.THROUGH;
+        if (blind || kmh != 0 && phoneAge > 10000) return DLanesBridge.UNRELIABLE;
+        boolean early = (flags & DLanesBridge.EARLY) != 0;
+        // A narrower limit of the user stays exact. The widest one gets half a second of travel.
+        long low = early && min <= -120 ? -120 * 3600L - 500L * Math.max(kmh, 0) : min * 3600L;
+        if (coarse != 0 || delta < low || delta > max * 3600L) return DLanesBridge.NO_MATCH;
+        if (!delayed && (flags & DLanesBridge.ALLOW_TURN) != 0 && delta <= 50 * 3600L
+                && (early || delta >= -50 * 3600L)) return DLanesBridge.TURN;
+        return DLanesBridge.NO_MATCH;
+    }
+
     private static void checkFrame(byte[] layout, boolean render) {
         byte[] original = layout.clone();
-        int mask = DLanesCodec.stockDirections(layout);
+        int mask = stockDirections(layout);
         if (DLanesBridge.stockDirections(layout) != mask) throw new AssertionError("mask " + geometries);
         if (render) for (int choice = 1; choice <= 5; choice++) {
             byte[] expected = new byte[layout.length];
-            if (!DLanesCodec.renderJunction(layout, choice, expected)) expected = null;
+            if (!renderJunction(layout, choice, expected)) expected = null;
             byte[] out = DLanesBridge.renderJunction(layout, choice);
             if (!Arrays.equals(expected, out) || out == layout)
                 throw new AssertionError("frame " + geometries + "/" + choice);
@@ -61,11 +132,11 @@ public final class HostJunctionTest {
 
     private static void compare(int stock, int phone, int stockAge, int phoneAge,
                                 int kmh, int min, int max, int flags) {
-        int fallback = DLanesCodec.compareJunction(stock, phone, stockAge, phoneAge, kmh, min, max, flags);
+        int expected = compareJunction(stock, phone, stockAge, phoneAge, kmh, min, max, flags);
         int result = DLanesBridge.compareJunction(stock, phone, stockAge, phoneAge, kmh, min, max, flags);
-        if (result != fallback)
+        if (result != expected)
             throw new AssertionError(Arrays.toString(new int[]{stock, phone, stockAge, phoneAge,
-                    kmh, min, max, flags, result, fallback}));
+                    kmh, min, max, flags, result, expected}));
         samples++;
     }
 
@@ -74,33 +145,37 @@ public final class HostJunctionTest {
         library.enable(true);
         Random rng = new Random(1020001L);
         shapes(rng);
-        for (int flags = 0; flags < 32; flags++)
+        for (int flags = 0; flags < 64; flags++)
             for (int age : new int[]{0,249,250,251,2499,2500,2501,9999,10000,10001,600000})
                 for (int kmh : new int[]{-1,0,1,36,144,255})
-                    for (int d : new int[]{-71,-70,-51,-50,-49,0,9,49,50,51,70,71,100,999,1000}) {
-                        compare(120, 120 + d, 0, age, kmh, -120, 80, flags);
-                        compare(120, 120 + d, age, 0, kmh, -15, 25, flags);
+                    for (int d : new int[]{-160,-140,-139,-138,-121,-120,-71,-70,-51,-50,-49,0,9,49,50,51,70,71,100,999,1000}) {
+                        compare(180, 180 + d, 0, age, kmh, -120, 80, flags);
+                        compare(180, 180 + d, age, 0, kmh, -15, 25, flags);
                     }
         for (int i = 0; i < 100000; i++) {
             int stock = 1 + rng.nextInt(2500);
             compare(stock, stock - 150 + rng.nextInt(500), rng.nextInt(3000), rng.nextInt(11000),
                     rng.nextInt(205) - 1, -rng.nextInt(251), rng.nextInt(251),
-                    rng.nextInt(32) | (rng.nextInt(512) << 8));
+                    rng.nextInt(64) | (rng.nextInt(512) << 8));
         }
         for (int odd : new int[]{Integer.MIN_VALUE, -1, 0, 1, 10000001, Integer.MAX_VALUE}) {
-            compare(odd, 40, 1, 0, 0, -250, 250, 31);
-            compare(30, odd, 1, 0, 0, -250, 250, 31);
-            compare(30, 40, odd, 0, 0, -250, 250, 31);
-            compare(30, 40, 1, odd, 0, -250, 250, 31);
-            compare(30, 40, 1, 1, odd, -250, 250, 31);
-            compare(30, 40, 1, 0, 0, odd, 250, 31);
-            compare(30, 40, 1, 0, 0, -250, odd, 31);
+            compare(odd, 40, 1, 0, 0, -250, 250, 63);
+            compare(30, odd, 1, 0, 0, -250, 250, 63);
+            compare(30, 40, odd, 0, 0, -250, 250, 63);
+            compare(30, 40, 1, odd, 0, -250, 250, 63);
+            compare(30, 40, 1, 1, odd, -250, 250, 63);
+            compare(30, 40, 1, 0, 0, odd, 250, 63);
+            compare(30, 40, 1, 0, 0, -250, odd, 63);
             compare(30, 40, 1, 0, 0, -250, 250, odd);
         }
         library.expect(true);
         library.enable(false);
-        if (DLanesBridge.compareJunction(30, 39, 0, 60000, 0, -120, 80, 13) != DLanesBridge.TURN)
-            throw new AssertionError("module-off stationary turn");
+        if (DLanesBridge.compareJunction(30, 39, 0, 60000, 0, -120, 80, 13) != DLanesBridge.UNRELIABLE)
+            throw new AssertionError("no estimate without DLanes");
+        byte[] frame = new byte[81];
+        frame[0] = (byte) 0xf1; frame[1] = frame[3] = frame[19] = 1;
+        if (DLanesBridge.stockDirections(frame) != 0 || DLanesBridge.renderJunction(frame, 5) != null)
+            throw new AssertionError("no recolour without DLanes");
         library.expect(false);
         System.out.println("JNI vs Java geometry=" + geometries + " distance=" + samples);
     }

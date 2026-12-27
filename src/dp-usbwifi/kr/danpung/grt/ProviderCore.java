@@ -209,7 +209,7 @@ public final class ProviderCore {
     /** Generic wireless interface allowlist: excludes non-wireless and MAC-embedding wlx* names. */
     public static boolean validWirelessIface(String iface) {
         return iface != null && iface.length() >= 2 && iface.length() <= 15
-                && ("dl3ap0".equals(iface)
+                && ("dl3ap0".equals(iface) || "tether".equals(iface)
                     || iface.matches("(?:rtwlan|wlan|ap|uap|softap|ra|ath)[0-9]{1,3}"));
     }
     public static boolean valid(Candidate c) {

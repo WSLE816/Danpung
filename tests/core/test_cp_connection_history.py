@@ -2,7 +2,6 @@
 from fnmatch import fnmatch
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,7 +41,9 @@ class ConnectionHistory(unittest.TestCase):
     def test_cp10_cp11_f07_provider(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "classes"
-            host.compile_java([*host.domain_sources(), ROOT / "tests/wifi/ProviderCoreTest.java"], out)
+            host.compile_java([*host.domain_sources(framework_stub=False),
+                               ROOT / "tests/lanes/stubs/android/os/SystemProperties.java",
+                               ROOT / "tests/wifi/ProviderCoreTest.java"], out)
             host.run_test([out], "kr.danpung.grt.ProviderCoreTest", directory=tmp)
 
     def test_cp15_cp17_cp18_switch(self):
@@ -63,9 +64,6 @@ class ConnectionHistory(unittest.TestCase):
 class ScreenHistory(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cc = os.environ.get("CC") or shutil.which("cc")
-        if not cc or not sys.platform.startswith("linux"):
-            raise unittest.SkipTest("INCOMPLETE 화면 리더·링크 세대 결합 시험에 Linux 및 C 컴파일러 필요")
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         cls.binary = Path(temp.name) / "history"

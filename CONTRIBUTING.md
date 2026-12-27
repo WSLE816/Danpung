@@ -30,7 +30,7 @@ python3 -I -B -m unittest discover -s tests/porting -t . -p test_workflow_prefli
 python3 -I -B -m unittest discover -s tests/porting -t . -p test_modification_rationale_coverage.py
 ```
 
-Windows에서는 패스트 빌드까지 로컬에서 진행할 수 있습니다. ARM 실행과 정식 검증은 Linux x86-64 환경을 사용합니다. 차량 순정 입력이 필요한 단계는 [보관소 안내](docs/PRIVATE_VAULT_SETUP_KO.md)에서 확인하세요. 해당 입력이 없으면 실행 가능한 시험부터 진행하고 미실행 항목과 이유를 적습니다.
+Windows에서는 Native `_Verification.zip` 조립까지 로컬에서 진행할 수 있습니다. ARM 실행과 정식 검증은 Linux x86-64 환경을 사용합니다. 차량 순정 입력이 필요한 단계는 [보관소 안내](docs/PRIVATE_VAULT_SETUP_KO.md)에서 확인하세요. 해당 입력이 없으면 실행 가능한 시험부터 진행하고 미실행 항목과 이유를 적습니다.
 
 ## 변경을 제안할 때
 

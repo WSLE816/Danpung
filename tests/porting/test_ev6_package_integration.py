@@ -14,12 +14,13 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT)]
 from private_vault import find_private_vault
 import ev6_codec
 import package_format as fmt
 import package_usb
 from vehicle_port import REFERENCE, dump
+from tests.porting.native_package import build_external
 
 
 def command(path, body):
@@ -78,7 +79,7 @@ class ConditionalPackageTest(unittest.TestCase):
             # Only the unavailable EV6 hardware capability is substituted. Package files, ELF
             # tools, five assembly rows, descriptor validation, ZIP output and integrity are real.
             with patch.object(ev6_codec, "check_adapter_stock", autospec=True) as capability:
-                files = package_usb.build(draft, temp_stock)
+                files = build_external(draft, temp_stock)
                 capability.assert_called_once_with(temp_stock)
             with ZipFile(io.BytesIO(files[f"Danpung_{fmt.VERSION}_Install.zip"])) as usb:
                 packed = usb.read("packages/danpung.zip")
@@ -183,7 +184,7 @@ class ConditionalPackageTest(unittest.TestCase):
         ))
         (system / "framework/automotive.odex").write_bytes(cluster_symbols)
         nemesis = system / "xbin/nemesis"
-        command(nemesis, 'case "$*" in version) echo 1.17.2;; livepatch|"livepatch status") echo "wrapper=1 safe=0";; esac')
+        command(nemesis, 'case "$*" in version) echo 1.17.4;; livepatch|"livepatch status") echo "wrapper=1 safe=0";; esac')
         env = dict(os.environ, QEMU=str(qemu), DANPUNG_ROOT=str(root), DANPUNG_PROP_MOCK_DIR=str(props),
                    PATH=f"{bindir}:{os.environ.get('PATH', '')}")
         for hook in meta["hooks"]:

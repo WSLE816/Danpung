@@ -251,32 +251,10 @@ public final class DanpungCpInput {
 
     public static void frameBytes(byte[] bytes, int gate) {
         try {
-            if (bytes == null || bytes.length < 19 || (bytes[0] & 255) != 241) {
-                stop(8, 8);
-                return;
-            }
+            int facts = DanpungPhoneFrame.summary(bytes);
+            if (facts < 0 || (facts & 0x1000000) != 0) { stop(8, 8); return; }
             int lanes = bytes[1] & 255;
-            if (lanes > 16 || bytes.length < 19 + lanes * 3) {
-                stop(8, 8);
-                return;
-            }
-            int directions = 0;
-            int recommended = 0;
-            for (int i = 0; i < lanes; i++) {
-                int colors = bytes[3 + i] & 255;
-                for (int j = 0; j < 3; j++) {
-                    int code = bytes[19 + i * 3 + j] & 255;
-                    if (code == 0) continue;
-                    
-                    if (!DanpungPhoneFrame.known(code)) {
-                        stop(8, 8);
-                        return;
-                    }
-                    directions++;
-                    int color = (colors >>> (2 * j)) & 3;
-                    if (color == 2) recommended++;
-                }
-            }
+            int directions = (facts >>> 8) & 255, recommended = (facts >>> 16) & 255;
             frame(lanes, directions, recommended, gate);
         } catch (Throwable ignored) { }
     }

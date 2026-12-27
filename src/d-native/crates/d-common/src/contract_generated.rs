@@ -408,7 +408,7 @@ pub mod dcc4 {
 }
 
 pub mod climate_wire {
-    pub const BUILD_HASH: u64 = 0xaedb5d02056b525c;
+    pub const BUILD_HASH: u64 = 0x4562743d4c2ba049;
     pub const VERSION: u32 = 2;
     pub const BYTE_ORDER: &str = "little";
     pub const HEADER_BYTES: usize = 8;

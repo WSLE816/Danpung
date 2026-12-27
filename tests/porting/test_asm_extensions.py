@@ -12,7 +12,7 @@ from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT)]
 from private_vault import find_private_vault
 import asm_extensions
 import package_format as fmt
@@ -20,6 +20,7 @@ import package_native_asm as qualification
 import package_usb
 import native_asm
 from vehicle_port import REFERENCE, dump
+from tests.porting.native_package import build_external
 
 
 class ExtensionTest(unittest.TestCase):
@@ -49,9 +50,6 @@ class ExtensionTest(unittest.TestCase):
         stock = vault / "stock/hyundai/neev/kor/260902/system"
         if not stock.is_dir() or not runner or not linker.is_file():
             self.skipTest("공식 순정 입력, ARM 링커와 QEMU 필요")
-        pins_doc = json.loads((REFERENCE.parent / "porter-pins.json").read_bytes())
-        if pins_doc.get("package_version") != fmt.PACKAGE_VERSION:
-            self.skipTest(f"porter-pins.json({pins_doc.get('package_version')})이 {fmt.PACKAGE_VERSION} 통합 리빌드 이후 갱신됩니다")
         with tempfile.TemporaryDirectory() as tmp:
             self.exercise(Path(tmp), assembler, linker, runner, stock)
 
@@ -90,7 +88,7 @@ class ExtensionTest(unittest.TestCase):
                                           release_output_sha256=fmt.sha256(expected), companion_delta=None,
                                           companion_delta_sha256=None)])
         catalog.write_bytes(dump(dict(schema=1,features=[feature_row])))
-        profile = json.loads(REFERENCE.read_bytes())
+        profile = dict(json.loads(REFERENCE.read_bytes()), id="test/extension/kor/260902", reference=False)
         profile["native_extensions"] = [{"feature":feature, "stock_sha256":fmt.sha256(source)}]
         profile_file = work / "profile.json"
         profile_file.write_bytes(dump(profile))
@@ -109,7 +107,7 @@ class ExtensionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "실물 SHA-256"):
                 asm_extensions.extension_rows(profile, root)
             target.write_bytes(source)
-            result = package_usb.build(profile_file, root)
+            result = build_external(profile_file, root)
             install = next(data for filename, data in result.items() if filename.endswith("_Install.zip"))
             with zipfile.ZipFile(io.BytesIO(install)) as outer:
                 packed = outer.read("packages/danpung.zip")
@@ -151,7 +149,7 @@ class ExtensionTest(unittest.TestCase):
             (folder/"fragments.json").write_bytes(qualification.compile_fragments(assembler))
             profile["native_extensions"] = [{"feature": feature}]
             profile_file.write_bytes(dump(profile))
-            result = package_usb.build(profile_file, root)
+            result = build_external(profile_file, root)
             install = next(data for filename, data in result.items() if filename.endswith("_Install.zip"))
             with zipfile.ZipFile(io.BytesIO(install)) as usb:
                 outer_map = {n: usb.read(n) for n in usb.namelist() if not n.endswith("/")}

@@ -2,7 +2,7 @@
 
 단풍은 국내형 Gen5W 순정 파일을 패치 입력으로 사용합니다. 버전별 검증 조합은 [포팅 안내](docs/PORTING_KO.md)에 정리했습니다. 순정 바이너리와 OEM 서비스의 권리는 원저작자에게 있습니다. 단풍은 HMG Leafia Plus의 무선 프로젝션 작업을 바탕으로 차종별 프로필, 관리 앱, 연결 정책 및 Rust 모듈을 개발했습니다. 각 파일의 라이선스와 고정 리비전별 출처를 따릅니다. [HMG Leafia Plus](https://github.com/VysseCodes/HMG-Leafia-Plus) · [파일별 출처와 배포 조건](THIRD_PARTY.md)
 
-NEMESIS(`1.17.2+` LivePatch 실행 환경)와 커뮤니티 패키지 Enable Wireless Features 및 Turn-by-Turn Guidance for Phone Projection의 저작권은 xwtk와 해당 기여자에게 있습니다. 해당 부분과 NEMESIS 1.17.2에서 가져온 `porter` 소스의 라이선스는 AGPL-3.0입니다. [NEMESIS](https://github.com/xwtk/hmg_nemesis)
+NEMESIS(`1.17.4+` LivePatch 실행 환경)와 커뮤니티 패키지 Enable Wireless Features 및 Turn-by-Turn Guidance for Phone Projection의 저작권은 xwtk와 해당 기여자에게 있습니다. 해당 부분과 NEMESIS 1.17.4에서 가져온 `porter` 소스의 라이선스는 AGPL-3.0입니다. [NEMESIS](https://github.com/xwtk/hmg_nemesis)
 
 CarPlay Ultra-Lite의 공조·테마 구현과 차량 상태 데이터는 LIVI를 기반으로 합니다. Copyright (C) 2025–2026 Lasse Heitgres. GPL-3.0-or-later 및 제7조 (b)의 저작자 표시를 유지합니다.
 

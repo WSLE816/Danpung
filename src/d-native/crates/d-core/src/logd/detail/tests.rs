@@ -626,6 +626,30 @@ fn r6_wireless_budget_and_ring_admission() {
 }
 
 #[test]
+fn helper_exit_rows_need_exact_fields_and_never_look_like_a_restart() {
+    let row = "climbridge v=1 side=dcore stage=exit why=2 code=-1 sig=15 killed=1 life=182340 up=209 n=2";
+    let kept = |text: &str| {
+        let line = format!("DanpungClimate: {text}");
+        let clean = export_line("detail.txt", line.as_bytes()).as_ref() == line.as_bytes();
+        let fields = text.strip_prefix("climbridge ").unwrap();
+        assert_eq!(crate::logd::record_producer(b"climbridge", fields.as_bytes()) == Some(true), clean, "{text}");
+        assert_eq!(export_line_oracle("detail.txt", line.as_bytes()).as_ref() == line.as_bytes(), clean, "{text}");
+        clean
+    };
+    assert!(kept(row));
+    assert!(high_signal(b"DanpungClimate", row.as_bytes()));
+    assert!(kept("climbridge v=1 side=dcore stage=exit why=7 code=255 sig=0 killed=0 life=4294967295 up=4294967 n=4294967295"));
+    for (from, to) in [
+        ("why=2", "why=0"), ("why=2", "why=8"), ("code=-1", "code=256"), ("code=-1", "code=-2"),
+        ("sig=15", "sig=128"), ("killed=1", "killed=2"), ("life=182340", "life=-1"), ("n=2", "n=0"),
+        ("n=2", "n=2 who=privatecanary"), ("up=209 ", ""), ("stage=exit why=2", "stage=exit rc=0 why=2"),
+        ("why=2", "why=privatecanary"),
+    ] {
+        assert!(!kept(&row.replacen(from, to, 1)), "{from} -> {to}");
+    }
+}
+
+#[test]
 fn music_panel_edges_survive_a_burst_but_never_admit_an_actual_volume_or_payload() {
     use crate::logd::BasicFilter;
     let dir = std::env::temp_dir().join(format!("dcore-cpvol-{}", std::process::id()));
@@ -675,6 +699,65 @@ fn music_panel_edges_survive_a_burst_but_never_admit_an_actual_volume_or_payload
                 line.as_bytes(),
                 "{file}"
             );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// TD-069. 게이지를 빨리 따라가지 않는 이유는 기록이 몰려도 남고 정해진 숫자만 통과한다.
+#[test]
+fn volume_gate_edges_survive_a_burst_with_known_reasons_only() {
+    volume_rows("cpvolgate", &["why=0", "why=5", "why=6", "why=10", "why=11", "why=14", "why=19"], &[
+        "why=1", "why=7", "why=9", "why=20", "why=-1", "why=00", "why=0 level=9", "why=0 name=privatecanary", "why=", "",
+    ]);
+}
+
+/// TD-067. 음악 막대를 끌 때마다 한 줄이 남고 범위를 벗어난 값, 빠지거나 덧붙은 항목은 통과하지 않는다.
+#[test]
+fn volume_slider_rows_survive_a_burst_within_their_ranges() {
+    let row = "iid=2317 n=55 set=23 ms=4 pass=9 why=0 step=75 cur=38 shared=1 lane=1";
+    let mut bad = vec![row.replace(" lane=1", ""), format!("{row} level=30"), format!("{row} name=privatecanary")];
+    for (from, to) in [
+        ("iid=2317", "iid=2309"), ("n=55", "n=0"), ("set=23", "set=-1"), ("set=23", "set=100000"), ("ms=4", "ms=100000"),
+        ("pass=9", "pass=-1"), ("why=0", "why=20"), ("step=75", "step=256"), ("cur=38", "cur=-2"),
+        ("shared=1", "shared=2"), ("lane=1", "lane=2"),
+    ] {
+        bad.push(row.replace(from, to));
+    }
+    let bad: Vec<_> = bad.iter().map(String::as_str).collect();
+    volume_rows("cpvolset", &[
+        row,
+        "iid=2306 n=1 set=0 ms=0 pass=2 why=19 step=0 cur=-1 shared=-1 lane=-1",
+        "iid=2317 n=99999 set=99999 ms=99999 pass=99999 why=5 step=255 cur=255 shared=0 lane=0",
+    ], &bad);
+}
+
+/// 세 파일에 `good`만 모두 남고 `bad`는 기록에도 USB 저장본에도 없다.
+fn volume_rows(name: &str, good: &[&str], bad: &[&str]) {
+    use crate::logd::BasicFilter;
+    let dir = std::env::temp_dir().join(format!("dcore-{name}-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut basic = BasicFilter::open(&dir, &Start::default()).unwrap();
+    let mut detail = DetailFilter::open(&dir, &Start::default()).unwrap();
+    detail.tokens = 0;
+    let row = |fields: &str| format!("01-31 12:34:56.001 19 22 I DanpungClimate: {name} v=1 {fields}");
+    for _ in 0..40 {
+        for fields in good.iter().chain(bad) {
+            basic.feed_line(row(fields).as_bytes()).unwrap();
+            detail.feed_line(row(fields).as_bytes()).unwrap();
+        }
+    }
+    assert_eq!((basic.finish(None), detail.finish(None)), (0, 0));
+    for file in ["events.txt", "navlog.txt", "detail.txt"] {
+        let rows = fs::read_to_string(dir.join(file)).unwrap();
+        assert_eq!(rows.matches(name).count(), 40 * good.len(), "{file} {rows}");
+        for fields in good {
+            let kept: Vec<_> = rows.lines().filter(|s| s.ends_with(&format!("{name} v=1 {fields}"))).collect();
+            assert_eq!(kept.len(), 40, "{file} {fields}");
+            assert_eq!(export_line(file, kept[0].as_bytes()).as_ref(), kept[0].as_bytes(), "{file}");
+        }
+        for fields in bad {
+            assert_eq!(export_line(file, row(fields).as_bytes()).as_ref(), b"<WITHHELD>", "{file} {fields}");
         }
     }
     fs::remove_dir_all(dir).unwrap();
@@ -1027,5 +1110,61 @@ fn tainted_prefix_structured_probes_scrub_tag_and_preserve_body() {
             String::from_utf8(export_line("events.txt", raw.as_bytes()).into_owned()).unwrap();
         assert_eq!(out, format!("{want_prefix}{probe}"));
         assert!(!out.contains(forbidden));
+    }
+}
+
+#[test]
+fn recorder_clock_never_reads_as_a_phone_number() {
+    let body: &[u8] = b" I DanpungLane: dp src=stocknavi stocklanes v=1 source=1 action=pass n=3 meters=120";
+    for ms in 0..1000 {
+        for ids in ["1234 5678", "234 5678", "9999 1000", "12345 5678"] {
+            let row = cat(&[format!("12-22 20:09:07.{ms:03} {ids}").as_bytes(), body]);
+            for name in ["navlog.txt", "events.txt.1", "detail.txt.3.gz", "sessions.txt"] {
+                assert_eq!(export_line(name, &row), row.as_slice(), "{ms} {ids}");
+                assert_eq!(export_line_oracle(name, &row), row.as_slice(), "{ms} {ids}");
+            }
+        }
+    }
+}
+
+#[test]
+fn recorder_clock_exemption_ends_before_pid_tag_and_message() {
+    let check = |row: &[u8], secret: &[u8]| {
+        for name in ["navlog.txt", "detail.txt", "conn.txt", "aa.log"] {
+            let out = export_line(name, row);
+            assert_eq!(out, export_line_oracle(name, row));
+            assert!(!has(&out, secret), "{name}: {}", String::from_utf8_lossy(&out));
+        }
+    };
+    for clock in ["12-22 20:09:07.040", "12-22 20:09:07.010", "12-22 20:09:07.240"] {
+        for (value, secret) in [
+            ("010 5555 0100", "5555"),
+            ("010.5555.0100", "5555"),
+            ("02 555 0100", "555 0100"),
+            ("010-5555-0100", "5555"),
+            ("KMHTEST00AB123456", "KMHTEST00"),
+            ("AABBCCDDEE09", "AABBCC"),
+            ("123e4567-e89b-12d3-a456-426614174000", "123e4567"),
+        ] {
+            let secret = secret.as_bytes();
+            // 본문, 태그, PID 자리와 헤더가 없는 줄은 모두 이전과 같이 검사한다.
+            check(format!("{clock} 1234 5678 I Other: state {value} end").as_bytes(), secret);
+            check(format!("{clock} 1234 5678 I {value}: state").as_bytes(), secret);
+            check(format!("{clock} {value} I Other: state").as_bytes(), secret);
+            check(format!("{clock} {value}").as_bytes(), secret);
+        }
+    }
+    // 시각 뒤가 기록기 헤더와 정확히 같지 않으면 줄 전체를 검사한다.
+    for row in [
+        "12-22 20:09:07.010 5555 0100 state",
+        "12-22 20:09:07.010 5555 0100 I Other: state",
+        "12-22 20:09:07.010 5555 1234 X Other: state",
+        "12-22 20:09:07.010 5555 1234 I",
+        "12-22 20:09:67.010 5555 1234 I Other: state",
+        "2026-12-22 20:09:07.010 5555 1234 I Other: state",
+        " 12-22 20:09:07.010 5555 1234 I Other: state",
+        "state 12-22 20:09:07.010 5555 1234 I Other: state",
+    ] {
+        check(row.as_bytes(), b"5555");
     }
 }

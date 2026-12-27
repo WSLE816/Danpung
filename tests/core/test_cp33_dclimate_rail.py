@@ -1,8 +1,6 @@
 """CP33. 후보의 ARM 데몬 및 복원 DEX로 공조 권한·단절·세션 수명을 재생한다."""
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import io
-import json
 import os
 from pathlib import Path
 import shlex
@@ -14,9 +12,8 @@ from unittest.mock import patch
 import zipfile
 
 from tests.climate import test_dcore_climate as daemon
-from tests.core.candidate_artifacts import native_outputs, profile_jobs, restore_delta, translate_rail
+from tests.core.candidate_artifacts import native_outputs, profile_jobs, translate_rail
 from tests.core import test_nemesis_svc_fuse as supervisor
-from tests.core.test_cp_lifecycle_history import _chain_matches_archive, _find_matching_stock_odex
 from tools import build, package_format as fmt
 from toolchain.chain import dalvik_verify as dv
 
@@ -25,55 +22,12 @@ LIBS = {"HKMC_DiPO": "libDCarPlay.so", "HKMC_GPM": "libDAA.so"}
 
 
 def archive_dex(archive, members, app):
-    if fmt.DEX_NATIVE_TOOL in members:
-        yield from native_outputs(archive, members, app)
-        return
-    lpds = sorted(n for n in members if n.startswith(f"patches/{app}.") and n.endswith(".lpd"))
-    if lpds:
-        for name in lpds:
-            data = fmt.read_fast_delta(members, name)
-            stock = _find_matching_stock_odex(app, data[8:24])
-            if stock is None:
-                raise AssertionError(f"{name}: 순정 MD5에 일치하는 입력이 필요함")
-            yield name, restore_delta(stock, data)
-        return
-
-    # 두 펌웨어 팩의 실제 serve 결과를 같은 후보의 체인 영수증과 대조한다.
-    dual = any(key.startswith("files/porter-v040/") for key in members)
-    packs = [("porter-v039", "pack_files"), ("porter-v040", "v040_pack_files")] if dual else [("porter", "pack_files")]
-    if any(f"files/{directory}/delta/{app}.delta" not in members for directory, _ in packs):
-        raise AssertionError(f"{app}: 후보의 델타 누락")
-    receipt = Path(os.environ["DANPUNG_CP_CHAIN_RECEIPT"])
-    if not _chain_matches_archive(receipt.parent, archive):
-        raise AssertionError("후보 SHA-256과 복원 체인 영수증 불일치")
-    stages = json.loads(receipt.read_bytes())["stages"]["porter-fp"]
-    for directory, key in packs:
-        for rel, pin in stages[key].items():
-            if hashlib.sha256(members[f"files/{directory}/{rel}"]).hexdigest() != pin["sha256"]:
-                raise AssertionError(f"{directory} {rel}: 복원 체인과 ZIP의 지문 팩 불일치")
-    models = ("neev", "ax1", "nx4", "ceev") + (("neev040", "ax1040", "nx4040", "cvev040", "ceev040") if dual else ())
-    for model in models:
-        directory = receipt.parent / "porter-fp" / f"verify-{model}"
-        data = (directory / f"{app}.rebuilt.dex").read_bytes()
-        expected = stages[f"verify_{model}"]["apps"][app]["rebuilt_dex_sha256"]
-        if hashlib.sha256(data).hexdigest() != expected:
-            raise AssertionError(f"{model} {app}: 복원 DEX SHA-256 불일치")
-        yield model, data
+    return native_outputs(archive, members, app)
 
 
 def matching_pairs(dipo, gpm):
     """같은 펌웨어에 설치되는 두 앱의 복원 결과를 짝짓고 후보에서 빠진 조합을 거부한다."""
-    if any(label.startswith("patches/") for label in dipo):
-        pairs = set()
-        for profile_id in fmt.OFFICIAL_PROFILES.values():
-            profile = ROOT / "profiles" / profile_id / "profile.json"
-            stock = json.loads(profile.read_bytes())["stock"]
-            labels = tuple(f"patches/{app}.{stock[f'app/{app}.odex']['md5'][:8]}.lpd"
-                           for app in ("HKMC_DiPO", "HKMC_GPM"))
-            if labels[0] in dipo and labels[1] in gpm:
-                pairs.add(labels)
-    else:
-        pairs = {(model, model) for model in dipo if model in gpm}
+    pairs = {(model, model) for model in dipo if model in gpm}
     if not pairs or {a for a, _ in pairs} != set(dipo) or {b for _, b in pairs} != set(gpm):
         raise AssertionError("후보의 DiPO/GPM 복원 결과와 차량 프로필 조합 불일치")
     return sorted(pairs)
@@ -84,6 +38,7 @@ def run_owner_profiles(test, work, cases, *, mode=None, legacy=None):
     from tools.cp_history_workers import LOOPBACK_PREFIX
 
     jobs = min(profile_jobs(), len(cases))
+    carplay = build.host_library("d-carplay", "DCarPlay")
     args = ["--only", mode] if mode is not None else []
 
     def launch(paths):
@@ -91,7 +46,7 @@ def run_owner_profiles(test, work, cases, *, mode=None, legacy=None):
             env = dict(os.environ, TMPDIR=cwd)
             if legacy is not None:
                 env["DANPUNG_CP33_LEGACY_CLIMATE"] = legacy
-            command = [build.jdk("java"), "-Dfile.encoding=UTF-8",
+            command = [build.jdk("java"), "-Dfile.encoding=UTF-8", "-Dtest.dcarplay=" + str(carplay),
                        "-cp", os.pathsep.join(str(Path(p).resolve()) for p in paths),
                        "kr.danpung.cpc.ClimateOwnerFixture", *args]
             if jobs > 1:
@@ -124,9 +79,10 @@ def compile_harness(work, sdk):
     build.compile_java(android, stubs, [sdk])
     signature_sources = [p for module in ("kr-cpclimate", "kr-cptheme")
                          for p in (ROOT / "src" / module / "java").rglob("*.java")]
-    signature_sources.extend(p for p in build.domain_sources() if p.parent == lanes or p.name == "WirelessPolicy.java")
+    signature_sources.extend(p for p in build.domain_sources(framework_stub=False)
+                             if p.parent == lanes or p.name == "WirelessPolicy.java")
     signature_sources.extend(lanes / f"{name}.java"
-                             for name in ("NativeFiles", "DAaBridge", "DIap2Bridge", "DanpungAaClimateClient"))
+                             for name in ("DIap2Bridge", "DanpungAaClimateClient"))
     signature_sources.extend((ROOT / "src/dp-climate-binder/kr").rglob("*.java"))
     # Compile production declarations against the SDK. The runtime fixtures
     # implement only the services exercised below and intentionally shadow it.
@@ -138,10 +94,20 @@ def compile_harness(work, sdk):
     return harness, stubs
 
 
-def binder_fixtures(work, sdk, members, stubs):
+def compile_binder(work, sdk):
+    """compile_harness에 독립 공조 바인더의 시험을 더한다."""
+    harness, stubs = compile_harness(work, sdk)
+    # Enjarify omits InnerClasses attributes. Use Java declarations only for
+    # javac and keep that output off the runtime classpath.
+    declarations, fixture = work / "binder-compile-api", work / "binder-fixture"
+    build.compile_java((ROOT / "src/dp-climate-binder/kr").rglob("*.java"), declarations, [stubs, sdk])
+    build.compile_java([ROOT / "tests/core/dclimate/DClimateBinderFixture.java"], fixture, [declarations, stubs, sdk])
+    return harness, stubs, fixture
+
+
+def binder_fixtures(work, sdk, members, stubs, fixture):
     """Test the actual standalone bridge. Never add the declaration directory to the runtime classpath."""
     from tools.check import run_test
-    binder = ROOT / "src/dp-climate-binder"
     with zipfile.ZipFile(io.BytesIO(members["dp-manager/DClimateBinder.jar"])) as jar:
         if jar.namelist() != ["classes.dex"]:
             raise AssertionError("unexpected standalone climate binder members")
@@ -151,12 +117,6 @@ def binder_fixtures(work, sdk, members, stubs):
         raise AssertionError("missing standalone DClimateBinderMain")
     shipped = work / "binder.jar"
     translate_rail(dex, "DClimateBinder", shipped, roots=("kr/danpung/dclimate/",))
-    fixture = work / "binder-fixture"
-    # Enjarify omits InnerClasses attributes. Use Java declarations only for
-    # javac and keep that output off the runtime classpath.
-    declarations = work / "binder-compile-api"
-    build.compile_java((binder / "kr").rglob("*.java"), declarations, [stubs, sdk])
-    build.compile_java([ROOT / "tests/core/dclimate/DClimateBinderFixture.java"], fixture, [declarations, stubs, sdk])
     run_test([fixture, stubs, shipped, sdk], "kr.danpung.dclimate.DClimateBinderFixture", directory=work)
     # Only the test transport and assertions come from the harness. Every
     # wire function, OEM method and listener below must resolve to this JAR.
@@ -170,8 +130,7 @@ def check_climate_hello(data):
     method = client.methods["serve", "(IJ)V"]
     pos = method.code_off
     end = pos + 16 + 2 * struct.unpack_from("<I", data, pos + 12)[0]
-    version = contract.BUILD_VERSION.encode("ascii")
-    expected = hashlib.sha256(version + contract.SCHEMA.read_bytes()).digest()[:8][::-1]
+    expected = bytes.fromhex(contract.climate_hash())[::-1]
     if not pos or expected not in data[pos + 16:end]:
         raise AssertionError("restored DiPO HELLO does not match the DCore build")
 
@@ -237,8 +196,8 @@ class ClimateRailHistory(unittest.TestCase):
                         service.doCleanups()
 
             from tools.check import run_test
-            harness, stubs = compile_harness(work, sdk)
-            shipped_binder = binder_fixtures(work, sdk, members, stubs)
+            harness, stubs, binder = compile_binder(work, sdk)
+            shipped_binder = binder_fixtures(work, sdk, members, stubs, binder)
             jars = {app: {} for app in LIBS}
             for app, lib in LIBS.items():
                 specs = {name: libraries[name] for name in ("libDLanes.so", lib, wireless)}
@@ -248,7 +207,8 @@ class ClimateRailHistory(unittest.TestCase):
                             check_climate_hello(data)
                         registration = dv.verify_jni_bindings(data, specs)
                         self.assertEqual(registration["matched_registrations"][wireless], [
-                            ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I")])
+                            ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I"),
+                            ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeEvaluate", "(IIII[IJJ)J")])
                         owner = ("Lkr/danpung/dnative/DCarPlayBridge;" if app == "HKMC_DiPO"
                                  else "Lkr/danpung/dnative/DAaBridge;")
                         self.assertEqual(registration["matched_owners"][lib], [owner])
@@ -274,6 +234,7 @@ class ClimateRailHistory(unittest.TestCase):
                     # 같은 펌웨어에 복원되는 두 앱만 결합한다. 각 프로세스는 자신의 공통 클래스가 앞선다.
                     paths = [harness, stubs, dipo[a], gpm[b], Path(sdk).resolve()]
                     run_test(paths, "kr.danpung.cpc.CarPlayPolicyTest", ["--layout-only", carplay], work, check_jni=True)
-                    run_test([*paths, shipped_binder], "kr.danpung.cpc.DipoBinderPortTest", directory=work)
+                    run_test([*paths, shipped_binder], "kr.danpung.cpc.DipoBinderPortTest",
+                             [carplay], directory=work, check_jni=True)
                     run_test([harness, stubs, gpm[b], dipo[a], Path(sdk).resolve()],
                              "kr.danpung.dnative.HostDAaTest", ["--climate-only"], work)

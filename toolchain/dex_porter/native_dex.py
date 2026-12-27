@@ -13,8 +13,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
-import tomllib
 
 from .patch_source import APPS, compile_rules, require
 
@@ -23,6 +21,10 @@ MANIFEST = ROOT / "src/kr-livepatch/dex-porter/Cargo.toml"
 TARGET = "armv7-unknown-linux-musleabi"
 TOOL = "bin/lp-dex-porter"
 INDEX = "files/dex-native/SHA256SUMS"
+# Cargo's Linux values for 1.0.3-r4, kept as fixed labels. They name every symbol, so changing one
+# changes the shipped bytes. Do not update them when the release changes.
+METADATA = {"adler2": "1a8c99afde97bf79", "miniz_oxide": "44f1e4b42ed5de41",
+            "libc": "740c6f492127a8ba", "lp_dex_porter": "53152ca47f7d2951"}
 
 
 def sha(data):
@@ -31,7 +33,7 @@ def sha(data):
 
 def compile_binary(work: Path, *, stamp: str | None = None) -> Path:
     """Build the host compiler first. Bind the target ELF to all fourteen rules."""
-    require(sys.platform == "linux", "ARM cross-build requires Linux")
+    import rust_cross
     target = work / "cargo"
     env = dict(os.environ, CARGO_TARGET_DIR=str(target))
     env.pop("RUSTFLAGS", None)
@@ -39,13 +41,19 @@ def compile_binary(work: Path, *, stamp: str | None = None) -> Path:
     env.pop("DANPUNG_DEX_STAMP", None)
     cargo = ["cargo", "build", "--locked", "--offline", "--release", "--manifest-path", MANIFEST]
     if stamp is None:
+        # The host compiler never ships. Its rules do not depend on how it was optimized.
+        env.update(CARGO_PROFILE_RELEASE_LTO="off", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="16")
         subprocess.run([*cargo, "--features", "tools"], check=True, env=env, timeout=600)
-        return target / "release/lp-dex-porter"
+        return target / ("release/lp-dex-porter" + rust_cross.EXE)
     env["DANPUNG_DEX_STAMP"] = stamp
     rustc = subprocess.check_output(["rustc", "-vV"], text=True)
     host, = [line.split()[1] for line in rustc.splitlines() if line.startswith("host: ")]
     sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
-    linker = sysroot / "lib/rustlib" / host / "bin/rust-lld"
+    if os.name == "nt":
+        # Another toolchain may hold rust-src, which writes the user's folder into the executable.
+        from fetch_tools import DEFAULT_CACHE
+        require(sysroot.resolve() == DEFAULT_CACHE.resolve(), f"PATH does not start with the pinned Rust: {sysroot}")
+    linker = sysroot / "lib/rustlib" / host / ("bin/rust-lld" + rust_cross.EXE)
     require(linker.is_file(), "rust-lld missing")
     env["CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABI_LINKER"] = str(linker)
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([
@@ -53,9 +61,14 @@ def compile_binary(work: Path, *, stamp: str | None = None) -> Path:
         "-Crelocation-model=static", "-Clink-arg=--build-id=none", "-Clink-arg=-z",
         "-Clink-arg=noexecstack", "--remap-path-prefix=" + str(ROOT) + "=/danpung",
         "--remap-path-prefix=" + str(Path.home()) + "=/home/build",
+        *rust_cross.path_flags(MANIFEST.parent, METADATA),
     ])
+    env["LLD_VERSION"] = rust_cross.LLD_VERSION
+    rust_cross.use_wrapper(sysroot / ("bin/rustc" + rust_cross.EXE), work, env, METADATA)
     subprocess.run([*cargo, "--target", TARGET], check=True, env=env, timeout=600)
-    return target / TARGET / "release/lp-dex-porter"
+    output = target / TARGET / "release/lp-dex-porter"
+    rust_cross.check_paths(output.read_bytes(), ROOT, Path.home())
+    return output
 
 
 def build(tools, work, stocks, packs):
@@ -69,8 +82,7 @@ def build(tools, work, stocks, packs):
                for p in package.rglob("*") if p.is_file()}
     require(len(members) == 14, "incomplete native DEX recipe set")
     rows = "".join(f"{members[n]}  {n}\n" for n in sorted(members)).encode("ascii")
-    version = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["package"]["version"]
-    stamp = f"DANPUNG-DNP1|{version}|{sha(rows)}"
+    stamp = f"DANPUNG-DNP1|{sha(rows)}"
     arm = compile_binary(work, stamp=stamp)
     data = arm.read_bytes()
     require(data.count(stamp.encode("ascii")) == 1, "missing or duplicate rule binding")
@@ -79,7 +91,7 @@ def build(tools, work, stocks, packs):
     index = f"{members[TOOL]}  {TOOL}\n".encode("ascii") + rows
     (package / INDEX).write_bytes(index)
     result = {"sha256": {**members, INDEX: sha(index)}, "edits": rules}
-    (work / "build.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="ascii")
+    (work / "build.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="ascii", newline="\n")
     return package
 
 
@@ -121,6 +133,9 @@ def compare(members, profiles, java_root, work, qemu):
             dest.write_bytes(members[name])
     (work / TOOL).chmod(0o755)
 
+    def arm(*args):
+        return subprocess.run([qemu, work / TOOL, *args], cwd=work, capture_output=True, timeout=240)
+
     def run(task):
         (key, system, profile), app = task
         gen = profile["stock_product"].split(".")[3]
@@ -130,21 +145,19 @@ def compare(members, profiles, java_root, work, qemu):
         # Never pass the reference path, bytes, hash or profile to the ARM tool.
         ref = (java_root / ("verify-" + key) / (app + ".rebuilt.dex")).read_bytes()
 
-        def forced(candidate):
-            return subprocess.run([qemu, work / TOOL, "verify", app, candidate, src, system / "framework"],
-                                  cwd=work, capture_output=True, timeout=240)
-
-        matched, dex = _verified_recipes(forced, ref, f"{key}/{app}")
-        expected = "both" if len(matched) == 2 else matched[0]
         probe = "V038" if gen == "V039" else "V041"
-        chosen = {}
         # Change only field 4. Do not rewrite a product/model with a similar name.
         fields = profile["stock_product"].split(".")
-        for label in dict.fromkeys((gen, "V039", "V040", probe)):
-            fields[3] = label
-            product = ".".join(fields)
-            trial = subprocess.run([qemu, work / TOOL, "verify-product", app, product, src, system / "framework"],
-                                   cwd=work, capture_output=True, timeout=240)
+        forced = {candidate: runs.submit(arm, "verify", app, candidate, src, system / "framework")
+                  for candidate in ("V039", "V040")}
+        products = {label: runs.submit(arm, "verify-product", app, ".".join([*fields[:3], label, *fields[4:]]),
+                                       src, system / "framework")
+                    for label in dict.fromkeys((gen, "V039", "V040", probe))}
+        matched, dex = _verified_recipes(lambda candidate: forced[candidate].result(), ref, f"{key}/{app}")
+        expected = "both" if len(matched) == 2 else matched[0]
+        chosen = {}
+        for label, product in products.items():
+            trial = product.result()
             expected_line = f"dex-porter app={app} gen={label} recipe={expected}\n".encode("ascii")
             require(trial.returncode == 0 and trial.stdout == dex and trial.stderr == expected_line,
                     f"Native product probe {key}/{app} {label}: {trial.stderr[-500:]!r}")
@@ -157,8 +170,18 @@ def compare(members, profiles, java_root, work, qemu):
                           "rule_sha256": rules[gen if gen in rules else matched[0]], "matched_rules": rules,
                           "synthetic_generation": probe, "selected_recipe": expected, "product_probes": chosen}
 
-    with ThreadPoolExecutor(max_workers=min(6, os.cpu_count() or 1)) as pool:
-        results = list(pool.map(run, [(p, a) for p in profiles for a in APPS]))
-    report = {k: {a: v for key, a, v in results if k == key} for k, _, _ in profiles}
+    # Every ARM run is a job of its own, the largest apps first, so that no app is left over at the end.
+    cpus = os.cpu_count() or 1
+    workers = max(min(6, cpus), min(16, cpus // 2))
+    tasks = sorted(((p, a) for p in profiles for a in APPS),
+                   key=lambda task: -(task[0][1] / "app" / (task[1] + ".odex")).stat().st_size)
+    with ThreadPoolExecutor(max_workers=workers) as runs, ThreadPoolExecutor(max_workers=workers) as pool:
+        try:
+            results = list(pool.map(run, tasks))
+        except BaseException:
+            runs.shutdown(wait=False, cancel_futures=True)
+            raise
+    found = {(key, app): row for key, app, row in results}
+    report = {k: {a: found[k, a] for a in APPS} for k, _, _ in profiles}
     return {"arm_sha256": sha(members[TOOL]), "index_sha256": sha(members[INDEX]),
             "java_matches": len(results), "profiles": report}

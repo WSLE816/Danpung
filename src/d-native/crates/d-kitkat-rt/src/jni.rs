@@ -214,6 +214,17 @@ impl<'call, T> PrimitiveArray<'call, T> {
         self.length
     }
 
+    /// Read a complete bounded message. Oversized input is never truncated.
+    pub fn read_all<'a>(&self, dst: &'a mut [MaybeUninit<T>]) -> Result<&'a mut [T], JniError> {
+        self.read(0, dst.get_mut(..self.length as usize).ok_or(JniError)?)
+    }
+
+    /// Read the requested prefix of a buffer with an independent extension area.
+    pub fn read_prefix<'a>(&self, dst: &'a mut [MaybeUninit<T>]) -> Result<&'a mut [T], JniError> {
+        let n = (self.length as usize).min(dst.len());
+        self.read(0, dst.get_mut(..n).ok_or(JniError)?)
+    }
+
     fn region_len(&self, start: i32, size: usize) -> Result<i32, JniError> {
         let len = i32::try_from(size).map_err(|_| JniError)?;
         if start < 0 || start.checked_add(len).ok_or(JniError)? > self.length {

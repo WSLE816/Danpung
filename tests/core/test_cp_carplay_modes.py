@@ -7,6 +7,7 @@ import unittest
 import zipfile
 
 from toolchain.chain.dalvik_verify import read_dpjni_table
+from tools.d_native.elf import JNI_ROWS
 
 
 def check_fresh_settings(test, lines, *, trial_install=False):
@@ -67,8 +68,12 @@ class CarPlayModes(unittest.TestCase):
     def test_cp35_dcarplay_trampoline_fallback(self):
         rows = read_dpjni_table(self.elf, "libDCarPlay.so")
         self.assertEqual(Counter(desc.rsplit("/", 1)[-1] for desc, _, _ in rows),
-                         {"DCarPlayBridge;": 19, "DIap2Bridge;": 3}, "후보 JNI 2프로세스 등록표")
-        self.assertEqual([(c, sig) for c, name, sig in rows if name == "nativePrimaryTbt"],
-                         [("Lkr/danpung/dnative/DCarPlayBridge;", "(IIIIIIIII)I")])
+                         {"DCarPlayBridge;": 23, "DIap2Bridge;": 3}, "후보 JNI 2프로세스 등록표")
+        self.assertCountEqual(rows, JNI_ROWS["libDCarPlay.so"])
+        for method, expected in (("nativePrimaryTbt", "(IIIIIIIII)I"),
+                                 ("nativeVehicle", "(IIII[IJJ)I"),
+                                 ("nativeClimateFrame", "(I[I[BJ)I")):
+            self.assertEqual([(c, sig) for c, name, sig in rows if name == method],
+                             [("Lkr/danpung/dnative/DCarPlayBridge;", expected)], method)
         from tests.core.carplay_mode_replay import replay_fallback
         replay_fallback(self.archive)

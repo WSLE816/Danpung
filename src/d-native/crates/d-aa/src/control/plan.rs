@@ -8,13 +8,14 @@ use super::{
         Pair::{self, *},
         ACTUATORS,
     },
-    state::{cooling, Sample, MAX_HEAT},
+    state::{cooling, Sample, MAX_AC_ON, MAX_HEAT},
 };
 use d_climate_wire::dcc4::{ops, word as w};
 
 pub(super) const NO_VALUE: i32 = 7;
 pub(super) const NO_POLICY: i32 = 8;
-const WRONG_KIND: i32 = -1;
+const OTHER_CHANGE: i32 = 13; // DanpungCarControl.R_OTHER
+pub(super) const WRONG_KIND: i32 = -1;
 pub(super) const OUT_OF_RANGE: i32 = -2;
 
 impl Limits {
@@ -133,6 +134,63 @@ impl Sample<'_> {
             Ok([op, expected, next]) => (0, [op, expected, next, current, limit]),
             Err(reason) => (reason, [0, 0, 0, current, limit]),
         }
+    }
+
+    /// MAX A/C takes one step per confirmed sample. Words 5 and 6 carry the
+    /// original and expected whole settings. Word 7 identifies the actuator
+    /// to poll. An empty successful plan means the request is complete.
+    pub(super) fn max_ac_plan(
+        &self,
+        target: i32,
+        before: i32,
+        expected: i32,
+    ) -> Result<[i32; 8], i32> {
+        if !matches!(target, 0 | 1) || !(0..=2).contains(&self.words[w::STATUS]) {
+            return Err(NO_POLICY);
+        }
+        let state = self.max_ac_state().ok_or(NO_POLICY)?;
+        if expected == -1 {
+            if (target == 1) == (state == MAX_AC_ON) {
+                return Ok([0; 8]);
+            }
+        } else if state != expected {
+            return Err(OTHER_CHANGE);
+        }
+        let saved = if target == 1 && expected == -1 {
+            state
+        } else {
+            before
+        };
+        if saved == -1 {
+            return Err(OTHER_CHANGE);
+        }
+        if saved & !0x3f != 0 || !(1..=8).contains(&(saved & 15)) || saved == MAX_AC_ON {
+            return Err(NO_POLICY);
+        }
+        let goal = if target == 1 { MAX_AC_ON } else { saved };
+        let change = state ^ goal;
+        let (pair, mask, level) = if change & 32 != 0 {
+            (Ac, 32, goal >> 5)
+        } else if change & 16 != 0 {
+            (Recirculation, 16, (goal >> 4) & 1)
+        } else if change != 0 {
+            (Fan, 15, goal & 15)
+        } else {
+            return Ok([0; 8]);
+        };
+        let current = self.level(pair);
+        let [op, word, next] = self.plan_from(pair, level, current)?;
+        let after = (state & !mask) | (goal & mask);
+        Ok([
+            op,
+            word,
+            next,
+            current,
+            self.limits.limit(pair),
+            saved,
+            after,
+            pair as i32,
+        ])
     }
 
     fn plan_from(&self, pair: Pair, target: i32, current: i32) -> Result<[i32; 3], i32> {

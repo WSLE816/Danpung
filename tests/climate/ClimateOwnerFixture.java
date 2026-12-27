@@ -29,7 +29,10 @@ public final class ClimateOwnerFixture {
             DanpungClimate.carplayOverride = 1;
         }
         if (args.length == 2 && args[0].equals("--only")) run(args[1]);
-        else if (args.length == 1) exercise(args[0]);
+        else if (args.length == 1) {
+            System.load(System.getProperty("test.dcarplay"));
+            exercise(args[0]);
+        }
         else run();
     }
 
@@ -109,6 +112,7 @@ public final class ClimateOwnerFixture {
             File dir = new File(root, mode);
             require(dir.mkdir(), "isolated process data");
             Process p = new ProcessBuilder(new File(System.getProperty("java.home"), "bin/java").getPath(),
+                    "-Dtest.dcarplay=" + System.getProperty("test.dcarplay"), "-Xcheck:jni",
                     "-cp", childCp, ClimateOwnerFixture.class.getName(), mode)
                     .directory(dir).inheritIO().start();
             if (!p.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)) {

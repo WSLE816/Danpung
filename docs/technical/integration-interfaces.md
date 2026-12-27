@@ -1,6 +1,6 @@
 # Gen5W 생태계 연동 인터페이스 — HMG-API, JMK 기능표, 상류 설계 채택·기각 경계
 
-단풍(`0.9.5-r5`)은 자체 차종 프로필(`profile.json`)과 단일 **`NEMESIS 1.17.2+` (`version=1.3`) 하이브리드 LivePatch** 패키지로 완결 동작하므로 외부 생태계 프로젝트에 런타임으로 종속되지 않습니다. 그러나 다른 한국형 Gen5W 차량을 조사하거나, `HMG-API`·`JMK`·`NEMESIS`·`HMG Leafia Plus`·`Open-HMG`와 함께 개발·공존할 때는 **라이선스 경계, 펌웨어 기능표, 차종별 훅 맵, `engine=dex` 메서드 단위 체이닝 공존 규칙, 상류 설계의 클린룸 채택 vs 기각 기준, 읽기 전용 이벤트 구독 계약**을 명확히 분리해야 합니다.
+단풍(`0.9.5-r5`)은 자체 차종 프로필(`profile.json`)과 단일 **`NEMESIS 1.17.4+` (`version=1.3`) 하이브리드 LivePatch** 패키지로 완결 동작하므로 외부 생태계 프로젝트에 런타임으로 종속되지 않습니다. 그러나 다른 한국형 Gen5W 차량을 조사하거나, `HMG-API`·`JMK`·`NEMESIS`·`HMG Leafia Plus`·`Open-HMG`와 함께 개발·공존할 때는 **라이선스 경계, 펌웨어 기능표, 차종별 훅 맵, `engine=dex` 메서드 단위 체이닝 공존 규칙, 상류 설계의 클린룸 채택 vs 기각 기준, 읽기 전용 이벤트 구독 계약**을 명확히 분리해야 합니다.
 
 새 차종을 조사할 때 사용하는 3단계 질문 구조는 다음과 같습니다.
 1. **그 펌웨어에 비교할 기능이 등록돼 있는가?** → JMK 스타일 펌웨어 기능표 ([`integrations/jmk-style/`](../../integrations/jmk-style/README.md))
@@ -18,7 +18,7 @@ flowchart LR
     end
 
     subgraph AGPL["AGPL-3.0 상류 (직접 복사 금지 · 클린룸/외부 연동)"]
-        Nem["NEMESIS 1.17.2+ (런타임 하이브리드 LivePatch 호스트)"]
+        Nem["NEMESIS 1.17.4+ (런타임 하이브리드 LivePatch 호스트)"]
         Hmg["Open-HMG / HMG-API & wireless-cp-aa (훅 맵 계약 · 동작 영감)"]
     end
 
@@ -32,7 +32,7 @@ flowchart LR
     end
 
     Stock -->|"읽기 전용 마운트"| Nem
-    Nem -->|"engine=exec + engine=dex (porter)"| Dp
+    Nem -->|"engine=exec LivePatch"| Dp
     Base -->|"GPL 기반 계승"| Dp
     Hmg -.->|"클린룸 동작 재구현 · 훅 맵 조회"| Dp
     Jmk -.->|"패키지 공존 · 기능표 참고"| Dp
@@ -141,12 +141,12 @@ JMK 공개 `update/car-features.json`은 펌웨어 문자열에 기능 이름 �
 
 ## 6. 패키지 공존 정책 요약 및 독립 검증 실행
 
-### 6.1 런타임 패키지 공존 매트릭스 및 `NEMESIS 1.17.2+` `engine=dex` 메서드 단위 체이닝
+### 6.1 런타임 패키지 공존 매트릭스 및 `NEMESIS 1.17.4+` `engine=dex` 메서드 단위 체이닝
 
 - **함께 설치 가능 (공존 허용):** `jmk-ambient-sound` (`0.9.3-r1`에서 차단 해제), `jmk-wifi`, `jmk-map-menu`, `usbwifi.hotspot`.
-- **동시 설치 차단 (`NEMESIS.data` `depends=` 총 21개 = `usb-handler@>=1.17.2` 1개 + `!conflict` 20개):** `hmgapi.wireless-carplay-aa`, `hmgapi.wireless-carplay-aa-neev-kor`, `jmk-autoplay`, `jmk-autoplay-hud`, 구형 Leafia/단풍·커뮤니티 프로젝션 패키지 16종을 차단합니다([`package_format.py`](../../tools/package_format.py#L73-L95)). 특히 기존 `/system`을 직접 덮어쓴 `jmk-autoplay-hud`가 설치된 차량은 순정 복원(`관찰 E` 사전 절차) 뒤 단풍을 설치해야 합니다([../INSTALL_AND_SAFEMODE_KO.md](../INSTALL_AND_SAFEMODE_KO.md)).
-- **`NEMESIS 1.17.2+` (`version=1.3`) `engine=dex` 다중 패키지 체이닝 및 네이티브 `.so` 공존 규칙:**
-  1. **비충돌 메서드 공존:** `[patch.5..11]`이 고정 바이트 `LPD1` 대신 `engine=dex` 지문 팩(`files/porter/`)으로 전환되어, 다른 패키지가 같은 시스템 앱(`.odex`)의 **서로 다른 메서드**를 수정하는 경우 NEMESIS가 앞선 패키지의 출력 DEX 위에 후속 패키지의 지문 패치를 순차 합성합니다.
+- **동시 설치 차단 (`NEMESIS.data` `depends=` 총 23개 = `usb-handler@>=1.17.4` 1개 + `!conflict` 22개):** `hmgapi.wireless-carplay-aa`, `hmgapi.wireless-carplay-aa-neev-kor`, `jmk-autoplay`, `jmk-autoplay-hud`, 구형 Leafia/단풍·커뮤니티 프로젝션 패키지 18종을 차단합니다([`package_format.py`](../../tools/package_format.py)). 특히 기존 `/system`을 직접 덮어쓴 `jmk-autoplay-hud`가 설치된 차량은 순정 복원(`관찰 E` 사전 절차) 뒤 단풍을 설치해야 합니다([../INSTALL_AND_SAFEMODE_KO.md](../INSTALL_AND_SAFEMODE_KO.md)).
+- **`NEMESIS 1.17.4+` (`version=1.3`) `engine=dex` 다중 패키지 체이닝 및 네이티브 `.so` 공존 규칙.** 아래 1~3은 두 패키지 모두 `engine=dex`일 때의 NEMESIS 동작입니다. 단풍 Native의 `[patch.5..11]`은 `engine=exec`이므로 적용되지 않습니다. 같은 앱을 여러 패키지가 연속으로 수정하는 구성은 [Native 검증 범위](profiles-package.md#52-공존-패키지-vs-충돌-차단-depends과-enginedex-체이닝) 밖입니다.
+  1. **비충돌 메서드 공존:** 두 패키지가 `engine=dex` 지문 팩으로 같은 시스템 앱(`.odex`)의 **서로 다른 메서드**를 수정하는 경우 NEMESIS가 앞선 패키지의 출력 DEX 위에 후속 패키지의 지문 패치를 순차 합성합니다.
   2. **동일 메서드 충돌 감지:** 두 패키지가 같은 `<class>.<method>`를 동시에 변경하면 `porter`가 `Conflicts with <pkg>: <class>.<method>` 오류로 즉시 설치를 중단해 반쪽 병합을 방지합니다.
   3. **신규 클래스 이름 충돌 자동 개명 (`<name>$nms<pos>`):** 두 패키지가 동일한 이름의 새 클래스를 주입하면 NEMESIS가 `<name>$nms<pos>`로 자동 개명합니다. 따라서 리플렉션(`Class.forName`)으로 단풍 내부 클래스를 동적 조회하는 경로(예: `StartSession`)는 개명 안전성(`renameOk()`) 계약을 전제로 설계되었습니다.
   4. **네이티브 `.so` 다중 패키지 공존(`shared` / `chain_only`):** 복수 패키지가 동일한 네이티브 `.so`를 수정할 때의 무결성·체이닝 처리 조건은 [오디오 포터와 공급 조건](native-audio-porter.md) 및 [네이티브 어셈블리 포터](native-assembly-porter.md)에 정의되어 있습니다.

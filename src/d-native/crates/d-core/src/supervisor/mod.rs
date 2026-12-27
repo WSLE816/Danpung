@@ -739,6 +739,7 @@ fn run_owned(owner: &Owner<'_>, pipe: bool) -> io::Result<End> {
 fn service(pipe: bool) -> io::Result<i32> {
     crate::sys::process::private_files();
     let rt = Runtime::new()?;
+    crate::ctl::remove_update_copy();
     if rt.disabled() {
         detail_mode(&rt, false)?;
         return Ok(0);

@@ -10,7 +10,7 @@ extern int chdir(const char *);
 extern int rename(const char *,const char *);
 extern unsigned long strtoul(const char *,char **,int);
 
-static int display_policy(int mode,int caps,int appearance,int night,int geometry,int dock) {
+static int display_policy(int mode,int caps,int appearance,int night,int geometry,int dock,int scale) {
     char dir[480];
     if(!getcwd(dir,sizeof dir)) return 0;
     unsigned length=strlen(dir);
@@ -20,7 +20,8 @@ static int display_policy(int mode,int caps,int appearance,int night,int geometr
     unsigned width=geometry==1?1280:1920;
     p.data[12]=(unsigned char)width;p.data[13]=(unsigned char)(width>>8);
     p.data[14]=(unsigned char)((mode?2:0)|(mode==2?4:0)|(geometry==1?1:geometry>=2?32:0));
-    p.data[15]=(unsigned char)(dock<<1);
+    p.data[14]|=(unsigned char)(scale<<6);
+    p.data[15]=(unsigned char)((dock<<1)|(scale>>2));
     unsigned bits=(unsigned)caps;
     for(unsigned i=0;i<4;++i) p.data[8+i]=(unsigned char)(bits>>(8*i));
     p.data[21]=255;p.data[22]=(unsigned char)length;p.data[23]=(unsigned char)(length>>8);
@@ -30,7 +31,7 @@ static int display_policy(int mode,int caps,int appearance,int night,int geometr
 }
 
 static int policy_input(int mode,int caps,int appearance,int night) {
-    return display_policy(mode,caps,appearance,night,0,0);
+    return display_policy(mode,caps,appearance,night,0,0,0);
 }
 
 static int policy(int mode,int caps) { return policy_input(mode,caps,1,0); }
@@ -393,12 +394,14 @@ static int view_areas(const struct DCarPlayCtxV2 *ctx) {
     Cf feature=key(ctx,"viewAreas");
     int mismatches=0;
     const char *fixture[] = {"guest-wide.bplist", "guest-compact.bplist", "guest-crop.bplist", "guest-narrow.bplist"};
+    /* Both orders, four geometries, three modes, three docks, five scales. */
+    for(int scale=0;scale<=4;++scale)
     for(int setup_first=0;setup_first<=1;++setup_first)
     for(int geometry=0;geometry<4;++geometry)for(int mode=0;mode<=2;++mode)for(int dock=0;dock<=2;++dock) {
         int compact=geometry==1, effective=geometry?0:mode;
         const void *session[512];
         for(unsigned i=0;i<512;++i)session[i]=session;
-        if(!display_policy(mode,0,0,0,geometry,dock))return 193;
+        if(!display_policy(mode,0,0,0,geometry,dock,scale))return 193;
         Cf info=load_fixture(ctx,&cf,fixture[geometry]);
         Cf offer=load_fixture(ctx,&cf,"guest-offer.bplist");
         if(!feature||!info||!offer)return 194;
@@ -412,20 +415,20 @@ static int view_areas(const struct DCarPlayCtxV2 *ctx) {
         Cf areas=value(ctx,&cf,cf.at(displays,0),"viewAreas");
         int approved=0;
         for(int i=0;enabled&&i<cf.count(enabled);++i)approved+=!!cf.equal(feature,cf.at(enabled,i));
-        int expected=(dock!=0 || effective!=0);
+        int expected=(scale!=0 || dock!=0 || effective!=0);
         if(!!value(ctx,&cf,info,"vehicleStateProtocolInfo")!=!!effective ||
            (enabled?cf.count(enabled):0)!=(effective==2?4:effective==1?2:expected))return 208;
         if(approved!=expected || !!areas!=expected){
             char message[100];
             int (*format)(char *,unsigned,const char *,...)=dlsym(dlopen("libc.so",0),"snprintf");
             if(format){
-                int n=format(message,sizeof message,"cp37 compact=%d mode=%d dock=%d setup=%d info=%d expected=%d\n",
-                             compact,mode,dock,approved,!!areas,expected);
+                int n=format(message,sizeof message,"cp37 geom=%d mode=%d dock=%d scale=%d setup=%d info=%d expected=%d\n",
+                             geometry,mode,dock,scale,approved,!!areas,expected);
                 if(n>0 && n<(int)sizeof message)write(2,message,(unsigned)n);
             }
             ++mismatches;
         }
-        int edge=(effective==2 || dock==2)?2:1;
+        int edge=(effective==2 || dock==2 || (!effective && !dock && scale))?2:1;
         if(areas && (cf.count(areas)!=1 || numeric(ctx,&cf,cf.at(areas,0),"viewAreaStatusBarEdge")!=edge))return 198;
         Cf main=cf.at(displays,0);
         if(numeric(ctx,&cf,main,"widthPixels")!=((compact||geometry==3)?1280:1920))return 201;

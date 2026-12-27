@@ -101,21 +101,7 @@ fn bounded<'a>(file: &File, buf: &'a mut [u8]) -> io::Result<&'a [u8]> {
     Err(invalid())
 }
 
-fn number(bytes: &[u8], limit: usize) -> Option<u32> {
-    if bytes.is_empty() || bytes.len() > limit || !bytes.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    core::str::from_utf8(bytes).ok()?.parse().ok()
-}
-
-fn numbers<const N: usize>(row: &[u8], digits: usize) -> Option<[u32; N]> {
-    let mut cols = row.strip_suffix(b"\n")?.split(|&b| b == b' ');
-    let mut out = [0; N];
-    for value in &mut out {
-        *value = number(cols.next()?, digits)?;
-    }
-    cols.next().is_none().then_some(out)
-}
+use d_common::iap2_gate::{number, numbers};
 
 struct Markers {
     owner: u32,

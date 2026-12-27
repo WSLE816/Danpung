@@ -32,7 +32,12 @@ pub(super) extern "system" fn native_route_delta(
     } else {
         144
     };
-    let slack = base.saturating_add(if previous >= long_from { extra } else { 0 });
+    // A change of one displayed unit is not a jump when the phone
+    // reports whole kilometres. Apply the same margin to either sign.
+    let coarse = if previous >= 10_000 { 1_000 } else { 0 };
+    let slack = base
+        .saturating_add(if previous >= long_from { extra } else { 0 })
+        .saturating_add(coarse);
     let delta = current.saturating_sub(previous);
     // Cross multiply instead of dividing i64 on KitKat (unavailable ARM unwind helper).
     // Even i32::MAX * 3_600_000 fits i64. Equality belongs to the normal path.
@@ -107,6 +112,11 @@ mod tests {
         assert_eq!(delta(390, 449, 1000, 36), 1);
         assert_eq!(delta(390, 331, 1000, 36), -1);
         assert_eq!(delta(1100, 1000, 0, -1), 0);
+        for sign in [-1, 1] {
+            assert_eq!(delta(9_999, 9_999 + sign * 141, 0, 0), sign);
+            assert_eq!(delta(10_000, 10_000 + sign * 1_140, 0, 0), 0);
+            assert_eq!(delta(10_000, 10_000 + sign * 1_141, 0, 0), sign);
+        }
         assert_eq!(delta(1, i32::MAX, 600_000, 510), 1);
         assert_eq!(delta(1, i32::MAX, 600_001, 510), 0);
     }

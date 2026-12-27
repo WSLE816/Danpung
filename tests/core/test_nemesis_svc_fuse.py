@@ -4,7 +4,6 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
-import platform
 import re
 import shutil
 import signal
@@ -14,6 +13,8 @@ import tempfile
 import time
 import tomllib
 import unittest
+
+from tools import test_kit
 
 try:
     import fcntl
@@ -70,35 +71,6 @@ def _cache_root() -> Path:
     )
 
 
-def _find_cargo() -> Path:
-    if env_cargo := os.environ.get("CARGO"):
-        cand = Path(env_cargo)
-        if cand.is_file():
-            return cand
-    cache_root = _cache_root()
-    pinned = cache_root / "rust-1.98.1/bin/cargo"
-    if pinned.is_file():
-        return pinned
-    if found := shutil.which("cargo"):
-        return Path(found)
-    for cand in (
-        *sorted(cache_root.glob("rust-*/bin/cargo"), reverse=True),
-        Path.home() / ".cargo/bin/cargo",
-    ):
-        if cand.is_file():
-            return cand
-    raise RuntimeError("Linux DCore 컴파일을 위한 cargo를 찾을 수 없습니다.")
-
-
-def _find_zig() -> Path | None:
-    if found := shutil.which("zig"):
-        return Path(found)
-    for cand in sorted((_cache_root() / "zig").glob("*/zig"), reverse=True):
-        if cand.is_file():
-            return cand
-    return None
-
-
 @contextmanager
 def hold_flock(lock_path: Path):
     if fcntl is None:
@@ -131,66 +103,7 @@ class NemesisServiceFuseTest(unittest.TestCase):
         else:
             cls.root_prefix = []
 
-        build_tmp = tempfile.TemporaryDirectory(prefix="danpung-svc-dcore-")
-        cls.addClassCleanup(build_tmp.cleanup)
-        scratch = Path(build_tmp.name)
-        target_dir = scratch / "target"
-
-        cargo = _find_cargo()
-        build_env = dict(os.environ)
-        for key in tuple(build_env):
-            if key.startswith(("CARGO_", "RUSTFLAGS", "RUSTC_", "CLIPPY_")):
-                del build_env[key]
-        path_entries = [str(cargo.parent)]
-        if build_env.get("PATH"):
-            path_entries.append(build_env["PATH"])
-        rustc = cargo.parent / "rustc"
-        if rustc.is_file():
-            build_env["RUSTC"] = str(rustc)
-        joined_path = os.pathsep.join(path_entries)
-        if shutil.which("cc", path=joined_path) is None:
-            zig = _find_zig()
-            if zig is not None:
-                cc_dir = scratch / "cc-wrap"
-                cc_dir.mkdir(parents=True, exist_ok=True)
-                wrapper = cc_dir / "cc"
-                wrapper.write_text(
-                    '#!/bin/sh\nexec "$DANPUNG_HOST_ZIG" cc -target "$DANPUNG_HOST_TARGET" "$@"\n',
-                    encoding="ascii",
-                    newline="\n",
-                )
-                wrapper.chmod(0o755)
-                build_env["DANPUNG_HOST_ZIG"] = str(zig)
-                build_env["DANPUNG_HOST_TARGET"] = f"{platform.machine()}-linux-gnu.2.31"
-                path_entries.insert(0, str(cc_dir))
-        build_env.update(
-            CARGO_TARGET_DIR=str(target_dir),
-            CARGO_INCREMENTAL="0",
-            CARGO_NET_OFFLINE="true",
-            PATH=os.pathsep.join(path_entries),
-            PYTHONDONTWRITEBYTECODE="1",
-        )
-        proc = subprocess.run(
-            [
-                str(cargo),
-                "build",
-                "--offline",
-                "--locked",
-                "--manifest-path",
-                str(ROOT / "src/d-native/Cargo.toml"),
-                "-p",
-                "d-core",
-            ],
-            env=build_env,
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"DCore 컴파일 실패:\n{proc.stdout}\n{proc.stderr}")
-        cls.real_dcore = target_dir / "debug/DCore"
-        if not cls.real_dcore.is_file():
-            raise RuntimeError(f"빌드된 DCore 바이너리를 찾을 수 없습니다: {cls.real_dcore}")
+        cls.real_dcore = test_kit.program("bin/DCore")
         selftest = subprocess.check_output([str(cls.real_dcore), "selftest"], text=True, timeout=10)
         if selftest.strip() != "DCore selftest ok":
             raise RuntimeError(f"DCore selftest 실패: {selftest!r}")
@@ -315,7 +228,7 @@ case "$*" in
   "livepatch status") cat "$TEST_ROOT/status" ;;
   "livepatch safe on") echo "safe=1" > "$TEST_ROOT/status" ;;
   "livepatch safe off") echo "safe=0" > "$TEST_ROOT/status" ;;
-  version) echo "1.17.2" ;;
+  version) echo "1.17.4" ;;
   reboot|"service stop "*|"service start "*|"service restart "*|"service status "*) exit 0 ;;
   *) exit 1 ;;
 esac''',
@@ -1147,12 +1060,17 @@ exec /bin/chmod "$@"''',
             "dcrash.climate",
             "cg.mode",
             "cg.nice",
+            "d.build.boot",
+            "d.build.boot.tmp.42",
             "d_climate.detected",
             "d_climate.detected.tmp",
             "d_climate.addr",
             "d_climate.addr.tmp",
             "d_climate.probe",
             "d_climate.probe.tmp",
+            "update.request",
+            "update.erase",
+            "update.erase.tmp.42",
         ]
         guards, keep = self.seed_lane_guards(self.root / "data/data")
         for pkg, prefix in ((LANE_PACKAGES[0], "d_aa"), (LANE_PACKAGES[1], "d_carplay")):

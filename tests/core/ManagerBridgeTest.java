@@ -87,6 +87,15 @@ public final class ManagerBridgeTest {
         check(Bridge.allowedAction("demo-guard"), "fixed vehicle demo interlock");
         for (String invalid : Arrays.asList("demo-guard 1", "demo-guard\n", "demo-guard;stop", "demo-guard on"))
             check(!Bridge.allowedAction(invalid), "deny additional demo arguments");
+        String digest = new String(new char[64]).replace('\0', 'a');
+        for (String valid : Arrays.asList("update 1.0.4.1 " + digest, "update 999.999.999.999 " + digest.replace('a', '9')))
+            check(Bridge.allowedAction(valid), "update " + valid);
+        for (String invalid : Arrays.asList("update", "update ", "update 1.0.4.1", "update 1.0.4 " + digest, "update 1.0.4.1.2 " + digest,
+                "update 1.0.4-r1 " + digest, "update 1000.0.4.1 " + digest, "update 1.0.4.1 " + digest + "a", "update 1.0.4.1 " + digest.substring(1),
+                "update 1.0.4.1 " + digest.toUpperCase(java.util.Locale.ROOT), "update 1.0.4.1  " + digest, "update 1.0.4.1 " + digest + "\n",
+                "update 1.0.4.1 " + digest + " --accept-risk", "update 1.0.4.1 " + digest + ";d-reset", "update /data/x.zip " + digest,
+                "update \u0661.0.4.1 " + digest))
+            check(!Bridge.allowedAction(invalid), "reject " + invalid);
         check(Bridge.allowedAction("diag climate"), "read-only seat diagnostics");
         for (String invalid : Arrays.asList("diag climate on", "diag climate\n", "diag climate;dev-off",
                 "diag  climate", "diag CLIMATE", "diag climate && set cp_climate on")) {
@@ -596,14 +605,35 @@ public final class ManagerBridgeTest {
 
         check("없음".equals(StatusModel.parse("unsaved=0\n").unsavedLabel()), "empty log tile");
         check("있음".equals(StatusModel.parse("unsaved=1\n").unsavedLabel()), "ordinary log tile");
-        StatusModel ten = StatusModel.parse("unsaved=1\nincidents=10\n");
-        check("오류 10건".equals(ten.unsavedLabel()), "error log tile");
-        check(ten.canEraseUnsaved(), "a pending incident is not an active recording");
+        StatusModel most = StatusModel.parse("unsaved=1\nincidents=20\n");
+        check("오류 20건".equals(most.unsavedLabel()), "error log tile");
+        check(most.canEraseUnsaved(), "a pending incident is not an active recording");
         UiText.select("en", null);
-        check("10 errors".equals(ten.unsavedLabel()), "English incident count");
+        check("20 errors".equals(most.unsavedLabel()), "English incident count");
         check("1 error".equals(StatusModel.parse("unsaved=1\nincidents=1\n").unsavedLabel()), "English singular");
-        check("Yes".equals(StatusModel.parse("unsaved=1\nincidents=11\n").unsavedLabel()), "bad count");
+        check("Yes".equals(StatusModel.parse("unsaved=1\nincidents=21\n").unsavedLabel()), "bad count");
+        StatusModel dropped = StatusModel.parse("unsaved=1\nincidents=2\nincident_links=2\n");
+        StatusModel mixed = StatusModel.parse("unsaved=1\nincidents=3\nincident_links=1\n");
+        check("2 drops".equals(dropped.unsavedLabel()) && "2 err · 1 drop".equals(mixed.unsavedLabel()), "English drops");
+        check(!dropped.incidentNotice().contains("rror") && mixed.incidentNotice().contains("Error"), "English notice");
+        StatusModel full = StatusModel.parse("unsaved=1\nincidents=20\nincident_links=19\n");
+        StatusModel fullDropped = StatusModel.parse("unsaved=1\nincidents=20\nincident_links=20\n");
+        check("1 err · 19 drops".equals(full.unsavedLabel()) && full.incidentNotice().startsWith("All 20 slots are full"),
+                "English notice of twenty mixed records");
         UiText.select("ko", null);
+        check("끊김 2건".equals(dropped.unsavedLabel()) && "오류 2 · 끊김 1".equals(mixed.unsavedLabel()), "lost link tile");
+        check(!dropped.incidentNotice().contains("오류") && !dropped.recordingLine().contains("오류")
+                && dropped.incidentNotice().contains("Android Auto 연결이 끊긴 기록"), "a lost link is not an error");
+        check(mixed.incidentNotice().contains("오류 기록") && "오류 기록 보관 중".equals(mixed.recordingLine()),
+                "one real error keeps the error text");
+        check(most.incidentNotice().contains("오류 기록 20건이 모두 찼습니다"), "twenty errors");
+        check("오류 1 · 끊김 19".equals(full.unsavedLabel()) && full.incidentNotice().startsWith("기록 20건이 모두 찼습니다"),
+                "twenty mixed records are not twenty errors");
+        check(fullDropped.incidentNotice().contains("끊긴 기록 20건이 모두 찼습니다"), "twenty lost links");
+        for (String bad : new String[]{"4", "-1", "x", ""}) {
+            StatusModel odd = StatusModel.parse("unsaved=1\nincidents=3\nincident_links=" + bad + "\n");
+            check("오류 3건".equals(odd.unsavedLabel()) && odd.incidentNotice().contains("오류"), "bad link count " + bad);
+        }
 
         StatusModel stopping = StatusModel.parse("job=running\njob_kind=stop\nrecording=1\nunsaved=1\nbuild=0.9.7-r2\n");
         check("기록 종료 중".equals(stopping.recordingLine()), "recordingLine(stop)=" + stopping.recordingLine());

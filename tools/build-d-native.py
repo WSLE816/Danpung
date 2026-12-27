@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""WSL Linux 단일 호스트에서 ARM 산출물을 빌드하고 KitKat 호환성·실물 링커 실행을 검증한다."""
+"""ARM 산출물을 실행한 호스트에서 빌드하고 KitKat 호환성을 검증한다. QEMU 시험은 Linux에서만 실행한다."""
 import argparse
 import hashlib
 import json
@@ -15,7 +15,7 @@ import tempfile
 HERE = Path(__file__).resolve()
 ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE.parent / "d_native"), str(ROOT / "toolchain/chain"), str(ROOT)]
-from build import DEFAULT_WAVE, PRODUCT_NAMES, build, dcore_metadata, rust_tools, wave_label
+from build import DEFAULT_WAVE, PRODUCT_NAMES, build, dcore_metadata, linker, rust_tools
 from contract import NATIVE, generate
 from elf import ArmElf, JNI_ROWS, MAX_DCORE_BYTES, PRODUCT_SIZE_LIMITS, check_product_size, require
 from fetch_tools import DEFAULT_CACHE
@@ -36,8 +36,8 @@ def to_wsl_path(path: Path) -> str:
     return run_text("wsl", "-e", "wslpath", "-u", text)
 
 
-def reexec_in_wsl(args, fixtures: Path | None) -> None:
-    """Windows에서 호출되면 경로를 변환해 WSL Linux 단일 호스트에서 -I -B로 즉시 재실행한다."""
+def reexec_in_wsl(args, fixtures: Path | None, products: Path | None = None) -> None:
+    """경로를 변환해 WSL Linux에서 -I -B로 재실행한다. products를 주면 컴파일하지 않고 그 산출물의 QEMU 시험만 맡긴다."""
     cmd = ["wsl"]
     if args.wsl_distro:
         cmd.extend(["-d", args.wsl_distro])
@@ -51,9 +51,15 @@ def reexec_in_wsl(args, fixtures: Path | None) -> None:
         cmd.append("--verify")
     if args.fast:
         cmd.append("--fast")
+    if args.report_pins:
+        cmd.append("--report-pins")
     if fixtures is not None:
         cmd.extend(["--fixtures", to_wsl_path(fixtures)])
-    raise SystemExit(subprocess.call(cmd))
+    if products is not None:
+        cmd.extend(["--test-products", to_wsl_path(products)])
+    code = subprocess.call(cmd)
+    if code or products is None:
+        raise SystemExit(code)
 
 
 def fixtures_default():
@@ -90,19 +96,24 @@ def sha(path):
 
 
 BUILD_RECEIPT_NAME = "build-receipt.json"
+NO_QEMU = {"g_elf5": False, "dcore_selftest": False}
 D_NATIVE_SOURCE_IGNORE = frozenset({"target", "__pycache__", ".pytest_cache"})
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
-def publish(products, output, *, source_sha256: str | None = None, wave: str | None = None):
+def publish(products, output, *, source_sha256: str | None = None, wave: str | None = None,
+            qemu_tests: dict[str, bool] | None = None):
+    """qemu_tests에는 방금 빌드한 산출물로 이 호스트가 실제로 실행한 QEMU 시험만 참으로 적는다. 재사용이면 None이다."""
     hashes = {name: sha(products / name) for name in PRODUCT_NAMES}
     sums = "".join(f"{value}  {key}\n" for key, value in hashes.items()).encode()
     src_digest = source_sha256 or d_native_source_digest(ROOT)
     receipt_doc = {
         "schema": 1,
-        "wave": wave_label(wave or DEFAULT_WAVE),
+        "wave": wave or DEFAULT_WAVE,
         "d_native_source_sha256": src_digest,
         "products": hashes,
+        "host_os": "windows-native" if os.name == "nt" else "linux",
+        "qemu_tests": qemu_tests or NO_QEMU,
     }
     receipt_bytes = (json.dumps(receipt_doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
     output.mkdir(parents=True, exist_ok=True)
@@ -129,29 +140,69 @@ def publish(products, output, *, source_sha256: str | None = None, wave: str | N
             existing_receipt.get("d_native_source_sha256") == src_digest,
             "기존 산출물 build-receipt.json 소스 지문 불일치",
         )
-    else:
+    if qemu_tests is not None or not receipt_path.is_file():
         receipt_path.write_bytes(receipt_bytes)
     print(f"검증 산출물 {dest}", flush=True)
 
 
-def linux_verify(fixture_dir, output, wave=DEFAULT_WAVE, *, fast=False):
-    check_sources()
-    current_src = d_native_source_digest(ROOT)
-    fixture = None
-    if not fast:
-        fixture = fixture_dir / "kitkat19-neev-v039"
-        for version in ("v039", "v040"):
-            manifest = verify_fixture(fixture_dir / ("kitkat19-neev-" + version))
-            print(f"{version}: 실물 ELF {len(manifest)}개 지문 확인", flush=True)
-    _, _, lld = rust_tools()
+def checked_fixture(fixture_dir):
+    for version in ("v039", "v040"):
+        manifest = verify_fixture(fixture_dir / ("kitkat19-neev-" + version))
+        print(f"{version}: 실물 ELF {len(manifest)}개 지문 확인", flush=True)
+    return fixture_dir / "kitkat19-neev-v039"
+
+
+def linux_tools():
+    """(ARM 어셈블러, qemu-arm-static)"""
     bundle = Path.home() / "leafia-dev/toolchain"
     tools = [Path.home() / ".cache/danpung/arm-binutils-root", bundle / "arm-binutils-root"]
     assembler = program("arm-linux-gnueabi-as", *(t / "usr/bin/arm-linux-gnueabi-as" for t in tools))
     libdir = assembler.parents[1] / "lib/x86_64-linux-gnu"
     if libdir.is_dir():
         os.environ["LD_LIBRARY_PATH"] = str(libdir)
-    qemu = program("qemu-arm-static", bundle / "qemu-root/usr/bin/qemu-arm-static",
-                   Path.home() / ".cache/danpung/qemu-root/usr/bin/qemu-arm-static")
+    return assembler, program("qemu-arm-static", bundle / "qemu-root/usr/bin/qemu-arm-static",
+                              Path.home() / ".cache/danpung/qemu-root/usr/bin/qemu-arm-static")
+
+
+def add_guest_files(products, scratch):
+    """G-ELF5가 쓰는 시험 파일은 제품의 소스가 아니라 저장소의 시험 묶음 도구가 만든다."""
+    from guest import GUEST_FILES
+    subprocess.run([sys.executable, "-X", "utf8", "-I", "-B", ROOT / "tools/test_kit.py", "guest-files",
+                    products / GUEST_FILES, scratch / "guest-build"], check=True)
+
+
+def run_qemu_tests(scratch, fixture, products, stubs, assembler, lld, qemu):
+    """실행한 시험을 돌려준다. fixture가 없으면 실물 링커 시험(G-ELF5)은 하지 않는다."""
+    if fixture:
+        from guest import verify as guest_verify
+        guest_verify(scratch, fixture, products, stubs, assembler, lld, qemu)
+        print("G-ELF5 OK", flush=True)
+    subprocess.run([qemu, products / "bin/DCore", "selftest"], check=True, timeout=15)
+    print("DCore selftest OK", flush=True)
+    return {"g_elf5": fixture is not None, "dcore_selftest": True}
+
+
+def check_pins(products, current_src, *, report=False):
+    """제품과 소스가 배포 핀과 다르면 멈춘다. report이면 다른 항목을 알리기만 한다."""
+    pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
+    mismatches = [name for name in PRODUCT_NAMES if sha(products / name) != pins.get("d-native/" + name)]
+    src_pin_ok = pins.get("d_native_source_sha256") == current_src
+    if report:
+        if mismatches:
+            print(f"배포 지문과 다름: {', '.join(mismatches)}", flush=True)
+        if not src_pin_ok:
+            print("배포 소스 지문(d_native_source_sha256)과 다름", flush=True)
+    else:
+        require(not mismatches, f"배포 지문 불일치: {', '.join(mismatches)}")
+        require(src_pin_ok, "배포 소스 지문(d_native_source_sha256) 불일치")
+
+
+def linux_verify(fixture_dir, output, wave=DEFAULT_WAVE, *, fast=False, report_pins=False):
+    check_sources()
+    current_src = d_native_source_digest(ROOT)
+    fixture = None if fast else checked_fixture(fixture_dir)
+    _, _, lld = rust_tools()
+    assembler, qemu = linux_tools()
     with tempfile.TemporaryDirectory(prefix="danpung-elf19-") as temp:
         scratch = Path(temp)
         products = scratch / "linux"
@@ -159,27 +210,55 @@ def linux_verify(fixture_dir, output, wave=DEFAULT_WAVE, *, fast=False):
         build_imports(SCHEMA, stubs, assembler, lld)
         build(products, stubs, DEFAULT_CACHE, lint=not fast, wave=wave, guest=not fast, probe=not fast)
         print("G-ELF0 OK · G-ELF1 OK" + (" (fast)" if fast else ""), flush=True)
-        if not fast:
-            from guest import verify as guest_verify
-            guest_verify(scratch, fixture, products, stubs, assembler, lld, qemu)
-            print("G-ELF5 OK", flush=True)
         verify_static_products(products, include_guest=not fast)
-        subprocess.run([qemu, products / "bin/DCore", "selftest"], check=True, timeout=15)
-        print("G-ELF2/3/6 OK (WSL Linux 단일 호스트)", flush=True)
-        pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
-        mismatches = [name for name in PRODUCT_NAMES if sha(products / name) != pins.get("d-native/" + name)]
-        src_pin_ok = pins.get("d_native_source_sha256") == current_src
-        if fast:
-            if mismatches:
-                print(f"[fast] 배포 지문과 다름(반복 실차 테스트 빌드): {', '.join(mismatches)}", flush=True)
-            if not src_pin_ok:
-                print("[fast] d_native_source_sha256이 binary-pins.json과 다름(반복 실차 테스트 빌드)", flush=True)
-            print("G-ELF0..3,6 FAST PASS", flush=True)
+        if fixture:
+            add_guest_files(products, scratch)
+        ran = run_qemu_tests(scratch, fixture, products, stubs, assembler, lld, qemu)
+        print("G-ELF2/3/6 OK (Linux)", flush=True)
+        check_pins(products, current_src, report=fast or report_pins)
+        print("G-ELF0..3,6 FAST PASS" if fast else "G-ELF0..3,5,6 PASS", flush=True)
+        publish(products, output, source_sha256=current_src, wave=wave, qemu_tests=ran)
+
+
+def test_products(given, fixture_dir, *, fast=False):
+    """Windows에서 빌드한 산출물의 QEMU 시험만 실행한다. 제품은 다시 컴파일하지 않는다."""
+    fixture = None if fast else checked_fixture(fixture_dir)
+    lld = linker()
+    assembler, qemu = linux_tools()
+    with tempfile.TemporaryDirectory(prefix="danpung-elf19-") as temp:
+        scratch = Path(temp)
+        products = shutil.copytree(given, scratch / "products", copy_function=shutil.copyfile)
+        for path in products.rglob("*"):
+            path.chmod(0o755)
+        for name in PRODUCT_NAMES:
+            print(f"시험 대상 {name} SHA256={sha(products / name)}", flush=True)
+        stubs = build_imports(SCHEMA, scratch / "imports", assembler, lld)
+        run_qemu_tests(scratch, fixture, products, stubs, assembler, lld, qemu)
+
+
+def windows_build(args, fixtures):
+    """Windows에서 컴파일과 정적 관문을 끝낸다. QEMU 시험은 WSL에 맡기고, WSL을 막았으면 실행하지 않았다고 적는다."""
+    check_sources()
+    current_src = d_native_source_digest(ROOT)
+    _, _, lld = rust_tools()
+    fast, wave = args.fast, args.wave
+    assembler = program("arm-none-eabi-as", DEFAULT_CACHE.parent / "arm-binutils-win/bin/arm-none-eabi-as.exe")
+    with tempfile.TemporaryDirectory(prefix="danpung-elf19-") as temp:
+        products = Path(temp) / "windows"
+        stubs = build_imports(SCHEMA, Path(temp) / "imports", assembler, lld)
+        build(products, stubs, DEFAULT_CACHE, lint=not fast, wave=wave, guest=not fast, probe=not fast)
+        print("G-ELF0 OK · G-ELF1 OK" + (" (fast)" if fast else ""), flush=True)
+        verify_static_products(products, include_guest=not fast)
+        print("G-ELF2/3/6 OK (Windows)", flush=True)
+        check_pins(products, current_src, report=fast or args.report_pins)
+        if os.environ.get("DANPUNG_NO_WSL") == "1":
+            print(f"QEMU 시험({'' if fast else 'G-ELF5, '}DCore selftest)은 실행하지 않았습니다(DANPUNG_NO_WSL=1). "
+                  "출고 전에 Linux 시험 단계에서 실행해야 합니다.", flush=True)
         else:
-            require(not mismatches, f"배포 지문 불일치: {', '.join(mismatches)}")
-            require(src_pin_ok, "배포 소스 지문(d_native_source_sha256) 불일치")
-            print("G-ELF0..3,5,6 PASS", flush=True)
-        publish(products, output, source_sha256=current_src, wave=wave)
+            if not fast:
+                add_guest_files(products, Path(temp))
+            reexec_in_wsl(args, fixtures, products)
+        publish(products, args.output, source_sha256=current_src, wave=wave, qemu_tests=NO_QEMU)
 
 
 D_NATIVE_INPUT_PATHS = (
@@ -305,7 +384,6 @@ def verify_d_native_dir(
     all_check_names = tuple(dict.fromkeys((*PRODUCT_NAMES, *req_names)))
     pins_map = pins if pins is not None else json.loads((repo / "packaging/binary-pins.json").read_bytes())
     current_src = d_native_source_digest(repo)
-    want_wave = wave_label(expected_wave)
     pinned_src = pins_map.get("d_native_source_sha256")
     pins_src_ok = (
         isinstance(pinned_src, str)
@@ -325,11 +403,11 @@ def verify_d_native_dir(
         receipt_path = root / BUILD_RECEIPT_NAME
         receipt_exists = receipt_path.is_file()
         receipt_ok = _receipt_matches(
-            root, expected_source_sha256=current_src, expected_wave=want_wave,
+            root, expected_source_sha256=current_src, expected_wave=expected_wave,
         )
         if receipt_exists and not receipt_ok:
             reasons.append(
-                f"{root.name}: {BUILD_RECEIPT_NAME} 소스({current_src[:12]})·웨이브({want_wave}) 또는 산출물 해시 불일치"
+                f"{root.name}: {BUILD_RECEIPT_NAME} 소스({current_src[:12]})·웨이브({expected_wave}) 또는 산출물 해시 불일치"
             )
             continue
         if not (receipt_ok or (pins_src_ok and pins_bin_ok)):
@@ -343,7 +421,7 @@ def verify_d_native_dir(
         return root
     detail = "; ".join(reasons[:4]) if reasons else "유효한 산출물 세대 없음"
     raise ValueError(
-        f"현재 D-native 소스({current_src[:12]}, wave={want_wave})와 일치하는 산출물이 없습니다: {base} "
+        f"현재 D-native 소스({current_src[:12]}, wave={expected_wave})와 일치하는 산출물이 없습니다: {base} "
         f"({detail}). tools/build-d-native.py --verify로 재빌드하세요."
     )
 
@@ -408,8 +486,7 @@ def verify_static_products(products: Path, *, include_guest: bool = False) -> No
 
 def try_windows_pinned_reuse(args) -> bool:
     """Windows 호스트에서 D-native 소스가 핀 소스 해시와 1바이트도 다름없고 핀 일치 프리빌트가 있으면 wsl.exe 없이 재사용한다."""
-    want_wave = wave_label(args.wave)
-    if want_wave != DEFAULT_WAVE:
+    if args.wave != DEFAULT_WAVE:
         return False
     check_sources()
     if not d_native_sources_clean(ROOT):
@@ -432,49 +509,59 @@ def try_windows_pinned_reuse(args) -> bool:
     if cache_root.is_dir():
         candidates.extend(sorted(p for p in cache_root.glob("d-native*") if p.is_dir()))
     pinned = find_pinned_prebuilt(
-        candidates, pins, expected_source_sha256=current_src, expected_wave=want_wave,
+        candidates, pins, expected_source_sha256=current_src, expected_wave=args.wave,
     )
     if pinned is None:
         return False
     verify_static_products(pinned)
     print("G-ELF2/3/6 OK (Windows 네이티브 핀 일치 D-native 산출물 재사용, wsl.exe 미호출)", flush=True)
-    publish(pinned, args.output, source_sha256=current_src, wave=want_wave)
+    publish(pinned, args.output, source_sha256=current_src, wave=args.wave)
     return True
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--verify", action="store_true",
-                     help="WSL Linux 단일 호스트 전체 빌드 및 G-ELF0..3,5,6 검증")
+                     help="전체 빌드와 G-ELF0..3,6 검증. G-ELF5와 DCore selftest는 Linux에서 실행(Windows는 WSL에 맡김)")
     cli.add_argument("--fast", action="store_true",
                      help="반복 실차 테스트용 고속 빌드(clippy·네거티브 프로브·게스트 픽스처 생략, 핵심 ARM ELF·ELF 게이트·QEMU selftest 실행)")
+    cli.add_argument("--report-pins", action="store_true",
+                     help="--verify의 검사를 모두 하고 배포 지문과 다른 항목은 알리기만 한다(새 지문을 만들 때 사용)")
     cli.add_argument("--fixtures", type=Path, help="두 kitkat19-neev 하위 디렉터리를 담은 경로")
     cli.add_argument("--output", type=Path, default=ROOT / "build/d-native", help="검증 산출물 출력 디렉터리")
     cli.add_argument("--wave", default=DEFAULT_WAVE, metavar="LABEL",
-                     help=f"DCore -Cmetadata 빌드 라벨(기본 {DEFAULT_WAVE})")
+                     help=f"시험용 심볼 라벨(기본 {DEFAULT_WAVE}. 제품 버전과 무관한 고정값)")
     cli.add_argument("--wsl-distro", default=None, help="Windows에서 WSL 재실행 시 사용할 배포판 이름")
     cli.add_argument("--force-wsl", action="store_true",
                      help="Windows에서도 핀 일치 프리빌트 재사용을 건너뛰고 WSL Linux에서 강제 재컴파일")
+    cli.add_argument("--fresh", action="store_true",
+                     help="Windows에서 핀과 같은 산출물이 있어도 다시 쓰지 않고 이 PC에서 처음부터 컴파일")
+    cli.add_argument("--test-products", type=Path, metavar="DIR",
+                     help="Linux에서 이미 빌드한 산출물의 QEMU 시험만 실행")
     args = cli.parse_args()
     if not (args.verify or args.fast):
         cli.error("--verify 또는 --fast 중 하나 이상을 지정하세요.")
+    if args.fast and args.report_pins:
+        cli.error("--fast는 일부 검사를 생략하므로 --report-pins와 함께 쓸 수 없습니다.")
     try:
         dcore_metadata(args.wave)
     except ValueError as error:
         cli.error(str(error))
     fixtures = args.fixtures or (None if args.fast else fixtures_default())
     if os.name == "nt":
-        if not args.force_wsl and try_windows_pinned_reuse(args):
+        if args.test_products:
+            cli.error("--test-products의 QEMU 시험은 Linux에서만 실행합니다.")
+        if not args.force_wsl:
+            if args.fresh or not try_windows_pinned_reuse(args):
+                windows_build(args, fixtures)
             return
         if os.environ.get("DANPUNG_NO_WSL") == "1":
-            raise SystemExit(
-                "build-d-native: D-native 소스가 변경되었거나 핀 일치 사전 빌드가 없어 ARM Linux/musl 크로스 빌드가 필요합니다 "
-                "(Windows 호스트는 armv7-unknown-linux-musleabi CRT/qemu-arm-static이 없으며 DANPUNG_NO_WSL=1로 WSL 폴백이 차단됨)."
-            )
-        print("D-native 소스 변경 또는 핀 일치 사전 빌드 없음 — WSL Linux 단일 호스트로 전환합니다.", flush=True)
+            raise SystemExit("build-d-native: DANPUNG_NO_WSL=1이면 --force-wsl을 쓸 수 없습니다.")
         reexec_in_wsl(args, fixtures)
+    elif args.test_products:
+        test_products(args.test_products, fixtures, fast=args.fast)
     else:
-        linux_verify(fixtures, args.output, args.wave, fast=args.fast)
+        linux_verify(fixtures, args.output, args.wave, fast=args.fast, report_pins=args.report_pins)
 
 
 if __name__ == "__main__":

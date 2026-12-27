@@ -51,8 +51,6 @@ public final class DanpungTheme {
     static final long PRE_SESSION_TIMEOUT_MS = 10000L;
     static final long PRE_SESSION_SUPERSEDE_MS = 6000L;
     static final long PRE_SESSION_SETTLE_MS = 250L;
-    static final long PRE_SESSION_SWITCH_BEFORE_MS = 5000L;
-    static final long PRE_SESSION_SWITCH_AFTER_MS = 1000L;
 
     /** T2 / T1b: lock-free AtomicBooleans prevent Worker -> DanpungTheme.class monitor inversion (JS-1). */
     static final AtomicBoolean readyToastSent = new AtomicBoolean(false);
@@ -62,7 +60,7 @@ public final class DanpungTheme {
         void onBootstrapFailed(boolean guardTripped);
     }
     static volatile BootstrapFailHook testBootstrapFailHook;
-    private static Worker worker;
+    private static volatile Worker worker;
 
     private DanpungTheme() { }
 
@@ -102,95 +100,27 @@ public final class DanpungTheme {
         return DanpungClimate.prop(PROP_PPSWITCH);
     }
 
-    // v2;activity-sequence;activity-time;selection-sequence;selection-time;target (1 CP, 2 AA).
-    private static long[] directedSwitch(String raw) {
-        if (raw == null || !raw.startsWith("v2;") || raw.length() > 91) return null;
-        String[] parts = raw.split(";", -1);
-        if (parts.length != 6) return null;
-        long[] values = new long[5];
-        for (int i = 0; i < values.length; i++) {
-            String value = parts[i + 1];
-            if (value.length() < 1 || value.length() > (i == 1 || i == 3 ? 18 : 8)) return null;
-            for (int j = 0; j < value.length(); j++) {
-                char c = value.charAt(j);
-                if (c < '0' || c > '9') return null;
-                values[i] = values[i] * 10L + (c - '0');
-            }
-        }
-        if (values[4] > 2 || (values[4] == 0 && (values[2] != 0 || values[3] != 0))
-                || (values[4] != 0 && (values[0] == 0 || values[2] == 0))) return null;
-        return values;
+    // The two property snapshots are distinct. A missing or oversized one
+    // never masks the other observation, including on older PP processes.
+    private static long switchEvent(int op, String first, String last, long start, long end) {
+        int n = first == null || first.length() > 91 ? 0 : first.length();
+        int m = last == null || last.length() > 91 ? 0 : last.length();
+        int[] io = new int[n + m];
+        for (int i = 0; i < n; i++) io[i] = first.charAt(i);
+        for (int i = 0; i < m; i++) io[n + i] = last.charAt(i);
+        return WirelessPolicy.evaluate(47, op, n, 0, io, start, end);
     }
 
-    /** Parse "v1;<seq>;<up>" -> seq >= 0, or -1 when absent/malformed. */
-    static int parseSwitchSeq(String raw) {
-        long[] directed = directedSwitch(raw);
-        if (directed != null) return (int)directed[0];
-        if (raw == null || !raw.startsWith("v1;")) return -1;
-        int second = raw.indexOf(';', 3);
-        if (second <= 3 || second >= raw.length() - 1) return -1;
-        String seqStr = raw.substring(3, second);
-        String upStr = raw.substring(second + 1);
-        if (seqStr.length() > 8 || upStr.length() > 8) return -1;
-        for (int i = 0; i < seqStr.length(); i++) {
-            char c = seqStr.charAt(i);
-            if (c < '0' || c > '9') return -1;
-        }
-        for (int i = 0; i < upStr.length(); i++) {
-            char c = upStr.charAt(i);
-            if (c < '0' || c > '9') return -1;
-        }
-        try {
-            return Integer.parseInt(seqStr);
-        } catch (NumberFormatException e) {
-            return -1;
-        }
+    static int parseSwitchSeq(String raw) { return (int) switchEvent(0, raw, null, 0, 0); }
+
+    static long parseSwitchUp(String raw) { return switchEvent(1, raw, null, 0, 0); }
+
+    static boolean preSessionSwitchExempt(String startRaw, String endRaw, long startMs, long endMs) {
+        return switchEvent(2, startRaw, endRaw, startMs, endMs) == 1;
     }
 
-    /** Parse "v1;<seq>;<up>" -> <up> >= 0 only when seq > 0 (excludes boot init "v1;0;0"), else -1L. */
-    static long parseSwitchUp(String raw) {
-        long[] directed = directedSwitch(raw);
-        if (directed != null) return directed[0] > 0 ? directed[1] : -1L;
-        int seq = parseSwitchSeq(raw);
-        if (seq <= 0) return -1L;
-        int second = raw.indexOf(';', 3);
-        if (second <= 3 || second >= raw.length() - 1) return -1L;
-        try {
-            return Long.parseLong(raw.substring(second + 1));
-        } catch (NumberFormatException e) {
-            return -1L;
-        }
-    }
-
-    /** True when a real PhoneProjection switch (seq > 0) moved or occurred near [episodeStartMs - 5s, endMs + 1s]. */
-    static boolean preSessionSwitchExempt(String startRaw, String endRaw, long episodeStartMs, long endMs) {
-        long[] end = directedSwitch(endRaw);
-        if (end != null) {
-            long[] start = directedSwitch(startRaw);
-            long latest = Math.max(episodeStartMs, endMs);
-            long since = end[3] - episodeStartMs;
-            if (end[4] == 0 || end[3] - latest > PRE_SESSION_SWITCH_AFTER_MS) return false;
-            if (end[4] == 2) return since >= -PRE_SESSION_SWITCH_BEFORE_MS;
-            // A CP tap opens this episode. A later, distinct CP selection can supersede it.
-            return since > 0 && (start == null || start[2] != end[2] || start[3] != end[3]);
-        }
-        // An older PhoneProjection process has no selection direction; preserve its cancellation policy.
-        int a = parseSwitchSeq(startRaw), b = parseSwitchSeq(endRaw);
-        if (a >= 0 && b >= 0 && a != b) return true;
-        if (a < 0 && b > 0) return true;
-        long lo = episodeStartMs > PRE_SESSION_SWITCH_BEFORE_MS ? episodeStartMs - PRE_SESSION_SWITCH_BEFORE_MS : 0L;
-        long refEnd = endMs >= episodeStartMs ? endMs : episodeStartMs;
-        long upEnd = parseSwitchUp(endRaw);
-        if (upEnd >= lo && (upEnd <= refEnd || upEnd - refEnd <= PRE_SESSION_SWITCH_AFTER_MS)) return true;
-        long upStart = parseSwitchUp(startRaw);
-        return upStart >= lo && (upStart <= refEnd || upStart - refEnd <= PRE_SESSION_SWITCH_AFTER_MS);
-    }
-
-    /** Compare start/end snapshots of sys.danpung.ppswitch: 0 unchanged, 1 changed, -1 unknown. */
     static int switchMoved(String startRaw, String endRaw) {
-        int a = parseSwitchSeq(startRaw), b = parseSwitchSeq(endRaw);
-        if (a < 0 || b < 0) return -1;
-        return a == b ? 0 : 1;
+        return (int) switchEvent(4, startRaw, endRaw, 0, 0);
     }
 
     static int wakeCode(String action) {
@@ -246,11 +176,13 @@ public final class DanpungTheme {
      * LCD getter. Do not change the user's switches or an existing Surface. */
     public static void projectionSelected(int width) {
         try {
+            DanpungClimate.guardBusy();
             Worker w;
             synchronized (DanpungTheme.class) {
                 w = worker;
                 if (w == null) {
                     // The service can attach after the LCD object is created.
+                    DanpungClimate.expectedWidthPx = 0;
                     DanpungClimate.projectionWidthPx = width;
                     return;
                 }
@@ -259,6 +191,77 @@ public final class DanpungTheme {
         } catch (Throwable unavailable) {
             log("CarPlay viewport unavailable");
         }
+    }
+
+    /** When one attach was first looked at and what the access point was then. Bluetooth thread only, diagnostics only. */
+    private static final long FIRST_LOOK_MS = 1500L;
+    private static long firstLookAt = -1L;
+    private static int firstLookAp = -1;
+
+    /**
+     * The phone is about to be offered. True while the reply can still get ready, so that the caller may look again
+     * shortly. The panel and the early width are read again first: a split chosen since then withdraws the reply here.
+     */
+    public static boolean attachMayWait() {
+        Worker w = worker;
+        if (w == null) return false;
+        long now = CpLayoutDiag.clock();
+        if (firstLookAt < 0 || now - firstLookAt > FIRST_LOOK_MS) {
+            firstLookAt = now;
+            firstLookAp = StartSession.accessPointCode();
+        }
+        if (DanpungClimate.screenWidthPx == 0) DanpungClimate.publishScreenWidth(w.context);
+        int width = DanpungClimate.expectedWidth();
+        if (width != DanpungClimate.expectedWidthPx) w.selectExpected(width);
+        if (!w.preparing()) return false;
+        // The worker holds its monitor while it writes files. Only wake it out of the slow part of its own sleep.
+        if (w.lastState > 0 && CpLayoutDiag.clock() - w.armed >= FAST_WINDOW_MS
+                && w.getState() == Thread.State.TIMED_WAITING) w.wake();
+        return true;
+    }
+
+    /**
+     * The attach decision is over. ageMs counts from the phone's arrival. end: 0 not held, also when the first look came
+     * too late for it, 1 ended early, 2 held to the limit, 3 dropped, 4 the next look could not be posted.
+     */
+    public static void attachHeld(long ageMs, boolean held, int end) {
+        Worker w = worker;
+        if (w != null && end == 2) w.missed = true;
+        try {
+            int[] row = startNow();
+            boolean aged = ageMs >= 0 && ageMs <= 60000;
+            row[6] = aged ? CpLayoutDiag.clamp(CpLayoutDiag.clock() - ageMs, 0, CpLayoutDiag.MAX) : -1;
+            row[8] = aged ? (int) ageMs : -1;
+            row[9] = end;
+            row[14] = firstLookAp;
+            row[15] = StartSession.accessPointCode();
+            firstLookAt = -1L;
+            firstLookAp = -1;
+            CpLayoutDiag.SENT.set(row);
+        } catch (Throwable t) {
+            // diagnostics only
+        }
+    }
+
+    /** What the connection record (CpLayoutDiag.REC_STARTS) can tell right now, -1 for the rest. No lock, nothing written. */
+    static int[] startNow() {
+        Worker w = worker;
+        int[] row = new int[CpLayoutDiag.STARTS_FIELDS];
+        Arrays.fill(row, -1);
+        row[0] = 1;
+        row[7] = 0;
+        String view = DanpungClimate.viewport(), stop = DanpungClimate.prop("sys.danpung.accstop");
+        row[10] = "wide".equals(view) ? 1 : "split".equals(view) ? 2 : "compact".equals(view) ? 3 : 0;
+        row[11] = DanpungClimate.widthWhy;
+        if (w != null) {
+            row[12] = w.lastState;
+            row[13] = w.lastWhy;
+        }
+        row[16] = DanpungClimate.climateLink();
+        row[17] = ("1".equals(DanpungClimate.prop(DanpungClimate.PROP_GUARD)) ? 1 : 0)
+                | (DanpungClimate.isThemeGuarded() ? 2 : 0) | (DanpungClimate.isStdGuarded() ? 4 : 0);
+        row[19] = "1".equals(stop) ? 1 : "0".equals(stop) ? 0 : -1;
+        return row;
     }
 
     static synchronized void startAttachedWorker(Worker w) {
@@ -460,7 +463,7 @@ public final class DanpungTheme {
         byte[] published;
         int[] publishedFacts;
         final long initialIdentityStamp;
-        int lastState = -1, lastWhy = -1;
+        volatile int lastState = -1, lastWhy = -1;
         private int lastClimateOn = -1;
         private int lastBootstrapMode = CarPlayPolicy.S0;
         private long createdCount, finalizedCount;
@@ -479,6 +482,8 @@ public final class DanpungTheme {
         private boolean receiverRegistered;
         /** uptime in ms when the worker started or was last woken: the start of its fast window */
         volatile long armed = CpLayoutDiag.clock();
+        /** An attach waited to the limit for nothing. The same reason holds no other phone until something changes. */
+        volatile boolean missed;
 
         private long lastAppearanceRead = -1;
         private int publishedAppearance = -1;
@@ -801,8 +806,20 @@ public final class DanpungTheme {
         }
 
         synchronized void selectViewport(int width) {
-            if (!running || width == DanpungClimate.projectionWidthPx) return;
+            if (!running || (width == DanpungClimate.projectionWidthPx && DanpungClimate.expectedWidthPx == 0)) return;
+            DanpungClimate.expectedWidthPx = 0;
             DanpungClimate.projectionWidthPx = width;
+            viewportSelectedLocked();
+        }
+
+        synchronized void selectExpected(int width) {
+            if (!running || DanpungClimate.projectionWidthPx != 0 || width == DanpungClimate.expectedWidthPx) return;
+            DanpungClimate.expectedWidthPx = width;
+            viewportSelectedLocked();
+        }
+
+        private void viewportSelectedLocked() {
+            missed = false;
             CarPlayPolicy.forget();
             DanpungClimate.reportViewport();
             if (!"wide".equals(DanpungClimate.viewport())) {
@@ -813,6 +830,24 @@ public final class DanpungTheme {
                 DanpungClimate.clearIfAllOff(climateFlag, flag);
             }
             wake();
+        }
+
+        /**
+         * Lock-free for the Bluetooth thread. True only while the reply can still get ready by waiting: the width is not
+         * readable yet, or the listeners, the climate report or the hotspot are on their way. A chosen split, another
+         * panel, a setting that is off, a guard and an unknown receiver identity end the wait at once.
+         */
+        boolean preparing() {
+            if (!running || missed || healthGuarded() || !new File(dir, IDENTITY).isFile()
+                    || !DanpungClimate.pairAllowed(climateFlag, flag)) return false;
+            String view = DanpungClimate.viewport();
+            if ("pending".equals(view)) return DanpungClimate.widthWhy == 2 || DanpungClimate.widthWhy == 4;
+            if (!"wide".equals(view)) return false;
+            int state = lastState, why = lastWhy;
+            return state <= 0
+                    || state == 1 && (why == WHY_LANES || why == WHY_LANES_MARKER || why == WHY_LISTENERS)
+                    || state == 2 && (why == StartSession.WHY_WIFI || why == StartSession.WHY_AP
+                            || why == StartSession.WHY_KEY || why == StartSession.WHY_ADDRESS);
         }
 
         synchronized void cancelPreSession() {
@@ -974,7 +1009,7 @@ public final class DanpungTheme {
                 boolean postSetupHandled = hadMatchingSetup || wasStarted
                         || CpLayoutDiag.currentGuardStrikes() > strikesBefore || transport != 1;
                 if (postSetupHandled || ownerDisconnect != 0 || bootstrapCancelled ||
-                        (sw == 1 && directedSwitch(endSwitch) == null)) {
+                        (sw == 1 && switchEvent(3, endSwitch, null, 0, 0) != 1)) {
                     clearBootstrapEpisodeLocked(true);
                 } else {
                     armBootstrapSettleLocked(now, ownerDisconnect);
@@ -1080,6 +1115,7 @@ public final class DanpungTheme {
 
         synchronized void state(int value, int why) {
             if (value == lastState && why == lastWhy) return;
+            missed = false;
             int prevState = lastState, prevWhy = lastWhy;
             lastState = value;
             lastWhy = why;
@@ -1247,6 +1283,8 @@ public final class DanpungTheme {
                     }
                     
                     CpLayoutDiag.requestSeen();
+                    try { DanpungClimate.guardTick(); } catch (Throwable ignored) { }
+                    CpLayoutDiag.startsTick();
                     synchronized (this) {
                         if (running) {
                             long waitMs = (bootstrapActive || bootstrapSettleAtMs >= 0L)

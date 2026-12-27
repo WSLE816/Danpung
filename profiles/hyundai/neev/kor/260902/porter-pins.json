@@ -1,88 +1,44 @@
 {
   "schema": 1,
   "profile_id": "hyundai/neev/kor/260902",
-  "package_version": "1.0.3.4",
-  "backend_sources_sha256": "f003bed9aed62a10e873acbba4bf7b97217cf2945c8773ff2a13a1de77c92714",
-  "porter_sources_sha256": "13cca94bac051b9ce4ad944d492862e0b4181ba58480f1cebd6b510c8bdd120b",
-  "pack_sha256": "de4c9ee2d238a4531b77e296a220fca30bfcb08527c093d87c2ec22ebd7bd279",
-  "locked_package_versions": {
-    "0.9.4": "legacy-lpd-pre-porter-0.9.4",
-    "0.9.4.1": "88d9546ae45289ee99951e905b3eb4b7617595c6f291debd4d40b81641d1c995",
-    "0.9.4.2": "d4afe060e2da0163c942c44b391a664f8c0329537c301eed475d636f4e9926b6",
-    "0.9.4.3": "9b56bfd93864f298c3d5791489b80ccdb93bffa1673b319980bf8027fcf31ac2",
-    "0.9.4.3.1": "afde5e2dc4ecd7a9fd9b9556a4af49a54665548c0a59eb2631144c239a83af7e",
-    "0.9.4.4": "c4a571582bb96328f9006f7c2054b39a6180db49fdb3302b241554861af86212",
-    "0.9.4.5": "978aa0427a04af7a0ddbdf8ce19a4165194cb097b79d2cc0b000b36711124a4d",
-    "0.9.5.0": "0f06bb8be22542073e3f10efc2604c6840a810df3cf37c003f24cea41ca9ca20",
-    "0.9.5.1": "c977df39c778fa3fc89b5a567cf3b9343fe0129b9840a01bbb229a492e8442d8",
-    "0.9.5.3": "1bc7fab8eaa3fb5ae6b2a838dfe2f74cc3665d9090d754c49fe389d7290237af",
-    "0.9.5.4": "991681f64d21f7ed4487b7957fb425b90b8326526732a69edcfce248dccddcc0",
-    "0.9.5.5": "6aab80c8c218f6f7a92779cb5a1dfa3574a78b05710592a41faf264fe402ce1e",
-    "0.9.6.0": "79400ca0f8ffb5e5deaa9c695c2281b031a691264dfc9d994c68ef91c3b0f608",
-    "0.9.6.1": "17f5cd8b82ea8c6fb7f6d37bdd79462598e3fb6e14e6a06dd617339a15dd6b9b",
-    "0.9.6.2": "abb3429faee1fa76ca5e55cef7e07ddba8460256b5267285b55a107b718593b1",
-    "0.9.6.3": "909ff2cc5ae69d90def87458452490c6e84e2f86d36a99657c41fcc35489fd67",
-    "0.9.6.4": "b330ffb881407236a5d53518d88b263a6bf012cdb3b84e032ac2dc2e738eb41c",
-    "0.9.7.1": "5d28fc10a708940f790a44748768316b04521971ef253d9775a6cf20f32f22d0",
-    "0.9.7.2": "98955799dc8128902c71923beb987a23f75c7b83e4967dc13f793d1e09ee9496",
-    "0.9.7.4": "c002392f29bf349a7719b4b6bf820df72d30c36c1434b4062da1830122ae5807",
-    "0.9.7.6": "48ec0efbc8a01662864b3daa3b4b16c1f993224feedc97293ad6b7e1637740f3",
-    "0.9.8.11": "238188e5e5cb5e786e9ebe5587115ae763ca388c65c0df42c341ee4c9d7c519a",
-    "0.9.9.2": "f822d9ce1c8b5885d5ee25a30ae31e7bfab671ec96d918d64aab69c1588a332e",
-    "0.9.9.3": "65a14ef63124a9f6a119a9a1843ea871bca5292e05cd8e8382d0aac29519554b",
-    "0.9.9.3.1": "f1cb06f0723e67f874594d07d5c6dda8fa16ea38455c11599217b0e4505ba387",
-    "0.9.9.4": "137213fe6fab0fcaca271b02a0034c74dd5ce78d1ca3095bbdad93374cf5efdf",
-    "0.9.9.4.1": "cb9b3e1c6d1a9e51b08164dd681c926fc190d43ff4ba6a5877d2d008759fd90e",
-    "0.9.9.5": "e8542002f14b34ac4ca41ab0c9795cc6425db14a7e0ac2476df57400bb19ed6e",
-    "1.0.0.0": "79a82a39bb0f9cb38d342e1f86cde1cd2aa111969b5c7fe8c39fe229dd3fbec7",
-    "1.0.0.1": "aaefc93b47a5f735b8284427af6a33b9aac876efbcf7563bcc5f0cfb19136089",
-    "1.0.0.2": "3ec553cefd79a982c8bb6be1b1dc37d69c98d29be9ce7ce60420a7d1f6585891",
-    "1.0.0.3": "a083f267d0ff3b7bfbf120ed22c1d987adc2e9bc711f49d5a3c3a5ea4170a48e",
-    "1.0.0.4": "aad5717238f044462bbcde0102647fb154da84e74131cb30c95a34331f3998f6",
-    "1.0.1.4": "aa72ec124562de42a7f4f080f2db19c6a3ecee9a7b0c8f663653aa44e80590cc",
-    "1.0.1.5": "05aeae64d8e7fc368a4855f3b6215b43563e3cc4d71b05d6c0b5ef10dbad1012",
-    "1.0.1.6": "c2473e269b763376474e00d813bf19162c8612f91575104018b6542a515ac985",
-    "1.0.1.7": "b2a8bf7cec0f5b09a9baef3af224680c8657a75ec6f1e05eae3f227d72d3dc21",
-    "1.0.2.5": "3ae92012f8c518ca4fba7559a3834e096e5f80c4db6ce32ded91b4a2dc5ff669",
-    "1.0.2.7": "24e40aa972c75a6d439daab4ede746d09d7e3eb5e7286b62fab814c7bca47e2b",
-    "1.0.3.3": "1352f65e80267edceec7d23523709bc4d99a1ac4f514683494c9e716d40e499b",
-    "1.0.3.4": "de4c9ee2d238a4531b77e296a220fca30bfcb08527c093d87c2ec22ebd7bd279"
-  },
+  "backend_sources_sha256": "7570da17b88b6c20370855199124a4e03f756d2e34b97c406977da3cdb850779",
+  "porter_sources_sha256": "c2af8329102e5faf4a2834609a85b09f9101d0ee7320bbbe9f579dd91a3508cb",
+  "pack_sha256": "9ad1cc7396ab7115d00957112545408f82c6bbf11a2e676387c7d0fc40f6d1f7",
   "reference_dex": {
     "HKMC_GPM": {
       "stock_rel": "app/HKMC_GPM.odex",
       "stock_md5": "c38a7fd61f90973625401501215375db",
       "stock_sha256": "f40fb2650a98e80e8f8f641a1d556931ff473d69ecaa0435ec1584b8520f06b8",
-      "out_md5": "f7c3d41253b0c8557072561841d61a22",
-      "output_sha256": "ddbb9bbaaa959b5744ee9f3fe7545ba985888fadc960741c41ce4ce9f47527a5"
+      "out_md5": "7d6a23f6fce831a99d5e39a844277514",
+      "output_sha256": "3c12d7bc93d6eaf49b2c0fd93e42c5137db9ec3b25d67100cadacd293718ca12"
     },
     "HKMC_DiPO": {
       "stock_rel": "app/HKMC_DiPO.odex",
       "stock_md5": "3b26cdcbf3c43f75623311f2bdfc3471",
       "stock_sha256": "a9e02a4c183eb1cb33bbdb4d9eb3d42ff79f6bfaf6d6990c196afd6b56694cfb",
-      "out_md5": "ca547519efd939555d1062199017da30",
-      "output_sha256": "cbba23a798afe19bb57f8d0efc83694c69cbb7c23beb2ad5ecfc1d7b434b853d"
+      "out_md5": "de6bbd032b39e5a4fe9038a455fc3eb7",
+      "output_sha256": "b15bcdb1e66fbc8c4dcede46950bc21475556c4f460c1cbd2d4754f055fe70de"
     },
     "HKMC_Navi_ExSL": {
       "stock_rel": "app/HKMC_Navi_ExSL.odex",
       "stock_md5": "8d6fa29fb222b1bb75f8fdbc3aab48eb",
       "stock_sha256": "e37a6683c415e81a315cb2a7571d7aed3187c9dd30c6055c5efefb15bd4c250e",
-      "out_md5": "2c7258b540f73e63e0353a1b8711d475",
-      "output_sha256": "f68c68fba952bd413dde56be71ba7530c8bfdcd61fbb6963c410b0b5a54b91eb"
+      "out_md5": "e0622ff97ffb39c38fc4b8e51efc8798",
+      "output_sha256": "6c67cd86c13716227842d214ecd2b71de1e32ff088d8830afd277861f780e96c"
     },
     "Iap2ServerApp": {
       "stock_rel": "app/Iap2ServerApp.odex",
       "stock_md5": "a672fd0e0070414f2eb70a2807117a6f",
       "stock_sha256": "ce3eccf04da7dd4c88f920e0addc82b50de7cb727a20cdbc58d8106ffa7d4154",
-      "out_md5": "2ea3d164298ed5ca04e6e20372a8dd88",
-      "output_sha256": "09f1009ced22cc120c36fbee547ff1126d32812a5d44503f1f10298769caf85c"
+      "out_md5": "bbbc8c7947be8e289f62dd037c8fe4b9",
+      "output_sha256": "460b71779bdb973e902103e0c9276872a1d3f777fffa0130cba5437647becf15"
     },
     "PhoneProjection": {
       "stock_rel": "app/PhoneProjection.odex",
       "stock_md5": "14c41dbd972b437d82c226295bf1dae9",
       "stock_sha256": "6baa3223236d0b6a485955e03ff4936cdfbd7d9f50c462edbe92ab507bd1e379",
-      "out_md5": "fac5f4d65015272edfcdcd2484727c7b",
-      "output_sha256": "36b20a44b9149f3f7db83ef04a32c027c3f0c68e29bc9c7d4c383b4542c5546c"
+      "out_md5": "3740ca7bb2fe9873e77ffcfce60d2bed",
+      "output_sha256": "841a728dac7bd51841fb4e6961bb6d384e2d8105830e81b4d51e15717f206a51"
     },
     "Bluetooth": {
       "stock_rel": "app/Bluetooth.odex",
@@ -109,24 +65,24 @@
       "sha256": "8cc76c43f7deda93fc808e489214bf32a30967716f7a42e724e41f54ea99603b"
     },
     "delta/HKMC_DiPO.delta": {
-      "size": 5029106,
-      "sha256": "be652bd7dda3f1a093b466af0213059dcf31368fe8aa7319a22d5010fa9c6d97"
+      "size": 4836067,
+      "sha256": "a397c695e5779f63ad6c8a4a3601042850e1db0b906b3e8197d079e994f1d909"
     },
     "delta/HKMC_GPM.delta": {
-      "size": 2744862,
-      "sha256": "a669cb4baac323fd8e78c949ab42f0ea336adefde6a9ddf90f3f0c0154827948"
+      "size": 2504758,
+      "sha256": "88f3ba57b9d5da13fe9abd644424b6e8c4d87277fa7e06490b7e03c681903801"
     },
     "delta/HKMC_Navi_ExSL.delta": {
-      "size": 912736,
-      "sha256": "9169770203c4f68c951851956d7992fcc65a705996321a04fa11d11611b07270"
+      "size": 777632,
+      "sha256": "256557a1eb6e59b0d8f1a6f5b13674be73ed8fc8d0de88f82be48e4aab296563"
     },
     "delta/Iap2ServerApp.delta": {
-      "size": 432121,
-      "sha256": "4424c3c1005ccc68ee5e7a1fb75d6bfece932be5a5b8c984609700ed5985e52b"
+      "size": 423659,
+      "sha256": "7082b9b7da9b46453a228d12082f3e7f7cb3cceda7780b12da0b8a103cc117e9"
     },
     "delta/PhoneProjection.delta": {
-      "size": 994636,
-      "sha256": "f42cb070356878f0568e5427c11e17d2a3917d18a8e9f6372cc1d197070ef28f"
+      "size": 997309,
+      "sha256": "c0b293a9314d7e1c443c6df17a98686f95eae9e819174a14a2255c18fb6c00ba"
     },
     "fp/Bluetooth.ids": {
       "size": 30986,

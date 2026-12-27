@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from build import jdk
+from build import javac, jdk
 sys.path.insert(0, str(ROOT / "toolchain/chain"))
 import dalvik_verify as dv
 import dex_stages
@@ -25,7 +25,7 @@ FOCUS = PROJECTION + "sink/audio/AudioFocusManager;"
 class AaAudioGuard(unittest.TestCase):
     def test_pcm_interleavings(self):
         with tempfile.TemporaryDirectory() as folder:
-            subprocess.run([jdk("javac"), "--release", "8", "-encoding", "UTF-8", "-d", folder,
+            javac(["--release", "8", "-encoding", "UTF-8", "-d", folder,
                             ROOT / "src/kr-lanes/DanpungAaAudio.java",
                             ROOT / "tests/lanes/stubs/android/os/SystemClock.java",
                             ROOT / "tests/lanes/stubs/android/util/Log.java",

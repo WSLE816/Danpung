@@ -12,10 +12,23 @@ extern crate std;
 use core::{ffi::c_void, mem::MaybeUninit};
 use d_kitkat_rt::jni::{ByteArray, IntArray, JavaVm, JniEnv, JniLocalFrameGuard};
 
+mod arrival;
+mod cp_sets;
+mod estimate;
+mod lane_io;
+use lane_io::{cp_angles, cp_compose, lane_data};
 mod lanes;
+mod motion;
+mod night;
+mod property;
+mod standard;
 mod stock;
 #[cfg(test)]
 mod tests;
+mod trap;
+mod tunnel;
+mod warning;
+use tunnel::native_tunnel_motion;
 
 extern "system" fn native_abi_version(_: JniEnv, _: *mut c_void) -> i32 {
     d_kitkat_rt::abi_generated::D_MICRO_ABI_VERSION as i32
@@ -146,27 +159,6 @@ unsafe extern "system" fn native_encode_aa_frame(
     u8::from(out.length() == 81 && out.write(0, &frame).is_ok())
 }
 
-unsafe extern "system" fn native_encode_cp_frame(
-    env: JniEnv,
-    _: *mut c_void,
-    frame: *mut c_void,
-    metadata: i64,
-    hint: i32,
-) -> u8 {
-    // SAFETY: frame is a byte[] argument of the live lane call.
-    let Ok(array) = (unsafe { ByteArray::open(&env, frame) }) else {
-        return 0;
-    };
-    let mut buf = [MaybeUninit::uninit(); lanes::CP_FRAME_BYTES];
-    let Ok(head) = array.read(0, &mut buf) else {
-        return 0;
-    };
-    if lanes::cp_frame(head, metadata as u64, hint).is_none() {
-        return 0;
-    }
-    u8::from(array.write(0, head).is_ok())
-}
-
 // The read-only pass and the render pass touch the fixed OEM header only.
 // The caller provides a private clone for rendering. Its tail is never copied
 // across JNI or exposed on a failed write.
@@ -184,6 +176,45 @@ unsafe extern "system" fn native_stock_directions(
         Ok(header) => lanes::junction::directions(header),
         Err(_) => 0,
     }
+}
+
+unsafe extern "system" fn native_lane_info(
+    env: JniEnv,
+    _: *mut c_void,
+    layout: *mut c_void,
+    displayed: *mut c_void,
+    rows: *mut c_void,
+) -> i32 {
+    let mut before = [MaybeUninit::uninit(); lanes::junction::HEAD];
+    let mut after = [MaybeUninit::uninit(); lanes::junction::HEAD];
+    // SAFETY: the registered JNI signature supplies two byte arrays for this call.
+    let Ok(source) = (unsafe { ByteArray::open(&env, layout) }) else {
+        return -1;
+    };
+    // SAFETY: displayed is the second byte array, retained only during this call.
+    let Ok(target) = (unsafe { ByteArray::open(&env, displayed) }) else {
+        return -1;
+    };
+    let Ok(input) = source.read(0, &mut before) else {
+        return -1;
+    };
+    let Ok(output) = target.read(0, &mut after) else {
+        return -1;
+    };
+    let mut info = [0; 16];
+    let Some(selected) = lanes::junction::inspect(input, output, &mut info) else {
+        return -1;
+    };
+    if !rows.is_null() {
+        // SAFETY: optional int[] output supplied by the same JNI call.
+        let Ok(array) = (unsafe { IntArray::open(&env, rows) }) else {
+            return -1;
+        };
+        if array.length() != 16 || array.write(0, &info).is_err() {
+            return -1;
+        }
+    }
+    selected
 }
 
 unsafe extern "system" fn native_render_junction(
@@ -308,6 +339,169 @@ unsafe extern "system" fn native_stock_state(
     result
 }
 
+// The entire event is copied before entering the nonblocking estimate slot.
+// Only a completed render is copied back, to a private clone of the OEM F1.
+unsafe extern "system" fn native_lane_estimate(
+    env: JniEnv,
+    _: *mut c_void,
+    op: i32,
+    frame: *mut c_void,
+    sample: *mut c_void,
+    now: i64,
+    stock_at: i64,
+) -> i32 {
+    if matches!(
+        op & !estimate::RESET,
+        stock::screen::FRAME..=stock::screen::RESET
+    ) {
+        let invoke = || {
+            // SAFETY: VM regions are copied before the exclusive state update.
+            let array = unsafe { IntArray::open(&env, sample) }.ok()?;
+            let mut packet = [MaybeUninit::uninit(); 13];
+            let data = array.read_all(&mut packet).ok()?;
+            let mut buffer = [MaybeUninit::uninit(); stock::MAX];
+            let bytes: &[u8] = if frame.is_null() {
+                &[]
+            } else {
+                // SAFETY: this is the original read-only F1 callback.
+                unsafe { ByteArray::open(&env, frame) }
+                    .ok()?
+                    .read_all(&mut buffer)
+                    .ok()?
+            };
+            let result = stock::screen::dispatch(op, bytes, data, now, stock_at);
+            if result >= 0 {
+                array.write(0, data).ok()?;
+            }
+            Some(result)
+        };
+        return invoke().unwrap_or(-1);
+    }
+    let mut words = [MaybeUninit::uninit(); estimate::WORDS];
+    let input: &[i32] = if sample.is_null() {
+        &[]
+    } else {
+        // SAFETY: the registered signature supplies a VM-owned int[] on this thread.
+        let Ok(array) = (unsafe { IntArray::open(&env, sample) }) else {
+            return -1;
+        };
+        let Some(region) = words.get_mut(..array.length() as usize) else {
+            return -1;
+        };
+        let Ok(values) = array.read(0, region) else {
+            return -1;
+        };
+        values
+    };
+    if frame.is_null() {
+        return estimate::update(op, &mut [], input, now, stock_at);
+    }
+    // SAFETY: the registered signature supplies a VM-owned byte[] on this thread.
+    let Ok(array) = (unsafe { ByteArray::open(&env, frame) }) else {
+        return -1;
+    };
+    let mut buffer = [MaybeUninit::uninit(); stock::MAX];
+    let Some(region) = buffer.get_mut(..array.length() as usize) else {
+        return -1;
+    };
+    let Ok(bytes) = array.read(0, region) else {
+        return -1;
+    };
+    let result = estimate::update(op, bytes, input, now, stock_at);
+    if matches!(result, 0 | estimate::HELD) && array.write(0, bytes).is_err() {
+        return -1;
+    }
+    result
+}
+
+unsafe extern "system" fn native_cp_junction(
+    env: JniEnv,
+    _: *mut c_void,
+    request: *mut c_void,
+    set: *mut c_void,
+) -> i32 {
+    // SAFETY: the registered method takes two VM-local int[] references.
+    let Ok(frame) = (unsafe { IntArray::open(&env, request) }) else {
+        return -1;
+    };
+    let mut input = [MaybeUninit::uninit(); lanes::cp_exits::REQUEST];
+    if frame.length() != input.len() as i32 {
+        return -1;
+    }
+    let Ok(args) = frame.read(0, &mut input) else {
+        return -1;
+    };
+    let mut buf = [MaybeUninit::uninit(); lanes::cp_exits::MAX_WORDS];
+    let lanes: Option<&[i32]> = if set.is_null() {
+        None
+    } else {
+        // SAFETY: the non-null int[] is read only on the calling JNI thread.
+        let Ok(rows) = (unsafe { IntArray::open(&env, set) }) else {
+            return -1;
+        };
+        let len = (rows.length() as usize).min(buf.len());
+        let Some(region) = buf.get_mut(..len) else {
+            return -1;
+        };
+        let Ok(words) = rows.read(0, region) else {
+            return -1;
+        };
+        Some(words)
+    };
+    let Some(plan) = lanes::cp_exits::junction(args, lanes) else {
+        return -1;
+    };
+    if frame.write(0, &plan).is_ok() {
+        1
+    } else {
+        -1
+    }
+}
+
+// Bounded numeric decisions. The caller owns the monitor and the persistent
+// words. No Java pointer, clock or Android service enters the policy modules.
+unsafe extern "system" fn native_guidance(
+    env: JniEnv,
+    _: *mut c_void,
+    operation: i32,
+    input: *mut c_void,
+    now: i64,
+    aux: i64,
+) -> i32 {
+    // SAFETY: the registered parameter is the int[] of this live invocation.
+    let Ok(array) = (unsafe { IntArray::open(&env, input) }) else {
+        return -1;
+    };
+    let mut buffer = [MaybeUninit::uninit(); 128];
+    let Ok(data) = array.read_all(&mut buffer) else {
+        return -1;
+    };
+    let answer = match operation {
+        1..=9 => standard::dispatch(operation, data, now, aux),
+        10..=16 => motion::dispatch(operation, data, now, aux),
+        20..=26 => warning::dispatch(operation, data, now),
+        27..=39 => trap::dispatch(operation, data, now, aux),
+        40..=48 => arrival::dispatch(operation, data, now, aux),
+        51..=64 => property::dispatch(operation, data, now, aux),
+        70..=71 => standard::dispatch(operation, data, now, aux),
+        72 => Some(stock::screen::meters(data)),
+        73..=78 => cp_sets::dispatch(operation, data, now, aux),
+        80..=84 => night::dispatch(operation, data, now, aux),
+        _ => None,
+    };
+    let Some(code) = answer else {
+        return -1;
+    };
+    if !matches!(
+        operation,
+        7 | 8 | 11 | 25 | 29 | 30 | 35 | 36 | 39 | 42 | 44 | 45 | 47 | 48 | 52 | 53 | 54 | 57 | 59 | 64 | 72 | 80..=82
+    ) && array.write(0, data).is_err()
+    {
+        return -1;
+    }
+    code
+}
+
 d_kitkat_rt::jni_registry! {
     "kr/danpung/dnative/DLanesBridge", methods, METHOD_COUNT => [
         (native_abi_version, "nativeAbiVersion", "()I"),
@@ -315,13 +509,20 @@ d_kitkat_rt::jni_registry! {
         (native_recolour_frame, "nativeRecolourFrame", "([BIIZ[B)I"),
         (native_aa_step_hint, "nativeAaStepHint", "(III)I"),
         (native_encode_aa_frame, "nativeEncodeAaFrame", "([BII[B)Z"),
-        (native_encode_cp_frame, "nativeEncodeCpFrame", "([BJI)Z"),
+        (cp_compose, "nativeEncodeCpFrame", "([B[I[I[I[I)I"),
         (native_stock_directions, "nativeStockDirections", "([B)I"),
         (native_render_junction, "nativeRenderJunction", "([BI)Z"),
         (native_compare_junction, "nativeCompareJunction", "(IIIIIIII)I"),
         (native_cp_exits, "nativeCpExits", "([I)I"),
         (native_cp_lane, "nativeCpLane", "([B[I)I"),
         (native_stock_state, "nativeStockState", "(I[BIJ)I"),
+        (native_lane_estimate, "nativeLaneEstimate", "(I[B[IJJ)I"),
+        (native_cp_junction, "nativeCpJunction", "([I[I)I"),
+        (native_tunnel_motion, "nativeTunnelMotion", "([IIIJJ)I"),
+        (native_lane_info, "nativeLaneInfo", "([B[B[I)I"),
+        (lane_data, "nativeLaneData", "(II[B[B)I"),
+        (cp_angles, "nativeCpAngles", "(II[I[I[I)Z"),
+        (native_guidance, "nativeGuidance", "(I[IJJ)I"),
     ],
 }
 

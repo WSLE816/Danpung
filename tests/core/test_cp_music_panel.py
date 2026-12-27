@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "toolchain/chain")]
-from build import jdk
+from build import javac, jdk
 import dalvik_verify as dv
 
 PANEL = ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/CpMusicPanel.java"
@@ -57,6 +57,8 @@ public class DanpungProjectionOwner {
     public static volatile boolean music;
     public static volatile int reads;
     public static boolean allowMusicPanel() { reads++; return music; }
+    public static volatile int gate = 2;
+    public static int volumeGate() { return music ? 0 : gate; }
 }
 """,
     "com/hkmc/media/StreamTypeParameter.java": """
@@ -113,7 +115,8 @@ final class DanpungClimate {
     static volatile Runnable onMark;
     static volatile int source = 11;
     static int mediaGeneration(int ticket) { return ticket == healthyTicket && media ? source : 0; }
-    static void log(String message) { System.out.println(message); }
+    static final StringBuffer lines = new StringBuffer();
+    static void log(String message) { lines.append(message).append(' '); System.out.println(message); }
     static String prop(String key) {
         if ("ro.build.product".equals(key)) return "NEEV.KOR.0000.V040.001.261103";
         if (!"sys.danpung.cpvol".equals(key)) throw new AssertionError(key);
@@ -131,18 +134,32 @@ final class DanpungClimate {
 
 class MusicPanelTest(unittest.TestCase):
     def test_ownership_and_transitions(self):
+        """숨기기 스위치를 다시 켜도 이전 판정과 복원 순서를 그대로 지킨다."""
+        off, on = ("HIDE_POPUP = %s;" % state for state in ("false", "true"))
+        source = PANEL.read_text(encoding="utf-8")
+        self.assertEqual(source.count(off), 1)
+        self.run_panel(source.replace(off, on))
+
+    def test_popup_stays_visible(self):
+        """제품 원문 그대로. 남은 표식의 복원 말고는 순정 서비스에 쓰지 않는다."""
+        self.run_panel(PANEL.read_text(encoding="utf-8"), "shown")
+
+    def run_panel(self, source, *scenario):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            inputs = [PANEL, ROOT / "tests/core/HostCpMusicPanelTest.java"]
+            panel = root / "kr/danpung/cpc/CpMusicPanel.java"
+            panel.parent.mkdir(parents=True)
+            panel.write_text(source, encoding="utf-8")
+            inputs = [panel, ROOT / "tests/core/HostCpMusicPanelTest.java"]
             for name, text in STUBS.items():
                 f = root / name
                 f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_text(text, encoding="utf-8")
                 inputs.append(f)
-            subprocess.run([jdk("javac"), "--release", "7", "-Xlint:-options", "-encoding", "UTF-8",
+            javac(["--release", "7", "-Xlint:-options", "-encoding", "UTF-8",
                             "-d", root, *inputs], check=True, timeout=30)
-            subprocess.run([jdk("java"), "-Xverify:all", "-cp", root, "kr.danpung.cpc.HostCpMusicPanelTest"],
-                           check=True, timeout=30)
+            subprocess.run([jdk("java"), "-Xverify:all", "-cp", root, "kr.danpung.cpc.HostCpMusicPanelTest",
+                            *scenario], check=True, timeout=30)
 
     @unittest.skipUnless(os.environ.get("DANPUNG_HISTORY_CHAIN_OUT"), "requires assembled DEXes")
     def test_dipo_only_on_both_generations(self):
@@ -155,6 +172,8 @@ class MusicPanelTest(unittest.TestCase):
                 self.assertIn(prefix + "CpMusicPanel$Port;", dex.classes)
                 self.assertIn(("wirelessSession", "()Z"), dex.classes[prefix + "CpLayoutDiag;"].methods)
                 self.assertIn(("allowMusicPanel", "()Z"),
+                              dex.classes["Lcom/ev6/cpwl/DanpungProjectionOwner;"].methods)
+                self.assertIn(("volumeGate", "()I"),
                               dex.classes["Lcom/ev6/cpwl/DanpungProjectionOwner;"].methods)
                 for name, signature in [("started", "(I)V"), ("finalized", "(ILjava/io/File;Ljava/io/File;)V"),
                                         ("detach", "(Landroid/content/Context;Z)V"),

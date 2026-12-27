@@ -38,6 +38,11 @@ public final class DanpungAaClimateClient {
     // produced (no local socket); the numbers stay reserved for the Car Control log.
     public static final int FAIL_NONE=0, FAIL_SETTING=10, FAIL_CONNECT=11, FAIL_PEER=12, FAIL_IO=13, FAIL_MAGIC=14;
 
+    // libDAA 안에서만 쓰는 READ의 expected 값. DCL1로 나가지 않으며, 이전 libDAA는 WHY_REQUEST로 거절한다.
+    private static final int WAIT_CHANGE=-2, STOP_WAIT=-3, WAIT_MS=600, WHY_REQUEST=3, WHY_TIMEOUT=5;
+    /** waitChange()의 결과: 다시 읽을 때, 아직 변화 없음, 알림 연결 없음, 이 libDAA에는 알림 기능이 없음 */
+    static final int CHANGED=1, QUIET=0, NO_LINK=-1, NO_NOTICES=-2;
+
     private DanpungAaClimateClient() {}
 
     public static int[] exchange(Context context, int op, int expected) {
@@ -53,14 +58,35 @@ public final class DanpungAaClimateClient {
     public static int[] exchange(Context context, int op, int expected, int[] why, int timeoutMs) {
         if (why!=null) { why[0]=FAIL_IO; why[1]=-1; }
         if (op<READ || op>LAST_OP || (op==AUTO_TOGGLE && expected!=0 && expected!=1) || (op==READ && expected!=-1)) return null;
-        // A confirmed MICOM power-off parks the bridge. Do not even open the AA socket or queue a write.
-        if (android.os.SystemProperties.getInt("persist.danpung.aa.climate",0)!=1
-                || android.os.SystemProperties.getInt("sys.danpung.accstop",0)==1) {
+        if (closed()) {
             if (why!=null) why[0]=FAIL_SETTING;
             return null;
         }
         int[] reply=DAaBridge.tryClimateExchange(op, expected, timeoutMs);
         if (why!=null) why[0]=reply==null ? FAIL_CONNECT : FAIL_NONE;
         return reply;
+    }
+
+    // A confirmed MICOM power-off parks the bridge. Do not even open the AA socket or queue a write.
+    private static boolean closed() {
+        return android.os.SystemProperties.getInt("persist.danpung.aa.climate",0)!=1
+                || android.os.SystemProperties.getInt("sys.danpung.accstop",0)==1;
+    }
+
+    /**
+     * DCore의 변경 알림(SUB/EVT)을 전용 연결에서 최대 0.6초 기다린다. 알림에 실린 값은 쓰지 않는다. 값은 READ로만 읽는다.
+     * 알림 연결은 차량 조회를 요청하지 않으므로 1초 READ를 대신할 수 없다.
+     */
+    static int waitChange() {
+        if (closed()) return NO_LINK;
+        int[] reply=DAaBridge.tryClimateExchange(READ, WAIT_CHANGE, WAIT_MS);
+        if (reply==null) return NO_LINK;
+        if (reply[STATUS]!=3) return CHANGED;
+        return reply[1]==WHY_TIMEOUT ? QUIET : reply[1]==WHY_REQUEST ? NO_NOTICES : NO_LINK;
+    }
+
+    /** 전원이 꺼지는 중에도 닫을 수 있도록 설정과 전원 상태를 보지 않는다. */
+    static void stopWaiting() {
+        DAaBridge.tryClimateExchange(READ, STOP_WAIT, WAIT_MS);
     }
 }

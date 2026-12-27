@@ -2,14 +2,19 @@ package kr.danpung;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.attribute.FileTime;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /** Raw CP semantics/presence and shared main formatting; no OEM/vehicle execution. */
 public final class HostCpStandardTest {
+    // Independent expected OEM picture IDs for the DiPO maneuver tests.
+    private static final int[] RIGHT_ONE = {10193, 10194}, RIGHT_ONE_NEXT = {10168, 10170};
+    private static final int[] LEFT_ONE = {10016, 10018}, PAST_RIGHT_ONE = {10193, 10195};
     static int passed, failed;
 
     static final class Owner {
@@ -555,10 +560,10 @@ public final class HostCpStandardTest {
         int[] threeLaneLeftExit = new int[]{3, 0,
                 l1[0], l1[1], l1[2], l1[3], r1[0], r1[1], r1[2], r1[3], r2[0], r2[1], r2[2], r2[3]};
         check("#33 generic OffRamp(8) next follows rightExit ONLY with normalized right sign (+1), never on left/absent/0/180",
-                DanpungJunction.select(23, 8, 1, threeLaneRightExit)[0] == DanpungJunction.RIGHT_ONE_NEXT[0]
-                && DanpungJunction.select(23, 8, -1, threeLaneRightExit)[0] == DanpungJunction.RIGHT_ONE[0]
-                && DanpungJunction.select(23, 8, 0, threeLaneRightExit)[0] == DanpungJunction.RIGHT_ONE[0]
-                && DanpungJunction.select(23, 23, 0, threeLaneRightExit)[0] == DanpungJunction.RIGHT_ONE_NEXT[0]);
+                DanpungJunction.select(23, 8, 1, threeLaneRightExit)[0] == RIGHT_ONE_NEXT[0]
+                && DanpungJunction.select(23, 8, -1, threeLaneRightExit)[0] == RIGHT_ONE[0]
+                && DanpungJunction.select(23, 8, 0, threeLaneRightExit)[0] == RIGHT_ONE[0]
+                && DanpungJunction.select(23, 23, 0, threeLaneRightExit)[0] == RIGHT_ONE_NEXT[0]);
 
         // #34: Distance decrease 30m -> 29m keeps latch; same (comp, index) semantic change re-evaluates immediately
         DanpungCpStandard.resetForTest();
@@ -583,7 +588,7 @@ public final class HostCpStandardTest {
         jr.ba = 30; DanpungCpStandard.rawDistance(jr, 30);
         DanpungJunction.route(lo);
         boolean sentRightNext = clu.clu14.size() == baseCalls + 1
-                && clu.clu14.get(baseCalls)[0] == DanpungJunction.RIGHT_ONE_NEXT[0];
+                && clu.clu14.get(baseCalls)[0] == RIGHT_ONE_NEXT[0];
         // Drop to 29m with same maneuver semantics -> stays latched (0 premature clear / 0 re-post)
         jr.ba = 29; DanpungCpStandard.rawDistance(jr, 29);
         DanpungJunction.route(lo);
@@ -594,14 +599,14 @@ public final class HostCpStandardTest {
         DanpungJunction.route(lo);
         boolean updatedOnNextAngle = clu.clu14.size() == baseCalls + 3
                 && clu.clu14.get(baseCalls + 1)[0] == DanpungJunction.NONE
-                && clu.clu14.get(baseCalls + 2)[0] == DanpungJunction.RIGHT_ONE[0];
+                && clu.clu14.get(baseCalls + 2)[0] == RIGHT_ONE[0];
         // Mutate same (comp=1, index=0) from right exit (23) to left exit (22) with left-exit lanes -> replaces image
         m0.DM = 22;
         DanpungJunction.setForTest = threeLaneLeftExit;
         DanpungJunction.route(lo);
         boolean updatedOnTypeSwap = clu.clu14.size() == baseCalls + 5
                 && clu.clu14.get(baseCalls + 3)[0] == DanpungJunction.NONE
-                && clu.clu14.get(baseCalls + 4)[0] == DanpungJunction.LEFT_ONE[0];
+                && clu.clu14.get(baseCalls + 4)[0] == LEFT_ONE[0];
         DanpungJunction.useSetForTest = false;
         check("#33/#34 junction uses normalized -315/+315 next angle, keeps 30m->29m latch, re-evaluates same-key semantic changes",
                 sentRightNext && latchedAt29 && updatedOnNextAngle && updatedOnTypeSwap);
@@ -755,7 +760,7 @@ public final class HostCpStandardTest {
             int[] threeLaneRightExit = new int[]{3, 0,
                     r1[0], r1[1], r1[2], r1[3], r2[0], r2[1], r2[2], r2[3], r3[0], r3[1], r3[2], r3[3]};
             boolean angleRejectsOpposite = DanpungJunction.select(8, -1, -1, 0, threeLaneRightExit)[0] < 0
-                    && DanpungJunction.select(8, 1, -1, 0, threeLaneRightExit)[0] == DanpungJunction.RIGHT_ONE[0];
+                    && DanpungJunction.select(8, 1, -1, 0, threeLaneRightExit)[0] == RIGHT_ONE[0];
             FakeCluster clu24 = new FakeCluster();
             LaneOwner lo24 = new LaneOwner();
             lo24.Ak = clu24;
@@ -774,7 +779,7 @@ public final class HostCpStandardTest {
             jr24.ba = 100; DanpungCpStandard.rawDistance(jr24, 100);
             DanpungJunction.route(lo24);
             boolean dm8RightShown = clu24.clu14.size() == base24 + 1
-                    && clu24.clu14.get(base24)[0] == DanpungJunction.RIGHT_ONE[0];
+                    && clu24.clu14.get(base24)[0] == RIGHT_ONE[0];
             // In-place reroute flips DU=+45 -> +315 (-45 left) on same (comp, index) -> clears RIGHT_ONE immediately
             m0.DU = 315; DanpungCpStandard.rawAngle(m0, 315);
             DanpungJunction.route(lo24);
@@ -786,7 +791,7 @@ public final class HostCpStandardTest {
             DanpungJunction.route(lo24);
             int after35 = clu24.clu14.size();
             boolean dm23Shown = after35 == base24 + 3
-                    && clu24.clu14.get(after35 - 1)[0] == DanpungJunction.RIGHT_ONE[0];
+                    && clu24.clu14.get(after35 - 1)[0] == RIGHT_ONE[0];
             jr24.ba = 10; DanpungCpStandard.rawDistance(jr24, 10);
             m1.DM = 23; // iOS prefetches next right exit while current exit is at 10m (< 30m)
             DanpungJunction.route(lo24);
@@ -1002,7 +1007,7 @@ public final class HostCpStandardTest {
             jr13.ba = 150; DanpungCpStandard.rawDistance(jr13, 150);
             DanpungJunction.route(lo13);
             boolean test3aRight = clu13.clu14.size() == base13 + 1
-                    && clu13.clu14.get(base13)[0] == DanpungJunction.RIGHT_ONE[0];
+                    && clu13.clu14.get(base13)[0] == RIGHT_ONE[0];
             // Same-template lane count jitter (3->4 lanes, both RIGHT_ONE) must emit 0 duplicate Binder sends!
             jr13.ba = 135; DanpungCpStandard.rawDistance(jr13, 135);
             DanpungJunction.setForTest = rightExit4Set;
@@ -1014,21 +1019,21 @@ public final class HostCpStandardTest {
             DanpungJunction.route(lo13);
             boolean test3aLeft = clu13.clu14.size() == base13 + 3
                     && clu13.clu14.get(base13 + 1)[0] == DanpungJunction.NONE
-                    && clu13.clu14.get(base13 + 2)[0] == DanpungJunction.LEFT_ONE[0];
+                    && clu13.clu14.get(base13 + 2)[0] == LEFT_ONE[0];
             // Test 3B: DM=13 at 150m with pastRightSet -> PAST_RIGHT_ONE, then 120m leftExitSet -> LEFT_ONE!
             m13.DM = 13;
             jr13.ba = 150; DanpungCpStandard.rawDistance(jr13, 150);
             DanpungJunction.setForTest = pastRightSet;
             DanpungJunction.route(lo13);
             int afterPast = clu13.clu14.size();
-            boolean test3bPast = clu13.clu14.get(afterPast - 1)[0] == DanpungJunction.PAST_RIGHT_ONE[0]
-                    && clu13.clu14.get(afterPast - 1)[1] == DanpungJunction.PAST_RIGHT_ONE[1];
+            boolean test3bPast = clu13.clu14.get(afterPast - 1)[0] == PAST_RIGHT_ONE[0]
+                    && clu13.clu14.get(afterPast - 1)[1] == PAST_RIGHT_ONE[1];
             jr13.ba = 120; DanpungCpStandard.rawDistance(jr13, 120);
             DanpungJunction.setForTest = leftExitSet;
             DanpungJunction.route(lo13);
             boolean test3bLeft = clu13.clu14.size() == afterPast + 2
                     && clu13.clu14.get(afterPast)[0] == DanpungJunction.NONE
-                    && clu13.clu14.get(afterPast + 1)[0] == DanpungJunction.LEFT_ONE[0];
+                    && clu13.clu14.get(afterPast + 1)[0] == LEFT_ONE[0];
             // 0x5204 ACT_APPLY after 0x5201 triggers DanpungJunction.route() immediately (without waiting for next 0x5201)
             DanpungJunction.useSetForTest = false;
             DanpungJunction.resetForTest();
@@ -1046,7 +1051,7 @@ public final class HostCpStandardTest {
                     new FakeItem(2, laneBlob(2, 0, 45)));
             int appliedLanes = DanpungCpLaneSet.collect(threeLaneRightGrp, new int[8], new int[8], new int[8], new int[8]);
             boolean junctionOnApply = appliedLanes == 3 && clu13.clu14.size() == baseApply + 1
-                    && clu13.clu14.get(baseApply)[0] == DanpungJunction.RIGHT_ONE[0];
+                    && clu13.clu14.get(baseApply)[0] == RIGHT_ONE[0];
             check("C2-13 >=30m shownSet() geometry reroutes update DM=51/13 (0 dup on same template) and 0x5204 ACT_APPLY triggers junction",
                     test3aRight && zeroDupOnSameTemplate && test3aLeft && test3bPast && test3bLeft
                     && noneBeforeApply && junctionOnApply);
@@ -1079,7 +1084,7 @@ public final class HostCpStandardTest {
             int base14 = clu14.clu14.size();
             jr14.ba = 100; DanpungCpStandard.rawDistance(jr14, 100);
             DanpungJunction.route(lo14);
-            boolean shownAt45 = clu14.clu14.size() == base14 + 1 && clu14.clu14.get(base14)[0] == DanpungJunction.RIGHT_ONE[0];
+            boolean shownAt45 = clu14.clu14.size() == base14 + 1 && clu14.clu14.get(base14)[0] == RIGHT_ONE[0];
             m14.DU = 180; DanpungCpStandard.rawAngle(m14, 180);
             DanpungJunction.route(lo14);
             boolean clearedAt180 = clu14.clu14.size() == base14 + 2 && clu14.clu14.get(base14 + 1)[0] == DanpungJunction.NONE;
@@ -1152,19 +1157,26 @@ public final class HostCpStandardTest {
         check("split-widget-row", slot.getLayoutParams().width == 1280 && a.width == 640
                 && b.width == 640 && a.leftMargin == 0 && b.getMarginStart() == 0
                 && screen.layoutListenerCountForTest() == 1);
+        // aG() (no margin) and aF() (680) build new parameters at every start, resume and fold.
         for (int margin : new int[]{0, 680, 0}) {
             android.view.ViewGroup.MarginLayoutParams lp = new android.view.ViewGroup.MarginLayoutParams(1240, 720);
             lp.rightMargin = margin;
-            screen.setLayoutParams(lp);
-            screen.setSizeForTest(1240, 720);
-            screen.setSizeForTest(1240, 720);
-            check("split-defer-" + margin, lp.width == 1240 && screen.drainPostedForTest() == 1);
+            DanpungAaSide.fitSplitParams(screen, lp);
+            check("split-params-" + margin, lp.width == 1280 && lp.height == 720
+                    && lp.rightMargin == (margin == 0 ? 0 : 640));
             int calls = screen.setLayoutParamsCalls;
-            screen.setSizeForTest(1280, 720);
-            check("split-device-and-overlay-" + margin, lp.width == 1280 && lp.height == 720
-                    && lp.rightMargin == (margin == 0 ? 0 : 640)
-                    && screen.setLayoutParamsCalls == calls && screen.drainPostedForTest() == 0);
+            screen.setLayoutParams(lp);
+            screen.setSizeForTest(lp.width, lp.height);
+            check("split-no-repair-" + margin, screen.setLayoutParamsCalls == calls + 1
+                    && screen.drainPostedForTest() == 0 && screen.getWidth() == 1280);
         }
+        // Full screen, another size, another view and missing arguments keep what stock wrote.
+        for (int[] size : new int[][]{{1920, 720}, {1240, 465}, {1280, 720}})
+            check("split-params-keep-" + size[0] + "x" + size[1],
+                    Arrays.equals(fitted(screen, size[0], size[1]), new int[]{size[0], size[1], 680}));
+        check("split-params-other-view", Arrays.equals(fitted(slot, 1240, 720), new int[]{1240, 720, 680})
+                && Arrays.equals(fitted(null, 1240, 720), new int[]{1240, 720, 680}));
+        DanpungAaSide.fitSplitParams(screen, null);
         android.view.MotionEvent.PointerProperties[] ids = {
             new android.view.MotionEvent.PointerProperties(), new android.view.MotionEvent.PointerProperties()};
         ids[0].id = 5; ids[1].id = 2;
@@ -1228,11 +1240,9 @@ public final class HostCpStandardTest {
             check("split-hero-fingers-" + real, output != null && output.getPointerCount() == 2 && output.getAction() == 1
                     && points[0].x == 1858.5f && points[0].y == 0f && points[1].x == 1918.5f && points[1].y == 1078.5f
                     && ids[1].id == 2);
-            // Before the slot is widened, or on another view tree, the same video fills 1240 px.
-            screen.setLayoutParams(new android.view.ViewGroup.LayoutParams(1240, 720));
+            // On another view tree the stock width stays and the same video fills 1240 px.
             screen.setSizeForTest(1240, 720);
             check("split-hero-narrow-" + real, splitTouch(620f, 360f, 960f, 540f) && splitTouch(1240f, 720f, 1920f, 1080f));
-            screen.drainPostedForTest();
             screen.setSizeForTest(0, 0);
             check("split-hero-unmeasured-" + real, DanpungAaSide.scaleCompactMotion(input, 1920, 720, false, true) == null);
             screen.setSizeForTest(1280, 720);
@@ -1261,21 +1271,34 @@ public final class HostCpStandardTest {
         check("split-old-margin", !DanpungAaSide.needsTouchMapping());
         DanpungAaSide.onCompactVideoConfig(1280, 720, 0, 0, true);
         DanpungAaSide.begin();
-        screen.setLayoutParams(new android.view.ViewGroup.LayoutParams(1240, 720));
-        screen.setSizeForTest(1240, 720);
+        // The activity and its checked row outlive one phone session.
+        check("split-params-next-session", fitted(screen, 1240, 720)[0] == 1280);
         screen.setLayoutParams(new android.view.ViewGroup.LayoutParams(1920, 720));
         screen.setSizeForTest(1920, 720);
-        check("split-full-before-post", screen.drainPostedForTest() == 1 && screen.getLayoutParams().width == 1920);
+        check("split-full-alone", screen.drainPostedForTest() == 0 && screen.getLayoutParams().width == 1920);
         DanpungAaSide.width(1920, 720, 240, 167, 60, 3);
         DanpungAaSide.onCompactVideoConfig(1920, 1080, 0, 358, true);
         check("split-to-full", screen.getLayoutParams().width == 1920 && !DanpungAaSide.needsTouchMapping()
                 && !DanpungAaSide.splitTouch() && DanpungAaSide.compactTouchWidth(1920, true) == 1920
                 && DanpungAaSide.compactTouchHeight(720, true) == 720);
-        screen.setLayoutParams(new android.view.ViewGroup.LayoutParams(1240, 720));
-        screen.setSizeForTest(1240, 720);
-        DanpungAaSide.fixCompactSurfaceLayout(null, true);
-        check("split-detached", screen.layoutListenerCountForTest() == 0 && screen.drainPostedForTest() == 0
-                && screen.getLayoutParams().width == 1240);
+        for (boolean wide : new boolean[]{false, true}) {
+            slot.getLayoutParams().width = 1240;
+            a.leftMargin = 40;
+            b.setMarginStart(40);
+            DanpungAaSide.fixCompactSurfaceLayout(screen, true);
+            check("split-bound-" + wide, fitted(screen, 1240, 720)[0] == 1280);
+            DanpungAaSide.fixCompactSurfaceLayout(wide ? null : new android.view.View(), wide);
+            check("split-detached-" + wide, screen.layoutListenerCountForTest() == 0
+                    && Arrays.equals(fitted(screen, 1240, 720), new int[]{1240, 720, 680}));
+        }
+    }
+
+    /** Width, height and right margin that stock would hand to the view after the split hook. */
+    static int[] fitted(android.view.View view, int width, int height) {
+        android.view.ViewGroup.MarginLayoutParams lp = new android.view.ViewGroup.MarginLayoutParams(width, height);
+        lp.rightMargin = 680;
+        DanpungAaSide.fitSplitParams(view, lp);
+        return new int[]{lp.width, lp.height, lp.rightMargin};
     }
 
     // Both USB and wireless use the same initGalReceiver video list on V039/V040.
@@ -1338,6 +1361,7 @@ public final class HostCpStandardTest {
         check("aa-split-video-log", split == 1 && fallback == 1);
         check("aa-split-stock-layout-and-touch", screen.setLayoutParamsCalls == 0
                 && screen.getLayoutParams().width == 1240 && screen.getLayoutParams().height == 720
+                && fitted(screen, 1240, 720)[0] == 1240
                 && screen.layoutListenerCountForTest() == 0 && !DanpungAaSide.isCompactActive()
                 && DanpungAaSide.compactTouchWidth(1280, true) == 1280
                 && DanpungAaSide.compactTouchHeight(720, true) == 720);
@@ -1348,8 +1372,6 @@ public final class HostCpStandardTest {
 
     static void aaSideCasperAndWideTests() {
         try {
-            check("build-label-103r4-v35", "danpung-1.0.3-r4 lanes-v35".equals(DanpungLane.BUILD));
-
             for (boolean compact : new boolean[]{false, true}) {
                 int w = compact ? 800 : 1920, h = compact ? 465 : 720, dpi = compact ? 160 : 240;
                 int real = compact ? 240 : 167, fps = compact ? 30 : 60;
@@ -1370,7 +1392,7 @@ public final class HostCpStandardTest {
                         && DanpungAaSide.height(w, h, dpi, real, fps, 3) == (compact ? 1080 : 722)
                         && DanpungAaSide.density(w, h, dpi, real, fps, 3) == (compact ? 253 : 180));
                 check("pause-expires-" + w, DanpungAaSide.requestPause(now)
-                        && !DanpungAaSide.takePause(now + DanpungAaSide.PAUSE_TTL_S * 1000L));
+                        && !DanpungAaSide.takePause(now + 180000L));
                 android.os.SystemProperties.S.put(DanpungAaSide.PROP_PAUSE, "987654321");
                 check("ignore-out-of-range-" + w, !DanpungAaSide.takePause(now));
                 android.os.SystemProperties.DENY.add(DanpungAaSide.PROP_PAUSE);
@@ -2381,6 +2403,44 @@ public final class HostCpStandardTest {
         }
     }
 
+    private static void junctionNameTests() {
+        DanpungCpTurn.sessionCreated();
+        LateU u = new LateU();
+        LateItem comp = new LateItem(0,5,4), idx = new LateItem(1,8,7);
+        final String road = "다음 도로";
+        for (int kind = 0; kind <= 255; kind++) {
+            String text = "  17번 출구 북쪽  ";
+            dispatchManeuver(u, new LateMsg(comp,idx,new LateItem(2,10,text),new LateItem(3,8,kind)));
+            Object m = u.Am.get(4).get(7);
+            boolean use = kind == 8 || kind == 9 || kind == 22 || kind == 23 || (kind >= 51 && kind <= 53);
+            check("cp.junction.type."+kind, (use ? "17번 출구 북쪽" : road)
+                    .equals(DanpungCpTurn.junctionName(m,kind,text,road)));
+            check("cp.junction.no-cross."+kind, road == DanpungCpTurn.junctionName(m,kind,text+"X",road)
+                    && road == DanpungCpTurn.junctionName(m,kind+1,text,road));
+        }
+        LateItem type = new LateItem(3,8,8), name = new LateItem(2,10,"17번 출구");
+        for (LateMsg msg : new LateMsg[]{new LateMsg(comp,idx,name), new LateMsg(comp,idx,type),
+                new LateMsg(comp,idx,name,type,type), new LateMsg(comp,idx,name,type,name),
+                new LateMsg(comp,idx,name,new LateItem(3,5,8)), new LateMsg(comp,idx,type,new LateItem(2,8,"17번 출구"))}) {
+            dispatchManeuver(u,new LateMsg(comp,idx,type,name));
+            Object m = u.Am.get(4).get(7);
+            check("cp.junction.fresh", "17번 출구".equals(DanpungCpTurn.junctionName(m,8,"17번 출구",road)));
+            DanpungCpTurn.afterManeuver(u,msg); // partial update of the same stock object
+            check("cp.junction.no-reuse", road == DanpungCpTurn.junctionName(m,8,"17번 출구",road));
+        }
+        for (String text : new String[]{"", "  \u3000", "이전\n도로", "도로\ud83e", "\udc08왼쪽", "X\u202eY"}) {
+            dispatchManeuver(u,new LateMsg(comp,idx,type,new LateItem(2,10,text)));
+            check("cp.junction.invalid", road == DanpungCpTurn.junctionName(u.Am.get(4).get(7),8,text,road));
+        }
+        String prefix = "12345678901234567890123456789012345678";
+        String utf16 = prefix + "\ud83d\udee3" + "2";
+        dispatchManeuver(u,new LateMsg(comp,idx,type,new LateItem(2,10,utf16)));
+        Object m = u.Am.get(4).get(7);
+        check("cp.junction.bounded",prefix.equals(DanpungCpTurn.junctionName(m,8,utf16,road)));
+        DanpungCpTurn.sessionCreated();
+        check("cp.junction.reset",road == DanpungCpTurn.junctionName(m,8,utf16,road));
+    }
+
     private static void dispatchManeuver(LateU u, LateMsg msg) {
         DanpungCpRoute.maneuver(msg);
         DanpungCpTurn.beforeManeuver(u, msg);
@@ -2947,12 +3007,21 @@ public final class HostCpStandardTest {
     }
 
     public static void main(String[] args) {
+        if (args.length == 1 && "--aa-side".equals(args[0])) {
+            aaSplitScreenTests();
+            aaSideCasperAndWideTests();
+            HostVenueTest.main(new String[0]);
+            System.out.println("AA display passed=" + passed + " failed=" + failed);
+            if (failed != 0) throw new AssertionError("AA display failures=" + failed);
+            return;
+        }
         if (args.length == 1 && "--cp39".equals(args[0])) {
             cp39TripFloorQuantizationTests();
             System.out.println("cp39 passed=" + passed + " failed=" + failed);
             if (failed != 0) throw new AssertionError("cp39 failures=" + failed);
             return;
         }
+        junctionNameTests();
         disableNativeDuringTurn();
         maneuverStampCapacity();
         maneuverStampAndProgress();
@@ -2991,8 +3060,10 @@ public final class HostCpStandardTest {
         reviewLaneAndJunctionFixes();
         cycle1LaneAndJunctionFixes();
         cycle2Angle5Fixes();
-        aaSplitScreenTests();
-        aaSideCasperAndWideTests();
+        if (args.length == 0 || !"--cp-only".equals(args[0])) {
+            aaSplitScreenTests();
+            aaSideCasperAndWideTests();
+        }
         cpLaneDistanceOffAndInvalidateTests();
         lateManeuverDetailTests();
         cpDerivedTurnAndStage15Tests();
@@ -3074,6 +3145,9 @@ public final class HostCpStandardTest {
                 Files.delete(rotated);
                 DanpungLane.capture("aa", "rotation-recovered", 0, null);
                 String current = new String(Files.readAllBytes(active), "UTF-8");
+                String boot = Files.exists(Paths.get("/proc/sys/kernel/random/boot_id")) ? " boot=[0-9a-f]{8}" : "";
+                check("lane-header-ties-the-file-to-a-boot-not-a-release", Pattern.compile(
+                        "(?m)^\\S+ \\S+ t=\\d+ up=\\d+ session pid=\\d+ uid=\\d+ src=aa" + boot + "$").matcher(current).find());
                 check("lane-rotation-retries-and-recovers", current.contains(" session pid=")
                         && current.contains("caller=rotation-recovered")
                         && Arrays.equals(bounded, Files.readAllBytes(rotated)));

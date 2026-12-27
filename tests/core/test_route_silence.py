@@ -13,19 +13,15 @@ import subprocess
 import unittest
 import zipfile
 
-from tests.core.candidate_artifacts import restore_delta, verified_image
-from tools.package_format import read_fast_delta
+from tests.core.candidate_artifacts import native_outputs, verified_image
 from tests.core.test_dipo_owner import STUBS, TEST_MAIN_JAVA, OWNER_SRC, DELETE_SRC, WIRELESS_SRC, ROOT
 from tests.core.test_cp_lifecycle_history import (
     _chain_matches_archive,
     _delta_method_block,
     _delta_new_class_block,
-    _find_matching_stock_odex,
     _smali_method_block,
-    exec_outputs,
-    v039_delta,
 )
-from tools.build import built_smali_dir, compile_java, ensure_wireless_host, jdk
+from tools.build import built_smali_dir, compile_java, ensure_wireless_host, jdk, lane_host_main
 
 
 _SMALI_RES_CONST_RE = re.compile(
@@ -350,6 +346,7 @@ def compile_fixture(tmp, extra=(), screen_adapter=None):
     src.extend(p for p in fixtures.rglob("*.java") if p.relative_to(fixtures).as_posix() not in stubs)
     src.extend(p for p in (ROOT / "src/kr-lanes").glob("*.java") if p.stem not in excluded)
     src += [OWNER_SRC, DELETE_SRC, WIRELESS_SRC, Path(__file__).with_name("RouteSilence.java"),
+            ROOT / "tests/lanes/HostNativeRunner.java", ROOT / "tests/lanes/HostLaneLibrary.java",
             ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java"]
     src.extend(extra)
     out = tmp / "classes"
@@ -365,9 +362,10 @@ class RouteSilenceTest(unittest.TestCase):
         cls.classes = compile_fixture(Path(work.name))
 
     def _java(self, case, *vm_options, timeout):
+        main = lane_host_main("com.ev6.cpwl.RouteSilence", case, aa=False)
         return subprocess.run(
-            [jdk("java"), *vm_options, "-cp", self.classes, "com.ev6.cpwl.RouteSilence", case],
-            capture_output=True, text=True, timeout=timeout,
+            [jdk("java"), *vm_options, "-cp", self.classes, *main],
+            cwd=self.classes.parent, capture_output=True, text=True, timeout=timeout,
         )
 
     def run_case(self, case, *vm_options):
@@ -412,27 +410,9 @@ class RouteSilenceTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    block = _delta_method_block(
-                        delta_text,
-                        "Lcom/daudio/app/dipo/e/e;",
-                        "handleMessage(Landroid/os/Message;)V",
-                    )
-                    self.assertIsNotNone(block, "Missing e/e.handleMessage in HKMC_DiPO.delta")
-                    for hook_call in (
-                        "invoke-static {v0, v1}, Lkr/danpung/DanpungCpTurn;->routeUpdated(Ljava/lang/Object;Ljava/lang/Object;)V",
-                        "invoke-static {v0, v1}, Lkr/danpung/DanpungCpTurn;->beforeManeuver(Ljava/lang/Object;Ljava/lang/Object;)V",
-                        "invoke-static {v0, v1}, Lkr/danpung/DanpungCpTurn;->afterManeuver(Ljava/lang/Object;Ljava/lang/Object;)V",
-                    ):
-                        self.assertIn(hook_call, block, f"Missing #101 hook in HKMC_DiPO.delta: {hook_call}")
-                    self.assertNotIn("Lcom/daudio/app/dipo/e/u;->a(Ljava/lang/Integer;Ljava/lang/Object;)V", block)
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        _verify_late_maneuver_hooks_in_dex(self, dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    _verify_late_maneuver_hooks_in_dex(self, dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -465,31 +445,9 @@ class RouteSilenceTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    owner_cls = _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner;")
-                    turn_cls = _delta_new_class_block(delta_text, "Lkr/danpung/DanpungCpTurn;")
-                    self.assertIsNotNone(owner_cls, "Missing DanpungProjectionOwner in HKMC_DiPO.delta")
-                    self.assertIsNotNone(turn_cls, "Missing DanpungCpTurn in HKMC_DiPO.delta")
-                    for m_sig in (
-                        "routeToken(Ljava/lang/Object;)Ljava/lang/Object;",
-                        "routeTokenValid(Ljava/lang/Object;Ljava/lang/Object;)Z",
-                        "routeRefresh(Ljava/lang/Object;)Z",
-                    ):
-                        self.assertIsNotNone(
-                            _smali_method_block(owner_cls, m_sig),
-                            f"Missing DanpungProjectionOwner.{m_sig} in HKMC_DiPO.delta",
-                        )
-                    self.assertIsNotNone(
-                        _smali_method_block(turn_cls, "isPendingExpired(JJ)Z"),
-                        "Missing DanpungCpTurn.isPendingExpired(JJ)Z in HKMC_DiPO.delta",
-                    )
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        _verify_late_maneuver_ttl_in_dex(self, dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    _verify_late_maneuver_ttl_in_dex(self, dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -532,25 +490,9 @@ class RouteSilenceTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    owner_cls = _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner;")
-                    self.assertIsNotNone(owner_cls)
-                    self.assertIsNotNone(
-                        _smali_method_block(owner_cls, "routeMessageToken(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;")
-                    )
-                    self.assertIsNotNone(
-                        _smali_method_block(owner_cls, "clearRouteMessageToken(Ljava/lang/Object;Ljava/lang/Object;)V")
-                    )
-                    self.assertIsNotNone(
-                        _delta_new_class_block(delta_text, "Lkr/danpung/DanpungCpTurn$RouteDistanceStamp;")
-                    )
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_dex(dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -592,22 +534,9 @@ class RouteSilenceTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    owner_cls = _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner;")
-                    turn_cls = _delta_new_class_block(delta_text, "Lkr/danpung/DanpungCpTurn;")
-                    self.assertIsNotNone(owner_cls)
-                    self.assertIsNotNone(turn_cls)
-                    self.assertIsNotNone(
-                        _smali_method_block(owner_cls, "routeDispatchMessage(Ljava/lang/Object;)Ljava/lang/Object;")
-                    )
-                    self.assertIsNotNone(_smali_method_block(turn_cls, "hasItem10(Ljava/lang/Object;)Z"))
-                    verified_candidate = True
-                else:
-                    for _, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_dex(dex_bytes)
-                    verified_candidate = True
+                for _, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -677,27 +606,9 @@ class RouteSilenceTest(unittest.TestCase):
                 else:
                     failures.append("archive: missing dp-manager/logfilter.sh and bin/DCore")
 
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    std_cls = _delta_new_class_block(delta_text, "Lkr/danpung/DanpungCpStandard;")
-                    route_cls = _delta_new_class_block(delta_text, "Lkr/danpung/DanpungCpRoute;")
-                    if not std_cls:
-                        failures.append("HKMC_DiPO.delta: missing DanpungCpStandard")
-                    else:
-                        for req in ("resolveDistanceForTurn", "clearOwnerProgress"):
-                            if not re.search(rf"^\.method\b.*\b{req}\(", std_cls, re.M):
-                                failures.append(f"HKMC_DiPO.delta: DanpungCpStandard missing {req}")
-                    if not route_cls:
-                        failures.append("HKMC_DiPO.delta: missing DanpungCpRoute")
-                    else:
-                        for req in ("hasFreshDisplayDistance", "hasExplicitArrivedState"):
-                            if not re.search(rf"^\.method\b.*\b{req}\(", route_cls, re.M):
-                                failures.append(f"HKMC_DiPO.delta: DanpungCpRoute missing {req}")
-                    verified_candidate = True
-                else:
-                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_dex(dex_bytes, label)
-                    verified_candidate = True
+                for label, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes, label)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -862,27 +773,9 @@ class RouteSilenceTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    owner_cls = _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner;")
-                    ticket_cls = _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner$RouteTicket;")
-                    std_cls = _delta_new_class_block(delta_text, "Lkr/danpung/DanpungCpStandard;")
-                    has_stamp_or_written = bool(
-                        (owner_cls and re.search(r"^\.method\b.*\bcurrentWirelessRouteStamp\(", owner_cls, re.M))
-                        or (ticket_cls and re.search(r"^\.field\b.*\bwrittenMs:J\b", ticket_cls, re.M))
-                    )
-                    if not has_stamp_or_written:
-                        failures.append(
-                            "HKMC_DiPO.delta: missing DanpungProjectionOwner.currentWirelessRouteStamp / RouteTicket.writtenMs"
-                        )
-                    if not std_cls or not re.search(r"^\.method\b.*\bclearExactDistance\(", std_cls, re.M):
-                        failures.append("HKMC_DiPO.delta: DanpungCpStandard missing clearExactDistance")
-                    verified_candidate = True
-                else:
-                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_dex(dex_bytes, label)
-                    verified_candidate = True
+                for label, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes, label)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -946,31 +839,9 @@ class RouteSilenceTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    owner_cls = _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner;")
-                    std_cls = _delta_new_class_block(delta_text, "Lkr/danpung/DanpungCpStandard;")
-                    route_cls = _delta_new_class_block(delta_text, "Lkr/danpung/DanpungCpRoute;")
-                    if not owner_cls or not re.search(r"^\.method\b.*\bcurrentWirelessRouteStamp\(", owner_cls, re.M):
-                        failures.append("HKMC_DiPO.delta: DanpungProjectionOwner missing currentWirelessRouteStamp")
-                    if not std_cls:
-                        failures.append("HKMC_DiPO.delta: missing DanpungCpStandard")
-                    else:
-                        for req in ("clearExactDistance", "noteCurrentDisplayValidity"):
-                            if not re.search(rf"^\.method\b.*\b{req}\(", std_cls, re.M):
-                                failures.append(f"HKMC_DiPO.delta: DanpungCpStandard missing {req}")
-                    if not route_cls:
-                        failures.append("HKMC_DiPO.delta: missing DanpungCpRoute")
-                    else:
-                        for req in ("uniqueItemInt", "hasConsistentDisplay"):
-                            if not re.search(rf"^\.method\b.*\b{req}\(", route_cls, re.M):
-                                failures.append(f"HKMC_DiPO.delta: DanpungCpRoute missing {req}")
-                    verified_candidate = True
-                else:
-                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_dex(dex_bytes, label)
-                    verified_candidate = True
+                for label, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes, label)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1055,21 +926,10 @@ class RouteSilenceTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                prefixes = (("files/porter-v039/delta/", "files/porter-v040/delta/")
-                            if "files/porter-packs.sha256" in names else ("files/porter/delta/",))
-                delta_names = sorted(n for n in names if n.startswith(prefixes) and n.endswith(".delta"))
-                if delta_names:
-                    for prefix in prefixes:
-                        if prefix + "HKMC_DiPO.delta" not in names:
-                            failures.append("Universal archive missing " + prefix + "HKMC_DiPO.delta")
-                    for dn in delta_names:
-                        verify_route_delta(inner.read(dn).decode("utf-8"), dn, required=dn.endswith("/HKMC_DiPO.delta"))
-                else:
-                    apps = ("HKMC_DiPO", "HKMC_GPM", "HKMC_Navi_ExSL", "Iap2ServerApp")
-                    for app in apps:
-                        for label, dex_bytes in exec_outputs(archive, inner, app):
-                            verify_route_dex(dex_bytes, label, required=(app == "HKMC_DiPO"))
+                apps = ("HKMC_DiPO", "HKMC_GPM", "HKMC_Navi_ExSL", "Iap2ServerApp")
+                for app in apps:
+                    for label, dex_bytes in native_outputs(archive, inner, app):
+                        verify_route_dex(dex_bytes, label, required=(app == "HKMC_DiPO"))
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1138,30 +998,9 @@ class RouteSilenceTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    delta_text = inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8")
-                    route_blk = _delta_new_class_block(delta_text, "Lkr/danpung/DanpungCpRoute;")
-                    std_blk = _delta_new_class_block(delta_text, "Lkr/danpung/DanpungCpStandard;")
-                    owner_blk = _delta_new_class_block(delta_text, "Lcom/ev6/cpwl/DanpungProjectionOwner;")
-                    if not route_blk:
-                        failures.append("HKMC_DiPO.delta: missing DanpungCpRoute")
-                    else:
-                        for req in ("uniqueItemInt", "hasConsistentDisplay"):
-                            if not re.search(rf"^\.method\b.*\b{req}\(", route_blk, re.M):
-                                failures.append(f"HKMC_DiPO.delta: DanpungCpRoute missing {req}")
-                        m_res = _SMALI_RES_CONST_RE.search(route_blk)
-                        if m_res or "0x7fc00000" in route_blk.lower():
-                            failures.append("HKMC_DiPO.delta: DanpungCpRoute contains forbidden 0x7f constant")
-                    if not std_blk or not re.search(r"^\.method\b.*\bnoteCurrentDisplayValidity\(", std_blk, re.M):
-                        failures.append("HKMC_DiPO.delta: DanpungCpStandard missing noteCurrentDisplayValidity")
-                    if not owner_blk or not re.search(r"^\.method\b.*\brouteInput\(", owner_blk, re.M):
-                        failures.append("HKMC_DiPO.delta: DanpungProjectionOwner missing routeInput")
-                    verified_candidate = True
-                else:
-                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_dex(dex_bytes, label)
-                    verified_candidate = True
+                for label, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes, label)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1267,14 +1106,9 @@ class RouteSilenceTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    verify_delta(inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8"), "HKMC_DiPO.delta")
-                    verified_candidate = True
-                else:
-                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_dex(dex_bytes, label)
-                    verified_candidate = True
+                for label, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes, label)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1359,14 +1193,9 @@ class RouteSilenceTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    verify_delta(inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8"), "HKMC_DiPO.delta")
-                    verified_candidate = True
-                else:
-                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO"):
-                        verify_dex(dex_bytes, label)
-                    verified_candidate = True
+                for label, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes, label)
+                verified_candidate = True
 
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
             chain_dir = Path(chain_env)
@@ -1480,14 +1309,9 @@ class RouteSilenceTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
-                names = set(inner.namelist())
-                if v039_delta(names, "HKMC_DiPO") in names:
-                    verify_delta(inner.read(v039_delta(names, "HKMC_DiPO")).decode("utf-8"), "HKMC_DiPO.delta")
-                    verified_candidate = True
-                else:
-                    for label, dex_bytes in exec_outputs(archive, inner, "HKMC_DiPO", require_supplied=require_supplied):
-                        verify_dex(dex_bytes, label)
-                    verified_candidate = True
+                for label, dex_bytes in native_outputs(archive, inner, "HKMC_DiPO"):
+                    verify_dex(dex_bytes, label)
+                verified_candidate = True
 
         checked_chain = False
         if chain_env and Path(chain_env).is_dir() and _chain_matches_archive(Path(chain_env), archive):
@@ -1573,7 +1397,7 @@ class RouteSilenceTest(unittest.TestCase):
 
         def verify_dex(data, label):
             nonlocal archive_dex
-            if label.endswith(".lpd") or label == "chain:HKMC_DiPO.rebuilt.dex":
+            if label == "chain:HKMC_DiPO.rebuilt.dex":
                 archive_dex = True
             try:
                 _check_dex_fence(data, route=route)
@@ -1616,7 +1440,6 @@ class RouteSilenceTest(unittest.TestCase):
         from tools.d_native.elf import JNI_ROWS
         from toolchain.chain import dalvik_verify as dv
 
-        codec = "Lkr/danpung/dnative/DLanesCodec;"
         with zipfile.ZipFile(archive) as outer:
             members = fmt.read_zip(outer.read("packages/danpung.zip"))
         sections, _ = fmt.parse_ini_strict(members["NEMESIS.data"].decode("utf-8"))
@@ -1670,54 +1493,12 @@ class RouteSilenceTest(unittest.TestCase):
                 expected = sum(len(libraries[name]) for name in specs)
                 local_cp = {"HKMC_DiPO": "Lkr/danpung/dnative/DCarPlayBridge;",
                             "Iap2ServerApp": "Lkr/danpung/dnative/DIap2Bridge;"}.get(app)
-                if "files/porter-packs.sha256" in members:
-                    deltas = [f"files/porter-{gen}/delta/{app}.delta" for gen in ("v039", "v040")]
-                else:
-                    legacy = f"files/porter/delta/{app}.delta"
-                    deltas = [legacy] if legacy in members else []
-                for delta_name in deltas:
-                    self.assertIn(delta_name, members)
-                    delta = members[delta_name].decode("utf-8")
-                    if has_lanes:
-                        self.assertIsNotNone(_delta_new_class_block(delta, codec))
-                    else:
-                        self.assertNotIn("dnative/DLanes", delta)
-                        self.assertNotIn("libDLanes.so", delta)
-                    for soname, elf in specs.items():
-                        for owner, name, proto in dv.read_dpjni_table(elf, soname):
-                            if soname == "libDCarPlay.so" and owner != local_cp:
-                                self.assertIsNone(_delta_new_class_block(delta, owner))
-                                continue
-                            methods = _delta_new_class_block(delta, owner)
-                            self.assertIsNotNone(methods)
-                            self.assertRegex(methods, r"(?m)^\.method\b[^\n]*\bnative\s+" + re.escape(name + proto) + r"$")
-                if deltas or "bin/lp-dex-porter" in members:
-                    from .test_cp33_dclimate_rail import archive_dex
-                    for model, data in archive_dex(archive, members, app):
-                        if not has_lanes:
-                            self.assertNotIn(b"DLanes", data, f"{model}/{app}")
-                        report = dv.verify_jni_bindings(data, specs)
-                        self.assertEqual(report["registrations"], expected, f"{model}/{app}")
-                        check_report(report, specs, local_cp)
-                    continue
-                patches = [n for n in members if n.startswith(f"patches/{app}.") and n.endswith(".lpd")]
-                self.assertTrue(patches, f"{app}: 차선 DEX 델타 누락")
-                for patch in patches:
-                    data = read_fast_delta(members, patch)
-                    stock = _find_matching_stock_odex(app, data[8:24])
-                    self.assertIsNotNone(stock, f"{patch}: 대응 순정 ODEX 필요")
-                    dex = restore_delta(stock, data)
-                    classes = verified_image(dex).classes
-                    if has_lanes:
-                        self.assertIn(codec, {re.sub(r"\$nms[1-8];$", ";", cls) for cls in classes})
-                    else:
-                        self.assertNotIn(b"DLanes", dex, patch)
-                    self.assertEqual(stock[:4], b"dey\n", patch)
-                    dex_offset, dex_length = struct.unpack_from("<II", stock, 8)
-                    stock_dex = stock[dex_offset:dex_offset + dex_length]
-                    self.assertEqual(len(stock_dex), dex_length, patch)
-                    report = dv.verify_jni_bindings(dex, specs, stock_dex=stock_dex)
-                    self.assertEqual(report["registrations"], expected, patch)
+                from .test_cp33_dclimate_rail import archive_dex
+                for model, data in archive_dex(archive, members, app):
+                    if not has_lanes:
+                        self.assertNotIn(b"DLanes", data, f"{model}/{app}")
+                    report = dv.verify_jni_bindings(data, specs)
+                    self.assertEqual(report["registrations"], expected, f"{model}/{app}")
                     check_report(report, specs, local_cp)
 
     def test_f03_lane_only_strict_bounds_and_display_creep_guard(self):

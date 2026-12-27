@@ -3,7 +3,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -22,6 +21,34 @@ import cp_history_check as chk  # noqa: E402
 # The excluded top-level folder name comes from the checker, so this module carries no such path literal.
 LEGACY_TOP = sorted(chk.EXCLUDED_TOP)[0]
 from cp_history_check import CONTRACT, check_test_definitions, inspect_results, ledger_variants, required, verify_backend_source
+
+BUILD = f"{chk.fmt.LABEL} variant=native livepatch=1.17.4 tier=fast-test native_test=1 wave={chk.fmt.WAVE}\n".encode("ascii")
+
+
+def native_package(build, **receipt):
+    """The smallest inner package and receipt that the checker accepts as a Native trial."""
+    fmt = chk.fmt
+    rule = b"DNP1\x01\x00\x00\x00" + bytes(33)
+    rows = "".join(f"{fmt.sha256(rule)}  {n}\n" for n in sorted(fmt.DEX_NATIVE_RULES)).encode("ascii")
+    members = {"NEMESIS.data": b"", "BUILD": build, **dict.fromkeys(fmt.DEX_NATIVE_RULES, rule),
+               fmt.DEX_NATIVE_TOOL: b"\x7fELF\x01\x01" + bytes(10) + b"\x02\x00\x28\x00" + bytes(32)
+               + f"DANPUNG-DNP1|{fmt.sha256(rows)}".encode("ascii")}
+    members[fmt.DEX_NATIVE_INDEX] = fmt.native_dex_index(members)
+    inner = fmt.make_zip(members)
+    return inner, dict(package_variant="native", build_tier="fast-test", native_test=True, test_build=True,
+                       dex_engine="exec", profile=fmt.OFFICIAL_PROFILES["neev"], receipt_format=fmt.RECEIPT_FORMAT,
+                       arm_tests=fmt.ARM_TESTS, native_rule_count=len(fmt.DEX_NATIVE_RULES), fast_delta_count=0,
+                       outer_sources=0, package_sha256=fmt.sha256(inner),
+                       payload_sha256=fmt.payload_sha256(members), **receipt)
+
+
+def false_success():
+    """부분 읽기의 성공을 위조한 화면 시험. 본문 바이트까지 검사하는 소비자가 잡아야 한다."""
+    source = Path(__file__).with_name("screen_grace_test.c").read_text(encoding="utf-8")
+    anchor = "    return result;"
+    if source.count(anchor) != 1:
+        raise AssertionError("screen_grace_test.c의 고칠 줄이 하나가 아님")
+    return source.replace(anchor, "    return phase == DCP_BODY && got < len ? 0 : result;")
 
 
 class HistoryChecker(unittest.TestCase):
@@ -73,16 +100,10 @@ class HistoryChecker(unittest.TestCase):
         self.assertEqual(inspect_results({"frame"}, ["a.test_frame"], []), ["frame"])
 
     def test_false_success_without_complete_frame_fails(self):
-        core = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            # 부분 읽기의 성공을 위조해도 본문 바이트까지 검사하는 소비자가 잡아야 한다.
-            source = (core / "screen_grace_test.c").read_text(encoding="utf-8")
-            anchor = "    return result;"
-            self.assertEqual(source.count(anchor), 1)
             replay = work / "fault_injection.c"
-            replay.write_text(source.replace(anchor,
-                "    return phase == DCP_BODY && got < len ? 0 : result;"), encoding="utf-8")
+            replay.write_text(false_success(), encoding="utf-8")
             binary = work / "replay"
             compile_host(replay, binary, screen=True)
             trial = subprocess.run([binary], cwd=work, capture_output=True, timeout=15)
@@ -113,14 +134,14 @@ class HistoryChecker(unittest.TestCase):
         head = "a" * 40
         baseline = dict.fromkeys(("commit", "product_commit", "test_commit"), head)
         baseline.update(wave=chk.fmt.WAVE, backend_sources_sha256="b" * 64)
-        build = f"{chk.fmt.LABEL} variant=fast wave={chk.fmt.WAVE}\n".encode("ascii")
-        build += f"commit={head} product_commit={head} test_commit={head}\n".encode("ascii")
+        build = BUILD + f"commit={head} product_commit={head} test_commit={head}\n".encode("ascii")
+        wave_token = f" wave={chk.fmt.WAVE}".encode("ascii")
         self.assertEqual(chk.verify_package_revision(baseline, build, head), baseline["wave"])
         cases = [
             ("missing-wave", {k: v for k, v in baseline.items() if k != "wave"}, build, head),
             ("wrong-wave", dict(baseline, wave="stale"), build, head),
-            ("missing-inner-wave", baseline, b"", head),
-            ("wrong-inner-wave", baseline, b"wave=stale", head),
+            ("missing-inner-wave", baseline, build.replace(wave_token, b""), head),
+            ("wrong-inner-wave", baseline, build.replace(wave_token, b" wave=stale"), head),
             ("duplicate-inner-wave", baseline, build + b"wave=stale", head),
             ("empty-head", baseline, build, ""),
         ]
@@ -136,8 +157,7 @@ class HistoryChecker(unittest.TestCase):
             archive = Path(tmp) / "candidate.zip"
             for label, receipt, inner_build, checkout in cases:
                 with self.subTest(case=label), patch.object(chk, "checkout_commit", return_value=checkout):
-                    inner = chk.fmt.make_zip({"BUILD": inner_build, "NEMESIS.data": b""})
-                    bound_receipt = dict(receipt, outer_sources=0, package_sha256=hashlib.sha256(inner).hexdigest())
+                    inner, bound_receipt = native_package(inner_build, **receipt)
                     archive.write_bytes(chk.fmt.make_zip({
                         "NEMESIS.data": b"[nemesis]\ntype=install\npath=packages/danpung.zip\n",
                         "BUILD_RECEIPT.json": json.dumps(bound_receipt).encode(),
@@ -149,8 +169,7 @@ class HistoryChecker(unittest.TestCase):
     def test_current_archive_requires_exact_outer_members_and_payload_digest(self):
         import warnings
         import zipfile
-        inner = chk.fmt.make_zip({"NEMESIS.data": b"", "BUILD": b""})
-        receipt = {"wave": chk.fmt.WAVE, "outer_sources": 0, "package_sha256": hashlib.sha256(inner).hexdigest()}
+        inner, receipt = native_package(BUILD, wave=chk.fmt.WAVE)
         members = {"NEMESIS.data": b"[nemesis]\ntype=install\npath=packages/danpung.zip\n",
                    "packages/danpung.zip": inner, "BUILD_RECEIPT.json": json.dumps(receipt).encode()}
         with tempfile.TemporaryDirectory() as tmp:
@@ -456,11 +475,11 @@ class HistoryChecker(unittest.TestCase):
     def test_archive_artifacts_include_next_wave_d_native(self):
         binding = {"cp01_x": {"shipped_artifact": "dlib:libDLanes.so;dcore:DCore", "binding_role": "SHIPPED_ARTIFACT",
                               "archive_sha_check": "required"}}
-        inventory = {"members": {"files/lib/0a1b2c3d/libDLanes.so", "bin/DCore"}, "nemesis": "", "sources": {}}
+        inventory = {"members": {"files/lib/0a1b2c3d/libDLanes.so", "bin/DCore"}, "nemesis": ""}
         self.assertEqual(chk.check_binding_artifacts(binding, inventory), [])
         inventory["members"] = {"files/lib/libDLanes.so", "bin/DCoreX"}
         self.assertEqual(len(chk.check_binding_artifacts(binding, inventory)), 2)
-        # Without a ZIP, source: tokens are checked against the generated outer source/ tree.
+        # source: tokens are checked against the repository's corresponding-source table.
         stale = {"cp01_x": {"shipped_artifact": "source:native-porter/carplay-core/gone.h",
                             "binding_role": "SHIPPED_SOURCE", "archive_sha_check": "none"}}
         self.assertEqual([p["artifact"] for p in chk.check_binding_artifacts(stale, None)],

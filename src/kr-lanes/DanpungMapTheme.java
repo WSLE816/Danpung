@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.Log;
+import kr.danpung.dnative.DLanesBridge;
 
 /** The navigation Application publishes complete observations, even when
  * recording is off. The first in this ignition cycle survives writer restarts. */
@@ -157,32 +158,21 @@ final class DanpungMapTheme extends BroadcastReceiver {
                 String raw = SystemProperties.get(MAP_KEY,"");
                 if (raw.isEmpty()) return;
                 rc = 5;
-                if (raw.length() > 91) return;
-                String[] f = raw.split(";",-1);
-                if (f.length != 9 || !"v1".equals(f[0])) return;
-                if (integer(f[1]) != gen) { rc = 3; return; }
-                if (!"1".equals(f[2])) { rc = 6; return; }
-                if ("0".equals(f[3]) && "-1".equals(f[4]) && "0".equals(f[5])) { rc = 2; return; }
-                int n = integer(f[3]), m = integer(f[4]);
-                long time = Long.parseLong(f[5]);
-                if (n < 1 || m < 0 || m > 1 || !Long.toString(time).equals(f[5])
-                        || time <= 0 || time > now) return;
-                int d = integer(f[6]), l = integer(f[7]), u = integer(f[8]);
-                if (d < -1 || d > 3 || l < -1 || l > 1 || (u != 0 && u != 16 && u != 32)) return;
-                seq = n;
-                age = now - time;
-                if ((d >= 0 && d != dim) || (l >= 0 && illum != l) || (u != 0 && ui != u)
-                        || gen != generation()) { rc = 3; return; }
-                // A process restart can also produce sequence one. Require
-                // identity with the ignition's first observation. Leave the
-                // palette unset, so the next live map event always takes over.
-                if (n == 1 && m == 1 && (why == 1 || why == 2)
-                        && raw.equals(SystemProperties.get(FIRST_KEY,""))) {
-                    rc = why == 1 ? 8 : 9;
-                    return;
-                }
-                mode = m;
-                rc = 0;
+                int[] v = DLanesBridge.property(raw,10);
+                if (v == null) return;
+                v[0] = gen;
+                v[1] = dim;
+                v[2] = illum;
+                v[3] = ui;
+                v[4] = why;
+                v[5] = raw.equals(SystemProperties.get(FIRST_KEY,"")) ? 1 : 0;
+                v[7] = v[8] = v[9] = -1;
+                int code = DLanesBridge.guidance(84,v,now,generation());
+                if (code < 0) return;
+                seq = v[6];
+                age = ((long)v[8] << 32) | (v[7] & 0xffffffffL);
+                mode = v[9];
+                rc = code;
             } catch (Throwable malformed) { rc = 5; }
         }
 

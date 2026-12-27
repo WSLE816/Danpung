@@ -32,7 +32,75 @@ public final class HostCpMusicPanelTest {
         check(field.get(null) == null);
     }
 
+    private static int count(String line) {
+        return lines.toString().split(line, -1).length - 1;
+    }
+
+    /** The popup stays visible. Only a marker left by the earlier version is still ours to undo. */
+    private static void shown() throws Exception {
+        CpLayoutDiag.wide = DanpungProjectionOwner.music = media = true;
+        request(healthyTicket = 1);
+        settled();
+        check(writes == 0 && reads == 0 && created == 0 && !music.hidden && mark.isEmpty());
+        check(DanpungProjectionOwner.reads == 1 && count("cpvolshow v=1 hide=0 stream=14") == 1);
+        // Screen, call and session changes are still followed. Layout reports need this worker as well.
+        DanpungProjectionOwner.music = false;
+        changed();
+        settled();
+        check(count("cpvol v=1 ev=7 ") == 1);
+        DanpungProjectionOwner.music = true;
+        DCarPlayBridge.signal(3);
+        settled();
+        check(count("cpvolshow ") == 2 && CpLayoutDiag.rechecks == 1);
+        for (int i = 0; i < 500; i++) changed();
+        settled();
+        request(0);
+        stopped();
+        check(writes == 0 && reads == 0 && created == 0 && mark.isEmpty());
+
+        // An update without a reboot can leave the popup hidden. A failed restore is retried on the
+        // next event and does not stop the worker from following the session.
+        mark = "v1-14";
+        music.hidden = true;
+        music.micomLevel = 12;
+        reject = true;
+        request(healthyTicket = 2);
+        settled();
+        check(music.hidden && !mark.isEmpty() && count("cpvolshow ") == 3);
+        reject = false;
+        changed();
+        await(false);
+        settled();
+        check(music.micomLevel == 12 && count("ev=2 ") == 1);
+        int restored = writes;
+        for (int ticket = 3; ticket < 6; ticket++) request(healthyTicket = ticket);
+        changed();
+        settled();
+        request(0);
+        stopped();
+        check(writes == restored && !music.hidden && wrong == 0);
+
+        // The marker is also undone without a session, as on service attach.
+        mark = "v1-14";
+        music.hidden = true;
+        request(0);
+        await(false);
+        stopped();
+        check(writes == restored + 1 && wrong == 0 && count("ev=1 ") == 0 && count("ev=3 ") == 0);
+        // Popups that somebody else hid are not ours to change.
+        music.hidden = true;
+        request(healthyTicket = 6);
+        settled();
+        request(0);
+        stopped();
+        check(writes == restored + 1 && music.hidden && mark.isEmpty());
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && args[0].equals("shown")) {
+            shown();
+            return;
+        }
         check(supported("NEEV.KOR.0000.V040.001.261103"));
         check(supported("CEEV.KOR.S5W_M.V039.001.260902"));
         check(!supported("") && !supported("NEEV.KOR.0000.V041.001.261103"));

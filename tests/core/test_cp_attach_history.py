@@ -6,9 +6,42 @@ import tempfile
 import unittest
 
 from tests.core.carplay_host_fixture import compile_host
+from tools import build, test_kit
+from tools.build import javac
 
 from pathlib import Path
 from . import test_cp_bootstrap_guard as base
+
+
+def compile_bootstrap(work, sdk):
+    """(실행 클래스 경로, 복원 JAR이 줄 클래스, 주 클래스, 인수). 경로의 None 자리에는 복원한 JAR이 들어간다."""
+    api, fixtures = work / "compile-only", work / "fixtures"
+    stub_files = []
+    for name, content in base.STUBS.items():
+        path = work / "stubs" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        stub_files.append(path)
+    # 공개 서명을 컴파일할 때만 제품 소스를 쓴다. 실행할 테마와 무선 정책 클래스는 복원 JAR이 제공한다.
+    product = [base.CPTHEME_JAVA / n for n in ("DanpungTheme.java", "CpLayoutDiag.java", "StartSession.java")]
+    build.compile_java([*product, base.WIRELESS_JAVA, *stub_files], api, [sdk])
+    build.compile_java([Path(__file__).with_name("BootstrapModeReplay.java")], fixtures, [api, sdk])
+    for cls in (api / "kr/danpung/cpc").glob("*.class"):
+        if cls.name.startswith(("DanpungTheme", "StartSession")):
+            cls.unlink()
+    (api / "kr/danpung/usbexisting/WirelessPolicy.class").unlink()
+    prefixes = ("kr/danpung/cpc/DanpungTheme", "kr/danpung/cpc/StartSession", "kr/danpung/usbexisting/WirelessPolicy")
+    return [fixtures, None, api, sdk], prefixes, "kr.danpung.cpc.BootstrapModeReplay", []
+
+
+def compile_builtin(work, sdk):
+    api, fixtures = work / "builtin-api", work / "builtin-fixtures"
+    repo = Path(__file__).resolve().parents[2]
+    build.compile_java((repo / "src/kr-usbwifi-existing").rglob("*.java"), api, [sdk])
+    build.compile_java([*(repo / "tests/wifi/builtin").rglob("*.java"), repo / "tests/wifi/android/ApFixture.java",
+                        repo / "tests/wifi/android/BuiltInApTest.java"], fixtures, [api, sdk])
+    return [fixtures, None, sdk], ("kr/danpung/usbexisting/", "kr/danpung/cpc/StartSession"), \
+        "kr.danpung.usbexisting.BuiltInApTest", None
 
 
 class FieldAttachHistory(unittest.TestCase):
@@ -31,43 +64,16 @@ class FieldAttachHistory(unittest.TestCase):
 
     def replay_restored(self, app, case, restored):
         import zipfile
-        from tools import build
         from .test_cp33_dclimate_rail import translate_rail
         from .test_cp_connection_history import android_jar
-        repo = Path(__file__).resolve().parents[2]
         sdk = android_jar()
         self.assertIsNotNone(sdk, "API 18 android.jar 필요")
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)
-            api, fixtures = work / "compile-only", work / "fixtures"
-            if case == "bootstrap":
-                stub_files = []
-                for name, content in base.STUBS.items():
-                    path = work / "stubs" / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text(content, encoding="utf-8")
-                    stub_files.append(path)
-                # 공개 서명을 컴파일할 때만 제품 소스를 쓴다. 실행할 테마와 무선 정책 클래스는 복원 JAR이 제공한다.
-                product = [base.CPTHEME_JAVA / n for n in ("DanpungTheme.java", "CpLayoutDiag.java", "StartSession.java")]
-                build.compile_java([*product, base.WIRELESS_JAVA, *stub_files], api, [sdk])
-                build.compile_java([Path(__file__).with_name("BootstrapModeReplay.java")], fixtures, [api, sdk])
-                for cls in (api / "kr/danpung/cpc").glob("*.class"):
-                    if cls.name.startswith(("DanpungTheme", "StartSession")):
-                        cls.unlink()
-                (api / "kr/danpung/usbexisting/WirelessPolicy.class").unlink()
-                runtime = [fixtures, None, api, sdk]
-                prefixes = ("kr/danpung/cpc/DanpungTheme", "kr/danpung/cpc/StartSession",
-                            "kr/danpung/usbexisting/WirelessPolicy")
-                main, args = "kr.danpung.cpc.BootstrapModeReplay", []
-            else:
-                helpers = list((repo / "src/kr-usbwifi-existing").rglob("*.java"))
-                build.compile_java(helpers, api, [sdk])
-                stubs = list((repo / "tests/wifi/builtin").rglob("*.java"))
-                build.compile_java([*stubs, repo / "tests/wifi/android/ApFixture.java",
-                                    repo / "tests/wifi/android/BuiltInApTest.java"], fixtures, [api, sdk])
-                runtime = [fixtures, None, sdk]
-                prefixes = ("kr/danpung/usbexisting/", "kr/danpung/cpc/StartSession")
-                main, args = "kr.danpung.usbexisting.BuiltInApTest", [case]
+            compiled = compile_bootstrap if case == "bootstrap" else compile_builtin
+            runtime, prefixes, main, args = compiled(work, sdk)
+            if args is None:
+                args = [case]
             seen = set()
             for index, (label, dex) in enumerate(restored):
                 self.assertNotIn(label, seen)
@@ -111,12 +117,12 @@ class TripFloorHistory(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from tools import build
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         out = Path(tmp.name) / "classes"
         build.compile_java(build.lane_host_sources(), out)
-        result = subprocess.run([build.jdk("java"), "-cp", str(out), "kr.danpung.HostCpStandardTest", "--cp39"],
+        result = subprocess.run([build.jdk("java"), "-Xcheck:jni", "-cp", str(out),
+                                 *build.lane_host_main("kr.danpung.HostCpStandardTest", "--cp39", aa=False)],
                                 cwd=tmp.name, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 timeout=120)
         if result.returncode:
@@ -137,8 +143,6 @@ class TripFloorHistory(unittest.TestCase):
         self.assert_pass("cp39-real-passage-3154-3090-clears")
 
 def verify_frame(test,root):
-    cc=os.environ.get("CC") or shutil.which("cc")
-    if not cc:test.skipTest("INCOMPLETE C 컴파일러 필요")
     reader=root/"reader"
     compile_host(Path(__file__).with_name("first_attached_frame.c"), reader)
     frame=root/"frame.bin"
@@ -151,10 +155,9 @@ def verify_frame(test,root):
 class AttachHistory(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if os.name!="posix":
+        build.ensure_wireless_host()
+        if os.name!="posix" and not test_kit.recording():
             raise unittest.SkipTest("INCOMPLETE Android 파일 권한·원자적 갱신에는 POSIX 호스트 필요")
-        if not shutil.which("javac") or not shutil.which("java"):
-            raise unittest.SkipTest("INCOMPLETE JDK 필요")
         tmp=tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         root=Path(tmp.name)
@@ -185,7 +188,7 @@ class AttachHistory(unittest.TestCase):
         lanes=Path(__file__).resolve().parents[2]/"src/kr-lanes"
         sources.extend([lanes/"NativeFiles.java",lanes/"DIap2Bridge.java",lanes/"DanpungThemeGate.java",lanes/"DanpungLog.java"])
         sources.extend([base.CPTHEME_TEST,Path(__file__).with_name("AttachHistory.java")])
-        subprocess.run(["javac","-encoding","UTF-8","-d",cls.out,*sources],check=True,timeout=120)
+        javac(["-encoding","UTF-8","-d",cls.out,*sources],check=True,timeout=120)
 
     def replay(self,case):
         with tempfile.TemporaryDirectory() as tmp:
@@ -197,13 +200,8 @@ class AttachHistory(unittest.TestCase):
         self.replay("encoded")
 
     def test_f04_delayed_ap_address_reaches_selected_phone(self):
-        cc=os.getenv("CC") or shutil.which("cc")
-        if not cc:self.skipTest("INCOMPLETE iAP2 송신 호스트 컴파일러 필요")
         core=Path(__file__).resolve().parent
-        span = core.parents[1] / "src/kr-cptheme/native/item_span.rs"
-        checker = self.out / "iap2-span"
-        subprocess.run(["rustc", "--edition=2021", "--test", span, "-o", checker], check=True, timeout=120)
-        subprocess.run([checker], check=True, timeout=30)
+        subprocess.run([test_kit.program("bin/item_span")], check=True, timeout=30)
         bridge=self.out/"iap2-link"
         compile_host(core/"notify_start_session.c", bridge)
         # /proc/PID/cmdline 판독에도 실제 Linux PID를 사용한다.
@@ -256,8 +254,6 @@ class OwnerAttachHistory(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from . import test_dipo_owner as owner
-        if not shutil.which("javac") or not shutil.which("java"):
-            raise unittest.SkipTest("INCOMPLETE JDK 필요")
         tmp=tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.root=Path(tmp.name)
@@ -271,7 +267,7 @@ class OwnerAttachHistory(unittest.TestCase):
         for rel,text in files.items():
             p=cls.root/rel;p.parent.mkdir(parents=True,exist_ok=True)
             p.write_text(text,encoding="utf-8");sources.append(p)
-        subprocess.run(["javac","-encoding","UTF-8","-d",cls.root,*sources],check=True,timeout=120)
+        javac(["-encoding","UTF-8","-d",cls.root,*sources],check=True,timeout=120)
 
     def replay(self,case):
         subprocess.run(["java","-cp",self.root,"com.ev6.cpwl.OwnerAttachHistory",case],
@@ -299,8 +295,12 @@ class OwnerAttachHistory(unittest.TestCase):
         AttachHistory.setUpClass()
         try:
             with tempfile.TemporaryDirectory() as tmp:
+                library = build.host_library("d-wireless", "DWireless")
+                second = Path(tmp).resolve() / library.name
+                shutil.copyfile(library, second)
+                self.assertEqual(second.read_bytes(), library.read_bytes())
                 subprocess.run(["java","-cp",self.root,"com.ev6.cpwl.OwnerAttachHistory",
-                                "profile",AttachHistory.out,tmp],cwd=self.root,check=True,timeout=30)
+                                "profile",AttachHistory.out,tmp,second],cwd=self.root,check=True,timeout=30)
                 verify_frame(self,Path(tmp))
         finally:AttachHistory.doClassCleanups()
 

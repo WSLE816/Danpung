@@ -20,7 +20,7 @@
     "automotive"
   ],
   "stubs": {
-    "stub_jar_sha256": "0e7245f22a0ae13f47afdb851a9389ec51e4857882d4aa6c76a08bb7dd35fe7b",
+    "stub_jar_sha256": "e78b88b387534529670f3c8da1cfe9d69b3af45e03133d90f7098389a58731a7",
     "com_broadcom_bt_jar_sha256": "989a1d37c63d848e1f6cc98614c6d08ae3a0df1dcd75d4250f524123b9ccd023",
     "dipo_r2_dex_sha256": "dd3fddc1bc2fc1c7c684cb40a4e6f55f67c3c132da97ce4d707ec01411c10ba0",
     "btsettings_menu_dex_sha256": "c0164495b09e7d3d7af0ec7963500dc14de7f4f4635977a2e2713a72144647ff"
@@ -65,8 +65,8 @@
   },
   "owner": {
     "base_dex_sha256": "dd3fddc1bc2fc1c7c684cb40a4e6f55f67c3c132da97ce4d707ec01411c10ba0",
-    "expected_dex_sha256": "e765ab5aa02d5772a75ffb1cf6a8d0c5bac50fc745b73a07ca589d90b2354ab6",
-    "expected_delta_sha256": "c08b260845155018154e17dfcda8bd04e8705b7dea69df3bea9d71b3440c0207"
+    "expected_dex_sha256": "8f465560ab171699f3af52397d8e18e355f41e6f587959ef461f16d2d8792540",
+    "expected_delta_sha256": "be6d083aeb5dc7a2f1c991658bceb612d75e26ea172c14b3367edb765142ad0f"
   },
   "delete": {
     "base_dex_sha256": "c0164495b09e7d3d7af0ec7963500dc14de7f4f4635977a2e2713a72144647ff",

@@ -20,7 +20,6 @@ import json
 import re
 import sys
 import unittest
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -262,15 +261,15 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         self._assert_all_present(list(EXPECTED_PROPS), "LivePatch [prop.N] property")
 
         depends = list(fmt.DEPENDS)
-        self.assertEqual(len(depends), 21)
-        self.assertEqual(depends[0], "usb-handler@>=1.17.2")
+        self.assertEqual(len(depends), 23)
+        self.assertTrue({'!projection.carplay-aa', '!projection.turn-by-turn'}.issubset(depends))
+        self.assertEqual(depends[0], "usb-handler@>=1.17.4")
         if self.is_094r1_ledger:
             self._assert_all_present(depends, "package_format.DEPENDS entry")
         else:
             self._assert_all_present(depends[1:], "package_format.DEPENDS !conflict entry")
             self.assertTrue(
-                self._has_backtick_token("usb-handler@>=1.17.2")
-                or self._has_backtick_token("usb-handler@>=1.17.1"),
+                self._has_backtick_token("usb-handler@>=1.17.4"),
                 "Missing usb-handler dependency entry in rationale ledgers",
             )
 
@@ -464,8 +463,7 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         self.assertEqual(len(ax1["stock"]), 22)
         self.assertEqual(len(ax1["patches"]), 13)
         iap2 = next(p for p in ax1["patches"] if p["key"] == "libiap2session.so")
-        version = _load_json(PROFILE_DIR / "porter-pins.json")["package_version"]
-        expected = _load_json(ROOT / "tests/fixtures/iap2_outputs.json")[version]
+        expected = _load_json(ROOT / "tests/fixtures/iap2_outputs.json")
         self.assertEqual(iap2["out_md5"], expected["md5"])
         self.assertEqual(iap2["output_sha256"], expected["sha256"])
         for pos, (name, feature) in fmt.NATIVE_TARGETS.items():
@@ -474,87 +472,24 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
             self.assertIsNone(row["pkg_delta"])
             self.assertIsNone(row["delta_sha256"])
 
-        # Development sources advance together, while the signed APK and V039/V040 packs stay paired.
-        manifest = ET.parse(ROOT / "toolchain/manager/app/AndroidManifest.xml").getroot()
-        self.assertEqual(fmt.VERSION, manifest.get("{http://schemas.android.com/apk/res/android}versionName"))
-        release = _load_json(ROOT / "toolchain" / "manager" / "release.json")
-        self.assertEqual((release["versionCode"], release["versionName"]), (80, "1.0.3-r4"))
-        self.assertEqual(fmt.VERSION, release["versionName"])
-        self.assertEqual(fmt.PACKAGE_VERSION, "1.0.3.4")
-        # The climate revision keeps the r3 display name and installs new DEX
-        # packs. Never reuse the original r3 cache key for either generation.
-        original = fmt.VERSION.replace("-r", ".")
-        self.assertEqual(fmt.PACKAGE_VERSION, original + ".1" if fmt.VERSION in ("0.9.9-r3","0.9.9-r4") else original)
+        # The release version is written once. The app's own files must repeat it.
+        self.assertEqual(fmt.version_problems(ROOT), [])
+        self.assertEqual(fmt.PACKAGE_VERSION, fmt.VERSION.replace("-r", "."))
+        # Pins name built bytes. A release number here would change them without a product change.
         approved = _load_json(ROOT / "packaging" / "binary-pins.json")
-        r3_packs = {
-            "260902": "65a14ef63124a9f6a119a9a1843ea871bca5292e05cd8e8382d0aac29519554b",
-            "261103": "140b94652c515cda6545aad320f9f503db1961228b3e2d7e2113329c63eac006",
-        }
-        r3_climate_packs = {
-            "260902": "f1cb06f0723e67f874594d07d5c6dda8fa16ea38455c11599217b0e4505ba387",
-            "261103": "1d8b5e8f3ae8b4780162f7fa8019d1780a4027ca65bb2c40946880ad6adf341d",
-        }
-        r4_packs = {
-            "260902": "137213fe6fab0fcaca271b02a0034c74dd5ce78d1ca3095bbdad93374cf5efdf",
-            "261103": "7d4d4226a9b78a7a72e60873167478f962c257b7d5a949083b6c99fc71cc461c",
-        }
-        video_packs = {
-            "260902": "cb9b3e1c6d1a9e51b08164dd681c926fc190d43ff4ba6a5877d2d008759fd90e",
-            "261103": "c3a58ca097d12ab2e6c88e2524f33c1ce3ec528404fd44fc150a175dc31e5fb4",
-        }
-        r5_packs = {
-            "260902": "e8542002f14b34ac4ca41ab0c9795cc6425db14a7e0ac2476df57400bb19ed6e",
-            "261103": "6336980d1d6cc0c737eed490ea11532dafe7ce8d88a0002c5028922b01db0453",
-        }
-        # During development the published pin set stays intact. Only that
-        # precise set may still use the previous version. Candidate packs must
-        # match the current source version and preserve the previous locks.
-        published = hashlib.sha256((ROOT / "packaging/binary-pins.json").read_bytes()).hexdigest() == (
-            "39269acd1cfad1bd66d495e3df059c7717247ecfb3cc32c416f107908d5d5e1d"
-        )
-        r7_packs = {
-            "260902": "24e40aa972c75a6d439daab4ede746d09d7e3eb5e7286b62fab814c7bca47e2b",
-            "261103": "f6d27f9c3512f434332ca9457e69edbf461b8a08e468ddc4ba23b3602f42533e",
-        }
-        expected_version = "1.0.2.7" if published else fmt.PACKAGE_VERSION
         for folder in (PROFILE_DIR, PROFILE_DIR.parent / "261103"):
             path = folder / "porter-pins.json"
             self.assertEqual(approved[path.relative_to(ROOT).as_posix()],
                              hashlib.sha256(path.read_bytes()).hexdigest())
-            pack = _load_json(path)
-            locks = pack["locked_package_versions"]
-            self.assertEqual(locks["0.9.9.3"], r3_packs[folder.name])
-            self.assertEqual(locks["0.9.9.3.1"], r3_climate_packs[folder.name])
-            self.assertEqual(locks["1.0.2.7"], r7_packs[folder.name])
-            self.assertEqual(pack["package_version"], expected_version)
-            self.assertEqual(locks[expected_version], pack["pack_sha256"])
-            self.assertEqual(locks["0.9.9.5"], r5_packs[folder.name])
-            self.assertNotEqual(locks[expected_version], locks["0.9.9.5"])
-            self.assertEqual(locks["0.9.9.4"], r4_packs[folder.name])
-            self.assertEqual(locks["0.9.9.4.1"], video_packs[folder.name])
-            self.assertNotIn(locks["0.9.9.5"], (locks["0.9.9.3"], locks["0.9.9.3.1"],
-                                             locks["0.9.9.4"], locks["0.9.9.4.1"]))
-        pins = _load_json(PROFILE_DIR / "porter-pins.json")
-        self.assertEqual(pins["locked_package_versions"]["0.9.7.2"], "98955799dc8128902c71923beb987a23f75c7b83e4967dc13f793d1e09ee9496")
-        self.assertEqual(pins["locked_package_versions"]["0.9.6.4"],
-                         "b330ffb881407236a5d53518d88b263a6bf012cdb3b84e032ac2dc2e738eb41c")
-        self.assertEqual(pins["locked_package_versions"][pins["package_version"]], pins["pack_sha256"])
-        test_pins = _load_json(PROFILE_DIR.parent / "261103/porter-pins.json")
-        self.assertEqual(test_pins["package_version"], pins["package_version"])
-        self.assertEqual(test_pins["package_version"],
-                         _load_json(PROFILE_DIR.parent / "261103/profile.json")["package_version"])
-        self.assertEqual(test_pins["locked_package_versions"][test_pins["package_version"]], test_pins["pack_sha256"])
-        self.assertEqual(pins["locked_package_versions"]["0.9.6.0"],
-                         "79400ca0f8ffb5e5deaa9c695c2281b031a691264dfc9d994c68ef91c3b0f608")
-        self.assertEqual(pins["locked_package_versions"]["0.9.6.1"],
-                         "17f5cd8b82ea8c6fb7f6d37bdd79462598e3fb6e14e6a06dd617339a15dd6b9b")
+            self.assertEqual(set(_load_json(path)), {"schema", "profile_id", "backend_sources_sha256",
+                                                     "porter_sources_sha256", "pack_sha256", "reference_dex", "files"})
         self.assertEqual(fmt.MULTI_VEHICLE_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr")
         self.assertEqual(len(fmt.MULTI_VEHICLE_SELECTORS), 32)
         self.assertTrue({"CEEV.KOR.0000.V040.001.261103", "CEEV.KOR.S5W_M.V040.001.261103",
                          "ECOHMCSE.KOR.0000.V040.001.261103", "ECOHMCSE.KOR.S5W_M.V040.001.261103"}
                         <= set(fmt.MULTI_VEHICLE_SELECTORS))
         self.assertEqual(fmt.UNIVERSAL_MODELS, "neev_kr,ax1_kr,nx4_kr,ceev_kr,cvev_kr,*_kr")
-        self.assertEqual(len(fmt.UNIVERSAL_SELECTORS), 16)
+        self.assertEqual(len(fmt.NATIVE_SELECTORS), 15)
         self.assertTrue((ROOT / "toolchain" / "chain" / "dalvik_verify.py").is_file())
         porter_java = sorted((ROOT / "toolchain" / "chain" / "porter" / "src" / "porter").glob("*.java"))
         self.assertEqual(len(porter_java), 13)

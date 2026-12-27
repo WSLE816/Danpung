@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import static kr.danpung.DanpungCpLaneSet.*;
 import java.io.ByteArrayOutputStream;
 import java.security.MessageDigest;
 import java.util.Arrays;
@@ -11,6 +12,131 @@ import kr.danpung.dnative.DLanesBridge;
 
 /** Replay the complete message parser, including unchanged rows and public rejection reasons. */
 public final class HostCpBlobTest {
+    // The pre-port TLV decoder is a host-only oracle, independent of JNI.
+    private static final class Original {
+        private static final int I_RECV = 0, I_WHY = 1, I_UNK = 2, I_UID = 3, I_ULEN = 4, I_WID = 5, I_LANES = 6, I_ITEMS = 7, I_SIZE = 8;
+        private static int u16(byte[] b, int at) {
+            return ((b[at] & 255) << 8) | (b[at + 1] & 255);
+        }
+
+        /** Big-endian value of width 1, 2 or 4; signed sign-extends by the width. */
+        static int value(byte[] b, int at, int width, boolean signed) {
+            if (width == 1) return signed ? b[at] : b[at] & 255;
+            if (width == 2) return signed ? (short) u16(b, at) : u16(b, at);
+            return ((b[at] & 255) << 24) | ((b[at + 1] & 255) << 16) | ((b[at + 2] & 255) << 8) | (b[at + 3] & 255);
+        }
+
+        private static void unknown(int[] info, int itemId, int length) {
+            if (info[I_UNK]++ == 0) {
+                info[I_UID] = itemId < 0 || itemId > 65535 ? 65535 : itemId;
+                info[I_ULEN] = length;
+            }
+        }
+
+        private static int[] head(int[] values, int n) {
+            if (n == 0) return null;
+            int[] out = new int[n];
+            System.arraycopy(values, 0, out, 0, n);
+            return out;
+        }
+
+        /**
+         * One lane blob: inner big-endian TLVs (u16 length including the 4-byte header, u16 id). Ids 0 position
+         * (at most once, value unused), 1 status (unsigned, once), 2 angle and 3 highlight angle (signed by width,
+         * each at most three). Widths 1, 2, 4; unknown ids are counted, not read. Returns a WHY code or 0 and writes
+         * the four cpLane words at data[4 * lane].
+         */
+        static int lane(byte[] blob, int[] data, int lane, int[] info) {
+            int p = 0, status = -1, positions = 0, position = -1, na = 0, nh = 0;
+            int[] angles = new int[MAX_ANGLES], highlights = new int[MAX_ANGLES];
+            while (p < blob.length) {
+                if (blob.length - p < 4) return WHY_TRAILING;
+                int length = u16(blob, p), inner = u16(blob, p + 2);
+                if (length < 4) return WHY_SHORT;
+                if (length > blob.length - p) return WHY_OVERRUN;
+                int at = p + 4, width = length - 4;
+                p += length;
+                if (inner > 3) { unknown(info, inner, length); continue; }
+                if (width != 1 && width != 2 && width != 4) return WHY_WIDTH;
+                info[I_WID] |= width;
+                switch (inner) {
+                    case 0:
+                        if (++positions > 1) return WHY_POSITION;
+                        position = value(blob, at, width, false); // stage 11 only, never a decision
+                        break;
+                    case 1:
+                        if (status != -1) return WHY_DUPLICATE;
+                        status = value(blob, at, width, false);
+                        if (status < 0) status = Integer.MAX_VALUE;
+                        break;
+                    case 2:
+                        if (na == MAX_ANGLES) return WHY_ANGLES;
+                        angles[na++] = value(blob, at, width, true);
+                        break;
+                    default:
+                        if (nh == MAX_ANGLES) return WHY_ANGLES;
+                        highlights[nh++] = value(blob, at, width, true);
+                        break;
+                }
+            }
+            int[] row = na + nh == 0 ? null : kr.danpung.dnative.LaneReference.cpLane(new int[] {1, 0, 0, 0}, head(angles, na), head(highlights, nh), status);
+            boolean valid = row != null && row.length >= 4 && (row[0] & DanpungLane.CP_INFO) != 0 && (row[0] & DanpungLane.CP_INVALID) == 0;
+
+            DanpungCpInput.laneRaw(lane, status, position, angles, 0, na, highlights, 0, nh, valid);
+            if (na + nh == 0) return WHY_NOARROW;
+            if (!valid) return WHY_INVALID;
+            System.arraycopy(row, 0, data, 4 * lane, 4);
+            DanpungCpInput.lane(lane, status, na, nh);
+            return 0;
+        }
+
+        static int parse(Object group, int[] data, int[] info) {
+            info[I_RECV] = RECV_NONE;
+            try {
+                int n = DanpungCpRoute.number(group, "getItemCnt");
+                info[I_ITEMS] = n;
+                if (n < 0) return WHY_READ;
+                if (n > MAX_ITEMS) return WHY_ITEMS;
+                boolean indexed = false;
+                int lanes = 0;
+                for (int i = 0; i < n; i++) {
+                    Object entry = DanpungCpRoute.item(group, i);
+                    if (entry == null) return WHY_READ;
+                    int top = DanpungCpRoute.number(entry, "getItemId");
+                    if (top == 0 || top == 3) continue;
+                    if (top != 1 && top != 2) { unknown(info, top, -1); continue; }
+                    boolean blobType = DanpungCpRoute.number(entry, "getItemParamType") == TYPE_BYTES;
+                    byte[] blob = blobType ? (byte[]) DanpungCpRoute.call(entry, "getItemByteArray") : null;
+                    if (blob != null && blob.length > MAX_BLOB) return WHY_BLOB;
+                    if (top == 1) {
+                        if (indexed) return WHY_DUPLICATE;
+                        indexed = true;
+                        int w = blob == null ? 0 : blob.length;
+                        int v = w == 1 || w == 2 || w == 4 ? value(blob, 0, w, false) : -1;
+                        info[I_RECV] = v >= 0 && v <= 65535 ? v : RECV_BAD;
+                        continue;
+                    }
+                    if (!blobType) return WHY_TYPE;
+                    if (blob == null) return WHY_READ;
+                    if (lanes == MAX_LANES) return WHY_LANES;
+                    int why = lane(blob, data, lanes, info);
+                    if (why != 0) return why;
+                    lanes++;
+                }
+                info[I_LANES] = lanes;
+                return 0;
+            } catch (Throwable t) {
+                return WHY_READ;
+            }
+        }
+
+    }
+
+    private static boolean compareOriginal;
+    private static int decode(Group group, int[] data, int[] info) {
+        return compareOriginal ? Original.parse(group, data, info) : DanpungCpLaneSet.parse(group, data, info);
+    }
+
     private static final String EXPECTED = "58353 3a16f67388fc28d5caa4e43867d2ed68eeb76c6dbf1d3a54dcfd4562bbfe3d92";
     private final MessageDigest hash = MessageDigest.getInstance("SHA-256");
     private int count;
@@ -50,7 +176,7 @@ public final class HostCpBlobTest {
         int[] data = new int[32], info = new int[8];
         Arrays.fill(data, 0x234521);
         info[3] = info[4] = -1;
-        int why = DanpungCpLaneSet.parse(new Group(entries), data, info);
+        int why = decode(new Group(entries), data, info);
         mix(why);
         for (int x : data) mix(x);
         for (int x : info) mix(x);
@@ -127,7 +253,7 @@ public final class HostCpBlobTest {
         DanpungLog.reset();
         android.util.Log.LINES.clear();
         try {
-            int why = DanpungCpLaneSet.parse(new Group(new Item[]{
+            int why = decode(new Group(new Item[]{
                 lane(record(2, 2, -45, 90, 5)), lane(record(4, 0, 1024, -90, 6))
             }), new int[32], new int[8]);
             if (why != DanpungCpLaneSet.WHY_INVALID) throw new AssertionError("invalid second row");
@@ -173,10 +299,17 @@ public final class HostCpBlobTest {
         HostLaneLibrary library = new HostLaneLibrary(args[0]);
         library.enable(false);
         if (DLanesBridge.cpLaneBuffer() != null) throw new AssertionError("fuse");
+        int[] data = new int[32];
+        Arrays.fill(data, 99);
+        int rejected = DanpungCpLaneSet.parse(new Group(new Item[]{
+                new Item(2, 11, new byte[]{0,5,0,2,0})}), data, new int[8]);
+        if (rejected != WHY_READ || data[0] != 99) throw new AssertionError("no row without DLanes");
+        compareOriginal = true;
         String expected = diagnostic();
         String old = new HostCpBlobTest().replay();
         if (!EXPECTED.equals(old)) throw new AssertionError("Java " + old);
         library.expect(false);
+        compareOriginal = false;
         library.enable(true);
         nativeContract();
         if (!expected.equals(diagnostic())) throw new AssertionError("diagnostic fields");

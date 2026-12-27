@@ -5,7 +5,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import platform
 import re
 import shutil
 import struct
@@ -14,13 +13,13 @@ import sys
 import tempfile
 import tomllib
 import unittest
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from tools import test_kit  # noqa: E402
 from tools.d_native import contract
 
 
@@ -127,16 +126,90 @@ class NativeContract(unittest.TestCase):
                 contract.render()
 
     def test_climate_hello_build_hash(self):
-        # The development app and the generated DCore sources advance together. The signed release
-        # receipt stays bound to the published APK until a new release is prepared.
-        manifest = ET.parse(ROOT / "toolchain/manager/app/AndroidManifest.xml").getroot()
-        self.assertEqual(manifest.get("{http://schemas.android.com/apk/res/android}versionName"),
-                         contract.BUILD_VERSION)
-        digest = hashlib.sha256(contract.BUILD_VERSION.encode("ascii") + contract.SCHEMA.read_bytes())
-        literal = "0x" + digest.hexdigest()[:16]
-        client = ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/DCoreClimateClient.java"
-        self.assertIn(f"BUILD_HASH = {literal}L;", client.read_text(encoding="utf-8"))
+        literal = "0x" + contract.climate_hash()
+        self.assertIn(f"BUILD_HASH = {literal}L;", contract.CLIENT.read_text(encoding="utf-8"))
         self.assertIn(f"BUILD_HASH: u64 = {literal};", contract.CONTRACT_RUST.read_text(encoding="utf-8"))
+
+    def test_climate_hash_follows_the_server_sources_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for source in contract.CLIMATE_SOURCES:
+                copy_of = shutil.copytree if (ROOT / source).is_dir() else shutil.copy2
+                (root / source).parent.mkdir(parents=True, exist_ok=True)
+                copy_of(ROOT / source, root / source)
+            now = contract.climate_hash()
+            self.assertEqual(contract.climate_hash(root), now)
+            self.assertRegex(now, "^[0-9a-f]{16}$")
+            # 앱 쪽 소스, 제품 버전과 실행 중 생긴 캐시는 값에 들어가지 않는다.
+            for rel in ("src/kr-cpclimate/java/kr/danpung/cpc/DCoreClimateClient.java", "packaging/release.json",
+                        "src/d-native/crates/d-aa/src/lib.rs", "src/dp-climate-binder/__pycache__/build.cpython-313.pyc"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(b"changed")
+                self.assertEqual(contract.climate_hash(root), now, rel)
+            server = ("src/d-native/schema/danpung_contract.toml", "src/d-native/crates/d-climate-wire/src/lib.rs",
+                      "src/d-native/crates/d-core/src/climate/server.rs",
+                      "src/dp-climate-binder/kr/danpung/dclimate/DClimateOem.java")
+            for rel in server:
+                path = root / rel
+                data = path.read_bytes()
+                path.write_bytes(data + b"\n")
+                self.assertNotEqual(contract.climate_hash(root), now, rel)
+                path.write_bytes(data)
+            (root / server[1]).rename(root / server[1].replace("lib.rs", "moved.rs"))
+            self.assertNotEqual(contract.climate_hash(root), now)
+            shutil.rmtree(root / contract.CLIMATE_SOURCES[-1])
+            with self.assertRaisesRegex(ValueError, "dp-climate-binder"):
+                contract.climate_hash(root)
+
+    def test_a_release_bump_changes_no_source_digest(self):
+        """버전만 올린 커밋은 규칙, D-native와 변환기를 다시 만들 이유가 없다. 백엔드와 D-native의 소스 지문이 그대로여야 한다."""
+        probe = """if True:
+            import importlib.util, json, sys
+            from pathlib import Path
+            root = Path(sys.argv[1])
+            sys.path[:0] = [str(root / "tools"), str(root / "toolchain/chain"), str(root / "tools/d_native")]
+            import contract, cp_history_check, package_format
+            spec = importlib.util.spec_from_file_location("build_d_native", root / "tools/build-d-native.py")
+            build = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(build)
+            print(json.dumps([package_format.PACKAGE_VERSION, cp_history_check.backend_digest(root), build.d_native_source_digest(root),
+                              cp_history_check.source_digest(root), [text for _, text in sorted(contract.render().items())]]))
+        """
+        names = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "src", "third_party", "tools", "toolchain", "packaging"],
+                               capture_output=True, check=True).stdout.decode("utf-8").split("\0")[:-1]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo"
+            for name in names:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, root / name)
+
+            def digests(version):
+                (root / "packaging/release.json").write_text(json.dumps({"version": version}), encoding="utf-8")
+                done = subprocess.run([sys.executable, "-B", "-c", probe, str(root)], capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                package, backend, native, sources, generated = json.loads(done.stdout)
+                self.assertEqual(package, version.replace("-r", "."))
+                return (backend, native, generated), sources
+            now, sources = digests("1.0.4-r1")
+            bumped, other = digests("9.9.9-r9")
+            self.assertEqual(bumped, now)
+            self.assertNotEqual(other, sources)  # 엄격 회귀의 영수증은 버전마다 다르다.
+            (root / "src/d-native/crates/d-common/src/lib.rs").write_text("// changed", encoding="utf-8")
+            self.assertNotEqual(digests("9.9.9-r9")[0], now)
+
+    def test_generator_writes_and_checks_the_java_value(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            client = Path(temporary) / "DCoreClimateClient.java"
+            current = contract.CLIENT.read_text(encoding="utf-8")
+            digest = contract.climate_hash()
+            client.write_bytes(current.replace(digest, "0123456789abcdef").encode("utf-8"))
+            with patch.object(contract, "CLIENT", client):
+                with self.assertRaisesRegex(ValueError, "DCoreClimateClient.java"):
+                    contract.generate(check=True)
+                self.assertEqual(contract.render()[client], current)
+                client.write_bytes(current.replace(" BUILD_HASH = 0x", " OTHER = 0x").encode("utf-8"))
+                with self.assertRaisesRegex(ValueError, "BUILD_HASH"):
+                    contract.render()
 
     def test_dcb1_methods_match_java_oem_bindings(self):
         # 차량의 독립 Binder가 결속하는 DClimateProtocol.METHODS와
@@ -311,18 +384,6 @@ def find_cargo(home=None, path=None):
     return None
 
 
-def find_zig(home=None, path=None):
-    found = shutil.which("zig", path=path)
-    if found:
-        return Path(found)
-    base = Path.home() if home is None else Path(home)
-    suffix = ".exe" if os.name == "nt" else ""
-    for candidate in sorted((base / ".cache" / "danpung" / "zig").glob(f"*/zig{suffix}"), reverse=True):
-        if candidate.is_file():
-            return candidate
-    return None
-
-
 def hid_axes(data, offset):
     """HID 짧은 항목을 첫 최상위 컬렉션 끝까지 읽어 Generic Desktop X/Y의 (논리 최소, 최대, 비트)를 돌려준다."""
     axes, state, usages, depth, pos = {}, {}, [], 0, offset
@@ -472,7 +533,7 @@ class CasperDisplayContract(unittest.TestCase):
         lib = (contract.NATIVE / "crates/d-common/src/lib.rs").read_text(encoding="utf-8")
         self.assertIn("pub mod contract_generated;", lib.splitlines())
         rendered = contract.render()
-        self.assertEqual(set(rendered), {contract.HEADER, contract.RUST, contract.CONTRACT_RUST})
+        self.assertEqual(set(rendered), {contract.HEADER, contract.RUST, contract.CONTRACT_RUST, contract.CLIENT})
         text = rendered[contract.CONTRACT_RUST]
         for module in ("settings", "settings_txn", "dcc4", "climate_wire", "carplay", "d_modules"):
             self.assertRegex(text, rf"(?m)^pub mod {module} \{{$")
@@ -481,35 +542,16 @@ class CasperDisplayContract(unittest.TestCase):
 
     def test_generated_rust_module_compiles_and_passes(self):
         """생성 상수 모듈을 실제 d-common 크레이트로 컴파일하고 tests/contract.rs를 돌린다."""
-        cargo = find_cargo()
-        if cargo is None:
+        if test_kit.using():
+            proc = subprocess.run([test_kit.program("bin/contract")], capture_output=True, text=True, timeout=900)
+        elif (cargo := find_cargo()) is None:
             self.skipTest("호스트 cargo가 없어 d-common 계약 시험을 건너뜁니다")
-        env = dict(os.environ, CARGO_TARGET_DIR=str(Path(tempfile.gettempdir()) / "dp-d-common-contract-target"))
-        path_entries = [str(cargo.parent)]
-        if env.get("PATH"):
-            path_entries.append(env["PATH"])
-        suffix = ".exe" if os.name == "nt" else ""
-        rustc = cargo.parent / ("rustc" + suffix)
-        if rustc.is_file():
-            env["RUSTC"] = str(rustc)
-        with tempfile.TemporaryDirectory(prefix="dp-d-common-cc-") as cc_tmp:
-            joined_path = os.pathsep.join(path_entries)
-            if sys.platform == "linux" and shutil.which("cc", path=joined_path) is None:
-                zig = find_zig(path=joined_path)
-                if zig is not None:
-                    cc_dir = Path(cc_tmp)
-                    wrapper = cc_dir / "cc"
-                    wrapper.write_text('#!/bin/sh\nexec "$DANPUNG_HOST_ZIG" cc -target "$DANPUNG_HOST_TARGET" "$@"\n',
-                                       encoding="ascii", newline="\n")
-                    wrapper.chmod(0o755)
-                    env["DANPUNG_HOST_ZIG"] = str(zig)
-                    env["DANPUNG_HOST_TARGET"] = f"{platform.machine()}-linux-gnu.2.31"
-                    env.setdefault("ZIG_LOCAL_CACHE_DIR", str(cc_dir / "zig-local"))
-                    global_cache = Path.home() / ".cache/danpung/zig/global"
-                    env.setdefault("ZIG_GLOBAL_CACHE_DIR",
-                                   str(global_cache if global_cache.is_dir() else cc_dir / "zig-global"))
-                    path_entries.insert(0, str(cc_dir))
-            env["PATH"] = os.pathsep.join(path_entries)
+        else:
+            env = dict(os.environ, CARGO_TARGET_DIR=str(Path(tempfile.gettempdir()) / "dp-d-common-contract-target"),
+                       PATH=os.pathsep.join(filter(None, (str(cargo.parent), os.environ.get("PATH")))))
+            rustc = cargo.with_name("rustc.exe" if os.name == "nt" else "rustc")
+            if rustc.is_file():
+                env["RUSTC"] = str(rustc)
             proc = subprocess.run([str(cargo), "test", "--offline", "--locked", "-p", "d-common", "--test", "contract",
                                    "--manifest-path", str(contract.NATIVE / "Cargo.toml")],
                                   capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
@@ -602,17 +644,11 @@ class DCoreBuildLabel(unittest.TestCase):
         finally:
             sys.path.remove(str(ROOT / "toolchain/chain"))
         self.assertEqual(d_build.PRODUCT_NAMES, ("libDLanes.so", "libDCarPlay.so", "libDAA.so", "libDWireless.so", "bin/DCore"))
-        self.assertEqual(d_build.DEFAULT_WAVE, "103r4")
-        self.assertEqual(d_build.BUILD_VERSION, "1.0.3-r4")
-        self.assertEqual(d_build.BUILD_VERSION, contract.BUILD_VERSION)
-        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_103r4")
-        # 정식 검증 명령의 릴리스 식별자(--wave danpung-1.0.3-r4)는 같은 DCore 배지로 접힌다.
-        self.assertEqual(d_build.wave_label("danpung-1.0.3-r4"), "103r4")
-        self.assertEqual(d_build.dcore_metadata("danpung-1.0.3-r4"), d_build.dcore_metadata())
-        self.assertEqual(d_build.wave_label("103r4"), "103r4")
-        self.assertEqual(d_build.wave_label("danpung-0.9.9-r5"), "099r5")
+        self.assertEqual(d_build.dcore_metadata(), "-Cmetadata=danpung_dcore_" + d_build.DEFAULT_WAVE)
+        # 심볼 라벨은 제품 버전이 아니다. 이 값이 바뀌면 코드가 같아도 배포 바이트가 달라진다.
+        self.assertEqual(d_build.DEFAULT_WAVE, "104r0")
         with self.assertRaises(ValueError):
-            d_build.dcore_metadata("danpung-0.9.7")
+            d_build.dcore_metadata("danpung-1.0.4-r0")
         self.assertEqual(d_build.dcore_metadata("w1a"), "-Cmetadata=danpung_dcore_w1a")
         for label in ("", "W1", "w1 a", "w1-a", "_w1", "w" * 33, "w1\n", None):
             with self.subTest(label=label), self.assertRaises(ValueError):

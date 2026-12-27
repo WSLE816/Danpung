@@ -49,6 +49,30 @@ impl Cause {
             Self::NotResponding(component) => ("projection_not_responding", component, "anr"),
         }
     }
+
+    /// Whether a stored summary line with this name reports an error. Every
+    /// cause except a lost link does. The details play no part in the name.
+    pub(crate) fn names_error(label: &str) -> bool {
+        const ERRORS: [Cause; 16] = [
+            Cause::AaVideo(""),
+            Cause::AaCodec,
+            Cause::AaGuard,
+            Cause::AaController,
+            Cause::ClimateBridge,
+            Cause::AaListen,
+            Cause::CpVideo,
+            Cause::CpTimeout,
+            Cause::CpFailed,
+            Cause::CpTransport,
+            Cause::CpAudio,
+            Cause::PcmXrun(crate::supervisor::Xrun::Unknown),
+            Cause::NativeLoad("", ""),
+            Cause::JavaCrash(""),
+            Cause::NativeCrash("", ""),
+            Cause::NotResponding(""),
+        ];
+        ERRORS.iter().any(|cause| cause.labels().0 == label)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -59,8 +83,8 @@ struct Burst {
 }
 
 impl Burst {
-    // Independent sliding windows per milestone. Decoder, config, surface and
-    // play in one normal startup are four different observations, not a loop.
+    // Independent sliding windows per milestone. Decoder, config and play in
+    // one normal startup are three different observations, not a loop.
     fn repeated(&mut self, pid: i32, ms: u32) -> bool {
         if self.pid != pid || ms.wrapping_sub(self.times[2]) > 10_000 {
             self.pid = pid;
@@ -79,9 +103,9 @@ impl Burst {
 #[derive(Default)]
 pub(super) struct Detector {
     shutdown: super::AaShutdown,
+    cp_off: super::power::Off,
     play: Burst,
     decoder: Burst,
-    surface: Burst,
     config: Burst,
     cp_start: Burst,
     cp_stall: Burst,
@@ -137,7 +161,7 @@ impl Detector {
                     b"play" => (&mut self.play, "play"),
                     b"decoder" => (&mut self.decoder, "decoder"),
                     b"config" => (&mut self.config, "config"),
-                    b"surface" => (&mut self.surface, "surface"),
+                    // A resize also reports a surface. Only the summary counts it.
                     _ => return None,
                 };
                 series.repeated(pid, ms).then_some(Cause::AaVideo(kind))
@@ -168,17 +192,27 @@ impl Detector {
             }
             b"CarPlayService" => match msg {
                 b"[ CarPlayService ] onScreenStarted()" => {
+                    self.cp_off.resume();
                     self.cp_start.repeated(pid, ms).then_some(Cause::CpVideo)
                 }
                 b"[ CarPlayService ] onScreenTimeout()" => Some(Cause::CpTimeout),
                 s if s.starts_with(b"[ CarPlayService ] onSessionFailed()") => {
                     Some(Cause::CpFailed)
                 }
+                s if s.starts_with(b"[ CarPlayService ] onSessionStarted()") => {
+                    self.cp_off.resume();
+                    None
+                }
                 _ => None,
             },
             b"CarPlay_" | b"TccCarPlay" => {
                 if tag == b"TccCarPlay" && super::summary::cp_retry(msg) {
                     return self.cp_audio.repeated(pid, ms).then_some(Cause::CpAudio);
+                }
+                // The process that owns the link reports the car's power status itself.
+                if let Some(row) = msg.strip_prefix(b"[ DipoService ] onPowerStatusChanged() accStatus: ") {
+                    self.cp_off.report(pid, row, ms);
+                    return None;
                 }
                 // A transient timeout may be recovered by the CP screen guard.
                 if contains_ascii(msg, b"screen stream timeout - ") {
@@ -194,6 +228,18 @@ impl Detector {
             }
             _ => None,
         }
+    }
+
+    /// The CarPlay link ended because the car was switched off. Both stock apps reported it and
+    /// neither has taken it back. A row tells of silence that began 30 s earlier for the beacon
+    /// timer and up to 60 s earlier for the others, so silence from before the power-off stays an error.
+    pub fn after_power_off(&self, cause: Cause, pid: i32, msg: &[u8], ms: u32) -> bool {
+        let limit = match cause {
+            Cause::CpTransport if contains_ascii(msg, b"timeout") => 30_000,
+            Cause::CpTimeout | Cause::CpFailed | Cause::CpTransport => 60_000,
+            _ => return false,
+        };
+        self.shutdown.off() && self.cp_off.longer(pid, ms, limit)
     }
 }
 
@@ -240,6 +286,41 @@ mod tests {
                     d.observe(tag, 4, 113, row, 3_600_000 + delta),
                     (i >= 3).then_some(issue)
                 );
+            }
+        }
+    }
+
+    // One decoder start followed by repeated split view transitions.
+    // Each fold resizes the same surface twice.
+    #[test]
+    fn folding_the_split_view_is_not_a_video_restart() {
+        const SURFACE: &[u8] = b"[VideoSink]setSurface()";
+        const CONFIG: &[u8] = b"[VideoSink]handleCodecConfig()";
+        const DECODER: &[u8] =
+            b"[GalMediaCodec] GalMediaCodec() - start name:video/avc,type=1,encoder=0";
+        let mut d = Detector::default();
+        let start = [(13_690, SURFACE), (13_690, DECODER), (13_700, PLAY),
+            (13_780, SURFACE), (13_820, SURFACE), (13_910, CONFIG)];
+        let folds = [
+            27_930, 27_970, 31_120, 31_150, 32_970, 33_000, 34_730, 34_770, 36_320,
+            36_350, 38_300, 38_330, 40_160, 40_200, 51_840, 51_870, 52_840, 52_870,
+        ].map(|ms| (ms, SURFACE));
+        for (ms, msg) in start.into_iter().chain(folds) {
+            assert_eq!(d.observe(b"GalReceiver", 4, 843, msg, ms), None, "{ms}");
+        }
+        // A real restart loop repeats these stages, with or without a resize.
+        for (msg, kind) in [(DECODER, "decoder"), (CONFIG, "config"), (PLAY, "play")] {
+            for resize in [false, true] {
+                let mut d = Detector::default();
+                for (i, ms) in [0, 1183, 2116, 4731].into_iter().enumerate() {
+                    if resize {
+                        assert_eq!(d.observe(b"GalReceiver", 4, 843, SURFACE, ms), None);
+                    }
+                    assert_eq!(
+                        d.observe(b"GalReceiver", 4, 843, msg, ms),
+                        (i == 3).then_some(Cause::AaVideo(kind))
+                    );
+                }
             }
         }
     }

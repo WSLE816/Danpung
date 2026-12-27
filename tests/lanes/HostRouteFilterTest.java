@@ -18,8 +18,8 @@ public final class HostRouteFilterTest {
         checks++;
     }
 
-    public static final class Manager {
-        public final HostCpStandardTest.FakeCluster mClusterService = new HostCpStandardTest.FakeCluster();
+    public static class Manager {
+        public HostCpStandardTest.FakeCluster mClusterService = new HostCpStandardTest.FakeCluster();
         int event, side, meters = -1, sent;
         int blanks, visible, hud;
         private void releaseGuidance() {
@@ -29,6 +29,10 @@ public final class HostRouteFilterTest {
             DanpungNavBridge.released(this);
         }
         boolean fail;
+        /** The HUD list hook of the patched GPM: right after the main, only for a changed arrow. */
+        boolean lists;
+        /** The name of the field that our GPM rules add. The bridge finds it by reflection. */
+        private int mHudType = -1;
         public void onNextTurn(String road, int hand, int kind, int angle, int number) {
             if (!DanpungNavBridge.in(this, road, hand, kind, angle, number)
                     || !DanpungTurn.in(this, road, hand, kind, angle, number)) return;
@@ -46,6 +50,12 @@ public final class HostRouteFilterTest {
                 visible = override > 0 ? override : value;
                 DanpungTurn.standard(67, 90, visible, 0);
                 DanpungNavBridge.mainSent(this);
+                if (lists && mHudType != 100 * event + side) {
+                    byte[] list = {(byte) 242, 1, 67, 0, 0};
+                    mClusterService.updateTPTurnListNew(list);
+                    DanpungResend.f2Aa(list);
+                    mHudType = 100 * event + side;
+                }
                 int[] h = DanpungNavBridge.hudDistance(this, value, 0);
                 hud = h == null ? value : h[0] == 0 ? h[2] : h[2] * 1000 + h[1] * 100;
                 meters = value;
@@ -63,11 +73,30 @@ public final class HostRouteFilterTest {
             input(state(step(type, "step" + type)), false, hand, kind, -1);
         }
         void pos(int m) { input(position(m, 3000), true, 0, 0, m); }
+        /** With this time to go instead of the usual one, or -1. */
+        void timed(int m, int seconds) {
+            if (seconds < 0) { pos(m); return; }
+            byte[] metres = new Wire().integer(1, m).text(2, Integer.toString(m)).integer(3, 1).bytes();
+            input(new Wire().message(1, new Wire().message(1, metres).integer(2, seconds).bytes()).bytes(), true, 0, 0, m);
+        }
+        /** The form of an alert near a turn: a NAME_CHANGE without a road list. */
+        void alert(String text) {
+            byte[] step = new Wire().message(1, new Wire().integer(1, 2).bytes())
+                    .message(2, new Wire().text(1, text).bytes()).bytes();
+            input(state(step), false, 3, 2, -1);
+        }
         void assertRight(int m) {
             check(event == 4 && side == 2 && meters == m && DanpungTurn.emittedMeters == m
                     && mClusterService.tbt.isEmpty(), "right " + m + " actual " + event + "/" + side + "/" + meters);
         }
     }
+
+    /** A GPM whose class has no field for the last HUD arrow. */
+    public static final class NoCache extends Manager {
+        public HostCpStandardTest.FakeCluster mClusterService = super.mClusterService;
+    }
+
+    static boolean noCache;
 
     static Manager manager(String policy) {
         resetLive();
@@ -78,16 +107,25 @@ public final class HostRouteFilterTest {
         DanpungGuide.noHandler = false;
         SystemClock.T = START;
         DanpungStandard.sample(60, START);
-        return new Manager();
+        return noCache ? new NoCache() : new Manager();
     }
 
-    static void time(long at) {
+    static void time(long at) { time(at, 60); }
+
+    static void time(long at, int kmh) {
         SystemClock.T = START + at;
-        DanpungStandard.sample(60, SystemClock.T);
+        DanpungStandard.sample(kmh, SystemClock.T);
     }
 
-    static void due(long at) {
-        time(at);
+    static void due(long at) { due(at, 60); }
+
+    static void due(long at, int kmh) {
+        time(at, kmh);
+        route();
+    }
+
+    /** Only the filter's callback, without a fresh speed. */
+    static void route() {
         // The Android stub has no due-time ordering. Run each filter callback
         // once, leaving unrelated heartbeat and retransmission tasks alone.
         for (Runnable r : new java.util.ArrayList<Runnable>(Handler.Q)) {
@@ -158,6 +196,147 @@ public final class HostRouteFilterTest {
         check(DanpungNav.snapshot(m, SystemClock.T) == null, "reroute drops old position identity");
         time(1600); m.turn(7, 1, 4); m.pos(700);
         due(14000); check(m.side == 1 && m.meters == 700 && m.sent == 2, "new route owns distance");
+    }
+
+    /**
+     * GPM draws a moment after the wait ran out, and the next message can come before that. It must not wait again for
+     * 12 s. Once a distance is on screen the next name change waits as before. With the time to go of the turn it is an
+     * alert, whose first position can come later after its state than the last one.
+     */
+    static void lateDrawing(String p) {
+        for (int far : new int[]{200, 1500}) for (int seconds : new int[]{-1, 692}) {
+            Manager m = right(p, 682);
+            time(1000); m.turn(2, 3, 2);
+            time(1030); m.timed(far, seconds);
+            m.assertRight(682);
+            m.fail = true;
+            due(13000);
+            check(m.meters == 682 && m.sent == 1, "the drawing is late");
+            m.fail = false;
+            time(13005); m.turn(2, 3, 2);
+            check(m.sent == 1, "a state alone");
+            time(13015); m.timed(far, seconds);
+            check(m.event == 2 && m.meters == far, "no second wait for " + far + " m");
+            time(14000); m.turn(8, 2, 4);
+            time(14010); m.pos(670);
+            m.assertRight(670);
+            time(15000); m.turn(2, 3, 2);
+            time(15010); m.timed(far, seconds);
+            due(26900);
+            m.assertRight(670);
+            due(27000);
+            check(m.event == 2 && m.meters == far, "the next wait ends after 12 s");
+        }
+    }
+
+    /** The native comparison takes ten minutes at most. A turn that is still on screen after that is compared all the same. */
+    static void tenMinutes(String p) {
+        for (int stop : new int[]{595, 605, 1800}) {
+            Manager m = right(p, 30000);
+            for (int t = 5; t <= stop; t += 5) {
+                time(1000L * t, 0);
+                DanpungGuide.beat();
+            }
+            time(1000L * stop + 1000, 0); m.turn(2, 3, 2);
+            time(1000L * stop + 1010, 0); m.pos(200);
+            m.assertRight(30000);
+            due(1000L * stop + 13000, 0);
+            check(m.event == 2 && m.meters == 200, "12 s after a stop of " + stop + " s");
+        }
+    }
+
+    /**
+     * A silent phone in a driving car: the turn's own distance comes under the alert's state and stays the turn's, also
+     * when the car stands by then. -1: no speed while the phone is silent. 0: no heartbeat between two stops, so nothing
+     * shows that the car stood. detour: the way got longer by what the car drove. red: seconds at a red light before, in
+     * which the phone repeated the distance.
+     */
+    static void silentDrive(String p) {
+        for (int kmh : new int[]{40, 80, -1, 0}) for (int silent : new int[]{kmh == 0 ? 11 : 10, 25})
+                for (int detour = 0; detour < 2; detour++) for (int red = 0; red < (kmh < 0 ? 61 : 1); red += 60) {
+            Manager m = right(p, 682);
+            // The turn does not stay longer than that.
+            if (DanpungRoutePolicy.current().gapSeconds < red + silent) continue;
+            for (int t = 0; t < red; t += 5) {
+                time(1000L * t, 0); m.timed(682, 3000);
+                DanpungGuide.beat();
+            }
+            time(1000L * red, Math.max(kmh, 0)); m.timed(682, 3000);
+            for (int t = 5; t < silent && kmh != 0; t += 5) {
+                time(1000L * (red + t), kmh);
+                DanpungGuide.beat();
+            }
+            int now = kmh < 0 ? 60 : 0, drove = silent * (kmh < 0 ? 60 : kmh == 0 ? 30 : kmh) * 10 / 36;
+            int left = detour > 0 ? 670 : 682 - drove;
+            long at = 1000L * (red + silent);
+            time(at, now); m.turn(2, 3, 2);
+            time(at + 10, now); m.timed(20, 3000);
+            m.assertRight(682);
+            time(at + 1000, now); m.timed(left, 3000 - silent);
+            m.assertRight(left);
+        }
+    }
+
+    /**
+     * The very first alert after a stop has a time to go that went on. Its distance waits if readings of 0 km/h show that
+     * the car stood. It is drawn 12 s later, when the car has stood longer than the message is old, and still counts as
+     * an alert's, also when a second one has another text and another time. kmh -1: no speed, so nothing shows a stand.
+     */
+    static void firstAlertNewTime(String p) throws Exception {
+        for (int kmh : new int[]{0, -1}) for (int stop : new int[]{40, 600}) for (int texts = 1; texts < 3; texts++) {
+            Manager m = right(p, 682);
+            time(0, 0); m.timed(682, 3000);
+            for (int t = 5; t <= stop; t += 5) {
+                time(1000L * t, kmh);
+                DanpungGuide.beat();
+            }
+            long at = 1000L * stop + 500;
+            int camera = kmh < 0 ? 500 : 341;
+            time(at, 0); m.alert("a");
+            time(at + 10, 0); m.timed(camera, 2999);
+            if (kmh < 0) {
+                check(m.event == 2 && m.meters == camera, "the car can have driven there");
+                continue;
+            }
+            m.assertRight(682);
+            if (texts == 2) {
+                time(at + 1000, 0); m.alert("b");
+                time(at + 1010, 0); m.timed(341, 2997);
+                m.assertRight(682);
+            }
+            for (int t = 1; t < 3; t++) {
+                time(at + 4500 + 5000 * (t - 1), 0);
+                DanpungGuide.beat();
+            }
+            due(at + 11990, 0);
+            m.assertRight(682);
+            due(at + 12000, 0);
+            check(m.event == 2 && m.meters == 341, "12 s after the first one");
+            check(HostSameTurnTest.foreign(m), "still an alert's distance");
+        }
+    }
+
+    /**
+     * In a tunnel the phone repeats the distance while the car drives on. Then its first own one comes after an alert.
+     * roads: the alert's state has a road list. moves: the time to go went on in the tunnel. The way that the car drove
+     * excuses the turn's own distance, but not the alert before it, also when that one has a new time to go.
+     */
+    static void stuckDistance(String p) {
+        for (int roads = 0; roads < 2; roads++) for (int moves = 0; moves < 2; moves++) for (int camera : new int[]{20, 400}) {
+            Manager m = right(p, 682);
+            int left = 3000;
+            for (int t = 0; t <= 20; t += 5) {
+                left = 3000 - moves * t;
+                time(1000L * t); m.timed(682, left);
+                DanpungGuide.beat();
+            }
+            time(21000);
+            if (roads == 1) m.turn(2, 3, 2); else m.alert("a");
+            time(21010); m.timed(camera, camera == 20 ? left : left - 1);
+            m.assertRight(682);
+            time(22000); m.timed(315, 2978);
+            m.assertRight(315);
+        }
     }
 
     static void sequence(String p) {
@@ -269,6 +448,180 @@ public final class HostRouteFilterTest {
         check(DanpungNav.snapshot(m, SystemClock.T) == null, "direction repeats do not refresh the distance");
     }
 
+    /** Close to the turn at low speed, the same state and distance arrive twice. */
+    private static Manager atTurn(String policy, int type, int hand, int event) {
+        Manager m = manager(policy);
+        time(0, 11); m.turn(type, hand, event); m.pos(6);
+        time(833, 12); m.turn(type, hand, event);
+        time(850, 12); m.pos(6);
+        shown(m, hand, event, 6, "approach");
+        return m;
+    }
+
+    private static void shown(Manager m, int hand, int event, int meters, String label) {
+        check(m.side == hand && m.event == event && m.meters == meters && DanpungTurn.emittedMeters == meters
+                && m.mClusterService.tbt.isEmpty(), label + ": expected " + event + "/" + hand + "/" + meters
+                + " actual " + m.event + "/" + m.side + "/" + m.meters + " +" + (SystemClock.T - START));
+    }
+
+    // The wheels covered the last 6 m at +1800, so the phone's next distance usually belongs to the next turn.
+    private static void turnJustPassed(String p) {
+        // Field order and times: 141 m in the old right-turn step, the left turn 1.02 s later, 136 m after that.
+        Manager m = atTurn(p, 8, 2, 4);
+        time(1946, 12); m.pos(141);
+        shown(m, 2, 4, 6, "old arrow never takes the next distance");
+        check(!DanpungNavBridge.allowMain(m), "queued refresh cannot show it either");
+        time(2970, 16); m.turn(7, 1, 4);
+        time(2984, 16); m.pos(136);
+        shown(m, 1, 4, 136, "new step is immediate");
+        due(4000, 16);
+        shown(m, 1, 4, 136, "held distance never returns");
+        time(4010, 16); m.pos(130);
+        shown(m, 1, 4, 130, "next position");
+        // The same order where the next instruction is a roundabout, and where the passed one was.
+        m = atTurn(p, 8, 2, 4);
+        time(1946, 12); m.pos(264);
+        shown(m, 2, 4, 6, "turn before a roundabout");
+        time(2946, 12); m.turn(35, 1, 13);
+        time(2956, 12); m.pos(257);
+        shown(m, 1, 13, 257, "roundabout is immediate");
+        m = atTurn(p, 32, 2, 13);
+        time(1946, 12); m.pos(141);
+        shown(m, 2, 13, 6, "roundabout just left");
+        time(2970, 16); m.turn(8, 2, 4); m.pos(136);
+        shown(m, 2, 4, 136, "turn after a roundabout");
+
+        // A second right turn keeps the step. Its distance waits for one more sample, at most 2 s.
+        for (int gap : new int[]{500, 1000, 1999, 2000, 2500, 7000}) for (int next : new int[]{141, 3700}) {
+            m = atTurn(p, 8, 2, 4);
+            time(1946, 12); m.pos(next);
+            shown(m, 2, 4, 6, "first sample " + gap);
+            if (gap >= 2000) {
+                due(3946, 12);
+                shown(m, 2, 4, next, "deadline before " + gap);
+            }
+            time(1946 + gap, 12); m.pos(next - 4);
+            shown(m, 2, 4, next - 4, "second sample after " + gap);
+            check(m.sent == (gap >= 2000 ? 4 : 3), "one write each " + gap);
+            time(2946 + gap, 12); m.pos(next - 8);
+            shown(m, 2, 4, next - 8, "no further hold " + gap);
+        }
+        // A repeated state between the two samples must not restart the wait.
+        m = atTurn(p, 8, 2, 4);
+        time(1946, 12); m.pos(108);
+        time(2946, 12); m.turn(8, 2, 4);
+        shown(m, 2, 4, 6, "repeated state");
+        time(2966, 12); m.pos(104);
+        shown(m, 2, 4, 104, "same step confirmed");
+        // Two unrelated values share the first deadline. The next sample then passes.
+        m = atTurn(p, 8, 2, 4);
+        time(1946, 12); m.pos(141);
+        time(2946, 12); m.pos(900);
+        shown(m, 2, 4, 6, "different value");
+        time(3946, 12); m.pos(400);
+        shown(m, 2, 4, 400, "bounded by the first deadline");
+
+        // One value, then nothing more. No new direction in 2 s means that it belongs to this step. Kept back, it left
+        // the passed 6 m on both displays for the whole stop, and a moving car without guidance until the next state.
+        for (int stop : new int[]{20000, 116000}) {
+            m = atTurn(p, 8, 2, 4);
+            time(1946, 12); m.pos(141);
+            due(3945, 0);
+            shown(m, 2, 4, 6, "until the deadline");
+            due(3946, 0);
+            shown(m, 2, 4, 141, "shown at the deadline");
+            check(m.visible == 141 && m.hud == 141 && m.sent == 3, "both displays, once");
+            for (int t = 5000; t <= stop; t += 5000) { due(t, 0); DanpungNavBridge.beat(SystemClock.T); }
+            shown(m, 2, 4, 141, "stopped, phone silent for " + stop);
+            check(m.sent == 3, "no repetition");
+            time(stop + 1000, 12); m.pos(138);
+            shown(m, 2, 4, 138, "drives on after " + stop);
+        }
+        m = atTurn(p, 8, 2, 4);
+        time(1946, 12); m.pos(400);
+        for (int t = 2250; t <= 19750; t += 250) {
+            due(t, 40);
+            if (t % 5000 == 0) DanpungNavBridge.beat(SystemClock.T);
+        }
+        time(19946, 40); m.pos(200);
+        shown(m, 2, 4, 200, "moving, phone silent for 18 s");
+        // A direction later than that still replaces the shown distance at once.
+        m = atTurn(p, 8, 2, 4);
+        time(1946, 12); m.pos(141);
+        due(3946, 12);
+        time(4100, 12); m.turn(7, 1, 4); m.pos(134);
+        shown(m, 1, 4, 134, "late new direction");
+        // Two values that contradict each other are no confirmation: time alone shows neither.
+        m = atTurn(p, 8, 2, 4);
+        time(1946, 12); m.pos(141);
+        time(2946, 12); m.pos(900);
+        due(3946, 12);
+        shown(m, 2, 4, 6, "contradicting values");
+        time(4946, 12); m.pos(894);
+        shown(m, 2, 4, 894, "next value after them");
+        // A wait that began before the turn point keeps the ordinary rule, also when the wheels pass it meanwhile.
+        m = atTurn(p, 8, 2, 4);
+        time(1700, 12); m.pos(141);
+        due(3700, 12);
+        shown(m, 2, 4, 6, "ordinary wait ends without a display");
+
+        // After 5 s of silence no second sample may come before the old display expires at 15 s: do not wait for one.
+        for (int late : new int[]{5850, 5851, 14500}) {
+            m = atTurn(p, 8, 2, 4);
+            for (int t = 5000; t < late; t += 5000) { due(t, 12); DanpungNavBridge.beat(SystemClock.T); }
+            time(late, 12); m.pos(141);
+            shown(m, 2, 4, late == 5850 ? 6 : 141, "phone was silent until " + late);
+            if (late == 14500) { due(15900, 12); DanpungNavBridge.beat(SystemClock.T); }
+            time(late + 1900, 12); m.pos(137);
+            shown(m, 2, 4, 137, "no blank after " + late);
+        }
+        // A red light 6 m before the turn: the unchanged distance keeps arriving for 40 s and is still a live phone.
+        m = atTurn(p, 8, 2, 4);
+        for (int t = 1000; t <= 41000; t += 1000) {
+            time(t, 0); m.pos(6);
+            if (t % 5000 == 0) DanpungNavBridge.beat(SystemClock.T);
+        }
+        time(42000, 20); m.fail = true; m.pos(6); m.fail = false; // GPM may drop an equal value without a new write
+        time(43000, 20); m.pos(930);
+        shown(m, 2, 4, 6, "turn after a red light");
+        time(43900, 20); m.turn(7, 1, 4); m.pos(924);
+        shown(m, 1, 4, 924, "left turn after a red light");
+        // A smaller distance after the turn point is still never held.
+        m = right(p, 650);
+        for (int t = 2500; t <= 10000; t += 2500) { time(t, 250); m.pos(650); }
+        time(10100, 0); m.pos(20);
+        shown(m, 2, 4, 20, "decrease after the turn point");
+
+        // A name change, a reroute, the end and a peer keep their existing priority over the wait.
+        m = atTurn(p, 8, 2, 4);
+        time(1946, 12); m.pos(141);
+        time(2946, 12); m.turn(2, 3, 2); m.pos(135);
+        shown(m, 3, 2, 135, "name change after the turn");
+        m = atTurn(p, 8, 2, 4);
+        time(1946, 12); m.pos(141);
+        time(2100, 12); DanpungNavBridge.navStatus(3);
+        time(2900, 12); m.turn(7, 1, 4); m.pos(700);
+        shown(m, 1, 4, 700, "reroute");
+        due(5000, 12); check(m.sent == 3, "nothing left after a reroute");
+        m = atTurn(p, 8, 2, 4);
+        time(1946, 12); m.pos(141);
+        time(2100, 12); DanpungNavBridge.navStatus(2);
+        due(5000, 12);
+        check(m.sent == 2 && DanpungNav.snapshot(m, SystemClock.T) == null, "no revival after the end");
+        m = atTurn(p, 8, 2, 4);
+        time(1946, 12); m.pos(141);
+        time(2100, 12); DanpungMainOwner.sent(2);
+        due(5000, 12);
+        check(m.sent == 2 && DanpungMainOwner.ownsActive(2), "peer keeps the display");
+        // Without the confirmation option, or without a preset, nothing changes.
+        for (String off : new String[]{"", p.replace(",600,1,", ",600,0,").replace(",30,1,", ",30,0,")}) {
+            m = atTurn(off, 8, 2, 4);
+            check((DanpungRoutePolicy.current() == DanpungRoutePolicy.OFF) == off.isEmpty(), "policy variant");
+            time(1946, 12); m.pos(141);
+            shown(m, 2, 4, 141, "confirmation off");
+        }
+    }
+
     // GPM deduplicates equal output. A turn and its EV_LANES companion can
     // arrive long after the last actual main write, before the matching END.
     static void repeatedPosition() {
@@ -332,6 +685,89 @@ public final class HostRouteFilterTest {
         }
         check(java.lang.reflect.Modifier.isPublic(DanpungStockArrival.class.getModifiers()),
                 "Navi classes in another package can call the arrival gate");
+    }
+
+    private static final int REFRESH = 1; // DanpungResend.K_F2
+
+    /** A turn on both displays whose 2 s HUD list refresh is due while the next STATE is only half handled. */
+    private static Manager halfState(String policy, int type) {
+        Manager m = right(policy, 101);
+        DanpungResend.f2Aa(new byte[]{(byte) 242, 1, 67, 0, 0});
+        time(2000);
+        bridgeCommit(m, DanpungNav.STATE_KIND, state(step(type, "step" + type)));
+        return m;
+    }
+
+    private static void endState(Manager m, int type) {
+        byte[] data = state(step(type, "step" + type));
+        DanpungNavBridge.in(m, "", DanpungNav.STATE_KIND, DanpungNav.END, data.length, crc(data));
+    }
+
+    // A tick between COMMIT and the turn callback of the same step used to drop the
+    // list (why=6) and leave the HUD arrow unchanged for 14 s.
+    static void refreshWhileStateIsHandled() {
+        for (String p : new String[]{"", P1, P2}) {
+            Manager m = halfState(p, 8);
+            check(DanpungResend.tick(SystemClock.T), "refresh goes on");
+            check(DanpungResend.recordedForTest(0, REFRESH) == 5 && m.mClusterService.ahead.isEmpty(),
+                    "list kept, nothing sent while the state is open");
+            m.onNextTurn("", 2, 4, -1, -1);
+            endState(m, 8);
+            time(2010); m.pos(93);
+            m.assertRight(93);
+            time(3000); check(DanpungResend.tick(SystemClock.T), "next tick");
+            check(m.mClusterService.ahead.size() == 1 && m.mClusterService.ahead.get(0)[2] == 67, "arrow refreshed");
+            time(5000); DanpungResend.tick(SystemClock.T);
+            check(m.mClusterService.ahead.size() == 2, "regular cadence");
+
+            m = halfState(p, 7);
+            check(DanpungResend.recordedForTest(0, REFRESH) == 0, "a new step clears the old arrow at once");
+            m = halfState(p, 8);
+            endState(m, 8);
+            check(!DanpungResend.tick(SystemClock.T) && DanpungResend.recordedForTest(0, REFRESH) == 0,
+                    "no turn callback for the state");
+            m = halfState(p, 8);
+            HostCpStandardTest.FakeCluster same = m.mClusterService;
+            m.mClusterService = null; // the clear at END fails, so the main still counts as owned
+            endState(m, 8);
+            m.mClusterService = same;
+            check(!DanpungResend.tick(SystemClock.T) && DanpungResend.recordedForTest(0, REFRESH) == 0
+                    && same.ahead.isEmpty(), "failed clear");
+            for (int status : new int[]{2, 3}) {
+                m = halfState(p, 8);
+                DanpungNavBridge.navStatus(status);
+                DanpungResend.tick(SystemClock.T);
+                check(DanpungResend.recordedForTest(0, REFRESH) == 0, "guidance end or new route " + status);
+            }
+            for (HostCpStandardTest.FakeCluster other : new HostCpStandardTest.FakeCluster[]{
+                    null, new HostCpStandardTest.FakeCluster()}) {
+                m = halfState(p, 8);
+                m.mClusterService = other;
+                check(!DanpungResend.tick(SystemClock.T) && DanpungResend.recordedForTest(0, REFRESH) == 0
+                        && (other == null || other.ahead.isEmpty()), "changed cluster object");
+            }
+            m = halfState(p, 8);
+            DanpungGuide.AA.cluster = null;
+            DanpungResend.f2Aa(new byte[]{(byte) 242, 1, 67, 0, 0});
+            m.mClusterService = null;
+            check(!DanpungResend.tick(SystemClock.T) && DanpungResend.recordedForTest(0, REFRESH) == 0,
+                    "list without a cluster");
+            m = halfState(p, 8);
+            DanpungNavBridge.invalidate(m);
+            check(!DanpungResend.tick(SystemClock.T) && DanpungResend.recordedForTest(0, REFRESH) == 0, "rejected data");
+            m = halfState(p, 8);
+            DanpungAaLink.dropMain();
+            DanpungResend.tick(SystemClock.T);
+            check(DanpungResend.recordedForTest(0, REFRESH) == 0, "dropped main");
+            // The phone stops in the middle of a state: nothing is sent and the list goes with the old display.
+            m = halfState(p, 8);
+            for (int ms = 3000; ms <= 25000; ms += 1000) {
+                time(ms);
+                if (ms % 5000 == 0) DanpungNavBridge.beat(SystemClock.T);
+                DanpungResend.tick(SystemClock.T);
+            }
+            check(m.mClusterService.ahead.isEmpty() && DanpungResend.recordedForTest(0, REFRESH) == 0, "unfinished state");
+        }
     }
 
     static void forksAndCircles() {
@@ -1078,7 +1514,32 @@ public final class HostRouteFilterTest {
         check(DanpungTunnel.state(now) == state, "tunnel relay");
     }
 
+    /** A missing module disables the filter. The GPM callback must still reach base guidance. */
+    private static void withoutNative() throws Exception {
+        try {
+            kr.danpung.dnative.DAaBridge.nativeRouteFilter(new int[0]);
+            throw new AssertionError("DAA loaded in the missing-library test");
+        } catch (UnsatisfiedLinkError expected) {
+            // The following calls go through the production hook, with no catch in the test.
+        }
+        useSyntheticSpeed();
+        for (String policy : new String[]{P1, P2}) {
+            Manager m = right(policy, 390);
+            time(1000); m.turn(2, 3, 2); m.pos(675);
+            check(m.event == 2 && m.meters == 675 && m.sent == 2, "base guidance without DAA");
+            time(2000); m.pos(658);
+            due(14000);
+            check(m.event == 2 && m.meters == 658 && m.sent == 3, "no delayed filtered output without DAA");
+            HostTunnelMotionTest.withoutNative(policy);
+        }
+        System.out.println("HostRouteFilterTest missing DAA checks=" + checks);
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && "--no-native".equals(args[0])) {
+            withoutNative();
+            return;
+        }
         if (args.length > 0) System.load(args[0]);
         useSyntheticSpeed();
         Manager off = right("", 677);
@@ -1089,11 +1550,18 @@ public final class HostRouteFilterTest {
             check(DanpungRoutePolicy.decode(bad) == DanpungRoutePolicy.OFF, "malformed policy");
         sequence(P1); sequence(P2);
         fartherNames(P1); fartherNames(P2);
+        lateDrawing(P1); lateDrawing(P2);
+        tenMinutes(P1); tenMinutes(P2);
+        silentDrive(P1); silentDrive(P2);
+        stuckDistance(P1); stuckDistance(P2);
+        firstAlertNewTime(P1); firstAlertNewTime(P2);
+        turnJustPassed(P1); turnJustPassed(P2);
         Manager raw = right("", 390);
         time(1000); raw.turn(2, 3, 2); raw.pos(675);
         check(raw.event == 2 && raw.meters == 675, "farther name without filter");
         forksAndCircles();
         repeatedPosition();
+        refreshWhileStateIsHandled();
         receiptAndRefresh();
         retainBothOutputs();
         arrivalAck(112, -1, false);
